@@ -659,10 +659,30 @@ def no_redirect_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect())
 
 
+#: 짝지은 머신의 신원 관문(M5t-c §4.3, `client.PairGate`). 따라가기의 토큰 요청(health · wheel)도
+#: 관문을 지난다(F19 의 여섯째 자리). 부르는 쪽(CLI · 워커)이 hello 뒤에 둔다
+_PAIR_GATE: Any = None
+
+
+def set_pair_gate(gate: Any) -> None:
+    global _PAIR_GATE
+    _PAIR_GATE = gate
+
+
 def _headers(token: str | None, accept: str) -> dict[str, str]:
     # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다
     h = {"User-Agent": f"rcm/{remote_ci_monitor.__version__}", "Accept": accept}
     if token:
+        gate = _PAIR_GATE
+        if gate is not None:
+            # 확인되지 않은 서버에는 토큰을 싣지 않는다 — 「못 닿음」으로 설치본으로 계속한다
+            from remote_ci_monitor.client import NONCE_HEADER, ClientError
+
+            try:
+                gate.ensure()  # mutcheck: pair-gate-skipped-in-follow
+            except ClientError as e:
+                raise FollowError("unreachable") from e
+            h[NONCE_HEADER] = secrets.token_hex(32)
         h["Authorization"] = f"Bearer {token}"
     return h
 
