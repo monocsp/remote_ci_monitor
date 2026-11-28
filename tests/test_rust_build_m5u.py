@@ -26,12 +26,15 @@ from remote_ci_monitor import __version__
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
 ROOT = rust_tool.ROOT
+#: 빌드 보고를 싣는 `user_properties` 의 키 — `tests/conftest.py` 의 같은 이름과 같다
+RUST_BUILD_PROPERTY = "rcmw_build"
 
 
 @pytest.mark.slow
-def test_rw27_rw30_the_three_cargo_commands_build_and_run_tests():
-    """§4.6 의 세 명령. 시험이 0개인 판은 통과로 세지 않는다. 걸린 시간과 크기는 rcm-ci 잡
-    로그에 남긴다(§3.6)."""
+def test_rw27_rw30_the_three_cargo_commands_build_and_run_tests(record_property):
+    """§4.6 의 세 명령. 시험이 0개인 판은 통과로 세지 않는다. 걸린 시간 · 크기 · cargo 시험 수는
+    rcm-ci 잡 로그에 남긴다(§3.6) — `record_property` 로 넘기면 `tests/conftest.py` 가 `-s`
+    없이도 요약 구역 「Rust build」 에 찍는다."""
     took: dict[str, float] = {}
     outputs: dict[str, str] = {}
     for name, args in (
@@ -44,13 +47,16 @@ def test_rw27_rw30_the_three_cargo_commands_build_and_run_tests():
         took[name] = time.monotonic() - began
         outputs[name] = done.stdout + done.stderr
         assert done.returncode == 0, f"cargo {' '.join(args)}\n{outputs[name][-3000:]}"
-    assert rust_tool.passed_count(outputs["test"]) > 0, outputs["test"][-3000:]
+    passed = rust_tool.passed_count(outputs["test"])
+    assert passed > 0, outputs["test"][-3000:]
     size = (rust_tool.target_dir() / "release" / "rcmw").stat().st_size
-    print(
+    report = (
         "rcmw build: "
         + ", ".join(f"{k} {v:.1f}s" for k, v in took.items())
-        + f", release binary {size} bytes"
+        + f", release binary {size} bytes, cargo tests {passed} passed"
     )
+    print(report)
+    record_property(RUST_BUILD_PROPERTY, report)
 
 
 #: 빌드 보고 한 줄 — 세 명령의 시간, 릴리스 바이너리 크기, cargo 시험 수

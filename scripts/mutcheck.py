@@ -10601,6 +10601,17 @@ MUTANTS = (
             "test_rw27_mutcheck_runs_every_cargo_command_under_the_toolchain_pin",
         ),
     ),
+    Mutant(
+        # P3 LOW · §3.6 — 빌드 보고가 `print` 로만 나간다: `-s` 없는 rcm-ci 잡 로그에 빌드 시간 ·
+        # 크기 · cargo 시험 수가 없다
+        name="m5u-build-report-print-only",
+        path="tests/test_rust_build_m5u.py",
+        old="    record_property(RUST_BUILD_PROPERTY, report)\n",
+        new="",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw27_the_build_report_reaches_the_job_log_without_s",
+        ),
+    ),
 )
 
 

@@ -444,3 +444,28 @@ def pytest_terminal_summary_rust_skips(terminalreporter, exitstatus, config):
         "RCM_REQUIRE_RUST=1 to make a missing cargo a failure (rcm-ci does)",
         red=True,
     )
+
+
+# ── Rust 빌드 보고를 요약에 (M5u §3.6 · P6-1) ────────────────────────────────────────────
+
+#: `tests/test_rust_build_m5u.py` 가 `record_property` 로 싣는 빌드 보고(세 cargo 명령의 시간 ·
+#: 릴리스 바이너리 크기 · cargo 시험 수)의 키. 통과한 시험의 `print` 는 `-s` 없이 안 보이므로
+#: 요약 구역으로 rcm-ci 잡 로그에 남긴다. xdist 에서는 컨트롤러가 워커의 보고에서 모은다
+RUST_BUILD_PROPERTY = "rcmw_build"
+_RUST_BUILD_LINES: list[str] = []
+
+
+@pytest.hookimpl(specname="pytest_runtest_logreport")
+def pytest_runtest_logreport_rust_build(report):
+    if report.when != "call":
+        return
+    _RUST_BUILD_LINES.extend(str(v) for k, v in report.user_properties if k == RUST_BUILD_PROPERTY)
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_rust_build(terminalreporter, exitstatus, config):
+    if not _RUST_BUILD_LINES:
+        return
+    terminalreporter.section("Rust build", sep="-")
+    for line in _RUST_BUILD_LINES:
+        terminalreporter.write_line(line)
