@@ -119,22 +119,19 @@ def spawn_parent(
     grace: int,
     *,
     env: dict[str, str] | None = None,
-    sup_pidfile: Path | None = None,
 ) -> subprocess.Popen:
     """감독자의 부모 노릇을 하는 프로세스 — 시험이 `kill -9` 해서 워커의 죽음을 흉내 낸다.
-    `sup_pidfile` 을 주면 감독자의 pid 를 거기 쓴다. `env` 는 부모 · 감독자 · 명령이 받는다."""
+    `env` 는 부모 · 감독자 · 명령이 받는다."""
     script = tmp_path / "parent.py"
     script.write_text(
         textwrap.dedent(
             f"""
             import os, subprocess, sys, time
-            sup = subprocess.Popen(
+            subprocess.Popen(
                 [{rcmw!r}, "supervise", "--parent", str(os.getpid()),
                  "--grace", "{grace}", "--", *{cmd!r}],
                 start_new_session=True,
             )
-            if {str(sup_pidfile) if sup_pidfile else ""!r}:
-                open({str(sup_pidfile) if sup_pidfile else ""!r}, "w").write(str(sup.pid))
             time.sleep(60)
             """
         ),
@@ -353,6 +350,40 @@ def test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends(rcmw, tmp_p
         parent.kill()
         kill_group_of(pid)
         kill_quietly(pid)
+
+
+@pytest.mark.parametrize("ignores_term", [False, True])
+def test_rw6_d_g4_a_cancel_sigterm_ends_the_group_with_the_commands_signal(
+    rcmw, tmp_path, ignores_term
+):
+    """G4 — 부모는 살아 있고 러너가 취소로 그룹에 SIGTERM 을 보낸다(`killpg`). SIGTERM 을 따르는
+    명령이면 감독자도 곧 SIGTERM 으로 끝난다(-15). 무시하는 명령이면 첫 SIGTERM + grace 전에는
+    살아 있고, 그 뒤 감독자가 그룹을 SIGKILL 해 감독자도 SIGKILL 로 끝난다(-9)."""
+    pidfile = tmp_path / "cmd.pid"
+    trap = "trap '' TERM; " if ignores_term else ""
+    cmd = ["sh", "-c", f"{trap}echo $$ > {pidfile}; while :; do sleep 0.1; done"]
+    grace = 3
+    sup = subprocess.Popen(
+        [rcmw, "supervise", "--parent", str(os.getpid()), "--grace", str(grace), "--", *cmd],
+        cwd=tmp_path,
+        start_new_session=True,
+    )
+    try:
+        pid = read_pid(pidfile)
+        os.killpg(sup.pid, signal.SIGTERM)
+        began = time.monotonic()
+        if ignores_term:
+            lives, seen_at = alive_after(pid, began, 1.0)
+            assert lives, f"killed {seen_at:.2f}s after the cancel, grace {grace}s"
+        code = sup.wait(timeout=grace + 6)
+        took = time.monotonic() - began
+        assert code == (-signal.SIGKILL if ignores_term else -signal.SIGTERM), code
+        assert took < (grace + 3.0 if ignores_term else 3.0), took
+        assert wait_dead(pid, 3) is not None, "the command outlived its supervisor"
+    finally:
+        kill_group_of(sup.pid)
+        sup.kill()
+        sup.wait()
 
 
 # ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────

@@ -10478,6 +10478,18 @@ MUTANTS = (
             "test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends",
         ),
     ),
+    Mutant(
+        # G4 — 도는 감독자가 받은 SIGTERM(러너의 취소)을 적지 않는다: SIGTERM 을 무시하는 명령이
+        # 유예 뒤에도 SIGKILL 되지 않는다
+        name="rs-supervisor-cancel-term-not-recorded",
+        path="rust/rcmw/src/supervise.rs",
+        old='extern "C" fn on_term(_sig: libc::c_int) {\n    mark_term();\n}',
+        new='extern "C" fn on_term(_sig: libc::c_int) {}',
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_d_g4_a_cancel_sigterm_ends_the_group_with_the_commands_signal",
+        ),
+    ),
 )
 
 
