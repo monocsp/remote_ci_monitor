@@ -232,13 +232,12 @@ fn parent_pid() -> i128 {
 /// close-on-exec 를 단다(m5u F17)
 fn close_fds_on_exec() {
     let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
-    let fds: Vec<libc::c_int> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries
+    let listed: Option<Vec<libc::c_int>> = std::fs::read_dir(dir).ok().map(|entries| {
+        entries
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    for fd in fds.into_iter().filter(|fd| *fd > 2) {
+            .collect()
+    });
+    for fd in cloexec_targets(listed, open_max()) {
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFD);
             if flags >= 0 {
@@ -246,6 +245,19 @@ fn close_fds_on_exec() {
             }
         }
     }
+}
+
+/// close-on-exec 를 달 fd 들: 읽은 fd 목록 가운데 3번 이상
+pub(crate) fn cloexec_targets(listed: Option<Vec<libc::c_int>>, _open_max: libc::c_int) -> Vec<libc::c_int> {
+    match listed {
+        Some(fds) => fds.into_iter().filter(|fd| *fd > 2).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// 열 수 있는 fd 수의 상한(`sysconf(_SC_OPEN_MAX)`)
+fn open_max() -> libc::c_int {
+    unsafe { libc::sysconf(libc::_SC_OPEN_MAX) as libc::c_int }
 }
 
 /// 자식이 끝나면 곧바로 깨는 막는 `waitpid` 를 스레드에서 돈다(폴링 sleep 이면 잡 끝이 늦는다,
@@ -631,6 +643,19 @@ mod tests {
         drop(tx);
         let status = Reaper { pid: 0, rx: Some(rx) }.wait(Duration::from_millis(10));
         assert_eq!(status.and_then(exited_with), Some(1));
+    }
+
+    // ── 명령이 물려받는 fd(P3 1라운드 LOW) ───────────────────────────────────────
+
+    #[test]
+    fn rw6_f_fds_listed_above_2_get_close_on_exec() {
+        assert_eq!(cloexec_targets(Some(vec![0, 1, 2, 3, 7, 40]), 64), vec![3, 7, 40]);
+    }
+
+    #[test]
+    fn rw6_f_fds_an_unreadable_list_marks_every_fd_up_to_the_limit() {
+        // fd 목록을 못 읽으면 닫을 범위를 모른다 — 상한까지 모두 단다(fail-closed)
+        assert_eq!(cloexec_targets(None, 8), vec![3, 4, 5, 6, 7]);
     }
 
     // ── 상수(`test_job_supervisor_m5tb.py:113`) ────────────────────────────────

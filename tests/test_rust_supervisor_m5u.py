@@ -469,6 +469,45 @@ def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_superv
         assert (out.returncode, out.stdout) == (125, f"{MARK}launch_failed\n".encode()), flag
 
 
+#: 명령이 fd 3 이상을 하나라도 가졌나 — 열린 것의 목록을 표준 출력에 JSON 으로
+FD_PROBE = """
+import json, os
+held = []
+for fd in range(3, 256):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    held.append(fd)
+print(json.dumps(held))
+"""
+
+
+def test_rw6_f_the_command_gets_fds_0_1_2_only(rcmw, tmp_path):
+    """명령은 0 · 1 · 2 만 받는다(Python `Popen(close_fds=True)` 와 같다, m5u F17). 감독자가
+    close-on-exec 없이 물려받은 fd(여기서는 파이프 둘)는 명령에 닿지 않는다."""
+    r, w = os.pipe()
+    try:
+        out = run_sup(
+            rcmw,
+            [
+                "--parent",
+                str(os.getpid()),
+                "--grace",
+                "1",
+                "--",
+                *py_cmd(tmp_path, "fds", FD_PROBE),
+            ],
+            tmp_path,
+            pass_fds=(r, w),
+        )
+    finally:
+        os.close(r)
+        os.close(w)
+    assert out.returncode == 0, out
+    assert json.loads(out.stdout) == [], out.stdout
+
+
 # ── 훅 둘과 상수는 cargo 시험이 맡는다(N ≥ 기대 수, §7.2) ─────────────────────────
 
 
@@ -480,6 +519,7 @@ def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_superv
         ("supervise::tests::rl52_constants_", 1),  # 상수 대조 — `:113`
         ("supervise::tests::rl52_parse_", 4),  # argv 읽기 — `:174`
         ("supervise::tests::rw6_d_wait_", 2),  # 거둔 상태를 모를 때 — P3 1라운드 LOW
+        ("supervise::tests::rw6_f_fds_", 2),  # 명령이 물려받는 fd — P3 1라운드 LOW
     ],
 )
 def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix, expected):
