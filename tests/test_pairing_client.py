@@ -57,11 +57,13 @@ class Recorder:
     """루프백 HTTP 서버. `routes[(method, path)]` 가 답을 정한다(없으면 404). 받은 요청은 `seen`.
 
     답이 문자열이면 특수 동작이다: `"hang"`(연결만 받고 답하지 않음), `"drip"`(200 머리 뒤 조금씩
-    흘림), `"drop"`(답 없이 연결을 끊음 — 연결 실패)."""
+    흘림), `"drip_headers"`(상태 줄 뒤 머리 줄을 하나씩 흘림 — 다 보내면 `dripped` 를 켠다),
+    `"drop"`(답 없이 연결을 끊음 — 연결 실패)."""
 
     routes: dict[tuple[str, str], Route] = field(default_factory=dict)
     seen: list[Seen] = field(default_factory=list)
     released: threading.Event = field(default_factory=threading.Event)
+    dripped: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self) -> None:
         rec = self
@@ -100,6 +102,23 @@ class Recorder:
                         except OSError:
                             return
                         time.sleep(0.2)
+                    return
+                if ans == "drip_headers":
+                    # 머리 줄 하나하나는 소켓 시한 안에 오지만 끝나지 않는다(P6 G3)
+                    try:
+                        self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                        self.wfile.flush()
+                        for i in range(90):  # http.client 의 머리 상한(100) 밑
+                            if rec.released.is_set():
+                                return
+                            self.wfile.write(f"X-Drip-{i}: x\r\n".encode())
+                            self.wfile.flush()
+                            time.sleep(0.02)
+                        self.wfile.write(b"Content-Length: 0\r\n\r\n")
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    rec.dripped.set()
                     return
                 status, headers, raw = ans  # type: ignore[misc]
                 self.send_response(status)
@@ -623,6 +642,29 @@ def test_pi48_d_e_a_drip_or_a_silent_server_is_no_answer_within_the_deadline(rec
     h = rc.pair_hello(rec.url, coord.pair_id, coord.k, deadline_seconds=0.6)
     assert h.verdict == "unavailable"
     assert time.monotonic() - t0 < 3.0
+
+
+class TickingClock:
+    """부를 때마다 `step` 초씩 가는 단조 시계 — 소켓 읽기 하나가 시계를 한 번 본다."""
+
+    def __init__(self, step: float = 1.0, t: float = 1000.0) -> None:
+        self.t, self.step = t, step
+
+    def __call__(self) -> float:
+        self.t += self.step
+        return self.t
+
+
+def test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline(rec, coord):
+    """P6 G3 · §4.3 「믿지 못할 답 읽기」: hello 의 전체 기한(10초)은 응답 머리 단계에도 걸린다.
+    머리 줄을 하나씩, 소켓 시한보다 짧은 간격으로 흘리는 서버도 hello 를 기한 넘어 붙잡지 못한다
+    — 판정은 `unavailable`(J4)이고 서버가 머리를 다 보내기 전에 끝난다. 기한은 주입한 시계로
+    잰다(소켓 읽기마다 1초) — 시험은 진짜 10초를 기다리지 않는다. 옛 길은 urllib 의 소켓 조작별
+    시한만 걸려 머리 90줄(진짜 2초 남짓)을 다 읽었다."""
+    rec.routes[("POST", "/pair/hello")] = lambda r, s: "drip_headers"
+    h = rc.pair_hello(rec.url, coord.pair_id, coord.k, clock=TickingClock())
+    assert not rec.dripped.is_set()  # 머리를 다 받기 전에 끝났다
+    assert (h.verdict, h.status) == ("unavailable", 0)
 
 
 @pytest.mark.parametrize("raw", [b"[" * 5000, b"x" * (1 << 20)])

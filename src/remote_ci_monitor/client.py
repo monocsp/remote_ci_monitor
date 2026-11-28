@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -168,6 +169,97 @@ def read_bounded_json(
         raise BoundedRead("shape") from None
 
 
+class _DeadlineIO(socket.SocketIO):
+    """소켓 읽기마다 남은 시간을 시한으로 다시 건다 — 응답 머리를 한 줄씩 흘리는 서버도 전체
+    기한을 넘기지 못한다(§4.3 「믿지 못할 답 읽기」, P6 G3). urllib 의 시한은 소켓 조작마다라
+    머리 단계를 막지 못한다."""
+
+    def __init__(self, sock: Any, end: float, clock: Callable[[], float]):
+        super().__init__(sock, "rb")
+        self._end, self._clock = end, clock
+
+    def readinto(self, b: Any) -> int | None:
+        left = self._end - self._clock()
+        if left <= 0:
+            raise TimeoutError("the hello deadline passed")
+        self._sock.settimeout(left)
+        return super().readinto(b)
+
+
+class _DeadlineSocket:
+    """연결한 소켓을 감싼다 — 보내기와 `makefile`(http.client 가 응답을 읽는 파일)이 전체 기한
+    안에서만 일한다. 그 밖은 원래 소켓 그대로다."""
+
+    def __init__(self, sock: Any, end: float, clock: Callable[[], float]):
+        self._sock, self._end, self._clock = sock, end, clock
+
+    def _left(self) -> float:
+        left = self._end - self._clock()
+        if left <= 0:
+            raise TimeoutError("the hello deadline passed")
+        return left
+
+    def sendall(self, data: Any, *args: Any) -> None:
+        self._sock.settimeout(self._left())  # 3.5 뒤로 sendall 의 시한은 전체에 걸린다
+        self._sock.sendall(data, *args)
+
+    def makefile(self, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if mode != "rb":
+            return self._sock.makefile(mode, *args, **kwargs)
+        raw = _DeadlineIO(self._sock, self._end, self._clock)
+        self._sock._io_refs += 1  # `socket.makefile` 과 같게 — 연결을 닫아도 응답은 읽힌다
+        return io.BufferedReader(raw)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
+def _deadline_connection(base: type, end: float, clock: Callable[[], float]) -> Any:
+    """`base`(HTTP · HTTPS 연결) 위에 전체 기한을 거는 연결 만들기. 연결도 남은 시간 안에서다."""
+
+    def make(host: str, **kw: Any) -> Any:
+        conn = base(host, **kw)
+        connect = conn.connect
+
+        def deadline_connect() -> None:
+            conn.timeout = max(0.05, end - clock())
+            connect()
+            conn.sock = _DeadlineSocket(conn.sock, end, clock)
+
+        conn.connect = deadline_connect
+        return conn
+
+    return make
+
+
+class _DeadlineHTTP(urllib.request.HTTPHandler):
+    def __init__(self, end: float, clock: Callable[[], float]):
+        super().__init__()
+        self._end, self._clock = end, clock
+
+    def http_open(self, req: Any) -> Any:
+        conn = _deadline_connection(http.client.HTTPConnection, self._end, self._clock)
+        return self.do_open(conn, req)
+
+
+class _DeadlineHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, end: float, clock: Callable[[], float]):
+        super().__init__()
+        self._end, self._clock = end, clock
+
+    def https_open(self, req: Any) -> Any:
+        conn = _deadline_connection(http.client.HTTPSConnection, self._end, self._clock)
+        return self.do_open(conn, req, context=self._context)
+
+
+def _hello_opener(end: float, clock: Callable[[], float]) -> urllib.request.OpenerDirector:
+    """hello 하나의 오프너 — 리디렉트를 따르지 않고(309) 연결 · 보내기 · 머리 · 본문 모두 `end`
+    (`clock` 의 절대 시각) 안에서다."""
+    return urllib.request.build_opener(
+        _NoRedirect, _DeadlineHTTP(end, clock), _DeadlineHTTPS(end, clock)
+    )
+
+
 @dataclass(frozen=True)
 class Hello:
     """hello 하나의 판정. `verdict` 는 `core.pairing.classify_hello` 의 이름이다 — 화면 · JSON ·
@@ -209,7 +301,11 @@ def pair_hello(
     req = urllib.request.Request(url + "/pair/hello", data=body, method="POST", headers=headers)
     end = clock() + (PAIR_HELLO_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds)
     try:
-        resp: Any = _NO_REDIRECT.open(req, timeout=max(0.05, end - clock()))
+        # 연결 · 보내기 · 머리 · 본문 모두 한 전체 기한 안에서다(P6 G3) — urllib 의 시한은 소켓
+        # 조작마다라, 머리 줄을 흘리는 서버가 hello 를 몇 분 붙잡고 `ensure()` 의 잠금 뒤에
+        # heartbeat · 레인이 섰다
+        opener = _hello_opener(end, clock)  # mutcheck: hello-deadline-skips-headers
+        resp: Any = opener.open(req, timeout=max(0.05, end - clock()))
         status = int(resp.status)
     except urllib.error.HTTPError as e:
         resp, status = e, int(e.code)

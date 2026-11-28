@@ -10236,6 +10236,19 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
         ),
     ),
+    Mutant(
+        # hello 가 urllib 의 소켓 조작별 시한만 쓴다 — 머리 줄을 흘리는 서버가 hello 를 기한 넘어
+        # 붙잡는다(§4.3 「믿지 못할 답 읽기」, P6 G3)
+        name="hello-deadline-skips-headers",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        opener = _hello_opener(end, clock)  # mutcheck: hello-deadline-skips-headers\n"
+        ),
+        new="        opener = _NO_REDIRECT\n",
+        tests=(
+            "tests/test_pairing_client.py::test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline",
+        ),
+    ),
 )
 
 
