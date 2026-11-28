@@ -2230,8 +2230,11 @@ def _shelf_get_client(args: argparse.Namespace, server: str | None) -> Client:
         if not mine:
             raise SystemExit(_usage(NO_SERVER_HINT))
         return _client_for(cfg, follow_redirects=False)
-    token = cfg.token if mine and mine.lower() == server.lower() else None
-    return Client(server, token or None, follow_redirects=False)
+    if mine and mine.lower() == server.lower():
+        # 설정의 서버와 같은 곳 — 설정의 클라이언트(짝지은 설정이면 hello 관문 뒤에만 토큰,
+        # M5t-c §4.3 · P3 1라운드 HIGH 2)
+        return _client_for(cfg, follow_redirects=False)  # mutcheck: shelf-get-url-skips-gate
+    return Client(server, None, follow_redirects=False)
 
 
 def _shelf_get_fail(client: Client, e: ClientError, *, missing: str, job: Any) -> int:

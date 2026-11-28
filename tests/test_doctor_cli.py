@@ -5258,6 +5258,30 @@ def test_pi41_a8_tokenless_auto_client_doctor_still_asks_as_decision_246(
     assert any("nobody confirmed" in u for u in doc["undecided"]), doc["undecided"]
 
 
+def test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token(
+    env, impostor_srv, monkeypatch, capsys
+):
+    """P3 1라운드 HIGH 2 의 grep(doctor.py): 코디네이터 doctor 는 client.toml 의 토큰으로 서버의
+    측정을 읽는다. 짝지은 client.toml 이면 그 토큰도 hello 를 지난 뒤에만 싣는다 — `--server` 로
+    준 위장 서버는 hello 만 받는다."""
+    from test_pairing_client import Coordinator
+
+    coord = Coordinator()
+    cdir = env / "home" / ".config" / "rcm"
+    cdir.mkdir(parents=True)
+    cc = cdir / "client.toml"
+    cc.write_text(f'token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n')
+    cc.chmod(0o600)
+    cfg = server_toml(env, free_port())
+    code, doc = run_json(
+        capsys, "--role", "coordinator", "--config", str(cfg), "--server", impostor_srv.url
+    )
+    assert impostor_srv.paths() == ["POST /pair/hello"], doc
+    assert impostor_srv.with_authorization() == []
+    assert any("could not prove it is the coordinator" in p for p in doc["problems"]), doc
+    assert doc["pairing"] == NO_PAIRING  # 코디네이터 역할의 `pairing` 은 그대로다
+
+
 def test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code(
     worker, monkeypatch, capsys
 ):

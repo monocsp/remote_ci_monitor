@@ -1691,14 +1691,15 @@ class _Run:
         )
         return None
 
-    def verify_server(self, gate: Any, role: str) -> bool:
+    def verify_server(self, gate: Any, role: str, *, record: bool = True) -> bool:
         """짝지은 설정의 hello 하나(A10 — 토큰 요청 앞). J1 이면 참. J2 · J3 은 `problems`, J4 ·
         J5 는 `undecided` 이고 토큰 요청은 보내지 않는다(§4.6)."""
         from remote_ci_monitor.client import client_hello_sentence
 
         h = gate.hello()
         identity, reason = HELLO_STATE.get(h.verdict, ("unknown", "hello_unrecognized"))
-        self.pairing.update(server_identity=identity, reason=reason)
+        if record:  # 코디네이터 역할은 `pairing` 을 채우지 않는다(그 역할은 짝짓지 않는다)
+            self.pairing.update(server_identity=identity, reason=reason)
         if identity == "verified":
             return True
         if self.server is not None:
@@ -2533,7 +2534,7 @@ class _Run:
     # ── 역할: coordinator · coordinator-worker ──
 
     def coordinator(self) -> None:
-        from remote_ci_monitor.client import Client
+        from remote_ci_monitor.client import Client, PairGate
         from remote_ci_monitor.config import ConfigError, advertise_enabled, load_client_config
 
         env = self.service_env()
@@ -2572,16 +2573,22 @@ class _Run:
         url = self.opts.server or f"http://{host}:{cfg.server.port}"
         self.server_doc(url.rstrip("/"), "flag" if self.opts.server else "config", "—")
         try:
-            token = load_client_config(None).token
+            cc = load_client_config(None)
+            token, secret = cc.token, cc.pair_secret
         except ConfigError:
-            token = ""
+            token, secret = "", ""
         if not token:
             self.undecided.append(
                 "a client token is needed to read the server's measurements: set RCM_TOKEN or "
                 "token in client.toml (rcm token add NAME on the server)"
             )
             return
-        client = Client(self.server["url"], token, timeout=REQUEST_TIMEOUT)
+        # 짝지은 client.toml 의 토큰도 hello 를 지난 뒤에만 싣는다(M5t-c §4.3 · P3 1라운드 HIGH 2).
+        # 코디네이터 역할의 `pairing` 칸은 그대로 둔다
+        gate = PairGate(self.server["url"], secret) if secret else None
+        client = Client(self.server["url"], token, timeout=REQUEST_TIMEOUT, pair=gate)
+        if gate is not None and not self.verify_server(gate, "client", record=False):
+            return  # mutcheck: coordinator-doctor-skips-gate
         ok, health = self.reach(client.health, "/api/health", CLIENT_TOKEN_HINT)
         if not ok:
             return

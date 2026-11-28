@@ -856,6 +856,22 @@ def test_pi41_a4_paired_auto_check_picks_the_proving_server_without_asking(
     assert row_of(out, "server identity")[0] == "ok", out + err
 
 
+def test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token(home, rec, coord, capsys):
+    """P3 1라운드 HIGH 2: `rcm shelf get <URL>` 의 URL 이 설정의 서버와 같으면 토큰을 싣는다. 짝지은
+    설정이면 그 토큰도 hello 를 지난 뒤에만 — 그 주소의 위장 서버는 hello 만 받는다."""
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("GET", "/api/health")] = lambda r, s: jbody(200, {"ok": True, "version": "x"})
+    rec.routes[("GET", "/api/shelf/412")] = lambda r, s: jbody(404, {"error": "not found"})
+    cfg = toml(
+        home / "client.toml",
+        f'server = "{rec.url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n',
+    )
+    argv = ["shelf", "get", f"{rec.url}/shelf/412/", "--output", str(home / "out")]
+    code, out, err = cli_run(capsys, argv + ["--client-config", str(cfg)])
+    assert rec.with_authorization() == [], rec.paths()
+    assert code == 2 and "could not prove it is the coordinator" in err, err
+
+
 def test_pi24_c_paired_client_against_an_impostor_exits_2_before_sending_anything(
     home, rec, coord, capsys
 ):
