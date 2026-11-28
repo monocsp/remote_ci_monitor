@@ -42,9 +42,10 @@ def test_rw7_the_job_process_starts_in_the_state_python_gives_it(request):
 def test_rw8_the_exit_rules_codes_signals_and_clocks_are_pythons(request):
     """RW8 — 벡터 `exit_rules` · `error_class`, 종료 코드 · 음수 신호, 벽시계 시간초과와
     단조 SIGKILL, 취소 · 멈춤(멈춤이 이김), 첫 점검은 곧바로, 준비 중 플래그는 띄우지 않음,
-    파이프를 쥔 손자를 기다리지 않음, 시작 실패 코드, `argv[0]` 찾기, `requires` 판정
+    파이프를 쥔 손자를 기다리지 않음, 개행 없는 출력 뒤 멈춘 잡도 시간초과로 끝나고 그 부분
+    줄이 로그 · 관찰자에 닿음((c)), 시작 실패 코드, `argv[0]` 찾기, `requires` 판정
     (RL34 · RL41 · RL43)."""
-    ran(request, "runner::tests::rw8_", 12)
+    ran(request, "runner::tests::rw8_", 13)
 
 
 @pytest.mark.slow
@@ -59,7 +60,7 @@ def test_rw6_the_runner_side_of_the_supervisor_is_pythons(request):
     """RW6 (b) · 러너 쪽 — 표식 잡만 `rcmw supervise` 로 감쌈, 감독자를 지나도 종료 코드 ·
     시작 실패 코드가 같음, 죽은 감독자의 그룹을 러너가 거둠(첫 SIGTERM + grace), 틀린
     부모의 표지와 플래그, 관찰자 실패(RL43 · RL49 · RL51 · RL52)."""
-    ran(request, "runner::tests::rw6_", 11)
+    ran(request, "runner::tests::rw6_", 12)
 
 
 @pytest.mark.slow

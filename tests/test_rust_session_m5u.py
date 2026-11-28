@@ -1,7 +1,7 @@
 """Rust 세션 폴더 · 보고 큐 · 신원 · 로그 조각의 cargo 시험이 돌고 통과했는지 본다.
 
 M5u PR3 · RW1 · RW2 · RW3 · RW9 · RW31. 래퍼 규칙은 `tests/test_rust_runner_m5u.py` 와
-같다(§7.2 — 접두어마다 「N passed」 ≥ 기대 수).
+같다(§7.2 — 접두어마다 「N passed」 ≥ 그 접두어의 기대 수, 합이 아니다).
 
 여기에는 두 구현이 한 폴더를 함께 보는 시험이 더 있다. 하나는 락이다 — Python 의
 `fcntl.flock` 과 Rust 의 `libc::flock` 이 서로 보인다(RW2 (a)). 다른 하나는 디스크
@@ -25,13 +25,12 @@ from remote_ci_monitor import remote_worker as rw
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
 
-def ran(request, prefixes: tuple[str, ...], expected: int) -> None:
-    total = 0
-    for prefix in prefixes:
+def ran(request, expected: dict[str, int]) -> None:
+    """접두어마다 그 기대 수 이상이 돌고 통과했다. 합으로 세면 한 접두어가 모자라고 다른 접두어가
+    넘칠 때 지나간다(변이 `rs-session-cargo-test-dropped`)."""
+    for prefix, want in expected.items():
         passed, output = rust_tool.cargo_test(prefix, request)
-        assert passed >= 0, f"{prefix} failed\n{output[-3000:]}"
-        total += passed
-    assert total >= expected, f"{prefixes}: {total} passed, expected {expected}"
+        assert passed >= want, f"{prefix}: {passed} passed, expected {want}\n{output[-3000:]}"
 
 
 @pytest.mark.slow
@@ -40,13 +39,15 @@ def test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process(reque
     `_start_valid`), C 로케일 · UTC 의 `ps`, 같은 시작 문자열은 같은 프로세스(Python 과
     같은 한계), 재사용 pid 는 손대지 않음, 「모름」(못 읽는 · 깨진 proc.json, 리더 없는
     그룹, pgid 이상)은 신호 0(RL15 · RL31)."""
-    prefixes = (
-        "ident::tests::rw1_",
-        "ident::tests::rw31_",
-        "session::tests::rl15_",
-        "session::tests::rl31_",
+    ran(
+        request,
+        {
+            "ident::tests::rw1_": 4,
+            "ident::tests::rw31_": 1,
+            "session::tests::rl15_": 3,  # TERM 을 무시하는 그룹에 SIGTERM → grace → SIGKILL
+            "session::tests::rl31_": 4,  # 기록은 맞는데 지금의 `ps` 가 못 읽음
+        },
     )
-    ran(request, prefixes, 4 + 1 + 2 + 3)
 
 
 @pytest.mark.slow
@@ -54,7 +55,14 @@ def test_rw2_session_locks_owners_and_the_sweep(request):
     """RW2 — `flock` 은 다른 프로세스가 쥐면 못 잡고 그 프로세스가 죽으면 풀린다, 락 fd 는
     close-on-exec, 주인 해시는 벡터 `owner_sha` 와 같고 남의 · 주인 없는 폴더는 잠그지도
     판정하지도 않는다, 청소는 오래되고 잠글 수 있는 폴더만(RL38)."""
-    ran(request, ("session::tests::rw2_", "session::tests::rl38_"), 4 + 3)
+    ran(
+        request,
+        {
+            "session::tests::rw2_": 4,
+            "session::tests::rl38_": 3,
+            "outbox::tests::rw2_b_": 2,  # `stream.log` · `outbox.json` 의 fd 도 close-on-exec
+        },
+    )
 
 
 @pytest.mark.slow
@@ -63,15 +71,17 @@ def test_rw3_disk_queue_and_session_files_are_pythons_bytes(request):
     골든을 읽고 같은 바이트로 다시 씀, fsync → rename → 폴더 fsync, 실패는 한 번 말하고
     임시 파일 0, 옛 스냅숏이 새 것을 덮지 않음, 못 읽는 죽은 세션 큐는
     `unreadable-<D>-<id>/` 로, 등록 목록은 오래된 것부터 64개(RL14 · RL44 · GAP1)."""
-    prefixes = (
-        "outbox::tests::rw3_",
-        "outbox::tests::rl14_",
-        "session::tests::rw3_",
-        "session::tests::rl14_",
-        "session::tests::rl44_",
-        "session::tests::gap1_",
+    ran(
+        request,
+        {
+            "outbox::tests::rw3_": 9,
+            "outbox::tests::rl14_": 1,
+            "session::tests::rw3_": 5,
+            "session::tests::rl14_": 1,
+            "session::tests::rl44_": 1,
+            "session::tests::gap1_": 1,
+        },
     )
-    ran(request, prefixes, 9 + 1 + 5 + 1 + 1 + 1)
 
 
 @pytest.mark.slow
@@ -79,7 +89,7 @@ def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속
     센다."""
-    ran(request, ("chunk::tests::rw9_", "outbox::tests::rw9_"), 6 + 2)
+    ran(request, {"chunk::tests::rw9_": 6, "outbox::tests::rw9_": 2})
 
 
 # ── 두 구현이 한 폴더를 함께 본다 ──────────────────────────────────────────────
