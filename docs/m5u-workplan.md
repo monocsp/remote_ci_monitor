@@ -1,8 +1,8 @@
 # M5u 작업 명세: 원격 워커 · 러너 · 감독자를 Rust 로
 
-> 이 문서는 M5u 의 작업 명세 4판(오너 답 반영 · 3라운드 지적 반영)이다. 1판은 plan-lead 가 모은 재료(P1-1)로 썼다. 2판과
-> 3판은 1 · 2라운드 지적으로 고쳤다. 4판은 3라운드 지적과 2026-11-28 결정 페이지의 오너 답으로 고쳤다. 3라운드에서 두
-> 검증자는 HIGH 0 · MED 2 · LOW 3 · 미확인 3 을 냈다(§12). 다루는 것은 원격 워커 프로세스와 그 안에서 잡을 돌리는 러너, 되돌릴
+> 이 문서는 M5u 의 작업 명세 5판이다. 1판은 plan-lead 가 모은 재료(P1-1)로 썼다. 2판과 3판은 1 · 2라운드 지적으로
+> 고쳤다. 4판은 3라운드 지적과 2026-11-28 결정 페이지의 오너 답으로 고쳤고 5판은 4라운드(마지막) 지적으로 고쳤다.
+> 4라운드에서 두 검증자는 HIGH 0 · MED 2 · LOW 4 · 미확인 4 를 냈다(§12). 다루는 것은 원격 워커 프로세스와 그 안에서 잡을 돌리는 러너, 되돌릴
 > 수 없는 잡을 지키는 감독자를 Rust 로 다시 쓰는 일이다.
 >
 > 2026-11-27 오너는 이 세션에서 이렇게 말했다. 원문을 그대로 옮긴다.
@@ -88,8 +88,8 @@ is」). 이 문서에 적힌 「§1.2 의 N」은 아래 목록의 N 번이다.
    워커 머신에 Python 과 rcm 이 남는다. 앞단인 Python 이 `rcmw` 를 exec 하기 때문이다. 오너는 Q5 에서 (a) 형태 A 만을
    골랐다(2026-11-28). 파이썬이 없는 머신(형태 C, 독립 `rcmw run --config`)은 다음 마일스톤이다(결정 363).
 2. Rust 워커의 HTTP 범위. 오너 말은 「지금 구현되어있는거랑 동일한 기능」이다. Python 워커는 `https://` 를
-   받고(`client.py:218`) 3xx 리다이렉트도 따른다(F55). Rust 워커는 `https://` 서버 앞에서 기동 전에 종료 2 로 끝나고 3xx 를
-   따르지 않는다. 까닭은 둘이다. TLS 에는 큰 크레이트 묶음이 필요하다. 리다이렉트를 따르면 Bearer 토큰이 다른 호스트로
+   받고(`client.py:218`) 3xx 리다이렉트도 따른다(F55). Rust 워커는 `https://` 서버 앞에서 기동 전에 종료 2 로 끝나고(§4.4 관문의 셋째 조건, 서버 찾기 전 ·
+   요청 0건) 3xx 를 따르지 않는다. 까닭은 둘이다. TLS 에는 큰 크레이트 묶음이 필요하다. 리다이렉트를 따르면 Bearer 토큰이 다른 호스트로
    간다. 오너 확정 2026-11-28: Q11 (a) + (a1)(결정 377).
 3. Linux 와 x86_64 워커. 오너 말은 「동일한 기능」이다. 이 명세는 macOS arm64 용 `rcmw` 만 내고 다른 플랫폼은 Python
    워커를 계속 쓴다. 필수 체크가 도는 Mac 한 대에는 Linux 증거를 낼 길이 없다(F38 · F39). 오너 확정 2026-11-28: Q8 (d),
@@ -118,7 +118,8 @@ is」). 이 문서에 적힌 「§1.2 의 N」은 아래 목록의 N 번이다.
   (a) 를 골랐다. 형태 A 만 하고 파이썬이 없는 머신은 다음 마일스톤으로 미루는 안이다. 이 차이는 오너가 정한 것이라
   §1.2 의 「요청과 다른 곳」에 새 번호로 넣지 않는다. 요청과의 차이는 이미 §1.2 의 1 이다. 그 결과 PR9, 벡터
   `config_errors`, `toml` 크레이트, Q16, 결정 389 가 이 마일스톤에서 빠졌다(§12 「결정 페이지 답으로 바뀐 것」).
-- 그 밖의 답은 모두 추천과 같다. Q16 은 Q5 가 (a) 라 쓸 일이 없다(오너는 (a) 를 골랐다).
+- 그 밖의 답은 모두 추천과 같다. 오너는 Q16 에서 (a) 를 골랐으나 Q5 (a) 로 PR9 가 빠져
+  해당 없음이다. `toml` 크레이트는 들이지 않는다.
 
 ### 1.3 이미 확정된 것
 
@@ -224,7 +225,7 @@ is」). 이 문서에 적힌 「§1.2 의 N」은 아래 목록의 N 번이다.
 바뀌었고 줄 수는 같다. `__init__.py` 에서는 버전 한 줄이 바뀌었다. 그래서 F1~F49 의 줄 번호는 d07b253 에서도 맞았고 값이
 바뀐 것은 F14 하나였다.
 
-3판에서 다시 확인했다. HEAD 87e4817 의 `src/` · `tests/` 는 핀과 같다. `git diff --stat d07b253 87e4817 -- src tests` 의
+(3판 기록 — 핀 d07b253 기준이며 4판의 핀 1a7b863 에서는 위 문단의 값이 맞다: `DB_VERSION = 27`, 변이 773개.) 3판에서 다시 확인했다. HEAD 87e4817 의 `src/` · `tests/` 는 핀과 같다. `git diff --stat d07b253 87e4817 -- src tests` 의
 출력이 비어 있다. `src/remote_ci_monitor/__init__.py:7` 은 `__version__ = "0.12.0"` 이고 `store.py:88` 은
 `DB_VERSION = 26` 이라서 F14 가 그대로 맞았다. `git diff --stat 9c6de32 d07b253` 은 위 7개 파일에서 29줄을 더하고 23줄을 뺐다.
 그 가운데 `docs/m5tb-workplan.md` 는 10줄이 바뀌고 10줄이 빠져 줄 수가 같다. `__init__.py` 는 1줄이 바뀌고 1줄이 빠졌다. 변이 수는
@@ -384,7 +385,7 @@ F47~F49 는 메인 세션이 2026-11-27 에 읽었다. v0.12.0 을 반영한 뒤
 
 | # | 사실 | 근거 | 설계에 주는 것 |
 |---|---|---|---|
-| F71 | M5t-c PR1 · PR2 가 워커 쪽 와이어에 준 것: (1) `/worker/spec` 라우트가 질의 `pool` 을 `worker_spec_for` 에 넘기고 서버는 프리셋을 그 풀로 거른다(`server.py:6123-6127`). (2) `WorkerClient` 에 속성 `pool`(기본 None)이 생겼고 값이 있을 때만 `GET /worker/spec?pool=<인코딩>` 을 묻는다(`client.py:107-110` · `:158-161`). 1a7b863 에서는 아무도 그 값을 넣지 않는다(`WorkerClient(` 를 부르는 `cli.py:4952` · `remote_worker.py:1427` · `:2429` 가 d07b253 과 같음) — 그래서 Python 워커의 와이어는 아직 그대로다. 값을 채우는 일은 M5t-c PR3 몫으로 남았다(`docs/m5tc-workplan.md` §13 「PR2」 4번). (3) 등록 거절 셋(403 `pair_proof_required` · `pair_proof_invalid`, 409 `pool_mismatch`)은 짝지은 토큰에만 닿는다(F13). (4) DB v27 | 그 줄들 @ 1a7b863, CHANGELOG `[Unreleased]` 「Changed」 | M5t-c PR3 이 Python 워커가 `?pool=` 를 싣게 하면 Python 와이어가 바뀐다 → §4.10 의 골든 재녹화 규칙이 걸린다. Rust 는 그 PR3 뒤 녹화된 골든을 따른다. 짝지은 토큰의 등록 거절은 RW11 의 응답 표에 행으로 넣는다 |
+| F71 | M5t-c PR1 · PR2 가 워커 쪽 와이어에 준 것: (1) `/worker/spec` 라우트가 질의 `pool` 을 `worker_spec_for` 에 넘기고 서버는 프리셋을 그 풀로 거른다(`server.py:6123-6127`). (2) `WorkerClient` 에 속성 `pool`(기본 None)이 생겼고 값이 있을 때만 `GET /worker/spec?pool=<인코딩>` 을 묻는다(`client.py:107-110` · `:158-161`). 1a7b863 에서는 아무도 그 값을 넣지 않는다(`WorkerClient(` 를 부르는 `cli.py:4952` · `remote_worker.py:1427` · `:2429` · `doctor.py:2196` 이 d07b253 과 같음) — 그래서 Python 워커의 와이어는 아직 그대로다. 값을 채우는 일은 M5t-c PR3 몫으로 남았다(`docs/m5tc-workplan.md` §13 「PR2」 4번). (3) 등록 거절 셋(403 `pair_proof_required` · `pair_proof_invalid`, 409 `pool_mismatch`)은 짝지은 토큰에만 닿는다(F13). (4) DB v27 | 그 줄들 @ 1a7b863, CHANGELOG `[Unreleased]` 「Changed」 | M5t-c PR3 이 Python 워커가 `?pool=` 를 싣게 하면 Python 와이어가 바뀐다 → §4.10 의 골든 재녹화 규칙이 걸린다. Rust 는 그 PR3 뒤 녹화된 골든을 따른다. 짝지은 토큰의 등록 거절은 RW11 의 응답 표에 행으로 넣는다 |
 | F72 | M5t-c PR3 의 열린 브랜치(`origin/feat/client-verify-server-before-token` @ `4178506950ff94abf995d2007340f6ff1a2508a5`, 미머지 — 줄 번호는 머지 때 바뀔 수 있어 꼴만 적는다)는 `_worker_config` 의 `if cfg.wants_discovery:` 갈래 첫 줄에서 `pair_secret` 이 없으면 `ConfigError(A1_UNPAIRED_AUTO_WORKER)`(「server = "auto" needs a paired worker — …」)를 낸다(A1 · A3, M5t-c 결정 283 · 315). 짝지은 `auto` 는 그 갈래에서 mDNS 로 `cfg.server` 를 덮지 않고(부모가 넘긴 `RCM_SERVER` 만 받음) 서버 찾기를 `cmd_worker` 로 옮긴다 | `git show origin/feat/client-verify-server-before-token:src/remote_ci_monitor/cli.py`(`_worker_config`, `A1_UNPAIRED_AUTO_WORKER`) | M5u 관문은 그 `if` 앞(= `load_worker_config` 바로 뒤)이라 A1 보다 먼저 돈다. `implementation = "rust"` 인 짝짓지 않은 auto 머신은 M5u 줄을, `python` 이면 A1 줄을 낸다. 둘 다 종료 2 · mDNS 0 · 요청 0. 먼저 두는 까닭: A1 줄이 권하는 「짝짓기」를 해도 Rust 는 짝지은 auto 를 또 거절하므로, 어느 경우든 통하는 고침(`implementation = "python"`)을 먼저 말한다(결정 390) |
 
 ## 4. 설계
@@ -511,7 +512,8 @@ PR6 에서 생긴다(Q3 (a)). `PATH` 는 보지 않는다. 서비스 PATH 에 �
 `implementation = "rust"` 일 때 기동 전에 종료 2 로 끝나고 한 줄을 남기는 경우는 이렇다. 설정이 가리킨
 바이너리(`rust_binary`)가 없거나, 실행 비트가 없거나, 아키텍처가 틀리거나, `--version` 이 `__version__` 과 다를 때다.
 서버가 내준 바이너리(PR6)의 sha256 이 틀리거나, 크기 상한을 넘거나, 캐시 폴더가 0700 이 아니거나 내 소유가 아닐 때도 같다.
-Rust 가 모르는 설정(결정 390, §4.4)도 여기에 든다. 이 검사는 서버 찾기보다 먼저 돈다(§4.4, F64). 어느 경우든 Python 으로 물러나지 않는다(결정 362 · 365).
+Rust 가 모르는 설정, `server` 가 비었거나 `auto` 인 설정(결정 390), `https://` 서버도 여기에 든다. Rust 워커에는 TLS 가
+없어서 `https://` 를 거절한다(결정 377). 이 셋은 §4.4 의 관문이 맡는다. 관문은 서버 찾기보다 먼저 돈다(§4.4, F64). 어느 경우든 Python 으로 물러나지 않는다(결정 362 · 365).
 
 Python 으로 도는 길은 하나뿐이다(Q4 (a)). `rust_binary` 를 주지 않았고 서버가
 `GET /worker/binary/<target>` 에 404 `no_worker_binary` 로 답했을 때다. 이 응답은 서버에 자기 버전의 그 target 바이너리가
@@ -531,8 +533,8 @@ data_dir 를 이어 쓰므로 큐와 고아 판정도 이어진다(RW1 · RW3 �
 
 오너가 고른 형태 A 가 이번 마일스톤의 유일한 실행 형태다(Q5 (a), 2026-11-28). 추천은 (b) 였다(§1.2.1). Python
 `rcm worker` 가 지금처럼 설정을 풀고 검사한다. 그래서 오류 문장과 종료 2 가 그대로다(F23). `implementation = "rust"` 면
-앞단은 서버를 찾기 전에, 그래서 `--check` 와 따라가기 ①보다도 먼저 Rust 가 모르는 설정과 `server = "auto"` 를
-거절한다(결정 390, 아래). 걸리는 것이 없으면 M5q 의 따라가기 ①② 로 서버 버전을 따라간다. 그다음 아래 호출로 같은 PID 를
+앞단은 서버를 찾기 전에, 그래서 `--check` 와 따라가기 ①보다도 먼저 Rust 가 모르는 설정, `server = "auto"`,
+`https://` 서버를 거절한다(결정 390 · 377, 아래). 걸리는 것이 없으면 M5q 의 따라가기 ①② 로 서버 버전을 따라간다. 그다음 아래 호출로 같은 PID 를
 Rust 로 바꾼다.
 
 ```python
@@ -570,16 +572,24 @@ needs a paired worker — …」)을 둔다(F72). M5u 관문은 그 `if` 앞이�
 첫째 조건과 `pair_secret`). 그래서 어느 경우든 통하는 고침인 `implementation = "python"` 을 먼저 말한다. M5t-c PR3 과 M5u
 PR4 가운데 어느 쪽이 먼저 머지되든 나중 쪽이 이 순서를 지킨다(§4.10).
 
-거절 조건은 둘이다. 하나는 `cfg.wants_discovery` 다. `server` 가 비었거나 `auto` 면 참이다. 다른 하나는
-`RUST_REFUSED_KEYS` 에 든 필드가 기본값이 아닌 경우다. 둘 중 하나라도 걸리면 관문이 `ConfigError` 를 낸다. `cmd_worker` 의
-`except ConfigError` 가 그 오류를 받아 `_usage` 로 종료 2 를 낸다(`cli.py:4944-4946`). 남는 줄은 아래 한 줄이다.
+거절 조건은 셋이다. 관문은 아래 순서로 보고 처음 걸린 것 하나만 말한다.
+
+1. `cfg.wants_discovery` 가 참이다. `server` 가 비었거나 `auto` 면 참이다(`config.py:537-539`).
+2. `RUST_REFUSED_KEYS` 에 든 필드가 기본값이 아니다.
+3. `server` 가 `https://` 로 시작한다. 대소문자는 가리지 않는다(`cfg.server.strip().lower().startswith("https://")`).
+   Rust 워커에는 TLS 가 없다(Q11 (a), 결정 377). 그 자리의 `cfg.server` 는 파일이나 `--server` 플래그가 준 값에서 끝의
+   `/` 만 뗀 것이다(`config.py:2023`). 워커 설정은 스킴을 검사하지 않는다. 그래서 Rust 에 `https://` 가 들어오는 길은 하나뿐이고
+   이 조건이 그 길을 막는다.
+
+하나라도 걸리면 관문이 `ConfigError` 를 낸다. `cmd_worker` 의 `except ConfigError` 가 그 오류를 받아 `_usage` 로 종료 2 를
+낸다(`cli.py:4944-4946`). 남는 줄은 아래 한 줄이다.
 
 ```
 rcm: <key> is not supported by the Rust worker yet — use implementation = "python"
 ```
 
 `<key>` 는 첫째 조건이면 `server = "<원래 값>"`, 곧 `server = "auto"` 나 `server = ""` 이다. 둘째 조건이면 그 필드
-이름이다.
+이름이다. 셋째 조건이어도 `server = "<원래 값>"` 이다(예: `server = "https://ci.example:8787"`).
 
 걸렸을 때 mDNS 질의는 0회다. 부모가 넘긴 `RCM_SERVER` 도 읽지 않는다. 확인 질문은 0회, 서버로 가는 요청은 0건이고 토큰을
 쓰지 않는다. `rcm worker --check` 도 같은 줄과 종료 2 로 끝난다. 그 설정은 돌 수 없는 설정이기 때문이다. PR7 의 `--check`
@@ -594,6 +604,9 @@ execve=<가짜>)` 로 실제 `cmd_worker` 흐름을 돈다. 그 전에 `monkeypa
 출처, 곧 `_follow_first` 의 `sys.argv[1:]` 와 exec 꼬리의 `args.follow_argv` 가 같은 값을 본다. `cli.discover` 는 부른
 횟수를 세는 가짜로 바꾸고 그 수가 0 인지 단언한다. 가짜 `execve` 도 0회다(변이 `m5u-gate-after-discovery`). 관문을 지나는
 대조 설정에서는 가짜 `execve` 가 받은 argv 의 `--` 뒤 꼬리가 `_main` 에 준 argv 와 같은지도 본다(RW23).
+`https://` 설정(RW32 (e))도 같은 `cli._main` 흐름으로 돌려 가짜 `execve` 0회와 서버로 가는 요청 0건을 본다. 대조로는
+같은 파일에 `implementation = "python"` 을 둔다. 그 설정을 `load_worker_config` 로 읽어 `refuse_unsupported` 에 넘기고
+아무것도 하지 않는지 본다. Python 은 `https://` 를 받기 때문이다(F55).
 
 잠금 시험은 `dataclasses.fields(WorkerConfig)` 의 이름 집합이 `HANDOFF_KEYS` ∪ `FRONT_KEYS` ∪ `RUST_REFUSED_KEYS` 와
 같은지, 셋이 서로 겹치지 않는지 본다. `FRONT_KEYS` 는 앞단만 쓰고 넘기지도 거절하지도 않는 필드이고
@@ -659,12 +672,40 @@ launchd 가 보는 PID 와 일하는 PID 가 갈린다.
 
 - (a) 드레인 뒤 앞단으로 exec 한다. 앞단은 wheel 을 따라가고 서버가 그 바이너리가 없다고 답하면 Python 워커로
   돈다. 바이너리가 없다는 판정은 서버의 404 `no_worker_binary` 하나뿐이다(§4.3). 이때 아래 한 줄을 남긴다. Python 워커는
-  구현 표식 키를 보내지 않으므로 서버에는 「—」로 보인다(결정 374). 서버가 python 으로 지어내지 않는다. 서버의 `rcm check`
-  는 `worker_binaries_dir` 에 도는 버전이 없으면 경고한다.
+  구현 표식 키를 보내지 않으므로 서버에는 「—」로 보인다(결정 374). 서버가 python 으로 지어내지 않는다.
 
   ```
   no rcmw <버전> for <target> on the server — running the Python worker
   ```
+
+  서버 쪽에서는 `rcm check` 가 경고한다. 그 경고는 서버 머신에서 도는 `rcm check` 가 로컬 서버 설정으로 내는 행
+  하나다. `cmd_check` 는 이미 로컬 서버 설정을 읽어 `local data dir` · `local presets` · `local shelf` 행을
+  낸다(`cli.py:4682-4692`). PR6 은 그 `local_shelf_row` 뒤에 `worker_binaries.local_rcmw_row(cfg)` 를 부르는 한 줄을
+  더한다. 그 함수가 None 을 돌려주면 행을 더하지 않는다.
+
+  `local_rcmw_row` 는 `[server] worker_binaries_dir` 가 없으면 None 이다. 행이 없으므로 Rust 를 쓰지 않는 서버에는 새
+  warn 이 생기지 않는다. 키가 있으면 `SERVED_TARGETS` 의 target 마다 `served_binary(<dir>, __version__, <target>)` 를
+  부른다. `SERVED_TARGETS` 는 배포 target 목록이고 Q8 (d) 에 따라 macOS arm64 하나다(§4.8). `served_binary` 는 라우트
+  `GET /worker/binary/<target>` 가 404 `no_worker_binary` 를 낼지 정하는 바로 그 함수다. 라우트와 행이 같은 함수로
+  판정하므로 둘이 갈리지 않는다. 하나라도 None 이면 행은 아래 첫 줄이고 다 있으면 둘째 줄이다.
+
+  ```
+  ("local rcmw", None, "no rcmw <버전> for <target> in <dir> — Rust workers will run the Python worker")
+  ("local rcmw", True, "<버전> · <target> · <dir>")
+  ```
+
+  warn 은 종료 코드를 바꾸지 않는다. 종료 코드는 `False` 행이 있을 때만 1 이다(`cli.py:4709-4713`). 버전은
+  `rcm check` 를 돈 설치의 `__version__` 이고 행의 글에 적혀 드러난다. 이 행은 로컬 설정의 사실이고 `--server` 가
+  가리키는 서버의 사실이 아니다. `cli.py:4686-4687` 주석과 같은 원칙이다(M5i I4).
+
+  얼린 계약은 건드리지 않는다. `/api/health` 키, `/api/status` 의 `schema_version`, 와이어, 종료 코드, CLI 플래그가
+  그대로다. 더하는 것은 `rcm check` 의 행 이름 `local rcmw` 하나다.
+
+  경고를 내는 방법으로 버린 안은 둘이다. 하나는 `/api/health` 에 그 버전 바이너리가 있는지 알리는 키를 싣고 `cmd_check`
+  가 그 키를 읽는 안이다. 이 안은 `/api/health` 본문(`server.py:5583`)을 바꾸고 health 요청마다 폴더를 본다. 원격
+  `rcm check` 에도 경고가 보인다는 이점은 있으나 얼린 표면이 는다. 다른 하나는 `rcm check` 가
+  `GET /worker/binary/<target>` 를 HEAD 로 묻는 안이다. 서버는 HEAD 를 GET 으로 처리하지만(`server.py:6068-6069`) 그
+  라우트는 워커 토큰을 요구하고 `rcm check` 는 클라이언트 토큰을 가진다(`cli.py:4603`).
 - 버린 안은 그때도 드레인 뒤 종료 2 로 끝내는 것이다. 그러면 그 풀이 `worker_down` 이 되고 머신이 `mac2` 면 필수 체크가
   멈춘다.
 
@@ -757,7 +798,8 @@ Linux 는 §4.8 에서 다룬다.
 이 명세가 더하는 키는 `worker_impl` 하나다(Q9 (a), 결정 374). 요청 순서, 키, 헤더 이름은 골든(§4.1)이 잠근다.
 
 HTTP 규칙은 결정 387 이다. 요청마다 새 TCP 연결을 열고 `Connection: close` 를 단다. 본문은 `Content-Length` 로만 보낸다.
-서버가 chunked 에 411 을 돌려주기 때문이다. 리다이렉트는 따르지 않는다. 기한은 Python 과 같아서 일반 요청 15초, 로그
+서버가 chunked 에 411 을 돌려주기 때문이다. 리다이렉트는 따르지 않는다. `https://` 도 받지 않는다. 그 설정은 Rust 로
+오기 전에 앞단의 관문이 종료 2 로 거절한다(§4.4 의 셋째 조건, Q11 (a)). 기한은 Python 과 같아서 일반 요청 15초, 로그
 60초, 산출물 300초이고 claim 은 `wait_seconds` 를 더한다. 본문은 메모리에 통째로 올리지 않고 흘려 보낸다. 2xx 인데 JSON 이
 아니면 502 로 읽는다(RW11).
 
@@ -870,6 +912,7 @@ HIGH). 또 1판 PR1 의 골든 시험은 Python 도 골든과 같은지 본다. 
 | PR4 | PR3(#296, 열림) | `config.py` | `_WORKER_KEYS` 키 둘 · `WorkerConfig` 필드 둘 · env 둘(`load_worker_config` 의 `RCM_WORKER_TOKEN` 곁) | `pair_secret` 키 · 꼴 검사 |
 | PR4 | PR3(#296, 열림) | `templates/worker.toml` · `examples/worker.toml` | 키 둘 주석 | `pair_secret` 주석 |
 | PR6 | PR1 · PR2(머지됨, 1a7b863) | `server.py` | 라우트 `GET /worker/binary/<target>` 한 곳(`/worker/spec` 라우트 `:6123-6127` 곁) | PR1 `_send_error` · `/pair/*`, PR2 `worker_spec_for` · `/worker/spec` 의 `?pool=` |
+| PR6 | PR3(#296, 열림) | `cli.py` | `cmd_check` 의 로컬 서버 설정 쪽 한 줄(`local_shelf_row` 뒤 `local_rcmw_row`) | `cmd_check` 의 클라이언트 쪽(`_client_for` · 짝지은 클라이언트의 `_identity_row`) |
 | PR6 | PR3(#296, 열림) | `config.py` | 서버 키 `worker_binaries_dir` | 워커 키 `pair_secret` |
 | PR6 · PR7 | PR1 · PR2(머지됨) · PR3 · PR4 · PR5 | `docs/configuration.md` | 키 절 | 짝짓기 키 · 절 |
 | PR7 | PR2(머지됨, 1a7b863) | `remote_workers.py` · `capabilities.py` | `_register_session` 의 두 갈래(`:744` · `:806`) 곁 `worker_impl` 읽기(`_check_pairing` `:700` 뒤) · 메모리 · 머신 문서 키 | 등록의 `_check_pairing`(`:700` · `:813-850`) · 풀 거르기 `spec_pool_for` |
@@ -912,15 +955,16 @@ PR0 의 마지막 커밋은 PLAN.md 를 아래처럼 고친다(E1~E5). 집 관�
 | PR1 | `test/worker-golden-transcripts-and-vectors` | 와이어 · 디스크 골든과 녹화 도구(새 부품 `tests/request_recorder.py` 의 `RequestRecorder` — 중계가 있으면 그 뒤 · 서버 바로 앞, 받는 대로 넘기고 `Content-Length` 가 64 KiB 를 넘는 본문은 들지 않고 길이 · sha256 만, F65 · §4.1 — 와 `tests/worker_golden.py` 정규화 · `allowed.json` 의 `typed_values` · `rust_only_keys`, F68), 공유 벡터(`log_contract` 포함)와 그 Python 시험, 시험 선택기(`RCM_TEST_WORKER_IMPL`, 이 PR 에선 `python` 만 — `rust` 면 「PR4 전」 세션 오류), 골든의 개인정보 검사 시험, 변이 `m5u-golden-allows-any-key` · `m5u-recorder-keeps-large-body` | PR0 머지 | 1 | PR2 | `tests/golden/worker/`(새), `tests/vectors/worker/`(새), `tests/request_recorder.py`(새), `tests/test_request_recorder_m5u.py`(새), `tests/worker_golden.py`(새), `tests/test_worker_golden_m5u.py`(새), `tests/test_worker_vectors_m5u.py`(새), `tools/worker_golden.py`(새) | `tests/conftest.py`(선택기 픽스처), `scripts/mutcheck.py`, `CHANGELOG.md` | PR2 와 순서 무관 | short · `src/` 0줄, 시험과 도구만(`tests/tcp_relay.py` 도 0줄). 다섯 조건 중 해당 없음 |
 | PR2 | `feat/rust-workspace-and-job-supervisor` | `rust/` 작업 공간 · 툴체인 고정 · `Cargo.lock`, `rcmw supervise` 와 `rcmw --version`, pytest 래퍼(빌드 · cargo 시험 · 크레이트 허용 목록 · 빌드 잠금 `rcmw --version` · 릴리스 바이너리에 `RCM_TEST_` 0), 버전 글 잠금(세 값, cargo 없이 — `tests/test_rcmw_version_lock_m5u.py`, F66), `tests/test_rust_supervisor_m5u.py`(감독자 argv 계약 7개를 같은 단언으로 `rcmw supervise` 에 + 훅 2개의 cargo 시험 래퍼, F51 — `test_job_supervisor_m5tb.py` 는 0줄), 건너뛰기 규칙(§4.6), mutcheck `runner="cargo"` + `rs-supervisor-*` 5개 + `m5u-version-lock-skips-cargo-lock`, E6 · E7(Q10 (a)), `CONTRIBUTING.md` 「Releasing」 1단계 문장(세 값) | PR0 머지 · 맥미니 툴체인 설치와 운영 프리셋 `rcm-ci` 고치기(Q7 (a) — 누가 할지는 구현 단계에서 다시 묻는다, 결정 369 비고) | 1 | PR1 | `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/rust-toolchain.toml`, `rust/rcmw/`(새 — `Cargo.toml` · `src/lib.rs` · `src/main.rs` · `src/supervise.rs`), `tests/rust_tool.py`(새), `tests/test_rust_build_m5u.py`(새), `tests/test_rust_deps_m5u.py`(새), `tests/test_rust_supervisor_m5u.py`(새), `tests/test_rcmw_version_lock_m5u.py`(새) | `scripts/mutcheck.py`, `.gitignore`, `AGENTS.md`(`:8` · 검사 명령 줄), `CONTRIBUTING.md`(`:37` · 「Releasing」 1단계), `CHANGELOG.md` | PR1 과 순서 무관 | full · 신호(SIGTERM · SIGKILL · 부모 죽음 감시)와 프로세스 그룹 |
 | PR3 | `feat/rust-runner-and-session-files` | Rust 러너(env · setsid · 신호 마스크 · fd · 펌프 · 64 KiB 자름 · 시간초과 · 취소 · 그룹 거두기 · `rcmw supervise` 로 감싸기 — `test_job_supervisor_m5tb.py` 의 러너 시험에 대응하는 cargo 시험), 도구 찾기 · CLT shim, 프로세스 신원, 세션 폴더 파일(flock · owner · claim · proc · ok_at · outbox · stream, fsync · rename), 로그 조각 — 라이브러리와 cargo 시험, 벡터 · 디스크 골든 대조 | PR1 · PR2 머지 | 2 | — | `rust/rcmw/src/runner.rs`, `tools.rs`, `ident.rs`, `session.rs`, `outbox.rs`, `chunk.rs`(새), `tests/test_rust_runner_m5u.py`(새), `tests/test_rust_session_m5u.py`(새) | `rust/rcmw/src/lib.rs`(`mod` 줄), `tests/vectors/worker/`(벡터 추가), `scripts/mutcheck.py`, `CHANGELOG.md` | PR2 뒤 | full · 신호 · 프로세스 그룹 · 동시성(락) |
-| PR4 | `feat/rust-worker-protocol-loop` | `rcmw run`(넘기기 fd · 모르는 키 종료 2), HTTP 클라이언트(3xx 안 따름 · Q11 (a) + (a1)), 등록 · 세션 · 펜싱 · heartbeat(`seq` · `claims_settled`) · claim · tree 자재화(tar.gz 거절 필터) · 러너 연결 · 로그 오프셋 보내기 · 디스크 큐 · finish · 감시 틱 자기 멈춤 · 닫힌 잡 · 죽은 세션 큐 · 신호, 기동 등록의 버전 409(따라가면 `restart` 로 앞단 exec, 아니면 종료 2 — RL13 · RL32 의 cargo), 다시 실행 장치(결정 393), `worker_impl` 보내기(Q9 (a)), Python 앞단(`implementation` · `rust_binary` 키와 env — `load_worker_config` 의 `RCM_WORKER_TOKEN` 곁, 찾기 · 검사 · 넘기기 · exec argv 꼬리 `args.follow_argv`), 거절 관문(`_worker_config` 안 · `load_worker_config` 바로 뒤 · 서버 찾기 갈래 앞 — M5t-c A1 보다도 앞, F64 · F72) · 세 집합 키 잠금 · 벡터 `handoff_keys`(결정 390), e2e 매트릭스 켜기(선택기 `rust` · `RUST_KNOB_TESTS` · `rust_pending.txt`), 「진짜 Rust」 확인 | PR3 머지. M5t-c 와는 §4.10 의 표와 규칙 | 3 | — | `rust/rcmw/src/http.rs`, `client.rs`, `worker.rs`, `sender.rs`, `watchdog.rs`, `tree.rs`, `tar.rs`, `handoff.rs`, `restart.rs`(새), `src/remote_ci_monitor/worker_launch.py`(새), `tests/test_worker_launch_m5u.py`(새), `tests/test_e2e_worker_impl_m5u.py`(새), `tests/test_rust_worker_m5u.py`(새), `tests/rust_pending.txt`(새) | `rust/rcmw/src/lib.rs` · `main.rs`(`mod` · 하위 명령 줄), `src/remote_ci_monitor/cli.py`(`_worker_config` 의 관문 한 줄 · `cmd_worker` 분기 한 곳), `src/remote_ci_monitor/config.py`(키 둘 · env 둘), `src/remote_ci_monitor/templates/worker.toml` · `examples/worker.toml`(같은 바이트, F59), `tests/conftest.py`(선택기 `rust` · `RUST_KNOB_TESTS`), `tests/test_e2e_worker.py`(`WorkerProc.start` · `kill` 의 확인), `tests/test_e2e_m5n.py`(`M5nWorker.kill` 의 확인), `tests/test_e2e_worker_outbox_m5tb.py`(`WRAPPER` 상수 한 줄), `tests/golden/worker/`(`allowed.json` 의 `rust_only_keys` · 필요하면 재녹화), `tests/vectors/worker/`(`handoff_keys.json` 등), `docs/configuration.md`(키 — 실험 표시), `scripts/mutcheck.py`, `CHANGELOG.md` | PR3 뒤. M5t-c PR3 과 함께 열려 있으면 M5t-c PR3 먼저(§4.10) | full · 와이어 · 동시성 · 재시작 · 신호 · 토큰 |
+| PR4 | `feat/rust-worker-protocol-loop` | `rcmw run`(넘기기 fd · 모르는 키 종료 2), HTTP 클라이언트(3xx 안 따름 · Q11 (a) + (a1)), 등록 · 세션 · 펜싱 · heartbeat(`seq` · `claims_settled`) · claim · tree 자재화(tar.gz 거절 필터) · 러너 연결 · 로그 오프셋 보내기 · 디스크 큐 · finish · 감시 틱 자기 멈춤 · 닫힌 잡 · 죽은 세션 큐 · 신호, 기동 등록의 버전 409(따라가면 `restart` 로 앞단 exec, 아니면 종료 2 — RL13 · RL32 의 cargo), 다시 실행 장치(결정 393), `worker_impl` 보내기(Q9 (a)), Python 앞단(`implementation` · `rust_binary` 키와 env — `load_worker_config` 의 `RCM_WORKER_TOKEN` 곁, 찾기 · 검사 · 넘기기 · exec argv 꼬리 `args.follow_argv`), 거절 관문(`_worker_config` 안 · `load_worker_config` 바로 뒤 · 서버 찾기 갈래 앞 — M5t-c A1 보다도 앞, F64 · F72. 조건 셋: `server` 빈 값 · `auto`, `RUST_REFUSED_KEYS`, `https://` 서버(Q11 (a))) · 세 집합 키 잠금 · 벡터 `handoff_keys`(결정 390), e2e 매트릭스 켜기(선택기 `rust` · `RUST_KNOB_TESTS` · `rust_pending.txt`), 「진짜 Rust」 확인 | PR3 머지. M5t-c 와는 §4.10 의 표와 규칙 | 3 | — | `rust/rcmw/src/http.rs`, `client.rs`, `worker.rs`, `sender.rs`, `watchdog.rs`, `tree.rs`, `tar.rs`, `handoff.rs`, `restart.rs`(새), `src/remote_ci_monitor/worker_launch.py`(새), `tests/test_worker_launch_m5u.py`(새), `tests/test_e2e_worker_impl_m5u.py`(새), `tests/test_rust_worker_m5u.py`(새), `tests/rust_pending.txt`(새) | `rust/rcmw/src/lib.rs` · `main.rs`(`mod` · 하위 명령 줄), `src/remote_ci_monitor/cli.py`(`_worker_config` 의 관문 한 줄 · `cmd_worker` 분기 한 곳), `src/remote_ci_monitor/config.py`(키 둘 · env 둘), `src/remote_ci_monitor/templates/worker.toml` · `examples/worker.toml`(같은 바이트, F59), `tests/conftest.py`(선택기 `rust` · `RUST_KNOB_TESTS`), `tests/test_e2e_worker.py`(`WorkerProc.start` · `kill` 의 확인), `tests/test_e2e_m5n.py`(`M5nWorker.kill` 의 확인), `tests/test_e2e_worker_outbox_m5tb.py`(`WRAPPER` 상수 한 줄), `tests/golden/worker/`(`allowed.json` 의 `rust_only_keys` · 필요하면 재녹화), `tests/vectors/worker/`(`handoff_keys.json` 등), `docs/configuration.md`(키 — 실험 표시), `scripts/mutcheck.py`, `CHANGELOG.md` | PR3 뒤. M5t-c PR3 과 함께 열려 있으면 M5t-c PR3 먼저(§4.10) | full · 와이어 · 동시성 · 재시작 · 신호 · 토큰 |
 | PR5 | `feat/rust-worker-gitref-artifacts-host-drain` | git_ref(미러 · fetch · checkout · `token_file` · 그룹째 시한), 산출물 수집 · 번들 tar · 업로드 · 처분(F50), 호스트 사실 · 능력 보고 · 프로브 · 표본, 드레인 고리(새 claim 0 · 60초 큐 대기 · 300초 창 · `--once` · 고정 · 신호 — 다시 실행 자체는 PR4 의 장치), `rust_pending.txt` 에서 git_ref · 산출물 · 호스트 줄 지움 | PR4 머지 | 4 | — | `rust/rcmw/src/git.rs`, `collect.rs`, `host.rs`, `probe.rs`, `drain.rs`(새), `tests/test_rust_extras_m5u.py`(새) | `rust/rcmw/src/lib.rs` · `worker.rs` · `client.rs`(PR4 owns — 부르는 자리), `tests/rust_pending.txt`(줄 지움), `tests/vectors/worker/`, `scripts/mutcheck.py`, `CHANGELOG.md` | PR4 뒤 | full · 와이어(능력 · 표본) · 재시작(드레인) · 토큰(git 자격) |
-| PR6 | `feat/server-serves-worker-binaries` | `[server] worker_binaries_dir` · `GET /worker/binary/<target>`(없으면 404 `no_worker_binary`) · `SHA256SUMS`(Q3 (a)), 앞단의 바이너리 따라가기(캐시 0700 · 리다이렉트 안 따름 · 크기 상한 · sha256), Q4 (a) 의 길, 서버 `rcm check` 경고, RW21 · RL32 의 e2e(둘째 · 셋째 `test-knobs` 빌드를 `RCM_TEST_BUILD_VERSION` 으로, 워커 env 에서 `RCM_WORKER_RUST_BINARY` 를 뺌 — §4.1), m5q 6개 · RL12-b 의 Rust 대체 시험과 `RUST_REPLACED`, `rust_pending.txt` 비우기와 그 잠금, `release.yml` 의 `rcmw-build` · `rcmw-smoke` 잡과 `github-release` · `pypi` 의 `needs`(결정 391 — Q3 (i)), 배포 target 은 macOS arm64 하나(Q8 (d)), 변이 `m5u-release-ignores-rcmw-smoke` | PR5 머지 | 5 | PR7 | `src/remote_ci_monitor/worker_binaries.py`(새), `tests/test_worker_binaries_m5u.py`(새), `tests/test_e2e_rust_follow_m5u.py`(새), `tests/test_rust_smoke_m5u.py`(새) | `src/remote_ci_monitor/server.py`(라우트 한 곳), `src/remote_ci_monitor/config.py`(서버 키), `src/remote_ci_monitor/worker_launch.py`, `examples/server.toml` · `src/remote_ci_monitor/templates/server.toml`(주석 키, F59), `tests/conftest.py`(`RUST_REPLACED`), `tests/rust_pending.txt`(비움), `tests/test_e2e_worker_impl_m5u.py`, `tests/test_ci_release_workflow.py`, `.github/workflows/release.yml`, `docs/configuration.md`, `scripts/mutcheck.py`, `CHANGELOG.md` | PR7 보다 먼저. M5t-c PR3 과 함께 열려 있으면 그쪽 먼저(§4.10). M5t-c PR1 · PR2 는 머지됨(1a7b863) — 그 base 에서 짓는다 | full · 와이어(새 라우트) · 보안(실행 파일을 내줌 · 받음) · 재시작(드레인 e2e) |
-| PR7 | `feat/worker-impl-check-doctor-guard-docs` | `rcm worker --check` 의 구현 · 바이너리 행(경로 · 버전 · target · sha256 · 격리 속성 · 실행 비트 — 관문을 지난 설정에서만), doctor 의 구현 행, `tools/guard_production.py` 가 `rcmw` 를 알아봄, Q9 (a) 의 서버 쪽(등록 키 읽기 — `_register_session` 안 `_check_pairing` 뒤 · 메모리 · 머신 문서 키 · `rcm machines` 의 「rust」/「—」), 문서(전환 · 되돌리기 · Local Network · 서명 · Rust 가 거절하는 설정 · 3xx), doc-lock 시험 | PR5 머지 | 5 | PR6 | `tests/test_docs_m5u.py`(새), `tests/test_guard_production_rcmw.py`(새), `tests/test_worker_impl_marker_m5u.py`(새) | `src/remote_ci_monitor/cli.py`(`_worker_check` · `_machine_detail`), `src/remote_ci_monitor/doctor.py`, `src/remote_ci_monitor/remote_workers.py`(등록 키 하나 읽기 — `:744` · `:806` 곁), `src/remote_ci_monitor/capabilities.py`(표식 메모리 · 문서 키), `tools/guard_production.py`, `docs/operating.md`, `docs/configuration.md`, `README.md` · `README.ko.md`(워커 절 한 줄, 같은 PR — F70), `scripts/mutcheck.py`, `CHANGELOG.md` | PR6 뒤. M5t-c PR3 · PR4 · PR5 와 함께 열려 있으면 그쪽 먼저(§4.10). M5t-c PR2 는 머지됨 — 그 base 에서 짓는다 | full · 보안(가드 훅) · 와이어(머신 문서 키) |
+| PR6 | `feat/server-serves-worker-binaries` | `[server] worker_binaries_dir` · `GET /worker/binary/<target>`(없으면 404 `no_worker_binary`) · `SHA256SUMS`(Q3 (a)), 앞단의 바이너리 따라가기(캐시 0700 · 리다이렉트 안 따름 · 크기 상한 · sha256), Q4 (a) 의 길, 서버 `rcm check` 경고(로컬 서버 설정 행 `local rcmw` — `worker_binaries.local_rcmw_row`, 라우트 404 와 같은 `served_binary` 판정, §4.5), RW21 · RL32 의 e2e(둘째 · 셋째 `test-knobs` 빌드를 `RCM_TEST_BUILD_VERSION` 으로, 워커 env 에서 `RCM_WORKER_RUST_BINARY` 를 뺌 — §4.1), m5q 6개 · RL12-b 의 Rust 대체 시험과 `RUST_REPLACED`, `rust_pending.txt` 비우기와 그 잠금, `release.yml` 의 `rcmw-build` · `rcmw-smoke` 잡과 `github-release` · `pypi` 의 `needs`(결정 391 — Q3 (i)), 배포 target 은 macOS arm64 하나(Q8 (d)), 변이 `m5u-release-ignores-rcmw-smoke` · `m5u-check-row-ignores-missing-rcmw` | PR5 머지 | 5 | PR7 | `src/remote_ci_monitor/worker_binaries.py`(새), `tests/test_worker_binaries_m5u.py`(새), `tests/test_e2e_rust_follow_m5u.py`(새), `tests/test_rust_smoke_m5u.py`(새) | `src/remote_ci_monitor/server.py`(라우트 한 곳), `src/remote_ci_monitor/cli.py`(`cmd_check` 의 `local_shelf_row` 뒤 한 줄), `src/remote_ci_monitor/config.py`(서버 키), `src/remote_ci_monitor/worker_launch.py`, `examples/server.toml` · `src/remote_ci_monitor/templates/server.toml`(주석 키, F59), `tests/conftest.py`(`RUST_REPLACED`), `tests/rust_pending.txt`(비움), `tests/test_e2e_worker_impl_m5u.py`, `tests/test_ci_release_workflow.py`, `.github/workflows/release.yml`, `docs/configuration.md`, `scripts/mutcheck.py`, `CHANGELOG.md` | PR7 보다 먼저. M5t-c PR3 과 함께 열려 있으면 그쪽 먼저(§4.10). M5t-c PR1 · PR2 는 머지됨(1a7b863) — 그 base 에서 짓는다. `cli.py` 는 M5t-c PR3 과 겹친다(§4.10 표). | full · 와이어(새 라우트) · 보안(실행 파일을 내줌 · 받음) · 재시작(드레인 e2e) |
+| PR7 | `feat/worker-impl-check-doctor-guard-docs` | `rcm worker --check` 의 구현 · 바이너리 행(경로 · 버전 · target · sha256 · 격리 속성 · 실행 비트 — 관문을 지난 설정에서만), doctor 의 구현 행, `tools/guard_production.py` 가 `rcmw` 를 알아봄, Q9 (a) 의 서버 쪽(등록 키 읽기 — `_register_session` 안 `_check_pairing` 뒤 · 메모리 · 머신 문서 키 · `rcm machines` 의 「rust」/「—」), 문서(전환 · 되돌리기 · Local Network · 서명 · Rust 가 거절하는 설정(`https://` 서버 포함) · 3xx), doc-lock 시험 | PR5 머지 | 5 | PR6 | `tests/test_docs_m5u.py`(새), `tests/test_guard_production_rcmw.py`(새), `tests/test_worker_impl_marker_m5u.py`(새) | `src/remote_ci_monitor/cli.py`(`_worker_check` · `_machine_detail`), `src/remote_ci_monitor/doctor.py`, `src/remote_ci_monitor/remote_workers.py`(등록 키 하나 읽기 — `:744` · `:806` 곁), `src/remote_ci_monitor/capabilities.py`(표식 메모리 · 문서 키), `tools/guard_production.py`, `docs/operating.md`, `docs/configuration.md`, `README.md` · `README.ko.md`(워커 절 한 줄, 같은 PR — F70), `scripts/mutcheck.py`, `CHANGELOG.md` | PR6 뒤. M5t-c PR3 · PR4 · PR5 와 함께 열려 있으면 그쪽 먼저(§4.10). M5t-c PR2 는 머지됨 — 그 base 에서 짓는다 | full · 보안(가드 훅) · 와이어(머신 문서 키) |
 | PR8 | `test/m5u-live-acceptance` | 실기: `m5tb_live.sh` 를 Rust 워커로(제품 env), RW29 의 launchd 전환(시험 라벨 · 시험 서버), 보고서 | PR6 · PR7 머지 | 6 | — | `scripts/acceptance/m5u_live.sh`(새), `docs/acceptance/reports/<날짜>-m5u-acceptance.md`(새) | `scripts/acceptance/m5tb_live.sh`(구현 변수 한 곳) | 마지막 | short · `src/` 0줄, 실기 자체가 증명 |
 | 릴리스 | — | 버전은 메인 세션이 정한다 → dev → main(§8) → 태그(RW33 의 스모크). 기본 구현 전환 없음(Q12) | PR8 | — | — | — | — | — | — |
 
 같은 물결 안에서 같은 파일을 owns 로 가진 PR 은 없다. 물결 5 의 PR6 과 PR7 은 `docs/configuration.md` ·
-`scripts/mutcheck.py` · `CHANGELOG.md` 를 shared 로 나눠 쓰고 PR6, PR7 순서로 머지한다. 묶음 경로가 겹치지 않는지는
+`scripts/mutcheck.py` · `CHANGELOG.md` 와 `src/remote_ci_monitor/cli.py`(PR6 은 `cmd_check` 한 줄, PR7 은
+`_worker_check` · `_machine_detail`)를 shared 로 나눠 쓰고 PR6, PR7 순서로 머지한다. 묶음 경로가 겹치지 않는지는
 `tools/dev_batch.py` 로 본다.
 
 PR4 와 PR6 은 `worker_launch.py` 와 `tests/test_e2e_worker_impl_m5u.py` 를 나눠 쓴다. PR4 가 owns 로, PR6 이 shared 로
@@ -946,7 +990,7 @@ PR4 와 PR6 은 `worker_launch.py` 와 `tests/test_e2e_worker_impl_m5u.py` 를 �
 | 8 | M5t-c 와의 겹침(§4.10 표): 함께 열린 짝은 M5t-c 먼저 머지했는지, 나중 쪽이 골든 재녹화 · `RUST_REFUSED_KEYS` · 관문이 A1 보다 앞인 순서를 맞췄는지(§4.10 의 세 경우), §13 문장을 해당 PR 에 적었는지(메인 세션) | — | 5 | [ ] |
 | 9 | PR4 워커 고리 · 409 · 다시 실행 · 앞단 · 거절 목록 · e2e 매트릭스. Rust e2e 시간 기록 | PR4 | 7 | [ ] |
 | 10 | PR5 git_ref · 산출물 · 호스트 · 드레인 고리 | PR5 | 9 | [ ] |
-| 11 | PR6 바이너리 서빙 · 따라가기 · 드레인 e2e · 대체 시험 · `rust_pending.txt` 0 · `release.yml` 빌드와 스모크 | PR6 | 10 | [ ] |
+| 11 | PR6 바이너리 서빙 · 따라가기 · 드레인 e2e · 대체 시험 · `rust_pending.txt` 0 · `release.yml` 빌드와 스모크 · `rcm check` 의 `local rcmw` 행 | PR6 | 10 | [ ] |
 | 12 | PR7 진단 · 가드 · 표식 · 문서 | PR7 | 10 | [ ] |
 | 13 | (뺌 — 오너 Q5 (a), 2026-11-28. 번호만 남김) | — | — | — |
 | 14 | RL 대응표(§7.4) 빈 칸 0 · Rust 변이 대응표(§7.5) 생존 0 확인 | PR2~PR6 | — | [ ] |
@@ -965,7 +1009,8 @@ scenario-author 가 37e7b98 스냅숏으로 쓴 표(`scenarios-RW.md`)에서 지
 을 더했다(§12 의 S 표). 1라운드에서는 RW32~RW35 를 더했다(§12 의 1라운드 표). 2라운드에서는 RW10 · RW20 · RW21 · RW26 ·
 RW32 · RW33 의 글을 고치고 RW12 의 PR 칸을 나눴다(§12 의 2라운드 표). 새 행은 없다. 4판에서는 RW10 · RW11 · RW12 · RW19 ·
 RW20 · RW22 · RW23 · RW24 · RW29 · RW30 · RW32 · RW33 · RW35 의 글을 고쳤다(§12 의 3라운드 표 · 결정 페이지 표). 새 행도 지운
-행도 없다.
+행도 없다. 5판에서는 RW20 과 RW32 의 글을 고쳤다. RW20 (a) 에는 서버 `rcm check` 의 `local rcmw` 행을, RW32 에는 (e)
+`https://` 를 더했다(§12 의 마지막 라운드 표). 이번에도 새 행과 지운 행은 없다.
 
 근거 칸의 F 번호에 문서 이름이 없으면 이 명세 §3 의 사실이다. 「m5tb F59」처럼 이름이 붙은 것은 `docs/m5tb-workplan.md`
 §3 의 사실이다. scenario-author 가 그 문서에서 옮겨 왔다.
@@ -995,7 +1040,7 @@ RW20 · RW22 · RW23 · RW24 · RW29 · RW30 · RW32 · RW33 · RW35 의 글을 
 | RW17 | [축2 · git_ref 자재화] Rust 워커가 git_ref 잡을 받는다: (a) 같은 data_dir 에 Python 이 만든 `mirrors/<repo>/` 가 있다(반대도) (b) 제출 때 확정한 sha 가 force-push 로 사라짐 (c) `[[repos]]` 의 `token_file` 자격, URL 에 박힌 자격 (d) fetch 가 시한을 넘김(`git-remote-https`·자격 헬퍼 같은 손자가 남음) (e) CLT 가 없는 Mac 의 `/usr/bin/git` shim (f) PATH 에 git 이 없음 | (a) 미러를 그대로 이어 쓰고(재클론 0) 제출 때 확정한 sha 의 분리 헤드로 체크아웃한다. (b) `commit_missing`(짧은 sha). (c) 토큰은 서버로 가지 않고 argv·`.git/config`·잡 로그·공개 요약 어디에도 0건, `GIT_TERMINAL_PROMPT=0`. (d) git 을 자기 프로세스 그룹에서 돌려 시한 뒤 그룹째 거둔다(손자 0). `git_failed` 는 구조 인자만 싣는다. (e)(f) shim 은 실행하지 않고 「없음(CLT 필요)」으로 센다 — 설치 대화상자가 안 뜨고 `rcm worker --check` 의 git 행과 같은 판정이다. 근거: `materialize.py` `prepare_git_ref` · `gitops.py` · `runner.py:151-216` · 결정 246 | e2e(로컬 git 원격, `ps`, 파일·로그 검색) + 단위(벡터 `find_tool`) | PR5 |
 | RW18 | [축1·2 · 산출물 · RL22] 프리셋 `artifacts`(glob·한도·`collect_on`)가 있는 잡이 (a) 성공·실패·취소·시간초과 (b) glob 이 한도(max_bytes·max_files)를 넘김·심볼릭 링크·한글 긴 파일명·빈 수집 (c) 업로드가 끊김, 응답이 유실돼 다시 올림, 업로드와 finish 사이에 워커 재시작 (d) 번들 파일이 지워짐 | 모은 파일 집합·`skipped_count`·`reason_code`·처분 `state` 가 Python 과 같고, 번들은 `rcm wait --fetch-artifacts` 가 풀 수 있는 tar(긴 이름·비ASCII·링크 포함, 종료 0)이다. 서버 영수증의 `bundle_sha256` 이 보낸 바이트의 sha256 이고, 재업로드는 멱등(번들 1개)이며, finish 는 업로드 뒤에만 간다. 못 올린 번들은 `failed` + `upload_failed` 이고 `ready` 로 위장하지 않는다(처분은 보내기 직전에 정함). 잡 결과는 산출물과 무관하고 스풀은 재시작 뒤에도 쓰인다. PUT 은 `Content-Length` 로 보낸다. 취소·시간초과는 `cancel_timeout_seconds` 예산 안에서 수집한다. 근거: 결정 275 · m5tb F63 · F50 · `collect.py` | e2e(`artifacts.state`, sha256, 종료 코드) + 단위(수집 · 처분 표) | PR5 |
 | RW19 | [축1 · 호스트 신원·능력·표본] Rust 워커의 등록·능력 보고·heartbeat `host_sample` (a) 같은 머신에서 Python 워커와 번갈아 (b) macOS(`ioreg` 의 `IOPlatformUUID`)·Linux(`/etc/machine-id`, 없으면 `/var/lib/dbus/machine-id`)·둘 다 못 읽음 (c) `requires` 도구·프로브(argv·시한·그룹째 거둠)·`env_passthrough` 누락 (d) 표본이 낡음 | `host_key` = 하드웨어 id 의 sha256 앞 16자(못 읽으면 `worker:<이름>`)가 두 구현에서 같다. 달라지면 같은 머신이 두 호스트로 갈라져 호스트 단위 배치·부하 게이트가 어긋난다. `host` 사실의 키 아홉 개(`os` `os_release` `os_like` `arch` `rosetta` `container` `root` `package_manager` `python`) 중 `python` 은 앞단이 잰 값이며(형태 A 만 — Q5 (a), 결정 375), 값이 없어도 서버·`rcm doctor`·웹 카드가 깨지지 않는다. 능력 보고(`fingerprint`, `presets[*].missing_tools`·`workspace_tools`·`missing_passthrough`, `accept_any`)가 같은 머신의 Python 보고와 같아 `any-capable` 배치와 `/api/status` 의 사유 코드가 안 바뀐다. `host_sample` 의 키·단위가 같고 낡은 표본은 보내지 않는다. 프로브는 `grace_seconds` 안에 끝나고 exec 뒤에 남지 않는다. 근거: 결정 93 · M5f §3.1 · `capability.py` · `capabilities.py:127-159` | 단위(같은 입력, 같은 JSON 대조) + e2e(`/api/status`) | PR5 |
-| RW20 | [축5 · 버전 결합과 서버 올림] 서버는 등록의 `version` 이 자기 `__version__` 과 문자열로 같을 때만 받는다(아니면 409 + `server_version`). 운영은 체크아웃을 `git pull` 하고 서비스를 재시작해 올린다. (a) 서버를 새 버전으로 올렸는데 그 버전의 Rust 바이너리가 없다 / 있다 (b) 바이너리의 `--version` 과 `__version__`, 그리고 릴리스 때 버전을 적는 세 곳 (c) 같은 서버에 Python 워커와 Rust 워커가 섞여 붙는다 | (a) 바이너리가 없을 때(Q4 (a)): 도는 잡은 하나도 `lost` 가 안 되고(드레인), 조용히 멈추지 않으며(서버가 404 `no_worker_binary` 로 답했을 때만 Python 구현으로 같은 서버 버전을 따라가며 한 줄 — 서버의 구현 표식은 「—」. 다른 바이너리 문제는 종료 2 와 무엇을 어디서 받을지 한 줄), 감독자가 되살려도 등록 루프가 안 생기고, `/api/status` 에 워커 down 이 사람 말로 보이고 큐의 잡이 사라지지 않는다. 있을 때는 같은 PID 로 새 바이너리가 이어받고 이전 이미지의 디스크 큐를 등록 전에 보낸다. (b) `__init__.py` 의 `__version__`, `rust/rcmw/Cargo.toml` 의 `version`, `rust/Cargo.lock` 의 `rcmw` 항목 `version` 이 늘 같다 — 셋 중 하나가 어긋난 커밋은 cargo 없이 도는 `tests/test_rcmw_version_lock_m5u.py` 가 막는다(`--locked` 빌드가 실패하기 전에). 빌드한 바이너리의 `--version` 도 같고 등록 `version` 에 그대로 실린다. (c) 구현이 달라도 같은 풀·같은 판정이다. 근거: `remote_workers.py:685-693` · M5q · F56 · F66 | 단위(버전 글 잠금 · 빌드 잠금 — PR2) + e2e(가짜 새 버전 서버: 종료 코드, stderr, 큐 — PR6) | PR2 ((b)) · PR6 ((a) · (c)) |
+| RW20 | [축5 · 버전 결합과 서버 올림] 서버는 등록의 `version` 이 자기 `__version__` 과 문자열로 같을 때만 받는다(아니면 409 + `server_version`). 운영은 체크아웃을 `git pull` 하고 서비스를 재시작해 올린다. (a) 서버를 새 버전으로 올렸는데 그 버전의 Rust 바이너리가 없다 / 있다 — 서버 머신에서 `rcm check` 를 돈 경우 포함 (b) 바이너리의 `--version` 과 `__version__`, 그리고 릴리스 때 버전을 적는 세 곳 (c) 같은 서버에 Python 워커와 Rust 워커가 섞여 붙는다 | (a) 바이너리가 없을 때(Q4 (a)): 도는 잡은 하나도 `lost` 가 안 되고(드레인), 조용히 멈추지 않으며(서버가 404 `no_worker_binary` 로 답했을 때만 Python 구현으로 같은 서버 버전을 따라가며 한 줄 — 서버의 구현 표식은 「—」. 다른 바이너리 문제는 종료 2 와 무엇을 어디서 받을지 한 줄), 감독자가 되살려도 등록 루프가 안 생기고, `/api/status` 에 워커 down 이 사람 말로 보이고 큐의 잡이 사라지지 않는다. 있을 때는 같은 PID 로 새 바이너리가 이어받고 이전 이미지의 디스크 큐를 등록 전에 보낸다. 서버 머신의 `rcm check`(로컬 서버 설정에 `[server] worker_binaries_dir` 가 있을 때)는 바이너리가 없으면 행 `("local rcmw", None, "no rcmw <버전> for <target> in <dir> — Rust workers will run the Python worker")` 하나를 warn 으로 내고 종료 코드는 0 그대로다(warn 은 실패가 아님). 있으면 같은 이름의 ok 행, 키가 없으면 행이 없다. 같은 tmp 폴더에서 라우트의 404 `no_worker_binary` 와 이 warn 이 함께 나고 바이너리를 놓으면 함께 사라진다(둘 다 `worker_binaries.served_binary` 하나로 판정). (b) `__init__.py` 의 `__version__`, `rust/rcmw/Cargo.toml` 의 `version`, `rust/Cargo.lock` 의 `rcmw` 항목 `version` 이 늘 같다 — 셋 중 하나가 어긋난 커밋은 cargo 없이 도는 `tests/test_rcmw_version_lock_m5u.py` 가 막는다(`--locked` 빌드가 실패하기 전에). 빌드한 바이너리의 `--version` 도 같고 등록 `version` 에 그대로 실린다. (c) 구현이 달라도 같은 풀·같은 판정이다. 근거: `remote_workers.py:685-693` · `cli.py:4682-4692` · `:4709-4713` · M5q · F56 · F66 | 단위(버전 글 잠금 · 빌드 잠금 — PR2; `cmd_check` 의 `local rcmw` 행 — 없음 warn · 있음 ok · 키 없음 행 없음 · 종료 0, PR6) + e2e(가짜 새 버전 서버: 종료 코드, stderr, 큐 — PR6) | PR2 ((b)) · PR6 ((a) · (c)) |
 | RW21 | [축5·2 · 드레인과 다시 실행 · M5q ③④ · RL12 · RL13 · RL32] 도는 Rust 워커가 heartbeat 의 `server_version` 이 달라진 것을 듣는다(또는 레인의 재등록이 버전 409, 또는 기동 등록이 버전 409). (a) 잡이 도는 레인이 여럿 (b) 끝난 잡의 보고 큐가 60초 안에 안 빔 (c) 300초 안에 이미 재실행했음 (d) 서버가 원래 버전으로 돌아옴 (e) `--once`·고정(pin)·installed 모드·신호 (f) 기동 409 인데 따라가기가 꺼짐 | 새 claim 0, 받은 잡은 끝까지 돌려 보고하고, 모든 레인이 잡 없이 기다리면 같은 PID 로 넘기기 문서의 `restart` 를 exec 한다: argv `[sys.executable, "-P", "-c", RESTART, *원래 argv]`, env 는 `BOOT_ENV` 다섯을 지우고 `RCM_WORKER_RESTARTED_AT` = 지금(F56, Python 과 같은 바이트). 앞단이 따라간 뒤 서버가 내준 새 바이너리가 새 세션, 이전 세션은 `previous_sessions`. 도는 잡 `lost` 0. (b) 60초 뒤 못 보낸 큐를 디스크에 두고 재실행해 새 이미지가 등록 전에 보낸다. (c) 고리를 막는다(드레인 안 함, 로그 한 줄). (d) 드레인 취소 로그 한 줄 후 레인 재개. (e) `--once` 는 무시하고, 고정·installed 는 드레인 없이 이유 꼬리만 붙이며, 신호가 드레인을 이긴다. (f) 409 메시지와 종료 2(`cli.py:4993-4995` 와 같음). 재실행 실패는 `restart failed` + 종료 1(감독자가 되살림). 측정 프로브가 exec 뒤에 남지 않는다. e2e 는 워커 env 에 `RCM_WORKER_RUST_BINARY` 를 두지 않는다(env 가 따라가기 캐시를 이기므로, §4.3) — 첫 · 둘째 바이너리 모두 서버가 내준 캐시 파일에서 뜨고, 「진짜 Rust」 확인의 기대 경로와 sha256 은 그 캐시 파일의 것이다. 근거: M5q §3.3 · §14 · `remote_worker.py:2390` `_drained` · `cli.py:5024-5034` · F56 | 단위(cargo: 409 · 다시 실행 → PR4, 드레인 상태 기계 · 60초 · 300초 창 · `--once` · 고정 · 신호 → PR5) + e2e(PID 동일, 잡 pid, DB, 재실행 env — 서버가 둘째 버전의 `rcmw` 를 내줘야 해 `RCM_TEST_BUILD_VERSION` 으로 만든 `test-knobs` 빌드 두 벌 → PR6) | PR4 (409 · 다시 실행) · PR5 (드레인 단위) · PR6 (e2e) |
 | RW22 | [축5 · 배포·플랫폼·무결성] 바이너리가 머신에 닿는 길(Q3 (a) — 서버가 내주고 앞단이 따라감) (a) Rust 도구가 없는 머신에서 설치·실행 (b) macOS arm64·macOS x86_64·Linux x86_64·Linux aarch64·그 밖 (c) sha256 불일치·잘린 다운로드·3xx 리다이렉트·남이 쓸 수 있는 캐시 폴더 (d) 틀린 아키텍처·실행 비트 없음 | (a) Python wheel 은 계속 `dependencies = []`, `py3-none-any` 이고 Rust 없이 설치되며 서버는 표준 라이브러리만으로 결정적 wheel 을 조립한다(`test_packaging`·client-wheel 시험 그대로 통과). `implementation` 을 안 준 머신은 Python 워커로 계속 돈다. (b) 플랫폼 판정이 `uname`·Rosetta 와 맞고 맞는 바이너리만 고른다. 배포 target 은 macOS arm64 하나이고 나머지는 목록에 없다(Q8 (d)). (c)(d) 지금의 따라가기와 같은 안전 규칙: sha256 이 틀리면 캐시에 아무것도 안 남고, 리다이렉트를 따르지 않아 토큰이 다른 호스트로 안 새며, 캐시는 `0700`·내 소유일 때만 쓰고, 실패는 사유 한 줄과 기동 전 종료 2 다(Python 으로 물러나지 않음 — Q4 (a) 의 길은 서버가 404 `no_worker_binary` 로 답한 때뿐, 결정 362 · 365). 워커가 traceback 으로 죽지 않는다. 무결성(sha256·크기 상한)과 신뢰 모델(서버가 준 코드를 실행)을 문서가 말하고, PLAN 결정 8 의 「런타임 의존성 0」 이 Q10 (a) 의 문장으로 갱신된다. 근거: `PLAN.md:35` · `:576` · `:650`, `follow.py:12-15` · `clientwheel.py:1-16` · `tests/test_packaging.py:106` · `:186` | 단위(가짜 서버·가짜 캐시) + e2e(이 머신 target) + 문서 잠금 시험 | PR6 |
 | RW23 | [축6 · `rcm worker` 가 Rust 를 띄움 · 설정 넘기기] Python `rcm worker` 가 설정(`worker.toml`, `RCM_WORKER_TOKEN`, `--server --pool --lanes --name --data --once --check --no-follow`, `[[repos]]`, `[host]` 프로브, `implementation`·`rust_binary`)을 읽고 형태 A 로 바이너리에 넘긴다(Q5 (a)) | 토큰이 argv·`ps`·`/proc/<pid>/cmdline`·디스크 경로에 0건이다(`the worker token cannot be passed as a flag` 그대로, 토큰은 환경이나 이름 없는 0600 임시 파일의 상속 fd 로만, Rust 가 읽고 곧바로 닫음). exec argv 는 `[rcmw, "run", "--handoff-fd", "<n>", "--", *args.follow_argv]` 이고 꼬리는 `_main` 이 받은 원래 인자다(`cli.py:6226` — 시험은 `sys.argv` 를 `_main` 에 준 argv 와 같게 고정하고 가짜 `execve` 가 받은 꼬리가 그 argv 와 같은지 본다). 그래서 `ps`·`pgrep -f "worker --server …"` 에 워커로 보인다(F53). `worker.toml` 의 모르는 키·틀린 값은 오늘과 같은 `ConfigError` 문장과 종료 2 다. 첫 SIGTERM·SIGINT 는 도는 잡을 `lost` + `worker stopped` 로 보고하고 종료 0, 두 번째는 즉시 종료 1. 서비스가 보는 PID 가 `rcm worker` 실행 전후로 같다. 설정이 없거나 토큰이 없을 때의 사용법 문장과 종료 2 가 같다. `rcm --version`·`rcm worker --help` 는 바이너리가 없어도 뜬다. `implementation = "rust"` 인데 바이너리가 없음·실행 비트 없음·아키텍처 틀림·버전 다름이면 기동 전 종료 2 와 한 줄이고 Python 으로 물러나지 않는다(결정 362). `server = "auto"` 는 RW32. 근거: `cli.py:4933-5009` `cmd_worker` · `cli.py:6224-6226` · `config.py:1982-2041` `load_worker_config` | e2e(`ps`·fd 목록·종료 코드) + 단위(설정 표 · `cli._main` 의 가짜 `execve` argv) | PR4 |
@@ -1007,7 +1052,7 @@ RW20 · RW22 · RW23 · RW24 · RW29 · RW30 · RW32 · RW33 · RW35 의 글을 
 | RW29 | [축5·8 · macOS 서비스 전환] Mac 의 launchd 워커 서비스를 Python 에서 Rust 로 바꾼다(형태 A 만: 서비스 파일은 그대로 `rcm worker`, 설정만 `implementation = "rust"`). 바이너리는 다운로드(`com.apple.quarantine` 속성)·ad-hoc 서명·서명 없음·새 경로 각각 | (a) 「Local Network」 권한이 exec 뒤에 누구 이름으로 매겨지는지(F45, 지금 —)를 재서 보고서에 적는다. 권한이 없으면 LAN 의 서버로 unicast 가 `EHOSTUNREACH` 이고 서버 큐는 정상으로 보이므로, 전환 절차 문서·`rcm doctor`·첫 등록 실패 로그가 이를 사람 말로 말하고, 한 번 허용 후 재시작하면 등록된다. (b) 격리 속성·서명 없음으로 실행이 거부돼도 같은 방식으로 드러난다(조용한 중단 0). (c) TCC 규칙(`~/Documents`·`Desktop`·`Downloads` 밖의 data_dir)이 그대로다. (d) 전환 전 마지막 heartbeat 와 전환 후 첫 등록 사이에 도는 잡이 `lost` 가 아니다(드레인 뒤 전환). `LIVE_FORBIDDEN`: 운영 워커에서는 시험하지 않는다 — 대역은 별도 launchd 라벨 + 시험 서버(운영 포트 아님) + 시험용 `data_dir`. 근거: `docs/operating.md:63-66` · `:80-87` | 실기 · 시험 서버 + 별도 launchd 라벨(`launchctl` 상태, 서버 로그, `rcm doctor`) (live) | PR8 |
 | RW30 | [축7·3 · 필수 체크가 못 보는 플랫폼] 필수 체크 `rcm/ci` 는 맥미니(arm64 macOS) 한 대에서 돌고 GitHub Actions `ci.yml` 은 머지 조건이 아니다. Linux 의 `/proc/<pid>/stat` 신원·`flock`·`killpg`, x86_64, Rosetta 는 거기서 안 돈다 | 머지 단계 증거 표에 target 마다 「빌드 · RW1 · RW2 · RW8 · RW10 의 실제 실행 증거(잡 번호 또는 로그)」 또는 「미검증」이 적힌다. Q8 (d) 라 증거가 있는 target 은 macOS arm64 하나이고 Linux · x86_64 는 「미검증」이다. 미검증 target 의 바이너리는 `SHA256SUMS`·`worker_binaries_dir` 목록에 없다(앞단이 그 target 에서 `implementation = "rust"` 를 받으면 종료 2 와 한 줄). x86_64 macOS 는 Rosetta 아래의 arm64 빌드로 갈음하지 않고 별도로 적는다. cargo 빌드·시험 시간이 `rcm-ci` 예산(전체 16분 안팎, 시험 하나 20초 상한)에 들어가는지 숫자로 적는다. `RCM_REQUIRE_RUST=1` 인 rcm-ci 에서 cargo 가 없으면 Rust 시험이 skip 이 아니라 실패다. 근거: CLAUDE.md 「필수 체크는 `rcm/ci`」 · `docs/acceptance/reports/2026-11-27-m5tb-acceptance.md:26-27` · `:164` | 단위(`RCM_REQUIRE_RUST` 판정, 목록에서 빠진 target 의 종료 2) + `rcm-ci` 잡 로그 + 머지 전 증거 표 | PR2 (판정) · PR6 (목록) · PR8 (증거 표) |
 | RW31 | [축4 · 신원 한계 · 되돌릴 수 없음] 죽은 세션 D 의 `proc.json` 에 적힌 pid 가 재사용됐고 새 프로세스의 시작 문자열이 우연히 같다(초 단위 `lstart` · 같은 jiffies) — 만들 수 없는 순간이라 벡터로만 | 두 구현이 같은 판정을 낸다: 시작 문자열이 같으면 「같은 프로세스」로 읽는다(Python 과 같은 한계 — Rust 가 더 느슨하지도 더 엄하지도 않다). 문서(`docs/operating.md` 워커 절)가 이 한계를 한 줄로 말한다. 시작 문자열이 다르면 신호 0(RW1). 근거: `remote_worker.py:1127-1132` `_start_valid` · edge-scope 「되돌릴 수 없는 결과는 드물어도 행」 | 단위(벡터 `ident` 의 「같은 시작 문자열」 행을 두 구현이 같게) | PR3 |
-| RW32 | [축6 · Rust 가 아직 모르는 설정 · 결정 379 · 390] `implementation = "rust"` 인데 (a) 설정에 Rust 가 모르는 필드가 기본값이 아닌 채 있다(M5t-c PR3 이 더할 `pair_secret` 이 첫 예) (b) `server` 가 비었거나 `"auto"`(파일 · `--server auto` 플래그 둘 다) — `--check` 와 함께 부른 경우와, M5t-c PR3 의 A1 거절(F72)이 같은 함수에 있는 base 포함 (c) 누가 `WorkerConfig` 에 필드를 더했는데 세 목록 어디에도 넣지 않았다 (d) 넘기기 문서에 Rust 가 모르는 키가 있다 | (a)(b) 관문이 `_worker_config` 안, `load_worker_config` 바로 뒤 · 서버 찾기 갈래(mDNS · 부모가 넘긴 `RCM_SERVER`, `cli.py:4766-4769`) 앞에서 돈다 — 그래서 `--check` 의 확인 질문과 따라가기 ①보다도, M5t-c 의 A1 거절보다도 먼저. 종료 2 와 한 줄 `rcm: <key> is not supported by the Rust worker yet — use implementation = "python"`(`<key>` 는 `server = "auto"` · `server = ""` 또는 필드 이름). 시험은 손으로 만든 `WorkerConfig` 가 아니라 실제 `cmd_worker` 흐름이다: `monkeypatch.setattr(sys, "argv", ["rcm", "worker", "--config", <toml>])` 와 `follow.BOOT_ENV` 이름 지우기 뒤 `cli._main(["worker", "--config", <toml>], follow_enabled=True, execve=<가짜>)`(`_follow_first` 가 `sys.argv[1:]` 를 읽으므로 고정하지 않으면 pytest 의 argv 를 읽는다, `cli.py:6155-6156`; 동적 속성 `discovered_server` 가 달리는 흐름, F64). `discover` 를 부른 횟수 0 · 가짜 `execve` 0회 · 서버로 요청 0건(중계 요청 수 0, 토큰을 쓰지 않음)을 단언한다. 같은 설정에 `implementation = "python"` 이면 관문이 아무것도 안 한다: M5t-c PR3 이 없는 base 에서는 발견 갈래를 타 `discover` 1회(가짜가 빈 목록이면 `worker needs a server` 종료 2), 있는 base 에서는 A1 줄 종료 2 · `discover` 0회. (c) 잠금 시험이 빨갛다: `dataclasses.fields(WorkerConfig)` 의 이름 집합 = `HANDOFF_KEYS` ∪ `FRONT_KEYS` ∪ `RUST_REFUSED_KEYS`, 셋은 서로 겹치지 않음. `implementation` · `rust_binary` · `path` 는 `FRONT_KEYS` 라 거절되지 않는다. (d) Rust 가 기동 전 종료 2(조용히 무시 0). 벡터 `handoff_keys` 를 Python 과 cargo 가 같이 대조. 근거: F61 · F62 · F64 · F72 · `config.py:516-539` · 짝짓기 검증을 건너뛴 채 토큰을 보내는 길은 되돌릴 수 없는 결과(비밀 노출) | 단위(`cli._main` 흐름 · 앞단 표 · 잠금) + cargo(모르는 키) + e2e(종료 코드 · 중계 요청 수) | PR4 |
+| RW32 | [축6 · Rust 가 아직 모르는 설정 · 결정 377 · 379 · 390] `implementation = "rust"` 인데 (a) 설정에 Rust 가 모르는 필드가 기본값이 아닌 채 있다(M5t-c PR3 이 더할 `pair_secret` 이 첫 예) (b) `server` 가 비었거나 `"auto"`(파일 · `--server auto` 플래그 둘 다) — `--check` 와 함께 부른 경우와, M5t-c PR3 의 A1 거절(F72)이 같은 함수에 있는 base 포함 (c) 누가 `WorkerConfig` 에 필드를 더했는데 세 목록 어디에도 넣지 않았다 (d) 넘기기 문서에 Rust 가 모르는 키가 있다 (e) `server` 가 `https://` 로 시작한다(대소문자 섞임 `HTTPS://` 포함, 파일 · `--server` 플래그 둘 다, Q11 (a)) | (a)(b)(e) 관문이 `_worker_config` 안, `load_worker_config` 바로 뒤 · 서버 찾기 갈래(mDNS · 부모가 넘긴 `RCM_SERVER`, `cli.py:4766-4769`) 앞에서 돈다 — 그래서 `--check` 의 확인 질문과 따라가기 ①보다도, M5t-c 의 A1 거절보다도 먼저. 조건은 이 순서로 보고 처음 걸린 하나만 말한다: 빈 값 · `auto`, `RUST_REFUSED_KEYS`, `https://`. 종료 2 와 한 줄 `rcm: <key> is not supported by the Rust worker yet — use implementation = "python"`(`<key>` 는 `server = "auto"` · `server = ""` · `server = "https://…"`(원래 값) 또는 필드 이름). 시험은 손으로 만든 `WorkerConfig` 가 아니라 실제 `cmd_worker` 흐름이다: `monkeypatch.setattr(sys, "argv", ["rcm", "worker", "--config", <toml>])` 와 `follow.BOOT_ENV` 이름 지우기 뒤 `cli._main(["worker", "--config", <toml>], follow_enabled=True, execve=<가짜>)`(`_follow_first` 가 `sys.argv[1:]` 를 읽으므로 고정하지 않으면 pytest 의 argv 를 읽는다, `cli.py:6155-6156`; 동적 속성 `discovered_server` 가 달리는 흐름, F64). `discover` 를 부른 횟수 0 · 가짜 `execve` 0회 · 서버로 요청 0건(중계 연결 · 요청 수 0, 토큰을 쓰지 않음)을 단언한다. 같은 설정에 `implementation = "python"` 이면 관문이 아무것도 안 한다: (b) 는 M5t-c PR3 이 없는 base 에서는 발견 갈래를 타 `discover` 1회(가짜가 빈 목록이면 `worker needs a server` 종료 2), 있는 base 에서는 A1 줄 종료 2 · `discover` 0회; (e) 는 `load_worker_config` 로 읽은 설정을 `refuse_unsupported` 에 넘기면 아무것도 하지 않는다(Python 은 `https://` 를 받는다, F55). `http://` 인 같은 rust 설정은 관문을 지나 가짜 `execve` 1회. (c) 잠금 시험이 빨갛다: `dataclasses.fields(WorkerConfig)` 의 이름 집합 = `HANDOFF_KEYS` ∪ `FRONT_KEYS` ∪ `RUST_REFUSED_KEYS`, 셋은 서로 겹치지 않음. `implementation` · `rust_binary` · `path` 는 `FRONT_KEYS` 라 거절되지 않는다. (d) Rust 가 기동 전 종료 2(조용히 무시 0). 벡터 `handoff_keys` 를 Python 과 cargo 가 같이 대조. 근거: F55 · F61 · F62 · F64 · F72 · `config.py:516-539` · `config.py:2023` · 짝짓기 검증을 건너뛴 채 토큰을 보내는 길은 되돌릴 수 없는 결과(비밀 노출) | 단위(`cli._main` 흐름 · 앞단 표 · 잠금) + cargo(모르는 키) + e2e(종료 코드 · 중계 요청 수) | PR4 |
 | RW33 | [축5 · 배포 바이트 = 시험한 바이트 · 결정 391] 운영자가 받는 `rcmw`(Q3 (a) + (i): 태그 빌드의 Release 자산 → `worker_binaries_dir`)는 rcm-ci 가 시험한 빌드와 다른 머신(GitHub Actions)에서 빌드된다. 스모크가 빨갛다 / 초록이다 | 태그 빌드의 `rcmw-build` 잡이 `rust/rust-toolchain.toml` 의 같은 버전 · `--locked` · `--remap-path-prefix` 로 빌드해 산출물로 올리고, `rcmw-smoke` 잡이 **그 같은 파일**로 `tests/test_rust_smoke_m5u.py`(`--version` = 태그, `supervise` 미시작 125 + 표지, 진짜 서버에 등록 · 성공 잡 하나 · finish, 와이어 골든 대조)를 통과한 뒤에만 `github-release` 가 그 파일을 자산과 `SHA256SUMS` 로 올린다. `rcmw-smoke` 와 `github-release` 의 로그에 그 파일의 sha256 이 있고 같다. 스모크가 빨가면 `github-release` · `pypi` 가 돌지 않는다 — Release 도 wheel 도 0(PLAN 「fail-open 금지」). 바이트에 `/Users/` · `/home/` 0(§8). 근거: F60 · F69 · `.github/workflows/release.yml` | 워크플로 잠금 시험(`tests/test_ci_release_workflow.py` 꼴 — `rcmw-build` → `rcmw-smoke` → `github-release` 순서 · 같은 산출물 이름 · `github-release` 와 `pypi` 의 `needs` 에 `rcmw-smoke`) + 태그 잡 로그(릴리스 때) | PR6 |
 | RW34 | [축1 · 워커 로그 줄 · 결정 392] e2e 가 워커 로그의 글을 단언한다(`orphan #<id>: stopped process group` · `#<id>: no answer from the server for` · `draining: no new claims, restarting when running jobs finish` · `job #<id> still not reported — restarting anyway` · `#<id> log: … retrying` 등, F54) | 그 줄들이 벡터 `log_contract`(id · 글 틀 · Python 출처 `file:line`)에 있다. Python 시험이 출처 함수를 불러 그 틀대로 찍는지, cargo 시험이 Rust 가 같은 바이트로 찍는지 본다. Rust 판 e2e 매트릭스가 같은 단언을 그대로 통과한다(RW26). 근거: F54 | 단위(벡터, 두 구현) + e2e 매트릭스 | PR1 (벡터) · PR4 · PR5 (Rust) |
 | RW35 | [축1 · 서버가 아는 구현 · 결정 374] Rust 워커와 Python 워커가 같은 서버에 붙는다. 옛 서버(키를 모름)에 Rust 워커가 붙는다. 같은 이름으로 Rust 프로세스 뒤에 Python 프로세스가 등록한다(반대도). 값이 `"rust"` · `"python"` 밖의 문자열 · 숫자 · 64자 넘음. 등록이 `_check_pairing` 에서 거절된다(짝지은 토큰 · 증명 없음) | 토큰 있는 머신 문서의 그 머신 항목과 `rcm machines --machine <id>` 에 Rust 워커는 `worker_impl: "rust"` · 「rust」, Python 워커는 키 없음 · 「—」(python 으로 지어내지 않음). 등록마다 값을 바꿔 앞 프로세스 값을 물려받지 않는다. 틀린 값은 없음. 거절된 등록은 표식을 남기지 않는다(읽기는 `_check_pairing` 뒤의 `_register_session` 안, `remote_workers.py:700` · `:744` · `:806`). 토큰 없는 머신 문서의 키 집합(`MACHINE_KEYS`)과 호스트 사실 아홉 키 · `HOST_KEYS == HOST_FACT_KEYS` 잠금은 그대로. 옛 서버는 키를 버리고 등록은 그대로 된다. 근거: F52 · F13 | 단위(서버 등록 본문 표) + e2e(`rcm machines --machine build-02 --json`) | PR4 (보냄) · PR7 (서버) |
@@ -1177,6 +1222,8 @@ e2e 를 다시 도는 것이다. cargo 는 `rl<N>_` 이름의 cargo 시험이다
 | `m5u-gate-after-discovery` | `_worker_config` 의 관문 한 줄을 발견 갈래(`if cfg.wants_discovery:`) 뒤로 옮김 | `test_worker_launch_m5u.py` RW32 (b) — `cli._main` 흐름에서, M5t-c PR3 이 없는 base 면 `discover` 호출 1회, 있는 base 면 M5u 줄 대신 A1 줄 | PR4 |
 | `m5u-version-lock-skips-cargo-lock` | `version_mismatches` 가 `rust/Cargo.lock` 의 `rcmw` 항목을 안 봄 | `test_rcmw_version_lock_m5u.py` RW20 (b) — lock 만 틀린 tmp 트리 | PR2 |
 | `m5u-release-ignores-rcmw-smoke` | `release.yml` 의 `github-release` `needs` 에서 `rcmw-smoke` 를 뺌 | `test_ci_release_workflow.py` RW33 | PR6 |
+| `m5u-gate-allows-https` | `refuse_unsupported` 의 셋째 조건(`https://`)을 뺌 | `test_worker_launch_m5u.py` RW32 (e) — 가짜 `execve` 1회 · 한 줄 없음 | PR4 |
+| `m5u-check-row-ignores-missing-rcmw` | `local_rcmw_row` 가 `served_binary` 가 None 이어도 ok 행을 냄 | `test_worker_binaries_m5u.py` RW20 (a) — warn 행 없음 | PR6 |
 
 ## 8. 개인정보 점검 (dev 에서 main 으로 가는 릴리스 PR 때)
 
@@ -1236,7 +1283,7 @@ e2e 를 다시 도는 것이다. cargo 는 `rl<N>_` 이름의 cargo 시험이다
 | 362 | 구현 선택 | `implementation`(기본 `python`) · `rust_binary` 키와 env `RCM_WORKER_IMPLEMENTATION` · `RCM_WORKER_RUST_BINARY`, PATH 안 봄. 바이너리 · 설정 문제는 기동 전 종료 2(§4.3 의 목록), Python 으로 도는 길은 365 하나. 시험 선택기 `RCM_TEST_WORKER_IMPL` 은 tests 만. 키 · env 이름은 머지 뒤 얼린다 | 확정(2026-11-28 · Q13 (a)) | — |
 | 363 | 실행 형태 | 형태 A 만: Python `rcm worker` 가 설정을 풀고 같은 PID 로 `rcmw` 를 exec(exec 꼬리는 `args.follow_argv`). 독립 `rcmw run --config`(형태 C)와 파이썬이 없는 머신은 다음 마일스톤. 추천 (b)(PR9 에서 형태 C 의 `run` 을 더함)와 다른 답이라 PR9 · 벡터 `config_errors` · `toml` 크레이트 · Q16 이 빠졌다(§12) | 확정(2026-11-28 · Q5 (a), 추천 (b) 와 다름) | §1.2 의 1 |
 | 364 | 배포 채널 | 서버가 `[server] worker_binaries_dir` 의 자기 버전 바이너리를 `GET /worker/binary/<target>` 로 내주고 앞단이 따라감. 폴더는 운영자가 릴리스 자산이나 `cargo build` 로 채움. 버린 안: 머신마다 사람이 놓음(따라가기 없음), 머신마다 `cargo build`(툴체인 필요) | 확정(2026-11-28 · Q3 (a)) | — |
-| 365 | 도중 버전 변경에 바이너리 없음 | 서버가 404 `no_worker_binary` 로 답하면 드레인 뒤 앞단이 Python 워커로 계속, 한 줄 + 서버 `rcm check` 경고, 서버의 표식은 「—」. 「없음」은 그 404 하나로만 안다. 다른 바이너리 문제는 모두 종료 2. 버린 안: 그때도 종료 2(그 머신이 down, `mac2` 면 rcm-ci 가 멈춤) | 확정(2026-11-28 · Q4 (a)) | — |
+| 365 | 도중 버전 변경에 바이너리 없음 | 서버가 404 `no_worker_binary` 로 답하면 드레인 뒤 앞단이 Python 워커로 계속, 한 줄 + 서버 `rcm check` 경고, 서버의 표식은 「—」. 「없음」은 그 404 하나로만 안다. 다른 바이너리 문제는 모두 종료 2. 경고는 서버 머신 `rcm check` 의 로컬 서버 설정 행 `local rcmw`(warn, 종료 코드 그대로) — `worker_binaries.local_rcmw_row` 가 라우트 404 와 같은 `served_binary` 로 판정(PR6, RW20 (a)). 얼린 계약(`/api/health` 키 · `/api/status` `schema_version` · 와이어)은 안 건드림. 버린 안: 그때도 종료 2(그 머신이 down, `mac2` 면 rcm-ci 가 멈춤); 경고를 `/api/health` 키로(얼린 표면이 늚); `rcm check` 가 라우트를 HEAD 로 물음(워커 토큰이 없음) | 확정(2026-11-28 · Q4 (a)) | — |
 | 366 | 서명 · 격리 | ad-hoc 서명, 공증 없음, 브라우저로 받은 경우의 `xattr` 안내. 격리 속성이 안 붙는지는 PR8 에서 잼 | 추천 | — |
 | 367 | Cargo 자리와 도구 사슬 | `rust/` 작업 공간 · `rust/rcmw/` · `rust-toolchain.toml` 한 버전 · `Cargo.lock` 커밋 · `--locked`. 버전 잠금은 세 값(`__version__` · `rust/rcmw/Cargo.toml` · `Cargo.lock` 의 `rcmw` 항목)을 cargo 없이 대조하는 글 잠금 + `rcmw --version` 빌드 잠금, CONTRIBUTING 「Releasing」 1단계가 셋을 함께 올림(F66). 버린 안: build.rs 가 `__init__.py` 를 읽어 버전을 넣음(새 장치, `Cargo.toml` 버전이 거짓이 됨) | 추천 | — |
 | 368 | 크레이트 허용 목록 | `libc` · `serde` · `serde_json` · `sha2` · `miniz_oxide`(+ 전이 의존성), tar · HTTP 는 직접 씀. HMAC(Q2 (a))과 TOML(Q5 (a))은 필요 없다. 버린 안: `tar` · `flate2` 를 더함(면적 늚), `libc` 만(직접 쓰는 양이 큼) | 확정(2026-11-28 · Q6 (a)) | — |
@@ -1248,7 +1295,7 @@ e2e 를 다시 도는 것이다. cargo 는 `rl<N>_` 이름의 cargo 시험이다
 | 374 | 구현 표식 | Rust 만 보내는 등록 최상위 키 `worker_impl`(PR4). 서버(PR7)는 `_register_session` 에서(`_check_pairing` 뒤, `remote_workers.py:700` · `:744` · `:806`) 읽어 메모리에 두고 토큰 있는 머신 문서 · `rcm machines` 에 「rust」/「—」. Python 워커 · 호스트 사실 · 잠금 시험 · DB · `/api/status` 안 바뀜. 버린 안: 등록 키 + DB 칸 + `/api/status`(DB 버전을 올림), 안 함(증거가 실행 파일 검사뿐) | 확정(2026-11-28 · Q9 (a)) | — |
 | 375 | `host.python` | 앞단이 잰 값(형태 A 만 — Q5 (a)). 서버는 `null` 도 받는다(`capabilities.py:147-159`) | 추천 | — |
 | 376 | 공개 요약의 `error` 클래스 이름 | Python 예외 클래스 이름을 errno 대응표로 그대로(벡터 `error_class`) — 요약 문구 안 바뀜 | 추천 | — |
-| 377 | Rust 워커의 HTTP 범위 | `https://` 면 `implementation = "rust"` 기동 전 종료 2 와 한 줄, 3xx 는 따르지 않고 백오프 + 한 줄(Python 은 둘 다 됨, F55). 버린 안: `rustls` 계열 크레이트 + 3xx 따름(면적 큼, 토큰이 다른 호스트로), 시스템 TLS(플랫폼마다 다름), 같은 호스트 GET 만 따름 | 확정(2026-11-28 · Q11 (a) + (a1)) | §1.2 의 2 |
+| 377 | Rust 워커의 HTTP 범위 | `https://` 면 `implementation = "rust"` 기동 전 종료 2 와 한 줄 — 관문 `refuse_unsupported` 의 셋째 조건(§4.4, 서버 찾기 전 · mDNS 0 · 요청 0, PR4, RW32 (e), 변이 `m5u-gate-allows-https`). 3xx 는 따르지 않고 백오프 + 한 줄(Python 은 둘 다 됨, F55). 버린 안: `rustls` 계열 크레이트 + 3xx 따름(면적 큼, 토큰이 다른 호스트로), 시스템 TLS(플랫폼마다 다름), 같은 호스트 GET 만 따름 | 확정(2026-11-28 · Q11 (a) + (a1)) | §1.2 의 2 |
 | 378 | 기본 구현 전환 시점 | M5u 에서는 안 바꿈. 맥미니 `mac2` 를 Rust 로 일정 기간(예 2주) 돌린 뒤 따로 정함. 버린 안: M5u 릴리스에서 기본을 rust 로, 영영 선택으로 | 확정(2026-11-28 · Q12 (a)) | §1.2 의 4 |
 | 379 | M5t-c 와 순서 · 이식 범위 | Rust 는 M5t-c 의 워커 쪽 짝짓기 확인 고리를 옮기지 않는다(다음 마일스톤). 장치(골든 = PR1, 키 잠금 = PR4)가 생긴 뒤 머지하는 쪽이 골든 · 거절 목록을 맞춘다. 파일이 겹치는 짝이 함께 열리면 M5t-c 먼저(§4.10). 2026-11-28: M5t-c PR1 · PR2 머지됨(1a7b863), PR3 은 #296 검증 중 → 세 경우 표의 첫 줄이 될 전망. 버린 안: M5u 가 옮김(PR10), M5t-c 를 M5u 뒤로 | 확정(2026-11-28 · Q2 (a)) | §1.2 의 7 |
 | 380 | 서버 로컬 레인 | Python `runner.run_job` · `job_supervisor.py` 그대로. 버린 안: 표식 잡만 `rcmw supervise` 로 감쌈, 로컬 레인 잡을 `rcmw` 로(IPC) | 확정(2026-11-28 · Q17 (a)) | §1.2 의 5 |
@@ -1260,8 +1307,8 @@ e2e 를 다시 도는 것이다. cargo 는 `rl<N>_` 이름의 cargo 시험이다
 | 386 | PR 별 lane | §5 의 lane 칸 그대로 — PR1 · PR8 short, PR2~PR7 full. 버린 안: 모두 full, PR4 · PR5 · PR6 만 full | 확정(2026-11-28 · Q1 (a)) | — |
 | 387 | HTTP 연결 | 요청마다 새 연결 · `Connection: close` · `Content-Length` · 3xx 안 따름(377) · Python 과 같은 기한 | 추천 | — |
 | 388 | 설정 넘기기(형태 A) | 이름 없는 0600 임시 파일의 상속 fd 에 JSON 한 문서(토큰 · `HANDOFF_KEYS` · `restart` 포함), argv 는 fd 번호와 원래 argv 꼬리 `args.follow_argv`(토큰 없음), Rust 가 읽고 닫음. 버린 안: 파이프(exec 전 막힘), argv · env 로 설정(노출 · 길이) | 추천 | — |
-| 389 | 독립 실행의 TOML | Q5 (a) 로 해당 없음(오너는 Q16 에서 (a) 를 고름) | 확정(2026-11-28 · Q16 (a), 해당 없음) | — |
-| 390 | 넘기기 키 잠금 · Rust 가 모르는 설정 | Q2 (a) 의 장치. `WorkerConfig` 필드 = `HANDOFF_KEYS` ∪ `FRONT_KEYS` ∪ `RUST_REFUSED_KEYS`(서로 겹치지 않음) 잠금, Rust 쪽 목록은 벡터 `handoff_keys`. 관문은 `_worker_config` 안 · `load_worker_config` 바로 뒤 · 서버 찾기 갈래 앞(F64) — M5t-c PR3 의 A1 거절(그 갈래의 첫 줄, F72)보다도 먼저: 거절 목록의 필드가 기본값이 아니거나 `server` 가 비었거나 `auto` 면 종료 2 와 한 줄, mDNS 질의 0 · 요청 0건. Rust 는 모르는 넘기기 키에 종료 2. 버린 안: 모르는 키를 Rust 가 무시(짝짓기 검증 없이 토큰을 보냄), 관문이 `discovered_server` 를 읽음(발견이 이미 돔), 관문을 A1 뒤에(짝짓기를 권한 뒤에도 Rust 가 짝지은 auto 를 또 막음) | 확정(2026-11-28 · Q2 (a)) | §1.2 의 7 |
+| 389 | 독립 실행의 TOML | 오너는 Q16 에서 (a) 를 골랐으나 Q5 (a) 로 PR9 가 빠져 해당 없음 — `toml` 크레이트는 들이지 않는다 | 확정(2026-11-28 · Q16 (a) 를 고름, 해당 없음) | — |
+| 390 | 넘기기 키 잠금 · Rust 가 모르는 설정 | Q2 (a) 의 장치. `WorkerConfig` 필드 = `HANDOFF_KEYS` ∪ `FRONT_KEYS` ∪ `RUST_REFUSED_KEYS`(서로 겹치지 않음) 잠금, Rust 쪽 목록은 벡터 `handoff_keys`. 관문은 `_worker_config` 안 · `load_worker_config` 바로 뒤 · 서버 찾기 갈래 앞(F64) — M5t-c PR3 의 A1 거절(그 갈래의 첫 줄, F72)보다도 먼저: `server` 가 비었거나 `auto` 이거나, 거절 목록의 필드가 기본값이 아니거나, `server` 가 `https://` 면(결정 377) 종료 2 와 한 줄(처음 걸린 하나), mDNS 질의 0 · 요청 0건. Rust 는 모르는 넘기기 키에 종료 2. 버린 안: 모르는 키를 Rust 가 무시(짝짓기 검증 없이 토큰을 보냄), 관문이 `discovered_server` 를 읽음(발견이 이미 돔), 관문을 A1 뒤에(짝짓기를 권한 뒤에도 Rust 가 짝지은 auto 를 또 막음) | 확정(2026-11-28 · Q2 (a)) | §1.2 의 7 |
 | 391 | 배포 바이트 = 스모크한 바이트 | `rcmw-build` → `rcmw-smoke`(같은 산출물) → `github-release` 가 그 파일을 올림, `github-release` · `pypi` 의 `needs` 에 `rcmw-smoke`(스모크가 빨가면 wheel 도 안 나감 — fail-open 금지, F69). 버린 안: wheel 만 나감(i′), 맥미니 빌드 + 손 업로드(ii), 재현 빌드를 기대(macOS 빌드의 바이트 같음을 잰 적 없음) | 확정(2026-11-28 · Q3 (i)) | — |
 | 392 | 워커 로그 줄 계약 | e2e 가 단언하는 워커 로그 줄을 벡터 `log_contract` 로, 두 구현이 같은 바이트. Rust 판 teardown 은 `panicked at` 0 | 추천 | — |
 | 393 | 409 · 드레인 뒤 다시 실행 | 앞단이 넘기기 문서 `restart` 에 argv(`[sys.executable, "-P", "-c", RESTART, *args.follow_argv]` — `follow.restart_via_installed` 와 같은 출처, `cli.py:5029`) · 지울 env · 시각 env 를 싣고 Rust 는 그대로 exec. 기동 409 는 따라가면 exec, 아니면 메시지와 종료 2. 버린 안: Rust 가 인터프리터를 찾음(서비스 PATH 에 따라 다른 Python), Rust 가 자기를 내려받음(결정 382 · 364) | 추천 | — |
@@ -1311,14 +1358,28 @@ Q16 이다.
 | Q12 | (a) | 같음 | 378 |
 | Q13 | (a) | 같음 | 362 · 384 |
 | Q14 | 답함(메인 세션의 운영 읽기, F47~F49) | — | — |
-| Q16 | (a) — Q5 (a) 로 해당 없음(오너는 (a) 를 고름) | 같음 | 389 |
+| Q16 | (a) — 오너는 (a) 를 골랐으나 Q5 (a) 로 PR9 가 빠져 해당 없음. `toml` 크레이트는 들이지 않는다 | 같음 | 389 |
 | Q17 | (a) | 같음 | 380 |
 | Q18 | (a) | 같음 | 361 |
 
 ## 12. 격리 반박에서 바뀐 것
 
-4판은 3라운드 지적과 2026-11-28 결정 페이지의 답, 그리고 기준 sha 의 갱신을 아래 세 표처럼 반영했다. id 규칙은 아래
-1라운드 표와 같다. 「결정」 칸은 4판 번호다.
+5판은 4라운드(마지막) 지적을 아래 첫 표처럼 반영했다. 4판은 3라운드 지적과 2026-11-28 결정 페이지의 답, 그리고 기준
+sha 의 갱신을 그 뒤의 세 표처럼 반영했다. id 규칙은 아래 1라운드 표와 같다. 「결정」 칸은 4판 번호다. 5판에서 더한 결정
+번호는 없다(360~393 그대로).
+
+**마지막 라운드(4라운드).** 두 검증자는 HIGH 0 · MED 2 · LOW 4 · 미확인 4 를 냈다. 오너 답 접기, PR9 빼기, 3라운드 MED
+둘, 핀 1a7b863 은 두 검증자 모두 닫혔다고 확인했다. 검증자 1 의 LOW 셋 가운데 둘은 메인 세션이 커밋 전에 고쳤다. §3 머리
+3판 기록 문단의 4판 값 괄호와 F71 호출자 목록의 `doctor.py:2196` 이다. 남은 하나(Q16 표기)는 검증자 2 의 LOW 와 같아
+한 행으로 묶었다.
+
+| id | 등급 | 4판 | 5판 | 결정 |
+|---|---|---|---|---|
+| V2-1 | MED | Q11 (a) 의 「`https://` 면 기동 전 종료 2 와 한 줄」 이 §1.2 의 2 와 결정 377 에만 있고 관문(§4.4 의 두 조건), §4.3 의 종료 2 목록, §4.7 HTTP 규칙, RW 행에 없음 | 관문 `refuse_unsupported` 의 셋째 조건(대소문자 무관 `https://`, 서버 찾기 전 · mDNS 0 · 요청 0, 같은 한 줄 꼴). §4.3 목록 · §4.4 · §4.7 · §1.2 의 2 · PR4 · PR7 내용 칸, RW32 (e), 변이 `m5u-gate-allows-https`(PR4) | 377 · 390 |
+| V2-2 | MED | Q4 (a) 의 「서버 `rcm check` 경고」 를 맡은 파일 · 시험 없음, `rcm check` 는 클라이언트 명령이라 무엇이 경고를 먹이는지 없음 | 서버 머신 `rcm check` 의 로컬 서버 설정 행 `local rcmw`(`cli.py:4682-4692` 의 `local …` 행 곁) — `worker_binaries.local_rcmw_row` 가 라우트 404 와 같은 `served_binary` 로 판정, warn 이라 종료 코드 그대로, 얼린 계약 안 건드림. PR6 shared 에 `cli.py`, §4.10 겹침 표 행, RW20 (a) 단언, 변이 `m5u-check-row-ignores-missing-rcmw`. 버린 안: `/api/health` 키 · HEAD 로 라우트 묻기 | 365 |
+| V2-3 · V1 | LOW · LOW | 결정 389 · Q16 답이 「(a)」 와 「해당 없음」 을 함께 적어 `toml` 허용으로 읽힐 수 있음 | 「오너는 (a) 를 골랐으나 Q5 (a) 로 PR9 가 빠져 해당 없음 — `toml` 크레이트는 들이지 않는다」(§1.2.1 · §11 389 · §11.1 답 표) | 389 |
+
+미확인 넷은 검증자가 열지 않은 범위라서 고칠 것이 없고 표에 넣지 않았다.
 
 **3라운드.** 두 검증자는 HIGH 0 · MED 2 · LOW 3 · 미확인 3 을 냈다. 검증자 1 의 요약 줄은 low=4 라고 적었지만 지적
 목록에 있는 LOW 는 #3 · #4 · #5 셋이다. 검증자 2 의 MED #1 은 검증자 1 의 LOW #3 과 같은 결함이라 한 행으로 묶었다.
