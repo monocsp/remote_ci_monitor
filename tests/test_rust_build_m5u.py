@@ -9,12 +9,14 @@ rcm/ci 는 pytest 안에서 cargo 를 돌린다(결정 369 · Q7 (a)). 이 모�
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 import time
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +107,55 @@ def test_rw30_cargo_and_the_tests_use_one_target_folder(monkeypatch, value):
     folder = rust_tool.target_dir()
     assert folder.is_absolute() and "~" not in folder.parts, folder
     assert (seen.get("env") or {}).get("CARGO_TARGET_DIR") == str(folder), seen.get("env")
+
+
+def _load_mutcheck():
+    path = ROOT / "scripts" / "mutcheck.py"
+    spec = importlib.util.spec_from_file_location("mutcheck_rust_under_test", path)
+    assert spec is not None and spec.loader is not None, path
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("runner", ["cargo", "pytest"])
+def test_rw27_mutcheck_runs_every_cargo_command_under_the_toolchain_pin(
+    monkeypatch, tmp_path, runner
+):
+    """P3 1라운드 LOW — rustup 은 cwd 에서 위로 `rust-toolchain.toml` 을 찾는다. 사본 뿌리에서
+    `--manifest-path rust/Cargo.toml` 로 부르면 핀(`rust/rust-toolchain.toml`)을 지나쳐 기본
+    툴체인이 돈다. mutcheck 의 cargo 호출(cargo 러너의 대조군 · 변이 · `--list`, `.rs` 변이의
+    컴파일 확인)은 모두 `<사본>/rust` 에서 돈다."""
+    mc = _load_mutcheck()
+    project = tmp_path / "proj"
+    (project / "rust").mkdir(parents=True)
+    (project / "rust" / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
+    (project / "rust" / "x.rs").write_text("fn f() { OLD }\n")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    monkeypatch.setattr(mc, "ROOT", project)
+    monkeypatch.setattr(mc.shutil, "which", lambda name, path=None: f"/fake/bin/{name}")
+    cargo_cwds: list[Path] = []
+    runs = iter([0, 1])
+
+    def fake_pytest(cmd, cwd, env=None):
+        if cmd[0] == "/fake/bin/cargo":
+            cargo_cwds.append(Path(cwd))
+        return next(runs), 0.1, ""
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "/fake/bin/cargo":
+            cargo_cwds.append(Path(kwargs["cwd"]))
+        return subprocess.CompletedProcess(cmd, 0, "x::y: test\n", "")
+
+    monkeypatch.setattr(mc, "_pytest", fake_pytest)
+    monkeypatch.setattr(mc.subprocess, "run", fake_run)
+    m = mc.Mutant(name="x", path="rust/x.rs", old="OLD", new="NEW", tests=("x::",), runner=runner)
+    ok, info = mc._run_in_copy(m, copy, dict(os.environ))
+    assert ok, info
+    assert cargo_cwds, "no cargo command was run"
+    assert set(cargo_cwds) == {copy / "rust"}, cargo_cwds
 
 
 def _pytest_without_cargo(
