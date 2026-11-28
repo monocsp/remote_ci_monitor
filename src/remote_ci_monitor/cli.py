@@ -597,13 +597,20 @@ def _client_for(cfg: Any, **kw: Any) -> Client:
     return Client(cfg.server, cfg.token or None, pair=gate, **kw)
 
 
-def _pair_client_fail(e: ClientError) -> int | None:
+def _pair_client_fail(e: ClientError, *, after_send: bool | None = None) -> int | None:
     """짝지은 클라이언트의 J2 · J3(§4.3 「짝지은 클라이언트」). 아무것도 보내기 전이면 종료 2,
-    무엇인가 한 뒤면 3. J4 · J5 는 None — 오늘의 「닿지 못함」 길이다."""
+    무엇인가 한 뒤면 3. J4 · J5 는 None — 오늘의 「닿지 못함」 길이다.
+
+    자기 `except ClientError` 를 가진 명령도 모두 이 판정을 먼저 지난다(P6 G2) — 워커 문장
+    (「retrying」)과 종료 3 으로 끝내지 않는다. 「무엇인가 한 뒤」는 기본으로 관문이 단
+    `after_send`(이 클라이언트의 요청 하나가 답을 받았나)다. 표가 단계를 정한 자리는 그 값을
+    넘긴다 — `rcm run` 의 제출은 읽기 뒤라도 「제출 전」(False)이다."""
     from remote_ci_monitor.client import PairUnverified, client_hello_sentence
 
     if not isinstance(e, PairUnverified) or e.hello.verdict not in ("mismatch", "refused_address"):
         return None
+    if after_send is not None:
+        e.after_send = after_send  # mutcheck: run-submit-j2-after-reads-exits-3
     if getattr(e, "after_send", False):  # mutcheck: client-after-submit-exits-2
         _err(client_hello_sentence(e.hello, tail=PAIR_AFTER_SEND))
         return EXIT_UNKNOWN
@@ -1000,6 +1007,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         preset_docs = {p.get("name"): p for p in client.preset_docs()}
         presets = {name: preset_from_json(p) for name, p in preset_docs.items()}
     except ClientError as e:
+        paired = _pair_client_fail(e)  # mutcheck: run-presets-j2-worker-sentence
+        if paired is not None:
+            return paired
         return _usage(f"cannot read presets: {e.message}")
     preset = presets.get(args.preset)
     if preset is None:
@@ -1060,6 +1070,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         health: dict[str, Any] | None = client.health()
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         if keep:
             _err(f"run --keep: cannot reach the server ({e.message}) — nothing was sent")
             return EXIT_UNKNOWN
@@ -1127,6 +1140,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 **schedule,
             )
         except ClientError as e:
+            # 제출이 나가지 않았다 — 앞의 읽기가 답을 받았어도 「제출 전」이다(클라이언트 표)
+            paired = _pair_client_fail(e, after_send=False)
+            if paired is not None:
+                return paired
             _err(f"submit failed: {e.message}")
             refused = e.status in _submit_refused(args) or _refused_by_code(e)
             return USAGE_EXIT if refused else EXIT_UNKNOWN
@@ -1162,6 +1179,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                     up = client.upload(job_id, snap.tar_path, progress=progress)
             except ClientError as e:
                 line.done()
+                paired = _pair_client_fail(e)
+                if paired is not None:
+                    return paired
                 # 업로드 중에 같은 브랜치의 새 잡에 밀렸으면 그것이 답이다(M5o A22) — 「upload
                 # failed」 로 3 을 내면 세션은 무슨 일인지 모른다. 409 본문이 말해 주므로 다시
                 # 조회하지 않는다(업로드 실패 자리에는 표시용 조회가 없다는 약속).
@@ -1284,6 +1304,9 @@ def _run_git_ref(
             **(schedule or {}),
         )
     except ClientError as e:
+        paired = _pair_client_fail(e, after_send=False)  # mutcheck: run-git-ref-submit-j2-exits-3
+        if paired is not None:
+            return paired
         _err(f"submit failed: {e.message}")
         # 502 「cannot resolve」 는 ref 가 틀렸다는 확정 거절(잡 없음) — 400 과 같은 usage 2.
         # 504 (해석 타임아웃) · 503 · 연결 오류는 결과를 모르는 것이라 3.
@@ -1881,6 +1904,9 @@ def cmd_cancel(args: argparse.Namespace) -> int:
     try:
         resp = client.cancel(args.job, cancel_token=cancel_token)
     except ClientError as e:
+        paired = _pair_client_fail(e)  # mutcheck: cancel-j2-worker-sentence
+        if paired is not None:
+            return paired
         _err(f"cancel failed: {e.message}")
         return USAGE_EXIT if e.status else EXIT_UNKNOWN
     if entry is not None and isinstance(entry.get("submission_id"), str):
@@ -1901,6 +1927,9 @@ def cmd_release_hold(args: argparse.Namespace) -> int:
     try:
         resp = client.release_hold(args.job, reason=args.reason)
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         if e.status == 409 and e.body.get("code") == "no_hold":
             _err(f"release-hold: {e.message}")
             return 1
@@ -1921,6 +1950,9 @@ def cmd_bump(args: argparse.Namespace) -> int:
     try:
         resp = client.set_priority(args.job, args.priority)
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         _err(f"bump failed: {e.message}")
         return USAGE_EXIT if e.status else EXIT_UNKNOWN
     _print_json(resp)
@@ -2659,6 +2691,9 @@ def cmd_gc(args: argparse.Namespace) -> int:
     try:
         body = client.gc(dry_run=args.dry_run, timeout=args.timeout)
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         if not e.status:  # 연결·시한 — 「모른다」이지 실패가 아니다(`rcm wait` 와 같은 규칙)
             _err(
                 f"gc: {e.message}. The server may still be deleting — "
@@ -2679,6 +2714,9 @@ def cmd_pause(args: argparse.Namespace) -> int:
     try:
         resp = client.pause() if args.command == "pause" else client.resume()
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         _err(f"{args.command} failed: {e.message}")
         return USAGE_EXIT if e.status else EXIT_UNKNOWN
     _print_json(resp)
@@ -2699,6 +2737,9 @@ def cmd_reload(args: argparse.Namespace) -> int:
         try:
             known = bool(client.health().get("reload_dry_run"))
         except ClientError as e:
+            paired = _pair_client_fail(e)
+            if paired is not None:
+                return paired
             _err(f"reload --dry-run: cannot reach the server ({e.message}) — nothing was sent")
             return EXIT_UNKNOWN
         if not known:
@@ -2710,6 +2751,9 @@ def cmd_reload(args: argparse.Namespace) -> int:
     try:
         resp = client.reload(dry_run=dry_run)
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         _err(f"reload failed: {e.message}")
         return USAGE_EXIT if e.status else EXIT_UNKNOWN
     if getattr(args, "json", False):
@@ -5661,6 +5705,9 @@ def cmd_artifacts(args: argparse.Namespace) -> int:
         try:
             doc = client.artifacts(args.job)
         except ClientError as e:
+            paired = _pair_client_fail(e)
+            if paired is not None:
+                return paired
             _err(f"artifacts: {e.message}")
             return USAGE_EXIT if e.status in (400, 401, 403, 404) else EXIT_UNKNOWN
         _info(f"artifacts: {doc.get('state')}")

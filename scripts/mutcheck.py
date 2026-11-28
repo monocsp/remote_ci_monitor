@@ -10191,6 +10191,51 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
         ),
     ),
+    Mutant(
+        # `rcm cancel` 의 처리기가 짝지은 클라이언트 판정을 건너뛴다 — 보내기 전 J2 가 워커 문장
+        # (「retrying」)과 종료 3 이다(P6 G2)
+        name="cancel-j2-worker-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old="        paired = _pair_client_fail(e)  # mutcheck: cancel-j2-worker-sentence\n",
+        new="        paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # `rcm run` 의 프리셋 읽기가 J2 를 워커 문장으로 끝낸다(P6 G2)
+        name="run-presets-j2-worker-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old="        paired = _pair_client_fail(e)  # mutcheck: run-presets-j2-worker-sentence\n",
+        new="        paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # 단계를 넘겨받아도 관문의 `after_send` 를 쓴다 — 읽기 뒤 제출 직전의 J2 가 「무엇인가 한
+        # 뒤」(3)가 된다(클라이언트 표의 「rcm run(제출 전)」, P6 G2)
+        name="run-submit-j2-after-reads-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old="        e.after_send = after_send  # mutcheck: run-submit-j2-after-reads-exits-3\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+        ),
+    ),
+    Mutant(
+        # git_ref 제출이 단계를 넘기지 않는다 — 읽기 뒤의 J2 를 종료 3 으로(P6 G2)
+        name="run-git-ref-submit-j2-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        paired = _pair_client_fail(e, after_send=False)"
+            "  # mutcheck: run-git-ref-submit-j2-exits-3\n"
+        ),
+        new="        paired = _pair_client_fail(e)\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+        ),
+    ),
 )
 
 

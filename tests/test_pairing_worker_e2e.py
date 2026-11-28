@@ -1368,6 +1368,74 @@ def test_pi44_top_first_screen_j2_exits_2(home, rec, coord, capsys):
     assert "nothing was sent" in err and rec.with_authorization() == []
 
 
+#: 자기 `except ClientError` 를 가진 명령들(P6 G2). 첫 토큰 요청이 J2 를 만난다
+OWN_HANDLERS = [
+    ["cancel", "5"],
+    ["bump", "5"],
+    ["release-hold", "5"],
+    ["pause"],
+    ["resume"],
+    ["reload"],
+    ["reload", "--dry-run"],
+    ["gc"],
+    ["keep", "5"],
+    ["recheck", "mac2"],
+    ["artifacts", "5"],
+    ["run", "gate"],
+]
+
+
+@pytest.mark.parametrize("argv", OWN_HANDLERS, ids=[" ".join(a) for a in OWN_HANDLERS])
+def test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2(
+    home, rec, coord, capsys, argv
+):
+    """P6 G2 · 클라이언트 표(§4.3 V1-4): 서버에 아무것도 보내기 전의 J2 는 어느 명령이든 종료 2 와
+    클라이언트 문장(「nothing was sent」)이다. 자기 처리기를 가진 명령이 워커 문장(「retrying」)과
+    종료 3 으로 끝내지 않는다. 위장 서버에는 토큰 0."""
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, [*argv, "--client-config", str(cfg)])
+    assert code == 2, err
+    assert "could not prove it is the coordinator" in err and "nothing was sent" in err, err
+    assert "retrying" not in err, err
+    assert rec.with_authorization() == []
+
+
+def test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads(home, rec, coord, capsys):
+    """P6 G2 · 클라이언트 표의 「rcm run(제출 전)」: 프리셋 · whoami 를 읽은 뒤 제출 직전에 위장
+    서버가 그 URL 을 차지하면(J2) 잡은 생기지 않았다 — 종료 2 와 「nothing was sent」. 읽기를 했다고
+    「무엇인가 한 뒤」(3)가 되지 않는다. 위장 서버에는 토큰 0."""
+    from remote_ci_monitor import cli
+
+    real(rec, coord)
+    rec.routes[("GET", "/api/status")] = lambda r, s: jbody(
+        200, {"presets": [{"name": "gate", "source_modes": ["git_ref"]}]}
+    )
+
+    def whoami(r: Recorder, s: Seen):
+        rec.routes[("POST", "/pair/hello")] = impostor_hello  # 다음 요청 앞에 위장 서버
+        for gate in cli._PAIR_GATES.values():
+            gate.invalidate()
+        return jbody(200, {"name": "c1"})
+
+    rec.routes[("GET", "/api/whoami")] = whoami
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(
+        capsys, ["run", "gate", "--ref", "main", "--no-wait", "--client-config", str(cfg)]
+    )
+    assert code == 2, err
+    assert "could not prove it is the coordinator" in err and "nothing was sent" in err, err
+    assert cli.PAIR_AFTER_SEND not in err
+    assert "POST /jobs" not in rec.paths()
+    assert rec.paths()[-1] == "POST /pair/hello"
+    # 토큰은 읽기(status · health · whoami)에만 나갔다 — 위장 서버가 받은 요청은 hello 뿐이다
+    assert [s.path for s in rec.with_authorization()] == [
+        "/api/status",
+        "/api/health",
+        "/api/whoami",
+    ]
+
+
 @pytest.mark.parametrize(
     "case, sentence",
     [("verified", REJECTED), ("unproved-j1", UNPROVED_401), ("unproved-j2", "could not prove")],
