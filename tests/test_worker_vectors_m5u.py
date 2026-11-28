@@ -6,9 +6,11 @@
 낸다. 파일 경로가 드는 입력은 `<root>` 를 이 시험의 임시 폴더로 바꿔 읽는다.
 
 `log_contract` 는 e2e 가 단언하는 워커 로그 줄(F54 · 결정 392)마다 id · 글 틀 · Python 출처
-`file:line` 을 적는다. 이 시험은 출처 함수를 불러 그 틀대로 찍는지 본다. 그리고 F54 의 e2e
-파일을 읽어(`e2e_log_sites`) 워커 로그 단언마다 그 줄을 적은 계약 항목이나 계약 밖 항목
-(`not_in_contract`)이 있는지, 벡터가 적은 `file:line` 이 지금도 그 단언인지 본다.
+`file::이름` 을 적는다. 이 시험은 출처 함수를 불러 그 틀대로 찍는지 본다. 그리고 F54 의 e2e
+파일을 읽어(`e2e_log_sites`) 워커 로그 단언마다 그 시험 함수를 적은 계약 항목이나 계약 밖 항목
+(`not_in_contract`)이 있는지, 벡터가 적은 시험 함수에 지금도 그 단언이 있는지 본다. 출처와
+인용은 줄 번호가 아니라 이름이다 — 2026-11-29 에 `cli.py` 위쪽 편집이 줄 번호 핀을 밀어 RW34 가
+빨갰다(#4437, dev-lite 카드 MZ3).
 """
 
 from __future__ import annotations
@@ -484,17 +486,54 @@ def test_error_class_names_match_the_vector(case, tmp_path, monkeypatch):
 # ── log_contract (RW34 · 결정 392) ──────────────────────────────────────────
 
 
-def _source_line(ref: str, root: Path = ROOT) -> str:
-    file, _, line = ref.rpartition(":")
-    return (root / file).read_text(encoding="utf-8").splitlines()[int(line) - 1]
+def _defines(node: ast.stmt, name: str) -> bool:
+    """`node` 가 `name` 을 정의하는가 — 클래스 · 함수, 또는 그 이름에 값을 대는 대입."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+    if isinstance(node, ast.AnnAssign):
+        return isinstance(node.target, ast.Name) and node.target.id == name
+    return False
+
+
+def _definition(text: str, qualname: str) -> tuple[str, str | None]:
+    """(정의의 글, 문제). `qualname` 은 점으로 잇는 이름(`RemoteWorker._run`)이고, 이름마다 바로
+    위 몸(모듈 · 클래스 · 함수)에서 정확히 하나여야 한다. 글은 `def` · `class` · 대입 줄부터 그
+    정의의 끝 줄까지다."""
+    body: list[ast.stmt] = ast.parse(text).body
+    node: ast.stmt | None = None
+    for name in qualname.split("."):
+        hits = [n for n in body if _defines(n, name)]
+        if len(hits) != 1:
+            return "", f"{len(hits)} definitions of {name!r} where {qualname!r} looks"
+        node = hits[0]
+        body = getattr(node, "body", [])
+    assert node is not None and node.end_lineno is not None
+    lines = text.splitlines()[node.lineno - 1 : node.end_lineno]
+    return "\n".join(lines), None
 
 
 def _literal_problem(inp: dict[str, Any], root: Path = ROOT) -> str | None:
-    """계약 항목의 출처에 `source_literal` 이 없으면 그 까닭, 있으면 None."""
-    line = _source_line(inp["source"], root)
-    if inp["source_literal"] in line:
-        return None
-    return f"{inp['source']}: {inp['source_literal']!r} is not in {line!r}"
+    """계약 항목의 출처에 `source_literal` 이 맞게 있지 않으면 그 까닭, 맞으면 None.
+
+    출처는 줄 번호가 아니라 `file::이름` 이다(MZ3) — 위쪽 편집에 밀리지 않는다. 조각은 그 정의
+    안에서 `source_count`(없으면 1) 번 나와야 한다. 파일 전체가 아니라 정의 안을 세므로 같은
+    글이 파일의 다른 함수에도 있어도 가린다. 수를 정확히 맞추므로 그 줄을 찍는 자리가 여럿이면
+    모두가 핀이다 — 하나를 바꾸거나 빼도 빨갛다(MZ4)."""
+    ref = inp["source"]
+    file, sep, qualname = ref.partition("::")
+    if not sep or not qualname:
+        return f"{ref}: not `file::name`"
+    text = (root / file).read_text(encoding="utf-8")
+    body, problem = _definition(text, qualname)
+    if problem is not None:
+        return f"{ref}: {problem}"
+    want = inp.get("source_count", 1)
+    found = body.count(inp["source_literal"])  # mutcheck: mz4-log-source-body
+    if found != want:  # mutcheck: mz4-log-source-count
+        return f"{ref}: {inp['source_literal']!r} found {found} times in it, not {want}"
+    return None
 
 
 def _matches(template: str, line: str) -> bool:
@@ -873,19 +912,54 @@ def _factor_of(fragment: str, template: str) -> bool:
 def test_rw34_every_e2e_log_assertion_is_in_the_contract():
     # RW34 · F54 · P3 MED4: e2e 파일을 읽어 워커 로그 단언을 모두 찾는다. 단언마다 그 줄을 `e2e` 로
     # 적은 계약 항목(글 틀 `expect`) 또는 계약 밖 항목(`not_in_contract` 의 `text` · `why`)이 있고,
-    # 단언이 찾는 글 조각이 그 틀 안에 든다. 거꾸로 벡터가 적은 `file:line` 은 모두 지금 그 줄에
-    # 있는 단언이다 — 위쪽 편집으로 줄이 밀리면 여기서 빨갛다
+    # 단언이 찾는 글 조각이 그 틀 안에 든다. 거꾸로 벡터가 적은 시험 함수(`file::name`)마다 그
+    # 항목의 틀이 덮는 단언이 지금 그 함수 안에 있다. 줄 번호가 아니라 함수 이름이라 위쪽 편집에
+    # 밀리지 않는다(MZ3)
     sites = e2e_log_sites()
     for rel in E2E_FILES[:4]:  # 워커 e2e 넷에는 단언이 있다(e2e_m5n 은 메시지에서만 읽는다)
         assert any(ref.startswith(rel + ":") for ref in sites), rel
     assert _contract_problems(load("log_contract")) == []
 
 
+def _test_function_spans(rel: str, root: Path) -> list[tuple[str, int, int]]:
+    """모듈 맨 위의 함수와 클래스의 메서드 → (이름, 첫 줄, 끝 줄).
+    이름은 `test_x` · `Cls.test_x`."""
+    tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+    spans: list[tuple[str, int, int]] = []
+    for node in tree.body:
+        members = [("", node)]
+        if isinstance(node, ast.ClassDef):
+            members = [(node.name + ".", sub) for sub in node.body]
+        for prefix, fn in members:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert fn.end_lineno is not None
+                spans.append((prefix + fn.name, fn.lineno, fn.end_lineno))
+    return spans
+
+
+def e2e_log_sites_by_function(
+    files: tuple[str, ...] = E2E_FILES, root: Path = ROOT
+) -> dict[str, list[tuple[bool, list[str]]]]:
+    """`e2e_log_sites` 의 `file:line` 을 그 줄을 품은 시험 함수 `file::name` 으로 묶는다."""
+    spans = {rel: _test_function_spans(rel, root) for rel in files}
+    out: dict[str, list[tuple[bool, list[str]]]] = {}
+    for ref, needles in e2e_log_sites(files, root).items():
+        rel, _, line = ref.rpartition(":")
+        names = [name for name, first, last in spans[rel] if first <= int(line) <= last]
+        assert len(names) == 1, f"{ref}: a worker log assertion outside one test function"
+        out.setdefault(f"{rel}::{names[0]}", []).extend(needles)
+    return out
+
+
 def _contract_problems(
     doc: dict[str, Any], files: tuple[str, ...] = E2E_FILES, root: Path = ROOT
 ) -> list[str]:
-    """계약(`cases` · `not_in_contract`)과 e2e 파일의 워커 로그 단언이 어긋나는 곳마다 한 줄."""
-    sites = e2e_log_sites(files, root)
+    """계약(`cases` · `not_in_contract`)과 e2e 파일의 워커 로그 단언이 어긋나는 곳마다 한 줄.
+
+    앞으로: 함수 안의 단언마다 그 함수를 적은 항목의 틀이 그 글을 덮는다. 뒤로: 항목이 적은
+    함수마다 그 항목의 틀이 덮는 단언이 하나 이상 있다 — 단언의 글을 바꾸거나 그 함수에서 빼면
+    빨갛다(MZ4). 한 항목이 같은 함수를 두 번 적지 않는다."""
+    sites = e2e_log_sites_by_function(files, root)
     entries: list[tuple[str, str, list[str]]] = []
     for c in doc["cases"]:
         entries.append((c["id"], c["expect"], c["input"]["e2e"]))
@@ -893,10 +967,16 @@ def _contract_problems(
         assert x["why"].strip(), x
         entries.append((f"not_in_contract {x['text']!r}", x["text"], x["e2e"]))
     problems = []
-    for name, _template, refs in entries:
+    for name, template, refs in entries:
+        if len(refs) != len(set(refs)):
+            problems.append(f"{name}: cites a test function twice")
         for ref in refs:
             if ref not in sites:
                 problems.append(f"{name}: {ref} holds no worker log assertion")
+                continue
+            reads = [all(_factor_of(f, template) for f in frags) for _, frags in sites[ref]]
+            if not any(reads):  # mutcheck: mz4-e2e-citation-covers
+                problems.append(f"{name}: no worker log assertion in {ref} reads it")
     for ref, needles in sorted(sites.items()):
         citing = [(name, template) for name, template, refs in entries if ref in refs]
         for present, frags in needles:
@@ -923,12 +1003,124 @@ def test_mz3_log_contract_sources_survive_an_edit_above_them(tmp_path):
     cases_ = doc["cases"]
     root = _shifted_copy(tmp_path, {c["input"]["source"].split(":")[0] for c in cases_})
     assert [_literal_problem(c["input"], root) for c in cases_] == [None] * len(cases_)
+    # 맨 위 `source` 목록은 항목들이 적은 출처 그대로다(목록만 낡지 않게)
+    assert doc["source"] == sorted({c["input"]["source"] for c in cases_})
 
 
 def test_mz3_e2e_citations_survive_an_edit_above_them(tmp_path, monkeypatch):
     # MZ3: e2e 단언의 인용도 줄 번호에 묶이지 않는다 — e2e 파일 위쪽에 한 줄이 늘어도 초록이다
     root = _shifted_copy(tmp_path, set(E2E_FILES))
     assert _contract_problems(load("log_contract"), E2E_FILES, root) == []
+
+
+FAKE_SOURCE = """\
+X = "replaced by a newer one — stopping"
+
+
+def a(log):
+    log("register: server runs v1 — following")
+
+
+class K:
+    def m(self, log):
+        log("drained — restarting")
+        if log:
+            log("drained — restarting")
+
+
+def b():
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("inp", "want"),
+    [
+        ({"source": "fake.py::a", "source_literal": "— following"}, None),
+        ({"source": "fake.py::X", "source_literal": "newer one — stopping"}, None),
+        (
+            {"source": "fake.py::K.m", "source_literal": "drained — restarting", "source_count": 2},
+            None,
+        ),
+        # 같은 함수에 두 번인데 하나로 적음 — 어느 자리인지 모른다
+        (
+            {"source": "fake.py::K.m", "source_literal": "drained — restarting"},
+            "fake.py::K.m: 'drained — restarting' found 2 times in it, not 1",
+        ),
+        # 파일에는 있지만 적은 함수에는 없다
+        (
+            {"source": "fake.py::b", "source_literal": "— following"},
+            "fake.py::b: '— following' found 0 times in it, not 1",
+        ),
+        # 리터럴이 바뀌었다
+        (
+            {"source": "fake.py::a", "source_literal": "— follows the server"},
+            "fake.py::a: '— follows the server' found 0 times in it, not 1",
+        ),
+        (
+            {"source": "fake.py::c", "source_literal": "x"},
+            "fake.py::c: 0 definitions of 'c' where 'c' looks",
+        ),
+        (
+            {"source": "fake.py::K.n", "source_literal": "x"},
+            "fake.py::K.n: 0 definitions of 'n' where 'K.n' looks",
+        ),
+        ({"source": "fake.py:5", "source_literal": "x"}, "fake.py:5: not `file::name`"),
+    ],
+    ids=["once", "assign", "counted", "twice", "elsewhere", "changed", "gone", "method", "line"],
+)
+def test_mz4_the_source_check_still_goes_red(tmp_path, inp, want):
+    # MZ4: 함수 이름 출처가 시험을 약하게 하지 않는다 — 리터럴을 바꾸거나 함수에서 빼면 빨갛다
+    (tmp_path / "fake.py").write_text(FAKE_SOURCE, encoding="utf-8")
+    assert _literal_problem(inp, tmp_path) == want
+
+
+def test_mz4_the_e2e_check_still_goes_red(tmp_path, monkeypatch):
+    # MZ4: e2e 인용이 함수 이름이어도 단언의 글을 바꾸거나 그 함수에서 빼면 빨갛다
+    monkeypatch.syspath_prepend(str(tmp_path))
+    body = {
+        "a": "    assert 'orphan #7: stopped process group 9' in w.log_text()\n",
+        "b": "    assert 'job #7 still not reported — restarting anyway' in w.log_text()\n",
+    }
+
+    def write(name: str, a: str, b: str) -> tuple[str, ...]:
+        text = f"def test_a(w):\n{a}\n\ndef test_b(w):\n{b}"
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        return (name,)
+
+    def doc(rel: str, orphan: list[str]) -> dict[str, Any]:
+        return {
+            "cases": [
+                {"id": "orphan", "expect": "orphan #<id>: stopped process group <pgid>",
+                 "input": {"e2e": [f"{rel}::{n}" for n in orphan]}},
+                {"id": "anyway", "expect": "job #<id> still not reported — restarting anyway",
+                 "input": {"e2e": [f"{rel}::test_b"]}},
+            ]
+        }  # fmt: skip
+
+    good = write("test_fake_mz4_good.py", body["a"], body["b"])
+    assert _contract_problems(doc(good[0], ["test_a"]), good, tmp_path) == []
+    # 항목이 그 글을 읽지 않는 함수를 적었다
+    assert _contract_problems(doc(good[0], ["test_a", "test_b"]), good, tmp_path) == [
+        "orphan: no worker log assertion in test_fake_mz4_good.py::test_b reads it"
+    ]
+    assert _contract_problems(doc(good[0], ["test_a", "test_a"]), good, tmp_path) == [
+        "orphan: cites a test function twice"
+    ]
+    # 단언의 글이 바뀌었다 — 어느 항목도 덮지 않는다
+    changed = write("test_fake_mz4_changed.py", body["a"].replace("stopped", "killed"), body["b"])
+    got = _contract_problems(doc(changed[0], ["test_a"]), changed, tmp_path)
+    assert got[0] == "orphan: no worker log assertion in test_fake_mz4_changed.py::test_a reads it"
+    assert got[1].startswith(
+        "test_fake_mz4_changed.py::test_a asserts ['orphan #7: killed process group 9']: "
+        "no entry covers it"
+    ), got
+    assert len(got) == 2, got
+    # 단언을 그 함수에서 뺐다
+    gone = write("test_fake_mz4_gone.py", "    pass\n", body["b"])
+    assert _contract_problems(doc(gone[0], ["test_a"]), gone, tmp_path) == [
+        "orphan: test_fake_mz4_gone.py::test_a holds no worker log assertion"
+    ]
 
 
 def test_rw34_the_scanner_finds_what_a_new_assertion_adds(tmp_path, monkeypatch):
