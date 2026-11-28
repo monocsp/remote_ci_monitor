@@ -44,7 +44,7 @@ def run(capsys, argv: list[str]) -> tuple[int, str, str]:
 def check_row(out: str, name: str) -> tuple[str, str] | None:
     import re
 
-    m = re.search(rf"^(ok |FAIL|warn)  {re.escape(name)} +(.*)$", out, re.M)
+    m = re.search(rf"^(ok |FAIL|warn)  {re.escape(f'{name:<13}')} (.*)$", out, re.M)
     return (m.group(1).strip(), m.group(2).strip()) if m else None
 
 
@@ -117,52 +117,37 @@ def confirmed(monkeypatch) -> list[str]:
 # ═══ K. 서버 찾기 ════════════════════════════════════════════════════════════
 
 
-def test_auto_with_one_discovered_server_uses_it(env, srv, fake_discover, confirmed, capsys):
-    rec = fake_discover(at(srv))
-    code, out, err = worker_check(capsys, env, config(env, 'server = "auto"\npool = "mbp"\n'))
-    assert rec.called
-    assert confirmed and "macmini" in confirmed[0], confirmed  # TD28 — 묻고 나서야 쓴다
-    assert check_row(out, "server") == ("ok", f"{srv.url} · v{__version__}"), out + err
-    assert code == 0, out + err
+# M5t-c (F47 · 결정 283 · 315): 짝짓지 않은 `auto` 워커는 mDNS 질의 전에 종료 2 다(A1 ·
+# A3). M5n 의 「하나면 그것 · server_name 으로 고르기 · 없으면 2」 시험 다섯은 이 한 표로
+# 바뀌었다. 짝지은 `auto` 는 후보에 hello 해 고른다(tests/test_pairing_worker_e2e.py 의 A2 · A4).
+A1 = 'server = "auto" needs a paired worker'
 
 
-def test_an_empty_server_also_discovers(env, srv, fake_discover, confirmed, capsys):
-    rec = fake_discover(at(srv))
-    code, out, err = worker_check(capsys, env, config(env, 'server = ""\npool = "mbp"\n'))
-    assert rec.called, err
-    assert check_row(out, "server") == ("ok", f"{srv.url} · v{__version__}"), out + err
-
-
-def test_several_servers_pick_the_one_named_by_server_name(
-    env, srv, fake_discover, confirmed, capsys
+@pytest.mark.parametrize(
+    "text,results",
+    [
+        ('server = "auto"\npool = "mbp"\n', "one"),
+        ('server = ""\npool = "mbp"\n', "one"),
+        ('server = "auto"\nserver_name = "macmini"\npool = "mbp"\n', "two"),
+        ('server = "auto"\npool = "mbp"\n', "two"),
+        ('server = "auto"\npool = "mbp"\n', "none"),
+    ],
+    ids=["one", "empty-server", "server_name", "several", "none"],
+)
+def test_unpaired_auto_worker_check_is_refused_before_discovery(
+    env, srv, fake_discover, capsys, text, results
 ):
-    other = found("build-02", "127.0.0.1", free_port())
-    fake_discover(other, at(srv, "macmini"))
-    cfg = config(env, 'server = "auto"\nserver_name = "macmini"\npool = "mbp"\n')
-    code, out, err = worker_check(capsys, env, cfg)
-    assert check_row(out, "server") == ("ok", f"{srv.url} · v{__version__}"), out + err
-    assert code == 0
-
-
-@pytest.mark.parametrize("server_name", [None, "nope"])
-def test_several_servers_without_a_match_is_a_usage_error_listing_them(
-    env, fake_discover, capsys, server_name
-):
-    fake_discover(found("macmini", "10.0.0.2", 8787), found("build-02", "10.0.0.3", 8787))
-    text = 'server = "auto"\npool = "mbp"\n'
-    if server_name:
-        text += f'server_name = "{server_name}"\n'
+    found_now = {
+        "one": (at(srv),),
+        "two": (found("build-02", "127.0.0.1", free_port()), at(srv, "macmini")),
+        "none": (),
+    }[results]
+    rec = fake_discover(*found_now)
     code, out, err = worker_check(capsys, env, config(env, text))
     assert code == 2, out + err
-    assert "macmini" in err and "build-02" in err, err
-    assert "server_name" in err, err
-
-
-def test_no_discovered_server_is_a_usage_error_with_the_network_hint(env, fake_discover, capsys):
-    fake_discover()
-    code, out, err = worker_check(capsys, env, config(env, 'server = "auto"\npool = "mbp"\n'))
-    assert code == 2, out + err
-    assert NONE_FOUND in err, err
+    assert A1 in err, err
+    assert not rec.called  # 질의 0
+    assert srv.requests == []
 
 
 def test_a_pinned_server_never_discovers(env, srv, fake_discover, capsys):
@@ -201,6 +186,10 @@ class Recorder:
     def run(self) -> int:
         return 0
 
+    def find_paired_server(self) -> None:
+        # 짝지은 `auto`(A2) — 찾은 셈 친다. 시험은 넘겨받은 후보 목록만 본다
+        self.client = type("C", (), {"server": "http://127.0.0.1:1"})()
+
 
 @pytest.fixture
 def recorder(monkeypatch) -> Iterator[type[Recorder]]:
@@ -212,30 +201,29 @@ def recorder(monkeypatch) -> Iterator[type[Recorder]]:
         signal.signal(s, h)
 
 
-def test_cmd_worker_gives_an_auto_worker_a_rediscover_callback(
+def test_cmd_worker_refuses_an_unpaired_auto_worker_before_making_it(
     env, srv, fake_discover, recorder, capsys
 ):
-    fake_discover(at(srv))
+    # M5t-c A1 (F47): 옛 「auto 워커는 다시 찾기 콜백을 받는다」는 짝지은 워커만의 일이 됐다
+    rec = fake_discover(at(srv))
     cfg = config(env, 'server = "auto"\npool = "mbp"\n')
     code, _, err = run(capsys, ["worker", "--config", str(cfg), "--data", str(env / "wd")])
-    assert code == 0, err
-    (made_cfg, kw) = recorder.made[0]
-    assert made_cfg.server == srv.url
-    again = kw.get("rediscover")
-    assert callable(again), kw
-    fake_discover(found("macmini", "10.0.0.9", 8790))  # DHCP 로 주소가 바뀌었다
-    assert again() == "http://10.0.0.9:8790"
-    fake_discover()
-    assert again() is None
+    assert code == 2 and A1 in err, err
+    assert recorder.made == [] and not rec.called
 
 
-def test_cmd_worker_rediscover_honours_server_name(env, srv, fake_discover, recorder, capsys):
-    fake_discover(at(srv, "macmini"))
-    cfg = config(env, 'server = "auto"\nserver_name = "macmini"\npool = "mbp"\n')
+def test_cmd_worker_gives_a_paired_auto_worker_a_candidate_list(
+    env, srv, fake_discover, recorder, capsys
+):
+    from remote_ci_monitor.core import pairing as cp
+
+    pair_secret = cp.format_pair_secret("a" * 32, b"k" * 32)
+    cfg = config(env, f'server = "auto"\npool = "mbp"\npair_secret = "{pair_secret}"\n')
     run(capsys, ["worker", "--config", str(cfg), "--data", str(env / "wd")])
-    again = recorder.made[0][1]["rediscover"]
+    candidates = recorder.made[0][1]["discover"]
     fake_discover(found("build-02", "10.0.0.3", 8787), found("macmini", "10.0.0.9", 8787))
-    assert again() == "http://10.0.0.9:8787"
+    # 고르지 않는다 — 후보마다 hello 해 J1 이 하나일 때만 옮기는 것은 워커다(310)
+    assert candidates() == ["http://10.0.0.3:8787", "http://10.0.0.9:8787"]
 
 
 def test_cmd_worker_gives_a_pinned_worker_no_rediscover(env, srv, fake_discover, recorder, capsys):

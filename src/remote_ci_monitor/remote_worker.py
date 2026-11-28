@@ -45,10 +45,23 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import __version__, follow
-from remote_ci_monitor.client import WORKER_REQUEST_TIMEOUT_SECONDS, ClientError, WorkerClient
+from remote_ci_monitor.client import (
+    PAIR_HELLO_BACKOFF_MAX,
+    PAIR_HELLO_BACKOFF_START,
+    WORKER_REQUEST_TIMEOUT_SECONDS,
+    ClientError,
+    Hello,
+    PairClosed,
+    PairGate,
+    PairUnverified,
+    WorkerClient,
+    hello_sentence,
+)
 from remote_ci_monitor.collect import CollectResult, collect
 from remote_ci_monitor.config import WorkerConfig
 from remote_ci_monitor.core import artifacts as art
+from remote_ci_monitor.core import pairing as cpair
+from remote_ci_monitor.core.doctor import clean_text
 from remote_ci_monitor.core.model import (
     CANCELLED,
     EXHAUSTED,
@@ -154,6 +167,127 @@ class WorkerFollow(WorkerExit):
     def __init__(self, version: str, message: str):
         super().__init__(2, message)
         self.version = version
+
+
+class PairFinishing(WorkerExit):
+    """끝내는 중(M5t-c J6 · J7 3번째 · J9 를 도는 중에 받음) — 레인은 새 claim 없이 빠진다. 도는
+    잡은 끝까지 돌고, 잡이 0 이 되면 종료 0 이다(R19 — hello 가 통과해도 돌아가지 않는다)."""
+
+
+# ── 짝지은 워커의 판정 표 (M5t-c §4.3, PR3) ──────────────────────────────────
+#
+# 설정에 `pair_secret` 이 있는 워커만 이 길을 간다. 신원 판정은 `client.PairGate` 가 hello 로 하고
+# (J1~J5), 여기서는 토큰 요청의 거절을 J6~J13 으로 나눠 다시 시도하거나 끝낸다. 끝내는 것은 서버가
+# K 로 MAC 을 단 거절(`ClientError.reject_verified`)뿐이다 — 위장 서버는 워커를 영구히 멈추지
+# 못한다(317 · 340 · 343). 로그 문장은 §4.3 「워커 로그 문장」이다. 값은 싣지 않는다.
+
+#: 같은 (dialed, 판정)의 경고를 되풀이하는 간격 — 처음 한 줄 뒤 이만큼마다 한 줄
+PAIR_WARN_REPEAT_SECONDS = 600.0
+#: J7 — MAC 이 검증된 `bad_mac` 을 등록 성공이나 J8 없이 이만큼 받으면 끝낸다
+PAIR_BAD_MAC_LIMIT = 3
+#: J7 의 1 · 2번째 뒤의 고정 간격(등록 재시도 물러섬 밖)
+PAIR_BAD_MAC_RETRY_SECONDS = 5.0
+#: 등록 재시도 물러섬(J6′ · J7′ · J8 · J9′ · J12′ · J13) 5 → 60초. J1 은 되돌리지 않는다
+PAIR_RETRY_START_SECONDS = 5.0
+PAIR_RETRY_MAX_SECONDS = 60.0
+#: 다시 찾기 때 hello 할 후보의 상한(310)
+PAIR_DISCOVERY_MAX = 8
+
+#: hello 판정 → 상태 파일의 (server_identity, reason)
+_HELLO_STATE = {
+    "mismatch": ("failing", "hello_bad_mac"),
+    "refused_address": ("failing", "hello_wrong_address"),
+    "unavailable": ("unknown", "hello_no_answer"),
+    "other": ("unknown", "hello_unrecognized"),
+}
+_PAIR_AGAIN = (
+    "pair again: rcm pair --worker on the coordinator, then rcm setup --role worker --pair"
+)
+_NOT_RESTARTED = "(stopping after running jobs; the service will not restart it)"
+A2_NONE = "no server on this network proves this worker's identity — retrying"
+A2_SEVERAL = (
+    "several servers prove this worker's identity — a copied data_dir is not supported"
+    " (decision 289)"
+)
+
+
+def pair_pool_phrase(pool: Any) -> tuple[str, str]:
+    """J9 · J9′ 의 (`'<P>'` 자리, `set pool = "<P>"` 자리). `_NAME_RE` 에 맞을 때만 그대로
+    싣는다."""
+    if isinstance(pool, str) and cpair.PAIR_NAME_RE.fullmatch(pool):
+        return f"'{pool}'", f'set pool = "{pool}"'
+    return "another pool", "set pool to the pool rcm pair printed"
+
+
+def pair_sentence(kind: str, dialed: str, **kw: Any) -> str:
+    """§4.3 「워커 로그 문장」 — J6 · J6′ · J7 · J7′ · J8 · J9 · J9′ · J12′ · J13."""
+    d = dialed
+    if kind == "J6":
+        return (
+            f"the coordinator at {d} rejected this worker's token and proved it with the pairing"
+            f" key — the token was revoked; {_PAIR_AGAIN} {_NOT_RESTARTED}"
+        )
+    if kind == "J6'":
+        return (
+            f"the server at {d} answered 401 without proof from the coordinator — not stopping for"
+            " it; if this worker was paired again (--replace), restart the service; retrying"
+        )
+    if kind == "J7":
+        return (
+            f"the coordinator at {d} rejected this worker's pairing proof {PAIR_BAD_MAC_LIMIT}"
+            " times and proved it with the pairing key — this worker's token and pair_secret do"
+            f" not belong together; {_PAIR_AGAIN} {_NOT_RESTARTED}"
+        )
+    if kind == "J7-once":
+        return (
+            f"the coordinator at {d} rejected this worker's pairing proof (bad_mac) and proved it"
+            f" — registering again with a new challenge ({kw.get('n')} of {PAIR_BAD_MAC_LIMIT})"
+        )
+    if kind == "J7'":
+        return (
+            "the coordinator rejected the pairing proof (bad_mac) but the answer is not proved"
+            " with this worker's pair_secret — the token and pair_secret may not belong together"
+            " (then pair again), or something on the path changed the request; retrying"
+        )
+    if kind == "J8":
+        return (
+            f"the coordinator rejected the pairing proof ({kw.get('why')}) — registering again"
+            " with a new challenge"
+        )
+    if kind == "J9":
+        where, fix = pair_pool_phrase(kw.get("pool"))
+        return (
+            f"the coordinator at {d} says this worker's token is bound to pool {where} and proved"
+            f" it — {fix} in worker.toml or pair again {_NOT_RESTARTED}"
+        )
+    if kind == "J9'":
+        where, fix = pair_pool_phrase(kw.get("pool"))
+        return (
+            f"the server at {d} says this worker's token is bound to pool {where}, without proof"
+            f" from the coordinator — {fix} in worker.toml if that is right; retrying"
+        )
+    if kind == "J12'":
+        return (
+            f"the server at {d} answered 409 session_fenced without proof from the coordinator —"
+            " not stopping jobs or exiting for it; retrying"
+        )
+    if kind == "J13":
+        code = kw.get("code") if isinstance(kw.get("code"), str) and kw.get("code") else "—"
+        said = clean_text(kw.get("error") or "", 200) or "—"
+        return (
+            f"the coordinator refused registration: {kw.get('status')} {clean_text(code, 64)} —"
+            " retrying (the service is not restarted for this); the server said (not verified):"
+            f" {said}"
+        )
+    raise KeyError(kind)
+
+
+#: 끝내는 중의 요지(되풀이 줄)
+_FINISHING_GIST = {
+    "token_rejected": "the coordinator rejected this worker's token",
+    "proof_bad_mac": "the coordinator rejected this worker's pairing proof",
+    "pool_mismatch": "this worker's token is bound to another pool",
+}
 
 
 def _fmt_seconds(seconds: float) -> str:
@@ -875,6 +1009,26 @@ class _JobSender:
         proc, jid, dead = self.proc, self.job_id, self.dead
         code = e.body.get("code")
         what = f"#{jid} {step}" if dead is None else f"dead session {dead.session_id[:8]} #{jid}"
+        if isinstance(e, PairClosed):
+            # 끝내는 중의 관문(R19) — 연결 실패가 아니라 이 프로세스가 더는 토큰을 보내지 않는다.
+            # 실패로 세지 않는다. D 의 큐는 디스크에 둔 채 멈추고(같은 이름으로 다시 짝지은
+            # 워커가 보낸다), 도는 잡의 큐는 조용히 물러선다(P3 2라운드 HIGH 2)
+            if dead is not None:  # mutcheck: dead-queue-pair-closed-retries
+                self.halt.set()
+                return True
+            return False
+        # 죽은 세션 D 의 큐도 같은 판정을 지난다(343) — 검증되지 않은 409 `session_fenced` 가 D 의
+        # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
+        if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
+            if e.status == 401 and e.reject_verified is True:
+                # J6 — 보고는 디스크에 남긴다. 같은 이름으로 다시 짝지은 워커가 보낸다
+                self.halt.set()
+                return True
+            if dead is not None:
+                # 서버가 답한 시간이다 — D 의 등록 대기 300초가 센다(끝없이 등록을 막지 않는다)
+                self.answered = True
+                self.answered_local = False
+            return False  # J6′ · J12′ — 같은 항목을 물러서며 다시
         if proc._is_fenced(e):
             if dead is None:
                 proc._on_fenced(what)  # W5 — 모든 레인이 멈춘다. finish 는 좁은 확인으로 간다
@@ -1419,12 +1573,29 @@ class RemoteWorker:
         rediscover: Callable[[], str | None] | None = None,
         follows: bool = False,
         follow_tail: str | None = None,
+        wait_fn: Callable[[float], bool] | None = None,
+        discover: Callable[[], list[str]] | None = None,
+        pair_state: Any = None,
     ):
         self.config = config
         # DHCP 로 서버 주소가 바뀐 경우 — auto 일 때만 cmd_worker 가 넘긴다(M5n §9)
         self.rediscover = rediscover
+        #: 짝지은 `auto` 워커의 후보 URL 목록(M5t-c A2 · 310) — 후보마다 hello 해 J1 이 정확히
+        #: 하나일 때만 그 서버로 간다. 짝짓지 않은 워커는 쓰지 않는다
+        self.discover = discover
         self._conn_failures = 0
-        self._client = client or WorkerClient(config.server, config.token)
+        # 짝지은 워커의 빈 `server` 는 `auto` 와 같다(A2) — 찾기 전의 자리표시. `find_paired_server`
+        # 가 hello 를 통과한 서버로 옮긴다(P3 1라운드 MED 3)
+        server = config.server
+        if config.pair_secret and config.wants_discovery:
+            server = "auto"  # mutcheck: paired-empty-server-not-auto
+        self._client = client or WorkerClient(
+            server,
+            config.token,
+            pair_secret=config.pair_secret or None,
+            clock=mono_fn,
+            pool=config.pool,  # 등록 전 spec 도 이 풀로(M5t-c §4.5 「질의 `pool`」)
+        )
         self.now_fn = now_fn
         self.mono_fn = mono_fn  # 자기 멈춤의 단조 시계(M5t-b §4.1.3) — 시험이 벽과 따로 민다
         self.rand_fn = rand_fn
@@ -1504,10 +1675,41 @@ class RemoteWorker:
         self.previous_sessions: list[str] = []
         self.unverified_sessions: list[str] = []
         self.dead_sessions: list[DeadSession] = []
+        #: 세션 폴더 주인의 토큰 이름(`whoami`) — 남긴 큐를 이어받을 짝짓기를 알려 줄 때 쓴다
+        self._owner_token = ""
         self._rechecks: list[threading.Timer] = []
         # 그룹이 사라졌음을 확인하지 못하고 끝난 표식 잡 — 그 폴더(`proc.json`)는 다음 프로세스가
         # 다시 판정하도록 남긴다(서버는 그 잡에 홀드를 건다)
         self._group_unconfirmed: set[int] = set()
+        # ── M5t-c 짝지은 워커(§4.3) ──
+        # 기다림 하나(등록 · 프로토콜 확인 · hello 물러섬). 시험이 가짜 시계를 미는 함수로 바꾼다.
+        # 참이면 멈추는 중이다
+        self._wait: Callable[[float], bool] = wait_fn or self.stopping.wait
+        self.pair: PairGate | None = None
+        self._pair_lock = threading.Lock()
+        self._pair_warned: dict[tuple[str, str], float] = {}
+        self._pair_retry = PAIR_RETRY_START_SECONDS
+        # 도는 중의 J6′ · J12′ 물러섬 — 요청 종류(`heartbeat` · `claim <레인>`)마다 (다음 물러섬,
+        # 다시 보낼 수 있는 단조 시각). 그 종류가 2xx 를 받으면 지운다(§4.3, P6 G6)
+        self._pair_holds: dict[str, tuple[float, float]] = {}
+        self._bad_macs = 0
+        #: 끝내는 중의 이유(J6 · J7 3번째 · J9 를 도는 중에 받음) — 새 claim 0, 토큰 0
+        self.finishing: str | None = None
+        #: 이 프로세스가 마지막으로 받은 검증된 종료 증거(상태 파일 `exited.reason`)
+        self.terminal_reason: str | None = None
+        self._registered = False  # 등록이 한 번 됐다 — 「기동」과 「도는 중」을 가린다
+        self._found = False  # 짝지은 `auto` 가 첫 서버를 이미 찾았다(A2)
+        # 상태 파일 스레드를 띄웠나 · `exited` 를 썼나 — 찾기(A2)와 `run()` 이 한 번씩만
+        self._pair_state_open = False
+        self._pair_state_closed = False
+        self.pair_state = pair_state
+        if self.pair_state is None and config.pair_secret and config.pair_id:
+            from remote_ci_monitor.pair_state import PairStateWriter
+
+            self.pair_state = PairStateWriter(
+                config.data_path, config.pair_id, now_fn=now_fn, mono_fn=mono_fn, log=self.log
+            )
+        self._attach_pair(self._client)
 
     @property
     def client(self) -> Any:
@@ -1516,8 +1718,305 @@ class RemoteWorker:
     @client.setter
     def client(self, client: Any) -> None:
         # 서버를 다시 찾아 클라이언트를 바꿔도 세션은 이 프로세스의 것 그대로다
+        old = self.pair
         self._client = client
         self._bind_session(client)
+        self._attach_pair(client)
+        if old is not None and old is not self.pair:
+            old.stop()  # 옛 서버의 다시 풀기(J14)를 멈춘다
+            # 따라가기(health · wheel)의 관문도 새 서버의 것이다(P3 1라운드 LOW 6)
+            follow.replace_pair_gate(old, self.pair)  # mutcheck: moved-follow-gate-stale
+
+    def _attach_pair(self, client: Any) -> None:
+        gate = getattr(client, "pair", None)
+        self.pair = gate if isinstance(gate, PairGate) else None
+        if self.pair is not None and self._on_hello not in self.pair.listeners:
+            self.pair.listeners.append(self._on_hello)
+
+    # ── M5t-c 짝지은 워커의 판정 (§4.3 판정 표 · 상태 전이) ─────────────────
+
+    def _pair_warn(self, key: tuple[str, str], text: str) -> None:
+        """경고 되풀이 — 같은 (dialed, 판정)마다 처음 한 줄, 그 뒤
+        `PAIR_WARN_REPEAT_SECONDS` 마다."""
+        now = self.mono_fn()
+        with self._pair_lock:
+            last = self._pair_warned.get(key)
+            quiet = last is not None and now - last < PAIR_WARN_REPEAT_SECONDS
+            if quiet:  # mutcheck: pair-warn-not-repeated
+                return
+            self._pair_warned[key] = now
+        self.log(text)
+
+    def _pair_update(self, **fields: Any) -> None:
+        if self.pair_state is not None:
+            self.pair_state.update(**fields)
+
+    def _on_hello(self, h: Hello) -> None:
+        """hello 하나의 판정(J1~J5) → 경고와 상태 파일. 관문(`PairGate.hello`)이 부른다."""
+        if h.verdict == "ok":
+            # hello 의 경고(J2~J5)만 지운다 — 등록 재시도의 경고는 J1 이 끊지 않는다
+            with self._pair_lock:
+                gone = [k for k in self._pair_warned if k[0] == h.dialed and k[1] in _HELLO_STATE]
+                for k in gone:
+                    del self._pair_warned[k]
+                warned = bool(gone)
+            if warned:
+                self.log(f"server at {h.dialed} verified again")
+            fields: dict[str, Any] = {"dialed": h.dialed, "server_identity": "verified"}
+            reason = (self.pair_state.snapshot()["reason"] if self.pair_state else None) or ""
+            if reason.startswith(("hello_", "discovery_")):
+                fields["reason"] = None
+            self._pair_update(**fields)
+            return
+        identity, reason = _HELLO_STATE.get(h.verdict, ("unknown", "hello_unrecognized"))
+        self._pair_warn((h.dialed, h.verdict), hello_sentence(h))
+        self._pair_update(dialed=h.dialed, server_identity=identity, reason=reason)
+
+    def _hello_wait(self) -> bool:
+        """hello 물러섬이 끝날 때까지 기다린다(J2~J5). 참이면 멈추는 중이다."""
+        nxt = self.pair.next_hello_at if self.pair is not None else None
+        left = REGISTER_RETRY_SECONDS if nxt is None else max(0.0, nxt - self.mono_fn())
+        return self._wait(left)
+
+    def _retry_wait(self) -> bool:
+        """등록 재시도 물러섬 하나(5 → 60초). J1 은 되돌리지 않는다 — 등록 성공만 되돌린다."""
+        left = self._pair_retry
+        self._pair_retry = min(left * 2, PAIR_RETRY_MAX_SECONDS)
+        return self._wait(left)
+
+    def _pair_verdict(self, e: ClientError, *, registering: bool) -> str:
+        """토큰 요청의 거절 → J 번호(짝지은 워커만). 빈 문자열이면 오늘 처리다(J10 · 버전 409)."""
+        proved = e.reject_verified is True
+        code = e.body.get("code")
+        if e.status == 401:
+            return "J6" if proved else "J6'"
+        if e.status == 409 and code == "session_fenced":
+            return "J12" if proved else "J12'"  # mutcheck: fenced-unverified-exits
+        if not registering:
+            return ""
+        if e.status == 403 and code == "pair_proof_invalid":
+            reason = e.body.get("reason")
+            if reason == "bad_mac":
+                return "J7" if proved else "J7'"  # mutcheck: bad-mac-unverified-counted
+            if reason in ("expired", "reused"):
+                return "J8"
+            return "J13"
+        if e.status == 409 and code == "pool_mismatch":
+            return "J9" if proved else "J9'"
+        if e.status == 409 and code == "protocol_required":
+            return "J12p" if proved else "J13"
+        if e.status == 409 and e.body.get("server_version") is not None:
+            return ""  # M5t-b 의 버전 409 — 오늘의 따라가기 길
+        if 400 <= e.status < 500:
+            return "J13"  # mutcheck: registration-4xx-exits-2
+        return ""
+
+    def _pair_terminal(self, reason: str, sentence: str) -> None:
+        """검증된 종료 증거(J6 · J7 3번째 · J9). 그 순간 상태 파일에 `last_terminal` 을 쓴다."""
+        self.terminal_reason = reason
+        if self.pair_state is not None:
+            self.pair_state.terminal(reason)
+        self.log(sentence)
+
+    def _begin_finishing(self, reason: str) -> None:
+        """끝내는 중 — 새 claim 0, 토큰 0. 도는 잡은 끝까지 돈다(R19)."""
+        with self._pair_lock:
+            if self.finishing is not None:
+                return
+            self.finishing = reason
+        if self.pair is not None:
+            self.pair.closed = _FINISHING_GIST.get(reason, reason)
+
+    def _pair_end(self, reason: str, sentence: str) -> None:
+        """기동이면 바로 끝(0), 도는 중이면 끝내는 중."""
+        self._pair_terminal(reason, sentence)
+        if self._registered:
+            self._begin_finishing(reason)
+            raise PairFinishing(0, "")
+        raise WorkerExit(0, "")
+
+    def _pair_retry_state(self, reason: str, proved: bool | None, key: str, text: str) -> None:
+        assert self.pair is not None
+        self._pair_warn((self.pair.dialed, key), text)
+        fields: dict[str, Any] = {"registration": "retrying", "reason": reason}
+        if proved is not None:
+            fields["reject_verified"] = proved
+        self._pair_update(**fields)
+
+    def _pair_refused_at_start(self, e: ClientError, *, registering: bool) -> bool:
+        """기동 길(프로토콜 확인 · whoami · 등록)의 거절. 참이면 기다린 뒤 다시 한다. 끝낼 거절은
+        `WorkerExit` 를 낸다. 거짓이면 오늘 처리로 간다."""
+        if self.pair is None:
+            return False
+        act = self._pair_verdict(e, registering=registering)
+        d = self.pair.dialed
+        if act in ("", "J12", "J12p"):
+            if act == "J12":
+                self.terminal_reason = "fenced"
+                if self.pair_state is not None:
+                    self.pair_state.terminal("fenced")
+            return False  # 오늘(M5t-b) 처리 — 펜싱 0 · 프로토콜 3 · 따라가기
+        if act == "J6":
+            self._pair_end("token_rejected", pair_sentence("J6", d))
+        if act == "J7":
+            self._bad_macs += 1
+            if self._bad_macs >= PAIR_BAD_MAC_LIMIT:
+                self._pair_end("proof_bad_mac", pair_sentence("J7", d))
+            self.log(pair_sentence("J7-once", d, n=self._bad_macs))
+            self._pair_update(registration="retrying", reason="proof_bad_mac", reject_verified=True)
+            if self._wait(PAIR_BAD_MAC_RETRY_SECONDS):
+                raise WorkerExit(0, "stopped before registering")
+            return True
+        if act == "J9":
+            self._pair_end("pool_mismatch", pair_sentence("J9", d, pool=e.body.get("reason")))
+        self.pair.invalidate()  # 다음 토큰 요청 앞에 hello(J6′ · J12′, 그 밖은 등록마다 hello)
+        if act == "J6'":
+            self._pair_retry_state("token_rejected", False, act, pair_sentence(act, d))
+        elif act == "J7'":
+            self._pair_retry_state("proof_bad_mac", False, act, pair_sentence(act, d))
+        elif act == "J8":
+            self._bad_macs = 0
+            why = str(e.body.get("reason"))
+            text = pair_sentence("J8", d, why=why)
+            self._pair_retry_state(f"proof_{why}", None, f"J8-{why}", text)
+        elif act == "J9'":
+            text = pair_sentence(act, d, pool=e.body.get("reason"))
+            self._pair_retry_state("pool_mismatch", False, act, text)
+        elif act == "J12'":
+            self._pair_retry_state("fenced", False, act, pair_sentence(act, d))
+        else:  # J13
+            text = pair_sentence(
+                "J13", d, status=e.status, code=e.body.get("code"), error=e.message
+            )
+            self._pair_retry_state("registration_refused", None, f"J13-{e.status}", text)
+        if self._retry_wait():
+            raise WorkerExit(0, "stopped before registering")
+        return True
+
+    def _pair_hold(self, kind: str) -> None:
+        """J6′ · J12′ — 그 종류의 요청을 등록 재시도 물러섬(5 → 60초)만큼 쉰다. J1 은 되돌리지
+        않는다(§4.3 「물러섬은 둘」, P6 G6)."""
+        now = self.mono_fn()
+        with self._pair_lock:
+            step = self._pair_holds.get(kind, (PAIR_RETRY_START_SECONDS, 0.0))[0]
+            self._pair_holds[kind] = (min(step * 2, PAIR_RETRY_MAX_SECONDS), now + step)
+
+    def _pair_held_for(self, kind: str) -> float:
+        """그 종류의 요청을 다시 보내기까지 남은 초. 0 이면 지금 보낸다."""
+        with self._pair_lock:
+            hold = self._pair_holds.get(kind)
+        return 0.0 if hold is None else max(0.0, hold[1] - self.mono_fn())
+
+    def _pair_answered(self, kind: str) -> None:
+        """그 종류의 요청이 2xx 를 받았다 — 물러섬을 5초로 되돌린다."""
+        if kind in self._pair_holds:
+            with self._pair_lock:
+                self._pair_holds.pop(kind, None)
+
+    def _pair_refused_running(self, e: ClientError, where: str, kind: str | None = None) -> bool:
+        """도는 중(heartbeat · claim · 보고)의 거절. 참이면 처리했다 — 부르는 쪽은 오늘의 길로 가지
+        않는다. J12(검증된 펜싱)는 거짓 — M5t-b 의 펜싱 처리로 간다. `kind` 가 있으면 J6′ · J12′
+        뒤 그 종류의 요청을 등록 재시도 물러섬만큼 쉰다(보고는 보내는 스레드의 물러섬이 따로다)."""
+        if self.pair is None:
+            return False
+        act = self._pair_verdict(e, registering=False)
+        d = self.pair.dialed
+        if act == "J6":
+            if self.finishing is None:
+                self._pair_terminal("token_rejected", pair_sentence("J6", d))
+                self._begin_finishing("token_rejected")
+            return True
+        if act in ("J6'", "J12'"):
+            self.pair.invalidate()  # J12′ 는 잡을 멈추지 않는다(343)
+            reason = "token_rejected" if act == "J6'" else "fenced"
+            self._pair_retry_state(reason, False, act, pair_sentence(act, d))
+            if kind is not None:
+                self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held
+            return True
+        return False
+
+    def _pair_registered(self) -> None:
+        self._registered = True
+        self._bad_macs = 0
+        self._pair_retry = PAIR_RETRY_START_SECONDS
+        if self.pair_state is not None:
+            self.pair_state.registered()
+
+    def _pair_proof(self) -> dict[str, str] | None:
+        """등록 직전의 새 hello 와 그 챌린지로 만든 등록 증명(§4.2). J1 이 아니면 None."""
+        assert self.pair is not None
+        h = self.pair.hello()
+        if h.verdict != "ok" or not h.challenge:
+            return None
+        return self.pair.register_proof(h.challenge, self.session_id)
+
+    def _pick_paired(self) -> tuple[str | None, str]:
+        """후보 최대 `PAIR_DISCOVERY_MAX` 개에 hello — J1 이 정확히 하나면 (그 URL, "one"), 아니면
+        (None, "none" · "ambiguous")(310)."""
+        assert self.pair is not None
+        try:
+            found = list(self.discover() if self.discover is not None else [])
+        except Exception:  # noqa: BLE001 — 찾기 실패는 「0개」
+            found = []
+        cands = list(dict.fromkeys(str(u).rstrip("/") for u in found if u))[:PAIR_DISCOVERY_MAX]
+        gate = self.pair
+        proved: list[str] = []
+        for u in cands:
+            if gate.hello_at(u).verdict == "ok":  # mutcheck: rediscover-unverified-move
+                proved.append(u)
+        if len(proved) == 1:
+            return proved[0], "one"
+        return None, "ambiguous" if proved else "none"
+
+    def _pair_discovery_failed(self, how: str) -> None:
+        reason = "discovery_ambiguous" if how == "ambiguous" else "discovery_none"
+        self._pair_warn(("discovery", how), A2_SEVERAL if how == "ambiguous" else A2_NONE)
+        self._pair_update(server_identity="unknown", reason=reason)
+
+    def _move_to(self, url: str) -> None:
+        self.client = WorkerClient(
+            url,
+            self.config.token,
+            pair_secret=self.config.pair_secret,
+            clock=self.mono_fn,
+            pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped
+        )
+        # 따라가기 ②(`_worker_follow_409`) · 따라간 자식의 `RCM_SERVER` 가 읽는 서버도 새 서버다 —
+        # 옛 주소로 따라가지 않게(P3 2라운드 HIGH 1). 설정 파일은 고치지 않는다
+        self.config.server = url  # mutcheck: moved-worker-config-server-stale
+
+    def find_paired_server(self) -> None:
+        """짝지은 `auto` 의 첫 서버(A2). 0개 · 둘 이상이면 종료하지 않고 hello 물러섬으로 다시
+        찾는다. 설정 파일은 고치지 않는다.
+
+        상태 파일은 찾기 전에 시작한다(P6 G4) — 찾는 동안 `rcm worker --check` · doctor 가 지난
+        프로세스의 끝난 파일을 보지 않고 `unknown` · `discovery_none` 을 본다. 찾기를 멈추면
+        `exited` 를 쓴다(`cmd_worker` 는 그 뒤 `run()` 을 부르지 않는다)."""
+        self.open_pair_state()  # mutcheck: discovery-before-pair-state
+        backoff = PAIR_HELLO_BACKOFF_START
+        try:
+            while True:
+                url, how = self._pick_paired()
+                if url is not None:
+                    self._move_to(url)
+                    self._found = True
+                    return
+                self._pair_discovery_failed(how)
+                if self._wait(backoff):
+                    raise WorkerExit(0, "stopped before registering")
+                backoff = min(backoff * 2, PAIR_HELLO_BACKOFF_MAX)
+        except WorkerExit as e:
+            self.close_pair_state(e.code)
+            raise
+
+    def _exit_reason(self, code: int) -> str:
+        if self.terminal_reason is not None:
+            return self.terminal_reason
+        if self.fenced.is_set():
+            return "fenced"
+        if code == EXIT_PROTOCOL:
+            return "protocol"
+        return "stopped"
 
     def _bind_session(self, client: Any) -> None:
         try:
@@ -1539,12 +2038,18 @@ class RemoteWorker:
         if not self.fenced.is_set():
             self.fenced.set()
             self.log(f"{what}: {FENCED}")
+            if self.pair_state is not None:
+                self.terminal_reason = "fenced"
+                self.pair_state.terminal("fenced")  # 검증된 J12 — 그 순간 남긴다(343)
         self.exit_code = 0
         self.stopping.set()
 
-    @staticmethod
-    def _is_fenced(e: ClientError) -> bool:
-        return e.status == 409 and e.body.get("code") == "session_fenced"
+    def _is_fenced(self, e: ClientError) -> bool:
+        """M5t-b 의 펜싱 409. 짝지은 워커는 `pair_reject_mac` 이 검증된 것만이다(J12, 343) —
+        검증되지 않은 것은 J12′ 로 다시 시도한다."""
+        if not (e.status == 409 and e.body.get("code") == "session_fenced"):
+            return False
+        return self.pair is None or e.reject_verified is True
 
     def _epoch(self) -> float:
         return self.now_fn().timestamp()
@@ -1560,6 +2065,10 @@ class RemoteWorker:
             try:
                 out = whoami() or {}
             except ClientError as e:
+                if self._pair_refused_at_start(e, registering=False):
+                    continue
+                if self._pair_waits(e):
+                    continue
                 if e.status in (401, 403):
                     raise WorkerExit(2, f"{e.message} — set RCM_WORKER_TOKEN") from e
                 if e.status:
@@ -1584,6 +2093,7 @@ class RemoteWorker:
             raise WorkerExit(2, f"cannot lock the worker session folder {own}")
         self._session_fd = fd
         self._save_json(own / "owner.json", owner)
+        self._owner_token = owner["token_name"]
         self.session_dir = own
         for entry in sorted(base.iterdir()):
             if entry == own or not entry.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", entry.name):
@@ -1884,6 +2394,9 @@ class RemoteWorker:
             self.log(f"{what}: worker not registered — registering again")
             try:
                 self.register()
+            except PairFinishing:
+                # 검증된 J6 · J7 · J9 — 이유는 J 문장이 이미 찍었다. 끝내는 중의 문장(§4.3)
+                self._say_finishing()  # mutcheck: reregister-finishing-says-nothing
             except WorkerExit as x:
                 self.log(f"{what}: {x.message}")
 
@@ -1963,6 +2476,18 @@ class RemoteWorker:
             f" — the job will close as restarted-without-job; spool kept in {kept}"
         )
 
+    def _kept_queues_line(self) -> str:
+        """끝내는 중에 디스크에 남긴 죽은 세션 큐의 줄. 그 큐는 세션 폴더의 주인(설정의 서버 ·
+        광고 이름 · 토큰 이름, 결정 325)이 같은 워커만 이어받는다 — 다른 이름으로 다시 짝지은
+        워커는 보내지 않는다(P6 NEEDS_RUN). 그래서 같은 이름의 `--replace` 를 알려 준다."""
+        gist = _FINISHING_GIST.get(self.finishing or "", self.finishing or "stopping")
+        name = self._owner_token or "<this worker's name>"
+        return (  # mutcheck: kept-queues-promise-any-pairing
+            f"dead session queues: stopping: {gist} — keeping them on disk; only this worker"
+            f" paired again under the same name sends them (on the coordinator: rcm pair --worker"
+            f" --name {name} --replace, then rcm setup --role worker --pair)"
+        )
+
     def send_dead_queues(self) -> None:
         """등록 전에 D 의 큐를 D 의 세션 id 로 보낸다(§4.4 의 7 · 결정 326 · 337). 등록이 D 를
         펜싱하면 D 의 finish 가 버려지기 때문이다. 서버가 응답하는(HTTP 상태가 오는) 시간이
@@ -1987,6 +2512,11 @@ class RemoteWorker:
         last = clock()
         while any(s.alive() for s in senders):
             if self.stopping.wait(0.05):
+                break
+            if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing
+                # 한 큐의 검증된 401(J6)로 끝내는 중이다 — 이 프로세스는 더 토큰을 보내지 않는다.
+                # 남은 큐를 모두 디스크에 둔 채 멈추고 등록(종료 0)으로 간다(P3 2라운드 HIGH 2)
+                self.log(self._kept_queues_line())
                 break
             now = clock()
             # 살아 있는 D 의 큐 가운데 마지막 시도가 서버의 오류 응답이었던 것이 있을 때만 센다.
@@ -2057,6 +2587,10 @@ class RemoteWorker:
                     return
                 version = (self.client.health() or {}).get("version")
             except ClientError as e:
+                if self._pair_refused_at_start(e, registering=False):
+                    continue
+                if self._pair_waits(e):
+                    continue
                 if e.status == 403:
                     raise WorkerExit(
                         2, f"{e.message} (rcm token add NAME --worker on the server)"
@@ -2074,8 +2608,38 @@ class RemoteWorker:
                 raise WorkerExit(EXIT_PROTOCOL, PROTOCOL_OLD_SERVER)
             return  # 버전이 다르다 — 등록이 버전 409 를 받고 따라가거나 종료 2
 
+    def _pair_waits(self, e: ClientError) -> bool:
+        """짝지은 워커가 서버를 확인하지 못해 토큰을 보내지 않았다(J2~J5 — `PairUnverified`). 경고는
+        관문의 hello 가 이미 했다. hello 물러섬만큼 기다린다. 참이면 다시 한다."""
+        if self.pair is None or not isinstance(e, PairUnverified):
+            return False
+        self._connection_failed(e)
+        if self._hello_wait():
+            raise WorkerExit(0, "stopped before registering") from e
+        return True
+
+    def _end_if_finishing(self) -> None:
+        """끝내는 중이면 등록을 끝낸다 — 토큰 0(R19). 기동이면 끝(0, 죽은 세션의 보고가 받은 J6),
+        도는 중이면 레인 · 보내는 스레드의 재등록이 끝내는 중으로 빠진다. 등록이 `PairClosed` 를
+        「연결 실패」 로 끝없이 다시 하지 않는다."""
+        if self.finishing is not None:
+            if self._registered:
+                raise PairFinishing(0, "")
+            raise WorkerExit(0, "")  # mutcheck: finishing-register-retries
+
     def register(self) -> dict[str, Any]:
         while True:
+            # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)가 검증된
+            # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). 그 뒤로는 hello 도 보내지 않는다
+            self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing
+            proof: dict[str, str] | None = None
+            if self.pair is not None:
+                # 등록마다 새 hello 와 그 챌린지로 증명한다(§4.3 상태 전이). J1 이 아니면 토큰 0
+                proof = self._pair_proof()
+                if proof is None:
+                    if self._hello_wait():
+                        raise WorkerExit(0, "stopped before registering")
+                    continue
             sent = self._sent_at()
             try:
                 sessions: dict[str, list[str]] = {}
@@ -2084,6 +2648,7 @@ class RemoteWorker:
                         "previous_sessions": self.previous_sessions[:SESSION_LIST_MAX],
                         "unverified_sessions": self.unverified_sessions[:SESSION_LIST_MAX],
                     }
+                extra: dict[str, Any] = {"pair_proof": proof} if proof is not None else {}
                 out = self.client.register(
                     pool=self.config.pool,
                     lanes=self.config.lanes,
@@ -2091,8 +2656,17 @@ class RemoteWorker:
                     version=__version__,
                     host=self.host_facts(),
                     **sessions,
+                    **extra,
                 )
             except ClientError as e:
+                if isinstance(e, PairClosed):  # mutcheck: register-pair-closed-retries
+                    # 끝내는 중의 관문(hello 와 등록 사이에 다른 스레드가 끝내는 중이 됐다) —
+                    # 연결 실패가 아니다(P6 G1)
+                    self._end_if_finishing()
+                if self._pair_refused_at_start(e, registering=True):
+                    continue
+                if self._pair_waits(e):
+                    continue
                 if self._is_fenced(e):
                     raise WorkerExit(0, FENCED) from e
                 if e.status == 409 and e.body.get("code") == "protocol_required":
@@ -2114,6 +2688,8 @@ class RemoteWorker:
                 continue
             self._conn_failures = 0
             self.mark_ok(*sent)
+            if self.pair is not None:
+                self._pair_registered()  # `last_terminal` 이 지워지는 유일한 때(340)
             # 첫 등록만 싣는다 — 받은 확인된 D 의 폴더는 지운다(P6 GAP1)
             self._settle_reported(sessions.get("previous_sessions", []))
             self.previous_sessions, self.unverified_sessions = [], []
@@ -2180,6 +2756,8 @@ class RemoteWorker:
         return doc
 
     def heartbeat_once(self) -> bool:
+        if self._pair_held_for("heartbeat") > 0:
+            return False  # J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다(P6 G6)
         # 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a, R20)
         with self._lock:
             self._hb_seq += 1
@@ -2191,6 +2769,8 @@ class RemoteWorker:
         except _HeartbeatSkipped:
             return False
         except ClientError as e:
+            if self._pair_refused_running(e, "heartbeat", "heartbeat"):
+                return False
             if self._is_fenced(e):
                 self._on_fenced("heartbeat")
                 return False
@@ -2206,11 +2786,12 @@ class RemoteWorker:
             if e.status:
                 self._conn_failures = 0
             else:
-                self._connection_failed()
+                self._connection_failed(e)
             if self._hb_failures in (3, 12) or self._hb_failures % 60 == 0:
                 gone = self._hb_failures * self.heartbeat_seconds
                 self.log(f"heartbeat: server unreachable for {gone}s ({e.message})")
             return False
+        self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold
         if self._hb_failures >= 3:
             self.log("heartbeat: server reachable again")
         self._hb_failures = 0
@@ -2417,8 +2998,30 @@ class RemoteWorker:
         except Exception as e:  # noqa: BLE001 — 재기가 죽어도 heartbeat 은 산다
             self.log(f"capabilities: {type(e).__name__}")
 
-    def _connection_failed(self) -> None:
-        """연결 실패(status 0) 하나. 연속 `REDISCOVER_AFTER_FAILURES` 번마다 서버를 다시 찾는다."""
+    def _connection_failed(self, e: ClientError | None = None) -> None:
+        """연결 실패(status 0) 하나. 연속 `REDISCOVER_AFTER_FAILURES` 번마다 서버를 다시 찾는다.
+
+        짝지은 워커는 상태 0 만 센다 — 답이 없던 hello(J4 의 0)는 세고, 답한 hello(J2 · J3 · J5 ·
+        J4 의 5xx)와 끝내는 중은 세지 않는다(310). 다시 찾은 후보는 hello 를 통과해야 옮긴다."""
+        if self.pair is not None:
+            if isinstance(e, PairClosed) or self.finishing is not None:
+                return
+            if isinstance(e, PairUnverified) and not (
+                e.hello.verdict == "unavailable" and e.hello.status == 0
+            ):
+                return
+            self._conn_failures += 1
+            if self.discover is None or self._conn_failures % REDISCOVER_AFTER_FAILURES:
+                return
+            url, how = self._pick_paired()
+            if url is None:
+                self._pair_discovery_failed(how)
+                return
+            if url == self.client.server.rstrip("/"):
+                return
+            self.log(f"server moved: {self.client.server} → {url}")
+            self._move_to(url)
+            return
         self._conn_failures += 1
         if self.rediscover is None or self._conn_failures % REDISCOVER_AFTER_FAILURES:
             return
@@ -2426,7 +3029,7 @@ class RemoteWorker:
         if not url or url.rstrip("/") == self.client.server.rstrip("/"):
             return
         self.log(f"server moved: {self.client.server} → {url}")
-        self.client = WorkerClient(url, self.config.token)
+        self.client = WorkerClient(url, self.config.token, pool=self.config.pool)
 
     # ── 능력 보고 (M5n §4.2) ────────────────────────────────────────────────
 
@@ -2537,6 +3140,8 @@ class RemoteWorker:
 
     def _lane_loop(self, lane: int) -> None:
         while not self.stopping.is_set():
+            if self.finishing is not None:
+                break  # 끝내는 중 — 새 claim 0(M5t-c §4.3). 도는 잡은 그 레인이 이미 끝냈다
             if self._lane_waits(lane):
                 # 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
                 self.stopping.wait(DRAIN_WAIT_SECONDS)
@@ -2560,7 +3165,13 @@ class RemoteWorker:
             try:
                 claimed = self.client.claim(lane, self.claim_wait_seconds, claim_seq=claim_seq)
                 self.mark_ok(*sent)  # 잡 J 의 첫 ok_at 은 J 를 돌려준 claim 을 보낸 시각이다
+                self._pair_answered(f"claim {lane}")
             except ClientError as e:
+                if self._pair_refused_running(e, f"lane {lane}", f"claim {lane}"):
+                    # J6′ · J12′ 면 등록 재시도 물러섬(5 → 60초), 그 밖은 오늘의 2~4초(P6 G6)
+                    held = self._pair_held_for(f"claim {lane}")
+                    self.stopping.wait(max(held, self._backoff(RETRY_WAIT_SECONDS)))
+                    continue
                 if self._is_fenced(e):
                     self._on_fenced(f"lane {lane}")
                     break
@@ -2572,6 +3183,8 @@ class RemoteWorker:
                         with self._rereg_lock:
                             self.register()
                     except WorkerExit as x:
+                        if isinstance(x, PairFinishing):
+                            break  # 검증된 J6 · J7 · J9 — 끝내는 중(새 claim 0)
                         if isinstance(x, WorkerFollow) and self.follows:
                             # ④ — 다른 레인의 잡을 잃지 않고 드레인한다(§3.2 · §13 P1-5)
                             self._drain_from_lane(lane, x.version)
@@ -3076,6 +3689,9 @@ class RemoteWorker:
         waited_since: float | None = None
         while sender.alive():
             sender.thread.join(0.2)
+            if self.finishing is not None:
+                # 끝내는 중은 토큰을 보내지 않는다 — 기다려도 큐는 끝나지 않는다. 디스크에 남는다
+                return sender.ob.done
             if self.draining.is_set() and not self.stopping.is_set():
                 now = time.monotonic()
                 waited_since = waited_since or now
@@ -3112,9 +3728,60 @@ class RemoteWorker:
     def stop(self) -> None:
         self.stopping.set()
 
+    def _say_finishing(self) -> None:
+        """끝내는 중의 되풀이 줄 — 10분마다(§4.3 「워커 로그 문장」)."""
+        with self._lock:
+            n = len(self._observers)
+        if not n:
+            return
+        gist = _FINISHING_GIST.get(self.finishing or "", "stopping")
+        self._pair_warn(
+            ("finishing", ""),
+            f"stopping: {gist} — waiting for {n} running job(s); cancel requests cannot reach"
+            " this worker now",
+        )
+
     def run(self) -> int:
-        """블로킹. 등록 → 스레드 → 정지까지. 종료 코드."""
+        """블로킹. 등록 → 스레드 → 정지까지. 종료 코드.
+
+        짝지은 워커는 상태 파일 스레드(`pair-state`)를 먼저 띄우고, 끝날 때 그 스레드를 멈춘 뒤
+        `exited` 를 한 번 쓴다(§4.3 「누가 · 언제」)."""
+        if self.pair_state is None:
+            return self._run()
+        self.open_pair_state()
+        code = 1
+        try:
+            code = self._run()
+            return code
+        except WorkerExit as e:
+            code = e.code
+            raise
+        finally:
+            self.close_pair_state(code)
+
+    def open_pair_state(self) -> None:
+        """상태 파일 스레드를 띄운다 — 프로세스마다 한 번(짝지은 `auto` 는 찾기 전, P6 G4)."""
+        st = self.pair_state
+        if st is None or self._pair_state_open:
+            return
+        self._pair_state_open = True
+        st.set_session(self.session_id)
+        st.update(process_start=process_start(os.getpid()))
+        st.start()
+
+    def close_pair_state(self, code: int) -> None:
+        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다."""
+        st = self.pair_state
+        if st is None or not self._pair_state_open or self._pair_state_closed:
+            return
+        self._pair_state_closed = True
+        st.close(code, self._exit_reason(code))
+
+    def _run(self) -> int:
         self.config.data_path.mkdir(parents=True, exist_ok=True)
+        if self.pair is not None and self.discover is not None and not self._found:
+            if self.config.wants_discovery:
+                self.find_paired_server()  # A2 — 후보 중 hello 를 통과한 하나
         self._sweep_workspaces()
         sweep_sessions(self.config.data_path)
         # 등록 전에 프로토콜을 본다 — 옛 서버면 등록 · claim 없이 종료 3(M5t-b T13). 세션 폴더는 그
@@ -3161,6 +3828,8 @@ class RemoteWorker:
             while any(t.is_alive() for t in self._threads):
                 if self._drained():
                     break
+                if self.finishing is not None:
+                    self._say_finishing()
                 self.stopping.wait(0.2)
         finally:
             # 드레인이 끝났으면 여기서 처음 켠다 — 레인은 이미 잡 없이 기다리고 있다(§3.3 의 4)

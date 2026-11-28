@@ -211,9 +211,12 @@ def test_init_worker_force_overwrites(home, capsys):
 
 
 def test_init_worker_prints_the_next_step(home, capsys):
+    # M5t-c 316 (F47): 다음 할 일은 짝짓기가 먼저, 짝짓지 않는 길(토큰)이 둘째 줄이다
     code, _, err = run(capsys, ["init", "worker"])
     assert code == 0
-    assert "RCM_WORKER_TOKEN" in err and "rcm worker --check" in err, err
+    first, second = err.splitlines()[:2]
+    assert first.startswith("worker.toml is not finished: pair this machine first"), err
+    assert "RCM_WORKER_TOKEN" in second and "rcm token add <name> --worker" in second, err
 
 
 def test_init_worker_falls_back_to_default_pool_when_the_hostname_is_not_a_name(

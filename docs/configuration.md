@@ -1426,8 +1426,12 @@ rcm worker --server http://macmini:8787 --pool linux --lanes 1 --check   # serve
 rcm worker --server http://macmini:8787 --pool linux --lanes 1           # Ctrl-C or SIGTERM stops it
 ```
 
-**Finding the server.** With `server = "auto"` (or an empty `server`) the worker looks for the
-server on the network over mDNS, as `rcm discover` does. One server found: that one. Several: the
+**Finding the server.** Until a worker is paired, `server = "auto"` (or an empty `server`) is
+refused before any lookup, with exit 2 (see
+[A paired machine checks the server before it sends its token](#a-paired-machine-checks-the-server-before-it-sends-its-token);
+`rcm pair`, which pairs a worker, comes in a later release, and this paragraph changes with it).
+With `server = "auto"` the worker looks for the server on the network over mDNS, as
+`rcm discover` does. One server found: that one. Several: the
 one whose advertised name equals `server_name` in `worker.toml`. None, or still several, and the
 worker prints the names it saw and stops with exit 2 — set `server_name = "<name>"` or a fixed
 address. After **5 consecutive connection failures** on register or heartbeat an `auto` worker
@@ -1722,6 +1726,10 @@ A worker token reads only the presets of its own pool from `GET /worker/spec`: a
 | made by `rcm token add --worker`, registered | the pool the worker registered with |
 | made by `rcm token add --worker`, not registered yet | `GET /worker/spec?pool=<name>`, or `default` without it |
 
+`rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the `pool` of
+`worker.toml` as that query, so a worker that has not registered yet is measured against the
+presets of its own pool. A bound token and a registered worker ignore it.
+
 No token reads the presets of every pool at once. Another pool's preset names and `env` values
 never leave the server for that token.
 
@@ -1743,6 +1751,59 @@ says so: `worker <name> registered from <address> — its previous registration 
 A token copied to another machine shows up there; revoke it with `rcm token revoke <name>`. The
 server keeps these addresses in memory only, so the first registration after a restart is not
 compared.
+### A paired machine checks the server before it sends its token
+
+A `worker.toml` or `client.toml` that holds `pair_secret` (written by pairing, never by hand;
+the file must be mode 0600, and a value that is not `<32 hex>:<64 hex>` in lower case stops the
+command with exit 2) belongs to a paired machine. Before its first token request, and again
+10 minutes after the last check or when the address behind a name URL changes, it asks the server
+to prove who it is (`POST /pair/hello`). Only a server holding the coordinator's `pair.key` can
+answer; to any other server the machine sends nothing but that question: no token, no request,
+no probe it runs, no wheel it follows. It never follows a redirect.
+
+- **`server = "auto"` needs a paired machine.** An unpaired worker with `server = "auto"` (or an
+  empty `server`) now stops before it looks for a server:
+  `server = "auto" needs a paired worker — pair it (…) or set server to the coordinator's URL`,
+  exit 2; `rcm worker --check` says the same. An unpaired client with a token and
+  `server = "auto"` stops the same way (`… needs a paired client …`). A client without a token
+  still finds the server over mDNS, but no longer runs the client of a server it found
+  (`rcm: not following v… of the server found on this network …`). A paired machine with
+  `server = "auto"` (or an empty `server`) asks every server it finds (at most 8) to prove itself
+  and uses the one that does; none, or more than one, and it keeps trying (a copied `data_dir` is
+  not supported).
+- **A paired worker that cannot verify the server keeps trying.** It sends the question again
+  after 5, 10, 20, 40 and then every 60 seconds, logs one line and then one every 10 minutes,
+  and never stops for it — a machine that took over the address can keep it from working, but
+  cannot stop it for good. It stops (exit 0, so its service does not start it again) only on a
+  refusal the coordinator proved with the pairing key: a revoked token, three pairing proofs in a
+  row rejected for `bad_mac`, or a token bound to another pool. If jobs are running it first
+  finishes them, without taking new ones. Any other refusal of its registration is retried in
+  the process, 5 to 60 seconds apart, instead of exit 2. A heartbeat or a claim refused without
+  that proof (a 401, or a `session_fenced` 409) waits the same 5 to 60 seconds before it is sent
+  again; its running jobs go on. Reports still queued on disk when its token is revoked stay
+  there, and only the same worker paired again under the same name sends them
+  (`rcm pair --worker --name <name> --replace` on the coordinator); a worker paired under another
+  name leaves them, and they are deleted after 7 days.
+- **What it is doing** is written to `<data_dir>/pair-state/<pair_id>.json` (mode 0600, no
+  secrets). `rcm worker --check` shows a `server identity` row (its own check, just now) and a
+  `worker state` row (what the running worker last wrote); when the server is not verified, the
+  rows that need the token say `— skipped: server not verified`. An unpaired worker gets a
+  `server identity` warning: `not paired — this worker cannot tell this server from another
+  machine; pair it with rcm pair`. `rcm check` shows the `server identity` row for a paired
+  client. A paired client that cannot verify the server stops with exit 2 before it has sent
+  anything, or exit 3 after (`the job (or window) stays on the server; the result is unknown here`);
+  `rcm wait` and `rcm top --watch` do not reconnect to it. A 401 the coordinator proved says
+  `the coordinator rejected this token (revoked or replaced) — pair again`; a 401 without that
+  proof says `the server answered 401 without proof from the coordinator`.
+- **`rcm doctor`** treats an unpaired `auto` worker, and an unpaired client with a token and
+  `server = "auto"`, as a problem (exit 1) without looking for a server. For a paired machine it
+  checks the server first and asks nobody: a server that cannot prove itself is a problem, one
+  that does not answer is undecided (exit 3), and no token is sent to either. A paired worker's
+  doctor also reads its `pair-state` file. The coordinator's doctor checks the server the same way
+  before it sends the token of a paired `client.toml` to read the server's measurements. `--json` carries
+  `"pairing": {"paired", "server_identity", "reason", "worker_state"}` (`paired: false` and nulls
+  when unpaired), and the `pairing` row in `rcm_requirements` warns when this Python has no
+  `hashlib.scrypt`, without changing the exit code.
 
 ## Which machine runs a job
 

@@ -18,6 +18,29 @@ of a key bumps that number and is listed here.
   [the server's identity key](docs/configuration.md#the-servers-identity-key-pairkey).
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
 
+- **`server = "auto"` needs a paired machine, and a paired machine checks the server before it
+  sends its token.** An unpaired worker with `server = "auto"` (or an empty `server`) now stops
+  before it looks for a server (exit 2, for `rcm worker` and `rcm worker --check`), and so does an
+  unpaired client that has a token; write the coordinator's URL in `server`, or pair the machine.
+  A client without a token still finds the server but no longer runs the client of a server it
+  found. A machine whose config holds `pair_secret` asks the server to prove its identity before
+  every first token request, every 10 minutes and when the address behind a name URL changes
+  (`rcm shelf get` with the config's own server URL included), sends nothing else to a server
+  that cannot,
+  follows no redirect, and keeps trying instead of stopping; a paired worker stops (exit 0) only
+  on a refusal the coordinator proved, and retries any other refused registration in the process
+  instead of exit 2. `rcm worker --check` gains the `server identity` and `worker state` rows,
+  `rcm check` the `server identity` row of a paired client, and `rcm init worker` says to pair
+  first. `rcm doctor` no longer asks about a server found for an unpaired `auto` worker or a
+  client with a token: it reports the config as a problem (exit 1). For a paired machine it
+  checks the server the same way, and `--json` gains a `pairing` object and a `pairing` row
+  (`hashlib.scrypt`). A paired client that has already sent something (`rcm wait`,
+  `rcm top --watch`) stops with exit 3 when the server cannot prove itself, instead of
+  reconnecting. `rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the
+  worker's `pool` to `GET /worker/spec`, so a worker that has not registered yet is measured
+  against its own pool's presets. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+  ([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))
+
 ### Changed
 - **A worker token reads only its own pool's presets.** `GET /worker/spec` now lists the presets
   of the token's pool, every `any-capable` preset and no `local_only` preset: the pool a paired

@@ -327,7 +327,12 @@ def test_check_prints_a_table_and_exits_0_with_a_worker_token(home, srv, token, 
     assert re.search(r"\b(n/a|none)\b", row_line(out, "repos")), out
     assert str(data_dir) in row_line(out, "data dir"), out
     assert srv.store.list_workers() == []  # RL12 (c): --check 는 register 를 부르지 않는다
-    assert all(ln.startswith(("ok ", "FAIL")) for ln in out.splitlines() if ln.strip()), out
+    # M5t-c PI26: 짝짓지 않은 워커에 더해진 `server identity` 행 하나만 warn 이다
+    warns = [ln for ln in out.splitlines() if ln.startswith("warn")]
+    assert warns == [ln for ln in out.splitlines() if ln.startswith("warn  server identity ")], out
+    assert len(warns) == 1 and "not paired" in warns[0], out
+    rest = [ln for ln in out.splitlines() if ln.strip() and ln not in warns]
+    assert all(ln.startswith(("ok ", "FAIL")) for ln in rest), out
 
 
 def test_check_pool_defaults_to_default_and_flag_beats_file(home, srv, token, tmp_path, capsys):
