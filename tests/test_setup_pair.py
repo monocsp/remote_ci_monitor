@@ -14,11 +14,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
 import secrets
 import socket
+import ssl
 import tomllib
 import urllib.error
 import urllib.request
@@ -1169,3 +1171,58 @@ def test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes():
     for shown in (repr(planned), repr(job), repr(plan)):
         assert "worker.toml" in shown or "build-01" in shown, shown
         assert token not in shown and secret not in shown, shown
+
+
+def raise_in(name: str, exc: BaseException) -> BaseException:
+    """`name` 이라는 함수 안에서 던져진 예외 — 분류가 traceback 의 자리를 본다."""
+
+    def thrower() -> None:
+        raise exc
+
+    thrower.__code__ = thrower.__code__.replace(co_name=name)
+    try:
+        thrower()
+    except BaseException as e:  # noqa: BLE001 — 던져진 예외를 그대로 돌려준다
+        return e
+    raise AssertionError("unreachable")
+
+
+def test_p3r2_only_a_tls_handshake_failure_counts_as_not_sent():
+    """P3 2라운드 LOW · 변이 `setup-ssl-error-always-not-sent`: TLS 오류는 악수에서 진 것만 「안
+    보냄」 이다. 악수 뒤(보내는 중 · 읽는 중)의 `SSLEOFError` 등은 「보냈을 수 있음」 이다."""
+    assert setup._before_send(raise_in("do_handshake", ssl.SSLError(1, "handshake failure")))
+    assert setup._before_send(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+    assert not setup._before_send(raise_in("sendall", ssl.SSLEOFError(8, "EOF")))
+    assert not setup._before_send(raise_in("read", ssl.SSLError(1, "bad record mac")))
+    assert setup._before_send(ConnectionRefusedError(61, "refused"))
+
+
+def test_p3r2_a_tls_eof_while_sending_the_exchange_says_a_token_may_be_issued(
+    rec, coord, cfg, monkeypatch
+):
+    """P3 2라운드 LOW: 교환 요청을 보내는 중의 TLS EOF 는 「nothing was sent」 가 아니다 — 보냈을
+    수 있으므로 「보낸 뒤 답 없음」 줄(폐기 힌트)이다."""
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+
+    def send(self: Any, data: Any) -> None:
+        raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+
+    monkeypatch.setattr(http.client.HTTPConnection, "send", send)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url)) == 1, fake.text
+    monkeypatch.undo()
+    err = fake.err.getvalue()
+    assert NO_ANSWER in err, err
+    assert "nothing was sent" not in err, err
+    assert files_under(cfg) == []
+
+
+def test_p3r2_a_real_tls_handshake_failure_is_still_cannot_reach(rec, cfg):
+    """P3 2라운드 LOW 의 반대쪽: https 로 평문 서버에 붙으면 악수에서 진다 — 「cannot reach …
+    nothing was sent」 그대로다."""
+    url = rec.url.replace("http://", "https://")
+    fake = Fake(new_code())
+    assert go(fake, *worker(url)) == 1, fake.text
+    assert f"cannot reach {url} — nothing was sent" in fake.err.getvalue(), fake.err.getvalue()
+    assert files_under(cfg) == []

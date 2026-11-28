@@ -13,6 +13,7 @@ Ctrl-C)을 한다. 진짜 잠은 없다.
 from __future__ import annotations
 
 import errno
+import http.client
 import io
 import os
 import re
@@ -20,6 +21,7 @@ import secrets
 import signal
 import socket
 import sqlite3
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -1149,3 +1151,34 @@ def test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence
     assert (
         "the coordinator could not store the token and closed the window — open a new one" in err
     ), err
+
+
+def test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open(capsys, monkeypatch):
+    """P3 2라운드 LOW: `POST /pair` 을 보내는 중의 TLS EOF 는 「안 보냄」 이 아니다 — 창이 열렸을 수
+    있다고 말한다(종료 3). 악수에서 진 것만 「안 보냄」 이다(`setup._before_send`)."""
+    rec = Recorder()
+
+    def send(self: Any, data: Any) -> None:
+        raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+
+    monkeypatch.setattr(http.client.HTTPConnection, "send", send)
+    try:
+        rc, out, err = pair_caught(capsys, "--worker", "--server", rec.url, "--token", "x")
+    finally:
+        monkeypatch.undo()
+        rec.close()
+    assert rc == 3, (rc, err)
+    assert "a window may have opened; it closes by itself within 10 min" in err, err
+
+
+def test_p3r2_a_real_tls_handshake_failure_on_post_pair_talks_about_no_window(capsys):
+    """P3 2라운드 LOW 의 반대쪽: https 로 평문 서버에 붙으면 악수에서 진다 — 창 얘기는 없다."""
+    rec = Recorder()
+    try:
+        url = rec.url.replace("http://", "https://")
+        rc, out, err = pair_caught(capsys, "--worker", "--server", url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 3, (rc, err)
+    assert "window may have opened" not in err, err
+    assert rec.paths() == []

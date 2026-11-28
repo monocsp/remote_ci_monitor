@@ -47,6 +47,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import zipfile
 from collections.abc import Mapping
@@ -5753,7 +5754,9 @@ def _pair_not_sent(e: ClientError) -> bool:
     cause = e.__cause__
     if cause is None:
         return False
-    return setup_cmd._before_send(getattr(cause, "reason", None) or cause)
+    # urllib 이 감싼 오류만 `.reason` 을 푼다 — `ssl.SSLError` 의 `.reason` 은 글자다(P3 2라운드)
+    reason = cause.reason if isinstance(cause, urllib.error.URLError) else cause
+    return setup_cmd._before_send(reason)
 
 
 def _pair_refused(

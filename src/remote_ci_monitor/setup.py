@@ -1232,11 +1232,30 @@ def _host_name(world: World) -> str:
 
 def _before_send(reason: Any) -> bool:
     """연결하지 못했다 — 요청 바이트가 나가지 않았다(거부 · 이름 풀이 실패 · 갈 길 없음 · TLS
-    악수 실패). 모르면 거짓이다: 보냈을 수 있다고 말하는 쪽이 안전하다."""
-    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, socket.herror, ssl.SSLError)):
+    악수 실패). 모르면 거짓이다: 보냈을 수 있다고 말하는 쪽이 안전하다.
+
+    TLS 오류는 악수에서 진 것만 「안 보냄」 이다 — 악수 뒤(보내는 중 · 읽는 중)의 `SSLEOFError`
+    등은 요청이 나갔을 수 있다(P3 2라운드)."""
+    if isinstance(reason, ssl.SSLError):
+        return _tls_handshake_failed(reason)  # mutcheck: setup-ssl-error-always-not-sent
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, socket.herror)):
         return True
     unreachable = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL)
     return isinstance(reason, OSError) and reason.errno in unreachable
+
+
+def _tls_handshake_failed(e: ssl.SSLError) -> bool:
+    """TLS 오류가 악수에서 났나 — 인증서 검사 실패이거나, `ssl.SSLSocket.do_handshake` 안에서
+    던져졌다(traceback 의 자리). urllib 은 연결 · 악수 · 보내기의 오류를 같은 `URLError` 로
+    감싸므로 예외의 종류로는 가를 수 없다."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return True
+    tb = e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name == "do_handshake":
+            return True
+        tb = tb.tb_next
+    return False
 
 
 def _post_exchange(url: str, body: dict[str, Any], clock: Callable[[], float]) -> tuple[int, Any]:
