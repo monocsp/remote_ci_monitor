@@ -731,3 +731,70 @@ def test_pair_help_names_the_flags(capsys):
     assert e.value.code == 0
     for flag in ("--worker", "--client", "--pool", "--name", "--replace", "--ttl", "--cancel"):
         assert flag in out, flag
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# rcm token list 의 두 열(PI16 c · PI27) · 따라가기 없음(§4.6)
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def token_list(capsys, tmp_path: Path) -> tuple[list[str], dict[str, str]]:
+    config = tmp_path / "server.toml"
+    code = cli.main(["token", "--config", str(config), "list"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return lines[0].split(), {ln.split()[0]: ln for ln in lines[1:]}
+
+
+def test_pi16_c_pi27_token_list_appends_pool_and_paired_from(capsys, tmp_path):
+    """PI16 (c) · PI27: 앞 네 열(name · kind · created · revoked)은 자리와 문구가 그대로이고
+    `pool` · `paired from` 이 뒤에 붙는다. 짝짓지 않은 토큰은 둘 다 「—」, 짝지은 토큰은 묶인 풀과
+    `<정리한 host> @ <주소>`. 비밀은 찍지 않는다."""
+    from datetime import UTC, datetime
+
+    from remote_ci_monitor.store import Store
+
+    data = tmp_path / "data"
+    (tmp_path / "server.toml").write_text(f'[server]\ndata_dir = "{data}"\n')
+    store = Store(data / "rcm.sqlite3")
+    now = datetime.now(UTC)
+    try:
+        plain = store.add_token("alice-laptop", admin=False, now=now)
+        paired = store.add_paired_token(
+            "build-01",
+            kind="worker",
+            pool="lin",
+            pair_id=os.urandom(16).hex(),
+            paired_host="build-01",
+            paired_addr="192.0.2.7",
+            now=now,
+        )
+        client = store.add_paired_token(
+            "bob-desk",
+            kind="client",
+            pool=None,
+            pair_id=os.urandom(16).hex(),
+            paired_host=None,
+            paired_addr="192.0.2.8",
+            now=now,
+        )
+    finally:
+        store.close()
+    header, rows = token_list(capsys, tmp_path)
+    assert header == ["name", "kind", "created", "revoked", "pool", "paired", "from"], header
+    assert rows["alice-laptop"].split()[1] == "client"
+    assert rows["alice-laptop"].split()[3:] == ["—", "—", "—"], rows["alice-laptop"]
+    assert rows["build-01"].split()[3:] == ["—", "lin", "build-01", "@", "192.0.2.7"]
+    assert rows["bob-desk"].split()[3:] == ["—", "—", "—", "@", "192.0.2.8"]
+    for secret in (plain, paired, client):
+        assert secret not in "".join(rows.values())
+
+
+def test_pair_does_not_follow_the_server_version():
+    """§4.6 「NO_FOLLOW_COMMANDS」: `rcm pair` 는 버전 따라가기를 하지 않는다."""
+    from remote_ci_monitor import follow
+
+    assert "pair" in follow.NO_FOLLOW_COMMANDS
+    for argv in (["pair", "--worker"], ["pair", "--cancel", "--client"]):
+        assert follow.follows(follow.prescan(argv)) is False, argv
