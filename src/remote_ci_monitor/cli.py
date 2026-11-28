@@ -25,6 +25,7 @@ if sys.platform == "win32":
     raise SystemExit(2)
 
 import argparse
+import contextlib
 import dataclasses
 import hashlib
 import importlib.resources
@@ -44,6 +45,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.parse
 import zipfile
@@ -5892,28 +5894,95 @@ def _pair_closed(win: dict[str, Any], kind: str) -> int:
     return 1
 
 
-def _pair_interrupted(client: Client, kind: str, wid: str, expires_at: Any) -> int:
-    """Ctrl-C — 자기 창(`id`)의 취소를 한 번 시도하고 130(§4.6, 312 · V2-9). 남이 연 새 창은
-    닫지 않는다."""
+def _pair_cancel_own(client: Client, kind: str, wid: str) -> str:
+    """자기 창(`id`)의 취소를 한 번 보낸다(§4.6, 312 · V2-9) — 남이 연 새 창은 닫지 않는다.
+    `closed`(닫음) · `gone`(이미 열려 있지 않음 — 쓰였을 수 있다) · `unknown`(닫혔는지 모름)."""
     body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id
     try:
         client.post_json("/pair/cancel", body, timeout=PAIR_CANCEL_TIMEOUT_SECONDS)
-    except (KeyboardInterrupt, ValueError, RecursionError):
-        # 두 번째 Ctrl-C, 또는 JSON 이 아닌 2xx — 닫혔는지 모른다
-        _err(f"interrupted — could not cancel — the window closes at {_pair_when(expires_at)}")
-        return 130
+    except (KeyboardInterrupt, ValueError, RecursionError):  # mutcheck: pair-cancel-not-json
+        # 두 번째 Ctrl-C(또는 신호), 또는 JSON 이 아닌 2xx — 닫혔는지 모른다
+        return "unknown"
     except ClientError as e:
         code = e.body.get("code") if isinstance(e.body, dict) else None
         if e.status == 404 and code == "no_open_window":
-            _err(
-                "interrupted — the window was no longer open (it may have been used: "
-                "check rcm token list)"
-            )
-        else:
-            _err(f"interrupted — could not cancel — the window closes at {_pair_when(expires_at)}")
-        return 130
-    _err("interrupted — closed the pairing window")
+            return "gone"
+        return "unknown"
+    return "closed"
+
+
+def _pair_say(msg: str) -> None:
+    """끝내는 길의 한 줄 — stderr 도 닫혔거나(`2>&1 | head`) 터미널이 사라졌으면(SIGHUP 뒤 EIO)
+    조용히 넘어간다. 종료 코드가 남는다."""
+    try:
+        _err(msg)
+    except (OSError, ValueError):
+        pass
+
+
+def _pair_cancel_line(state: str, expires_at: Any) -> str:
+    if state == "closed":
+        return "closed the pairing window"
+    if state == "gone":
+        return "the window was no longer open (it may have been used: check rcm token list)"
+    return f"could not cancel — the window closes at {_pair_when(expires_at)}"
+
+
+def _pair_interrupted(client: Client, kind: str, wid: str, expires_at: Any) -> int:
+    """Ctrl-C · SIGTERM · SIGHUP — 자기 창의 취소를 한 번 시도하고 130."""
+    state = _pair_cancel_own(client, kind, wid)
+    _pair_say(f"interrupted — {_pair_cancel_line(state, expires_at)}")
     return 130
+
+
+def _pair_stdout_closed(
+    client: Client, kind: str, wid: str, expires_at: Any, used: str | None
+) -> int:
+    """stdout 이 닫혔다(`rcm pair --worker | head -1`, P5 G4). 창이 이미 쓰였으면(`used` 는 그
+    이름) 짝짓기는 끝났다 — 취소하지 않고 0. 아니면 자기 창을 취소한다: 닫았으면 1(창이 쓰이지
+    않고 닫힘), 아니면 3(결과를 모름). 인터프리터가 끝날 때 남은 버퍼를 또 쓰다 종료 코드를
+    120 으로 바꾸지 않게 stdout 을 /dev/null 로 돌린다."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+    if used is not None:
+        _pair_say(f"stdout was closed — the window was used: rcm token list shows '{used}'")
+        return 0
+    state = _pair_cancel_own(client, kind, wid)
+    _pair_say(f"stdout was closed — {_pair_cancel_line(state, expires_at)}")
+    return 1 if state == "closed" else EXIT_UNKNOWN
+
+
+@contextlib.contextmanager
+def _pair_signals() -> Any:
+    """기다리는 `rcm pair` 가 SIGTERM(`kill` · 서비스 관리자) · SIGHUP(터미널 닫힘)으로 끝나도
+    Ctrl-C 와 같은 길로 자기 창을 닫는다(P5 G4) — 두 신호를 KeyboardInterrupt 로 바꾼다. 처리기는
+    이 블록 안에서만이고 끝나면 원래 것으로 돌린다. 무시하게 띄운 신호(`nohup`)는 그대로 두고,
+    메인 스레드가 아니면 아무것도 바꾸지 않는다."""
+
+    def as_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt  # mutcheck: pair-signal-not-cancelled
+
+    saved: list[tuple[int, Any]] = []
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name, None)
+            if sig is None or signal.getsignal(sig) is signal.SIG_IGN:
+                continue
+            try:
+                saved.append((sig, signal.signal(sig, as_interrupt)))
+            except (OSError, ValueError):
+                pass
+    try:
+        yield
+    finally:
+        for sig, old in saved:
+            signal.signal(sig, old)
 
 
 def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
@@ -5931,6 +6000,7 @@ def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
     # 이 머신의 벽시계가 아니라 서버가 준 수명을 단조 시계로 잰다 — 시계가 어긋나도 같다
     deadline = _pair_mono() + seconds + PAIR_LOST_GRACE_SECONDS
     unless = f"the window closed at {_pair_when(expires)} unless it was used; check rcm token list"
+    used: str | None = None
     try:
         _pair_opened(doc, kind)  # mutcheck: pair-opened-outside-ctrl-c
         _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")
@@ -5961,6 +6031,8 @@ def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
                     return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused
                 state = win.get("state")
                 if state == "used":
+                    p = win.get("paired") if isinstance(win.get("paired"), dict) else {}
+                    used = _pair_text(p.get("name"), 64) or "—"
                     return _pair_done(win, kind, replaced=doc.get("replace") is True)
                 if state == "closed":
                     return _pair_closed(win, kind)
@@ -5974,6 +6046,8 @@ def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
                 return EXIT_UNKNOWN
     except KeyboardInterrupt:
         return _pair_interrupted(client, kind, wid, expires)
+    except BrokenPipeError:  # mutcheck: pair-stdout-closed-escapes
+        return _pair_stdout_closed(client, kind, wid, expires, used)
 
 
 def _pair_cancel_only(client: Client, kind: str) -> int:
@@ -6030,6 +6104,14 @@ def cmd_pair(args: argparse.Namespace) -> int:
     if ttl is not None:
         body["ttl_minutes"] = ttl
     may_open = _pair_may_be_open(ttl if ttl is not None else PAIR_TTL_DEFAULT)
+    with _pair_signals():
+        return _pair_open(client, kind, args, body, may_open)
+
+
+def _pair_open(
+    client: Client, kind: str, args: argparse.Namespace, body: dict[str, Any], may_open: str
+) -> int:
+    """`POST /pair` 로 창을 열고 기다린다 — `_pair_signals` 안에서 돈다."""
     try:
         doc = client.post_json("/pair", body)
     except ClientError as e:

@@ -12,10 +12,14 @@ Ctrl-C)을 한다. 진짜 잠은 없다.
 
 from __future__ import annotations
 
+import errno
+import io
 import os
 import re
 import secrets
+import signal
 import socket
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -1000,3 +1004,109 @@ def test_p3r1_5_post_pair_refused_before_sending_does_not_talk_about_a_window(ca
     assert rc == 3, (rc, err)
     assert "cannot reach" in err, err
     assert "window may have opened" not in err, err
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# P5 1라운드 엣지 감사(G4 · G5) · P3 2라운드 LOW
+# ════════════════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+def test_g4_a_signal_while_waiting_cancels_its_own_window_like_ctrl_c(
+    capsys, ps, waiter, code, monkeypatch, signame
+):
+    """G4 · 변이 `pair-signal-not-cancelled`: 기다리는 동안 SIGTERM(서비스 관리자 · `kill`) ·
+    SIGHUP(터미널 닫힘)을 받으면 Ctrl-C 와 같은 길이다 — 자기 창 id 로 취소하고 130. 처리기는
+    `rcm pair` 안에서만이고 끝나면 원래 것으로 돌아간다."""
+    sig = getattr(signal, signame)
+    reached: list[int] = []
+
+    def outside(signum: int, frame: Any) -> None:
+        reached.append(signum)
+
+    before = signal.signal(sig, outside)
+    try:
+        bodies = cancel_bodies(ps, monkeypatch)
+        waiter.steps[1] = lambda: signal.raise_signal(sig)
+        rc, out, err = pair(capsys, *as_admin(ps, "--worker", "--ttl", "1"))
+        after = signal.getsignal(sig)
+    finally:
+        signal.signal(sig, before)
+    assert rc == 130, err
+    (win,) = windows(ps)
+    assert bodies == [{"kind": "worker", "id": win["id"]}], err
+    assert (win["state"], win["reason"]) == ("closed", "cancelled")
+    assert "interrupted — closed the pairing window" in err, err
+    assert reached == [] and after is outside
+
+
+def test_g4_an_ignored_sighup_stays_ignored_under_nohup(capsys, ps, waiter, code):
+    """G4: `nohup rcm pair …` 처럼 SIGHUP 을 무시하게 띄웠으면 `rcm pair` 도 그대로 둔다."""
+    seen: list[Any] = []
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        waiter.steps[1] = lambda: (seen.append(signal.getsignal(signal.SIGHUP)), exchange(ps, code))
+        rc, out, err = pair(capsys, *as_admin(ps, "--worker"))
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert rc == 0, err
+    assert seen == [signal.SIG_IGN]
+
+
+class ClosedStdout(io.TextIOBase):
+    """닫힌 파이프의 stdout(`rcm pair --worker | head -1` 의 head 가 끝난 뒤)."""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, s: str) -> int:
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    def flush(self) -> None:
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    def fileno(self) -> int:
+        raise io.UnsupportedOperation("fileno")
+
+
+def test_g4_a_closed_stdout_cancels_its_own_window_without_a_traceback(
+    capsys, ps, waiter, code, monkeypatch
+):
+    """G4 · 변이 `pair-stdout-closed-escapes`: 창을 연 화면을 찍다 stdout 이 닫혔으면(BrokenPipe)
+    traceback 이 아니다 — 자기 창 id 로 취소하고 stderr 한 줄, 종료 1(창이 쓰이지 않고 닫힘)."""
+    bodies = cancel_bodies(ps, monkeypatch)
+    real = sys.stdout
+    sys.stdout = ClosedStdout()
+    try:
+        rc, out, err = pair_caught(capsys, *as_admin(ps, "--worker"))
+    finally:
+        sys.stdout = real
+    assert rc == 1, (rc, err)
+    (win,) = windows(ps)
+    assert bodies == [{"kind": "worker", "id": win["id"]}], err
+    assert (win["state"], win["reason"]) == ("closed", "cancelled")
+    assert "stdout was closed — closed the pairing window" in err, err
+    assert "Traceback" not in err
+
+
+def test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_cancel(
+    capsys, ps, waiter, code, monkeypatch
+):
+    """G4: 창이 쓰인 뒤 완료 줄을 찍다 stdout 이 닫혔으면 짝짓기는 끝났다 — 취소를 보내지 않고
+    stderr 한 줄, 종료 0."""
+    bodies = cancel_bodies(ps, monkeypatch)
+    real = sys.stdout
+
+    def used_then_closed() -> None:
+        exchange(ps, code)
+        sys.stdout = ClosedStdout()
+
+    waiter.steps[1] = used_then_closed
+    try:
+        rc, out, err = pair_caught(capsys, *as_admin(ps, "--worker"))
+    finally:
+        sys.stdout = real
+    assert rc == 0, (rc, err)
+    assert bodies == [], err
+    assert "stdout was closed — the window was used: rcm token list shows 'build-01'" in err, err
+    assert "Traceback" not in err

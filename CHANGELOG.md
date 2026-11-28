@@ -70,7 +70,9 @@ of a key bumps that number and is listed here.
   pool, then waits for the code to be used: exit 0 with who paired from where, 1 when the window
   closed unused or the server refused to open it, 2 for usage, missing admin rights or a server
   without pairing, 3 when the result is unknown (the server restarted, or stayed unreachable
-  until 30 seconds after the expiry), 130 on Ctrl-C, which cancels that window only.
+  until 30 seconds after the expiry), 130 on Ctrl-C, SIGTERM or SIGHUP (a closed terminal),
+  which cancels that window only. When its output closes (`rcm pair --worker | head -1`) it
+  cancels that window too and exits 1, or exits 0 when the code was already used.
   `rcm pair --cancel --worker` closes the open window. It never opens the database, and it warns
   when the code and the admin token, or the token the other machine will get, cross the network
   in plain text.
