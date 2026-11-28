@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = (ROOT / "PLAN.md").read_text()
 WORKPLAN = (ROOT / "docs" / "m5tc-workplan.md").read_text()
@@ -332,3 +334,113 @@ def test_pi24_changelog_announces_the_check_and_links_pr3():
     )
     # P3 1라운드 MED 5: 그 PR 의 링크(PR1 · PR2 의 항목처럼)
     assert "([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))" in entry
+
+
+# ── PR4: rcm pair · rcm setup --pair · 처음 설정 문서(R21 · R23, PI42 d) ─────────
+
+README = (ROOT / "README.md").read_text()
+README_KO = (ROOT / "README.ko.md").read_text()
+SECOND_MACHINE = "Second build machine (remote worker)"
+
+
+def sh_blocks(text: str) -> list[str]:
+    return re.findall(r"```sh\n(.*?)```", text, re.S)
+
+
+def test_pi30_every_pr4_mutant_of_the_workplan_is_in_mutcheck():
+    spec = importlib.util.spec_from_file_location(
+        "mutcheck_m5tc4", ROOT / "scripts" / "mutcheck.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["mutcheck_m5tc4"] = mod
+    spec.loader.exec_module(mod)
+    by_name = {m.name: m for m in mod.MUTANTS}
+    wanted = pr_mutants_in_workplan("PR4")
+    assert len(wanted) == 10, sorted(wanted)
+    assert wanted <= set(by_name), sorted(wanted - set(by_name))
+    own = ("tests/test_cli_pair.py::", "tests/test_setup_pair.py::")
+    for name in wanted:  # 그 PR 의 시험(V1-7)
+        assert all(t.startswith(own) for t in by_name[name].tests), name
+
+
+def test_pi42_d_configuration_second_machine_pairs_first():
+    """PI42 (d): 「Second build machine」 의 첫 블록은 `rcm pair --worker` → `rcm setup --role
+    worker --pair` 순서이고, `rcm init worker` 는 미완성 틀로 소개한다."""
+    sec = section(CONFIGURATION, SECOND_MACHINE)
+    first = sh_blocks(sec)[0]
+    assert "rcm pair --worker" in first and "rcm setup --role worker --pair" in first, first
+    assert first.index("rcm pair --worker") < first.index("rcm setup --role worker --pair")
+    commands = [ln for ln in first.splitlines() if ln.startswith("rcm ")]
+    assert not any(ln.startswith(("rcm init worker", "rcm token add")) for ln in commands), first
+    body = flat(sec)
+    assert "the file is an unfinished template" in body
+    assert "comes in a later release" not in body  # 「Finding the server」 가 그 약속을 지웠다
+    assert "pair it with `rcm pair --worker` and `rcm setup --role worker --pair`" in body
+
+
+@pytest.mark.parametrize(
+    ("text", "unfinished"),
+    [(README, "unfinished template"), (README_KO, "미완성 틀")],
+    ids=["README", "README.ko"],
+)
+def test_pi42_d_readme_first_setup_pairs_another_machine_first(text, unfinished):
+    """README 의 「First run」 은 sh 블록 하나 · 40줄로 잠겨 있다(tests/test_docs_m5t.py). 두 번째
+    머신을 붙이는 처음 설정 블록은 「Build machine」 의 끝, 「A second machine」 단락에 있다."""
+    sec = section(text, "Build machine (3 commands)")
+    blocks = [b for b in sh_blocks(sec) if "rcm pair --worker" in b]
+    assert len(blocks) == 1, sec
+    assert blocks[0].index("rcm pair --worker") < blocks[0].index("rcm setup --role worker --pair")
+    assert "rcm init worker" in sec and unfinished in sec
+
+
+def test_r21_readme_session_machine_has_both_ways_and_no_never_api():
+    """R21: 토큰을 내주는 API(짝짓기 교환)가 생겼다 — 「there will not be one」 을 지우고 수동
+    토큰과 짝짓기 두 길을 적는다. 토큰을 든 짝짓지 않은 클라이언트는 URL 이 있어야 한다(A7)."""
+    for text in (README, README_KO):
+        sec = section(text, "Session machine (3 commands)")
+        assert "rcm pair --client" in sec and "rcm setup --role client --pair" in sec
+        assert "rcm token add" in sec
+    en = flat(section(README, "Session machine (3 commands)"))
+    assert "there will not be one" not in en and "no API that hands a token out" not in en
+    assert "A client that holds a token without pairing needs the server's URL" in en
+    ko = flat(section(README_KO, "Session machine (3 commands)"))
+    assert "앞으로도 두지 않는다" not in ko and "토큰을 내주는 API 는 없고" not in ko
+    assert "짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다" in ko
+
+
+def test_r23_configuration_client_example_says_auto_needs_pairing():
+    want = (
+        'server = "http://macmini.local:8787"   # or "auto" with a paired client '
+        "(rcm setup --role client --pair) — a token without pairing needs the URL"
+    )
+    assert want in CONFIGURATION
+    assert 'leave empty (or "auto") to find the server on this network' not in CONFIGURATION
+
+
+def test_pi43_configuration_quotes_the_sentences_setup_prints():
+    from remote_ci_monitor import setup
+
+    body = flat(section(CONFIGURATION, SECOND_MACHINE))
+    for words in (
+        setup.PAIR_CODE_SHAPE,
+        setup.PAIR_WRONG_OR_USED,
+        setup.PAIR_RESTART,
+        "answered but does not know this code — it is not the coordinator that showed it; "
+        "nothing was saved",
+        "does not support pairing — upgrade rcm on the coordinator (or check the URL)",
+        "no answer after the request was sent — a token may have been issued:",
+        "cannot reach <URL> — nothing was sent",
+        "set `public_url` on the coordinator, then run `rcm worker --check`",
+    ):
+        assert words in body, words
+    assert setup.PAIR_NO_ANSWER.startswith("no answer after the request was sent — a token may")
+
+
+def test_pr4_changelog_announces_setup_pair_and_the_token_list_columns():
+    unreleased = flat(CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0])
+    assert "**`rcm setup --role worker --pair` and `rcm setup --role client --pair`.**" in (
+        unreleased
+    )
+    assert "**`rcm token list` shows `pool` and `paired from`**" in unreleased
+    assert "docs/configuration.md#second-build-machine-remote-worker" in unreleased
