@@ -1726,6 +1726,10 @@ A worker token reads only the presets of its own pool from `GET /worker/spec`: a
 | made by `rcm token add --worker`, registered | the pool the worker registered with |
 | made by `rcm token add --worker`, not registered yet | `GET /worker/spec?pool=<name>`, or `default` without it |
 
+`rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the `pool` of
+`worker.toml` as that query, so a worker that has not registered yet is measured against the
+presets of its own pool. A bound token and a registered worker ignore it.
+
 No token reads the presets of every pool at once. Another pool's preset names and `env` values
 never leave the server for that token.
 

@@ -34,7 +34,9 @@ of a key bumps that number and is listed here.
   checks the server the same way, and `--json` gains a `pairing` object and a `pairing` row
   (`hashlib.scrypt`). A paired client that has already sent something (`rcm wait`,
   `rcm top --watch`) stops with exit 3 when the server cannot prove itself, instead of
-  reconnecting. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+  reconnecting. `rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the
+  worker's `pool` to `GET /worker/spec`, so a worker that has not registered yet is measured
+  against its own pool's presets. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
 
 ### Changed
 - **A worker token reads only its own pool's presets.** `GET /worker/spec` now lists the presets

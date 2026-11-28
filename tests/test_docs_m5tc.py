@@ -242,6 +242,16 @@ def test_pi14_pi16_configuration_names_the_pool_order_of_worker_spec():
     assert '`placement = "any-capable"`' in body and "`local_only`" in body
 
 
+def test_pi16_b_configuration_says_which_commands_send_the_pool_query():
+    """§13 「PR2」 4번: 그 질의를 싣는 명령(PR3)을 설정 문서가 말한다."""
+    body = flat(section(CONFIGURATION, "A worker token's pool and the registration proof"))
+    sentence = (
+        "`rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the `pool` of"
+        " `worker.toml` as that query"
+    )
+    assert sentence in body
+
+
 def test_pi14_changelog_announces_the_pool_filter_and_the_proof():
     unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     body = flat(unreleased)
