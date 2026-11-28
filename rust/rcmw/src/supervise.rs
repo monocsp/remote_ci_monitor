@@ -424,7 +424,7 @@ pub(crate) fn run(args: &[OsString], hooks: &Hooks) -> i32 {
     if parent_pid() != args.parent { // mutcheck: rs-supervisor-no-parent-check
         return not_started("parent_gone");
     }
-    if term_at().is_some() {
+    if term_at().is_some() { // mutcheck: rs-supervisor-term-before-check-ignored
         return not_started("terminated");
     }
     hooks.before_popen();

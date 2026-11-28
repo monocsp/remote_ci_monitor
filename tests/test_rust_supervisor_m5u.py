@@ -469,18 +469,21 @@ def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_superv
         assert (out.returncode, out.stdout) == (125, f"{MARK}launch_failed\n".encode()), flag
 
 
-# ── 훅 둘과 상수는 cargo 시험이 맡는다(N > 0) ──────────────────────────────────
+# ── 훅 둘과 상수는 cargo 시험이 맡는다(N ≥ 기대 수, §7.2) ─────────────────────────
 
 
 @pytest.mark.parametrize(
-    "prefix",
+    "prefix, expected",
     [
-        "supervise::tests::rl52_a_",  # 시작 확인 전 SIGTERM · 틀린 부모 — `:204` · `:130`
-        "supervise::tests::rl51_a_",  # Popen 창의 SIGTERM — `:212`
-        "supervise::tests::rl52_constants_",  # 상수 대조 — `:113`
-        "supervise::tests::rl52_parse_",  # argv 읽기 — `:174`
+        ("supervise::tests::rl52_a_", 2),  # 시작 확인 전 SIGTERM · 틀린 부모 — `:204` · `:130`
+        ("supervise::tests::rl51_a_", 1),  # Popen 창의 SIGTERM — `:212`
+        ("supervise::tests::rl52_constants_", 1),  # 상수 대조 — `:113`
+        ("supervise::tests::rl52_parse_", 4),  # argv 읽기 — `:174`
     ],
 )
-def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix):
+def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix, expected):
+    """접두어마다 cargo 시험이 기대 수만큼 돌고 통과했다. 「0 보다 크다」만 보면 시험 하나가
+    `#[ignore]` 로 빠지거나 이름이 바뀌어 필터를 벗어나도 초록이다(변이
+    `rs-supervisor-cargo-test-dropped`)."""
     passed, output = rust_tool.cargo_test(prefix, request)
-    assert passed > 0, output[-3000:]
+    assert passed >= expected, output[-3000:]

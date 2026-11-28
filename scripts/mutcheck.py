@@ -10523,6 +10523,26 @@ MUTANTS = (
             "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
         ),
     ),
+    Mutant(
+        # P3 v1 — 시작 확인 앞의 SIGTERM(`terminated` 가지)을 못 본다: 취소된 명령을 띄운다
+        name="rs-supervisor-term-before-check-ignored",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if term_at().is_some() { // mutcheck: rs-supervisor-term-before-check-ignored",
+        new="    if false {",
+        tests=("supervise::tests::rl52_a_sigterm_before_the_check_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P3 v1 — cargo 시험 하나가 조용히 빠진다(`#[ignore]`): cargo 는 초록이고 「N passed」 만
+        # 준다. 래퍼가 접두어마다 기대 수를 보지 않으면 지나간다(§7.2)
+        name="rs-supervisor-cargo-test-dropped",
+        path="rust/rcmw/src/supervise.rs",
+        old="    #[test]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
+        new="    #[test]\n    #[ignore]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed",
+        ),
+    ),
 )
 
 
