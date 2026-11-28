@@ -140,6 +140,13 @@ def test_rw30_a_skip_for_a_missing_cargo_prints_a_red_line_in_the_summary(tmp_pa
     ]
 
 
+def test_rw30_the_summary_hook_knows_the_skip_reason():
+    """conftest 는 `rust_tool` 을 들여오지 않고 이유의 첫머리로 센다 — 두 글자가 같다."""
+    import conftest
+
+    assert rust_tool.SKIP_REASON.startswith(conftest.RUST_SKIP_MARK)
+
+
 def test_rw30_with_cargo_the_summary_has_no_skip_line(tmp_path):
     """cargo 가 있으면 그 줄은 없다 — 이 시험 자신의 PATH 로 같은 모듈을 돌린다."""
     out = _pytest_without_cargo(tmp_path, path=os.environ["PATH"])
