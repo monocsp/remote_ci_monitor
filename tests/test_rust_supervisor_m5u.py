@@ -237,6 +237,36 @@ def test_rw6_e_rl51_the_supervisor_sweeps_a_term_ignoring_child_after_the_comman
         kill_quietly(pid)
 
 
+# ── 엣지 감사(P5 r1)의 GAP ─────────────────────────────────────────────────────
+
+
+def _ignore_sigchld() -> None:
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+
+def test_rw6_d_g2_an_inherited_ignored_sigchld_keeps_the_command_status(rcmw, tmp_path):
+    """G2 — 띄운 쪽이 SIGCHLD 를 SIG_IGN 으로 물려주면(exec 뒤에도 남는다) 커널이 끝난 자식을
+    바로 거두고 `waitpid` 는 ECHILD 를 낸다. 그 상태를 0 으로 읽으면 실패한 명령이 성공이 된다.
+    감독자는 시작 때 SIGCHLD 를 기본으로 되돌리므로 종료 코드와 신호가 그대로 넘어가고, 명령도
+    기본 처분을 받는다."""
+    me = str(os.getpid())
+    for script, want in (("exit 7", 7), ("kill -9 $$", -9), ("exit 0", 0)):
+        out = run_sup(
+            rcmw,
+            ["--parent", me, "--grace", "1", "--", "sh", "-c", script],
+            tmp_path,
+            preexec_fn=_ignore_sigchld,
+        )
+        assert out.returncode == want, (script, out)
+    probe = py_cmd(
+        tmp_path, "sigchld", "import signal; print(signal.getsignal(signal.SIGCHLD).name)"
+    )
+    out = run_sup(
+        rcmw, ["--parent", me, "--grace", "1", "--", *probe], tmp_path, preexec_fn=_ignore_sigchld
+    )
+    assert (out.returncode, out.stdout) == (0, b"SIG_DFL\n"), out
+
+
 # ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────
 
 
