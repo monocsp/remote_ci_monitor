@@ -1,0 +1,27 @@
+[package]
+name = "rcmw"
+# __version__ (src/remote_ci_monitor/__init__.py) 과 rust/Cargo.lock 의 rcmw 항목과 늘 같다 —
+# tests/test_rcmw_version_lock_m5u.py 가 셋을 대조한다(CONTRIBUTING 「Releasing」 1단계)
+version = "0.12.0"
+edition = "2024"
+publish = false
+description = "The rcm remote worker binary (M5u): rcmw supervise, rcmw --version"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "rcmw"
+path = "src/main.rs"
+test = false
+
+[features]
+# e2e 가 상수를 줄이는 시험용 빌드(결정 373). 릴리스 프로필에는 그 코드가 없다
+test-knobs = []
+
+[dependencies]
+# 허용 목록(결정 368): libc · serde · serde_json · sha2 · miniz_oxide 와 그 전이 의존성만.
+# tests/test_rust_deps_m5u.py 가 잠근다
+libc = "0.2"
