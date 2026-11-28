@@ -345,6 +345,9 @@ rcm skills install --into ~/src/app               # ~/src/app/.claude/skills/ �
 
 - 쓰기(제출 · 업로드 · 취소)에는 전부 토큰이 필요하다. 서버는 SHA-256 해시만 저장한다. 토큰에는
   종류가 있다. `client` · `admin`(남의 작업 취소 · pause · bump) · `worker`(`/worker/*` 전용).
+  토큰 없이 받는 쓰기는 둘이다. `POST /pair/hello` 는 서버가 짝지은 머신에 자기가 누구인지
+  증명하는 요청이고 아무것도 바꾸지 않는다. `POST /pair/exchange` 는 한 번 쓰는 코드를 토큰으로
+  바꾸는데, 관리자가 `rcm pair` 로 연 짝짓기 창 안에서만 된다.
 - 설정된 프리셋만 돈다. 셸 보간은 없다. 업로드는 Python `tarfile` data 필터로 푼다(절대 경로 · `..`
   · 작업 공간 밖 링크 금지).
 - 발견 응답에는 서버 이름 · 포트 · 버전 · lane 수 · LAN 주소만 들어간다. 토큰 · 프리셋 · 경로는
