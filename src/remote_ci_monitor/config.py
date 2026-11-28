@@ -376,11 +376,17 @@ class ClientConfig:
     label: str = ""
     token_env: str = "RCM_TOKEN"  # 토큰을 찾은/찾을 환경변수 이름 — 안내 문구에 쓴다
     path: Path | None = None
+    #: 짝짓기로 받은 서버 신원 비밀(M5t-c §4.2) — 있으면 토큰을 보내기 전에 hello 로 서버를 본다
+    pair_secret: str = ""
 
     @property
     def wants_discovery(self) -> bool:
         """서버 주소가 없거나 `"auto"` 면 같은 네트워크에서 찾는다(M5c)."""
         return self.server.strip().lower() in ("", "auto")
+
+    @property
+    def paired(self) -> bool:
+        return bool(self.pair_secret)
 
 
 def advertise_enabled(section: ServerSection) -> bool:
@@ -532,11 +538,22 @@ class WorkerConfig:
     host: HostSection = field(default_factory=HostSection)
     repos: tuple[RepoConfig, ...] = ()
     path: Path | None = None
+    #: 짝짓기로 받은 서버 신원 비밀(M5t-c §4.2). 파일로만 받는다(플래그 · 환경 변수 없음)
+    pair_secret: str = ""
 
     @property
     def wants_discovery(self) -> bool:
         """서버 주소가 없거나 `"auto"` 면 같은 망에서 찾는다(M5n §9 — 클라이언트의 M5c 와 같다)."""
         return self.server.strip().lower() in ("", "auto")
+
+    @property
+    def paired(self) -> bool:
+        return bool(self.pair_secret)
+
+    @property
+    def pair_id(self) -> str | None:
+        """`pair_secret` 의 앞 32자 — 상태 파일 이름(§4.3). 짝짓지 않았으면 None."""
+        return self.pair_secret.split(":", 1)[0] if self.pair_secret else None
 
     @property
     def data_path(self) -> Path:
@@ -1675,7 +1692,23 @@ def load_server_config(
 
 # ── 클라이언트 설정 ──────────────────────────────────────────────────────────
 
-_CLIENT_KEYS = {"server", "token_env", "token", "label"}
+_CLIENT_KEYS = {"server", "token_env", "token", "label", "pair_secret"}
+
+#: `pair_secret` 의 꼴(M5t-c §4.2 「형식 검사」 · §4.7 「설정 키」). 대문자 hex 는 틀린 값이다
+_PAIR_SECRET_RE = re.compile(r"^[0-9a-f]{32}:[0-9a-f]{64}$")
+
+
+def _check_pair_secret(path: Path, value: Any, role: str) -> str:
+    """`pair_secret` 을 읽는다 — 꼴이 틀리면 `ConfigError`(값은 문장에 싣지 않는다). 상태 파일
+    이름이 이 값의 앞 32자이므로 경로 문자가 올 수 없다(§4.3 「자리」). 담은 파일은 0600 이어야
+    한다(PI17)."""
+    if not isinstance(value, str) or _PAIR_SECRET_RE.fullmatch(value) is None:
+        raise ConfigError(
+            f"{path}: pair_secret is malformed — pair this machine again "
+            f"(rcm setup --role {role} --pair --force)"
+        )
+    _check_private(path)
+    return value
 
 
 def find_client_config(explicit: str | os.PathLike[str] | None) -> Path | None:
@@ -1722,6 +1755,8 @@ def load_client_config(
         if raw.get("token"):
             _check_private(found)
             cfg.token = raw["token"]
+        if "pair_secret" in raw:
+            cfg.pair_secret = _check_pair_secret(found, raw["pair_secret"], "client")
         token_env = raw.get("token_env", "RCM_TOKEN")
         cfg.token_env = token_env or "RCM_TOKEN"
         if not cfg.token and token_env and env.get(token_env):
@@ -1757,6 +1792,7 @@ _WORKER_KEYS = {
     "git_fetch_timeout_seconds",
     "server_name",
     "accept_any",
+    "pair_secret",
 }
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 
@@ -1998,7 +2034,9 @@ def load_worker_config(
         unknown = sorted(set(raw) - _WORKER_KEYS - {"host", "repos"})
         if unknown:
             raise ConfigError(f"{found}: unknown key(s): {', '.join(unknown)}")
-        scalars = {k: v for k, v in raw.items() if k in _WORKER_KEYS}
+        if "pair_secret" in raw:
+            cfg.pair_secret = _check_pair_secret(found, raw["pair_secret"], "worker")
+        scalars = {k: v for k, v in raw.items() if k in _WORKER_KEYS and k != "pair_secret"}
         _apply_section(cfg, "worker", scalars, str(found))
         if cfg.token:
             _check_private(found)

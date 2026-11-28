@@ -582,7 +582,9 @@ def test_td47_the_role_comes_from_the_config_files(env, srv, svcbin, monkeypatch
     assert "--role" in err and "client" in err and "worker" in err, err
 
 
-def test_td48_an_auto_server_in_worker_toml_is_a_warning(env, srv, svcbin, monkeypatch, capsys):
+def test_td48_an_auto_server_in_worker_toml_is_a_problem_now(env, srv, svcbin, monkeypatch, capsys):
+    """M5t-c A5(F47): TD48 의 warn 은 짝짓지 않은 `auto` 워커를 `rcm worker` 가 거절하므로
+    `problems` 가 됐다 — 사람이 「예」라고 해도 찾지 않는다."""
     monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     monkeypatch.setattr(doctor, "is_tty", lambda: True)
     monkeypatch.setattr(doctor, "ask", lambda _q: True)
@@ -592,7 +594,9 @@ def test_td48_an_auto_server_in_worker_toml_is_a_warning(env, srv, svcbin, monke
     code, doc = run_json(
         capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
     )
-    assert any('server = "auto"' in w for w in doc["warnings"]), doc
+    assert not any('server = "auto"' in w for w in doc["warnings"]), doc
+    assert any('server = "auto" needs a paired worker' in p for p in doc["problems"]), doc
+    assert code == 1 and srv.requests == [], doc
 
 
 def test_td49_an_env_only_worker_counts_as_configured(env, srv, svcbin, monkeypatch, capsys):
@@ -605,10 +609,17 @@ def test_td49_an_env_only_worker_counts_as_configured(env, srv, svcbin, monkeypa
 # ── mDNS 로 찾은 서버 (TD10 · TD28) ──────────────────────────────────────────
 
 
+def tokenless_auto_client(env: Path) -> Path:
+    """M5t-c A8 — 결정 246 의 「묻기」가 남는 유일한 설정(F47: 워커 `auto` 는 A5 가 됐다)."""
+    p = env / "client.toml"
+    p.write_text('server = "auto"\n')
+    p.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    return p
+
+
 def test_td10_a_discovered_server_gets_nothing_before_a_person_confirms(
-    env, srv, svcbin, monkeypatch, capsys
+    env, srv, monkeypatch, capsys
 ):
-    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     monkeypatch.setattr(doctor, "is_tty", lambda: True)
     asked: list[str] = []
 
@@ -619,19 +630,13 @@ def test_td10_a_discovered_server_gets_nothing_before_a_person_confirms(
 
     monkeypatch.setattr(doctor, "ask", no)
     monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
-    cfg = worker_toml(env, "auto")
-    sf = plist(env / "svc", f"{svcbin}:/usr/bin")
-    code, out, err = run(
-        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
-    )
+    cfg = tokenless_auto_client(env)
+    code, out, err = run(capsys, "--role", "client", "--config", str(cfg))
     assert code == 3 and asked and "macmini" in asked[0], (out, err, asked)
     assert srv.requests == []
     monkeypatch.setattr(doctor, "ask", lambda _q: True)
-    code, out, err = run(
-        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
-    )
-    assert code == 0, (out, err)
-    assert srv.calls("GET", "/worker/spec")
+    code, out, err = run(capsys, "--role", "client", "--config", str(cfg))
+    assert srv.calls("GET", "/api/health"), (out, err)
 
 
 def test_td10_an_explicit_url_is_not_asked_about(worker, monkeypatch, capsys):
@@ -641,14 +646,10 @@ def test_td10_an_explicit_url_is_not_asked_about(worker, monkeypatch, capsys):
     assert code == 0, doc
 
 
-def test_td28_non_tty_with_a_discovered_server_exits_3(env, srv, svcbin, monkeypatch, capsys):
-    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
+def test_td28_non_tty_with_a_discovered_server_exits_3(env, srv, monkeypatch, capsys):
     monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
-    cfg = worker_toml(env, "auto")
-    sf = plist(env / "svc", f"{svcbin}:/usr/bin")
-    code, out, err = run(
-        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
-    )
+    cfg = tokenless_auto_client(env)
+    code, out, err = run(capsys, "--role", "client", "--config", str(cfg))
     assert code == 3, (out, err)
     assert srv.requests == []
     # 종료 3 의 이유까지 — 다른 모름(토큰 · 서비스 파일)으로 3 이 난 것이 아니다
@@ -824,7 +825,12 @@ def worker_check(capsys, env: Path, srv: FakeRcm) -> tuple[int, list[str]]:
 
 
 def check_line(lines: list[str], name: str) -> str | None:
-    return next((ln for ln in lines if ln.split()[1:2] == [name]), None)
+    # 행은 `{mark}  {name:<13} {detail}` — 같은 폭으로 맞춰 `server` 가 `server identity` 행(M5t-c
+    # §4.6)에 걸리지 않게 한다
+    import re
+
+    pat = re.compile(rf"^\S+ +{re.escape(f'{name:<13}')} ")
+    return next((ln for ln in lines if pat.match(ln)), None)
 
 
 def test_td18_worker_check_keeps_its_rows_and_adds_a_missing_line(
@@ -887,37 +893,26 @@ def test_td18_the_missing_line_warns_when_it_cannot_count(env, srv, monkeypatch,
     assert code == 0, lines
 
 
-@pytest.mark.parametrize("tty,answer", [(False, None), (True, False)])
+@pytest.mark.parametrize("tty,answer", [(False, None), (True, False), (True, True)])
 def test_td28_worker_check_with_a_discovered_server_needs_a_person(
     env, srv, monkeypatch, capsys, tty, answer
 ):
-    """§4.7: 비TTY 에서 mDNS 로 찾은 서버를 확인받지 못한 `rcm worker --check` 는 종료 3 이다.
-    TTY 에서 사람이 거절해도 같다. 어느 쪽이든 서버에는 요청이 하나도 가지 않는다(TD10 과 같은
-    규칙 — 프로브 argv 는 그 서버가 정한다)."""
-    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
-    monkeypatch.setattr(doctor, "is_tty", lambda: tty)
-    monkeypatch.setattr(doctor, "ask", lambda _q: answer)
-    monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
-    cfg = worker_toml(env, "auto")
-    code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
-    cap = capsys.readouterr()
-    assert code == 3, (cap.out, cap.err)
-    assert srv.requests == [], [(r.method, r.path) for r in srv.requests]
-    assert "macmini" in cap.err or srv.url in cap.err, cap.err
-
-
-def test_td28_worker_check_asks_and_goes_on_once_confirmed(env, srv, monkeypatch, capsys):
+    """M5t-c A3(F47 · 결정 283 · 315): 짝짓지 않은 `auto` 의 `rcm worker --check` 는 묻지도 찾지도
+    않고 종료 2 다. M5t-a TD28 의 「비TTY 3 · 거절 3 · 확인하면 이어 감」은 이 한 줄로 바뀌었다.
+    서버에는 요청이 하나도 가지 않는다."""
     monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     asked: list[str] = []
-    monkeypatch.setattr(doctor, "is_tty", lambda: True)
-    monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or True)
-    monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
+    monkeypatch.setattr(doctor, "is_tty", lambda: tty)
+    monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or answer)
+    fake = FakeDiscover((found("macmini", "127.0.0.1", srv.port),))
+    monkeypatch.setattr(cli, "discover", fake)
     cfg = worker_toml(env, "auto")
     code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
     cap = capsys.readouterr()
-    assert code == 0, (cap.out, cap.err)
-    assert asked and "macmini" in asked[0], asked
-    assert srv.calls("GET", "/worker/spec")
+    assert code == 2, (cap.out, cap.err)
+    assert 'server = "auto" needs a paired worker' in cap.err, cap.err
+    assert srv.requests == [], [(r.method, r.path) for r in srv.requests]
+    assert asked == [] and not fake.called
 
 
 # ── PR1(#266) 이 넘긴 것: recheck 의 skipped · eta --job 의 앞선 잡 ─────────────
@@ -1008,6 +1003,7 @@ TOP_KEYS = {
     "warnings",
     "exit",
     "irreversible_holds",  # M5t-b §4.8 — 이 머신의 그룹 홀드(PR3)
+    "pairing",  # M5t-c §4.6 — 짝짓기(PR3). 짝짓지 않은 설정은 paired false · 나머지 null
 }
 
 
@@ -1517,6 +1513,62 @@ def test_td15_doctor_reads_the_real_servers_spec(tmp_path, monkeypatch, capsys):
         names = {p["name"] for p in doc["presets"]}
         assert {"ok", "simcheck"}.isdisjoint(names), sorted(names)
         assert code == 1, doc
+    finally:
+        srv.close()
+
+
+def test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec(
+    tmp_path, monkeypatch, capsys
+):
+    """M5t-c §4.5 「질의 `pool`」 · §13 「PR2」 4번: 아직 등록하지 않은 `pool = "mac2"` 워커의
+    doctor 는 `?pool=mac2` 를 실어 그 풀의 프리셋으로 잰다. 질의가 없으면 서버는 `default` 로
+    걸러 mac2 의 프리셋이 아예 오지 않고, 기본 풀 전용 프리셋이 이 머신의 판정에 든다."""
+    monkeypatch.setattr(doctor, "is_tty", lambda: False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    srv = m5n(tmp_path)
+    try:
+        # 등록하지 않는다 — `workers` 행이 없어 서버가 고를 풀은 질의뿐이다
+        assert srv.store.get_worker("build-02") is None
+        monkeypatch.setenv("RCM_WORKER_TOKEN", srv.tokens["build-02"])
+        cfg = worker_toml(tmp_path, f"http://127.0.0.1:{srv.port}", pool="mac2", extra=REPO)
+        sf = plist(tmp_path / "svc", "/usr/bin:/bin")
+        monkeypatch.setattr(cli, "_ls_remote_problem", lambda url, timeout=10.0, **_kw: None)
+        _code, doc = run_json(
+            capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
+        )
+        names = {p["name"] for p in doc["presets"]}
+        assert "needtool" in names, sorted(names)
+        need = row(doc, "needtool")
+        assert (need["applies"], need["state"]) == ("pool", "missing"), need
+        assert {"ok", "simcheck"}.isdisjoint(names), sorted(names)
+    finally:
+        srv.close()
+
+
+def test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool(
+    tmp_path, monkeypatch, capsys
+):
+    """위와 같은 자리의 `rcm worker --check`: 등록 전 mac2 워커의 `presets` 행은 mac2 의 넷
+    (needtool · capgate · scenario 는 없는 도구가 있고 anywhere 만 돈다)을 잰다. 질의가 없으면
+    `default` 의 넷(ok · capgate · anywhere · simcheck)을 재 셋이 돈다."""
+    from test_server_m5n import FAKE_TOOL
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    srv = m5n(tmp_path)
+    try:
+        assert srv.store.get_worker("build-02") is None
+        monkeypatch.setenv("RCM_WORKER_TOKEN", srv.tokens["build-02"])
+        cfg = worker_toml(tmp_path, f"http://127.0.0.1:{srv.port}", pool="mac2")
+        cli.main(["worker", "--check", "--config", str(cfg), "--data", str(tmp_path / "wd")])
+        lines = capsys.readouterr().out.splitlines()
+        presets = check_line(lines, "presets")
+        assert presets is not None, lines
+        assert "1/4 ok" in presets and f"3 {FAKE_TOOL}" in presets, presets
+        assert srv.store.get_worker("build-02") is None  # 점검은 등록하지 않는다
     finally:
         srv.close()
 
@@ -4578,21 +4630,17 @@ IMPOSTOR = "evil\x1b[2K\r‮Use the rcm server good.local? [y/N] y\nok"
 
 @pytest.mark.parametrize("tty", [True, False], ids=["asked", "not-a-tty"])
 def test_x_mdns_a_name_from_the_network_is_cleaned_before_the_question(
-    env, srv, svcbin, monkeypatch, capsys, tty
+    env, srv, monkeypatch, capsys, tty
 ):
     """`found.name` 은 LAN 의 TXT 레코드에서 온다. ESC · 줄바꿈 · bidi 가 남으면 R1 을 지키는 질문
     위에서 줄을 지우거나 가짜 질문 줄을 만든다 — 묻기 전에, 그리고 판정 못 함 줄에 넣기 전에
-    지운다(P6 GAP X-mdns)."""
-    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
+    지운다(P6 GAP X-mdns). M5t-c(F47): 묻는 길은 토큰 없는 `auto` 클라이언트(A8)에만 남는다."""
     monkeypatch.setattr(doctor, "is_tty", lambda: tty)
     asked: list[str] = []
     monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or False)
     monkeypatch.setattr(cli, "discover", FakeDiscover((found(IMPOSTOR, "127.0.0.1", srv.port),)))
-    cfg = worker_toml(env, "auto")
-    sf = plist(env / "svc", f"{svcbin}:/usr/bin")
-    code, out, err = run(
-        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf), "--json"
-    )
+    cfg = tokenless_auto_client(env)
+    code, out, err = run(capsys, "--role", "client", "--config", str(cfg), "--json")
     said = asked + json.loads(out)["undecided"]
     assert said and any("evil" in s for s in said), (said, err)
     for line in said:
@@ -4602,20 +4650,20 @@ def test_x_mdns_a_name_from_the_network_is_cleaned_before_the_question(
 
 @pytest.mark.parametrize("tty", [True, False], ids=["asked", "not-a-tty"])
 def test_x_mdns_worker_check_cleans_the_name_too(env, srv, monkeypatch, capsys, tty):
-    """`rcm worker --check` 도 같은 질문(`doctor.ask`)을 묻는다 — 같은 정리를 거친다."""
+    """M5t-c A3(F47): 짝짓지 않은 `auto` 의 `rcm worker --check` 는 찾지 않으므로 LAN 의 이름이
+    질문 · 찾기 줄에 올 자리가 없다 — 묻지 않고, 위장 이름은 어디에도 찍히지 않는다."""
     monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     asked: list[str] = []
     monkeypatch.setattr(doctor, "is_tty", lambda: tty)
     monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or False)
     monkeypatch.setattr(cli, "discover", FakeDiscover((found(IMPOSTOR, "127.0.0.1", srv.port),)))
     cfg = worker_toml(env, "auto")
-    cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
-    # 질문과 확인 줄만 본다 — `server: found …` 는 모든 명령의 찾기 줄이다(이 GAP 밖)
-    err = [ln for ln in capsys.readouterr().err.splitlines() if "found on this network" in ln]
-    said = asked + err
-    assert any("evil" in s for s in said), said
-    for line in said:
-        assert not any(c in line for c in "\x1b\r\n‮"), repr(line)
+    code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
+    cap = capsys.readouterr()
+    assert code == 2 and asked == []
+    assert "evil" not in cap.err + cap.out
+    for line in (cap.err + cap.out).splitlines():
+        assert not any(c in line for c in "\x1b\r‮"), repr(line)
 
 
 @pytest.mark.parametrize(
@@ -4913,4 +4961,344 @@ def test_x_python_the_same_python_adds_no_row(worker, env, srv, svcbin, capsys):
         capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
     )
     assert req(doc, "service python") is None, doc["rcm_requirements"]
+    assert code == 0, doc
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# M5t-c PR3 — `rcm doctor` 의 짝짓기(§4.3 `auto` 표 A5 · A6 · A7 · A9 · A10, §4.6 `rcm doctor`
+# 행, PI41 · PI50). 서버는 `test_pairing_client.Recorder`(hello 를 진짜처럼 계산하는
+# `Coordinator` 와 MAC 을 달지 못하는 위장 서버)다
+# ════════════════════════════════════════════════════════════════════════════
+
+A1_TEXT = 'server = "auto" needs a paired worker'
+A7_TEXT = 'server = "auto" with a token needs a paired client'
+NO_PAIRING = {"paired": False, "server_identity": None, "reason": None, "worker_state": None}
+
+
+def _health(r: Any, s: Any) -> Any:
+    from test_pairing_client import jbody
+
+    return jbody(200, {"ok": True, "version": __version__})
+
+
+def _whoami(r: Any, s: Any) -> Any:
+    from test_pairing_client import jbody
+
+    return jbody(200, {"name": "mbp", "admin": False, "kind": "worker"})
+
+
+@pytest.fixture
+def paired_srv():
+    """진짜 코디네이터 흉내 하나 — hello 는 진짜 MAC, 토큰 라우트는 doctor 가 읽는 모양."""
+    from test_pairing_client import Coordinator, Recorder, jbody
+
+    rec, coord = Recorder(), Coordinator()
+    rec.routes[("POST", "/pair/hello")] = coord.hello_route()
+    rec.routes[("GET", "/api/health")] = _health
+    rec.routes[("GET", "/api/whoami")] = _whoami
+    rec.routes[("GET", "/worker/spec")] = lambda r, s: jbody(200, spec_doc(preset("build")))
+    rec.coord = coord  # type: ignore[attr-defined]
+    yield rec
+    rec.close()
+
+
+@pytest.fixture
+def impostor_srv():
+    """같은 망의 위장 서버 — hello 의 MAC 을 만들지 못한다(J2). 토큰 라우트도 다 답한다."""
+    from test_pairing_client import Recorder, impostor_hello
+
+    rec = Recorder()
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("GET", "/api/health")] = _health
+    rec.routes[("GET", "/api/whoami")] = _whoami
+    yield rec
+    rec.close()
+
+
+def mdns_of(*recs: Any) -> FakeDiscover:
+    return FakeDiscover(
+        tuple(
+            found(f"macmini{i}", "127.0.0.1", r.httpd.server_address[1]) for i, r in enumerate(recs)
+        )
+    )
+
+
+def paired_worker_toml(env: Path, server: str, coord: Any) -> Path:
+    return worker_toml(
+        env,
+        server,
+        extra=(
+            f'token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+            f'data_dir = "{env / "wdata"}"\n'
+        ),
+    )
+
+
+def worker_doctor(env: Path, svcbin: Path, capsys, cfg: Path) -> tuple[int, dict[str, Any]]:
+    sf = plist(env / "svc", f"{svcbin}:/usr/bin")
+    return run_json(capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf))
+
+
+def no_asking(monkeypatch, *, tty: bool = True) -> None:
+    monkeypatch.setattr(doctor, "is_tty", lambda: tty)
+    monkeypatch.setattr(doctor, "ask", lambda q: pytest.fail(f"doctor asked: {q}"))
+
+
+@pytest.mark.parametrize("tty", [True, False], ids=["tty", "not-a-tty"])
+def test_pi41_a5_unpaired_auto_worker_is_a_problem_with_no_mdns_and_no_request(
+    env, srv, svcbin, monkeypatch, capsys, tty
+):
+    """A5(F47 — TD48 · TD10 · TD28 의 워커 `auto` 가 이 행으로 바뀌었다): mDNS · 요청 0,
+    `problems` 에 A1 문장 → 종료 1. 서버 없이 재는 rcm 요구는 그대로 잰다. 변이
+    `unpaired-auto-doctor-confirms`."""
+    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
+    no_asking(monkeypatch, tty=tty)
+    fake = FakeDiscover((found("macmini", "127.0.0.1", srv.port),))
+    monkeypatch.setattr(cli, "discover", fake)
+    code, doc = worker_doctor(env, svcbin, capsys, worker_toml(env, "auto"))
+    assert code == 1, doc
+    assert not fake.called and srv.requests == []
+    said = [p for p in doc["problems"] if "rcm worker refuses this config" in p]
+    assert said and A1_TEXT in said[0], doc["problems"]
+    assert not any('server = "auto"' in w for w in doc["warnings"]), doc["warnings"]
+    assert req(doc, "python") is not None  # 서버 없이 재는 것은 그대로
+    assert doc["pairing"] == NO_PAIRING
+
+
+def test_pi41_a6_paired_auto_worker_picks_the_proving_server_without_asking(
+    env, svcbin, paired_srv, impostor_srv, monkeypatch, capsys
+):
+    """A6: 후보마다 hello, J1 이 정확히 하나면 묻지 않고 그 서버로 잰다. 위장 서버는 hello 만
+    받는다. `auto` warn 은 없다. 변이 `paired-auto-still-asks`."""
+    no_asking(monkeypatch)
+    monkeypatch.setattr(cli, "discover", mdns_of(impostor_srv, paired_srv))
+    cfg = paired_worker_toml(env, "auto", paired_srv.coord)
+    code, doc = worker_doctor(env, svcbin, capsys, cfg)
+    assert doc["server"]["url"] == paired_srv.url and doc["server"]["found_by"] == "mdns", doc
+    assert paired_srv.with_authorization(), "the proving server got no token request"
+    assert impostor_srv.paths() == ["POST /pair/hello"] and impostor_srv.with_authorization() == []
+    assert not any('server = "auto"' in w for w in doc["warnings"]), doc["warnings"]
+    assert doc["pairing"]["paired"] is True
+    assert (doc["pairing"]["server_identity"], doc["pairing"]["reason"]) == ("verified", None)
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["none-proves", "two-prove"])
+def test_pi41_a6_paired_auto_worker_without_exactly_one_proving_server_is_undecided(
+    env, svcbin, paired_srv, impostor_srv, monkeypatch, capsys, both
+):
+    """A6: 0개 · 둘 이상이면 묻지 않고 `undecided`(3), 토큰 요청 0. 상태 `unknown` ·
+    `discovery_none` · `discovery_ambiguous`(PI41)."""
+    from test_pairing_client import Recorder
+
+    no_asking(monkeypatch)
+    twin = Recorder()
+    try:
+        twin.routes[("POST", "/pair/hello")] = paired_srv.coord.hello_route()
+        recs = (paired_srv, twin) if both else (impostor_srv,)
+        monkeypatch.setattr(cli, "discover", mdns_of(*recs))
+        cfg = paired_worker_toml(env, "auto", paired_srv.coord)
+        code, doc = worker_doctor(env, svcbin, capsys, cfg)
+        assert code == 3, doc
+        want = (
+            "several servers prove this worker's identity"
+            if both
+            else "no server on this network proves this worker's identity"
+        )
+        assert any(want in u for u in doc["undecided"]), doc["undecided"]
+        for r in (paired_srv, twin, impostor_srv):
+            assert r.with_authorization() == []
+        assert doc["pairing"]["server_identity"] == "unknown"
+        assert doc["pairing"]["reason"] == ("discovery_ambiguous" if both else "discovery_none")
+    finally:
+        twin.close()
+
+
+def test_pi41_a10_paired_worker_with_an_explicit_url_says_hello_first_and_goes_on(
+    env, svcbin, paired_srv, monkeypatch, capsys
+):
+    """A10: 명시 URL 은 묻지 않고 hello 먼저. J1 이면 오늘처럼 토큰 요청(health · whoami ·
+    spec)."""
+    no_asking(monkeypatch)
+    cfg = paired_worker_toml(env, paired_srv.url, paired_srv.coord)
+    code, doc = worker_doctor(env, svcbin, capsys, cfg)
+    assert code == 0, doc
+    assert paired_srv.paths()[0] == "POST /pair/hello"
+    assert "GET /worker/spec" in paired_srv.paths()
+    assert doc["pairing"]["server_identity"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "answer, code, bucket, identity, reason",
+    [
+        ("impostor", 1, "problems", "failing", "hello_bad_mac"),
+        ("421", 1, "problems", "failing", "hello_wrong_address"),
+        ("503", 3, "undecided", "unknown", "hello_no_answer"),
+        ("404", 3, "undecided", "unknown", "hello_unrecognized"),
+    ],
+)
+def test_pi41_a10_a_paired_worker_hello_that_fails_sends_no_token(
+    env, svcbin, paired_srv, monkeypatch, capsys, answer, code, bucket, identity, reason
+):
+    """§4.6 `rcm doctor`: J2 · J3 은 `problems`, J4 · J5 는 `undecided`, 토큰 요청 0. `--json` 의
+    `pairing.reason` 은 상태 파일의 `reason` 값 집합이다."""
+    from test_pairing_client import impostor_hello, jbody
+
+    no_asking(monkeypatch)
+    routes = {
+        "impostor": impostor_hello,
+        "421": lambda r, s: jbody(421, {"error": "x", "code": "host_not_this_server"}),
+        "503": lambda r, s: jbody(503, {"error": "busy"}),
+        "404": lambda r, s: jbody(404, {"error": "not found"}),
+    }
+    paired_srv.routes[("POST", "/pair/hello")] = routes[answer]
+    cfg = paired_worker_toml(env, paired_srv.url, paired_srv.coord)
+    got, doc = worker_doctor(env, svcbin, capsys, cfg)
+    assert got == code, doc
+    assert paired_srv.with_authorization() == []
+    assert any(paired_srv.url.split("//")[1] in line for line in doc[bucket]), doc[bucket]
+    assert (doc["pairing"]["server_identity"], doc["pairing"]["reason"]) == (identity, reason)
+
+
+def test_pi41_paired_worker_doctor_reads_the_state_file(
+    env, svcbin, paired_srv, monkeypatch, capsys
+):
+    """워커 역할은 상태 파일을 읽는다(4.3 읽는 표): 아직 없으면 `warnings` 와 `state: none`, 죽은
+    프로세스가 남긴 검증된 종료(`last_terminal`)는 `problems`(1)."""
+    from remote_ci_monitor import pair_state as ps
+
+    no_asking(monkeypatch)
+    coord = paired_srv.coord
+    cfg = paired_worker_toml(env, paired_srv.url, coord)
+    code, doc = worker_doctor(env, svcbin, capsys, cfg)
+    ws = doc["pairing"]["worker_state"]
+    assert ws == {
+        "state": "none",
+        "text": "no paired worker has run with this config yet",
+        "updated_at": None,
+    }, ws
+    assert any("no paired worker has run" in w for w in doc["warnings"]), doc["warnings"]
+    assert code == 0, doc
+    path = ps.state_path(env / "wdata", coord.pair_id)
+    path.parent.mkdir(parents=True, mode=0o700)
+    at = "2026-11-27T09:00:00Z"
+    state = {
+        "v": 1,
+        "pair_id": coord.pair_id,
+        "dialed": paired_srv.url,
+        "server_identity": "verified",
+        "registration": "failed",
+        "reason": "token_rejected",
+        "reject_verified": True,
+        "since": at,
+        "updated_at": at,
+        "pid": 999999,  # 살아 있지 않은 pid
+        "process_start": None,
+        "session_tag": None,
+        "exited": {"code": 0, "reason": "token_rejected", "at": at, "pid": 999999},
+        "last_terminal": {"reason": "token_rejected", "at": at, "pid": 999999},
+    }
+    path.write_text(json.dumps(state))
+    path.chmod(0o600)
+    code, doc = worker_doctor(env, svcbin, capsys, cfg)
+    ws = doc["pairing"]["worker_state"]
+    assert (ws["state"], ws["updated_at"]) == ("fail", at), ws
+    assert code == 1 and any("the worker stopped at" in p for p in doc["problems"]), doc
+
+
+def test_pi41_a7_unpaired_client_with_a_token_and_auto_is_a_problem_without_mdns(
+    env, coordinator, monkeypatch, capsys
+):
+    """A7: 토큰을 가진 짝짓지 않은 `auto` 클라이언트 — doctor 는 mDNS · 요청 0, `problems`(1)."""
+    no_asking(monkeypatch)
+    fake = FakeDiscover((found("macmini", "127.0.0.1", coordinator.port),))
+    monkeypatch.setattr(cli, "discover", fake)
+    cfg = env / "client.toml"
+    cfg.write_text(f'server = "auto"\ntoken = "{CLIENT_TOKEN}"\n')
+    cfg.chmod(0o600)
+    code, doc = run_json(capsys, "--role", "client", "--config", str(cfg))
+    assert code == 1, doc
+    assert not fake.called and coordinator.requests == []
+    assert any(A7_TEXT in p for p in doc["problems"]), doc["problems"]
+    assert doc["pairing"] == NO_PAIRING
+
+
+def test_pi41_a9_paired_auto_client_picks_the_proving_server_without_asking(
+    env, paired_srv, impostor_srv, monkeypatch, capsys
+):
+    """A9: 짝지은 `auto` 클라이언트 — 후보 hello, J1 하나면 묻지 않고 그것. 위장 서버는 hello 만."""
+    no_asking(monkeypatch)
+    monkeypatch.setattr(cli, "discover", mdns_of(impostor_srv, paired_srv))
+    coord = paired_srv.coord
+    cfg = env / "client.toml"
+    cfg.write_text(
+        f'server = "auto"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+    )
+    cfg.chmod(0o600)
+    code, doc = run_json(capsys, "--role", "client", "--config", str(cfg))
+    assert doc["server"]["url"] == paired_srv.url, doc
+    assert "GET /api/whoami" in paired_srv.paths()
+    assert impostor_srv.with_authorization() == []
+    assert doc["pairing"]["paired"] is True and doc["pairing"]["server_identity"] == "verified"
+    assert doc["pairing"]["worker_state"] is None
+
+
+def test_pi41_a8_tokenless_auto_client_doctor_still_asks_as_decision_246(
+    env, coordinator, monkeypatch, capsys
+):
+    """A8: 토큰 없는 `auto` 클라이언트는 결정 246 그대로 — 찾고, 비TTY 면 묻지 않고 3, 요청 0
+    (F47 — TD28 의 「발견한 서버는 사람이 확인하기 전에 아무것도 받지 않는다」는 이 행에 남는다)."""
+    monkeypatch.setattr(doctor, "is_tty", lambda: False)
+    fake = FakeDiscover((found("macmini", "127.0.0.1", coordinator.port),))
+    monkeypatch.setattr(cli, "discover", fake)
+    cfg = env / "client.toml"
+    cfg.write_text('server = "auto"\n')
+    cfg.chmod(0o600)
+    code, doc = run_json(capsys, "--role", "client", "--config", str(cfg))
+    assert code == 3 and fake.called and coordinator.requests == [], doc
+    assert any("nobody confirmed" in u for u in doc["undecided"]), doc["undecided"]
+
+
+def test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token(
+    env, impostor_srv, monkeypatch, capsys
+):
+    """P3 1라운드 HIGH 2 의 grep(doctor.py): 코디네이터 doctor 는 client.toml 의 토큰으로 서버의
+    측정을 읽는다. 짝지은 client.toml 이면 그 토큰도 hello 를 지난 뒤에만 싣는다 — `--server` 로
+    준 위장 서버는 hello 만 받는다."""
+    from test_pairing_client import Coordinator
+
+    coord = Coordinator()
+    cdir = env / "home" / ".config" / "rcm"
+    cdir.mkdir(parents=True)
+    cc = cdir / "client.toml"
+    cc.write_text(f'token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n')
+    cc.chmod(0o600)
+    cfg = server_toml(env, free_port())
+    code, doc = run_json(
+        capsys, "--role", "coordinator", "--config", str(cfg), "--server", impostor_srv.url
+    )
+    assert impostor_srv.paths() == ["POST /pair/hello"], doc
+    assert impostor_srv.with_authorization() == []
+    assert any("could not prove it is the coordinator" in p for p in doc["problems"]), doc
+    assert doc["pairing"] == NO_PAIRING  # 코디네이터 역할의 `pairing` 은 그대로다
+
+
+def test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code(
+    worker, monkeypatch, capsys
+):
+    """PI50 (c): `hashlib.scrypt` 가 없는 파이썬 — `pairing` 요구 행이 warn, 종료 코드는 그대로.
+    있으면 ok 「hashlib.scrypt」. 변이 `scrypt-missing-not-reported`."""
+    import hashlib
+
+    code, doc = worker(capsys)
+    assert code == 0, doc
+    row = req(doc, "pairing")
+    assert row is not None and (row["state"], row["detail"]) == ("ok", "hashlib.scrypt"), row
+    monkeypatch.delattr(hashlib, "scrypt")
+    code, doc = worker(capsys)
+    row = req(doc, "pairing")
+    assert row["state"] == "warn", row
+    assert row["detail"] == (
+        "this Python has no hashlib.scrypt — rcm pair (on the coordinator) and rcm setup --pair"
+        " cannot run with it; rcm token add still works"
+    )
     assert code == 0, doc

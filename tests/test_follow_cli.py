@@ -1121,16 +1121,16 @@ def _found(port: int) -> Found:
 
 
 def test_discovered_server_is_found_once_and_passed_on(fx, monkeypatch):
-    # A72 (F41 · 결정 170 · §14.4 A질문12)
+    # A72 (F41 · 결정 170 · §14.4 A질문12) → M5t-c 결정 300(F47): 토큰 없는 `auto` 클라이언트는
+    # 찾기는 한 번 하지만 찾은 서버의 wheel 을 실행하지 않는다. 명령은 이어 가고 한 줄 남긴다
     srv = fx.serve(NEW)
     calls: list[Any] = []
     monkeypatch.setattr(cli, "discover", lambda **kw: calls.append(kw) or [_found(srv.port)])
     fx.client_toml('server = "auto"\n')
     r = fx.run(["jobs"])
-    assert r.code == "exec" and len(calls) == 1
-    assert fx.last_env["RCM_SERVER"] == f"http://127.0.0.1:{srv.port}"
-    assert fx.last_env["RCM_FOLLOW_FOUND"] == "1"
+    assert fx.execs == [] and len(calls) == 1
     assert r.err.count("server: found") == 1
+    assert r.err.count("not following") == 1, r.err
 
 
 @pytest.mark.parametrize("found", [True, False])
