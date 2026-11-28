@@ -82,6 +82,8 @@ of a key bumps that number and is listed here.
   after the answer proves the server knows the code. It then says hello to that URL once; when
   the address does not pass, the file stays and it exits 1. Every other refusal saves nothing and
   exits 1 with what to do, and an old coordinator without pairing is told apart from a wrong code.
+  A config path that is a symbolic link is refused before the code is read (pass the link's
+  target as `--config`), so the link never turns into a plain file that hides the old token.
   A Python without `hashlib.scrypt` stops before it asks for the code (exit 2). See
   [Second build machine](docs/configuration.md#second-build-machine-remote-worker).
 - **`rcm token list` shows `pool` and `paired from`** after its four columns: the pool a paired

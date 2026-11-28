@@ -1677,6 +1677,21 @@ def _check_free(args: argparse.Namespace, plan: Plan) -> None:
         )
 
 
+def _refuse_symlinked_pair_config(plan: Plan) -> None:
+    """`--pair` 의 설정 경로가 심볼릭 링크면 교환 전에 거절한다(P5 G6). `write_synced` 의
+    `os.replace` 는 링크를 일반 파일로 바꾸고, 링크 대상(dotfiles)에는 옛 설정 · 옛 토큰이 남는다.
+    대상에 대신 쓰지 않는다 — 대상을 고르는 것은 사람이고, `--config <대상>` 이면 그 파일을
+    원자적으로 바꾸고 링크는 새 설정을 가리킨다. 대상이 없는 링크도 같다."""
+    for f in plan.files:
+        if f.synced and f.path.is_symlink():
+            target = os.path.realpath(f.path)
+            raise SetupFailed(
+                f"{f.path} is a symbolic link to {target} — setup --pair would replace the link "
+                f"with a plain file and leave the old token in {target}; pass --config {target} "
+                "(or remove the link) — nothing was written"
+            )
+
+
 def _write(plan: Plan) -> None:
     """모두 쓰거나 아무것도 쓰지 않는다. 중간에 실패하면 이미 쓴 파일을 되돌린다 — 새로 만든
     파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7)."""
@@ -1942,6 +1957,7 @@ def run(args: argparse.Namespace, world: World) -> int:
         return EXIT_USAGE
     try:
         plan = _plan(args, world)
+        _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
         _check_free(args, plan)  # ① 교환 전에 — 있는 파일은 `--force` 없이 거절
         if plan.pair is not None:
             plan.pair.replaced = plan.config.exists()

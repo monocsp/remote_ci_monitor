@@ -1066,3 +1066,47 @@ def test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1(
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert tomllib.loads(path.read_text())["token"] == coord.token
     no_secret_in(fake.text, coord.token, coord.pair_secret)
+
+
+def test_g6_a_config_path_that_is_a_symlink_is_refused_before_the_code_is_read(
+    rec, coord, cfg, tmp_path
+):
+    """G6 · 변이 `setup-pair-writes-over-a-link`: 설정 경로가 심볼릭 링크(dotfiles)면 `os.replace`
+    가 링크를 일반 파일로 바꾸고 링크 대상에는 옛 토큰이 남는다. 그래서 교환 전에(코드를 읽기
+    전에, 토큰이 발급되기 전에) 거절하고 대상 경로를 `--config` 로 주라고 말한다. 그 경로로는
+    짝짓기가 되고 링크는 새 설정을 가리킨다."""
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    target = dotfiles / "worker.toml"
+    target.write_text(OLD_CONFIG)
+    target.chmod(0o600)
+    cfg.mkdir(parents=True)
+    link = cfg / "worker.toml"
+    link.symlink_to(target)
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+    real = target.resolve()
+    for extra in ((), ("--force",)):
+        fake = Fake(code)
+        assert go(fake, *worker(rec.url, *extra)) == 1, fake.text
+        err = fake.err.getvalue()
+        assert f"{link} is a symbolic link to {real}" in err, err
+        assert f"--config {real}" in err and "nothing was written" in err, err
+        assert fake.stdin.tell() == 0 and rec.seen == []
+        assert link.is_symlink() and target.read_text() == OLD_CONFIG
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url, "--force", "--config", str(real))) == 0, fake.text
+    assert link.is_symlink() and link.resolve() == real
+    assert tomllib.loads(link.read_text())["token"] == coord.token
+    assert oct(real.stat().st_mode & 0o777) == "0o600"
+
+
+def test_g6_a_dangling_symlink_is_refused_too(rec, coord, cfg, tmp_path):
+    """G6: 대상이 없는 링크도 같다 — `exists()` 는 거짓이지만 `os.replace` 는 링크를 바꾼다."""
+    cfg.mkdir(parents=True)
+    link = cfg / "worker.toml"
+    link.symlink_to(tmp_path / "nowhere" / "worker.toml")
+    fake = Fake(new_code())
+    assert go(fake, *worker(rec.url)) == 1, fake.text
+    assert f"{link} is a symbolic link to" in fake.err.getvalue(), fake.err.getvalue()
+    assert link.is_symlink() and rec.seen == []

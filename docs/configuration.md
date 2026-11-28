@@ -1420,6 +1420,7 @@ and exit 1:
 | `the coordinator already has a token named '<name>' — …` | pick another name with `rcm pair --worker --name …`, or `--replace` it; the window stays open |
 | `no answer after the request was sent — a token may have been issued: …` | the answer was lost: find the token in `rcm token list` (`paired from`) and revoke it |
 | `cannot reach <URL> — nothing was sent` | the connection failed before anything was sent |
+| `<path> is a symbolic link to <target> — …; pass --config <target>` | the config path is a link (dotfiles, for example), refused before the code is read; with `--config <target>` setup replaces the file the link points to and the link keeps working |
 
 `rcm token list` shows each token's bound `pool` and where it was `paired from`
 (`<host> @ <address>`). `rcm setup --role client --pair` pairs a session machine the same way,
