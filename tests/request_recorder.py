@@ -25,11 +25,14 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import socket
 import threading
 from typing import Any
 
 _CHUNK = 65536
+#: ASCII 숫자만 — `str.isdigit()` 는 `²` 도 참이고 `int()` 는 그것에 예외를 내 넘기기가 멈춘다
+_DIGITS = re.compile(r"[0-9]+")
 #: 요청 머리의 상한 — 넘으면 그 연결은 기록하지 않고 넘기기만 한다
 HEAD_MAX = 64 * 1024
 #: 본문을 바이트로 두는 상한(서버의 JSON 본문 상한과 같다). 넘는 본문은 길이와 sha256 만 남긴다
@@ -88,7 +91,7 @@ class _Request:
         for raw in lines[1:]:
             name, _, value = raw.decode("latin-1").partition(":")
             headers.append((name.strip(), value.strip()))
-            if name.strip().lower() == "content-length" and value.strip().isdigit():
+            if name.strip().lower() == "content-length" and _DIGITS.fullmatch(value.strip()):
                 self.length = int(value.strip())
         if self.length <= BODY_KEEP_MAX:  # mutcheck: m5u-recorder-keeps-large-body
             self.keep = True
@@ -206,7 +209,7 @@ class RequestRecorder:
                 break
             req.feed(data)
             try:
-                upstream.sendall(data)
+                upstream.sendall(data)  # mutcheck: m5u-recorder-rewrites-request
             except OSError:
                 break
         try:
@@ -225,7 +228,7 @@ class RequestRecorder:
                 break
             if first and req.record is not None:
                 line = data.split(b"\r\n", 1)[0].decode("latin-1", "replace").split(" ")
-                if len(line) > 1 and line[1].isdigit():
+                if len(line) > 1 and _DIGITS.fullmatch(line[1]):
                     req.record["status"] = int(line[1])
                 first = False
             try:

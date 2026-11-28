@@ -10362,6 +10362,32 @@ MUTANTS = (
             "test_rw12_b_an_8_mib_put_is_streamed_and_only_its_length_and_hash_are_kept",
         ),
     ),
+    Mutant(
+        # 녹화기가 넘기는 요청 바이트를 바꾼다(머리 이름을 소문자로) — 서버가 받는 것이 워커가 보낸
+        # 것과 달라 골든이 실제 와이어가 아닌 것을 녹화한다(§4.1 「옆에서 읽는다」, P3 MED5)
+        name="m5u-recorder-rewrites-request",
+        path="tests/request_recorder.py",
+        old="                upstream.sendall(data)  # mutcheck: m5u-recorder-rewrites-request\n",
+        new="                upstream.sendall(data.lower())\n",
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_the_server_gets_the_bytes_the_client_sent_and_the_client_gets_the_answer",
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_a_small_body_is_kept_and_the_peak_stays_under_the_json_limit",
+        ),
+    ),
+    Mutant(
+        # `Content-Length` 를 `str.isdigit()` 로 본다 — `²` 에서 `int()` 가 예외를 내 그 연결의
+        # 넘기기가 멈춘다(P3 LOW)
+        name="m5u-recorder-unicode-digit-length",
+        path="tests/request_recorder.py",
+        old='"content-length" and _DIGITS.fullmatch(value.strip()):',
+        new='"content-length" and value.strip().isdigit():',
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_a_non_ascii_digit_length_does_not_stop_the_forwarding",
+        ),
+    ),
 )
 
 
