@@ -10552,6 +10552,19 @@ MUTANTS = (
         tests=("supervise::tests::rw6_d_wait_",),
         runner="cargo",
     ),
+    Mutant(
+        # P3 LOW — fd 목록을 못 읽으면 아무 fd 에도 close-on-exec 를 달지 않는다(fail-open):
+        # 감독자가 물려받은 fd 가 명령에 넘어간다
+        name="rs-supervisor-unread-fd-list-closes-nothing",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        None => (3..open_max).collect(), // mutcheck: rs-supervisor-unread-fd-list-cl"
+            "oses-nothing"
+        ),
+        new="        None => Vec::new(),",
+        tests=("supervise::tests::rw6_f_fds_",),
+        runner="cargo",
+    ),
 )
 
 

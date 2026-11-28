@@ -247,17 +247,27 @@ fn close_fds_on_exec() {
     }
 }
 
-/// close-on-exec 를 달 fd 들: 읽은 fd 목록 가운데 3번 이상
-pub(crate) fn cloexec_targets(listed: Option<Vec<libc::c_int>>, _open_max: libc::c_int) -> Vec<libc::c_int> {
+/// close-on-exec 를 달 fd 들: 읽은 fd 목록 가운데 3번 이상. 목록을 못 읽었으면 닫을 범위를 모르므로
+/// 3 부터 상한 앞까지 모두다(fail-closed, P3 1라운드 LOW)
+pub(crate) fn cloexec_targets(listed: Option<Vec<libc::c_int>>, open_max: libc::c_int) -> Vec<libc::c_int> {
     match listed {
         Some(fds) => fds.into_iter().filter(|fd| *fd > 2).collect(),
-        None => Vec::new(),
+        None => (3..open_max).collect(), // mutcheck: rs-supervisor-unread-fd-list-closes-nothing
     }
 }
 
+/// 목록을 못 읽었을 때 훑는 fd 수의 끝. 상한을 모르거나(`sysconf` 가 -1) 이보다 크면 이 값이다 —
+/// 끝없는(`RLIM_INFINITY`) 상한에 끝없이 돌지 않게
+const OPEN_MAX_FALLBACK: libc::c_int = 1 << 20;
+
 /// 열 수 있는 fd 수의 상한(`sysconf(_SC_OPEN_MAX)`)
 fn open_max() -> libc::c_int {
-    unsafe { libc::sysconf(libc::_SC_OPEN_MAX) as libc::c_int }
+    let n = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    if n <= 0 || n > libc::c_long::from(OPEN_MAX_FALLBACK) {
+        OPEN_MAX_FALLBACK
+    } else {
+        n as libc::c_int
+    }
 }
 
 /// 자식이 끝나면 곧바로 깨는 막는 `waitpid` 를 스레드에서 돈다(폴링 sleep 이면 잡 끝이 늦는다,
