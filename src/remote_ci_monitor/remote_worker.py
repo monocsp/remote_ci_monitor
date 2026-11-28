@@ -1757,7 +1757,7 @@ class RemoteWorker:
         if e.status == 401:
             return "J6" if proved else "J6'"
         if e.status == 409 and code == "session_fenced":
-            return "J12" if proved else "J12'"
+            return "J12" if proved else "J12'"  # mutcheck: fenced-unverified-exits
         if not registering:
             return ""
         if e.status == 403 and code == "pair_proof_invalid":
@@ -1979,7 +1979,7 @@ class RemoteWorker:
         검증되지 않은 것은 J12′ 로 다시 시도한다."""
         if not (e.status == 409 and e.body.get("code") == "session_fenced"):
             return False
-        return self.pair is None or e.reject_verified is True  # mutcheck: fenced-unverified-exits
+        return self.pair is None or e.reject_verified is True
 
     def _epoch(self) -> float:
         return self.now_fn().timestamp()

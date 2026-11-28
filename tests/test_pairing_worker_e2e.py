@@ -651,8 +651,18 @@ def found_at(rec: Recorder, name: str = "macmini"):
 
 
 @pytest.mark.parametrize("check", [False, True], ids=["worker", "worker--check"])
-def test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query(home, mdns, capsys, check):
+def test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query(
+    home, mdns, capsys, monkeypatch, check
+):
     fake = mdns()
+
+    class NoWorker:
+        # 거절이 빠지면 워커가 「auto」 주소로 끝없이 다시 시도한다 — 시험이 매달리지 않게
+        # 바로 끝낸다
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            raise rw.WorkerExit(0, "a worker was made")
+
+    monkeypatch.setattr(rw, "RemoteWorker", NoWorker)
     cfg = toml(home / "worker.toml", 'server = "auto"\ntoken = "t-1"\n')
     argv = ["worker", "--config", str(cfg), "--data", str(home / "wd")]
     code, out, err = cli_run(capsys, argv + (["--check"] if check else []))

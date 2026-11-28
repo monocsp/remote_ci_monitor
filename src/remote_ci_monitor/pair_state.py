@@ -262,7 +262,7 @@ def judge_pair_state(doc: dict[str, Any], now: datetime, *, alive: bool) -> Judg
         doc.get("registration"),
         doc.get("reason"),
     )
-    live = alive and fresh  # mutcheck: pair-state-stale-read-as-ok
+    live = alive and fresh
     if term is not None:
         what = reason_text(term.get("reason"), dialed)
         at = term.get("at") if isinstance(term.get("at"), str) else "—"
@@ -284,7 +284,7 @@ def judge_pair_state(doc: dict[str, Any], now: datetime, *, alive: bool) -> Judg
             return _j("warn", f"the worker is not running (stopped at {at})", "warnings", doc)
         when = doc.get("updated_at") if isinstance(doc.get("updated_at"), str) else "—"
         return _j("warn", f"the worker that wrote this at {when} is not running", "undecided", doc)
-    if not fresh:
+    if not fresh:  # mutcheck: pair-state-stale-read-as-ok
         if updated is None:
             minutes = "—"
         else:
