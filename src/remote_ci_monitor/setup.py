@@ -813,13 +813,14 @@ class Planned:
 
 @dataclass
 class Issued:
-    """교환이 발급한 것 — MAC 을 본 뒤의 값이다. `token` · `pair_secret` 은 찍지 않는다."""
+    """교환이 발급한 것 — MAC 을 본 뒤의 값이다. `token` · `pair_secret` 은 찍지 않는다(repr 에도
+    없다 — 예외 · 디버그 출력에 새지 않게, P3 1라운드 6)."""
 
     name: str
     pool: str | None
     presets_count: int | None
-    token: str
-    pair_secret: str
+    token: str = field(repr=False)  # mutcheck: issued-repr-shows-secrets
+    pair_secret: str = field(repr=False)
 
 
 @dataclass
@@ -834,6 +835,9 @@ class PairJob:
     #: 쓰기 전에 그 설정 파일이 있었나(`--force` 로 바꿨나 — 재시작 줄)
     replaced: bool = False
     issued: Issued | None = None
+    #: 교환 요청을 보냈을 수 있는데 답을 받기 전에 멈췄나(Ctrl-C) — 코디네이터가 토큰을 냈을 수
+    #: 있다(P3 1라운드 3)
+    unanswered: bool = False
     written: bool = False
     #: 주소 확인이 통과하지 못한 이유(⑥) — None 이면 통과
     problem: str | None = None
@@ -1183,10 +1187,11 @@ PAIR_STORE_FAILED = (
     "the coordinator could not store the token and closed the window — open a new one "
     "(rcm pair) and run this again"
 )
-PAIR_NO_ANSWER = (
-    "no answer after the request was sent — a token may have been issued: on the coordinator "
-    "check rcm token list (paired from) and revoke it, then open a new window"
+PAIR_MAY_BE_ISSUED = (
+    "a token may have been issued: on the coordinator check rcm token list (paired from) and "
+    "revoke it, then open a new window"
 )
+PAIR_NO_ANSWER = f"no answer after the request was sent — {PAIR_MAY_BE_ISSUED}"
 PAIR_RESTART = "restart the worker service — a running worker still holds the old token"
 #: 새 서버의 고정 404(§4.4 「같은 404」) — 짝짓기를 모르는 옛 서버의 404 와 가른다(V2-2)
 _NO_WINDOW = {"error": "no open pairing window for that code", "code": "no_pairing_window"}
@@ -1336,7 +1341,12 @@ def _pair_exchange(plan: Plan, world: World) -> None:
     # 코드는 본문 · 머리 · URL 어디에도 싣지 않는다 — 코드 키의 증명만(301).
     # mutcheck: exchange-sends-code
     body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, "proof": proof}
-    status, doc = _post_exchange(job.url, body, world.clock)
+    try:
+        status, doc = _post_exchange(job.url, body, world.clock)
+    except KeyboardInterrupt:
+        # 요청이 나갔는지 모른다 — 나갔다고 보는 쪽이 안전하다(「보낸 뒤 답 없음」 행과 같은 힌트)
+        job.unanswered = True  # mutcheck: setup-interrupt-after-send-no-hint
+        raise
     if status != 200:  # mutcheck: setup-saves-on-409
         raise SetupFailed(_exchange_refusal(job.url, job.kind, status, doc))
     # 저장하기 **전에** 형식 · kind · MAC 을 본다 — 코드를 모르는 서버는 맞는 MAC 을 못 만든다
@@ -1898,8 +1908,11 @@ def _after(plan: Plan | None, written: bool) -> str:
 def _issued_tail(plan: Plan | None) -> str:
     """교환이 토큰을 발급했는데 설정을 쓰지 못한 채 멈췄으면 폐기할 이름을 댄다."""
     job = plan.pair if plan is not None else None
-    if job is None or job.issued is None or job.written:
+    if job is None or job.written:
         return ""
+    if job.issued is None:
+        # 교환을 보낸 뒤 답을 받기 전에 멈췄다 — 이름을 모르므로 목록을 보라고 한다
+        return f"; {PAIR_MAY_BE_ISSUED}" if job.unanswered else ""
     return f"; {_unsaved(job.issued.name)}"
 
 
