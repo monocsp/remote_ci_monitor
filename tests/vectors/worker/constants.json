@@ -1,0 +1,374 @@
+{
+ "about": "worker constants the Rust worker must share (name, module, value)",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:73-191",
+  "src/remote_ci_monitor/runner.py:38-41",
+  "src/remote_ci_monitor/runner.py:137-147",
+  "src/remote_ci_monitor/runner.py:349-354",
+  "src/remote_ci_monitor/client.py:62"
+ ],
+ "cases": [
+  {
+   "id": "remote_worker.REGISTER_RETRY_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "REGISTER_RETRY_SECONDS"
+   },
+   "expect": 5.0
+  },
+  {
+   "id": "remote_worker.CLAIM_MIN_INTERVAL",
+   "input": {
+    "module": "remote_worker",
+    "name": "CLAIM_MIN_INTERVAL"
+   },
+   "expect": 1.0
+  },
+  {
+   "id": "remote_worker.RETRY_WAIT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "RETRY_WAIT_SECONDS"
+   },
+   "expect": 2.0
+  },
+  {
+   "id": "remote_worker.LOG_FLUSH_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "LOG_FLUSH_SECONDS"
+   },
+   "expect": 1.0
+  },
+  {
+   "id": "remote_worker.LOG_BATCH_BYTES",
+   "input": {
+    "module": "remote_worker",
+    "name": "LOG_BATCH_BYTES"
+   },
+   "expect": 262144
+  },
+  {
+   "id": "remote_worker.LOG_PIECE_MAX_BYTES",
+   "input": {
+    "module": "remote_worker",
+    "name": "LOG_PIECE_MAX_BYTES"
+   },
+   "expect": 4194304
+  },
+  {
+   "id": "remote_worker.WORKSPACE_KEEP_DAYS",
+   "input": {
+    "module": "remote_worker",
+    "name": "WORKSPACE_KEEP_DAYS"
+   },
+   "expect": 7
+  },
+  {
+   "id": "remote_worker.STOP_SUMMARY",
+   "input": {
+    "module": "remote_worker",
+    "name": "STOP_SUMMARY"
+   },
+   "expect": "worker stopped"
+  },
+  {
+   "id": "remote_worker.REDISCOVER_AFTER_FAILURES",
+   "input": {
+    "module": "remote_worker",
+    "name": "REDISCOVER_AFTER_FAILURES"
+   },
+   "expect": 5
+  },
+  {
+   "id": "remote_worker.HOST_KEYS",
+   "input": {
+    "module": "remote_worker",
+    "name": "HOST_KEYS"
+   },
+   "expect": [
+    "os",
+    "os_release",
+    "os_like",
+    "arch",
+    "rosetta",
+    "container",
+    "root",
+    "package_manager",
+    "python"
+   ]
+  },
+  {
+   "id": "remote_worker.DRAIN_REPORT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "DRAIN_REPORT_SECONDS"
+   },
+   "expect": 60
+  },
+  {
+   "id": "remote_worker.DRAIN_WAIT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "DRAIN_WAIT_SECONDS"
+   },
+   "expect": 1.0
+  },
+  {
+   "id": "remote_worker.DRAINING",
+   "input": {
+    "module": "remote_worker",
+    "name": "DRAINING"
+   },
+   "expect": "draining: no new claims, restarting when running jobs finish"
+  },
+  {
+   "id": "remote_worker.WORKER_PROTOCOL",
+   "input": {
+    "module": "remote_worker",
+    "name": "WORKER_PROTOCOL"
+   },
+   "expect": 2
+  },
+  {
+   "id": "remote_worker.EXIT_PROTOCOL",
+   "input": {
+    "module": "remote_worker",
+    "name": "EXIT_PROTOCOL"
+   },
+   "expect": 3
+  },
+  {
+   "id": "remote_worker.PROTOCOL_OLD_SERVER",
+   "input": {
+    "module": "remote_worker",
+    "name": "PROTOCOL_OLD_SERVER"
+   },
+   "expect": "the server speaks worker protocol 1 — upgrade rcm on the server (this worker needs protocol 2)"
+  },
+  {
+   "id": "remote_worker.FENCED",
+   "input": {
+    "module": "remote_worker",
+    "name": "FENCED"
+   },
+   "expect": "replaced by a newer worker process with the same token — stopping"
+  },
+  {
+   "id": "remote_worker.WATCHDOG_TICK_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "WATCHDOG_TICK_SECONDS"
+   },
+   "expect": 1
+  },
+  {
+   "id": "remote_worker.HEARTBEAT_DEADLINE_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "HEARTBEAT_DEADLINE_SECONDS"
+   },
+   "expect": 15
+  },
+  {
+   "id": "remote_worker.HEARTBEAT_INFLIGHT_MAX",
+   "input": {
+    "module": "remote_worker",
+    "name": "HEARTBEAT_INFLIGHT_MAX"
+   },
+   "expect": 4
+  },
+  {
+   "id": "remote_worker.SELF_STOP_SLACK_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "SELF_STOP_SLACK_SECONDS"
+   },
+   "expect": 10
+  },
+  {
+   "id": "remote_worker.FINISH_HOLD_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "FINISH_HOLD_SECONDS"
+   },
+   "expect": 300
+  },
+  {
+   "id": "remote_worker.RETRANSMIT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "RETRANSMIT_SECONDS"
+   },
+   "expect": 86400
+  },
+  {
+   "id": "remote_worker.DEAD_SESSION_WAIT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "DEAD_SESSION_WAIT_SECONDS"
+   },
+   "expect": 300
+  },
+  {
+   "id": "remote_worker.BACKOFF_START_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "BACKOFF_START_SECONDS"
+   },
+   "expect": 1.0
+  },
+  {
+   "id": "remote_worker.BACKOFF_MAX_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "BACKOFF_MAX_SECONDS"
+   },
+   "expect": 30.0
+  },
+  {
+   "id": "remote_worker.OWED_FINISH_WAIT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "OWED_FINISH_WAIT_SECONDS"
+   },
+   "expect": 60.0
+  },
+  {
+   "id": "remote_worker.STOP_REPORT_SECONDS",
+   "input": {
+    "module": "remote_worker",
+    "name": "STOP_REPORT_SECONDS"
+   },
+   "expect": 7.0
+  },
+  {
+   "id": "remote_worker.STREAM_FILE",
+   "input": {
+    "module": "remote_worker",
+    "name": "STREAM_FILE"
+   },
+   "expect": "stream.log"
+  },
+  {
+   "id": "remote_worker.OUTBOX_FILE",
+   "input": {
+    "module": "remote_worker",
+    "name": "OUTBOX_FILE"
+   },
+   "expect": "outbox.json"
+  },
+  {
+   "id": "remote_worker.SESSIONS_DIR",
+   "input": {
+    "module": "remote_worker",
+    "name": "SESSIONS_DIR"
+   },
+   "expect": "worker-sessions"
+  },
+  {
+   "id": "remote_worker.SESSION_LIST_MAX",
+   "input": {
+    "module": "remote_worker",
+    "name": "SESSION_LIST_MAX"
+   },
+   "expect": 64
+  },
+  {
+   "id": "remote_worker.CONFIRMED",
+   "input": {
+    "module": "remote_worker",
+    "name": "CONFIRMED"
+   },
+   "expect": "confirmed"
+  },
+  {
+   "id": "remote_worker.UNKNOWN",
+   "input": {
+    "module": "remote_worker",
+    "name": "UNKNOWN"
+   },
+   "expect": "unknown"
+  },
+  {
+   "id": "runner.READ_CHUNK",
+   "input": {
+    "module": "runner",
+    "name": "READ_CHUNK"
+   },
+   "expect": 65536
+  },
+  {
+   "id": "runner.POLL_SECONDS",
+   "input": {
+    "module": "runner",
+    "name": "POLL_SECONDS"
+   },
+   "expect": 1.0
+  },
+  {
+   "id": "runner.MAX_LINE_BYTES",
+   "input": {
+    "module": "runner",
+    "name": "MAX_LINE_BYTES"
+   },
+   "expect": 65536
+  },
+  {
+   "id": "runner.SHIM_DIR",
+   "input": {
+    "module": "runner",
+    "name": "SHIM_DIR"
+   },
+   "expect": "/usr/bin/"
+  },
+  {
+   "id": "runner.XCODE_SELECT",
+   "input": {
+    "module": "runner",
+    "name": "XCODE_SELECT"
+   },
+   "expect": "/usr/bin/xcode-select"
+  },
+  {
+   "id": "runner.CLT_CACHE_SECONDS",
+   "input": {
+    "module": "runner",
+    "name": "CLT_CACHE_SECONDS"
+   },
+   "expect": 60.0
+  },
+  {
+   "id": "runner.CLT_NOTE",
+   "input": {
+    "module": "runner",
+    "name": "CLT_NOTE"
+   },
+   "expect": "missing (needs Command Line Tools)"
+  },
+  {
+   "id": "runner.SUPERVISOR_NOT_STARTED_EXIT",
+   "input": {
+    "module": "runner",
+    "name": "SUPERVISOR_NOT_STARTED_EXIT"
+   },
+   "expect": 125
+  },
+  {
+   "id": "runner.GROUP_GONE_WAIT_SECONDS",
+   "input": {
+    "module": "runner",
+    "name": "GROUP_GONE_WAIT_SECONDS"
+   },
+   "expect": 2.0
+  },
+  {
+   "id": "client.WORKER_REQUEST_TIMEOUT_SECONDS",
+   "input": {
+    "module": "client",
+    "name": "WORKER_REQUEST_TIMEOUT_SECONDS"
+   },
+   "expect": 15.0
+  }
+ ]
+}

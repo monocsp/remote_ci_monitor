@@ -1,0 +1,44 @@
+{
+ "about": "remote_worker.owner_of — sha256('<server, stripped, trailing / removed>\\n<server_name>') and the token name",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:1214-1219"
+ ],
+ "cases": [
+  {
+   "id": "plain",
+   "input": {
+    "server": "http://127.0.0.1:8790",
+    "server_name": "",
+    "token_name": "build-02"
+   },
+   "expect": {
+    "server_sha256": "dfe1b606d6d307d7345d2477e740c22b4a3d009167ec96d24b21e4bb454c6807",
+    "token_name": "build-02"
+   }
+  },
+  {
+   "id": "trailing_slash_and_blanks",
+   "input": {
+    "server": " http://127.0.0.1:8790/ ",
+    "server_name": "",
+    "token_name": "build-02"
+   },
+   "expect": {
+    "server_sha256": "dfe1b606d6d307d7345d2477e740c22b4a3d009167ec96d24b21e4bb454c6807",
+    "token_name": "build-02"
+   }
+  },
+  {
+   "id": "server_name",
+   "input": {
+    "server": "http://127.0.0.1:8790",
+    "server_name": "lab",
+    "token_name": "w"
+   },
+   "expect": {
+    "server_sha256": "d607ed8dab5939d4ce0e0d84b0e768c9a8694a19bdfd5192307e050f52c1f67a",
+    "token_name": "w"
+   }
+  }
+ ]
+}

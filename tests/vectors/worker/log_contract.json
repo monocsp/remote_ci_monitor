@@ -1,0 +1,67 @@
+{
+ "about": "decision 392 / F54 — worker log lines the e2e tests assert. `expect` is the template: `<name>` slots take any text, everything else is byte for byte. The worker's own log() prints each line after the prefix `[rcm worker] ` on stderr. `input.source` is the Python line that prints it and `input.source_literal` a piece of that line; `input.e2e` is the test that reads it.",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:110",
+  "src/remote_ci_monitor/remote_worker.py:938",
+  "src/remote_ci_monitor/remote_worker.py:1290",
+  "src/remote_ci_monitor/remote_worker.py:1820",
+  "src/remote_ci_monitor/remote_worker.py:2349",
+  "src/remote_ci_monitor/remote_worker.py:3084"
+ ],
+ "cases": [
+  {
+   "id": "orphan_stopped",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:1290",
+    "source_literal": "f\"orphan #{job_dir.name}: stopped process group {pgid}\"",
+    "e2e": "tests/test_e2e_worker.py:834"
+   },
+   "expect": "orphan #<id>: stopped process group <pgid>"
+  },
+  {
+   "id": "self_stop_no_answer",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:1820",
+    "source_literal": "f\"#{o.job_id}: no answer from the server for {int(wgap)}s\"",
+    "e2e": "tests/test_e2e_worker_grace_m5tb.py:584"
+   },
+   "expect": "#<id>: no answer from the server for <seconds>s — stopping this irreversible job before the server gives it up"
+  },
+  {
+   "id": "draining",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:2349",
+    "source_literal": "server runs v{follow.clean(version)} — {DRAINING}",
+    "e2e": "tests/test_e2e_worker_m5q.py:359"
+   },
+   "expect": "server runs v<version> — draining: no new claims, restarting when running jobs finish"
+  },
+  {
+   "id": "drain_restart_anyway",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:3084",
+    "source_literal": "still not reported — restarting anyway",
+    "e2e": "tests/test_e2e_worker_outbox_m5tb.py:373"
+   },
+   "expect": "job #<id> still not reported — restarting anyway"
+  },
+  {
+   "id": "log_retrying",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:938",
+    "source_literal": "— retrying ({n})",
+    "e2e": "tests/test_e2e_worker_outbox_m5tb.py:319"
+   },
+   "expect": "#<id> log: <message> — retrying (<n>)"
+  },
+  {
+   "id": "fenced",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:110",
+    "source_literal": "replaced by a newer worker process with the same token — stopping",
+    "e2e": "— (the exit message of a fenced worker; no e2e reads it yet)"
+   },
+   "expect": "replaced by a newer worker process with the same token — stopping"
+  }
+ ]
+}
