@@ -520,6 +520,7 @@ def test_rw6_f_the_command_gets_fds_0_1_2_only(rcmw, tmp_path):
         ("supervise::tests::rl52_parse_", 4),  # argv 읽기 — `:174`
         ("supervise::tests::rw6_d_wait_", 2),  # 거둔 상태를 모를 때 — P3 1라운드 LOW
         ("supervise::tests::rw6_f_fds_", 2),  # 명령이 물려받는 fd — P3 1라운드 LOW
+        ("supervise::tests::rw6_clock_", 1),  # Python 과 같은 단조 시계 — P3 1라운드 LOW
     ],
 )
 def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix, expected):

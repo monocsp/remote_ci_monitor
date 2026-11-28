@@ -40,10 +40,13 @@ const PS_TIMEOUT_SECONDS: u64 = 5;
 /// 첫 SIGTERM 의 단조 시각(나노초). 0 은 「아직 없음」이다. 신호 처리기가 쓰므로 원자값이다
 static TERM_AT: AtomicU64 = AtomicU64::new(0);
 
+/// 감독자의 단조 시계
+const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
 fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // CLOCK_MONOTONIC 의 clock_gettime 은 신호 처리기 안에서 불러도 된다(async-signal-safe)
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    // clock_gettime 은 신호 처리기 안에서 불러도 된다(async-signal-safe)
+    unsafe { libc::clock_gettime(CLOCK, &mut ts) };
     (ts.tv_sec as u64)
         .saturating_mul(1_000_000_000)
         .saturating_add(ts.tv_nsec as u64)
@@ -666,6 +669,18 @@ mod tests {
     fn rw6_f_fds_an_unreadable_list_marks_every_fd_up_to_the_limit() {
         // fd 목록을 못 읽으면 닫을 범위를 모른다 — 상한까지 모두 단다(fail-closed)
         assert_eq!(cloexec_targets(None, 8), vec![3, 4, 5, 6, 7]);
+    }
+
+    // ── 시계(P3 1라운드 LOW) ───────────────────────────────────────────────────
+
+    #[test]
+    fn rw6_clock_is_the_one_python_time_monotonic_reads() {
+        // Python 감독자의 `time.monotonic()` 은 macOS 에서 `mach_absolute_time()`(= CLOCK_UPTIME_RAW,
+        // 잠든 동안 멈춘다), 그 밖에서는 CLOCK_MONOTONIC 이다. 두 감독자의 grace 가 같은 시계로 간다
+        #[cfg(target_os = "macos")]
+        assert_eq!(CLOCK, libc::CLOCK_UPTIME_RAW);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(CLOCK, libc::CLOCK_MONOTONIC);
     }
 
     // ── 상수(`test_job_supervisor_m5tb.py:113`) ────────────────────────────────
