@@ -965,3 +965,53 @@ def test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr():
     shown = repr(issued)
     assert "build-01" in shown
     assert token not in shown and secret not in shown, shown
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# P5 1라운드 엣지 감사(G1 · G2 · G3 · G6 · G7) · P3 2라운드 LOW
+# ════════════════════════════════════════════════════════════════════════════
+
+OLD_CONFIG = 'server = "http://x:1"\ntoken = "old-token-value"\n'
+
+
+def old_worker_config(cfg: Path) -> Path:
+    cfg.mkdir(parents=True, exist_ok=True)
+    path = cfg / "worker.toml"
+    path.write_text(OLD_CONFIG)
+    path.chmod(0o600)
+    return path
+
+
+def test_g1_force_keeps_the_old_bytes_when_the_exchange_fails(rec, coord, cfg):
+    """G1: `--force` 로 덮어쓰려다 교환이 실패하면(틀린 코드의 404) 옛 설정은 바이트 그대로다 —
+    교환은 쓰기 전이다. 임시 파일도 남지 않는다."""
+    path = old_worker_config(cfg)
+    rec.routes[("POST", "/pair/exchange")] = lambda r, s: jbody(404, NO_WINDOW)
+    fake = Fake(new_code())
+    assert go(fake, *worker(rec.url, "--force")) == 1, fake.text
+    assert WRONG_OR_USED in fake.err.getvalue()
+    assert path.read_text() == OLD_CONFIG
+    assert files_under(cfg) == ["worker.toml"]
+
+
+def test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway(rec, coord, cfg, monkeypatch):
+    """G1 · 변이 `setup-pair-write-in-place`: 쓰는 도중(`fsync`)에 실패해도 옛 설정은 바이트 ·
+    권한 그대로다 — `write_synced` 는 옆의 임시 파일에 쓰고 이름을 바꾼다. 임시 파일은 남지 않고,
+    발급된 토큰을 폐기하라고 말한다."""
+    path = old_worker_config(cfg)
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+
+    def no_space(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", no_space)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url, "--force")) == 1, fake.text
+    monkeypatch.undo()
+    err = fake.err.getvalue()
+    assert "rcm token revoke build-01" in err, err
+    assert path.read_text() == OLD_CONFIG
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert files_under(cfg) == ["worker.toml"]
+    no_secret_in(fake.text, coord.token, coord.pair_secret)
