@@ -71,6 +71,18 @@ of a key bumps that number and is listed here.
   recording; re-record in the same PR and review the diff. Recording refuses to write this
   machine's home path, host or user name.
   ([#298](https://github.com/monocsp/remote_ci_monitor/pull/298))
+- **The first piece of the Rust worker binary `rcmw`.** The repository now holds a Rust workspace
+  in `rust/` (toolchain pinned in `rust/rust-toolchain.toml`, crates pinned in `rust/Cargo.lock`,
+  only `libc` so far). `rcmw --version` prints the same version as `rcm`, and
+  `rcmw supervise --parent <pid> --grace <seconds> -- <command>` keeps the job supervisor's
+  contract: exit 125 and `[rcm] supervisor: not started: <reason>` when the command never
+  started (also `not_group_leader` when it was started outside a process group of its own), the
+  command's own exit code or signal otherwise, and the group ended when the worker dies. Nothing
+  runs it yet; the Python worker and its supervisor are unchanged. The Python package still has
+  no runtime dependencies. A release now bumps the version in three places (`__version__`,
+  `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ. The test run's
+  summary shows the Rust build times, the binary size and the cargo test count.
+  ([#297](https://github.com/monocsp/remote_ci_monitor/pull/297))
 
 ## [0.12.0] - 2026-11-27
 
