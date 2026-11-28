@@ -9587,7 +9587,7 @@ MUTANTS = (
         # 받고 그 wheel 이 실행된다(PI2, F19 여섯째 자리)
         name="pair-gate-skipped-in-follow",
         path="src/remote_ci_monitor/follow.py",
-        old="                gate.ensure()  # mutcheck: pair-gate-skipped-in-follow\n",
+        old="                gate.ensure(url)  # mutcheck: pair-gate-skipped-in-follow\n",
         new="                pass\n",
         tests=(
             "tests/test_pairing_worker_e2e.py::test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel",
