@@ -1,8 +1,8 @@
 {
  "about": "decision 392 / F54 — worker log lines the e2e tests assert. `expect` is the template: `<name>` slots take any text, everything else is byte for byte. The worker's own log() prints each line after the prefix `[rcm worker] ` on stderr. `input.source` is the Python line that prints it and `input.source_literal` a piece of that line; `input.e2e` lists every e2e assertion (file:line) that reads it. `not_in_contract` lists the worker-log assertions of the same e2e files that are not worker lines, each with its text template, its file:line and why. tests/test_worker_vectors_m5u.py reads the e2e files and fails when an assertion is in neither list or a cited line holds no assertion.",
  "source": [
-  "src/remote_ci_monitor/cli.py:5075",
-  "src/remote_ci_monitor/cli.py:5187",
+  "src/remote_ci_monitor/cli.py:5080",
+  "src/remote_ci_monitor/cli.py:5192",
   "src/remote_ci_monitor/remote_worker.py:123",
   "src/remote_ci_monitor/remote_worker.py:1092",
   "src/remote_ci_monitor/remote_worker.py:1444",
@@ -86,7 +86,7 @@
   {
    "id": "follow_409",
    "input": {
-    "source": "src/remote_ci_monitor/cli.py:5075",
+    "source": "src/remote_ci_monitor/cli.py:5080",
     "source_literal": "worker.log(f\"register: server runs v{follow.clean(e.version)} — following\")",
     "e2e": [
      "tests/test_e2e_worker_m5q.py:209",
@@ -98,7 +98,7 @@
   {
    "id": "drained_restart",
    "input": {
-    "source": "src/remote_ci_monitor/cli.py:5187",
+    "source": "src/remote_ci_monitor/cli.py:5192",
     "source_literal": "drained — restarting through the installed rcm for v",
     "e2e": [
      "tests/test_e2e_worker_m5q.py:363"
