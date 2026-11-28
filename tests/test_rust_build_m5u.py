@@ -88,6 +88,25 @@ def test_rw30_the_toolchain_is_one_pinned_version():
     assert rustc.stdout.startswith(f"rustc {pinned['channel']} "), rustc
 
 
+@pytest.mark.parametrize("value", ["~/rcm-ci-cargo-target", "relative/cargo-target"])
+def test_rw30_cargo_and_the_tests_use_one_target_folder(monkeypatch, value):
+    """P3 1라운드 v2 — cargo 는 env 의 `CARGO_TARGET_DIR` 를 펼치지 않는다: `~` 는 글자 그대로의
+    폴더이고 상대 경로는 cargo 의 cwd(`rust/`) 기준이다. `target_dir()` 는 그 값을 펼친 절대 경로로
+    읽고 cargo 에도 같은 값을 넘긴다 — 시험이 찾는 바이너리가 cargo 가 만든 그것이다."""
+    seen: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setenv("CARGO_TARGET_DIR", value)
+    monkeypatch.setattr(rust_tool.subprocess, "run", fake_run)
+    rust_tool.cargo("--version")
+    folder = rust_tool.target_dir()
+    assert folder.is_absolute() and "~" not in folder.parts, folder
+    assert (seen.get("env") or {}).get("CARGO_TARGET_DIR") == str(folder), seen.get("env")
+
+
 def _pytest_without_cargo(
     tmp_path, *, workers: str = "0", path: str = "/usr/bin:/bin", **extra: str
 ) -> subprocess.CompletedProcess:
