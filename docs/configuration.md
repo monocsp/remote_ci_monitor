@@ -1383,14 +1383,58 @@ What the admission gate does and does not do:
 A preset can run on another machine, either by naming that machine's pool (`pool = "linux"`) or
 by letting any machine that can do the job take it (`placement = "any-capable"`, next section).
 That machine runs `rcm worker`, which talks to the server outbound only (it works from behind NAT;
-the server never connects to workers). The short way to add one:
+the server never connects to workers). The short way to add one is to pair it:
+
+```sh
+# on the coordinator, with an admin token in RCM_TOKEN (rcm token add ops --admin makes one)
+rcm pair --worker --pool linux    # prints a one-time code, the URL to use and when it expires,
+                                  # then waits until a machine uses the code
+# on the new machine (rcm 0.8.0 or newer follows the server's version; older: the same release)
+rcm setup --role worker --pair --server <URL rcm pair printed>
+                                  # asks for the code; writes worker.toml (mode 600) with the
+                                  # token and pair_secret, and a service file next to it
+rcm worker --check                # server identity · server · token kind · pool · presets
+# then run the copy and start lines setup printed
+```
+
+**Pairing.** `rcm pair` opens a pairing window on the coordinator: a 10-character code that works
+once, for 10 minutes by default (`--ttl 1` to `60`). `rcm setup --pair` reads the code at a prompt
+that does not echo it (or as one line on stdin) and never as a flag. It checks the code's shape
+before it sends anything (`pairing codes are 10 characters of A–Z and 2–7 (no 0, 1, 8 or 9) —
+check the code`, exit 2), then sends a proof made from the code and never the code itself. It
+saves nothing until the answer proves that the server knows the code, so a machine that only took
+over the URL gets no file (`the server at <URL> answered but does not know this code — it is not
+the coordinator that showed it; nothing was saved`). The pool and the token's name come from the
+window: give `--pool` and `--name` to `rcm pair`. setup has no `--name`, and a `--pool` given to
+setup must match the window's pool (exit 2 otherwise). After saving, setup says hello to
+the URL once. When that fails (`the coordinator does not answer to <URL>`), the file stays and
+setup exits 1: set `public_url` on the coordinator, then run `rcm worker --check`. When `--force`
+replaced an older `worker.toml`, setup adds `restart the worker service — a running worker still
+holds the old token`, whether that hello passed or not. The other answers, each with nothing saved
+and exit 1:
+
+| setup says | what happened |
+|---|---|
+| `the code was wrong or used, or the window is closed — ask for a new code` | wrong code, used code, expired or closed window (five wrong codes close it) |
+| `the server at <URL> does not support pairing — upgrade rcm on the coordinator (or check the URL)` | the coordinator's rcm predates pairing, or the URL points elsewhere |
+| `the coordinator already has a token named '<name>' — …` | pick another name with `rcm pair --worker --name …`, or `--replace` it; the window stays open |
+| `no answer after the request was sent — a token may have been issued: …` | the answer was lost: find the token in `rcm token list` (`paired from`) and revoke it |
+| `cannot reach <URL> — nothing was sent` | the connection failed before anything was sent |
+| `<path> is a symbolic link to <target> — …; pass --config <target>` | the config path is a link (dotfiles, for example), refused before the code is read; with `--config <target>` setup replaces the file the link points to and the link keeps working |
+
+`rcm token list` shows each token's bound `pool` and where it was `paired from`
+(`<host> @ <address>`). `rcm setup --role client --pair` pairs a session machine the same way,
+from `rcm pair --client`.
+
+**Without pairing.** `rcm token add mbp --worker` on the coordinator prints a worker token once;
+put the coordinator's URL in `server` and the token in `RCM_WORKER_TOKEN` or `token = "…"`:
 
 ```sh
 # on the server
 rcm token add mbp --worker        # prints the secret once, then the line to type on the worker:
                                   #   RCM_WORKER_TOKEN=<token above> rcm worker --check
-# on the new machine (rcm 0.8.0 or newer follows the server's version; older: the same release)
-rcm init worker                   # ~/.config/rcm/worker.toml (mode 600) with server = "auto"
+# on the new machine
+rcm init worker --server http://<coordinator>:8787   # ~/.config/rcm/worker.toml (mode 600)
 export RCM_WORKER_TOKEN=<that token>
 rcm worker --check                # server · token kind · pool · fingerprint · presets
 rcm init worker --service-file ~/Library/LaunchAgents/com.remote-ci-monitor.worker.plist
@@ -1398,9 +1442,11 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.remote-ci-monitor.wo
 ```
 
 `rcm init worker [--server URL|auto] [--pool P] [--lanes N] [--name N] [--force]` writes
-`worker.toml` from the packaged template (the same file as `examples/worker.toml`). `server`
-defaults to `"auto"`, `pool` to the machine's short host name and `lanes` to 1; an existing file
-is kept unless you pass `--force`. `--service-file PATH` writes only the service file — a launchd
+`worker.toml` from the packaged template (the same file as `examples/worker.toml`). Without
+`--server` the file is an unfinished template: `server = "auto"` and no `pair_secret`, which
+`rcm worker` refuses until the machine is paired (`rcm setup --role worker --pair --server <URL>
+--force` fills it in) or `server` holds the coordinator's URL. `pool` defaults to the machine's
+short host name and `lanes` to 1; an existing file is kept unless you pass `--force`. `--service-file PATH` writes only the service file — a launchd
 plist on macOS, a systemd user unit on Linux, the same shape as
 `examples/launchd/com.remote-ci-monitor.worker.plist` and `examples/systemd/rcm-worker.service`.
 It runs this `rcm` by its absolute path with
@@ -1426,11 +1472,14 @@ rcm worker --server http://macmini:8787 --pool linux --lanes 1 --check   # serve
 rcm worker --server http://macmini:8787 --pool linux --lanes 1           # Ctrl-C or SIGTERM stops it
 ```
 
-**Finding the server.** Until a worker is paired, `server = "auto"` (or an empty `server`) is
-refused before any lookup, with exit 2 (see
-[A paired machine checks the server before it sends its token](#a-paired-machine-checks-the-server-before-it-sends-its-token);
-`rcm pair`, which pairs a worker, comes in a later release, and this paragraph changes with it).
-With `server = "auto"` the worker looks for the server on the network over mDNS, as
+**Finding the server.** `rcm setup --role worker --pair` writes the URL you gave it. A paired
+worker (its `worker.toml` holds `pair_secret`) may use `server = "auto"` (or an empty `server`)
+instead, and sends its token only to a server that proves it is the coordinator it paired with.
+Until a worker is paired, `server = "auto"` (or an empty `server`) is refused before any lookup,
+with exit 2 (see
+[A paired machine checks the server before it sends its token](#a-paired-machine-checks-the-server-before-it-sends-its-token)):
+pair it with `rcm pair --worker` and `rcm setup --role worker --pair`, or write the coordinator's
+URL. With `server = "auto"` the worker looks for the server on the network over mDNS, as
 `rcm discover` does. One server found: that one. Several: the
 one whose advertised name equals `server_name` in `worker.toml`. None, or still several, and the
 worker prints the names it saw and stops with exit 2 — set `server_name = "<name>"` or a fixed
@@ -1454,7 +1503,8 @@ the jobs the worker is running; a job the server handed it that is missing becom
 (`worker build-02 restarted without the job`), but only once the heartbeat says the worker has
 seen that job's claim answer. Stopping the worker
 reports its running jobs as `lost` (`worker stopped`). `worker.toml` keys: `server` (a URL, or
-`"auto"`), `server_name`, `token` (or the env var), `pool`, `lanes`, `name`, `accept_any`,
+`"auto"`), `server_name`, `token` (or the env var), `pair_secret` (written by `rcm setup --pair`),
+`pool`, `lanes`, `name`, `accept_any`,
 `data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `[host]` (sampler) and `[[repos]]`. See
 `examples/worker.toml`. `rcm worker --once` runs at most one job and exits (cron, tests).
 
@@ -2470,13 +2520,15 @@ row as FAIL. Making a script safe to run again is the script's job.
 **refused**, not warned about):
 
 ```toml
-server = "http://macmini.local:8787"   # leave empty (or "auto") to find the server on this network
-token = "…"                            # from `rcm token add <name>` on the build machine
+server = "http://macmini.local:8787"   # or "auto" with a paired client (rcm setup --role client --pair) — a token without pairing needs the URL
+token = "…"                            # from `rcm token add <name>` on the build machine, or written by rcm setup --pair
+# pair_secret = "…"                    # written by rcm setup --role client --pair — never by hand
 label = "alice@laptop"                 # who the queue shows as the requester
 ```
 
 `RCM_SERVER`, `RCM_TOKEN` and `RCM_LABEL` override the file; `--server`, `--token` and `--by`
-override both. `RCM_CLIENT_CONFIG` (or `--client-config`) points at another file.
+override both. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
+`rcm setup --role client --pair` wrote. `RCM_CLIENT_CONFIG` (or `--client-config`) points at another file.
 
 **Several servers on the network.** With an empty `server` (or `"auto"`) a client uses the one rcm
 server discovery finds. When it finds more than one, the client does not pick one: it stops with

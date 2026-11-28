@@ -1503,6 +1503,7 @@ def test_pi44_e_rcm_wait_j4_keeps_reconnecting_as_today(home, rec, coord, capsys
 
 def test_pi44_b_top_watch_j2_after_the_first_screen_exits_3(home, rec, coord, capsys, monkeypatch):
     """PI44 (b): `rcm top --watch` 의 첫 화면 뒤 J2 는 종료 3. 위장 서버에 토큰 0."""
+    import threading
     import time as _time
 
     from remote_ci_monitor import cli
@@ -1511,8 +1512,16 @@ def test_pi44_b_top_watch_j2_after_the_first_screen_exits_3(home, rec, coord, ca
     rec.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {"pools": []})
 
     slept: list[float] = []
+    real_sleep = _time.sleep
+    me = threading.current_thread()
 
     def sleep(s: float) -> None:
+        # 바꾼 sleep 은 프로세스 전체의 것이다. 앞선 시험이 남긴 서버 스레드(follow_helpers 의
+        # _drip)가 부르면 세지 않고 진짜 잠으로 넘긴다 — 세면 첫 화면에서 J2(종료 2)로 끝났다
+        # (rcm-ci #4430, 바쁜 머신에서만)
+        if threading.current_thread() is not me:
+            real_sleep(s)
+            return
         # 다음 화면 전에 위장 서버가 그 URL 을 차지하고, 관문은 다시 hello 해야 한다(J14 흉내).
         # 끝나지 않고 「unreachable」 화면을 되풀이하면 세 번째 잠에서 멈춘다(시험이 매달리지 않게)
         slept.append(s)

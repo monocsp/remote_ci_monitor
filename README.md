@@ -138,7 +138,18 @@ so the job URLs printed by `rcm run` open from other computers.
 Keep it running across logins and reboots with the launchd and systemd examples in
 [Operating the build machine](docs/operating.md#run-as-a-service).
 
-**A second machine** joins as a worker that takes jobs from the same queue:
+**A second machine** joins as a worker that takes jobs from the same queue, by pairing, so no
+token is copied by hand. On the coordinator, `rcm pair` (with an admin token in `RCM_TOKEN`:
+`rcm token add ops --admin` makes one) prints a one-time code and the URL to use; on the new
+machine, `rcm setup --pair` asks for that code and writes `worker.toml` with the token in it:
+
+```sh
+rcm pair --worker                                                # on the coordinator
+rcm setup --role worker --pair --server <URL rcm pair printed>   # on the new machine; asks for the code
+```
+
+`rcm init worker` still writes `worker.toml`, but as an unfinished template: pair it, or put the
+coordinator's URL and a token from `rcm token add <name> --worker` in it. More in
 [more machines](docs/usage.md#more-machines),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker) and
 [Which machine runs a job](docs/configuration.md#which-machine-runs-a-job).
@@ -148,16 +159,25 @@ Keep it running across logins and reboots with the launchd and systemd examples 
 A session needs two things: **where** the server is, and **who you are**. Only the first one can
 be automatic.
 
-On the same Wi-Fi or LAN as the build machine, leave `server` empty (or `server = "auto"`) and rcm
-finds it, which `rcm discover` shows. That needs rcm **0.2.2 or newer on both sides** — an older
-client has no discovery and stops with `no server configured`, and unlike `rcm worker` it never
-compares its version with the server's. From another network you need a route of your own —
-Tailscale, or a tunnel — and then that address goes in `client.toml`.
+There are two ways to get a token. **Pairing** is the short one: run `rcm pair --client` on the
+build machine, then `rcm setup --role client --pair --server <URL it printed>` here and type the
+code it showed. That writes `client.toml` (mode 600) with the server, a client token and a pairing
+secret, and from then on this machine checks that the server is the coordinator it paired with
+before it sends the token. **By hand**, `rcm token add` on the build machine prints a token once
+and you copy it here (the block below).
 
-The token is the other half, and it is deliberately manual. `rcm token add` runs **on the build
-machine** and writes straight to the server's database; there is no API that hands a token out, and
-there will not be one. So on a machine that has just found the server, `rcm check` showing a green
-**server** row and a red **token** row is not a bug — copying the token over is the one step left.
+Finding the server is automatic only for some clients. On the same Wi-Fi or LAN as the build
+machine, a paired client, or one with no token that only reads, may leave `server` empty (or
+`server = "auto"`) and rcm finds it, which `rcm discover` shows. A client that holds a token
+without pairing needs the server's URL in `client.toml`: with an empty or `"auto"` `server` it
+stops with exit 2 before it sends anything, so a machine on the network cannot collect the token
+by answering first. Discovery needs rcm **0.2.2 or newer on both sides** — an older client has no
+discovery and stops with `no server configured`. From another network you need a route of your
+own — Tailscale, or a tunnel — and then that address goes in `client.toml`.
+
+So on a machine that has found the server but has no token yet, `rcm check` showing a green
+**server** row and a red **token** row is not a bug — pairing, or copying the token over, is the
+one step left.
 
 <!-- smoke:begin -->
 ```sh

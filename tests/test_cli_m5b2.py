@@ -177,7 +177,8 @@ def test_worker_and_client_names_share_one_namespace(capsys, setup):
 def test_list_header_is_name_kind_created_revoked_in_that_order(capsys, setup):
     add(capsys, setup, "alice-laptop")
     header, _rows = list_rows(capsys, setup)
-    assert header == HEADER, header
+    # M5t-c PI27: 앞 네 열은 자리 · 문구 그대로, `pool` · `paired from` 이 뒤에 붙는다
+    assert header == [*HEADER, "pool", "paired", "from"], header
 
 
 def test_list_shows_client_admin_and_worker_in_the_kind_column(capsys, setup):
@@ -204,7 +205,9 @@ def test_list_rows_follow_the_header_columns(capsys, setup):
     add(capsys, setup, "build-02", "--worker")
     header, rows = list_rows(capsys, setup)
     row = rows["build-02"]
-    assert len(row) == len(header), (header, row)
+    # 머리의 `paired from` 은 두 단어, 짝짓지 않은 행의 칸은 「—」 한 단어다(M5t-c PI27)
+    assert len(row) == len(header) - 1, (header, row)
+    assert row[header.index("pool") :] == [DASH, DASH], row
     assert row[header.index("name")] == "build-02"
     assert row[header.index("kind")] == "worker"
     assert DATE_RE.match(row[header.index("created")]), row  # created 는 날짜 한 단어
