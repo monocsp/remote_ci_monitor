@@ -64,6 +64,16 @@ of a key bumps that number and is listed here.
   `409 pool_mismatch`, `session_fenced`, `protocol_required`) carry `pair_reject_mac` when the
   request sent `X-RCM-Pair-Nonce`. The `rcm pair` and `rcm setup --pair` commands come later.
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
+- **`rcm pair --worker` and `rcm pair --client`.** On the coordinator, with an admin token, opens
+  a pairing window (`--pool`, `--name`, `--replace`, `--ttl` 1–60 minutes) and prints the
+  one-time code, the URLs the other machine can use, the expiry and the presets that reach the
+  pool, then waits for the code to be used: exit 0 with who paired from where, 1 when the window
+  closed unused or the server refused to open it, 2 for usage, missing admin rights or a server
+  without pairing, 3 when the result is unknown (the server restarted, or stayed unreachable
+  until 30 seconds after the expiry), 130 on Ctrl-C, which cancels that window only.
+  `rcm pair --cancel --worker` closes the open window. It never opens the database, and it warns
+  when the code and the admin token, or the token the other machine will get, cross the network
+  in plain text.
 
 ## [0.12.0] - 2026-11-27
 
