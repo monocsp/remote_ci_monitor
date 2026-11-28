@@ -112,24 +112,50 @@ def run_sup(rcmw: str, args: list[str], cwd: Path, **kw: Any) -> subprocess.Comp
     )
 
 
-def spawn_parent(rcmw: str, tmp_path: Path, cmd: list[str], grace: int) -> subprocess.Popen:
-    """감독자의 부모 노릇을 하는 프로세스 — 시험이 `kill -9` 해서 워커의 죽음을 흉내 낸다."""
+def spawn_parent(
+    rcmw: str,
+    tmp_path: Path,
+    cmd: list[str],
+    grace: int,
+    *,
+    env: dict[str, str] | None = None,
+    sup_pidfile: Path | None = None,
+) -> subprocess.Popen:
+    """감독자의 부모 노릇을 하는 프로세스 — 시험이 `kill -9` 해서 워커의 죽음을 흉내 낸다.
+    `sup_pidfile` 을 주면 감독자의 pid 를 거기 쓴다. `env` 는 부모 · 감독자 · 명령이 받는다."""
     script = tmp_path / "parent.py"
     script.write_text(
         textwrap.dedent(
             f"""
             import os, subprocess, sys, time
-            subprocess.Popen(
+            sup = subprocess.Popen(
                 [{rcmw!r}, "supervise", "--parent", str(os.getpid()),
                  "--grace", "{grace}", "--", *{cmd!r}],
                 start_new_session=True,
             )
+            if {str(sup_pidfile) if sup_pidfile else ""!r}:
+                open({str(sup_pidfile) if sup_pidfile else ""!r}, "w").write(str(sup.pid))
             time.sleep(60)
             """
         ),
         encoding="utf-8",
     )
-    return subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+    return subprocess.Popen([sys.executable, str(script)], cwd=tmp_path, env=env)
+
+
+def kill_group_of(pid: int) -> None:
+    """`pid` 가 든 그룹(감독자의 그룹)을 SIGKILL — 하한만 보는 시험의 뒷정리."""
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def alive_after(pid: int, began: float, seconds: float) -> tuple[bool, float]:
+    """`began` 에서 `seconds` 뒤에 `pid` 가 살아 있나와 실제로 본 때(초). 부하로 늦게 보면 그
+    값이 커진다 — 시험은 하한(grace)과 넉넉히 떨어진 때를 고른다."""
+    time.sleep(max(0.0, began + seconds - time.monotonic()))
+    return alive(pid), time.monotonic() - began
 
 
 # ── argv 계약 일곱(같은 단언) ─────────────────────────────────────────────────
@@ -296,6 +322,37 @@ def test_rw6_c_g3_a_supervisor_that_does_not_lead_its_group_starts_nothing(rcmw,
     )
     assert (out.returncode, out.stdout) == (125, f"{MARK}not_group_leader\n".encode()), out
     assert not flag.exists()
+
+
+#: 하한 시험의 grace 와 보는 때(초). SIGTERM 과 함께(또는 다음 0.25초 박자에) SIGKILL 하는
+#: 감독자는 워커가 죽고 0.6초 안에 그룹을 죽인다. 바른 감독자는 첫 SIGTERM + 5초까지 둔다 —
+#: 1초에 보면 부하로 4초 늦어도 판정이 같다
+LOWER_BOUND_GRACE = 5
+LOWER_BOUND_AT = 1.0
+
+
+@pytest.mark.parametrize("leaves_child", [False, True])
+def test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends(rcmw, tmp_path, leaves_child):
+    """G1 — 유예의 하한. 워커가 죽은 뒤 SIGTERM 을 무시하는 명령(`leaves_child=False`, 부모 감시
+    고리의 SIGKILL)과 명령이 끝나고 남긴 자식(`True`, 명령 끝 뒤 쓸기의 SIGKILL)은 첫 SIGTERM +
+    grace 전에는 살아 있다. 상한은 `test_rw6_a_…` · `test_rw6_e_…` 가 본다."""
+    if leaves_child:
+        pidfile = tmp_path / "child.pid"
+        cmd = py_cmd(tmp_path, "leaver", LEAVES_A_TERM_IGNORING_CHILD.format(pidfile=str(pidfile)))
+    else:
+        pidfile = tmp_path / "cmd.pid"
+        cmd = ["sh", "-c", f"trap '' TERM; echo $$ > {pidfile}; while :; do sleep 0.1; done"]
+    parent = spawn_parent(rcmw, tmp_path, cmd, grace=LOWER_BOUND_GRACE)
+    pid = read_pid(pidfile)
+    try:
+        parent.kill()
+        parent.wait()
+        lives, seen_at = alive_after(pid, time.monotonic(), LOWER_BOUND_AT)
+        assert lives, f"killed {seen_at:.2f}s after the worker died, grace {LOWER_BOUND_GRACE}s"
+    finally:
+        parent.kill()
+        kill_group_of(pid)
+        kill_quietly(pid)
 
 
 # ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────

@@ -449,7 +449,7 @@ pub(crate) fn run(args: &[OsString], hooks: &Hooks) -> i32 {
             break status;
         }
         watch_parent(args.parent, pgid, &mut parent_changed);
-        if term_at().is_some_and(|t| now() >= t + args.grace) {
+        if term_at().is_some_and(|t| now() >= t + args.grace) { // mutcheck: rs-supervisor-grace-not-waited
             killpg(pgid, libc::SIGKILL); // 감독자 자신도 함께 끝난다
         }
     };
@@ -459,7 +459,7 @@ pub(crate) fn run(args: &[OsString], hooks: &Hooks) -> i32 {
     };
     // 받았거나 바뀌었다 — 남은 멤버를 첫 SIGTERM + grace 까지 보고, 그때도 남으면 그룹 SIGKILL
     while members_left(pgid) { // mutcheck: rs-supervisor-no-post-command-sweep
-        if now() >= first + args.grace {
+        if now() >= first + args.grace { // mutcheck: rs-supervisor-sweep-grace-not-waited
             killpg(pgid, libc::SIGKILL);
         }
         thread::sleep(poll);

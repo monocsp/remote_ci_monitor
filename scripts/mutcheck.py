@@ -10450,6 +10450,34 @@ MUTANTS = (
             "test_rw6_c_g3_a_supervisor_that_does_not_lead_its_group_starts_nothing",
         ),
     ),
+    Mutant(
+        # G1 — 부모 감시 고리가 유예를 기다리지 않는다: SIGTERM 다음 박자에 그룹을 SIGKILL 한다
+        name="rs-supervisor-grace-not-waited",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        if term_at().is_some_and(|t| now() >= t + args.grace) { // mutcheck: rs-sup"
+            "ervisor-grace-not-waited"
+        ),
+        new="        if term_at().is_some() {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends",
+        ),
+    ),
+    Mutant(
+        # G1 — 명령 끝 뒤 쓸기가 유예를 기다리지 않는다: 남은 자식을 곧바로 SIGKILL 한다
+        name="rs-supervisor-sweep-grace-not-waited",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        if now() >= first + args.grace { // mutcheck: rs-supervisor-sweep-grace-no"
+            "t-waited"
+        ),
+        new="        if now() >= first {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends",
+        ),
+    ),
 )
 
 
