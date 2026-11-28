@@ -91,6 +91,7 @@ of a key bumps that number and is listed here.
   and the report queue and log pieces. They read and write the same session files as the
   Python worker, byte for byte, so either worker can pick up the other's folder. Nothing runs
   them yet (`rcmw run` comes next); the Python worker is unchanged and no crate was added.
+  ([#302](https://github.com/monocsp/remote_ci_monitor/pull/302))
 
 ## [0.12.0] - 2026-11-27
 
