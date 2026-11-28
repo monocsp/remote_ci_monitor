@@ -41,6 +41,15 @@ of a key bumps that number and is listed here.
   `409 pool_mismatch`, `session_fenced`, `protocol_required`) carry `pair_reject_mac` when the
   request sent `X-RCM-Pair-Nonce`. The `rcm pair` and `rcm setup --pair` commands come later.
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
+- **The first piece of the Rust worker binary `rcmw`.** The repository now holds a Rust workspace
+  in `rust/` (toolchain pinned in `rust/rust-toolchain.toml`, crates pinned in `rust/Cargo.lock`,
+  only `libc` so far). `rcmw --version` prints the same version as `rcm`, and
+  `rcmw supervise --parent <pid> --grace <seconds> -- <command>` keeps the job supervisor's
+  contract: exit 125 and `[rcm] supervisor: not started: <reason>` when the command never
+  started, the command's own exit code or signal otherwise, and the group ended when the worker
+  dies. Nothing runs it yet; the Python worker and its supervisor are unchanged. The Python
+  package still has no runtime dependencies. A release now bumps the version in three places
+  (`__version__`, `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ.
 
 ## [0.12.0] - 2026-11-27
 
