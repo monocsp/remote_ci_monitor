@@ -1767,3 +1767,17 @@ PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운�
 | 40 | 받아들인 범위 정정: `setup.py` · `core/setup.py`(짝짓기 setup 흐름 · 코디네이터 안내), `tests/test_cli_m5b2.py`(token list 머리 줄 둘), `tests/test_follow_rules.py`(`NO_FOLLOW_COMMANDS` 집합), `README.ko.md`, `tests/test_pairing_worker_e2e.py` 의 `test_pi44_b…`(프로세스 전체 `time.sleep` 바꿈이 서버 스레드에 걸리던 흔들림 — 시험 본체 스레드의 잠만 센다, 단언 그대로). |
 | 41 | 교환 단계(`rcm setup --pair`)에서 2xx 인데 JSON 이 아닌 답은 얼린 교환 오류 표(§4.6, m5tc:903)대로 종료 1 을 그대로 둔다 — `rcm pair` 의 같은 경우는 종료 3(창이 열렸을 수 있음). |
 | 42 | 남은 것(후속): `rcm setup` 을 `--pair` 없이 돌릴 때도 심볼릭 링크인 설정 · 서비스 파일이 일반 파일로 바뀐다(이 PR 은 짝짓기 경로만 링크를 거절한다). |
+
+### PR5 짝짓기 · 서버 신원 문서 (#301)
+
+PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운드의 `workplan_diff` 를 그대로 옮겼다(리드가 영어로 적은 것은 그대로 둔다).
+
+| # | 명세와 다름 / 명세에 없음 |
+|---|---|
+| 1 | §6 16 / F49 · CHANGELOG `Changed` new entry · v0.11.0 shipped, so F49 asks for a new `Changed` entry · put the sentence into the existing PR3 entry under `### Breaking changes` (that entry already describes the same change): 「This replaces the question 0.11.0 added to `rcm worker --check` … ([#268]) …」 · one entry per change, and it is breaking |
+| 2 | §5 PR5 · 「클라이언트 예시 주석」 / owns examples/client.toml · examples/client.toml unchanged · it recommends a URL (`server = "http://macmini:8787"`), so it is not false; it is byte-locked to src/remote_ci_monitor/templates/client.toml (tests/test_packaging.py:25) and src/ is out of scope. R23's comment (docs/configuration.md client example) was done by PR4 |
+| 3 | §5 PR5 · README 「워커 붙이기」 · already done by PR4 (§13 PR4 22); PR5 only added the anonymous-writes sentence to README Security notes (R1) |
+| 4 | §5 PR5 · usage.ko.md:553-561 · those pin-A lines are now usage.ko.md §11 「두 번째 컴퓨터」 and 「머신 더 붙이기」; both rewritten pairing-first, with the unpaired path kept after it (tests/test_docs_m5t.py locks `rcm setup --role worker --server … --pool … --lanes … --yes` there) |
+| 5 | §13 PR3 30 · rcm_ci_watch.py hello-less token · documented as it is now in docs/configuration.md (rcm-ci-connect paragraph: does not read pair_secret, keep `server` on loopback), not fixed |
+| 6 | 받아들인 범위 정정: `docs/configuration.md` 의 기존 문장 셋(`server_name` 이 서버를 고른다는 것 — 짝지은 `auto` 워커는 찾은 서버를 모두 확인하고 `server_name` 을 보지 않는다)과 「다음 릴리스에서」 약속을 고쳤다(shared 파일이라 덧붙이기만이 아니다). `README.ko.md` 에 README 의 「토큰 없이 받는 두 길」 문장 미러를 더했다. |
+| 7 | 남은 것(후속): 워커 템플릿 · 예시의 `server_name` 주석이 이제 틀렸다(`src/remote_ci_monitor/templates/worker.toml` 과 `examples/worker.toml`, 바이트 고정). `configuration.md` 키 표의 `server_name` 행에 단서가 필요하다. `skills/rcm-ci-connect/templates/rcm_ci_watch.py` 는 짝지은 `client.toml` 토큰을 서버 확인 없이 보낸다(문서에는 지금 상태대로 적었다). |
