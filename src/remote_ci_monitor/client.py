@@ -346,6 +346,7 @@ class PairGate:
         clock: Callable[[], float] = time.monotonic,
         hello_fn: Callable[..., Hello] | None = None,
         resolve: Callable[[str], Iterable[str]] | None = None,
+        recheck_wait: Callable[[float], Any] | None = None,
     ):
         parsed = cpair.parse_pair_secret(pair_secret)
         if parsed is None:
@@ -368,6 +369,12 @@ class PairGate:
         self.listeners: list[Callable[[Hello], None]] = []
         #: 끝내는 중의 이유 — 있으면 토큰 0(R19)
         self.closed: str | None = None
+        # J14 의 다시 풀기 스레드(`rcm-pair-recheck`) — 이름 URL 이면 첫 J1 이 띄운다. 기다림은
+        # 시험이 주입한다(손으로 미는 한 바퀴). 넣지 않으면 `_recheck_wake` 를 30초 기다린다
+        self._recheck_wait = recheck_wait
+        self._recheck_wake = threading.Event()
+        self._recheck_stopped = False
+        self._recheck_thread: threading.Thread | None = None
 
     @property
     def dialed(self) -> str:
@@ -399,9 +406,41 @@ class PairGate:
                 self._verified_at = None
                 self.next_hello_at = now + self._backoff
                 self._backoff = min(self._backoff * 2, PAIR_HELLO_BACKOFF_MAX)
+        if h.verdict == "ok":
+            self._start_recheck()  # mutcheck: name-recheck-never-started
         for fn in list(self.listeners):
             fn(h)
         return h
+
+    def _start_recheck(self) -> None:
+        """J14 — 이름 URL 이면 다시 풀기 데몬 스레드를 띄운다(한 번). 이미 돌면 깨워 이 J1 의
+        집합을 바로 재게 한다. IP URL 은 풀 이름이 없다."""
+        host = urlsplit(self.server).hostname or ""
+        if not host or _is_ip(host) or self._recheck_stopped:
+            return
+        with self._lock:
+            th = self._recheck_thread
+            if th is None or not th.is_alive():
+                th = threading.Thread(
+                    target=self._recheck_loop, name="rcm-pair-recheck", daemon=True
+                )
+                self._recheck_thread = th
+                th.start()
+                return
+        self._recheck_wake.set()
+
+    def _recheck_loop(self) -> None:
+        """`PAIR_RESOLVE_RECHECK_SECONDS` 마다 이름을 다시 푼다. 토큰 요청은 이 스레드를 기다리지
+        않는다 — 바뀐 것을 본 뒤의 첫 토큰 요청이 hello 한다(`_fresh`). 끝내는 중이거나 멈추면
+        끝난다."""
+        while not self._recheck_stopped and self.closed is None:
+            self.recheck_addresses()
+            if self._recheck_wait is not None:
+                if self._recheck_wait(PAIR_RESOLVE_RECHECK_SECONDS):
+                    return
+            else:
+                self._recheck_wake.wait(PAIR_RESOLVE_RECHECK_SECONDS)
+                self._recheck_wake.clear()
 
     def hello_at(self, server: str) -> Hello:
         """다른 후보 URL 에 같은 비밀로 hello 하나(다시 찾기 검증, 310). 이 관문의 상태는 바꾸지
@@ -447,6 +486,16 @@ class PairGate:
             elif got != self._addresses:
                 self._addresses = got
                 self._moved = True
+
+    def rechecking(self) -> bool:
+        """다시 풀기 스레드가 돌고 있다(J14)."""
+        th = self._recheck_thread
+        return th is not None and th.is_alive()
+
+    def stop(self) -> None:
+        """다시 풀기 스레드를 멈춘다 — 이 관문을 더 쓰지 않을 때(서버를 옮김 · 끝)."""
+        self._recheck_stopped = True
+        self._recheck_wake.set()
 
     def reject_verified(
         self, method: str, path: str, status: int, body: Any, nonce: str, sent_sha256: str
@@ -510,10 +559,13 @@ class WorkerClient:
         clock: Callable[[], float] = time.monotonic,
         resolve: Callable[[str], Iterable[str]] | None = None,
         pool: str | None = None,
+        recheck_wait: Callable[[float], Any] | None = None,
     ):
         #: 짝지은 워커의 신원 관문(M5t-c §4.3). 짝짓지 않았으면 None — 오늘 그대로
         self.pair: PairGate | None = (
-            PairGate(server, pair_secret, clock=clock, resolve=resolve) if pair_secret else None
+            PairGate(server, pair_secret, clock=clock, resolve=resolve, recheck_wait=recheck_wait)
+            if pair_secret
+            else None
         )
         self._inner = Client(server, token, timeout=timeout, pair=self.pair, judge_401=False)
         self.server = self._inner.server

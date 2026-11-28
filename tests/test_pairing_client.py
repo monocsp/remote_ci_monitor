@@ -228,6 +228,56 @@ def write_private(path: Path, text: str, mode: int = 0o600) -> Path:
     return path
 
 
+class Ticker:
+    """관문의 다시 풀기 스레드가 부르는 기다림(J14) — 시험이 손으로 한 바퀴씩 민다. 스레드는
+    `wait(30)` 에서 멈춰 있고, `tick()` 이 한 번 풀어 주면 다음 풀기를 하고 다시 여기로 온다.
+    진짜 잠은 없다 — 안전망의 시한만 있다(오면 바로 깬다)."""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.seconds: list[float] = []
+        self.allowed = 0
+        self.closed = False
+
+    def __call__(self, seconds: float) -> bool:
+        with self.cond:
+            self.seconds.append(seconds)
+            n = len(self.seconds)
+            self.cond.notify_all()
+            self.cond.wait_for(lambda: self.closed or self.allowed >= n, timeout=10)
+            return self.closed
+
+    def arrived(self, n: int) -> None:
+        """스레드가 `n` 번째 기다림에 왔다 — 그 앞의 풀기가 다 끝났다."""
+        with self.cond:
+            assert self.cond.wait_for(lambda: len(self.seconds) >= n, timeout=10), self.seconds
+
+    def tick(self) -> None:
+        """한 바퀴: 기다림 하나를 풀고, 다음 풀기가 끝나 다시 기다릴 때까지."""
+        with self.cond:
+            n = len(self.seconds)
+            self.allowed = n
+            self.cond.notify_all()
+        self.arrived(n + 1)
+
+    def close(self) -> None:
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+
+
+class Names:
+    """이름 해석 주입(J14). 지금 답할 주소 집합과, 누가(어느 스레드가) 물었는지를 남긴다."""
+
+    def __init__(self, *addresses: str) -> None:
+        self.answer = set(addresses)
+        self.threads: list[str] = []
+
+    def __call__(self, host: str) -> set[str]:
+        self.threads.append(threading.current_thread().name)
+        return set(self.answer)
+
+
 def paired_client(rec: Recorder, coord: Coordinator, **kw: Any) -> rc.Client:
     gate = rc.PairGate(rec.url, coord.pair_secret, **kw)
     return rc.Client(rec.url, coord.token, pair=gate)
@@ -617,26 +667,43 @@ def test_pi49_a_after_600_seconds_the_next_token_request_starts_with_a_hello(rec
 
 
 def test_pi49_b_a_name_whose_addresses_change_is_checked_again(rec, coord):
+    """J14 를 실제 길로 — 시험은 `recheck_addresses()` 를 손으로 부르지 않는다. 첫 J1 이 관문의
+    다시 풀기 데몬 스레드를 띄우고, 그 스레드가 30초마다(주입한 기다림) 이름을 다시 푼다. 바뀐 것을
+    본 뒤 첫 토큰 요청 앞에 hello 가 있다. 이름 풀이는 토큰 요청의 스레드에서 하지 않는다."""
     rec.routes[("POST", "/pair/hello")] = coord.hello_route()
     rec.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {})
     url = rec.url.replace("127.0.0.1", "localhost")
-    answers = [{"127.0.0.1"}, {"127.0.0.1"}, {"192.0.2.9"}]
-    gate = rc.PairGate(url, coord.pair_secret, resolve=lambda host: answers.pop(0))
+    names, ticker = Names("127.0.0.1"), Ticker()
+    gate = rc.PairGate(url, coord.pair_secret, resolve=names, recheck_wait=ticker)
     client = rc.Client(url, coord.token, pair=gate)
-    client.get_json("/api/status")  # J1
-    gate.recheck_addresses()  # J1 뒤 첫 풀이 — 그때의 집합
-    gate.recheck_addresses()  # 같은 집합 — 그대로
-    client.get_json("/api/status")
-    assert rec.paths().count("POST /pair/hello") == 1
-    gate.recheck_addresses()  # 바뀌었다
-    client.get_json("/api/status")
-    assert rec.paths()[-2:] == ["POST /pair/hello", "GET /api/status"]
+    try:
+        client.get_json("/api/status")  # J1 — 스레드가 뜨고 그때의 집합을 잰다
+        ticker.arrived(1)
+        client.get_json("/api/status")
+        ticker.tick()  # 30초 — 같은 집합
+        client.get_json("/api/status")
+        assert rec.paths().count("POST /pair/hello") == 1
+        names.answer = {"192.0.2.9"}
+        ticker.tick()  # 30초 — 바뀌었다
+        client.get_json("/api/status")
+        assert rec.paths()[-2:] == ["POST /pair/hello", "GET /api/status"]
+        assert set(ticker.seconds) == {rc.PAIR_RESOLVE_RECHECK_SECONDS}
+        assert set(names.threads) == {"rcm-pair-recheck"}  # 토큰 요청은 풀이를 기다리지 않는다
+    finally:
+        ticker.close()
+        gate.stop()
 
 
 def test_pi49_b_an_ip_url_has_no_name_to_resolve(rec, coord):
     called: list[str] = []
     gate = rc.PairGate(rec.url, coord.pair_secret, resolve=lambda h: called.append(h) or set())
     gate.recheck_addresses()
+    assert called == []
+    # 실제 길에서도 — J1 뒤에 다시 풀기 스레드가 뜨지 않는다
+    rec.routes[("POST", "/pair/hello")] = coord.hello_route()
+    rec.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {})
+    rc.Client(rec.url, coord.token, pair=gate).get_json("/api/status")
+    assert gate.verified() and not gate.rechecking()
     assert called == []
 
 

@@ -23,7 +23,16 @@ import remote_ci_monitor.remote_worker as rw
 from remote_ci_monitor import pair_state as ps
 from remote_ci_monitor.config import WorkerConfig
 from remote_ci_monitor.core import pairing as cp
-from test_pairing_client import Coordinator, FakeClock, Recorder, Seen, impostor_hello, jbody
+from test_pairing_client import (
+    Coordinator,
+    FakeClock,
+    Names,
+    Recorder,
+    Seen,
+    Ticker,
+    impostor_hello,
+    jbody,
+)
 
 # ════════════════════════════════════════════════════════════════════════════
 # 도우미
@@ -52,6 +61,8 @@ class Harness:
             pair_secret=coord.pair_secret,
             clock=self.clock,
             pool=self.cfg.pool,  # `rcm worker` 가 만드는 것과 같게
+            resolve=kw.pop("resolve", None),
+            recheck_wait=kw.pop("recheck_wait", None),
         )
         self.w = rw.RemoteWorker(
             self.cfg,
@@ -482,6 +493,35 @@ def test_pi36_j10_a_503_after_verification_sends_no_new_hello(tmp_path, rec, coo
     h.w.heartbeat_once()
     assert rec.paths().count("POST /pair/hello") == hellos
     assert rec.paths().count("POST /worker/heartbeat") == 2
+
+
+def test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves(tmp_path, rec, coord):
+    """J14 를 워커가 도는 길로 — 등록의 J1 이 관문의 다시 풀기 스레드를 띄우고, 그 스레드가
+    30초마다 이름을 푼다. 주소가 바뀌면 다음 heartbeat 앞에 hello 가 있고, 그 hello 가 J1 이 아니면
+    토큰은 나가지 않는다(PI49 b · c). 시험은 `recheck_addresses()` 를 부르지 않는다."""
+    url = rec.url.replace("127.0.0.1", "localhost")
+    names, ticker = Names("127.0.0.1"), Ticker()
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(200, {})
+    h = registered(tmp_path, rec, coord, server=url, resolve=names, recheck_wait=ticker)
+    try:
+        ticker.arrived(1)  # 등록의 J1 뒤 첫 풀기 — 그때의 집합
+        h.w.heartbeat_once()
+        ticker.tick()
+        h.w.heartbeat_once()
+        assert rec.paths().count("POST /pair/hello") == 1
+        names.answer = {"192.0.2.9"}
+        rec.routes[("POST", "/pair/hello")] = impostor_hello  # 바뀐 주소의 장치
+        ticker.tick()
+        sent = len(rec.with_authorization())
+        h.w.heartbeat_once()
+        assert rec.paths()[-1] == "POST /pair/hello"
+        assert len(rec.with_authorization()) == sent  # J2 — 토큰 0
+        assert not h.w.stopping.is_set()  # 끝내지 않는다(PI49 c)
+        assert h.state()["reason"] == "hello_bad_mac"
+        assert set(names.threads) == {"rcm-pair-recheck"}
+    finally:
+        ticker.close()
+        h.w.pair.stop()
 
 
 # ════════════════════════════════════════════════════════════════════════════
