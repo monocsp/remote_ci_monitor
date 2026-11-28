@@ -9932,6 +9932,53 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 관문이 요청의 목적지를 보지 않는다 — 새 서버의 J1 으로 옛 서버(따라가기 ②)에 토큰이
+        # 나간다(P3 2라운드 HIGH 1)
+        name="pair-gate-other-server-gets-token",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        if url is not None and not self.serves(url):"
+            "  # mutcheck: pair-gate-other-server-gets-token\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_a_gate_carries_no_token_to_a_server_it_did_not_verify",
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+        ),
+    ),
+    Mutant(
+        # 서버를 옮겨도 설정의 server 는 옛 주소다 — 따라가기 ② 와 따라간 자식이 옛 서버로 간다
+        # (P3 2라운드 HIGH 1)
+        name="moved-worker-config-server-stale",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self.config.server = url  # mutcheck: moved-worker-config-server-stale\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+        ),
+    ),
+    Mutant(
+        # 끝내는 중의 관문(`PairClosed`)을 죽은 큐가 연결 실패로 보고 다시 한다(P3 2라운드 HIGH 2)
+        name="dead-queue-pair-closed-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            if dead is not None:  # mutcheck: dead-queue-pair-closed-retries\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_closed_gate_is_not_a_connection_failure_for_a_dead_queue",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션 보내기가 끝내는 중을 보지 않는다 — 한 큐의 검증된 401 뒤 물러서던 다른 큐를
+        # 기다리며 기동이 종료 0 에 늦게(또는 끝내) 닿지 못한다(P3 2라운드 HIGH 2)
+        name="dead-queues-ignore-finishing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing\n",
+        new="if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_one_of_two_dead_queues_ends_the_start_and_keeps_both",
+        ),
+    ),
+    Mutant(
         # 등록의 풀 검사를 지움 — 풀 X 에 묶인 토큰이 다른 풀로 등록해 그 풀의 잡을 받는다
         # (M5t-c §4.5 · 결정 294 · PI13)
         name="register-pool-check-skipped",
