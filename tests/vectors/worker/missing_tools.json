@@ -1,0 +1,139 @@
+{
+ "about": "runner.missing_tools — the job's PATH is the source of truth; relative entries resolve against the workspace (cwd)",
+ "source": [
+  "src/remote_ci_monitor/runner.py:227-245"
+ ],
+ "cases": [
+  {
+   "id": "relative_entry_is_the_workspace",
+   "input": {
+    "files": [
+     {
+      "path": "ws/tools/gen"
+     }
+    ],
+    "requires": [
+     "gen"
+    ],
+    "path": "tools",
+    "cwd": "<root>/ws"
+   },
+   "expect": []
+  },
+  {
+   "id": "relative_entry_not_the_checker_cwd",
+   "input": {
+    "files": [
+     {
+      "path": "other/tools/gen"
+     }
+    ],
+    "requires": [
+     "gen"
+    ],
+    "path": "tools",
+    "cwd": "<root>/ws"
+   },
+   "expect": [
+    "gen"
+   ]
+  },
+  {
+   "id": "empty_path_is_empty",
+   "input": {
+    "files": [
+     {
+      "path": "process-path/sh"
+     }
+    ],
+    "requires": [
+     "sh"
+    ],
+    "path": "",
+    "cwd": "<root>/ws"
+   },
+   "expect": [
+    "sh"
+   ]
+  },
+  {
+   "id": "no_path_key_is_empty",
+   "input": {
+    "files": [
+     {
+      "path": "process-path/sh"
+     }
+    ],
+    "requires": [
+     "sh"
+    ],
+    "path": null,
+    "cwd": "<root>/ws"
+   },
+   "expect": [
+    "sh"
+   ]
+  },
+  {
+   "id": "absolute_requires",
+   "input": {
+    "files": [
+     {
+      "path": "opt/x"
+     }
+    ],
+    "requires": [
+     "<root>/opt/x",
+     "<root>/opt/y"
+    ],
+    "path": "",
+    "cwd": "<root>/ws"
+   },
+   "expect": [
+    "<root>/opt/y"
+   ]
+  },
+  {
+   "id": "declared_order_kept",
+   "input": {
+    "files": [
+     {
+      "path": "bin/b"
+     }
+    ],
+    "requires": [
+     "c",
+     "b",
+     "a"
+    ],
+    "path": "<root>/bin",
+    "cwd": "<root>/ws"
+   },
+   "expect": [
+    "c",
+    "a"
+   ]
+  },
+  {
+   "id": "blocked_shim_is_missing",
+   "input": {
+    "files": [
+     {
+      "path": "usr/bin/make",
+      "bytes": "ELF....libxcselect.dylib...."
+     }
+    ],
+    "requires": [
+     "make"
+    ],
+    "path": "<root>/usr/bin",
+    "cwd": "<root>/ws",
+    "platform": "darwin",
+    "clt_installed": false
+   },
+   "expect": [
+    "make"
+   ]
+  }
+ ]
+}

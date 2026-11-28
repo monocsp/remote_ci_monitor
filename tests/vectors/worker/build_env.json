@@ -1,0 +1,127 @@
+{
+ "about": "runner.build_env — passthrough, then preset env, then RCM_*, then RCM_INPUT_* (later wins)",
+ "source": [
+  "src/remote_ci_monitor/runner.py:311-332"
+ ],
+ "cases": [
+  {
+   "id": "tree_plain",
+   "input": {
+    "job_id": 7,
+    "preset_name": "lin",
+    "env": {
+     "A": "1"
+    },
+    "env_passthrough": [
+     "HOME",
+     "NOPE"
+    ],
+    "inputs": {},
+    "requester_label": "laptop",
+    "source": {
+     "mode": "tree",
+     "ref": null,
+     "base_sha": null,
+     "dirty": null
+    },
+    "workspace": "/ws/7",
+    "log_path": "/logs/7.txt",
+    "environ": {
+     "HOME": "/h",
+     "PATH": "/bin",
+     "SECRET": "x"
+    }
+   },
+   "expect": {
+    "HOME": "/h",
+    "A": "1",
+    "RCM_JOB_ID": "7",
+    "RCM_PRESET": "lin",
+    "RCM_REQUESTER": "laptop",
+    "RCM_SOURCE_MODE": "tree",
+    "RCM_REF": "",
+    "RCM_BASE_SHA": "",
+    "RCM_DIRTY": "0",
+    "RCM_WORKSPACE": "/ws/7",
+    "RCM_LOG_FILE": "/logs/7.txt"
+   }
+  },
+  {
+   "id": "preset_env_beats_passthrough_and_rcm_beats_preset",
+   "input": {
+    "job_id": 8,
+    "preset_name": "deploy",
+    "env": {
+     "HOME": "/preset-home",
+     "RCM_JOB_ID": "999"
+    },
+    "env_passthrough": [
+     "HOME"
+    ],
+    "inputs": {},
+    "requester_label": "ci",
+    "source": {
+     "mode": "git_ref",
+     "ref": "main",
+     "base_sha": "abc",
+     "dirty": true
+    },
+    "workspace": "/ws/8",
+    "log_path": "/logs/8.txt",
+    "environ": {
+     "HOME": "/h"
+    }
+   },
+   "expect": {
+    "HOME": "/preset-home",
+    "RCM_JOB_ID": "8",
+    "RCM_PRESET": "deploy",
+    "RCM_REQUESTER": "ci",
+    "RCM_SOURCE_MODE": "git_ref",
+    "RCM_REF": "main",
+    "RCM_BASE_SHA": "abc",
+    "RCM_DIRTY": "1",
+    "RCM_WORKSPACE": "/ws/8",
+    "RCM_LOG_FILE": "/logs/8.txt"
+   }
+  },
+  {
+   "id": "inputs_last_and_names_upper_snake",
+   "input": {
+    "job_id": 9,
+    "preset_name": "p",
+    "env": {
+     "RCM_INPUT_FLAVOR": "preset"
+    },
+    "env_passthrough": [],
+    "inputs": {
+     "flavor": "dev",
+     "build-number": 12,
+     "dry run": true
+    },
+    "requester_label": "r",
+    "source": {
+     "mode": "tree",
+     "dirty": false
+    },
+    "workspace": "/ws/9",
+    "log_path": "/logs/9.txt",
+    "environ": {}
+   },
+   "expect": {
+    "RCM_INPUT_FLAVOR": "dev",
+    "RCM_JOB_ID": "9",
+    "RCM_PRESET": "p",
+    "RCM_REQUESTER": "r",
+    "RCM_SOURCE_MODE": "tree",
+    "RCM_REF": "",
+    "RCM_BASE_SHA": "",
+    "RCM_DIRTY": "0",
+    "RCM_WORKSPACE": "/ws/9",
+    "RCM_LOG_FILE": "/logs/9.txt",
+    "RCM_INPUT_BUILD_NUMBER": "12",
+    "RCM_INPUT_DRY_RUN": "1"
+   }
+  }
+ ]
+}
