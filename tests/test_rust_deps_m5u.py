@@ -83,6 +83,7 @@ def test_rw27_a_crate_outside_the_allow_list_is_named():
     ]
 
 
+@pytest.mark.slow
 def test_rw27_the_lock_is_what_cargo_resolves():
     """lock 이 `Cargo.toml` 과 맞는다 — `--locked` 가 lock 을 고치려 하면 실패한다."""
     done = rust_tool.cargo("metadata", "--locked", "--format-version", "1")

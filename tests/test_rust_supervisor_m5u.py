@@ -547,6 +547,7 @@ def test_rw6_f_the_command_gets_fds_0_1_2_only(rcmw, tmp_path):
         ("supervise::tests::rw6_clock_", 1),  # Python 과 같은 단조 시계 — P3 1라운드 LOW
     ],
 )
+@pytest.mark.slow
 def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix, expected):
     """접두어마다 cargo 시험이 기대 수만큼 돌고 통과했다. 「0 보다 크다」만 보면 시험 하나가
     `#[ignore]` 로 빠지거나 이름이 바뀌어 필터를 벗어나도 초록이다(변이

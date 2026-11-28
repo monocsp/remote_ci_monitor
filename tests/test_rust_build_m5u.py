@@ -113,6 +113,7 @@ def test_rw27_the_release_binary_carries_no_test_hook(request):
     assert b"RCM_TEST_" not in data
 
 
+@pytest.mark.slow
 def test_rw30_the_toolchain_is_one_pinned_version():
     """`rust/rust-toolchain.toml` 은 버전 하나를 고정하고 `rust/` 에서 도는 rustc 가 그 버전이다."""
     pinned = tomllib.loads((rust_tool.RUST_DIR / "rust-toolchain.toml").read_text())["toolchain"]
@@ -259,6 +260,7 @@ def test_rw30_the_summary_hook_knows_the_skip_reason():
     assert rust_tool.SKIP_REASON.startswith(conftest.RUST_SKIP_MARK)
 
 
+@pytest.mark.slow  # 하위 pytest 가 cargo metadata 를 돈다
 def test_rw30_with_cargo_the_summary_has_no_skip_line(tmp_path):
     """cargo 가 있으면 그 줄은 없다 — 이 시험 자신의 PATH 로 같은 모듈을 돌린다."""
     out = _pytest_without_cargo(tmp_path, path=os.environ["PATH"])

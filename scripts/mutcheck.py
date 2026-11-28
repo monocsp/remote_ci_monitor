@@ -10612,6 +10612,17 @@ MUTANTS = (
             "tests/test_rust_build_m5u.py::test_rw27_the_build_report_reaches_the_job_log_without_s",
         ),
     ),
+    Mutant(
+        # P3 LOW — cargo 를 부르는 시험에서 `slow` 가 빠진다: 차가운 캐시 · 부하에서
+        # 시간 예산을 넘는다
+        name="m5u-cargo-test-not-marked-slow",
+        path="tests/test_rust_deps_m5u.py",
+        old="@pytest.mark.slow\ndef test_rw27_the_lock_is_what_cargo_resolves():\n",
+        new="def test_rw27_the_lock_is_what_cargo_resolves():\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw27_tests_that_call_cargo_or_rustc_are_marked_slow",
+        ),
+    ),
 )
 
 
