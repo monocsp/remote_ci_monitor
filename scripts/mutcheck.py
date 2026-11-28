@@ -10334,6 +10334,53 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them",
         ),
     ),
+    # ── M5t-c PR4: rcm pair (docs/m5tc-workplan.md §7.5) ─────────────────────
+    Mutant(
+        # 다시 닿았는데 자기 창 id 가 목록에 없다(서버 재시작) — 쓰였는지 모르는데 1(쓰이지 않음)로
+        # 보고한다(312, PI11)
+        name="pair-restart-reported-unused",
+        path="src/remote_ci_monitor/cli.py",
+        old="                return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused\n",
+        new="                return 1\n",
+        tests=(
+            "tests/test_cli_pair.py::test_pi11_a_restart_that_forgets_the_window_is_unknown_exit_3",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 밖에서 친 rcm pair 의 평문 경고(코드와 admin 토큰)를 지운다(§4.4 「코드 노출」,
+        # PI21 d)
+        name="pair-other-machine-no-warning",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '    if _pair_host_kind(url) in ("ip", "name"):'
+            "  # mutcheck: pair-other-machine-no-warning\n"
+        ),
+        new='    if False and _pair_host_kind(url) in ("ip", "name"):\n',
+        tests=(
+            "tests/test_cli_pair.py::test_pi21_d_rcm_pair_off_the_coordinator_warns_about_the_code_and_admin_token",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 의 취소가 자기 창 id 를 싣지 않는다 — 그 사이 남이 연 같은 kind 의 새 창을 닫는다
+        # (§4.6, V2-9, PI11)
+        name="pair-cancel-without-id",
+        path="src/remote_ci_monitor/cli.py",
+        old='    body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id\n',
+        new='    body = {"kind": kind}\n',
+        tests=(
+            "tests/test_cli_pair.py::test_pi11_ctrl_c_after_its_window_closed_leaves_a_new_window_open",
+        ),
+    ),
+    Mutant(
+        # 짝짓기를 모르는 옛 서버의 404 · 405 를 종료 1(서버가 열기를 거절)로 — 명세는 2(PI47 d)
+        name="pair-old-server-exit-1",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return _usage(  # mutcheck: pair-old-server-exit-1\n",
+        new="        return 1 + 0 * _usage(\n",
+        tests=(
+            "tests/test_cli_pair.py::test_pi47_d_an_old_server_is_exit_2_and_gets_no_other_request",
+        ),
+    ),
 )
 
 
