@@ -41,6 +41,11 @@ of a key bumps that number and is listed here.
   `409 pool_mismatch`, `session_fenced`, `protocol_required`) carry `pair_reject_mac` when the
   request sent `X-RCM-Pair-Nonce`. The `rcm pair` and `rcm setup --pair` commands come later.
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
+- Test harness (contributors): `python tools/worker_golden.py --record` records what the Python
+  worker sends and writes on disk in ten scenarios into `tests/golden/worker/`, and
+  `tests/vectors/worker/` holds the worker's pure decisions as shared tables. The tests fail when
+  the worker's requests or session files change without a new recording; re-record in the same
+  PR and review the diff.
 
 ## [0.12.0] - 2026-11-27
 
