@@ -439,6 +439,7 @@ def _worker_impl_fixture() -> str:
     """선택한 워커 구현(`python`) — 골든 대조가 `rust_only_keys` 를 뺄지 정한다."""
     return worker_impl()
 
+
 # ── cargo 가 없어 건너뛴 Rust 시험의 빨간 요약 줄 (M5u §4.6 · 결정 369) ─────────────────────
 
 #: `tests/rust_tool.py` 의 `SKIP_REASON` 첫머리. 여기서 `rust_tool` 을 들여오지 않는다 —
