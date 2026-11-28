@@ -664,8 +664,9 @@ pub struct JobOutbox {
     /// 저장 하나(스냅숏 → 쓰기 → 이름 바꾸기)를 통째로 줄 세운다 — 옛 스냅숏이 나중에 이름을
     /// 바꾸지 않게(RL14 a b)
     save_lock: Mutex<()>,
+    /// 시험 훅 — 스냅숏 뒤 · 쓰기 전. 꺼내서 부른다(훅의 잠금이 저장을 줄 세우면 안 된다)
     #[cfg(test)]
-    pub(crate) before_write: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    pub(crate) before_write: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -762,8 +763,11 @@ impl JobOutbox {
             let _order = lock(&self.save_lock); // mutcheck: rs-outbox-save-out-of-order
             let data = self.snapshot();
             #[cfg(test)]
-            if let Some(f) = lock(&self.before_write).as_mut() {
-                f();
+            {
+                let hook = lock(&self.before_write).clone();
+                if let Some(f) = hook {
+                    f();
+                }
             }
             match write_json(&folder.join(OUTBOX_FILE), &data) {
                 Err(e) => {
@@ -1110,7 +1114,7 @@ mod tests {
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let go_rx = Mutex::new(Some(go_rx));
         let first = Mutex::new(Some(inside_tx));
-        *lock(&ob.before_write) = Some(Box::new(move || {
+        *lock(&ob.before_write) = Some(Arc::new(move || {
             // 첫 저장(보내는 스레드)만 멈춘다
             if let Some(tx) = first.lock().unwrap().take() {
                 let _ = tx.send(());
