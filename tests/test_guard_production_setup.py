@@ -783,6 +783,9 @@ def _mutcheck():
     return module
 
 
+# 변이 하나마다 파일 전체를 ast.parse 해서 시간이 변이 수에 비례한다(2026-11-29 .py 변이 804개,
+# 한 개에 9.5ms, 조용할 때 7.6초, 부하 때 24.1초)
+@pytest.mark.slow
 def test_every_python_mutant_applies_as_code_that_parses():
     # `guard-setup-service-place-allowed` 의 new 가 들여쓰기를 4칸 잃어 IndentationError 를 냈고,
     # mutcheck 는 그것도 「잡혔다」로 셌다. 모든 .py 변이를 적용해 ast.parse 한다
