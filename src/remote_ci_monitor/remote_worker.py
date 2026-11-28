@@ -1944,6 +1944,9 @@ class RemoteWorker:
             clock=self.mono_fn,
             pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped
         )
+        # 따라가기 ②(`_worker_follow_409`) · 따라간 자식의 `RCM_SERVER` 가 읽는 서버도 새 서버다 —
+        # 옛 주소로 따라가지 않게(P3 2라운드 HIGH 1). 설정 파일은 고치지 않는다
+        self.config.server = url  # mutcheck: moved-worker-config-server-stale
 
     def find_paired_server(self) -> None:
         """짝지은 `auto` 의 첫 서버(A2). 0개 · 둘 이상이면 종료하지 않고 hello 물러섬으로 다시

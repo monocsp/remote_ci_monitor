@@ -740,6 +740,38 @@ def test_pi4_a_moving_to_another_server_moves_the_follow_gate_too(tmp_path, rec,
         follow.set_pair_gate(None)
 
 
+def test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server(tmp_path, rec, coord, others):
+    """P3 2라운드 HIGH 1: 서버를 옮긴 뒤(`_move_to`) 따라가기의 관문은 새 서버의 것이다. 그런데
+    따라가기 ②(`_worker_follow_409`)는 `cfg.server` 로 요청한다 — 그 값이 옛 서버면 새 서버의
+    J1 으로 옛 서버에 토큰이 나간다. 관문은 자기가 확인한 서버로 가는 요청에만 토큰을 싣고,
+    옮기면 따라가기가 읽는 서버 값도 새 서버다."""
+    from remote_ci_monitor import follow
+
+    moved = others()
+    real(rec, coord)
+    real(moved, coord)
+    for r in (rec, moved):
+        r.routes[("GET", "/api/health")] = lambda r, s: jbody(200, {"ok": True, "version": "x"})
+    h = Harness(tmp_path, rec, coord)
+    follow.set_pair_gate(h.w.pair)
+    try:
+        h.w._move_to(moved.url)
+        try:  # 옛 서버로 가는 따라가기 요청 — 새 서버의 관문은 그 요청에 토큰을 싣지 않는다
+            follow.server_info(rec.url, coord.token, root=tmp_path / "c1", now=0.0, ttl=0)
+        except follow.FollowError:
+            pass
+        assert rec.with_authorization() == []
+        assert h.cfg.server == moved.url  # 따라가기 ② 가 읽는 서버
+        try:  # 본문은 이 시험의 관심이 아니다(버전 형식) — 토큰이 새 서버로 갔나만 본다
+            follow.server_info(h.cfg.server, coord.token, root=tmp_path / "c2", now=0.0, ttl=0)
+        except follow.FollowError:
+            pass
+        assert [s.path for s in moved.with_authorization()] == ["/api/health"]
+    finally:
+        follow.set_pair_gate(None)
+        h.w.pair.stop()
+
+
 def test_pi41_a2_paired_auto_with_no_proving_server_keeps_trying(tmp_path, rec, coord, others):
     fake = others()
     fake.routes[("POST", "/pair/hello")] = impostor_hello

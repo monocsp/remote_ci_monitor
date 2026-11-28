@@ -358,11 +358,36 @@ def test_pi1_an_impostor_receives_only_the_hello_at_every_token_site(rec, coord,
     follow.set_pair_gate(client.pair)
     try:
         with pytest.raises(follow.FollowError):
-            follow._headers(coord.token, "application/json")
+            follow._headers(coord.token, "application/json", rec.url + "/api/health")
     finally:
         follow.set_pair_gate(None)
     assert rec.with_authorization() == []
     assert set(rec.paths()) == {"POST /pair/hello"}
+
+
+def test_pi1_a_gate_carries_no_token_to_a_server_it_did_not_verify(rec, other, coord):
+    """P3 2라운드 HIGH 1 의 뿌리: 관문의 J1 은 그 관문의 서버 하나에 대한 것이다. 다른 서버로 가는
+    요청(관문을 나눠 쓴 클라이언트 · 따라가기)은 hello 없이 거절되고 토큰을 싣지 않는다."""
+    from remote_ci_monitor import follow
+
+    rec.routes[("POST", "/pair/hello")] = coord.hello_route()
+    other.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {"ok": True})
+    gate = rc.PairGate(rec.url, coord.pair_secret)
+    assert gate.hello().verdict == "ok"
+    elsewhere = rc.Client(other.url, coord.token, pair=gate)
+    with pytest.raises(rc.ClientError):
+        elsewhere.get_json("/api/status")
+    follow.set_pair_gate(gate)
+    try:
+        with pytest.raises(follow.FollowError):
+            follow._headers(coord.token, "application/json", other.url + "/api/health")
+        assert "Authorization" in follow._headers(
+            coord.token, "application/json", rec.url + "/api/health"
+        )
+    finally:
+        follow.set_pair_gate(None)
+    assert other.with_authorization() == []
+    assert rec.paths() == ["POST /pair/hello"]  # 다른 서버 때문에 hello 를 다시 하지 않는다
 
 
 def test_pi1_a_real_coordinator_passes_and_the_token_request_carries_a_nonce(rec, coord):

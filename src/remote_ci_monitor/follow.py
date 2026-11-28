@@ -676,8 +676,9 @@ def replace_pair_gate(old: Any, new: Any) -> None:
         _PAIR_GATE = new
 
 
-def _headers(token: str | None, accept: str) -> dict[str, str]:
-    # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다
+def _headers(token: str | None, accept: str, url: str) -> dict[str, str]:
+    # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다. 짝지은
+    # 머신은 관문이 확인한 서버로 가는 요청(`url`)에만 싣는다(P3 2라운드 HIGH 1)
     h = {"User-Agent": f"rcm/{remote_ci_monitor.__version__}", "Accept": accept}
     if token:
         gate = _PAIR_GATE
@@ -686,7 +687,7 @@ def _headers(token: str | None, accept: str) -> dict[str, str]:
             from remote_ci_monitor.client import NONCE_HEADER, ClientError
 
             try:
-                gate.ensure()  # mutcheck: pair-gate-skipped-in-follow
+                gate.ensure(url)  # mutcheck: pair-gate-skipped-in-follow
             except ClientError as e:
                 raise FollowError("unreachable") from e
             h[NONCE_HEADER] = secrets.token_hex(32)
@@ -721,9 +722,8 @@ def _bounded(fn: Callable[[], Any], seconds: float, name: str = "rcm-follow-heal
 
 def _health_request(server: str, token: str | None, opener: Any) -> Any:
     """GET /api/health — 본문(파싱한 JSON) · `_MALFORMED` · None(못 닿음)."""
-    req = urllib.request.Request(
-        server + "/api/health", headers=_headers(token, "application/json")
-    )
+    url = server + "/api/health"
+    req = urllib.request.Request(url, headers=_headers(token, "application/json", url))
     op = opener or no_redirect_opener()
     try:
         with op.open(req, timeout=HEALTH_TIMEOUT_SECONDS) as resp:
@@ -1075,7 +1075,7 @@ def _download(url: str, token: str | None, dest: Path, info: ServerInfo, opener:
 def _download_body(url: str, token: str | None, dest: Path, info: ServerInfo, opener: Any) -> None:
     """흘려 받으며 sha256 을 계산한다. 선언한 크기를 넘으면 끊는다."""
     assert info.bytes is not None and info.sha256 is not None
-    req = urllib.request.Request(url, headers=_headers(token, "application/zip"))
+    req = urllib.request.Request(url, headers=_headers(token, "application/zip", url))
     op = opener or no_redirect_opener()
     try:
         resp = op.open(req, timeout=FETCH_SOCKET_SECONDS)

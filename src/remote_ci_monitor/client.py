@@ -298,6 +298,14 @@ class PairUnverified(ClientError):
         self.after_send = False
 
 
+class PairElsewhere(ClientError):
+    """관문이 확인한 서버가 아닌 곳으로 가는 토큰 요청(P3 2라운드 HIGH 1). 관문의 J1 은 그 서버
+    하나에 대한 것이다 — 다른 서버로는 hello 도 토큰도 보내지 않는다. 상태 0(「못 닿음」 길)."""
+
+    def __init__(self, dialed: str, url: str):
+        super().__init__(0, f"the pairing check is for {dialed}, not {url} — not sending the token")
+
+
 class PairClosed(ClientError):
     """끝내는 중(J6 · J7 · J9) — 이 프로세스는 더 토큰을 보내지 않는다(R19)."""
 
@@ -447,10 +455,19 @@ class PairGate:
         않는다 — 옮길지는 부르는 쪽이 J1 의 수로 정한다."""
         return self._hello_fn(_base_url(server), self.pair_id, self._k)
 
-    def ensure(self) -> None:
-        """토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `PairUnverified`."""
+    def serves(self, url: str) -> bool:
+        """`url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만(308)."""
+        there = cpair.canonical_dialed(_base_url(url))
+        return there is not None and there == cpair.canonical_dialed(self.server)
+
+    def ensure(self, url: str | None = None) -> None:
+        """토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `PairUnverified`.
+        `url` 은 그 토큰 요청이 가는 곳이다. 이 관문의 서버가 아니면 hello 없이 `PairElsewhere` —
+        서버를 옮긴 뒤 옛 주소로 가는 따라가기가 새 서버의 J1 으로 토큰을 싣지 않게."""
         if self.closed is not None:
             raise PairClosed(self.closed)
+        if url is not None and not self.serves(url):  # mutcheck: pair-gate-other-server-gets-token
+            raise PairElsewhere(self.dialed, _base_url(url))
         with self._hello_lock:  # 여러 스레드가 한꺼번에 hello 하지 않게
             with self._lock:
                 if self._fresh():
@@ -1109,7 +1126,7 @@ class Client:
         nonce = None
         if self.pair is not None:
             try:
-                self.pair.ensure()
+                self.pair.ensure(self.server)
             except PairUnverified as e:
                 e.after_send = self.sent
                 raise
