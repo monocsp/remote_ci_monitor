@@ -804,7 +804,8 @@ def _ask_bind(ask: _Ask, world: World) -> str:
 @dataclass
 class Planned:
     path: Path
-    data: bytes
+    #: 쓸 바이트 — `--pair` 면 토큰 · `pair_secret` 이 들어 있어 repr 에 싣지 않는다(P3 2라운드)
+    data: bytes = field(repr=False)  # mutcheck: planned-repr-shows-config
     mode: int
     kind: str  # "config" | "service"
     #: `--pair` 의 설정 — O_EXCL 0600 임시 파일 · fsync · 이름 바꾸기(`write_synced`)로 쓴다

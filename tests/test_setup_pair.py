@@ -1153,3 +1153,19 @@ def test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke(
     assert rec.paths() == ["POST /pair/exchange"]
     assert files_under(cfg) == []
     no_secret_in(fake.text, *code_forms(code), coord.token, coord.pair_secret)
+
+
+def test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes():
+    """P3 2라운드 LOW · 변이 `planned-repr-shows-config`: `Planned.data` 는 쓸 설정의 바이트(토큰 ·
+    `pair_secret`)다. `Planned` · `Plan` · `PairJob` 의 repr(예외 · 디버그 출력)에 값이 없다."""
+    token, secret = secrets.token_hex(16), secrets.token_hex(16)
+    data = f'token = "{token}"\npair_secret = "{secret}"\n'.encode()
+    planned = setup.Planned(Path("/x/worker.toml"), data, 0o600, "config", synced=True)
+    issued = setup.Issued(
+        name="build-01", pool="default", presets_count=2, token=token, pair_secret=secret
+    )
+    job = setup.PairJob(kind="worker", url="http://h:8787", issued=issued)
+    plan = setup.Plan(role="worker", config=Path("/x/worker.toml"), files=[planned], pair=job)
+    for shown in (repr(planned), repr(job), repr(plan)):
+        assert "worker.toml" in shown or "build-01" in shown, shown
+        assert token not in shown and secret not in shown, shown
