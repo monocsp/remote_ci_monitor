@@ -484,9 +484,17 @@ def test_error_class_names_match_the_vector(case, tmp_path, monkeypatch):
 # ── log_contract (RW34 · 결정 392) ──────────────────────────────────────────
 
 
-def _source_line(ref: str) -> str:
+def _source_line(ref: str, root: Path = ROOT) -> str:
     file, _, line = ref.rpartition(":")
-    return (ROOT / file).read_text(encoding="utf-8").splitlines()[int(line) - 1]
+    return (root / file).read_text(encoding="utf-8").splitlines()[int(line) - 1]
+
+
+def _literal_problem(inp: dict[str, Any], root: Path = ROOT) -> str | None:
+    """계약 항목의 출처에 `source_literal` 이 없으면 그 까닭, 있으면 None."""
+    line = _source_line(inp["source"], root)
+    if inp["source_literal"] in line:
+        return None
+    return f"{inp['source']}: {inp['source_literal']!r} is not in {line!r}"
 
 
 def _matches(template: str, line: str) -> bool:
@@ -693,9 +701,7 @@ def test_rw34_worker_log_lines_follow_the_contract(case, tmp_path, monkeypatch):
     assert case is not None, "tests/vectors/worker/log_contract.json is missing"
     c = case
     inp = c["input"]
-    line = _source_line(inp["source"])
-    literal = inp["source_literal"]
-    assert literal in line, (inp["source"], line)
+    assert _literal_problem(inp) is None
     emit = EMITTERS[c["id"]]
     if c["id"] == "orphan_stopped":
         lines = emit(tmp_path)
@@ -869,10 +875,17 @@ def test_rw34_every_e2e_log_assertion_is_in_the_contract():
     # 적은 계약 항목(글 틀 `expect`) 또는 계약 밖 항목(`not_in_contract` 의 `text` · `why`)이 있고,
     # 단언이 찾는 글 조각이 그 틀 안에 든다. 거꾸로 벡터가 적은 `file:line` 은 모두 지금 그 줄에
     # 있는 단언이다 — 위쪽 편집으로 줄이 밀리면 여기서 빨갛다
-    doc = load("log_contract")
     sites = e2e_log_sites()
     for rel in E2E_FILES[:4]:  # 워커 e2e 넷에는 단언이 있다(e2e_m5n 은 메시지에서만 읽는다)
         assert any(ref.startswith(rel + ":") for ref in sites), rel
+    assert _contract_problems(load("log_contract")) == []
+
+
+def _contract_problems(
+    doc: dict[str, Any], files: tuple[str, ...] = E2E_FILES, root: Path = ROOT
+) -> list[str]:
+    """계약(`cases` · `not_in_contract`)과 e2e 파일의 워커 로그 단언이 어긋나는 곳마다 한 줄."""
+    sites = e2e_log_sites(files, root)
     entries: list[tuple[str, str, list[str]]] = []
     for c in doc["cases"]:
         entries.append((c["id"], c["expect"], c["input"]["e2e"]))
@@ -890,7 +903,32 @@ def test_rw34_every_e2e_log_assertion_is_in_the_contract():
             if not any(all(_factor_of(f, t) for f in frags) for _, t in citing):
                 what = "asserts" if present else "asserts the absence of"
                 problems.append(f"{ref} {what} {frags!r}: no entry covers it ({citing})")
-    assert problems == []
+    return problems
+
+
+def _shifted_copy(base: Path, rels: set[str]) -> Path:
+    """`rels` 를 `base` 에 복사하면서 맨 위에 주석 한 줄을 더한다 — 위쪽 편집으로 모든 줄이 하나씩
+    밀린 파일이다(2026-11-29 #4437: PR4 가 `cli.py` 위쪽에 코드를 더해 RW34 둘이 빨갰다)."""
+    for rel in rels:
+        target = base / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        target.write_text("# one line added above everything (MZ3)\n" + text, encoding="utf-8")
+    return base
+
+
+def test_mz3_log_contract_sources_survive_an_edit_above_them(tmp_path):
+    # MZ3: 출처는 줄 번호가 아니라 파일 안의 위치로 찾는다 — 위쪽에 한 줄이 늘어도 같은 줄을 찾는다
+    doc = load("log_contract")
+    cases_ = doc["cases"]
+    root = _shifted_copy(tmp_path, {c["input"]["source"].split(":")[0] for c in cases_})
+    assert [_literal_problem(c["input"], root) for c in cases_] == [None] * len(cases_)
+
+
+def test_mz3_e2e_citations_survive_an_edit_above_them(tmp_path, monkeypatch):
+    # MZ3: e2e 단언의 인용도 줄 번호에 묶이지 않는다 — e2e 파일 위쪽에 한 줄이 늘어도 초록이다
+    root = _shifted_copy(tmp_path, set(E2E_FILES))
+    assert _contract_problems(load("log_contract"), E2E_FILES, root) == []
 
 
 def test_rw34_the_scanner_finds_what_a_new_assertion_adds(tmp_path, monkeypatch):
