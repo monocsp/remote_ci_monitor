@@ -459,7 +459,7 @@ set the row is `unknown`. A `--service-file` outside both the user unit places a
 | 0 | every preset that comes to this machine is `ready` or `needs check`, and rcm's own needs are met; warnings allowed |
 | 1 | a tool is missing, rcm's own needs fail (Python 3.11.4+, git 2.31+ for `token_file`, an unreachable or missing repository), nothing would come to this machine, an unpaired `auto` worker or token-holding `auto` client, a server that cannot prove it is the coordinator this machine paired with, or a paired worker's state file that shows a failure |
 | 2 | usage: a bad flag, a config file you gave or that sits in a standard place that does not exist, is not UTF-8 or TOML, or whose `[server]` is not a table, no server config at all for a coordinator role, a server URL that does not start with `http://` or `https://`, several roles or service files to choose from |
-| 3 | could not decide: the server is down or older, an answer from it that is not the JSON rcm expects (an HTML page from the wrong port or a proxy, an empty body, a field of the wrong type, a field rcm needs that is missing, `null` or, for a name, empty, such as `ok` and `version` in `/api/health`, `kind` in `/api/whoami`, `presets` and each preset's `name` in `/worker/spec`, `machines` in `/api/machines`), a preset the server does not place, a row rcm cannot measure, a probe timed out, no token or a refused one, a server found on the network that nobody confirmed, a paired machine's server that does not answer its check (or none, or several, found that prove it), a paired worker's state file rcm cannot read or that is out of date, a systemd unit without `PATH` or with a line rcm does not follow, a service file it cannot read, a config the service starts with that it cannot read, no home folder |
+| 3 | could not decide: the server is down or older, an answer from it that is not the JSON rcm expects (an HTML page from the wrong port or a proxy, an empty body, a field of the wrong type, a field rcm needs that is missing, `null` or, for a name, empty, such as `ok` and `version` in `/api/health`, `kind` in `/api/whoami`, `presets` and each preset's `name` in `/worker/spec`, `machines` in `/api/machines`), a preset the server does not place, a row rcm cannot measure, a probe timed out, no token or a refused one, a server found on the network that nobody confirmed, a paired machine's server that does not answer its check (or none, or several, found that prove it), a paired worker's state file rcm cannot read or that does not settle it (out of date, written by a process that is gone without saying how it ended, verified but not registered yet, or unknown), a systemd unit without `PATH` or with a line rcm does not follow, a service file it cannot read, a config the service starts with that it cannot read, no home folder |
 
 1 wins over 3, and 3 over 0. `rcm check` keeps its own exit codes. An error rcm did not expect
 ends the report with exit 3 and one line, `could not decide: <kind>: <message>` (home folder as
@@ -1089,8 +1089,10 @@ started there finds the folder, checks that the job's processes are gone and tel
 the job closes without holding its group.
 
 Change a worker's `server` or `server_name` only while it runs no job: stop the worker and wait for
-its jobs to end first. The worker keeps a session folder per process under its `data_dir`, owned
-by the server it was set up for. After the change it takes its old folders for another worker's,
+its jobs to end first. A paired `auto` worker does not use `server_name` to choose its server (it
+uses the one server that proves its identity), but the key still names the owner of its session
+folders. The worker keeps a session folder per process under its `data_dir`, owned by the server
+it was set up for. After the change it takes its old folders for another worker's,
 so it does not stop what an old job left running and does not tell the server; those jobs close
 as `lost` only when the disconnect grace runs out.
 
@@ -1127,8 +1129,9 @@ not a forged server.
 A paired machine is the exception: it reads the health answer and downloads a wheel only from a
 server that has just proved it holds the coordinator's `pair.key`
 ([pairing and the server's identity](#pairing-and-the-servers-identity)). A client without a token
-that found its server over mDNS does not run that server's client at all
-(`rcm: not following v… of the server found on this network …`). The check does not encrypt
+that found its server over mDNS never follows it and runs its installed client; it says
+`rcm: not following v… of the server found on this network …` only when that server's version
+differs from the installed one. The check does not encrypt
 anything: a man-in-the-middle that relays to the real coordinator still passes it and can still
 swap the wheel on plain HTTP, so the advice below stands.
 
@@ -1375,7 +1378,11 @@ you cannot restore it):
 5. Start the service. It makes a new key.
 6. Pair every machine again: `rcm pair --worker` (or `--client`) on the coordinator, then
    `rcm setup --role worker --pair --force --server <URL>` on that machine, then restart its worker
-   service.
+   service. A revoked token still holds its name, so a window with the default name (the other
+   machine's host name) gets `409 name_taken` when the code is used, and setup says `the
+   coordinator already has a token named '<name>' — …; nothing was saved`. Give the machine its
+   old name back with `rcm pair --worker --name <name> --replace` (`--replace` also takes a revoked
+   token, of the same kind), or a new one with `--name <new name>`.
 
 Until a machine is paired again it cannot verify the new server and sends it no token: a worker
 keeps trying and its `worker state` shows the failure, and a client command stops with exit 2.
@@ -1389,7 +1396,9 @@ Before you restore the database or revoke a paired token, find the worker that u
 (`rcm token list`, `paired from`). A paired token that is revoked in the database the server now
 runs on is a real refusal: the coordinator proves it with the pairing key, and the worker stops
 for good (below). That holds for a token you revoked by mistake, and for one that was already
-revoked in the backup you restored. Such a worker stays stopped until you pair it again.
+revoked in the backup you restored. Such a worker stays stopped until you pair it again, and the
+revoked token keeps its name: pair it with `rcm pair --worker --name <name> --replace`, or with
+`--name <new name>`. A window with the default name gets `409 name_taken`.
 
 A token that is not in the database at all, because it was paired after the backup was taken or
 was replaced since, gets a 401 the coordinator cannot prove. That worker does not stop: it retries,
@@ -1441,8 +1450,10 @@ on purpose. Except for the takeover, it first finishes the jobs it is running, t
 and cannot receive a cancel meanwhile. The log line says why and ends
 `(stopping after running jobs; the service will not restart it)`. `rcm machines` shows its lanes
 `down`, and `rcm worker --check` and `rcm doctor --role worker` keep showing the reason as a FAIL
-until the worker registers again, also after a restart. To bring it back, pair it again (for a pool
-refusal, setting `pool` in `worker.toml` is enough), then start the service:
+until the worker registers again, also after a restart. To bring it back, pair it again with
+`rcm pair --worker --name <its token name> --replace` (its old token, revoked or not, still holds
+the name, so the default name gets `409 name_taken`; `--name <new name>` works too). For a pool
+refusal, setting `pool` in `worker.toml` is enough. Then start the service:
 `launchctl kickstart -k gui/<uid>/<label>` or `systemctl --user restart <unit>`.
 
 Every other refusal and every answer the worker cannot verify (another machine on the address, a
@@ -1481,6 +1492,8 @@ The first matching row decides:
 | running, but older than 3 minutes | warn `not updated for N min` | undecided |
 | `verified` and `registered` | ok | — |
 | retrying after a refusal | FAIL with the reason, `(not proved by the coordinator)` when `reject_verified` is `false` | problem |
+| `verified`, registration `none` (not registered yet) | warn `verified — not registered yet`, or the reason when there is one | undecided |
+| retrying after the coordinator rejected a pairing proof as `proof_expired` or `proof_reused` | warn `the coordinator rejected the pairing proof (expired) — registering again` (or `(reused)`) | undecided |
 | `failing` | FAIL | problem |
 | `unknown` | warn | undecided |
 

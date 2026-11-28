@@ -1757,6 +1757,9 @@ of the token.
   It does not make a new key quietly: every paired machine would stop trusting the server.
   Restore the key that was backed up with this `data_dir`, or reset pairing: revoke the paired
   tokens (`rcm token revoke <name>`), then start again and pair the machines again.
+  A revoked token keeps its name, so pair each machine with
+  `rcm pair --worker --name <name> --replace` (or `--client`); a window with the default name
+  gets `409 name_taken` ([resetting the server's identity](operating.md#resetting-the-servers-identity)).
 - `pair.key` is a symbolic link, is not 32 bytes, or other users can read it (`chmod 600`).
 - the filesystem of `data_dir` cannot make hard links (`does not support hard links`): the key is
   written to a temporary file and linked into place so that two servers on one `data_dir` never
@@ -1824,8 +1827,9 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   `server = "auto" needs a paired worker — pair it (…) or set server to the coordinator's URL`,
   exit 2; `rcm worker --check` says the same. An unpaired client with a token and
   `server = "auto"` stops the same way (`… needs a paired client …`). A client without a token
-  still finds the server over mDNS, but no longer runs the client of a server it found
-  (`rcm: not following v… of the server found on this network …`). A paired machine with
+  still finds the server over mDNS, but no longer runs the client of a server it found; when that
+  server's version differs from the installed one it says
+  `rcm: not following v… of the server found on this network …`. A paired machine with
   `server = "auto"` (or an empty `server`) asks every server it finds (at most 8) to prove itself
   and uses the one that does; none, or more than one, and it keeps trying (a copied `data_dir` is
   not supported).
@@ -2546,8 +2550,10 @@ listing each server's name and address. Pass `--server URL`, or write the URL as
 the one server that proves it is its coordinator, as a paired worker does; `server_name` in
 `worker.toml` does not choose.
 `rcm setup --role client` does not search the network: it needs `--server` and never writes
-`server = "auto"`; remove the line or set `server = "auto"` by hand to use discovery. A server
-answers with its short host name, or with `advertise_name` in `server.toml`; `rcm setup` has no
+`server = "auto"`; remove the line or set `server = "auto"` by hand to use discovery. A client
+that holds a token must be paired for that (`rcm setup --role client --pair`): without a
+`pair_secret` it stops with exit 2 and `server = "auto" with a token needs a paired client — …`.
+A server answers with its short host name, or with `advertise_name` in `server.toml`; `rcm setup` has no
 flag for that key. In WSL2 under the default NAT network, discovery finds nothing; see
 [Windows (WSL)](usage.md#windows-wsl).
 
