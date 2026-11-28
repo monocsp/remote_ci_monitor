@@ -213,7 +213,44 @@ def test_rw10_every_scenario_has_a_golden_that_starts_by_registering():
         lines = wg.read_golden(name)
         assert [x["n"] for x in lines] == list(range(len(lines))), name
         start = [wg.route(x) for x in lines[:3]]
-        assert start == ["GET /worker/spec", "GET /api/whoami", "POST /worker/register"], name
+        # 등록 전 spec 도 설정의 풀을 묻는다(M5t-c PR3 §13 「PR3」 13번, M5u F71) — 질의는 등록
+        # 본문의 `pool` 과 같다
+        pool = lines[2]["body"]["pool"]
+        assert pool == "linux", name
+        spec = f"GET /worker/spec?pool={pool}"
+        assert start == [spec, "GET /api/whoami", "POST /worker/register"], name
+
+
+def _pair_wire(lines) -> list[str]:
+    """짝지은 워커만 보내는 와이어(M5t-c PR3: `POST /pair/hello` · `X-RCM-Pair-Nonce` · 등록의
+    `pair_proof`)가 나온 자리."""
+    hits = []
+    for x in lines:
+        r = wg.route(x)
+        if x["path"].startswith("/pair/"):
+            hits.append(f"route {r}")
+        if any(h.startswith("x-rcm-pair-") for h in x["header_names"]):
+            hits.append(f"pair header on {r}")
+        if any(k.startswith("pair_") for k in x["body_keys"]):
+            hits.append(f"pair key on {r}")
+    return hits
+
+
+def test_rw10_the_golden_records_only_the_unpaired_worker(success):
+    # RW10 · 결정 379 · 390: Rust 는 짝짓기를 옮기지 않고 `pair_secret` 을 기동 전에 거절한다.
+    # 그래서 Rust 와 대조할 골든은 짝짓지 않은 워커의 와이어뿐이다
+    for name in wg.SCENARIOS:
+        assert _pair_wire(wg.read_golden(name)) == [], name
+    hello = copy.deepcopy(_line(success, "POST", "/worker/register"))
+    hello["path"] = "/pair/hello"
+    reg = copy.deepcopy(_line(success, "POST", "/worker/register"))
+    reg["header_names"] = sorted([*reg["header_names"], "x-rcm-pair-nonce"])
+    reg["body_keys"] = [*reg["body_keys"], "pair_proof"]
+    assert _pair_wire([hello, reg]) == [
+        "route POST /pair/hello",
+        "pair header on POST /worker/register",
+        "pair key on POST /worker/register",
+    ]
 
 
 def test_rw10_the_golden_locks_sessions_headers_and_body_keys():
