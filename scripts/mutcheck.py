@@ -11186,6 +11186,70 @@ MUTANTS = (
             "tests/test_cli_pair.py::test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open",
         ),
     ),
+    # ── dev-lite MZ — 변이 닻 검사 · 로그 계약 핀(tests/test_mutcheck_anchors.py ·
+    #    tests/test_worker_vectors_m5u.py) ──
+    Mutant(
+        # 닻 검사가 「한 번 이상」을 받는다 — 닻이 두 군데 걸린 변이를 pytest 가 못 알리고
+        # mutcheck 단계에서야 「pattern not found exactly once」가 난다(MZ1)
+        name="mz1-anchor-check-takes-many",
+        path="tests/test_mutcheck_anchors.py",
+        old="        if found != 1:  # mutcheck: mz1-anchor-count\n",
+        new="        if found < 1:\n",
+        tests=(
+            "tests/test_mutcheck_anchors.py::test_mz1_the_check_names_the_mutant_and_the_count",
+        ),
+    ),
+    Mutant(
+        # 로그 계약의 출처 검사가 적은 함수가 아니라 파일 전체를 센다 — 리터럴이 다른 함수로
+        # 옮겨 가도 초록이다(MZ4)
+        name="mz4-log-source-whole-file",
+        path="tests/test_worker_vectors_m5u.py",
+        old='    found = body.count(inp["source_literal"])  # mutcheck: mz4-log-source-body\n',
+        new='    found = text.count(inp["source_literal"])\n',
+        tests=(
+            "tests/test_worker_vectors_m5u.py::test_mz4_the_source_check_still_goes_red[elsewhere]",
+        ),
+    ),
+    Mutant(
+        # 출처 검사가 수를 맞추지 않고 「한 번 이상」을 받는다 — 같은 줄을 찍는 자리가 둘인데
+        # 하나만 바뀌어도 초록이다(MZ3 · MZ4)
+        name="mz4-log-source-count-loose",
+        path="tests/test_worker_vectors_m5u.py",
+        old="    if found != want:  # mutcheck: mz4-log-source-count\n",
+        new="    if found < 1:\n",
+        tests=(
+            "tests/test_worker_vectors_m5u.py::test_mz4_the_source_check_still_goes_red[twice]",
+        ),
+    ),
+    Mutant(
+        # e2e 인용의 뒤로 가는 검사를 뺀다 — 항목이 그 글을 읽지 않는 시험 함수를 적어도,
+        # 그 함수에서 단언의 글이 바뀌어도 그 인용이 초록이다(MZ4)
+        name="mz4-e2e-citation-unread",
+        path="tests/test_worker_vectors_m5u.py",
+        old="            if not any(reads):  # mutcheck: mz4-e2e-citation-covers\n",
+        new="            if False:\n",
+        tests=("tests/test_worker_vectors_m5u.py::test_mz4_the_e2e_check_still_goes_red",),
+    ),
+    Mutant(
+        # `_worker_follow_409` 의 두 자리 가운데 따라간 자식 쪽 로그 줄만 바꾼다. 출처 함수
+        # 시험은 다른 갈래를 부르므로 그 줄을 찍지 않는다 — 수(source_count 2)가 잡는다(MZ4)
+        name="mz4-follow-409-child-line-changed",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if not worker.restart_window_open():\n"
+            '                worker.log(f"register: server runs '
+            'v{follow.clean(e.version)} — following")\n'
+        ),
+        new=(
+            "            if not worker.restart_window_open():\n"
+            '                worker.log(f"register: server runs '
+            'v{follow.clean(e.version)} — follows")\n'
+        ),
+        tests=(
+            "tests/test_worker_vectors_m5u.py::"
+            "test_rw34_worker_log_lines_follow_the_contract[follow_409]",
+        ),
+    ),
 )
 
 
