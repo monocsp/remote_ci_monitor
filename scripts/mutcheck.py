@@ -8,7 +8,11 @@
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
   M5u PR1 — `m5u-golden-allows-any-key`: 워커 골든 대조가 키 모양을 안 봄 ·
      `m5u-recorder-keeps-large-body`: 요청 녹화기가 64 KiB 넘는 본문도 든다
-     (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6)
+     (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6).
+     P3 지적의 열하나 —녹화기가 바이트를 바꿈 · 비 ASCII 길이, 개인정보 검사의 고정 낱말, 로그
+     단언 스캐너, `--check` 의 디스크 · 자리표 꼴, finish 수 · 세션 차례, 안쪽 dict · 큰 본문 줄,
+     `--record` 의 개인정보 검사(`m5u-recorder-*` · `m5u-private-*` · `m5u-log-scan-*` ·
+     `m5u-check-*` · `m5u-disk-*` · `m5u-golden-*` · `m5u-record-*`)
   M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
      거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
      `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
@@ -10412,6 +10416,82 @@ MUTANTS = (
         tests=(
             "tests/test_worker_vectors_m5u.py::"
             "test_rw34_the_scanner_finds_what_a_new_assertion_adds",
+        ),
+    ),
+    Mutant(
+        # `--check` 와 slow 시험이 녹화한 디스크를 골든과 바이트로 견주지 않는다 — Python 이 세션
+        # 파일을 바꿔도 디스크 골든이 초록이다(§4.1 의 2, P3 MED1)
+        name="m5u-check-ignores-disk",
+        path="tests/worker_golden.py",
+        old="            if want[name] != got[name]:  # mutcheck: m5u-check-ignores-disk\n",
+        new="            if False:\n",
+        tests=("tests/test_worker_golden_m5u.py::test_rw10_check_compares_the_disk_too",),
+    ),
+    Mutant(
+        # 디스크 자리표가 값의 꼴과 상관없이 덮는다 — 생산자가 다른 꼴(`…Z` 시각)을 써도 골든과
+        # 같아 보인다(P3 MED1)
+        name="m5u-disk-placeholder-hides-form",
+        path="tests/worker_golden.py",
+        old="                if k in DISK_PLACEHOLDERS and v is not None and _fits(k, v)\n",
+        new="                if k in DISK_PLACEHOLDERS and v is not None\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_a_placeholder_replaces_only_a_value_of_the_producers_form",
+        ),
+    ),
+    Mutant(
+        # 잡마다 finish 가 하나인지 보지 않는다 — 순서 골든이 없는 새 시나리오를 녹화할 때 finish 를
+        # 두 번 보내는 녹화가 골든이 된다(RW10, P3 MED2)
+        name="m5u-golden-allows-any-finish-count",
+        path="tests/worker_golden.py",
+        old="if finishes.get(job, 0) != 1:  # mutcheck: m5u-golden-allows-any-finish-count",
+        new="if finishes.get(job, 0) == 0:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_the_count_rules_hold_for_any_recording",
+        ),
+    ),
+    Mutant(
+        # 세션을 가로지르는 등록 · finish 의 차례를 보지 않는다 — 펜싱된 세션이 새 등록 전에
+        # finish 를 보내도 초록이다(RW10, P3 MED2)
+        name="m5u-golden-ignores-session-order",
+        path="tests/worker_golden.py",
+        old='if golden["order"] != actual["order"]:  # mutcheck: m5u-golden-ignores-session-order',
+        new="if False:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_counts_and_order_that_do_not_depend_on_time_are_compared",
+        ),
+    ),
+    Mutant(
+        # `*` 자리의 dict 를 `<dict>` 로 납작하게 한다 — `host_sample.cpu` 안의 키 이름을 안 본다
+        # (P3 LOW)
+        name="m5u-golden-flattens-inner-dict",
+        path="tests/worker_golden.py",
+        old="    if isinstance(value, dict):  # mutcheck: m5u-golden-flattens-inner-dict\n",
+        new="    if False:\n",
+        tests=("tests/test_worker_golden_m5u.py::test_rw10_a_star_path_keeps_the_inner_key_names",),
+    ),
+    Mutant(
+        # 녹화기가 들지 않은 큰 본문의 줄이 `body_len` · `body_sha256` 을 잃고 빈 본문이 된다 —
+        # 산출물 PUT 이 작은 본문과 구별되지 않는다(RW12 b, P3 LOW)
+        name="m5u-golden-drops-large-body-hash",
+        path="tests/worker_golden.py",
+        old='if raw is None and record["body_len"]:  # mutcheck: m5u-golden-drops-large-body-hash',
+        new="if False:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw12_b_a_large_body_line_keeps_its_length_and_hash_as_types",
+        ),
+    ),
+    Mutant(
+        # `--record` 가 쓰기 전에 개인정보 검사를 건너뛴다 — 홈 경로 · 호스트 이름이 골든에
+        # 커밋된다(§8, P3 LOW)
+        name="m5u-record-skips-private",
+        path="tools/worker_golden.py",
+        old='problems += [f"{file}: {hit}" for hit in hits]  # mutcheck: m5u-record-skips-private',
+        new="pass",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_record_refuses_to_write_private_values",
         ),
     ),
 )

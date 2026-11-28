@@ -179,6 +179,45 @@ def test_rw10_typed_values_hide_machine_values_but_keep_keys_and_order(allowed):
     assert wg.compare(la, lc, allowed) != []
 
 
+def _heartbeat(cpu):
+    body = {
+        "worker_session_id": "0" * 32,
+        "jobs": [],
+        "seq": 1,
+        "claims_settled": 0,
+        "host_sample": {"cpu": cpu, "load": [1.0]},
+    }
+    headers = [("Content-Type", "application/json")]
+    return _record("POST", "/worker/heartbeat", headers, json.dumps(body).encode())
+
+
+def test_rw10_a_star_path_keeps_the_inner_key_names(allowed):
+    # P3 LOW: `body.host_sample.*` 가 안쪽 dict 를 `<dict>` 로 납작하게 하면 `cpu` 안의 키 이름을
+    # 대조하지 않는다. 안쪽 dict 는 키 이름 · 순서를 남기고 값만 타입으로 바꾼다
+    a = wg.normalize([_heartbeat({"busy": 0.5, "cores": [0.1]})], allowed)
+    b = wg.normalize([_heartbeat({"busy": 0.9, "cores": [0.7, 0.2]})], allowed)
+    assert wg.compare(a, b, allowed) == []
+    assert a[0]["body"]["host_sample"]["cpu"] == {"busy": "<float>", "cores": "<list>"}
+    renamed = wg.normalize([_heartbeat({"busy_pct": 0.5, "cores": [0.1]})], allowed)
+    assert wg.compare(a, renamed, allowed) != []
+
+
+def test_rw12_b_a_large_body_line_keeps_its_length_and_hash_as_types(allowed):
+    # RW12 (b) · P3 LOW: 녹화기가 들지 않은 큰 본문(64 KiB 초과)의 줄은 `body` 없이 `body_len` ·
+    # `body_sha256` 만 싣고 둘은 타입으로 본다. 같은 라우트에 작은 본문이 오면 다르다
+    headers = [("Content-Type", "application/x-tar"), ("X-RCM-Worker-Session", "0" * 32)]
+    big = _record("PUT", "/worker/jobs/1/artifacts", headers, None)
+    big["body_len"] = 70_000
+    big["body_sha256"] = "ab" * 32
+    (line,) = wg.normalize([big], allowed)
+    assert line["body_keys"] == [] and "body" not in line
+    assert (line["body_len"], line["body_sha256"]) == ("<int>", "<sha256>")
+    other = dict(big, body_len=9_000_000, body_sha256="cd" * 32)
+    assert wg.compare([line], wg.normalize([other], allowed), allowed) == []
+    small = wg.normalize([_record("PUT", "/worker/jobs/1/artifacts", headers, b"x" * 10)], allowed)
+    assert wg.compare([line], small, allowed) != []
+
+
 def test_rw10_the_allowed_file_has_the_two_branches(allowed):
     assert allowed["rust_only_keys"] == {"POST /worker/register": ["worker_impl"]}
     typed = set(allowed["typed_values"])
@@ -208,7 +247,8 @@ def test_rw10_the_version_is_asserted_separately():
 
 
 def test_rw10_every_scenario_has_a_golden_that_starts_by_registering():
-    assert len(wg.SCENARIOS) == 10
+    # RW10 의 열 시나리오 + 표식 잡(finish 의 `group_gone`, P3 LOW)
+    assert len(wg.SCENARIOS) == 11 and wg.SCENARIOS[-1] == "irreversible"
     for name in wg.SCENARIOS:
         lines = wg.read_golden(name)
         assert [x["n"] for x in lines] == list(range(len(lines))), name
@@ -316,6 +356,8 @@ def test_rw10_the_python_worker_still_matches_the_golden(scenario, tmp_path, all
     assert wg.version_problems(rec.records, __version__) == []
     assert wg.connection_problems(rec.records) == []
     assert wg.compare(wg.read_golden(scenario), rec.lines, allowed) == []
+    # 디스크 · 횟수 · 순서까지 — `--check` 와 같은 함수다(P3 MED1 · MED2)
+    assert wg.recording_problems(rec, allowed) == []
 
 
 # ── 디스크 골든 ──────────────────────────────────────────────────────────────
@@ -334,11 +376,6 @@ def test_rw10_the_disk_golden_is_what_python_reads_and_writes_back(state, tmp_pa
     ob.folder = out
     ob.save()
     assert (out / "outbox.json").read_bytes() == files["jobs/1/outbox.json"]
-    for name in ("jobs/1/claim.json", "jobs/1/proc.json", "ok_at.json"):
-        rw._write_json(tmp_path / name, json.loads(files[name]))
-        assert (tmp_path / name).read_bytes() == files[name], name
-    cfg = WorkerConfig(server=wg.OWNER_SERVER)
-    assert json.loads(files["owner.json"]) == rw.owner_of(cfg, "build-02")
     assert files["jobs/1/stream.log"].startswith(b"before\n")
     if state == "finish_queued":
         assert ob.finish is not None and ob.finish["exit_code"] == 5
@@ -346,7 +383,225 @@ def test_rw10_the_disk_golden_is_what_python_reads_and_writes_back(state, tmp_pa
         assert ob.finish is None and ob.acked == 7
 
 
-# ── 개인정보(§8) ─────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("state", sorted(wg.DISK_STATES))
+def test_rw10_the_disk_golden_is_what_the_python_producers_write(state, tmp_path, monkeypatch):
+    # §4.1 의 2 · P3 MED1: `_write_json` 을 되울리지 않고 실제 생산자를 골든의 값으로 돌린다 —
+    # `prepare_sessions`(owner.json, remote_worker.py:2095) · `_write_claim`(:2208) ·
+    # `_write_proc`(:2216) · `mark_ok`(ok_at.json, :2267). 쓴 바이트가 골든과 같다
+    files = wg.read_disk_golden(state)
+    claim = json.loads(files["jobs/1/claim.json"])
+    proc = json.loads(files["jobs/1/proc.json"])
+    cfg = WorkerConfig(server=wg.OWNER_SERVER, token="t", data_dir=str(tmp_path / "data"))
+    w = rw.RemoteWorker(cfg, log=lambda message: None)
+    monkeypatch.setattr(w, "_token_name", lambda: "build-02")
+    w.prepare_sessions()
+    try:
+        folder = w.session_dir
+        assert folder is not None
+        w._write_claim(1, claim["irreversible"], claim["disconnect_grace_seconds"])
+        monkeypatch.setattr(rw, "process_start", lambda pid: proc["start"])
+        w._write_proc(1, proc["pgid"])
+        w.mark_ok(wg.DISK_WALL_EPOCH, 10_000.0)
+        for name in ("owner.json", "ok_at.json", "jobs/1/claim.json", "jobs/1/proc.json"):
+            assert (folder / name).read_bytes() == files[name], name
+    finally:
+        os.close(w._session_fd)
+
+
+def test_rw10_a_placeholder_replaces_only_a_value_of_the_producers_form():
+    # P3 MED1: 자리표가 값의 꼴까지 지우면 Rust 가 다른 꼴(`…Z` · 정수 pgid)을 써도 디스크 골든이
+    # 같아 보인다. 생산자의 꼴인 값만 자리표로 바꾸고, 다른 꼴은 그대로 남아 대조에서 빨갛다
+    good = json.dumps({"wall": "2026-11-29T01:02:03.456789+00:00"}).encode()
+    assert wg.normalize_disk("ok_at.json", good, {}) == wg.read_disk_golden("running")["ok_at.json"]
+    for other in ("2026-11-29T01:02:03.456789Z", "2026-11-29 01:02:03", 1767571200):
+        raw = json.dumps({"wall": other}).encode()
+        assert json.loads(wg.normalize_disk("ok_at.json", raw, {}))["wall"] == other
+    raw = json.dumps({"pgid": "4242", "start": "ps:x"}).encode()
+    assert json.loads(wg.normalize_disk("proc.json", raw, {}))["pgid"] == "4242"
+
+
+S0, S1 = "a" * 32, "b" * 32
+
+
+def _req(method, path, body=None, session=None):
+    headers = [("User-Agent", f"rcm/{__version__}"), ("Connection", "close")]
+    raw = None
+    if body is not None:
+        headers.append(("Content-Type", "application/json"))
+        raw = json.dumps(body).encode()
+    elif session is not None:
+        headers.append(("X-RCM-Worker-Session", session))
+    return _record(method, path, headers, raw)
+
+
+def _start(session):
+    return [
+        _req("GET", "/worker/spec?pool=linux"),
+        _req("POST", "/worker/register", {"worker_session_id": session, "version": __version__}),
+        _req("POST", "/worker/capabilities", {"worker_session_id": session}),
+        _req("POST", "/worker/heartbeat", {"worker_session_id": session, "jobs": []}),
+    ]
+
+
+def _job(session, *steps):
+    out = [_req("POST", "/worker/claim", {"worker_session_id": session})]
+    for step in steps:
+        if step == "tree":
+            out.append(_req("GET", "/worker/jobs/1/tree", session=session))
+        elif step == "log":
+            out.append(_req("POST", "/worker/jobs/1/log", {"worker_session_id": session}))
+        elif step.startswith("finish="):
+            body = {"worker_session_id": session, "outcome": step.split("=")[1]}
+            out.append(_req("POST", "/worker/jobs/1/finish", body))
+        else:
+            body = {"worker_session_id": session, "phase": step}
+            out.append(_req("POST", "/worker/jobs/1/phase", body))
+    return out
+
+
+def _fake_records(scenario):
+    """시나리오가 서버에 남기는 요청 — 시간에 기대는 줄(heartbeat · claim · log 수)은 하나씩만."""
+    if scenario == "fencing":
+        return [
+            *_start(S0),
+            *_job(S0, "materializing", "tree", "executing"),
+            *_start(S1),
+            *_job(S0, "finish=lost")[1:],
+        ]
+    if scenario == "dead_session_queue":
+        return [
+            *_start(S0),
+            *_job(S0, "tree", "materializing", "executing", "log", "log"),
+            *_job(S0, "finish=failed")[1:],
+            *_start(S1),
+        ]
+    raise AssertionError(scenario)
+
+
+def _check(monkeypatch, capsys, scenario, records, disk=None):
+    """`tools/worker_golden.py --check` 를 녹화 대신 주어진 기록으로 돌린다(종료 코드, 출력)."""
+    tool = _load_tool()
+    if disk is None:
+        disk = {s: wg.read_disk_golden(s) for s, sc in wg.DISK_STATES.items() if sc == scenario}
+    rec = wg.Recording(scenario, records, wg.read_golden(scenario), disk, __version__)
+    monkeypatch.setattr(wg, "run_scenario", lambda name, tmp: rec)
+    code = tool.main(["--check", "--scenario", scenario])
+    return code, capsys.readouterr().out
+
+
+def _load_tool():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "worker_golden_tool", wg.ROOT / "tools" / "worker_golden.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_rw10_check_compares_the_disk_too(monkeypatch, capsys):
+    # P3 MED1: `--check` 가 녹화한 디스크(`rec.disk`)를 디스크 골든과 견준다 — 한 바이트가 달라도
+    # 빨갛고, 같으면 초록이다
+    scenario = "dead_session_queue"
+    code, out = _check(monkeypatch, capsys, scenario, _fake_records(scenario))
+    assert code == 0, out
+    disk = {s: dict(wg.read_disk_golden(s)) for s in wg.DISK_STATES}
+    disk["finish_queued"]["jobs/1/outbox.json"] = disk["finish_queued"][
+        "jobs/1/outbox.json"
+    ].replace(b'"exit_code": 5', b'"exit_code": 6')
+    code, out = _check(monkeypatch, capsys, scenario, _fake_records(scenario), disk)
+    assert code == 1 and "finish_queued" in out and "outbox.json" in out, out
+    del disk["running"]
+    code, out = _check(monkeypatch, capsys, scenario, _fake_records(scenario), disk)
+    assert code == 1 and "running" in out, out
+
+
+def test_rw10_counts_and_order_that_do_not_depend_on_time_are_compared(monkeypatch, capsys):
+    # RW10 「요청마다 … 순서가 골든과 같다」 · P3 MED2: 같은 줄을 한 번만 남기는 줄 대조는 횟수를
+    # 못 본다. 시간에 기대지 않는 횟수 · 순서를 따로 본다 — finish 를 두 번 보내도, 둘째 세션의
+    # 등록을 빼도, finish 뒤에 로그를 보내도, finish 와 등록의 차례가 바뀌어도 빨갛다
+    base = _fake_records("fencing")
+    code, out = _check(monkeypatch, capsys, "fencing", base)
+    assert code == 0, out
+    finish = base[-1]
+    code, out = _check(monkeypatch, capsys, "fencing", [*base, finish])
+    assert code == 1 and "finish" in out, out
+    second = [
+        r for r in base if not (r["target"] == "/worker/register" and S1.encode() in r["body"])
+    ]
+    code, out = _check(monkeypatch, capsys, "fencing", second)
+    assert code == 1 and "register" in out, out
+    late_log = [*base, _req("POST", "/worker/jobs/1/log", {"worker_session_id": S0})]
+    code, out = _check(monkeypatch, capsys, "fencing", late_log)
+    assert code == 1 and "after its finish" in out, out
+    early = [*base[:-1]]
+    at = next(i for i, r in enumerate(early) if r["target"] == "/worker/register" and i > 1)
+    early.insert(at, finish)
+    code, out = _check(monkeypatch, capsys, "fencing", early)
+    assert code == 1 and "order" in out, out
+
+
+def test_rw10_the_count_rules_hold_for_any_recording():
+    # P3 MED2: 순서 골든이 없어도(새 시나리오를 처음 녹화할 때도) 맞아야 하는 규칙 — `--record` 도
+    # 이것을 보고 어긋난 녹화는 쓰지 않는다
+    base = _fake_records("fencing")
+    assert wg.rule_problems(base) == []
+    finish = base[-1]
+    assert wg.rule_problems([*base, finish]) == ["job 1: 2 finish requests (want 1)"]
+    assert wg.rule_problems(base[:-1]) == ["job 1: 0 finish requests (want 1)"]
+    put = _req("PUT", "/worker/jobs/1/artifacts", session=S0)
+    assert wg.rule_problems([*base[:-1], put, put, finish]) == [
+        "job 1: 2 artifact uploads (want at most 1)"
+    ]
+    late = _req("POST", "/worker/jobs/1/phase", {"worker_session_id": S0, "phase": "executing"})
+    assert wg.rule_problems([*base, late]) == ["job 1: POST phase after its finish"]
+
+
+def test_rw10_record_refuses_to_write_private_values(monkeypatch, capsys):
+    # §8 · P3 LOW: `--record` 는 쓰기 전에 `private_hits` 를 돌리고, 걸리면 그 시나리오를 쓰지
+    # 않고 종료 1 이다
+    tool = _load_tool()
+    lines = copy.deepcopy(wg.read_golden("success"))
+    _line(lines, "POST", "/worker/register")["body"]["pool"] = "/Users/someone/pool"
+    records = [*_start(S0), *_job(S0, "materializing", "tree", "executing", "finish=succeeded")]
+    rec = wg.Recording("success", records, lines, {}, __version__)
+    monkeypatch.setattr(wg, "run_scenario", lambda name, tmp: rec)
+    written: list = []
+    monkeypatch.setattr(wg, "write_recording", lambda r: written.append(r) or [])
+    code = tool.main(["--record", "--scenario", "success"])
+    err = capsys.readouterr().err
+    assert code == 1 and written == [], err
+    assert "home or temp path" in err, err
+
+
+def test_rw10_the_sequence_golden_locks_what_each_scenario_does():
+    # P3 MED2: 시나리오마다 그 시나리오만의 줄이 순서 골든에 있다. heartbeat · claim · log ·
+    # spec 수는 시간에 따라 달라 담지 않는다(`tests/worker_golden.py` 모듈 설명)
+    seq = {n: wg.read_sequence(n) for n in wg.SCENARIOS}
+    for name, doc in seq.items():
+        assert set(doc) == {"sessions", "order", "counts"}, name
+        assert doc["sessions"][0][:2] == ["register", "capabilities"], name
+        for job, counts in doc["counts"].items():
+            assert counts["POST finish"] == 1, (name, job)
+            assert counts["POST phase"] == 2, (name, job)
+            assert "POST log" not in counts, (name, job)
+    # 서버 재시작 뒤에는 다시 등록하지 않고(세션이 서버 DB 에 남는다) 능력 보고를 다시 보낸다
+    restart = seq["server_restart"]["sessions"]
+    assert len(restart) == 1 and restart[0].count("capabilities") == 2
+    assert restart[0].count("register") == 1
+    assert seq["fencing"]["order"] == ["register s0", "register s1", "job 1 finish s0"]
+    assert seq["fencing"]["sessions"][1] == ["register", "capabilities"]
+    assert seq["dead_session_queue"]["order"] == ["register s0", "job 1 finish s0", "register s1"]
+    assert seq["artifacts"]["counts"]["1"]["PUT artifacts"] == 1
+    assert "GET tree" not in seq["git_ref"]["counts"]["1"]  # git_ref 은 스냅샷을 받지 않는다
+    outcomes = {n: [s for s in d["sessions"][0] if "finish=" in s] for n, d in seq.items()}
+    assert outcomes["timeout"] == ["job 1 finish=timed_out"]
+    assert outcomes["failure"] == ["job 1 finish=failed"]
+    assert outcomes["cancel"] == outcomes["partition"] == ["job 1 finish=cancelled"]
+    gone = [x for x in wg.read_golden("irreversible") if x["path"].endswith("/finish")]
+    assert [x["body"]["group_gone"] for x in gone] == [True]  # RW10 「finish 의 group_gone」
 
 
 def test_rw10_private_hits_find_what_must_not_be_committed():

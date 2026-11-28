@@ -7,12 +7,18 @@
 
 다시 녹화하는 순서(Python 워커의 와이어나 세션 폴더 파일을 바꾸는 PR 은 같은 PR 에서 — §4.10):
 
-    ./.venv/bin/python tools/worker_golden.py --record            # 열 시나리오 모두
+    ./.venv/bin/python tools/worker_golden.py --record            # 열한 시나리오 모두
     ./.venv/bin/python tools/worker_golden.py --record --scenario cancel
     git diff tests/golden/worker/                                 # 녹화 diff 가 리뷰 대상이다
     ./.venv/bin/python -m pytest tests/test_worker_golden_m5u.py -q
 
-`--check` 는 녹화하지 않고 지금 워커를 골든과 대조해 차이를 찍는다(종료 0 같음 · 1 다름).
+`--record` 는 줄 골든(`<시나리오>.jsonl`), 순서 골든(`sequence.json` 의 그 시나리오 칸), 디스크
+골든(`disk/<상태>/`)을 쓴다. 쓰기 전에 버전 · 연결 · 횟수 규칙과 개인정보(§8, 이 머신의 홈 경로 ·
+호스트 이름 · 사용자 이름 · 토큰 · 사설 IP)를 보고, 걸리면 그 시나리오를 쓰지 않고 종료 1 이다.
+
+`--check` 는 녹화하지 않고 지금 워커를 골든 전부(줄 · 횟수 · 순서 · 디스크 바이트)와 대조해
+차이를 찍는다(종료 0 같음 · 1 다름). slow 시험
+`test_rw10_the_python_worker_still_matches_the_golden` 과 같은 `recording_problems` 를 쓴다.
 """
 
 from __future__ import annotations
@@ -60,10 +66,13 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if not args.keep:
                 shutil.rmtree(tmp, ignore_errors=True)
-        problems = wg.version_problems(rec.records, rec.version) + wg.connection_problems(
-            rec.records
-        )
         if args.record:
+            problems = wg.version_problems(rec.records, rec.version)
+            problems += wg.connection_problems(rec.records) + wg.rule_problems(rec.records)
+            me = wg.this_machine()
+            for file, text in wg.recording_texts(rec).items():
+                hits = wg.private_hits(text, **me)
+                problems += [f"{file}: {hit}" for hit in hits]  # mutcheck: m5u-record-skips-private
             if problems:
                 print(f"{name}: not recorded — {'; '.join(problems)}", file=sys.stderr)
                 failed += 1
@@ -71,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
             for path in wg.write_recording(rec):
                 print(f"wrote {path.relative_to(wg.ROOT)}")
             continue
-        problems += wg.compare(wg.read_golden(name), rec.lines, allowed)
+        # 줄 · 횟수 규칙 · 순서 · 디스크까지 — slow 시험과 같은 함수다
+        problems = wg.recording_problems(rec, allowed)
         print(f"{name}: {'ok' if not problems else 'DIFFERS'}")
         for p in problems:
             print(f"  {p}")

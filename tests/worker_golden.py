@@ -14,7 +14,8 @@
 
 - `typed_values` — 값을 보지 않고 타입만 보는 자리의 경로 목록. 경로는 줄 문서 안의 점 경로이고
   (`body.host.os`, `headers.user-agent`) `*` 는 그 층의 아무 키 · 아무 목록 칸이다. 그 자리의 값은
-  `type_name` 의 이름으로 바뀐다. 키 이름과 순서는 계속 대조한다.
+  `type_name` 의 이름으로 바뀐다. 그 값이 dict 면 안쪽 키 이름 · 순서는 남기고 안쪽 값만 타입으로
+  바꾼다(`host_sample.cpu` 의 키도 대조한다). 키 이름과 순서는 계속 대조한다.
 - `rust_only_keys` — 라우트(`"POST /worker/register"`)마다 Rust 만 보내는 본문 최상위 키. Rust 를
   대조할 때만 실제 쪽에서 뺀다. Python 이 그 키를 보내면 다른 키와 같이 빨갛다.
 
@@ -23,6 +24,21 @@
 값이 같은 짝이 양쪽에 있다. 그리고 순서 둘: 첫 등록까지의 줄이 같은 순서이고, 잡마다 그 잡의
 라우트가 처음 나온 순서가 같다.
 
+**횟수와 순서**(`sequence_of` · `sequence_problems` · `rule_problems`). 줄 대조는 같은 줄을 한 번만
+남기므로 횟수를 못 본다. 그래서 기록 전체(중복 포함)에서 시간에 기대지 않는 것만 따로 잠근다.
+순서 골든은 `tests/golden/worker/sequence.json` 의 시나리오마다 세 칸이다.
+
+- `sessions` — 세션(처음 나온 차례 `s0` · `s1`)마다 그 세션 id 로 온 `register` · `capabilities` ·
+  잡의 `phase=<단계>` · `PUT artifacts` · `finish=<결과>` 의 순서.
+- `order` — 세션을 가로지르는 `register sN` 과 `job N finish sN` 의 순서(펜싱은 둘째 등록 뒤에
+  첫 세션의 finish, 죽은 세션 큐는 finish 뒤에 둘째 등록).
+- `counts` — 잡마다 `POST phase` · `GET tree` · `PUT artifacts` · `POST finish` 의 수.
+
+그리고 어느 기록에나 맞아야 하는 규칙: 잡마다 finish 하나, 산출물 PUT 은 많아야 하나, finish 뒤
+그 잡의 log · phase 없음. 시간에 따라 수가 달라지는 heartbeat · claim · log · spec(능력 보고마다
+다시 묻는다) · whoami 는 수도 순서도 보지 않는다 — 한 줄씩의 키 · 값은 줄 대조가 본다. `tree` 는
+레인 스레드가 보내서 보내는 스레드의 phase 와 다투므로 수만 본다.
+
 `version` 은 타입만 보는 대신 `version_problems` 가 따로 단언한다 — 등록 본문의 `version` 과
 `User-Agent` 의 꼬리가 도는 빌드의 버전과 같아야 한다(Python 은 `__version__`, Rust 는
 `rcmw --version`).
@@ -30,10 +46,13 @@
 **디스크 골든**(`tests/golden/worker/disk/<상태>/`)은 Python 세션 폴더의 파일을 그 상태에서 떠
 온 것이다. 기계마다 다른 값(pid · 시작 시각 · 세션 id · 서버 주소의 해시 · 시각)은
 `DISK_PLACEHOLDERS` 의 고정값으로 바꾸고, 바이트 꼴은 Python 이 쓰는 그대로
-`json.dumps(sort_keys=True)` 다.
+`json.dumps(sort_keys=True)` 다. 자리표는 그 값이 생산자의 꼴(`DISK_FORMS`)일 때만 넣는다 — 다른
+꼴은 그대로 남아 대조에서 빨갛다. `--check` 와 slow 시험은 녹화한 디스크를 이 골든과 바이트로
+견준다(`disk_problems`).
 
 **개인정보**(§8): `private_hits` 가 홈 경로(`/Users/` · `/home/`) · 이 머신의 호스트 이름 · 사용자
-이름 · 토큰 꼴 값 · 사설 IP · 자리표 밖의 32자 이상 hex 를 찾는다.
+이름 · 토큰 꼴 값 · 사설 IP · 자리표 밖의 32자 이상 hex 를 찾는다. `--record` 는 쓰기 전에 이것을
+돌려 걸리면 쓰지 않는다.
 
 녹화하는 명령은 `./.venv/bin/python tools/worker_golden.py --record` 다(도움말에 순서가 있다).
 """
@@ -73,7 +92,9 @@ SCENARIOS = (
     "fencing",
     "dead_session_queue",
     "git_ref",
+    "irreversible",  # 표식 잡 — finish 의 `group_gone`(RW10, P3 LOW)
 )
+SEQUENCE_PATH = GOLDEN_DIR / "sequence.json"
 #: 디스크 골든의 상태 — 폴더 이름 → 그 상태를 떠 오는 시나리오
 DISK_STATES = {"running": "dead_session_queue", "finish_queued": "dead_session_queue"}
 #: 세션 폴더에서 떠 오는 파일(§4.1 의 2)
@@ -83,20 +104,35 @@ JOB_FILES = ("claim.json", "proc.json", "outbox.json", "stream.log")
 HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ISO_Z_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$")
+#: `datetime.isoformat()` 의 UTC 꼴 — `ok_at.json` 의 `wall`(remote_worker.py `_iso_exact`)
+ISO_UTC_OFFSET_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?\+00:00$")
 JOB_PATH_RE = re.compile(r"^/worker/jobs/(\d+)/")
+JOB_ROUTE_RE = re.compile(r"^/worker/jobs/(\d+)/([a-z_]+)$")
 
 #: 디스크 골든의 자리표 — 기계마다 다른 값을 이 값으로 바꾼다. hex 자리표는 `private_hits` 가
 #: 「자리표 밖의 hex」에서 뺀다
 SESSION_PLACEHOLDER = "5e55" * 8
 DEAD_SESSION_PLACEHOLDER = "dead" * 8
 OWNER_SERVER = "http://127.0.0.1:8790"
+#: `ok_at.json` 자리표의 시각 — 생산자 `mark_ok` 에 이 값을 주면 `DISK_PLACEHOLDERS["wall"]` 을 쓴다
+DISK_WALL_EPOCH = 1767571200.5
 DISK_PLACEHOLDERS: dict[str, Any] = {
     "pgid": 4242,
     "start": "ps:Mon Jan  5 00:00:00 2026",
     "ended_at": 1767571200.0,
-    "wall": "2026-01-05T00:00:00.000000Z",
+    "wall": "2026-01-05T00:00:00.500000+00:00",
     "finished_at": "2026-01-05T00:00:00Z",
     "server_sha256": hashlib.sha256(f"{OWNER_SERVER}\n".encode()).hexdigest(),
+}
+#: 자리표를 넣는 값의 꼴 — 생산자가 쓰는 꼴이 아니면 자리표로 덮지 않는다(P3 MED1). `start` 는
+#: 플랫폼마다 꼴이 다르다(macOS `ps:` · Linux `/proc` stat)
+DISK_FORMS: dict[str, Any] = {
+    "pgid": int,
+    "start": str,
+    "ended_at": float,
+    "wall": ISO_UTC_OFFSET_RE,
+    "finished_at": ISO_Z_RE,
+    "server_sha256": SHA256_RE,
 }
 PLACEHOLDER_HEX = frozenset(
     {SESSION_PLACEHOLDER, DEAD_SESSION_PLACEHOLDER, DISK_PLACEHOLDERS["server_sha256"]}
@@ -138,10 +174,17 @@ def type_name(value: Any) -> str:
     return f"<{type(value).__name__}>"
 
 
+def _deep_type(value: Any) -> Any:
+    """타입만 보는 자리의 값. dict 는 안쪽 키 이름 · 순서를 남기고 값만 바꾼다(P3 LOW)."""
+    if isinstance(value, dict):  # mutcheck: m5u-golden-flattens-inner-dict
+        return {k: _deep_type(v) for k, v in value.items()}
+    return type_name(value)
+
+
 def _typed(value: Any, rest: list[str]) -> Any:
     """`rest` 경로가 가리키는 자리를 타입 이름으로 바꾼 사본."""
     if not rest:
-        return type_name(value)
+        return _deep_type(value)
     head, tail = rest[0], rest[1:]
     if isinstance(value, dict):
         return {k: (_typed(v, tail) if head in ("*", k) else v) for k, v in value.items()}
@@ -172,7 +215,7 @@ def normalize_request(record: dict[str, Any], typed: Iterable[str]) -> dict[str,
         "headers": dict(sorted(headers.items())),
     }
     raw = record["body"]
-    if raw is None and record["body_len"]:
+    if raw is None and record["body_len"]:  # mutcheck: m5u-golden-drops-large-body-hash
         line["body_keys"] = []
         line["body_len"] = record["body_len"]
         line["body_sha256"] = record["body_sha256"]
@@ -499,12 +542,20 @@ def this_machine() -> dict[str, list[str]]:
 # ── 디스크 골든 ──────────────────────────────────────────────────────────────
 
 
+def _fits(key: str, value: Any) -> bool:
+    """`value` 가 생산자가 그 키에 쓰는 꼴인가(`DISK_FORMS`)."""
+    form = DISK_FORMS[key]
+    if isinstance(form, type):
+        return isinstance(value, form) and not isinstance(value, bool)
+    return isinstance(value, str) and form.match(value) is not None
+
+
 def _placeholders(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             k: (
                 DISK_PLACEHOLDERS[k]
-                if k in DISK_PLACEHOLDERS and v is not None
+                if k in DISK_PLACEHOLDERS and v is not None and _fits(k, v)
                 else _placeholders(v)
             )
             for k, v in value.items()
@@ -532,6 +583,185 @@ def read_disk_golden(state: str) -> dict[str, bytes]:
         for p in sorted(folder.rglob("*"))
         if p.is_file()
     }
+
+
+def disk_problems(scenario: str, disk: dict[str, dict[str, bytes]]) -> list[str]:
+    """그 시나리오가 떠 오는 디스크 상태마다 녹화한 파일이 디스크 골든과 같은 바이트인가."""
+    problems: list[str] = []
+    for state, source in sorted(DISK_STATES.items()):
+        if source != scenario:
+            continue
+        got = disk.get(state)
+        if got is None:
+            problems.append(f"disk {state}: not recorded")
+            continue
+        want = read_disk_golden(state)
+        for name in sorted(want.keys() - got.keys()):
+            problems.append(f"disk {state}: {name} not written")
+        for name in sorted(got.keys() - want.keys()):
+            problems.append(f"disk {state}: {name} not in the golden")
+        for name in sorted(want.keys() & got.keys()):
+            if want[name] != got[name]:  # mutcheck: m5u-check-ignores-disk
+                problems.append(f"disk {state}: {name} differs: {got[name][:200]!r}")
+    return problems
+
+
+# ── 횟수와 순서(P3 MED2) ─────────────────────────────────────────────────────
+
+#: 세션 순서에 넣는 잡 라우트(나머지는 시간에 따라 수가 달라지거나 다른 스레드와 다툰다)
+SESSION_STEPS = ("POST phase", "PUT artifacts", "POST finish")
+#: 잡마다 수를 세는 라우트(log 는 묶음 크기 · 시간에 따라 수가 달라 뺀다)
+COUNTED = ("POST phase", "GET tree", "PUT artifacts", "POST finish")
+
+
+def _json_body(rec: dict[str, Any]) -> dict[str, Any]:
+    headers = {n.lower(): v for n, v in rec["headers"]}
+    raw = rec["body"]
+    if not raw or not headers.get("content-type", "").startswith("application/json"):
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def session_of(rec: dict[str, Any]) -> str | None:
+    """요청의 세션 id — 본문의 `worker_session_id`, 없으면 `X-RCM-Worker-Session`."""
+    sid = _json_body(rec).get("worker_session_id")
+    if isinstance(sid, str):
+        return sid
+    headers = {n.lower(): v for n, v in rec["headers"]}
+    return headers.get("x-rcm-worker-session")
+
+
+def sequence_of(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """기록(중복 포함, 서버에 닿은 순서) → 순서 골든 한 칸(`sessions` · `order` · `counts`)."""
+    seen: list[str] = []
+    sessions: list[list[str]] = []
+    order: list[str] = []
+    counts: dict[str, dict[str, int]] = {}
+    for rec in records:
+        sid = session_of(rec)
+        if sid is None:
+            continue
+        if sid not in seen:
+            seen.append(sid)
+            sessions.append([])
+        s = seen.index(sid)
+        path = rec["target"]
+        if (rec["method"], path) == ("POST", "/worker/register"):
+            sessions[s].append("register")
+            order.append(f"register s{s}")
+            continue
+        if (rec["method"], path) == ("POST", "/worker/capabilities"):
+            sessions[s].append("capabilities")
+            continue
+        m = JOB_ROUTE_RE.match(path)
+        if not m:
+            continue
+        job, kind = m.group(1), f"{rec['method']} {m.group(2)}"
+        if kind in COUNTED:
+            per = counts.setdefault(job, {})
+            per[kind] = per.get(kind, 0) + 1
+        if kind not in SESSION_STEPS:
+            continue
+        body = _json_body(rec)
+        if kind == "POST phase":
+            sessions[s].append(f"job {job} phase={body.get('phase')}")
+        elif kind == "POST finish":
+            sessions[s].append(f"job {job} finish={body.get('outcome')}")
+            order.append(f"job {job} finish s{s}")
+        else:
+            sessions[s].append(f"job {job} {kind}")
+    # 수의 키는 `COUNTED` 순서로 — 다시 녹화할 때 레인 스레드의 차례로 파일이 흔들리지 않게
+    ordered = {job: {k: per[k] for k in COUNTED if k in per} for job, per in counts.items()}
+    return {"sessions": sessions, "order": order, "counts": ordered}
+
+
+def rule_problems(records: Iterable[dict[str, Any]]) -> list[str]:
+    """어느 기록에나 맞아야 하는 횟수 규칙: 잡마다 finish 하나, 산출물 PUT 많아야 하나, finish 뒤
+    그 잡의 log · phase 없음."""
+    problems: list[str] = []
+    finished: set[str] = set()
+    finishes: dict[str, int] = {}
+    puts: dict[str, int] = {}
+    jobs: list[str] = []
+    for rec in records:
+        m = JOB_ROUTE_RE.match(rec["target"])
+        if not m:
+            continue
+        job, kind = m.group(1), m.group(2)
+        if job not in jobs:
+            jobs.append(job)
+        if kind in ("log", "phase") and job in finished:
+            problems.append(f"job {job}: {rec['method']} {kind} after its finish")
+        if kind == "finish":
+            finished.add(job)
+            finishes[job] = finishes.get(job, 0) + 1
+        if (rec["method"], kind) == ("PUT", "artifacts"):
+            puts[job] = puts.get(job, 0) + 1
+    for job in jobs:
+        if finishes.get(job, 0) != 1:  # mutcheck: m5u-golden-allows-any-finish-count
+            problems.append(f"job {job}: {finishes.get(job, 0)} finish requests (want 1)")
+        if puts.get(job, 0) > 1:
+            problems.append(f"job {job}: {puts[job]} artifact uploads (want at most 1)")
+    return problems
+
+
+def sequence_problems(golden: dict[str, Any] | None, actual: dict[str, Any]) -> list[str]:
+    if golden is None:
+        return ["no sequence golden for this scenario"]
+    problems: list[str] = []
+    gs, ac = golden["sessions"], actual["sessions"]
+    if len(gs) != len(ac):
+        problems.append(f"sessions: golden {len(gs)} actual {len(ac)}")
+    for i, (g, a) in enumerate(zip(gs, ac, strict=False)):
+        if g != a:
+            problems.append(f"session s{i} steps differ: golden {g} actual {a}")
+    if golden["order"] != actual["order"]:  # mutcheck: m5u-golden-ignores-session-order
+        problems.append(
+            f"register/finish order differs: golden {golden['order']} actual {actual['order']}"
+        )
+    if golden["counts"] != actual["counts"]:
+        problems.append(
+            f"per-job counts differ: golden {golden['counts']} actual {actual['counts']}"
+        )
+    return problems
+
+
+def read_sequences() -> dict[str, Any]:
+    if not SEQUENCE_PATH.is_file():
+        return {}
+    return json.loads(SEQUENCE_PATH.read_text(encoding="utf-8")).get("scenarios", {})
+
+
+def read_sequence(scenario: str) -> dict[str, Any] | None:
+    return read_sequences().get(scenario)
+
+
+SEQUENCE_ABOUT = (
+    "M5u RW10 / P3 MED2 — per scenario, what does not depend on time in the full recording "
+    "(duplicates kept): `sessions` lists per worker session (first seen = s0) its register, "
+    "capabilities, job phase, artifact PUT and finish requests in arrival order; `order` is the "
+    "cross-session order of registers and finishes; `counts` counts per job POST phase, GET tree, "
+    "PUT artifacts, POST finish. Heartbeat, claim, log, spec and whoami counts depend on time "
+    "and are not here. Written by tools/worker_golden.py --record."
+)
+
+
+def recording_problems(
+    rec: Recording, allowed: dict[str, Any], *, impl: str = "python", version: str | None = None
+) -> list[str]:
+    """녹화 하나를 골든 전부와 견준다 — 버전 · 연결 · 줄 · 횟수 규칙 · 순서 · 디스크.
+    `--check` 와 slow 시험이 같은 이 함수를 쓴다."""
+    problems = version_problems(rec.records, version or rec.version)
+    problems += connection_problems(rec.records)
+    problems += compare(read_golden(rec.scenario), rec.lines, allowed, impl=impl)
+    problems += rule_problems(rec.records)
+    problems += sequence_problems(read_sequence(rec.scenario), sequence_of(rec.records))
+    problems += disk_problems(rec.scenario, rec.disk)
+    return problems
 
 
 # ── 녹화 하네스 ──────────────────────────────────────────────────────────────
@@ -570,6 +800,13 @@ name = "gold_art"
 pool = "linux"
 argv = ["sh", "-c", "mkdir -p out; echo artifact > out/a.txt; sleep 2"]
 artifacts = ["out/*"]
+timeout_seconds = 60
+
+[[presets]]
+name = "gold_irr"
+pool = "linux"
+irreversible = true
+argv = ["sh", "-c", "sleep 2; echo shipped"]
 timeout_seconds = 60
 
 [[presets]]
@@ -903,6 +1140,15 @@ def _scenario_git_ref(st: GoldenStack) -> None:
     assert st.grace.wait_exit(jid, 60) == 0
 
 
+def _scenario_irreversible(st: GoldenStack) -> None:
+    # 표식 잡 — 리더가 끝나면 그룹을 거두고 finish 에 `group_gone: true` 를 싣는다(결정 330)
+    st.worker()
+    st.settle()
+    jid = st.submit("gold_irr")
+    st.heartbeat_with(jid)
+    assert st.grace.wait_exit(jid, 60) == 0
+
+
 def run_scenario(scenario: str, tmp: Path) -> Recording:
     """시나리오 하나를 진짜 서버 · 진짜 Python 워커로 돌려 녹화한다."""
     from remote_ci_monitor import __version__
@@ -932,9 +1178,16 @@ def run_scenario(scenario: str, tmp: Path) -> Recording:
 
 def write_recording(rec: Recording) -> list[Path]:
     """골든 파일을 쓴다(`tools/worker_golden.py --record`)."""
-    written = [golden_path(rec.scenario)]
+    written = [golden_path(rec.scenario), SEQUENCE_PATH]
     GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
     golden_path(rec.scenario).write_text(dump_lines(rec.lines), encoding="utf-8")
+    scenarios = read_sequences()
+    scenarios[rec.scenario] = sequence_of(rec.records)
+    ordered = {name: scenarios[name] for name in SCENARIOS if name in scenarios}
+    SEQUENCE_PATH.write_text(
+        json.dumps({"about": SEQUENCE_ABOUT, "scenarios": ordered}, indent=1) + "\n",
+        encoding="utf-8",
+    )
     for state, files in rec.disk.items():
         folder = DISK_DIR / state
         if folder.exists():
@@ -945,6 +1198,18 @@ def write_recording(rec: Recording) -> list[Path]:
             p.write_bytes(data)
             written.append(p)
     return written
+
+
+def recording_texts(rec: Recording) -> dict[str, str]:
+    """`--record` 가 쓸 글(골든 파일 이름 → 글) — 쓰기 전에 `private_hits` 가 읽는다."""
+    out = {
+        golden_path(rec.scenario).name: dump_lines(rec.lines),
+        SEQUENCE_PATH.name: json.dumps(sequence_of(rec.records)),
+    }
+    for state, files in rec.disk.items():
+        for name, data in files.items():
+            out[f"disk/{state}/{name}"] = data.decode("utf-8", "replace")
+    return out
 
 
 def scratch_dir() -> Path:
