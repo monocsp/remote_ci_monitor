@@ -10589,6 +10589,18 @@ MUTANTS = (
             "tests/test_rust_build_m5u.py::test_rw30_cargo_and_the_tests_use_one_target_folder",
         ),
     ),
+    Mutant(
+        # P3 LOW — mutcheck 가 cargo 를 사본 뿌리에서 부른다: rustup 이
+        # `rust/rust-toolchain.toml` 의 핀을 못 찾고 그 머신의 기본 툴체인으로 Rust 변이를 판정한다
+        name="m5u-mutcheck-cargo-outside-the-pin",
+        path="scripts/mutcheck.py",
+        old='    return tmp / "rust"  # mutcheck: m5u-mutcheck-cargo-outside-the-pin\n',
+        new="    return tmp\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_mutcheck_runs_every_cargo_command_under_the_toolchain_pin",
+        ),
+    ),
 )
 
 
@@ -10732,23 +10744,25 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
         cargo = shutil.which("cargo", path=env.get("PATH"))
         if cargo is None:
             return False, "cargo is not on PATH (needed for the Rust mutant)"
-        cmd = [cargo, "test", "--locked", "--manifest-path", "rust/Cargo.toml", "--", *m.tests]
+        cmd = [cargo, "test", "--locked", "--", *m.tests]
     else:
         cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *m.tests]
+    # cargo 는 `<사본>/rust` 에서 — rustup 이 cwd 에서 위로 `rust-toolchain.toml` 의 핀을 찾는다
+    cwd = cargo_cwd(tmp) if m.runner == "cargo" else tmp
     # 대조군: 변이 없이 복사본에서 초록이어야 한다(환경 문제로 빨간 것을 감지로 착각하지 않게)
-    control = _pytest(cmd, tmp, env)
+    control = _pytest(cmd, cwd, env)
     if control is None:
         return False, f"control run timed out: {' '.join(cmd)}"
     if control[0] != 0:
         return False, f"control run is RED without the mutant (exit {control[0]})\n{control[2]}"
-    if m.runner == "cargo" and cargo_selected(cmd, tmp, env) < 1:
+    if m.runner == "cargo" and cargo_selected(cmd, cwd, env) < 1:
         return False, f"the cargo filters select no test: {' '.join(m.tests)}"
     _write_mutant(target, changed)
     if m.path.endswith(".rs"):
         problem = rust_compile_problem(tmp, env)
         if problem is not None:
             return False, problem
-    mutated = _pytest(cmd, tmp, env)
+    mutated = _pytest(cmd, cwd, env)
     if mutated is None:
         return False, f"mutant run timed out: {' '.join(cmd)}"
     code, took, tail = mutated
@@ -10765,12 +10779,18 @@ def _copy_ignore(folder: str, names: list[str]) -> set[str]:
     return skip
 
 
-def cargo_selected(cmd: list[str], tmp: Path, env: dict[str, str]) -> int:
+def cargo_cwd(tmp: Path) -> Path:
+    """사본에서 cargo 를 부르는 자리. rustup 은 cwd 에서 위로 `rust-toolchain.toml` 을 찾으므로
+    사본 뿌리에서 `--manifest-path` 로 부르면 핀을 지나쳐 기본 툴체인이 돈다(P3 1라운드 LOW)."""
+    return tmp / "rust"  # mutcheck: m5u-mutcheck-cargo-outside-the-pin
+
+
+def cargo_selected(cmd: list[str], cwd: Path, env: dict[str, str]) -> int:
     """`cargo test … -- <필터>` 가 고르는 시험 수(`--list`) — 아무것도 안 고른 필터를 「초록」으로
-    세지 않는다."""
+    세지 않는다. `cwd` 는 `cargo_cwd(사본)`."""
     done = subprocess.run(
         [*cmd, "--list"],
-        cwd=tmp,
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
@@ -10788,8 +10808,8 @@ def rust_compile_problem(tmp: Path, env: dict[str, str]) -> str | None:
         return "cargo is not on PATH (needed for the Rust mutant)"
     for args in (("test", "--no-run"), ("build", "--release")):
         done = subprocess.run(
-            [cargo, *args, "--locked", "--manifest-path", "rust/Cargo.toml"],
-            cwd=tmp,
+            [cargo, *args, "--locked"],
+            cwd=cargo_cwd(tmp),
             env=env,
             capture_output=True,
             text=True,
