@@ -267,6 +267,37 @@ def test_rw6_d_g2_an_inherited_ignored_sigchld_keeps_the_command_status(rcmw, tm
     assert (out.returncode, out.stdout) == (0, b"SIG_DFL\n"), out
 
 
+def test_rw6_c_g3_a_supervisor_that_does_not_lead_its_group_starts_nothing(rcmw, tmp_path):
+    """G3 — 감독자는 자기 그룹의 우두머리여야 한다(러너가 새 세션으로 띄운다). 아니면
+    `killpg(getpgrp())` 가 부른 쪽의 그룹(워커 포함)을 친다. 그래서 명령을 띄우지 않고 표지
+    `not_group_leader` 와 125 로 끝난다. 띄우는 쪽은 자기 세션에서 돌아 이 시험의 그룹에는 어떤
+    경우에도 닿지 않는다."""
+    flag = tmp_path / "ran"
+    launcher = tmp_path / "launcher.py"
+    launcher.write_text(
+        textwrap.dedent(
+            f"""
+            import os, subprocess, sys
+            done = subprocess.run(
+                [{rcmw!r}, "supervise", "--parent", str(os.getpid()), "--grace", "1",
+                 "--", "touch", {str(flag)!r}],
+            )
+            sys.exit(done.returncode)
+            """
+        ),
+        encoding="utf-8",
+    )
+    out = subprocess.run(
+        [sys.executable, str(launcher)],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=20,
+        start_new_session=True,
+    )
+    assert (out.returncode, out.stdout) == (125, f"{MARK}not_group_leader\n".encode()), out
+    assert not flag.exists()
+
+
 # ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────
 
 
