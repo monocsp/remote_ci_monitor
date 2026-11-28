@@ -10260,6 +10260,31 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server",
         ),
     ),
+    Mutant(
+        # 정규형이 없는 주소의 J5 가 원래 주소를 싣는다 — `server` 의 사용자 정보(비밀번호)가 J5
+        # 문장 · 경고 키 · 상태 파일의 `dialed` 에 들어간다(P6 G5)
+        name="hello-dialed-keeps-userinfo",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '        return Hello("other", 0, redact_userinfo(url))'
+            "  # mutcheck: hello-dialed-keeps-userinfo\n"
+        ),
+        new='        return Hello("other", 0, url)\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+        ),
+    ),
+    Mutant(
+        # 관문이 정규형 없는 제 서버를 「다른 서버」 로 본다 — hello 없이 `PairElsewhere` 의 연결
+        # 실패를 5초마다 끝없이 되풀이한다(P6 G5)
+        name="gate-own-unparsable-server-elsewhere",
+        path="src/remote_ci_monitor/client.py",
+        old="            return True  # mutcheck: gate-own-unparsable-server-elsewhere\n",
+        new="            return False\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+        ),
+    ),
 )
 
 

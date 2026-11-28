@@ -276,6 +276,18 @@ def _base_url(server: str) -> str:
     return url.rstrip("/")
 
 
+def redact_userinfo(url: str) -> str:
+    """`scheme://user:pass@host…` 의 사용자 정보를 `***` 로 지운다 — 로그 · 경고 키 · 상태 파일에
+    싣는 주소(P6 G5). 사용자 정보가 없으면 그대로다."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    host_part, slash, path = rest.partition("/")
+    if "@" not in host_part:
+        return url
+    return f"{scheme}{sep}***@{host_part.rsplit('@', 1)[1]}{slash}{path}"
+
+
 def pair_hello(
     server: str,
     pair_id: str,
@@ -289,7 +301,9 @@ def pair_hello(
     url = _base_url(server)
     dialed = cpair.canonical_dialed(url)
     if dialed is None:
-        return Hello("other", 0, url)
+        # 정규형이 없다(사용자 정보 · 틀린 포트 · 모르는 스킴) — J5. 그 주소는 문장 · 경고 키 ·
+        # 상태 파일에 실리므로 사용자 정보를 지운다(P6 G5)
+        return Hello("other", 0, redact_userinfo(url))  # mutcheck: hello-dialed-keeps-userinfo
     nonce = secrets.token_hex(32)  # mutcheck: pair-hello-nonce-reused
     body = json.dumps({"v": 1, "pair_id": pair_id, "nonce": nonce, "dialed": dialed}).encode()
     headers = {
@@ -399,7 +413,11 @@ class PairElsewhere(ClientError):
     하나에 대한 것이다 — 다른 서버로는 hello 도 토큰도 보내지 않는다. 상태 0(「못 닿음」 길)."""
 
     def __init__(self, dialed: str, url: str):
-        super().__init__(0, f"the pairing check is for {dialed}, not {url} — not sending the token")
+        super().__init__(
+            0,
+            f"the pairing check is for {redact_userinfo(dialed)}, not {redact_userinfo(url)}"
+            " — not sending the token",
+        )
 
 
 class PairClosed(ClientError):
@@ -482,7 +500,7 @@ class PairGate:
 
     @property
     def dialed(self) -> str:
-        return cpair.canonical_dialed(self.server) or self.server
+        return cpair.canonical_dialed(self.server) or redact_userinfo(self.server)
 
     def _fresh(self) -> bool:
         if self._verified_at is None or self._moved:
@@ -553,7 +571,12 @@ class PairGate:
 
     def serves(self, url: str) -> bool:
         """`url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만(308)."""
-        there = cpair.canonical_dialed(_base_url(url))
+        base = _base_url(url)
+        if base == self.server:
+            # 이 관문의 서버 그대로다 — 정규형이 없는 주소(사용자 정보 등)라도 hello 로 판정한다
+            # (J5). 「다른 서버」 로 보면 hello 없이 연결 실패를 끝없이 되풀이한다(P6 G5)
+            return True  # mutcheck: gate-own-unparsable-server-elsewhere
+        there = cpair.canonical_dialed(base)
         return there is not None and there == cpair.canonical_dialed(self.server)
 
     def ensure(self, url: str | None = None) -> None:

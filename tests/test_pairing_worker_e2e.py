@@ -153,6 +153,42 @@ def test_pi1_a_the_real_server_at_that_address_is_verified_again_without_a_human
     assert h.state()["server_identity"] == "verified"
 
 
+def test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file(tmp_path, rec, coord):
+    """P6 G5: `server` 에 사용자 정보(`http://user:pass@host`)가 있으면 정규형 `dialed` 가 없어
+    hello 는 J5 다. 그 J5 문장 · 경고 키 · 상태 파일의 `dialed` 에 원래 주소가 들어가지 않는다 —
+    사용자 정보는 `***` 로 지운다. 상태 파일은 0600 이다. 비밀은 실행 중에 만든다."""
+    import secrets as _secrets
+    import stat
+
+    user, password = "rcm" + _secrets.token_hex(4), _secrets.token_hex(12)
+    server = rec.url.replace("://", f"://{user}:{password}@")
+    rec.routes[("GET", "/worker/spec")] = spec_ok
+    h = Harness(tmp_path, rec, coord, server=server, max_waits=3)
+
+    def log(line: str) -> None:
+        h.logs.append(line)
+        if line.startswith("register: "):
+            h.w.stopping.set()  # 연결 실패 길(진짜 5초 잠)이면 시험이 매달리지 않게 끊는다
+
+    h.w.log = log
+    with pytest.raises(rw.WorkerExit):
+        h.w.check_protocol()
+    assert not any(line.startswith("register: ") for line in h.logs), h.logs  # J5 의 hello 물러섬
+    h.w.pair_state.write()
+    path = ps.state_path(h.cfg.data_path, coord.pair_id)
+    raw = path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    for secret in (password, user):
+        assert secret not in raw
+        assert not any(secret in line for line in h.logs), h.logs
+        assert not any(secret in k[0] for k in h.w._pair_warned), h.w._pair_warned
+    st = h.state()
+    assert st["dialed"] == rec.url.replace("://", "://***@"), st
+    assert st["reason"] == "hello_unrecognized"
+    assert h.count("cannot verify the server at http://***@127.0.0.1") >= 1, h.logs
+    assert rec.seen == []  # 정규형이 없는 주소에는 hello 도 보내지 않는다
+
+
 @pytest.mark.parametrize(
     "answer,reason,identity",
     [
