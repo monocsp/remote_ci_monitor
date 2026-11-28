@@ -5,7 +5,18 @@
 복사본에서 pytest 를 돌린다. **pytest 가 실패해야 통과**다. 원본은 건드리지 않는다. 변이 패턴을
 못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
 
+Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 은 빼고)를 넣는다.
+`runner="cargo"` 면 `cargo test --locked -- <tests…>`(필터)를 돌리고, 대조군에서 고른 시험이
+0개면 실패다. `.rs` 를 바꾸는 변이는 먼저 사본이 컴파일되는지 본다 — 컴파일 오류로 빨간 것은
+감지가 아니다. cargo 의 대상 폴더는 사본마다 따로다(`CARGO_TARGET_DIR` = 사본의 `rust/target`):
+병렬 변이가 한 폴더의 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다.
+
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5u PR2 — `rs-supervisor-*` 다섯: Python 감독자 변이 다섯(`supervisor-*`)의 Rust 짝
+     (`rust/rcmw/src/supervise.rs`, `docs/m5u-workplan.md` §7.5) +
+     `m5u-version-lock-skips-cargo-lock`(버전 글 잠금이 `Cargo.lock` 을 안 봄) ·
+     `m5u-require-rust-ignored`(`RCM_REQUIRE_RUST=1` 인데 cargo 없음을 skip 으로,
+     `tests/rust_tool.py`) (§7.6)
   M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
      거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
      `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
@@ -291,7 +302,8 @@ class Mutant:
     old: str
     new: str
     tests: tuple[str, ...]
-    runner: str = "pytest"  # "pytest" | "node" (tests 는 node --test 에 넘길 경로)
+    runner: str = "pytest"  # "pytest" | "node" (tests 는 node --test 에 넘길 경로) | "cargo"
+    # ("cargo" 면 tests 는 `cargo test --locked -- <필터…>` 의 필터, M5u 결정 372)
     needs_chrome: bool = False  # True 면 Chrome 이 없을 때 실패가 아니라 SKIP
 
 
@@ -9575,6 +9587,86 @@ MUTANTS = (
             "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
         ),
     ),
+    # ── M5u PR2 — Rust 감독자 `rcmw supervise` 와 Rust 사슬(docs/m5u-workplan.md §7.5 · §7.6) ──
+    Mutant(
+        # `supervisor-no-parent-check` 의 Rust 짝 — 부모가 `--parent` 가 아니어도 명령을 띄운다
+        name="rs-supervisor-no-parent-check",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if parent_pid() != args.parent { // mutcheck: rs-supervisor-no-parent-check",
+        new="    if false {",
+        tests=("supervise::tests::rl52_a_wrong_parent_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-ignores-parent-death` 의 Rust 짝 — 워커가 죽어도 그룹에 SIGTERM 을 안 보낸다
+        name="rs-supervisor-ignores-parent-death",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "    if *changed || parent_pid() == parent { // mutcheck: rs-supervis"
+            "or-ignores-parent-death"
+        ),
+        new="    if true {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_a_rl43_the_worker_dying_ends_the_command_group",
+        ),
+    ),
+    Mutant(
+        # `supervisor-no-post-command-sweep` 의 Rust 짝 — 명령 끝 뒤 SIGTERM 을 무시하는 자식을
+        # 안 쓴다
+        name="rs-supervisor-no-post-command-sweep",
+        path="rust/rcmw/src/supervise.rs",
+        old="    while members_left(pgid) { // mutcheck: rs-supervisor-no-post-command-sweep",
+        new="    while false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_rl51_the_supervisor_sweeps_a_term_ignoring_child_after_the_command_ends",
+        ),
+    ),
+    Mutant(
+        # `supervisor-popen-window-term-dropped` 의 Rust 짝 — 시작 확인 뒤 · spawn 전의 SIGTERM 을
+        # 명령에 다시 안 보낸다
+        name="rs-supervisor-popen-window-term-dropped",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "    if term_at().is_some_and(|t| t < popen_done) { // mutcheck: rs-supervisor-pop"
+            "en-window-term-dropped"
+        ),
+        new="    if false {",
+        tests=("supervise::tests::rl51_a_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-failure-exit-one` 의 Rust 짝 — 미시작이 125 가 아니라 1 로 끝난다
+        name="rs-supervisor-failure-exit-one",
+        path="rust/rcmw/src/supervise.rs",
+        old="    NOT_STARTED_EXIT // mutcheck: rs-supervisor-failure-exit-one",
+        new="    1",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_c_rl52_a_wrong_parent_starts_nothing_and_exits_125_with_the_marker",
+        ),
+    ),
+    Mutant(
+        # 버전 글 잠금이 `rust/Cargo.lock` 의 `rcmw` 항목을 안 본다 — lock 만 안 올린 릴리스 커밋이
+        # 지나가고 `--locked` 빌드가 나중에 깨진다(RW20 (b) · F66)
+        name="m5u-version-lock-skips-cargo-lock",
+        path="tests/test_rcmw_version_lock_m5u.py",
+        old="    found = read_versions(root)\n",
+        new="    found = {k: v for k, v in read_versions(root).items() if k != LOCK}\n",
+        tests=("tests/test_rcmw_version_lock_m5u.py::test_rw20_b_only_the_lock_bumped_is_named",),
+    ),
+    Mutant(
+        # `RCM_REQUIRE_RUST=1` 인데 cargo 가 없으면 skip 으로 넘어간다 — rcm-ci 가 Rust 시험 0개로
+        # 초록이 된다(RW30 · 결정 369)
+        name="m5u-require-rust-ignored",
+        path="tests/rust_tool.py",
+        old="    if cargo is None and required(environ):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw30_require_rust_turns_a_missing_cargo_into_a_collection_error",
+            "tests/test_rust_build_m5u.py::test_rw30_the_require_rule_itself",
+        ),
+    ),
 )
 
 
@@ -9692,13 +9784,15 @@ def syntax_problem(path: str, text: str) -> str | None:
 
 
 def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
-    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15)
-    for name in ("src", "tests", "tools", "scripts", ".rcm", "pyproject.toml"):
+    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u)
+    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", "pyproject.toml"):
         src = ROOT / name
         if src.is_dir():
-            shutil.copytree(src, tmp / name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(src, tmp / name, ignore=_copy_ignore)
         elif src.is_file():
             shutil.copy2(src, tmp / name)
+    # cargo 의 대상 폴더는 사본마다 따로(모듈 docstring) — 데운 캐시 `CARGO_TARGET_DIR` 을 덮는다
+    env["CARGO_TARGET_DIR"] = str(tmp / "rust" / "target")
     target = tmp / m.path
     text = target.read_text(encoding="utf-8")
     if text.count(m.old) != 1:
@@ -9712,6 +9806,11 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
         if node is None:
             return False, "node is not installed (needed for the web mutant)"
         cmd = [node, "--test", *m.tests]
+    elif m.runner == "cargo":
+        cargo = shutil.which("cargo", path=env.get("PATH"))
+        if cargo is None:
+            return False, "cargo is not on PATH (needed for the Rust mutant)"
+        cmd = [cargo, "test", "--locked", "--manifest-path", "rust/Cargo.toml", "--", *m.tests]
     else:
         cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *m.tests]
     # 대조군: 변이 없이 복사본에서 초록이어야 한다(환경 문제로 빨간 것을 감지로 착각하지 않게)
@@ -9720,7 +9819,13 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
         return False, f"control run timed out: {' '.join(cmd)}"
     if control[0] != 0:
         return False, f"control run is RED without the mutant (exit {control[0]})\n{control[2]}"
+    if m.runner == "cargo" and cargo_selected(cmd, tmp, env) < 1:
+        return False, f"the cargo filters select no test: {' '.join(m.tests)}"
     _write_mutant(target, changed)
+    if m.path.endswith(".rs"):
+        problem = rust_compile_problem(tmp, env)
+        if problem is not None:
+            return False, problem
     mutated = _pytest(cmd, tmp, env)
     if mutated is None:
         return False, f"mutant run timed out: {' '.join(cmd)}"
@@ -9728,6 +9833,51 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
     if code == 0:
         return False, f"tests stayed GREEN with mutant applied ({took:.1f}s)\n{tail}"
     return True, f"control green, mutant red (exit {code}, {took:.1f}s)"
+
+
+def _copy_ignore(folder: str, names: list[str]) -> set[str]:
+    """`__pycache__` 는 어디서나, cargo 산출물 `rust/target` 은 그 자리만 뺀다."""
+    skip = {n for n in names if n == "__pycache__"}
+    if Path(folder) == ROOT / "rust" and "target" in names:
+        skip.add("target")
+    return skip
+
+
+def cargo_selected(cmd: list[str], tmp: Path, env: dict[str, str]) -> int:
+    """`cargo test … -- <필터>` 가 고르는 시험 수(`--list`) — 아무것도 안 고른 필터를 「초록」으로
+    세지 않는다."""
+    done = subprocess.run(
+        [*cmd, "--list"],
+        cwd=tmp,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=PYTEST_TIMEOUT_SECONDS,
+        check=False,
+    )
+    return sum(1 for line in done.stdout.splitlines() if line.endswith(": test"))
+
+
+def rust_compile_problem(tmp: Path, env: dict[str, str]) -> str | None:
+    """`.rs` 변이를 넣은 사본이 컴파일되지 않으면 그 까닭(`syntax_problem` 의 Rust 짝). 시험 빌드와
+    pytest 래퍼가 쓰는 릴리스 빌드를 둘 다 본다."""
+    cargo = shutil.which("cargo", path=env.get("PATH"))
+    if cargo is None:
+        return "cargo is not on PATH (needed for the Rust mutant)"
+    for args in (("test", "--no-run"), ("build", "--release")):
+        done = subprocess.run(
+            [cargo, *args, "--locked", "--manifest-path", "rust/Cargo.toml"],
+            cwd=tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=PYTEST_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if done.returncode != 0:
+            tail = "\n".join(done.stderr.strip().splitlines()[-6:])
+            return f"the mutant does not compile (cargo {args[0]}) — fix its `new`\n{tail}"
+    return None
 
 
 def _write_mutant(target: Path, text: str) -> None:
