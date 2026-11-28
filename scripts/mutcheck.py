@@ -10461,6 +10461,98 @@ MUTANTS = (
             "tests/test_setup_pair.py::test_pi50_b_without_scrypt_setup_is_exit_2_before_asking_for_the_code",
         ),
     ),
+    Mutant(
+        # `POST /pair` 의 2xx 가 JSON 이 아니면(틀린 포트의 HTML) json.loads 의 ValueError 가
+        # 새어 traceback 과 종료 1 이 된다(P3 1라운드 1, M5t-c PR4)
+        name="pair-post-not-json-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except (ValueError, RecursionError):  # mutcheck: pair-post-not-json-escapes\n",
+        new="    except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_post_pair_answered_200_html_is_exit_3_and_says_when_a_window_closes",
+        ),
+    ),
+    Mutant(
+        # 기다리는 중의 `GET /pair` 가 JSON 이 아닌 200 이면 창을 연 채 traceback 으로 끝난다
+        # (P3 1라운드 1)
+        name="pair-wait-not-json-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            except (ValueError, RecursionError):"
+            "  # mutcheck: pair-wait-not-json-escapes\n"
+        ),
+        new="            except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_get_pair_answered_200_html_while_waiting_is_exit_3_with_the_closing_time",
+        ),
+    ),
+    Mutant(
+        # 창을 연 화면과 「waiting for」 줄이 Ctrl-C 처리 밖으로 나간다 — 그 사이의 Ctrl-C 가
+        # 창을 닫지 않는다(P3 1라운드 2)
+        name="pair-opened-outside-ctrl-c",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    try:\n"
+            "        _pair_opened(doc, kind)  # mutcheck: pair-opened-outside-ctrl-c\n"
+            '        _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")\n'
+        ),
+        new=(
+            "    _pair_opened(doc, kind)\n"
+            '    _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")\n'
+            "    try:\n"
+        ),
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_while_the_code_is_printed_cancels_its_own_window",
+            "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_on_the_waiting_line_cancels_its_own_window",
+        ),
+    ),
+    Mutant(
+        # 만료 + 30초 기한을 닿지 못한 회에서만 본다 — 읽을 수 없는 200 이 이어지면 끝없이
+        # 돈다(P3 1라운드 4)
+        name="pair-wait-deadline-every-round",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if _pair_mono() >= deadline:  # mutcheck: pair-wait-deadline-every-round\n"
+        ),
+        new="            if lost and _pair_mono() >= deadline:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_4_answers_that_never_say_used_or_closed_end_at_expiry_plus_30_seconds",
+        ),
+    ),
+    Mutant(
+        # `POST /pair` 을 보낸 뒤의 5xx · 끊김이 창이 열렸을 수 있다고 말하지 않는다
+        # (P3 1라운드 5)
+        name="pair-post-failure-no-window-hint",
+        path="src/remote_ci_monitor/cli.py",
+        old='        tail = f" — {may_open}"  # mutcheck: pair-post-failure-no-window-hint\n',
+        new='        tail = ""\n',
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_be_open",
+        ),
+    ),
+    Mutant(
+        # 교환을 보낸 뒤의 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(P3 1라운드 3)
+        name="setup-interrupt-after-send-no-hint",
+        path="src/remote_ci_monitor/setup.py",
+        old="        job.unanswered = True  # mutcheck: setup-interrupt-after-send-no-hint\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r1_3_ctrl_c_after_the_exchange_was_sent_says_a_token_may_be_issued",
+        ),
+    ),
+    Mutant(
+        # `Issued` 의 repr 이 토큰과 pair_secret 을 싣는다(P3 1라운드 6)
+        name="issued-repr-shows-secrets",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    token: str = field(repr=False)  # mutcheck: issued-repr-shows-secrets\n"
+            "    pair_secret: str = field(repr=False)\n"
+        ),
+        new="    token: str\n    pair_secret: str\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr",
+        ),
+    ),
 )
 
 
