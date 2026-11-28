@@ -4911,15 +4911,14 @@ def _found_server_from_boot() -> str | None:
     return os.environ.pop("RCM_SERVER", None) or None
 
 
-#: 마지막으로 mDNS 가 찾은 서버들 — 확인 질문에 주소만이 아니라 이름도 보이려고 둔다
-_LAST_FOUND: list[Any] = []
-
-
 def _pick_worker_server(cfg: Any, *, timeout: float = 1.5) -> str:
     """같은 망의 rcm 서버를 찾는다(M5n §9). 하나면 그것, 여럿이면 `server_name` 과 이름이 맞는
-    것. 그래도 모호하거나 없으면 `ConfigError`(이름들과 고치는 법을 말한다)."""
+    것. 그래도 모호하거나 없으면 `ConfigError`(이름들과 고치는 법을 말한다).
+
+    M5t-c 부터 `rcm worker` 는 이 함수를 부르지 않는다 — 짝짓지 않은 `auto` 는 찾기 전에
+    거절하고(A1), 짝지은 `auto` 는 hello 로 고른다(A2). 「찾지 못함」 문장(WSL · 주소 안내)을
+    잠그는 시험(`tests/test_windows_wsl_hints.py`)이 이 함수를 부르므로 남겨 둔다."""
     found = discover(timeout=timeout)
-    _LAST_FOUND[:] = list(found)  # 확인 질문(`_confirm_found_server`)이 이름을 보인다
     want = (cfg.server_name or "").strip()
     picks = [f for f in found if f.name == want] if want else list(found)
     if len(picks) == 1:
@@ -4938,19 +4937,6 @@ def _pick_worker_server(cfg: Any, *, timeout: float = 1.5) -> str:
         f'several rcm servers on this network: {names} — set server_name = "<name>" in '
         "worker.toml or pass --server"
     )
-
-
-def _worker_rediscover(cfg: Any) -> Any:
-    """주소가 바뀌었을 때 다시 찾는 콜백(연속 연결 실패 5번마다 — `remote_worker`). 못 찾으면
-    None 이고 워커는 옛 주소로 계속 시도한다."""
-
-    def again() -> str | None:
-        try:
-            return _pick_worker_server(cfg)
-        except ConfigError:
-            return None
-
-    return again
 
 
 class _DropNotFollowing:
@@ -5088,8 +5074,6 @@ def cmd_worker(args: argparse.Namespace) -> int:
             if url is None:
                 return _worker_check(cfg, None, identity_fail=how)
             cfg.server = url
-        elif discovered and not paired and not _confirm_found_server(cfg.server):
-            return EXIT_UNKNOWN
         client = WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None)
         return _worker_check(cfg, client)
     following = bool(getattr(args, "follow_enabled", False))
@@ -5182,28 +5166,6 @@ def _worker_exec_installed(args: argparse.Namespace, worker: Any, code: int) -> 
         worker.log(f"restart failed: {e.strerror or e}")
         return 1
     return code  # 가짜 execve 가 돌아온 경우(시험)
-
-
-def _confirm_found_server(url: str) -> bool:
-    """mDNS 로 찾은 서버 — 사람이 확인하기 전에는 아무 요청도 보내지 않는다(M5t-a §4.5 「첫 실행
-    안전」 · §4.7 · TD28). 프로브 argv 는 그 서버의 설정에서 오므로 확인 안 한 서버의 명령을 돌리지
-    않는다. 비TTY 면 물을 사람이 없다 — 거짓(종료 3). `rcm doctor` 와 같은 함수로 묻는다."""
-    from remote_ci_monitor import doctor
-
-    name = next((f.name for f in _LAST_FOUND if f.address == url), "")
-    # 이름은 LAN 의 TXT 레코드에서 온다 — 묻기 전에 한 줄로 정리한다(P6 GAP X-mdns)
-    name, shown = doctor_core.clean_text(name, 64), doctor_core.clean_text(url, 200)
-    where = f"{name} ({shown})" if name else shown
-    if not doctor.is_tty():
-        _err(
-            f"server {where} was found on this network and nobody confirmed it — pass "
-            "--server URL or run rcm worker --check in a terminal"
-        )
-        return False
-    if not doctor.ask(f"Use the rcm server {where} found on this network?"):
-        _err(f"server {where} was not confirmed")
-        return False
-    return True
 
 
 def _git_tool_row() -> tuple[tuple[str, bool | None, str], str | None]:
