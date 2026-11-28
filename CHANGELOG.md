@@ -7,6 +7,20 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Breaking changes
+- **`server = "auto"` needs a paired machine, and a paired machine checks the server before it
+  sends its token.** An unpaired worker with `server = "auto"` (or an empty `server`) now stops
+  before it looks for a server (exit 2, for `rcm worker` and `rcm worker --check`), and so does an
+  unpaired client that has a token; write the coordinator's URL in `server`, or pair the machine.
+  A client without a token still finds the server but no longer runs the client of a server it
+  found. A machine whose config holds `pair_secret` asks the server to prove its identity before
+  every first token request and every 10 minutes, sends nothing else to a server that cannot,
+  follows no redirect, and keeps trying instead of stopping; a paired worker stops (exit 0) only
+  on a refusal the coordinator proved, and retries any other refused registration in the process
+  instead of exit 2. `rcm worker --check` gains the `server identity` and `worker state` rows,
+  `rcm check` the `server identity` row of a paired client, and `rcm init worker` says to pair
+  first. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+
 ## [0.12.0] - 2026-11-27
 
 ### Breaking changes
