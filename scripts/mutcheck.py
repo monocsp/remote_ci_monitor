@@ -6,6 +6,9 @@
 못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5u PR1 — `m5u-golden-allows-any-key`: 워커 골든 대조가 키 모양을 안 봄 ·
+     `m5u-recorder-keeps-large-body`: 요청 녹화기가 64 KiB 넘는 본문도 든다
+     (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6)
   M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
      거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
      `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
@@ -9573,6 +9576,31 @@ MUTANTS = (
         new='            before = self._register_addrs.get(name, "")\n',
         tests=(
             "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
+        ),
+    ),
+    # ── M5u PR1 — 워커 골든 · 녹화기(docs/m5u-workplan.md §7.6) ──
+    Mutant(
+        # 골든 대조가 라우트마다 키 모양(헤더 이름 · 본문 키)의 집합을 안 봄 — Python 워커가 키를
+        # 더하거나 빼도 골든이 초록이다(RW10)
+        name="m5u-golden-allows-any-key",
+        path="tests/worker_golden.py",
+        old="        if g_shapes != a_shapes:  # mutcheck: m5u-golden-allows-any-key\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_an_extra_body_key_from_python_is_a_difference",
+            "tests/test_worker_golden_m5u.py::test_rw10_a_missing_body_key_is_a_difference",
+        ),
+    ),
+    Mutant(
+        # 녹화기가 `Content-Length` 가 64 KiB 를 넘는 본문도 메모리에 다 든다 — 수 GiB 산출물 PUT 을
+        # 녹화하면 시험 프로세스가 그만큼 먹는다(RW12 b)
+        name="m5u-recorder-keeps-large-body",
+        path="tests/request_recorder.py",
+        old="        if self.length <= BODY_KEEP_MAX:  # mutcheck: m5u-recorder-keeps-large-body\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_an_8_mib_put_is_streamed_and_only_its_length_and_hash_are_kept",
         ),
     ),
 )
