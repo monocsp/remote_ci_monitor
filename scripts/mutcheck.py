@@ -9608,6 +9608,37 @@ MUTANTS = (
         new='            self._doc["last_terminal"] = self._doc["exited"] = {\n',
         tests=("tests/test_pair_state.py::test_pi39_l_a_stop_does_not_overwrite_last_terminal",),
     ),
+    Mutant(
+        # doctor 가 짝짓지 않은 `auto` 워커에 결정 246 의 확인(찾고 묻기)을 쓴다 — `rcm worker` 가
+        # 거절하는 설정을 찾은 서버로 잰다(PI41 A5)
+        name="unpaired-auto-doctor-confirms",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        elif not secret:  # mutcheck: unpaired-auto-doctor-confirms\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi41_a5_unpaired_auto_worker_is_a_problem_with_no_mdns_and_no_request",
+        ),
+    ),
+    Mutant(
+        # 짝지은 `auto` 워커의 doctor 가 hello 대신 사람에게 묻는다(PI41 A6)
+        name="paired-auto-still-asks",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        elif secret:  # mutcheck: paired-auto-still-asks\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi41_a6_paired_auto_worker_picks_the_proving_server_without_asking",
+        ),
+    ),
+    Mutant(
+        # doctor 의 `pairing` 요구 행이 scrypt 없는 파이썬에서도 ok(PI50 c)
+        name="scrypt-missing-not-reported",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    if cpair.scrypt_available():  # mutcheck: scrypt-missing-not-reported\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code",
+        ),
+    ),
 )
 
 

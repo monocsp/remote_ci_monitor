@@ -248,15 +248,16 @@ def hello_sentence(h: Hello) -> str:
     return f"cannot verify the server at {d} yet ({what}) — not sending the token, retrying"
 
 
-def client_hello_sentence(h: Hello) -> str:
+def client_hello_sentence(h: Hello, *, role: str = "client") -> str:
     """짝지은 클라이언트가 아무것도 보내기 전의 J2 · J3 문장(§4.3 「짝지은 클라이언트」) —
-    워커 문장과 같은 뜻이고 끝이 「nothing was sent」다."""
+    워커 문장과 같은 뜻이고 끝이 「nothing was sent」다. `rcm doctor` 도 이 문장을 쓴다(토큰을
+    보내지 않고 다시 시도하지도 않는다) — `role` 이 다시 짝짓는 명령을 고른다."""
     d = h.dialed
     if h.verdict == "mismatch":
         return (
             f"server at {d} could not prove it is the coordinator this machine was paired with —"
             " another machine may hold this address, or the coordinator's pair.key was reset"
-            " (then pair again: rcm pair --client on the coordinator, then rcm setup --role client"
+            f" (then pair again: rcm pair --{role} on the coordinator, then rcm setup --role {role}"
             " --pair); nothing was sent"
         )
     if h.verdict == "refused_address":
