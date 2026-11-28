@@ -13,6 +13,7 @@ import ast
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -202,9 +203,18 @@ def test_rw27_mutcheck_runs_every_cargo_command_under_the_toolchain_pin(
 
 
 def _pytest_without_cargo(
-    tmp_path, *, workers: str = "0", path: str = "/usr/bin:/bin", **extra: str
+    tmp_path, *, workers: str = "0", path: str | None = None, **extra: str
 ) -> subprocess.CompletedProcess:
-    """cargo 가 PATH 에 없는 셸에서 Rust 시험 모듈 하나를 돌린다(`path` 를 주면 그 PATH 로)."""
+    """cargo 가 PATH 에 없는 셸에서 Rust 시험 모듈 하나를 돌린다(`path` 를 주면 그 PATH 로).
+
+    PATH 는 빈 폴더 하나다. `/usr/bin:/bin` 이면 `/usr/bin/cargo` 를 둔 호스트(배포판의 cargo
+    꾸러미)에서 cargo 가 있는 셸이 된다(P3 1라운드 LOW). 하위 pytest 는 절대 경로로 뜨고 이 모듈은
+    PATH 의 도구를 부르지 않는다."""
+    if path is None:
+        empty = tmp_path / "no-cargo-bin"
+        empty.mkdir(exist_ok=True)
+        path = str(empty)
+        assert shutil.which("cargo", path=path) is None
     env = {k: v for k, v in os.environ.items() if k != rust_tool.REQUIRE_ENV}
     env.update(PATH=path, **extra)
     return subprocess.run(
