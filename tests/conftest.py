@@ -405,6 +405,40 @@ def outside_tmp() -> Iterator[Path]:
         yield folder
 
 
+# ── 워커 구현 선택기 (M5u §4.1 · RW26) ─────────────────────────────────────────────────────
+
+#: 시험이 고를 워커 구현의 env. 없거나 비면 `python` — 오늘과 같다
+WORKER_IMPL_ENV = "RCM_TEST_WORKER_IMPL"
+#: 이 체크아웃이 돌릴 수 있는 구현. Rust 워커는 M5u PR4 가 더한다
+WORKER_IMPLS = ("python",)
+
+
+def worker_impl(environ=os.environ) -> str:
+    """`RCM_TEST_WORKER_IMPL` 의 구현. 고를 수 없는 값이면 `pytest.UsageError` — skip 하지 않고
+    세션을 오류로 끝낸다(조용히 Python 으로 물러나 통과하는 길을 막는다)."""
+    value = (environ.get(WORKER_IMPL_ENV) or "python").strip().lower()
+    if value in WORKER_IMPLS:
+        return value
+    if value == "rust":
+        raise pytest.UsageError(
+            f"{WORKER_IMPL_ENV}=rust needs the Rust worker, which arrives with M5u PR4 — "
+            "this checkout runs only the Python worker"
+        )
+    raise pytest.UsageError(
+        f"{WORKER_IMPL_ENV}={value!r}: expected one of {', '.join(WORKER_IMPLS)}"
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    worker_impl()
+
+
+@pytest.fixture(scope="session", name="worker_impl")
+def _worker_impl_fixture() -> str:
+    """선택한 워커 구현(`python`) — 골든 대조가 `rust_only_keys` 를 뺄지 정한다."""
+    return worker_impl()
+
 # ── cargo 가 없어 건너뛴 Rust 시험의 빨간 요약 줄 (M5u §4.6 · 결정 369) ─────────────────────
 
 #: `tests/rust_tool.py` 의 `SKIP_REASON` 첫머리. 여기서 `rust_tool` 을 들여오지 않는다 —

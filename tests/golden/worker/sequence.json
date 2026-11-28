@@ -1,0 +1,259 @@
+{
+ "about": "M5u RW10 / P3 MED2 \u2014 per scenario, what does not depend on time in the full recording (duplicates kept): `sessions` lists per worker session (first seen = s0) its register, capabilities, job phase, artifact PUT and finish requests in arrival order; `order` is the cross-session order of registers and finishes; `counts` counts per job POST phase, GET tree, PUT artifacts, POST finish. Heartbeat, claim, log, spec and whoami counts depend on time and are not here. Written by tools/worker_golden.py --record.",
+ "scenarios": {
+  "success": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=succeeded"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "failure": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=failed"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "cancel": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=cancelled"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "timeout": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=timed_out"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "artifacts": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 PUT artifacts",
+     "job 1 finish=succeeded"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "PUT artifacts": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "partition": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=cancelled"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "server_restart": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "capabilities",
+     "job 1 finish=cancelled"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "fencing": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=lost"
+    ],
+    [
+     "register",
+     "capabilities"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "register s1",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "dead_session_queue": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=failed"
+    ],
+    [
+     "register",
+     "capabilities"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0",
+    "register s1"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  },
+  "git_ref": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=succeeded"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "POST finish": 1
+    }
+   }
+  },
+  "irreversible": {
+   "sessions": [
+    [
+     "register",
+     "capabilities",
+     "job 1 phase=materializing",
+     "job 1 phase=executing",
+     "job 1 finish=succeeded"
+    ]
+   ],
+   "order": [
+    "register s0",
+    "job 1 finish s0"
+   ],
+   "counts": {
+    "1": {
+     "POST phase": 2,
+     "GET tree": 1,
+     "POST finish": 1
+    }
+   }
+  }
+ }
+}

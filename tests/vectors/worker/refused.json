@@ -1,0 +1,644 @@
+{
+ "about": "the worker's answer table: _JobSender._refused for report steps, RemoteWorker.register for the start, WorkerClient for 3xx (Python follows, F55; Rust does not, Q11 (a) + (a1))",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:1007-1094",
+  "src/remote_ci_monitor/remote_worker.py:2647-2696",
+  "src/remote_ci_monitor/client.py:688-707"
+ ],
+ "cases": [
+  {
+   "id": "fenced_live",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 409,
+    "body": {
+     "code": "session_fenced"
+    },
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [
+     "on_fenced",
+     "drop_reports"
+    ],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": []
+   }
+  },
+  {
+   "id": "fenced_dead_queue",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 409,
+    "body": {
+     "code": "session_fenced"
+    },
+    "dead": true,
+    "finish": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [
+     "drop_reports"
+    ],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": []
+   }
+  },
+  {
+   "id": "log_gap_resumes_at_expected",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 409,
+    "body": {
+     "code": "log_gap",
+     "expected_offset": 2
+    },
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 2,
+    "lines": []
+   }
+  },
+  {
+   "id": "not_registered_live_reregisters",
+   "input": {
+    "kind": "step",
+    "step": "heartbeat",
+    "status": 409,
+    "body": {
+     "code": "not_registered"
+    },
+    "dead": false
+   },
+   "expect": {
+    "proceed": false,
+    "calls": [
+     "reregister"
+    ],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": []
+   }
+  },
+  {
+   "id": "not_registered_dead_drops_queue",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 409,
+    "body": {
+     "code": "not_registered"
+    },
+    "dead": true,
+    "finish": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [
+     "drop_dead_queue"
+    ],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": []
+   }
+  },
+  {
+   "id": "protocol_required_halts",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 409,
+    "body": {
+     "code": "protocol_required"
+    },
+    "message": "worker protocol 2 required",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": true,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 log: worker protocol 2 required — keeping the report"
+    ]
+   }
+  },
+  {
+   "id": "job_closed_finish",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 409,
+    "body": {
+     "code": "job_closed",
+     "late_result_recorded": true
+    },
+    "message": "job closed",
+    "dead": false,
+    "finish": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [
+     "late_answer",
+     "closed_by_409"
+    ],
+    "halt": false,
+    "done": true,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 finish: server says job closed"
+    ]
+   }
+  },
+  {
+   "id": "old_409_without_code",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 409,
+    "body": {},
+    "message": "conflict",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": true,
+    "acked": 0,
+    "lines": [
+     "#7 log: server says conflict"
+    ]
+   }
+  },
+  {
+   "id": "dead_401_keeps_the_queue",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 401,
+    "body": {},
+    "message": "bad token",
+    "dead": true,
+    "finish": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": true,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "dead session dddddddd #7: bad token — keeping the queue on disk"
+    ]
+   }
+  },
+  {
+   "id": "other_4xx_dropped",
+   "input": {
+    "kind": "step",
+    "step": "phase",
+    "status": 400,
+    "body": {},
+    "message": "bad phase",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 phase: bad phase — dropped"
+    ]
+   }
+  },
+  {
+   "id": "413_dropped",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 413,
+    "body": {},
+    "message": "too large",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": true,
+    "acked": 0,
+    "lines": [
+     "#7 log: too large — dropped"
+    ]
+   }
+  },
+  {
+   "id": "503_backs_off",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 503,
+    "body": {
+     "code": "log_write_failed"
+    },
+    "message": "HTTP 503",
+    "dead": false
+   },
+   "expect": {
+    "proceed": false,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 log: HTTP 503 — retrying (1)"
+    ]
+   }
+  },
+  {
+   "id": "502_not_json_backs_off",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 502,
+    "body": {},
+    "message": "HTTP 200 with an answer that is not JSON",
+    "dead": false,
+    "finish": true
+   },
+   "expect": {
+    "proceed": false,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 finish: HTTP 200 with an answer that is not JSON — retrying (1)"
+    ]
+   }
+  },
+  {
+   "id": "connection_failure_backs_off",
+   "input": {
+    "kind": "step",
+    "step": "heartbeat",
+    "status": 0,
+    "body": {},
+    "message": "cannot reach the server",
+    "dead": false
+   },
+   "expect": {
+    "proceed": false,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 heartbeat: cannot reach the server — retrying (1)"
+    ]
+   }
+  },
+  {
+   "id": "register_401",
+   "input": {
+    "kind": "register",
+    "status": 401,
+    "message": "unauthorized"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "unauthorized — set RCM_WORKER_TOKEN"
+   }
+  },
+  {
+   "id": "register_403",
+   "input": {
+    "kind": "register",
+    "status": 403,
+    "message": "worker token required"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "worker token required (rcm token add NAME --worker on the server)"
+   }
+  },
+  {
+   "id": "register_pair_proof_required",
+   "input": {
+    "kind": "register",
+    "status": 403,
+    "body": {
+     "code": "pair_proof_required"
+    },
+    "message": "pairing proof required"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "pairing proof required (rcm token add NAME --worker on the server)"
+   }
+  },
+  {
+   "id": "register_pair_proof_invalid",
+   "input": {
+    "kind": "register",
+    "status": 403,
+    "body": {
+     "code": "pair_proof_invalid",
+     "reason": "bad_mac"
+    },
+    "message": "pairing proof invalid"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "pairing proof invalid (rcm token add NAME --worker on the server)"
+   }
+  },
+  {
+   "id": "register_pool_mismatch",
+   "input": {
+    "kind": "register",
+    "status": 409,
+    "body": {
+     "code": "pool_mismatch",
+     "bound_pool": "ios"
+    },
+    "message": "token is bound to pool ios"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "token is bound to pool ios"
+   }
+  },
+  {
+   "id": "register_protocol_required",
+   "input": {
+    "kind": "register",
+    "status": 409,
+    "body": {
+     "code": "protocol_required"
+    },
+    "message": "worker protocol 2 required"
+   },
+   "expect": {
+    "exit": 3,
+    "message": "worker protocol 2 required"
+   }
+  },
+  {
+   "id": "register_fenced",
+   "input": {
+    "kind": "register",
+    "status": 409,
+    "body": {
+     "code": "session_fenced"
+    },
+    "message": "fenced"
+   },
+   "expect": {
+    "exit": 0,
+    "message": "replaced by a newer worker process with the same token — stopping"
+   }
+  },
+  {
+   "id": "register_version_409_same",
+   "input": {
+    "kind": "register",
+    "status": 409,
+    "body": {
+     "server_version": null
+    },
+    "message": "version mismatch"
+   },
+   "expect": {
+    "exit": 2,
+    "message": "version mismatch"
+   }
+  },
+  {
+   "id": "redirect_post_301",
+   "input": {
+    "kind": "redirect",
+    "method": "POST",
+    "status": 301
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 301 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_post_302",
+   "input": {
+    "kind": "redirect",
+    "method": "POST",
+    "status": 302
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 302 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_post_303",
+   "input": {
+    "kind": "redirect",
+    "method": "POST",
+    "status": 303
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 303 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_post_307",
+   "input": {
+    "kind": "redirect",
+    "method": "POST",
+    "status": 307
+   },
+   "expect": {
+    "followed": false,
+    "auth_sent_to_location": false,
+    "error_status": 307
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 307 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_post_308",
+   "input": {
+    "kind": "redirect",
+    "method": "POST",
+    "status": 308
+   },
+   "expect": {
+    "followed": false,
+    "auth_sent_to_location": false,
+    "error_status": 308
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 308 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_get_301",
+   "input": {
+    "kind": "redirect",
+    "method": "GET",
+    "status": 301
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 301 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_get_302",
+   "input": {
+    "kind": "redirect",
+    "method": "GET",
+    "status": 302
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 302 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_get_303",
+   "input": {
+    "kind": "redirect",
+    "method": "GET",
+    "status": 303
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 303 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_get_307",
+   "input": {
+    "kind": "redirect",
+    "method": "GET",
+    "status": 307
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 307 — rcmw does not follow redirects; set server to the final URL"
+   }
+  },
+  {
+   "id": "redirect_get_308",
+   "input": {
+    "kind": "redirect",
+    "method": "GET",
+    "status": 308
+   },
+   "expect": {
+    "followed": true,
+    "auth_sent_to_location": true,
+    "error_status": null
+   },
+   "expect_rust": {
+    "followed": false,
+    "requests_to_location": 0,
+    "backoff": "like 5xx (1 s doubling to 30 s), the item is kept",
+    "log_once_a_minute": "server answered 308 — rcmw does not follow redirects; set server to the final URL"
+   }
+  }
+ ]
+}

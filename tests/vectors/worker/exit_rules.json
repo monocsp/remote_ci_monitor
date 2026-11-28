@@ -1,0 +1,187 @@
+{
+ "about": "RemoteWorker._result_outcome — the runner's result to (outcome, summary, summary_code, summary_args)",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:3392-3403"
+ ],
+ "cases": [
+  {
+   "id": "rc_zero",
+   "input": {
+    "rc": 0,
+    "cancelled": false,
+    "timed_out": false,
+    "lost": false,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "succeeded",
+    "summary": null,
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "rc_one",
+   "input": {
+    "rc": 1,
+    "cancelled": false,
+    "timed_out": false,
+    "lost": false,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "failed",
+    "summary": null,
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "signalled",
+   "input": {
+    "rc": -9,
+    "cancelled": false,
+    "timed_out": false,
+    "lost": false,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "failed",
+    "summary": null,
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "cancelled_beats_rc",
+   "input": {
+    "rc": 0,
+    "cancelled": true,
+    "timed_out": false,
+    "lost": false,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "cancelled",
+    "summary": null,
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "timed_out_seconds",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": true,
+    "lost": false,
+    "timeout_seconds": 3
+   },
+   "expect": {
+    "outcome": "timed_out",
+    "summary": "limit 3s",
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "timed_out_minutes",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": true,
+    "lost": false,
+    "timeout_seconds": 120
+   },
+   "expect": {
+    "outcome": "timed_out",
+    "summary": "limit 2m",
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "timed_out_hours",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": true,
+    "lost": false,
+    "timeout_seconds": 7200
+   },
+   "expect": {
+    "outcome": "timed_out",
+    "summary": "limit 2h",
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "timed_out_no_limit",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": true,
+    "lost": false,
+    "timeout_seconds": null
+   },
+   "expect": {
+    "outcome": "timed_out",
+    "summary": "limit",
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "lost_worker_stopped",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": false,
+    "lost": true,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "lost",
+    "summary": "worker stopped",
+    "summary_code": null,
+    "summary_args": null
+   }
+  },
+  {
+   "id": "lost_self_stopped",
+   "input": {
+    "rc": -15,
+    "cancelled": false,
+    "timed_out": false,
+    "lost": true,
+    "timeout_seconds": 60,
+    "self_stop_seconds": 565
+   },
+   "expect": {
+    "outcome": "lost",
+    "summary": "worker stopped the job itself after 565s without the server",
+    "summary_code": "worker_self_stopped",
+    "summary_args": {
+     "seconds": 565
+    }
+   }
+  },
+  {
+   "id": "lost_beats_cancelled",
+   "input": {
+    "rc": -15,
+    "cancelled": true,
+    "timed_out": true,
+    "lost": true,
+    "timeout_seconds": 60
+   },
+   "expect": {
+    "outcome": "lost",
+    "summary": "worker stopped",
+    "summary_code": null,
+    "summary_args": null
+   }
+  }
+ ]
+}
