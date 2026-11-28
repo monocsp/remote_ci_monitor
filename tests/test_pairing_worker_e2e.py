@@ -586,3 +586,262 @@ def test_pi39_d_a_j7_exit_at_start_leaves_last_terminal_and_exited(tmp_path, rec
         nonce = s.headers.get("X-RCM-Pair-Nonce")
         if nonce:
             assert nonce not in raw
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# CLI — A1 · A3 · A4 · A7 · A8 (PI3 · PI41), `rcm worker --check` 의 행, `rcm init worker`(PI42)
+# ════════════════════════════════════════════════════════════════════════════
+
+A1 = 'server = "auto" needs a paired worker'
+A7 = 'server = "auto" with a token needs a paired client'
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.chdir(tmp_path)
+    for var in ("XDG_CONFIG_HOME", "RCM_CONFIG", "RCM_SERVER", "RCM_TOKEN", "RCM_WORKER_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def mdns(monkeypatch):
+    from remote_ci_monitor import cli
+    from test_cli_discover import FakeDiscover
+
+    def use(*results) -> FakeDiscover:
+        fake = FakeDiscover(results)
+        monkeypatch.setattr(cli, "discover", fake)
+        return fake
+
+    return use
+
+
+def cli_run(capsys, argv: list[str]) -> tuple[int, str, str]:
+    from remote_ci_monitor import cli
+
+    try:
+        code = cli.main(argv)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 2
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+def toml(path, text: str):
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+def row_of(out: str, name: str) -> tuple[str, str] | None:
+    import re
+
+    m = re.search(rf"^(ok |FAIL|warn)  {re.escape(f'{name:<13}')} (.*)$", out, re.M)
+    return (m.group(1).strip(), m.group(2).strip()) if m else None
+
+
+def found_at(rec: Recorder, name: str = "macmini"):
+    from test_cli_discover import found
+
+    return found(name, "127.0.0.1", rec.httpd.server_address[1])
+
+
+@pytest.mark.parametrize("check", [False, True], ids=["worker", "worker--check"])
+def test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query(home, mdns, capsys, check):
+    fake = mdns()
+    cfg = toml(home / "worker.toml", 'server = "auto"\ntoken = "t-1"\n')
+    argv = ["worker", "--config", str(cfg), "--data", str(home / "wd")]
+    code, out, err = cli_run(capsys, argv + (["--check"] if check else []))
+    assert code == 2
+    assert A1 in err and "rcm setup --role worker --pair" in err
+    assert not fake.called  # 질의 0(A1 · A3)
+
+
+def test_pi3_b_unpaired_client_with_a_token_and_auto_is_refused_before_mdns(home, mdns, capsys):
+    fake = mdns()
+    cfg = toml(home / "client.toml", 'server = "auto"\ntoken = "t-1"\n')
+    code, out, err = cli_run(capsys, ["jobs", "--client-config", str(cfg)])
+    assert code == 2 and A7 in err, err
+    assert not fake.called
+
+
+def test_pi41_a8_tokenless_auto_client_still_discovers(home, mdns, capsys):
+    fake = mdns()
+    cfg = toml(home / "client.toml", 'server = "auto"\n')
+    cli_run(capsys, ["jobs", "--client-config", str(cfg)])
+    assert fake.called  # 오늘대로 찾는다(따라가기만 없다, 300)
+
+
+def worker_toml(home, coord: Coordinator, server: str) -> Any:
+    return toml(
+        home / "worker.toml",
+        f'server = "{server}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n',
+    )
+
+
+def test_pi1_a_worker_check_against_an_impostor_fails_identity_and_sends_no_token(
+    home, rec, coord, capsys
+):
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = worker_toml(home, coord, rec.url)
+    code, out, err = cli_run(
+        capsys, ["worker", "--check", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert code == 1
+    state, detail = row_of(out, "server identity")
+    assert state == "FAIL" and "could not prove it is the coordinator" in detail
+    assert row_of(out, "token") == ("warn", "— skipped: server not verified")
+    assert rec.with_authorization() == []
+    assert row_of(out, "worker state")[0] == "warn"  # 이 설정으로 돈 워커가 아직 없다
+
+
+def test_worker_check_against_the_real_coordinator_verifies_then_uses_the_token(
+    home, rec, coord, capsys
+):
+    real(rec, coord)
+    rec.routes[("GET", "/api/health")] = lambda r, s: jbody(200, {"ok": True, "version": "x"})
+    rec.routes[("GET", "/api/whoami")] = lambda r, s: jbody(200, {"name": "w1", "kind": "worker"})
+    rec.routes[("GET", "/worker/spec")] = spec_ok
+    cfg = worker_toml(home, coord, rec.url)
+    code, out, err = cli_run(
+        capsys, ["worker", "--check", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert row_of(out, "server identity")[0] == "ok", out + err
+    assert row_of(out, "token")[0] == "ok", out + err
+    assert rec.paths()[0] == "POST /pair/hello"
+
+
+def test_pi26_unpaired_worker_check_warns_not_paired(home, rec, capsys):
+    rec.routes[("GET", "/api/health")] = lambda r, s: jbody(200, {"ok": True, "version": "x"})
+    cfg = toml(home / "worker.toml", f'server = "{rec.url}"\ntoken = "t-1"\n')
+    code, out, err = cli_run(
+        capsys, ["worker", "--check", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    state, detail = row_of(out, "server identity")
+    assert state == "warn" and detail.startswith("not paired")
+    assert row_of(out, "worker state") is None
+
+
+def test_pi41_a4_paired_auto_check_with_only_an_impostor_fails_without_asking(
+    home, rec, coord, mdns, capsys, monkeypatch
+):
+    from remote_ci_monitor import doctor
+
+    monkeypatch.setattr(doctor, "ask", lambda q: pytest.fail("A4 does not ask"))
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    mdns(found_at(rec))
+    cfg = worker_toml(home, coord, "auto")
+    code, out, err = cli_run(
+        capsys, ["worker", "--check", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert code == 1
+    assert row_of(out, "server identity") == (
+        "FAIL",
+        "no server on this network proves this worker's identity",
+    )
+    assert rec.with_authorization() == []
+
+
+def test_pi41_a4_paired_auto_check_picks_the_proving_server_without_asking(
+    home, rec, coord, mdns, capsys, monkeypatch
+):
+    from remote_ci_monitor import doctor
+
+    monkeypatch.setattr(doctor, "ask", lambda q: pytest.fail("A4 does not ask"))
+    real(rec, coord)
+    mdns(found_at(rec))
+    cfg = worker_toml(home, coord, "auto")
+    code, out, err = cli_run(
+        capsys, ["worker", "--check", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert row_of(out, "server identity")[0] == "ok", out + err
+
+
+def test_pi24_c_paired_client_against_an_impostor_exits_2_before_sending_anything(
+    home, rec, coord, capsys
+):
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = toml(
+        home / "client.toml",
+        f'server = "{rec.url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n',
+    )
+    code, out, err = cli_run(capsys, ["jobs", "--client-config", str(cfg)])
+    assert code == 2, err
+    assert "could not prove it is the coordinator" in err and "nothing was sent" in err
+    assert set(rec.paths()) == {"POST /pair/hello"}
+    assert rec.with_authorization() == []
+
+
+def test_pi42_a_init_worker_says_pair_first_and_writes_the_unfinished_template(home, capsys, mdns):
+    fake = mdns()
+    path = home / "w.toml"
+    code, out, err = cli_run(capsys, ["init", "worker", "--path", str(path)])
+    assert code == 0 and out.strip() == str(path)
+    lines = err.splitlines()
+    assert lines[0] == (
+        "worker.toml is not finished: pair this machine first — on the coordinator: rcm pair"
+        " --worker; here: rcm setup --role worker --pair --server <URL it printed> --force"
+    )
+    assert lines[1] == (
+        "or write the coordinator's URL in server and use a token from rcm token add <name>"
+        " --worker (RCM_WORKER_TOKEN, or token in this file)"
+    )
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert 'server = "auto"' in path.read_text()
+    # (c) 그 파일 그대로 `rcm worker` — A1 · 종료 2 · 질의 0
+    code, out, err = cli_run(capsys, ["worker", "--config", str(path), "--data", str(home / "wd")])
+    assert code == 2 and A1 in err and not fake.called
+
+
+def test_pi42_b_template_and_example_are_the_same_bytes_and_say_pair_first():
+    from pathlib import Path
+
+    import remote_ci_monitor
+
+    tpl = Path(remote_ci_monitor.__file__).parent / "templates" / "worker.toml"
+    ex = Path(__file__).resolve().parents[1] / "examples" / "worker.toml"
+    assert tpl.read_bytes() == ex.read_bytes()
+    text = tpl.read_text()
+    assert text.startswith(
+        "# rcm worker configuration — another computer that runs jobs for the build machine.\n"
+        "# Pair first — it writes this file with the token and pair_secret:\n"
+        "#   on the coordinator:  rcm pair --worker [--pool P]\n"
+        "#   on this machine:     rcm setup --role worker --pair --server <URL rcm pair printed>\n"
+    )
+    assert "# paired workers only (rcm setup --pair); otherwise the coordinator's URL" in text
+    assert '# pair_secret = "…"' in text and "never by hand" in text
+
+
+def test_pi44_a_j2_after_something_was_sent_exits_3_not_2(rec, coord, capsys):
+    from remote_ci_monitor import cli
+
+    real(rec, coord)
+    rec.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {"ok": True})
+    client = rc.Client(rec.url, coord.token, pair=rc.PairGate(rec.url, coord.pair_secret))
+    client.get_json("/api/status")  # 무엇인가 보냈다(J1 뒤 제출)
+    rec.routes[("POST", "/pair/hello")] = impostor_hello  # 위장 서버가 그 URL 을 차지한다
+    client.pair.invalidate()
+    with pytest.raises(rc.PairUnverified) as ei:
+        client.get_json("/api/status")
+    assert cli._pair_client_fail(ei.value) == 3
+    assert cli.PAIR_AFTER_SEND in capsys.readouterr().err
+    assert len(rec.with_authorization()) == 1  # 위장 서버에는 토큰 0
+
+
+def test_rcm_check_of_a_paired_client_shows_server_identity_and_skips_token_rows(
+    home, rec, coord, capsys
+):
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = toml(
+        home / "client.toml",
+        f'server = "{rec.url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n',
+    )
+    code, out, err = cli_run(capsys, ["check", "--client-config", str(cfg)])
+    assert code == 1
+    assert row_of(out, "server identity")[0] == "FAIL"
+    assert row_of(out, "token") == ("warn", "— skipped: server not verified")
+    assert rec.with_authorization() == []

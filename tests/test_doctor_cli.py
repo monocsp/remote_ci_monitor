@@ -824,7 +824,12 @@ def worker_check(capsys, env: Path, srv: FakeRcm) -> tuple[int, list[str]]:
 
 
 def check_line(lines: list[str], name: str) -> str | None:
-    return next((ln for ln in lines if ln.split()[1:2] == [name]), None)
+    # 행은 `{mark}  {name:<13} {detail}` — 같은 폭으로 맞춰 `server` 가 `server identity` 행(M5t-c
+    # §4.6)에 걸리지 않게 한다
+    import re
+
+    pat = re.compile(rf"^\S+ +{re.escape(f'{name:<13}')} ")
+    return next((ln for ln in lines if pat.match(ln)), None)
 
 
 def test_td18_worker_check_keeps_its_rows_and_adds_a_missing_line(
@@ -887,37 +892,26 @@ def test_td18_the_missing_line_warns_when_it_cannot_count(env, srv, monkeypatch,
     assert code == 0, lines
 
 
-@pytest.mark.parametrize("tty,answer", [(False, None), (True, False)])
+@pytest.mark.parametrize("tty,answer", [(False, None), (True, False), (True, True)])
 def test_td28_worker_check_with_a_discovered_server_needs_a_person(
     env, srv, monkeypatch, capsys, tty, answer
 ):
-    """§4.7: 비TTY 에서 mDNS 로 찾은 서버를 확인받지 못한 `rcm worker --check` 는 종료 3 이다.
-    TTY 에서 사람이 거절해도 같다. 어느 쪽이든 서버에는 요청이 하나도 가지 않는다(TD10 과 같은
-    규칙 — 프로브 argv 는 그 서버가 정한다)."""
-    monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
-    monkeypatch.setattr(doctor, "is_tty", lambda: tty)
-    monkeypatch.setattr(doctor, "ask", lambda _q: answer)
-    monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
-    cfg = worker_toml(env, "auto")
-    code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
-    cap = capsys.readouterr()
-    assert code == 3, (cap.out, cap.err)
-    assert srv.requests == [], [(r.method, r.path) for r in srv.requests]
-    assert "macmini" in cap.err or srv.url in cap.err, cap.err
-
-
-def test_td28_worker_check_asks_and_goes_on_once_confirmed(env, srv, monkeypatch, capsys):
+    """M5t-c A3(F47 · 결정 283 · 315): 짝짓지 않은 `auto` 의 `rcm worker --check` 는 묻지도 찾지도
+    않고 종료 2 다. M5t-a TD28 의 「비TTY 3 · 거절 3 · 확인하면 이어 감」은 이 한 줄로 바뀌었다.
+    서버에는 요청이 하나도 가지 않는다."""
     monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     asked: list[str] = []
-    monkeypatch.setattr(doctor, "is_tty", lambda: True)
-    monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or True)
-    monkeypatch.setattr(cli, "discover", FakeDiscover((found("macmini", "127.0.0.1", srv.port),)))
+    monkeypatch.setattr(doctor, "is_tty", lambda: tty)
+    monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or answer)
+    fake = FakeDiscover((found("macmini", "127.0.0.1", srv.port),))
+    monkeypatch.setattr(cli, "discover", fake)
     cfg = worker_toml(env, "auto")
     code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
     cap = capsys.readouterr()
-    assert code == 0, (cap.out, cap.err)
-    assert asked and "macmini" in asked[0], asked
-    assert srv.calls("GET", "/worker/spec")
+    assert code == 2, (cap.out, cap.err)
+    assert 'server = "auto" needs a paired worker' in cap.err, cap.err
+    assert srv.requests == [], [(r.method, r.path) for r in srv.requests]
+    assert asked == [] and not fake.called
 
 
 # ── PR1(#266) 이 넘긴 것: recheck 의 skipped · eta --job 의 앞선 잡 ─────────────
@@ -4588,20 +4582,20 @@ def test_x_mdns_a_name_from_the_network_is_cleaned_before_the_question(
 
 @pytest.mark.parametrize("tty", [True, False], ids=["asked", "not-a-tty"])
 def test_x_mdns_worker_check_cleans_the_name_too(env, srv, monkeypatch, capsys, tty):
-    """`rcm worker --check` 도 같은 질문(`doctor.ask`)을 묻는다 — 같은 정리를 거친다."""
+    """M5t-c A3(F47): 짝짓지 않은 `auto` 의 `rcm worker --check` 는 찾지 않으므로 LAN 의 이름이
+    질문 · 찾기 줄에 올 자리가 없다 — 묻지 않고, 위장 이름은 어디에도 찍히지 않는다."""
     monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
     asked: list[str] = []
     monkeypatch.setattr(doctor, "is_tty", lambda: tty)
     monkeypatch.setattr(doctor, "ask", lambda q: asked.append(q) or False)
     monkeypatch.setattr(cli, "discover", FakeDiscover((found(IMPOSTOR, "127.0.0.1", srv.port),)))
     cfg = worker_toml(env, "auto")
-    cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
-    # 질문과 확인 줄만 본다 — `server: found …` 는 모든 명령의 찾기 줄이다(이 GAP 밖)
-    err = [ln for ln in capsys.readouterr().err.splitlines() if "found on this network" in ln]
-    said = asked + err
-    assert any("evil" in s for s in said), said
-    for line in said:
-        assert not any(c in line for c in "\x1b\r\n‮"), repr(line)
+    code = cli.main(["worker", "--check", "--config", str(cfg), "--data", str(env / "wd")])
+    cap = capsys.readouterr()
+    assert code == 2 and asked == []
+    assert "evil" not in cap.err + cap.out
+    for line in (cap.err + cap.out).splitlines():
+        assert not any(c in line for c in "\x1b\r‮"), repr(line)
 
 
 @pytest.mark.parametrize(

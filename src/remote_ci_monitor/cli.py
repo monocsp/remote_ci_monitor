@@ -496,14 +496,71 @@ def _discover_once(timeout: float) -> list[Any]:
     return _DISCOVERY
 
 
+#: M5t-c A1 — 짝짓지 않은 `auto` 워커(§4.3 `auto` 표). mDNS 질의 전에 종료 2
+A1_UNPAIRED_AUTO_WORKER = (
+    'server = "auto" needs a paired worker — pair it (rcm pair --worker on the coordinator, then '
+    "rcm setup --role worker --pair) or set server to the coordinator's URL"
+)
+#: M5t-c A7 — 토큰을 가진 짝짓지 않은 `auto` 클라이언트. mDNS 질의 전에 종료 2
+A7_UNPAIRED_AUTO_CLIENT = (
+    'server = "auto" with a token needs a paired client — pair it (rcm pair --client, then '
+    "rcm setup --role client --pair) or set server"
+)
+#: 짝지은 머신의 관문 — 같은 (서버, pair_id)는 한 프로세스에서 하나다(따라가기와 명령이 나눠 쓴다)
+_PAIR_GATES: dict[tuple[str, str], Any] = {}
+
+
+def _pair_gate_for(server: str, pair_secret: str) -> Any:
+    from remote_ci_monitor.client import PairGate
+
+    key = (server.rstrip("/"), pair_secret.split(":", 1)[0])
+    gate = _PAIR_GATES.get(key)
+    if gate is None:
+        gate = _PAIR_GATES[key] = PairGate(server, pair_secret)
+    return gate
+
+
+def _pick_proving(urls: list[str], pair_secret: str) -> tuple[str | None, str]:
+    """후보 최대 8개에 hello — J1 이 정확히 하나면 (그 URL, "one"), 아니면 (None, "none" ·
+    "ambiguous")(M5t-c A2 · A4 · A6 · A9, 결정 310). 사람에게 묻지 않는다 — hello 통과가 확인을
+    대신한다."""
+    from remote_ci_monitor.remote_worker import PAIR_DISCOVERY_MAX
+
+    proved: list[str] = []
+    for url in list(dict.fromkeys(u.rstrip("/") for u in urls if u))[:PAIR_DISCOVERY_MAX]:
+        if _pair_gate_for(url, pair_secret).hello_at(url).verdict == "ok":
+            proved.append(url)
+    if len(proved) == 1:
+        return proved[0], "one"
+    return None, "ambiguous" if proved else "none"
+
+
 def _resolve_server(cfg: Any, *, timeout: float = 1.5) -> Any:
     """서버 주소가 없으면 같은 네트워크에서 찾는다(M5c). 정확히 하나면 그것, 아니면 `ConfigError`.
-    찾은 서버는 `cfg.discovered` 에 남는다(`rcm check` 표시용)."""
+    찾은 서버는 `cfg.discovered` 에 남는다(`rcm check` 표시용).
+
+    M5t-c `auto` 표: 토큰이 있는 짝짓지 않은 설정은 찾기 전에 거절한다(A7). 짝지은 설정은 후보에
+    hello 해 J1 이 정확히 하나인 서버를 쓴다(A9). 토큰 없는 설정은 오늘대로 찾는다(A8)."""
     global _FOUND_SAID
     cfg.discovered = None
     if not cfg.wants_discovery:
         return cfg
+    pair_secret = getattr(cfg, "pair_secret", "") or ""
+    if getattr(cfg, "token", None) and not pair_secret:
+        raise ConfigError(A7_UNPAIRED_AUTO_CLIENT)  # mutcheck: legacy-auto-not-refused
     found = _discover_once(timeout)
+    if pair_secret:
+        url, how = _pick_proving([f.address for f in found], pair_secret)
+        if url is None:
+            raise ConfigError(
+                "several servers prove this machine's identity — a copied data_dir is not"
+                " supported (decision 289)"
+                if how == "ambiguous"
+                else "no server on this network proves this machine's identity — pass --server"
+            )
+        cfg.server = url
+        cfg.discovered = next((f for f in found if f.address.rstrip("/") == url), None)
+        return cfg
     if len(found) == 1:
         cfg.server = found[0].address
         cfg.discovered = found[0]
@@ -528,7 +585,47 @@ def _client(args: argparse.Namespace, *, need_token: bool = True) -> Client:
         raise SystemExit(_usage(NO_SERVER_HINT))
     if need_token and not cfg.token:
         raise SystemExit(_usage(_no_token_hint(cfg)))
-    return Client(cfg.server, cfg.token or None)
+    return _client_for(cfg)
+
+
+def _client_for(cfg: Any, **kw: Any) -> Client:
+    """설정의 서버와 토큰으로 만든 클라이언트. 짝지은 설정(`pair_secret`)이면 관문을 단다 —
+    토큰을 싣기 전에 hello 로 서버를 확인한다(M5t-c §4.3)."""
+    secret = getattr(cfg, "pair_secret", "") or ""
+    gate = _pair_gate_for(cfg.server, secret) if secret and cfg.token else None
+    return Client(cfg.server, cfg.token or None, pair=gate, **kw)
+
+
+#: 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때(V1-4 — 2 는 fail-open)
+PAIR_AFTER_SEND = "the job (or window) stays on the server; the result is unknown here"
+
+
+def _pair_client_fail(e: ClientError) -> int | None:
+    """짝지은 클라이언트의 J2 · J3(§4.3 「짝지은 클라이언트」). 아무것도 보내기 전이면 종료 2,
+    무엇인가 한 뒤면 3. J4 · J5 는 None — 오늘의 「닿지 못함」 길이다."""
+    from remote_ci_monitor.client import PairUnverified, client_hello_sentence
+
+    if not isinstance(e, PairUnverified) or e.hello.verdict not in ("mismatch", "refused_address"):
+        return None
+    if getattr(e, "after_send", False):  # mutcheck: client-after-submit-exits-2
+        _err(f"{e.message} — {PAIR_AFTER_SEND}")
+        return EXIT_UNKNOWN
+    _err(client_hello_sentence(e.hello))
+    return USAGE_EXIT
+
+
+def _identity_row(gate: Any) -> tuple[str, bool | None, str]:
+    """`server identity` 행(M5t-c §4.6) — 지금 한 hello 하나의 결과. J4 · J5 도 FAIL 이다(오늘의
+    「cannot reach」 FAIL 과 같은 무게, V2-4)."""
+    from remote_ci_monitor.client import hello_sentence
+
+    h = gate.hello()
+    if h.verdict == "ok":
+        return ("server identity", True, f"verified ({h.dialed})")
+    if h.verdict in ("mismatch", "refused_address"):
+        return ("server identity", False, hello_sentence(h))
+    what = str(h.status) if h.status else "no answer"
+    return ("server identity", False, f"cannot verify the server at {h.dialed} ({what})")
 
 
 def _usage(msg: str) -> int:
@@ -538,6 +635,9 @@ def _usage(msg: str) -> int:
 
 def _client_fail(client: Client, what: str, e: ClientError) -> int:
     """읽기 명령의 실패 문구. 조용한 3 은 없다(사용자 검사 U2.9)."""
+    paired = _pair_client_fail(e)
+    if paired is not None:
+        return paired
     if e.status == 401 and "read access" in e.message:
         _err(f"{what}: read access denied — this server needs a token for reads (RCM_TOKEN)")
         return USAGE_EXIT
@@ -2132,7 +2232,7 @@ def _shelf_get_client(args: argparse.Namespace, server: str | None) -> Client:
     if server is None:
         if not mine:
             raise SystemExit(_usage(NO_SERVER_HINT))
-        return Client(mine, cfg.token or None, follow_redirects=False)
+        return _client_for(cfg, follow_redirects=False)
     token = cfg.token if mine and mine.lower() == server.lower() else None
     return Client(server, token or None, follow_redirects=False)
 
@@ -3940,6 +4040,17 @@ def _init_worker_service(args: argparse.Namespace, config: Path) -> int:
     return 0
 
 
+#: `rcm init worker` 의 stderr 두 줄(M5t-c §4.6 · 결정 316)
+INIT_WORKER_PAIR_FIRST = (
+    "worker.toml is not finished: pair this machine first — on the coordinator: rcm pair --worker;"
+    " here: rcm setup --role worker --pair --server <URL it printed> --force"
+)
+INIT_WORKER_WITHOUT_PAIRING = (
+    "or write the coordinator's URL in server and use a token from rcm token add <name> --worker"
+    " (RCM_WORKER_TOKEN, or token in this file)"
+)
+
+
 def cmd_init_worker(args: argparse.Namespace) -> int:
     """`rcm init worker` — 패키지 템플릿으로 `~/.config/rcm/worker.toml`(600)을 쓴다(§9)."""
     path = (
@@ -3975,10 +4086,9 @@ def cmd_init_worker(args: argparse.Namespace) -> int:
     except OSError as e:
         return _usage(f"cannot write {path}: {e.strerror or e}")
     print(path, flush=True)
-    _info(
-        "next: get a token on the server with `rcm token add <name> --worker`, then "
-        f"`RCM_WORKER_TOKEN=<token> rcm worker --check --config {path}`"
-    )
+    # 316 — 이 파일은 미완성 틀이다. 짝짓는 길이 먼저, 짝짓지 않는 길이 둘째 줄이다
+    _info(INIT_WORKER_PAIR_FIRST)
+    _info(INIT_WORKER_WITHOUT_PAIRING)
     _info(f'pool = "{pool}" — presets with that pool, and any-capable presets, can run here')
     _info("then: `rcm init worker --service-file <path>` writes a service file that runs it")
     return 0
@@ -4600,12 +4710,21 @@ def cmd_check(args: argparse.Namespace) -> int:
             cfg = None
     if cfg is not None:
         if cfg.server:
-            client = Client(cfg.server, cfg.token or None)
+            client = _client_for(cfg)
         else:
             rows.append(("server", False, NO_SERVER_HINT))
     #: 서버가 보낸 health. 아래 `service preset tools` 행이 이걸 읽는다 — 서버에 못 닿았으면
     #: 빈 채로 남고 그 행은 그려지지 않는다.
     health_body: dict[str, Any] = {}
+    if client is not None and client.pair is not None:
+        # 짝지은 클라이언트만(M5t-c §4.6) — 지금 한 hello 의 결과. J1 이 아니면 토큰 행은
+        # 보내지 않는다
+        identity = _identity_row(client.pair)
+        rows.append(identity)
+        if identity[1] is not True:
+            for name in ("server", "token", "presets"):
+                rows.append((name, None, "— skipped: server not verified"))
+            client = None
     if client is not None and cfg is not None:
         # 따라간 자식은 찾은 주소를 RCM_SERVER 로 받는다 — BOOT 가 남긴 발견 표시로 꼬리표를 잇는다
         # (M5q §14 A질문12)
@@ -4764,10 +4883,19 @@ def _worker_config(args: argparse.Namespace):
             _info(f"config: {default}")
     cfg = load_worker_config(path, overrides=overrides)
     if cfg.wants_discovery:
+        if not cfg.pair_secret:
+            # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)
+            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)  # mutcheck: unpaired-auto-worker-discovers
         handed = _found_server_from_boot()
-        cfg.server = handed or _pick_worker_server(cfg)
+        if handed:
+            cfg.server = handed
         cfg.discovered_server = True  # type: ignore[attr-defined]
     return cfg
+
+
+def _paired_candidates(timeout: float = 1.5) -> list[str]:
+    """짝지은 `auto` 의 후보 URL — mDNS 로 찾은 서버들(hello 는 부르는 쪽이 한다)."""
+    return [f.address for f in discover(timeout=timeout)]
 
 
 def _found_server_from_boot() -> str | None:
@@ -4949,28 +5077,42 @@ def cmd_worker(args: argparse.Namespace) -> int:
             "no worker token: set RCM_WORKER_TOKEN (create one on the server with "
             "`rcm token add NAME --worker`)"
         )
-    client = WorkerClient(cfg.server, cfg.token)
+    paired = bool(cfg.pair_secret)
+    discovered = bool(getattr(cfg, "discovered_server", False))
     if getattr(args, "check", False):
-        if getattr(cfg, "discovered_server", False) and not _confirm_found_server(cfg.server):
+        if paired and cfg.wants_discovery:
+            # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
+            url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
+            if url is None:
+                return _worker_check(cfg, None, identity_fail=how)
+            cfg.server = url
+        elif discovered and not paired and not _confirm_found_server(cfg.server):
             return EXIT_UNKNOWN
+        client = WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None)
         return _worker_check(cfg, client)
     following = bool(getattr(args, "follow_enabled", False))
+    worker = RemoteWorker(
+        cfg,
+        client=None if cfg.wants_discovery else _worker_client(cfg),
+        once=bool(getattr(args, "once", False)),
+        discover=_paired_candidates if paired and discovered else None,
+    )
+    if paired and cfg.wants_discovery:
+        # A2 — 따라가기 ① 앞에서 hello 를 통과한 서버를 찾는다. 0개 · 둘 이상이면 물러서며 다시
+        try:
+            worker.find_paired_server()
+        except WorkerExit as e:
+            return e.code
+        cfg.server = worker.client.server
+    # 따라가기 ① 의 health · wheel 요청도 관문 뒤다(F19 여섯째 자리, PI2)
+    follow.set_pair_gate(getattr(worker, "pair", None))
     state = None
     if following:
         try:
             state = _worker_follow_start(args, cfg)
         except ConfigError as e:
             return _usage(str(e))
-    follows, tail = _worker_follow_policy(state)
-    rediscover = _worker_rediscover(cfg) if getattr(cfg, "discovered_server", False) else None
-    worker = RemoteWorker(
-        cfg,
-        client=client,
-        once=bool(getattr(args, "once", False)),
-        rediscover=rediscover,
-        follows=follows,
-        follow_tail=tail,
-    )
+    worker.follows, worker.follow_tail = _worker_follow_policy(state)
 
     def _stop(signum: int, _frame: Any) -> None:
         # `stopping` 이 아니라 `signalled` 로 두 번째 신호를 가린다 — 드레인 끝에 `run()` 이 켠
@@ -5006,6 +5148,12 @@ def cmd_worker(args: argparse.Namespace) -> int:
         f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"
     )
     return _worker_exec_installed(args, worker, code)
+
+
+def _worker_client(cfg: Any) -> Any:
+    from remote_ci_monitor.client import WorkerClient
+
+    return WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None)
 
 
 def _worker_follow_policy(state: Any) -> tuple[bool, str | None]:
@@ -5125,11 +5273,59 @@ def _ls_remote_problem(
     return "unreachable: " + reason[:80]
 
 
-def _worker_check(cfg: Any, client: Any) -> int:
-    """`rcm worker --check` — 서버 · 토큰(kind worker) · 풀 · repos 를 표로."""
+#: `--check` 의 A4 — 후보 hello 가 J1 하나가 아니면 그 문장(§4.3 `auto` 표)
+_A4_TEXT = {
+    "none": "no server on this network proves this worker's identity",
+    "ambiguous": "several servers prove this worker's identity — a copied data_dir is not"
+    " supported (decision 289)",
+}
+#: 서버를 확인하지 못해 토큰을 보내지 않은 행
+NOT_VERIFIED = "— skipped: server not verified"
+
+
+def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
+    """`worker state` 행 — 도는 워커가 남긴 상태 파일을 읽는 표(§4.3)로 본다."""
+    from remote_ci_monitor import pair_state
+
+    status, doc = pair_state.read_pair_state(cfg.data_path, cfg.pair_id)
+    alive = pair_state.writer_alive(doc) if doc is not None else False
+    j = pair_state.judge_read(status, doc, datetime.now(UTC), alive=alive)
+    return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
+
+
+def _worker_check(cfg: Any, client: Any, *, identity_fail: str | None = None) -> int:
+    """`rcm worker --check` — 서버 · 토큰(kind worker) · 풀 · repos 를 표로.
+
+    python 행 다음에 `server identity` 행이 온다(M5t-c §4.6). 짝지은 설정은 hello 하나를 하고,
+    J1 이 아니면 토큰을 쓰는 행(server · token · fingerprint · presets)을 건너뛴다 — 토큰은 나가지
+    않는다. 그다음 `worker state` 행(상태 파일)이다. 짝짓지 않은 설정은 warn 한 줄이다."""
     from remote_ci_monitor.client import ClientError
 
     rows: list[tuple[str, bool | None, str]] = [python_row()]
+    verified = True
+    if cfg.pair_secret:
+        if identity_fail is not None or client is None:
+            rows.append(("server identity", False, _A4_TEXT.get(identity_fail or "", "—")))
+        else:
+            rows.append(_identity_row(client.pair))
+        verified = rows[-1][1] is True
+        rows.append(_worker_state_row(cfg))
+    else:
+        rows.append(
+            (
+                "server identity",
+                None,
+                "not paired — this worker cannot tell this server from another machine; pair it"
+                " with rcm pair",
+            )
+        )
+    if not verified:
+        rows.extend((name, None, NOT_VERIFIED) for name in ("server", "token", "presets"))
+        rows.append(("pool", True, f"{cfg.pool} · lanes {cfg.lanes}"))
+        for name, ok, detail in rows:
+            mark = "ok " if ok else ("warn" if ok is None else "FAIL")
+            print(f"{mark}  {name:<13} {detail}")
+        return 1
     health: dict[str, Any] | None = None
     not_rcm = "the answer is not rcm's JSON object — check the URL and port"
     try:
@@ -5165,7 +5361,18 @@ def _worker_check(cfg: Any, client: Any) -> int:
     except TypeError as e:
         rows.append(("token", False, str(e)))
     except ClientError as e:
-        rows.append(("token", False, e.message if e.status else f"cannot reach {client.server}"))
+        if e.status == 401 and e.reject_verified is not None:
+            # 짝지은 워커: 거절의 MAC 이 검증됐나(§4.6)
+            why = (
+                "the coordinator rejected this token (revoked)"
+                if e.reject_verified
+                else "401 without proof from the coordinator"
+            )
+            rows.append(("token", False, why))
+        else:
+            rows.append(
+                ("token", False, e.message if e.status else f"cannot reach {client.server}")
+            )
     rows.append(("pool", True, f"{cfg.pool} · lanes {cfg.lanes}"))
     if cfg.repos:
         git_row, git = _git_tool_row()
@@ -6178,6 +6385,19 @@ def _follow_first(execve: Any) -> int | None:
         return None  # 명령이 오늘의 문장으로 말한다(§2.1 의 4)
     if not cfg.server:
         return None
+    if cfg.pair_secret and cfg.token:
+        # 짝지은 클라이언트는 health · wheel 요청도 hello 뒤다(F19 여섯째 자리, PI2)
+        follow.set_pair_gate(_pair_gate_for(cfg.server, cfg.pair_secret))
+    elif wanted:  # mutcheck: tokenless-auto-client-follows
+        # 토큰 없는 `auto` 는 찾기는 해도 따라가지 않는다(A8 · 결정 300) — 검증된 pair_secret 이
+        # 없으면 찾은 서버의 wheel 을 실행하지 않는다. 버전이 달라 따라갔을 자리면 한 줄 남긴다
+        seen = getattr(getattr(cfg, "discovered", None), "version", None)
+        if seen and seen != __version__:
+            _err(
+                f"rcm: not following v{follow.clean(seen)} of the server found on this network —"
+                " only a paired client runs a client from a discovered server (rcm pair --client)"
+            )
+        return None
     follow.maybe_follow(
         argv,
         setting=setting,
@@ -6202,7 +6422,9 @@ def main(argv: list[str] | None = None) -> int:
 def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.execve) -> int:
     global _DISCOVERY, _FOUND_SAID
     _DISCOVERY, _FOUND_SAID = None, False
+    _PAIR_GATES.clear()
     follow._set_state(None)
+    follow.set_pair_gate(None)
     if follow_enabled:
         try:
             code = _follow_first(execve)
@@ -6232,6 +6454,9 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
         _err("interrupted")
         return 130
     except ClientError as e:
+        paired = _pair_client_fail(e)
+        if paired is not None:
+            return paired
         _err(e.message)
         return EXIT_UNKNOWN
     except sqlite3.Error as e:

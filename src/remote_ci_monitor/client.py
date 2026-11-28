@@ -248,6 +248,26 @@ def hello_sentence(h: Hello) -> str:
     return f"cannot verify the server at {d} yet ({what}) — not sending the token, retrying"
 
 
+def client_hello_sentence(h: Hello) -> str:
+    """짝지은 클라이언트가 아무것도 보내기 전의 J2 · J3 문장(§4.3 「짝지은 클라이언트」) —
+    워커 문장과 같은 뜻이고 끝이 「nothing was sent」다."""
+    d = h.dialed
+    if h.verdict == "mismatch":
+        return (
+            f"server at {d} could not prove it is the coordinator this machine was paired with —"
+            " another machine may hold this address, or the coordinator's pair.key was reset"
+            " (then pair again: rcm pair --client on the coordinator, then rcm setup --role client"
+            " --pair); nothing was sent"
+        )
+    if h.verdict == "refused_address":
+        return (
+            f"the coordinator does not answer to {d} — use the URL rcm pair printed, or set"
+            " public_url on the coordinator; nothing was sent"
+        )
+    what = str(h.status) if h.status else "no answer"
+    return f"cannot verify the server at {d} ({what}) — nothing was sent"
+
+
 class PairUnverified(ClientError):
     """짝지은 머신이 서버를 확인하지 못해 토큰 요청을 보내지 않았다(J2~J5). 상태 0 이다 — 부르는
     쪽의 「못 닿음」 길(재시도)로 간다. 토큰은 나가지 않았다."""
@@ -255,6 +275,9 @@ class PairUnverified(ClientError):
     def __init__(self, hello: Hello):
         super().__init__(0, hello_sentence(hello))
         self.hello = hello
+        #: 이 클라이언트가 앞서 토큰 요청 하나를 끝냈나(V1-4 — 「무엇인가 한 뒤」면 3). 짝지은
+        #: 클라이언트(`Client._auth`)가 단다
+        self.after_send = False
 
 
 class PairClosed(ClientError):
@@ -974,6 +997,8 @@ class Client:
         self.follow_redirects = follow_redirects
         #: 짝지은 머신의 신원 관문(M5t-c §4.3). 있으면 토큰 요청은 관문 · nonce · 리디렉트 안 따름
         self.pair = pair
+        #: 요청 하나가 답을 받았다 — 그 뒤의 J2 · J3 은 「무엇인가 한 뒤」다(V1-4)
+        self.sent = False
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
         # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
@@ -998,7 +1023,11 @@ class Client:
             return None
         nonce = None
         if self.pair is not None:
-            self.pair.ensure()
+            try:
+                self.pair.ensure()
+            except PairUnverified as e:
+                e.after_send = self.sent
+                raise
             nonce = secrets.token_hex(32)  # mutcheck: reject-nonce-not-fresh
             headers[NONCE_HEADER] = nonce
         headers["Authorization"] = f"Bearer {self.token}"
@@ -1070,8 +1099,11 @@ class Client:
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with self._open(req, timeout=timeout or self.timeout) as resp:
-                return resp.status, dict(resp.headers), resp.read()
+                out = resp.status, dict(resp.headers), resp.read()
+            self.sent = True
+            return out
         except urllib.error.HTTPError as e:
+            self.sent = True
             raise self._http_error(e, method, req, nonce, body) from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise self._unreachable(e) from e

@@ -136,7 +136,7 @@ def row(out: str, name: str) -> tuple[str, str] | None:
 
     형식은 cmd_check 의 `{ok |FAIL|warn}  {name:<13} {detail}`.
     """
-    m = re.search(rf"^(ok |FAIL|warn)  {re.escape(name)} +(.*)$", out, re.M)
+    m = re.search(rf"^(ok |FAIL|warn)  {re.escape(f'{name:<13}')} (.*)$", out, re.M)
     return (m.group(1).strip(), m.group(2).strip()) if m else None
 
 
@@ -344,16 +344,16 @@ def test_client_toml_server_skips_discovery(srv, home, fake, monkeypatch, capsys
 
 
 def test_client_toml_auto_forces_discovery(srv, home, fake, monkeypatch, capsys):
-    monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
+    # M5t-c A8(F47): 토큰 없는 `auto` 는 오늘대로 찾는다. 토큰이 있으면 A7 로 거절된다(아래)
     client_toml(home, 'server = "auto"\n')
     rec = fake(found("macmini", "127.0.0.1", srv.port))
     code, out, err = run(capsys, ["check"])
-    assert code == 0, out + err
     assert row(out, "server") is not None, out
     status, detail = row(out, "server")
     assert status == "ok", out
     assert detail.startswith(f"http://127.0.0.1:{srv.port}"), detail
     assert detail.endswith("(found on this network)"), detail
+    assert row(out, "token")[0] == "FAIL", out  # 토큰이 없다 — 오늘의 행
     assert rec.called
 
 
@@ -400,17 +400,14 @@ def test_no_discovered_server_keeps_the_no_server_hint_and_adds_the_network_sent
 def test_check_shows_the_discovered_server_as_found_on_this_network(
     srv, home, fake, monkeypatch, capsys
 ):
+    # M5t-c A7(F47 · 결정 285): 토큰을 가진 짝짓지 않은 클라이언트의 `auto` 는 찾기 전에 거절한다
     monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
     rec = fake(found("macmini", "127.0.0.1", srv.port))
     code, out, err = run(capsys, ["check"])
-    assert code == 0, out + err
-    assert row(out, "server") is not None, out
+    assert code == 1, out + err
     status, detail = row(out, "server")
-    assert status == "ok", out
-    assert detail.startswith(f"http://127.0.0.1:{srv.port}"), detail
-    assert detail.endswith("(found on this network)"), detail
-    assert row(out, "token") == ("ok", "alice-laptop"), out  # 나머지 행은 그대로
-    assert len(rec.calls) == 1  # 한 번만 찾는다
+    assert status == "FAIL" and 'server = "auto" with a token needs a paired client' in detail
+    assert not rec.called  # 질의 0
 
 
 def test_check_with_several_discovered_servers_fails_the_server_row_and_names_them(
