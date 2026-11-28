@@ -83,6 +83,14 @@ of a key bumps that number and is listed here.
   `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ. The test run's
   summary shows the Rust build times, the binary size and the cargo test count.
   ([#297](https://github.com/monocsp/remote_ci_monitor/pull/297))
+- **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
+  Rust worker will run jobs with: the job runner (a fresh environment built like the Python
+  runner's, a new session and process group, an empty signal mask, no inherited descriptors,
+  timeouts, cancels and the `rcmw supervise` wrap for irreversible jobs), tool lookup with the
+  Command Line Tools rule, process identity, the session folder lock, owner and orphan checks,
+  and the report queue and log pieces. They read and write the same session files as the
+  Python worker, byte for byte, so either worker can pick up the other's folder. Nothing runs
+  them yet (`rcmw run` comes next); the Python worker is unchanged and no crate was added.
 
 ## [0.12.0] - 2026-11-27
 
