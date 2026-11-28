@@ -10553,6 +10553,183 @@ MUTANTS = (
             "tests/test_setup_pair.py::test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr",
         ),
     ),
+    # ── M5t-c PR4 P6 1라운드 — P5 엣지 감사 G1~G7 · P3 2라운드 LOW ──
+    Mutant(
+        # `--pair` 의 설정을 제자리에 쓴다(임시 파일 없이 O_TRUNC) — 쓰다 실패하면 옛 설정이
+        # 사라진다(P5 G1)
+        name="setup-pair-write-in-place",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")\n'
+            "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)\n"
+        ),
+        new="    tmp = path\n    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway",
+        ),
+    ),
+    Mutant(
+        # 재시작 줄을 주소 확인이 통과했을 때만 찍는다 — 도는 워커가 옛 토큰을 쥔 채 남는다(P5 G2)
+        name="setup-restart-line-only-on-success",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '        if job.replaced and job.kind == "worker":  '
+            "# mutcheck: setup-restart-line-only-on-success\n"
+        ),
+        new='        if job.replaced and job.kind == "worker" and job.problem is None:\n',
+        tests=(
+            "tests/test_setup_pair.py::test_g2_force_with_a_failed_address_check_still_says_restart_the_worker",
+        ),
+    ),
+    Mutant(
+        # 주소 확인 중의 Ctrl-C 를 통과로 센다 — 종료 0 과 성공 줄(P5 G3)
+        name="setup-address-check-interrupt-passes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            plan.pair.problem = f"saved {plan.config}, but the address check was '
+            'interrupted"\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # 주소 확인 중의 예기치 않은 예외를 통과로 센다 — 종료 0 과 성공 줄(P5 G3)
+        name="setup-address-check-crash-passes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            plan.pair.problem = f"saved {plan.config}, but the address check failed: '
+            '{_one_line(e)}"\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # SIGTERM · SIGHUP 처리기가 KeyboardInterrupt 로 바꾸지 않는다 — 창이 수명까지 열린다
+        # (P5 G4)
+        name="pair-signal-not-cancelled",
+        path="src/remote_ci_monitor/cli.py",
+        old="        raise KeyboardInterrupt  # mutcheck: pair-signal-not-cancelled\n",
+        new="        return None\n",
+        tests=(
+            "tests/test_cli_pair.py::test_g4_a_signal_while_waiting_cancels_its_own_window_like_ctrl_c",
+        ),
+    ),
+    Mutant(
+        # 닫힌 stdout 의 BrokenPipeError 가 traceback 으로 새고 창이 열린 채 남는다(P5 G4)
+        name="pair-stdout-closed-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except BrokenPipeError:  # mutcheck: pair-stdout-closed-escapes\n",
+        new="    except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_g4_a_closed_stdout_cancels_its_own_window_without_a_traceback",
+            "tests/test_cli_pair.py::test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_cancel",
+        ),
+    ),
+    Mutant(
+        # 기다리는 중 남이 취소한 창이 자기 문장 없이 일반 줄로 끝난다(P5 G5)
+        name="pair-closed-cancelled-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old='    elif reason == "cancelled":\n',
+        new='    elif reason == "cancelled-by-nobody":\n',
+        tests=(
+            "tests/test_cli_pair.py::test_g5_another_admins_cancel_while_waiting_is_exit_1_with_its_sentence",
+        ),
+    ),
+    Mutant(
+        # 저장 실패(`pair_failed`)로 닫힌 창이 자기 문장 없이 일반 줄로 끝난다(P5 G5)
+        name="pair-closed-pair-failed-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old='    elif reason == "pair_failed":\n',
+        new='    elif reason == "pair-failed-never":\n',
+        tests=(
+            "tests/test_cli_pair.py::test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence",
+        ),
+    ),
+    Mutant(
+        # 설정 경로의 심볼릭 링크를 보지 않는다 — 링크가 일반 파일이 되고 대상에 옛 토큰이
+        # 남는다(P5 G6)
+        name="setup-pair-writes-over-a-link",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        _refuse_symlinked_pair_config(plan)  "
+            "# mutcheck: setup-pair-writes-over-a-link\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_setup_pair.py::test_g6_a_config_path_that_is_a_symlink_is_refused_before_the_code_is_read",
+            "tests/test_setup_pair.py::test_g6_a_dangling_symlink_is_refused_too",
+        ),
+    ),
+    Mutant(
+        # 검증된 답을 받은 뒤의 Ctrl-C 가 폐기할 토큰 이름을 말하지 않는다(P5 G7)
+        name="setup-interrupt-after-exchange-no-revoke",
+        path="src/remote_ci_monitor/setup.py",
+        old='        _say(world, f"\\nrcm: interrupted — {_after(plan, False)}")\n',
+        new='        _say(world, f"\\nrcm: interrupted — {_left(plan)}")\n',
+        tests=(
+            "tests/test_setup_pair.py::test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke",
+        ),
+    ),
+    Mutant(
+        # `Planned` 의 repr 이 쓸 설정 바이트(토큰 · pair_secret)를 싣는다(P3 2라운드)
+        name="planned-repr-shows-config",
+        path="src/remote_ci_monitor/setup.py",
+        old="    data: bytes = field(repr=False)  # mutcheck: planned-repr-shows-config\n",
+        new="    data: bytes\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 의 취소가 JSON 이 아닌 2xx 를 받으면 ValueError 가 traceback 으로 샌다(P3 2라운드)
+        name="pair-cancel-not-json",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    except (KeyboardInterrupt, ValueError, RecursionError):  "
+            "# mutcheck: pair-cancel-not-json\n"
+        ),
+        new="    except (KeyboardInterrupt, RecursionError):\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_ctrl_c_whose_cancel_is_answered_with_html_says_when_the_window_closes",
+        ),
+    ),
+    Mutant(
+        # `rcm pair --cancel` 이 JSON 이 아닌 2xx 를 받으면 ValueError 가 traceback 으로 샌다
+        # (P3 2라운드)
+        name="pair-cancel-only-not-json",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    except (ValueError, RecursionError):\n"
+            "        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다"
+            "(사용법, P3 1라운드 1)\n"
+        ),
+        new=(
+            "    except RecursionError:\n"
+            "        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다"
+            "(사용법, P3 1라운드 1)\n"
+        ),
+        tests=("tests/test_cli_pair.py::test_p3r1_1_cancel_only_answered_200_html_is_exit_2",),
+    ),
+    Mutant(
+        # TLS 오류를 늘 「보내기 전」 으로 센다 — 보내는 중의 SSLEOFError 가 「nothing was sent」
+        # 가 된다(P3 2라운드)
+        name="setup-ssl-error-always-not-sent",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        return _tls_handshake_failed(reason)  "
+            "# mutcheck: setup-ssl-error-always-not-sent\n"
+        ),
+        new="        return True\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r2_only_a_tls_handshake_failure_counts_as_not_sent",
+            "tests/test_setup_pair.py::test_p3r2_a_tls_eof_while_sending_the_exchange_says_a_token_may_be_issued",
+            "tests/test_cli_pair.py::test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open",
+        ),
+    ),
 )
 
 

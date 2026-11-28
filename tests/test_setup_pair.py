@@ -1013,6 +1013,7 @@ def test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway(rec, coord, cf
     monkeypatch.undo()
     err = fake.err.getvalue()
     assert "rcm token revoke build-01" in err, err
+    assert path.is_file(), files_under(cfg)  # 제자리 쓰기는 실패한 뒤 파일째 지운다
     assert path.read_text() == OLD_CONFIG
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert files_under(cfg) == ["worker.toml"]
