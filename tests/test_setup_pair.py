@@ -1110,3 +1110,46 @@ def test_g6_a_dangling_symlink_is_refused_too(rec, coord, cfg, tmp_path):
     assert go(fake, *worker(rec.url)) == 1, fake.text
     assert f"{link} is a symbolic link to" in fake.err.getvalue(), fake.err.getvalue()
     assert link.is_symlink() and rec.seen == []
+
+
+REVOKE_HINT = (
+    "interrupted — nothing was written; issued as 'build-01' but not saved — on the coordinator: "
+    "rcm token revoke build-01, then open a new window"
+)
+
+
+@pytest.mark.parametrize("where", ["after-the-answer", "before-the-write", "during-the-write"])
+def test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke(
+    rec, coord, cfg, monkeypatch, where
+):
+    """G7 · 변이 `setup-interrupt-after-exchange-no-revoke`: 검사를 통과한 답을 받은 뒤 · 쓰기 전 ·
+    쓰는 중의 Ctrl-C 는 종료 130 이고 「issued as '<name>' but not saved — … rcm token revoke
+    <name>」 을 말한다. 파일은 없고 값은 새지 않는다."""
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    if where == "after-the-answer":
+        monkeypatch.setattr(setup, "_paired_config", interrupted)
+    elif where == "during-the-write":
+        monkeypatch.setattr(setup, "write_synced", interrupted)
+    else:
+        real = setup._check_production
+        calls: list[int] = []
+
+        def second_call_interrupted(*a: Any, **k: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 2:  # 쓰기 직전의 두 번째 검사
+                raise KeyboardInterrupt
+            return real(*a, **k)
+
+        monkeypatch.setattr(setup, "_check_production", second_call_interrupted)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url)) == 130, fake.text
+    err = fake.err.getvalue()
+    assert REVOKE_HINT in err, err
+    assert rec.paths() == ["POST /pair/exchange"]
+    assert files_under(cfg) == []
+    no_secret_in(fake.text, *code_forms(code), coord.token, coord.pair_secret)
