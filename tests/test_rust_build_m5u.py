@@ -9,6 +9,7 @@ rcm/ci 는 pytest 안에서 cargo 를 돌린다(결정 369 · Q7 (a)). 이 모�
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import re
@@ -269,6 +270,31 @@ def test_rw30_require_rust_turns_a_missing_cargo_into_a_collection_error(tmp_pat
     out = _pytest_without_cargo(tmp_path, **{rust_tool.REQUIRE_ENV: "1"})
     assert out.returncode != 0, out.stdout[-2000:]
     assert "RustRequired" in out.stdout and "skipped" not in out.stdout, out.stdout[-2000:]
+
+
+#: 시험 본문에 이 글이 있으면 cargo 나 rustc 를 부른다. `release_binary` · `rcmw` 픽스처는 빌드할
+#: 때 `rust_tool` 이 그 자리에서 `slow` 를 단다(`_once`)
+_CALLS_RUST = ("rust_tool.cargo(", "rust_tool.cargo_test(", '"rustc"', '"cargo"')
+#: cargo 를 부르지 않고 가짜로 바꾼 시험의 표시
+_FAKES_CARGO = "monkeypatch.setattr(rust_tool.subprocess"
+
+
+def test_rw27_tests_that_call_cargo_or_rustc_are_marked_slow():
+    """P3 1라운드 LOW — cargo · rustc 를 부르는 시험은 `@pytest.mark.slow` 를 단다. 그 시간은
+    부하와 차가운 캐시에 따라 크게 변하고 conftest 의 시간 예산(직렬 20초)을 넘을 수 있다."""
+    unmarked = []
+    for path in sorted((ROOT / "tests").glob("test_rust_*_m5u.py")):
+        text = path.read_text(encoding="utf-8")
+        for node in ast.parse(text).body:
+            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+                continue
+            body = ast.get_source_segment(text, node) or ""
+            if _FAKES_CARGO in body or not any(needle in body for needle in _CALLS_RUST):
+                continue
+            slow = any(ast.unparse(d) == "pytest.mark.slow" for d in node.decorator_list)
+            if not slow:
+                unmarked.append(f"{path.name}::{node.name}")
+    assert unmarked == []
 
 
 def test_rw30_the_require_rule_itself(tmp_path):
