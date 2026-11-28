@@ -19,9 +19,7 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
      단언 스캐너, `--check` 의 디스크 · 자리표 꼴, finish 수 · 세션 차례, 안쪽 dict · 큰 본문 줄,
      `--record` 의 개인정보 검사(`m5u-recorder-*` · `m5u-private-*` · `m5u-log-scan-*` ·
      `m5u-check-*` · `m5u-disk-*` · `m5u-golden-*` · `m5u-record-*`)
-  M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
-
-  M5u PR2 — `rs-supervisor-*` 다섯: Python 감독자 변이 다섯(`supervisor-*`)의 Rust 짝
+  M5u PR2 —`rs-supervisor-*` 다섯: Python 감독자 변이 다섯(`supervisor-*`)의 Rust 짝
      (`rust/rcmw/src/supervise.rs`, `docs/m5u-workplan.md` §7.5) +
      `m5u-version-lock-skips-cargo-lock`(버전 글 잠금이 `Cargo.lock` 을 안 봄) ·
      `m5u-require-rust-ignored`(`RCM_REQUIRE_RUST=1` 인데 cargo 없음을 skip 으로,
