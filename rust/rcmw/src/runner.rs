@@ -1581,8 +1581,46 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(30));
             }
             Ok("child") => std::thread::sleep(Duration::from_secs(30)),
+            Ok("detach") => {
+                // RL49: 세션을 빠져나간 자손을 /dev/null 로 남기고 곧바로 끝난다
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", "runner::tests::escaper_entry", "--ignored", "--test-threads=1"])
+                    .env("RCM_TEST_ESCAPE", "child")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                unsafe {
+                    cmd.pre_exec(|| {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+                let child = cmd.spawn().unwrap();
+                std::fs::write(std::env::var("RCM_TEST_ESCAPE_PID").unwrap(), child.id().to_string()).unwrap();
+            }
             _ => {}
         }
+    }
+
+    #[test]
+    fn rw6_rl49_a_descendant_that_left_the_session_is_not_seen() {
+        // 명령이 `setsid` 로 세션을 빠져나간 자손을 남기고 끝난다. rcm 은 그 자손을 끊지 않는다(지금
+        // 할 수 있는 일이 아님을 고정한다). 그룹은 사라져 `group_gone` 은 참이다(m5tb §1.3 · §9)
+        let dir = scratch("rl49");
+        let pidfile = dir.join("daemon.pid");
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let argv = [&me, "--exact", "runner::tests::escaper_entry", "--ignored", "--test-threads=1"];
+        let mut s = irreversible(&dir, argv.iter().map(|a| a.to_string()).collect(), 1);
+        s.env = vec![
+            ("RCM_TEST_ESCAPE".into(), "detach".into()),
+            ("RCM_TEST_ESCAPE_PID".into(), pidfile.to_string_lossy().into_owned()),
+        ];
+        let r = run_job(&s, &Obs::default(), &opts_with_rcmw()).unwrap();
+        let daemon = read_pid(&pidfile);
+        let still = alive(daemon);
+        kill_quietly(daemon);
+        assert_eq!((r.rc, r.group_gone), (Some(0), Some(true)));
+        assert!(still, "the runner reached a descendant outside the session");
     }
 
     #[test]
