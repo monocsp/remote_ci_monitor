@@ -9,6 +9,9 @@
   `server.toml` 의 bind · port 로 `/api/health` · `/api/machines` 를 GET 으로만 읽는다. DB 는 열지
   않고 서버에는 읽기 요청만 보낸다 — 등록도 능력 보고도 없다(조언일 뿐이다, 위임 결정 E2).
 - **mDNS 로 찾은 서버**에는 사람이 확인하기 전에 어떤 요청도 보내지 않는다. 비TTY 면 종료 3.
+  M5t-c `auto` 표(§4.3): 짝짓지 않은 `auto` 워커 · 토큰을 가진 클라이언트는 찾지 않고 문제다
+  (A5 · A7). 짝지은 설정은 묻지 않고 hello 로 서버를 확인한 뒤에만 토큰 요청을 보낸다(A6 · A9 ·
+  A10). 묻는 길(결정 246)은 토큰 없는 클라이언트(A8)에만 남는다.
 - **출력**에는 홈 경로 · 프리셋 env 값 · 서비스 파일의 환경 변수 값이 없다.
 """
 
@@ -167,6 +170,35 @@ def requirement(
         "needed_for": needed_for,
         "install": install,
     }
+
+
+#: `pairing` 요구 행(M5t-c §4.6 · F68 · F69) — 짝짓기 코드 키의 scrypt 는 OpenSSL 1.1+ 로 빌드한
+#: 파이썬에만 있다. 없어도 종료 코드는 그대로다(수동 토큰은 된다)
+PAIRING_NEEDED_FOR = "rcm pair and rcm setup --pair"
+NO_SCRYPT = (
+    "this Python has no hashlib.scrypt — rcm pair (on the coordinator) and rcm setup --pair cannot"
+    " run with it; rcm token add still works"
+)
+
+
+def pairing_requirement() -> dict[str, Any]:
+    """doctor 를 실행한 파이썬의 `hashlib.scrypt`. 서비스의 파이썬은 재지 않는다 — 코디네이터의
+    `POST /pair` 501 이 알려 준다(§4.6)."""
+    from remote_ci_monitor.core import pairing as cpair
+
+    if cpair.scrypt_available():  # mutcheck: scrypt-missing-not-reported
+        return requirement("pairing", "ok", "hashlib.scrypt", PAIRING_NEEDED_FOR)
+    return requirement("pairing", "warn", NO_SCRYPT, PAIRING_NEEDED_FOR)
+
+
+#: hello 판정 → (`pairing.server_identity`, `pairing.reason`) — 값 집합은 상태 파일과 같다(§4.3)
+HELLO_STATE = {
+    "ok": ("verified", None),
+    "mismatch": ("failing", "hello_bad_mac"),
+    "refused_address": ("failing", "hello_wrong_address"),
+    "unavailable": ("unknown", "hello_no_answer"),
+    "other": ("unknown", "hello_unrecognized"),
+}
 
 
 #: `python` 행이 잰 Python — doctor 를 실행한 것이다(P6 GAP X-python)
@@ -1530,6 +1562,13 @@ class _Run:
         #: 이 머신에서 돈 잡의 열린 그룹 홀드(M5t-b §4.8). 역할이 worker · coordinator-worker 일
         #: 때만 채운다 — 모르면(서버에 못 닿음 · 옛 서버 · 다른 역할) None
         self.holds: list[dict[str, Any]] | None = None
+        #: `--json` 의 `pairing`(M5t-c §4.6). 짝짓지 않은 설정 · coordinator 계열은 이 꼴 그대로
+        self.pairing: dict[str, Any] = {
+            "paired": False,
+            "server_identity": None,
+            "reason": None,
+            "worker_state": None,
+        }
 
     # ── 공통 ──
 
@@ -1551,6 +1590,7 @@ class _Run:
         self.requirements.append(
             python_requirement(python_version(), hasattr(tarfile, "data_filter"), **platform)
         )
+        self.requirements.append(pairing_requirement())
         sf = self._service_file
         if sf is None or env is None:
             return
@@ -1621,6 +1661,78 @@ class _Run:
             names = ", ".join(self.found_where(f) for f in picks)
             raise DoctorUsage(f"several rcm servers on this network: {names} — pass --server URL")
         return picks[0] if self.confirm(picks[0]) else None
+
+    # ── 짝짓기 (M5t-c §4.3 `auto` 표 · §4.6 `rcm doctor`) ──
+
+    def proving_server(self, pair_secret: str, who: str) -> str | None:
+        """짝지은 `auto`(A6 · A9): 찾은 후보 최대 8개에 hello, J1 이 정확히 하나면 그 URL —
+        사람에게 묻지 않는다(hello 통과가 확인을 대신한다, 결정 310 · 315). 0개 · 둘 이상이면
+        `undecided` 한 줄과 None. 토큰은 나가지 않는다."""
+        from remote_ci_monitor.client import PairGate
+        from remote_ci_monitor.remote_worker import PAIR_DISCOVERY_MAX
+
+        found = list(self.ctx.discover(DISCOVER_SECONDS))
+        urls = list(dict.fromkeys(str(f.address).rstrip("/") for f in found if f.address))
+        proved = []
+        for url in urls[:PAIR_DISCOVERY_MAX]:
+            if PairGate(url, pair_secret).hello_at(url).verdict == "ok":
+                proved.append(url)
+        if len(proved) == 1:
+            return proved[0]
+        self.pairing.update(
+            server_identity="unknown",
+            reason="discovery_ambiguous" if proved else "discovery_none",
+        )
+        self.undecided.append(
+            f"several servers prove this {who}'s identity — a copied data_dir is not supported"
+            " (decision 289)"
+            if proved
+            else f"no server on this network proves this {who}'s identity — pass --server URL"
+        )
+        return None
+
+    def verify_server(self, gate: Any, role: str, *, record: bool = True) -> bool:
+        """짝지은 설정의 hello 하나(A10 — 토큰 요청 앞). J1 이면 참. J2 · J3 은 `problems`, J4 ·
+        J5 는 `undecided` 이고 토큰 요청은 보내지 않는다(§4.6)."""
+        from remote_ci_monitor.client import client_hello_sentence
+
+        h = gate.hello()
+        identity, reason = HELLO_STATE.get(h.verdict, ("unknown", "hello_unrecognized"))
+        if record:  # 코디네이터 역할은 `pairing` 을 채우지 않는다(그 역할은 짝짓지 않는다)
+            self.pairing.update(server_identity=identity, reason=reason)
+        if identity == "verified":
+            return True
+        if self.server is not None:
+            self.server["state"] = "not verified"
+        if identity == "failing":
+            self.problems.append(client_hello_sentence(h, role=role))
+        else:
+            what = str(h.status) if h.status else "no answer"
+            self.undecided.append(
+                f"cannot verify the server at {h.dialed} ({what}) — no token was sent"
+            )
+        return False
+
+    def worker_state(self, cfg: Any) -> None:
+        """짝지은 워커가 남긴 상태 파일(§4.3 읽는 표) → `pairing.worker_state` 와 그 행의 자리
+        (`warnings` · `undecided` · `problems`)."""
+        from datetime import UTC, datetime
+
+        from remote_ci_monitor import pair_state
+
+        status, doc = pair_state.read_pair_state(cfg.data_path, cfg.pair_id)
+        alive = pair_state.writer_alive(doc) if doc is not None else False
+        j = pair_state.judge_read(status, doc, datetime.now(UTC), alive=alive)
+        self.pairing["worker_state"] = {
+            "state": j.json_state,
+            "text": j.text,
+            "updated_at": j.updated_at,
+        }
+        bucket = {"warnings": self.warnings, "undecided": self.undecided}.get(j.bucket or "")
+        if j.bucket == "problems":
+            bucket = self.problems
+        if bucket is not None:
+            bucket.append(f"worker state: {j.text}")
 
     def check_url(self, url: str, origin: Path | None) -> None:
         """설정이나 플래그로 받은 서버 주소는 http(s) 여야 한다 — 아니면 urllib 이 요청을 만들다
@@ -1744,6 +1856,8 @@ class _Run:
             # 이 머신의 그룹 홀드(M5t-b §4.8). 종료 코드에는 들지 않는다 — 「이 머신이 무엇을 할
             # 수 있나」의 질문이 아니다. 키만 더했다(doctor_version 1)
             "irreversible_holds": self.holds,
+            # 짝짓기(M5t-c §4.6). 키만 더했다(doctor_version 1)
+            "pairing": self.pairing,
         }
         return doc
 
@@ -2172,15 +2286,28 @@ class _Run:
     def worker_server(self, cfg: Any, env: dict[str, str]) -> None:
         from remote_ci_monitor.client import WorkerClient
 
-        if cfg.wants_discovery and cfg.path is not None and not self.opts.server:
-            self.warnings.append(
-                'server = "auto" in worker.toml: the worker takes whichever rcm server answers '
-                "on this network — write the server's URL instead"
-            )
+        secret = getattr(cfg, "pair_secret", "") or ""
+        self.pairing["paired"] = bool(secret)
+        if secret:
+            self.worker_state(cfg)  # 서버 없이 읽는 것 — 서버 단계가 어디서 멈추든 먼저
         url, found_by = cfg.server, "flag" if self.opts.server else "config"
         if not cfg.wants_discovery:
             self.check_url(url, cfg.path)
-        if cfg.wants_discovery:
+        elif not secret:  # mutcheck: unpaired-auto-doctor-confirms
+            # A5 — 짝짓지 않은 `auto` 는 `rcm worker` 가 거절한다(A1). mDNS · 요청 0
+            from remote_ci_monitor.cli import A1_UNPAIRED_AUTO_WORKER
+
+            self.server_doc("—", "mdns", "not checked")
+            self.problems.append(f"rcm worker refuses this config: {A1_UNPAIRED_AUTO_WORKER}")
+            return
+        elif secret:  # mutcheck: paired-auto-still-asks
+            # A6 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 잰다
+            proved = self.proving_server(secret, "worker")
+            if proved is None:
+                self.server_doc("—", "mdns", "not verified")
+                return
+            url, found_by = proved, "mdns"
+        else:
             found = self.discover(cfg.server_name)
             if found is None:
                 self.server_doc("—", "mdns", "not confirmed")
@@ -2193,7 +2320,16 @@ class _Run:
                 "(create one on the server with rcm token add NAME --worker)"
             )
             return
-        client = WorkerClient(url, cfg.token, timeout=REQUEST_TIMEOUT)
+        # 자기 풀을 싣는다 — 등록 전에도 서버가 이 풀로 거른 명세를 준다(§4.5 「질의 `pool`」)
+        client = WorkerClient(
+            url,
+            cfg.token,
+            timeout=REQUEST_TIMEOUT,
+            pair_secret=secret or None,
+            pool=cfg.pool,  # mutcheck: doctor-spec-pool-not-sent
+        )
+        if client.pair is not None and not self.verify_server(client.pair, "worker"):
+            return  # A10 — 토큰 요청 0
         ok, health = self.reach(client.health, "/api/health", WORKER_TOKEN_HINT)
         if not ok:
             return
@@ -2398,7 +2534,7 @@ class _Run:
     # ── 역할: coordinator · coordinator-worker ──
 
     def coordinator(self) -> None:
-        from remote_ci_monitor.client import Client
+        from remote_ci_monitor.client import Client, PairGate
         from remote_ci_monitor.config import ConfigError, advertise_enabled, load_client_config
 
         env = self.service_env()
@@ -2437,16 +2573,22 @@ class _Run:
         url = self.opts.server or f"http://{host}:{cfg.server.port}"
         self.server_doc(url.rstrip("/"), "flag" if self.opts.server else "config", "—")
         try:
-            token = load_client_config(None).token
+            cc = load_client_config(None)
+            token, secret = cc.token, cc.pair_secret
         except ConfigError:
-            token = ""
+            token, secret = "", ""
         if not token:
             self.undecided.append(
                 "a client token is needed to read the server's measurements: set RCM_TOKEN or "
                 "token in client.toml (rcm token add NAME on the server)"
             )
             return
-        client = Client(self.server["url"], token, timeout=REQUEST_TIMEOUT)
+        # 짝지은 client.toml 의 토큰도 hello 를 지난 뒤에만 싣는다(M5t-c §4.3 · P3 1라운드 HIGH 2).
+        # 코디네이터 역할의 `pairing` 칸은 그대로 둔다
+        gate = PairGate(self.server["url"], secret) if secret else None
+        client = Client(self.server["url"], token, timeout=REQUEST_TIMEOUT, pair=gate)
+        if gate is not None and not self.verify_server(gate, "client", record=False):
+            return
         ok, health = self.reach(client.health, "/api/health", CLIENT_TOKEN_HINT)
         if not ok:
             return
@@ -2634,7 +2776,7 @@ class _Run:
     # ── 역할: client ──
 
     def client(self) -> None:
-        from remote_ci_monitor.client import Client
+        from remote_ci_monitor.client import Client, PairGate
         from remote_ci_monitor.config import ConfigError, load_client_config
 
         try:
@@ -2643,10 +2785,27 @@ class _Run:
             raise DoctorUsage(str(e)) from e
         self.host_facts(None)
         self.base_requirements()
+        secret = getattr(cfg, "pair_secret", "") or ""
+        self.pairing["paired"] = bool(secret)
         url, found_by = cfg.server, "flag" if self.opts.server else "config"
         if not cfg.wants_discovery:
             self.check_url(url, cfg.path)
-        if cfg.wants_discovery:
+        elif cfg.token and not secret:
+            # A7 — 토큰을 가진 짝짓지 않은 `auto` 는 명령이 거절한다. mDNS · 요청 0
+            from remote_ci_monitor.cli import A7_UNPAIRED_AUTO_CLIENT
+
+            self.server_doc("—", "mdns", "not checked")
+            self.problems.append(f"rcm refuses this config: {A7_UNPAIRED_AUTO_CLIENT}")
+            return
+        elif secret and cfg.token:
+            # A9 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버
+            proved = self.proving_server(secret, "machine")
+            if proved is None:
+                self.server_doc("—", "mdns", "not verified")
+                return
+            url, found_by = proved, "mdns"
+        else:
+            # A8 — 토큰 없는 `auto`: 결정 246 그대로(묻고, 비TTY 3)
             found = self.discover()
             if found is None:
                 self.server_doc("—", "mdns", "not confirmed")
@@ -2656,7 +2815,10 @@ class _Run:
         if not url:
             self.undecided.append("no server configured — pass --server URL or write client.toml")
             return
-        client = Client(url, cfg.token or None, timeout=REQUEST_TIMEOUT)
+        gate = PairGate(url, secret) if secret and cfg.token else None
+        client = Client(url, cfg.token or None, timeout=REQUEST_TIMEOUT, pair=gate)
+        if gate is not None and not self.verify_server(gate, "client"):
+            return  # A10 — 토큰 요청 0
         ok, health = self.reach(client.health, "/api/health", CLIENT_TOKEN_HINT)
         if not ok:
             return

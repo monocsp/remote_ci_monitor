@@ -1572,10 +1572,15 @@ def test_pi20_new_routes_answer_413_400_and_503(ps):
     assert ps.req("POST", "/pair/exchange", body=big, raw=True)[0] == 413
     assert ps.req("POST", "/pair/hello", body=b"{nope", raw=True)[0] == 400
     sem = ps.httpd.slots
+    cap = ps.app.config.server.max_concurrent_requests
     held = 0
-    while sem.acquire(blocking=False):
+    # 앞 요청의 처리 스레드는 답을 보낸 **뒤** `finally` 에서 자리를 돌려준다. 남은 자리만 잡고
+    # 멈추면 늦게 돌아온 자리로 다음 hello 가 들어가 400 이다(rcm/ci #4417). 자리를 모두 잡을
+    # 때까지 기다린다 — 한도는 실패할 때만 쓰인다
+    while held < cap and sem.acquire(timeout=5):
         held += 1
     try:
+        assert held == cap
         assert ps.req("POST", "/pair/hello", body=b"{}", raw=True)[0] == 503
         assert ps.req("POST", "/pair/exchange", body=b"{}", raw=True)[0] == 503
     finally:

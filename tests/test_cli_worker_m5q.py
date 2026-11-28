@@ -572,46 +572,41 @@ def found(port: int) -> Found:
     return Found(name="mini", host="mini.local.", port=port, ips=("127.0.0.1",), version=NEW)
 
 
-def test_auto_worker_passes_the_found_address(w, monkeypatch):
-    # G23: 발견은 한 번, 자식 환경에 `RCM_SERVER=<찾은 주소>` 와 `RCM_FOLLOW_FOUND=1`
+@pytest.mark.parametrize("boot", [False, True], ids=["parent", "followed-child"])
+def test_auto_worker_passes_the_found_address(w, monkeypatch, boot):
+    # G23 · §14 B질문16 → M5t-c A1(F47): 짝짓지 않은 `auto` 워커는 찾지도 따라가지도 않고 종료
+    # 2 다. 따라간 자식이 넘겨받은 주소도 쓰지 않는다 — 짝짓지 않은 부모는 이제 찾지 않는다
     calls: list[Any] = []
     monkeypatch.setattr(cli, "discover", lambda **kw: calls.append(kw) or [found(w.srv.port)])
+    if boot:
+        monkeypatch.setattr(
+            remote_ci_monitor,
+            "_follow_boot",
+            {
+                "RCM_FOLLOWED": INSTALLED,
+                "RCM_FOLLOWED_PATH": "/x",
+                "RCM_FOLLOWED_FROM": "0.0.1",
+                "RCM_FOLLOW_FROM": "wheel",
+                "RCM_FOLLOW_FOUND": "1",
+                "loaded": True,
+            },
+            raising=False,
+        )
+        monkeypatch.setenv("RCM_SERVER", w.url)
     w.bump(NEW)
-    r = w.run(w.argv(server="auto"))
-    assert r.code == "exec", r.err
-    assert len(calls) == 1
-    env = w.execs[-1][2]
-    assert env["RCM_SERVER"] == w.url and env["RCM_FOLLOW_FOUND"] == "1"
-
-
-def test_followed_auto_worker_uses_the_passed_address(w, monkeypatch):
-    # G23 · §14 B질문16: 발견 표시가 있는 자식은 다시 찾지 않고 넘겨받은 주소에 등록한다
-    monkeypatch.setattr(cli, "discover", lambda **kw: pytest.fail("child must not discover"))
-    boot = {
-        "RCM_FOLLOWED": INSTALLED,
-        "RCM_FOLLOWED_PATH": "/x",
-        "RCM_FOLLOWED_FROM": "0.0.1",
-        "RCM_FOLLOW_FROM": "wheel",
-        "RCM_FOLLOW_FOUND": "1",
-        "loaded": True,
-    }
-    monkeypatch.setattr(remote_ci_monitor, "_follow_boot", boot, raising=False)
-    monkeypatch.setenv("RCM_SERVER", w.url)
-    jid = w.srv.queued_job(preset="lin")
     r = w.run(w.argv("--once", "--lanes", "1", server="auto"))
-    assert r.code == 0, r.err
-    assert w.registers == [INSTALLED]
-    assert w.srv.store.get_job(jid).state == "succeeded"
-    assert "RCM_SERVER" not in os.environ  # 읽은 뒤에는 지운다 — 잡으로 새지 않게
+    assert r.code == 2, r.err
+    assert 'server = "auto" needs a paired worker' in r.err
+    assert calls == [] and w.execs == [] and w.registers == []
 
 
 def test_auto_worker_without_the_found_mark_ignores_rcm_server(w, monkeypatch):
-    # §14 B질문16: 발견 표시가 없으면 오늘처럼 `RCM_SERVER` 를 읽지 않는다
+    # §14 B질문16 → M5t-c A1(F47): `RCM_SERVER` 가 있어도 짝짓지 않은 `auto` 는 거절이다
     calls: list[Any] = []
     monkeypatch.setattr(cli, "discover", lambda **kw: calls.append(kw) or [])
     monkeypatch.setenv("RCM_SERVER", w.url)
     r = w.run(w.argv(server="auto"))
-    assert r.code == 2 and len(calls) == 1, r.err
+    assert r.code == 2 and calls == [], r.err
     assert w.registers == []
 
 
@@ -679,7 +674,12 @@ def test_check_server_row_cleans_the_servers_version(w, monkeypatch):
 
     monkeypatch.setattr(w.srv.app, "health", forged)
     r = w.run(w.argv("--check"))
-    line = next(ln for ln in r.out.splitlines() if ln.split()[1:2] == ["server"])
+    # `server identity` 행(M5t-c §4.6)이 아니라 `server` 행
+    line = next(
+        ln
+        for ln in r.out.splitlines()
+        if ln.split()[1:2] == ["server"] and ln.split()[2:3] != ["identity"]
+    )
     assert "\x1b" not in r.out and "\x1b" not in r.err
     assert line.endswith(" · v9.9[2J" + "x" * 58), line
 

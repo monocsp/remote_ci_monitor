@@ -255,6 +255,7 @@ DOC = {
     "warnings": ["git: old"],
     "exit": 1,
     "irreversible_holds": [],
+    "pairing": {"paired": False, "server_identity": None, "reason": None, "worker_state": None},
 }
 HUMAN = [
     "rcm doctor · worker · measured in a clean service environment",

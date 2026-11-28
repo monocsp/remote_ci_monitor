@@ -1,12 +1,16 @@
 # rcm worker configuration — another computer that runs jobs for the build machine.
-# Write it with `rcm init worker` (it fills in pool with this computer's short host name).
-# Check:  RCM_WORKER_TOKEN=<token> rcm worker --check
-# Run:    RCM_WORKER_TOKEN=<token> rcm worker --config worker.toml
+# Pair first — it writes this file with the token and pair_secret:
+#   on the coordinator:  rcm pair --worker [--pool P]
+#   on this machine:     rcm setup --role worker --pair --server <URL rcm pair printed>
+# rcm init worker writes this template unfinished: without pair_secret, server = "auto" is refused.
+# Without pairing: set server to the coordinator's URL and use a token from
+#   rcm token add <name> --worker   (RCM_WORKER_TOKEN, or token = "…" below)
+# Check:   rcm worker --check
 # Service: rcm init worker --service-file PATH   (launchd plist or systemd unit, file only)
 # Flags (--server, --pool, --lanes, --name, --data) override these values.
-# Create the token on the server: rcm token add build-02 --worker
 
-server = "auto"                     # find the rcm server on this network (mDNS), or a URL
+server = "auto"                     # paired workers only (rcm setup --pair); otherwise the coordinator's URL
+# pair_secret = "…"               # written by rcm setup --pair — never by hand
 # server_name = "macmini"           # several servers on the network: the advertised name to use
 # token = "…"                       # or export RCM_WORKER_TOKEN (never pass it as a flag)
 pool = "default"                    # presets with pool = "<this name>" run here
