@@ -1333,7 +1333,8 @@ def _pair_exchange(plan: Plan, world: World) -> None:
     key = cpair.pair_code_key(code)
     nonce = secrets.token_hex(32)
     proof = cpair.exchange_proof(key, job.kind, host, nonce)
-    # 코드는 본문 · 머리 · URL 어디에도 싣지 않는다 — 코드 키의 증명만(301)
+    # 코드는 본문 · 머리 · URL 어디에도 싣지 않는다 — 코드 키의 증명만(301).
+    # mutcheck: exchange-sends-code
     body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, "proof": proof}
     status, doc = _post_exchange(job.url, body, world.clock)
     if status != 200:  # mutcheck: setup-saves-on-409

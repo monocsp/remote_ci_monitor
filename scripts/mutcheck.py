@@ -21,6 +21,9 @@
      `docs/m5tc-workplan.md` §7 「변이」 · P6-1 GAP G1~G3 · `tests/test_pairing_pool.py`)
   M5t-c PR3 — 관문 · 판정 표 · auto 표 · 상태 파일의 검사를 하나씩 지운다(`client.py` ·
      `remote_worker.py` · `cli.py` · `pair_state.py`, §7 「변이」 · `tests/test_pairing_*.py`)
+  M5t-c PR4 — `rcm pair` 넷(`cli.py`, `tests/test_cli_pair.py`)과 `rcm setup --pair` 여섯:
+     응답 MAC 을 안 봄 · 코드를 보냄 · 형식 검사 없음 · 409 에 씀 · 옛 서버 404 를 틀린 코드로 ·
+     scrypt 검사 없음(`setup.py`, §7 「변이」 · `tests/test_setup_pair.py`)
   WW (Windows · WSL 안내) — `ww1-native-windows-not-refused`: 네이티브 Windows 에서 traceback
      으로 죽음 · `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때 `--server` 길을
      말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
@@ -10379,6 +10382,83 @@ MUTANTS = (
         new="        return 1 + 0 * _usage(\n",
         tests=(
             "tests/test_cli_pair.py::test_pi47_d_an_old_server_is_exit_2_and_gets_no_other_request",
+        ),
+    ),
+    # ── M5t-c PR4: rcm setup --pair (docs/m5tc-workplan.md §7.5) ─────────────
+    Mutant(
+        # setup 이 교환 응답의 MAC(과 형식 · kind)을 보지 않고 저장한다 — 코드를 모르는 교환 URL 의
+        # 사칭자가 워커를 영구히 속인다(301, PI34)
+        name="exchange-response-mac-not-checked",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if not cpair.verify_exchange_response("
+            "  # mutcheck: exchange-response-mac-not-checked\n"
+        ),
+        new="    if False and not cpair.verify_exchange_response(\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi34_an_impostor_exchange_server_gets_no_file",
+            "tests/test_setup_pair.py::test_pi43_the_exchange_error_table",
+        ),
+    ),
+    Mutant(
+        # 교환 본문에 코드를 싣는다 — 엿보는 쪽 · 교환 URL 의 사칭자가 코드를 받는다
+        # (301, PI21 · PI34)
+        name="exchange-sends-code",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, '
+            '"proof": proof}\n'
+        ),
+        new=(
+            '    body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, '
+            '"proof": proof, "code": code}\n'
+        ),
+        tests=("tests/test_setup_pair.py::test_pi21_pi34_the_code_never_crosses_the_network",),
+    ),
+    Mutant(
+        # 코드 형식 검사 없이 교환을 보낸다 — 맞을 수 없는 코드가 요청이 된다(307, PI38)
+        name="code-format-not-prechecked",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if not cpair.pair_code_shape_ok(code):  # mutcheck: code-format-not-prechecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi38_a_code_of_the_wrong_shape_is_exit_2_before_any_request",
+        ),
+    ),
+    Mutant(
+        # 409(`name_taken`)의 본문을 성공처럼 읽고 파일을 쓴다(§4.6 교환 오류 표, PI43)
+        name="setup-saves-on-409",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if status != 200:  # mutcheck: setup-saves-on-409\n",
+        new="    if status not in (200, 409):\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi43_the_exchange_error_table[409-carrying-a-valid-answer]",
+        ),
+    ),
+    Mutant(
+        # 짝짓기를 모르는 옛 서버의 404(경로 힌트 본문)를 「the code was wrong」으로 — 고정 404 와
+        # 가르지 않는다(V2-2, PI43)
+        name="setup-old-server-404-as-wrong-code",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if status == 404 and doc == _NO_WINDOW:"
+            "  # mutcheck: setup-old-server-404-as-wrong-code\n"
+        ),
+        new="    if status == 404:\n",
+        tests=("tests/test_setup_pair.py::test_pi43_the_exchange_error_table[404-old-server]",),
+    ),
+    Mutant(
+        # setup 이 scrypt 검사 없이 코드를 읽고 코드 키를 부른다 — scrypt 없는 파이썬에서
+        # AttributeError 로 끝난다(F69, PI50 b)
+        name="setup-scrypt-missing-crashes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if pairing and not cpair.scrypt_available():"
+            "  # mutcheck: setup-scrypt-missing-crashes\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi50_b_without_scrypt_setup_is_exit_2_before_asking_for_the_code",
         ),
     ),
 )
