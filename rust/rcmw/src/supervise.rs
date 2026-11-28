@@ -40,7 +40,11 @@ const PS_TIMEOUT_SECONDS: u64 = 5;
 /// 첫 SIGTERM 의 단조 시각(나노초). 0 은 「아직 없음」이다. 신호 처리기가 쓰므로 원자값이다
 static TERM_AT: AtomicU64 = AtomicU64::new(0);
 
-/// 감독자의 단조 시계
+/// 감독자의 단조 시계 — Python 감독자의 `time.monotonic()` 과 같은 것. macOS 는 `mach_absolute_time()`
+/// 과 같은 CLOCK_UPTIME_RAW(잠든 동안 멈춘다), 그 밖은 CLOCK_MONOTONIC 이다(P3 1라운드 LOW)
+#[cfg(target_os = "macos")]
+const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW; // mutcheck: rs-supervisor-clock-not-pythons
+#[cfg(not(target_os = "macos"))]
 const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 
 fn monotonic_ns() -> u64 {

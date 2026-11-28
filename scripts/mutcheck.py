@@ -10565,6 +10565,19 @@ MUTANTS = (
         tests=("supervise::tests::rw6_f_fds_",),
         runner="cargo",
     ),
+    Mutant(
+        # P3 LOW — macOS 에서 잠든 동안에도 가는 CLOCK_MONOTONIC 으로 grace 를 잰다: Python 감독자의
+        # time.monotonic()(CLOCK_UPTIME_RAW)과 다르게 끝난다
+        name="rs-supervisor-clock-not-pythons",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW; // mutcheck: rs-supervisor-c"
+            "lock-not-pythons"
+        ),
+        new="const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;",
+        tests=("supervise::tests::rw6_clock_",),
+        runner="cargo",
+    ),
 )
 
 
