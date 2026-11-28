@@ -152,6 +152,17 @@ fn class_of(e: &io::Error) -> &'static str {
 /// Python `judge_orphan`: 죽은 세션의 잡 하나를 판정한다(m5tb §4.4 step 6). 같은 그룹일 때만 신호를
 /// 보낸다 — SIGTERM, `grace_seconds` 뒤 SIGKILL, 2초 안에 사라졌으면 확인됨
 pub fn judge_orphan(job_dir: &Path, grace_seconds: f64, log: &dyn Fn(&str)) -> Verdict {
+    judge_orphan_with(job_dir, grace_seconds, log, &ident::process_start)
+}
+
+/// `judge_orphan` 의 몸. `start_of` 는 지금 그 pid 의 시작 문자열을 읽는다(`ident::process_start`).
+/// 시험은 산 pid 에서 `ps` 가 실패한 경우를 이 자리로 준다
+fn judge_orphan_with(
+    job_dir: &Path,
+    grace_seconds: f64,
+    log: &dyn Fn(&str),
+    start_of: &dyn Fn(i64) -> Option<String>,
+) -> Verdict {
     let name = job_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let bytes = match std::fs::read(job_dir.join("proc.json")) {
         Ok(b) => b,
@@ -184,7 +195,7 @@ pub fn judge_orphan(job_dir: &Path, grace_seconds: f64, log: &dyn Fn(&str)) -> V
         }
         return Verdict::Confirmed;
     }
-    let now = ident::process_start(pgid);
+    let now = start_of(pgid); // mutcheck: rs-orphan-ps-failure-same-process
     let now_valid = now.as_ref().is_some_and(|s| ident::start_valid(&Value::Str(s.clone())));
     if !(ident::start_valid(&recorded) && now_valid) {
         log(&format!("orphan #{name}: cannot verify process {pgid} — not touching it"));
@@ -208,7 +219,7 @@ pub fn judge_orphan(job_dir: &Path, grace_seconds: f64, log: &dyn Fn(&str)) -> V
     };
     wait_gone(grace_seconds);
     if ident::group_alive(pgid) {
-        unsafe { libc::killpg(pg, libc::SIGKILL) };
+        unsafe { libc::killpg(pg, libc::SIGKILL) }; // mutcheck: rs-orphan-term-ignoring-group-left
     }
     wait_gone(GONE_WAIT_SECONDS);
     let alive = ident::group_alive(pgid);
@@ -1104,6 +1115,53 @@ mod tests {
         let d = dead_job(&root, Some(&record(pid, Some(other_start()))));
         assert_eq!(judge_orphan(&d, 1.0, &|_| {}), Verdict::Confirmed);
         assert!(ident::pid_alive(pid), "signalled a reused pid");
+        kill_group(pid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rl15_a_group_that_ignores_sigterm_gets_sigkill_after_the_grace() {
+        // SIGTERM 무시를 건 뒤 `sleep` 으로 바뀐다(무시한 처분은 exec 를 지나 남는다). 표지 파일이
+        // 생긴 뒤에 판정한다 — 그 전이면 SIGTERM 에 죽어 SIGKILL 길을 지나지 않는다. 시작 문자열은
+        // exec 로 바뀌지 않는다
+        let root = scratch("termignored");
+        let ready = root.join("ready");
+        let script = format!("trap '' TERM; : > {}; exec sleep 30", ready.display());
+        let pid = spawn_group(&["sh", "-c", &script]);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < until, "the group never ignored SIGTERM");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let start = ident::process_start(pid);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(pid, start.as_deref())));
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan(&d, 0.3, &|l: &str| seen.lock().unwrap().push(l.to_string()));
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(v, Verdict::Confirmed, "{lines:?}");
+        assert!(gone(pid, 5.0), "the group that ignores SIGTERM is still there");
+        assert_eq!(lines, vec![format!("orphan #5: stopped process group {pid}")]);
+        kill_group(pid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rl31_a_live_group_whose_start_ps_cannot_read_is_unknown() {
+        // `proc.json` 의 `start` 는 그 프로세스의 것이 맞는데 지금의 `ps`(또는 `/proc`)가 시작 시각을
+        // 못 읽는다. 명세(RW1)는 「`ps` 실패」를 모름으로 본다 — Python `judge_orphan` 의
+        // `_start_valid(now)` 가 거짓인 길(`remote_worker.py:1420-1422`)
+        let root = scratch("psfails");
+        let pid = spawn_group(&["sleep", "30"]);
+        let start = ident::process_start(pid);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(pid, start.as_deref())));
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan_with(&d, 0.3, &|l: &str| seen.lock().unwrap().push(l.to_string()), &|_| None);
+        assert_eq!(v, Verdict::Unknown);
+        assert!(ident::pid_alive(pid), "signalled a group whose start could not be read");
+        let want = format!("orphan #5: cannot verify process {pid} — not touching it");
+        assert_eq!(seen.lock().unwrap().clone(), vec![want]);
         kill_group(pid);
         let _ = std::fs::remove_dir_all(&root);
     }

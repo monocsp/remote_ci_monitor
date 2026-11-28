@@ -1817,6 +1817,40 @@ mod tests {
         assert!(matches!(run_job(&s, &Obs::default(), &env("")), Err(RunFailure::ToolMissing { .. })));
     }
 
+    #[test]
+    fn rw8_c_a_job_stuck_after_output_without_a_newline_times_out_and_keeps_the_partial_line() {
+        // RW8 (c): 개행 없이 찍고 읽기에서 멈춘 잡. 줄이 끝나지 않아도 러너는 점검을 거르지 않는다 —
+        // 시한이 지나면 SIGTERM 으로 끝내고, 남은 부분 줄은 `\n` 을 달아 로그와 관찰자에 간다.
+        // stdin 은 `/dev/null` 이라(RW7) 막히는 읽기는 FIFO 다. 벽시계는 손으로 민다: 표지 파일이
+        // 생기기 전 1000초, 뒤 1010초 — 시한 5초를 넘었다. 표지는 부분 줄을 찍고 1초 뒤에 생긴다
+        // (러너가 부분 줄을 받은 뒤에 시한이 지나게 — 변이 `rs-runner-pump-blocks-on-read`)
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = scratch("nonewline");
+        let fifo = dir.join("in.fifo");
+        let ready = dir.join("ready");
+        let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        // 시험이 빨개도 끝나도록: 20초 뒤 FIFO 를 열고 닫아 읽기를 풀어 준다(읽는 쪽이 없으면 ENXIO)
+        let unblock = fifo.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            let _ = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&unblock);
+        });
+        let now = || if ready.exists() { 1010.0 } else { 1000.0 };
+        let obs = Obs::default();
+        let mut s = spec(&dir, &[]);
+        s.argv = sh(&format!("printf partial; sleep 1; : > {}; read x < {}", ready.display(), fifo.display()));
+        s.timeout_seconds = Some(5);
+        s.grace_seconds = 1;
+        let r = run_job(&s, &obs, &RunOptions { now: &now, ..RunOptions::default() }).unwrap();
+        assert!(r.timed_out && !r.cancelled && !r.lost, "{r:?}");
+        assert_eq!(r.rc, Some(-15), "the job did not end on the runner's SIGTERM");
+        assert_eq!(obs.out(), b"partial\n");
+        assert_eq!(std::fs::read(&s.log_path).unwrap(), b"partial\n");
+        assert_eq!(result_outcome(&r, s.timeout_seconds, None).outcome, "timed_out");
+        assert_eq!(result_outcome(&r, s.timeout_seconds, None).summary.as_deref(), Some("limit 5s"));
+    }
+
     // ── RW9: 출력 바이트 ──────────────────────────────────────────────────────
 
     #[test]

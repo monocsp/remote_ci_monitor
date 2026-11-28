@@ -557,6 +557,12 @@ fn temp_name(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{hex}"))
 }
 
+/// 새로 쓸 파일을 연다(있으면 비운다). fd 는 close-on-exec 다 — 워커가 띄운 잡 프로세스와 그 자손이
+/// `outbox.json` · 세션 파일의 fd 를 물려받지 않는다(RW2 (b), Python `open()` 의 비상속 fd)
+fn create_file(path: &Path) -> io::Result<File> {
+    File::create(path) // mutcheck: rs-outbox-json-fd-inherited
+}
+
 /// Python `_write_json`: 임시 파일에 쓰고 fsync 한 뒤 rename, 그 폴더도 fsync. 실패하면 임시 파일을
 /// 지우고 그 오류(Err). 저장은 됐는데 폴더 fsync 만 실패하면 Ok(Some(그 오류)) — 부른 쪽이 말한다
 pub fn write_json(path: &Path, data: &Value) -> io::Result<Option<io::Error>> {
@@ -565,7 +571,7 @@ pub fn write_json(path: &Path, data: &Value) -> io::Result<Option<io::Error>> {
     }
     let tmp = temp_name(path);
     let written = (|| {
-        let mut fh = File::create(&tmp)?;
+        let mut fh = create_file(&tmp)?;
         fh.write_all(json::dumps_sorted(data).as_bytes())?;
         fh.flush()?;
         sync_file(&fh)?; // mutcheck: rs-json-not-synced-before-rename
@@ -817,8 +823,9 @@ impl JobOutbox {
             let wrote = (|| {
                 if s.fh.is_none() {
                     std::fs::create_dir_all(folder)?;
+                    // fd 는 close-on-exec 다(std 가 O_CLOEXEC 를 단다) — 잡 프로세스가 물려받지 않는다(RW2 (b))
                     s.fh = Some(
-                        OpenOptions::new().create(true).append(true).open(folder.join(STREAM_FILE))?,
+                        OpenOptions::new().create(true).append(true).open(folder.join(STREAM_FILE))?, // mutcheck: rs-stream-log-fd-inherited
                     );
                 }
                 let fh = s.fh.as_mut().expect("opened above");
@@ -1187,6 +1194,39 @@ mod tests {
         let back = JobOutbox::load(&folder).unwrap();
         let s = back.state();
         assert_eq!((s.acked, s.length, s.written, s.ended_at), (5, 10, 10, Some(1767571200.25)));
+    }
+
+    fn close_on_exec(fd: std::os::fd::RawFd) -> bool {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        flags >= 0 && flags & libc::FD_CLOEXEC != 0
+    }
+
+    #[test]
+    fn rw2_b_the_stream_log_fd_is_close_on_exec() {
+        // 큐가 잡 내내 쥐는 `stream.log` 의 fd(RW2 (b) · RW7 의 「3번 이상 fd 0개」)
+        let dir = scratch("spoolfd");
+        let ob = JobOutbox::new(Some(dir.join("jobs/4")));
+        ob.append(b"line\n");
+        let s = ob.state();
+        let fh = s.fh.as_ref().expect("the spool is open after the first append");
+        assert!(close_on_exec(fh.as_raw_fd()), "the stream.log fd leaks into job processes");
+        drop(s);
+        ob.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rw2_b_the_outbox_json_fd_is_close_on_exec() {
+        // `outbox.json` 과 세션 파일은 `write_json` 이 `create_file` 로 연 임시 파일에 쓴 뒤 이름을
+        // 바꾼다. 그 fd 가 열린 동안 잡 프로세스가 띄워져도 물려받지 않는다(RW2 (b))
+        let dir = scratch("jsonfd");
+        let fh = create_file(&dir.join(".outbox.json.tmp")).unwrap();
+        assert!(close_on_exec(fh.as_raw_fd()), "the outbox.json fd leaks into job processes");
+        drop(fh);
+        let path = dir.join(OUTBOX_FILE);
+        write_json(&path, &json::object(vec![("acked", Value::Int(0))])).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"acked": 0}"#);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
