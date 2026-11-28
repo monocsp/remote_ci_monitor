@@ -595,6 +595,85 @@ def test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering(
     assert kept["finish"]["outcome"] == tb.SUCCEEDED and not kept.get("done")  # 디스크에 남는다
 
 
+def test_pi19_a_a_proved_401_on_one_of_two_dead_queues_ends_the_start_and_keeps_both(
+    tmp_path, rec, coord, monkeypatch
+):
+    """P3 2라운드 HIGH 2: 죽은 세션의 큐가 둘이다. 큐 A(#7)의 finish 가 MAC 이 검증된 401(J6)을
+    받아 끝내는 중이 되면, 503 뒤 물러서던 큐 B(#8)도 멈춘다 — 등록 대기 300초를 세지 않는
+    「연결 실패」(`PairClosed`)로 끝없이 다시 하지 않는다. 기동은 등록 없이 끝나고(0) 두 큐는
+    디스크에 남는다. 진짜 `WorkerClient` · 관문 · 기록 서버이고, 단조 시계는 손으로만 민다(300초
+    상한이 끝낸 것이 아니다). B 의 물러섬은 60초라 끝내는 중을 보지 않으면 그 사이 멈추지 않는다."""
+    import threading
+
+    import test_worker_outbox_m5tb as tb
+
+    monkeypatch.setattr(rw, "BACKOFF_START_SECONDS", 60.0)
+    monkeypatch.setattr(rw, "BACKOFF_MAX_SECONDS", 60.0)
+    monkeypatch.setattr(rw, "LOG_FLUSH_SECONDS", 0.01)
+    real(rec, coord)
+    rec.routes[("GET", "/api/whoami")] = lambda r, s: jbody(200, {"name": "w1"})
+    h1 = Harness(tmp_path, rec, coord)
+    h1.w.prepare_sessions()
+    for jid in (7, 8):
+        tb.ended_queue(h1.w, jid, b"done\n")
+        rec.routes[("POST", f"/worker/jobs/{jid}/log")] = lambda r, s: jbody(200, {"offset": 5})
+    tb.die(h1.w)
+    b_refused = threading.Event()
+
+    def finish_b(r: Recorder, s: Seen):
+        b_refused.set()
+        return jbody(503, {"error": "busy"})
+
+    def finish_a(r: Recorder, s: Seen):
+        b_refused.wait(10)  # B 가 물러서기 시작한 뒤에 J6
+        return coord.reject(s, 401, {"error": "invalid or revoked token"})
+
+    rec.routes[("POST", "/worker/jobs/7/finish")] = finish_a
+    rec.routes[("POST", "/worker/jobs/8/finish")] = finish_b
+    h2 = Harness(tmp_path, rec, coord)
+    h2.w.prepare_sessions()
+    started = h2.clock.t
+    t = threading.Thread(target=h2.w.send_dead_queues, daemon=True)
+    t.start()
+    t.join(10)  # 안전 한도 — 고친 길은 B 의 물러섬을 기다리지 않고 곧 끝난다
+    stuck = t.is_alive()
+    if stuck:
+        h2.w.stopping.set()
+        t.join(5)
+    assert not stuck, h2.logs
+    assert h2.clock.t == started
+    assert h2.w.terminal_reason == "token_rejected"
+    with pytest.raises(rw.WorkerExit) as ei:
+        h2.w.register()
+    assert ei.value.code == 0
+    assert "POST /worker/register" not in rec.paths()
+    for jid in (7, 8):
+        kept = json.loads((h1.w._job_dir(jid) / rw.OUTBOX_FILE).read_text())
+        assert kept["finish"]["outcome"] == tb.SUCCEEDED and not kept.get("done")
+
+
+def test_pi19_a_a_closed_gate_is_not_a_connection_failure_for_a_dead_queue(tmp_path, rec, coord):
+    """P3 2라운드 HIGH 2 의 둘째 자리: 끝내는 중의 관문(`PairClosed`, 상태 0)은 연결 실패가
+    아니다. 죽은 세션의 큐는 그 자리에서 멈추고 디스크에 남는다 — 실패로 세며 다시 하지 않는다."""
+    import test_worker_outbox_m5tb as tb
+
+    real(rec, coord)
+    rec.routes[("GET", "/api/whoami")] = lambda r, s: jbody(200, {"name": "w1"})
+    h1 = Harness(tmp_path, rec, coord)
+    h1.w.prepare_sessions()
+    tb.ended_queue(h1.w, 7, b"done\n")
+    tb.die(h1.w)
+    h2 = Harness(tmp_path, rec, coord)
+    h2.w.prepare_sessions()
+    (sender,) = h2.w.dead_queues()
+    assert sender._refused("finish", rc.PairClosed("token rejected")) is True
+    assert sender.halt.is_set()
+    assert (sender.failures, sender.answered) == (0, False)
+    assert not any("retrying" in line for line in h2.logs), h2.logs
+    kept = json.loads((h1.w._job_dir(7) / rw.OUTBOX_FILE).read_text())
+    assert kept["finish"]["outcome"] == tb.SUCCEEDED and not kept.get("done")
+
+
 def test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason(
     tmp_path, rec, coord
 ):

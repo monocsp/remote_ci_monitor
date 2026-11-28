@@ -1009,6 +1009,14 @@ class _JobSender:
         proc, jid, dead = self.proc, self.job_id, self.dead
         code = e.body.get("code")
         what = f"#{jid} {step}" if dead is None else f"dead session {dead.session_id[:8]} #{jid}"
+        if isinstance(e, PairClosed):
+            # 끝내는 중의 관문(R19) — 연결 실패가 아니라 이 프로세스가 더는 토큰을 보내지 않는다.
+            # 실패로 세지 않는다. D 의 큐는 디스크에 둔 채 멈추고(다음 짝지은 프로세스가 보낸다),
+            # 도는 잡의 큐는 조용히 물러선다(P3 2라운드 HIGH 2)
+            if dead is not None:  # mutcheck: dead-queue-pair-closed-retries
+                self.halt.set()
+                return True
+            return False
         # 죽은 세션 D 의 큐도 같은 판정을 지난다(343) — 검증되지 않은 409 `session_fenced` 가 D 의
         # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
         if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
@@ -2453,6 +2461,15 @@ class RemoteWorker:
         last = clock()
         while any(s.alive() for s in senders):
             if self.stopping.wait(0.05):
+                break
+            if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing
+                # 한 큐의 검증된 401(J6)로 끝내는 중이다 — 이 프로세스는 더 토큰을 보내지 않는다.
+                # 남은 큐를 모두 디스크에 둔 채 멈추고 등록(종료 0)으로 간다(P3 2라운드 HIGH 2)
+                self.log(
+                    "dead session queues: stopping:"
+                    f" {_FINISHING_GIST.get(self.finishing, self.finishing)} — keeping them on disk"
+                    " for the next paired worker process"
+                )
                 break
             now = clock()
             # 살아 있는 D 의 큐 가운데 마지막 시도가 서버의 오류 응답이었던 것이 있을 때만 센다.
