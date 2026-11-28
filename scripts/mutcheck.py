@@ -9832,6 +9832,106 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 관문이 J1 뒤에 이름 URL 의 다시 풀기 스레드를 띄우지 않는다 — 이름 뒤의 주소가 바뀌어도
+        # 다음 600초 hello 까지 토큰이 새 주소로 간다(M5t-c J14 · PI49 b, P3 1라운드 HIGH 1)
+        name="name-recheck-never-started",
+        path="src/remote_ci_monitor/client.py",
+        old="            self._start_recheck()  # mutcheck: name-recheck-never-started\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi49_b_a_name_whose_addresses_change_is_checked_again",
+            "tests/test_pairing_worker_e2e.py::test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves",
+        ),
+    ),
+    Mutant(
+        # `rcm shelf get <URL>` 이 설정의 서버와 같은 URL 에 관문 없이 토큰을 싣는다 — 그 주소의
+        # 위장 서버가 짝지은 클라이언트의 토큰을 받는다(M5t-c §4.3, P3 1라운드 HIGH 2)
+        name="shelf-get-url-skips-gate",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        return _client_for(cfg, follow_redirects=False)"
+            "  # mutcheck: shelf-get-url-skips-gate\n"
+        ),
+        new="        return Client(server, cfg.token or None, follow_redirects=False)\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 doctor 가 짝지은 client.toml 의 토큰을 hello 없이 `--server` 로 보낸다
+        # (M5t-c §4.3, P3 1라운드 HIGH 2 의 grep)
+        name="coordinator-doctor-skips-gate",
+        path="src/remote_ci_monitor/doctor.py",
+        old='        gate = PairGate(self.server["url"], secret) if secret else None\n',
+        new="        gate = None\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token",
+        ),
+    ),
+    Mutant(
+        # 빈 `server` 의 짝지은 워커가 `auto` 처럼 찾지 않고 「no server configured」 로 종료 3
+        # (M5t-c A2, P3 1라운드 MED 3)
+        name="paired-empty-server-not-auto",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            server = "auto"  # mutcheck: paired-empty-server-not-auto\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 보고가 짝지은 판정(J6 · J6′ · J12′)을 건너뛴다 — 검증되지 않은 409
+        # `session_fenced` 가 끝난 결과를 버린다(M5t-c J12′ · 343, P3 1라운드 MED 4)
+        name="dead-queue-skips-pair-verdict",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        if proc._pair_refused_running(e, what):"
+            "  # mutcheck: dead-queue-skips-pair-verdict\n"
+        ),
+        new="        if dead is None and proc._pair_refused_running(e, what):\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result",
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+        ),
+    ),
+    Mutant(
+        # 끝내는 중인 기동 프로세스가 등록을 한다 — 토큰 0(R19)인 관문의 `PairClosed` 를 연결 실패로
+        # 보고 끝없이 다시 한다(M5t-c R19, P3 1라운드 MED 4)
+        name="finishing-register-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            raise WorkerExit(0, "")  # mutcheck: finishing-register-retries\n',
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+        ),
+    ),
+    Mutant(
+        # 서버를 옮긴 뒤에도 따라가기가 옛 서버의 관문을 쓴다(P3 1라운드 LOW 6)
+        name="moved-follow-gate-stale",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            follow.replace_pair_gate(old, self.pair)"
+            "  # mutcheck: moved-follow-gate-stale\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_moving_to_another_server_moves_the_follow_gate_too",
+        ),
+    ),
+    Mutant(
+        # 재등록이 끝내는 중이 되면 빈 이유의 줄(`#7 log: `)을 찍는다(§4.3 「워커 로그 문장」,
+        # P3 1라운드 LOW 8)
+        name="reregister-finishing-says-nothing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                self._say_finishing()  # mutcheck: reregister-finishing-says-nothing\n"
+        ),
+        new='                self.log(f"{what}: ")\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason",
+        ),
+    ),
+    Mutant(
         # 등록의 풀 검사를 지움 — 풀 X 에 묶인 토큰이 다른 풀로 등록해 그 풀의 잡을 받는다
         # (M5t-c §4.5 · 결정 294 · PI13)
         name="register-pool-check-skipped",

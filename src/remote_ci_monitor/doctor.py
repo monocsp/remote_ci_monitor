@@ -2588,7 +2588,7 @@ class _Run:
         gate = PairGate(self.server["url"], secret) if secret else None
         client = Client(self.server["url"], token, timeout=REQUEST_TIMEOUT, pair=gate)
         if gate is not None and not self.verify_server(gate, "client", record=False):
-            return  # mutcheck: coordinator-doctor-skips-gate
+            return
         ok, health = self.reach(client.health, "/api/health", CLIENT_TOKEN_HINT)
         if not ok:
             return
