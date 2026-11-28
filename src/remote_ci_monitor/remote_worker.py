@@ -1569,8 +1569,13 @@ class RemoteWorker:
         #: 하나일 때만 그 서버로 간다. 짝짓지 않은 워커는 쓰지 않는다
         self.discover = discover
         self._conn_failures = 0
+        # 짝지은 워커의 빈 `server` 는 `auto` 와 같다(A2) — 찾기 전의 자리표시. `find_paired_server`
+        # 가 hello 를 통과한 서버로 옮긴다(P3 1라운드 MED 3)
+        server = config.server
+        if config.pair_secret and config.wants_discovery:
+            server = "auto"  # mutcheck: paired-empty-server-not-auto
         self._client = client or WorkerClient(
-            config.server,
+            server,
             config.token,
             pair_secret=config.pair_secret or None,
             clock=mono_fn,

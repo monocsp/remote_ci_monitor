@@ -872,6 +872,31 @@ def test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token(home, re
     assert code == 2 and "could not prove it is the coordinator" in err, err
 
 
+@pytest.mark.parametrize("server", ["", "auto"], ids=["empty", "auto"])
+def test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto(
+    home, rec, coord, mdns, capsys, monkeypatch, server
+):
+    """P3 1라운드 MED 3: `server` 가 빈(기본값) 짝지은 워커는 `auto` 와 같다(A2) — 후보 hello 로
+    서버를 찾는다. 「no server configured」 로 종료 3 이 아니다."""
+    from remote_ci_monitor import follow
+
+    real(rec, coord)
+    mdns(found_at(rec))
+    ran: list[str] = []
+
+    def run(self: Any) -> int:
+        ran.append(self.client.server)
+        return 0
+
+    monkeypatch.setattr(rw.RemoteWorker, "run", run)
+    monkeypatch.setattr(follow, "_PAIR_GATE", None)
+    monkeypatch.setattr("signal.signal", lambda *a: None)
+    cfg = worker_toml(home, coord, server)
+    code, out, err = cli_run(capsys, ["worker", "--config", str(cfg), "--data", str(home / "wd")])
+    assert (code, ran) == (0, [rec.url]), err
+    assert rec.paths()[0] == "POST /pair/hello"
+
+
 def test_pi24_c_paired_client_against_an_impostor_exits_2_before_sending_anything(
     home, rec, coord, capsys
 ):
