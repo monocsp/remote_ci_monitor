@@ -386,6 +386,51 @@ def test_rw6_d_g4_a_cancel_sigterm_ends_the_group_with_the_commands_signal(
         sup.wait()
 
 
+def _ps_stand_in(bin_dir: Path, kind: str) -> None:
+    """`PATH` 하나뿐인 폴더 — 명령이 쓰는 `sh` · `sleep` 과 `ps` 대역(`fails`: 1 로 끝남,
+    `hangs`: 끝나지 않음, `missing`: 없음)."""
+    bin_dir.mkdir()
+    for tool in ("sh", "sleep"):
+        (bin_dir / tool).symlink_to(f"/bin/{tool}")
+    body = {"fails": "exit 1\n", "hangs": "exec sleep 30\n"}.get(kind)
+    if body is not None:
+        ps = bin_dir / "ps"
+        ps.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        ps.chmod(0o755)
+
+
+@pytest.mark.parametrize("kind", ["fails", "missing", "hangs"])
+def test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left(rcmw, tmp_path, kind):
+    """G5 — 명령 끝 뒤 쓸기에서 `ps` 를 못 돌리거나(없음) 실패하거나 5초 안에 안 끝나면 감독자는
+    그룹에 멤버가 남았다고 본다(안전한 쪽). 취소의 SIGTERM 에 명령이 곧 끝나도 감독자는 첫
+    SIGTERM + grace 까지 남았다가 그룹을 SIGKILL 해 SIGKILL 로 끝난다(-9). 「남지 않았다」로
+    읽으면 명령과 같은 SIGTERM 으로 곧 끝난다(-15) — `hangs` 는 끝나는 때가 같아 신호로 가른다."""
+    bin_dir = tmp_path / "bin"
+    _ps_stand_in(bin_dir, kind)
+    pidfile = tmp_path / "cmd.pid"
+    cmd = ["sh", "-c", f"echo $$ > {pidfile}; while :; do sleep 0.1; done"]
+    grace = 3
+    sup = subprocess.Popen(
+        [rcmw, "supervise", "--parent", str(os.getpid()), "--grace", str(grace), "--", *cmd],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": str(bin_dir)},
+        start_new_session=True,
+    )
+    try:
+        pid = read_pid(pidfile)
+        os.killpg(sup.pid, signal.SIGTERM)
+        began = time.monotonic()
+        assert wait_dead(pid, 3) is not None, "the command ignored the cancel"
+        time.sleep(max(0.0, began + 1.0 - time.monotonic()))
+        assert sup.poll() is None, f"the supervisor ended at once: ps {kind}"
+        # 상한: grace 뒤의 박자, `hangs` 면 `ps` 의 5초 상한 뒤
+        assert sup.wait(timeout=grace + 8) == -signal.SIGKILL, f"ps {kind}"
+    finally:
+        kill_group_of(sup.pid)
+        sup.kill()
+        sup.wait()
+
+
 # ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────
 
 

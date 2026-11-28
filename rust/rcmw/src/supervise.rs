@@ -334,7 +334,7 @@ fn members_left(pgid: libc::pid_t) -> bool {
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut ps) = spawned else {
-        return true;
+        return true; // mutcheck: rs-supervisor-ps-missing-means-empty
     };
     let ps_pid = i64::from(ps.id());
     let Some(mut stdout) = ps.stdout.take() else {
@@ -354,11 +354,11 @@ fn members_left(pgid: libc::pid_t) -> bool {
     let Some(Ok(out)) = read else {
         let _ = ps.kill();
         let _ = ps.wait();
-        return true;
+        return true; // mutcheck: rs-supervisor-ps-timeout-means-empty
     };
     match ps.wait() {
         Ok(status) if status.success() => {}
-        _ => return true,
+        _ => return true, // mutcheck: rs-supervisor-ps-failure-means-empty
     }
     let me = i64::from(unsafe { libc::getpid() });
     members_in(&out, i64::from(pgid), me, ps_pid)

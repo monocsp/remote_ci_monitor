@@ -10490,6 +10490,39 @@ MUTANTS = (
             "test_rw6_d_g4_a_cancel_sigterm_ends_the_group_with_the_commands_signal",
         ),
     ),
+    Mutant(
+        # G5 — `ps` 를 못 띄우면 그룹에 아무도 안 남았다고 본다: 쓸기가 곧바로 끝난다
+        name="rs-supervisor-ps-missing-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        return true; // mutcheck: rs-supervisor-ps-missing-means-empty",
+        new="        return false;",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
+    Mutant(
+        # G5 — `ps` 가 실패로 끝나면 그룹에 아무도 안 남았다고 본다
+        name="rs-supervisor-ps-failure-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        _ => return true, // mutcheck: rs-supervisor-ps-failure-means-empty",
+        new="        _ => return false,",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
+    Mutant(
+        # G5 — `ps` 가 5초 안에 안 끝나면 그룹에 아무도 안 남았다고 본다
+        name="rs-supervisor-ps-timeout-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        return true; // mutcheck: rs-supervisor-ps-timeout-means-empty",
+        new="        return false;",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
 )
 
 
