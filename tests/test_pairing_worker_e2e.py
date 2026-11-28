@@ -5,9 +5,9 @@
 위장 서버처럼 MAC 을 달지 못한다. 기다림은 주입한 `wait_fn` 이 가짜 시계를 민다 — 진짜 잠은 없다
 (rcm-ci 가 병렬로 돌린다, 2026-11-20).
 
-실제 서버(PR2 의 등록 증명 검사)와의 e2e 는 PR2 머지 뒤 합칠 때 더한다 — 여기서는 등록 응답을 기록
-서버가 정한다(batch-2 in). 맨 끝 절의 PI15 · PI23 (f) 만 PR1 의 진짜 서버(`PairServer`)에 붙는다 —
-맞는 증명이 통과하는 경우라 PR2 를 합친 뒤에도 같은 결과다.
+앞 절들은 등록 응답을 기록 서버가 정한다. 맨 끝 두 절은 진짜 서버(`PairServer` — PR1 의 창 · 교환 ·
+hello 와 PR2 의 등록 증명 · 묶인 풀 검사 · 거절 MAC)에 붙는다: PI15 · PI23 (f), PI13 (a)(b)(c) ·
+PI23 (a) 의 거절 · PI52(본문만 바꾸는 루프백 중계), 그리고 짝지은 워커 한 바퀴.
 """
 
 from __future__ import annotations
@@ -47,7 +47,11 @@ class Harness:
             pool=kw.pop("pool", "default"),
         )
         client = rc.WorkerClient(
-            self.cfg.server, coord.token, pair_secret=coord.pair_secret, clock=self.clock
+            self.cfg.server,
+            coord.token,
+            pair_secret=coord.pair_secret,
+            clock=self.clock,
+            pool=self.cfg.pool,  # `rcm worker` 가 만드는 것과 같게
         )
         self.w = rw.RemoteWorker(
             self.cfg,
@@ -1285,3 +1289,374 @@ def test_pi23_f_a_copied_worker_toml_registers_and_fences_the_legitimate_session
     assert legit.session_id != copy.session_id
     assert pair_srv.store.get_session(legit.session_id).fenced_at is not None
     assert pair_srv.store.get_session(copy.session_id).fenced_at is None
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 진짜 서버(PR1 + PR2 — 등록 증명 · 묶인 풀 검사 · 거절 MAC)와 진짜 워커: PI13 (a)(b)(c) · PI52 ·
+# PI23 의 거절, 그리고 짝지은 워커 한 바퀴(hello → 증명 등록 → 잡 → 끝). 기다림은 가짜 시계다
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def real_harness(tmp_path, url: str, out: dict, *, pool: str = "default", **kw) -> Harness:
+    """교환으로 받은 토큰 · `pair_secret` 으로 진짜 서버에 붙는 `Harness`."""
+    from types import SimpleNamespace
+
+    return Harness(
+        tmp_path,
+        SimpleNamespace(url=url),
+        SimpleNamespace(token=out["token"], pair_secret=out["pair_secret"]),
+        pool=pool,
+        **kw,
+    )
+
+
+def pair_k(srv: Any, out: dict) -> bytes:
+    pair_id, _k = cp.parse_pair_secret(out["pair_secret"])
+    return cp.derive_pair_secret(srv.key, pair_id)
+
+
+@pytest.fixture
+def bound_srv(tmp_path):
+    """풀 mac2 의 프리셋 하나와 기본 풀의 프리셋 하나가 있는 진짜 서버. `rcm worker --once` 시험은
+    틀린 길로 등록됐을 때 받을 잡을 함께 올려 둔다 — 검사가 빠져도 `--once` 가 잡 하나로 끝나
+    빨갛게 끝나지, 잡을 기다리며 멈추지 않게."""
+    from test_pairing_server import PairServer
+    from test_server import sh
+
+    s = PairServer(
+        tmp_path / "srv",
+        presets=[sh("mac2-build", "echo mac2 ok", pool="mac2"), sh("default-build", "echo ok")],
+        worker_claim_wait_seconds=0,
+    )
+    yield s
+    s.close()
+
+
+def test_pi13_c_then_a_a_proved_pool_mismatch_exits_0_and_changes_nothing(tmp_path, bound_srv):
+    """PI13 (c) 묶인 풀(mac2)로 등록하면 지금처럼 등록된다. (a) 같은 토큰이 등록 본문의 `pool` 을
+    `default` 로 보내면 진짜 서버가 409 `pool_mismatch`(`bound_pool` · `reason` 이 mac2, 그 요청의
+    nonce 로 검증되는 `pair_reject_mac`)로 답하고, 워커는 J9 로 종료 0 이며 상태 파일에
+    `last_terminal.reason = pool_mismatch` 를 남긴다. 정당한 세션 · `workers` 행 · 도는 잡은
+    그대로다."""
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    assert out["pool"] == "mac2"
+    legit = real_harness(tmp_path / "legit", srv.dialed, out, pool="mac2")
+    legit.w.check_protocol()
+    legit.w.register()  # (c)
+    assert legit.state()["registration"] == "registered"
+    jid = srv.queued_job(preset="mac2-build")
+    got = legit.w.client.claim(1)
+    assert got is not None and got["job"]["id"] == jid, got
+    before_worker = srv.store.get_worker(out["name"])
+    assert before_worker is not None and before_worker.pool == "mac2"
+
+    other = real_harness(tmp_path / "other", srv.dialed, out, pool="default")
+    other.w.check_protocol()
+    with pytest.raises(rw.WorkerExit) as ei:
+        other.w.register()  # (a)
+    assert ei.value.code == 0  # 종료 2 면 서비스가 되살린다(340)
+    assert other.count("bound to pool 'mac2' and proved it") == 1, other.logs
+    assert other.state()["last_terminal"]["reason"] == "pool_mismatch"
+    assert other.waits == []  # 재시도 없이 끝났다
+    assert srv.store.get_session(legit.w.session_id).fenced_at is None
+    assert srv.store.get_session(other.w.session_id) is None
+    after_worker = srv.store.get_worker(out["name"])
+    assert after_worker == before_worker  # 풀 · 등록 시각 그대로
+    job = srv.store.get_job(jid)
+    assert (job.state, job.worker_name) == ("running", out["name"]), job
+
+
+def test_pi13_b_editing_the_pool_in_worker_toml_and_restarting_exits_0(home, bound_srv, capsys):
+    """PI13 (b): `worker.toml` 의 `pool` 을 고쳐 `rcm worker` 를 다시 시작하면 진짜 서버의 증명된
+    409 로 종료 0 이다. 같은 이름의 워커 행 · 잡은 생기지 않고, 상태 파일이 남는다."""
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    cfg = toml(
+        home / "worker.toml",
+        f'server = "{srv.dialed}"\ntoken = "{out["token"]}"\n'
+        f'pair_secret = "{out["pair_secret"]}"\npool = "default"\n',
+    )
+    wrong = srv.queued_job(preset="default-build")  # 틀린 풀로 등록되면 받을 잡
+    code, _o, err = cli_run(
+        capsys, ["worker", "--once", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert code == 0, err
+    assert "bound to pool 'mac2' and proved it" in err, err
+    assert 'set pool = "mac2" in worker.toml' in err, err
+    assert srv.store.get_worker(out["name"]) is None
+    assert srv.store.get_job(wrong).state == "queued"
+    pair_id, _k = cp.parse_pair_secret(out["pair_secret"])
+    status, st = ps.read_pair_state(home / "wd", pair_id)
+    assert status == "ok", status
+    assert st["last_terminal"]["reason"] == "pool_mismatch"
+    assert st["exited"]["code"] == 0
+
+
+def test_pi23_a_a_token_with_another_pairs_secret_retries_and_never_fences_the_worker(
+    tmp_path, bound_srv
+):
+    """PI23 (a) 「다른 `pair_id` 의 챌린지」 를 진짜 워커로: 토큰 A 에 다른 짝 B 의 `pair_secret` 을
+    둔 워커는 B 로 hello 에 성공하지만 등록은 진짜 서버의 403 `pair_proof_invalid` `bad_mac` 이다.
+    그 거절 MAC 은 A 의 키로 달려 이 워커가 검증하지 못하므로(J7′) 세지 않고 다시 시도한다 — 종료
+    0 · 2 모두 없다. 정당한 워커의 세션과 도는 잡은 그대로다."""
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    other_pair = srv.paired_by_exchange("worker", host_name="build-09", pool="mac2")
+    legit = real_harness(tmp_path / "legit", srv.dialed, out, pool="mac2")
+    legit.w.check_protocol()
+    legit.w.register()
+    jid = srv.queued_job(preset="mac2-build")
+    assert legit.w.client.claim(1)["job"]["id"] == jid
+    mixed = {**out, "pair_secret": other_pair["pair_secret"]}
+    h = real_harness(tmp_path / "mixed", srv.dialed, mixed, pool="mac2", max_waits=4)
+    h.w.check_protocol()
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.message == "stopped before registering"  # 가짜 시계의 기다림 4번 뒤 멈춤
+    # 같은 경고는 10분에 한 줄이다(§4.3 「워커 로그 문장」) — 기다림 넷(5+10+20+40초)에 한 줄
+    assert h.count("rejected the pairing proof (bad_mac) but the answer is not proved") == 1
+    assert h.waits == [5.0, 10.0, 20.0, 40.0]
+    st = h.state()
+    assert (st["registration"], st["reason"], st["reject_verified"]) == (
+        "retrying",
+        "proof_bad_mac",
+        False,
+    )
+    assert srv.store.get_session(h.w.session_id) is None
+    assert srv.store.get_session(legit.w.session_id).fenced_at is None
+    assert srv.store.get_job(jid).state == "running"
+
+
+def test_pi23_a_an_unpaired_worker_with_a_leaked_paired_token_is_refused(tmp_path, bound_srv):
+    """PI23 (a) 「증명 없이」: 로그에서 샌 짝지은 토큰을 `pair_secret` 없는 설정에 넣은 워커는 진짜
+    서버의 403 `pair_proof_required` 를 받고 등록하지 못한다(짝짓지 않은 워커의 오늘 길 — 등록
+    4xx 는 종료 2). 정당한 세션과 도는 잡은 그대로다. `rcm worker --once` 가 아니라 등록만 부른다 —
+    검사가 빠진 서버에서 `--once` 는 잡을 기다리며 멈춘다(mutcheck 가 그 변이를 돌린다)."""
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    legit = real_harness(tmp_path / "legit", srv.dialed, out, pool="mac2")
+    legit.w.check_protocol()
+    legit.w.register()
+    jid = srv.queued_job(preset="mac2-build")
+    assert legit.w.client.claim(1)["job"]["id"] == jid
+    leaked = real_harness(tmp_path / "leaked", srv.dialed, {**out, "pair_secret": ""}, pool="mac2")
+    assert leaked.w.client.pair is None  # 짝짓지 않은 설정 — hello 도 증명도 없다
+    leaked.w.check_protocol()
+    with pytest.raises(rw.WorkerExit) as ei:
+        leaked.w.register()
+    assert ei.value.code == 2, ei.value.message
+    assert "pair" in ei.value.message, ei.value.message
+    assert srv.store.get_session(leaked.w.session_id) is None
+    assert srv.store.get_session(legit.w.session_id).fenced_at is None
+    assert srv.store.get_job(jid).state == "running"
+
+
+def test_pi23_a_an_expired_challenge_registers_again_with_a_new_one(tmp_path, bound_srv):
+    """PI23 (a) 「120초 지난 챌린지」 를 진짜 서버로: hello 와 등록 사이에 서버 시계가 121초 가면
+    403 `pair_proof_invalid` `expired` 이고(J8), 워커는 새 hello 의 챌린지로 다시 등록해
+    성공한다."""
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    h = real_harness(tmp_path, srv.dialed, out, pool="mac2")
+    register = h.w.client.register
+    calls: list[int] = []
+
+    def late(**kw):
+        calls.append(1)
+        if len(calls) == 1:
+            srv.clock.advance(121)  # 첫 챌린지만 늦게 닿는다
+        return register(**kw)
+
+    h.w.client.register = late
+    h.w.check_protocol()
+    h.w.register()
+    assert len(calls) == 2
+    assert h.count("rejected the pairing proof (expired)") == 1, h.logs
+    assert h.state()["registration"] == "registered"
+    assert srv.store.get_session(h.w.session_id) is not None
+
+
+# ── PI52: 본문만 바꾸는 루프백 중계 ──
+
+
+class Relay:
+    """루프백 중계(PI52). 헤더(`Authorization` · `X-RCM-Pair-Nonce`)는 그대로 넘기고, `left` 번까지
+    `POST /worker/register` 의 본문만 `tamper` 로 바꿔 진짜 서버에 보낸다. 서버의 답은 그대로
+    돌려준다. `seen` 은 (워커가 보낸 본문, 서버가 받은 본문, 상태, 답 본문, 요청 nonce)."""
+
+    def __init__(self) -> None:
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.target_port = 0
+        self.left = 0
+        self.tamper: Any = None
+        self.seen: list[tuple[bytes, bytes, int, bytes, str]] = []
+        relay = self
+        drop = {"host", "content-length", "connection"}
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a: Any) -> None:
+                pass
+
+            def _any(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                sent = self.rfile.read(n) if n else b""
+                body = sent
+                if self.path == "/worker/register" and relay.left > 0:
+                    relay.left -= 1
+                    doc = json.loads(sent)
+                    relay.tamper(doc)
+                    body = json.dumps(doc).encode()
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
+                conn = http.client.HTTPConnection("127.0.0.1", relay.target_port, timeout=10)
+                conn.request(self.command, self.path, body=body or None, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                conn.close()
+                if self.path == "/worker/register":
+                    nonce = self.headers.get("X-RCM-Pair-Nonce", "")
+                    relay.seen.append((sent, body, resp.status, data, nonce))
+                self.send_response(resp.status)
+                skip = drop | {"transfer-encoding", "date", "server"}
+                for k, v in resp.getheaders():
+                    if k.lower() not in skip:
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_DELETE = _any
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def relayed(tmp_path):
+    """중계를 먼저 띄우고, 그 주소를 `public_url` 로 둔 진짜 서버를 그 뒤에 둔다 — 워커는 중계
+    주소로 hello 하고 서버는 그 주소를 자기 주소로 받는다(§4.2 「서버의 자기 주소」)."""
+    from test_pairing_server import PairServer
+    from test_server import sh
+
+    relay = Relay()
+    srv = PairServer(
+        tmp_path / "srv",
+        presets=[sh("mac2-build", "echo mac2 ok", pool="mac2")],
+        worker_claim_wait_seconds=0,
+        public_url=relay.url,
+    )
+    relay.target_port = srv.port
+    yield relay, srv
+    relay.close()
+    srv.close()
+
+
+def flip(mac: str) -> str:
+    return mac[:-1] + ("0" if mac[-1] != "0" else "1")
+
+
+@pytest.mark.parametrize(
+    "what, status, code, reason, state_reason",
+    [
+        ("mac", 403, "pair_proof_invalid", "bad_mac", "proof_bad_mac"),
+        ("pool", 409, "pool_mismatch", "mac2", "pool_mismatch"),
+    ],
+)
+def test_pi52_a_relay_that_changes_only_the_body_never_stops_the_worker(
+    tmp_path, relayed, what, status, code, reason, state_reason
+):
+    """PI52: 중계가 등록 본문의 (a) 증명 `mac` 한 글자 (b) `pool` 만 네 번 바꾼다. 진짜 서버는 그
+    (바뀐) 본문의 sha256 으로 `pair_reject_mac` 을 달아 답하고, 워커는 자기가 보낸 본문으로 그것을
+    검증하지 못하므로 종료하지 않는다(J7′ · J9′ — 종료 0 · 2 모두 0건). 기다리는 동안 상태는
+    `retrying` · 그 이유 · `reject_verified = false` 이고 `worker state` 판정은 fail 이다. 중계가
+    바꾸기를 멈추면 다음 등록이 성공한다."""
+    relay, srv = relayed
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    k = pair_k(srv, out)
+    if what == "mac":
+        relay.tamper = lambda d: d["pair_proof"].update(mac=flip(d["pair_proof"]["mac"]))
+    else:
+        relay.tamper = lambda d: d.update(pool="default")
+    relay.left = 4
+    h = real_harness(tmp_path, relay.url, out, pool="mac2")
+    during: list[dict[str, Any]] = []
+    wait = h.wait
+
+    def watch(seconds: float) -> bool:
+        during.append(h.state())
+        return wait(seconds)
+
+    h.w._wait = watch
+    h.w.check_protocol()
+    try:
+        h.w.register()
+    except rw.WorkerExit as e:  # 종료 0 · 2 모두 금지 — 서비스가 되살리거나 짝이 끊긴다
+        pytest.fail(f"the worker exited {e.code} ({e.message}) on a relayed body: {h.logs}")
+    assert h.state()["registration"] == "registered"
+    assert len(during) == 4, during
+    for st in during:
+        assert (st["registration"], st["reason"], st["reject_verified"]) == (
+            "retrying",
+            state_reason,
+            False,
+        ), st
+    j = ps.judge_read("ok", during[-1], datetime.fromtimestamp(h.clock.t, UTC), alive=True)
+    assert j.state == "fail", j
+    assert [s[2] for s in relay.seen] == [status] * 4 + [200]
+    for sent, got, st_code, data, nonce in relay.seen[:4]:
+        doc = json.loads(data)
+        assert (doc["code"], doc["reason"]) == (code, reason), doc
+        assert sent != got and nonce
+
+        # 서버의 MAC 은 서버가 받은(바뀐) 본문으로 계산한 값이다 — 워커가 보낸 본문으로는 다르다
+        def mac(body: bytes, st_code=st_code, nonce=nonce) -> str:
+            sha = cp.body_sha256(body)
+            return cp.pair_reject_mac(
+                k, "POST", "/worker/register", st_code, code, reason, nonce, sha
+            )
+
+        assert doc["pair_reject_mac"] == mac(got)
+        assert doc["pair_reject_mac"] != mac(sent)
+    assert h.count("not proved") + h.count("without proof") == 1, h.logs  # 10분에 한 줄
+    assert h.waits == [5.0, 10.0, 20.0, 40.0]  # 등록 재시도 물러섬(5 → 60초)
+    assert srv.store.get_session(h.w.session_id) is not None
+
+
+def test_a_paired_mac2_worker_runs_hello_proved_register_job_and_end_on_the_real_server(
+    home, bound_srv, capsys
+):
+    """기록 서버로만 보던 워커 길을 진짜 서버(PR1 + PR2)로 한 바퀴: 풀 mac2 로 짝지은 `rcm worker
+    --once` 가 hello 로 서버를 확인하고, 그 챌린지로 만든 증명을 실어 등록하고, mac2 의 잡을 받아
+    끝낸 뒤 종료 0 이다. 서버에는 그 풀의 워커 행이 남고 상태 파일은 검증됨 · 종료 증거 없음이다."""
+    from remote_ci_monitor.core.model import SUCCEEDED
+
+    srv = bound_srv
+    out = srv.paired_by_exchange("worker", pool="mac2")
+    cfg = toml(
+        home / "worker.toml",
+        f'server = "{srv.dialed}"\ntoken = "{out["token"]}"\n'
+        f'pair_secret = "{out["pair_secret"]}"\npool = "mac2"\n',
+    )
+    jid = srv.queued_job(preset="mac2-build")
+    code, _o, err = cli_run(
+        capsys, ["worker", "--once", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert code == 0, err
+    job = srv.store.get_job(jid)
+    assert (job.state, job.worker_name) == (SUCCEEDED, out["name"]), err
+    row = srv.store.get_worker(out["name"])
+    assert row is not None and row.pool == "mac2"
+    pair_id, _k = cp.parse_pair_secret(out["pair_secret"])
+    status, st = ps.read_pair_state(home / "wd", pair_id)
+    assert status == "ok"
+    assert (st["server_identity"], st["last_terminal"]) == ("verified", None), st
