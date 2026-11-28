@@ -1035,3 +1035,34 @@ def test_g2_force_with_a_failed_address_check_still_says_restart_the_worker(rec,
     assert len(failed) == 1, lines
     assert lines[failed[0] + 1] == RESTART, lines
     assert tomllib.loads((cfg / "worker.toml").read_text())["token"] == coord.token
+
+
+@pytest.mark.parametrize(
+    ("raised", "line"),
+    [
+        (KeyboardInterrupt, "but the address check was interrupted"),
+        (RuntimeError("boom"), "but the address check failed: RuntimeError: boom"),
+    ],
+    ids=["ctrl-c", "unexpected-error"],
+)
+def test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1(
+    rec, coord, cfg, monkeypatch, raised, line
+):
+    """G3 · 변이 `setup-address-check-interrupt-passes` · `setup-address-check-crash-passes`: ⑥
+    주소 확인 중의 Ctrl-C · 예기치 않은 예외 — 파일은 남고 종료 1, 성공 줄은 없다."""
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+
+    def hello(*a: Any, **k: Any) -> Any:
+        raise raised
+
+    monkeypatch.setattr(rc, "pair_hello", hello)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url)) == 1, fake.text
+    err = fake.err.getvalue()
+    assert f"saved {cfg / 'worker.toml'}, {line}" in err, err
+    assert "paired with " not in err and "Traceback" not in err
+    path = cfg / "worker.toml"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert tomllib.loads(path.read_text())["token"] == coord.token
+    no_secret_in(fake.text, coord.token, coord.pair_secret)
