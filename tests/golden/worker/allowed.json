@@ -1,0 +1,32 @@
+{
+  "about": "M5u §4.1 — allowed differences for the worker wire golden (tests/worker_golden.py). typed_values: paths whose value is compared by type only (key names and order are still compared). rust_only_keys: body keys only the Rust worker sends, dropped from the actual side when a Rust run is compared.",
+  "typed_values": [
+    "headers.user-agent",
+    "headers.authorization",
+    "headers.host",
+    "headers.content-length",
+    "headers.x-rcm-worker-session",
+    "headers.x-rcm-log-offset",
+    "body.worker_session_id",
+    "body.version",
+    "body.host_name",
+    "body.host.*",
+    "body.previous_sessions.*",
+    "body.unverified_sessions.*",
+    "body.seq",
+    "body.claims_settled",
+    "body.claim_seq",
+    "body.finished_at",
+    "body.artifacts.bundle_sha256",
+    "body.host_sample.*",
+    "body.generation",
+    "body.host_key",
+    "body.fingerprint.*",
+    "body.presets.*.*",
+    "body_len",
+    "body_sha256"
+  ],
+  "rust_only_keys": {
+    "POST /worker/register": ["worker_impl"]
+  }
+}

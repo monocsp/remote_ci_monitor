@@ -1,0 +1,171 @@
+{
+ "about": "materialize.extract_tree — tarfile filter='data'; a rejected archive is snapshot_rejected with a closed kind and the member name",
+ "source": [
+  "src/remote_ci_monitor/materialize.py:43-87"
+ ],
+ "cases": [
+  {
+   "id": "plain_files",
+   "input": {
+    "members": [
+     {
+      "name": "a.txt",
+      "type": "file",
+      "data": "a"
+     },
+     {
+      "name": "d",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d/b",
+      "type": "file",
+      "data": "b"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 3
+   }
+  },
+  {
+   "id": "absolute_path",
+   "input": {
+    "members": [
+     {
+      "name": "/etc/x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 1
+   }
+  },
+  {
+   "id": "dot_dot",
+   "input": {
+    "members": [
+     {
+      "name": "../x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "escapes_workspace",
+    "member": "../x"
+   }
+  },
+  {
+   "id": "symlink_inside",
+   "input": {
+    "members": [
+     {
+      "name": "a",
+      "type": "file",
+      "data": "a"
+     },
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "a"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 2
+   }
+  },
+  {
+   "id": "symlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "l"
+   }
+  },
+  {
+   "id": "absolute_symlink",
+   "input": {
+    "members": [
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "/etc/passwd"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "absolute_link",
+    "member": "l"
+   }
+  },
+  {
+   "id": "hardlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "h",
+      "type": "hardlink",
+      "link": "../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "h"
+   }
+  },
+  {
+   "id": "fifo",
+   "input": {
+    "members": [
+     {
+      "name": "p",
+      "type": "fifo"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "special_file",
+    "member": "p"
+   }
+  },
+  {
+   "id": "char_device",
+   "input": {
+    "members": [
+     {
+      "name": "c",
+      "type": "chr"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "special_file",
+    "member": "c"
+   }
+  }
+ ]
+}

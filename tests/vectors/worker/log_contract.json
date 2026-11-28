@@ -1,0 +1,160 @@
+{
+ "about": "decision 392 / F54 — worker log lines the e2e tests assert. `expect` is the template: `<name>` slots take any text, everything else is byte for byte. The worker's own log() prints each line after the prefix `[rcm worker] ` on stderr. `input.source` is the Python line that prints it and `input.source_literal` a piece of that line; `input.e2e` lists every e2e assertion (file:line) that reads it. `not_in_contract` lists the worker-log assertions of the same e2e files that are not worker lines, each with its text template, its file:line and why. tests/test_worker_vectors_m5u.py reads the e2e files and fails when an assertion is in neither list or a cited line holds no assertion.",
+ "source": [
+  "src/remote_ci_monitor/cli.py:5075",
+  "src/remote_ci_monitor/cli.py:5187",
+  "src/remote_ci_monitor/remote_worker.py:123",
+  "src/remote_ci_monitor/remote_worker.py:1092",
+  "src/remote_ci_monitor/remote_worker.py:1444",
+  "src/remote_ci_monitor/remote_worker.py:2330",
+  "src/remote_ci_monitor/remote_worker.py:2908",
+  "src/remote_ci_monitor/remote_worker.py:2930",
+  "src/remote_ci_monitor/remote_worker.py:3700",
+  "src/remote_ci_monitor/remote_worker.py:3801"
+ ],
+ "cases": [
+  {
+   "id": "orphan_stopped",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:1444",
+    "source_literal": "f\"orphan #{job_dir.name}: stopped process group {pgid}\"",
+    "e2e": [
+     "tests/test_e2e_worker.py:834"
+    ]
+   },
+   "expect": "orphan #<id>: stopped process group <pgid>"
+  },
+  {
+   "id": "self_stop_no_answer",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:2330",
+    "source_literal": "f\"#{o.job_id}: no answer from the server for {int(wgap)}s\"",
+    "e2e": [
+     "tests/test_e2e_worker_grace_m5tb.py:585"
+    ]
+   },
+   "expect": "#<id>: no answer from the server for <seconds>s — stopping this irreversible job before the server gives it up"
+  },
+  {
+   "id": "draining",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:2930",
+    "source_literal": "server runs v{follow.clean(version)} — {DRAINING}",
+    "e2e": [
+     "tests/test_e2e_worker_m5q.py:344",
+     "tests/test_e2e_worker_m5q.py:363",
+     "tests/test_e2e_worker_m5q.py:375",
+     "tests/test_e2e_worker_m5q.py:389",
+     "tests/test_e2e_worker_m5q.py:396",
+     "tests/test_e2e_worker_outbox_m5tb.py:371"
+    ]
+   },
+   "expect": "server runs v<version> — draining: no new claims, restarting when running jobs finish"
+  },
+  {
+   "id": "drain_restart_anyway",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:3700",
+    "source_literal": "still not reported — restarting anyway",
+    "e2e": [
+     "tests/test_e2e_worker_outbox_m5tb.py:374"
+    ]
+   },
+   "expect": "job #<id> still not reported — restarting anyway"
+  },
+  {
+   "id": "log_retrying",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:1092",
+    "source_literal": "— retrying ({n})",
+    "e2e": [
+     "tests/test_e2e_worker_outbox_m5tb.py:319"
+    ]
+   },
+   "expect": "#<id> log: <message> — retrying (<n>)"
+  },
+  {
+   "id": "fenced",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:123",
+    "source_literal": "replaced by a newer worker process with the same token — stopping",
+    "e2e": [],
+    "note": "the exit message of a fenced worker; no e2e reads it yet"
+   },
+   "expect": "replaced by a newer worker process with the same token — stopping"
+  },
+  {
+   "id": "follow_409",
+   "input": {
+    "source": "src/remote_ci_monitor/cli.py:5075",
+    "source_literal": "worker.log(f\"register: server runs v{follow.clean(e.version)} — following\")",
+    "e2e": [
+     "tests/test_e2e_worker_m5q.py:209",
+     "tests/test_e2e_worker_m5q.py:225"
+    ]
+   },
+   "expect": "register: server runs v<version> — following"
+  },
+  {
+   "id": "drained_restart",
+   "input": {
+    "source": "src/remote_ci_monitor/cli.py:5187",
+    "source_literal": "drained — restarting through the installed rcm for v",
+    "e2e": [
+     "tests/test_e2e_worker_m5q.py:363"
+    ]
+   },
+   "expect": "drained — restarting through the installed rcm for v<version>"
+  },
+  {
+   "id": "not_draining_restarted",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:2908",
+    "source_literal": "— not draining: ",
+    "e2e": [
+     "tests/test_e2e_worker_m5q.py:371"
+    ]
+   },
+   "expect": "server runs v<version> — not draining: restarted <seconds>s ago"
+  },
+  {
+   "id": "start_banner",
+   "input": {
+    "source": "src/remote_ci_monitor/remote_worker.py:3801",
+    "source_literal": "f\"rcm worker {self.name} · pool {out.get('pool')} · lanes",
+    "e2e": [
+     "tests/test_e2e_worker_m5q.py:195",
+     "tests/test_e2e_worker_m5q.py:365"
+    ]
+   },
+   "expect": "rcm worker <name> · pool <pool> · lanes <lanes> · server <server> · heartbeat <seconds>s"
+  }
+ ],
+ "not_in_contract": [
+  {
+   "text": "rcm: following server v<version> (installed v<installed>) — <rest>",
+   "e2e": [
+    "tests/test_e2e_worker_m5q.py:194",
+    "tests/test_e2e_worker_m5q.py:363"
+   ],
+   "why": "printed by the Python front's boot loader (src/remote_ci_monitor/follow.py:1517, prefix `rcm:`), not by the worker; the front stays Python (form A, F24)"
+  },
+  {
+   "text": "install the same release",
+   "e2e": [
+    "tests/test_e2e_worker_m5q.py:210",
+    "tests/test_e2e_worker_m5q.py:226"
+   ],
+   "why": "an absence check of the server's version-409 sentence (remote_workers.py:691) that the Python front prints when it does not follow (cli.py `_worker_follow_409`, `_err(e.message)`); not a worker log line. The same tests' positive line is `follow_409`"
+  },
+  {
+   "text": "Traceback",
+   "e2e": [
+    "tests/test_e2e_worker_m5q.py:226",
+    "tests/test_e2e_worker_m5q.py:397",
+    "tests/test_e2e_worker_outbox_m5tb.py:169"
+   ],
+   "why": "a Python crash marker; RW26: the Rust run asserts `panicked at` 0 in its teardown instead (F54)"
+  }
+ ]
+}
