@@ -1936,6 +1936,94 @@ def bound_srv(tmp_path):
     s.close()
 
 
+def test_needs_run_a_revoked_workers_queue_goes_only_to_the_same_name_paired_again(home, pair_srv):
+    """P6 NEEDS_RUN(진짜 서버): 짝지은 워커 A 의 끝난 결과가 디스크의 보고 큐에만 남은 채 A 의
+    토큰이 폐기됐다(J6). 같은 머신을 **다른 이름**으로 다시 짝지은 워커는 그 큐를 제 것으로 보지
+    않는다 — 세션 폴더의 주인(`owner.json`)은 토큰 이름까지 본다(결정 325). 같은 이름을
+    `--replace` 로 다시 짝지은 워커만 그 큐를 이어받는다. 로그가 하는 약속은 이 동작과 같아야
+    한다(다음 시험)."""
+    from datetime import UTC, datetime
+
+    import test_worker_outbox_m5tb as tb
+
+    def worker(out: dict) -> rw.RemoteWorker:
+        cfgw = WorkerConfig(
+            server=pair_srv.dialed,
+            token=out["token"],
+            pair_secret=out["pair_secret"],
+            data_dir=str(home / "wd"),
+            name=out["name"],
+        )
+        client = rc.WorkerClient(pair_srv.dialed, out["token"], pair_secret=out["pair_secret"])
+        w = rw.RemoteWorker(cfgw, client=client, log=lambda m: None)
+        w.check_protocol()
+        w.prepare_sessions()
+        return w
+
+    out_a = pair_srv.paired_by_exchange("worker")
+    wa = worker(out_a)
+    tb.ended_queue(wa, 7, b"done\n")
+    tb.die(wa)
+    assert pair_srv.store.revoke_token(out_a["name"], datetime.now(UTC))
+    other = pair_srv.paired_by_exchange("worker", name=out_a["name"] + "-2")
+    wb = worker(other)
+    assert wb.dead_sessions == []  # 다른 이름 — 남의 폴더로 보고 잠가 보지도 않는다
+    tb.die(wb)
+    same = pair_srv.paired_by_exchange("worker", name=out_a["name"], replace=True)
+    assert same["name"] == out_a["name"]
+    wc = worker(same)
+    assert [d.session_id for d in wc.dead_sessions] == [wa.session_id]
+    assert [s.job_id for s in wc.dead_queues()] == [7]
+
+
+def test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them(
+    tmp_path, rec, coord, monkeypatch
+):
+    """P6 NEEDS_RUN: 죽은 세션의 큐 하나가 검증된 401(J6)을 받아 끝내는 중이 되고, 남은 큐도
+    디스크에 둔 채 멈춘다. 그 줄은 「다음 짝지은 워커 프로세스가 보낸다」 고 약속하지 않는다 —
+    다른 이름으로 다시 짝지은 워커는 보내지 않으므로(앞 시험), 같은 이름의 `--replace` 를
+    알려 준다. 토큰 이름은 `whoami` 의 것이다."""
+    import threading
+
+    import test_worker_outbox_m5tb as tb
+
+    monkeypatch.setattr(rw, "BACKOFF_START_SECONDS", 60.0)
+    monkeypatch.setattr(rw, "BACKOFF_MAX_SECONDS", 60.0)
+    monkeypatch.setattr(rw, "LOG_FLUSH_SECONDS", 0.01)
+    real(rec, coord)
+    rec.routes[("GET", "/api/whoami")] = lambda r, s: jbody(200, {"name": "mac-mini-2"})
+    h1 = Harness(tmp_path, rec, coord)
+    h1.w.prepare_sessions()
+    for jid in (7, 8):
+        tb.ended_queue(h1.w, jid, b"done\n")
+        rec.routes[("POST", f"/worker/jobs/{jid}/log")] = lambda r, s: jbody(200, {"offset": 5})
+    tb.die(h1.w)
+    b_refused = threading.Event()
+
+    def finish_b(r: Recorder, s: Seen):
+        b_refused.set()
+        return jbody(503, {"error": "busy"})
+
+    def finish_a(r: Recorder, s: Seen):
+        b_refused.wait(10)
+        return coord.reject(s, 401, {"error": "invalid or revoked token"})
+
+    rec.routes[("POST", "/worker/jobs/7/finish")] = finish_a
+    rec.routes[("POST", "/worker/jobs/8/finish")] = finish_b
+    h2 = Harness(tmp_path, rec, coord)
+    h2.w.prepare_sessions()
+    t = threading.Thread(target=h2.w.send_dead_queues, daemon=True)
+    t.start()
+    t.join(10)  # 안전 한도 — 끝내는 중이면 B 의 물러섬을 기다리지 않는다
+    if t.is_alive():
+        h2.w.stopping.set()
+        t.join(5)
+    kept = [line for line in h2.logs if line.startswith("dead session queues:")]
+    assert kept, h2.logs
+    assert "next paired worker process" not in kept[0], kept
+    assert "rcm pair --worker --name mac-mini-2 --replace" in kept[0], kept
+
+
 def test_pi13_c_then_a_a_proved_pool_mismatch_exits_0_and_changes_nothing(tmp_path, bound_srv):
     """PI13 (c) 묶인 풀(mac2)로 등록하면 지금처럼 등록된다. (a) 같은 토큰이 등록 본문의 `pool` 을
     `default` 로 보내면 진짜 서버가 409 `pool_mismatch`(`bound_pool` · `reason` 이 mac2, 그 요청의

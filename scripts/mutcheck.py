@@ -10310,6 +10310,30 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
         ),
     ),
+    Mutant(
+        # 남긴 죽은 세션 큐의 줄이 다시 「다음 짝지은 워커 프로세스가 보낸다」 고 약속한다 — 다른
+        # 이름으로 다시 짝지은 워커는 그 큐를 보내지 않는다(결정 325, P6 NEEDS_RUN)
+        name="kept-queues-promise-any-pairing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        return (  # mutcheck: kept-queues-promise-any-pairing\n"
+            '            f"dead session queues: stopping: {gist} — keeping them on disk; only this'
+            ' worker"\n'
+            '            f" paired again under the same name sends them (on the coordinator: rcm'
+            ' pair --worker"\n'
+            '            f" --name {name} --replace, then rcm setup --role worker --pair)"\n'
+            "        )\n"
+        ),
+        new=(
+            "        return (\n"
+            '            f"dead session queues: stopping: {gist} — keeping them on disk"\n'
+            '            " for the next paired worker process"\n'
+            "        )\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them",
+        ),
+    ),
 )
 
 

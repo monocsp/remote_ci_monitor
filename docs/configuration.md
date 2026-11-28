@@ -1780,7 +1780,10 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   finishes them, without taking new ones. Any other refusal of its registration is retried in
   the process, 5 to 60 seconds apart, instead of exit 2. A heartbeat or a claim refused without
   that proof (a 401, or a `session_fenced` 409) waits the same 5 to 60 seconds before it is sent
-  again; its running jobs go on.
+  again; its running jobs go on. Reports still queued on disk when its token is revoked stay
+  there, and only the same worker paired again under the same name sends them
+  (`rcm pair --worker --name <name> --replace` on the coordinator); a worker paired under another
+  name leaves them, and they are deleted after 7 days.
 - **What it is doing** is written to `<data_dir>/pair-state/<pair_id>.json` (mode 0600, no
   secrets). `rcm worker --check` shows a `server identity` row (its own check, just now) and a
   `worker state` row (what the running worker last wrote); when the server is not verified, the

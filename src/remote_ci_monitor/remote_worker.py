@@ -1011,8 +1011,8 @@ class _JobSender:
         what = f"#{jid} {step}" if dead is None else f"dead session {dead.session_id[:8]} #{jid}"
         if isinstance(e, PairClosed):
             # 끝내는 중의 관문(R19) — 연결 실패가 아니라 이 프로세스가 더는 토큰을 보내지 않는다.
-            # 실패로 세지 않는다. D 의 큐는 디스크에 둔 채 멈추고(다음 짝지은 프로세스가 보낸다),
-            # 도는 잡의 큐는 조용히 물러선다(P3 2라운드 HIGH 2)
+            # 실패로 세지 않는다. D 의 큐는 디스크에 둔 채 멈추고(같은 이름으로 다시 짝지은
+            # 워커가 보낸다), 도는 잡의 큐는 조용히 물러선다(P3 2라운드 HIGH 2)
             if dead is not None:  # mutcheck: dead-queue-pair-closed-retries
                 self.halt.set()
                 return True
@@ -1021,7 +1021,8 @@ class _JobSender:
         # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
         if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
             if e.status == 401 and e.reject_verified is True:
-                self.halt.set()  # J6 — 보고는 디스크에 남긴다. 다음 짝지은 프로세스가 보낸다
+                # J6 — 보고는 디스크에 남긴다. 같은 이름으로 다시 짝지은 워커가 보낸다
+                self.halt.set()
                 return True
             if dead is not None:
                 # 서버가 답한 시간이다 — D 의 등록 대기 300초가 센다(끝없이 등록을 막지 않는다)
@@ -1674,6 +1675,8 @@ class RemoteWorker:
         self.previous_sessions: list[str] = []
         self.unverified_sessions: list[str] = []
         self.dead_sessions: list[DeadSession] = []
+        #: 세션 폴더 주인의 토큰 이름(`whoami`) — 남긴 큐를 이어받을 짝짓기를 알려 줄 때 쓴다
+        self._owner_token = ""
         self._rechecks: list[threading.Timer] = []
         # 그룹이 사라졌음을 확인하지 못하고 끝난 표식 잡 — 그 폴더(`proc.json`)는 다음 프로세스가
         # 다시 판정하도록 남긴다(서버는 그 잡에 홀드를 건다)
@@ -2090,6 +2093,7 @@ class RemoteWorker:
             raise WorkerExit(2, f"cannot lock the worker session folder {own}")
         self._session_fd = fd
         self._save_json(own / "owner.json", owner)
+        self._owner_token = owner["token_name"]
         self.session_dir = own
         for entry in sorted(base.iterdir()):
             if entry == own or not entry.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", entry.name):
@@ -2472,6 +2476,18 @@ class RemoteWorker:
             f" — the job will close as restarted-without-job; spool kept in {kept}"
         )
 
+    def _kept_queues_line(self) -> str:
+        """끝내는 중에 디스크에 남긴 죽은 세션 큐의 줄. 그 큐는 세션 폴더의 주인(설정의 서버 ·
+        광고 이름 · 토큰 이름, 결정 325)이 같은 워커만 이어받는다 — 다른 이름으로 다시 짝지은
+        워커는 보내지 않는다(P6 NEEDS_RUN). 그래서 같은 이름의 `--replace` 를 알려 준다."""
+        gist = _FINISHING_GIST.get(self.finishing or "", self.finishing or "stopping")
+        name = self._owner_token or "<this worker's name>"
+        return (  # mutcheck: kept-queues-promise-any-pairing
+            f"dead session queues: stopping: {gist} — keeping them on disk; only this worker"
+            f" paired again under the same name sends them (on the coordinator: rcm pair --worker"
+            f" --name {name} --replace, then rcm setup --role worker --pair)"
+        )
+
     def send_dead_queues(self) -> None:
         """등록 전에 D 의 큐를 D 의 세션 id 로 보낸다(§4.4 의 7 · 결정 326 · 337). 등록이 D 를
         펜싱하면 D 의 finish 가 버려지기 때문이다. 서버가 응답하는(HTTP 상태가 오는) 시간이
@@ -2500,11 +2516,7 @@ class RemoteWorker:
             if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing
                 # 한 큐의 검증된 401(J6)로 끝내는 중이다 — 이 프로세스는 더 토큰을 보내지 않는다.
                 # 남은 큐를 모두 디스크에 둔 채 멈추고 등록(종료 0)으로 간다(P3 2라운드 HIGH 2)
-                self.log(
-                    "dead session queues: stopping:"
-                    f" {_FINISHING_GIST.get(self.finishing, self.finishing)} — keeping them on disk"
-                    " for the next paired worker process"
-                )
+                self.log(self._kept_queues_line())
                 break
             now = clock()
             # 살아 있는 D 의 큐 가운데 마지막 시도가 서버의 오류 응답이었던 것이 있을 때만 센다.
