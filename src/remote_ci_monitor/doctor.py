@@ -2319,7 +2319,14 @@ class _Run:
                 "(create one on the server with rcm token add NAME --worker)"
             )
             return
-        client = WorkerClient(url, cfg.token, timeout=REQUEST_TIMEOUT, pair_secret=secret or None)
+        # 자기 풀을 싣는다 — 등록 전에도 서버가 이 풀로 거른 명세를 준다(§4.5 「질의 `pool`」)
+        client = WorkerClient(
+            url,
+            cfg.token,
+            timeout=REQUEST_TIMEOUT,
+            pair_secret=secret or None,
+            pool=cfg.pool,  # mutcheck: doctor-spec-pool-not-sent
+        )
         if client.pair is not None and not self.verify_server(client.pair, "worker"):
             return  # A10 — 토큰 요청 0
         ok, health = self.reach(client.health, "/api/health", WORKER_TOKEN_HINT)

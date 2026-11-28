@@ -1517,6 +1517,62 @@ def test_td15_doctor_reads_the_real_servers_spec(tmp_path, monkeypatch, capsys):
         srv.close()
 
 
+def test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec(
+    tmp_path, monkeypatch, capsys
+):
+    """M5t-c §4.5 「질의 `pool`」 · §13 「PR2」 4번: 아직 등록하지 않은 `pool = "mac2"` 워커의
+    doctor 는 `?pool=mac2` 를 실어 그 풀의 프리셋으로 잰다. 질의가 없으면 서버는 `default` 로
+    걸러 mac2 의 프리셋이 아예 오지 않고, 기본 풀 전용 프리셋이 이 머신의 판정에 든다."""
+    monkeypatch.setattr(doctor, "is_tty", lambda: False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    srv = m5n(tmp_path)
+    try:
+        # 등록하지 않는다 — `workers` 행이 없어 서버가 고를 풀은 질의뿐이다
+        assert srv.store.get_worker("build-02") is None
+        monkeypatch.setenv("RCM_WORKER_TOKEN", srv.tokens["build-02"])
+        cfg = worker_toml(tmp_path, f"http://127.0.0.1:{srv.port}", pool="mac2", extra=REPO)
+        sf = plist(tmp_path / "svc", "/usr/bin:/bin")
+        monkeypatch.setattr(cli, "_ls_remote_problem", lambda url, timeout=10.0, **_kw: None)
+        _code, doc = run_json(
+            capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
+        )
+        names = {p["name"] for p in doc["presets"]}
+        assert "needtool" in names, sorted(names)
+        need = row(doc, "needtool")
+        assert (need["applies"], need["state"]) == ("pool", "missing"), need
+        assert {"ok", "simcheck"}.isdisjoint(names), sorted(names)
+    finally:
+        srv.close()
+
+
+def test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool(
+    tmp_path, monkeypatch, capsys
+):
+    """위와 같은 자리의 `rcm worker --check`: 등록 전 mac2 워커의 `presets` 행은 mac2 의 넷
+    (needtool · capgate · scenario 는 없는 도구가 있고 anywhere 만 돈다)을 잰다. 질의가 없으면
+    `default` 의 넷(ok · capgate · anywhere · simcheck)을 재 셋이 돈다."""
+    from test_server_m5n import FAKE_TOOL
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    srv = m5n(tmp_path)
+    try:
+        assert srv.store.get_worker("build-02") is None
+        monkeypatch.setenv("RCM_WORKER_TOKEN", srv.tokens["build-02"])
+        cfg = worker_toml(tmp_path, f"http://127.0.0.1:{srv.port}", pool="mac2")
+        cli.main(["worker", "--check", "--config", str(cfg), "--data", str(tmp_path / "wd")])
+        lines = capsys.readouterr().out.splitlines()
+        presets = check_line(lines, "presets")
+        assert presets is not None, lines
+        assert "1/4 ok" in presets and f"3 {FAKE_TOOL}" in presets, presets
+        assert srv.store.get_worker("build-02") is None  # 점검은 등록하지 않는다
+    finally:
+        srv.close()
+
+
 # ── /worker/spec 의 unreachable_checks (TO18 의 서버 절반 · 위임 결정 2) ───────
 
 GATED = """

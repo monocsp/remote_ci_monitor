@@ -509,6 +509,7 @@ class WorkerClient:
         pair_secret: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         resolve: Callable[[str], Iterable[str]] | None = None,
+        pool: str | None = None,
     ):
         #: 짝지은 워커의 신원 관문(M5t-c §4.3). 짝짓지 않았으면 None — 오늘 그대로
         self.pair: PairGate | None = (
@@ -523,9 +524,10 @@ class WorkerClient:
         #: 클라이언트 하나가 프로세스 하나의 세션이다. `RemoteWorker` 는 자기 세션으로 덮어쓴다
         self.session_id: str | None = secrets.token_hex(16)
         #: 이 워커의 풀(M5t-c §4.5 「질의 `pool`」). 있으면 `/worker/spec` 이 `?pool=` 로 싣는다 —
-        #: 등록 전의 서버가 `default` 가 아니라 이 풀로 거르게. 부르는 쪽이 설정의 풀을 넣는다.
+        #: 등록 전의 서버가 `default` 가 아니라 이 풀로 거르게. `rcm worker` · `--check` · doctor 가
+        #: 설정의 풀(`WorkerConfig.pool`)을 넣는다(§13 「PR2」 4번).
         #: None 이면 오늘처럼 질의가 없다(서버는 등록 풀, 등록 전이면 `default` 로 거른다)
-        self.pool: str | None = None
+        self.pool: str | None = pool
         # claim · heartbeat 순번(결정 339-a). 부르는 쪽이 값을 주면 그것을 쓴다(`RemoteWorker`).
         # 안 주면 이 클라이언트가 센다 — 호출이 차례로 끝나므로 마지막 claim 번호가 끝난 claim 이다
         self._claim_seq = 0

@@ -544,6 +544,46 @@ def test_pi4_c_two_proving_servers_are_ambiguous_and_nine_candidates_get_eight_h
     assert [len(m.seen) for m in many] == [1] * 8 + [0]
 
 
+@pytest.mark.parametrize("made_by", ["rcm worker", "RemoteWorker", "moved", "rediscovered"])
+def test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool(
+    tmp_path, rec, coord, others, made_by
+):
+    """§13 「PR2」 4번 · §4.5 「질의 `pool`」: `rcm worker` 가 만드는 클라이언트, `RemoteWorker` 가
+    스스로 만드는 것(짝지은 `auto`), 다시 찾아 옮긴 뒤 만드는 것(짝지은 · 짝짓지 않은 길) 모두
+    `/worker/spec?pool=<설정의 풀>` 을 묻는다 — 등록 전 서버가 `default` 로 거르지 않게."""
+    from remote_ci_monitor import cli
+
+    target = others()
+    target.routes[("GET", "/worker/spec")] = spec_ok
+    real(target, coord)  # 짝지은 클라이언트는 hello J1 뒤에만 spec 을 묻는다
+    cfg = WorkerConfig(
+        server=target.url,
+        token=coord.token,
+        pair_secret=coord.pair_secret,
+        data_dir=str(tmp_path / "data"),
+        name="w1",
+        pool="mac2",
+    )
+    if made_by == "rcm worker":
+        client = cli._worker_client(cfg)
+    elif made_by == "RemoteWorker":
+        client = rw.RemoteWorker(cfg, log=lambda m: None).client
+    elif made_by == "moved":
+        h = Harness(tmp_path, rec, coord, pool="mac2", discover=lambda: [target.url])
+        h.w._move_to(target.url)
+        client = h.w.client
+    else:
+        cfg.pair_secret = ""
+        w = rw.RemoteWorker(cfg, log=lambda m: None, rediscover=lambda: target.url)
+        w.client = rc.WorkerClient(rec.url, coord.token, pool="mac2")
+        for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+            w._connection_failed()
+        client = w.client
+    assert client.server == target.url
+    client.spec()
+    assert "GET /worker/spec?pool=mac2" in [f"{s.method} {s.path}" for s in target.seen]
+
+
 def test_pi41_a2_paired_auto_with_no_proving_server_keeps_trying(tmp_path, rec, coord, others):
     fake = others()
     fake.routes[("POST", "/pair/hello")] = impostor_hello

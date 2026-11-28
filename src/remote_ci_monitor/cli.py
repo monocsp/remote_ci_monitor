@@ -5074,7 +5074,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
             if url is None:
                 return _worker_check(cfg, None, identity_fail=how)
             cfg.server = url
-        client = WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None)
+        # 자기 풀을 싣는다 — 등록 전에도 `/worker/spec` 이 이 풀로 걸러진다(M5t-c §4.5)
+        client = WorkerClient(
+            cfg.server,
+            cfg.token,
+            pair_secret=cfg.pair_secret or None,
+            pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
+        )
         return _worker_check(cfg, client)
     following = bool(getattr(args, "follow_enabled", False))
     worker = RemoteWorker(
@@ -5139,7 +5145,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
 def _worker_client(cfg: Any) -> Any:
     from remote_ci_monitor.client import WorkerClient
 
-    return WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None)
+    return WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret or None, pool=cfg.pool)
 
 
 def _worker_follow_policy(state: Any) -> tuple[bool, str | None]:

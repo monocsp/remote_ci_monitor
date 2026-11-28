@@ -1574,6 +1574,7 @@ class RemoteWorker:
             config.token,
             pair_secret=config.pair_secret or None,
             clock=mono_fn,
+            pool=config.pool,  # 등록 전 spec 도 이 풀로(M5t-c §4.5 「질의 `pool`」)
         )
         self.now_fn = now_fn
         self.mono_fn = mono_fn  # 자기 멈춤의 단조 시계(M5t-b §4.1.3) — 시험이 벽과 따로 민다
@@ -1921,7 +1922,11 @@ class RemoteWorker:
 
     def _move_to(self, url: str) -> None:
         self.client = WorkerClient(
-            url, self.config.token, pair_secret=self.config.pair_secret, clock=self.mono_fn
+            url,
+            self.config.token,
+            pair_secret=self.config.pair_secret,
+            clock=self.mono_fn,
+            pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped
         )
 
     def find_paired_server(self) -> None:
@@ -2919,7 +2924,7 @@ class RemoteWorker:
         if not url or url.rstrip("/") == self.client.server.rstrip("/"):
             return
         self.log(f"server moved: {self.client.server} → {url}")
-        self.client = WorkerClient(url, self.config.token)
+        self.client = WorkerClient(url, self.config.token, pool=self.config.pool)
 
     # ── 능력 보고 (M5n §4.2) ────────────────────────────────────────────────
 
