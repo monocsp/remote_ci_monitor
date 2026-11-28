@@ -988,6 +988,12 @@ def test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_b
     assert "a window may have opened; it closes by itself within 10 min" in err, err
 
 
+def test_p3r1_5_the_lifetime_in_that_sentence_is_the_servers_default():
+    """「within 10 min」 의 10 은 서버의 기본 수명이다 — 둘이 갈라지면 문장이 거짓이 된다."""
+    assert cli.PAIR_TTL_DEFAULT == pairing_mod.PAIR_TTL_DEFAULT_MINUTES
+    assert cli.PAIR_TTL_MAX == pairing_mod.PAIR_TTL_MAX_MINUTES
+
+
 def test_p3r1_5_post_pair_refused_before_sending_does_not_talk_about_a_window(capsys):
     """P3 1라운드 5 의 반대쪽: 연결이 거부됐으면 아무것도 보내지 않았다 — 창 얘기는 없다."""
     rc, out, err = pair_caught(capsys, "--worker", "--server", refused_url(), "--token", "x")

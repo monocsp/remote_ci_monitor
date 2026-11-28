@@ -5595,6 +5595,8 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 #: 창 수명의 상한(분) — 서버와 같다(§4.4 「수명」)
 PAIR_TTL_MAX = 60
+#: `--ttl` 을 주지 않은 창의 수명(분) — 서버의 기본과 같다(§4.4 「수명」)
+PAIR_TTL_DEFAULT = 10
 #: 기다리는 동안 `GET /pair` 의 간격(초)
 PAIR_POLL_SECONDS = 2.0
 #: 서버를 잃었을 때 만료 뒤에도 더 기다리는 시간(초) — 그때까지 한 번도 닿지 못하면 종료 3
@@ -5727,10 +5729,43 @@ def _pair_server_says(e: ClientError) -> str:
     return _pair_text(e.message, 300) or f"HTTP {e.status}"
 
 
-def _pair_refused(client: Client, kind: str, args: argparse.Namespace, e: ClientError) -> int:
+def _pair_may_be_open(ttl_minutes: int) -> str:
+    """`POST /pair` 의 결과를 모를 때의 꼬리 — 창이 열렸다면 그 수명 안에 스스로 닫힌다. 서버의
+    `expires_at` 을 받지 못했으므로 수명(분)으로 말한다."""
+    return f"a window may have opened; it closes by itself within {ttl_minutes} min"
+
+
+def _pair_not_json(client: Client, what: str) -> str:
+    """2xx 인데 본문이 JSON 이 아닌 답(틀린 포트의 HTML · 프록시)의 문장 머리."""
+    return f"the server at {client.server} answered {what}with something that is not JSON"
+
+
+def _pair_not_sent(e: ClientError) -> bool:
+    """`ClientError` 가 요청을 보내기 전의 실패인가 — 연결 거부 · 이름 풀이 실패 · 갈 길 없음 ·
+    TLS 악수 실패, 그리고 토큰을 싣기 전의 hello 실패. 모르면 거짓이다(보냈을 수 있다고 말하는
+    쪽이 안전하다). 분류는 `rcm setup --pair` 의 교환과 같은 함수다."""
+    from remote_ci_monitor.client import PairUnverified
+
+    if isinstance(e, PairUnverified):
+        return True
+    cause = e.__cause__
+    if cause is None:
+        return False
+    return setup_cmd._before_send(getattr(cause, "reason", None) or cause)
+
+
+def _pair_refused(
+    client: Client,
+    kind: str,
+    args: argparse.Namespace,
+    e: ClientError,
+    *,
+    may_open: str | None = None,
+) -> int:
     """`POST /pair` 이 창을 열지 않았다(§4.6 `rcm pair` 의 종료 코드). 1 은 서버가 열기를 거절한
     것(창이 이미 열림 · 닿을 수 없는 bind · 이름이 있음), 2 는 사용법 · 권한 · 옛 서버 · 501, 3 은
-    결과를 모르는 것(닿지 못함 · 5xx)이다."""
+    결과를 모르는 것(닿지 못함 · 5xx)이다. `may_open` 은 창을 여는 요청일 때의 꼬리 — 보낸 뒤의
+    5xx · 시간 초과 · 끊김이면 창이 열렸을 수 있다고 그 꼬리로 말한다(P3 1라운드 5)."""
     paired = _pair_client_fail(e, after_send=False)  # 창 열기 전의 J2 · J3 은 2
     if paired is not None:
         return paired
@@ -5770,8 +5805,15 @@ def _pair_refused(client: Client, kind: str, args: argparse.Namespace, e: Client
         return _usage(f"{_pair_server_says(e)} — {PAIR_NEEDS_ADMIN}")
     if 400 <= e.status < 500 or (e.status == 501 and code == "pair_unsupported"):
         return _usage(_pair_server_says(e))
+    # 보낸 뒤의 실패 — 창이 열렸을 수 있다(5xx 는 서버가 받은 것이다)
+    tail = ""
+    if may_open and (e.status or not _pair_not_sent(e)):
+        tail = f" — {may_open}"  # mutcheck: pair-post-failure-no-window-hint
     if e.status:
-        _err(f"the server answered {e.status}: {_pair_server_says(e)}")
+        _err(f"the server answered {e.status}: {_pair_server_says(e)}{tail}")
+        return EXIT_UNKNOWN
+    if tail:
+        _err(f"pair: {_pair_text(e.message, 300)}{tail}")
         return EXIT_UNKNOWN
     return _client_fail(client, "pair", e)
 
@@ -5856,7 +5898,8 @@ def _pair_interrupted(client: Client, kind: str, wid: str, expires_at: Any) -> i
     body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id
     try:
         client.post_json("/pair/cancel", body, timeout=PAIR_CANCEL_TIMEOUT_SECONDS)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ValueError, RecursionError):
+        # 두 번째 Ctrl-C, 또는 JSON 이 아닌 2xx — 닫혔는지 모른다
         _err(f"interrupted — could not cancel — the window closes at {_pair_when(expires_at)}")
         return 130
     except ClientError as e:
@@ -5874,18 +5917,26 @@ def _pair_interrupted(client: Client, kind: str, wid: str, expires_at: Any) -> i
 
 
 def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
-    """자기 창이 쓰이거나 닫힐 때까지 `GET /pair` 를 2초마다(§4.6). 결과를 모르는 자리는 3 이다 —
-    다시 닿았는데 그 `id` 가 목록에 없으면(서버가 재시작했다), 만료 + 30초까지 한 번도 닿지
-    못하면. 창은 메모리에만 있으므로 재시작 뒤에는 쓰였는지 증명할 영속 상태가 없다(312)."""
+    """창을 연 화면을 찍고, 자기 창이 쓰이거나 닫힐 때까지 `GET /pair` 를 2초마다(§4.6). 화면을
+    찍는 사이의 Ctrl-C 도 같은 처리 안이다 — 자기 창 id 로 취소한다(P3 1라운드 2).
+
+    결과를 모르는 자리는 3 이다 — 다시 닿았는데 그 `id` 가 목록에 없으면(서버가 재시작했다),
+    만료 + 30초까지 쓰였다거나 닫혔다는 답을 받지 못하면(닿지 못함이든, 읽을 수 없는 200 이든 —
+    P3 1라운드 4), JSON 이 아닌 2xx 를 받으면(P3 1라운드 1). 창은 메모리에만 있으므로 재시작
+    뒤에는 쓰였는지 증명할 영속 상태가 없다(312)."""
     wid = doc["id"]
-    ttl = _pair_minutes(doc.get("opened_at"), doc.get("expires_at"))
+    expires = doc.get("expires_at")
+    ttl = _pair_minutes(doc.get("opened_at"), expires)
     seconds = (ttl if ttl is not None else PAIR_TTL_MAX) * 60
     # 이 머신의 벽시계가 아니라 서버가 준 수명을 단조 시계로 잰다 — 시계가 어긋나도 같다
     deadline = _pair_mono() + seconds + PAIR_LOST_GRACE_SECONDS
-    _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")
+    unless = f"the window closed at {_pair_when(expires)} unless it was used; check rcm token list"
     try:
+        _pair_opened(doc, kind)  # mutcheck: pair-opened-outside-ctrl-c
+        _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")
         while True:
             _pair_sleep(PAIR_POLL_SECONDS)
+            lost = False
             try:
                 listing = client.get_json("/pair")
             except ClientError as e:
@@ -5895,28 +5946,34 @@ def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
                 if e.status and e.status < 500:
                     _err(f"{_pair_server_says(e)} — {PAIR_AFTER_SEND}")
                     return EXIT_UNKNOWN
-                if _pair_mono() >= deadline:
-                    _err(
-                        "lost the server while waiting — the window closed at "
-                        f"{_pair_when(doc.get('expires_at'))} unless it was used; check rcm token "
-                        "list"
-                    )
-                    return EXIT_UNKNOWN
-                continue
+                lost, listing = True, None
+            except (ValueError, RecursionError):  # mutcheck: pair-wait-not-json-escapes
+                _err(
+                    f"{_pair_not_json(client, 'GET /pair ')} — the window closes at "
+                    f"{_pair_when(expires)} unless it was used; check rcm token list"
+                )
+                return EXIT_UNKNOWN
             rows = listing.get("windows") if isinstance(listing, dict) else None
-            if not isinstance(rows, list):
-                continue  # 읽을 수 없는 답 — 다음 차례에 다시 본다
-            win = next((w for w in rows if isinstance(w, dict) and w.get("id") == wid), None)
-            if win is None:
-                _err(PAIR_RESTARTED)
-                return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused
-            state = win.get("state")
-            if state == "used":
-                return _pair_done(win, kind, replaced=doc.get("replace") is True)
-            if state == "closed":
-                return _pair_closed(win, kind)
+            if isinstance(rows, list):
+                win = next((w for w in rows if isinstance(w, dict) and w.get("id") == wid), None)
+                if win is None:
+                    _err(PAIR_RESTARTED)
+                    return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused
+                state = win.get("state")
+                if state == "used":
+                    return _pair_done(win, kind, replaced=doc.get("replace") is True)
+                if state == "closed":
+                    return _pair_closed(win, kind)
+            # 아직 결과가 없다(열림 · 모르는 상태 · 읽을 수 없는 답 · 닿지 못함). 기한은 회마다
+            # 본다
+            if _pair_mono() >= deadline:  # mutcheck: pair-wait-deadline-every-round
+                if lost:
+                    _err(f"lost the server while waiting — {unless}")
+                else:
+                    _err(f"no answer said whether the window was used — {unless}")
+                return EXIT_UNKNOWN
     except KeyboardInterrupt:
-        return _pair_interrupted(client, kind, wid, doc.get("expires_at"))
+        return _pair_interrupted(client, kind, wid, expires)
 
 
 def _pair_cancel_only(client: Client, kind: str) -> int:
@@ -5930,6 +5987,9 @@ def _pair_cancel_only(client: Client, kind: str) -> int:
             _err(f"no open {kind} pairing window")
             return 1
         return _pair_refused(client, kind, argparse.Namespace(name=None), e)
+    except (ValueError, RecursionError):
+        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다(사용법, P3 1라운드 1)
+        return _usage(f"{_pair_not_json(client, '')} — is it the rcm server's URL?")
     _info(f"closed the {kind} pairing window")
     return 0
 
@@ -5969,17 +6029,21 @@ def cmd_pair(args: argparse.Namespace) -> int:
         body["replace"] = True
     if ttl is not None:
         body["ttl_minutes"] = ttl
+    may_open = _pair_may_be_open(ttl if ttl is not None else PAIR_TTL_DEFAULT)
     try:
         doc = client.post_json("/pair", body)
     except ClientError as e:
-        return _pair_refused(client, kind, args, e)
+        return _pair_refused(client, kind, args, e, may_open=may_open)
     except KeyboardInterrupt:
-        _err("interrupted — a window may have opened; it closes by itself")
+        _err(f"interrupted — {may_open}")
         return 130
+    except (ValueError, RecursionError):  # mutcheck: pair-post-not-json-escapes
+        # 2xx 인데 JSON 이 아니다(틀린 포트 · 프록시) — 창이 열렸는지 모른다(P3 1라운드 1)
+        _err(f"{_pair_not_json(client, '')} — {may_open}")
+        return EXIT_UNKNOWN
     if not isinstance(doc, dict) or not isinstance(doc.get("id"), str):
         _err("the server's answer has no window id — a window may be open; it closes by itself")
         return EXIT_UNKNOWN
-    _pair_opened(doc, kind)
     return _pair_wait(client, kind, doc)
 
 
