@@ -9799,6 +9799,39 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # doctor 가 `/worker/spec` 에 자기 풀을 싣지 않는다 — 등록 전 기본 풀이 아닌 워커를
+        # `default` 의 프리셋으로 잰다(M5t-c §4.5 「질의 `pool`」 · §13 「PR2」 4번 · PI16 b)
+        name="doctor-spec-pool-not-sent",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            pool=cfg.pool,  # mutcheck: doctor-spec-pool-not-sent\n",
+        new="",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec",
+        ),
+    ),
+    Mutant(
+        # `rcm worker --check` 가 자기 풀을 싣지 않는다 — 등록 전 `presets` 행이 `default` 를
+        # 잰다(M5t-c §4.5 · §13 「PR2」 4번 · PI16 b)
+        name="worker-check-spec-pool-not-sent",
+        path="src/remote_ci_monitor/cli.py",
+        old="            pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent\n",
+        new="",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool",
+        ),
+    ),
+    Mutant(
+        # 짝지은 `auto` 워커가 다른 서버로 옮긴 뒤 만든 클라이언트가 풀을 잃는다 — 옮긴 서버의
+        # 등록 전 spec 이 `default` 로 걸러진다(M5t-c §4.5 · A2 · PI16 b)
+        name="moved-worker-spec-pool-dropped",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool",
+        ),
+    ),
+    Mutant(
         # 등록의 풀 검사를 지움 — 풀 X 에 묶인 토큰이 다른 풀로 등록해 그 풀의 잡을 받는다
         # (M5t-c §4.5 · 결정 294 · PI13)
         name="register-pool-check-skipped",
