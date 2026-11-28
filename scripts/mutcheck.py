@@ -9677,6 +9677,117 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token",
         ),
     ),
+    Mutant(
+        # F19 의 download_tree 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-tree",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        nonce = self._inner._auth(headers, force=True)"
+            "  # mutcheck: pair-gate-skipped-in-tree\n"
+        ),
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # F19 의 download_bundle 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-bundle",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        nonce = self._auth(headers, force=True)"
+            "  # mutcheck: pair-gate-skipped-in-bundle\n"
+        ),
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # F19 의 events(SSE) 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-events",
+        path="src/remote_ci_monitor/client.py",
+        old="        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-events\n",
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # J2 에서 종료 0 — 위장 서버 하나가 워커를 영구히 멈춘다(PI1 · PI36)
+        name="hello-mismatch-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self._connection_failed(e)\n        if self._hello_wait():\n",
+        new=(
+            '        if e.hello.verdict == "mismatch":\n'
+            '            raise WorkerExit(0, "the server is not the coordinator")\n'
+            "        self._connection_failed(e)\n        if self._hello_wait():\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+        ),
+    ),
+    Mutant(
+        # J4(답 없음 · 503)에서 종료 — 서비스가 되살리는 재시작 루프가 된다(PI36)
+        name="transient-hello-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self._connection_failed(e)\n        if self._hello_wait():\n",
+        new=(
+            '        if e.hello.verdict == "unavailable":\n'
+            '            raise WorkerExit(2, "cannot verify the server")\n'
+            "        self._connection_failed(e)\n        if self._hello_wait():\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_abfg_hello_failures_never_exit_and_send_no_token",
+        ),
+    ),
+    Mutant(
+        # 검증된 첫 `bad_mac` 에서 J7 로 끝낸다 — 세 번을 세지 않는다(PI36 e)
+        name="bad-mac-exits-first-time",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            if self._bad_macs >= PAIR_BAD_MAC_LIMIT:\n",
+        new="            if self._bad_macs >= 1:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_e_one_verified_bad_mac_retries_and_registration_resets_the_count",
+        ),
+    ),
+    Mutant(
+        # 검증된 J9 를 종료 2 로 — 서비스가 5~10초마다 되살리는 루프다(PI13, 340)
+        name="pool-mismatch-exits-2",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            self._pair_end("pool_mismatch", pair_sentence("J9", d,'
+            ' pool=e.body.get("reason")))\n'
+        ),
+        new='            raise WorkerExit(2, "pool mismatch")\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi13_a_verified_pool_mismatch_exits_0_naming_the_pool",
+        ),
+    ),
+    Mutant(
+        # 상태 파일에 세션 id 원값을 쓴다 — 짧은 꼬리표(sha256 앞 12자) 대신(PI39 a)
+        name="pair-state-secret-written",
+        path="src/remote_ci_monitor/pair_state.py",
+        old=(
+            '            self._doc["session_tag"] = session_tag(session_id)'
+            " if session_id else None\n"
+        ),
+        new='            self._doc["session_tag"] = session_id\n',
+        tests=(
+            "tests/test_pair_state.py::test_pi39_a_the_file_is_0600_in_a_0700_folder_and_holds_no_secret",
+        ),
+    ),
+    Mutant(
+        # 새 프로세스가 시작할 때 `last_terminal` 을 옮기지 않는다 — 재시작 너머로 마지막 검증된
+        # 종료 증거가 사라진다(PI39 i, 340)
+        name="pair-state-terminal-cleared-on-restart",
+        path="src/remote_ci_monitor/pair_state.py",
+        old='            if isinstance(term, dict) and term.get("reason") in TERMINAL_REASONS:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_pair_state.py::test_pi39_i_a_new_process_carries_last_terminal_until_a_registration",
+        ),
+    ),
 )
 
 
