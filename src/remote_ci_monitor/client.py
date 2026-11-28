@@ -362,6 +362,11 @@ class PairGate:
             fn(h)
         return h
 
+    def hello_at(self, server: str) -> Hello:
+        """다른 후보 URL 에 같은 비밀로 hello 하나(다시 찾기 검증, 310). 이 관문의 상태는 바꾸지
+        않는다 — 옮길지는 부르는 쪽이 J1 의 수로 정한다."""
+        return self._hello_fn(_base_url(server), self.pair_id, self._k)
+
     def ensure(self) -> None:
         """토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `PairUnverified`."""
         if self.closed is not None:

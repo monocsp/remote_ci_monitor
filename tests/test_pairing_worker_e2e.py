@@ -1,0 +1,588 @@
+"""M5t-c PR3: 짝지은 워커의 판정 표 J1~J14 · J12′ 와 상태 전이(docs/m5tc-workplan.md §4.3).
+
+진짜 워커 코드(`RemoteWorker` + `WorkerClient` + `PairGate`)를 루프백 기록 서버(`Recorder`)에 붙여
+돌린다. 서버는 짝지은 코디네이터 흉내(`Coordinator`)가 진짜와 같은 hello · 거절 MAC 을 계산하거나,
+위장 서버처럼 MAC 을 달지 못한다. 기다림은 주입한 `wait_fn` 이 가짜 시계를 민다 — 진짜 잠은 없다
+(rcm-ci 가 병렬로 돌린다, 2026-11-20).
+
+실제 서버(PR2 의 등록 증명 검사)와의 e2e 는 PR2 머지 뒤 합칠 때 더한다 — 여기서는 등록 응답을 기록
+서버가 정한다(batch-2 in).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+import remote_ci_monitor.client as rc
+import remote_ci_monitor.remote_worker as rw
+from remote_ci_monitor import pair_state as ps
+from remote_ci_monitor.config import WorkerConfig
+from remote_ci_monitor.core import pairing as cp
+from test_pairing_client import Coordinator, FakeClock, Recorder, Seen, impostor_hello, jbody
+
+# ════════════════════════════════════════════════════════════════════════════
+# 도우미
+# ════════════════════════════════════════════════════════════════════════════
+
+
+class Harness:
+    """짝지은 워커 하나 + 가짜 시계 + 기다림 기록. `max_waits` 번 기다리면 `stopping` 을 켠다."""
+
+    def __init__(self, tmp_path, rec: Recorder, coord: Coordinator, *, max_waits: int = 40, **kw):
+        self.clock = FakeClock()
+        self.waits: list[float] = []
+        self.logs: list[str] = []
+        self.max_waits = max_waits
+        self.cfg = WorkerConfig(
+            server=kw.pop("server", rec.url),
+            token=coord.token,
+            pair_secret=coord.pair_secret,
+            data_dir=str(tmp_path / "data"),
+            name="w1",
+            pool=kw.pop("pool", "default"),
+        )
+        client = rc.WorkerClient(
+            self.cfg.server, coord.token, pair_secret=coord.pair_secret, clock=self.clock
+        )
+        self.w = rw.RemoteWorker(
+            self.cfg,
+            client=client,
+            log=self.logs.append,
+            mono_fn=self.clock,
+            now_fn=lambda: datetime.fromtimestamp(self.clock.t, UTC),
+            wait_fn=self.wait,
+            **kw,
+        )
+
+    def wait(self, seconds: float) -> bool:
+        self.waits.append(seconds)
+        self.clock.advance(seconds)
+        if len(self.waits) >= self.max_waits:
+            self.w.stopping.set()
+        return self.w.stopping.is_set()
+
+    def state(self) -> dict[str, Any]:
+        return self.w.pair_state.snapshot()
+
+    def count(self, needle: str) -> int:
+        return sum(1 for line in self.logs if needle in line)
+
+
+def ok_register(rec: Recorder, s: Seen):
+    return jbody(200, {"name": "w1", "pool": "default", "lanes": 1, "heartbeat_seconds": 5})
+
+
+def spec_ok(rec: Recorder, s: Seen):
+    return jbody(200, {"worker_protocol": 2, "presets": [], "probes": []})
+
+
+@pytest.fixture
+def rec():
+    r = Recorder()
+    yield r
+    r.close()
+
+
+@pytest.fixture
+def coord():
+    return Coordinator()
+
+
+def real(rec: Recorder, coord: Coordinator) -> None:
+    rec.routes[("POST", "/pair/hello")] = coord.hello_route()
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# PI1 (a) · PI36 (a) · PI19 (c) — 위장 서버: hello 만, 끝없이, 물러서며
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits(tmp_path, rec, coord):
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("GET", "/worker/spec")] = spec_ok
+    rec.routes[("POST", "/worker/register")] = ok_register
+    h = Harness(tmp_path, rec, coord, max_waits=20)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.check_protocol()
+    assert ei.value.message == "stopped before registering"  # 멈춤 말고는 끝나지 않는다(J2)
+    assert set(rec.paths()) == {"POST /pair/hello"}
+    assert rec.with_authorization() == []
+    # hello 물러섬 5 → 10 → 20 → 40 → 60초
+    assert h.waits[:6] == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0]
+    # 같은 (주소, 판정)의 경고는 처음 한 줄 뒤 10분마다 한 줄(가짜 시계: 75 + 60 × 15 = 975초)
+    assert h.count("could not prove it is the coordinator") == 2
+    st = h.state()
+    assert (st["server_identity"], st["reason"]) == ("failing", "hello_bad_mac")
+
+
+def test_pi1_a_the_real_server_at_that_address_is_verified_again_without_a_human(
+    tmp_path, rec, coord
+):
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("GET", "/worker/spec")] = spec_ok
+    h = Harness(tmp_path, rec, coord, max_waits=3)
+    with pytest.raises(rw.WorkerExit):
+        h.w.check_protocol()
+    real(rec, coord)
+    h.w.stopping.clear()
+    h.max_waits = 100
+    h.w.check_protocol()  # J1 → 토큰 요청이 나간다
+    assert rec.paths()[-2:] == ["POST /pair/hello", "GET /worker/spec"]
+    assert len(rec.with_authorization()) == 1
+    assert h.count("verified again") == 1
+    assert h.state()["server_identity"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "answer,reason,identity",
+    [
+        (
+            lambda r, s: jbody(421, {"code": "host_not_this_server"}),
+            "hello_wrong_address",
+            "failing",
+        ),
+        (lambda r, s: jbody(503, {"error": "busy"}), "hello_no_answer", "unknown"),
+        (lambda r, s: jbody(404, {"error": "not found"}), "hello_unrecognized", "unknown"),
+        (lambda r, s: jbody(200, {"v": 2}), "hello_unrecognized", "unknown"),
+    ],
+    ids=["J3", "J4", "J5-404", "J5-v2"],
+)
+def test_pi36_abfg_hello_failures_never_exit_and_send_no_token(
+    tmp_path, rec, coord, answer, reason, identity
+):
+    rec.routes[("POST", "/pair/hello")] = answer
+    h = Harness(tmp_path, rec, coord, max_waits=8)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.check_protocol()
+    assert ei.value.code == 0 and ei.value.message == "stopped before registering"
+    assert rec.with_authorization() == []
+    st = h.state()
+    assert (st["server_identity"], st["reason"]) == (identity, reason)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 등록 증명 보내기 · PI36 (c)~(i) · PI45 · PI13 (d) · PI53 — 거절의 판정
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def test_register_sends_a_proof_bound_to_a_fresh_hello_challenge(tmp_path, rec, coord):
+    challenges: list[str] = []
+    hello = coord.hello_route()
+
+    def spy(r: Recorder, s: Seen):
+        ans = hello(r, s)
+        challenges.append(json.loads(ans[2])["challenge"])
+        return ans
+
+    rec.routes[("POST", "/pair/hello")] = spy
+    rec.routes[("POST", "/worker/register")] = ok_register
+    h = Harness(tmp_path, rec, coord)
+    h.w.register()
+    h.w.register()
+    regs = [s for s in rec.seen if s.path == "/worker/register"]
+    assert rec.paths() == ["POST /pair/hello", "POST /worker/register"] * 2  # 등록마다 새 hello
+    for s, c in zip(regs, challenges, strict=True):
+        proof = json.loads(s.body)["pair_proof"]
+        assert proof["challenge"] == c
+        want = cp.register_proof_mac(coord.k, coord.pair_id, c, h.w.session_id)
+        assert proof["mac"] == want
+    assert h.state()["registration"] == "registered"
+
+
+def test_pi36_c_a_verified_401_at_start_exits_0_with_j6(tmp_path, rec, coord):
+    real(rec, coord)
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(
+        s, 401, {"error": "invalid or revoked token"}
+    )
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == 0
+    assert h.count("rejected this worker's token and proved it") == 1
+    st = h.state()
+    assert st["registration"] == "failed" and st["reason"] == "token_rejected"
+    assert st["reject_verified"] is True
+    assert st["last_terminal"]["reason"] == "token_rejected"
+
+
+@pytest.mark.parametrize("how", ["no_mac", "bad_mac", "replayed", "other_k", "other_path"])
+def test_pi45_a_forged_401_never_exits_and_keeps_retrying(tmp_path, rec, coord, how):
+    real(rec, coord)
+    first: list[Seen] = []
+    other = Coordinator()
+
+    def forged(r: Recorder, s: Seen):
+        doc = {"error": "invalid or revoked token"}
+        if how == "no_mac":
+            return jbody(401, doc)
+        if how == "bad_mac":
+            return jbody(401, {**doc, "pair_reject_mac": "0" * 64})
+        if how == "replayed":
+            first.append(s)
+            if len(first) == 1:
+                return jbody(401, doc)
+            return coord.reject(first[0], 401, doc)  # 앞선 요청의 nonce 로 계산한 진짜 MAC
+        if how == "other_k":
+            return coord.reject(s, 401, doc, k=other.k)
+        return coord.reject(s, 401, doc, path="/worker/claim")
+
+    rec.routes[("POST", "/worker/register")] = forged
+    h = Harness(tmp_path, rec, coord, max_waits=6)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.message == "stopped before registering"
+    regs = [s for s in rec.seen if s.path == "/worker/register"]
+    assert len(regs) >= 3
+    nonces = [s.headers["X-RCM-Pair-Nonce"] for s in regs]
+    assert len(set(nonces)) == len(nonces)  # 요청마다 새 nonce
+    # 등록 재시도 물러섬 — 사이의 hello 가 J1 이어도 간격이 줄지 않는다
+    assert h.waits[:4] == [5.0, 10.0, 20.0, 40.0]
+    st = h.state()
+    assert (st["registration"], st["reason"], st["reject_verified"]) == (
+        "retrying",
+        "token_rejected",
+        False,
+    )
+    assert st["last_terminal"] is None
+    assert h.count("answered 401 without proof") == 1  # 10분 안에는 한 줄
+
+
+def test_pi36_e_one_verified_bad_mac_retries_and_registration_resets_the_count(
+    tmp_path, rec, coord
+):
+    real(rec, coord)
+    answers = ["bad", "ok", "bad", "bad", "ok"]
+
+    def reg(r: Recorder, s: Seen):
+        a = answers.pop(0)
+        if a == "ok":
+            return ok_register(r, s)
+        doc = {"error": "bad pairing proof", "code": "pair_proof_invalid", "reason": "bad_mac"}
+        return coord.reject(s, 403, doc)
+
+    rec.routes[("POST", "/worker/register")] = reg
+    h = Harness(tmp_path, rec, coord)
+    h.w.register()
+    assert h.waits == [5.0]  # J7 의 1번째 뒤 고정 5초
+    h.w.register()  # 셈은 0 에서 다시 — 두 번 더 받아도 끝나지 않는다
+    assert h.waits == [5.0, 5.0, 5.0]
+    assert h.state()["registration"] == "registered"
+
+
+def test_pi36_e_three_verified_bad_macs_exit_0_with_j7(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "bad pairing proof", "code": "pair_proof_invalid", "reason": "bad_mac"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 403, doc)
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == 0
+    assert len([s for s in rec.seen if s.path == "/worker/register"]) == 3
+    assert h.count("rejected this worker's pairing proof 3 times") == 1
+    assert h.state()["last_terminal"]["reason"] == "proof_bad_mac"
+
+
+def test_pi36_e_unverified_bad_macs_are_not_counted(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "bad pairing proof", "code": "pair_proof_invalid", "reason": "bad_mac"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: jbody(403, doc)
+    h = Harness(tmp_path, rec, coord, max_waits=6)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.message == "stopped before registering"
+    assert len([s for s in rec.seen if s.path == "/worker/register"]) == 6
+    st = h.state()
+    assert (st["reason"], st["reject_verified"]) == ("proof_bad_mac", False)
+
+
+@pytest.mark.parametrize("why", ["expired", "reused"])
+def test_pi36_h_expired_or_reused_proof_registers_again(tmp_path, rec, coord, why):
+    real(rec, coord)
+    answers = ["no", "ok"]
+
+    def reg(r: Recorder, s: Seen):
+        if answers.pop(0) == "ok":
+            return ok_register(r, s)
+        return jbody(403, {"error": "x", "code": "pair_proof_invalid", "reason": why})
+
+    rec.routes[("POST", "/worker/register")] = reg
+    h = Harness(tmp_path, rec, coord)
+    h.w.register()
+    assert h.count(f"rejected the pairing proof ({why})") == 1
+    assert rec.paths().count("POST /pair/hello") == 2  # 다시 등록하기 전에 새 hello
+
+
+def test_pi13_a_verified_pool_mismatch_exits_0_naming_the_pool(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "x", "code": "pool_mismatch", "reason": "gpu", "bound_pool": "gpu"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 409, doc)
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == 0  # 종료 2 는 서비스가 되살린다(340)
+    assert h.count("""bound to pool 'gpu' and proved it — set pool = "gpu" """.strip()) == 1
+    assert h.state()["last_terminal"]["reason"] == "pool_mismatch"
+
+
+def test_pi13_d_pool_mismatch_without_mac_retries(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "x", "code": "pool_mismatch", "reason": "../evil", "bound_pool": "gpu"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: jbody(409, doc)
+    h = Harness(tmp_path, rec, coord, max_waits=4)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.message == "stopped before registering"
+    assert h.count("bound to pool another pool, without proof") == 1  # 이름 규칙 밖은 싣지 않는다
+    st = h.state()
+    assert (st["registration"], st["reason"], st["reject_verified"]) == (
+        "retrying",
+        "pool_mismatch",
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    "status,doc",
+    [
+        (400, {"error": "bad request"}),
+        (403, {"error": "this token needs a pairing proof", "code": "pair_proof_required"}),
+        (403, {"error": "worker tokens only"}),
+        (409, {"error": "lane busy", "code": "lane_busy"}),
+        (409, {"error": "protocol 2 required", "code": "protocol_required"}),
+    ],
+    ids=["400", "proof_required", "403", "409", "protocol_unverified"],
+)
+def test_pi36_i_other_registration_4xx_retry_in_process_not_exit_2(
+    tmp_path, rec, coord, status, doc
+):
+    real(rec, coord)
+    rec.routes[("POST", "/worker/register")] = lambda r, s: jbody(status, doc)
+    h = Harness(tmp_path, rec, coord, max_waits=3)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == 0 and ei.value.message == "stopped before registering"
+    assert h.count("the coordinator refused registration") == 1
+    assert h.count("the server said (not verified)") == 1
+    st = h.state()
+    assert (st["registration"], st["reason"]) == ("retrying", "registration_refused")
+
+
+def test_pi53_c_a_verified_protocol_required_still_exits_3(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "protocol 2 required", "code": "protocol_required"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 409, doc)
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == rw.EXIT_PROTOCOL
+
+
+def test_pi53_a_an_unproved_session_fenced_at_register_retries(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "fenced", "code": "session_fenced"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: jbody(409, doc)
+    h = Harness(tmp_path, rec, coord, max_waits=3)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.message == "stopped before registering"
+    assert not h.w.fenced.is_set()
+    st = h.state()
+    assert (st["reason"], st["reject_verified"]) == ("fenced", False)
+    assert h.count("answered 409 session_fenced without proof") == 1
+
+
+def test_pi53_d_a_proved_session_fenced_at_register_exits_0(tmp_path, rec, coord):
+    real(rec, coord)
+    doc = {"error": "fenced", "code": "session_fenced"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 409, doc)
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.register()
+    assert ei.value.code == 0 and ei.value.message == rw.FENCED
+    assert h.state()["last_terminal"]["reason"] == "fenced"
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 도는 중: heartbeat · claim 의 거절 (J6 · J6′ · J10 · J12 · J12′)
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def registered(tmp_path, rec, coord, **kw) -> Harness:
+    real(rec, coord)
+    rec.routes[("POST", "/worker/register")] = ok_register
+    h = Harness(tmp_path, rec, coord, **kw)
+    h.w.register()
+    return h
+
+
+def test_pi53_a_an_unproved_fence_in_heartbeat_does_not_stop_jobs(tmp_path, rec, coord):
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(
+        409, {"error": "fenced", "code": "session_fenced"}
+    )
+    assert h.w.heartbeat_once() is False
+    assert not h.w.fenced.is_set() and not h.w.stopping.is_set()
+    st = h.state()
+    assert (st["registration"], st["reason"], st["reject_verified"]) == (
+        "retrying",
+        "fenced",
+        False,
+    )
+    assert not h.w.pair.verified()  # 「확인 전」 — 다음 토큰 요청 앞에 hello
+
+
+def test_pi53_d_a_proved_fence_in_heartbeat_stops_like_m5tb(tmp_path, rec, coord):
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: coord.reject(
+        s, 409, {"error": "fenced", "code": "session_fenced"}
+    )
+    h.w.heartbeat_once()
+    assert h.w.fenced.is_set() and h.w.stopping.is_set()
+    assert h.state()["last_terminal"]["reason"] == "fenced"
+
+
+def test_pi19_a_a_proved_401_while_running_starts_finishing(tmp_path, rec, coord):
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: coord.reject(
+        s, 401, {"error": "invalid or revoked token"}
+    )
+    h.w.heartbeat_once()
+    assert h.w.finishing == "token_rejected"
+    assert not h.w.stopping.is_set()  # 도는 잡은 끝까지 — 바로 멈추지 않는다
+    sent = len(rec.with_authorization())
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(200, {})
+    h.w.heartbeat_once()
+    assert len(rec.with_authorization()) == sent  # 끝내는 중에는 토큰 0(R19)
+    assert h.state()["last_terminal"]["reason"] == "token_rejected"
+
+
+def test_pi19_b_an_unproved_401_in_heartbeat_keeps_working(tmp_path, rec, coord):
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(401, {"error": "bad token"})
+    h.w.heartbeat_once()
+    assert h.w.finishing is None and not h.w.stopping.is_set()
+    st = h.state()
+    assert (st["reason"], st["reject_verified"]) == ("token_rejected", False)
+
+
+def test_pi36_j10_a_503_after_verification_sends_no_new_hello(tmp_path, rec, coord):
+    h = registered(tmp_path, rec, coord)
+    hellos = rec.paths().count("POST /pair/hello")
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(503, {"error": "busy"})
+    h.w.heartbeat_once()
+    h.w.heartbeat_once()
+    assert rec.paths().count("POST /pair/hello") == hellos
+    assert rec.paths().count("POST /worker/heartbeat") == 2
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 다시 찾기 검증(310) · A2 — PI4 · PI41
+# ════════════════════════════════════════════════════════════════════════════
+
+
+@pytest.fixture
+def others():
+    made: list[Recorder] = []
+
+    def make() -> Recorder:
+        r = Recorder()
+        made.append(r)
+        return r
+
+    yield make
+    for r in made:
+        r.close()
+
+
+def test_pi4_a_rediscovery_moves_only_to_the_candidate_that_proves_itself(
+    tmp_path, rec, coord, others
+):
+    fake, moved = others(), others()
+    fake.routes[("POST", "/pair/hello")] = impostor_hello
+    real(moved, coord)
+    rec.routes[("POST", "/pair/hello")] = lambda r, s: "drop"
+    h = Harness(tmp_path, rec, coord, discover=lambda: [fake.url, moved.url])
+    for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+        h.w._connection_failed()
+    assert h.w.client.server == moved.url
+    assert h.count(f"server moved: {rec.url} → {moved.url}") == 1
+    assert fake.with_authorization() == [] and set(fake.paths()) == {"POST /pair/hello"}
+
+
+def test_pi1_b_rediscovery_finding_only_an_impostor_does_not_move(tmp_path, rec, coord, others):
+    fake = others()
+    fake.routes[("POST", "/pair/hello")] = impostor_hello
+    h = Harness(tmp_path, rec, coord, discover=lambda: [fake.url])
+    for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+        h.w._connection_failed()
+    assert h.w.client.server == rec.url
+    assert h.count("server moved") == 0
+    assert fake.with_authorization() == []
+
+
+def test_pi4_c_two_proving_servers_are_ambiguous_and_nine_candidates_get_eight_hellos(
+    tmp_path, rec, coord, others
+):
+    a, b = others(), others()
+    real(a, coord)
+    real(b, coord)
+    h = Harness(tmp_path, rec, coord, discover=lambda: [a.url, b.url])
+    for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+        h.w._connection_failed()
+    assert h.w.client.server == rec.url
+    assert h.count("a copied data_dir is not supported") == 1
+    assert h.state()["reason"] == "discovery_ambiguous"
+    many = [others() for _ in range(9)]
+    h2 = Harness(tmp_path / "2", rec, coord, discover=lambda: [m.url for m in many])
+    for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+        h2.w._connection_failed()
+    assert [len(m.seen) for m in many] == [1] * 8 + [0]
+
+
+def test_pi41_a2_paired_auto_with_no_proving_server_keeps_trying(tmp_path, rec, coord, others):
+    fake = others()
+    fake.routes[("POST", "/pair/hello")] = impostor_hello
+    h = Harness(tmp_path, rec, coord, server="auto", discover=lambda: [fake.url], max_waits=4)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.find_paired_server()
+    assert ei.value.message == "stopped before registering"
+    assert h.waits == [5.0, 10.0, 20.0, 40.0]
+    st = h.state()
+    assert (st["server_identity"], st["reason"]) == ("unknown", "discovery_none")
+    real(fake, coord)
+    h.w.stopping.clear()
+    h.w.find_paired_server()
+    assert h.w.client.server == fake.url
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 상태 파일 수명(PI39) · 비밀 0(PI17)
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def test_pi39_d_a_j7_exit_at_start_leaves_last_terminal_and_exited(tmp_path, rec, coord):
+    real(rec, coord)
+    rec.routes[("GET", "/worker/spec")] = spec_ok
+    rec.routes[("GET", "/api/whoami")] = lambda r, s: jbody(200, {"name": "w1"})
+    doc = {"error": "bad pairing proof", "code": "pair_proof_invalid", "reason": "bad_mac"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 403, doc)
+    h = Harness(tmp_path, rec, coord)
+    with pytest.raises(rw.WorkerExit) as ei:
+        h.w.run()
+    assert ei.value.code == 0
+    status, got = ps.read_pair_state(h.cfg.data_path, coord.pair_id)
+    assert status == "ok"
+    assert got["last_terminal"]["reason"] == "proof_bad_mac"
+    assert got["exited"]["reason"] == "proof_bad_mac" and got["exited"]["code"] == 0
+    raw = ps.state_path(h.cfg.data_path, coord.pair_id).read_text()
+    for secret in (coord.token, coord.pair_secret, coord.k.hex(), h.w.session_id):
+        assert secret not in raw
+        assert not any(secret in line for line in h.logs)
+    for s in rec.seen:
+        nonce = s.headers.get("X-RCM-Pair-Nonce")
+        if nonce:
+            assert nonce not in raw
