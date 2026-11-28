@@ -17,7 +17,11 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
      `m5u-version-lock-skips-cargo-lock`(버전 글 잠금이 `Cargo.lock` 을 안 봄) ·
      `m5u-require-rust-ignored`(`RCM_REQUIRE_RUST=1` 인데 cargo 없음을 skip 으로,
      `tests/rust_tool.py`) (§7.6)
-  M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
+  M5u PR2 P6-1 — 엣지 감사 G1~G5 와 P3 1라운드 지적: `rs-supervisor-*` 열셋(SIGCHLD · 그룹
+     우두머리 · 유예 하한 둘 · 취소의 SIGTERM · `ps` 실패 셋 · `terminated` 가지 · 빠진 cargo
+     시험 · 모르는 상태 · fd 목록 · 시계)과 `m5u-*` 넷(cargo 대상 폴더 · 고정 툴체인 밖의
+     cargo · 빌드 보고 · `slow` 표식)
+  M5t-c PR1 —`pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
      거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
      `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
   M5t-c PR2 — 열둘: `register-*` 여섯(`register-pool-check-skipped` · `register-proof-skipped` ·
