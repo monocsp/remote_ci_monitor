@@ -1426,8 +1426,12 @@ rcm worker --server http://macmini:8787 --pool linux --lanes 1 --check   # serve
 rcm worker --server http://macmini:8787 --pool linux --lanes 1           # Ctrl-C or SIGTERM stops it
 ```
 
-**Finding the server.** With `server = "auto"` (or an empty `server`) the worker looks for the
-server on the network over mDNS, as `rcm discover` does. One server found: that one. Several: the
+**Finding the server.** Until a worker is paired, `server = "auto"` (or an empty `server`) is
+refused before any lookup, with exit 2 (see
+[A paired machine checks the server before it sends its token](#a-paired-machine-checks-the-server-before-it-sends-its-token);
+`rcm pair`, which pairs a worker, comes in a later release, and this paragraph changes with it).
+With `server = "auto"` the worker looks for the server on the network over mDNS, as
+`rcm discover` does. One server found: that one. Several: the
 one whose advertised name equals `server_name` in `worker.toml`. None, or still several, and the
 worker prints the names it saw and stops with exit 2 — set `server_name = "<name>"` or a fixed
 address. After **5 consecutive connection failures** on register or heartbeat an `auto` worker
@@ -1744,7 +1748,18 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   `server identity` warning: `not paired — this worker cannot tell this server from another
   machine; pair it with rcm pair`. `rcm check` shows the `server identity` row for a paired
   client. A paired client that cannot verify the server stops with exit 2 before it has sent
-  anything, or exit 3 after (`the job (or window) stays on the server; the result is unknown here`).
+  anything, or exit 3 after (`the job (or window) stays on the server; the result is unknown here`);
+  `rcm wait` and `rcm top --watch` do not reconnect to it. A 401 the coordinator proved says
+  `the coordinator rejected this token (revoked or replaced) — pair again`; a 401 without that
+  proof says `the server answered 401 without proof from the coordinator`.
+- **`rcm doctor`** treats an unpaired `auto` worker, and an unpaired client with a token and
+  `server = "auto"`, as a problem (exit 1) without looking for a server. For a paired machine it
+  checks the server first and asks nobody: a server that cannot prove itself is a problem, one
+  that does not answer is undecided (exit 3), and no token is sent to either. A paired worker's
+  doctor also reads its `pair-state` file. `--json` carries
+  `"pairing": {"paired", "server_identity", "reason", "worker_state"}` (`paired: false` and nulls
+  when unpaired), and the `pairing` row in `rcm_requirements` warns when this Python has no
+  `hashlib.scrypt`, without changing the exit code.
 
 ## Which machine runs a job
 

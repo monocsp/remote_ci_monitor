@@ -19,7 +19,12 @@ of a key bumps that number and is listed here.
   on a refusal the coordinator proved, and retries any other refused registration in the process
   instead of exit 2. `rcm worker --check` gains the `server identity` and `worker state` rows,
   `rcm check` the `server identity` row of a paired client, and `rcm init worker` says to pair
-  first. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+  first. `rcm doctor` no longer asks about a server found for an unpaired `auto` worker or a
+  client with a token: it reports the config as a problem (exit 1). For a paired machine it
+  checks the server the same way, and `--json` gains a `pairing` object and a `pairing` row
+  (`hashlib.scrypt`). A paired client that has already sent something (`rcm wait`,
+  `rcm top --watch`) stops with exit 3 when the server cannot prove itself, instead of
+  reconnecting. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
 
 ## [0.12.0] - 2026-11-27
 
