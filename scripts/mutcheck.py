@@ -10439,6 +10439,17 @@ MUTANTS = (
             "test_rw6_d_g2_an_inherited_ignored_sigchld_keeps_the_command_status",
         ),
     ),
+    Mutant(
+        # G3 — 그룹 우두머리가 아니어도 명령을 띄운다: 감독자의 그룹 신호가 부른 쪽(워커)에 닿는다
+        name="rs-supervisor-no-group-leader-check",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if !leads_own_group() { // mutcheck: rs-supervisor-no-group-leader-check",
+        new="    if false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_c_g3_a_supervisor_that_does_not_lead_its_group_starts_nothing",
+        ),
+    ),
 )
 
 

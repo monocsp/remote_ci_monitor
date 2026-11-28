@@ -8,8 +8,9 @@
 //! 감독자는 새 세션 · 새 그룹의 리더로 뜨고(러너의 `setsid`), 명령은 같은 그룹의 자식이다. 하는
 //! 일은 Python 감독자와 같은 셋이다.
 //!
-//! 1. 시작 확인: 부모가 `--parent` 가 아니거나 이미 SIGTERM 을 받았으면 명령을 띄우지 않고 표지
-//!    줄과 종료 125 로 끝난다. 명령을 띄우지 못한 실패(argv 오류 · 실행 파일 없음 · 권한)도 같다.
+//! 1. 시작 확인: 자기 그룹의 우두머리가 아니거나(`not_group_leader` — 그룹 신호가 부른 쪽에 닿는다),
+//!    부모가 `--parent` 가 아니거나 이미 SIGTERM 을 받았으면 명령을 띄우지 않고 표지 줄과 종료
+//!    125 로 끝난다. 명령을 띄우지 못한 실패(argv 오류 · 실행 파일 없음 · 권한)도 같다.
 //! 2. 부모 감시: 0.25초마다 `getppid()` 를 보고 바뀌면(워커가 죽었다) 그룹에 SIGTERM, 첫 SIGTERM
 //!    + grace 에 SIGKILL.
 //! 3. 명령 끝 뒤 쓸기: SIGTERM 을 받았거나 부모가 바뀌었으면 남은 그룹 멤버를 첫 SIGTERM + grace
@@ -218,6 +219,11 @@ fn killpg(pgid: libc::pid_t, sig: libc::c_int) {
     unsafe { libc::killpg(pgid, sig) };
 }
 
+/// 자기 그룹의 우두머리인가(러너가 새 세션으로 띄웠나)
+fn leads_own_group() -> bool {
+    unsafe { libc::getpgrp() == libc::getpid() }
+}
+
 fn parent_pid() -> i128 {
     i128::from(unsafe { libc::getppid() })
 }
@@ -408,6 +414,11 @@ pub(crate) fn run(args: &[OsString], hooks: &Hooks) -> i32 {
     }
     if !install_term_handler() {
         return not_started("launch_failed");
+    }
+    // 그룹 신호(`killpg(getpgrp())`)는 이 그룹에만 닿아야 한다. 우두머리가 아니면 부른 쪽(워커)의
+    // 그룹이다 — 띄우지 않는다(엣지 감사 G3)
+    if !leads_own_group() { // mutcheck: rs-supervisor-no-group-leader-check
+        return not_started("not_group_leader");
     }
     hooks.before_check();
     if parent_pid() != args.parent { // mutcheck: rs-supervisor-no-parent-check
