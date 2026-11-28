@@ -593,6 +593,27 @@ def test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering(
     assert kept["finish"]["outcome"] == tb.SUCCEEDED and not kept.get("done")  # 디스크에 남는다
 
 
+def test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason(
+    tmp_path, rec, coord
+):
+    """P3 1라운드 LOW 8: 보고의 409 `not_registered` → 재등록이 검증된 J9 를 받아 끝내는 중이
+    되면(`PairFinishing`), 그 줄은 빈 이유(`…: `)가 아니라 §4.3 「끝내는 중(되풀이)」 문장이다."""
+    h = registered(tmp_path, rec, coord)
+    h.w._observers[7] = object()  # 도는 잡 하나
+    doc = {"error": "pool", "code": "pool_mismatch", "reason": "mac2"}
+    rec.routes[("POST", "/worker/register")] = lambda r, s: coord.reject(s, 409, doc)
+    h.w._reregister("#7 log")
+    assert h.w.finishing == "pool_mismatch"
+    assert not any(line.endswith(": ") for line in h.logs), h.logs
+    assert (
+        h.count(
+            "stopping: this worker's token is bound to another pool — waiting for 1 running job(s);"
+            " cancel requests cannot reach this worker now"
+        )
+        == 1
+    ), h.logs
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 다시 찾기 검증(310) · A2 — PI4 · PI41
 # ════════════════════════════════════════════════════════════════════════════

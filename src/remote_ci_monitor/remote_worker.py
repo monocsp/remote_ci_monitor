@@ -2344,6 +2344,9 @@ class RemoteWorker:
             self.log(f"{what}: worker not registered — registering again")
             try:
                 self.register()
+            except PairFinishing:
+                # 검증된 J6 · J7 · J9 — 이유는 J 문장이 이미 찍었다. 끝내는 중의 문장(§4.3)
+                self._say_finishing()  # mutcheck: reregister-finishing-says-nothing
             except WorkerExit as x:
                 self.log(f"{what}: {x.message}")
 
