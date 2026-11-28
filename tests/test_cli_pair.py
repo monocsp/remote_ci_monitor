@@ -19,6 +19,7 @@ import re
 import secrets
 import signal
 import socket
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -1110,3 +1111,41 @@ def test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_can
     assert bodies == [], err
     assert "stdout was closed — the window was used: rcm token list shows 'build-01'" in err, err
     assert "Traceback" not in err
+
+
+def test_g5_another_admins_cancel_while_waiting_is_exit_1_with_its_sentence(
+    capsys, ps, waiter, code
+):
+    """G5 · 변이 `pair-closed-cancelled-sentence`: 기다리는 동안 다른 관리자가 `rcm pair --cancel`
+    로 닫으면 종료 1 「the pairing window was cancelled at <time> (rcm pair --cancel)」."""
+    waiter.steps[1] = lambda: ps.req(
+        "POST", "/pair/cancel", token="admin", json_body={"kind": "worker"}
+    )
+    rc, out, err = pair(capsys, *as_admin(ps, "--worker"))
+    assert rc == 1, err
+    (win,) = windows(ps)
+    when = cli._pair_when(win["closed_at"])
+    assert f"the pairing window was cancelled at {when} (rcm pair --cancel)" in err, err
+
+
+def test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence(
+    capsys, ps, waiter, code, monkeypatch
+):
+    """G5 · 변이 `pair-closed-pair-failed-sentence`: 교환에서 토큰을 저장하지 못해 서버가 창을
+    닫았으면(`pair_failed`) 종료 1 「the coordinator could not store the token and closed the
+    window — open a new one」."""
+
+    def broken(*a: Any, **k: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def exchange_fails() -> None:
+        monkeypatch.setattr(ps.store, "add_paired_token", broken)
+        status, body = ps.exchange(ps.exchange_body(code, "worker", "build-01"))
+        assert status == 503, body
+
+    waiter.steps[1] = exchange_fails
+    rc, out, err = pair(capsys, *as_admin(ps, "--worker"))
+    assert rc == 1, err
+    assert (
+        "the coordinator could not store the token and closed the window — open a new one" in err
+    ), err
