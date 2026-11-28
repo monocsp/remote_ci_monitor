@@ -255,6 +255,11 @@ struct Reaper {
     rx: Option<mpsc::Receiver<libc::c_int>>,
 }
 
+/// 거둔 상태 대신 오류를 받았을 때 넘길 상태(`errno` 가 없으면 거두는 스레드가 상태 없이 끝났다)
+fn lost_status(_errno: Option<i32>) -> libc::c_int {
+    0 // ECHILD — Python 도 0 으로 본다
+}
+
 fn wait_blocking(pid: libc::pid_t) -> libc::c_int {
     let mut status: libc::c_int = 0;
     loop {
@@ -262,10 +267,11 @@ fn wait_blocking(pid: libc::pid_t) -> libc::c_int {
         if r == pid {
             return status;
         }
-        if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        if r < 0 && errno == Some(libc::EINTR) {
             continue;
         }
-        return 0; // ECHILD — Python 도 0 으로 본다
+        return lost_status(errno);
     }
 }
 
@@ -287,7 +293,7 @@ impl Reaper {
             Some(rx) => match rx.recv_timeout(timeout) {
                 Ok(status) => Some(status),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => Some(0),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Some(lost_status(None)),
             },
             None => {
                 let until = Instant::now() + timeout;
@@ -298,7 +304,7 @@ impl Reaper {
                         return Some(status);
                     }
                     if r < 0 {
-                        return Some(0);
+                        return Some(lost_status(std::io::Error::last_os_error().raw_os_error()));
                     }
                     if Instant::now() >= until {
                         return None;
@@ -593,6 +599,30 @@ mod tests {
         assert!(!done.exists(), "the command ran to its end");
         assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── 거둔 상태를 모를 때(P3 1라운드 LOW) ──────────────────────────────────────
+
+    fn exited_with(status: libc::c_int) -> Option<i32> {
+        libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status))
+    }
+
+    #[test]
+    fn rw6_d_wait_error_other_than_echild_is_not_a_success() {
+        // ECHILD(누가 먼저 거뒀다)는 Python 감독자처럼 0. 그 밖의 오류는 종료 1 — 모르는 상태를
+        // 성공으로 넘기지 않는다
+        assert_eq!(lost_status(Some(libc::ECHILD)), 0);
+        for errno in [Some(libc::EINVAL), Some(libc::EFAULT), None] {
+            assert_eq!(exited_with(lost_status(errno)), Some(1), "{errno:?}");
+        }
+    }
+
+    #[test]
+    fn rw6_d_wait_a_reaper_gone_without_a_status_is_not_a_success() {
+        let (tx, rx) = mpsc::channel::<libc::c_int>();
+        drop(tx);
+        let status = Reaper { pid: 0, rx: Some(rx) }.wait(Duration::from_millis(10));
+        assert_eq!(status.and_then(exited_with), Some(1));
     }
 
     // ── 상수(`test_job_supervisor_m5tb.py:113`) ────────────────────────────────

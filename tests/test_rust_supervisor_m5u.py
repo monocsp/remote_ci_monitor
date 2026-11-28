@@ -479,6 +479,7 @@ def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_superv
         ("supervise::tests::rl51_a_", 1),  # Popen 창의 SIGTERM — `:212`
         ("supervise::tests::rl52_constants_", 1),  # 상수 대조 — `:113`
         ("supervise::tests::rl52_parse_", 4),  # argv 읽기 — `:174`
+        ("supervise::tests::rw6_d_wait_", 2),  # 거둔 상태를 모를 때 — P3 1라운드 LOW
     ],
 )
 def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix, expected):
