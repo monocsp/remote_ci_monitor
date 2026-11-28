@@ -92,3 +92,40 @@ def test_rw27_the_lock_is_what_cargo_resolves():
     resolved = {p["name"] for p in meta["packages"]}
     locked = {p["name"] for p in tomllib.loads(LOCK.read_text())["package"]}
     assert resolved == locked
+
+
+#: 의존성 원칙의 새 문장(결정 371 · Q10 (a)) — PLAN 은 명세 §5 PR0 편집 표의 E2 · E3 · E5, 규칙
+#: 문서 둘은 §4.6 의 추천 문장(E6 · E7)
+_DEPENDENCY_RULE = {
+    "PLAN.md": (
+        # E2 — 「의존성 원칙」
+        "Python 패키지(wheel)는 런타임 의존성 0 그대로다",
+        "원격 워커의 Rust 바이너리 `rcmw` 는 별도 산출물이고 `rust/Cargo.lock` 에 고정한"
+        " 허용 목록의 크레이트만 정적으로 넣는다(M5u 결정 368 · 371)",
+        # E3 — 이식성 줄
+        "런타임 의존성 0(wheel 기준 — 워커 바이너리는 PLAN 「의존성 원칙」).",
+        # E5 — 결정 8 행
+        "| Python 3.11+, 런타임 의존성 0, TOML 설정, 내부 UTC"
+        " — 원격 워커 바이너리는 Rust(M5u 결정 371) |",
+    ),
+    "AGENTS.md": ("**Zero runtime dependencies in the Python package.**", "`rust/Cargo.lock`"),
+    "CONTRIBUTING.md": (
+        "**Zero runtime dependencies in the Python package.**",
+        "`rust/Cargo.lock`",
+    ),
+}
+
+
+def test_rw27_the_dependency_rule_names_the_worker_binary_everywhere():
+    """PLAN 의 「런타임 의존성 0」 문장 셋(E2 · E3 · E5)이 AGENTS.md · CONTRIBUTING.md(E6 · E7)와
+    같은 뜻이다: wheel 은 의존성 0, 워커 바이너리 `rcmw` 는 lock 에 고정한 허용 목록 크레이트만.
+    옛 문장 「**의존성 원칙**: 런타임 의존성 0(」 는 남지 않는다."""
+    root = rust_tool.ROOT
+    missing = [
+        (name, phrase)
+        for name, phrases in _DEPENDENCY_RULE.items()
+        for phrase in phrases
+        if phrase not in " ".join((root / name).read_text(encoding="utf-8").split("\n"))
+    ]
+    assert missing == []
+    assert "**의존성 원칙**: 런타임 의존성 0(" not in (root / "PLAN.md").read_text(encoding="utf-8")
