@@ -63,19 +63,24 @@ AVAILABLE = CARGO is not None
 
 
 def target_dir() -> Path:
+    """cargo 의 대상 폴더(절대 경로). `CARGO_TARGET_DIR` 의 `~` 는 펼치고 상대 경로는 pytest 의
+    cwd 기준으로 읽는다 — cargo 는 둘 다 하지 않으므로(`~` 는 글자 그대로, 상대 경로는 cargo 의
+    cwd `rust/` 기준) `cargo()` 가 이 값을 cargo 에 넘긴다(P3 1라운드 v2)."""
     explicit = os.environ.get("CARGO_TARGET_DIR")
     if explicit:
-        return Path(explicit).expanduser()
+        return Path(explicit).expanduser().absolute()
     return RUST_DIR / "target"
 
 
 def cargo(*args: str, timeout: float = CARGO_TIMEOUT_SECONDS) -> subprocess.CompletedProcess:
-    """`cargo <args>` 를 `rust/` 에서 돌린다. 출력은 글로 모은다(stdout + stderr)."""
+    """`cargo <args>` 를 `rust/` 에서 돌린다. 출력은 글로 모은다(stdout + stderr). 대상 폴더는
+    `target_dir()` 그대로다."""
     if CARGO is None:
         raise RustRequired(SKIP_REASON)
     return subprocess.run(
         [CARGO, *args],
         cwd=RUST_DIR,
+        env={**os.environ, "CARGO_TARGET_DIR": str(target_dir())},
         capture_output=True,
         text=True,
         timeout=timeout,

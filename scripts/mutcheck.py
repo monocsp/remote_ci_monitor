@@ -10578,6 +10578,17 @@ MUTANTS = (
         tests=("supervise::tests::rw6_clock_",),
         runner="cargo",
     ),
+    Mutant(
+        # P3 v2 — cargo 에 펼친 대상 폴더를 넘기지 않는다: `~` · 상대 경로의 CARGO_TARGET_DIR
+        # 에서 cargo 가 만든 바이너리와 시험이 찾는 바이너리가 다른 폴더다
+        name="m5u-cargo-target-dir-not-passed",
+        path="tests/rust_tool.py",
+        old='        env={**os.environ, "CARGO_TARGET_DIR": str(target_dir())},\n',
+        new="",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw30_cargo_and_the_tests_use_one_target_folder",
+        ),
+    ),
 )
 
 
