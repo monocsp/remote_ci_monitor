@@ -705,3 +705,94 @@ def test_pr5_changelog_links_pr4_and_says_what_replaced_the_0_11_0_question():
     assert "0.11.0" in entry
     assert "[#268](https://github.com/monocsp/remote_ci_monitor/pull/268)" in entry
     assert "asks nobody" in entry
+
+
+# ── PR5 P3 1라운드: 검증자 둘의 지적(MED 1 · LOW 4) ──────────────────────────────
+
+CLI_SRC = (ROOT / "src" / "remote_ci_monitor" / "cli.py").read_text()
+STORE_SRC = (ROOT / "src" / "remote_ci_monitor" / "store.py").read_text()
+SETUP_SRC = (ROOT / "src" / "remote_ci_monitor" / "setup.py").read_text()
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Resetting the server's identity",
+        "Before you restore the database or revoke a token",
+        "A paired worker that stopped for good",
+    ],
+)
+def test_pr5_p3r1_1_pairing_again_names_the_taken_name_and_replace(heading):
+    """P3 1라운드 MED 1: 폐기한 토큰도 이름을 쥔다(`store.token_row` 는 폐기된 행도 찾는다). 같은
+    호스트를 기본 이름으로 다시 짝지으면 `409 name_taken` 이다. 문서는 `--name <새 이름>` 이나
+    `--name <옛 이름> --replace` 를 말한다 — `--replace` 의 UPDATE 는 `revoked_at` 을 지운다."""
+    body = flat(section(OPERATING, heading))
+    assert "409 name_taken" in body, heading
+    assert "--replace" in body, heading
+    assert "--name" in body, heading
+    # 문서가 기대는 코드: 이름은 폐기 뒤에도 행이 쥐고, --replace 는 폐기된 행도 되살려 바꾼다
+    assert "이름은 폐기된 뒤에도 행이 점유한다" in STORE_SRC
+    assert "created_at=?, revoked_at=NULL WHERE name=? AND kind=?" in STORE_SRC
+    assert "pick another --name, " in CLI_SRC and "or add --replace to give that name" in CLI_SRC
+
+
+def test_pr5_p3r1_1_reset_step_6_pairs_with_the_old_name_replaced():
+    """6단계의 명령 자체가 이름 충돌을 피한다(`--name <name> --replace`)."""
+    reset = flat(section(OPERATING, "Resetting the server's identity"))
+    assert "rcm pair --worker --name <name> --replace" in reset
+    assert "the coordinator already has a token named" in reset
+    assert "the coordinator already has a token named '{name}' — on the coordinator" in (
+        joined_src(SETUP_SRC)
+    )
+
+
+def test_pr5_p3r1_2_configuration_says_a_token_client_needs_pairing_for_auto():
+    """P3 1라운드 LOW 2: 「remove the line or set `server = "auto"` by hand」 옆에 짝짓기 단서 —
+    토큰을 든 짝짓지 않은 클라이언트는 그 설정에서 종료 2(A7, `cli.py` 의 `_resolve_server`)."""
+    body = flat(CONFIGURATION)
+    at = body.index('remove the line or set `server = "auto"` by hand to use discovery')
+    near = body[at : at + 400]
+    assert "rcm setup --role client --pair" in near, near
+    assert "exit 2" in near, near
+    assert 'server = "auto" with a token needs a paired client' in near, near
+    assert 'server = "auto" with a token needs a paired client' in joined_src(CLI_SRC)
+
+
+def test_pr5_p3r1_3_server_name_change_rule_says_it_does_not_choose():
+    """P3 1라운드 LOW 3: 짝지은 `auto` 워커는 `server_name` 으로 서버를 고르지 않는다. 그래도
+    세션 폴더의 주인 키에는 들어 있어(`remote_worker.owner_of`) 바꾸는 규칙은 그대로다."""
+    body = flat(OPERATING)
+    at = body.index("Change a worker's `server` or `server_name` only while it runs no job")
+    near = body[at : at + 600]
+    assert "does not use `server_name` to choose" in near, near
+    assert "{config.server_name}" in REMOTE_WORKER_SRC.split("def owner_of", 1)[1][:600]
+
+
+def test_pr5_p3r1_4_state_file_table_has_the_not_registered_and_proof_retry_rows():
+    """P3 1라운드 LOW 4: 읽는 표에 코드의 두 행 — `verified` + 등록 `none`(warn · undecided),
+    `retrying` + `proof_expired` · `proof_reused`(warn · undecided)."""
+    table = flat(section(OPERATING, "Reading a paired worker's state file"))
+    assert "warn `verified — not registered yet`" in table
+    assert "`proof_expired` or `proof_reused`" in table
+    assert "the coordinator rejected the pairing proof (expired) — registering again" in table
+    src = joined_src(PAIR_STATE_SRC)
+    assert '"verified — not registered yet"' in src
+    assert 'registration == "retrying" and reason in ("proof_expired", "proof_reused")' in src
+    # 표의 순서는 코드의 판정 순서다: 확인 · 등록 → 거절 → 이 두 행 → failing
+    order = [
+        "`verified` and `registered`",
+        "retrying after a refusal",
+        "`verified`, registration `none`",
+        "| `failing` |",
+    ]
+    at = [table.index(w) for w in order]
+    assert at == sorted(at), list(zip(order, at, strict=True))
+
+
+def test_pr5_p3r1_5_tokenless_discovery_client_says_not_following_only_on_another_version():
+    """P3 1라운드 LOW 5: 토큰 없는 `auto` 클라이언트는 따라가지 않는다. `not following v…` 줄은
+    찾은 서버의 버전이 설치된 것과 다를 때만 찍는다(`cli.py` 의 `seen != __version__`)."""
+    body = flat(section(OPERATING, "Security: the session runs the server's code"))
+    assert "does not run that server's client at all" not in body
+    assert "only when that server's version differs from the installed one" in body
+    assert "if seen and seen != __version__:" in CLI_SRC
