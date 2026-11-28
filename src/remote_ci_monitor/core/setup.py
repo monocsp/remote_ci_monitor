@@ -612,9 +612,15 @@ def remove_line(
 def token_commands(rcm: Path, config: Path) -> list[str]:
     """coordinator 계열의 토큰 명령 — 서비스와 같은 빌드로 실행한다(다른 빌드는 DB 를 열면서
     마이그레이션한다). client 권한이고 `--admin` 은 붙이지 않는다. `--config` 는 하위 명령
-    앞이다."""
+    앞이다. 워커는 짝짓기(`rcm pair --worker`)가 먼저이고 토큰 명령은 「without pairing」 이다
+    (M5t-c R12 · TR27 개정, docs/m5tc-workplan.md §4.6)."""
     head = f"{shlex.quote(str(rcm))} token --config {shlex.quote(str(config))} add"
-    return [f"{head} CLIENT_NAME", f"{head} WORKER_NAME --worker"]
+    return [
+        f"{head} CLIENT_NAME",
+        f"add a worker: {shlex.quote(str(rcm))} pair --worker (then on the worker: rcm setup "
+        "--role worker --pair --server <URL>)",
+        f"without pairing: {head} WORKER_NAME --worker",
+    ]
 
 
 def doctor_command(
@@ -714,6 +720,12 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         dest="reuse_data_dir",
         action="store_true",
         help="use a data_dir that already holds rcm.sqlite3",
+    )
+    p.add_argument(
+        "--pair",
+        action="store_true",
+        help="pair with the coordinator: type the code rcm pair printed there; this writes the "
+        "token and pair_secret (worker, client)",
     )
 
 
