@@ -1,0 +1,10 @@
+# rcm 의 Rust 작업 공간(M5u 결정 367). 크레이트는 rcmw 하나이고 Cargo.lock 은 커밋한다.
+# cargo 명령에는 늘 --locked 를 준다 — lock 을 고쳐야 하는 빌드는 실패해야 한다.
+[workspace]
+members = ["rcmw"]
+resolver = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
