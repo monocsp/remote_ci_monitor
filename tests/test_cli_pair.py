@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -798,3 +799,198 @@ def test_pair_does_not_follow_the_server_version():
     assert "pair" in follow.NO_FOLLOW_COMMANDS
     for argv in (["pair", "--worker"], ["pair", "--cancel", "--client"]):
         assert follow.follows(follow.prescan(argv)) is False, argv
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# P3 1라운드: JSON 이 아닌 2xx · Ctrl-C 의 자리 · 기한 · 보낸 뒤 실패
+# ════════════════════════════════════════════════════════════════════════════
+
+HTML = (200, {"Content-Type": "text/html"}, b"<html><body>not rcm</body></html>")
+
+
+def pair_caught(capsys, *argv: str) -> tuple[Any, str, str]:
+    """`pair` 와 같다. 다만 명령이 예외로 끝나면 종료 코드 자리에 그 예외 이름을 둔다 — 빨강이
+    traceback 이 아니라 단언에서 나게."""
+    try:
+        code: Any = cli.main(["pair", *argv])
+    except Exception as e:  # noqa: BLE001 — 시험이 보려는 것이 바로 새는 예외다
+        code = f"raised {type(e).__name__}"
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def refused_url() -> str:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return f"http://127.0.0.1:{port}"
+
+
+@pytest.mark.parametrize("ttl", [None, "5"])
+def test_p3r1_1_post_pair_answered_200_html_is_exit_3_and_says_when_a_window_closes(capsys, ttl):
+    """P3 1라운드 1(HIGH): 틀린 포트 · 프록시의 200 HTML 이 `POST /pair` 의 답이면 traceback 이
+    아니다. 창이 열렸는지 모르므로 종료 3 이고, 열렸다면 언제 닫히는지(수명) 한 줄이다."""
+    rec = Recorder()
+    rec.routes[("POST", "/pair")] = lambda r, s: HTML
+    extra = ["--ttl", ttl] if ttl else []
+    try:
+        rc, out, err = pair_caught(capsys, "--worker", *extra, "--server", rec.url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 3, (rc, err)
+    assert "Traceback" not in err
+    assert f"the server at {rec.url} answered with something that is not JSON" in err, err
+    minutes = ttl or "10"
+    assert f"a window may have opened; it closes by itself within {minutes} min" in err, err
+    assert rec.paths() == ["POST /pair"]
+
+
+def test_p3r1_1_get_pair_answered_200_html_while_waiting_is_exit_3_with_the_closing_time(
+    capsys, fast
+):
+    """P3 1라운드 1(HIGH): 기다리는 중의 `GET /pair` 가 200 HTML 이면 창을 연 채 말없이 끝나지
+    않는다 — 종료 3 과 그 창이 언제 닫히는지 한 줄. 사용자가 닫으라고 하지 않았으므로 취소는
+    보내지 않는다."""
+    rec = Recorder()
+    try:
+        doc = open_window_routes(rec)
+        fast.steps[2] = lambda: rec.routes.update({("GET", "/pair"): lambda r, s: HTML})
+        rc, out, err = pair_caught(capsys, "--worker", "--server", rec.url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 3, (rc, err)
+    assert "Traceback" not in err
+    when = cli._pair_when(doc["expires_at"])
+    assert "answered GET /pair with something that is not JSON" in err, err
+    assert f"the window closes at {when} unless it was used; check rcm token list" in err, err
+    assert "POST /pair/cancel" not in rec.paths()
+
+
+def test_p3r1_1_cancel_only_answered_200_html_is_exit_2(capsys):
+    """P3 1라운드 1(HIGH): `rcm pair --cancel` 은 창을 열지 않는다 — JSON 이 아닌 200 은 「이
+    URL 이 rcm 서버인가」의 사용법 오류(2)다."""
+    rec = Recorder()
+    rec.routes[("POST", "/pair/cancel")] = lambda r, s: HTML
+    try:
+        rc, out, err = pair_caught(
+            capsys, "--cancel", "--worker", "--server", rec.url, "--token", "x"
+        )
+    finally:
+        rec.close()
+    assert rc == 2, (rc, err)
+    assert f"the server at {rec.url} answered with something that is not JSON" in err, err
+    assert "Traceback" not in err
+
+
+def test_p3r1_1_ctrl_c_whose_cancel_is_answered_with_html_says_when_the_window_closes(capsys, fast):
+    """P3 1라운드 1(HIGH): Ctrl-C 의 취소가 200 HTML 을 받으면 「could not cancel — the window
+    closes at」 으로 130 이다."""
+    rec = Recorder()
+    try:
+        doc = open_window_routes(rec)
+        rec.routes[("POST", "/pair/cancel")] = lambda r, s: HTML
+        fast.steps[1] = interrupt
+        rc, out, err = pair_caught(capsys, "--worker", "--server", rec.url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 130, (rc, err)
+    when = cli._pair_when(doc["expires_at"])
+    assert f"could not cancel — the window closes at {when}" in err, err
+
+
+def test_p3r1_2_ctrl_c_while_the_code_is_printed_cancels_its_own_window(
+    capsys, ps, waiter, code, monkeypatch
+):
+    """P3 1라운드 2: 코드를 찍는 사이(`_pair_opened`)의 Ctrl-C 도 자기 창 id 로 취소한다."""
+    bodies = cancel_bodies(ps, monkeypatch)
+
+    def opened_then_interrupted(doc: dict, kind: str) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_pair_opened", opened_then_interrupted)
+    rc, out, err = pair(capsys, *as_admin(ps, "--worker"))
+    assert rc == 130, err
+    (win,) = windows(ps)
+    assert bodies == [{"kind": "worker", "id": win["id"]}], err
+    assert (win["state"], win["reason"]) == ("closed", "cancelled")
+    assert "closed the pairing window" in err, err
+
+
+def test_p3r1_2_ctrl_c_on_the_waiting_line_cancels_its_own_window(
+    capsys, ps, waiter, code, monkeypatch
+):
+    """P3 1라운드 2: 「waiting for …」 줄을 쓰는 사이의 Ctrl-C 도 같은 처리 안이다."""
+    bodies = cancel_bodies(ps, monkeypatch)
+    real = cli._info
+
+    def info(msg: str) -> None:
+        if msg.startswith("waiting for the"):
+            raise KeyboardInterrupt
+        real(msg)
+
+    monkeypatch.setattr(cli, "_info", info)
+    rc, out, err = pair(capsys, *as_admin(ps, "--worker"))
+    assert rc == 130, err
+    (win,) = windows(ps)
+    assert bodies == [{"kind": "worker", "id": win["id"]}], err
+    assert "closed the pairing window" in err, err
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [{"windows": "not a list"}, {"nothing": True}, "unknown-state"],
+    ids=["windows-not-a-list", "no-windows-key", "unknown-state"],
+)
+def test_p3r1_4_answers_that_never_say_used_or_closed_end_at_expiry_plus_30_seconds(
+    capsys, fast, listing
+):
+    """P3 1라운드 4: 잃은 서버 기한(만료 + 30초)은 모든 회에 선다 — 200 인데 `windows` 가 목록이
+    아니거나 모르는 상태여도 끝없이 돌지 않는다. 가짜 시계가 기한을 한참 넘기면 시험이 Ctrl-C 로
+    루프를 끊는다(그러면 130 이라 빨강이 단언에서 난다)."""
+    rec = Recorder()
+    try:
+        doc = open_window_routes(rec)  # 10분 창
+        if listing == "unknown-state":
+            row = {**doc, "state": "pending", "reason": None, "closed_at": None, "paired": None}
+            answer: Any = {"windows": [row]}
+        else:
+            answer = listing
+        rec.routes[("GET", "/pair")] = lambda r, s: jbody(200, answer)
+        fast.steps[400] = interrupt  # 800초 — 기한(630초)을 한참 넘긴 뒤
+        start = fast.mono
+        rc, out, err = pair_caught(capsys, "--worker", "--server", rec.url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 3, (rc, err)
+    waited = fast.mono - start
+    assert 630 <= waited <= 632, waited
+    when = cli._pair_when(doc["expires_at"])
+    assert f"the window closed at {when} unless it was used; check rcm token list" in err, err
+
+
+@pytest.mark.parametrize("answer", ["500", "drop"])
+def test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_be_open(
+    capsys, answer
+):
+    """P3 1라운드 5: `POST /pair` 을 보낸 뒤의 실패(5xx · 답 없이 끊김)는 창이 열렸을 수 있고
+    스스로 닫힌다고 말한다. 종료 3."""
+    rec = Recorder()
+    if answer == "500":
+        rec.routes[("POST", "/pair")] = lambda r, s: jbody(500, {"error": "boom"})
+    else:
+        rec.routes[("POST", "/pair")] = lambda r, s: "drop"
+    try:
+        rc, out, err = pair_caught(capsys, "--worker", "--server", rec.url, "--token", "x")
+    finally:
+        rec.close()
+    assert rc == 3, (rc, err)
+    assert "a window may have opened; it closes by itself within 10 min" in err, err
+
+
+def test_p3r1_5_post_pair_refused_before_sending_does_not_talk_about_a_window(capsys):
+    """P3 1라운드 5 의 반대쪽: 연결이 거부됐으면 아무것도 보내지 않았다 — 창 얘기는 없다."""
+    rc, out, err = pair_caught(capsys, "--worker", "--server", refused_url(), "--token", "x")
+    assert rc == 3, (rc, err)
+    assert "cannot reach" in err, err
+    assert "window may have opened" not in err, err

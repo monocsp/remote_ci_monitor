@@ -906,3 +906,62 @@ def test_the_commands_the_guidance_names_parse_with_the_real_flags(argv):
     assert args.command == argv[0]
     if argv[0] == "setup":
         assert core.parse_args(argv[1:]).pair is True
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# P3 1라운드: 교환을 보낸 뒤의 Ctrl-C · Issued 의 repr
+# ════════════════════════════════════════════════════════════════════════════
+
+MAY_BE_ISSUED = (
+    "a token may have been issued: on the coordinator check rcm token list (paired from) and "
+    "revoke it, then open a new window"
+)
+
+
+def test_p3r1_3_ctrl_c_after_the_exchange_was_sent_says_a_token_may_be_issued(
+    rec, coord, cfg, monkeypatch
+):
+    """P3 1라운드 3: 교환 요청을 보낸 뒤 답을 읽는 사이의 Ctrl-C — 코디네이터가 이미 토큰을
+    냈을 수 있다. 「nothing was written」 에 「보낸 뒤 답 없음」 줄의 폐기 힌트가 붙는다."""
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rc, "read_bounded_json", interrupted)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url)) == 130, fake.text
+    err = fake.err.getvalue()
+    assert "interrupted — nothing was written" in err, err
+    assert MAY_BE_ISSUED in err, err
+    assert rec.paths() == ["POST /pair/exchange"]
+    assert files_under(cfg) == []
+    no_secret_in(fake.text, *code_forms(code), coord.token, coord.pair_secret)
+
+
+def test_p3r1_3_ctrl_c_before_the_exchange_says_nothing_about_a_token(rec, coord, cfg):
+    """P3 1라운드 3 의 반대쪽: 코드를 읽는 사이의 Ctrl-C 는 아무것도 보내지 않았다 — 힌트 없음."""
+    fake_coordinator(rec, coord, new_code())
+
+    class Stdin:
+        def readline(self) -> str:
+            raise KeyboardInterrupt
+
+    fake = Fake(None, stdin=Stdin())
+    assert go(fake, *worker(rec.url)) == 130, fake.text
+    err = fake.err.getvalue()
+    assert "interrupted — nothing was written" in err, err
+    assert "may have been issued" not in err, err
+    assert rec.paths() == []
+
+
+def test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr():
+    """P3 1라운드 6: `Issued` 의 repr(예외 · 디버그 출력)에 토큰 · `pair_secret` 이 없다."""
+    token, secret = secrets.token_hex(16), secrets.token_hex(16)
+    issued = setup.Issued(
+        name="build-01", pool="default", presets_count=2, token=token, pair_secret=secret
+    )
+    shown = repr(issued)
+    assert "build-01" in shown
+    assert token not in shown and secret not in shown, shown
