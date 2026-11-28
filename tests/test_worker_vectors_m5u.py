@@ -6,11 +6,14 @@
 낸다. 파일 경로가 드는 입력은 `<root>` 를 이 시험의 임시 폴더로 바꿔 읽는다.
 
 `log_contract` 는 e2e 가 단언하는 워커 로그 줄(F54 · 결정 392)마다 id · 글 틀 · Python 출처
-`file:line` 을 적는다. 이 시험은 출처 함수를 불러 그 틀대로 찍는지 본다.
+`file:line` 을 적는다. 이 시험은 출처 함수를 불러 그 틀대로 찍는지 본다. 그리고 F54 의 e2e
+파일을 읽어(`e2e_log_sites`) 워커 로그 단언마다 그 줄을 적은 계약 항목이나 계약 밖 항목
+(`not_in_contract`)이 있는지, 벡터가 적은 `file:line` 이 지금도 그 단언인지 본다.
 """
 
 from __future__ import annotations
 
+import ast
 import errno
 import http.server
 import io
@@ -574,6 +577,102 @@ def _emit_fenced(tmp_path: Path, monkeypatch) -> list[str]:
     return [str(got.value)]
 
 
+def _emit_follow_409(tmp_path: Path, monkeypatch) -> list[str]:
+    # 기동 등록의 버전 409 를 따라간다(M5q ②) — 따라가기 설정 · 부트로더 밖 · 경고 없음
+    from remote_ci_monitor import cli, follow
+
+    logs: list[str] = []
+    state = SimpleNamespace(
+        setting=SimpleNamespace(mode=follow.MODE_FOLLOW, pin=None),
+        warn=None,
+        server_version="9.9.9",
+        install="wheel",
+    )
+    monkeypatch.setattr(follow, "current_state", lambda: state)
+    monkeypatch.setattr(follow, "booted", lambda: None)
+    monkeypatch.setattr(follow, "maybe_follow", lambda *a, **k: SimpleNamespace(warn=None))
+    args = SimpleNamespace(once=False, follow_argv=["worker"], follow_execve=None)
+    cfg = SimpleNamespace(server="http://127.0.0.1:9", token="t", discovered_server=False)
+    worker = SimpleNamespace(log=logs.append)
+    cli._worker_follow_409(args, cfg, worker, rw.WorkerFollow("9.9.9", "version mismatch"))
+    return logs
+
+
+def _emit_drained(tmp_path: Path, monkeypatch) -> list[str]:
+    # 드레인이 끝나 설치본으로 다시 실행한다(M5q ③) — `cmd_worker` 의 run() 뒤 갈래
+    from remote_ci_monitor import cli, follow
+
+    logs: list[str] = []
+
+    class Drained:
+        def __init__(self, cfg: Any, **kw: Any) -> None:
+            self.restart_for = "9.9.9"
+            self.signalled = False
+            self.pair = None
+
+        def log(self, message: str) -> None:
+            logs.append(message)
+
+        def run(self) -> int:
+            return 0
+
+        def release_probes(self) -> None:
+            pass
+
+    cfg = SimpleNamespace(
+        token="t",
+        pair_secret="",
+        discovered_server=False,
+        wants_discovery=False,
+        server="http://127.0.0.1:9",
+        pool="linux",
+    )
+    monkeypatch.setattr(rw, "RemoteWorker", Drained)
+    monkeypatch.setattr(cli, "_worker_config", lambda args: cfg)
+    monkeypatch.setattr(cli, "_worker_client", lambda cfg: None)
+    monkeypatch.setattr(cli, "_worker_follow_start", lambda args, cfg: None)
+    monkeypatch.setattr(cli, "_worker_follow_policy", lambda state: (True, None))
+    monkeypatch.setattr(cli, "_worker_exec_installed", lambda args, worker, code: code)
+    monkeypatch.setattr(follow, "set_pair_gate", lambda gate: None)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    cli.cmd_worker(SimpleNamespace(check=False, follow_enabled=True, once=False))
+    return logs
+
+
+def _emit_not_draining(tmp_path: Path, monkeypatch) -> list[str]:
+    # 다시 실행한 지 300초 안에 heartbeat 이 새 서버 버전을 말한다(M5q ③ 의 창)
+    logs: list[str] = []
+    w = _worker(logs)
+    w.follows = True
+    monkeypatch.setattr(w, "_restarted_ago", lambda: 5.0)
+    w._heard_server_version({"server_version": "9.9.9"})
+    return logs
+
+
+class _StopHere(Exception):
+    pass
+
+
+def _emit_banner(tmp_path: Path, monkeypatch) -> list[str]:
+    # 등록 뒤 첫 줄 — 등록 앞 단계는 비우고 표본기를 띄우기 직전에 멈춘다
+    logs: list[str] = []
+    cfg = WorkerConfig(server="http://127.0.0.1:9", token="t", data_dir=str(tmp_path / "w"))
+    w = rw.RemoteWorker(cfg, log=logs.append)
+    for name in ("_sweep_workspaces", "check_protocol", "prepare_sessions", "send_dead_queues"):
+        monkeypatch.setattr(w, name, lambda: None)
+    monkeypatch.setattr(w, "schedule_rechecks", lambda: None)
+    monkeypatch.setattr(w, "register", lambda: {"pool": "linux", "lanes": 1})
+    monkeypatch.setattr(rw, "sweep_sessions", lambda path: None)
+
+    def stop(*a: Any, **k: Any) -> Any:
+        raise _StopHere
+
+    monkeypatch.setattr(rw, "HostSampler", stop)
+    with pytest.raises(_StopHere):
+        w._run()
+    return logs
+
+
 EMITTERS = {
     "orphan_stopped": _emit_orphan,
     "self_stop_no_answer": _emit_no_answer,
@@ -581,6 +680,10 @@ EMITTERS = {
     "drain_restart_anyway": _emit_restart_anyway,
     "log_retrying": _emit_log_retrying,
     "fenced": _emit_fenced,
+    "follow_409": _emit_follow_409,
+    "drained_restart": _emit_drained,
+    "not_draining_restarted": _emit_not_draining,
+    "start_banner": _emit_banner,
 }
 
 
@@ -601,17 +704,225 @@ def test_rw34_worker_log_lines_follow_the_contract(case, tmp_path, monkeypatch):
     assert any(_matches(c["expect"], ln) for ln in lines), (c["expect"], lines)
 
 
+#: F54 의 다섯 e2e 파일 — 워커 로그를 읽는 단언이 여기 있다
+E2E_FILES = (
+    "tests/test_e2e_worker.py",
+    "tests/test_e2e_worker_grace_m5tb.py",
+    "tests/test_e2e_worker_m5q.py",
+    "tests/test_e2e_worker_outbox_m5tb.py",
+    "tests/test_e2e_m5n.py",
+)
+WORKER_PREFIX = "[rcm worker] "
+
+
+def _is_log_read(node: ast.AST, bound: set[str]) -> bool:
+    """워커 로그 글을 읽는 식인가 — `<워커>.log_text()`(서버 것은 빼고), `log.read_text()`, 그 값을
+    받은 이름(`text = log.read_text()`)."""
+    if isinstance(node, ast.Name):
+        return node.id in bound
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return False
+    recv = node.func.value
+    if node.func.attr == "log_text":
+        server = (isinstance(recv, ast.Attribute) and recv.attr == "server") or (
+            isinstance(recv, ast.Name) and recv.id == "server"
+        )
+        return not server
+    return node.func.attr == "read_text" and isinstance(recv, ast.Name) and recv.id == "log"
+
+
+def _fragments(node: ast.AST, env: dict[str, ast.AST], module: Any) -> list[list[str]] | None:
+    """단언이 찾는 글 → 글 조각 목록들(하나가 찾는 글 하나). 이름은 함수 안의 대입 · 컴프리헨션의
+    목록 · 모듈 상수로 푼다. f-문자열의 못 푸는 자리는 조각을 나눈다(아무 글). 못 풀면 None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [[node.value]]
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out: list[list[str]] = []
+        for elt in node.elts:
+            got = _fragments(elt, env, module)
+            if got is None:
+                return None
+            out += got
+        return out
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return _fragments(env[node.id], env, module)
+        value = getattr(module, node.id, None)
+        return [[value]] if isinstance(value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        pieces: list[str] = [""]
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                pieces[-1] += str(part.value)
+                continue
+            assert isinstance(part, ast.FormattedValue)
+            got = _fragments(part.value, env, module)
+            if got is not None and len(got) == 1 and len(got[0]) == 1:
+                pieces[-1] += got[0][0]
+            else:
+                pieces.append("")  # 아무 글이 들어가는 자리
+        return [pieces]
+    return None
+
+
+def e2e_log_sites(
+    files: tuple[str, ...] = E2E_FILES, root: Path = ROOT
+) -> dict[str, list[tuple[bool, list[str]]]]:
+    """F54 의 e2e 파일에서 워커 로그 단언을 찾는다. `file:line` → [(있어야 하나, 글 조각)].
+    `assert` 의 메시지 · `raise` 안은 단언이 아니라 빼고, `x in <로그>` · `x not in <로그>` ·
+    `<로그>.count(x)` · `<로그>.index(x)` 를 센다. 조각의 맨 앞 `[rcm worker] ` 는 뗀다."""
+    import importlib
+
+    sites: dict[str, list[tuple[bool, list[str]]]] = {}
+    for rel in files:
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        module = importlib.import_module(Path(rel).stem)
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            skip: set[int] = set()
+            env: dict[str, ast.AST] = {}
+            bound: set[str] = set()
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Assert) and node.msg is not None:
+                    skip |= {id(n) for n in ast.walk(node.msg)}  # mutcheck: m5u-log-scan-msg
+                if isinstance(node, ast.Raise):
+                    skip |= {id(n) for n in ast.walk(node)}
+                if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                    target = node.targets[0]
+                    if isinstance(target, ast.Name):
+                        env[target.id] = node.value
+                        if _is_log_read(node.value, set()):
+                            bound.add(target.id)
+                if isinstance(node, ast.comprehension) and isinstance(node.target, ast.Name):
+                    env[node.target.id] = node.iter
+            for name in bound:
+                env.pop(name, None)
+            for node in ast.walk(fn):
+                if id(node) in skip:
+                    continue
+                found: list[tuple[bool, ast.AST]] = []
+                if isinstance(node, ast.Compare) and len(node.ops) == 1:
+                    if isinstance(node.ops[0], (ast.In, ast.NotIn)) and _is_log_read(
+                        node.comparators[0], bound
+                    ):
+                        found.append((isinstance(node.ops[0], ast.In), node.left))
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("count", "index")
+                    and _is_log_read(node.func.value, bound)
+                    and node.args
+                ):
+                    found.append((True, node.args[0]))
+                for present, needle in found:
+                    ref = f"{rel}:{node.lineno}"
+                    got = _fragments(needle, env, module)
+                    assert got is not None, f"{ref}: cannot read the text this assertion looks for"
+                    for frags in got:
+                        if frags and frags[0].startswith(WORKER_PREFIX):
+                            frags = [frags[0][len(WORKER_PREFIX) :], *frags[1:]]
+                        frags = [f for f in frags if f]
+                        sites.setdefault(ref, []).append((present, frags))
+    return sites
+
+
+def _factor_of(fragment: str, template: str) -> bool:
+    """`fragment` 가 `template` 을 채운 어떤 글의 한 조각일 수 있는가. 틀의 `<…>` 자리는 e2e 가
+    넣은 값(`build-02` · `99.0.1` · `linux`)만 받는다 — 빈칸 없는 글이다. 그리고 조각은 틀의 고정
+    글자를 하나 이상 맞혀야 한다(자리 하나가 조각을 통째로 삼켜 아무 틀이나 맞는 일이 없게)."""
+    units: list[str | None] = []  # None 은 자리
+    for part in re.split(r"(<[a-z_]+>)", template):
+        if re.fullmatch(r"<[a-z_]+>", part):
+            units.append(None)
+        else:
+            units.extend(part)
+
+    def close(states: set[tuple[int, bool]]) -> set[tuple[int, bool]]:
+        out = set(states)
+        for k, hit in states:
+            j = k
+            while j < len(units) and units[j] is None:
+                j += 1
+                out.add((j, hit))
+        return out
+
+    # (틀의 자리, 고정 글자를 맞혔나). 어디서든 시작한다
+    states = close({(k, False) for k in range(len(units) + 1)})
+    for ch in fragment:
+        nxt: set[tuple[int, bool]] = set()
+        for k, hit in states:
+            if k < len(units):
+                if units[k] is None:
+                    if not ch.isspace():
+                        nxt.add((k, hit))  # 자리가 값의 글자를 먹는다
+                elif units[k] == ch:
+                    nxt.add((k + 1, True))
+        states = close(nxt)
+        if not states:
+            return False
+    return any(hit for _, hit in states)
+
+
 def test_rw34_every_e2e_log_assertion_is_in_the_contract():
-    # F54 의 예 네 줄과 펜싱 문장이 모두 계약에 있다
-    ids = {c["id"] for c in load("log_contract")["cases"]}
-    assert {
-        "orphan_stopped",
-        "self_stop_no_answer",
-        "draining",
-        "drain_restart_anyway",
-        "log_retrying",
-        "fenced",
-    } <= ids
+    # RW34 · F54 · P3 MED4: e2e 파일을 읽어 워커 로그 단언을 모두 찾는다. 단언마다 그 줄을 `e2e` 로
+    # 적은 계약 항목(글 틀 `expect`) 또는 계약 밖 항목(`not_in_contract` 의 `text` · `why`)이 있고,
+    # 단언이 찾는 글 조각이 그 틀 안에 든다. 거꾸로 벡터가 적은 `file:line` 은 모두 지금 그 줄에
+    # 있는 단언이다 — 위쪽 편집으로 줄이 밀리면 여기서 빨갛다
+    doc = load("log_contract")
+    sites = e2e_log_sites()
+    for rel in E2E_FILES[:4]:  # 워커 e2e 넷에는 단언이 있다(e2e_m5n 은 메시지에서만 읽는다)
+        assert any(ref.startswith(rel + ":") for ref in sites), rel
+    entries: list[tuple[str, str, list[str]]] = []
+    for c in doc["cases"]:
+        entries.append((c["id"], c["expect"], c["input"]["e2e"]))
+    for x in doc.get("not_in_contract", []):
+        assert x["why"].strip(), x
+        entries.append((f"not_in_contract {x['text']!r}", x["text"], x["e2e"]))
+    problems = []
+    for name, _template, refs in entries:
+        for ref in refs:
+            if ref not in sites:
+                problems.append(f"{name}: {ref} holds no worker log assertion")
+    for ref, needles in sorted(sites.items()):
+        citing = [(name, template) for name, template, refs in entries if ref in refs]
+        for present, frags in needles:
+            if not any(all(_factor_of(f, t) for f in frags) for _, t in citing):
+                what = "asserts" if present else "asserts the absence of"
+                problems.append(f"{ref} {what} {frags!r}: no entry covers it ({citing})")
+    assert problems == []
+
+
+def test_rw34_the_scanner_finds_what_a_new_assertion_adds(tmp_path, monkeypatch):
+    # 시험의 시험: 새 단언 · 메시지 안의 읽기 · 서버 로그를 가른다
+    src = tmp_path / "test_fake_e2e_m5u.py"
+    src.write_text(
+        "X = 'draining: no new claims'\n"
+        "def test_a(w, log, server):\n"
+        "    assert 'brand new line' in w.log_text(), w.log_text()\n"
+        "    text = log.read_text()\n"
+        "    assert f'[rcm worker] #{1}: odd' in text and X not in text\n"
+        "    assert 'srv' in server.log_text()\n"
+        "    assert 'x' in server.thing(), 'y' in w.log_text()\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    name = src.name
+    got = e2e_log_sites((name,), tmp_path)
+    assert got == {
+        f"{name}:3": [(True, ["brand new line"])],
+        f"{name}:5": [(True, ["#", ": odd"]), (False, ["draining: no new claims"])],
+    }
+
+
+def test_rw34_the_template_factor_check():
+    t = "#<id> log: <message> — retrying (<n>)"
+    assert _factor_of("#", t) and _factor_of(" log: ", t) and _factor_of("retrying", t)
+    assert _factor_of("7 log: x — retrying (3", t)  # 자리를 채운 글
+    assert not _factor_of("— retrying [1]", t)  # 자리 밖의 글자는 그대로여야 한다
+    assert not _factor_of("log - ", t)
+    assert _factor_of(" · pool linux", "rcm worker <name> · pool <pool> · lanes <lanes>")
+    assert not _factor_of("install the same release", t)  # 자리는 빈칸 있는 글을 안 삼킨다
+    assert not _factor_of("Traceback", t)  # 고정 글자를 하나도 못 맞혔다
 
 
 def test_rw34_the_template_matcher_is_exact_outside_the_slots():

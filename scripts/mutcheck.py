@@ -10402,6 +10402,18 @@ MUTANTS = (
             "test_rw10_the_committed_golden_passes_on_a_machine_with_common_names",
         ),
     ),
+    Mutant(
+        # 워커 로그 단언을 찾는 스캐너가 `assert` 의 메시지 안 읽기도 단언으로 센다 — 실패 메시지에
+        # 로그를 붙이는 줄마다 계약에 없는 단언이 생겨 RW34 잠금이 엉뚱한 줄을 요구한다(P3 MED4)
+        name="m5u-log-scan-reads-assert-messages",
+        path="tests/test_worker_vectors_m5u.py",
+        old="skip |= {id(n) for n in ast.walk(node.msg)}  # mutcheck: m5u-log-scan-msg",
+        new="pass",
+        tests=(
+            "tests/test_worker_vectors_m5u.py::"
+            "test_rw34_the_scanner_finds_what_a_new_assertion_adds",
+        ),
+    ),
 )
 
 
