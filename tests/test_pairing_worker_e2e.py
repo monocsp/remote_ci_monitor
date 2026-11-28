@@ -6,7 +6,8 @@
 (rcm-ci 가 병렬로 돌린다, 2026-11-20).
 
 실제 서버(PR2 의 등록 증명 검사)와의 e2e 는 PR2 머지 뒤 합칠 때 더한다 — 여기서는 등록 응답을 기록
-서버가 정한다(batch-2 in).
+서버가 정한다(batch-2 in). 맨 끝 절의 PI15 · PI23 (f) 만 PR1 의 진짜 서버(`PairServer`)에 붙는다 —
+맞는 증명이 통과하는 경우라 PR2 를 합친 뒤에도 같은 결과다.
 """
 
 from __future__ import annotations
@@ -1002,3 +1003,245 @@ def test_client_401_after_something_was_sent_exits_3(
     code, out, err = cli_run(capsys, ["wait", "--job", "5", "--client-config", str(cfg)])
     assert code == 3, err
     assert sentence in err
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# PI2 · PI24 (d) — 따라가기(M5q)와 위장 서버의 wheel. 가짜 `execve` 가 부름을 남기고 던진다
+# ════════════════════════════════════════════════════════════════════════════
+
+
+class Execed(BaseException):  # noqa: N818 — 「돌아오지 않는 exec」을 흉내 내는 신호
+    """가짜 execve 가 던진다. `except Exception` 에 먹히지 않게 BaseException 이다."""
+
+
+@pytest.fixture
+def follow_on(monkeypatch):
+    """설치본을 wheel 로 보이게 해 따라가기를 켜고(시험 venv 는 editable 이라 기본이 꺼짐), 가짜
+    `execve` 의 부름을 모은다. 진짜 `os.execve` 는 부르면 실패다."""
+    import os
+
+    from remote_ci_monitor import follow
+
+    monkeypatch.setattr(follow, "install_kind", lambda: "wheel")
+    monkeypatch.setattr(os, "execve", lambda *a: pytest.fail(f"os.execve called: {a[0]}"))
+    execs: list[str] = []
+
+    def execve(path: str, args: list[str], env: dict[str, str]) -> None:
+        execs.append(path)
+        raise Execed()
+
+    return execs, execve
+
+
+def newer_wheel_impostor(rec: Recorder) -> str:
+    """위장 서버: hello 는 MAC 을 달지 못하고(J2), health 는 더 높은 버전과 sha256 이 맞는 wheel 을
+    싣는다. 그 wheel 의 경로를 돌려준다."""
+    from follow_helpers import NEW, fake_wheel, health_doc
+
+    wheel = fake_wheel(NEW)
+    doc = health_doc(NEW, wheel)
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("GET", "/api/health")] = lambda r, s: jbody(200, doc)
+    path = doc["client_wheel"]["path"]
+    rec.routes[("GET", path)] = lambda r, s: (200, {"Content-Type": "application/zip"}, wheel)
+    return path
+
+
+def client_folders() -> list[str]:
+    import os
+    from pathlib import Path
+
+    root = Path(os.path.realpath(os.environ["XDG_CACHE_HOME"])) / "rcm" / "clients"
+    return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+
+
+def follow_run(monkeypatch, execve: Any, argv: list[str]) -> Any:
+    import sys
+
+    from remote_ci_monitor import cli
+
+    monkeypatch.setattr(sys, "argv", ["rcm", *argv])
+    try:
+        return cli._main(None, follow_enabled=True, execve=execve)
+    except Execed:
+        return "exec"
+
+
+def test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel(
+    home, rec, coord, capsys, monkeypatch, follow_on
+):
+    """PI2: 짝지은 클라이언트의 `rcm jobs` — hello 가 J2 이므로 따라가기의 health · wheel 요청이
+    없고 가짜 `execve` 부름 0, 캐시에 새 폴더 0. 아무것도 보내기 전이라 종료 2. 변이
+    `pair-gate-skipped-in-follow`."""
+    execs, execve = follow_on
+    newer_wheel_impostor(rec)
+    cfg = paired_client_toml(home, coord, rec.url)
+    before = client_folders()
+    code = follow_run(monkeypatch, execve, ["jobs", "--client-config", str(cfg)])
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert execs == []
+    assert set(rec.paths()) == {"POST /pair/hello"}, rec.paths()
+    assert rec.with_authorization() == []
+    assert client_folders() == before
+
+
+def test_pi2_b_paired_worker_with_follow_on_sends_only_hellos_and_never_execs(
+    home, rec, coord, capsys, monkeypatch, follow_on
+):
+    """PI2: 따라가기를 켠 채 기동한 짝지은 워커 — 기동 ① 의 health 도 `/client/<wheel>` 받기도
+    없다. 가짜 `execve` 부름 0, 캐시에 새 폴더 0. 워커는 J2 로 끝나지 않고 hello 물러섬으로 다시
+    시도한다(PI1 a) — 시험이 기다림 네 번 뒤에 멈춘다."""
+    execs, execve = follow_on
+    newer_wheel_impostor(rec)
+    waits: list[float] = []
+
+    class StopsAfterFourWaits(rw.RemoteWorker):
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            kw["wait_fn"] = self._wait_for_test
+            super().__init__(*a, **kw)
+
+        def _wait_for_test(self, seconds: float) -> bool:
+            waits.append(seconds)
+            if len(waits) >= 4:
+                self.stopping.set()
+            return self.stopping.is_set()
+
+    monkeypatch.setattr(rw, "RemoteWorker", StopsAfterFourWaits)
+    cfg = worker_toml(home, coord, rec.url)
+    before = client_folders()
+    code = follow_run(
+        monkeypatch, execve, ["worker", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    err = capsys.readouterr().err
+    assert execs == [] and code != "exec", err
+    assert set(rec.paths()) == {"POST /pair/hello"}, rec.paths()
+    assert rec.with_authorization() == []
+    assert len(waits) == 4  # J2 로 끝나지 않았다 — 시험이 멈출 때까지 다시 시도했다
+    assert client_folders() == before
+
+
+def test_pi24_d_tokenless_auto_client_finds_the_impostor_but_never_runs_its_wheel(
+    home, rec, mdns, capsys, monkeypatch, follow_on
+):
+    """PI24 (d) · 결정 300: 토큰 없는 `auto` 클라이언트는 mDNS 로 찾기는 하지만 검증된
+    `pair_secret` 이 없으므로 위장 서버의 `/client/<wheel>` 요청 0, 가짜 `execve` 부름 0."""
+    from follow_helpers import NEW
+    from test_cli_discover import found
+
+    execs, execve = follow_on
+    path = newer_wheel_impostor(rec)
+    fake = mdns(found("macmini", "127.0.0.1", rec.httpd.server_address[1], version=NEW))
+    cfg = toml(home / "client.toml", 'server = "auto"\n')
+    before = client_folders()
+    follow_run(monkeypatch, execve, ["jobs", "--client-config", str(cfg)])
+    capsys.readouterr()
+    assert fake.called  # 찾기는 한다(A8)
+    assert execs == []
+    assert f"GET {path}" not in rec.paths(), rec.paths()
+    assert client_folders() == before
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 진짜 서버(PR1 의 `PairServer` — 창 · 교환 · hello)와 짝지은 워커 프로세스: PI15 · PI23 (f).
+# 등록 증명의 서버 검사는 PR2 다. 이 두 행은 그 검사가 통과시키는 경우(맞는 증명)라 PR2 를 합친
+# 뒤에도 같은 결과여야 한다
+# ════════════════════════════════════════════════════════════════════════════
+
+
+@pytest.fixture
+def pair_srv(tmp_path):
+    from test_pairing_server import PairServer
+    from test_server import sh
+
+    s = PairServer(
+        tmp_path / "srv",
+        presets=[
+            sh("gate", "echo gate ok"),
+            sh("deploy-sim", "echo deploying", local_only=True),  # 배포 흉내 — 코디네이터에서만
+        ],
+        worker_claim_wait_seconds=0,
+    )
+    yield s
+    s.close()
+
+
+def exchanged_worker_toml(home, srv: Any, name: str = "worker.toml") -> tuple[Any, dict]:
+    """`--pool` 없이 연 창으로 교환한 짝지은 워커 설정. 교환은 PR4 의 setup 이 할 일을 시험이
+    대신한다."""
+    out = srv.paired_by_exchange("worker")
+    cfg = toml(
+        home / name,
+        f'server = "{srv.dialed}"\ntoken = "{out["token"]}"\n'
+        f'pair_secret = "{out["pair_secret"]}"\n',
+    )
+    return cfg, out
+
+
+def test_pi15_a_paired_default_pool_worker_takes_the_gate_job_and_never_the_local_only_one(
+    home, pair_srv, capsys
+):
+    """PI15: 기본 풀로 짝지은 워커는 게이트 잡을 받고, 먼저 올라온 `local_only` 잡은 받지 않아
+    `queued` 로 남는다 — 짝짓기가 결정 254 의 후보 함수를 우회하는 길이 claim 에 없다."""
+    from remote_ci_monitor.core.model import QUEUED, SUCCEEDED
+
+    cfg, out = exchanged_worker_toml(home, pair_srv)
+    assert out["pool"] == "default"
+    local = pair_srv.queued_job(preset="deploy-sim")
+    gate = pair_srv.queued_job(preset="gate")
+    code, o, err = cli_run(
+        capsys, ["worker", "--once", "--config", str(cfg), "--data", str(home / "wd")]
+    )
+    assert code == 0, err
+    done = pair_srv.store.get_job(gate)
+    assert (done.state, done.worker_name) == (SUCCEEDED, out["name"]), err
+    assert pair_srv.store.get_job(local).state == QUEUED
+    assert pair_srv.store.get_job(local).worker_name is None
+
+
+def test_pi15_b_the_local_only_job_alone_gets_a_204_claim(home, pair_srv, capsys):
+    """PI15: `local_only` 잡 하나만 있을 때 짝지은 워커의 claim 은 204 다(잡은 `queued` 그대로)."""
+    from remote_ci_monitor.core.model import QUEUED
+
+    cfg, out = exchanged_worker_toml(home, pair_srv)
+    local = pair_srv.queued_job(preset="deploy-sim")
+    cfgw = WorkerConfig(
+        server=pair_srv.dialed,
+        token=out["token"],
+        pair_secret=out["pair_secret"],
+        data_dir=str(home / "wd"),
+        name=out["name"],
+    )
+    client = rc.WorkerClient(pair_srv.dialed, out["token"], pair_secret=out["pair_secret"])
+    w = rw.RemoteWorker(cfgw, client=client, log=lambda m: None)
+    w.check_protocol()
+    w.register()
+    got = client.claim(1)
+    assert got is None, got  # 204
+    assert pair_srv.store.get_job(local).state == QUEUED
+
+
+def test_pi23_f_a_copied_worker_toml_registers_and_fences_the_legitimate_session(home, pair_srv):
+    """PI23 (f) · 결정 302 의 남는 위험을 고정한다: `worker.toml` 을 통째로 복사(토큰 +
+    `pair_secret`)한 머신의 등록은 성공하고, 같은 이름의 정당한 세션은 펜싱된다."""
+    out = pair_srv.paired_by_exchange("worker")
+
+    def worker(where: str) -> Any:
+        cfgw = WorkerConfig(
+            server=pair_srv.dialed,
+            token=out["token"],
+            pair_secret=out["pair_secret"],
+            data_dir=str(home / where),
+            name=out["name"],
+        )
+        client = rc.WorkerClient(pair_srv.dialed, out["token"], pair_secret=out["pair_secret"])
+        return rw.RemoteWorker(cfgw, client=client, log=lambda m: None)
+
+    legit, copy = worker("legit"), worker("copy")
+    legit.check_protocol()
+    legit.register()
+    copy.check_protocol()
+    copy.register()  # 성공한다 — 같은 토큰과 pair_secret 은 같은 증명을 만든다
+    assert legit.session_id != copy.session_id
+    assert pair_srv.store.get_session(legit.session_id).fenced_at is not None
+    assert pair_srv.store.get_session(copy.session_id).fenced_at is None

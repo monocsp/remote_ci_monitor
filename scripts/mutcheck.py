@@ -9567,7 +9567,22 @@ MUTANTS = (
         path="src/remote_ci_monitor/cli.py",
         old="    elif wanted:  # mutcheck: tokenless-auto-client-follows\n",
         new="    elif False:\n",
-        tests=("tests/test_follow_cli.py::test_discovered_server_is_found_once_and_passed_on",),
+        tests=(
+            "tests/test_follow_cli.py::test_discovered_server_is_found_once_and_passed_on",
+            "tests/test_pairing_worker_e2e.py::test_pi24_d_tokenless_auto_client_finds_the_impostor_but_never_runs_its_wheel",
+        ),
+    ),
+    Mutant(
+        # 따라가기의 health · wheel 요청이 관문을 건너뛰고 토큰을 싣는다 — 위장 서버가 토큰을
+        # 받고 그 wheel 이 실행된다(PI2, F19 여섯째 자리)
+        name="pair-gate-skipped-in-follow",
+        path="src/remote_ci_monitor/follow.py",
+        old="                gate.ensure()  # mutcheck: pair-gate-skipped-in-follow\n",
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel",
+            "tests/test_pairing_worker_e2e.py::test_pi2_b_paired_worker_with_follow_on_sends_only_hellos_and_never_execs",
+        ),
     ),
     Mutant(
         # 제출 뒤 J2 를 종료 2 로 — 결과를 모르는 자리의 fail-open(PI44, V1-4)
