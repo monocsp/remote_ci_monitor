@@ -5562,10 +5562,17 @@ def cmd_token(args: argparse.Namespace) -> int:
                 _info("on the worker machine: RCM_WORKER_TOKEN=<token above> rcm worker --check")
             return 0
         if args.token_command == "list":
-            print(f"{'name':<24} {'kind':<7} {'created':<11} revoked")
+            # 앞 네 열의 자리 · 문구는 그대로이고 `pool` · `paired from` 이 뒤에 붙는다(PI27)
+            print(
+                f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} paired from"
+            )
             for t in store.list_tokens():
                 revoked = f"{t.revoked_at:%Y-%m-%d}" if t.revoked_at else "—"
-                print(f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked}")
+                pool = _pair_text(t.pool, 64) or "—"
+                print(
+                    f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked:<11} {pool:<16} "
+                    f"{_paired_from(t)}"
+                )
             return 0
         if args.token_command == "revoke":
             if store.revoke_token(args.name, now):
@@ -5659,6 +5666,16 @@ def pair_url_warnings(urls: list[str]) -> list[str]:
     if "name" in kinds:
         out.append(PAIR_NAME_URL)
     return out
+
+
+def _paired_from(t: Any) -> str:
+    """`rcm token list` 의 `paired from` 칸 — `<정리한 host> @ <주소>`, 짝짓지 않은 토큰은 「—」
+    (§4.6). host 는 교환 때 이미 정리해 저장한 값이고, 찍기 전에 제어문자를 한 번 더 걷는다."""
+    host = _pair_text(t.paired_host, 64) or "—"
+    addr = _pair_text(t.paired_addr, 64)
+    if addr:
+        return f"{host} @ {addr}"
+    return host
 
 
 def _pair_text(value: Any, limit: int = 200) -> str:
