@@ -533,7 +533,7 @@ def test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves(tmp_pa
     ids=["J12'", "J6'"],
 )
 def test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result(
-    tmp_path, coord, monkeypatch, refusal
+    tmp_path, rec, coord, monkeypatch, refusal
 ):
     """P3 1라운드 MED 4: 죽은 세션 D 의 보고 보내기도 J12′ · J6′ 를 지난다(343). MAC 이
     검증되지 않은 409 `session_fenced` · 401 이 D 의 끝난 결과를 버리거나 큐를 멈추지 않는다 —
@@ -550,7 +550,8 @@ def test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result(
     w1.prepare_sessions()
     tb.ended_queue(w1, 7, b"done\n")
     tb.die(w1)
-    fake.pair = rc.PairGate("http://fake", coord.pair_secret)  # 짝지은 워커의 관문
+    real(rec, coord)
+    fake.pair = rc.PairGate(rec.url, coord.pair_secret)  # 짝지은 워커의 관문(IP — 이름 풀이 0)
     fake.script["finish"] = [rc.ClientError(status, doc["error"], doc)]  # MAC 없음
     w2 = tb.restart(tmp_path, fake, clock)
     assert w2.pair is fake.pair
@@ -562,7 +563,7 @@ def test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result(
 
 
 def test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering(
-    tmp_path, coord, monkeypatch
+    tmp_path, rec, coord, monkeypatch
 ):
     """P3 1라운드 MED 4 의 짝: D 의 보고가 MAC 이 검증된 401(J6)을 받으면 그 큐는 디스크에 남고
     (다음 짝지은 프로세스가 보낸다), 기동 중인 이 프로세스는 등록하지 않고 끝난다(0) — 끝내는
@@ -578,7 +579,8 @@ def test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering(
     w1.prepare_sessions()
     tb.ended_queue(w1, 7, b"done\n")
     tb.die(w1)
-    fake.pair = rc.PairGate("http://fake", coord.pair_secret)
+    real(rec, coord)  # 등록이 hello 까지 가면(변이) J1 로 답해 등록 요청이 나간다 — 매달리지 않는다
+    fake.pair = rc.PairGate(rec.url, coord.pair_secret)
     proved = rc.ClientError(401, "invalid or revoked token", {"error": "invalid or revoked token"})
     proved.reject_verified = True
     fake.script["finish"] = [proved]
