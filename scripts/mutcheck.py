@@ -10249,6 +10249,17 @@ MUTANTS = (
             "tests/test_pairing_client.py::test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline",
         ),
     ),
+    Mutant(
+        # 짝지은 `auto` 가 상태 파일을 찾기 뒤에 시작한다 — 찾는 동안 `--check` · doctor 가 지난
+        # 프로세스의 끝난 파일을 본다(A2, P6 G4)
+        name="discovery-before-pair-state",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self.open_pair_state()  # mutcheck: discovery-before-pair-state\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server",
+        ),
+    ),
 )
 
 

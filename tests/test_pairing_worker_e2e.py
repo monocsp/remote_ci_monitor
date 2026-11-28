@@ -928,6 +928,68 @@ def test_pi41_a2_paired_auto_with_no_proving_server_keeps_trying(tmp_path, rec, 
     assert h.w.client.server == fake.url
 
 
+def test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server(
+    tmp_path, rec, coord, others
+):
+    """P6 G4 · A2(§4.3 「auto 표」): 짝지은 `auto` 워커가 증명하는 서버를 찾는 동안에도 상태
+    파일은 이 프로세스의 것이다 — `unknown` · `discovery_none`, 지난 프로세스의 `last_terminal`
+    은 그대로 옮긴다. `rcm worker --check` · doctor 가 읽는 것은 메모리가 아니라 그 파일이다. 옛
+    길은 찾기 단계가 끝나야 파일을 시작해, 그 사이에는 지난 프로세스의 끝난 파일이 보였다. 찾기를
+    멈추면 `exited` 를 쓴다. 쓰는 스레드 대신 시작한 쓰기가 바뀔 때마다 그 자리에서 쓴다 — 스레드가
+    깨어 쓰는 때를 기다리지 않는다."""
+    import os
+
+    class SyncWriter(ps.PairStateWriter):
+        started = False
+
+        def start(self, *, thread: bool = True) -> None:
+            super().start(thread=False)
+            self.started = True
+
+        def update(self, **fields: Any) -> None:
+            super().update(**fields)
+            if self.started:
+                self.write()  # 시작한 쓰기의 스레드가 깨어 하는 일
+
+    prev = ps.PairStateWriter(tmp_path / "data", coord.pair_id, pid=os.getpid() + 100000)
+    prev.start(thread=False)
+    prev.terminal("token_rejected")
+    prev.close(0, "token_rejected")
+    fake = others()
+    fake.routes[("POST", "/pair/hello")] = impostor_hello
+    writer = SyncWriter(tmp_path / "data", coord.pair_id)
+    h = Harness(
+        tmp_path,
+        rec,
+        coord,
+        server="auto",
+        discover=lambda: [fake.url],
+        max_waits=2,
+        pair_state=writer,
+    )
+    seen: list[dict[str, Any]] = []
+    inner = h.wait
+
+    def wait(seconds: float) -> bool:
+        if not seen:
+            status, doc = ps.read_pair_state(h.cfg.data_path, coord.pair_id)
+            assert status == "ok"
+            seen.append(doc)
+        return inner(seconds)
+
+    h.w._wait = wait
+    with pytest.raises(rw.WorkerExit):
+        h.w.find_paired_server()
+    (doc,) = seen
+    assert doc["pid"] == os.getpid() and doc["exited"] is None, doc
+    assert (doc["server_identity"], doc["reason"]) == ("unknown", "discovery_none")
+    assert doc["last_terminal"]["reason"] == "token_rejected"
+    j = ps.judge_pair_state(doc, datetime.now(UTC), alive=ps.writer_alive(doc))
+    assert "a new process" in j.text and "no server on this network proves" in j.text, j.text
+    status, after = ps.read_pair_state(h.cfg.data_path, coord.pair_id)
+    assert after["exited"]["reason"] == "stopped" and after["exited"]["code"] == 0
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 상태 파일 수명(PI39) · 비밀 0(PI17)
 # ════════════════════════════════════════════════════════════════════════════

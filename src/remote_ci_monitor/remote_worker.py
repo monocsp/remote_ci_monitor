@@ -1693,6 +1693,9 @@ class RemoteWorker:
         self.terminal_reason: str | None = None
         self._registered = False  # 등록이 한 번 됐다 — 「기동」과 「도는 중」을 가린다
         self._found = False  # 짝지은 `auto` 가 첫 서버를 이미 찾았다(A2)
+        # 상태 파일 스레드를 띄웠나 · `exited` 를 썼나 — 찾기(A2)와 `run()` 이 한 번씩만
+        self._pair_state_open = False
+        self._pair_state_closed = False
         self.pair_state = pair_state
         if self.pair_state is None and config.pair_secret and config.pair_id:
             from remote_ci_monitor.pair_state import PairStateWriter
@@ -1958,18 +1961,27 @@ class RemoteWorker:
 
     def find_paired_server(self) -> None:
         """짝지은 `auto` 의 첫 서버(A2). 0개 · 둘 이상이면 종료하지 않고 hello 물러섬으로 다시
-        찾는다. 설정 파일은 고치지 않는다."""
+        찾는다. 설정 파일은 고치지 않는다.
+
+        상태 파일은 찾기 전에 시작한다(P6 G4) — 찾는 동안 `rcm worker --check` · doctor 가 지난
+        프로세스의 끝난 파일을 보지 않고 `unknown` · `discovery_none` 을 본다. 찾기를 멈추면
+        `exited` 를 쓴다(`cmd_worker` 는 그 뒤 `run()` 을 부르지 않는다)."""
+        self.open_pair_state()  # mutcheck: discovery-before-pair-state
         backoff = PAIR_HELLO_BACKOFF_START
-        while True:
-            url, how = self._pick_paired()
-            if url is not None:
-                self._move_to(url)
-                self._found = True
-                return
-            self._pair_discovery_failed(how)
-            if self._wait(backoff):
-                raise WorkerExit(0, "stopped before registering")
-            backoff = min(backoff * 2, PAIR_HELLO_BACKOFF_MAX)
+        try:
+            while True:
+                url, how = self._pick_paired()
+                if url is not None:
+                    self._move_to(url)
+                    self._found = True
+                    return
+                self._pair_discovery_failed(how)
+                if self._wait(backoff):
+                    raise WorkerExit(0, "stopped before registering")
+                backoff = min(backoff * 2, PAIR_HELLO_BACKOFF_MAX)
+        except WorkerExit as e:
+            self.close_pair_state(e.code)
+            raise
 
     def _exit_reason(self, code: int) -> str:
         if self.terminal_reason is not None:
@@ -3693,12 +3705,9 @@ class RemoteWorker:
 
         짝지은 워커는 상태 파일 스레드(`pair-state`)를 먼저 띄우고, 끝날 때 그 스레드를 멈춘 뒤
         `exited` 를 한 번 쓴다(§4.3 「누가 · 언제」)."""
-        st = self.pair_state
-        if st is None:
+        if self.pair_state is None:
             return self._run()
-        st.set_session(self.session_id)
-        st.update(process_start=process_start(os.getpid()))
-        st.start()
+        self.open_pair_state()
         code = 1
         try:
             code = self._run()
@@ -3707,7 +3716,25 @@ class RemoteWorker:
             code = e.code
             raise
         finally:
-            st.close(code, self._exit_reason(code))
+            self.close_pair_state(code)
+
+    def open_pair_state(self) -> None:
+        """상태 파일 스레드를 띄운다 — 프로세스마다 한 번(짝지은 `auto` 는 찾기 전, P6 G4)."""
+        st = self.pair_state
+        if st is None or self._pair_state_open:
+            return
+        self._pair_state_open = True
+        st.set_session(self.session_id)
+        st.update(process_start=process_start(os.getpid()))
+        st.start()
+
+    def close_pair_state(self, code: int) -> None:
+        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다."""
+        st = self.pair_state
+        if st is None or not self._pair_state_open or self._pair_state_closed:
+            return
+        self._pair_state_closed = True
+        st.close(code, self._exit_reason(code))
 
     def _run(self) -> int:
         self.config.data_path.mkdir(parents=True, exist_ok=True)
