@@ -442,6 +442,11 @@ HOSTILE_ENV = {
     "RUST_LOG": "trace",
     "LD_PRELOAD": "/nonexistent/librcm-hostile.so",
     "LD_LIBRARY_PATH": "/nonexistent",
+    # macOS 의 로더 env. 없는 라이브러리를 끼우는 `DYLD_INSERT_LIBRARIES` 는 넣지 않는다 — dyld 가
+    # 감독자의 코드보다 먼저 프로세스를 끝내므로 감독자가 어떻게 할 수 있는 값이 아니다
+    "DYLD_LIBRARY_PATH": "/nonexistent",
+    "DYLD_FALLBACK_LIBRARY_PATH": "/nonexistent",
+    "DYLD_FRAMEWORK_PATH": "/nonexistent",
 }
 
 
@@ -467,6 +472,25 @@ def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_superv
     for flag in ("--before-check", "--before-popen", "--poll"):
         out = run_sup(rcmw, [flag, "x", "--parent", "1", "--grace", "1", "--", "true"], tmp_path)
         assert (out.returncode, out.stdout) == (125, f"{MARK}launch_failed\n".encode()), flag
+
+
+def test_rw6_f_a_hostile_job_env_does_not_change_the_supervisors_timing(rcmw, tmp_path):
+    """RW6 (f) 의 시간 단언 — 잡 env 의 `RCM_SUPERVISOR_POLL_SECONDS=60` 은 감독자의 박자(0.25초)를
+    바꾸지 않는다. 그 env 를 받은 감독자도 워커가 죽으면 3초 안에 명령의 그룹을 끝낸다. 박자가
+    60초가 되었다면 60초 동안 아무도 끝내지 않는다."""
+    pidfile = tmp_path / "cmd.pid"
+    cmd = ["sh", "-c", f"echo $$ > {pidfile}; while :; do sleep 0.1; done"]
+    parent = spawn_parent(rcmw, tmp_path, cmd, grace=1, env={**os.environ, **HOSTILE_ENV})
+    try:
+        pid = read_pid(pidfile)
+        parent.kill()
+        parent.wait()
+        took = wait_dead(pid, 6)
+        assert took is not None and took < 3.0, took
+    finally:
+        parent.kill()
+        if pidfile.exists():
+            kill_group_of(int(pidfile.read_text()))
 
 
 #: 명령이 fd 3 이상을 하나라도 가졌나 — 열린 것의 목록을 표준 출력에 JSON 으로
