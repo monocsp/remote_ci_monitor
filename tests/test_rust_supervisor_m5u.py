@@ -1,0 +1,292 @@
+"""`rcmw supervise` 가 Python 감독자의 argv 계약을 그대로 지킨다(M5u PR2 · RW6 · F4 · F5 · F51).
+
+`tests/test_job_supervisor_m5tb.py` 의 argv 계약 시험 일곱(`run_sup` · `spawn_parent` 로 띄우는
+`:130` · `:145` · `:156` · `:164` · `:174` · `:242` · `:264`)을 같은 단언으로
+`[rcmw, "supervise", …]` 에 건다. 그 파일은 한 줄도 바꾸지 않는다. 시작 확인과 Popen 창의 훅
+(`:204` · `:212`)은 명령 줄로 닿지 않으므로 cargo 의 `#[cfg(test)]` 시험(`rl52_a_…` · `rl51_a_…`)이
+맡고, 여기서는 그 시험이 실제로 돌았는지(N > 0) 본다(§7.2). 감독자를 감싸는 러너 쪽은 PR3 이다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import rust_tool
+from remote_ci_monitor import job_supervisor
+
+pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+
+MARK = job_supervisor.NOT_STARTED_MARKER
+
+
+@pytest.fixture
+def rcmw(request) -> str:
+    return str(rust_tool.release_binary(request))
+
+
+# ── test_job_supervisor_m5tb.py 의 도우미와 같은 것 ──────────────────────────────
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # 좀비는 죽은 것으로 본다
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+        ).stdout.strip()
+    except OSError:
+        return True
+    return bool(out) and not out.startswith("Z")
+
+
+def wait_dead(pid: int, seconds: float) -> float | None:
+    """죽을 때까지 기다린 초. 그 안에 안 죽으면 None."""
+    began = time.monotonic()
+    while time.monotonic() - began < seconds:
+        if not alive(pid):
+            return time.monotonic() - began
+        time.sleep(0.02)
+    return None
+
+
+def read_pid(path: Path, seconds: float = 5.0) -> int:
+    for _ in range(int(seconds / 0.02)):
+        if path.exists() and path.read_text().strip():
+            return int(path.read_text().strip())
+        time.sleep(0.02)
+    raise AssertionError(f"no pid in {path}")
+
+
+def kill_quietly(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def py_cmd(tmp_path: Path, name: str, body: str) -> list[str]:
+    p = tmp_path / f"{name}.py"
+    p.write_text(textwrap.dedent(body), encoding="utf-8")
+    return [sys.executable, str(p)]
+
+
+#: 자식 하나를 남기는 명령 — `test_job_supervisor_m5tb.LEAVES_A_TERM_IGNORING_CHILD` 와 같다
+LEAVES_A_TERM_IGNORING_CHILD = """
+    import os, signal, sys, time
+    pid = os.fork()
+    if pid == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        fd = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(fd, 1); os.dup2(fd, 2)
+        open({pidfile!r}, "w").write(str(os.getpid()))
+        while True:
+            time.sleep(0.1)
+    signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
+    while True:
+        time.sleep(0.1)
+"""
+
+
+def run_sup(rcmw: str, args: list[str], cwd: Path, **kw: Any) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [rcmw, "supervise", *args],
+        cwd=cwd,
+        capture_output=True,
+        timeout=20,
+        start_new_session=True,  # 러너처럼 새 그룹의 리더로 — 감독자의 killpg 가 시험에 닿지 않게
+        **kw,
+    )
+
+
+def spawn_parent(rcmw: str, tmp_path: Path, cmd: list[str], grace: int) -> subprocess.Popen:
+    """감독자의 부모 노릇을 하는 프로세스 — 시험이 `kill -9` 해서 워커의 죽음을 흉내 낸다."""
+    script = tmp_path / "parent.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import os, subprocess, sys, time
+            subprocess.Popen(
+                [{rcmw!r}, "supervise", "--parent", str(os.getpid()),
+                 "--grace", "{grace}", "--", *{cmd!r}],
+                start_new_session=True,
+            )
+            time.sleep(60)
+            """
+        ),
+        encoding="utf-8",
+    )
+    return subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+
+
+# ── argv 계약 일곱(같은 단언) ─────────────────────────────────────────────────
+
+
+def test_rw6_c_rl52_a_wrong_parent_starts_nothing_and_exits_125_with_the_marker(rcmw, tmp_path):
+    # RW6 (c) — `test_job_supervisor_m5tb.py:130`
+    flag = tmp_path / "ran"
+    out = run_sup(rcmw, ["--parent", "1", "--grace", "1", "--", "touch", str(flag)], tmp_path)
+    assert out.returncode == 125
+    assert out.stdout.startswith(f"{MARK}parent_gone\n".encode())
+    assert not flag.exists()
+
+
+@pytest.mark.parametrize(
+    "argv, code",
+    [
+        (["/nonexistent/rcm-no-such-tool"], "launch_executable_missing"),
+        (None, "launch_permission_denied"),
+    ],
+)
+def test_rw6_c_rl52_a_command_that_cannot_start_says_so_with_the_runners_code(
+    rcmw, tmp_path, argv, code
+):
+    # RW6 (c) · (f) 시작 실패는 표지 + 125 로만 — `:145`
+    if argv is None:
+        f = tmp_path / "not-executable"
+        f.write_text("#!/bin/sh\n", encoding="utf-8")
+        f.chmod(0o644)
+        argv = [str(f)]
+    out = run_sup(rcmw, ["--parent", str(os.getpid()), "--grace", "1", "--", *argv], tmp_path)
+    assert out.returncode == 125
+    assert out.stdout == f"{MARK}{code}\n".encode()
+
+
+def test_rw6_d_rl52_a_command_that_exits_125_itself_keeps_its_125(rcmw, tmp_path):
+    # RW6 (d) — `:156`
+    out = run_sup(
+        rcmw,
+        ["--parent", str(os.getpid()), "--grace", "1", "--", "sh", "-c", "echo hi; exit 125"],
+        tmp_path,
+    )
+    assert out.returncode == 125 and out.stdout == b"hi\n"
+
+
+def test_rw6_d_rl43_the_command_exit_code_and_signal_pass_through(rcmw, tmp_path):
+    # RW6 (d) — `:164`
+    me = str(os.getpid())
+    assert (
+        run_sup(
+            rcmw, ["--parent", me, "--grace", "1", "--", "sh", "-c", "exit 7"], tmp_path
+        ).returncode
+        == 7
+    )
+    killed = run_sup(
+        rcmw, ["--parent", me, "--grace", "1", "--", "sh", "-c", "kill -9 $$"], tmp_path
+    )
+    assert killed.returncode == -9
+
+
+def test_rw6_c_rl52_bad_arguments_are_a_launch_failure_not_a_crash(rcmw, tmp_path):
+    # RW6 (c) — `:174`
+    out = run_sup(rcmw, ["--parent", "x", "--", "true"], tmp_path)
+    assert out.returncode == 125 and out.stdout == f"{MARK}launch_failed\n".encode()
+
+
+@pytest.mark.parametrize("ignores_term", [False, True])
+def test_rw6_a_rl43_the_worker_dying_ends_the_command_group(rcmw, tmp_path, ignores_term):
+    """(a) 명령이 SIGTERM 을 따르면 0.25 + ε 안에, 무시하면 0.31 + grace 안에 그룹이 사라진다
+    — `:242`."""
+    pidfile = tmp_path / "cmd.pid"
+    trap = "trap '' TERM; " if ignores_term else ""
+    cmd = ["sh", "-c", f"{trap}echo $$ > {pidfile}; while :; do sleep 0.1; done"]
+    parent = spawn_parent(rcmw, tmp_path, cmd, grace=1)
+    try:
+        pid = read_pid(pidfile)
+        parent.kill()
+        parent.wait()
+        took = wait_dead(pid, 6)
+        assert took is not None, "the command outlived its dead worker"
+        # 명세의 상한은 (a) 0.25 + ε · (b) 0.31 + grace(1)다. 부하 여유는 m5tb 시험과 같다
+        assert took < (4.0 if ignores_term else 3.0)
+    finally:
+        parent.kill()
+        if pidfile.exists():
+            kill_quietly(int(pidfile.read_text()))
+
+
+def test_rw6_e_rl51_the_supervisor_sweeps_a_term_ignoring_child_after_the_command_ends(
+    rcmw, tmp_path
+):
+    """(e) 워커가 죽은 채: 명령은 SIGTERM 에 곧 끝나지만 SIGTERM 을 무시하는 자식이 남는다.
+    감독자가 첫 SIGTERM + grace + 0.5 안에 그룹을 SIGKILL 한다 — `:264`."""
+    child = tmp_path / "child.pid"
+    cmd = py_cmd(tmp_path, "leaver", LEAVES_A_TERM_IGNORING_CHILD.format(pidfile=str(child)))
+    parent = spawn_parent(rcmw, tmp_path, cmd, grace=1)
+    pid = read_pid(child)
+    try:
+        parent.kill()
+        parent.wait()
+        took = wait_dead(pid, 6)
+        assert took is not None, "the child outlived the sweep"
+        assert took < 0.31 + 1 + 0.5 + 2.0
+    finally:
+        kill_quietly(pid)
+
+
+# ── (f) 잡 env 는 명령에 그대로, 감독자의 동작은 그대로 ──────────────────────────
+
+
+#: 잡 env 가 감독자의 동작을 바꾸려는 값들(RW6 (f)). Python 감독자는 `-I` 로 `PYTHON*` 을 버린다
+HOSTILE_ENV = {
+    "RCM_TEST_LOG_BATCH_BYTES": "1",
+    "RCM_SUPERVISOR_POLL_SECONDS": "60",
+    "RUST_BACKTRACE": "full",
+    "RUST_LOG": "trace",
+    "LD_PRELOAD": "/nonexistent/librcm-hostile.so",
+    "LD_LIBRARY_PATH": "/nonexistent",
+}
+
+
+def test_rw6_f_the_job_env_reaches_the_command_and_changes_nothing_in_the_supervisor(
+    rcmw, tmp_path
+):
+    env = {**os.environ, **HOSTILE_ENV}
+    # 시작 확인은 그대로 — 표지 바이트와 125
+    out = run_sup(rcmw, ["--parent", "1", "--grace", "1", "--", "true"], tmp_path, env=env)
+    assert (out.returncode, out.stdout) == (125, f"{MARK}parent_gone\n".encode())
+    # 명령은 잡 env 를 하나도 잃지 않고 받는다
+    dump = tmp_path / "env.json"
+    cmd = py_cmd(
+        tmp_path, "dump", f"import json, os; json.dump(dict(os.environ), open({str(dump)!r}, 'w'))"
+    )
+    out = run_sup(
+        rcmw, ["--parent", str(os.getpid()), "--grace", "1", "--", *cmd], tmp_path, env=env
+    )
+    assert out.returncode == 0, out
+    seen = json.loads(dump.read_text())
+    assert {k: seen.get(k) for k in HOSTILE_ENV} == HOSTILE_ENV
+    # 시험 훅은 명령 줄로 닿지 않는다 — 모르는 플래그는 미시작
+    for flag in ("--before-check", "--before-popen", "--poll"):
+        out = run_sup(rcmw, [flag, "x", "--parent", "1", "--grace", "1", "--", "true"], tmp_path)
+        assert (out.returncode, out.stdout) == (125, f"{MARK}launch_failed\n".encode()), flag
+
+
+# ── 훅 둘과 상수는 cargo 시험이 맡는다(N > 0) ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "supervise::tests::rl52_a_",  # 시작 확인 전 SIGTERM · 틀린 부모 — `:204` · `:130`
+        "supervise::tests::rl51_a_",  # Popen 창의 SIGTERM — `:212`
+        "supervise::tests::rl52_constants_",  # 상수 대조 — `:113`
+        "supervise::tests::rl52_parse_",  # argv 읽기 — `:174`
+    ],
+)
+def test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed(request, prefix):
+    passed, output = rust_tool.cargo_test(prefix, request)
+    assert passed > 0, output[-3000:]
