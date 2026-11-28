@@ -13,6 +13,13 @@ use std::ffi::OsString;
 use std::io::Write;
 
 pub mod supervise;
+// M5u PR3 — 러너 · 도구 찾기 · 신원 · 세션 폴더 · 보고 큐 · 로그 조각(라이브러리, `rcmw run` 은 PR4)
+pub mod chunk;
+pub mod ident;
+pub mod outbox;
+pub mod runner;
+pub mod session;
+pub mod tools;
 
 /// `rust/rcmw/Cargo.toml` 의 버전 — `__version__` 과 `rust/Cargo.lock` 의 `rcmw` 항목과 늘 같다
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
