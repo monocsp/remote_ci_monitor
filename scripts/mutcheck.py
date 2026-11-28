@@ -1334,9 +1334,12 @@ MUTANTS = (
         path="src/remote_ci_monitor/follow.py",
         old=(
             '    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", '
-            '"setup"}'
+            '"setup", "pair"}'
         ),
-        new='    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup"}',
+        new=(
+            '    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup", '
+            '"pair"}'
+        ),
         tests=("tests/test_follow_rules.py",),
     ),
     Mutant(
@@ -3276,7 +3279,7 @@ MUTANTS = (
         path="src/remote_ci_monitor/setup.py",
         old=(
             '        _say(world, f"rcm: files written; the report failed: {_one_line(e)}")\n'
-            "        return EXIT_OK\n"
+            "        return done\n"
         ),
         new=(
             '        _say(world, f"rcm: files written; the report failed: {_one_line(e)}")\n'
@@ -3446,7 +3449,7 @@ MUTANTS = (
         name="setup-report-interrupt-exit-130",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            "        return EXIT_OK\n"
+            "        return done\n"
             "    except Exception as e:  # noqa: BLE001 — 파일은 이미 다 썼다\n"
         ),
         new=(
