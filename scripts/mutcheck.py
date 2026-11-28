@@ -10388,6 +10388,20 @@ MUTANTS = (
             "test_rw12_b_a_non_ascii_digit_length_does_not_stop_the_forwarding",
         ),
     ),
+    Mutant(
+        # 개인정보 검사가 고정 낱말도 이 머신의 이름으로 본다 — 사용자가 `root` 이거나 호스트가
+        # `linux` 인 머신에서 커밋된 골든이 거짓 빨강이다(§8, P3 MED3)
+        name="m5u-private-hits-flag-fixed-words",
+        path="tests/worker_golden.py",
+        old="if not name or name.lower() in fixed:  # mutcheck: m5u-private-hits-flag-fixed-words",
+        new="if not name:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_private_hits_look_at_values_and_skip_the_known_fixed_words",
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_the_committed_golden_passes_on_a_machine_with_common_names",
+        ),
+    ),
 )
 
 

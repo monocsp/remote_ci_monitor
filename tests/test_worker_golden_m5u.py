@@ -361,6 +361,45 @@ def test_rw10_private_hits_find_what_must_not_be_committed():
     assert wg.private_hits('{"s": "' + wg.SESSION_PLACEHOLDER + '", "a": "127.0.0.1"}') == []
 
 
+def test_rw10_private_hits_look_at_values_and_skip_the_known_fixed_words():
+    # §8 · P3 MED3: 사용자 이름 `root` · `runner` 나 짧은 호스트 이름 `linux` · `build` 는 정상
+    # 환경에 흔하다. 골든의 키(`host.root`, `header_names` · `body_keys` 의 칸)와 고정 낱말(풀 이름
+    # `linux`, 워커 이름 `build-02`, 모듈 `runner`, 벡터의 `<root>`)에 걸리면 거짓 빨강이다
+    line = {
+        "header_names": ["root", "runner"],
+        "body_keys": ["root", "build"],
+        "body": {"host": {"root": "<bool>"}, "pool": "linux", "name": "build-02"},
+        "input": {"module": "runner", "path": "<root>/usr/bin/git", "platform": "linux"},
+        "about": "runner.build_env — builds the env",
+    }
+    common = {"users": ["root", "runner"], "hostnames": ["linux", "build"]}
+    assert wg.private_hits(json.dumps(line), **common) == []
+    assert wg.private_hits(json.dumps(line) + "\n" + json.dumps(line) + "\n", **common) == []
+    # 값 자리의 이 머신 이름은 여전히 잡는다 — 짧은 이름도, 대소문자가 달라도
+    assert wg.private_hits(json.dumps({"p": "made on CI-Mac-7"}), hostnames=["ci-mac-7.lan"])
+    assert wg.private_hits(json.dumps({"u": "/opt/alice/x"}), users=["alice"]) != []
+    assert wg.private_hits("before\nalice was here\n", users=["alice"]) != []  # JSON 이 아닌 파일
+    # 키에만 있는 이름은 값이 아니다
+    assert wg.private_hits(json.dumps({"alice": 1}), users=["alice"]) == []
+
+
+def test_rw10_the_committed_golden_passes_on_a_machine_with_common_names():
+    # P3 MED3: CI 러너처럼 사용자가 `runner` · `root`, 호스트가 `linux` · `build` 인 머신에서도
+    # 커밋된 골든 · 벡터는 깨끗하다
+    found = {}
+    for p in _committed_files():
+        text = p.read_text(encoding="utf-8", errors="replace")
+        hits = wg.private_hits(
+            text,
+            hostnames=["linux", "build", "localhost"],
+            users=["root", "runner"],
+            hex_runs=p.is_relative_to(wg.GOLDEN_DIR),
+        )
+        if hits:
+            found[p.relative_to(wg.ROOT).as_posix()] = hits
+    assert found == {}
+
+
 def _committed_files() -> list[Path]:
     out = []
     for folder in (wg.GOLDEN_DIR, VECTORS_DIR):

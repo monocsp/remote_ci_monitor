@@ -372,6 +372,71 @@ PRIVATE_IP_RE = re.compile(
 TOKEN_RE = re.compile(r"Bearer [A-Za-z0-9_\-]{8,}|rcm_[A-Za-z0-9_\-]{16,}")
 
 
+#: 골든 · 벡터가 일부러 쓰는 고정 낱말(소문자). 이 머신의 사용자 · 호스트 이름이 우연히 이것과
+#: 같아도(`root` · `runner` · `linux`) 걸지 않는다(P3 MED3). 모듈 이름과 `HOST_KEYS` 는
+#: `fixed_words` 가 더한다
+FIXED_WORDS = frozenset(
+    {
+        "localhost",
+        "linux",  # 녹화 프리셋의 풀 · 벡터의 플랫폼
+        "darwin",
+        "macos",
+        "build-02",  # 녹화 워커의 토큰 이름
+        "app",  # git_ref 시나리오의 저장소 이름
+        "main",
+        "root",  # `HOST_KEYS` 의 하나 · 벡터의 `<root>` 자리
+    }
+)
+_NAME_EDGE = r"A-Za-z0-9_\-"
+
+
+def fixed_words() -> frozenset[str]:
+    """`FIXED_WORDS` + `src/remote_ci_monitor` 의 모듈 이름(`runner` · `remote_worker` …)."""
+    src = ROOT / "src" / "remote_ci_monitor"
+    stems = {p.stem.lower() for p in src.rglob("*.py")}
+    return FIXED_WORDS | stems
+
+
+def _documents(text: str) -> list[Any]:
+    """글 → JSON 문서들. JSON 하나 · JSON 줄들 · 그 밖의 글(그 글 하나를 값으로 본다)."""
+    try:
+        return [json.loads(text)]
+    except ValueError:
+        pass
+    docs: list[Any] = []
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        try:
+            docs.append(json.loads(raw))
+        except ValueError:
+            return [text]
+    return docs
+
+
+def _values(doc: Any, out: list[str]) -> None:
+    """문서의 값 자리 글. dict 의 키와 키 이름 목록(`header_names` · `body_keys`)은 값이 아니다."""
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if k in ("header_names", "body_keys") and isinstance(v, list):
+                continue
+            _values(v, out)
+    elif isinstance(doc, list):
+        for v in doc:
+            _values(v, out)
+    elif isinstance(doc, str):
+        out.append(doc)
+
+
+def _name_hits(values: list[str], name: str, fixed: frozenset[str]) -> bool:
+    """값 자리에 `name` 이 낱말로(앞뒤가 글자 · 숫자 · `_` · `-` 가 아니게) 있는가. 고정 낱말이면
+    보지 않는다."""
+    if not name or name.lower() in fixed:  # mutcheck: m5u-private-hits-flag-fixed-words
+        return False
+    pattern = re.compile(rf"(?<![{_NAME_EDGE}]){re.escape(name)}(?![{_NAME_EDGE}])", re.IGNORECASE)
+    return any(pattern.search(v) for v in values)
+
+
 def private_hits(
     text: str,
     *,
@@ -380,20 +445,28 @@ def private_hits(
     hex_runs: bool = True,
 ) -> list[str]:
     """골든 글에 들어가면 안 되는 것(§8). 빈 목록이면 깨끗하다. `hex_runs` 가 거짓이면 긴 hex 는
-    보지 않는다 — 벡터의 `owner_sha` 기대값은 고정 입력의 sha256 이다."""
+    보지 않는다 — 벡터의 `owner_sha` 기대값은 고정 입력의 sha256 이다.
+
+    호스트 · 사용자 이름은 값 자리에서만 낱말로 찾는다. 키 이름과 `fixed_words` 의 고정 낱말은
+    빼므로 사용자가 `root` 이거나 호스트가 `linux` 인 머신에서도 거짓 빨강이 없다(P3 MED3). 홈
+    경로 · 사설 IP · 토큰 · 긴 hex 는 글 전체에서 찾는다."""
     hits: list[str] = []
     for marker in ("/Users/", "/home/", "/private/var/folders/"):
         if marker in text:
             hits.append(f"home or temp path {marker!r}")
+    fixed = fixed_words()
+    values: list[str] = []
+    for doc in _documents(text):
+        _values(doc, values)
     for name in hostnames:
         name = name.strip()
-        if name and name.lower() not in ("localhost",) and name.lower() in text.lower():
+        if _name_hits(values, name, fixed):
             hits.append(f"host name {name!r}")
         short = name.split(".")[0]
-        if short and short != name and short.lower() in text.lower():
+        if short != name and _name_hits(values, short, fixed):
             hits.append(f"host name {short!r}")
     for user in users:
-        if user and len(user) >= 3 and re.search(rf"\b{re.escape(user)}\b", text):
+        if user and len(user) >= 3 and _name_hits(values, user, fixed):
             hits.append(f"user name {user!r}")
     for m in HEX_RUN_RE.finditer(text if hex_runs else ""):
         if m.group(0).lower() not in PLACEHOLDER_HEX:
