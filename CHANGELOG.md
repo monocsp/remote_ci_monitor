@@ -69,10 +69,13 @@ of a key bumps that number and is listed here.
   only `libc` so far). `rcmw --version` prints the same version as `rcm`, and
   `rcmw supervise --parent <pid> --grace <seconds> -- <command>` keeps the job supervisor's
   contract: exit 125 and `[rcm] supervisor: not started: <reason>` when the command never
-  started, the command's own exit code or signal otherwise, and the group ended when the worker
-  dies. Nothing runs it yet; the Python worker and its supervisor are unchanged. The Python
-  package still has no runtime dependencies. A release now bumps the version in three places
-  (`__version__`, `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ.
+  started (also `not_group_leader` when it was started outside a process group of its own), the
+  command's own exit code or signal otherwise, and the group ended when the worker dies. Nothing
+  runs it yet; the Python worker and its supervisor are unchanged. The Python package still has
+  no runtime dependencies. A release now bumps the version in three places (`__version__`,
+  `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ. The test run's
+  summary shows the Rust build times, the binary size and the cargo test count.
+  ([#297](https://github.com/monocsp/remote_ci_monitor/pull/297))
 
 ## [0.12.0] - 2026-11-27
 
