@@ -877,3 +877,32 @@ def test_an_unpaired_worker_setup_still_prints_the_token_lines(cfg):
     assert "rcm token add WORKER_NAME --worker" in err
     assert "then: put the worker token in, start the service, and run `" in err
     assert "paired with" not in err
+
+
+# 앞 PR 들의 안내 문장이 가리키는 명령 — 실제 플래그로 읽혀야 한다(P2-2 할 일 6)
+GUIDANCE = [
+    # client.hello_sentence · client_hello_sentence · A1 · A7 · PAIR_PROOF_REQUIRED
+    ["setup", "--role", "worker", "--pair"],
+    ["setup", "--role", "client", "--pair"],
+    # rcm init worker 의 첫 줄 · config 의 pair_secret 꼴 오류
+    ["setup", "--role", "worker", "--pair", "--server", "http://h:8787", "--force"],
+    # 죽은 세션 큐 줄(remote_worker) · 이 setup 의 409 name_taken 줄
+    ["pair", "--worker", "--name", "build-01", "--replace"],
+    ["pair", "--cancel", "--worker"],
+    ["pair", "--cancel", "--client"],
+    # 템플릿 머리 주석 · README · configuration
+    ["pair", "--worker", "--pool", "linux"],
+    ["pair", "--client"],
+]
+
+
+@pytest.mark.parametrize("argv", GUIDANCE, ids=[" ".join(a) for a in GUIDANCE])
+def test_the_commands_the_guidance_names_parse_with_the_real_flags(argv):
+    """안내 문장이 말하는 `rcm setup …` · `rcm pair …` 이 rcm 의 파서와 운영 보호 훅의 파서(setup)
+    둘 다에서 읽힌다."""
+    from remote_ci_monitor.core import setup as core
+
+    args = cli.build_parser().parse_args(argv)
+    assert args.command == argv[0]
+    if argv[0] == "setup":
+        assert core.parse_args(argv[1:]).pair is True
