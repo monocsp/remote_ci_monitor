@@ -65,10 +65,12 @@ of a key bumps that number and is listed here.
   request sent `X-RCM-Pair-Nonce`. The `rcm pair` and `rcm setup --pair` commands come later.
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
 - Test harness (contributors): `python tools/worker_golden.py --record` records what the Python
-  worker sends and writes on disk in ten scenarios into `tests/golden/worker/`, and
+  worker sends and writes on disk in eleven scenarios into `tests/golden/worker/`, and
   `tests/vectors/worker/` holds the worker's pure decisions as shared tables. The tests fail when
-  the worker's requests or session files change without a new recording; re-record in the same
-  PR and review the diff.
+  the worker's requests, their counts and order, or its session files change without a new
+  recording; re-record in the same PR and review the diff. Recording refuses to write this
+  machine's home path, host or user name.
+  ([#298](https://github.com/monocsp/remote_ci_monitor/pull/298))
 
 ## [0.12.0] - 2026-11-27
 
