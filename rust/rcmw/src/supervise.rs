@@ -255,9 +255,17 @@ struct Reaper {
     rx: Option<mpsc::Receiver<libc::c_int>>,
 }
 
-/// 거둔 상태 대신 오류를 받았을 때 넘길 상태(`errno` 가 없으면 거두는 스레드가 상태 없이 끝났다)
-fn lost_status(_errno: Option<i32>) -> libc::c_int {
-    0 // ECHILD — Python 도 0 으로 본다
+/// 상태를 모를 때 넘기는 「종료 1」의 대기 상태(`WIFEXITED`, `WEXITSTATUS` 1)
+const UNKNOWN_STATUS: libc::c_int = 1 << 8;
+
+/// 거둔 상태 대신 오류를 받았을 때 넘길 상태(`errno` 가 없으면 거두는 스레드가 상태 없이 끝났다).
+/// ECHILD(누가 먼저 거뒀다)는 Python 감독자처럼 0 이다. 그 밖은 종료 1 — 모르는 상태를 성공으로
+/// 넘기지 않는다(P3 1라운드 LOW)
+fn lost_status(errno: Option<i32>) -> libc::c_int {
+    match errno {
+        Some(libc::ECHILD) => 0,
+        _ => UNKNOWN_STATUS, // mutcheck: rs-supervisor-lost-status-is-success
+    }
 }
 
 fn wait_blocking(pid: libc::pid_t) -> libc::c_int {

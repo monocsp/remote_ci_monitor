@@ -10543,6 +10543,15 @@ MUTANTS = (
             "tests/test_rust_supervisor_m5u.py::test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed",
         ),
     ),
+    Mutant(
+        # P3 LOW — 거둔 상태 대신 받은 오류(ECHILD 밖)를 상태 0 으로 넘긴다: 모르는 끝이 성공이 된다
+        name="rs-supervisor-lost-status-is-success",
+        path="rust/rcmw/src/supervise.rs",
+        old="        _ => UNKNOWN_STATUS, // mutcheck: rs-supervisor-lost-status-is-success",
+        new="        _ => 0,",
+        tests=("supervise::tests::rw6_d_wait_",),
+        runner="cargo",
+    ),
 )
 
 
