@@ -10285,6 +10285,31 @@ MUTANTS = (
             "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
         ),
     ),
+    Mutant(
+        # 도는 중의 J6′ · J12′ 가 물러서지 않는다 — heartbeat · claim 이 그 주기(5초 · 2~4초)마다
+        # hello + 요청을 끝없이 되풀이한다(§4.3 J6′ · J12′, P6 G6)
+        name="running-unproved-refusal-not-held",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held\n"
+        ),
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+            "tests/test_pairing_worker_e2e.py::test_g6_b_unproved_claim_refusals_back_off_5_to_60_seconds",
+        ),
+    ),
+    Mutant(
+        # heartbeat 의 2xx 가 물러섬을 되돌리지 않는다 — 다음 거절이 5초가 아니라 이어진 물러섬을
+        # 쓴다(§4.3 「물러섬은 둘」, P6 G6)
+        name="heartbeat-2xx-keeps-hold",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='        self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold\n',
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+        ),
+    ),
 )
 
 

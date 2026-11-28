@@ -1778,7 +1778,9 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   refusal the coordinator proved with the pairing key: a revoked token, three pairing proofs in a
   row rejected for `bad_mac`, or a token bound to another pool. If jobs are running it first
   finishes them, without taking new ones. Any other refusal of its registration is retried in
-  the process, 5 to 60 seconds apart, instead of exit 2.
+  the process, 5 to 60 seconds apart, instead of exit 2. A heartbeat or a claim refused without
+  that proof (a 401, or a `session_fenced` 409) waits the same 5 to 60 seconds before it is sent
+  again; its running jobs go on.
 - **What it is doing** is written to `<data_dir>/pair-state/<pair_id>.json` (mode 0600, no
   secrets). `rcm worker --check` shows a `server identity` row (its own check, just now) and a
   `worker state` row (what the running worker last wrote); when the server is not verified, the

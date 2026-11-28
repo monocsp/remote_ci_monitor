@@ -521,6 +521,79 @@ def test_pi19_b_an_unproved_401_in_heartbeat_keeps_working(tmp_path, rec, coord)
     assert (st["reason"], st["reject_verified"]) == ("token_rejected", False)
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (401, {"error": "invalid or revoked token"}),
+        (409, {"error": "fenced", "code": "session_fenced"}),
+    ],
+    ids=["J6'", "J12'"],
+)
+def test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds(tmp_path, rec, coord, refusal):
+    """P6 G6 · J6′ · J12′ 표(§4.3): MAC 없는 401 · 409 `session_fenced` 가 이어지면 heartbeat 은
+    그 요청을 등록 재시도 물러섬(5 → 10 → 20 → 40 → 60초)으로 다시 보낸다 — heartbeat 주기(5초)
+    마다 hello + 요청을 되풀이하지 않는다. 같은 종류의 요청이 2xx 를 받으면 5초로 되돌린다.
+    시계는 손으로 민다."""
+    status, doc = refusal
+    h = registered(tmp_path, rec, coord)
+    hellos: list[float] = []
+    hello = coord.hello_route()
+
+    def timed_hello(r: Recorder, s: Seen):
+        hellos.append(h.clock.t)
+        return hello(r, s)
+
+    rec.routes[("POST", "/pair/hello")] = timed_hello
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(status, doc)
+    beats: list[float] = []
+    for _ in range(60):  # 5분
+        before = rec.paths().count("POST /worker/heartbeat")
+        h.w.heartbeat_once()
+        if rec.paths().count("POST /worker/heartbeat") > before:
+            beats.append(h.clock.t)
+        h.clock.advance(5)
+    gaps = [b - a for a, b in zip(beats, beats[1:], strict=False)]
+    assert gaps[:6] == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0], gaps
+    assert len(hellos) == len(beats) - 1, (hellos, beats)  # 첫 요청은 등록의 J1 뒤라 hello 없음
+    assert not h.w.stopping.is_set() and h.w.finishing is None
+    # 2xx 가 물러섬을 되돌린다 — 그 뒤 거절은 다시 5초다
+    h.clock.advance(60)
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(200, {})
+    assert h.w.heartbeat_once() is True
+    rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: jbody(status, doc)
+    h.w.heartbeat_once()
+    sent = rec.paths().count("POST /worker/heartbeat")
+    h.clock.advance(5)
+    h.w.heartbeat_once()
+    assert rec.paths().count("POST /worker/heartbeat") == sent + 1
+
+
+def test_g6_b_unproved_claim_refusals_back_off_5_to_60_seconds(tmp_path, rec, coord):
+    """P6 G6: 레인의 claim 도 J6′ 뒤에는 등록 재시도 물러섬으로 기다린다 — 오늘의 2~4초 물러섬으로
+    hello + claim 을 되풀이하지 않는다. 레인의 기다림(`stopping.wait`)은 시험이 시계를 미는
+    가짜다."""
+    import threading
+
+    h = registered(tmp_path, rec, coord, rand_fn=lambda: 0.0)
+    rec.routes[("POST", "/worker/claim")] = lambda r, s: jbody(
+        401, {"error": "invalid or revoked token"}
+    )
+    waits: list[float] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(float(timeout or 0))
+            h.clock.advance(float(timeout or 0))
+            if len(waits) >= 6:
+                self.set()
+            return self.is_set()
+
+    h.w.stopping = Stop()
+    h.w._lane_loop(1)
+    assert waits == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0], waits
+    assert rec.paths().count("POST /worker/claim") == 6
+
+
 def test_pi36_j10_a_503_after_verification_sends_no_new_hello(tmp_path, rec, coord):
     h = registered(tmp_path, rec, coord)
     hellos = rec.paths().count("POST /pair/hello")

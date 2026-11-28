@@ -1686,6 +1686,9 @@ class RemoteWorker:
         self._pair_lock = threading.Lock()
         self._pair_warned: dict[tuple[str, str], float] = {}
         self._pair_retry = PAIR_RETRY_START_SECONDS
+        # 도는 중의 J6′ · J12′ 물러섬 — 요청 종류(`heartbeat` · `claim <레인>`)마다 (다음 물러섬,
+        # 다시 보낼 수 있는 단조 시각). 그 종류가 2xx 를 받으면 지운다(§4.3, P6 G6)
+        self._pair_holds: dict[str, tuple[float, float]] = {}
         self._bad_macs = 0
         #: 끝내는 중의 이유(J6 · J7 3번째 · J9 를 도는 중에 받음) — 새 claim 0, 토큰 0
         self.finishing: str | None = None
@@ -1887,9 +1890,30 @@ class RemoteWorker:
             raise WorkerExit(0, "stopped before registering")
         return True
 
-    def _pair_refused_running(self, e: ClientError, where: str) -> bool:
+    def _pair_hold(self, kind: str) -> None:
+        """J6′ · J12′ — 그 종류의 요청을 등록 재시도 물러섬(5 → 60초)만큼 쉰다. J1 은 되돌리지
+        않는다(§4.3 「물러섬은 둘」, P6 G6)."""
+        now = self.mono_fn()
+        with self._pair_lock:
+            step = self._pair_holds.get(kind, (PAIR_RETRY_START_SECONDS, 0.0))[0]
+            self._pair_holds[kind] = (min(step * 2, PAIR_RETRY_MAX_SECONDS), now + step)
+
+    def _pair_held_for(self, kind: str) -> float:
+        """그 종류의 요청을 다시 보내기까지 남은 초. 0 이면 지금 보낸다."""
+        with self._pair_lock:
+            hold = self._pair_holds.get(kind)
+        return 0.0 if hold is None else max(0.0, hold[1] - self.mono_fn())
+
+    def _pair_answered(self, kind: str) -> None:
+        """그 종류의 요청이 2xx 를 받았다 — 물러섬을 5초로 되돌린다."""
+        if kind in self._pair_holds:
+            with self._pair_lock:
+                self._pair_holds.pop(kind, None)
+
+    def _pair_refused_running(self, e: ClientError, where: str, kind: str | None = None) -> bool:
         """도는 중(heartbeat · claim · 보고)의 거절. 참이면 처리했다 — 부르는 쪽은 오늘의 길로 가지
-        않는다. J12(검증된 펜싱)는 거짓 — M5t-b 의 펜싱 처리로 간다."""
+        않는다. J12(검증된 펜싱)는 거짓 — M5t-b 의 펜싱 처리로 간다. `kind` 가 있으면 J6′ · J12′
+        뒤 그 종류의 요청을 등록 재시도 물러섬만큼 쉰다(보고는 보내는 스레드의 물러섬이 따로다)."""
         if self.pair is None:
             return False
         act = self._pair_verdict(e, registering=False)
@@ -1899,13 +1923,12 @@ class RemoteWorker:
                 self._pair_terminal("token_rejected", pair_sentence("J6", d))
                 self._begin_finishing("token_rejected")
             return True
-        if act == "J6'":
-            self.pair.invalidate()
-            self._pair_retry_state("token_rejected", False, act, pair_sentence(act, d))
-            return True
-        if act == "J12'":
-            self.pair.invalidate()  # 잡을 멈추지 않는다(343)
-            self._pair_retry_state("fenced", False, act, pair_sentence(act, d))
+        if act in ("J6'", "J12'"):
+            self.pair.invalidate()  # J12′ 는 잡을 멈추지 않는다(343)
+            reason = "token_rejected" if act == "J6'" else "fenced"
+            self._pair_retry_state(reason, False, act, pair_sentence(act, d))
+            if kind is not None:
+                self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held
             return True
         return False
 
@@ -2721,6 +2744,8 @@ class RemoteWorker:
         return doc
 
     def heartbeat_once(self) -> bool:
+        if self._pair_held_for("heartbeat") > 0:
+            return False  # J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다(P6 G6)
         # 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a, R20)
         with self._lock:
             self._hb_seq += 1
@@ -2732,7 +2757,7 @@ class RemoteWorker:
         except _HeartbeatSkipped:
             return False
         except ClientError as e:
-            if self._pair_refused_running(e, "heartbeat"):
+            if self._pair_refused_running(e, "heartbeat", "heartbeat"):
                 return False
             if self._is_fenced(e):
                 self._on_fenced("heartbeat")
@@ -2754,6 +2779,7 @@ class RemoteWorker:
                 gone = self._hb_failures * self.heartbeat_seconds
                 self.log(f"heartbeat: server unreachable for {gone}s ({e.message})")
             return False
+        self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold
         if self._hb_failures >= 3:
             self.log("heartbeat: server reachable again")
         self._hb_failures = 0
@@ -3127,9 +3153,12 @@ class RemoteWorker:
             try:
                 claimed = self.client.claim(lane, self.claim_wait_seconds, claim_seq=claim_seq)
                 self.mark_ok(*sent)  # 잡 J 의 첫 ok_at 은 J 를 돌려준 claim 을 보낸 시각이다
+                self._pair_answered(f"claim {lane}")
             except ClientError as e:
-                if self._pair_refused_running(e, f"lane {lane}"):
-                    self.stopping.wait(self._backoff(RETRY_WAIT_SECONDS))
+                if self._pair_refused_running(e, f"lane {lane}", f"claim {lane}"):
+                    # J6′ · J12′ 면 등록 재시도 물러섬(5 → 60초), 그 밖은 오늘의 2~4초(P6 G6)
+                    held = self._pair_held_for(f"claim {lane}")
+                    self.stopping.wait(max(held, self._backoff(RETRY_WAIT_SECONDS)))
                     continue
                 if self._is_fenced(e):
                     self._on_fenced(f"lane {lane}")
