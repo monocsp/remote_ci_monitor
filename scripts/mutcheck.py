@@ -9639,6 +9639,29 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code",
         ),
     ),
+    Mutant(
+        # 짝지은 클라이언트가 MAC 이 검증되지 않은 401 을 「토큰이 폐기됐다」로 말한다 — 위장 서버가
+        # 사람에게 다시 짝지으라고 시킨다(§4.3 클라이언트 표의 401 칸)
+        name="client-401-unproved-taken-as-revoked",
+        path="src/remote_ci_monitor/client.py",
+        old="        if err.reject_verified:  # mutcheck: client-401-unproved-taken-as-revoked\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_client_401_before_anything_was_sent",
+            "tests/test_pairing_worker_e2e.py::test_client_401_after_something_was_sent_exits_3",
+        ),
+    ),
+    Mutant(
+        # 잡을 낸 뒤의 J2 · J3 에서 `rcm wait` 가 오늘의 재연결로 간다 — 위장 서버 앞에서 60초를
+        # 다시 시도한다(PI44 a)
+        name="paired-wait-j2-reconnects",
+        path="src/remote_ci_monitor/client.py",
+        old="            paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects\n",
+        new="            paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token",
+        ),
+    ),
 )
 
 

@@ -57,6 +57,7 @@ from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
     MAX_CHAIN_STEPS,
+    PAIR_AFTER_SEND,  # 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때(V1-4)
     Client,
     ClientError,
     default_label,
@@ -596,10 +597,6 @@ def _client_for(cfg: Any, **kw: Any) -> Client:
     return Client(cfg.server, cfg.token or None, pair=gate, **kw)
 
 
-#: 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때(V1-4 — 2 는 fail-open)
-PAIR_AFTER_SEND = "the job (or window) stays on the server; the result is unknown here"
-
-
 def _pair_client_fail(e: ClientError) -> int | None:
     """짝지은 클라이언트의 J2 · J3(§4.3 「짝지은 클라이언트」). 아무것도 보내기 전이면 종료 2,
     무엇인가 한 뒤면 3. J4 · J5 는 None — 오늘의 「닿지 못함」 길이다."""
@@ -608,7 +605,7 @@ def _pair_client_fail(e: ClientError) -> int | None:
     if not isinstance(e, PairUnverified) or e.hello.verdict not in ("mismatch", "refused_address"):
         return None
     if getattr(e, "after_send", False):  # mutcheck: client-after-submit-exits-2
-        _err(f"{e.message} — {PAIR_AFTER_SEND}")
+        _err(client_hello_sentence(e.hello, tail=PAIR_AFTER_SEND))
         return EXIT_UNKNOWN
     _err(client_hello_sentence(e.hello))
     return USAGE_EXIT
@@ -2883,6 +2880,11 @@ def cmd_top(args: argparse.Namespace) -> int:
             try:
                 doc = client.status()
             except ClientError as e:
+                # 짝지은 클라이언트의 J2 · J3(§4.3 V1-4): 첫 화면이면 2, 그 뒤 화면이면 3. J4 · J5
+                # 는 오늘의 「unreachable」 화면이다
+                paired = _pair_client_fail(e)
+                if paired is not None:
+                    return paired
                 if args.json:
                     _print_json({"error": e.message, "server": client.server})
                     return EXIT_UNKNOWN

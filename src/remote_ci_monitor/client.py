@@ -248,25 +248,41 @@ def hello_sentence(h: Hello) -> str:
     return f"cannot verify the server at {d} yet ({what}) — not sending the token, retrying"
 
 
-def client_hello_sentence(h: Hello, *, role: str = "client") -> str:
-    """짝지은 클라이언트가 아무것도 보내기 전의 J2 · J3 문장(§4.3 「짝지은 클라이언트」) —
-    워커 문장과 같은 뜻이고 끝이 「nothing was sent」다. `rcm doctor` 도 이 문장을 쓴다(토큰을
-    보내지 않고 다시 시도하지도 않는다) — `role` 이 다시 짝짓는 명령을 고른다."""
+#: 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때의 꼬리(V1-4 — 2 는 fail-open)
+PAIR_AFTER_SEND = "the job (or window) stays on the server; the result is unknown here"
+#: 짝지은 클라이언트의 401 칸(§4.3 「짝지은 클라이언트」)
+PAIR_TOKEN_REJECTED = "the coordinator rejected this token (revoked or replaced) — pair again"
+PAIR_401_UNPROVED = "the server answered 401 without proof from the coordinator"
+
+
+def client_hello_sentence(h: Hello, *, role: str = "client", tail: str = "nothing was sent") -> str:
+    """짝지은 클라이언트의 J2 · J3 문장(§4.3 「짝지은 클라이언트」) — 워커 문장과 같은 뜻이다.
+    끝은 아무것도 보내기 전이면 「nothing was sent」, 무엇인가 한 뒤면 `PAIR_AFTER_SEND` 다.
+    `rcm doctor` 도 이 문장을 쓴다(토큰을 보내지 않고 다시 시도하지도 않는다) — `role` 이 다시
+    짝짓는 명령을 고른다."""
     d = h.dialed
     if h.verdict == "mismatch":
         return (
             f"server at {d} could not prove it is the coordinator this machine was paired with —"
             " another machine may hold this address, or the coordinator's pair.key was reset"
             f" (then pair again: rcm pair --{role} on the coordinator, then rcm setup --role {role}"
-            " --pair); nothing was sent"
+            f" --pair); {tail}"
         )
     if h.verdict == "refused_address":
         return (
             f"the coordinator does not answer to {d} — use the URL rcm pair printed, or set"
-            " public_url on the coordinator; nothing was sent"
+            f" public_url on the coordinator; {tail}"
         )
     what = str(h.status) if h.status else "no answer"
-    return f"cannot verify the server at {d} ({what}) — nothing was sent"
+    return f"cannot verify the server at {d} ({what}) — {tail}"
+
+
+def pair_stops_wait(e: BaseException) -> str | None:
+    """기다리는 명령(`rcm wait` · `rcm run` 의 기다림 · `rcm top --watch`)이 무엇인가 한 뒤 받은
+    J2 · J3 이면 종료 3 의 문장, 아니면 None(J4 · J5 는 오늘의 재연결 · 기다림이다, V1-4)."""
+    if isinstance(e, PairUnverified) and e.hello.verdict in ("mismatch", "refused_address"):
+        return client_hello_sentence(e.hello, tail=PAIR_AFTER_SEND)
+    return None
 
 
 class PairUnverified(ClientError):
@@ -497,7 +513,7 @@ class WorkerClient:
         self.pair: PairGate | None = (
             PairGate(server, pair_secret, clock=clock, resolve=resolve) if pair_secret else None
         )
-        self._inner = Client(server, token, timeout=timeout, pair=self.pair)
+        self._inner = Client(server, token, timeout=timeout, pair=self.pair, judge_401=False)
         self.server = self._inner.server
         self.token = token
         self.timeout = timeout
@@ -985,6 +1001,7 @@ class Client:
         timeout: float = 15.0,
         follow_redirects: bool = True,
         pair: PairGate | None = None,
+        judge_401: bool = True,
     ):
         if not server:
             raise ClientError(0, "no server configured (use --server, RCM_SERVER or client.toml)")
@@ -1000,6 +1017,9 @@ class Client:
         self.pair = pair
         #: 요청 하나가 답을 받았다 — 그 뒤의 J2 · J3 은 「무엇인가 한 뒤」다(V1-4)
         self.sent = False
+        #: 짝지은 클라이언트의 401 칸(§4.3 V1-4)을 여기서 판정하나. 워커는 자기 판정 표(J6 ·
+        #: J6′)가 있으므로 끈다(`WorkerClient`)
+        self.judge_401 = judge_401
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
         # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
@@ -1057,7 +1077,29 @@ class Client:
             err.reject_verified = self.pair.reject_verified(
                 method, path, e.code, parsed, nonce, _sent_sha256(body)
             )
+            if e.code == 401 and self.judge_401:
+                return self._pair_401(err)
         return err
+
+    def _pair_401(self, err: ClientError) -> ClientError:
+        """짝지은 클라이언트가 받은 401(§4.3 「짝지은 클라이언트」의 401 칸). 검증되면 오늘의 401
+        처리에 「rejected this token」 문장을 단다. 검증되지 않으면 새 hello 를 한다 — J1 이면 「401
+        without proof」, 아니면 그 hello 의 판정(`PairUnverified`)이다. 「무엇인가 한 뒤」인지는
+        이 401 을 받기 전의 `sent` 로 본다."""
+        assert self.pair is not None
+        if err.reject_verified:  # mutcheck: client-401-unproved-taken-as-revoked
+            out = ClientError(401, PAIR_TOKEN_REJECTED, err.body)
+            out.reject_verified = True
+            return out
+        self.pair.invalidate()
+        h = self.pair.hello()
+        if h.verdict != "ok":
+            pe = PairUnverified(h)
+            pe.after_send = self.sent
+            return pe
+        out = ClientError(401, PAIR_401_UNPROVED, err.body)
+        out.reject_verified = False
+        return out
 
     def _unreachable(self, e: BaseException) -> ClientError:
         if self.pair is not None:
@@ -1104,8 +1146,10 @@ class Client:
             self.sent = True
             return out
         except urllib.error.HTTPError as e:
+            # 401 칸(V1-4)은 이 답을 받기 전의 `sent` 를 본다 — 그래서 판정이 먼저다
+            err = self._http_error(e, method, req, nonce, body)
             self.sent = True
-            raise self._http_error(e, method, req, nonce, body) from e
+            raise err from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise self._unreachable(e) from e
 
@@ -1659,6 +1703,8 @@ def wait_for_job(
             if done is not None:
                 return done
         except ClientError as e:
+            # 짝지은 클라이언트의 J2 · J3 은 상태 0 이라 폴링으로 넘어가고, 폴링이 종료 3 으로
+            # 끝낸다(`_poll_for_job` — 판정은 그 한 곳이다)
             if e.status == 404:
                 return (
                     EXIT_UNKNOWN,
@@ -1792,6 +1838,9 @@ def _poll_for_job(
             job = client.job(job_id)
             unreachable_since = None
         except ClientError as e:
+            paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects
+            if paired is not None:
+                return EXIT_UNKNOWN, last, WaitReason(CAUSE_UNREACHABLE, paired)
             if e.status == 404:
                 return (
                     EXIT_UNKNOWN,

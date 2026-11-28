@@ -855,3 +855,150 @@ def test_rcm_check_of_a_paired_client_shows_server_identity_and_skips_token_rows
     assert row_of(out, "server identity")[0] == "FAIL"
     assert row_of(out, "token") == ("warn", "— skipped: server not verified")
     assert rec.with_authorization() == []
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 짝지은 클라이언트 표(§4.3 V1-4)의 401 칸과 「무엇인가 한 뒤」 — `rcm wait` · `rcm top --watch`
+# (PI44 · PI24 c). 기다림은 주입한 잠이 대신한다 — 진짜로 자지 않는다
+# ════════════════════════════════════════════════════════════════════════════
+
+REJECTED = "the coordinator rejected this token (revoked or replaced) — pair again"
+UNPROVED_401 = "the server answered 401 without proof from the coordinator"
+
+
+class Slept(Exception):
+    """기다림이 다시 연결하는 길(오늘의 재연결)로 갔다 — 주입한 잠이 던진다."""
+
+
+def paired_client_toml(home, coord: Coordinator, server: str) -> Any:
+    return toml(
+        home / "client.toml",
+        f'server = "{server}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n',
+    )
+
+
+@pytest.fixture
+def no_reconnect(monkeypatch):
+    """`rcm wait` 의 재연결 잠을 막는다 — 자려고 하면 `Slept`(J4 · J5 는 오늘대로 다시 연결한다)."""
+    import functools
+
+    from remote_ci_monitor import cli
+
+    def sleep(_s: float) -> None:
+        raise Slept()
+
+    monkeypatch.setattr(cli, "wait_for_job", functools.partial(rc.wait_for_job, sleep=sleep))
+
+
+@pytest.mark.parametrize("hello", ["impostor", "refused"])
+def test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token(
+    home, rec, coord, capsys, no_reconnect, hello
+):
+    """PI44 (a) · PI24 c: 잡을 낸 뒤 다시 연결하는 `rcm wait` 의 J2 · J3 은 재연결 없이 종료 3 과
+    「the job (or window) stays on the server; the result is unknown here」. 위장 서버에 토큰 0."""
+    from remote_ci_monitor import cli
+
+    rec.routes[("POST", "/pair/hello")] = (
+        impostor_hello
+        if hello == "impostor"
+        else lambda r, s: jbody(421, {"error": "x", "code": "host_not_this_server"})
+    )
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["wait", "--job", "5", "--client-config", str(cfg)])
+    assert code == 3, err
+    assert cli.PAIR_AFTER_SEND in err
+    assert ("could not prove" if hello == "impostor" else "does not answer to") in err
+    assert rec.with_authorization() == []
+
+
+def test_pi44_e_rcm_wait_j4_keeps_reconnecting_as_today(home, rec, coord, capsys, no_reconnect):
+    """PI44 (e): J4 는 오늘의 재연결 · 기다림이다 — 끝내지 않고 잠으로 간다."""
+    rec.routes[("POST", "/pair/hello")] = lambda r, s: jbody(503, {"error": "busy"})
+    cfg = paired_client_toml(home, coord, rec.url)
+    with pytest.raises(Slept):
+        cli_run(capsys, ["wait", "--job", "5", "--client-config", str(cfg)])
+    assert rec.with_authorization() == []
+
+
+def test_pi44_b_top_watch_j2_after_the_first_screen_exits_3(home, rec, coord, capsys, monkeypatch):
+    """PI44 (b): `rcm top --watch` 의 첫 화면 뒤 J2 는 종료 3. 위장 서버에 토큰 0."""
+    import time as _time
+
+    from remote_ci_monitor import cli
+
+    real(rec, coord)
+    rec.routes[("GET", "/api/status")] = lambda r, s: jbody(200, {"pools": []})
+
+    slept: list[float] = []
+
+    def sleep(s: float) -> None:
+        # 다음 화면 전에 위장 서버가 그 URL 을 차지하고, 관문은 다시 hello 해야 한다(J14 흉내).
+        # 끝나지 않고 「unreachable」 화면을 되풀이하면 세 번째 잠에서 멈춘다(시험이 매달리지 않게)
+        slept.append(s)
+        if len(slept) > 2:
+            raise Slept()
+        rec.routes[("POST", "/pair/hello")] = impostor_hello
+        for gate in cli._PAIR_GATES.values():
+            gate.invalidate()
+
+    monkeypatch.setattr(_time, "sleep", sleep)
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["top", "--watch", "1", "--client-config", str(cfg)])
+    assert code == 3, err
+    assert cli.PAIR_AFTER_SEND in err
+    assert len(rec.with_authorization()) == 1  # 첫 화면의 요청 하나뿐
+
+
+def test_pi44_top_first_screen_j2_exits_2(home, rec, coord, capsys):
+    """클라이언트 표: `rcm top` 의 첫 화면은 아무것도 보내기 전이다 — J2 는 종료 2."""
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["top", "--client-config", str(cfg)])
+    assert code == 2, err
+    assert "nothing was sent" in err and rec.with_authorization() == []
+
+
+@pytest.mark.parametrize(
+    "case, sentence",
+    [("verified", REJECTED), ("unproved-j1", UNPROVED_401), ("unproved-j2", "could not prove")],
+)
+def test_client_401_before_anything_was_sent(home, rec, coord, capsys, case, sentence):
+    """클라이언트 표의 401 칸(아무것도 보내기 전): 검증된 401 은 오늘의 401 처리(2)와 「the
+    coordinator rejected this token (revoked or replaced) — pair again」. 검증되지 않으면 새 hello:
+    J1 이면 같은 2 에 「401 without proof」, 아니면 그 hello 의 판정(J2 → 2)."""
+    real(rec, coord)
+
+    def status(r: Recorder, s: Seen):
+        if case == "verified":
+            return coord.reject(s, 401, {"error": "a valid token is required"})
+        if case == "unproved-j2":
+            rec.routes[("POST", "/pair/hello")] = impostor_hello  # 다시 한 hello 는 J2
+        return jbody(401, {"error": "a valid token is required"})
+
+    rec.routes[("GET", "/api/status")] = status
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["jobs", "--client-config", str(cfg)])
+    assert code == 2, err
+    assert sentence in err
+    hellos = rec.paths().count("POST /pair/hello")
+    assert hellos == (1 if case == "verified" else 2), rec.paths()
+
+
+@pytest.mark.parametrize("case, sentence", [("verified", REJECTED), ("unproved", UNPROVED_401)])
+def test_client_401_after_something_was_sent_exits_3(
+    home, rec, coord, capsys, no_reconnect, case, sentence
+):
+    """클라이언트 표의 401 칸(무엇인가 한 뒤 — `rcm wait`): 검증되면 3 과 「the coordinator
+    rejected this token」, 검증되지 않으면 새 hello 가 J1 일 때 3 과 「401 without proof」."""
+    real(rec, coord)
+
+    def job(r: Recorder, s: Seen):
+        if case == "verified":
+            return coord.reject(s, 401, {"error": "a valid token is required"})
+        return jbody(401, {"error": "a valid token is required"})
+
+    rec.routes[("GET", "/jobs/5")] = job
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["wait", "--job", "5", "--client-config", str(cfg)])
+    assert code == 3, err
+    assert sentence in err
