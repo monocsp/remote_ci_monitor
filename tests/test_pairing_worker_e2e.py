@@ -697,6 +697,26 @@ def test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool(
     assert "GET /worker/spec?pool=mac2" in [f"{s.method} {s.path}" for s in target.seen]
 
 
+def test_pi4_a_moving_to_another_server_moves_the_follow_gate_too(tmp_path, rec, coord, others):
+    """P3 1라운드 LOW 6: 서버를 옮기면(`_move_to`) 따라가기(health · wheel)의 관문도 새 서버의
+    것이다 — 옛 서버의 관문이 남으면 따라가기가 옛 주소에 hello 하고 토큰을 싣는다. 옛 관문의
+    다시 풀기는 멈춘다."""
+    from remote_ci_monitor import follow
+
+    moved = others()
+    real(moved, coord)
+    h = Harness(tmp_path, rec, coord)
+    old = h.w.pair
+    follow.set_pair_gate(old)
+    try:
+        h.w._move_to(moved.url)
+        assert h.w.pair is not old and h.w.pair.server == moved.url
+        assert follow._PAIR_GATE is h.w.pair
+        assert old._recheck_stopped
+    finally:
+        follow.set_pair_gate(None)
+
+
 def test_pi41_a2_paired_auto_with_no_proving_server_keeps_trying(tmp_path, rec, coord, others):
     fake = others()
     fake.routes[("POST", "/pair/hello")] = impostor_hello

@@ -669,6 +669,13 @@ def set_pair_gate(gate: Any) -> None:
     _PAIR_GATE = gate
 
 
+def replace_pair_gate(old: Any, new: Any) -> None:
+    """워커가 서버를 옮겼다 — 따라가기의 관문이 옛 서버의 것(`old`)이면 새 것으로 바꾼다."""
+    global _PAIR_GATE
+    if _PAIR_GATE is old:
+        _PAIR_GATE = new
+
+
 def _headers(token: str | None, accept: str) -> dict[str, str]:
     # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다
     h = {"User-Agent": f"rcm/{remote_ci_monitor.__version__}", "Accept": accept}

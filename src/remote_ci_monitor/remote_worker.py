@@ -1701,9 +1701,14 @@ class RemoteWorker:
     @client.setter
     def client(self, client: Any) -> None:
         # 서버를 다시 찾아 클라이언트를 바꿔도 세션은 이 프로세스의 것 그대로다
+        old = self.pair
         self._client = client
         self._bind_session(client)
         self._attach_pair(client)
+        if old is not None and old is not self.pair:
+            old.stop()  # 옛 서버의 다시 풀기(J14)를 멈춘다
+            # 따라가기(health · wheel)의 관문도 새 서버의 것이다(P3 1라운드 LOW 6)
+            follow.replace_pair_gate(old, self.pair)  # mutcheck: moved-follow-gate-stale
 
     def _attach_pair(self, client: Any) -> None:
         gate = getattr(client, "pair", None)
