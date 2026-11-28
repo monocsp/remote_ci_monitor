@@ -10426,6 +10426,19 @@ MUTANTS = (
             "tests/test_rust_build_m5u.py::test_rw30_the_require_rule_itself",
         ),
     ),
+    # ── M5u PR2 P6-1 — 엣지 감사 GAP 과 P3 1라운드 지적(Rust 감독자 · 사슬) ──
+    Mutant(
+        # G2 — 띄운 쪽이 물려준 SIGCHLD 의 무시를 되돌리지 않는다: Linux 에서 waitpid 가 ECHILD 로
+        # 실패를 성공으로 읽고, 명령은 무시된 SIGCHLD 를 받는다
+        name="rs-supervisor-sigchld-inherited",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if !reset_sigchld() { // mutcheck: rs-supervisor-sigchld-inherited",
+        new="    if false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_d_g2_an_inherited_ignored_sigchld_keeps_the_command_status",
+        ),
+    ),
 )
 
 

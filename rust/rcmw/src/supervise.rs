@@ -80,6 +80,13 @@ fn install_term_handler() -> bool {
     }
 }
 
+/// SIGCHLD 를 기본 처분으로 되돌린다(엣지 감사 G2). 띄운 쪽이 SIG_IGN 으로 물려주면(exec 뒤에도
+/// 남는다) Linux 커널이 끝난 자식을 바로 거두고 `waitpid` 가 ECHILD 를 낸다 — 실패한 명령이 성공으로
+/// 읽힌다. 명령도 이 처분을 물려받으므로 기본으로 받게 한다
+fn reset_sigchld() -> bool {
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) != libc::SIG_ERR }
+}
+
 /// 시험 훅(Python 감독자 `main(before_check=…, before_popen=…)` 의 짝). 릴리스에는 칸이 없다
 #[derive(Default)]
 pub(crate) struct Hooks {
@@ -396,6 +403,9 @@ pub(crate) fn run(args: &[OsString], hooks: &Hooks) -> i32 {
     let Ok(args) = parse(args) else {
         return not_started("launch_failed");
     };
+    if !reset_sigchld() { // mutcheck: rs-supervisor-sigchld-inherited
+        return not_started("launch_failed");
+    }
     if !install_term_handler() {
         return not_started("launch_failed");
     }
