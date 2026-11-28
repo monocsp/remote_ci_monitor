@@ -88,10 +88,12 @@ def test_rw30_the_toolchain_is_one_pinned_version():
     assert rustc.stdout.startswith(f"rustc {pinned['channel']} "), rustc
 
 
-def _pytest_without_cargo(tmp_path, **extra: str) -> subprocess.CompletedProcess:
-    """cargo 가 PATH 에 없는 셸에서 Rust 시험 모듈 하나를 돌린다."""
+def _pytest_without_cargo(
+    tmp_path, *, workers: str = "0", path: str = "/usr/bin:/bin", **extra: str
+) -> subprocess.CompletedProcess:
+    """cargo 가 PATH 에 없는 셸에서 Rust 시험 모듈 하나를 돌린다(`path` 를 주면 그 PATH 로)."""
     env = {k: v for k, v in os.environ.items() if k != rust_tool.REQUIRE_ENV}
-    env.update(PATH="/usr/bin:/bin", **extra)
+    env.update(PATH=path, **extra)
     return subprocess.run(
         [
             sys.executable,
@@ -101,8 +103,9 @@ def _pytest_without_cargo(tmp_path, **extra: str) -> subprocess.CompletedProcess
             "no:cacheprovider",
             "-p",
             "no:randomly",
+            "--color=yes",
             "-n",
-            "0",
+            workers,
             "tests/test_rust_deps_m5u.py",
         ],
         cwd=ROOT,
@@ -119,6 +122,29 @@ def test_rw30_without_require_rust_a_missing_cargo_is_a_skip(tmp_path):
     assert out.returncode == 0, out.stdout[-2000:]
     assert re.search(r"\d+ skipped", out.stdout), out.stdout[-2000:]
     assert "passed" not in out.stdout
+
+
+#: 요약의 빨간 줄 — 터미널 색 빨강(31) 으로 시작해 그 제목을 담은 구역 줄
+_RED_SKIP_LINE = re.compile(r"\x1b\[31m[^\n]*Rust tests skipped: cargo is not on PATH")
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_rw30_a_skip_for_a_missing_cargo_prints_a_red_line_in_the_summary(tmp_path, workers):
+    """§4.6 「그 env 가 없으면 Rust 시험을 skip 하고 요약에 빨간 줄을 찍는다」. xdist(`-n 2`)
+    에서도 컨트롤러의 요약에 나온다. 줄에는 건너뛴 수와 `RCM_REQUIRE_RUST=1` 이 있다."""
+    out = _pytest_without_cargo(tmp_path, workers=workers)
+    assert out.returncode == 0, out.stdout[-2000:]
+    assert _RED_SKIP_LINE.search(out.stdout), out.stdout[-2000:]
+    assert re.search(r"\d+ Rust tests? skipped [^\n]*RCM_REQUIRE_RUST=1", out.stdout), out.stdout[
+        -2000:
+    ]
+
+
+def test_rw30_with_cargo_the_summary_has_no_skip_line(tmp_path):
+    """cargo 가 있으면 그 줄은 없다 — 이 시험 자신의 PATH 로 같은 모듈을 돌린다."""
+    out = _pytest_without_cargo(tmp_path, path=os.environ["PATH"])
+    assert out.returncode == 0, out.stdout[-2000:]
+    assert "Rust tests skipped" not in out.stdout, out.stdout[-2000:]
 
 
 def test_rw30_require_rust_turns_a_missing_cargo_into_a_collection_error(tmp_path):
