@@ -24,7 +24,9 @@ of a key bumps that number and is listed here.
   unpaired client that has a token; write the coordinator's URL in `server`, or pair the machine.
   A client without a token still finds the server but no longer runs the client of a server it
   found. A machine whose config holds `pair_secret` asks the server to prove its identity before
-  every first token request and every 10 minutes, sends nothing else to a server that cannot,
+  every first token request, every 10 minutes and when the address behind a name URL changes
+  (`rcm shelf get` with the config's own server URL included), sends nothing else to a server
+  that cannot,
   follows no redirect, and keeps trying instead of stopping; a paired worker stops (exit 0) only
   on a refusal the coordinator proved, and retries any other refused registration in the process
   instead of exit 2. `rcm worker --check` gains the `server identity` and `worker state` rows,
@@ -37,6 +39,7 @@ of a key bumps that number and is listed here.
   reconnecting. `rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the
   worker's `pool` to `GET /worker/spec`, so a worker that has not registered yet is measured
   against its own pool's presets. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+  ([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))
 
 ### Changed
 - **A worker token reads only its own pool's presets.** `GET /worker/spec` now lists the presets

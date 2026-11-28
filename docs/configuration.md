@@ -1768,8 +1768,9 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   `server = "auto"` stops the same way (`… needs a paired client …`). A client without a token
   still finds the server over mDNS, but no longer runs the client of a server it found
   (`rcm: not following v… of the server found on this network …`). A paired machine with
-  `server = "auto"` asks every server it finds (at most 8) to prove itself and uses the one that
-  does; none, or more than one, and it keeps trying (a copied `data_dir` is not supported).
+  `server = "auto"` (or an empty `server`) asks every server it finds (at most 8) to prove itself
+  and uses the one that does; none, or more than one, and it keeps trying (a copied `data_dir` is
+  not supported).
 - **A paired worker that cannot verify the server keeps trying.** It sends the question again
   after 5, 10, 20, 40 and then every 60 seconds, logs one line and then one every 10 minutes,
   and never stops for it — a machine that took over the address can keep it from working, but
@@ -1793,7 +1794,8 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   `server = "auto"`, as a problem (exit 1) without looking for a server. For a paired machine it
   checks the server first and asks nobody: a server that cannot prove itself is a problem, one
   that does not answer is undecided (exit 3), and no token is sent to either. A paired worker's
-  doctor also reads its `pair-state` file. `--json` carries
+  doctor also reads its `pair-state` file. The coordinator's doctor checks the server the same way
+  before it sends the token of a paired `client.toml` to read the server's measurements. `--json` carries
   `"pairing": {"paired", "server_identity", "reason", "worker_state"}` (`paired: false` and nulls
   when unpaired), and the `pairing` row in `rcm_requirements` warns when this Python has no
   `hashlib.scrypt`, without changing the exit code.

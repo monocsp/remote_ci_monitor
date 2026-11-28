@@ -282,3 +282,53 @@ def test_pi23_c_g3_configuration_says_the_address_memory_ends_at_a_restart():
         "The server keeps these addresses in memory only, so the first registration after a "
         "restart is not compared." in body
     )
+
+
+# ── PR3: 짝지은 머신은 토큰을 보내기 전에 서버를 확인한다 ─────────────────────
+
+PR3_SECTION = "A paired machine checks the server before it sends its token"
+
+
+def test_pi24_configuration_explains_the_check_with_the_words_the_machine_prints():
+    """PR3 의 새 절 — 설정 문서가 워커 · 클라이언트가 실제로 찍는 문장과 같은 말을 한다."""
+    body = flat(section(CONFIGURATION, PR3_SECTION))
+    for words in (
+        "`POST /pair/hello`",
+        "10 minutes after the last check or when the address behind a name URL changes",
+        "It never follows a redirect.",
+        "5, 10, 20, 40 and then every 60 seconds",
+        "`<data_dir>/pair-state/<pair_id>.json`",
+        "the job (or window) stays on the server; the result is unknown here",
+        "the coordinator rejected this token (revoked or replaced) — pair again",
+        "the server answered 401 without proof from the coordinator",
+        # P3 1라운드 MED 3: 빈 server 의 짝지은 워커는 auto 와 같다
+        'A paired machine with `server = "auto"` (or an empty `server`)',
+        # P3 1라운드 HIGH 2: 코디네이터 doctor 도 짝지은 client.toml 의 토큰 앞에 hello
+        "The coordinator's doctor checks the server the same way before it sends the token of a"
+        " paired `client.toml`",
+    ):
+        assert words in body, words
+    src = (ROOT / "src" / "remote_ci_monitor" / "client.py").read_text()
+    joined = re.sub(r'"\s*\n\s*f?"', "", src)
+    for words in (
+        "the job (or window) stays on the server; the result is unknown here",
+        "the coordinator rejected this token (revoked or replaced) — pair again",
+        "the server answered 401 without proof from the coordinator",
+    ):
+        assert words in joined, words
+
+
+def test_pi24_changelog_announces_the_check_and_links_pr3():
+    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    body = flat(unreleased)
+    heading = (
+        '**`server = "auto"` needs a paired machine, and a paired machine checks the server'
+        " before it sends its token.**"
+    )
+    assert heading in body
+    entry = body.split(heading, 1)[1].split(" - **", 1)[0]
+    assert "docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token" in (
+        entry
+    )
+    # P3 1라운드 MED 5: 그 PR 의 링크(PR1 · PR2 의 항목처럼)
+    assert "([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))" in entry
