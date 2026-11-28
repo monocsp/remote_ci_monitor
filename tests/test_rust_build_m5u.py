@@ -53,6 +53,41 @@ def test_rw27_rw30_the_three_cargo_commands_build_and_run_tests():
     )
 
 
+#: 빌드 보고 한 줄 — 세 명령의 시간, 릴리스 바이너리 크기, cargo 시험 수
+_BUILD_REPORT = re.compile(
+    r"rcmw build: release \d+\.\d+s, test-knobs \d+\.\d+s, test \d+\.\d+s, "
+    r"release binary \d+ bytes, cargo tests \d+ passed"
+)
+
+
+@pytest.mark.slow
+def test_rw27_the_build_report_reaches_the_job_log_without_s():
+    """P3 1라운드 LOW · §3.6 — 빌드 시간 · 바이너리 크기 · cargo 시험 수는 rcm-ci 잡 로그(pytest
+    의 출력)에 남아야 한다. 통과한 시험의 `print` 는 `-s` 없이 안 보이므로 요약 구역으로 낸다.
+    xdist(`-n 2`)에서도 컨트롤러의 요약에 나온다."""
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            "-n",
+            "2",
+            "tests/test_rust_build_m5u.py::test_rw27_rw30_the_three_cargo_commands_build_and_run_tests",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=rust_tool.CARGO_TIMEOUT_SECONDS * 3,
+        check=False,
+    )
+    assert out.returncode == 0, out.stdout[-2000:]
+    assert _BUILD_REPORT.search(out.stdout), out.stdout[-2000:]
+
+
 def test_rw20_b_rcmw_version_is_the_python_version(request):
     """빌드 잠금 — 바이너리의 `--version` 은 `__version__` 그대로다(등록 `version` 과 같은 값)."""
     out = subprocess.run(
