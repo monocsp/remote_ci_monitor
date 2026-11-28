@@ -129,7 +129,18 @@ macOS 면 방화벽 허용 창에서 Python 을 허용한다. 다른 컴퓨터�
 로그인·재부팅을 넘겨 계속 돌리는 방법은
 [빌드 머신 운영](docs/operating.md#run-as-a-service)의 launchd·systemd 예시에 있다.
 
-**두 번째 컴퓨터**는 같은 큐에서 작업을 받아 가는 워커로 붙인다.
+**두 번째 컴퓨터**는 같은 큐에서 작업을 받아 가는 워커로 붙이고, 짝지어 붙이므로 토큰을 손으로
+옮기지 않는다. 코디네이터에서 `rcm pair` 를 치면 한 번 쓰는 코드와 쓸 URL 을 찍는다. 이때
+`RCM_TOKEN` 에 관리자 토큰이 있어야 하고, 그 토큰은 `rcm token add ops --admin` 으로 만든다. 새
+머신에서 `rcm setup --pair` 를 치면 그 코드를 묻고 토큰이 든 `worker.toml` 을 쓴다.
+
+```sh
+rcm pair --worker                                                # 코디네이터에서
+rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 머신에서. 코드를 묻는다
+```
+
+`rcm init worker` 도 여전히 `worker.toml` 을 쓰지만 미완성 틀이다. 짝짓거나, 코디네이터 URL 과
+`rcm token add <name> --worker` 로 받은 토큰을 그 파일에 넣는다. 더 자세한 것은
 [머신 더 붙이기](docs/usage.ko.md#머신-더-붙이기),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker),
 [Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다.
@@ -139,16 +150,23 @@ macOS 면 방화벽 허용 창에서 Python 을 허용한다. 다른 컴퓨터�
 세션에 필요한 건 두 가지다. 서버가 **어디** 있는지, 그리고 **내가 누구**인지. 자동이 되는 건
 앞의 하나뿐이다.
 
-빌드 머신과 **같은 Wi-Fi·LAN** 이면 `server` 를 비워 두면 된다(또는 `server = "auto"`). rcm 이
-알아서 찾고, `rcm discover` 로 무엇이 보이는지 확인할 수 있다. 단 **양쪽 다 rcm 0.2.2 이상**
-이어야 한다. 그 아래 클라이언트에는 발견 기능이 아예 없어서 `no server configured` 로 멈추고,
-`rcm worker` 와 달리 클라이언트는 서버와 버전을 맞춰 보지도 않는다. 다른 네트워크에서는 경로를
-직접 마련해야 한다 — Tailscale 이나 터널 — 그 주소를 `client.toml` 에 적는다.
+토큰을 받는 길은 둘이다. 짧은 길은 **짝짓기**다. 빌드 머신에서 `rcm pair --client` 를 치고, 이
+머신에서 `rcm setup --role client --pair --server <그 명령이 찍은 URL>` 을 친 뒤 보인 코드를
+넣는다. 그러면 서버 주소와 클라이언트 토큰과 짝짓기 비밀이 든 `client.toml`(모드 600)이 생긴다.
+그 뒤로 이 머신은 토큰을 보내기 전에 서버가 짝지은 코디네이터인지 확인한다. **손으로** 옮기는
+길도 있다. 빌드 머신의 `rcm token add` 가 토큰을 한 번 찍고, 그 토큰을 여기로 옮긴다(아래 블록).
 
-나머지 반쪽인 토큰은 **일부러 손으로 옮긴다**. `rcm token add` 는 **빌드 머신에서** 돌고 서버의
-DB 에 바로 쓴다. 토큰을 내주는 API 는 없고 앞으로도 두지 않는다. 그래서 서버를 막 찾은 머신에서
-`rcm check` 의 **server** 는 초록인데 **token** 만 빨간 건 고장이 아니다. 토큰을 옮기는 것이
-남은 유일한 단계다.
+서버 찾기는 일부 클라이언트에서만 자동이다. 빌드 머신과 **같은 Wi-Fi·LAN** 에서 짝지은
+클라이언트나 토큰 없이 읽기만 하는 클라이언트는 `server` 를 비워 둘 수 있다(또는
+`server = "auto"`). 그러면 rcm 이 서버를 찾고, `rcm discover` 로 무엇이 보이는지 확인할 수 있다.
+짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다. `server` 가
+비었거나 `"auto"` 면 아무것도 보내기 전에 종료 2 로 멈춘다. 같은 네트워크의 다른 머신이 먼저
+답해서 토큰을 받아 가지 못하게 하려는 것이다. 발견을 쓰려면 **양쪽 다 rcm 0.2.2 이상**이어야
+한다. 그 아래 클라이언트에는 발견 기능이 없어서 `no server configured` 로 멈춘다. 다른
+네트워크에서는 Tailscale 이나 터널 같은 경로를 직접 마련하고, 그 주소를 `client.toml` 에 적는다.
+
+그래서 서버는 찾았지만 아직 토큰이 없는 머신에서 `rcm check` 의 **server** 는 초록인데
+**token** 만 빨간 건 고장이 아니다. 짝짓기나 토큰 옮기기가 남은 유일한 단계다.
 
 ```sh
 rcm init client --server http://<빌드머신>:8787   # ~/.config/rcm/client.toml (모드 600)

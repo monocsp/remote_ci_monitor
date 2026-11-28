@@ -74,6 +74,20 @@ of a key bumps that number and is listed here.
   `rcm pair --cancel --worker` closes the open window. It never opens the database, and it warns
   when the code and the admin token, or the token the other machine will get, cross the network
   in plain text.
+- **`rcm setup --role worker --pair` and `rcm setup --role client --pair`.** Pairs this machine
+  with the window `rcm pair` opened: it reads the code at a prompt that does not echo it (or as
+  one line on stdin, never as a flag), refuses a code of the wrong shape before sending anything
+  (exit 2), sends a proof made from the code, and writes `worker.toml` or `client.toml` (mode 600,
+  with the token, `pair_secret`, and for a worker the window's pool and the token's name) only
+  after the answer proves the server knows the code. It then says hello to that URL once; when
+  the address does not pass, the file stays and it exits 1. Every other refusal saves nothing and
+  exits 1 with what to do, and an old coordinator without pairing is told apart from a wrong code.
+  A Python without `hashlib.scrypt` stops before it asks for the code (exit 2). See
+  [Second build machine](docs/configuration.md#second-build-machine-remote-worker).
+- **`rcm token list` shows `pool` and `paired from`** after its four columns: the pool a paired
+  worker token is bound to and the host and address it paired from (`—` for other tokens).
+  `rcm setup` for a coordinator now prints `rcm pair --worker` first, and the worker token command
+  as the way without pairing.
 
 ## [0.12.0] - 2026-11-27
 
