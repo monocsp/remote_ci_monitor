@@ -1015,3 +1015,23 @@ def test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway(rec, coord, cf
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert files_under(cfg) == ["worker.toml"]
     no_secret_in(fake.text, coord.token, coord.pair_secret)
+
+
+def test_g2_force_with_a_failed_address_check_still_says_restart_the_worker(rec, coord, cfg):
+    """G2 · 변이 `setup-restart-line-only-on-success`: `--force` 로 워커 설정을 바꿨는데 ⑥ 주소
+    확인이 실패해도 설정은 바뀌었다 — 도는 워커는 옛(폐기됐을 수 있는) 토큰을 쥐고 있으므로
+    「restart the worker service」 줄이 나온다."""
+    old_worker_config(cfg)
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+    rec.routes[("POST", "/pair/hello")] = lambda r, s: jbody(
+        421,
+        {"error": "this server does not answer to that address", "code": "host_not_this_server"},
+    )
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url, "--force")) == 1, fake.text
+    lines = fake.err.getvalue().splitlines()
+    failed = [i for i, ln in enumerate(lines) if "but the address check failed" in ln]
+    assert len(failed) == 1, lines
+    assert lines[failed[0] + 1] == RESTART, lines
+    assert tomllib.loads((cfg / "worker.toml").read_text())["token"] == coord.token

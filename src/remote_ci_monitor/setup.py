@@ -1812,8 +1812,10 @@ def _report(plan: Plan, world: World) -> None:
             err.write(f"{job.problem}\n")
         else:
             err.write(f"{_paired_line(job)}\n")
-            if job.replaced and job.kind == "worker":
-                err.write(f"{PAIR_RESTART}\n")
+        # 주소 확인이 실패해도 설정은 이미 바뀌었다 — 도는 워커는 옛(폐기됐을 수 있는) 토큰을
+        # 쥐고 있으므로 재시작 줄은 그 실패와 상관없이 나온다(P5 G2)
+        if job.replaced and job.kind == "worker":  # mutcheck: setup-restart-line-only-on-success
+            err.write(f"{PAIR_RESTART}\n")
     # 워커는 토큰을 넣은 뒤에 시작한다 — 토큰 없이 시작한 워커는 거절당하며 재시작을 되풀이한다
     # (P5 B-E9). 코디네이터의 토큰은 서버가 돈 뒤에 만든다
     token_first = plan.role == dc.ROLE_WORKER

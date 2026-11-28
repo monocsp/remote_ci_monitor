@@ -1410,7 +1410,8 @@ setup must match the window's pool (exit 2 otherwise). After saving, setup says 
 the URL once. When that fails (`the coordinator does not answer to <URL>`), the file stays and
 setup exits 1: set `public_url` on the coordinator, then run `rcm worker --check`. When `--force`
 replaced an older `worker.toml`, setup adds `restart the worker service — a running worker still
-holds the old token`. The other answers, each with nothing saved and exit 1:
+holds the old token`, whether that hello passed or not. The other answers, each with nothing saved
+and exit 1:
 
 | setup says | what happened |
 |---|---|
