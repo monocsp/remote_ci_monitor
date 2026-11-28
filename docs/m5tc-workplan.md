@@ -1647,3 +1647,37 @@ M5t-b 명세와 맞출 문장도 하나 남았다(Q-E′). M5t-b 2판은 아직 
 PI36 은 2판에서 새로 더한 행이다. 4차 위임 결정에 맞춰 경고 되풀이(304)와 잡 비우기 중 로그(305)를 확인할 결과에 넣었다.
 
 ## 13. 구현하며 바뀐 것
+
+### PR1 서버 신원 키 · 짝짓기 창 · /pair 라우트 · 거절 MAC (#293)
+
+PR #293 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운드(P2-1 · P2-2 · P6-1)에서 적은 것을 옮겼다.
+
+| # | 명세와 다름 / 명세에 없음 |
+|---|---|
+| 1 | 명세와 다름: `kind` 키가 없는 교환 본문은 고정 400 `bad_pair_request` 다. PI7 은 네 본문(client · admin · 모름 · kind 없음)이 같은 404 라고 하지만 §4.4 「교환 요청」 은 `kind` 문자열을 창을 찾기 전의 모양 규칙으로 둔다. 동결된 와이어(§4.4 · §4.7)를 따랐다. 400 은 창 상태와 무관해 신탁이 아니다(P3 · P5 확인). client · admin · 모름은 같은 404 다. |
+| 2 | 명세와 다름: 창을 열 때와 교환 답의 `presets_count` 는 `pairing.py` 의 `pair_presets_count(pool)` 가 §4.5 와 같은 규칙으로 센다. `spec_presets_for_pool` 은 PR2 의 몫이라, PR2 가 그것을 정의하고 이 함수가 그것을 부르게 바꾼다. |
+| 3 | 명세에 없음: 서버 로그 줄 셋을 더했다. `pair: <kind> window opened by <admin> until <UTC> (pool <P>)`, `pair: <kind> window cancelled`, `pair: <kind> window closed — the token could not be stored (<exception name>)`. 코드 · 키 · 토큰은 싣지 않는다. |
+| 4 | 명세에 없음: 교환의 이름 확인과 행 쓰기 사이에 다른 `rcm token add` 가 같은 이름을 쓰면 409 `name_taken` 이고 창은 열린 채 남는다(코드를 태우지 않는다). |
+| 5 | 명세에 없음: `GET /pair` 는 열린 창과 닫힌 채 남은 창을 `opened_at` 오래된 순으로 준다. |
+| 6 | §4.7 의 라우터 가지 다시 세기: M5t-a · M5t-b 가 더한 가지 12개(`/jobs/1/release-hold`, `/jobs/1/keep`, `/jobs/1/artifacts/ack`, `/jobs/1/priority`, `/jobs/1/artifacts/archive`, `/jobs/1/tree/manifest`, `/worker/jobs/1/log`, `/worker/jobs/1/artifacts`, `/worker/jobs/1/tree`, `/api/repos/app/release/versions`, `/api/repos/app/release/versions/1`, `/api/repos/app/release/versions/1/listing`)를 익명 쓰기 시험의 탐침 목록(`tests/test_pairing_server.py` `EXTRA_BRANCHES`)에 넣었다. 받는 집합은 none · basic 모두 §4.7 표와 같다. |
+| 7 | 명세와 다름: 창 잠금은 「창마다 하나」 대신 모든 창에 하나다. 동작은 같다(동시 교환 16 → 200 하나). 창을 열 때의 scrypt 는 P6-1 에서 잠금 밖으로 옮겼다(`test_pi47_d`). 같은 kind 창이 이미 열려 409 가 나는 열기도 scrypt 를 한 번 쓴다. |
+| 8 | 명세와 다름(P5 G2): 교환은 답에 실을 값(`presets_count` · `pair_secret` · `server_nonce`)을 토큰 행을 쓰기 전에 만들고, 창은 행이 생긴 뒤에야 `used` 가 된다. 커밋 뒤 예외로 코드만 태우는 일이 없다. |
+| 9 | 명세에 없음(P5 G4): 짝 토큰의 거절 MAC 을 계산하지 못하면 서버 로그에 `pair: no pair_reject_mac on a <status> answer (<exception name>)` 한 줄을 남긴다. 답은 그대로 MAC 없이 간다. 예외 문구는 토큰 · 경로 · DB 값을 실을 수 있어 이름만 싣는다. |
+| 10 | §7.5 에 없는 변이 여섯(P5 GAP 잠금): `pair-name-race-burns-code`, `pair-exchange-burns-code-before-commit`, `pair-cancel-without-lock`, `reject-mac-failure-not-logged`, `pair-key-temp-left-on-write-error`, `pair-token-info-kind-dropped`. |
+| 11 | 남은 것: `pair.key` 거절 문구가 가리키는 `rcm token list` 의 「paired from」 열은 PR4 가 낸다. 같은 마일스톤 출시 전에 생긴다. |
+| 12 | 남은 것(후속 후보): 디스크가 가득 차 키를 못 쓰면 `rcm serve` 는 `cannot start server: No space left on device` 만 내고 `pair.key` 를 말하지 않는다. |
+
+### PR2 토큰에 묶인 풀 · 등록 증명 · spec 풀 거르기 (#295)
+
+PR #295 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운드(batch-1~3 · P6-1)에서 적은 것을 옮겼다.
+
+| # | 명세와 다름 / 명세에 없음 |
+|---|---|
+| 1 | 명세와 다름: 거르기 규칙 `spec_presets_for_pool(pool)` 은 명세대로 하나다. 어느 풀인지 고르는 순서(`tokens.pool` → `workers` 행의 풀 → 질의 `?pool=` → `default`)는 `capabilities.py` 의 `spec_pool_for(token, query_pool)` 에 따로 두었다. `worker_spec()` 은 `pool` 인자를 받고 `worker_spec_for(token, query_pool=None)` 이 풀을 정한다. |
+| 2 | 명세에 없음: 질의 `pool` 이 이름 꼴(`_NAME_RE`)에 맞지 않으면 400 `pool must be a name (letters, digits, . _ -)` 이다. 묶이지도 등록하지도 않은 토큰에서만 닿는다. |
+| 3 | 명세와 다름: `server.py` 에 shared 칸(`worker_spec_for` 한 곳) 밖의 줄 둘이 더해졌다. 성공한 등록 뒤 주소를 기록하는 줄(`note_register_addr`)과 `/worker/spec` 라우트가 질의 `pool` 을 넘기는 줄이다. 다른 주소 재등록 로그는 성공한 등록 뒤에만 남는다. |
+| 4 | 명세와 다름(§5 PR 표): `WorkerClient.spec()` 이 자기 풀을 싣는 일은 PR3(`client.py`) 몫이었으나 PR2 가 최소 부분을 가져왔다. 꼴은 `WorkerClient` 의 속성 `pool: str \| None = None` 이고, 값이 있으면 `spec()` · `spec_answer()` 가 `/worker/spec?pool=<퍼센트 인코딩>` 을 묻는다. 풀을 모르는 클라이언트는 지금처럼 질의를 싣지 않는다. 이 값을 `rcm worker` · `--check` · doctor 가 채우는 일과 등록 전 doctor 시험은 PR3 에 남겼다. |
+| 5 | 받아들인 범위 정정: `pairing.py` 의 `pair_presets_count` 가 `spec_presets_for_pool` 을 부른다(§13 「PR1」 2번). 기존 시험 일곱의 기대를 명세대로 바꿨다(`tests/test_server_m5n.py` 둘 · `tests/test_local_only.py` 하나 · `tests/test_pairing_server.py` 의 `test_pi46_h_…` · `tests/test_doctor_cli.py` 셋). 빠져야 할 프리셋이 응답에 없다는 단언을 더했고, 단언을 뺀 것은 없다. |
+| 6 | §7.5 에 없는 변이 다섯: `worker-spec-pool-query-dropped`(클라이언트가 풀 질의를 뺌), `spec-bound-pool-follows-query` · `spec-query-before-registered-pool`(P5 G1, 풀 순서), `pair-challenge-burn-unlocked`(P5 G2, 16 스레드 동시 등록 시험이 잡음), `register-addr-first-compared`(P5 G3). §7.5 의 PR2 일곱과 합쳐 열둘이다. |
+| 7 | 문서에 더한 한계(P5 G3): 다른 주소 재등록 로그의 기억은 메모리라 서버 재시작 뒤 첫 등록은 비교 없이 지나간다. 감지 보조일 뿐이고 펜싱 · 폐기는 그대로다. |
+| 8 | 남은 것: `PAIR_PROOF_REQUIRED` 의 안내가 가리키는 `rcm setup --role worker --pair` 는 PR4 가 낸다. |

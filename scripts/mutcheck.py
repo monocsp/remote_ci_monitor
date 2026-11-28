@@ -6,6 +6,19 @@
 못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5t-c PR1 — `pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
+     거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
+     `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
+  M5t-c PR2 — 열둘: `register-*` 여섯(`register-pool-check-skipped` · `register-proof-skipped` ·
+     `register-proof-unbound-session` · `register-challenge-mac-skipped` ·
+     `register-challenge-burned-before-mac` · `register-addr-first-compared`), `spec-*` 셋
+     (`spec-null-pool-unfiltered` · `spec-bound-pool-follows-query` ·
+     `spec-query-before-registered-pool`), `pair-challenge-reusable` ·
+     `pair-challenge-burn-unlocked`, `worker-spec-pool-query-dropped`: 등록 증명 · 쓴 챌린지(동시
+     등록 포함) · 묶인 풀 검사 · `/worker/spec` 풀 거르기와 그 순서 · 클라이언트의 `?pool=` ·
+     재시작 뒤 첫 등록의 주소 줄을 하나씩 깬다(`remote_workers.py` · `server.py` ·
+     `capabilities.py` · `pairing.py` · `core/pairing.py` · `client.py`,
+     `docs/m5tc-workplan.md` §7 「변이」 · P6-1 GAP G1~G3 · `tests/test_pairing_pool.py`)
   WW (Windows · WSL 안내) — `ww1-native-windows-not-refused`: 네이티브 Windows 에서 traceback
      으로 죽음 · `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때 `--server` 길을
      말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
@@ -8941,6 +8954,625 @@ MUTANTS = (
         tests=(
             "tests/test_live_proc.py::"
             "test_b8_4_a_test_folder_that_cannot_be_removed_fails_the_test",
+        ),
+    ),
+    # ── M5t-c PR1 — 서버 신원 · 짝짓기 창 · 거절 MAC(docs/m5tc-workplan.md §7 「변이」) ──
+    Mutant(
+        # hello 검증이 mac 비교 없이 참 — 위장 서버의 hello 를 머신이
+        # 믿는다(PI5 · PI33)
+        name="pair-hello-mac-not-checked",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=("    return hmac.compare_digest(mac, hello_mac(k, pair_id, nonce, dialed, c))\n"),
+        new="    return True\n",
+        tests=(
+            "tests/test_pairing_wire.py::"
+            "test_pi5_a_response_computed_for_another_dialed_or_an_old_nonce_does_not_verify",
+            "tests/test_pairing_wire.py::test_pi33_hello_mac_covers_the_challenge",
+            "tests/test_pairing_server.py::"
+            "test_pi5_b_c_the_mac_binds_the_real_dialed_and_the_nonce",
+        ),
+    ),
+    Mutant(
+        # hello nonce 를 상수로 — 엿들은 응답을 다음 접속에 재생할 수
+        # 있다(PI5 c)
+        name="pair-hello-fixed-nonce",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    return secrets.token_hex(32)  # mutcheck: pair-hello-fixed-nonce\n",
+        new='    return "0" * 64\n',
+        tests=("tests/test_pairing_server.py::test_pi5_c_the_nonce_generator_never_repeats",),
+    ),
+    Mutant(
+        # 서버가 dialed 를 자기 주소 집합과 대조하지 않음 — 다른 IP 의 중계가
+        # 통과한다(PI5 a · PI22)
+        name="pair-hello-dialed-check-skipped",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        if dialed not in own:  # mutcheck: pair-hello-dialed-check-skipped\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi5_a_a_relayed_hello_naming_another_address_is_421_without_mac",
+            "tests/test_pairing_server.py::test_pi22_f_a_tls_proxy_public_url_matches_https_443",
+        ),
+    ),
+    Mutant(
+        # hello MAC 에서 챌린지를 뺌 — 중계가 챌린지를 바꿔치기해도
+        # 모른다(V1-13 · PI33)
+        name="pair-hello-challenge-unbound",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return pair_mac(k, LABEL_HELLO, pair_id, nonce, dialed, challenge)\n",
+        new="    return pair_mac(k, LABEL_HELLO, pair_id, nonce, dialed)\n",
+        tests=("tests/test_pairing_wire.py::test_pi33_hello_mac_covers_the_challenge",),
+    ),
+    Mutant(
+        # 성공한 교환이 창을 닫지 않음 — 한 코드로 토큰이 여럿 나온다(PI8)
+        name="pair-code-reusable",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            '            win.state, win.closed_at = "used", now  # mutcheck: pair-code-reusable\n'
+        ),
+        new="            win.closed_at = now\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_a_sixteen_concurrent_exchanges_issue_exactly_one_token",
+            "tests/test_pairing_server.py::"
+            "test_pi10_every_failure_is_the_same_404_and_bad_shapes_the_same_400",
+        ),
+    ),
+    Mutant(
+        # 증명이 맞는 아무 열린 창으로 본문 kind 대로 발급 — worker 코드로
+        # client 토큰(PI7 · T7)
+        name="pair-exchange-trusts-body-kind",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            win = windows.open_of(kind)  # mutcheck:"
+            " pair-exchange-trusts-body-kind\n"
+            "            proof_kind = kind\n"
+        ),
+        new=(
+            "            win = next((w for w in windows.windows if w.state =="
+            ' "open"), None)\n'
+            "            proof_kind = win.kind if win is not None else kind\n"
+        ),
+        tests=("tests/test_pairing_server.py::test_pi7_a_worker_code_cannot_mint_another_kind",),
+    ),
+    Mutant(
+        # 틀린 증명을 세지 않음 — 온라인 추측에 한도가 없다(PI9 · 288)
+        name="pair-wrong-code-not-counted",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("                win.failures += 1  # mutcheck: pair-wrong-code-not-counted\n"),
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi9_five_wrong_proofs_close_the_window_from_any_source",
+        ),
+    ),
+    Mutant(
+        # 증명 비교가 compare_digest 가 아니라 == — 시간 차로 증명이
+        # 샌다(PI9 spy)
+        name="pair-code-compare-not-constant-time",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            matched = hmac.compare_digest(proof, want)\n",
+        new="            matched = proof == want\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi9_five_wrong_proofs_close_the_window_from_any_source",
+        ),
+    ),
+    Mutant(
+        # POST /pair 의 require_admin 을 지움 — 익명이 창을
+        # 연다(PI20 · PI47)
+        name="pair-open-without-admin",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                t = self.app.require_admin(self._token())  # mutcheck:"
+            " pair-open-without-admin\n"
+        ),
+        new="                t = self._token()\n",
+        # PI20 의 탐침 시험은 PLAN.md 를 읽는다 — 변이 사본에는 docs 가 없어 관리 라우트 시험만 건다
+        tests=("tests/test_pairing_server.py::test_pi47_admin_routes_need_an_admin_token",),
+    ),
+    Mutant(
+        # 교환 로그 줄에 토큰을 넣음 — 서버 로그에 비밀이 남는다(PI17)
+        name="pair-secret-logged",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        self.log(line)  # mutcheck: pair-secret-logged\n",
+        new='        self.log(f"{line} token {token}")\n',
+        tests=("tests/test_pairing_server.py::test_pi17_no_secret_in_logs_lists_or_status",),
+    ),
+    Mutant(
+        # 키가 없으면 살아 있는 짝 토큰이 있어도 새로 만듦 — 짝지은 머신이 모두 신원을
+        # 잃는다(PI35 a · 306)
+        name="pair-key-silently-regenerated",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    if active:  # mutcheck: pair-key-silently-regenerated\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_a_missing_key_with_active_paired_tokens_refuses_to_start",
+            "tests/test_pairing_server.py::"
+            "test_pi18_a_data_dir_with_only_the_db_copy_refuses_to_start",
+        ),
+    ),
+    Mutant(
+        # 임시 파일 + link 대신 pair.key 에 바로 씀 — 동시에 읽는 쪽이
+        # 0바이트 키를 본다(PI35 c)
+        name="pair-key-written-in-place",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    tmp = data_dir / tmp_name  # mutcheck: pair-key-written-in-place\n",
+        new="    tmp = final\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_c_concurrent_creation_reads_one_whole_key_and_leaves_no_temp_file",
+        ),
+    ),
+    Mutant(
+        # link 의 다른 OSError 에서 os.replace 로 물러섬 — 두 서버가
+        # 다른 키를 쥔다(PI35 e · F59)
+        name="pair-key-link-falls-back-to-rename",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        _unlink_quietly(tmp)  # mutcheck: pair-key-link-falls-back-to-rename\n"),
+        new=("        os.replace(tmp, final)\n        return read_pair_key(final)\n"),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_e_a_filesystem_without_hard_links_refuses_and_never_renames",
+        ),
+    ),
+    Mutant(
+        # 키 읽기의 모드 검사를 지움 — 0644 키로 뜬다(PI35 d · PI17)
+        name="pair-key-mode-not-checked",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        if mode & 0o077:  # mutcheck: pair-key-mode-not-checked\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_d_a_wrong_key_file_refuses_without_printing_the_value",
+            "tests/test_pairing_server.py::test_pi17_rcm_serve_refuses_a_0644_key",
+        ),
+    ),
+    Mutant(
+        # pair_code_key 가 scrypt 대신 SHA256 — 엿본 증명으로
+        # 오프라인 추측이 싸다(PI33 · 319 a)
+        name="pair-code-key-unstretched",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return hashlib.scrypt(\n",
+        new=(
+            '    return hashlib.sha256(code.encode("ascii")).digest()\n    return hashlib.scrypt(\n'
+        ),
+        tests=("tests/test_pairing_wire.py::test_pi33_pair_code_key_is_scrypt_and_not_sha256",),
+    ),
+    Mutant(
+        # 교환의 형식 검사를 지움 — 홀로 선 서러게이트 · 숫자 host_name 이
+        # 500(PI40 · V2-5)
+        name="pair-exchange-shape-not-checked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        if not cp.exchange_request_ok(body):  # mutcheck:"
+            " pair-exchange-shape-not-checked\n"
+        ),
+        new="        if not isinstance(body, dict):\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi40_malformed_anonymous_bodies_are_fixed_400s_whether_or_not_a_window_is_open",
+        ),
+    ),
+    Mutant(
+        # GET /pair 보존을 opened_at 기준으로 — 막 끝난 60분 창이
+        # 목록에서 사라진다(PI11 · V2-10)
+        name="pair-list-keeps-by-opened-at",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            and w.closed_at >= keep_from  # mutcheck: pair-list-keeps-by-opened-at\n"
+        ),
+        new="            and w.opened_at >= keep_from\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi11_closed_windows_stay_listed_for_an_hour_from_closed_at",
+        ),
+    ),
+    Mutant(
+        # 로그 · 목록에 host_name 원문을 씀 — 줄바꿈이 로그 줄을
+        # 만든다(PI12 · V2-14)
+        name="pair-label-not-cleaned",
+        path="src/remote_ci_monitor/pairing.py",
+        old='        shown = label or "—"  # mutcheck: pair-label-not-cleaned\n',
+        new='        shown = host_name or "—"\n',
+        tests=("tests/test_pairing_server.py::test_pi12_names_come_from_the_cleaned_host_name",),
+    ),
+    Mutant(
+        # --replace 를 폐기 + 바꾸기 두 문장으로 — 두 토큰이 함께 무효인
+        # 순간이 생긴다(PI19 b · 293)
+        name="pair-replace-two-statements",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            cur = conn.execute(\n"
+            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            ' paired_host=?, paired_addr=?, "\n'
+        ),
+        new=(
+            '            conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
+            " (_ts(now), name))\n"
+            "            cur = conn.execute(\n"
+            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            ' paired_host=?, paired_addr=?, "\n'
+        ),
+        tests=("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
+    ),
+    Mutant(
+        # 폐기된 짝 토큰의 401 에 MAC 을 달지 않음(verify_token 으로만
+        # 찾음) — 폐기를 워커가 모른다(PI46 a · F65)
+        name="reject-mac-missing-on-revoked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        pair_id = self.store.token_pair_id(secret)  # mutcheck:"
+            " reject-mac-missing-on-revoked\n"
+        ),
+        new=(
+            "        info = self.store.verify_token(secret)\n"
+            "        pair_id = info.pair_id if info is not None else None\n"
+        ),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+        ),
+    ),
+    Mutant(
+        # 서버의 거절 MAC 에서 nonce 를 뺌 — 옛 거절을 재생할 수 있다(PI46
+        # · 340)
+        name="reject-mac-unbound-nonce",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        bound = nonce  # mutcheck: reject-mac-unbound-nonce\n",
+        new='        bound = ""\n',
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+            "tests/test_pairing_server.py::"
+            "test_pi46_e_register_rejects_get_a_mac_only_for_the_listed_codes",
+        ),
+    ),
+    Mutant(
+        # pair 라우트 파싱이 JSONDecodeError 만 잡음 — 1 KiB 안의
+        # 깊이 초과가 500(PI40 · M8)
+        name="pair-body-recursion-500",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    except (ValueError, RecursionError) as e:\n",
+        new="    except json.JSONDecodeError as e:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi40_malformed_anonymous_bodies_are_fixed_400s_whether_or_not_a_window_is_open",
+            "tests/test_pairing_wire.py::"
+            "test_pi40_shape_check_refuses_every_malformed_exchange_body",
+        ),
+    ),
+    Mutant(
+        # POST /pair 가 모르는 키를 받음 — 오타가 조용히 기본값으로
+        # 연다(PI47 · V2-2)
+        name="pair-admin-unknown-key-accepted",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        if unknown:  # mutcheck: pair-admin-unknown-key-accepted\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::test_pi47_a_bad_admin_bodies_are_400_and_open_nothing",
+        ),
+    ),
+    Mutant(
+        # scrypt 없는 서버가 POST /pair 에서 500 — 501
+        # pair_unsupported 대신 AttributeError(PI50 ·
+        # F69)
+        name="pair-unsupported-crashes",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        if not cp.scrypt_available():  # mutcheck: pair-unsupported-crashes\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi50_a_without_scrypt_post_pair_is_501_and_hello_still_works",
+        ),
+    ),
+    Mutant(
+        # _send_error 가 401 에만 MAC 을 담 — 등록 403 · 409 와
+        # 펜싱이 검증되지 않는다(PI46 e · h · 343)
+        name="reject-mac-register-omitted",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    listed = (  # mutcheck: reject-mac-register-omitted\n",
+        new="    listed = False and (\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_e_register_rejects_get_a_mac_only_for_the_listed_codes",
+            "tests/test_pairing_server.py::"
+            "test_pi46_h_fenced_and_protocol_409s_of_a_paired_token_carry_a_mac",
+        ),
+    ),
+    Mutant(
+        # 서버와 verify_pair_reject 가 거절 MAC 에서 본문 sha256
+        # 을 뺌 — 경로 위에서 바꾼 등록 본문의 거절이 검증된다(PI46 · 342)
+        name="reject-mac-ignores-body",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=(
+            "        k, LABEL_REJECT, method, canonical_path, str(int(status)),"
+            " code, reason, nonce, body_hash\n"
+        ),
+        new=(
+            "        k, LABEL_REJECT, method, canonical_path, str(int(status)),"
+            " code, reason, nonce\n"
+        ),
+        tests=(
+            "tests/test_pairing_wire.py::test_pi46_verify_pair_reject_binds_nonce_body_and_key",
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+        ),
+    ),
+    Mutant(
+        # 끝까지 읽지 못한 본문(크다 · chunked)이나 Content-Encoding
+        # 요청에도 MAC 을 담(PI46 i · 342)
+        name="reject-mac-on-undrained-body",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        undrained = encoded or not self.body.complete  # mutcheck:"
+            " reject-mac-on-undrained-body\n"
+        ),
+        new="        undrained = False\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_i_undrained_chunked_or_encoded_bodies_get_no_mac",
+        ),
+    ),
+    Mutant(
+        # 교환이 답에 실을 값을 만들기 전에 창을 「쓰임」으로 — 그 계산이 실패하면 코드는 탔는데
+        # 토큰은 없다(P6 G2)
+        name="pair-exchange-burns-code-before-commit",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            count = self.pair_presets_count(pool) if pool is not None else None\n",
+        new=(
+            '            win.state, win.closed_at = "used", now\n'
+            "            count = self.pair_presets_count(pool) if pool is not None else None\n"
+        ),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_c_g2_the_answer_is_ready_before_the_token_row_is_written",
+        ),
+    ),
+    Mutant(
+        # 교환의 TokenNameTaken 가지가 없음 — 이름 확인과 행 쓰기 사이에 rcm token add 가 같은
+        # 이름을 쓰면 503 pair_failed 가지가 창을 닫아 코드를 태운다(P6 G1)
+        name="pair-name-race-burns-code",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            except TokenNameTaken as e:  # mutcheck: pair-name-race-burns-code\n",
+        new="            except () as e:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi12_c_g1_a_name_taken_between_the_check_and_the_write_keeps_the_code",
+        ),
+    ),
+    Mutant(
+        # 취소가 창 잠금을 잡지 않음 — 교환이 증명을 맞춘 뒤 행을 쓰기 전에 취소가 끼면 둘 다
+        # 200 이고 취소된 창으로 토큰이 나간다(P6 G3)
+        name="pair-cancel-without-lock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        with windows.lock:  # mutcheck: pair-cancel-without-lock\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_d_g3_cancel_and_exchange_are_serialised_by_one_lock",
+        ),
+    ),
+    Mutant(
+        # 거절 MAC 계산이 실패해도 로그가 없음 — MAC 만 조용히 빠져 아무도 이유를 모른다(P6 G4)
+        name="reject-mac-failure-not-logged",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            self.app.log(f"pair: no pair_reject_mac on a {e.status} answer'
+            ' ({name})")\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_k_g4_a_reject_mac_that_cannot_be_computed_is_logged_by_exception_name",
+        ),
+    ),
+    Mutant(
+        # 키 임시 파일에 쓰다 실패하면 그 파일을 남김 — 디스크가 가득 찬 기동마다 반쯤 쓴
+        # pair.key.tmp-* 가 쌓인다(P6 G5)
+        name="pair-key-temp-left-on-write-error",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        _unlink_quietly(tmp)  # mutcheck: pair-key-temp-left-on-write-error\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_f_g5_a_full_disk_while_writing_the_key_leaves_no_file",
+            "tests/test_pairing_server.py::"
+            "test_pi35_f_g5_rcm_serve_on_a_full_disk_exits_2_and_leaves_no_key",
+        ),
+    ),
+    Mutant(
+        # 모든 토큰 읽기가 함께 쓰는 _token_info 가 kind 를 버림 — worker 토큰이 client 로 보여
+        # 보관함 삭제 같은 길의 거절 문장 · 판단이 바뀐다(P6 G6 · PI27)
+        name="pair-token-info-kind-dropped",
+        path="src/remote_ci_monitor/store.py",
+        old='            kind=row["kind"] or TOKEN_CLIENT,\n',
+        new="            kind=TOKEN_CLIENT,\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi27_g6_events_shelf_and_driver_tokens_keep_their_shape",
+        ),
+    ),
+    Mutant(
+        # 등록의 풀 검사를 지움 — 풀 X 에 묶인 토큰이 다른 풀로 등록해 그 풀의 잡을 받는다
+        # (M5t-c §4.5 · 결정 294 · PI13)
+        name="register-pool-check-skipped",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        if bound is not None and pool != bound:"
+            "  # mutcheck: register-pool-check-skipped\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi13_a_b_a_bound_token_registering_another_pool_is_409_and_changes_nothing",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # `tokens.pool` 이 NULL 인 옛 토큰에는 `/worker/spec` 을 거르지 않음 — 다른 풀 프리셋의
+        # env 와 `local_only` 프리셋까지 나간다(M5t-c §4.5 「거르지 않은 전체를 주는 길은 없다」,
+        # N2 · PI16 · PI14)
+        name="spec-null-pool-unfiltered",
+        path="src/remote_ci_monitor/server.py",
+        old="        return self.worker_spec(pool)\n",
+        new=(
+            "        if token.pool is None:\n"
+            "            self.spec_presets_for_pool = lambda _pool: list(self.config.presets)\n"
+            "        return self.worker_spec(pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+        ),
+    ),
+    Mutant(
+        # 짝지은 토큰의 등록 증명 검사를 지움 — 샌 토큰만으로 정당한 워커를 펜싱한다
+        # (M5t-c §4.2 「등록 증명」 · 결정 287 · PI23)
+        name="register-proof-skipped",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        if token.pair_id is not None:  # mutcheck: register-proof-skipped\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # 쓴 챌린지 집합을 지움 — 엿본 등록 요청을 120초 안에 다시 보내면 통과한다(⑤, PI23)
+        name="pair-challenge-reusable",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            if challenge in self._seen:\n                return False\n",
+        new="            if False:\n                return False\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # 증명 MAC 에서 세션 id 를 뺌 — 엿본 증명을 다른 세션 id 로 쓸 수 있다(F31 · PI23).
+        # 시험은 증명을 독립 구현으로 만들므로 정당한 등록부터 거절된다
+        name="register-proof-unbound-session",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge, worker_session_id)\n",
+        new="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge)\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+        ),
+    ),
+    Mutant(
+        # 챌린지 MAC 검사(토큰의 pair_id)를 건너뜀 — 다른 pair_id 의 챌린지 · 지어낸 챌린지가
+        # 통과한다(②, 313 · PI23)
+        name="register-challenge-mac-skipped",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=(
+            "    if not hmac.compare_digest("
+            "mac, pair_mac(key, LABEL_CHALLENGE, pair_id, str(t), r)):\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+        ),
+    ),
+    Mutant(
+        # 증명 MAC 검사 전에 챌린지를 쓴 집합에 넣음 — 엿본 챌린지에 틀린 MAC 을 실은 요청이
+        # 정당한 워커의 챌린지를 태운다(⑥ · V2-6 · PI23 g)
+        name="register-challenge-burned-before-mac",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        verdict = cp.register_proof_verdict(\n"
+            "            self.pair_key, token_pair_id, challenge, mac, worker_session_id, at\n"
+            "        )\n"
+        ),
+        new=(
+            "        t0 = cp.challenge_time(challenge)\n"
+            "        if t0 is not None and not self._pair_challenges.burn(challenge, t0, at):\n"
+            '            return "reused"\n'
+            "        verdict = cp.register_proof_verdict(\n"
+            "            self.pair_key, token_pair_id, challenge, mac, worker_session_id, at\n"
+            "        )\n"
+            "        if verdict is None:\n"
+            "            return None\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+        ),
+    ),
+    Mutant(
+        # `WorkerClient` 가 `/worker/spec` 에 자기 풀을 싣지 않음 — 등록 전 기본 풀이 아닌 워커가
+        # `default` 의 프리셋으로 판정한다(M5t-c §4.5 「질의 `pool`」 · PI16 b)
+        name="worker-spec-pool-query-dropped",
+        path="src/remote_ci_monitor/client.py",
+        old='        if self.pool is None:\n            return "/worker/spec"\n',
+        new='        if True:\n            return "/worker/spec"\n',
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_the_worker_client_sends_its_own_pool_before_registering",
+        ),
+    ),
+    # ── M5t-c PR2 · P6-1(엣지 감사 GAP G1~G3) ──
+    Mutant(
+        # 묶인 토큰이 질의 `?pool=` 을 따름 — 풀 X 에 묶인 토큰이 다른 풀 프리셋의 env 를 읽는다
+        # (M5t-c §4.5 「묶인 토큰은 질의를 보지 않는다」 · 결정 294 · P6 G1)
+        name="spec-bound-pool-follows-query",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if token.pool is not None:\n            return str(token.pool)\n",
+        new=(
+            "        if token.pool is not None and query_pool is None:\n"
+            "            return str(token.pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+        ),
+    ),
+    Mutant(
+        # 등록한 워커의 풀보다 질의가 먼저 옴 — 등록한 묶이지 않은 토큰이 질의로 다른 풀을 읽는다
+        # (M5t-c §4.5 「등록한 뒤에는 그 풀」 · P6 G1)
+        name="spec-query-before-registered-pool",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if row is not None:\n            return str(row.pool)\n",
+        new=(
+            "        if row is not None and query_pool is None:\n            return str(row.pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+        ),
+    ),
+    Mutant(
+        # 쓴 챌린지 집합의 검사와 넣기가 잠금 밖이고 그 사이에 틈이 있음 — 같은 증명을 한꺼번에
+        # 보낸 등록 여럿이 모두 통과한다(⑤ · P6 G2)
+        name="pair-challenge-burn-unlocked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        with self.lock:\n"
+            "            floor = now - cp.PAIR_CHALLENGE_SECONDS"
+            " - cp.PAIR_CHALLENGE_FUTURE_SECONDS\n"
+            "            for c in [c for c, seen_t in self._seen.items() if seen_t < floor]:\n"
+            "                del self._seen[c]\n"
+            "            if challenge in self._seen:\n"
+            "                return False\n"
+            "            self._seen[challenge] = t\n"
+        ),
+        new=(
+            "        if True:\n"
+            "            if challenge in self._seen:\n"
+            "                return False\n"
+            "            threading.Event().wait(0.2)\n"
+            "            self._seen[challenge] = t\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_g2_one_proof_sent_many_times_at_once_registers_once",
+        ),
+    ),
+    Mutant(
+        # 재시작 뒤 첫 등록이 없는 앞 주소와 비교됨 — 주소 기억이 메모리뿐인 지금 동작(첫 등록은 줄
+        # 없음)이 깨진다(M5t-c T6 · P6 G3)
+        name="register-addr-first-compared",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="            before = self._register_addrs.get(name)\n",
+        new='            before = self._register_addrs.get(name, "")\n',
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
         ),
     ),
 )
