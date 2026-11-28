@@ -11351,6 +11351,99 @@ MUTANTS = (
         tests=("chunk::tests::rw9_chunks_match_the_vector",),
         runner="cargo",
     ),
+    # ── M5u PR3 P2-2 — 계획 ↔ 시험 대조가 찾은 빈 곳(§7 RW1 · RW2 (b) · RW8 (c), §7.2) ──
+    Mutant(
+        # RW1 — 기록된 `start` 는 맞는데 지금의 `ps` 가 시작 시각을 못 읽으면 기록을 그대로 믿는다:
+        # 「모름」이 「같은 프로세스」가 되어 산 그룹에 신호가 간다
+        name="rs-orphan-ps-failure-same-process",
+        path="rust/rcmw/src/session.rs",
+        old="    let now = start_of(pgid); // mutcheck: rs-orphan-ps-failure-same-process",
+        new="    let now = start_of(pgid).or_else(|| recorded.as_str().map(str::to_string));",
+        tests=("session::tests::rl31_a_live_group_whose_start_ps_cannot_read_is_unknown",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW1 — SIGTERM 을 무시하는 고아 그룹에 grace 뒤 SIGKILL 을 보내지 않는다: 그룹이 남아
+        # 「모름」이 되고 홀드가 풀리지 않는다
+        name="rs-orphan-term-ignoring-group-left",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "        unsafe { libc::killpg(pg, libc::SIGKILL) };"
+            " // mutcheck: rs-orphan-term-ignoring-group-left"
+        ),
+        new="",
+        tests=("session::tests::rl15_a_group_that_ignores_sigterm_gets_sigkill_after_the_grace",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW8 (c) — 펌프가 조각을 기다리며 막힌다: 개행 없는 출력 뒤 멈춘 잡은 EOF 전까지 점검을
+        # 받지 않아 시한이 지나도 끝나지 않는다
+        name="rs-runner-pump-blocks-on-read",
+        path="rust/rcmw/src/runner.rs",
+        old="        let data = match chunks.recv_timeout(poll) {",
+        new=(
+            "        let _ = poll;\n"
+            "        let data = match chunks.recv()"
+            ".map_err(|_| mpsc::RecvTimeoutError::Disconnected) {"
+        ),
+        tests=(
+            "runner::tests::rw8_c_a_job_stuck_after_output_without_a_newline_times_out_and_keeps_the_partial_line",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW2 (b) — `stream.log` 의 fd 가 close-on-exec 가 아니다: 잡 프로세스와 그 자손이 스풀을
+        # 쥔 채 남는다
+        name="rs-stream-log-fd-inherited",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            "                        OpenOptions::new().create(true).append(true)"
+            ".open(folder.join(STREAM_FILE))?, // mutcheck: rs-stream-log-fd-inherited"
+        ),
+        new=(
+            "                        { let f = OpenOptions::new().create(true).append(true)"
+            ".open(folder.join(STREAM_FILE))?;"
+            " unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) }; f },"
+        ),
+        tests=("outbox::tests::rw2_b_the_stream_log_fd_is_close_on_exec",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW2 (b) — `outbox.json` · 세션 파일을 쓰는 임시 파일의 fd 가 close-on-exec 가 아니다
+        name="rs-outbox-json-fd-inherited",
+        path="rust/rcmw/src/outbox.rs",
+        old="    File::create(path) // mutcheck: rs-outbox-json-fd-inherited",
+        new=(
+            "    let f = File::create(path)?;\n"
+            "    unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) };\n"
+            "    Ok(f)"
+        ),
+        tests=("outbox::tests::rw2_b_the_outbox_json_fd_is_close_on_exec",),
+        runner="cargo",
+    ),
+    Mutant(
+        # §7.2 — 러너의 rw6_ cargo 시험 하나가 조용히 빠진다(`#[ignore]`). 래퍼의 기대 수가 실제보다
+        # 적으면 지나간다(옛 기대 수 11, 시험 12)
+        name="rs-runner-cargo-test-dropped",
+        path="rust/rcmw/src/runner.rs",
+        old="    #[test]\n    fn rw6_a_refused_spawning_starts_nothing() {",
+        new="    #[test]\n    #[ignore]\n    fn rw6_a_refused_spawning_starts_nothing() {",
+        tests=(
+            "tests/test_rust_runner_m5u.py::test_rw6_the_runner_side_of_the_supervisor_is_pythons",
+        ),
+    ),
+    Mutant(
+        # §7.2 — 세션 시험 하나가 이름이 바뀌어 다른 접두어로 옮겨 간다: rl31_ 은 하나 모자라고
+        # rl15_ 는 하나 넘친다. 합만 세는 래퍼는 지나간다
+        name="rs-session-cargo-test-dropped",
+        path="rust/rcmw/src/session.rs",
+        old="    fn rl31_a_leaderless_group_is_unknown_and_left_alone() {",
+        new="    fn rl15_a_leaderless_group_is_unknown_and_left_alone() {",
+        tests=(
+            "tests/test_rust_session_m5u.py::"
+            "test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process",
+        ),
+    ),
 )
 
 
