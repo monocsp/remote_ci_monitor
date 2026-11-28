@@ -1,9 +1,9 @@
 {
  "about": "the worker's answer table: _JobSender._refused for report steps, RemoteWorker.register for the start, WorkerClient for 3xx (Python follows, F55; Rust does not, Q11 (a) + (a1))",
  "source": [
-  "src/remote_ci_monitor/remote_worker.py:873-940",
-  "src/remote_ci_monitor/remote_worker.py:2083-2120",
-  "src/remote_ci_monitor/client.py:98-99"
+  "src/remote_ci_monitor/remote_worker.py:1007-1094",
+  "src/remote_ci_monitor/remote_worker.py:2647-2696",
+  "src/remote_ci_monitor/client.py:688-707"
  ],
  "cases": [
   {

@@ -1,7 +1,7 @@
 {
  "about": "RemoteWorker._result_outcome — the runner's result to (outcome, summary, summary_code, summary_args)",
  "source": [
-  "src/remote_ci_monitor/remote_worker.py:2779-2790"
+  "src/remote_ci_monitor/remote_worker.py:3392-3403"
  ],
  "cases": [
   {

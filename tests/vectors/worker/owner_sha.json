@@ -1,7 +1,7 @@
 {
  "about": "remote_worker.owner_of — sha256('<server, stripped, trailing / removed>\\n<server_name>') and the token name",
  "source": [
-  "src/remote_ci_monitor/remote_worker.py:1214-1219"
+  "src/remote_ci_monitor/remote_worker.py:1368-1373"
  ],
  "cases": [
   {

@@ -1,11 +1,11 @@
 {
  "about": "worker constants the Rust worker must share (name, module, value)",
  "source": [
-  "src/remote_ci_monitor/remote_worker.py:73-191",
+  "src/remote_ci_monitor/remote_worker.py:86-325",
   "src/remote_ci_monitor/runner.py:38-41",
   "src/remote_ci_monitor/runner.py:137-147",
   "src/remote_ci_monitor/runner.py:349-354",
-  "src/remote_ci_monitor/client.py:62"
+  "src/remote_ci_monitor/client.py:68"
  ],
  "cases": [
   {

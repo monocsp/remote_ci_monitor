@@ -246,8 +246,13 @@ class _FakeProc:
         self.calls: list[str] = []
         self.lines: list[str] = []
         self.fenced = threading.Event()
+        # 짝짓지 않은 워커다. Rust 가 대조하는 쪽은 이쪽뿐이다(M5u 결정 379 · 390).
+        # M5t-c PR3 의 짝짓기 판정(`_pair_refused_running` · `_is_fenced`)은
+        # `pair` 가 None 이면 오늘의 표 그대로다
+        self.pair = None
 
-    _is_fenced = staticmethod(rw.RemoteWorker._is_fenced)
+    _is_fenced = rw.RemoteWorker._is_fenced
+    _pair_refused_running = rw.RemoteWorker._pair_refused_running
 
     def _on_fenced(self, what: str) -> None:
         self.calls.append("on_fenced")

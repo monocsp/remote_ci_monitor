@@ -1,7 +1,7 @@
 {
  "about": "_JobSender._chunk — from acked, up to LOG_BATCH_BYTES, cut after the last newline; a line longer than the batch goes whole up to LOG_PIECE_MAX_BYTES; a tail without newline only when final",
  "source": [
-  "src/remote_ci_monitor/remote_worker.py:588-613"
+  "src/remote_ci_monitor/remote_worker.py:722-747"
  ],
  "cases": [
   {
