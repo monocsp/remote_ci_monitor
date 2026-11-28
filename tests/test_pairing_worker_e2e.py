@@ -524,6 +524,75 @@ def test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves(tmp_pa
         h.w.pair.stop()
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (409, {"error": "fenced", "code": "session_fenced"}, "fenced"),
+        (401, {"error": "invalid or revoked token"}, "token_rejected"),
+    ],
+    ids=["J12'", "J6'"],
+)
+def test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result(
+    tmp_path, coord, monkeypatch, refusal
+):
+    """P3 1라운드 MED 4: 죽은 세션 D 의 보고 보내기도 J12′ · J6′ 를 지난다(343). MAC 이
+    검증되지 않은 409 `session_fenced` · 401 이 D 의 끝난 결과를 버리거나 큐를 멈추지 않는다 —
+    「확인 전」 으로 돌아가 같은 finish 를 다시 보내고, 원래 결과(성공)가 서버에 닿는다."""
+    import test_worker_outbox_m5tb as tb
+
+    monkeypatch.setattr(rw, "BACKOFF_START_SECONDS", 0.001)
+    monkeypatch.setattr(rw, "BACKOFF_MAX_SECONDS", 0.002)
+    monkeypatch.setattr(rw, "LOG_FLUSH_SECONDS", 0.01)
+    status, doc, reason = refusal
+    clock = tb.WClock()
+    fake = tb.FakeServer(clock)
+    w1 = tb.wworker(tmp_path, fake, clock)
+    w1.prepare_sessions()
+    tb.ended_queue(w1, 7, b"done\n")
+    tb.die(w1)
+    fake.pair = rc.PairGate("http://fake", coord.pair_secret)  # 짝지은 워커의 관문
+    fake.script["finish"] = [rc.ClientError(status, doc["error"], doc)]  # MAC 없음
+    w2 = tb.restart(tmp_path, fake, clock)
+    assert w2.pair is fake.pair
+    w2.send_dead_queues()
+    finishes = [c for c in fake.calls if c[0] == "finish"]
+    assert [c[3] for c in finishes] == [tb.SUCCEEDED, tb.SUCCEEDED], fake.calls
+    assert not w2.fenced.is_set() and w2.finishing is None
+    assert any("without proof from the coordinator" in line for line in w2.logs), w2.logs
+
+
+def test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering(
+    tmp_path, coord, monkeypatch
+):
+    """P3 1라운드 MED 4 의 짝: D 의 보고가 MAC 이 검증된 401(J6)을 받으면 그 큐는 디스크에 남고
+    (다음 짝지은 프로세스가 보낸다), 기동 중인 이 프로세스는 등록하지 않고 끝난다(0) — 끝내는
+    중의 토큰 0(R19)을 등록이 「연결 실패」 로 끝없이 다시 하지 않는다."""
+    import test_worker_outbox_m5tb as tb
+
+    monkeypatch.setattr(rw, "BACKOFF_START_SECONDS", 0.001)
+    monkeypatch.setattr(rw, "BACKOFF_MAX_SECONDS", 0.002)
+    monkeypatch.setattr(rw, "LOG_FLUSH_SECONDS", 0.01)
+    clock = tb.WClock()
+    fake = tb.FakeServer(clock)
+    w1 = tb.wworker(tmp_path, fake, clock)
+    w1.prepare_sessions()
+    tb.ended_queue(w1, 7, b"done\n")
+    tb.die(w1)
+    fake.pair = rc.PairGate("http://fake", coord.pair_secret)
+    proved = rc.ClientError(401, "invalid or revoked token", {"error": "invalid or revoked token"})
+    proved.reject_verified = True
+    fake.script["finish"] = [proved]
+    w2 = tb.restart(tmp_path, fake, clock)
+    w2.send_dead_queues()
+    assert w2.terminal_reason == "token_rejected"
+    with pytest.raises(rw.WorkerExit) as ei:
+        w2.register()
+    assert ei.value.code == 0
+    assert [c for c in fake.calls if c[0] == "register"] == []
+    kept = json.loads((w1._job_dir(7) / rw.OUTBOX_FILE).read_text())
+    assert kept["finish"]["outcome"] == tb.SUCCEEDED and not kept.get("done")  # 디스크에 남는다
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 다시 찾기 검증(310) · A2 — PI4 · PI41
 # ════════════════════════════════════════════════════════════════════════════

@@ -1009,10 +1009,16 @@ class _JobSender:
         proc, jid, dead = self.proc, self.job_id, self.dead
         code = e.body.get("code")
         what = f"#{jid} {step}" if dead is None else f"dead session {dead.session_id[:8]} #{jid}"
-        if dead is None and proc._pair_refused_running(e, what):
+        # 죽은 세션 D 의 큐도 같은 판정을 지난다(343) — 검증되지 않은 409 `session_fenced` 가 D 의
+        # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
+        if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
             if e.status == 401 and e.reject_verified is True:
                 self.halt.set()  # J6 — 보고는 디스크에 남긴다. 다음 짝지은 프로세스가 보낸다
                 return True
+            if dead is not None:
+                # 서버가 답한 시간이다 — D 의 등록 대기 300초가 센다(끝없이 등록을 막지 않는다)
+                self.answered = True
+                self.answered_local = False
             return False  # J6′ · J12′ — 같은 항목을 물러서며 다시
         if proc._is_fenced(e):
             if dead is None:
@@ -2538,6 +2544,13 @@ class RemoteWorker:
         return True
 
     def register(self) -> dict[str, Any]:
+        if self.finishing is not None:
+            # 끝내는 중 — 토큰 0(R19). 기동이면 끝(0, 죽은 세션의 보고가 받은 J6), 도는 중이면
+            # 레인 · 보내는 스레드의 재등록이 끝내는 중으로 빠진다. 등록이 `PairClosed` 를 「연결
+            # 실패」 로 끝없이 다시 하지 않는다
+            if self._registered:
+                raise PairFinishing(0, "")
+            raise WorkerExit(0, "")  # mutcheck: finishing-register-retries
         while True:
             proof: dict[str, str] | None = None
             if self.pair is not None:
