@@ -695,6 +695,67 @@ def test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reas
     ), h.logs
 
 
+@pytest.mark.parametrize("when", ["backoff", "hello"])
+def test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401(
+    tmp_path, rec, coord, when
+):
+    """P6 G1: 레인 1 의 claim 이 409 `not_registered` 를 받아 재등록한다. 그 등록 루프가 도는
+    동안 다른 스레드가 끝내는 중이 된다 — `backoff`: 등록이 MAC 없는 401(J6′)로 등록 재시도
+    물러섬에 있을 때 heartbeat 이 MAC 이 검증된 401(J6)을 받는다. `hello`: 등록 직전의 hello 와
+    등록 요청 사이에 끝내는 중이 되어 관문이 닫힌다(`PairClosed`). 어느 쪽이든 재등록은 끝내는
+    중을 보고 바로 끝난다(`PairFinishing`, 종료 0 의 길) — hello 를 더 보내지 않고, 닫힌 관문을
+    연결 실패로 보고 5초마다 다시 하지 않는다. 레인은 끝내는 중으로 빠지고 워커 전체를 멈추지
+    않는다(도는 잡은 끝까지 돈다, R19). 옛 길은 진짜 5초를 자므로, 그 다시 하기 줄이 나오면
+    시험이 멈춤을 켜서 매달리지 않게 한다."""
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/claim")] = lambda r, s: jbody(
+        409, {"error": "worker not registered", "code": "not_registered"}
+    )
+    hellos_at_finishing: list[int] = []
+    if when == "backoff":
+        rec.routes[("POST", "/worker/register")] = lambda r, s: jbody(
+            401, {"error": "invalid or revoked token"}
+        )
+        rec.routes[("POST", "/worker/heartbeat")] = lambda r, s: coord.reject(
+            s, 401, {"error": "invalid or revoked token"}
+        )
+        inner = h.wait
+
+        def wait(seconds: float) -> bool:
+            if h.w.finishing is None:
+                h.w.heartbeat_once()  # 다른 스레드의 검증된 J6
+                hellos_at_finishing.append(rec.paths().count("POST /pair/hello"))
+            return inner(seconds)
+
+        h.w._wait = wait
+    else:
+        hello = coord.hello_route()
+
+        def finishing_hello(r: Recorder, s: Seen):
+            ans = hello(r, s)
+            if h.w.finishing is None:
+                h.w._begin_finishing("token_rejected")  # 다른 스레드가 그 사이에 받은 J6
+                hellos_at_finishing.append(rec.paths().count("POST /pair/hello"))
+            return ans
+
+        rec.routes[("POST", "/pair/hello")] = finishing_hello
+
+    def log(line: str) -> None:
+        h.logs.append(line)
+        if line.startswith("register: "):
+            h.w.stopping.set()  # 옛 길(진짜 5초 잠)을 끊는다
+
+    h.w.log = log
+    h.w._lane_loop(1)
+    assert h.w.finishing == "token_rejected"
+    assert hellos_at_finishing, h.logs
+    assert rec.paths().count("POST /pair/hello") == hellos_at_finishing[0], rec.paths()
+    assert rec.paths().count("POST /worker/register") == (2 if when == "backoff" else 1)
+    assert not any(line.startswith("register: ") for line in h.logs), h.logs
+    assert not h.w.stopping.is_set(), h.logs
+    assert h.w.exit_code == 0
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 다시 찾기 검증(310) · A2 — PI4 · PI41
 # ════════════════════════════════════════════════════════════════════════════

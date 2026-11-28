@@ -10159,6 +10159,38 @@ MUTANTS = (
             "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
         ),
     ),
+    # ── M5t-c PR3 · P6-1(엣지 감사 GAP G1~G6 · NEEDS_RUN) ──
+    Mutant(
+        # 등록이 끝내는 중을 루프에 들어가기 전에 한 번만 본다 — 물러서는 동안 다른 스레드가 끝내는
+        # 중이 되면 재등록이 hello 를 더 보낸다(P6 G1)
+        name="register-loop-ignores-finishing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        while True:\n"
+            "            # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)"
+            "가 검증된\n"
+            "            # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). "
+            "그 뒤로는 hello 도 보내지 않는다\n"
+            "            self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing\n"
+        ),
+        new="        self._end_if_finishing()\n        while True:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+        ),
+    ),
+    Mutant(
+        # 등록이 닫힌 관문(`PairClosed`)을 연결 실패로 보고 5초마다 다시 한다(P6 G1)
+        name="register-pair-closed-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                if isinstance(e, PairClosed):"
+            "  # mutcheck: register-pair-closed-retries\n"
+        ),
+        new="                if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+        ),
+    ),
 )
 
 

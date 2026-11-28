@@ -2571,15 +2571,20 @@ class RemoteWorker:
             raise WorkerExit(0, "stopped before registering") from e
         return True
 
-    def register(self) -> dict[str, Any]:
+    def _end_if_finishing(self) -> None:
+        """끝내는 중이면 등록을 끝낸다 — 토큰 0(R19). 기동이면 끝(0, 죽은 세션의 보고가 받은 J6),
+        도는 중이면 레인 · 보내는 스레드의 재등록이 끝내는 중으로 빠진다. 등록이 `PairClosed` 를
+        「연결 실패」 로 끝없이 다시 하지 않는다."""
         if self.finishing is not None:
-            # 끝내는 중 — 토큰 0(R19). 기동이면 끝(0, 죽은 세션의 보고가 받은 J6), 도는 중이면
-            # 레인 · 보내는 스레드의 재등록이 끝내는 중으로 빠진다. 등록이 `PairClosed` 를 「연결
-            # 실패」 로 끝없이 다시 하지 않는다
             if self._registered:
                 raise PairFinishing(0, "")
             raise WorkerExit(0, "")  # mutcheck: finishing-register-retries
+
+    def register(self) -> dict[str, Any]:
         while True:
+            # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)가 검증된
+            # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). 그 뒤로는 hello 도 보내지 않는다
+            self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing
             proof: dict[str, str] | None = None
             if self.pair is not None:
                 # 등록마다 새 hello 와 그 챌린지로 증명한다(§4.3 상태 전이). J1 이 아니면 토큰 0
@@ -2607,6 +2612,10 @@ class RemoteWorker:
                     **extra,
                 )
             except ClientError as e:
+                if isinstance(e, PairClosed):  # mutcheck: register-pair-closed-retries
+                    # 끝내는 중의 관문(hello 와 등록 사이에 다른 스레드가 끝내는 중이 됐다) —
+                    # 연결 실패가 아니다(P6 G1)
+                    self._end_if_finishing()
                 if self._pair_refused_at_start(e, registering=True):
                     continue
                 if self._pair_waits(e):
