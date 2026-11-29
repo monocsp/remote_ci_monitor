@@ -30,6 +30,9 @@ use crate::watchdog::{self, Watched};
 pub const FENCED: &str = "replaced by a newer worker process with the same token — stopping";
 /// 옛 서버(프로토콜 1)의 종료 코드(Python `EXIT_PROTOCOL`)
 pub const EXIT_PROTOCOL: i32 = 3;
+/// 레인 스레드가 잡 바깥에서 panic 했을 때의 종료 코드. Python 에서 처리되지 않은 예외로 끝난
+/// 프로세스의 코드와 같다
+pub const EXIT_LANE_PANIC: i32 = 1;
 /// 기동 등록이 닿지 않을 때 다시 해 보는 간격(Python `REGISTER_RETRY_SECONDS`)
 pub const REGISTER_RETRY: Duration = Duration::from_secs(5);
 /// 버전 글의 상한(Python `follow.VERSION_MAX`)
@@ -1005,6 +1008,23 @@ impl Worker {
         false
     }
 
+    /// 레인 스레드의 몸통. 잡 바깥(레인 고리)의 panic 은 레인을 조용히 죽이지 않는다: 한 줄을 남기고
+    /// 워커를 종료 1 로 멈춘다(P3 1라운드 #3). 레인 하나가 빠진 채 도는 워커는 서버가 아는 레인 수만큼
+    /// claim 하지 못한다. 감독자(launchd `SuccessfulExit = false` · systemd `Restart=on-failure`)가
+    /// 다시 띄우면 레인이 돌아온다
+    fn lane_main(self: &Arc<Self>, lane: u32) {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.lane_loop(lane)));
+        if ran.is_err() { // mutcheck: rs-lane-panic-exits-0
+            self.lane_died(lane);
+        }
+    }
+
+    fn lane_died(&self, lane: u32) {
+        self.log(&format!("lane {lane}: panic outside a job — stopping the worker (exit {EXIT_LANE_PANIC})"));
+        let _ = self.exit_code.compare_exchange(0, EXIT_LANE_PANIC, Ordering::SeqCst, Ordering::SeqCst);
+        self.stopping.set();
+    }
+
     fn lane_loop(self: &Arc<Self>, lane: u32) {
         while !self.stopping.is_set() {
             self.fault("lane");
@@ -1834,12 +1854,12 @@ impl Worker {
         let mut lanes = Vec::new();
         for lane in 1..=self.h.lanes {
             let me = Arc::clone(self);
-            match spawn(format!("rcm-worker-lane-{lane}"), Box::new(move || me.lane_loop(lane))) {
-                Ok(t) => lanes.push(t),
+            match spawn(format!("rcm-worker-lane-{lane}"), Box::new(move || me.lane_main(lane))) {
+                Ok(t) => lanes.push((lane, t)),
                 Err(_) => self.log(&format!("lane {lane}: cannot start a thread")),
             }
         }
-        while lanes.iter().any(|t| !t.is_finished()) {
+        while lanes.iter().any(|(_, t)| !t.is_finished()) {
             self.stopping.wait(0.2);
             if self.stopping.is_set() {
                 break;
@@ -1847,12 +1867,13 @@ impl Worker {
         }
         self.stopping.set();
         let until = self.mono() + self.h.grace_seconds as f64 + 10.0;
-        for t in lanes {
+        for (n, t) in lanes {
             while !t.is_finished() && self.mono() < until {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            if t.is_finished() {
-                let _ = t.join();
+            if t.is_finished() && t.join().is_err() {
+                // lane_main 이 받지 못한 panic(그 줄 자체) — 버리지 않는다
+                self.lane_died(n);
             }
         }
         for t in [hb, dog].into_iter().flatten() {

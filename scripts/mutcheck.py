@@ -13664,6 +13664,16 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #3 — 레인 고리의 panic 을 그냥 둔다: 레인이 조용히 죽고 레인이 모두
+        # 죽으면 워커가 `stopped` 를 남기고 0 으로 끝나 감독자가 다시 띄우지 않는다
+        name="rs-lane-panic-exits-0",
+        path="rust/rcmw/src/worker.rs",
+        old="        if ran.is_err() { // mutcheck: rs-lane-panic-exits-0",
+        new="        if false && ran.is_err() {",
+        tests=("worker::tests::rw4_p3r1_3_a_lane_thread_panic_stops_the_worker_with_exit_1",),
+        runner="cargo",
+    ),
 )
 
 
