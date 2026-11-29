@@ -25,3 +25,5 @@ test-knobs = []
 # 허용 목록(결정 368): libc · serde · serde_json · sha2 · miniz_oxide 와 그 전이 의존성만.
 # tests/test_rust_deps_m5u.py 가 잠근다
 libc = "0.2"
+# 스냅샷 tar.gz 의 inflate(M5u PR4 tar.rs). 적의 있는 입력을 받는 자리라 직접 짜지 않는다
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }

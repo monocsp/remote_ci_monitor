@@ -166,6 +166,118 @@
     "kind": "special_file",
     "member": "c"
    }
+  },
+  {
+   "id": "link_chain_normalized",
+   "input": {
+    "members": [
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "b/.."
+     },
+     {
+      "name": "b",
+      "type": "symlink",
+      "link": "c/d/../.."
+     },
+     {
+      "name": "a/evil",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 3
+   }
+  },
+  {
+   "id": "write_through_inner_link",
+   "input": {
+    "members": [
+     {
+      "name": "d",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "d"
+     },
+     {
+      "name": "l/x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 3
+   }
+  },
+  {
+   "id": "link_through_a_link_outside",
+   "input": {
+    "members": [
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "."
+     },
+     {
+      "name": "l/l2",
+      "type": "symlink",
+      "link": ".."
+     },
+     {
+      "name": "l/l2/x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "l/l2"
+   }
+  },
+  {
+   "id": "non_ascii_name",
+   "input": {
+    "members": [
+     {
+      "name": "été.txt",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 1
+   }
+  },
+  {
+   "id": "setuid_file",
+   "input": {
+    "members": [
+     {
+      "name": "s",
+      "type": "file",
+      "mode": "4755",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 1
+   }
   }
  ]
 }

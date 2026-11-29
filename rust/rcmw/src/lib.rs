@@ -26,6 +26,10 @@ pub mod client;
 pub mod handoff;
 pub mod http;
 pub mod restart;
+pub mod sender;
+pub mod tar;
+pub mod tree;
+pub mod watchdog;
 pub mod worker;
 
 /// `rust/rcmw/Cargo.toml` 의 버전 — `__version__` 과 `rust/Cargo.lock` 의 `rcmw` 항목과 늘 같다

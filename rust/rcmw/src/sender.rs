@@ -1,0 +1,1109 @@
+//! 잡마다 보고를 보내는 스레드(M5u PR4 · RW3 · RW11 · RW14 · RW15, Python `_JobSender` 의 짝).
+//!
+//! 순서는 phase → 로그(`acked` 부터 256 KiB 이하, 마지막 줄 끝에서 자름 — `chunk`) → 산출물 →
+//! finish 이다. 잡끼리는 서로 기다리지 않는다. 응답 표(`refused`)는 Python `_JobSender._refused`
+//! 그대로다: 펜싱 · `log_gap` · `not_registered` · `protocol_required` · `job_closed` · 4xx 버림 ·
+//! 5xx 와 연결 실패의 백오프(1초에서 두 배씩 30초, 도는 잡은 횟수로 포기하지 않음). 다른 것은 3xx
+//! 하나다 — rcmw 는 따르지 않고 5xx 처럼 물러서며 1분에 한 번 그 줄을 쓴다(Q11 (a) + (a1)).
+//!
+//! 죽은 세션 D 의 큐(`dead`)는 D 의 세션 id 로 보내고, 응답 표가 다르며(W5 를 부르지 않고 D 로
+//! 재등록하지 않는다), 2xx 가 새 세션의 `ok_at` 을 올리지 않는다.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::chunk;
+use crate::client::{ClientError, WorkerClient};
+use crate::outbox::JobOutbox;
+use crate::outbox::json::{self, Value};
+
+pub const LOG_FLUSH_SECONDS: f64 = 1.0;
+/// 잡이 끝난 뒤 로그 · 산출물이 5xx 로 막혀 있으면 이만큼 지나 finish 를 먼저 보낸다(결정 324)
+pub const FINISH_HOLD_SECONDS: f64 = 300.0;
+/// 끝난 뒤 다시 보내는 창(결정 264)
+pub const RETRANSMIT_SECONDS: f64 = 24.0 * 3600.0;
+pub const BACKOFF_START_SECONDS: f64 = 1.0;
+pub const BACKOFF_MAX_SECONDS: f64 = 30.0;
+/// 멈추는 중이면 이만큼 더 해 보고 나머지는 디스크에 남긴다
+pub const STOP_REPORT_SECONDS: f64 = 7.0;
+/// 3xx 줄을 다시 쓰는 간격(§4.7 — 1분에 한 번)
+pub const REDIRECT_LINE_SECONDS: f64 = 60.0;
+
+/// Python `threading.Event`
+#[derive(Default)]
+pub struct Event {
+    flag: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Event {
+    pub fn new() -> Event {
+        Event::default()
+    }
+    pub fn set(&self) {
+        *lock(&self.flag) = true;
+        self.cv.notify_all();
+    }
+    pub fn clear(&self) {
+        *lock(&self.flag) = false;
+    }
+    pub fn is_set(&self) -> bool {
+        *lock(&self.flag)
+    }
+    /// 켜질 때까지 많아야 `seconds`. 켜졌으면 참
+    pub fn wait(&self, seconds: f64) -> bool {
+        let mut g = lock(&self.flag);
+        if *g {
+            return true;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        while !*g {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            g = self.cv.wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+}
+
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 보내는 스레드가 워커에게 묻고 알리는 것(Python 의 `self.proc`)
+pub trait Proc: Send + Sync {
+    fn log(&self, line: &str);
+    /// 벽시계(epoch 초)
+    fn epoch(&self) -> f64;
+    /// 단조 시계(초)
+    fn mono(&self) -> f64;
+    fn mark_ok(&self, wall: f64, mono: f64);
+    fn stopping(&self) -> bool;
+    /// 이 프로세스가 펜싱됐다(W5)
+    fn fenced(&self) -> bool;
+    fn on_fenced(&self, what: &str);
+    /// 보고의 409 `job_closed`(W4)
+    fn closed_by_409(&self, job_id: u64, e: &ClientError);
+    /// 409 `not_registered` — 같은 세션 id 로 재등록
+    fn reregister(&self, what: &str);
+    /// 서버가 죽은 세션을 모른다 — 그 큐를 모두 지운다
+    fn drop_dead_queue(&self, dead_session: &str, message: &str);
+    /// 3xx 줄 — 1분에 한 번만(프로세스 하나에 한 시계)
+    fn redirect_said(&self, status: u16);
+}
+
+/// 죽은 세션 D 의 큐
+#[derive(Clone, Debug)]
+pub struct Dead {
+    pub session_id: String,
+    /// 그 잡의 고아 판정이 「확인됨」(CONFIRMED)
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Phase,
+    Query,
+    Log,
+    Artifacts,
+    Finish,
+}
+
+impl Step {
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Phase => "phase",
+            Step::Query => "query",
+            Step::Log => "log",
+            Step::Artifacts => "artifacts",
+            Step::Finish => "finish",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Flags {
+    query_first: bool,
+    delay: f64,
+    last_5xx: bool,
+    answered: bool,
+    answered_local: bool,
+    spool_unreadable: bool,
+    read_failed_said: bool,
+    unreadable_first_said: bool,
+    local_error: bool,
+    finish_tried: bool,
+    local_first_said: bool,
+    phase_first_said: bool,
+    left_behind_said: bool,
+    failures: u64,
+    narrow_sent: bool,
+    gave_up: bool,
+    stop_deadline: Option<f64>,
+    last_log: f64,
+    abandon_said: bool,
+}
+
+type OnEnd = Box<dyn FnOnce() + Send>;
+
+pub struct JobSender {
+    pub job_id: u64,
+    pub ob: Arc<JobOutbox>,
+    pub client: Arc<WorkerClient>,
+    pub dead: Option<Dead>,
+    proc: Arc<dyn Proc>,
+    pub wake: Event,
+    pub halt: Event,
+    /// D 의 큐가 받은 펜싱(이 프로세스의 큐는 `proc.fenced()`)
+    dead_fenced: AtomicBool,
+    flags: Mutex<Flags>,
+    ended: Mutex<(bool, Option<OnEnd>)>,
+    alive: AtomicBool,
+    done_cv: (Mutex<bool>, Condvar),
+}
+
+impl JobSender {
+    pub fn new(proc: Arc<dyn Proc>, job_id: u64, ob: Arc<JobOutbox>, client: Arc<WorkerClient>, dead: Option<Dead>, resumed: bool) -> Arc<JobSender> {
+        let last_log = proc.mono();
+        Arc::new(JobSender {
+            job_id,
+            ob,
+            client,
+            dead,
+            proc,
+            wake: Event::new(),
+            halt: Event::new(),
+            dead_fenced: AtomicBool::new(false),
+            flags: Mutex::new(Flags { query_first: resumed, last_log, ..Flags::default() }),
+            ended: Mutex::new((false, None)),
+            alive: AtomicBool::new(false),
+            done_cv: (Mutex::new(false), Condvar::new()),
+        })
+    }
+
+    /// 스레드를 띄운다
+    pub fn start(self: &Arc<Self>) -> Arc<Self> {
+        self.alive.store(true, Ordering::SeqCst);
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name(format!("rcm-report-{}", self.job_id)).spawn(move || me.run());
+        if spawned.is_err() {
+            // 스레드를 띄우지 못했다 — 디스크의 큐는 다음 프로세스가 보낸다
+            self.proc.log(&format!("#{} report: cannot start a thread — keeping the report on disk for the next worker process", self.job_id));
+            self.lock_flags().gave_up = true;
+            self.end();
+        }
+        Arc::clone(self)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// 끝날 때까지 많아야 `seconds`. 끝났으면 참
+    pub fn join(&self, seconds: f64) -> bool {
+        let (m, cv) = &self.done_cv;
+        let mut g = lock(m);
+        let deadline = std::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        while !*g {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            g = cv.wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
+    /// 보내는 스레드가 끝나면 `f` 를 한 번 부른다. 이미 끝났으면 지금 부른다
+    pub fn when_ended(&self, f: OnEnd) {
+        {
+            let mut g = lock(&self.ended);
+            if !g.0 {
+                g.1 = Some(f);
+                return;
+            }
+        }
+        f();
+    }
+
+    pub fn gave_up(&self) -> bool {
+        self.lock_flags().gave_up
+    }
+
+    pub fn answered(&self) -> (bool, bool) {
+        let f = self.lock_flags();
+        (f.answered, f.answered_local)
+    }
+
+    pub fn query_first(&self) -> bool {
+        self.lock_flags().query_first
+    }
+
+    fn lock_flags(&self) -> MutexGuard<'_, Flags> {
+        lock(&self.flags)
+    }
+
+    fn fenced(&self) -> bool {
+        if self.dead.is_some() { self.dead_fenced.load(Ordering::SeqCst) } else { self.proc.fenced() }
+    }
+
+    fn label(&self, step: &str) -> String {
+        match &self.dead {
+            None => format!("#{} {step}", self.job_id),
+            Some(d) => format!("dead session {} #{} {step}", &d.session_id[..8.min(d.session_id.len())], self.job_id),
+        }
+    }
+
+    // ── 고르기 ──
+
+    fn log_due(&self) -> bool {
+        let (stopped, finished) = {
+            let s = self.ob.state();
+            (s.log_stopped, s.finish.is_some())
+        };
+        if stopped {
+            return false;
+        }
+        if self.lock_flags().query_first {
+            return true;
+        }
+        let pending = self.ob.pending();
+        if pending == 0 {
+            return false;
+        }
+        if finished || self.dead.is_some() {
+            return true;
+        }
+        let since = self.proc.mono() - self.lock_flags().last_log;
+        let due = pending >= chunk::LOG_BATCH_BYTES || since >= LOG_FLUSH_SECONDS;
+        due && self.chunk().is_some_and(|c| !c.is_empty())
+    }
+
+    fn art_due(&self) -> bool {
+        let s = self.ob.state();
+        s.finish.is_some() && s.bundle.as_ref().and_then(|b| b.get("state")).and_then(Value::as_str) == Some("pending")
+    }
+
+    fn window_over(&self) -> bool {
+        let ended = self.ob.state().ended_at;
+        ended.is_some_and(|e| self.proc.epoch() - e >= RETRANSMIT_SECONDS)
+    }
+
+    fn finish_first(&self) -> bool {
+        let (has_finish, ended, log_stopped, phase) = {
+            let s = self.ob.state();
+            (s.finish.is_some(), s.ended_at, s.log_stopped, s.phase.is_some())
+        };
+        let Some(ended) = ended else { return false };
+        if !has_finish {
+            return false;
+        }
+        let log_left = self.ob.pending() > 0 || self.lock_flags().query_first; // mutcheck: rs-stuck-query-holds-finish
+        let blocked = (!log_stopped && log_left) || self.art_due();
+        let phase = phase && !self.fenced(); // mutcheck: rs-phase-holds-finish
+        if !(blocked || phase) {
+            return false;
+        }
+        let age = self.proc.epoch() - ended;
+        let mut f = self.lock_flags();
+        if age >= RETRANSMIT_SECONDS {
+            if !f.abandon_said {
+                f.abandon_said = true;
+                drop(f);
+                let what = if blocked { "log and artifacts" } else { "phase" };
+                let them = if blocked { "them" } else { "it" };
+                self.proc.log(&format!("#{} report: {what} not delivered in 24h — sending the finish without {them}", self.job_id));
+            }
+            return true;
+        }
+        if !blocked {
+            if !(f.last_5xx || f.local_error) || age < FINISH_HOLD_SECONDS { // mutcheck: rs-phase-local-error-holds-finish
+                return false;
+            }
+            if !f.phase_first_said {
+                f.phase_first_said = true;
+                drop(f);
+                self.proc.log(&format!(
+                    "#{} report: phase still not delivered {}s after the job ended — sending the finish first, the phase is dropped",
+                    self.job_id, FINISH_HOLD_SECONDS as u64
+                ));
+            }
+            return true;
+        }
+        if f.spool_unreadable && age >= FINISH_HOLD_SECONDS { // mutcheck: rs-unreadable-spool-holds-finish
+            if !f.unreadable_first_said {
+                f.unreadable_first_said = true;
+                drop(f);
+                self.proc.log(&format!(
+                    "#{} report: spooled log still unreadable {}s after the job ended — sending the finish first, the log stays incomplete",
+                    self.job_id, FINISH_HOLD_SECONDS as u64
+                ));
+            }
+            return true;
+        }
+        if f.local_error && age >= FINISH_HOLD_SECONDS { // mutcheck: rs-unexpected-error-holds-finish
+            if !f.local_first_said {
+                f.local_first_said = true;
+                drop(f);
+                self.proc.log(&format!(
+                    "#{} report: still failing with an unexpected error {}s after the job ended — sending the finish first",
+                    self.job_id, FINISH_HOLD_SECONDS as u64
+                ));
+            }
+            return true;
+        }
+        age >= FINISH_HOLD_SECONDS && f.last_5xx // mutcheck: rs-finish-waits-forever
+    }
+
+    fn say_left_behind(&self) {
+        if self.lock_flags().left_behind_said || self.window_over() {
+            return;
+        }
+        let (phase, log_stopped) = {
+            let s = self.ob.state();
+            (s.phase.is_some(), s.log_stopped)
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if phase && !self.fenced() {
+            parts.push("the phase".into());
+        }
+        let pending = self.ob.pending();
+        if !log_stopped && pending > 0 { // mutcheck: rs-left-log-unsaid
+            parts.push(format!("the last {pending} bytes of the log (log_complete is false)"));
+        }
+        if self.art_due() {
+            parts.push("the bundle (upload_failed)".into());
+        }
+        if parts.is_empty() || parts == ["the phase"] {
+            return;
+        }
+        self.lock_flags().left_behind_said = true;
+        self.proc.log(&format!(
+            "{}: the finish goes first {}s after the job ended; not sent: {}",
+            self.label("report"),
+            FINISH_HOLD_SECONDS as u64,
+            parts.join(", ")
+        ));
+    }
+
+    pub fn next_step(&self) -> Option<Step> {
+        let (done, has_finish, phase) = {
+            let s = self.ob.state();
+            (s.done, s.finish.is_some(), s.phase.is_some())
+        };
+        if done {
+            return None;
+        }
+        if has_finish && self.finish_first() {
+            self.say_left_behind(); // mutcheck: rs-left-behind-unsaid
+            return Some(Step::Finish);
+        }
+        if phase && !self.fenced() {
+            return Some(Step::Phase);
+        }
+        if self.log_due() {
+            return Some(if self.lock_flags().query_first { Step::Query } else { Step::Log });
+        }
+        if !has_finish {
+            return None;
+        }
+        if self.art_due() {
+            return Some(Step::Artifacts);
+        }
+        Some(Step::Finish)
+    }
+
+    fn chunk(&self) -> Option<Vec<u8>> {
+        chunk::next_piece(self.ob.as_ref(), self.dead.is_some())
+    }
+
+    // ── 보내기 ──
+
+    fn stopping_past_deadline(&self) -> bool {
+        if self.dead.is_some() || !self.proc.stopping() {
+            return false;
+        }
+        let now = self.proc.mono();
+        let mut f = self.lock_flags();
+        let deadline = *f.stop_deadline.get_or_insert(now + STOP_REPORT_SECONDS);
+        now >= deadline
+    }
+
+    fn run(self: Arc<Self>) {
+        while !self.ob.state().done && !self.halt.is_set() {
+            if self.stopping_past_deadline() {
+                self.lock_flags().gave_up = true;
+                break;
+            }
+            let Some(step) = self.next_step() else {
+                if self.dead.is_some() && self.ob.state().finish.is_none() {
+                    break; // D 의 끝나지 않은 잡 — 로그를 다 보냈다
+                }
+                self.wake.wait(LOG_FLUSH_SECONDS);
+                self.wake.clear();
+                continue;
+            };
+            if self.attempt(step) {
+                self.lock_flags().delay = 0.0;
+                continue;
+            }
+            if step == Step::Finish && self.window_over() { // mutcheck: rs-finish-kept-past-24h
+                self.proc.log(&format!("#{} report: finish not delivered in 24h — dropping the report", self.job_id));
+                self.ob.state().done = true;
+                self.ob.save();
+                break;
+            }
+            let delay = {
+                let mut f = self.lock_flags();
+                f.delay = BACKOFF_MAX_SECONDS.min(BACKOFF_START_SECONDS.max(f.delay * 2.0));
+                f.delay
+            };
+            self.halt.wait(delay);
+        }
+        self.end();
+    }
+
+    fn end(&self) {
+        self.ob.close();
+        let f = {
+            let mut g = lock(&self.ended);
+            g.0 = true;
+            g.1.take()
+        };
+        self.alive.store(false, Ordering::SeqCst);
+        {
+            let (m, cv) = &self.done_cv;
+            *lock(m) = true;
+            cv.notify_all();
+        }
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    /// 한 번 보낸다. 진행했으면(받았거나 그 항목을 정리했으면) 참, 다시 해 볼 일이면 거짓
+    pub fn attempt(&self, step: Step) -> bool {
+        let sent = (self.proc.epoch(), self.proc.mono());
+        let outcome: Result<(), ClientError> = match step {
+            Step::Phase => {
+                let phase = self.ob.state().phase.clone();
+                match phase {
+                    None => Ok(()),
+                    Some(p) => self.client.phase(self.job_id, &p).map(|_| {
+                        let mut s = self.ob.state();
+                        if s.phase.as_deref() == Some(p.as_str()) {
+                            s.phase = None;
+                        }
+                    }),
+                }
+            }
+            Step::Query | Step::Log => {
+                let piece = if step == Step::Query { Some(Vec::new()) } else { self.chunk() };
+                let Some(piece) = piece else {
+                    return self.spool_unreadable(); // mutcheck: rs-unreadable-spool-sent-empty
+                };
+                self.lock_flags().spool_unreadable = false;
+                let offset = self.ob.state().acked;
+                self.client.log(self.job_id, &piece, offset).map(|out| {
+                    let got = out.as_ref().and_then(|o| o.get("offset")).and_then(|v| match v {
+                        Value::Int(n) => Some(*n),
+                        _ => None,
+                    });
+                    {
+                        let mut s = self.ob.state();
+                        match got {
+                            // 2xx 의 `offset` 으로만 오른다
+                            Some(n) => s.acked = (n.max(0) as u64).min(s.written), // mutcheck: rs-log-acked-own-count
+                            None => s.acked += piece.len() as u64,
+                        }
+                    }
+                    let mut f = self.lock_flags();
+                    f.query_first = false;
+                    f.last_log = self.proc.mono();
+                })
+            }
+            Step::Artifacts => {
+                // 산출물 올리기는 PR5 — 이 판은 묶음을 만들지 않는다. 남은 묶음은 실패로 처분한다
+                let mut s = self.ob.state();
+                if let Some(Value::Object(items)) = s.bundle.as_mut() {
+                    for (k, v) in items.iter_mut() {
+                        if k == "state" {
+                            *v = Value::Str("failed".into());
+                        }
+                    }
+                }
+                drop(s);
+                self.ob.save();
+                return true;
+            }
+            Step::Finish => {
+                self.lock_flags().finish_tried = true;
+                let fenced = self.fenced(); // mutcheck: rs-fenced-finish-keeps-its-outcome
+                self.send_finish(fenced).map(|_| {
+                    self.ob.state().done = true;
+                })
+            }
+        };
+        match outcome {
+            Err(e) => {
+                let done = self.refused(step, &e);
+                if done {
+                    let mut f = self.lock_flags();
+                    f.local_error = false; // mutcheck: rs-local-error-kept-after-a-drop
+                    f.spool_unreadable = false;
+                    f.last_5xx = false;
+                }
+                self.ob.save();
+                done
+            }
+            Ok(()) => {
+                self.ob.save();
+                if self.dead.is_none() {
+                    self.proc.mark_ok(sent.0, sent.1);
+                }
+                let mut f = self.lock_flags();
+                f.local_error = false;
+                f.last_5xx = false;
+                f.answered = false;
+                f.answered_local = false;
+                f.failures = 0;
+                true
+            }
+        }
+    }
+
+    fn spool_unreadable(&self) -> bool {
+        let mut f = self.lock_flags();
+        if !f.read_failed_said {
+            f.read_failed_said = true;
+            drop(f);
+            self.proc.log(&format!("#{} report: cannot read the spooled log — retrying", self.job_id));
+            f = self.lock_flags();
+        }
+        f.spool_unreadable = true;
+        f.answered = true;
+        f.answered_local = true;
+        false
+    }
+
+    /// 끝난 잡의 finish 를 아직 한 번도 보내 보지 않았고, 앞을 막은 것이 서버 오류나 로컬 오류다
+    pub fn owes_finish(&self) -> bool {
+        let (has_finish, ended, done) = {
+            let s = self.ob.state();
+            (s.finish.is_some(), s.ended_at, s.done)
+        };
+        let Some(ended) = ended else { return false };
+        if !has_finish || done || self.fenced() {
+            return false;
+        }
+        if self.proc.epoch() < ended { // mutcheck: rs-future-end-owes-finish
+            return false;
+        }
+        let f = self.lock_flags();
+        !f.finish_tried && f.answered
+    }
+
+    fn send_finish(&self, fenced: bool) -> Result<(), ClientError> {
+        let (rec, bundle) = {
+            let s = self.ob.state();
+            (s.finish.clone().unwrap_or(Value::Object(Vec::new())), s.bundle.clone())
+        };
+        let gone = rec.get("group_gone").cloned().filter(|v| *v != Value::Null);
+        if fenced {
+            // 펜싱된 세션은 결과를 보낼 수 없다 — 좁은 확인만(결정 261)
+            if let Some(d) = &self.dead {
+                if !d.confirmed {
+                    return Ok(()); // 「모름」은 보내지 않는다 — 재확인에 맡긴다
+                }
+            }
+            let mut extra = vec![("summary_code", Value::Str("worker_replaced".into())), ("summary_args", Value::Object(Vec::new()))];
+            if let Some(g) = gone {
+                extra.push(("group_gone", g));
+            }
+            self.client.finish(self.job_id, "lost", Value::Null, Value::Null, extra)?;
+            self.lock_flags().narrow_sent = true;
+            return Ok(());
+        }
+        let mut extra: Vec<(&str, Value)> = Vec::new();
+        for key in ["group_gone", "finished_at", "summary_code", "summary_args", "log_bytes"] {
+            if let Some(v) = rec.get(key) {
+                if *v != Value::Null {
+                    extra.push((key, v.clone()));
+                }
+            }
+        }
+        let mut disposition = rec.get("artifacts").cloned().filter(|v| *v != Value::Null);
+        if let (Some(b), Some(Value::Object(d))) = (&bundle, &disposition) {
+            if b.get("state").and_then(Value::as_str) == Some("uploaded") {
+                let mut d = d.clone();
+                d.retain(|(k, _)| k != "bundle_sha256");
+                d.push(("bundle_sha256".into(), b.get("sha256").cloned().unwrap_or(Value::Null)));
+                disposition = Some(Value::Object(d));
+            } else {
+                let get = |k: &str| d.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
+                disposition = Some(json::object(vec![
+                    ("state", Value::Str("failed".into())),
+                    ("bundle_sha256", Value::Null),
+                    ("file_count", get("file_count")),
+                    ("total_bytes", get("total_bytes")),
+                    ("skipped_count", get("skipped_count")),
+                    ("reason_code", Value::Str("upload_failed".into())),
+                    ("reason_args", Value::Null),
+                ]));
+            }
+        }
+        if let Some(d) = disposition {
+            extra.push(("artifacts", d));
+        }
+        let outcome = rec.get("outcome").and_then(Value::as_str).unwrap_or("failed").to_string();
+        let rc = rec.get("exit_code").cloned().unwrap_or(Value::Null);
+        let summary = rec.get("summary").cloned().unwrap_or(Value::Null);
+        self.client.finish(self.job_id, &outcome, rc, summary, extra)?;
+        Ok(())
+    }
+
+    fn drop_reports(&self) {
+        let mut s = self.ob.state();
+        s.phase = None;
+        s.log_stopped = true;
+        if s.bundle.as_ref().and_then(|b| b.get("state")).and_then(Value::as_str) == Some("pending") {
+            set_state(&mut s.bundle, "skipped");
+        }
+    }
+
+    fn drop_item(&self, step: Step, failed: bool) {
+        let mut s = self.ob.state();
+        match step {
+            Step::Phase => s.phase = None,
+            Step::Query | Step::Log => s.log_stopped = true,
+            Step::Artifacts => set_state(&mut s.bundle, if failed { "failed" } else { "skipped" }),
+            Step::Finish => s.done = true,
+        }
+    }
+
+    fn late_answer(&self, body: &Value) {
+        let jid = self.job_id;
+        match body.get("late_result_recorded") {
+            Some(Value::Bool(true)) => self.proc.log(&format!("#{jid} late result recorded")),
+            Some(Value::Bool(false)) if body.get("state").and_then(Value::as_str) == Some("lost") => {
+                self.proc.log(&format!("#{jid} late result not recorded — the server keeps the result it already has"))
+            }
+            _ => {}
+        }
+        if matches!(body.get("hold_released"), Some(Value::Bool(true))) {
+            self.proc.log(&format!("#{jid} hold released"));
+        }
+    }
+
+    /// 응답 표(Python `_refused`). 참이면 진행, 거짓이면 백오프
+    pub fn refused(&self, step: Step, e: &ClientError) -> bool {
+        let jid = self.job_id;
+        let code = e.code();
+        let what = match &self.dead {
+            None => format!("#{jid} {}", step.name()),
+            Some(d) => format!("dead session {} #{jid}", &d.session_id[..8.min(d.session_id.len())]),
+        };
+        if e.status == 409 && code == Some("session_fenced") {
+            match &self.dead {
+                None => self.proc.on_fenced(&what),
+                Some(_) => self.dead_fenced.store(true, Ordering::SeqCst),
+            }
+            self.drop_reports();
+            let narrow = self.lock_flags().narrow_sent;
+            if step == Step::Finish && narrow {
+                self.ob.state().done = true;
+            } else if let Some(d) = &self.dead {
+                if self.ob.state().finish.is_none() || !d.confirmed {
+                    self.ob.state().done = true;
+                }
+            }
+            return true;
+        }
+        if e.status == 409 && code == Some("log_gap") && matches!(step, Step::Query | Step::Log) {
+            if let Some(Value::Int(expected)) = e.body.get("expected_offset") {
+                let mut s = self.ob.state();
+                s.acked = ((*expected).max(0) as u64).min(s.written); // mutcheck: rs-log-gap-not-followed
+            }
+            return true;
+        }
+        if e.status == 409 && code == Some("not_registered") {
+            if let Some(d) = &self.dead {
+                self.proc.drop_dead_queue(&d.session_id, &e.message);
+                return true;
+            }
+            self.proc.reregister(&what);
+            return false;
+        }
+        if e.status == 409 && code == Some("protocol_required") {
+            self.proc.log(&format!("{what}: {} — keeping the report", e.message));
+            self.halt.set();
+            return true;
+        }
+        if e.status == 409 {
+            self.proc.log(&format!("{what}: server says {}", e.message));
+            if step == Step::Finish && code == Some("job_closed") {
+                self.late_answer(&e.body); // mutcheck: rs-late-answer-keys-ignored
+            }
+            if code == Some("job_closed") && self.dead.is_none() {
+                self.proc.closed_by_409(jid, e);
+            }
+            self.drop_item(step, false);
+            if step == Step::Finish {
+                self.ob.state().done = true;
+            }
+            return true;
+        }
+        if self.dead.is_some() && matches!(e.status, 401 | 403) {
+            self.proc.log(&format!("{what}: {} — keeping the queue on disk", e.message));
+            self.halt.set();
+            return true;
+        }
+        if e.is_redirect() {
+            // 따르지 않는다(Q11 (a)) — 5xx 처럼 물러서고 줄은 1분에 한 번
+            self.proc.redirect_said(e.status);
+        } else if e.status != 0 && e.status < 500 {
+            self.proc.log(&format!("{what}: {} — dropped", e.message));
+            self.drop_item(step, true);
+            return true;
+        }
+        let mut f = self.lock_flags();
+        f.local_error = false;
+        f.last_5xx = e.status != 0;
+        f.answered = e.status != 0; // mutcheck: rs-local-answer-kept-on-connection-failure
+        f.answered_local = false;
+        f.failures += 1;
+        let n = f.failures;
+        drop(f);
+        if !e.is_redirect() && (n == 1 || n == 10 || n % 60 == 0) {
+            self.proc.log(&format!("{what}: {} — retrying ({n})", e.message));
+        }
+        false
+    }
+}
+
+fn set_state(bundle: &mut Option<Value>, state: &str) {
+    if let Some(Value::Object(items)) = bundle.as_mut() {
+        if let Some(slot) = items.iter_mut().find(|(k, _)| k == "state") {
+            slot.1 = Value::Str(state.into());
+        } else {
+            items.push(("state".into(), Value::Str(state.into())));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::http::testserver::{json as answer, start};
+    use std::sync::atomic::AtomicU64;
+
+    /// 시험용 워커 — 시계를 손으로 민다
+    #[derive(Default)]
+    pub struct FakeProc {
+        pub logs: Mutex<Vec<String>>,
+        pub wall: Mutex<f64>,
+        pub mono: Mutex<f64>,
+        pub ok: Mutex<Vec<(f64, f64)>>,
+        pub stopping: AtomicBool,
+        pub fenced: AtomicBool,
+        pub fence_calls: AtomicU64,
+        pub reregisters: AtomicU64,
+        pub dropped: Mutex<Vec<String>>,
+        pub closed: Mutex<Vec<(u64, Option<String>)>>,
+        pub redirects: Mutex<Vec<u16>>,
+    }
+
+    impl Proc for FakeProc {
+        fn log(&self, line: &str) {
+            lock(&self.logs).push(line.to_string());
+        }
+        fn epoch(&self) -> f64 {
+            *lock(&self.wall)
+        }
+        fn mono(&self) -> f64 {
+            *lock(&self.mono)
+        }
+        fn mark_ok(&self, wall: f64, mono: f64) {
+            lock(&self.ok).push((wall, mono));
+        }
+        fn stopping(&self) -> bool {
+            self.stopping.load(Ordering::SeqCst)
+        }
+        fn fenced(&self) -> bool {
+            self.fenced.load(Ordering::SeqCst)
+        }
+        fn on_fenced(&self, _what: &str) {
+            self.fence_calls.fetch_add(1, Ordering::SeqCst);
+            self.fenced.store(true, Ordering::SeqCst);
+        }
+        fn closed_by_409(&self, job_id: u64, e: &ClientError) {
+            lock(&self.closed).push((job_id, e.body.get("state").and_then(Value::as_str).map(str::to_string)));
+        }
+        fn reregister(&self, _what: &str) {
+            self.reregisters.fetch_add(1, Ordering::SeqCst);
+        }
+        fn drop_dead_queue(&self, dead: &str, _message: &str) {
+            lock(&self.dropped).push(dead.to_string());
+        }
+        fn redirect_said(&self, status: u16) {
+            lock(&self.redirects).push(status);
+        }
+    }
+
+    pub fn fake() -> Arc<FakeProc> {
+        let p = FakeProc::default();
+        *lock(&p.wall) = 1_000_000.0;
+        *lock(&p.mono) = 100.0;
+        Arc::new(p)
+    }
+
+    fn finish_record(outcome: &str, rc: Value) -> Value {
+        json::object(vec![
+            ("outcome", Value::Str(outcome.into())),
+            ("exit_code", rc),
+            ("summary", Value::Null),
+            ("summary_code", Value::Null),
+            ("summary_args", Value::Null),
+            ("group_gone", Value::Null),
+            ("artifacts", Value::Null),
+            ("log_bytes", Value::Int(6)),
+            ("finished_at", Value::Str("2026-11-29T00:00:00Z".into())),
+        ])
+    }
+
+    fn sender(url: &str, proc: Arc<FakeProc>, dead: Option<Dead>) -> Arc<JobSender> {
+        let client = Arc::new(WorkerClient::new(url, "tok").unwrap());
+        let ob = Arc::new(JobOutbox::new(None));
+        JobSender::new(proc, 7, ob, client, dead, false)
+    }
+
+    fn ended(s: &JobSender, outcome: &str) {
+        let mut st = s.ob.state();
+        st.finish = Some(finish_record(outcome, Value::Int(0)));
+        st.ended_at = Some(1_000_000.0);
+    }
+
+    #[test]
+    fn rw11_rl16_the_steps_go_phase_log_finish_with_offsets() {
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(200, "{}"),
+                1 => answer(200, r#"{"offset": 6}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        s.ob.state().phase = Some("executing".into());
+        s.ob.append(b"hello\n");
+        ended(&s, "succeeded");
+        assert_eq!(s.next_step(), Some(Step::Phase));
+        assert!(s.attempt(Step::Phase));
+        assert_eq!(s.next_step(), Some(Step::Log));
+        assert!(s.attempt(Step::Log));
+        assert_eq!(s.ob.state().acked, 6);
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        assert!(s.attempt(Step::Finish));
+        assert!(s.ob.state().done);
+        assert_eq!(s.next_step(), None);
+        let reqs = srv.requests();
+        assert_eq!(reqs[0].request_line(), "POST /worker/jobs/7/phase HTTP/1.1");
+        assert_eq!(reqs[1].request_line(), "POST /worker/jobs/7/log HTTP/1.1");
+        assert_eq!(reqs[1].header("x-rcm-log-offset").as_deref(), Some("0"));
+        assert_eq!(reqs[1].header("x-rcm-worker-session"), Some(s.client.session_id.clone()));
+        assert_eq!(reqs[1].header("content-type").as_deref(), Some("application/octet-stream"));
+        assert_eq!(reqs[1].body, b"hello\n");
+        let fin = String::from_utf8(reqs[2].body.clone()).unwrap();
+        let want = format!(
+            r#"{{"worker_session_id": "{}", "outcome": "succeeded", "exit_code": 0, "log_bytes": 6, "finished_at": "2026-11-29T00:00:00Z"}}"#,
+            s.client.session_id
+        );
+        assert_eq!(fin, want);
+        // 2xx 셋 모두 보낸 시각으로 ok_at 을 올린다
+        assert_eq!(lock(&p.ok).len(), 3);
+    }
+
+    #[test]
+    fn rw11_rl16_log_gap_resends_from_the_expected_offset() {
+        let srv = start(|_, _| Some(answer(409, r#"{"error": "gap", "code": "log_gap", "expected_offset": 3}"#)));
+        let p = fake();
+        let s = sender(&srv.url(), p, None);
+        s.ob.append(b"ab\ncd\n");
+        ended(&s, "succeeded");
+        s.ob.state().acked = 6;
+        s.ob.state().acked = 0;
+        assert!(s.attempt(Step::Log));
+        assert_eq!(s.ob.state().acked, 3);
+        assert!(!s.ob.state().log_stopped);
+    }
+
+    #[test]
+    fn rw11_the_refused_table_for_a_running_session() {
+        let p = fake();
+        let cases: Vec<(u16, &str, bool)> = vec![
+            (503, r#"{"error": "busy", "code": "log_write_failed"}"#, false),
+            (500, "{}", false),
+            (400, r#"{"error": "bad"}"#, true),
+            (413, r#"{"error": "too big"}"#, true),
+            (409, r#"{"error": "closed", "code": "job_closed", "state": "lost", "late_result_recorded": true, "hold_released": true}"#, true),
+            (409, r#"{"error": "who", "code": "not_registered"}"#, false),
+            (409, r#"{"error": "old", "code": "protocol_required"}"#, true),
+            (409, r#"{"error": "x", "code": "session_fenced"}"#, true),
+        ];
+        for (status, body, done) in cases {
+            let text = body.to_string();
+            let srv = start(move |_, _| Some(answer(status, &text)));
+            let s = sender(&srv.url(), p.clone(), None);
+            s.ob.append(b"x\n");
+            ended(&s, "succeeded");
+            assert_eq!(s.attempt(Step::Finish), done, "{status} {body}");
+        }
+        let logs = lock(&p.logs).clone();
+        assert!(logs.contains(&"#7 finish: busy — retrying (1)".to_string()), "{logs:?}");
+        assert!(logs.contains(&"#7 finish: bad — dropped".to_string()), "{logs:?}");
+        assert!(logs.contains(&"#7 finish: server says closed".to_string()), "{logs:?}");
+        assert!(logs.contains(&"#7 late result recorded".to_string()), "{logs:?}");
+        assert!(logs.contains(&"#7 hold released".to_string()), "{logs:?}");
+        assert!(logs.contains(&"#7 finish: old — keeping the report".to_string()), "{logs:?}");
+        assert_eq!(p.reregisters.load(Ordering::SeqCst), 1);
+        assert_eq!(p.fence_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(lock(&p.closed).as_slice(), &[(7, Some("lost".to_string()))]);
+    }
+
+    #[test]
+    fn rw11_a_redirect_backs_off_and_is_not_followed() {
+        let other = start(|_, _| Some(answer(200, "{}")));
+        let loc = other.url();
+        let srv = start(move |_, _| Some(format!("HTTP/1.1 308 X\r\nLocation: {loc}\r\nContent-Length: 0\r\n\r\n").into_bytes()));
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Finish));
+        assert!(!s.ob.state().done);
+        assert_eq!(lock(&p.redirects).as_slice(), &[308]);
+        assert_eq!(*other.connections.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn rw15_a_fenced_process_sends_only_the_narrow_finish() {
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let p = fake();
+        p.fenced.store(true, Ordering::SeqCst);
+        let s = sender(&srv.url(), p, None);
+        {
+            let mut st = s.ob.state();
+            st.finish = Some(finish_record("succeeded", Value::Int(0)));
+            if let Some(Value::Object(items)) = st.finish.as_mut() {
+                for (k, v) in items.iter_mut() {
+                    if k == "group_gone" {
+                        *v = Value::Bool(true);
+                    }
+                }
+            }
+            st.ended_at = Some(1_000_000.0);
+            st.phase = Some("executing".into());
+        }
+        // 펜싱이면 phase 는 보내지 않는다
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        assert!(s.attempt(Step::Finish));
+        let body = String::from_utf8(srv.requests()[0].body.clone()).unwrap();
+        assert!(body.ends_with(r#""outcome": "lost", "exit_code": null, "group_gone": true, "summary_code": "worker_replaced", "summary_args": {}}"#), "{body}");
+    }
+
+    #[test]
+    fn rw14_a_dead_queue_unknown_to_the_server_is_dropped_not_reregistered() {
+        let srv = start(|_, _| Some(answer(409, r#"{"error": "unknown session", "code": "not_registered"}"#)));
+        let p = fake();
+        let dead = Dead { session_id: "d".repeat(32), confirmed: true };
+        let s = sender(&srv.url(), p.clone(), Some(dead));
+        ended(&s, "succeeded");
+        assert!(s.attempt(Step::Finish));
+        assert_eq!(p.reregisters.load(Ordering::SeqCst), 0);
+        assert_eq!(lock(&p.dropped).as_slice(), &["d".repeat(32)]);
+        // D 의 2xx 는 새 세션의 ok_at 을 올리지 않는다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let s = sender(&srv.url(), p.clone(), Some(Dead { session_id: "e".repeat(32), confirmed: true }));
+        ended(&s, "succeeded");
+        assert!(s.attempt(Step::Finish));
+        assert!(lock(&p.ok).is_empty());
+    }
+
+    #[test]
+    fn rw14_rl46_the_finish_goes_first_after_300s_of_5xx() {
+        let srv = start(|_, _| Some(answer(503, r#"{"error": "log store down"}"#)));
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        s.ob.append(b"a\n");
+        ended(&s, "succeeded");
+        assert_eq!(s.next_step(), Some(Step::Log));
+        assert!(!s.attempt(Step::Log));
+        *lock(&p.wall) += 299.0;
+        assert_eq!(s.next_step(), Some(Step::Log));
+        *lock(&p.wall) += 1.0;
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        let logs = lock(&p.logs).clone();
+        assert!(logs.iter().any(|l| l == "#7 report: the finish goes first 300s after the job ended; not sent: the last 2 bytes of the log (log_complete is false)"), "{logs:?}");
+        // 24시간이 지나면 finish 마저 못 보낸 보고를 버린다
+        *lock(&p.wall) += RETRANSMIT_SECONDS;
+        assert!(s.window_over());
+    }
+
+    #[test]
+    fn rw14_a_connection_failure_keeps_the_order() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let p = fake();
+        let s = sender(&format!("http://127.0.0.1:{port}"), p.clone(), None);
+        s.ob.append(b"a\n");
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Log));
+        assert_eq!(s.answered(), (false, false));
+        *lock(&p.wall) += 10_000.0;
+        // 연결 실패면 finish 도 못 가니 순서를 지킨다(5xx 가 아니다)
+        assert_eq!(s.next_step(), Some(Step::Log));
+    }
+
+    #[test]
+    fn rw3_a_resumed_queue_asks_for_the_offset_first() {
+        let srv = start(|_, _| Some(answer(200, r#"{"offset": 2}"#)));
+        let p = fake();
+        let client = Arc::new(WorkerClient::new(&srv.url(), "tok").unwrap());
+        let ob = Arc::new(JobOutbox::new(None));
+        ob.append(b"ab\ncd\n");
+        ob.state().acked = 0;
+        let s = JobSender::new(p, 7, ob, client, None, true);
+        assert_eq!(s.next_step(), Some(Step::Query));
+        assert!(s.attempt(Step::Query));
+        assert_eq!(srv.requests()[0].body, b"");
+        assert_eq!(s.ob.state().acked, 2);
+        assert!(!s.query_first());
+    }
+
+    #[test]
+    fn rw11_the_sender_thread_sends_and_ends_once() {
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let p = fake();
+        let s = sender(&srv.url(), p, None);
+        ended(&s, "failed");
+        let calls = Arc::new(AtomicU64::new(0));
+        let c2 = calls.clone();
+        s.start();
+        s.when_ended(Box::new(move || {
+            c2.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(s.join(10.0));
+        assert!(s.ob.state().done);
+        // 이미 끝났으면 when_ended 는 바로 부른다
+        let c3 = calls.clone();
+        s.when_ended(Box::new(move || {
+            c3.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(srv.requests().len(), 1);
+    }
+}

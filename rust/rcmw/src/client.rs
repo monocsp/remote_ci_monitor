@@ -249,6 +249,138 @@ impl WorkerClient {
         body.push(("worker_impl", Value::Str("rust".into())));
         Ok(self.post("/worker/register", body, self.timeout)?.unwrap_or_else(empty))
     }
+
+    /// `GET /worker/spec`(Python `spec`) — 빈 본문은 빈 객체
+    pub fn spec(&self) -> Result<Value, ClientError> {
+        Ok(self.get(&self.spec_path())?.unwrap_or_else(empty))
+    }
+
+    pub fn health(&self) -> Result<Value, ClientError> {
+        Ok(self.get("/api/health")?.unwrap_or_else(empty))
+    }
+
+    pub fn whoami(&self) -> Result<Value, ClientError> {
+        Ok(self.get("/api/whoami")?.unwrap_or_else(empty))
+    }
+
+    /// `seq` · `claims_settled` 는 목록을 찍은 순간의 값이다(M5t-b 결정 339-a)
+    pub fn heartbeat(&self, jobs: &[u64], host_sample: Option<Value>, seq: u64, claims_settled: u64) -> Result<Value, ClientError> {
+        let mut body = vec![
+            ("jobs", Value::Array(jobs.iter().map(|j| Value::Int(i128::from(*j))).collect())),
+            ("seq", Value::Int(i128::from(seq))),
+            ("claims_settled", Value::Int(i128::from(claims_settled))),
+        ];
+        if let Some(h) = host_sample {
+            body.push(("host_sample", h));
+        }
+        Ok(self.post("/worker/heartbeat", body, self.timeout)?.unwrap_or_else(empty))
+    }
+
+    /// 잡이 있으면 claim 응답, 없으면(204) None. 기한은 `timeout + wait + 5`(Python 과 같다)
+    pub fn claim(&self, lane: u32, wait_seconds: u64, claim_seq: u64) -> Result<Option<Value>, ClientError> {
+        let body = vec![
+            ("lane", Value::Int(i128::from(lane))),
+            ("wait_seconds", Value::Int(i128::from(wait_seconds))),
+            ("claim_seq", Value::Int(i128::from(claim_seq))),
+        ];
+        let timeout = self.timeout + Duration::from_secs(wait_seconds + 5);
+        self.post("/worker/claim", body, timeout)
+    }
+
+    pub fn phase(&self, job_id: u64, phase: &str) -> Result<Option<Value>, ClientError> {
+        self.post(&format!("/worker/jobs/{job_id}/phase"), vec![("phase", Value::Str(phase.into()))], self.timeout)
+    }
+
+    /// 로그 조각 하나(빈 본문은 오프셋 질의). 기한 60초
+    pub fn log(&self, job_id: u64, data: &[u8], offset: u64) -> Result<Option<Value>, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/log");
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/octet-stream".into()));
+        headers.push(self.session_header());
+        headers.push(("X-RCM-Log-Offset".into(), offset.to_string()));
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "POST", path: &path, headers, body: Body::Bytes(data), timeout };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    /// Python `finish` — 키 순서는 outcome · exit_code · log_bytes · group_gone · summary ·
+    /// summary_code · summary_args · artifacts · finished_at(있는 것만). `extra` 의 순서는 보지 않는다
+    pub fn finish(&self, job_id: u64, outcome: &str, exit_code: Value, summary: Value, extra: Vec<(&str, Value)>) -> Result<Option<Value>, ClientError> {
+        let pick = |k: &str| extra.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).filter(|v| *v != Value::Null);
+        let mut body = vec![("outcome", Value::Str(outcome.into())), ("exit_code", exit_code)];
+        for key in ["log_bytes", "group_gone"] {
+            if let Some(v) = pick(key) {
+                body.push((key, v));
+            }
+        }
+        if summary != Value::Null {
+            body.push(("summary", summary));
+        }
+        if let Some(code) = pick("summary_code") {
+            body.push(("summary_code", code));
+            body.push(("summary_args", pick("summary_args").unwrap_or_else(empty)));
+        }
+        for key in ["artifacts", "finished_at"] {
+            if let Some(v) = pick(key) {
+                body.push((key, v));
+            }
+        }
+        self.post(&format!("/worker/jobs/{job_id}/finish"), body, self.timeout)
+    }
+
+    /// `GET /worker/jobs/{id}/tree` 를 `dest` 에 흘려 받는다(`.part` → 바꾸기). 받은 바이트 수.
+    /// `Content-Length` 와 다르면 상태 0 의 오류다(Python 과 같다 — 잘린 다운로드로 풀지 않는다)
+    pub fn download_tree(&self, job_id: u64, dest: &std::path::Path) -> Result<u64, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/tree");
+        let mut headers = self.headers("application/gzip");
+        headers.push(self.session_header());
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| self.unreachable(&e))?;
+        }
+        let mut part_name = dest.file_name().unwrap_or_default().to_os_string();
+        part_name.push(".part");
+        let part = dest.with_file_name(part_name);
+        let mut file = std::fs::File::create(&part).map_err(|e| self.unreachable(&e))?;
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "GET", path: &path, headers, body: Body::Empty, timeout };
+        let sent = http::send(&self.base, req, Some(&mut file));
+        drop(file);
+        let resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                let text = e.to_string();
+                if text.starts_with("the answer ended before its Content-Length") {
+                    return Err(ClientError { status: 0, message: format!("snapshot download incomplete: {text}"), body: empty() });
+                }
+                return Err(self.unreachable(&e));
+            }
+        };
+        if !(200..300).contains(&resp.status) {
+            let _ = std::fs::remove_file(&part);
+            let err = if resp.status < 400 && resp.status >= 300 {
+                ClientError { status: resp.status, message: redirect_line(resp.status), body: empty() }
+            } else {
+                let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
+                let body = parsed.unwrap_or_else(empty);
+                let message = match body.get("error").and_then(Value::as_str) {
+                    Some(m) if !m.is_empty() => m.to_string(),
+                    _ => format!("HTTP {}", resp.status),
+                };
+                ClientError { status: resp.status, message, body }
+            };
+            return Err(err);
+        }
+        std::fs::rename(&part, dest).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            self.unreachable(&e)
+        })?;
+        Ok(resp.body_len)
+    }
+
+    fn unreachable(&self, e: &dyn std::fmt::Display) -> ClientError {
+        ClientError { status: 0, message: format!("cannot reach {}: {e}", self.server), body: empty() }
+    }
 }
 
 #[cfg(test)]
