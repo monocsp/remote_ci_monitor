@@ -12773,6 +12773,37 @@ MUTANTS = (
             "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
         ),
     ),
+    Mutant(
+        # FT1 finish 를 답을 받기 전에 「가 봤다」 로 친다 — 첫 finish 가 떠 있는 동안 D 의 등록
+        # 대기 상한이 큐를 끊어 끝난 잡의 결과를 잃는다
+        name="finish-tried-before-the-answer",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                try:  # mutcheck: finish-tried-before-the-answer\n",
+        new="                self.finish_tried = True\n                try:\n",
+        tests=(
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft1_the_300s_cap_does_not_cut_off_a_finish_whose_answer_is_on_the_way",
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft2_a_finish_whose_answer_never_comes_is_cut_off_after_the_owed_finish_cap",
+        ),
+    ),
+    Mutant(
+        # FT3 성공한 finish 만 「가 봤다」 로 친다 — 상한 뒤 떠 있던 finish 가 503 을 받아도 빚이
+        # 남아 등록 대기가 큐를 끊지 않고, 같은 finish 를 한 번 더 보낸다
+        name="finish-tried-only-on-success",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                finally:  # mutcheck: finish-tried-only-on-success\n",
+        new=(
+            "                except BaseException:\n"
+            "                    raise\n"
+            "                else:\n"
+        ),
+        tests=(
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_wait"
+            "[server_error]",
+        ),
+    ),
 )
 
 

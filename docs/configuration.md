@@ -1630,6 +1630,9 @@ try; when one was among the 300 s, the line says so
 When a server error or a local error holds the queue of a job that ended, its finish goes
 first 300 s after the job ended, and registration waits for that finish no more than 60 s past
 its 300 s (one 30 s backoff and two 15 s requests); after that it registers with the line above.
+A finish already sent counts as tried only when its answer comes back, an error or a timeout
+included, so registration also waits up to the same 60 s for a finish whose answer is still on
+its way.
 The worker tries the finish in that time when the queue is free; when the queue is held by a log
 request (up to 60 s) or a bundle upload (up to 300 s), the finish is not tried and the job closes
 as restarted-without-job. Registration counts both waits on the monotonic clock, so setting the

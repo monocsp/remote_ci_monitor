@@ -75,6 +75,17 @@ of a key bumps that number and is listed here.
   token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
   machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
 
+### Fixed
+- **A worker that restarts right after a job ends no longer loses the job's result to a slow
+  finish answer.** Before registering again, a restarted worker sends what the previous process
+  left on disk and stops waiting after 300 seconds of server errors. It counted a job's finish as
+  tried the moment it sent it, so when the server's answer took longer than that wait, the worker
+  stopped the queue, registered, and the job closed as `restarted-without-job` instead of with its
+  result. The finish now counts as tried only once its answer (or an error) comes back, so the
+  worker waits for it, still no longer than the fixed 60-second wait for an owed finish. Requests
+  and their order are unchanged.
+  ([#312](https://github.com/monocsp/remote_ci_monitor/pull/312))
+
 ## [0.13.0] - 2026-11-29
 
 ### Breaking changes
