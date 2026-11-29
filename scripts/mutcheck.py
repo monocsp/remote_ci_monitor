@@ -13550,6 +13550,18 @@ MUTANTS = (
         tests=("sender::tests::rw11_the_refused_vector_step_rows_match_python",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(P2-5 확인 7) — 보내는 스레드의 panic 을 받고도 스레드를
+        # 끝내지 않는다: 레인이 그 큐를 기다리며 영영 묶인다(Python `run` 의 바깥 except 짝)
+        name="rs-sender-panic-holds-the-lane",
+        path="rust/rcmw/src/sender.rs",
+        old="            if ran.is_err() { // mutcheck: rs-sender-panic-holds-the-lane",
+        new="            if false && ran.is_err() {",
+        tests=(
+            "sender::tests::rw14_a_panic_in_the_sender_thread_ends_it_and_keeps_the_result_on_disk",
+        ),
+        runner="cargo",
+    ),
 )
 
 

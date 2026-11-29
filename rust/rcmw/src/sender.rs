@@ -211,7 +211,16 @@ impl JobSender {
     pub fn start(self: &Arc<Self>) -> Arc<Self> {
         self.alive.store(true, Ordering::SeqCst);
         let me = Arc::clone(self);
-        let spawned = std::thread::Builder::new().name(format!("rcm-report-{}", self.job_id)).spawn(move || me.run());
+        let spawned = std::thread::Builder::new().name(format!("rcm-report-{}", self.job_id)).spawn(move || {
+            // Python `run` 의 바깥 except 짝 — 보내는 스레드가 죽으면 레인이 그 큐를 기다리며 묶인다.
+            // panic 은 스레드를 끝내고(`end`) 큐는 디스크에 두어 다음 워커 프로세스가 보낸다
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Arc::clone(&me).run()));
+            if ran.is_err() { // mutcheck: rs-sender-panic-holds-the-lane
+                me.proc.log(&format!("#{} report: panic — keeping the report on disk for the next worker process", me.job_id));
+                me.lock_flags().gave_up = true;
+                me.end();
+            }
+        });
         if spawned.is_err() {
             // 스레드를 띄우지 못했다 — 디스크의 큐는 다음 프로세스가 보낸다
             self.proc.log(&format!("#{} report: cannot start a thread — keeping the report on disk for the next worker process", self.job_id));
