@@ -531,17 +531,83 @@ def _options_end(argv: list[str]) -> int:
     return len(argv)
 
 
+@functools.lru_cache(maxsize=8)
+def _parser_value_options(subcommand: str) -> frozenset[str] | None:
+    """그 하위 명령과 안쪽 하위 명령(`token add` …)에서 다음 낱말을 값으로 받는 옵션 이름들
+    (`--config` · `--bind` · `--server`). `--debug` 같은 켜기 옵션은 빠진다. 파서를 못 읽으면
+    None(`_takes_value` 가 지키는 옵션만 값을 받는다고 본다)."""
+    try:
+        parser = _src_import("remote_ci_monitor.cli").build_parser()
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction) and subcommand in action.choices:
+                names: set[str] = set()
+                stack = [action.choices[subcommand]]
+                while stack:
+                    for inner in stack.pop()._actions:
+                        if isinstance(inner, argparse._SubParsersAction):
+                            stack.extend(inner.choices.values())
+                        elif inner.option_strings and inner.nargs != 0:
+                            names.update(inner.option_strings)
+                return frozenset(names)
+    except Exception:  # noqa: BLE001 — 못 읽으면 부르는 쪽이 막는 쪽으로 읽는다
+        return None
+    return None
+
+
+#: 파서를 못 읽을 때 값을 받는다고 보는 옵션 — 지키는 옵션뿐이다. 나머지 옵션 뒤의 낱말은 위치
+#: 자리로 읽는다(막는 쪽)
+_VALUE_FALLBACK = ("--config", "-c", "--data", "--data-dir", "--port")
+#: 낱말 맨 앞에 오면 셸이 펼친 뒤 `-` 로 시작할 수 있는 글자 — 변수 · 명령 치환(`$` · 백틱),
+#: 중괄호 펼치기(`{`), 글롭(`*` `?` `[`), 서브셸(`(`)
+_SHAPED_START = frozenset("$`{*?[(")
+#: 리다이렉션 낱말(`>` · `2>` · `>>` · `&>` · `<`). 연산자뿐이면 다음 낱말이 그 대상이다
+_REDIRECT = re.compile(r"(?:\d+|&)?(?:>>|>&|>\||<<<|<<-?|<&|<>|>|<)")
+
+
+def _takes_value(word: str, subcommand: str) -> bool:
+    """옵션 낱말 `word`(`=` 앞)가 다음 낱말을 값으로 받나. 줄인 옵션(`--conf`)은 그 앞부분이
+    맞는 옵션 가운데 값을 받는 것이 있으면 받는다고 본다 — 두 옵션에 걸치면 rcm 이 멈춘다."""
+    values = _parser_value_options(subcommand)
+    if values is None:
+        return _reads_as(word, _VALUE_FALLBACK, None)
+    if word in values:
+        return True
+    if word in (_parser_options(subcommand) or ()):
+        return False  # 값을 받지 않는 다른 옵션의 이름 그대로다
+    return word.startswith("--") and len(word) > 2 and any(v.startswith(word) for v in values)
+
+
 def _shaped_option(argv: list[str]) -> str | None:
-    """셸이 이름을 만드는 옵션 낱말(`--port$E` · `--data-dir\\`x\\`` · `--conf*`) — 펼친 뒤에야
-    어느 옵션인지 정해지니 훅은 읽을 수 없다. 값(`=` 뒤)은 보지 않는다. `--` 뒤는 옵션이
-    아니라 보지 않는다(`_options_end`)."""
+    """셸이 펼친 뒤 옵션이 될 수 있는 낱말 — 펼친 뒤에야 어느 옵션인지 정해지니 훅은 읽을 수
+    없다. 이름을 셸이 만드는 옵션 낱말(`--port$E` · `--data-dir\\`x\\`` · `--conf*`, `=` 뒤의
+    값은 보지 않는다)과, 맨 앞이 셸 글자라 `-` 로 시작할 수 있는 낱말(`$E--port` · `${E}--port`
+    · `{--port,8787}` · `add $NAME`, P3 2라운드 F1)이다.
+
+    값을 받는 옵션의 다음 낱말(`--config $D/server.toml`)은 값이라 옵션이 되지 않고(argparse 는
+    `-` 로 시작하는 값을 받지 않고 멈춘다), 리다이렉션의 대상(`> $D/client.token`)은 인자가
+    아니라 보지 않는다. `--` 뒤는 옵션이 아니라 보지 않는다(`_options_end`)."""
     start = _subcommand_index(argv)
     if start is None:
         return None
-    for token in argv[start + 1 : _options_end(argv)]:
-        name = token.partition("=")[0]
-        if token.startswith("-") and (_shaped(name) or "(" in name):
+    subcommand = argv[start]
+    end = _options_end(argv)
+    index = start + 1
+    while index < end:
+        token = argv[index]
+        redirect = _REDIRECT.match(token)
+        if redirect is not None:
+            index += 2 if redirect.end() == len(token) else 1
+            continue
+        if token.startswith("-"):
+            name, equals, _ = token.partition("=")
+            if _shaped(name) or "(" in name:
+                return token
+            if not equals and _takes_value(name, subcommand):
+                index += 2  # 값 자리 — 펼쳐도 옵션으로 읽히지 않는다
+                continue
+        elif token[:1] in _SHAPED_START:
             return token
+        index += 1
     return None
 
 
@@ -690,6 +756,12 @@ def _edit_verdict(file_path: str, cwd: Path, prod: Production) -> Verdict | None
     )
 
 
+def has_local_config(cwd: Path) -> bool:
+    """rcm 이 `./rcm.toml` 을 설정으로 집나. rcm 은 파일이 아닌 후보(폴더)를 건너뛴다
+    (`config.find_server_config` 의 `is_file()`, P3 2라운드 F3)."""
+    return (cwd / "rcm.toml").is_file()
+
+
 def _bash_verdict(
     command: str, cwd: Path, prod: Production, local_config: bool, session: Mapping[str, str]
 ) -> Verdict | None:
@@ -708,7 +780,7 @@ def _bash_verdict(
             target = _as_path(argv[1], cwd) if len(argv) > 1 else _as_path("~", cwd)
             if target is not None:
                 cwd = target
-                local_config = (cwd / "rcm.toml").exists()
+                local_config = has_local_config(cwd)
             continue
         env = _env_of(segment, session)
         try:
@@ -799,9 +871,10 @@ def _segment_verdict(
         if shaped is not None:
             return Verdict(
                 "deny",
-                f"`rcm {subcommand}` here has the option word `{shaped}`, whose name the shell "
-                "builds, so the hook cannot tell which option rcm reads (`--port`, `--config`, "
-                f"`--data-dir`); write the option name as plain letters. See {DOCS}.",
+                f"`rcm {subcommand}` here has the word `{shaped}`, which the shell expands before "
+                "rcm reads it, so the hook cannot tell whether it becomes an option (`--port`, "
+                "`--config`, `--data-dir`); write option names and the arguments after them "
+                f"(a token name) as plain letters. See {DOCS}.",
             )
     if subcommand in ("serve", "worker") and not _wants_help(argv):
         verdict = _server_verdict(argv, cwd, prod, subcommand, local_config, env)
@@ -817,8 +890,39 @@ def _segment_verdict(
         verdict = _migration_verdict(argv, cwd, prod, subcommand, local_config, env)
         if verdict is not None:
             return verdict
+    if subcommand in DB_OPENING | MIGRATING and prod.known and not _wants_help(argv):
+        verdict = _missing_config_verdict(argv, cwd, prod.config_dir, subcommand, env)
+        if verdict is not None:
+            return verdict
 
     return None
+
+
+def _missing_config_verdict(
+    argv: list[str], cwd: Path, prod_config_dir: Path | None, subcommand: str, env: SegmentEnv
+) -> Verdict | None:
+    """글자 그대로 적힌 설정(`--config` · `RCM_CONFIG`)이 훅이 볼 때 파일이 아니면 막는다. 같은
+    명령의 앞 조각이 그 파일을 만들 수 있다(`cp <운영 설정> /tmp/x.toml && rcm serve --config
+    /tmp/x.toml` — 운영 포트 · 운영 data_dir, P3 2라운드 F2). 셸 글자가 든 경로(`$D/server.toml`,
+    test-server.md 의 띄우기 줄)는 판정하지 못하니 지나간다 — 앞 조각이 그 경로에 쓰는지까지는
+    보지 않는다. `rcm worker` 는 `RCM_CONFIG` 를 읽지 않는다(`cli._worker_config`)."""
+    config = _option_value(argv, ("--config", "-c"), subcommand) or None
+    shown = f"--config {config}"
+    if config is None and subcommand != "worker":
+        config = env.get("RCM_CONFIG") or None  # CLI 도 빈 `RCM_CONFIG=` 는 무시한다
+        shown = f"RCM_CONFIG={config}"
+    if config is None or _shaped(config) or "(" in config:
+        return None
+    path = _as_path(config, cwd)
+    if path is None or inside(path, prod_config_dir) or path.is_file():
+        return None  # 운영 설정 폴더 안이면 앞의 규칙이 운영 설정으로 이미 판정했다
+    return Verdict(
+        "deny",
+        f"`rcm {subcommand}` here reads the config `{shown}`, which is not a file when the hook "
+        "looks, so the hook cannot read its port or `data_dir`; if an earlier part of this "
+        "command makes it (a copy of the production config keeps production's port and data "
+        f"directory), make the file in a command of its own first. See {DOCS}.",
+    )
 
 
 # ── 다른 빌드가 옛 DB 를 올리는 것 (사건 6f) ─────────────────────────────────
@@ -983,13 +1087,13 @@ def _effective_data_dir(
         return _config_data_dir(path)
     if local_config:
         local = cwd / "rcm.toml"
-        return _config_data_dir(local) if local.exists() else None
+        return _config_data_dir(local) if local.is_file() else None
     xdg = env.get("XDG_CONFIG_HOME")
     if xdg:
         candidate = _norm(Path(xdg).expanduser() / "rcm" / f"{_config_kind(subcommand)}.toml")
         if inside(candidate, prod.config_dir):
             return prod.data_dir
-        if candidate.exists():
+        if candidate.is_file():  # rcm 은 폴더인 후보를 건너뛴다(`find_server_config`, F3)
             return _config_data_dir(candidate)
     if prod.config_dir is not None:
         return prod.data_dir  # 탐색이 운영 설정까지 내려간다
@@ -1096,7 +1200,7 @@ def _config_port_verdict(
         xdg = env.get("XDG_CONFIG_HOME")
         if xdg:
             candidate = _norm(Path(xdg).expanduser() / "rcm" / "server.toml")
-            if candidate.exists() or inside(candidate, prod.config_dir):
+            if candidate.is_file() or inside(candidate, prod.config_dir):
                 chosen = candidate
     if chosen is None and prod.config_dir is not None:
         chosen = prod.config_dir / "server.toml"
@@ -1110,7 +1214,7 @@ def _config_port_verdict(
         )
     if chosen is None:
         legacy = _norm(Path("~/.config/rcm/server.toml").expanduser())
-        chosen = legacy if legacy.exists() else None
+        chosen = legacy if legacy.is_file() else None  # 폴더면 rcm 은 설정 없이 뜬다
     if chosen is None:
         port, shown = PRODUCTION_PORT, "no config file names a port, so rcm uses its default"
     elif not chosen.is_file():
@@ -2030,7 +2134,7 @@ def main() -> int:
             payload.get("tool_input") or {},
             find_production(),
             cwd,
-            local_config=(cwd / "rcm.toml").exists(),
+            local_config=has_local_config(cwd),
             environ=os.environ,
         )
     except Exception as error:

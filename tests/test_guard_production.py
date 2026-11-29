@@ -149,8 +149,11 @@ def test_every_way_of_starting_a_server_is_seen(command):
     assert bash(command) is not None, command
 
 
-def test_a_server_with_its_own_config_is_free():
-    assert bash("rcm serve --config /tmp/test.toml --port 8788") is None
+def test_a_server_with_its_own_config_is_free(tmp_path):
+    # 설정은 실제 파일이다 — 없는 파일은 GP10 이 막는다
+    test = tmp_path / "test.toml"
+    test.write_text(f'[server]\nport = 8791\ndata_dir = "{tmp_path}/d"\n')
+    assert bash(f"rcm serve --config {test} --port 8788") is None
 
 
 def test_a_worktree_that_has_its_own_rcm_toml_is_free():
@@ -335,11 +338,13 @@ def test_a_token_command_on_a_test_data_dir_is_free():
 
 
 def test_an_unreadable_config_is_not_a_reason_to_deny(tmp_path):
-    """TOML 을 못 읽으면 CLI 도 먼저 실패한다 — 훅이 대신 막지 않는다."""
+    """TOML 을 못 읽으면 CLI 도 먼저 실패한다 — 훅이 대신 막지 않는다. 없는 파일은 P3 2라운드
+    F2 부터 막는다: 같은 명령의 앞 조각이 그 파일을 만들 수 있다(GP10)."""
     broken = tmp_path / "broken.toml"
     broken.write_text("[server\nthis is not toml")
     assert bash(f"rcm token --config {broken} list") is None
-    assert bash(f"rcm token --config {tmp_path}/missing.toml list") is None
+    verdict = bash(f"rcm token --config {tmp_path}/missing.toml list")
+    assert verdict is not None and verdict.decision == "deny", verdict
 
 
 def test_the_offline_dry_run_against_the_production_config_is_allowed():
@@ -1230,7 +1235,7 @@ def test_gp8_without_a_production_install_the_option_names_are_not_judged(test_c
         "rcm serve --config {test} ?-port 8787",
         "rcm serve --config {test} --debug $E",
         "rcm token --config {test} $E--data-dir {data} list",
-        "rcm token --config {test} $(echo --data-dir) {data} list",
+        "rcm token --config {test} ${{OPT:---data-dir}} {data} list",
         "rcm token --config {test} `cmd`--config {config}/server.toml list",
         "rcm token --config {test} add $NAME",
         "rcm worker --config {test} *-data {data}",
