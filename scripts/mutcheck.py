@@ -12126,6 +12126,89 @@ MUTANTS = (
             "test_rw27_the_three_cargo_commands_run_under_the_build_lock",
         ),
     ),
+    # ── M5u PR4 — Python 앞단(worker_launch · 관문, docs/m5u-workplan.md §7.6) ──
+    Mutant(
+        # 관문 한 줄을 서버 찾기 갈래 뒤로 — auto 머신이 A1(또는 mDNS)부터 타고 M5u 줄이 안 나온다
+        name="m5u-gate-after-discovery",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery\n"
+            "    if cfg.wants_discovery:\n"
+            "        if not cfg.pair_secret:\n"
+            "            # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)\n"
+            "            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)"
+            "  # mutcheck: unpaired-auto-worker-discovers\n"
+            "        handed = _found_server_from_boot()\n"
+            "        if handed:\n"
+            "            cfg.server = handed\n"
+            "        cfg.discovered_server = True  # type: ignore[attr-defined]\n"
+            "    return cfg\n"
+        ),
+        new=(
+            "    if cfg.wants_discovery:\n"
+            "        if not cfg.pair_secret:\n"
+            "            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)\n"
+            "        handed = _found_server_from_boot()\n"
+            "        if handed:\n"
+            "            cfg.server = handed\n"
+            "        cfg.discovered_server = True  # type: ignore[attr-defined]\n"
+            "    worker_launch.refuse_unsupported(cfg)\n"
+            "    return cfg\n"
+        ),
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw32_b_auto_or_empty_server_is_refused_before_discovery",
+        ),
+    ),
+    Mutant(
+        # 관문의 셋째 조건(`https://`)이 빠진다 — TLS 없는 Rust 워커가 그 서버로 exec 된다
+        name="m5u-gate-allows-https",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '    if cfg.server.strip().lower().startswith("https://"):'
+            "  # mutcheck: m5u-gate-allows-https\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_worker_launch_m5u.py::test_rw32_e_https_server_is_refused",),
+    ),
+    Mutant(
+        # 관문이 아무것도 보지 않는다 — 짝지은(`pair_secret`) 설정이 Rust 로 exec 된다
+        name="m5u-paired-config-runs-rust",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '    if getattr(cfg, "implementation", "python") != "rust":'
+            "  # mutcheck: m5u-paired-config-runs-rust\n"
+        ),
+        new="    if True:\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::test_rw32_a_a_field_rust_does_not_know_is_refused",
+        ),
+    ),
+    Mutant(
+        # 쓸 수 없는 바이너리에서 Python 워커로 물러난다(결정 362 위반)
+        name="m5u-impl-falls-back-to-python",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="        return 2  # mutcheck: m5u-impl-falls-back-to-python\n",
+        new="        return None\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_a_bad_binary_stops_before_start_and_never_falls_back_to_python",
+        ),
+    ),
+    Mutant(
+        # 토큰이 넘기기 fd 대신 exec argv 로 간다 — `ps` · `/proc/<pid>/cmdline` 에 보인다
+        name="m5u-handoff-token-in-argv",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    fd = handoff_fd(doc)  # mutcheck: m5u-handoff-token-in-argv\n",
+        new=(
+            "    fd = handoff_fd(doc)\n"
+            '    follow_argv = [*follow_argv, "--token", str(doc["token"])]\n'
+        ),
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_exec_argv_tail_is_the_original_argv_and_the_token_is_only_in_the_fd",
+        ),
+    ),
 )
 
 

@@ -56,7 +56,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions
+from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
@@ -4936,6 +4936,7 @@ def _worker_config(args: argparse.Namespace):
             path = default
             _info(f"config: {default}")
     cfg = load_worker_config(path, overrides=overrides)
+    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery
     if cfg.wants_discovery:
         if not cfg.pair_secret:
             # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)
@@ -5134,6 +5135,18 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
         return _worker_check(cfg, client)
+    if getattr(cfg, "implementation", "python") == "rust":
+        # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
+        # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
+        code = worker_launch.run_rust(
+            args,
+            cfg,
+            follow_start=_worker_follow_start,
+            follow_policy=_worker_follow_policy,
+            err=_err,
+        )
+        if code is not None:
+            return code
     following = bool(getattr(args, "follow_enabled", False))
     worker = RemoteWorker(
         cfg,

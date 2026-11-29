@@ -1,0 +1,7 @@
+{
+  "about": "Keys of the rcmw run handoff document (M5u PR4, decision 390). keys = worker_launch.HANDOFF_KEYS + FRONT_STATE_KEYS. Python: tests/test_worker_launch_m5u.py; Rust: handoff::tests. rcmw run exits 2 on a key not listed here.",
+  "keys": ["accept_any", "data_dir", "follow_tail", "following", "git_fetch_timeout_seconds", "grace_seconds", "host", "keep_workspace_on_failure", "lanes", "name", "once", "pool", "python", "repos", "restart", "server", "server_name", "token"],
+  "host_keys": ["interval_seconds", "gpu", "top_processes", "history_samples"],
+  "repo_keys": ["name", "url", "token_file"],
+  "restart_keys": ["argv", "drop_env", "stamp_env"]
+}

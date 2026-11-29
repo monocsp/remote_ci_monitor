@@ -17,6 +17,14 @@ of a key bumps that number and is listed here.
   Python worker, byte for byte, so either worker can pick up the other's folder. Nothing runs
   them yet (`rcmw run` comes next); the Python worker is unchanged and no crate was added.
   ([#302](https://github.com/monocsp/remote_ci_monitor/pull/302))
+- **`implementation` and `rust_binary` in `worker.toml` (experimental).** `implementation = "rust"`
+  (or `RCM_WORKER_IMPLEMENTATION=rust`) hands a checked worker configuration to the `rcmw` binary
+  at `rust_binary` (or `RCM_WORKER_RUST_BINARY`) in the same process, through an unnamed file the
+  token never leaves. A missing, non-executable, wrong-platform or wrong-version binary stops the
+  worker with exit 2 — there is no silent fallback to the Python worker. Before it looks for a
+  server, `rcm worker` refuses what the Rust worker cannot run yet: `server = "auto"` or empty,
+  `pair_secret` and an `https://` server. The default stays `implementation = "python"`. See
+  [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
 
 ## [0.13.0] - 2026-11-29
 
