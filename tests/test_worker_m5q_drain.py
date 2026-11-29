@@ -29,7 +29,7 @@ import pytest
 
 from remote_ci_monitor import __version__, follow, hostsample, remote_worker
 from remote_ci_monitor.config import Probe, WorkerConfig, parse_preset
-from remote_ci_monitor.core.model import LOST, QUEUED, SUCCEEDED
+from remote_ci_monitor.core.model import BUSY_STATES, LOST, QUEUED, SUCCEEDED
 from remote_ci_monitor.remote_worker import RemoteWorker
 from remote_ci_monitor.server import ApiError
 from test_cli_worker import WORKER, make_server
@@ -108,6 +108,10 @@ class Rig:
         # 참이면 heartbeat 만 503 이다. 워커는 heartbeat 가 성공할 때마다 못 한 보고를 다시 하므로
         # 드레인 끝의 다시 보고만 보려는 시험은 이것으로 heartbeat 쪽 경로를 막는다
         self.hb_down = False
+        # Event 면 finish 를 그 Event 가 켜질 때까지 붙잡는다(서버가 내려간 동안의 503 은 그대로).
+        # 재등록이 먼저 보이고 보고가 뒤에 닿는 순서(부하에서 실제로 난 순서, rcm-ci #4464)를 늘
+        # 만든다
+        self.report_gate: threading.Event | None = None
         self.rw: RemoteWorker | None = None
         self.out: dict[str, Any] = {}
         self.thread: threading.Thread | None = None
@@ -139,6 +143,8 @@ class Rig:
                 rig.finish_fails -= 1
                 rig.finishes.append((time.monotonic(), job_id, 503))
                 raise ApiError(503, "busy")
+            if rig.report_gate is not None:
+                rig.report_gate.wait(30)
             out = finish(token, job_id, body)
             rig.finishes.append((time.monotonic(), job_id, 200))
             return out
@@ -214,6 +220,12 @@ class Rig:
 
     def state(self, jid: int) -> Any:
         return self.srv.store.get_job(jid)
+
+    def settled(self, jid: int) -> Any:
+        """잡이 도는 상태(`BUSY_STATES`)를 떠날 때까지 기다린 뒤의 잡. 어느 끝 상태인지는 부르는
+        쪽이 본다 — 재등록이 잡을 lost 로 닫았으면 그 lost 가 돌아온다."""
+        self.until(lambda: self.state(jid).state not in BUSY_STATES, f"#{jid} settled")
+        return self.state(jid)
 
     def count(self, text: str) -> int:
         return sum(1 for ln in self.logs if text in ln)
@@ -788,11 +800,13 @@ def test_registering_again_waits_for_a_registration_already_running(rig, monkeyp
 
     timer = threading.Timer(1.5, release)
     rig.forget()
+    rig.report_gate = threading.Event()  # FW3 — 보고는 재등록을 본 뒤에 닿는다
     rig.down = False
     timer.start()
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
     assert released, "a lane or the report thread registered again without waiting for the lock"
-    job = rig.state(jid)
+    rig.report_gate.set()
+    job = rig.settled(jid)  # FW3 — 보고는 재등록 뒤에 닿을 수 있다. 끝 상태를 기다려서 본다
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
     assert rig.join() == 0
@@ -835,10 +849,12 @@ def test_a_job_not_reported_is_tried_again_before_registering_again(rig, monkeyp
     rig.go(jid)
     rig.until(lambda: jid in rw._senders and rw._senders[jid].ob.finish, "queued")
     rig.forget()
+    rig.report_gate = threading.Event()  # FW3 — 보고는 재등록을 본 뒤에 닿는다
     # heartbeat 는 이제 409(등록 안 됨) — 큐가 받은 409 not_registered 가 같은 세션으로 재등록한다
     rig.down = False
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
-    job = rig.state(jid)
+    rig.report_gate.set()
+    job = rig.settled(jid)  # FW3 — 보고는 재등록 뒤에 닿을 수 있다. 끝 상태를 기다려서 본다
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
     assert rig.join() == 0
