@@ -276,7 +276,9 @@ pub fn iso_exact(epoch: f64) -> String {
 }
 
 /// Python `datetime.fromisoformat(wall.replace("Z", "+00:00")).timestamp()` 의 꼴들 —
-/// `YYYY-MM-DD[T ]HH:MM[:SS[.f…]][Z|±HH:MM[:SS]]`. 오프셋이 없으면 이 머신의 지역 시각이다
+/// `YYYY-MM-DD[T ]HH:MM[:SS[.f…]][Z|±HH[[:]MM[[:]SS]]]`. 오프셋이 없으면 이 머신의 지역 시각이다.
+/// Python 이 거절하는 글(없는 날짜 · 군더더기 · 24시간 오프셋)은 None 이다 — 받는 꼴이 Python 보다
+/// 좁을 수는 있어도(그러면 lock 의 mtime 으로 물러난다) 넓지는 않다
 pub fn parse_iso(text: &str) -> Option<f64> {
     let text = text.replace('Z', "+00:00");
     let b = text.as_bytes();
@@ -309,20 +311,50 @@ pub fn parse_iso(text: &str) -> Option<f64> {
             i = end;
         }
     }
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 59 {
+    if y < 1 || !(1..=12).contains(&mo) || h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
+    // 그 달에 없는 날은 Python 이 거절한다(`day is out of range for month`)
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=month_days[(mo - 1) as usize]).contains(&d) { // mutcheck: rs-ok-at-impossible-date
         return None;
     }
     let base = days_from_civil(y, mo as u32, d as u32) * 86_400 + h * 3600 + mi * 60 + sec;
     let offset = match b.get(i) {
         None => None,
         Some(sign @ (b'+' | b'-')) => {
-            let oh = num(i + 1, 2)?;
-            let rest = &text[i + 3..];
-            let om = match rest.strip_prefix(':') {
-                Some(r) => r.get(..2)?.parse::<i64>().ok()?,
-                None => rest.get(..2)?.parse::<i64>().ok()?,
-            };
-            let off = oh * 3600 + om * 60;
+            // `±HH`, `±HHMM[SS]`, `±HH:MM[:SS]` — 숫자만, 그 뒤에는 아무것도 없다. 소수 초 오프셋 같은
+            // 드문 꼴은 받지 않는다(그러면 lock 의 mtime 으로 물러난다)
+            let mut j = i + 1;
+            let oh = num(j, 2)?;
+            j += 2;
+            let (mut om, mut os) = (0, 0);
+            if j < b.len() {
+                let colon = b[j] == b':';
+                if colon {
+                    j += 1;
+                }
+                om = num(j, 2)?;
+                j += 2;
+                if j < b.len() {
+                    if colon {
+                        if b[j] != b':' {
+                            return None;
+                        }
+                        j += 1;
+                    }
+                    os = num(j, 2)?;
+                    j += 2;
+                }
+            }
+            if j != b.len() || om > 59 || os > 59 { // mutcheck: rs-ok-at-offset-trailing-junk
+                return None;
+            }
+            let off = oh * 3600 + om * 60 + os;
+            if off >= 86_400 {
+                return None; // Python: 오프셋은 24시간보다 작아야 한다
+            }
             Some(if *sign == b'-' { -off } else { off })
         }
         Some(_) => return None,
