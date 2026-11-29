@@ -874,3 +874,109 @@ def test_gp4_a_parser_that_cannot_load_reads_as_none(monkeypatch):
 
     monkeypatch.setattr(guard, "_src_import", broken)
     assert guard._parser_options.__wrapped__("serve") is None
+
+
+# ── 되풀이한 옵션은 마지막 값 (dev-lite GP5) ─────────────────────────────────
+#
+# argparse 는 같은 옵션을 되풀이하면 마지막 값을 쓴다(`--conf a --config=b` 면 b). 훅은 첫 값을
+# 읽어 `rcm token --config <시험> --config <운영>` 이 운영 DB 를 열게 두었다.
+
+
+@pytest.fixture
+def copy_config(tmp_path):
+    """운영 설정의 사본 — `data_dir` 만 운영이다."""
+    path = tmp_path / "copy.toml"
+    path.write_text(f'[server]\nport = 8792\ndata_dir = "{DATA}"\n')
+    return path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm token --config {test} --config " + f"{CONFIG}/server.toml list",
+        "rcm token --conf {test} --config=" + f"{CONFIG}/server.toml list",
+        "rcm token --config={test} --confi " + f"{CONFIG}/server.toml add laptop",
+        "rcm token --config {test} --config {copy} list",
+        "rcm serve --config {test} --conf " + f"{CONFIG}/server.toml",
+        "rcm serve --config {test} --config {copy}",
+        "rcm serve --config {test} --data-dir {tmp}/d --data-d " + str(DATA),
+        "rcm token --data-dir {tmp}/d --data-dir=" + str(DATA) + " --config {test} list",
+        "rcm worker --config {test} --conf " + f"{CONFIG}/worker.toml",
+        "rcm worker --config {test} --data {tmp}/w --da " + str(DATA),
+    ],
+)
+def test_gp5_a_repeated_option_is_read_by_its_last_value(
+    command, test_config, copy_config, tmp_path
+):
+    command = command.format(test=test_config, copy=copy_config, tmp=tmp_path)
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm token --config " + f"{CONFIG}/server.toml --config {{test}} list",
+        "rcm token --config {copy} --conf={test} list",
+        "rcm serve --conf " + f"{CONFIG}/server.toml --config={{test}}",
+        "rcm serve --config {test} --data-dir " + str(DATA) + " --data-d {tmp}/d",
+        "rcm worker --config {test} --data " + str(DATA) + " --data={tmp}/w",
+    ],
+)
+def test_gp5_an_earlier_production_value_a_later_one_overrides_passes(
+    command, test_config, copy_config, tmp_path
+):
+    """rcm 은 뒤의 시험 값을 쓴다 — 그 값 하나만 적은 명령과 같이 판정한다."""
+    command = command.format(test=test_config, copy=copy_config, tmp=tmp_path)
+    assert bash(command, local_config=True, environ={}) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm token --config= list",
+        "rcm token --config '' add laptop",
+        "rcm token --config {test} --config= list",
+        "rcm serve --config {test} --conf ''",
+        "cd " + str(DATA) + " && rcm token --config {test} --data-dir '' list",
+        "cd " + str(DATA) + " && rcm serve --config {test} --data-dir {tmp}/d --data-d=",
+    ],
+)
+def test_gp5_an_empty_value_is_read_as_rcm_reads_it(command, test_config, tmp_path):
+    """빈 `--config` 는 rcm 에게 `--config` 가 없는 것이다(`find_server_config` 의 `if explicit`) —
+    탐색이 운영 설정까지 간다. 빈 `--data-dir` 는 작업 폴더다(`RCM_SERVER_DATA_DIR=` 과 같다)."""
+    command = command.format(test=test_config, tmp=tmp_path)
+    verdict = bash(command, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # `--d` 는 serve 에서 `--data-dir` 와 `--debug` 둘의 앞부분 — 어느 값이 이기는지 모른다
+        "rcm serve --config {test} --data-dir " + str(DATA) + " --d {tmp}/d",
+        "rcm serve --config {test} --data-dir {tmp}/d --d " + str(DATA),
+        # `--c` 는 worker 에서 `--config` 와 `--check` 둘의 앞부분
+        f"rcm worker --config {CONFIG}/worker.toml --c {{test}}",
+    ],
+)
+def test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied(
+    command, test_config, tmp_path
+):
+    command = command.format(test=test_config, tmp=tmp_path)
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+    assert "repeat" in verdict.reason and "\n" not in verdict.reason, verdict.reason
+
+
+def test_gp5_without_the_parser_a_repeated_abbreviation_is_denied(monkeypatch, test_config):
+    """파서를 못 읽으면 `--conf` 가 `--config` 인지 모른다 — 값이 다르면 막는다."""
+    monkeypatch.setattr(guard, "_parser_options", lambda subcommand: None)
+    command = f"rcm serve --config {CONFIG}/server.toml --conf {test_config}"
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+    assert "repeat" in verdict.reason, verdict.reason
+    same = f"rcm serve --config {test_config} --conf {test_config}"
+    assert bash(same, local_config=True, environ={}) is None
+    exact = f"rcm serve --config {CONFIG}/server.toml --config {test_config}"
+    assert bash(exact, local_config=True, environ={}) is None
