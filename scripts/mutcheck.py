@@ -12522,6 +12522,77 @@ MUTANTS = (
             "test_sn2_text_next_to_something_that_can_run_it_is_denied",
         ),
     ),
+    # ── setup 그물 밖의 우회 닫기 (2026-11-29, P2-2 · 검증자 둘) ──
+    Mutant(
+        # `$'` · `$"` · `$~` 를 글로 본다 — ANSI-C 따옴표의 `\'` 로 짝이 어긋난 줄이 지나간다
+        name="guard-setup-net-ansi-c-quote-trusted",
+        path="tools/guard_production.py",
+        old='_TEXT_UNSAFE = ("`", "$(", "${", "$[", "$\'", \'$"\', "$~")\n',
+        new='_TEXT_UNSAFE = ("`", "$(", "${", "$[")\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 홑따옴표 안 역슬래시를 믿는다 — 셸과 같게 읽는다고 확신하지 못하는 꼴이 글로 지나간다
+        name="guard-setup-net-single-quote-backslash-trusted",
+        path="tools/guard_production.py",
+        old='            if char == "\'" and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `uniq` 를 글만 다루는 명령으로 센다 — `uniq IN ~/.zshenv` 가 둘째 인자 파일을 쓴다
+        name="guard-setup-net-uniq-trusted",
+        path="tools/guard_production.py",
+        old='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true",\n',
+        new='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true", "uniq",\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `cd` 뒤의 상대 경로 쓰기를 믿는다 — `cd .git/hooks && … > post-commit` 이 지나간다
+        name="guard-setup-net-cd-relative-write-trusted",
+        path="tools/guard_production.py",
+        old="    if changes_dir and relative_write:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 서비스 폴더를 글자 그대로 견준다 — APFS 에서 같은 `~/library/launchagents` 가 지나간다
+        name="guard-setup-net-run-place-case-trusted",
+        path="tools/guard_production.py",
+        old="        if part.casefold() in _TEXT_RUN_PLACES or (\n",
+        new="        if part in _TEXT_RUN_PLACES or (\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 쓰는 자리의 ASCII 밖 글자를 믿는다 — 파일 시스템이 무시하는 U+200C 가 서비스 폴더를 숨긴다
+        name="guard-setup-net-non-ascii-target-trusted",
+        path="tools/guard_production.py",
+        old="    if not target.isascii():\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
 )
 
 

@@ -1645,6 +1645,9 @@ SN2_WRITES_THE_GUARD_DID_NOT_SEE = [
     "echo 'rcm setup --role server' > /home/op/AutoStart/x.desktop",
     # 접으면 같아지는 유니코드 글자(ſ 는 s 로 접힌다) — 쓰는 자리가 ASCII 가 아니면 모른다
     "echo 'rcm setup --role server' > /home/op/\u017fystemd/x.service",
+    # HFS+ 는 U+200C 같은 글자를 이름에서 무시했다(git CVE-2014-9390). 접어도 사라지지
+    # 않으니 ASCII 밖 글자는 그 자체로 모른다
+    "echo 'rcm setup --role server' > /home/op/Library/Launch\u200cAgents/x.plist",
 ]
 
 
