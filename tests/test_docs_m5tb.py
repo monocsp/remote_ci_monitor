@@ -130,7 +130,10 @@ def test_the_changelog_names_what_a_user_sees_change_in_this_release():
     assert "`session_fenced`" in text and "409" in text
     assert "`irreversible_holds` is `null`" in text
     assert f"protocol {WORKER_PROTOCOL - 1} worker" in text and "without `group_gone`" in text
-    fixed = flat(section(unreleased, "Fixed"))
+    # `/api/status` 500 항목은 M5t-b 가 나간 판(0.12.0)의 `### Fixed` 에 있다. 범위의 첫 `### Fixed`
+    # 를 보면 뒤의 `[Unreleased]` 에 생긴 `### Fixed` 가 그 절을 가린다
+    released = unreleased[unreleased.index("\n## [0.12.0]") :]
+    fixed = flat(section(released, "Fixed"))
     assert "`/api/status`" in fixed and "500" in fixed
 
 
