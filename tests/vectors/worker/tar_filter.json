@@ -357,6 +357,28 @@
     "kind": "link_outside",
     "member": "s"
    }
+  },
+  {
+   "id": "symlink_with_a_trailing_slash",
+   "input": {
+    "members": [
+     {
+      "name": "d",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d/s/",
+      "type": "symlink",
+      "link": "../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "d/s/"
+   }
   }
  ]
 }
