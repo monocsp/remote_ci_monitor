@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import client, config, server, store
+from remote_ci_monitor import cli, client, config, server, store
 from remote_ci_monitor.cli import main
 
 SECRET = "hunter2-should-never-leave-the-machine"
@@ -324,6 +324,12 @@ def cli_env(monkeypatch, tmp_path, srv):
     monkeypatch.chdir(home)
     monkeypatch.setenv("RCM_SERVER", f"http://127.0.0.1:{s.port}")
     monkeypatch.setenv("RCM_TOKEN", s.tokens["admin"])
+    # FW2 — CLI 의 기본 시한(15초)은 부하 걸린 빌드 머신에서 넘었다(rcm-ci #4447, c22 가 3).
+    # 시험의 CLI 는 서버 답을 넉넉히 기다린다. 명령이 시한을 따로 주면 그것이 이긴다
+    real_client_for = cli._client_for
+    monkeypatch.setattr(
+        cli, "_client_for", lambda cfg, **kw: real_client_for(cfg, **{"timeout": 120.0, **kw})
+    )
     return s, path, inc_path
 
 
