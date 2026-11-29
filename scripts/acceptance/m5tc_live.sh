@@ -2073,6 +2073,9 @@ main() {
   if is_inside "$B" /tmp || is_inside "$B" /private/tmp; then die "base $B is under /tmp"; fi
   LABEL="$TEST_LABEL_PREFIX$RID"
   is_test_label "$LABEL" || die "label $LABEL is not a test label"
+  # 이 실행이 만드는 파일은 모두 0600 · 폴더는 0700 이다 — 셸 리다이렉트로 쓰는 rcm pair 화면(코드)과
+  # rcm run 의 원문(cancel_token)도
+  umask 077
   mkdir -p "$(dirname "$B")"
   mkdir "$B" || die "cannot create $B"
   printf '%s\n' "$RID" >"$B/.m5tc-live"
