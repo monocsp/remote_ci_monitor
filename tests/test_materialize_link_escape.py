@@ -1,0 +1,112 @@
+"""심볼릭 링크를 거친 링크가 대상 밖을 가리키는 아카이브를 거절한다(HL).
+
+`filter="data"` 는 링크의 대상을 원래 글자(`a/../../../x`)로 realpath 해서 보고, 만들 때는
+`normpath` 한 글자(`../../x`)를 쓴다. 둘 사이에 심볼릭 링크가 끼면 거르기는 안이라 하고 만들기는
+밖에 닿는다 — Python 3.11 은 그렇게 풀고, 3.14 는 거절한다. 두 판에서 같은 단언이 지나야 한다.
+"""
+
+from __future__ import annotations
+
+import io
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from remote_ci_monitor import cli
+from remote_ci_monitor.materialize import MaterializeError, extract_tree
+
+OUTSIDE = b"OUTSIDE\n"
+
+
+def _dir(tf: tarfile.TarFile, name: str) -> None:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.DIRTYPE
+    info.mode = 0o755
+    tf.addfile(info)
+
+
+def _file(tf: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+
+
+def _link(tf: tarfile.TarFile, name: str, kind: bytes, target: str) -> None:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.linkname = target
+    tf.addfile(info)
+
+
+def _escape_archive(path: Path, kind: bytes, mode: str = "w:gz") -> None:
+    """`a` 는 세 단계 아래 폴더를 가리키고, 링크 `h` 의 대상은 `a` 를 지나 `..` 셋으로 올라간다.
+    심링크를 따르면 대상 안의 `x`, 글자만 줄이면 대상 두 단계 위의 `x` 다. 하드 링크 뒤의 일반
+    파일 `h` 는 링크가 남았다면 그 너머를 덮어쓴다(심볼릭 링크 너머 쓰기는 이미 거절된다)."""
+    with tarfile.open(path, mode) as tf:
+        for d in ("d1", "d1/d2", "d1/d2/d3"):
+            _dir(tf, d)
+        _file(tf, "x", b"inside\n")
+        _link(tf, "a", tarfile.SYMTYPE, "d1/d2/d3")
+        _link(tf, "h", kind, "a/../../../x")
+        if kind == tarfile.LNKTYPE:
+            _file(tf, "h", b"changed\n")
+
+
+def _layout(tmp_path: Path) -> tuple[Path, Path]:
+    """(대상 폴더, 대상 두 단계 위의 바깥 파일)."""
+    outside = tmp_path / "x"
+    outside.write_bytes(OUTSIDE)
+    dest = tmp_path / "w" / "dest"
+    dest.parent.mkdir()
+    return dest, outside
+
+
+@pytest.mark.parametrize("kind", [tarfile.LNKTYPE, tarfile.SYMTYPE], ids=["hardlink", "symlink"])
+def test_hl1_a_link_through_a_symlink_that_leaves_the_workspace_is_rejected(tmp_path, kind):
+    # HL1: 거절은 다른 바깥 링크와 같은 꼴(snapshot_rejected · link_outside · 멤버 이름)이다
+    dest, outside = _layout(tmp_path)
+    tar_path = tmp_path / "t.tar.gz"
+    _escape_archive(tar_path, kind)
+    with pytest.raises(MaterializeError) as e:
+        extract_tree(tar_path, dest)
+    assert e.value.code == "snapshot_rejected"
+    assert e.value.args_public == {"kind": "link_outside", "member": "h"}
+    # 바깥 파일은 내용도 링크 수도 그대로다
+    assert outside.read_bytes() == OUTSIDE
+    assert outside.stat().st_nlink == 1
+    # 거절한 워크스페이스는 남기지 않는다
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("kind", [tarfile.LNKTYPE, tarfile.SYMTYPE], ids=["hardlink", "symlink"])
+def test_hl2_the_artifact_bundle_rejects_the_same_link(tmp_path, kind):
+    # HL2: `rcm artifacts --fetch` 가 묶음을 스테이징에 풀 때도 같은 링크를 거절한다
+    dest, outside = _layout(tmp_path)
+    dest.mkdir()
+    bundle = tmp_path / "bundle.tar"
+    _escape_archive(bundle, kind, mode="w")
+    with pytest.raises(tarfile.LinkOutsideDestinationError):
+        cli._extract_bundle(bundle, dest)
+    assert outside.read_bytes() == OUTSIDE
+    assert outside.stat().st_nlink == 1
+    assert not (dest / "h").exists() and not (dest / "h").is_symlink()
+
+
+def test_hl3_links_whose_short_form_stays_inside_still_extract(tmp_path):
+    # HL3: 줄인 글자가 대상 안에 머무는 링크는 예전처럼 풀린다(심링크를 지나도)
+    dest = tmp_path / "w" / "dest"
+    tar_path = tmp_path / "ok.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        for d in ("d1", "d1/d2", "d1/d2/d3"):
+            _dir(tf, d)
+        _file(tf, "x", b"inside\n")
+        _link(tf, "a", tarfile.SYMTYPE, "d1/d2/d3")
+        _link(tf, "h1", tarfile.LNKTYPE, "d1/../x")
+        _link(tf, "h2", tarfile.LNKTYPE, "a/../x")
+        _link(tf, "s1", tarfile.SYMTYPE, "d1/../x")
+        _link(tf, "d1/s2", tarfile.SYMTYPE, "../x")
+    assert extract_tree(tar_path, dest) == 9
+    for name in ("h1", "h2", "s1", "d1/s2"):
+        assert (dest / name).read_bytes() == b"inside\n", name
+    assert (dest / "x").stat().st_nlink == 3

@@ -136,6 +136,80 @@
    }
   },
   {
+   "id": "hardlink_through_symlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d1/d2",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "x",
+      "type": "file",
+      "data": "x"
+     },
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "d1/d2"
+     },
+     {
+      "name": "h",
+      "type": "hardlink",
+      "link": "a/../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "h"
+   }
+  },
+  {
+   "id": "symlink_through_symlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d1/d2",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "x",
+      "type": "file",
+      "data": "x"
+     },
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "d1/d2"
+     },
+     {
+      "name": "h",
+      "type": "symlink",
+      "link": "a/../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "h"
+   }
+  },
+  {
    "id": "fifo",
    "input": {
     "members": [
