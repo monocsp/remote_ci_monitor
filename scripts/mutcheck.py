@@ -13633,6 +13633,25 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 여섯째 라운드(RW26 (c)) — 「진짜 Rust」 확인이 다시 lsof 의 이름을 따라간다:
+        # 같은 inode 의 다른 링크를 쓰고 지우면 이름이 없는 경로라 산 Rust 워커를 거절한다
+        name="m5u-real-rust-check-by-name",
+        path="tests/test_e2e_worker.py",
+        old="    dev = ino = None\n    for line in out.splitlines():\n",
+        new=(
+            "    name = worker_executable(pid)\n"
+            "    if name is None or not name.exists():\n"
+            "        return None\n"
+            "    return os.stat(name).st_dev, os.stat(name).st_ino\n"
+            "    dev = ino = None\n"
+            "    for line in out.splitlines():\n"
+        ),
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers",
+        ),
+    ),
 )
 
 
