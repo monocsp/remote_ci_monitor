@@ -822,3 +822,55 @@ def test_gp4_a_port_the_shell_builds_is_denied_with_one_line(command, test_confi
     verdict = bash(command, environ={})
     assert verdict is not None and verdict.decision == "deny", command
     assert "port" in verdict.reason and "\n" not in verdict.reason, verdict.reason
+
+
+def test_gp2_the_option_list_is_the_rcm_parsers():
+    """줄임을 가르는 목록은 손으로 적지 않는다 — cli 의 `build_parser` 가 그 하위 명령에 단 옵션
+    그대로다."""
+    import argparse
+
+    from remote_ci_monitor.cli import build_parser
+
+    parser = build_parser()
+    (sub,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    for name in ("serve", "worker", "token"):
+        want = frozenset(sub.choices[name]._option_string_actions)
+        assert guard._parser_options(name) == want, name
+    assert {"--config", "--data-dir", "--port", "--bind", "--debug"} <= guard._parser_options(
+        "serve"
+    )
+    assert guard._parser_options("no-such-command") is None
+
+
+def test_gp2_an_option_the_parser_names_exactly_is_not_an_abbreviation(monkeypatch):
+    """파서에 `--conf` 라는 옵션이 따로 있으면 argparse 는 그것을 고른다 — 훅도 `--config` 로 읽지
+    않는다. 목록이 파서에서 온다는 것을 이것이 보인다."""
+    options = frozenset({"--config", "--conf", "--data-dir", "--port", "-h", "--help"})
+    monkeypatch.setattr(guard, "_parser_options", lambda subcommand: options)
+    command = f"rcm serve --conf {CONFIG}/server.toml"
+    assert bash(command, local_config=True, environ={}) is None
+    assert bash(f"rcm serve --confi {CONFIG}/server.toml", local_config=True, environ={})
+
+
+def test_gp4_without_the_parser_every_prefix_reads_as_the_guarded_option(monkeypatch, test_config):
+    """파서를 못 읽으면(`_parser_options` 가 None) 지키는 옵션의 앞부분은 모두 그 옵션이다 — 파서를
+    읽을 때보다 덜 막는 일은 없다."""
+    monkeypatch.setattr(guard, "_parser_options", lambda subcommand: None)
+    for command in (
+        f"rcm serve --conf {CONFIG}/server.toml",
+        f"rcm serve --config {test_config} --d {DATA}",
+        f"rcm serve --config {test_config} --por 8787",
+        f"rcm worker --c {CONFIG}/worker.toml",
+        f"rcm token --data-d {DATA} list",
+    ):
+        verdict = bash(command, local_config=True, environ={})
+        assert verdict is not None and verdict.decision == "deny", command
+    assert bash(f"rcm serve --config {test_config} --port 8790", environ={}) is None
+
+
+def test_gp4_a_parser_that_cannot_load_reads_as_none(monkeypatch):
+    def broken(name):
+        raise ImportError(name)
+
+    monkeypatch.setattr(guard, "_src_import", broken)
+    assert guard._parser_options.__wrapped__("serve") is None

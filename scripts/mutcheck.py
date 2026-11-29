@@ -12126,6 +12126,77 @@ MUTANTS = (
             "test_rw27_the_three_cargo_commands_run_under_the_build_lock",
         ),
     ),
+    # ── dev-lite GP — 운영 가드가 운영 포트와 줄인 옵션을 본다 (진행표 T16) ──
+    Mutant(
+        # `rcm serve --port 8787` 이 시험 설정 위에서 운영 포트에 뜬다(GP1)
+        name="guard-production-port-8787-allowed",
+        path="tools/guard_production.py",
+        old="        if port == PRODUCTION_PORT:\n            return Verdict(\n",
+        new="        if False:\n            return Verdict(\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp1_a_test_server_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # `RCM_SERVER_PORT=8787` 을 안 본다 — 환경 변수도 설정 위에 얹힌다(GP1)
+        name="guard-production-port-env-unread",
+        path="tools/guard_production.py",
+        old="    value = env.get(PORT_ENV)\n",
+        new="    value = None\n",
+        tests=("tests/test_guard_production.py::test_gp1_the_session_port_variable_is_read_too",),
+    ),
+    Mutant(
+        # 줄인 옵션(`--conf` · `--data-d` · `--por`)을 정식 이름으로 읽지 않는다(GP2)
+        name="guard-production-abbreviation-unread",
+        path="tools/guard_production.py",
+        old="    return any(name in names for name in pool if name.startswith(word))\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp2_an_abbreviated_option_reads_like_the_full_one",
+        ),
+    ),
+    Mutant(
+        # 두 옵션에 걸치는 줄임(`--d` 는 `--data-dir` · `--debug`)을 지키는 옵션으로 읽지
+        # 않는다(GP4)
+        name="guard-production-ambiguous-abbreviation-allowed",
+        path="tools/guard_production.py",
+        old="    return any(name in names for name in pool if name.startswith(word))\n",
+        new="    return all(name in names for name in pool if name.startswith(word))\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp4_an_ambiguous_abbreviation_is_read_as_the_guarded_option",
+        ),
+    ),
+    Mutant(
+        # 파서에 글자 그대로 있는 다른 옵션도 지키는 옵션의 줄임으로 읽는다 — argparse 와
+        # 다르다(GP2)
+        name="guard-production-exact-option-taken-as-abbreviation",
+        path="tools/guard_production.py",
+        old="    if options is not None and word in options:\n        return False\n",
+        new="    if False:\n        return False\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp2_an_option_the_parser_names_exactly_is_not_an_abbreviation",
+        ),
+    ),
+    Mutant(
+        # 옵션 목록을 rcm 의 파서에서 읽지 않는다(GP2)
+        name="guard-production-parser-options-unread",
+        path="tools/guard_production.py",
+        old="                return frozenset(action.choices[subcommand]._option_string_actions)\n",
+        new="                return None\n",
+        tests=("tests/test_guard_production.py::test_gp2_the_option_list_is_the_rcm_parsers",),
+    ),
+    Mutant(
+        # 셸이 만드는 포트 값(`--port $P`)을 지나보낸다 — 운영 포트일 수 있다(GP4)
+        name="guard-production-shell-port-allowed",
+        path="tools/guard_production.py",
+        old="        if port is None and _shaped(value):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp4_a_port_the_shell_builds_is_denied_with_one_line",
+        ),
+    ),
 )
 
 
