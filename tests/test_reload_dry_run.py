@@ -411,7 +411,7 @@ def _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch) -> None:
     before = s.app.config
     put(inc_path, preset("gate", "timeout_seconds = 7"))
     code, _out, err = run(capsys, ["reload", "--dry-run"])
-    assert code == 2
+    assert code == 2, err  # 3 이면 err 가 health 를 왜 못 받았는지 말한다(FW2)
     assert "dry-run" in err and "nothing was sent" in err
     assert calls == []
     assert s.app.config is before
