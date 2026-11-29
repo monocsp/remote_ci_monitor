@@ -747,9 +747,32 @@ pub(crate) mod tests {
         let env = vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display()))];
         let lines: Lines = Mutex::new(Vec::new());
         let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        // triage-1 L2: 「남지 않았다」는 pgrep 이 「없다」(1)고 답했을 때만이다. pgrep 을 못 띄웠거나 다른
+        // 코드로 끝나면 시험이 빨갛다 — 못 찾은 것을 「남지 않았다」로 읽으면 그룹 끝내기가 퇴행해도 초록이다
+        let found = |pattern: &str| -> bool {
+            let out = std::process::Command::new("pgrep").args(["-f", pattern]).output();
+            match out.as_ref().map(|o| o.status.code()) {
+                Ok(Some(0)) => true,
+                Ok(Some(1)) => false,
+                _ => panic!("pgrep could not look for {pattern}: {out:?}"),
+            }
+        };
+        // 대조군: pgrep 이 돌고, 이 시험이 직접 띄운 같은 꼴의 sleep 을 찾는다(이 머신의 pgrep -f 가
+        // 인자로 프로세스를 본다). 돌지 않으면 대조군을 띄우기 전에 빨갛다
+        let probe = format!("sleep {tag}1");
+        assert!(!found(&probe), "{probe} is already running");
+        let mut control = std::process::Command::new("/bin/sleep").arg(format!("{tag}1")).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !found(&probe) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let seen = found(&probe);
+        let _ = control.kill();
+        let _ = control.wait();
+        assert!(seen, "pgrep -f did not find the control process ({probe})");
         let e = run_git(&[s("fetch")], "git fetch", Duration::from_secs(1), None, Some(&log), None, &env, &Shim::system()).err().unwrap();
         let pattern = format!("sleep {tag}");
-        let left = || std::process::Command::new("pgrep").args(["-f", &pattern]).output().is_ok_and(|o| o.status.success());
+        let left = || found(&format!("{pattern}$"));
         let until = Instant::now() + Duration::from_secs(10);
         while left() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
