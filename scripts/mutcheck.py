@@ -13614,6 +13614,25 @@ MUTANTS = (
             "test_rw23_no_token_or_no_config_says_the_same_usage_line_as_python[no_token]",
         ),
     ),
+    Mutant(
+        # M5u PR4 여섯째 라운드(rcm-ci 4482) — finish 를 보내기 전에 「가 봤다」 를 세운다: 첫
+        # 요청이 떠 있는 동안 owes_finish 가 거짓이라 등록 대기의 상한이 그 큐를 끊는다
+        name="rs-finish-in-flight-not-owed",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                let sent = self.send_finish(fenced).map(|_| {"
+            " // mutcheck: rs-finish-in-flight-not-owed"
+        ),
+        new=(
+            "                self.lock_flags().finish_tried = true;\n"
+            "                let sent = self.send_finish(fenced).map(|_| {"
+        ),
+        tests=(
+            "worker::tests::rw14_b7_2_d_the_300s_cap_does_not_cut_off_the_first_finish"
+            "_while_its_answer_is_on_the_way",
+        ),
+        runner="cargo",
+    ),
 )
 
 

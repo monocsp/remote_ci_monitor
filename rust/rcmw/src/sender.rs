@@ -572,11 +572,15 @@ impl JobSender {
                 return true;
             }
             Step::Finish => {
-                self.lock_flags().finish_tried = true;
                 let fenced = self.fenced(); // mutcheck: rs-fenced-finish-keeps-its-outcome
-                self.send_finish(fenced).map(|_| {
+                let sent = self.send_finish(fenced).map(|_| { // mutcheck: rs-finish-in-flight-not-owed
                     self.ob.state().done = true;
-                })
+                });
+                // 답(성공이든 오류든)을 받은 뒤에 「가 봤다」 를 세운다. 첫 요청이 떠 있는 동안은
+                // 아직 빚이다 — 등록 대기의 상한이 그 틈에 큐를 끊으면 끝난 잡의 결과를 잃는다
+                // (batch-7 #2, rcm-ci 4482)
+                self.lock_flags().finish_tried = true;
+                sent
             }
         };
         match outcome {
@@ -621,7 +625,8 @@ impl JobSender {
         false
     }
 
-    /// 끝난 잡의 finish 를 아직 한 번도 보내 보지 않았고, 앞을 막은 것이 서버 오류나 로컬 오류다
+    /// 끝난 잡의 finish 가 아직 한 번도 답을 받지 않았고(떠 있는 첫 요청도 여기 든다), 앞을 막은 것이
+    /// 서버 오류나 로컬 오류다
     pub fn owes_finish(&self) -> bool {
         let (has_finish, ended, done) = {
             let s = self.ob.state();
