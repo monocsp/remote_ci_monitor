@@ -12126,6 +12126,300 @@ MUTANTS = (
             "test_rw27_the_three_cargo_commands_run_under_the_build_lock",
         ),
     ),
+    # ── dev-lite GP — 운영 가드가 운영 포트와 줄인 옵션을 본다 (진행표 T16) ──
+    Mutant(
+        # `rcm serve --port 8787` 이 시험 설정 위에서 운영 포트에 뜬다(GP1)
+        name="guard-production-port-8787-allowed",
+        path="tools/guard_production.py",
+        old="        if port == PRODUCTION_PORT:\n            return Verdict(\n",
+        new="        if False:\n            return Verdict(\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp1_a_test_server_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # `RCM_SERVER_PORT=8787` 을 안 본다 — 환경 변수도 설정 위에 얹힌다(GP1)
+        name="guard-production-port-env-unread",
+        path="tools/guard_production.py",
+        old="    value = env.get(PORT_ENV)\n",
+        new="    value = None\n",
+        tests=("tests/test_guard_production.py::test_gp1_the_session_port_variable_is_read_too",),
+    ),
+    Mutant(
+        # 줄인 옵션(`--conf` · `--data-d` · `--por`)을 정식 이름으로 읽지 않는다(GP2)
+        name="guard-production-abbreviation-unread",
+        path="tools/guard_production.py",
+        old="    return any(name in names for name in pool if name.startswith(word))\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp2_an_abbreviated_option_reads_like_the_full_one",
+        ),
+    ),
+    Mutant(
+        # 두 옵션에 걸치는 줄임(`--d` 는 `--data-dir` · `--debug`)을 지키는 옵션으로 읽지
+        # 않는다(GP4)
+        name="guard-production-ambiguous-abbreviation-allowed",
+        path="tools/guard_production.py",
+        old="    return any(name in names for name in pool if name.startswith(word))\n",
+        new="    return all(name in names for name in pool if name.startswith(word))\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp4_an_ambiguous_abbreviation_is_read_as_the_guarded_option",
+        ),
+    ),
+    Mutant(
+        # 파서에 글자 그대로 있는 다른 옵션도 지키는 옵션의 줄임으로 읽는다 — argparse 와
+        # 다르다(GP2)
+        name="guard-production-exact-option-taken-as-abbreviation",
+        path="tools/guard_production.py",
+        old="    if options is not None and word in options:\n        return False\n",
+        new="    if False:\n        return False\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp2_an_option_the_parser_names_exactly_is_not_an_abbreviation",
+        ),
+    ),
+    Mutant(
+        # 옵션 목록을 rcm 의 파서에서 읽지 않는다(GP2)
+        name="guard-production-parser-options-unread",
+        path="tools/guard_production.py",
+        old="                return frozenset(action.choices[subcommand]._option_string_actions)\n",
+        new="                return None\n",
+        tests=("tests/test_guard_production.py::test_gp2_the_option_list_is_the_rcm_parsers",),
+    ),
+    Mutant(
+        # 셸이 만드는 포트 값(`--port $P`)을 지나보낸다 — 운영 포트일 수 있다(GP4)
+        name="guard-production-shell-port-allowed",
+        path="tools/guard_production.py",
+        old="        if port is None and _shaped(value):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp4_a_port_the_shell_builds_is_denied_with_one_line",
+        ),
+    ),
+    Mutant(
+        # 되풀이한 옵션을 첫 값으로 읽는다 — rcm(argparse)은 마지막 값을 쓰니 시험 설정 뒤에
+        # 적은 운영 설정이 지나간다(GP5)
+        name="guard-production-repeated-option-first-value",
+        path="tools/guard_production.py",
+        old="    return hits[-1][1]\n",
+        new="    return hits[0][1]\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp5_a_repeated_option_is_read_by_its_last_value",
+        ),
+    ),
+    Mutant(
+        # 하위 명령 뒤 `--` 다음의 낱말도 옵션으로 읽는다 — `revoke -- --config=<시험>` 이 앞의
+        # 운영 설정을 덮은 것처럼 보여 지나간다(GP6)
+        name="guard-production-double-dash-read-as-option",
+        path="tools/guard_production.py",
+        old="    end = len(argv) if past_end else _options_end(argv)\n",
+        new="    end = len(argv)\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp6_an_option_after_a_double_dash_is_not_read",
+        ),
+    ),
+    Mutant(
+        # `--` 뒤의 `-h` 를 도움말로 보고 검사를 건너뛴다 — `add -- -h` 가 운영 DB 에 토큰을
+        # 만든다(GP6)
+        name="guard-production-help-after-double-dash",
+        path="tools/guard_production.py",
+        old="    head = argv[: _options_end(argv)]\n",
+        new="    head = argv\n",
+        tests=("tests/test_guard_production.py::test_gp6_help_after_a_double_dash_is_not_help",),
+    ),
+    Mutant(
+        # 안쪽 하위 명령 이름 앞의 `--` 에서도 옵션을 끊는다 — Python 3.14 는 그 `--` 를 지우고
+        # 뒤의 옵션을 읽는다(GP6)
+        name="guard-production-nested-double-dash-cut",
+        path="tools/guard_production.py",
+        old="        if not nested:\n            return index\n",
+        new="        if True:\n            return index\n",
+        tests=("tests/test_guard_production.py::test_gp6_a_double_dash_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # `--port` 도 `RCM_SERVER_PORT` 도 없으면 설정의 포트를 보지 않는다 — 포트를 안 적은
+        # 시험 설정이 8787 로 뜬다(GP7)
+        name="guard-production-config-port-unread",
+        path="tools/guard_production.py",
+        old="    return _config_port_verdict(argv, cwd, prod, local_config, env)\n",
+        new="    return None\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # 설정에 `port` 가 없을 때의 기본값 8787 을 모른다(GP7)
+        name="guard-production-config-port-default-allowed",
+        path="tools/guard_production.py",
+        old='    value = section.get("port", PRODUCTION_PORT)\n',
+        new='    value = section.get("port", 0)\n',
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # 포트를 읽지 못한 설정을 지나보낸다 — 막는 쪽이어야 한다(GP7)
+        name="guard-production-unreadable-config-port-allowed",
+        path="tools/guard_production.py",
+        old="            return _unread_port(str(chosen))\n",
+        new="            return None\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_config_whose_port_cannot_be_read_is_denied",
+        ),
+    ),
+    Mutant(
+        # 셸이 이름을 만드는 옵션 낱말(`--port$E`)을 지나보낸다(GP8)
+        name="guard-production-shell-option-name-allowed",
+        path="tools/guard_production.py",
+        old="        if shaped is not None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp8_an_option_name_the_shell_builds_is_denied",
+        ),
+    ),
+    Mutant(
+        # 값이 갈리는 되풀이에서 rcm 이 어느 값을 쓰는지 몰라도 마지막 값을 믿는다 — 두 옵션에
+        # 걸치는 `--d` 뒤의 시험 값이 앞의 운영 값을 덮은 것처럼 보인다(GP5 `UnsureOption`)
+        name="guard-production-unsure-repeat-trusted",
+        path="tools/guard_production.py",
+        old="    if len({value for _, value in hits}) > 1 and not all(\n",
+        new="    if False and not all(\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied",
+        ),
+    ),
+    Mutant(
+        # 빈 `--config=` 를 경로로 읽는다 — rcm 에게는 `--config` 가 없는 것이라 탐색이 운영
+        # 설정까지 내려간다(GP5)
+        name="guard-production-empty-config-read-as-a-path",
+        path="tools/guard_production.py",
+        old=(
+            "    # 빈 `--config=` 는 CLI 에게 `--config` 가 없는 것이다"
+            "(`find_server_config` 의 `if explicit`)\n"
+            '    config = _option_value(argv, ("--config", "-c"), subcommand) or None\n'
+        ),
+        new=(
+            "    # 빈 `--config=` 는 CLI 에게 `--config` 가 없는 것이다"
+            "(`find_server_config` 의 `if explicit`)\n"
+            '    config = _option_value(argv, ("--config", "-c"), subcommand)\n'
+        ),
+        tests=("tests/test_guard_production.py::test_gp5_an_empty_value_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # 빈 `--data-dir ""` 를 경로가 아닌 것으로 본다 — rcm 은 작업 폴더를 연다(GP5)
+        name="guard-production-empty-data-dir-not-the-working-folder",
+        path="tools/guard_production.py",
+        old=(
+            '    if data is not None:  # 빈 `--data-dir ""` 도 값이다 — CLI 는 작업 폴더를 연다\n'
+            '        return _norm(cwd) if data == "" else _as_path(data, cwd)\n'
+        ),
+        new=(
+            '    if data is not None:  # 빈 `--data-dir ""` 도 값이다 — CLI 는 작업 폴더를 연다\n'
+            "        return _as_path(data, cwd)\n"
+        ),
+        tests=("tests/test_guard_production.py::test_gp5_an_empty_value_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # 두 옵션 이상의 앞부분(`--d`)도 틀림없이 지키는 옵션이라고 본다(GP5 `_surely_reads_as`)
+        name="guard-production-ambiguous-prefix-taken-as-sure",
+        path="tools/guard_production.py",
+        old="    return len(matches) == 1 and matches[0] in names\n",
+        new="    return any(name in names for name in matches)\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied",
+        ),
+    ),
+    Mutant(
+        # 훅이 찾지 못한 설정 파일을 읽지 못한 것으로 보고 막는다 — rcm 은 그 파일이 없으면
+        # 뜨지 않고, test-server.md 의 `--config $D/server.toml` 띄우기 줄이 막힌다(GP7)
+        name="guard-production-missing-config-port-denied",
+        path="tools/guard_production.py",
+        old="    elif not chosen.is_file():\n",
+        new="    elif False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_config_file_the_hook_cannot_find_passes",
+        ),
+    ),
+    Mutant(
+        # 맨 앞이 셸 글자라 펼친 뒤 옵션이 될 수 있는 낱말(`$E--port` · `{--port,8787}` ·
+        # `add $NAME`)을 보지 않는다 — `-` 로 시작하는 낱말만 본다(GP9, P3 2라운드 F1)
+        name="guard-production-shell-word-start-allowed",
+        path="tools/guard_production.py",
+        old="        elif token[:1] in _SHAPED_START:\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp9_a_word_the_shell_can_turn_into_an_option_is_denied",
+        ),
+    ),
+    Mutant(
+        # 값을 받는 옵션의 다음 낱말도 옵션이 될 수 있다고 본다 — test-server.md 의
+        # `--config $D/server.toml` 이 막힌다(GP9)
+        name="guard-production-option-value-read-as-a-word",
+        path="tools/guard_production.py",
+        old="                index += 2  # 값 자리",
+        new="                index += 1  # 값 자리",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp9_a_value_a_redirection_or_a_plain_start_still_passes",
+        ),
+    ),
+    Mutant(
+        # 글자 그대로의 설정 경로가 없어도 지나보낸다 — 앞 조각이 운영 설정을 그 자리에
+        # 복사할 수 있다(GP10, P3 2라운드 F2)
+        name="guard-production-missing-plain-config-allowed",
+        path="tools/guard_production.py",
+        old="    if path is None or inside(path, prod_config_dir) or path.is_file():\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp10_a_plain_config_path_that_is_not_there_is_denied",
+        ),
+    ),
+    Mutant(
+        # 폴더인 `./rcm.toml` 을 설정으로 센다 — rcm 은 건너뛰고 운영 설정까지 간다(GP11, F3)
+        name="guard-production-local-config-folder-counted",
+        path="tools/guard_production.py",
+        old='    return (cwd / "rcm.toml").is_file()\n',
+        new='    return (cwd / "rcm.toml").exists()\n',
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp11_a_local_rcm_toml_folder_is_skipped_as_rcm_skips_it",
+            "tests/test_guard_production.py::"
+            "test_gp11_the_hook_entry_counts_a_local_rcm_toml_folder_as_absent",
+        ),
+    ),
+    Mutant(
+        # 폴더인 XDG 후보에서 `data_dir` 을 찾는다 — rcm 은 건너뛰고 운영 설정까지 간다(GP11)
+        name="guard-production-xdg-config-folder-counted",
+        path="tools/guard_production.py",
+        old="        if candidate.is_file():  # rcm 은 폴더인 후보를",
+        new="        if candidate.exists():  # rcm 은 폴더인 후보를",
+        tests=("tests/test_guard_production.py::test_gp11_an_xdg_candidate_folder_is_skipped",),
+    ),
+    Mutant(
+        # 폴더인 XDG 후보에서 포트를 찾는다 — 찾지 못한 파일로 보고 포트를 판정하지 않는다(GP11)
+        name="guard-production-xdg-port-folder-counted",
+        path="tools/guard_production.py",
+        old="            if candidate.is_file() or inside(candidate, prod.config_dir):\n",
+        new="            if candidate.exists() or inside(candidate, prod.config_dir):\n",
+        tests=("tests/test_guard_production.py::test_gp11_an_xdg_candidate_folder_is_skipped",),
+    ),
+    Mutant(
+        # 폴더인 `~/.config/rcm/server.toml` 을 설정으로 센다 — rcm 은 설정 없이 8787 로 뜬다
+        # (GP11)
+        name="guard-production-legacy-config-folder-counted",
+        path="tools/guard_production.py",
+        old="        chosen = legacy if legacy.is_file() else None",
+        new="        chosen = legacy if legacy.exists() else None",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp11_a_legacy_config_folder_means_no_config_and_the_default_port",
+        ),
+    ),
     # ── M5u PR4 — Python 앞단(worker_launch · 관문, docs/m5u-workplan.md §7.6) ──
     Mutant(
         # 관문 한 줄을 서버 찾기 갈래 뒤로 — auto 머신이 A1(또는 mDNS)부터 타고 M5u 줄이 안 나온다

@@ -7,6 +7,28 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Changed
+- **`tools/guard_production.py` sees the production port and abbreviated options.** On a machine
+  with a production install it now refuses `rcm serve` on port 8787 over a test config
+  (`--port 8787`, `--port=8787`, `RCM_SERVER_PORT=8787`) and a port the shell builds
+  (`--port $P`). With neither `--port` nor `RCM_SERVER_PORT` it reads the `port` of the config
+  rcm would pick, so a test config that names no `port` (rcm's default is 8787), says
+  `port = 8787` or is there but cannot be read is refused too. It reads an option the way rcm's
+  parser does, so `--conf`, `--data-d` and `--por` are judged like `--config`, `--data-dir` and
+  `--port`; an abbreviation that fits two options counts as the guarded one, and an option name
+  the shell builds (`--port$E`) is refused. A repeated option is read by its last value, as rcm
+  uses it, so `rcm token --config <test> --config <production> …` is refused, and an empty
+  `--config=` counts as no `--config`; when the values differ and the hook cannot tell which one
+  rcm takes, it refuses. Words after a `--` that follows the subcommand are arguments, as rcm
+  reads them: `rcm token --config <production> revoke -- --config=<test>` is refused, and `-h`
+  after `--` is not help. A word that starts with shell syntax and may expand into an option
+  (`$E--port 8787`, `{--port,8787}`, `add $NAME`) is refused, while an option's value
+  (`--config $D/server.toml`) is not; a `--config` or `RCM_CONFIG` path written as plain letters
+  that is not a file is refused, since an earlier part of the command could copy the production
+  config there; and a `./rcm.toml` or XDG config that is a folder is skipped, as rcm skips it.
+  Other ports and other options pass as before
+  ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
+
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
   Rust worker will run jobs with: the job runner (a fresh environment built like the Python

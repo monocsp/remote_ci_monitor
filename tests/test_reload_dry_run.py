@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import config, server, store
+from remote_ci_monitor import cli, client, config, server, store
 from remote_ci_monitor.cli import main
 
 SECRET = "hunter2-should-never-leave-the-machine"
@@ -324,6 +324,12 @@ def cli_env(monkeypatch, tmp_path, srv):
     monkeypatch.chdir(home)
     monkeypatch.setenv("RCM_SERVER", f"http://127.0.0.1:{s.port}")
     monkeypatch.setenv("RCM_TOKEN", s.tokens["admin"])
+    # FW2 — CLI 의 기본 시한(15초)은 부하 걸린 빌드 머신에서 넘었다(rcm-ci #4447, c22 가 3).
+    # 시험의 CLI 는 서버 답을 넉넉히 기다린다. 명령이 시한을 따로 주면 그것이 이긴다
+    real_client_for = cli._client_for
+    monkeypatch.setattr(
+        cli, "_client_for", lambda cfg, **kw: real_client_for(cfg, **{"timeout": 120.0, **kw})
+    )
     return s, path, inc_path
 
 
@@ -376,6 +382,20 @@ def test_c11_rcm_reload_dry_run_refused_exits_2(cli_env, capsys):
 
 def test_c22_an_old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch):
     """옛 서버는 본문을 무시하고 진짜 reload 를 한다 — 미리 보자던 사람의 설정이 바뀐다."""
+    _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch)
+
+
+def test_fw2_the_cli_here_does_not_lean_on_its_default_deadline(cli_env, capsys, monkeypatch):
+    """health 를 못 받은 `rcm reload --dry-run` 은 종료 3(모름)이다. 2026-11-29 mutcheck 대조군
+    (#4447)에서 c22 가 2 가 아니라 3 을 냈다 — 부하 걸린 서버가 CLI 기본 시한(15초) 안에 답하지
+    못한 것으로 본다. 이 파일의 CLI 는 그 기본값에 기대지 않는다: 기본 시한을 0 에 가깝게 줄여도
+    c22 와 같은 답이다."""
+    # FW2
+    monkeypatch.setitem(client.Client.__init__.__kwdefaults__, "timeout", 1e-6)
+    _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch)
+
+
+def _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch) -> None:
     s, _path, inc_path = cli_env
     real_health = s.app.health
 
@@ -391,7 +411,7 @@ def test_c22_an_old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch):
     before = s.app.config
     put(inc_path, preset("gate", "timeout_seconds = 7"))
     code, _out, err = run(capsys, ["reload", "--dry-run"])
-    assert code == 2
+    assert code == 2, err  # 3 이면 err 가 health 를 왜 못 받았는지 말한다(FW2)
     assert "dry-run" in err and "nothing was sent" in err
     assert calls == []
     assert s.app.config is before
