@@ -227,6 +227,28 @@
    }
   },
   {
+   "id": "symlink_at_destination",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": ".",
+      "type": "symlink",
+      "link": "d1"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "escapes_workspace",
+    "member": "."
+   }
+  },
+  {
    "id": "fifo",
    "input": {
     "members": [

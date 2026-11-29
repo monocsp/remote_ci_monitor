@@ -158,3 +158,41 @@ def test_hl5_the_artifact_bundle_reports_a_missing_link_target_as_a_tar_error(tm
     with pytest.raises(Exception) as e:
         cli._extract_bundle(bundle, dest)
     assert isinstance(e.value, tarfile.TarError), repr(e.value)
+
+
+#: 멤버 자신의 경로가 대상 폴더 그 자체인 링크 — 3.14 는 `OutsideDestinationError` 로 거절한다
+#: (그 링크가 대상 폴더를 바꿔치면 뒤 멤버가 모두 다른 곳으로 간다).
+AT_DESTINATION = {
+    "symlink_dot": ([("d1", tarfile.DIRTYPE, ""), (".", tarfile.SYMTYPE, "d1")], "."),
+    "symlink_dot_slash": ([("d1", tarfile.DIRTYPE, ""), ("./", tarfile.SYMTYPE, "d1")], "./"),
+    "symlink_dir_up": ([("d1", tarfile.DIRTYPE, ""), ("d1/..", tarfile.SYMTYPE, "d1")], "d1/.."),
+    "hardlink_dot": ([("x", tarfile.REGTYPE, "x"), (".", tarfile.LNKTYPE, "x")], "."),
+    "through_a_symlink": ([("a", tarfile.SYMTYPE, "."), ("a/", tarfile.SYMTYPE, "x")], "a/"),
+}
+
+
+@pytest.mark.parametrize(("members", "member"), AT_DESTINATION.values(), ids=AT_DESTINATION.keys())
+def test_hl6_a_link_whose_own_path_is_the_workspace_is_rejected(tmp_path, members, member):
+    # HL6: 3.11 과 3.14 가 같은 답 — snapshot_rejected · escapes_workspace · 멤버 이름
+    dest = tmp_path / "w" / "dest"
+    tar_path = tmp_path / "t.tar.gz"
+    _archive(tar_path, members)
+    with pytest.raises(MaterializeError) as e:
+        extract_tree(tar_path, dest)
+    assert e.value.code == "snapshot_rejected"
+    assert e.value.args_public == {"kind": "escapes_workspace", "member": member}
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize(("members", "member"), AT_DESTINATION.values(), ids=AT_DESTINATION.keys())
+def test_hl7_the_artifact_bundle_rejects_a_link_at_the_staging_folder(tmp_path, members, member):
+    # HL7: 스테이징을 푸는 길도 같은 거르기다
+    dest = tmp_path / "staging"
+    dest.mkdir()
+    bundle = tmp_path / "bundle.tar"
+    _archive(bundle, members, mode="w")
+    with pytest.raises(Exception) as e:
+        cli._extract_bundle(bundle, dest)
+    assert isinstance(e.value, tarfile.OutsideDestinationError), repr(e.value)
+    assert e.value.tarinfo.name == member
+    assert dest.is_dir() and not dest.is_symlink()
