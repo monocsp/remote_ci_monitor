@@ -1522,7 +1522,12 @@ must exist, be executable, be built for this machine and print the same version 
 the Python worker. The Rust worker does not do everything yet, so `rcm worker` refuses, before it
 looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
 `pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
-yet — use implementation = "python"` and exit 2. It does not follow redirects either. To go back,
+yet — use implementation = "python"` and exit 2. It does not follow redirects either. It runs
+snapshot (`tree`) jobs end to end, including irreversible presets, cancels, timeouts, the
+self-stop clock and the reports a previous worker process left on disk. Not yet: a `git_ref` job
+closes as `the workspace could not be prepared (NotImplementedError)`, artifacts are not
+collected, and the worker sends no host facts or capability reports, so it does not take
+any-capable jobs and does not drain when the server moves to another version. To go back,
 set `implementation = "python"` (or remove the variable) and restart the worker; both use the same
 `data_dir`.
 

@@ -23,7 +23,9 @@ of a key bumps that number and is listed here.
   token never leaves. A missing, non-executable, wrong-platform or wrong-version binary stops the
   worker with exit 2 — there is no silent fallback to the Python worker. Before it looks for a
   server, `rcm worker` refuses what the Rust worker cannot run yet: `server = "auto"` or empty,
-  `pair_secret` and an `https://` server. The default stays `implementation = "python"`. See
+  `pair_secret` and an `https://` server. The default stays `implementation = "python"`. The Rust
+  worker runs snapshot jobs end to end; `git_ref` jobs, artifacts, host facts, capability reports
+  and the drain on a server version change are not in it yet. See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
 
 ## [0.13.0] - 2026-11-29

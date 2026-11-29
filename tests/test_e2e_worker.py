@@ -284,6 +284,57 @@ class SessionProc(subprocess.Popen):
         return code
 
 
+#: 워커 구현 선택(M5u §4.1 · RW26) — 이 env 가 `rust` 면 `rcm worker` 가 `rcmw` 를 exec 한다
+WORKER_IMPL_ENV = "RCM_WORKER_IMPLEMENTATION"
+WORKER_BINARY_ENV = "RCM_WORKER_RUST_BINARY"
+
+
+def worker_executable(pid: int) -> Path | None:
+    """pid 의 실행 파일. Linux 는 `/proc/<pid>/exe`, macOS 는 `lsof -d txt` 의 첫 `n` 줄 — 그 줄이
+    실행 파일인 것은 PR4 에서 쟀다(하드 링크면 그 링크 이름)."""
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(os.readlink(f"/proc/{pid}/exe"))
+        except OSError:
+            return None
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+    names = [line[1:] for line in out.splitlines() if line.startswith("n")]
+    return Path(names[0]) if names else None
+
+
+def check_real_worker(pid: int, env: dict[str, str], wait: float = 20.0) -> None:
+    """RW26 — 고른 구현이 Rust 면 워커 pid 의 실행 파일이 그 바이너리다. 조용히 Python 으로 물러나
+    통과하는 길을 막는다(skip 이 아니라 실패)."""
+    if env.get(WORKER_IMPL_ENV) != "rust":
+        return
+    want = env.get(WORKER_BINARY_ENV)
+    assert want, f"{WORKER_IMPL_ENV}=rust without {WORKER_BINARY_ENV}"
+
+    def is_rust() -> bool:
+        got = worker_executable(pid)
+        return got is not None and got.exists() and os.path.samefile(got, want)
+
+    # 앞단(`rcm worker`, 파이썬)이 설정을 읽고 exec 하기까지 잠깐 걸린다. 다시 띄운 워커는 서버가
+    # 앞 프로세스의 레인을 아직 보여 주므로 등록 확인이 exec 보다 먼저 지날 수 있다 — exec 를
+    # 조건으로 기다린다(프로세스가 끝나면 거기서 멈춘다)
+    deadline = time.monotonic() + wait
+    while not is_rust() and time.monotonic() < deadline and not is_dead(pid):
+        time.sleep(POLL)
+    got = worker_executable(pid)
+    assert is_rust(), f"worker pid {pid} runs {got}, not the Rust binary {want}"
+
+
+def check_no_panic(env: dict[str, str], text: str) -> None:
+    """Rust 판 teardown — 워커 로그에 `panicked at` 0건(Python 쪽 `Traceback` 단언의 짝, F54)."""
+    if env.get(WORKER_IMPL_ENV) == "rust":
+        assert "panicked at" not in text, text[-4000:]
+
+
 def kill_group(pid: int) -> None:
     """잡 프로세스 그룹(없으면 프로세스만) 을 SIGKILL. 이미 없으면 조용히."""
     for kill in (os.killpg, os.kill):
@@ -468,6 +519,7 @@ class WorkerProc:
             stderr=subprocess.STDOUT,
         )
         self.wait_registered(client_token, timeout)
+        check_real_worker(self.proc.pid, self.env)
 
     def wait_registered(self, client_token: str, timeout: float) -> None:
         """`server.workers[]` 에 build-02 레인이 idle/busy 로 보일 때까지. 먼저 죽으면 로그째."""
@@ -508,9 +560,11 @@ class WorkerProc:
 
     def kill(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
+            check_real_worker(self.proc.pid, self.env)
             kill_group(self.proc.pid)
             self.proc.wait(timeout=10)
         self._close_out()
+        check_no_panic(self.env, self.log_text())
 
     def _close_out(self) -> None:
         if self._out is not None:

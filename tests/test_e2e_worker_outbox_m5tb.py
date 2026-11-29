@@ -185,6 +185,7 @@ import sys
 
 from remote_ci_monitor import remote_worker
 
+__import__("os").environ["RCM_TEST_LOG_BATCH_BYTES"] = sys.argv[1]  # Rust test-knobs 빌드(M5u)
 remote_worker.LOG_BATCH_BYTES = int(sys.argv.pop(1))
 sys.argv[0] = "rcm"
 runpy.run_module("remote_ci_monitor.cli", run_name="__main__", alter_sys=True)

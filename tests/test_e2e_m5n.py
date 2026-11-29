@@ -38,6 +38,7 @@ from test_e2e_worker import (
     TERMINAL,
     E2EServer,
     SessionProc,
+    check_real_worker,
     clean_env,
     free_port,
     kill_group,
@@ -197,6 +198,7 @@ class M5nWorker:
 
     def kill(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
+            check_real_worker(self.proc.pid, self.env)  # RW26 — 고른 구현이 Rust 면 그 바이너리
             kill_group(self.proc.pid)
             self.proc.wait(timeout=10)
         if self._out is not None:
