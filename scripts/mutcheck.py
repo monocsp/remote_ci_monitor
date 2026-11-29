@@ -12069,6 +12069,36 @@ MUTANTS = (
         tests=("tools::tests::l8_the_xcode_select_answer_is_stripped_like_python_bytes",),
         runner="cargo",
     ),
+    # ── M5u PR3 P2-3 — rcm-ci 에서만 빨갛던 감독자 경쟁(#4458 · #4460) ──
+    Mutant(
+        # 확인 뒤 사라진 감독자의 ENOENT 를 프리셋 명령의 `launch_executable_missing` 으로 남긴다
+        # — 잡 로그가 「cannot start 'touch'」 로 멀쩡한 명령을 탓한다
+        name="rs-supervisor-gone-at-spawn-blames-the-command",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "                && !Path::new(&argv[0]).is_file() =>"
+            " // mutcheck: rs-supervisor-gone-at-spawn-blames-the-command"
+        ),
+        new="                && argv.is_empty() =>",
+        tests=(
+            "runner::tests::"
+            "rw6_a_supervisor_gone_at_the_spawn_is_a_broken_install_not_a_missing_command",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시험이 cargo 가 내놓은 `debug/rcmw` 를 그대로 띄운다 — 다른 시험 프로세스의 빌드가 그
+        # 파일을 지우고 다시 놓는 순간과 겹치면 감독자가 없다
+        name="rs-runner-tests-supervisor-not-held",
+        path="rust/rcmw/src/runner.rs",
+        old="            hold_rcmw(&built) // mutcheck: rs-runner-tests-supervisor-not-held",
+        new="            { let _ = hold_rcmw; built }",
+        tests=(
+            "runner::tests::"
+            "rw6_the_supervisor_a_test_runs_is_not_replaced_by_another_test_processs_build",
+        ),
+        runner="cargo",
+    ),
 )
 
 
