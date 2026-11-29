@@ -370,9 +370,9 @@ def test_rw18_the_bundle_vector_is_what_python_answers(tmp_path):
         "globs": 41,
         "collisions": 4,
         "check_path": 11,
-        "dispositions": 14,
+        "dispositions": 16,
         "finish_dispositions": 8,
-        "walks": 14,
+        "walks": 19,
     }, sizes
     for case in doc["bundles"]:
         ws = tmp_path / case["id"] / "ws"
@@ -519,6 +519,40 @@ def build_workspace(ws: Path, files: list[dict[str, Any]]) -> None:
             p.hardlink_to(ws / e["target"])
 
 
+def disposition_outcome(row: dict[str, Any], base: Path) -> dict[str, Any]:
+    """벡터 `dispositions` 의 행 하나를 진짜 파일로 만들어 Python `RemoteWorker._collect_artifacts`
+    (시험용 워커, 잡 7)와 `_disposition` 에 먹인다. 처분 · 큐에 실림 · 로그 줄을 돌려준다."""
+    import threading
+    from types import SimpleNamespace
+
+    from remote_ci_monitor.remote_worker import RemoteWorker, _disposition, _utcnow
+
+    ws = base / "ws"
+    if row["files"] is not None:
+        ws.mkdir(parents=True)
+        build_workspace(ws, row["files"])
+    data = base / "data"
+    data.mkdir(parents=True)
+    if row.get("artifacts_is_file"):
+        (data / "artifacts").write_text("not a folder")
+    logs: list[str] = []
+    ob = SimpleNamespace(bundle=None, save=lambda: None)
+    worker = SimpleNamespace(
+        config=SimpleNamespace(data_path=data),
+        now_fn=_utcnow,
+        _lock=threading.Lock(),
+        _senders={7: SimpleNamespace(ob=ob)},
+        log=logs.append,
+        client=None,
+    )
+    spec = SimpleNamespace(workspace=ws)
+    got = RemoteWorker._collect_artifacts(
+        worker, 7, row["claim"], spec, SimpleNamespace(**row["result"])
+    )
+    queued = ob.bundle is not None and ob.bundle.get("state") == "pending"
+    return {"expect": _disposition(got), "queued": queued, "log": logs}
+
+
 def test_rw18_f50_the_disposition_table_is_what_python_answers(tmp_path):
     """RW18 (a)(b) · F50 — 처분 표. 행마다 Python `RemoteWorker._collect_artifacts`(시험용
     워커, 잡 7)와 `_disposition` 이 벡터의 처분 · 큐에 실림 · 로그 줄을 낸다. 하드 링크 ·
@@ -527,47 +561,23 @@ def test_rw18_f50_the_disposition_table_is_what_python_answers(tmp_path):
     수집 예외는 `failed` + `upload_failed` 와 오류 이름 한 줄이다. `finish_dispositions` 는
     보내기 직전의 처분(`_JobSender._send_finish`)이다. 올린 묶음만 영수증의 sha256 으로
     `ready` 이고 나머지는 `failed` + `upload_failed` 이며 잡의 결과는 그대로다. cargo
-    `collect::tests::rw18_f50_` 가 같은 행을 Rust 에 먹인다."""
-    import threading
+    `collect::tests::rw18_f50_` 가 같은 행을 Rust 에 먹인다.
+
+    P6-2 G7 — 맞은 UTF-8 이름이 `check_path` 를 어기면(역슬래시를 품은 파일 이름, 폴더가 아닌
+    `.git` 파일) Python 은 `PolicyError` 가 `collect` 밖으로 새 `failed` + `upload_failed` 와
+    `lane: #7 artifacts: PolicyError` 한 줄이다. 이 행들은 macOS 에서 진짜 파일로 만든다."""
     from types import SimpleNamespace
 
-    from remote_ci_monitor.remote_worker import (
-        RemoteWorker,
-        _disposition,
-        _JobSender,
-        _utcnow,
-    )
+    from remote_ci_monitor.remote_worker import _JobSender
 
     doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
-    assert len(doc["dispositions"]) == 14 and len(doc["finish_dispositions"]) == 8
+    assert len(doc["dispositions"]) == 16 and len(doc["finish_dispositions"]) == 8
     for row in doc["dispositions"]:
-        base = tmp_path / row["id"]
-        ws = base / "ws"
-        if row["files"] is not None:
-            ws.mkdir(parents=True)
-            build_workspace(ws, row["files"])
-        data = base / "data"
-        data.mkdir(parents=True)
-        if row.get("artifacts_is_file"):
-            (data / "artifacts").write_text("not a folder")
-        logs: list[str] = []
-        ob = SimpleNamespace(bundle=None, save=lambda: None)
-        worker = SimpleNamespace(
-            config=SimpleNamespace(data_path=data),
-            now_fn=_utcnow,
-            _lock=threading.Lock(),
-            _senders={7: SimpleNamespace(ob=ob)},
-            log=logs.append,
-            client=None,
-        )
-        spec = SimpleNamespace(workspace=ws)
-        got = RemoteWorker._collect_artifacts(
-            worker, 7, row["claim"], spec, SimpleNamespace(**row["result"])
-        )
-        assert _disposition(got) == row["expect"], row["id"]
-        queued = ob.bundle is not None and ob.bundle.get("state") == "pending"
-        assert queued is row["queued"], row["id"]
-        assert logs == row["log"], row["id"]
+        got = disposition_outcome(row, tmp_path / row["id"])
+        want = {k: row[k] for k in ("expect", "queued", "log")}
+        assert got == want, row["id"]
+        if got["expect"] is not None:  # 키 순서
+            assert list(got["expect"]) == list(row["expect"]), row["id"]
     for row in doc["finish_dispositions"]:
         calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         sender = SimpleNamespace(
@@ -699,10 +709,11 @@ def test_p6_g1_the_walk_vector_is_what_python_answers(tmp_path, monkeypatch):
     (surrogateescape)로 그 폴더 안까지 걷고, 그 이름을 세고(상한 · 바이트 · 충돌 · 건너뜀),
     글롭은 escape 된 바이트 하나를 글자 하나로 맞추고, 정렬은 코드 포인트 순서다(바이트 순서가
     아니다). 맞은 이름을 묶음에 쓰려 하면 `check_path` 가 `UnicodeEncodeError` 를 내 `failed` +
-    `upload_failed` 와 `lane: #7 artifacts: UnicodeEncodeError` 한 줄이다. cargo
+    `upload_failed` 와 `lane: #7 artifacts: UnicodeEncodeError` 한 줄이다. 그 앞의 경로 규칙
+    (역슬래시 · `.git` · 경로 길이 · 조각 길이)에 먼저 걸리면 `PolicyError` 다(P6-2 G7). cargo
     `collect::tests::p6_g1_` 가 같은 행을 Rust 의 가짜 목록에 먹인다."""
     doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
-    assert len(doc["walks"]) == 14
+    assert len(doc["walks"]) == 19
     for row in doc["walks"]:
         got = walk_outcome(row, tmp_path / row["id"], monkeypatch)
         want = {k: row[k] for k in ("expect", "queued", "log")}
@@ -715,6 +726,16 @@ def test_p6_g1_the_rust_collector_walks_names_that_are_not_utf8(request):
     """P6-1 G1 — cargo `collect::tests::p6_g1_`: 벡터 `walks` 를 Rust 의 가짜 목록에 먹여 처분 ·
     큐에 실림 · 로그 줄이 Python 의 답과 같다(이름은 바이트로 다루고 문자열로 바꾸지 않는다)."""
     ran(request, "collect::tests::p6_g1_", 1)
+
+
+@pytest.mark.slow
+def test_p6_g7_a_name_that_breaks_check_path_fails_like_pythons_policy_error(request):
+    """P6-2 G7 — cargo `collect::tests::p6_g7_`: 맞은 이름이 `check_path` 를 어기면(역슬래시를 품은
+    이름, 폴더가 아닌 `.git` 파일, 너무 긴 경로 · 조각) Rust 도 Python 처럼 `failed` +
+    `upload_failed` 와 `lane: #7 artifacts: PolicyError` 한 줄이다(`dropped` + `unsafe_path` 가
+    아니다). 벡터 `dispositions` 의 두 행은 macOS 에서 진짜 파일, `walks` 의 다섯 행은
+    가짜 목록이다."""
+    ran(request, "collect::tests::p6_g7_", 1)
 
 
 @pytest.mark.slow

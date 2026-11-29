@@ -1541,8 +1541,16 @@ pub(crate) mod tests {
         // 순서까지 와이어 바이트로 견준다
         let doc = vector();
         let rows = rows(&doc, "dispositions");
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 16);
         for row in rows {
+            check_disposition_row(&row);
+        }
+    }
+
+    /// 벡터 `dispositions` 의 행 하나: 진짜 파일로 워크스페이스를 만들어 `collect_for_job` 에 먹이고 처분
+    /// (와이어 바이트 · 키 순서) · 큐에 실림 · 로그 줄이 Python 의 답과 같은지 본다
+    fn check_disposition_row(row: &Value) {
+        {
             let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
             let d = tmp("f50");
             let ws = d.join("ws");
@@ -1653,8 +1661,16 @@ pub(crate) mod tests {
         // 쓰려 하면 Python 의 `UnicodeEncodeError` 처럼 `failed` + `upload_failed` 와 오류 이름 한 줄이다
         let doc = vector();
         let rows = rows(&doc, "walks");
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 19);
         for row in rows {
+            check_walk_row(&row);
+        }
+    }
+
+    /// 벡터 `walks` 의 행 하나: 가짜 목록(`FakeWalk`)으로 `collect_for_job_in` 에 먹이고 처분 · 큐에 실림 ·
+    /// 로그 줄이 Python 의 답과 같은지 본다
+    fn check_walk_row(row: &Value) {
+        {
             let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
             let d = tmp("walks");
             let ws = d.join("ws");
@@ -1676,6 +1692,29 @@ pub(crate) mod tests {
             };
             assert_eq!(*logs.lock().unwrap(), want, "{id}");
             let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn p6_g7_a_matched_name_that_breaks_check_path_fails_like_pythons_policy_error() {
+        // P6-2 G7 — 맞은 이름이 `check_path` 를 어기면(역슬래시를 품은 이름, 폴더가 아닌 `.git` 파일,
+        // 4096 자를 넘는 경로, 255 바이트를 넘는 조각) Python 은 `PolicyError` 가 `collect` 밖으로 새고
+        // `_collect_artifacts` 가 `failed` + `upload_failed` 와 `lane: #7 artifacts: PolicyError` 한 줄로
+        // 끝낸다(`dropped` + `unsafe_path` 가 아니다). 벡터 `dispositions` 의 두 행은 macOS 에서 진짜 파일
+        // (`out/b\c.png`, `sub/.git`)이고, `walks` 의 다섯 행은 가짜 목록(UTF-8 · UTF-8 이 아닌 이름)이다
+        let doc = vector();
+        let pick = |key: &str| -> Vec<Value> {
+            rows(&doc, key).into_iter().filter(|r| r.get("id").and_then(Value::as_str).is_some_and(|i| i.ends_with("_is_a_policy_error"))).collect()
+        };
+        let (real, listed) = (pick("dispositions"), pick("walks"));
+        assert_eq!((real.len(), listed.len()), (2, 5));
+        for row in &real {
+            assert_eq!(row.get("log"), Some(&Value::Array(vec![Value::Str("lane: #7 artifacts: PolicyError".into())])));
+            check_disposition_row(row);
+        }
+        for row in &listed {
+            assert_eq!(row.get("log"), Some(&Value::Array(vec![Value::Str("lane: #7 artifacts: PolicyError".into())])));
+            check_walk_row(row);
         }
     }
 
