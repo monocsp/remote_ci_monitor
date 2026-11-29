@@ -128,8 +128,9 @@ def test_rw16_the_snapshot_filter_is_the_python_data_filter(request):
     링크 · 장치 · FIFO · 링크를 지난 멤버), 모드는 `filter="data"`, 깨진 gz 는 닫힌 까닭, PAX 이름,
     realpath 는 posixpath. 거절이면 워크스페이스를 지우고 밖에 생긴 파일 0. 링크는 만들 때 쓰는
     이름으로 거르고(Python 3.14, P3 1라운드 #4) 하드 링크는 그 파일에 걸며, u64 를 넘는 크기는
-    거절한다(#5)."""
-    ran(request, "tar::tests::rw16_", 8)
+    거절한다(#5). 폴더를 가리키는 하드 링크는 멤버 이름을 단 거절이고, 블록 올림이 u64 를 넘는
+    건너뛰기 멤버는 깨진 아카이브다(P6 L5)."""
+    ran(request, "tar::tests::rw16_", 10)
 
 
 @pytest.mark.slow
@@ -153,9 +154,10 @@ def test_rw11_rw14_rw15_the_report_sender_is_pythons(request):
 @pytest.mark.slow
 def test_rw5_rl1_rl26_the_self_stop_clock_is_pythons(request):
     """RW5 · RL1 · RL2 · RL26 · RL30 · RL33 · RL56 — 문턱 `G − (T_req + grace_J + 10)`, 연결 상한
-    `L`, 표식 잡 grace 줄이기, `wgap = max(벽, 단조)`(잠듦 · 벽시계 뒤로), 일반 잡은 멈추지 않음."""
+    `L`, 표식 잡 grace 줄이기, `wgap = max(벽, 단조)`(잠듦 · 벽시계 뒤로), 일반 잡은 멈추지 않음.
+    감시 틱 하나의 panic 은 「watchdog: panic」 한 줄이고 감시는 계속 돈다(P6 G1)."""
     ran(request, "watchdog::tests::rl", 5)
-    ran(request, "worker::tests::rw5_", 1)
+    ran(request, "worker::tests::rw5_", 3)
 
 
 @pytest.mark.slow
@@ -172,8 +174,9 @@ def test_rw4_an_irreversible_job_without_its_proc_record_never_starts(request):
     `group_gone: true`(표지 파일 0), 일반 잡은 로그 한 줄 뒤 띄운다, 없는 argv[0] 은
     `launch_executable_missing` 이고 그 경로는 공개 요약이 아니라 잡 로그로만. 잡 고리의 panic 은
     `worker error: panic` 으로 닫히고 running 에서 빠지며, 레인 고리의 panic 은 종료 1, 음수 잡
-    id 는 running 에 들지 않는다(P3 1라운드 #1 · #3 · #7)."""
-    ran(request, "worker::tests::rw4_", 12)
+    id 는 running 에 들지 않는다(P3 1라운드 #1 · #3 · #7). 그 잡을 닫는 길의 panic(머리말 ·
+    finish 안 · 기록 뒤 · claim 답 읽기 전)도 잡을 running 에 남기지 않는다(P6 L1)."""
+    ran(request, "worker::tests::rw4_", 16)
 
 
 @pytest.mark.slow
@@ -182,13 +185,16 @@ def test_rw10_rw13_rw15_the_worker_loop_runs_a_job(request):
     claim → phase → tree → phase → log → finish(골든 순서), 거절된 스냅샷은 프로세스 없이 failed,
     옛 서버는 POST 없이 종료 3, 늦은 heartbeat 답은 취소 · 멈춤을 적용하지 않음(seq), W4 표(답의
     `closed_jobs` 포함), 펜싱된 heartbeat 은 종료 0, 등록하지 못한 시작은 세션 폴더를 남기지
-    않음."""
+    않음. heartbeat 한 회차 · 도우미의 panic 뒤에도 heartbeat 이 나가고(P6 G1), 따라가는 exec 전과
+    세션 폴더를 준비하지 못한 시작에도 폴더가 남지 않으며(G2 · G3), 멈출 때 묶인 레인은 grace +
+    10초까지만 기다린다(G5)."""
     ran(request, "worker::tests::rw10_rl14_", 1)
     ran(request, "worker::tests::rw16_", 2)
     ran(request, "worker::tests::rw11_rl25_", 1)
-    ran(request, "worker::tests::rw13_", 1)
+    ran(request, "worker::tests::rw13_", 8)
     ran(request, "worker::tests::rw15_", 3)
-    ran(request, "worker::tests::rw25_", 1)
+    ran(request, "worker::tests::rw25_", 3)
+    ran(request, "worker::tests::rw23_", 1)
 
 
 # ── 바이너리를 앞단과 이어서 ──────────────────────────────────────────────────
