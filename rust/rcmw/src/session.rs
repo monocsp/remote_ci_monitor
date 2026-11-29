@@ -534,7 +534,12 @@ impl SessionDir {
             ok: Mutex::new(OkAt::default()),
             notes: notes.clone(),
         };
-        s.save_json(&own.join("owner.json"), &owner);
+        // 못 쓰면 시작이 멈춘다(Python `_save_json` 의 예외). 주인 없이 이어 가면 크래시 뒤 다음 시작이
+        // 이 폴더를 남의 것으로 보고 판정하지 않는다 — 그 잡들의 그룹이 주인 없이 남는다(P6-1 G2)
+        let owner_file = own.join("owner.json");
+        if let Err(e) = s.try_save_json(&owner_file, &owner) { // mutcheck: rs-owner-file-failure-swallowed
+            return Err(format!("cannot write the worker session file {} ({})", owner_file.display(), class_of(&e)));
+        }
         let log = |line: &str| notes.log(line);
         for entry in listed(&base)? {
             if entry == own || !entry.is_dir() || !is_session_name(&name_of(&entry)) {
@@ -624,12 +629,6 @@ impl SessionDir {
             self.notes.dir_not_synced(&e);
         }
         Ok(())
-    }
-
-    fn save_json(&self, path: &Path, data: &Value) {
-        if let Err(e) = self.try_save_json(path, data) {
-            self.notes.log(&format!("session folder: {}", class_of(&e)));
-        }
     }
 
     /// Python `_write_claim`: `{"irreversible", "disconnect_grace_seconds"}`
