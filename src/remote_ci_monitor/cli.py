@@ -6244,9 +6244,13 @@ def _fetch_artifacts(
 
 
 def _extract_bundle(bundle: Path, staging: Path) -> None:
-    """묶음을 **새로 만든** 스테이징에 푼다. `materialize.extract_tree` 는 목적지를 지운다."""
+    """묶음을 **새로 만든** 스테이징에 푼다. `materialize.extract_tree` 는 목적지를 지운다.
+    거르기는 같은 `materialize.data_filter` 다 — 심볼릭 링크를 거쳐 스테이징 밖을 가리키는 링크도
+    거절한다."""
+    from remote_ci_monitor.materialize import data_filter
+
     with tarfile.open(bundle, "r:") as tar:
-        tar.extractall(path=staging, filter="data")
+        tar.extractall(path=staging, filter=data_filter)
 
 
 def cmd_artifacts(args: argparse.Namespace) -> int:

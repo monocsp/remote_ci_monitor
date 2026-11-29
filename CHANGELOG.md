@@ -49,6 +49,14 @@ of a key bumps that number and is listed here.
   and placement is unchanged.
   ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
 
+### Fixed
+- **A snapshot with a link that reaches outside the workspace through a symlink is rejected.**
+  On Python 3.11 the `tarfile` data filter let a hard link or symlink whose target passes
+  through a symlink in the same archive point outside the destination. The worker now checks
+  each link at the path it is created with and rejects such an archive with
+  `snapshot rejected: link points outside the workspace`, the same as any other outside link,
+  on every Python version. `rcm artifacts --fetch` applies the same check when it unpacks a bundle.
+
 ## [0.13.0] - 2026-11-29
 
 ### Breaking changes

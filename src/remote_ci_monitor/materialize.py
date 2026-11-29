@@ -1,12 +1,14 @@
 """워크스페이스 자재화 — tree(tar 안전 추출) · git_ref(미러 fetch · 체크아웃).
 
 `tarfile.extractall(filter="data")`(3.11.4+)로 절대 경로 · `..` · 바깥을 가리키는 링크 · 장치 파일을
-거부한다. 실패는 **문구가 아니라 코드**로 돌려준다(`MaterializeError`) — 공개 요약으로 가는 값은
+거부한다. 링크는 이 모듈의 `data_filter` 가 만들 글자로 한 번 더 본다(심볼릭 링크를 거친 링크).
+실패는 **문구가 아니라 코드**로 돌려준다(`MaterializeError`) — 공개 요약으로 가는 값은
 닫힌 코드와 경계가 정해진 인자뿐이고, 원문은 보호된 잡 로그로만 간다.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import tarfile
 from collections.abc import Callable, Iterable
@@ -66,6 +68,43 @@ def _rejected(e: BaseException) -> MaterializeError:
     return MaterializeError("snapshot_rejected", log=f"{type(e).__name__}: {e}", **args)
 
 
+#: `os.path.realpath(strict=ALLOW_MISSING)` 는 3.11.13 부터다. 그보다 앞선 판에서는 `False` 가
+#: 가까운 뜻(없는 부분은 글자 그대로 잇는다)이다.
+_ALLOW_MISSING: Any = getattr(os.path, "ALLOW_MISSING", False)
+
+
+def _inside(path: str, root: str) -> bool:
+    return os.path.commonpath([path, root]) == root
+
+
+def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> tarfile.TarInfo:
+    """`tarfile.data_filter` 에 더해, 링크를 **실제로 만들 글자**로 대상 안인지 한 번 더 본다.
+
+    `data_filter` 는 링크 대상을 원래 글자(`a/../../../x`)로 realpath 해서 검사하고, 링크는
+    `normpath` 로 줄인 글자(`../../x`)로 만든다. 3.11 의 `tarfile` 은 하드 링크를
+    `os.link(join(dest, 줄인 글자), …)` 로, 심볼릭 링크를 `os.symlink(줄인 글자, …)` 로 만든다
+    (`_get_extract_tarinfo` · `makelink_with_filter`). 앞 글자에 심볼릭 링크가 끼면 검사는 안,
+    만든 링크는 밖이다. 3.14 는 줄인 글자로 검사해 거절한다 — 판에 기대지 않고 여기서 같은
+    거절을 한다. 하드 링크는 그 경로의 글자와 realpath 둘 다, 심볼릭 링크는 링크가 놓일
+    폴더에서 푼 realpath 가 대상 안이어야 한다.
+    """
+    filtered = tarfile.data_filter(member, os.fspath(dest_path))
+    if not (filtered.islnk() or filtered.issym()):
+        return filtered
+    dest = os.path.realpath(dest_path, strict=_ALLOW_MISSING)
+    if filtered.issym():
+        link_dir = os.path.dirname(filtered.name.rstrip("/" + os.sep))
+        used = os.path.join(dest, link_dir, filtered.linkname)
+        lexical_ok = True  # 심볼릭 링크의 글자는 링크가 놓인 **실제** 폴더에서 풀린다
+    else:
+        used = os.path.join(dest, filtered.linkname)
+        lexical_ok = _inside(os.path.normpath(used), dest)
+    resolved = os.path.realpath(used, strict=_ALLOW_MISSING)
+    if not (lexical_ok and _inside(resolved, dest)):
+        raise tarfile.LinkOutsideDestinationError(member, resolved)
+    return filtered
+
+
 def extract_tree(tar_path: Path, workspace: Path) -> int:
     """tar.gz 를 워크스페이스에 안전하게 푼다. 멤버 수를 돌려준다."""
     if workspace.exists():
@@ -78,7 +117,7 @@ def extract_tree(tar_path: Path, workspace: Path) -> int:
         with tarfile.open(tar_path, "r:gz") as tf:
             for member in tf:
                 count += 1
-                tf.extract(member, path=workspace, filter="data")
+                tf.extract(member, path=workspace, filter=data_filter)
     except MaterializeError:
         raise
     except (tarfile.FilterError, tarfile.TarError, EOFError, OSError) as e:
