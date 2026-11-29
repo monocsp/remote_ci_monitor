@@ -773,25 +773,27 @@ def test_rw12_a_every_request_is_its_own_connection_under_both_implementations(c
 
 
 class TimedRecorder(RequestRecorder):
-    """요청 머리가 닿은 순간(`at`)과 답이 끝나 연결을 닫은 순간(`done_at`)을 단조 시계로 적는
-    녹화기 — 시험이 폴링한 순간이 아니다."""
+    """요청 머리가 닿은 순간(`at`)을 단조 시계로 적는 녹화기 — 시험이 폴링한 순간이 아니다."""
 
     def _append(self, record: dict[str, Any]) -> None:
         record["at"] = time.monotonic()
         super()._append(record)
 
-    def _back(self, upstream: socket.socket, client: socket.socket, req: Any) -> None:
-        super()._back(upstream, client, req)
-        if req.record is not None:
-            req.record["done_at"] = time.monotonic()
-
 
 @pytest.mark.slow
 def test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503(cross):
     """RW12 (c) — Rust 워커 레인 48 개가 빈 claim 을 되풀이하는 동안 `/api/status` 가 503 을 내지
-    않는다. 빈 답을 받은 레인은 다음 claim 전에 1초 이상 2초 미만의 지터를 쉰다: 쉰 시간(답이 끝난
-    순간부터 다음 claim 까지)은 1초 아래로 내려가지 않고, 한 값에 몰리지 않아 1.5초를 넘는 것이
-    적지 않다(같은 격자에 묶이지 않는다)."""
+    않는다. 빈 답을 받은 레인은 다음 claim 전에 1초 이상 2초 미만의 지터를 쉰다.
+
+    잣대는 녹화기가 같은 자리(요청 머리가 닿은 순간 `at`)에서 잰 한 레인의 claim 사이 간격이다.
+    간격 = 요청 하나 + 쉼이라 쉼보다 짧아지지 않는다. 부하는 간격을 늘릴 뿐 줄이지 못한다. 줄어드는
+    것은 앞 claim 의 `at` 만 늦게 찍힌 경우인데, 하한을 레인마다 간격 여럿의 평균(처음부터 끝까지의
+    거리 ÷ 간격 수)에 걸어 그 오차가 간격 수로 나뉜다. 그래서 뜨거운 고리(쉼 0)나 1초 아래의
+    쉼은 평균 1초 미만으로 빨갛다. 지터가 없으면(쉼이 늘 1초) 간격이 1초 + 요청 하나에 몰려
+    1.5초를 넘는 것이 거의 없으니 「1.5초 이상이 다섯에 하나 이상」 이 빨갛다(같은 격자에 묶이지
+    않는다). 부하로 간격이 늘면 그 셈이 늘 뿐이라 거짓 빨강이 되지 않는다. 전에는 쉼을 답이 끝난
+    순간(`done_at`, 중계가 연결을 닫은 순간)부터 쟀는데, 부하에서 그 순간이 늦게 찍혀 쉼이 짧아
+    보였다(P3 1라운드 #10)."""
     cross.server.start()
     rec = TimedRecorder(cross.server.port)
     try:
@@ -807,19 +809,22 @@ def test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503(cross):
                 seen.setdefault(json.loads(r["body"])["lane"], []).append(r)
         assert set(codes) == {200}, sorted(set(codes))
         assert len(seen) == 48, sorted(seen)
-        rests = [
-            b["at"] - a["done_at"]
+        gaps = [
+            b["at"] - a["at"]
             for claims in seen.values()
             for a, b in zip(claims, claims[1:], strict=False)
-            if "done_at" in a
         ]
-        assert len(rests) >= 48, len(rests)
-        # 몇은 0에 가깝다 — 답의 끝(`done_at`)은 서버가 연결을 닫은 순간이라 워커가 답을 다 읽은
-        # 순간보다 늦을 수 있다. 그래서 하한은 대부분(90%)에만 건다
-        short = sum(1 for r in rests if r < 0.9)
-        assert short <= len(rests) // 10, (short, len(rests), sorted(rests)[:10])
-        long = sum(1 for r in rests if r >= 1.5)
-        assert long >= len(rests) // 5, (long, len(rests), sorted(rests)[::10])
+        assert len(gaps) >= 48, len(gaps)
+        means = {
+            lane: (claims[-1]["at"] - claims[0]["at"]) / (len(claims) - 1)
+            for lane, claims in seen.items()
+            if len(claims) >= 3
+        }
+        assert len(means) >= 40, len(means)
+        fast = {lane: round(m, 3) for lane, m in means.items() if m < 1.0}
+        assert fast == {}, (fast, len(means))
+        long = sum(1 for g in gaps if g >= 1.5)
+        assert long >= len(gaps) // 5, (long, len(gaps), sorted(gaps)[::10])
     finally:
         rec.close()
 
