@@ -2551,6 +2551,7 @@ class _HeldFinish:
         self.release = threading.Event()
         self.loop: list[threading.Thread] = []
         self.jumps = list(jumps)
+        self.based = False  # 고리가 기준 시각을 읽었다
         self.w = w
         real = fake.finish
         say = w.mono_fn
@@ -2564,6 +2565,11 @@ class _HeldFinish:
         def mono() -> float:
             if threading.current_thread() not in self.loop:
                 return say()
+            if not self.based:
+                # 고리의 첫 읽기는 기준 시각이라 그때 민 초는 세지 않는다. 부하에서 보내는 스레드가
+                # 그 전에 finish 를 띄우면 첫 틱을 잃고 상한에 닿지 않았다(-n 8 전체에서 FT3)
+                self.based = True
+                return clock.mono
             if self.inflight.is_set() and not self.release.is_set():
                 if self.jumps:
                     clock.mono += self.jumps.pop(0)
