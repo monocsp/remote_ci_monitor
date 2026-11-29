@@ -1001,6 +1001,38 @@ mod tests {
         assert_eq!(n, 46);
     }
 
+    fn alive(pid: i32) -> bool {
+        // SAFETY: 신호 0 은 존재만 본다
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn p6_t1_a_grandchild_holding_stdout_does_not_hold_the_command_past_its_timeout() {
+        // P6-1 T1 — 명령은 바로 끝났는데 그 손자가 stdout 파이프를 쥐고 남는다. Python
+        // `subprocess.run(timeout=)` 은 그래도 시한에서 끝나 None 이다. 시한 안에 stdout 을 다 못 읽으면
+        // None 이고, 그 명령의 그룹(자기 세션)을 끝내 손자도 남지 않는다
+        let d = std::env::temp_dir().join(format!("rcmw-host-t1-{}-{}", std::process::id(), crate::client::session_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let pidfile = d.join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > {}; echo hi", pidfile.display());
+        let got = run_command(&["/bin/sh", "-c", &script], None, Duration::from_secs(1));
+        let pid: Option<i32> = std::fs::read_to_string(&pidfile).ok().and_then(|t| t.trim().parse().ok());
+        let gone = pid.is_none_or(|p| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while alive(p) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive(p)
+        });
+        if let Some(p) = pid.filter(|p| alive(*p)) {
+            // SAFETY: 이 시험이 띄운 sleep 이다 — 고침이 퇴행해도 남기지 않는다
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(got, None, "the command waited for its grandchild's pipe past the timeout");
+        assert!(gone, "the grandchild {pid:?} outlived the timeout");
+    }
+
     #[test]
     fn rw19_b_real_arch_and_host_key_are_pythons() {
         let doc = vector();
