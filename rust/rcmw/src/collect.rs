@@ -1152,6 +1152,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rl22_rw10_the_uploaded_disposition_keeps_pythons_key_order() {
+        // RL22 · RW10 — 올린 묶음의 처분은 Python `{**disposition, "bundle_sha256": sha}` 그대로다: 키는
+        // 제자리(둘째)에서 값만 바뀐다. 끝으로 옮기면 골든 `artifacts` 의 finish 줄과 다르다
+        let digest = crate::session::sha256_hex(b"tar");
+        let receipt = format!(r#"{{"bundle_sha256": "{digest}"}}"#);
+        let srv = start(move |req, _| Some(answer(200, if req.request_line().starts_with("PUT ") { &receipt } else { "{}" })));
+        let d = tmp("rl22-order");
+        let path = d.join(BUNDLE_NAME);
+        std::fs::write(&path, b"tar").unwrap();
+        let (_p, s) = queued(&srv.url(), JobOutbox::new(None), &path, None);
+        assert_eq!(drive(&s, 10), vec![Step::Artifacts, Step::Finish]);
+        assert_eq!(
+            crate::client::dumps(&sent_artifacts(&srv)),
+            format!(r#"{{"state": "ready", "bundle_sha256": "{digest}", "file_count": 1, "total_bytes": 6, "skipped_count": 0, "reason_code": null, "reason_args": null}}"#)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn rl22_c_rw18_c_a_restart_between_upload_and_finish_uses_the_kept_bundle() {
         // RL22 (c) · RW18 (c) — 워커가 업로드 전 · 업로드 뒤 finish 전에 죽었다. 다음 프로세스가 디스크의
         // 큐를 읽어(죽은 세션 D 의 큐) 아직 안 올린 묶음은 그 스풀을 올린 뒤 finish 를, 이미 올린

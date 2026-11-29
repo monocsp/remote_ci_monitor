@@ -701,9 +701,13 @@ impl JobSender {
         let mut disposition = rec.get("artifacts").cloned().filter(|v| *v != Value::Null);
         if let (Some(b), Some(Value::Object(d))) = (&bundle, &disposition) {
             if b.get("state").and_then(Value::as_str) == Some("uploaded") {
+                // Python `{**disposition, "bundle_sha256": sha}` — 있는 키는 제자리에서 값만 바뀐다
                 let mut d = d.clone();
-                d.retain(|(k, _)| k != "bundle_sha256");
-                d.push(("bundle_sha256".into(), b.get("sha256").cloned().unwrap_or(Value::Null)));
+                let sha = b.get("sha256").cloned().unwrap_or(Value::Null);
+                match d.iter_mut().find(|(k, _)| k == "bundle_sha256") { // mutcheck: rs-uploaded-sha-moved-to-the-end
+                    Some(slot) => slot.1 = sha,
+                    None => d.push(("bundle_sha256".into(), sha)),
+                }
                 disposition = Some(Value::Object(d));
             } else {
                 let get = |k: &str| d.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
