@@ -60,8 +60,7 @@ of a key bumps that number and is listed here.
   `rust binary` row. Before it looks for a server, `rcm worker` refuses what the Rust worker
   cannot run yet: `server = "auto"` or empty, `pair_secret` and an `https://` server. The
   default stays `implementation = "python"`. The Rust
-  worker runs snapshot jobs end to end; `git_ref` jobs, artifacts, host facts, capability reports
-  and the drain on a server version change are not in it yet. See
+  worker runs snapshot jobs end to end (the next entry adds the rest). See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
   ([#311](https://github.com/monocsp/remote_ci_monitor/pull/311))
 - **The Rust worker runs `git_ref` jobs, uploads artifacts, reports what its machine can do and
@@ -69,9 +68,10 @@ of a key bumps that number and is listed here.
   into the worker's own mirror (`data_dir/mirrors/<repo>`, the same folder the Python worker uses)
   from the URL and `token_file` of the worker's own `[[repos]]`, and runs on the commit fixed at
   submit time; the failures close with the Python worker's codes (`repo_missing`,
-  `commit_missing`, `git_failed`), and git's own messages stay in the protected job log. The worker now sends its host facts when
-  it registers, a capability report (probes, missing tools, environment names the service does
-  not have) before its lanes start and again when the server's configuration changes, and a host
+  `commit_missing`, `git_failed`), and git's own messages stay in the protected job log. The
+  worker now sends its host facts when it registers, a capability report (probes, missing
+  tools, environment names the service does not have) before its lanes start and again when the
+  server's configuration changes, and a host
   sample with its heartbeats, so it takes any-capable jobs and shows its load like a Python
   worker. When the server moves to another version, it stops claiming, finishes and reports the
   jobs it has, and restarts through the installed `rcm` in the same process, as the Python worker
@@ -79,6 +79,7 @@ of a key bumps that number and is listed here.
   the job's result is sent, so `rcm wait --fetch-artifacts` and `rcm artifacts --fetch` get them
   as from a Python worker; an upload that fails is retried, and a bundle that is gone from the
   worker's disk is reported as `failed` (`upload_failed`), never as `ready`.
+  ([#314](https://github.com/monocsp/remote_ci_monitor/pull/314))
 
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
