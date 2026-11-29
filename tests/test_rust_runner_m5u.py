@@ -71,6 +71,20 @@ def test_p1_a_job_log_that_cannot_be_written_fails_the_job(request):
 
 
 @pytest.mark.slow
+def test_l7_safe_error_keeps_a_bare_slash(request):
+    """P6-1 LOW L7 — `safe_error` 는 Python `_PATH_RE`(`/[^\\s'"]+`)처럼 `/` 뒤에 한 글자
+    이상일 때만 `<path>` 로 바꾼다."""
+    ran(request, "runner::tests::l7_", 1)
+
+
+@pytest.mark.slow
+def test_l8_the_xcode_select_answer_is_stripped_like_python(request):
+    """P6-1 LOW L8 — `xcode-select -p` 의 답은 Python `bytes.strip()` 처럼 ASCII 공백
+    여섯(`\\x0b` 포함)을 벗기고 본다."""
+    ran(request, "tools::tests::l8_", 1)
+
+
+@pytest.mark.slow
 def test_rw28_tool_lookup_and_the_clt_shim_rule_match_the_vectors(request):
     """RW28 — 벡터 `find_tool` · `missing_tools` · `clt_shim`(60초 캐시 포함)을 Rust 가
     같은 답으로 먹는다. 서버 · `rcm check` · doctor 는 Python 판 그대로다(결정 380)."""

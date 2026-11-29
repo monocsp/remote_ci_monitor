@@ -218,7 +218,12 @@ fn xcode_select_answers() -> bool {
         }
     };
     let out = reader.join().unwrap_or_default();
-    status.success() && out.iter().any(|b| !b.is_ascii_whitespace())
+    status.success() && has_text(&out)
+}
+
+/// Python `bool(out.strip())` — 답에 공백 밖의 글자가 있나
+fn has_text(out: &[u8]) -> bool {
+    out.iter().any(|b| !b.is_ascii_whitespace())
 }
 
 /// Python `tool_blocked`: 실행하면 CLT 설치 대화상자를 띄우는 shim 인가
@@ -462,5 +467,20 @@ mod tests {
         assert_eq!(preflight_lines(&req(&["sh", "/x/make"]), &[]), vec!["[rcm] required tools: sh ok · make ok"]);
         assert_eq!(preflight_lines(&req(&["sh"]), &req(&["/x/make"])), vec!["[rcm] required tool make: missing"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn l8_the_xcode_select_answer_is_stripped_like_python_bytes() {
+        // P6-1 LOW: Python `bytes.strip()` 은 ASCII 공백 여섯(` \t\n\r\x0b\x0c`)을 벗긴다. Rust 의
+        // `is_ascii_whitespace` 에는 `\x0b` 가 없다 — 세로 탭만 찍은 답을 「깔림」으로 읽었다
+        for (out, want) in [
+            (&b"/Library/Developer/CommandLineTools\n"[..], true),
+            (b"\x0b", false),
+            (b" \t\n\r\x0b\x0c", false),
+            (b"", false),
+            (b"\x1c", true), // bytes.strip() 은 \x1c 를 남긴다
+        ] {
+            assert_eq!(has_text(out), want, "{out:?}");
+        }
     }
 }

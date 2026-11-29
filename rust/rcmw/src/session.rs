@@ -965,6 +965,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn l2_parse_iso_refuses_what_fromisoformat_refuses() {
+        // P6-1 LOW: Python `datetime.fromisoformat` 이 거절하는 글은 거절한다 — 그러면 `ok_at` 은
+        // lock 의 mtime 으로 물러난다. 오프셋 뒤 군더더기 · 부호 붙은 분 · 없는 날짜 · 24시간 오프셋
+        for text in [
+            "2026-01-05T00:00:00+00:00junk",
+            "2026-01-05T00:00:00+09:-3",
+            "2026-01-05T00:00:00+09:+3",
+            "2026-02-30T00:00:00+00:00",
+            "2026-02-29T00:00:00+00:00",
+            "2026-04-31T00:00:00+00:00",
+            "2026-01-05T00:00:00+24:00",
+            "2026-01-05T00:00:00+09:00Z",
+            "2026-01-05T00:00:00+09:0",
+            "0000-01-05T00:00:00+00:00",
+        ] {
+            assert_eq!(parse_iso(text), None, "{text}");
+        }
+        // 받는 꼴은 Python 과 같은 값이다(`python3.11 -c 'datetime.fromisoformat(…).timestamp()'`)
+        for (text, want) in [
+            ("2024-02-29T00:00:00+00:00", 1709164800.0),
+            ("2026-01-05T00:00:00+0900", 1767538800.0),
+            ("2026-01-05T00:00:00+09", 1767538800.0),
+            ("2026-01-05T00:00:00+09:00:30", 1767538770.0),
+            ("2026-01-05T00:00:00-01:30", 1767576600.0),
+        ] {
+            assert_eq!(parse_iso(text), Some(want), "{text}");
+        }
+        let dir = scratch("okatjunk");
+        std::fs::write(dir.join("lock"), "").unwrap();
+        std::fs::write(dir.join("ok_at.json"), r#"{"wall": "2026-01-05T00:00:00+00:00junk"}"#).unwrap();
+        let dead =
+            DeadSession { session_id: sid('b'), path: dir.clone(), lock: None, verdicts: vec![], unjudged: vec![] };
+        assert_eq!(dead.ok_at(), mtime(&dir.join("lock")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ── 락(RW2 · RL38) ───────────────────────────────────────────────────────
 
     /// 다른 프로세스가 락을 쥔다 — 시험 바이너리를 다시 띄워 이 시험 하나만 돌린다

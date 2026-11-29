@@ -2099,6 +2099,22 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(1 + 2 + 3));
     }
 
+    #[test]
+    fn l7_safe_error_keeps_a_bare_slash_like_python() {
+        // P6-1 LOW: Python `_PATH_RE` 는 `/[^\s'"]+` — `/` 뒤에 한 글자 이상이어야 경로다
+        for (text, want) in [
+            ("a / b", "OSError: a / b"),
+            ("ends with /", "OSError: ends with /"),
+            ("/", "OSError: /"),
+            ("say '/'", "OSError: say '/'"),
+            ("x/y z", "OSError: x<path> z"),
+            ("//", "OSError: <path>"),
+            ("open /tmp/a.txt", "OSError: open <path>"),
+        ] {
+            assert_eq!(safe_error("OSError", text), want, "{text:?}");
+        }
+    }
+
     // ── 쓰지 못하는 잡 로그(M5u PR3 P6-1 P1) ─────────────────────────────────
 
     /// `log.txt` 자리에 FIFO 를 둔다. 읽는 쪽은 러너가 로그를 연 순간 닫히고 `closed` 표지를 남긴다 —

@@ -108,6 +108,14 @@ def test_p2_json_that_python_refuses_is_refused_not_a_crash(request):
 
 
 @pytest.mark.slow
+def test_l2_ok_at_refuses_what_fromisoformat_refuses(request):
+    """P6-1 LOW L2 — `parse_iso` 는 Python `datetime.fromisoformat` 이 거절하는 글(오프셋
+    뒤 군더더기 · 부호 붙은 분 · 없는 날짜 · 24시간 오프셋)을 거절하고, 그러면 `ok_at` 은
+    lock 의 mtime 으로 물러난다."""
+    ran(request, {"session::tests::l2_": 1})
+
+
+@pytest.mark.slow
 def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속
