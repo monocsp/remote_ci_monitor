@@ -720,5 +720,17 @@ def test_the_selector_ends_the_session_with_an_error_instead_of_skipping(tmp_pat
 
 
 def test_rw10_the_golden_comparison_uses_the_selected_worker(worker_impl, success, allowed):
-    assert worker_impl == "python"
+    # RW10 · RW26 — 골든 대조는 선택기가 이 세션에 고른 구현으로 한다(Python 판은 python, Rust 판은
+    # rust). 고른 구현은 서버 · 워커 하위 프로세스가 받는 제품 env 에도 그대로 실려 있다 — Rust 판은
+    # `RCM_WORKER_IMPLEMENTATION=rust` 와 바이너리 자리, Python 판은 둘 다 없다
+    import conftest
+
+    chosen = (os.environ.get(conftest.WORKER_IMPL_ENV) or "python").strip().lower()
+    assert worker_impl == chosen
+    if worker_impl == "rust":
+        assert os.environ.get(conftest.PRODUCT_IMPL_ENV) == "rust"
+        assert Path(os.environ[conftest.PRODUCT_BINARY_ENV]).is_file()
+    else:
+        assert conftest.PRODUCT_IMPL_ENV not in os.environ
+        assert conftest.PRODUCT_BINARY_ENV not in os.environ
     assert wg.compare(success, copy.deepcopy(success), allowed, impl=worker_impl) == []
