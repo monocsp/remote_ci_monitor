@@ -157,6 +157,53 @@ def test_rw26_c_the_real_rust_check_refuses_a_python_worker(request):
     check_real_worker(os.getpid(), {})  # 고르지 않았으면 보지 않는다
 
 
+def test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers(request):
+    """RW26 (c) — macOS `lsof` 의 `txt` 이름은 exec 한 경로가 아니라 그 inode 를 마지막으로 찾은
+    링크다. 같은 inode 의 다른 링크를 쓰고 지우면 이름은 없는 경로(`/rcmw`)가 된다. `-n 8` 전체에서
+    xdist 워커마다 같은 inode 의 하드 링크를 떠 쓰고 지우는 사이 `[partition]` 이 2.3초 만에 「not
+    the Rust binary」 로 빨갰던 길이다. 확인은 이름이 아니라 실행 파일의 inode 로 한다(Python 워커는
+    여전히 거절 — 위 시험)."""
+    binary = rust_tool.release_binary(request)
+    other = binary.with_name("rcmw-other-link")
+    other.unlink(missing_ok=True)
+    env = {WORKER_IMPL_ENV: "rust", WORKER_BINARY_ENV: str(binary)}
+    r, w = os.pipe()
+    proc = subprocess.Popen([str(binary), "run", "--handoff-fd", "0"], stdin=r)
+    os.close(r)
+    stop = threading.Event()
+
+    def churn() -> None:
+        # 다른 xdist 워커가 하는 일 — 같은 inode 의 제 링크를 떠서 찾고 지운다
+        while not stop.is_set():
+            os.link(binary, other)
+            os.stat(other)
+            other.unlink()
+            stop.wait(0.001)
+
+    churner = threading.Thread(target=churn, daemon=True)
+    try:
+        check_real_worker(proc.pid, env)  # exec 가 끝나 그 바이너리로 돌 때까지
+        os.link(binary, other)
+        subprocess.run([str(other), "--version"], capture_output=True, check=True, timeout=30)
+        other.unlink()
+        assert proc.poll() is None
+        check_real_worker(proc.pid, env, wait=0)
+        # 확인이 바이너리 경로를 찾는 순간 이름이 잠깐 맞게 돌아오므로, 남이 링크를 쓰고 지우는
+        # 동안에도 거듭 본다
+        churner.start()
+        for _ in range(20):
+            check_real_worker(proc.pid, env, wait=0)
+        assert proc.poll() is None
+    finally:
+        stop.set()
+        if churner.is_alive():
+            churner.join(10)
+        other.unlink(missing_ok=True)
+        os.close(w)
+        proc.kill()
+        proc.wait(10)
+
+
 def test_rw26_d_only_the_knob_tests_get_the_test_knobs_build(tmp_path):
     """RW26 (d) — `RUST_KNOB_TESTS` 의 시험만 `test-knobs` 빌드를 받고 나머지는 릴리스 바이너리다.
     다른 시험에는 knob 빌드를 만들지도 않는다."""
