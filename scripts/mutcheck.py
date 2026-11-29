@@ -13782,6 +13782,56 @@ MUTANTS = (
         tests=("tar::tests::rw16_the_tar_filter_vector",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 G1 — heartbeat 한 회차의 panic 을 받지 않는다: 그 스레드가 죽어 서버는
+        # heartbeat 를 못 받고 워커는 claim 하며 잡을 돌린다(Python `_heartbeat_loop` 의 except)
+        name="rs-heartbeat-panic-ends-the-loop",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let ran = std::panic::catch_unwind("
+            "std::panic::AssertUnwindSafe(|| self.heartbeat_once()));"
+            " // mutcheck: rs-heartbeat-panic-ends-the-loop"
+        ),
+        new="        let ran: Result<bool, ()> = Ok(self.heartbeat_once());",
+        tests=(
+            "worker::tests::rw13_p6_g1_a_a_panic_in_one_heartbeat_does_not_end_the_heartbeat_loop",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 G1 — 감시 틱 하나의 panic 을 받지 않는다: 감시 스레드가 죽어 서버와 끊긴
+        # 표식 잡이 스스로 멈추지 않는다(Python `_watchdog_loop` 의 except 의 짝)
+        name="rs-watchdog-panic-ends-the-loop",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let ticked = std::panic::catch_unwind("
+            "std::panic::AssertUnwindSafe(|| self.watchdog_tick()));"
+            " // mutcheck: rs-watchdog-panic-ends-the-loop"
+        ),
+        new="            let ticked: Result<(), ()> = Ok(self.watchdog_tick());",
+        tests=(
+            "worker::tests::"
+            "rw5_p6_g1_b_a_panic_in_one_watchdog_tick_does_not_end_the_watchdog_loop",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 G1 — heartbeat 도우미가 panic 하면 「보내는 중」 칸을 돌려주지 않는다
+        # (고치기 전의 꼴: 정상 길에서만 줄였다). 네 번 뒤에는 heartbeat 를 모두 건너뛴다
+        name="rs-heartbeat-helper-panic-keeps-its-slot",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        lock(self.0).inflight -= 1;"
+            " // mutcheck: rs-heartbeat-helper-panic-keeps-its-slot"
+        ),
+        new=(
+            "        if !std::thread::panicking() {\n"
+            "            lock(self.0).inflight -= 1;\n"
+            "        }"
+        ),
+        tests=("worker::tests::rw13_p6_g1_c_a_panicking_heartbeat_helper_gives_its_slot_back",),
+        runner="cargo",
+    ),
 )
 
 

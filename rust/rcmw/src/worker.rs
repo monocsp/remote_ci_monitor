@@ -604,6 +604,17 @@ struct Hb {
     skipped: u64,
 }
 
+/// heartbeat 도우미가 쥔 「보내는 중」 한 칸. 어떻게 끝나든(panic 포함) 돌려준다 — Python 의
+/// `finally: self._hb_inflight -= 1` 과 같다(P6 G1). 돌려주지 않으면 네 번 뒤에는 상한에 걸려 모든
+/// heartbeat 를 건너뛴다
+struct Inflight<'a>(&'a Mutex<Hb>);
+
+impl Drop for Inflight<'_> {
+    fn drop(&mut self) {
+        lock(self.0).inflight -= 1; // mutcheck: rs-heartbeat-helper-panic-keeps-its-slot
+    }
+}
+
 pub struct Worker {
     pub h: Handoff,
     pub client: Arc<WorkerClient>,
@@ -823,12 +834,13 @@ impl Worker {
         let (tx, rx) = std::sync::mpsc::channel();
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("rcm-worker-heartbeat-call".into()).spawn(move || {
+            let held = Inflight(&me.hb);
             me.fault("hb_call");
             let out = me.client.heartbeat(&jobs, None, seq, settled);
             if out.is_ok() {
                 me.mark_ok(sent.0, sent.1);
             }
-            lock(&me.hb).inflight -= 1;
+            drop(held);
             let _ = tx.send(out);
         });
         if spawned.is_err() {
@@ -839,6 +851,11 @@ impl Worker {
         match rx.recv_timeout(deadline) { // mutcheck: rs-heartbeat-no-deadline
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(Some(e)),
+            // 도우미가 panic 했다 — Python 은 도우미의 예외를 부른 쪽에서 다시 올린다. 그 회차를 끝내는
+            // 것은 heartbeat 고리의 catch_unwind 다(「heartbeat: panic」)
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(Box::new("the heartbeat helper panicked"))
+            }
             Err(_) => Err(Some(ClientError {
                 status: 0,
                 message: format!("no answer in {}s", watchdog::HEARTBEAT_DEADLINE_SECONDS),
@@ -971,7 +988,17 @@ impl Worker {
             if self.stopping.wait(every) {
                 return;
             }
-            self.heartbeat_once();
+            self.heartbeat_guarded();
+        }
+    }
+
+    /// heartbeat 한 회차. 그 안의 panic 은 한 줄을 남기고 고리를 죽이지 않는다 — Python
+    /// `_heartbeat_loop` 의 `except Exception` 과 같다(P6 G1). 고리가 죽으면 워커는 claim 하고 잡을
+    /// 돌리는데 서버는 heartbeat 를 못 받아 그 잡을 lost 로 닫는다
+    fn heartbeat_guarded(self: &Arc<Self>) {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.heartbeat_once())); // mutcheck: rs-heartbeat-panic-ends-the-loop
+        if ran.is_err() {
+            self.log(&format!("heartbeat: {PANIC_CLASS}"));
         }
     }
 
@@ -1003,7 +1030,12 @@ impl Worker {
 
     fn watchdog_loop(self: &Arc<Self>) {
         while !self.stopping.wait(watchdog::WATCHDOG_TICK_SECONDS) { // mutcheck: rs-self-stop-in-heartbeat-loop
-            self.watchdog_tick();
+            // 틱 하나의 panic 은 한 줄을 남기고 감시를 죽이지 않는다 — Python `_watchdog_loop` 와 같다
+            // (P6 G1). 감시가 죽으면 서버와 끊긴 표식 잡이 스스로 멈추지 않는다
+            let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.watchdog_tick())); // mutcheck: rs-watchdog-panic-ends-the-loop
+            if ticked.is_err() {
+                self.log(&format!("watchdog: {PANIC_CLASS}"));
+            }
         }
     }
 
@@ -1861,7 +1893,7 @@ impl Worker {
             self.client.server,
             self.heartbeat_seconds()
         ));
-        self.heartbeat_once();
+        self.heartbeat_guarded();
         let spawn = |name: String, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name).spawn(f);
         let me = Arc::clone(self);
         let hb = spawn("rcm-worker-heartbeat".into(), Box::new(move || me.heartbeat_loop()));
