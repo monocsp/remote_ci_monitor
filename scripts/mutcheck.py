@@ -13703,6 +13703,22 @@ MUTANTS = (
         tests=("tar::tests::rw16_the_tar_filter_vector",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #5 — 크기 칸의 i128 을 다시 `as u64` 로 자른다: base-256 의 2^64
+        # 바이트 멤버가 0 바이트 파일로 풀린다. 깨진 아카이브로 거절해야 한다
+        name="rs-tar-size-cut-to-u64",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "            let size = nti(&block[124..136]).and_then(|n| u64::try_from(n).ok())"
+            ".ok_or_else(|| issue(Issue::BadTar))?; // mutcheck: rs-tar-size-cut-to-u64"
+        ),
+        new=(
+            "            let size = nti(&block[124..136]).filter(|n| *n >= 0)"
+            ".ok_or_else(|| issue(Issue::BadTar))? as u64;"
+        ),
+        tests=("tar::tests::rw16_p3r1_5_a_size_past_u64_or_its_blocks_is_rejected_not_cut",),
+        runner="cargo",
+    ),
 )
 
 

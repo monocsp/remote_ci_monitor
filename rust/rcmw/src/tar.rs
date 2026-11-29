@@ -425,8 +425,9 @@ struct TarStream<'a> {
 
 const SUPPORTED: [u8; 12] = [b'0', 0, b'1', b'2', b'5', b'6', b'7', b'3', b'4', b'L', b'K', b'S'];
 
-fn blocks(n: u64) -> u64 {
-    n.div_ceil(BLOCK as u64) * BLOCK as u64
+/// 데이터가 차지하는 블록 바이트(512 의 배수로 올림). u64 를 넘으면 깨진 아카이브다(P3 1라운드 #5)
+fn blocks(n: u64) -> io::Result<u64> {
+    n.div_ceil(BLOCK as u64).checked_mul(BLOCK as u64).ok_or_else(|| issue(Issue::BadTar))
 }
 
 impl TarStream<'_> {
@@ -454,7 +455,7 @@ impl TarStream<'_> {
             return Err(issue(Issue::BadTar));
         }
         self.offset += size;
-        self.discard(blocks(size) - size)?;
+        self.discard(blocks(size)? - size)?;
         Ok(data)
     }
 
@@ -488,7 +489,8 @@ impl TarStream<'_> {
                 return if start == 0 { Err(issue(Issue::BadTar)) } else { Ok(None) };
             }
             let kind = block[156];
-            let size = nti(&block[124..136]).filter(|n| *n >= 0).ok_or_else(|| issue(Issue::BadTar))? as u64;
+            // base-256 칸은 2^88 까지 담는다 — u64 를 넘는 크기는 자르지 않고 거절한다
+            let size = nti(&block[124..136]).and_then(|n| u64::try_from(n).ok()).ok_or_else(|| issue(Issue::BadTar))?; // mutcheck: rs-tar-size-cut-to-u64
             match kind {
                 b'x' | b'X' | b'g' => {
                     let data = self.read_data(size)?;
@@ -566,7 +568,7 @@ impl TarStream<'_> {
             }
             // 정규 파일과 모르는 형만 데이터를 건너뛴다(Python `_proc_builtin`)
             if m.is_reg() || kind == b'S' || !SUPPORTED.contains(&kind) {
-                self.skip = blocks(m.size);
+                self.skip = blocks(m.size)?;
             }
             return Ok(Some(m));
         }
@@ -806,7 +808,7 @@ fn copy_out(src: &mut TarStream, size: u64, to: &mut fs::File) -> io::Result<()>
         src.offset += got as u64;
         left -= got as u64;
     }
-    src.skip = blocks(size) - size;
+    src.skip = blocks(size)? - size;
     Ok(())
 }
 
