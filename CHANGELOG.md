@@ -56,6 +56,9 @@ of a key bumps that number and is listed here.
   each link at the path it is created with and rejects such an archive with
   `snapshot rejected: link points outside the workspace`, the same as any other outside link,
   on every Python version. `rcm artifacts --fetch` applies the same check when it unpacks a bundle.
+  A link whose own path is the destination folder is rejected as `member escapes the workspace`
+  on Python 3.11 as on 3.14, and a hard link whose target is not in the archive is a
+  `snapshot rejected: unreadable archive` instead of a crash that left the workspace behind.
 
 ## [0.13.0] - 2026-11-29
 
