@@ -12588,6 +12588,191 @@ MUTANTS = (
             "tests/test_machines_other_pool.py::test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
         ),
     ),
+    # ── setup 그물 밖: 글만 다루는 명령 (2026-11-29, SN 카드) ──
+    Mutant(
+        # 그물이 글만 다루는 명령도 본다 — `echo "… rcm setup …" > note.txt` 가 다시 막힌다(SN1)
+        name="guard-setup-net-text-only-ignored",
+        path="tools/guard_production.py",
+        old="    if _only_text(command):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::test_sn1_text_that_only_mentions_rcm_setup_passes",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 자리의 이름을 보지 않는다 — `echo 'rcm setup' | sh` 가 글로 지나간다(SN2 · SN3)
+        name="guard-setup-net-text-only-any-command",
+        path="tools/guard_production.py",
+        old="        if value not in _TEXT_COMMANDS:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 치환 · `${` 를 글로 본다 — `echo "$(rcm setup)"` 이 지나간다(SN2)
+        name="guard-setup-net-text-only-substitution-trusted",
+        path="tools/guard_production.py",
+        old="    if any(piece in command for piece in _TEXT_UNSAFE):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 없는 heredoc 몸의 역슬래시를 믿는다 — 셸이 이은 끝 낱말 줄 뒤의 명령을 몸으로
+        # 본다(SN2)
+        name="guard-setup-net-heredoc-backslash-trusted",
+        path="tools/guard_production.py",
+        old='        if not quoted and "\\\\" in line:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 리다이렉션이 쓰는 자리를 보지 않는다 — `echo 'rcm setup' > ~/.zshenv` 가 지나간다(SN2)
+        name="guard-setup-net-text-write-target-trusted",
+        path="tools/guard_production.py",
+        old="            if value not in _TEXT_WRITES or not _text_target_ok(target):\n",
+        new="            if value not in _TEXT_WRITES:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 명령 없는 리다이렉션을 글로 본다 — zsh 는 거기에 NULLCMD · READNULLCMD 를 돌린다(SN2)
+        name="guard-setup-net-null-command-allowed",
+        path="tools/guard_production.py",
+        old="            if redirected and not has_command:  # zsh",
+        new="            if False:  # zsh",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 역슬래시를 글자로 읽는다 — `\'` 가 따옴표를 열어 둘째 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-backslash-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "#":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 `#` 를 글자로 읽는다 — 주석 속 따옴표가 다음 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-comment-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "\\\\":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 겹따옴표 안 역슬래시를 믿는다 — `\"` 로 짝이 어긋난 따옴표가 둘째 줄을 숨긴다(SN2)
+        name="guard-setup-net-escaped-quote-trusted",
+        path="tools/guard_production.py",
+        old='            if char == \'"\' and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    # ── setup 그물 밖의 우회 닫기 (2026-11-29, P2-2 · 검증자 둘) ──
+    Mutant(
+        # `$'` · `$"` · `$~` 를 글로 본다 — ANSI-C 따옴표의 `\'` 로 짝이 어긋난 줄이 지나간다
+        name="guard-setup-net-ansi-c-quote-trusted",
+        path="tools/guard_production.py",
+        old='_TEXT_UNSAFE = ("`", "$(", "${", "$[", "$\'", \'$"\', "$~")\n',
+        new='_TEXT_UNSAFE = ("`", "$(", "${", "$[")\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 홑따옴표 안 역슬래시를 믿는다 — 셸과 같게 읽는다고 확신하지 못하는 꼴이 글로 지나간다
+        name="guard-setup-net-single-quote-backslash-trusted",
+        path="tools/guard_production.py",
+        old='            if char == "\'" and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `uniq` 를 글만 다루는 명령으로 센다 — `uniq IN ~/.zshenv` 가 둘째 인자 파일을 쓴다
+        name="guard-setup-net-uniq-trusted",
+        path="tools/guard_production.py",
+        old='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true",\n',
+        new='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true", "uniq",\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `cd` 뒤의 상대 경로 쓰기를 믿는다 — `cd .git/hooks && … > post-commit` 이 지나간다
+        name="guard-setup-net-cd-relative-write-trusted",
+        path="tools/guard_production.py",
+        old="    if changes_dir and relative_write:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 서비스 폴더를 글자 그대로 견준다 — APFS 에서 같은 `~/library/launchagents` 가 지나간다
+        name="guard-setup-net-run-place-case-trusted",
+        path="tools/guard_production.py",
+        old="        if part.casefold() in _TEXT_RUN_PLACES or (\n",
+        new="        if part in _TEXT_RUN_PLACES or (\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 쓰는 자리의 ASCII 밖 글자를 믿는다 — 파일 시스템이 무시하는 U+200C 가 서비스 폴더를 숨긴다
+        name="guard-setup-net-non-ascii-target-trusted",
+        path="tools/guard_production.py",
+        old="    if not target.isascii():\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 쓰는 자리의 zsh `^` 부정 글롭을 믿는다 — EXTENDED_GLOB 에서 `> ~/Library/^zzz/x.plist` 가
+        # MULTIOS 로 LaunchAgents 를 포함한 맞는 폴더마다 쓴다(PR #309 P3 2라운드)
+        name="guard-setup-net-caret-glob-target-trusted",
+        path="tools/guard_production.py",
+        old='any(c in path for c in "$*?[]{}~!^")',
+        new='any(c in path for c in "$*?[]{}~!")',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
     Mutant(
         # FT1 finish 를 답을 받기 전에 「가 봤다」 로 친다 — 첫 finish 가 떠 있는 동안 D 의 등록
         # 대기 상한이 큐를 끊어 끝난 잡의 결과를 잃는다
