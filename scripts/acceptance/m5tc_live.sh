@@ -440,10 +440,10 @@ class Relay:
         auth = int(any(h.lower().startswith("authorization:") for h in head[1:]))
         self._append(self.index, f"{stamp()}\t{method}\t{route}\t{auth}\t{up}\n".encode())
         pair = route.startswith("/pair/")
-        _host, _, port = up.rpartition(":")
+        host, _, port = up.rpartition(":")
         try:
             # 닿지 않는 주소(별칭 없는 127.0.0.2)는 3초 안에 포기한다
-            u = socket.create_connection(("127.0.0.1", int(port)), timeout=3)
+            u = socket.create_connection((host, int(port)), timeout=3)
             u.settimeout(None)
         except OSError:
             self._close(c)
