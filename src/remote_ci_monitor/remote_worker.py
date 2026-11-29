@@ -840,7 +840,7 @@ class _JobSender:
                 fenced = self.fenced.is_set()  # mutcheck: fenced-finish-keeps-its-outcome
                 try:  # mutcheck: finish-tried-before-the-answer
                     self._send_finish(fenced)
-                finally:
+                finally:  # mutcheck: finish-tried-only-on-success
                     # 답(성공이든 오류든)을 받은 뒤에 「가 봤다」 를 세운다. 첫 요청이 떠 있는
                     # 동안은 아직 빚이다 — 등록 대기의 상한이 그 틈에 큐를 끊으면 끝난 잡의
                     # 결과를 잃는다(`owes_finish`). 답이 끝내 오지 않으면 요청 시한이 오류로
@@ -940,9 +940,9 @@ class _JobSender:
         앞을 막은 것이 서버 오류나 로컬 오류다(batch-7). 그러면 끝난 지 300초 뒤 finish 가 먼저
         간다(`_finish_first`). D 의 등록 대기 상한이 그 전에 이 큐를 멈추면 물러서 있던 보내는
         스레드는 finish 를 한 번도 못 보내고, 잡은 restarted-without-job 으로 닫혀 끝난 잡의
-        결과를 잃는다. 잡이 끝난 직후 다시 뜬
-        프로세스면 두 300초가 거의 같이 온다. 연결 실패면 finish 도 갈 수 없으니 기다리지 않는다.
-        등록은 이것을 `OWED_FINISH_WAIT_SECONDS` 까지만 기다린다."""
+        결과를 잃는다. 잡이 끝난 직후 다시 뜬 프로세스면 두 300초가 거의 같이 온다. 연결 실패면
+        finish 도 갈 수 없으니 기다리지 않는다. 등록은 이것을 `OWED_FINISH_WAIT_SECONDS` 까지만
+        기다린다."""
         ob = self.ob
         if ob.finish is None or ob.ended_at is None or ob.done or self.fenced.is_set():
             return False

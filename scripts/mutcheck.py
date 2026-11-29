@@ -12485,6 +12485,23 @@ MUTANTS = (
             "test_ft2_a_finish_whose_answer_never_comes_is_cut_off_after_the_owed_finish_cap",
         ),
     ),
+    Mutant(
+        # FT3 성공한 finish 만 「가 봤다」 로 친다 — 상한 뒤 떠 있던 finish 가 503 을 받아도 빚이
+        # 남아 등록 대기가 큐를 끊지 않고, 같은 finish 를 한 번 더 보낸다
+        name="finish-tried-only-on-success",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                finally:  # mutcheck: finish-tried-only-on-success\n",
+        new=(
+            "                except BaseException:\n"
+            "                    raise\n"
+            "                else:\n"
+        ),
+        tests=(
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_wait"
+            "[server_error]",
+        ),
+    ),
 )
 
 
