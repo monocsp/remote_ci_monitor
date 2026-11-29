@@ -12280,6 +12280,253 @@ MUTANTS = (
         tests=("worker::tests::rl13_version_409_while_following_execs_the_restart",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 늦게 온 heartbeat
+        # 답(이미 적용한 seq 이하)의 취소 · 멈춤도 적용한다
+        name="rs-stale-hb-response-applied",
+        path="rust/rcmw/src/worker.rs",
+        old=("        if seq > st.hb_applied { // mutcheck: rs-stale-hb-response-applied"),
+        new="        if seq > 0 {",
+        tests=("worker::tests::rw13_rl50_a_stale_heartbeat_answer_does_not_apply_cancel_or_pause",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — heartbeat 답의
+        # closed_jobs 를 W4 표로 읽지 않는다
+        name="rs-closed-jobs-ignored",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '        self.apply_closed_jobs(out.get("closed_jobs"));'
+            " // mutcheck: rs-closed-jobs-ignored"
+        ),
+        new='        let _ = out.get("closed_jobs");',
+        tests=("worker::tests::rw15_rl21_the_heartbeat_answer_closes_jobs_through_the_w4_table",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 서버가 lost 로
+        # 닫은 일반 잡(취소 요청 없음)도 멈춘다
+        name="rs-job-closed-kills-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '        } else if state == "lost" && (self.irreversible || had_cancel) {'
+            " // mutcheck: rs-job-closed-kills-running"
+        ),
+        new='        } else if state == "lost" {',
+        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 서버가 기록한 끝
+        # 상태 · cancelled 로 닫은 잡을 멈추지 않는다
+        name="rs-closed-by-server-cancels",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            self.closed_stop.store(true, Ordering::SeqCst);"
+            " // mutcheck: rs-closed-by-server-cancels"
+        ),
+        new="            let _ = &self.closed_stop;",
+        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 펜싱된 프로세스가
+        # 앞의 종료 코드를 그대로 둔다(종료 0 이 아니다 — 감독자가
+        # 되살려 핑퐁)
+        name="rs-fenced-exit-nonzero",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        self.exit_code.store(0, Ordering::SeqCst); // mutcheck: rs-fenced-exit-nonzero"
+        ),
+        new="        let _ = &self.exit_code;",
+        tests=("worker::tests::rw15_a_fenced_heartbeat_stops_every_lane_with_exit_zero",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 등록하지 못한
+        # 시작이 제 세션 폴더를 남긴다(재시작 루프마다 등록 목록이
+        # 는다)
+        name="rs-failed-start-keeps-its-folder",
+        path="rust/rcmw/src/worker.rs",
+        old=("                    dir.drop_own(); // mutcheck: rs-failed-start-keeps-its-folder"),
+        new="                    std::mem::forget(dir);",
+        tests=(
+            "worker::tests::rw25_p6_gap1_a_start_that_cannot_register_leaves_no_session_folder",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 끝난 잡의 로그가
+        # 5xx 로 막혀도 300초 뒤 finish 를 먼저 보내지 않는다
+        name="rs-finish-waits-forever",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        age >= FINISH_HOLD_SECONDS && f.last_5xx // mutcheck: rs-finish-waits-forever"
+        ),
+        new="        false",
+        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — finish 가 먼저 갈
+        # 때 남은 로그를 말하지 않는다
+        name="rs-left-behind-unsaid",
+        path="rust/rcmw/src/sender.rs",
+        old=("            self.say_left_behind(); // mutcheck: rs-left-behind-unsaid"),
+        new="            let _ = ();",
+        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 2xx 의 offset 대신
+        # 제가 보낸 바이트 수로 acked 를 올린다(오프셋 질의가 아무것도
+        # 못 바꾼다)
+        name="rs-log-acked-own-count",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                            Some(n) => s.acked = (n.max(0) as u64).min(s.written),"
+            " // mutcheck: rs-log-acked-own-count"
+        ),
+        new="                            Some(_) => s.acked += piece.len() as u64,",
+        tests=(
+            "sender::tests::rw3_a_resumed_queue_asks_for_the_offset_first",
+            "sender::tests::rw11_rl16_the_steps_go_phase_log_finish_with_offsets",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 펜싱된 프로세스가
+        # 좁은 확인 대신 원래 결과를 보낸다
+        name="rs-fenced-finish-keeps-its-outcome",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                let fenced = self.fenced();"
+            " // mutcheck: rs-fenced-finish-keeps-its-outcome"
+        ),
+        new="                let fenced = false;",
+        tests=("sender::tests::rw15_a_fenced_process_sends_only_the_narrow_finish",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 409 log_gap 의
+        # expected_offset 을 따르지 않는다
+        name="rs-log-gap-not-followed",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                s.acked = ((*expected).max(0) as u64).min(s.written);"
+            " // mutcheck: rs-log-gap-not-followed"
+        ),
+        new="                let _ = (expected, &mut s);",
+        tests=("sender::tests::rw11_rl16_log_gap_resends_from_the_expected_offset",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 닫힌 잡의 finish
+        # 409 가 실은 late_result_recorded · hold_released 를 말하지
+        # 않는다
+        name="rs-late-answer-keys-ignored",
+        path="rust/rcmw/src/sender.rs",
+        old=("                self.late_answer(&e.body); // mutcheck: rs-late-answer-keys-ignored"),
+        new="                let _ = &e.body;",
+        tests=("sender::tests::rw11_the_refused_table_for_a_running_session",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 연결 실패도
+        # 「서버가 답했다」로 세어 죽은 세션의 등록 대기 300초가
+        # 흐른다
+        name="rs-local-answer-kept-on-connection-failure",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        f.answered = e.status != 0;"
+            " // mutcheck: rs-local-answer-kept-on-connection-failure"
+        ),
+        new="        f.answered = true;",
+        tests=("sender::tests::rw14_a_connection_failure_keeps_the_order",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 연결 상한 L 이
+        # 요청 기한을 한 번만 센다
+        name="rs-lower-bound-one-timeout",
+        path="rust/rcmw/src/watchdog.rs",
+        old=(
+            "    timeout_seconds.max(2 * heartbeat_seconds + 3 * HEARTBEAT_DEADLINE_SECONDS + 5)"
+            " // mutcheck: rs-lower-bound-one-timeout"
+        ),
+        new="    timeout_seconds.max(2 * heartbeat_seconds + HEARTBEAT_DEADLINE_SECONDS + 5)",
+        tests=("watchdog::tests::rl33_the_connected_floor_is_the_larger_of_t_and_2h_3treq_5",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 자기 멈춤 문턱에서
+        # 요청 기한 T_req 를 빼지 않는다
+        name="rs-self-stop-ignores-request-timeout",
+        path="rust/rcmw/src/watchdog.rs",
+        old=(
+            "    grace_seconds - (HEARTBEAT_DEADLINE_SECONDS + grace_j + SELF_STOP_SLACK_SECONDS)"
+            " // mutcheck: rs-self-stop-ignores-request-timeout"
+        ),
+        new="    grace_seconds - (grace_j + SELF_STOP_SLACK_SECONDS)",
+        tests=(
+            "watchdog::tests::rl30_the_threshold_is_g_minus_request_grace_and_slack",
+            "watchdog::tests::rl1_rw5_an_irreversible_job_stops_at_g_minus_m_and_not_before",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 표식 잡의 grace_J
+        # 를 G 에 맞게 줄이지 않는다
+        name="rs-irreversible-grace-not-lowered",
+        path="rust/rcmw/src/watchdog.rs",
+        old=(
+            "    let grace = conf.min(cap).max(1); // mutcheck: rs-irreversible-grace-not-lowered"
+        ),
+        new="    let grace = conf.max(cap.min(conf));",
+        tests=("watchdog::tests::rl56_the_irreversible_grace_is_lowered_to_fit",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 자기 멈춤 경과를
+        # 단조 시계로만 잰다(잠든 시간을 못 센다)
+        name="rs-self-stop-monotonic-only",
+        path="rust/rcmw/src/watchdog.rs",
+        old=(
+            "    let wgap = (now.0 - ok_wall).max(now.1 - ok_mono);"
+            " // mutcheck: rs-self-stop-monotonic-only"
+        ),
+        new="    let wgap = { let _ = ok_wall; now.1 - ok_mono };",
+        tests=(
+            "watchdog::tests::rl26_rw5_c_a_sleep_counts_by_the_wall_clock_and_a_wall_step_back_by_the_monotonic",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 표식 잡의
+        # proc.json 「띄우는 중」 기록을 못 써도 띄운다(다음
+        # 프로세스가 그룹을 「띄운 적 없음」으로 읽는다)
+        name="rs-spawning-record-missing-still-spawns",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if self.irreversible {"
+            " // mutcheck: rs-spawning-record-missing-still-spawns"
+        ),
+        new="            if false {",
+        tests=(
+            "worker::tests::rw4_c_an_irreversible_job_whose_proc_record_cannot_be_written_is_not_started",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 둘째 라운드(§7.5 프로토콜 고리) — 일반 잡도 자기
+        # 멈춤으로 멈춘다
+        name="rs-self-stop-all-jobs",
+        path="rust/rcmw/src/watchdog.rs",
+        old=("        if !j.irreversible || j.stopped { // mutcheck: rs-self-stop-all-jobs"),
+        new="        if j.stopped {",
+        tests=("watchdog::tests::rl1_rw5_an_irreversible_job_stops_at_g_minus_m_and_not_before",),
+        runner="cargo",
+    ),
 )
 
 

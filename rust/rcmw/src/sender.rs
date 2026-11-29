@@ -1086,6 +1086,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rw34_the_log_retry_line_is_the_log_contract_bytes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/log_contract.json");
+        let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!() };
+        let case = cases.iter().find(|c| c.get("id").and_then(Value::as_str) == Some("log_retrying")).unwrap();
+        let template = case.get("expect").and_then(Value::as_str).unwrap();
+        let srv = start(|_, _| Some(answer(503, r#"{"error": "server log is full"}"#)));
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        s.ob.append(b"a\n");
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Log));
+        let want = template.replace("<id>", "7").replace("<message>", "server log is full").replace("<n>", "1");
+        assert_eq!(lock(&p.logs).as_slice(), &[want]);
+    }
+
+    #[test]
     fn rw3_a_resumed_queue_asks_for_the_offset_first() {
         let srv = start(|_, _| Some(answer(200, r#"{"offset": 2}"#)));
         let p = fake();

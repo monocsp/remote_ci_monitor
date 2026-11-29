@@ -120,6 +120,14 @@ def test_rw5_rl1_rl26_the_self_stop_clock_is_pythons(request):
 
 
 @pytest.mark.slow
+def test_rw34_the_rust_worker_log_lines_are_the_log_contract(request):
+    """RW34 — e2e 가 단언하는 워커 로그 줄을 Rust 가 벡터 `log_contract` 의 틀 그대로 찍는다:
+    자기 멈춤 · 펜싱 · 따라가기 409 · 기동 줄(고리를 한 번 돌려 찍힌 줄) · 로그 재시도."""
+    ran(request, "worker::tests::rw34_", 1)
+    ran(request, "sender::tests::rw34_", 1)
+
+
+@pytest.mark.slow
 def test_rw4_an_irreversible_job_without_its_proc_record_never_starts(request):
     """RW4 (c)(d) — 표식 잡의 `proc.json` 을 쓸 수 없으면 띄우지 않고 `launch_failed` +
     `group_gone: true`(표지 파일 0), 일반 잡은 로그 한 줄 뒤 띄운다, 없는 argv[0] 은

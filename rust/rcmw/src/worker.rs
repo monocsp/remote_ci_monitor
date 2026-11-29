@@ -2250,6 +2250,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    fn contract(id: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/log_contract.json");
+        let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!() };
+        let case = cases.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id)).unwrap();
+        case.get("expect").and_then(Value::as_str).unwrap().to_string()
+    }
+
+    fn fill(template: &str, values: &[(&str, &str)]) -> String {
+        values.iter().fold(template.to_string(), |t, (k, v)| t.replace(&format!("<{k}>"), v))
+    }
+
+    #[test]
+    fn rw34_the_worker_log_lines_are_the_log_contract_bytes() {
+        assert_eq!(watchdog::no_answer_line(9, 265), fill(&contract("self_stop_no_answer"), &[("id", "9"), ("seconds", "265")]));
+        assert_eq!(FENCED, contract("fenced"));
+        // 버전 409 의 따라가기 줄 — follow_409 가 찍는 그대로
+        let srv = start(|_, _| Some(answer(409, r#"{"error": "x", "server_version": "9.9.9"}"#)));
+        let got = run_start(&srv.url(), true, None, false, 1);
+        let want = fill(&contract("follow_409"), &[("version", "9.9.9")]);
+        assert!(got.logs.contains(&want), "{:?}", got.logs);
+        // 기동 줄 — 고리 전체를 한 번 돌려 찍힌 줄을 본다
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(claim_answer(r#"["/bin/sh", "-c", "true"]"#, ""), gzip(&tar_bytes(&[])));
+        let data = tmp("rw34");
+        let (w, logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let url = srv.url();
+        let banner = fill(&contract("start_banner"), &[("name", "build-02"), ("pool", "mac"), ("lanes", "1"), ("server", &url), ("seconds", "1")]);
+        assert!(logs.lock().unwrap().contains(&banner), "{banner}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn rw16_a_rejected_snapshot_closes_failed_with_its_code_and_no_process() {
         use crate::tar::tests::{gzip, tar_bytes};
