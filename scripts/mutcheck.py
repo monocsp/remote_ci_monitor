@@ -14814,12 +14814,12 @@ MUTANTS = (
     Mutant(
         # 취소 · 시간초과 잡도 평소 예산(60초)으로 모은다 — 멈춘 잡의 finish 가 그만큼 늦는다
         name="rs-artifact-forced-budget-ignored",
-        path="rust/rcmw/src/worker.rs",
+        path="rust/rcmw/src/collect.rs",
         old=(
-            "        let budget = forced.then_some(policy.cancel_timeout_seconds);"
+            "    let budget = forced.then_some(policy.cancel_timeout_seconds);"
             " // mutcheck: rs-artifact-forced-budget-ignored\n"
         ),
-        new="        let budget = (forced && false).then_some(policy.cancel_timeout_seconds);\n",
+        new="    let budget = (forced && false).then_some(policy.cancel_timeout_seconds);\n",
         tests=(
             "worker::tests::"
             "rw18_worker_a_a_timed_out_or_cancelled_job_collects_within_the_cancel_budget",
@@ -14871,6 +14871,151 @@ MUTANTS = (
         ),
         tests=("collect::tests::rl22_rw10_the_uploaded_disposition_keeps_pythons_key_order",),
         runner="cargo",
+    ),
+    # ── M5u PR5 셋째 라운드: 계획 ↔ 시험 대조가 찾은 빈 곳 ──
+    # (RW12 b · RW21 b · RW19 · F50 · RW17 a)
+    Mutant(
+        # 산출물 PUT 이 묶음을 통째로 메모리에 읽어 보낸다 — 수 GiB 묶음이면 워커가 그만큼 먹는다
+        name="rs-bundle-put-read-whole",
+        path="rust/rcmw/src/client.rs",
+        old=(
+            '        let req = Request { method: "PUT", path: &path, headers,'
+            " body: Body::Stream(file, size), timeout };"
+            " // mutcheck: rs-bundle-put-read-whole\n"
+        ),
+        new=(
+            "        let mut whole = Vec::new();\n"
+            "        std::io::Read::read_to_end(file, &mut whole)"
+            ".map_err(|e| self.unreachable(&e))?;\n"
+            '        let req = Request { method: "PUT", path: &path, headers,'
+            " body: Body::Bytes(&whole), timeout };\n"
+        ),
+        tests=("collect::tests::rw12_b_the_bundle_put_never_reads_the_bundle_whole",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 드레인 중 큐 기다림을 30초에 끊는다 — 60초 안에 갈 보고를 버리고 다시 실행한다(RL12 b)
+        name="rs-drain-queue-wait-cut-short",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if now - s >= drain::DRAIN_REPORT_SECONDS && !sender.ob.state().done {"
+            " // mutcheck: rs-drain-waits-for-the-queue-forever\n"
+        ),
+        new=(
+            "                if now - s >= drain::DRAIN_REPORT_SECONDS / 2.0"
+            " && !sender.ob.state().done {\n"
+        ),
+        tests=("worker::tests::rw21_drain_rl12_b_the_queue_wait_does_not_end_before_60s",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 60초 안에 전달된 큐를 「못 보냄」으로 돌려준다
+        name="rs-drain-delivered-queue-said-unsent",
+        path="rust/rcmw/src/worker.rs",
+        old="        sender.ob.state().done // mutcheck: rs-drain-delivered-queue-said-unsent\n",
+        new="        false\n",
+        tests=(
+            "worker::tests::"
+            "rw21_drain_rl12_b_a_queue_delivered_within_60s_releases_the_lane_as_reported",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 다시 실행 env 의 `RCM_WORKER_RESTARTED_AT` 이 지금이 아니다 — 300초 창이 엉뚱하게
+        # 열린다(F56)
+        name="rs-drain-restart-stamp-not-now",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let err = restart::exec(&self.h.restart, &env.environ,"
+            " self.epoch() as u64, env.execve);\n"
+        ),
+        new="        let err = restart::exec(&self.h.restart, &env.environ, 0, env.execve);\n",
+        tests=(
+            "worker::tests::rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # Linux 의 빈 `/etc/machine-id` 를 신원으로 쓴다 — dbus 의 id 를 쓰는 Python 과
+        # host_key 가 갈린다
+        name="rs-machine-id-empty-file-wins",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    LINUX_MACHINE_ID.iter().find_map(|p| read(p)"
+            ".map(|t| py_strip(&t).to_string()).filter(|t| !t.is_empty()))"
+            " // mutcheck: rs-machine-id-empty-file-wins\n"
+        ),
+        new=(
+            "    LINUX_MACHINE_ID.iter().find_map(|p| read(p).map(|t| py_strip(&t).to_string()))\n"
+        ),
+        tests=("host::tests::rw19_b_both_hardware_id_branches_answer_what_python_answers",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 능력 보고가 하드웨어 신원 대신 `worker:<이름>` 을 보낸다 — 같은 머신이 Python 워커와 두
+        # 호스트로 갈라진다(RW19 a)
+        name="rs-host-key-falls-back-on-a-mac",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let key = host::host_key_from(host::hardware_id().as_deref(), &name);"
+            " // mutcheck: rs-host-key-falls-back-on-a-mac\n"
+        ),
+        new="        let key = host::host_key_from(None, &name);\n",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_a_register_and_the_report_carry_the_host_facts_before_the_first_claim",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 프로브가 CLT 없는 맥의 shim 을 띄운다 — 설치 대화상자가 뜬다(결정 246)
+        name="rs-probe-shim-runs",
+        path="rust/rcmw/src/probe.rs",
+        old="    if tools::tool_blocked(&resolved, shim) {\n",
+        new="    if false && tools::tool_blocked(&resolved, shim) {\n",
+        tests=("probe::tests::rw19_c_a_clt_shim_probe_is_missing_without_running_it",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 수집기가 `.git` 폴더 안도 걷는다 — 저장소 내부가 글롭에 걸린다
+        name="rs-artifact-walks-git",
+        path="rust/rcmw/src/collect.rs",
+        old='                if name != ".git" && !link {\n',
+        new="                if !link {\n",
+        tests=("collect::tests::rw18_f50_the_disposition_table_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 수집 예외(스풀 폴더를 못 만듦)가 처분을 아예 지운다 — Python 은 failed +
+        # upload_failed(F50)
+        name="rs-collect-error-not-failed",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            '        return Some(CollectResult::of(FAILED, Some("upload_failed")));'
+            " // mutcheck: rs-collect-error-not-failed\n"
+        ),
+        new="        return None;\n",
+        tests=("collect::tests::rw18_f50_the_disposition_table_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 보내기 직전에 `pending` · `skipped` 묶음을 `ready` 로 보낸다 — 못 올린 묶음의 위장(F50)
+        name="rs-unsent-bundle-reported-ready",
+        path="rust/rcmw/src/sender.rs",
+        old='            if b.get("state").and_then(Value::as_str) == Some("uploaded") {\n',
+        new='            if b.get("state").and_then(Value::as_str) != Some("failed") {\n',
+        tests=("collect::tests::rw18_f50_the_finish_dispositions_are_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # Rust 가 있는 미러를 다시 `git init` 한다 — Python 이 만든 미러를 이어 쓰지 않는다(RW17 a)
+        name="rs-git-mirror-made-again",
+        path="rust/rcmw/src/git.rs",
+        old='        if mirror.join("HEAD").is_file() {\n',
+        new='        if false && mirror.join("HEAD").is_file() {\n',
+        tests=(
+            "tests/test_rust_extras_m5u.py::test_rw17_a_python_and_rust_reuse_each_others_mirrors",
+        ),
     ),
 )
 
