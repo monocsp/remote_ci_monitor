@@ -28,6 +28,10 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
      우두머리 · 유예 하한 둘 · 취소의 SIGTERM · `ps` 실패 셋 · `terminated` 가지 · 빠진 cargo
      시험 · 모르는 상태 · fd 목록 · 시계)과 `m5u-*` 넷(cargo 대상 폴더 · 고정 툴체인 밖의
      cargo · 빌드 보고 · `slow` 표식)
+  M5u PR3 — `rs-*` 마흔셋: Python 러너 변이 18개와 세션 · 신원 · 디스크 파일 변이 24개의 Rust
+     짝, 그리고 `supervisor-not-isolated`(n/a) 자리의 `rs-supervisor-env-leaks`
+     (`rust/rcmw/src/runner.rs` · `tools.rs` · `ident.rs` · `session.rs` · `outbox.rs` ·
+     `chunk.rs`, `docs/m5u-workplan.md` §7.5 · `tests/test_rust_runner_m5u.py` RW27)
   M5t-c PR1 —`pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
      거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
      `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
@@ -11248,6 +11252,878 @@ MUTANTS = (
         tests=(
             "tests/test_worker_vectors_m5u.py::"
             "test_rw34_worker_log_lines_follow_the_contract[follow_409]",
+        ),
+    ),
+    # ── M5u PR3 — Rust 러너 · 세션 폴더 · 보고 큐 · 로그 조각(docs/m5u-workplan.md §7.5) ──
+    # 러너 18: Python `runner.py` 변이의 Rust 짝. `supervisor-not-isolated` 는 n/a 다(Rust 감독자는
+    # 인터프리터가 아니다) — 그 자리에 `rs-supervisor-env-leaks` 를 단다
+    Mutant(
+        # `requires-check-skipped` 의 짝 — 없는 도구를 하나도 세지 않는다
+        name="rs-requires-check-skipped",
+        path="rust/rcmw/src/tools.rs",
+        old=(
+            "    requires.iter().filter(|n| find_tool(n, &path, shim).is_none()).cloned().collect()"
+            " // mutcheck: rs-requires-check-skipped"
+        ),
+        new="    { let _ = (&path, shim); Vec::new() }",
+        tests=(
+            "tools::tests::rw28_missing_tools_matches_the_vector",
+            "runner::tests::rw8_requires_is_checked_in_the_jobs_final_env",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `requires-path-server-cwd` 의 짝 — PATH 의 상대 항목을 워크스페이스가 아니라 이 프로세스의
+        # cwd 로 푼다(서버 폴더에만 있는 도구로 통과하는 fail-open)
+        name="rs-requires-path-server-cwd",
+        path="rust/rcmw/src/tools.rs",
+        old=(
+            "    let base = cwd.to_string_lossy().into_owned();"
+            " // mutcheck: rs-requires-path-server-cwd"
+        ),
+        new=(
+            "    let base = std::env::current_dir().unwrap_or_default().to_string_lossy()"
+            ".into_owned(); let _ = cwd;"
+        ),
+        tests=("tools::tests::rw28_missing_tools_matches_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `requires-cancel-ignored` 의 짝 — 준비 중의 취소가 도구 검사 앞에서 이기지 않는다
+        name="rs-requires-cancel-ignored",
+        path="rust/rcmw/src/runner.rs",
+        old="        if observer.should_cancel() { // mutcheck: rs-requires-cancel-ignored",
+        new="        if false {",
+        tests=("runner::tests::rw8_a_flag_raised_while_preparing_starts_no_process",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `popen-check-only-with-requires` 의 짝 — 띄우기 직전 확인을 requires 가 있을 때만 한다
+        name="rs-popen-check-only-with-requires",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    if observer.should_stop() { // mutcheck: rs-popen-check-only-with-requires\n"
+            "        let mut r = RunResult::at(started);\n"
+            "        r.lost = true;\n"
+            "        r.group_gone = Some(true);\n"
+            "        return Ok(r);\n"
+            "    }\n"
+            "    if observer.should_cancel() {\n"
+        ),
+        new=(
+            "    if !spec.requires.is_empty() && observer.should_stop() {\n"
+            "        let mut r = RunResult::at(started);\n"
+            "        r.lost = true;\n"
+            "        r.group_gone = Some(true);\n"
+            "        return Ok(r);\n"
+            "    }\n"
+            "    if !spec.requires.is_empty() && observer.should_cancel() {\n"
+        ),
+        tests=("runner::tests::rw8_a_flag_raised_while_preparing_starts_no_process",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-first-check-waits-a-second` 의 짝 — 첫 점검이 띄운 직후가 아니라 한 박자 뒤
+        name="rs-m5tb-first-check-waits-a-second",
+        path="rust/rcmw/src/runner.rs",
+        old="    p.check(child, now()); // 첫 점검은 곧바로(결정 333 — 1초 기다리지 않는다)",
+        new="    let _ = &p;",
+        tests=("runner::tests::rw8_the_first_check_comes_right_after_the_spawn",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `runner-grace-wall-clock` 의 짝 — SIGTERM 에서 SIGKILL 까지를 벽시계로 잰다
+        name="rs-runner-grace-wall-clock",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        let kill_due = self.term_mono.is_some_and(|t0| !self.result.kill_sent"
+            " && (self.mono)() - t0 >= self.grace); // mutcheck: rs-runner-grace-wall-clock"
+        ),
+        new=(
+            "        let kill_due = self.result.term_sent_at"
+            ".is_some_and(|t0| !self.result.kill_sent && now - t0 >= self.grace);"
+        ),
+        tests=(
+            "runner::tests::rw8_sigkill_follows_the_monotonic_clock_when_the_wall_clock_goes_back",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-no-supervisor-wrap` 의 짝 — 표식 잡을 `rcmw supervise` 로 감싸지 않는다
+        name="rs-m5tb-no-supervisor-wrap",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    let argv = if spec.irreversible { supervised_argv(spec, opts)? } else"
+            " { spec.argv.clone() }; // mutcheck: rs-m5tb-no-supervisor-wrap"
+        ),
+        new="    let argv = spec.argv.clone();",
+        tests=("runner::tests::rw6_the_supervisor_wraps_only_an_irreversible_job",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `reap-grace-from-leader-end` 의 짝 — S7 의 SIGKILL 시한을 리더 끝부터 잰다(2·grace)
+        name="rs-reap-grace-from-leader-end",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    let kill_at = p.term_mono.unwrap_or(leader_end) + p.grace;"
+            " // mutcheck: rs-reap-grace-from-leader-end"
+        ),
+        new="    let kill_at = leader_end + p.grace;",
+        tests=(
+            "runner::tests::rw6_b_the_runner_reaps_from_its_first_sigterm_not_from_the_leader_end",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-no-s7-reap` 의 짝 — 리더가 끝난 뒤 남은 그룹을 거두지 않고 「사라짐」으로 적는다
+        name="rs-m5tb-no-s7-reap",
+        path="rust/rcmw/src/runner.rs",
+        old="        let gone = reap_group(child, &mut p); // mutcheck: rs-m5tb-no-s7-reap",
+        new="        let gone = true;",
+        tests=("runner::tests::rw6_b_a_killed_supervisor_is_reaped_by_the_runner",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-not-started-beats-the-flag` 의 짝 — 러너 플래그가 있어도 감독자 미시작이
+        # 이긴다
+        name="rs-supervisor-not-started-beats-the-flag",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    if result.lost || result.cancelled || result.timed_out {"
+            " // mutcheck: rs-supervisor-not-started-beats-the-flag\n"
+            "        return None;\n"
+            "    }\n"
+        ),
+        new="",
+        tests=(
+            "runner::tests::rw6_c_a_supervisor_that_sees_the_wrong_parent_logs_the_marker_and_the_flag_wins",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `requires-early-stop-group-unknown` 의 짝 — 준비 중 멈춤의 결과에 `group_gone` 이 없다
+        name="rs-requires-early-stop-group-unknown",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "            r.group_gone = Some(true);"
+            " // mutcheck: rs-requires-early-stop-group-unknown"
+        ),
+        new="            r.group_gone = None;",
+        tests=("runner::tests::rw8_a_flag_raised_while_preparing_starts_no_process",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `requires-early-cancel-group-unknown` 의 짝 — 준비 중 취소의 결과에 `group_gone` 이 없다
+        name="rs-requires-early-cancel-group-unknown",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "            r.group_gone = Some(true);"
+            " // mutcheck: rs-requires-early-cancel-group-unknown"
+        ),
+        new="            r.group_gone = None;",
+        tests=("runner::tests::rw8_a_flag_raised_while_preparing_starts_no_process",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-permission-denied-unmapped` 의 짝 — 감독자 아래의 권한 오류가 launch_failed 로
+        name="rs-supervisor-permission-denied-unmapped",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            '    if reason == "launch_permission_denied" {'
+            " // mutcheck: rs-supervisor-permission-denied-unmapped"
+        ),
+        new="    if false {",
+        tests=(
+            "runner::tests::rw6_c_commands_that_cannot_start_under_the_supervisor_keep_their_codes",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `runner-spawned-error-escapes` 의 짝 — 띄운 직후 관찰자 실패가 펌프 없이 새어 나간다
+        name="rs-runner-spawned-error-escapes",
+        path="rust/rcmw/src/runner.rs",
+        old="        Err(class) => { // mutcheck: rs-runner-spawned-error-escapes\n",
+        new=(
+            "        Err(class) => {\n"
+            "            return Err(RunFailure::Observer"
+            " { error: class.clone(), group_gone: None });\n"
+        ),
+        tests=(
+            "runner::tests::rw6_an_observer_failing_right_after_the_spawn_does_not_abandon_the_job",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `runner-abandon-leaves-group` 의 짝 — 펌프 안 관찰자 실패 뒤 그룹을 끝내지 않는다
+        name="rs-runner-abandon-leaves-group",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    // mutcheck: rs-runner-abandon-leaves-group\n"
+            "    signal_group(child, libc::SIGTERM);\n"
+        ),
+        new="    // mutcheck: rs-runner-abandon-leaves-group\n    return false;\n",
+        tests=(
+            "runner::tests::rw6_an_observer_failing_in_the_pump_ends_the_group_and_says_it_is_gone",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `popen-error-not-launch-failed` 의 짝 — argv 의 NUL 이 `launch_failed`(ValueError)가
+        # 아니다
+        name="rs-popen-error-not-launch-failed",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            '    CString::new(s).map_err(|_| RunnerError::new("launch_failed", "embedded null byte"'
+            '.into()).arg("error", "ValueError")) // mutcheck: rs-popen-error-not-launch-failed'
+        ),
+        new=(
+            '    CString::new(s).map_err(|_| RunnerError::new("launch_failed", "embedded null byte"'
+            ".into()))"
+        ),
+        tests=("runner::tests::rw8_d_commands_that_cannot_start_say_why_with_a_code",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `spawned-error-not-logged` 의 짝 — 삼킨 `spawned` 실패가 잡 로그에 한 줄도 없다
+        name="rs-spawned-error-not-logged",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            '            note(&mut log, &format!("[rcm] observer: spawned: {class}"));'
+            " // mutcheck: rs-spawned-error-not-logged"
+        ),
+        new="            let _ = class;",
+        tests=(
+            "runner::tests::rw6_an_observer_failing_right_after_the_spawn_does_not_abandon_the_job",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `runner-long-line-never-cut` 의 짝 — 개행 없는 64 KiB 넘는 출력을 EOF 까지 쥔다
+        name="rs-runner-long-line-never-cut",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "            if buf.len() > MAX_LINE_BYTES { // mutcheck: rs-runner-long-line-never-cut"
+        ),
+        new="            if false {",
+        tests=(
+            "runner::tests::rw9_a_line_longer_than_max_line_bytes_is_delivered_without_waiting_for_eof",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-not-isolated` 의 n/a 자리(RW6 (f)) — 감독자가 잡 env 를 읽어 제 박자를 바꾼다
+        # (`RCM_SUPERVISOR_POLL_SECONDS=60` 이면 워커가 죽어도 60초 동안 그룹을 끝내지 않는다)
+        name="rs-supervisor-env-leaks",
+        path="rust/rcmw/src/supervise.rs",
+        old="    let poll = Duration::from_secs_f64(POLL_SECONDS);",
+        new=(
+            '    let poll = Duration::from_secs_f64(std::env::var("RCM_SUPERVISOR_POLL_SECONDS")'
+            ".ok().and_then(|v| v.parse().ok()).unwrap_or(POLL_SECONDS));"
+        ),
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_f_a_hostile_job_env_does_not_change_the_supervisors_timing",
+        ),
+    ),
+    # 세션 · 신원 · 디스크 파일 24: Python `remote_worker.py` 변이의 Rust 짝
+    Mutant(
+        # `adopt-foreign-session` 의 짝 — 주인이 다른 · 없는 폴더를 잠가 판정한다
+        name="rs-adopt-foreign-session",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            '            if !outbox::read_json(&entry.join("owner.json"))'
+            ".is_some_and(|o| o.same(&owner)) { // mutcheck: rs-adopt-foreign-session"
+        ),
+        new="            if false {",
+        tests=(
+            "session::tests::rl38_a_foreign_or_ownerless_folder_is_not_locked_judged_or_touched",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-kill-no-lstart` 의 짝 — 시작 문자열이 달라도(재사용 pid) 그룹에 신호를 보낸다
+        name="rs-orphan-kill-no-lstart",
+        path="rust/rcmw/src/session.rs",
+        old="    if recorded.as_str() != now.as_deref() { // mutcheck: rs-orphan-kill-no-lstart",
+        new="    if false {",
+        tests=("session::tests::rl15_a_reused_pid_is_left_alone_and_confirmed",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `ps-lstart-locale` 의 짝 — `ps` 를 C 로케일 · UTC 로 읽지 않는다
+        name="rs-ps-lstart-locale",
+        path="rust/rcmw/src/ident.rs",
+        old='    cmd.env("LC_ALL", "C").env("TZ", "UTC"); // mutcheck: rs-ps-lstart-locale',
+        new="",
+        tests=(
+            "ident::tests::rw1_ps_is_read_in_the_c_locale_and_utc_and_a_locale_answer_is_unknown",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-no-previous-sessions` 의 짝 — 등록이 죽은 세션 목록을 싣지 않는다
+        name="rs-m5tb-no-previous-sessions",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "        if self.previous.is_empty() && self.unverified.is_empty() {"
+            " // mutcheck: rs-m5tb-no-previous-sessions"
+        ),
+        new="        if true {",
+        tests=(
+            "session::tests::rl14_dead_sessions_go_to_previous_or_unverified_in_the_first_register",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-leaderless-group-confirmed` 의 짝 — 리더만 죽고 멤버가 산 그룹을 확인됨으로 읽는다
+        name="rs-m5tb-leaderless-group-confirmed",
+        path="rust/rcmw/src/session.rs",
+        old="        if ident::group_alive(pgid) { // mutcheck: rs-m5tb-leaderless-group-confirmed",
+        new="        if false {",
+        tests=("session::tests::rl31_a_leaderless_group_is_unknown_and_left_alone",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5tb-sweep-deletes-locked` 의 짝 — 청소가 산 세션(잠긴 폴더)도 지운다
+        name="rs-m5tb-sweep-deletes-locked",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            '        let Some(lock) = try_lock(&entry.join("lock")) else {'
+            " // mutcheck: rs-m5tb-sweep-deletes-locked"
+        ),
+        new='        let Some(lock) = std::fs::File::open("/dev/null").ok() else {',
+        tests=("session::tests::rl38_the_sweep_deletes_only_old_and_lockable_folders",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-broken-proc-confirmed` 의 짝 — 레코드가 아닌 proc.json 을 확인됨으로 읽는다
+        name="rs-orphan-broken-proc-confirmed",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    if !proc.as_ref().is_some_and(Value::is_object) {"
+            " // mutcheck: rs-orphan-broken-proc-confirmed\n"
+        ),
+        new=(
+            "    if !proc.as_ref().is_some_and(Value::is_object) {\n"
+            "        return Verdict::Confirmed;\n"
+        ),
+        tests=("session::tests::rl31_a_proc_record_that_exists_but_cannot_be_read_is_unknown",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-unreadable-proc-confirmed` 의 짝 — 있는데 못 읽는 proc.json 을 확인됨으로 읽는다
+        name="rs-orphan-unreadable-proc-confirmed",
+        path="rust/rcmw/src/session.rs",
+        old="            return Verdict::Unknown; // mutcheck: rs-orphan-unreadable-proc-confirmed",
+        new="            return Verdict::Confirmed;",
+        tests=("session::tests::rl31_a_proc_record_that_exists_but_cannot_be_read_is_unknown",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `unconfirmed-group-folder-dropped` 의 짝 — 그룹을 모르는 표식 잡의 폴더를 지운다
+        name="rs-unconfirmed-group-folder-dropped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            self.group_unconfirmed.lock().unwrap_or_else(|e| e.into_inner())"
+            ".insert(job_id); // mutcheck: rs-unconfirmed-group-folder-dropped"
+        ),
+        new="            let _ = job_id;",
+        tests=(
+            "session::tests::rl44_a_finish_without_group_gone_keeps_the_folder_for_the_next_process",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `session-list-uncapped` 의 짝 — 등록의 죽은 세션 목록이 64개를 넘는다
+        name="rs-session-list-uncapped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            self.previous[..self.previous.len().min(SESSION_LIST_MAX)].to_vec(),"
+            " // mutcheck: rs-session-list-uncapped"
+        ),
+        new="            self.previous.clone(),",
+        tests=(
+            "session::tests::gap1_more_than_64_dead_sessions_go_oldest_first_and_the_rest_wait_on_disk",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `json-not-synced-before-rename` 의 짝 — 임시 파일을 fsync 하지 않고 이름을 바꾼다
+        name="rs-json-not-synced-before-rename",
+        path="rust/rcmw/src/outbox.rs",
+        old="        sync_file(&fh)?; // mutcheck: rs-json-not-synced-before-rename",
+        new="",
+        tests=("outbox::tests::rw3_the_outbox_is_synced_before_and_after_the_rename",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `json-folder-not-synced` 의 짝 — 이름 바꾸기 뒤 폴더를 fsync 하지 않는다
+        name="rs-json-folder-not-synced",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            '    Ok(fsync_dir(path.parent().unwrap_or(Path::new("."))))'
+            " // mutcheck: rs-json-folder-not-synced"
+        ),
+        new="    Ok(None)",
+        tests=("outbox::tests::rw3_the_outbox_is_synced_before_and_after_the_rename",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `failed-save-leaves-temp` 의 짝 — 실패한 저장의 임시 파일을 남긴다
+        name="rs-failed-save-leaves-temp",
+        path="rust/rcmw/src/outbox.rs",
+        old="        let _ = std::fs::remove_file(&tmp); // mutcheck: rs-failed-save-leaves-temp",
+        new="",
+        tests=("outbox::tests::rw3_a_failed_save_says_so_once_and_leaves_no_temp_file",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `dir-sync-error-swallowed` 의 짝 — 폴더 fsync 실패를 삼킨다
+        name="rs-dir-sync-error-swallowed",
+        path="rust/rcmw/src/outbox.rs",
+        old="        Err(e) => Some(e), // mutcheck: rs-dir-sync-error-swallowed",
+        new="        Err(_) => None,",
+        tests=(
+            "outbox::tests::rw3_a_folder_that_cannot_be_synced_is_reported_not_swallowed",
+            "session::tests::rw3_a_folder_that_cannot_be_synced_is_said_once_per_process",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `outbox-save-out-of-order` 의 짝 — 저장을 줄 세우지 않아 옛 스냅숏이 새 것을 덮는다
+        name="rs-outbox-save-out-of-order",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            "            let _order = lock(&self.save_lock);"
+            " // mutcheck: rs-outbox-save-out-of-order"
+        ),
+        new="            let _order = ();",
+        tests=("outbox::tests::rl14_an_older_outbox_snapshot_never_lands_after_a_newer_one",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `unreadable-outbox-silent` 의 짝 — 못 읽는 죽은 세션 큐를 말없이 건너뛴다(격리도 한 줄도
+        # 없다)
+        name="rs-unreadable-outbox-silent",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                    self.set_aside(dead, &job_dir);"
+            " // mutcheck: rs-unreadable-outbox-silent"
+        ),
+        new="                    let _ = dead;",
+        tests=(
+            "session::tests::rw3_an_unreadable_dead_queue_is_set_aside_with_one_line_and_its_spool_kept",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `outbox-save-failure-silent` 의 짝 — 저장 실패를 매번 말한다(한 번이 아니다)
+        name="rs-outbox-save-failure-silent",
+        path="rust/rcmw/src/outbox.rs",
+        old="                    if !*said { // mutcheck: rs-outbox-save-failure-silent",
+        new="                    if true {",
+        tests=("outbox::tests::rw3_a_failed_save_says_so_once_and_leaves_no_temp_file",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `readable-outbox-set-aside` 의 짝 — 읽히는 죽은 세션 큐까지 격리 폴더로 옮긴다
+        name="rs-readable-outbox-set-aside",
+        path="rust/rcmw/src/session.rs",
+        old="                if loaded.is_none() { // mutcheck: rs-readable-outbox-set-aside\n",
+        new=(
+            "                self.set_aside(dead, &job_dir);\n"
+            "                if loaded.is_none() {\n"
+        ),
+        tests=(
+            "session::tests::rw3_a_readable_dead_queue_is_not_set_aside_and_a_done_one_is_skipped",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `long-line-cut-mid-line` 의 짝 — 배치보다 긴 줄을 그 줄 끝까지 읽지 않는다
+        name="rs-long-line-cut-mid-line",
+        path="rust/rcmw/src/chunk.rs",
+        old=(
+            "    if cut.is_none() && data.len() as u64 >= batch {"
+            " // mutcheck: rs-long-line-cut-mid-line"
+        ),
+        new="    if false {",
+        tests=("chunk::tests::rw9_chunks_match_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `long-line-never-cut` 의 짝 — 상한보다 긴 줄을 도는 잡에서 자르지 않는다
+        name="rs-long-line-never-cut",
+        path="rust/rcmw/src/chunk.rs",
+        old=(
+            "    if data.len() as u64 >= piece_max || final_ {"
+            " // mutcheck: rs-chunk-end-seen-after-read"
+        ),
+        new="    if final_ {",
+        tests=(
+            "chunk::tests::rw9_chunks_match_the_vector",
+            "chunk::tests::rw9_a_line_longer_than_the_piece_limit_is_cut_at_the_limit",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `long-line-read-past-the-limit` 의 짝 — 상한의 두 배를 읽어 상한보다 긴 조각을 만든다
+        name="rs-long-line-read-past-the-limit",
+        path="rust/rcmw/src/chunk.rs",
+        old=(
+            "        data = spool.read(spool.acked(), piece_max)?;"
+            " // mutcheck: rs-long-line-read-past-the-limit"
+        ),
+        new="        data = spool.read(spool.acked(), 2 * piece_max)?;",
+        tests=(
+            "chunk::tests::rw9_chunks_match_the_vector",
+            "chunk::tests::rw9_a_line_longer_than_the_piece_limit_is_cut_at_the_limit",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `chunk-end-seen-after-read` 의 짝 — 잡이 끝났는지를 조각을 읽은 뒤에 본다
+        name="rs-chunk-end-seen-after-read",
+        path="rust/rcmw/src/chunk.rs",
+        old=(
+            "    if data.len() as u64 >= piece_max || final_ {"
+            " // mutcheck: rs-chunk-end-seen-after-read"
+        ),
+        new="    if data.len() as u64 >= piece_max || dead || spool.finished() {",
+        tests=("chunk::tests::rw9_a_job_that_ends_while_its_piece_is_read_is_not_cut_mid_line",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `short-spool-read-sent` 의 짝 — `written` 보다 짧은 스풀의 앞부분을 조각으로 낸다
+        name="rs-short-spool-read-sent",
+        path="rust/rcmw/src/outbox.rs",
+        old="        if data.len() < want { // mutcheck: rs-short-spool-read-sent",
+        new="        if false {",
+        tests=("outbox::tests::rw9_a_spool_shorter_than_written_is_unreadable_not_a_short_piece",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `log-chunk-splits-a-line` 의 짝 — 마지막 줄 끝에서 자르지 않는다
+        name="rs-log-chunk-splits-a-line",
+        path="rust/rcmw/src/chunk.rs",
+        old=(
+            "    let mut cut = data.iter().rposition(|b| *b == b'\\n');"
+            " // mutcheck: rs-log-chunk-splits-a-line"
+        ),
+        new="    let mut cut: Option<usize> = None;",
+        tests=("chunk::tests::rw9_chunks_match_the_vector",),
+        runner="cargo",
+    ),
+    # ── M5u PR3 P2-2 — 계획 ↔ 시험 대조가 찾은 빈 곳(§7 RW1 · RW2 (b) · RW8 (c), §7.2) ──
+    Mutant(
+        # RW1 — 기록된 `start` 는 맞는데 지금의 `ps` 가 시작 시각을 못 읽으면 기록을 그대로 믿는다:
+        # 「모름」이 「같은 프로세스」가 되어 산 그룹에 신호가 간다
+        name="rs-orphan-ps-failure-same-process",
+        path="rust/rcmw/src/session.rs",
+        old="    let now = start_of(pgid); // mutcheck: rs-orphan-ps-failure-same-process",
+        new="    let now = start_of(pgid).or_else(|| recorded.as_str().map(str::to_string));",
+        tests=("session::tests::rl31_a_live_group_whose_start_ps_cannot_read_is_unknown",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW1 — SIGTERM 을 무시하는 고아 그룹에 grace 뒤 SIGKILL 을 보내지 않는다: 그룹이 남아
+        # 「모름」이 되고 홀드가 풀리지 않는다
+        name="rs-orphan-term-ignoring-group-left",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "        unsafe { libc::killpg(pg, libc::SIGKILL) };"
+            " // mutcheck: rs-orphan-term-ignoring-group-left"
+        ),
+        new="",
+        tests=("session::tests::rl15_a_group_that_ignores_sigterm_gets_sigkill_after_the_grace",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW8 (c) — 펌프가 조각을 기다리며 막힌다: 개행 없는 출력 뒤 멈춘 잡은 EOF 전까지 점검을
+        # 받지 않아 시한이 지나도 끝나지 않는다
+        name="rs-runner-pump-blocks-on-read",
+        path="rust/rcmw/src/runner.rs",
+        old="        let data = match chunks.recv_timeout(poll) {",
+        new=(
+            "        let _ = poll;\n"
+            "        let data = match chunks.recv()"
+            ".map_err(|_| mpsc::RecvTimeoutError::Disconnected) {"
+        ),
+        tests=(
+            "runner::tests::rw8_c_a_job_stuck_after_output_without_a_newline_times_out_and_keeps_the_partial_line",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW2 (b) — `stream.log` 의 fd 가 close-on-exec 가 아니다: 잡 프로세스와 그 자손이 스풀을
+        # 쥔 채 남는다
+        name="rs-stream-log-fd-inherited",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            "                        OpenOptions::new().create(true).append(true)"
+            ".open(folder.join(STREAM_FILE))?, // mutcheck: rs-stream-log-fd-inherited"
+        ),
+        new=(
+            "                        { let f = OpenOptions::new().create(true).append(true)"
+            ".open(folder.join(STREAM_FILE))?;"
+            " unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) }; f },"
+        ),
+        tests=("outbox::tests::rw2_b_the_stream_log_fd_is_close_on_exec",),
+        runner="cargo",
+    ),
+    Mutant(
+        # RW2 (b) — `outbox.json` · 세션 파일을 쓰는 임시 파일의 fd 가 close-on-exec 가 아니다
+        name="rs-outbox-json-fd-inherited",
+        path="rust/rcmw/src/outbox.rs",
+        old="    File::create(path) // mutcheck: rs-outbox-json-fd-inherited",
+        new=(
+            "    let f = File::create(path)?;\n"
+            "    unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) };\n"
+            "    Ok(f)"
+        ),
+        tests=("outbox::tests::rw2_b_the_outbox_json_fd_is_close_on_exec",),
+        runner="cargo",
+    ),
+    Mutant(
+        # §7.2 — 러너의 rw6_ cargo 시험 하나가 조용히 빠진다(`#[ignore]`). 래퍼의 기대 수가 실제보다
+        # 적으면 지나간다(옛 기대 수 11, 시험 12)
+        name="rs-runner-cargo-test-dropped",
+        path="rust/rcmw/src/runner.rs",
+        old="    #[test]\n    fn rw6_a_refused_spawning_starts_nothing() {",
+        new="    #[test]\n    #[ignore]\n    fn rw6_a_refused_spawning_starts_nothing() {",
+        tests=(
+            "tests/test_rust_runner_m5u.py::test_rw6_the_runner_side_of_the_supervisor_is_pythons",
+        ),
+    ),
+    Mutant(
+        # §7.2 — 세션 시험 하나가 이름이 바뀌어 다른 접두어로 옮겨 간다: rl31_ 은 하나 모자라고
+        # rl15_ 는 하나 넘친다. 합만 세는 래퍼는 지나간다
+        name="rs-session-cargo-test-dropped",
+        path="rust/rcmw/src/session.rs",
+        old="    fn rl31_a_leaderless_group_is_unknown_and_left_alone() {",
+        new="    fn rl15_a_leaderless_group_is_unknown_and_left_alone() {",
+        tests=(
+            "tests/test_rust_session_m5u.py::"
+            "test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process",
+        ),
+    ),
+    # ── M5u PR3 P6-1 — 엣지 감사 GAP · P3 1라운드 지적의 Rust 변이(Python 짝 없음) ──
+    Mutant(
+        # G1 — 못 읽은 죽은 세션의 `jobs/` 를 빈 목록으로 읽는다: 판정이 비어 「확인됨」이
+        # 되고, 등록 뒤 그 폴더가 지워지며 서버는 보류를 푼다
+        name="rs-dead-session-unlisted-jobs-confirmed",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                for job_dir in listed(&jobs)? {"
+            " // mutcheck: rs-dead-session-unlisted-jobs-confirmed"
+        ),
+        new="                for job_dir in listed(&jobs).unwrap_or_default() {",
+        tests=(
+            "session::tests::g1_a_dead_session_whose_jobs_folder_cannot_be_listed_stops_the_start",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # G1 — 폴더 목록의 항목 오류를 건너뛴다: 그 잡의 판정이 빠진 채 죽은 세션이
+        # 「확인됨」이 된다
+        name="rs-dead-session-entry-error-skipped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    let mut out = items.collect::<io::Result<Vec<PathBuf>>>()?;"
+            " // mutcheck: rs-dead-session-entry-error-skipped"
+        ),
+        new="    let mut out: Vec<PathBuf> = items.filter_map(Result::ok).collect();",
+        tests=("session::tests::g1_one_entry_that_cannot_be_read_fails_the_whole_listing",),
+        runner="cargo",
+    ),
+    Mutant(
+        # G1 과 같은 원인(LOW) — u64 로 못 읽는 숫자 이름의 잡 폴더를 판정 없이 건너뛴다: 그 세션이
+        # 「확인됨」이 되어 지워진다
+        name="rs-unjudgeable-job-name-skipped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                        unjudged.push(name);"
+            " // mutcheck: rs-unjudgeable-job-name-skipped"
+        ),
+        new="                        let _ = name;",
+        tests=(
+            "session::tests::"
+            "g1_a_job_folder_named_like_a_number_rust_cannot_hold_leaves_the_session_unknown",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # G2 — 시작 때 `owner.json` 쓰기 실패를 삼키고 이어 간다: 크래시 뒤 다음 시작이 그
+        # 폴더를 남의 것으로 보고 판정하지 않는다
+        name="rs-owner-file-failure-swallowed",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "        if let Err(e) = s.try_save_json(&owner_file, &owner) {"
+            " // mutcheck: rs-owner-file-failure-swallowed"
+        ),
+        new=(
+            "        if let Some(e) ="
+            " s.try_save_json(&owner_file, &owner).err().filter(|_| false) {"
+        ),
+        tests=("session::tests::g2_an_owner_file_that_cannot_be_written_stops_the_start",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P1 — 펌프의 잡 로그 쓰기 실패를 삼킨다: 디스크가 차도 잡이 succeeded 로 끝난다
+        name="rs-runner-log-write-failure-swallowed",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        log.write_all(&batch).and_then(|_| log.flush()).map_err(Broke::Log)?;"
+            " // mutcheck: rs-runner-log-write-failure-swallowed"
+        ),
+        new="        let _ = log.write_all(&batch).and_then(|_| log.flush());",
+        tests=(
+            "runner::tests::p1_a_job_log_that_cannot_be_written_fails_the_job_and_ends_its_group",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # P1 — `requires` 판정 줄의 잡 로그 쓰기 실패를 삼킨다: 로그 없이 잡이 뜬다
+        name="rs-requires-log-write-failure-swallowed",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        wrote.map_err(|error| RunFailure::Log { error, group_gone: Some(true) })?;"
+            " // mutcheck: rs-requires-log-write-failure-swallowed"
+        ),
+        new="        let _ = wrote;",
+        tests=("runner::tests::p1_a_requires_line_that_cannot_be_logged_fails_before_the_spawn",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P2 — JSON 중첩 상한을 지운다: 깊은 `[` · `{` 가 스택을 넘쳐 프로세스가 죽는다(abort)
+        name="rs-json-depth-unlimited",
+        path="rust/rcmw/src/outbox.rs",
+        old="            if depth > MAX_DEPTH { // mutcheck: rs-json-depth-unlimited",
+        new="            if false && depth > MAX_DEPTH {",
+        tests=(
+            "outbox::tests::p2_deep_nesting_and_odd_numbers_are_refused_like_python_not_a_crash",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # P2 — 4300 자리를 넘는 정수를 받는다: Python `json.loads` 가 거절하는 파일을 다르게 읽는다
+        name="rs-json-int-digit-limit",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            "            if text.trim_start_matches('-').len() > INT_MAX_STR_DIGITS {"
+            " // mutcheck: rs-json-int-digit-limit"
+        ),
+        new="            if false {",
+        tests=(
+            "outbox::tests::p2_deep_nesting_and_odd_numbers_are_refused_like_python_not_a_crash",
+            "session::tests::p2_a_proc_record_python_cannot_parse_is_unknown_and_not_a_crash",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L2 — 그 달에 없는 날(2월 30일)을 받는다: Python 은 거절하고 lock 의 mtime
+        # 으로 물러난다
+        name="rs-ok-at-impossible-date",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    if !(1..=month_days[(mo - 1) as usize]).contains(&d) {"
+            " // mutcheck: rs-ok-at-impossible-date"
+        ),
+        new="    if !(1..=31).contains(&d) {",
+        tests=("session::tests::l2_parse_iso_refuses_what_fromisoformat_refuses",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L2 — 오프셋 뒤 군더더기를 받는다
+        name="rs-ok-at-offset-trailing-junk",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            if j != b.len() || om > 59 || os > 59 {"
+            " // mutcheck: rs-ok-at-offset-trailing-junk"
+        ),
+        new="            if om > 59 || os > 59 {",
+        tests=("session::tests::l2_parse_iso_refuses_what_fromisoformat_refuses",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L7 — 맨 `/` 도 `<path>` 로 바꾼다(Python `_PATH_RE` 는 한 글자 이상)
+        name="rs-safe-error-bare-slash",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        if c == '/' && chars.peek().is_some_and(path_char) {"
+            " // mutcheck: rs-safe-error-bare-slash"
+        ),
+        new="        if c == '/' {",
+        tests=("runner::tests::l7_safe_error_keeps_a_bare_slash_like_python",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L8 — CLT 답의 `\x0b` 를 글자로 읽는다(Python `bytes.strip()` 은 벗긴다)
+        name="rs-clt-answer-vertical-tab",
+        path="rust/rcmw/src/tools.rs",
+        old=(
+            "    out.iter().any(|b| !matches!(b, b' ' | b'\\t' | b'\\n' | b'\\r' | 0x0b | 0x0c))"
+            " // mutcheck: rs-clt-answer-vertical-tab"
+        ),
+        new="    out.iter().any(|b| !b.is_ascii_whitespace())",
+        tests=("tools::tests::l8_the_xcode_select_answer_is_stripped_like_python_bytes",),
+        runner="cargo",
+    ),
+    # ── M5u PR3 P2-3 — rcm-ci 에서만 빨갛던 감독자 경쟁(#4458 · #4460) ──
+    Mutant(
+        # 확인 뒤 사라진 감독자의 ENOENT 를 프리셋 명령의 `launch_executable_missing` 으로 남긴다
+        # — 잡 로그가 「cannot start 'touch'」 로 멀쩡한 명령을 탓한다
+        name="rs-supervisor-gone-at-spawn-blames-the-command",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "                && !Path::new(&argv[0]).is_file() =>"
+            " // mutcheck: rs-supervisor-gone-at-spawn-blames-the-command"
+        ),
+        new="                && argv.is_empty() =>",
+        tests=(
+            "runner::tests::"
+            "rw6_a_supervisor_gone_at_the_spawn_is_a_broken_install_not_a_missing_command",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시험이 cargo 가 내놓은 `debug/rcmw` 를 그대로 띄운다 — 다른 시험 프로세스의 빌드가 그
+        # 파일을 지우고 다시 놓는 순간과 겹치면 감독자가 없다
+        name="rs-runner-tests-supervisor-not-held",
+        path="rust/rcmw/src/runner.rs",
+        old="            hold_rcmw(&built) // mutcheck: rs-runner-tests-supervisor-not-held",
+        new="            { let _ = hold_rcmw; built }",
+        tests=(
+            "runner::tests::"
+            "rw6_the_supervisor_a_test_runs_is_not_replaced_by_another_test_processs_build",
+        ),
+        runner="cargo",
+    ),
+    # ── M5u PR3 P2-4 — pytest 쪽의 같은 경쟁(release/rcmw 바꿔 끼우기) ──
+    Mutant(
+        # `release_binary()` 가 cargo 가 다시 놓는 `release/rcmw` 를 그대로 준다 — 다른 워커의
+        # 빌드가 그 파일을 지우는 순간 감독자 시험이 띄우는 rcmw 가 없다
+        name="m5u-release-binary-not-held",
+        path="tests/rust_tool.py",
+        old=(
+            '            _HELD["release"] = _hold(built)  # mutcheck: m5u-release-binary-not-held\n'
+        ),
+        new='            _HELD["release"] = built\n',
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_the_release_binary_a_test_runs_is_not_replaced_by_another_build",
+        ),
+    ),
+    Mutant(
+        # test_rw27_rw30 의 세 명령이 빌드 잠금 밖에서 돈다 — 그 `cargo build --release` 가 다른
+        # 워커의 `release_binary()` 가 확인하거나 링크를 뜨는 `release/rcmw` 를 지운다
+        name="m5u-three-cargo-commands-unlocked",
+        path="tests/test_rust_build_m5u.py",
+        old="    with rust_tool.build_lock():  # mutcheck: m5u-three-cargo-commands-unlocked\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_the_three_cargo_commands_run_under_the_build_lock",
         ),
     ),
 )
