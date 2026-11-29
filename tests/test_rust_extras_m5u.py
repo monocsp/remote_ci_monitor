@@ -750,6 +750,13 @@ def test_p6_t1_a_host_command_ends_at_its_timeout_even_if_a_grandchild_holds_std
 
 
 @pytest.mark.slow
+def test_p6_t4_a_probe_leaves_the_kill_list_before_its_leader_is_reaped(request):
+    """P6-1 T4 — cargo `probe::tests::p6_t4_`: 프로브 우두머리는 끝낼 목록에서 빠진 뒤에야
+    거둔다. 그래서 exec 직전의 kill_probes 가 재사용된 pgid 를 죽이지 않는다."""
+    ran(request, "probe::tests::p6_t4_", 1)
+
+
+@pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·

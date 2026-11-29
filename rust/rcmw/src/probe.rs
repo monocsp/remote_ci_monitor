@@ -131,18 +131,17 @@ impl Live {
     #[cfg(not(test))]
     fn note_reaped(&self, _pid: i32) {}
 
-    /// 도는 프로브를 그룹째 끝내고 그 뒤로는 새 프로브를 띄우지 않는다. 끝낸 수
+    /// 도는 프로브를 그룹째 끝내고 그 뒤로는 새 프로브를 띄우지 않는다. 끝낸 수. 락을 쥔 채 끝낸다 —
+    /// 목록의 우두머리는 목록에서 빠지기 전에는 거두지 않으므로(`reap`) 락 안의 pgid 는 다른 그룹의
+    /// 번호일 수 없다(P6-1 T4)
     pub fn kill_probes(&self) -> usize {
-        let groups = {
-            let mut st = lock(&self.st);
-            st.0 = true;
-            st.1.clone()
-        };
-        for g in &groups {
+        let mut st = lock(&self.st);
+        st.0 = true;
+        for g in &st.1 {
             // SAFETY: killpg 는 실패해도 해가 없다
             unsafe { libc::killpg(*g, libc::SIGKILL) };
         }
-        groups.len()
+        st.1.len()
     }
 }
 
@@ -220,10 +219,27 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live:
             Err(_) => return missing(),
         }
     };
+    waited(&mut child, probe, live)
+}
+
+/// 우두머리가 끝났나 — 거두지 않고 본다(`waitid` + `WNOWAIT`). 끝난 우두머리는 좀비로 남아 pid(=
+/// pgid)를 쥔다. 그래서 끝낼 목록에서 뺀 뒤에 거두면 그사이 그 번호가 다른 그룹에 쓰이지 않는다
+/// (P6-1 T4). 못 보면(오류) 끝난 것으로 본다 — 거두는 `wait` 가 답을 준다
+fn leader_exited(pid: i32) -> bool {
+    // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: 이 프로세스의 자식 하나를 본다. WNOWAIT 라 거두지 않는다. WNOHANG 에 아직이면 si_signo 는 0
+    let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    rc != 0 || info.si_signo != 0
+}
+
+/// 그 프로브를 끝낼 목록에서 빼고 나서 우두머리를 거둔다. 이 순서라야 kill_probes 가 거둔 pgid 를 못 본다
+fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     let pid = child.id() as i32;
-    let out = waited(&mut child, probe, live);
     lock(&live.st).1.retain(|g| *g != pid);
-    out
+    let status = child.wait().ok(); // mutcheck: rs-probe-reaped-while-listed
+    live.note_reaped(pid);
+    status
 }
 
 fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
@@ -231,36 +247,36 @@ fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
     let timeout = Duration::from_secs(probe.timeout_seconds);
     let deadline = Instant::now() + timeout;
     let readers = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => {
-                live.note_reaped(pid);
-                break Some(s);
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => break None,
+    let exited = loop {
+        if leader_exited(pid) {
+            break true;
         }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     };
-    let Some(status) = status else {
+    if !exited {
         kill_group(child); // mutcheck: rs-probe-timeout-leaves-the-group
-        let _ = child.wait();
-        live.note_reaped(pid);
+        reap(child, live);
         return normalize(None, None, false, true);
-    };
-    // 우두머리는 끝났다 — 그룹의 손자가 파이프를 쥐고 있으면 시한까지 기다린다
+    }
+    // 우두머리는 끝났다(아직 거두지 않았다) — 그룹의 손자가 파이프를 쥐고 있으면 시한까지 기다린다
     while readers.iter().flatten().any(|r| !r.is_finished()) {
         if Instant::now() >= deadline {
             kill_group(child);
+            reap(child, live);
             return normalize(None, None, false, true);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let status = reap(child, live);
     let [a, b] = readers;
     let stdout = a.map(|r| r.join().unwrap_or_default()).unwrap_or_default();
     let stderr = b.map(|r| r.join().unwrap_or_default()).unwrap_or_default();
     let has_text = stdout.iter().any(|c| !c.is_ascii_whitespace() && *c != 0x0b);
     let output = if has_text { stdout } else { stderr };
-    normalize(Some(&output), rc_of(status), false, false)
+    normalize(Some(&output), status.and_then(rc_of), false, false)
 }
 
 /// 프로브들을 **함께** 돌린다 → (이름, 결과)를 설정 순서로(같은 이름은 첫 자리에 뒤의 결과)
