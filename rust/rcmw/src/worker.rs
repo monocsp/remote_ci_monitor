@@ -1946,7 +1946,7 @@ impl Worker {
         self.stopping.set();
         let until = self.mono() + self.h.grace_seconds as f64 + 10.0;
         for (n, t) in lanes {
-            while !t.is_finished() && self.mono() < until {
+            while !t.is_finished() && self.mono() < until { // mutcheck: rs-stop-waits-for-a-stuck-lane
                 std::thread::sleep(Duration::from_millis(50));
             }
             if t.is_finished() && t.join().is_err() {

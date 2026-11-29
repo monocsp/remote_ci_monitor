@@ -13965,6 +13965,39 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 G5 — 멈출 때 레인을 끝까지 기다린다(grace + 10초 상한 없음): claim 답이나 잡에
+        # 묶인 레인 하나가 SIGTERM 받은 워커를 끝나지 않게 한다(Python `t.join(timeout=grace + 10)`)
+        name="rs-stop-waits-for-a-stuck-lane",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            while !t.is_finished() && self.mono() < until {"
+            " // mutcheck: rs-stop-waits-for-a-stuck-lane"
+        ),
+        new="            while !t.is_finished() {",
+        tests=(
+            "worker::tests::"
+            "rw23_p6_g5_a_the_stop_waits_for_a_stuck_lane_at_most_grace_plus_ten_seconds",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 G4 — 진짜 execve 의 OSError 를 받지 않는다: 앞단이 「cannot start …」 와 종료
+        # 1 대신 예외로 죽는다
+        name="m5u-exec-oserror-crashes-the-front",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '    except OSError as e:\n        err(f"cannot start {binary}: {e.strerror or e}")\n'
+        ),
+        new=(
+            "    except LookupError as e:\n"
+            '        err(f"cannot start {binary}: {e.strerror or e}")\n'
+        ),
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_p6_g4_an_exec_that_fails_closes_the_fd_and_exits_one",
+        ),
+    ),
 )
 
 
