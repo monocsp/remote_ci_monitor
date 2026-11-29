@@ -1746,6 +1746,50 @@ MUTANTS = (
         new="    if False:\n",
         tests=("tests/test_ci_connect_watch.py",),
     ),
+    Mutant(
+        # 짝지은 감시가 토큰을 실은 요청의 3xx 를 따라간다. 확인한 서버가 가리킨 다른 호스트로
+        # Authorization 이 그대로 간다(rcm 클라이언트는 따르지 않는다)
+        name="ci-watch-paired-follows-redirect",
+        path=T + "rcm_ci_watch.py",
+        old="    if paired:  # mutcheck: ci-watch-paired-follows-redirect\n",
+        new="    if False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 이름 URL 의 주소 기준을 못 재도 확인으로 친다. 뒤에 처음 잰 주소가 기준이 되어 그 사이의
+        # 이동이 숨는다
+        name="ci-watch-unresolved-baseline-accepted",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "            raise Unverified(  # mutcheck: ci-watch-unresolved-baseline-accepted\n"
+            '                f"cannot resolve {self._name} to check the server at {self.dialed} "\n'
+            '                f"({type(e).__name__}) — {UNVERIFIED_TAIL}"\n'
+            "            ) from None\n"
+        ),
+        new="            return None\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # rcm 의 #! 에 적힌 상대 이름의 python 을 받는다. 감시의 PATH 에서 찾은 python 은 그 rcm 의
+        # python 이라는 보장이 없다
+        name="ci-watch-python-from-path",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "    if python is None or not os.path.isabs(python):"
+            "  # mutcheck: ci-watch-python-from-path\n"
+        ),
+        new="    if python is None:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # hello 하위 프로세스 시한이 바퀴의 남은 시간을 보지 않는다. 바퀴 가운데 다시 확인하면 50초
+        # 바퀴를 넘긴다
+        name="ci-watch-hello-outlives-round",
+        path=T + "rcm_ci_watch.py",
+        old="        return min(HELLO_TIMEOUT, left)  # mutcheck: ci-watch-hello-outlives-round\n",
+        new="        return HELLO_TIMEOUT\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
     # ── M5q PR B2 — 돌던 워커가 드레인하고 다시 실행한다 (docs/m5q-workplan.md §6) ──
     Mutant(
         # 드레인이 도는 잡을 기다리지 않는다 — 레인이 잡을 도는 중에 `stopping` 이 켜져 그 잡이
