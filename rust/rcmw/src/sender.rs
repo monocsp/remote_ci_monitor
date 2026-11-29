@@ -180,6 +180,10 @@ pub struct JobSender {
     ended: Mutex<(bool, Option<OnEnd>)>,
     alive: AtomicBool,
     done_cv: (Mutex<bool>, Condvar),
+    /// 시험 빌드에서만: 있으면 `drop_reports` · `late_answer` 는 부른 이름만 여기 적고 아무것도
+    /// 하지 않는다. 벡터 `refused` 의 Python 쪽이 그 둘을 바꿔 끼우고 부른 차례를 적는 것과 같다
+    #[cfg(test)]
+    pub calls: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
 }
 
 impl JobSender {
@@ -198,6 +202,8 @@ impl JobSender {
             ended: Mutex::new((false, None)),
             alive: AtomicBool::new(false),
             done_cv: (Mutex::new(false), Condvar::new()),
+            #[cfg(test)]
+            calls: Mutex::new(None),
         })
     }
 
@@ -682,7 +688,21 @@ impl JobSender {
         Ok(())
     }
 
+    /// 시험 빌드에서 벡터 시험이 부른 이름을 적게 했으면 적고 참
+    #[cfg(test)]
+    fn called(&self, name: &str) -> bool {
+        let calls = lock(&self.calls).clone();
+        calls.map(|c| lock(&c).push(name.to_string())).is_some()
+    }
+    #[cfg(not(test))]
+    fn called(&self, _name: &str) -> bool {
+        false
+    }
+
     fn drop_reports(&self) {
+        if self.called("drop_reports") {
+            return;
+        }
         let mut s = self.ob.state();
         s.phase = None;
         s.log_stopped = true;
@@ -702,6 +722,9 @@ impl JobSender {
     }
 
     fn late_answer(&self, body: &Value) {
+        if self.called("late_answer") {
+            return;
+        }
         let jid = self.job_id;
         match body.get("late_result_recorded") {
             Some(Value::Bool(true)) => self.proc.log(&format!("#{jid} late result recorded")),
@@ -773,7 +796,7 @@ impl JobSender {
             }
             return true;
         }
-        if self.dead.is_some() && matches!(e.status, 401 | 403) {
+        if self.dead.is_some() && matches!(e.status, 401 | 403) { // mutcheck: rs-dead-403-drops-the-queue
             self.proc.log(&format!("{what}: {} — keeping the queue on disk", e.message));
             self.halt.set();
             return true;
@@ -831,6 +854,8 @@ pub(crate) mod tests {
         pub dropped: Mutex<Vec<String>>,
         pub closed: Mutex<Vec<(u64, Option<String>)>>,
         pub redirects: Mutex<Vec<u16>>,
+        /// 워커 쪽을 부른 차례(벡터 `refused` 의 `calls`)
+        pub calls: Arc<Mutex<Vec<String>>>,
     }
 
     impl Proc for FakeProc {
@@ -853,16 +878,20 @@ pub(crate) mod tests {
             self.fenced.load(Ordering::SeqCst)
         }
         fn on_fenced(&self, _what: &str) {
+            lock(&self.calls).push("on_fenced".into());
             self.fence_calls.fetch_add(1, Ordering::SeqCst);
             self.fenced.store(true, Ordering::SeqCst);
         }
         fn closed_by_409(&self, job_id: u64, e: &ClientError) {
+            lock(&self.calls).push("closed_by_409".into());
             lock(&self.closed).push((job_id, e.body.get("state").and_then(Value::as_str).map(str::to_string)));
         }
         fn reregister(&self, _what: &str) {
+            lock(&self.calls).push("reregister".into());
             self.reregisters.fetch_add(1, Ordering::SeqCst);
         }
         fn drop_dead_queue(&self, dead: &str, _message: &str) {
+            lock(&self.calls).push("drop_dead_queue".into());
             lock(&self.dropped).push(dead.to_string());
         }
         fn redirect_said(&self, status: u16) {
@@ -988,6 +1017,69 @@ pub(crate) mod tests {
         assert_eq!(p.reregisters.load(Ordering::SeqCst), 1);
         assert_eq!(p.fence_calls.load(Ordering::SeqCst), 1);
         assert_eq!(lock(&p.closed).as_slice(), &[(7, Some("lost".to_string()))]);
+    }
+
+    /// 벡터 `refused` 의 행(Python `_JobSender._refused` 를 잰 기대)
+    pub(crate) fn refused_rows(kind: &str) -> Vec<Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/refused.json");
+        let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!("refused.json has no cases") };
+        cases.iter().filter(|c| c.get("input").and_then(|i| i.get("kind")).and_then(Value::as_str) == Some(kind)).cloned().collect()
+    }
+
+    /// 행의 단계. Python 벡터는 `_refused` 에 단계 이름을 글로만 넘긴다 — 보내는 스레드에 없는
+    /// `heartbeat` 행(재등록 · 연결 실패)은 그 판정이 단계와 무관하므로 phase 로 돌리고 줄의 이름만 바꿔 본다
+    fn row_step(name: &str) -> Step {
+        match name {
+            "phase" | "heartbeat" => Step::Phase,
+            "query" => Step::Query,
+            "log" => Step::Log,
+            "artifacts" => Step::Artifacts,
+            "finish" => Step::Finish,
+            other => panic!("unknown step {other}"),
+        }
+    }
+
+    #[test]
+    fn rw11_the_refused_vector_step_rows_match_python() {
+        // RW11 — 같은 표(벡터 `refused`)를 Python 과 Rust 가 먹는다: 진행 여부 · 부른 것 · 멈춤 ·
+        // 끝남 · 로그 멈춤 · acked · 로그 줄. 401 · 403 · 411 · 502 · 2xx 인데 JSON 이 아님(502)을 포함한다
+        let rows = refused_rows("step");
+        assert!(rows.len() >= 19, "{}", rows.len());
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let input = row.get("input").unwrap();
+            let want = row.get("expect").unwrap();
+            let step_name = input.get("step").and_then(Value::as_str).unwrap();
+            let step = row_step(step_name);
+            let p = fake();
+            let dead = matches!(input.get("dead"), Some(Value::Bool(true))).then(|| Dead { session_id: "d".repeat(32), confirmed: true });
+            let s = sender("http://127.0.0.1:9", p.clone(), dead);
+            *lock(&s.calls) = Some(p.calls.clone());
+            s.ob.append(b"line\n");
+            s.ob.state().phase = Some("executing".into());
+            if matches!(input.get("finish"), Some(Value::Bool(true))) {
+                s.ob.state().finish = Some(json::object(vec![("outcome", Value::Str("succeeded".into()))]));
+            }
+            let status = input.get("status").and_then(Value::as_py_int).unwrap() as u16;
+            let message = input.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("HTTP {status}"));
+            let body = input.get("body").cloned().unwrap_or(Value::Object(Vec::new()));
+            let proceed = s.refused(step, &ClientError { status, message, body });
+            let st = s.ob.state();
+            let lines: Vec<String> = lock(&p.logs).iter().map(|l| if step_name == "heartbeat" { l.replacen("#7 phase", "#7 heartbeat", 1) } else { l.clone() }).collect();
+            let strs = |k: &str| match want.get(k) {
+                Some(Value::Array(items)) => items.iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>(),
+                _ => panic!("{id}: {k}"),
+            };
+            let flag = |k: &str| matches!(want.get(k), Some(Value::Bool(true)));
+            assert_eq!(proceed, flag("proceed"), "{id}: proceed");
+            assert_eq!(lock(&p.calls).clone(), strs("calls"), "{id}: calls");
+            assert_eq!(s.halt.is_set(), flag("halt"), "{id}: halt");
+            assert_eq!(st.done, flag("done"), "{id}: done");
+            assert_eq!(st.log_stopped, flag("log_stopped"), "{id}: log_stopped");
+            assert_eq!(i128::from(st.acked), want.get("acked").and_then(Value::as_py_int).unwrap(), "{id}: acked");
+            assert_eq!(lines, strs("lines"), "{id}: lines");
+        }
     }
 
     #[test]

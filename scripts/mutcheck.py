@@ -13537,6 +13537,19 @@ MUTANTS = (
             "tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[success]",
         ),
     ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(RW11 공유 벡터) — 죽은 세션 큐가 403 을 다른 4xx 처럼 버린다: 다른
+        # 프로세스의 진짜 결과를 지운다(V1-5). 벡터의 `dead_403_keeps_the_queue` 행이 잡는다
+        name="rs-dead-403-drops-the-queue",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        if self.dead.is_some() && matches!(e.status, 401 | 403) {"
+            " // mutcheck: rs-dead-403-drops-the-queue"
+        ),
+        new="        if self.dead.is_some() && e.status == 401 {",
+        tests=("sender::tests::rw11_the_refused_vector_step_rows_match_python",),
+        runner="cargo",
+    ),
 )
 
 

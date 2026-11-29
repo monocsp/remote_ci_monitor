@@ -480,6 +480,54 @@ mod tests {
     }
 
     #[test]
+    fn rw11_the_refused_vector_answers_come_out_of_the_client_as_the_senders_errors() {
+        // RW11 — 보내는 쪽 행(벡터 `refused`)의 답을 가짜 서버가 그대로 내면 클라이언트가 그 행의
+        // 오류(상태 · 문장 · 본문)를 낸다. 2xx 인데 JSON 이 아니면 502, 문장이 없으면 `HTTP <code>`,
+        // 닿지 않으면 상태 0. 보내는 스레드는 그 오류를 같은 표로 판정한다(sender.rs 의 같은 벡터 시험)
+        let rows = crate::sender::tests::refused_rows("step");
+        assert!(rows.len() >= 19, "{}", rows.len());
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let input = row.get("input").unwrap();
+            let status = input.get("status").and_then(Value::as_py_int).unwrap() as u16;
+            let message = input.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("HTTP {status}"));
+            let body = match input.get("body") {
+                Some(Value::Object(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            let path = match input.get("step").and_then(Value::as_str).unwrap() {
+                "heartbeat" => "/worker/heartbeat".to_string(),
+                step => format!("/worker/jobs/7/{step}"),
+            };
+            if status == 0 {
+                let e = WorkerClient::new(&closed, "t").unwrap().post(&path, vec![], REQUEST_TIMEOUT).unwrap_err();
+                assert_eq!(e.status, 0, "{id}");
+                assert!(e.message.starts_with(&format!("cannot reach {closed}: ")), "{id}: {}", e.message);
+                continue;
+            }
+            let raw = if message.ends_with("with an answer that is not JSON") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope".to_vec()
+            } else {
+                let mut items = body.clone();
+                if message != format!("HTTP {status}") {
+                    items.insert(0, ("error".into(), Value::Str(message.clone())));
+                }
+                answer(status, &dumps(&Value::Object(items)))
+            };
+            let srv = start(move |_, _| Some(raw.clone()));
+            let e = WorkerClient::new(&srv.url(), "t").unwrap().post(&path, vec![], REQUEST_TIMEOUT).unwrap_err();
+            assert_eq!((e.status, e.message.as_str()), (status, message.as_str()), "{id}");
+            for (k, v) in &body {
+                assert_eq!(e.body.get(k), Some(v), "{id}: body {k}");
+            }
+        }
+    }
+
+    #[test]
     fn rw11_an_unreachable_server_is_status_zero() {
         let port = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
