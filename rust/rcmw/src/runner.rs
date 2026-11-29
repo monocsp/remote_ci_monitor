@@ -1220,24 +1220,69 @@ mod tests {
     /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`
     fn rcmw() -> PathBuf {
         static BUILT: OnceLock<PathBuf> = OnceLock::new();
-        BUILT
-            .get_or_init(|| {
-                let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-                let target = std::env::var_os("CARGO_TARGET_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| manifest.join("../target"));
-                let dir = target.join("rcmw-runner-tests");
-                let out = Command::new(env!("CARGO"))
-                    .args(["build", "--locked", "--offline", "--bin", "rcmw", "--target-dir"])
-                    .arg(&dir)
-                    .current_dir(manifest.join(".."))
-                    .env_remove("CARGO_TARGET_DIR")
-                    .output()
-                    .expect("run cargo build for rcmw");
-                assert!(out.status.success(), "cargo build rcmw: {}", String::from_utf8_lossy(&out.stderr));
-                dir.join("debug").join("rcmw")
-            })
-            .clone()
+        BUILT.get_or_init(build_rcmw).clone()
+    }
+
+    /// 다른 시험 프로세스의 `rcmw()` 가 하는 빌드 그대로 — cargo 가 내놓은 자리를 돌려준다
+    fn build_rcmw() -> PathBuf {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| manifest.join("../target"));
+        let dir = target.join("rcmw-runner-tests");
+        let out = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--offline", "--bin", "rcmw", "--target-dir"])
+            .arg(&dir)
+            .current_dir(manifest.join(".."))
+            .env_remove("CARGO_TARGET_DIR")
+            .output()
+            .expect("run cargo build for rcmw");
+        assert!(out.status.success(), "cargo build rcmw: {}", String::from_utf8_lossy(&out.stderr));
+        dir.join("debug").join("rcmw")
+    }
+
+    #[test]
+    fn rw6_the_supervisor_a_test_runs_is_not_replaced_by_another_test_processs_build() {
+        // P2-3: cargo 는 아무것도 안 바뀐 빌드에서도 `debug/rcmw` 를 지우고 다시 놓는다. 공유
+        // 대상 폴더에서 다른 시험 프로세스의 `rcmw()` 가 그 빌드를 하는 동안 이 프로세스가 감독자를
+        // 띄우면 그 파일이 없다(rcm-ci #4458 · #4460). 이 프로세스가 쓰는 감독자는 그 빌드에 안 바뀐다
+        use std::os::unix::fs::MetadataExt;
+        let mine = rcmw();
+        let before = std::fs::metadata(&mine).unwrap().ino();
+        let _ = build_rcmw();
+        let after = std::fs::metadata(&mine).map(|m| m.ino());
+        assert_eq!(after.ok(), Some(before), "another build replaced the supervisor this process runs: {}", mine.display());
+    }
+
+    #[test]
+    fn rw6_a_supervisor_gone_at_the_spawn_is_a_broken_install_not_a_missing_command() {
+        // P2-3: 확인(`supervised_argv`)과 띄우기 사이에 감독자 파일이 사라지면 ENOENT 는 감독자의
+        // 것이다 — 「cannot start '<명령>'」 으로 프리셋의 명령을 탓하지 않고, 확인에서 없을 때와
+        // 같은 깨진 설치(Python `supervised_argv` 의 `SupervisorMissing`)다
+        let dir = scratch("supgone");
+        let ran = dir.join("ran");
+        let sup = dir.join("rcmw");
+        std::fs::write(&sup, b"").unwrap();
+        let opts = RunOptions { supervisor: Some(sup.clone()), ..RunOptions::default() };
+        let obs = Obs::default();
+        let gone = sup.clone();
+        *obs.on_spawning.lock().unwrap() = Some(Box::new(move |_o: &Obs| {
+            std::fs::remove_file(&gone).unwrap();
+            Ok(())
+        }));
+        let e = runner_err(run_job(&irreversible(&dir, vec!["touch".into(), ran.to_string_lossy().into_owned()], 10), &obs, &opts));
+        assert_eq!(
+            (e.code.as_str(), e.args.clone(), e.log.as_str(), e.group_gone),
+            ("launch_failed", vec![("error".into(), "SupervisorMissing".into())], "missing rcmw", Some(true))
+        );
+        assert!(!ran.exists() && obs.pid().is_none());
+        // 감독자가 있고 워크스페이스가 없으면 Python 처럼 명령의 이름으로 남는다(그 ENOENT 는 감독자 것이 아니다)
+        std::fs::write(&sup, b"").unwrap();
+        let mut s = irreversible(&dir, vec!["touch".into(), ran.to_string_lossy().into_owned()], 10);
+        s.workspace = dir.join("no-such-workspace");
+        let e = runner_err(run_job(&s, &Obs::default(), &opts));
+        assert_eq!((e.code.as_str(), e.group_gone), ("launch_executable_missing", Some(true)));
+        assert!(e.log.starts_with("cannot start 'touch': FileNotFoundError"), "{}", e.log);
     }
 
     fn opts_with_rcmw() -> RunOptions<'static> {

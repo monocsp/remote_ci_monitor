@@ -59,8 +59,10 @@ def test_rw9_the_runner_passes_bytes_and_cuts_long_lines_like_python(request):
 def test_rw6_the_runner_side_of_the_supervisor_is_pythons(request):
     """RW6 (b) · 러너 쪽 — 표식 잡만 `rcmw supervise` 로 감쌈, 감독자를 지나도 종료 코드 ·
     시작 실패 코드가 같음, 죽은 감독자의 그룹을 러너가 거둠(첫 SIGTERM + grace), 틀린
-    부모의 표지와 플래그, 관찰자 실패(RL43 · RL49 · RL51 · RL52)."""
-    ran(request, "runner::tests::rw6_", 12)
+    부모의 표지와 플래그, 관찰자 실패(RL43 · RL49 · RL51 · RL52). 띄울 때 사라진
+    감독자는 명령이 아니라 깨진 설치이고, 시험이 띄우는 감독자는 다른 시험 프로세스의
+    빌드에 안 바뀜(P2-3)."""
+    ran(request, "runner::tests::rw6_", 14)
 
 
 @pytest.mark.slow
