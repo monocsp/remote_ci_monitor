@@ -12,6 +12,9 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
 병렬 변이가 한 폴더의 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  dev-lite OP — `op-machines-*` 넷: 다른 풀 프리셋을 다시 「보고 없음」으로 보임 · 옛 보고의
+     판정까지 other_pool 로 덮음 · `pools` 를 안 봄 · 짧은 글이 코드 그대로
+     (`capabilities.py` · `core/render_text.py`, 2026-11-29 운영 mac2-worker 31개 중 21개)
   M5u PR1 — `m5u-golden-allows-any-key`: 워커 골든 대조가 키 모양을 안 봄 ·
      `m5u-recorder-keeps-large-body`: 요청 녹화기가 64 KiB 넘는 본문도 든다
      (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6).
@@ -12535,6 +12538,54 @@ MUTANTS = (
         tests=(
             "tests/test_guard_production.py::"
             "test_gp11_a_legacy_config_folder_means_no_config_and_the_default_port",
+        ),
+    ),
+    # ── dev-lite OP — 머신 목록이 다른 풀의 프리셋을 「보고 없음」으로 보이던 것(2026-11-29) ──
+    Mutant(
+        # 다른 풀 프리셋의 `report_missing` 을 그대로 둔다 — 0.13 워커의 머신 행이 다시
+        # 「21 no report」가 된다
+        name="op-machines-other-pool-dropped",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            and not pool_takes(preset, view.pool)\n",
+        new="            and False\n",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op1_a_preset_of_another_pool_is_other_pool_not_report_missing",
+            "tests/test_machines_other_pool.py::test_op1_before_any_report_another_pools_preset_is_other_pool",
+        ),
+    ),
+    Mutant(
+        # 보고가 판정한 프리셋까지 other_pool 로 덮는다 — `/api/status` 의 `eligible_count` 와
+        # doctor 의 any-capable 힌트(TD20)가 옛 워커의 eligible 을 잃는다
+        name="op-machines-other-pool-overrides-report",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            v.code == cap.CODE_REPORT_MISSING\n            and view.kind",
+        new="            v.code is not None\n            and view.kind",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op1_a_report_that_judged_the_other_pools_preset_keeps_its_verdict",
+            "tests/test_server_m5n.py::test_status_carries_the_generation_and_a_summary_per_machine",
+        ),
+    ),
+    Mutant(
+        # 받는 풀 판정이 `pools` 를 안 본다 — `pools` 로 그 풀도 받는 프리셋이 other_pool 로 보이고
+        # `/worker/spec` 에서도 빠진다
+        name="op-machines-pools-ignored",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="or preset.pool == pool or pool in preset.pools\n",
+        new="or preset.pool == pool\n",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_keep_report_missing_without_a_report",
+            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_are_judged_from_the_report",
+        ),
+    ),
+    Mutant(
+        # 짧은 글이 코드 그대로다 — 표가 `21 other_pool` 을 보인다
+        name="op-machines-other-pool-text-is-the-code",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='        return "other pool"\n',
+        new='        return "other_pool"\n',
+        tests=(
+            "tests/test_machines_other_pool.py::test_op4_the_text_of_other_pool_is_short",
+            "tests/test_machines_other_pool.py::test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
         ),
     ),
 )
