@@ -615,9 +615,9 @@ pub struct Worker {
     st: Mutex<St>,
     #[cfg(test)]
     st_probe: Mutex<Option<StProbe>>,
-    /// 시험 빌드에서만: 이름 붙은 자리에서 한 번 panic 한다(`fault`)
+    /// 시험 빌드에서만: 이름 붙은 자리에서 panic 한다(`fault`). 항목 하나가 panic 하나다
     #[cfg(test)]
-    fault_at: Mutex<Option<&'static str>>,
+    fault_at: Mutex<Vec<&'static str>>,
     /// heartbeat 하나를 기다리는 상한(결정 335 — 15초). 시험만 줄인다
     hb_deadline: Mutex<Duration>,
     hb: Mutex<Hb>,
@@ -646,7 +646,7 @@ impl Worker {
             #[cfg(test)]
             st_probe: Mutex::new(None),
             #[cfg(test)]
-            fault_at: Mutex::new(None),
+            fault_at: Mutex::new(Vec::new()),
             hb_deadline: Mutex::new(Duration::from_secs(watchdog::HEARTBEAT_DEADLINE_SECONDS as u64)),
             hb: Mutex::new(Hb::default()),
             session: Mutex::new(None),
@@ -675,13 +675,14 @@ impl Worker {
         &self.h.data_dir
     }
 
-    /// 시험 빌드에서만: `at` 이 걸어 둔 자리면 한 번 panic 한다 — 잡 고리 · 레인 고리의 panic 이
-    /// 잡을 `running` 에 남기지 않고 레인을 조용히 죽이지 않는지 보는 자리(P3 1라운드 #1 · #3)
+    /// 시험 빌드에서만: `at` 이 걸어 둔 자리면 panic 한다(걸어 둔 항목 하나를 쓴다) — 잡 고리 ·
+    /// 레인 고리 · heartbeat · 감시 고리의 panic 이 잡을 `running` 에 남기지 않고 고리를 조용히 죽이지
+    /// 않는지 보는 자리(P3 1라운드 #1 · #3, P6 G1 · L1)
     #[cfg(test)]
     fn fault(&self, at: &str) {
         let hit = {
             let mut g = lock(&self.fault_at);
-            if *g == Some(at) { g.take() } else { None }
+            g.iter().position(|f| *f == at).map(|i| g.remove(i))
         };
         if hit.is_some() {
             panic!("test fault at {at}");
@@ -822,6 +823,7 @@ impl Worker {
         let (tx, rx) = std::sync::mpsc::channel();
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("rcm-worker-heartbeat-call".into()).spawn(move || {
+            me.fault("hb_call");
             let out = me.client.heartbeat(&jobs, None, seq, settled);
             if out.is_ok() {
                 me.mark_ok(sent.0, sent.1);
@@ -846,6 +848,7 @@ impl Worker {
     }
 
     pub fn heartbeat_once(self: &Arc<Self>) -> bool {
+        self.fault("heartbeat");
         // 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a)
         let (seq, jobs, settled) = {
             let mut st = self.st();
@@ -975,6 +978,7 @@ impl Worker {
     // ── 감시(W3) ──
 
     pub fn watchdog_tick(&self) {
+        self.fault("watchdog");
         let ok = self.ok_at();
         let floor = self.floor();
         let observers: Vec<Arc<Observed>> = self.st().observers.values().cloned().collect();
@@ -1194,6 +1198,7 @@ impl Worker {
     }
 
     fn run_claimed(self: &Arc<Self>, lane: u32, claimed: &Value) {
+        self.fault("claim");
         let Some(spec) = self.spec_from_claim(claimed) else {
             self.log(&format!("lane {lane}: claim answer without a job id — ignoring"));
             return;
@@ -1258,6 +1263,7 @@ impl Worker {
     /// 뺀다. 아니면 Python 의 바깥 except 처럼 닫는다: 러너가 결과를 냈으면 그 결과를, 없으면
     /// `worker error: panic` failed 를 보낸다. 띄우기 전이면 그룹은 없고, 띄운 뒤면 모른다(None)
     fn job_panicked(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>) {
+        self.fault("close");
         let job_id = o.job_id;
         let sender = self.st().senders.get(&job_id).cloned().unwrap_or_else(|| o.sender.clone());
         let recorded = {
@@ -1539,6 +1545,7 @@ impl Worker {
         }
         ob.save();
         sender.wake.set();
+        self.fault("after_record");
         // 잡은 큐가 끝날 때까지 heartbeat 목록(`running`)에 남는다 — 빼는 것은 `queue_ended` 다
         if !self.await_queue(&sender) { // mutcheck: rs-queued-job-left-the-heartbeat
             let mut st = self.st();
@@ -3013,14 +3020,14 @@ mod tests {
     }
 
     /// `at` 자리에 panic 을 하나 건 워커로 잡 #`id` 하나를 `--once` 로 돌린다
-    fn faulted(at: &'static str, tag: &str, id: i64) -> (Arc<Worker>, Logs, crate::http::testserver::Server, Result<i32, Exit>) {
+    fn faulted(at: &[&'static str], tag: &str, id: i64) -> (Arc<Worker>, Logs, crate::http::testserver::Server, Result<i32, Exit>) {
         use crate::tar::tests::{gzip, tar_bytes};
         let tarball = gzip(&tar_bytes(&[("run.sh".into(), b'0', 0o755, b"#!/bin/sh\necho hi\n".to_vec(), String::new())]));
         let claim = claim_answer(r#"["/bin/sh", "run.sh"]"#, "").replacen(r#""id": 1"#, &format!(r#""id": {id}"#), 1);
         let srv = job_server(claim, tarball);
         let data = tmp(tag);
         let (w, logs) = worker_at(&srv.url(), &data, true);
-        *lock(&w.fault_at) = Some(at);
+        *lock(&w.fault_at) = at.to_vec();
         let exit = run_worker(&w);
         (w, logs, srv, exit)
     }
@@ -3042,7 +3049,7 @@ mod tests {
     fn rw4_p3r1_1_a_panic_before_the_launch_closes_the_job_as_a_worker_error() {
         // P3 1라운드 #1 — run_one 안의 panic: Python `run_claimed` 의 바깥 except 처럼 잡을
         // `worker error: <종류>` failed 로 닫는다. 띄우기 전이니 그룹은 없다. running · 관찰자에서 빠진다
-        let (w, logs, srv, exit) = faulted("run", "panic-run", 1);
+        let (w, logs, srv, exit) = faulted(&["run"], "panic-run", 1);
         assert_eq!(exit, Ok(0));
         let fin = finish_body(&srv).expect("the job was left running");
         assert_eq!(fin.get("outcome").and_then(Value::as_str), Some("failed"), "{fin:?}");
@@ -3058,7 +3065,7 @@ mod tests {
     fn rw4_p3r1_1_b_a_panic_after_the_run_sends_the_result_the_runner_had() {
         // P3 1라운드 #1 — 러너가 결과를 낸 뒤의 panic: Python 처럼 그 결과(성공 · 종료 코드 0)를
         // 보낸다(변이 safety-net-drops-the-result 의 짝). 버리면 끝난 잡이 실패로 남는다
-        let (w, _logs, srv, exit) = faulted("ran", "panic-ran", 1);
+        let (w, _logs, srv, exit) = faulted(&["ran"], "panic-ran", 1);
         assert_eq!(exit, Ok(0));
         let fin = finish_body(&srv).expect("the job was left running");
         assert_eq!(fin.get("outcome").and_then(Value::as_str), Some("succeeded"), "{fin:?}");
@@ -3071,7 +3078,7 @@ mod tests {
     fn rw4_p3r1_1_c_a_panic_inside_finish_before_the_record_still_closes_the_job() {
         // P3 1라운드 #1 — finish 가 `finish_sent` 를 켠 뒤 기록을 큐에 적기 전에 panic: 기록이 없으니
         // 보낸 것이 아니다. 다시 닫는다
-        let (w, _logs, srv, exit) = faulted("finish", "panic-finish", 1);
+        let (w, _logs, srv, exit) = faulted(&["finish"], "panic-finish", 1);
         assert_eq!(exit, Ok(0));
         let fin = finish_body(&srv).expect("the job was left running");
         assert_eq!(fin.get("outcome").and_then(Value::as_str), Some("succeeded"), "{fin:?}");
@@ -3083,7 +3090,7 @@ mod tests {
     fn rw4_p3r1_1_d_a_panic_before_the_job_has_a_queue_drops_it_from_running() {
         // P3 1라운드 #1 — 보고 큐 · 관찰자를 만들기 전의 panic: 닫을 큐가 없다. running 에서 빼
         // heartbeat 이 그 잡을 영영 싣지 않게 한다(서버는 빠진 잡을 닫는다)
-        let (w, logs, _srv, exit) = faulted("open", "panic-open", 1);
+        let (w, logs, _srv, exit) = faulted(&["open"], "panic-open", 1);
         assert_eq!(exit, Ok(0));
         let logs = logs.lock().unwrap().clone();
         assert!(logs.iter().any(|l| l == "lane 1: #1 worker error: panic"), "{logs:?}");
@@ -3100,7 +3107,7 @@ mod tests {
         let srv = job_server(claim_answer(r#"["/bin/true"]"#, ""), gzip(&tar_bytes(&[])));
         let data = tmp("panic-lane");
         let (w, logs) = worker_at(&srv.url(), &data, false);
-        *lock(&w.fault_at) = Some("lane");
+        *lock(&w.fault_at) = vec!["lane"];
         assert_eq!(run_worker(&w), Ok(1));
         let logs = logs.lock().unwrap().clone();
         assert!(logs.iter().any(|l| l == "lane 1: panic outside a job — stopping the worker (exit 1)"), "{logs:?}");
@@ -3112,7 +3119,7 @@ mod tests {
     fn rw4_p3r1_7_a_negative_job_id_never_enters_running() {
         // P3 1라운드 #7 — 음수 잡 id 의 claim 답은 「잡 id 없음」으로 버린다. `id as u64` 로 running
         // 에 넣으면 빼는 쪽(spec_from_claim 의 거름)이 없어 heartbeat 에 영영 남는다
-        let (w, logs, _srv, exit) = faulted("none", "negative-id", -1);
+        let (w, logs, _srv, exit) = faulted(&["none"], "negative-id", -1);
         assert_eq!(exit, Ok(0));
         let logs = logs.lock().unwrap().clone();
         assert!(logs.iter().any(|l| l == "lane 1: claim answer without a job id — ignoring"), "{logs:?}");
@@ -3819,5 +3826,231 @@ mod tests {
         let body = String::from_utf8(srv.requests()[fin.unwrap()].body.clone()).unwrap();
         assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)), "{body}");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR4 P6 1라운드: 엣지 감사 GAP · P3 2라운드 LOW ──
+
+    fn posts(srv: &crate::http::testserver::Server, path: &str) -> usize {
+        let want = format!("POST {path} ");
+        srv.requests().iter().filter(|r| r.request_line().starts_with(&want)).count()
+    }
+
+    #[test]
+    fn rw13_p6_g1_a_a_panic_in_one_heartbeat_does_not_end_the_heartbeat_loop() {
+        // P6 G1 — heartbeat 한 번의 panic 은 그 스레드를 죽이지 않는다. Python `_heartbeat_loop` 처럼
+        // 「heartbeat: <종류>」 한 줄을 남기고 다음 회차를 보낸다. 고리가 죽으면 워커는 claim 하고 잡을
+        // 돌리는데 서버는 heartbeat 를 못 받아 그 잡을 lost 로 닫는다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("g1-hb");
+        let (w, logs) = worker_at(&srv.url(), &data, false);
+        w.st().heartbeat_seconds = 1;
+        *lock(&w.fault_at) = vec!["heartbeat"];
+        let a = w.clone();
+        let hb = std::thread::spawn(move || a.heartbeat_loop());
+        let sent = wait_until(10.0, || posts(&srv, "/worker/heartbeat") >= 1);
+        w.stopping.set();
+        let _ = hb.join();
+        assert!(sent, "no heartbeat after the panicking one");
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "heartbeat: panic"), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw5_p6_g1_b_a_panic_in_one_watchdog_tick_does_not_end_the_watchdog_loop() {
+        // P6 G1 — 감시 틱 한 번의 panic 뒤에도 감시는 돈다(Python `_watchdog_loop` 의 「watchdog:
+        // <종류>」). 감시가 죽으면 서버와 끊긴 표식 잡이 스스로 멈추지 않는다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("g1-dog");
+        let (w, logs) = worker_at(&srv.url(), &data, true);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let dir = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        *w.session.lock().unwrap() = Some(dir);
+        w.st().heartbeat_seconds = 1;
+        let marked = observed(&w, 2, true);
+        let now = (w.epoch(), w.mono());
+        w.mark_ok(now.0 - 266.0, now.1 - 266.0);
+        *lock(&w.fault_at) = vec!["watchdog"];
+        let b = w.clone();
+        let dog = std::thread::spawn(move || b.watchdog_loop());
+        let stopped = wait_until(10.0, || marked.self_stop.load(Ordering::SeqCst));
+        w.stopping.set();
+        let _ = dog.join();
+        assert!(stopped, "no watchdog tick after the panicking one");
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "watchdog: panic"), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw13_p6_g1_c_a_panicking_heartbeat_helper_gives_its_slot_back() {
+        // P6 G1 — heartbeat 도우미 스레드가 panic 해도 「보내는 중」 수를 돌려준다(Python 의 `finally`).
+        // 돌려주지 않으면 네 번 뒤에는 상한(4)에 걸려 모든 heartbeat 를 건너뛴다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("g1-call");
+        let (w, _) = worker_at(&srv.url(), &data, false);
+        *lock(&w.fault_at) = vec!["hb_call"; watchdog::HEARTBEAT_INFLIGHT_MAX as usize];
+        for _ in 0..watchdog::HEARTBEAT_INFLIGHT_MAX {
+            // heartbeat 고리처럼 한 회차의 panic 을 받는다
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.heartbeat_once()));
+        }
+        let fifth = w.heartbeat_once();
+        assert!(fifth, "the heartbeat after the panicking helpers was skipped");
+        assert_eq!(posts(&srv, "/worker/heartbeat"), 1);
+        assert_eq!(lock(&w.hb).inflight, 0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw25_p6_g2_a_following_version_409_removes_the_session_folder_before_the_exec() {
+        // P6 G2 — 기동 등록이 버전 409 를 받아 따라가면 exec 하기 **전에** 자기 세션 폴더를 지운다
+        // (Python 은 `WorkerFollow` 를 포함한 BaseException 에서 먼저 지운다). exec 가 성공하면
+        // 돌아오지 않으니 그 뒤에 지우는 길은 돌지 않는다
+        let srv = start(|req, _| {
+            let p = path_of(req);
+            Some(match p.as_str() {
+                "/worker/register" => answer(409, r#"{"error": "server runs 9.9.9", "server_version": "9.9.9"}"#),
+                _ => start_answer(&p, 1).unwrap_or_else(|| answer(200, "{}")),
+            })
+        });
+        let data = tmp("g2");
+        let url = srv.url();
+        let mut h = loop_handoff(&url, &data, true);
+        h.following = true;
+        let mut client = WorkerClient::new(&url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(|_: &str| {}), Clock::default());
+        let own = data.join(session::SESSIONS_DIR).join(w.session_id());
+        let mut seen = Vec::new();
+        let exit = {
+            let mut log = |_: &str| {};
+            let mut execve = |_: &CString, _: &[CString], _: &[CString]| {
+                seen.push(own.exists());
+                io::Error::other("fake exec returned")
+            };
+            let mut wait = |_: Duration| true;
+            let mut env = StartEnv {
+                restarted_at: None,
+                now: epoch_now(),
+                environ: Vec::new(),
+                execve: &mut execve,
+                log: &mut log,
+                wait: &mut wait,
+            };
+            w.run(&mut env)
+        };
+        assert_eq!(exit.map_err(|e| e.code), Err(1));
+        assert_eq!(seen, vec![false], "the session folder was still there when the restart exec ran");
+        assert!(!own.exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw25_p6_g3_a_start_whose_owner_file_cannot_be_written_leaves_no_session_folder() {
+        // P6 G3 — 세션 폴더를 만들고 잠근 뒤 `owner.json` 을 못 쓰면 시작이 종료 2 로 멈춘다. 그때 그
+        // 폴더를 남기지 않는다 — 감독자의 재시작 고리와 가득 찬 디스크가 만나면 시작마다 하나씩 쌓인다
+        let srv = start(|req, _| Some(start_answer(&path_of(req), 1).unwrap_or_else(|| answer(200, "{}"))));
+        let data = tmp("g3");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let own = data.join(session::SESSIONS_DIR).join(w.session_id());
+        // 파일이 갈 자리에 폴더 — 이름 바꾸기가 실패한다
+        std::fs::create_dir_all(own.join("owner.json")).unwrap();
+        let exit = run_worker(&w).unwrap_err();
+        assert_eq!(exit.code, 2, "{exit:?}");
+        assert!(exit.message.starts_with("cannot write the worker session file "), "{exit:?}");
+        assert!(!own.exists(), "the start left its session folder");
+        assert_eq!(posts(&srv, "/worker/register"), 0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw23_p6_g5_a_the_stop_waits_for_a_stuck_lane_at_most_grace_plus_ten_seconds() {
+        // P6 G5 — 멈출 때 레인을 기다리는 상한은 grace + 10초다(Python 의 `t.join(timeout=grace + 10)`).
+        // 레인이 claim 답을 기다리며 묶여 있어도 워커는 그 상한에서 끝난다. 시계는 손으로 민다 —
+        // 진짜로는 기다리지 않는다
+        let release = Arc::new(AtomicBool::new(false));
+        let claims = Arc::new(AtomicI64::new(0));
+        let (r2, c2) = (release.clone(), claims.clone());
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            let p = path_of(req);
+            if p == "/worker/claim" {
+                c2.fetch_add(1, Ordering::SeqCst);
+                // 시험이 놓아줄 때까지(많아야 30초) 답하지 않는다
+                wait_until(30.0, || r2.load(Ordering::SeqCst));
+                return Some(b"HTTP/1.1 204 X\r\n\r\n".to_vec());
+            }
+            Some(start_answer(&p, 1).unwrap_or_else(|| answer(200, "{}")))
+        });
+        let data = tmp("g5");
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, logs) = worker_with_clock(&srv.url(), &data, clock);
+        let me = w.clone();
+        let run = std::thread::spawn(move || run_worker(&me));
+        let claimed = wait_until(10.0, || claims.load(Ordering::SeqCst) >= 1);
+        w.stopping.set();
+        let done = wait_until(10.0, || {
+            hand.advance(1.0);
+            run.is_finished()
+        });
+        release.store(true, Ordering::SeqCst);
+        assert!(claimed, "the lane never claimed");
+        assert!(done, "the stop waited for the stuck lane past grace + 10 s");
+        assert_eq!(run.join().unwrap(), Ok(0));
+        assert_eq!(logs.lock().unwrap().last().map(String::as_str), Some("stopped"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_p6_l1_a_panic_after_the_finish_is_recorded_sends_it_once_and_leaves_running() {
+        // P6 L1 — finish 를 큐에 적은 **뒤의** panic: 다시 닫지 않는다(finish 하나). 큐가 끝날 때 빼는
+        // 고리를 다시 걸어 잡이 running 에서 빠진다. 줄은 Python 이 다시 올린 예외를 레인이 받는 줄이다
+        let (w, logs, srv, exit) = faulted(&["after_record"], "panic-after-record", 1);
+        assert_eq!(exit, Ok(0));
+        assert!(wait_until(10.0, || finish_body(&srv).is_some()), "the recorded finish was not sent");
+        assert_eq!(posts(&srv, "/worker/jobs/1/finish"), 1);
+        let fin = finish_body(&srv).unwrap();
+        assert_eq!(fin.get("outcome").and_then(Value::as_str), Some("succeeded"), "{fin:?}");
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "lane 1: panic in the job loop"), "{logs:?}");
+        assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
+        let _ = std::fs::remove_dir_all(w.data());
+    }
+
+    #[test]
+    fn rw4_p6_l1_b_panic_while_closing_a_panicked_job_drops_it_from_the_heartbeat() {
+        // P6 L1 — 잡 고리의 panic 을 닫다가(finish 안에서) 또 panic: 그 잡을 heartbeat 목록 · 관찰자 ·
+        // 보내는 스레드에서 뺀다. 남기면 heartbeat 이 그 잡을 영영 싣는다(서버는 빠진 잡을 닫는다)
+        let (w, logs, _srv, exit) = faulted(&["run", "finish"], "panic-close-finish", 1);
+        assert_eq!(exit, Ok(0));
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "lane 1: #1 panic while closing it — dropping it from the heartbeat"), "{logs:?}");
+        assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
+        assert!(!w.st().senders.contains_key(&1));
+        let _ = std::fs::remove_dir_all(w.data());
+    }
+
+    #[test]
+    fn rw4_p6_l1_c_panic_at_the_start_of_closing_drops_the_job_too() {
+        // P6 L1 — 닫는 길의 머리말(보내는 스레드를 찾고 기록을 보는 자리)의 panic 도 같다. 보내는
+        // 스레드가 이미 있어 레인 고리의 「큐 전 panic」 갈래가 빼지 않는다 — 닫는 길이 뺀다
+        let (w, logs, _srv, exit) = faulted(&["run", "close"], "panic-close-head", 1);
+        assert_eq!(exit, Ok(0));
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "lane 1: #1 panic while closing it — dropping it from the heartbeat"), "{logs:?}");
+        assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
+        assert!(!w.st().senders.contains_key(&1));
+        let _ = std::fs::remove_dir_all(w.data());
+    }
+
+    #[test]
+    fn rw4_p6_l1_d_panic_before_the_claim_answer_is_read_drops_the_claimed_job() {
+        // P6 L1 — claim 답을 읽기 전의 panic: 보고 큐가 없으니 레인 고리가 잡을 running 에서 뺀다
+        let (w, logs, srv, exit) = faulted(&["claim"], "panic-claim", 1);
+        assert_eq!(exit, Ok(0));
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l == "lane 1: panic in the job loop"), "{logs:?}");
+        assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
+        assert_eq!(posts(&srv, "/worker/jobs/1/finish"), 0);
+        let _ = std::fs::remove_dir_all(w.data());
     }
 }

@@ -1197,6 +1197,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rw16_p6_l5_a_hard_link_to_a_folder_is_refused_with_its_member_name() {
+        // P6 L5 — 폴더를 가리키는 하드 링크는 만들 수 없다. 멤버 이름을 실은 `unreadable` 로 거절한다
+        // (전에는 복사 대체 길의 OS 오류로 닫혀 이름이 없었다). Python 은 그 폴더 멤버를 빈 폴더로
+        // 다시 푼다 — 다른 동작이다
+        let root = tmp("lnk-dir");
+        let dir = |n: &str| (n.to_string(), b'5', 0o755, Vec::new(), String::new());
+        let lnk = |n: &str, l: &str| (n.to_string(), b'1', 0o644, Vec::new(), l.to_string());
+        let members = [dir("d"), file("d/f", 0o644, b"hi\n"), lnk("h", "d")];
+        let r = run(&members, &root).expect_err("a hard link to a folder");
+        assert_eq!((r.kind, r.member.as_deref()), ("unreadable", Some("h")), "{r:?}");
+        assert!(!root.join("ws").exists(), "the workspace is removed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rw16_p6_l5_b_a_skipped_member_whose_blocks_pass_u64_is_not_a_tarball() {
+        // P6 L5 — 데이터를 건너뛰는 멤버(모르는 형)의 블록 올림이 u64 를 넘으면 깨진 아카이브다.
+        // 넘침을 감싸 0 으로 두면 그 멤버의 데이터를 다음 머리로 읽는다(변이 rs-tar-blocks-wrap)
+        let root = tmp("blocks");
+        let tar = root.join("t.tar.gz");
+        let mut near_max = [0xffu8; 12];
+        near_max[..4].copy_from_slice(&[0x80, 0, 0, 0]);
+        let mut bytes = with_size_field(header("odd", b'Z', 0o644, 0, ""), near_max).to_vec();
+        bytes.extend_from_slice(&[0u8; BLOCK * 2]);
+        fs::write(&tar, gzip(&bytes)).unwrap();
+        let ws = root.join("ws");
+        let got = std::panic::catch_unwind(|| match extract_tree(&tar, &ws) {
+            Err(TreeError::Rejected(r)) => r.kind,
+            Ok(_) => "ok",
+            Err(TreeError::Io(e)) => panic!("{e}"),
+        })
+        .map_err(|_| "panicked");
+        assert_eq!(got, Ok("not_a_tarball"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rw16_realpath_is_pythons() {
         let root = realpath(&tmp("real")).unwrap();
         fs::create_dir_all(root.join("d")).unwrap();
