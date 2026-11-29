@@ -153,9 +153,11 @@ def test_a_server_with_its_own_config_is_free():
     assert bash("rcm serve --config /tmp/test.toml --port 8788") is None
 
 
-def test_a_worktree_that_has_its_own_rcm_toml_is_free():
-    """설정 탐색은 `./rcm.toml` 에서 멈춘다 — 운영 설정까지 내려가지 않는다."""
-    assert bash("rcm serve", local_config=True) is None
+def test_a_worktree_that_has_its_own_rcm_toml_is_free(tmp_path):
+    """설정 탐색은 `./rcm.toml` 에서 멈춘다 — 운영 설정까지 내려가지 않는다. 그 설정은 자기
+    포트를 적는다(적지 않으면 기본값 8787 로 뜬다, GP7)."""
+    (tmp_path / "rcm.toml").write_text(f'[server]\nport = 8788\ndata_dir = "{tmp_path}/d"\n')
+    assert bash("rcm serve", cwd=tmp_path, local_config=True) is None
     assert bash("rcm serve") is not None  # 대조: 자기 설정이 없으면 여전히 막힌다
 
 
@@ -606,7 +608,9 @@ def test_xdg_config_home_is_searched_before_the_production_config(tmp_path):
     `~/.config/rcm` 이다 — 거기 시험 설정이 있으면 운영 설정까지 내려가지 않는다."""
     xdg = tmp_path / "xdg"
     (xdg / "rcm").mkdir(parents=True)
-    (xdg / "rcm" / "server.toml").write_text(f'[server]\ndata_dir = "{tmp_path}/xdg-data"\n')
+    (xdg / "rcm" / "server.toml").write_text(
+        f'[server]\nport = 8793\ndata_dir = "{tmp_path}/xdg-data"\n'  # 자기 포트(GP7)
+    )
     assert bash(f"XDG_CONFIG_HOME={xdg} rcm token list") is None
     assert bash("rcm token list", environ={"XDG_CONFIG_HOME": str(xdg)}) is None
     assert bash("rcm serve", environ={"XDG_CONFIG_HOME": str(xdg)}) is None
@@ -842,13 +846,15 @@ def test_gp2_the_option_list_is_the_rcm_parsers():
     assert guard._parser_options("no-such-command") is None
 
 
-def test_gp2_an_option_the_parser_names_exactly_is_not_an_abbreviation(monkeypatch):
+def test_gp2_an_option_the_parser_names_exactly_is_not_an_abbreviation(monkeypatch, tmp_path):
     """파서에 `--conf` 라는 옵션이 따로 있으면 argparse 는 그것을 고른다 — 훅도 `--config` 로 읽지
-    않는다. 목록이 파서에서 온다는 것을 이것이 보인다."""
+    않는다. 목록이 파서에서 온다는 것을 이것이 보인다. 작업 폴더의 `rcm.toml` 은 자기 포트를
+    적는다(GP7)."""
     options = frozenset({"--config", "--conf", "--data-dir", "--port", "-h", "--help"})
     monkeypatch.setattr(guard, "_parser_options", lambda subcommand: options)
+    (tmp_path / "rcm.toml").write_text(f'[server]\nport = 8788\ndata_dir = "{tmp_path}/d"\n')
     command = f"rcm serve --conf {CONFIG}/server.toml"
-    assert bash(command, local_config=True, environ={}) is None
+    assert bash(command, cwd=tmp_path, local_config=True, environ={}) is None
     assert bash(f"rcm serve --confi {CONFIG}/server.toml", local_config=True, environ={})
 
 

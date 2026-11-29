@@ -12208,6 +12208,76 @@ MUTANTS = (
             "tests/test_guard_production.py::test_gp5_a_repeated_option_is_read_by_its_last_value",
         ),
     ),
+    Mutant(
+        # 하위 명령 뒤 `--` 다음의 낱말도 옵션으로 읽는다 — `revoke -- --config=<시험>` 이 앞의
+        # 운영 설정을 덮은 것처럼 보여 지나간다(GP6)
+        name="guard-production-double-dash-read-as-option",
+        path="tools/guard_production.py",
+        old="    end = len(argv) if past_end else _options_end(argv)\n",
+        new="    end = len(argv)\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp6_an_option_after_a_double_dash_is_not_read",
+        ),
+    ),
+    Mutant(
+        # `--` 뒤의 `-h` 를 도움말로 보고 검사를 건너뛴다 — `add -- -h` 가 운영 DB 에 토큰을
+        # 만든다(GP6)
+        name="guard-production-help-after-double-dash",
+        path="tools/guard_production.py",
+        old="    head = argv[: _options_end(argv)]\n",
+        new="    head = argv\n",
+        tests=("tests/test_guard_production.py::test_gp6_help_after_a_double_dash_is_not_help",),
+    ),
+    Mutant(
+        # 안쪽 하위 명령 이름 앞의 `--` 에서도 옵션을 끊는다 — Python 3.14 는 그 `--` 를 지우고
+        # 뒤의 옵션을 읽는다(GP6)
+        name="guard-production-nested-double-dash-cut",
+        path="tools/guard_production.py",
+        old="        if not nested:\n            return index\n",
+        new="        if True:\n            return index\n",
+        tests=("tests/test_guard_production.py::test_gp6_a_double_dash_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # `--port` 도 `RCM_SERVER_PORT` 도 없으면 설정의 포트를 보지 않는다 — 포트를 안 적은
+        # 시험 설정이 8787 로 뜬다(GP7)
+        name="guard-production-config-port-unread",
+        path="tools/guard_production.py",
+        old="    return _config_port_verdict(argv, cwd, prod, local_config, env)\n",
+        new="    return None\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # 설정에 `port` 가 없을 때의 기본값 8787 을 모른다(GP7)
+        name="guard-production-config-port-default-allowed",
+        path="tools/guard_production.py",
+        old='    value = section.get("port", PRODUCTION_PORT)\n',
+        new='    value = section.get("port", 0)\n',
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+        ),
+    ),
+    Mutant(
+        # 포트를 읽지 못한 설정을 지나보낸다 — 막는 쪽이어야 한다(GP7)
+        name="guard-production-unreadable-config-port-allowed",
+        path="tools/guard_production.py",
+        old="            return _unread_port(str(chosen))\n",
+        new="            return None\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_config_whose_port_cannot_be_read_is_denied",
+        ),
+    ),
+    Mutant(
+        # 셸이 이름을 만드는 옵션 낱말(`--port$E`)을 지나보낸다(GP8)
+        name="guard-production-shell-option-name-allowed",
+        path="tools/guard_production.py",
+        old="        if shaped is not None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp8_an_option_name_the_shell_builds_is_denied",
+        ),
+    ),
 )
 
 
