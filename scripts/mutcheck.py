@@ -14826,6 +14826,52 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    # ── M5u PR5 둘째 라운드: 보고 큐의 산출물 단계(§7.5 드레인 · 산출물) ──
+    Mutant(
+        # 큐의 묶음 파일이 없으면 보내는 스레드가 죽는다 — 레인과 잡이 재시작까지 잡힌다(P6-1 G4)
+        name="rs-missing-bundle-kills-the-sender",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            '                        set_state(&mut self.ob.state().bundle, "failed");'
+            " // mutcheck: rs-missing-bundle-kills-the-sender\n"
+        ),
+        new='                        panic!("{why}");\n',
+        tests=("collect::tests::rw18_d_a_missing_bundle_file_finishes_with_upload_failed",),
+        runner="cargo",
+    ),
+    Mutant(
+        # finish 가 먼저 갈 때 남은 묶음이 upload_failed 로 나간다는 것을 말하지 않는다
+        name="rs-left-bundle-unsaid",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        if self.art_due() {\n"
+            '            parts.push("the bundle (upload_failed)".into());\n'
+        ),
+        new='        if self.art_due() {\n            parts.push("the bundle".into());\n',
+        tests=(
+            "collect::tests::"
+            "rw18_c_b8_3_b_finish_sent_first_behind_the_bundle_names_only_the_bundle",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 올린 묶음의 처분에서 bundle_sha256 을 끝으로 옮긴다 — finish 본문이 Python 과 다르다
+        name="rs-uploaded-sha-moved-to-the-end",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            '                match d.iter_mut().find(|(k, _)| k == "bundle_sha256") {'
+            " // mutcheck: rs-uploaded-sha-moved-to-the-end\n"
+            "                    Some(slot) => slot.1 = sha,\n"
+            '                    None => d.push(("bundle_sha256".into(), sha)),\n'
+            "                }\n"
+        ),
+        new=(
+            '                d.retain(|(k, _)| k != "bundle_sha256");\n'
+            '                d.push(("bundle_sha256".into(), sha));\n'
+        ),
+        tests=("collect::tests::rl22_rw10_the_uploaded_disposition_keeps_pythons_key_order",),
+        runner="cargo",
+    ),
 )
 
 
