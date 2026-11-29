@@ -15127,6 +15127,24 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # check_path 를 어기는 이름을 열기 실패처럼 unsafe_path 로 버린다 — Python 은 PolicyError 가
+        # collect 밖으로 새어 failed + upload_failed 와 오류 이름 한 줄이다(P6-2 G7)
+        name="rs-artifact-policy-error-dropped",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            '    let policy = || WriteError::Raised("PolicyError");'
+            " // mutcheck: rs-artifact-policy-error-dropped\n"
+        ),
+        new=(
+            "    let policy = || WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput,"
+            ' "artifact path breaks a path rule"));\n'
+        ),
+        tests=(
+            "collect::tests::p6_g7_a_matched_name_that_breaks_check_path_fails_like_pythons_policy_error",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
         # 산출물 PUT 의 4xx 처분을 뒤바꾼다 — 409 job_closed 가 failed, 그 밖의 4xx 가 skipped(G3)
         name="rs-artifact-4xx-bundle-states-swapped",
         path="rust/rcmw/src/sender.rs",
