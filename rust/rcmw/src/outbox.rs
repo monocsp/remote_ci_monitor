@@ -297,7 +297,7 @@ pub mod json {
         }
 
         fn value(&mut self, depth: usize) -> Option<Value> {
-            if depth > MAX_DEPTH {
+            if depth > MAX_DEPTH { // mutcheck: rs-json-depth-unlimited
                 return None;
             }
             match *self.s.get(self.i)? {

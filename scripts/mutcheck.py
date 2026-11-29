@@ -11444,6 +11444,168 @@ MUTANTS = (
             "test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process",
         ),
     ),
+    # ── M5u PR3 P6-1 — 엣지 감사 GAP · P3 1라운드 지적의 Rust 변이(Python 짝 없음) ──
+    Mutant(
+        # G1 — 못 읽은 죽은 세션의 `jobs/` 를 빈 목록으로 읽는다: 판정이 비어 「확인됨」이
+        # 되고, 등록 뒤 그 폴더가 지워지며 서버는 보류를 푼다
+        name="rs-dead-session-unlisted-jobs-confirmed",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                for job_dir in listed(&jobs)? {"
+            " // mutcheck: rs-dead-session-unlisted-jobs-confirmed"
+        ),
+        new="                for job_dir in listed(&jobs).unwrap_or_default() {",
+        tests=(
+            "session::tests::g1_a_dead_session_whose_jobs_folder_cannot_be_listed_stops_the_start",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # G1 — 폴더 목록의 항목 오류를 건너뛴다: 그 잡의 판정이 빠진 채 죽은 세션이
+        # 「확인됨」이 된다
+        name="rs-dead-session-entry-error-skipped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    let mut out = items.collect::<io::Result<Vec<PathBuf>>>()?;"
+            " // mutcheck: rs-dead-session-entry-error-skipped"
+        ),
+        new="    let mut out: Vec<PathBuf> = items.filter_map(Result::ok).collect();",
+        tests=("session::tests::g1_one_entry_that_cannot_be_read_fails_the_whole_listing",),
+        runner="cargo",
+    ),
+    Mutant(
+        # G1 과 같은 원인(LOW) — u64 로 못 읽는 숫자 이름의 잡 폴더를 판정 없이 건너뛴다: 그 세션이
+        # 「확인됨」이 되어 지워진다
+        name="rs-unjudgeable-job-name-skipped",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                        unjudged.push(name);"
+            " // mutcheck: rs-unjudgeable-job-name-skipped"
+        ),
+        new="                        let _ = name;",
+        tests=(
+            "session::tests::"
+            "g1_a_job_folder_named_like_a_number_rust_cannot_hold_leaves_the_session_unknown",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # G2 — 시작 때 `owner.json` 쓰기 실패를 삼키고 이어 간다: 크래시 뒤 다음 시작이 그
+        # 폴더를 남의 것으로 보고 판정하지 않는다
+        name="rs-owner-file-failure-swallowed",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "        if let Err(e) = s.try_save_json(&owner_file, &owner) {"
+            " // mutcheck: rs-owner-file-failure-swallowed"
+        ),
+        new=(
+            "        if let Some(e) ="
+            " s.try_save_json(&owner_file, &owner).err().filter(|_| false) {"
+        ),
+        tests=("session::tests::g2_an_owner_file_that_cannot_be_written_stops_the_start",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P1 — 펌프의 잡 로그 쓰기 실패를 삼킨다: 디스크가 차도 잡이 succeeded 로 끝난다
+        name="rs-runner-log-write-failure-swallowed",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        log.write_all(&batch).and_then(|_| log.flush()).map_err(Broke::Log)?;"
+            " // mutcheck: rs-runner-log-write-failure-swallowed"
+        ),
+        new="        let _ = log.write_all(&batch).and_then(|_| log.flush());",
+        tests=(
+            "runner::tests::p1_a_job_log_that_cannot_be_written_fails_the_job_and_ends_its_group",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # P1 — `requires` 판정 줄의 잡 로그 쓰기 실패를 삼킨다: 로그 없이 잡이 뜬다
+        name="rs-requires-log-write-failure-swallowed",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        wrote.map_err(|error| RunFailure::Log { error, group_gone: Some(true) })?;"
+            " // mutcheck: rs-requires-log-write-failure-swallowed"
+        ),
+        new="        let _ = wrote;",
+        tests=("runner::tests::p1_a_requires_line_that_cannot_be_logged_fails_before_the_spawn",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P2 — JSON 중첩 상한을 지운다: 깊은 `[` · `{` 가 스택을 넘쳐 프로세스가 죽는다(abort)
+        name="rs-json-depth-unlimited",
+        path="rust/rcmw/src/outbox.rs",
+        old="            if depth > MAX_DEPTH { // mutcheck: rs-json-depth-unlimited",
+        new="            if false && depth > MAX_DEPTH {",
+        tests=(
+            "outbox::tests::p2_deep_nesting_and_odd_numbers_are_refused_like_python_not_a_crash",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # P2 — 4300 자리를 넘는 정수를 받는다: Python `json.loads` 가 거절하는 파일을 다르게 읽는다
+        name="rs-json-int-digit-limit",
+        path="rust/rcmw/src/outbox.rs",
+        old=(
+            "            if text.trim_start_matches('-').len() > INT_MAX_STR_DIGITS {"
+            " // mutcheck: rs-json-int-digit-limit"
+        ),
+        new="            if false {",
+        tests=(
+            "outbox::tests::p2_deep_nesting_and_odd_numbers_are_refused_like_python_not_a_crash",
+            "session::tests::p2_a_proc_record_python_cannot_parse_is_unknown_and_not_a_crash",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L2 — 그 달에 없는 날(2월 30일)을 받는다: Python 은 거절하고 lock 의 mtime
+        # 으로 물러난다
+        name="rs-ok-at-impossible-date",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    if !(1..=month_days[(mo - 1) as usize]).contains(&d) {"
+            " // mutcheck: rs-ok-at-impossible-date"
+        ),
+        new="    if !(1..=31).contains(&d) {",
+        tests=("session::tests::l2_parse_iso_refuses_what_fromisoformat_refuses",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L2 — 오프셋 뒤 군더더기를 받는다
+        name="rs-ok-at-offset-trailing-junk",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            if j != b.len() || om > 59 || os > 59 {"
+            " // mutcheck: rs-ok-at-offset-trailing-junk"
+        ),
+        new="            if om > 59 || os > 59 {",
+        tests=("session::tests::l2_parse_iso_refuses_what_fromisoformat_refuses",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L7 — 맨 `/` 도 `<path>` 로 바꾼다(Python `_PATH_RE` 는 한 글자 이상)
+        name="rs-safe-error-bare-slash",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        if c == '/' && chars.peek().is_some_and(path_char) {"
+            " // mutcheck: rs-safe-error-bare-slash"
+        ),
+        new="        if c == '/' {",
+        tests=("runner::tests::l7_safe_error_keeps_a_bare_slash_like_python",),
+        runner="cargo",
+    ),
+    Mutant(
+        # LOW L8 — CLT 답의 `\x0b` 를 글자로 읽는다(Python `bytes.strip()` 은 벗긴다)
+        name="rs-clt-answer-vertical-tab",
+        path="rust/rcmw/src/tools.rs",
+        old=(
+            "    out.iter().any(|b| !matches!(b, b' ' | b'\\t' | b'\\n' | b'\\r' | 0x0b | 0x0c))"
+            " // mutcheck: rs-clt-answer-vertical-tab"
+        ),
+        new="    out.iter().any(|b| !b.is_ascii_whitespace())",
+        tests=("tools::tests::l8_the_xcode_select_answer_is_stripped_like_python_bytes",),
+        runner="cargo",
+    ),
 )
 
 
