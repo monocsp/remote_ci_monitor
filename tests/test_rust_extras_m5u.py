@@ -742,6 +742,14 @@ def test_p6_g5_a_death_between_bundle_and_finish_record_sends_neither(request):
 
 
 @pytest.mark.slow
+def test_p6_t1_a_host_command_ends_at_its_timeout_even_if_a_grandchild_holds_stdout(request):
+    """P6-1 T1 — cargo `host::tests::p6_t1_`: 호스트 사실 명령의 손자가 stdout 을 쥐고 남아도
+    시한에서 None 이고(Python `subprocess.run(timeout=)`), 그 명령의 그룹을 끝내 손자도 남지
+    않는다."""
+    ran(request, "host::tests::p6_t1_", 1)
+
+
+@pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·

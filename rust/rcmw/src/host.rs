@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -68,7 +69,16 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
             cmd.env(k, v);
         }
     }
+    // 자기 세션 · 그룹의 리더로 띄운다 — 시한을 넘기면 손자까지 그룹째 끝낸다(git · 프로브와 같다)
+    // SAFETY: setsid 는 fork 된 자식에서 부를 수 있다
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
     let mut child = cmd.spawn().ok()?;
+    let pid = child.id() as i32;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -76,18 +86,30 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
         buf
     });
     let until = Instant::now() + timeout;
+    // SAFETY: 그 자식이 세션 리더라 pid = pgid 다. 리더가 끝났어도 남은 식구가 있으면 그룹은 산다
+    let kill_group = || unsafe { libc::killpg(pid, libc::SIGKILL) };
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                // Python `subprocess.run(timeout=…)` 처럼 자식만 끝낸다
-                let _ = child.kill();
+                if kill_group() != 0 {
+                    let _ = child.kill();
+                }
                 let _ = child.wait();
                 return None;
             }
         }
     };
+    // 자식은 끝났는데 손자가 stdout 을 쥐고 남을 수 있다 — 같은 시한까지만 읽는다(Python
+    // `subprocess.run(timeout=)` 의 `communicate`). 넘기면 그룹을 끝내고 None 이다
+    while !reader.is_finished() {
+        if Instant::now() >= until { // mutcheck: rs-host-command-waits-for-the-pipe
+            kill_group();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let buf = reader.join().unwrap_or_default();
     let code = status.code().unwrap_or(-1);
     Some((code, String::from_utf8_lossy(&buf).into_owned()))
