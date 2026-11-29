@@ -55,7 +55,22 @@ def _reject_kind(e: BaseException) -> str:
         "ReadError": "not_a_tarball",
         "CompressionError": "unsupported_compression",
         "EOFError": "truncated",
+        "LinkTargetMissingError": "unreadable",
     }.get(type(e).__name__, "unreadable")
+
+
+class LinkTargetMissingError(tarfile.ExtractError):
+    """하드 링크의 대상이 앞 멤버에도 디스크에도 없다.
+
+    `tarfile` 은 이때 판을 가리지 않고 맨 `KeyError` 를 낸다(`_find_link_target`). 그대로 두면
+    아카이브 거절을 받는 `except` 를 지나 워커 밖으로 나가고, 만들다 만 워크스페이스가 남는다.
+    링크를 못 만드는 플랫폼에서 `tarfile` 이 같은 경우에 내는 `ExtractError`("unable to resolve
+    link inside archive")와 같은 갈래(`unreadable`)로 둔다.
+    """
+
+    def __init__(self, tarinfo: tarfile.TarInfo) -> None:
+        self.tarinfo = tarinfo
+        super().__init__(f"{tarinfo.name!r}: link target is not in the archive")
 
 
 def _rejected(e: BaseException) -> MaterializeError:
@@ -117,7 +132,10 @@ def extract_tree(tar_path: Path, workspace: Path) -> int:
         with tarfile.open(tar_path, "r:gz") as tf:
             for member in tf:
                 count += 1
-                tf.extract(member, path=workspace, filter=data_filter)
+                try:
+                    tf.extract(member, path=workspace, filter=data_filter)
+                except KeyError as e:
+                    raise LinkTargetMissingError(member) from e
     except MaterializeError:
         raise
     except (tarfile.FilterError, tarfile.TarError, EOFError, OSError) as e:

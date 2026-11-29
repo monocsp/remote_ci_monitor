@@ -6246,11 +6246,15 @@ def _fetch_artifacts(
 def _extract_bundle(bundle: Path, staging: Path) -> None:
     """묶음을 **새로 만든** 스테이징에 푼다. `materialize.extract_tree` 는 목적지를 지운다.
     거르기는 같은 `materialize.data_filter` 다 — 심볼릭 링크를 거쳐 스테이징 밖을 가리키는 링크도
-    거절한다."""
+    거절한다. 대상이 없는 하드 링크에 `tarfile` 이 내는 맨 `KeyError` 는 `TarError` 로 바꾼다 —
+    부르는 쪽은 `TarError` 를 받아 «download failed» 로 닫는다."""
     from remote_ci_monitor.materialize import data_filter
 
     with tarfile.open(bundle, "r:") as tar:
-        tar.extractall(path=staging, filter=data_filter)
+        try:
+            tar.extractall(path=staging, filter=data_filter)
+        except KeyError as e:
+            raise tarfile.ExtractError("a hard link's target is not in the archive") from e
 
 
 def cmd_artifacts(args: argparse.Namespace) -> int:
