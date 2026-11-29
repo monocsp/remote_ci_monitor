@@ -1511,9 +1511,19 @@ SN2_TEXT_NEXT_TO_AN_EXECUTOR = [
     "echo 'rcm setup --help' > \"$F\"",
     "echo 'rcm setup --help' > /tmp/*.sh",
     'echo "<<EOF"\nrcm setup --help\nEOF',
+    # 따옴표 없는 heredoc 몸의 역슬래시+줄바꿈은 셸이 잇는다 — `E\`+`OF` 가 끝 낱말 줄이 된다
+    "cat <<EOF > /tmp/n.txt\nE\\\nOF\nrcm setup --help\nEOF",
+    "cat <<EOF\nEOF2\nEOF\nrcm setup --help",
+    # zsh 의 `>!` 는 연산자다 — 진짜 자리는 그 뒤 낱말이다
+    "echo 'rcm setup --help' >! ~/.zshenv",
     "echo x # rcm setup --help",
     "# note\nrcm setup --help",
     "echo a \\\nrcm setup --help",
+    # 따옴표 밖 역슬래시 · 겹따옴표 안 역슬래시가 따옴표의 짝을 바꾼다 — 둘째 줄을 셸은 실행한다
+    "echo \\'x\nrcm setup --help\necho '",
+    'echo "a\\" b "\nrcm setup --help\necho "',
+    # 명령 없는 리다이렉션은 zsh 가 NULLCMD · READNULLCMD 로 돌린다
+    "echo 'rcm setup --help' > /tmp/x.sh; < /tmp/x.sh; echo done",
     "echo 'rcm setup --help'; rcm status",
     "echo 'rcm setup --help' & rcm status",
     "echo 'rcm setup --help' 'unclosed",
@@ -1540,8 +1550,8 @@ def test_sn2_text_next_to_something_that_can_run_it_is_denied(command):
 #: setup 에 닿는 낱말들 — 글 자리와 명령 자리에 번갈아 둔다
 SN3_SETUP_WORDS = [
     "rcm setup --role worker",
-    "./.venv/bin/rcm setup --help",
-    "python3 -m remote_ci_monitor setup --help",
+    "./.venv/bin/rcm setup --role worker",
+    "python3 -m remote_ci_monitor setup --role worker",
     "remote-ci-monitor setup",
 ]
 #: 글 자리 — `{}` 에 낱말이 들어간다
