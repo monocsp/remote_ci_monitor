@@ -72,8 +72,15 @@ def test_rw11_rl13_rl32_the_start_registration_is_pythons(request):
     ran(request, "worker::tests::rw11_", 3)
     ran(request, "worker::tests::rl13_", 2)
     ran(request, "worker::tests::rl32_", 3)
-    ran(request, "worker::tests::rw35_", 1)
     ran(request, "worker::tests::rw21_", 1)
+
+
+@pytest.mark.slow
+def test_rw35_the_rust_worker_registers_with_worker_impl_rust(request):
+    """RW35 (보내는 쪽, PR4) — Rust 워커의 등록 본문 끝에 `"worker_impl": "rust"`, 등록
+    `version` 은 `rcmw --version`. 서버가 읽고 보이는 쪽은 PR7 이다."""
+    ran(request, "worker::tests::rw35_", 1)
+    ran(request, "client::tests::rw10_register_", 1)
 
 
 # ── 바이너리를 앞단과 이어서 ──────────────────────────────────────────────────
