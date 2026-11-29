@@ -59,6 +59,7 @@ of a key bumps that number and is listed here.
   A link whose own path is the destination folder is rejected as `member escapes the workspace`
   on Python 3.11 as on 3.14, and a hard link whose target is not in the archive is a
   `snapshot rejected: unreadable archive` instead of a crash that left the workspace behind.
+  ([#313](https://github.com/monocsp/remote_ci_monitor/pull/313))
 
 ## [0.13.0] - 2026-11-29
 
