@@ -349,10 +349,19 @@ def test_rw10_the_golden_locks_sessions_headers_and_body_keys():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("scenario", wg.SCENARIOS)
-def test_rw10_the_python_worker_still_matches_the_golden(scenario, tmp_path, allowed):
+def test_rw10_the_python_worker_still_matches_the_golden(scenario, tmp_path, allowed, monkeypatch):
     # RW10: 지금 Python 워커가 녹화한 골든과 같다. 다르면 `tools/worker_golden.py --record` 로
-    # 같은 PR 에서 다시 녹화한다(§4.10)
+    # 같은 PR 에서 다시 녹화한다(§4.10). 이름대로 선택기(`RCM_TEST_WORKER_IMPL=rust`)와 상관없이
+    # Python 워커로 돈다 — Rust 판 대조는 `test_e2e_worker_impl_m5u.py` 의 짝 시험이다
+    import conftest
+
+    monkeypatch.setenv(conftest.PRODUCT_IMPL_ENV, "python")
+    monkeypatch.delenv(conftest.PRODUCT_BINARY_ENV, raising=False)
     rec = wg.run_scenario(scenario, tmp_path)
+    registers = [r for r in rec.records if r["target"] == "/worker/register"]
+    assert registers, rec.records
+    # Rust 만 등록에 `worker_impl` 을 싣는다(Q9 (a)) — 없으면 Python 워커가 돌았다
+    assert not any("worker_impl" in json.loads(r["body"]) for r in registers), registers
     assert wg.version_problems(rec.records, __version__) == []
     assert wg.connection_problems(rec.records) == []
     assert wg.compare(wg.read_golden(scenario), rec.lines, allowed) == []
