@@ -16,8 +16,13 @@ docs/m5t-workplan.md §4.1).
   안이면, 또는 라벨이 같으면 거절한다(`core.production_refusal`, 종료 1, 우회 플래그 없음).
   훅(`tools/guard_production.py`)은 셸 글을 판정하는 1차 방어라 바깥이 남는다 — 그 바깥을 여기서
   막는다.
-- **Store 를 열지 않고 토큰을 만들지도 받지도 않는다.** 다른 빌드가 DB 를 열면 그 자리에서
+- **Store 를 열지 않고 토큰을 만들지 않는다.** 다른 빌드가 DB 를 열면 그 자리에서
   마이그레이션한다. `--reuse-data-dir` 의 DB 판은 헤더만 읽는다(6-B-V3).
+- **토큰을 받는 길은 `--pair` 하나다(M5t-c §4.6).** 워커 · 클라이언트 역할에서 코디네이터의
+  `rcm pair` 가 보인 코드를 TTY 의 `getpass` 나 stdin 한 줄로 받아, 코드는 보내지 않고 코드 키의
+  증명으로 `POST /pair/exchange` 를 한다(301). 답의 MAC 을 본 뒤에만 토큰 · `pair_secret` 이 든
+  설정을 0600 으로 쓰고, 저장한 URL 로 hello 한 번(주소 확인)을 한다. 코드 · 토큰 · `pair_secret`
+  은 어디에도 찍지 않는다(PI17).
 - **묻는 것은** stdin 과 stderr 가 모두 TTY 이고 `--yes` 가 없을 때뿐이다(결정 240). 물을 사람이
   없으면 역할마다 꼭 줘야 하는 인자가 빠졌을 때 사용법 오류(종료 2)다.
 
@@ -32,24 +37,32 @@ from __future__ import annotations
 
 import argparse
 import errno
+import getpass
+import http.client
 import json
 import os
 import plistlib
 import re
+import secrets
 import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
 from remote_ci_monitor.core import doctor as dc
+from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import setup as core
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
@@ -586,6 +599,12 @@ class World:
     host_facts: Callable[[], dict[str, Any]] = host_facts
     find_rcm: Callable[[], tuple[Path | None, bool]] = find_rcm
     services: Callable[[], list[core.RcmService]] = scan_services
+    #: `--pair`: TTY 에서 코드를 되울리지 않고 읽는다(프롬프트는 터미널로)
+    read_code: Callable[[str], str] = field(default_factory=lambda: getpass.getpass)
+    #: `--pair`: 교환의 `host_name` 이 될 호스트 이름
+    host_name: Callable[[], str] = field(default_factory=lambda: socket.gethostname)
+    #: `--pair`: 교환 · 주소 확인의 전체 기한을 재는 단조 시계
+    clock: Callable[[], float] = field(default_factory=lambda: time.monotonic)
 
 
 def _is_tty() -> bool:
@@ -785,9 +804,44 @@ def _ask_bind(ask: _Ask, world: World) -> str:
 @dataclass
 class Planned:
     path: Path
-    data: bytes
+    #: 쓸 바이트 — `--pair` 면 토큰 · `pair_secret` 이 들어 있어 repr 에 싣지 않는다(P3 2라운드)
+    data: bytes = field(repr=False)  # mutcheck: planned-repr-shows-config
     mode: int
     kind: str  # "config" | "service"
+    #: `--pair` 의 설정 — O_EXCL 0600 임시 파일 · fsync · 이름 바꾸기(`write_synced`)로 쓴다
+    synced: bool = False
+
+
+@dataclass
+class Issued:
+    """교환이 발급한 것 — MAC 을 본 뒤의 값이다. `token` · `pair_secret` 은 찍지 않는다(repr 에도
+    없다 — 예외 · 디버그 출력에 새지 않게, P3 1라운드 6)."""
+
+    name: str
+    pool: str | None
+    presets_count: int | None
+    token: str = field(repr=False)  # mutcheck: issued-repr-shows-secrets
+    pair_secret: str = field(repr=False)
+
+
+@dataclass
+class PairJob:
+    """`--pair` 의 할 일(§4.6) — 교환 전에 정한 것과 교환 뒤에 채우는 것."""
+
+    kind: str  # "worker" | "client"
+    url: str
+    pool: str | None = None  # 준 `--pool`(창의 풀과 견준다)
+    lanes: int = 1
+    by: str | None = None
+    #: 쓰기 전에 그 설정 파일이 있었나(`--force` 로 바꿨나 — 재시작 줄)
+    replaced: bool = False
+    issued: Issued | None = None
+    #: 교환 요청을 보냈을 수 있는데 답을 받기 전에 멈췄나(Ctrl-C) — 코디네이터가 토큰을 냈을 수
+    #: 있다(P3 1라운드 3)
+    unanswered: bool = False
+    written: bool = False
+    #: 주소 확인이 통과하지 못한 이유(⑥) — None 이면 통과
+    problem: str | None = None
 
 
 @dataclass
@@ -816,6 +870,8 @@ class Plan:
     #: 마지막 `rcm doctor` 줄에 붙일 경로 — 사용자가 `--config` · `--service-file` 을 줬을 때만
     doctor_config: Path | None = None
     doctor_service: Path | None = None
+    #: `--pair` 일 때만
+    pair: PairJob | None = None
 
 
 def _url(raw: str) -> str:
@@ -950,8 +1006,13 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
         role = _ask_role(ask)
+    pairing = bool(getattr(args, "pair", False))
+    if pairing and role not in (dc.ROLE_WORKER, dc.ROLE_CLIENT):
+        raise SetupUsage("--pair is for --role worker or --role client")
     if not asking:
-        given = {"server": args.server, "pool": args.pool, "lanes": args.lanes, "bind": args.bind}
+        # `--pair` 면 풀은 창이 정한다 — `--yes` 에 `--pool` 이 필요 없다(§4.6)
+        pool = args.pool if not pairing else (args.pool or "(the window's)")
+        given = {"server": args.server, "pool": pool, "lanes": args.lanes, "bind": args.bind}
         missing = core.missing_for_yes(role, given)
         if missing:
             raise SetupUsage(f"--role {role} without questions needs {' '.join(missing)}")
@@ -1050,6 +1111,11 @@ def _client(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
         text = core.set_value(text, "label", core.toml_str(by))
     path = _where(args, world, dc.ROLE_CLIENT).config
     plan = Plan(role=dc.ROLE_CLIENT, config=path)
+    if getattr(args, "pair", False):
+        # 내용은 교환이 끝나야 정해진다(`_pair_exchange`) — 토큰을 넣을 줄은 없다
+        plan.pair = PairJob(kind="client", url=url, by=by or None)
+        plan.files.append(Planned(path, b"", 0o600, "config", synced=True))
+        return plan
     # 토큰이 들어갈 수 있는 파일이라 600 이다(`init client` 와 같다)
     plan.files.append(Planned(path, text.encode("utf-8"), 0o600, "config"))
     plan.tokens = [
@@ -1064,6 +1130,8 @@ def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
 
     raw = args.server if args.server is not None else ask.line("coordinator URL") if ask else ""
     url = _url(raw)
+    if getattr(args, "pair", False):
+        return _pair_worker(args, ask, world, url)
     pool = args.pool
     if pool is None and ask is not None:
         pool = ask.line("pool", cli._short_hostname())
@@ -1082,6 +1150,319 @@ def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
         "RCM_WORKER_TOKEN from your shell",
     ]
     return plan
+
+
+def _pair_worker(args: argparse.Namespace, ask: _Ask | None, world: World, url: str) -> Plan:
+    """`--role worker --pair` 의 계획 — 풀은 묻지 않는다(창이 정한다). 준 `--pool` 은 교환 뒤에
+    창의 풀과 견준다."""
+    from remote_ci_monitor import cli
+
+    if args.pool is not None and not cli._WORKER_NAME_RE.match(args.pool):
+        raise SetupUsage(f"--pool must be letters, digits, '.', '_' or '-' (got {args.pool!r})")
+    lanes = args.lanes
+    if lanes is None:
+        lanes = ask.number("lanes", 1, 1, 64) if ask is not None else 1
+    path = _where(args, world, dc.ROLE_WORKER).config
+    plan = Plan(role=dc.ROLE_WORKER, config=path)
+    plan.pair = PairJob(kind="worker", url=url, pool=args.pool, lanes=lanes)
+    plan.files.append(Planned(path, b"", 0o600, "config", synced=True))
+    return plan
+
+
+# ── `--pair`: 코드 → 증명 교환 → 응답 검사(M5t-c §4.4 · §4.6) ──────────────────
+
+PAIR_NO_SCRYPT = (
+    "this Python has no hashlib.scrypt (it was built without OpenSSL 1.1+) — rcm cannot pair "
+    "here: use a Python built with OpenSSL, or set server and a token from rcm token add by hand"
+)
+PAIR_CODE_SHAPE = (
+    "pairing codes are 10 characters of A–Z and 2–7 (no 0, 1, 8 or 9) — check the code"
+)
+PAIR_CODE_PROMPT = "pairing code (from rcm pair): "
+PAIR_WRONG_OR_USED = "the code was wrong or used, or the window is closed — ask for a new code"
+PAIR_MALFORMED = (
+    "the coordinator refused the request as malformed — the two rcm versions may differ; "
+    "nothing was saved"
+)
+PAIR_STORE_FAILED = (
+    "the coordinator could not store the token and closed the window — open a new one "
+    "(rcm pair) and run this again"
+)
+PAIR_MAY_BE_ISSUED = (
+    "a token may have been issued: on the coordinator check rcm token list (paired from) and "
+    "revoke it, then open a new window"
+)
+PAIR_NO_ANSWER = f"no answer after the request was sent — {PAIR_MAY_BE_ISSUED}"
+PAIR_RESTART = "restart the worker service — a running worker still holds the old token"
+#: 새 서버의 고정 404(§4.4 「같은 404」) — 짝짓기를 모르는 옛 서버의 404 와 가른다(V2-2)
+_NO_WINDOW = {"error": "no open pairing window for that code", "code": "no_pairing_window"}
+
+
+def _read_code(world: World) -> str:
+    """코드는 TTY 면 되울리지 않는 프롬프트, 아니면 stdin 한 줄 — 인자로는 받지 않는다(PI17)."""
+    try:
+        if world.interactive():
+            raw = world.read_code(PAIR_CODE_PROMPT)
+        else:
+            raw = world.stdin.readline()
+    except EOFError:
+        raw = ""
+    if not raw.strip():
+        raise SetupUsage(
+            "no pairing code to read — type the code rcm pair printed (at the prompt on a "
+            "terminal, or as one line on stdin; it is never a flag)"
+        )
+    return raw
+
+
+def _host_name(world: World) -> str:
+    """교환의 `host_name` — 호스트 이름의 첫 `.` 앞을 64 코드 포인트로 자른 것(F60). 엄격한
+    UTF-8 이 아니면(홀로 선 서러게이트) 빈 값이다 — 서버가 대체 이름을 짓는다."""
+    try:
+        raw = world.host_name() or ""
+    except OSError:
+        raw = ""
+    first = raw.split(".", 1)[0][: cpair.PAIR_HOST_NAME_MAX]
+    try:
+        first.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return first
+
+
+def _before_send(reason: Any) -> bool:
+    """연결하지 못했다 — 요청 바이트가 나가지 않았다(거부 · 이름 풀이 실패 · 갈 길 없음 · TLS
+    악수 실패). 모르면 거짓이다: 보냈을 수 있다고 말하는 쪽이 안전하다.
+
+    TLS 오류는 악수에서 진 것만 「안 보냄」 이다 — 악수 뒤(보내는 중 · 읽는 중)의 `SSLEOFError`
+    등은 요청이 나갔을 수 있다(P3 2라운드)."""
+    if isinstance(reason, ssl.SSLError):
+        return _tls_handshake_failed(reason)  # mutcheck: setup-ssl-error-always-not-sent
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, socket.herror)):
+        return True
+    unreachable = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL)
+    return isinstance(reason, OSError) and reason.errno in unreachable
+
+
+def _tls_handshake_failed(e: ssl.SSLError) -> bool:
+    """TLS 오류가 악수에서 났나 — 인증서 검사 실패이거나, `ssl.SSLSocket.do_handshake` 안에서
+    던져졌다(traceback 의 자리). urllib 은 연결 · 악수 · 보내기의 오류를 같은 `URLError` 로
+    감싸므로 예외의 종류로는 가를 수 없다."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return True
+    tb = e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name == "do_handshake":
+            return True
+        tb = tb.tb_next
+    return False
+
+
+def _post_exchange(url: str, body: dict[str, Any], clock: Callable[[], float]) -> tuple[int, Any]:
+    """`POST /pair/exchange` 하나 — 익명(토큰 · nonce 헤더 없음), 리디렉트를 따르지 않고(309)
+    연결 · 보내기 · 머리 · 본문 모두 `PAIR_EXCHANGE_DEADLINE_SECONDS` 안이다. 답은 4.3 「믿지 못할
+    답 읽기」의 한도(4096 바이트)로 읽는다 — 모양이 틀리면 본문은 None."""
+    from remote_ci_monitor import __version__
+    from remote_ci_monitor import client as rc
+
+    shown = rc.redact_userinfo(url)
+    data = json.dumps(body).encode()
+    req = urllib.request.Request(
+        url + "/pair/exchange",
+        data=data,
+        method="POST",
+        headers={
+            "User-Agent": f"rcm/{__version__}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(data)),
+        },
+    )
+    end = clock() + rc.PAIR_EXCHANGE_DEADLINE_SECONDS
+    resp: Any
+    try:
+        opener = rc._hello_opener(end, clock)
+        resp = opener.open(req, timeout=max(0.05, end - clock()))
+        status = int(resp.status)
+    except urllib.error.HTTPError as e:
+        resp, status = e, int(e.code)
+    except urllib.error.URLError as e:
+        if _before_send(e.reason):
+            raise SetupFailed(f"cannot reach {shown} — nothing was sent") from None
+        raise SetupFailed(PAIR_NO_ANSWER) from None
+    except http.client.InvalidURL:
+        raise SetupFailed(f"cannot reach {shown} — nothing was sent") from None
+    except (TimeoutError, http.client.HTTPException, OSError, ValueError):
+        raise SetupFailed(PAIR_NO_ANSWER) from None
+    try:
+        try:
+            doc = rc.read_bounded_json(resp, rc.PAIR_RESPONSE_MAX_BYTES, end, clock=clock)
+        except rc.BoundedRead as b:
+            if b.why == "no_answer" and (status == 200 or status >= 500):
+                raise SetupFailed(PAIR_NO_ANSWER) from None
+            doc = None
+    finally:
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 닫기 실패는 답을 바꾸지 않는다
+            pass
+    return status, doc
+
+
+def _exchange_refusal(url: str, kind: str, status: int, doc: Any) -> str:
+    """200 이 아닌 교환 답의 문장(§4.6 「교환 오류 표」). 어느 행도 토큰 · `pair_secret` · 코드
+    값을 싣지 않는다. 서버가 준 글자는 제어문자를 걷고 싣는다."""
+    from remote_ci_monitor import client as rc
+
+    shown = rc.redact_userinfo(url)
+    code = doc.get("code") if isinstance(doc, dict) else None
+    if status == 404 and doc == _NO_WINDOW:  # mutcheck: setup-old-server-404-as-wrong-code
+        return PAIR_WRONG_OR_USED
+    if status in (404, 405):
+        return (
+            f"the server at {shown} does not support pairing — upgrade rcm on the coordinator "
+            "(or check the URL); nothing was saved"
+        )
+    if status == 400 and code == "bad_pair_request":
+        return PAIR_MALFORMED
+    name = doc.get("name") if isinstance(doc, dict) else None
+    if status == 409 and code == "name_taken" and isinstance(name, str):
+        if cpair.PAIR_NAME_RE.fullmatch(name):
+            return (
+                f"the coordinator already has a token named '{name}' — on the coordinator: rcm "
+                f"pair --cancel --{kind}, then rcm pair --{kind} --name <another name> (or "
+                f"--name {name} --replace); nothing was saved"
+            )
+    if status == 503 and code == "pair_failed":
+        return PAIR_STORE_FAILED
+    if status >= 500:
+        return PAIR_NO_ANSWER
+    said = dc.clean_text(doc.get("error"), 200) if isinstance(doc, dict) else ""
+    return f"the coordinator answered {status}: {said or 'no error message'} — nothing was saved"
+
+
+def _pair_exchange(plan: Plan, world: World) -> None:
+    """② 코드 형식 → ③ 교환 → ④ 응답 검사. 통과하면 쓸 설정의 내용을 채운다 — 저장은
+    `_write` 다. 실패는 `SetupUsage`(2) · `SetupFailed`(1)이고 그때 아무것도 쓰지 않았다."""
+    from remote_ci_monitor import cli
+    from remote_ci_monitor import client as rc
+
+    job = plan.pair
+    assert job is not None
+    for line in cli.pair_url_warnings([job.url]):  # 평문 · 이름 URL 경고(§4.4, PI6 · PI21)
+        _say(world, f"warning: {line}")
+    code = cpair.normalize_pair_code(_read_code(world))
+    if not cpair.pair_code_shape_ok(code):  # mutcheck: code-format-not-prechecked
+        raise SetupUsage(PAIR_CODE_SHAPE)
+    host = _host_name(world)
+    key = cpair.pair_code_key(code)
+    nonce = secrets.token_hex(32)
+    proof = cpair.exchange_proof(key, job.kind, host, nonce)
+    # 코드는 본문 · 머리 · URL 어디에도 싣지 않는다 — 코드 키의 증명만(301).
+    # mutcheck: exchange-sends-code
+    body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, "proof": proof}
+    try:
+        status, doc = _post_exchange(job.url, body, world.clock)
+    except KeyboardInterrupt:
+        # 요청이 나갔는지 모른다 — 나갔다고 보는 쪽이 안전하다(「보낸 뒤 답 없음」 행과 같은 힌트)
+        job.unanswered = True  # mutcheck: setup-interrupt-after-send-no-hint
+        raise
+    if status != 200:  # mutcheck: setup-saves-on-409
+        raise SetupFailed(_exchange_refusal(job.url, job.kind, status, doc))
+    # 저장하기 **전에** 형식 · kind · MAC 을 본다 — 코드를 모르는 서버는 맞는 MAC 을 못 만든다
+    if not cpair.verify_exchange_response(  # mutcheck: exchange-response-mac-not-checked
+        key, job.kind, host, nonce, doc
+    ):
+        raise SetupFailed(
+            f"the server at {rc.redact_userinfo(job.url)} answered but does not know this code — "
+            "it is not the coordinator that showed it; nothing was saved"
+        )
+    job.issued = Issued(
+        name=doc["name"],
+        pool=doc["pool"],
+        presets_count=doc["presets_count"],
+        token=doc["token"],
+        pair_secret=doc["pair_secret"],
+    )
+    if job.kind == "worker" and job.pool is not None and job.pool != job.issued.pool:
+        raise SetupUsage(
+            f"--pool {job.pool} differs from the window's pool '{job.issued.pool}' — "
+            f"{_unsaved(job.issued.name)}"
+        )
+    plan.files[0].data = _paired_config(plan, job, job.issued)
+
+
+def _paired_config(plan: Plan, job: PairJob, got: Issued) -> bytes:
+    """짝지은 설정의 내용 — 템플릿에 `server`(넣은 URL) · `token` · `pair_secret` 을 채운다.
+    워커는 `pool`(창의 풀)과 `name`(토큰 이름)도."""
+    from remote_ci_monitor import cli
+
+    if job.kind == "worker":
+        assert got.pool is not None
+        text = cli.worker_template(job.url, got.pool, job.lanes, got.name).decode("utf-8")
+        text = core.set_value(text, "token", core.toml_str(got.token), commented=True)
+        text = core.set_value(text, "pair_secret", core.toml_str(got.pair_secret), commented=True)
+        return text.encode("utf-8")
+    text = cli.client_template(job.url).decode("utf-8")
+    if job.by:
+        text = core.set_value(text, "label", core.toml_str(job.by))
+    text = core.set_value(text, "token", core.toml_str(got.token), commented=True)
+    secret = f"pair_secret = {core.toml_str(got.pair_secret)}"
+    text = text.rstrip("\n") + f"\n{secret:<35} # written by rcm setup --pair — never by hand\n"
+    return text.encode("utf-8")
+
+
+def _unsaved(name: str) -> str:
+    """교환이 토큰을 발급했는데 설정을 쓰지 못했을 때의 꼬리(§4.6 교환 오류 표 마지막 행)."""
+    return (
+        f"issued as '{name}' but not saved — on the coordinator: rcm token revoke {name}, then "
+        "open a new window"
+    )
+
+
+def _address_check(plan: Plan, world: World) -> str | None:
+    """⑥ 주소 확인(V1-2): 저장한 URL 로 hello 한 번. 신원 검사가 아니다(교환 MAC 이 이미 했다) —
+    그 URL 이 hello 의 `dialed` 규칙을 통과하는지 지금 알린다. 통과하면 None, 아니면 이유 문장."""
+    from remote_ci_monitor import client as rc
+
+    job = plan.pair
+    assert job is not None and job.issued is not None
+    parsed = cpair.parse_pair_secret(job.issued.pair_secret)
+    assert parsed is not None  # verify_exchange_response 가 꼴을 봤다
+    h = rc.pair_hello(job.url, parsed[0], parsed[1], clock=world.clock)
+    if h.verdict == "ok":
+        return None
+    d = h.dialed
+    why = {
+        "refused_address": f"the coordinator does not answer to {d}",
+        "mismatch": f"the server at {d} did not prove it is the coordinator that paired this "
+        "machine",
+        "unavailable": f"no answer from {d}" + (f" ({h.status})" if h.status else ""),
+    }.get(h.verdict, f"the server at {d} answered {h.status or 'something unexpected'}")
+    check = "rcm worker --check" if job.kind == "worker" else "rcm check"
+    return (
+        f"saved {plan.config}, but the address check failed: {why} — set public_url on the "
+        f"coordinator, then {check}"
+    )
+
+
+def _paired_line(job: PairJob) -> str:
+    """완료 줄(§4.6) — 이름 · 풀 · 갈 프리셋 수. 값(토큰 · `pair_secret`)은 싣지 않는다."""
+    from remote_ci_monitor import client as rc
+
+    got = job.issued
+    assert got is not None
+    shown = rc.redact_userinfo(job.url)
+    if job.kind == "worker":
+        return (
+            f"paired with {shown} as '{got.name}' · pool {got.pool} · {got.presets_count} presets "
+            "can come here · results go back to the coordinator and the requester's rcm wait "
+            "gets them"
+        )
+    return (
+        f"paired with {shown} as '{got.name}' · client · rcm run sends jobs there and rcm wait "
+        "reads their results"
+    )
 
 
 def _server(
@@ -1316,6 +1697,21 @@ def _check_free(args: argparse.Namespace, plan: Plan) -> None:
         )
 
 
+def _refuse_symlinked_pair_config(plan: Plan) -> None:
+    """`--pair` 의 설정 경로가 심볼릭 링크면 교환 전에 거절한다(P5 G6). `write_synced` 의
+    `os.replace` 는 링크를 일반 파일로 바꾸고, 링크 대상(dotfiles)에는 옛 설정 · 옛 토큰이 남는다.
+    대상에 대신 쓰지 않는다 — 대상을 고르는 것은 사람이고, `--config <대상>` 이면 그 파일을
+    원자적으로 바꾸고 링크는 새 설정을 가리킨다. 대상이 없는 링크도 같다."""
+    for f in plan.files:
+        if f.synced and f.path.is_symlink():
+            target = os.path.realpath(f.path)
+            raise SetupFailed(
+                f"{f.path} is a symbolic link to {target} — setup --pair would replace the link "
+                f"with a plain file and leave the old token in {target}; pass --config {target} "
+                "(or remove the link) — nothing was written"
+            )
+
+
 def _write(plan: Plan) -> None:
     """모두 쓰거나 아무것도 쓰지 않는다. 중간에 실패하면 이미 쓴 파일을 되돌린다 — 새로 만든
     파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7)."""
@@ -1327,7 +1723,8 @@ def _write(plan: Plan) -> None:
         for current in plan.files:
             old = current.path.read_bytes() if current.path.is_file() else None
             mode = current.path.stat().st_mode & 0o777 if old is not None else current.mode
-            cli.write_private(current.path, current.data, current.mode)
+            write = write_synced if current.synced else cli.write_private
+            write(current.path, current.data, current.mode)
             done.append((current, old, mode))
     except BaseException as e:
         # Ctrl-C 도 되돌린다 — 반쪽 설정을 남기지 않는다. 되돌리지 못한 파일은 삼키지 않고
@@ -1344,6 +1741,25 @@ def _write(plan: Plan) -> None:
             raise
         where = current.path if current is not None else "?"
         raise SetupFailed(f"cannot write {where}: {e.strerror or e} — {_left(plan)}") from e
+
+
+def write_synced(path: Path, data: bytes, mode: int) -> None:
+    """`--pair` 의 설정 쓰기(§4.6 ⑤): 임시 파일을 `O_CREAT | O_EXCL` 로 `mode` 로 만들고, 쓰고,
+    `fsync` 한 뒤 이름을 바꾼다 — 느슨한 umask 에서도 비밀이 든 파일에 넓은 권한의 순간이 없고,
+    반쯤 쓴 파일이 그 자리에 남지 않는다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)  # umask 가 깎은 비트를 되돌린다
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _left(plan: Plan) -> str:
@@ -1425,6 +1841,16 @@ def _report(plan: Plan, world: World) -> None:
     out.flush()
     for w in plan.warnings:
         err.write(f"warning: {w}\n")
+    job = plan.pair
+    if job is not None:
+        if job.problem is not None:  # ⑥ 주소 확인 실패 — 파일은 남았다
+            err.write(f"{job.problem}\n")
+        else:
+            err.write(f"{_paired_line(job)}\n")
+        # 주소 확인이 실패해도 설정은 이미 바뀌었다 — 도는 워커는 옛(폐기됐을 수 있는) 토큰을
+        # 쥐고 있으므로 재시작 줄은 그 실패와 상관없이 나온다(P5 G2)
+        if job.replaced and job.kind == "worker":  # mutcheck: setup-restart-line-only-on-success
+            err.write(f"{PAIR_RESTART}\n")
     # 워커는 토큰을 넣은 뒤에 시작한다 — 토큰 없이 시작한 워커는 거절당하며 재시작을 되풀이한다
     # (P5 B-E9). 코디네이터의 토큰은 서버가 돈 뒤에 만든다
     token_first = plan.role == dc.ROLE_WORKER
@@ -1473,7 +1899,11 @@ def _report(plan: Plan, world: World) -> None:
     doctor = core.doctor_command(
         plan.role, rcm=plan.rcm, config=plan.doctor_config, service_file=plan.doctor_service
     )
-    if plan.role == dc.ROLE_CLIENT:
+    if job is not None and plan.role == dc.ROLE_CLIENT:
+        err.write(f"then: run `{doctor}`\n")  # 토큰은 이미 파일에 있다
+    elif job is not None:
+        err.write(f"then: start the service, then run `{doctor}`\n")  # TR13 개정(R13)
+    elif plan.role == dc.ROLE_CLIENT:
         err.write(f"then: add your token and run `{doctor}`\n")
     elif token_first:
         err.write(f"then: put the worker token in, start the service, and run `{doctor}`\n")
@@ -1508,8 +1938,19 @@ def _after(plan: Plan | None, written: bool) -> str:
     if plan is None:
         return "nothing was written"
     if not written:
-        return _left(plan)
+        return _left(plan) + _issued_tail(plan)
     return "these files were written: " + ", ".join(str(f.path) for f in plan.files)
+
+
+def _issued_tail(plan: Plan | None) -> str:
+    """교환이 토큰을 발급했는데 설정을 쓰지 못한 채 멈췄으면 폐기할 이름을 댄다."""
+    job = plan.pair if plan is not None else None
+    if job is None or job.written:
+        return ""
+    if job.issued is None:
+        # 교환을 보낸 뒤 답을 받기 전에 멈췄다 — 이름을 모르므로 목록을 보라고 한다
+        return f"; {PAIR_MAY_BE_ISSUED}" if job.unanswered else ""
+    return f"; {_unsaved(job.issued.name)}"
 
 
 def _one_line(e: BaseException) -> str:
@@ -1524,18 +1965,32 @@ def run(args: argparse.Namespace, world: World) -> int:
 
     종료 코드는 파일을 썼는지로 정한다(§4.1 「설정을 썼으면 0」). 쓰기 전 · 쓰는 중의 예외는
     종료 1, Ctrl-C 는 130 이다. 다 쓴 뒤 보고(`_report`)에서 난 예외와 Ctrl-C 는 종료 0 에 그 한
-    줄을 붙인다(P3 2 · 3라운드)."""
+    줄을 붙인다(P3 2 · 3라운드).
+
+    `--pair`(M5t-c §4.6)는 ⓪ scrypt → ① 쓸 파일 → ② 코드 형식 → ③ 교환 → ④ 응답 검사 →
+    ⑤ 쓰기 → ⑥ 주소 확인 순서다. ⑥ 이 통과하지 못하면 파일은 둔 채 종료 1 이다."""
     plan: Plan | None = None
+    # ⓪ 맨 앞: 코드를 묻기 전에, 파일 검사보다도 먼저(F69)
+    pairing = bool(getattr(args, "pair", False))
+    if pairing and not cpair.scrypt_available():  # mutcheck: setup-scrypt-missing-crashes
+        _say(world, f"rcm: {PAIR_NO_SCRYPT}")
+        return EXIT_USAGE
     try:
         plan = _plan(args, world)
-        _check_free(args, plan)
+        _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
+        _check_free(args, plan)  # ① 교환 전에 — 있는 파일은 `--force` 없이 거절
+        if plan.pair is not None:
+            plan.pair.replaced = plan.config.exists()
+            _pair_exchange(plan, world)  # ② ③ ④
         _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
-        _write(plan)
+        _write(plan)  # ⑤
+        if plan.pair is not None:
+            plan.pair.written = True
     except SetupUsage as e:
         _say(world, f"rcm: {e}")
         return EXIT_USAGE
     except SetupFailed as e:
-        _say(world, f"rcm: {e}")
+        _say(world, f"rcm: {e}{_issued_tail(plan)}")
         return EXIT_FAILED
     except KeyboardInterrupt:
         _say(world, f"\nrcm: interrupted — {_after(plan, False)}")
@@ -1546,15 +2001,25 @@ def run(args: argparse.Namespace, world: World) -> int:
             f"rcm: setup stopped on an unexpected error ({_one_line(e)}) — {_after(plan, False)}",
         )
         return EXIT_FAILED
+    done = EXIT_OK
+    if plan.pair is not None:
+        try:
+            plan.pair.problem = _address_check(plan, world)  # ⑥
+        except KeyboardInterrupt:
+            plan.pair.problem = f"saved {plan.config}, but the address check was interrupted"
+        except Exception as e:  # noqa: BLE001 — 파일은 이미 썼다
+            plan.pair.problem = f"saved {plan.config}, but the address check failed: {_one_line(e)}"
+        if plan.pair.problem is not None:
+            done = EXIT_FAILED
     try:
         _report(plan, world)
     except KeyboardInterrupt:  # 파일은 이미 다 썼다 — 설정을 썼으면 0 이다(P3 3라운드 v2-2)
         _say(world, f"\nrcm: files written; report interrupted — {_after(plan, True)}")
-        return EXIT_OK
+        return done
     except Exception as e:  # noqa: BLE001 — 파일은 이미 다 썼다
         _say(world, f"rcm: files written; the report failed: {_one_line(e)}")
-        return EXIT_OK
-    return EXIT_OK
+        return done
+    return done
 
 
 #: 인자 없는 `rcm` 이 설정 없는 터미널에서 묻는 말(결정 240)

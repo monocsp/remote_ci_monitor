@@ -31,14 +31,17 @@ of a key bumps that number and is listed here.
   on a refusal the coordinator proved, and retries any other refused registration in the process
   instead of exit 2. `rcm worker --check` gains the `server identity` and `worker state` rows,
   `rcm check` the `server identity` row of a paired client, and `rcm init worker` says to pair
-  first. `rcm doctor` no longer asks about a server found for an unpaired `auto` worker or a
-  client with a token: it reports the config as a problem (exit 1). For a paired machine it
-  checks the server the same way, and `--json` gains a `pairing` object and a `pairing` row
-  (`hashlib.scrypt`). A paired client that has already sent something (`rcm wait`,
-  `rcm top --watch`) stops with exit 3 when the server cannot prove itself, instead of
-  reconnecting. `rcm worker`, `rcm worker --check` and `rcm doctor --role worker` send the
-  worker's `pool` to `GET /worker/spec`, so a worker that has not registered yet is measured
-  against its own pool's presets. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
+  first. This replaces the question 0.11.0 added to `rcm worker --check` for a server found on
+  the network ([#268](https://github.com/monocsp/remote_ci_monitor/pull/268)): an unpaired `auto`
+  worker stops before it looks, and a paired one asks nobody, since the server's proof stands in
+  for the yes; neither waits for a terminal or exits 3 for it. `rcm doctor` no longer asks about
+  a server found for an unpaired `auto` worker or a client with a token: it reports the config as
+  a problem (exit 1). For a paired machine it checks the server the same way, and `--json` gains
+  a `pairing` object and a `pairing` row (`hashlib.scrypt`). A paired client that has already
+  sent something (`rcm wait`, `rcm top --watch`) stops with exit 3 when the server cannot prove
+  itself, instead of reconnecting. `rcm worker`, `rcm worker --check` and
+  `rcm doctor --role worker` send the worker's `pool` to `GET /worker/spec`, so a worker that has
+  not registered yet is measured against its own pool's presets. See [a paired machine checks the server](docs/configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token).
   ([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))
 
 ### Changed
@@ -62,7 +65,9 @@ of a key bumps that number and is listed here.
   machine checks the server with `POST /pair/hello` before it sends its token. The answers that
   refuse a paired token (401, `403 pair_proof_required`, `pair_proof_invalid` `bad_mac`,
   `409 pool_mismatch`, `session_fenced`, `protocol_required`) carry `pair_reject_mac` when the
-  request sent `X-RCM-Pair-Nonce`. The `rcm pair` and `rcm setup --pair` commands come later.
+  request sent `X-RCM-Pair-Nonce`. `rcm pair` and `rcm setup --pair` (below) use these routes;
+  backing up the key, resetting the identity, Docker and proxies are in
+  [pairing and the server's identity](docs/operating.md#pairing-and-the-servers-identity).
   ([#293](https://github.com/monocsp/remote_ci_monitor/pull/293))
 - Test harness (contributors): `python tools/worker_golden.py --record` records what the Python
   worker sends and writes on disk in eleven scenarios into `tests/golden/worker/`, and
@@ -83,6 +88,37 @@ of a key bumps that number and is listed here.
   `rust/rcmw/Cargo.toml`, `rust/Cargo.lock`); a test fails when they differ. The test run's
   summary shows the Rust build times, the binary size and the cargo test count.
   ([#297](https://github.com/monocsp/remote_ci_monitor/pull/297))
+- **`rcm pair --worker` and `rcm pair --client`.** On the coordinator, with an admin token, opens
+  a pairing window (`--pool`, `--name`, `--replace`, `--ttl` 1–60 minutes) and prints the
+  one-time code, the URLs the other machine can use, the expiry and the presets that reach the
+  pool, then waits for the code to be used: exit 0 with who paired from where, 1 when the window
+  closed unused or the server refused to open it, 2 for usage, missing admin rights or a server
+  without pairing, 3 when the result is unknown (the server restarted, or stayed unreachable
+  until 30 seconds after the expiry), 130 on Ctrl-C, SIGTERM or SIGHUP (a closed terminal),
+  which cancels that window only. When its output closes (`rcm pair --worker | head -1`) it
+  cancels that window too and exits 1, or exits 0 when the code was already used.
+  `rcm pair --cancel --worker` closes the open window. It never opens the database, and it warns
+  when the code and the admin token, or the token the other machine will get, cross the network
+  in plain text.
+  ([#299](https://github.com/monocsp/remote_ci_monitor/pull/299))
+- **`rcm setup --role worker --pair` and `rcm setup --role client --pair`.** Pairs this machine
+  with the window `rcm pair` opened: it reads the code at a prompt that does not echo it (or as
+  one line on stdin, never as a flag), refuses a code of the wrong shape before sending anything
+  (exit 2), sends a proof made from the code, and writes `worker.toml` or `client.toml` (mode 600,
+  with the token, `pair_secret`, and for a worker the window's pool and the token's name) only
+  after the answer proves the server knows the code. It then says hello to that URL once; when
+  the address does not pass, the file stays and it exits 1. Every other refusal saves nothing and
+  exits 1 with what to do, and an old coordinator without pairing is told apart from a wrong code.
+  A config path that is a symbolic link is refused before the code is read (pass the link's
+  target as `--config`), so the link never turns into a plain file that hides the old token.
+  A Python without `hashlib.scrypt` stops before it asks for the code (exit 2). See
+  [Second build machine](docs/configuration.md#second-build-machine-remote-worker).
+  ([#299](https://github.com/monocsp/remote_ci_monitor/pull/299))
+- **`rcm token list` shows `pool` and `paired from`** after its four columns: the pool a paired
+  worker token is bound to and the host and address it paired from (`—` for other tokens).
+  `rcm setup` for a coordinator now prints `rcm pair --worker` first, and the worker token command
+  as the way without pairing.
+  ([#299](https://github.com/monocsp/remote_ci_monitor/pull/299))
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
   Rust worker will run jobs with: the job runner (a fresh environment built like the Python
   runner's, a new session and process group, an empty signal mask, no inherited descriptors,

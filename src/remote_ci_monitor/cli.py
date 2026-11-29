@@ -25,9 +25,11 @@ if sys.platform == "win32":
     raise SystemExit(2)
 
 import argparse
+import contextlib
 import dataclasses
 import hashlib
 import importlib.resources
+import ipaddress
 import json
 import math
 import os
@@ -43,7 +45,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.parse
 import zipfile
 from collections.abc import Mapping
@@ -80,6 +84,7 @@ from remote_ci_monitor.config import (
 )
 from remote_ci_monitor.core import artifacts as art_core
 from remote_ci_monitor.core import doctor as doctor_core
+from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import shelf as shelf_rules
 from remote_ci_monitor.core.artifacts import BundleFile
 from remote_ci_monitor.core.gitref import validate_ref
@@ -5560,10 +5565,17 @@ def cmd_token(args: argparse.Namespace) -> int:
                 _info("on the worker machine: RCM_WORKER_TOKEN=<token above> rcm worker --check")
             return 0
         if args.token_command == "list":
-            print(f"{'name':<24} {'kind':<7} {'created':<11} revoked")
+            # 앞 네 열의 자리 · 문구는 그대로이고 `pool` · `paired from` 이 뒤에 붙는다(PI27)
+            print(
+                f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} paired from"
+            )
             for t in store.list_tokens():
                 revoked = f"{t.revoked_at:%Y-%m-%d}" if t.revoked_at else "—"
-                print(f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked}")
+                pool = _pair_text(t.pool, 64) or "—"
+                print(
+                    f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked:<11} {pool:<16} "
+                    f"{_paired_from(t)}"
+                )
             return 0
         if args.token_command == "revoke":
             if store.revoke_token(args.name, now):
@@ -5576,6 +5588,548 @@ def cmd_token(args: argparse.Namespace) -> int:
     finally:
         store.close()
     return USAGE_EXIT
+
+
+# ── rcm pair (M5t-c §4.4 · §4.6, PR4) ───────────────────────────────────────
+#
+# 코디네이터에서 짝짓기 창을 연다. admin 토큰으로 `POST /pair` 를 보내고, 코드를 stdout 에 한 번
+# 찍고, 2초마다 `GET /pair` 로 자기 창(`id`)을 기다린다. DB 를 열지 않는다 — HTTP 로만(T11). 코드 ·
+# 토큰은 그 밖의 어디에도 찍지 않는다(PI17).
+
+#: 창 수명의 상한(분) — 서버와 같다(§4.4 「수명」)
+PAIR_TTL_MAX = 60
+#: `--ttl` 을 주지 않은 창의 수명(분) — 서버의 기본과 같다(§4.4 「수명」)
+PAIR_TTL_DEFAULT = 10
+#: 기다리는 동안 `GET /pair` 의 간격(초)
+PAIR_POLL_SECONDS = 2.0
+#: 서버를 잃었을 때 만료 뒤에도 더 기다리는 시간(초) — 그때까지 한 번도 닿지 못하면 종료 3
+PAIR_LOST_GRACE_SECONDS = 30.0
+#: Ctrl-C 의 취소 요청 하나의 시한(초)
+PAIR_CANCEL_TIMEOUT_SECONDS = 5.0
+#: 기다리는 루프의 잠과 단조 시계 — 시험이 가짜 시계로 바꾼다(진짜 잠 없이)
+_pair_sleep = time.sleep
+_pair_mono = time.monotonic
+
+PAIR_NEEDS_ADMIN = "pairing needs an admin token: rcm token add <name> --admin on the server"
+PAIR_RESTARTED = (
+    "the server restarted — whether the window was used is unknown; check rcm token list"
+)
+PAIR_ADMIN_PLAINTEXT = (
+    "the pairing code and the admin token cross this network in plain text — run rcm pair on "
+    "the coordinator or over Tailscale"
+)
+PAIR_SECRET_PLAINTEXT = (
+    "the token and the pairing secret cross this network in plain text — prefer the server's "
+    "Tailscale address"
+)
+PAIR_NAME_URL = "a name URL cannot stop a relay on this network — use an IP or Tailscale address"
+#: Tailscale 의 CGNAT 대역(§4.4 「평문 경고」)
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _pair_host_kind(url: str) -> str:
+    """URL 호스트의 갈래 — `tls`(https, 평문이 아니다) · `loopback` · `tailscale` · `ip` ·
+    `name`."""
+    try:
+        parts = urllib.parse.urlsplit(url if "://" in url else "http://" + url)
+        host = (parts.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return "name"
+    if parts.scheme.lower() == "https":
+        return "tls"
+    if host == "localhost" or host.endswith(".localhost"):
+        return "loopback"
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return "name"
+    mapped = getattr(ip, "ipv4_mapped", None)
+    ip = mapped or ip
+    if ip.is_loopback:
+        return "loopback"
+    if ip.version == 4 and ip in _TAILSCALE_NET:
+        return "tailscale"
+    return "ip"
+
+
+def pair_admin_warning(url: str) -> str | None:
+    """`rcm pair` 를 코디네이터 밖에서 쳤나 — 그러면 201 의 코드와 admin 토큰이 평문 망을 지난다
+    (§4.4 「코드 노출」, V2-7). 서버 URL 의 호스트가 루프백도 Tailscale 대역도 아니면 경고 문장."""
+    if _pair_host_kind(url) in ("ip", "name"):  # mutcheck: pair-other-machine-no-warning
+        return PAIR_ADMIN_PLAINTEXT
+    return None
+
+
+def pair_url_warnings(urls: list[str]) -> list[str]:
+    """머신이 교환에 쓸 URL 의 경고(§4.4 「평문 경고」) — 토큰과 `pair_secret` 이 평문으로 지나는
+    URL 이 하나라도 있으면 평문 경고, 이름 URL 이 있으면 중계 경고. 경고마다 한 줄이다.
+    `rcm setup --pair` 도 받은 URL 하나로 같은 함수를 부른다."""
+    kinds = {_pair_host_kind(u) for u in urls}
+    out: list[str] = []
+    if kinds & {"ip", "name"}:
+        out.append(PAIR_SECRET_PLAINTEXT)
+    if "name" in kinds:
+        out.append(PAIR_NAME_URL)
+    return out
+
+
+def _paired_from(t: Any) -> str:
+    """`rcm token list` 의 `paired from` 칸 — `<정리한 host> @ <주소>`, 짝짓지 않은 토큰은 「—」
+    (§4.6). host 는 교환 때 이미 정리해 저장한 값이고, 찍기 전에 제어문자를 한 번 더 걷는다."""
+    host = _pair_text(t.paired_host, 64) or "—"
+    addr = _pair_text(t.paired_addr, 64)
+    if addr:
+        return f"{host} @ {addr}"
+    return host
+
+
+def _pair_text(value: Any, limit: int = 200) -> str:
+    """서버가 준 글자 — 찍기 전에 제어문자를 걷는다(TD32)."""
+    return doctor_core.clean_text(value, limit)
+
+
+def _pair_when(text: Any) -> str:
+    """서버의 UTC ISO 시각 → 이 머신의 로컬 시각. 못 읽으면 정리한 원문."""
+    try:
+        at = parse_iso(text) if isinstance(text, str) else None
+    except ValueError:
+        at = None
+    if at is None:
+        return _pair_text(text, 40) or "—"
+    return f"{at.astimezone():%Y-%m-%d %H:%M:%S}"
+
+
+def _pair_minutes(start: Any, end: Any) -> int | None:
+    """두 서버 시각 사이의 분(반올림). 이 머신의 시계를 쓰지 않는다 — 어긋나 있을 수 있다."""
+    try:
+        a = parse_iso(start) if isinstance(start, str) else None
+        b = parse_iso(end) if isinstance(end, str) else None
+    except ValueError:
+        return None
+    if a is None or b is None:
+        return None
+    return max(0, round((b - a).total_seconds() / 60))
+
+
+def _pair_kind(args: argparse.Namespace) -> str:
+    """`--worker` · `--client` 가운데 정확히 하나 — 아니면 사용법 오류(종료 2)."""
+    if args.worker == args.client:
+        raise SystemExit(_usage("give --worker or --client (one of them)"))
+    return "worker" if args.worker else "client"
+
+
+def _pair_ttl(text: str | None) -> int | None:
+    if text is None:
+        return None
+    if not re.fullmatch(r"[0-9]{1,3}", text.strip()) or not 1 <= int(text) <= PAIR_TTL_MAX:
+        raise SystemExit(
+            _usage(f"--ttl must be a whole number of minutes from 1 to {PAIR_TTL_MAX}")
+        )
+    return int(text)
+
+
+def _pair_server_says(e: ClientError) -> str:
+    return _pair_text(e.message, 300) or f"HTTP {e.status}"
+
+
+def _pair_may_be_open(ttl_minutes: int) -> str:
+    """`POST /pair` 의 결과를 모를 때의 꼬리 — 창이 열렸다면 그 수명 안에 스스로 닫힌다. 서버의
+    `expires_at` 을 받지 못했으므로 수명(분)으로 말한다."""
+    return f"a window may have opened; it closes by itself within {ttl_minutes} min"
+
+
+def _pair_not_json(client: Client, what: str) -> str:
+    """2xx 인데 본문이 JSON 이 아닌 답(틀린 포트의 HTML · 프록시)의 문장 머리."""
+    return f"the server at {client.server} answered {what}with something that is not JSON"
+
+
+def _pair_not_sent(e: ClientError) -> bool:
+    """`ClientError` 가 요청을 보내기 전의 실패인가 — 연결 거부 · 이름 풀이 실패 · 갈 길 없음 ·
+    TLS 악수 실패, 그리고 토큰을 싣기 전의 hello 실패. 모르면 거짓이다(보냈을 수 있다고 말하는
+    쪽이 안전하다). 분류는 `rcm setup --pair` 의 교환과 같은 함수다."""
+    from remote_ci_monitor.client import PairUnverified
+
+    if isinstance(e, PairUnverified):
+        return True
+    cause = e.__cause__
+    if cause is None:
+        return False
+    # urllib 이 감싼 오류만 `.reason` 을 푼다 — `ssl.SSLError` 의 `.reason` 은 글자다(P3 2라운드)
+    reason = cause.reason if isinstance(cause, urllib.error.URLError) else cause
+    return setup_cmd._before_send(reason)
+
+
+def _pair_refused(
+    client: Client,
+    kind: str,
+    args: argparse.Namespace,
+    e: ClientError,
+    *,
+    may_open: str | None = None,
+) -> int:
+    """`POST /pair` 이 창을 열지 않았다(§4.6 `rcm pair` 의 종료 코드). 1 은 서버가 열기를 거절한
+    것(창이 이미 열림 · 닿을 수 없는 bind · 이름이 있음), 2 는 사용법 · 권한 · 옛 서버 · 501, 3 은
+    결과를 모르는 것(닿지 못함 · 5xx)이다. `may_open` 은 창을 여는 요청일 때의 꼬리 — 보낸 뒤의
+    5xx · 시간 초과 · 끊김이면 창이 열렸을 수 있다고 그 꼬리로 말한다(P3 1라운드 5)."""
+    paired = _pair_client_fail(e, after_send=False)  # 창 열기 전의 J2 · J3 은 2
+    if paired is not None:
+        return paired
+    code = e.body.get("code") if isinstance(e.body, dict) else None
+    if e.status in (404, 405) and code is None:
+        # 짝짓기를 모르는 옛 서버 — 경로 힌트의 404 · 메서드의 405(PI47 d). 창은 없다
+        return _usage(  # mutcheck: pair-old-server-exit-1
+            f"the server at {client.server} does not support pairing — upgrade rcm on "
+            "the coordinator"
+        )
+    if e.status == 409 and code == "pair_window_open":
+        until = e.body.get("expires_at")
+        left = ""
+        try:
+            end = parse_iso(until) if isinstance(until, str) else None
+        except ValueError:
+            end = None
+        if end is not None:
+            mins = max(0, math.ceil((end - datetime.now(UTC)).total_seconds() / 60))
+            left = f" ({mins} min left)"
+        _err(
+            f"a {kind} pairing window is already open until {_pair_when(until)}{left}"
+            f" — close it with rcm pair --cancel --{kind}"
+        )
+        return 1
+    if e.status == 409 and code == "name_taken":
+        name = _pair_text(e.body.get("name") or args.name, 64)
+        _err(
+            f"the coordinator already has a token named '{name}' — pick another --name, "
+            f"or add --replace to give that name to the new {kind}"
+        )
+        return 1
+    if e.status == 409:
+        _err(_pair_server_says(e))
+        return 1
+    if e.status == 403:
+        return _usage(f"{_pair_server_says(e)} — {PAIR_NEEDS_ADMIN}")
+    if 400 <= e.status < 500 or (e.status == 501 and code == "pair_unsupported"):
+        return _usage(_pair_server_says(e))
+    # 보낸 뒤의 실패 — 창이 열렸을 수 있다(5xx 는 서버가 받은 것이다)
+    tail = ""
+    if may_open and (e.status or not _pair_not_sent(e)):
+        tail = f" — {may_open}"  # mutcheck: pair-post-failure-no-window-hint
+    if e.status:
+        _err(f"the server answered {e.status}: {_pair_server_says(e)}{tail}")
+        return EXIT_UNKNOWN
+    if tail:
+        _err(f"pair: {_pair_text(e.message, 300)}{tail}")
+        return EXIT_UNKNOWN
+    return _client_fail(client, "pair", e)
+
+
+def _pair_opened(doc: dict[str, Any], kind: str) -> None:
+    """창을 연 화면(§4.6 · PI25 a): 코드 · URL · 만료 시각 · kind · 풀 · 이름 · 갈 프리셋 수.
+    코드는 이 화면에만 있다. 경고는 stderr 다."""
+    code = doc.get("code")
+    shown = code if isinstance(code, str) and re.fullmatch(r"[A-Z2-7]{5}-[A-Z2-7]{5}", code) else ""
+    print(f"pairing code: {shown or _pair_text(code, 20)}")
+    what = [f"kind: {kind}"]
+    if kind == "worker":
+        what.append(f"pool: {_pair_text(doc.get('pool'), 64) or 'default'}")
+    name = _pair_text(doc.get("name"), 64)
+    what.append(f"name: {name}" if name else f"name: from the {kind}'s host name")
+    if kind == "worker":
+        count = doc.get("presets_count")
+        shown_count = count if isinstance(count, int) and not isinstance(count, bool) else "?"
+        what.append(f"presets that can go there: {shown_count}")
+    print(" · ".join(what))
+    urls = [u for u in doc.get("urls") or [] if isinstance(u, str)]
+    for i, url in enumerate(urls):
+        lead = f"on the {kind}:" if i == 0 else "      or:"
+        print(f"{lead} rcm setup --role {kind} --pair --server {_pair_text(url, 300)}")
+    minutes = _pair_minutes(doc.get("opened_at"), doc.get("expires_at"))
+    left = f" (in {minutes} min)" if minutes is not None else ""
+    print(f"expires: {_pair_when(doc.get('expires_at'))} local time{left}", flush=True)
+    for w in doc.get("warnings") or []:
+        _err(f"warning: {_pair_text(w)}")
+    for line in pair_url_warnings(urls):
+        _err(f"warning: {line}")
+    if name and doc.get("replace") is True:
+        _info(f"--replace: when the code is used, the old token of '{name}' stops working")
+
+
+def _pair_done(win: dict[str, Any], kind: str, *, replaced: bool) -> int:
+    """창이 쓰였다 — 완료 줄(PI25 b). 값은 서버가 정리한 것을 한 번 더 정리한다(PI12).
+    `--replace` 였으면 옛 토큰이 지금부터 401 이라고 말한다(§9 「--replace」)."""
+    p = win.get("paired") if isinstance(win.get("paired"), dict) else {}
+    name = _pair_text(p.get("name"), 64) or "—"
+    parts = [f"paired: {_pair_text(p.get('kind'), 10) or kind} '{name}'"]
+    if (p.get("kind") or kind) == "worker":
+        parts.append(f"pool {_pair_text(p.get('pool'), 64) or 'default'}")
+    parts.append(f"host {_pair_text(p.get('host_name'), 64) or '—'}")
+    parts.append(f"from {_pair_text(p.get('addr'), 64) or '—'}")
+    parts.append(f"at {_pair_when(p.get('at'))} local time")
+    print(" · ".join(parts))
+    if replaced:
+        print(f"replaced: the old token of '{name}' stops working now")
+    print(
+        f"next: rcm machines shows it once its service runs · not the machine you meant: "
+        f"rcm token revoke {name}",
+        flush=True,
+    )
+    return 0
+
+
+def _pair_closed(win: dict[str, Any], kind: str) -> int:
+    """창이 쓰이지 않고 닫혔다 — 종료 1(§4.6)."""
+    reason = win.get("reason")
+    when = _pair_when(win.get("closed_at") or win.get("expires_at"))
+    if reason == "too_many_wrong_codes":
+        # 서버 로그와 같은 문장(§4.4 「실패 세기」)
+        _err(
+            f"pair: {kind} window closed after {cpair.PAIR_WRONG_CODE_LIMIT} wrong codes — open a "
+            "new one with rcm pair"
+        )
+    elif reason == "expired":
+        _err(f"the pairing window expired at {when} without being used")
+    elif reason == "cancelled":
+        _err(f"the pairing window was cancelled at {when} (rcm pair --cancel)")
+    elif reason == "pair_failed":
+        _err("the coordinator could not store the token and closed the window — open a new one")
+    else:
+        _err(f"the pairing window closed at {when} ({_pair_text(reason, 40) or '—'})")
+    return 1
+
+
+def _pair_cancel_own(client: Client, kind: str, wid: str) -> str:
+    """자기 창(`id`)의 취소를 한 번 보낸다(§4.6, 312 · V2-9) — 남이 연 새 창은 닫지 않는다.
+    `closed`(닫음) · `gone`(이미 열려 있지 않음 — 쓰였을 수 있다) · `unknown`(닫혔는지 모름)."""
+    body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id
+    try:
+        client.post_json("/pair/cancel", body, timeout=PAIR_CANCEL_TIMEOUT_SECONDS)
+    except (KeyboardInterrupt, ValueError, RecursionError):  # mutcheck: pair-cancel-not-json
+        # 두 번째 Ctrl-C(또는 신호), 또는 JSON 이 아닌 2xx — 닫혔는지 모른다
+        return "unknown"
+    except ClientError as e:
+        code = e.body.get("code") if isinstance(e.body, dict) else None
+        if e.status == 404 and code == "no_open_window":
+            return "gone"
+        return "unknown"
+    return "closed"
+
+
+def _pair_say(msg: str) -> None:
+    """끝내는 길의 한 줄 — stderr 도 닫혔거나(`2>&1 | head`) 터미널이 사라졌으면(SIGHUP 뒤 EIO)
+    조용히 넘어간다. 종료 코드가 남는다."""
+    try:
+        _err(msg)
+    except (OSError, ValueError):
+        pass
+
+
+def _pair_cancel_line(state: str, expires_at: Any) -> str:
+    if state == "closed":
+        return "closed the pairing window"
+    if state == "gone":
+        return "the window was no longer open (it may have been used: check rcm token list)"
+    return f"could not cancel — the window closes at {_pair_when(expires_at)}"
+
+
+def _pair_interrupted(client: Client, kind: str, wid: str, expires_at: Any) -> int:
+    """Ctrl-C · SIGTERM · SIGHUP — 자기 창의 취소를 한 번 시도하고 130."""
+    state = _pair_cancel_own(client, kind, wid)
+    _pair_say(f"interrupted — {_pair_cancel_line(state, expires_at)}")
+    return 130
+
+
+def _pair_stdout_closed(
+    client: Client, kind: str, wid: str, expires_at: Any, used: str | None
+) -> int:
+    """stdout 이 닫혔다(`rcm pair --worker | head -1`, P5 G4). 창이 이미 쓰였으면(`used` 는 그
+    이름) 짝짓기는 끝났다 — 취소하지 않고 0. 아니면 자기 창을 취소한다: 닫았으면 1(창이 쓰이지
+    않고 닫힘), 아니면 3(결과를 모름). 인터프리터가 끝날 때 남은 버퍼를 또 쓰다 종료 코드를
+    120 으로 바꾸지 않게 stdout 을 /dev/null 로 돌린다."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+    if used is not None:
+        _pair_say(f"stdout was closed — the window was used: rcm token list shows '{used}'")
+        return 0
+    state = _pair_cancel_own(client, kind, wid)
+    _pair_say(f"stdout was closed — {_pair_cancel_line(state, expires_at)}")
+    return 1 if state == "closed" else EXIT_UNKNOWN
+
+
+@contextlib.contextmanager
+def _pair_signals() -> Any:
+    """기다리는 `rcm pair` 가 SIGTERM(`kill` · 서비스 관리자) · SIGHUP(터미널 닫힘)으로 끝나도
+    Ctrl-C 와 같은 길로 자기 창을 닫는다(P5 G4) — 두 신호를 KeyboardInterrupt 로 바꾼다. 처리기는
+    이 블록 안에서만이고 끝나면 원래 것으로 돌린다. 무시하게 띄운 신호(`nohup`)는 그대로 두고,
+    메인 스레드가 아니면 아무것도 바꾸지 않는다."""
+
+    def as_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt  # mutcheck: pair-signal-not-cancelled
+
+    saved: list[tuple[int, Any]] = []
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name, None)
+            if sig is None or signal.getsignal(sig) is signal.SIG_IGN:
+                continue
+            try:
+                saved.append((sig, signal.signal(sig, as_interrupt)))
+            except (OSError, ValueError):
+                pass
+    try:
+        yield
+    finally:
+        for sig, old in saved:
+            signal.signal(sig, old)
+
+
+def _pair_wait(client: Client, kind: str, doc: dict[str, Any]) -> int:
+    """창을 연 화면을 찍고, 자기 창이 쓰이거나 닫힐 때까지 `GET /pair` 를 2초마다(§4.6). 화면을
+    찍는 사이의 Ctrl-C 도 같은 처리 안이다 — 자기 창 id 로 취소한다(P3 1라운드 2).
+
+    결과를 모르는 자리는 3 이다 — 다시 닿았는데 그 `id` 가 목록에 없으면(서버가 재시작했다),
+    만료 + 30초까지 쓰였다거나 닫혔다는 답을 받지 못하면(닿지 못함이든, 읽을 수 없는 200 이든 —
+    P3 1라운드 4), JSON 이 아닌 2xx 를 받으면(P3 1라운드 1). 창은 메모리에만 있으므로 재시작
+    뒤에는 쓰였는지 증명할 영속 상태가 없다(312)."""
+    wid = doc["id"]
+    expires = doc.get("expires_at")
+    ttl = _pair_minutes(doc.get("opened_at"), expires)
+    seconds = (ttl if ttl is not None else PAIR_TTL_MAX) * 60
+    # 이 머신의 벽시계가 아니라 서버가 준 수명을 단조 시계로 잰다 — 시계가 어긋나도 같다
+    deadline = _pair_mono() + seconds + PAIR_LOST_GRACE_SECONDS
+    unless = f"the window closed at {_pair_when(expires)} unless it was used; check rcm token list"
+    used: str | None = None
+    try:
+        _pair_opened(doc, kind)  # mutcheck: pair-opened-outside-ctrl-c
+        _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")
+        while True:
+            _pair_sleep(PAIR_POLL_SECONDS)
+            lost = False
+            try:
+                listing = client.get_json("/pair")
+            except ClientError as e:
+                paired = _pair_client_fail(e)  # 기다리는 중의 J2 · J3 은 3(V1-4)
+                if paired is not None:
+                    return paired
+                if e.status and e.status < 500:
+                    _err(f"{_pair_server_says(e)} — {PAIR_AFTER_SEND}")
+                    return EXIT_UNKNOWN
+                lost, listing = True, None
+            except (ValueError, RecursionError):  # mutcheck: pair-wait-not-json-escapes
+                _err(
+                    f"{_pair_not_json(client, 'GET /pair ')} — the window closes at "
+                    f"{_pair_when(expires)} unless it was used; check rcm token list"
+                )
+                return EXIT_UNKNOWN
+            rows = listing.get("windows") if isinstance(listing, dict) else None
+            if isinstance(rows, list):
+                win = next((w for w in rows if isinstance(w, dict) and w.get("id") == wid), None)
+                if win is None:
+                    _err(PAIR_RESTARTED)
+                    return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused
+                state = win.get("state")
+                if state == "used":
+                    p = win.get("paired") if isinstance(win.get("paired"), dict) else {}
+                    used = _pair_text(p.get("name"), 64) or "—"
+                    return _pair_done(win, kind, replaced=doc.get("replace") is True)
+                if state == "closed":
+                    return _pair_closed(win, kind)
+            # 아직 결과가 없다(열림 · 모르는 상태 · 읽을 수 없는 답 · 닿지 못함). 기한은 회마다
+            # 본다
+            if _pair_mono() >= deadline:  # mutcheck: pair-wait-deadline-every-round
+                if lost:
+                    _err(f"lost the server while waiting — {unless}")
+                else:
+                    _err(f"no answer said whether the window was used — {unless}")
+                return EXIT_UNKNOWN
+    except KeyboardInterrupt:
+        return _pair_interrupted(client, kind, wid, expires)
+    except BrokenPipeError:  # mutcheck: pair-stdout-closed-escapes
+        return _pair_stdout_closed(client, kind, wid, expires, used)
+
+
+def _pair_cancel_only(client: Client, kind: str) -> int:
+    """`rcm pair --cancel --<kind>` — 그 kind 의 열린 창을 닫는다. 0 닫음 · 1 열린 창 없음 ·
+    2 사용법."""
+    try:
+        client.post_json("/pair/cancel", {"kind": kind})
+    except ClientError as e:
+        code = e.body.get("code") if isinstance(e.body, dict) else None
+        if e.status == 404 and code == "no_open_window":
+            _err(f"no open {kind} pairing window")
+            return 1
+        return _pair_refused(client, kind, argparse.Namespace(name=None), e)
+    except (ValueError, RecursionError):
+        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다(사용법, P3 1라운드 1)
+        return _usage(f"{_pair_not_json(client, '')} — is it the rcm server's URL?")
+    _info(f"closed the {kind} pairing window")
+    return 0
+
+
+def cmd_pair(args: argparse.Namespace) -> int:
+    """`rcm pair --worker|--client` — 짝짓기 창을 열고 기다린다(§4.6 `rcm pair`).
+
+    종료 코드: 0 짝지어짐 · 1 창이 쓰이지 않고 닫힘, 또는 서버가 열기를 거절(409) · 2 사용법 ·
+    권한 · 옛 서버 · 501 · 3 결과를 모름 · 130 Ctrl-C."""
+    kind = _pair_kind(args)
+    if args.cancel:
+        if args.pool or args.name or args.replace or args.ttl is not None:
+            return _usage("--cancel takes only --worker or --client")
+    else:
+        ttl = _pair_ttl(args.ttl)
+        if args.replace and not args.name:
+            return _usage("--replace needs --name (the token to hand to the new machine)")
+        if args.pool is not None and kind == "client":
+            return _usage("--pool is for --worker windows (a client has no pool)")
+        for flag, value in (("--pool", args.pool), ("--name", args.name)):
+            if value is not None and not _WORKER_NAME_RE.match(value):
+                return _usage(f"{flag} must be letters, digits, '.', '_' or '-'")
+    client = _client(args, need_token=False)
+    if not client.token:
+        return _usage(PAIR_NEEDS_ADMIN)
+    warning = pair_admin_warning(client.server)
+    if warning:
+        _err(f"warning: {warning}")
+    if args.cancel:
+        return _pair_cancel_only(client, kind)
+    body: dict[str, Any] = {"kind": kind}
+    if args.pool is not None:
+        body["pool"] = args.pool
+    if args.name is not None:
+        body["name"] = args.name
+    if args.replace:
+        body["replace"] = True
+    if ttl is not None:
+        body["ttl_minutes"] = ttl
+    may_open = _pair_may_be_open(ttl if ttl is not None else PAIR_TTL_DEFAULT)
+    with _pair_signals():
+        return _pair_open(client, kind, args, body, may_open)
+
+
+def _pair_open(
+    client: Client, kind: str, args: argparse.Namespace, body: dict[str, Any], may_open: str
+) -> int:
+    """`POST /pair` 로 창을 열고 기다린다 — `_pair_signals` 안에서 돈다."""
+    try:
+        doc = client.post_json("/pair", body)
+    except ClientError as e:
+        return _pair_refused(client, kind, args, e, may_open=may_open)
+    except KeyboardInterrupt:
+        _err(f"interrupted — {may_open}")
+        return 130
+    except (ValueError, RecursionError):  # mutcheck: pair-post-not-json-escapes
+        # 2xx 인데 JSON 이 아니다(틀린 포트 · 프록시) — 창이 열렸는지 모른다(P3 1라운드 1)
+        _err(f"{_pair_not_json(client, '')} — {may_open}")
+        return EXIT_UNKNOWN
+    if not isinstance(doc, dict) or not isinstance(doc.get("id"), str):
+        _err("the server's answer has no window id — a window may be open; it closes by itself")
+        return EXIT_UNKNOWN
+    return _pair_wait(client, kind, doc)
 
 
 # ── 파서 ─────────────────────────────────────────────────────────────────────
@@ -6254,6 +6808,43 @@ def build_parser() -> argparse.ArgumentParser:
     revoke = tsub.add_parser("revoke", help="revoke a token")
     revoke.add_argument("name")
     token.set_defaults(func=cmd_token)
+
+    pair_cmd = sub.add_parser(
+        "pair",
+        help="open a pairing window on the coordinator and wait for its code to be used (admin)",
+        description=(
+            "Open a short pairing window on the coordinator and print a one-time code. On the "
+            "other machine, rcm setup --role worker --pair (or --role client --pair) turns the "
+            "code into a token without copying it by hand. Needs an admin token."
+        ),
+    )
+    pair_cmd.add_argument(
+        "--worker", action="store_true", help="a window for a worker machine (runs jobs)"
+    )
+    pair_cmd.add_argument(
+        "--client", action="store_true", help="a window for a client machine (submits jobs)"
+    )
+    pair_cmd.add_argument(
+        "--pool", metavar="P", help="the pool the worker's token is bound to (default: default)"
+    )
+    pair_cmd.add_argument(
+        "--name", metavar="N", help="the token name (default: from the other machine's host name)"
+    )
+    pair_cmd.add_argument(
+        "--replace",
+        action="store_true",
+        help="give --name to the new machine; the old token of that name stops working",
+    )
+    pair_cmd.add_argument(
+        "--ttl",
+        metavar="MINUTES",
+        help=f"how long the window stays open, 1–{PAIR_TTL_MAX} minutes (default 10)",
+    )
+    pair_cmd.add_argument(
+        "--cancel", action="store_true", help="close the open window of that kind and exit"
+    )
+    client_opts(pair_cmd)
+    pair_cmd.set_defaults(func=cmd_pair)
 
     disc = sub.add_parser("discover", help="find rcm servers on this network (mDNS)")
     disc.add_argument("--json", action="store_true", help="machine-readable list")

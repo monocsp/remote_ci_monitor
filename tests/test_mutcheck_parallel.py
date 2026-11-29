@@ -251,14 +251,20 @@ def test_a_timeout_also_kills_what_the_e2e_harness_started_in_its_own_session(
     """e2e 하네스는 서버 · 워커를 `start_new_session=True` 로 띄운다. 그 자식은 pytest 의 프로세스
     그룹을 벗어나 timeout 의 killpg 를 피했다(#245 격리 검증). 하네스가 남긴 pid 로 그것도
     죽인다."""
-    monkeypatch.setattr(mc, "PYTEST_TIMEOUT_SECONDS", 3)
     pidfile = tmp_path / "child.pid"
     script = SPAWNS_A_SESSION.format(
         tests=str(ROOT / "tests"), src=str(ROOT / "src"), pidfile=str(pidfile)
     )
     env = {**os.environ, mc.SESSION_PIDS_ENV: str(tmp_path / "sessions")}
     try:
-        assert mc._pytest([sys.executable, "-c", script], tmp_path, env) is None
+        # 하네스가 자식을 띄우기 전에 시한이 오면 볼 것이 없다 — 부하가 큰 빌드 머신에서는
+        # 파이썬 기동과 `test_e2e_worker` 들여오기만 3초를 넘었다(rcm-ci #4447 · #4448). 그때는
+        # 더 긴 시한으로 다시 한다. 자식을 띄운 뒤의 시한초과가 그 자식을 죽이는지만 본다.
+        for timeout in (3, 10, 30):
+            monkeypatch.setattr(mc, "PYTEST_TIMEOUT_SECONDS", timeout)
+            assert mc._pytest([sys.executable, "-c", script], tmp_path, env) is None
+            if pidfile.exists():
+                break
         pid = int(pidfile.read_text())
         deadline = time.monotonic() + 5
         while _alive(pid) and time.monotonic() < deadline:

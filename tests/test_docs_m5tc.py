@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = (ROOT / "PLAN.md").read_text()
 WORKPLAN = (ROOT / "docs" / "m5tc-workplan.md").read_text()
@@ -332,3 +334,465 @@ def test_pi24_changelog_announces_the_check_and_links_pr3():
     )
     # P3 1라운드 MED 5: 그 PR 의 링크(PR1 · PR2 의 항목처럼)
     assert "([#296](https://github.com/monocsp/remote_ci_monitor/pull/296))" in entry
+
+
+# ── PR4: rcm pair · rcm setup --pair · 처음 설정 문서(R21 · R23, PI42 d) ─────────
+
+README = (ROOT / "README.md").read_text()
+README_KO = (ROOT / "README.ko.md").read_text()
+SECOND_MACHINE = "Second build machine (remote worker)"
+
+
+def sh_blocks(text: str) -> list[str]:
+    return re.findall(r"```sh\n(.*?)```", text, re.S)
+
+
+def test_pi30_every_pr4_mutant_of_the_workplan_is_in_mutcheck():
+    spec = importlib.util.spec_from_file_location(
+        "mutcheck_m5tc4", ROOT / "scripts" / "mutcheck.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["mutcheck_m5tc4"] = mod
+    spec.loader.exec_module(mod)
+    by_name = {m.name: m for m in mod.MUTANTS}
+    wanted = pr_mutants_in_workplan("PR4")
+    assert len(wanted) == 10, sorted(wanted)
+    assert wanted <= set(by_name), sorted(wanted - set(by_name))
+    own = ("tests/test_cli_pair.py::", "tests/test_setup_pair.py::")
+    for name in wanted:  # 그 PR 의 시험(V1-7)
+        assert all(t.startswith(own) for t in by_name[name].tests), name
+
+
+def test_pi42_d_configuration_second_machine_pairs_first():
+    """PI42 (d): 「Second build machine」 의 첫 블록은 `rcm pair --worker` → `rcm setup --role
+    worker --pair` 순서이고, `rcm init worker` 는 미완성 틀로 소개한다."""
+    sec = section(CONFIGURATION, SECOND_MACHINE)
+    first = sh_blocks(sec)[0]
+    assert "rcm pair --worker" in first and "rcm setup --role worker --pair" in first, first
+    assert first.index("rcm pair --worker") < first.index("rcm setup --role worker --pair")
+    commands = [ln for ln in first.splitlines() if ln.startswith("rcm ")]
+    assert not any(ln.startswith(("rcm init worker", "rcm token add")) for ln in commands), first
+    body = flat(sec)
+    assert "the file is an unfinished template" in body
+    assert "comes in a later release" not in body  # 「Finding the server」 가 그 약속을 지웠다
+    assert "pair it with `rcm pair --worker` and `rcm setup --role worker --pair`" in body
+
+
+@pytest.mark.parametrize(
+    ("text", "unfinished"),
+    [(README, "unfinished template"), (README_KO, "미완성 틀")],
+    ids=["README", "README.ko"],
+)
+def test_pi42_d_readme_first_setup_pairs_another_machine_first(text, unfinished):
+    """README 의 「First run」 은 sh 블록 하나 · 40줄로 잠겨 있다(tests/test_docs_m5t.py). 두 번째
+    머신을 붙이는 처음 설정 블록은 「Build machine」 의 끝, 「A second machine」 단락에 있다."""
+    sec = section(text, "Build machine (3 commands)")
+    blocks = [b for b in sh_blocks(sec) if "rcm pair --worker" in b]
+    assert len(blocks) == 1, sec
+    assert blocks[0].index("rcm pair --worker") < blocks[0].index("rcm setup --role worker --pair")
+    assert "rcm init worker" in sec and unfinished in sec
+
+
+def test_r21_readme_session_machine_has_both_ways_and_no_never_api():
+    """R21: 토큰을 내주는 API(짝짓기 교환)가 생겼다 — 「there will not be one」 을 지우고 수동
+    토큰과 짝짓기 두 길을 적는다. 토큰을 든 짝짓지 않은 클라이언트는 URL 이 있어야 한다(A7)."""
+    for text in (README, README_KO):
+        sec = section(text, "Session machine (3 commands)")
+        assert "rcm pair --client" in sec and "rcm setup --role client --pair" in sec
+        assert "rcm token add" in sec
+    en = flat(section(README, "Session machine (3 commands)"))
+    assert "there will not be one" not in en and "no API that hands a token out" not in en
+    assert "A client that holds a token without pairing needs the server's URL" in en
+    ko = flat(section(README_KO, "Session machine (3 commands)"))
+    assert "앞으로도 두지 않는다" not in ko and "토큰을 내주는 API 는 없고" not in ko
+    assert "짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다" in ko
+
+
+def test_r23_configuration_client_example_says_auto_needs_pairing():
+    want = (
+        'server = "http://macmini.local:8787"   # or "auto" with a paired client '
+        "(rcm setup --role client --pair) — a token without pairing needs the URL"
+    )
+    assert want in CONFIGURATION
+    assert 'leave empty (or "auto") to find the server on this network' not in CONFIGURATION
+
+
+def test_pi43_configuration_quotes_the_sentences_setup_prints():
+    from remote_ci_monitor import setup
+
+    body = flat(section(CONFIGURATION, SECOND_MACHINE))
+    for words in (
+        setup.PAIR_CODE_SHAPE,
+        setup.PAIR_WRONG_OR_USED,
+        setup.PAIR_RESTART,
+        "answered but does not know this code — it is not the coordinator that showed it; "
+        "nothing was saved",
+        "does not support pairing — upgrade rcm on the coordinator (or check the URL)",
+        "no answer after the request was sent — a token may have been issued:",
+        "cannot reach <URL> — nothing was sent",
+        "set `public_url` on the coordinator, then run `rcm worker --check`",
+    ):
+        assert words in body, words
+    assert setup.PAIR_NO_ANSWER.startswith("no answer after the request was sent — a token may")
+
+
+def test_pr4_changelog_announces_setup_pair_and_the_token_list_columns():
+    unreleased = flat(CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0])
+    assert "**`rcm setup --role worker --pair` and `rcm setup --role client --pair`.**" in (
+        unreleased
+    )
+    assert "**`rcm token list` shows `pool` and `paired from`**" in unreleased
+    assert "docs/configuration.md#second-build-machine-remote-worker" in unreleased
+
+
+# ── PR5: 짝짓기 · 서버 신원 운영 문서(PI29 · PI51, R10 · R11 · R21~R23, §9 「운영 문서(PR5)」) ──
+
+OPERATING = (ROOT / "docs" / "operating.md").read_text()
+USAGE = (ROOT / "docs" / "usage.md").read_text()
+USAGE_KO = (ROOT / "docs" / "usage.ko.md").read_text()
+PAIR_OPS = "Pairing and the server's identity"
+PAIR_STATE_SRC = (ROOT / "src" / "remote_ci_monitor" / "pair_state.py").read_text()
+REMOTE_WORKER_SRC = (ROOT / "src" / "remote_ci_monitor" / "remote_worker.py").read_text()
+DOCTOR_SRC = (ROOT / "src" / "remote_ci_monitor" / "doctor.py").read_text()
+
+
+def joined_src(text: str) -> str:
+    """이어 붙인 문자열 조각을 하나로 읽는다(줄을 넘는 문장을 grep 하려고)."""
+    return re.sub(r'"\s*\n\s*f?"', "", text)
+
+
+def h2_section(text: str, heading: str) -> str:
+    """`## heading` 부터 다음 `## ` 앞까지(아래 `###` 는 포함)."""
+    m = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
+    assert m, f"no heading {heading!r}"
+    rest = text[m.end() :]
+    nxt = re.search(r"^## ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def numbered_section(text: str, n: int) -> str:
+    m = re.search(rf"^## {n}\. .*$", text, re.M)
+    assert m, n
+    rest = text[m.end() :]
+    nxt = re.search(r"^## ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def unreleased() -> str:
+    return CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+
+
+def test_pi29_operating_pairing_section_has_the_key_reset_and_restart_rules():
+    """PI29: `docs/operating.md` 에 `pair.key` · 키가 없을 때의 기동 거절 · 신원 재설정(폐기 → 키
+    삭제 → 시작 → 다시 짝짓기) · `data_dir` 초기화 뒤 다시 짝짓기 · Docker 와 프록시의
+    `public_url` · 확실한 거절 뒤 서비스가 되살리지 않는다는 것이 있다."""
+    body = flat(h2_section(OPERATING, PAIR_OPS))
+    for words in (
+        "`<data_dir>/pair.key`",
+        "Back `pair.key` up together with the database",
+        "pair.key is missing but N paired tokens are still active",
+        "A fresh `data_dir`",
+        "rcm setup --role worker --pair --force",
+        "`public_url`",
+        "421 host_not_this_server",
+        "port 443",
+        "the service will not restart it",
+        "Copying a `data_dir` with its `pair.key` to a second running server is not supported",
+    ):
+        assert words in body, words
+    # 재설정 순서: 멈춤 → 폐기(paired from 으로 찾는다) → 키 지움 → 시작 → 다시 짝짓기
+    reset = flat(section(OPERATING, "Resetting the server's identity"))
+    order = [
+        "Stop the server's service",
+        "`paired from`",
+        "`rcm token revoke <name>`",
+        "Remove `<data_dir>/pair.key`",
+        "Start the service",
+        "`rcm pair --worker`",
+    ]
+    at = [reset.index(w) for w in order]
+    assert at == sorted(at), list(zip(order, at, strict=True))
+    # 문서가 인용하는 문장을 워커가 실제로 찍는다
+    assert '_NOT_RESTARTED = "(stopping after running jobs; the service will not restart it)"' in (
+        REMOTE_WORKER_SRC
+    )
+
+
+def test_pi29_operating_warns_before_a_restore_or_a_revoke_and_after_replace():
+    """§9 남는 위험(운영 문서 PR5): DB 복원 · 실수한 `rcm token revoke` 는 진짜 거절(J6)이고,
+    `--replace` 뒤 옛 워커는 다시 시도하며 서비스를 다시 띄워야 하고, 경로 접두를 떼는 프록시
+    뒤에서는 폐기한 워커를 손으로 멈춘다."""
+    body = flat(h2_section(OPERATING, PAIR_OPS))
+    for words in (
+        "Before you restore the database or revoke a paired token, find the worker that uses it",
+        "is a real refusal",
+        "pair it again",
+        "restart the worker service — a running worker still holds the old token",
+        "if this worker was paired again (--replace), restart the service",
+        "a proxy that strips a path prefix",
+        "stop that worker by hand",
+        "(not proved by the coordinator)",
+    ):
+        assert words in body, words
+    rw = joined_src(REMOTE_WORKER_SRC)
+    assert "if this worker was paired again (--replace), restart the service; retrying" in rw
+    from remote_ci_monitor import setup
+
+    assert setup.PAIR_RESTART == (
+        "restart the worker service — a running worker still holds the old token"
+    )
+
+
+def test_pi29_operating_explains_the_state_file_last_terminal_exited_and_sudo():
+    """상태 파일의 `last_terminal` · `exited` 읽는 법과, `sudo` 로 남의 워커를 보면 「cannot read」
+    (모름)인 까닭(§4.3 읽는 표 2번 행, 문서 PR5)."""
+    body = flat(section(OPERATING, "Reading a paired worker's state file"))
+    for words in (
+        "`<data_dir>/pair-state/<pair_id>.json`",
+        "`last_terminal`",
+        "`exited`",
+        "only a successful registration clears it",
+        "`sudo`",
+        "owned by the user who reads it",
+        "sudo -u <user> rcm worker --check",
+    ):
+        assert words in body, words
+    src = joined_src(PAIR_STATE_SRC)
+    for words in (
+        "no paired worker has run with this config yet",
+        "cannot read the worker's state file",
+        "the worker stopped at",
+        "the worker is not running (stopped at",
+        "(not proved by the coordinator)",
+        "is not running",
+        "not updated for",
+    ):
+        assert words in body, words
+        assert words in src, words
+
+
+def test_pi29_operating_doctor_has_the_pairing_key_and_no_question_for_auto():
+    """§13 PR3 30: `docs/operating.md:531` 과 doctor 키 표(짝짓기 상태 키)는 PR5 가 고친다."""
+    doctor = section(OPERATING, "Check a machine before you use it: `rcm doctor`")
+    row = next((ln for ln in doctor.splitlines() if ln.startswith("| `pairing` |")), None)
+    assert row, "the doctor --json key table has no `pairing` row"
+    keys = re.search(r"self\.pairing: dict\[str, Any\] = \{(.*?)\}", DOCTOR_SRC, re.S)
+    assert keys
+    for key in re.findall(r'"([a-z_]+)":', keys.group(1)):
+        assert f"`{key}`" in row, key
+    server_row = next(ln for ln in doctor.splitlines() if ln.startswith("| `server` |"))
+    for state in ("not verified", "not checked"):
+        assert f"`{state}`" in server_row, state
+        assert f'"{state}"' in DOCTOR_SRC, state
+    body = flat(doctor)
+    assert "now asks before it talks to the server it found" not in body
+    assert "A server found by mDNS gets no request before you confirm it in a terminal;" not in body
+    assert "a paired machine asks nobody" in body
+
+
+def test_r10_operating_says_a_followed_paired_worker_checks_the_server_again():
+    """R10: 짝지은 `auto` 워커가 찾은 주소를 따라간 자식에 넘기면 자식도 첫 토큰 요청 전에 hello
+    한다. 짝짓지 않은 `auto` 는 찾기 전에 거절되므로 넘길 것이 없다."""
+    body = flat(section(OPERATING, "Remote workers"))
+    assert "the address found over mDNS is handed to the restarted process" in body
+    assert "which checks the server again before its first token request" in body
+    assert "An unpaired `auto` worker is refused before it looks" in body
+
+
+def test_pi29_security_notes_name_the_two_anonymous_pair_writes():
+    """R1 · PI20: 익명 쓰기 둘. README 와 운영 문서의 「Every write … needs a bearer token」 문장
+    옆에 예외를 적는다."""
+    for text, heading in ((OPERATING, "Security notes"), (README, "Security notes")):
+        body = flat(h2_section(text, heading))
+        assert "`POST /pair/hello`" in body and "`POST /pair/exchange`" in body, heading
+    ko = flat(h2_section(README_KO, "Security notes"))  # 거울은 머리가 같다
+    assert "`POST /pair/hello`" in ko and "`POST /pair/exchange`" in ko
+
+
+@pytest.mark.parametrize(
+    ("text", "gone", "both", "url_needed"),
+    [
+        (
+            USAGE,
+            ("no API hands one out", "never will be", "leave this line out on the same network"),
+            ("rcm pair --client", "rcm setup --role client --pair", "rcm token add"),
+            "A client that holds a token without pairing needs the server's URL",
+        ),
+        (
+            USAGE_KO,
+            ("토큰을 내주는 API 는 없다", "앞으로도 그렇다", "같은 네트워크면 이 줄은 빼도 된다"),
+            ("rcm pair --client", "rcm setup --role client --pair", "rcm token add"),
+            "짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다",
+        ),
+    ],
+    ids=["usage", "usage.ko"],
+)
+def test_pi51_usage_guides_have_both_ways_and_no_never_api(text, gone, both, url_needed):
+    """PI51 · R22: 토큰을 든 클라이언트에게 `server` 를 비우라는 문장마다 짝짓기나 명시 URL 을 함께
+    말하고, 「토큰을 내주는 API 는 없다」 문장이 없으며, 수동 토큰과 짝짓기 두 길이 함께 있다."""
+    sec = numbered_section(text, 3)
+    body = flat(sec)
+    for words in gone:
+        assert words not in flat(text), words
+    for words in both:
+        assert words in body, words
+    assert url_needed in body
+    leave_out = re.compile(r"leave `server` (out|empty)|`server` 를 (아예 빼|비우)")
+    for para in re.split(r"\n\s*\n", sec):
+        if leave_out.search(para):
+            assert re.search(r"pair|짝", para), flat(para)
+
+
+@pytest.mark.parametrize(
+    ("text", "more"),
+    [(USAGE, "More machines"), (USAGE_KO, "머신 더 붙이기")],
+    ids=["usage", "usage.ko"],
+)
+def test_r11_usage_adds_a_worker_by_pairing_first(text, more):
+    """R11 · 결정 316: 처음 설정의 정본은 `rcm pair --worker`(코디네이터) + `rcm setup --role worker
+    --pair --server URL`(워커). `rcm init worker` 는 미완성 틀이다. 짝짓지 않는 길도 남긴다."""
+    sec = numbered_section(text, 11)
+    first = sh_blocks(sec)[0]
+    assert "rcm pair --worker" in first and "rcm setup --role worker --pair" in first, first
+    assert first.index("rcm pair --worker") < first.index("rcm setup --role worker --pair")
+    assert not re.search(r'^rcm init worker\s+#.*server = "auto"', sec, re.M), sec
+    assert "rcm token add mbp --worker" in sec  # 짝짓지 않는 길
+    getting = section(text, more)
+    assert "rcm pair --worker" in getting and "rcm setup --role worker --pair" in getting
+    assert "rcm pair --client" in getting and "rcm setup --role client --pair" in getting
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        (USAGE, "A worker picks by name instead"),
+        (USAGE_KO, "워커는 이름으로 고른다"),
+        (CONFIGURATION, "A worker chooses among several by name"),
+        (CONFIGURATION, "Several: the one whose advertised name equals `server_name`"),
+    ],
+    ids=["usage", "usage.ko", "configuration-client", "configuration-finding"],
+)
+def test_a2_docs_do_not_say_server_name_picks_the_server(text, gone):
+    """A2 · §13 PR3 9: 짝지은 `auto` 워커는 찾은 후보마다 hello 하고 `server_name` 을 보지 않는다.
+    짝짓지 않은 `auto` 워커는 찾기 전에 거절된다(A1) — `server_name` 이 서버를 고르는 길은 없다."""
+    assert gone not in flat(text)
+
+
+def test_pr5_configuration_drops_the_later_release_promise_and_links_the_ops_section():
+    body = flat(section(CONFIGURATION, "The server's identity key: `pair.key`"))
+    assert "the commands that use them come in a later release" not in body
+    assert "operating.md#pairing-and-the-servers-identity" in body
+
+
+def test_pr5_changelog_links_pr4_and_says_what_replaced_the_0_11_0_question():
+    """§6 16: `[Unreleased]` 정리 — F49 의 #268 항목(0.11.0 의 `rcm worker --check` 확인 질문)과
+    결정 315 를 맞추고, PR4 항목에 PR 링크를 단다. 나오지 않을 약속(「come later」)을 지운다."""
+    body = flat(unreleased())
+    assert "The `rcm pair` and `rcm setup --pair` commands come later." not in body
+    for heading in (
+        "**`rcm pair --worker` and `rcm pair --client`.**",
+        "**`rcm setup --role worker --pair` and `rcm setup --role client --pair`.**",
+        "**`rcm token list` shows `pool` and `paired from`**",
+    ):
+        entry = body.split(heading, 1)[1].split(" - **", 1)[0]
+        assert "([#299](https://github.com/monocsp/remote_ci_monitor/pull/299))" in entry, heading
+    heading = (
+        '**`server = "auto"` needs a paired machine, and a paired machine checks the server'
+        " before it sends its token.**"
+    )
+    entry = body.split(heading, 1)[1].split(" - **", 1)[0]
+    assert "0.11.0" in entry
+    assert "[#268](https://github.com/monocsp/remote_ci_monitor/pull/268)" in entry
+    assert "asks nobody" in entry
+
+
+# ── PR5 P3 1라운드: 검증자 둘의 지적(MED 1 · LOW 4) ──────────────────────────────
+
+CLI_SRC = (ROOT / "src" / "remote_ci_monitor" / "cli.py").read_text()
+STORE_SRC = (ROOT / "src" / "remote_ci_monitor" / "store.py").read_text()
+SETUP_SRC = (ROOT / "src" / "remote_ci_monitor" / "setup.py").read_text()
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Resetting the server's identity",
+        "Before you restore the database or revoke a token",
+        "A paired worker that stopped for good",
+    ],
+)
+def test_pr5_p3r1_1_pairing_again_names_the_taken_name_and_replace(heading):
+    """P3 1라운드 MED 1: 폐기한 토큰도 이름을 쥔다(`store.token_row` 는 폐기된 행도 찾는다). 같은
+    호스트를 기본 이름으로 다시 짝지으면 `409 name_taken` 이다. 문서는 `--name <새 이름>` 이나
+    `--name <옛 이름> --replace` 를 말한다 — `--replace` 의 UPDATE 는 `revoked_at` 을 지운다."""
+    body = flat(section(OPERATING, heading))
+    assert "409 name_taken" in body, heading
+    assert "--replace" in body, heading
+    assert "--name" in body, heading
+    # 문서가 기대는 코드: 이름은 폐기 뒤에도 행이 쥐고, --replace 는 폐기된 행도 되살려 바꾼다
+    assert "이름은 폐기된 뒤에도 행이 점유한다" in STORE_SRC
+    assert "created_at=?, revoked_at=NULL WHERE name=? AND kind=?" in STORE_SRC
+    assert "pick another --name, " in CLI_SRC and "or add --replace to give that name" in CLI_SRC
+
+
+def test_pr5_p3r1_1_reset_step_6_pairs_with_the_old_name_replaced():
+    """6단계의 명령 자체가 이름 충돌을 피한다(`--name <name> --replace`)."""
+    reset = flat(section(OPERATING, "Resetting the server's identity"))
+    assert "rcm pair --worker --name <name> --replace" in reset
+    assert "the coordinator already has a token named" in reset
+    assert "the coordinator already has a token named '{name}' — on the coordinator" in (
+        joined_src(SETUP_SRC)
+    )
+
+
+def test_pr5_p3r1_2_configuration_says_a_token_client_needs_pairing_for_auto():
+    """P3 1라운드 LOW 2: 「remove the line or set `server = "auto"` by hand」 옆에 짝짓기 단서 —
+    토큰을 든 짝짓지 않은 클라이언트는 그 설정에서 종료 2(A7, `cli.py` 의 `_resolve_server`)."""
+    body = flat(CONFIGURATION)
+    at = body.index('remove the line or set `server = "auto"` by hand to use discovery')
+    near = body[at : at + 400]
+    assert "rcm setup --role client --pair" in near, near
+    assert "exit 2" in near, near
+    assert 'server = "auto" with a token needs a paired client' in near, near
+    assert 'server = "auto" with a token needs a paired client' in joined_src(CLI_SRC)
+
+
+def test_pr5_p3r1_3_server_name_change_rule_says_it_does_not_choose():
+    """P3 1라운드 LOW 3: 짝지은 `auto` 워커는 `server_name` 으로 서버를 고르지 않는다. 그래도
+    세션 폴더의 주인 키에는 들어 있어(`remote_worker.owner_of`) 바꾸는 규칙은 그대로다."""
+    body = flat(OPERATING)
+    at = body.index("Change a worker's `server` or `server_name` only while it runs no job")
+    near = body[at : at + 600]
+    assert "does not use `server_name` to choose" in near, near
+    assert "{config.server_name}" in REMOTE_WORKER_SRC.split("def owner_of", 1)[1][:600]
+
+
+def test_pr5_p3r1_4_state_file_table_has_the_not_registered_and_proof_retry_rows():
+    """P3 1라운드 LOW 4: 읽는 표에 코드의 두 행 — `verified` + 등록 `none`(warn · undecided),
+    `retrying` + `proof_expired` · `proof_reused`(warn · undecided)."""
+    table = flat(section(OPERATING, "Reading a paired worker's state file"))
+    assert "warn `verified — not registered yet`" in table
+    assert "`proof_expired` or `proof_reused`" in table
+    assert "the coordinator rejected the pairing proof (expired) — registering again" in table
+    src = joined_src(PAIR_STATE_SRC)
+    assert '"verified — not registered yet"' in src
+    assert 'registration == "retrying" and reason in ("proof_expired", "proof_reused")' in src
+    # 표의 순서는 코드의 판정 순서다: 확인 · 등록 → 거절 → 이 두 행 → failing
+    order = [
+        "`verified` and `registered`",
+        "retrying after a refusal",
+        "`verified`, registration `none`",
+        "| `failing` |",
+    ]
+    at = [table.index(w) for w in order]
+    assert at == sorted(at), list(zip(order, at, strict=True))
+
+
+def test_pr5_p3r1_5_tokenless_discovery_client_says_not_following_only_on_another_version():
+    """P3 1라운드 LOW 5: 토큰 없는 `auto` 클라이언트는 따라가지 않는다. `not following v…` 줄은
+    찾은 서버의 버전이 설치된 것과 다를 때만 찍는다(`cli.py` 의 `seen != __version__`)."""
+    body = flat(section(OPERATING, "Security: the session runs the server's code"))
+    assert "does not run that server's client at all" not in body
+    assert "only when that server's version differs from the installed one" in body
+    assert "if seen and seen != __version__:" in CLI_SRC

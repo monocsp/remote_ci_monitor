@@ -195,7 +195,18 @@ def test_follows_table(argv, expect):  # A18 · §2.3 · 결정 160
 
 def test_no_follow_commands_constant():  # §5.1 · M5t-a TR17 이 doctor 를, TR14 가 setup 을 더했다
     assert follow.NO_FOLLOW_COMMANDS == frozenset(
-        {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", "setup"}
+        {
+            "serve",
+            "worker",
+            "token",
+            "init",
+            "discover",
+            "version",
+            "skills",
+            "doctor",
+            "setup",
+            "pair",
+        }
     )
 
 
