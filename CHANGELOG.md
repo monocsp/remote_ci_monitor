@@ -25,7 +25,7 @@ of a key bumps that number and is listed here.
   text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
   them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
   and placement is unchanged.
-  ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
+  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
 
 ## [0.13.0] - 2026-11-29
 
