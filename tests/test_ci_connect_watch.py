@@ -1319,7 +1319,7 @@ def test_cw1_an_unproven_server_gets_no_token_and_the_round_is_skipped(rig, tmp_
     assert [r.path for r in rig.rcm_http.requests] == ["/pair/hello"]
     assert token_requests(rig) == []
     assert rig.exe.calls() == []  # `rcm run` 도 토큰을 싣는다 — 내지 않는다
-    assert rig.gh.posted() == []  # 바퀴를 건너뛴다
+    assert rig.gh.posted() == [] and rig.gh.requests == []  # 바퀴를 통째로 건너뛴다
     lines = [ln for ln in rig.log().splitlines() if "not sending the token" in ln]
     assert len(lines) == 1, rig.log()
     assert rig.rcm_http.url.split("//", 1)[1] in lines[0]
