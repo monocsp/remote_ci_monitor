@@ -1413,6 +1413,21 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    /// 락이 풀렸나. 같은 프로세스의 다른 시험이 fork 한 자식이 exec 하기 전까지는 fd 를 함께 쥐므로
+    /// (close-on-exec 는 exec 때 닫힌다) 그 짧은 창을 기다린다
+    fn freed(path: &Path) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if try_lock(path).is_some() {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// root 는 모드와 상관없이 읽는다 — 못 읽는 폴더를 만들 수 없다
     fn running_as_root() -> bool {
         unsafe { libc::geteuid() == 0 }
@@ -1443,7 +1458,7 @@ mod tests {
         assert!(d.join("jobs/5/proc.json").exists(), "the dead session's job folder is gone");
         assert!(ident::pid_alive(pid));
         // 시작이 멈추면 D 의 잠금도 놓는다 — 다음 시작이 다시 판정한다
-        assert!(try_lock(&d.join("lock")).is_some());
+        assert!(freed(&d.join("lock")), "the dead session stays locked");
         kill_group(pid);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -1503,7 +1518,7 @@ mod tests {
         assert!(err.starts_with(&want), "{err}");
         assert!(lines(&seen).is_empty(), "{:?}", lines(&seen));
         // 제 폴더의 잠금은 놓는다
-        assert!(try_lock(&own.join("lock")).is_some());
+        assert!(freed(&own.join("lock")), "its own folder stays locked");
         let _ = std::fs::remove_dir_all(&data);
     }
 
