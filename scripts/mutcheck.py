@@ -12658,6 +12658,135 @@ MUTANTS = (
         tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 이어 보내는 큐의 오프셋 질의가 막혀 있으면
+        # finish 를 영영 붙잡는다
+        name="rs-stuck-query-holds-finish",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        let log_left = self.ob.pending() > 0 || self.lock_flags("
+            ").query_first; // mutcheck: rs-stuck-query-holds-finish"
+        ),
+        new="        let log_left = self.ob.pending() > 0;",
+        tests=(
+            "sender::tests::rw14_rl46_a_resumed_queue_stuck_on_its_offset_query_sends_the_finish_first",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 끝난 잡의 밀린 phase 가 300초 · 24시간 규칙
+        # 밖이라 finish 를 붙잡는다
+        name="rs-phase-holds-finish",
+        path="rust/rcmw/src/sender.rs",
+        old="        let phase = phase && !self.fenced(); // mutcheck: rs-phase-holds-finish",
+        new="        let phase = false && phase;",
+        tests=(
+            "sender::tests::rw14_rl46_a_phase_stuck_on_5xx_lets_the_finish_go_first_after_300s",
+            "sender::tests::rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 24시간 창이 지나도 막힌 phase · 로그를 두고
+        # finish 를 보내지 않는다
+        name="rs-retransmit-window-ignored",
+        path="rust/rcmw/src/sender.rs",
+        old=("        if age >= RETRANSMIT_SECONDS {\n            if !f.abandon_said {"),
+        new="        if false {\n            if !f.abandon_said {",
+        tests=("sender::tests::rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 24시간 안에 못 보낸 finish 를 버리지 않고 영영
+        # 다시 보낸다
+        name="rs-finish-kept-past-24h",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "            if step == Step::Finish && self.window_over() { "
+            "// mutcheck: rs-finish-kept-past-24h"
+        ),
+        new="            if false {",
+        tests=(
+            "sender::tests::rw14_d_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 벽시계가 잡의 끝보다 앞인데도 빚진 finish 로
+        # 센다
+        name="rs-future-end-owes-finish",
+        path="rust/rcmw/src/sender.rs",
+        old="        if self.proc.epoch() < ended { // mutcheck: rs-future-end-owes-finish",
+        new="        if false && self.proc.epoch() < ended {",
+        tests=(
+            "sender::tests::rw14_e_a_finish_is_not_owed_while_the_wall_clock_is_before_the_end",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 2xx 를 받은 큐가 「서버가 응답하는 중」으로
+        # 남는다
+        name="rs-dead-answer-kept-after-success",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                f.last_5xx = false;\n                f.answered "
+            "= false;\n                f.answered_local = false;\n         "
+            "       f.failures = 0;\n                true"
+        ),
+        new=(
+            "                f.last_5xx = false;\n                f.answered_local "
+            "= false;\n                f.failures = 0;\n                true"
+        ),
+        tests=("sender::tests::rw14_a_a_dead_queue_that_got_a_2xx_is_no_longer_answering",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 죽은 세션 D 의 펜싱 답이 이 프로세스를
+        # 펜싱한다(W5)
+        name="rs-dead-session-fenced-exits",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "            match &self.dead {\n                None => self.proc.on_fenced("
+            "&what),\n                Some(_) => self.dead_fenced.store(true,"
+            " Ordering::SeqCst),\n            }"
+        ),
+        new=(
+            "            self.proc.on_fenced(&what);\n            if self.dead.is_some("
+            ") {\n                self.dead_fenced.store(true, Ordering::SeqCst);\n"
+            "            }"
+        ),
+        tests=("sender::tests::rw14_rw15_a_fenced_dead_queue_does_not_fence_this_process",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 못 읽는 스풀을 빈 조각으로 보낸다
+        name="rs-unreadable-spool-sent-empty",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "                let Some(piece) = piece else {\n             "
+            "       return self.spool_unreadable(); // mutcheck: rs-unreadable-spool-sent-empty\n"
+            "                };"
+        ),
+        new="                let piece = piece.unwrap_or_default();",
+        tests=(
+            "sender::tests::rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 못 읽는 스풀이 300초 뒤에도 finish 를 붙잡는다
+        name="rs-unreadable-spool-holds-finish",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        if f.spool_unreadable && age >= FINISH_HOLD_SECONDS "
+            "{ // mutcheck: rs-unreadable-spool-holds-finish"
+        ),
+        new="        if false && f.spool_unreadable {",
+        tests=(
+            "sender::tests::rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
+        ),
+        runner="cargo",
+    ),
 )
 
 

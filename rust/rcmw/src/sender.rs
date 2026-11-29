@@ -1140,4 +1140,167 @@ pub(crate) mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(srv.requests().len(), 1);
     }
+
+    // ── M5u PR4 셋째 라운드: §7.5 프로토콜 고리 변이를 잡는 시험 ──
+
+    fn refusing_url() -> String {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn down() -> crate::http::testserver::Server {
+        start(|_, _| Some(answer(503, r#"{"error": "down"}"#)))
+    }
+
+    fn dead(tag: char) -> Option<Dead> {
+        Some(Dead { session_id: tag.to_string().repeat(32), confirmed: true })
+    }
+
+    #[test]
+    fn rw14_rl46_a_resumed_queue_stuck_on_its_offset_query_sends_the_finish_first() {
+        // RW14 — 이어 보내는 큐의 첫 빈 질의도 로그 단계다. 다 보낸 로그라도 질의가 5xx 면 300초 뒤
+        // finish 가 먼저 간다(질의를 기다리느라 finish 를 영영 붙잡지 않는다)
+        let srv = down();
+        let p = fake();
+        let client = Arc::new(WorkerClient::new(&srv.url(), "tok").unwrap());
+        let ob = Arc::new(JobOutbox::new(None));
+        ob.append(b"ab\n");
+        ob.state().acked = 3;
+        let s = JobSender::new(p.clone(), 7, ob, client, None, true);
+        ended(&s, "succeeded");
+        assert_eq!(s.next_step(), Some(Step::Query));
+        assert!(!s.attempt(Step::Query));
+        *lock(&p.wall) += FINISH_HOLD_SECONDS;
+        assert_eq!(s.next_step(), Some(Step::Finish));
+    }
+
+    #[test]
+    fn rw14_rl46_a_phase_stuck_on_5xx_lets_the_finish_go_first_after_300s() {
+        // RW14 — 끝난 잡의 밀린 phase 도 로그와 같은 300초 규칙이다(batch-6)
+        let srv = down();
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        s.ob.state().phase = Some("executing".into());
+        ended(&s, "succeeded");
+        assert_eq!(s.next_step(), Some(Step::Phase));
+        assert!(!s.attempt(Step::Phase));
+        *lock(&p.wall) += FINISH_HOLD_SECONDS - 1.0;
+        assert_eq!(s.next_step(), Some(Step::Phase));
+        *lock(&p.wall) += 1.0;
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        let logs = lock(&p.logs).clone();
+        let line = "#7 report: phase still not delivered 300s after the job ended — sending the finish first, the phase is dropped";
+        assert!(logs.iter().any(|l| l == line), "{logs:?}");
+    }
+
+    #[test]
+    fn rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it() {
+        // RW14 (d) — 연결 실패뿐이라(5xx 아님) 300초 규칙은 걸리지 않고, 24시간 창이 끝이다
+        let p = fake();
+        let s = sender(&refusing_url(), p.clone(), None);
+        s.ob.state().phase = Some("executing".into());
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Phase));
+        *lock(&p.wall) += FINISH_HOLD_SECONDS;
+        assert_eq!(s.next_step(), Some(Step::Phase));
+        *lock(&p.wall) += RETRANSMIT_SECONDS;
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        let logs = lock(&p.logs).clone();
+        assert!(logs.iter().any(|l| l == "#7 report: phase not delivered in 24h — sending the finish without it"), "{logs:?}");
+    }
+
+    #[test]
+    fn rw14_d_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread() {
+        // RW14 (d) — finish 마저 24시간 안에 못 보냈으면 큐 항목을 버리고 스레드가 끝난다
+        let srv = down();
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        ended(&s, "failed");
+        *lock(&p.wall) += RETRANSMIT_SECONDS;
+        s.start();
+        assert!(s.join(30.0), "the report thread keeps a finish past the 24h window");
+        assert!(s.ob.state().done);
+        assert_eq!(srv.requests().len(), 1);
+        let logs = lock(&p.logs).clone();
+        assert!(logs.contains(&"#7 report: finish not delivered in 24h — dropping the report".to_string()), "{logs:?}");
+    }
+
+    #[test]
+    fn rw14_e_a_finish_is_not_owed_while_the_wall_clock_is_before_the_end() {
+        // RW14 (e) — 벽시계가 잡의 끝보다 앞이면(뒤로 감) 빚진 finish 로 세지 않는다
+        let srv = down();
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), dead('d'));
+        s.ob.append(b"a\n");
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Log));
+        assert!(s.owes_finish());
+        *lock(&p.wall) -= 10.0;
+        assert!(!s.owes_finish());
+    }
+
+    #[test]
+    fn rw14_a_a_dead_queue_that_got_a_2xx_is_no_longer_answering() {
+        // RW14 (a) — 5xx 를 받은 뒤 2xx 를 받은 큐는 「서버가 응답하는 중」에서 빠진다
+        let srv = start(|_, n| Some(if n == 0 { answer(503, r#"{"error": "down"}"#) } else { answer(200, "{}") }));
+        let p = fake();
+        let s = sender(&srv.url(), p, dead('d'));
+        s.ob.append(b"a\n");
+        ended(&s, "succeeded");
+        assert!(!s.attempt(Step::Log));
+        assert_eq!(s.answered(), (true, false));
+        assert!(s.attempt(Step::Log));
+        assert_eq!(s.answered(), (false, false));
+    }
+
+    #[test]
+    fn rw14_rw15_a_fenced_dead_queue_does_not_fence_this_process() {
+        // RW14 · RW15 — D 의 세션이 펜싱됐다는 답은 D 의 큐만 멈춘다. 이 프로세스(W5)는 그대로다
+        let srv = start(|_, _| Some(answer(409, r#"{"error": "x", "code": "session_fenced"}"#)));
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), dead('d'));
+        s.ob.state().phase = Some("executing".into());
+        ended(&s, "succeeded");
+        assert!(s.attempt(Step::Finish));
+        assert_eq!(p.fence_calls.load(Ordering::SeqCst), 0);
+        assert!(!p.fenced.load(Ordering::SeqCst));
+        // D 의 펜싱은 phase 를 버린다 — 확인된 고아의 finish 는 좁은 확인으로 남는다
+        assert_eq!(s.next_step(), Some(Step::Finish));
+    }
+
+    fn unreadable_spool(tag: &str) -> (Arc<JobOutbox>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rcmw-sender-{tag}-{}-{}", std::process::id(), crate::client::session_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ob = Arc::new(JobOutbox::new(Some(dir.clone())));
+        ob.append(b"0123456789\n");
+        // 스풀이 적은 바이트보다 짧다 — 읽을 수 없다(디스크가 잘랐다)
+        std::fs::write(dir.join(crate::outbox::STREAM_FILE), b"0123").unwrap();
+        (ob, dir)
+    }
+
+    #[test]
+    fn rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s() {
+        // RW9 (a) · RW14 — 못 읽는 스풀을 빈 조각으로 보내지 않는다(로그 요청 0). 로컬 오류도 응답으로
+        // 세고, 300초 뒤에는 로그를 두고 finish 를 먼저 보낸다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let p = fake();
+        let (ob, dir) = unreadable_spool("spool");
+        let client = Arc::new(WorkerClient::new(&srv.url(), "tok").unwrap());
+        let s = JobSender::new(p.clone(), 7, ob, client, None, false);
+        ended(&s, "succeeded");
+        assert_eq!(s.next_step(), Some(Step::Log));
+        assert!(!s.attempt(Step::Log));
+        assert!(srv.requests().is_empty(), "an unreadable spool went out as a log piece");
+        assert_eq!(s.answered(), (true, true));
+        *lock(&p.wall) += FINISH_HOLD_SECONDS;
+        assert_eq!(s.next_step(), Some(Step::Finish));
+        let logs = lock(&p.logs).clone();
+        assert!(logs.contains(&"#7 report: cannot read the spooled log — retrying".to_string()), "{logs:?}");
+        let line = "#7 report: spooled log still unreadable 300s after the job ended — sending the finish first, the log stays incomplete";
+        assert!(logs.iter().any(|l| l == line), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
