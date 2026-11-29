@@ -1580,3 +1580,15 @@ PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운�
 | 24 | not in spec · PLAN E2 wording · E2 gives the replacement for 「런타임 의존성 0(…)」 → the new first sentence keeps the standard-library module list in parentheses after 「그대로다」, then the rcmw sentence verbatim · the list says what the wheel uses instead of dependencies · implementation call (P6-1), owner not yet confirmed |
 | 25 | 받아들인 범위 정정: `tests/conftest.py`(cargo 없을 때의 빨간 요약 줄 훅 한 쌍과 「Rust build」 요약 줄 훅 한 쌍), `PLAN.md`(E2 · E3 · E5 — 명세 PR0 의 마지막 커밋에 들어갔어야 했던 의존성 원칙 개정), `tests/test_guard_production_setup.py`(변이 수에 비례해 느려지는 파싱 시험에 `slow` 표시, 시험 내용 그대로). |
 | 26 | 운영 rcm-ci(2026-11-29, 오너가 패치 적용): `~/.config/rcm/scripts/rcm-ci.sh` 가 cargo 가 있으면 PATH 앞에 `~/.cargo/bin`, `RCM_REQUIRE_RUST=1`, `CARGO_TARGET_DIR=$HOME/.cache/rcm-ci-cargo-target`. 명세의 「requires 에 cargo」 대신 스크립트에서 PATH 를 붙였다(서비스 PATH 에 cargo 가 없어 requires 판정이 막히므로). rcm-ci #4426 의 잡 로그에서 Rust 변이 일곱이 cargo 로 돌았고 「Rust tests skipped」 는 없었다. |
+
+### 후속: 로그 계약 출처를 이름으로 · 변이 닻 검사 (#300)
+
+PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운드의 `workplan_diff` 를 그대로 옮겼다(리드가 영어로 적은 것은 그대로 둔다).
+
+| # | 명세와 다름 / 명세에 없음 |
+|---|---|
+| 1 | differs from spec · log_contract `input.source` and top-level `source` · Python source as `file:line` (docs/m5u-workplan.md §4.1 line 440) → `file::name`, a dotted class/function name or a module-level assignment (`src/remote_ci_monitor/remote_worker.py::RemoteWorker._run`, `…::FENCED`); `source_literal` must occur exactly `source_count` times (default 1) inside that definition · a line pin moved with every edit above it and turned RW34 red on 2026-11-29 (#4437) · dev-lite card MZ3 (method left to the lead), implementation call (P2), owner not yet confirmed |
+| 2 | not in spec · log_contract `input.source_count` · no definition → optional integer, default 1; follow_409 has 2 because `_worker_follow_409` prints the same line in both branches (the followed child via the installed rcm, and the fresh follow) and e2e reads both; both print sites are pinned rather than picking one · the card asks to tell which occurrence when a literal repeats · dev-lite card MZ3, implementation call (P2), owner not yet confirmed |
+| 3 | differs from spec · log_contract `input.e2e` and `not_in_contract[].e2e` · a list of `file:line` (§13 row 16) → a list of e2e test functions `file::name`, unique per entry; the reverse check now needs an assertion inside that function that the entry's template covers (before: any worker log assertion on the cited line), and an entry citing one function twice is red · e2e line pins moved with every edit above them · dev-lite card MZ3 · MZ4, implementation call (P2), owner not yet confirmed |
+| 4 | not in spec · log_contract top-level `source` · no definition of its content → must equal the sorted set of the cases' `input.source` (checked in test_mz3_log_contract_sources_survive_an_edit_above_them) · the list was unchecked and would rot · implementation call (P2), owner not yet confirmed |
+| 5 | 남은 것(후속): `not_in_contract` 의 `why` 글이 아직 `follow.py:1517` · `remote_workers.py:691` 같은 줄 번호를 인용하고, 그것을 읽는 시험은 없다. |
