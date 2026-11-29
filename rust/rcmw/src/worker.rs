@@ -2878,4 +2878,79 @@ mod tests {
         assert_eq!(code, Ok(2), "{:?}", logs.lock().unwrap());
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    /// 세션 폴더를 연 워커와 잡 1 의 폴더 · 끝났으나 보내지 못한 큐
+    fn worker_with_queue(tag: &str, url: &str) -> (Arc<Worker>, Arc<JobSender>, std::path::PathBuf) {
+        let data = tmp(tag);
+        let (w, _) = worker_at(url, &data, false);
+        let owner = session::owner_of(url, "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"x\n");
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        {
+            let mut st = lock(&w.st);
+            st.running.insert(1, 1);
+            st.senders.insert(1, sender.clone());
+        }
+        (w, sender, data)
+    }
+
+    #[test]
+    fn rw14_rl14_a_halted_queue_stays_in_the_heartbeat_and_a_stopped_one_leaves_its_folder() {
+        // RW14 · RL14 — 보내는 스레드가 멈췄는데(예: protocol_required) 큐가 남았다: 멈추는 중이 아니면
+        // 잡은 heartbeat 목록에 남는다(서버가 그 잡을 사라졌다고 읽지 않게). 멈추는 중이면 목록에서는
+        // 빼되 보내지 못한 폴더는 지우지 않는다 — 다음 프로세스가 이어 보낸다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let (w, sender, data) = worker_with_queue("queue-ended", &srv.url());
+        let folder = data.join("worker-sessions").join(w.session_id()).join("jobs/1");
+        w.queue_ended(1, &sender);
+        assert!(lock(&w.st).running.contains_key(&1), "a halted queue left the heartbeat");
+        w.stopping.set();
+        w.queue_ended(1, &sender);
+        assert!(!lock(&w.st).running.contains_key(&1), "a stopped queue stayed in the heartbeat");
+        assert!(folder.join("outbox.json").exists(), "the unsent report folder was dropped");
+        // 다 보낸 큐는 폴더를 지운다
+        sender.ob.state().done = true;
+        w.queue_ended(1, &sender);
+        assert!(!folder.exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw1_m5tb_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session() {
+        // RW1 · m5tb step 9 — 「모름」 잡을 다시 봐서 그룹이 사라졌다고 확인하면 D 의 세션 id 로 좁은 확인
+        // finish(lost · worker_replaced · group_gone)를 보낸다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("recheck");
+        let d = dead_session(&data, &srv.url(), wall_now() - 10.0, None);
+        let (w, logs) = worker_at(&srv.url(), &data, false);
+        let path = data.join("worker-sessions").join(&d);
+        assert_eq!(w.recheck(&d, &path, 1), Verdict::Confirmed);
+        let reqs = srv.requests();
+        assert_eq!(reqs.len(), 1, "{:?}", reqs.iter().map(|r| r.request_line().to_string()).collect::<Vec<_>>());
+        assert!(reqs[0].request_line().starts_with("POST /worker/jobs/1/finish"));
+        let body = String::from_utf8(reqs[0].body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)), "{body}");
+        assert!(body.contains(r#""summary_code": "worker_replaced""#) && body.contains(r#""group_gone": true"#), "{body}");
+        assert!(logs.lock().unwrap().contains(&format!("dead session {} job #1: confirmed gone", &d[..8])));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw13_rl26_a_refused_heartbeat_does_not_move_ok_at_and_a_2xx_does() {
+        // RW13 · RL26 — ok_at 은 2xx 를 받은 요청의 보낸 시각으로만 오른다. 거절된 heartbeat 가 올리면
+        // 자기 멈춤 시계가 서버와 끊긴 시간을 덜 센다
+        let srv = start(|_, n| Some(if n == 0 { answer(500, r#"{"error": "x"}"#) } else { answer(200, "{}") }));
+        let (w, _sender, data) = worker_with_queue("hb-ok", &srv.url());
+        assert!(w.heartbeat_call(Vec::new(), 1, 0).is_err());
+        assert_eq!(w.ok_at(), None);
+        assert!(w.heartbeat_call(Vec::new(), 2, 0).is_ok());
+        assert!(w.ok_at().is_some());
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

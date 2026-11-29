@@ -12960,6 +12960,77 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 멈춘 보고 스레드의 남은 큐를 heartbeat
+        # 목록에서 뺀다
+        name="rs-halted-queue-left-the-heartbeat",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if unsent && !self.stopping.is_set() { // mutcheck: "
+            "rs-halted-queue-left-the-heartbeat"
+        ),
+        new="            if false {",
+        tests=(
+            "worker::tests::rw14_rl14_a_halted_queue_stays_in_the_heartbeat_and_a_stopped_one_leaves_its_folder",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 멈추는 중인데도 남은 큐를 heartbeat 목록에
+        # 둔다
+        name="rs-stopped-queue-kept-in-the-heartbeat",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if unsent && !self.stopping.is_set() { // mutcheck: "
+            "rs-halted-queue-left-the-heartbeat"
+        ),
+        new="            if unsent {",
+        tests=(
+            "worker::tests::rw14_rl14_a_halted_queue_stays_in_the_heartbeat_and_a_stopped_one_leaves_its_folder",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 보내지 못한 보고의 폴더를 지운다(다음
+        # 프로세스가 이어 보낼 것이 사라진다)
+        name="rs-unsent-finish-folder-dropped",
+        path="rust/rcmw/src/worker.rs",
+        old="            if unsent { // mutcheck: rs-unsent-finish-folder-dropped",
+        new="            if false {",
+        tests=(
+            "worker::tests::rw14_rl14_a_halted_queue_stays_in_the_heartbeat_and_a_stopped_one_leaves_its_folder",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 재확인이 그룹이 사라졌다고 확인하고도 좁은
+        # 확인 finish 를 보내지 않는다
+        name="rs-m5tb-recheck-never-sends",
+        path="rust/rcmw/src/worker.rs",
+        old=('        match client.finish(job_id, "lost", Value::Null, Value::Null, extra) {'),
+        new=(
+            "        if true {\n            return verdict;\n        }\n    "
+            '    match client.finish(job_id, "lost", Value::Null, Value::Null,'
+            " extra) {"
+        ),
+        tests=(
+            "worker::tests::rw1_m5tb_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — heartbeat 의 답을 보기 전에 ok_at 을
+        # 올린다(거절돼도 오른다)
+        name="rs-ok-at-before-the-answer",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if out.is_ok() {\n                me.mark_ok(sent.0,"
+            " sent.1);\n            }"
+        ),
+        new="            me.mark_ok(sent.0, sent.1);",
+        tests=("worker::tests::rw13_rl26_a_refused_heartbeat_does_not_move_ok_at_and_a_2xx_does",),
+        runner="cargo",
+    ),
 )
 
 
