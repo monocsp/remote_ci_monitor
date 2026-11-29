@@ -760,8 +760,13 @@ Claude Code sessions have this wired as a `PreToolUse` hook: `.claude/settings.j
 install, refuses edits to it and to the server's config and data, refuses a command that would
 open the production database with a build other than the service's own (`rcm token …`, `rcm
 serve`, `rcm worker` — a different build migrates the database on open), and asks before a
-deploy. `rcm gc --dry-run --config` is allowed: it plans on a temporary copy. A machine with no
-such install sees nothing. For `rcm setup` the hook does not try to read arbitrary shell. On a
+deploy. `rcm gc --dry-run --config` is allowed: it plans on a temporary copy. It also refuses
+`rcm serve` on 8787, the production port, even over a test config: `--port 8787`,
+`--port=8787` or `RCM_SERVER_PORT=8787`, and a port the shell builds (`--port $P`), since the hook
+cannot tell what that becomes. It reads an option the way rcm's own parser does, so an
+abbreviation such as `--conf`, `--data-d` or `--por` counts as the full option, and one that
+fits two options (`--d` for `--data-dir` and `--debug`) counts as the guarded one. A machine with
+no such install sees nothing. For `rcm setup` the hook does not try to read arbitrary shell. On a
 machine with a production install it lets setup through only as **one plain command**: optional
 `NAME=value` words, then `rcm` (any path ending in `/rcm`, or `python3 -m remote_ci_monitor`),
 then `setup` and its arguments — no `;` `&` `|` `$` `` ` `` `(` `)` `<` `>`, backslash, glob or

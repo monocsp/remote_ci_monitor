@@ -7,6 +7,14 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Changed
+- **`tools/guard_production.py` sees the production port and abbreviated options.** On a machine
+  with a production install it now refuses `rcm serve` on port 8787 over a test config
+  (`--port 8787`, `--port=8787`, `RCM_SERVER_PORT=8787`) and a port the shell builds
+  (`--port $P`). It reads an option the way rcm's parser does, so `--conf`, `--data-d` and
+  `--por` are judged like `--config`, `--data-dir` and `--port`; an abbreviation that fits two
+  options counts as the guarded one. Other ports and other options pass as before.
+
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
   Rust worker will run jobs with: the job runner (a fresh environment built like the Python
