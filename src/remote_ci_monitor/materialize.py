@@ -92,6 +92,22 @@ def _inside(path: str, root: str) -> bool:
     return os.path.commonpath([path, root]) == root
 
 
+def _reject_link_at_destination(member: tarfile.TarInfo, dest: str) -> None:
+    """링크 멤버 자신의 경로가 대상 폴더 그 자체로 풀리면 거절한다(3.14 의 `data_filter`).
+
+    그런 링크가 대상 폴더를 링크로 바꿔치면 뒤 멤버가 모두 다른 곳으로 간다. 3.14 는
+    `OutsideDestinationError` 로 거절하고 3.11 은 이 검사가 없다. 3.14 는 절대 경로 이름과 절대
+    링크 대상을 먼저 거절하므로 그 둘은 `tarfile.data_filter` 에 맡긴다 — 두 판에서 같은 예외가
+    나도록 이 검사는 `tarfile.data_filter` 보다 앞에서 돈다.
+    """
+    name = member.name.lstrip("/" + os.sep)
+    if os.path.isabs(name) or os.path.isabs(member.linkname):
+        return
+    own = os.path.realpath(os.path.join(dest, name), strict=_ALLOW_MISSING)
+    if own == dest:
+        raise tarfile.OutsideDestinationError(member, own)
+
+
 def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> tarfile.TarInfo:
     """`tarfile.data_filter` 에 더해, 링크를 **실제로 만들 글자**로 대상 안인지 한 번 더 본다.
 
@@ -102,11 +118,14 @@ def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> t
     만든 링크는 밖이다. 3.14 는 줄인 글자로 검사해 거절한다 — 판에 기대지 않고 여기서 같은
     거절을 한다. 하드 링크는 그 경로의 글자와 realpath 둘 다, 심볼릭 링크는 링크가 놓일
     폴더에서 푼 realpath 가 대상 안이어야 한다.
+    자기 경로가 대상 폴더 그 자체인 링크도 3.14 처럼 거절한다(`_reject_link_at_destination`).
     """
+    dest = os.path.realpath(dest_path, strict=_ALLOW_MISSING)
+    if member.islnk() or member.issym():
+        _reject_link_at_destination(member, dest)
     filtered = tarfile.data_filter(member, os.fspath(dest_path))
     if not (filtered.islnk() or filtered.issym()):
         return filtered
-    dest = os.path.realpath(dest_path, strict=_ALLOW_MISSING)
     if filtered.issym():
         link_dir = os.path.dirname(filtered.name.rstrip("/" + os.sep))
         used = os.path.join(dest, link_dir, filtered.linkname)
