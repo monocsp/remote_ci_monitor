@@ -1,5 +1,5 @@
 {
- "about": "M5u PR5 RW19 — host facts, host sample parsers and probe output, measured on the pinned Python (src/remote_ci_monitor/core/hostparse.py, core/capability.py, hostsample.hardware_id). tests/test_rust_extras_m5u.py feeds the same rows to the Python functions; rust/rcmw/src/host.rs and probe.rs feed them to Rust.",
+ "about": "M5u PR5 RW19 — host facts, host sample parsers and probe output, measured on the pinned Python (src/remote_ci_monitor/core/hostparse.py, core/capability.py, hostsample.hardware_id with sys.platform, _run_command and _read_file replaced per row in hardware_id). tests/test_rust_extras_m5u.py feeds the same rows to the Python functions; rust/rcmw/src/host.rs and probe.rs feed them to Rust.",
  "parsers": [
   {
    "id": 0,
@@ -633,6 +633,111 @@
     "state": "ok",
     "value": "line · next"
    }
+  }
+ ],
+ "hardware_id": [
+  {
+   "id": "mac_uuid",
+   "platform": "darwin",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {},
+   "expect": "0A1B2C3D-0000-1111-2222-333344445555",
+   "host_key": "63a6cc9f8a300095"
+  },
+  {
+   "id": "mac_ioreg_failed",
+   "platform": "darwin",
+   "ioreg": null,
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_no_uuid_line",
+   "platform": "darwin",
+   "ioreg": "    \"IOPlatformSerialNumber\" = \"XXXX\"\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_empty_uuid",
+   "platform": "darwin",
+   "ioreg": "      \"IOPlatformUUID\" = \"\"\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_ignores_machine_id",
+   "platform": "darwin",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "abc\n"
+   },
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "linux_etc",
+   "platform": "linux",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {
+    "/etc/machine-id": "4f1e2d3c4b5a69788796a5b4c3d2e1f0\n"
+   },
+   "expect": "4f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "host_key": "5db3170c70c30851"
+  },
+  {
+   "id": "linux_etc_wins",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "first\n",
+    "/var/lib/dbus/machine-id": "second\n"
+   },
+   "expect": "first",
+   "host_key": "a7937b64b8caa58f"
+  },
+  {
+   "id": "linux_dbus_when_etc_missing",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/var/lib/dbus/machine-id": "  dbus-id \n"
+   },
+   "expect": "dbus-id",
+   "host_key": "f642cce2b25ca83e"
+  },
+  {
+   "id": "linux_dbus_when_etc_blank",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": " \n\t\n",
+    "/var/lib/dbus/machine-id": "dbus-id\n"
+   },
+   "expect": "dbus-id",
+   "host_key": "f642cce2b25ca83e"
+  },
+  {
+   "id": "linux_none",
+   "platform": "linux",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "linux_both_blank",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "\n",
+    "/var/lib/dbus/machine-id": ""
+   },
+   "expect": null,
+   "host_key": "worker:build-02"
   }
  ]
 }

@@ -552,6 +552,34 @@ pub(crate) mod tests {
         assert_eq!(none[0].1.state, PROBE_MISSING);
     }
 
+    #[test]
+    fn rw19_c_a_clt_shim_probe_is_missing_without_running_it() {
+        // RW19 (c) · 결정 246 — CLT 가 없는 macOS 의 `/usr/bin` shim(실행 파일에 `libxcselect`)을 가리키는
+        // 프로브는 띄우지 않고 missing 이다. 띄우면 설치 대화상자가 뜬다. 같은 파일도 CLT 가 깔렸으면 돈다
+        let d = std::env::temp_dir().join(format!("rcmw-probe-shim-{}-{}", std::process::id(), crate::client::session_id()));
+        let shimdir = d.join("usr-bin");
+        std::fs::create_dir_all(&shimdir).unwrap();
+        let marker = d.join("ran");
+        let fake = shimdir.join("clang");
+        std::fs::write(&fake, format!("#!/bin/sh\n# libxcselect\n/usr/bin/touch {}\necho 17\n", marker.display())).unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let env = vec![("PATH".to_string(), shimdir.display().to_string())];
+        let live = Live::default();
+        let no = || false;
+        let shim = Shim { dir: format!("{}/", shimdir.display()), platform: "darwin".into(), clt_installed: &no };
+        for argv in [vec!["clang".to_string()], vec![fake.display().to_string()]] {
+            let p = Probe { name: "cc".into(), argv, timeout_seconds: 5 };
+            assert_eq!(run_probe(&p, &env, &shim, &live).state, PROBE_MISSING);
+        }
+        assert!(!marker.exists(), "the shim was run");
+        let yes = || true;
+        let installed = Shim { clt_installed: &yes, ..shim };
+        let p = Probe { name: "cc".into(), argv: vec!["clang".into()], timeout_seconds: 5 };
+        assert_eq!(run_probe(&p, &env, &installed, &live).value.as_deref(), Some("17"));
+        assert!(marker.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn alive(pid: i32) -> bool {
         // SAFETY: 신호 0 은 존재만 본다
         unsafe { libc::kill(pid, 0) == 0 }

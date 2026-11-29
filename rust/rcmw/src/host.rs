@@ -114,10 +114,17 @@ fn py_strip(s: &str) -> &str {
 
 /// 이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id`). 못 읽으면 None
 pub fn hardware_id() -> Option<String> {
-    if platform() == "darwin" {
-        return ioreg_platform_uuid(&run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).unwrap_or_default());
+    hardware_id_from(platform(), &|| run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), &read_file)
+}
+
+/// `hardware_id` 의 갈래 — 플랫폼 이름(Python `sys.platform`), `ioreg` 의 stdout, 파일 읽기를 받는다.
+/// 이 맥에서 Linux 갈래를 벡터 `hardware_id` 의 행으로 지나게 하려고 나눴다(릴리스 바이너리에 시험
+/// 갈고리는 없다 — 부르는 곳은 `hardware_id` 하나다)
+pub fn hardware_id_from(platform: &str, ioreg: &dyn Fn() -> Option<String>, read: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if platform == "darwin" {
+        return ioreg_platform_uuid(&ioreg().unwrap_or_default());
     }
-    LINUX_MACHINE_ID.iter().find_map(|p| read_file(p).map(|t| py_strip(&t).to_string()).filter(|t| !t.is_empty()))
+    LINUX_MACHINE_ID.iter().find_map(|p| read(p).map(|t| py_strip(&t).to_string()).filter(|t| !t.is_empty())) // mutcheck: rs-machine-id-empty-file-wins
 }
 
 /// `ioreg -rd1 -c IOPlatformExpertDevice` 의 `"IOPlatformUUID" = "…"` 값
@@ -1030,9 +1037,35 @@ mod tests {
     }
 
     #[test]
+    fn rw19_b_both_hardware_id_branches_answer_what_python_answers() {
+        // RW19 (b) — 벡터 `hardware_id` 의 행마다 플랫폼 · `ioreg` 출력 · 파일을 바꿔 Python
+        // `hostsample.hardware_id` 와 같은 원문과 같은 `host_key` 가 나온다. Linux 갈래(`/etc/machine-id`
+        // 가 먼저, 비었거나 없으면 `/var/lib/dbus/machine-id`)도 이 맥에서 지난다
+        let doc = vector();
+        let rows = cases(&doc, "hardware_id");
+        assert_eq!(rows.len(), 11);
+        for c in rows {
+            let ioreg = c.get("ioreg").and_then(Value::as_str).map(str::to_string);
+            let files = c.get("files").cloned().unwrap_or(Value::Null);
+            let read = |p: &str| files.get(p).and_then(Value::as_str).map(str::to_string);
+            let raw = hardware_id_from(s(&c, "platform"), &|| ioreg.clone(), &read);
+            assert_eq!(json::opt_str(raw.as_deref()), c.get("expect").cloned().unwrap(), "{}", s(&c, "id"));
+            assert_eq!(host_key_from(raw.as_deref(), "build-02"), s(&c, "host_key"), "{}", s(&c, "id"));
+        }
+    }
+
+    #[test]
     fn rw19_b_hardware_id_hashes_to_a_stable_host_key() {
         let raw = hardware_id();
         let key = host_key_from(raw.as_deref(), "w");
+        if platform() == "darwin" {
+            // 이 맥에서 `ioreg` 가 UUID 줄을 내면 대체값(`worker:<이름>`)은 받지 않는다 — Python
+            // `hostsample.hardware_id` 와의 같음은 `tests/test_rust_extras_m5u.py` 의 RW19 e2e 가 본다
+            let out = Command::new("/usr/sbin/ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output();
+            if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"IOPlatformUUID\"")) {
+                assert!(raw.is_some(), "ioreg answers on this Mac but hardware_id is None");
+            }
+        }
         if raw.is_some() {
             assert_eq!(key.len(), 16);
             assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
