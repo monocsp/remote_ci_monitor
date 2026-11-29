@@ -116,9 +116,21 @@ pub struct Probe {
 #[derive(Default)]
 pub struct Live {
     st: Mutex<(bool, Vec<i32>)>,
+    /// 시험 빌드에서만: 우두머리를 거둔 순간마다 그 pgid 가 아직 목록에 있었나(P6-1 T4)
+    #[cfg(test)]
+    reaped: Mutex<Vec<bool>>,
 }
 
 impl Live {
+    /// 우두머리 `pid` 를 방금 거뒀다 — 시험 빌드는 그때 목록을 적는다
+    #[cfg(test)]
+    fn note_reaped(&self, pid: i32) {
+        let listed = lock(&self.st).1.contains(&pid);
+        lock(&self.reaped).push(listed);
+    }
+    #[cfg(not(test))]
+    fn note_reaped(&self, _pid: i32) {}
+
     /// 도는 프로브를 그룹째 끝내고 그 뒤로는 새 프로브를 띄우지 않는다. 끝낸 수
     pub fn kill_probes(&self) -> usize {
         let groups = {
@@ -209,18 +221,22 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live:
         }
     };
     let pid = child.id() as i32;
-    let out = waited(&mut child, probe);
+    let out = waited(&mut child, probe, live);
     lock(&live.st).1.retain(|g| *g != pid);
     out
 }
 
-fn waited(child: &mut Child, probe: &Probe) -> ProbeResult {
+fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
+    let pid = child.id() as i32;
     let timeout = Duration::from_secs(probe.timeout_seconds);
     let deadline = Instant::now() + timeout;
     let readers = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
+            Ok(Some(s)) => {
+                live.note_reaped(pid);
+                break Some(s);
+            }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => break None,
         }
@@ -228,6 +244,7 @@ fn waited(child: &mut Child, probe: &Probe) -> ProbeResult {
     let Some(status) = status else {
         kill_group(child); // mutcheck: rs-probe-timeout-leaves-the-group
         let _ = child.wait();
+        live.note_reaped(pid);
         return normalize(None, None, false, true);
     };
     // 우두머리는 끝났다 — 그룹의 손자가 파이프를 쥐고 있으면 시한까지 기다린다
@@ -713,6 +730,19 @@ pub(crate) mod tests {
         assert!(started.elapsed() < Duration::from_secs(30), "the probe outlived the exec");
         let after = run_probes(&[probe("echo", &["echo", "x"], 5)], &path_env(), &r.live);
         assert_eq!(after[0].1.state, PROBE_TIMEOUT, "a probe started after the exec was decided");
+    }
+
+    #[test]
+    fn p6_t4_a_probe_leaves_the_live_list_before_its_leader_is_reaped() {
+        // P6-1 T4 — 우두머리를 거두면(pid 를 놓으면) 그 pgid 는 다시 쓰일 수 있다. 거둔 뒤에도 목록에
+        // 남아 있으면 그사이 kill_probes 가 남의 그룹을 죽인다. 바로 끝난 프로브와 시한을 넘긴 프로브
+        // 모두, 거두는 순간 그 pgid 는 목록에 없다
+        let live = Live::default();
+        let got = run_probes(&[probe("quick", &["true"], 5), probe("slow", &["sleep", "30"], 1)], &path_env(), &live);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].1.state, PROBE_TIMEOUT);
+        assert_eq!(*lock(&live.reaped), vec![false, false], "a reaped leader's pgid was still in the kill list");
+        assert!(lock(&live.st).1.is_empty());
     }
 
     #[test]
