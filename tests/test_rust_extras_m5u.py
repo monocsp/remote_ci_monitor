@@ -771,6 +771,14 @@ def test_p6_t1_a_host_command_ends_at_its_timeout_even_if_a_grandchild_holds_std
 
 
 @pytest.mark.slow
+def test_triage1_l3_a_host_command_kills_its_group_before_it_reaps_the_leader(request):
+    """triage-1 L3 — cargo `host::tests::triage1_l3_`: 손자가 stdout 을 쥐고 시한을 넘긴 호스트
+    명령은 우두머리를 거두기 전에 그룹을 끝낸다. 거둔 뒤의 killpg 는 다시 쓰인 남의 그룹 번호에
+    갈 수 있다."""
+    ran(request, "host::tests::triage1_l3_", 1)
+
+
+@pytest.mark.slow
 def test_p6_t4_a_probe_leaves_the_kill_list_before_its_leader_is_reaped(request):
     """P6-1 T4 — cargo `probe::tests::p6_t4_`: 프로브 우두머리는 끝낼 목록에서 빠진 뒤에야
     거둔다. 그래서 exec 직전의 kill_probes 가 재사용된 pgid 를 죽이지 않는다."""

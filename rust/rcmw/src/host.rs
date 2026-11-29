@@ -50,6 +50,27 @@ pub fn platform() -> &'static str {
 
 // ── 명령 ───────────────────────────────────────────────────────────────────
 
+#[cfg(test)]
+thread_local! {
+    /// 시험 빌드에서만: 이 스레드의 `run_command` 가 killpg 를 부른 순간마다, 그 우두머리가 아직 거두지
+    /// 않은 이 프로세스의 자식이었나(triage-1 L3). 거둔 뒤의 killpg 는 남의 그룹 번호일 수 있다
+    static KILLPG_UNREAPED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 시험 빌드에서만: killpg 직전에 우두머리 `pid` 가 아직 거두지 않은 자식인지 적는다. `waitid` 에
+/// `WNOWAIT` 를 주어 거두지 않고 본다 — 거뒀으면 ECHILD 로 -1 이다
+#[cfg(test)]
+fn note_killpg(pid: i32) {
+    // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다. WNOWAIT 라 거두지 않는다
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    KILLPG_UNREAPED.with(|k| k.borrow_mut().push(rc == 0));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn note_killpg(_pid: i32) {}
+
 /// 명령 하나의 (종료 코드, stdout). 못 띄웠거나 시한을 넘겼으면 None. `env` 가 있으면 그것만
 /// 넘기고(실행 파일도 그 PATH 로 찾는다) 없으면 이 프로세스의 env 를 물려준다
 pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duration) -> Option<(i32, String)> {
@@ -87,7 +108,10 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
     });
     let until = Instant::now() + timeout;
     // SAFETY: 그 자식이 세션 리더라 pid = pgid 다. 리더가 끝났어도 남은 식구가 있으면 그룹은 산다
-    let kill_group = || unsafe { libc::killpg(pid, libc::SIGKILL) };
+    let kill_group = || {
+        note_killpg(pid);
+        unsafe { libc::killpg(pid, libc::SIGKILL) }
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -1054,6 +1078,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(got, None, "the command waited for its grandchild's pipe past the timeout");
         assert!(gone, "the grandchild {pid:?} outlived the timeout");
+    }
+
+    #[test]
+    fn triage1_l3_the_pipe_held_path_kills_the_group_before_it_reaps_the_leader() {
+        // triage-1 L3 — 명령은 바로 끝났는데 손자가 stdout 을 쥐고 시한을 넘긴다. 그 갈래는 그룹을
+        // killpg 로 끝내는데, 그때 우두머리는 아직 거두지 않은 좀비여야 한다(좀비가 pid = pgid 를 쥔다).
+        // 이미 거뒀으면 그룹이 비었을 때(손자가 제 setsid 로 나갔을 때) 그 번호가 남의 그룹에 다시 쓰일
+        // 수 있다. probe.rs 의 P6-1 T4 와 같은 순서다
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.subsec_nanos()).unwrap_or(0);
+        let pattern = format!("sleep 5.{}{nanos:09}", std::process::id());
+        KILLPG_UNREAPED.with(|k| k.borrow_mut().clear());
+        let got = run_command(&["/bin/sh", "-c", &format!("{pattern} & echo hi")], None, Duration::from_secs(1));
+        let kills = KILLPG_UNREAPED.with(|k| std::mem::take(&mut *k.borrow_mut()));
+        // 고침이 퇴행해 손자가 남아도 이 시험만의 인자로 거둔다
+        let _ = Command::new("pkill").args(["-9", "-f", &pattern]).status();
+        assert_eq!(got, None, "the command waited for its grandchild's pipe past the timeout");
+        assert!(!kills.is_empty(), "the pipe held past the timeout but the group was never killed");
+        assert!(kills.iter().all(|unreaped| *unreaped), "killpg went to a leader that was already reaped: {kills:?}");
     }
 
     #[test]
