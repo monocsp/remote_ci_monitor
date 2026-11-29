@@ -9,7 +9,12 @@ cargo 는 `PATH` 에서만 찾는다. 운영 프리셋 `rcm-ci` 는 cargo 가 �
   `pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)` 한 줄로
   건너뛴다. 본문 안의 `pytest.skip()` 은 쓰지 않는다(F63).
 
-빌드는 세션마다 한 번이다. xdist 워커 여럿이 같은 대상 폴더를 쓰므로 `flock` 으로 줄을 세운다.
+빌드는 세션마다 한 번이다. xdist 워커 여럿이 같은 대상 폴더를 쓰므로 `flock`(`build_lock()`)
+으로 줄을 세운다. `release/rcmw` 를 놓는 cargo(`release_binary()` 의 빌드와 `test_rw27_rw30`
+의 세 명령)는 그 잠금 아래에서 돈다. cargo 는 바뀐 것이 없어도 빌드마다 `release/rcmw` 를
+지우고 새 inode 로 다시 놓는다. 그래서 `release_binary()` 는 그 자리가 아니라 같은 잠금 아래에서
+떠 둔 이 프로세스 몫의 하드 링크(`rcm-pytest-held/<pid>/rcmw`)를 준다. 다른 워커의 빌드는 그
+링크를 지우거나 바꾸지 못한다(P2-4).
 빌드를 하거나 기다린 시험은 그 시간이 setup 에 들어가므로 `slow` 표식을 그 자리에서 단다
 (`tests/conftest.py` 의 시간 예산, F32). 대상 폴더는 `CARGO_TARGET_DIR` 이 있으면 그것
 (rcm-ci 의 데운 캐시), 없으면 `rust/target` 이다.
@@ -100,6 +105,9 @@ def passed_count(output: str) -> int:
 
 
 _BUILT: dict[str, Path] = {}
+#: 이 프로세스 몫의 하드 링크를 두는 대상 폴더 안의 폴더 — `<pid>/<바이너리 이름>`
+HELD_DIR = "rcm-pytest-held"
+_HELD: dict[str, Path] = {}
 
 
 @contextmanager
@@ -113,32 +121,82 @@ def build_lock() -> Iterator[None]:
         yield
 
 
-def _locked(key: str, args: tuple[str, ...]) -> None:
-    """대상 폴더의 잠금을 잡고 `cargo <args>` 를 돌린다. 실패면 AssertionError(출력 꼬리와 함께)."""
-    with build_lock():
-        done = cargo(*args)
+def _checked(args: tuple[str, ...]) -> None:
+    """`cargo <args>` 를 돌린다. 실패면 AssertionError(출력 꼬리와 함께). 빌드 잠금은 부르는 쪽이
+    쥐고 있다."""
+    done = cargo(*args)
     if done.returncode != 0:
         tail = "\n".join(done.stdout.splitlines()[-20:] + done.stderr.splitlines()[-20:])
         raise AssertionError(f"cargo {' '.join(args)} failed (exit {done.returncode})\n{tail}")
 
 
-def _once(key: str, args: tuple[str, ...], request: object | None) -> None:
-    if key in _BUILT:
-        return
+def _locked(key: str, args: tuple[str, ...]) -> None:
+    """대상 폴더의 잠금을 잡고 `cargo <args>` 를 돌린다. 실패면 AssertionError(출력 꼬리와 함께)."""
+    with build_lock():
+        _checked(args)
+
+
+def _mark_slow(request: object | None) -> None:
     if request is not None:  # 이 시험이 빌드 시간을 낸다 — 시간 예산 밖으로(F32)
         import pytest
 
         request.node.add_marker(pytest.mark.slow)  # type: ignore[attr-defined]
+
+
+def _once(key: str, args: tuple[str, ...], request: object | None) -> None:
+    if key in _BUILT:
+        return
+    _mark_slow(request)
     _locked(key, args)
     _BUILT[key] = target_dir()
 
 
-def release_binary(request: object | None = None) -> Path:
-    """`cargo build --release --locked` 로 만든 `rcmw` 의 경로(세션에 한 번 빌드)."""
-    _once("release", ("build", "--release", "--locked"), request)
-    path = target_dir() / "release" / "rcmw"
-    assert path.is_file(), f"no rcmw at {path}"
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _hold(built: Path) -> Path:
+    """`built` 의 이 프로세스 몫(`<target>/rcm-pytest-held/<pid>/<이름>`, 같은 inode 의 하드 링크).
+    빌드 잠금 아래에서 부른다. 끝난 프로세스의 몫은 지운다(pid 가 다시 쓰이면 남을 뿐 해는 없다).
+    하드 링크는 쓰는 fd 를 열지 않는다. 같은 폴더 아래라 링크가 안 되는 일은 드물고, 그때는
+    복사한다."""
+    held = target_dir() / HELD_DIR
+    me = os.getpid()
+    if held.is_dir():
+        for entry in held.iterdir():
+            if entry.name.isdigit() and int(entry.name) != me and not _alive(int(entry.name)):
+                shutil.rmtree(entry, ignore_errors=True)
+    mine = held / str(me)
+    mine.mkdir(parents=True, exist_ok=True)
+    path = mine / built.name
+    path.unlink(missing_ok=True)
+    try:
+        os.link(built, path)
+    except OSError:
+        shutil.copy2(built, path)
     return path
+
+
+def release_binary(request: object | None = None) -> Path:
+    """`cargo build --release --locked` 로 만든 `rcmw` 의 이 프로세스 몫(세션에 한 번 빌드).
+
+    cargo 가 다시 놓는 `release/rcmw` 를 그대로 주면 다른 워커의 빌드가 그 파일을 지우는 순간
+    이 프로세스의 실행 · 확인과 겹친다(`FileNotFoundError` · 「no rcmw at」, P2-4). 그래서 빌드와
+    같은 잠금 아래에서 하드 링크를 떠 그 경로를 준다."""
+    if "release" not in _HELD:
+        _mark_slow(request)
+        with build_lock():
+            _checked(("build", "--release", "--locked"))
+            built = target_dir() / "release" / "rcmw"
+            assert built.is_file(), f"no rcmw at {built}"
+            _HELD["release"] = _hold(built)  # mutcheck: m5u-release-binary-not-held
+    return _HELD["release"]
 
 
 def cargo_test(filter_prefix: str, request: object | None = None) -> tuple[int, str]:

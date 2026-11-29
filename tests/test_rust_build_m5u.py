@@ -45,13 +45,16 @@ def _three_commands() -> tuple[dict[str, float], dict[str, str], int]:
     """세 명령을 돌린 (걸린 시간, 출력, 릴리스 바이너리 크기). 하나라도 실패면 AssertionError."""
     took: dict[str, float] = {}
     outputs: dict[str, str] = {}
-    for name, args in _THREE_COMMANDS:
-        began = time.monotonic()
-        done = rust_tool.cargo(*args)
-        took[name] = time.monotonic() - began
-        outputs[name] = done.stdout + done.stderr
-        assert done.returncode == 0, f"cargo {' '.join(args)}\n{outputs[name][-3000:]}"
-    size = (rust_tool.target_dir() / "release" / "rcmw").stat().st_size
+    # cargo 는 빌드마다 `release/rcmw` 를 다시 놓는다 — 다른 워커가 그 자리를 보는 동안 지우지 않게
+    # `release_binary()` 와 같은 잠금 아래에서 돈다(P2-4)
+    with rust_tool.build_lock():  # mutcheck: m5u-three-cargo-commands-unlocked
+        for name, args in _THREE_COMMANDS:
+            began = time.monotonic()
+            done = rust_tool.cargo(*args)
+            took[name] = time.monotonic() - began
+            outputs[name] = done.stdout + done.stderr
+            assert done.returncode == 0, f"cargo {' '.join(args)}\n{outputs[name][-3000:]}"
+        size = (rust_tool.target_dir() / "release" / "rcmw").stat().st_size
     return took, outputs, size
 
 
@@ -149,12 +152,12 @@ def test_rw27_the_three_cargo_commands_run_under_the_build_lock(monkeypatch, tmp
     (tmp_path / "release" / "rcmw").write_bytes(b"rcmw")
     held: list[tuple[str, ...]] = []
 
-    def fake_cargo(*args, timeout=rust_tool.CARGO_TIMEOUT_SECONDS):
+    def fake_run(cmd, **kwargs):
         if _build_lock_is_held():
-            held.append(args)
-        return subprocess.CompletedProcess(args, 0, "test result: ok. 1 passed; 0 failed", "")
+            held.append(tuple(cmd[1:]))
+        return subprocess.CompletedProcess(cmd, 0, "test result: ok. 1 passed; 0 failed", "")
 
-    monkeypatch.setattr(rust_tool, "cargo", fake_cargo)
+    monkeypatch.setattr(rust_tool.subprocess, "run", fake_run)
     _three_commands()
     assert held == [args for _name, args in _THREE_COMMANDS]
 
