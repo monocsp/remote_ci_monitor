@@ -1432,10 +1432,31 @@ mod tests {
         unsafe { libc::signal(sig, handler) }
     }
 
+    /// `rw7_signals_and_the_mask_start_at_their_defaults` 의 몸을 도는 자식 시험 프로세스의 표지
+    const SIGNAL_CHILD_ENV: &str = "RCM_TEST_SIGNAL_CHILD";
+
     #[test]
     fn rw7_signals_and_the_mask_start_at_their_defaults() {
         // 워커가 SIGINT · SIGTERM 을 무시하고 SIGUSR1 을 막은 채(Rust 런타임은 SIGPIPE 를 무시한다)
-        // 띄운 잡 — 잡에서는 모두 기본 처분이고 마스크는 비었다. 셸이 자신에게 보낸 신호로 죽는다
+        // 띄운 잡 — 잡에서는 모두 기본 처분이고 마스크는 비었다. 처분은 프로세스 전체의 것이라 시험
+        // 바이너리를 다시 띄워 그 안에서만 바꾼다(P6-1 LOW L4). 같은 프로세스의 다른 시험이 그 창에
+        // 띄운 자식은 무시된 SIGTERM 을 물려받는다
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runner::tests::signal_defaults_child_entry", "--ignored", "--test-threads=1"])
+            .env(SIGNAL_CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    #[ignore = "runs only as the child of rw7_signals_and_the_mask_start_at_their_defaults"]
+    fn signal_defaults_child_entry() {
+        if std::env::var(SIGNAL_CHILD_ENV).is_err() {
+            return;
+        }
         let dir = scratch("sig");
         let old_int = set_disposition(libc::SIGINT, libc::SIG_IGN);
         let old_term = set_disposition(libc::SIGTERM, libc::SIG_IGN);
