@@ -815,15 +815,18 @@ ends in a plain name (`xargs ruff check "$PWD/x"`) is not either, so `find src/r
 -name '*.py' -exec ruff check {} +` and `git ls-files src/remote_ci_monitor | xargs ruff check`
 pass. Text that only mentions it, such as `git commit -m "… rcm setup …"`, is refused as well.
 The one exception is a command that only reads and prints text: when every command in the line
-is one of `echo`, `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `cut`, `tr`, `uniq`, `cd`, `true`,
+is one of `echo`, `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `cut`, `tr`, `cd`, `true`,
 `false` or `:`, called by that plain name, the net reads where each word stands and words in
 arguments, quoted text or a here-document body are not commands, so `echo "… rcm setup …" >
 note.txt`, `grep -rn "rcm setup" docs | head` and `cat <<'EOF' > note.txt` pass. One thing the
-hook cannot read puts the whole line back under the net: `$(`, `` ` ``, `${`, `$[`, an
-assignment, a backslash, a `#`, `(` or `)`, any other command or a command called by its path,
-a redirection with no command, or a redirection that writes to a path with a part starting
-with `.` (`~/.zshenv`, `.git/hooks/…`), a `LaunchAgents`, `LaunchDaemons`, `systemd` or
-`autostart` folder, or shell syntax in it. So `echo "rcm setup" | sh` and
+hook cannot read exactly as the shell does puts the whole line back under the net: `$(`,
+`` ` ``, `${`, `$[`, `$'`, `$"`, `$~`, an assignment, a backslash (inside quotes too), a `#`,
+`(` or `)`, any other command or a command called by its path, a redirection with no command,
+or a redirection that writes to a path with a part starting with `.` (`~/.zshenv`,
+`.git/hooks/…`), a `LaunchAgents`, `LaunchDaemons`, `systemd` or `autostart` folder in any
+letter case, a letter outside ASCII, or shell syntax in it. A line with `cd` that writes to a
+relative path is under the net too, since the hook does not follow the `cd`. So
+`echo "rcm setup" | sh`, `cd .git/hooks && echo … > post-commit` and
 `python3 - <<'EOF' … EOF` (Python runs the here-document) are still refused.
 The net refuses some ordinary commands too — a command that names rcm in quoted text next to `$`
 or `(`, or a launcher word such as `fd -x` or `expect` anywhere in the line. This is accepted:
