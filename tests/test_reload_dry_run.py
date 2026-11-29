@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import config, server, store
+from remote_ci_monitor import client, config, server, store
 from remote_ci_monitor.cli import main
 
 SECRET = "hunter2-should-never-leave-the-machine"
@@ -376,6 +376,20 @@ def test_c11_rcm_reload_dry_run_refused_exits_2(cli_env, capsys):
 
 def test_c22_an_old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch):
     """옛 서버는 본문을 무시하고 진짜 reload 를 한다 — 미리 보자던 사람의 설정이 바뀐다."""
+    _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch)
+
+
+def test_fw2_the_cli_here_does_not_lean_on_its_default_deadline(cli_env, capsys, monkeypatch):
+    """health 를 못 받은 `rcm reload --dry-run` 은 종료 3(모름)이다. 2026-11-29 mutcheck 대조군
+    (#4447)에서 c22 가 2 가 아니라 3 을 냈다 — 부하 걸린 서버가 CLI 기본 시한(15초) 안에 답하지
+    못한 것으로 본다. 이 파일의 CLI 는 그 기본값에 기대지 않는다: 기본 시한을 0 에 가깝게 줄여도
+    c22 와 같은 답이다."""
+    # FW2
+    monkeypatch.setitem(client.Client.__init__.__kwdefaults__, "timeout", 1e-6)
+    _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch)
+
+
+def _old_server_is_not_sent_a_dry_run(cli_env, capsys, monkeypatch) -> None:
     s, _path, inc_path = cli_env
     real_health = s.app.health
 
