@@ -1307,7 +1307,7 @@ def test_cw1_a_paired_watcher_proves_the_server_before_its_first_token(rig, tmp_
     seen = [r for r in rig.rcm_http.requests if r.path == "/jobs/12"]
     assert seen and seen[0].headers.get("authorization") == f"Bearer {RCM_TOKEN}"
     assert rig.exe.calls() and rig.exe.calls()[0]["has_token"]
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
 
 
 @pytest.mark.parametrize("hello", ["impostor", "refused", "down", "old"])
@@ -1323,7 +1323,7 @@ def test_cw1_an_unproven_server_gets_no_token_and_the_round_is_skipped(rig, tmp_
     lines = [ln for ln in rig.log().splitlines() if "not sending the token" in ln]
     assert len(lines) == 1, rig.log()
     assert rig.rcm_http.url.split("//", 1)[1] in lines[0]
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
     # 다음 바퀴(launchd 의 다음 실행)는 다시 묻는다
     rig.run()
     assert [r.path for r in rig.rcm_http.requests] == ["/pair/hello", "/pair/hello"]
@@ -1355,7 +1355,7 @@ def test_cw1_a_check_that_expires_mid_round_is_redone_before_the_next_token(
     assert p.hellos == 2, [r.path for r in rig.rcm_http.requests]
     assert token_requests(rig) == [] and rig.exe.calls() == []
     assert "not sending the token" in rig.log()
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
 
 
 def test_cw1_check_proves_the_server_before_whoami(rig, tmp_path):
@@ -1364,7 +1364,7 @@ def test_cw1_check_proves_the_server_before_whoami(rig, tmp_path):
     assert token_requests(rig) == []
     fails = [ln for ln in rig.printed.splitlines() if ln.startswith("FAIL")]
     assert any("not sending the token" in ln for ln in fails), rig.printed
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
     rig.printed = ""
     rig.rcm_http.route("POST", "/pair/hello", p.answer())
     assert rig.run("--check") == 0, rig.printed
@@ -1372,7 +1372,7 @@ def test_cw1_check_proves_the_server_before_whoami(rig, tmp_path):
     assert any("rcm server identity" in ln for ln in oks), rig.printed
     whoami = [r for r in rig.rcm_http.requests if r.path == "/api/whoami"]
     assert len(whoami) == 1 and whoami[0].headers.get("authorization")
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
 
 
 def test_cw1_the_check_is_redone_after_10_minutes_and_when_the_address_moves():
@@ -1439,7 +1439,7 @@ def test_cw1_a_malformed_pair_secret_stops_the_run(rig, tmp_path):
     assert rig.run() == 2
     assert "pair_secret" in rig.log() and "malformed" in rig.log()
     assert rig.rcm_http.requests == [] and rig.exe.calls() == []
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
 
 
 # ── CW2: 짝짓지 않은 설정은 그대로다 ──
@@ -1494,4 +1494,4 @@ def test_cw3_a_client_python_without_the_pairing_check_sends_no_token(rig, tmp_p
     assert rig.run() == 0
     assert rig.rcm_http.requests == [] and rig.gh.posted() == []
     assert "not sending the token" in rig.log()
-    assert_nothing_secret(rig, p)
+    assert_nothing_secret(rig, p)  # CW4
