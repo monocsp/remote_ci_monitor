@@ -1990,6 +1990,13 @@ the preset is not "pending". It also replaces `check_failed`, and `check_running
 check's job is only waiting: no machine can take that job, and a recheck there is refused. A check
 job the remote worker has already claimed runs to its end and counts.
 
+`rcm machines` and `/api/machines` add one more: `other_pool` (ineligible, shown as `other pool`)
+replaces `report_missing` on a remote worker whose pool cannot take the preset — the preset is
+not `any-capable` and the worker's pool is neither its `pool` nor in its `pools`. A worker reads
+only its own pool's presets from `/worker/spec`, so that report never comes; the preset is not
+this machine's to run. Placement does not use this code: a `pool` job only ever goes to its own
+pool.
+
 `env_passthrough` names the worker's environment lacks are shown but do not block: an empty value
 can be intended.
 

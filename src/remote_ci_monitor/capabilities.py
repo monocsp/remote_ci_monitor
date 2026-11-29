@@ -76,6 +76,9 @@ CODE_LOCAL_ONLY = "local_only"
 CODE_CHECK_LOCAL_ONLY = "check_local_only"
 #: 분배 전용 서버(`lanes = 0`)의 `@local` — 갈 곳 잃은 잡의 이유 메모(M5t-a 결정 243)
 CODE_NO_LOCAL_LANES = "no_local_lanes"
+#: 원격 머신의 풀이 받지 않는 프리셋 — 머신 목록(`/api/machines`)에만 쓴다. 0.13 워커는 제 풀의
+#: spec 만 받아 그 프리셋을 보고하지 않는다. 「보고 없음」은 기다리면 올 것처럼 읽힌다(2026-11-29)
+CODE_OTHER_POOL = "other_pool"
 
 
 class MachineDown(Exception):
@@ -160,6 +163,13 @@ def clean_host_facts(raw: Any) -> dict[str, Any] | None:
         else:
             out[key] = None
     return out
+
+
+def pool_takes(preset: Preset, pool: str) -> bool:
+    """그 풀의 원격 머신이 그 프리셋의 잡을 받을 수 있나 — any-capable 이거나 그 풀이 프리셋의
+    `pool` · `pools` 에 있다. 제출이 고를 수 있는 풀도 이 둘뿐이다(`_requested_pool`).
+    `/worker/spec` 의 거르기(`spec_presets_for_pool`)와 머신 목록의 `other_pool` 이 같이 쓴다."""
+    return preset.placement == PLACEMENT_CAPABLE or preset.pool == pool or pool in preset.pools
 
 
 def _bare_view(worker: str, pool: str = DEFAULT_POOL) -> _MachineView:
@@ -336,10 +346,7 @@ class CapabilitiesMixin:
         없다(N2)."""
         remote = _bare_view("")
         return [
-            p
-            for p in self.config.presets
-            if (p.placement == PLACEMENT_CAPABLE or p.pool == pool or pool in p.pools)
-            and self.machines_for(p, [remote])
+            p for p in self.config.presets if pool_takes(p, pool) and self.machines_for(p, [remote])
         ]
 
     def spec_pool_for(self, token: Any, query_pool: str | None) -> str:
@@ -898,7 +905,7 @@ class CapabilitiesMixin:
             }
         records = self._records(view.id, report)
         verdicts = {
-            p.name: self._verdict(p, view, report, records, now) for p in self.config.presets
+            p.name: self._shown_verdict(p, view, report, records, now) for p in self.config.presets
         }
         host_key = report.host_key if report else (row.host_key if row else None)
         if view.kind == "local":
@@ -925,6 +932,29 @@ class CapabilitiesMixin:
         if host is not None:
             doc["host"] = host
         return doc
+
+    def _shown_verdict(
+        self,
+        preset: Preset,
+        view: _MachineView,
+        report: CapabilityReport | None,
+        records: list[Any],
+        now: datetime,
+    ) -> Verdict:
+        """머신 목록에 보이는 판정 — `_verdict` 에 풀 하나를 얹는다. 원격 머신의 풀이 받지 않는
+        프리셋의 `report_missing` 은 `other_pool` 이다. 그 머신은 그 프리셋을 spec 에서 받지
+        않으므로 보고가 영영 안 온다. 보고가 그 프리셋을 판정했으면(spec 을 거르기 전의 워커)
+        판정을 그대로 둔다 — `eligible_count` 와 doctor 의 any-capable 힌트가 그 값을 읽는다.
+        배치 · claim 은 이 함수를 안 쓴다(잡의 풀로 이미 거른다). `local_only` 는 `_verdict` 가
+        먼저 낸다. 로컬 레인은 모든 프리셋을 재므로 얹지 않는다."""
+        v = self._verdict(preset, view, report, records, now)
+        if (
+            v.code == cap.CODE_REPORT_MISSING
+            and view.kind != "local"
+            and not pool_takes(preset, view.pool)
+        ):
+            return Verdict(cap.INELIGIBLE, CODE_OTHER_POOL)
+        return v
 
     def machines_doc(self, *, authenticated: bool = False) -> dict[str, Any]:
         now = self.now_fn()
