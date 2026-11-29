@@ -2576,4 +2576,306 @@ mod tests {
         assert_eq!(fmt_seconds(3725.0), "1h 02m");
         assert_eq!(iso_z(1_700_000_000.7), "2023-11-14T22:13:20Z");
     }
+
+    // ── M5u PR4 셋째 라운드: 죽은 세션 큐 · 안전망 · 등록 답 (§7.5 프로토콜 고리 변이) ──
+
+    /// 지금의 벽시계(초) — 죽은 세션 시험의 고정 벽시계
+    fn wall_now() -> f64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()
+    }
+
+    /// 죽은 세션 D 하나를 디스크에 만든다. 잡 1 은 끝나 finish 가 큐에 있고 로그 `body` 는 아직 다
+    /// 보내지 않았다. `proc` 이 있으면 그 바이트를 `proc.json` 으로 둔다(없으면 띄운 적 없음 —
+    /// 확인됨). 잠금은 놓고 돌아온다
+    fn dead_session(data: &Path, url: &str, ended_at: f64, proc: Option<&[u8]>) -> String {
+        let sid = crate::client::session_id();
+        let owner = session::owner_of(url, "", "build-02");
+        let s = SessionDir::prepare(data, &sid, owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let dir = s.job_dir(1);
+        let ob = JobOutbox::new(Some(dir.clone()));
+        ob.append(b"late line\n");
+        {
+            let mut st = ob.state();
+            st.finish = Some(json::object(vec![
+                ("outcome", Value::Str("failed".into())),
+                ("exit_code", Value::Int(5)),
+                ("summary", Value::Null),
+                ("summary_code", Value::Null),
+                ("summary_args", Value::Null),
+                ("group_gone", Value::Null),
+                ("artifacts", Value::Null),
+                ("log_bytes", Value::Int(10)),
+                ("finished_at", Value::Str(session::iso_exact(ended_at))),
+            ]));
+            st.ended_at = Some(ended_at);
+        }
+        ob.save();
+        ob.close();
+        if let Some(bytes) = proc {
+            std::fs::write(dir.join("proc.json"), bytes).unwrap();
+        }
+        drop(s);
+        sid
+    }
+
+    /// 손으로 미는 시계 — 벽시계는 그대로이고 단조 시계는 부를 때마다 `step` 초씩 간다(죽은 세션의
+    /// 300초 창이 진짜 시간을 기다리지 않게)
+    fn racing_clock(wall: f64, step: f64) -> Clock {
+        let mono = Arc::new(Mutex::new(1000.0f64));
+        Clock {
+            wall: Box::new(move || wall),
+            mono: Box::new(move || {
+                let mut m = mono.lock().unwrap();
+                *m += step;
+                *m
+            }),
+        }
+    }
+
+    /// 죽은 세션 시험의 서버 — 등록까지 받고 claim 은 204. `/worker/jobs/1/*` 는 `jobs` 가 답한다
+    fn dead_server<F>(jobs: F) -> crate::http::testserver::Server
+    where
+        F: Fn(&str, usize) -> Vec<u8> + Send + 'static,
+    {
+        start(move |req, n| {
+            let line = req.request_line().to_string();
+            let path = line.split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 1, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                p if p.starts_with("/worker/jobs/1/") => jobs(p, n),
+                _ => answer(200, "{}"),
+            })
+        })
+    }
+
+    /// 워커를 스레드에서 돌리고 등록을 보면 멈춘다. 등록이 `bound` 초 안에 오지 않으면 None
+    fn run_until_registered(w: &Arc<Worker>, srv: &crate::http::testserver::Server, bound: f64) -> Option<Result<i32, Exit>> {
+        let me = Arc::clone(w);
+        let handle = std::thread::spawn(move || run_worker(&me));
+        let until = std::time::Instant::now() + Duration::from_secs_f64(bound);
+        let registered = || srv.requests().iter().any(|r| r.request_line().starts_with("POST /worker/register"));
+        while !registered() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let seen = registered();
+        w.stopping.set();
+        let out = handle.join().unwrap();
+        seen.then_some(out)
+    }
+
+    fn lines(srv: &crate::http::testserver::Server) -> Vec<String> {
+        srv.requests().iter().map(|r| r.request_line().rsplit_once(' ').map(|x| x.0.to_string()).unwrap_or_default()).collect()
+    }
+
+    #[test]
+    fn rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers() {
+        // RW14 (a)(e) — D 의 로그가 계속 5xx 다. 서버가 응답한 시간이 단조 시계로 300초(+ 빚진 finish
+        // 60초)가 되면 큐를 두고 등록한다. 벽시계는 서 있어도(뒤로 가도) 단조 시계로 끝난다. 등록 전에
+        // D 의 요청이 먼저 가고, 등록이 받은 D 의 폴더는 지운다
+        let wall = wall_now();
+        let srv = dead_server(|_, _| answer(503, r#"{"error": "log store down"}"#));
+        let data = tmp("dead-5xx");
+        let d = dead_session(&data, &srv.url(), wall - 10.0, None);
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(
+            loop_handoff(&srv.url(), &data, false),
+            client,
+            "build-02".into(),
+            Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())),
+            racing_clock(wall, 50.0),
+        );
+        let ran = run_until_registered(&w, &srv, 60.0);
+        assert!(ran.is_some(), "the worker never registered behind a dead queue: {:?}", logs.lock().unwrap());
+        let order = lines(&srv);
+        let reg = order.iter().position(|l| l == "POST /worker/register").unwrap();
+        assert!(order[..reg].iter().any(|l| l == "POST /worker/jobs/1/log"), "{order:?}");
+        let logs = logs.lock().unwrap().clone();
+        let line = format!(
+            "dead session {} queue not delivered after 300s of server errors — registering; job #1 will close as restarted-without-job",
+            &d[..8]
+        );
+        assert!(logs.contains(&line), "{logs:?}");
+        let body = String::from_utf8(srv.requests()[reg].body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""previous_sessions": ["{d}"]"#)), "{body}");
+        assert!(!data.join("worker-sessions").join(&d).exists(), "the reported dead folder is still there");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_a_rw9_a_dead_queue_stuck_on_an_unreadable_spool_names_local_errors_too() {
+        // RW14 (a) · RW9 (a) — D 의 스풀을 읽을 수 없다(로컬 오류)는 것도 300초 창에 들고, 상한의 줄은
+        // 서버 오류만이 아니라 로컬 오류도 말한다(batch-7)
+        let wall = wall_now();
+        let srv = dead_server(|_, _| answer(503, r#"{"error": "log store down"}"#));
+        let data = tmp("dead-local");
+        let d = dead_session(&data, &srv.url(), wall - 10.0, None);
+        let spool = data.join("worker-sessions").join(&d).join("jobs/1").join(crate::outbox::STREAM_FILE);
+        // 길이는 그대로 두고 읽기만 막는다(불러올 때 크기는 보이지만 조각을 읽을 수 없다)
+        std::fs::set_permissions(&spool, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(
+            loop_handoff(&srv.url(), &data, false),
+            client,
+            "build-02".into(),
+            Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())),
+            racing_clock(wall, 50.0),
+        );
+        assert!(run_until_registered(&w, &srv, 60.0).is_some(), "{:?}", logs.lock().unwrap());
+        let logs = logs.lock().unwrap().clone();
+        let line = format!(
+            "dead session {} queue not delivered after 300s of server errors or local errors — registering; job #1 will close as restarted-without-job",
+            &d[..8]
+        );
+        assert!(logs.contains(&line), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_b_connection_failures_do_not_count_toward_the_dead_queue_window() {
+        // RW14 (b) — 연결 실패 시간은 300초 창에 세지 않는다. 연결이 두 번 끊긴 뒤 서버가 답하면 D 의
+        // 큐를 다 보내고(finish 포함) 그 뒤에 등록한다
+        let wall = wall_now();
+        let flip = Arc::new(AtomicI64::new(0));
+        let f2 = flip.clone();
+        let srv2 = dead_server(move |p, _| {
+            if p.ends_with("/finish") || f2.fetch_add(1, Ordering::SeqCst) >= 2 { answer(200, "{}") } else { Vec::new() }
+        });
+        let data = tmp("dead-conn");
+        let d = dead_session(&data, &srv2.url(), wall - 10.0, None);
+        let mut client = WorkerClient::new(&srv2.url(), "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(loop_handoff(&srv2.url(), &data, false), client, "build-02".into(), Arc::new(|_: &str| {}), racing_clock(wall, 50.0));
+        assert!(run_until_registered(&w, &srv2, 60.0).is_some());
+        let order = lines(&srv2);
+        let reg = order.iter().position(|l| l == "POST /worker/register").unwrap();
+        let fin = order.iter().position(|l| l == "POST /worker/jobs/1/finish");
+        assert!(fin.is_some_and(|f| f < reg), "D's finish did not go before the register: {order:?}");
+        let body = String::from_utf8(srv2.requests()[fin.unwrap()].body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)) && body.contains(r#""exit_code": 5"#), "{body}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw1_rl31_a_dead_session_whose_identity_is_unknown_is_logged_and_listed_unverified() {
+        // RW1 · RL31 — D 의 proc.json 이 기록이 아니다: 「모름」이다. 한 줄을 남기고 등록은 그 D 를
+        // unverified_sessions 로 싣는다(previous 가 아니다 — 홀드가 풀리지 않는다)
+        let wall = wall_now();
+        let srv = dead_server(|_, _| answer(200, "{}"));
+        let data = tmp("dead-unknown");
+        let d = dead_session(&data, &srv.url(), wall - 10.0, Some(b"not a record"));
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(
+            loop_handoff(&srv.url(), &data, false),
+            client,
+            "build-02".into(),
+            Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())),
+            racing_clock(wall, 1.0),
+        );
+        assert!(run_until_registered(&w, &srv, 60.0).is_some());
+        let logs = logs.lock().unwrap().clone();
+        let line = format!("dead session {}: process identity unknown — keeping its group held, checking again later", &d[..8]);
+        assert!(logs.contains(&line), "{logs:?}");
+        let reqs = srv.requests();
+        let reg = reqs.iter().find(|r| r.request_line().starts_with("POST /worker/register")).unwrap();
+        let body = String::from_utf8(reg.body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""unverified_sessions": ["{d}"]"#)), "{body}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_the_safety_net_closes_a_job_whose_workspace_cannot_be_made() {
+        // RW4 — 워크스페이스를 만들 수 없다(OS 오류): 바깥 안전망이 잡을 `worker error` 로 닫고 띄운
+        // 적이 없으니 그룹은 없다고 싣는다. 잡이 running 에 남지 않는다
+        use crate::tar::tests::{gzip, tar_bytes};
+        let tarball = gzip(&tar_bytes(&[("run.sh".into(), b'0', 0o755, b"#!/bin/sh\necho hi\n".to_vec(), String::new())]));
+        let srv = job_server(claim_answer(r#"["/bin/sh", "run.sh"]"#, ""), tarball);
+        let data = tmp("safety");
+        std::fs::write(data.join("workspaces"), b"not a folder").unwrap();
+        let (w, logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().starts_with("POST /worker/jobs/1/finish"));
+        let fin = String::from_utf8(fin.expect("the job was left running").body.clone()).unwrap();
+        assert!(fin.contains(r#""outcome": "failed""#) && fin.contains(r#""summary": "worker error: "#), "{fin}");
+        assert!(fin.contains(r#""group_gone": true"#), "{fin}");
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l.starts_with("lane 1: #1 worker error: ")), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    fn registered_with(extra: &'static str) -> Vec<String> {
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" => answer(
+                    200,
+                    &format!(r#"{{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 1, "claim_wait_seconds": 0{extra}}}"#),
+                ),
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("replaced");
+        let (w, logs) = worker_at(&srv.url(), &data, false);
+        assert!(run_until_registered(&w, &srv, 30.0).is_some());
+        let _ = std::fs::remove_dir_all(&data);
+        let out = logs.lock().unwrap().clone();
+        out
+    }
+
+    #[test]
+    fn rw15_rl12_the_register_answer_says_a_service_worker_was_replaced() {
+        // RW15 · RL12 — 등록 답의 `fenced_sessions` 가 이 토큰의 다른 프로세스를 펜싱했다고(또는 서버가
+        // 재시작해 모른다고) 말하면 한 줄을 남긴다 — 서비스 워커가 다시 뜨지 않는다는 경고다
+        let two = registered_with(r#", "fenced_sessions": 2"#);
+        let line = "replaced 2 other processes of worker build-02 — a service worker with this token has stopped and will not start again by itself";
+        assert!(two.iter().any(|l| l == line), "{two:?}");
+        let unknown = registered_with(r#", "fenced_sessions": null"#);
+        let line = "the server restarted recently and cannot tell whether this replaced another process of worker build-02 — if a service worker with this token was running, it has stopped and will not start again by itself";
+        assert!(unknown.iter().any(|l| l == line), "{unknown:?}");
+    }
+
+    #[test]
+    fn rl32_a_lane_that_cannot_register_again_ends_the_worker_with_its_exit_code() {
+        // RL32 · m5q — claim 이 「not registered」 인데 다시 등록하는 길에 버전 409 를 받으면 레인이 워커를
+        // 그 코드(2)로 끝낸다 — 0 으로 끝나 서비스가 되살리지 않는 일이 없다
+        let registers = Arc::new(AtomicI64::new(0));
+        let r2 = registers.clone();
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" if r2.fetch_add(1, Ordering::SeqCst) == 0 => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 60, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/register" => answer(409, r#"{"error": "worker version 0.0.1 does not match the server", "server_version": "9.9.9"}"#),
+                "/worker/claim" => answer(409, r#"{"error": "worker session not registered"}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("lane-exit");
+        let (w, logs) = worker_at(&srv.url(), &data, false);
+        let code = run_worker(&w);
+        assert_eq!(code, Ok(2), "{:?}", logs.lock().unwrap());
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

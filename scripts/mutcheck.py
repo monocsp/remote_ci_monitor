@@ -12787,6 +12787,179 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 안전망이 finish 를 보내지 않아 잡이 running 에
+        # 남는다
+        name="rs-run-claimed-error-leaves-job-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if o.finish_sent.load(Ordering::SeqCst) { // mutcheck: "
+            "rs-run-claimed-error-leaves-job-running"
+        ),
+        new="        if true {",
+        tests=("worker::tests::rw4_the_safety_net_closes_a_job_whose_workspace_cannot_be_made",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 서버가 펜싱 여부를 모른다는 등록 답에 줄을
+        # 남기지 않는다
+        name="rs-replaced-unknown-silent",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            Some(Value::Null) => self.log(&format!( // mutcheck: "
+            "rs-replaced-unknown-silent"
+        ),
+        new="            Some(Value::Null) => (|_: String| ())(format!(",
+        tests=("worker::tests::rw15_rl12_the_register_answer_says_a_service_worker_was_replaced",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 다른 프로세스를 펜싱했다는 등록 답에 줄을
+        # 남기지 않는다
+        name="rs-replaced-service-silent",
+        path="rust/rcmw/src/worker.rs",
+        old="                self.log(&format!( // mutcheck: rs-replaced-service-silent",
+        new="                (|_: String| ())(format!(",
+        tests=("worker::tests::rw15_rl12_the_register_answer_says_a_service_worker_was_replaced",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 레인이 다시 등록하지 못해 멈출 때 그 종료
+        # 코드를 버리고 0 으로 끝난다
+        name="rs-m5q-worker-lane-exit-zero",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                            if x.code != 0 {\n               "
+            "                 self.exit_code.store(x.code, Ordering::SeqCst);\n"
+            "                            }"
+        ),
+        new="                            if x.code != 0 {}",
+        tests=(
+            "worker::tests::rl32_a_lane_that_cannot_register_again_ends_the_worker_with_its_exit_code",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 등록이 받은 확인된 D 의 폴더를 지우지 않는다
+        name="rs-reported-dead-folder-kept",
+        path="rust/rcmw/src/worker.rs",
+        old="            s.settle_reported(&previous); // mutcheck: rs-reported-dead-folder-kept",
+        new="            let _ = (&s, &previous);",
+        tests=(
+            "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 죽은 세션 큐를 보내지 않고 등록한다
+        name="rs-dead-queue-after-register",
+        path="rust/rcmw/src/worker.rs",
+        old=("        let registered = self.send_dead_queues().and_then(|_| {"),
+        new="        let registered = Ok::<(), Exit>(()).and_then(|_| {",
+        tests=(
+            "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 서버가 5xx 만 주는 D 의 큐를 300초 뒤에도
+        # 기다려 등록하지 않는다
+        name="rs-dead-session-wait-forever",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if answered >= DEAD_SESSION_WAIT_SECONDS { // mutcheck: "
+            "rs-dead-session-wait-forever"
+        ),
+        new="            if false {",
+        tests=(
+            "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 빚진 finish 를 60초 상한 없이 기다린다
+        name="rs-owed-finish-waits-forever",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                let late = now - at >= OWED_FINISH_WAIT_SECONDS; "
+            "// mutcheck: rs-owed-finish-waits-forever"
+        ),
+        new="                let late = false && now - at >= OWED_FINISH_WAIT_SECONDS;",
+        tests=(
+            "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 죽은 세션의 300초를 벽시계로 잰다(서 있거나
+        # 뒤로 가는 벽시계에서 끝나지 않는다)
+        name="rs-dead-session-wall-clock",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let mut last = self.mono(); // mutcheck: rs-dead-session-wall-clock\n"
+            "        while senders.iter().any(|s| s.alive()) {\n          "
+            "  if self.stopping.wait(0.05) {\n                break;\n     "
+            "       }\n            let now = self.mono();"
+        ),
+        new=(
+            "        let mut last = self.epoch();\n        while senders.iter("
+            ").any(|s| s.alive()) {\n            if self.stopping.wait(0.05) "
+            "{\n                break;\n            }\n            let now = "
+            "self.epoch();"
+        ),
+        tests=(
+            "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 연결 실패 시간도 300초 창에 센다
+        name="rs-dead-session-counts-connection-failures",
+        path="rust/rcmw/src/worker.rs",
+        old=("            if answering {\n                answered += (now - last).max(0.0);"),
+        new=("            if true {\n                answered += (now - last).max(0.0);"),
+        tests=(
+            "worker::tests::rw14_b_connection_failures_do_not_count_toward_the_dead_queue_window",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 상한의 줄이 로컬 오류(못 읽는 스풀)를 서버
+        # 오류로 말한다
+        name="rs-local-errors-blamed-on-the-server",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '                let why = if local { "server errors or local '
+            'errors" } else { "server errors" };'
+        ),
+        new=(
+            '                let why = if false && local { "server errors '
+            'or local errors" } else { "server errors" };'
+        ),
+        tests=(
+            "worker::tests::rw14_a_rw9_a_dead_queue_stuck_on_an_unreadable_spool_names_local_errors_too",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 신원을 모르는 D 를 줄 없이 넘긴다
+        name="rs-unverified-session-not-logged",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            if !dead.verified() {\n                notes.log("
+            '&format!(\n                    "dead session {}: process identity '
+            "unknown"
+        ),
+        new=(
+            "            if !dead.verified() {\n                (|_: String| "
+            '())(format!(\n                    "dead session {}: process identity '
+            "unknown"
+        ),
+        tests=(
+            "worker::tests::rw1_rl31_a_dead_session_whose_identity_is_unknown_is_logged_and_listed_unverified",
+        ),
+        runner="cargo",
+    ),
 )
 
 
