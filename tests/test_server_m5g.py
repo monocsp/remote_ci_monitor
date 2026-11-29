@@ -34,7 +34,14 @@ def srv(tmp_path):
     try:
         s.app.start()
         poll(lambda: s.app.retention.last_sweep_at is not None, 5.0, "first sweep")
+        # 청소기의 stop 이벤트는 앱 전체가 함께 쓴다 — 레인도 멈춘다. 다만 켜기만 하고 기다리지
+        # 않는다. 정지 확인을 이미 지난 레인은 시험이 Store 에 넣은 잡을 집어 간다(`finished_job`
+        # 의 claim 이 None, rcm-ci #4440). 그래서 레인이 다 끝날 때까지 기다린다(FW1)
         s.app.retention.stop()
+        s.app.wake.set()  # `IDLE_WAIT_SECONDS` 를 다 채우지 않고 정지를 보게
+        for w in s.app.workers:
+            w.join(30.0)
+        assert [w.lane for w in s.app.workers if w.is_alive()] == [], "a lane did not stop"
         yield s
     finally:
         s.close()
