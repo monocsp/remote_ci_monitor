@@ -1546,11 +1546,15 @@ its lane threads fails outside a job, it logs `lane N: panic outside a job — s
 (exit 1)`, reports its running jobs as it does on a stop and exits 1, so a service manager that
 restarts a failed worker (launchd `SuccessfulExit = false`, systemd `Restart=on-failure`) starts
 it again with every lane. It runs
-snapshot (`tree`) jobs end to end, including irreversible presets, cancels, timeouts, the
-self-stop clock and the reports a previous worker process left on disk. Not yet: a `git_ref` job
-closes as `the workspace could not be prepared (NotImplementedError)`, artifacts are not
-collected, and the worker sends no host facts or capability reports, so it does not take
-any-capable jobs and does not drain when the server moves to another version. To go back,
+snapshot (`tree`) and `git_ref` jobs end to end, including irreversible presets, cancels,
+timeouts, the self-stop clock and the reports a previous worker process left on disk. A `git_ref`
+job is fetched into the worker's own mirror (`data_dir/mirrors/<repo>`) from the `url` and
+`token_file` of the worker's `[[repos]]`, as the Python worker does. Artifacts are collected into
+the same bundle and uploaded before the job's result is sent; a bundle that cannot be uploaded
+is reported as `failed` (`upload_failed`), never as `ready`. The worker sends its host facts,
+capability reports and host samples, so it takes any-capable jobs, and when the server moves to
+another version it stops claiming, reports the jobs it has and restarts through the installed
+`rcm` in the same process. To go back,
 set `implementation = "python"` (or remove the variable) and restart the worker; both use the same
 `data_dir`.
 
