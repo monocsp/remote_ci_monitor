@@ -5217,6 +5217,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[test]
+    fn p6_g5_a_death_between_the_bundle_and_the_finish_record_sends_neither_on_the_next_start() {
+        // P6-1 G5 — 워커가 묶음을 모아 큐에 `pending` 으로 저장한 뒤, finish 기록을 큐에 적기 전에
+        // 죽었다(collect_artifacts 와 finish 사이). 다음 프로세스는 그 세션을 죽은 세션 D 로 읽고 D 의
+        // 로그만 보낸다. 결과를 모르니 finish 는 보내지 않고 묶음도 올리지 않는다(Python `_JobSender`
+        // 의 「D 의 끝나지 않은 잡」 갈래). 등록은 D 를 넘겨 서버가 그 잡을 닫게 하고, D 의 폴더는
+        // 지운다. 그다음 시작도 그 잡의 묶음 · finish 를 보내지 않는다. 스풀은 나이로 쓸어 간다
+        let srv = dead_server(|p, _| answer(200, if p.ends_with("/log") { r#"{"offset": 6}"# } else { "{}" }));
+        let data = tmp("g5-window");
+        let (a, _) = worker_at(&srv.url(), &data, false);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, a.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"built\n");
+        ob.save();
+        *lock(&a.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&a) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob.clone(), a.client.clone(), None, false);
+        lock(&a.st).senders.insert(1, sender.clone());
+        let claimed = json::parse(&artifact_claim(r#"["true"]"#, r#"{"globs": ["*.txt"]}"#)).unwrap();
+        lock(&a.claims).insert(1, claimed.clone());
+        let spec = a.spec_from_claim(&claimed).unwrap();
+        std::fs::create_dir_all(&spec.workspace).unwrap();
+        std::fs::write(spec.workspace.join("a.txt"), b"x").unwrap();
+        let ran = runner::RunResult { rc: Some(0), started: 0.0, finished: 0.0, cancelled: false, timed_out: false, lost: false, term_sent_at: None, kill_sent: false, group_gone: None };
+        let out = a.collect_artifacts(1, &spec, &ran).unwrap();
+        assert_eq!(out.state, collect::READY, "{out:?}");
+        // 여기서 죽는다 — finish 는 적지 않았다. 세션 락이 풀린다
+        let dead = a.session_id().to_string();
+        let on_disk = JobOutbox::load(&data.join("worker-sessions").join(&dead).join("jobs/1")).expect("the queue was not on disk");
+        assert!(on_disk.state().finish.is_none());
+        assert_eq!(on_disk.state().bundle.as_ref().and_then(|b| b.get("state")).cloned(), Some(Value::Str("pending".into())));
+        drop(on_disk);
+        *lock(&a.session) = None;
+        let sent_for_job = |srv: &crate::http::testserver::Server| -> Vec<String> {
+            lines(srv).into_iter().filter(|l| l.starts_with("PUT /worker/jobs/1/artifacts") || l.starts_with("POST /worker/jobs/1/finish")).collect()
+        };
+        for round in 0..2 {
+            let before = srv.requests().len();
+            let (b, logs) = worker_with_clock(&srv.url(), &data, racing_clock(wall_now(), 1.0));
+            assert!(run_until_registered(&b, &srv, 60.0).is_some(), "round {round}: {:?}", logs.lock().unwrap());
+            assert_eq!(sent_for_job(&srv), Vec::<String>::new(), "round {round}: the bundle or a finish went for the dead job");
+            let reqs = srv.requests();
+            let reg = reqs[before..].iter().find(|r| r.request_line().starts_with("POST /worker/register")).unwrap();
+            let body = String::from_utf8(reg.body.clone()).unwrap();
+            if round == 0 {
+                assert!(reqs[before..].iter().any(|r| r.request_line().starts_with("POST /worker/jobs/1/log")), "D's log did not go");
+                assert!(body.contains(&format!(r#""previous_sessions": ["{dead}"]"#)), "{body}");
+                assert!(!data.join("worker-sessions").join(&dead).exists(), "the reported dead folder is still there");
+            } else {
+                assert!(!body.contains(&dead), "the dead session came back: {body}");
+            }
+        }
+        assert_eq!(bundles(&data).len(), 1, "the spool goes by age, not here");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// 폴더나 파일의 mtime 을 epoch 초로 맞춘다
     fn set_mtime(path: &Path, epoch: f64) {
         let t = UNIX_EPOCH + Duration::from_secs_f64(epoch);

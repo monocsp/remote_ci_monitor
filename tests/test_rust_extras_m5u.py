@@ -734,6 +734,14 @@ def test_p6_g4_the_start_sweep_ages_by_the_worker_clock(request):
 
 
 @pytest.mark.slow
+def test_p6_g5_a_death_between_bundle_and_finish_record_sends_neither(request):
+    """P6-1 G5 — cargo `worker::tests::p6_g5_`: 묶음을 큐에 `pending` 으로 저장한 뒤 finish 기록
+    전에 죽으면, 다음 시작은 그 세션을 죽은 세션으로 읽어 로그만 보내고 묶음 · finish 는 보내지
+    않는다. 등록이 그 세션을 넘긴 뒤의 시작도 마찬가지다."""
+    ran(request, "worker::tests::p6_g5_", 1)
+
+
+@pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·
