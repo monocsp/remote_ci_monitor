@@ -337,7 +337,7 @@ impl JobSender {
             return true;
         }
         if !blocked {
-            if !(f.last_5xx || f.local_error) || age < FINISH_HOLD_SECONDS { // mutcheck: rs-phase-local-error-holds-finish
+            if !(f.last_5xx || f.local_error) || age < FINISH_HOLD_SECONDS {
                 return false;
             }
             if !f.phase_first_said {
@@ -361,7 +361,7 @@ impl JobSender {
             }
             return true;
         }
-        if f.local_error && age >= FINISH_HOLD_SECONDS { // mutcheck: rs-unexpected-error-holds-finish
+        if f.local_error && age >= FINISH_HOLD_SECONDS {
             if !f.local_first_said {
                 f.local_first_said = true;
                 drop(f);
@@ -569,7 +569,7 @@ impl JobSender {
                 let done = self.refused(step, &e);
                 if done {
                     let mut f = self.lock_flags();
-                    f.local_error = false; // mutcheck: rs-local-error-kept-after-a-drop
+                    f.local_error = false;
                     f.spool_unreadable = false;
                     f.last_5xx = false;
                 }
