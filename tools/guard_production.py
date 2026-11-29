@@ -1113,6 +1113,11 @@ def _config_port_verdict(
         chosen = legacy if legacy.exists() else None
     if chosen is None:
         port, shown = PRODUCTION_PORT, "no config file names a port, so rcm uses its default"
+    elif not chosen.is_file():
+        # 없는 파일이면 rcm 이 뜨기 전에 멈춘다(`find_server_config` 의 「config file not
+        # found」). 셸이 만드는 경로(`--config $D/server.toml`, test-server.md 의 띄우기 줄)도
+        # 훅에게는 없는 파일이다 — `data_dir` 규칙(`_config_data_dir`)처럼 막지 않는다
+        return None
     else:
         port = _config_port(chosen)
         if port is None:

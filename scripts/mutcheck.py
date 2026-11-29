@@ -12332,6 +12332,17 @@ MUTANTS = (
             "test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied",
         ),
     ),
+    Mutant(
+        # 훅이 찾지 못한 설정 파일을 읽지 못한 것으로 보고 막는다 — rcm 은 그 파일이 없으면
+        # 뜨지 않고, test-server.md 의 `--config $D/server.toml` 띄우기 줄이 막힌다(GP7)
+        name="guard-production-missing-config-port-denied",
+        path="tools/guard_production.py",
+        old="    elif not chosen.is_file():\n",
+        new="    elif False:\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp7_a_config_file_the_hook_cannot_find_passes",
+        ),
+    ),
 )
 
 
