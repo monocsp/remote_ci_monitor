@@ -107,22 +107,30 @@ exit codes are in [rcm doctor](operating.md#check-a-machine-before-you-use-it-rc
 
 ### More machines
 
-- **A worker.** On the coordinator, make a worker token with the second line setup printed,
-  `<rcm> token --config ~/.config/rcm/server.toml add mbp --worker`. On the new computer:
+- **A worker.** Pair it. On the coordinator, with an admin token in `RCM_TOKEN`
+  (`rcm token add ops --admin` makes one), `rcm pair --worker --pool default` prints a one-time
+  code and the URL to use, then waits. On the new computer,
+  `rcm setup --role worker --pair --server <URL rcm pair printed>` asks for the code and writes
+  `worker.toml` with the token in it and a service file. Then run the start lines it printed and
+  `rcm doctor --role worker`, which exits 1 when no preset would come to this machine.
+
+  Without pairing, make a worker token on the coordinator with the second line setup printed,
+  `<rcm> token --config ~/.config/rcm/server.toml add mbp --worker`, and on the new computer:
 
   ```sh
   rcm setup --role worker --server http://macmini.local:8787 --pool default --lanes 1 --yes
   ```
 
   Put the worker token into the `worker.toml` it wrote as `token = "…"` before you start the
-  service: a service does not see the `RCM_WORKER_TOKEN` of your shell. Then run the start lines
-  it printed and `rcm doctor --role worker`, which exits 1 when no preset would come to this
-  machine. `--pool default` takes the coordinator's default-pool presets; another pool takes only
-  presets for that pool and `placement = "any-capable"` ones. A `local_only` preset never goes to
-  a worker. `rcm machines` lists every machine. [11. A second machine](#11-a-second-machine) has
+  service: a service does not see the `RCM_WORKER_TOKEN` of your shell. `--pool default` takes
+  the coordinator's default-pool presets; another pool takes only presets for that pool and
+  `placement = "any-capable"` ones. A `local_only` preset never goes to a worker.
+  `rcm machines` lists every machine. [11. A second machine](#11-a-second-machine) has
   the rest.
-- **Another client.** `rcm setup --role client --server http://macmini.local:8787 --yes` there,
-  with its own client token.
+- **Another client.** `rcm pair --client` on the coordinator, then
+  `rcm setup --role client --pair --server <URL it printed>` there. Without pairing,
+  `rcm setup --role client --server http://macmini.local:8787 --yes` there, with its own client
+  token.
 - **A coordinator that runs nothing.** `rcm setup --role coordinator --bind <address> --yes`
   writes [`lanes = 0`](configuration.md#a-server-that-only-hands-out-jobs-lanes--0): jobs
   wait with no ETA until a worker joins, and a `local_only` preset is refused at submit.
@@ -243,8 +251,9 @@ On the same network you do not have to answer the first one. Ask what is out the
 ![rcm discover lists the servers on this network with their address, version and lane count](images/ui/cli-discover.png)
 
 1. The header names the columns: server name, address, version, lanes.
-2. One line per server. If exactly one shows up, you can leave `server` out of your config
-   entirely and rcm will use it. Nothing found? The server is on another network, or its
+2. One line per server. If exactly one shows up, a client without a token, or a paired one, can
+   leave `server` out of its config and rcm will use it. A client that holds a token without
+   pairing needs the address (below). Nothing found? The server is on another network, or its
    `advertise` is off — put its address in the file by hand.
 3. Several servers on the computer you ask from all show up: rcm also asks over the loopback
    interface, and each server answers there. A server on another computer has to hear the
@@ -252,7 +261,8 @@ On the same network you do not have to answer the first one. Ask what is out the
    `rcm serve` has Local Network permission (System Settings > Privacy & Security > Local
    Network).
 
-Leaving `server` out needs rcm **0.2.2 or newer on both machines**. An older client has no
+Leaving `server` out needs rcm **0.2.2 or newer on both machines**, and pairing for a client that
+holds a token. An older client has no
 discovery at all: it stops with `no server configured` and, unlike `rcm worker`, it never compares
 its version with the server's, so nothing points at the real cause. When in doubt, write the
 address (`http://<build-machine>.local:8787`) — it costs nothing and always works.
@@ -261,15 +271,23 @@ address (`http://<build-machine>.local:8787`) — it costs nothing and always wo
 not pick one. It stops with `several rcm servers on this network: … — pick one with --server or
 client.toml`, which lists each server's name and address. Write one down: `--server
 http://192.0.2.10:8787` for one command, or `server = "http://192.0.2.10:8787"` in `client.toml`.
-A worker picks by name instead, with `server_name = "<name>"` in `worker.toml`. `rcm setup --role
-client` does not search the network at all: it needs `--server`, and to use discovery later you
-remove the `server` line from `client.toml` or set `server = "auto"` there. The name a server
-answers with is its short host name, or `advertise_name` in its `server.toml`; `rcm setup` has no
-flag for it.
+A worker with `server = "auto"` must be paired, and then uses the one server that proves it is the
+coordinator it paired with; `server_name` does not choose. `rcm setup --role client` does not
+search the network at all: it needs `--server`. A client without a token, or a paired one, can use
+discovery later by removing the `server` line from `client.toml` or setting `server = "auto"`
+there. The name a server answers with is its short host name, or `advertise_name` in its
+`server.toml`; `rcm setup` has no flag for it.
 
-**The token is not discovered, and never will be.** `rcm token add` runs on the build machine and
-writes straight to the server's database; no API hands one out. Somebody has to carry it over. So
-on a fresh machine this is the normal, correct state:
+**The token is not discovered.** There are two ways to get one. **Pairing**: `rcm pair --client`
+on the build machine (with an admin token) prints a one-time code and the URL to use; here,
+`rcm setup --role client --pair --server <URL it printed>` asks for the code and writes
+`client.toml` (mode 600) with the server, a client token and a pairing secret. From then on this
+machine checks that the server is the coordinator it paired with before it sends the token, and it
+may leave `server` as `"auto"`. **By hand**: `rcm token add` on the build machine writes straight to
+the server's database and prints the token once, and somebody carries it over. A client that holds
+a token without pairing needs the server's URL in `client.toml`: with an empty or `"auto"`
+`server` it stops with exit 2 before it sends anything, so a machine on the network cannot collect
+the token by answering first. So on a fresh machine this is the normal, correct state:
 
 ```
 ok    server    v0.2.3 (found on this network)
@@ -280,13 +298,14 @@ ok    pools     default (1 lane)
 
 Three green rows and one red one. The server is open enough to show you its queue without a token
 (`read_auth = "none"`), which makes it look finished. It is not: every write needs the token, and
-copying it over is the one step left.
+pairing, or copying it over, is the one step left.
 
-Write `~/.config/rcm/client.toml`. It holds a token, so it must not be readable by others:
+By hand, write `~/.config/rcm/client.toml`. It holds a token, so it must not be readable by
+others:
 
 ```sh
 mkdir -p ~/.config/rcm && cat > ~/.config/rcm/client.toml <<'EOF'
-server = "http://macmini.local:8787"   # leave this line out on the same network
+server = "http://macmini.local:8787"   # a token without pairing needs the URL
 token = "<the token from step 2>"
 label = "alice@laptop"                 # who the queue will show as the requester
 EOF
@@ -294,7 +313,8 @@ chmod 600 ~/.config/rcm/client.toml
 ```
 
 `rcm setup --role client --server http://macmini.local:8787 --yes` writes the same file without
-the token; add the token line yourself, or export `RCM_TOKEN`.
+the token; add the token line yourself, or export `RCM_TOKEN`. The pairing way writes the token
+for you; leave `RCM_TOKEN` unset there, since it would replace that token.
 
 Now prove the whole path before you trust it with real work:
 
@@ -978,34 +998,46 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 One build machine is a queue of one. A second computer — a MacBook in the office, a Linux box —
 joins as a **worker**: it takes jobs from the same queue, and nothing changes for the sessions.
 
-On the build machine, make a worker token. It is printed once, followed by the line to type on the
-new machine:
+Pair it, so no token is copied by hand. On the build machine, with an admin token in `RCM_TOKEN`
+(`rcm token add ops --admin` makes one), open a pairing window. It prints a one-time code, the URL
+to use and when the code expires (10 minutes), then waits until the code is used. On the new
+machine, install rcm (0.8.0 or newer follows the server's version by itself, as a session does; an
+older one must be the same release as the server), then type the code when setup asks for it:
+
+```sh
+rcm pair --worker --pool default                                 # on the build machine
+rcm setup --role worker --pair --server <URL rcm pair printed>   # on the new machine
+rcm worker --check               # server identity · server · token · how many presets it can run
+```
+
+setup writes `worker.toml` (mode 600) with the token, a pairing secret and the window's pool, and
+a service file next to it, then prints the lines that install and start the service. Both sides
+say when it worked: `rcm pair` prints who paired from where, and setup prints
+`paired with <URL> as '<name>' · pool default · N presets can come here · …`. From then on the
+worker checks that the server is the coordinator it paired with before it sends its token
+([pairing and the server's identity](operating.md#pairing-and-the-servers-identity)).
+
+Without pairing, make a worker token on the build machine. It is printed once, followed by the line
+to type on the new machine:
 
 ```sh
 rcm token add mbp --worker
 ```
 
-On the new machine, install rcm (0.8.0 or newer follows the server's version by itself, as a
-session does; an older one must be the same release as the server), then:
+`rcm setup --role worker --server http://macmini.local:8787 --pool default --lanes 1 --yes` then
+writes `worker.toml` with that URL and the service file, and prints the lines that install and
+start it. Put the token into that `worker.toml` as `token = "…"` before you start it, since a
+service does not see the `RCM_WORKER_TOKEN` of your shell. `rcm init worker` on its own writes an
+unfinished template (`server = "auto"` and no pairing secret, which `rcm worker` refuses): pair
+the machine, or write the URL into it.
 
-```sh
-rcm init worker                  # ~/.config/rcm/worker.toml; server = "auto" finds the server
-export RCM_WORKER_TOKEN=<the token>
-rcm worker --check               # server · token · fingerprint · how many presets it can run
-rcm init worker --service-file ~/Library/LaunchAgents/com.remote-ci-monitor.worker.plist
-```
+`rcm doctor --role worker` lists each preset that would come to this machine as `ready`,
+`needs check` or `missing`, with the install line from the coordinator's `[[tools]]`, and exits 1
+when no preset would come here at all. Mind the pool: `rcm pair --worker` without `--pool` binds
+the token to `default`, `rcm init worker` without `--pool` names the pool after the host, and a
+worker outside a preset's pool gets only `placement = "any-capable"` presets.
 
-`rcm setup --role worker --server http://macmini.local:8787 --pool default --lanes 1 --yes` does the
-first and the last of these in one go: it writes `worker.toml` and the service file and prints the
-lines that install and start it. Put the token into that `worker.toml` as `token = "…"` before you
-start it, since a service does not see the `RCM_WORKER_TOKEN` of your shell. `rcm doctor --role
-worker` then lists each preset that would come to this machine as `ready`, `needs check` or
-`missing`, with the install line from the coordinator's `[[tools]]`, and exits 1 when no preset
-would come here at all. Mind the pool: `rcm init worker` without `--pool` names the pool after
-the host, and such a worker gets only `placement = "any-capable"` presets.
-
-The last command writes a launchd file (a systemd unit on Linux) and prints the one command that
-starts it. From then on the worker measures its own environment and reports it. When the server
+Once its service runs, the worker measures its own environment and reports it. When the server
 is upgraded, a running worker sees the new version in its next heartbeat, finishes the jobs it
 has without taking new ones, and starts the server's version in the same process. A worker that
 starts asks the server first and, if the versions differ, starts the server's version the same

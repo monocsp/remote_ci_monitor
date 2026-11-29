@@ -364,6 +364,9 @@ exiting 3; `rcm eta`, `rcm jobs` and `rcm top` fail fast with `cannot reach <url
 
 - Every write (submit, upload, cancel) needs a bearer token, stored as a SHA-256 hash. Tokens have
   a kind: `client`, `admin` (cancel any job, pause, bump) and `worker` (`/worker/*` only).
+  Two writes take no token: `POST /pair/hello`, where the server proves who it is to a paired
+  machine and changes nothing, and `POST /pair/exchange`, which turns a one-time code into a token
+  only inside a pairing window an admin opened with `rcm pair`.
 - Only configured presets run. No shell interpolation. Uploads are extracted with Python's
   `tarfile` data filter — no absolute paths, no `..`, no links outside the workspace.
 - Discovery answers carry only the server name, port, version, lane count and LAN addresses —

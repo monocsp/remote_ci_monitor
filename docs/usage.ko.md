@@ -103,8 +103,15 @@ rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 �
 
 ### 머신 더 붙이기
 
-- **워커.** 코디네이터에서 setup 이 찍은 둘째 줄
-  `<rcm> token --config ~/.config/rcm/server.toml add mbp --worker` 로 워커 토큰을 만든다. 새
+- **워커.** 짝짓는다. 코디네이터에서 `RCM_TOKEN` 에 관리자 토큰을 두고(`rcm token add ops --admin`
+  이 만든다) `rcm pair --worker --pool default` 를 치면 한 번 쓰는 코드와 쓸 URL 을 찍고 기다린다.
+  새 컴퓨터에서 `rcm setup --role worker --pair --server <rcm pair 가 찍은 URL>` 을 치면 코드를
+  묻고, 토큰이 든 `worker.toml` 과 서비스 파일을 쓴다. 그다음 setup 이 찍은 시작 줄을 치고
+  `rcm doctor --role worker` 를 돌린다. 이 머신에 올 프리셋이 하나도 없으면 doctor 가 종료 1 로
+  알린다.
+
+  짝짓지 않으려면 코디네이터에서 setup 이 찍은 둘째 줄
+  `<rcm> token --config ~/.config/rcm/server.toml add mbp --worker` 로 워커 토큰을 만들고, 새
   컴퓨터에서는 이렇게 친다.
 
   ```sh
@@ -112,13 +119,12 @@ rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 �
   ```
 
   서비스를 띄우기 전에 워커 토큰을 setup 이 쓴 `worker.toml` 에 `token = "…"` 으로 넣는다.
-  서비스는 내 셸의 `RCM_WORKER_TOKEN` 을 보지 못한다. 그다음 setup 이 찍은 시작 줄을 치고
-  `rcm doctor --role worker` 를 돌린다. 이 머신에 올 프리셋이 하나도 없으면 doctor 가 종료 1 로
-  알린다. `--pool default` 면 코디네이터의 기본 풀 프리셋을 받는다. 다른 풀이면 그 풀의 프리셋과
-  `placement = "any-capable"` 프리셋만 받는다. `local_only` 프리셋은 워커에 가지 않는다.
-  `rcm machines` 가 머신 목록을 보여 준다. 나머지는 [11. 두 번째 컴퓨터](#11-두-번째-컴퓨터)에
-  있다.
-- **다른 클라이언트.** 그 컴퓨터에서
+  서비스는 내 셸의 `RCM_WORKER_TOKEN` 을 보지 못한다. `--pool default` 면 코디네이터의 기본 풀
+  프리셋을 받는다. 다른 풀이면 그 풀의 프리셋과 `placement = "any-capable"` 프리셋만 받는다.
+  `local_only` 프리셋은 워커에 가지 않는다. `rcm machines` 가 머신 목록을 보여 준다. 나머지는
+  [11. 두 번째 컴퓨터](#11-두-번째-컴퓨터)에 있다.
+- **다른 클라이언트.** 코디네이터에서 `rcm pair --client` 를 치고, 그 컴퓨터에서
+  `rcm setup --role client --pair --server <거기 찍힌 URL>` 을 친다. 짝짓지 않으려면 그 컴퓨터에서
   `rcm setup --role client --server http://macmini.local:8787 --yes` 를 치고 그 컴퓨터만의
   클라이언트 토큰을 쓴다.
 - **아무것도 돌리지 않는 코디네이터.** `rcm setup --role coordinator --bind <address> --yes` 는
@@ -236,15 +242,17 @@ rcm serve      # http://127.0.0.1:8787 · Ctrl-C 로 깨끗이 멈춘다
 ![rcm discover 가 이 네트워크의 서버를 주소 · 버전 · lane 수와 함께 보여 준다](images/ui/cli-discover.png)
 
 1. 머리줄이 칸 이름을 알려 준다. 서버 이름 · 주소 · 버전 · lane 수.
-2. 서버 하나에 한 줄. 딱 하나만 나오면 설정에서 `server` 를 아예 빼도 된다. rcm 이 그걸 쓴다.
-   아무것도 안 나오면 서버가 다른 네트워크에 있거나 `advertise` 가 꺼진 것이다. 그럴 땐 주소를
-   직접 적는다.
+2. 서버 하나에 한 줄. 딱 하나만 나오면 토큰이 없는 클라이언트나 짝지은 클라이언트는 설정에서
+   `server` 를 아예 빼도 된다. rcm 이 그걸 쓴다. 짝짓지 않고 토큰을 든 클라이언트는 주소가
+   있어야 한다(아래). 아무것도 안 나오면 서버가 다른 네트워크에 있거나 `advertise` 가 꺼진
+   것이다. 그럴 땐 주소를 직접 적는다.
 3. 묻는 컴퓨터에서 도는 서버는 여럿이어도 다 나온다. rcm 이 루프백 인터페이스로도 묻고, 서버마다
    거기서 답하기 때문이다. 다른 컴퓨터의 서버는 네트워크로 온 질문을 들어야 한다. macOS 에서 그런
    서버가 빠지면 그 `rcm serve` 를 돌리는 프로세스에 로컬 네트워크 권한이 있는지 본다(시스템 설정 >
    개인정보 보호 및 보안 > 로컬 네트워크).
 
-`server` 를 비우려면 **양쪽 머신 다 rcm 0.2.2 이상**이어야 한다. 그 아래 클라이언트에는 발견
+`server` 를 비우려면 **양쪽 머신 다 rcm 0.2.2 이상**이어야 하고, 토큰을 든 클라이언트는 짝지어
+있어야 한다. 그 아래 클라이언트에는 발견
 기능이 아예 없다. `no server configured` 로 멈추고, `rcm worker` 와 달리 서버와 버전을 맞춰
 보지도 않아서 진짜 원인을 짚어 주는 것도 없다. 애매하면 주소를 적자
 (`http://<빌드머신>.local:8787`). 비용도 없고 언제나 된다.
@@ -253,15 +261,22 @@ rcm serve      # http://127.0.0.1:8787 · Ctrl-C 로 깨끗이 멈춘다
 않는다. 서버마다 이름과 주소를 늘어놓고 `several rcm servers on this network: … — pick one with
 --server or client.toml` 로 멈춘다. 그중 하나를 적는다. 명령 하나에만 쓰려면 `--server
 http://192.0.2.10:8787` 을 붙이고, 계속 쓰려면 `client.toml` 에 `server = "http://192.0.2.10:8787"`
-을 적는다. 워커는 이름으로 고른다. `worker.toml` 에 `server_name = "<이름>"` 을 적는다.
-`rcm setup --role client` 는 네트워크를 뒤지지 않는다. `--server` 가 꼭 있어야 하고, 나중에
-발견을 쓰려면 `client.toml` 에서 `server` 줄을 지우거나 `server = "auto"` 로 바꾼다. 서버가 답하는
-이름은 짧은 호스트 이름이고, 바꾸려면 그 서버의 `server.toml` 에 `advertise_name` 을 적는다.
+을 적는다. `server = "auto"` 인 워커는 짝지어 있어야 하고, 짝지은 코디네이터임을 증명하는 서버
+하나를 쓴다. `server_name` 으로는 고르지 않는다. `rcm setup --role client` 는 네트워크를 뒤지지
+않는다. `--server` 가 꼭 있어야 한다. 토큰이 없는 클라이언트나 짝지은 클라이언트는 나중에
+`client.toml` 에서 `server` 줄을 지우거나 `server = "auto"` 로 바꿔 발견을 쓸 수 있다. 서버가
+답하는 이름은 짧은 호스트 이름이고, 바꾸려면 그 서버의 `server.toml` 에 `advertise_name` 을 적는다.
 `rcm setup` 에는 그 값을 받는 플래그가 없다.
 
-**토큰은 발견되지 않는다. 앞으로도 그렇다.** `rcm token add` 는 빌드 머신에서 돌고 서버의 DB 에
-바로 쓴다. 토큰을 내주는 API 는 없다. 누군가 손으로 옮겨야 한다. 그래서 새 머신의 첫 화면이
-이런 모양인 건 정상이다:
+**토큰은 발견되지 않는다.** 토큰을 얻는 길은 둘이다. **짝짓기**: 빌드 머신에서 관리자 토큰을 두고
+`rcm pair --client` 를 치면 한 번 쓰는 코드와 쓸 URL 이 나온다. 이 컴퓨터에서
+`rcm setup --role client --pair --server <거기 찍힌 URL>` 을 치면 코드를 묻고, 서버 주소와
+클라이언트 토큰과 짝짓기 비밀을 `client.toml`(모드 600)에 쓴다. 그 뒤로 이 컴퓨터는 토큰을 보내기
+전에 그 서버가 짝지은 코디네이터인지 확인하고, `server` 를 `"auto"` 로 둬도 된다. **손으로**:
+빌드 머신에서 `rcm token add` 를 치면 서버의 DB 에 바로 쓰고 토큰을 한 번 찍는다. 그 토큰은
+누군가 옮겨야 한다. 짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다.
+`server` 가 비었거나 `"auto"` 면 아무것도 보내기 전에 종료 2 로 멈춘다. 그래야 네트워크의 다른
+머신이 먼저 답해서 토큰을 받아 가지 못한다. 그래서 새 머신의 첫 화면이 이런 모양인 건 정상이다:
 
 ```
 ok    server    v0.2.3 (found on this network)
@@ -271,13 +286,14 @@ ok    pools     default (1 lane)
 ```
 
 초록 셋에 빨강 하나. 서버는 토큰 없이도 큐를 보여 줄 만큼 열려 있어서(`read_auth = "none"`) 다
-된 것처럼 보인다. 아니다. 쓰기는 전부 토큰이 필요하고, 토큰을 옮기는 것이 남은 유일한 단계다.
+된 것처럼 보인다. 아니다. 쓰기는 전부 토큰이 필요하고, 짝짓거나 토큰을 옮기는 것이 남은 유일한
+단계다.
 
-`~/.config/rcm/client.toml` 을 쓴다. 토큰이 들어가니 남이 읽으면 안 된다:
+손으로 할 때는 `~/.config/rcm/client.toml` 을 쓴다. 토큰이 들어가니 남이 읽으면 안 된다:
 
 ```sh
 mkdir -p ~/.config/rcm && cat > ~/.config/rcm/client.toml <<'EOF'
-server = "http://macmini.local:8787"   # 같은 네트워크면 이 줄은 빼도 된다
+server = "http://macmini.local:8787"   # 짝짓지 않은 토큰에는 이 URL 이 있어야 한다
 token = "<2번에서 받은 토큰>"
 label = "alice@laptop"                 # 큐에 요청자로 보일 이름
 EOF
@@ -285,7 +301,8 @@ chmod 600 ~/.config/rcm/client.toml
 ```
 
 `rcm setup --role client --server http://macmini.local:8787 --yes` 는 토큰만 빼고 같은 파일을 쓴다.
-토큰 줄은 직접 넣거나 `RCM_TOKEN` 으로 준다.
+토큰 줄은 직접 넣거나 `RCM_TOKEN` 으로 준다. 짝짓기로 하면 토큰은 setup 이 써 준다. 그때는
+`RCM_TOKEN` 을 두지 않는다. 그 토큰을 덮어쓰기 때문이다.
 
 진짜 작업을 맡기기 전에 경로 전체를 증명한다:
 
@@ -932,39 +949,52 @@ Source 행에는 미러의 최근 커밋 다섯 · 태그 · «PR list: next» �
 빌드 머신 한 대는 줄이 하나뿐인 큐다. 두 번째 컴퓨터(사무실의 MacBook, Linux 상자)는 **워커**로
 붙는다. 같은 큐에서 작업을 가져가고, 세션 쪽은 아무것도 바뀌지 않는다.
 
-빌드 머신에서 워커 토큰을 만든다. 한 번만 찍히고, 그 다음 줄에 새 컴퓨터에서 칠 명령이 나온다.
+토큰을 손으로 옮기지 않도록 짝짓는다. 빌드 머신에서 `RCM_TOKEN` 에 관리자 토큰을 두고
+(`rcm token add ops --admin` 이 만든다) 짝짓기 창을 연다. 한 번 쓰는 코드와 쓸 URL, 코드가 끝나는
+시각(10분 뒤)을 찍고, 코드가 쓰일 때까지 기다린다. 새 컴퓨터에 rcm 을 깐다. 0.8.0 이상은 세션처럼
+서버 버전을 스스로 따라간다. 그보다 옛 버전이면 서버와 같은 릴리스여야 한다. 그다음 setup 이
+코드를 물으면 그 코드를 친다.
+
+```sh
+rcm pair --worker --pool default                                 # 빌드 머신에서
+rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 컴퓨터에서
+rcm worker --check               # 서버 신원 · 서버 · 토큰 · 돌릴 수 있는 프리셋 수
+```
+
+setup 은 토큰과 짝짓기 비밀과 창의 풀을 `worker.toml`(모드 600)에 쓰고, 그 옆에 서비스 파일을 쓴
+뒤 서비스를 설치하고 띄우는 줄을 찍는다. 짝짓기가 끝나면 양쪽이 한 줄씩 말한다. `rcm pair` 는 누가
+어디서 붙었는지 찍고, setup 은
+`paired with <URL> as '<name>' · pool default · N presets can come here · …` 를 찍는다. 그 뒤로
+워커는 토큰을 보내기 전에 그 서버가 짝지은 코디네이터인지 확인한다
+([pairing and the server's identity](operating.md#pairing-and-the-servers-identity)).
+
+짝짓지 않으려면 빌드 머신에서 워커 토큰을 만든다. 한 번만 찍히고, 그 다음 줄에 새 컴퓨터에서 칠
+명령이 나온다.
 
 ```sh
 rcm token add mbp --worker
 ```
 
-새 컴퓨터에 rcm 을 깐다. 0.8.0 이상은 세션처럼 서버 버전을 스스로 따라간다. 그보다 옛 버전이면
-서버와 같은 릴리스여야 한다. 그다음에 이렇게 친다.
+그다음 `rcm setup --role worker --server http://macmini.local:8787 --pool default --lanes 1 --yes`
+가 그 URL 로 `worker.toml` 과 서비스 파일을 쓰고, 그 서비스를 설치하고 띄우는 줄을 찍는다.
+서비스를 띄우기 전에 토큰을 그 `worker.toml` 에 `token = "…"` 으로 넣는다. 서비스는 내 셸의
+`RCM_WORKER_TOKEN` 을 보지 못한다. `rcm init worker` 만 치면 미완성 틀이 나온다. `server = "auto"`
+에 짝짓기 비밀이 없어서 `rcm worker` 가 거절한다. 그 머신을 짝짓거나 URL 을 적는다.
 
-```sh
-rcm init worker                  # ~/.config/rcm/worker.toml — server = "auto" 면 스스로 찾는다
-export RCM_WORKER_TOKEN=<그 토큰>
-rcm worker --check               # 서버 · 토큰 · 지문 · 돌릴 수 있는 프리셋 수
-rcm init worker --service-file ~/Library/LaunchAgents/com.remote-ci-monitor.worker.plist
-```
+`rcm doctor --role worker` 는 이 머신에 올 프리셋마다 `ready` · `needs check` · `missing` 을 붙이고,
+코디네이터의 `[[tools]]` 에 있는 설치 안내를 함께 찍는다. 올 프리셋이 하나도 없으면 종료 1 이다.
+풀을 잘 본다. `--pool` 없는 `rcm pair --worker` 는 토큰을 `default` 풀에 묶고, `--pool` 없는
+`rcm init worker` 는 호스트 이름을 풀 이름으로 쓴다. 프리셋의 풀 밖에 있는 워커는
+`placement = "any-capable"` 프리셋만 받는다.
 
-`rcm setup --role worker --server http://macmini.local:8787 --pool default --lanes 1 --yes` 는 위의
-첫 명령과 마지막 명령을 한 번에 한다. `worker.toml` 과 서비스 파일을 쓰고, 그 서비스를 설치하고
-띄우는 줄을 찍는다. 서비스를 띄우기 전에 토큰을 그 `worker.toml` 에 `token = "…"` 으로 넣는다.
-서비스는 내 셸의 `RCM_WORKER_TOKEN` 을 보지 못한다. 그다음 `rcm doctor --role worker` 가 이 머신에
-올 프리셋마다 `ready` · `needs check` · `missing` 을 붙이고, 코디네이터의 `[[tools]]` 에 있는 설치
-안내를 함께 찍는다. 올 프리셋이 하나도 없으면 종료 1 이다. 풀을 잘 본다. `--pool` 없는
-`rcm init worker` 는 호스트 이름을 풀 이름으로 쓰고, 그런 워커는 `placement = "any-capable"`
-프리셋만 받는다.
-
-마지막 명령은 launchd 파일(Linux 면 systemd 유닛)을 쓰고, 그것을 띄울 명령 한 줄을 찍는다. 그때부터
-워커는 자기 환경을 재서 보고한다. 서버를 올리면 돌고 있던 워커는 다음 heartbeat 에서 새 버전을
-알아챈다. 새 작업은 받지 않고 받아 둔 작업을 끝까지 마친 뒤 같은 프로세스에서 서버 버전으로 다시
-시작한다. 새로 뜨는 워커도 먼저 서버에 버전을 묻고, 다르면 같은 방식으로 서버 버전으로 다시 시작한다. 서버가 버전이 달라 등록을
-거절할 때도 그때 따라간다. 따라가지 못하면 이유를 말하고 종료 2 로 끝나고, 서비스가 다시 띄운다.
-설치한 버전을 그대로 쓰려면 `RCM_CLIENT_VERSION=installed` 를 두거나 `rcm worker --no-follow` 로
-띄운다([remote workers](operating.md#remote-workers)). 아무 세션에서 `rcm machines` 를 치면 머신마다 찾은 도구 버전과
-돌릴 수 있는 프리셋 수, 나머지는 왜 안 되는지(`18 fvm missing`)가 나온다.
+서비스가 돌기 시작하면 워커는 자기 환경을 재서 보고한다. 서버를 올리면 돌고 있던 워커는 다음
+heartbeat 에서 새 버전을 알아챈다. 새 작업은 받지 않고 받아 둔 작업을 끝까지 마친 뒤 같은
+프로세스에서 서버 버전으로 다시 시작한다. 새로 뜨는 워커도 먼저 서버에 버전을 묻고, 다르면 같은
+방식으로 서버 버전으로 다시 시작한다. 서버가 버전이 달라 등록을 거절할 때도 그때 따라간다.
+따라가지 못하면 이유를 말하고 종료 2 로 끝나고, 서비스가 다시 띄운다. 설치한 버전을 그대로
+쓰려면 `RCM_CLIENT_VERSION=installed` 를 두거나 `rcm worker --no-follow` 로
+띄운다([remote workers](operating.md#remote-workers)). 아무 세션에서 `rcm machines` 를 치면
+머신마다 찾은 도구 버전과 돌릴 수 있는 프리셋 수, 나머지는 왜 안 되는지(`18 fvm missing`)가 나온다.
 
 어떤 작업을 가져가는지는 프리셋이 정한다. 풀에 묶인 프리셋은 그 풀에서만 돌고,
 `placement = "any-capable"` 인 프리셋은 도구를 갖춘 아무 머신에서 돈다
