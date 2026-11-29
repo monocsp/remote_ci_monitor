@@ -318,6 +318,8 @@ pub mod json {
         fn object(&mut self, depth: usize) -> Option<Value> {
             self.i += 1;
             let mut items: Vec<(String, Value)> = Vec::new();
+            // 키 → 자리. 같은 키를 목록에서 찾으면 키가 많은 파일에서 제곱으로 느려진다(P6-1 LOW L6)
+            let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             self.ws();
             if self.eat("}") {
                 return Some(Value::Object(items));
@@ -334,9 +336,13 @@ pub mod json {
                 }
                 self.ws();
                 let v = self.value(depth + 1)?;
-                match items.iter_mut().find(|(k, _)| *k == key) {
-                    Some(slot) => slot.1 = v,
-                    None => items.push((key, v)),
+                // 같은 키는 첫 자리에 뒤의 값(Python `dict`)
+                match seen.get(&key) {
+                    Some(&at) => items[at].1 = v,
+                    None => {
+                        seen.insert(key.clone(), items.len());
+                        items.push((key, v));
+                    }
                 }
                 self.ws();
                 if self.eat(",") {
@@ -1029,6 +1035,22 @@ mod tests {
         for bad in ["\"\\u12", "\"\\u12\"", "\"\\u12g4\"", "{\"a\": \"\\u"] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn l6_many_keys_keep_pythons_dict_order_and_last_value() {
+        // P6-1 LOW L6: 같은 키 검사가 키 수의 제곱이었다. 키가 많아도 Python `dict` 의 뜻 그대로다 —
+        // 키는 처음 나온 자리, 값은 마지막 것
+        let mut text = String::from("{");
+        for i in 0..50_000 {
+            text.push_str(&format!("\"k{i}\": {i}, "));
+        }
+        text.push_str("\"k0\": \"last\", \"k49999\": null}");
+        let Some(Value::Object(items)) = parse(&text) else { panic!("not an object") };
+        assert_eq!(items.len(), 50_000);
+        assert_eq!(items[0], ("k0".to_string(), Value::Str("last".into())));
+        assert_eq!(items[1], ("k1".to_string(), Value::Int(1)));
+        assert_eq!(items[49_999], ("k49999".to_string(), Value::Null));
     }
 
     #[test]

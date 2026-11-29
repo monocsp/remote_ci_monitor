@@ -123,6 +123,13 @@ def test_l3_strerror_is_thread_safe_and_pythons_text(request):
 
 
 @pytest.mark.slow
+def test_l6_many_json_keys_keep_pythons_dict_meaning(request):
+    """P6-1 LOW L6 — 같은 키 검사는 키 → 자리 표로 한다(키 수의 제곱이 아니다). 키가 5만
+    개여도 키는 처음 나온 자리, 값은 마지막 것(Python `dict`)."""
+    ran(request, {"outbox::tests::l6_": 1})
+
+
+@pytest.mark.slow
 def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속
