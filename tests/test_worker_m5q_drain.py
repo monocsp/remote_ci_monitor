@@ -108,6 +108,10 @@ class Rig:
         # 참이면 heartbeat 만 503 이다. 워커는 heartbeat 가 성공할 때마다 못 한 보고를 다시 하므로
         # 드레인 끝의 다시 보고만 보려는 시험은 이것으로 heartbeat 쪽 경로를 막는다
         self.hb_down = False
+        # Event 면 finish 를 그 Event 가 켜질 때까지 붙잡는다(서버가 내려간 동안의 503 은 그대로).
+        # 재등록이 먼저 보이고 보고가 뒤에 닿는 순서(부하에서 실제로 난 순서, rcm-ci #4464)를 늘
+        # 만든다
+        self.report_gate: threading.Event | None = None
         self.rw: RemoteWorker | None = None
         self.out: dict[str, Any] = {}
         self.thread: threading.Thread | None = None
@@ -139,6 +143,8 @@ class Rig:
                 rig.finish_fails -= 1
                 rig.finishes.append((time.monotonic(), job_id, 503))
                 raise ApiError(503, "busy")
+            if rig.report_gate is not None:
+                rig.report_gate.wait(30)
             out = finish(token, job_id, body)
             rig.finishes.append((time.monotonic(), job_id, 200))
             return out
@@ -788,10 +794,12 @@ def test_registering_again_waits_for_a_registration_already_running(rig, monkeyp
 
     timer = threading.Timer(1.5, release)
     rig.forget()
+    rig.report_gate = threading.Event()  # FW3 — 보고는 재등록을 본 뒤에 닿는다
     rig.down = False
     timer.start()
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
     assert released, "a lane or the report thread registered again without waiting for the lock"
+    rig.report_gate.set()
     job = rig.state(jid)
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
@@ -835,9 +843,11 @@ def test_a_job_not_reported_is_tried_again_before_registering_again(rig, monkeyp
     rig.go(jid)
     rig.until(lambda: jid in rw._senders and rw._senders[jid].ob.finish, "queued")
     rig.forget()
+    rig.report_gate = threading.Event()  # FW3 — 보고는 재등록을 본 뒤에 닿는다
     # heartbeat 는 이제 409(등록 안 됨) — 큐가 받은 409 not_registered 가 같은 세션으로 재등록한다
     rig.down = False
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
+    rig.report_gate.set()
     job = rig.state(jid)
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
