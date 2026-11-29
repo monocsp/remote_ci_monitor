@@ -12343,6 +12343,83 @@ MUTANTS = (
             "tests/test_guard_production.py::test_gp7_a_config_file_the_hook_cannot_find_passes",
         ),
     ),
+    Mutant(
+        # 맨 앞이 셸 글자라 펼친 뒤 옵션이 될 수 있는 낱말(`$E--port` · `{--port,8787}` ·
+        # `add $NAME`)을 보지 않는다 — `-` 로 시작하는 낱말만 본다(GP9, P3 2라운드 F1)
+        name="guard-production-shell-word-start-allowed",
+        path="tools/guard_production.py",
+        old="        elif token[:1] in _SHAPED_START:\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp9_a_word_the_shell_can_turn_into_an_option_is_denied",
+        ),
+    ),
+    Mutant(
+        # 값을 받는 옵션의 다음 낱말도 옵션이 될 수 있다고 본다 — test-server.md 의
+        # `--config $D/server.toml` 이 막힌다(GP9)
+        name="guard-production-option-value-read-as-a-word",
+        path="tools/guard_production.py",
+        old="                index += 2  # 값 자리",
+        new="                index += 1  # 값 자리",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp9_a_value_a_redirection_or_a_plain_start_still_passes",
+        ),
+    ),
+    Mutant(
+        # 글자 그대로의 설정 경로가 없어도 지나보낸다 — 앞 조각이 운영 설정을 그 자리에
+        # 복사할 수 있다(GP10, P3 2라운드 F2)
+        name="guard-production-missing-plain-config-allowed",
+        path="tools/guard_production.py",
+        old="    if path is None or inside(path, prod_config_dir) or path.is_file():\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp10_a_plain_config_path_that_is_not_there_is_denied",
+        ),
+    ),
+    Mutant(
+        # 폴더인 `./rcm.toml` 을 설정으로 센다 — rcm 은 건너뛰고 운영 설정까지 간다(GP11, F3)
+        name="guard-production-local-config-folder-counted",
+        path="tools/guard_production.py",
+        old='    return (cwd / "rcm.toml").is_file()\n',
+        new='    return (cwd / "rcm.toml").exists()\n',
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp11_a_local_rcm_toml_folder_is_skipped_as_rcm_skips_it",
+            "tests/test_guard_production.py::"
+            "test_gp11_the_hook_entry_counts_a_local_rcm_toml_folder_as_absent",
+        ),
+    ),
+    Mutant(
+        # 폴더인 XDG 후보에서 `data_dir` 을 찾는다 — rcm 은 건너뛰고 운영 설정까지 간다(GP11)
+        name="guard-production-xdg-config-folder-counted",
+        path="tools/guard_production.py",
+        old="        if candidate.is_file():  # rcm 은 폴더인 후보를",
+        new="        if candidate.exists():  # rcm 은 폴더인 후보를",
+        tests=("tests/test_guard_production.py::test_gp11_an_xdg_candidate_folder_is_skipped",),
+    ),
+    Mutant(
+        # 폴더인 XDG 후보에서 포트를 찾는다 — 찾지 못한 파일로 보고 포트를 판정하지 않는다(GP11)
+        name="guard-production-xdg-port-folder-counted",
+        path="tools/guard_production.py",
+        old="            if candidate.is_file() or inside(candidate, prod.config_dir):\n",
+        new="            if candidate.exists() or inside(candidate, prod.config_dir):\n",
+        tests=("tests/test_guard_production.py::test_gp11_an_xdg_candidate_folder_is_skipped",),
+    ),
+    Mutant(
+        # 폴더인 `~/.config/rcm/server.toml` 을 설정으로 센다 — rcm 은 설정 없이 8787 로 뜬다
+        # (GP11)
+        name="guard-production-legacy-config-folder-counted",
+        path="tools/guard_production.py",
+        old="        chosen = legacy if legacy.is_file() else None",
+        new="        chosen = legacy if legacy.exists() else None",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp11_a_legacy_config_folder_means_no_config_and_the_default_port",
+        ),
+    ),
 )
 
 
