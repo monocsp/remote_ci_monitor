@@ -2533,3 +2533,217 @@ def test_b8_3_b_finish_sent_first_behind_the_bundle_names_only_the_bundle(tmp_pa
         "#7 report: the finish goes first 300s after the job ended; not sent: the bundle"
         " (upload_failed)"
     ], w.logs
+
+
+# ── FT: finish 는 답을 받은 뒤에야 「가 봤다」 ─────────────────────────────────────────
+
+
+class _HeldFinish:
+    """D 큐의 finish 답을 쥔다. 등록 대기 고리(`loop` 의 스레드)가 단조 시계를 읽을 때만 시계가
+    간다 — finish 가 떠 있는 동안 읽은 n 번째 읽기에 `jumps[n]` 초를 민다. `jumps` 를 다 쓴 뒤의
+    읽기는 답을 놓는다(고리가 그 뒤에도 돌았다). 답은 가짜 서버의 `script["finish"]` 대로다.
+    벽시계는 서 있고, 기다림은 고리의 읽기와 사건으로만 정한다 — 시한으로 갈리지 않는다."""
+
+    def __init__(
+        self, w: rw.RemoteWorker, fake: FakeServer, clock: WClock, jumps: list[float]
+    ) -> None:
+        self.inflight = threading.Event()
+        self.release = threading.Event()
+        self.loop: list[threading.Thread] = []
+        self.senders: list[threading.Thread] = []  # finish 를 보낸 스레드
+        self.jumps = list(jumps)
+        self.based = False  # 고리가 기준 시각을 읽었다
+        self.w = w
+        real = fake.finish
+        say = w.mono_fn
+
+        def finish(job_id, outcome, rc, summary=None, **extra) -> dict[str, Any]:
+            if threading.current_thread() not in self.senders:
+                self.senders.append(threading.current_thread())
+            self.inflight.set()
+            self.release.wait(10)  # 빨간 판에서 고리가 끊고 떠나도 스레드는 거둔다
+            self.inflight.clear()
+            return real(job_id, outcome, rc, summary, **extra)
+
+        def mono() -> float:
+            if threading.current_thread() not in self.loop:
+                return say()
+            if not self.based:
+                # 고리의 첫 읽기는 기준 시각이라 그때 민 초는 세지 않는다. 부하에서 보내는 스레드가
+                # 그 전에 finish 를 띄우면 첫 틱을 잃고 상한에 닿지 않았다(-n 8 전체에서 FT3)
+                self.based = True
+                return clock.mono
+            if self.inflight.is_set() and not self.release.is_set():
+                if self.jumps:
+                    clock.mono += self.jumps.pop(0)
+                else:
+                    self.release.set()
+            return clock.mono
+
+        fake.finish = finish  # type: ignore[method-assign]
+        w.mono_fn = mono  # type: ignore[method-assign]
+
+    def register_wait(self) -> None:
+        self.loop.append(threading.current_thread())
+        self.w.send_dead_queues()
+
+    def run(self) -> bool:
+        """등록 대기를 돌리고 끝났는지 낸다. 끝나지 않았으면 답을 놓고 워커를 멈춰 거둔다."""
+        t = threading.Thread(target=self.register_wait, daemon=True)
+        t.start()
+        try:
+            assert self.inflight.wait(5), self.w.logs  # type: ignore[attr-defined]
+            t.join(10)
+            return not t.is_alive()
+        finally:
+            self.release.set()
+            self.w.stopping.set()
+            t.join(5)
+
+    def join_senders(self) -> None:
+        """finish 를 보낸 스레드가 끝나기를 기다린다(시한 5초). 가짜 서버의 호출 기록은 답을 놓은
+        뒤에 쓰이므로, 그 기록을 읽는 단언은 이 뒤에 둔다 — 스레드 순서에 기대지 않는다."""
+        for s in self.senders:
+            s.join(5)
+            assert not s.is_alive(), self.w.logs  # type: ignore[attr-defined]
+
+
+def _dead_finish_first(
+    tmp_path: Path, fake: FakeServer, clock: WClock
+) -> tuple[str, rw.RemoteWorker]:
+    """로그가 503 으로 막힌 끝난 잡의 큐를 남기고 죽은 프로세스. 다시 뜬 때 잡은 끝난 지 301초라
+    로그의 첫 503 뒤 finish 가 먼저 간다(결정 324)."""
+    w1 = wworker(tmp_path, fake, clock)
+    w1.prepare_sessions()
+    ended_queue(w1, 7, b"x\n")
+    sid = w1.session_id
+    die(w1)
+    clock.wall += timedelta(seconds=rw.FINISH_HOLD_SECONDS + 1)
+    fake.script["log"] = [http(503)] * 1000000
+    return sid, restart(tmp_path, fake, clock)
+
+
+def _cut_line(sid: str) -> list[str]:
+    return [
+        f"dead session {sid[:8]} queue not delivered after 300s of server errors"
+        " — registering; job #7 will close as restarted-without-job"
+    ]
+
+
+def test_ft1_the_300s_cap_does_not_cut_off_a_finish_whose_answer_is_on_the_way(tmp_path, fast):
+    """# FT1 D 큐의 첫 finish 가 떠 있는 동안 등록 대기가 300초 상한에 닿는다. 그 finish 는 아직
+    답을 받지 않았으니 빚이다 — 고리는 큐를 끊지 않고 답을 기다린다. 전에는 보내기 **전에**
+    `finish_tried` 를 세워, 답이 상한보다 늦으면 「queue not delivered」 를 적고 큐를 멈춘 뒤
+    등록했다 — 잡은 restarted-without-job 으로 닫혀 끝난 잡의 결과를 잃었다(Rust 포팅의
+    rw14_b7_2_d 와 같은 틈)."""
+    clock = WClock()
+    fake = FakeServer(clock)
+    sid, w2 = _dead_finish_first(tmp_path, fake, clock)
+    held = _HeldFinish(w2, fake, clock, [rw.DEAD_SESSION_WAIT_SECONDS + 100])
+    assert held.run(), w2.logs
+    assert not any("queue not delivered" in x for x in w2.logs), w2.logs
+    assert [c[3] for c in fake.calls if c[0] == "finish"] == [SUCCEEDED], fake.calls
+    assert "register" not in fake.routes()
+
+
+def test_ft2_a_finish_whose_answer_never_comes_is_cut_off_after_the_owed_finish_cap(tmp_path, fast):
+    """# FT2 D 큐의 첫 finish 가 떠 있는 채 답이 오지 않는다. 빚진 finish 를 기다리는 상한
+    (`OWED_FINISH_WAIT_SECONDS`, 단조 시계)이 등록 대기를 끝낸다 — 답을 끝없이 기다리지 않는다.
+    줄은 restarted-without-job 을 말한다."""
+    clock = WClock()
+    fake = FakeServer(clock)
+    sid, w2 = _dead_finish_first(tmp_path, fake, clock)
+    fake.script["finish"] = [conn_fail()]  # 끝내 온 것은 시한 초과다
+    # 첫 틱은 상한을 막 넘고(301초), 둘째 틱이 빚진 finish 의 상한을 채운다
+    jumps = [rw.DEAD_SESSION_WAIT_SECONDS + 1, rw.OWED_FINISH_WAIT_SECONDS]
+    held = _HeldFinish(w2, fake, clock, jumps)
+    stamps = _stamped(w2, clock)
+    say = w2.log
+
+    def log(msg: str) -> None:
+        say(msg)
+        if "queue not delivered" in msg:
+            held.release.set()  # 끊은 뒤에 시한 초과가 온다 — 보내는 스레드를 곧 거둔다
+
+    w2.log = log  # type: ignore[method-assign]
+    began = clock.mono
+    assert held.run(), "registration waits forever on a finish in flight"
+    assert [x for x in w2.logs if "queue not delivered" in x] == _cut_line(sid), w2.logs
+    at = [m for x, m in stamps if "queue not delivered" in x][0] - began
+    # 상한(300초)에서 바로 끊지 않고 빚진 finish 의 상한까지 기다렸다
+    assert at >= rw.DEAD_SESSION_WAIT_SECONDS + rw.OWED_FINISH_WAIT_SECONDS, at
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [conn_fail, lambda: http(503)],
+    ids=["timeout", "server_error"],
+)
+def test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_wait(
+    tmp_path, fast, monkeypatch, answer
+):
+    """# FT3 상한 뒤 떠 있던 finish 의 답이 시한 초과(연결 실패)나 서버 오류(503)다. 오류 답도
+    답이라 그 finish 는 가 봤다 — 등록 대기는 두 번째 finish 를 기다리지 않고 다음 틱에 큐를
+    끊는다(연결 실패면 finish 도 갈 수 없다, batch-7). 서버가 그 요청을 처리했다면 잡은 이미 진짜
+    결과로 닫혔다. 성공한 답만 「가 봤다」 로 치면 503 뒤에도 빚이 남아 두 번째 finish 를 보낸다."""
+    clock = WClock()
+    fake = FakeServer(clock)
+    sid, w2 = _dead_finish_first(tmp_path, fake, clock)
+    fake.script["finish"] = [answer()]
+    real = fake.finish
+
+    def finish(job_id, outcome, rc, summary=None, **extra) -> dict[str, Any]:
+        # finish 뒤의 백오프만 길다 — 다시 보내기 전에 고리가 끊고, 끊으면 `halt` 가 깨운다
+        monkeypatch.setattr(rw, "BACKOFF_START_SECONDS", 5.0)
+        monkeypatch.setattr(rw, "BACKOFF_MAX_SECONDS", 5.0)
+        return real(job_id, outcome, rc, summary, **extra)
+
+    fake.finish = finish  # type: ignore[method-assign]
+    held = _HeldFinish(w2, fake, clock, [rw.DEAD_SESSION_WAIT_SECONDS + 100])
+    assert held.run(), w2.logs
+    held.join_senders()
+    assert [c[3] for c in fake.calls if c[0] == "finish"] == [SUCCEEDED], fake.calls
+    assert [x for x in w2.logs if "queue not delivered" in x] == _cut_line(sid), w2.logs
+
+
+def test_ft4_a_live_finish_whose_answer_times_out_is_sent_again(tmp_path, fast):
+    """# FT4 살아 있는 프로세스의 finish 답이 시한 초과다. 보통 송신 길은 물러섰다 같은 finish 를
+    다시 보낸다 — 서버가 첫 요청을 처리했다면 두 번 간다(FT5 가 서버 쪽을 본다)."""
+    clock = WClock()
+    fake = FakeServer(clock)
+    w, ob, s = live_sender(tmp_path, fake, clock)
+    ob.append(b"one\n")
+    end_job(w, ob)
+    fake.script["finish"] = [conn_fail()]
+    s.start()
+    try:
+        s.thread.join(5)
+        assert ob.done, w.logs
+    finally:
+        s.halt.set()
+    assert [c[3] for c in fake.calls if c[0] == "finish"] == [SUCCEEDED, SUCCEEDED], fake.calls
+    assert s.finish_tried
+
+
+@pytest.mark.parametrize("outcome", [SUCCEEDED, LOST], ids=["succeeded", "lost"])
+def test_ft5_the_same_finish_twice_keeps_the_first_result(srv, outcome):
+    """# FT5 같은 세션의 같은 finish 가 두 번 온다(첫 답이 워커에 닿기 전에 시한이 지났다). 두
+    번째는 409 `job_closed` 이고 결과는 그대로다 — `late_result` 도 남지 않는다. 워커가 스스로
+    `lost` 로 보고한 finish(자기 멈춤)여도 같다: 잡을 `lost` 로 닫은 것이 이 세션의 finish 라
+    두 번째는 늦은 결과가 아니라 사본이다(`store.py` 의 `closer == session`). 워커는 그 409 에
+    finish 를 지운다(`_refused`)."""
+    jid = running(srv)
+    assert post_log(srv, jid, b"one\n", 0)[0] == 200
+    assert fin(srv, jid, outcome, log_bytes=4)[0] == 200
+    before = srv.store.get_job(jid)
+    srv.clock.advance(5)
+    status, body = fin(srv, jid, outcome, log_bytes=4)
+    assert status == 409 and body["code"] == "job_closed" and body["state"] == outcome, body
+    assert body["late_result_recorded"] is False, body
+    after = srv.store.get_job(jid)
+    assert (after.state, after.summary, after.finished_at) == (
+        before.state,
+        before.summary,
+        before.finished_at,
+    )
+    assert late_events(srv, jid) == []
