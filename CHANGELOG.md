@@ -74,6 +74,16 @@ of a key bumps that number and is listed here.
   nothing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
   token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
   machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
+- **A snapshot with a link that reaches outside the workspace through a symlink is rejected.**
+  On Python 3.11 the `tarfile` data filter let a hard link or symlink whose target passes
+  through a symlink in the same archive point outside the destination. The worker now checks
+  each link at the path it is created with and rejects such an archive with
+  `snapshot rejected: link points outside the workspace`, the same as any other outside link,
+  on every Python version. `rcm artifacts --fetch` applies the same check when it unpacks a bundle.
+  A link whose own path is the destination folder is rejected as `member escapes the workspace`
+  on Python 3.11 as on 3.14, and a hard link whose target is not in the archive is a
+  `snapshot rejected: unreadable archive` instead of a crash that left the workspace behind.
+  ([#313](https://github.com/monocsp/remote_ci_monitor/pull/313))
 
 ### Fixed
 - **A worker that restarts right after a job ends no longer loses the job's result to a slow
