@@ -909,8 +909,19 @@ def test_rw23_the_pid_the_service_started_is_the_rust_worker_after_the_exec(cros
     check_real_worker(pid, w.env, wait=0)  # 등록을 본 뒤다 — exec 는 이미 끝났다
     ps = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
     assert int(ps.stdout.strip()) == os.getpid(), ps.stdout
-    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
-    assert kids == [], f"the front started {kids} instead of exec-ing"
+    # 앞단이 워커를 자식으로 띄웠다면 그 자식은 내내 있다. 호스트 표본 · 능력 프로브(`top` ·
+    # `ioreg` …, RW19 — Python 워커도 같다)는 잠깐 떴다 사라지므로 자식이 하나도 없는 때를 기다린다
+    seen: list[list[str]] = []
+
+    def no_child() -> bool:
+        out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)
+        seen.append(out.stdout.split())
+        return seen[-1] == []
+
+    try:
+        wait_until(no_child, 20, f"a moment with no child under {pid}")
+    except AssertionError:
+        raise AssertionError(f"the front started {seen[-1]} instead of exec-ing") from None
     assert pgrep_workers(cross.server.port) == [str(pid)]
     w.signal(signal.SIGTERM)
     assert w.wait_exit(30) == 0, w.log_text()
