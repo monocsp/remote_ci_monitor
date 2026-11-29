@@ -13031,6 +13031,200 @@ MUTANTS = (
         tests=("worker::tests::rw13_rl26_a_refused_heartbeat_does_not_move_ok_at_and_a_2xx_does",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — claim 번호를 닫은 뒤 다른 잠금 구간에서
+        # running 에 넣는다: 그 사이의 heartbeat 이 「끝난 claim」의 잡을 「없음」으로 센다(R20)
+        name="rs-claim-settled-before-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                let mut st = self.st(); // mutcheck: rs-claim-settled-before-running\n"
+        ),
+        new=(
+            "                self.st().open_claims.remove(&claim_seq);\n"
+            "                let mut st = self.st();\n"
+        ),
+        tests=(
+            "worker::tests::rw13_rl50_r20_the_claimed_job_is_running_in_the_lock_section_that_settles_its_claim",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 끝난 D 큐의 응답 깃발까지 본다: 503 을 받은 채
+        # 끝난 큐가 남은 큐의 연결 실패 시간을 300초 창에 센다(RL46)
+        name="rs-dead-answer-of-ended-queue-counted",
+        path="rust/rcmw/src/worker.rs",
+        old="            let answering = senders.iter().any(|s| s.alive() && s.answered().0);",
+        new="            let answering = senders.iter().any(|s| s.answered().0);",
+        tests=(
+            "worker::tests::rw14_rl46_c_the_answer_of_an_ended_dead_queue_does_not_count_toward_the_window",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 죽은 세션 큐의 저장 실패 줄에 `dead session`
+        # 머리가 없다(batch-5 #5). 머리는 `session.rs` 가 붙인다 — 그 글을 겨눌 뿐 고치지 않는다
+        name="rs-dead-save-unlabelled",
+        path="rust/rcmw/src/outbox.rs",
+        old="                            let who = self.label.clone().unwrap_or_else(|| {",
+        new="                            let who = None::<String>.unwrap_or_else(|| {",
+        tests=(
+            "session::tests::rw3_a_readable_dead_queue_is_not_set_aside_and_a_done_one_is_skipped",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — heartbeat 하나의 상한을 지운다: 소켓 시한만
+        # 남아 매달린 heartbeat 뒤에 회차가 묶인다(RL34)
+        name="rs-heartbeat-no-deadline",
+        path="rust/rcmw/src/worker.rs",
+        old="        match rx.recv_timeout(deadline) { // mutcheck: rs-heartbeat-no-deadline",
+        new=(
+            "        let _ = deadline;\n"
+            "        match rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) {"
+        ),
+        tests=(
+            "worker::tests::rw13_rl34_a_hanging_heartbeat_is_cut_at_its_deadline_and_a_late_2xx_moves_ok_at",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 레인이 아직 안 끝난 앞 잡의 큐 위로 claim 한다
+        # (409 LaneBusy, RL12 b c)
+        name="rs-lane-claims-over-its-open-queue",
+        path="rust/rcmw/src/worker.rs",
+        old="            if self.lane_held(lane) { // mutcheck: rs-lane-claims-over-its-open-queue",
+        new="            if false && self.lane_held(lane) {",
+        tests=(
+            "worker::tests::rw14_rl12_b_c_a_lane_waits_for_its_open_queue_before_it_claims_again",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 로그 조각을 러너의 펌프 스레드에서 보낸다:
+        # 분단 중 전송 하나가 펌프를 멈춘다(RL5)
+        name="rs-log-sent-in-the-pump",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.outbox.append(data); // mutcheck: rs-log-sent-in-the-pump",
+        new=(
+            "        self.outbox.append(data);\n"
+            "        let _ = self.sender.attempt(sender::Step::Log);"
+        ),
+        tests=(
+            "worker::tests::rw14_rl5_the_runner_pump_hands_output_to_the_spool_and_sends_nothing_itself",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — ok_at.json 을 heartbeat 길에서 fsync
+        # 한다(batch-5 #1). 쓰는 곳은 `session.rs` 다 — 그 글을 겨눌 뿐 고치지 않는다
+        name="rs-ok-at-synced-on-heartbeat",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            if let Err(e) = outbox::write_json_unsynced("
+            '&self.dir.join("ok_at.json"), &data) {'
+        ),
+        new=(
+            "            if let Err(e) = outbox::write_json("
+            '&self.dir.join("ok_at.json"), &data).map(|_| ()) {'
+        ),
+        tests=(
+            "worker::tests::rw13_b5_1_ok_at_is_replaced_without_fsync_while_the_report_queue_is_synced",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 끝난 잡을 큐를 보내기 전에 heartbeat 목록에서
+        # 뺀다: 서버가 그 잡을 「잊힌 잡」으로 닫는다(RL12 b · F10)
+        name="rs-queued-job-left-the-heartbeat",
+        path="rust/rcmw/src/worker.rs",
+        old="        if !self.await_queue(&sender) { // mutcheck: rs-queued-job-left-the-heartbeat",
+        new=("        self.st().running.remove(&job_id);\n        if !self.await_queue(&sender) {"),
+        tests=(
+            "worker::tests::rw14_rl12_b_f10_a_finished_job_stays_in_the_heartbeat_until_its_queue_is_sent",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 워커가 러너에 제 단조 시계를 넘기지 않는다:
+        # 러너가 제 시계로 유예를 잰다(RL34 f)
+        name="rs-runner-own-monotonic-clock",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let opts = RunOptions { now: &now, mono: &mono,"
+            " materialize: Some(&materialize), ..RunOptions::default() };"
+            " // mutcheck: rs-runner-own-monotonic-clock"
+        ),
+        new=(
+            "        let _ = &mono;\n"
+            "        let opts = RunOptions { now: &now, materialize: Some(&materialize),"
+            " ..RunOptions::default() };"
+        ),
+        tests=("worker::tests::rw13_rl34_f_the_worker_hands_its_monotonic_clock_to_the_runner",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 띄우기 전의 실패에도 바깥 안전망이 그룹이
+        # 없다고 싣지 않는다: 서버가 홀드한다(RL43)
+        name="rs-safety-net-unlaunched-group-unknown",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let gone = if o.launching.load(Ordering::SeqCst) { group_gone } else"
+            " { Some(true) }; // mutcheck: rs-safety-net-unlaunched-group-unknown"
+        ),
+        new="        let gone = group_gone;",
+        tests=(
+            "worker::tests::rw4_rl43_a_worker_error_before_anything_was_launched_says_the_group_is_gone",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 감시 스레드가 돌지 않는다: 판정이 매달린
+        # heartbeat 뒤에 묶인다(RL34 · RL1)
+        name="rs-self-stop-in-heartbeat-loop",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        while !self.stopping.wait(watchdog::WATCHDOG_TICK_SECONDS) {"
+            " // mutcheck: rs-self-stop-in-heartbeat-loop"
+        ),
+        new="        while false && !self.stopping.wait(watchdog::WATCHDOG_TICK_SECONDS) {",
+        tests=(
+            "worker::tests::rw5_rl34_the_watchdog_judges_on_its_own_thread_while_the_heartbeat_hangs",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 관찰자가 띄운 뒤의 `proc.json` 쓰기 실패를 워커
+        # 로그 없이 올린다(RL31 c)
+        name="rs-spawned-record-error-escapes",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if let Err(e) = self.worker.write_proc(self.job_id, Some(i64::from(pid))) {"
+            " // mutcheck: rs-spawned-record-error-escapes"
+        ),
+        new=(
+            "        if let Err(e) = self.worker.write_proc(self.job_id, Some(i64::from(pid))) {\n"
+            "            return Err(runner::error_class(e.raw_os_error()).to_string());"
+        ),
+        tests=(
+            "worker::tests::rw4_rl31_c_a_proc_record_that_cannot_be_written_after_spawn_is_logged_and_the_job_stays_watched",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 넷째 라운드(§7.5 프로토콜 고리) — 등록 대기 상한이 한 번도 가 보지 않은 끝난
+        # 잡의 finish 를 끊는다: 결과를 잃는다(batch-7 #2)
+        name="rs-untried-finish-cut-off",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                    if s.alive() && s.owes_finish() && !late {"
+            " // mutcheck: rs-untried-finish-cut-off"
+        ),
+        new="                    if false && s.alive() && s.owes_finish() && !late {",
+        tests=(
+            "worker::tests::rw14_b7_2_c_the_300s_cap_does_not_cut_off_a_finish_that_has_not_been_tried",
+        ),
+        runner="cargo",
+    ),
 )
 
 

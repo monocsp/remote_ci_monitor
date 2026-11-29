@@ -366,6 +366,45 @@ pub(crate) mod testserver {
         Server { port, seen, connections }
     }
 
+    /// `start` 와 같되 연결마다 제 스레드에서 답한다 — 한 요청을 붙잡아 두는 동안 다른 요청에 답하는
+    /// 시험(잡 둘의 보고 스레드 · 매달린 finish 옆의 heartbeat)
+    pub fn start_threaded<F>(answer: F) -> Server
+    where
+        F: Fn(&Seen, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(Mutex::new(0usize));
+        let (s2, c2) = (seen.clone(), connections.clone());
+        let answer = Arc::new(answer);
+        thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { break };
+                *c2.lock().unwrap() += 1;
+                let (s3, answer) = (s2.clone(), answer.clone());
+                thread::spawn(move || {
+                    let Some(req) = read_request(&mut conn) else { return };
+                    let n = {
+                        let mut g = s3.lock().unwrap();
+                        g.push(req.clone());
+                        g.len() - 1
+                    };
+                    match answer(&req, n) {
+                        Some(bytes) => {
+                            let _ = conn.write_all(&bytes);
+                        }
+                        None => {
+                            let mut sink = [0u8; 64];
+                            let _ = conn.read(&mut sink);
+                        }
+                    }
+                });
+            }
+        });
+        Server { port, seen, connections }
+    }
+
     pub fn json(status: u16, body: &str) -> Vec<u8> {
         format!(
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",

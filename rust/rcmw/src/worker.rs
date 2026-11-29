@@ -491,7 +491,7 @@ impl runner::Observer for Observed {
     }
 
     fn should_cancel(&self) -> bool {
-        lock(&self.worker.st).cancel_requested.contains(&self.job_id) || self.closed_stop.load(Ordering::SeqCst)
+        self.worker.st().cancel_requested.contains(&self.job_id) || self.closed_stop.load(Ordering::SeqCst)
     }
 
     fn should_stop(&self) -> bool {
@@ -549,6 +549,39 @@ impl St {
     }
 }
 
+/// `st` 의 잠금(Python `self._lock`). 시험 빌드에서는 잠금 구간이 끝날 때마다 `st_probe` 가 그
+/// 순간의 상태를 본다 — Python 시험이 `w._lock` 을 감싸 보는 자리의 짝(R20)
+struct StGuard<'a> {
+    g: std::sync::MutexGuard<'a, St>,
+    #[cfg(test)]
+    w: &'a Worker,
+}
+
+impl std::ops::Deref for StGuard<'_> {
+    type Target = St;
+    fn deref(&self) -> &St {
+        &self.g
+    }
+}
+
+impl std::ops::DerefMut for StGuard<'_> {
+    fn deref_mut(&mut self) -> &mut St {
+        &mut self.g
+    }
+}
+
+#[cfg(test)]
+impl Drop for StGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(probe) = lock(&self.w.st_probe).as_ref() {
+            probe(&self.g);
+        }
+    }
+}
+
+#[cfg(test)]
+type StProbe = Box<dyn Fn(&St) + Send + Sync>;
+
 #[derive(Default)]
 struct Hb {
     failures: u64,
@@ -566,6 +599,10 @@ pub struct Worker {
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     clock: Clock,
     st: Mutex<St>,
+    #[cfg(test)]
+    st_probe: Mutex<Option<StProbe>>,
+    /// heartbeat 하나를 기다리는 상한(결정 335 — 15초). 시험만 줄인다
+    hb_deadline: Mutex<Duration>,
     hb: Mutex<Hb>,
     session: Mutex<Option<SessionDir>>,
     rereg: Mutex<()>,
@@ -589,6 +626,9 @@ impl Worker {
             log_fn: log,
             clock,
             st: Mutex::new(St { heartbeat_seconds: 5, claim_wait_seconds: 20, timeout_seconds: 60, ..St::default() }),
+            #[cfg(test)]
+            st_probe: Mutex::new(None),
+            hb_deadline: Mutex::new(Duration::from_secs(watchdog::HEARTBEAT_DEADLINE_SECONDS as u64)),
             hb: Mutex::new(Hb::default()),
             session: Mutex::new(None),
             rereg: Mutex::new(()),
@@ -602,6 +642,14 @@ impl Worker {
 
     pub fn session_id(&self) -> &str {
         &self.client.session_id
+    }
+
+    fn st(&self) -> StGuard<'_> {
+        StGuard {
+            g: lock(&self.st),
+            #[cfg(test)]
+            w: self,
+        }
     }
 
     fn data(&self) -> &Path {
@@ -619,11 +667,11 @@ impl Worker {
     }
 
     fn heartbeat_seconds(&self) -> i64 {
-        lock(&self.st).heartbeat_seconds
+        self.st().heartbeat_seconds
     }
 
     fn floor(&self) -> i64 {
-        let st = lock(&self.st);
+        let st = self.st();
         watchdog::connected_age_floor(st.timeout_seconds, st.heartbeat_seconds)
     }
 
@@ -647,7 +695,7 @@ impl Worker {
     fn apply_register(&self, out: &Value) {
         let int = |k: &str, d: i64| out.get(k).and_then(Value::as_py_int).filter(|n| *n != 0).map(|n| n as i64).unwrap_or(d);
         {
-            let mut st = lock(&self.st);
+            let mut st = self.st();
             st.heartbeat_seconds = int("heartbeat_seconds", 5).max(1);
             st.claim_wait_seconds = int("claim_wait_seconds", 20).max(0) as u64;
             st.timeout_seconds = int("worker_timeout_seconds", 60);
@@ -749,7 +797,7 @@ impl Worker {
             lock(&self.hb).inflight -= 1;
             return Err(Some(ClientError { status: 0, message: "cannot start a thread".into(), body: Value::Object(Vec::new()) }));
         }
-        let deadline = Duration::from_secs(watchdog::HEARTBEAT_DEADLINE_SECONDS as u64);
+        let deadline = *lock(&self.hb_deadline);
         match rx.recv_timeout(deadline) { // mutcheck: rs-heartbeat-no-deadline
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(Some(e)),
@@ -764,7 +812,7 @@ impl Worker {
     pub fn heartbeat_once(self: &Arc<Self>) -> bool {
         // 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a)
         let (seq, jobs, settled) = {
-            let mut st = lock(&self.st);
+            let mut st = self.st();
             st.hb_seq += 1;
             (st.hb_seq, st.running.keys().copied().collect::<Vec<_>>(), st.claims_settled())
         };
@@ -813,7 +861,7 @@ impl Worker {
             self.log("heartbeat: server reachable again");
         }
         if let Some(t) = int_of(out.get("timeout_seconds")).filter(|t| *t > 0) {
-            lock(&self.st).timeout_seconds = t as i64;
+            self.st().timeout_seconds = t as i64;
         }
         // 서버가 닫은 잡을 먼저 안다(W4) — 이미 기록된 finish 를 다시 보내지 않게
         self.apply_closed_jobs(out.get("closed_jobs")); // mutcheck: rs-closed-jobs-ignored
@@ -829,7 +877,7 @@ impl Worker {
             Some(Value::Object(o)) => !o.is_empty(),
             _ => true,
         };
-        let mut st = lock(&self.st);
+        let mut st = self.st();
         // 늦게 온 응답이 새 취소를 지우지 않게 — 이미 적용한 것보다 큰 seq 의 응답만(결정 339-a)
         if seq > st.hb_applied { // mutcheck: rs-stale-hb-response-applied
             st.hb_applied = seq;
@@ -861,7 +909,7 @@ impl Worker {
             return;
         }
         let (observer, sender) = {
-            let st = lock(&self.st);
+            let st = self.st();
             (st.observers.get(&job_id).cloned(), st.senders.get(&job_id).cloned())
         };
         if let Some(o) = observer {
@@ -893,7 +941,7 @@ impl Worker {
     pub fn watchdog_tick(&self) {
         let ok = self.ok_at();
         let floor = self.floor();
-        let observers: Vec<Arc<Observed>> = lock(&self.st).observers.values().cloned().collect();
+        let observers: Vec<Arc<Observed>> = self.st().observers.values().cloned().collect();
         let jobs: Vec<Watched> = observers
             .iter()
             .map(|o| Watched {
@@ -914,7 +962,7 @@ impl Worker {
     }
 
     fn watchdog_loop(self: &Arc<Self>) {
-        while !self.stopping.wait(watchdog::WATCHDOG_TICK_SECONDS) {
+        while !self.stopping.wait(watchdog::WATCHDOG_TICK_SECONDS) { // mutcheck: rs-self-stop-in-heartbeat-loop
             self.watchdog_tick();
         }
     }
@@ -922,7 +970,7 @@ impl Worker {
     // ── 레인 ──
 
     fn lane_held(&self, lane: u32) -> bool {
-        let mut st = lock(&self.st);
+        let mut st = self.st();
         let Some(sender) = st.lane_queues.get(&lane).cloned() else { return false };
         if st.running.get(&sender.job_id) == Some(&lane) {
             return true;
@@ -937,7 +985,7 @@ impl Worker {
                 self.stopping.wait(1.0);
                 continue;
             }
-            if lock(&self.st).paused {
+            if self.st().paused {
                 if self.stopping.wait(1.0) {
                     break;
                 }
@@ -945,7 +993,7 @@ impl Worker {
             }
             let asked_at = self.mono();
             let (claim_seq, wait) = {
-                let mut st = lock(&self.st);
+                let mut st = self.st();
                 st.claim_seq += 1;
                 let seq = st.claim_seq;
                 st.open_claims.insert(seq);
@@ -956,7 +1004,7 @@ impl Worker {
             {
                 // 응답 · 204 · 오류 · 시한 어느 경우든 이 claim 은 끝났다. 잡을 받았으면 `running` 에
                 // 넣는 것과 같은 잠금 구간이다 — 그 사이의 heartbeat 이 「없음」을 세지 않게(R20)
-                let mut st = lock(&self.st); // mutcheck: rs-claim-settled-before-running
+                let mut st = self.st(); // mutcheck: rs-claim-settled-before-running
                 if let Ok(Some(c)) = &got {
                     if let Some(id) = c.get("job").and_then(|j| j.get("id")).and_then(Value::as_strict_int) {
                         st.running.insert(id as u64, lane);
@@ -1089,7 +1137,7 @@ impl Worker {
             return;
         };
         let job_id = spec.job_id as u64;
-        lock(&self.st).running.insert(job_id, lane);
+        self.st().running.insert(job_id, lane);
         self.log(&format!("lane {lane}: claimed #{job_id} {}", spec.preset_name));
         let notes = self.notes();
         let n2 = notes.clone();
@@ -1100,7 +1148,7 @@ impl Worker {
         );
         let proc: Arc<dyn Proc> = Arc::clone(self) as Arc<dyn Proc>;
         let sender = JobSender::new(proc, job_id, outbox.clone(), self.client.clone(), None, false);
-        lock(&self.st).senders.insert(job_id, sender.clone());
+        self.st().senders.insert(job_id, sender.clone());
         sender.start();
         let observer = Arc::new(Observed {
             worker: Arc::clone(self),
@@ -1118,7 +1166,7 @@ impl Worker {
             finish_sent: AtomicBool::new(false),
             last_wake: Mutex::new(self.mono()),
         });
-        lock(&self.st).observers.insert(job_id, observer.clone());
+        self.st().observers.insert(job_id, observer.clone());
         self.run_one(lane, &spec, &observer);
     }
 
@@ -1312,7 +1360,7 @@ impl Worker {
     ) {
         o.finish_sent.store(true, Ordering::SeqCst);
         let sender = {
-            let mut st = lock(&self.st);
+            let mut st = self.st();
             st.cancel_requested.remove(&job_id);
             st.observers.remove(&job_id);
             st.senders.get(&job_id).cloned()
@@ -1348,15 +1396,16 @@ impl Worker {
         }
         ob.save();
         sender.wake.set();
-        if !self.await_queue(&sender) {
-            let mut st = lock(&self.st);
+        // 잡은 큐가 끝날 때까지 heartbeat 목록(`running`)에 남는다 — 빼는 것은 `queue_ended` 다
+        if !self.await_queue(&sender) { // mutcheck: rs-queued-job-left-the-heartbeat
+            let mut st = self.st();
             if let Some(lane) = st.running.get(&job_id).copied() {
                 st.lane_queues.insert(lane, sender.clone());
             }
         }
         let me = Arc::clone(self);
         let s2 = sender.clone();
-        sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2))); // mutcheck: rs-queued-job-left-the-heartbeat
+        sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2)));
     }
 
     /// 레인이 제 잡의 큐가 끝나기를 기다린다. 끝났으면(`done`) 참. 멈추는 중이면 보내는 스레드가
@@ -1371,7 +1420,7 @@ impl Worker {
     /// 보내는 스레드가 끝났다 — heartbeat 목록에서 빼고, 다 보냈으면 폴더를 지운다
     fn queue_ended(&self, job_id: u64, sender: &Arc<JobSender>) {
         {
-            let mut st = lock(&self.st);
+            let mut st = self.st();
             let unsent = !sender.ob.state().done;
             if unsent && !self.stopping.is_set() { // mutcheck: rs-halted-queue-left-the-heartbeat
                 return;
@@ -1485,7 +1534,7 @@ impl Worker {
             senders.push(JobSender::new(proc.clone(), job_id, Arc::new(ob), client, Some(dead), resumed));
         }
         {
-            let mut st = lock(&self.st);
+            let mut st = self.st();
             for s in &senders {
                 st.senders.insert(s.job_id, s.clone());
             }
@@ -1545,7 +1594,7 @@ impl Worker {
         for s in &senders {
             s.join(2.0);
         }
-        let mut st = lock(&self.st);
+        let mut st = self.st();
         for s in &senders {
             if st.senders.get(&s.job_id).is_some_and(|x| Arc::ptr_eq(x, s)) {
                 st.senders.remove(&s.job_id);
@@ -1752,7 +1801,7 @@ impl Proc for Worker {
         if lock(&self.dead_dropped).insert(dead_session.to_string()) {
             self.log(&format!("dead session {}: {message} — dropping its queue", &dead_session[..8.min(dead_session.len())]));
         }
-        let senders: Vec<Arc<JobSender>> = lock(&self.st).senders.values().cloned().collect();
+        let senders: Vec<Arc<JobSender>> = self.st().senders.values().cloned().collect();
         for s in senders {
             if s.dead.as_ref().is_some_and(|d| d.session_id == dead_session) {
                 s.ob.state().done = true;
@@ -2951,6 +3000,481 @@ mod tests {
         assert_eq!(w.ok_at(), None);
         assert!(w.heartbeat_call(Vec::new(), 2, 0).is_ok());
         assert!(w.ok_at().is_some());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR4 넷째 라운드: 남은 프로토콜 고리 변이 (§7.5) ──
+
+    /// 손으로 미는 시계 — 벽시계와 단조 시계가 `advance` 로만 간다. `calls` 는 단조 시계를 부른 수
+    struct Hand {
+        t: Mutex<(f64, f64)>,
+        calls: AtomicI64,
+    }
+
+    impl Hand {
+        fn advance(&self, dt: f64) {
+            let mut t = self.t.lock().unwrap();
+            t.0 += dt;
+            t.1 += dt;
+        }
+        fn calls(&self) -> i64 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    fn hand_clock(wall: f64) -> (Clock, Arc<Hand>) {
+        let hand = Arc::new(Hand { t: Mutex::new((wall, 1000.0)), calls: AtomicI64::new(0) });
+        let (a, b) = (hand.clone(), hand.clone());
+        let clock = Clock {
+            wall: Box::new(move || a.t.lock().unwrap().0),
+            mono: Box::new(move || {
+                b.calls.fetch_add(1, Ordering::SeqCst);
+                b.t.lock().unwrap().1
+            }),
+        };
+        (clock, hand)
+    }
+
+    /// 조건이 참이 될 때까지, 많아야 `bound` 초. 시간을 단언하지 않는다 — 넘으면 거짓을 돌려준다
+    fn wait_until(bound: f64, f: impl Fn() -> bool) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs_f64(bound);
+        while !f() {
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// 죽은 세션 D 하나에 끝난 잡 여럿 — 잡마다 finish 가 큐에 있고 로그 한 줄을 아직 보내지 않았다
+    fn dead_session_jobs(data: &Path, url: &str, ended_at: f64, jobs: &[u64]) -> String {
+        let sid = crate::client::session_id();
+        let owner = session::owner_of(url, "", "build-02");
+        let s = SessionDir::prepare(data, &sid, owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        for job in jobs {
+            let ob = JobOutbox::new(Some(s.job_dir(*job)));
+            ob.append(format!("job {job}\n").as_bytes());
+            {
+                let mut st = ob.state();
+                st.finish = Some(json::object(vec![
+                    ("outcome", Value::Str("succeeded".into())),
+                    ("exit_code", Value::Int(0)),
+                    ("summary", Value::Null),
+                    ("summary_code", Value::Null),
+                    ("summary_args", Value::Null),
+                    ("group_gone", Value::Null),
+                    ("artifacts", Value::Null),
+                    ("log_bytes", Value::Int(6)),
+                    ("finished_at", Value::Str(session::iso_exact(ended_at))),
+                ]));
+                st.ended_at = Some(ended_at);
+            }
+            ob.save();
+            ob.close();
+        }
+        drop(s);
+        sid
+    }
+
+    fn worker_with_clock(url: &str, data: &Path, clock: Clock) -> (Arc<Worker>, Logs) {
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let w = Worker::new(
+            loop_handoff(url, data, false),
+            client,
+            "build-02".into(),
+            Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())),
+            clock,
+        );
+        (w, logs)
+    }
+
+    fn path_of(req: &crate::http::testserver::Seen) -> String {
+        req.request_line().split(' ').nth(1).unwrap_or("").to_string()
+    }
+
+    /// 등록까지의 답 — 그 밖의 길은 None(시험이 정한다)
+    fn start_answer(path: &str, heartbeat_seconds: u32) -> Option<Vec<u8>> {
+        match path {
+            "/worker/spec?pool=mac" => Some(answer(200, r#"{"worker_protocol": 2}"#)),
+            "/api/whoami" => Some(answer(200, r#"{"name": "build-02", "role": "worker"}"#)),
+            "/worker/register" => Some(answer(
+                200,
+                &format!(
+                    r#"{{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": {heartbeat_seconds}, "claim_wait_seconds": 0}}"#
+                ),
+            )),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn rw13_rl50_r20_the_claimed_job_is_running_in_the_lock_section_that_settles_its_claim() {
+        // RW13 · RL50 (R20) — heartbeat 이 찍는 「끝난 claim 까지」에 든 claim 의 잡은 그 순간 `running`
+        // 에 있다. `st` 의 잠금 구간이 끝날 때마다 (끝난 claim 까지, 잡 1 이 running 에 있나) 를 적는다
+        let srv = start(|req, _| {
+            Some(if path_of(req) == "/worker/claim" { answer(200, &claim_answer("[]", "")) } else { answer(200, "{}") })
+        });
+        let data = tmp("r20");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let seen: Arc<Mutex<Vec<(u64, bool)>>> = Arc::default();
+        let s2 = seen.clone();
+        *w.st_probe.lock().unwrap() =
+            Some(Box::new(move |st: &St| s2.lock().unwrap().push((st.claims_settled(), st.running.contains_key(&1)))));
+        w.lane_loop(1);
+        *w.st_probe.lock().unwrap() = None;
+        let seen = seen.lock().unwrap().clone();
+        let first = seen.iter().position(|s| s.1).expect("job 1 never ran");
+        let early: Vec<&(u64, bool)> = seen[..first].iter().filter(|s| s.0 >= 1).collect();
+        assert!(early.is_empty(), "the claim was settled while job 1 was not running: {seen:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_rl46_c_the_answer_of_an_ended_dead_queue_does_not_count_toward_the_window() {
+        // RW14 · RL46 (c) — D 의 큐 둘. #1 은 finish 가 503 뒤 409 job_closed 로 끝나 응답 깃발을 든 채
+        // 끝난다. 그 뒤 #2 의 로그 요청 하나가 연결 실패로 400초 걸린다. 300초 창은 끝난 큐의 깃발을
+        // 보지 않는다 — #2 는 다음 시도에 다 보내고, 워커는 큐를 두고 가지 않고 등록한다
+        let wall = wall_now();
+        let (clock, hand) = hand_clock(wall);
+        let slot: Arc<Mutex<Option<Arc<Worker>>>> = Arc::default();
+        let (h2, slot2) = (hand.clone(), slot.clone());
+        let finish1 = Arc::new(AtomicI64::new(0));
+        let log2 = Arc::new(AtomicI64::new(0));
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            let path = path_of(req);
+            if let Some(a) = start_answer(&path, 1) {
+                return Some(a);
+            }
+            Some(match path.as_str() {
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/finish" if finish1.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    answer(503, r#"{"error": "store busy"}"#)
+                }
+                "/worker/jobs/1/finish" => answer(409, r#"{"error": "job is lost", "code": "job_closed", "state": "lost"}"#),
+                "/worker/jobs/2/log" if log2.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    // #1 의 보내는 스레드가 끝난 뒤에 400초를 민다. 죽은 세션 고리가 그 400초를 본 뒤에
+                    // (단조 시계를 세 번 더 부른 뒤에) 연결 실패로 끝낸다
+                    let ended = || {
+                        let w = slot2.lock().unwrap().clone();
+                        w.and_then(|w| w.st().senders.get(&1).cloned()).is_some_and(|s| !s.alive())
+                    };
+                    assert!(wait_until(20.0, ended), "job 1's queue never ended");
+                    let c0 = h2.calls();
+                    h2.advance(400.0);
+                    assert!(wait_until(20.0, || h2.calls() >= c0 + 3));
+                    Vec::new()
+                }
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("dead-ended");
+        let d = dead_session_jobs(&data, &srv.url(), wall - 10.0, &[1, 2]);
+        let (w, logs) = worker_with_clock(&srv.url(), &data, clock);
+        *slot.lock().unwrap() = Some(w.clone());
+        let ran = run_until_registered(&w, &srv, 60.0);
+        *slot.lock().unwrap() = None;
+        assert!(ran.is_some(), "{:?}", logs.lock().unwrap());
+        let logs = logs.lock().unwrap().clone();
+        assert!(!logs.iter().any(|l| l.contains("queue not delivered")), "{logs:?}");
+        let order = lines(&srv);
+        let reg = order.iter().position(|l| l == "POST /worker/register").unwrap();
+        assert!(order[..reg].iter().any(|l| l == "POST /worker/jobs/2/finish"), "{order:?}");
+        assert!(!data.join("worker-sessions").join(&d).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw13_rl34_a_hanging_heartbeat_is_cut_at_its_deadline_and_a_late_2xx_moves_ok_at() {
+        // RW13 · RL34 — heartbeat 하나는 상한(15초, 시험은 0.2초)까지만 기다린다. 소켓 시한만 남으면
+        // 매달린 heartbeat 뒤에 회차가 묶인다. 늦게 온 2xx 는 그 요청의 보낸 시각으로 ok_at 을 올린다
+        let release = Arc::new(AtomicBool::new(false));
+        let r2 = release.clone();
+        let srv = crate::http::testserver::start_threaded(move |_, _| {
+            // 시험이 놓아줄 때까지(많아야 5초) 답하지 않는다
+            wait_until(5.0, || r2.load(Ordering::SeqCst));
+            Some(answer(200, "{}"))
+        });
+        let (w, _sender, data) = worker_with_queue("hb-deadline", &srv.url());
+        *w.hb_deadline.lock().unwrap() = Duration::from_millis(200);
+        let out = w.heartbeat_call(Vec::new(), 1, 0);
+        let held = !release.load(Ordering::SeqCst);
+        let before = w.ok_at();
+        release.store(true, Ordering::SeqCst);
+        assert!(held, "the heartbeat waited for the server's answer");
+        let err = out.expect_err("a heartbeat past its deadline is not an answer").expect("cut, not skipped");
+        assert_eq!((err.status, err.message.as_str()), (0, "no answer in 15s"));
+        assert_eq!(before, None);
+        assert!(wait_until(10.0, || w.ok_at().is_some()), "the late 2xx did not move ok_at");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_rl12_b_c_a_lane_waits_for_its_open_queue_before_it_claims_again() {
+        // RL12 (b)(c) — 레인의 앞 잡 큐가 아직 안 끝났다(`lane_queues`, 그 잡이 아직 `running`): 그 레인은
+        // claim 하지 않고 기다린다. 큐가 끝나 잡이 running 에서 빠지면 다시 claim 한다
+        let srv = start(|req, _| {
+            Some(if path_of(req) == "/worker/claim" { b"HTTP/1.1 204 X\r\n\r\n".to_vec() } else { answer(200, "{}") })
+        });
+        let (w, sender, data) = worker_with_queue("lane-held", &srv.url());
+        w.st().lane_queues.insert(1, sender.clone());
+        // 레인이 잡혀 있는 큐를 본 첫 잠금 구간 끝에서 멈춘다 — 그 회차가 claim 을 보내는지 본다
+        let weak = Arc::downgrade(&w);
+        *w.st_probe.lock().unwrap() = Some(Box::new(move |st: &St| {
+            if st.lane_queues.contains_key(&1) {
+                if let Some(w) = weak.upgrade() {
+                    w.stopping.set();
+                }
+            }
+        }));
+        w.lane_loop(1);
+        *w.st_probe.lock().unwrap() = None;
+        let claims = || srv.requests().iter().filter(|r| r.request_line().starts_with("POST /worker/claim")).count();
+        assert_eq!(claims(), 0, "the lane claimed over its open queue");
+        // 큐가 끝났다(잡이 running 에서 빠졌다) — 레인이 다시 claim 한다
+        w.stopping.clear();
+        w.st().running.remove(&1);
+        let me = w.clone();
+        let lane = std::thread::spawn(move || me.lane_loop(1));
+        let claimed = wait_until(20.0, || claims() > 0);
+        w.stopping.set();
+        lane.join().unwrap();
+        assert!(claimed, "the lane never claimed after its queue ended");
+        assert!(!w.st().lane_queues.contains_key(&1));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_rl5_the_runner_pump_hands_output_to_the_spool_and_sends_nothing_itself() {
+        // RL5 — 관찰자의 `output` 은 스풀에 덧붙이고 보내는 스레드를 깨운 뒤 돌아온다. 로그를 보내는
+        // 것은 보내는 스레드다 — 분단 중 매달린 전송 하나가 펌프(로컬 log.txt · 취소 · 자기 멈춤
+        // 점검)를 막지 않게. 이 관찰자의 보내는 스레드는 띄우지 않았다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("pump");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let o = observed(&w, 1, false);
+        use runner::Observer as _;
+        let mut batch = vec![b'x'; sender::batch_bytes() as usize];
+        batch.push(b'\n');
+        assert_eq!(o.output(&batch), Ok(()));
+        let sent: Vec<String> = srv.requests().iter().map(|r| r.request_line().to_string()).collect();
+        assert!(sent.is_empty(), "the pump sent the log itself: {sent:?}");
+        assert_eq!(o.outbox.pending(), batch.len() as u64);
+        assert!(o.sender.wake.is_set(), "a full batch wakes the sender");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw13_b5_1_ok_at_is_replaced_without_fsync_while_the_report_queue_is_synced() {
+        // batch-5 #1 — heartbeat 마다 오르는 ok_at.json 은 fsync 없이 이름만 바꿔 넣는다(느린 디스크가
+        // 회차를 늦추지 않게). 보고 큐는 그대로 파일 · 폴더 fsync 를 한다
+        let (w, sender, data) = worker_with_queue("okat-sync", "http://127.0.0.1:9");
+        crate::outbox::hooks::take_seen();
+        w.mark_ok(w.epoch(), w.mono());
+        assert_eq!(crate::outbox::hooks::take_seen(), vec!["rename"]);
+        assert!(data.join("worker-sessions").join(w.session_id()).join("ok_at.json").exists());
+        sender.ob.save();
+        assert_eq!(crate::outbox::hooks::take_seen(), vec!["file", "rename", "dir"]);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_rl12_b_f10_a_finished_job_stays_in_the_heartbeat_until_its_queue_is_sent() {
+        // RL12 (b) · F10 — 끝난 잡은 그 큐(finish)가 끝날 때까지 heartbeat 목록에 남는다. 먼저 빼면
+        // 서버가 그 잡을 「잊힌 잡」으로 닫는다. finish 를 붙잡아 둔 사이의 heartbeat 이 그 잡을 싣는다
+        let release = Arc::new(AtomicBool::new(false));
+        let r2 = release.clone();
+        let claimed = AtomicBool::new(false);
+        let tarball = crate::tar::tests::gzip(&crate::tar::tests::tar_bytes(&[]));
+        let claim = claim_answer(r#"["/bin/sh", "-c", "true"]"#, "");
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            let path = path_of(req);
+            if let Some(a) = start_answer(&path, 60) {
+                return Some(a);
+            }
+            Some(match path.as_str() {
+                "/worker/claim" if !claimed.swap(true, Ordering::SeqCst) => answer(200, &claim),
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/tree" => {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", tarball.len()).into_bytes();
+                    out.extend_from_slice(&tarball);
+                    out
+                }
+                "/worker/jobs/1/finish" => {
+                    wait_until(20.0, || r2.load(Ordering::SeqCst));
+                    answer(200, "{}")
+                }
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("hb-queue");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let me = w.clone();
+        let run = std::thread::spawn(move || run_worker(&me));
+        let finishing = || srv.requests().iter().any(|r| r.request_line().starts_with("POST /worker/jobs/1/finish"));
+        let held = wait_until(30.0, finishing);
+        let n = srv.requests().len();
+        let beat = w.heartbeat_once();
+        release.store(true, Ordering::SeqCst);
+        assert_eq!(run.join().unwrap(), Ok(0));
+        assert!(held && beat, "the finish never reached the server");
+        let beats: Vec<String> = srv.requests()[n..]
+            .iter()
+            .filter(|r| r.request_line().starts_with("POST /worker/heartbeat"))
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect();
+        assert!(!beats.is_empty());
+        assert!(beats.iter().all(|b| b.contains(r#""jobs": [1]"#)), "the job left the heartbeat before its finish was sent: {beats:?}");
+        // 큐가 끝난 뒤에는 빠진다
+        assert!(!w.st().running.contains_key(&1));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw13_rl34_f_the_worker_hands_its_monotonic_clock_to_the_runner() {
+        // RL34 (f) — 러너는 워커의 단조 시계로 유예를 잰다. 시험의 단조 시계는 부를 때마다 1000초씩
+        // 간다: 시간초과의 SIGTERM 을 무시하는 잡이 유예(600초)를 기다리지 않고 곧 SIGKILL 을 받는다.
+        // 러너가 제 시계를 쓰면 그 잡은 끝까지 돌아 `survived` 를 찍는다
+        let srv = job_server(
+            claim_answer(r#"["/bin/sh", "-c", "trap '' TERM; echo started; sleep 20; echo survived"]"#, r#", "timeout_seconds": 1"#),
+            crate::tar::tests::gzip(&crate::tar::tests::tar_bytes(&[])),
+        );
+        let data = tmp("runner-mono");
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        client.pool = Some("mac".into());
+        let mut h = loop_handoff(&srv.url(), &data, true);
+        h.grace_seconds = 600;
+        let mono = Arc::new(Mutex::new(1000.0f64));
+        let clock = Clock {
+            wall: Box::new(runner::wall),
+            mono: Box::new(move || {
+                let mut m = mono.lock().unwrap();
+                *m += 1000.0;
+                *m
+            }),
+        };
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), clock);
+        assert_eq!(run_worker(&w), Ok(0));
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().starts_with("POST /worker/jobs/1/finish")).expect("no finish");
+        let fin = String::from_utf8(fin.body.clone()).unwrap();
+        assert!(fin.contains(r#""outcome": "timed_out""#), "{fin}");
+        let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
+        assert!(local.contains("started"), "{local}");
+        assert!(!local.contains("survived"), "the runner waited out the grace on its own clock: {local}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_rl43_a_worker_error_before_anything_was_launched_says_the_group_is_gone() {
+        // RW4 · RL43 — 바깥 안전망이 띄우기 전의 실패를 닫으면 그룹은 없다고 싣는다(서버가 홀드하지
+        // 않게). 띄운 뒤라면 러너가 확인한 값 그대로이고, 모르면 싣지 않는다
+        let data = tmp("net-unlaunched");
+        let (w, _) = worker_at("http://127.0.0.1:9", &data, true);
+        let claimed = json::parse(&claim_answer(r#"["/bin/true"]"#, "")).unwrap();
+        let spec = w.spec_from_claim(&claimed).unwrap();
+        let before = observed(&w, 1, false);
+        w.safety_net(1, &spec, &before, "OSError", None);
+        let fin = before.outbox.state().finish.clone().expect("the safety net sent no finish");
+        assert_eq!(fin.get("group_gone"), Some(&Value::Bool(true)));
+        assert_eq!(fin.get("summary").and_then(Value::as_str), Some("worker error: OSError"));
+        let after = observed(&w, 2, false);
+        after.launching.store(true, Ordering::SeqCst);
+        w.safety_net(1, &spec, &after, "OSError", None);
+        let fin = after.outbox.state().finish.clone().expect("the safety net sent no finish");
+        assert_eq!(fin.get("group_gone"), Some(&Value::Null));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw5_rl34_the_watchdog_judges_on_its_own_thread_while_the_heartbeat_hangs() {
+        // RW5 · RL34 — 감시 틱은 heartbeat 와 따로 도는 스레드다. heartbeat 이 답을 받지 못해도 표식 잡을
+        // 문턱에서 멈춘다(1판처럼 판정이 heartbeat 회차 뒤에 묶이지 않는다)
+        let srv = crate::http::testserver::start_threaded(|_, _| None);
+        let data = tmp("dog-loop");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let dir = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        *w.session.lock().unwrap() = Some(dir);
+        *w.hb_deadline.lock().unwrap() = Duration::from_millis(200);
+        w.st().heartbeat_seconds = 1;
+        let marked = observed(&w, 2, true);
+        let now = (w.epoch(), w.mono());
+        w.mark_ok(now.0 - 266.0, now.1 - 266.0);
+        let (a, b) = (w.clone(), w.clone());
+        let hb = std::thread::spawn(move || a.heartbeat_loop());
+        let dog = std::thread::spawn(move || b.watchdog_loop());
+        let stopped = wait_until(10.0, || marked.self_stop.load(Ordering::SeqCst));
+        w.stopping.set();
+        dog.join().unwrap();
+        hb.join().unwrap();
+        assert!(stopped, "no watchdog tick judged the irreversible job");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_rl31_c_a_proc_record_that_cannot_be_written_after_spawn_is_logged_and_the_job_stays_watched() {
+        // RW4 · RL31 (c) — 띄운 뒤 `proc.json` 의 둘째 쓰기(pid)가 실패해도 관찰자는 오류를 올리지
+        // 않는다. 워커 로그에 한 줄을 남기고 잡은 계속 감시된다(「띄우는 중」 기록이 남아 다음
+        // 프로세스는 「모름」으로 읽는다)
+        let data = tmp("spawned");
+        let (w, logs) = worker_at("http://127.0.0.1:9", &data, true);
+        let owner = session::owner_of("http://127.0.0.1:9", "", "build-02");
+        let dir = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        *w.session.lock().unwrap() = Some(dir);
+        let o = observed(&w, 1, true);
+        use runner::Observer as _;
+        assert!(o.spawning().is_ok());
+        let job = data.join("worker-sessions").join(w.session_id()).join("jobs/1");
+        assert!(job.join("proc.json").exists());
+        std::fs::remove_dir_all(&job).unwrap();
+        std::fs::write(&job, b"not a folder").unwrap();
+        assert_eq!(o.spawned(4242), Ok(()));
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.contains(&"#1 session folder: FileExistsError".to_string()), "{logs:?}");
+        assert!(w.st().observers.contains_key(&1));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw14_b7_2_c_the_300s_cap_does_not_cut_off_a_finish_that_has_not_been_tried() {
+        // RW14 · batch-7 #2 — D 의 로그가 5xx 만 받아 300초 창이 찼다. 그 잡의 finish 는 아직 한 번도
+        // 보내 보지 않았다: 빚진 finish 는 상한(60초) 안에서 기다린다. 끝난 지 300초가 지나 finish 가
+        // 먼저 가고, 그 뒤에 등록한다. 로그 5xx 하나마다 시계를 150초 민다
+        let wall = wall_now();
+        let (clock, hand) = hand_clock(wall);
+        let h2 = hand.clone();
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            let path = path_of(req);
+            if let Some(a) = start_answer(&path, 1) {
+                return Some(a);
+            }
+            Some(match path.as_str() {
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/log" => {
+                    h2.advance(150.0);
+                    answer(503, r#"{"error": "log store down"}"#)
+                }
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("dead-untried");
+        let d = dead_session_jobs(&data, &srv.url(), wall - 10.0, &[1]);
+        let (w, logs) = worker_with_clock(&srv.url(), &data, clock);
+        assert!(run_until_registered(&w, &srv, 60.0).is_some(), "{:?}", logs.lock().unwrap());
+        let logs = logs.lock().unwrap().clone();
+        assert!(!logs.iter().any(|l| l.contains("queue not delivered")), "{logs:?}");
+        let order = lines(&srv);
+        let reg = order.iter().position(|l| l == "POST /worker/register").unwrap();
+        let fin = order.iter().position(|l| l == "POST /worker/jobs/1/finish");
+        assert!(fin.is_some_and(|f| f < reg), "the untried finish was cut off: {order:?}");
+        let body = String::from_utf8(srv.requests()[fin.unwrap()].body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)), "{body}");
         let _ = std::fs::remove_dir_all(&data);
     }
 }
