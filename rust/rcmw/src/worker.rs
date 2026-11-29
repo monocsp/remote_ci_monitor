@@ -743,7 +743,7 @@ impl Worker {
     pub fn measure_and_report(&self) -> bool {
         let name = lock(&self.name).clone();
         let key = host::host_key_from(host::hardware_id().as_deref(), &name); // mutcheck: rs-host-key-falls-back-on-a-mac
-        let env = probe::process_env();
+        let env = probe::process_env(); // mutcheck: rs-caps-measured-without-home
         let log = |l: &str| self.log(l);
         self.reporter.measure_and_report(probe::Inputs {
             client: &self.client,
@@ -4998,6 +4998,84 @@ mod tests {
         let fin = finish_of(&srv);
         assert!(fin.contains(r#""summary": "git fetch failed, see the job log", "summary_code": "git_failed", "summary_args": {"op": "git fetch"}"#), "{fin}");
         assert!(!fin.contains(missing.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 데이터 폴더의 파일을 모두 읽어 `needles` 중 하나라도 있으면 그 경로(훑은 파일 수와 함께)
+    fn scan_for(dir: &Path, needles: &[&str]) -> (usize, Option<String>) {
+        let mut stack = vec![dir.to_path_buf()];
+        let mut scanned = 0;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(p);
+                } else if let Ok(bytes) = std::fs::read(&p) {
+                    scanned += 1;
+                    let text = String::from_utf8_lossy(&bytes);
+                    if needles.iter().any(|n| text.contains(n)) {
+                        return (scanned, Some(p.display().to_string()));
+                    }
+                }
+            }
+        }
+        (scanned, None)
+    }
+
+    #[test]
+    fn rw17_worker_c_a_credential_in_the_url_never_leaves_git() {
+        // RW17 (c) — `[[repos]]` 의 URL 에 박힌 자격(`scheme://user:password@host/…`)으로 git_ref 잡을
+        // 끝까지 돈다. 그 자격은 git 의 argv 로만 간다(Python `gitops` 와 같은 자리 — 지우는 곳은 git 의
+        // URL 익명화다): 어느 요청(줄 · 본문)에도, 잡 로그 · 공개 요약에도, 잡이 도는 동안의 작업 공간
+        // (`.git` 전체를 잡이 훑는다)에도, 끝난 뒤의 데이터 폴더(미러 `config` · `FETCH_HEAD`, 세션 큐)
+        // 에도 없다. 원격이 없어 실패해도 같다(요약은 구조만)
+        let d = git::tests::tmp("worker-url-cred");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let secret = format!("pass{}", "word-in-the-url-z");
+        let user = "x-access-token";
+        let url = format!("file://{user}:{secret}@localhost{}", remote.display());
+        let claim = format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "#,
+                r#""source": {{"mode": "git_ref", "repo": "app", "ref": "main", "sha": "{}"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": ["/bin/sh", "-c", "cat f; cat .git/config; grep -rlF {} . || echo ws-clean"], "env": {{}}, "env_passthrough": ["PATH", "HOME"]}}}}"#
+            ),
+            first, user
+        );
+        let srv = job_server(claim, Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: url.clone(), token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""outcome": "succeeded""#), "{fin}");
+        let log = log_of(&srv);
+        assert!(log.contains("one\n") && log.contains("ws-clean\n"), "{log:?}");
+        let check = |srv: &crate::http::testserver::Server, logs: &Logs, data: &Path| {
+            for r in srv.requests() {
+                let body = String::from_utf8_lossy(&r.body).into_owned();
+                for needle in [secret.as_str(), user] {
+                    assert!(!body.contains(needle) && !r.request_line().contains(needle), "{needle} in {}: {body}", r.request_line());
+                }
+            }
+            let said = logs.lock().unwrap().join("\n");
+            assert!(!said.contains(&secret) && !said.contains(user), "{said}");
+            let (scanned, hit) = scan_for(data, &[secret.as_str(), user]);
+            assert_eq!(hit, None, "the URL credential is on disk");
+            assert!(scanned > 0 && data.join("mirrors/app/config").is_file());
+        };
+        check(&srv, &logs, &d.join("data"));
+        // 없는 원격 — git 이 실패해도 자격은 요약 · 로그 · 디스크에 없다
+        let gone = format!("file://{user}:{secret}@localhost{}", d.join("no-such.git").display());
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: gone, token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""summary_code": "git_failed", "summary_args": {"kind": "exit", "op": "git fetch", "code": 128}"#), "{fin}");
+        // git 이 남긴 줄(원격 경로가 든 `fatal:`)은 보호된 잡 로그 파일에 있다 — 훑는 범위에 든다
+        assert!(scan_for(&d.join("data2"), &["[git] fatal:"]).1.is_some(), "git's own lines are not on disk");
+        check(&srv, &logs, &d.join("data2"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -397,7 +397,7 @@ impl Git<'_> {
                     Ok(()) => {}
                 }
                 let fetched = spec.split(':').next().unwrap_or("").trim_start_matches('+');
-                (self.log)(&format!("[rcm] fetched {fetched}"));
+                (self.log)(&format!("[rcm] fetched {fetched}")); // mutcheck: rs-git-fetched-line-names-the-url
                 if want_sha.is_none_or(|sha| self.has_commit(mirror, sha)) {
                     return Ok(());
                 }
