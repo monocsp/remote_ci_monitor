@@ -352,12 +352,13 @@ def read_token(path: str) -> str:
 class Relay:
     """요청마다 새 연결(urllib · Connection: close)이라 연결의 첫 머리가 곧 요청줄이다.
 
+    뒤 서버(upstream)는 `호스트:포트` 글이다. 위장 서버가 127.0.0.2 에 뜨면 그 호스트로 건다.
     모든 연결의 「시각 · 메서드 · 경로 · Authorization 머리가 있었나 · 그때의 뒤 서버」를
     index.tsv 에 적는다(머리의 값은 적지 않는다). /pair/* 요청만 바이트 그대로
     pair-capture.bin(0600)에 적는다. 이것이 교환 요청 캡처다. 토큰을 싣는 다른 요청의
     바이트는 적지 않는다."""
 
-    def __init__(self, ctl: Path, port: int, upstream: int):
+    def __init__(self, ctl: Path, port: int, upstream: str):
         self.ctl, self.port, self.upstream = ctl, port, upstream
         self.mode = "open"
         self.accepted = 0
@@ -420,7 +421,7 @@ class Relay:
         with self.file_lock:
             write_private(path, data, append=True)
 
-    def _serve(self, c: socket.socket, up: int) -> None:
+    def _serve(self, c: socket.socket, up: str) -> None:
         buf = b""
         try:
             c.settimeout(30)
@@ -439,8 +440,10 @@ class Relay:
         auth = int(any(h.lower().startswith("authorization:") for h in head[1:]))
         self._append(self.index, f"{stamp()}\t{method}\t{route}\t{auth}\t{up}\n".encode())
         pair = route.startswith("/pair/")
+        _host, _, port = up.rpartition(":")
         try:
-            u = socket.create_connection(("127.0.0.1", up), timeout=10)
+            # 닿지 않는 주소(별칭 없는 127.0.0.2)는 3초 안에 포기한다
+            u = socket.create_connection(("127.0.0.1", int(port)), timeout=3)
             u.settimeout(None)
         except OSError:
             self._close(c)
@@ -473,7 +476,7 @@ class Relay:
             except OSError:
                 return
 
-    def apply(self, mode: str, upstream: int) -> None:
+    def apply(self, mode: str, upstream: str) -> None:
         with self.lock:
             self.upstream = upstream
             self.mode = mode
@@ -492,9 +495,18 @@ class Relay:
         return f"mode={self.mode} upstream={self.upstream} accepted={self.accepted}"
 
 
+def upstream_ok(up: str) -> bool:
+    """`호스트:포트` 꼴인가 — 호스트는 루프백(127.x.x.x)만 받는다."""
+    host, _, port = up.rpartition(":")
+    return host.startswith("127.") and port.isdigit() and 0 < int(port) < 65536
+
+
 def cmd_relay(ctl: str, port: str, upstream: str) -> int:
     d = Path(ctl)
-    r = Relay(d, int(port), int(upstream))
+    if not upstream_ok(upstream):
+        print(f"bad upstream {upstream!r}", file=sys.stderr)
+        return 2
+    r = Relay(d, int(port), upstream)
     gen = 0
     replace_text(d / "state", f"gen=0 {r.state()}\n")
     while not (d / "quit").exists():
@@ -502,8 +514,14 @@ def cmd_relay(ctl: str, port: str, upstream: str) -> int:
             want = (d / "want").read_text(encoding="utf-8").split()
         except OSError:
             want = []
-        if len(want) == 3 and want[0].isdigit() and int(want[0]) > gen:
-            r.apply(want[1], int(want[2]))
+        if (
+            len(want) == 3
+            and want[0].isdigit()
+            and int(want[0]) > gen
+            and want[1] in ("open", "refuse")
+            and upstream_ok(want[2])
+        ):
+            r.apply(want[1], want[2])
             gen = int(want[0])
         replace_text(d / "state", f"gen={gen} {r.state()}\n")
         time.sleep(0.05)
@@ -1242,6 +1260,11 @@ wait_text() { # wait_text <file> <offset> <text> <seconds>
   return 1
 }
 
+# 판정 문장이 비었으면 그 단계는 모른다 — 생산자(h sentence)가 깨졌다
+need_text() { # need_text <무엇> <글>
+  :
+}
+
 has_after() { # has_after <file> <offset> <text> → 1 · 0
   if tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then echo 1; else echo 0; fi
 }
@@ -1364,20 +1387,20 @@ leftovers() { # leftovers → 아직 도는 기록된 프로세스 수
 }
 
 # 중계를 바꾼다 — 상태 파일의 gen 이 그 번호가 될 때까지 기다린다
-relay_set() { # relay_set <open|refuse> <upstream port>
+relay_set() { # relay_set <open|refuse> <upstream 호스트:포트>
   local i
   RSEQ=$((RSEQ + 1))
   printf '%s %s %s\n' "$RSEQ" "$1" "$2" >"$RUN/relay/want.tmp"
   mv "$RUN/relay/want.tmp" "$RUN/relay/want"
   for i in $(seq 1 100); do
-    grep -q "^gen=$RSEQ mode=$1 upstream=$2 " "$RUN/relay/state" 2>/dev/null && return 0
+    grep -qF "gen=$RSEQ mode=$1 upstream=$2 " "$RUN/relay/state" 2>/dev/null && return 0
     sleep 0.1
   done
   log "relay did not take '$1 $2'"
   return 1
 }
 
-relay_start() { # relay_start <listen port> <upstream port>
+relay_start() { # relay_start <listen port> <upstream 호스트:포트>
   mkdir -p "$RUN/relay"
   RSEQ=0
   spawn relay "$OUT/relay.log" = coord "$PY" -I "$H" relay "$RUN/relay" "$1" "$2"
@@ -1541,14 +1564,14 @@ step_impostor() {
   off=$(size_of "$OUT/worker.log")
   IMP_OFF=$off
   log "PI32: relay refuses — the coordinator is gone from $RURL"
-  relay_set refuse "$P" || bad "the relay did not refuse"
+  relay_set refuse "127.0.0.1:$P" || bad "the relay did not refuse"
   if ! wait_text "$OUT/worker.log" "$off" "$j4" 40; then
     unk "the worker logged no J4 line within 40 s after the address went away — not moving the address"
     judge PI32-a ""
     return 1
   fi
   log "PI32: the worker went back to unverified (J4); $RURL now leads to the impostor"
-  relay_set open "$IP" || bad "the relay did not open to the impostor"
+  relay_set open "$IHOST:$IP" || bad "the relay did not open to the impostor"
   n=0
   for i in $(seq 1 120); do
     n=$(kv hello "$(h implog "$RUN/imp")")
@@ -1610,7 +1633,7 @@ step_back() {
   log "PI32: impostor down, $RURL leads to the coordinator again"
   : >"$RUN/imp/quit"
   stop_proc "$I_PID"
-  relay_set open "$P" || bad "the relay did not open to the coordinator"
+  relay_set open "127.0.0.1:$P" || bad "the relay did not open to the coordinator"
   if ! wait_text "$OUT/worker.log" "$off" "$again" 120; then
     bad "no '$again' within 120 s"
   fi
@@ -1691,9 +1714,31 @@ step_revoke() {
   judge PI31-f "revoke exit 0 · the worker token gets 401 on GET /worker/spec · J6 sentence · worker exit $EXIT_RC · state file token_rejected"
 }
 
+# 비밀 찾기 한 번 — 결과 글을 stdout 에. 일부러 비밀을 담는 파일(워커 설정 · rcm pair 화면 ·
+# 토큰 파일 · Chrome 프로필)만 뺀다. WCONF · RUN · OUT · ATOK · CTOK 를 읽는다
+secret_scan() { # secret_scan <root…>
+  h scan --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" \
+    --skip "$WCONF" --skip "$RUN/pair.screen" --skip "$RUN/tok" --skip "$RUN/web/chrome" \
+    --skip "$OUT/summary.txt" -- "$@"
+}
+
+# 비밀 찾기 결과 → bad · unk. 맞은 것이 있으면 FAIL
+scan_verdict() { # scan_verdict <secret_scan 의 글>
+  local got=$1 tot hits
+  tot=$(printf '%s\n' "$got" | grep '^files=' | tail -1 || true)
+  hits=$(kv hits "$tot")
+  [ -n "$hits" ] || unk "the scan printed no total"
+  [ "${hits:-1}" = 0 ] || bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | head -3 | tr '\n' ' ')"
+}
+
+# 마지막으로 out/ 에 쓴 뒤의 검사 — 0 깨끗, 1 맞음, 3 모름. out/ 에는 아무것도 쓰지 않는다
+final_check() { # final_check <out>
+  return 0
+}
+
 # PI31-g: 비밀 0건
 step_scan() {
-  local relay ctl got hits miss
+  local relay ctl got miss
   relay=$(h relaylog "$RUN/relay")
   printf '%s\n' "$relay" >"$OUT/relay-requests.txt"
   [ "$(kv exchange "$relay")" -ge 1 ] 2>/dev/null || unk "the relay saw no POST /pair/exchange — no exchange request was captured"
@@ -1704,13 +1749,9 @@ step_scan() {
   [ "$(printf '%s\n' "$ctl" | sed -n 's/^control_missed=//p')" = - ] ||
     unk "the scan did not find its own planted control for: $(printf '%s\n' "$ctl" | sed -n 's/^control_missed=//p')"
   h redact "$RUN/pair.screen" "$OUT/pair.screen.txt"
-  got=$(h scan --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" \
-    --skip "$WCONF" --skip "$RUN/pair.screen" --skip "$RUN/tok" --skip "$RUN/web/chrome" \
-    --skip "$OUT/summary.txt" -- "$OUT" "$RUN" "$SRV" "$WH" "$CH" "$B/home" 2>&1 | sed "s|$B|<base>|g")
+  got=$(secret_scan "$OUT" "$RUN" "$SRV" "$WH" "$CH" "$B/home" 2>&1 | sed "s|$B|<base>|g")
   printf '%s\n' "$got" >"$RUN/secret-scan.txt"
-  hits=$(printf '%s\n' "$got" | sed -n 's/.*hits=\([0-9]*\)$/\1/p' | tail -1)
-  [ -n "$hits" ] || unk "the scan printed no total"
-  [ "${hits:-1}" = 0 ] || bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | head -3 | tr '\n' ' ')"
+  scan_verdict "$got"
   judge PI31-g "exchange captured ($(kv exchange "$relay") POST /pair/exchange) · $(printf '%s\n' "$got" | sed -n 's/^files=\([0-9]*\) .*/\1/p' | tail -1) file(s) scanned for code, token, pair_secret and the test tokens: 0 hits · the planted control was found"
   cp "$RUN/secret-scan.txt" "$OUT/secret-scan.txt"
 }
@@ -1764,7 +1805,7 @@ on_exit() {
 # ── 자기 점검: rcm 없이 검출기만 ────────────────────────────────────────────────
 
 self_test() {
-  local s="$RUN/self" got v
+  local s="$RUN/self" got v rc
   h fakesecrets "$s"
   got=$(h scan --toml "$s/worker.toml" --screen "$s/screen" --tok "$s/tok" -- "$s/logs")
   case "$(printf '%s\n' "$got" | grep '^hit' || true)" in
@@ -1777,11 +1818,71 @@ self_test() {
   v=$(printf '%s\n' "$got" | sed -n 's/^control_missed=//p')
   if [ "$v" = - ]; then verdict SELF-control PASS "the in-memory control finds every kind"; else verdict SELF-control FAIL "the control missed: $v"; fi
 
+  # 아무것도 못 본 찾기는 깨끗함이 아니다: 없는 뿌리 · 못 읽는 파일 · 꼭 봐야 할 파일이 빠짐
+  printf 'x\n' >"$s/locked.log"
+  chmod 000 "$s/locked.log"
+  got=$(h scan --toml "$s/worker.toml" --screen "$s/screen" --tok "$s/tok" \
+    --must "$s/logs/planted.log" -- "$s/nowhere" "$s/locked.log")
+  chmod 600 "$s/locked.log"
+  BAD="" UNK=""
+  scan_verdict "$got"
+  v=PASS
+  [ -n "$UNK" ] && v=UNKNOWN
+  [ -n "$BAD" ] && v=FAIL
+  BAD="" UNK=""
+  if [ "$v" = UNKNOWN ]; then
+    verdict SELF-blind PASS "a scan with a missing root, an unreadable file and a required file it never read is UNKNOWN"
+  else
+    verdict SELF-blind FAIL "a scan that read nothing (missing root, unreadable file, required file not read) was judged $v: $(printf '%s\n' "$got" | grep -E '^(unreadable|files)' | tr '\t\n' '  ')"
+  fi
+
+  # out/summary.txt 는 bad · unk 의 자유 글을 담는다 — 비밀 찾기가 빼면 안 된다. 마지막으로 out/ 에
+  # 쓴 뒤의 검사(final_check)는 심은 비밀이 있는 out/ 에서 1, 깨끗한 out/ 에서 0 이어야 한다
+  mkdir -p "$s/fake/out" "$s/fake/run" "$s/clean/out"
+  cp "$s/screen" "$s/fake/run/pair.screen"
+  cp "$s/logs/planted.log" "$s/fake/out/summary.txt"
+  cp "$s/logs/planted.log" "$s/fake/out/timeline.txt"
+  printf 'PI31-a    PASS    nothing secret\n' >"$s/clean/out/summary.txt"
+  printf '00:00:00 nothing secret\n' >"$s/clean/out/timeline.txt"
+  got=$(WCONF="$s/worker.toml" RUN="$s/fake/run" OUT="$s/fake/out" ATOK="$s/tok" CTOK="$s/tok" &&
+    secret_scan "$s/fake/out")
+  if printf '%s\n' "$got" | grep -q "^hit"$'\t'".*/summary.txt"$'\t'; then
+    verdict SELF-summary PASS "the evidence scan reads out/summary.txt (a planted secret there is found)"
+  else
+    verdict SELF-summary FAIL "a secret planted in out/summary.txt was not found: $(printf '%s\n' "$got" | grep -E '^(hit|files)' | tr '\t\n' '  ')"
+  fi
+  rc=0
+  (WCONF="$s/worker.toml" RUN="$s/fake/run" OUT="$s/fake/out" ATOK="$s/tok" CTOK="$s/tok" &&
+    final_check "$s/fake/out") || rc=$?
+  v=0
+  (WCONF="$s/worker.toml" RUN="$s/fake/run" OUT="$s/clean/out" ATOK="$s/tok" CTOK="$s/tok" &&
+    final_check "$s/clean/out") || v=$?
+  if [ "$rc" = 1 ] && [ "$v" = 0 ]; then
+    verdict SELF-final PASS "the check after the last write finds a planted secret in out/ (1) and passes a clean out/ (0)"
+  else
+    verdict SELF-final FAIL "the check after the last write gave $rc for a planted secret (want 1) and $v for a clean out/ (want 0)"
+  fi
+
+  # 빈 문장은 아무 줄에나 맞는다 — 기다림 · 찾기는 실패하고, 단계는 UNKNOWN 이어야 한다
+  printf 'any line\n' >"$s/any.log"
+  v=""
+  if wait_text "$s/any.log" 0 "" 1; then v="wait_text matched an empty text"; fi
+  [ "$(has_after "$s/any.log" 0 "")" = 0 ] || v="$v ; has_after matched an empty text"
+  BAD="" UNK=""
+  need_text "the J2 sentence" ""
+  [ -n "$UNK" ] || v="$v ; an empty sentence left the step without an UNKNOWN"
+  BAD="" UNK=""
+  if [ -z "$v" ]; then
+    verdict SELF-empty PASS "an empty sentence matches nothing and makes the step UNKNOWN"
+  else
+    verdict SELF-empty FAIL "${v# ; }"
+  fi
+
   impostor_start "$IHOST" "$IP" || {
     verdict SELF-impostor FAIL "the impostor did not start (out/impostor.log)"
     return 0
   }
-  relay_start "$RP" "$IP" || {
+  relay_start "$RP" "$IHOST:$IP" || {
     verdict SELF-relay FAIL "the relay did not start (out/relay.log)"
     return 0
   }
@@ -1797,13 +1898,35 @@ self_test() {
   case "$got" in *"token:tok=1"*) verdict SELF-capture PASS "the impostor capture holds the poked token, so a leak would be found" ;; *) verdict SELF-capture FAIL "the impostor capture scan: $(printf '%s\n' "$got" | tr '\t\n' '  ')" ;; esac
   got=$(h relaylog "$RUN/relay")
   [ "$(kv hello "$got")" = 1 ] && [ "$(kv captured "$got")" = 1 ] || BAD="relay log: $got (want hello=1 captured=1)"
-  relay_set refuse "$IP" || BAD="$BAD ; refuse not applied"
+  relay_set refuse "$IHOST:$IP" || BAD="$BAD ; refuse not applied"
   got=$(h hello "$RURL")
   [ "$(kv status "$got")" = 0 ] || BAD="$BAD ; hello while refusing: $got (want status 0)"
-  relay_set open "$IP" || BAD="$BAD ; open not applied"
+  relay_set open "$IHOST:$IP" || BAD="$BAD ; open not applied"
   got=$(h hello "$RURL")
   [ "$(kv verdict "$got")" = mismatch ] || BAD="$BAD ; hello after reopening: $got"
   judge SELF-relay "the relay logs and captures /pair/* only, refuses connections and opens again on the same port"
+
+  # 중계는 받은 호스트로 건다: 위장 서버가 없는 쪽 호스트(같은 포트)로 보내면 hello 가 닿지 않는다
+  v=127.0.0.2
+  [ "$IHOST" = 127.0.0.2 ] && v=127.0.0.1
+  relay_set open "$v:$IP" || BAD="open to $v:$IP not applied"
+  got=$(h hello "$RURL")
+  [ "$(kv status "$got")" = 0 ] || BAD="$BAD ; told to dial $v:$IP (nobody there), the relay reached a server: $got"
+  relay_set open "$IHOST:$IP" || BAD="$BAD ; open to $IHOST:$IP not applied"
+  got=$(h hello "$RURL")
+  [ "$(kv verdict "$got")" = mismatch ] || BAD="$BAD ; hello to the impostor on $IHOST:$IP: $got"
+  judge SELF-relayhost "the relay dials the host it is told: $v:$IP (nobody) is not reached, $IHOST:$IP (the impostor) is"
+
+  # 셸 리다이렉트로 만든 파일(rcm pair 화면 · rcm run 의 원문)은 0600 이어야 한다
+  spawn perm "$s/spawned.out" = coord sh -c 'echo x'
+  wait "$SPAWNED" 2>/dev/null || true
+  : >"$s/redirect.out"
+  v="$(ls -l "$s/spawned.out" | cut -c1-10) $(ls -l "$s/redirect.out" | cut -c1-10)"
+  if [ "$v" = "-rw------- -rw-------" ]; then
+    verdict SELF-perm PASS "files the harness makes by redirection are 0600"
+  else
+    verdict SELF-perm FAIL "files made by redirection are '$v', not -rw-------"
+  fi
   stop_all
   v=$(leftovers)
   if [ "$v" = 0 ]; then verdict CLEANUP PASS "every process this harness started is gone"; else verdict CLEANUP FAIL "$v process(es) still running"; fi
@@ -1923,7 +2046,7 @@ main() {
   wait_http "$URL" 30 || die "the test server did not come up (out/server.log)"
   new_token "$CTOK" "$CNAME" || die "client token failed (out/token.err)"
   new_token "$ATOK" "$ANAME" --admin || die "admin token failed (out/token.err)"
-  relay_start "$RP" "$P" || die "the relay did not start (out/relay.log)"
+  relay_start "$RP" "127.0.0.1:$P" || die "the relay did not start (out/relay.log)"
 
   if step_pair; then
     if step_job1; then
