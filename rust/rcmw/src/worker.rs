@@ -231,6 +231,13 @@ const FINISH_RECORDED: [&str; 5] = ["succeeded", "failed", "timed_out", "retried
 /// 원격 claim 된 잡이 될 수 없는 상태(서버 버그 신호)
 const NOT_CLAIMED: [&str; 4] = ["expired", "scheduled", "queued", "uploading"];
 
+/// claim 답의 잡 id. 정수이고 0 이상 · i64 안이어야 한다(서버의 id 는 SQLite 정수) — 아니면 「잡 id
+/// 없음」이다. `running` 에 넣는 자리와 `spec_from_claim` 이 같은 거름을 쓴다(P3 1라운드 #7)
+fn claim_job_id(job: &Value) -> Option<u64> {
+    let n = job.get("id").and_then(Value::as_strict_int)?;
+    i64::try_from(n).ok().and_then(|n| u64::try_from(n).ok())
+}
+
 /// Python `_fmt_seconds`
 pub fn fmt_seconds(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
@@ -1053,8 +1060,10 @@ impl Worker {
                 // 넣는 것과 같은 잠금 구간이다 — 그 사이의 heartbeat 이 「없음」을 세지 않게(R20)
                 let mut st = self.st(); // mutcheck: rs-claim-settled-before-running
                 if let Ok(Some(c)) = &got {
-                    if let Some(id) = c.get("job").and_then(|j| j.get("id")).and_then(Value::as_strict_int) {
-                        st.running.insert(id as u64, lane);
+                    // 음수 id 는 `spec_from_claim` 이 「잡 id 없음」으로 버린다 — 넣으면 빼는 쪽이 없다
+                    // (P3 1라운드 #7). 0 이상만 u64 로 바꾼다
+                    if let Some(id) = c.get("job").and_then(claim_job_id) { // mutcheck: rs-negative-claim-id-kept
+                        st.running.insert(id, lane);
                     }
                 }
                 st.open_claims.remove(&claim_seq); // mutcheck: rs-lost-claim-never-settled
@@ -1106,9 +1115,9 @@ impl Worker {
             if ran.is_err() {
                 // run_claimed 가 제 잡을 닫는다. 여기 닿는 것은 보고 큐 전(claim 답 읽기)의 panic 이다
                 self.log(&format!("lane {lane}: panic in the job loop"));
-                if let Some(id) = claimed.get("job").and_then(|j| j.get("id")).and_then(Value::as_strict_int) {
-                    if id >= 0 && !self.st().senders.contains_key(&(id as u64)) {
-                        self.forget_job(id as u64);
+                if let Some(id) = claimed.get("job").and_then(claim_job_id) {
+                    if !self.st().senders.contains_key(&id) {
+                        self.forget_job(id);
                     }
                 }
             }
@@ -1123,7 +1132,7 @@ impl Worker {
         let empty = Value::Object(Vec::new());
         let job = claimed.get("job").filter(|v| v.is_object()).unwrap_or(&empty);
         let preset = claimed.get("preset").filter(|v| v.is_object()).unwrap_or(&empty);
-        let job_id = job.get("id").and_then(Value::as_strict_int).filter(|n| *n >= 0)? as u64;
+        let job_id = claim_job_id(job)?;
         let src = job.get("source").filter(|v| v.is_object()).unwrap_or(&empty);
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         let strs = |v: Option<&Value>| match v {

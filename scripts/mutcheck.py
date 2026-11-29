@@ -13674,6 +13674,22 @@ MUTANTS = (
         tests=("worker::tests::rw4_p3r1_3_a_lane_thread_panic_stops_the_worker_with_exit_1",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #7 — claim 답의 음수 잡 id 를 `as u64` 로 running 에 넣는다: 그 답은
+        # 「잡 id 없음」으로 버려져 빼는 쪽이 없고 heartbeat 이 u64::MAX 를 영영 싣는다
+        name="rs-negative-claim-id-kept",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '                    if let Some(id) = c.get("job").and_then(claim_job_id) {'
+            " // mutcheck: rs-negative-claim-id-kept"
+        ),
+        new=(
+            '                    if let Some(id) = c.get("job").and_then(|j| j.get("id"))'
+            ".and_then(Value::as_strict_int).map(|n| n as u64) {"
+        ),
+        tests=("worker::tests::rw4_p3r1_7_a_negative_job_id_never_enters_running",),
+        runner="cargo",
+    ),
 )
 
 
