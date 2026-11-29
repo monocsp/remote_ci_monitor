@@ -453,13 +453,17 @@ def test_rw3_rw14_a_finish_left_on_disk_is_sent_by_the_other_implementation(
                 if r["target"].endswith(f"/jobs/{jid}/log") and (r["status"] or 0) >= 500
             )
 
-        wait_until(lambda: refused_logs() >= 2, 30, "the resumed log to get 5xx twice")
-        # 그동안 등록 0 — 죽은 세션 큐를 다 보내기(또는 300초) 전에는 등록하지 않는다
-        assert [r for r in rec.snapshot() if r["target"] == "/worker/register"] == []
-        assert cross.job(jid)["state"] == "running"
-        assert server_log(cross, jid) == b"before\n"
-        log.chmod(0o644)
-        starter.join(120)  # 서버가 앞 세션의 레인을 아직 보여 주므로 등록 전에도 돌아온다
+        try:
+            wait_until(lambda: refused_logs() >= 2, 30, "the resumed log to get 5xx twice")
+            # 그동안 등록 0 — 죽은 세션 큐를 다 보내기(또는 300초) 전에는 등록하지 않는다
+            assert [r for r in rec.snapshot() if r["target"] == "/worker/register"] == []
+            assert cross.job(jid)["state"] == "running"
+            assert server_log(cross, jid) == b"before\n"
+        finally:
+            # 실패해도 띄우는 스레드를 거둔 뒤에 teardown 이 돈다 — 아니면 teardown 뒤에 뜬 워커가
+            # 고아로 남는다(P2-3 빨강 판에서 실제로 남았다)
+            log.chmod(0o644)
+            starter.join(120)  # 서버가 앞 세션의 레인을 아직 보여 주므로 등록 전에도 돌아온다
         assert late, cross.workers[-1].log_text()
         again = late[0]
 
