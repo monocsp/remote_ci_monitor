@@ -12278,6 +12278,60 @@ MUTANTS = (
             "tests/test_guard_production.py::test_gp8_an_option_name_the_shell_builds_is_denied",
         ),
     ),
+    Mutant(
+        # 값이 갈리는 되풀이에서 rcm 이 어느 값을 쓰는지 몰라도 마지막 값을 믿는다 — 두 옵션에
+        # 걸치는 `--d` 뒤의 시험 값이 앞의 운영 값을 덮은 것처럼 보인다(GP5 `UnsureOption`)
+        name="guard-production-unsure-repeat-trusted",
+        path="tools/guard_production.py",
+        old="    if len({value for _, value in hits}) > 1 and not all(\n",
+        new="    if False and not all(\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied",
+        ),
+    ),
+    Mutant(
+        # 빈 `--config=` 를 경로로 읽는다 — rcm 에게는 `--config` 가 없는 것이라 탐색이 운영
+        # 설정까지 내려간다(GP5)
+        name="guard-production-empty-config-read-as-a-path",
+        path="tools/guard_production.py",
+        old=(
+            "    # 빈 `--config=` 는 CLI 에게 `--config` 가 없는 것이다"
+            "(`find_server_config` 의 `if explicit`)\n"
+            '    config = _option_value(argv, ("--config", "-c"), subcommand) or None\n'
+        ),
+        new=(
+            "    # 빈 `--config=` 는 CLI 에게 `--config` 가 없는 것이다"
+            "(`find_server_config` 의 `if explicit`)\n"
+            '    config = _option_value(argv, ("--config", "-c"), subcommand)\n'
+        ),
+        tests=("tests/test_guard_production.py::test_gp5_an_empty_value_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # 빈 `--data-dir ""` 를 경로가 아닌 것으로 본다 — rcm 은 작업 폴더를 연다(GP5)
+        name="guard-production-empty-data-dir-not-the-working-folder",
+        path="tools/guard_production.py",
+        old=(
+            '    if data is not None:  # 빈 `--data-dir ""` 도 값이다 — CLI 는 작업 폴더를 연다\n'
+            '        return _norm(cwd) if data == "" else _as_path(data, cwd)\n'
+        ),
+        new=(
+            '    if data is not None:  # 빈 `--data-dir ""` 도 값이다 — CLI 는 작업 폴더를 연다\n'
+            "        return _as_path(data, cwd)\n"
+        ),
+        tests=("tests/test_guard_production.py::test_gp5_an_empty_value_is_read_as_rcm_reads_it",),
+    ),
+    Mutant(
+        # 두 옵션 이상의 앞부분(`--d`)도 틀림없이 지키는 옵션이라고 본다(GP5 `_surely_reads_as`)
+        name="guard-production-ambiguous-prefix-taken-as-sure",
+        path="tools/guard_production.py",
+        old="    return len(matches) == 1 and matches[0] in names\n",
+        new="    return any(name in names for name in matches)\n",
+        tests=(
+            "tests/test_guard_production.py::"
+            "test_gp5_a_repeated_option_the_hook_cannot_read_surely_is_denied",
+        ),
+    ),
 )
 
 
