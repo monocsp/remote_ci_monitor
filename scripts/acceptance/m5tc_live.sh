@@ -45,8 +45,10 @@
 #
 # 판정 줄(out/summary.txt): PASS · FAIL · UNKNOWN. 모르면 PASS 가 아니라 UNKNOWN 이다(PLAN.md 「fail-open
 # 금지」). 앞 단계가 막혀 돌지 못한 판정도 UNKNOWN 줄을 받는다.
-# 종료 코드: FAIL 이 하나라도 있으면 1, 시작 전 검사에서 멈추면 2, UNKNOWN 이 하나라도 있으면 3,
-# 모두 PASS 면 0.
+# 종료 코드: FAIL 이 하나라도 있으면 1, 시작 전 검사에서 멈추면 2(시험 폴더를 만들었으면 out/ 까지
+# 지운다), UNKNOWN 이 하나라도 있으면 3(서버를 띄운 뒤 더 갈 수 없거나 하네스가 뜻하지 않게 멈춘
+# 때도, FAIL 이 없으면 3), 모두 PASS 면 0. Ctrl-C · TERM 으로 멈추면 130 이다 — 판정이 끝나지 않은
+# 실행이다. 정리하는 동안 받은 두 번째 Ctrl-C · TERM 은 무시하고 정리를 끝까지 한다.
 set -euo pipefail
 
 M5TC_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -1182,10 +1184,27 @@ EOF
 
 log() {
   printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | sed "s|${REAL_HOME:-/nonexistent}|<HOME>|g" |
-    tee -a "$OUT/timeline.txt" >&2
+    tee -a "$OUT/timeline.txt" >&2 || true
 }
 
-h() { "$PY" -I "$H" "$@"; }
+# 서버를 띄운 뒤 더 갈 수 없다 — 사전 검사(종료 2)가 아니다. 판정 못 한 것은 UNKNOWN, 종료 3
+give_up() {
+  log "cannot go on: $*"
+  fill_missing "$*"
+  exit 3
+}
+
+# 도우미 한 번. 죽어도(0 이 아닌 종료) 하네스를 멈추지 않는다 — run/helper-fail 에 적고 0 을 돌려준다.
+# 다음 judge 가 그 단계를 UNKNOWN 으로 둔다(set -e 가 종료 1 로 끝내면 FAIL 로 읽힌다)
+h() {
+  local rc=0
+  "$PY" -I "$H" "$@" || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'h %s exited %s\n' "${1:-?}" "$rc" >>"$RUN/helper-fail" 2>/dev/null || true
+    printf 'm5tc_live: helper %s exited %s\n' "${1:-?}" "$rc" >&2
+  fi
+  return 0
+}
 
 verdict() { # verdict <id> <PASS|FAIL|UNKNOWN> <text>
   local word=${2:-} text=${3:-}
@@ -1203,7 +1222,15 @@ verdict() { # verdict <id> <PASS|FAIL|UNKNOWN> <text>
 
 # 판정 하나를 사실 목록으로: 실패한 검사의 이름이 하나라도 있으면 FAIL, 모르는 것이 있으면 UNKNOWN
 judge() { # judge <id> <PASS 글> — BAD(실패 검사) · UNK(모르는 것) 변수를 읽는다
-  if [ -n "$BAD" ]; then
+  local hf=""
+  # 그 단계에서 도우미가 죽었으면 빈 출력에서 나온 FAIL 일 수 있다 — 모른다
+  if [ -s "$RUN/helper-fail" ]; then
+    hf=$(tr '\n' ' ' <"$RUN/helper-fail")
+    : >"$RUN/helper-fail"
+  fi
+  if [ -n "$hf" ]; then
+    verdict "$1" UNKNOWN "a helper failed, so this step cannot be judged: ${hf% }${BAD:+ · also: ${BAD# ; }}${UNK:+ · ${UNK# ; }}"
+  elif [ -n "$BAD" ]; then
     verdict "$1" FAIL "${BAD# ; }"
   elif [ -n "$UNK" ]; then
     verdict "$1" UNKNOWN "${UNK# ; }"
@@ -1739,7 +1766,11 @@ step_revoke() {
   (role_env coord && exec "$RCM" token --config "$CONF" revoke "$WNAME") >"$OUT/revoke.out" 2>&1 || rc=$?
   [ "$rc" = 0 ] || bad "rcm token revoke exited $rc"
   code=$(h status "$URL/worker/spec" "$WCONF")
-  [ "$code" = 401 ] || bad "a call with the revoked worker token got $code, not 401"
+  case "$code" in
+    401) ;;
+    "" | 0 | *[!0-9]*) unk "the revoked worker token got no HTTP answer on GET /worker/spec ('$code')" ;;
+    *) bad "a call with the revoked worker token got $code, not 401" ;;
+  esac
   if wait_exit "$W_PID" 90; then
     [ "$EXIT_RC" = 0 ] || bad "the worker exited $EXIT_RC, not 0"
   else
@@ -1855,8 +1886,9 @@ write_server_toml() {
 # ── 정리 ────────────────────────────────────────────────────────────────────
 
 # 이 실행이 만든 작업 폴더만 지운다(표지 파일의 무작위 값이 같을 때만). out/ 는 남긴다
-remove_own() {
-  local keep=${M5TC_KEEP:-out} d
+remove_own() { # remove_own [none] — none 이면 out/ 까지(사전 검사에서 멈춘 실행). M5TC_KEEP=all 이 이긴다
+  local keep=${1:-${M5TC_KEEP:-out}} d
+  [ "${M5TC_KEEP:-}" = all ] && keep=all
   [ -n "${B:-}" ] && [ -n "${RID:-}" ] || return 0
   [ "$keep" = all ] && {
     log "M5TC_KEEP=all: kept <base>"
@@ -1877,10 +1909,26 @@ remove_own() {
 }
 
 on_exit() {
-  local rc=$?
+  local rc=$? w
   trap - EXIT
+  # 정리 중의 두 번째 Ctrl-C · TERM 은 받지 않는다 — 정리를 끝까지 한다
+  trap '' INT TERM
   stop_all
-  [ "${FINISHED:-0}" = 1 ] || remove_own
+  if [ "${FINISHED:-0}" != 1 ] && [ "${PHASE:-pre}" = run ]; then
+    case "$rc" in
+      2 | 3 | 130) ;;
+      *)
+        # 뜻하지 않게 멈췄다(set -e 등). 판정 못 한 단계는 UNKNOWN 이고, FAIL 이 없으면 종료 3
+        log "the harness stopped unexpectedly (exit $rc)"
+        fill_missing "the harness stopped (exit $rc)" || true
+        w=$(summary_rc "$OUT/summary.txt")
+        if [ "$w" = 1 ]; then rc=1; else rc=3; fi
+        ;;
+    esac
+  fi
+  if [ "${FINISHED:-0}" != 1 ]; then
+    if [ "$rc" = 2 ] && [ "${PHASE:-pre}" = pre ]; then remove_own none; else remove_own; fi
+  fi
   exit "$rc"
 }
 
@@ -1947,6 +1995,17 @@ self_test() {
     verdict SELF-final PASS "the check after the last write finds a planted secret in out/ (1) and passes a clean out/ (0)"
   else
     verdict SELF-final FAIL "the check after the last write gave $rc for a planted secret (want 1) and $v for a clean out/ (want 0)"
+  fi
+
+  # 도우미가 죽으면(파이썬 예외 · 모르는 명령) 그 단계는 FAIL 도 하네스 중단도 아니고 UNKNOWN 이다
+  mkdir -p "$s/judge"
+  : >"$s/judge/summary.txt"
+  v=$( (OUT="$s/judge" && h no-such-command 2>/dev/null && judge SELF-x "nothing failed" >/dev/null &&
+    word_of SELF-x) || true)
+  if [ "$v" = UNKNOWN ]; then
+    verdict SELF-helper PASS "a step whose helper exited non-zero is UNKNOWN and the harness goes on"
+  else
+    verdict SELF-helper FAIL "a step whose helper exited non-zero was judged '${v:-nothing — the harness stopped}', not UNKNOWN"
   fi
 
   # 빈 문장은 아무 줄에나 맞는다 — 기다림 · 찾기는 실패하고, 단계는 UNKNOWN 이어야 한다
@@ -2076,10 +2135,10 @@ main() {
   # 이 실행이 만드는 파일은 모두 0600 · 폴더는 0700 이다 — 셸 리다이렉트로 쓰는 rcm pair 화면(코드)과
   # rcm run 의 원문(cancel_token)도
   umask 077
-  mkdir -p "$(dirname "$B")"
-  mkdir "$B" || die "cannot create $B"
-  printf '%s\n' "$RID" >"$B/.m5tc-live"
   REAL_HOME=$real_home
+  PHASE=pre
+  FINISHED=0
+  W_PID="" I_PID="" R_PID="" PAIR_PID="" WEB_PID=""
   OUT="$B/out"
   RUN="$B/run"
   SRV="$B/srv"
@@ -2093,6 +2152,12 @@ main() {
   RURL="http://127.0.0.1:$RP"
   CTOK="$RUN/tok/client"
   ATOK="$RUN/tok/admin"
+  mkdir -p "$(dirname "$B")"
+  mkdir "$B" || die "cannot create $B"
+  printf '%s\n' "$RID" >"$B/.m5tc-live"
+  # 폴더를 만든 바로 뒤부터 EXIT 트랩이 정리한다. 사전 검사(종료 2)에서 멈추면 out/ 까지 지운다
+  trap on_exit EXIT
+  trap 'exit 130' INT TERM
   mkdir -p "$OUT" "$B/home" "$B/xdg/config" "$B/xdg/data" "$B/xdg/state" "$B/xdg/cache" "$SRC" "$SRV" "$B/bin" \
     "$WH/xdg/config" "$WH/xdg/data" "$WH/xdg/state" "$WH/xdg/cache" "$CH/xdg/config" "$CH/xdg/data" \
     "$CH/xdg/state" "$CH/xdg/cache"
@@ -2104,20 +2169,17 @@ main() {
   SUBMITS=0
   BAD=""
   UNK=""
-  FINISHED=0
-  W_PID="" I_PID="" R_PID="" PAIR_PID="" WEB_PID=""
   write_helper "$B/bin"
   export M5TC_ROOT
   isolate_env "$B"
   cd "$B/home"
   env | grep -E '^(RCM_|XDG_|HOME=)' | sed "s|$REAL_HOME|<HOME>|g" | sort >"$OUT/env.txt" || true
-  trap on_exit EXIT
-  trap 'exit 130' INT TERM
   IHOST=127.0.0.1
   [ "$(h canbind 127.0.0.2)" = yes ] && IHOST=127.0.0.2
   log "base <HOME>${B#"$REAL_HOME"} · server $P · relay $RP · impostor $IHOST:$IP · $("$RCM" --version 2>/dev/null | tr -d '\n') · $(uname -sr) · mode $mode"
 
   if [ "$mode" = self ]; then
+    PHASE=self
     self_test
     rc=$(summary_rc "$OUT/summary.txt")
     log "self-test done · $FAILS failed · exit $rc · results in <base>/out"
@@ -2130,12 +2192,14 @@ main() {
     git -c user.name=acceptance -c user.email=acceptance@example.invalid add README &&
     git -c user.name=acceptance -c user.email=acceptance@example.invalid commit -qm init) ||
     die "git repo failed"
+  # 사전 검사는 여기까지다. 이 뒤에 멈추면 종료 2 가 아니라 UNKNOWN 판정과 종료 3 이다
+  PHASE=run
   spawn server "$OUT/server.log" = coord "$RCM" serve --config "$CONF"
   S_PID=$SPAWNED
-  wait_http "$URL" 30 || die "the test server did not come up (out/server.log)"
-  new_token "$CTOK" "$CNAME" || die "client token failed (out/token.err)"
-  new_token "$ATOK" "$ANAME" --admin || die "admin token failed (out/token.err)"
-  relay_start "$RP" "127.0.0.1:$P" || die "the relay did not start (out/relay.log)"
+  wait_http "$URL" 30 || give_up "the test server did not come up (out/server.log)"
+  new_token "$CTOK" "$CNAME" || give_up "client token failed (out/token.err)"
+  new_token "$ATOK" "$ANAME" --admin || give_up "admin token failed (out/token.err)"
+  relay_start "$RP" "127.0.0.1:$P" || give_up "the relay did not start (out/relay.log)"
 
   if step_pair; then
     if step_job1; then
@@ -2143,7 +2207,10 @@ main() {
       step_revoke
     fi
   fi
-  h dumpjobs "$URL" "$CTOK" "$OUT/jobs.json" || true
+  h dumpjobs "$URL" "$CTOK" "$OUT/jobs.json"
+  # 잡 목록 도우미의 실패는 PI31-g 의 것이 아니다 — 적고 지운다
+  if [ -s "$RUN/helper-fail" ]; then log "jobs.json: $(tr '\n' ' ' <"$RUN/helper-fail")"; fi
+  : >"$RUN/helper-fail"
   # 프로세스를 먼저 모두 거둔다 — 서버가 멈출 때 쓰는 로그까지 비밀 찾기가 읽는다
   stop_all
   rc=$(leftovers)
