@@ -369,11 +369,13 @@ pub struct DeadSession {
     pub lock: Option<OwnedFd>,
     /// (잡 id, 판정) — 폴더 이름의 글자 순서
     pub verdicts: Vec<(u64, Verdict)>,
+    /// 숫자로 보이는데 잡 id(u64)로 못 읽은 잡 폴더 이름 — 판정하지 못했다
+    pub unjudged: Vec<String>,
 }
 
 impl DeadSession {
     pub fn verified(&self) -> bool {
-        self.verdicts.iter().all(|(_, v)| *v == Verdict::Confirmed)
+        self.unjudged.is_empty() && self.verdicts.iter().all(|(_, v)| *v == Verdict::Confirmed)
     }
 
     /// D 의 마지막 2xx 보낸 시각(벽). `ok_at.json` 이 없으면 `lock` 의 mtime(m5tb §4.4 step 9)
@@ -393,19 +395,22 @@ impl DeadSession {
     }
 }
 
-/// 폴더 항목들을 이름순으로
+/// 폴더 항목들을 이름순으로. 항목 하나라도 오류면 목록 전체가 오류다 — 건너뛰면 그 잡의 판정이
+/// 빠진 채 죽은 세션이 「확인됨」이 된다(P6-1 G1)
 fn sorted_paths(items: impl Iterator<Item = io::Result<PathBuf>>) -> io::Result<Vec<PathBuf>> {
-    let mut out: Vec<PathBuf> = items.filter_map(Result::ok).collect();
+    let mut out = items.collect::<io::Result<Vec<PathBuf>>>()?; // mutcheck: rs-dead-session-entry-error-skipped
     out.sort();
     Ok(out)
 }
 
-/// 이름순 폴더 항목(Python `sorted(p.iterdir())`)
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    match std::fs::read_dir(dir) {
-        Ok(rd) => sorted_paths(rd.map(|e| e.map(|e| e.path()))).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 이름순 폴더 항목(Python `sorted(p.iterdir())` — 못 읽으면 예외)
+fn sorted_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    sorted_paths(std::fs::read_dir(dir)?.map(|e| e.map(|e| e.path())))
+}
+
+/// `prepare` 의 목록 — 못 읽으면 시작이 멈추는 문장(Python 은 `iterdir` 의 예외로 멈춘다)
+fn listed(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    sorted_entries(dir).map_err(|e| format!("cannot read the worker session folder {} ({})", dir.display(), class_of(&e)))
 }
 
 fn name_of(p: &Path) -> String {
@@ -420,15 +425,22 @@ fn is_job_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Python `name.isdigit()` 가 받을 수 있는 이름(유니코드 숫자). 잡 id(u64)로 못 읽는 것은 판정할 수
+/// 없다 — 그 세션은 「모름」이다(P6-1 LOW, G1 과 같은 원인)
+fn looks_numeric(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(char::is_numeric)
+}
+
 /// Python `sweep_sessions`: 시작 청소(m5tb F41 · 결정 325). 잠긴 폴더는 건너뛰고, `keep_days` 지났고
-/// 잠글 수 있는 폴더만 지운다(주인을 가리지 않는다 — 큐는 24시간 창을 이미 넘었다)
-pub fn sweep_sessions(root: &Path, keep_days: u64, now: f64) {
+/// 잠글 수 있는 폴더만 지운다(주인을 가리지 않는다 — 큐는 24시간 창을 이미 넘었다). 목록을 못 읽으면
+/// Err(Python `iterdir` 의 예외 — 시작이 멈춘다)
+pub fn sweep_sessions(root: &Path, keep_days: u64, now: f64) -> io::Result<()> {
     let base = root.join(SESSIONS_DIR);
     if !base.is_dir() {
-        return;
+        return Ok(());
     }
     let cutoff = now - (keep_days * 86_400) as f64;
-    for entry in sorted_entries(&base) {
+    for entry in sorted_entries(&base)? {
         if !entry.is_dir() || mtime(&entry).is_none_or(|m| m >= cutoff) {
             continue;
         }
@@ -440,6 +452,7 @@ pub fn sweep_sessions(root: &Path, keep_days: u64, now: f64) {
         }
         drop(lock);
     }
+    Ok(())
 }
 
 // ── 이 프로세스의 세션 폴더 ──────────────────────────────────────────────────
@@ -523,7 +536,7 @@ impl SessionDir {
         };
         s.save_json(&own.join("owner.json"), &owner);
         let log = |line: &str| notes.log(line);
-        for entry in sorted_entries(&base) {
+        for entry in listed(&base)? {
             if entry == own || !entry.is_dir() || !is_session_name(&name_of(&entry)) {
                 continue;
             }
@@ -534,16 +547,21 @@ impl SessionDir {
                 continue; // 살아 있는 세션이거나 판정할 수 없다
             };
             let mut verdicts = Vec::new();
+            let mut unjudged = Vec::new();
             let jobs = entry.join("jobs");
             if jobs.is_dir() {
-                for job_dir in sorted_entries(&jobs) {
+                // 못 읽으면 시작이 멈춘다 — 빈 판정은 「확인됨」이라 폴더가 지워지고 보류가 풀린다
+                for job_dir in listed(&jobs)? { // mutcheck: rs-dead-session-unlisted-jobs-confirmed
                     let name = name_of(&job_dir);
                     if let (true, Ok(id)) = (is_job_name(&name), name.parse::<u64>()) {
                         verdicts.push((id, judge_orphan(&job_dir, grace_seconds, &log)));
+                    } else if looks_numeric(&name) {
+                        unjudged.push(name); // mutcheck: rs-unjudgeable-job-name-skipped
                     }
                 }
             }
-            let dead = DeadSession { session_id: name_of(&entry), path: entry, lock: Some(dlock), verdicts };
+            let dead =
+                DeadSession { session_id: name_of(&entry), path: entry, lock: Some(dlock), verdicts, unjudged };
             if !dead.verified() {
                 notes.log(&format!(
                     "dead session {}: process identity unknown — keeping its group held, checking again later",
@@ -673,15 +691,16 @@ impl SessionDir {
     }
 
     /// Python `dead_queues`: 죽은 세션 D 마다 남은 보고 큐(`dead` 의 자리, 잡 id, 큐). 못 읽는 큐는
-    /// 격리 폴더로 옮기고(`set_aside`) 끝난(`done`) 큐는 건너뛴다
-    pub fn dead_queues(&self) -> Vec<(usize, u64, JobOutbox)> {
+    /// 격리 폴더로 옮기고(`set_aside`) 끝난(`done`) 큐는 건너뛴다. `jobs/` 를 못 읽으면 Err(Python 의
+    /// `iterdir` 예외) — 빠진 큐를 두고 등록하면 그 D 의 폴더가 지워져 보내지 못한 보고를 잃는다
+    pub fn dead_queues(&self) -> io::Result<Vec<(usize, u64, JobOutbox)>> {
         let mut out = Vec::new();
         for (index, dead) in self.dead.iter().enumerate() {
             let jobs = dead.path.join("jobs");
             if !jobs.is_dir() {
                 continue;
             }
-            for job_dir in sorted_entries(&jobs) {
+            for job_dir in sorted_entries(&jobs)? {
                 let name = name_of(&job_dir);
                 let Ok(job_id) = name.parse::<u64>() else { continue };
                 if !is_job_name(&name) {
@@ -705,7 +724,7 @@ impl SessionDir {
                 out.push((index, job_id, ob));
             }
         }
-        out
+        Ok(out)
     }
 
     /// Python `_set_aside`: D 의 잡 폴더에 `outbox.json` 이 없거나 못 읽는다. 스풀과 깨진 outbox 는
@@ -939,7 +958,8 @@ mod tests {
         assert_eq!(parse_iso("yesterday"), None);
         let dir = scratch("okat");
         std::fs::write(dir.join("lock"), "").unwrap();
-        let dead = DeadSession { session_id: sid('b'), path: dir.clone(), lock: None, verdicts: vec![] };
+        let dead =
+            DeadSession { session_id: sid('b'), path: dir.clone(), lock: None, verdicts: vec![], unjudged: vec![] };
         assert_eq!(dead.ok_at(), mtime(&dir.join("lock")).unwrap());
         std::fs::write(dir.join("ok_at.json"), golden("running/ok_at.json")).unwrap();
         assert_eq!(dead.ok_at(), 1767571200.5);
@@ -1086,7 +1106,7 @@ mod tests {
         touch(&young, later - 3600.0);
         touch(&old_free, now);
         touch(&old_held, now);
-        sweep_sessions(&data, WORKSPACE_KEEP_DAYS, later);
+        sweep_sessions(&data, WORKSPACE_KEEP_DAYS, later).unwrap();
         assert!(!old_free.exists(), "an old free folder was kept");
         assert!(old_held.exists(), "deleted a folder another process holds");
         assert!(young.exists(), "deleted a young folder");
@@ -1437,7 +1457,7 @@ mod tests {
             let id = sid('5');
             let job = dead_with_job(&data, &id, outbox, b"spooled\n");
             let (seen, s) = prepare(&data);
-            assert!(s.dead_queues().is_empty(), "{case}");
+            assert!(s.dead_queues().unwrap().is_empty(), "{case}");
             let dest = data.join(SESSIONS_DIR).join(format!("unreadable-{id}-7"));
             assert_eq!(std::fs::read(dest.join(STREAM_FILE)).unwrap(), b"spooled\n", "{case}");
             assert!(!job.join(STREAM_FILE).exists());
@@ -1465,7 +1485,7 @@ mod tests {
         let nothing = dead_folder(&data, &sid('8'), Some(&owner())).join("jobs/3");
         std::fs::create_dir_all(&nothing).unwrap();
         let (seen, s) = prepare(&data);
-        let queues = s.dead_queues();
+        let queues = s.dead_queues().unwrap();
         let got: Vec<(String, u64)> =
             queues.iter().map(|(i, j, _)| (s.dead[*i].session_id.clone(), *j)).collect();
         assert_eq!(got, vec![(id.clone(), 7)]);
