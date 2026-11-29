@@ -236,13 +236,15 @@ impl From<RunnerError> for RunFailure {
     }
 }
 
-/// Python `safe_error`: 오류 문구에서 절대 경로를 지운다(상태 JSON 에 실린다)
+/// Python `safe_error`: 오류 문구에서 절대 경로를 지운다(상태 JSON 에 실린다). 경로는 Python
+/// `_PATH_RE` 처럼 `/[^\s'"]+` — `/` 뒤에 한 글자 이상이다. 맨 `/` 는 그대로 둔다
 pub fn safe_error(class: &str, text: &str) -> String {
+    let path_char = |n: &char| !(n.is_whitespace() || *n == '\'' || *n == '"');
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '/' {
-            while chars.peek().is_some_and(|n| !(n.is_whitespace() || *n == '\'' || *n == '"')) {
+        if c == '/' && chars.peek().is_some_and(path_char) { // mutcheck: rs-safe-error-bare-slash
+            while chars.peek().is_some_and(path_char) {
                 chars.next();
             }
             out.push_str("<path>");
