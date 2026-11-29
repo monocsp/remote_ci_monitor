@@ -15200,6 +15200,19 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 호스트 명령의 우두머리를 try_wait 로 거둔 뒤에 시한의 killpg 를 보낸다 — 그룹이
+        # 비었으면 그 번호가 남의 그룹에 다시 쓰였을 수 있다(triage-1 L3)
+        name="rs-host-command-reaps-before-killpg",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "        let exited = crate::probe::leader_exited(pid);"
+            " // mutcheck: rs-host-command-reaps-before-killpg\n"
+        ),
+        new="        let exited = matches!(child.try_wait(), Ok(Some(_)));\n",
+        tests=("host::tests::triage1_l3_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 프로브 우두머리를 거둔 뒤에 목록에서 뺀다 — 그사이 kill_probes 가 재사용된 pgid 를
         # 죽일 수 있다(T4)
         name="rs-probe-reaped-while-listed",
