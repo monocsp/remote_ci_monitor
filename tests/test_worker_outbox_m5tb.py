@@ -2550,6 +2550,7 @@ class _HeldFinish:
         self.inflight = threading.Event()
         self.release = threading.Event()
         self.loop: list[threading.Thread] = []
+        self.senders: list[threading.Thread] = []  # finish 를 보낸 스레드
         self.jumps = list(jumps)
         self.based = False  # 고리가 기준 시각을 읽었다
         self.w = w
@@ -2557,6 +2558,8 @@ class _HeldFinish:
         say = w.mono_fn
 
         def finish(job_id, outcome, rc, summary=None, **extra) -> dict[str, Any]:
+            if threading.current_thread() not in self.senders:
+                self.senders.append(threading.current_thread())
             self.inflight.set()
             self.release.wait(10)  # 빨간 판에서 고리가 끊고 떠나도 스레드는 거둔다
             self.inflight.clear()
@@ -2596,6 +2599,13 @@ class _HeldFinish:
             self.release.set()
             self.w.stopping.set()
             t.join(5)
+
+    def join_senders(self) -> None:
+        """finish 를 보낸 스레드가 끝나기를 기다린다(시한 5초). 가짜 서버의 호출 기록은 답을 놓은
+        뒤에 쓰이므로, 그 기록을 읽는 단언은 이 뒤에 둔다 — 스레드 순서에 기대지 않는다."""
+        for s in self.senders:
+            s.join(5)
+            assert not s.is_alive(), self.w.logs  # type: ignore[attr-defined]
 
 
 def _dead_finish_first(
@@ -2664,16 +2674,22 @@ def test_ft2_a_finish_whose_answer_never_comes_is_cut_off_after_the_owed_finish_
     assert at >= rw.DEAD_SESSION_WAIT_SECONDS + rw.OWED_FINISH_WAIT_SECONDS, at
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [conn_fail, lambda: http(503)],
+    ids=["timeout", "server_error"],
+)
 def test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_wait(
-    tmp_path, fast, monkeypatch
+    tmp_path, fast, monkeypatch, answer
 ):
-    """# FT3 상한 뒤 떠 있던 finish 의 답이 시한 초과(연결 실패)다. 이제 그 finish 는 가 봤다 —
-    등록 대기는 두 번째 finish 를 기다리지 않고 다음 틱에 큐를 끊는다(연결 실패면 finish 도 갈 수
-    없다, batch-7). 서버가 그 요청을 처리했다면 잡은 이미 진짜 결과로 닫혔다."""
+    """# FT3 상한 뒤 떠 있던 finish 의 답이 시한 초과(연결 실패)나 서버 오류(503)다. 오류 답도
+    답이라 그 finish 는 가 봤다 — 등록 대기는 두 번째 finish 를 기다리지 않고 다음 틱에 큐를
+    끊는다(연결 실패면 finish 도 갈 수 없다, batch-7). 서버가 그 요청을 처리했다면 잡은 이미 진짜
+    결과로 닫혔다. 성공한 답만 「가 봤다」 로 치면 503 뒤에도 빚이 남아 두 번째 finish 를 보낸다."""
     clock = WClock()
     fake = FakeServer(clock)
     sid, w2 = _dead_finish_first(tmp_path, fake, clock)
-    fake.script["finish"] = [conn_fail()]
+    fake.script["finish"] = [answer()]
     real = fake.finish
 
     def finish(job_id, outcome, rc, summary=None, **extra) -> dict[str, Any]:
@@ -2685,6 +2701,7 @@ def test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_
     fake.finish = finish  # type: ignore[method-assign]
     held = _HeldFinish(w2, fake, clock, [rw.DEAD_SESSION_WAIT_SECONDS + 100])
     assert held.run(), w2.logs
+    held.join_senders()
     assert [c[3] for c in fake.calls if c[0] == "finish"] == [SUCCEEDED], fake.calls
     assert [x for x in w2.logs if "queue not delivered" in x] == _cut_line(sid), w2.logs
 
@@ -2708,17 +2725,20 @@ def test_ft4_a_live_finish_whose_answer_times_out_is_sent_again(tmp_path, fast):
     assert s.finish_tried
 
 
-def test_ft5_the_same_finish_twice_keeps_the_first_result(srv):
+@pytest.mark.parametrize("outcome", [SUCCEEDED, LOST], ids=["succeeded", "lost"])
+def test_ft5_the_same_finish_twice_keeps_the_first_result(srv, outcome):
     """# FT5 같은 세션의 같은 finish 가 두 번 온다(첫 답이 워커에 닿기 전에 시한이 지났다). 두
-    번째는 409 `job_closed` 이고 결과는 그대로다 — `late_result` 도 남지 않는다(잡은 `lost` 가
-    아니다). 워커는 그 409 에 finish 를 지운다(`_refused`)."""
+    번째는 409 `job_closed` 이고 결과는 그대로다 — `late_result` 도 남지 않는다. 워커가 스스로
+    `lost` 로 보고한 finish(자기 멈춤)여도 같다: 잡을 `lost` 로 닫은 것이 이 세션의 finish 라
+    두 번째는 늦은 결과가 아니라 사본이다(`store.py` 의 `closer == session`). 워커는 그 409 에
+    finish 를 지운다(`_refused`)."""
     jid = running(srv)
     assert post_log(srv, jid, b"one\n", 0)[0] == 200
-    assert fin(srv, jid, SUCCEEDED, log_bytes=4)[0] == 200
+    assert fin(srv, jid, outcome, log_bytes=4)[0] == 200
     before = srv.store.get_job(jid)
     srv.clock.advance(5)
-    status, body = fin(srv, jid, SUCCEEDED, log_bytes=4)
-    assert status == 409 and body["code"] == "job_closed" and body["state"] == SUCCEEDED, body
+    status, body = fin(srv, jid, outcome, log_bytes=4)
+    assert status == 409 and body["code"] == "job_closed" and body["state"] == outcome, body
     assert body["late_result_recorded"] is False, body
     after = srv.store.get_job(jid)
     assert (after.state, after.summary, after.finished_at) == (
