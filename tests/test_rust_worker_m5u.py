@@ -74,8 +74,9 @@ def ran(request, prefix: str, expected: int) -> None:
 @pytest.mark.slow
 def test_rw32_d_the_handoff_reader_refuses_what_it_does_not_know(request):
     """RW32 (d) · RW23 — 넘기기 문서의 키 목록이 벡터 `handoff_keys` 와 같고, 모르는 키 ·
-    빠진 키 · 틀린 타입은 거절(조용히 무시 0), fd 는 읽고 닫는다."""
-    ran(request, "handoff::tests::rw", 6)
+    빠진 키 · 틀린 타입은 거절(조용히 무시 0), fd 는 읽고 닫는다. `{:?}` 에 토큰이 없다(P3
+    1라운드 #6)."""
+    ran(request, "handoff::tests::rw", 7)
 
 
 @pytest.mark.slow
@@ -89,8 +90,8 @@ def test_rw21_the_restart_is_the_handoff_argv_with_the_follow_env_dropped(reques
 def test_rw12_the_http_client_opens_a_connection_per_request_and_never_follows(request):
     """RW12 (a)(b)(d) · RW11 — 요청마다 새 연결 + `Connection: close`, 본문은
     `Content-Length` 로(흐름도), 길이 · EOF · chunked 답, 짧은 답은 오류, 시한, 3xx 는 따르지
-    않고 `Location` 으로 가는 연결 0."""
-    ran(request, "http::tests::rw1", 8)
+    않고 `Location` 으로 가는 연결 0. 길이 없는 2xx 가 상한을 넘으면 오류다(P3 1라운드 #8)."""
+    ran(request, "http::tests::rw1", 9)
 
 
 @pytest.mark.slow
@@ -125,8 +126,10 @@ def test_rw35_the_rust_worker_registers_with_worker_impl_rust(request):
 def test_rw16_the_snapshot_filter_is_the_python_data_filter(request):
     """RW16 — 벡터 `tar_filter` 를 Rust 가 같은 기대로 먹는다(절대 경로 · `..` · 바깥 링크 · 절대
     링크 · 장치 · FIFO · 링크를 지난 멤버), 모드는 `filter="data"`, 깨진 gz 는 닫힌 까닭, PAX 이름,
-    realpath 는 posixpath. 거절이면 워크스페이스를 지우고 밖에 생긴 파일 0."""
-    ran(request, "tar::tests::rw16_", 6)
+    realpath 는 posixpath. 거절이면 워크스페이스를 지우고 밖에 생긴 파일 0. 링크는 만들 때 쓰는
+    이름으로 거르고(Python 3.14, P3 1라운드 #4) 하드 링크는 그 파일에 걸며, u64 를 넘는 크기는
+    거절한다(#5)."""
+    ran(request, "tar::tests::rw16_", 8)
 
 
 @pytest.mark.slow
@@ -167,8 +170,10 @@ def test_rw34_the_rust_worker_log_lines_are_the_log_contract(request):
 def test_rw4_an_irreversible_job_without_its_proc_record_never_starts(request):
     """RW4 (c)(d) — 표식 잡의 `proc.json` 을 쓸 수 없으면 띄우지 않고 `launch_failed` +
     `group_gone: true`(표지 파일 0), 일반 잡은 로그 한 줄 뒤 띄운다, 없는 argv[0] 은
-    `launch_executable_missing` 이고 그 경로는 공개 요약이 아니라 잡 로그로만."""
-    ran(request, "worker::tests::rw4_", 3)
+    `launch_executable_missing` 이고 그 경로는 공개 요약이 아니라 잡 로그로만. 잡 고리의 panic 은
+    `worker error: panic` 으로 닫히고 running 에서 빠지며, 레인 고리의 panic 은 종료 1, 음수 잡
+    id 는 running 에 들지 않는다(P3 1라운드 #1 · #3 · #7)."""
+    ran(request, "worker::tests::rw4_", 12)
 
 
 @pytest.mark.slow
