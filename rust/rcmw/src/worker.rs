@@ -1152,7 +1152,7 @@ impl Worker {
                 // run_claimed 가 제 잡을 닫는다. 여기 닿는 것은 보고 큐 전(claim 답 읽기)의 panic 이다
                 self.log(&format!("lane {lane}: panic in the job loop"));
                 if let Some(id) = claimed.get("job").and_then(claim_job_id) {
-                    if !self.st().senders.contains_key(&id) {
+                    if !self.st().senders.contains_key(&id) { // mutcheck: rs-pre-queue-panic-stays-running
                         self.forget_job(id);
                     }
                 }
@@ -1252,7 +1252,14 @@ impl Worker {
         };
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_one(lane, &spec, &observer)));
         if ran.is_err() { // mutcheck: rs-job-panic-leaves-job-running
-            self.job_panicked(lane, &spec, &observer);
+            // 닫는 길 자체(머리말 · finish · 결과 보내기)의 panic 도 잡을 running 에 남기지 않는다.
+            // 보내는 스레드가 이미 있어 레인 고리의 「큐 전 panic」 갈래가 빼지 않는다(P6 L1)
+            let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.job_panicked(lane, &spec, &observer)));
+            if closed.is_err() { // mutcheck: rs-panic-while-closing-stays-running
+                // heartbeat 에 영영 남기지 않는다(서버가 빠진 잡을 닫는다)
+                self.log(&format!("lane {lane}: #{job_id} panic while closing it — dropping it from the heartbeat"));
+                self.forget_job(job_id);
+            }
         }
     }
 
@@ -1308,12 +1315,12 @@ impl Worker {
             self.log(&format!("lane {lane}: panic in the job loop"));
             let me = Arc::clone(self);
             let s2 = sender.clone();
-            sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2)));
+            sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2))); // mutcheck: rs-panic-after-record-stays-running
             return;
         }
         self.log(&format!("lane {lane}: #{job_id} worker error: {PANIC_CLASS}"));
-        let ran = lock(&o.ran).take();
-        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ran {
+        // 여기서 또 panic 하면 부른 쪽(run_claimed)이 받아 잡을 heartbeat 에서 뺀다
+        match lock(&o.ran).take() {
             Some((result, started)) => self.ran_to_end(lane, spec, o, result, started),
             None => {
                 o.final_flush();
@@ -1322,11 +1329,6 @@ impl Worker {
                 self.finish(job_id, "failed", Value::Null, summary, o, None, None, None, None, gone);
                 self.cleanup(spec, true);
             }
-        }));
-        if closed.is_err() {
-            // 닫다가 또 panic 했다 — heartbeat 에 영영 남기지 않는다(서버가 빠진 잡을 닫는다)
-            self.log(&format!("lane {lane}: #{job_id} panic while closing it — dropping it from the heartbeat"));
-            self.forget_job(job_id);
         }
     }
 

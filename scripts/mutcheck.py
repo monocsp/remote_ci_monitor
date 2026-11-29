@@ -13861,6 +13861,51 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 L1 — 잡을 닫는 길 자체(머리말 · finish)의 panic 을 받지 않는다: 보내는
+        # 스레드가 이미 있어 레인 고리가 빼지 않으니 잡이 running 에 남아 heartbeat 이 영영 싣는다
+        name="rs-panic-while-closing-stays-running",
+        path="rust/rcmw/src/worker.rs",
+        old="            if closed.is_err() { // mutcheck: rs-panic-while-closing-stays-running",
+        new="            if false && closed.is_err() {",
+        tests=(
+            "worker::tests::rw4_p6_l1_b_panic_while_closing_a_panicked_job_drops_it_from_the_heartbeat",
+            "worker::tests::rw4_p6_l1_c_panic_at_the_start_of_closing_drops_the_job_too",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 L1 — finish 를 큐에 적은 뒤의 panic 에서 「큐가 끝나면 뺀다」 고리를 다시
+        # 걸지 않는다: panic 이 그 고리를 걸기 전이면 잡이 running 에 남는다
+        name="rs-panic-after-record-stays-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2)));"
+            " // mutcheck: rs-panic-after-record-stays-running"
+        ),
+        new="            let _ = (me, s2);",
+        tests=(
+            "worker::tests::"
+            "rw4_p6_l1_a_panic_after_the_finish_is_recorded_sends_it_once_and_leaves_running",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 L1 — claim 답을 읽기 전의 panic(보고 큐 없음)에서 레인 고리가 잡을 running 에서
+        # 빼지 않는다: 닫을 큐가 없으니 heartbeat 이 영영 싣는다
+        name="rs-pre-queue-panic-stays-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                    if !self.st().senders.contains_key(&id) {"
+            " // mutcheck: rs-pre-queue-panic-stays-running"
+        ),
+        new="                    if false && !self.st().senders.contains_key(&id) {",
+        tests=(
+            "worker::tests::"
+            "rw4_p6_l1_d_panic_before_the_claim_answer_is_read_drops_the_claimed_job",
+        ),
+        runner="cargo",
+    ),
 )
 
 
