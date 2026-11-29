@@ -64,6 +64,13 @@ def test_rw6_the_runner_side_of_the_supervisor_is_pythons(request):
 
 
 @pytest.mark.slow
+def test_p1_a_job_log_that_cannot_be_written_fails_the_job(request):
+    """P6-1 P1 — 잡 로그(펌프의 줄 · `requires` 판정 줄)를 쓰지 못하면 Python 처럼 그룹을
+    끝내고(띄운 뒤) 실패로 올린다. 삼키면 디스크가 차도 잡이 succeeded 로 끝난다."""
+    ran(request, "runner::tests::p1_", 2)
+
+
+@pytest.mark.slow
 def test_rw28_tool_lookup_and_the_clt_shim_rule_match_the_vectors(request):
     """RW28 — 벡터 `find_tool` · `missing_tools` · `clt_shim`(60초 캐시 포함)을 Rust 가
     같은 답으로 먹는다. 서버 · `rcm check` · doctor 는 Python 판 그대로다(결정 380)."""

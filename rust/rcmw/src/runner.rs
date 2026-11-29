@@ -225,6 +225,9 @@ pub enum RunFailure {
     Observer { error: String, group_gone: Option<bool> },
     /// 자재화 · 로그 폴더 같은 OS 오류(Python 에서 그대로 올라가는 예외)
     Io(io::Error),
+    /// 잡 로그를 쓰지 못했다(Python 은 `log.write` 의 OSError 가 그대로 올라가 잡이 실패한다). 띄운
+    /// 뒤였으면 그룹을 끝내고 확인한 대로, 띄우기 전이면 참(그룹이 없다)
+    Log { error: io::Error, group_gone: Option<bool> },
 }
 
 impl From<RunnerError> for RunFailure {
@@ -2079,6 +2082,93 @@ mod tests {
         }
         assert!(!alive(i64::from(pid)), "the job was left running unwatched");
         assert!(began.elapsed() < Duration::from_secs(1 + 2 + 3));
+    }
+
+    // ── 쓰지 못하는 잡 로그(M5u PR3 P6-1 P1) ─────────────────────────────────
+
+    /// `log.txt` 자리에 FIFO 를 둔다. 읽는 쪽은 러너가 로그를 연 순간 닫히고 `closed` 표지를 남긴다 —
+    /// 그 뒤의 쓰기는 모두 EPIPE 다(Rust 런타임은 SIGPIPE 를 무시한다). 가득 찬 장치와 같은 자리다
+    fn unwritable_log(dir: &Path) -> (PathBuf, PathBuf) {
+        let fifo = dir.join("log.txt");
+        let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let closed = dir.join("closed");
+        let (f, done) = (fifo.clone(), closed.clone());
+        std::thread::spawn(move || {
+            let reader = File::open(&f).unwrap(); // 러너가 쓰려고 열 때까지 막힌다
+            drop(reader);
+            std::fs::write(&done, "").unwrap();
+        });
+        (fifo, closed)
+    }
+
+    #[test]
+    fn p1_a_job_log_that_cannot_be_written_fails_the_job_and_ends_its_group() {
+        // P1: 로그 쓰기 실패를 삼키면 디스크가 차도 잡이 succeeded 로 끝난다. Python `_pump` 는
+        // `log.write` 의 OSError 로 `_abandon` 한 뒤 올린다(runner.py:608-610 · :500-505)
+        let dir = scratch("p1pump");
+        let (log, closed) = unwritable_log(&dir);
+        let pidfile = dir.join("pid");
+        let mut s = spec(&dir, &[]);
+        s.log_path = log;
+        s.grace_seconds = 1;
+        s.timeout_seconds = Some(3); // 고치기 전 코드가 30초를 기다리지 않게
+        s.argv = sh(&format!(
+            "echo $$ > {}; while [ ! -e {} ]; do sleep 0.05; done; echo after; exec sleep 30",
+            pidfile.display(),
+            closed.display()
+        ));
+        let obs = Obs::default();
+        let r = run(&s, &obs);
+        let pid = read_pid(&pidfile);
+        match r {
+            Err(RunFailure::Log { error, group_gone }) => {
+                assert_eq!((error.raw_os_error(), group_gone), (Some(libc::EPIPE), Some(true)));
+            }
+            other => panic!("the job went on without its log: {other:?}"),
+        }
+        assert!(wait_dead(pid, 5.0).is_some(), "the job was left running unwatched");
+        // 로그에 못 쓴 조각은 관찰자에게도 가지 않는다(Python 은 `log.write` 가 먼저 터진다)
+        assert_eq!(obs.text(), "");
+    }
+
+    #[test]
+    fn p1_a_requires_line_that_cannot_be_logged_fails_before_the_spawn() {
+        // P1: `requires` 판정 줄의 쓰기 실패도 같다(runner.py:436-438) — 띄우지 않는다. shim 규칙의
+        // CLT 확인을 끼워 읽는 쪽이 닫힌 뒤에 쓰게 한다
+        let dir = scratch("p1requires");
+        let (log, closed) = unwritable_log(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("t"), "#!/bin/sh\n# libxcselect\n").unwrap();
+        std::fs::set_permissions(bin.join("t"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let wait = move || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !closed.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
+        };
+        let shim = tools::Shim { dir: bin.to_string_lossy().into_owned(), platform: "darwin".into(), clt_installed: &wait };
+        let ran = dir.join("ran");
+        let mut s = spec(&dir, &[]);
+        s.log_path = log;
+        s.requires = vec!["t".into()];
+        s.argv = sh(&format!(": > {}", ran.display()));
+        let opts = RunOptions {
+            environ: Some(vec![("PATH".into(), bin.clone().into_os_string())]),
+            shim: Some(&shim),
+            ..RunOptions::default()
+        };
+        let obs = Obs::default();
+        match run_job(&s, &obs, &opts) {
+            Err(RunFailure::Log { error, group_gone }) => {
+                assert_eq!((error.raw_os_error(), group_gone), (Some(libc::EPIPE), Some(true)));
+            }
+            other => panic!("the job went on without its log: {other:?}"),
+        }
+        assert!(!ran.exists() && obs.pid().is_none(), "started a job whose log cannot be written");
+        assert_eq!(obs.text(), "");
     }
 
     #[test]
