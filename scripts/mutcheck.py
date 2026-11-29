@@ -12099,6 +12099,33 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    # ── M5u PR3 P2-4 — pytest 쪽의 같은 경쟁(release/rcmw 바꿔 끼우기) ──
+    Mutant(
+        # `release_binary()` 가 cargo 가 다시 놓는 `release/rcmw` 를 그대로 준다 — 다른 워커의
+        # 빌드가 그 파일을 지우는 순간 감독자 시험이 띄우는 rcmw 가 없다
+        name="m5u-release-binary-not-held",
+        path="tests/rust_tool.py",
+        old=(
+            '            _HELD["release"] = _hold(built)  # mutcheck: m5u-release-binary-not-held\n'
+        ),
+        new='            _HELD["release"] = built\n',
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_the_release_binary_a_test_runs_is_not_replaced_by_another_build",
+        ),
+    ),
+    Mutant(
+        # test_rw27_rw30 의 세 명령이 빌드 잠금 밖에서 돈다 — 그 `cargo build --release` 가 다른
+        # 워커의 `release_binary()` 가 확인하거나 링크를 뜨는 `release/rcmw` 를 지운다
+        name="m5u-three-cargo-commands-unlocked",
+        path="tests/test_rust_build_m5u.py",
+        old="    with rust_tool.build_lock():  # mutcheck: m5u-three-cargo-commands-unlocked\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_the_three_cargo_commands_run_under_the_build_lock",
+        ),
+    ),
 )
 
 
