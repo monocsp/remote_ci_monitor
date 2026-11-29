@@ -979,16 +979,16 @@ PR4 와 PR6 은 `worker_launch.py` 와 `tests/test_e2e_worker_impl_m5u.py` 를 �
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 0 | 명세 작성(1판~4판) · 시나리오 추적 | PR0 | — | [ ] |
-| 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [ ] |
+| 0 | 명세 작성(1판~4판) · 시나리오 추적 | PR0 | — | [x] 2026-11-29 (#292) |
+| 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [x] 2026-11-29 (#292) |
 | 2 | 결정 페이지: Q1~Q13 · Q16~Q18 답(Q14 는 답함, F47~F49) | — | 1 | [x] 2026-11-28 |
-| 3 | PR0 마지막 커밋 E1~E5 · 머지 | PR0 | 2 | [ ] |
-| 4 | 맥미니 툴체인 설치 · 운영 프리셋 `rcm-ci` env(`RCM_REQUIRE_RUST` · `CARGO_TARGET_DIR` · PATH · `requires`). 누가 할지(오너 · 메인 세션)는 구현 단계에서 다시 묻는다(결정 369 비고) | — | 2 | [ ] |
-| 5 | PR1 골든 · 녹화기 · 벡터(`log_contract` 포함) · 선택기 | PR1 | 3 | [ ] |
-| 6 | PR2 작업 공간 · 감독자 · cargo 래퍼 · 변이 러너 · E6 · E7. rcm-ci 잡 로그에서 cargo 시험 수 > 0 · 빌드 시간 · 크기 기록(§3.6) | PR2 | 3 · 4 | [ ] |
-| 7 | PR3 러너 · 세션 파일 | PR3 | 5 · 6 | [ ] |
-| 8 | M5t-c 와의 겹침(§4.10 표): 함께 열린 짝은 M5t-c 먼저 머지했는지, 나중 쪽이 골든 재녹화 · `RUST_REFUSED_KEYS` · 관문이 A1 보다 앞인 순서를 맞췄는지(§4.10 의 세 경우), §13 문장을 해당 PR 에 적었는지(메인 세션) | — | 5 | [ ] |
-| 9 | PR4 워커 고리 · 409 · 다시 실행 · 앞단 · 거절 목록 · e2e 매트릭스. Rust e2e 시간 기록 | PR4 | 7 | [ ] |
+| 3 | PR0 마지막 커밋 E1~E5 · 머지 | PR0 | 2 | [x] 2026-11-29 (#292) |
+| 4 | 맥미니 툴체인 설치 · 운영 프리셋 `rcm-ci` env(`RCM_REQUIRE_RUST` · `CARGO_TARGET_DIR` · PATH · `requires`). 누가 할지(오너 · 메인 세션)는 구현 단계에서 다시 묻는다(결정 369 비고) | — | 2 | [x] 2026-11-29 (메인 세션 · 오너 `!` 패치) |
+| 5 | PR1 골든 · 녹화기 · 벡터(`log_contract` 포함) · 선택기 | PR1 | 3 | [x] 2026-11-29 (#298) |
+| 6 | PR2 작업 공간 · 감독자 · cargo 래퍼 · 변이 러너 · E6 · E7. rcm-ci 잡 로그에서 cargo 시험 수 > 0 · 빌드 시간 · 크기 기록(§3.6) | PR2 | 3 · 4 | [x] 2026-11-29 (#297) |
+| 7 | PR3 러너 · 세션 파일 | PR3 | 5 · 6 | [x] 2026-11-29 (#302) |
+| 8 | M5t-c 와의 겹침(§4.10 표): 함께 열린 짝은 M5t-c 먼저 머지했는지, 나중 쪽이 골든 재녹화 · `RUST_REFUSED_KEYS` · 관문이 A1 보다 앞인 순서를 맞췄는지(§4.10 의 세 경우), §13 문장을 해당 PR 에 적었는지(메인 세션) | — | 5 | [x] 2026-11-29 (PR1 §13 9번 · 10번) |
+| 9 | PR4 워커 고리 · 409 · 다시 실행 · 앞단 · 거절 목록 · e2e 매트릭스. Rust e2e 시간 기록 | PR4 | 7 | [x] 2026-11-30 (#311) |
 | 10 | PR5 git_ref · 산출물 · 호스트 · 드레인 고리 | PR5 | 9 | [ ] |
 | 11 | PR6 바이너리 서빙 · 따라가기 · 드레인 e2e · 대체 시험 · `rust_pending.txt` 0 · `release.yml` 빌드와 스모크 · `rcm check` 의 `local rcmw` 행 | PR6 | 10 | [ ] |
 | 12 | PR7 진단 · 가드 · 표식 · 문서 | PR7 | 10 | [ ] |
@@ -1713,7 +1713,30 @@ PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운�
 | 73 | differs from spec · RW4 / §13 PR4 row 24 (P6 L1) · was: job_panicked closed the job under its own catch_unwind, its preamble was outside · now: run_claimed runs the whole of job_panicked under catch_unwind; a panic anywhere in it logs 'lane N: #J panic while closing it — dropping it from the heartbeat' and drops the job from running/observers/senders · P6-1 |
 | 74 | differs from Python · RW16 tar_filter: hard link to a folder (P6 L5) · Python 3.11.15 and 3.14.6 both extract the folder member again as an empty folder at the link's place (measured with scratch p6-1/probe_dirlink.py) · Rust: refused before making it, kind unreadable with the member name (log 'IsADirectoryError: '<name>': hard link to a folder'), as the in file asked · §13 sentence: 'PR4 P6 L5 — 폴더를 가리키는 하드 링크는 멤버 이름을 실은 unreadable 거절이다. Python 은 그 폴더를 빈 폴더로 다시 푼다(3.11 · 3.14 둘 다) — 다른 동작.' · P6-1 |
 | 75 | not in spec · RW32/RW23 `--check` early return (P6 L4) · the binary row is built before the paired branch and passed to both _worker_check calls; the path is unreachable for rust today (the gate refuses pair_secret and auto first) · P6-1 |
-| 76 | not in spec · test mechanics (P6 L3) · PY_TARFILE_LINK_DEFECT is now {row: first Python version that refuses it}: four link rows (3, 14), hardlink_missing_target None (materialize leaks KeyError on 3.11.15 and 3.14.6 alike); xfail strict=True only below that version, so an XPASS after the Python fix (#313) turns red · P6-1 |
+| 76 | not in spec · test mechanics (P6 L3) · PY_TARFILE_LINK_DEFECT is now {row: first Python version that refuses it}: four link rows (3, 14), hardlink_missing_target None (materialize leaks KeyError on 3.11.15 and 3.14.6 alike); xfail strict=True only below that version, so an XPASS after the Python fix (#313) turns red · P6-1 · (79번이 대체 — #313 뒤 xfail 목록을 지웠다) |
 | 77 | not in spec · docs/configuration.md Rust worker paragraph (P6 L2) · names the lane-death line and exit 1 and why (the service manager restarts it with every lane); exit 1 is still owner-unconfirmed (§13 #63) · P6-1 |
 | 78 | not in spec · new mutants (scripts/mutcheck.py, add-only): rs-heartbeat-panic-ends-the-loop, rs-watchdog-panic-ends-the-loop, rs-heartbeat-helper-panic-keeps-its-slot, rs-follow-exec-keeps-its-folder, rs-unprepared-session-folder-kept, rs-panic-while-closing-stays-running, rs-panic-after-record-stays-running, rs-pre-queue-panic-stays-running, rs-tar-dir-hardlink-unnamed, rs-tar-blocks-wrap, rs-tar-hardlink-made-from-raw-name, rs-panic-after-run-drops-the-result, rs-stop-waits-for-a-stuck-lane, m5u-exec-oserror-crashes-the-front, m5u-early-check-drops-rcmw · P6-1 |
 | 79 | not in spec · test mechanics (dev merge after #313) · PY_TARFILE_LINK_DEFECT and its strict xfail are removed: with #313's materialize.data_filter every tar_filter row passes on Python 3.11 as on 3.14, so the Python and Rust sides hold the same vector · dev merge |
+
+### PR5 git_ref · 산출물 · 호스트 사실 · 드레인 고리
+
+PR 본문의 「Differs from the spec」 과 같은 목록이다. 구현 라운드의 `workplan_diff` 를 그대로 옮겼다(리드가 영어로 적은 것은 그대로 둔다).
+
+| # | 명세와 다름 / 명세에 없음 |
+|---|---|
+| 1 | not in spec · Rust host-sample thread in test builds · no definition → Worker.sample_host is false under cfg(test) (cargo tests do not run top/ioreg per worker); the release build always samples; heartbeat tests inject a Sampler · implementation call (P2-1), owner not yet confirmed |
+| 2 | not in spec · probe registry scope · Python kill_probes/_PROBES_CLOSED are module globals → Rust keeps them in the worker's one Reporter (probe::Live), same effect for the one worker per process · implementation call (P2-1) |
+| 3 | not in spec · new shared vectors · §5 PR5 shared lists tests/vectors/worker/ → host.json (hostparse parsers, real_arch, host_key_from, normalize_probe_output, 46+7+4+12 rows) and bundle.json (_write_bundle bytes for 7 bundles, 41 compile_globs rows, collisions, check_path), made on Python 3.11.15; the Python-side check lives in tests/test_rust_extras_m5u.py (PR5 owns), not PR1's test_worker_vectors_m5u.py · implementation call (P2-1) |
+| 4 | differs from Python · artifact name collisions · collision_key is NFC then casefold → Rust composes Hangul syllables (algorithmic NFC part) then to_lowercase; other NFD sequences and casefold-only mappings (ß→ss) are not folded, since the crate allowlist has no Unicode normalization · implementation call (P2-1), owner not yet confirmed |
+| 5 | differs from spec · RW18 (c) upload in this round · 'finish 는 업로드 뒤에만 간다 · 재업로드는 멱등' → bundles are collected byte-identical and queued as pending, client.upload_bundle exists, but the queue step that PUTs them is in sender.rs (out of scope), so every collected bundle reports failed + upload_failed (never ready) · scope (see scope_corrections) · lead round P2-1 — RESOLVED in P2-2 (72473ff: the queue uploads, ready + receipt sha256) |
+| 6 | not in spec · client.rs additions · §5 says client.rs is shared for calling places → added WorkerClient::upload_bundle (PUT …/artifacts, Content-Type application/x-tar, session header, Content-Length stream, 300 s) and ARTIFACTS_TIMEOUT; capabilities goes through the existing pub post() · implementation call (P2-1) |
+| 7 | not in spec · drain end in Rust · Python cmd_worker logs 'drained — restarting through the installed rcm for v<X>' after run() returns → Rust Worker::run does it at its end (release_probes, that line, handoff restart exec; exec failure 'restart failed: <strerror>' exit 1); a first signal (Worker.signalled) or not following skips it, as in Python · implementation call (P2-1) |
+| 8 | not in spec · re-registration result · register_running now returns (Exit, Option<server_version>) so a following worker's lane drains on a version 409 (④) instead of ending with exit 2; Proc::reregister ignores the version as Python's _reregister logs WorkerFollow as a plain exit · implementation call (P2-1) |
+| 9 | differs from spec · tests/rust_pending.txt tags · the two m5n e2e were tagged PR5:host but also need git_ref → both removed in the git_ref commit (they pass under RCM_TEST_WORKER_IMPL=rust); the golden rows [git_ref] (PR5:git_ref) and [artifacts] (PR5:artifacts) stay until GOLDEN_PENDING goes (scope_corrections) and the upload is wired · implementation call (P2-1) — RESOLVED in P2-2 (b67a77f: both lines and GOLDEN_PENDING gone, 11 of 11 golden green) |
+| 10 | not in spec · git_ref job log lines · Python prepare_git_ref's log writes to the job's local log file only → same in Rust (data/jobs/<id>/log.txt); on failure the '[rcm] <message>\n<stderr>' block goes to the protected server log, as Python's observer.output · implementation call (P2-1) |
+| 11 | differs from in file · RW18 (d) '올린 묶음은 지운다' · in file paraphrase → the spool is kept after the upload, as Python (remote_worker.py:3562, swept by age at :3722); RW18 (d) of the spec (docs/m5u-workplan.md:1041 '번들 파일이 지워짐') is the bundle deleted under the worker, built as the cannot-read path · Python canon (§4.1) · implementation call (P2-2) |
+| 12 | not in spec · unreadable bundle kinds · Python reaches _bundle_unreadable on any OSError of stat/open (IsADirectoryError included) and a KeyError for a bundle without 'path' goes to _unexpected → Rust: open + fstat, a directory is EISDIR ('Is a directory'), a bundle without a string path opens '' (ENOENT) and takes the same unreadable line; both end as failed + upload_failed like Python (Rust has no _unexpected, rw27 locks local_error unset) · implementation call (P2-2) |
+| 13 | not in spec · mutant beyond §7.5 · rs-uploaded-sha-moved-to-the-end for the send_finish key-order defect the golden found (b942d67) · implementation call (P2-2) |
+| 14 | not in spec · RW23 exec test · 'no child under the worker pid' → 'a moment with no child' (condition wait, 20 s bound) because the PR5 host sampler and probes run short children (top, ioreg) as Python does; the spec's contract is the same PID · implementation call (P2-2), main session to confirm (questions) |
+| 15 | accepted scope corrections (main session, P2-1 · P2-2) · §5 PR5 owns → also `rust/rcmw/src/sender.rs` (the report queue's `Step::Artifacts` arm, and `send_finish` keeping `bundle_sha256` in place in an uploaded disposition), `tests/test_e2e_worker_impl_m5u.py` (GOLDEN_PENDING and its helpers removed as §13 PR4 #51 says; the cross e2e kill their servers and session groups when they fail or die; the RW23 exec check waits for a moment with no child), `docs/configuration.md` (the Rust worker paragraph's 「Not yet」 sentences), the header comment of `rust/rcmw/src/tree.rs`, and P2-1's own `tests/vectors/worker/bundle.json` glob rows (`build` → `dist`, so the committed golden passes on a machine named `build`) · main session |
+| 16 | follow-up · artifact name collisions (row 4 above) · Rust folds only Hangul composition and `to_lowercase`; full NFC + casefold needs a Unicode table the crate allowlist (Q6 (a)) does not have · recorded as a follow-up; a name pair that differs only by ß/ss or a non-Hangul NFD sequence is not reported as a collision by the Rust worker · main session |
