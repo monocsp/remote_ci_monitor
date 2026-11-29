@@ -15017,6 +15017,62 @@ MUTANTS = (
             "tests/test_rust_extras_m5u.py::test_rw17_a_python_and_rust_reuse_each_others_mirrors",
         ),
     ),
+    Mutant(
+        # 같은 이름의 프리셋이 두 번 오면 앞의 값을 남긴다 — Python 은 첫 자리에 뒤의 값(dict 대입,
+        # RW19 c). 손으로 쓴 기대값 시험은 이름이 겹치지 않아 못 본다
+        name="rs-caps-later-preset-dropped",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "                Some(slot) => slot.1 = entry,"
+            " // mutcheck: rs-caps-later-preset-dropped\n"
+        ),
+        new="                Some(_) => {}\n",
+        tests=("probe::tests::rw19_c_the_report_is_the_bytes_python_measures",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시한이 없는 프로브의 기본 10초를 0초로 — 그 프로브가 모두 timeout 이 된다(Python
+        # `int(p.get("timeout_seconds") or 10)`, RW19 c)
+        name="rs-probe-default-timeout-zero",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            '            timeout_seconds: truthy_int(p.get("timeout_seconds")).unwrap_or(10).max(0)'
+            " as u64, // mutcheck: rs-probe-default-timeout-zero\n"
+        ),
+        new=(
+            '            timeout_seconds: truthy_int(p.get("timeout_seconds")).unwrap_or(0).max(0)'
+            " as u64,\n"
+        ),
+        tests=("probe::tests::rw19_c_the_report_is_the_bytes_python_measures",),
+        runner="cargo",
+    ),
+    Mutant(
+        # Rust 워커가 자기 프로세스 env 에서 HOME 을 빼고 잰다 — 같은 맥의 Python 워커와 지문 ·
+        # `missing_passthrough` 가 갈라진다(RW19 c, 같은 머신 e2e 만 본다)
+        name="rs-caps-measured-without-home",
+        path="rust/rcmw/src/worker.rs",
+        old="        let env = probe::process_env(); // mutcheck: rs-caps-measured-without-home\n",
+        new=(
+            "        let env: Vec<(String, String)> = probe::process_env()"
+            '.into_iter().filter(|(k, _)| k != "HOME").collect();\n'
+        ),
+        tests=(
+            "tests/test_rust_extras_m5u.py::"
+            "test_rw19_c_the_rust_worker_reports_what_the_python_worker_reports_here",
+        ),
+    ),
+    Mutant(
+        # 받은 ref 줄에 원격 URL 을 붙인다 — URL 에 박힌 자격이 잡 로그 파일로 간다(RW17 c)
+        name="rs-git-fetched-line-names-the-url",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            '                (self.log)(&format!("[rcm] fetched {fetched}"));'
+            " // mutcheck: rs-git-fetched-line-names-the-url\n"
+        ),
+        new='                (self.log)(&format!("[rcm] fetched {fetched} from {url}"));\n',
+        tests=("worker::tests::rw17_worker_c_a_credential_in_the_url_never_leaves_git",),
+        runner="cargo",
+    ),
 )
 
 
