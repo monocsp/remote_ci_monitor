@@ -529,12 +529,14 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let args = argv.iter().map(|a| cstring(a.as_bytes())).collect::<Result<Vec<_>, _>>().map_err(fail)?;
     let candidates =
         exec_candidates(argv0, env).iter().map(|c| cstring(c)).collect::<Result<Vec<_>, _>>().map_err(fail)?;
+    let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
+    let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
+    // fd 목록은 파이프를 만든 뒤 · fork 바로 앞에서 찍는다(P6-1 LOW L5) — 그 사이에 다른 레인이 연 fd 가
+    // 목록에서 빠질 창을 줄인다. 창이 0 은 아니다: 그 뒤에 열린 fd 는 std 가 연 것이면 O_CLOEXEC 다
     let exec = Exec { candidates, argv: args, envp, fds: listed_fds(), open_max: open_max() };
     let mut ptrs = ExecPtrs { argv: Vec::new(), envp: Vec::new(), exec };
     ptrs.argv = ptrs.exec.argv.iter().map(|c| c.as_ptr()).chain([std::ptr::null()]).collect();
     ptrs.envp = ptrs.exec.envp.iter().map(|c| c.as_ptr()).chain([std::ptr::null()]).collect();
-    let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
-    let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
     // 프로그램 자리는 쓰이지 않는다 — 자식 클로저가 execve 하거나 그 errno 로 실패한다
     let mut cmd = Command::new(OsStr::new("/rcmw-runner-exec"));
     cmd.env_clear().current_dir(cwd).stdin(Stdio::null()).stdout(writer).stderr(err_writer);
