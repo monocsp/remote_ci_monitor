@@ -1,0 +1,539 @@
+{
+ "about": "M5u PR5 RW18 — the artifact bundle measured on the pinned Python: _write_bundle bytes (GNU tar, fixed time and owner), compile_globs full matches, collisions, check_path. tests/test_rust_extras_m5u.py feeds the rows to the Python functions; rust/rcmw/src/collect.rs to Rust.",
+ "bundles": [
+  {
+   "id": "one_small_file",
+   "files": [
+    {
+     "path": "out/a.txt",
+     "data_hex": "68656c6c6f0a",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "9dc7f3428a60ee8403784553cdca0294d1ede26c2780ca398751233a0ea4e972"
+  },
+  {
+   "id": "exec_bit_and_empty_file",
+   "files": [
+    {
+     "path": "bin/run.sh",
+     "data_hex": "23212f62696e2f73680a6563686f2068690a",
+     "exec": true
+    },
+    {
+     "path": "empty.log",
+     "data_hex": "",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "07b8c8ff3a9da3c43085aadd1bd48534a6daae1fd38e73879e96cbe87a0638ee"
+  },
+  {
+   "id": "exactly_one_block",
+   "files": [
+    {
+     "path": "x.bin",
+     "data_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "ec047d7f57cfcc3cf7c8e9421f0b38fd8e97eec2d36b2628c3b94718ea7a6bbb"
+  },
+  {
+   "id": "name_of_100_bytes",
+   "files": [
+    {
+     "path": "d/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+     "data_hex": "78",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "e783b09cef0147dec0b206acc8e167a127d9a65da6f7ddb66da3662ab0ee5367"
+  },
+  {
+   "id": "long_name_over_100_bytes",
+   "files": [
+    {
+     "path": "deep/segment-0/segment-1/segment-2/segment-3/segment-4/segment-5/segment-6/segment-7/segment-8/segment-9/segment-10/segment-11/f.txt",
+     "data_hex": "6c6f6e67",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "d253767af17717c6e4ecfd603623c8b3831f0a2015b62dc46492e554e20bf90e"
+  },
+  {
+   "id": "non_ascii_long_name",
+   "files": [
+    {
+     "path": "결과/한글이름한글이름한글이름한글이름한글이름한글이름한글이름한글이름한글이름한글이름.png",
+     "data_hex": "89504e47",
+     "exec": false
+    }
+   ],
+   "size": 10240,
+   "sha256": "bbd51994d92e9fcec427b7d6ba590a3d28743a31534ce29fa8ddc0536edd892a"
+  },
+  {
+   "id": "many_files_record_padding",
+   "files": [
+    {
+     "path": "m/000.txt",
+     "data_hex": "300a",
+     "exec": false
+    },
+    {
+     "path": "m/001.txt",
+     "data_hex": "310a310a",
+     "exec": false
+    },
+    {
+     "path": "m/002.txt",
+     "data_hex": "320a320a320a",
+     "exec": false
+    },
+    {
+     "path": "m/003.txt",
+     "data_hex": "330a330a330a330a",
+     "exec": false
+    },
+    {
+     "path": "m/004.txt",
+     "data_hex": "340a340a340a340a340a",
+     "exec": false
+    },
+    {
+     "path": "m/005.txt",
+     "data_hex": "350a350a350a350a350a350a",
+     "exec": false
+    },
+    {
+     "path": "m/006.txt",
+     "data_hex": "360a360a360a360a360a360a360a",
+     "exec": false
+    },
+    {
+     "path": "m/007.txt",
+     "data_hex": "370a370a370a370a370a370a370a370a",
+     "exec": false
+    },
+    {
+     "path": "m/008.txt",
+     "data_hex": "380a380a380a380a380a380a380a380a380a",
+     "exec": false
+    },
+    {
+     "path": "m/009.txt",
+     "data_hex": "390a390a390a390a390a390a390a390a390a390a",
+     "exec": false
+    },
+    {
+     "path": "m/010.txt",
+     "data_hex": "31300a31300a31300a31300a31300a31300a31300a31300a31300a31300a31300a",
+     "exec": false
+    },
+    {
+     "path": "m/011.txt",
+     "data_hex": "31310a31310a31310a31310a31310a31310a31310a31310a31310a31310a31310a31310a",
+     "exec": false
+    },
+    {
+     "path": "m/012.txt",
+     "data_hex": "31320a31320a31320a31320a31320a31320a31320a31320a31320a31320a31320a31320a31320a",
+     "exec": false
+    },
+    {
+     "path": "m/013.txt",
+     "data_hex": "31330a31330a31330a31330a31330a31330a31330a31330a31330a31330a31330a31330a31330a31330a",
+     "exec": false
+    },
+    {
+     "path": "m/014.txt",
+     "data_hex": "31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a31340a",
+     "exec": false
+    },
+    {
+     "path": "m/015.txt",
+     "data_hex": "31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a31350a",
+     "exec": false
+    },
+    {
+     "path": "m/016.txt",
+     "data_hex": "31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a31360a",
+     "exec": false
+    },
+    {
+     "path": "m/017.txt",
+     "data_hex": "31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a31370a",
+     "exec": false
+    },
+    {
+     "path": "m/018.txt",
+     "data_hex": "31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a31380a",
+     "exec": false
+    },
+    {
+     "path": "m/019.txt",
+     "data_hex": "31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a31390a",
+     "exec": false
+    },
+    {
+     "path": "m/020.txt",
+     "data_hex": "32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a32300a",
+     "exec": false
+    },
+    {
+     "path": "m/021.txt",
+     "data_hex": "32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a32310a",
+     "exec": false
+    },
+    {
+     "path": "m/022.txt",
+     "data_hex": "32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a32320a",
+     "exec": false
+    },
+    {
+     "path": "m/023.txt",
+     "data_hex": "32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a32330a",
+     "exec": false
+    },
+    {
+     "path": "m/024.txt",
+     "data_hex": "32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a32340a",
+     "exec": false
+    },
+    {
+     "path": "m/025.txt",
+     "data_hex": "32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a32350a",
+     "exec": false
+    },
+    {
+     "path": "m/026.txt",
+     "data_hex": "32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a32360a",
+     "exec": false
+    },
+    {
+     "path": "m/027.txt",
+     "data_hex": "32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a32370a",
+     "exec": false
+    },
+    {
+     "path": "m/028.txt",
+     "data_hex": "32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a32380a",
+     "exec": false
+    },
+    {
+     "path": "m/029.txt",
+     "data_hex": "32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a32390a",
+     "exec": false
+    }
+   ],
+   "size": 40960,
+   "sha256": "fef80fe92bc72cce0ba7d0497217e7be3c6107e9edaa78052171eeb280365b74"
+  }
+ ],
+ "globs": [
+  {
+   "glob": "out/*.txt",
+   "path": "out/a.txt",
+   "expect": true
+  },
+  {
+   "glob": "out/*.txt",
+   "path": "out/sub/a.txt",
+   "expect": false
+  },
+  {
+   "glob": "out/*.txt",
+   "path": "out/.txt",
+   "expect": true
+  },
+  {
+   "glob": "out/*.txt",
+   "path": "outa.txt",
+   "expect": false
+  },
+  {
+   "glob": "out/*.txt",
+   "path": "out/a.txt\n",
+   "expect": false
+  },
+  {
+   "glob": "out/**/*.txt",
+   "path": "out/a.txt",
+   "expect": true
+  },
+  {
+   "glob": "out/**/*.txt",
+   "path": "out/sub/a.txt",
+   "expect": true
+  },
+  {
+   "glob": "out/**/*.txt",
+   "path": "out/s/t/a.txt",
+   "expect": true
+  },
+  {
+   "glob": "out/**/*.txt",
+   "path": "out/a.png",
+   "expect": false
+  },
+  {
+   "glob": "out/**/*.txt",
+   "path": "x/out/a.txt",
+   "expect": false
+  },
+  {
+   "glob": "**/*.log",
+   "path": "a.log",
+   "expect": true
+  },
+  {
+   "glob": "**/*.log",
+   "path": "d/a.log",
+   "expect": true
+  },
+  {
+   "glob": "**/*.log",
+   "path": "d/e/a.log",
+   "expect": true
+  },
+  {
+   "glob": "**/*.log",
+   "path": "d/a.log.1",
+   "expect": false
+  },
+  {
+   "glob": "**/*.log",
+   "path": "a\nb/c.log",
+   "expect": false
+  },
+  {
+   "glob": "logs/**",
+   "path": "logs/a",
+   "expect": true
+  },
+  {
+   "glob": "logs/**",
+   "path": "logs/a/b",
+   "expect": true
+  },
+  {
+   "glob": "logs/**",
+   "path": "logs",
+   "expect": false
+  },
+  {
+   "glob": "logs/**",
+   "path": "logs/",
+   "expect": true
+  },
+  {
+   "glob": "logs/**",
+   "path": "logs/a\nb",
+   "expect": false
+  },
+  {
+   "glob": "report?.xml",
+   "path": "report1.xml",
+   "expect": true
+  },
+  {
+   "glob": "report?.xml",
+   "path": "report12.xml",
+   "expect": false
+  },
+  {
+   "glob": "report?.xml",
+   "path": "report/.xml",
+   "expect": false
+  },
+  {
+   "glob": "report?.xml",
+   "path": "report.xml",
+   "expect": false
+  },
+  {
+   "glob": "r/[abc].txt",
+   "path": "r/a.txt",
+   "expect": true
+  },
+  {
+   "glob": "r/[abc].txt",
+   "path": "r/d.txt",
+   "expect": false
+  },
+  {
+   "glob": "r/[abc].txt",
+   "path": "r/ab.txt",
+   "expect": false
+  },
+  {
+   "glob": "r/[!abc].txt",
+   "path": "r/a.txt",
+   "expect": false
+  },
+  {
+   "glob": "r/[!abc].txt",
+   "path": "r/d.txt",
+   "expect": true
+  },
+  {
+   "glob": "r/[!abc].txt",
+   "path": "r//.txt",
+   "expect": true
+  },
+  {
+   "glob": "r/[a-c]*.txt",
+   "path": "r/b9.txt",
+   "expect": true
+  },
+  {
+   "glob": "r/[a-c]*.txt",
+   "path": "r/z.txt",
+   "expect": false
+  },
+  {
+   "glob": "결과/*.png",
+   "path": "결과/한글.png",
+   "expect": true
+  },
+  {
+   "glob": "결과/*.png",
+   "path": "결과/x.png",
+   "expect": true
+  },
+  {
+   "glob": "결과/*.png",
+   "path": "결과.png",
+   "expect": false
+  },
+  {
+   "glob": "a.b/c+d(e).txt",
+   "path": "a.b/c+d(e).txt",
+   "expect": true
+  },
+  {
+   "glob": "a.b/c+d(e).txt",
+   "path": "aXb/c+d(e).txt",
+   "expect": false
+  },
+  {
+   "glob": "build/**/out.bin",
+   "path": "build/out.bin",
+   "expect": true
+  },
+  {
+   "glob": "build/**/out.bin",
+   "path": "build/x/out.bin",
+   "expect": true
+  },
+  {
+   "glob": "build/**/out.bin",
+   "path": "build/x/y/out.bin",
+   "expect": true
+  },
+  {
+   "glob": "build/**/out.bin",
+   "path": "buildout.bin",
+   "expect": false
+  }
+ ],
+ "collisions": [
+  {
+   "paths": [
+    "a.txt",
+    "A.TXT",
+    "b.txt"
+   ],
+   "expect": [
+    [
+     "A.TXT",
+     "a.txt"
+    ]
+   ]
+  },
+  {
+   "paths": [
+    "dir",
+    "DIR/x.txt",
+    "dirx/y"
+   ],
+   "expect": [
+    [
+     "DIR/x.txt",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "paths": [
+    "k/한.txt",
+    "k/한.txt"
+   ],
+   "expect": [
+    [
+     "k/한.txt",
+     "k/한.txt"
+    ]
+   ]
+  },
+  {
+   "paths": [
+    "x/y.txt",
+    "x/z.txt"
+   ],
+   "expect": []
+  }
+ ],
+ "check_path": [
+  {
+   "path": "a/b.txt",
+   "ok": true
+  },
+  {
+   "path": "/abs",
+   "ok": false
+  },
+  {
+   "path": "a//b",
+   "ok": false
+  },
+  {
+   "path": "a/./b",
+   "ok": false
+  },
+  {
+   "path": "a/../b",
+   "ok": false
+  },
+  {
+   "path": ".git/x",
+   "ok": false
+  },
+  {
+   "path": "x/.git/y",
+   "ok": false
+  },
+  {
+   "path": "a\\b",
+   "ok": false
+  },
+  {
+   "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "ok": false
+  },
+  {
+   "path": "ok/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "ok": true
+  },
+  {
+   "path": "",
+   "ok": false
+  }
+ ]
+}

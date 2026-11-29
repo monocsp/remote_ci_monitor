@@ -147,3 +147,58 @@ def test_rw17_rw16_c_the_rust_worker_runs_git_ref_jobs(request):
     없고 못 읽는 자격 파일은 kind 없는 `git_failed`."""
     ran(request, "worker::tests::rw17_worker_", 3)
     ran(request, "worker::tests::rw16_c_rw17_worker_", 1)
+
+
+def test_rw18_the_bundle_vector_is_what_python_answers(tmp_path):
+    """RW18 (b) — 벡터 `bundle` 의 행마다 Python 이 같은 답을 낸다: `_write_bundle` 의 바이트
+    (sha256 · 크기, 긴 이름 · 비ASCII · 실행 비트 · 레코드 채움), `compile_globs` 의 전체 일치,
+    `collisions`, `check_path`. 벡터가 Python 의 실제 동작이라는 보증이다."""
+    import hashlib
+
+    from remote_ci_monitor import collect as col
+    from remote_ci_monitor.core import artifacts as art
+
+    doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
+    for case in doc["bundles"]:
+        ws = tmp_path / case["id"] / "ws"
+        for f in case["files"]:
+            p = ws / f["path"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(bytes.fromhex(f["data_hex"]))
+            p.chmod(0o755 if f["exec"] else 0o644)
+        dest = tmp_path / case["id"] / "bundle.tar"
+        col._write_bundle(ws, [f["path"] for f in case["files"]], dest)
+        raw = dest.read_bytes()
+        got = (len(raw), hashlib.sha256(raw).hexdigest())
+        assert got == (case["size"], case["sha256"]), case["id"]
+    for row in doc["globs"]:
+        (pattern,) = art.compile_globs([row["glob"]])
+        assert bool(pattern.match(row["path"])) is row["expect"], row
+    for row in doc["collisions"]:
+        assert [list(p) for p in art.collisions(row["paths"])] == row["expect"], row
+    for row in doc["check_path"]:
+        try:
+            art.check_path(row["path"])
+            ok = True
+        except art.PolicyError:
+            ok = False
+        assert ok is row["ok"], row
+
+
+@pytest.mark.slow
+def test_rw18_the_artifact_collector_is_pythons(request):
+    """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
+    글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·
+    충돌은 묶음째 `dropped`, 닻 내린 열기는 링크 · FIFO 를 따르지 않는다, PUT 은
+    `Content-Length` 와 세션 머리로 흘려 보내고 3xx 는 따르지 않는다, 처분 키는 Python 과 같은
+    순서."""
+    ran(request, "collect::tests::rw", 9)
+
+
+@pytest.mark.slow
+def test_rw18_f50_the_rust_worker_collects_before_the_workspace_goes(request):
+    """RW18 (a)(b) · F50 — 잡이 끝나면 워크스페이스를 지우기 전에 모아 처분을 finish 에 싣고,
+    올리지 못한 묶음을 `ready` 로 위장하지 않는다, 스풀은 남긴다, `collect_on = "failure"` 의
+    성공 잡은 처분 없음, 상한을 넘긴 묶음은 수치만, 취소 · 시간초과는 `cancel_timeout_seconds`
+    예산."""
+    ran(request, "worker::tests::rw18_worker_", 4)

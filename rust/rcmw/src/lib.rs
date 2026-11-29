@@ -33,6 +33,7 @@ pub mod watchdog;
 pub mod worker;
 // M5u PR5 — 드레인 · git_ref · 산출물 · 호스트 사실 · 능력 보고
 pub mod drain;
+pub mod collect;
 pub mod git;
 pub mod host;
 pub mod probe;

@@ -14737,6 +14737,95 @@ MUTANTS = (
         tests=("worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",),
         runner="cargo",
     ),
+    # ── M5u PR5 — Rust 워커의 산출물 수집 (RW18 · F50) ──
+    Mutant(
+        # `collect_on = "failure"` 를 무시한다 — 초록 잡마다 무거운 묶음을 모아 24시간 든다
+        name="rs-artifacts-collected-on-green",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            '        self.collect_on != "failure" || state != "succeeded"'
+            " // mutcheck: rs-artifacts-collected-on-green\n"
+        ),
+        new="        let _ = state;\n        true\n",
+        tests=(
+            "worker::tests::rw18_worker_a_a_green_job_with_collect_on_failure_sends_no_disposition",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 폴더 접두 충돌을 보지 않는다 — 접는 파일 시스템에서 `A` 파일과 `a/` 폴더가 겹친다
+        name="rs-artifact-collision-missed",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            '            if a == b || b.starts_with(&format!("{a}/"))'
+            ' || a.starts_with(&format!("{b}/"))'
+            " { // mutcheck: rs-artifact-collision-missed\n"
+        ),
+        new="            if a == b {\n",
+        tests=("collect::tests::rw18_b_collisions_and_paths_are_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 마지막 조각을 링크를 따라 연다 — 걷기와 열기 사이에 바뀐 링크로 워크스페이스 밖을 읽는다
+        name="rs-artifact-open-follows-links",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "    let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(),"
+            " libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };"
+            " // mutcheck: rs-artifact-open-follows-links\n"
+        ),
+        new=(
+            "    let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(),"
+            " libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };\n"
+        ),
+        tests=("collect::tests::rw18_b_the_anchored_open_never_follows_a_link",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 걷는 동안 예산을 보지 않는다 — 큰 워크스페이스에서 취소된 잡의 수집이 끝없이 걷는다
+        name="rs-artifact-budget-ignored",
+        path="rust/rcmw/src/collect.rs",
+        old="            if clock() > deadline { // mutcheck: rs-artifact-budget-ignored\n",
+        new="            if clock() < 0.0 && deadline > 0.0 {\n",
+        tests=("collect::tests::rw18_b_limits_budget_and_conflicts_drop_the_whole_bundle",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 심볼릭 링크 · 하드 링크 여럿인 파일도 모은다 — 링크 너머(워크스페이스 밖)를 묶음에 담는다
+        name="rs-artifact-collects-a-link",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "                Ok(m) if m.is_file() && m.nlink() <= 1 => matched.push(rel),"
+            " // mutcheck: rs-artifact-collects-a-link\n"
+        ),
+        new="                Ok(_) => matched.push(rel),\n",
+        tests=("collect::tests::rw18_b_collect_skips_links_and_git_and_says_why",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 바이트 상한을 넘겨도 묶는다 — 서버가 받지 못할 크기의 업로드가 시작된다
+        name="rs-artifact-over-bytes-kept",
+        path="rust/rcmw/src/collect.rs",
+        old="        if seen > policy.max_bytes { // mutcheck: rs-artifact-over-bytes-kept\n",
+        new="        if seen < 0 {\n",
+        tests=("collect::tests::rw18_b_limits_budget_and_conflicts_drop_the_whole_bundle",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 취소 · 시간초과 잡도 평소 예산(60초)으로 모은다 — 멈춘 잡의 finish 가 그만큼 늦는다
+        name="rs-artifact-forced-budget-ignored",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let budget = forced.then_some(policy.cancel_timeout_seconds);"
+            " // mutcheck: rs-artifact-forced-budget-ignored\n"
+        ),
+        new="        let budget = (forced && false).then_some(policy.cancel_timeout_seconds);\n",
+        tests=(
+            "worker::tests::"
+            "rw18_worker_a_a_timed_out_or_cancelled_job_collects_within_the_cancel_budget",
+        ),
+        runner="cargo",
+    ),
 )
 
 

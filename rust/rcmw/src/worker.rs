@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::client::{ClientError, WorkerClient};
+use crate::collect;
 use crate::drain::{self, Drain};
 use crate::git;
 use crate::host::{self, Sampler};
@@ -1464,7 +1465,8 @@ impl Worker {
         self.log(&format!("lane {lane}: #{job_id} worker error: {PANIC_CLASS}"));
         // 여기서 또 panic 하면 부른 쪽(run_claimed)이 받아 잡을 heartbeat 에서 뺀다
         match lock(&o.ran).take() {
-            Some((result, started)) => self.ran_to_end(lane, spec, o, result, started),
+            // 러너는 이미 결과를 냈다 — 그 결과를 보낸다. 산출물은 없다(Python 안전망과 같다)
+            Some((result, started)) => self.ran_to_end(lane, spec, o, result, started, false),
             None => {
                 o.final_flush();
                 let gone = if o.launching.load(Ordering::SeqCst) { None } else { Some(true) };
@@ -1586,7 +1588,7 @@ impl Worker {
             Ok(result) => {
                 *lock(&o.ran) = Some((result.clone(), started));
                 self.fault("ran");
-                return self.ran_to_end(lane, spec, o, result, started);
+                return self.ran_to_end(lane, spec, o, result, started, true);
             }
             Err(f) => f,
         };
@@ -1684,19 +1686,23 @@ impl Worker {
             .map_err(|f| tree::Failure::Code { code: f.code, args: f.args, log: f.log })
     }
 
-    fn ran_to_end(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>, result: runner::RunResult, started: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn ran_to_end(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>, result: runner::RunResult, started: f64, collect: bool) {
         o.final_flush();
         let out = runner::result_outcome(&result, spec.timeout_seconds, self.stop_summary(o));
         let rc = result.rc.map_or(Value::Null, |r| Value::Int(i128::from(r)));
         let args = out.summary_args.clone();
-        // 산출물 수집 · 올리기는 PR5 — 이 판은 처분을 싣지 않는다(서버는 `unknown` 으로 읽는다)
+        // 워크스페이스를 지우기 전에 모으고, 큐에 finish 를 적기 전에 묶음을 큐에 둔다(M5e §5).
+        // 정책이 없거나 그 상태에서 모으지 않으면 처분을 싣지 않는다 — 그게 `unknown` 이다
+        let bundle = if collect { self.collect_artifacts(o.job_id, spec, &result) } else { None };
+        let artifacts = bundle.as_ref().map(collect::disposition);
         self.finish(
             o.job_id,
             out.outcome,
             rc,
             out.summary.clone(),
             o,
-            None,
+            artifacts,
             Some(result.finished),
             out.summary_code.map(str::to_string),
             args,
@@ -1704,6 +1710,42 @@ impl Worker {
         );
         self.log(&format!("lane {lane}: #{} {} in {}", o.job_id, out.outcome, fmt_seconds(self.mono() - started)));
         self.cleanup(spec, out.outcome != "succeeded");
+    }
+
+    /// 모아서 그 잡의 보고 큐에 둔다(Python `_collect_artifacts`). 올리기는 보고 큐에서 finish 바로
+    /// 앞 단계다(M5t-b 결정 275) — 재시작 뒤에도 같은 스풀을 올린다. 스풀은 지우지 않는다 — 전송
+    /// 결과가 불확실하면 다시 보내야 한다(시작할 때 나이로 쓸어 간다). 오류는 여기서 잡는다 — 산출물
+    /// 때문에 잡이 죽지 않는다
+    fn collect_artifacts(&self, job_id: u64, spec: &RunSpec, result: &runner::RunResult) -> Option<collect::CollectResult> {
+        let claimed = lock(&self.claims).get(&job_id).cloned()?;
+        let policy = collect::policy_from_claim(&claimed)?;
+        let state = collect::prospective_state(result.rc, result.cancelled, result.timed_out);
+        if !policy.collects_for(state) {
+            return None;
+        }
+        let staging = self.data().join("artifacts").join(collect::staging_name(job_id));
+        if let Err(e) = std::fs::create_dir_all(&staging) {
+            self.log(&format!("lane: #{job_id} artifacts: {}", runner::error_class(e.raw_os_error())));
+            return Some(collect::CollectResult::of(collect::FAILED, Some("upload_failed")));
+        }
+        // 취소 · 시간초과는 `cancel_timeout_seconds` 예산 안에서 모은다
+        let forced = result.cancelled || result.timed_out;
+        let budget = forced.then_some(policy.cancel_timeout_seconds); // mutcheck: rs-artifact-forced-budget-ignored
+        let mono = || self.mono();
+        let out = collect::collect(&spec.workspace, &policy, &staging, &mono, budget);
+        let Some(path) = out.bundle_path.clone().filter(|_| out.state == collect::READY) else { return Some(out) };
+        let sender = self.st().senders.get(&job_id).cloned();
+        let Some(sender) = sender else {
+            // 큐 없이는 올릴 길이 없다 — `ready` 로 위장하지 않는다(F50)
+            return Some(collect::CollectResult::of(collect::FAILED, Some("upload_failed")));
+        };
+        sender.ob.state().bundle = Some(json::object(vec![
+            ("path", Value::Str(path.to_string_lossy().into_owned())),
+            ("state", Value::Str("pending".into())),
+            ("sha256", Value::Null),
+        ]));
+        sender.ob.save();
+        Some(out)
     }
 
     fn cleanup(&self, spec: &RunSpec, failed: bool) {
@@ -4837,5 +4879,136 @@ mod tests {
         assert!(fin.contains(r#""summary": "git fetch failed, see the job log", "summary_code": "git_failed", "summary_args": {"op": "git fetch"}"#), "{fin}");
         assert!(!fin.contains(missing.to_str().unwrap()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ── M5u PR5: 산출물 (RW18 · F50) ──
+
+    fn artifact_claim(argv: &str, policy: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "source": {{"mode": "tree"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": {}, "env": {{}}, "env_passthrough": ["PATH"]}}, "#,
+                r#""artifacts": {}}}"#
+            ),
+            argv, policy
+        )
+    }
+
+    fn finish_artifacts(srv: &crate::http::testserver::Server) -> Option<Value> {
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().contains("/finish "))?;
+        let body = json::parse(std::str::from_utf8(&fin.body).unwrap()).unwrap();
+        body.get("artifacts").cloned()
+    }
+
+    fn bundles(data: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(data.join("artifacts")) else { return Vec::new() };
+        entries.flatten().map(|e| e.path().join("bundle.tar")).filter(|p| p.is_file()).collect()
+    }
+
+    #[test]
+    fn rw18_worker_a_the_bundle_is_collected_before_the_workspace_goes_and_never_reported_ready_unsent() {
+        // RW18 (a)(b) · F50 — 잡이 끝나면 워크스페이스를 지우기 전에 글롭에 맞는 파일을 묶음으로 모은다.
+        // finish 의 처분은 그 묶음의 수를 싣고, 올리지 못한 묶음을 `ready` 로 위장하지 않는다(올렸으면
+        // PUT 하나와 `ready`, 아니면 `failed` + `upload_failed`)
+        let script = r#"["/bin/sh", "-c", "mkdir -p out/sub && echo one > out/a.txt && echo two > out/sub/b.txt && ln -s a.txt out/link.txt && echo x > out/c.png"]"#;
+        let policy = r#"{"globs": ["out/**/*.txt"], "max_files": 10}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(script, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-a");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).expect("the finish has no artifacts disposition");
+        assert_eq!(d.get("file_count"), Some(&Value::Int(2)), "{}", json::dumps_sorted(&d));
+        assert_eq!(d.get("total_bytes"), Some(&Value::Int(8)));
+        assert_eq!(d.get("skipped_count"), Some(&Value::Int(1)), "the symlink was not skipped");
+        let puts = srv.requests().iter().filter(|r| r.request_line().starts_with("PUT /worker/jobs/1/artifacts")).count();
+        match d.get("state").and_then(Value::as_str) {
+            Some("ready") => assert_eq!(puts, 1, "ready without an upload"),
+            Some("failed") => assert_eq!(d.get("reason_code"), Some(&Value::Str("upload_failed".into()))),
+            other => panic!("state {other:?}"),
+        }
+        // 스풀은 지우지 않는다 — 다시 올릴 수 있어야 한다. 워크스페이스는 지웠다
+        let found = bundles(&data);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let listing = std::process::Command::new("tar").arg("-tf").arg(&found[0]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listing.stdout), "out/a.txt\nout/sub/b.txt\n");
+        assert!(!data.join("workspaces/1").exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw18_worker_a_a_green_job_with_collect_on_failure_sends_no_disposition() {
+        // RW18 (a) — `collect_on = "failure"` 면 성공한 잡은 모으지 않는다. 처분 키가 없으면 서버는
+        // `unknown` 으로 읽는다(빈 수집 `empty` 와 다르다)
+        let policy = r#"{"globs": ["*.txt"], "collect_on": "failure"}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt"]"#, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-green");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert_eq!(finish_artifacts(&srv), None);
+        assert!(bundles(&data).is_empty());
+        // 실패한 잡은 모은다
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt; exit 3"]"#, policy), gzip(&tar_bytes(&[])));
+        let data2 = tmp("rw18-red");
+        let (w, _logs) = worker_at(&srv.url(), &data2, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).expect("a failed job was not collected");
+        assert_eq!(d.get("file_count"), Some(&Value::Int(1)));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&data2);
+    }
+
+    #[test]
+    fn rw18_worker_b_a_bundle_over_its_limit_is_dropped_with_the_counts() {
+        // RW18 (b) — 상한을 넘긴 묶음은 통째로 버리고(`dropped` + `over_files`) 그 수치만 공개한다
+        let policy = r#"{"globs": ["*.txt"], "max_files": 1}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt; echo b > b.txt"]"#, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-limit");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).unwrap();
+        assert_eq!(
+            crate::client::dumps(&d),
+            r#"{"state": "dropped", "bundle_sha256": null, "file_count": 0, "total_bytes": 0, "skipped_count": 0, "reason_code": "over_files", "reason_args": {"limit": 1, "seen": 2}}"#
+        );
+        assert!(!srv.requests().iter().any(|r| r.request_line().starts_with("PUT ")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw18_worker_a_a_timed_out_or_cancelled_job_collects_within_the_cancel_budget() {
+        // RW18 (a) — 취소 · 시간초과 잡은 `cancel_timeout_seconds`(기본 5초) 예산 안에서 모은다. 걷는
+        // 동안 단조 시계가 그 예산을 넘기면 `dropped` + `timed_out`. 평범하게 끝난 잡은 `timeout_seconds`
+        let data = tmp("rw18-budget");
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let (w, _logs) = worker_with_clock(&srv.url(), &data, racing_clock(wall_now(), 3.0));
+        let claimed = json::parse(&artifact_claim(r#"["true"]"#, r#"{"globs": ["*.txt"]}"#)).unwrap();
+        lock(&w.claims).insert(1, claimed.clone());
+        let spec = w.spec_from_claim(&claimed).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::create_dir_all(&spec.workspace).unwrap();
+            std::fs::write(spec.workspace.join(name), b"x").unwrap();
+        }
+        let result = |timed_out: bool| runner::RunResult {
+            rc: if timed_out { None } else { Some(1) },
+            started: 0.0,
+            finished: 0.0,
+            cancelled: false,
+            timed_out,
+            lost: false,
+            term_sent_at: None,
+            kill_sent: false,
+            group_gone: None,
+        };
+        let forced = w.collect_artifacts(1, &spec, &result(true)).unwrap();
+        assert_eq!((forced.state, forced.reason_code), (collect::DROPPED, Some("timed_out")), "{forced:?}");
+        assert_eq!(forced.reason_args.as_ref().map(json::dumps_sorted).as_deref(), Some(r#"{"seconds": 5}"#));
+        let plain = w.collect_artifacts(1, &spec, &result(false)).unwrap();
+        assert_ne!(plain.state, collect::DROPPED, "{plain:?}");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
