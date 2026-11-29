@@ -83,7 +83,10 @@ one whose `direct_url.json` points at the primary checkout, never the `rcm` that
 database with a build other than the service's own (`rcm token …`, `rcm serve`, `rcm worker`
 whose effective `data_dir` is production: the production config, a **copy** of it, or
 `RCM_SERVER_DATA_DIR` — a different build migrates the database on open; `rcm gc --dry-run
---config` is allowed, it plans on a copy), and asks before a deploy. On any machine, with or
+--config` is allowed, it plans on a copy), refuses `rcm serve` on 8787 over a test config
+(`--port 8787`, `RCM_SERVER_PORT=8787`), and asks before a deploy. It reads options the way rcm's
+parser does: an abbreviation (`--conf`, `--data-d`) counts as the full option, and a repeated
+option counts by its last value. On any machine, with or
 without such an install, it also refuses `rcm serve`, `rcm worker` and `rcm token` when the
 effective `data_dir` holds an `rcm.sqlite3` older than the build that would open it (it reads the
 header's `user_version` and the build's `DB_VERSION` from files, without connecting): that open

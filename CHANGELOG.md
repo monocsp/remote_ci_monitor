@@ -13,7 +13,11 @@ of a key bumps that number and is listed here.
   (`--port 8787`, `--port=8787`, `RCM_SERVER_PORT=8787`) and a port the shell builds
   (`--port $P`). It reads an option the way rcm's parser does, so `--conf`, `--data-d` and
   `--por` are judged like `--config`, `--data-dir` and `--port`; an abbreviation that fits two
-  options counts as the guarded one. Other ports and other options pass as before.
+  options counts as the guarded one. A repeated option is read by its last value, as rcm uses
+  it, so `rcm token --config <test> --config <production> …` is refused, and an empty
+  `--config=` counts as no `--config`; when the values differ and the hook cannot tell which one
+  rcm takes, it refuses. Other ports and other options pass as before
+  ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
 
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
