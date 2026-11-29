@@ -39,6 +39,8 @@ import pytest
 
 import conftest
 import rust_tool
+import worker_golden as wg
+from remote_ci_monitor import worker_launch
 from request_recorder import RequestRecorder
 from tcp_relay import TcpRelay
 from test_e2e_worker import (
@@ -93,16 +95,47 @@ def _matrix_nodes() -> list[str]:
     return [n for n in _all_nodes() if n not in pending]
 
 
+#: 아래 골든 대조 시험(RW10)의 노드 — 시나리오마다 하나. `rust_pending.txt` 가 시나리오 하나를 뺄 수
+#: 있게 매개변수까지 쓴다
+GOLDEN_TEST = "test_rw10_the_rust_worker_matches_the_golden"
+GOLDEN_NODE = "tests/test_e2e_worker_impl_m5u.py::" + GOLDEN_TEST + "[{}]"
+
+
+def _golden_nodes() -> list[str]:
+    return [GOLDEN_NODE.format(s) for s in wg.SCENARIOS]
+
+
+def _golden_scenarios() -> list[str]:
+    """Rust 가 대조하는 골든 시나리오 — `rust_pending.txt` 가 뺀 것(PR5 몫)을 뺀 나머지 전부."""
+    pending = conftest.rust_pending()
+    return [s for s in wg.SCENARIOS if GOLDEN_NODE.format(s) not in pending]
+
+
 def test_rw26_the_pending_list_names_real_e2e_tests_with_a_reason():
     """RW26 — `rust_pending.txt` 의 노드는 다섯 파일의 실제 시험이고 까닭이 있다. 이름이 틀리면
     그 시험이 Rust 판에서 조용히 빠진 채 남는다."""
     pending = conftest.rust_pending()
     assert pending, "the list is empty — PR6 locks that, not PR4"
-    real = set(_all_nodes())
+    real = set(_all_nodes()) | set(_golden_nodes())
     assert sorted(set(pending) - real) == []
     assert [n for n, why in pending.items() if not why] == []
     assert sorted(conftest.RUST_KNOB_TESTS - real) == []
     assert conftest.RUST_KNOB_TESTS.isdisjoint(pending)
+
+
+#: `rust_pending.txt` 의 까닭이 될 수 있는 꼬리표 — 명세 §5 의 PR5 행(git_ref · 산출물 · 호스트
+#: 사실과 능력 보고 · 드레인)과 PR6 행(`RUST_REPLACED` 로 옮길 것). 자유 글은 받지 않는다 — 아무
+#: 시험이나 「나중에」 로 빼 둘 수 없게
+PENDING_TAGS = frozenset(
+    {"PR5:git_ref", "PR5:artifacts", "PR5:host", "PR5:drain", "PR6:rust_replaced"}
+)
+
+
+def test_rw26_a_pending_reason_is_one_of_the_pr5_pr6_tags():
+    """RW26 — `rust_pending.txt` 의 까닭은 정해진 꼬리표 하나뿐이다(PR5 · PR6 이 지울 일). 다른
+    글이면 빨갛다."""
+    pending = conftest.rust_pending()
+    assert {n: why for n, why in pending.items() if why not in PENDING_TAGS} == {}
 
 
 def test_rw26_the_pending_parser_skips_comments_and_keeps_the_reason():
@@ -782,3 +815,100 @@ def test_rw12_d_a_dripping_heartbeat_ends_at_the_socket_timeout_like_python(cros
         assert silent >= 14.0, silent
     finally:
         drip.close()
+
+
+# ── 골든 대조: 진짜 Rust 워커가 녹화기를 거쳐 낸 와이어를 커밋된 골든과(RW10) ─────────────────
+
+#: Rust 판 대조에서만 골든 쪽에서 빼는 자리 — PR5 가 지을 호스트 사실 · 능력 보고 · 표본이다.
+#: (라우트, 본문 키) → 꼬리표, 키가 None 이면 그 라우트의 줄 전부. Rust 가 그것을 보내기 시작하면
+#: 뺀 골든에 없는 줄이 생겨(`unexpected route` · `key shape not in the golden`) 빨갛다 — 그때 지운다
+GOLDEN_PENDING: dict[tuple[str, str | None], str] = {
+    ("POST /worker/capabilities", None): "PR5:host",
+    ("POST /worker/register", "host"): "PR5:host",
+    ("POST /worker/heartbeat", "host_sample"): "PR5:host",
+}
+#: 그 짝 — 순서 골든(`sequence.json`)의 세션 단계
+GOLDEN_PENDING_STEPS = {"capabilities": "PR5:host"}
+
+
+def pending_golden(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """골든 줄에서 `GOLDEN_PENDING` 의 라우트 · 본문 키를 뺀 것(나머지는 그대로 대조한다)."""
+    out = []
+    for line in lines:
+        r = wg.route(line)
+        if (r, None) in GOLDEN_PENDING:
+            continue
+        drop = {k for (route, k) in GOLDEN_PENDING if route == r and k is not None}
+        if drop:
+            line = {**line, "body_keys": [k for k in line["body_keys"] if k not in drop]}
+            if isinstance(line.get("body"), dict):
+                line["body"] = {k: v for k, v in line["body"].items() if k not in drop}
+        out.append(line)
+    return out
+
+
+def pending_sequence(seq: dict[str, Any] | None) -> dict[str, Any] | None:
+    if seq is None:
+        return None
+    sessions = [[s for s in steps if s not in GOLDEN_PENDING_STEPS] for steps in seq["sessions"]]
+    return {**seq, "sessions": sessions}
+
+
+def _settle_on_a_heartbeat(self: wg.GoldenStack, since: int = 0) -> None:
+    """`GoldenStack.settle` 의 Rust 판 — 능력 보고 · 표본(PR5:host)이 없으니 첫 heartbeat 까지."""
+
+    def seen() -> bool:
+        recs = self.recorder.snapshot()[since:]
+        return any(r["target"] == "/worker/heartbeat" and r["complete"] for r in recs)
+
+    wg._wait(seen, 30, "the first heartbeat")
+
+
+def test_rw10_rw26_the_golden_pending_rows_are_pr5_tags_and_change_only_their_keys():
+    """RW10 · RW26 — 골든에서 Rust 판만 빼는 자리는 PR5 꼬리표가 붙은 그 라우트 · 키뿐이다. 다른
+    라우트의 줄과 키는 그대로 남는다."""
+    assert set(GOLDEN_PENDING.values()) | set(GOLDEN_PENDING_STEPS.values()) <= PENDING_TAGS
+    for scenario in wg.SCENARIOS:
+        golden = wg.read_golden(scenario)
+        kept = pending_golden(golden)
+        assert [wg.route(x) for x in kept] == [
+            wg.route(x) for x in golden if wg.route(x) != "POST /worker/capabilities"
+        ]
+        for before, after in zip(
+            [x for x in golden if wg.route(x) != "POST /worker/capabilities"], kept, strict=True
+        ):
+            gone = set(before["body_keys"]) - set(after["body_keys"])
+            assert gone <= {"host", "host_sample"}, (scenario, gone)
+            assert {k: v for k, v in before.items() if k not in ("body", "body_keys")} == {
+                k: v for k, v in after.items() if k not in ("body", "body_keys")
+            }
+        seq = wg.read_sequence(scenario)
+        assert seq is not None
+        cut = pending_sequence(seq)
+        assert cut is not None and (cut["order"], cut["counts"]) == (seq["order"], seq["counts"])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scenario", _golden_scenarios())
+def test_rw10_the_rust_worker_matches_the_golden(scenario, tmp_path, request, monkeypatch):
+    """RW10 (Rust 대조, PR4) — 골든 시나리오를 진짜 Rust 워커(`rcm worker` → `rcmw run`, 같은 pid
+    의 실행 파일이 그 바이너리 — `WorkerProc.start`)로 돌리고 녹화기가 서버 앞에서 적은 요청을
+    `recording_problems(rec, allowed, impl="rust")` 로 대조한다: 버전(`rcmw --version`) · 한 연결에
+    요청 하나 · 줄(라우트 · 헤더 이름 · 키 순서 · 값) · 횟수 규칙 · 세션 순서 · 디스크. Rust 만
+    보내는 `worker_impl` 은 `allowed.json` 의 `rust_only_keys` 로 빠진다. 아직 못 하는 것은 둘로만
+    뺀다 — 시나리오째는 `rust_pending.txt`(산출물 · git_ref), 줄 안의 자리는 `GOLDEN_PENDING`
+    (호스트 사실 · 능력 보고 · 표본). 둘 다 PR5 꼬리표다."""
+    binary = rust_tool.release_binary(request)
+    monkeypatch.setenv(WORKER_IMPL_ENV, "rust")
+    monkeypatch.setenv(WORKER_BINARY_ENV, str(binary))
+    monkeypatch.setattr(wg.GoldenStack, "settle", _settle_on_a_heartbeat)
+    read_golden, read_sequence = wg.read_golden, wg.read_sequence
+    monkeypatch.setattr(wg, "read_golden", lambda name: pending_golden(read_golden(name)))
+    monkeypatch.setattr(wg, "read_sequence", lambda name: pending_sequence(read_sequence(name)))
+    rec = wg.run_scenario(scenario, tmp_path)
+    registers = [r for r in rec.records if r["target"] == "/worker/register"]
+    assert registers, rec.records
+    assert all(json.loads(r["body"]).get("worker_impl") == "rust" for r in registers), registers
+    version = worker_launch.binary_version(binary)
+    assert version is not None
+    assert wg.recording_problems(rec, wg.load_allowed(), impl="rust", version=version) == []

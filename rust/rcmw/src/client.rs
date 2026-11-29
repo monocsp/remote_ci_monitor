@@ -291,7 +291,7 @@ impl WorkerClient {
     /// 잡이 있으면 claim 응답, 없으면(204) None. 기한은 `timeout + wait + 5`(Python 과 같다)
     pub fn claim(&self, lane: u32, wait_seconds: u64, claim_seq: u64) -> Result<Option<Value>, ClientError> {
         let body = vec![
-            ("lane", Value::Int(i128::from(lane))),
+            ("lane", Value::Int(i128::from(lane))), // mutcheck: rs-golden-claim-key-order
             ("wait_seconds", Value::Int(i128::from(wait_seconds))),
             ("claim_seq", Value::Int(i128::from(claim_seq))),
         ];

@@ -13519,6 +13519,24 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(RW10 Rust 대조) — claim 본문의 키 순서가 Python 과 다르다. 진짜 Rust
+        # 워커를 녹화기 앞에 둔 골든 대조가 잡는다(cargo 시험은 claim 본문을 보지 않는다)
+        name="rs-golden-claim-key-order",
+        path="rust/rcmw/src/client.rs",
+        old=(
+            '            ("lane", Value::Int(i128::from(lane))),'
+            " // mutcheck: rs-golden-claim-key-order\n"
+            '            ("wait_seconds", Value::Int(i128::from(wait_seconds))),\n'
+        ),
+        new=(
+            '            ("wait_seconds", Value::Int(i128::from(wait_seconds))),\n'
+            '            ("lane", Value::Int(i128::from(lane))),\n'
+        ),
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[success]",
+        ),
+    ),
 )
 
 
