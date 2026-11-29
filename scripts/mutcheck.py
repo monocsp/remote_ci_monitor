@@ -13998,6 +13998,21 @@ MUTANTS = (
             "test_rw23_p6_g4_an_exec_that_fails_closes_the_fd_and_exits_one",
         ),
     ),
+    Mutant(
+        # M5u PR4 P6 L4 — 짝지은 auto 의 `--check` 가 서버를 고르지 못해 일찍 돌아갈 때 바이너리
+        # 행을 싣지 않는다: 그 길의 점검표에 시작이 거절할 바이너리가 보이지 않는다
+        name="m5u-early-check-drops-rcmw",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "                # mutcheck: m5u-early-check-drops-rcmw\n"
+            "                return _worker_check(cfg, None, identity_fail=how, binary=binary)\n"
+        ),
+        new="                return _worker_check(cfg, None, identity_fail=how)\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_p6_l4_the_early_check_return_keeps_the_rust_binary_row",
+        ),
+    ),
 )
 
 

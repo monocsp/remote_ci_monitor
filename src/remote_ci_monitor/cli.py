@@ -5121,11 +5121,16 @@ def cmd_worker(args: argparse.Namespace) -> int:
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
     if getattr(args, "check", False):
+        # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
+        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
+        rust = getattr(cfg, "implementation", "python") == "rust"
+        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
         if paired and cfg.wants_discovery:
             # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
             url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
             if url is None:
-                return _worker_check(cfg, None, identity_fail=how)
+                # mutcheck: m5u-early-check-drops-rcmw
+                return _worker_check(cfg, None, identity_fail=how, binary=binary)
             cfg.server = url
         # 자기 풀을 싣는다 — 등록 전에도 `/worker/spec` 이 이 풀로 걸러진다(M5t-c §4.5)
         client = WorkerClient(
@@ -5134,9 +5139,6 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pair_secret=cfg.pair_secret or None,
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
-        # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2)
-        rust = getattr(cfg, "implementation", "python") == "rust"
-        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
         return _worker_check(cfg, client, binary=binary)
     if getattr(cfg, "implementation", "python") == "rust":
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
