@@ -507,12 +507,12 @@ def _reads_as(word: str, names: tuple[str, ...], subcommand: str | None) -> bool
     return any(name in names for name in pool if name.startswith(word))
 
 
-def _option_values(
+def _option_hits(
     argv: list[str], names: tuple[str, ...], subcommand: str | None = None
-) -> list[str]:
-    """`--x v` · `--x=v` 꼴의 값을 모두, 적힌 차례로. 줄인 옵션(`--conf v`)도 읽는다
-    (`_reads_as`)."""
-    values: list[str] = []
+) -> list[tuple[str, str]]:
+    """`--x v` · `--x=v` 꼴을 (옵션 낱말, 값)으로 모두, 적힌 차례로. 줄인 옵션(`--conf v`)도
+    읽는다(`_reads_as`)."""
+    hits: list[tuple[str, str]] = []
     for index, token in enumerate(argv):
         if not token.startswith("-"):
             continue
@@ -520,18 +520,60 @@ def _option_values(
         if not _reads_as(word, names, subcommand):
             continue
         if equals:
-            values.append(value)
+            hits.append((word, value))
         elif index + 1 < len(argv):
-            values.append(argv[index + 1])
-    return values
+            hits.append((word, argv[index + 1]))
+    return hits
+
+
+def _option_values(
+    argv: list[str], names: tuple[str, ...], subcommand: str | None = None
+) -> list[str]:
+    """`--x v` · `--x=v` 꼴의 값을 모두, 적힌 차례로."""
+    return [value for _, value in _option_hits(argv, names, subcommand)]
+
+
+class UnsureOption(Exception):
+    """되풀이한 옵션에서 rcm 이 어느 값을 쓰는지 훅이 모른다 — 부르는 쪽(`_bash_verdict`)이
+    한 줄 이유로 막는다(fail closed)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _surely_reads_as(word: str, names: tuple[str, ...], subcommand: str | None) -> bool:
+    """rcm 이 `word` 를 틀림없이 `names` 의 옵션으로 읽나. 글자가 같거나, 파서의 목록에서 그
+    앞부분이 맞는 옵션이 하나뿐이고 그것이 `names` 에 있을 때다. 두 옵션 이상의 앞부분(`--d`)
+    이거나 파서를 못 읽었으면 모른다."""
+    if word in names:
+        return True
+    options = _parser_options(subcommand) if subcommand else None
+    if options is None:
+        return False
+    matches = [name for name in options if name.startswith(word)]
+    return len(matches) == 1 and matches[0] in names
 
 
 def _option_value(
     argv: list[str], names: tuple[str, ...], subcommand: str | None = None
 ) -> str | None:
-    """첫 값. rcm 은 마지막 값을 쓰지만 이 함수를 부르는 규칙은 PR 전처럼 첫 값을 본다."""
-    values = _option_values(argv, names, subcommand)
-    return values[0] if values else None
+    """rcm 이 쓰는 값. argparse 는 같은 옵션을 되풀이하면 마지막 값을 쓴다(`--conf a
+    --config=b` 면 b). 값이 갈리는데 그 가운데 rcm 이 그 옵션으로 읽는지 확실하지 않은 낱말
+    (`_surely_reads_as`)이 있으면 어느 값이 이기는지 모르니 `UnsureOption` 을 낸다."""
+    hits = _option_hits(argv, names, subcommand)
+    if not hits:
+        return None
+    if len({value for _, value in hits}) > 1 and not all(
+        _surely_reads_as(word, names, subcommand) for word, _ in hits
+    ):
+        shown = " ".join(f"{word} {value}" for word, value in hits)
+        raise UnsureOption(
+            f"`rcm {subcommand}` here repeats an option with different values ({shown}), and "
+            "the hook cannot tell which one rcm uses, so it may be production's; write the "
+            f"option once, in full. See {DOCS}."
+        )
+    return hits[-1][1]
 
 
 def _git_target(argv: list[str], cwd: Path) -> tuple[str | None, Path]:
@@ -605,7 +647,10 @@ def _bash_verdict(
                 local_config = (cwd / "rcm.toml").exists()
             continue
         env = _env_of(segment, session)
-        verdict = _segment_verdict(argv, cwd, prod, local_config, env=env)
+        try:
+            verdict = _segment_verdict(argv, cwd, prod, local_config, env=env)
+        except UnsureOption as unsure:
+            verdict = Verdict("deny", unsure.reason)
         if verdict is not None:
             return verdict
     return None
@@ -846,13 +891,14 @@ def _effective_data_dir(
     CLI 는 적용한다 — `data_dir = ""` 은 현재 디렉터리다. `worker` 는 `[server]` 를 읽지 않으니
     그 env 는 건너뛴다(`load_worker_config` 는 `RCM_WORKER_TOKEN` 만 본다)."""
     data = _option_value(argv, ("--data", "--data-dir"), subcommand)
-    if data is not None:
-        return _as_path(data, cwd)
+    if data is not None:  # 빈 `--data-dir ""` 도 값이다 — CLI 는 작업 폴더를 연다
+        return _norm(cwd) if data == "" else _as_path(data, cwd)
     if subcommand != "worker":
         data = env.get("RCM_SERVER_DATA_DIR")
         if data is not None:
             return _norm(cwd) if data == "" else _as_path(data, cwd)
-    config = _option_value(argv, ("--config", "-c"), subcommand)
+    # 빈 `--config=` 는 CLI 에게 `--config` 가 없는 것이다(`find_server_config` 의 `if explicit`)
+    config = _option_value(argv, ("--config", "-c"), subcommand) or None
     if config is None:
         config = env.get("RCM_CONFIG") or None  # CLI 도 빈 `RCM_CONFIG=` 는 무시한다
     if config is not None:
@@ -961,7 +1007,7 @@ def _server_verdict(
     """운영 데이터 디렉터리를 쓰는 서버·워커를 막는다 — `--data` 로든, 운영 설정으로든, 설정
     **사본**(`data_dir` 만 운영)이나 `RCM_SERVER_DATA_DIR` 로든. 유효 `data_dir` 은
     `_effective_data_dir` 이 CLI 와 같은 순서로 정한다."""
-    config = _option_value(argv, ("--config", "-c"), subcommand)
+    config = _option_value(argv, ("--config", "-c"), subcommand) or None
     data = _option_value(argv, ("--data", "--data-dir"), subcommand)
     if data is not None and inside(_as_path(data, cwd), prod.data_dir):
         return Verdict(

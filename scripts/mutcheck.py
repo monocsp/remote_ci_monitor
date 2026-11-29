@@ -12197,6 +12197,17 @@ MUTANTS = (
             "tests/test_guard_production.py::test_gp4_a_port_the_shell_builds_is_denied_with_one_line",
         ),
     ),
+    Mutant(
+        # 되풀이한 옵션을 첫 값으로 읽는다 — rcm(argparse)은 마지막 값을 쓰니 시험 설정 뒤에
+        # 적은 운영 설정이 지나간다(GP5)
+        name="guard-production-repeated-option-first-value",
+        path="tools/guard_production.py",
+        old="    return hits[-1][1]\n",
+        new="    return hits[0][1]\n",
+        tests=(
+            "tests/test_guard_production.py::test_gp5_a_repeated_option_is_read_by_its_last_value",
+        ),
+    ),
 )
 
 

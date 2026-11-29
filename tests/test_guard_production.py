@@ -980,3 +980,27 @@ def test_gp5_without_the_parser_a_repeated_abbreviation_is_denied(monkeypatch, t
     assert bash(same, local_config=True, environ={}) is None
     exact = f"rcm serve --config {CONFIG}/server.toml --config {test_config}"
     assert bash(exact, local_config=True, environ={}) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # 셸도 같은 이름의 `VAR=value` 를 되풀이하면 마지막 것을 넘긴다
+        ("RCM_CONFIG={test} RCM_CONFIG=" + f"{CONFIG}/server.toml rcm token list", True),
+        ("RCM_CONFIG=" + f"{CONFIG}/server.toml RCM_CONFIG={{test}} rcm token list", False),
+        ("RCM_SERVER_DATA_DIR={tmp}/d env RCM_SERVER_DATA_DIR=" + f"{DATA} rcm token list", True),
+        ("RCM_SERVER_DATA_DIR=" + f"{DATA} RCM_SERVER_DATA_DIR={{tmp}}/d rcm token list", False),
+        # 포트는 적힌 8787 이 이기지 않아도 막는다(P2-1, `tools/live_proc.py` 와 같다)
+        ("rcm serve --config {test} --port 8790 --port 8787", True),
+        ("rcm serve --config {test} --por 8790 --port=8787", True),
+        ("rcm serve --config {test} --port 8787 --port 8790", True),
+        ("RCM_SERVER_PORT=8787 RCM_SERVER_PORT=8790 rcm serve --config {test}", False),
+    ],
+)
+def test_gp5_a_repeated_variable_and_port_are_judged_as_before(
+    command, denied, test_config, tmp_path
+):
+    """환경 변수와 포트는 PR 전에도 되풀이에 속지 않았다 — 그대로인지 잠근다(빨강 없음)."""
+    command = command.format(test=test_config, tmp=tmp_path)
+    verdict = bash(command, local_config=True, environ={})
+    assert (verdict is not None and verdict.decision == "deny") is denied, (command, verdict)
