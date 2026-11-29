@@ -13690,6 +13690,19 @@ MUTANTS = (
         tests=("worker::tests::rw4_p3r1_7_a_negative_job_id_never_enters_running",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #4 — 링크 거르기가 다시 링크 이름 그대로를 본다(Python 3.11 의 꼴):
+        # `a -> d1/d2/d3` 뒤의 `a/../../../x` 가 거르기에서는 안쪽이라 지나간다. 3.14 는 거절한다
+        name="rs-tar-link-checked-by-raw-name",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "        let normalized = normpath(&m.linkname);"
+            " // mutcheck: rs-tar-link-checked-by-raw-name"
+        ),
+        new="        let normalized = m.linkname.clone();",
+        tests=("tar::tests::rw16_the_tar_filter_vector",),
+        runner="cargo",
+    ),
 )
 
 

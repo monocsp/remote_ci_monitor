@@ -717,8 +717,19 @@ fn from_io(e: io::Error) -> Rejected {
     }
 }
 
-/// data 필터의 판정(Python `tarfile._get_filtered_attrs(for_data=True)`). 통과하면 (이름, 모드)
-fn filtered(m: &Member, dest: &Path) -> Result<(Vec<u8>, Option<u32>), Rejected> {
+/// 거르기를 지난 멤버
+#[derive(Debug)]
+struct Passed {
+    name: Vec<u8>,
+    mode: Option<u32>,
+    /// 하드 링크가 가리키는 파일 — 거르기가 dest 안인지 본 바로 그 경로(realpath)다
+    link_source: Option<PathBuf>,
+}
+
+/// data 필터의 판정(Python 3.14 `tarfile._get_filtered_attrs(for_data=True)`). 링크는 만들 때 쓰는
+/// 이름(normpath)으로 본다 — 3.11 처럼 이름 그대로를 보면 `a -> d1/d2/d3` 뒤의 `a/../../../x` 가
+/// 거르기에서는 안쪽(dest/x), 만들 때는 바깥(dest/../../x)이다(P3 1라운드 #4)
+fn filtered(m: &Member, dest: &Path) -> Result<Passed, Rejected> {
     let mut name = m.name.clone();
     while name.first() == Some(&b'/') {
         name.remove(0);
@@ -743,21 +754,31 @@ fn filtered(m: &Member, dest: &Path) -> Result<(Vec<u8>, Option<u32>), Rejected>
         if m.linkname.starts_with(b"/") {
             return Err(reject("absolute_link", m, format!("AbsoluteLinkError: {} is a link to an absolute path", m.name_text())));
         }
+        let normalized = normpath(&m.linkname); // mutcheck: rs-tar-link-checked-by-raw-name
         let base = if m.is_sym() {
-            let dir = match name.iter().rposition(|b| *b == b'/') {
-                Some(i) => &name[..i],
+            // 링크는 끝 `/` 를 지운 이름에 만들어진다 — 그 디렉터리가 상대 경로의 기준이다(3.14
+            // `os.path.dirname(name.rstrip('/'))`). 끝 `/` 를 둔 채 잡으면 한 단계 깊게 본다
+            let mut bare = &name[..];
+            while bare.ends_with(b"/") {
+                bare = &bare[..bare.len() - 1];
+            }
+            let dir = match bare.iter().rposition(|b| *b == b'/') {
+                Some(i) => &bare[..i],
                 None => &b""[..],
             };
             join(dest, dir)
         } else {
             dest.to_path_buf()
         };
-        let target = realpath(&join(&base, &m.linkname)).map_err(io_rej)?;
+        let target = realpath(&join(&base, &normalized)).map_err(io_rej)?;
         if !within(&target, dest) {
             return Err(reject("link_outside", m, format!("LinkOutsideDestinationError: {} would link to {}, which is outside the destination", m.name_text(), target.display())));
         }
+        if m.is_lnk() {
+            return Ok(Passed { name, mode, link_source: Some(target) });
+        }
     }
-    Ok((name, mode))
+    Ok(Passed { name, mode, link_source: None })
 }
 
 fn set_mtime(path: &Path, mtime: f64) {
@@ -798,8 +819,9 @@ fn make_parents(target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn extract_one(src: &mut TarStream, m: &Member, name: &[u8], mode: Option<u32>, dest: &Path) -> io::Result<()> {
-    let mut trimmed = name.to_vec();
+fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) -> io::Result<()> {
+    let mode = passed.mode;
+    let mut trimmed = passed.name.clone();
     while trimmed.ends_with(b"/") {
         trimmed.pop();
     }
@@ -822,10 +844,14 @@ fn extract_one(src: &mut TarStream, m: &Member, name: &[u8], mode: Option<u32>, 
         return Ok(());
     }
     if m.is_lnk() {
-        let source = join(dest, &normpath(&m.linkname));
-        if fs::hard_link(&source, &target).is_err() {
+        // 거르기가 본 경로 그대로 — 링크를 다 따라간 파일이라 하드 링크는 심볼릭 링크 자체가 아니라
+        // 그 파일에 걸린다(Python `os.link` 의 follow_symlinks=True 와 같다). 복사 대체 길도 같다
+        let Some(source) = passed.link_source.as_deref().filter(|s| within(s, dest)) else {
+            return Err(io::Error::from_raw_os_error(libc::EXDEV));
+        };
+        if fs::hard_link(source, &target).is_err() {
             // Python 은 앞 멤버를 다시 푼다 — 같은 내용이니 그 파일을 복사한다
-            let mut from = fs::File::open(&source)?;
+            let mut from = fs::File::open(source)?;
             let mut to = fs::File::create(&target)?;
             io::copy(&mut from, &mut to)?;
         }
@@ -862,12 +888,12 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
     let mut count = 0;
     while let Some(m) = stream.next().map_err(from_io)? {
         count += 1;
-        let (name, mode) = filtered(&m, &dest)?;
+        let passed = filtered(&m, &dest)?;
         if m.kind == b'S' {
             return Err(Rejected { kind: "unreadable", member: Some(m.name_text()), log: "GNU sparse members are not supported".into() });
         }
         // Python 의 OSError 에는 tarinfo 가 없다 — 멤버 이름을 싣지 않는다
-        extract_one(&mut stream, &m, &name, mode, &dest).map_err(from_io)?;
+        extract_one(&mut stream, &m, &passed, &dest).map_err(from_io)?;
     }
     Ok(count)
 }
