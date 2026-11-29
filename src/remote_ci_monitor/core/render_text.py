@@ -565,6 +565,8 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
         return f"need {check}"
     if code == "report_missing":
         return "no report"
+    if code == "other_pool":  # 그 머신의 풀이 받지 않는 프리셋 — 보고를 기다리는 것이 아니다
+        return "other pool"
     if code == "report_stale":
         return "stale report"
     if code == "fingerprint_unknown":

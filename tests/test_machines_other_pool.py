@@ -121,3 +121,12 @@ def test_op1_op4_the_summary_does_not_count_other_pool_as_no_report():
     verdicts["b"] = {"state": "eligible", "code": "ok", "detail": {}}
     verdicts["c"] = {"state": "unknown", "code": "report_missing", "detail": {}}
     assert presets_summary(verdicts) == "2/24 ok · 21 other pool · 1 no report"
+
+
+def test_op1_a_report_that_judged_the_other_pools_preset_keeps_its_verdict(srv):
+    # spec 을 거르기 전의 워커는 모든 프리셋을 보고했다 — 그 판정은 그대로 둔다. `/api/status` 의
+    # `eligible_count` 와 doctor 의 any-capable 힌트(TD20)가 그 값을 읽는다
+    gen = srv.generation("build-02", pool="mac2")
+    status, body = srv.report("build-02", gen)  # 설정의 프리셋 전부
+    assert status == 200, body
+    assert srv.machines()["build-02"]["presets"]["ok"]["code"] == "ok"
