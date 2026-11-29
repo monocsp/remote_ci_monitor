@@ -780,7 +780,9 @@ fn start_reader(mut reader: io::PipeReader, stop: Arc<AtomicBool>, job_id: i64) 
         let _ = tx.send(None);
     });
     if spawned.is_err() {
-        // 스레드를 못 띄우면 EOF 로 본다 — 펌프는 프로세스 끝까지 점검만 한다
+        // 스레드를 못 띄우면 곧바로 EOF 다. 읽는 끝은 못 띄운 클로저와 함께 닫혀, 잡의 다음 쓰기는
+        // EPIPE(기본 처분이면 SIGPIPE 로 죽음)다. 펌프는 한 번 점검하고 `grace_seconds + 5` 초까지 끝나기를
+        // 기다린 뒤 그룹을 SIGKILL 한다(Python 은 스레드 시작의 RuntimeError 로 `_abandon` 한 뒤 올린다)
         let (tx2, rx2) = mpsc::channel();
         let _ = tx2.send(None);
         return rx2;
