@@ -1906,19 +1906,23 @@ impl Worker {
         }
     }
 
+    /// 시작할 때 `WORKSPACE_KEEP_DAYS` 넘은 워크스페이스 · 잡 폴더 · 묶음 스풀을 지운다(Python
+    /// `_sweep_workspaces`). 나이는 워커의 주입 시계로 잰다 — 바로 다음의 `sweep_sessions` 와 같은
+    /// 시계다(P6-1 G4). mtime 은 링크를 따라 읽고(`entry.stat()`), 지우는 것은 진짜 폴더뿐이다 — Python
+    /// 의 `shutil.rmtree(ignore_errors=True)` 는 파일과 링크에서 실패하고 넘어간다
     fn sweep_workspaces(&self) {
-        let cutoff = SystemTime::now() - Duration::from_secs(WORKSPACE_KEEP_DAYS * 86_400);
+        let cutoff = self.epoch() - (WORKSPACE_KEEP_DAYS * 86_400) as f64; // mutcheck: rs-sweep-on-the-real-clock
+        let epoch_of = |t: SystemTime| match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs_f64(),
+            Err(e) => -e.duration().as_secs_f64(),
+        };
         for base in ["workspaces", "jobs", "artifacts"] {
             let Ok(entries) = std::fs::read_dir(self.data().join(base)) else { continue };
             for entry in entries.flatten() {
-                let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff);
-                if old {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        let _ = std::fs::remove_dir_all(&p);
-                    } else {
-                        let _ = std::fs::remove_file(&p);
-                    }
+                let p = entry.path();
+                let old = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| epoch_of(t) < cutoff);
+                if old && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    let _ = std::fs::remove_dir_all(&p);
                 }
             }
         }

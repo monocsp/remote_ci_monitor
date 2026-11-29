@@ -726,6 +726,14 @@ def test_p6_g3_a_refused_bundle_put_finishes_with_upload_failed(request):
 
 
 @pytest.mark.slow
+def test_p6_g4_the_start_sweep_ages_by_the_worker_clock(request):
+    """P6-1 G4 — cargo `worker::tests::p6_g4_`: 시작 청소는 워커의 주입 시계로 7일을 재 오래된
+    폴더만 지우고, 6일 된 폴더 · 파일 · 링크는 둔다(Python `_sweep_workspaces` 의 rmtree 는
+    폴더가 아닌 것에서 실패하고 넘어간다)."""
+    ran(request, "worker::tests::p6_g4_", 1)
+
+
+@pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·
