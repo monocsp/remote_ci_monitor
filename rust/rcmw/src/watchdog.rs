@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn rl26_rw5_c_a_sleep_counts_by_the_wall_clock_and_a_wall_step_back_by_the_monotonic() {
+    fn rl26_rl27_b_rw5_c_a_sleep_counts_by_the_wall_clock_and_a_wall_step_back_by_the_monotonic() {
         let jobs = [job(true, Some(300))];
         let ok = Some((1000.0, 50.0));
         // 잠들었다 깼다: 단조는 거의 그대로, 벽은 G 넘게

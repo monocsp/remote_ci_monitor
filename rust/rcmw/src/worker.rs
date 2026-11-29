@@ -1010,7 +1010,7 @@ impl Worker {
                         st.running.insert(id as u64, lane);
                     }
                 }
-                st.open_claims.remove(&claim_seq);
+                st.open_claims.remove(&claim_seq); // mutcheck: rs-lost-claim-never-settled
             }
             let claimed = match got {
                 Ok(c) => {
@@ -2029,7 +2029,7 @@ mod tests {
     }
 
     #[test]
-    fn rw11_the_register_rows_of_the_refused_vector() {
+    fn rw11_rl24_the_register_rows_of_the_refused_vector() {
         let rows = vector_rows();
         assert!(rows.len() >= 8, "{}", rows.len());
         for row in rows {
@@ -2518,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn rw15_rl10_the_w4_table_stops_only_what_it_must() {
+    fn rw15_rl10_rl35_the_w4_table_stops_only_what_it_must() {
         let data = tmp("w4");
         let (w, logs) = worker_at("http://127.0.0.1:9", &data, true);
         let plain = observed(&w, 1, false);
@@ -2565,7 +2565,7 @@ mod tests {
     }
 
     #[test]
-    fn rw15_rl21_the_heartbeat_answer_closes_jobs_through_the_w4_table() {
+    fn rw15_rl21_rl35_the_heartbeat_answer_closes_jobs_through_the_w4_table() {
         let srv = start(|_, _| Some(answer(200, r#"{"closed_jobs": [{"id": 2, "state": "cancelled"}, {"id": "x", "state": "lost"}]}"#)));
         let data = tmp("hbclosed");
         let (w, _) = worker_at(&srv.url(), &data, true);
@@ -2971,7 +2971,7 @@ mod tests {
     }
 
     #[test]
-    fn rw1_m5tb_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session() {
+    fn rw1_m5tb_rl45_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session() {
         // RW1 · m5tb step 9 — 「모름」 잡을 다시 봐서 그룹이 사라졌다고 확인하면 D 의 세션 id 로 좁은 확인
         // finish(lost · worker_replaced · group_gone)를 보낸다
         let srv = start(|_, _| Some(answer(200, "{}")));
@@ -3130,6 +3130,53 @@ mod tests {
         let first = seen.iter().position(|s| s.1).expect("job 1 never ran");
         let early: Vec<&(u64, bool)> = seen[..first].iter().filter(|s| s.0 >= 1).collect();
         assert!(early.is_empty(), "the claim was settled while job 1 was not running: {seen:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rl9_a_claim_whose_answer_is_lost_is_settled_and_the_next_heartbeat_has_no_job() {
+        // RL9 (워커 몫) — 서버가 claim 을 확정했는데 답이 잘려 잃었다. 워커는 그 잡을 모르고 띄우지
+        // 않는다. 그 claim 이 워커에서 끝난(오류) 뒤 찍은 heartbeat 은 `claims_settled` ≥ 그 claim 의
+        // 번호이고 `jobs` 에 그 잡이 없다 — 서버가 그것으로 잡을 닫는다(결정 339-a)
+        let claims = Arc::new(AtomicI64::new(0));
+        let beat_done = Arc::new(AtomicBool::new(false));
+        let (c2, b2) = (claims.clone(), beat_done.clone());
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            Some(match path_of(req).as_str() {
+                "/worker/claim" => {
+                    if c2.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // 확정한 claim 의 답이 중간에 끊긴다
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 80\r\n\r\n{\"job\"".to_vec()
+                    } else {
+                        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                        while !b2.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        answer(200, &claim_answer("[]", ""))
+                    }
+                }
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("rl9");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let lane = {
+            let w = Arc::clone(&w);
+            std::thread::spawn(move || w.lane_loop(1))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while claims.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(claims.load(Ordering::SeqCst), 2, "the lane never asked again after the lost answer");
+        assert!(w.heartbeat_once());
+        beat_done.store(true, Ordering::SeqCst);
+        lane.join().unwrap();
+        let reqs = srv.requests();
+        let hb = reqs.iter().find(|r| path_of(r) == "/worker/heartbeat").expect("no heartbeat");
+        let body = String::from_utf8(hb.body.clone()).unwrap();
+        // 잃은 claim 1 은 끝났다(claim 2 가 열려 있어 끝난 것은 1 까지) — 잡은 없다
+        assert!(body.ends_with(r#""jobs": [], "seq": 1, "claims_settled": 1}"#), "{body}");
         let _ = std::fs::remove_dir_all(&data);
     }
 

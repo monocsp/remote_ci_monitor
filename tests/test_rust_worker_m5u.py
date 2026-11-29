@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,41 @@ import rust_tool
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def pr4_cargo_rl_rows(workplan: str) -> list[int]:
+    """명세 §7.4 RL 대응표에서 Rust 칸이 cargo 로 시작하고 PR 칸이 PR4 인 행의 번호. 「e2e + cargo」
+    행은 Python 이름(`test_rl3_…`)이 붙은 e2e 를 Rust 매트릭스가 다시 돌아 그 이름으로 추적된다."""
+    section = workplan.split("### 7.4 ", 1)[1].split("### 7.5 ", 1)[0]
+    rows = []
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 4 and re.fullmatch(r"RL\d+", cells[0]):
+            if cells[2].startswith("cargo") and "PR4" in cells[3]:
+                rows.append(int(cells[0][2:]))
+    return rows
+
+
+def cargo_test_names(root: Path) -> list[str]:
+    """`rust/rcmw/src/*.rs` 의 `#[test]` 함수 이름(소스를 읽어서 — cargo 를 부르지 않는다)."""
+    names = []
+    for path in sorted((root / "rust" / "rcmw" / "src").glob("*.rs")):
+        names += re.findall(r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*fn ([a-z0-9_]+)\(", path.read_text())
+    return names
+
+
+def rl_rows_without_a_cargo_test(root: Path) -> list[int]:
+    rows = pr4_cargo_rl_rows((root / "docs" / "m5u-workplan.md").read_text(encoding="utf-8"))
+    names = cargo_test_names(root)
+    return [n for n in rows if not any(re.search(rf"(?:^|_)rl{n}_", name) for name in names)]
+
+
+def test_rw27_every_pr4_cargo_rl_row_has_a_cargo_test_named_after_it():
+    """RW27 — §7.4 의 RL 대응표에서 PR4 의 cargo 행마다 이름에 그 RL ID(`rl12_…`)가 든 cargo 시험이
+    있다. 이름이 없으면 그 행을 덮는 시험을 찾을 수 없다(시나리오 추적은 cargo 를 읽지 않는다)."""
+    rows = pr4_cargo_rl_rows((ROOT / "docs" / "m5u-workplan.md").read_text(encoding="utf-8"))
+    assert len(rows) >= 25, rows
+    assert rl_rows_without_a_cargo_test(ROOT) == []
 
 
 def ran(request, prefix: str, expected: int) -> None:
@@ -82,7 +118,7 @@ def test_rw35_the_rust_worker_registers_with_worker_impl_rust(request):
     """RW35 (보내는 쪽, PR4) — Rust 워커의 등록 본문 끝에 `"worker_impl": "rust"`, 등록
     `version` 은 `rcmw --version`. 서버가 읽고 보이는 쪽은 PR7 이다."""
     ran(request, "worker::tests::rw35_", 1)
-    ran(request, "client::tests::rw10_register_", 1)
+    ran(request, "client::tests::rw10_rl47_register_", 1)
 
 
 @pytest.mark.slow

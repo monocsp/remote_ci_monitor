@@ -955,7 +955,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw11_rl16_the_steps_go_phase_log_finish_with_offsets() {
+    fn rw11_rl16_rl36_the_steps_go_phase_log_finish_with_offsets() {
         let srv = start(|_, n| {
             Some(match n {
                 0 => answer(200, "{}"),
@@ -995,7 +995,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw11_rl16_log_gap_resends_from_the_expected_offset() {
+    fn rw11_rl16_rl37_log_gap_resends_from_the_expected_offset() {
         let srv = start(|_, _| Some(answer(409, r#"{"error": "gap", "code": "log_gap", "expected_offset": 3}"#)));
         let p = fake();
         let s = sender(&srv.url(), p, None);
@@ -1063,7 +1063,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw11_the_refused_vector_step_rows_match_python() {
+    fn rw11_rl4_rl11_rl24_rl39_the_refused_vector_step_rows_match_python() {
         // RW11 — 같은 표(벡터 `refused`)를 Python 과 Rust 가 먹는다: 진행 여부 · 부른 것 · 멈춤 ·
         // 끝남 · 로그 멈춤 · acked · 로그 줄. 401 · 403 · 411 · 502 · 2xx 인데 JSON 이 아님(502)을 포함한다
         let rows = refused_rows("step");
@@ -1145,7 +1145,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_a_dead_queue_unknown_to_the_server_is_dropped_not_reregistered() {
+    fn rw14_rl39_b_a_dead_queue_unknown_to_the_server_is_dropped_not_reregistered() {
         let srv = start(|_, _| Some(answer(409, r#"{"error": "unknown session", "code": "not_registered"}"#)));
         let p = fake();
         let dead = Dead { session_id: "d".repeat(32), confirmed: true };
@@ -1163,7 +1163,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_rl46_the_finish_goes_first_after_300s_of_5xx() {
+    fn rw14_rl40_rl46_the_finish_goes_first_after_300s_of_5xx() {
         let srv = start(|_, _| Some(answer(503, r#"{"error": "log store down"}"#)));
         let p = fake();
         let s = sender(&srv.url(), p.clone(), None);
@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_a_connection_failure_keeps_the_order() {
+    fn rw14_rl40_a_connection_failure_keeps_the_order() {
         let port = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
@@ -1290,6 +1290,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rw14_rl19_a_a_running_job_never_gives_up_on_5xx() {
+        // RL19 (a) — 잡이 도는 동안에는 횟수로 포기하지 않는다. 로그가 5xx 를 이백 번 받아도 그 항목은
+        // 남고(멈춤 · 버림 0), 벽시계가 하루를 넘겨도 끝나지 않은 잡에는 24시간 창이 없다
+        let srv = start(|_, _| Some(answer(503, r#"{"error": "server log is full", "code": "log_write_failed"}"#)));
+        let p = fake();
+        let s = sender(&srv.url(), p.clone(), None);
+        s.ob.append(b"still running\n");
+        *lock(&p.mono) += LOG_FLUSH_SECONDS; // 도는 잡의 로그는 모아 두었다가 이만큼 뒤에 간다
+        for _ in 0..200 {
+            assert_eq!(s.next_step(), Some(Step::Log));
+            assert!(!s.attempt(Step::Log));
+        }
+        *lock(&p.wall) += RETRANSMIT_SECONDS + 3600.0;
+        let st = s.ob.state();
+        assert!(!st.log_stopped && !st.done && st.acked == 0, "a running job gave its log up");
+        drop(st);
+        assert_eq!(s.next_step(), Some(Step::Log));
+        assert!(!s.halt.is_set());
+        assert_eq!(srv.requests().len(), 200);
+        let logs = lock(&p.logs).clone();
+        assert_eq!(logs.iter().filter(|l| l.ends_with("— dropped")).count(), 0, "{logs:?}");
+    }
+
+    #[test]
     fn rw27_local_error_is_never_set_so_the_unexpected_twins_stay_n_a() {
         // §7.5 의 n/a 일곱(rs-unexpected-* · rs-*-local-error-* · rs-safety-net-drops-the-result)의
         // 까닭이 코드에서 참인지 본다: Rust 의 한 단계는 ClientError 나 못 읽는 스풀로만 실패하고
@@ -1361,7 +1385,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it() {
+    fn rw14_d_rl19_b_a_phase_unsent_for_24h_lets_the_finish_go_without_it() {
         // RW14 (d) — 연결 실패뿐이라(5xx 아님) 300초 규칙은 걸리지 않고, 24시간 창이 끝이다
         let p = fake();
         let s = sender(&refusing_url(), p.clone(), None);
@@ -1377,7 +1401,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_d_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread() {
+    fn rw14_d_rl19_b_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread() {
         // RW14 (d) — finish 마저 24시간 안에 못 보냈으면 큐 항목을 버리고 스레드가 끝난다
         let srv = down();
         let p = fake();
@@ -1421,7 +1445,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw14_rw15_a_fenced_dead_queue_does_not_fence_this_process() {
+    fn rw14_rw15_rl39_a_a_fenced_dead_queue_does_not_fence_this_process() {
         // RW14 · RW15 — D 의 세션이 펜싱됐다는 답은 D 의 큐만 멈춘다. 이 프로세스(W5)는 그대로다
         let srv = start(|_, _| Some(answer(409, r#"{"error": "x", "code": "session_fenced"}"#)));
         let p = fake();
@@ -1446,7 +1470,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s() {
+    fn rw9_a_rw14_rl20_b_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s() {
         // RW9 (a) · RW14 — 못 읽는 스풀을 빈 조각으로 보내지 않는다(로그 요청 0). 로컬 오류도 응답으로
         // 세고, 300초 뒤에는 로그를 두고 finish 를 먼저 보낸다
         let srv = start(|_, _| Some(answer(200, "{}")));

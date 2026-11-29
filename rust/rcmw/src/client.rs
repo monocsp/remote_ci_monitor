@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn rw10_register_sends_pythons_keys_then_worker_impl() {
+    fn rw10_rl47_register_sends_pythons_keys_then_worker_impl() {
         let srv = start(|_, _| Some(answer(200, r#"{"name": "build-02", "heartbeat_seconds": 5}"#)));
         let c = WorkerClient::new(&srv.url(), "tok-123").unwrap();
         let out = c

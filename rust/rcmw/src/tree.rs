@@ -94,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn rw16_b_a_short_body_is_unreachable_a_404_is_a_download_failure() {
+    fn rw16_b_rl23_a_short_body_is_unreachable_a_404_is_a_download_failure() {
         let srv = start(|_, n| {
             Some(match n {
                 0 => b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_vec(),

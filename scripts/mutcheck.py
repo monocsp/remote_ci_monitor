@@ -12594,7 +12594,9 @@ MUTANTS = (
             " // mutcheck: rs-closed-jobs-ignored"
         ),
         new='        let _ = out.get("closed_jobs");',
-        tests=("worker::tests::rw15_rl21_the_heartbeat_answer_closes_jobs_through_the_w4_table",),
+        tests=(
+            "worker::tests::rw15_rl21_rl35_the_heartbeat_answer_closes_jobs_through_the_w4_table",
+        ),
         runner="cargo",
     ),
     Mutant(
@@ -12607,7 +12609,7 @@ MUTANTS = (
             " // mutcheck: rs-job-closed-kills-running"
         ),
         new='        } else if state == "lost" {',
-        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        tests=("worker::tests::rw15_rl10_rl35_the_w4_table_stops_only_what_it_must",),
         runner="cargo",
     ),
     Mutant(
@@ -12620,7 +12622,7 @@ MUTANTS = (
             " // mutcheck: rs-closed-by-server-cancels"
         ),
         new="            let _ = &self.closed_stop;",
-        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        tests=("worker::tests::rw15_rl10_rl35_the_w4_table_stops_only_what_it_must",),
         runner="cargo",
     ),
     Mutant(
@@ -12658,7 +12660,7 @@ MUTANTS = (
             "        age >= FINISH_HOLD_SECONDS && f.last_5xx // mutcheck: rs-finish-waits-forever"
         ),
         new="        false",
-        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        tests=("sender::tests::rw14_rl40_rl46_the_finish_goes_first_after_300s_of_5xx",),
         runner="cargo",
     ),
     Mutant(
@@ -12668,7 +12670,7 @@ MUTANTS = (
         path="rust/rcmw/src/sender.rs",
         old=("            self.say_left_behind(); // mutcheck: rs-left-behind-unsaid"),
         new="            let _ = ();",
-        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        tests=("sender::tests::rw14_rl40_rl46_the_finish_goes_first_after_300s_of_5xx",),
         runner="cargo",
     ),
     Mutant(
@@ -12684,7 +12686,7 @@ MUTANTS = (
         new="                            Some(_) => s.acked += piece.len() as u64,",
         tests=(
             "sender::tests::rw3_a_resumed_queue_asks_for_the_offset_first",
-            "sender::tests::rw11_rl16_the_steps_go_phase_log_finish_with_offsets",
+            "sender::tests::rw11_rl16_rl36_the_steps_go_phase_log_finish_with_offsets",
         ),
         runner="cargo",
     ),
@@ -12711,7 +12713,7 @@ MUTANTS = (
             " // mutcheck: rs-log-gap-not-followed"
         ),
         new="                let _ = (expected, &mut s);",
-        tests=("sender::tests::rw11_rl16_log_gap_resends_from_the_expected_offset",),
+        tests=("sender::tests::rw11_rl16_rl37_log_gap_resends_from_the_expected_offset",),
         runner="cargo",
     ),
     Mutant(
@@ -12736,7 +12738,7 @@ MUTANTS = (
             " // mutcheck: rs-local-answer-kept-on-connection-failure"
         ),
         new="        f.answered = true;",
-        tests=("sender::tests::rw14_a_connection_failure_keeps_the_order",),
+        tests=("sender::tests::rw14_rl40_a_connection_failure_keeps_the_order",),
         runner="cargo",
     ),
     Mutant(
@@ -12791,7 +12793,7 @@ MUTANTS = (
         ),
         new="    let wgap = { let _ = ok_wall; now.1 - ok_mono };",
         tests=(
-            "watchdog::tests::rl26_rw5_c_a_sleep_counts_by_the_wall_clock_and_a_wall_step_back_by_the_monotonic",
+            "watchdog::tests::rl26_rl27_b_rw5_c_a_sleep_counts_by_the_wall_clock_and_a_wall_step_back_by_the_monotonic",
         ),
         runner="cargo",
     ),
@@ -12864,7 +12866,7 @@ MUTANTS = (
             "        if !log_stopped && pending > 0 {\n            parts.push("
             '"the log".to_string());'
         ),
-        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        tests=("sender::tests::rw14_rl40_rl46_the_finish_goes_first_after_300s_of_5xx",),
         runner="cargo",
     ),
     Mutant(
@@ -12876,7 +12878,7 @@ MUTANTS = (
             "        age >= FINISH_HOLD_SECONDS && f.last_5xx // mutcheck: rs-finish-waits-forever"
         ),
         new="        age >= FINISH_HOLD_SECONDS",
-        tests=("sender::tests::rw14_a_connection_failure_keeps_the_order",),
+        tests=("sender::tests::rw14_rl40_a_connection_failure_keeps_the_order",),
         runner="cargo",
     ),
     Mutant(
@@ -12902,7 +12904,7 @@ MUTANTS = (
             "{ // mutcheck: rs-job-closed-kills-running"
         ),
         new='        } else if state == "lost" && self.irreversible {',
-        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        tests=("worker::tests::rw15_rl10_rl35_the_w4_table_stops_only_what_it_must",),
         runner="cargo",
     ),
     Mutant(
@@ -12949,7 +12951,7 @@ MUTANTS = (
         path="rust/rcmw/src/worker.rs",
         old=("            if FINISH_RECORDED.contains(&state) && s.ob.state().finish.is_some() {"),
         new="            if false {",
-        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        tests=("worker::tests::rw15_rl10_rl35_the_w4_table_stops_only_what_it_must",),
         runner="cargo",
     ),
     Mutant(
@@ -12976,7 +12978,7 @@ MUTANTS = (
         new="        let phase = false && phase;",
         tests=(
             "sender::tests::rw14_rl46_a_phase_stuck_on_5xx_lets_the_finish_go_first_after_300s",
-            "sender::tests::rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it",
+            "sender::tests::rw14_d_rl19_b_a_phase_unsent_for_24h_lets_the_finish_go_without_it",
         ),
         runner="cargo",
     ),
@@ -12987,7 +12989,9 @@ MUTANTS = (
         path="rust/rcmw/src/sender.rs",
         old=("        if age >= RETRANSMIT_SECONDS {\n            if !f.abandon_said {"),
         new="        if false {\n            if !f.abandon_said {",
-        tests=("sender::tests::rw14_d_a_phase_unsent_for_24h_lets_the_finish_go_without_it",),
+        tests=(
+            "sender::tests::rw14_d_rl19_b_a_phase_unsent_for_24h_lets_the_finish_go_without_it",
+        ),
         runner="cargo",
     ),
     Mutant(
@@ -13001,7 +13005,7 @@ MUTANTS = (
         ),
         new="            if false {",
         tests=(
-            "sender::tests::rw14_d_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread",
+            "sender::tests::rw14_d_rl19_b_a_finish_still_refused_24h_after_the_end_is_dropped_by_the_thread",
         ),
         runner="cargo",
     ),
@@ -13049,7 +13053,7 @@ MUTANTS = (
             ") {\n                self.dead_fenced.store(true, Ordering::SeqCst);\n"
             "            }"
         ),
-        tests=("sender::tests::rw14_rw15_a_fenced_dead_queue_does_not_fence_this_process",),
+        tests=("sender::tests::rw14_rw15_rl39_a_a_fenced_dead_queue_does_not_fence_this_process",),
         runner="cargo",
     ),
     Mutant(
@@ -13063,7 +13067,7 @@ MUTANTS = (
         ),
         new="                let piece = piece.unwrap_or_default();",
         tests=(
-            "sender::tests::rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
+            "sender::tests::rw9_a_rw14_rl20_b_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
         ),
         runner="cargo",
     ),
@@ -13077,7 +13081,7 @@ MUTANTS = (
         ),
         new="        if false && f.spool_unreadable {",
         tests=(
-            "sender::tests::rw9_a_rw14_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
+            "sender::tests::rw9_a_rw14_rl20_b_an_unreadable_spool_is_not_sent_and_the_finish_goes_first_after_300s",
         ),
         runner="cargo",
     ),
@@ -13308,7 +13312,7 @@ MUTANTS = (
             " extra) {"
         ),
         tests=(
-            "worker::tests::rw1_m5tb_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session",
+            "worker::tests::rw1_m5tb_rl45_a_recheck_that_confirms_the_group_gone_sends_the_narrow_finish_for_the_dead_session",
         ),
         runner="cargo",
     ),
@@ -13547,7 +13551,7 @@ MUTANTS = (
             " // mutcheck: rs-dead-403-drops-the-queue"
         ),
         new="        if self.dead.is_some() && e.status == 401 {",
-        tests=("sender::tests::rw11_the_refused_vector_step_rows_match_python",),
+        tests=("sender::tests::rw11_rl4_rl11_rl24_rl39_the_refused_vector_step_rows_match_python",),
         runner="cargo",
     ),
     Mutant(
@@ -13559,6 +13563,25 @@ MUTANTS = (
         new="            if false && ran.is_err() {",
         tests=(
             "sender::tests::rw14_a_panic_in_the_sender_thread_ends_it_and_keeps_the_result_on_disk",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(RL9) — 답을 잃은 claim 을 끝난 것으로 세지 않는다: heartbeat 의
+        # `claims_settled` 가 오르지 않아 서버가 그 잡을 G 까지 못 닫는다(결정 339-a)
+        name="rs-lost-claim-never-settled",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                st.open_claims.remove(&claim_seq);"
+            " // mutcheck: rs-lost-claim-never-settled"
+        ),
+        new=(
+            "                if got.is_ok() {\n"
+            "                    st.open_claims.remove(&claim_seq);\n"
+            "                }"
+        ),
+        tests=(
+            "worker::tests::rl9_a_claim_whose_answer_is_lost_is_settled_and_the_next_heartbeat_has_no_job",
         ),
         runner="cargo",
     ),
