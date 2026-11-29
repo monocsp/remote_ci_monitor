@@ -9,8 +9,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
+import io
+import ipaddress
 import json
 import os
 import secrets
@@ -18,15 +21,19 @@ import socket
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from remote_ci_monitor import __version__
+from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core.model import (
     EXIT_CODE_BY_STATE,
     EXIT_UNKNOWN,
@@ -76,6 +83,590 @@ class ClientError(Exception):
         self.status = status
         self.message = message
         self.body = body or {}
+        #: 짝지은 머신만: 이 거절(401 · 403 · 409)의 `pair_reject_mac` 이 이 요청의 nonce 와 보낸
+        #: 본문으로 검증됐나(M5t-c 340 · 342). 짝짓지 않았거나 그 밖의 답이면 None
+        self.reject_verified: bool | None = None
+
+
+# ── 짝지은 머신의 관문 (M5t-c §4.2 · §4.3, PR3) ──────────────────────────────
+#
+# 설정에 `pair_secret` 이 있는 머신은 F19 의 여섯 자리 모두에서 서버를 「확인됨」으로 본 뒤에만
+# 토큰을 싣는다. 확인은 `POST /pair/hello` 의 MAC 하나뿐이다(J1). 토큰 요청은 리디렉트를 따르지
+# 않고(309) 요청마다 새 nonce 를 싣는다 — 거절(401 · 403 · 409)의 `pair_reject_mac` 을 그 nonce 와
+# 보낸 본문의 sha256 으로 검증한다(340 · 342). 값(토큰 · `pair_secret` · K · nonce)은 찍지 않는다.
+
+#: hello 하나의 연결 · 보내기 · 읽기 전체 시한(§4.3 「믿지 못할 답 읽기」)
+PAIR_HELLO_DEADLINE_SECONDS = 10.0
+#: setup 교환 응답의 시한(PR4 가 쓴다)
+PAIR_EXCHANGE_DEADLINE_SECONDS = 30.0
+#: hello · 교환 응답 본문의 상한 — 4097번째 바이트가 오면 멈춘다
+PAIR_RESPONSE_MAX_BYTES = 4096
+#: 토큰 요청의 오류 본문을 읽는 상한(F62) — 서버의 `MAX_JSON_BODY` 와 같다
+CLIENT_ERROR_BODY_MAX = 65536
+#: 확인된 뒤에도 마지막 J1 에서 이만큼 지나면 다음 토큰 요청 앞에 hello(J14, 341)
+PAIR_REHELLO_SECONDS = 600.0
+#: 이름 URL 의 주소를 다시 푸는 간격과 한 번 푸는 시한(J14)
+PAIR_RESOLVE_RECHECK_SECONDS = 30.0
+PAIR_RESOLVE_DEADLINE_SECONDS = 5.0
+#: hello 물러섬 5 → 10 → 20 → 40 → 60초(J2~J5), J1 이 5초로 되돌린다
+PAIR_HELLO_BACKOFF_START = 5.0
+PAIR_HELLO_BACKOFF_MAX = 60.0
+#: 짝지은 머신의 요청 헤더(340)
+NONCE_HEADER = "X-RCM-Pair-Nonce"
+
+
+class BoundedRead(Exception):
+    """믿지 못할 답을 다 읽지 못했다. `why`: `no_answer`(시한 · 끊김) · `too_big` · `shape`."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+def _sock_of(obj: Any) -> Any:
+    """응답(또는 `HTTPError`) 밑의 소켓 — 남은 시간으로 시한을 다시 건다. 못 찾으면 None."""
+    for _ in range(4):
+        fp = getattr(obj, "fp", None)
+        sock = getattr(getattr(fp, "raw", None), "_sock", None)
+        if sock is not None:
+            return sock
+        if fp is None:
+            return None
+        obj = fp
+    return None
+
+
+def read_bounded_json(
+    resp: Any, cap: int, deadline: float, *, clock: Callable[[], float] = time.monotonic
+) -> Any:
+    """인증되기 전의 답을 읽는다(§4.3 「믿지 못할 답 읽기」, V2-1). `deadline` 은 `clock` 의 절대
+    시각이다. 조각으로 읽으며 소켓 시한을 남은 시간으로 다시 건다 — urllib 의 시한은 소켓 조작마다라
+    조금씩 흘리는 서버를 막지 못한다. `cap` 을 넘는 바이트(`cap + 1` 번째)가 오면 멈춘다. UTF-8 ·
+    JSON · 깊이 초과의 예외 전부는 「모양 틀림」이다(M8 — `RecursionError` 는 `ValueError` 가
+    아니다)."""
+    buf = bytearray()
+    reader = getattr(resp, "read1", None) or resp.read
+    while True:
+        left = deadline - clock()
+        if left <= 0:
+            raise BoundedRead("no_answer")
+        sock = _sock_of(resp)
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.settimeout(left)
+        try:
+            chunk = reader(min(65536, cap + 1 - len(buf)))  # mutcheck: hello-body-unbounded
+        except (TimeoutError, OSError, http.client.HTTPException, ValueError):
+            raise BoundedRead("no_answer") from None
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > cap:
+            raise BoundedRead("too_big")
+    try:
+        return json.loads(bytes(buf).decode("utf-8"))
+    except (ValueError, RecursionError):  # mutcheck: hello-recursion-not-caught
+        raise BoundedRead("shape") from None
+
+
+class _DeadlineIO(socket.SocketIO):
+    """소켓 읽기마다 남은 시간을 시한으로 다시 건다 — 응답 머리를 한 줄씩 흘리는 서버도 전체
+    기한을 넘기지 못한다(§4.3 「믿지 못할 답 읽기」, P6 G3). urllib 의 시한은 소켓 조작마다라
+    머리 단계를 막지 못한다."""
+
+    def __init__(self, sock: Any, end: float, clock: Callable[[], float]):
+        super().__init__(sock, "rb")
+        self._end, self._clock = end, clock
+
+    def readinto(self, b: Any) -> int | None:
+        left = self._end - self._clock()
+        if left <= 0:
+            raise TimeoutError("the hello deadline passed")
+        self._sock.settimeout(left)
+        return super().readinto(b)
+
+
+class _DeadlineSocket:
+    """연결한 소켓을 감싼다 — 보내기와 `makefile`(http.client 가 응답을 읽는 파일)이 전체 기한
+    안에서만 일한다. 그 밖은 원래 소켓 그대로다."""
+
+    def __init__(self, sock: Any, end: float, clock: Callable[[], float]):
+        self._sock, self._end, self._clock = sock, end, clock
+
+    def _left(self) -> float:
+        left = self._end - self._clock()
+        if left <= 0:
+            raise TimeoutError("the hello deadline passed")
+        return left
+
+    def sendall(self, data: Any, *args: Any) -> None:
+        self._sock.settimeout(self._left())  # 3.5 뒤로 sendall 의 시한은 전체에 걸린다
+        self._sock.sendall(data, *args)
+
+    def makefile(self, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if mode != "rb":
+            return self._sock.makefile(mode, *args, **kwargs)
+        raw = _DeadlineIO(self._sock, self._end, self._clock)
+        self._sock._io_refs += 1  # `socket.makefile` 과 같게 — 연결을 닫아도 응답은 읽힌다
+        return io.BufferedReader(raw)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
+def _deadline_connection(base: type, end: float, clock: Callable[[], float]) -> Any:
+    """`base`(HTTP · HTTPS 연결) 위에 전체 기한을 거는 연결 만들기. 연결도 남은 시간 안에서다."""
+
+    def make(host: str, **kw: Any) -> Any:
+        conn = base(host, **kw)
+        connect = conn.connect
+
+        def deadline_connect() -> None:
+            conn.timeout = max(0.05, end - clock())
+            connect()
+            conn.sock = _DeadlineSocket(conn.sock, end, clock)
+
+        conn.connect = deadline_connect
+        return conn
+
+    return make
+
+
+class _DeadlineHTTP(urllib.request.HTTPHandler):
+    def __init__(self, end: float, clock: Callable[[], float]):
+        super().__init__()
+        self._end, self._clock = end, clock
+
+    def http_open(self, req: Any) -> Any:
+        conn = _deadline_connection(http.client.HTTPConnection, self._end, self._clock)
+        return self.do_open(conn, req)
+
+
+class _DeadlineHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, end: float, clock: Callable[[], float]):
+        super().__init__()
+        self._end, self._clock = end, clock
+
+    def https_open(self, req: Any) -> Any:
+        conn = _deadline_connection(http.client.HTTPSConnection, self._end, self._clock)
+        return self.do_open(conn, req, context=self._context)
+
+
+def _hello_opener(end: float, clock: Callable[[], float]) -> urllib.request.OpenerDirector:
+    """hello 하나의 오프너 — 리디렉트를 따르지 않고(309) 연결 · 보내기 · 머리 · 본문 모두 `end`
+    (`clock` 의 절대 시각) 안에서다."""
+    return urllib.request.build_opener(
+        _NoRedirect, _DeadlineHTTP(end, clock), _DeadlineHTTPS(end, clock)
+    )
+
+
+@dataclass(frozen=True)
+class Hello:
+    """hello 하나의 판정. `verdict` 는 `core.pairing.classify_hello` 의 이름이다 — 화면 · JSON ·
+    로그에 그대로 내보내지 않는다(§4.3). `status` 0 은 답이 없었다는 뜻이다."""
+
+    verdict: str
+    status: int
+    dialed: str
+    challenge: str | None = None
+
+
+def _base_url(server: str) -> str:
+    url = server if "://" in server else "http://" + server
+    return url.rstrip("/")
+
+
+def redact_userinfo(url: str) -> str:
+    """`scheme://user:pass@host…` 의 사용자 정보를 `***` 로 지운다 — 로그 · 경고 키 · 상태 파일에
+    싣는 주소(P6 G5). 사용자 정보가 없으면 그대로다."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    host_part, slash, path = rest.partition("/")
+    if "@" not in host_part:
+        return url
+    return f"{scheme}{sep}***@{host_part.rsplit('@', 1)[1]}{slash}{path}"
+
+
+def pair_hello(
+    server: str,
+    pair_id: str,
+    k: bytes,
+    *,
+    deadline_seconds: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Hello:
+    """`POST /pair/hello` 하나(익명 — 토큰 · nonce 헤더를 싣지 않는다). 리디렉트를 따르지 않는다
+    (309 — 3xx 는 「그 밖의 응답」). 답은 `read_bounded_json` 의 한도로 읽는다."""
+    url = _base_url(server)
+    dialed = cpair.canonical_dialed(url)
+    if dialed is None:
+        # 정규형이 없다(사용자 정보 · 틀린 포트 · 모르는 스킴) — J5. 그 주소는 문장 · 경고 키 ·
+        # 상태 파일에 실리므로 사용자 정보를 지운다(P6 G5)
+        return Hello("other", 0, redact_userinfo(url))  # mutcheck: hello-dialed-keeps-userinfo
+    nonce = secrets.token_hex(32)  # mutcheck: pair-hello-nonce-reused
+    body = json.dumps({"v": 1, "pair_id": pair_id, "nonce": nonce, "dialed": dialed}).encode()
+    headers = {
+        "User-Agent": f"rcm/{__version__}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Content-Length": str(len(body)),
+    }
+    req = urllib.request.Request(url + "/pair/hello", data=body, method="POST", headers=headers)
+    end = clock() + (PAIR_HELLO_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds)
+    try:
+        # 연결 · 보내기 · 머리 · 본문 모두 한 전체 기한 안에서다(P6 G3) — urllib 의 시한은 소켓
+        # 조작마다라, 머리 줄을 흘리는 서버가 hello 를 몇 분 붙잡고 `ensure()` 의 잠금 뒤에
+        # heartbeat · 레인이 섰다
+        opener = _hello_opener(end, clock)  # mutcheck: hello-deadline-skips-headers
+        resp: Any = opener.open(req, timeout=max(0.05, end - clock()))
+        status = int(resp.status)
+    except urllib.error.HTTPError as e:
+        resp, status = e, int(e.code)
+    except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        return Hello("unavailable", 0, dialed)
+    try:
+        try:
+            doc = read_bounded_json(resp, PAIR_RESPONSE_MAX_BYTES, end, clock=clock)
+        except BoundedRead as b:
+            if b.why == "no_answer":
+                return Hello("unavailable", 0 if status == 200 else status, dialed)
+            doc = None
+    finally:
+        with contextlib.suppress(Exception):
+            resp.close()
+    verdict = cpair.classify_hello(status, doc, k, pair_id, nonce, dialed)
+    challenge = doc.get("challenge") if verdict == "ok" and isinstance(doc, dict) else None
+    return Hello(verdict, status, dialed, challenge)
+
+
+def hello_sentence(h: Hello) -> str:
+    """J2 · J3 · J4 · J5 의 로그 문장(§4.3 「워커 로그 문장」). 값은 싣지 않고 주소는 `dialed`."""
+    d = h.dialed
+    if h.verdict == "mismatch":
+        return (
+            f"server at {d} could not prove it is the coordinator this worker was paired with —"
+            " another machine may hold this address, or the coordinator's pair.key was reset"
+            " (then pair again: rcm pair --worker on the coordinator, then rcm setup --role worker"
+            " --pair); not sending the token, retrying"
+        )
+    if h.verdict == "refused_address":
+        return (
+            f"the coordinator does not answer to {d} — use the URL rcm pair printed, or set"
+            " public_url on the coordinator; not sending the token, retrying"
+        )
+    what = str(h.status) if h.status else "no answer"
+    return f"cannot verify the server at {d} yet ({what}) — not sending the token, retrying"
+
+
+#: 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때의 꼬리(V1-4 — 2 는 fail-open)
+PAIR_AFTER_SEND = "the job (or window) stays on the server; the result is unknown here"
+#: 짝지은 클라이언트의 401 칸(§4.3 「짝지은 클라이언트」)
+PAIR_TOKEN_REJECTED = "the coordinator rejected this token (revoked or replaced) — pair again"
+PAIR_401_UNPROVED = "the server answered 401 without proof from the coordinator"
+
+
+def client_hello_sentence(h: Hello, *, role: str = "client", tail: str = "nothing was sent") -> str:
+    """짝지은 클라이언트의 J2 · J3 문장(§4.3 「짝지은 클라이언트」) — 워커 문장과 같은 뜻이다.
+    끝은 아무것도 보내기 전이면 「nothing was sent」, 무엇인가 한 뒤면 `PAIR_AFTER_SEND` 다.
+    `rcm doctor` 도 이 문장을 쓴다(토큰을 보내지 않고 다시 시도하지도 않는다) — `role` 이 다시
+    짝짓는 명령을 고른다."""
+    d = h.dialed
+    if h.verdict == "mismatch":
+        return (
+            f"server at {d} could not prove it is the coordinator this machine was paired with —"
+            " another machine may hold this address, or the coordinator's pair.key was reset"
+            f" (then pair again: rcm pair --{role} on the coordinator, then rcm setup --role {role}"
+            f" --pair); {tail}"
+        )
+    if h.verdict == "refused_address":
+        return (
+            f"the coordinator does not answer to {d} — use the URL rcm pair printed, or set"
+            f" public_url on the coordinator; {tail}"
+        )
+    what = str(h.status) if h.status else "no answer"
+    return f"cannot verify the server at {d} ({what}) — {tail}"
+
+
+def pair_stops_wait(e: BaseException) -> str | None:
+    """기다리는 명령(`rcm wait` · `rcm run` 의 기다림 · `rcm top --watch`)이 무엇인가 한 뒤 받은
+    J2 · J3 이면 종료 3 의 문장, 아니면 None(J4 · J5 는 오늘의 재연결 · 기다림이다, V1-4)."""
+    if isinstance(e, PairUnverified) and e.hello.verdict in ("mismatch", "refused_address"):
+        return client_hello_sentence(e.hello, tail=PAIR_AFTER_SEND)
+    return None
+
+
+class PairUnverified(ClientError):
+    """짝지은 머신이 서버를 확인하지 못해 토큰 요청을 보내지 않았다(J2~J5). 상태 0 이다 — 부르는
+    쪽의 「못 닿음」 길(재시도)로 간다. 토큰은 나가지 않았다."""
+
+    def __init__(self, hello: Hello):
+        super().__init__(0, hello_sentence(hello))
+        self.hello = hello
+        #: 이 클라이언트가 앞서 토큰 요청 하나를 끝냈나(V1-4 — 「무엇인가 한 뒤」면 3). 짝지은
+        #: 클라이언트(`Client._auth`)가 단다
+        self.after_send = False
+
+
+class PairElsewhere(ClientError):
+    """관문이 확인한 서버가 아닌 곳으로 가는 토큰 요청(P3 2라운드 HIGH 1). 관문의 J1 은 그 서버
+    하나에 대한 것이다 — 다른 서버로는 hello 도 토큰도 보내지 않는다. 상태 0(「못 닿음」 길)."""
+
+    def __init__(self, dialed: str, url: str):
+        super().__init__(
+            0,
+            f"the pairing check is for {redact_userinfo(dialed)}, not {redact_userinfo(url)}"
+            " — not sending the token",
+        )
+
+
+class PairClosed(ClientError):
+    """끝내는 중(J6 · J7 · J9) — 이 프로세스는 더 토큰을 보내지 않는다(R19)."""
+
+    def __init__(self, why: str):
+        super().__init__(0, f"stopping: {why} — not sending the token")
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _resolve_addresses(host: str) -> set[str]:
+    """이름 URL 의 주소 집합 — `PAIR_RESOLVE_DEADLINE_SECONDS` 까지만 기다린다(J14). 넘기거나
+    실패하면 `OSError` — 부르는 쪽은 이전 집합을 그대로 둔다."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["v"] = {str(ai[4][0]) for ai in socket.getaddrinfo(host, None)}
+        except OSError as e:
+            box["e"] = e
+
+    th = threading.Thread(target=run, name="rcm-pair-resolve", daemon=True)
+    th.start()
+    th.join(PAIR_RESOLVE_DEADLINE_SECONDS)
+    if "v" not in box:
+        raise OSError(f"cannot resolve {host}")
+    return box["v"]
+
+
+class PairGate:
+    """짝지은 머신의 신원 관문 하나(§4.3). `Client` · `WorkerClient` · 따라가기가 토큰을 싣기 전에
+    `ensure()` 를 부른다. 「확인됨」은 마지막 J1 에서 `PAIR_REHELLO_SECONDS` 안이고 이름 URL 의 주소
+    집합이 그때와 같을 때다(J14). 확인되지 않았으면 hello 를 하고, 앞선 hello 가 실패했으면 hello
+    물러섬(5 → 60초)이 지날 때까지 hello 없이 거절한다. `clock` 은 단조 시계다(시험이 민다)."""
+
+    def __init__(
+        self,
+        server: str,
+        pair_secret: str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        hello_fn: Callable[..., Hello] | None = None,
+        resolve: Callable[[str], Iterable[str]] | None = None,
+        recheck_wait: Callable[[float], Any] | None = None,
+    ):
+        parsed = cpair.parse_pair_secret(pair_secret)
+        if parsed is None:
+            raise ValueError("pair_secret is malformed")
+        self.pair_id, self._k = parsed
+        self.server = _base_url(server)
+        self.clock = clock
+        self._hello_fn = hello_fn or pair_hello
+        self._resolve = resolve or _resolve_addresses
+        self._lock = threading.Lock()
+        self._hello_lock = threading.Lock()
+        self._verified_at: float | None = None
+        self._addresses: frozenset[str] | None = None
+        self._moved = False
+        self._backoff = PAIR_HELLO_BACKOFF_START
+        #: 다음 hello 를 보낼 수 있는 때(앞선 hello 가 실패했을 때만). None 이면 바로
+        self.next_hello_at: float | None = None
+        self.last: Hello | None = None
+        #: hello 마다 부른다(워커의 경고 · 상태 파일). 값은 넘기지 않는다
+        self.listeners: list[Callable[[Hello], None]] = []
+        #: 끝내는 중의 이유 — 있으면 토큰 0(R19)
+        self.closed: str | None = None
+        # J14 의 다시 풀기 스레드(`rcm-pair-recheck`) — 이름 URL 이면 첫 J1 이 띄운다. 기다림은
+        # 시험이 주입한다(손으로 미는 한 바퀴). 넣지 않으면 `_recheck_wake` 를 30초 기다린다
+        self._recheck_wait = recheck_wait
+        self._recheck_wake = threading.Event()
+        self._recheck_stopped = False
+        self._recheck_thread: threading.Thread | None = None
+
+    @property
+    def dialed(self) -> str:
+        return cpair.canonical_dialed(self.server) or redact_userinfo(self.server)
+
+    def _fresh(self) -> bool:
+        if self._verified_at is None or self._moved:
+            return False
+        age = self.clock() - self._verified_at
+        return age < PAIR_REHELLO_SECONDS  # mutcheck: rehello-timer-ignored
+
+    def verified(self) -> bool:
+        with self._lock:
+            return self._fresh()
+
+    def hello(self) -> Hello:
+        """hello 하나를 보내고 판정을 남긴다. J1 이면 「확인됨」 시계와 hello 물러섬을 새로 한다."""
+        h = self._hello_fn(self.server, self.pair_id, self._k)
+        now = self.clock()
+        with self._lock:
+            self.last = h
+            if h.verdict == "ok":  # mutcheck: pair-gate-ignores-verify-result
+                self._verified_at = now
+                self._moved = False
+                self._addresses = None  # 다음 다시 풀기가 J1 때의 집합을 잰다
+                self._backoff = PAIR_HELLO_BACKOFF_START
+                self.next_hello_at = None
+            else:
+                self._verified_at = None
+                self.next_hello_at = now + self._backoff
+                self._backoff = min(self._backoff * 2, PAIR_HELLO_BACKOFF_MAX)
+        if h.verdict == "ok":
+            self._start_recheck()  # mutcheck: name-recheck-never-started
+        for fn in list(self.listeners):
+            fn(h)
+        return h
+
+    def _start_recheck(self) -> None:
+        """J14 — 이름 URL 이면 다시 풀기 데몬 스레드를 띄운다(한 번). 이미 돌면 깨워 이 J1 의
+        집합을 바로 재게 한다. IP URL 은 풀 이름이 없다."""
+        host = urlsplit(self.server).hostname or ""
+        if not host or _is_ip(host) or self._recheck_stopped:
+            return
+        with self._lock:
+            th = self._recheck_thread
+            if th is None or not th.is_alive():
+                th = threading.Thread(
+                    target=self._recheck_loop, name="rcm-pair-recheck", daemon=True
+                )
+                self._recheck_thread = th
+                th.start()
+                return
+        self._recheck_wake.set()
+
+    def _recheck_loop(self) -> None:
+        """`PAIR_RESOLVE_RECHECK_SECONDS` 마다 이름을 다시 푼다. 토큰 요청은 이 스레드를 기다리지
+        않는다 — 바뀐 것을 본 뒤의 첫 토큰 요청이 hello 한다(`_fresh`). 끝내는 중이거나 멈추면
+        끝난다."""
+        while not self._recheck_stopped and self.closed is None:
+            self.recheck_addresses()
+            if self._recheck_wait is not None:
+                if self._recheck_wait(PAIR_RESOLVE_RECHECK_SECONDS):
+                    return
+            else:
+                self._recheck_wake.wait(PAIR_RESOLVE_RECHECK_SECONDS)
+                self._recheck_wake.clear()
+
+    def hello_at(self, server: str) -> Hello:
+        """다른 후보 URL 에 같은 비밀로 hello 하나(다시 찾기 검증, 310). 이 관문의 상태는 바꾸지
+        않는다 — 옮길지는 부르는 쪽이 J1 의 수로 정한다."""
+        return self._hello_fn(_base_url(server), self.pair_id, self._k)
+
+    def serves(self, url: str) -> bool:
+        """`url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만(308)."""
+        base = _base_url(url)
+        if base == self.server:
+            # 이 관문의 서버 그대로다 — 정규형이 없는 주소(사용자 정보 등)라도 hello 로 판정한다
+            # (J5). 「다른 서버」 로 보면 hello 없이 연결 실패를 끝없이 되풀이한다(P6 G5)
+            return True  # mutcheck: gate-own-unparsable-server-elsewhere
+        there = cpair.canonical_dialed(base)
+        return there is not None and there == cpair.canonical_dialed(self.server)
+
+    def ensure(self, url: str | None = None) -> None:
+        """토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `PairUnverified`.
+        `url` 은 그 토큰 요청이 가는 곳이다. 이 관문의 서버가 아니면 hello 없이 `PairElsewhere` —
+        서버를 옮긴 뒤 옛 주소로 가는 따라가기가 새 서버의 J1 으로 토큰을 싣지 않게."""
+        if self.closed is not None:
+            raise PairClosed(self.closed)
+        if url is not None and not self.serves(url):  # mutcheck: pair-gate-other-server-gets-token
+            raise PairElsewhere(self.dialed, _base_url(url))
+        with self._hello_lock:  # 여러 스레드가 한꺼번에 hello 하지 않게
+            with self._lock:
+                if self._fresh():
+                    return
+                last = self.last
+                waiting = self.next_hello_at is not None and self.clock() < self.next_hello_at
+            if waiting and last is not None:
+                raise PairUnverified(last)
+            h = self.hello()
+        if h.verdict != "ok":
+            raise PairUnverified(h)
+
+    def invalidate(self) -> None:
+        """「확인 전」으로 — 연결 실패(J11) · 검증되지 않은 거절(J6′ · J12′)."""
+        with self._lock:
+            self._verified_at = None
+
+    def recheck_addresses(self) -> None:
+        """이름 URL 의 주소를 다시 푼다(J14). J1 뒤 첫 풀이가 그때의 집합이고, 그 뒤 달라지면 「확인
+        전」이다. IP URL 은 보지 않는다. 풀지 못하면 이전 집합을 그대로 둔다."""
+        host = urlsplit(self.server).hostname or ""
+        if not host or _is_ip(host):
+            return
+        try:
+            got = frozenset(str(a) for a in self._resolve(host))
+        except Exception:  # noqa: BLE001 — 실패 · 시한은 「바뀌지 않음」
+            return
+        with self._lock:
+            if self._verified_at is None:
+                return
+            if self._addresses is None:
+                self._addresses = got
+            elif got != self._addresses:
+                self._addresses = got
+                self._moved = True
+
+    def rechecking(self) -> bool:
+        """다시 풀기 스레드가 돌고 있다(J14)."""
+        th = self._recheck_thread
+        return th is not None and th.is_alive()
+
+    def stop(self) -> None:
+        """다시 풀기 스레드를 멈춘다 — 이 관문을 더 쓰지 않을 때(서버를 옮김 · 끝)."""
+        self._recheck_stopped = True
+        self._recheck_wake.set()
+
+    def reject_verified(
+        self, method: str, path: str, status: int, body: Any, nonce: str, sent_sha256: str
+    ) -> bool:
+        """이 거절의 `pair_reject_mac` 이 그 요청의 nonce 와 보낸 본문으로 맞나(340 · 342)."""
+        return cpair.verify_pair_reject(  # mutcheck: reject-mac-not-verified
+            self._k, method, path, status, body, nonce, sent_body_sha256=sent_sha256
+        )
+
+    def register_proof(self, challenge: str, worker_session_id: str) -> dict[str, str]:
+        """등록 본문의 `pair_proof`(§4.2 「등록 증명」)."""
+        mac = cpair.register_proof_mac(self._k, self.pair_id, challenge, worker_session_id)
+        return {"challenge": challenge, "mac": mac}
+
+
+class _Hashing:
+    """흘려 올리는 본문을 보내면서 sha256 을 잰다(342 — 머신은 실제로 보낸 바이트를 해시한다)."""
+
+    def __init__(self, inner: Any):
+        self.inner = inner
+        self.sha = hashlib.sha256()
+
+    def read(self, n: int = -1) -> bytes:
+        chunk = self.inner.read(n)
+        if chunk:
+            self.sha.update(chunk)
+        return chunk
+
+
+def _sent_sha256(body: Any) -> str:
+    if isinstance(body, _Hashing):
+        return body.sha.hexdigest()
+    if isinstance(body, (bytes, bytearray)):
+        return hashlib.sha256(bytes(body)).hexdigest()
+    return hashlib.sha256(b"").hexdigest()
 
 
 def _answer(status: int, raw: bytes) -> Any:
@@ -94,8 +685,25 @@ class WorkerClient:
     `Client` 와 같은 `_request` 규칙: Bearer 토큰 · JSON 오류 본문의 `error` → `ClientError`.
     """
 
-    def __init__(self, server: str, token: str, *, timeout: float = WORKER_REQUEST_TIMEOUT_SECONDS):
-        self._inner = Client(server, token, timeout=timeout)
+    def __init__(
+        self,
+        server: str,
+        token: str,
+        *,
+        timeout: float = WORKER_REQUEST_TIMEOUT_SECONDS,
+        pair_secret: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        resolve: Callable[[str], Iterable[str]] | None = None,
+        pool: str | None = None,
+        recheck_wait: Callable[[float], Any] | None = None,
+    ):
+        #: 짝지은 워커의 신원 관문(M5t-c §4.3). 짝짓지 않았으면 None — 오늘 그대로
+        self.pair: PairGate | None = (
+            PairGate(server, pair_secret, clock=clock, resolve=resolve, recheck_wait=recheck_wait)
+            if pair_secret
+            else None
+        )
+        self._inner = Client(server, token, timeout=timeout, pair=self.pair, judge_401=False)
         self.server = self._inner.server
         self.token = token
         self.timeout = timeout
@@ -103,6 +711,11 @@ class WorkerClient:
         #: 본문은 `worker_session_id`, 본문이 없는 라우트는 `X-RCM-Worker-Session` 헤더로.
         #: 클라이언트 하나가 프로세스 하나의 세션이다. `RemoteWorker` 는 자기 세션으로 덮어쓴다
         self.session_id: str | None = secrets.token_hex(16)
+        #: 이 워커의 풀(M5t-c §4.5 「질의 `pool`」). 있으면 `/worker/spec` 이 `?pool=` 로 싣는다 —
+        #: 등록 전의 서버가 `default` 가 아니라 이 풀로 거르게. `rcm worker` · `--check` · doctor 가
+        #: 설정의 풀(`WorkerConfig.pool`)을 넣는다(§13 「PR2」 4번).
+        #: None 이면 오늘처럼 질의가 없다(서버는 등록 풀, 등록 전이면 `default` 로 거른다)
+        self.pool: str | None = pool
         # claim · heartbeat 순번(결정 339-a). 부르는 쪽이 값을 주면 그것을 쓴다(`RemoteWorker`).
         # 안 주면 이 클라이언트가 센다 — 호출이 차례로 끝나므로 마지막 claim 번호가 끝난 claim 이다
         self._claim_seq = 0
@@ -130,6 +743,7 @@ class WorkerClient:
         host: dict[str, Any] | None = None,
         previous_sessions: list[str] | None = None,
         unverified_sessions: list[str] | None = None,
+        pair_proof: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "pool": pool,
@@ -143,18 +757,25 @@ class WorkerClient:
         }
         if host is not None:
             body["host"] = host  # 호스트 사실(M5t-a §4.5) — 더하기만, 옛 서버는 무시한다
+        if pair_proof is not None:
+            body["pair_proof"] = pair_proof  # 짝지은 워커의 등록 증명(M5t-c §4.2) — 옛 서버는 무시
         return self._post("/worker/register", body)
 
     def spec(self) -> dict[str, Any]:
         """`GET /worker/spec` — 잴 프로브와 프리셋 요구 사항(M5n §4.2)."""
-        status, _, raw = self._inner._request("GET", "/worker/spec")
+        status, _, raw = self._inner._request("GET", self._spec_path())
         return json.loads(raw) if raw else {}
+
+    def _spec_path(self) -> str:
+        if self.pool is None:
+            return "/worker/spec"
+        return "/worker/spec?pool=" + urllib.parse.quote(self.pool, safe="")
 
     def spec_answer(self) -> Any:
         """`GET /worker/spec` 의 본문 그대로(빈 본문은 None). `spec()` 은 빈 본문을 `{}` 로 바꿔
         워커 루프가 멈추지 않게 하지만, `rcm doctor` 는 그것을 「서버가 알아볼 수 없는 답을
         줬다」로 보여야 한다 — 빈 명세를 「올 프리셋 0개」로 읽지 않게."""
-        return self._inner.get_json("/worker/spec")
+        return self._inner.get_json(self._spec_path())
 
     def capabilities(self, body: dict[str, Any]) -> dict[str, Any]:
         """`POST /worker/capabilities` — 이 워커가 잰 지문과 프리셋별 도구(M5n §4.2)."""
@@ -197,15 +818,15 @@ class WorkerClient:
         headers = {
             "User-Agent": f"rcm/{__version__}",
             "Accept": "application/gzip",
-            "Authorization": f"Bearer {self.token}",
             **(self._session_headers() or {}),
         }
+        nonce = self._inner._auth(headers, force=True)  # mutcheck: pair-gate-skipped-in-tree
         req = urllib.request.Request(url, method="GET", headers=headers)
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
         received = 0
         try:
-            with urllib.request.urlopen(req, timeout=max(self.timeout, 60.0)) as resp:
+            with self._inner._open(req, timeout=max(self.timeout, 60.0)) as resp:
                 expected_raw = resp.headers.get("Content-Length")
                 expected = int(expected_raw) if expected_raw else None
                 with part.open("wb") as fh:
@@ -217,17 +838,10 @@ class WorkerClient:
                         received += len(chunk)
         except urllib.error.HTTPError as e:
             part.unlink(missing_ok=True)
-            payload = e.read()
-            try:
-                parsed = json.loads(payload) if payload else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            msg = parsed.get("error") if isinstance(parsed, dict) else None
-            raise ClientError(e.code, msg or f"HTTP {e.code}") from e
+            raise self._inner._http_error(e, "GET", req, nonce, b"") from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             part.unlink(missing_ok=True)
-            reason = getattr(e, "reason", None) or e
-            raise ClientError(0, f"cannot reach {self.server}: {reason}") from e
+            raise self._inner._unreachable(e) from e
         if expected is not None and received != expected:
             part.unlink(missing_ok=True)
             raise ClientError(0, f"snapshot download incomplete: {received} of {expected} bytes")
@@ -586,6 +1200,8 @@ class Client:
         *,
         timeout: float = 15.0,
         follow_redirects: bool = True,
+        pair: PairGate | None = None,
+        judge_401: bool = True,
     ):
         if not server:
             raise ClientError(0, "no server configured (use --server, RCM_SERVER or client.toml)")
@@ -597,12 +1213,99 @@ class Client:
         # `rcm shelf get` 은 남의 서버 주소도 받는다 — 그 서버가 다른 곳으로 보내도 따라가지
         # 않는다(M5p §16). 나머지 명령은 오늘 그대로다
         self.follow_redirects = follow_redirects
+        #: 짝지은 머신의 신원 관문(M5t-c §4.3). 있으면 토큰 요청은 관문 · nonce · 리디렉트 안 따름
+        self.pair = pair
+        #: 요청 하나가 답을 받았다 — 그 뒤의 J2 · J3 은 「무엇인가 한 뒤」다(V1-4)
+        self.sent = False
+        #: 짝지은 클라이언트의 401 칸(§4.3 V1-4)을 여기서 판정하나. 워커는 자기 판정 표(J6 ·
+        #: J6′)가 있으므로 끈다(`WorkerClient`)
+        self.judge_401 = judge_401
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
-        # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다
-        if self.follow_redirects:
+        # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
+        # 짝지은 머신은 리디렉트를 따르지 않는다(309) — 토큰을 다른 호스트로 실어 나르지 않게
+        if self.follow_redirects and self.pair is None:  # mutcheck: paired-follows-redirect
             return urllib.request.urlopen(req, timeout=timeout)
         return _NO_REDIRECT.open(req, timeout=timeout)
+
+    def _open_always(self, req: urllib.request.Request, *, timeout: float) -> Any:
+        """오늘 언제나 리디렉트를 따르던 자리(묶음 받기 · 이벤트 — F40). 짝지은 머신만 따르지
+        않는다. 옛 머신은 오늘 그대로다(PI37)."""
+        if self.pair is None:
+            return urllib.request.urlopen(req, timeout=timeout)
+        return _NO_REDIRECT.open(req, timeout=timeout)
+
+    def _auth(self, headers: dict[str, str], *, force: bool = False) -> str | None:
+        """토큰을 싣는다(F19 의 자리마다). 짝지은 머신은 관문을 먼저 지나고(`PairGate.ensure` — J1
+        이 아니면 `PairUnverified`, 토큰은 나가지 않는다) 요청마다 새 nonce 를 싣는다. 실은
+        nonce(짝짓지 않았으면 None). `force` 는 토큰 없는 호출도 `Bearer` 를 싣던 자리(트리 ·
+        묶음 받기)."""
+        if not self.token and not force:
+            return None
+        nonce = None
+        if self.pair is not None:
+            try:
+                self.pair.ensure(self.server)
+            except PairUnverified as e:
+                e.after_send = self.sent
+                raise
+            nonce = secrets.token_hex(32)  # mutcheck: reject-nonce-not-fresh
+            headers[NONCE_HEADER] = nonce
+        headers["Authorization"] = f"Bearer {self.token}"
+        return nonce
+
+    def _http_error(
+        self, e: urllib.error.HTTPError, method: str, req: Any, nonce: str | None, body: Any
+    ) -> ClientError:
+        """HTTP 오류 답 → `ClientError`. 오류 본문은 `CLIENT_ERROR_BODY_MAX` 까지만 읽고 파싱 예외
+        전부(`RecursionError` 포함)를 빈 본문으로 둔다(F62). 짝지은 머신의 401 · 403 · 409 는
+        `reject_verified` 를 단다(340 · 342)."""
+        try:
+            payload = e.read(CLIENT_ERROR_BODY_MAX)
+        except (OSError, http.client.HTTPException, ValueError):
+            payload = b""
+        try:
+            parsed = json.loads(payload) if payload else {}
+        except (ValueError, RecursionError):
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        msg = parsed.get("error")
+        err = ClientError(e.code, msg if isinstance(msg, str) and msg else f"HTTP {e.code}", parsed)
+        if self.pair is not None and nonce is not None and e.code in (401, 403, 409):
+            path = str(getattr(req, "selector", "")).split("?", 1)[0]
+            err.reject_verified = self.pair.reject_verified(
+                method, path, e.code, parsed, nonce, _sent_sha256(body)
+            )
+            if e.code == 401 and self.judge_401:
+                return self._pair_401(err)
+        return err
+
+    def _pair_401(self, err: ClientError) -> ClientError:
+        """짝지은 클라이언트가 받은 401(§4.3 「짝지은 클라이언트」의 401 칸). 검증되면 오늘의 401
+        처리에 「rejected this token」 문장을 단다. 검증되지 않으면 새 hello 를 한다 — J1 이면 「401
+        without proof」, 아니면 그 hello 의 판정(`PairUnverified`)이다. 「무엇인가 한 뒤」인지는
+        이 401 을 받기 전의 `sent` 로 본다."""
+        assert self.pair is not None
+        if err.reject_verified:  # mutcheck: client-401-unproved-taken-as-revoked
+            out = ClientError(401, PAIR_TOKEN_REJECTED, err.body)
+            out.reject_verified = True
+            return out
+        self.pair.invalidate()
+        h = self.pair.hello()
+        if h.verdict != "ok":
+            pe = PairUnverified(h)
+            pe.after_send = self.sent
+            return pe
+        out = ClientError(401, PAIR_401_UNPROVED, err.body)
+        out.reject_verified = False
+        return out
+
+    def _unreachable(self, e: BaseException) -> ClientError:
+        if self.pair is not None:
+            self.pair.invalidate()  # J11 — 다시 닿으면 첫 토큰 요청 앞에 hello
+        reason = getattr(e, "reason", None) or e
+        return ClientError(0, f"cannot reach {self.server}: {reason}")
 
     def _request(
         self,
@@ -620,8 +1323,7 @@ class Client:
         headers = {"User-Agent": f"rcm/{__version__}", "Accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        nonce = self._auth(headers)
         body: Any = None
         if json_body is not None:
             body = json.dumps(json_body).encode()
@@ -629,6 +1331,8 @@ class Client:
             headers["Content-Length"] = str(len(body))
         elif data is not None:
             body = data
+            if nonce is not None and not isinstance(data, (bytes, bytearray)):
+                body = _Hashing(data)  # 흘려 올리는 본문은 보내면서 해시한다(342)
             headers["Content-Type"] = content_type or "application/octet-stream"
             if content_length is not None:
                 headers["Content-Length"] = str(content_length)
@@ -638,20 +1342,16 @@ class Client:
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with self._open(req, timeout=timeout or self.timeout) as resp:
-                return resp.status, dict(resp.headers), resp.read()
+                out = resp.status, dict(resp.headers), resp.read()
+            self.sent = True
+            return out
         except urllib.error.HTTPError as e:
-            payload = e.read()
-            try:
-                parsed = json.loads(payload) if payload else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            msg = parsed.get("error") if isinstance(parsed, dict) else None
-            raise ClientError(
-                e.code, msg or f"HTTP {e.code}", parsed if isinstance(parsed, dict) else {}
-            ) from e
+            # 401 칸(V1-4)은 이 답을 받기 전의 `sent` 를 본다 — 그래서 판정이 먼저다
+            err = self._http_error(e, method, req, nonce, body)
+            self.sent = True
+            raise err from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            reason = getattr(e, "reason", None) or e
-            raise ClientError(0, f"cannot reach {self.server}: {reason}") from e
+            raise self._unreachable(e) from e
 
     def artifacts(self, job_id: int) -> dict[str, Any]:
         """`GET /jobs/{id}/artifacts` — 보호 문서(매니페스트 포함, M5e §6)."""
@@ -669,17 +1369,14 @@ class Client:
         `Content-Length` 와 다르면 `ClientError` — 잘린 묶음을 트리에 풀지 않는다.
         """
         url = self.server + f"/jobs/{job_id}/artifacts/archive"
-        headers = {
-            "User-Agent": f"rcm/{__version__}",
-            "Accept": "application/x-tar",
-            "Authorization": f"Bearer {self.token}",
-        }
+        headers = {"User-Agent": f"rcm/{__version__}", "Accept": "application/x-tar"}
+        nonce = self._auth(headers, force=True)  # mutcheck: pair-gate-skipped-in-bundle
         req = urllib.request.Request(url, method="GET", headers=headers)
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
         received = 0
         try:
-            with urllib.request.urlopen(req, timeout=max(self.timeout, 60.0)) as resp:
+            with self._open_always(req, timeout=max(self.timeout, 60.0)) as resp:
                 raw = resp.headers.get("Content-Length")
                 expected = int(raw) if raw else None
                 with part.open("wb") as fh:
@@ -691,17 +1388,10 @@ class Client:
                         received += len(chunk)
         except urllib.error.HTTPError as e:
             part.unlink(missing_ok=True)
-            payload = e.read()
-            try:
-                parsed = json.loads(payload) if payload else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            msg = parsed.get("error") if isinstance(parsed, dict) else None
-            raise ClientError(e.code, msg or f"HTTP {e.code}") from e
+            raise self._http_error(e, "GET", req, nonce, b"") from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             part.unlink(missing_ok=True)
-            reason = getattr(e, "reason", None) or e
-            raise ClientError(0, f"cannot reach {self.server}: {reason}") from e
+            raise self._unreachable(e) from e
         if expected is not None and received != expected:
             part.unlink(missing_ok=True)
             raise ClientError(0, f"artifact download incomplete: {received} of {expected} bytes")
@@ -718,8 +1408,7 @@ class Client:
         — 잘린 파일을 쓰지 않는다. 리다이렉트는 이 클라이언트의 규칙을 따른다. `max_bytes` 를
         넘으면(선언이든 실제든) 그 자리에서 멈추고 본문 `{"too_big": true}` 의 `ClientError`."""
         headers = {"User-Agent": f"rcm/{__version__}"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-download
         req = urllib.request.Request(self.server + path, method="GET", headers=headers)
         received = 0
         try:
@@ -742,18 +1431,9 @@ class Client:
                             )
                         fh.write(chunk)
         except urllib.error.HTTPError as e:
-            payload = e.read()
-            try:
-                parsed = json.loads(payload) if payload else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            msg = parsed.get("error") if isinstance(parsed, dict) else None
-            raise ClientError(
-                e.code, msg or f"HTTP {e.code}", parsed if isinstance(parsed, dict) else {}
-            ) from e
+            raise self._http_error(e, "GET", req, nonce, b"") from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            reason = getattr(e, "reason", None) or e
-            raise ClientError(0, f"cannot reach {self.server}: {reason}") from e
+            raise self._unreachable(e) from e
         if expected is not None and received != expected:
             raise ClientError(0, f"download incomplete: {received} of {expected} bytes")
         return received
@@ -999,22 +1679,17 @@ class Client:
         """SSE 스트림. 503(상한 초과)·연결 실패·`idle_timeout` 무응답이면 ClientError → 폴링."""
         url = self.server + path
         headers = {"User-Agent": f"rcm/{__version__}", "Accept": "text/event-stream"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-events
         if last_id is not None:
             headers["Last-Event-ID"] = str(last_id)
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
-            resp = urllib.request.urlopen(req, timeout=idle_timeout)
+            resp = self._open_always(req, timeout=idle_timeout)
         except urllib.error.HTTPError as e:
-            payload = e.read()
-            try:
-                parsed = json.loads(payload) if payload else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            msg = parsed.get("error") if isinstance(parsed, dict) else None
-            raise ClientError(e.code, msg or f"HTTP {e.code}", parsed or {}) from e
+            raise self._http_error(e, "GET", req, nonce, b"") from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            if self.pair is not None:
+                self.pair.invalidate()  # J11
             raise ClientError(0, f"cannot open event stream: {getattr(e, 'reason', e)}") from e
         with resp:
             ctype = resp.headers.get("Content-Type", "")
@@ -1228,6 +1903,8 @@ def wait_for_job(
             if done is not None:
                 return done
         except ClientError as e:
+            # 짝지은 클라이언트의 J2 · J3 은 상태 0 이라 폴링으로 넘어가고, 폴링이 종료 3 으로
+            # 끝낸다(`_poll_for_job` — 판정은 그 한 곳이다)
             if e.status == 404:
                 return (
                     EXIT_UNKNOWN,
@@ -1361,6 +2038,9 @@ def _poll_for_job(
             job = client.job(job_id)
             unreachable_since = None
         except ClientError as e:
+            paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects
+            if paired is not None:
+                return EXIT_UNKNOWN, last, WaitReason(CAUSE_UNREACHABLE, paired)
             if e.status == 404:
                 return (
                     EXIT_UNKNOWN,

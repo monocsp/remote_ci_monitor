@@ -5,7 +5,47 @@
 복사본에서 pytest 를 돌린다. **pytest 가 실패해야 통과**다. 원본은 건드리지 않는다. 변이 패턴을
 못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
 
+Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 은 빼고)를 넣는다.
+`runner="cargo"` 면 `cargo test --locked -- <tests…>`(필터)를 돌리고, 대조군에서 고른 시험이
+0개면 실패다. `.rs` 를 바꾸는 변이는 먼저 사본이 컴파일되는지 본다 — 컴파일 오류로 빨간 것은
+감지가 아니다. cargo 의 대상 폴더는 사본마다 따로다(`CARGO_TARGET_DIR` = 사본의 `rust/target`):
+병렬 변이가 한 폴더의 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다.
+
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5u PR1 — `m5u-golden-allows-any-key`: 워커 골든 대조가 키 모양을 안 봄 ·
+     `m5u-recorder-keeps-large-body`: 요청 녹화기가 64 KiB 넘는 본문도 든다
+     (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6).
+     P3 지적의 열하나 —녹화기가 바이트를 바꿈 · 비 ASCII 길이, 개인정보 검사의 고정 낱말, 로그
+     단언 스캐너, `--check` 의 디스크 · 자리표 꼴, finish 수 · 세션 차례, 안쪽 dict · 큰 본문 줄,
+     `--record` 의 개인정보 검사(`m5u-recorder-*` · `m5u-private-*` · `m5u-log-scan-*` ·
+     `m5u-check-*` · `m5u-disk-*` · `m5u-golden-*` · `m5u-record-*`)
+  M5u PR2 —`rs-supervisor-*` 다섯: Python 감독자 변이 다섯(`supervisor-*`)의 Rust 짝
+     (`rust/rcmw/src/supervise.rs`, `docs/m5u-workplan.md` §7.5) +
+     `m5u-version-lock-skips-cargo-lock`(버전 글 잠금이 `Cargo.lock` 을 안 봄) ·
+     `m5u-require-rust-ignored`(`RCM_REQUIRE_RUST=1` 인데 cargo 없음을 skip 으로,
+     `tests/rust_tool.py`) (§7.6)
+  M5u PR2 P6-1 — 엣지 감사 G1~G5 와 P3 1라운드 지적: `rs-supervisor-*` 열셋(SIGCHLD · 그룹
+     우두머리 · 유예 하한 둘 · 취소의 SIGTERM · `ps` 실패 셋 · `terminated` 가지 · 빠진 cargo
+     시험 · 모르는 상태 · fd 목록 · 시계)과 `m5u-*` 넷(cargo 대상 폴더 · 고정 툴체인 밖의
+     cargo · 빌드 보고 · `slow` 표식)
+  M5t-c PR1 —`pair-*` · `reject-mac-*` 스물일곱: hello · 교환 · 짝짓기 창 · `pair.key` 수명 주기 ·
+     거절 MAC 의 검사를 하나씩 지운다(`core/pairing.py` · `pairing.py` · `server.py` · `store.py`,
+     `docs/m5tc-workplan.md` §7 「변이」 · `tests/test_pairing_*.py`)
+  M5t-c PR2 — 열둘: `register-*` 여섯(`register-pool-check-skipped` · `register-proof-skipped` ·
+     `register-proof-unbound-session` · `register-challenge-mac-skipped` ·
+     `register-challenge-burned-before-mac` · `register-addr-first-compared`), `spec-*` 셋
+     (`spec-null-pool-unfiltered` · `spec-bound-pool-follows-query` ·
+     `spec-query-before-registered-pool`), `pair-challenge-reusable` ·
+     `pair-challenge-burn-unlocked`, `worker-spec-pool-query-dropped`: 등록 증명 · 쓴 챌린지(동시
+     등록 포함) · 묶인 풀 검사 · `/worker/spec` 풀 거르기와 그 순서 · 클라이언트의 `?pool=` ·
+     재시작 뒤 첫 등록의 주소 줄을 하나씩 깬다(`remote_workers.py` · `server.py` ·
+     `capabilities.py` · `pairing.py` · `core/pairing.py` · `client.py`,
+     `docs/m5tc-workplan.md` §7 「변이」 · P6-1 GAP G1~G3 · `tests/test_pairing_pool.py`)
+  M5t-c PR3 — 관문 · 판정 표 · auto 표 · 상태 파일의 검사를 하나씩 지운다(`client.py` ·
+     `remote_worker.py` · `cli.py` · `pair_state.py`, §7 「변이」 · `tests/test_pairing_*.py`)
+  M5t-c PR4 — `rcm pair` 넷(`cli.py`, `tests/test_cli_pair.py`)과 `rcm setup --pair` 여섯:
+     응답 MAC 을 안 봄 · 코드를 보냄 · 형식 검사 없음 · 409 에 씀 · 옛 서버 404 를 틀린 코드로 ·
+     scrypt 검사 없음(`setup.py`, §7 「변이」 · `tests/test_setup_pair.py`)
   WW (Windows · WSL 안내) — `ww1-native-windows-not-refused`: 네이티브 Windows 에서 traceback
      으로 죽음 · `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때 `--server` 길을
      말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
@@ -278,7 +318,8 @@ class Mutant:
     old: str
     new: str
     tests: tuple[str, ...]
-    runner: str = "pytest"  # "pytest" | "node" (tests 는 node --test 에 넘길 경로)
+    runner: str = "pytest"  # "pytest" | "node" (tests 는 node --test 에 넘길 경로) | "cargo"
+    # ("cargo" 면 tests 는 `cargo test --locked -- <필터…>` 의 필터, M5u 결정 372)
     needs_chrome: bool = False  # True 면 Chrome 이 없을 때 실패가 아니라 SKIP
 
 
@@ -1309,9 +1350,12 @@ MUTANTS = (
         path="src/remote_ci_monitor/follow.py",
         old=(
             '    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", '
-            '"setup"}'
+            '"setup", "pair"}'
         ),
-        new='    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup"}',
+        new=(
+            '    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup", '
+            '"pair"}'
+        ),
         tests=("tests/test_follow_rules.py",),
     ),
     Mutant(
@@ -3251,7 +3295,7 @@ MUTANTS = (
         path="src/remote_ci_monitor/setup.py",
         old=(
             '        _say(world, f"rcm: files written; the report failed: {_one_line(e)}")\n'
-            "        return EXIT_OK\n"
+            "        return done\n"
         ),
         new=(
             '        _say(world, f"rcm: files written; the report failed: {_one_line(e)}")\n'
@@ -3421,7 +3465,7 @@ MUTANTS = (
         name="setup-report-interrupt-exit-130",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            "        return EXIT_OK\n"
+            "        return done\n"
             "    except Exception as e:  # noqa: BLE001 — 파일은 이미 다 썼다\n"
         ),
         new=(
@@ -8943,6 +8987,2269 @@ MUTANTS = (
             "test_b8_4_a_test_folder_that_cannot_be_removed_fails_the_test",
         ),
     ),
+    # ── M5t-c PR1 — 서버 신원 · 짝짓기 창 · 거절 MAC(docs/m5tc-workplan.md §7 「변이」) ──
+    Mutant(
+        # hello 검증이 mac 비교 없이 참 — 위장 서버의 hello 를 머신이
+        # 믿는다(PI5 · PI33)
+        name="pair-hello-mac-not-checked",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=("    return hmac.compare_digest(mac, hello_mac(k, pair_id, nonce, dialed, c))\n"),
+        new="    return True\n",
+        tests=(
+            "tests/test_pairing_wire.py::"
+            "test_pi5_a_response_computed_for_another_dialed_or_an_old_nonce_does_not_verify",
+            "tests/test_pairing_wire.py::test_pi33_hello_mac_covers_the_challenge",
+            "tests/test_pairing_server.py::"
+            "test_pi5_b_c_the_mac_binds_the_real_dialed_and_the_nonce",
+        ),
+    ),
+    Mutant(
+        # hello nonce 를 상수로 — 엿들은 응답을 다음 접속에 재생할 수
+        # 있다(PI5 c)
+        name="pair-hello-fixed-nonce",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    return secrets.token_hex(32)  # mutcheck: pair-hello-fixed-nonce\n",
+        new='    return "0" * 64\n',
+        tests=("tests/test_pairing_server.py::test_pi5_c_the_nonce_generator_never_repeats",),
+    ),
+    Mutant(
+        # 서버가 dialed 를 자기 주소 집합과 대조하지 않음 — 다른 IP 의 중계가
+        # 통과한다(PI5 a · PI22)
+        name="pair-hello-dialed-check-skipped",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        if dialed not in own:  # mutcheck: pair-hello-dialed-check-skipped\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi5_a_a_relayed_hello_naming_another_address_is_421_without_mac",
+            "tests/test_pairing_server.py::test_pi22_f_a_tls_proxy_public_url_matches_https_443",
+        ),
+    ),
+    Mutant(
+        # hello MAC 에서 챌린지를 뺌 — 중계가 챌린지를 바꿔치기해도
+        # 모른다(V1-13 · PI33)
+        name="pair-hello-challenge-unbound",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return pair_mac(k, LABEL_HELLO, pair_id, nonce, dialed, challenge)\n",
+        new="    return pair_mac(k, LABEL_HELLO, pair_id, nonce, dialed)\n",
+        tests=("tests/test_pairing_wire.py::test_pi33_hello_mac_covers_the_challenge",),
+    ),
+    Mutant(
+        # 성공한 교환이 창을 닫지 않음 — 한 코드로 토큰이 여럿 나온다(PI8)
+        name="pair-code-reusable",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            '            win.state, win.closed_at = "used", now  # mutcheck: pair-code-reusable\n'
+        ),
+        new="            win.closed_at = now\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_a_sixteen_concurrent_exchanges_issue_exactly_one_token",
+            "tests/test_pairing_server.py::"
+            "test_pi10_every_failure_is_the_same_404_and_bad_shapes_the_same_400",
+        ),
+    ),
+    Mutant(
+        # 증명이 맞는 아무 열린 창으로 본문 kind 대로 발급 — worker 코드로
+        # client 토큰(PI7 · T7)
+        name="pair-exchange-trusts-body-kind",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            win = windows.open_of(kind)  # mutcheck:"
+            " pair-exchange-trusts-body-kind\n"
+            "            proof_kind = kind\n"
+        ),
+        new=(
+            "            win = next((w for w in windows.windows if w.state =="
+            ' "open"), None)\n'
+            "            proof_kind = win.kind if win is not None else kind\n"
+        ),
+        tests=("tests/test_pairing_server.py::test_pi7_a_worker_code_cannot_mint_another_kind",),
+    ),
+    Mutant(
+        # 틀린 증명을 세지 않음 — 온라인 추측에 한도가 없다(PI9 · 288)
+        name="pair-wrong-code-not-counted",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("                win.failures += 1  # mutcheck: pair-wrong-code-not-counted\n"),
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi9_five_wrong_proofs_close_the_window_from_any_source",
+        ),
+    ),
+    Mutant(
+        # 증명 비교가 compare_digest 가 아니라 == — 시간 차로 증명이
+        # 샌다(PI9 spy)
+        name="pair-code-compare-not-constant-time",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            matched = hmac.compare_digest(proof, want)\n",
+        new="            matched = proof == want\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi9_five_wrong_proofs_close_the_window_from_any_source",
+        ),
+    ),
+    Mutant(
+        # POST /pair 의 require_admin 을 지움 — 익명이 창을
+        # 연다(PI20 · PI47)
+        name="pair-open-without-admin",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                t = self.app.require_admin(self._token())  # mutcheck:"
+            " pair-open-without-admin\n"
+        ),
+        new="                t = self._token()\n",
+        # PI20 의 탐침 시험은 PLAN.md 를 읽는다 — 변이 사본에는 docs 가 없어 관리 라우트 시험만 건다
+        tests=("tests/test_pairing_server.py::test_pi47_admin_routes_need_an_admin_token",),
+    ),
+    Mutant(
+        # 교환 로그 줄에 토큰을 넣음 — 서버 로그에 비밀이 남는다(PI17)
+        name="pair-secret-logged",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        self.log(line)  # mutcheck: pair-secret-logged\n",
+        new='        self.log(f"{line} token {token}")\n',
+        tests=("tests/test_pairing_server.py::test_pi17_no_secret_in_logs_lists_or_status",),
+    ),
+    Mutant(
+        # 키가 없으면 살아 있는 짝 토큰이 있어도 새로 만듦 — 짝지은 머신이 모두 신원을
+        # 잃는다(PI35 a · 306)
+        name="pair-key-silently-regenerated",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    if active:  # mutcheck: pair-key-silently-regenerated\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_a_missing_key_with_active_paired_tokens_refuses_to_start",
+            "tests/test_pairing_server.py::"
+            "test_pi18_a_data_dir_with_only_the_db_copy_refuses_to_start",
+        ),
+    ),
+    Mutant(
+        # 임시 파일 + link 대신 pair.key 에 바로 씀 — 동시에 읽는 쪽이
+        # 0바이트 키를 본다(PI35 c)
+        name="pair-key-written-in-place",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    tmp = data_dir / tmp_name  # mutcheck: pair-key-written-in-place\n",
+        new="    tmp = final\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_c_concurrent_creation_reads_one_whole_key_and_leaves_no_temp_file",
+        ),
+    ),
+    Mutant(
+        # link 의 다른 OSError 에서 os.replace 로 물러섬 — 두 서버가
+        # 다른 키를 쥔다(PI35 e · F59)
+        name="pair-key-link-falls-back-to-rename",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        _unlink_quietly(tmp)  # mutcheck: pair-key-link-falls-back-to-rename\n"),
+        new=("        os.replace(tmp, final)\n        return read_pair_key(final)\n"),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_e_a_filesystem_without_hard_links_refuses_and_never_renames",
+        ),
+    ),
+    Mutant(
+        # 키 읽기의 모드 검사를 지움 — 0644 키로 뜬다(PI35 d · PI17)
+        name="pair-key-mode-not-checked",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        if mode & 0o077:  # mutcheck: pair-key-mode-not-checked\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_d_a_wrong_key_file_refuses_without_printing_the_value",
+            "tests/test_pairing_server.py::test_pi17_rcm_serve_refuses_a_0644_key",
+        ),
+    ),
+    Mutant(
+        # pair_code_key 가 scrypt 대신 SHA256 — 엿본 증명으로
+        # 오프라인 추측이 싸다(PI33 · 319 a)
+        name="pair-code-key-unstretched",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return hashlib.scrypt(\n",
+        new=(
+            '    return hashlib.sha256(code.encode("ascii")).digest()\n    return hashlib.scrypt(\n'
+        ),
+        tests=("tests/test_pairing_wire.py::test_pi33_pair_code_key_is_scrypt_and_not_sha256",),
+    ),
+    Mutant(
+        # 교환의 형식 검사를 지움 — 홀로 선 서러게이트 · 숫자 host_name 이
+        # 500(PI40 · V2-5)
+        name="pair-exchange-shape-not-checked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        if not cp.exchange_request_ok(body):  # mutcheck:"
+            " pair-exchange-shape-not-checked\n"
+        ),
+        new="        if not isinstance(body, dict):\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi40_malformed_anonymous_bodies_are_fixed_400s_whether_or_not_a_window_is_open",
+        ),
+    ),
+    Mutant(
+        # GET /pair 보존을 opened_at 기준으로 — 막 끝난 60분 창이
+        # 목록에서 사라진다(PI11 · V2-10)
+        name="pair-list-keeps-by-opened-at",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            and w.closed_at >= keep_from  # mutcheck: pair-list-keeps-by-opened-at\n"
+        ),
+        new="            and w.opened_at >= keep_from\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi11_closed_windows_stay_listed_for_an_hour_from_closed_at",
+        ),
+    ),
+    Mutant(
+        # 로그 · 목록에 host_name 원문을 씀 — 줄바꿈이 로그 줄을
+        # 만든다(PI12 · V2-14)
+        name="pair-label-not-cleaned",
+        path="src/remote_ci_monitor/pairing.py",
+        old='        shown = label or "—"  # mutcheck: pair-label-not-cleaned\n',
+        new='        shown = host_name or "—"\n',
+        tests=("tests/test_pairing_server.py::test_pi12_names_come_from_the_cleaned_host_name",),
+    ),
+    Mutant(
+        # --replace 를 폐기 + 바꾸기 두 문장으로 — 두 토큰이 함께 무효인
+        # 순간이 생긴다(PI19 b · 293)
+        name="pair-replace-two-statements",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            cur = conn.execute(\n"
+            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            ' paired_host=?, paired_addr=?, "\n'
+        ),
+        new=(
+            '            conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
+            " (_ts(now), name))\n"
+            "            cur = conn.execute(\n"
+            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            ' paired_host=?, paired_addr=?, "\n'
+        ),
+        tests=("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
+    ),
+    Mutant(
+        # 폐기된 짝 토큰의 401 에 MAC 을 달지 않음(verify_token 으로만
+        # 찾음) — 폐기를 워커가 모른다(PI46 a · F65)
+        name="reject-mac-missing-on-revoked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        pair_id = self.store.token_pair_id(secret)  # mutcheck:"
+            " reject-mac-missing-on-revoked\n"
+        ),
+        new=(
+            "        info = self.store.verify_token(secret)\n"
+            "        pair_id = info.pair_id if info is not None else None\n"
+        ),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+        ),
+    ),
+    Mutant(
+        # 서버의 거절 MAC 에서 nonce 를 뺌 — 옛 거절을 재생할 수 있다(PI46
+        # · 340)
+        name="reject-mac-unbound-nonce",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        bound = nonce  # mutcheck: reject-mac-unbound-nonce\n",
+        new='        bound = ""\n',
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+            "tests/test_pairing_server.py::"
+            "test_pi46_e_register_rejects_get_a_mac_only_for_the_listed_codes",
+        ),
+    ),
+    Mutant(
+        # pair 라우트 파싱이 JSONDecodeError 만 잡음 — 1 KiB 안의
+        # 깊이 초과가 500(PI40 · M8)
+        name="pair-body-recursion-500",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    except (ValueError, RecursionError) as e:\n",
+        new="    except json.JSONDecodeError as e:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi40_malformed_anonymous_bodies_are_fixed_400s_whether_or_not_a_window_is_open",
+            "tests/test_pairing_wire.py::"
+            "test_pi40_shape_check_refuses_every_malformed_exchange_body",
+        ),
+    ),
+    Mutant(
+        # POST /pair 가 모르는 키를 받음 — 오타가 조용히 기본값으로
+        # 연다(PI47 · V2-2)
+        name="pair-admin-unknown-key-accepted",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        if unknown:  # mutcheck: pair-admin-unknown-key-accepted\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::test_pi47_a_bad_admin_bodies_are_400_and_open_nothing",
+        ),
+    ),
+    Mutant(
+        # scrypt 없는 서버가 POST /pair 에서 500 — 501
+        # pair_unsupported 대신 AttributeError(PI50 ·
+        # F69)
+        name="pair-unsupported-crashes",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        if not cp.scrypt_available():  # mutcheck: pair-unsupported-crashes\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi50_a_without_scrypt_post_pair_is_501_and_hello_still_works",
+        ),
+    ),
+    Mutant(
+        # _send_error 가 401 에만 MAC 을 담 — 등록 403 · 409 와
+        # 펜싱이 검증되지 않는다(PI46 e · h · 343)
+        name="reject-mac-register-omitted",
+        path="src/remote_ci_monitor/pairing.py",
+        old="    listed = (  # mutcheck: reject-mac-register-omitted\n",
+        new="    listed = False and (\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_e_register_rejects_get_a_mac_only_for_the_listed_codes",
+            "tests/test_pairing_server.py::"
+            "test_pi46_h_fenced_and_protocol_409s_of_a_paired_token_carry_a_mac",
+        ),
+    ),
+    Mutant(
+        # 서버와 verify_pair_reject 가 거절 MAC 에서 본문 sha256
+        # 을 뺌 — 경로 위에서 바꾼 등록 본문의 거절이 검증된다(PI46 · 342)
+        name="reject-mac-ignores-body",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=(
+            "        k, LABEL_REJECT, method, canonical_path, str(int(status)),"
+            " code, reason, nonce, body_hash\n"
+        ),
+        new=(
+            "        k, LABEL_REJECT, method, canonical_path, str(int(status)),"
+            " code, reason, nonce\n"
+        ),
+        tests=(
+            "tests/test_pairing_wire.py::test_pi46_verify_pair_reject_binds_nonce_body_and_key",
+            "tests/test_pairing_server.py::"
+            "test_pi46_a_a_revoked_paired_token_gets_a_mac_on_every_401",
+        ),
+    ),
+    Mutant(
+        # 끝까지 읽지 못한 본문(크다 · chunked)이나 Content-Encoding
+        # 요청에도 MAC 을 담(PI46 i · 342)
+        name="reject-mac-on-undrained-body",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        undrained = encoded or not self.body.complete  # mutcheck:"
+            " reject-mac-on-undrained-body\n"
+        ),
+        new="        undrained = False\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_i_undrained_chunked_or_encoded_bodies_get_no_mac",
+        ),
+    ),
+    Mutant(
+        # 교환이 답에 실을 값을 만들기 전에 창을 「쓰임」으로 — 그 계산이 실패하면 코드는 탔는데
+        # 토큰은 없다(P6 G2)
+        name="pair-exchange-burns-code-before-commit",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            count = self.pair_presets_count(pool) if pool is not None else None\n",
+        new=(
+            '            win.state, win.closed_at = "used", now\n'
+            "            count = self.pair_presets_count(pool) if pool is not None else None\n"
+        ),
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_c_g2_the_answer_is_ready_before_the_token_row_is_written",
+        ),
+    ),
+    Mutant(
+        # 교환의 TokenNameTaken 가지가 없음 — 이름 확인과 행 쓰기 사이에 rcm token add 가 같은
+        # 이름을 쓰면 503 pair_failed 가지가 창을 닫아 코드를 태운다(P6 G1)
+        name="pair-name-race-burns-code",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            except TokenNameTaken as e:  # mutcheck: pair-name-race-burns-code\n",
+        new="            except () as e:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi12_c_g1_a_name_taken_between_the_check_and_the_write_keeps_the_code",
+        ),
+    ),
+    Mutant(
+        # 취소가 창 잠금을 잡지 않음 — 교환이 증명을 맞춘 뒤 행을 쓰기 전에 취소가 끼면 둘 다
+        # 200 이고 취소된 창으로 토큰이 나간다(P6 G3)
+        name="pair-cancel-without-lock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        with windows.lock:  # mutcheck: pair-cancel-without-lock\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi8_d_g3_cancel_and_exchange_are_serialised_by_one_lock",
+        ),
+    ),
+    Mutant(
+        # 거절 MAC 계산이 실패해도 로그가 없음 — MAC 만 조용히 빠져 아무도 이유를 모른다(P6 G4)
+        name="reject-mac-failure-not-logged",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            self.app.log(f"pair: no pair_reject_mac on a {e.status} answer'
+            ' ({name})")\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi46_k_g4_a_reject_mac_that_cannot_be_computed_is_logged_by_exception_name",
+        ),
+    ),
+    Mutant(
+        # 키 임시 파일에 쓰다 실패하면 그 파일을 남김 — 디스크가 가득 찬 기동마다 반쯤 쓴
+        # pair.key.tmp-* 가 쌓인다(P6 G5)
+        name="pair-key-temp-left-on-write-error",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        _unlink_quietly(tmp)  # mutcheck: pair-key-temp-left-on-write-error\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi35_f_g5_a_full_disk_while_writing_the_key_leaves_no_file",
+            "tests/test_pairing_server.py::"
+            "test_pi35_f_g5_rcm_serve_on_a_full_disk_exits_2_and_leaves_no_key",
+        ),
+    ),
+    Mutant(
+        # 모든 토큰 읽기가 함께 쓰는 _token_info 가 kind 를 버림 — worker 토큰이 client 로 보여
+        # 보관함 삭제 같은 길의 거절 문장 · 판단이 바뀐다(P6 G6 · PI27)
+        name="pair-token-info-kind-dropped",
+        path="src/remote_ci_monitor/store.py",
+        old='            kind=row["kind"] or TOKEN_CLIENT,\n',
+        new="            kind=TOKEN_CLIENT,\n",
+        tests=(
+            "tests/test_pairing_server.py::"
+            "test_pi27_g6_events_shelf_and_driver_tokens_keep_their_shape",
+        ),
+    ),
+    # ── M5t-c PR3 — 관문 · 판정 표 · auto 표 · 상태 파일(docs/m5tc-workplan.md §7 「변이」) ──
+    Mutant(
+        # F19 의 download 자리가 관문을 건너뛰고 토큰을 싣는다 — 위장 서버가 토큰을
+        # 받는다(PI1 · PI2)
+        name="pair-gate-skipped-in-download",
+        path="src/remote_ci_monitor/client.py",
+        old="        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-download\n",
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # 관문이 hello 판정을 보지 않고 「확인됨」 — 위장 서버에 토큰이 간다(PI1)
+        name="pair-gate-ignores-verify-result",
+        path="src/remote_ci_monitor/client.py",
+        old='            if h.verdict == "ok":  # mutcheck: pair-gate-ignores-verify-result\n',
+        new="            if True:\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+        ),
+    ),
+    Mutant(
+        # 짝지은 머신이 리디렉트를 따른다 — 토큰이 다른 호스트로 간다(PI37, 309)
+        name="paired-follows-redirect",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        if self.follow_redirects and self.pair is None:"
+            "  # mutcheck: paired-follows-redirect\n"
+        ),
+        new="        if self.follow_redirects:\n",
+        tests=("tests/test_pairing_client.py::test_pi37_paired_requests_do_not_follow_a_redirect",),
+    ),
+    Mutant(
+        # 거절 MAC 을 검증하지 않고 참 — 위조한 401 이 워커를 끝낸다(PI45 · PI36, 340)
+        name="reject-mac-not-verified",
+        path="src/remote_ci_monitor/client.py",
+        old="        return cpair.verify_pair_reject(  # mutcheck: reject-mac-not-verified\n",
+        new="        return True or cpair.verify_pair_reject(\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi45_a_reject_is_verified_only_with_this_requests_mac",
+            "tests/test_pairing_worker_e2e.py::test_pi45_a_forged_401_never_exits_and_keeps_retrying",
+        ),
+    ),
+    Mutant(
+        # 프로세스가 모든 요청에 같은 nonce — 앞선 진짜 거절을 재생할 수 있다(PI45)
+        name="reject-nonce-not-fresh",
+        path="src/remote_ci_monitor/client.py",
+        old="            nonce = secrets.token_hex(32)  # mutcheck: reject-nonce-not-fresh\n",
+        new='            nonce = "0" * 64\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi45_every_token_request_carries_a_fresh_nonce",
+            "tests/test_pairing_worker_e2e.py::test_pi45_a_forged_401_never_exits_and_keeps_retrying",
+        ),
+    ),
+    Mutant(
+        # hello 답을 한도 없이 읽는다 — 흘리는 서버가 메모리를 채운다(PI48, 341)
+        name="hello-body-unbounded",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "            chunk = reader(min(65536, cap + 1 - len(buf)))"
+            "  # mutcheck: hello-body-unbounded\n"
+        ),
+        new="            chunk = reader(1 << 24)\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi48_a_bounded_read_stops_at_one_byte_past_the_cap",
+        ),
+    ),
+    Mutant(
+        # hello 파싱이 ValueError 만 잡는다 — 깊이 초과가 워커를 죽인다(PI48)
+        name="hello-recursion-not-caught",
+        path="src/remote_ci_monitor/client.py",
+        old="    except (ValueError, RecursionError):  # mutcheck: hello-recursion-not-caught\n",
+        new="    except ValueError:\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi48_a_broken_body_is_a_shape_error_not_an_exception",
+        ),
+    ),
+    Mutant(
+        # 600초 다시 hello 를 하지 않는다(PI49 a, 341)
+        name="rehello-timer-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old="        return age < PAIR_REHELLO_SECONDS  # mutcheck: rehello-timer-ignored\n",
+        new="        return True\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi49_a_after_600_seconds_the_next_token_request_starts_with_a_hello",
+        ),
+    ),
+    Mutant(
+        # 검증되지 않은 bad_mac 도 J7 셈에 넣는다 — 위조로 워커가 끝난다(PI45 · PI36)
+        name="bad-mac-unverified-counted",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '                return "J7" if proved else "J7\'"'
+            "  # mutcheck: bad-mac-unverified-counted\n"
+        ),
+        new='                return "J7"\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_e_unverified_bad_macs_are_not_counted",
+        ),
+    ),
+    Mutant(
+        # 경고를 (주소, 판정)마다 한 번만 — 10분 되풀이가 없다(PI36 · PI39)
+        name="pair-warn-not-repeated",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            if quiet:  # mutcheck: pair-warn-not-repeated\n",
+        new="            if last is not None:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+        ),
+    ),
+    Mutant(
+        # 등록의 그 밖 4xx(J13)를 오늘의 WorkerExit(2) 로 — 서비스 재시작 루프(PI36 i)
+        name="registration-4xx-exits-2",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            return "J13"  # mutcheck: registration-4xx-exits-2\n',
+        new='            return ""\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_i_other_registration_4xx_retry_in_process_not_exit_2",
+        ),
+    ),
+    Mutant(
+        # 검증되지 않은 session_fenced 에 M5t-b 펜싱(잡 멈춤 · 종료 0)을 한다(PI53, 343)
+        name="fenced-unverified-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            return "J12" if proved else "J12\'"  # mutcheck: fenced-unverified-exits\n'
+        ),
+        new='            return "J12"\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_fence_in_heartbeat_does_not_stop_jobs",
+            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_session_fenced_at_register_retries",
+        ),
+    ),
+    Mutant(
+        # 다시 찾은 후보로 hello 없이 옮긴다 — 위장 서버로 간다(PI1 b · PI4, 310)
+        name="rediscover-unverified-move",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            if gate.hello_at(u).verdict == "ok":'
+            "  # mutcheck: rediscover-unverified-move\n"
+        ),
+        new="            if True:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_b_rediscovery_finding_only_an_impostor_does_not_move",
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_rediscovery_moves_only_to_the_candidate_that_proves_itself",
+        ),
+    ),
+    Mutant(
+        # 토큰 있는 짝짓지 않은 auto 클라이언트를 거절하지 않는다(PI3 b · A7)
+        name="legacy-auto-not-refused",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        raise ConfigError(A7_UNPAIRED_AUTO_CLIENT)"
+            "  # mutcheck: legacy-auto-not-refused\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi3_b_unpaired_client_with_a_token_and_auto_is_refused_before_mdns",
+        ),
+    ),
+    Mutant(
+        # 짝짓지 않은 auto 워커 거절 전에 mDNS 질의(PI41 · PI3 a, A1 · A3)
+        name="unpaired-auto-worker-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)"
+            "  # mutcheck: unpaired-auto-worker-discovers\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query",
+        ),
+    ),
+    Mutant(
+        # 토큰 없는 auto 클라이언트가 찾은 서버를 따라간다(PI24 d · 결정 300)
+        name="tokenless-auto-client-follows",
+        path="src/remote_ci_monitor/cli.py",
+        old="    elif wanted:  # mutcheck: tokenless-auto-client-follows\n",
+        new="    elif False:\n",
+        tests=(
+            "tests/test_follow_cli.py::test_discovered_server_is_found_once_and_passed_on",
+            "tests/test_pairing_worker_e2e.py::test_pi24_d_tokenless_auto_client_finds_the_impostor_but_never_runs_its_wheel",
+        ),
+    ),
+    Mutant(
+        # 따라가기의 health · wheel 요청이 관문을 건너뛰고 토큰을 싣는다 — 위장 서버가 토큰을
+        # 받고 그 wheel 이 실행된다(PI2, F19 여섯째 자리)
+        name="pair-gate-skipped-in-follow",
+        path="src/remote_ci_monitor/follow.py",
+        old="                gate.ensure(url)  # mutcheck: pair-gate-skipped-in-follow\n",
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel",
+            "tests/test_pairing_worker_e2e.py::test_pi2_b_paired_worker_with_follow_on_sends_only_hellos_and_never_execs",
+        ),
+    ),
+    Mutant(
+        # 제출 뒤 J2 를 종료 2 로 — 결과를 모르는 자리의 fail-open(PI44, V1-4)
+        name="client-after-submit-exits-2",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if getattr(e, "after_send", False):  # mutcheck: client-after-submit-exits-2\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi44_a_j2_after_something_was_sent_exits_3_not_2",
+        ),
+    ),
+    Mutant(
+        # 읽는 쪽이 오래됨을 보지 않는다 — 멈춘 워커가 ok 로 보인다(PI39 f)
+        name="pair-state-stale-read-as-ok",
+        path="src/remote_ci_monitor/pair_state.py",
+        old="    if not fresh:  # mutcheck: pair-state-stale-read-as-ok\n",
+        new="    if False:\n",
+        tests=("tests/test_pair_state.py::test_pi39_the_reading_table",),
+    ),
+    Mutant(
+        # 임시 파일 + os.replace 대신 그 자리에 바로 쓴다 — 쓰는 도중을 읽는다(PI39)
+        name="pair-state-written-in-place",
+        path="src/remote_ci_monitor/pair_state.py",
+        old="            os.replace(tmp, folder / name)  # mutcheck: pair-state-written-in-place\n",
+        new="            (folder / name).write_bytes(data), os.unlink(tmp)\n",
+        tests=(
+            "tests/test_pair_state.py::test_pi39_the_write_goes_through_a_temp_file_and_os_replace",
+        ),
+    ),
+    Mutant(
+        # 멈춤 종료가 last_terminal 을 덮는다 — 검증된 종료 증거가 사라진다(PI39 l, 340)
+        name="pair-state-terminal-overwritten-by-stop",
+        path="src/remote_ci_monitor/pair_state.py",
+        old=(
+            '            self._doc["exited"] = {'
+            "  # mutcheck: pair-state-terminal-overwritten-by-stop\n"
+        ),
+        new='            self._doc["last_terminal"] = self._doc["exited"] = {\n',
+        tests=("tests/test_pair_state.py::test_pi39_l_a_stop_does_not_overwrite_last_terminal",),
+    ),
+    Mutant(
+        # doctor 가 짝짓지 않은 `auto` 워커에 결정 246 의 확인(찾고 묻기)을 쓴다 — `rcm worker` 가
+        # 거절하는 설정을 찾은 서버로 잰다(PI41 A5)
+        name="unpaired-auto-doctor-confirms",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        elif not secret:  # mutcheck: unpaired-auto-doctor-confirms\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi41_a5_unpaired_auto_worker_is_a_problem_with_no_mdns_and_no_request",
+        ),
+    ),
+    Mutant(
+        # 짝지은 `auto` 워커의 doctor 가 hello 대신 사람에게 묻는다(PI41 A6)
+        name="paired-auto-still-asks",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        elif secret:  # mutcheck: paired-auto-still-asks\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi41_a6_paired_auto_worker_picks_the_proving_server_without_asking",
+        ),
+    ),
+    Mutant(
+        # doctor 의 `pairing` 요구 행이 scrypt 없는 파이썬에서도 ok(PI50 c)
+        name="scrypt-missing-not-reported",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    if cpair.scrypt_available():  # mutcheck: scrypt-missing-not-reported\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 짝지은 클라이언트가 MAC 이 검증되지 않은 401 을 「토큰이 폐기됐다」로 말한다 — 위장 서버가
+        # 사람에게 다시 짝지으라고 시킨다(§4.3 클라이언트 표의 401 칸)
+        name="client-401-unproved-taken-as-revoked",
+        path="src/remote_ci_monitor/client.py",
+        old="        if err.reject_verified:  # mutcheck: client-401-unproved-taken-as-revoked\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_client_401_before_anything_was_sent",
+            "tests/test_pairing_worker_e2e.py::test_client_401_after_something_was_sent_exits_3",
+        ),
+    ),
+    Mutant(
+        # 잡을 낸 뒤의 J2 · J3 에서 `rcm wait` 가 오늘의 재연결로 간다 — 위장 서버 앞에서 60초를
+        # 다시 시도한다(PI44 a)
+        name="paired-wait-j2-reconnects",
+        path="src/remote_ci_monitor/client.py",
+        old="            paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects\n",
+        new="            paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token",
+        ),
+    ),
+    Mutant(
+        # F19 의 download_tree 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-tree",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        nonce = self._inner._auth(headers, force=True)"
+            "  # mutcheck: pair-gate-skipped-in-tree\n"
+        ),
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # F19 의 download_bundle 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-bundle",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        nonce = self._auth(headers, force=True)"
+            "  # mutcheck: pair-gate-skipped-in-bundle\n"
+        ),
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # F19 의 events(SSE) 자리가 관문을 건너뛰고 토큰을 싣는다(PI1)
+        name="pair-gate-skipped-in-events",
+        path="src/remote_ci_monitor/client.py",
+        old="        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-events\n",
+        new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+        ),
+    ),
+    Mutant(
+        # J2 에서 종료 0 — 위장 서버 하나가 워커를 영구히 멈춘다(PI1 · PI36)
+        name="hello-mismatch-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self._connection_failed(e)\n        if self._hello_wait():\n",
+        new=(
+            '        if e.hello.verdict == "mismatch":\n'
+            '            raise WorkerExit(0, "the server is not the coordinator")\n'
+            "        self._connection_failed(e)\n        if self._hello_wait():\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+        ),
+    ),
+    Mutant(
+        # J4(답 없음 · 503)에서 종료 — 서비스가 되살리는 재시작 루프가 된다(PI36)
+        name="transient-hello-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self._connection_failed(e)\n        if self._hello_wait():\n",
+        new=(
+            '        if e.hello.verdict == "unavailable":\n'
+            '            raise WorkerExit(2, "cannot verify the server")\n'
+            "        self._connection_failed(e)\n        if self._hello_wait():\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_abfg_hello_failures_never_exit_and_send_no_token",
+        ),
+    ),
+    Mutant(
+        # 검증된 첫 `bad_mac` 에서 J7 로 끝낸다 — 세 번을 세지 않는다(PI36 e)
+        name="bad-mac-exits-first-time",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            if self._bad_macs >= PAIR_BAD_MAC_LIMIT:\n",
+        new="            if self._bad_macs >= 1:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi36_e_one_verified_bad_mac_retries_and_registration_resets_the_count",
+        ),
+    ),
+    Mutant(
+        # 검증된 J9 를 종료 2 로 — 서비스가 5~10초마다 되살리는 루프다(PI13, 340)
+        name="pool-mismatch-exits-2",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            self._pair_end("pool_mismatch", pair_sentence("J9", d,'
+            ' pool=e.body.get("reason")))\n'
+        ),
+        new='            raise WorkerExit(2, "pool mismatch")\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi13_a_verified_pool_mismatch_exits_0_naming_the_pool",
+        ),
+    ),
+    Mutant(
+        # 상태 파일에 세션 id 원값을 쓴다 — 짧은 꼬리표(sha256 앞 12자) 대신(PI39 a)
+        name="pair-state-secret-written",
+        path="src/remote_ci_monitor/pair_state.py",
+        old=(
+            '            self._doc["session_tag"] = session_tag(session_id)'
+            " if session_id else None\n"
+        ),
+        new='            self._doc["session_tag"] = session_id\n',
+        tests=(
+            "tests/test_pair_state.py::test_pi39_a_the_file_is_0600_in_a_0700_folder_and_holds_no_secret",
+        ),
+    ),
+    Mutant(
+        # 새 프로세스가 시작할 때 `last_terminal` 을 옮기지 않는다 — 재시작 너머로 마지막 검증된
+        # 종료 증거가 사라진다(PI39 i, 340)
+        name="pair-state-terminal-cleared-on-restart",
+        path="src/remote_ci_monitor/pair_state.py",
+        old='            if isinstance(term, dict) and term.get("reason") in TERMINAL_REASONS:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_pair_state.py::test_pi39_i_a_new_process_carries_last_terminal_until_a_registration",
+        ),
+    ),
+    Mutant(
+        # doctor 가 `/worker/spec` 에 자기 풀을 싣지 않는다 — 등록 전 기본 풀이 아닌 워커를
+        # `default` 의 프리셋으로 잰다(M5t-c §4.5 「질의 `pool`」 · §13 「PR2」 4번 · PI16 b)
+        name="doctor-spec-pool-not-sent",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            pool=cfg.pool,  # mutcheck: doctor-spec-pool-not-sent\n",
+        new="",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec",
+        ),
+    ),
+    Mutant(
+        # `rcm worker --check` 가 자기 풀을 싣지 않는다 — 등록 전 `presets` 행이 `default` 를
+        # 잰다(M5t-c §4.5 · §13 「PR2」 4번 · PI16 b)
+        name="worker-check-spec-pool-not-sent",
+        path="src/remote_ci_monitor/cli.py",
+        old="            pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent\n",
+        new="",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool",
+        ),
+    ),
+    Mutant(
+        # 짝지은 `auto` 워커가 다른 서버로 옮긴 뒤 만든 클라이언트가 풀을 잃는다 — 옮긴 서버의
+        # 등록 전 spec 이 `default` 로 걸러진다(M5t-c §4.5 · A2 · PI16 b)
+        name="moved-worker-spec-pool-dropped",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool",
+        ),
+    ),
+    Mutant(
+        # 관문이 J1 뒤에 이름 URL 의 다시 풀기 스레드를 띄우지 않는다 — 이름 뒤의 주소가 바뀌어도
+        # 다음 600초 hello 까지 토큰이 새 주소로 간다(M5t-c J14 · PI49 b, P3 1라운드 HIGH 1)
+        name="name-recheck-never-started",
+        path="src/remote_ci_monitor/client.py",
+        old="            self._start_recheck()  # mutcheck: name-recheck-never-started\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi49_b_a_name_whose_addresses_change_is_checked_again",
+            "tests/test_pairing_worker_e2e.py::test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves",
+        ),
+    ),
+    Mutant(
+        # `rcm shelf get <URL>` 이 설정의 서버와 같은 URL 에 관문 없이 토큰을 싣는다 — 그 주소의
+        # 위장 서버가 짝지은 클라이언트의 토큰을 받는다(M5t-c §4.3, P3 1라운드 HIGH 2)
+        name="shelf-get-url-skips-gate",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        return _client_for(cfg, follow_redirects=False)"
+            "  # mutcheck: shelf-get-url-skips-gate\n"
+        ),
+        new="        return Client(server, cfg.token or None, follow_redirects=False)\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 doctor 가 짝지은 client.toml 의 토큰을 hello 없이 `--server` 로 보낸다
+        # (M5t-c §4.3, P3 1라운드 HIGH 2 의 grep)
+        name="coordinator-doctor-skips-gate",
+        path="src/remote_ci_monitor/doctor.py",
+        old='        gate = PairGate(self.server["url"], secret) if secret else None\n',
+        new="        gate = None\n",
+        tests=(
+            "tests/test_doctor_cli.py::test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token",
+        ),
+    ),
+    Mutant(
+        # 빈 `server` 의 짝지은 워커가 `auto` 처럼 찾지 않고 「no server configured」 로 종료 3
+        # (M5t-c A2, P3 1라운드 MED 3)
+        name="paired-empty-server-not-auto",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            server = "auto"  # mutcheck: paired-empty-server-not-auto\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 보고가 짝지은 판정(J6 · J6′ · J12′)을 건너뛴다 — 검증되지 않은 409
+        # `session_fenced` 가 끝난 결과를 버린다(M5t-c J12′ · 343, P3 1라운드 MED 4)
+        name="dead-queue-skips-pair-verdict",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        if proc._pair_refused_running(e, what):"
+            "  # mutcheck: dead-queue-skips-pair-verdict\n"
+        ),
+        new="        if dead is None and proc._pair_refused_running(e, what):\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result",
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+        ),
+    ),
+    Mutant(
+        # 끝내는 중인 기동 프로세스가 등록을 한다 — 토큰 0(R19)인 관문의 `PairClosed` 를 연결 실패로
+        # 보고 끝없이 다시 한다(M5t-c R19, P3 1라운드 MED 4)
+        name="finishing-register-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            raise WorkerExit(0, "")  # mutcheck: finishing-register-retries\n',
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+        ),
+    ),
+    Mutant(
+        # 서버를 옮긴 뒤에도 따라가기가 옛 서버의 관문을 쓴다(P3 1라운드 LOW 6)
+        name="moved-follow-gate-stale",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            follow.replace_pair_gate(old, self.pair)"
+            "  # mutcheck: moved-follow-gate-stale\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_moving_to_another_server_moves_the_follow_gate_too",
+        ),
+    ),
+    Mutant(
+        # 재등록이 끝내는 중이 되면 빈 이유의 줄(`#7 log: `)을 찍는다(§4.3 「워커 로그 문장」,
+        # P3 1라운드 LOW 8)
+        name="reregister-finishing-says-nothing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                self._say_finishing()  # mutcheck: reregister-finishing-says-nothing\n"
+        ),
+        new='                self.log(f"{what}: ")\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason",
+        ),
+    ),
+    Mutant(
+        # 관문이 요청의 목적지를 보지 않는다 — 새 서버의 J1 으로 옛 서버(따라가기 ②)에 토큰이
+        # 나간다(P3 2라운드 HIGH 1)
+        name="pair-gate-other-server-gets-token",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        if url is not None and not self.serves(url):"
+            "  # mutcheck: pair-gate-other-server-gets-token\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_client.py::test_pi1_a_gate_carries_no_token_to_a_server_it_did_not_verify",
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+        ),
+    ),
+    Mutant(
+        # 서버를 옮겨도 설정의 server 는 옛 주소다 — 따라가기 ② 와 따라간 자식이 옛 서버로 간다
+        # (P3 2라운드 HIGH 1)
+        name="moved-worker-config-server-stale",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self.config.server = url  # mutcheck: moved-worker-config-server-stale\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+        ),
+    ),
+    Mutant(
+        # 끝내는 중의 관문(`PairClosed`)을 죽은 큐가 연결 실패로 보고 다시 한다(P3 2라운드 HIGH 2)
+        name="dead-queue-pair-closed-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            if dead is not None:  # mutcheck: dead-queue-pair-closed-retries\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_closed_gate_is_not_a_connection_failure_for_a_dead_queue",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션 보내기가 끝내는 중을 보지 않는다 — 한 큐의 검증된 401 뒤 물러서던 다른 큐를
+        # 기다리며 기동이 종료 0 에 늦게(또는 끝내) 닿지 못한다(P3 2라운드 HIGH 2)
+        name="dead-queues-ignore-finishing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing\n",
+        new="if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_one_of_two_dead_queues_ends_the_start_and_keeps_both",
+        ),
+    ),
+    Mutant(
+        # 등록의 풀 검사를 지움 — 풀 X 에 묶인 토큰이 다른 풀로 등록해 그 풀의 잡을 받는다
+        # (M5t-c §4.5 · 결정 294 · PI13)
+        name="register-pool-check-skipped",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        if bound is not None and pool != bound:"
+            "  # mutcheck: register-pool-check-skipped\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi13_a_b_a_bound_token_registering_another_pool_is_409_and_changes_nothing",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # `tokens.pool` 이 NULL 인 옛 토큰에는 `/worker/spec` 을 거르지 않음 — 다른 풀 프리셋의
+        # env 와 `local_only` 프리셋까지 나간다(M5t-c §4.5 「거르지 않은 전체를 주는 길은 없다」,
+        # N2 · PI16 · PI14)
+        name="spec-null-pool-unfiltered",
+        path="src/remote_ci_monitor/server.py",
+        old="        return self.worker_spec(pool)\n",
+        new=(
+            "        if token.pool is None:\n"
+            "            self.spec_presets_for_pool = lambda _pool: list(self.config.presets)\n"
+            "        return self.worker_spec(pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+        ),
+    ),
+    Mutant(
+        # 짝지은 토큰의 등록 증명 검사를 지움 — 샌 토큰만으로 정당한 워커를 펜싱한다
+        # (M5t-c §4.2 「등록 증명」 · 결정 287 · PI23)
+        name="register-proof-skipped",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        if token.pair_id is not None:  # mutcheck: register-proof-skipped\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # 쓴 챌린지 집합을 지움 — 엿본 등록 요청을 120초 안에 다시 보내면 통과한다(⑤, PI23)
+        name="pair-challenge-reusable",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            if challenge in self._seen:\n                return False\n",
+        new="            if False:\n                return False\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+        ),
+    ),
+    Mutant(
+        # 증명 MAC 에서 세션 id 를 뺌 — 엿본 증명을 다른 세션 id 로 쓸 수 있다(F31 · PI23).
+        # 시험은 증명을 독립 구현으로 만들므로 정당한 등록부터 거절된다
+        name="register-proof-unbound-session",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge, worker_session_id)\n",
+        new="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge)\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+        ),
+    ),
+    Mutant(
+        # 챌린지 MAC 검사(토큰의 pair_id)를 건너뜀 — 다른 pair_id 의 챌린지 · 지어낸 챌린지가
+        # 통과한다(②, 313 · PI23)
+        name="register-challenge-mac-skipped",
+        path="src/remote_ci_monitor/core/pairing.py",
+        old=(
+            "    if not hmac.compare_digest("
+            "mac, pair_mac(key, LABEL_CHALLENGE, pair_id, str(t), r)):\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+        ),
+    ),
+    Mutant(
+        # 증명 MAC 검사 전에 챌린지를 쓴 집합에 넣음 — 엿본 챌린지에 틀린 MAC 을 실은 요청이
+        # 정당한 워커의 챌린지를 태운다(⑥ · V2-6 · PI23 g)
+        name="register-challenge-burned-before-mac",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        verdict = cp.register_proof_verdict(\n"
+            "            self.pair_key, token_pair_id, challenge, mac, worker_session_id, at\n"
+            "        )\n"
+        ),
+        new=(
+            "        t0 = cp.challenge_time(challenge)\n"
+            "        if t0 is not None and not self._pair_challenges.burn(challenge, t0, at):\n"
+            '            return "reused"\n'
+            "        verdict = cp.register_proof_verdict(\n"
+            "            self.pair_key, token_pair_id, challenge, mac, worker_session_id, at\n"
+            "        )\n"
+            "        if verdict is None:\n"
+            "            return None\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+        ),
+    ),
+    Mutant(
+        # `WorkerClient` 가 `/worker/spec` 에 자기 풀을 싣지 않음 — 등록 전 기본 풀이 아닌 워커가
+        # `default` 의 프리셋으로 판정한다(M5t-c §4.5 「질의 `pool`」 · PI16 b)
+        name="worker-spec-pool-query-dropped",
+        path="src/remote_ci_monitor/client.py",
+        old='        if self.pool is None:\n            return "/worker/spec"\n',
+        new='        if True:\n            return "/worker/spec"\n',
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_the_worker_client_sends_its_own_pool_before_registering",
+        ),
+    ),
+    # ── M5t-c PR2 · P6-1(엣지 감사 GAP G1~G3) ──
+    Mutant(
+        # 묶인 토큰이 질의 `?pool=` 을 따름 — 풀 X 에 묶인 토큰이 다른 풀 프리셋의 env 를 읽는다
+        # (M5t-c §4.5 「묶인 토큰은 질의를 보지 않는다」 · 결정 294 · P6 G1)
+        name="spec-bound-pool-follows-query",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if token.pool is not None:\n            return str(token.pool)\n",
+        new=(
+            "        if token.pool is not None and query_pool is None:\n"
+            "            return str(token.pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+        ),
+    ),
+    Mutant(
+        # 등록한 워커의 풀보다 질의가 먼저 옴 — 등록한 묶이지 않은 토큰이 질의로 다른 풀을 읽는다
+        # (M5t-c §4.5 「등록한 뒤에는 그 풀」 · P6 G1)
+        name="spec-query-before-registered-pool",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if row is not None:\n            return str(row.pool)\n",
+        new=(
+            "        if row is not None and query_pool is None:\n            return str(row.pool)\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+        ),
+    ),
+    Mutant(
+        # 쓴 챌린지 집합의 검사와 넣기가 잠금 밖이고 그 사이에 틈이 있음 — 같은 증명을 한꺼번에
+        # 보낸 등록 여럿이 모두 통과한다(⑤ · P6 G2)
+        name="pair-challenge-burn-unlocked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        with self.lock:\n"
+            "            floor = now - cp.PAIR_CHALLENGE_SECONDS"
+            " - cp.PAIR_CHALLENGE_FUTURE_SECONDS\n"
+            "            for c in [c for c, seen_t in self._seen.items() if seen_t < floor]:\n"
+            "                del self._seen[c]\n"
+            "            if challenge in self._seen:\n"
+            "                return False\n"
+            "            self._seen[challenge] = t\n"
+        ),
+        new=(
+            "        if True:\n"
+            "            if challenge in self._seen:\n"
+            "                return False\n"
+            "            threading.Event().wait(0.2)\n"
+            "            self._seen[challenge] = t\n"
+        ),
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_g2_one_proof_sent_many_times_at_once_registers_once",
+        ),
+    ),
+    Mutant(
+        # 재시작 뒤 첫 등록이 없는 앞 주소와 비교됨 — 주소 기억이 메모리뿐인 지금 동작(첫 등록은 줄
+        # 없음)이 깨진다(M5t-c T6 · P6 G3)
+        name="register-addr-first-compared",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="            before = self._register_addrs.get(name)\n",
+        new='            before = self._register_addrs.get(name, "")\n',
+        tests=(
+            "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
+        ),
+    ),
+    # ── M5t-c PR3 · P6-1(엣지 감사 GAP G1~G6 · NEEDS_RUN) ──
+    Mutant(
+        # 등록이 끝내는 중을 루프에 들어가기 전에 한 번만 본다 — 물러서는 동안 다른 스레드가 끝내는
+        # 중이 되면 재등록이 hello 를 더 보낸다(P6 G1)
+        name="register-loop-ignores-finishing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        while True:\n"
+            "            # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)"
+            "가 검증된\n"
+            "            # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). "
+            "그 뒤로는 hello 도 보내지 않는다\n"
+            "            self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing\n"
+        ),
+        new="        self._end_if_finishing()\n        while True:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+        ),
+    ),
+    Mutant(
+        # 등록이 닫힌 관문(`PairClosed`)을 연결 실패로 보고 5초마다 다시 한다(P6 G1)
+        name="register-pair-closed-retries",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                if isinstance(e, PairClosed):"
+            "  # mutcheck: register-pair-closed-retries\n"
+        ),
+        new="                if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+        ),
+    ),
+    Mutant(
+        # `rcm cancel` 의 처리기가 짝지은 클라이언트 판정을 건너뛴다 — 보내기 전 J2 가 워커 문장
+        # (「retrying」)과 종료 3 이다(P6 G2)
+        name="cancel-j2-worker-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old="        paired = _pair_client_fail(e)  # mutcheck: cancel-j2-worker-sentence\n",
+        new="        paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # `rcm run` 의 프리셋 읽기가 J2 를 워커 문장으로 끝낸다(P6 G2)
+        name="run-presets-j2-worker-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old="        paired = _pair_client_fail(e)  # mutcheck: run-presets-j2-worker-sentence\n",
+        new="        paired = None\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # 단계를 넘겨받아도 관문의 `after_send` 를 쓴다 — 읽기 뒤 제출 직전의 J2 가 「무엇인가 한
+        # 뒤」(3)가 된다(클라이언트 표의 「rcm run(제출 전)」, P6 G2)
+        name="run-submit-j2-after-reads-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old="        e.after_send = after_send  # mutcheck: run-submit-j2-after-reads-exits-3\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+        ),
+    ),
+    Mutant(
+        # git_ref 제출이 단계를 넘기지 않는다 — 읽기 뒤의 J2 를 종료 3 으로(P6 G2)
+        name="run-git-ref-submit-j2-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        paired = _pair_client_fail(e, after_send=False)"
+            "  # mutcheck: run-git-ref-submit-j2-exits-3\n"
+        ),
+        new="        paired = _pair_client_fail(e)\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+        ),
+    ),
+    Mutant(
+        # hello 가 urllib 의 소켓 조작별 시한만 쓴다 — 머리 줄을 흘리는 서버가 hello 를 기한 넘어
+        # 붙잡는다(§4.3 「믿지 못할 답 읽기」, P6 G3)
+        name="hello-deadline-skips-headers",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        opener = _hello_opener(end, clock)  # mutcheck: hello-deadline-skips-headers\n"
+        ),
+        new="        opener = _NO_REDIRECT\n",
+        tests=(
+            "tests/test_pairing_client.py::test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline",
+        ),
+    ),
+    Mutant(
+        # 짝지은 `auto` 가 상태 파일을 찾기 뒤에 시작한다 — 찾는 동안 `--check` · doctor 가 지난
+        # 프로세스의 끝난 파일을 본다(A2, P6 G4)
+        name="discovery-before-pair-state",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self.open_pair_state()  # mutcheck: discovery-before-pair-state\n",
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server",
+        ),
+    ),
+    Mutant(
+        # 정규형이 없는 주소의 J5 가 원래 주소를 싣는다 — `server` 의 사용자 정보(비밀번호)가 J5
+        # 문장 · 경고 키 · 상태 파일의 `dialed` 에 들어간다(P6 G5)
+        name="hello-dialed-keeps-userinfo",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '        return Hello("other", 0, redact_userinfo(url))'
+            "  # mutcheck: hello-dialed-keeps-userinfo\n"
+        ),
+        new='        return Hello("other", 0, url)\n',
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+        ),
+    ),
+    Mutant(
+        # 관문이 정규형 없는 제 서버를 「다른 서버」 로 본다 — hello 없이 `PairElsewhere` 의 연결
+        # 실패를 5초마다 끝없이 되풀이한다(P6 G5)
+        name="gate-own-unparsable-server-elsewhere",
+        path="src/remote_ci_monitor/client.py",
+        old="            return True  # mutcheck: gate-own-unparsable-server-elsewhere\n",
+        new="            return False\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+        ),
+    ),
+    Mutant(
+        # 도는 중의 J6′ · J12′ 가 물러서지 않는다 — heartbeat · claim 이 그 주기(5초 · 2~4초)마다
+        # hello + 요청을 끝없이 되풀이한다(§4.3 J6′ · J12′, P6 G6)
+        name="running-unproved-refusal-not-held",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held\n"
+        ),
+        new="                pass\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+            "tests/test_pairing_worker_e2e.py::test_g6_b_unproved_claim_refusals_back_off_5_to_60_seconds",
+        ),
+    ),
+    Mutant(
+        # heartbeat 의 2xx 가 물러섬을 되돌리지 않는다 — 다음 거절이 5초가 아니라 이어진 물러섬을
+        # 쓴다(§4.3 「물러섬은 둘」, P6 G6)
+        name="heartbeat-2xx-keeps-hold",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='        self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold\n',
+        new="",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+        ),
+    ),
+    Mutant(
+        # 남긴 죽은 세션 큐의 줄이 다시 「다음 짝지은 워커 프로세스가 보낸다」 고 약속한다 — 다른
+        # 이름으로 다시 짝지은 워커는 그 큐를 보내지 않는다(결정 325, P6 NEEDS_RUN)
+        name="kept-queues-promise-any-pairing",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        return (  # mutcheck: kept-queues-promise-any-pairing\n"
+            '            f"dead session queues: stopping: {gist} — keeping them on disk; only this'
+            ' worker"\n'
+            '            f" paired again under the same name sends them (on the coordinator: rcm'
+            ' pair --worker"\n'
+            '            f" --name {name} --replace, then rcm setup --role worker --pair)"\n'
+            "        )\n"
+        ),
+        new=(
+            "        return (\n"
+            '            f"dead session queues: stopping: {gist} — keeping them on disk"\n'
+            '            " for the next paired worker process"\n'
+            "        )\n"
+        ),
+        tests=(
+            "tests/test_pairing_worker_e2e.py::test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them",
+        ),
+    ),
+    # ── M5u PR1 — 워커 골든 · 녹화기(docs/m5u-workplan.md §7.6) ──
+    Mutant(
+        # 골든 대조가 라우트마다 키 모양(헤더 이름 · 본문 키)의 집합을 안 봄 — Python 워커가 키를
+        # 더하거나 빼도 골든이 초록이다(RW10)
+        name="m5u-golden-allows-any-key",
+        path="tests/worker_golden.py",
+        old="        if g_shapes != a_shapes:  # mutcheck: m5u-golden-allows-any-key\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_an_extra_body_key_from_python_is_a_difference",
+            "tests/test_worker_golden_m5u.py::test_rw10_a_missing_body_key_is_a_difference",
+        ),
+    ),
+    Mutant(
+        # 녹화기가 `Content-Length` 가 64 KiB 를 넘는 본문도 메모리에 다 든다 — 수 GiB 산출물 PUT 을
+        # 녹화하면 시험 프로세스가 그만큼 먹는다(RW12 b)
+        name="m5u-recorder-keeps-large-body",
+        path="tests/request_recorder.py",
+        old="        if self.length <= BODY_KEEP_MAX:  # mutcheck: m5u-recorder-keeps-large-body\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_an_8_mib_put_is_streamed_and_only_its_length_and_hash_are_kept",
+        ),
+    ),
+    Mutant(
+        # 녹화기가 넘기는 요청 바이트를 바꾼다(머리 이름을 소문자로) — 서버가 받는 것이 워커가 보낸
+        # 것과 달라 골든이 실제 와이어가 아닌 것을 녹화한다(§4.1 「옆에서 읽는다」, P3 MED5)
+        name="m5u-recorder-rewrites-request",
+        path="tests/request_recorder.py",
+        old="                upstream.sendall(data)  # mutcheck: m5u-recorder-rewrites-request\n",
+        new="                upstream.sendall(data.lower())\n",
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_the_server_gets_the_bytes_the_client_sent_and_the_client_gets_the_answer",
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_a_small_body_is_kept_and_the_peak_stays_under_the_json_limit",
+        ),
+    ),
+    Mutant(
+        # `Content-Length` 를 `str.isdigit()` 로 본다 — `²` 에서 `int()` 가 예외를 내 그 연결의
+        # 넘기기가 멈춘다(P3 LOW)
+        name="m5u-recorder-unicode-digit-length",
+        path="tests/request_recorder.py",
+        old='"content-length" and _DIGITS.fullmatch(value.strip()):',
+        new='"content-length" and value.strip().isdigit():',
+        tests=(
+            "tests/test_request_recorder_m5u.py::"
+            "test_rw12_b_a_non_ascii_digit_length_does_not_stop_the_forwarding",
+        ),
+    ),
+    Mutant(
+        # 개인정보 검사가 고정 낱말도 이 머신의 이름으로 본다 — 사용자가 `root` 이거나 호스트가
+        # `linux` 인 머신에서 커밋된 골든이 거짓 빨강이다(§8, P3 MED3)
+        name="m5u-private-hits-flag-fixed-words",
+        path="tests/worker_golden.py",
+        old="if not name or name.lower() in fixed:  # mutcheck: m5u-private-hits-flag-fixed-words",
+        new="if not name:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_private_hits_look_at_values_and_skip_the_known_fixed_words",
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_the_committed_golden_passes_on_a_machine_with_common_names",
+        ),
+    ),
+    Mutant(
+        # 워커 로그 단언을 찾는 스캐너가 `assert` 의 메시지 안 읽기도 단언으로 센다 — 실패 메시지에
+        # 로그를 붙이는 줄마다 계약에 없는 단언이 생겨 RW34 잠금이 엉뚱한 줄을 요구한다(P3 MED4)
+        name="m5u-log-scan-reads-assert-messages",
+        path="tests/test_worker_vectors_m5u.py",
+        old="skip |= {id(n) for n in ast.walk(node.msg)}  # mutcheck: m5u-log-scan-msg",
+        new="pass",
+        tests=(
+            "tests/test_worker_vectors_m5u.py::"
+            "test_rw34_the_scanner_finds_what_a_new_assertion_adds",
+        ),
+    ),
+    Mutant(
+        # `--check` 와 slow 시험이 녹화한 디스크를 골든과 바이트로 견주지 않는다 — Python 이 세션
+        # 파일을 바꿔도 디스크 골든이 초록이다(§4.1 의 2, P3 MED1)
+        name="m5u-check-ignores-disk",
+        path="tests/worker_golden.py",
+        old="            if want[name] != got[name]:  # mutcheck: m5u-check-ignores-disk\n",
+        new="            if False:\n",
+        tests=("tests/test_worker_golden_m5u.py::test_rw10_check_compares_the_disk_too",),
+    ),
+    Mutant(
+        # 디스크 자리표가 값의 꼴과 상관없이 덮는다 — 생산자가 다른 꼴(`…Z` 시각)을 써도 골든과
+        # 같아 보인다(P3 MED1)
+        name="m5u-disk-placeholder-hides-form",
+        path="tests/worker_golden.py",
+        old="                if k in DISK_PLACEHOLDERS and v is not None and _fits(k, v)\n",
+        new="                if k in DISK_PLACEHOLDERS and v is not None\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_a_placeholder_replaces_only_a_value_of_the_producers_form",
+        ),
+    ),
+    Mutant(
+        # 잡마다 finish 가 하나인지 보지 않는다 — 순서 골든이 없는 새 시나리오를 녹화할 때 finish 를
+        # 두 번 보내는 녹화가 골든이 된다(RW10, P3 MED2)
+        name="m5u-golden-allows-any-finish-count",
+        path="tests/worker_golden.py",
+        old="if finishes.get(job, 0) != 1:  # mutcheck: m5u-golden-allows-any-finish-count",
+        new="if finishes.get(job, 0) == 0:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_the_count_rules_hold_for_any_recording",
+        ),
+    ),
+    Mutant(
+        # 세션을 가로지르는 등록 · finish 의 차례를 보지 않는다 — 펜싱된 세션이 새 등록 전에
+        # finish 를 보내도 초록이다(RW10, P3 MED2)
+        name="m5u-golden-ignores-session-order",
+        path="tests/worker_golden.py",
+        old='if golden["order"] != actual["order"]:  # mutcheck: m5u-golden-ignores-session-order',
+        new="if False:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_counts_and_order_that_do_not_depend_on_time_are_compared",
+        ),
+    ),
+    Mutant(
+        # `*` 자리의 dict 를 `<dict>` 로 납작하게 한다 — `host_sample.cpu` 안의 키 이름을 안 본다
+        # (P3 LOW)
+        name="m5u-golden-flattens-inner-dict",
+        path="tests/worker_golden.py",
+        old="    if isinstance(value, dict):  # mutcheck: m5u-golden-flattens-inner-dict\n",
+        new="    if False:\n",
+        tests=("tests/test_worker_golden_m5u.py::test_rw10_a_star_path_keeps_the_inner_key_names",),
+    ),
+    Mutant(
+        # 녹화기가 들지 않은 큰 본문의 줄이 `body_len` · `body_sha256` 을 잃고 빈 본문이 된다 —
+        # 산출물 PUT 이 작은 본문과 구별되지 않는다(RW12 b, P3 LOW)
+        name="m5u-golden-drops-large-body-hash",
+        path="tests/worker_golden.py",
+        old='if raw is None and record["body_len"]:  # mutcheck: m5u-golden-drops-large-body-hash',
+        new="if False:",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw12_b_a_large_body_line_keeps_its_length_and_hash_as_types",
+        ),
+    ),
+    Mutant(
+        # `--record` 가 쓰기 전에 개인정보 검사를 건너뛴다 — 홈 경로 · 호스트 이름이 골든에
+        # 커밋된다(§8, P3 LOW)
+        name="m5u-record-skips-private",
+        path="tools/worker_golden.py",
+        old='problems += [f"{file}: {hit}" for hit in hits]  # mutcheck: m5u-record-skips-private',
+        new="pass",
+        tests=(
+            "tests/test_worker_golden_m5u.py::test_rw10_record_refuses_to_write_private_values",
+        ),
+    ),
+    # ── M5u PR2 — Rust 감독자 `rcmw supervise` 와 Rust 사슬(docs/m5u-workplan.md §7.5 · §7.6) ──
+    Mutant(
+        # `supervisor-no-parent-check` 의 Rust 짝 — 부모가 `--parent` 가 아니어도 명령을 띄운다
+        name="rs-supervisor-no-parent-check",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if parent_pid() != args.parent { // mutcheck: rs-supervisor-no-parent-check",
+        new="    if false {",
+        tests=("supervise::tests::rl52_a_wrong_parent_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-ignores-parent-death` 의 Rust 짝 — 워커가 죽어도 그룹에 SIGTERM 을 안 보낸다
+        name="rs-supervisor-ignores-parent-death",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "    if *changed || parent_pid() == parent { // mutcheck: rs-supervis"
+            "or-ignores-parent-death"
+        ),
+        new="    if true {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_a_rl43_the_worker_dying_ends_the_command_group",
+        ),
+    ),
+    Mutant(
+        # `supervisor-no-post-command-sweep` 의 Rust 짝 — 명령 끝 뒤 SIGTERM 을 무시하는 자식을
+        # 안 쓴다
+        name="rs-supervisor-no-post-command-sweep",
+        path="rust/rcmw/src/supervise.rs",
+        old="    while members_left(pgid) { // mutcheck: rs-supervisor-no-post-command-sweep",
+        new="    while false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_rl51_the_supervisor_sweeps_a_term_ignoring_child_after_the_command_ends",
+        ),
+    ),
+    Mutant(
+        # `supervisor-popen-window-term-dropped` 의 Rust 짝 — 시작 확인 뒤 · spawn 전의 SIGTERM 을
+        # 명령에 다시 안 보낸다
+        name="rs-supervisor-popen-window-term-dropped",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "    if term_at().is_some_and(|t| t < popen_done) { // mutcheck: rs-supervisor-pop"
+            "en-window-term-dropped"
+        ),
+        new="    if false {",
+        tests=("supervise::tests::rl51_a_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `supervisor-failure-exit-one` 의 Rust 짝 — 미시작이 125 가 아니라 1 로 끝난다
+        name="rs-supervisor-failure-exit-one",
+        path="rust/rcmw/src/supervise.rs",
+        old="    NOT_STARTED_EXIT // mutcheck: rs-supervisor-failure-exit-one",
+        new="    1",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_c_rl52_a_wrong_parent_starts_nothing_and_exits_125_with_the_marker",
+        ),
+    ),
+    Mutant(
+        # 버전 글 잠금이 `rust/Cargo.lock` 의 `rcmw` 항목을 안 본다 — lock 만 안 올린 릴리스 커밋이
+        # 지나가고 `--locked` 빌드가 나중에 깨진다(RW20 (b) · F66)
+        name="m5u-version-lock-skips-cargo-lock",
+        path="tests/test_rcmw_version_lock_m5u.py",
+        old="    found = read_versions(root)\n",
+        new="    found = {k: v for k, v in read_versions(root).items() if k != LOCK}\n",
+        tests=("tests/test_rcmw_version_lock_m5u.py::test_rw20_b_only_the_lock_bumped_is_named",),
+    ),
+    Mutant(
+        # `RCM_REQUIRE_RUST=1` 인데 cargo 가 없으면 skip 으로 넘어간다 — rcm-ci 가 Rust 시험 0개로
+        # 초록이 된다(RW30 · 결정 369)
+        name="m5u-require-rust-ignored",
+        path="tests/rust_tool.py",
+        old="    if cargo is None and required(environ):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw30_require_rust_turns_a_missing_cargo_into_a_collection_error",
+            "tests/test_rust_build_m5u.py::test_rw30_the_require_rule_itself",
+        ),
+    ),
+    # ── M5u PR2 P6-1 — 엣지 감사 GAP 과 P3 1라운드 지적(Rust 감독자 · 사슬) ──
+    Mutant(
+        # G2 — 띄운 쪽이 물려준 SIGCHLD 의 무시를 되돌리지 않는다: Linux 에서 waitpid 가 ECHILD 로
+        # 실패를 성공으로 읽고, 명령은 무시된 SIGCHLD 를 받는다
+        name="rs-supervisor-sigchld-inherited",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if !reset_sigchld() { // mutcheck: rs-supervisor-sigchld-inherited",
+        new="    if false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_d_g2_an_inherited_ignored_sigchld_keeps_the_command_status",
+        ),
+    ),
+    Mutant(
+        # G3 — 그룹 우두머리가 아니어도 명령을 띄운다: 감독자의 그룹 신호가 부른 쪽(워커)에 닿는다
+        name="rs-supervisor-no-group-leader-check",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if !leads_own_group() { // mutcheck: rs-supervisor-no-group-leader-check",
+        new="    if false {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_c_g3_a_supervisor_that_does_not_lead_its_group_starts_nothing",
+        ),
+    ),
+    Mutant(
+        # G1 — 부모 감시 고리가 유예를 기다리지 않는다: SIGTERM 다음 박자에 그룹을 SIGKILL 한다
+        name="rs-supervisor-grace-not-waited",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        if term_at().is_some_and(|t| now() >= t + args.grace) { // mutcheck: rs-sup"
+            "ervisor-grace-not-waited"
+        ),
+        new="        if term_at().is_some() {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends",
+        ),
+    ),
+    Mutant(
+        # G1 — 명령 끝 뒤 쓸기가 유예를 기다리지 않는다: 남은 자식을 곧바로 SIGKILL 한다
+        name="rs-supervisor-sweep-grace-not-waited",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        if now() >= first + args.grace { // mutcheck: rs-supervisor-sweep-grace-no"
+            "t-waited"
+        ),
+        new="        if now() >= first {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_a_e_g1_a_term_ignoring_group_lives_until_the_grace_ends",
+        ),
+    ),
+    Mutant(
+        # G4 — 도는 감독자가 받은 SIGTERM(러너의 취소)을 적지 않는다: SIGTERM 을 무시하는 명령이
+        # 유예 뒤에도 SIGKILL 되지 않는다
+        name="rs-supervisor-cancel-term-not-recorded",
+        path="rust/rcmw/src/supervise.rs",
+        old='extern "C" fn on_term(_sig: libc::c_int) {\n    mark_term();\n}',
+        new='extern "C" fn on_term(_sig: libc::c_int) {}',
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_d_g4_a_cancel_sigterm_ends_the_group_with_the_commands_signal",
+        ),
+    ),
+    Mutant(
+        # G5 — `ps` 를 못 띄우면 그룹에 아무도 안 남았다고 본다: 쓸기가 곧바로 끝난다
+        name="rs-supervisor-ps-missing-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        return true; // mutcheck: rs-supervisor-ps-missing-means-empty",
+        new="        return false;",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
+    Mutant(
+        # G5 — `ps` 가 실패로 끝나면 그룹에 아무도 안 남았다고 본다
+        name="rs-supervisor-ps-failure-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        _ => return true, // mutcheck: rs-supervisor-ps-failure-means-empty",
+        new="        _ => return false,",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
+    Mutant(
+        # G5 — `ps` 가 5초 안에 안 끝나면 그룹에 아무도 안 남았다고 본다
+        name="rs-supervisor-ps-timeout-means-empty",
+        path="rust/rcmw/src/supervise.rs",
+        old="        return true; // mutcheck: rs-supervisor-ps-timeout-means-empty",
+        new="        return false;",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_e_g5_a_ps_that_cannot_count_the_group_means_members_are_left",
+        ),
+    ),
+    Mutant(
+        # P3 v1 — 시작 확인 앞의 SIGTERM(`terminated` 가지)을 못 본다: 취소된 명령을 띄운다
+        name="rs-supervisor-term-before-check-ignored",
+        path="rust/rcmw/src/supervise.rs",
+        old="    if term_at().is_some() { // mutcheck: rs-supervisor-term-before-check-ignored",
+        new="    if false {",
+        tests=("supervise::tests::rl52_a_sigterm_before_the_check_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P3 v1 — cargo 시험 하나가 조용히 빠진다(`#[ignore]`): cargo 는 초록이고 「N passed」 만
+        # 준다. 래퍼가 접두어마다 기대 수를 보지 않으면 지나간다(§7.2)
+        name="rs-supervisor-cargo-test-dropped",
+        path="rust/rcmw/src/supervise.rs",
+        old="    #[test]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
+        new="    #[test]\n    #[ignore]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
+        tests=(
+            "tests/test_rust_supervisor_m5u.py::test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed",
+        ),
+    ),
+    Mutant(
+        # P3 LOW — 거둔 상태 대신 받은 오류(ECHILD 밖)를 상태 0 으로 넘긴다: 모르는 끝이 성공이 된다
+        name="rs-supervisor-lost-status-is-success",
+        path="rust/rcmw/src/supervise.rs",
+        old="        _ => UNKNOWN_STATUS, // mutcheck: rs-supervisor-lost-status-is-success",
+        new="        _ => 0,",
+        tests=("supervise::tests::rw6_d_wait_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P3 LOW — fd 목록을 못 읽으면 아무 fd 에도 close-on-exec 를 달지 않는다(fail-open):
+        # 감독자가 물려받은 fd 가 명령에 넘어간다
+        name="rs-supervisor-unread-fd-list-closes-nothing",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "        None => (3..open_max).collect(), // mutcheck: rs-supervisor-unread-fd-list-cl"
+            "oses-nothing"
+        ),
+        new="        None => Vec::new(),",
+        tests=("supervise::tests::rw6_f_fds_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P3 LOW — macOS 에서 잠든 동안에도 가는 CLOCK_MONOTONIC 으로 grace 를 잰다: Python 감독자의
+        # time.monotonic()(CLOCK_UPTIME_RAW)과 다르게 끝난다
+        name="rs-supervisor-clock-not-pythons",
+        path="rust/rcmw/src/supervise.rs",
+        old=(
+            "const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW; // mutcheck: rs-supervisor-c"
+            "lock-not-pythons"
+        ),
+        new="const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;",
+        tests=("supervise::tests::rw6_clock_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # P3 v2 — cargo 에 펼친 대상 폴더를 넘기지 않는다: `~` · 상대 경로의 CARGO_TARGET_DIR
+        # 에서 cargo 가 만든 바이너리와 시험이 찾는 바이너리가 다른 폴더다
+        name="m5u-cargo-target-dir-not-passed",
+        path="tests/rust_tool.py",
+        old='        env={**os.environ, "CARGO_TARGET_DIR": str(target_dir())},\n',
+        new="",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw30_cargo_and_the_tests_use_one_target_folder",
+        ),
+    ),
+    Mutant(
+        # P3 LOW — mutcheck 가 cargo 를 사본 뿌리에서 부른다: rustup 이
+        # `rust/rust-toolchain.toml` 의 핀을 못 찾고 그 머신의 기본 툴체인으로 Rust 변이를 판정한다
+        name="m5u-mutcheck-cargo-outside-the-pin",
+        path="scripts/mutcheck.py",
+        old='    return tmp / "rust"  # mutcheck: m5u-mutcheck-cargo-outside-the-pin\n',
+        new="    return tmp\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_mutcheck_runs_every_cargo_command_under_the_toolchain_pin",
+        ),
+    ),
+    Mutant(
+        # P3 LOW · §3.6 — 빌드 보고가 `print` 로만 나간다: `-s` 없는 rcm-ci 잡 로그에 빌드 시간 ·
+        # 크기 · cargo 시험 수가 없다
+        name="m5u-build-report-print-only",
+        path="tests/test_rust_build_m5u.py",
+        old="    record_property(RUST_BUILD_PROPERTY, report)\n",
+        new="",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw27_the_build_report_reaches_the_job_log_without_s",
+        ),
+    ),
+    Mutant(
+        # P3 LOW — cargo 를 부르는 시험에서 `slow` 가 빠진다: 차가운 캐시 · 부하에서
+        # 시간 예산을 넘는다
+        name="m5u-cargo-test-not-marked-slow",
+        path="tests/test_rust_deps_m5u.py",
+        old="@pytest.mark.slow\ndef test_rw27_the_lock_is_what_cargo_resolves():\n",
+        new="def test_rw27_the_lock_is_what_cargo_resolves():\n",
+        tests=(
+            "tests/test_rust_build_m5u.py::test_rw27_tests_that_call_cargo_or_rustc_are_marked_slow",
+        ),
+    ),
+    # ── M5t-c PR4: rcm pair (docs/m5tc-workplan.md §7.5) ─────────────────────
+    Mutant(
+        # 다시 닿았는데 자기 창 id 가 목록에 없다(서버 재시작) — 쓰였는지 모르는데 1(쓰이지 않음)로
+        # 보고한다(312, PI11)
+        name="pair-restart-reported-unused",
+        path="src/remote_ci_monitor/cli.py",
+        old="                return EXIT_UNKNOWN  # mutcheck: pair-restart-reported-unused\n",
+        new="                return 1\n",
+        tests=(
+            "tests/test_cli_pair.py::test_pi11_a_restart_that_forgets_the_window_is_unknown_exit_3",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 밖에서 친 rcm pair 의 평문 경고(코드와 admin 토큰)를 지운다(§4.4 「코드 노출」,
+        # PI21 d)
+        name="pair-other-machine-no-warning",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '    if _pair_host_kind(url) in ("ip", "name"):'
+            "  # mutcheck: pair-other-machine-no-warning\n"
+        ),
+        new='    if False and _pair_host_kind(url) in ("ip", "name"):\n',
+        tests=(
+            "tests/test_cli_pair.py::test_pi21_d_rcm_pair_off_the_coordinator_warns_about_the_code_and_admin_token",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 의 취소가 자기 창 id 를 싣지 않는다 — 그 사이 남이 연 같은 kind 의 새 창을 닫는다
+        # (§4.6, V2-9, PI11)
+        name="pair-cancel-without-id",
+        path="src/remote_ci_monitor/cli.py",
+        old='    body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id\n',
+        new='    body = {"kind": kind}\n',
+        tests=(
+            "tests/test_cli_pair.py::test_pi11_ctrl_c_after_its_window_closed_leaves_a_new_window_open",
+        ),
+    ),
+    Mutant(
+        # 짝짓기를 모르는 옛 서버의 404 · 405 를 종료 1(서버가 열기를 거절)로 — 명세는 2(PI47 d)
+        name="pair-old-server-exit-1",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return _usage(  # mutcheck: pair-old-server-exit-1\n",
+        new="        return 1 + 0 * _usage(\n",
+        tests=(
+            "tests/test_cli_pair.py::test_pi47_d_an_old_server_is_exit_2_and_gets_no_other_request",
+        ),
+    ),
+    # ── M5t-c PR4: rcm setup --pair (docs/m5tc-workplan.md §7.5) ─────────────
+    Mutant(
+        # setup 이 교환 응답의 MAC(과 형식 · kind)을 보지 않고 저장한다 — 코드를 모르는 교환 URL 의
+        # 사칭자가 워커를 영구히 속인다(301, PI34)
+        name="exchange-response-mac-not-checked",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if not cpair.verify_exchange_response("
+            "  # mutcheck: exchange-response-mac-not-checked\n"
+        ),
+        new="    if False and not cpair.verify_exchange_response(\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi34_an_impostor_exchange_server_gets_no_file",
+            "tests/test_setup_pair.py::test_pi43_the_exchange_error_table",
+        ),
+    ),
+    Mutant(
+        # 교환 본문에 코드를 싣는다 — 엿보는 쪽 · 교환 URL 의 사칭자가 코드를 받는다
+        # (301, PI21 · PI34)
+        name="exchange-sends-code",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, '
+            '"proof": proof}\n'
+        ),
+        new=(
+            '    body = {"v": 1, "kind": job.kind, "host_name": host, "worker_nonce": nonce, '
+            '"proof": proof, "code": code}\n'
+        ),
+        tests=("tests/test_setup_pair.py::test_pi21_pi34_the_code_never_crosses_the_network",),
+    ),
+    Mutant(
+        # 코드 형식 검사 없이 교환을 보낸다 — 맞을 수 없는 코드가 요청이 된다(307, PI38)
+        name="code-format-not-prechecked",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if not cpair.pair_code_shape_ok(code):  # mutcheck: code-format-not-prechecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi38_a_code_of_the_wrong_shape_is_exit_2_before_any_request",
+        ),
+    ),
+    Mutant(
+        # 409(`name_taken`)의 본문을 성공처럼 읽고 파일을 쓴다(§4.6 교환 오류 표, PI43)
+        name="setup-saves-on-409",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if status != 200:  # mutcheck: setup-saves-on-409\n",
+        new="    if status not in (200, 409):\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi43_the_exchange_error_table[409-carrying-a-valid-answer]",
+        ),
+    ),
+    Mutant(
+        # 짝짓기를 모르는 옛 서버의 404(경로 힌트 본문)를 「the code was wrong」으로 — 고정 404 와
+        # 가르지 않는다(V2-2, PI43)
+        name="setup-old-server-404-as-wrong-code",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if status == 404 and doc == _NO_WINDOW:"
+            "  # mutcheck: setup-old-server-404-as-wrong-code\n"
+        ),
+        new="    if status == 404:\n",
+        tests=("tests/test_setup_pair.py::test_pi43_the_exchange_error_table[404-old-server]",),
+    ),
+    Mutant(
+        # setup 이 scrypt 검사 없이 코드를 읽고 코드 키를 부른다 — scrypt 없는 파이썬에서
+        # AttributeError 로 끝난다(F69, PI50 b)
+        name="setup-scrypt-missing-crashes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if pairing and not cpair.scrypt_available():"
+            "  # mutcheck: setup-scrypt-missing-crashes\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_setup_pair.py::test_pi50_b_without_scrypt_setup_is_exit_2_before_asking_for_the_code",
+        ),
+    ),
+    Mutant(
+        # `POST /pair` 의 2xx 가 JSON 이 아니면(틀린 포트의 HTML) json.loads 의 ValueError 가
+        # 새어 traceback 과 종료 1 이 된다(P3 1라운드 1, M5t-c PR4)
+        name="pair-post-not-json-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except (ValueError, RecursionError):  # mutcheck: pair-post-not-json-escapes\n",
+        new="    except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_post_pair_answered_200_html_is_exit_3_and_says_when_a_window_closes",
+        ),
+    ),
+    Mutant(
+        # 기다리는 중의 `GET /pair` 가 JSON 이 아닌 200 이면 창을 연 채 traceback 으로 끝난다
+        # (P3 1라운드 1)
+        name="pair-wait-not-json-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            except (ValueError, RecursionError):"
+            "  # mutcheck: pair-wait-not-json-escapes\n"
+        ),
+        new="            except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_get_pair_answered_200_html_while_waiting_is_exit_3_with_the_closing_time",
+        ),
+    ),
+    Mutant(
+        # 창을 연 화면과 「waiting for」 줄이 Ctrl-C 처리 밖으로 나간다 — 그 사이의 Ctrl-C 가
+        # 창을 닫지 않는다(P3 1라운드 2)
+        name="pair-opened-outside-ctrl-c",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    try:\n"
+            "        _pair_opened(doc, kind)  # mutcheck: pair-opened-outside-ctrl-c\n"
+            '        _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")\n'
+        ),
+        new=(
+            "    _pair_opened(doc, kind)\n"
+            '    _info(f"waiting for the {kind} to use the code — Ctrl-C closes the window")\n'
+            "    try:\n"
+        ),
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_while_the_code_is_printed_cancels_its_own_window",
+            "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_on_the_waiting_line_cancels_its_own_window",
+        ),
+    ),
+    Mutant(
+        # 만료 + 30초 기한을 닿지 못한 회에서만 본다 — 읽을 수 없는 200 이 이어지면 끝없이
+        # 돈다(P3 1라운드 4)
+        name="pair-wait-deadline-every-round",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if _pair_mono() >= deadline:  # mutcheck: pair-wait-deadline-every-round\n"
+        ),
+        new="            if lost and _pair_mono() >= deadline:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_4_answers_that_never_say_used_or_closed_end_at_expiry_plus_30_seconds",
+        ),
+    ),
+    Mutant(
+        # `POST /pair` 을 보낸 뒤의 5xx · 끊김이 창이 열렸을 수 있다고 말하지 않는다
+        # (P3 1라운드 5)
+        name="pair-post-failure-no-window-hint",
+        path="src/remote_ci_monitor/cli.py",
+        old='        tail = f" — {may_open}"  # mutcheck: pair-post-failure-no-window-hint\n',
+        new='        tail = ""\n',
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_be_open",
+        ),
+    ),
+    Mutant(
+        # 교환을 보낸 뒤의 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(P3 1라운드 3)
+        name="setup-interrupt-after-send-no-hint",
+        path="src/remote_ci_monitor/setup.py",
+        old="        job.unanswered = True  # mutcheck: setup-interrupt-after-send-no-hint\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r1_3_ctrl_c_after_the_exchange_was_sent_says_a_token_may_be_issued",
+        ),
+    ),
+    Mutant(
+        # `Issued` 의 repr 이 토큰과 pair_secret 을 싣는다(P3 1라운드 6)
+        name="issued-repr-shows-secrets",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    token: str = field(repr=False)  # mutcheck: issued-repr-shows-secrets\n"
+            "    pair_secret: str = field(repr=False)\n"
+        ),
+        new="    token: str\n    pair_secret: str\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr",
+        ),
+    ),
+    # ── M5t-c PR4 P6 1라운드 — P5 엣지 감사 G1~G7 · P3 2라운드 LOW ──
+    Mutant(
+        # `--pair` 의 설정을 제자리에 쓴다(임시 파일 없이 O_TRUNC) — 쓰다 실패하면 옛 설정이
+        # 사라진다(P5 G1)
+        name="setup-pair-write-in-place",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")\n'
+            "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)\n"
+        ),
+        new="    tmp = path\n    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway",
+        ),
+    ),
+    Mutant(
+        # 재시작 줄을 주소 확인이 통과했을 때만 찍는다 — 도는 워커가 옛 토큰을 쥔 채 남는다(P5 G2)
+        name="setup-restart-line-only-on-success",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '        if job.replaced and job.kind == "worker":  '
+            "# mutcheck: setup-restart-line-only-on-success\n"
+        ),
+        new='        if job.replaced and job.kind == "worker" and job.problem is None:\n',
+        tests=(
+            "tests/test_setup_pair.py::test_g2_force_with_a_failed_address_check_still_says_restart_the_worker",
+        ),
+    ),
+    Mutant(
+        # 주소 확인 중의 Ctrl-C 를 통과로 센다 — 종료 0 과 성공 줄(P5 G3)
+        name="setup-address-check-interrupt-passes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            plan.pair.problem = f"saved {plan.config}, but the address check was '
+            'interrupted"\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # 주소 확인 중의 예기치 않은 예외를 통과로 센다 — 종료 0 과 성공 줄(P5 G3)
+        name="setup-address-check-crash-passes",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            plan.pair.problem = f"saved {plan.config}, but the address check failed: '
+            '{_one_line(e)}"\n'
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # SIGTERM · SIGHUP 처리기가 KeyboardInterrupt 로 바꾸지 않는다 — 창이 수명까지 열린다
+        # (P5 G4)
+        name="pair-signal-not-cancelled",
+        path="src/remote_ci_monitor/cli.py",
+        old="        raise KeyboardInterrupt  # mutcheck: pair-signal-not-cancelled\n",
+        new="        return None\n",
+        tests=(
+            "tests/test_cli_pair.py::test_g4_a_signal_while_waiting_cancels_its_own_window_like_ctrl_c",
+        ),
+    ),
+    Mutant(
+        # 닫힌 stdout 의 BrokenPipeError 가 traceback 으로 새고 창이 열린 채 남는다(P5 G4)
+        name="pair-stdout-closed-escapes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except BrokenPipeError:  # mutcheck: pair-stdout-closed-escapes\n",
+        new="    except ZeroDivisionError:\n",
+        tests=(
+            "tests/test_cli_pair.py::test_g4_a_closed_stdout_cancels_its_own_window_without_a_traceback",
+            "tests/test_cli_pair.py::test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_cancel",
+        ),
+    ),
+    Mutant(
+        # 기다리는 중 남이 취소한 창이 자기 문장 없이 일반 줄로 끝난다(P5 G5)
+        name="pair-closed-cancelled-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old='    elif reason == "cancelled":\n',
+        new='    elif reason == "cancelled-by-nobody":\n',
+        tests=(
+            "tests/test_cli_pair.py::test_g5_another_admins_cancel_while_waiting_is_exit_1_with_its_sentence",
+        ),
+    ),
+    Mutant(
+        # 저장 실패(`pair_failed`)로 닫힌 창이 자기 문장 없이 일반 줄로 끝난다(P5 G5)
+        name="pair-closed-pair-failed-sentence",
+        path="src/remote_ci_monitor/cli.py",
+        old='    elif reason == "pair_failed":\n',
+        new='    elif reason == "pair-failed-never":\n',
+        tests=(
+            "tests/test_cli_pair.py::test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence",
+        ),
+    ),
+    Mutant(
+        # 설정 경로의 심볼릭 링크를 보지 않는다 — 링크가 일반 파일이 되고 대상에 옛 토큰이
+        # 남는다(P5 G6)
+        name="setup-pair-writes-over-a-link",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        _refuse_symlinked_pair_config(plan)  "
+            "# mutcheck: setup-pair-writes-over-a-link\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_setup_pair.py::test_g6_a_config_path_that_is_a_symlink_is_refused_before_the_code_is_read",
+            "tests/test_setup_pair.py::test_g6_a_dangling_symlink_is_refused_too",
+        ),
+    ),
+    Mutant(
+        # 검증된 답을 받은 뒤의 Ctrl-C 가 폐기할 토큰 이름을 말하지 않는다(P5 G7)
+        name="setup-interrupt-after-exchange-no-revoke",
+        path="src/remote_ci_monitor/setup.py",
+        old='        _say(world, f"\\nrcm: interrupted — {_after(plan, False)}")\n',
+        new='        _say(world, f"\\nrcm: interrupted — {_left(plan)}")\n',
+        tests=(
+            "tests/test_setup_pair.py::test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke",
+        ),
+    ),
+    Mutant(
+        # `Planned` 의 repr 이 쓸 설정 바이트(토큰 · pair_secret)를 싣는다(P3 2라운드)
+        name="planned-repr-shows-config",
+        path="src/remote_ci_monitor/setup.py",
+        old="    data: bytes = field(repr=False)  # mutcheck: planned-repr-shows-config\n",
+        new="    data: bytes\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 의 취소가 JSON 이 아닌 2xx 를 받으면 ValueError 가 traceback 으로 샌다(P3 2라운드)
+        name="pair-cancel-not-json",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    except (KeyboardInterrupt, ValueError, RecursionError):  "
+            "# mutcheck: pair-cancel-not-json\n"
+        ),
+        new="    except (KeyboardInterrupt, RecursionError):\n",
+        tests=(
+            "tests/test_cli_pair.py::test_p3r1_1_ctrl_c_whose_cancel_is_answered_with_html_says_when_the_window_closes",
+        ),
+    ),
+    Mutant(
+        # `rcm pair --cancel` 이 JSON 이 아닌 2xx 를 받으면 ValueError 가 traceback 으로 샌다
+        # (P3 2라운드)
+        name="pair-cancel-only-not-json",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    except (ValueError, RecursionError):\n"
+            "        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다"
+            "(사용법, P3 1라운드 1)\n"
+        ),
+        new=(
+            "    except RecursionError:\n"
+            "        # 창을 열지 않는 명령이다 — 이 URL 이 rcm 서버가 아닐 것이다"
+            "(사용법, P3 1라운드 1)\n"
+        ),
+        tests=("tests/test_cli_pair.py::test_p3r1_1_cancel_only_answered_200_html_is_exit_2",),
+    ),
+    Mutant(
+        # TLS 오류를 늘 「보내기 전」 으로 센다 — 보내는 중의 SSLEOFError 가 「nothing was sent」
+        # 가 된다(P3 2라운드)
+        name="setup-ssl-error-always-not-sent",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        return _tls_handshake_failed(reason)  "
+            "# mutcheck: setup-ssl-error-always-not-sent\n"
+        ),
+        new="        return True\n",
+        tests=(
+            "tests/test_setup_pair.py::test_p3r2_only_a_tls_handshake_failure_counts_as_not_sent",
+            "tests/test_setup_pair.py::test_p3r2_a_tls_eof_while_sending_the_exchange_says_a_token_may_be_issued",
+            "tests/test_cli_pair.py::test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open",
+        ),
+    ),
+    # ── dev-lite MZ — 변이 닻 검사 · 로그 계약 핀(tests/test_mutcheck_anchors.py ·
+    #    tests/test_worker_vectors_m5u.py) ──
+    Mutant(
+        # 닻 검사가 「한 번 이상」을 받는다 — 닻이 두 군데 걸린 변이를 pytest 가 못 알리고
+        # mutcheck 단계에서야 「pattern not found exactly once」가 난다(MZ1)
+        name="mz1-anchor-check-takes-many",
+        path="tests/test_mutcheck_anchors.py",
+        old="        if found != 1:  # mutcheck: mz1-anchor-count\n",
+        new="        if found < 1:\n",
+        tests=(
+            "tests/test_mutcheck_anchors.py::test_mz1_the_check_names_the_mutant_and_the_count",
+        ),
+    ),
+    Mutant(
+        # 로그 계약의 출처 검사가 적은 함수가 아니라 파일 전체를 센다 — 리터럴이 다른 함수로
+        # 옮겨 가도 초록이다(MZ4)
+        name="mz4-log-source-whole-file",
+        path="tests/test_worker_vectors_m5u.py",
+        old='    found = body.count(inp["source_literal"])  # mutcheck: mz4-log-source-body\n',
+        new='    found = text.count(inp["source_literal"])\n',
+        tests=(
+            "tests/test_worker_vectors_m5u.py::test_mz4_the_source_check_still_goes_red[elsewhere]",
+        ),
+    ),
+    Mutant(
+        # 출처 검사가 수를 맞추지 않고 「한 번 이상」을 받는다 — 같은 줄을 찍는 자리가 둘인데
+        # 하나만 바뀌어도 초록이다(MZ3 · MZ4)
+        name="mz4-log-source-count-loose",
+        path="tests/test_worker_vectors_m5u.py",
+        old="    if found != want:  # mutcheck: mz4-log-source-count\n",
+        new="    if found < 1:\n",
+        tests=(
+            "tests/test_worker_vectors_m5u.py::test_mz4_the_source_check_still_goes_red[twice]",
+        ),
+    ),
+    Mutant(
+        # e2e 인용의 뒤로 가는 검사를 뺀다 — 항목이 그 글을 읽지 않는 시험 함수를 적어도,
+        # 그 함수에서 단언의 글이 바뀌어도 그 인용이 초록이다(MZ4)
+        name="mz4-e2e-citation-unread",
+        path="tests/test_worker_vectors_m5u.py",
+        old="            if not any(reads):  # mutcheck: mz4-e2e-citation-covers\n",
+        new="            if False:\n",
+        tests=("tests/test_worker_vectors_m5u.py::test_mz4_the_e2e_check_still_goes_red",),
+    ),
+    Mutant(
+        # `_worker_follow_409` 의 두 자리 가운데 따라간 자식 쪽 로그 줄만 바꾼다. 출처 함수
+        # 시험은 다른 갈래를 부르므로 그 줄을 찍지 않는다 — 수(source_count 2)가 잡는다(MZ4)
+        name="mz4-follow-409-child-line-changed",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if not worker.restart_window_open():\n"
+            '                worker.log(f"register: server runs '
+            'v{follow.clean(e.version)} — following")\n'
+        ),
+        new=(
+            "            if not worker.restart_window_open():\n"
+            '                worker.log(f"register: server runs '
+            'v{follow.clean(e.version)} — follows")\n'
+        ),
+        tests=(
+            "tests/test_worker_vectors_m5u.py::"
+            "test_rw34_worker_log_lines_follow_the_contract[follow_409]",
+        ),
+    ),
 )
 
 
@@ -9060,13 +11367,15 @@ def syntax_problem(path: str, text: str) -> str | None:
 
 
 def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
-    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15)
-    for name in ("src", "tests", "tools", "scripts", ".rcm", "pyproject.toml"):
+    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u)
+    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", "pyproject.toml"):
         src = ROOT / name
         if src.is_dir():
-            shutil.copytree(src, tmp / name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(src, tmp / name, ignore=_copy_ignore)
         elif src.is_file():
             shutil.copy2(src, tmp / name)
+    # cargo 의 대상 폴더는 사본마다 따로(모듈 docstring) — 데운 캐시 `CARGO_TARGET_DIR` 을 덮는다
+    env["CARGO_TARGET_DIR"] = str(tmp / "rust" / "target")
     target = tmp / m.path
     text = target.read_text(encoding="utf-8")
     if text.count(m.old) != 1:
@@ -9080,22 +11389,86 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
         if node is None:
             return False, "node is not installed (needed for the web mutant)"
         cmd = [node, "--test", *m.tests]
+    elif m.runner == "cargo":
+        cargo = shutil.which("cargo", path=env.get("PATH"))
+        if cargo is None:
+            return False, "cargo is not on PATH (needed for the Rust mutant)"
+        cmd = [cargo, "test", "--locked", "--", *m.tests]
     else:
         cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *m.tests]
+    # cargo 는 `<사본>/rust` 에서 — rustup 이 cwd 에서 위로 `rust-toolchain.toml` 의 핀을 찾는다
+    cwd = cargo_cwd(tmp) if m.runner == "cargo" else tmp
     # 대조군: 변이 없이 복사본에서 초록이어야 한다(환경 문제로 빨간 것을 감지로 착각하지 않게)
-    control = _pytest(cmd, tmp, env)
+    control = _pytest(cmd, cwd, env)
     if control is None:
         return False, f"control run timed out: {' '.join(cmd)}"
     if control[0] != 0:
         return False, f"control run is RED without the mutant (exit {control[0]})\n{control[2]}"
+    if m.runner == "cargo" and cargo_selected(cmd, cwd, env) < 1:
+        return False, f"the cargo filters select no test: {' '.join(m.tests)}"
     _write_mutant(target, changed)
-    mutated = _pytest(cmd, tmp, env)
+    if m.path.endswith(".rs"):
+        problem = rust_compile_problem(tmp, env)
+        if problem is not None:
+            return False, problem
+    mutated = _pytest(cmd, cwd, env)
     if mutated is None:
         return False, f"mutant run timed out: {' '.join(cmd)}"
     code, took, tail = mutated
     if code == 0:
         return False, f"tests stayed GREEN with mutant applied ({took:.1f}s)\n{tail}"
     return True, f"control green, mutant red (exit {code}, {took:.1f}s)"
+
+
+def _copy_ignore(folder: str, names: list[str]) -> set[str]:
+    """`__pycache__` 는 어디서나, cargo 산출물 `rust/target` 은 그 자리만 뺀다."""
+    skip = {n for n in names if n == "__pycache__"}
+    if Path(folder) == ROOT / "rust" and "target" in names:
+        skip.add("target")
+    return skip
+
+
+def cargo_cwd(tmp: Path) -> Path:
+    """사본에서 cargo 를 부르는 자리. rustup 은 cwd 에서 위로 `rust-toolchain.toml` 을 찾으므로
+    사본 뿌리에서 `--manifest-path` 로 부르면 핀을 지나쳐 기본 툴체인이 돈다(P3 1라운드 LOW)."""
+    return tmp / "rust"  # mutcheck: m5u-mutcheck-cargo-outside-the-pin
+
+
+def cargo_selected(cmd: list[str], cwd: Path, env: dict[str, str]) -> int:
+    """`cargo test … -- <필터>` 가 고르는 시험 수(`--list`) — 아무것도 안 고른 필터를 「초록」으로
+    세지 않는다. `cwd` 는 `cargo_cwd(사본)`."""
+    done = subprocess.run(
+        [*cmd, "--list"],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=PYTEST_TIMEOUT_SECONDS,
+        check=False,
+    )
+    return sum(1 for line in done.stdout.splitlines() if line.endswith(": test"))
+
+
+def rust_compile_problem(tmp: Path, env: dict[str, str]) -> str | None:
+    """`.rs` 변이를 넣은 사본이 컴파일되지 않으면 그 까닭(`syntax_problem` 의 Rust 짝). 시험 빌드와
+    pytest 래퍼가 쓰는 릴리스 빌드를 둘 다 본다."""
+    cargo = shutil.which("cargo", path=env.get("PATH"))
+    if cargo is None:
+        return "cargo is not on PATH (needed for the Rust mutant)"
+    for args in (("test", "--no-run"), ("build", "--release")):
+        done = subprocess.run(
+            [cargo, *args, "--locked"],
+            cwd=cargo_cwd(tmp),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=PYTEST_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if done.returncode != 0:
+            tail = "\n".join(done.stderr.strip().splitlines()[-6:])
+            return f"the mutant does not compile (cargo {args[0]}) — fix its `new`\n{tail}"
+    return None
 
 
 def _write_mutant(target: Path, text: str) -> None:

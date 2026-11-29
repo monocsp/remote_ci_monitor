@@ -34,8 +34,9 @@ before a fix.
 
 ## House rules
 
-- **Runtime dependencies stay at zero.** The standard library only, on the server and the client.
-  Development and test dependencies are fine.
+- **Zero runtime dependencies in the Python package.** Standard library only, server and client.
+  The optional worker binary `rcmw` (`rust/`) links only the allow-listed crates pinned in
+  `rust/Cargo.lock` (PLAN 「의존성 원칙」). Development and test dependencies are fine.
 - **Comments and docstrings in Korean; identifiers, CLI help and documentation in English.**
   The web UI is Korean-first with an English switch; identifiers, preset names, commands, SHAs and
   repository URLs are never translated. `PLAN.md` (Korean) is the source of truth for scope.
@@ -85,9 +86,11 @@ are in [`docs/documentation.md`](docs/documentation.md).
 
 Releases come from `main`, and `main` only takes pull requests from `dev`:
 
-1. Bump `__version__` in `src/remote_ci_monitor/__init__.py` and turn the changelog's
-   `[Unreleased]` section into `## [x.y.z] - YYYY-MM-DD` with a compare link at the bottom
-   (feature branch → pull request to `dev`).
+1. Bump `__version__` in `src/remote_ci_monitor/__init__.py`, `version` in `rust/rcmw/Cargo.toml`
+   and the `rcmw` entry's `version` in `rust/Cargo.lock` — all three, or
+   `tests/test_rcmw_version_lock_m5u.py` fails and every `--locked` cargo command refuses to run —
+   and turn the changelog's `[Unreleased]` section into `## [x.y.z] - YYYY-MM-DD` with a compare
+   link at the bottom (feature branch → pull request to `dev`).
 2. `gh pr create --base main --head dev`, run `rcm-ci` on `dev`, then
    `python3 tools/merge_pr.py <N> --wait`: it waits for `rcm/ci` and `main-from-dev-only` on the
    head and merges that sha.

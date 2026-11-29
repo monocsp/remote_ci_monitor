@@ -1,0 +1,128 @@
+{
+ "about": "remote_worker.linux_start (/proc/<pid>/stat field 22 after the last ')'), LSTART_RE and _start_valid",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:1229-1286"
+ ],
+ "cases": [
+  {
+   "id": "stat_plain",
+   "input": {
+    "kind": "stat",
+    "stat": "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 123456 1000 10"
+   },
+   "expect": "linux:123456"
+  },
+  {
+   "id": "stat_comm_with_paren_and_space",
+   "input": {
+    "kind": "stat",
+    "stat": "42 (a) b (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 98765 1000 10"
+   },
+   "expect": "linux:98765"
+  },
+  {
+   "id": "stat_too_short",
+   "input": {
+    "kind": "stat",
+    "stat": "42 (sleep) S 1 42"
+   },
+   "expect": null
+  },
+  {
+   "id": "stat_not_digits",
+   "input": {
+    "kind": "stat",
+    "stat": "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 12x 1000 10"
+   },
+   "expect": null
+  },
+  {
+   "id": "lstart_two_spaces_single_digit_day",
+   "input": {
+    "kind": "lstart",
+    "lstart": "Mon Nov  6 03:04:05 2026"
+   },
+   "expect": true
+  },
+  {
+   "id": "lstart_two_digit_day",
+   "input": {
+    "kind": "lstart",
+    "lstart": "Tue Nov 17 03:04:05 2026"
+   },
+   "expect": true
+  },
+  {
+   "id": "lstart_surrounding_blanks",
+   "input": {
+    "kind": "lstart",
+    "lstart": "  Tue Nov 17 03:04:05 2026\n"
+   },
+   "expect": true
+  },
+  {
+   "id": "lstart_one_space_single_digit_day",
+   "input": {
+    "kind": "lstart",
+    "lstart": "Mon Nov 6 03:04:05 2026"
+   },
+   "expect": false
+  },
+  {
+   "id": "lstart_localised",
+   "input": {
+    "kind": "lstart",
+    "lstart": "월 11 6 03:04:05 2026"
+   },
+   "expect": false
+  },
+  {
+   "id": "valid_linux",
+   "input": {
+    "kind": "valid",
+    "value": "linux:123"
+   },
+   "expect": true
+  },
+  {
+   "id": "valid_linux_empty",
+   "input": {
+    "kind": "valid",
+    "value": "linux:"
+   },
+   "expect": false
+  },
+  {
+   "id": "valid_ps",
+   "input": {
+    "kind": "valid",
+    "value": "ps:Mon Nov  6 03:04:05 2026"
+   },
+   "expect": true
+  },
+  {
+   "id": "valid_ps_garbage",
+   "input": {
+    "kind": "valid",
+    "value": "ps:yesterday"
+   },
+   "expect": false
+  },
+  {
+   "id": "valid_int",
+   "input": {
+    "kind": "valid",
+    "value": 123
+   },
+   "expect": false
+  },
+  {
+   "id": "valid_null",
+   "input": {
+    "kind": "valid",
+    "value": null
+   },
+   "expect": false
+  }
+ ]
+}

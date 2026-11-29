@@ -29,3 +29,6 @@ PROMPT-*.md
 # 에이전트 하네스가 만드는 것. `.claude/settings.json`, `.claude/skills/`, `.claude/agents/` 만 커밋한다
 .claude/worktrees/
 .claude/settings.local.json
+
+# Rust 빌드 산출물(M5u §4.6). rcm-ci 는 CARGO_TARGET_DIR 로 데운 캐시를 쓴다
+rust/target/

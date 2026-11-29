@@ -1,0 +1,1 @@
+{"acked": 7, "broken": false, "bundle": null, "done": false, "ended_at": 1767571200.0, "finish": {"artifacts": null, "exit_code": 5, "finished_at": "2026-01-05T00:00:00Z", "group_gone": null, "log_bytes": 13, "outcome": "failed", "summary": null, "summary_args": null, "summary_code": null}, "length": 13, "log_stopped": false, "phase": null}

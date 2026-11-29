@@ -32,7 +32,7 @@
 - 특정 머신·계정·팀 규약·팀 명령을 코드에 박지 않는다. 금지 예: 특정 러너 이름, 시간대 KST 고정, 팀 CI 스크립트 이름, 시뮬레이터·Flutter 가정. **실행할 명령은 전부 설정의 프리셋**으로 받고, 참고 팀의 프리셋은 `examples/` 에만 둔다.
 - 핵심 경로(제출·큐·실행·진행·결과)는 GitHub 을 부르지 않는다. `git_ref` 소스 모드가 git 원격을 fetch 하는 건 git 의존이지 GitHub 의존이 아니다(어느 호스팅이든 된다).
 - macOS 와 Linux 빌드 머신을 둘 다 지원한다(호스트 자원 수집·프로세스 실행). Windows 는 범위 밖으로 명시한다.
-- 설치가 한 줄이어야 한다: `pipx install remote-ci-monitor` / `uvx remote-ci-monitor`. 서버와 세션 클라이언트가 같은 패키지다. 런타임 의존성 0.
+- 설치가 한 줄이어야 한다: `pipx install remote-ci-monitor` / `uvx remote-ci-monitor`. 서버와 세션 클라이언트가 같은 패키지다. 런타임 의존성 0(wheel 기준 — 워커 바이너리는 PLAN 「의존성 원칙」).
 - 세션 쪽은 SSH·rsync 데몬 같은 두 번째 접속 경로를 요구하지 않는다. 코드 전달도 **같은 HTTP·같은 토큰**으로 한다.
 - 시크릿(토큰)은 환경변수·설정 파일로만 받고 절대 커밋하지 않는다. `.gitignore` 와 gitleaks 를 CI 에 건다. 잡 페이로드에 시크릿을 싣지 않는다(빌드 머신에 상주).
 - README·CLI 도움말·식별자는 영어, **주석·docstring·이 계획서·커밋 본문·리뷰 기록은 한국어**(2026-09-04 오너 결정).
@@ -277,8 +277,12 @@ default = "full"
 | `GET /api/repos/{repo}/release/github` | `read_auth` | 미러에서만: `log[]`(default_branch 최근 5) · `tags[]`(태그 패턴 접두사, 최근 5) · `prs: null`(다음: GH_TOKEN 비밀로) |
 | `POST /api/repos/{repo}/release/start` · `/confirm` · `/abort` · `/retry` · `GET …/release/driver` | admin · admin · admin · admin · `read_auth` | 프로파일의 `driver` 를 `<data_dir>/driver/<repo>/checkout` 에서 **분리된** 자식으로(`--build-name X [--android-track T] [--dry-run]` · `--confirm-build-number N` · `--abort` · `--retry`). env = 잡 env(비밀 폴더) + `RCM_SERVER` + `RCM_TOKEN`(그 실행에 발급한 client 토큰 `store-driver:<repo>:<id>`, 끝나면 폐기). 로그 `<data_dir>/driver/<repo>/<build_name>.log` 에 덧붙임. 한 저장소에 실행 하나(409 `release_running`). `confirm` 은 로그 마지막 `plan: N = <n>` == 친 번호일 때만(409 `build_number_mismatch`). 대장은 DB `releases` 표(v18, gc 무관). `GET driver` 는 `{configured, running, release_id, kind, build_name, started_at, started_by, pid, exit_code, confirmed_n, log_tail[60], plan_n, status[](`--status` 10초 동기), status_error}` — pid 가 죽은 실행은 여기서 닫고 토큰을 폐기한다 |
 | `GET /` · `/static/*` | `read_auth` | 정적 UI |
+| `POST /pair/hello` | 없음(익명 · 상태 불변) | M5t-c 서버 신원 증명. `{v: 1, pair_id, nonce, dialed}`(≤ 1 KiB) → 200 `{v, challenge, mac}`. `mac = HMAC(K, enc("rcm-hello-v1", pair_id, nonce, dialed, challenge))` 이고 K 는 `pair.key` 에서 `pair_id` 로 파생한다. `dialed` 가 요청이 도착한 소켓 주소 · `public_url` · 광고 이름 밖이면 421 `host_not_this_server`(MAC 없음). 형식 오류 · JSON 아님 · 깊이 초과는 400 `bad_hello`. Store 를 부르지 않는다(`docs/m5tc-workplan.md` §4.2) |
+| `POST /pair/exchange` | 없음(열린 짝짓기 창의 코드 증명) | `{v: 1, kind, host_name, worker_nonce, proof}` — 코드는 보내지 않고 scrypt 코드 키로 만든 증명만 보낸다(결정 301 · 319). 맞으면 창을 닫고 토큰을 발급한다 → 200 `{v, name, kind, pool, presets_count, token, pair_secret, server_nonce, mac}`(코드 키 MAC). 형식 오류는 창을 찾기 전의 고정 400 `bad_pair_request`, 틀린 증명 · 닫힌 창 · 만료 · 쓴 코드 · 모르는 kind 는 모두 같은 404 `no_pairing_window`, 이름 충돌 409 `name_taken`, 행 쓰기 실패 503 `pair_failed`. 창당 틀린 증명 5번이면 창이 닫힌다(§4.4) |
+| `POST /pair` · `GET /pair` · `POST /pair/cancel` | admin | 짝짓기 창 열기 · 목록 · 취소(§4.4 「관리 라우트」). 열기 201 `{id, kind, pool, name, replace, code, urls, opened_at, expires_at, presets_count, warnings}` — 코드는 이 응답에만 있다. 목록은 열린 창과 닫힌 지 1시간 안의 최근 20개(`state` · `reason` · `paired`). 취소는 `{kind, id?}`. 400 `bad_pair_admin_request` · `replace_needs_same_kind`, 409 `pair_window_open` · `name_taken` · `pair_unreachable`, 404 `no_open_window`, 501 `pair_unsupported`(`hashlib.scrypt` 없는 파이썬). 창은 메모리에만 있어 재시작하면 사라진다 |
 
 - `http.server.ThreadingHTTPServer`(표준 라이브러리). SSE 는 응답을 열어 두고 줄을 흘리는 스레드라 keep-alive 문제가 없다(요청당 스레드). **hardening**: 소켓 타임아웃(일반 10초, SSE·업로드는 별도) · `Content-Length` 필수(없거나 chunked 면 411) · 동시 요청 `max_concurrent_requests`(32) 초과 503 · SSE 동시 연결 상한(16) · 정적 경로 정규화(`http.server` 가 앞의 `//` 는 `/` 로 합치고, 안쪽 `//`·`..` 는 400) · 모르는 메서드도 JSON 405/404(표준 라이브러리의 HTML 501 이 아니다) · 405/400/413/401/403 명확히 · 예외는 500 한 줄.
+- **거절 MAC**(M5t-c 결정 340 · 342 · 343): 짝지은 토큰(`tokens.pair_id` 가 있는 행, 폐기된 행 포함)의 요청에 `X-RCM-Pair-Nonce`(소문자 hex 64자)가 있으면, 서버는 모든 라우트의 401 과 403 `pair_proof_required` · `pair_proof_invalid`(`bad_mac`), 409 `pool_mismatch` · `session_fenced` · `protocol_required` 본문에 `pair_reject_mac = HMAC(K, enc("rcm-pair-reject-v1", method, path, status, code, reason, nonce, sha256(받은 본문)))` 을 단다. 본문을 `MAX_DRAIN_BODY` 안에서 끝까지 읽지 못했거나 `Content-Encoding` 이 있으면 달지 않는다. 다는 자리는 `_send_error` 한 곳이다.
 - 상태 모델은 폴러가 아니라 **이벤트로 갱신**한다(잡 상태 변화·마커·호스트 표본이 들어올 때 모델을 다시 만들어 참조 교체). `/api/status` 는 항상 최신이다.
 
 ## 저장소 (`store.py` · SQLite WAL · 표준 `sqlite3`)
@@ -286,12 +290,13 @@ default = "full"
 ```
 <data_dir>/                       # 기본 ~/.local/share/rcm (XDG), --data-dir
   rcm.sqlite3                     # jobs · events · tokens · duration_samples
+  pair.key                        # 서버 신원 키(32바이트 · 0600 · DB 밖, M5t-c 결정 281 · 306)
   jobs/<id>/log.txt · tree.tar.gz        # 메타데이터는 DB 에만(meta.json 은 두지 않는다)
   workspaces/<id>/                # 실행 중·실패 보존
   mirrors/<repo>/                 # git_ref 모드용 로컬 미러
 ```
 
-- `jobs(id, preset, inputs_json, key, concurrency_group, source_json, requester_name, requester_label, state, created_at, started_at, finished_at, exit_code, summary, failed_step, lane, tree_hash, sha, timeout_seconds, cancel_requested_at, cancel_by, cancel_kill_at, cancelled_by)` · `joiners(job_id, name, label, joined_at)` · `events(job_id, at, kind, payload)`(상태 전이는 `kind = "state"` 로 남겨 `transitions[]` 를 만든다) · `tokens(name, sha256, admin, created_at, revoked_at)` · `server_state(key, value)`(`paused` 등).
+- `jobs(id, preset, inputs_json, key, concurrency_group, source_json, requester_name, requester_label, state, created_at, started_at, finished_at, exit_code, summary, failed_step, lane, tree_hash, sha, timeout_seconds, cancel_requested_at, cancel_by, cancel_kill_at, cancelled_by)` · `joiners(job_id, name, label, joined_at)` · `events(job_id, at, kind, payload)`(상태 전이는 `kind = "state"` 로 남겨 `transitions[]` 를 만든다) · `tokens(name, sha256, admin, created_at, revoked_at, kind, pool, pair_id, paired_host, paired_addr)`(v27 의 뒤 넷은 짝짓기로 받은 토큰만 값이 있다 — 묶인 풀 · 서버 신원 K 를 파생하는 이름 · 정리한 host_name · 교환 주소, `pair_id` 고유 색인) · `server_state(key, value)`(`paused` 등).
 - 마이그레이션은 `PRAGMA user_version` 으로 번호를 매긴다. 시작 시 **로컬 레인의** `running`·`cancelling` → `lost`(`lane` 도 비운다, `summary: "server restarted <시각>"`), `uploading` → `cancelled`(`summary: "server restarted during upload"`) 로 정리한다. 상태 전이 이벤트는 잡 갱신과 **같은 트랜잭션**에 넣는다. `concurrency_group` 은 빈 문자열을 NULL 로 정규화한다. 원격 잡은 이 정리로 닫지 않고 끊김 유예로 판정한다. `irreversible` 로컬 잡을 여기서 `lost` 로 닫으면 같은 트랜잭션에서 그룹 홀드를 만든다(M5t-b 결정 256 · 266 · 330).
 
 ## 설정
@@ -568,7 +573,7 @@ scripts/mutcheck.py · scripts/smoke_install.sh · Dockerfile · CHANGELOG.md ·
 docs/reviews/
 ```
 
-**의존성 원칙**: 런타임 의존성 0(`http.server` · `sqlite3` · `tarfile` · `subprocess` · `tomllib` · `zoneinfo` · `hmac`). 세션 클라이언트가 어느 컴퓨터에나 수 초에 깔리고, 빌드 머신에 올리는 서버가 가볍고, public 도구의 공급망 면적이 최소가 된다. 전제는 Tailscale/LAN 안의 내부 도구. 외부 바이너리: `git`(체크아웃이면), `tar` 아님(`tarfile`), macOS `vm_stat`/`top`/`ps`/`ioreg`, Linux `ps`/`nvidia-smi`(선택).
+**의존성 원칙**: Python 패키지(wheel)는 런타임 의존성 0 그대로다(`http.server` · `sqlite3` · `tarfile` · `subprocess` · `tomllib` · `zoneinfo` · `hmac`). 원격 워커의 Rust 바이너리 `rcmw` 는 별도 산출물이고 `rust/Cargo.lock` 에 고정한 허용 목록의 크레이트만 정적으로 넣는다(M5u 결정 368 · 371). 세션 클라이언트가 어느 컴퓨터에나 수 초에 깔리고, 빌드 머신에 올리는 서버가 가볍고, public 도구의 공급망 면적이 최소가 된다. 전제는 Tailscale/LAN 안의 내부 도구. 외부 바이너리: `git`(체크아웃이면), `tar` 아님(`tarfile`), macOS `vm_stat`/`top`/`ps`/`ioreg`, Linux `ps`/`nvidia-smi`(선택).
 
 ## 테스트·품질
 
@@ -642,7 +647,7 @@ docs/reviews/
 | 5 | 서버 노출 | Tailscale/LAN 안. TLS 는 서버가 안 한다. `basic` 은 TLS 프록시 뒤 전용 옵션 |
 | 6 | 결과 전달 | 요청자는 폴링/SSE 명령(`rcm wait` 종료 코드)으로 결과를 받는다. 서버가 잡 끝에 부르는 것은 관리자가 건 `[[notify]]` 훅뿐이다(M5a, 명령 실행 또는 url 로 JSON POST). 커밋 상태는 rcm 서버가 올리지 않는다. 잡의 스크립트가 올린다(M5r 의 `rcm-ci` 잡이 올리는 `rcm/ci`). PR 코멘트는 쓰지 않는다. 요청한 머신의 OS 알림은 클라이언트가 띄운다(`rcm wait --notify`, 기본 꺼짐, M5t-a 결정 248 f). 2026-11-26 M5t-a PR5 가 사실대로 고쳤다. 옛 문장은 「폴링/SSE 명령만. webhook · 커밋 status · PR 코멘트는 범위 밖」이었다 |
 | 7 | 자원 | CPU·RAM·GPU 를 서버 프로세스가 직접 샘플링(macOS `ioreg`, Linux `nvidia-smi`). 폴링 기본 5초, 하한 2초 |
-| 8 | 언어·런타임 | Python 3.11+, 런타임 의존성 0, TOML 설정, 내부 UTC |
+| 8 | 언어·런타임 | Python 3.11+, 런타임 의존성 0, TOML 설정, 내부 UTC — 원격 워커 바이너리는 Rust(M5u 결정 371) |
 | 9 | 표본 | 성공 잡만 기본(`sample_policy`), `sample_count` 노출, 스키마 `pools[]` 축 |
 | 10 | 코드 언어 | 식별자·README·UI·CLI 도움말 영어, 주석·docstring·계획서·커밋 본문 한국어 |
 | 11 | CI | matrix `unit` + 집계 `test`(필수 체크 이름), gitleaks v3, `mutcheck.py` |

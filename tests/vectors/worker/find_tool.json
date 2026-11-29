@@ -1,0 +1,126 @@
+{
+ "about": "runner.find_tool — shutil.which on the given PATH plus the CLT shim rule; <root> is a scratch folder",
+ "source": [
+  "src/remote_ci_monitor/runner.py:210-215",
+  "src/remote_ci_monitor/runner.py:151-207"
+ ],
+ "cases": [
+  {
+   "id": "first_path_entry_wins",
+   "input": {
+    "files": [
+     {
+      "path": "a/tool"
+     },
+     {
+      "path": "b/tool"
+     }
+    ],
+    "name": "tool",
+    "path_entries": [
+     "<root>/a",
+     "<root>/b"
+    ]
+   },
+   "expect": "<root>/a/tool"
+  },
+  {
+   "id": "not_executable_is_skipped",
+   "input": {
+    "files": [
+     {
+      "path": "a/tool",
+      "mode": "644"
+     },
+     {
+      "path": "b/tool"
+     }
+    ],
+    "name": "tool",
+    "path_entries": [
+     "<root>/a",
+     "<root>/b"
+    ]
+   },
+   "expect": "<root>/b/tool"
+  },
+  {
+   "id": "absent",
+   "input": {
+    "files": [],
+    "name": "tool",
+    "path_entries": [
+     "<root>/a"
+    ]
+   },
+   "expect": null
+  },
+  {
+   "id": "absolute_name_ignores_path",
+   "input": {
+    "files": [
+     {
+      "path": "abs/tool"
+     }
+    ],
+    "name": "<root>/abs/tool",
+    "path_entries": []
+   },
+   "expect": "<root>/abs/tool"
+  },
+  {
+   "id": "blocked_shim_is_none",
+   "input": {
+    "files": [
+     {
+      "path": "usr/bin/git",
+      "bytes": "ELF....libxcselect.dylib...."
+     }
+    ],
+    "name": "git",
+    "path_entries": [
+     "<root>/usr/bin"
+    ],
+    "platform": "darwin",
+    "clt_installed": false
+   },
+   "expect": null
+  },
+  {
+   "id": "shim_with_clt_is_found",
+   "input": {
+    "files": [
+     {
+      "path": "usr/bin/git",
+      "bytes": "ELF....libxcselect.dylib...."
+     }
+    ],
+    "name": "git",
+    "path_entries": [
+     "<root>/usr/bin"
+    ],
+    "platform": "darwin",
+    "clt_installed": true
+   },
+   "expect": "<root>/usr/bin/git"
+  },
+  {
+   "id": "shim_bytes_off_darwin_are_a_tool",
+   "input": {
+    "files": [
+     {
+      "path": "usr/bin/git",
+      "bytes": "ELF....libxcselect.dylib...."
+     }
+    ],
+    "name": "git",
+    "path_entries": [
+     "<root>/usr/bin"
+    ],
+    "platform": "linux",
+    "clt_installed": false
+   },
+   "expect": "<root>/usr/bin/git"
+  }
+ ]
+}

@@ -372,8 +372,10 @@ Each preset shows one state: `ready` (it starts taking jobs once the service rep
 check` (its tools are there and rcm runs its check presets once after the worker registers — not
 "ok" yet), `missing` (with the install hint and docs link from the coordinator's `[[tools]]` when
 there is one), or `unknown`. An `any-capable` preset that misses a tool is "not coming to this
-machine" — a warning, not a failure. A preset for another pool is listed and left out. On a remote
-worker, a preset whose `checks` name a `local_only` check is "not coming (check is local-only)",
+machine" — a warning, not a failure. A preset for another pool is not listed: the server sends a
+worker only its own pool's presets (a worker outside `default` that has not registered yet is
+checked against `default` for now). On a remote worker, a preset whose `checks` name a
+`local_only` check is "not coming (check is local-only)",
 not "needs check": that check never runs there. The server names those checks for each preset in
 `GET /worker/spec` (`unreachable_checks`), and `rcm doctor` reads only that key; it does not guess
 from which presets the spec leaves out. Against a server that does not send the key, a preset with
@@ -455,9 +457,9 @@ set the row is `unknown`. A `--service-file` outside both the user unit places a
 | exit | meaning |
 |---|---|
 | 0 | every preset that comes to this machine is `ready` or `needs check`, and rcm's own needs are met; warnings allowed |
-| 1 | a tool is missing, rcm's own needs fail (Python 3.11.4+, git 2.31+ for `token_file`, an unreachable or missing repository), or nothing would come to this machine |
+| 1 | a tool is missing, rcm's own needs fail (Python 3.11.4+, git 2.31+ for `token_file`, an unreachable or missing repository), nothing would come to this machine, an unpaired `auto` worker or token-holding `auto` client, a server that cannot prove it is the coordinator this machine paired with, or a paired worker's state file that shows a failure |
 | 2 | usage: a bad flag, a config file you gave or that sits in a standard place that does not exist, is not UTF-8 or TOML, or whose `[server]` is not a table, no server config at all for a coordinator role, a server URL that does not start with `http://` or `https://`, several roles or service files to choose from |
-| 3 | could not decide: the server is down or older, an answer from it that is not the JSON rcm expects (an HTML page from the wrong port or a proxy, an empty body, a field of the wrong type, a field rcm needs that is missing, `null` or, for a name, empty, such as `ok` and `version` in `/api/health`, `kind` in `/api/whoami`, `presets` and each preset's `name` in `/worker/spec`, `machines` in `/api/machines`), a preset the server does not place, a row rcm cannot measure, a probe timed out, no token or a refused one, a server found on the network that nobody confirmed, a systemd unit without `PATH` or with a line rcm does not follow, a service file it cannot read, a config the service starts with that it cannot read, no home folder |
+| 3 | could not decide: the server is down or older, an answer from it that is not the JSON rcm expects (an HTML page from the wrong port or a proxy, an empty body, a field of the wrong type, a field rcm needs that is missing, `null` or, for a name, empty, such as `ok` and `version` in `/api/health`, `kind` in `/api/whoami`, `presets` and each preset's `name` in `/worker/spec`, `machines` in `/api/machines`), a preset the server does not place, a row rcm cannot measure, a probe timed out, no token or a refused one, a server found on the network that nobody confirmed, a paired machine's server that does not answer its check (or none, or several, found that prove it), a paired worker's state file rcm cannot read or that does not settle it (out of date, written by a process that is gone without saying how it ended, verified but not registered yet, or unknown), a systemd unit without `PATH` or with a line rcm does not follow, a service file it cannot read, a config the service starts with that it cannot read, no home folder |
 
 1 wins over 3, and 3 over 0. `rcm check` keeps its own exit codes. An error rcm did not expect
 ends the report with exit 3 and one line, `could not decide: <kind>: <message>` (home folder as
@@ -474,9 +476,14 @@ report — the server's judgement stays the server's), opens no database, runs n
 `sudo` (as root, as in a container, rcm's own hints drop it; the coordinator's `[[tools]]` text is
 shown as written, after control characters, line separators and bidirectional controls are
 removed). It prints no home folder (`~` instead),
-no preset `env` value and no value from the service file, only the names. A server found by mDNS
-gets no request before you confirm it in a terminal; `--server URL` skips the question. The name
-and address it shows in that question come from the network and are cleaned to one line first.
+no preset `env` value and no value from the service file, only the names. Which server it asks
+depends on the config. For a client without a token, a server found by mDNS gets no request before
+you confirm it in a terminal; `--server URL` skips the question. The name and address it shows in
+that question come from the network and are cleaned to one line first. An unpaired worker with
+`server = "auto"`, and an unpaired client with a token and `server = "auto"`, are reported as a
+problem without looking for a server, and a paired machine asks nobody: it sends its token only to a
+server that proves it is the coordinator this machine paired with, found by mDNS or written in the
+config ([a paired machine checks the server](configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token)).
 `--offline` skips `git ls-remote` for `[[repos]]` and still asks the coordinator.
 
 `--json` prints one document with these keys, always all of them; a value rcm does not know is
@@ -488,7 +495,8 @@ ones you do not know.
 | `doctor_version` · `role` · `exit` | `1`, the role measured, the exit code |
 | `measured_in` | `clean_service_env` (worker), `server_service_env` (coordinator-worker, when the server's own measurement was read), `none` |
 | `host` | `os` `os_release` `os_like` `arch` `machine` `rosetta` `container` `root` `package_manager` `python` `rcm`; `rosetta` and `container` are `null` when rcm could not tell |
-| `server` | `url` `found_by` (`flag`, `config`, `mdns`) `state` (`ok`, `not ok` when the server answers `ok: false`, `unreachable`, `token refused`, `unreadable answer`, `not confirmed`, `—`) `generation` `version` (`null` when the server does not say) |
+| `server` | `url` `found_by` (`flag`, `config`, `mdns`) `state` (`ok`, `not ok` when the server answers `ok: false`, `unreachable`, `token refused`, `unreadable answer`, `not confirmed`, `not verified` when a paired machine's server did not prove itself, `not checked` for an unpaired `auto` config that rcm refuses, `—`) `generation` `version` (`null` when the server does not say) |
+| `pairing` | `paired` (the config holds `pair_secret`), `server_identity` (`verified`, `failing`, `unknown`) and `reason` from this report's own check of the server, and `worker_state` (`state`, `text`, `updated_at`) read from a paired worker's [state file](#reading-a-paired-workers-state-file); `paired: false` and the others `null` for an unpaired config and for the coordinator roles |
 | `service` | `file` `manager` `path` `env_names` (names only); `null` for `client` |
 | `shell` | `{"path"}` with `--shell-path`, else `null` |
 | `rcm_requirements` | rows of `name` `state` (`ok` `warn` `fail` `info` `unknown`) `detail` `needed_for` `install` |
@@ -528,9 +536,13 @@ not a number) is a FAIL on the `presets` row, as a health or whoami answer of th
 on the `server` and `token` rows, never a traceback. A server version or token name the server
 does not send is left out of the line, not printed as `None`.
 
-With `server = "auto"`, `rcm worker --check` now asks before it talks to the server it found on
-the network, as `rcm doctor` does. Without a terminal there is nobody to ask, so it exits 3 and
-sends nothing; pass `--server URL` in scripts.
+With `server = "auto"`, `rcm worker --check` no longer asks about the server it found, as it did
+in 0.11.0. An unpaired worker stops with exit 2 before it looks
+(`server = "auto" needs a paired worker — …`). A paired worker asks every server it finds (at most
+8) to prove itself, checks the one that does, and shows the result in its `server identity` row;
+none or several, and that row is a FAIL. In both cases nothing waits for a terminal, so scripts no
+longer need `--server URL` for it. The `worker state` row reads what the running worker last wrote
+([its state file](#reading-a-paired-workers-state-file)).
 
 ## Docker (Linux build machine)
 
@@ -544,6 +556,10 @@ docker run -d --name rcm -p 127.0.0.1:8787:8787 \
   -v rcm-data:/data -v "$PWD/server.toml:/config/server.toml:ro" rcm
 docker exec rcm rcm token add laptop --data-dir /data
 ```
+
+Machines that pair with a server in a container need `public_url` set to the address they use
+([Docker, proxies and `public_url`](#docker-proxies-and-public_url)), and `pair.key` lives in the
+`/data` volume: back it up with the database.
 
 Publish the port on `127.0.0.1` or a Tailscale IP only. Inside a container `ps` and `/proc` see
 just the container, so **Host pressure** is less accurate than with a native service, and GPU
@@ -627,7 +643,9 @@ The order matters. The database migrates one way on the first start of the new b
 editable checkout starts serving new code the moment it is pulled — so the running service must
 be stopped **before** the code moves, and the preview must not touch the live database. The
 sequence below is the same for a wheel and for a git checkout; only the "move the code" line
-differs.
+differs. Before an upgrade to a release with pairing, look at the other machines first
+([before you upgrade](#before-you-upgrade)): an unpaired `server = "auto"` worker stops once it
+follows the new version.
 
 1. **Verify the new build somewhere else first** — a separate venv or worktree with its own
    config, `port` and `data_dir`.
@@ -1011,9 +1029,12 @@ rcm. A worker pinned to a cached version stops with `· pinned by RCM_CLIENT_VER
 `rcm worker --once` follows when it starts, stops with exit 2 when its registration is refused,
 and ignores a server change while it runs; if a lane's registration is refused, it finishes the
 running jobs and exits 2 without restarting. `rcm worker --check` never follows: it runs the
-installed rcm and shows the server's version in its `server` row. With `server = "auto"`, the
-address found over mDNS is handed to the restarted process, which does not look for the server
-again. The worker's requests for the health and the wheel carry the worker token.
+installed rcm and shows the server's version in its `server` row. With `server = "auto"` on a
+paired worker, the address found over mDNS is handed to the restarted process, which checks the
+server again before its first token request, as every new process does, but does not look for the
+server again. An unpaired `auto` worker is refused before it looks, so there is nothing to hand
+on. The worker's requests for the health and the wheel carry the worker token; a paired worker
+sends them only after the server proved itself.
 
 Under launchd or systemd, starting the server's version and restarting after a drain are an
 `exec`: the PID stays the same, the service manager does not count a restart, and the log goes on
@@ -1068,8 +1089,10 @@ started there finds the folder, checks that the job's processes are gone and tel
 the job closes without holding its group.
 
 Change a worker's `server` or `server_name` only while it runs no job: stop the worker and wait for
-its jobs to end first. The worker keeps a session folder per process under its `data_dir`, owned
-by the server it was set up for. After the change it takes its old folders for another worker's,
+its jobs to end first. A paired `auto` worker does not use `server_name` to choose its server (it
+uses the one server that proves its identity), but the key still names the owner of its session
+folders. The worker keeps a session folder per process under its `data_dir`, owned by the server
+it was set up for. After the change it takes its old folders for another worker's,
 so it does not stop what an old job left running and does not tell the server; those jobs close
 as `lost` only when the disconnect grace runs out.
 
@@ -1102,6 +1125,15 @@ What rcm does guard against: it never follows a redirect, checks every value of 
 before it becomes a path, unpacks only `remote_ci_monitor/` and its `.dist-info`, and refuses a
 cache folder other users can write to. Those close the paths of a leaked token and a swapped cache,
 not a forged server.
+
+A paired machine is the exception: it reads the health answer and downloads a wheel only from a
+server that has just proved it holds the coordinator's `pair.key`
+([pairing and the server's identity](#pairing-and-the-servers-identity)). A client without a token
+that found its server over mDNS never follows it and runs its installed client; it says
+`rcm: not following v… of the server found on this network …` only when that server's version
+differs from the installed one. The check does not encrypt
+anything: a man-in-the-middle that relays to the real coordinator still passes it and can still
+swap the wheel on plain HTTP, so the advice below stands.
 
 On a network you do not trust, connect over the server's Tailscale address: WireGuard encrypts the
 channel and authenticates the node, which makes both attacks hard. To turn following off, choose
@@ -1301,6 +1333,190 @@ name and the reason (control characters removed, up to 200 characters). A worker
 and confirms the job's process group is gone releases the hold by itself; an admin release is for
 the worker that never comes back.
 
+## Pairing and the server's identity
+
+A machine joins by pairing: `rcm pair --worker` (or `--client`) on the coordinator prints a
+one-time code, and `rcm setup --role worker --pair --server <URL>` (or `--role client`) on the new
+machine turns it into a config with a token and a `pair_secret`
+([Second build machine](configuration.md#second-build-machine-remote-worker)). From then on that
+machine sends its token only to a server that proves it holds the coordinator's key
+([a paired machine checks the server](configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token)).
+This section is what that means for whoever runs the coordinator.
+
+### Back up `pair.key` with the database
+
+The server's identity is one file outside the database, `<data_dir>/pair.key` (32 random bytes,
+mode 0600). `rcm serve` makes it on the first start and never prints it. Back `pair.key` up
+together with the database, and restore them together: each paired machine's `pair_secret` comes
+from this key, and a database restored without it does not start while paired tokens are still
+active:
+
+```
+cannot start server: <data_dir>/pair.key is missing but N paired tokens are still active — restore pair.key from the backup taken with this data_dir, or reset pairing: …
+```
+
+The server does not quietly make a new key, since every paired machine would then stop trusting
+it. A key that is a symbolic link, is not 32 bytes or is readable by other users also stops the
+start (`chmod 600`), and so does a `data_dir` on a filesystem without hard links
+([the server's identity key](configuration.md#the-servers-identity-key-pairkey)).
+
+Copying a `data_dir` with its `pair.key` to a second running server is not supported: both servers
+would prove the same identity. A paired worker with `server = "auto"` that finds two of them uses
+neither (`several servers prove this worker's identity — a copied data_dir is not supported`).
+
+### Resetting the server's identity
+
+There is no reset command. To give the server a new identity (the key leaked, or it was lost and
+you cannot restore it):
+
+1. Stop the server's service.
+2. Find the paired tokens: `rcm token list` shows them with a host and address under
+   `paired from`. Run `rcm token` with the rcm and `--config` the service uses (the `tokens —` line
+   `rcm setup` printed); another build of rcm migrates the database it opens.
+3. Revoke each of them: `rcm token revoke <name>`.
+4. Remove `<data_dir>/pair.key`.
+5. Start the service. It makes a new key.
+6. Pair every machine again: `rcm pair --worker` (or `--client`) on the coordinator, then
+   `rcm setup --role worker --pair --force --server <URL>` on that machine, then restart its worker
+   service. A revoked token still holds its name, so a window with the default name (the other
+   machine's host name) gets `409 name_taken` when the code is used, and setup says `the
+   coordinator already has a token named '<name>' — …; nothing was saved`. Give the machine its
+   old name back with `rcm pair --worker --name <name> --replace` (`--replace` also takes a revoked
+   token, of the same kind), or a new one with `--name <new name>`.
+
+Until a machine is paired again it cannot verify the new server and sends it no token: a worker
+keeps trying and its `worker state` shows the failure, and a client command stops with exit 2.
+A fresh `data_dir` (a new install, or one you emptied) is the same case: the server makes a new
+`pair.key`, the old paired tokens are not in the new database, and every machine needs
+`rcm setup --role worker --pair --force` (or `--role client --pair --force`) with a new code.
+
+### Before you restore the database or revoke a token
+
+Before you restore the database or revoke a paired token, find the worker that uses it
+(`rcm token list`, `paired from`). A paired token that is revoked in the database the server now
+runs on is a real refusal: the coordinator proves it with the pairing key, and the worker stops
+for good (below). That holds for a token you revoked by mistake, and for one that was already
+revoked in the backup you restored. Such a worker stays stopped until you pair it again, and the
+revoked token keeps its name: pair it with `rcm pair --worker --name <name> --replace`, or with
+`--name <new name>`. A window with the default name gets `409 name_taken`.
+
+A token that is not in the database at all, because it was paired after the backup was taken or
+was replaced since, gets a 401 the coordinator cannot prove. That worker does not stop: it retries,
+and its `worker state` says `(not proved by the coordinator)`. Pair it again too.
+
+### After `rcm pair --replace`
+
+`rcm pair --worker --name <name> --replace` gives the name to the next machine that uses the code.
+The old token stops working when the code is used. A worker still running with the old token gets
+a 401 without proof, because the old token's row is gone, and logs `the server at <URL> answered
+401 without proof from the coordinator — not stopping for it; if this worker was paired again
+(--replace), restart the service; retrying`. Its running jobs go on, unreported, until the
+[disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) closes them as
+`lost`. When you paired the same machine again with `--force`, setup says `restart the worker
+service — a running worker still holds the old token`: the running process read the old
+`worker.toml` and does not read it again. Restart it: `launchctl kickstart -k gui/<uid>/<label>`
+or `systemctl --user restart <unit>`.
+
+### Docker, proxies and `public_url`
+
+A paired machine checks the address it dialed (scheme, host and port). The server answers only for
+the addresses it can see itself: the address and port a request arrived on, `localhost` on
+loopback, `<host>.local` when it advertises, and `public_url`. Anything else gets
+`421 host_not_this_server` (`this server does not answer to that address — set public_url if it is
+reached through a name or a proxy`) and the machine sends no token. `rcm setup --pair` keeps the
+file it wrote and exits 1 with `saved <path>, but the address check failed: the coordinator does
+not answer to <URL> — set public_url on the coordinator, then rcm worker --check`.
+
+- In Docker, the container sees its own address and port, not the host's published one. Set
+  `public_url` to the URL the other machines use (for `-p 192.0.2.10:8787:8787`,
+  `public_url = "http://192.0.2.10:8787"`); `rcm pair` then prints only that URL.
+- Behind a TLS proxy (Caddy, nginx, Tailscale HTTPS), set `public_url` to the proxy's `https://`
+  URL. An `https://` `public_url` without a port is checked on port 443.
+- Behind a proxy that strips a path prefix (`https://proxy.example/rcm/…` reaches the server as
+  `/…`), the check passes, but no refusal can be proved: the proof covers the path the machine
+  sent, and the server sees another. A revoked or replaced worker there does not stop by itself;
+  it retries and shows `(not proved by the coordinator)`. After you revoke a token behind such a
+  proxy, stop that worker by hand (`launchctl bootout gui/<uid>/<label>` or
+  `systemctl --user stop <unit>`), or serve rcm at the proxy's root.
+
+### A paired worker that stopped for good
+
+A paired worker stops with exit 0 only on a refusal the coordinator proved with the pairing key:
+its token was revoked, three registration proofs in a row were rejected (`bad_mac`: the token and
+`pair_secret` do not belong together), its token is bound to another pool, or a newer process with
+the same token took over. Exit 0 is the code the service files do not restart
+(`SuccessfulExit = false` for launchd, `Restart=on-failure` for systemd), so the worker stays down
+on purpose. Except for the takeover, it first finishes the jobs it is running, takes no new one,
+and cannot receive a cancel meanwhile. The log line says why and ends
+`(stopping after running jobs; the service will not restart it)`. `rcm machines` shows its lanes
+`down`, and `rcm worker --check` and `rcm doctor --role worker` keep showing the reason as a FAIL
+until the worker registers again, also after a restart. To bring it back, pair it again with
+`rcm pair --worker --name <its token name> --replace` (its old token, revoked or not, still holds
+the name, so the default name gets `409 name_taken`; `--name <new name>` works too). For a pool
+refusal, setting `pool` in `worker.toml` is enough. Then start the service:
+`launchctl kickstart -k gui/<uid>/<label>` or `systemctl --user restart <unit>`.
+
+Every other refusal and every answer the worker cannot verify (another machine on the address, a
+coordinator that does not answer, a 401 or 409 without proof) never stops it for good. It retries,
+5 to 60 seconds apart, logs one line and then one every 10 minutes, and shows FAIL or
+unknown in its state, so a machine that took over the address can keep it from working but cannot
+stop it for good.
+
+### Reading a paired worker's state file
+
+A paired worker writes what it is doing to `<data_dir>/pair-state/<pair_id>.json`, in the worker's
+own `data_dir` (`~/.local/share/rcm-worker` unless `worker.toml` sets one). `<pair_id>` is the part
+of `pair_secret` before the colon. The file is mode 0600, holds no secret, and is rewritten every
+60 seconds and whenever something changes. `rcm worker --check` shows it as the `worker state` row
+and `rcm doctor --role worker` as `pairing.worker_state`. The keys that tell the story:
+
+| key | what it says |
+|---|---|
+| `server_identity` · `registration` · `reason` | the last check of the server (`verified`, `failing`, `unknown`), the registration (`none`, `registered`, `retrying`, `failed`) and why |
+| `reject_verified` | for a refused token, proof, pool or session: `true` when the coordinator proved the refusal, `false` when it did not |
+| `last_terminal` | `{reason, at, pid}` of the last proved refusal that stops this worker (`token_rejected`, `proof_bad_mac`, `pool_mismatch`, `fenced`). Written the moment the refusal arrives, so it survives a killed process and every restart; stopping the service or a version exit does not overwrite it, and only a successful registration clears it |
+| `exited` | `{code, reason, at, pid}` of how the process that wrote the file ended (`stopped`, `fenced`, `protocol`, or a refusal reason). A new process starts with `null` |
+| `updated_at` · `pid` · `process_start` | whether the process that wrote it is still running |
+
+The first matching row decides:
+
+| the file says | `worker state` in `rcm worker --check` | `rcm doctor` |
+|---|---|---|
+| no file | warn `no paired worker has run with this config yet` | warning |
+| a file rcm will not read | warn `cannot read the worker's state file` | undecided (exit 3) |
+| `last_terminal`, its process still finishing jobs | FAIL `stopping: <why> — waiting for running jobs` | problem (exit 1) |
+| `last_terminal`, a new process running | FAIL `the worker stopped at <time>: <why>; a new process (pid N) is …` | problem |
+| `last_terminal`, nothing running | FAIL `the worker stopped at <time>: <why>` | problem |
+| `exited`, nothing running | warn `the worker is not running (stopped at <time>)` | warning |
+| no `exited`, nothing running (killed) | warn `the worker that wrote this at <time> is not running` | undecided |
+| running, but older than 3 minutes | warn `not updated for N min` | undecided |
+| `verified` and `registered` | ok | — |
+| retrying after a refusal | FAIL with the reason, `(not proved by the coordinator)` when `reject_verified` is `false` | problem |
+| `verified`, registration `none` (not registered yet) | warn `verified — not registered yet`, or the reason when there is one | undecided |
+| retrying after the coordinator rejected a pairing proof as `proof_expired` or `proof_reused` | warn `the coordinator rejected the pairing proof (expired) — registering again` (or `(reused)`) | undecided |
+| `failing` | FAIL | problem |
+| `unknown` | warn | undecided |
+
+rcm reads the file only when it and its `pair-state` folder are owned by the user who reads it,
+and the file is a plain file of mode 0600, not a link. A check run with `sudo`, or as any user
+other than the worker service's, therefore says `cannot read the worker's state file` and counts
+it as unknown, not as a failure. Run it as that user:
+`sudo -u <user> rcm worker --check --config <its worker.toml>`.
+
+### Before you upgrade
+
+A coordinator upgrade reaches every machine that follows its version, so look at the other machines
+first:
+
+- An unpaired worker with `server = "auto"` (or an empty `server`, what `rcm init worker`
+  writes by default) stops with exit 2 before it looks for a server, and its service starts it
+  again every 5 to 10 seconds. An unpaired client that holds a token and `server = "auto"` stops
+  the same way. Pair them, or write the coordinator's URL in `server`, before you upgrade.
+- A worker on an rcm older than pairing that was given a paired token, and a paired token put in
+  an unpaired config, get `403 pair_proof_required` on every start, and the service starts them
+  again every 5 to 10 seconds, without a state file. Upgrade that machine, or pair it with
+  `rcm setup --role worker --pair`.
+
 ## Security notes
 
 - The client wheel (`/client/…whl`) is the server's own installed code, served under the read
@@ -1317,6 +1533,15 @@ the worker that never comes back.
   Tokens have a kind: `client` (sessions), `admin` (cancel any job, pause, bump) and `worker`
   (remote workers — `/worker/*` only). A worker can report only on jobs it claimed itself; the
   log bytes and host samples it sends are treated as data, never parsed as commands.
+- Two writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
+  paired machine. `POST /pair/exchange` turns a one-time code into a token, and only inside a
+  pairing window an admin opened with `rcm pair` (at most 60 minutes, five wrong codes close it).
+  The new machine never sends the code, only a proof made from it; the token and `pair_secret` in
+  the answer cross the network, in plain text unless the server is behind TLS or Tailscale. The
+  code itself crosses it only when `rcm pair` runs on another computer than the coordinator, and
+  `rcm pair` warns when that is plain text.
+  Opening, listing and closing windows (`POST /pair`, `GET /pair`, `POST /pair/cancel`) need an
+  admin token. See [pairing and the server's identity](#pairing-and-the-servers-identity).
 - Every `POST /jobs` also answers with a **cancel token** for that one submission — a secret with
   a single right: cancel that job (the requester's), or leave its join list (a joiner's). The
   server keeps its SHA-256 only; `rcm run` stores it in a 0600 file under `~/.local/state/rcm`.

@@ -1,0 +1,74 @@
+{
+ "about": "_JobSender._chunk — from acked, up to LOG_BATCH_BYTES, cut after the last newline; a line longer than the batch goes whole up to LOG_PIECE_MAX_BYTES; a tail without newline only when final",
+ "source": [
+  "src/remote_ci_monitor/remote_worker.py:722-747"
+ ],
+ "cases": [
+  {
+   "id": "cut_after_last_newline",
+   "input": {
+    "stream": "aa\nbb\ncc",
+    "acked": 0,
+    "final": false,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": "aa\nbb\n"
+  },
+  {
+   "id": "tail_waits_until_final",
+   "input": {
+    "stream": "aa\nbb\ncc",
+    "acked": 6,
+    "final": false,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": ""
+  },
+  {
+   "id": "tail_sent_when_final",
+   "input": {
+    "stream": "aa\nbb\ncc",
+    "acked": 6,
+    "final": true,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": "cc"
+  },
+  {
+   "id": "long_line_whole",
+   "input": {
+    "stream": "0123456789abcdef\nz",
+    "acked": 0,
+    "final": false,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": "0123456789abcdef\n"
+  },
+  {
+   "id": "longer_than_piece_max_cut",
+   "input": {
+    "stream": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "acked": 0,
+    "final": false,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "id": "nothing_pending",
+   "input": {
+    "stream": "aa\n",
+    "acked": 3,
+    "final": false,
+    "batch": 8,
+    "piece_max": 32
+   },
+   "expect": ""
+  }
+ ]
+}

@@ -1,0 +1,119 @@
+{
+ "about": "decision 376 — the public `error` argument is the Python exception class OSError(errno) builds; runner._launch_error maps errno to the launch code",
+ "source": [
+  "src/remote_ci_monitor/runner.py:71-85"
+ ],
+ "cases": [
+  {
+   "id": "enoent",
+   "input": {
+    "errno": "ENOENT"
+   },
+   "expect": {
+    "class": "FileNotFoundError",
+    "launch_code": "launch_executable_missing",
+    "launch_args": {}
+   }
+  },
+  {
+   "id": "eacces",
+   "input": {
+    "errno": "EACCES"
+   },
+   "expect": {
+    "class": "PermissionError",
+    "launch_code": "launch_permission_denied",
+    "launch_args": {}
+   }
+  },
+  {
+   "id": "eperm",
+   "input": {
+    "errno": "EPERM"
+   },
+   "expect": {
+    "class": "PermissionError",
+    "launch_code": "launch_permission_denied",
+    "launch_args": {}
+   }
+  },
+  {
+   "id": "eisdir",
+   "input": {
+    "errno": "EISDIR"
+   },
+   "expect": {
+    "class": "IsADirectoryError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "IsADirectoryError"
+    }
+   }
+  },
+  {
+   "id": "enotdir",
+   "input": {
+    "errno": "ENOTDIR"
+   },
+   "expect": {
+    "class": "NotADirectoryError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "NotADirectoryError"
+    }
+   }
+  },
+  {
+   "id": "e2big",
+   "input": {
+    "errno": "E2BIG"
+   },
+   "expect": {
+    "class": "OSError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "OSError"
+    }
+   }
+  },
+  {
+   "id": "emfile",
+   "input": {
+    "errno": "EMFILE"
+   },
+   "expect": {
+    "class": "OSError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "OSError"
+    }
+   }
+  },
+  {
+   "id": "enoexec",
+   "input": {
+    "errno": "ENOEXEC"
+   },
+   "expect": {
+    "class": "OSError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "OSError"
+    }
+   }
+  },
+  {
+   "id": "etxtbsy",
+   "input": {
+    "errno": "ETXTBSY"
+   },
+   "expect": {
+    "class": "OSError",
+    "launch_code": "launch_failed",
+    "launch_args": {
+     "error": "OSError"
+    }
+   }
+  }
+ ]
+}

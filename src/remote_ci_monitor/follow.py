@@ -81,7 +81,7 @@ HEALTH_BODY_MAX = 1024 * 1024
 #: (M5t-a 결정 171 행 · TR17). `setup` 은 이 머신에 설정을 쓴다 — 설정이 아직 없으니 따라갈 서버도
 #: 없고, `--server` 를 받아도 그 서버의 판으로 갈아타지 않는다(TR14)
 NO_FOLLOW_COMMANDS = frozenset(
-    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", "setup"}
+    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", "setup", "pair"}
 )
 MARKER, LOCK, BAD = ".rcm-client.json", ".lock", ".bad"
 RECORD = "follow.json"
@@ -659,10 +659,38 @@ def no_redirect_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect())
 
 
-def _headers(token: str | None, accept: str) -> dict[str, str]:
-    # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다
+#: 짝지은 머신의 신원 관문(M5t-c §4.3, `client.PairGate`). 따라가기의 토큰 요청(health · wheel)도
+#: 관문을 지난다(F19 의 여섯째 자리). 부르는 쪽(CLI · 워커)이 hello 뒤에 둔다
+_PAIR_GATE: Any = None
+
+
+def set_pair_gate(gate: Any) -> None:
+    global _PAIR_GATE
+    _PAIR_GATE = gate
+
+
+def replace_pair_gate(old: Any, new: Any) -> None:
+    """워커가 서버를 옮겼다 — 따라가기의 관문이 옛 서버의 것(`old`)이면 새 것으로 바꾼다."""
+    global _PAIR_GATE
+    if _PAIR_GATE is old:
+        _PAIR_GATE = new
+
+
+def _headers(token: str | None, accept: str, url: str) -> dict[str, str]:
+    # 토큰이 있으면 언제나 싣는다 — 클라이언트는 서버의 읽기 규칙을 미리 알 수 없다. 짝지은
+    # 머신은 관문이 확인한 서버로 가는 요청(`url`)에만 싣는다(P3 2라운드 HIGH 1)
     h = {"User-Agent": f"rcm/{remote_ci_monitor.__version__}", "Accept": accept}
     if token:
+        gate = _PAIR_GATE
+        if gate is not None:
+            # 확인되지 않은 서버에는 토큰을 싣지 않는다 — 「못 닿음」으로 설치본으로 계속한다
+            from remote_ci_monitor.client import NONCE_HEADER, ClientError
+
+            try:
+                gate.ensure(url)  # mutcheck: pair-gate-skipped-in-follow
+            except ClientError as e:
+                raise FollowError("unreachable") from e
+            h[NONCE_HEADER] = secrets.token_hex(32)
         h["Authorization"] = f"Bearer {token}"
     return h
 
@@ -694,9 +722,8 @@ def _bounded(fn: Callable[[], Any], seconds: float, name: str = "rcm-follow-heal
 
 def _health_request(server: str, token: str | None, opener: Any) -> Any:
     """GET /api/health — 본문(파싱한 JSON) · `_MALFORMED` · None(못 닿음)."""
-    req = urllib.request.Request(
-        server + "/api/health", headers=_headers(token, "application/json")
-    )
+    url = server + "/api/health"
+    req = urllib.request.Request(url, headers=_headers(token, "application/json", url))
     op = opener or no_redirect_opener()
     try:
         with op.open(req, timeout=HEALTH_TIMEOUT_SECONDS) as resp:
@@ -1048,7 +1075,7 @@ def _download(url: str, token: str | None, dest: Path, info: ServerInfo, opener:
 def _download_body(url: str, token: str | None, dest: Path, info: ServerInfo, opener: Any) -> None:
     """흘려 받으며 sha256 을 계산한다. 선언한 크기를 넘으면 끊는다."""
     assert info.bytes is not None and info.sha256 is not None
-    req = urllib.request.Request(url, headers=_headers(token, "application/zip"))
+    req = urllib.request.Request(url, headers=_headers(token, "application/zip", url))
     op = opener or no_redirect_opener()
     try:
         resp = op.open(req, timeout=FETCH_SOCKET_SECONDS)

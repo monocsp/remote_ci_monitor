@@ -5,8 +5,9 @@ the same rules for humans.
 
 ## Rules that are not negotiable
 
-- **Zero runtime dependencies.** Standard library only, server and client. Dev and docs extras are
-  fine.
+- **Zero runtime dependencies in the Python package.** Standard library only, server and client.
+  The optional worker binary `rcmw` (`rust/`) links only the allow-listed crates pinned in
+  `rust/Cargo.lock` (PLAN 「의존성 원칙」). Dev and docs extras are fine.
 - **Comments and docstrings in Korean. Identifiers, CLI help and documentation in English.**
 - **The web UI ships Korean first**, with an English switch in the page. Identifiers, preset names,
   commands, SHAs and repository URLs stay untranslated in both languages, and text the *server*
@@ -97,6 +98,7 @@ migrates the database in place, and the build that made it refuses it afterwards
 ./.venv/bin/ruff check . && ./.venv/bin/ruff format --check . && ./.venv/bin/python -m pytest
 node --test tests/web/*.test.js           # web UI pure functions
 ./.venv/bin/python scripts/mutcheck.py    # the tests must go red for every mutant in scripts/mutcheck.py (--list)
+(cd rust && cargo test --locked)          # the worker binary rcmw; pytest runs it too when cargo is on PATH
 scripts/smoke_install.sh                  # the README's own commands on a fresh venv
 ```
 

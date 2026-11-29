@@ -1,0 +1,5 @@
+# 툴체인 하나를 고정한다(M5u §4.6 · 결정 367). PR2 를 지은 날(2026-11-29)의 stable 이다.
+# rcm-ci 와 태그 빌드가 같은 컴파일러를 쓴다.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

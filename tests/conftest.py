@@ -403,3 +403,104 @@ def outside_tmp() -> Iterator[Path]:
     가 쓴다."""
     with outside_tmp_folder() as folder:
         yield folder
+
+
+# ── 워커 구현 선택기 (M5u §4.1 · RW26) ─────────────────────────────────────────────────────
+
+#: 시험이 고를 워커 구현의 env. 없거나 비면 `python` — 오늘과 같다
+WORKER_IMPL_ENV = "RCM_TEST_WORKER_IMPL"
+#: 이 체크아웃이 돌릴 수 있는 구현. Rust 워커는 M5u PR4 가 더한다
+WORKER_IMPLS = ("python",)
+
+
+def worker_impl(environ=os.environ) -> str:
+    """`RCM_TEST_WORKER_IMPL` 의 구현. 고를 수 없는 값이면 `pytest.UsageError` — skip 하지 않고
+    세션을 오류로 끝낸다(조용히 Python 으로 물러나 통과하는 길을 막는다)."""
+    value = (environ.get(WORKER_IMPL_ENV) or "python").strip().lower()
+    if value in WORKER_IMPLS:
+        return value
+    if value == "rust":
+        raise pytest.UsageError(
+            f"{WORKER_IMPL_ENV}=rust needs the Rust worker, which arrives with M5u PR4 — "
+            "this checkout runs only the Python worker"
+        )
+    raise pytest.UsageError(
+        f"{WORKER_IMPL_ENV}={value!r}: expected one of {', '.join(WORKER_IMPLS)}"
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    worker_impl()
+
+
+@pytest.fixture(scope="session", name="worker_impl")
+def _worker_impl_fixture() -> str:
+    """선택한 워커 구현(`python`) — 골든 대조가 `rust_only_keys` 를 뺄지 정한다."""
+    return worker_impl()
+
+
+# ── cargo 가 없어 건너뛴 Rust 시험의 빨간 요약 줄 (M5u §4.6 · 결정 369) ─────────────────────
+
+#: `tests/rust_tool.py` 의 `SKIP_REASON` 첫머리. 여기서 `rust_tool` 을 들여오지 않는다 —
+#: `RCM_REQUIRE_RUST=1` 에 cargo 가 없으면 그 모듈은 들여오는 순간 예외를 내고, 그것은 Rust
+#: 모듈만의 수집 오류여야 한다(세션 전체가 아니라). 같은 글자인지는
+#: `tests/test_rust_build_m5u.py` 가 잠근다
+RUST_SKIP_MARK = "cargo is not on PATH"
+_RUST_SKIPPED: set[str] = set()
+
+
+def rust_skip(report) -> bool:
+    """cargo 가 없어 건너뛴 시험의 보고인가 — skip 보고의 이유가 `RUST_SKIP_MARK` 로 시작한다."""
+    if not report.skipped or not isinstance(report.longrepr, tuple):
+        return False
+    reason = str(report.longrepr[2]).removeprefix("Skipped: ")
+    return reason.startswith(RUST_SKIP_MARK)
+
+
+# 위의 `pytest_runtest_logreport` · `pytest_terminal_summary` 와 다른 함수다 — 같은 훅을
+# `specname` 으로 한 번 더 단다. xdist 에서는 워커의 보고가 컨트롤러에 모이므로 컨트롤러가 센다
+@pytest.hookimpl(specname="pytest_runtest_logreport")
+def pytest_runtest_logreport_rust_skips(report):
+    if rust_skip(report):
+        _RUST_SKIPPED.add(report.nodeid)
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_rust_skips(terminalreporter, exitstatus, config):
+    if not _RUST_SKIPPED:
+        return
+    count = len(_RUST_SKIPPED)
+    terminalreporter.section(
+        "Rust tests skipped: cargo is not on PATH", sep="=", red=True, bold=True
+    )
+    terminalreporter.write_line(
+        f"{count} Rust test{'s' if count != 1 else ''} skipped — put cargo on PATH, or set "
+        "RCM_REQUIRE_RUST=1 to make a missing cargo a failure (rcm-ci does)",
+        red=True,
+    )
+
+
+# ── Rust 빌드 보고를 요약에 (M5u §3.6 · P6-1) ────────────────────────────────────────────
+
+#: `tests/test_rust_build_m5u.py` 가 `record_property` 로 싣는 빌드 보고(세 cargo 명령의 시간 ·
+#: 릴리스 바이너리 크기 · cargo 시험 수)의 키. 통과한 시험의 `print` 는 `-s` 없이 안 보이므로
+#: 요약 구역으로 rcm-ci 잡 로그에 남긴다. xdist 에서는 컨트롤러가 워커의 보고에서 모은다
+RUST_BUILD_PROPERTY = "rcmw_build"
+_RUST_BUILD_LINES: list[str] = []
+
+
+@pytest.hookimpl(specname="pytest_runtest_logreport")
+def pytest_runtest_logreport_rust_build(report):
+    if report.when != "call":
+        return
+    _RUST_BUILD_LINES.extend(str(v) for k, v in report.user_properties if k == RUST_BUILD_PROPERTY)
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_rust_build(terminalreporter, exitstatus, config):
+    if not _RUST_BUILD_LINES:
+        return
+    terminalreporter.section("Rust build", sep="-")
+    for line in _RUST_BUILD_LINES:
+        terminalreporter.write_line(line)
