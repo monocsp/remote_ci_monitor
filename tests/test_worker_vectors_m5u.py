@@ -24,7 +24,6 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import tarfile
 import threading
 import time
@@ -455,41 +454,11 @@ def test_log_chunks_match_the_vector(case, tmp_path, monkeypatch):
     _check("chunk", case, tmp_path, monkeypatch)
 
 
-#: 링크를 지난 `..` 가 있는 링크 이름, `/` 로 끝나는 심볼릭 링크 이름, 대상이 없는 하드 링크,
-#: 자기 경로가 목적지 폴더인 링크(M5u PR4 P3 1라운드 #4). Python 3.11 의 tarfile 은 거르기에서
-#: 이름을 그대로 realpath 하고(심볼릭 링크는 끝 `/` 를 둔 채 그 디렉터리를 잡고) 만들 때는
-#: normpath 한 이름을 써서, 거르기를 지난 링크가 바깥을 가리킨다. 목적지 자리의 링크도 거르지
-#: 않는다. Python 3.14.6 의 tarfile 은 그 넷을 거절한다. 대상이 없는 하드 링크는 두 판 모두
-#: `materialize` 가 KeyError 로 샌다(tarfile 이 아니라 이 레포의 결함). 벡터의 기대는 거절이고
-#: Rust 는 그것을 지킨다. 행 이름 · 기대는 Python 쪽 수정 브랜치
-#: (fix/materialize-hardlink-through-symlink)와 같다.
-#:
-#: 값은 그 행을 맞게 거절하는 첫 Python 판이다(None 은 아직 없음). 그보다 낮은 판에서만 xfail 이고
-#: strict 다 — Python 쪽 수정이 머지되어 행이 지나가면 XPASS 가 빨강이 되어 이 목록을 지우게 된다
-#: (P6 L3, 2026-11-29 에 3.11.15 · 3.14.6 으로 잼)
-PY_TARFILE_LINK_DEFECT: dict[str, tuple[int, int] | None] = {
-    "hardlink_through_symlink_outside": (3, 14),
-    "symlink_through_symlink_outside": (3, 14),
-    "hardlink_missing_target": None,
-    "symlink_at_destination": (3, 14),
-    "symlink_with_a_trailing_slash": (3, 14),
-}
-
-
+#: 링크 행(링크를 지난 `..` · 끝 `/` 심볼릭 링크 · 대상 없는 하드 링크 · 목적지 자리의 링크)은
+#: #313 의 `materialize.data_filter` 로 Python 3.11 에서도 3.14 와 같이 거절된다 — 두 구현이
+#: 같은 벡터를 지킨다(M5u PR4 §13: 그 전에는 strict xfail 목록이 있었다)
 @pytest.mark.parametrize("case", cases("tar_filter"))
-def test_the_snapshot_tar_filter_matches_the_vector(case, tmp_path, monkeypatch, request):
-    if case is not None and case["id"] in PY_TARFILE_LINK_DEFECT:
-        fixed_in = PY_TARFILE_LINK_DEFECT[case["id"]]
-        if fixed_in is None or sys.version_info[:2] < fixed_in:
-            request.applymarker(
-                pytest.mark.xfail(
-                    # 하드 링크 행은 KeyError(앞 멤버를 다시 찾다가)로 죽고, 나머지는 풀리거나 다른
-                    # 까닭으로 거절된다
-                    raises=(AssertionError, KeyError),
-                    strict=True,
-                    reason="this Python's tarfile or materialize lets the link row through",
-                )
-            )
+def test_the_snapshot_tar_filter_matches_the_vector(case, tmp_path, monkeypatch):
     _check("tar_filter", case, tmp_path, monkeypatch)
 
 
