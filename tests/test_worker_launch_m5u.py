@@ -531,6 +531,90 @@ def test_rw23_handoff_follow_state_without_following(
     assert fake.handoff["following"] is False
 
 
+# ── RW23 · `--check` 의 바이너리 ──────────────────────────────────────────────
+
+
+@pytest.fixture
+def check_server(monkeypatch, tmp_path, flow):
+    """진짜 `/worker/*` 서버와 그 워커 토큰 — 바이너리 행 말고는 `--check` 가 모두 ok 다. HOME 을
+    tmp 로 옮겨 기본 data_dir 의 부모가 쓰기 가능하다(`test_cli_worker` 의 `home` 과 같은 요령)."""
+    from test_cli_worker import TOKEN_ENV, WORKER, make_server
+
+    home = tmp_path / "home"
+    (home / ".local" / "share").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    srv = make_server(tmp_path / "srv")
+    monkeypatch.setenv(TOKEN_ENV, srv.tokens[WORKER])
+    yield srv
+    srv.close()
+
+
+def check_rows(out: str) -> dict[str, tuple[str, str]]:
+    """`--check` 표 → {행 이름: (표, 내용)}. 줄은 `f"{mark}  {name:<13} {detail}"` 이다."""
+    rows = {}
+    for line in out.splitlines():
+        mark = line[:4].strip()
+        if mark in ("ok", "warn", "FAIL"):
+            name, _, detail = line[4:].lstrip().partition("   ")
+            rows[name.strip()] = (mark, detail.strip())
+    return rows
+
+
+@pytest.mark.parametrize(
+    "problem, line",
+    [
+        ("missing", "does not exist"),
+        ("wrong_arch", "is built for"),
+        ("wrong_version", "reports version"),
+        ("unset", "needs rust_binary"),
+    ],
+)
+def test_rw23_p3r1_2_worker_check_fails_on_the_binary_the_start_would_refuse(
+    monkeypatch, tmp_path, check_server, capsys, problem, line
+):
+    # P3 1라운드 #2 — `rcm worker --check` 도 `implementation = "rust"` 면 시작과 같은 바이너리
+    # 검사를 돈다. 시작이 종료 2 로 거절할 바이너리가 점검을 지나지 않는다: 그 행이 FAIL 이고
+    # `--check` 의 실패 규칙대로 종료 1. 다른 행은 모두 ok 다
+    other = "x86_64" if platform.machine() in ("arm64", "aarch64") else "arm64"
+    binary = {
+        "missing": lambda: tmp_path / "nope" / "rcmw",
+        "wrong_arch": lambda: fake_binary(tmp_path, arch=other),
+        "wrong_version": lambda: fake_binary(tmp_path),
+        "unset": lambda: None,
+    }[problem]()
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: "0.0.1")
+    line_binary = f'rust_binary = "{binary}"\n' if binary else ""
+    url = f"http://127.0.0.1:{check_server.port}"
+    cfg = write_toml(
+        tmp_path, f'implementation = "rust"\n{line_binary}server = "{url}"\npool = "linux"\n'
+    )
+    code = cli.main(["worker", "--config", str(cfg), "--check"])
+    out = capsys.readouterr().out
+    rows = check_rows(out)
+    assert rows.get("rust binary", ("", ""))[0] == "FAIL", out
+    assert line in rows["rust binary"][1], out
+    assert [n for n, (m, _) in rows.items() if m == "FAIL"] == ["rust binary"], out
+    assert code == 1, out
+
+
+def test_rw23_p3r1_2_worker_check_shows_a_good_binary_as_ok(
+    monkeypatch, tmp_path, check_server, capsys, version_ok
+):
+    # P3 1라운드 #2 대조 — 쓸 수 있는 바이너리면 그 행은 ok(경로 · 버전)이고 종료 0. Python
+    # 구현의 `--check` 에는 그 행이 없다
+    binary = fake_binary(tmp_path)
+    url = f"http://127.0.0.1:{check_server.port}"
+    body = f'rust_binary = "{binary}"\nserver = "{url}"\npool = "linux"\n'
+    cfg = write_toml(tmp_path, 'implementation = "rust"\n' + body)
+    code = cli.main(["worker", "--config", str(cfg), "--check"])
+    out = capsys.readouterr().out
+    assert check_rows(out).get("rust binary") == ("ok", f"{binary} · v{__version__}"), out
+    assert code == 0, out
+    cfg.write_text(body)
+    assert cli.main(["worker", "--config", str(cfg), "--check"]) == 0
+    assert "rust binary" not in check_rows(capsys.readouterr().out)
+
+
 # ── 도우미 ────────────────────────────────────────────────────────────────────
 
 _CAPTURED: dict[str, object] = {}
