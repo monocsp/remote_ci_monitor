@@ -742,7 +742,7 @@ impl Worker {
     /// 명세를 받아 재고 보낸다(Python `measure_and_report`). 레인이 뜨기 전 · 세대가 바뀌었을 때
     pub fn measure_and_report(&self) -> bool {
         let name = lock(&self.name).clone();
-        let key = host::host_key_from(host::hardware_id().as_deref(), &name);
+        let key = host::host_key_from(host::hardware_id().as_deref(), &name); // mutcheck: rs-host-key-falls-back-on-a-mac
         let env = probe::process_env();
         let log = |l: &str| self.log(l);
         self.reporter.measure_and_report(probe::Inputs {
@@ -1718,21 +1718,10 @@ impl Worker {
     /// 때문에 잡이 죽지 않는다
     fn collect_artifacts(&self, job_id: u64, spec: &RunSpec, result: &runner::RunResult) -> Option<collect::CollectResult> {
         let claimed = lock(&self.claims).get(&job_id).cloned()?;
-        let policy = collect::policy_from_claim(&claimed)?;
-        let state = collect::prospective_state(result.rc, result.cancelled, result.timed_out);
-        if !policy.collects_for(state) {
-            return None;
-        }
-        let staging = self.data().join("artifacts").join(collect::staging_name(job_id));
-        if let Err(e) = std::fs::create_dir_all(&staging) {
-            self.log(&format!("lane: #{job_id} artifacts: {}", runner::error_class(e.raw_os_error())));
-            return Some(collect::CollectResult::of(collect::FAILED, Some("upload_failed")));
-        }
-        // 취소 · 시간초과는 `cancel_timeout_seconds` 예산 안에서 모은다
-        let forced = result.cancelled || result.timed_out;
-        let budget = forced.then_some(policy.cancel_timeout_seconds); // mutcheck: rs-artifact-forced-budget-ignored
         let mono = || self.mono();
-        let out = collect::collect(&spec.workspace, &policy, &staging, &mono, budget);
+        let log = |l: &str| self.log(l);
+        let ended = (result.rc, result.cancelled, result.timed_out);
+        let out = collect::collect_for_job(&claimed, ended, &self.data(), job_id, &spec.workspace, &mono, &log)?;
         let Some(path) = out.bundle_path.clone().filter(|_| out.state == collect::READY) else { return Some(out) };
         let sender = self.st().senders.get(&job_id).cloned();
         let Some(sender) = sender else {
@@ -1839,7 +1828,7 @@ impl Worker {
                 }
             }
         }
-        sender.ob.state().done
+        sender.ob.state().done // mutcheck: rs-drain-delivered-queue-said-unsent
     }
 
     /// 보내는 스레드가 끝났다 — heartbeat 목록에서 빼고, 다 보냈으면 폴더를 지운다
@@ -4486,7 +4475,9 @@ mod tests {
         let srv = drain_server(r#"["/bin/sh", "-c", "sleep 2; echo done"]"#, "9.9.9");
         let data = tmp("drain-a");
         let (w, logs) = following_worker(&srv.url(), &data, 2, Clock::default());
+        let before = wall_now().floor() as u64;
         let (code, execs) = run_capturing_exec(&w);
+        let after = wall_now().ceil() as u64;
         let logs = logs.lock().unwrap().clone();
         assert_eq!(code, Ok(1), "{logs:?}"); // 가짜 exec 가 돌아왔다 — 진짜면 돌아오지 않는다
         let execs = execs.lock().unwrap().clone();
@@ -4494,7 +4485,11 @@ mod tests {
         assert_eq!(execs[0].0, vec!["/py", "-P", "-c", "boot", "worker"]);
         assert!(execs[0].1.iter().any(|e| e == "HOME=/h"));
         assert!(!execs[0].1.iter().any(|e| e.starts_with("RCM_FOLLOWED=")), "{:?}", execs[0].1);
-        assert!(execs[0].1.iter().any(|e| e.starts_with("RCM_WORKER_RESTARTED_AT=")));
+        // 값은 exec 하던 때의 벽시계 초(정수 — Python `str(int(time.time()))`, F56)다
+        let stamps: Vec<&String> = execs[0].1.iter().filter(|e| e.starts_with("RCM_WORKER_RESTARTED_AT=")).collect();
+        assert_eq!(stamps.len(), 1, "{:?}", execs[0].1);
+        let at: u64 = stamps[0].trim_start_matches("RCM_WORKER_RESTARTED_AT=").parse().expect("the stamp is not whole seconds");
+        assert!((before..=after).contains(&at), "stamp {at} is not the exec time ({before}..={after})");
         let draining = logs.iter().position(|l| l == &format!("server runs v9.9.9 — {}", drain::DRAINING)).expect("no drain line");
         let drained = logs.iter().position(|l| l == "drained — restarting through the installed rcm for v9.9.9").expect("no drained line");
         assert!(draining < drained);
@@ -4567,11 +4562,120 @@ mod tests {
         assert!(got, "the lane waited past 60s for its queue while draining");
         assert_eq!(*released.lock().unwrap(), Some(false));
         assert!(sender.alive(), "the sender stopped with the lane");
-        assert!(logs.lock().unwrap().iter().any(|l| l == "job #1 still not reported — restarting anyway"));
+        let anyway = fill(&contract("drain_restart_anyway"), &[("id", "1")]); // 벡터 `log_contract` 의 줄
+        assert!(logs.lock().unwrap().iter().any(|l| *l == anyway), "{:?}", logs.lock().unwrap());
         assert!(data.join("worker-sessions").join(w.session_id()).join("jobs/1/outbox.json").exists());
         w.stopping.set();
         sender.halt.set();
         sender.wake.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 드레인 중인 레인 하나와 그 잡의 큐 — finish 는 서버가 `release` 를 받을 때까지 붙잡는다. 큐를
+    /// 기다리는 레인(`await_queue`)은 제 스레드에서 돌고 그 답이 `rx` 로 온다. 돌아올 때 시계는 아직
+    /// 움직이지 않았고, 기다리는 쪽이 그 시계를 이미 두 번 읽었다(보내는 스레드는 finish 에 서 있어 시계를
+    /// 읽지 않는다) — 60초를 세는 출발점이 손으로 민 적 없는 그 값이다
+    #[allow(clippy::type_complexity)]
+    fn held_finish_queue(tag: &str) -> (crate::http::testserver::Server, Arc<Worker>, Logs, Arc<Hand>, Arc<JobSender>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>, PathBuf) {
+        let (release, held_rx) = std::sync::mpsc::channel::<()>();
+        let held_rx = Mutex::new(held_rx);
+        let held = Arc::new(AtomicBool::new(false));
+        let h2 = held.clone();
+        let srv = start(move |req, _| {
+            if req.request_line().contains("/finish ") {
+                h2.store(true, Ordering::SeqCst);
+                let _ = held_rx.lock().unwrap().recv();
+                return Some(answer(200, "{}"));
+            }
+            Some(answer(200, r#"{"offset": 2}"#))
+        });
+        let data = tmp(tag);
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, logs) = following_worker(&srv.url(), &data, 1, clock);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"x\n");
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        sender.start();
+        assert!(wait_until(10.0, || held.load(Ordering::SeqCst)), "the finish never reached the server");
+        w.drain.from_lane(1, "9.9.9", &|_| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w2, s2) = (w.clone(), sender.clone());
+        let before = hand.calls();
+        std::thread::spawn(move || {
+            let _ = tx.send(w2.await_queue(&s2));
+        });
+        assert!(wait_until(10.0, || hand.calls() >= before + 2), "the waiting lane never read the clock");
+        (srv, w, logs, hand, sender, release, rx, data)
+    }
+
+    /// 기다리는 레인이 지금 시계를 몇 번 더 읽거나 풀릴 때까지 — 풀렸으면 그 답
+    fn after_reads(hand: &Hand, rx: &std::sync::mpsc::Receiver<bool>, reads: i64) -> Option<bool> {
+        let before = hand.calls();
+        let got = Mutex::new(None);
+        let seen = wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some() || hand.calls() >= before + reads
+        });
+        assert!(seen, "the waiting lane neither read the clock nor let go");
+        let v = *got.lock().unwrap();
+        v
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_the_queue_wait_does_not_end_before_60s() {
+        // RW21 (b) · RL12 (b) 아래 한계 — 손으로 민 시계로 59초가 지나도 레인은 제 잡의 큐를 계속 기다리고
+        // 「restarting anyway」 를 쓰지 않는다. 1초를 더 밀어 60초가 되면 그제야 거짓으로 풀린다
+        let (_srv, w, logs, hand, sender, release, rx, data) = held_finish_queue("drain-59");
+        hand.advance(59.0);
+        assert_eq!(after_reads(&hand, &rx, 3), None, "the lane let go of its queue before 60s");
+        assert!(!logs.lock().unwrap().iter().any(|l| l.ends_with("restarting anyway")), "{:?}", logs.lock().unwrap());
+        hand.advance(1.0);
+        let got = Mutex::new(None);
+        assert!(wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some()
+        }));
+        assert_eq!(*got.lock().unwrap(), Some(false));
+        let anyway = fill(&contract("drain_restart_anyway"), &[("id", "1")]); // 벡터 `log_contract` 의 줄
+        assert!(logs.lock().unwrap().iter().any(|l| *l == anyway), "{:?}", logs.lock().unwrap());
+        let _ = release.send(());
+        w.stopping.set();
+        sender.halt.set();
+        sender.wake.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_a_queue_delivered_within_60s_releases_the_lane_as_reported() {
+        // RW21 (b) · RL12 (b) 제시간 전달 — 드레인 30초째에 서버가 붙잡던 finish 에 답한다. 레인은 그 큐가
+        // 끝나자 곧 참으로 풀리고(60초를 채우지 않는다) 「restarting anyway」 는 없다
+        let (_srv, w, logs, hand, sender, release, rx, data) = held_finish_queue("drain-30");
+        hand.advance(30.0);
+        assert_eq!(after_reads(&hand, &rx, 3), None);
+        release.send(()).unwrap();
+        let got = Mutex::new(None);
+        assert!(wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some()
+        }), "the lane did not let go when its queue was delivered");
+        assert_eq!(*got.lock().unwrap(), Some(true));
+        assert!(sender.ob.state().done);
+        assert!(!logs.lock().unwrap().iter().any(|l| l.ends_with("restarting anyway")), "{:?}", logs.lock().unwrap());
+        w.stopping.set();
         sender.join(5.0);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -4645,7 +4749,7 @@ mod tests {
         assert_eq!(keys(&caps[0]), ["worker_session_id", "generation", "host_key", "accept_any", "fingerprint", "presets", "host"]);
         assert!(caps[0].get("host").unwrap().same(host_doc));
         let key = caps[0].get("host_key").and_then(Value::as_str).unwrap();
-        assert!(key.len() == 16 || key == "worker:build-02", "{key}");
+        assert_eq!(key, host::host_key_from(host::hardware_id().as_deref(), "build-02"), "the reported host_key is not this machine's");
         let lines = lines(&srv);
         let report = lines.iter().position(|l| l.starts_with("POST /worker/capabilities")).unwrap();
         let claim = lines.iter().position(|l| l.starts_with("POST /worker/claim")).unwrap();
@@ -4870,6 +4974,22 @@ mod tests {
             assert!(!String::from_utf8_lossy(&r.body).contains(&secret), "{}", r.request_line());
             assert!(!r.request_line().contains(&secret));
         }
+        // 디스크에도 없다 — 미러의 `config`, 잡 로그, 세션 큐 어디에도 토큰 값이 적히지 않는다. 데이터
+        // 폴더의 파일을 모두 훑는다(워크스페이스 `.git/config` 는 `git::tests::rw17_c_` 가 본다)
+        let mut stack = vec![d.join("data")];
+        let mut scanned = 0;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(p);
+                } else if let Ok(bytes) = std::fs::read(&p) {
+                    scanned += 1;
+                    assert!(!String::from_utf8_lossy(&bytes).contains(&secret), "the token is in {}", p.display());
+                }
+            }
+        }
+        assert!(scanned > 0 && d.join("data/mirrors/app/config").is_file());
         let srv = job_server(git_claim("app", "main", &first), Vec::new());
         let missing = d.join("missing-token");
         let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: Some(missing.display().to_string()) }];

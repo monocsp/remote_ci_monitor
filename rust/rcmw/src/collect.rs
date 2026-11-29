@@ -780,6 +780,27 @@ pub fn collect(workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn
     }
 }
 
+/// 끝난 잡 하나의 수집(Python `RemoteWorker._collect_artifacts` 의 앞쪽 — 큐에 싣기 전까지). claim 에
+/// 얼린 정책이 없거나 그 결과(`ended` = rc · 취소 · 시간초과)에 모으지 않으면 None(처분 없음).
+/// 스풀 `<data>/artifacts/<잡>.<무작위>` 를 만들고, 취소 · 시간초과는 `cancel_timeout_seconds` 예산으로
+/// 모은다. 스풀 폴더를 못 만드는 것은 Python 의 `except Exception` 갈래다 — 오류 이름 한 줄과
+/// `failed` + `upload_failed`(벡터 `bundle` 의 `dispositions`)
+pub fn collect_for_job(claimed: &Value, ended: (Option<i32>, bool, bool), data: &Path, job_id: u64, workspace: &Path, clock: &dyn Fn() -> f64, log: &dyn Fn(&str)) -> Option<CollectResult> {
+    let policy = policy_from_claim(claimed)?;
+    let (rc, cancelled, timed_out) = ended;
+    if !policy.collects_for(prospective_state(rc, cancelled, timed_out)) {
+        return None;
+    }
+    let staging = data.join("artifacts").join(staging_name(job_id));
+    if let Err(e) = std::fs::create_dir_all(&staging) {
+        log(&format!("lane: #{job_id} artifacts: {}", crate::runner::error_class(e.raw_os_error())));
+        return Some(CollectResult::of(FAILED, Some("upload_failed"))); // mutcheck: rs-collect-error-not-failed
+    }
+    let forced = cancelled || timed_out;
+    let budget = forced.then_some(policy.cancel_timeout_seconds); // mutcheck: rs-artifact-forced-budget-ignored
+    Some(collect(workspace, &policy, &staging, clock, budget))
+}
+
 /// 묶음 스풀 폴더 이름의 무작위 꼬리(Python `secrets.token_hex(8)`)
 pub fn staging_name(job_id: u64) -> String {
     format!("{job_id}.{}", &crate::client::session_id()[..16])
@@ -997,6 +1018,39 @@ pub(crate) mod tests {
         assert_eq!(e.status, 307);
         assert_eq!(srv.requests().len(), 2, "the redirect was followed");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 읽힌 만큼을 세는 묶음 — 한 번의 `read` 가 달라고 한 가장 큰 크기와 읽은 횟수
+    struct Counted {
+        data: io::Cursor<Vec<u8>>,
+        biggest: usize,
+        reads: usize,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.biggest = self.biggest.max(buf.len());
+            self.reads += 1;
+            self.data.read(buf)
+        }
+    }
+
+    #[test]
+    fn rw12_b_the_bundle_put_never_reads_the_bundle_whole() {
+        // RW12 (b) — 산출물 PUT 은 묶음을 메모리에 통째로 올리지 않는다. 시험용 reader 가 `read` 한 번에
+        // 달라고 한 크기를 센다: 보내는 쪽의 64 KiB 버퍼보다 크면 통째로(또는 크게) 담은 것이다. 메모리를
+        // 재는 것보다 결정적이다(같은 입력이면 같은 수)
+        let srv = start(|_, _| Some(crate::http::testserver::json(200, r#"{"bundle_sha256": "abc"}"#)));
+        let client = crate::client::WorkerClient::new(&srv.url(), "tok").unwrap();
+        let size = 4 * 1024 * 1024;
+        let data: Vec<u8> = (0..size as u32).map(|i| (i % 253) as u8).collect();
+        let mut body = Counted { data: io::Cursor::new(data.clone()), biggest: 0, reads: 0 };
+        client.upload_bundle(1, &mut body, size as u64).unwrap();
+        assert!(body.biggest <= CHUNK, "one read asked for {} bytes (more than {CHUNK})", body.biggest);
+        assert!(body.reads >= size / CHUNK, "{} reads for {size} bytes", body.reads);
+        let reqs = srv.requests();
+        assert_eq!(reqs[0].header("content-length").as_deref(), Some("4194304"));
+        assert!(reqs[0].body == data, "the body is not the bundle's bytes");
     }
 
     #[test]
@@ -1254,6 +1308,104 @@ pub(crate) mod tests {
             assert_eq!(said, vec![format!("#7 artifacts: cannot read the bundle ({why}) — the finish reports upload_failed")]);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 벡터 `dispositions` 의 `files` 대로 워크스페이스를 만든다(파일 · 심볼릭 링크 · 하드 링크)
+    fn build_workspace(ws: &Path, files: &Value) {
+        let Value::Array(items) = files else { return };
+        for e in items {
+            let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let p = ws.join(s("path"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            match s("kind").as_str() {
+                "file" => {
+                    std::fs::write(&p, unhex(&s("data_hex"))).unwrap();
+                    let exec = e.get("exec") == Some(&Value::Bool(true));
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).unwrap();
+                }
+                "symlink" => std::os::unix::fs::symlink(s("target"), &p).unwrap(),
+                _ => std::fs::hard_link(ws.join(s("target")), &p).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn rw18_f50_the_disposition_table_is_pythons() {
+        // RW18 (a)(b) · F50 — 처분 표(벡터 `dispositions`, Python `RemoteWorker._collect_artifacts` +
+        // `_disposition` 의 답). 하드 링크 · 심볼릭 링크는 세고 빼고, `.git` 은 어느 깊이에서든 걷지 않으며,
+        // `no_match` · `not_run` · 상한 · `collect_on` · 취소 · 시간초과 · 옛 서버의 프리셋 글롭, 스풀을 못
+        // 만드는 수집 예외(`failed` + `upload_failed` 와 오류 이름 한 줄)가 Python 과 같다. 처분은 키
+        // 순서까지 와이어 바이트로 견준다
+        let doc = vector();
+        let rows = rows(&doc, "dispositions");
+        assert_eq!(rows.len(), 14);
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let d = tmp("f50");
+            let ws = d.join("ws");
+            let files = row.get("files").cloned().unwrap_or(Value::Null);
+            if files != Value::Null {
+                std::fs::create_dir_all(&ws).unwrap();
+                build_workspace(&ws, &files);
+            }
+            let data = d.join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            if row.get("artifacts_is_file") == Some(&Value::Bool(true)) {
+                std::fs::write(data.join("artifacts"), b"not a folder").unwrap();
+            }
+            let result = row.get("result").unwrap();
+            let rc = result.get("rc").and_then(Value::as_strict_int).map(|n| n as i32);
+            let flag = |k: &str| result.get(k) == Some(&Value::Bool(true));
+            let logs = std::sync::Mutex::new(Vec::<String>::new());
+            let log = |l: &str| logs.lock().unwrap().push(l.to_string());
+            let clock = || 0.0;
+            let out = collect_for_job(row.get("claim").unwrap(), (rc, flag("cancelled"), flag("timed_out")), &data, 7, &ws, &clock, &log);
+            let got = out.as_ref().map_or(Value::Null, disposition);
+            assert_eq!(crate::client::dumps(&got), crate::client::dumps(row.get("expect").unwrap()), "{id}");
+            let queued = out.as_ref().is_some_and(|o| o.state == READY && o.bundle_path.is_some());
+            assert_eq!(Value::Bool(queued), row.get("queued").cloned().unwrap(), "{id}");
+            let want: Vec<String> = match row.get("log") {
+                Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                _ => Vec::new(),
+            };
+            assert_eq!(*logs.lock().unwrap(), want, "{id}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn rw18_f50_the_finish_dispositions_are_pythons() {
+        // RW18 (c) · F50 — 보내기 직전의 처분(벡터 `finish_dispositions`, Python `_JobSender._send_finish`
+        // 의 답): 올린 묶음만 영수증의 sha256 으로 그대로 가고(영수증에 sha 가 없으면 null), `pending` ·
+        // `failed` · `skipped` 는 `failed` + `upload_failed`, 묶음이 없는 처분은 모은 그대로, 처분이 없으면
+        // 필드도 없다. `upload_failed` 여도 잡의 결과(`outcome` · `exit_code`)는 그대로다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let client = Arc::new(crate::client::WorkerClient::new(&srv.url(), "tok").unwrap());
+        let doc = vector();
+        let rows = rows(&doc, "finish_dispositions");
+        assert_eq!(rows.len(), 8);
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let ob = JobOutbox::new(None);
+            {
+                let mut s = ob.state();
+                s.finish = row.get("finish").cloned();
+                s.bundle = row.get("bundle").cloned().filter(|b| *b != Value::Null);
+            }
+            let s = JobSender::new(fake(), 7, Arc::new(ob), client.clone(), None, false);
+            assert!(s.attempt(Step::Finish), "{id}");
+            let reqs = srv.requests();
+            let fin = reqs.last().unwrap();
+            assert!(fin.request_line().starts_with("POST /worker/jobs/7/finish "), "{id}");
+            let body = json::parse(std::str::from_utf8(&fin.body).unwrap()).unwrap();
+            let want = row.get("expect").unwrap();
+            for key in ["outcome", "exit_code", "summary"] {
+                assert_eq!(body.get(key).cloned().unwrap_or(Value::Null), want.get(key).cloned().unwrap(), "{id}: {key}");
+            }
+            assert_eq!(Value::Bool(body.get("artifacts").is_some()), want.get("has_artifacts").cloned().unwrap(), "{id}");
+            let sent = body.get("artifacts").cloned().unwrap_or(Value::Null);
+            assert_eq!(crate::client::dumps(&sent), crate::client::dumps(want.get("artifacts").unwrap()), "{id}");
+        }
     }
 
     #[test]

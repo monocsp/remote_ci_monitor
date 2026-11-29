@@ -3,8 +3,9 @@
 
 M5u PR5 · RW17 · RW18 · RW19 · RW21 · RL12 (b) · RL22. cargo 시험은 시나리오 추적에 잡히지 않는다
 (m5u F35). 그래서 RW 행마다 이 래퍼가 `cargo test --locked -- <이름 접두>` 를 돌리고 「N passed」
-가 기대 수 이상인지 단언한다(§7.2). 0 은 실패다 — 필터가 아무것도 고르지 않은 것을 통과로 세지
-않는다.
+가 그 접두의 시험 수와 같은지 단언한다(§7.2). 0 은 실패다 — 필터가 아무것도 고르지 않은 것을
+통과로 세지 않는다. 수는 하한이 아니라 실제 수다: 시험이 빠지거나 이름이 바뀌어 덜 돌면 빨갛고,
+접두에 시험을 더하면 여기 수도 고친다(`--ignored` 로만 도는 시험은 세지 않는다).
 
 공유 벡터 `tests/vectors/worker/host.json` 은 Python 함수의 답이다. 이 파일의 Python 시험이 같은
 행을 Python 함수에 먹여 벡터가 낡지 않았는지 본다(PR1 의 `test_worker_vectors_m5u.py` 와 같은
@@ -32,7 +33,7 @@ VECTORS = ROOT / "tests" / "vectors" / "worker"
 
 def ran(request, prefix: str, expected: int) -> None:
     passed, output = rust_tool.cargo_test(prefix, request)
-    assert passed >= expected, f"{prefix}: {passed} passed, expected {expected}\n{output[-3000:]}"
+    assert passed == expected, f"{prefix}: {passed} passed, expected {expected}\n{output[-3000:]}"
 
 
 def plain(value: Any) -> Any:
@@ -74,6 +75,22 @@ def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
         assert list(got) == row["expect"], row
     for row in doc["host_key"]:
         assert cap.host_key_from(row["raw"], row["worker"]) == row["expect"], row
+    # RW19 (b) — `hardware_id` 의 두 갈래(macOS `ioreg`, Linux `/etc/machine-id` 다음
+    # `/var/lib/dbus/machine-id`)를 행마다 플랫폼 · 명령 · 파일을 바꿔 지난다. cargo 는 같은 행을
+    # `host::hardware_id_from` 에 먹인다 — 이 맥에서 돌 수 없는 Linux 갈래도 두 구현이 같다
+    assert len(doc["hardware_id"]) == 11
+    for row in doc["hardware_id"]:
+        files = row["files"]
+        monkeypatch.setattr(hostsample.sys, "platform", row["platform"])
+        monkeypatch.setattr(
+            hostsample,
+            "_run_command",
+            lambda argv, row=row: row["ioreg"] if argv == hostsample.MAC_PLATFORM else None,
+        )
+        monkeypatch.setattr(hostsample, "_read_file", lambda p, files=files: files.get(p))
+        raw = hostsample.hardware_id()
+        assert raw == row["expect"], row
+        assert cap.host_key_from(raw, "build-02") == row["host_key"], row
     for row in doc["probe_output"]:
         raw = None if row["output_hex"] is None else bytes.fromhex(row["output_hex"])
         r = cap.normalize_probe_output(
@@ -96,27 +113,76 @@ def test_rw21_the_drain_state_machine_is_pythons(request):
 def test_rw21_rl12_b_the_rust_worker_drains_and_execs_its_restart(request):
     """RW21 (a)(b)(e) · RL12 (b) — 도는 잡이 있는 동안 heartbeat 이 새 서버 버전을 알리면 그 잡은
     끝까지 돌아 finish 를 보내고(그 뒤 claim 0), 레인이 모두 잡 없이 기다리면 넘기기 문서의
-    `restart` 로 exec 한다(`drop_env` 를 지우고 `RCM_WORKER_RESTARTED_AT` 을 넣은 env, 「stopped」
-    없음, 실패는 종료 1). 드레인 중 레인은 제 잡의 큐를 60초까지만 기다리고 큐는 디스크에 남긴다.
-    신호가 드레인을 이긴다. 따라가는 워커의 레인 재등록 버전 409 는 종료가 아니라 드레인이다(④)."""
-    ran(request, "worker::tests::rw21_drain_", 4)
+    `restart` 로 exec 한다(`drop_env` 를 지우고 `RCM_WORKER_RESTARTED_AT` 에 exec 때의
+    벽시계 초를 넣은 env, 「stopped」 없음, 실패는 종료 1). 드레인 중 레인은 제 잡의 큐를
+    60초까지만 기다린다. 손으로 민 시계로 59초에는 아직 기다리고 60초에 풀리며, 그 안에
+    전달되면 곧 참으로 풀린다. 못 보낸 큐는 디스크에 남긴다. 신호가 드레인을 이긴다.
+    따라가는 워커의 레인 재등록 버전 409 는 종료가 아니라 드레인이다(④)."""
+    ran(request, "worker::tests::rw21_drain_", 6)
 
 
 @pytest.mark.slow
 def test_rw19_host_facts_parsers_and_samples_are_pythons(request):
     """RW19 (a)(b)(d) — 호스트 사실 아홉 키(`HOST_KEYS` 순서, `python` 은 앞단 값), 하드웨어 신원의
-    sha256 앞 16자(못 읽으면 `worker:<이름>`), 파서가 벡터 `host` 의 Python 답과 같음, heartbeat
+    sha256 앞 16자(못 읽으면 `worker:<이름>`, `ioreg` 가 답하는 맥에서는 대체값을 받지 않음), 신원의
+    두 갈래(macOS · Linux)와 파서가 벡터 `host` 의 Python 답과 같음, heartbeat
     표본의 키 · 이력 상한, 3 × 주기를 넘긴 표본은 안 보냄, 표본 스레드가 이 머신을 잰다."""
-    ran(request, "host::tests::rw19_", 7)
+    ran(request, "host::tests::rw19_", 8)
+
+
+@pytest.mark.slow
+def test_rw19_a_b_the_rust_worker_reports_the_host_key_python_computes_here(
+    tmp_path, request, monkeypatch
+):
+    """RW19 (a)(b) — 진짜 서버 앞의 녹화기로 진짜 Rust 워커(`rcm worker` → `rcmw run`)의 능력
+    보고를 받는다. 그 본문의 `host_key` 는 같은 머신에서 Python 이 계산한
+    `host_key_from(hardware_id(), "build-02")` 와 같다. 이 맥에서 `ioreg` 가 신원을 내면
+    `worker:` 대체값을 받지 않는다. 호스트 사실(`python` 밖의 여덟 키)도 키 순서까지 Python
+    `hostsample.host_facts()` 와 같다. 바이너리에 시험 갈고리는 없다 — 바깥에서 보이는 와이어
+    값만 본다(RW27)."""
+    import worker_golden as wg
+    from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV
+
+    raw = hostsample.hardware_id()
+    if Path("/usr/sbin/ioreg").exists() and hostsample.sys.platform == "darwin":
+        assert raw is not None, "ioreg is here but Python read no hardware id"
+    want = cap.host_key_from(raw, "build-02")
+    binary = rust_tool.release_binary(request)
+    monkeypatch.setenv(WORKER_IMPL_ENV, "rust")
+    monkeypatch.setenv(WORKER_BINARY_ENV, str(binary))
+    (tmp_path / "stack").mkdir()
+    st = wg.GoldenStack(tmp_path / "stack")
+    try:
+        w = st.worker()
+        st.settle()
+        caps = [
+            r
+            for r in st.recorder.snapshot()
+            if r["target"] == "/worker/capabilities" and r["complete"]
+        ]
+        assert caps and caps[0]["body"], w.log_text()
+        body = json.loads(caps[0]["body"])
+        assert body["host_key"] == want, (body["host_key"], want)
+        if raw is not None:
+            assert not body["host_key"].startswith("worker:"), body["host_key"]
+        from remote_ci_monitor.remote_worker import HOST_KEYS
+
+        measured = hostsample.host_facts()  # Python 워커의 `RemoteWorker.host_facts` 와 같은 순서로
+        facts = {k: measured.get(k) for k in HOST_KEYS if k != "python"}
+        got = {k: v for k, v in body["host"].items() if k != "python"}
+        assert list(got) == list(facts) and got == facts, (got, facts)
+    finally:
+        st.close()
 
 
 @pytest.mark.slow
 def test_rw19_c_the_capability_report_is_pythons(request):
-    """RW19 (c) — 프로브는 셸 없이 준 PATH 로(없으면 missing, shim 은 띄우지 않음), 시한을 넘기면
+    """RW19 (c) — 프로브는 셸 없이 준 PATH 로(없으면 missing, CLT 없는 맥의 shim 은 띄우지 않고
+    missing — 가짜 `libxcselect` 실행 파일로 본다, CLT 가 깔렸으면 같은 파일이 돈다), 시한을 넘기면
     손자까지 그룹째 거둠, 출력 정규화가 벡터 `host` 의 Python 답과 같음, 프리셋마다 잡 환경에서
     `missing_tools` · `workspace_tools` · `missing_passthrough`, 409 는 한 번 더, 옛 서버는 한 줄,
     다시 실행 직전에 grace 를 넘겨 도는 프로브는 끝내고 새 프로브를 띄우지 않는다."""
-    ran(request, "probe::tests::rw19_", 7)
+    ran(request, "probe::tests::rw19_", 8)
 
 
 @pytest.mark.slow
@@ -185,14 +251,204 @@ def test_rw18_the_bundle_vector_is_what_python_answers(tmp_path):
         assert ok is row["ok"], row
 
 
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+
+    env = {
+        "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+        "HOME": str(cwd),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    out = subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True, timeout=60
+    )
+    return out.stdout.strip()
+
+
+@pytest.mark.slow
+def test_rw17_a_python_and_rust_reuse_each_others_mirrors(tmp_path, request, monkeypatch):
+    """RW17 (a) 두 방향 — 같은 data_dir 의 `mirrors/<repo>/` 를 다른 구현이 이어 쓴다. Python
+    `materialize.prepare_git_ref` 가 만든 미러를 Rust(`git::prepare_git_ref`, cargo 의
+    `--ignored` 시험 하나)가 다시 init 하지 않고 쓰며(미러에 있는 40 hex 는 원격을 부르지 않고,
+    새 커밋은 그 미러로 받는다), Rust 가 만든 미러를 Python 이 같은 규칙으로 쓴다. 손으로
+    `git init --bare` 한 미러는 없다. 다시 init 했는지는 init 이 되살리는 `description` 을 지워
+    두고 본다. 워크스페이스 `.git/config` 에는 원격 URL 이 없고, 미러의 `gc.auto` 는 0 이다."""
+    from types import SimpleNamespace
+
+    from remote_ci_monitor import materialize
+
+    origin_src = tmp_path / "src"
+    origin_src.mkdir()
+    _git(origin_src, "init", "-q", "-b", "main", ".")
+    (origin_src / "f").write_text("one\n")
+    _git(origin_src, "add", "f")
+    _git(origin_src, "commit", "-q", "-m", "one")
+    first = _git(origin_src, "rev-parse", "HEAD")
+    origin = tmp_path / "remote.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(origin_src), str(origin))
+    py_mirror = tmp_path / "py-data" / "mirrors" / "app"
+    rust_mirror = tmp_path / "rust-data" / "mirrors" / "app"
+
+    def py_job(sha: str, ref: str, mirror: Path, ws: Path) -> list[str]:
+        said: list[str] = []
+        job = SimpleNamespace(source=SimpleNamespace(sha=sha, ref=ref))
+        materialize.prepare_git_ref(
+            job,  # type: ignore[arg-type]
+            ws,
+            repo_name="app",
+            repo_url=str(origin),
+            mirror=mirror,
+            timeout=60,
+            log=said.append,
+        )
+        assert "remote.git" not in (ws / ".git" / "config").read_text(), ws
+        return said
+
+    # Python 이 미러를 만든다. 그 뒤 원격에 새 커밋이 생긴다
+    py_job(first, "main", py_mirror, tmp_path / "py-ws0")
+    (py_mirror / "description").unlink()
+    (py_mirror / "made-by").write_text("python")
+    (origin_src / "f").write_text("three\n")
+    _git(origin_src, "commit", "-q", "-am", "three")
+    third = _git(origin_src, "rev-parse", "HEAD")
+    _git(origin_src, "push", "-q", str(origin), "main")
+    plan = {
+        "origin": str(origin),
+        "first": first,
+        "third": third,
+        "py_mirror": str(py_mirror),
+        "rust_mirror": str(rust_mirror),
+    }
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    monkeypatch.setenv("RCMW_TEST_CROSS_MIRROR", str(tmp_path))
+    rust_tool.cargo_test("git::tests::rw17_a_cross_mirror_entry", request)  # 시험 빌드를 한 번
+    done = rust_tool.cargo(
+        "test", "--locked", "--", "--ignored", "--exact", "git::tests::rw17_a_cross_mirror_entry"
+    )
+    output = done.stdout + done.stderr
+    assert done.returncode == 0 and rust_tool.passed_count(output) == 1, output[-3000:]
+    rust_said = json.loads((tmp_path / "rust-lines.json").read_text())
+    # Rust 가 Python 의 미러를 이어 썼다 — init 0, 40 hex 는 fetch 없이, 새 커밋은 받아서
+    assert not (py_mirror / "description").exists(), "Rust ran git init on the Python mirror"
+    assert (py_mirror / "made-by").read_text() == "python"
+    assert _git(tmp_path / "rust-ws1", "rev-parse", "HEAD") == first
+    assert not any(line.startswith("[rcm] fetched") for line in rust_said[0]), rust_said[0]
+    assert _git(tmp_path / "rust-ws2", "rev-parse", "HEAD") == third
+    assert "[rcm] fetched refs/heads/main" in rust_said[1], rust_said[1]
+    for ws in ("rust-ws1", "rust-ws2", "rust-ws3"):
+        assert "remote.git" not in (tmp_path / ws / ".git" / "config").read_text(), ws
+    # Python 이 Rust 의 미러를 이어 쓴다
+    assert _git(rust_mirror, "config", "gc.auto") == "0"
+    (rust_mirror / "description").unlink()
+    (rust_mirror / "made-by").write_text("rust")
+    said = py_job(first, first, rust_mirror, tmp_path / "py-ws1")
+    assert not any(line.startswith("[rcm] fetched") for line in said), said
+    assert _git(tmp_path / "py-ws1", "rev-parse", "HEAD") == first
+    said = py_job(third, "main", rust_mirror, tmp_path / "py-ws2")
+    assert "[rcm] fetched refs/heads/main" in said, said
+    assert _git(tmp_path / "py-ws2", "rev-parse", "HEAD") == third
+    assert not (rust_mirror / "description").exists(), "Python ran git init on the Rust mirror"
+    assert (rust_mirror / "made-by").read_text() == "rust"
+    assert _git(py_mirror, "config", "gc.auto") == "0"
+
+
+def build_workspace(ws: Path, files: list[dict[str, Any]]) -> None:
+    """벡터 `dispositions` 의 `files` 대로 워크스페이스를 만든다(파일 · 심볼릭 링크 · 하드 링크)."""
+    for e in files:
+        p = ws / e["path"]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if e["kind"] == "file":
+            p.write_bytes(bytes.fromhex(e["data_hex"]))
+            p.chmod(0o755 if e["exec"] else 0o644)
+        elif e["kind"] == "symlink":
+            p.symlink_to(e["target"])
+        else:
+            p.hardlink_to(ws / e["target"])
+
+
+def test_rw18_f50_the_disposition_table_is_what_python_answers(tmp_path):
+    """RW18 (a)(b) · F50 — 처분 표. 행마다 Python `RemoteWorker._collect_artifacts`(시험용
+    워커, 잡 7)와 `_disposition` 이 벡터의 처분 · 큐에 실림 · 로그 줄을 낸다. 하드 링크 ·
+    심볼릭 링크는 세고 빼며, `.git` 은 어느 깊이에서든 걷지 않는다. `no_match` · `not_run` ·
+    상한 · `collect_on` · 취소와 시간초과 · 옛 서버의 프리셋 글롭이 있고, 스풀 폴더를 못 만드는
+    수집 예외는 `failed` + `upload_failed` 와 오류 이름 한 줄이다. `finish_dispositions` 는
+    보내기 직전의 처분(`_JobSender._send_finish`)이다. 올린 묶음만 영수증의 sha256 으로
+    `ready` 이고 나머지는 `failed` + `upload_failed` 이며 잡의 결과는 그대로다. cargo
+    `collect::tests::rw18_f50_` 가 같은 행을 Rust 에 먹인다."""
+    import threading
+    from types import SimpleNamespace
+
+    from remote_ci_monitor.remote_worker import (
+        RemoteWorker,
+        _disposition,
+        _JobSender,
+        _utcnow,
+    )
+
+    doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
+    assert len(doc["dispositions"]) == 14 and len(doc["finish_dispositions"]) == 8
+    for row in doc["dispositions"]:
+        base = tmp_path / row["id"]
+        ws = base / "ws"
+        if row["files"] is not None:
+            ws.mkdir(parents=True)
+            build_workspace(ws, row["files"])
+        data = base / "data"
+        data.mkdir(parents=True)
+        if row.get("artifacts_is_file"):
+            (data / "artifacts").write_text("not a folder")
+        logs: list[str] = []
+        ob = SimpleNamespace(bundle=None, save=lambda: None)
+        worker = SimpleNamespace(
+            config=SimpleNamespace(data_path=data),
+            now_fn=_utcnow,
+            _lock=threading.Lock(),
+            _senders={7: SimpleNamespace(ob=ob)},
+            log=logs.append,
+            client=None,
+        )
+        spec = SimpleNamespace(workspace=ws)
+        got = RemoteWorker._collect_artifacts(
+            worker, 7, row["claim"], spec, SimpleNamespace(**row["result"])
+        )
+        assert _disposition(got) == row["expect"], row["id"]
+        queued = ob.bundle is not None and ob.bundle.get("state") == "pending"
+        assert queued is row["queued"], row["id"]
+        assert logs == row["log"], row["id"]
+    for row in doc["finish_dispositions"]:
+        calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        sender = SimpleNamespace(
+            ob=SimpleNamespace(finish=row["finish"], bundle=row["bundle"]),
+            client=SimpleNamespace(finish=lambda *a, calls=calls, **kw: calls.append((a, kw))),
+            dead=None,
+            job_id=7,
+        )
+        _JobSender._send_finish(sender, False)
+        ((args, kw),) = calls
+        assert args[1:] == (
+            row["expect"]["outcome"],
+            row["expect"]["exit_code"],
+            row["expect"]["summary"],
+        ), row["id"]
+        assert ("artifacts" in kw) is row["expect"]["has_artifacts"], row["id"]
+        assert kw.get("artifacts") == row["expect"]["artifacts"], row["id"]
+        if kw.get("artifacts") is not None:  # 키 순서도 와이어의 일부다
+            assert list(kw["artifacts"]) == list(row["expect"]["artifacts"]), row["id"]
+
+
 @pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·
     충돌은 묶음째 `dropped`, 닻 내린 열기는 링크 · FIFO 를 따르지 않는다, PUT 은
-    `Content-Length` 와 세션 머리로 흘려 보내고 3xx 는 따르지 않는다, 처분 키는 Python 과 같은
-    순서."""
-    ran(request, "collect::tests::rw", 9)
+    `Content-Length` 와 세션 머리로 흘려 보내고 3xx 는 따르지 않는다, 4 MiB 묶음을 `read` 한 번에
+    64 KiB 넘게 달라고 하지 않는다(통째로 메모리에 올리지 않음), 처분 키는 Python 과 같은 순서,
+    처분 표(벡터 `dispositions` · `finish_dispositions`, `rw18_f50_`)가 Python 의 답과 같다."""
+    ran(request, "collect::tests::rw", 14)
 
 
 @pytest.mark.slow
@@ -212,7 +468,7 @@ def test_rl22_rw18_c_d_the_report_queue_uploads_the_bundle_before_the_finish(req
     사이에 재시작하면 남긴 큐가 올린 묶음을 다시 올리지 않는다. 묶음 파일이 없거나 폴더면 보내는
     스레드는 죽지 않고 한 줄 뒤 `failed` + `upload_failed` 로 finish 를 보낸다. 끝난 지 300초 동안
     5xx 면 finish 가 먼저 가며 남은 묶음을 말한다."""
-    ran(request, "collect::tests::rl22_", 2)
+    ran(request, "collect::tests::rl22_", 3)
     ran(request, "collect::tests::rw18_d_", 1)
     ran(request, "collect::tests::rw18_c_", 1)
 
