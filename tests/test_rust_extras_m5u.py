@@ -372,6 +372,7 @@ def test_rw18_the_bundle_vector_is_what_python_answers(tmp_path):
         "check_path": 11,
         "dispositions": 14,
         "finish_dispositions": 8,
+        "walks": 14,
     }, sizes
     for case in doc["bundles"]:
         ws = tmp_path / case["id"] / "ws"
@@ -586,6 +587,134 @@ def test_rw18_f50_the_disposition_table_is_what_python_answers(tmp_path):
         assert kw.get("artifacts") == row["expect"]["artifacts"], row["id"]
         if kw.get("artifacts") is not None:  # 키 순서도 와이어의 일부다
             assert list(kw["artifacts"]) == list(row["expect"]["artifacts"]), row["id"]
+
+
+#: 벡터 `walks` 의 항목 종류 → (lstat 의 종류 비트, 링크 수). `dir_link` 는 폴더를 가리키는
+#: 심볼릭 링크, `gone` 은 목록에는 있는데 lstat 이 실패하는 항목(그사이 지워졌다)이다
+WALK_KINDS = {
+    "file": (0o100644, 1),
+    "hardlink": (0o100644, 2),
+    "dir": (0o040755, 1),
+    "link": (0o120777, 1),
+    "dir_link": (0o120777, 1),
+}
+
+
+class FakeWalkOs:
+    """`collect.py` 가 보는 `os` — `walk` 와 `lstat` 만 가짜 목록에서 답하고 나머지(열기 · 경로
+    함수)는 진짜 `os` 다(P6-1 G1). macOS(APFS)는 UTF-8 이 아닌 이름을 만들지 못한다(EILSEQ).
+    그래서 그런 이름의 걷기는 이 목록으로 본다. 이름은 `os.fsdecode` 그대로 surrogateescape 로
+    풀어 준다 — 진짜 `os.walk` 가 그 이름을 주는 꼴이다. cargo 쪽 `FakeWalk` 가 같은 목록을 Rust
+    `collect::Walk` 로 답한다."""
+
+    def __init__(self, root: Path, tree: list[dict[str, Any]]) -> None:
+        import os
+
+        self._os = os
+        self._root = os.fsencode(root)
+        self._kinds: dict[bytes, tuple[str, int]] = {}
+        for e in tree:
+            rel = bytes.fromhex(e["path_hex"])
+            parts = rel.split(b"/")
+            for i in range(1, len(parts)):
+                self._kinds.setdefault(b"/".join(parts[:i]), ("dir", 0))
+            self._kinds[rel] = (e["kind"], e.get("size", 0))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._os, name)
+
+    def _rel(self, path: Any) -> bytes | None:
+        raw = self._os.fsencode(path)
+        if raw == self._root:
+            return b""
+        if raw.startswith(self._root + b"/"):
+            return raw[len(self._root) + 1 :]
+        return None
+
+    def walk(self, top: Any, followlinks: bool = False) -> Any:
+        assert followlinks is False
+        top = self._os.fspath(top)
+        rel = self._rel(top)
+        dirs: list[str] = []
+        files: list[str] = []
+        for k, (kind, _) in self._kinds.items():
+            parent, _, leaf = k.rpartition(b"/")
+            if parent != rel:
+                continue
+            (dirs if kind in ("dir", "dir_link") else files).append(self._os.fsdecode(leaf))
+        yield top, dirs, files
+        for name in dirs:  # 호출자가 고친 dirnames 를 따른다(os.walk topdown)
+            child = self._os.path.join(top, name)
+            if self._kinds[self._rel(child) or b""][0] == "dir":  # 링크는 따라가지 않는다
+                yield from self.walk(child)
+
+    def lstat(self, path: Any) -> Any:
+        rel = self._rel(path)
+        if rel is None:
+            return self._os.lstat(path)
+        kind, size = ("dir", 0) if rel == b"" else self._kinds.get(rel, ("gone", 0))
+        if kind == "gone":
+            raise FileNotFoundError(2, "No such file or directory")
+        mode, nlink = WALK_KINDS[kind]
+        return self._os.stat_result((mode, 0, 0, nlink, 0, 0, size, 0, 0, 0))
+
+
+def walk_outcome(row: dict[str, Any], base: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """벡터 `walks` 의 행 하나를 Python `RemoteWorker._collect_artifacts`(시험용 워커, 잡 7)에
+    먹인다. 걷기와 lstat 은 가짜 목록, 열기는 진짜 빈 워크스페이스다 — 목록에만 있는 UTF-8
+    이름은 열 때 `FileNotFoundError`(→ `unsafe_path`), UTF-8 이 아닌 이름은 `check_path` 의
+    `encode` 가 `UnicodeEncodeError` 를 낸다(→ `failed` + `upload_failed` 와 오류 이름 한 줄)."""
+    import threading
+    from types import SimpleNamespace
+
+    from remote_ci_monitor import collect as col
+    from remote_ci_monitor.remote_worker import RemoteWorker, _disposition, _utcnow
+
+    ws = base / "ws"
+    ws.mkdir(parents=True)
+    data = base / "data"
+    data.mkdir()
+    logs: list[str] = []
+    ob = SimpleNamespace(bundle=None, save=lambda: None)
+    worker = SimpleNamespace(
+        config=SimpleNamespace(data_path=data),
+        now_fn=_utcnow,
+        _lock=threading.Lock(),
+        _senders={7: SimpleNamespace(ob=ob)},
+        log=logs.append,
+        client=None,
+    )
+    result = SimpleNamespace(rc=0, cancelled=False, timed_out=False)
+    with monkeypatch.context() as m:
+        m.setattr(col, "os", FakeWalkOs(ws, row["tree"]))
+        got = RemoteWorker._collect_artifacts(
+            worker, 7, row["claim"], SimpleNamespace(workspace=ws), result
+        )
+    queued = ob.bundle is not None and ob.bundle.get("state") == "pending"
+    return {"expect": _disposition(got), "queued": queued, "log": logs}
+
+
+def test_p6_g1_the_walk_vector_is_what_python_answers(tmp_path, monkeypatch):
+    """P6-1 G1 · RW18 (b) — 벡터 `walks`: UTF-8 이 아닌 폴더 · 파일 이름. Python 은 os.walk
+    (surrogateescape)로 그 폴더 안까지 걷고, 그 이름을 세고(상한 · 바이트 · 충돌 · 건너뜀),
+    글롭은 escape 된 바이트 하나를 글자 하나로 맞추고, 정렬은 코드 포인트 순서다(바이트 순서가
+    아니다). 맞은 이름을 묶음에 쓰려 하면 `check_path` 가 `UnicodeEncodeError` 를 내 `failed` +
+    `upload_failed` 와 `lane: #7 artifacts: UnicodeEncodeError` 한 줄이다. cargo
+    `collect::tests::p6_g1_` 가 같은 행을 Rust 의 가짜 목록에 먹인다."""
+    doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
+    assert len(doc["walks"]) == 14
+    for row in doc["walks"]:
+        got = walk_outcome(row, tmp_path / row["id"], monkeypatch)
+        want = {k: row[k] for k in ("expect", "queued", "log")}
+        assert got == want, row["id"]
+        assert list(got["expect"]) == list(row["expect"]), row["id"]  # 키 순서
+
+
+@pytest.mark.slow
+def test_p6_g1_the_rust_collector_walks_names_that_are_not_utf8(request):
+    """P6-1 G1 — cargo `collect::tests::p6_g1_`: 벡터 `walks` 를 Rust 의 가짜 목록에 먹여 처분 ·
+    큐에 실림 · 로그 줄이 Python 의 답과 같다(이름은 바이트로 다루고 문자열로 바꾸지 않는다)."""
+    ran(request, "collect::tests::p6_g1_", 1)
 
 
 @pytest.mark.slow

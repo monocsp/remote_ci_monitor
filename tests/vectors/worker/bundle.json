@@ -1,5 +1,5 @@
 {
- "about": "M5u PR5 RW18 — the artifact bundle measured on the pinned Python: _write_bundle bytes (GNU tar, fixed time and owner), compile_globs full matches, collisions, check_path; dispositions (RemoteWorker._collect_artifacts then _disposition with a stub worker, job 7) and finish_dispositions (_JobSender._send_finish with a stub client). tests/test_rust_extras_m5u.py feeds the rows to the Python functions; rust/rcmw/src/collect.rs to Rust.",
+ "about": "M5u PR5 RW18 — the artifact bundle measured on the pinned Python: _write_bundle bytes (GNU tar, fixed time and owner), compile_globs full matches, collisions, check_path; dispositions (RemoteWorker._collect_artifacts then _disposition with a stub worker, job 7) and finish_dispositions (_JobSender._send_finish with a stub client); walks (P6-1 G1: _collect_artifacts over a fake os.walk/os.lstat listing whose names are bytes, path_hex, decoded with surrogateescape; opens go to a real empty workspace). tests/test_rust_extras_m5u.py feeds the rows to the Python functions; rust/rcmw/src/collect.rs to Rust.",
  "bundles": [
   {
    "id": "one_small_file",
@@ -1485,6 +1485,449 @@
     "artifacts": null,
     "has_artifacts": false
    }
+  }
+ ],
+ "walks": [
+  {
+   "id": "nonutf8_dir_is_walked",
+   "tree": [
+    {
+     "path_hex": "64fe2f612e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "**/*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "nonutf8_dir_link_is_counted",
+   "tree": [
+    {
+     "path_hex": "64fe2f622e706e67",
+     "kind": "link",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "**/*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "empty",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 1,
+    "reason_code": null,
+    "reason_args": null
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "nonutf8_dir_hardlink_is_counted",
+   "tree": [
+    {
+     "path_hex": "64fe2f682e706e67",
+     "kind": "hardlink",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "**/*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "empty",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 1,
+    "reason_code": null,
+    "reason_args": null
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "nonutf8_dir_vanished_entry_is_counted",
+   "tree": [
+    {
+     "path_hex": "64fe2f762e706e67",
+     "kind": "gone",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "**/*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "empty",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 1,
+    "reason_code": null,
+    "reason_args": null
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "nonutf8_file_is_matched",
+   "tree": [
+    {
+     "path_hex": "78ff2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "code_point_order_not_byte_order",
+   "tree": [
+    {
+     "path_hex": "61ee80802e706e67",
+     "kind": "file",
+     "size": 3
+    },
+    {
+     "path_hex": "61ff2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "valid_name_first_fails_to_open",
+   "tree": [
+    {
+     "path_hex": "612e706e67",
+     "kind": "file",
+     "size": 3
+    },
+    {
+     "path_hex": "62ff2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "dropped",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "unsafe_path",
+    "reason_args": {
+     "files": 2
+    }
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "truncated_sequence_is_two_chars",
+   "tree": [
+    {
+     "path_hex": "e2822e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "??.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "encoded_surrogate_is_three_chars",
+   "tree": [
+    {
+     "path_hex": "eda0802e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "???.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "class_matches_an_escaped_byte",
+   "tree": [
+    {
+     "path_hex": "ff2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "[!x].png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "failed",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "upload_failed",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": [
+    "lane: #7 artifacts: UnicodeEncodeError"
+   ]
+  },
+  {
+   "id": "over_files_counts_nonutf8",
+   "tree": [
+    {
+     "path_hex": "78ff2e706e67",
+     "kind": "file",
+     "size": 3
+    },
+    {
+     "path_hex": "79fe2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.png"
+     ],
+     "max_files": 1
+    }
+   },
+   "expect": {
+    "state": "dropped",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "over_files",
+    "reason_args": {
+     "limit": 1,
+     "seen": 2
+    }
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "over_bytes_counts_nonutf8",
+   "tree": [
+    {
+     "path_hex": "7aff2e62696e",
+     "kind": "file",
+     "size": 9
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.bin"
+     ],
+     "max_bytes": 4
+    }
+   },
+   "expect": {
+    "state": "dropped",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "over_bytes",
+    "reason_args": {
+     "limit": 4,
+     "seen": 9
+    }
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "folded_names_clash",
+   "tree": [
+    {
+     "path_hex": "41ff2e706e67",
+     "kind": "file",
+     "size": 3
+    },
+    {
+     "path_hex": "61ff2e706e67",
+     "kind": "file",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "dropped",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "path_conflict",
+    "reason_args": {
+     "pairs": 1
+    }
+   },
+   "queued": false,
+   "log": []
+  },
+  {
+   "id": "git_inside_nonutf8_dir_not_walked",
+   "tree": [
+    {
+     "path_hex": "64fe2f2e6769742f782e706e67",
+     "kind": "file",
+     "size": 3
+    },
+    {
+     "path_hex": "64fe2f2e676974",
+     "kind": "dir",
+     "size": 3
+    }
+   ],
+   "claim": {
+    "artifacts": {
+     "globs": [
+      "**/*.png"
+     ]
+    }
+   },
+   "expect": {
+    "state": "empty",
+    "bundle_sha256": null,
+    "file_count": 0,
+    "total_bytes": 0,
+    "skipped_count": 0,
+    "reason_code": "no_match",
+    "reason_args": null
+   },
+   "queued": false,
+   "log": []
   }
  ]
 }

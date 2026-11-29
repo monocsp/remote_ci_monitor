@@ -12,7 +12,7 @@
 //! 처분은 finish 에 싣는다. 묶음이 `ready` 면 보내는 스레드가 finish 앞에서 올리고, 못 올린 묶음은
 //! `failed` + `upload_failed` 로 바꿔 보낸다 — `ready` 로 위장하지 않는다(F50).
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -627,22 +627,49 @@ pub fn disposition(r: &CollectResult) -> Value {
     ])
 }
 
+/// 수집이 걷는 파일 시스템. 진짜 파일 시스템과 시험의 가짜 목록이 같은 걷기를 지난다 — macOS(APFS)
+/// 는 UTF-8 이 아닌 이름을 만들 수 없어서 그 이름의 걷기는 가짜 목록으로 시험한다(P6-1 G1)
+pub trait Walk {
+    /// 폴더 하나의 항목: (이름, 링크를 따라가면 폴더인가, 심볼릭 링크인가). 못 읽으면 Err
+    fn list(&self, dir: &Path) -> io::Result<Vec<(OsString, bool, bool)>>;
+    /// 링크를 따르지 않는 stat: (일반 파일인가, 링크 수, 크기)
+    fn lstat(&self, path: &Path) -> io::Result<(bool, u64, u64)>;
+}
+
+/// 진짜 파일 시스템
+pub struct RealFs;
+
+impl Walk for RealFs {
+    fn list(&self, dir: &Path) -> io::Result<Vec<(OsString, bool, bool)>> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir)?.flatten() {
+            // os.walk 는 scandir 의 is_dir()(링크를 따른다)로 가른다
+            let is_dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
+            let link = e.file_type().is_ok_and(|t| t.is_symlink());
+            out.push((e.file_name(), is_dir, link));
+        }
+        Ok(out)
+    }
+
+    fn lstat(&self, path: &Path) -> io::Result<(bool, u64, u64)> {
+        let m = std::fs::symlink_metadata(path)?;
+        Ok((m.is_file(), m.nlink(), m.len()))
+    }
+}
+
 /// 글롭에 맞는 후보를 걸으며 예산을 본다(Python `_budgeted_candidates`). 넘으면 `(None, 건너뛴 수)`
-fn candidates(workspace: &Path, policy: &Policy, clock: &dyn Fn() -> f64, deadline: f64) -> (Option<Vec<String>>, u64) {
+fn candidates(fs: &dyn Walk, workspace: &Path, policy: &Policy, clock: &dyn Fn() -> f64, deadline: f64) -> (Option<Vec<String>>, u64) {
     let mut matched = Vec::new();
     let mut skipped = 0u64;
     let mut stack: Vec<(PathBuf, String)> = vec![(workspace.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs.list(&dir) else { continue };
         let mut dirs = Vec::new();
         let mut files = Vec::new();
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // os.walk 는 scandir 의 is_dir()(링크를 따른다)로 가른다 — 폴더를 가리키는 링크는 폴더 쪽에
-            // 들고 들어가지 않는다(followlinks=False)
-            let is_dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
+        for (raw, is_dir, link) in entries {
+            let name = raw.to_string_lossy().into_owned();
+            // 폴더를 가리키는 링크는 폴더 쪽에 들고 들어가지 않는다(followlinks=False)
             if is_dir {
-                let link = e.file_type().is_ok_and(|t| t.is_symlink());
                 if name != ".git" && !link {
                     dirs.push(name);
                 }
@@ -659,8 +686,8 @@ fn candidates(workspace: &Path, policy: &Policy, clock: &dyn Fn() -> f64, deadli
             if clock() > deadline { // mutcheck: rs-artifact-budget-ignored
                 return (None, skipped);
             }
-            match std::fs::symlink_metadata(dir.join(&name)) {
-                Ok(m) if m.is_file() && m.nlink() <= 1 => matched.push(rel), // mutcheck: rs-artifact-collects-a-link
+            match fs.lstat(&dir.join(&name)) {
+                Ok((true, nlink, _)) if nlink <= 1 => matched.push(rel), // mutcheck: rs-artifact-collects-a-link
                 _ => skipped += 1,
             }
         }
@@ -713,6 +740,11 @@ fn write_bundle(workspace: &Path, rels: &[String], dest: &Path) -> io::Result<(u
 /// 워크스페이스에서 산출물을 모아 `staging` 에 불변 tar 를 만든다(Python `collect`). 실행이 없었으면
 /// `skipped`, 맞는 것이 없으면 `empty`, 상한 · 예산 · 충돌은 `dropped` 다
 pub fn collect(workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn() -> f64, budget_seconds: Option<i128>) -> CollectResult {
+    collect_in(&RealFs, workspace, policy, staging, clock, budget_seconds)
+}
+
+/// `collect` 를 주어진 파일 시스템 목록으로
+pub fn collect_in(fs: &dyn Walk, workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn() -> f64, budget_seconds: Option<i128>) -> CollectResult {
     if !policy.enabled() {
         return CollectResult::of(EMPTY, Some("no_match"));
     }
@@ -721,7 +753,7 @@ pub fn collect(workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn
     }
     let budget = budget_seconds.unwrap_or(policy.timeout_seconds);
     let deadline = clock() + budget as f64;
-    let (matched, skipped) = candidates(workspace, policy, clock, deadline);
+    let (matched, skipped) = candidates(fs, workspace, policy, clock, deadline);
     let Some(matched) = matched else {
         return CollectResult {
             state: DROPPED,
@@ -742,8 +774,8 @@ pub fn collect(workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn
     }
     let mut seen: i128 = 0;
     for rel in &matched {
-        if let Ok(m) = std::fs::symlink_metadata(workspace.join(rel)) {
-            seen += i128::from(m.len());
+        if let Ok((_, _, size)) = fs.lstat(&workspace.join(rel)) {
+            seen += i128::from(size);
         }
         if seen > policy.max_bytes { // mutcheck: rs-artifact-over-bytes-kept
             let args = json::object(vec![("limit", Value::Int(policy.max_bytes)), ("seen", Value::Int(seen))]);
@@ -786,6 +818,12 @@ pub fn collect(workspace: &Path, policy: &Policy, staging: &Path, clock: &dyn Fn
 /// 모은다. 스풀 폴더를 못 만드는 것은 Python 의 `except Exception` 갈래다 — 오류 이름 한 줄과
 /// `failed` + `upload_failed`(벡터 `bundle` 의 `dispositions`)
 pub fn collect_for_job(claimed: &Value, ended: (Option<i32>, bool, bool), data: &Path, job_id: u64, workspace: &Path, clock: &dyn Fn() -> f64, log: &dyn Fn(&str)) -> Option<CollectResult> {
+    collect_for_job_in(&RealFs, claimed, ended, data, job_id, workspace, clock, log)
+}
+
+/// `collect_for_job` 을 주어진 파일 시스템 목록으로
+#[allow(clippy::too_many_arguments)]
+pub fn collect_for_job_in(fs: &dyn Walk, claimed: &Value, ended: (Option<i32>, bool, bool), data: &Path, job_id: u64, workspace: &Path, clock: &dyn Fn() -> f64, log: &dyn Fn(&str)) -> Option<CollectResult> {
     let policy = policy_from_claim(claimed)?;
     let (rc, cancelled, timed_out) = ended;
     if !policy.collects_for(prospective_state(rc, cancelled, timed_out)) {
@@ -798,7 +836,7 @@ pub fn collect_for_job(claimed: &Value, ended: (Option<i32>, bool, bool), data: 
     }
     let forced = cancelled || timed_out;
     let budget = forced.then_some(policy.cancel_timeout_seconds); // mutcheck: rs-artifact-forced-budget-ignored
-    Some(collect(workspace, &policy, &staging, clock, budget))
+    Some(collect_in(fs, workspace, &policy, &staging, clock, budget))
 }
 
 /// 묶음 스풀 폴더 이름의 무작위 꼬리(Python `secrets.token_hex(8)`)
@@ -1361,6 +1399,109 @@ pub(crate) mod tests {
             let log = |l: &str| logs.lock().unwrap().push(l.to_string());
             let clock = || 0.0;
             let out = collect_for_job(row.get("claim").unwrap(), (rc, flag("cancelled"), flag("timed_out")), &data, 7, &ws, &clock, &log);
+            let got = out.as_ref().map_or(Value::Null, disposition);
+            assert_eq!(crate::client::dumps(&got), crate::client::dumps(row.get("expect").unwrap()), "{id}");
+            let queued = out.as_ref().is_some_and(|o| o.state == READY && o.bundle_path.is_some());
+            assert_eq!(Value::Bool(queued), row.get("queued").cloned().unwrap(), "{id}");
+            let want: Vec<String> = match row.get("log") {
+                Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                _ => Vec::new(),
+            };
+            assert_eq!(*logs.lock().unwrap(), want, "{id}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// 벡터 `walks` 의 가짜 목록(Python `FakeWalkOs` 의 짝) — 이름은 바이트 그대로다. 뿌리는 진짜 빈
+    /// 워크스페이스라 목록에만 있는 이름을 열면 ENOENT 다
+    struct FakeWalk {
+        root: Vec<u8>,
+        kinds: std::collections::BTreeMap<Vec<u8>, (String, u64)>,
+    }
+
+    impl FakeWalk {
+        fn new(root: &Path, tree: &Value) -> FakeWalk {
+            let mut kinds = std::collections::BTreeMap::new();
+            let Value::Array(items) = tree else { panic!("no tree") };
+            for e in items {
+                let rel = unhex(e.get("path_hex").and_then(Value::as_str).unwrap());
+                let parts: Vec<&[u8]> = rel.split(|b| *b == b'/').collect();
+                for i in 1..parts.len() {
+                    kinds.entry(parts[..i].join(&b'/')).or_insert(("dir".to_string(), 0));
+                }
+                let kind = e.get("kind").and_then(Value::as_str).unwrap().to_string();
+                let size = e.get("size").and_then(Value::as_strict_int).unwrap_or(0) as u64;
+                kinds.insert(rel, (kind, size));
+            }
+            FakeWalk { root: root.as_os_str().as_bytes().to_vec(), kinds }
+        }
+
+        fn rel(&self, path: &Path) -> Option<Vec<u8>> {
+            let raw = path.as_os_str().as_bytes();
+            if raw == self.root.as_slice() {
+                return Some(Vec::new());
+            }
+            raw.strip_prefix(self.root.as_slice()).and_then(|r| r.strip_prefix(b"/")).map(<[u8]>::to_vec)
+        }
+    }
+
+    impl Walk for FakeWalk {
+        fn list(&self, dir: &Path) -> io::Result<Vec<(OsString, bool, bool)>> {
+            let gone = || io::Error::from_raw_os_error(libc::ENOENT);
+            let rel = self.rel(dir).ok_or_else(gone)?;
+            if !rel.is_empty() && self.kinds.get(&rel).map(|k| k.0.as_str()) != Some("dir") {
+                return Err(gone());
+            }
+            let mut out = Vec::new();
+            for (k, (kind, _)) in &self.kinds {
+                let (parent, leaf) = match k.iter().rposition(|b| *b == b'/') {
+                    Some(i) => (&k[..i], &k[i + 1..]),
+                    None => (&k[..0], &k[..]),
+                };
+                if parent == rel.as_slice() {
+                    let is_dir = kind == "dir" || kind == "dir_link";
+                    let link = kind == "link" || kind == "dir_link";
+                    out.push((OsString::from(std::ffi::OsStr::from_bytes(leaf)), is_dir, link));
+                }
+            }
+            Ok(out)
+        }
+
+        fn lstat(&self, path: &Path) -> io::Result<(bool, u64, u64)> {
+            let rel = self.rel(path).ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
+            if rel.is_empty() {
+                return Ok((false, 1, 0)); // 뿌리 폴더
+            }
+            match self.kinds.get(&rel).map(|(k, s)| (k.as_str(), *s)) {
+                Some(("file", size)) => Ok((true, 1, size)),
+                Some(("hardlink", size)) => Ok((true, 2, size)),
+                Some((kind, size)) if kind != "gone" => Ok((false, 1, size)),
+                _ => Err(io::Error::from_raw_os_error(libc::ENOENT)), // 목록 뒤에 지워졌다
+            }
+        }
+    }
+
+    #[test]
+    fn p6_g1_the_walk_vector_is_pythons() {
+        // P6-1 G1 · RW18 (b) — 벡터 `walks`(Python `RemoteWorker._collect_artifacts` 가 같은 가짜 목록에서
+        // 낸 답). UTF-8 이 아닌 폴더 안까지 걷고, 그 이름을 세며(건너뜀 · 상한 · 바이트 · 충돌), 글롭은
+        // escape 된 바이트 하나를 글자 하나로 맞추고, 정렬은 코드 포인트 순서다. 맞은 이름을 묶음에
+        // 쓰려 하면 Python 의 `UnicodeEncodeError` 처럼 `failed` + `upload_failed` 와 오류 이름 한 줄이다
+        let doc = vector();
+        let rows = rows(&doc, "walks");
+        assert_eq!(rows.len(), 14);
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let d = tmp("walks");
+            let ws = d.join("ws");
+            let data = d.join("data");
+            std::fs::create_dir_all(&ws).unwrap();
+            std::fs::create_dir_all(&data).unwrap();
+            let fs = FakeWalk::new(&ws, row.get("tree").unwrap());
+            let logs = std::sync::Mutex::new(Vec::<String>::new());
+            let log = |l: &str| logs.lock().unwrap().push(l.to_string());
+            let clock = || 0.0;
+            let out = collect_for_job_in(&fs, row.get("claim").unwrap(), (Some(0), false, false), &data, 7, &ws, &clock, &log);
             let got = out.as_ref().map_or(Value::Null, disposition);
             assert_eq!(crate::client::dumps(&got), crate::client::dumps(row.get("expect").unwrap()), "{id}");
             let queued = out.as_ref().is_some_and(|o| o.state == READY && o.bundle_path.is_some());
