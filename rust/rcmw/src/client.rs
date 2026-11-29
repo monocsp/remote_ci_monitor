@@ -1,0 +1,366 @@
+//! 워커가 서버에 말하는 쪽(Python `client.WorkerClient` 의 짝, M5u 결정 385 · 387 · 374).
+//!
+//! 와이어는 프로토콜 2 그대로다: 같은 경로 · 같은 헤더 이름 · 같은 JSON 키와 순서(골든
+//! `tests/golden/worker/` 가 잠근다). 더하는 것은 Rust 만 보내는 등록 키 `worker_impl` 하나다(Q9 (a)).
+//! JSON 본문은 Python `json.dumps(body)` 와 같은 바이트다(`", "` · `": "`, `ensure_ascii`, 넣은 순서).
+//!
+//! 오류는 Python `ClientError` 와 같은 꼴이다: 닿지 않으면 상태 0 과 `cannot reach <server>: <이유>`,
+//! 서버가 거절하면 그 상태와 본문의 `error`(없으면 `HTTP <code>`), 2xx 인데 JSON 이 아니면 502.
+//! 다른 것은 3xx 하나다 — Python 은 따르지만 rcmw 는 따르지 않고 그 상태로 오류를 낸다(Q11 (a) +
+//! (a1)). 부르는 쪽은 5xx 처럼 물러서고 1분에 한 번 [`redirect_line`] 을 쓴다.
+
+use std::time::Duration;
+
+use crate::http::{self, Base, Body, Request};
+use crate::outbox::json::{self, Value};
+
+/// 요청 하나의 기한(Python `WORKER_REQUEST_TIMEOUT_SECONDS`)
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// 로그 POST 의 기한
+pub const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientError {
+    /// 0 은 닿지 않음
+    pub status: u16,
+    pub message: String,
+    /// 오류 본문(객체가 아니면 빈 객체)
+    pub body: Value,
+}
+
+impl ClientError {
+    pub fn code(&self) -> Option<&str> {
+        self.body.get("code").and_then(Value::as_str)
+    }
+    pub fn is_redirect(&self) -> bool {
+        (300..400).contains(&self.status)
+    }
+}
+
+/// 3xx 를 받았을 때 1분에 한 번 쓰는 줄(§4.7)
+pub fn redirect_line(status: u16) -> String {
+    format!("server answered {status} — rcmw does not follow redirects; set server to the final URL")
+}
+
+/// Python `json.dumps(value)` 와 같은 글(넣은 순서 그대로)
+pub fn dumps(value: &Value) -> String {
+    let mut out = String::new();
+    write_ordered(&mut out, value);
+    out
+}
+
+fn write_ordered(out: &mut String, value: &Value) {
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_ordered(out, item);
+            }
+            out.push(']');
+        }
+        Value::Object(items) => {
+            out.push('{');
+            for (i, (k, v)) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                // 문자열 하나의 글은 정렬과 무관하다 — 같은 이스케이프 규칙을 빌린다
+                out.push_str(&json::dumps_sorted(&Value::Str(k.clone())));
+                out.push_str(": ");
+                write_ordered(out, v);
+            }
+            out.push('}');
+        }
+        other => out.push_str(&json::dumps_sorted(other)),
+    }
+}
+
+/// 32자 소문자 hex — `secrets.token_hex(16)` 처럼 운영체제의 CSPRNG 에서
+pub fn session_id() -> String {
+    let mut buf = [0u8; 16];
+    fill_random(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fill_random(buf: &mut [u8]) {
+    use std::io::Read;
+    // getentropy(2) 는 macOS · Linux(glibc 2.25+) 둘 다 있다. 실패하면 /dev/urandom
+    // SAFETY: buf 는 256 바이트 이하의 쓸 수 있는 메모리다
+    if unsafe { libc::getentropy(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+        return;
+    }
+    let mut f = std::fs::File::open("/dev/urandom").expect("no CSPRNG on this machine");
+    f.read_exact(buf).expect("cannot read /dev/urandom");
+}
+
+/// `urllib.parse.quote(value, safe="")`
+fn quote(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+pub struct WorkerClient {
+    pub base: Base,
+    pub server: String,
+    token: String,
+    pub session_id: String,
+    pub timeout: Duration,
+    /// 있으면 `/worker/spec?pool=<인코딩>`(M5t-c §4.5)
+    pub pool: Option<String>,
+}
+
+fn empty() -> Value {
+    Value::Object(Vec::new())
+}
+
+impl WorkerClient {
+    pub fn new(server: &str, token: &str) -> Result<WorkerClient, String> {
+        let base = Base::parse(server)?;
+        Ok(WorkerClient {
+            server: base.url.clone(),
+            base,
+            token: token.to_string(),
+            session_id: session_id(),
+            timeout: REQUEST_TIMEOUT,
+            pool: None,
+        })
+    }
+
+    pub fn spec_path(&self) -> String {
+        match &self.pool {
+            Some(p) => format!("/worker/spec?pool={}", quote(p)),
+            None => String::from("/worker/spec"),
+        }
+    }
+
+    fn headers(&self, accept: &str) -> Vec<(String, String)> {
+        vec![
+            ("Accept-Encoding".into(), "identity".into()),
+            ("User-Agent".into(), format!("rcm/{}", crate::VERSION)),
+            ("Accept".into(), accept.into()),
+            ("Authorization".into(), format!("Bearer {}", self.token)),
+        ]
+    }
+
+    pub fn session_header(&self) -> (String, String) {
+        ("X-RCM-Worker-Session".into(), self.session_id.clone())
+    }
+
+    /// 요청 하나 — 답을 `ClientError` 규칙으로 읽는다. 2xx 면 본문 바이트(204 · 빈 본문은 None)
+    pub fn request(&self, req: Request, sink: Option<&mut dyn std::io::Write>) -> Result<Option<Vec<u8>>, ClientError> {
+        let resp = match http::send(&self.base, req, sink) {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(ClientError {
+                    status: 0,
+                    message: format!("cannot reach {}: {e}", self.server),
+                    body: empty(),
+                });
+            }
+        };
+        let status = resp.status;
+        if (200..300).contains(&status) {
+            if status == 204 || (resp.body.is_empty() && resp.body_len == 0) {
+                return Ok(None);
+            }
+            return Ok(Some(resp.body));
+        }
+        if (300..400).contains(&status) {
+            // 따르지 않는다 — Location 으로 가는 요청 0건(Q11 (a) + (a1))
+            return Err(ClientError { status, message: redirect_line(status), body: empty() });
+        }
+        let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
+        let body = parsed.unwrap_or_else(empty);
+        let message = match body.get("error").and_then(Value::as_str) {
+            Some(m) if !m.is_empty() => m.to_string(),
+            _ => format!("HTTP {status}"),
+        };
+        Err(ClientError { status, message, body })
+    }
+
+    fn json_answer(raw: Option<Vec<u8>>, status_hint: u16) -> Result<Option<Value>, ClientError> {
+        let Some(raw) = raw else { return Ok(None) };
+        match std::str::from_utf8(&raw).ok().and_then(json::parse) {
+            Some(v) => Ok(Some(v)),
+            None => Err(ClientError {
+                status: 502,
+                message: format!("HTTP {status_hint} with an answer that is not JSON"),
+                body: empty(),
+            }),
+        }
+    }
+
+    /// `POST <path>` 에 JSON — 세션 id 를 맨 앞에 싣는다(Python `_post`). 204 · 빈 본문은 None
+    pub fn post(&self, path: &str, body: Vec<(&str, Value)>, timeout: Duration) -> Result<Option<Value>, ClientError> {
+        let mut items = vec![("worker_session_id", Value::Str(self.session_id.clone()))];
+        items.extend(body);
+        let text = dumps(&json::object(items));
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/json".into()));
+        let req = Request { method: "POST", path, headers, body: Body::Bytes(text.as_bytes()), timeout };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    /// `GET <path>` 의 JSON(세션 없음 — `/worker/spec` · `/api/whoami`)
+    pub fn get(&self, path: &str) -> Result<Option<Value>, ClientError> {
+        let req = Request {
+            method: "GET",
+            path,
+            headers: self.headers("application/json"),
+            body: Body::Empty,
+            timeout: self.timeout,
+        };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register(
+        &self,
+        pool: &str,
+        lanes: u32,
+        host_name: Option<&str>,
+        version: &str,
+        host: Option<Value>,
+        previous_sessions: &[String],
+        unverified_sessions: &[String],
+    ) -> Result<Value, ClientError> {
+        let list = |v: &[String]| Value::Array(v.iter().map(|s| Value::Str(s.clone())).collect());
+        let mut body = vec![
+            ("pool", Value::Str(pool.into())),
+            ("lanes", Value::Int(i128::from(lanes))),
+            ("host_name", json::opt_str(host_name)),
+            ("version", Value::Str(version.into())),
+            ("worker_protocol", Value::Int(2)),
+            ("previous_sessions", list(previous_sessions)),
+            ("unverified_sessions", list(unverified_sessions)),
+        ];
+        if let Some(h) = host {
+            body.push(("host", h));
+        }
+        // Rust 만 보내는 구현 표식(Q9 (a), 결정 374). 옛 서버는 모르는 키를 버린다
+        body.push(("worker_impl", Value::Str("rust".into())));
+        Ok(self.post("/worker/register", body, self.timeout)?.unwrap_or_else(empty))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::testserver::{json as answer, start};
+
+    fn obj(text: &str) -> Value {
+        json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn rw10_json_bodies_are_pythons_bytes() {
+        // 비 ASCII 는 \u 이스케이프로 나간다(ensure_ascii) — 시험 글은 그 여섯 글자를 직접 만든다
+        let esc = format!("{}u00e9", '\\');
+        let v = obj(&format!(r#"{{"b": [1, 2.5, true, null], "a": "{}\"x\n", "n": {{"z": 1e20}}}}"#, '\u{e9}'));
+        let want = format!(r#"{{"b": [1, 2.5, true, null], "a": "{esc}\"x\n", "n": {{"z": 1e+20}}}}"#);
+        assert_eq!(dumps(&v), want);
+        assert_eq!(dumps(&obj("[]")), "[]");
+        assert_eq!(dumps(&obj("{}")), "{}");
+    }
+
+    #[test]
+    fn rw10_session_ids_are_32_lowercase_hex_and_fresh() {
+        let a = session_id();
+        let b = session_id();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rw10_register_sends_pythons_keys_then_worker_impl() {
+        let srv = start(|_, _| Some(answer(200, r#"{"name": "build-02", "heartbeat_seconds": 5}"#)));
+        let c = WorkerClient::new(&srv.url(), "tok-123").unwrap();
+        let out = c
+            .register("mac", 2, Some("host-a"), "0.13.0", None, &["d".repeat(32)], &[])
+            .unwrap();
+        assert_eq!(out.get("name").and_then(Value::as_str), Some("build-02"));
+        let r = &srv.requests()[0];
+        assert_eq!(r.request_line(), "POST /worker/register HTTP/1.1");
+        assert_eq!(r.header("authorization").as_deref(), Some("Bearer tok-123"));
+        assert_eq!(r.header("user-agent"), Some(format!("rcm/{}", crate::VERSION)));
+        assert_eq!(r.header("accept").as_deref(), Some("application/json"));
+        assert_eq!(r.header("accept-encoding").as_deref(), Some("identity"));
+        assert_eq!(r.header("content-type").as_deref(), Some("application/json"));
+        let want = format!(
+            concat!(
+                r#"{{"worker_session_id": "{}", "pool": "mac", "lanes": 2, "host_name": "host-a", "#,
+                r#""version": "0.13.0", "worker_protocol": 2, "previous_sessions": ["{}"], "#,
+                r#""unverified_sessions": [], "worker_impl": "rust"}}"#
+            ),
+            c.session_id,
+            "d".repeat(32)
+        );
+        assert_eq!(String::from_utf8(r.body.clone()).unwrap(), want);
+    }
+
+    #[test]
+    fn rw11_refusals_carry_status_message_and_body() {
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(409, r#"{"error": "fenced", "code": "session_fenced"}"#),
+                1 => b"HTTP/1.1 500 X\r\nContent-Length: 4\r\n\r\noops".to_vec(),
+                2 => b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope".to_vec(),
+                3 => b"HTTP/1.1 307 X\r\nLocation: http://elsewhere/\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                4 => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                _ => answer(403, r#"["not", "an", "object"]"#),
+            })
+        });
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str(), e.code()), (409, "fenced", Some("session_fenced")));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (500, "HTTP 500"));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (502, "HTTP 200 with an answer that is not JSON"));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!(e.status, 307);
+        assert!(e.is_redirect());
+        assert_eq!(e.message, redirect_line(307));
+        assert_eq!(c.post("/worker/claim", vec![], REQUEST_TIMEOUT).unwrap(), None);
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str(), e.body.clone()), (403, "HTTP 403", Value::Object(vec![])));
+    }
+
+    #[test]
+    fn rw11_an_unreachable_server_is_status_zero() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let url = format!("http://127.0.0.1:{port}");
+        let c = WorkerClient::new(&url, "t").unwrap();
+        let e = c.get("/api/whoami").unwrap_err();
+        assert_eq!(e.status, 0);
+        assert!(e.message.starts_with(&format!("cannot reach {url}: ")), "{}", e.message);
+    }
+
+    #[test]
+    fn rw11_the_spec_query_carries_the_pool() {
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let mut c = WorkerClient::new(&srv.url(), "t").unwrap();
+        c.pool = Some("ios lab".into());
+        c.get(&c.spec_path()).unwrap();
+        assert_eq!(srv.requests()[0].request_line(), "GET /worker/spec?pool=ios%20lab HTTP/1.1");
+        assert_eq!(srv.requests()[0].header("content-length"), None);
+    }
+
+    #[test]
+    fn rw32_https_and_auto_are_not_clients() {
+        assert!(WorkerClient::new("https://ci.example", "t").is_err());
+        assert!(WorkerClient::new("auto", "t").is_err());
+    }
+}

@@ -7,7 +7,8 @@
 //! - `rcmw supervise --parent <pid> --grace <초> -- <argv…>` — 되돌릴 수 없는 명령의 감독자.
 //!   Python 감독자(`src/remote_ci_monitor/job_supervisor.py`)와 같은 argv 계약이다.
 //!
-//! 워커 고리(`rcmw run`)는 PR4 에서 온다.
+//! - `rcmw run --handoff-fd <n> -- <argv…>` — 원격 워커(PR4). `rcm worker` 가 검사한 설정을 넘기기
+//!   fd 로 받아 같은 PID 에서 돈다(`worker`). 지금은 기동 등록까지이고 잡 고리는 PR4 가 잇는다.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -20,6 +21,12 @@ pub mod outbox;
 pub mod runner;
 pub mod session;
 pub mod tools;
+// M5u PR4 — 워커 프로토콜 고리(`rcmw run`)
+pub mod client;
+pub mod handoff;
+pub mod http;
+pub mod restart;
+pub mod worker;
 
 /// `rust/rcmw/Cargo.toml` 의 버전 — `__version__` 과 `rust/Cargo.lock` 의 `rcmw` 항목과 늘 같다
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,7 +34,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 하위 명령을 모르거나 없을 때의 종료 코드(argparse 의 사용법 오류와 같은 값)
 pub const USAGE_EXIT: i32 = 2;
 
-const USAGE: &str = "usage: rcmw --version\n       rcmw supervise --parent <pid> --grace <seconds> -- <command> [args...]\n";
+const USAGE: &str = "usage: rcmw --version\n       rcmw supervise --parent <pid> --grace <seconds> -- <command> [args...]\n       rcmw run --handoff-fd <n> -- <rcm worker argv...>   (started by rcm worker)\n";
 
 /// 명령 줄(프로그램 이름을 뺀 것)을 받아 종료 코드를 돌려준다. `supervise` 는 명령을 띄운 뒤로는
 /// 돌아오지 않고 명령과 같은 상태로 프로세스를 끝낸다.
@@ -39,6 +46,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
             if ok { 0 } else { 1 }
         }
         Some("supervise") => supervise::main(&args[1..]),
+        Some("run") => {
+            // 넘기기 fd 의 번호와 `--` 만 읽는다 — 꼬리(앞단의 argv)는 `ps` 에 보이려고 둔 것이다
+            let rest: Vec<String> = args[1..].iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            worker::main(&rest)
+        }
         _ => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
             USAGE_EXIT

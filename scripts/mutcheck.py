@@ -12209,6 +12209,77 @@ MUTANTS = (
             "test_rw23_exec_argv_tail_is_the_original_argv_and_the_token_is_only_in_the_fd",
         ),
     ),
+    # ── M5u PR4 — Rust 워커 기동(넘기기 · HTTP · 등록 · 다시 실행, §7.5) ──
+    Mutant(
+        # §7.5 덧붙임 — HTTP 클라이언트가 3xx 의 `Location` 으로 다시 보낸다: Bearer 토큰이 다른
+        # 호스트로 간다(Q11 (a) + (a1))
+        name="rs-follows-redirect",
+        path="rust/rcmw/src/http.rs",
+        old=(
+            '    read_response(&mut r, req.method == "HEAD", sink) // mutcheck: rs-follows-redirect'
+        ),
+        new=(
+            '    let resp = read_response(&mut r, req.method == "HEAD", None)?;\n'
+            "    if (300..400).contains(&resp.status) {\n"
+            '        if let Some(b) = resp.header("location").and_then(|l| Base::parse(l).ok()) {\n'
+            "            let again = Request {\n"
+            '                method: "GET",\n'
+            '                path: "/",\n'
+            "                headers: req.headers.clone(),\n"
+            "                body: Body::Empty,\n"
+            "                timeout: req.timeout,\n"
+            "            };\n"
+            "            return send(&b, again, sink);\n"
+            "        }\n"
+            "    }\n"
+            "    Ok(resp)"
+        ),
+        tests=("http::tests::rw11_a_redirect_is_returned_not_followed",),
+        runner="cargo",
+    ),
+    Mutant(
+        # §7.5 덧붙임 — 넘기기 문서의 모르는 키를 무시한다: 더 새 rcm 이 넘긴 설정(예:
+        # `pair_secret`)을 Rust 가 모르는 채 돈다
+        name="rs-handoff-unknown-key-ignored",
+        path="rust/rcmw/src/handoff.rs",
+        old="    if !extra.is_empty() { // mutcheck: rs-handoff-unknown-key-ignored",
+        new="    if false {",
+        tests=("handoff::tests::rw32_d_an_unknown_key_is_refused_not_ignored",),
+        runner="cargo",
+    ),
+    Mutant(
+        # §7.5 덧붙임(`m5q-worker-restart-keeps-follow-env` 의 짝) — 다시 실행 때 따라가기 변수를
+        # 지우지 않는다: 설치본 부트로더가 옛 따라가기 상태를 물려받는다
+        name="rs-restart-keeps-follow-env",
+        path="rust/rcmw/src/restart.rs",
+        old=(
+            "        .filter(|(k, _)| !restart.drop_env.iter()"
+            ".any(|d| k.as_bytes() == d.as_bytes()))"
+            " // mutcheck: rs-restart-keeps-follow-env"
+        ),
+        new="        .filter(|_| true)",
+        tests=(
+            "restart::tests::rw21_",
+            "worker::tests::rl13_version_409_while_following_execs_the_restart",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `m5q-worker-follow-not-a-worker-exit` 의 Rust 짝(§7.5 의 PR4 몫) — 기동 등록의 버전 409 가
+        # 따라가는데도 앞단 exec 가 아니라 종료로 끝난다
+        name="rs-m5q-worker-follow-not-a-worker-exit",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);"
+            " // mutcheck: rs-m5q-worker-follow-not-a-worker-exit"
+        ),
+        new=(
+            '    let err = std::io::Error::other("not followed");\n'
+            "    return Exit::new(2, e.message.clone());"
+        ),
+        tests=("worker::tests::rl13_version_409_while_following_execs_the_restart",),
+        runner="cargo",
+    ),
 )
 
 
