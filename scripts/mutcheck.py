@@ -13731,6 +13731,15 @@ MUTANTS = (
         tests=("handoff::tests::rw23_p3r1_6_debug_never_prints_the_token",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #8 — 길이 없는 2xx 본문이 상한을 넘어도 오류를 내지 않는다
+        name="rs-unsized-answer-cut-silently",
+        path="rust/rcmw/src/http.rs",
+        old="        if got > limit { // mutcheck: rs-unsized-answer-cut-silently",
+        new="        if false && got > limit {",
+        tests=("http::tests::rw12_p3r1_8_a_2xx_without_a_length_past_the_cap_is_an_error_not_cut",),
+        runner="cargo",
+    ),
 )
 
 

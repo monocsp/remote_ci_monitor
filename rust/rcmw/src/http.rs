@@ -226,8 +226,16 @@ fn read_response(r: &mut impl BufRead, head_only: bool, sink: Option<&mut dyn Wr
             return Err(bad("the answer ended before its Content-Length"));
         }
         got
+    } else if ok && !streaming {
+        // 길이 없는 답은 연결이 닫힐 때까지(Connection: close). 메모리로 읽는 2xx 는 상한을 한 바이트
+        // 넘겨 읽어 보고, 넘으면 오류다 — 말없이 자르면 잘린 JSON 을 답으로 읽는다(P3 1라운드 #8)
+        let got = io::copy(&mut r.take(limit + 1), &mut into)?;
+        if got > limit { // mutcheck: rs-unsized-answer-cut-silently
+            return Err(bad("the answer is too large"));
+        }
+        got
     } else {
-        // 길이 없는 답은 연결이 닫힐 때까지(Connection: close)
+        // 오류 답은 앞부분만 읽고 버린다. sink 로 흘리는 2xx 는 상한이 없다
         io::copy(&mut r.take(limit), &mut into)?
     };
     drop(into);
