@@ -12471,6 +12471,19 @@ MUTANTS = (
             "tests/test_machines_other_pool.py::test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
         ),
     ),
+    # ── 심볼릭 링크를 거친 링크 (fix/materialize-hardlink-through-symlink) ──
+    Mutant(
+        # 줄인 글자 검사를 뺀다 — 3.11 의 filter="data" 만 남아 심볼릭 링크를 거쳐 워크스페이스
+        # 밖을 가리키는 하드 링크 · 심볼릭 링크가 풀린다
+        name="hl-link-filter-skips-the-created-path",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if not (lexical_ok and _inside(resolved, dest)):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
+        ),
+    ),
 )
 
 
