@@ -12420,6 +12420,108 @@ MUTANTS = (
             "test_gp11_a_legacy_config_folder_means_no_config_and_the_default_port",
         ),
     ),
+    # ── setup 그물 밖: 글만 다루는 명령 (2026-11-29, SN 카드) ──
+    Mutant(
+        # 그물이 글만 다루는 명령도 본다 — `echo "… rcm setup …" > note.txt` 가 다시 막힌다(SN1)
+        name="guard-setup-net-text-only-ignored",
+        path="tools/guard_production.py",
+        old="    if _only_text(command):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::test_sn1_text_that_only_mentions_rcm_setup_passes",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 자리의 이름을 보지 않는다 — `echo 'rcm setup' | sh` 가 글로 지나간다(SN2 · SN3)
+        name="guard-setup-net-text-only-any-command",
+        path="tools/guard_production.py",
+        old="        if value not in _TEXT_COMMANDS:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 치환 · `${` 를 글로 본다 — `echo "$(rcm setup)"` 이 지나간다(SN2)
+        name="guard-setup-net-text-only-substitution-trusted",
+        path="tools/guard_production.py",
+        old="    if any(piece in command for piece in _TEXT_UNSAFE):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 없는 heredoc 몸의 역슬래시를 믿는다 — 셸이 이은 끝 낱말 줄 뒤의 명령을 몸으로
+        # 본다(SN2)
+        name="guard-setup-net-heredoc-backslash-trusted",
+        path="tools/guard_production.py",
+        old='        if not quoted and "\\\\" in line:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 리다이렉션이 쓰는 자리를 보지 않는다 — `echo 'rcm setup' > ~/.zshenv` 가 지나간다(SN2)
+        name="guard-setup-net-text-write-target-trusted",
+        path="tools/guard_production.py",
+        old="            if value not in _TEXT_WRITES or not _text_target_ok(target):\n",
+        new="            if value not in _TEXT_WRITES:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 명령 없는 리다이렉션을 글로 본다 — zsh 는 거기에 NULLCMD · READNULLCMD 를 돌린다(SN2)
+        name="guard-setup-net-null-command-allowed",
+        path="tools/guard_production.py",
+        old="            if redirected and not has_command:  # zsh",
+        new="            if False:  # zsh",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 역슬래시를 글자로 읽는다 — `\'` 가 따옴표를 열어 둘째 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-backslash-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "#":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 `#` 를 글자로 읽는다 — 주석 속 따옴표가 다음 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-comment-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "\\\\":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 겹따옴표 안 역슬래시를 믿는다 — `\"` 로 짝이 어긋난 따옴표가 둘째 줄을 숨긴다(SN2)
+        name="guard-setup-net-escaped-quote-trusted",
+        path="tools/guard_production.py",
+        old='            if char == \'"\' and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
 )
 
 
