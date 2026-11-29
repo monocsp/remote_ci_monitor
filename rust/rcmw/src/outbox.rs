@@ -501,11 +501,14 @@ pub mod json {
 /// `errno` 의 C 문구(Python `OSError.strerror` — `os.strerror(errno)` 와 같다)
 pub fn strerror(e: &io::Error) -> Option<String> {
     let n = e.raw_os_error()?;
-    let ptr = unsafe { libc::strerror(n) };
-    if ptr.is_null() {
-        return None;
-    }
-    Some(unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+    // `strerror` 는 정적 버퍼를 돌려줄 수 있어 스레드에 안전하지 않다 — 레인 · 보고 스레드가 함께
+    // 부른다. XSI `strerror_r` 로 제 버퍼에 받는다(glibc 에서도 libc 크레이트가 XSI 판을 잇는다)
+    // 모르는 errno 면 EINVAL 을 돌려주면서도 「Unknown error: N」 을 채운다 — `os.strerror` 도 그 글이다
+    let mut buf = [0 as libc::c_char; 256];
+    unsafe { libc::strerror_r(n, buf.as_mut_ptr(), buf.len()) };
+    buf[buf.len() - 1] = 0;
+    let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// 시험만 쓰는 끼우개(결정 373 — 릴리스에는 없다). 스레드마다 따로라 병렬 시험이 서로 닿지 않는다
@@ -1026,6 +1029,26 @@ mod tests {
         for bad in ["\"\\u12", "\"\\u12\"", "\"\\u12g4\"", "{\"a\": \"\\u"] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn l3_strerror_reads_the_c_text_into_its_own_buffer() {
+        // P6-1 LOW L3: `strerror_r` 로 바꾼 뒤에도 Python `os.strerror` 와 같은 글이다
+        assert_eq!(strerror(&io::Error::from_raw_os_error(libc::EIO)).as_deref(), Some("Input/output error"));
+        assert_eq!(strerror(&io::Error::from_raw_os_error(libc::ENOSPC)).as_deref(), Some("No space left on device"));
+        let unknown = strerror(&io::Error::from_raw_os_error(9999)).unwrap();
+        assert!(unknown.starts_with("Unknown error") && unknown.contains("9999"), "{unknown}");
+        assert_eq!(strerror(&io::Error::other("no errno")), None);
+        // 여러 스레드가 함께 불러도 제 글이다
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let (n, want) = if i % 2 == 0 { (libc::EIO, "Input/output error") } else { (libc::ENOENT, "No such file or directory") };
+                    (0..200).all(|_| strerror(&io::Error::from_raw_os_error(n)).as_deref() == Some(want))
+                })
+            })
+            .collect();
+        assert!(threads.into_iter().all(|t| t.join().unwrap()));
     }
 
     #[test]

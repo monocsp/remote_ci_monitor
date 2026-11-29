@@ -116,6 +116,13 @@ def test_l2_ok_at_refuses_what_fromisoformat_refuses(request):
 
 
 @pytest.mark.slow
+def test_l3_strerror_is_thread_safe_and_pythons_text(request):
+    """P6-1 LOW L3 — `strerror` 는 `strerror_r` 로 제 버퍼에 받는다(레인 · 보고 스레드가
+    함께 부른다). 글은 Python `os.strerror` 와 같다(모르는 errno 도)."""
+    ran(request, {"outbox::tests::l3_": 1})
+
+
+@pytest.mark.slow
 def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속
