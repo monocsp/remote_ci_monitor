@@ -1527,7 +1527,11 @@ stays in the worker's environment, as it does for the Python worker. The Rust wo
 do everything yet, so `rcm worker` refuses, before it
 looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
 `pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
-yet — use implementation = "python"` and exit 2. It does not follow redirects either. It runs
+yet — use implementation = "python"` and exit 2. It does not follow redirects either. If one of
+its lane threads fails outside a job, it logs `lane N: panic outside a job — stopping the worker
+(exit 1)`, reports its running jobs as it does on a stop and exits 1, so a service manager that
+restarts a failed worker (launchd `SuccessfulExit = false`, systemd `Restart=on-failure`) starts
+it again with every lane. It runs
 snapshot (`tree`) jobs end to end, including irreversible presets, cancels, timeouts, the
 self-stop clock and the reports a previous worker process left on disk. Not yet: a `git_ref` job
 closes as `the workspace could not be prepared (NotImplementedError)`, artifacts are not
