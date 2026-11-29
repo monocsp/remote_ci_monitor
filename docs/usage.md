@@ -152,7 +152,7 @@ a file of mode 600 and from there into the shell, so it never stands on a comman
 shell history:
 
 ```sh
-unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR
+unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY
 env | grep '^RCM_'                             # prints nothing
 rcm setup --role coordinator-worker --bind 127.0.0.1 --port 8790 --no-advertise --label com.example.rcm-test --config ~/rcm-test/server.toml --data-dir ~/rcm-test/data --yes
 rcm serve --config ~/rcm-test/server.toml      # in a terminal of its own; Ctrl-C stops it

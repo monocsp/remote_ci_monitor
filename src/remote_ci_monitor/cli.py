@@ -56,7 +56,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions
+from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
@@ -4936,6 +4936,7 @@ def _worker_config(args: argparse.Namespace):
             path = default
             _info(f"config: {default}")
     cfg = load_worker_config(path, overrides=overrides)
+    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery
     if cfg.wants_discovery:
         if not cfg.pair_secret:
             # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)
@@ -5120,11 +5121,16 @@ def cmd_worker(args: argparse.Namespace) -> int:
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
     if getattr(args, "check", False):
+        # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
+        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
+        rust = getattr(cfg, "implementation", "python") == "rust"
+        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
         if paired and cfg.wants_discovery:
             # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
             url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
             if url is None:
-                return _worker_check(cfg, None, identity_fail=how)
+                # mutcheck: m5u-early-check-drops-rcmw
+                return _worker_check(cfg, None, identity_fail=how, binary=binary)
             cfg.server = url
         # 자기 풀을 싣는다 — 등록 전에도 `/worker/spec` 이 이 풀로 걸러진다(M5t-c §4.5)
         client = WorkerClient(
@@ -5133,7 +5139,19 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pair_secret=cfg.pair_secret or None,
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
-        return _worker_check(cfg, client)
+        return _worker_check(cfg, client, binary=binary)
+    if getattr(cfg, "implementation", "python") == "rust":
+        # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
+        # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
+        code = worker_launch.run_rust(
+            args,
+            cfg,
+            follow_start=_worker_follow_start,
+            follow_policy=_worker_follow_policy,
+            err=_err,
+        )
+        if code is not None:
+            return code
     following = bool(getattr(args, "follow_enabled", False))
     worker = RemoteWorker(
         cfg,
@@ -5315,7 +5333,13 @@ def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
 
 
-def _worker_check(cfg: Any, client: Any, *, identity_fail: str | None = None) -> int:
+def _worker_check(
+    cfg: Any,
+    client: Any,
+    *,
+    identity_fail: str | None = None,
+    binary: tuple[str, bool | None, str] | None = None,
+) -> int:
     """`rcm worker --check` — 서버 · 토큰(kind worker) · 풀 · repos 를 표로.
 
     python 행 다음에 `server identity` 행이 온다(M5t-c §4.6). 짝지은 설정은 hello 하나를 하고,
@@ -5324,6 +5348,8 @@ def _worker_check(cfg: Any, client: Any, *, identity_fail: str | None = None) ->
     from remote_ci_monitor.client import ClientError
 
     rows: list[tuple[str, bool | None, str]] = [python_row()]
+    if binary is not None:
+        rows.append(binary)  # `implementation = "rust"` 의 바이너리 행(M5u PR4)
     verified = True
     if cfg.pair_secret:
         if identity_fail is not None or client is None:

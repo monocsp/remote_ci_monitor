@@ -1524,8 +1524,35 @@ seen that job's claim answer. Stopping the worker
 reports its running jobs as `lost` (`worker stopped`). `worker.toml` keys: `server` (a URL, or
 `"auto"`), `server_name`, `token` (or the env var), `pair_secret` (written by `rcm setup --pair`),
 `pool`, `lanes`, `name`, `accept_any`,
-`data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `[host]` (sampler) and `[[repos]]`. See
+`data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `implementation` and `rust_binary`
+(experimental, below), `[host]` (sampler) and `[[repos]]`. See
 `examples/worker.toml`. `rcm worker --once` runs at most one job and exits (cron, tests).
+
+**The Rust worker (experimental).** `implementation = "rust"` (or `RCM_WORKER_IMPLEMENTATION=rust`)
+makes `rcm worker` read and check `worker.toml` as always and then hand the worker over to the
+`rcmw` binary in the same process. `rust_binary` (or `RCM_WORKER_RUST_BINARY`, which wins over the
+file) is its path; `PATH` is not searched. The default is `implementation = "python"`. The binary
+must exist, be executable, be built for this machine and print the same version as
+`rcm --version`; otherwise `rcm worker` stops with exit 2 and says which, and never falls back to
+the Python worker. `rcm worker --check` runs the same check and shows it as a `rust binary` row
+(`FAIL` with that line, so `--check` exits 1). The worker configuration, token included, reaches
+`rcmw` over an unnamed file rather than the command line; a token given in `RCM_WORKER_TOKEN`
+stays in the worker's environment, as it does for the Python worker. The Rust worker does not
+do everything yet, so `rcm worker` refuses, before it
+looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
+`pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
+yet — use implementation = "python"` and exit 2. It does not follow redirects either. If one of
+its lane threads fails outside a job, it logs `lane N: panic outside a job — stopping the worker
+(exit 1)`, reports its running jobs as it does on a stop and exits 1, so a service manager that
+restarts a failed worker (launchd `SuccessfulExit = false`, systemd `Restart=on-failure`) starts
+it again with every lane. It runs
+snapshot (`tree`) jobs end to end, including irreversible presets, cancels, timeouts, the
+self-stop clock and the reports a previous worker process left on disk. Not yet: a `git_ref` job
+closes as `the workspace could not be prepared (NotImplementedError)`, artifacts are not
+collected, and the worker sends no host facts or capability reports, so it does not take
+any-capable jobs and does not drain when the server moves to another version. To go back,
+set `implementation = "python"` (or remove the variable) and restart the worker; both use the same
+`data_dir`.
 
 **Following the server's version.** A worker installed from a wheel runs the server's version
 of `rcm`, as a session does. When it starts, it asks the server for its version (always afresh)
@@ -2595,6 +2622,8 @@ the same setting (and takes `--no-follow` too). Downloaded clients live in `$XDG
 `server_name` (no longer chooses the server: a paired worker uses the one that proves itself),
 `token` (or `RCM_WORKER_TOKEN`), `pool`, `lanes`, `name`,
 `accept_any` (take `any-capable` jobs, default `true`), `data_dir`, `grace_seconds`,
-`keep_workspace_on_failure`, `[host]` (the sampler) and `[[repos]]` (so the worker can fetch
+`keep_workspace_on_failure`, `implementation` (`"python"`, the default, or `"rust"`,
+experimental) and `rust_binary` (the `rcmw` path for `"rust"`), `[host]` (the sampler) and
+`[[repos]]` (so the worker can fetch
 `git_ref` jobs itself). `rcm init worker` writes one; see `examples/worker.toml` and
 [Second build machine](#second-build-machine-remote-worker).

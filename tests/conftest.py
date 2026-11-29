@@ -50,7 +50,7 @@ import shutil
 import socket
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -409,8 +409,21 @@ def outside_tmp() -> Iterator[Path]:
 
 #: 시험이 고를 워커 구현의 env. 없거나 비면 `python` — 오늘과 같다
 WORKER_IMPL_ENV = "RCM_TEST_WORKER_IMPL"
-#: 이 체크아웃이 돌릴 수 있는 구현. Rust 워커는 M5u PR4 가 더한다
-WORKER_IMPLS = ("python",)
+#: 이 체크아웃이 돌릴 수 있는 구현
+WORKER_IMPLS = ("python", "rust")
+#: 고른 구현을 `rcm worker` 에 넘기는 제품 env(`config.py` 가 읽는다). `clean_env` 가
+#: `os.environ` 을 복사하므로 선택기가 여기 넣은 값이 서버 · 워커 하위 프로세스까지 간다
+PRODUCT_IMPL_ENV = "RCM_WORKER_IMPLEMENTATION"
+PRODUCT_BINARY_ENV = "RCM_WORKER_RUST_BINARY"
+#: Rust 판에서 `test-knobs` 빌드로 도는 시험(§4.1 — 지금은 RL18 하나). 나머지는 릴리스 프로필이다
+RUST_KNOB_TESTS = frozenset(
+    {
+        "tests/test_e2e_worker_outbox_m5tb.py::"
+        "test_rl18_a_b_c_a_release_secret_never_reaches_the_server_log",
+    }
+)
+#: Rust 워커가 아직 통과하지 못하는 기존 e2e — Rust 판에서 빠진다(한 줄에 노드 하나, `#` 뒤 까닭)
+RUST_PENDING_FILE = Path(__file__).resolve().parent / "rust_pending.txt"
 
 
 def worker_impl(environ=os.environ) -> str:
@@ -419,19 +432,177 @@ def worker_impl(environ=os.environ) -> str:
     value = (environ.get(WORKER_IMPL_ENV) or "python").strip().lower()
     if value in WORKER_IMPLS:
         return value
-    if value == "rust":
-        raise pytest.UsageError(
-            f"{WORKER_IMPL_ENV}=rust needs the Rust worker, which arrives with M5u PR4 — "
-            "this checkout runs only the Python worker"
-        )
     raise pytest.UsageError(
         f"{WORKER_IMPL_ENV}={value!r}: expected one of {', '.join(WORKER_IMPLS)}"
     )
 
 
+def rust_pending(text: str | None = None) -> dict[str, str]:
+    """`rust_pending.txt` 의 (노드, 까닭). 빈 줄과 `#` 로 시작하는 줄은 건너뛴다."""
+    if text is None:
+        text = RUST_PENDING_FILE.read_text(encoding="utf-8")
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        node, _, why = line.partition("#")
+        out[node.strip()] = why.strip()
+    return out
+
+
+def rust_binary_problem(path: Path, machine: str | None = None) -> str | None:
+    """선택기가 쓸 `rcmw` 의 문제(한 줄) — 없음 · 실행 비트 없음 · 아키텍처 틀림 · 버전 다름.
+    쓸 수 있으면 None. 앞단의 `worker_launch.check_binary` 와 같은 판정이다."""
+    import platform
+
+    from remote_ci_monitor import __version__
+    from remote_ci_monitor.worker_launch import binary_archs, binary_version, normalize_arch
+
+    if not path.exists():
+        return f"{path} does not exist"
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return f"{path} is not executable"
+    here = normalize_arch(machine or platform.machine())
+    archs = binary_archs(path)
+    if here not in archs:
+        built = ", ".join(sorted(archs)) or "an unknown platform"
+        return f"{path} is built for {built}, not {here}"
+    got = binary_version(path)
+    if got != __version__:
+        return f"{path} reports version {got or '(none)'}, this checkout is {__version__}"
+    return None
+
+
+def rust_worker_binary(environ=os.environ) -> Path:
+    """Rust 판이 쓸 릴리스 바이너리. `RCM_WORKER_RUST_BINARY` 가 있으면 그 파일(매트릭스의 자식
+    pytest 는 부모가 빌드한 것을 받는다), 없으면 `cargo build --release` 의 이 프로세스 몫이다.
+    못 구하거나 쓸 수 없으면 `pytest.UsageError` — skip 이 아니라 세션 오류다(RW26 (b))."""
+    explicit = environ.get(PRODUCT_BINARY_ENV)
+    if explicit:
+        path = Path(explicit).expanduser().absolute()
+    else:
+        try:
+            import rust_tool
+        except RuntimeError as e:  # RCM_REQUIRE_RUST=1 에 cargo 없음
+            raise pytest.UsageError(f"{WORKER_IMPL_ENV}=rust: {e}") from None
+        if not rust_tool.AVAILABLE:
+            raise pytest.UsageError(
+                f"{WORKER_IMPL_ENV}=rust needs the Rust worker binary, but cargo is not on PATH"
+            )
+        try:
+            path = rust_tool.release_binary()
+        except AssertionError as e:
+            raise pytest.UsageError(f"{WORKER_IMPL_ENV}=rust: the build failed: {e}") from None
+    problem = rust_binary_problem(path)
+    if problem is not None:  # mutcheck: m5u-selector-skips-missing-binary
+        raise pytest.UsageError(f"{WORKER_IMPL_ENV}=rust: the Rust worker binary {problem}")
+    return path
+
+
+def worker_binary_for(nodeid: str, release: Path, knob: Callable[[], Path]) -> Path:
+    """시험 하나가 쓸 바이너리 — `RUST_KNOB_TESTS` 면 `test-knobs` 빌드, 아니면 릴리스(§4.1)."""
+    if nodeid.split("[", 1)[0] in RUST_KNOB_TESTS:  # mutcheck: m5u-knob-binary-everywhere
+        return knob()
+    return release
+
+
+@functools.cache
+def rust_knob_binary() -> Path:
+    """`cargo build --release --features test-knobs` 의 이 프로세스 몫(따로 둔 대상 폴더 — 릴리스
+    바이너리의 inode 를 건드리지 않는다). 처음 부른 시험이 빌드 시간을 낸다."""
+    import rust_tool
+
+    target = rust_tool.target_dir()
+    with rust_tool.build_lock():
+        rust_tool._checked(
+            (
+                "build",
+                "--release",
+                "--locked",
+                "--features",
+                "test-knobs",
+                "--target-dir",
+                str(target / "rcm-knobs"),
+            )
+        )
+        built = target / "rcm-knobs" / "release" / "rcmw"
+        mine = target / "rcm-pytest-held-knobs" / str(os.getpid())
+        mine.mkdir(parents=True, exist_ok=True)
+        held = mine / "rcmw"
+        held.unlink(missing_ok=True)
+        try:
+            os.link(built, held)
+        except OSError:
+            shutil.copy2(built, held)
+    return held
+
+
+#: 이 세션이 고른 구현 — `pytest_sessionstart` 가 정한다
+_SELECTED = ["python"]
+_IMPL_COUNTS = {"passed": 0, "pending": 0}
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_sessionstart(session):
-    worker_impl()
+    _SELECTED[0] = worker_impl()
+    if _SELECTED[0] == "rust":
+        os.environ[PRODUCT_BINARY_ENV] = str(rust_worker_binary())
+        os.environ[PRODUCT_IMPL_ENV] = "rust"
+    else:  # 개발자 셸에 남은 값이 Python 판 워커를 몰래 Rust 로 바꾸지 않게
+        os.environ.pop(PRODUCT_IMPL_ENV, None)
+        os.environ.pop(PRODUCT_BINARY_ENV, None)
+
+
+@pytest.hookimpl(specname="pytest_collection_modifyitems")
+def pytest_collection_modifyitems_rust_pending(config, items):
+    """Rust 판에서 `rust_pending.txt` 의 시험을 뺀다(deselect — skip 이 아니다)."""
+    if worker_impl() != "rust":
+        return
+    pending = rust_pending()
+    dropped = [i for i in items if i.nodeid.split("[", 1)[0] in pending]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = [i for i in items if i not in dropped]
+    _IMPL_COUNTS["pending"] = len(dropped)
+    if hasattr(config, "workerinput"):  # xdist 워커 — 컨트롤러는 모으지 않으므로 수를 실어 보낸다
+        config.workeroutput["rust_pending"] = len(dropped)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """xdist 컨트롤러 — 워커마다 같은 목록을 모았으니 빠진 수는 가장 큰 값이다."""
+    got = getattr(node, "workeroutput", {}).get("rust_pending", 0)
+    _IMPL_COUNTS["pending"] = max(_IMPL_COUNTS["pending"], got)
+
+
+@pytest.fixture(autouse=True)
+def _rust_knob_selector(request, monkeypatch):
+    """Rust 판에서 `RUST_KNOB_TESTS` 의 시험만 `test-knobs` 빌드를 쓴다(그 시험의 env 만 바꾼다)."""
+    if _SELECTED[0] == "rust" and os.environ.get(PRODUCT_BINARY_ENV):
+        release = Path(os.environ[PRODUCT_BINARY_ENV])
+        chosen = worker_binary_for(request.node.nodeid, release, rust_knob_binary)
+        if chosen != release:
+            monkeypatch.setenv(PRODUCT_BINARY_ENV, str(chosen))
+    yield
+
+
+@pytest.hookimpl(specname="pytest_runtest_logreport")
+def pytest_runtest_logreport_impl(report):
+    if report.when == "call" and report.passed:
+        _IMPL_COUNTS["passed"] += 1
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_impl(terminalreporter, exitstatus, config):
+    """Rust 판의 요약 줄 — 통과 수 · 빠진 수(`rust_pending.txt`) · 대체 수(RW26). 다른 시험이
+    자식 출력에서 읽는 「N passed」 꼴과 겹치지 않게 수를 뒤에 둔다."""
+    if _SELECTED[0] != "rust":
+        return
+    terminalreporter.write_line(
+        f"worker implementation rust: passed {_IMPL_COUNTS['passed']} · "
+        f"pending {_IMPL_COUNTS['pending']} · replaced 0"
+    )
 
 
 @pytest.fixture(scope="session", name="worker_impl")

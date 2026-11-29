@@ -284,6 +284,90 @@ class SessionProc(subprocess.Popen):
         return code
 
 
+#: 워커 구현 선택(M5u §4.1 · RW26) — 이 env 가 `rust` 면 `rcm worker` 가 `rcmw` 를 exec 한다
+WORKER_IMPL_ENV = "RCM_WORKER_IMPLEMENTATION"
+WORKER_BINARY_ENV = "RCM_WORKER_RUST_BINARY"
+
+
+def worker_executable(pid: int) -> Path | None:
+    """pid 의 실행 파일 이름(실패 문장에만 쓴다). Linux 는 `/proc/<pid>/exe`, macOS 는 `lsof -d txt`
+    의 첫 `n` 줄. macOS 의 이름은 exec 한 경로가 아니라 그 inode 를 마지막으로 찾은 링크라 지워진
+    경로일 수 있다 — 판정은 `worker_executable_id` 로 한다."""
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(os.readlink(f"/proc/{pid}/exe"))
+        except OSError:
+            return None
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+    names = [line[1:] for line in out.splitlines() if line.startswith("n")]
+    return Path(names[0]) if names else None
+
+
+def worker_executable_id(pid: int) -> tuple[int, int] | None:
+    """pid 의 실행 파일의 (장치, inode). 모르면 None — 「아직 모름」 이지 「Rust 아님」 이 아니다.
+    Linux 는 `/proc/<pid>/exe` 를 따라간 stat(링크가 지워져도 그 파일), macOS 는 `lsof -d txt
+    -FDi` 의 첫 파일(PR4 에서 잰 대로 첫 `txt` 가 실행 파일이다). 이름을 보지 않는 까닭: macOS 의
+    `n` 은 같은 inode 의 다른 하드 링크를 쓰고 지우면 없는 경로가 된다 — xdist 워커마다 같은
+    `rcmw` 를 링크로 떠 쓰므로 `-n 8` 에서 실제로 그랬다(P2-6)."""
+    if sys.platform.startswith("linux"):
+        try:
+            st = os.stat(f"/proc/{pid}/exe")
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "txt", "-FDi"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+    dev = ino = None
+    for line in out.splitlines():
+        if line.startswith("f") and (dev is not None or ino is not None):
+            break  # 둘째 파일 — 첫 파일만 본다
+        if line.startswith("D"):
+            dev = int(line[1:], 16)
+        elif line.startswith("i"):
+            ino = int(line[1:])
+    return (dev, ino) if dev is not None and ino is not None else None
+
+
+def check_real_worker(pid: int, env: dict[str, str], wait: float = 20.0) -> None:
+    """RW26 — 고른 구현이 Rust 면 워커 pid 의 실행 파일이 그 바이너리다(같은 장치 · inode). 조용히
+    Python 으로 물러나 통과하는 길을 막는다(skip 이 아니라 실패)."""
+    if env.get(WORKER_IMPL_ENV) != "rust":
+        return
+    want = env.get(WORKER_BINARY_ENV)
+    assert want, f"{WORKER_IMPL_ENV}=rust without {WORKER_BINARY_ENV}"
+    st = os.stat(want)
+    want_id = (st.st_dev, st.st_ino)
+
+    # 앞단(`rcm worker`, 파이썬)이 설정을 읽고 exec 하기까지 잠깐 걸린다. 다시 띄운 워커는 서버가
+    # 앞 프로세스의 레인을 아직 보여 주므로 등록 확인이 exec 보다 먼저 지날 수 있다 — exec 를
+    # 조건으로 기다린다(프로세스가 끝나면 거기서 멈춘다). 판정은 마지막으로 본 값 하나로 한다
+    deadline = time.monotonic() + wait
+    got = worker_executable_id(pid)
+    while got != want_id and time.monotonic() < deadline and not is_dead(pid):
+        time.sleep(POLL)
+        got = worker_executable_id(pid)
+    if got != want_id:
+        raise AssertionError(
+            f"worker pid {pid} runs {worker_executable(pid)} (device, inode {got}), "
+            f"not the Rust binary {want} {want_id}"
+        )
+
+
+def check_no_panic(env: dict[str, str], text: str) -> None:
+    """Rust 판 teardown — 워커 로그에 `panicked at` 0건(Python 쪽 `Traceback` 단언의 짝, F54)."""
+    if env.get(WORKER_IMPL_ENV) == "rust":
+        assert "panicked at" not in text, text[-4000:]
+
+
 def kill_group(pid: int) -> None:
     """잡 프로세스 그룹(없으면 프로세스만) 을 SIGKILL. 이미 없으면 조용히."""
     for kill in (os.killpg, os.kill):
@@ -468,6 +552,7 @@ class WorkerProc:
             stderr=subprocess.STDOUT,
         )
         self.wait_registered(client_token, timeout)
+        check_real_worker(self.proc.pid, self.env)
 
     def wait_registered(self, client_token: str, timeout: float) -> None:
         """`server.workers[]` 에 build-02 레인이 idle/busy 로 보일 때까지. 먼저 죽으면 로그째."""
@@ -508,9 +593,11 @@ class WorkerProc:
 
     def kill(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
+            check_real_worker(self.proc.pid, self.env)
             kill_group(self.proc.pid)
             self.proc.wait(timeout=10)
         self._close_out()
+        check_no_panic(self.env, self.log_text())
 
     def _close_out(self) -> None:
         if self._out is not None:

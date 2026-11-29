@@ -540,6 +540,12 @@ class WorkerConfig:
     path: Path | None = None
     #: 짝짓기로 받은 서버 신원 비밀(M5t-c §4.2). 파일로만 받는다(플래그 · 환경 변수 없음)
     pair_secret: str = ""
+    #: 워커 구현(M5u 결정 362, 실험). `"python"`(기본) 이나 `"rust"` — env
+    #: `RCM_WORKER_IMPLEMENTATION` 이 파일보다 먼저다(토큰과 같은 우선순위)
+    implementation: str = "python"
+    #: `implementation = "rust"` 일 때 띄울 `rcmw` 경로(env `RCM_WORKER_RUST_BINARY` 가 먼저).
+    #: PATH 는 보지 않는다 — 서비스 PATH 에 따라 다른 파일이 뜨는 길을 막는다(§4.3)
+    rust_binary: str = ""
 
     @property
     def wants_discovery(self) -> bool:
@@ -1793,7 +1799,11 @@ _WORKER_KEYS = {
     "server_name",
     "accept_any",
     "pair_secret",
+    "implementation",
+    "rust_binary",
 }
+#: 워커 구현의 값(M5u 결정 362)
+WORKER_IMPLEMENTATIONS = ("python", "rust")
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 
 
@@ -2048,6 +2058,14 @@ def load_worker_config(
         cfg.path = found
     if env.get("RCM_WORKER_TOKEN"):
         cfg.token = env["RCM_WORKER_TOKEN"]
+    # 구현과 바이너리도 토큰 곁에서 env 가 파일을 이긴다(M5u §4.3) — 관문(`cli._worker_config`)이
+    # 보는 자리에서는 구현이 이미 정해져 있다(F64)
+    if env.get("RCM_WORKER_IMPLEMENTATION"):
+        cfg.implementation = env["RCM_WORKER_IMPLEMENTATION"]
+    if env.get("RCM_WORKER_RUST_BINARY"):
+        cfg.rust_binary = env["RCM_WORKER_RUST_BINARY"]
+    if cfg.implementation not in WORKER_IMPLEMENTATIONS:
+        raise ConfigError('worker implementation must be "python" or "rust"')
     for key, value in (overrides or {}).items():
         if value is None:
             continue
