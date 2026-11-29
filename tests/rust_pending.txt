@@ -11,5 +11,3 @@ tests/test_e2e_worker_m5q.py::test_followed_child_restarts_through_the_installed
 tests/test_e2e_worker_m5q.py::test_broken_cache_is_not_entered_again  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_drain_restarts_in_the_same_process_without_losing_the_job  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_worker_follows_the_server_back_down  # PR6:rust_replaced
-tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[artifacts]  # PR5:artifacts
-tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[git_ref]  # PR5:git_ref
