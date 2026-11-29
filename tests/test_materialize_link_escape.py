@@ -110,3 +110,51 @@ def test_hl3_links_whose_short_form_stays_inside_still_extract(tmp_path):
     for name in ("h1", "h2", "s1", "d1/s2"):
         assert (dest / name).read_bytes() == b"inside\n", name
     assert (dest / "x").stat().st_nlink == 3
+
+
+def _archive(path: Path, members: list[tuple[str, bytes, str]], mode: str = "w:gz") -> None:
+    """`(이름, 종류, 링크 대상 또는 내용)` 목록으로 아카이브를 만든다."""
+    with tarfile.open(path, mode) as tf:
+        for name, kind, value in members:
+            if kind == tarfile.DIRTYPE:
+                _dir(tf, name)
+            elif kind == tarfile.REGTYPE:
+                _file(tf, name, value.encode())
+            else:
+                _link(tf, name, kind, value)
+
+
+#: 대상이 앞 멤버에도 디스크에도 없는 하드 링크 — `tarfile` 은 판을 가리지 않고
+#: 맨 `KeyError` 를 낸다.
+MISSING_TARGET = {
+    "missing": [("h", tarfile.LNKTYPE, "missing")],
+    "later_member": [("h", tarfile.LNKTYPE, "x"), ("x", tarfile.REGTYPE, "x")],
+}
+
+
+@pytest.mark.parametrize("members", MISSING_TARGET.values(), ids=MISSING_TARGET.keys())
+def test_hl4_a_hard_link_without_its_target_is_rejected_like_any_other_archive(tmp_path, members):
+    # HL4: 맨 KeyError 가 아니라 snapshot_rejected · unreadable · 멤버 이름이고,
+    # 워크스페이스는 지운다
+    dest = tmp_path / "w" / "dest"
+    tar_path = tmp_path / "t.tar.gz"
+    _archive(tar_path, members)
+    with pytest.raises(Exception) as e:
+        extract_tree(tar_path, dest)
+    assert isinstance(e.value, MaterializeError), repr(e.value)
+    assert e.value.code == "snapshot_rejected"
+    assert e.value.args_public == {"kind": "unreadable", "member": "h"}
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("members", MISSING_TARGET.values(), ids=MISSING_TARGET.keys())
+def test_hl5_the_artifact_bundle_reports_a_missing_link_target_as_a_tar_error(tmp_path, members):
+    # HL5: `rcm artifacts --fetch` 는 TarError 를 받아 «download failed» 로 닫는다 — KeyError 는
+    # 그 그물을 지나 명령 밖으로 샌다
+    dest = tmp_path / "staging"
+    dest.mkdir()
+    bundle = tmp_path / "bundle.tar"
+    _archive(bundle, members, mode="w")
+    with pytest.raises(Exception) as e:
+        cli._extract_bundle(bundle, dest)
+    assert isinstance(e.value, tarfile.TarError), repr(e.value)

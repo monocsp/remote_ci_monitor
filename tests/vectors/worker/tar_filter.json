@@ -210,6 +210,23 @@
    }
   },
   {
+   "id": "hardlink_missing_target",
+   "input": {
+    "members": [
+     {
+      "name": "h",
+      "type": "hardlink",
+      "link": "missing"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "unreadable",
+    "member": "h"
+   }
+  },
+  {
    "id": "fifo",
    "input": {
     "members": [
