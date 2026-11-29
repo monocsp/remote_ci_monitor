@@ -5212,4 +5212,49 @@ mod tests {
         assert_ne!(plain.state, collect::DROPPED, "{plain:?}");
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    /// 폴더나 파일의 mtime 을 epoch 초로 맞춘다
+    fn set_mtime(path: &Path, epoch: f64) {
+        let t = UNIX_EPOCH + Duration::from_secs_f64(epoch);
+        std::fs::File::open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn p6_g4_the_start_sweep_ages_entries_by_the_injected_clock() {
+        // P6-1 G4 — 시작 청소(Python `_sweep_workspaces`)는 주입 시계로 7일을 잰다. 바로 다음의
+        // `sweep_sessions` 와 같은 시계다. 7일이 지난 워크스페이스 · 잡 폴더 · 묶음 스풀은 지우고, 덜 된
+        // 것은 둔다. Python 의 `shutil.rmtree` 는 폴더가 아닌 것(파일 · 링크)에서 실패하고 넘어간다 —
+        // 오래된 파일과 링크는 남는다. 진짜 시계로 재면 두 시각이 모두 오래돼 둘 다 지워진다
+        let t0 = 1_000_000_000.0;
+        let day = 86_400.0;
+        let data = tmp("g4-sweep");
+        let (clock, _hand) = hand_clock(t0 + 7.0 * day + 3600.0);
+        let (w, _logs) = worker_with_clock("http://127.0.0.1:9", &data, clock);
+        let mut old = Vec::new();
+        let mut kept = Vec::new();
+        for base in ["workspaces", "jobs", "artifacts"] {
+            let stale = data.join(base).join("1");
+            let fresh = data.join(base).join("2");
+            for (dir, at) in [(&stale, t0), (&fresh, t0 + 6.0 * day)] {
+                std::fs::create_dir_all(dir.join("sub")).unwrap();
+                std::fs::write(dir.join("sub/f"), b"x").unwrap();
+                set_mtime(dir, at);
+            }
+            let file = data.join(base).join("stray");
+            std::fs::write(&file, b"x").unwrap();
+            set_mtime(&file, t0);
+            let link = data.join(base).join("link");
+            std::os::unix::fs::symlink(&stale, &link).unwrap();
+            old.push(stale);
+            kept.extend([fresh, file, link]);
+        }
+        w.sweep_workspaces();
+        for p in &old {
+            assert!(!p.exists(), "{} is older than 7 days by the worker clock and stayed", p.display());
+        }
+        for p in &kept {
+            assert!(p.symlink_metadata().is_ok(), "{} was swept", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
