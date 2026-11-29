@@ -698,6 +698,8 @@ def _files(paths: list[str], skip: list[str]) -> list[Path]:
     out: list[Path] = []
     for p in paths:
         root = Path(p)
+        if not root.exists():
+            continue
         cands = [root] if root.is_file() else sorted(x for x in root.rglob("*") if x.is_file())
         for x in cands:
             if x.is_symlink():
@@ -708,25 +710,45 @@ def _files(paths: list[str], skip: list[str]) -> list[Path]:
     return out
 
 
+def _read_all(files: list[Path], found: dict[str, list[bytes]]) -> tuple[dict[str, int], dict]:
+    """파일을 하나씩 읽어 센다 → (종류마다 합, 합계). 못 읽은 파일도 센다 — 못 본 것은 깨끗함이 아니다."""
+    by_kind = {k: 0 for k in found}
+    tot = {"files": len(files), "read": 0, "bytes": 0, "hits": 0, "unreadable": 0, "seen": set()}
+    for f in files:
+        try:
+            data = f.read_bytes()
+        except OSError:
+            tot["unreadable"] += 1
+            print(f"unreadable\t{f}")
+            continue
+        tot["read"] += 1
+        tot["seen"].add(f)
+        print(f"scanned\t{f}\t{len(data)}")
+        tot["bytes"] += len(data)
+        hits = {k: n for k, n in count_hits(data, found).items() if n}
+        for k, n in hits.items():
+            by_kind[k] += n
+        if hits:
+            tot["hits"] += sum(hits.values())
+            print(f"hit\t{f}\t" + ",".join(f"{k}={n}" for k, n in sorted(hits.items())))
+    return by_kind, tot
+
+
 def cmd_scan(*argv: str) -> int:
-    """scan --toml F --screen F [--tok F]… [--skip P]… [--control] -- PATH…
-    파일마다 맞은 종류를 `hit<TAB>경로<TAB>종류=수,…` 로, 끝에 합계를 찍는다. --control 은 파일 대신
-    찾을 값을 모두 담은 메모리 덩이를 세어, 이 찾기 함수가 종류마다 찾는지를 본다."""
+    """scan --toml F --screen F [--tok F]… [--skip P]… [--must F]… [--control-file F] -- PATH…
+    파일마다 맞은 종류를 `hit<TAB>경로<TAB>종류=수,…` 로, 끝에 합계 한 줄을 찍는다:
+    `files= read= bytes= hits= unreadable= missing_roots= must_missing=`. 없는 뿌리 · 못 읽은 파일 ·
+    읽지 못한 --must 파일은 그 줄에 세어 「아무것도 못 본 깨끗함」을 가린다.
+    --control-file 은 찾을 값을 모두 담은 덩이를 그 파일(0600)에 쓰고, 같은 읽기 길로 읽어 종류마다
+    찾는지 본 뒤 지운다(파일을 읽는 길까지 대조한다)."""
     args = list(argv)
     paths = args[args.index("--") + 1 :] if "--" in args else []
     opts = args[: args.index("--")] if "--" in args else args
-    toml_path = screen = ""
+    toml_path = screen = control = ""
     toks: list[str] = []
     skip: list[str] = []
-    control = False
-    i = 0
-    while i < len(opts):
-        o = opts[i]
-        if o == "--control":
-            control = True
-            i += 1
-            continue
-        v = opts[i + 1]
+    must: list[str] = []
+    for o, v in zip(opts[::2], opts[1::2], strict=False):
         if o == "--toml":
             toml_path = v
         elif o == "--screen":
@@ -735,34 +757,36 @@ def cmd_scan(*argv: str) -> int:
             toks.append(v)
         elif o == "--skip":
             skip.append(v)
-        i += 2
+        elif o == "--must":
+            must.append(v)
+        elif o == "--control-file":
+            control = v
     found = needles(toml_path, screen, toks)
     kinds = sorted(found)
     missing = [k for k in ("code", "token", "pair_secret") if k not in found]
     print("kinds=" + ",".join(kinds))
     print("missing=" + (",".join(missing) or "-"))
     if control:
+        cf = Path(control)
         blob = b"\n".join(b"x " + f + b" y" for forms in found.values() for f in forms)
-        hits = count_hits(blob, found)
-        print("control_found=" + ",".join(sorted(k for k, n in hits.items() if n > 0)))
-        print("control_missed=" + (",".join(sorted(k for k in found if not hits.get(k))) or "-"))
-        return 0
-    files = _files(paths, skip)
-    total = 0
-    nbytes = 0
-    for f in files:
+        write_private(cf, blob)
         try:
-            data = f.read_bytes()
-        except OSError:
-            print(f"unreadable\t{f}")
-            continue
-        print(f"scanned\t{f}\t{len(data)}")
-        nbytes += len(data)
-        hits = {k: n for k, n in count_hits(data, found).items() if n}
-        if hits:
-            total += sum(hits.values())
-            print(f"hit\t{f}\t" + ",".join(f"{k}={n}" for k, n in sorted(hits.items())))
-    print(f"files={len(files)} bytes={nbytes} hits={total}")
+            by_kind, _ = _read_all(_files([control], []), found)
+        finally:
+            cf.unlink(missing_ok=True)
+        print("control_found=" + ",".join(sorted(k for k, n in by_kind.items() if n > 0)))
+        print("control_missed=" + (",".join(sorted(k for k in found if not by_kind.get(k))) or "-"))
+        return 0
+    lost = [p for p in paths if not Path(p).exists()]
+    for p in lost:
+        print(f"missing_root\t{p}")
+    _, tot = _read_all(_files(paths, skip), found)
+    unseen = [m for m in must if Path(m) not in tot["seen"]]
+    print(
+        f"files={tot['files']} read={tot['read']} bytes={tot['bytes']} hits={tot['hits']} "
+        f"unreadable={tot['unreadable']} missing_roots={len(lost)} "
+        f"must_missing={','.join(Path(m).name for m in unseen) or '-'}"
+    )
     return 0
 
 
@@ -1715,20 +1739,51 @@ step_revoke() {
 }
 
 # 비밀 찾기 한 번 — 결과 글을 stdout 에. 일부러 비밀을 담는 파일(워커 설정 · rcm pair 화면 ·
-# 토큰 파일 · Chrome 프로필)만 뺀다. WCONF · RUN · OUT · ATOK · CTOK 를 읽는다
+# 토큰 파일 · Chrome 프로필)만 뺀다. WCONF · RUN · OUT · ATOK · CTOK 를 읽는다. SCAN_MUST(한 줄에
+# 경로 하나)의 파일은 꼭 읽어야 한다 — 못 읽으면 합계 줄의 must_missing 에 이름이 남는다
 secret_scan() { # secret_scan <root…>
+  local -a must=()
+  local m
+  while IFS= read -r m; do
+    [ -n "$m" ] && must+=(--must "$m")
+  done <<EOF
+${SCAN_MUST:-}
+EOF
   h scan --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" \
     --skip "$WCONF" --skip "$RUN/pair.screen" --skip "$RUN/tok" --skip "$RUN/web/chrome" \
-    --skip "$OUT/summary.txt" -- "$@"
+    --skip "$OUT/summary.txt" ${must[@]+"${must[@]}"} -- "$@"
 }
 
-# 비밀 찾기 결과 → bad · unk. 맞은 것이 있으면 FAIL
+# 꼭 읽어야 할 파일 — 이 실행에서 생긴 것만(앞 단계가 막히면 뒤 단계의 파일은 없다)
+scan_must() {
+  printf '%s\n' "$OUT/timeline.txt" "$OUT/server.log" "$RUN/relay/index.tsv" \
+    "$RUN/relay/pair-capture.bin" "$SRV/rcm.sqlite3"
+  [ -z "$W_PID" ] || printf '%s\n' "$OUT/worker.log"
+  [ -z "$I_PID" ] || printf '%s\n' "$RUN/imp/index.tsv" "$RUN/imp/capture.bin"
+}
+
+# 비밀 찾기 결과 → bad · unk. 맞은 것이 있으면 FAIL. 합계가 없거나, 없는 뿌리 · 못 읽은 파일 ·
+# 읽지 못한 필수 파일이 있거나, 읽은 파일이 0 이면 모른다 — 아무것도 못 본 찾기는 깨끗함이 아니다
 scan_verdict() { # scan_verdict <secret_scan 의 글>
-  local got=$1 tot hits
+  local got=$1 tot hits n
   tot=$(printf '%s\n' "$got" | grep '^files=' | tail -1 || true)
   hits=$(kv hits "$tot")
-  [ -n "$hits" ] || unk "the scan printed no total"
-  [ "${hits:-1}" = 0 ] || bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | head -3 | tr '\n' ' ')"
+  case "$hits" in
+    "" | *[!0-9]*)
+      unk "the scan printed no total"
+      return 0
+      ;;
+    0) ;;
+    *) bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | head -3 | tr '\n' ' ')" ;;
+  esac
+  n=$(kv missing_roots "$tot")
+  [ "$n" = 0 ] || unk "${n:-?} scan root(s) do not exist: $(printf '%s\n' "$got" | grep '^missing_root' | cut -f2 | head -3 | tr '\n' ' ')"
+  n=$(kv unreadable "$tot")
+  [ "$n" = 0 ] || unk "${n:-?} file(s) could not be read: $(printf '%s\n' "$got" | grep '^unreadable' | cut -f2 | head -3 | tr '\n' ' ')"
+  n=$(kv must_missing "$tot")
+  [ "$n" = - ] || unk "required file(s) not read: ${n:-?}"
+  n=$(kv read "$tot")
+  [ "${n:-0}" -gt 0 ] 2>/dev/null || unk "the scan read no file"
 }
 
 # 마지막으로 out/ 에 쓴 뒤의 검사 — 0 깨끗, 1 맞음, 3 모름. out/ 에는 아무것도 쓰지 않는다
@@ -1743,16 +1798,16 @@ step_scan() {
   printf '%s\n' "$relay" >"$OUT/relay-requests.txt"
   [ "$(kv exchange "$relay")" -ge 1 ] 2>/dev/null || unk "the relay saw no POST /pair/exchange — no exchange request was captured"
   [ "$(kv captured "$relay")" -ge 1 ] 2>/dev/null || unk "the exchange capture is empty"
-  ctl=$(h scan --control --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" -- 2>&1)
+  ctl=$(h scan --control-file "$RUN/scan-control.bin" --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" -- 2>&1)
   miss=$(printf '%s\n' "$ctl" | sed -n 's/^missing=//p')
   [ "$miss" = - ] || unk "the scan has no needle for: $miss"
   [ "$(printf '%s\n' "$ctl" | sed -n 's/^control_missed=//p')" = - ] ||
     unk "the scan did not find its own planted control for: $(printf '%s\n' "$ctl" | sed -n 's/^control_missed=//p')"
   h redact "$RUN/pair.screen" "$OUT/pair.screen.txt"
-  got=$(secret_scan "$OUT" "$RUN" "$SRV" "$WH" "$CH" "$B/home" 2>&1 | sed "s|$B|<base>|g")
+  got=$(SCAN_MUST=$(scan_must) && secret_scan "$OUT" "$RUN" "$SRV" "$WH" "$CH" "$B/home" 2>&1 | sed "s|$B|<base>|g")
   printf '%s\n' "$got" >"$RUN/secret-scan.txt"
   scan_verdict "$got"
-  judge PI31-g "exchange captured ($(kv exchange "$relay") POST /pair/exchange) · $(printf '%s\n' "$got" | sed -n 's/^files=\([0-9]*\) .*/\1/p' | tail -1) file(s) scanned for code, token, pair_secret and the test tokens: 0 hits · the planted control was found"
+  judge PI31-g "exchange captured ($(kv exchange "$relay") POST /pair/exchange) · $(kv read "$(printf '%s\n' "$got" | grep '^files=' | tail -1)") file(s) read for code, token, pair_secret and the test tokens: 0 hits, 0 unreadable, every required file read · skipped by design: worker.toml, the pair screen, the token files, the Chrome profile · the control written to a file was found"
   cp "$RUN/secret-scan.txt" "$OUT/secret-scan.txt"
 }
 
@@ -1814,9 +1869,9 @@ self_test() {
   esac
   got=$(h scan --toml "$s/worker.toml" --screen "$s/screen" --tok "$s/tok" -- "$s/clean.log")
   case "$got" in *"hits=0"*) verdict SELF-clean PASS "a clean file has 0 hits" ;; *) verdict SELF-clean FAIL "a clean file: $got" ;; esac
-  got=$(h scan --control --toml "$s/worker.toml" --screen "$s/screen" --tok "$s/tok" --)
+  got=$(h scan --control-file "$s/control.bin" --toml "$s/worker.toml" --screen "$s/screen" --tok "$s/tok" --)
   v=$(printf '%s\n' "$got" | sed -n 's/^control_missed=//p')
-  if [ "$v" = - ]; then verdict SELF-control PASS "the in-memory control finds every kind"; else verdict SELF-control FAIL "the control missed: $v"; fi
+  if [ "$v" = - ]; then verdict SELF-control PASS "the control written to a file and read back the same way finds every kind"; else verdict SELF-control FAIL "the control missed: $v"; fi
 
   # 아무것도 못 본 찾기는 깨끗함이 아니다: 없는 뿌리 · 못 읽는 파일 · 꼭 봐야 할 파일이 빠짐
   printf 'x\n' >"$s/locked.log"
@@ -1829,6 +1884,10 @@ self_test() {
   v=PASS
   [ -n "$UNK" ] && v=UNKNOWN
   [ -n "$BAD" ] && v=FAIL
+  # 셋 다 따로 잡아야 한다(하나만 잡고 나머지를 놓치는 판정을 막는다)
+  case "$UNK" in *"do not exist"*) ;; *) v="$v without the missing root" ;; esac
+  case "$UNK" in *"could not be read"*) ;; *) v="$v without the unreadable file" ;; esac
+  case "$UNK" in *"required file"*) ;; *) v="$v without the required file" ;; esac
   BAD="" UNK=""
   if [ "$v" = UNKNOWN ]; then
     verdict SELF-blind PASS "a scan with a missing root, an unreadable file and a required file it never read is UNKNOWN"
