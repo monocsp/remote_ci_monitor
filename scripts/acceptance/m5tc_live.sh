@@ -960,9 +960,11 @@ def cmd_doctor(jsonfile: str, j2: str) -> int:
         return 0
     pairing = doc.get("pairing") or {}
     problems = [p for p in doc.get("problems") or [] if isinstance(p, str)]
+    # 빈 문장으로는 찾지 않는다 — 모른다
+    found = int(j2 in problems) if j2 else "unknown"
     print(
         f"json=ok exit={doc.get('exit')} identity={pairing.get('server_identity')} "
-        f"reason={pairing.get('reason')} j2_problem={int(j2 in problems)} problems={len(problems)}"
+        f"reason={pairing.get('reason')} j2_problem={found} problems={len(problems)}"
     )
     return 0
 
@@ -1275,8 +1277,10 @@ wait_http() { # wait_http <url> <seconds>
 }
 
 # 파일의 <offset> 바이트 뒤에 고정 문자열이 나올 때까지(초)
+# 빈 글은 아무 줄에나 맞으므로 기다리지 않고 실패한다
 wait_text() { # wait_text <file> <offset> <text> <seconds>
   local i
+  [ -n "$3" ] || return 1
   for i in $(seq 1 $(($4 * 5))); do
     if tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then return 0; fi
     sleep 0.2
@@ -1286,11 +1290,11 @@ wait_text() { # wait_text <file> <offset> <text> <seconds>
 
 # 판정 문장이 비었으면 그 단계는 모른다 — 생산자(h sentence)가 깨졌다
 need_text() { # need_text <무엇> <글>
-  :
+  [ -n "${2:-}" ] || unk "the harness could not build $1 (h sentence printed nothing)"
 }
 
-has_after() { # has_after <file> <offset> <text> → 1 · 0
-  if tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then echo 1; else echo 0; fi
+has_after() { # has_after <file> <offset> <text> → 1 · 0 (빈 글은 0)
+  if [ -n "$3" ] && tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then echo 1; else echo 0; fi
 }
 
 size_of() { wc -c <"$1" 2>/dev/null | tr -d ' ' || echo 0; }
@@ -1579,6 +1583,13 @@ step_impostor() {
   j2=$(h sentence j2 "$RURL")
   j4=$(h sentence j4 "$RURL")
   dj2=$(h sentence j2doctor "$RURL")
+  need_text "the J2 sentence" "$j2"
+  need_text "the J4 sentence" "$j4"
+  need_text "the doctor J2 sentence" "$dj2"
+  if [ -n "$UNK" ]; then
+    judge PI32-a ""
+    return 1
+  fi
   log "PI32: impostor on $IHOST:$IP (its own pair.key)"
   if ! impostor_start "$IHOST" "$IP"; then
     bad "the impostor did not start (out/impostor.log)"
@@ -1653,12 +1664,13 @@ step_impostor() {
 step_back() {
   local off again ready jid facts w
   again=$(h sentence again "$RURL")
+  need_text "the 'verified again' sentence" "$again"
   off=$(size_of "$OUT/worker.log")
   log "PI32: impostor down, $RURL leads to the coordinator again"
   : >"$RUN/imp/quit"
   stop_proc "$I_PID"
   relay_set open "127.0.0.1:$P" || bad "the relay did not open to the coordinator"
-  if ! wait_text "$OUT/worker.log" "$off" "$again" 120; then
+  if [ -n "$again" ] && ! wait_text "$OUT/worker.log" "$off" "$again" 120; then
     bad "no '$again' within 120 s"
   fi
   alive "$W_PID" || bad "the worker process is not the one started before the impostor"
@@ -1716,6 +1728,7 @@ step_back() {
 step_revoke() {
   local off j6 rc code facts
   j6=$(h sentence j6 "$RURL")
+  need_text "the J6 sentence" "$j6"
   off=$(size_of "$OUT/worker.log")
   log "PI31: rcm token revoke $WNAME"
   rc=0
@@ -1728,7 +1741,7 @@ step_revoke() {
   else
     bad "the worker still runs 90 s after the revoke"
   fi
-  [ "$(has_after "$OUT/worker.log" "$off" "$j6")" = 1 ] || bad "the worker log has no J6 sentence"
+  [ -z "$j6" ] || [ "$(has_after "$OUT/worker.log" "$off" "$j6")" = 1 ] || bad "the worker log has no J6 sentence"
   facts=$(HOME="$WH" h pairstate "$WCONF")
   printf '%s\n' "$facts" >"$OUT/pair-state-revoked.txt"
   case "$(kv last_terminal "$facts") $(kv exited_reason "$facts")" in
