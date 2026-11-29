@@ -45,6 +45,7 @@ from request_recorder import RequestRecorder
 from tcp_relay import TcpRelay
 from test_e2e_worker import (
     PID_LINE,
+    RCM,
     TERMINAL,
     WORKER_BINARY_ENV,
     WORKER_IMPL_ENV,
@@ -677,6 +678,27 @@ def test_rw23_a_second_signal_exits_one_at_once_and_ps_shows_a_worker(tmp_path, 
         assert "signal 15 again: exiting now" in w.log_text(), w.log_text()
     finally:
         c.teardown()
+
+
+@pytest.mark.slow
+def test_rw23_the_pid_the_service_started_is_the_rust_worker_after_the_exec(cross):
+    """RW23 — 서비스가 보는 PID 가 `rcm worker` 실행 전후로 같다. 이 시험이 띄운 것은 Python 앞단
+    (`python -m remote_ci_monitor.cli worker …`)이고, 등록 뒤 그 pid 의 실행 파일은 `rcmw` 다(exec —
+    자식으로 띄우지 않았다). 부모는 띄운 쪽 그대로이고 그 pid 아래 자식 프로세스는 없으며, `pgrep -f
+    "worker --server …"` 가 그 pid 하나를 찾는다. 서비스가 보낸 SIGTERM 은 그 pid 가 받아 종료 0."""
+    cross.server.start()
+    w = cross.spawn_impl("rust")
+    assert w.proc is not None
+    pid = w.proc.pid
+    assert w.argv[: len(RCM)] == RCM and w.argv[len(RCM)] == "worker", w.argv
+    check_real_worker(pid, w.env, wait=0)  # 등록을 본 뒤다 — exec 는 이미 끝났다
+    ps = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    assert int(ps.stdout.strip()) == os.getpid(), ps.stdout
+    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    assert kids == [], f"the front started {kids} instead of exec-ing"
+    assert pgrep_workers(cross.server.port) == [str(pid)]
+    w.signal(signal.SIGTERM)
+    assert w.wait_exit(30) == 0, w.log_text()
 
 
 @pytest.mark.slow

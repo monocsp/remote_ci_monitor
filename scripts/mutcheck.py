@@ -13602,6 +13602,18 @@ MUTANTS = (
             "[py-rust]",
         ),
     ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(RW23) — 토큰 없는 Rust 설정이 사용법 줄을 지나 바이너리 검사로
+        # 간다: Python 과 다른 문장(`rust_binary … does not exist`)이 나온다
+        name="m5u-rust-skips-the-token-usage",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not cfg.token:\n",
+        new='    if not cfg.token and getattr(cfg, "implementation", "python") != "rust":\n',
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_no_token_or_no_config_says_the_same_usage_line_as_python[no_token]",
+        ),
+    ),
 )
 
 

@@ -424,6 +424,59 @@ def test_rw23_a_bad_binary_stops_before_start_and_never_falls_back_to_python(
     assert python_worker == []
 
 
+@pytest.mark.parametrize("argv", [["--version"], ["worker", "--help"]], ids=["version", "help"])
+def test_rw23_version_and_worker_help_work_without_the_binary(monkeypatch, tmp_path, flow, argv):
+    # RW23 — `rcm --version` · `rcm worker --help` 는 바이너리가 없어도 뜬다. env 와 기본 자리의
+    # worker.toml 이 둘 다 Rust 와 없는 바이너리를 가리켜도 같다
+    missing = tmp_path / "nope" / "rcmw"
+    monkeypatch.setenv("RCM_WORKER_IMPLEMENTATION", "rust")
+    monkeypatch.setenv("RCM_WORKER_RUST_BINARY", str(missing))
+    default = tmp_path / "xdg" / "rcm" / "worker.toml"
+    default.parent.mkdir(parents=True)
+    default.write_text(f'implementation = "rust"\nrust_binary = "{missing}"\n')
+    fake = FakeExec()
+    with pytest.raises(SystemExit) as done:
+        run_main(monkeypatch, argv, fake)
+    out = _CAPTURED["capsys"].readouterr()  # type: ignore[union-attr]
+    assert done.value.code == 0, out.err
+    assert (__version__ in out.out) if argv == ["--version"] else ("usage:" in out.out), out
+    assert fake.calls == []
+
+
+def _usage_of(monkeypatch, argv: list[str]) -> tuple[int, str, list]:
+    fake = FakeExec()
+    code = run_main(monkeypatch, argv, fake)
+    return code, capsys_text(monkeypatch), fake.calls
+
+
+@pytest.mark.parametrize("case", ["no_token", "no_config"])
+def test_rw23_no_token_or_no_config_says_the_same_usage_line_as_python(
+    monkeypatch, tmp_path, flow, listener, python_worker, case
+):
+    # RW23 — 설정 파일이 없거나 토큰이 없을 때 Rust 설정도 Python 과 같은 사용법 문장 · 종료 2 다.
+    # 바이너리를 찾기 전에 멈춘다(없는 바이너리여도 그 줄이 아니다). 서버로 간 연결 0
+    missing = tmp_path / "nope" / "rcmw"
+    seen = {}
+    for impl in ("python", "rust"):
+        if case == "no_token":
+            body = f'implementation = "{impl}"\nrust_binary = "{missing}"\n'
+            path = write_toml(tmp_path, body + f'server = "{listener.url}"\n')
+        else:
+            path = tmp_path / "absent" / "worker.toml"
+            monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-rw23")
+            monkeypatch.setenv("RCM_WORKER_IMPLEMENTATION", impl)
+            monkeypatch.setenv("RCM_WORKER_RUST_BINARY", str(missing))
+        seen[impl] = _usage_of(monkeypatch, ["worker", "--config", str(path)])
+    assert seen["rust"] == seen["python"]
+    code, err, calls = seen["rust"]
+    assert code == 2 and calls == [], seen
+    want = "no worker token: set RCM_WORKER_TOKEN" if case == "no_token" else str(path)
+    assert want in err, err
+    assert "rust_binary" not in err, err
+    assert listener.connections == 0
+    assert python_worker == []
+
+
 def test_rw23_env_beats_the_file_for_both_keys(monkeypatch, tmp_path):
     # RW23 · §4.3 — env 가 파일보다 먼저(토큰과 같은 우선순위)
     cfg_path = write_toml(
