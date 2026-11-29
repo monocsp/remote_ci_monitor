@@ -718,6 +718,14 @@ def test_p6_g1_the_rust_collector_walks_names_that_are_not_utf8(request):
 
 
 @pytest.mark.slow
+def test_p6_g3_a_refused_bundle_put_finishes_with_upload_failed(request):
+    """P6-1 G3 · RW18 (c) — cargo `collect::tests::p6_g3_`: 산출물 PUT 이 409 `job_closed` 면 묶음은
+    `skipped`, 그 밖의 4xx 면 `failed` 이고 다시 올리지 않는다. 둘 다 finish 는 그 뒤에 한 번 가고
+    처분은 `failed` + `upload_failed` 다(Python `_JobSender._refused` 의 짝)."""
+    ran(request, "collect::tests::p6_g3_", 1)
+
+
+@pytest.mark.slow
 def test_rw18_the_artifact_collector_is_pythons(request):
     """RW18 (a)(b)(c) · RW12 (b) — 묶음 바이트가 Python `tarfile` GNU 꼴과 같고(벡터 `bundle`),
     글롭 · 충돌 · 경로 규칙이 같다, 링크 · 하드 링크 · `.git` 은 모으지 않고 센다, 상한 · 예산 ·

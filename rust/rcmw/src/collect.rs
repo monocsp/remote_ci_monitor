@@ -1471,6 +1471,48 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn p6_g3_a_put_refused_with_4xx_drops_the_bundle_and_the_finish_says_upload_failed() {
+        // P6-1 G3 · RW18 (c) — 산출물 PUT 의 4xx 갈래(Python `_JobSender._refused` 의 짝). 409
+        // `job_closed` 는 묶음을 `skipped` 로 두고 그 잡이 닫혔다고 알린다. 그 밖의 4xx 는 `failed` 다.
+        // 둘 다 PUT 은 한 번이고 다시 올리지 않으며, finish 는 그 뒤에 한 번 가고 처분은 `failed` +
+        // `upload_failed` 다(올리지 못한 묶음을 `ready` 로 위장하지 않는다)
+        let cases: [(u16, &str, &str, Option<&str>); 3] = [
+            (409, r#"{"error": "job is closed", "code": "job_closed", "state": "cancelled"}"#, "skipped", Some("#7 artifacts: server says job is closed")),
+            (400, r#"{"error": "bundle too large"}"#, "failed", None),
+            (413, r#"{"error": "payload too large"}"#, "failed", None),
+        ];
+        for (status, body, left, said) in cases {
+            let srv = start(move |req, _| Some(if req.request_line().starts_with("PUT ") { answer(status, body) } else { answer(200, "{}") }));
+            let d = tmp("g3");
+            let path = d.join(BUNDLE_NAME);
+            std::fs::write(&path, b"tar").unwrap();
+            let (p, s) = queued(&srv.url(), JobOutbox::new(None), &path, None);
+            assert_eq!(drive(&s, 10), vec![Step::Artifacts, Step::Finish], "{status}");
+            assert_eq!(lines(&srv), vec!["PUT /worker/jobs/7/artifacts".to_string(), "POST /worker/jobs/7/finish".into()], "{status}");
+            assert_eq!(bundle_key(&s, "state"), Value::Str(left.into()), "{status}");
+            assert_eq!(
+                crate::client::dumps(&sent_artifacts(&srv)),
+                r#"{"state": "failed", "bundle_sha256": null, "file_count": 1, "total_bytes": 6, "skipped_count": 0, "reason_code": "upload_failed", "reason_args": null}"#,
+                "{status}"
+            );
+            assert!(s.ob.state().done, "{status}");
+            let logs = lock(&p.logs).clone();
+            let closed = lock(&p.closed).clone();
+            match said {
+                Some(line) => {
+                    assert!(logs.iter().any(|l| l == line), "{status}: {logs:?}");
+                    assert_eq!(closed, vec![(7, Some("cancelled".to_string()))], "{status}");
+                }
+                None => {
+                    assert!(logs.iter().any(|l| l.starts_with("#7 artifacts: ") && l.ends_with(" — dropped")), "{status}: {logs:?}");
+                    assert!(closed.is_empty(), "{status}: {closed:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
     /// 벡터 `dispositions` 의 `files` 대로 워크스페이스를 만든다(파일 · 심볼릭 링크 · 하드 링크)
     fn build_workspace(ws: &Path, files: &Value) {
         let Value::Array(items) = files else { return };
