@@ -125,7 +125,7 @@ def test_pi29_configuration_explains_pair_key_with_the_words_the_server_prints()
 
 
 def test_pi29_changelog_announces_v27_and_the_pairing_routes():
-    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = _m5tc_section()
     body = flat(unreleased)
     assert "**Database v27 and the server's identity key.**" in body
     assert "**The server side of pairing.**" in body
@@ -255,7 +255,7 @@ def test_pi16_b_configuration_says_which_commands_send_the_pool_query():
 
 
 def test_pi14_changelog_announces_the_pool_filter_and_the_proof():
-    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = _m5tc_section()
     body = flat(unreleased)
     heading = "**A worker token reads only its own pool's presets.**"
     assert heading in body
@@ -321,7 +321,7 @@ def test_pi24_configuration_explains_the_check_with_the_words_the_machine_prints
 
 
 def test_pi24_changelog_announces_the_check_and_links_pr3():
-    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = _m5tc_section()
     body = flat(unreleased)
     heading = (
         '**`server = "auto"` needs a paired machine, and a paired machine checks the server'
@@ -438,7 +438,7 @@ def test_pi43_configuration_quotes_the_sentences_setup_prints():
 
 
 def test_pr4_changelog_announces_setup_pair_and_the_token_list_columns():
-    unreleased = flat(CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0])
+    unreleased = flat(_m5tc_section())
     assert "**`rcm setup --role worker --pair` and `rcm setup --role client --pair`.**" in (
         unreleased
     )
@@ -479,8 +479,16 @@ def numbered_section(text: str, n: int) -> str:
     return rest[: nxt.start()] if nxt else rest
 
 
+def _m5tc_section() -> str:
+    """릴리스 뒤에는 M5t-c 항목이 `[Unreleased]` 가 아니라 그 버전의 절(0.13.0)에 있다 —
+    `[Unreleased]` 부터 M5t-c 앞의 마지막 판 `[0.12.0]` 절 앞까지를 본다(test_docs_m5tb 와
+    같은 꼴)."""
+    start = CHANGELOG.index("## [Unreleased]")
+    return CHANGELOG[start : CHANGELOG.index("\n## [0.12.0]", start + 1)]
+
+
 def unreleased() -> str:
-    return CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    return _m5tc_section()
 
 
 def test_pi29_operating_pairing_section_has_the_key_reset_and_restart_rules():
