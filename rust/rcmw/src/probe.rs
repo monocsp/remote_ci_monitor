@@ -299,7 +299,7 @@ pub fn probes_of(spec: &Value) -> Vec<Probe> {
         .map(|p| Probe {
             name: p.get("name").map(py_str).unwrap_or_else(|| "None".into()),
             argv: strs(p.get("argv")),
-            timeout_seconds: truthy_int(p.get("timeout_seconds")).unwrap_or(10).max(0) as u64,
+            timeout_seconds: truthy_int(p.get("timeout_seconds")).unwrap_or(10).max(0) as u64, // mutcheck: rs-probe-default-timeout-zero
         })
         .collect()
 }
@@ -344,7 +344,7 @@ pub fn measure(spec: &Value, env: &[(String, String)], host_key: &str, accept_an
                 ("missing_passthrough", Value::Array(lacking)),
             ]);
             match presets.iter_mut().find(|(n, _)| n == name) {
-                Some(slot) => slot.1 = entry,
+                Some(slot) => slot.1 = entry, // mutcheck: rs-caps-later-preset-dropped
                 None => presets.push((name.to_string(), entry)),
             }
         }
@@ -486,13 +486,17 @@ pub(crate) mod tests {
     use super::*;
     use crate::http::testserver::{json as answer, start};
 
-    fn vector_rows() -> Vec<Value> {
+    fn vector_group(key: &str) -> Vec<Value> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/host.json");
         let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        match doc.get("probe_output") {
+        match doc.get(key) {
             Some(Value::Array(items)) => items.clone(),
-            _ => panic!(),
+            _ => panic!("no {key}"),
         }
+    }
+
+    fn vector_rows() -> Vec<Value> {
+        vector_group("probe_output")
     }
 
     fn unhex(s: &str) -> Vec<u8> {
@@ -502,7 +506,7 @@ pub(crate) mod tests {
     #[test]
     fn rw19_c_probe_output_is_normalized_like_python() {
         let rows = vector_rows();
-        assert!(rows.len() >= 10);
+        assert_eq!(rows.len(), 12);
         for c in rows {
             let out = c.get("output_hex").and_then(Value::as_str).map(unhex);
             let rc = c.get("returncode").and_then(Value::as_py_int).map(|n| n as i32);
@@ -510,6 +514,31 @@ pub(crate) mod tests {
             let want = c.get("expect").unwrap();
             assert_eq!(Some(got.state), want.get("state").and_then(Value::as_str), "{c:?}");
             assert_eq!(got.value.as_deref(), want.get("value").and_then(Value::as_str), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn rw19_c_the_report_is_the_bytes_python_measures() {
+        // RW19 (c) — 벡터 `capabilities` 의 행마다 Python `RemoteWorker.measure`(워커 이름 build-02, 행의
+        // env · 하드웨어 id · 호스트 사실)가 낸 보고 본문의 `json.dumps` 글과 Rust `measure` 의 본문이
+        // 키 순서까지 바이트로 같다: 지문(정규화 · 시한 · 셸 없음 · 이름의 `str`), 프리셋마다
+        // `missing_tools` · `workspace_tools` · `missing_passthrough`(같은 이름은 첫 자리에 뒤의 값),
+        // `accept_any`, `host_key`, 명세가 비어도 같은 꼴. 머신과 무관한 입력만 쓴다(`/usr/bin:/bin` 의
+        // `sh` · `env` · `printf` · `true`, 없는 이름) — 머신마다 다른 하드웨어 id · 호스트 사실은 행이 정한다
+        let rows = vector_group("capabilities");
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let env: Vec<(String, String)> = match row.get("env") {
+                Some(Value::Object(kv)) => kv.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect(),
+                _ => panic!("{id}: no env"),
+            };
+            let key = crate::host::host_key_from(row.get("hardware_id").and_then(Value::as_str), "build-02");
+            let accept_any = row.get("accept_any") == Some(&Value::Bool(true));
+            let host = row.get("host").cloned().unwrap();
+            let body = measure(row.get("spec").unwrap(), &env, &key, accept_any, host, &Live::default());
+            let got = crate::client::dumps(&json::object(body));
+            assert_eq!(got, row.get("expect").and_then(Value::as_str).unwrap(), "{id}");
         }
     }
 

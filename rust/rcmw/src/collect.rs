@@ -836,7 +836,7 @@ pub(crate) mod tests {
     fn rw18_the_bundle_bytes_are_pythons_gnu_tar() {
         let doc = vector();
         let cases = rows(&doc, "bundles");
-        assert!(cases.len() >= 3);
+        assert_eq!(cases.len(), 7);
         for c in cases {
             let d = tmp("bytes");
             let ws = d.join("ws");
@@ -864,7 +864,7 @@ pub(crate) mod tests {
     fn rw18_b_globs_match_like_pythons_compile_globs() {
         let doc = vector();
         let cases = rows(&doc, "globs");
-        assert!(cases.len() >= 20);
+        assert_eq!(cases.len(), 41);
         for c in cases {
             let g = c.get("glob").and_then(Value::as_str).unwrap();
             let p = c.get("path").and_then(Value::as_str).unwrap();
@@ -876,6 +876,7 @@ pub(crate) mod tests {
     #[test]
     fn rw18_b_collisions_and_paths_are_pythons() {
         let doc = vector();
+        assert_eq!((rows(&doc, "collisions").len(), rows(&doc, "check_path").len()), (4, 11));
         for c in rows(&doc, "collisions") {
             let paths: Vec<String> = rows(&c, "paths").iter().map(|v| v.as_str().unwrap().to_string()).collect();
             let got: Vec<Value> = collisions(&paths).into_iter().map(|(a, b)| Value::Array(vec![Value::Str(a), Value::Str(b)])).collect();

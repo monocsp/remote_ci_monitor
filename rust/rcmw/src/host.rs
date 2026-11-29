@@ -998,12 +998,13 @@ mod tests {
             same(&got, want, &format!("{} {:?}", s(&c, "fn"), c.get("id")));
             n += 1;
         }
-        assert!(n >= 20, "{n}");
+        assert_eq!(n, 46);
     }
 
     #[test]
     fn rw19_b_real_arch_and_host_key_are_pythons() {
         let doc = vector();
+        assert_eq!((cases(&doc, "real_arch").len(), cases(&doc, "host_key").len()), (7, 4));
         for c in cases(&doc, "real_arch") {
             let arg = |k: &str| c.get(k).and_then(Value::as_str);
             let (a, r) = real_arch(arg("machine"), arg("arm64"), arg("translated"));

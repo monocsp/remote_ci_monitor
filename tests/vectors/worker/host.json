@@ -1,5 +1,5 @@
 {
- "about": "M5u PR5 RW19 — host facts, host sample parsers and probe output, measured on the pinned Python (src/remote_ci_monitor/core/hostparse.py, core/capability.py, hostsample.hardware_id with sys.platform, _run_command and _read_file replaced per row in hardware_id). tests/test_rust_extras_m5u.py feeds the same rows to the Python functions; rust/rcmw/src/host.rs and probe.rs feed them to Rust.",
+ "about": "M5u PR5 RW19 — host facts, host sample parsers and probe output, measured on the pinned Python (src/remote_ci_monitor/core/hostparse.py, core/capability.py, hostsample.hardware_id with sys.platform, _run_command and _read_file replaced per row in hardware_id; RemoteWorker.measure with a stub worker named build-02, the row's env and hostsample.hardware_id replaced in capabilities, expect being json.dumps of the report). tests/test_rust_extras_m5u.py feeds the same rows to the Python functions; rust/rcmw/src/host.rs and probe.rs feed them to Rust.",
  "parsers": [
   {
    "id": 0,
@@ -738,6 +738,317 @@
    },
    "expect": null,
    "host_key": "worker:build-02"
+  }
+ ],
+ "capabilities": [
+  {
+   "id": "probes",
+   "accept_any": true,
+   "hardware_id": "0A1B2C3D-0000-1111-2222-333344445555",
+   "host": {
+    "os": "macos",
+    "os_release": "27.2",
+    "os_like": null,
+    "arch": "arm64",
+    "rosetta": false,
+    "container": null,
+    "root": false,
+    "package_manager": "brew",
+    "python": "3.11.9"
+   },
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/h",
+    "LANG": "C"
+   },
+   "spec": {
+    "generation": "g7",
+    "probe_interval_seconds": 600,
+    "probes": [
+     {
+      "name": "echo",
+      "argv": [
+       "echo",
+       "v1.2",
+       "x"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "lines",
+      "argv": [
+       "printf",
+       "a\\n\\n  b  \\nc\\n"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "stderr",
+      "argv": [
+       "sh",
+       "-c",
+       "echo only-err >&2"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "fails",
+      "argv": [
+       "sh",
+       "-c",
+       "echo out; exit 3"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "killed",
+      "argv": [
+       "sh",
+       "-c",
+       "kill -9 $$"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "empty",
+      "argv": [
+       "true"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "nothere",
+      "argv": [
+       "no-such-tool-rcmw"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "abs",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "echo abs"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "absmissing",
+      "argv": [
+       "/no/such/rcmw-tool"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "env",
+      "argv": [
+       "sh",
+       "-c",
+       "echo \"$HOME|$LANG|$RCMW_UNSET\""
+      ]
+     },
+     {
+      "name": "bytes",
+      "argv": [
+       "printf",
+       "\\377ab \\303\\251\\001z\\n"
+      ]
+     },
+     {
+      "name": "long",
+      "argv": [
+       "sh",
+       "-c",
+       "printf '%0150d\\n' 7"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "slow",
+      "argv": [
+       "sh",
+       "-c",
+       "sleep 30"
+      ],
+      "timeout_seconds": 1
+     },
+     {
+      "name": "noargv",
+      "argv": []
+     },
+     "not-an-object",
+     {
+      "name": 5,
+      "argv": [
+       "echo",
+       "five"
+      ],
+      "timeout_seconds": 0
+     }
+    ],
+    "presets": []
+   },
+   "expect": "{\"generation\": \"g7\", \"host_key\": \"63a6cc9f8a300095\", \"accept_any\": true, \"fingerprint\": {\"echo\": {\"state\": \"ok\", \"value\": \"v1.2 x\"}, \"lines\": {\"state\": \"ok\", \"value\": \"a \\u00b7 b\"}, \"stderr\": {\"state\": \"ok\", \"value\": \"only-err\"}, \"fails\": {\"state\": \"error\", \"value\": \"exit 3\"}, \"killed\": {\"state\": \"error\", \"value\": \"exit -9\"}, \"empty\": {\"state\": \"ok\", \"value\": \"\"}, \"nothere\": {\"state\": \"missing\", \"value\": null}, \"abs\": {\"state\": \"ok\", \"value\": \"abs\"}, \"absmissing\": {\"state\": \"missing\", \"value\": null}, \"env\": {\"state\": \"ok\", \"value\": \"/h|C|\"}, \"bytes\": {\"state\": \"ok\", \"value\": \"\\ufffdab \\u00e9z\"}, \"long\": {\"state\": \"ok\", \"value\": \"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}, \"slow\": {\"state\": \"timeout\", \"value\": null}, \"5\": {\"state\": \"ok\", \"value\": \"five\"}}, \"presets\": {}, \"host\": {\"os\": \"macos\", \"os_release\": \"27.2\", \"os_like\": null, \"arch\": \"arm64\", \"rosetta\": false, \"container\": null, \"root\": false, \"package_manager\": \"brew\", \"python\": \"3.11.9\"}}"
+  },
+  {
+   "id": "presets",
+   "accept_any": false,
+   "hardware_id": null,
+   "host": {
+    "os": "linux",
+    "os_release": "24.04",
+    "os_like": [
+     "debian"
+    ],
+    "arch": "x86_64",
+    "rosetta": null,
+    "container": "docker",
+    "root": true,
+    "package_manager": "apt-get",
+    "python": null
+   },
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/h",
+    "LANG": "C",
+    "EMPTY": "",
+    "JAVA_HOME": "/opt/jdk"
+   },
+   "spec": {
+    "generation": "g8",
+    "probes": [],
+    "presets": [
+     {
+      "name": "a",
+      "requires": [
+       "sh",
+       "no-such-tool-rcmw",
+       "/no/such/abs",
+       "/bin/sh",
+       "env"
+      ],
+      "env_passthrough": [
+       "PATH",
+       "JAVA_HOME",
+       "GIVEN",
+       "EMPTY",
+       "ABSENT"
+      ],
+      "env": {
+       "GIVEN": 1
+      }
+     },
+     {
+      "name": "rel",
+      "requires": [
+       "env",
+       "tool",
+       "/no/such/abs"
+      ],
+      "env_passthrough": [],
+      "env": {
+       "PATH": "tools:/usr/bin"
+      }
+     },
+     {
+      "name": "emptyentry",
+      "requires": [
+       "sh",
+       "tool"
+      ],
+      "env_passthrough": [],
+      "env": {
+       "PATH": ":/bin"
+      }
+     },
+     {
+      "name": "nopath",
+      "requires": [
+       "sh"
+      ],
+      "env_passthrough": [],
+      "env": {}
+     },
+     {
+      "name": "fixedpath",
+      "requires": [
+       "sh",
+       "env"
+      ],
+      "env_passthrough": [
+       "PATH"
+      ],
+      "env": {
+       "PATH": "/no/such/dir"
+      }
+     },
+     {
+      "name": "values",
+      "requires": [],
+      "env_passthrough": [
+       "N",
+       "B",
+       "Z",
+       7
+      ],
+      "env": {
+       "N": 1,
+       "B": true,
+       "Z": null
+      }
+     },
+     {
+      "name": "bare"
+     },
+     {
+      "name": "a",
+      "requires": [
+       "no-such-second"
+      ],
+      "env_passthrough": [
+       "ABSENT2"
+      ]
+     },
+     {
+      "bad": true
+     },
+     {
+      "name": 3,
+      "requires": [
+       "sh"
+      ]
+     },
+     "not-an-object",
+     {
+      "name": "z-last",
+      "requires": null,
+      "env_passthrough": null,
+      "env": null
+     }
+    ]
+   },
+   "expect": "{\"generation\": \"g8\", \"host_key\": \"worker:build-02\", \"accept_any\": false, \"fingerprint\": {}, \"presets\": {\"a\": {\"missing_tools\": [\"no-such-second\"], \"workspace_tools\": [], \"missing_passthrough\": [\"ABSENT2\"]}, \"rel\": {\"missing_tools\": [\"/no/such/abs\"], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"emptyentry\": {\"missing_tools\": [], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"nopath\": {\"missing_tools\": [\"sh\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"fixedpath\": {\"missing_tools\": [\"sh\", \"env\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"values\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [\"7\"]}, \"bare\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}, \"z-last\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}}, \"host\": {\"os\": \"linux\", \"os_release\": \"24.04\", \"os_like\": [\"debian\"], \"arch\": \"x86_64\", \"rosetta\": null, \"container\": \"docker\", \"root\": true, \"package_manager\": \"apt-get\", \"python\": null}}"
+  },
+  {
+   "id": "old_spec",
+   "accept_any": true,
+   "hardware_id": "machine-id-abc",
+   "host": {
+    "os": null,
+    "os_release": null,
+    "os_like": null,
+    "arch": null,
+    "rosetta": null,
+    "container": null,
+    "root": null,
+    "package_manager": null,
+    "python": null
+   },
+   "env": {
+    "HOME": "/h"
+   },
+   "spec": {},
+   "expect": "{\"generation\": null, \"host_key\": \"87d625077a8a31b2\", \"accept_any\": true, \"fingerprint\": {}, \"presets\": {}, \"host\": {\"os\": null, \"os_release\": null, \"os_like\": null, \"arch\": null, \"rosetta\": null, \"container\": null, \"root\": null, \"package_manager\": null, \"python\": null}}"
   }
  ]
 }

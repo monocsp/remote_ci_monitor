@@ -67,7 +67,16 @@ def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
     """RW19 (b)(c) — 벡터 `host` 의 행마다 Python 함수가 같은 답을 낸다(파서 · `real_arch` ·
     `host_key_from` · `normalize_probe_output`). 벡터가 Python 의 실제 동작이라는 보증이다."""
     doc = json.loads((VECTORS / "host.json").read_text(encoding="utf-8"))
-    assert len(doc["parsers"]) >= 40
+    # 묶음마다 실제 행 수 — 행을 지우면 빨갛다(cargo 쪽도 같은 수를 단언한다)
+    sizes = {k: len(v) for k, v in doc.items() if isinstance(v, list)}
+    assert sizes == {
+        "parsers": 46,
+        "real_arch": 7,
+        "host_key": 4,
+        "probe_output": 12,
+        "hardware_id": 11,
+        "capabilities": 3,
+    }, sizes
     for row in doc["parsers"]:
         assert plain(python_parser(row, monkeypatch)) == row["expect"], row
     for row in doc["real_arch"]:
@@ -78,7 +87,6 @@ def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
     # RW19 (b) — `hardware_id` 의 두 갈래(macOS `ioreg`, Linux `/etc/machine-id` 다음
     # `/var/lib/dbus/machine-id`)를 행마다 플랫폼 · 명령 · 파일을 바꿔 지난다. cargo 는 같은 행을
     # `host::hardware_id_from` 에 먹인다 — 이 맥에서 돌 수 없는 Linux 갈래도 두 구현이 같다
-    assert len(doc["hardware_id"]) == 11
     for row in doc["hardware_id"]:
         files = row["files"]
         monkeypatch.setattr(hostsample.sys, "platform", row["platform"])
@@ -97,6 +105,32 @@ def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
             raw, row["returncode"], missing=row["missing"], timed_out=row["timed_out"]
         )
         assert {"state": r.state, "value": r.value} == row["expect"], row
+
+
+def test_rw19_c_the_capability_vector_is_what_python_measures(monkeypatch):
+    """RW19 (c) — 벡터 `capabilities` 의 행마다 Python `RemoteWorker.measure`(이름 build-02 의
+    시험용 워커, 행의 env · `accept_any` · 호스트 사실, `hostsample.hardware_id` 는 행의 값)가 낸
+    보고의 `json.dumps` 글이 행의 `expect` 와 바이트로 같다. 프로브는 진짜로 돈다(셸 없이 행의
+    PATH 로, 시한 1초 하나). cargo
+    `probe::tests::rw19_c_the_report_is_the_bytes_python_measures` 가 같은 행을 Rust `measure` 에
+    먹여 같은 글을 낸다. 머신마다 다른 것(하드웨어 id · 호스트 사실 · 서비스 env)은 행이 정하고,
+    도구는 `/usr/bin:/bin` 의 `sh` · `env` · `printf` · `true` 와 없는 이름만 쓴다."""
+    from types import SimpleNamespace
+
+    from remote_ci_monitor.remote_worker import RemoteWorker
+
+    doc = json.loads((VECTORS / "host.json").read_text(encoding="utf-8"))
+    assert [row["id"] for row in doc["capabilities"]] == ["probes", "presets", "old_spec"]
+    for row in doc["capabilities"]:
+        monkeypatch.setattr(hostsample, "hardware_id", lambda row=row: row["hardware_id"])
+        stub = SimpleNamespace(
+            environ=dict(row["env"]),
+            name="build-02",
+            config=SimpleNamespace(accept_any=row["accept_any"]),
+            host_facts=lambda row=row: dict(row["host"]),
+        )
+        body = RemoteWorker.measure(stub, row["spec"])  # type: ignore[arg-type]
+        assert json.dumps(body) == row["expect"], row["id"]
 
 
 @pytest.mark.slow
@@ -175,14 +209,116 @@ def test_rw19_a_b_the_rust_worker_reports_the_host_key_python_computes_here(
         st.close()
 
 
+#: RW19 (c) e2e 의 서버 설정 덧붙임 — 프로브와 프리셋 둘. `GOLDEN_TOML` 은 `str.format` 을 지나므로
+#: 중괄호를 쓰지 않는다. `git` 은 이 맥의 `/usr/bin` shim 판정(CLT 유무)까지 두 구현이 같은지 본다
+CAPS_TOML = """
+[[presets]]
+name = "gold_caps"
+pool = "linux"
+argv = ["true"]
+timeout_seconds = 60
+requires = ["sh", "git", "no-such-tool-rcmw", "/bin/sh", "/no/such/abs", "tool"]
+env_passthrough = ["PATH", "HOME", "LANG", "RCMW_CAPS_UNSET", "RCMW_CAPS_GIVEN"]
+[presets.env]
+RCMW_CAPS_GIVEN = "1"
+
+[[presets]]
+name = "gold_caps_rel"
+pool = "linux"
+argv = ["true"]
+timeout_seconds = 60
+requires = ["env", "tool", "git"]
+[presets.env]
+PATH = "tools:/usr/bin:/bin"
+
+[[probes]]
+name = "sh-echo"
+argv = ["sh", "-c", "echo one; echo; echo two; echo three"]
+timeout_seconds = 10
+
+[[probes]]
+name = "home"
+argv = ["sh", "-c", "echo $HOME"]
+
+[[probes]]
+name = "fails"
+argv = ["sh", "-c", "echo out; exit 4"]
+
+[[probes]]
+name = "nothere"
+argv = ["no-such-tool-rcmw", "--version"]
+
+[[probes]]
+name = "git"
+argv = ["git", "--version"]
+"""
+
+
+@pytest.mark.slow
+def test_rw19_c_the_rust_worker_reports_what_the_python_worker_reports_here(
+    tmp_path, request, monkeypatch
+):
+    """RW19 (c) — 같은 서버(프로브 다섯 · 도구와 `env_passthrough` 를 가진 프리셋 둘) 앞의 녹화기로
+    같은 맥에서 Python 워커(`rcm worker`)를 띄워 능력 보고를 받고, 멈춘 뒤 같은 이름 · 같은 env 로
+    Rust 워커(`rcm worker` → `rcmw run`)를 띄워 받는다. 두 본문은 `worker_session_id` 만 빼고
+    키 순서까지 바이트로 같다: `generation`, `host_key`, `accept_any`, `fingerprint`(정규화 · 실패 ·
+    missing · 이 맥의 git), 프리셋마다 `missing_tools` · `workspace_tools` · `missing_passthrough`,
+    `host`(앞단이 잰 `python` 까지). 빼는 `worker_session_id` 는 세션마다 새로 뽑는 난수라 두 워커가
+    같을 수 없다. 시각 · 경로는 본문에 없다. 바이너리에 시험 갈고리는 없다(RW27)."""
+    import signal
+
+    import worker_golden as wg
+    from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV
+
+    binary = rust_tool.release_binary(request)
+    monkeypatch.delenv(WORKER_IMPL_ENV, raising=False)
+    monkeypatch.delenv(WORKER_BINARY_ENV, raising=False)
+    monkeypatch.setattr(wg, "GOLDEN_TOML", wg.GOLDEN_TOML + CAPS_TOML)
+    (tmp_path / "stack").mkdir()
+    st = wg.GoldenStack(tmp_path / "stack")
+
+    def report(since: int) -> bytes:
+        caps = [
+            r
+            for r in st.recorder.snapshot()[since:]
+            if r["target"] == "/worker/capabilities" and r["complete"] and r["body"]
+        ]
+        assert caps, "no capabilities report"
+        doc = json.loads(caps[0]["body"])
+        assert isinstance(doc.pop("worker_session_id"), str), doc
+        return json.dumps(doc).encode()
+
+    try:
+        py = st.worker()
+        st.settle()
+        python_body = report(0)
+        py.signal(signal.SIGTERM)
+        assert py.wait_exit(30) == 0, py.log_text()
+        since = len(st.recorder.snapshot())
+        st.grace.server.env[WORKER_IMPL_ENV] = "rust"
+        st.grace.server.env[WORKER_BINARY_ENV] = str(binary)
+        rs = st.worker()
+        st.settle(since)
+        rust_body = report(since)
+        doc = json.loads(python_body)
+        assert set(doc["presets"]) >= {"gold_caps", "gold_caps_rel"}, doc["presets"]
+        assert doc["presets"]["gold_caps"]["missing_passthrough"] == ["RCMW_CAPS_UNSET"], doc
+        assert doc["presets"]["gold_caps_rel"]["workspace_tools"] == ["tool"], doc
+        assert len(doc["fingerprint"]) == 5, doc["fingerprint"]
+        assert rust_body == python_body, (rust_body, python_body, rs.log_text())
+    finally:
+        st.close()
+
+
 @pytest.mark.slow
 def test_rw19_c_the_capability_report_is_pythons(request):
     """RW19 (c) — 프로브는 셸 없이 준 PATH 로(없으면 missing, CLT 없는 맥의 shim 은 띄우지 않고
     missing — 가짜 `libxcselect` 실행 파일로 본다, CLT 가 깔렸으면 같은 파일이 돈다), 시한을 넘기면
     손자까지 그룹째 거둠, 출력 정규화가 벡터 `host` 의 Python 답과 같음, 프리셋마다 잡 환경에서
     `missing_tools` · `workspace_tools` · `missing_passthrough`, 409 는 한 번 더, 옛 서버는 한 줄,
-    다시 실행 직전에 grace 를 넘겨 도는 프로브는 끝내고 새 프로브를 띄우지 않는다."""
-    ran(request, "probe::tests::rw19_", 8)
+    다시 실행 직전에 grace 를 넘겨 도는 프로브는 끝내고 새 프로브를 띄우지 않는다. 보고 본문은
+    벡터 `capabilities` 의 Python 글과 바이트로 같다."""
+    ran(request, "probe::tests::rw19_", 9)
 
 
 @pytest.mark.slow
@@ -210,8 +346,10 @@ def test_rw17_rw16_c_the_rust_worker_runs_git_ref_jobs(request):
     찾는다(스냅샷 GET 0), 제출 sha 로 돌아 succeeded, git 의 줄은 그 잡의 로그 파일로, 없는
     저장소는 `repo_missing`(where=worker), 사라진 커밋은 `commit_missing`, 실패한 git 은
     `git_failed` 의 구조만 공개하고 원문은 보호된 잡 로그로, `token_file` 의 값은 어느 요청에도
-    없고 못 읽는 자격 파일은 kind 없는 `git_failed`."""
-    ran(request, "worker::tests::rw17_worker_", 3)
+    없고 못 읽는 자격 파일은 kind 없는 `git_failed`. URL 에 박힌 자격(`user:password@`)은 성공한
+    잡에서도 실패한 잡에서도 요청 · 잡 로그 · 공개 요약 · 작업 공간 `.git`(잡이 훑는다) · 데이터
+    폴더(미러 `config` · `FETCH_HEAD`, 세션 큐, 잡 로그 파일)에 없다."""
+    ran(request, "worker::tests::rw17_worker_", 4)
     ran(request, "worker::tests::rw16_c_rw17_worker_", 1)
 
 
@@ -225,6 +363,16 @@ def test_rw18_the_bundle_vector_is_what_python_answers(tmp_path):
     from remote_ci_monitor.core import artifacts as art
 
     doc = json.loads((VECTORS / "bundle.json").read_text(encoding="utf-8"))
+    # 묶음마다 실제 행 수 — 행을 지우면 빨갛다(cargo 쪽도 같은 수를 단언한다)
+    sizes = {k: len(v) for k, v in doc.items() if isinstance(v, list)}
+    assert sizes == {
+        "bundles": 7,
+        "globs": 41,
+        "collisions": 4,
+        "check_path": 11,
+        "dispositions": 14,
+        "finish_dispositions": 8,
+    }, sizes
     for case in doc["bundles"]:
         ws = tmp_path / case["id"] / "ws"
         for f in case["files"]:
