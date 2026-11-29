@@ -673,7 +673,9 @@ pub fn run_job(spec: &RunSpec, observer: &dyn Observer, opts: &RunOptions<'_>) -
         let shim = opts.shim.unwrap_or(&system);
         let missing = tools::missing_tools(&spec.requires, path.as_deref(), &spec.workspace, shim);
         let batch: String = tools::preflight_lines(&spec.requires, &missing).iter().map(|l| format!("{l}\n")).collect();
-        let _ = log.write_all(batch.as_bytes()).and_then(|_| log.flush());
+        // 못 쓰면 잡이 실패한다(Python 은 `log.write` 의 OSError 가 올라간다). 띄우기 전이라 그룹은 없다
+        let wrote = log.write_all(batch.as_bytes()).and_then(|_| log.flush());
+        wrote.map_err(|error| RunFailure::Log { error, group_gone: Some(true) })?; // mutcheck: rs-requires-log-write-failure-swallowed
         observer.output(batch.as_bytes()).map_err(|error| RunFailure::Observer { error, group_gone: None })?;
         if let Some(tool) = missing.first() {
             return Err(RunFailure::ToolMissing { tool: tool.clone(), public_name: tools::public_tool_name(tool) });
@@ -715,10 +717,13 @@ pub fn run_job(spec: &RunSpec, observer: &dyn Observer, opts: &RunOptions<'_>) -
     let pumped = pump(spec, &mut child, reader, &mut log, observer, started, opts);
     let (result, head) = match pumped {
         Ok(done) => done,
-        Err(error) => {
-            // 펌프 안의 관찰자 호출이 실패했다 — 그룹을 끝내고 거둔 뒤 올린다
-            let gone = abandon(&mut child, spec);
-            return Err(RunFailure::Observer { error, group_gone: Some(gone) });
+        Err(broke) => {
+            // 펌프 안의 관찰자 호출이나 로그 쓰기가 실패했다 — 그룹을 끝내고 거둔 뒤 올린다
+            let group_gone = Some(abandon(&mut child, spec));
+            return Err(match broke {
+                Broke::Observer(error) => RunFailure::Observer { error, group_gone },
+                Broke::Log(error) => RunFailure::Log { error, group_gone },
+            });
         }
     };
     if spec.irreversible {
@@ -793,6 +798,14 @@ fn wait_for(child: &mut Child, seconds: f64) -> Option<ExitStatus> {
     }
 }
 
+/// 펌프가 멈춘 까닭 — `run_job` 이 그룹을 끝낸 뒤 올린다
+enum Broke {
+    /// 관찰자(`output`)가 실패했다(그 문구)
+    Observer(String),
+    /// 잡 로그를 쓰지 못했다(Python `_pump` 의 `log.write` 예외)
+    Log(io::Error),
+}
+
 /// 펌프의 상태(`check` 가 바꾼다)
 struct Pumping<'a> {
     spec: &'a RunSpec,
@@ -841,7 +854,8 @@ impl Pumping<'_> {
 }
 
 /// Python `_pump`: 출력을 파일과 관찰자로 흘리며 취소 · 시간초과 · 멈춤을 본다. 프로세스가 끝날
-/// 때까지. 두 번째 값은 파이프의 첫 바이트들이다(감독자 표지). 관찰자의 `output` 이 실패하면 Err
+/// 때까지. 두 번째 값은 파이프의 첫 바이트들이다(감독자 표지). 관찰자의 `output` 이 실패하거나 잡
+/// 로그를 쓰지 못하면 Err — 로그가 먼저다(Python 처럼 못 쓴 조각은 관찰자에게도 가지 않는다)
 fn pump(
     spec: &RunSpec,
     child: &mut Child,
@@ -850,7 +864,7 @@ fn pump(
     observer: &dyn Observer,
     started: f64,
     opts: &RunOptions<'_>,
-) -> Result<(RunResult, Vec<u8>), String> {
+) -> Result<(RunResult, Vec<u8>), Broke> {
     let stop = Arc::new(AtomicBool::new(false));
     let _stop = StopReader(stop.clone());
     let chunks = start_reader(reader, stop, spec.job_id);
@@ -870,13 +884,14 @@ fn pump(
     let mut head: Vec<u8> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     let mut eof = false;
-    let emit = |log: &mut File, batch: Vec<u8>| -> Result<(), String> {
+    let emit = |log: &mut File, batch: Vec<u8>| -> Result<(), Broke> {
         let batch = match &spec.mask {
             Some(mask) => mask(&batch), // 파일에도 관찰자에게도 마스킹된 바이트만 간다
             None => batch,
         };
-        let _ = log.write_all(&batch).and_then(|_| log.flush());
-        observer.output(&batch)
+        // 디스크가 차도 잡이 succeeded 로 끝나지 않게 — 못 쓰면 그룹을 끝내고 실패로(P6-1 P1)
+        log.write_all(&batch).and_then(|_| log.flush()).map_err(Broke::Log)?; // mutcheck: rs-runner-log-write-failure-swallowed
+        observer.output(&batch).map_err(Broke::Observer)
     };
     p.check(child, now()); // 첫 점검은 곧바로(결정 333 — 1초 기다리지 않는다)
     let mut last_check = mono();
@@ -926,7 +941,7 @@ fn pump(
         Some(s) => s,
         None => {
             signal_group(child, libc::SIGKILL);
-            child.wait().map_err(|e| e.to_string())?
+            child.wait().map_err(|e| Broke::Observer(e.to_string()))?
         }
     };
     p.result.rc = Some(returncode(status));
