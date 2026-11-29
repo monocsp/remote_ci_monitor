@@ -21,7 +21,12 @@ of a key bumps that number and is listed here.
   `--config=` counts as no `--config`; when the values differ and the hook cannot tell which one
   rcm takes, it refuses. Words after a `--` that follows the subcommand are arguments, as rcm
   reads them: `rcm token --config <production> revoke -- --config=<test>` is refused, and `-h`
-  after `--` is not help. Other ports and other options pass as before
+  after `--` is not help. A word that starts with shell syntax and may expand into an option
+  (`$E--port 8787`, `{--port,8787}`, `add $NAME`) is refused, while an option's value
+  (`--config $D/server.toml`) is not; a `--config` or `RCM_CONFIG` path written as plain letters
+  that is not a file is refused, since an earlier part of the command could copy the production
+  config there; and a `./rcm.toml` or XDG config that is a folder is skipped, as rcm skips it.
+  Other ports and other options pass as before
   ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
 
 ### Added

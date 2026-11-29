@@ -766,7 +766,11 @@ deploy. `rcm gc --dry-run --config` is allowed: it plans on a temporary copy. It
 hook cannot tell what that becomes. With neither `--port` nor `RCM_SERVER_PORT`, the server
 takes the `port` of the config it finds (the search above): a test config that names no `port`
 binds the default 8787 and is refused, as are `port = 8787` and a config file that is there
-but does not read as TOML with a whole-number port (a missing file stops rcm itself).
+but does not read as TOML with a whole-number port. A `--config` or `RCM_CONFIG` path written as
+plain letters that is not a file when the hook looks is refused for every `rcm serve`, `rcm
+worker` and `rcm token`, since an earlier part of the same command could copy the production
+config there; a path the shell builds (`$D/server.toml`) is not judged. Like rcm, the hook
+skips a `./rcm.toml` or `$XDG_CONFIG_HOME/rcm/server.toml` that is a folder.
 It reads an option the way rcm's own parser does, so an abbreviation such as `--conf`, `--data-d`
 or `--por` counts as the full option, and one that fits two options (`--d` for `--data-dir` and
 `--debug`) counts as the guarded one. A repeated option counts by its last value, the one rcm
@@ -774,7 +778,10 @@ uses (`--config test.toml --config <production>` is refused), and an empty `--co
 no `--config`; when the values differ and the hook cannot tell which one rcm takes, it refuses.
 Words after a `--` that follows the subcommand are arguments, not options, as rcm reads them:
 `rcm token revoke -- --config=x` names a token `--config=x`, and `-h` there is not help. An
-option name the shell builds (`--port$E`, `--data-dir$E`) is refused. A machine with no such
+option name the shell builds (`--port$E`, `--data-dir$E`) is refused, and so is a word before
+that `--` that starts with shell syntax and may expand into an option (`$E--port`,
+`{--port,8787}`, a token name `$NAME`); the value of an option (`--config $D/server.toml`) and
+the target of a redirection are not judged that way. A machine with no such
 install sees nothing. For `rcm setup` the hook does not try to read arbitrary shell. On a
 machine with a production install it lets setup through only as **one plain command**: optional
 `NAME=value` words, then `rcm` (any path ending in `/rcm`, or `python3 -m remote_ci_monitor`),
