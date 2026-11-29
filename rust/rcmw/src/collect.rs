@@ -12,7 +12,7 @@
 //! 처분은 finish 에 싣는다. 묶음이 `ready` 면 보내는 스레드가 finish 앞에서 올리고, 못 올린 묶음은
 //! `failed` + `upload_failed` 로 바꿔 보낸다 — `ready` 로 위장하지 않는다(F50).
 
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -217,8 +217,23 @@ fn compile(pattern: &str) -> Vec<Tok> {
     out
 }
 
-fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(usize, usize)>) -> bool {
-    fn go(t: &[Tok], ti: usize, s: &[char], si: usize, memo: &mut std::collections::HashSet<(usize, usize)>) -> bool {
+const SLASH: u32 = '/' as u32;
+const NEWLINE: u32 = '\n' as u32;
+
+/// 경로를 Python 의 문자열로 본 코드 포인트들. UTF-8 이 아닌 바이트 하나는 surrogateescape 처럼
+/// U+DC80..U+DCFF 하나다(`os.fsdecode` 와 같은 꼴). 정렬 · 글롭 · 충돌은 이 순서와 글자로 본다 —
+/// 바이트 순서와 다르다(U+DCxx 는 U+E000 앞이지만 0xFF 는 0xEE 뒤다, P6-1 G1)
+pub fn py_chars(raw: &[u8]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(raw.len());
+    for chunk in raw.utf8_chunks() {
+        out.extend(chunk.valid().chars().map(u32::from));
+        out.extend(chunk.invalid().iter().map(|b| 0xDC00 + u32::from(*b))); // mutcheck: rs-artifact-name-escape-lossy
+    }
+    out
+}
+
+fn matches_at(toks: &[Tok], s: &[u32], memo: &mut std::collections::HashSet<(usize, usize)>) -> bool {
+    fn go(t: &[Tok], ti: usize, s: &[u32], si: usize, memo: &mut std::collections::HashSet<(usize, usize)>) -> bool {
         if ti == t.len() {
             return si == s.len();
         }
@@ -226,11 +241,11 @@ fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(us
             return false;
         }
         let ok = match &t[ti] {
-            Tok::Lit(c) => si < s.len() && s[si] == *c && go(t, ti + 1, s, si + 1, memo),
-            Tok::One => si < s.len() && s[si] != '/' && go(t, ti + 1, s, si + 1, memo),
+            Tok::Lit(c) => si < s.len() && s[si] == u32::from(*c) && go(t, ti + 1, s, si + 1, memo),
+            Tok::One => si < s.len() && s[si] != SLASH && go(t, ti + 1, s, si + 1, memo),
             Tok::Class { neg, items } => {
                 si < s.len() && {
-                    let hit = items.iter().any(|(a, b)| *a <= s[si] && s[si] <= *b);
+                    let hit = items.iter().any(|(a, b)| u32::from(*a) <= s[si] && s[si] <= u32::from(*b));
                     hit != *neg
                 } && go(t, ti + 1, s, si + 1, memo)
             }
@@ -240,7 +255,7 @@ fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(us
                     if go(t, ti + 1, s, j, memo) {
                         break true;
                     }
-                    if j >= s.len() || s[j] == '/' {
+                    if j >= s.len() || s[j] == SLASH {
                         break false;
                     }
                     j += 1;
@@ -252,7 +267,7 @@ fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(us
                     if go(t, ti + 1, s, j, memo) {
                         break true;
                     }
-                    if j >= s.len() || s[j] == '\n' {
+                    if j >= s.len() || s[j] == NEWLINE {
                         break false;
                     }
                     j += 1;
@@ -265,8 +280,8 @@ fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(us
                 } else {
                     let mut j = si;
                     let mut found = false;
-                    while j < s.len() && s[j] != '\n' {
-                        if s[j] == '/' && go(t, ti + 1, s, j + 1, memo) {
+                    while j < s.len() && s[j] != NEWLINE {
+                        if s[j] == SLASH && go(t, ti + 1, s, j + 1, memo) {
                             found = true;
                             break;
                         }
@@ -287,7 +302,7 @@ fn matches_at(toks: &[Tok], s: &[char], memo: &mut std::collections::HashSet<(us
 /// 글롭 하나가 그 상대 경로 전체와 맞나
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     let toks = compile(pattern);
-    let s: Vec<char> = path.chars().collect();
+    let s: Vec<u32> = path.chars().map(u32::from).collect();
     matches_at(&toks, &s, &mut std::collections::HashSet::new())
 }
 
@@ -355,14 +370,53 @@ pub fn collision_key(path: &str) -> String {
     compose_hangul(path).to_lowercase()
 }
 
+/// 코드 포인트 열의 접은 열쇠. 짝 없는 surrogate(escape 된 바이트)는 Python 의 NFC · casefold 처럼
+/// 그대로 두고, 그 앞뒤의 글자 덩어리만 접는다 — surrogate 는 조합을 끊는 시작 글자다
+fn collision_key_cp(cps: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(cps.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut Vec<u32>| {
+        out.extend(collision_key(run).chars().map(u32::from));
+        run.clear();
+    };
+    for &c in cps {
+        match char::from_u32(c) {
+            Some(ch) => run.push(ch),
+            None => {
+                flush(&mut run, &mut out);
+                out.push(c);
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// 접은 열쇠 둘이 겹치나 — 같은 이름이거나 한쪽이 다른 쪽의 디렉터리 접두다
+fn clash(a: &[u32], b: &[u32]) -> bool {
+    let under = |x: &[u32], y: &[u32]| y.len() > x.len() && y[..x.len()] == *x && y[x.len()] == SLASH;
+    a == b || under(a, b) || under(b, a) // mutcheck: rs-artifact-collision-missed
+}
+
+/// 접었을 때 겹치는 짝의 수(바이트 이름 — Python 이 surrogateescape 로 푼 문자열로 본다)
+fn clash_count(rels: &[Vec<u8>]) -> usize {
+    let keys: Vec<Vec<u32>> = rels.iter().map(|r| collision_key_cp(&py_chars(r))).collect();
+    let mut n = 0;
+    for i in 0..keys.len() {
+        for j in i + 1..keys.len() {
+            n += usize::from(clash(&keys[i], &keys[j]));
+        }
+    }
+    n
+}
+
 /// 접었을 때 겹치는 경로 짝 — 같은 이름과 디렉터리 접두를 둘 다 본다
 pub fn collisions(paths: &[String]) -> Vec<(String, String)> {
-    let keys: Vec<String> = paths.iter().map(|p| collision_key(p)).collect();
+    let keys: Vec<Vec<u32>> = paths.iter().map(|p| collision_key_cp(&py_chars(p.as_bytes()))).collect();
     let mut out = Vec::new();
     for i in 0..paths.len() {
         for j in i + 1..paths.len() {
-            let (a, b) = (&keys[i], &keys[j]);
-            if a == b || b.starts_with(&format!("{a}/")) || a.starts_with(&format!("{b}/")) { // mutcheck: rs-artifact-collision-missed
+            if clash(&keys[i], &keys[j]) {
                 let mut pair = [paths[i].clone(), paths[j].clone()];
                 pair.sort();
                 out.push((pair[0].clone(), pair[1].clone()));
@@ -606,6 +660,8 @@ pub struct CollectResult {
     pub bundle_path: Option<PathBuf>,
     pub reason_code: Option<&'static str>,
     pub reason_args: Option<Value>,
+    /// Python 에서 `collect` 밖으로 새는 예외의 이름(`_collect_artifacts` 가 한 줄로 남긴다)
+    pub raised: Option<&'static str>,
 }
 
 impl CollectResult {
@@ -657,57 +713,113 @@ impl Walk for RealFs {
     }
 }
 
-/// 글롭에 맞는 후보를 걸으며 예산을 본다(Python `_budgeted_candidates`). 넘으면 `(None, 건너뛴 수)`
-fn candidates(fs: &dyn Walk, workspace: &Path, policy: &Policy, clock: &dyn Fn() -> f64, deadline: f64) -> (Option<Vec<String>>, u64) {
-    let mut matched = Vec::new();
+/// 이름 바이트를 Python 의 정렬 순서(코드 포인트)로 줄 세운다
+fn py_sort(names: &mut [Vec<u8>]) {
+    names.sort_by_cached_key(|n| py_chars(n)); // mutcheck: rs-artifact-names-in-byte-order
+}
+
+/// 글롭에 맞는 후보를 걸으며 예산을 본다(Python `_budgeted_candidates`). 넘으면 `(None, 건너뛴 수)`.
+/// 이름은 바이트 그대로 다룬다 — 문자열로 바꿔 경로를 다시 만들면 UTF-8 이 아닌 폴더 · 파일을 못
+/// 연다(P6-1 G1). 경로는 받은 이름(`OsStr`)으로 잇고, 글롭은 Python 이 푼 코드 포인트로 맞춘다
+fn candidates(fs: &dyn Walk, workspace: &Path, policy: &Policy, clock: &dyn Fn() -> f64, deadline: f64) -> (Option<Vec<Vec<u8>>>, u64) {
+    let globs: Vec<Vec<Tok>> = policy.globs.iter().map(|g| compile(g)).collect();
+    let mut matched: Vec<Vec<u8>> = Vec::new();
     let mut skipped = 0u64;
-    let mut stack: Vec<(PathBuf, String)> = vec![(workspace.to_path_buf(), String::new())];
+    let mut stack: Vec<(PathBuf, Vec<u8>)> = vec![(workspace.to_path_buf(), Vec::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let Ok(entries) = fs.list(&dir) else { continue };
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         for (raw, is_dir, link) in entries {
-            let name = raw.to_string_lossy().into_owned();
+            let name = raw.as_bytes().to_vec();
             // 폴더를 가리키는 링크는 폴더 쪽에 들고 들어가지 않는다(followlinks=False)
             if is_dir {
-                if name != ".git" && !link {
+                if name != b".git" && !link {
                     dirs.push(name);
                 }
             } else {
                 files.push(name);
             }
         }
-        files.sort();
+        py_sort(&mut files);
         for name in files {
-            let rel = format!("{prefix}{name}");
-            if !policy.globs.iter().any(|g| glob_match(g, &rel)) {
+            let mut rel = prefix.clone();
+            rel.extend_from_slice(&name);
+            let chars = py_chars(&rel);
+            if !globs.iter().any(|t| matches_at(t, &chars, &mut std::collections::HashSet::new())) {
                 continue;
             }
             if clock() > deadline { // mutcheck: rs-artifact-budget-ignored
                 return (None, skipped);
             }
-            match fs.lstat(&dir.join(&name)) {
+            match fs.lstat(&dir.join(OsStr::from_bytes(&name))) {
                 Ok((true, nlink, _)) if nlink <= 1 => matched.push(rel), // mutcheck: rs-artifact-collects-a-link
                 _ => skipped += 1,
             }
         }
-        dirs.sort();
+        py_sort(&mut dirs);
         // 위에서부터 차례로 — 스택이라 거꾸로 넣는다
         for name in dirs.into_iter().rev() {
-            stack.push((dir.join(&name), format!("{prefix}{name}/")));
+            let mut sub = prefix.clone();
+            sub.extend_from_slice(&name);
+            sub.push(b'/');
+            stack.push((dir.join(OsStr::from_bytes(&name)), sub)); // mutcheck: rs-artifact-dir-name-lossy
         }
     }
-    matched.sort();
+    py_sort(&mut matched);
     (Some(matched), skipped)
 }
 
+/// 묶음을 쓰다 멈춘 까닭. `Raised` 는 Python 에서 `collect` 밖으로 새는 예외다 — `_collect_artifacts`
+/// 가 받아 `failed` + `upload_failed` 와 그 예외 이름 한 줄로 끝낸다
+#[derive(Debug)]
+enum WriteError {
+    Io(#[allow(dead_code)] io::Error),
+    Raised(&'static str),
+}
+
+impl From<io::Error> for WriteError {
+    fn from(e: io::Error) -> WriteError {
+        WriteError::Io(e)
+    }
+}
+
+/// 묶음 안의 이름(Python `check_path` 의 순서). UTF-8 이면 그 글이고 검사는 `open_anchored` 가 한다.
+/// UTF-8 이 아니면 Python 의 문자열은 짝 없는 surrogate 를 품는다 — 앞의 규칙(길이 · NUL 이나 역슬래시 ·
+/// 절대 경로 · 빈 조각과 `.` `..` · `.git`)에 걸리면 그 규칙의 오류이고, 아니면 조각마다 하는
+/// `encode("utf-8")` 이 `UnicodeEncodeError` 를 낸다
+fn member_name(raw: &[u8]) -> Result<&str, WriteError> {
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return Ok(s);
+    }
+    let policy = || WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput, "artifact path breaks a path rule"));
+    let chars = py_chars(raw);
+    let parts: Vec<&[u8]> = raw.split(|b| *b == b'/').collect();
+    if chars.len() > MAX_PATH_LEN || raw.contains(&0) || raw.contains(&b'\\') || raw.first() == Some(&b'/') {
+        return Err(policy());
+    }
+    if parts.iter().any(|p| p.is_empty() || *p == b"." || *p == b"..") || parts.contains(&&b".git"[..]) {
+        return Err(policy());
+    }
+    for part in parts {
+        if std::str::from_utf8(part).is_err() {
+            return Err(WriteError::Raised("UnicodeEncodeError"));
+        }
+        if part.len() > MAX_COMPONENT_BYTES {
+            return Err(policy());
+        }
+    }
+    Err(WriteError::Raised("UnicodeEncodeError"))
+}
+
 /// 고른 파일을 tar 로 쓴다 — 같은 입력이면 같은 바이트(시각 · 소유자 고정). (파일 수, 원본 바이트)
-fn write_bundle(workspace: &Path, rels: &[String], dest: &Path) -> io::Result<(usize, u64)> {
+fn write_bundle(workspace: &Path, rels: &[Vec<u8>], dest: &Path) -> Result<(usize, u64), WriteError> {
     let out = std::fs::File::create(dest)?;
     let mut w = io::BufWriter::with_capacity(CHUNK, out);
     let mut written: u64 = 0;
     let mut total = 0u64;
-    for rel in rels {
+    for raw in rels {
+        let rel = member_name(raw)?;
         let mut f = open_anchored(workspace, rel)?;
         let meta = f.metadata()?;
         let mode = if meta.permissions().mode() & 0o111 != 0 { 0o755 } else { 0o644 };
@@ -717,7 +829,7 @@ fn write_bundle(workspace: &Path, rels: &[String], dest: &Path) -> io::Result<(u
         written += head.len() as u64;
         let copied = io::copy(&mut (&mut f).take(size), &mut w)?;
         if copied != size {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected end of data"));
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected end of data").into());
         }
         written += size;
         let pad = (BLOCK - (size as usize % BLOCK)) % BLOCK;
@@ -774,7 +886,7 @@ pub fn collect_in(fs: &dyn Walk, workspace: &Path, policy: &Policy, staging: &Pa
     }
     let mut seen: i128 = 0;
     for rel in &matched {
-        if let Ok((_, _, size)) = fs.lstat(&workspace.join(rel)) {
+        if let Ok((_, _, size)) = fs.lstat(&workspace.join(OsStr::from_bytes(rel))) {
             seen += i128::from(size);
         }
         if seen > policy.max_bytes { // mutcheck: rs-artifact-over-bytes-kept
@@ -782,16 +894,21 @@ pub fn collect_in(fs: &dyn Walk, workspace: &Path, policy: &Policy, staging: &Pa
             return CollectResult { state: DROPPED, skipped_count: skipped, reason_code: Some("over_bytes"), reason_args: Some(args), ..CollectResult::default() };
         }
     }
-    let clashes = collisions(&matched);
-    if !clashes.is_empty() {
+    let clashes = clash_count(&matched);
+    if clashes > 0 {
         // 「충돌 빼고 전부」는 없다 — 하나라도 겹치면 묶음째 버린다
-        let args = json::object(vec![("pairs", Value::Int(clashes.len() as i128))]);
+        let args = json::object(vec![("pairs", Value::Int(clashes as i128))]);
         return CollectResult { state: DROPPED, skipped_count: skipped, reason_code: Some("path_conflict"), reason_args: Some(args), ..CollectResult::default() };
     }
     let dest = staging.join(BUNDLE_NAME);
     let (count, total) = match write_bundle(workspace, &matched, &dest) {
         Ok(x) => x,
-        Err(_) => {
+        Err(WriteError::Raised(class)) => {
+            // Python 은 쓰다 만 묶음을 스풀에 남긴다 — 여기서는 지운다(올리지 않을 파일이다)
+            let _ = std::fs::remove_file(&dest);
+            return CollectResult { raised: Some(class), ..CollectResult::of(FAILED, Some("upload_failed")) }; // mutcheck: rs-artifact-unencodable-name-dropped
+        }
+        Err(WriteError::Io(_)) => {
             let _ = std::fs::remove_file(&dest);
             let args = json::object(vec![("files", Value::Int(matched.len() as i128))]);
             return CollectResult { state: DROPPED, skipped_count: skipped, reason_code: Some("unsafe_path"), reason_args: Some(args), ..CollectResult::default() };
@@ -807,6 +924,7 @@ pub fn collect_in(fs: &dyn Walk, workspace: &Path, policy: &Policy, staging: &Pa
             bundle_path: Some(dest),
             reason_code: None,
             reason_args: None,
+            raised: None,
         },
         Err(_) => CollectResult::of(FAILED, Some("upload_failed")),
     }
@@ -836,7 +954,11 @@ pub fn collect_for_job_in(fs: &dyn Walk, claimed: &Value, ended: (Option<i32>, b
     }
     let forced = cancelled || timed_out;
     let budget = forced.then_some(policy.cancel_timeout_seconds); // mutcheck: rs-artifact-forced-budget-ignored
-    Some(collect_in(fs, workspace, &policy, &staging, clock, budget))
+    let out = collect_in(fs, workspace, &policy, &staging, clock, budget);
+    if let Some(class) = out.raised {
+        log(&format!("lane: #{job_id} artifacts: {class}"));
+    }
+    Some(out)
 }
 
 /// 묶음 스풀 폴더 이름의 무작위 꼬리(Python `secrets.token_hex(8)`)
@@ -886,7 +1008,7 @@ pub(crate) mod tests {
                 std::fs::write(&p, unhex(f.get("data_hex").and_then(Value::as_str).unwrap())).unwrap();
                 let mode = if f.get("exec") == Some(&Value::Bool(true)) { 0o755 } else { 0o644 };
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
-                rels.push(rel);
+                rels.push(rel.into_bytes());
             }
             let dest = d.join("bundle.tar");
             write_bundle(&ws, &rels, &dest).unwrap();
