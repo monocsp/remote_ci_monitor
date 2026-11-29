@@ -1036,7 +1036,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rcmw-host-t1-{}-{}", std::process::id(), crate::client::session_id()));
         std::fs::create_dir_all(&d).unwrap();
         let pidfile = d.join("grandchild.pid");
-        let script = format!("sleep 30 & echo $! > {}; echo hi", pidfile.display());
+        // 손자는 시한(1초)보다 오래 산다. 짧게 둔다 — 변이(시한 없이 기다림)가 그만큼만 걸린다
+        let script = format!("sleep 5 & echo $! > {}; echo hi", pidfile.display());
         let got = run_command(&["/bin/sh", "-c", &script], None, Duration::from_secs(1));
         let pid: Option<i32> = std::fs::read_to_string(&pidfile).ok().and_then(|t| t.trim().parse().ok());
         let gone = pid.is_none_or(|p| {

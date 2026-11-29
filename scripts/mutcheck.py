@@ -14756,12 +14756,8 @@ MUTANTS = (
         # 폴더 접두 충돌을 보지 않는다 — 접는 파일 시스템에서 `A` 파일과 `a/` 폴더가 겹친다
         name="rs-artifact-collision-missed",
         path="rust/rcmw/src/collect.rs",
-        old=(
-            '            if a == b || b.starts_with(&format!("{a}/"))'
-            ' || a.starts_with(&format!("{b}/"))'
-            " { // mutcheck: rs-artifact-collision-missed\n"
-        ),
-        new="            if a == b {\n",
+        old="    a == b || under(a, b) || under(b, a) // mutcheck: rs-artifact-collision-missed\n",
+        new="    let _ = under;\n    a == b\n",
         tests=("collect::tests::rw18_b_collisions_and_paths_are_pythons",),
         runner="cargo",
     ),
@@ -14795,7 +14791,7 @@ MUTANTS = (
         name="rs-artifact-collects-a-link",
         path="rust/rcmw/src/collect.rs",
         old=(
-            "                Ok(m) if m.is_file() && m.nlink() <= 1 => matched.push(rel),"
+            "                Ok((true, nlink, _)) if nlink <= 1 => matched.push(rel),"
             " // mutcheck: rs-artifact-collects-a-link\n"
         ),
         new="                Ok(_) => matched.push(rel),\n",
@@ -14980,7 +14976,7 @@ MUTANTS = (
         # 수집기가 `.git` 폴더 안도 걷는다 — 저장소 내부가 글롭에 걸린다
         name="rs-artifact-walks-git",
         path="rust/rcmw/src/collect.rs",
-        old='                if name != ".git" && !link {\n',
+        old='                if name != b".git" && !link {\n',
         new="                if !link {\n",
         tests=("collect::tests::rw18_f50_the_disposition_table_is_pythons",),
         runner="cargo",
@@ -15071,6 +15067,136 @@ MUTANTS = (
         ),
         new='                (self.log)(&format!("[rcm] fetched {fetched} from {url}"));\n',
         tests=("worker::tests::rw17_worker_c_a_credential_in_the_url_never_leaves_git",),
+        runner="cargo",
+    ),
+    # ── M5u PR5 P6-1 — 엣지 감사 GAP · P3 LOW 의 Rust 변이 ──
+    Mutant(
+        # 하위 폴더 경로를 손실 변환한 이름으로 잇는다 — UTF-8 이 아닌 폴더 아래가 통째로 빠지고
+        # no_match 가 거짓이 된다(P6-1 G1 의 원래 결함)
+        name="rs-artifact-dir-name-lossy",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "            stack.push((dir.join(OsStr::from_bytes(&name)), sub));"
+            " // mutcheck: rs-artifact-dir-name-lossy\n"
+        ),
+        new="            stack.push((dir.join(String::from_utf8_lossy(&name).as_ref()), sub));\n",
+        tests=("collect::tests::p6_g1_the_walk_vector_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 이름을 바이트 순서로 줄 세운다 — Python 은 코드 포인트 순서라 먼저 여는 이름이
+        # 달라진다(G1)
+        name="rs-artifact-names-in-byte-order",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "    names.sort_by_cached_key(|n| py_chars(n));"
+            " // mutcheck: rs-artifact-names-in-byte-order\n"
+        ),
+        new="    names.sort();\n",
+        tests=("collect::tests::p6_g1_the_walk_vector_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # UTF-8 이 아닌 바이트를 U+FFFD 로 바꾼다 — 글롭 · 정렬 · 충돌이 Python 의
+        # surrogateescape 글자와 갈라진다(G1)
+        name="rs-artifact-name-escape-lossy",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "        out.extend(chunk.invalid().iter().map(|b| 0xDC00 + u32::from(*b)));"
+            " // mutcheck: rs-artifact-name-escape-lossy\n"
+        ),
+        new="        out.extend(chunk.invalid().iter().map(|_| 0xFFFD));\n",
+        tests=("collect::tests::p6_g1_the_walk_vector_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 묶음에 쓸 수 없는 이름을 unsafe_path 로 버린다 — Python 은 UnicodeEncodeError 가 새어
+        # failed + upload_failed 와 오류 이름 한 줄이다(G1)
+        name="rs-artifact-unencodable-name-dropped",
+        path="rust/rcmw/src/collect.rs",
+        old=(
+            "            return CollectResult { raised: Some(class),"
+            ' ..CollectResult::of(FAILED, Some("upload_failed")) };'
+            " // mutcheck: rs-artifact-unencodable-name-dropped\n"
+        ),
+        new=(
+            "            let _ = class;\n"
+            '            return CollectResult::of(DROPPED, Some("unsafe_path"));\n'
+        ),
+        tests=("collect::tests::p6_g1_the_walk_vector_is_pythons",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 산출물 PUT 의 4xx 처분을 뒤바꾼다 — 409 job_closed 가 failed, 그 밖의 4xx 가 skipped(G3)
+        name="rs-artifact-4xx-bundle-states-swapped",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            '            Step::Artifacts => set_state(&mut s.bundle, if failed { "failed" }'
+            ' else { "skipped" }),\n'
+        ),
+        new=(
+            '            Step::Artifacts => set_state(&mut s.bundle, if failed { "skipped" }'
+            ' else { "failed" }),\n'
+        ),
+        tests=("collect::tests::p6_g3_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시작 청소가 진짜 시계로 7일을 잰다 — 주입 시계와 갈라져 6일 된 폴더도 지운다(G4)
+        name="rs-sweep-on-the-real-clock",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let cutoff = self.epoch() - (WORKSPACE_KEEP_DAYS * 86_400) as f64;"
+            " // mutcheck: rs-sweep-on-the-real-clock\n"
+        ),
+        new="        let cutoff = epoch_now() - (WORKSPACE_KEEP_DAYS * 86_400) as f64;\n",
+        tests=("worker::tests::p6_g4_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 죽은 세션의 큐가 finish 기록 없이도 산출물 · finish 단계로 간다 — 결과를 모르는 잡을
+        # 다음 시작이 보고한다(G5)
+        name="rs-dead-queue-reports-a-job-it-never-finished",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        if !has_finish {\n            return None;\n        }\n"
+            "        if self.art_due() {\n"
+        ),
+        new=(
+            "        if !has_finish && self.dead.is_none() {\n            return None;\n        }\n"
+            "        if self.art_due() {\n"
+        ),
+        tests=("worker::tests::p6_g5_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 호스트 명령이 끝난 뒤 stdout 을 시한 없이 기다린다 — 손자가 파이프를 쥐면 등록 길이
+        # 멈춘다(T1)
+        name="rs-host-command-waits-for-the-pipe",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "        if Instant::now() >= until { // mutcheck: rs-host-command-waits-for-the-pipe\n"
+        ),
+        new="        if Instant::now() >= until + Duration::from_secs(86_400) {\n",
+        tests=("host::tests::p6_t1_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 프로브 우두머리를 거둔 뒤에 목록에서 뺀다 — 그사이 kill_probes 가 재사용된 pgid 를
+        # 죽일 수 있다(T4)
+        name="rs-probe-reaped-while-listed",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "    lock(&live.st).1.retain(|g| *g != pid);\n"
+            "    let status = child.wait().ok(); // mutcheck: rs-probe-reaped-while-listed\n"
+            "    live.note_reaped(pid); // 거둔 바로 그때 — 시험 빌드가 목록을 본다\n"
+        ),
+        new=(
+            "    let status = child.wait().ok();\n"
+            "    live.note_reaped(pid);\n"
+            "    lock(&live.st).1.retain(|g| *g != pid);\n"
+        ),
+        tests=("probe::tests::p6_t4_",),
         runner="cargo",
     ),
 )

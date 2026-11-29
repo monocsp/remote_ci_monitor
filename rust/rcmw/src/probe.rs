@@ -238,7 +238,7 @@ fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     let pid = child.id() as i32;
     lock(&live.st).1.retain(|g| *g != pid);
     let status = child.wait().ok(); // mutcheck: rs-probe-reaped-while-listed
-    live.note_reaped(pid);
+    live.note_reaped(pid); // 거둔 바로 그때 — 시험 빌드가 목록을 본다
     status
 }
 
