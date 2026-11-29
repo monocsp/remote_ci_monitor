@@ -1245,6 +1245,27 @@ mod tests {
     }
 
     #[test]
+    fn p2_a_proc_record_python_cannot_parse_is_unknown_and_not_a_crash() {
+        // P6-1 P2: 깊은 중첩 · 4300 자리를 넘는 정수 · 잘린 `\u` 는 Python `json.loads` 가 받지
+        // 않는다 — 「proc.json is not a record」 로 모름이다(깊은 중첩은 Python 이면 RecursionError)
+        let root = scratch("p2proc");
+        let cases = [
+            "[".repeat(100_000),
+            format!(r#"{{"pgid": {}, "start": null}}"#, "7".repeat(4301)),
+            r#"{"pgid": 4242, "start": "ps:\u12"}"#.to_string(),
+        ];
+        for text in &cases {
+            let d = dead_job(&root, Some(text));
+            let seen = Mutex::new(Vec::new());
+            let v = judge_orphan(&d, 1.0, &|l: &str| seen.lock().unwrap().push(l.to_string()));
+            assert_eq!(v, Verdict::Unknown, "{}", &text[..40.min(text.len())]);
+            let want = "orphan #5: proc.json is not a record — not touching it".to_string();
+            assert_eq!(seen.lock().unwrap().clone(), vec![want], "{}", &text[..40.min(text.len())]);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rl31_a_leaderless_group_is_unknown_and_left_alone() {
         let root = scratch("leaderless");
         let pidfile = root.join("member.pid");

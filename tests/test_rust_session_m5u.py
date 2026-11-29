@@ -100,6 +100,14 @@ def test_g2_an_owner_file_that_cannot_be_written_stops_the_start(request):
 
 
 @pytest.mark.slow
+def test_p2_json_that_python_refuses_is_refused_not_a_crash(request):
+    """P6-1 P2 — 깊은 `[` · `{` 중첩(100000)은 스택 넘침이 아니라 받지 않는 글이다(중첩 상한
+    `MAX_DEPTH`). `1e999` 는 무한, 4300 자리를 넘는 정수와 잘린 `\\u12` 는 Python 처럼
+    거절한다. `judge_orphan` 은 모름, `JobOutbox.load` 는 None."""
+    ran(request, {"outbox::tests::p2_": 2, "session::tests::p2_": 1})
+
+
+@pytest.mark.slow
 def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속

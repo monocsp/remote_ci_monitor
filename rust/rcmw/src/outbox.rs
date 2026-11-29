@@ -995,6 +995,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn p2_deep_nesting_and_odd_numbers_are_refused_like_python_not_a_crash() {
+        // P6-1 P2: 중첩 상한이 없으면 깊은 `[` · `{` 가 스택을 넘쳐 프로세스가 죽는다(abort). Python
+        // 은 RecursionError 를 낸다 — 여기서는 받지 않는 글(None)이다
+        for open in ["[", "{\"a\": "] {
+            assert_eq!(parse(&open.repeat(100_000)), None, "{open}");
+        }
+        let nested = format!("{}{}", "[".repeat(900), "]".repeat(900));
+        assert!(parse(&nested).is_some(), "Python reads 900 levels");
+        // 넘치는 실수는 Python `float('1e999')` 처럼 무한이다
+        assert_eq!(parse("1e999"), Some(Value::Float(f64::INFINITY)));
+        assert_eq!(parse("-1e999"), Some(Value::Float(f64::NEG_INFINITY)));
+        assert!(parse(&format!("1{}.0", "0".repeat(5000))).is_some(), "a float has no digit limit");
+        // 정수는 4300 자리까지(부호 빼고) — 넘으면 Python 이 ValueError(int_max_str_digits)로 거절한다
+        let digits = "9".repeat(4300);
+        assert_eq!(parse(&digits), Some(Value::BigInt(digits.clone())));
+        assert_eq!(parse(&format!("-{digits}")), Some(Value::BigInt(format!("-{digits}"))));
+        assert_eq!(parse(&format!("{digits}9")), None);
+        assert_eq!(parse(&format!("[-{digits}9]")), None);
+        // 잘린 `\u` 이스케이프
+        for bad in ["\"\\u12", "\"\\u12\"", "\"\\u12g4\"", "{\"a\": \"\\u"] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn p2_load_refuses_an_outbox_python_cannot_read() {
+        let deep = "[".repeat(100_000);
+        let long = format!(r#"{{"acked": {}}}"#, "1".repeat(4301));
+        for (case, text) in [("deep", deep.as_str()), ("long int", long.as_str()), ("cut escape", r#"{"phase": "\u12"}"#)] {
+            let dir = scratch("p2load");
+            std::fs::write(dir.join(OUTBOX_FILE), text).unwrap();
+            assert!(JobOutbox::load(&dir).is_none(), "{case}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     // ── 디스크 골든: Python 이 쓴 폴더를 읽고 같은 상태에서 같은 바이트(RW3) ─────────
 
     #[test]
