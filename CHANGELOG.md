@@ -49,7 +49,9 @@ of a key bumps that number and is listed here.
   posts nothing on GitHub and logs one line, and the next round asks again. The check holds for
   10 minutes or until the address behind a name URL changes, and `--check` shows it as
   `rcm server identity`. The rcm client the watcher runs asks the question in its own Python, so
-  it must know pairing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
+  it must know pairing. A paired watcher does not follow a redirect on a request that carries the
+  token: a checked server that sends it to another host gets one log line, and that host gets
+  nothing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
   token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
   machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
 

@@ -129,7 +129,8 @@ no waiting workflow (remote_ci_monitor's own setup, `docs/m5r-workplan.md` §13)
   does. When the server cannot prove it, or does not answer, that round sends nothing and posts
   nothing, and the log says so in one line; the next round asks again. The rcm client named by
   `rcm` asks the question in its own Python, so it must be a version that knows pairing.
-  `--check` shows the row `rcm server identity`.
+  `--check` shows the row `rcm server identity`. A redirect on a request that carries the token
+  is not followed.
 
 ## What the human still fills in
 

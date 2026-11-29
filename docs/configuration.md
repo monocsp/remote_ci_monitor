@@ -420,10 +420,16 @@ request that carries the token: `GET /jobs/<n>` while it watches, every `rcm` it
 `/api/whoami` in `--check`. When the server cannot prove who it is, or does not answer, the
 watcher sends nothing, posts nothing on GitHub that round and logs one line
 (`… — not sending the token; this round is skipped`); the next round asks again. A check holds
-for 10 minutes, or until the address behind a name URL changes. `--check` shows it as the row
-`rcm server identity`. The question is asked by the rcm client the watcher runs (its `rcm`
-key), in that client's own Python, since the watcher's `python3` cannot import rcm: a client too
-old to know pairing counts as not checked. A `pair_secret` that is not `<32 hex>:<64 hex>` stops
+for 10 minutes, or until the address behind a name URL changes; when that name does not resolve
+just before the check, the server counts as not checked. `--check` shows it as the row
+`rcm server identity`. Like a paired client, the watcher does not follow a redirect on a request
+that carries the token: a `3xx` from `GET /jobs/<n>` is logged in one line with its code and
+target, and `/api/whoami` fails its row. The question is asked by the rcm client the watcher
+runs (its `rcm` key), in that client's own Python, since the watcher's `python3` cannot import
+rcm. That Python is read from the first line of the `rcm` launcher and must be an absolute path
+(pip always writes one); a client too old to know pairing, or a launcher naming a bare
+`python3`, counts as not checked. The check fits in what is left of the watcher's 50-second
+round. A `pair_secret` that is not `<32 hex>:<64 hex>` stops
 the watcher with exit 2. Without `pair_secret` (a token file, or an unpaired `client.toml`)
 nothing changes.
 
