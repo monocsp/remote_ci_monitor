@@ -12484,6 +12484,32 @@ MUTANTS = (
             "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
         ),
     ),
+    Mutant(
+        # 대상이 없는 하드 링크의 KeyError 를 거절로 바꾸지 않는다 — 맨 KeyError 가 워커 밖으로
+        # 나가고 만들다 만 워크스페이스가 남는다
+        name="hl-missing-link-target-leaks-keyerror",
+        path="src/remote_ci_monitor/materialize.py",
+        old="                except KeyError as e:\n"
+        "                    raise LinkTargetMissingError(",
+        new="                except NotImplementedError as e:\n"
+        "                    raise LinkTargetMissingError(",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
+        ),
+    ),
+    Mutant(
+        # 자기 경로가 대상 폴더인 링크를 통과시킨다 — 3.11 은 그 링크를 풀거나 다른 갈래로
+        # 거절하고, 3.14 와 답이 갈린다
+        name="hl-link-at-destination-allowed",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if own == dest:\n        raise tarfile.OutsideDestinationError(member, own)\n",
+        new="    if False:\n        raise tarfile.OutsideDestinationError(member, own)\n",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
+        ),
+    ),
 )
 
 
