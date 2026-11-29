@@ -41,11 +41,14 @@ of a key bumps that number and is listed here.
   ([#302](https://github.com/monocsp/remote_ci_monitor/pull/302))
 - **`implementation` and `rust_binary` in `worker.toml` (experimental).** `implementation = "rust"`
   (or `RCM_WORKER_IMPLEMENTATION=rust`) hands a checked worker configuration to the `rcmw` binary
-  at `rust_binary` (or `RCM_WORKER_RUST_BINARY`) in the same process, through an unnamed file the
-  token never leaves. A missing, non-executable, wrong-platform or wrong-version binary stops the
-  worker with exit 2 — there is no silent fallback to the Python worker. Before it looks for a
-  server, `rcm worker` refuses what the Rust worker cannot run yet: `server = "auto"` or empty,
-  `pair_secret` and an `https://` server. The default stays `implementation = "python"`. The Rust
+  at `rust_binary` (or `RCM_WORKER_RUST_BINARY`) in the same process. The configuration, token
+  included, goes over an unnamed file, not the command line; a token given in `RCM_WORKER_TOKEN`
+  stays in the worker's environment, as with the Python worker. A missing, non-executable,
+  wrong-platform or wrong-version binary stops the worker with exit 2 — there is no silent
+  fallback to the Python worker — and `rcm worker --check` shows the same check as a
+  `rust binary` row. Before it looks for a server, `rcm worker` refuses what the Rust worker
+  cannot run yet: `server = "auto"` or empty, `pair_secret` and an `https://` server. The
+  default stays `implementation = "python"`. The Rust
   worker runs snapshot jobs end to end; `git_ref` jobs, artifacts, host facts, capability reports
   and the drain on a server version change are not in it yet. See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
