@@ -727,6 +727,35 @@ def test_rw23_a_second_signal_exits_one_at_once_and_ps_shows_a_worker(tmp_path, 
         c.teardown()
 
 
+def _group_gone(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["python", "rust"])
+def test_rw23_p6_g5_one_sigterm_stops_a_term_ignoring_job_and_its_group(cross, impl):
+    """P6 G5 — 첫 TERM 을 무시하는 잡이 도는 중에 워커가 SIGTERM 하나를 받는다. 워커는 grace 뒤
+    그 그룹을 SIGKILL 로 멈추고 잡을 lost 로 닫은 뒤 종료 0 이다. 그룹은 사라진다. 걸린 시간은
+    단언하지 않는다 — 부하에 흔들린다. 레인을 기다리는 grace + 10초 상한은 cargo 시험
+    `rw23_p6_g5_a`(손으로 미는 시계)가 잠근다. 서버 쪽 잡 상태는 보지 않는다: 멈추는 동안
+    heartbeat 이 없어 서버가 그 잡을 끊김 유예(`worker_unreachable_grace`)에 두며, 두 구현이
+    같다."""
+    cross.server.start()
+    w = cross.spawn_impl(impl)
+    jid = cross.submit("stubborn")
+    pid = cross.pid(jid)
+    w.signal(signal.SIGTERM)
+    assert w.wait_exit(60) == 0, w.log_text()
+    assert f"lane 1: #{jid} lost in " in w.log_text(), w.log_text()
+    wait_until(lambda: _group_gone(pid), 10, f"the job group {pid} to go")
+
+
 @pytest.mark.slow
 def test_rw23_the_pid_the_service_started_is_the_rust_worker_after_the_exec(cross):
     """RW23 — 서비스가 보는 PID 가 `rcm worker` 실행 전후로 같다. 이 시험이 띄운 것은 Python 앞단

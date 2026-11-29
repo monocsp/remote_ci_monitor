@@ -615,6 +615,56 @@ def test_rw23_p3r1_2_worker_check_shows_a_good_binary_as_ok(
     assert "rust binary" not in check_rows(capsys.readouterr().out)
 
 
+def test_rw23_p6_g4_an_exec_that_fails_closes_the_fd_and_exits_one(
+    monkeypatch, tmp_path, flow, listener, version_ok, python_worker
+):
+    # P6 G4 — 진짜 execve 가 OSError 를 내면(권한 · 형식) 앞단은 넘긴 fd 를 닫고 「cannot start
+    # <binary>: <이유>」 와 종료 1 이다. Python 워커로 물러나지 않는다(결정 362)
+    monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-g4")
+    binary = fake_binary(tmp_path)
+    cfg = write_toml(
+        tmp_path,
+        f'implementation = "rust"\nrust_binary = "{binary}"\nserver = "{listener.url}"\n',
+    )
+    fds: list[int] = []
+
+    def failing(path, argv, env):
+        fds.append(int(argv[argv.index("--handoff-fd") + 1]))
+        raise PermissionError(13, "Permission denied")
+
+    code = run_main(monkeypatch, ["worker", "--config", str(cfg)], failing)
+    err = capsys_text(monkeypatch)
+    assert code == 1, err
+    assert f"rcm: cannot start {binary}: Permission denied" in err
+    assert len(fds) == 1
+    with pytest.raises(OSError):
+        os.fstat(fds[0])
+    assert python_worker == []
+
+
+def test_rw23_p6_l4_the_early_check_return_keeps_the_rust_binary_row(
+    monkeypatch, tmp_path, flow, version_ok, capsys
+):
+    # P6 L4 — 짝지은 `auto` 의 `--check` 가 서버를 고르지 못해 일찍 돌아가는 길에도 바이너리 행이
+    # 있다. 지금은 관문이 Rust 의 `pair_secret` · `auto` 를 먼저 거절해 이 길에 닿지 않는다 — 관문을
+    # 비운 빌드(Rust 가 짝짓기를 옮긴 뒤)를 흉내 낸다
+    monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-l4")
+    monkeypatch.setattr(worker_launch, "refuse_unsupported", lambda cfg: None)
+    monkeypatch.setattr(cli, "_paired_candidates", lambda timeout=1.5: [])
+    binary = fake_binary(tmp_path)
+    cfg = write_toml(
+        tmp_path,
+        f'implementation = "rust"\nrust_binary = "{binary}"\nserver = "auto"\n'
+        f'pair_secret = "{PAIR}"\n',
+    )
+    code = cli.main(["worker", "--config", str(cfg), "--check"])
+    out = capsys.readouterr().out
+    rows = check_rows(out)
+    assert "FAIL  server identity no server" in out, out  # 일찍 돌아가는 길이다
+    assert rows.get("rust binary") == ("ok", f"{binary} · v{__version__}"), out
+    assert code == 1, out
+
+
 # ── 도우미 ────────────────────────────────────────────────────────────────────
 
 _CAPTURED: dict[str, object] = {}
