@@ -120,16 +120,26 @@ def test_rw5_rl1_rl26_the_self_stop_clock_is_pythons(request):
 
 
 @pytest.mark.slow
+def test_rw4_an_irreversible_job_without_its_proc_record_never_starts(request):
+    """RW4 (c)(d) — 표식 잡의 `proc.json` 을 쓸 수 없으면 띄우지 않고 `launch_failed` +
+    `group_gone: true`(표지 파일 0), 일반 잡은 로그 한 줄 뒤 띄운다, 없는 argv[0] 은
+    `launch_executable_missing` 이고 그 경로는 공개 요약이 아니라 잡 로그로만."""
+    ran(request, "worker::tests::rw4_", 3)
+
+
+@pytest.mark.slow
 def test_rw10_rw13_rw15_the_worker_loop_runs_a_job(request):
     """RW10 · RW13 · RW15 · RW16 · RL25 · RL50 — 가짜 서버로 고리 전체: spec → whoami → register →
     claim → phase → tree → phase → log → finish(골든 순서), 거절된 스냅샷은 프로세스 없이 failed,
-    옛 서버는 POST 없이 종료 3, 늦은 heartbeat 답은 취소 · 멈춤을 적용하지 않음(seq), W4 표,
-    펜싱된 heartbeat 은 종료 0."""
+    옛 서버는 POST 없이 종료 3, 늦은 heartbeat 답은 취소 · 멈춤을 적용하지 않음(seq), W4 표(답의
+    `closed_jobs` 포함), 펜싱된 heartbeat 은 종료 0, 등록하지 못한 시작은 세션 폴더를 남기지
+    않음."""
     ran(request, "worker::tests::rw10_rl14_", 1)
     ran(request, "worker::tests::rw16_", 2)
     ran(request, "worker::tests::rw11_rl25_", 1)
     ran(request, "worker::tests::rw13_", 1)
-    ran(request, "worker::tests::rw15_", 2)
+    ran(request, "worker::tests::rw15_", 3)
+    ran(request, "worker::tests::rw25_", 1)
 
 
 # ── 바이너리를 앞단과 이어서 ──────────────────────────────────────────────────

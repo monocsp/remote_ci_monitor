@@ -2276,6 +2276,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// 첫 claim 에 답하기 전에 `worker-sessions/<S>/jobs/1` 을 파일로 만들어 둔다 — 그 잡의
+    /// `claim.json` · `proc.json` 을 쓸 수 없다(RW4 (c))
+    fn blocked_job_server(data: PathBuf, claim: String) -> crate::http::testserver::Server {
+        let claimed = Arc::new(AtomicBool::new(false));
+        start(move |req, _| {
+            let line = req.request_line().to_string();
+            let path = line.split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02"}"#),
+                "/worker/register" => answer(200, r#"{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 1}"#),
+                "/worker/claim" if !claimed.swap(true, Ordering::SeqCst) => {
+                    let body = json::parse(&String::from_utf8_lossy(&req.body)).unwrap();
+                    let sid = body.get("worker_session_id").and_then(Value::as_str).unwrap().to_string();
+                    let jobs = data.join("worker-sessions").join(sid).join("jobs");
+                    std::fs::create_dir_all(&jobs).unwrap();
+                    std::fs::write(jobs.join("1"), b"not a folder").unwrap();
+                    answer(200, &claim)
+                }
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/tree" => {
+                    let tarball = crate::tar::tests::gzip(&crate::tar::tests::tar_bytes(&[]));
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", tarball.len()).into_bytes();
+                    out.extend_from_slice(&tarball);
+                    out
+                }
+                _ => answer(200, "{}"),
+            })
+        })
+    }
+
+    #[test]
+    fn rw4_c_an_irreversible_job_whose_proc_record_cannot_be_written_is_not_started() {
+        let data = tmp("rw4c");
+        let marker = data.join("ran");
+        let argv = format!(r#"["/usr/bin/touch", "{}"]"#, marker.display());
+        let extra = r#", "irreversible": true, "disconnect_grace_seconds": 300"#;
+        let srv = blocked_job_server(data.clone(), claim_answer(&argv, extra));
+        let (w, logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert!(!marker.exists(), "the irreversible command must not start");
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().contains("/finish ")).unwrap();
+        let fin = String::from_utf8(fin.body.clone()).unwrap();
+        assert!(fin.contains(r#""outcome": "failed", "exit_code": null"#), "{fin}");
+        assert!(fin.contains(r#""group_gone": true"#), "{fin}");
+        // Python `_write_json` 의 `mkdir(exist_ok=True)` 가 그 자리의 파일에 FileExistsError 를 낸다
+        assert!(fin.contains(r#""summary_code": "launch_failed", "summary_args": {"error": "FileExistsError"}"#), "{fin}");
+        let logs = logs.lock().unwrap().clone();
+        assert!(logs.contains(&"#1 session folder: FileExistsError".to_string()), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_c_a_plain_job_whose_proc_record_cannot_be_written_still_runs() {
+        let data = tmp("rw4plain");
+        let marker = data.join("ran");
+        let argv = format!(r#"["/usr/bin/touch", "{}"]"#, marker.display());
+        let srv = blocked_job_server(data.clone(), claim_answer(&argv, ""));
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert!(marker.exists(), "a plain job runs after the log line");
+        let fin = srv.requests().into_iter().find(|r| r.request_line().contains("/finish ")).unwrap();
+        assert!(String::from_utf8(fin.body).unwrap().contains(r#""outcome": "succeeded", "exit_code": 0"#));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw4_d_a_missing_command_closes_with_its_launch_code() {
+        let data = tmp("rw4d");
+        let srv = job_server(claim_answer(r#"["/nonexistent/rcm-no-such-tool"]"#, ""), crate::tar::tests::gzip(&crate::tar::tests::tar_bytes(&[])));
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let reqs = srv.requests();
+        let fin = String::from_utf8(reqs.iter().find(|r| r.request_line().contains("/finish ")).unwrap().body.clone()).unwrap();
+        assert!(fin.contains(r#""summary": "the preset's command was not found", "summary_code": "launch_executable_missing", "summary_args": {}"#), "{fin}");
+        // argv[0] 은 공개 요약이 아니라 보호된 잡 로그로만
+        assert!(!fin.contains("rcm-no-such-tool"), "{fin}");
+        let log = reqs.iter().find(|r| r.request_line().contains("/log ")).unwrap();
+        assert!(String::from_utf8_lossy(&log.body).contains("cannot start '/nonexistent/rcm-no-such-tool'"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn rw11_rl25_an_old_server_ends_with_exit_three_before_any_post() {
         let srv = start(|req, _| {
@@ -2396,6 +2479,39 @@ mod tests {
         assert!(marked.self_stop_seconds.load(Ordering::SeqCst) >= 266);
         let logs = logs.lock().unwrap().clone();
         assert!(logs.iter().any(|l| l.starts_with("#2: no answer from the server for 26")), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw15_rl21_the_heartbeat_answer_closes_jobs_through_the_w4_table() {
+        let srv = start(|_, _| Some(answer(200, r#"{"closed_jobs": [{"id": 2, "state": "cancelled"}, {"id": "x", "state": "lost"}]}"#)));
+        let data = tmp("hbclosed");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        let o = observed(&w, 2, false);
+        assert!(w.heartbeat_once());
+        use runner::Observer as _;
+        assert!(o.should_cancel());
+        assert_eq!(o.closed_state.lock().unwrap().as_deref(), Some("cancelled"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw25_p6_gap1_a_start_that_cannot_register_leaves_no_session_folder() {
+        let srv = start(|req, _| {
+            let line = req.request_line().to_string();
+            Some(if line.starts_with("GET /worker/spec") {
+                answer(200, r#"{"worker_protocol": 2}"#)
+            } else if line.starts_with("GET /api/whoami") {
+                answer(200, r#"{"name": "build-02"}"#)
+            } else {
+                answer(401, r#"{"error": "unauthorized"}"#)
+            })
+        });
+        let data = tmp("gap1");
+        let (w, _) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Err(Exit::new(2, "unauthorized — set RCM_WORKER_TOKEN")));
+        let left: Vec<_> = std::fs::read_dir(data.join("worker-sessions")).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&data);
     }
 

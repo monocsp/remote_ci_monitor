@@ -480,8 +480,9 @@ impl TarStream<'_> {
             }
             self.offset += BLOCK as u64;
             if block.iter().all(|b| *b == 0) {
-                // EOFHeaderError — 맨 앞이면 ReadError("empty file")와 같다
-                return if start == 0 { Err(issue(Issue::BadTar)) } else { Ok(None) };
+                // EOFHeaderError — 맨 앞이어도 끝이다(빈 아카이브는 멤버 0개로 풀린다). 맨 앞에서
+                // 거절하는 것은 0바이트(EmptyHeaderError) · 짧은 블록 · 틀린 머리뿐이다
+                return Ok(None);
             }
             if !checksum_ok(&block) {
                 return if start == 0 { Err(issue(Issue::BadTar)) } else { Ok(None) };
@@ -1048,6 +1049,10 @@ pub(crate) mod tests {
         assert_eq!(kind(b""), "not_a_tarball");
         assert_eq!(kind(&gzip(b"")), "not_a_tarball");
         assert_eq!(kind(&gzip(&[7u8; 1024])), "not_a_tarball");
+        // 끝 표지만 있는 아카이브는 멤버 0개로 풀린다(Python 과 같다) — 짧은 블록은 거절
+        assert_eq!(kind(&gzip(&[0u8; 1024])), "ok");
+        assert_eq!(kind(&gzip(&[0u8; 512])), "ok");
+        assert_eq!(kind(&gzip(&[0u8; 100])), "not_a_tarball");
         let mut bad_crc = good.clone();
         let n = bad_crc.len();
         bad_crc[n - 8] ^= 0xff;
