@@ -1035,4 +1035,224 @@ pub(crate) mod tests {
         }
         assert_eq!(h.hexdigest(), crate::session::sha256_hex(b"hello world, streamed in pieces"));
     }
+
+    // ── M5u PR5 둘째 라운드: 보고 큐의 산출물 단계(RW18 (c)(d) · RL22 · F50) ──
+    //
+    // Python `_JobSender.attempt("artifacts")` 의 짝. 손으로 단계를 밀거나(`drive`) 보내는 스레드를
+    // 띄워 보고, 시계는 가짜(`sender::tests::fake`)다 — 기다림은 서버의 답으로만 갈린다
+
+    use crate::http::testserver::{json as answer, start};
+    use crate::outbox::JobOutbox;
+    use crate::sender::tests::{fake, FakeProc};
+    use crate::sender::{lock, Dead, JobSender, Step};
+    use std::sync::Arc;
+
+    fn ready_finish() -> Value {
+        let disposition = disposition(&CollectResult { state: READY, file_count: 1, total_bytes: 6, ..CollectResult::default() });
+        json::object(vec![
+            ("outcome", Value::Str("succeeded".into())),
+            ("exit_code", Value::Int(0)),
+            ("summary", Value::Null),
+            ("summary_code", Value::Null),
+            ("summary_args", Value::Null),
+            ("group_gone", Value::Null),
+            ("artifacts", disposition),
+            ("log_bytes", Value::Int(0)),
+            ("finished_at", Value::Str("2026-11-30T00:00:00Z".into())),
+        ])
+    }
+
+    fn pending_bundle(path: &Path) -> Value {
+        json::object(vec![("path", Value::Str(path.display().to_string())), ("state", Value::Str("pending".into())), ("sha256", Value::Null)])
+    }
+
+    /// 끝난 잡의 큐 하나 — 묶음은 `pending`, finish 의 처분은 `ready`(수집기가 낸 그대로)
+    fn queued(url: &str, ob: JobOutbox, bundle: &Path, dead: Option<Dead>) -> (Arc<FakeProc>, Arc<JobSender>) {
+        {
+            let mut s = ob.state();
+            s.finish = Some(ready_finish());
+            s.ended_at = Some(1_000_000.0);
+            s.bundle = Some(pending_bundle(bundle));
+        }
+        ob.save();
+        let p = fake();
+        let client = Arc::new(crate::client::WorkerClient::new(url, "tok").unwrap());
+        let resumed = dead.is_some();
+        let s = JobSender::new(p.clone(), 7, Arc::new(ob), client, dead, resumed);
+        (p, s)
+    }
+
+    /// 큐가 끝날 때까지 단계를 손으로 민다(백오프 없이). 고른 단계들
+    fn drive(s: &JobSender, limit: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
+        while let Some(step) = s.next_step() {
+            assert!(steps.len() < limit, "the queue did not end: {steps:?}");
+            steps.push(step);
+            s.attempt(step);
+        }
+        steps
+    }
+
+    fn lines(srv: &crate::http::testserver::Server) -> Vec<String> {
+        srv.requests().iter().map(|r| r.request_line().replace(" HTTP/1.1", "")).collect()
+    }
+
+    fn sent_artifacts(srv: &crate::http::testserver::Server) -> Value {
+        let reqs = srv.requests();
+        let fin = reqs.iter().rev().find(|r| r.request_line().contains("/finish ")).expect("no finish was sent");
+        json::parse(std::str::from_utf8(&fin.body).unwrap()).unwrap().get("artifacts").cloned().expect("the finish has no artifacts")
+    }
+
+    fn bundle_key(s: &JobSender, key: &str) -> Value {
+        s.ob.state().bundle.as_ref().and_then(|b| b.get(key)).cloned().unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn rl22_a_b_rw18_c_the_upload_is_retried_and_the_finish_follows_it() {
+        // RL22 (a)(b) · RW18 (c) — 첫 PUT 은 서버가 다 받았는데 답이 없고(응답 유실), 둘째는 503, 셋째가
+        // 200 영수증이다. 같은 파일을 다시 올리고, 「올렸다」 는 영수증을 받은 뒤에만 적으며, finish 는
+        // 업로드 뒤에만 가고 영수증의 sha256 을 싣는다(Python test_rl22_a 의 짝)
+        let data = b"bundle".to_vec();
+        let digest = crate::session::sha256_hex(&data);
+        let receipt = format!(r#"{{"bundle_sha256": "{digest}"}}"#);
+        let srv = start(move |_, n| {
+            Some(match n {
+                0 => Vec::new(), // 받고 답 없이 닫는다
+                1 => answer(503, r#"{"error": "busy"}"#),
+                2 => answer(200, &receipt),
+                _ => answer(200, "{}"),
+            })
+        });
+        let d = tmp("rl22-a");
+        let path = d.join(BUNDLE_NAME);
+        std::fs::write(&path, &data).unwrap();
+        let (p, s) = queued(&srv.url(), JobOutbox::new(None), &path, None);
+        assert_eq!(s.next_step(), Some(Step::Artifacts));
+        assert!(!s.attempt(Step::Artifacts), "a lost answer counted as an upload");
+        assert_eq!(bundle_key(&s, "state"), Value::Str("pending".into()), "marked before the answer");
+        let rest = drive(&s, 10);
+        assert_eq!(rest, vec![Step::Artifacts, Step::Artifacts, Step::Finish]);
+        let put = "PUT /worker/jobs/7/artifacts".to_string();
+        assert_eq!(lines(&srv), vec![put.clone(), put.clone(), put, "POST /worker/jobs/7/finish".into()]);
+        for r in &srv.requests()[..3] {
+            assert!(r.body == data, "a PUT body is not the bundle's bytes");
+            assert_eq!(r.header("content-length").as_deref(), Some("6"));
+        }
+        let sent = sent_artifacts(&srv);
+        assert_eq!(sent.get("state"), Some(&Value::Str("ready".into())), "{}", json::dumps_sorted(&sent));
+        assert_eq!(sent.get("bundle_sha256"), Some(&Value::Str(digest.clone())));
+        assert_eq!(bundle_key(&s, "state"), Value::Str("uploaded".into()));
+        assert_eq!(bundle_key(&s, "sha256"), Value::Str(digest));
+        assert!(s.ob.state().done);
+        // 스풀은 지우지 않는다(Python `_collect_artifacts` 「스풀은 지우지 않는다」 — 나이로 쓸어 간다)
+        assert!(path.is_file());
+        let logs = lock(&p.logs).clone();
+        assert!(logs.iter().any(|l| l.starts_with("#7 artifacts: ") && l.ends_with(" — retrying (1)")), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rl22_c_rw18_c_a_restart_between_upload_and_finish_uses_the_kept_bundle() {
+        // RL22 (c) · RW18 (c) — 워커가 업로드 전 · 업로드 뒤 finish 전에 죽었다. 다음 프로세스가 디스크의
+        // 큐를 읽어(죽은 세션 D 의 큐) 아직 안 올린 묶음은 그 스풀을 올린 뒤 finish 를, 이미 올린
+        // 묶음은 다시 올리지 않고 적어 둔 sha256 으로 finish 를 보낸다
+        let data = b"kept bundle".to_vec();
+        let digest = crate::session::sha256_hex(&data);
+        let receipt = format!(r#"{{"bundle_sha256": "{digest}"}}"#);
+        let srv = start(move |req, _| {
+            Some(if req.request_line().starts_with("PUT ") {
+                answer(200, &receipt)
+            } else if req.request_line().contains("/log ") {
+                answer(200, r#"{"offset": 0}"#)
+            } else {
+                answer(200, "{}")
+            })
+        });
+        let d = tmp("rl22-c");
+        let path = d.join(BUNDLE_NAME);
+        std::fs::write(&path, &data).unwrap();
+        let dead = || Some(Dead { session_id: "d".repeat(32), confirmed: true });
+        // 앞 프로세스: 업로드 전에 죽었다
+        let folder = d.join("q1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (_p0, first) = queued(&srv.url(), JobOutbox::new(Some(folder.clone())), &path, None);
+        drop(first);
+        let ob = JobOutbox::load(&folder).expect("the queue was not on disk");
+        assert_eq!(ob.state().bundle.as_ref().and_then(|b| b.get("state")).cloned(), Some(Value::Str("pending".into())));
+        let client = Arc::new(crate::client::WorkerClient::new(&srv.url(), "tok").unwrap());
+        let s = JobSender::new(fake(), 7, Arc::new(ob), client.clone(), dead(), true);
+        drive(&s, 10);
+        let routes: Vec<String> = lines(&srv).into_iter().filter(|l| !l.ends_with("/log")).collect();
+        assert_eq!(routes, vec!["PUT /worker/jobs/7/artifacts".to_string(), "POST /worker/jobs/7/finish".into()]);
+        assert_eq!(sent_artifacts(&srv).get("bundle_sha256"), Some(&Value::Str(digest.clone())));
+        let on_disk = JobOutbox::load(&folder).unwrap();
+        assert_eq!(on_disk.state().bundle.as_ref().and_then(|b| b.get("state")).cloned(), Some(Value::Str("uploaded".into())));
+        // 앞 프로세스: 올렸고(영수증까지 디스크에) finish 전에 죽었다 — 다시 올리지 않는다
+        let folder = d.join("q2");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (_p1, second) = queued(&srv.url(), JobOutbox::new(Some(folder.clone())), &path, None);
+        assert!(second.attempt(Step::Artifacts));
+        drop(second);
+        let before = srv.requests().len();
+        let ob = JobOutbox::load(&folder).unwrap();
+        let s = JobSender::new(fake(), 7, Arc::new(ob), client, dead(), true);
+        drive(&s, 10);
+        let routes: Vec<String> = lines(&srv)[before..].iter().filter(|l| !l.ends_with("/log")).cloned().collect();
+        assert_eq!(routes, vec!["POST /worker/jobs/7/finish".to_string()], "the uploaded bundle went again");
+        let sent = sent_artifacts(&srv);
+        assert_eq!(sent.get("state"), Some(&Value::Str("ready".into())));
+        assert_eq!(sent.get("bundle_sha256"), Some(&Value::Str(digest)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw18_d_a_missing_bundle_file_finishes_with_upload_failed() {
+        // RW18 (d) · P6-1 G4 — 큐의 묶음 파일이 지워졌거나(없다) 폴더다. 보내는 스레드는 죽지 않고 한
+        // 줄을 쓴 뒤 처분을 `failed` + `upload_failed` 로 바꿔 finish 를 보낸다(Python `_bundle_unreadable`
+        // 의 줄 그대로). PUT 은 없다
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let d = tmp("rw18-d");
+        for (name, make_dir, why) in [("gone.tar", false, "No such file or directory"), ("adir", true, "Is a directory")] {
+            let path = d.join(name);
+            if make_dir {
+                std::fs::create_dir_all(&path).unwrap();
+            }
+            let before = srv.requests().len();
+            let (p, s) = queued(&srv.url(), JobOutbox::new(None), &path, None);
+            s.start();
+            assert!(s.join(30.0), "the report thread did not end");
+            assert!(s.ob.state().done && !s.gave_up(), "{:?}", lock(&p.logs));
+            let reqs = &srv.requests()[before..];
+            assert!(!reqs.iter().any(|r| r.request_line().starts_with("PUT ")), "{name}: a PUT went");
+            assert_eq!(reqs.iter().filter(|r| r.request_line().contains("/finish ")).count(), 1);
+            let sent = sent_artifacts(&srv);
+            assert_eq!(
+                crate::client::dumps(&sent),
+                r#"{"state": "failed", "bundle_sha256": null, "file_count": 1, "total_bytes": 6, "skipped_count": 0, "reason_code": "upload_failed", "reason_args": null}"#
+            );
+            assert_eq!(bundle_key(&s, "state"), Value::Str("failed".into()));
+            let said: Vec<String> = lock(&p.logs).iter().filter(|l| l.contains("cannot read the bundle")).cloned().collect();
+            assert_eq!(said, vec![format!("#7 artifacts: cannot read the bundle ({why}) — the finish reports upload_failed")]);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw18_c_b8_3_b_finish_sent_first_behind_the_bundle_names_only_the_bundle() {
+        // RW18 (c) · batch-8 #3 — 로그는 다 갔고 묶음만 5xx 로 밀렸다. 끝난 지 300초가 지나면 finish 가
+        // 먼저 가며 남은 묶음만 말하고, 처분은 `upload_failed` 다(Python test_b8_3_b 의 짝)
+        let srv = start(|req, _| Some(if req.request_line().starts_with("PUT ") { answer(503, r#"{"error": "busy"}"#) } else { answer(200, "{}") }));
+        let d = tmp("b8-3-b");
+        let path = d.join(BUNDLE_NAME);
+        std::fs::write(&path, b"tar").unwrap();
+        let (p, s) = queued(&srv.url(), JobOutbox::new(None), &path, None);
+        *lock(&p.wall) = 1_000_000.0 + crate::sender::FINISH_HOLD_SECONDS + 1.0;
+        let steps = drive(&s, 10);
+        assert_eq!(steps, vec![Step::Artifacts, Step::Finish]);
+        let sent = sent_artifacts(&srv);
+        assert_eq!(sent.get("reason_code"), Some(&Value::Str("upload_failed".into())));
+        let said: Vec<String> = lock(&p.logs).iter().filter(|l| l.contains("not sent")).cloned().collect();
+        assert_eq!(said, vec!["#7 report: the finish goes first 300s after the job ended; not sent: the bundle (upload_failed)".to_string()]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

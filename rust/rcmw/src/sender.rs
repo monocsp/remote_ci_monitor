@@ -558,18 +558,44 @@ impl JobSender {
                 })
             }
             Step::Artifacts => {
-                // 산출물 올리기는 PR5 — 이 판은 묶음을 만들지 않는다. 남은 묶음은 실패로 처분한다
-                let mut s = self.ob.state();
-                if let Some(Value::Object(items)) = s.bundle.as_mut() {
-                    for (k, v) in items.iter_mut() {
-                        if k == "state" {
-                            *v = Value::Str("failed".into());
+                // 큐의 묶음 스풀을 열어 흘려 올린다(Python `upload_bundle` — 크기를 재고 연 파일을 넘긴다).
+                // 못 여는 것은 지워졌거나 파일이 아닌 것이다. 다시 해도 같으니 산출물 실패 갈래로 간다 —
+                // 처분은 `failed`(`upload_failed`, `send_finish`), finish 는 이어서 간다(P6-1 G4)
+                let path = {
+                    let s = self.ob.state();
+                    s.bundle.as_ref().and_then(|b| b.get("path")).and_then(Value::as_str).map(std::path::PathBuf::from).unwrap_or_default()
+                };
+                let opened = std::fs::File::open(&path).and_then(|f| {
+                    let meta = f.metadata()?;
+                    if meta.is_dir() {
+                        // Python `open()` 의 IsADirectoryError 짝 — 유닉스에서는 폴더도 열린다
+                        return Err(std::io::Error::from_raw_os_error(libc::EISDIR));
+                    }
+                    Ok((f, meta.len()))
+                });
+                let (mut file, size) = match opened {
+                    Ok(x) => x,
+                    Err(e) => {
+                        let why = crate::outbox::strerror(&e).unwrap_or_else(|| crate::runner::error_class(e.raw_os_error()).to_string());
+                        self.proc.log(&format!("{}: cannot read the bundle ({why}) — the finish reports upload_failed", self.label("artifacts")));
+                        set_state(&mut self.ob.state().bundle, "failed"); // mutcheck: rs-missing-bundle-kills-the-sender
+                        self.ob.save();
+                        return true;
+                    }
+                };
+                // 「올렸다」 는 영수증을 받은 뒤에만 적는다 — 끊기거나 답을 잃으면 `pending` 그대로 다시
+                // 올린다(서버는 같은 해시를 멱등으로 받는다, RL22 b)
+                self.client.upload_bundle(self.job_id, &mut file, size).map(|receipt| {
+                    let sha = receipt.get("bundle_sha256").cloned().unwrap_or(Value::Null);
+                    let mut s = self.ob.state();
+                    set_state(&mut s.bundle, "uploaded");
+                    if let Some(Value::Object(items)) = s.bundle.as_mut() {
+                        match items.iter_mut().find(|(k, _)| k == "sha256") {
+                            Some(slot) => slot.1 = sha,
+                            None => items.push(("sha256".into(), sha)),
                         }
                     }
-                }
-                drop(s);
-                self.ob.save();
-                return true;
+                })
             }
             Step::Finish => {
                 let fenced = self.fenced(); // mutcheck: rs-fenced-finish-keeps-its-outcome

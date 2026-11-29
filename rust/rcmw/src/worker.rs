@@ -4923,15 +4923,18 @@ mod tests {
         assert_eq!(d.get("file_count"), Some(&Value::Int(2)), "{}", json::dumps_sorted(&d));
         assert_eq!(d.get("total_bytes"), Some(&Value::Int(8)));
         assert_eq!(d.get("skipped_count"), Some(&Value::Int(1)), "the symlink was not skipped");
-        let puts = srv.requests().iter().filter(|r| r.request_line().starts_with("PUT /worker/jobs/1/artifacts")).count();
-        match d.get("state").and_then(Value::as_str) {
-            Some("ready") => assert_eq!(puts, 1, "ready without an upload"),
-            Some("failed") => assert_eq!(d.get("reason_code"), Some(&Value::Str("upload_failed".into()))),
-            other => panic!("state {other:?}"),
-        }
+        // RW18 (c) · RW12 (b) — 묶음은 보고 큐에서 finish 바로 앞에 PUT 하나로 올라가고(본문은 스풀의
+        // 바이트 그대로), 그 뒤에야 finish 가 `ready` 를 싣는다
+        let reqs = srv.requests();
+        let puts: Vec<usize> = (0..reqs.len()).filter(|&i| reqs[i].request_line().starts_with("PUT /worker/jobs/1/artifacts")).collect();
+        let fin = reqs.iter().position(|r| r.request_line().contains("/finish ")).unwrap();
+        assert_eq!(d.get("state"), Some(&Value::Str("ready".into())), "{}", json::dumps_sorted(&d));
+        assert_eq!(puts.len(), 1, "ready without exactly one upload");
+        assert!(puts[0] < fin, "the finish went before the upload");
         // 스풀은 지우지 않는다 — 다시 올릴 수 있어야 한다. 워크스페이스는 지웠다
         let found = bundles(&data);
         assert_eq!(found.len(), 1, "{found:?}");
+        assert!(reqs[puts[0]].body == std::fs::read(&found[0]).unwrap(), "the PUT body is not the spooled bundle");
         let listing = std::process::Command::new("tar").arg("-tf").arg(&found[0]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&listing.stdout), "out/a.txt\nout/sub/b.txt\n");
         assert!(!data.join("workspaces/1").exists());

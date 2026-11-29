@@ -202,3 +202,70 @@ def test_rw18_f50_the_rust_worker_collects_before_the_workspace_goes(request):
     성공 잡은 처분 없음, 상한을 넘긴 묶음은 수치만, 취소 · 시간초과는 `cancel_timeout_seconds`
     예산."""
     ran(request, "worker::tests::rw18_worker_", 4)
+
+
+@pytest.mark.slow
+def test_rl22_rw18_c_d_the_report_queue_uploads_the_bundle_before_the_finish(request):
+    """RL22 (a)(b)(c) · RW18 (c)(d) — 보고 큐의 산출물 단계(Python `_JobSender.attempt("artifacts")`
+    의 짝): 끊긴 PUT · 잃은 답 · 503 뒤에 같은 스풀을 다시 올리고, `uploaded` 는 영수증을 받은
+    뒤에만 적으며, finish 는 업로드 뒤에만 영수증의 sha256 으로 `ready` 를 싣는다. 업로드와 finish
+    사이에 재시작하면 남긴 큐가 올린 묶음을 다시 올리지 않는다. 묶음 파일이 없거나 폴더면 보내는
+    스레드는 죽지 않고 한 줄 뒤 `failed` + `upload_failed` 로 finish 를 보낸다. 끝난 지 300초 동안
+    5xx 면 finish 가 먼저 가며 남은 묶음을 말한다."""
+    ran(request, "collect::tests::rl22_", 2)
+    ran(request, "collect::tests::rw18_d_", 1)
+    ran(request, "collect::tests::rw18_c_", 1)
+
+
+@pytest.mark.slow
+def test_rw12_b_rw18_c_rl22_the_rust_worker_puts_the_bundle_and_the_server_has_it(
+    tmp_path, request, monkeypatch
+):
+    """RW12 (b) · RW18 (c) · RL22 — 진짜 서버 앞에 녹화기를 두고 진짜 Rust 워커(`rcm worker` →
+    `rcmw run`)로 산출물 프리셋 잡을 돌린다. 묶음은 `Content-Length` 를 단 PUT 하나로 닿고
+    (chunked 아님) 그 뒤에 finish 가 간다. 서버의 산출물은 `ready` 이고 `bundle_sha256` 은 PUT
+    본문의 sha256 이며, `rcm artifacts --fetch` 가 묶음을 풀어 잡이 쓴 파일을 그대로 쓴다(종료 0).
+    잡 결과는 succeeded 다. 서버 · 워커는 `GoldenStack` 의 하네스라 `SessionProc` 기록을 쓴다."""
+    import hashlib
+
+    import worker_golden as wg
+    from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV
+    from test_e2e_worker import rcm as run_cli
+
+    binary = rust_tool.release_binary(request)
+    monkeypatch.setenv(WORKER_IMPL_ENV, "rust")
+    monkeypatch.setenv(WORKER_BINARY_ENV, str(binary))
+    (tmp_path / "stack").mkdir()
+    st = wg.GoldenStack(tmp_path / "stack")
+    try:
+        w = st.worker()
+        st.settle()
+        jid = st.submit("gold_art")
+        assert st.grace.wait_exit(jid, 60) == 0, w.log_text()
+        assert st.grace.job(jid)["state"] == "succeeded"
+        recs = [r for r in st.recorder.snapshot() if r["complete"]]
+        target = f"/worker/jobs/{jid}/artifacts"
+        puts = [i for i, r in enumerate(recs) if (r["method"], r["target"]) == ("PUT", target)]
+        fins = [i for i, r in enumerate(recs) if r["target"] == f"/worker/jobs/{jid}/finish"]
+        assert len(puts) == 1 and len(fins) == 1 and puts[0] < fins[0], [
+            (r["method"], r["target"]) for r in recs
+        ]
+        put = recs[puts[0]]
+        names = {k.lower(): v for k, v in put["headers"]}
+        assert names.get("content-length") == str(put["body_len"]) and put["body_len"] > 0
+        assert "transfer-encoding" not in names
+        assert names.get("content-type") == "application/x-tar"
+        status, view = st.grace.server.get(f"/jobs/{jid}/artifacts", st.grace.client)
+        assert status == 200, view
+        assert view["state"] == "ready", view
+        assert view["bundle_sha256"] == put["body_sha256"]
+        if put["body"] is not None:
+            assert hashlib.sha256(put["body"]).hexdigest() == put["body_sha256"]
+        out = tmp_path / "fetched"
+        got = run_cli(
+            "artifacts", str(jid), "--fetch", "--output", str(out), env=st.grace.env, timeout=60
+        )
+        assert got.returncode == 0, got.stdout + got.stderr
+        assert (out / "out" / "a.txt").read_bytes() == b"artifact\n"
+    finally:
+        st.close()
