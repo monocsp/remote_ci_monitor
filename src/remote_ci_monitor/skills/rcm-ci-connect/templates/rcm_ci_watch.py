@@ -23,6 +23,13 @@ launchd 가 60초마다 한 번 부르는 짧은 프로세스다. 한 바퀴에 
 client.toml), GitHub 토큰은 `github_token_command`(예: `gh auth token --user <login>`)다. 값은
 메모리에만 두고 새 파일에 쓰지 않는다(결정 199).
 
+그 client.toml 에 `pair_secret` 이 있으면(짝지은 클라이언트) 토큰을 싣는 어떤 요청보다 먼저 rcm
+클라이언트와 같은 hello(`POST /pair/hello`)로 `server` 가 짝지은 코디네이터인지 확인한다. 확인이
+안 되면 토큰을 보내지 않고 그 바퀴를 건너뛴다(한 줄을 남기고 종료 0, 다음 실행이 다시 묻는다).
+확인 결과는 클라이언트처럼 10분, 이름 URL 이면 그 뒤의 주소가 바뀔 때까지 쓴다. hello 는 이
+스크립트가 아니라 감시가 부르는 `rcm` 의 python 이 rcm 클라이언트의 코드로 한다 — 이 스크립트는
+launchd 의 python3 로 돌아 rcm 을 import 하지 못한다.
+
 멈추지 않게 GitHub 요청은 15초, `rcm` 하위 프로세스는 60초, 한 바퀴는 50초에서 끊는다. 겹쳐 뜨면
 뒤에 뜬 것은 잠금을 못 얻고 조용히 끝나고, 10분 넘은 잠금은 빼앗는다. 토큰은 로그에 찍지 않는다.
 계약은 remote_ci_monitor 의 docs/m5r-workplan.md §2.6 · §5.4 다. 표준 라이브러리만 쓴다.
@@ -33,21 +40,27 @@ from __future__ import annotations
 import argparse
 import base64
 import http.client
+import ipaddress
 import json
 import os
+import re
+import shlex
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -78,6 +91,16 @@ RETRYING = "retrying submit"
 #: 있다 — 감시는 클라이언트 venv 를 부른다(`--check` 가 경고한다)
 SERVICE_VENV = "~/.local/share/rcm-venv"
 CLIENT_VENV = "~/.local/share/rcm-client-venv"
+#: 짝지은 client.toml 의 확인 규칙. rcm 클라이언트(`remote_ci_monitor.client`)의 같은 이름 값이다 —
+#: 이 스크립트는 그 모듈을 import 하지 못해 다시 적고, 시험이 둘을 맞춰 본다
+PAIR_REHELLO_SECONDS = 600.0  # 마지막 확인에서 이만큼 지나면 다음 토큰 요청 앞에 다시 hello
+PAIR_RESOLVE_RECHECK_SECONDS = 30.0  # 이름 URL 의 주소를 다시 푸는 간격
+PAIR_RESOLVE_DEADLINE_SECONDS = 5.0  # 이름 하나를 푸는 시한
+#: hello 하위 프로세스 — 클라이언트의 hello 시한(10초)에 python 이 뜨는 시간을 더했다
+HELLO_TIMEOUT: float = 30
+#: `pair_secret` 의 꼴(rcm 클라이언트와 같다). 대문자 hex 는 틀린 값이다
+PAIR_SECRET_RE = re.compile(r"[0-9a-f]{32}:[0-9a-f]{64}")
+UNVERIFIED_TAIL = "not sending the token; this round is skipped"
 
 
 class GitHubAuth(Exception):
@@ -243,6 +266,302 @@ def rcm_token(cfg: WatchConfig) -> str:
     return token.strip()
 
 
+def pair_secret(cfg: WatchConfig) -> str | None:
+    """`rcm_client_config` 의 `pair_secret` — 있으면 짝지은 클라이언트다. 토큰 파일이거나 그 키가
+    없으면 None. 꼴이 틀리면 `ValueError` 이고 문장에 값은 싣지 않는다(rcm 클라이언트도 종료 2)."""
+    if cfg.rcm_client_config is None:
+        return None
+    raw = tomllib.loads(cfg.rcm_client_config.read_text(encoding="utf-8"))
+    if "pair_secret" not in raw:
+        return None
+    value = raw["pair_secret"]
+    if not isinstance(value, str) or PAIR_SECRET_RE.fullmatch(value) is None:
+        raise ValueError(
+            f"{cfg.rcm_client_config}: pair_secret is malformed — pair this machine again"
+        )
+    return value
+
+
+# ── 짝지은 client.toml: 토큰을 싣기 전에 서버를 확인한다 ──────────────────────
+
+#: hello 하나를 돌리는 프로그램. 감시가 부르는 `rcm` 의 python 에서 rcm 클라이언트의 `pair_hello`
+#: (MAC 검증 · 리디렉트 안 따름 · 전체 시한 · 답 크기 한도)와 그 문장을 그대로 쓴다. 값은 표준
+#: 입력으로 받고 답에는 싣지 않는다. 짝짓기를 모르는 옛 클라이언트면 `no_check` 다
+HELLO_PROGRAM = """\
+import json, sys
+try:
+    from remote_ci_monitor import client as rc
+    from remote_ci_monitor.core import pairing as cp
+    hello, sentence = rc.pair_hello, rc.client_hello_sentence
+except (ImportError, AttributeError):
+    print(json.dumps({"verdict": "no_check"}))
+    raise SystemExit(0)
+ask = json.loads(sys.stdin.read())
+parsed = cp.parse_pair_secret(ask["pair_secret"])
+if parsed is None:
+    print(json.dumps({"verdict": "no_check"}))
+    raise SystemExit(0)
+h = hello(ask["server"], parsed[0], parsed[1])
+out = {"verdict": h.verdict, "status": h.status, "dialed": h.dialed}
+if h.verdict != "ok":
+    out["sentence"] = sentence(h, tail=ask["tail"])
+print(json.dumps(out))
+"""
+
+
+class Unverified(Exception):
+    """짝지은 감시가 서버를 확인하지 못했다(위장 · 답 없음 · 모름). 토큰은 나가지 않았다. 문장에는
+    주소만 싣는다."""
+
+
+def _redact(url: str) -> str:
+    """주소의 사용자 정보를 `***` 로 지운다(rcm 클라이언트의 `redact_userinfo` 와 같다)."""
+    scheme, sep, rest = url.partition("://")
+    host, slash, path = rest.partition("/")
+    if not sep or "@" not in host:
+        return url
+    return f"{scheme}{sep}***@{host.rsplit('@', 1)[1]}{slash}{path}"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """3xx 를 따라가지 않는다 — 답은 `HTTPError(3xx)` 로 온다(rcm 클라이언트의 `_NoRedirect`)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401, PLR0913
+        return None
+
+
+_NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
+
+
+def rcm_open(req: urllib.request.Request, *, timeout: float, paired: bool) -> Any:
+    """토큰을 실은 rcm 요청을 연다. 짝지은 client.toml 이면 리디렉트를 따르지 않는다 — 확인한
+    서버가 다른 호스트로 돌려보내도 그 호스트에는 토큰이 가지 않는다. rcm 클라이언트와 같다
+    (`Client._open`: 짝지은 머신은 따르지 않고, 짝짓지 않은 머신은 오늘 그대로 따른다)."""
+    if paired:  # mutcheck: ci-watch-paired-follows-redirect
+        return _NO_REDIRECT.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def redirect_note(e: urllib.error.HTTPError) -> str | None:
+    """따르지 않은 3xx 면 「<코드> to <주소>」(주소의 사용자 정보는 지운다), 아니면 None."""
+    if not 300 <= e.code < 400:
+        return None
+    where = cc.clean(_redact(str(e.headers.get("Location") or "?")))
+    return f"{e.code} to {where}"
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
+
+
+def client_python(exe: str) -> str | None:
+    """감시가 부르는 `rcm` 이 도는 python — 그 실행 파일의 첫 줄(`#!…`)에서 읽는다. pip 가 긴 경로 ·
+    빈칸 경로에 쓰는 sh 꼴(다음 줄의 `'''exec' "<python>" "$0" "$@"`)도 읽는다. python 은 절대
+    경로만 받는다. `python3` · `#!/usr/bin/env python3` 같은 이름은 감시의 PATH 에서 찾지 않는다 —
+    거기서 찾은 python 이 그 rcm 의 python 이라는 보장이 없다(pip 는 언제나 절대 경로를 쓴다).
+    못 읽으면 None 이고, 그러면 확인이 안 된 것이다."""
+    found = exe if "/" in exe else shutil.which(exe)
+    if not found:
+        return None
+    try:
+        with open(os.path.realpath(found), "rb") as f:
+            head = f.read(1024).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    if not head or not head[0].startswith("#!"):
+        return None
+    words = head[0][2:].split()
+    if not words:
+        return None
+    name = os.path.basename(words[0])
+    if name == "sh" and len(head) > 1 and head[1].startswith("'''exec'"):
+        try:
+            words = shlex.split(head[1])[1:]
+        except ValueError:
+            return None
+        python = words[0] if words else None
+    elif name == "env":
+        args = [w for w in words[1:] if not w.startswith("-")]
+        python = args[0] if args else None
+    else:
+        python = words[0]
+    if python is None or not os.path.isabs(python):  # mutcheck: ci-watch-python-from-path
+        return None
+    return python
+
+
+def hello_via_client(
+    python: str | None, server: str, secret: str, tail: str, *, timeout: float = HELLO_TIMEOUT
+) -> dict[str, Any]:
+    """rcm 클라이언트의 hello 하나를 그 python 으로 돌린다. 답은 `verdict` · `status` · `dialed`,
+    확인이 안 됐으면 `sentence` 도 있다. 돌리지 못하면 `verdict` 가 `no_check` 다. stderr 는 읽지
+    않는다 — 거기에는 값이 섞일 수 있다. `timeout` 은 하위 프로세스 시한이다."""
+    if python is None:
+        return {"verdict": "no_check"}
+    ask = json.dumps({"server": server, "pair_secret": secret, "tail": tail})
+    try:
+        proc = subprocess.run(
+            [python, "-I", "-c", HELLO_PROGRAM],
+            input=ask,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return {"verdict": "no_check"}
+    try:
+        doc = json.loads((proc.stdout.strip().splitlines() or [""])[-1])
+    except ValueError:
+        doc = None
+    if proc.returncode != 0 or not isinstance(doc, dict) or not isinstance(doc.get("verdict"), str):
+        return {"verdict": "no_check"}
+    return doc
+
+
+def resolve_addresses(host: str) -> set[str]:
+    """이름 URL 의 주소 집합 — `PAIR_RESOLVE_DEADLINE_SECONDS` 까지만 기다린다(rcm 클라이언트와
+    같다). 넘기거나 실패하면 `OSError` 이고, 부르는 쪽은 이전 집합을 그대로 둔다."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["v"] = {str(ai[4][0]) for ai in socket.getaddrinfo(host, None)}
+        except OSError as e:
+            box["e"] = e
+
+    th = threading.Thread(target=run, name="rcm-ci-watch-resolve", daemon=True)
+    th.start()
+    th.join(PAIR_RESOLVE_DEADLINE_SECONDS)
+    if "v" not in box:
+        raise OSError(f"cannot resolve {host}")
+    return box["v"]
+
+
+class ServerCheck:
+    """짝지은 client.toml 의 토큰을 싣기 전의 확인 — rcm 클라이언트의 `PairGate` 와 같은 규칙이다.
+
+    「확인됨」은 마지막 hello 가 서버의 증명(J1)이었고 `PAIR_REHELLO_SECONDS` 가 지나지 않았으며,
+    이름 URL 이면 그 뒤에 잰 주소 집합이 그대로일 때다. 이름은 `PAIR_RESOLVE_RECHECK_SECONDS` 마다
+    다시 푼다. 클라이언트는 데몬 스레드로 풀고, 이 감시는 토큰 요청 앞에서 푼다. 주소 기준은 hello
+    바로 앞에 잰다 — hello 가 건 주소에 가장 가깝고, hello 뒤에 재면 그 사이의 이동이 기준이 되어
+    숨는다. 그 첫 풀이가 실패하면 확인 안 됨이다. `clock` 은 단조 시계다(시험이 손으로 민다).
+    `deadline` 은 그 시계로 잰 바퀴의 끝이고, hello 하위 프로세스는 남은 시간 안에서만 돈다
+    (`--check` 는 바퀴가 없어 None). 값은 repr 에 싣지 않는다."""
+
+    def __init__(
+        self,
+        server: str,
+        secret: str,
+        python: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        hello: Callable[[str | None, str, str, str], dict[str, Any]] | None = None,
+        resolve: Callable[[str], Iterable[str]] | None = None,
+        deadline: float | None = None,
+    ):
+        self.server = server
+        self._secret = secret
+        self.python = python
+        self.clock = clock
+        self.deadline = deadline
+        self._hello = hello or self._hello_via_client
+        self._resolve = resolve or resolve_addresses
+        self._verified_at: float | None = None
+        self._addresses: frozenset[str] | None = None
+        self._resolved_at: float | None = None
+        host = urlsplit(server).hostname or ""
+        self._name = host if host and not _is_ip(host) else None
+        self.dialed = _redact(server)
+
+    def __repr__(self) -> str:
+        return f"ServerCheck({self.dialed!r})"
+
+    def hello_timeout(self) -> float:
+        """hello 하위 프로세스 시한 — `HELLO_TIMEOUT` 과 바퀴의 남은 시간 가운데 짧은 쪽."""
+        if self.deadline is None:
+            return HELLO_TIMEOUT
+        left = self.deadline - self.clock()
+        return min(HELLO_TIMEOUT, left)  # mutcheck: ci-watch-hello-outlives-round
+
+    def _hello_via_client(
+        self, python: str | None, server: str, secret: str, tail: str
+    ) -> dict[str, Any]:
+        return hello_via_client(python, server, secret, tail, timeout=self.hello_timeout())
+
+    def _same_addresses(self, now: float) -> bool:
+        """이름 URL 의 주소를 (간격이 됐으면) 다시 푼다. 확인 뒤 처음 잰 집합과 달라졌으면 False.
+        IP URL 은 풀 이름이 없고, 풀지 못하면 바뀌지 않은 것으로 본다(클라이언트와 같다)."""
+        if self._name is None:
+            return True
+        if self._resolved_at is not None and now - self._resolved_at < PAIR_RESOLVE_RECHECK_SECONDS:
+            return True
+        self._resolved_at = now
+        try:
+            got = frozenset(str(a) for a in self._resolve(self._name))
+        except Exception:  # noqa: BLE001 — 실패 · 시한은 「바뀌지 않음」
+            return True
+        if self._addresses is None:
+            self._addresses = got
+            return True
+        return got == self._addresses
+
+    def fresh(self) -> bool:
+        if self._verified_at is None:
+            return False
+        now = self.clock()
+        if now - self._verified_at >= PAIR_REHELLO_SECONDS:
+            return False
+        return self._same_addresses(now)
+
+    def ensure(self) -> None:
+        """토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello 하나 — 증명이 아니면 `Unverified`."""
+        if self.fresh():
+            return
+        self._verified_at = None
+        if self.hello_timeout() <= 0:
+            raise Unverified(
+                f"no time left in this round to verify the server at {self.dialed} — "
+                f"{UNVERIFIED_TAIL}"
+            )
+        before = self._baseline()
+        answer = self._hello(self.python, self.server, self._secret, UNVERIFIED_TAIL)
+        if answer.get("verdict") != "ok":
+            raise Unverified(self._sentence(answer))
+        now = self.clock()
+        self._verified_at = now
+        self._addresses = before
+        self._resolved_at = now if before is not None else None
+
+    def _baseline(self) -> frozenset[str] | None:
+        """hello 바로 앞의 주소 집합(이름 URL 만, IP URL 은 None). 풀지 못하면 `Unverified` 다 —
+        기준 없이 확인하면 뒤에 처음 잰 주소가 기준이 되어 그 사이의 이동이 숨는다."""
+        if self._name is None:
+            return None
+        try:
+            got = self._resolve(self._name)
+        except Exception as e:  # noqa: BLE001 — 실패 · 시한 모두 확인 안 됨
+            raise Unverified(  # mutcheck: ci-watch-unresolved-baseline-accepted
+                f"cannot resolve {self._name} to check the server at {self.dialed} "
+                f"({type(e).__name__}) — {UNVERIFIED_TAIL}"
+            ) from None
+        return frozenset(str(a) for a in got)
+
+    def _sentence(self, answer: dict[str, Any]) -> str:
+        text = answer.get("sentence")
+        if isinstance(text, str) and text:
+            return cc.clean(text)
+        where = self.python or "(not found)"
+        return (
+            f"cannot verify the server at {self.dialed} (the rcm client's python {where} cannot "
+            f"run the pairing check; upgrade that client) — {UNVERIFIED_TAIL}"
+        )
+
+
 def _slug(repo: str) -> str:
     return repo.replace("/", "__")
 
@@ -346,6 +665,9 @@ class Round:
     pulls_read: bool = False
     #: 마지막 `rcm` 이 끝나지 못한 까닭 — `rcm_timeout` · `rcm_missing`
     rcm_failure: str = ""
+    #: 짝지은 client.toml 이면 그 확인. 토큰을 싣는 요청(`rcm` 하위 프로세스 · `GET /jobs/<n>`)마다
+    #: 앞에서 본다 — 바퀴 가운데 확인이 끝나도 다시 묻기 전에는 토큰을 싣지 않는다
+    gate: ServerCheck | None = None
 
     # ── 시간 ──
 
@@ -385,6 +707,8 @@ class Round:
         return self.now + 60.0
 
     def rcm(self, *argv: str) -> subprocess.CompletedProcess[str] | None:
+        if self.gate is not None:
+            self.gate.ensure()  # mutcheck: ci-watch-rcm-skips-pair-check
         env = {**os.environ, "RCM_SERVER": self.cfg.server, "RCM_TOKEN": self.rcm_token}
         try:
             return subprocess.run(
@@ -405,13 +729,26 @@ class Round:
             return None
 
     def job(self, job_id: int) -> dict[str, Any] | None:
+        if self.gate is not None:
+            self.gate.ensure()  # mutcheck: ci-watch-job-skips-pair-check
         req = urllib.request.Request(f"{self.cfg.server}/jobs/{job_id}")
         if self.rcm_token:
             req.add_header("Authorization", f"Bearer {self.rcm_token}")  # read_auth 를 건 서버
         try:
             limit = min(cc.HTTP_TIMEOUT, self.left())
-            with urllib.request.urlopen(req, timeout=max(limit, 0.05)) as resp:
+            paired = self.gate is not None
+            with rcm_open(req, timeout=max(limit, 0.05), paired=paired) as resp:
                 doc = json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            note = redirect_note(e)
+            e.close()
+            if note is not None:
+                text = (
+                    f"rcm server answered GET /jobs/{job_id} with a redirect ({note}); "
+                    "not followed, the token stays with that server"
+                )
+                self.log(self.repo.github, text)
+            return None
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             return None
         return doc if isinstance(doc, dict) else None
@@ -819,7 +1156,8 @@ class Round:
 
 def run_repo(cfg: WatchConfig, repo: Repo, *, now: float, deadline: float, log: Log,
              dry_run: bool, rcm_token: str,
-             mono: Callable[[], float] = time.monotonic) -> None:  # fmt: skip
+             mono: Callable[[], float] = time.monotonic,
+             gate: ServerCheck | None = None) -> None:  # fmt: skip
     lock = cfg.state_dir / f"{_slug(repo.github)}.lock"
     if not acquire_lock(lock, now, log, repo.github):
         return  # 다른 프로세스가 돌고 있다 — 조용히 끝난다
@@ -828,7 +1166,8 @@ def run_repo(cfg: WatchConfig, repo: Repo, *, now: float, deadline: float, log: 
         state = load_state(path, now, log, repo.github)
         token = github_token(repo)
         api = cc.GitHubApi(cfg.github_api, repo.github, token)
-        rnd = Round(cfg, repo, api, state, log, now, deadline, dry_run, rcm_token, mono)
+        rnd = Round(cfg, repo, api, state, log, now, deadline, dry_run, rcm_token, mono, gate=gate)
+        unverified: Unverified | None = None
         try:
             rnd.run()
         except RateLimited as e:
@@ -839,9 +1178,15 @@ def run_repo(cfg: WatchConfig, repo: Repo, *, now: float, deadline: float, log: 
             log(repo.github, f"github_auth: GitHub refused the token ({e}); nothing submitted")
         except RoundOver:
             log(repo.github, f"round deadline {ROUND_SECONDS:g}s reached, the next round goes on")
+        except Unverified as e:
+            # 다시 한 확인이 서버의 증명이 아니었다 — 이 레포도 남은 레포도 토큰을 싣지 않는다
+            log(repo.github, str(e))
+            unverified = e
         rnd.purge()
         if not dry_run:
             save_state(path, state)
+        if unverified is not None:
+            raise unverified
     finally:
         release_lock(lock)
 
@@ -895,10 +1240,48 @@ def check(cfg: WatchConfig) -> int:
         row(True, "rcm server", f"{cfg.server} answers (version {health.get('version', '?')})")
     except (OSError, ValueError, urllib.error.URLError) as e:
         row(False, "rcm server", f"{cfg.server} unreachable: {type(e).__name__}")
+    identity = server_identity(cfg, row)
+    if identity is not False:
+        whoami(cfg, row, paired=identity is True)
+    else:
+        row(False, "rcm token", "/api/whoami not asked: the server is not verified")
+    check_repos(cfg, row)
+    for status, name, detail in rows:
+        print(f"{status:<5} {name:<40} {detail}")
+    return 1 if any(s == "FAIL" for s, _, _ in rows) else 0
+
+
+def server_identity(cfg: WatchConfig, row: Callable[[bool | None, str, str], None]) -> bool | None:
+    """짝지은 client.toml 이면 whoami 전에 서버를 확인하고 행 하나를 단다. 확인됐으면 True, 안
+    됐으면 False 다. 짝짓지 않은 설정은 행 없이 None 이다. 그 파일을 못 읽어도 None 이고, 그러면
+    whoami 행이 그 오류를 말한다."""
+    try:
+        secret = pair_secret(cfg)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None  # rcm_token() 이 같은 파일에서 실패한다 — 토큰은 나가지 않는다
+    except ValueError as e:
+        row(False, "rcm server identity", str(e))
+        return False
+    if secret is None:
+        return None
+    gate = ServerCheck(cfg.server, secret, client_python(cfg.rcm))
+    try:
+        gate.ensure()  # mutcheck: ci-watch-check-skips-pair-check
+    except Unverified as e:
+        row(False, "rcm server identity", str(e))
+        return False
+    row(True, "rcm server identity", f"{gate.dialed} proved it is the paired coordinator")
+    return True
+
+
+def whoami(
+    cfg: WatchConfig, row: Callable[[bool | None, str, str], None], *, paired: bool = False
+) -> None:
+    """`/api/whoami` 로 토큰을 본다. `paired` 면 리디렉트를 따르지 않는다(`rcm_open`)."""
     try:
         req = urllib.request.Request(f"{cfg.server}/api/whoami")
         req.add_header("Authorization", f"Bearer {rcm_token(cfg)}")
-        with urllib.request.urlopen(req, timeout=cc.HTTP_TIMEOUT) as r:
+        with rcm_open(req, timeout=cc.HTTP_TIMEOUT, paired=paired) as r:
             me = json.loads(r.read())
         admin = bool(me.get("admin"))
         # 전용 토큰 파일이 admin 이면 실수다. 클라이언트 설정을 빌려 쓰면 보통 오너 토큰이라
@@ -906,8 +1289,19 @@ def check(cfg: WatchConfig) -> int:
         ok = (None if cfg.rcm_client_config is not None else False) if admin else True
         row(ok, "rcm token", f"name {me.get('name')}, admin {str(admin).lower()}"
             + (" — use a non-admin client token" if admin else ""))  # fmt: skip
+    except urllib.error.HTTPError as e:
+        note = redirect_note(e)
+        e.close()
+        if note is None:
+            row(False, "rcm token", f"/api/whoami refused or unreachable: {type(e).__name__}")
+        else:
+            row(False, "rcm token", f"/api/whoami answered with a redirect ({note}); not "
+                "followed, the token stays with the verified server")  # fmt: skip
     except (OSError, ValueError, urllib.error.URLError) as e:
         row(False, "rcm token", f"/api/whoami refused or unreachable: {type(e).__name__}")
+
+
+def check_repos(cfg: WatchConfig, row: Callable[[bool | None, str, str], None]) -> None:
     for repo in cfg.repos:
         if repo.legs is None:
             row(None, f"legs {repo.github}",
@@ -946,9 +1340,6 @@ def check(cfg: WatchConfig) -> int:
             row(None, f"config {repo.github}", text)
         else:
             row(True, f"config {repo.github}", f"mode {ci.mode}, fallback {ci.fallback}")
-    for status, name, detail in rows:
-        print(f"{status:<5} {name:<40} {detail}")
-    return 1 if any(s == "FAIL" for s, _, _ in rows) else 0
 
 
 def main(
@@ -986,15 +1377,34 @@ def main(
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
         log("-", f"rcm token unreadable: {type(e).__name__}: {e} — nothing done")
         return 2
+    try:
+        secret = pair_secret(cfg)
+    except (OSError, ValueError) as e:
+        log("-", f"pair_secret unreadable: {type(e).__name__}: {e} — nothing done")
+        return 2
     mono = mono_fn or time.monotonic
     deadline = mono() + ROUND_SECONDS
+    gate = None
+    if secret is not None:
+        # 짝지은 client.toml — 토큰을 싣는 어떤 요청보다 먼저 서버를 확인한다. 안 되면 이 바퀴는
+        # GitHub 에도 아무것도 올리지 않는다(다음 실행이 다시 묻는다)
+        gate = ServerCheck(
+            cfg.server, secret, client_python(cfg.rcm), clock=mono, deadline=deadline
+        )
+        try:
+            gate.ensure()  # mutcheck: ci-watch-round-skips-pair-check
+        except Unverified as e:
+            log("-", str(e))
+            return 0
     for repo in cfg.repos:
         if mono() >= deadline:
             log(repo.github, "round deadline reached before this repository")
             break
         try:
             run_repo(cfg, repo, now=now_fn(), deadline=deadline, log=log,
-                     dry_run=args.dry_run, rcm_token=token, mono=mono)  # fmt: skip
+                     dry_run=args.dry_run, rcm_token=token, mono=mono, gate=gate)  # fmt: skip
+        except Unverified:
+            break  # run_repo 가 한 줄을 남겼다 — 남은 레포에도 토큰을 실을 수 없다
         except Exception as e:  # noqa: BLE001 — 한 레포의 고장이 다른 레포를 막지 않는다
             log(repo.github, f"repository skipped this round: {type(e).__name__}: {e}")
     return 0

@@ -23,6 +23,9 @@ stdin 으로 받아 판정 JSON 을 stdout 으로 낸다.
 setup 판정은 허용 목록이다(P3 4라운드): setup 에 닿을 수 있는 명령(`_setup_net`)은 명령 글 전체가
 평범한 setup 명령 하나(`_plain_setup` — 셸 메타 문자 · 역슬래시 · 글롭이 없고 경로는 절대 경로나
 `~`)일 때만 해석기에 묻고, 그 밖에는 막는다. 경로는 글자로도, 심볼릭 링크를 푼 경로로도 견준다.
+글만 읽고 내는 명령(`_only_text` — 모든 명령 자리가 `echo` · `cat` · `grep` 같은 이름이고 명령
+치환 · 할당 · 역슬래시 · 주석이 없는 명령)은 그물 밖이다. 인자 · 따옴표 글 · heredoc 몸의 rcm ·
+setup 은 명령이 아니다(2026-11-29).
 
 운영 설치가 없어도 하나는 본다 — **다른 빌드가 옛 DB 를 그 자리에서 마이그레이션하는 것**(사건 6f,
 2026-11-20: 검증 에이전트가 dev 워크트리 안에서 `--config` 없이 `rcm token add` · `rcm serve` 를
@@ -1505,7 +1508,12 @@ def _setup_net(command: str) -> bool:
 
     (c) 런처 낱말(인자를 넘기는 `_launches`, 터미널을 주는 `_gives_a_terminal`)과 rcm 일 수 있는
     낱말(`_could_be_rcm`)이 글 어디에든 함께 있어도 참이다. 자리는 보지 않는다 — 앞에 붙은
-    리다이렉션(`<f xargs rcm`)이 런처를 명령 자리에서 밀어냈다(P6 재확인 1)."""
+    리다이렉션(`<f xargs rcm`)이 런처를 명령 자리에서 밀어냈다(P6 재확인 1).
+
+    글만 다루는 명령(`_only_text` — 모든 명령 자리가 `echo` · `cat` · `grep` 같은 이름)은 그물
+    밖이다. 글 속의 rcm · setup 은 명령이 아니다(2026-11-29)."""
+    if _only_text(command):
+        return False
     text = command.replace("\\\n", "")
     letters = _letters(text)
     names_rcm = bool(_RCM_WORD.search(letters))
@@ -1620,6 +1628,218 @@ def _open_tail(token: str) -> bool:
     if not tail or "$" in tail or "`" in tail:
         return True
     return _could_be_rcm(tail)
+
+
+# ── 그물 밖: 글만 다루는 명령 (2026-11-29, SN 카드) ──────────────────────────
+#
+# 그물은 글 어디에든 rcm 과 setup 이 함께 있으면 막았다. 그래서 메모를 쓰는 `echo`, 글을 찾는
+# `grep`, `cat` heredoc 의 몸까지 막혔다(2026-11-29 하루에 수십 번). 여기서는 명령 글을 셸처럼
+# 읽어 명령 자리의 낱말만 본다. 모든 명령 자리가 글만 읽고 내는 명령(`_TEXT_COMMANDS`)이면 인자 ·
+# 따옴표 글 · heredoc 몸의 rcm · setup 은 명령이 아니다. 읽는 법은 일부러 좁다. 명령 치환,
+# `${`, `$'` · `$"` 따옴표, 할당, 역슬래시, 주석, 묶음 `( )`, 목록 밖의 명령, 경로로 부른 명령,
+# 점 파일 · 서비스 자리에 쓰는 리다이렉션, `cd` 가 있는 줄의 상대 경로 쓰기 가운데 하나라도
+# 있으면 그물이 #272 그대로 본다(모르면 막는다). 셸과 똑같이 읽는다고 확신하는 꼴만 남긴다.
+
+#: 받은 글을 명령으로 실행하는 길(플래그 · 프로그램 인자 · 수식 평가)이 없는 명령. 이름 그대로만
+#: 센다 — `/bin/cat` 처럼 경로로 부르면 목록 밖이다. 넣지 않은 것: `printf`(`-v` 로 변수를 쓰고
+#: zsh 는 수 인자를 수식으로 평가한다) · `sort`(`--compress-program`) · `rg`(`--pre`) · `sed`(`e`)
+#: · `awk`(`system`) · `tee`(파일 이름을 받는다) · `[` · `test` · `[[`(수식 평가) · `uniq`(둘째
+#: 인자 파일에 쓴다, P2-2). 남은 이름은 파일에 쓰는 옵션 · 인자가 없다(GNU · BSD, 2026-11-29 확인)
+_TEXT_COMMANDS = frozenset(
+    {
+        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", "true",
+        "wc", ":",
+    }
+)  # fmt: skip
+#: 어디에 있든(따옴표 · heredoc 몸 안도) 셸이 글을 명령으로 만들 수 있는 조각. `${` 는 zsh 의
+#: `${(e)X}` · bash 의 `${X@P}` 가 값을 다시 펼친다. `$'` · `$"` 는 따옴표의 짝을 셸과 다르게 맞출
+#: 수 있다 — ANSI-C 따옴표 `$'…'` 안의 `\'` 는 이스케이프다(P2-2). zsh 의 `$~X` 는 값을 글롭으로
+#: 펼치고 글롭 한정자 `(e:…:)` 는 코드를 실행한다
+_TEXT_UNSAFE = ("`", "$(", "${", "$[", "$'", '$"', "$~")
+#: 셸 연산자 — 긴 것부터 맞춘다
+_TEXT_OPERATORS = (
+    "&>>", "<<<", "<<-", "&&", "||", "|&", ";;", "<<", ">>", ">&", "<&", "&>", ">|", "<>",
+    ";", "&", "|", "(", ")", "<", ">",
+)  # fmt: skip
+_TEXT_SEPARATORS = frozenset({";", "&", "&&", "||", "|", "|&", "\n"})
+#: 뒤 낱말이 읽을 파일 · 글 · fd 인 리다이렉션
+_TEXT_READS = frozenset({"<", "<&", "<<<"})
+#: 뒤 낱말이 쓸 파일인 리다이렉션(`>&` 뒤가 fd 숫자 · `-` 면 쓰기가 아니다)
+_TEXT_WRITES = frozenset({">", ">>", ">|", "<>", "&>", "&>>", ">&"})
+#: 명령 자리에 있어도 다음 낱말을 명령 자리로 두는 셸 낱말
+_TEXT_KEYWORDS = frozenset({"{", "}", "!"})
+#: 쓰면 다른 무언가가 나중에 실행할 수 있는 자리 — 점으로 시작하는 조각(`~/.zshenv` ·
+#: `.git/hooks`)과 서비스 관리자가 읽는 폴더. 접은 글자(`casefold`)로 견준다 — APFS 는 대소문자를
+#: 가리지 않는다(`~/library/launchagents` 도 같은 폴더다, P2-2)
+_TEXT_RUN_PLACES = frozenset({"launchagents", "launchdaemons", "systemd", "autostart"})
+#: 리다이렉션 앞에 붙은 fd 번호(`2>`)
+_IO_NUMBER = re.compile(r"\d+(?=[<>])")
+#: heredoc 의 끝 낱말로 받는 꼴
+_HEREDOC_WORD = re.compile(r"[\w.-]+")
+
+
+def _only_text(command: str) -> bool:
+    """이 명령은 글만 읽고 내나 — 참이면 글 속의 rcm · setup 은 명령이 아니다(그물 밖).
+
+    모든 명령 자리가 `_TEXT_COMMANDS` 의 이름이고, `_TEXT_UNSAFE` 조각 · 할당 · 역슬래시 · 주석 ·
+    묶음이 없으며, 쓰는 리다이렉션이 `_text_target_ok` 인 자리일 때만 참이다. 셸처럼 읽지 못하면
+    (`_text_tokens` 가 None) 거짓이다."""
+    if any(piece in command for piece in _TEXT_UNSAFE):
+        return False
+    tokens = _text_tokens(command)
+    if tokens is None:
+        return False
+    at_command, has_command, redirected = True, False, False
+    changes_dir, relative_write = False, False
+    index = 0
+    while index < len(tokens):
+        operator, value = tokens[index]
+        index += 1
+        if operator and value in _TEXT_SEPARATORS:
+            if redirected and not has_command:  # zsh 는 명령 없는 리다이렉션에 NULLCMD 를 돌린다
+                return False
+            at_command, has_command, redirected = True, False, False
+            continue
+        if operator:
+            if index >= len(tokens) or tokens[index][0]:
+                return False  # 묶음 `( )` · `;;` · 뒤 낱말 없는 리다이렉션
+            target = tokens[index][1]
+            index += 1
+            redirected = True
+            if value in ("<<", "<<-") or value in _TEXT_READS:
+                continue
+            if value == ">&" and (target.isdigit() or target == "-"):
+                continue
+            if value not in _TEXT_WRITES or not _text_target_ok(target):
+                return False
+            relative_write = relative_write or not target.startswith(("/", "~/"))
+            continue
+        if not at_command:
+            continue
+        if value in _TEXT_KEYWORDS:
+            continue
+        if value not in _TEXT_COMMANDS:
+            return False  # 목록 밖 · 경로 · 변수 · 할당 · 글롭
+        changes_dir = changes_dir or value == "cd"
+        at_command, has_command = False, True
+    if changes_dir and relative_write:
+        return False  # `cd` 뒤의 상대 경로는 어디에 쓰는지 모른다(`cd .git/hooks && … > x`, P2-2)
+    return not (redirected and not has_command)
+
+
+def _text_target_ok(target: str) -> bool:
+    """글을 써도 되는 리다이렉션 자리인가. 셸이 바꿀 글자가 없고(맨 앞 `~/` 는 된다), 점으로
+    시작하는 조각과 서비스 관리자 폴더(`_TEXT_RUN_PLACES`)가 없어야 한다. `!` 도 안 된다 — zsh 의
+    `>!` 는 연산자라서 그 뒤 낱말이 진짜 자리다. ASCII 밖 글자가 있으면 거짓이다 — 파일 시스템이
+    접어서 같게 보는 글자(`ſ` 는 s)를 다 셀 수 없다."""
+    if not target.isascii():
+        return False
+    path = target[2:] if target.startswith("~/") else target
+    if not path or path.startswith("=") or any(c in path for c in "$*?[]{}~!^"):
+        return False
+    for part in path.split("/"):
+        if part.casefold() in _TEXT_RUN_PLACES or (
+            part.startswith(".") and part not in (".", "..")
+        ):
+            return False
+    return True
+
+
+def _text_tokens(command: str) -> list[tuple[bool, str]] | None:
+    """명령 글을 (연산자인가, 글자) 낱말로 — 셸처럼 따옴표를 벗기고 heredoc 몸은 건너뛴다.
+
+    heredoc(`<<` · `<<-`)의 몸은 그 줄이 끝난 다음 줄부터 끝 낱말만 있는 줄까지이고 낱말로 내지
+    않는다 — 읽는 명령이 글로 받는다. 끝 낱말은 연산자 다음 낱말로 낸다. 역슬래시(홑따옴표 밖),
+    따옴표 밖의 `#`, 닫히지 않은 따옴표, 꼴이 다른 끝 낱말이면 None(모른다)."""
+    tokens: list[tuple[bool, str]] = []
+    pending: list[tuple[str, bool, bool]] = []  # (끝 낱말, 앞 탭을 떼나, 따옴표로 감쌌나)
+    delimiter_next: bool | None = None  # 다음 낱말이 heredoc 끝 낱말이다(`<<-` 면 참)
+    index, size = 0, len(command)
+    while index < size:
+        char = command[index]
+        if char in " \t":
+            index += 1
+            continue
+        if char == "\n":
+            if delimiter_next is not None:
+                return None
+            tokens.append((True, "\n"))
+            index += 1
+            for word, strip, quoted in pending:
+                index = _heredoc_end(command, index, word, strip, quoted)
+                if index < 0:
+                    return None
+            pending = []
+            continue
+        number = _IO_NUMBER.match(command, index)
+        if number is not None:
+            index = number.end()
+        operator = next((op for op in _TEXT_OPERATORS if command.startswith(op, index)), None)
+        if operator is not None:
+            if delimiter_next is not None:
+                return None
+            tokens.append((True, operator))
+            index += len(operator)
+            if operator in ("<<", "<<-"):
+                delimiter_next = operator == "<<-"
+            continue
+        start = index
+        word, index = _text_word(command, index)
+        if word is None:
+            return None
+        if delimiter_next is not None:
+            if not _HEREDOC_WORD.fullmatch(word):
+                return None
+            quoted = any(quote in command[start:index] for quote in "'\"")
+            pending.append((word, delimiter_next, quoted))
+            delimiter_next = None
+        tokens.append((False, word))
+    if delimiter_next is not None:
+        return None
+    return tokens
+
+
+def _text_word(command: str, index: int) -> tuple[str | None, int]:
+    """`command[index]` 에서 시작하는 낱말 하나 — 따옴표를 벗긴 글자와 그 다음 자리."""
+    letters: list[str] = []
+    size = len(command)
+    while index < size:
+        char = command[index]
+        if char in " \t\n;&|()<>":
+            break
+        if char == "\\" or char == "#":
+            return None, index
+        if char in "'\"":
+            end = command.find(char, index + 1)
+            if end < 0:
+                return None, index
+            quoted = command[index + 1 : end]
+            if char == '"' and "\\" in quoted:
+                return None, index
+            if char == "'" and "\\" in quoted:
+                return None, index  # bash · zsh 는 글자로 읽지만 모든 셸이 그렇다고 확신하지 않는다
+            letters.append(quoted)
+            index = end + 1
+            continue
+        letters.append(char)
+        index += 1
+    return "".join(letters), index
+
+
+def _heredoc_end(command: str, index: int, word: str, strip: bool, quoted: bool) -> int:
+    """heredoc 몸이 끝난 다음 자리 — `index` 줄부터 끝 낱말만 있는 줄까지. 끝 낱말이 없으면
+    셸처럼 글 끝까지가 몸이다. 끝 낱말을 따옴표로 감싸지 않은 몸에 역슬래시가 있으면 -1(모른다)
+    — 셸이 역슬래시+줄바꿈으로 줄을 이어 끝 낱말 줄을 만들 수 있다."""
+    size = len(command)
+    while index < size:
+        end = command.find("\n", index)
+        line = command[index : end if end >= 0 else size]
+        index = end + 1 if end >= 0 else size
+        if not quoted and "\\" in line:
+            return -1
+        if (line.lstrip("\t") if strip else line) == word:
+            break
+    return index
 
 
 #: 허용 모양에 있으면 안 되는 글자: 셸 메타 문자(`;` `&` `|` `$` 백틱 `(` `)` `{` `}` `<` `>`),

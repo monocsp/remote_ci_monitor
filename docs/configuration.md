@@ -414,10 +414,24 @@ the watcher alone submits, leaves a job held by `worker_down` or `paused` waitin
 `pending` over a result the job script posted. Its tokens can then come from where they already
 are — `rcm_client_config` (the rcm client's `client.toml`) and `github_token_command` (for example
 `gh auth token --user <login>`). This repository runs that way: `.rcm/ci.toml` at its root.
-The watcher does not read `pair_secret`: its own requests (`GET /jobs/<n>` while it watches, and
-`/api/whoami` in `--check`) carry that token to its `server` (default `http://127.0.0.1:8787`)
-without the check a paired client makes first. Keep that `server` on the build machine's own
-loopback address.
+When that `client.toml` holds `pair_secret`, the watcher checks its `server` the way a paired
+client does (see «A paired machine checks the server before it sends its token») before any
+request that carries the token: `GET /jobs/<n>` while it watches, every `rcm` it runs, and
+`/api/whoami` in `--check`. When the server cannot prove who it is, or does not answer, the
+watcher sends nothing, posts nothing on GitHub that round and logs one line
+(`… — not sending the token; this round is skipped`); the next round asks again. A check holds
+for 10 minutes, or until the address behind a name URL changes; when that name does not resolve
+just before the check, the server counts as not checked. `--check` shows it as the row
+`rcm server identity`. Like a paired client, the watcher does not follow a redirect on a request
+that carries the token: a `3xx` from `GET /jobs/<n>` is logged in one line with its code and
+target, and `/api/whoami` fails its row. The question is asked by the rcm client the watcher
+runs (its `rcm` key), in that client's own Python, since the watcher's `python3` cannot import
+rcm. That Python is read from the first line of the `rcm` launcher and must be an absolute path
+(pip always writes one); a client too old to know pairing, or a launcher naming a bare
+`python3`, counts as not checked. The check fits in what is left of the watcher's 50-second
+round. A `pair_secret` that is not `<32 hex>:<64 hex>` stops
+the watcher with exit 2. Without `pair_secret` (a token file, or an unpaired `client.toml`)
+nothing changes.
 
 ### Secrets on the server
 
@@ -1643,6 +1657,9 @@ try; when one was among the 300 s, the line says so
 When a server error or a local error holds the queue of a job that ended, its finish goes
 first 300 s after the job ended, and registration waits for that finish no more than 60 s past
 its 300 s (one 30 s backoff and two 15 s requests); after that it registers with the line above.
+A finish already sent counts as tried only when its answer comes back, an error or a timeout
+included, so registration also waits up to the same 60 s for a finish whose answer is still on
+its way.
 The worker tries the finish in that time when the queue is free; when the queue is held by a log
 request (up to 60 s) or a bundle upload (up to 300 s), the finish is not tried and the job closes
 as restarted-without-job. Registration counts both waits on the monotonic clock, so setting the
@@ -2016,6 +2033,13 @@ any row of this table, on a remote worker for a `local_only` preset. `check_loca
 the preset is not "pending". It also replaces `check_failed`, and `check_running` while the
 check's job is only waiting: no machine can take that job, and a recheck there is refused. A check
 job the remote worker has already claimed runs to its end and counts.
+
+`rcm machines` and `/api/machines` add one more: `other_pool` (ineligible, shown as `other pool`)
+replaces `report_missing` on a remote worker whose pool cannot take the preset — the preset is
+not `any-capable` and the worker's pool is neither its `pool` nor in its `pools`. A worker reads
+only its own pool's presets from `/worker/spec`, so that report never comes; the preset is not
+this machine's to run. Placement does not use this code: a `pool` job only ever goes to its own
+pool.
 
 `env_passthrough` names the worker's environment lacks are shown but do not block: an empty value
 can be intended.

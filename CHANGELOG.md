@@ -28,6 +28,17 @@ of a key bumps that number and is listed here.
   config there; and a `./rcm.toml` or XDG config that is a folder is skipped, as rcm skips it.
   Other ports and other options pass as before
   ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
+- **`tools/guard_production.py` lets a command that only reads and prints text past the
+  `rcm setup` net.** When every command in the line is `echo`, `cat`, `grep`, `head`, `tail`,
+  `wc`, `ls`, `cut`, `tr`, `cd`, `true`, `false` or `:`, the hook reads where each word stands,
+  and `rcm setup` in an argument, quoted text or a here-document body no longer gets the line
+  refused: `echo "… rcm setup …" > note.txt`, `grep -rn "rcm setup" docs | head` and
+  `cat <<'EOF' > note.txt` pass. A command substitution, `${`, `$'`, `$"`, `$~`, an
+  assignment, a backslash, a comment, any other command or one called by its path, a
+  redirection into a dot path (`~/.zshenv`, `.git/hooks/…`) or a service manager folder in any
+  letter case, or a relative write in a line with `cd` keeps the line under the net, so
+  `echo "rcm setup" | sh`, `python3 - <<'EOF' … EOF` and `git commit -m "… rcm setup …"` are
+  refused as before ([#309](https://github.com/monocsp/remote_ci_monitor/pull/309)).
 
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
@@ -53,6 +64,51 @@ of a key bumps that number and is listed here.
   and the drain on a server version change are not in it yet. See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
   ([#311](https://github.com/monocsp/remote_ci_monitor/pull/311))
+
+### Changed
+- **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
+  reads only its own pool's presets, so it never reports the others, and every one of them showed
+  as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
+  text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
+  them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
+  and placement is unchanged.
+  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
+
+### Security
+- **The `rcm-ci-connect` watcher checks a paired server before it sends the token.** When the
+  watcher reads its rcm token from a `client.toml` that holds `pair_secret`, it now asks its
+  `server` to prove it is the paired coordinator, as the rcm client does, before any request
+  that carries the token (`GET /jobs/<n>`, the `rcm` it runs, `/api/whoami` in `--check`). A
+  server that cannot prove it, or does not answer, gets no token: the watcher skips that round,
+  posts nothing on GitHub and logs one line, and the next round asks again. The check holds for
+  10 minutes or until the address behind a name URL changes, and `--check` shows it as
+  `rcm server identity`. The rcm client the watcher runs asks the question in its own Python, so
+  it must know pairing. A paired watcher does not follow a redirect on a request that carries the
+  token: a checked server that sends it to another host gets one log line, and that host gets
+  nothing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
+  token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
+  machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
+- **A snapshot with a link that reaches outside the workspace through a symlink is rejected.**
+  On Python 3.11 the `tarfile` data filter let a hard link or symlink whose target passes
+  through a symlink in the same archive point outside the destination. The worker now checks
+  each link at the path it is created with and rejects such an archive with
+  `snapshot rejected: link points outside the workspace`, the same as any other outside link,
+  on every Python version. `rcm artifacts --fetch` applies the same check when it unpacks a bundle.
+  A link whose own path is the destination folder is rejected as `member escapes the workspace`
+  on Python 3.11 as on 3.14, and a hard link whose target is not in the archive is a
+  `snapshot rejected: unreadable archive` instead of a crash that left the workspace behind.
+  ([#313](https://github.com/monocsp/remote_ci_monitor/pull/313))
+
+### Fixed
+- **A worker that restarts right after a job ends no longer loses the job's result to a slow
+  finish answer.** Before registering again, a restarted worker sends what the previous process
+  left on disk and stops waiting after 300 seconds of server errors. It counted a job's finish as
+  tried the moment it sent it, so when the server's answer took longer than that wait, the worker
+  stopped the queue, registered, and the job closed as `restarted-without-job` instead of with its
+  result. The finish now counts as tried only once its answer (or an error) comes back, so the
+  worker waits for it, still no longer than the fixed 60-second wait for an owed finish. Requests
+  and their order are unchanged.
+  ([#312](https://github.com/monocsp/remote_ci_monitor/pull/312))
 
 ## [0.13.0] - 2026-11-29
 

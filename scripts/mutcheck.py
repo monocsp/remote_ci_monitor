@@ -12,6 +12,9 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
 병렬 변이가 한 폴더의 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  dev-lite OP — `op-machines-*` 넷: 다른 풀 프리셋을 다시 「보고 없음」으로 보임 · 옛 보고의
+     판정까지 other_pool 로 덮음 · `pools` 를 안 봄 · 짧은 글이 코드 그대로
+     (`capabilities.py` · `core/render_text.py`, 2026-11-29 운영 mac2-worker 31개 중 21개)
   M5u PR1 — `m5u-golden-allows-any-key`: 워커 골든 대조가 키 모양을 안 봄 ·
      `m5u-recorder-keeps-large-body`: 요청 녹화기가 64 KiB 넘는 본문도 든다
      (`tests/worker_golden.py` · `tests/request_recorder.py`, `docs/m5u-workplan.md` §7.6).
@@ -1671,6 +1674,123 @@ MUTANTS = (
         path=T + "rcm_ci_watch.py",
         old="""            while 'rel="next"' in reply.headers.get("link", ""):\n""",
         new="            while False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    # ── 짝지은 client.toml 의 감시는 서버를 확인한 뒤에만 토큰을 싣는다 (dev-lite CW1 · CW4) ──
+    Mutant(
+        # 감시가 client.toml 의 pair_secret 을 읽지 않는다. 짝지은 머신의 토큰이 확인 없이 나간다
+        name="ci-watch-ignores-pair-secret",
+        path=T + "rcm_ci_watch.py",
+        old='    if "pair_secret" not in raw:\n',
+        new="    if True:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 바퀴 앞의 확인을 건너뛴다. 확인이 안 된 바퀴에도 GitHub 을 읽고 다닌다
+        name="ci-watch-round-skips-pair-check",
+        path=T + "rcm_ci_watch.py",
+        old="            gate.ensure()  # mutcheck: ci-watch-round-skips-pair-check\n",
+        new="            pass\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # `rcm` 하위 프로세스(토큰을 env 로 싣는다) 앞에서 확인을 다시 보지 않는다
+        name="ci-watch-rcm-skips-pair-check",
+        path=T + "rcm_ci_watch.py",
+        old="            self.gate.ensure()  # mutcheck: ci-watch-rcm-skips-pair-check\n",
+        new="            pass\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # `GET /jobs/<n>` 앞에서 확인을 다시 보지 않는다. 끝난 확인으로 토큰이 나간다
+        name="ci-watch-job-skips-pair-check",
+        path=T + "rcm_ci_watch.py",
+        old="            self.gate.ensure()  # mutcheck: ci-watch-job-skips-pair-check\n",
+        new="            pass\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # `--check` 가 확인 없이 whoami 에 토큰을 싣는다
+        name="ci-watch-check-skips-pair-check",
+        path=T + "rcm_ci_watch.py",
+        old="        gate.ensure()  # mutcheck: ci-watch-check-skips-pair-check\n",
+        new="        pass\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # hello 의 판정을 보지 않는다. 위장 서버의 답도 확인으로 친다
+        name="ci-watch-pair-verdict-ignored",
+        path=T + "rcm_ci_watch.py",
+        old='        if answer.get("verdict") != "ok":\n',
+        new="        if False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 10분이 지나도 다시 hello 하지 않는다(rcm 클라이언트의 rehello 규칙과 달라진다)
+        name="ci-watch-rehello-timer-ignored",
+        path=T + "rcm_ci_watch.py",
+        old="        if now - self._verified_at >= PAIR_REHELLO_SECONDS:\n",
+        new="        if False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 이름 URL 뒤의 주소가 바뀌어도 확인을 그대로 쓴다
+        name="ci-watch-moved-address-kept",
+        path=T + "rcm_ci_watch.py",
+        old="        return got == self._addresses\n",
+        new="        return True\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 꼴이 틀린 pair_secret 을 받아 들인다. rcm 클라이언트는 종료 2 로 멈춘다
+        name="ci-watch-malformed-pair-secret-accepted",
+        path=T + "rcm_ci_watch.py",
+        old="    if not isinstance(value, str) or PAIR_SECRET_RE.fullmatch(value) is None:\n",
+        new="    if False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 짝지은 감시가 토큰을 실은 요청의 3xx 를 따라간다. 확인한 서버가 가리킨 다른 호스트로
+        # Authorization 이 그대로 간다(rcm 클라이언트는 따르지 않는다)
+        name="ci-watch-paired-follows-redirect",
+        path=T + "rcm_ci_watch.py",
+        old="    if paired:  # mutcheck: ci-watch-paired-follows-redirect\n",
+        new="    if False:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # 이름 URL 의 주소 기준을 못 재도 확인으로 친다. 뒤에 처음 잰 주소가 기준이 되어 그 사이의
+        # 이동이 숨는다
+        name="ci-watch-unresolved-baseline-accepted",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "            raise Unverified(  # mutcheck: ci-watch-unresolved-baseline-accepted\n"
+            '                f"cannot resolve {self._name} to check the server at {self.dialed} "\n'
+            '                f"({type(e).__name__}) — {UNVERIFIED_TAIL}"\n'
+            "            ) from None\n"
+        ),
+        new="            return None\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # rcm 의 #! 에 적힌 상대 이름의 python 을 받는다. 감시의 PATH 에서 찾은 python 은 그 rcm 의
+        # python 이라는 보장이 없다
+        name="ci-watch-python-from-path",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "    if python is None or not os.path.isabs(python):"
+            "  # mutcheck: ci-watch-python-from-path\n"
+        ),
+        new="    if python is None:\n",
+        tests=("tests/test_ci_connect_watch.py",),
+    ),
+    Mutant(
+        # hello 하위 프로세스 시한이 바퀴의 남은 시간을 보지 않는다. 바퀴 가운데 다시 확인하면 50초
+        # 바퀴를 넘긴다
+        name="ci-watch-hello-outlives-round",
+        path=T + "rcm_ci_watch.py",
+        old="        return min(HELLO_TIMEOUT, left)  # mutcheck: ci-watch-hello-outlives-round\n",
+        new="        return HELLO_TIMEOUT\n",
         tests=("tests/test_ci_connect_watch.py",),
     ),
     # ── M5q PR B2 — 돌던 워커가 드레인하고 다시 실행한다 (docs/m5q-workplan.md §6) ──
@@ -12418,6 +12538,309 @@ MUTANTS = (
         tests=(
             "tests/test_guard_production.py::"
             "test_gp11_a_legacy_config_folder_means_no_config_and_the_default_port",
+        ),
+    ),
+    # ── dev-lite OP — 머신 목록이 다른 풀의 프리셋을 「보고 없음」으로 보이던 것(2026-11-29) ──
+    Mutant(
+        # 다른 풀 프리셋의 `report_missing` 을 그대로 둔다 — 0.13 워커의 머신 행이 다시
+        # 「21 no report」가 된다
+        name="op-machines-other-pool-dropped",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            and not pool_takes(preset, view.pool)\n",
+        new="            and False\n",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op1_a_preset_of_another_pool_is_other_pool_not_report_missing",
+            "tests/test_machines_other_pool.py::test_op1_before_any_report_another_pools_preset_is_other_pool",
+        ),
+    ),
+    Mutant(
+        # 보고가 판정한 프리셋까지 other_pool 로 덮는다 — `/api/status` 의 `eligible_count` 와
+        # doctor 의 any-capable 힌트(TD20)가 옛 워커의 eligible 을 잃는다
+        name="op-machines-other-pool-overrides-report",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            v.code == cap.CODE_REPORT_MISSING\n            and view.kind",
+        new="            v.code is not None\n            and view.kind",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op1_a_report_that_judged_the_other_pools_preset_keeps_its_verdict",
+            "tests/test_server_m5n.py::test_status_carries_the_generation_and_a_summary_per_machine",
+        ),
+    ),
+    Mutant(
+        # 받는 풀 판정이 `pools` 를 안 본다 — `pools` 로 그 풀도 받는 프리셋이 other_pool 로 보이고
+        # `/worker/spec` 에서도 빠진다
+        name="op-machines-pools-ignored",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="or preset.pool == pool or pool in preset.pools\n",
+        new="or preset.pool == pool\n",
+        tests=(
+            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_keep_report_missing_without_a_report",
+            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_are_judged_from_the_report",
+        ),
+    ),
+    Mutant(
+        # 짧은 글이 코드 그대로다 — 표가 `21 other_pool` 을 보인다
+        name="op-machines-other-pool-text-is-the-code",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='        return "other pool"\n',
+        new='        return "other_pool"\n',
+        tests=(
+            "tests/test_machines_other_pool.py::test_op4_the_text_of_other_pool_is_short",
+            "tests/test_machines_other_pool.py::test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
+        ),
+    ),
+    # ── setup 그물 밖: 글만 다루는 명령 (2026-11-29, SN 카드) ──
+    Mutant(
+        # 그물이 글만 다루는 명령도 본다 — `echo "… rcm setup …" > note.txt` 가 다시 막힌다(SN1)
+        name="guard-setup-net-text-only-ignored",
+        path="tools/guard_production.py",
+        old="    if _only_text(command):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::test_sn1_text_that_only_mentions_rcm_setup_passes",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 자리의 이름을 보지 않는다 — `echo 'rcm setup' | sh` 가 글로 지나간다(SN2 · SN3)
+        name="guard-setup-net-text-only-any-command",
+        path="tools/guard_production.py",
+        old="        if value not in _TEXT_COMMANDS:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+        ),
+    ),
+    Mutant(
+        # 명령 치환 · `${` 를 글로 본다 — `echo "$(rcm setup)"` 이 지나간다(SN2)
+        name="guard-setup-net-text-only-substitution-trusted",
+        path="tools/guard_production.py",
+        old="    if any(piece in command for piece in _TEXT_UNSAFE):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 없는 heredoc 몸의 역슬래시를 믿는다 — 셸이 이은 끝 낱말 줄 뒤의 명령을 몸으로
+        # 본다(SN2)
+        name="guard-setup-net-heredoc-backslash-trusted",
+        path="tools/guard_production.py",
+        old='        if not quoted and "\\\\" in line:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 리다이렉션이 쓰는 자리를 보지 않는다 — `echo 'rcm setup' > ~/.zshenv` 가 지나간다(SN2)
+        name="guard-setup-net-text-write-target-trusted",
+        path="tools/guard_production.py",
+        old="            if value not in _TEXT_WRITES or not _text_target_ok(target):\n",
+        new="            if value not in _TEXT_WRITES:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 명령 없는 리다이렉션을 글로 본다 — zsh 는 거기에 NULLCMD · READNULLCMD 를 돌린다(SN2)
+        name="guard-setup-net-null-command-allowed",
+        path="tools/guard_production.py",
+        old="            if redirected and not has_command:  # zsh",
+        new="            if False:  # zsh",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 역슬래시를 글자로 읽는다 — `\'` 가 따옴표를 열어 둘째 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-backslash-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "#":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 따옴표 밖 `#` 를 글자로 읽는다 — 주석 속 따옴표가 다음 줄의 명령을 숨긴다(SN2)
+        name="guard-setup-net-comment-read-as-a-letter",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\" or char == "#":\n',
+        new='        if char == "\\\\":\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 겹따옴표 안 역슬래시를 믿는다 — `\"` 로 짝이 어긋난 따옴표가 둘째 줄을 숨긴다(SN2)
+        name="guard-setup-net-escaped-quote-trusted",
+        path="tools/guard_production.py",
+        old='            if char == \'"\' and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    # ── setup 그물 밖의 우회 닫기 (2026-11-29, P2-2 · 검증자 둘) ──
+    Mutant(
+        # `$'` · `$"` · `$~` 를 글로 본다 — ANSI-C 따옴표의 `\'` 로 짝이 어긋난 줄이 지나간다
+        name="guard-setup-net-ansi-c-quote-trusted",
+        path="tools/guard_production.py",
+        old='_TEXT_UNSAFE = ("`", "$(", "${", "$[", "$\'", \'$"\', "$~")\n',
+        new='_TEXT_UNSAFE = ("`", "$(", "${", "$[")\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 홑따옴표 안 역슬래시를 믿는다 — 셸과 같게 읽는다고 확신하지 못하는 꼴이 글로 지나간다
+        name="guard-setup-net-single-quote-backslash-trusted",
+        path="tools/guard_production.py",
+        old='            if char == "\'" and "\\\\" in quoted:\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `uniq` 를 글만 다루는 명령으로 센다 — `uniq IN ~/.zshenv` 가 둘째 인자 파일을 쓴다
+        name="guard-setup-net-uniq-trusted",
+        path="tools/guard_production.py",
+        old='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true",\n',
+        new='        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", '
+        '"true", "uniq",\n',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # `cd` 뒤의 상대 경로 쓰기를 믿는다 — `cd .git/hooks && … > post-commit` 이 지나간다
+        name="guard-setup-net-cd-relative-write-trusted",
+        path="tools/guard_production.py",
+        old="    if changes_dir and relative_write:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 서비스 폴더를 글자 그대로 견준다 — APFS 에서 같은 `~/library/launchagents` 가 지나간다
+        name="guard-setup-net-run-place-case-trusted",
+        path="tools/guard_production.py",
+        old="        if part.casefold() in _TEXT_RUN_PLACES or (\n",
+        new="        if part in _TEXT_RUN_PLACES or (\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_text_next_to_something_that_can_run_it_is_denied",
+        ),
+    ),
+    Mutant(
+        # 쓰는 자리의 ASCII 밖 글자를 믿는다 — 파일 시스템이 무시하는 U+200C 가 서비스 폴더를 숨긴다
+        name="guard-setup-net-non-ascii-target-trusted",
+        path="tools/guard_production.py",
+        old="    if not target.isascii():\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # 쓰는 자리의 zsh `^` 부정 글롭을 믿는다 — EXTENDED_GLOB 에서 `> ~/Library/^zzz/x.plist` 가
+        # MULTIOS 로 LaunchAgents 를 포함한 맞는 폴더마다 쓴다(PR #309 P3 2라운드)
+        name="guard-setup-net-caret-glob-target-trusted",
+        path="tools/guard_production.py",
+        old='any(c in path for c in "$*?[]{}~!^")',
+        new='any(c in path for c in "$*?[]{}~!")',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
+    Mutant(
+        # FT1 finish 를 답을 받기 전에 「가 봤다」 로 친다 — 첫 finish 가 떠 있는 동안 D 의 등록
+        # 대기 상한이 큐를 끊어 끝난 잡의 결과를 잃는다
+        name="finish-tried-before-the-answer",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                try:  # mutcheck: finish-tried-before-the-answer\n",
+        new="                self.finish_tried = True\n                try:\n",
+        tests=(
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft1_the_300s_cap_does_not_cut_off_a_finish_whose_answer_is_on_the_way",
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft2_a_finish_whose_answer_never_comes_is_cut_off_after_the_owed_finish_cap",
+        ),
+    ),
+    Mutant(
+        # FT3 성공한 finish 만 「가 봤다」 로 친다 — 상한 뒤 떠 있던 finish 가 503 을 받아도 빚이
+        # 남아 등록 대기가 큐를 끊지 않고, 같은 finish 를 한 번 더 보낸다
+        name="finish-tried-only-on-success",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                finally:  # mutcheck: finish-tried-only-on-success\n",
+        new=(
+            "                except BaseException:\n"
+            "                    raise\n"
+            "                else:\n"
+        ),
+        tests=(
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_ft3_a_finish_answered_by_a_timeout_counts_as_tried_in_the_registration_wait"
+            "[server_error]",
+        ),
+    ),
+    # ── 심볼릭 링크를 거친 링크 (fix/materialize-hardlink-through-symlink) ──
+    Mutant(
+        # 줄인 글자 검사를 뺀다 — 3.11 의 filter="data" 만 남아 심볼릭 링크를 거쳐 워크스페이스
+        # 밖을 가리키는 하드 링크 · 심볼릭 링크가 풀린다
+        name="hl-link-filter-skips-the-created-path",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if not (lexical_ok and _inside(resolved, dest)):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
+        ),
+    ),
+    Mutant(
+        # 대상이 없는 하드 링크의 KeyError 를 거절로 바꾸지 않는다 — 맨 KeyError 가 워커 밖으로
+        # 나가고 만들다 만 워크스페이스가 남는다
+        name="hl-missing-link-target-leaks-keyerror",
+        path="src/remote_ci_monitor/materialize.py",
+        old="                except KeyError as e:\n"
+        "                    raise LinkTargetMissingError(",
+        new="                except NotImplementedError as e:\n"
+        "                    raise LinkTargetMissingError(",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
+        ),
+    ),
+    Mutant(
+        # 자기 경로가 대상 폴더인 링크를 통과시킨다 — 3.11 은 그 링크를 풀거나 다른 갈래로
+        # 거절하고, 3.14 와 답이 갈린다
+        name="hl-link-at-destination-allowed",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if own == dest:\n        raise tarfile.OutsideDestinationError(member, own)\n",
+        new="    if False:\n        raise tarfile.OutsideDestinationError(member, own)\n",
+        tests=(
+            "tests/test_materialize_link_escape.py",
+            "tests/test_worker_vectors_m5u.py::test_the_snapshot_tar_filter_matches_the_vector",
         ),
     ),
     # ── M5u PR4 — Python 앞단(worker_launch · 관문, docs/m5u-workplan.md §7.6) ──
