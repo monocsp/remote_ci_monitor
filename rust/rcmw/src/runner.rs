@@ -581,12 +581,17 @@ fn supervisor_path(opts: &RunOptions<'_>) -> Option<PathBuf> {
     opts.supervisor.clone().or_else(|| std::env::current_exe().ok())
 }
 
+/// Python `supervised_argv` 의 `SupervisorMissing` — 감독자 파일이 없는 깨진 설치
+fn supervisor_missing() -> RunnerError {
+    RunnerError::new("launch_failed", "missing rcmw".into()).arg("error", "SupervisorMissing")
+}
+
 /// Python `supervised_argv`: 표식 잡의 argv — 감독자로 감싼다(결정 331 · 339-c (4)). 파일이 없으면
 /// 깨진 설치다
 pub fn supervised_argv(spec: &RunSpec, opts: &RunOptions<'_>) -> Result<Vec<String>, RunnerError> {
     let path = supervisor_path(opts).filter(|p| p.is_file());
     let Some(path) = path else {
-        return Err(RunnerError::new("launch_failed", "missing rcmw".into()).arg("error", "SupervisorMissing"));
+        return Err(supervisor_missing());
     };
     #[allow(unused_mut)]
     let mut parent = std::process::id().to_string();
@@ -710,7 +715,19 @@ pub fn run_job(spec: &RunSpec, observer: &dyn Observer, opts: &RunOptions<'_>) -
         }
     }
     let shown = spec.argv.first().map(String::as_str).unwrap_or("");
-    let Spawned { mut child, reader } = spawn(&argv, &env, &spec.workspace, shown)?;
+    let Spawned { mut child, reader } = match spawn(&argv, &env, &spec.workspace, shown) {
+        // 표식 잡이 띄우는 것은 감독자다 — 확인 뒤에 그 파일이 사라졌으면 ENOENT 는 프리셋의 명령이
+        // 아니라 감독자의 것이다(명령의 ENOENT 는 감독자가 표지로 알린다). 확인에서 없을 때와 같은
+        // 깨진 설치로 닫는다. 워크스페이스가 없는 ENOENT 는 감독자가 있으므로 명령의 이름으로 남는다
+        Err(RunFailure::Runner(e))
+            if spec.irreversible
+                && e.code == "launch_executable_missing"
+                && !Path::new(&argv[0]).is_file() => // mutcheck: rs-supervisor-gone-at-spawn-blames-the-command
+        {
+            return Err(supervisor_missing().gone(Some(true)).into());
+        }
+        spawned => spawned?,
+    };
     // 여기서부터 프로세스가 돈다 — 관찰자의 어떤 실패도 그 프로세스를 감시 없이 남기면 안 된다
     match observer.spawned(child.id() as i32) {
         Ok(()) => {}
@@ -1217,19 +1234,33 @@ mod tests {
     }
 
     /// `rcmw` 바이너리(감독자). 시험 바이너리는 `rcmw supervise` 가 아니므로 같은 작업 공간을 따로
-    /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`
+    /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`.
+    ///
+    /// cargo 는 아무것도 안 바뀐 빌드에서도 `debug/rcmw` 를 지우고 다시 놓는다. 그 폴더를 여러 시험
+    /// 프로세스가 함께 쓰므로(rcm-ci 의 xdist 워커들) 그 자리를 그대로 띄우면 다른 프로세스의 빌드
+    /// 가 그 파일을 지우는 순간과 겹친다(P2-3, rcm-ci #4458 · #4460). 그래서 빌드는 잠금 아래에서
+    /// 하고, 같은 잠금 아래에서 이 프로세스의 몫(`held/<pid>/rcmw`, 같은 inode 의 하드 링크)을 떠
+    /// 둔다. cargo 는 다음 빌드에서 새 inode 를 놓으므로 그 몫은 바뀌지 않는다
     fn rcmw() -> PathBuf {
-        static BUILT: OnceLock<PathBuf> = OnceLock::new();
-        BUILT.get_or_init(build_rcmw).clone()
+        static HELD: OnceLock<PathBuf> = OnceLock::new();
+        HELD.get_or_init(|| {
+            let (built, _lock) = build_rcmw();
+            hold_rcmw(&built) // mutcheck: rs-runner-tests-supervisor-not-held
+        })
+        .clone()
     }
 
-    /// 다른 시험 프로세스의 `rcmw()` 가 하는 빌드 그대로 — cargo 가 내놓은 자리를 돌려준다
-    fn build_rcmw() -> PathBuf {
+    /// 다른 시험 프로세스의 `rcmw()` 가 하는 빌드 그대로 — 잠금(`rcmw-runner-tests.lock` 의 flock)을
+    /// 잡고 빌드한 뒤 cargo 가 내놓은 자리와 그 잠금을 돌려준다. 잠금은 그 파일을 닫을 때 풀린다
+    fn build_rcmw() -> (PathBuf, File) {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| manifest.join("../target"));
         let dir = target.join("rcmw-runner-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = File::create(target.join("rcmw-runner-tests.lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0, "flock: {}", io::Error::last_os_error());
         let out = Command::new(env!("CARGO"))
             .args(["build", "--locked", "--offline", "--bin", "rcmw", "--target-dir"])
             .arg(&dir)
@@ -1238,7 +1269,31 @@ mod tests {
             .output()
             .expect("run cargo build for rcmw");
         assert!(out.status.success(), "cargo build rcmw: {}", String::from_utf8_lossy(&out.stderr));
-        dir.join("debug").join("rcmw")
+        (dir.join("debug").join("rcmw"), lock)
+    }
+
+    /// 빌드 잠금 아래에서 부른다. 끝난 프로세스의 몫은 지운다(pid 가 다시 쓰이면 남을 뿐 해는 없다)
+    fn hold_rcmw(built: &Path) -> PathBuf {
+        let held = built.parent().unwrap().parent().unwrap().join("held");
+        let me = std::process::id();
+        if let Ok(entries) = std::fs::read_dir(&held) {
+            for entry in entries.flatten() {
+                let pid = entry.file_name().to_str().and_then(|n| n.parse::<i64>().ok());
+                if pid.is_some_and(|p| p != i64::from(me) && !crate::ident::pid_alive(p)) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        let mine = held.join(me.to_string());
+        let _ = std::fs::remove_dir_all(&mine);
+        std::fs::create_dir_all(&mine).unwrap();
+        let path = mine.join("rcmw");
+        // 하드 링크는 쓰는 fd 를 열지 않는다 — 복사하면 그사이 다른 스레드의 fork 가 그 fd 를 물려받아
+        // Linux 에서 ETXTBSY 가 날 수 있다. 같은 폴더 아래라 링크가 안 되는 일은 드물다
+        if std::fs::hard_link(built, &path).is_err() {
+            std::fs::copy(built, &path).unwrap();
+        }
+        path
     }
 
     #[test]
@@ -1249,7 +1304,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let mine = rcmw();
         let before = std::fs::metadata(&mine).unwrap().ino();
-        let _ = build_rcmw();
+        drop(build_rcmw());
         let after = std::fs::metadata(&mine).map(|m| m.ino());
         assert_eq!(after.ok(), Some(before), "another build replaced the supervisor this process runs: {}", mine.display());
     }
