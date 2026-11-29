@@ -1252,7 +1252,7 @@ summary_rc() { # summary_rc <summary.txt>
 }
 
 kv() { # kv <키> <"k=v k=v" 글> — 그 키의 값
-  printf '%s\n' "$2" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1
+  printf '%s\n' "$2" | tr ' ' '\n' | sed -n "s/^$1=//p" | sed -n 1p
 }
 
 # ── 실행: 기다림 · 프로세스 ─────────────────────────────────────────────────────
@@ -1279,10 +1279,12 @@ wait_http() { # wait_http <url> <seconds>
 # 파일의 <offset> 바이트 뒤에 고정 문자열이 나올 때까지(초)
 # 빈 글은 아무 줄에나 맞으므로 기다리지 않고 실패한다
 wait_text() { # wait_text <file> <offset> <text> <seconds>
-  local i
+  local i t
   [ -n "$3" ] || return 1
   for i in $(seq 1 $(($4 * 5))); do
-    if tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then return 0; fi
+    # pipefail 아래에서는 grep -q 를 파이프 끝에 두지 않는다(tests/test_shell_pipefail.py) — 다 받아서 찾는다
+    t=$(tail -c "+$(($2 + 1))" "$1" 2>/dev/null || true)
+    if grep -qF -- "$3" <<<"$t"; then return 0; fi
     sleep 0.2
   done
   return 1
@@ -1294,7 +1296,9 @@ need_text() { # need_text <무엇> <글>
 }
 
 has_after() { # has_after <file> <offset> <text> → 1 · 0 (빈 글은 0)
-  if [ -n "$3" ] && tail -c "+$(($2 + 1))" "$1" 2>/dev/null | grep -qF -- "$3"; then echo 1; else echo 0; fi
+  local t
+  t=$(tail -c "+$(($2 + 1))" "$1" 2>/dev/null || true)
+  if [ -n "$3" ] && grep -qF -- "$3" <<<"$t"; then echo 1; else echo 0; fi
 }
 
 size_of() { wc -c <"$1" 2>/dev/null | tr -d ' ' || echo 0; }
@@ -1496,17 +1500,17 @@ step_pair() {
   grep -Eq '^pairing code: [A-Z2-7]{5}-[A-Z2-7]{5}$' "$scr" || bad "no 'pairing code: XXXXX-XXXXX' line"
   line="kind: worker · pool: default · name: $WNAME · presets that can go there: $DEFAULT_PRESETS"
   grep -qxF -- "$line" "$scr" || bad "no line '$line'"
-  printed=$(sed -n 's/^on the worker: rcm setup --role worker --pair --server //p' "$scr" | head -1)
+  printed=$(sed -n 's/^on the worker: rcm setup --role worker --pair --server //p' "$scr" | sed -n 1p)
   [ "$printed" = "$RURL" ] || bad "the printed URL is '$printed', not the public_url $RURL"
   grep -Eq '^expires: .+ local time \(in '"$PAIR_TTL"' min\)$' "$scr" || bad "no 'expires: … local time (in $PAIR_TTL min)' line"
   grep -qF "waiting for the worker to use the code — Ctrl-C closes the window" "$err" ||
     bad "stderr has no waiting line"
-  if grep -q '^warning:' "$err"; then bad "stderr has a warning on a loopback URL: $(grep '^warning:' "$err" | head -1)"; fi
+  if grep -q '^warning:' "$err"; then bad "stderr has a warning on a loopback URL: $(grep '^warning:' "$err" | sed -n 1p)"; fi
   judge PI31-a "window: code line · kind worker · pool default · name $WNAME · $DEFAULT_PRESETS preset(s) · URL $printed · expires in $PAIR_TTL min · no warning"
 
   # 워커 쪽: 화면의 코드 한 줄을 stdin 으로(코드는 이 셸 변수에만 잠깐 있다)
   log "PI31: rcm setup --role worker --pair --server $printed (code on stdin, HOME=<whome>)"
-  code=$(sed -n 's/^pairing code: //p' "$scr" | head -1)
+  code=$(sed -n 's/^pairing code: //p' "$scr" | sed -n 1p)
   rc=0
   printf '%s\n' "$code" | (role_env worker && exec "$RCM" setup --role worker --pair --server "$printed" \
     --lanes 1 --label "$LABEL" --yes --config "$WCONF") >"$OUT/setup.out" 2>"$OUT/setup.err" || rc=$?
@@ -1543,7 +1547,7 @@ step_pair() {
   judge PI31-c "rcm pair exit 0 · 'paired: worker '$WNAME' · pool default · host <host> · from 127.0.0.1 · at … local time' · 'next: rcm machines … rcm token revoke $WNAME'"
 
   (role_env coord && exec "$RCM" token --config "$CONF" list) >"$OUT/token-list.txt" 2>&1 || bad "rcm token list failed"
-  line=$(grep -E "^ *$WNAME " "$OUT/token-list.txt" | head -1 || true)
+  line=$(grep -E "^ *$WNAME " "$OUT/token-list.txt" | sed -n 1p || true)
   [ -n "$line" ] || bad "rcm token list has no row for $WNAME"
   case "$line" in *"@ 127.0.0.1"*) ;; *) bad "the $WNAME row has no 'paired from … @ 127.0.0.1'" ;; esac
   judge PI31-d "rcm token list: the $WNAME row says paired from <host> @ 127.0.0.1"
@@ -1701,7 +1705,7 @@ step_back() {
   case "$(kv web "$w")" in
     ok) ;;
     "") unk "the web helper printed nothing (ready: $ready, out/web.err)" ;;
-    *) unk "web: $(sed -n 's/^web=//p' "$OUT/web.log" | head -1)" ;;
+    *) unk "web: $(sed -n 's/^web=//p' "$OUT/web.log" | sed -n 1p)" ;;
   esac
   if [ "$(kv web "$w")" = ok ]; then
     [ "$(kv en_width "$w")" = 390 ] || bad "the phone width inside the page is $(kv en_width "$w"), not 390"
@@ -1787,12 +1791,12 @@ scan_verdict() { # scan_verdict <secret_scan 의 글>
       return 0
       ;;
     0) ;;
-    *) bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | head -3 | tr '\n' ' ')" ;;
+    *) bad "$hits hit(s): $(printf '%s\n' "$got" | grep '^hit' | sed -n 1,3p | tr '\n' ' ')" ;;
   esac
   n=$(kv missing_roots "$tot")
-  [ "$n" = 0 ] || unk "${n:-?} scan root(s) do not exist: $(printf '%s\n' "$got" | grep '^missing_root' | cut -f2 | head -3 | tr '\n' ' ')"
+  [ "$n" = 0 ] || unk "${n:-?} scan root(s) do not exist: $(printf '%s\n' "$got" | grep '^missing_root' | cut -f2 | sed -n 1,3p | tr '\n' ' ')"
   n=$(kv unreadable "$tot")
-  [ "$n" = 0 ] || unk "${n:-?} file(s) could not be read: $(printf '%s\n' "$got" | grep '^unreadable' | cut -f2 | head -3 | tr '\n' ' ')"
+  [ "$n" = 0 ] || unk "${n:-?} file(s) could not be read: $(printf '%s\n' "$got" | grep '^unreadable' | cut -f2 | sed -n 1,3p | tr '\n' ' ')"
   n=$(kv must_missing "$tot")
   [ "$n" = - ] || unk "required file(s) not read: ${n:-?}"
   n=$(kv read "$tot")
@@ -1928,7 +1932,7 @@ self_test() {
   printf '00:00:00 nothing secret\n' >"$s/clean/out/timeline.txt"
   got=$(WCONF="$s/worker.toml" RUN="$s/fake/run" OUT="$s/fake/out" ATOK="$s/tok" CTOK="$s/tok" &&
     secret_scan "$s/fake/out")
-  if printf '%s\n' "$got" | grep -q "^hit"$'\t'".*/summary.txt"$'\t'; then
+  if grep -q "^hit"$'\t'".*/summary.txt"$'\t' <<<"$got"; then
     verdict SELF-summary PASS "the evidence scan reads out/summary.txt (a planted secret there is found)"
   else
     verdict SELF-summary FAIL "a secret planted in out/summary.txt was not found: $(printf '%s\n' "$got" | grep -E '^(hit|files)' | tr '\t\n' '  ')"
