@@ -124,6 +124,13 @@ no waiting workflow (remote_ci_monitor's own setup, `docs/m5r-workplan.md` §13)
 - The tokens can come from where they already are: `rcm_client_config` reads the rcm client's own
   `client.toml`, and `github_token_command` runs e.g. `gh auth token --user <login>` each round.
   Nothing is copied into a new file; `--check` warns (not fails) when that rcm token is admin.
+- A paired `client.toml` (it holds `pair_secret`) makes the watcher ask its `server` to prove
+  it is the paired coordinator before any request that carries the token, as the rcm client
+  does. When the server cannot prove it, or does not answer, that round sends nothing and posts
+  nothing, and the log says so in one line; the next round asks again. The rcm client named by
+  `rcm` asks the question in its own Python, so it must be a version that knows pairing.
+  `--check` shows the row `rcm server identity`. A redirect on a request that carries the token
+  is not followed.
 
 ## What the human still fills in
 

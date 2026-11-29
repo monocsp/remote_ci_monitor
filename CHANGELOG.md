@@ -49,6 +49,21 @@ of a key bumps that number and is listed here.
   and placement is unchanged.
   ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
 
+### Security
+- **The `rcm-ci-connect` watcher checks a paired server before it sends the token.** When the
+  watcher reads its rcm token from a `client.toml` that holds `pair_secret`, it now asks its
+  `server` to prove it is the paired coordinator, as the rcm client does, before any request
+  that carries the token (`GET /jobs/<n>`, the `rcm` it runs, `/api/whoami` in `--check`). A
+  server that cannot prove it, or does not answer, gets no token: the watcher skips that round,
+  posts nothing on GitHub and logs one line, and the next round asks again. The check holds for
+  10 minutes or until the address behind a name URL changes, and `--check` shows it as
+  `rcm server identity`. The rcm client the watcher runs asks the question in its own Python, so
+  it must know pairing. A paired watcher does not follow a redirect on a request that carries the
+  token: a checked server that sends it to another host gets one log line, and that host gets
+  nothing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
+  token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
+  machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
+
 ### Fixed
 - **A worker that restarts right after a job ends no longer loses the job's result to a slow
   finish answer.** Before registering again, a restarted worker sends what the previous process
