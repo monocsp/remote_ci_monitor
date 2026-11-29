@@ -49,6 +49,7 @@ of a key bumps that number and is listed here.
   worker runs snapshot jobs end to end; `git_ref` jobs, artifacts, host facts, capability reports
   and the drain on a server version change are not in it yet. See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
+  ([#311](https://github.com/monocsp/remote_ci_monitor/pull/311))
 
 ## [0.13.0] - 2026-11-29
 
