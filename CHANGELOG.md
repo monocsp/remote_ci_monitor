@@ -58,6 +58,7 @@ of a key bumps that number and is listed here.
   result. The finish now counts as tried only once its answer (or an error) comes back, so the
   worker waits for it, still no longer than the fixed 60-second wait for an owed finish. Requests
   and their order are unchanged.
+  ([#312](https://github.com/monocsp/remote_ci_monitor/pull/312))
 
 ## [0.13.0] - 2026-11-29
 
