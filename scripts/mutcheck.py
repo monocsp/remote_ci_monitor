@@ -13740,6 +13740,21 @@ MUTANTS = (
         tests=("http::tests::rw12_p3r1_8_a_2xx_without_a_length_past_the_cap_is_an_error_not_cut",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #2 — `rcm worker --check` 가 Rust 구현에서도 바이너리를 보지 않는다:
+        # 없는 · 다른 판 · 다른 아키텍처 `rcmw` 가 점검을 지나고 실제 시작에서 종료 2
+        name="m5u-check-skips-rcmw",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        binary = worker_launch.binary_row(cfg) if rust else None"
+            "  # mutcheck: m5u-check-skips-rcmw\n"
+        ),
+        new="        binary = None\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_rw23_p3r1_2_worker_check_fails_on_the_binary_the_start_would_refuse",
+        ),
+    ),
 )
 
 

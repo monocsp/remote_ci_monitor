@@ -197,6 +197,23 @@ def check_binary(cfg: WorkerConfig, *, machine: str | None = None) -> Path:
     return path
 
 
+#: `rcm worker --check` 표의 바이너리 행 이름
+CHECK_ROW = "rust binary"
+
+
+def binary_row(cfg: WorkerConfig) -> tuple[str, bool, str]:
+    """`rcm worker --check` 의 바이너리 행 — 시작과 같은 `check_binary` 다(P3 1라운드 #2).
+
+    시작이 종료 2 로 거절할 바이너리는 점검도 지나지 않는다: FAIL 과 그 한 줄. 쓸 수 있으면 ok 와
+    경로 · 버전이다. 행 하나만 더하고, 종료 코드는 `--check` 의 규칙(FAIL 이 있으면 1) 그대로다.
+    경로 · target · sha256 을 늘어놓는 구현 행은 PR7 의 몫이다."""
+    try:
+        path = check_binary(cfg)
+    except LaunchError as e:
+        return (CHECK_ROW, False, str(e))
+    return (CHECK_ROW, True, f"{path} · v{__version__}")
+
+
 # ── 넘기기 ────────────────────────────────────────────────────────────────────
 
 

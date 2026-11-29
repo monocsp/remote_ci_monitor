@@ -5134,7 +5134,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pair_secret=cfg.pair_secret or None,
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
-        return _worker_check(cfg, client)
+        # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2)
+        rust = getattr(cfg, "implementation", "python") == "rust"
+        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
+        return _worker_check(cfg, client, binary=binary)
     if getattr(cfg, "implementation", "python") == "rust":
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
         # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
@@ -5328,7 +5331,13 @@ def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
 
 
-def _worker_check(cfg: Any, client: Any, *, identity_fail: str | None = None) -> int:
+def _worker_check(
+    cfg: Any,
+    client: Any,
+    *,
+    identity_fail: str | None = None,
+    binary: tuple[str, bool | None, str] | None = None,
+) -> int:
     """`rcm worker --check` — 서버 · 토큰(kind worker) · 풀 · repos 를 표로.
 
     python 행 다음에 `server identity` 행이 온다(M5t-c §4.6). 짝지은 설정은 hello 하나를 하고,
@@ -5337,6 +5346,8 @@ def _worker_check(cfg: Any, client: Any, *, identity_fail: str | None = None) ->
     from remote_ci_monitor.client import ClientError
 
     rows: list[tuple[str, bool | None, str]] = [python_row()]
+    if binary is not None:
+        rows.append(binary)  # `implementation = "rust"` 의 바이너리 행(M5u PR4)
     verified = True
     if cfg.pair_secret:
         if identity_fail is not None or client is None:
