@@ -85,6 +85,21 @@ def test_rw3_disk_queue_and_session_files_are_pythons_bytes(request):
 
 
 @pytest.mark.slow
+def test_g1_a_dead_session_that_cannot_be_read_is_never_confirmed(request):
+    """P6-1 G1 — 죽은 세션의 `jobs/` 를 못 읽거나 항목 하나가 오류면 빈 판정(「확인됨」)이
+    아니라 시작이 멈춘다(Python 의 `iterdir` 예외). u64 로 못 읽는 숫자 이름의 잡 폴더는 그
+    세션을 「모름」으로 둔다(지우지 않고 previous 에 싣지 않는다)."""
+    ran(request, {"session::tests::g1_": 3})
+
+
+@pytest.mark.slow
+def test_g2_an_owner_file_that_cannot_be_written_stops_the_start(request):
+    """P6-1 G2 — 시작 때 `owner.json` 을 못 쓰면 시작이 멈춘다(Python 의 `_save_json` 예외).
+    로그 한 줄로 삼키고 이어 가면 크래시 뒤 다음 시작이 그 폴더를 남의 것으로 본다."""
+    ran(request, {"session::tests::g2_": 1})
+
+
+@pytest.mark.slow
 def test_rw9_log_pieces_match_the_vector_and_end_at_a_line_end(request):
     """RW9 — 벡터 `chunk` · `constants`, 읽기 전에 본 「끝남」, 상한에서 자름, 죽은
     세션의 꼬리, 스풀이 `written` 보다 짧으면 못 읽음, 쓰지 못한 스풀은 깨짐이고 계속

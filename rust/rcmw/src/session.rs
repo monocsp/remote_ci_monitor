@@ -393,14 +393,19 @@ impl DeadSession {
     }
 }
 
+/// 폴더 항목들을 이름순으로
+fn sorted_paths(items: impl Iterator<Item = io::Result<PathBuf>>) -> io::Result<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = items.filter_map(Result::ok).collect();
+    out.sort();
+    Ok(out)
+}
+
 /// 이름순 폴더 항목(Python `sorted(p.iterdir())`)
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+    match std::fs::read_dir(dir) {
+        Ok(rd) => sorted_paths(rd.map(|e| e.map(|e| e.path()))).unwrap_or_default(),
         Err(_) => Vec::new(),
-    };
-    out.sort();
-    out
+    }
 }
 
 fn name_of(p: &Path) -> String {
@@ -1289,6 +1294,107 @@ mod tests {
         assert!(try_lock(&data.join(SESSIONS_DIR).join(&ids[69]).join("lock")).is_some());
         s.drop_own();
         assert!(!data.join(SESSIONS_DIR).join(sid('a')).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── 못 읽는 죽은 세션 · 못 쓰는 owner.json(M5u PR3 P6-1 G1 · G2) ───────────────
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// root 는 모드와 상관없이 읽는다 — 못 읽는 폴더를 만들 수 없다
+    fn running_as_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[test]
+    fn g1_a_dead_session_whose_jobs_folder_cannot_be_listed_stops_the_start() {
+        // G1: 못 읽은 `jobs/` 는 빈 판정이 아니다. 빈 판정이면 `verified()` 가 참이 되어 D 가
+        // previous 로 가고, 등록 뒤 `settle_reported` 가 폴더를 지우고 서버는 보류를 푼다. Python 은
+        // `sorted(jobs.iterdir())` 의 PermissionError 로 시작이 멈춘다(remote_worker.py:2108)
+        if running_as_root() {
+            return;
+        }
+        let data = scratch("g1jobs");
+        let pid = spawn_group(&["sleep", "30"]);
+        let d = dead_folder(&data, &sid('1'), Some(&owner()));
+        std::fs::create_dir_all(d.join("jobs/5")).unwrap();
+        let start = ident::process_start(pid);
+        std::fs::write(d.join("jobs/5/proc.json"), record(pid, start.as_deref())).unwrap();
+        chmod(&d.join("jobs"), 0o300); // 들어갈 수는 있고 목록은 못 읽는다
+        let (_, n) = notes();
+        let got = SessionDir::prepare(&data, &sid('a'), owner(), 1.0, n);
+        chmod(&d.join("jobs"), 0o700);
+        let err = got.err().expect("started as if the unreadable dead session had no jobs");
+        let want = format!("cannot read the worker session folder {}", d.join("jobs").display());
+        assert!(err.starts_with(&want), "{err}");
+        assert!(err.ends_with("(PermissionError)"), "{err}");
+        assert!(d.join("jobs/5/proc.json").exists(), "the dead session's job folder is gone");
+        assert!(ident::pid_alive(pid));
+        // 시작이 멈추면 D 의 잠금도 놓는다 — 다음 시작이 다시 판정한다
+        assert!(try_lock(&d.join("lock")).is_some());
+        kill_group(pid);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn g1_one_entry_that_cannot_be_read_fails_the_whole_listing() {
+        // G1: 항목 하나의 오류(EIO 등)를 건너뛰면 그 잡의 판정이 빠진 채 D 가 「확인됨」이 된다
+        let items = vec![
+            Ok(PathBuf::from("b")),
+            Err(io::Error::from_raw_os_error(libc::EIO)),
+            Ok(PathBuf::from("a")),
+        ];
+        let got = sorted_paths(items.into_iter());
+        assert!(got.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EIO)), "{got:?}");
+        let fine = sorted_paths(vec![Ok(PathBuf::from("b")), Ok(PathBuf::from("a"))].into_iter());
+        assert_eq!(fine.unwrap(), vec![PathBuf::from("a"), PathBuf::from("b")]);
+    }
+
+    #[test]
+    fn g1_a_job_folder_named_like_a_number_rust_cannot_hold_leaves_the_session_unknown() {
+        // P6-1 LOW(G1 과 같은 원인): Python `name.isdigit()` 가 받는 이름인데 u64 로 못 읽는 것 —
+        // u64 를 넘는 수, ASCII 가 아닌 숫자. 판정 없이 건너뛰면 D 가 「확인됨」이 된다. 「모름」 이다
+        for (case, name) in [("too big", "18446744073709551616"), ("arabic-indic", "\u{663}")] {
+            let data = scratch("g1names");
+            let d = dead_folder(&data, &sid('1'), Some(&owner()));
+            std::fs::create_dir_all(d.join("jobs").join(name)).unwrap();
+            let (seen, mut s) = prepare(&data);
+            assert_eq!(s.register_lists(), Some((vec![], vec![sid('1')])), "{case}");
+            let want = "dead session 11111111: process identity unknown — keeping its group held, \
+                        checking again later";
+            assert!(lines(&seen).iter().any(|l| l == want), "{case}: {:?}", lines(&seen));
+            s.settle_reported(&[sid('1')]);
+            assert!(d.join("jobs").join(name).exists(), "{case}: deleted a session it could not judge");
+            let _ = std::fs::remove_dir_all(&data);
+        }
+        // 숫자가 아닌 이름은 Python 처럼 건너뛴다 — 잡 폴더가 아니다
+        let data = scratch("g1names");
+        let d = dead_folder(&data, &sid('1'), Some(&owner()));
+        std::fs::create_dir_all(d.join("jobs/notes")).unwrap();
+        let (_, s) = prepare(&data);
+        assert_eq!(s.register_lists(), Some((vec![sid('1')], vec![])));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn g2_an_owner_file_that_cannot_be_written_stops_the_start() {
+        // G2: `owner.json` 없이 시작하면 크래시 뒤 다음 시작이 그 폴더를 주인 없음(남의 것)으로 보고
+        // 판정하지 않는다 — 그 잡들의 그룹이 주인 없이 남는다. Python 은 `_save_json` 의 예외로 시작이
+        // 멈춘다(remote_worker.py:2095)
+        let data = scratch("g2owner");
+        let own = data.join(SESSIONS_DIR).join(sid('a'));
+        std::fs::create_dir_all(own.join("owner.json").join("x")).unwrap(); // 파일 자리에 폴더
+        let (seen, n) = notes();
+        let got = SessionDir::prepare(&data, &sid('a'), owner(), 1.0, n);
+        let err = got.err().expect("started without its owner.json");
+        let want = format!("cannot write the worker session file {}", own.join("owner.json").display());
+        assert!(err.starts_with(&want), "{err}");
+        assert!(lines(&seen).is_empty(), "{:?}", lines(&seen));
+        // 제 폴더의 잠금은 놓는다
+        assert!(try_lock(&own.join("lock")).is_some());
         let _ = std::fs::remove_dir_all(&data);
     }
 
