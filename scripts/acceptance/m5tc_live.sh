@@ -7,7 +7,14 @@
 #   bash scripts/acceptance/m5tc_live.sh --self-test   # rcm 없이 검출기(비밀 찾기 · 위장 서버 기록 · 중계)만, 약 5초
 #   bash scripts/acceptance/m5tc_live.sh               # 전부(약 3분)
 #   M5TC_PORT=8871 bash scripts/acceptance/m5tc_live.sh
-#   M5TC_KEEP=all bash scripts/acceptance/m5tc_live.sh # 시험 폴더를 통째로 남긴다(DB · 설정 · 캡처까지)
+#   M5TC_KEEP=all bash scripts/acceptance/m5tc_live.sh # 시험 폴더를 통째로 남긴다(DB · 설정 · 캡처 · 진짜
+#                                                      # 시험 비밀까지 — 그 폴더를 레포에 넣지 않는다)
+#   M5TC_BASE=~/.local/share/rcm-devtest-m5tc/<새 이름> bash scripts/acceptance/m5tc_live.sh  # 시험 폴더를 정한다
+#                                                      # (그 자리의 새 폴더만 받는다)
+#   M5TC_PY=<파이썬> bash scripts/acceptance/m5tc_live.sh # 도우미를 돌릴 파이썬(기본 .venv/bin/python)
+#
+# 시작 전 검사: .venv/bin/rcm(그 shebang 의 파이썬)과 도우미의 파이썬이 둘 다 이 체크아웃의
+# src/remote_ci_monitor 를 들여오지 않으면 종료 2 로 멈춘다 — 다른 빌드를 시험하지 않는다.
 #
 # 무엇을 하나(순서대로):
 #   PI31  시험 서버(lanes = 0 · advertise = false · public_url = 중계 URL)에서 rcm pair --worker 가 창을
@@ -2102,6 +2109,11 @@ usage() {
   exit 2
 }
 
+# 그 파이썬이 들여오는 remote_ci_monitor 의 __init__.py(실제 경로). 못 들여오면 빈 글
+src_of() { # src_of <python>
+  "$1" -I -c 'import os, remote_ci_monitor as m; print(os.path.realpath(m.__file__))' 2>/dev/null || true
+}
+
 pick_port() { # pick_port <제외 포트…> → 8870~8899 에서 빈 포트 하나
   local p x skip
   for p in $(seq "$PORT_LO" "$PORT_HI"); do
@@ -2130,6 +2142,15 @@ main() {
   case "$real_home" in /?*) ;; *) die "HOME must be an absolute path other than / ($real_home)" ;; esac
   [ -x "$PY" ] || die "no $PY — make the worktree's .venv first"
   [ -x "$RCM" ] || die "no $RCM — make the worktree's .venv first"
+  # 이 체크아웃의 src/ 를 시험한다 — rcm(그 shebang 의 파이썬)과 도우미의 파이썬(M5TC_PY) 둘 다
+  local want rpy
+  want=$(cd "$M5TC_ROOT/src/remote_ci_monitor" 2>/dev/null && pwd -P)/__init__.py
+  [ "$(src_of "$PY")" = "$want" ] ||
+    die "$PY imports remote_ci_monitor from '$(src_of "$PY")', not this checkout's src/ (M5TC_PY)"
+  rpy=$(sed -n '1s/^#![[:space:]]*\([^[:space:]]*\).*/\1/p' "$RCM")
+  case "$(basename "${rpy:-none}")" in python*) ;; *) die "cannot tell which Python $RCM runs (shebang '${rpy:-none}')" ;; esac
+  [ "$(src_of "$rpy")" = "$want" ] ||
+    die "$RCM runs remote_ci_monitor from '$(src_of "$rpy")', not this checkout's src/"
 
   # 포트와 시험 폴더 검사가 먼저다 — 아무것도 만들기 전에 멈춘다
   if [ -n "${M5TC_PORT:-}" ]; then
