@@ -1202,49 +1202,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 저장 순서를 스레드 경쟁에 맡기지 않는다(P2-5, rcm-ci #4467). 보내는 스레드의 저장이 옛
+    /// 스냅숏을 뜨고 쓰기 앞에 선 동안 레인이 상태를 바꾸고 저장한다. 그 저장이 지금 들어올 수
+    /// 있으면 훅이 그 자리에서 끝까지 돌린다. `save_lock` 이 쥐여 있어 못 들어오면 옛 저장이 끝난
+    /// 뒤에 돈다. 가장 나쁜 스케줄러를 손으로 짠 것이다. 잠금이 있으면 늘 새것이 남고 없으면 늘
+    /// 옛것이 나중에 떨어진다
     #[test]
     fn rl14_an_older_outbox_snapshot_never_lands_after_a_newer_one() {
         let dir = scratch("order");
         let ob = Arc::new(JobOutbox::new(Some(dir.join("jobs/7"))));
         ob.append(b"line\n");
-        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let go_rx = Mutex::new(Some(go_rx));
-        let first = Mutex::new(Some(inside_tx));
-        *lock(&ob.before_write) = Some(Arc::new(move || {
-            // 첫 저장(보내는 스레드)만 멈춘다
-            if let Some(tx) = first.lock().unwrap().take() {
-                let _ = tx.send(());
-                if let Some(rx) = go_rx.lock().unwrap().take() {
-                    let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let lane_waited = Arc::new(Mutex::new(None::<bool>));
+        let armed = Mutex::new(true);
+        {
+            let ob_in = Arc::downgrade(&ob);
+            let lane_waited = lane_waited.clone();
+            *lock(&ob.before_write) = Some(Arc::new(move || {
+                // 보내는 스레드의 첫 저장에서만 한 번 돈다. 안에서 부르는 레인의 저장에는 걸리지 않는다
+                let first = std::mem::replace(&mut *armed.lock().unwrap(), false);
+                if !first {
+                    return;
                 }
-            }
-        }));
-        ob.state().acked = 5;
-        let sender = {
-            let ob = ob.clone();
-            std::thread::spawn(move || ob.save())
-        };
-        inside_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        let lane = {
-            let ob = ob.clone();
-            std::thread::spawn(move || {
+                let ob = ob_in.upgrade().unwrap();
                 {
                     let mut s = ob.state();
                     s.finish = Some(json::object(vec![("outcome", Value::Str("succeeded".into()))]));
                     s.ended_at = Some(1.0);
                 }
-                ob.save();
-            })
-        };
-        // 레인의 저장이 먼저 끝나거나(결함) 줄을 선다 — 레인이 스냅숏을 뜰 틈을 준다
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        go_tx.send(()).unwrap();
-        sender.join().unwrap();
-        lane.join().unwrap();
+                let free = ob.save_lock.try_lock().is_ok();
+                *lane_waited.lock().unwrap() = Some(!free);
+                if free {
+                    // 줄 세우는 잠금이 없으니 레인의 저장이 옛 저장보다 먼저 끝난다
+                    ob.save();
+                }
+            }));
+        }
+        ob.state().acked = 5;
+        ob.save();
+        // 잠금이 레인을 세웠다면 레인의 저장은 옛 저장이 끝난 지금 돈다
+        let waited = lane_waited.lock().unwrap().expect("the hook never ran");
+        if waited {
+            ob.save();
+        }
         let on_disk = JobOutbox::load(&dir.join("jobs/7")).unwrap();
         let s = on_disk.state();
-        assert!(s.finish.is_some(), "an older snapshot replaced the newer one");
+        assert!(s.finish.is_some(), "an older snapshot replaced the newer one (lane waited: {waited})");
         assert_eq!(s.acked, 5);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
