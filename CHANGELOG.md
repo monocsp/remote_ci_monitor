@@ -7,6 +7,8 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-29
+
 ### Breaking changes
 - **Database v27 and the server's identity key.** The server migrates on its first start: tokens
   gain the pool, pairing id, host and address of a machine that joins by pairing (all empty for
@@ -2749,7 +2751,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.10.0...v0.11.0
