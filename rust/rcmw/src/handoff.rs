@@ -65,7 +65,9 @@ pub struct Restart {
     pub stamp_env: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// `Debug` 는 손으로 쓴다 — `{:?}`(패닉 · 로그)에 토큰이 찍히지 않게 `token: <redacted>` 로
+/// 둔다(P3 1라운드 #6)
+#[derive(Clone, PartialEq)]
 pub struct Handoff {
     pub server: String,
     pub token: String,
@@ -88,6 +90,31 @@ pub struct Handoff {
     /// 따라가지 않는 이유 꼬리(고정 · installed 등)
     pub follow_tail: Option<String>,
     pub restart: Restart,
+}
+
+impl std::fmt::Debug for Handoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handoff")
+            .field("server", &self.server)
+            .field("token", &format_args!("<redacted>")) // mutcheck: rs-handoff-debug-shows-token
+            .field("pool", &self.pool)
+            .field("lanes", &self.lanes)
+            .field("name", &self.name)
+            .field("data_dir", &self.data_dir)
+            .field("grace_seconds", &self.grace_seconds)
+            .field("keep_workspace_on_failure", &self.keep_workspace_on_failure)
+            .field("git_fetch_timeout_seconds", &self.git_fetch_timeout_seconds)
+            .field("server_name", &self.server_name)
+            .field("accept_any", &self.accept_any)
+            .field("host", &self.host)
+            .field("repos", &self.repos)
+            .field("python", &self.python)
+            .field("once", &self.once)
+            .field("following", &self.following)
+            .field("follow_tail", &self.follow_tail)
+            .field("restart", &self.restart)
+            .finish()
+    }
 }
 
 /// `rcmw run --handoff-fd <n> -- <앞단의 argv…>` 에서 fd. 꼬리는 읽지 않는다 — `ps` 에 워커로

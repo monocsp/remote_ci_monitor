@@ -13719,6 +13719,18 @@ MUTANTS = (
         tests=("tar::tests::rw16_p3r1_5_a_size_past_u64_or_its_blocks_is_rejected_not_cut",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #6 — 넘기기 문서의 `{:?}` 가 다시 토큰을 찍는다(derive 와 같다)
+        name="rs-handoff-debug-shows-token",
+        path="rust/rcmw/src/handoff.rs",
+        old=(
+            '            .field("token", &format_args!("<redacted>"))'
+            " // mutcheck: rs-handoff-debug-shows-token"
+        ),
+        new='            .field("token", &self.token)',
+        tests=("handoff::tests::rw23_p3r1_6_debug_never_prints_the_token",),
+        runner="cargo",
+    ),
 )
 
 
