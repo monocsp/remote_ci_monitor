@@ -37,7 +37,7 @@ of a key bumps that number and is listed here.
   comment, any other command or one called by its path, or a redirection into a dot path
   (`~/.zshenv`, `.git/hooks/…`) or a service manager folder keeps the line under the net, so
   `echo "rcm setup" | sh`, `python3 - <<'EOF' … EOF` and `git commit -m "… rcm setup …"` are
-  refused as before ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N)).
+  refused as before ([#309](https://github.com/monocsp/remote_ci_monitor/pull/309)).
 
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
