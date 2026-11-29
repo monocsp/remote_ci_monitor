@@ -856,10 +856,23 @@ pub(crate) mod tests {
         pub redirects: Mutex<Vec<u16>>,
         /// 워커 쪽을 부른 차례(벡터 `refused` 의 `calls`)
         pub calls: Arc<Mutex<Vec<String>>>,
+        /// 이 글로 시작하는 줄을 쓰려 하면 한 번 panic 한다(보내는 스레드의 panic 주입)
+        pub panic_on: Mutex<Option<String>>,
     }
 
     impl Proc for FakeProc {
         fn log(&self, line: &str) {
+            let hit = {
+                let mut p = lock(&self.panic_on);
+                let hit = p.as_deref().is_some_and(|prefix| line.starts_with(prefix));
+                if hit {
+                    *p = None;
+                }
+                hit
+            };
+            if hit {
+                panic!("injected panic at the log line {line:?}");
+            }
             lock(&self.logs).push(line.to_string());
         }
         fn epoch(&self) -> f64 {
@@ -1231,6 +1244,56 @@ pub(crate) mod tests {
         }));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(srv.requests().len(), 1);
+    }
+
+    #[test]
+    fn rw14_a_panic_in_the_sender_thread_ends_it_and_keeps_the_result_on_disk() {
+        // Python `_JobSender.run` 의 바깥 except 짝(P2-5 확인 7): 보내는 스레드가 panic 해도 그
+        // 스레드는 끝난다(레인이 그 큐를 기다리며 묶이지 않는다). 결과는 디스크 큐에 그대로 남아 다음
+        // 워커 프로세스가 죽은 세션 큐로 보낸다. 줄은 하나다
+        let srv = start(|_, _| Some(answer(503, r#"{"error": "busy"}"#)));
+        let p = fake();
+        *lock(&p.panic_on) = Some("#7 finish: busy".into());
+        let dir = std::env::temp_dir().join(format!("rcmw-sender-panic-{}-{}", std::process::id(), crate::client::session_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ob = Arc::new(JobOutbox::new(Some(dir.clone())));
+        let client = Arc::new(WorkerClient::new(&srv.url(), "tok").unwrap());
+        let s = JobSender::new(p.clone(), 7, ob, client, None, false);
+        ended(&s, "succeeded");
+        s.ob.save();
+        let ends = Arc::new(AtomicU64::new(0));
+        let e2 = ends.clone();
+        s.start();
+        s.when_ended(Box::new(move || {
+            e2.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(s.join(10.0), "the sender thread never ended after its panic — the lane waits on it forever");
+        assert!(!s.alive());
+        assert!(s.gave_up());
+        assert_eq!(ends.load(Ordering::SeqCst), 1);
+        assert!(!s.ob.state().done);
+        let disk = std::fs::read_to_string(dir.join(crate::outbox::OUTBOX_FILE)).unwrap();
+        assert!(disk.contains(r#""outcome": "succeeded""#), "{disk}");
+        let logs = lock(&p.logs).clone();
+        let line = "#7 report: panic — keeping the report on disk for the next worker process";
+        assert_eq!(logs.iter().filter(|l| *l == line).count(), 1, "{logs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rw27_local_error_is_never_set_so_the_unexpected_twins_stay_n_a() {
+        // §7.5 의 n/a 일곱(rs-unexpected-* · rs-*-local-error-* · rs-safety-net-drops-the-result)의
+        // 까닭이 코드에서 참인지 본다: Rust 의 한 단계는 ClientError 나 못 읽는 스풀로만 실패하고
+        // `local_error` 를 참으로 두는 곳이 없다. panic 은 단계마다가 아니라 스레드째 받는다(위 시험).
+        // 누가 `local_error` 를 살리면 이 시험이 빨개지고, 그때 일곱 변이를 Rust 에도 단다
+        let src = include_str!("sender.rs");
+        let product = &src[..src.find("#[cfg(test)]\npub(crate) mod tests").unwrap()];
+        assert!(!product.contains("local_error = true"), "JobSender.local_error is set somewhere");
+        let catches: Vec<_> = product.match_indices("catch_unwind").collect();
+        assert_eq!(catches.len(), 1, "a panic must end the thread, not become a per-step local error");
+        let start = product.find("pub fn start(self: &Arc<Self>)").unwrap();
+        let alive = product.find("pub fn alive(&self)").unwrap();
+        assert!((start..alive).contains(&catches[0].0), "the one catch_unwind is not in JobSender::start");
     }
 
     // ── M5u PR4 셋째 라운드: §7.5 프로토콜 고리 변이를 잡는 시험 ──
