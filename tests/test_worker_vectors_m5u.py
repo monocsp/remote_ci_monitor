@@ -454,15 +454,19 @@ def test_log_chunks_match_the_vector(case, tmp_path, monkeypatch):
     _check("chunk", case, tmp_path, monkeypatch)
 
 
-#: 링크를 지난 `..` 가 있는 링크 이름과 `/` 로 끝나는 심볼릭 링크 이름(M5u PR4 P3 1라운드 #4).
-#: Python 3.11 의 tarfile 은 거르기에서 이름을 그대로 realpath 하고(심볼릭 링크는 끝 `/` 를 둔 채
-#: 그 디렉터리를 잡고) 만들 때는 normpath 한 이름을 써서, 거르기를 지난 링크가 바깥을 가리킨다.
-#: Python 3.14 는 셋 다 거절한다. 벡터의 기대는 거절이고 Rust 는 그것을 지킨다. Python 쪽 결함은
-#: 다른 브랜치에서 고치며, 그때 이 목록을 지운다
+#: 링크를 지난 `..` 가 있는 링크 이름, `/` 로 끝나는 심볼릭 링크 이름, 대상이 없는 하드 링크,
+#: 자기 경로가 목적지 폴더인 링크(M5u PR4 P3 1라운드 #4). Python 3.11 의 tarfile 은 거르기에서
+#: 이름을 그대로 realpath 하고(심볼릭 링크는 끝 `/` 를 둔 채 그 디렉터리를 잡고) 만들 때는
+#: normpath 한 이름을 써서, 거르기를 지난 링크가 바깥을 가리킨다. 대상이 없는 하드 링크는 맨
+#: KeyError 로 새고, 목적지 자리의 링크는 거르지 않는다. Python 3.14.6 은 다섯 다 거절한다. 벡터의
+#: 기대는 거절이고 Rust 는 그것을 지킨다. 행 이름 · 기대는 Python 쪽 수정 브랜치
+#: (fix/materialize-hardlink-through-symlink)와 같다. 그 브랜치가 머지되면 이 목록을 지운다
 PY_TARFILE_LINK_DEFECT = frozenset(
     {
-        "hardlink_through_a_link_then_dot_dot",
-        "symlink_through_a_link_then_dot_dot",
+        "hardlink_through_symlink_outside",
+        "symlink_through_symlink_outside",
+        "hardlink_missing_target",
+        "symlink_at_destination",
         "symlink_with_a_trailing_slash",
     }
 )
@@ -473,7 +477,8 @@ def test_the_snapshot_tar_filter_matches_the_vector(case, tmp_path, monkeypatch,
     if case is not None and case["id"] in PY_TARFILE_LINK_DEFECT:
         request.applymarker(
             pytest.mark.xfail(
-                # 하드 링크 행은 KeyError(앞 멤버를 다시 찾다가)로 죽고, 심볼릭 링크 행은 풀린다
+                # 하드 링크 행은 KeyError(앞 멤버를 다시 찾다가)로 죽고, 나머지는 풀리거나 다른
+                # 까닭으로 거절된다
                 raises=(AssertionError, KeyError),
                 reason="Python 3.11 tarfile checks the raw link name and links the normalized one",
             )
