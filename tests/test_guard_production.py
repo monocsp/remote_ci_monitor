@@ -1004,3 +1004,191 @@ def test_gp5_a_repeated_variable_and_port_are_judged_as_before(
     command = command.format(test=test_config, tmp=tmp_path)
     verdict = bash(command, local_config=True, environ={})
     assert (verdict is not None and verdict.decision == "deny") is denied, (command, verdict)
+
+
+# ── `--` 뒤는 옵션이 아니다 (P3 1라운드 1, GP6) ──────────────────────────────
+#
+# argparse 는 하위 명령 뒤의 `--` 다음 낱말을 모두 위치 인자로 읽는다 — `rcm token --config
+# <운영> revoke -- --config=<시험>` 의 `--config=<시험>` 은 토큰 이름이고 운영 DB 가 열린다. 훅은
+# 그것을 마지막 `--config` 로 읽어 지나보냈다. `--` 뒤의 `-h` 도 도움말이 아니다.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm token --config " + f"{CONFIG}/server.toml revoke -- --config={{test}}",
+        "rcm token --config " + f"{CONFIG}/server.toml revoke -- --config {{test}}",
+        "rcm token --conf " + f"{CONFIG}/server.toml add -- --conf={{test}}",
+        "rcm token --data-dir " + f"{DATA} revoke -- --data-dir={{tmp}}/d",
+        "rcm serve --config " + f"{CONFIG}/server.toml -- --config={{test}}",
+        "python -m remote_ci_monitor token --config "
+        + f"{CONFIG}/server.toml revoke -- --config={{test}}",
+    ],
+)
+def test_gp6_an_option_after_a_double_dash_is_not_read(command, test_config, tmp_path):
+    command = command.format(test=test_config, tmp=tmp_path)
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"rcm token --data-dir {DATA} add -- -h",
+        f"rcm token --data-dir {DATA} add -- --help",
+        f"rcm token --config {CONFIG}/server.toml revoke -- -h",
+        f"rcm serve --data-dir {DATA} -- -h",
+        f"rcm worker --data {DATA} -- --help",
+    ],
+)
+def test_gp6_help_after_a_double_dash_is_not_help(command):
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # 하위 명령 앞의 `--` 는 옵션을 끝내지 않는다(Python 3.14 는 뒤의 하위 명령이 옵션을 읽는다)
+        ("rcm -- token --config={test} list", False),
+        ("rcm -- token --config=" + f"{CONFIG}/server.toml list", True),
+        # 안쪽 하위 명령 이름 앞의 `--` 도 옵션을 끝내지 않는다(Python 3.14 가 그 `--` 를 지운다)
+        ("rcm token --config={test} -- list --data-dir=" + str(DATA), True),
+        # `--` 앞의 도움말은 그대로 도움말이다
+        ("rcm token --help -- x", False),
+        ("rcm token --config={test} add -- -h", False),
+        ("rcm token --config={test} revoke -- --config=x", False),
+    ],
+)
+def test_gp6_a_double_dash_is_read_as_rcm_reads_it(command, denied, test_config):
+    command = command.format(test=test_config)
+    verdict = bash(command, local_config=True, environ={})
+    assert (verdict is not None and verdict.decision == "deny") is denied, (command, verdict)
+
+
+# ── `rcm serve` 가 실제로 쓸 포트 (P3 1라운드 2, GP7) ────────────────────────
+#
+# 포트는 `--port` → `RCM_SERVER_PORT` → 고른 설정의 `[server].port` → 기본 8787 의 차례로
+# 정해진다(`cli._server_config` · `config.load_server_config`). 포트를 안 적은 시험 설정이나
+# `port = 8787` 인 시험 설정으로 뜨는 서버를 훅은 지나보냈다.
+
+
+def _server_toml(path: Path, port: str | None, data: Path) -> Path:
+    line = "" if port is None else f"port = {port}\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'[server]\n{line}data_dir = "{data}"\n')
+    return path
+
+
+@pytest.mark.parametrize("port", [None, "8787", '"8787"', '" 8787 "'])
+def test_gp7_a_test_config_on_the_production_port_is_denied(port, tmp_path):
+    config = _server_toml(tmp_path / "t.toml", port, tmp_path / "d")
+    for command in (f"rcm serve --config {config}", f"rcm serve --conf={config} --debug"):
+        verdict = bash(command, local_config=True, environ={})
+        assert verdict is not None and verdict.decision == "deny", (port, command)
+        assert "8787" in verdict.reason and "\n" not in verdict.reason, verdict.reason
+
+
+def test_gp7_every_way_of_choosing_the_config_is_read(tmp_path):
+    """`RCM_CONFIG` · `./rcm.toml` · `$XDG_CONFIG_HOME/rcm/server.toml` 도 같은 차례로 본다."""
+    noport = _server_toml(tmp_path / "noport.toml", None, tmp_path / "d")
+    verdict = bash(f"RCM_CONFIG={noport} rcm serve", environ={})
+    assert verdict is not None and verdict.decision == "deny", verdict
+    verdict = bash("rcm serve", environ={"RCM_CONFIG": str(noport)})
+    assert verdict is not None and verdict.decision == "deny", verdict
+    local = tmp_path / "wt"
+    _server_toml(local / "rcm.toml", None, tmp_path / "d")
+    verdict = bash("rcm serve", cwd=local, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", verdict
+    _server_toml(local / "rcm.toml", "8790", tmp_path / "d")
+    assert bash("rcm serve", cwd=local, local_config=True, environ={}) is None
+    xdg = tmp_path / "xdg"
+    _server_toml(xdg / "rcm" / "server.toml", None, tmp_path / "d")
+    verdict = bash("rcm serve", environ={"XDG_CONFIG_HOME": str(xdg)})
+    assert verdict is not None and verdict.decision == "deny", verdict
+
+
+def test_gp7_a_data_dir_alone_still_takes_the_production_configs_port(tmp_path):
+    """`--config` 없이 `--data-dir` 만 주면 탐색이 운영 설정까지 가고, 그 포트로 뜬다."""
+    verdict = bash(f"rcm serve --data-dir {tmp_path}/d", environ={})
+    assert verdict is not None and verdict.decision == "deny", verdict
+    assert bash(f"rcm serve --data-dir {tmp_path}/d --port 8790", environ={}) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["[server\nnot toml", '[server]\nport = "x"\n', "[server]\nport = true\n", "port = 1"]
+)
+def test_gp7_a_config_whose_port_cannot_be_read_is_denied(text, tmp_path):
+    config = tmp_path / "odd.toml"
+    config.write_text(text)
+    verdict = bash(f"rcm serve --config {config}", local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", text
+    assert "\n" not in verdict.reason, verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("port", "command"),
+    [
+        ("8790", "rcm serve --config {c}"),
+        ('"8790"', "rcm serve --config {c}"),
+        (None, "rcm serve --config {c} --port 8790"),
+        (None, "rcm serve --config {c} --po=8790"),
+        (None, "RCM_SERVER_PORT=8790 rcm serve --config {c}"),
+        ("8787", "rcm serve --config {c} --port 8790"),
+        ("8787", "RCM_SERVER_PORT=8790 rcm serve --config {c}"),
+        (None, "rcm worker --config {c}"),
+        (None, "rcm serve --config {c} --help"),
+    ],
+)
+def test_gp7_a_port_that_wins_over_the_config_or_a_test_port_passes(port, command, tmp_path):
+    config = _server_toml(tmp_path / "t.toml", port, tmp_path / "d")
+    command = command.format(c=config)
+    assert bash(command, local_config=True, environ={}) is None, command
+
+
+def test_gp7_without_a_production_install_the_config_port_is_not_judged(tmp_path):
+    config = _server_toml(tmp_path / "t.toml", None, tmp_path / "d")
+    assert bash(f"rcm serve --config {config}", prod=NO_PROD, environ={}) is None
+
+
+# ── 셸이 만드는 옵션 이름 (P3 1라운드 3, GP8) ────────────────────────────────
+#
+# `--port$E` · `--data-dir$E` 는 셸이 펼친 뒤에야 옵션 이름이 정해진다 — 훅은 그것을 어느
+# 옵션으로도 읽지 않아 지나보냈다.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm serve --config {test} --port$E 8787",
+        "rcm serve --config {test} --por${{E}}=8787",
+        "rcm serve --config {test} --data-dir`printf x` " + str(DATA),
+        "rcm token --config {test} --data-dir$E " + f"{DATA} list",
+        "rcm token --config {test} --conf*=" + f"{CONFIG}/server.toml list",
+        "rcm worker --config {test} --data$E " + str(DATA),
+        "rcm serve --config {test} -$E 8787",
+    ],
+)
+def test_gp8_an_option_name_the_shell_builds_is_denied(command, test_config):
+    command = command.format(test=test_config)
+    verdict = bash(command, local_config=True, environ={})
+    assert verdict is not None and verdict.decision == "deny", command
+    assert "shell" in verdict.reason and "\n" not in verdict.reason, verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rcm serve --config {test} --bind=$HOST",
+        "rcm token --config={test} add $NAME",
+        "rcm token --config {test} revoke -- --x$E",
+    ],
+)
+def test_gp8_a_shell_value_or_a_name_after_a_double_dash_still_passes(command, test_config):
+    command = command.format(test=test_config)
+    assert bash(command, local_config=True, environ={}) is None, command
+
+
+def test_gp8_without_a_production_install_the_option_names_are_not_judged(test_config):
+    command = f"rcm serve --config {test_config} --port$E 8787"
+    assert bash(command, prod=NO_PROD, environ={}) is None
