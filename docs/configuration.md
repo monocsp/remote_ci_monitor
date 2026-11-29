@@ -414,10 +414,24 @@ the watcher alone submits, leaves a job held by `worker_down` or `paused` waitin
 `pending` over a result the job script posted. Its tokens can then come from where they already
 are — `rcm_client_config` (the rcm client's `client.toml`) and `github_token_command` (for example
 `gh auth token --user <login>`). This repository runs that way: `.rcm/ci.toml` at its root.
-The watcher does not read `pair_secret`: its own requests (`GET /jobs/<n>` while it watches, and
-`/api/whoami` in `--check`) carry that token to its `server` (default `http://127.0.0.1:8787`)
-without the check a paired client makes first. Keep that `server` on the build machine's own
-loopback address.
+When that `client.toml` holds `pair_secret`, the watcher checks its `server` the way a paired
+client does (see «A paired machine checks the server before it sends its token») before any
+request that carries the token: `GET /jobs/<n>` while it watches, every `rcm` it runs, and
+`/api/whoami` in `--check`. When the server cannot prove who it is, or does not answer, the
+watcher sends nothing, posts nothing on GitHub that round and logs one line
+(`… — not sending the token; this round is skipped`); the next round asks again. A check holds
+for 10 minutes, or until the address behind a name URL changes; when that name does not resolve
+just before the check, the server counts as not checked. `--check` shows it as the row
+`rcm server identity`. Like a paired client, the watcher does not follow a redirect on a request
+that carries the token: a `3xx` from `GET /jobs/<n>` is logged in one line with its code and
+target, and `/api/whoami` fails its row. The question is asked by the rcm client the watcher
+runs (its `rcm` key), in that client's own Python, since the watcher's `python3` cannot import
+rcm. That Python is read from the first line of the `rcm` launcher and must be an absolute path
+(pip always writes one); a client too old to know pairing, or a launcher naming a bare
+`python3`, counts as not checked. The check fits in what is left of the watcher's 50-second
+round. A `pair_secret` that is not `<32 hex>:<64 hex>` stops
+the watcher with exit 2. Without `pair_secret` (a token file, or an unpaired `client.toml`)
+nothing changes.
 
 ### Secrets on the server
 
