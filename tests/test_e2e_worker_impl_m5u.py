@@ -30,6 +30,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -46,12 +47,14 @@ from tcp_relay import TcpRelay
 from test_e2e_worker import (
     PID_LINE,
     RCM,
+    SESSION_PIDS_ENV,
     TERMINAL,
     WORKER_BINARY_ENV,
     WORKER_IMPL_ENV,
     _recorded_pgid,
     check_real_worker,
     is_dead,
+    kill_group,
     pgrep_workers,
     wait_until,
 )
@@ -247,20 +250,57 @@ def _child_env(binary: Path) -> dict[str, str]:
     return env
 
 
+def _reap_sessions(folder: Path) -> None:
+    """`SessionProc` 가 `SESSION_PIDS_ENV` 폴더에 남기고 아직 거두지 않은 자식의 그룹을 죽인다.
+    거둔 자식의 파일은 지워져 있으니 남은 것만 죽는다(`scripts/mutcheck.py` `_kill_sessions` 와
+    같은 규칙)."""
+    if not folder.is_dir():
+        return
+    for mark in folder.iterdir():
+        if not mark.name.isdigit():
+            continue
+        try:
+            os.killpg(int(mark.name), signal.SIGKILL)
+        except OSError:
+            pass
+        mark.unlink(missing_ok=True)
+
+
 def _run_child(nodes: list[str], binary: Path) -> tuple[int, str]:
+    """자식 pytest 하나. 그 시험이 새 세션으로 띄운 서버 · 워커는 자식의 프로세스 그룹 밖이라,
+    시험이 teardown 없이 끝나거나 자식이 시한에 죽으면 부모 1 로 남는다(2026-11-29 셋). 그래서
+    자식에게 제 `SESSION_PIDS_ENV` 폴더를 주고 자식이 끝난 뒤(시한 포함) 그 폴더에 남은 그룹을
+    죽인다. 바깥(mutcheck)이 이미 폴더를 정했으면 그것을 그대로 물려준다 — 그 폴더는 다른 시험의
+    자식도 적으니 여기서 쓸지 않고, 바깥이 거둔다."""
     # `-q` 는 pyproject 의 addopts 가 준다 — 하나 더 주면 요약 줄(「N passed」)이 사라진다
     argv = [sys.executable, "-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider"]
     argv += ["-p", "no:xdist"]
-    done = subprocess.run(
-        [*argv, *nodes],
-        cwd=ROOT,
-        env=_child_env(binary),
-        capture_output=True,
-        text=True,
-        timeout=CHILD_TIMEOUT_SECONDS,
-        check=False,
-    )
-    return done.returncode, done.stdout + done.stderr
+    env = _child_env(binary)
+    with tempfile.TemporaryDirectory(prefix="rcm-child-sessions-") as scratch:
+        own = None if env.get(SESSION_PIDS_ENV) else Path(scratch)
+        if own is not None:
+            env[SESSION_PIDS_ENV] = str(own)
+        proc = subprocess.Popen(
+            [*argv, *nodes],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=CHILD_TIMEOUT_SECONDS)
+        except BaseException:
+            proc.kill()
+            # 파이프를 물려받은 자식이 살아 있으면 communicate 가 안 끝난다 — 먼저 죽인다
+            if own is not None:
+                _reap_sessions(own)
+            proc.communicate()
+            raise
+        finally:
+            if own is not None:
+                _reap_sessions(own)
+    return proc.returncode, out + err
 
 
 def _summary(output: str) -> tuple[int, int, int] | None:
@@ -290,6 +330,46 @@ def test_rw26_a_the_selector_deselects_the_pending_tests(request):
     code, output = _run_child([path], binary)
     assert code == 5 and _summary(output) == (0, len(pending), 0), output[-4000:]
     assert f"{len(pending)} deselected" in output and "skipped" not in output, output[-4000:]
+
+
+#: 자식 pytest 가 돌릴 시험 — `SessionProc` 하나를 띄우고 거두지 않은 채 끝난다(teardown 없이
+#: 죽은 시험의 서버 · 워커와 같은 처지)
+LEAVES_A_SESSION_CHILD = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {tests!r})
+from test_e2e_worker import SessionProc
+
+
+def test_leaves_a_session_child():
+    child = SessionProc(["sleep", "300"])
+    Path({pidfile!r}).write_text(str(child.pid))
+    assert False, "ends without reaping its session child"
+"""
+
+
+@pytest.mark.slow
+def test_rw26_a_a_child_run_reaps_the_session_children_its_tests_left(tmp_path, request):
+    """2026-11-29 · P2-2 — 자식 pytest 의 시험이 teardown 없이 끝나거나 자식이 시한에 죽으면 그
+    시험이 새 세션으로 띄운 서버 · 워커(`SessionProc`)는 자식의 프로세스 그룹 밖이라 부모 1 로
+    남았다. `_run_child` 는 자식에게 제 `SESSION_PIDS_ENV` 폴더를 주고, 자식이 끝난 뒤 그 폴더에
+    남은 pid 의 그룹을 죽인다(`scripts/mutcheck.py` `_kill_sessions` 와 같은 규칙)."""
+    binary = rust_tool.release_binary(request)
+    pidfile = tmp_path / "session-child.pid"
+    test = tmp_path / "test_leaves_a_session_child.py"
+    test.write_text(LEAVES_A_SESSION_CHILD.format(tests=str(ROOT / "tests"), pidfile=str(pidfile)))
+    code, output = _run_child([str(test)], binary)
+    assert pidfile.is_file(), output[-3000:]
+    pid = int(pidfile.read_text())
+    try:
+        assert code == 1, output[-3000:]
+        wait_until(lambda: is_dead(pid), 10, f"the session child {pid} to be reaped")
+    finally:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 @pytest.mark.slow
@@ -411,6 +491,25 @@ class Cross(Grace):
         w.start(self.client, timeout)
         return w
 
+    def teardown(self) -> None:
+        """`Grace.teardown` 그대로이되 워커 하나의 확인(`check_real_worker` · `panicked at`)이
+        실패해도 그 전에 모든 워커 그룹 · 잡 그룹 · 서버를 죽이고 그 실패를 올린다. `Grace` 는 첫
+        실패에서 멈춰 서버와 나머지 워커가 세션 밖 고아로 남았다(2026-11-29 셋)."""
+        try:
+            super().teardown()
+        finally:
+            for w in self.workers:
+                if w.proc is not None and w.proc.poll() is None:
+                    kill_group(w.proc.pid)
+                    w.proc.wait(timeout=10)
+            if self.relay is not None:
+                self.relay.close()
+            self.server.kill()
+            for p in self.marks.glob("*.pid"):
+                text = p.read_text().strip()
+                if text.isdigit():
+                    kill_group(int(text))
+
     def kill9(self, w: GWorker) -> None:
         """워커 프로세스만 SIGKILL — 잡 그룹은 그대로(진짜 충돌처럼)."""
         assert w.proc is not None
@@ -423,6 +522,46 @@ def cross(tmp_path: Path, request):
     c = Cross(tmp_path, rust_tool.release_binary(request))
     yield c
     c.teardown()
+
+
+class _FailingCheck:
+    """teardown 의 확인(`check_real_worker` · `panicked at`)에서 실패하는 워커 대역. 제 세션의
+    `sleep` 하나를 거느린다 — 확인이 실패해도 그 그룹이 죽어야 한다."""
+
+    def __init__(self) -> None:
+        self.proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+
+    def kill(self) -> None:
+        raise AssertionError("the worker check failed")
+
+
+@pytest.mark.slow
+def test_rw23_a_failed_worker_check_in_teardown_still_kills_the_server_and_the_workers(
+    tmp_path, request
+):
+    """2026-11-29 · P2-2 — 시험 서버 셋이 부모 1 로 남았다. `Grace.teardown` 은 워커마다
+    `kill()` 을 부르고 그다음에 서버를 죽이는데, 워커의 확인이 실패하면 그 자리에서 멈춰 서버와
+    나머지 워커가 세션 밖 고아로 남는다. `Cross.teardown` 은 확인의 실패를 그대로 올리되 그 전에
+    모든 워커 그룹과 서버를 죽인다."""
+    c = Cross(tmp_path, rust_tool.release_binary(request))
+    c.server.start()
+    fake = _FailingCheck()
+    c.workers.append(fake)  # type: ignore[arg-type]
+    server = c.server.proc
+    assert server is not None
+    try:
+        with pytest.raises(AssertionError, match="the worker check failed"):
+            c.teardown()
+        wait_until(lambda: is_dead(server.pid), 10, "the test server to be killed")
+        wait_until(lambda: is_dead(fake.proc.pid), 10, "the other worker group to be killed")
+    finally:
+        for pid in (server.pid, fake.proc.pid):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        server.wait(timeout=10)
+        fake.proc.wait(timeout=10)
 
 
 def _probe(grace: Grace, jid: int) -> dict[str, Any]:
