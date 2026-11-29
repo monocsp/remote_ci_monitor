@@ -1610,11 +1610,11 @@ SN2_QUOTES_THE_SHELL_READS_OTHERWISE = [
     "echo x $'\\''\nrcm setup --role server\necho '",
     'echo $"rcm setup --role worker"',
     'echo $"a" ; rcm setup --role server',
-    "grep -n $'rcm setup\\t' docs/operating.md",
+    "grep -n $'rcm setup \\t' docs/operating.md | head -1",
     'echo "x $\'" rcm setup',
     # 홑따옴표 안 역슬래시도 셸마다 같게 읽는다고 확신하지 않는다
     "echo 'a\\' ; rcm setup --role server ; echo '",
-    "grep -n 'rcm setup\\.' docs/operating.md",
+    "grep -n 'rcm setup \\w' docs/operating.md | head -1",
     # zsh 의 `$~X` 는 값을 글롭으로 펼친다 — 글롭 한정자 `(e:…:)` 는 코드를 실행한다
     "echo $~X rcm setup",
 ]
