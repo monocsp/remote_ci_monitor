@@ -12556,6 +12556,108 @@ MUTANTS = (
             "test_rw26_d_only_the_knob_tests_get_the_test_knobs_build",
         ),
     ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — finish 먼저의 줄이 남은 로그 바이트 수를
+        # 말하지 않는다
+        name="rs-left-log-unsaid",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        if !log_stopped && pending > 0 { // mutcheck: rs-left-log-unsaid\n"
+            '            parts.push(format!("the last {pending} bytes of '
+            'the log (log_complete is false)"));'
+        ),
+        new=(
+            "        if !log_stopped && pending > 0 {\n            parts.push("
+            '"the log".to_string());'
+        ),
+        tests=("sender::tests::rw14_rl46_the_finish_goes_first_after_300s_of_5xx",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 연결 실패만 받은 큐도 300초 뒤 finish 를 먼저
+        # 보낸다
+        name="rs-finish-first-on-connection-failure",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        age >= FINISH_HOLD_SECONDS && f.last_5xx // mutcheck: rs-finish-waits-forever"
+        ),
+        new="        age >= FINISH_HOLD_SECONDS",
+        tests=("sender::tests::rw14_a_connection_failure_keeps_the_order",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 이어 보내는 큐가 빈 본문 오프셋 질의를
+        # 건너뛴다
+        name="rs-log-offset-query-skipped",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "            return Some(if self.lock_flags().query_first { Step::Query "
+            "} else { Step::Log });"
+        ),
+        new="            return Some(Step::Log);",
+        tests=("sender::tests::rw3_a_resumed_queue_asks_for_the_offset_first",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 취소 요청이 있던 일반 잡이 lost 로 닫혀도 계속
+        # 돈다
+        name="rs-lost-cancel-keeps-running",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '        } else if state == "lost" && (self.irreversible || had_cancel) '
+            "{ // mutcheck: rs-job-closed-kills-running"
+        ),
+        new='        } else if state == "lost" && self.irreversible {',
+        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 자기 멈춤 문턱이 G − m 이 아니라 G 다
+        name="rs-self-stop-at-g",
+        path="rust/rcmw/src/watchdog.rs",
+        old=(
+            "        if wgap >= self_stop_threshold(g, j.grace_j) as f64 "
+            "{ // mutcheck: rs-self-stop-at-g"
+        ),
+        new="        if wgap >= g as f64 {",
+        tests=(
+            "watchdog::tests::rl1_rw5_an_irreversible_job_stops_at_g_minus_m_and_not_before",
+            "worker::tests::rw5_rl1_the_watchdog_tick_stops_only_irreversible_jobs",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 늦게 온 heartbeat 답의 paused 도 적용한다
+        name="rs-stale-hb-paused-applied",
+        path="rust/rcmw/src/worker.rs",
+        old=("            st.paused = paused; // mutcheck: rs-stale-hb-paused-applied\n        }"),
+        new="        }\n        st.paused = paused;",
+        tests=("worker::tests::rw13_rl50_a_stale_heartbeat_answer_does_not_apply_cancel_or_pause",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 자기 멈춤이 서버가 닫은 멈춤(closed_stop)으로
+        # 보고된다
+        name="rs-self-stop-reports-cancelled",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                o.self_stop.store(true, Ordering::SeqCst); // "
+            "mutcheck: rs-self-stop-reports-cancelled"
+        ),
+        new="                o.closed_stop.store(true, Ordering::SeqCst);",
+        tests=("worker::tests::rw5_rl1_the_watchdog_tick_stops_only_irreversible_jobs",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 서버가 이미 기록한 finish 를 큐에서 지우지
+        # 않고 다시 보낸다
+        name="rs-recorded-finish-sent-again",
+        path="rust/rcmw/src/worker.rs",
+        old=("            if FINISH_RECORDED.contains(&state) && s.ob.state().finish.is_some() {"),
+        new="            if false {",
+        tests=("worker::tests::rw15_rl10_the_w4_table_stops_only_what_it_must",),
+        runner="cargo",
+    ),
 )
 
 
