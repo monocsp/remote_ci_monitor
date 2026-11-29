@@ -1594,3 +1594,78 @@ def test_sn3_a_variable_where_the_command_goes_is_denied(head):
     # SN3: 명령 자리의 셸 변수 · 치환은 무엇이 될지 모른다 — 막는다
     assert denied(f"{head} setup --help", environ=TEST_XDG), head
     assert denied(f"echo 'rcm' && {head} setup --help", environ=TEST_XDG), head
+
+
+# ── P2-2: 셸과 다르게 읽을 수 있는 꼴은 그물로 돌린다 (2026-11-29, 검증자 둘) ──
+#
+# `_only_text` 는 셸과 똑같이 읽는다고 확신하는 꼴만 그물 밖에 둔다. 조금이라도 다르게 읽을 수
+# 있으면 #272 그물이 본다(모르면 막는다).
+
+#: ANSI-C 따옴표 `$'…'` 안의 `\'` 는 이스케이프다 — 가드가 홑따옴표 짝을 셸과 다르게 맞추면 셸이
+#: 실행하는 `rcm setup` 을 따옴표 글로 본다(메인 세션이 PASS 로 확인한 우회)
+SN2_QUOTES_THE_SHELL_READS_OTHERWISE = [
+    "echo $'\\'' ; rcm setup --role server ; # '",
+    "echo $'\\'' ; rcm setup --role server ; echo '",
+    "echo $'a\\'b' ; rcm setup --role worker ; echo 'x'",
+    "echo x $'\\''\nrcm setup --role server\necho '",
+    'echo $"rcm setup --role worker"',
+    'echo $"a" ; rcm setup --role server',
+    "grep -n $'rcm setup\\t' docs/operating.md",
+    'echo "x $\'" rcm setup',
+    # 홑따옴표 안 역슬래시도 셸마다 같게 읽는다고 확신하지 않는다
+    "echo 'a\\' ; rcm setup --role server ; echo '",
+    "grep -n 'rcm setup\\.' docs/operating.md",
+    # zsh 의 `$~X` 는 값을 글롭으로 펼친다 — 글롭 한정자 `(e:…:)` 는 코드를 실행한다
+    "echo $~X rcm setup",
+]
+
+
+@pytest.mark.parametrize("command", SN2_QUOTES_THE_SHELL_READS_OTHERWISE)
+def test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net(command):
+    # SN2 (P2-2 HIGH): `$'` · `$"` · 홑따옴표 안 역슬래시 · `$~` 가 있으면 글로 보지 않는다
+    verdict = judge(command, environ=TEST_XDG)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert PLAIN_MESSAGE in verdict.reason, command
+
+
+#: 파일을 쓰는 형태가 있는 명령 · `cd` 뒤 상대 경로 쓰기 · 대소문자가 다른 서비스 폴더
+SN2_WRITES_THE_GUARD_DID_NOT_SEE = [
+    # `uniq IN OUT` 은 둘째 인자 파일을 쓴다
+    "echo 'rcm setup --role worker' > /tmp/n; uniq /tmp/n ~/.zshenv",
+    "uniq /tmp/rcm-setup-note ~/.zshenv; echo rcm setup",
+    # `cd` 뒤 상대 경로는 어디인지 모른다
+    "cd .git/hooks && echo 'rcm setup --role worker' > post-commit",
+    "cd ~/Library/LaunchAgents && echo 'rcm setup --role server' > x.plist",
+    "cd /tmp; echo 'rcm setup' >> n.txt",
+    "cd ~ && cat > Library/LaunchAgents/x.plist <<'EOF'\nrcm setup --role server\nEOF",
+    # APFS 는 대소문자를 가리지 않는다 — 같은 서비스 폴더다
+    "echo 'rcm setup --role server' > ~/library/launchagents/x.plist",
+    "echo 'rcm setup --role server' > /Library/LAUNCHDAEMONS/x.plist",
+    "echo 'rcm setup' > /home/op/config/SystemD/user/x.service",
+    "echo 'rcm setup --role server' > /home/op/AutoStart/x.desktop",
+    # 접으면 같아지는 유니코드 글자(ſ 는 s 로 접힌다) — 쓰는 자리가 ASCII 가 아니면 모른다
+    "echo 'rcm setup --role server' > /home/op/\u017fystemd/x.service",
+]
+
+
+@pytest.mark.parametrize("command", SN2_WRITES_THE_GUARD_DID_NOT_SEE)
+def test_sn2_writes_the_guard_cannot_place_go_to_the_net(command):
+    # SN2 (P2-2 MED · LOW): 쓰는 자리를 확신하지 못하면 글로 보지 않는다
+    verdict = judge(command, environ=TEST_XDG)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert PLAIN_MESSAGE in verdict.reason, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /tmp && grep -n 'rcm setup' /home/op/n.txt",
+        "cd /tmp && echo 'rcm setup --role worker' > /tmp/n.txt",
+        "cd /tmp && echo 'rcm setup --role worker' > ~/notes/n.txt",
+        "echo 'rcm setup --role worker' > notes/n.txt",
+        'echo "rcm setup --role worker" > /home/op/Library/Notes/n.txt',
+    ],
+)
+def test_sn1_plain_text_writes_still_pass(command):
+    # SN1 잠금: P2-2 가 좁히는 것은 위 꼴뿐이다 — `cd` 없는 상대 경로 · `cd` 뒤 절대 경로는 지나간다
+    assert judge(command, environ=TEST_XDG) is None, command
