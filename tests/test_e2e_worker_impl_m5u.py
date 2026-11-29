@@ -551,6 +551,84 @@ def test_rw15_a_rw2_a_the_other_implementation_fences_a_live_worker_on_the_same_
     assert cross.wait_exit(y, 30) == 1  # 남은 B 가 다음 잡을 받는다
 
 
+def _folder_bytes(folder: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _carries(record: dict[str, Any], session_id: str) -> bool:
+    """녹화한 요청 하나가 그 세션 id 를 싣는가(본문 어디든 · 헤더 값 어디든)."""
+    if session_id.encode() in (record["body"] or b""):
+        return True
+    return any(session_id in value for _, value in record["headers"])
+
+
+def _own_beat(record: dict[str, Any], session_id: str) -> bool:
+    """그 세션이 제 이름으로 보낸 heartbeat · 능력 보고(본문 첫 키가 제 세션 id)."""
+    head = f'{{"worker_session_id": "{session_id}"'.encode()
+    return record["target"] in ("/worker/heartbeat", "/worker/capabilities") and (
+        record["body"] or b""
+    ).startswith(head)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("first,second", BOTH_WAYS, ids=["py-rust", "rust-py"])
+def test_rw2_a_a_live_folder_is_left_byte_for_byte_and_its_session_id_is_never_sent(
+    cross, first, second
+):
+    """RW2 (a) — 명세의 세 단언 그대로다. 산 워커 A 가 세션 폴더 `lock` 을 쥔 채 같은 data_dir ·
+    같은 토큰으로 다른 구현 B 가 뜬다. B 는 A 폴더를 잠그지 못해 건너뛴다: A 의 잡 그룹 pid 가 살고,
+    A 폴더의 파일은 바이트 그대로이며, B 가 서버로 보낸 요청(녹화기)에 A 세션 id 가 0건이다. A 는
+    그동안 SIGSTOP 으로 멈춰 둔다. 그러면 A 폴더를 바꿀 수 있는 것은 B 뿐이고, 같은 토큰의 B 가
+    등록하며 A 를 펜싱해도 A 가 먼저 끝나 폴더를 바꾸지 않는다(§13 #34 가 약하게 바꾼 까닭). 두
+    워커는 같은 녹화기 주소로 말한다 — 주소가 다르면 `owner.json` 의 주인이 달라 B 는 A 폴더를 잠가
+    보지도 않는다(RW2 (c)). 멈춘 뒤에 녹화기에 닿은 요청 가운데 A 세션 id 를 실은 것은 멈추기 전에
+    이미 보낸 A 자신의 heartbeat 뿐이어야 한다. 잠금이 안 보이면 B 는 A 폴더를 고아로 읽어 그룹을
+    멈추고 등록에 A 를 싣는다. A 를 깨우면 펜싱을 알고 종료 0, 잡은 lost(`worker_replaced`)다."""
+    cross.server.start()
+    rec = RequestRecorder(cross.server.port)
+    a = cross.spawn_impl(first, data_dir=cross.shared, url=rec.url)
+    x = cross.submit("plain")
+    px = cross.pid(x)
+    wait_until(lambda: _recorded_pgid(cross.shared, x) is not None, 10, f"proc.json #{x}")
+    sessions = cross.shared / "worker-sessions"
+    (sid_a,) = [p.name for p in sessions.iterdir() if p.is_dir()]
+    assert a.proc is not None
+    os.kill(a.proc.pid, signal.SIGSTOP)
+    try:
+        mark = len(rec.snapshot())
+        before = _folder_bytes(sessions / sid_a)
+        assert "lock" in before and f"jobs/{x}/proc.json" in before, sorted(before)
+        b = cross.spawn_impl(second, data_dir=cross.shared, url=rec.url)
+
+        def b_beat() -> bool:
+            return any(
+                r["target"] == "/worker/heartbeat" and r["complete"] and not _own_beat(r, sid_a)
+                for r in rec.snapshot()[mark:]
+            )
+
+        # B 의 첫 heartbeat — 기동 정리(세션 폴더 훑기)와 등록을 마쳤다
+        wait_until(b_beat, 30, f"{second}: the first heartbeat")
+        assert _folder_bytes(sessions / sid_a) == before
+        after = rec.snapshot()[mark:]
+        sent = [r["target"] for r in after if _carries(r, sid_a) and not _own_beat(r, sid_a)]
+        assert sent == [], sent
+        assert not is_dead(px), "B stopped the live worker's job group"
+        assert "orphan #" not in b.log_text(), b.log_text()
+        assert len([p for p in sessions.iterdir() if p.is_dir()]) == 2  # B 는 제 폴더를 만들었다
+    finally:
+        os.kill(a.proc.pid, signal.SIGCONT)
+    try:
+        assert a.wait_exit(30) == 0, a.log_text()
+        lx = cross.wait_state(x, TERMINAL, 30)
+        assert (lx["state"], lx["summary_code"]) == ("lost", "worker_replaced"), lx
+    finally:
+        rec.close()  # 그 뒤 B 의 요청은 닿지 않는다 — 워커는 픽스처의 teardown 이 거둔다
+
+
 @pytest.mark.slow
 def test_rw7_the_job_starts_in_the_same_state_under_both_implementations(cross):
     """RW7 — 같은 프리셋을 Python 워커와 Rust 워커가 차례로 돌린다. 잡 env 의 키와 순서가 같고

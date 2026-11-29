@@ -13585,6 +13585,23 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 다섯째 라운드(RW2 (a)) — Rust 가 산 세션 폴더의 잠금을 못 본다: Python
+        # 워커가 쥔 폴더를 고아로 읽고 그 세션을 등록에 싣는다. PR3 의 session.rs 를 글로
+        # 겨눈다(그 파일은 고치지 않는다)
+        name="rs-live-session-lock-not-seen",
+        path="rust/rcmw/src/session.rs",
+        old="    if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {",
+        new=(
+            "    if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0"
+            " && false {"
+        ),
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw2_a_a_live_folder_is_left_byte_for_byte_and_its_session_id_is_never_sent"
+            "[py-rust]",
+        ),
+    ),
 )
 
 
