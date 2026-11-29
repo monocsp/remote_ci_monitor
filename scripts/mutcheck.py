@@ -13845,6 +13845,22 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 G3 — 세션 폴더를 만들고 잠근 뒤 owner.json 을 못 써 종료 2 로 멈춘 시작이
+        # 그 폴더를 남긴다: 재시작 고리 + 가득 찬 디스크면 시작마다 하나씩 쌓인다
+        name="rs-unprepared-session-folder-kept",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                let _ = std::fs::remove_dir_all(own);"
+            " // mutcheck: rs-unprepared-session-folder-kept"
+        ),
+        new="                let _ = own;",
+        tests=(
+            "worker::tests::"
+            "rw25_p6_g3_a_start_whose_owner_file_cannot_be_written_leaves_no_session_folder",
+        ),
+        runner="cargo",
+    ),
 )
 
 

@@ -1857,8 +1857,17 @@ impl Worker {
         let token_name = self.token_name()?;
         let owner = session::owner_of(&self.h.server, &self.h.server_name, &token_name);
         let notes = Notes::new(self.log_fn.clone());
-        let dir = SessionDir::prepare(self.data(), self.session_id(), owner, self.h.grace_seconds as f64, notes)
-            .map_err(|m| Exit::new(2, m))?;
+        let dir = match SessionDir::prepare(self.data(), self.session_id(), owner, self.h.grace_seconds as f64, notes) {
+            Ok(dir) => dir,
+            Err(m) => {
+                // 시작이 멈춘다 — 이 프로세스의 세션 id 로 만든 폴더를 남기지 않는다. 감독자의 재시작
+                // 고리와 가득 찬 디스크가 만나면 시작마다 빈 폴더가 하나씩 쌓인다(P6 G3). 세션 id 는
+                // 프로세스마다 새로 뽑으므로 그 폴더는 이 프로세스의 것이다
+                let own = self.data().join(session::SESSIONS_DIR).join(self.session_id());
+                let _ = std::fs::remove_dir_all(own); // mutcheck: rs-unprepared-session-folder-kept
+                return Err(Exit::new(2, m));
+            }
+        };
         *lock(&self.session) = Some(dir);
         // 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다 — 등록은 그 뒤다
         let registered = self.send_dead_queues().and_then(|_| {
