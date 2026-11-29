@@ -14436,6 +14436,73 @@ MUTANTS = (
             "test_rw23_p6_l4_the_early_check_return_keeps_the_rust_binary_row",
         ),
     ),
+    # ── M5u PR5 — Rust 워커의 드레인 (docs/m5u-workplan.md §7.5 「드레인 · 산출물」) ──
+    Mutant(
+        # 드레인이 도는 잡을 기다리지 않는다 — 레인 하나가 잡을 도는 중에 드레인을 마친다
+        name="rs-m5q-worker-drain-does-not-wait",
+        path="rust/rcmw/src/drain.rs",
+        old=(
+            "        if !alive.is_subset(&st.idle) {"
+            " // mutcheck: rs-m5q-worker-drain-does-not-wait\n"
+        ),
+        new="        if false {\n",
+        tests=("drain::tests::rw21_a_a_new_server_version_drains_and_waits_for_every_lane",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 레인 맨 위의 드레인 검사를 지운다 — 드레인 중에도 새 claim 을 하고 드레인이 끝나지 않는다
+        name="rs-m5q-worker-lane-claims-while-draining",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if self.drain.lane_waits(lane) {"
+            " // mutcheck: rs-m5q-worker-lane-claims-while-draining\n"
+        ),
+        new="            if false && self.drain.lane_waits(lane) {\n",
+        tests=(
+            "worker::tests::rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 300초 창을 지운다 — 다시 실행한 직후의 heartbeat 이 또 드레인한다(고리)
+        name="rs-m5q-worker-drain-window-removed",
+        path="rust/rcmw/src/drain.rs",
+        old=(
+            "        (ago < RESTART_WINDOW_SECONDS).then_some(ago.max(0.0))"
+            " // mutcheck: rs-m5q-worker-drain-window-removed\n"
+        ),
+        new="        (ago < 0.0).then_some(ago)\n",
+        tests=("drain::tests::rw21_c_a_restart_within_300s_does_not_drain_on_the_heartbeat",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 드레인 중 레인이 보고 큐를 60초 상한 없이 기다린다 — 버전 따라가기가 멈춘다(RL12 b)
+        name="rs-drain-waits-for-the-queue-forever",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if now - s >= drain::DRAIN_REPORT_SECONDS && !sender.ob.state().done {"
+            " // mutcheck: rs-drain-waits-for-the-queue-forever\n"
+        ),
+        new="                if now - s < 0.0 {\n",
+        tests=("worker::tests::rw21_drain_rl12_b_a_queue_not_delivered_in_60s_releases_the_lane",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 따라가는 워커의 레인 재등록 버전 409 를 드레인 대신 종료로 끝낸다(M5q ④) — 다른
+        # 레인의 잡이 버전이 바뀔 때마다 끊긴다
+        name="rs-lane-409-ends-a-following-worker",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                            if let Some(version)"
+            " = follow.filter(|_| self.h.following) {"
+            " // mutcheck: rs-lane-409-ends-a-following-worker\n"
+        ),
+        new="                            if let Some(version) = follow.filter(|_| false) {\n",
+        tests=(
+            "worker::tests::rw21_drain_m5q_a_lane_409_drains_a_following_worker_instead_of_exiting",
+        ),
+        runner="cargo",
+    ),
 )
 
 

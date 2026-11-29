@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::client::{ClientError, WorkerClient};
+use crate::drain::{self, Drain};
 use crate::handoff::{self, Handoff};
 use crate::outbox::JobOutbox;
 use crate::outbox::json::{self, Value};
@@ -640,11 +641,19 @@ pub struct Worker {
     name: Mutex<String>,
     /// `RCM_WORKER_RESTARTED_AT`
     pub restarted_at: Option<String>,
+    /// 서버 버전이 바뀌었을 때의 드레인(M5u PR5, `drain.rs`)
+    pub drain: Drain,
+    /// 첫 신호를 받았다 — 드레인 끝이어도 다시 실행하지 않는다(Python `signalled`)
+    pub signalled: AtomicBool,
 }
 
 impl Worker {
     pub fn new(h: Handoff, client: WorkerClient, name: String, log: Arc<dyn Fn(&str) + Send + Sync>, clock: Clock) -> Arc<Worker> {
         let seed = client.session_id.bytes().fold(0x9e37_79b9_7f4a_7c15u64, |a, b| a.rotate_left(5) ^ u64::from(b)) | 1;
+        let restarted_at = std::env::var("RCM_WORKER_RESTARTED_AT").ok();
+        // 재실행 시각은 프로세스가 시작할 때 한 번 읽는다(§14 B질문9)
+        let restarted_epoch = restart::restarted_at(restarted_at.as_deref(), (clock.wall)());
+        let policy = drain::Policy { once: h.once, following: h.following, follow_tail: h.follow_tail.clone() };
         Arc::new(Worker {
             h,
             client: Arc::new(client),
@@ -666,7 +675,9 @@ impl Worker {
             dead_dropped: Mutex::new(HashSet::new()),
             rand: Mutex::new(seed),
             name: Mutex::new(name),
-            restarted_at: std::env::var("RCM_WORKER_RESTARTED_AT").ok(),
+            restarted_at,
+            drain: Drain::new(policy, restarted_epoch),
+            signalled: AtomicBool::new(false),
         })
     }
 
@@ -766,8 +777,9 @@ impl Worker {
         }
     }
 
-    /// 도는 중의 재등록(같은 세션 id — 멱등, 결정 260). 버전 409 의 드레인은 PR5 — 여기서는 종료한다
-    fn register_running(&self) -> Result<(), Exit> {
+    /// 도는 중의 재등록(같은 세션 id — 멱등, 결정 260). 버전 409 면 `Err` 의 둘째 값이 서버 버전이다 —
+    /// 따라가는 워커의 레인은 그 값으로 드레인한다(④, Python `WorkerFollow`)
+    fn register_running(&self) -> Result<(), (Exit, Option<String>)> {
         loop {
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
@@ -779,32 +791,33 @@ impl Worker {
                 }
                 Err(e) => {
                     if e.status == 409 && e.code() == Some("session_fenced") {
-                        return Err(Exit::new(0, FENCED));
+                        return Err((Exit::new(0, FENCED), None));
                     }
                     if e.status == 409 && e.code() == Some("protocol_required") {
-                        return Err(Exit::new(EXIT_PROTOCOL, e.message));
+                        return Err((Exit::new(EXIT_PROTOCOL, e.message), None));
                     }
                     if e.status == 403 {
-                        return Err(Exit::new(2, format!("{} (rcm token add NAME --worker on the server)", e.message)));
+                        return Err((Exit::new(2, format!("{} (rcm token add NAME --worker on the server)", e.message)), None));
                     }
                     if e.status == 401 {
-                        return Err(Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)));
+                        return Err((Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)), None));
                     }
                     if e.status == 409 {
                         let mut quiet = |_: &str| {};
                         let version = follow_version(&e, &mut quiet);
                         let tail = self.h.follow_tail.as_deref().filter(|t| !t.is_empty() && version.is_some());
-                        return Err(Exit::new(2, match tail {
+                        let exit = Exit::new(2, match tail {
                             Some(t) => format!("{} · {t}", e.message),
                             None => e.message,
-                        }));
+                        });
+                        return Err((exit, version));
                     }
                     if e.status != 0 {
-                        return Err(Exit::new(2, e.message));
+                        return Err((Exit::new(2, e.message), None));
                     }
                     self.log(&format!("register: {} — retrying in {}s", e.message, REGISTER_RETRY.as_secs()));
                     if self.stopping.wait(REGISTER_RETRY.as_secs_f64()) {
-                        return Err(Exit::new(0, "stopped before registering"));
+                        return Err((Exit::new(0, "stopped before registering"), None));
                     }
                 }
             }
@@ -921,6 +934,8 @@ impl Worker {
         }
         // 서버가 닫은 잡을 먼저 안다(W4) — 이미 기록된 finish 를 다시 보내지 않게
         self.apply_closed_jobs(out.get("closed_jobs")); // mutcheck: rs-closed-jobs-ignored
+        // 서버 버전이 바뀌었으면 드레인한다(③). heartbeat 스레드는 보고를 다시 보내지 않는다
+        self.drain.heard(out.get("server_version"), crate::VERSION, self.epoch(), &|l| self.log(l));
         let cancel: HashSet<u64> = match out.get("cancel") {
             Some(Value::Array(items)) => items.iter().filter_map(|v| v.as_py_int()).filter(|n| *n >= 0).map(|n| n as u64).collect(),
             _ => HashSet::new(),
@@ -1071,6 +1086,11 @@ impl Worker {
     fn lane_loop(self: &Arc<Self>, lane: u32) {
         while !self.stopping.is_set() {
             self.fault("lane");
+            if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
+                // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
+                self.stopping.wait(drain::DRAIN_WAIT_SECONDS);
+                continue;
+            }
             if self.lane_held(lane) { // mutcheck: rs-lane-claims-over-its-open-queue
                 self.stopping.wait(1.0);
                 continue;
@@ -1120,7 +1140,12 @@ impl Worker {
                             let _g = lock(&self.rereg);
                             self.register_running()
                         };
-                        if let Err(x) = done {
+                        if let Err((x, follow)) = done {
+                            if let Some(version) = follow.filter(|_| self.h.following) { // mutcheck: rs-lane-409-ends-a-following-worker
+                                // ④ — 다른 레인의 잡을 잃지 않고 드레인한다(M5q §3.2)
+                                self.drain.from_lane(lane, &version, &|l| self.log(l));
+                                continue;
+                            }
                             self.log(&format!("lane {lane}: {}", x.message));
                             if x.code != 0 {
                                 self.exit_code.store(x.code, Ordering::SeqCst);
@@ -1593,10 +1618,21 @@ impl Worker {
     }
 
     /// 레인이 제 잡의 큐가 끝나기를 기다린다. 끝났으면(`done`) 참. 멈추는 중이면 보내는 스레드가
-    /// `STOP_REPORT_SECONDS` 뒤 디스크에 남기고 끝난다(드레인의 60초 한도는 PR5)
+    /// `STOP_REPORT_SECONDS` 뒤 디스크에 남기고 끝난다. 드레인 중이면 `DRAIN_REPORT_SECONDS` 까지만
+    /// 기다린다 — 그 뒤 레인은 풀리고 다시 실행한다. 보내는 스레드는 멈추지 않고 exec 까지 보낸다.
+    /// 남은 것은 디스크에 있고 새 이미지가 등록 전에 보낸다(M5q · §4.4)
     fn await_queue(&self, sender: &Arc<JobSender>) -> bool {
+        let mut since: Option<f64> = None;
         while sender.alive() {
             sender.join(0.2);
+            if self.drain.draining() && !self.stopping.is_set() {
+                let now = self.mono();
+                let s = *since.get_or_insert(now);
+                if now - s >= drain::DRAIN_REPORT_SECONDS && !sender.ob.state().done { // mutcheck: rs-drain-waits-for-the-queue-forever
+                    self.log(&format!("job #{} still not reported — restarting anyway", sender.job_id));
+                    return false;
+                }
+            }
         }
         sender.ob.state().done
     }
@@ -1938,12 +1974,20 @@ impl Worker {
             }
         }
         while lanes.iter().any(|(_, t)| !t.is_finished()) {
+            let alive: BTreeSet<u32> = lanes.iter().filter(|(_, t)| !t.is_finished()).map(|(n, _)| *n).collect();
+            if self.drain.drained(&alive, self.stopping.is_set()) {
+                break; // 레인은 이미 잡 없이 기다린다(§3.3 의 4) — 여기서 처음 멈춘다
+            }
             self.stopping.wait(0.2);
             if self.stopping.is_set() {
                 break;
             }
         }
         self.stopping.set();
+        if self.h.once && self.drain.draining() {
+            // `--once` 의 ④ — 등록이 막혀 잡을 받지 못했다(§14 B질문4)
+            self.exit_code.store(2, Ordering::SeqCst);
+        }
         let until = self.mono() + self.h.grace_seconds as f64 + 10.0;
         for (n, t) in lanes {
             while !t.is_finished() && self.mono() < until { // mutcheck: rs-stop-waits-for-a-stuck-lane
@@ -1960,12 +2004,35 @@ impl Worker {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        self.log("stopped");
+        let restart_for = self.drain.restart_for();
+        if restart_for.is_none() {
+            self.log("stopped"); // 드레인 끝이면 다시 실행 줄을 쓴다
+        }
         if self.fenced.load(Ordering::SeqCst) {
             return Ok(0); // 펜싱 — 감독자가 되살리지 않는다(결정 258)
         }
-        Ok(self.exit_code.load(Ordering::SeqCst))
+        let code = self.exit_code.load(Ordering::SeqCst);
+        match restart_for {
+            Some(version) if !self.signalled.load(Ordering::SeqCst) && self.h.following => {
+                Ok(self.restart_after_drain(&version, env))
+            }
+            _ => Ok(code),
+        }
     }
+
+    /// 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 넘기기 문서의 `restart` 로 같은 PID
+    /// 에서 다시 실행한다(Python `cmd_worker` 의 드레인 끝 · 결정 393). 진짜 exec 는 돌아오지 않는다 —
+    /// 돌아오면 실패라 로그 한 줄과 종료 1. 감독자가 다시 띄우면 앞단이 ① 부터 한다
+    fn restart_after_drain(&self, version: &str, env: &mut StartEnv) -> i32 {
+        self.release_probes();
+        self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
+        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
+        self.log(&format!("restart failed: {}", strerror(&err)));
+        1
+    }
+
+    /// exec 직전 — 측정이 돌고 있으면 프로브를 정리한다(`probe.rs`)
+    fn release_probes(&self) {}
 }
 
 impl Proc for Worker {
@@ -2006,7 +2073,7 @@ impl Proc for Worker {
     fn reregister(&self, what: &str) {
         let _g = lock(&self.rereg);
         self.log(&format!("{what}: worker not registered — registering again"));
-        if let Err(x) = self.register_running() {
+        if let Err((x, _)) = self.register_running() {
             self.log(&format!("{what}: {}", x.message));
         }
     }
@@ -2100,6 +2167,7 @@ fn watch_signals(stopping: Arc<Worker>) {
                 let _ = writeln!(err, "signal {sig}: stopping — running jobs are reported as lost");
                 let _ = err.flush();
                 drop(err);
+                stopping.signalled.store(true, Ordering::SeqCst);
                 stopping.stopping.set();
                 return;
             }
@@ -4114,5 +4182,213 @@ mod tests {
         assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
         assert_eq!(posts(&srv, "/worker/jobs/1/finish"), 0);
         let _ = std::fs::remove_dir_all(w.data());
+    }
+
+    // ── M5u PR5: 드레인 고리 (RW21 · RL12 b) ──
+
+    /// 따라가는 워커(넘기기 문서 `following: true`) — 시계와 레인 수를 고를 수 있다
+    fn following_worker(url: &str, data: &Path, lanes: u32, clock: Clock) -> (Arc<Worker>, Logs) {
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let mut h = loop_handoff(url, data, false);
+        h.following = true;
+        h.lanes = lanes;
+        h.restart = handoff::Restart {
+            argv: vec!["/py".into(), "-P".into(), "-c".into(), "boot".into(), "worker".into()],
+            drop_env: vec!["RCM_FOLLOWED".into()],
+            stamp_env: "RCM_WORKER_RESTARTED_AT".into(),
+        };
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), clock);
+        (w, logs)
+    }
+
+    type Execs = Arc<Mutex<Vec<(Vec<String>, Vec<String>)>>>;
+
+    /// `run` 을 가짜 execve 로 — exec 한 argv · env 를 모은다(돌아오면 실패로 읽힌다)
+    fn run_capturing_exec(w: &Arc<Worker>) -> (Result<i32, Exit>, Execs) {
+        let execs: Execs = Arc::new(Mutex::new(Vec::new()));
+        let e2 = execs.clone();
+        let mut log = |_: &str| {};
+        let mut execve = move |_: &CString, a: &[CString], e: &[CString]| {
+            let s = |c: &CString| c.to_str().unwrap().to_string();
+            e2.lock().unwrap().push((a.iter().map(s).collect(), e.iter().map(s).collect()));
+            io::Error::other("fake exec returned")
+        };
+        let stop = Arc::clone(w);
+        let mut wait = move |d: Duration| stop.stopping.wait(d.as_secs_f64());
+        // 묶인 워커가 시험을 영영 붙잡지 않게 — 상한이 지나면 멈춘다(그 시험은 단언에서 빨개진다)
+        let bound = Arc::clone(w);
+        std::thread::spawn(move || {
+            bound.stopping.wait(25.0);
+            bound.stopping.set();
+        });
+        let mut env = StartEnv {
+            restarted_at: None,
+            now: epoch_now(),
+            environ: vec![("HOME".into(), "/h".into()), ("RCM_FOLLOWED".into(), "x".into())],
+            execve: &mut execve,
+            log: &mut log,
+            wait: &mut wait,
+        };
+        (w.run(&mut env), execs)
+    }
+
+    /// 잡 하나를 주고, 그 claim 뒤의 heartbeat 부터 `server_version` 을 바꿔 답하는 서버
+    fn drain_server(argv: &'static str, version: &'static str) -> crate::http::testserver::Server {
+        use crate::tar::tests::{gzip, tar_bytes};
+        let tarball = gzip(&tar_bytes(&[]));
+        let claimed = Arc::new(AtomicBool::new(false));
+        start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 2, "heartbeat_seconds": 1, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/heartbeat" if claimed.load(Ordering::SeqCst) => {
+                    answer(200, &format!(r#"{{"server_version": "{version}"}}"#))
+                }
+                "/worker/claim" if !claimed.swap(true, Ordering::SeqCst) => answer(200, &claim_answer(argv, "")),
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/tree" => {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", tarball.len()).into_bytes();
+                    out.extend_from_slice(&tarball);
+                    out
+                }
+                _ => answer(200, "{}"),
+            })
+        })
+    }
+
+    #[test]
+    fn rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart() {
+        // RW21 (a) — 잡이 도는 중 heartbeat 이 새 서버 버전을 알린다: 새 claim 0, 받은 잡은 끝까지 돌려
+        // finish 를 보내고, 레인 둘이 모두 잡 없이 기다리면 넘기기 문서의 `restart` 로 exec 한다(env 는
+        // `drop_env` 를 지우고 `RCM_WORKER_RESTARTED_AT` 을 넣은 것). 「stopped」 는 쓰지 않는다
+        let srv = drain_server(r#"["/bin/sh", "-c", "sleep 2; echo done"]"#, "9.9.9");
+        let data = tmp("drain-a");
+        let (w, logs) = following_worker(&srv.url(), &data, 2, Clock::default());
+        let (code, execs) = run_capturing_exec(&w);
+        let logs = logs.lock().unwrap().clone();
+        assert_eq!(code, Ok(1), "{logs:?}"); // 가짜 exec 가 돌아왔다 — 진짜면 돌아오지 않는다
+        let execs = execs.lock().unwrap().clone();
+        assert_eq!(execs.len(), 1, "{logs:?}");
+        assert_eq!(execs[0].0, vec!["/py", "-P", "-c", "boot", "worker"]);
+        assert!(execs[0].1.iter().any(|e| e == "HOME=/h"));
+        assert!(!execs[0].1.iter().any(|e| e.starts_with("RCM_FOLLOWED=")), "{:?}", execs[0].1);
+        assert!(execs[0].1.iter().any(|e| e.starts_with("RCM_WORKER_RESTARTED_AT=")));
+        let draining = logs.iter().position(|l| l == &format!("server runs v9.9.9 — {}", drain::DRAINING)).expect("no drain line");
+        let drained = logs.iter().position(|l| l == "drained — restarting through the installed rcm for v9.9.9").expect("no drained line");
+        assert!(draining < drained);
+        assert!(logs.iter().any(|l| l.starts_with("lane ") && l.contains("#1 succeeded in")), "{logs:?}");
+        assert!(logs.iter().any(|l| l == "restart failed: fake exec returned"), "{logs:?}");
+        assert!(!logs.iter().any(|l| l == "stopped"), "{logs:?}");
+        // 받은 잡은 끝까지 보고했다 — finish 는 exec 전에 갔다. 드레인 뒤로는 claim 이 없다
+        let lines = lines(&srv);
+        let finish = lines.iter().position(|l| l.starts_with("POST /worker/jobs/1/finish")).expect("no finish");
+        let claims_after = lines[finish..].iter().filter(|l| l.starts_with("POST /worker/claim")).count();
+        assert_eq!(claims_after, 0, "{lines:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_e_a_signal_during_the_drain_stops_without_restarting() {
+        // RW21 (e) — 신호가 드레인을 이긴다: 멈춘 워커는 다시 실행하지 않고 「stopped」 로 끝난다
+        let srv = drain_server(r#"["/bin/sh", "-c", "sleep 30"]"#, "9.9.9");
+        let data = tmp("drain-sig");
+        let (w, logs) = following_worker(&srv.url(), &data, 1, Clock::default());
+        let w2 = w.clone();
+        let l2 = logs.clone();
+        let watcher = std::thread::spawn(move || {
+            // 드레인이 시작되면 신호를 받은 것처럼 멈춘다
+            let drained = wait_until(20.0, || l2.lock().unwrap().iter().any(|l| l.contains(drain::DRAINING)));
+            w2.signalled.store(true, Ordering::SeqCst);
+            w2.stopping.set();
+            drained
+        });
+        let (code, execs) = run_capturing_exec(&w);
+        assert!(watcher.join().unwrap(), "{:?}", logs.lock().unwrap());
+        assert_eq!(code, Ok(0));
+        assert!(execs.lock().unwrap().is_empty());
+        assert!(logs.lock().unwrap().iter().any(|l| l == "stopped"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_a_queue_not_delivered_in_60s_releases_the_lane() {
+        // RW21 (b) · RL12 (b) — 드레인 중 레인은 제 잡의 큐를 60초까지만 기다린다(손으로 미는 시계).
+        // 그 뒤 「restarting anyway」 한 줄과 함께 풀리고 큐는 디스크에 남는다(보내는 스레드는 계속 돈다)
+        let srv = start(|_, _| Some(answer(500, r#"{"error": "busy"}"#)));
+        let data = tmp("drain-60");
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, logs) = following_worker(&srv.url(), &data, 1, clock);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"x\n");
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        sender.start();
+        w.drain.from_lane(1, "9.9.9", &|_| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w2, s2) = (w.clone(), sender.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(w2.await_queue(&s2));
+        });
+        let released: Mutex<Option<bool>> = Mutex::new(None);
+        let got = wait_until(10.0, || {
+            hand.advance(1.0);
+            if let Ok(v) = rx.try_recv() {
+                *released.lock().unwrap() = Some(v);
+            }
+            released.lock().unwrap().is_some()
+        });
+        assert!(got, "the lane waited past 60s for its queue while draining");
+        assert_eq!(*released.lock().unwrap(), Some(false));
+        assert!(sender.alive(), "the sender stopped with the lane");
+        assert!(logs.lock().unwrap().iter().any(|l| l == "job #1 still not reported — restarting anyway"));
+        assert!(data.join("worker-sessions").join(w.session_id()).join("jobs/1/outbox.json").exists());
+        w.stopping.set();
+        sender.halt.set();
+        sender.wake.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_m5q_a_lane_409_drains_a_following_worker_instead_of_exiting() {
+        // RW21 · M5q ④ — 따라가는 워커의 레인 재등록이 버전 409 면 종료하지 않고 드레인한다. 잡이
+        // 없으니 곧 드레인을 마치고 다시 실행한다
+        let r = Arc::new(AtomicI64::new(0));
+        let r2 = r.clone();
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" if r2.fetch_add(1, Ordering::SeqCst) == 0 => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 60, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/register" => answer(409, r#"{"error": "worker version 0.0.1 does not match the server", "server_version": "9.9.9"}"#),
+                "/worker/claim" => answer(409, r#"{"error": "worker session not registered"}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("drain-lane");
+        let (w, logs) = following_worker(&srv.url(), &data, 1, Clock::default());
+        let (code, execs) = run_capturing_exec(&w);
+        let logs = logs.lock().unwrap().clone();
+        assert_eq!(code, Ok(1), "{logs:?}");
+        assert_eq!(execs.lock().unwrap().len(), 1, "{logs:?}");
+        assert!(logs.iter().any(|l| l == &format!("lane 1: server runs v9.9.9 — {}", drain::DRAINING)), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
