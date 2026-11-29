@@ -423,23 +423,23 @@
    "expect": false
   },
   {
-   "glob": "build/**/out.bin",
-   "path": "build/out.bin",
+   "glob": "dist/**/out.bin",
+   "path": "dist/out.bin",
    "expect": true
   },
   {
-   "glob": "build/**/out.bin",
-   "path": "build/x/out.bin",
+   "glob": "dist/**/out.bin",
+   "path": "dist/x/out.bin",
    "expect": true
   },
   {
-   "glob": "build/**/out.bin",
-   "path": "build/x/y/out.bin",
+   "glob": "dist/**/out.bin",
+   "path": "dist/x/y/out.bin",
    "expect": true
   },
   {
-   "glob": "build/**/out.bin",
-   "path": "buildout.bin",
+   "glob": "dist/**/out.bin",
+   "path": "distout.bin",
    "expect": false
   }
  ],
