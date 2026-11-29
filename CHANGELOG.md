@@ -40,6 +40,15 @@ of a key bumps that number and is listed here.
   them yet (`rcmw run` comes next); the Python worker is unchanged and no crate was added.
   ([#302](https://github.com/monocsp/remote_ci_monitor/pull/302))
 
+### Changed
+- **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
+  reads only its own pool's presets, so it never reports the others, and every one of them showed
+  as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
+  text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
+  them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
+  and placement is unchanged.
+  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
+
 ## [0.13.0] - 2026-11-29
 
 ### Breaking changes
