@@ -28,6 +28,16 @@ of a key bumps that number and is listed here.
   config there; and a `./rcm.toml` or XDG config that is a folder is skipped, as rcm skips it.
   Other ports and other options pass as before
   ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
+- **`tools/guard_production.py` lets a command that only reads and prints text past the
+  `rcm setup` net.** When every command in the line is `echo`, `cat`, `grep`, `head`, `tail`,
+  `wc`, `ls`, `cut`, `tr`, `uniq`, `cd`, `true`, `false` or `:`, the hook reads where each word
+  stands, and `rcm setup` in an argument, quoted text or a here-document body no longer gets the
+  line refused: `echo "… rcm setup …" > note.txt`, `grep -rn "rcm setup" docs | head` and
+  `cat <<'EOF' > note.txt` pass. A command substitution, `${`, an assignment, a backslash, a
+  comment, any other command or one called by its path, or a redirection into a dot path
+  (`~/.zshenv`, `.git/hooks/…`) or a service manager folder keeps the line under the net, so
+  `echo "rcm setup" | sh`, `python3 - <<'EOF' … EOF` and `git commit -m "… rcm setup …"` are
+  refused as before ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N)).
 
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
