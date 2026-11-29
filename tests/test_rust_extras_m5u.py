@@ -126,3 +126,24 @@ def test_rw19_the_rust_worker_registers_reports_and_samples_like_python(request)
     heartbeat 의 새 세대는 heartbeat 스레드 밖에서 다시 잰다, heartbeat 끝의 `host_sample` 은
     낡으면 키째 없다."""
     ran(request, "worker::tests::rw19_worker_", 4)
+
+
+@pytest.mark.slow
+def test_rw17_the_git_ref_materializer_is_pythons(request):
+    """RW17 (a)~(f) — ref 를 미러에 받아 제출 때 확정한 sha 를 분리 헤드로(원격 URL 은 워크스페이스
+    `.git/config` 에 없음), 있는 미러는 다시 만들지 않고 미러에 있는 40 hex 는 원격을 부르지 않음,
+    사라진 커밋은 `commit_missing` + 짧은 sha, `token_file` 은 헬퍼 경로로만(env 에 값 없음,
+    `GIT_TERMINAL_PROMPT=0`), 못 읽는 자격 파일은 경로를 로그로만, fetch 시한이 지나면 손자까지
+    그룹째, 실패의 공개 인자는 구조만, CLT shim · PATH 에 없는 git 은 띄우지 않고 `no_git`."""
+    ran(request, "git::tests::rw17_", 7)
+
+
+@pytest.mark.slow
+def test_rw17_rw16_c_the_rust_worker_runs_git_ref_jobs(request):
+    """RW17 (a)(b)(c) · RW16 (c) — 서버는 저장소 이름만 주고 URL 은 이 워커의 `[[repos]]` 에서
+    찾는다(스냅샷 GET 0), 제출 sha 로 돌아 succeeded, git 의 줄은 그 잡의 로그 파일로, 없는
+    저장소는 `repo_missing`(where=worker), 사라진 커밋은 `commit_missing`, 실패한 git 은
+    `git_failed` 의 구조만 공개하고 원문은 보호된 잡 로그로, `token_file` 의 값은 어느 요청에도
+    없고 못 읽는 자격 파일은 kind 없는 `git_failed`."""
+    ran(request, "worker::tests::rw17_worker_", 3)
+    ran(request, "worker::tests::rw16_c_rw17_worker_", 1)

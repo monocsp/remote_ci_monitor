@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::client::{ClientError, WorkerClient};
 use crate::drain::{self, Drain};
+use crate::git;
 use crate::host::{self, Sampler};
 use crate::probe;
 use crate::handoff::{self, Handoff};
@@ -336,11 +337,24 @@ pub fn clean_args(code: &str, args: &[(String, Value)]) -> Vec<(String, Value)> 
                 name_ok(s).then(|| Value::Str(s.into()))
             }
             ("repo_missing", "where", Value::Str(s)) => Some(Value::Str(s.clone())),
+            ("commit_missing", "sha", Value::Str(s)) => {
+                let s = s.trim();
+                (4..=64).contains(&s.len()).then_some(()).filter(|_| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(|_| Value::Str(s.into()))
+            }
+            ("git_failed", "op", Value::Str(s)) => {
+                let s = s.trim();
+                let verb = s.strip_prefix("git ").unwrap_or("");
+                ((1..=12).contains(&verb.len()) && verb.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')).then(|| Value::Str(s.into()))
+            }
+            ("git_failed", "kind", Value::Str(s)) => {
+                ["timeout", "exit", "no_git", "spawn"].contains(&s.as_str()).then(|| Value::Str(s.clone())) // mutcheck: rs-git-kind-not-closed
+            }
             (_, "error", Value::Str(s)) => {
                 let s = s.trim();
                 class_ok(s).then(|| Value::Str(s.into()))
             }
             (_, "status" | "seconds", Value::Int(n)) if (-(1i128 << 31)) < *n && *n < (1i128 << 31) => Some(Value::Int(*n)),
+            ("git_failed", "code", Value::Int(n)) if (-(1i128 << 31)) < *n && *n < (1i128 << 31) => Some(Value::Int(*n)),
             _ => None,
         };
         if let Some(v) = kept {
@@ -411,6 +425,21 @@ pub fn summary_text(code: &str, args: &[(String, Value)]) -> String {
             }
         }
         "snapshot_unreachable" => "the worker could not reach the server for the snapshot".into(),
+        "commit_missing" => format!("commit {} not found after fetch (ref moved or was force-pushed?)", arg_text(args, "sha")),
+        "git_failed" => {
+            // `op`(소스 리터럴)와 닫힌 `kind` 로만 만든다 — git 의 stderr 는 보호된 잡 로그로만 간다
+            let op = arg(args, "op").map(py_str).unwrap_or_else(|| "git".into());
+            match arg(args, "kind").and_then(Value::as_str) {
+                Some("timeout") => {
+                    let secs = arg(args, "seconds").and_then(Value::as_py_int).map(|n| git::fmt_seconds(n as f64)).unwrap_or_else(|| "?".into());
+                    format!("{op} timed out after {secs}")
+                }
+                Some("exit") => format!("{op} failed (exit {}), see the job log", arg_text(args, "code")),
+                Some("no_git") => "git is not installed on the build machine".into(),
+                Some("spawn") => format!("{op} could not start git: {}", arg_text(args, "error")),
+                _ => format!("{op} failed, see the job log"),
+            }
+        }
         "worker_self_stopped" => {
             format!("worker stopped the job itself after {}s without the server", arg_text(args, "seconds"))
         }
@@ -657,6 +686,8 @@ pub struct Worker {
     sampler: Mutex<Option<Arc<Sampler>>>,
     /// 표본 스레드를 띄우나 — 시험 빌드는 기본이 끔(`top` · `ioreg` 를 시험마다 돌리지 않게)
     pub sample_host: AtomicBool,
+    /// 도는 잡의 claim 답(git_ref 의 `repo` · `sha`, 산출물 정책) — 잡이 끝나면 뺀다
+    claims: Mutex<HashMap<u64, Value>>,
 }
 
 impl Worker {
@@ -694,6 +725,7 @@ impl Worker {
             reporter: probe::Reporter::default(),
             sampler: Mutex::new(None),
             sample_host: AtomicBool::new(!cfg!(test)),
+            claims: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1340,6 +1372,15 @@ impl Worker {
         let job_id = spec.job_id as u64;
         self.st().running.insert(job_id, lane);
         self.log(&format!("lane {lane}: claimed #{job_id} {}", spec.preset_name));
+        // 잡을 닫는 길이 claim 답을 읽는다(git_ref 의 저장소 · sha, 산출물 정책). 어떻게 끝나든 뺀다
+        lock(&self.claims).insert(job_id, claimed.clone());
+        struct Forget<'a>(&'a Mutex<HashMap<u64, Value>>, u64);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                lock(self.0).remove(&self.1);
+            }
+        }
+        let _claim = Forget(&self.claims, job_id);
         // 잡 하나의 panic 이 그 잡을 `running` 에 남기지 않는다 — Python `run_claimed` 의 바깥
         // except 와 같은 결과다(P3 1라운드 #1). 레인은 다음 claim 으로 간다
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_job(job_id, &spec)));
@@ -1521,16 +1562,12 @@ impl Worker {
         o.phase(PHASE_MATERIALIZING);
         let failed_tree: Mutex<Option<tree::Failure>> = Mutex::new(None);
         let materialize = |s: &RunSpec| -> Result<(), RunFailure> {
-            if s.source.mode == "git_ref" {
-                // git_ref 는 PR5 — 이 판은 워크스페이스를 만들 수 없다고 닫는다
-                *lock(&failed_tree) = Some(tree::Failure::Code {
-                    code: "workspace_failed",
-                    args: vec![("error".into(), Value::Str("NotImplementedError".into()))],
-                    log: "git_ref jobs are not in this rcmw build yet (M5u PR5)".into(),
-                });
-                return Err(RunFailure::Runner(RunnerError::new("workspace_failed", String::new())));
-            }
-            match tree::materialize_tree(&self.client, self.data(), job_id, &s.workspace) {
+            let made = if s.source.mode == "git_ref" {
+                self.materialize_git(s, job_id)
+            } else {
+                tree::materialize_tree(&self.client, self.data(), job_id, &s.workspace)
+            };
+            match made {
                 Ok(()) => Ok(()),
                 Err(tree::Failure::Io(e)) => Err(RunFailure::Io(e)),
                 Err(other) => {
@@ -1596,6 +1633,55 @@ impl Worker {
         let summary = Some(format!("worker error: {class}"));
         self.finish(o.job_id, "failed", Value::Null, summary, o, None, None, None, None, gone);
         self.cleanup(spec, true);
+    }
+
+    /// git_ref 잡의 워크스페이스(Python `_materialize` 의 git_ref 갈래). 저장소는 **이 워커의**
+    /// `[[repos]]` 에서 찾는다 — 토큰은 선을 타지 않는다. 없으면 고칠 설정이 워커 쪽이라
+    /// `repo_missing` + `where = worker`. git 이 남기는 줄은 그 잡의 로그 파일로 간다
+    fn materialize_git(&self, s: &RunSpec, job_id: u64) -> Result<(), tree::Failure> {
+        if s.workspace.exists() {
+            let _ = std::fs::remove_dir_all(&s.workspace);
+        }
+        let claimed = lock(&self.claims).get(&job_id).cloned().unwrap_or(Value::Null);
+        let src = claimed.get("job").and_then(|j| j.get("source")).cloned().unwrap_or(Value::Null);
+        let field = |k: &str| src.get(k).and_then(Value::as_str).map(str::to_string);
+        let wanted = field("repo");
+        let Some(repo) = self.h.repos.iter().find(|r| Some(&r.name) == wanted.as_ref()) else { // mutcheck: rs-git-repo-from-the-server
+            let args = vec![
+                ("repo".to_string(), Value::Str(wanted.unwrap_or_default())),
+                ("where".to_string(), Value::Str("worker".into())),
+            ];
+            return Err(tree::Failure::Code { code: "repo_missing", args, log: String::new() });
+        };
+        if let Some(parent) = s.workspace.parent() {
+            std::fs::create_dir_all(parent).map_err(tree::Failure::Io)?;
+        }
+        if let Some(parent) = s.log_path.parent() {
+            std::fs::create_dir_all(parent).map_err(tree::Failure::Io)?;
+        }
+        let log_path = s.log_path.clone();
+        let log = move |line: &str| {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                let _ = f.write_all(format!("{line}\n").as_bytes());
+            }
+        };
+        let home = std::env::var("HOME").ok();
+        let sha = field("sha");
+        let r = field("ref");
+        let job = git::Job {
+            sha: sha.as_deref(),
+            r: r.as_deref(),
+            repo_name: &repo.name,
+            repo_url: &repo.url,
+            credential: repo.token_file.as_deref().map(|t| git::expand_user(t, home.as_deref())),
+            mirror: self.data().join("mirrors").join(&repo.name),
+        };
+        let base = probe::process_env();
+        let shim = crate::tools::Shim::system();
+        let g = git::Git { base: &base, shim: &shim, timeout: Duration::from_secs(self.h.git_fetch_timeout_seconds), log: &log };
+        git::prepare_git_ref(&job, &s.workspace, &g)
+            .map_err(|f| tree::Failure::Code { code: f.code, args: f.args, log: f.log })
     }
 
     fn ran_to_end(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>, result: runner::RunResult, started: f64) {
@@ -4609,5 +4695,147 @@ mod tests {
         let hb = bodies(&srv, "POST /worker/heartbeat");
         assert_eq!(keys(&hb[1]), ["worker_session_id", "jobs", "seq", "claims_settled"]);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR5: git_ref 잡 (RW17 · RW16 c) ──
+
+    fn git_claim(repo: &str, r: &str, sha: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "#,
+                r#""source": {{"mode": "git_ref", "repo": "{}", "ref": "{}", "sha": "{}"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": ["/bin/sh", "-c", "cat f; git rev-parse HEAD"], "env": {{}}, "env_passthrough": ["PATH", "HOME"]}}}}"#
+            ),
+            repo, r, sha
+        )
+    }
+
+    fn git_worker(url: &str, data: &Path, repos: Vec<handoff::Repo>) -> (Arc<Worker>, Logs) {
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let mut h = loop_handoff(url, data, true);
+        h.repos = repos;
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
+        (w, logs)
+    }
+
+    fn finish_of(srv: &crate::http::testserver::Server) -> String {
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().contains("/finish ")).expect("no finish");
+        String::from_utf8(fin.body.clone()).unwrap()
+    }
+
+    fn log_of(srv: &crate::http::testserver::Server) -> String {
+        srv.requests()
+            .iter()
+            .filter(|r| r.request_line().contains("/jobs/1/log "))
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn rw17_worker_a_a_git_ref_job_runs_on_the_submitted_sha_from_this_workers_repos() {
+        // RW17 (a) — 서버는 저장소 이름만 준다. URL 은 이 워커의 `[[repos]]` 의 것이고, 제출 때 확정한
+        // sha 를 분리 헤드로 돈다. 미러는 data_dir/mirrors/<이름> 이고 잡이 끝나도 남는다
+        let d = git::tests::tmp("worker-ref");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let data = d.join("data");
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &data, repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""outcome": "succeeded", "exit_code": 0"#), "{fin} {:?}", logs.lock().unwrap());
+        let log = log_of(&srv);
+        assert!(log.contains(&format!("one\n{first}\n")), "{log:?}");
+        assert!(data.join("mirrors/app/HEAD").is_file());
+        // git 이 남긴 줄은 그 잡의 로그 파일로(Python `_materialize` 의 `_log`)
+        let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
+        assert!(local.starts_with("[rcm] fetching main from app\n"), "{local}");
+        assert!(!srv.requests().iter().any(|r| r.request_line().contains("/tree ")), "a git_ref job asked for a snapshot");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw16_c_rw17_worker_a_repo_this_worker_does_not_have_is_repo_missing_where_worker() {
+        // RW16 (c) — 서버에는 있고 이 워커에는 없는 저장소: 프로세스 없이 failed + repo_missing(where=worker)
+        let srv = job_server(git_claim("other", "main", "0123456789abcdef0123456789abcdef01234567"), Vec::new());
+        let d = git::tests::tmp("worker-missing");
+        // 이 워커에는 다른 이름의 저장소 하나 — 서버가 준 이름으로만 찾는다
+        let repos = vec![handoff::Repo { name: "app".into(), url: d.join("app.git").display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d, repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "repo 'other' is not configured on this worker", "summary_code": "repo_missing", "summary_args": {"repo": "other", "where": "worker"}"#),
+            "{fin}"
+        );
+        assert!(fin.contains(r#""outcome": "failed", "exit_code": null"#), "{fin}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw17_worker_b_a_force_pushed_commit_and_a_failing_git_close_with_their_codes() {
+        // RW17 (b) — 사라진 커밋은 commit_missing(짧은 sha). git 이 실패하면 git_failed 의 구조만 공개하고
+        // 원문(stderr)은 보호된 잡 로그로 간다
+        let d = git::tests::tmp("worker-gone");
+        let (remote, _first, _second) = git::tests::remote(&d);
+        let lost = "0123456789abcdef0123456789abcdef01234567";
+        let srv = job_server(git_claim("app", "main", lost), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "commit 0123456 not found after fetch (ref moved or was force-pushed?)", "summary_code": "commit_missing", "summary_args": {"sha": "0123456"}"#),
+            "{fin}"
+        );
+        // 없는 원격 — git fetch 가 실패한다
+        let srv = job_server(git_claim("app", "main", lost), Vec::new());
+        let gone = d.join("no-such-remote.git");
+        let repos = vec![handoff::Repo { name: "app".into(), url: gone.display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "git fetch failed (exit 128), see the job log", "summary_code": "git_failed", "summary_args": {"kind": "exit", "op": "git fetch", "code": 128}"#),
+            "{fin}"
+        );
+        assert!(!fin.contains(gone.to_str().unwrap()), "the remote path is in the public summary");
+        let log = log_of(&srv);
+        assert!(log.starts_with("[rcm] git fetch failed (exit 128) — see the job log\n"), "{log:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw17_worker_c_a_token_file_never_reaches_the_server() {
+        // RW17 (c) — `token_file` 의 토큰은 서버로 가지 않는다: 어느 요청 본문에도 그 값이 없다. 못 읽는
+        // 파일이면 git_failed(no_credential 은 닫힌 kind 가 아니라 kind 없이 「failed, see the job log」)
+        let d = git::tests::tmp("worker-cred");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let token = d.join("token");
+        let secret = format!("tok{}", "en-in-a-file-y");
+        std::fs::write(&token, &secret).unwrap();
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: Some(token.display().to_string()) }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert!(finish_of(&srv).contains(r#""outcome": "succeeded""#));
+        for r in srv.requests() {
+            assert!(!String::from_utf8_lossy(&r.body).contains(&secret), "{}", r.request_line());
+            assert!(!r.request_line().contains(&secret));
+        }
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let missing = d.join("missing-token");
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: Some(missing.display().to_string()) }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""summary": "git fetch failed, see the job log", "summary_code": "git_failed", "summary_args": {"op": "git fetch"}"#), "{fin}");
+        assert!(!fin.contains(missing.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

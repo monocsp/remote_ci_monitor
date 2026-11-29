@@ -14646,6 +14646,97 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    # ── M5u PR5 — Rust 워커의 git_ref 자재화 (RW17) ──
+    Mutant(
+        # git 이 자격 프롬프트를 띄울 수 있다 — 서비스에서 fetch 가 답 없는 프롬프트에 멈춘다
+        name="rs-git-may-prompt",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            '    env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));'
+            " // mutcheck: rs-git-may-prompt\n"
+        ),
+        new='    env.push(("GIT_TERMINAL_PROMPT".into(), "1".into()));\n',
+        tests=("git::tests::rw17_c_a_token_file_reaches_git_only_as_a_helper_path",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시한을 넘긴 git 의 우두머리만 끝낸다 — git-remote-https · 자격 헬퍼 같은 손자가 남는다
+        name="rs-git-timeout-leaves-the-group",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            "                if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {"
+            " // mutcheck: rs-git-timeout-leaves-the-group\n"
+        ),
+        new="                if true {\n",
+        tests=("git::tests::rw17_d_a_fetch_past_its_timeout_reaps_its_grandchildren",),
+        runner="cargo",
+    ),
+    Mutant(
+        # CLT 없는 Mac 의 git shim 을 그대로 띄운다 — 잡마다 설치 대화상자가 뜬다
+        name="rs-git-shim-runs",
+        path="rust/rcmw/src/git.rs",
+        old="    if git_blocked(&env, shim) { // mutcheck: rs-git-shim-runs\n",
+        new="    if false {\n",
+        tests=("git::tests::rw17_e_f_a_clt_shim_or_no_git_on_path_is_no_git_without_running_it",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 미러에 이미 있는 40 hex ref 도 원격에서 다시 받는다 — 원격이 멈추면 재현 가능한 잡이
+        # 실패한다
+        name="rs-git-full-sha-ref-fetched-again",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            "        if !(is_full_sha(r) && g.has_commit(&job.mirror, sha)) {"
+            " // mutcheck: rs-git-full-sha-ref-fetched-again\n"
+        ),
+        new="        if true {\n",
+        tests=("git::tests::rw17_a_an_existing_mirror_is_reused_without_a_new_init",),
+        runner="cargo",
+    ),
+    Mutant(
+        # fetch 뒤 커밋이 있는지 보지 않는다 — 강제 push 로 사라진 커밋이 commit_missing 이
+        # 아니게 된다
+        name="rs-git-missing-commit-checked-out",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            "        if !g.has_commit(&job.mirror, sha) {"
+            " // mutcheck: rs-git-missing-commit-checked-out\n"
+        ),
+        new="        if false {\n",
+        tests=(
+            "git::tests::rw17_b_a_force_pushed_away_commit_is_commit_missing_with_the_short_sha",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 서버가 준 저장소 이름과 다른 저장소로 돈다 — 다른 저장소의 코드를 그 잡의 이름으로 돌린다
+        name="rs-git-repo-from-the-server",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let Some(repo) = self.h.repos.iter()"
+            ".find(|r| Some(&r.name) == wanted.as_ref())"
+            " else { // mutcheck: rs-git-repo-from-the-server\n"
+        ),
+        new="        let Some(repo) = self.h.repos.first() else {\n",
+        tests=(
+            "worker::tests::"
+            "rw16_c_rw17_worker_a_repo_this_worker_does_not_have_is_repo_missing_where_worker",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # git_failed 의 kind 를 닫힌 목록으로 거르지 않는다 — 서버가 strict 로 거절할 값이
+        # finish 에 실린다
+        name="rs-git-kind-not-closed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '                ["timeout", "exit", "no_git", "spawn"].contains(&s.as_str())'
+            ".then(|| Value::Str(s.clone())) // mutcheck: rs-git-kind-not-closed\n"
+        ),
+        new="                Some(Value::Str(s.clone()))\n",
+        tests=("worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",),
+        runner="cargo",
+    ),
 )
 
 
