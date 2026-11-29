@@ -545,8 +545,8 @@ class _JobSender:
         # 마지막 시도가 예상 못 한 예외였다(P6-1 G4) — 못 읽는 스풀처럼 끝난 잡이면 300초 뒤
         # finish 가 먼저 간다. 시도가 성공하거나 서버 · 연결 오류로 끝나면 내린다
         self.local_error = False
-        # 이 큐의 finish 를 한 번이라도 보내 봤다 — D 의 등록 대기 상한은 끝난 잡의 finish 를 한
-        # 번은 가 보게 둔다(`owes_finish`, batch-7)
+        # 이 큐의 finish 가 한 번이라도 답(성공이든 오류든)을 받았다 — D 의 등록 대기 상한은 끝난
+        # 잡의 finish 를 한 번은 가 보게 둔다(`owes_finish`, batch-7)
         self.finish_tried = False
         self._unexpected_said = False
         self._local_first_said = False
@@ -837,9 +837,15 @@ class _JobSender:
                     "sha256": (receipt or {}).get("bundle_sha256"),
                 }
             else:
-                self.finish_tried = True
                 fenced = self.fenced.is_set()  # mutcheck: fenced-finish-keeps-its-outcome
-                self._send_finish(fenced)
+                try:  # mutcheck: finish-tried-before-the-answer
+                    self._send_finish(fenced)
+                finally:
+                    # 답(성공이든 오류든)을 받은 뒤에 「가 봤다」 를 세운다. 첫 요청이 떠 있는
+                    # 동안은 아직 빚이다 — 등록 대기의 상한이 그 틈에 큐를 끊으면 끝난 잡의
+                    # 결과를 잃는다(`owes_finish`). 답이 끝내 오지 않으면 요청 시한이 오류로
+                    # 돌려주고, 그래도 등록은 `OWED_FINISH_WAIT_SECONDS` 뒤에 끊는다
+                    self.finish_tried = True
                 ob.done = True
         except ClientError as e:
             done = self._refused(step, e)
@@ -930,10 +936,11 @@ class _JobSender:
         return False
 
     def owes_finish(self) -> bool:
-        """끝난 잡의 finish 를 아직 한 번도 보내 보지 않았고, 앞을 막은 것이 서버 오류나 로컬
-        오류다(batch-7). 그러면 끝난 지 300초 뒤 finish 가 먼저 간다(`_finish_first`). D 의 등록
-        대기 상한이 그 전에 이 큐를 멈추면 물러서 있던 보내는 스레드는 finish 를 한 번도 못 보내고,
-        잡은 restarted-without-job 으로 닫혀 끝난 잡의 결과를 잃는다. 잡이 끝난 직후 다시 뜬
+        """끝난 잡의 finish 가 아직 한 번도 답을 받지 않았고(첫 요청이 떠 있는 동안도 빚이다),
+        앞을 막은 것이 서버 오류나 로컬 오류다(batch-7). 그러면 끝난 지 300초 뒤 finish 가 먼저
+        간다(`_finish_first`). D 의 등록 대기 상한이 그 전에 이 큐를 멈추면 물러서 있던 보내는
+        스레드는 finish 를 한 번도 못 보내고, 잡은 restarted-without-job 으로 닫혀 끝난 잡의
+        결과를 잃는다. 잡이 끝난 직후 다시 뜬
         프로세스면 두 300초가 거의 같이 온다. 연결 실패면 finish 도 갈 수 없으니 기다리지 않는다.
         등록은 이것을 `OWED_FINISH_WAIT_SECONDS` 까지만 기다린다."""
         ob = self.ob
