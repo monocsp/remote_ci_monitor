@@ -1865,7 +1865,26 @@ impl Worker {
             let lists = lock(&self.session).as_ref().and_then(SessionDir::register_lists).unwrap_or_default();
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
-            let out = register_with(&self.client, &self.h, &name, env, &lists.0, &lists.1)?;
+            // 버전 409 를 따라가면 exec 하기 **전에** 자기 세션 폴더를 지운다 — exec 가 성공하면
+            // 돌아오지 않아 아래의 실패 갈래가 돌지 않는다. Python 은 `WorkerFollow` 를 포함한
+            // BaseException 에서 먼저 지운다(P6 G2)
+            let me = Arc::clone(self);
+            let outer = &mut *env.execve;
+            let mut execve = |p: &std::ffi::CString, a: &[std::ffi::CString], e: &[std::ffi::CString]| {
+                if let Some(dir) = lock(&me.session).take() {
+                    dir.drop_own(); // mutcheck: rs-follow-exec-keeps-its-folder
+                }
+                outer(p, a, e)
+            };
+            let mut env = StartEnv {
+                restarted_at: env.restarted_at.clone(),
+                now: env.now,
+                environ: env.environ.clone(),
+                execve: &mut execve,
+                log: &mut *env.log,
+                wait: &mut *env.wait,
+            };
+            let out = register_with(&self.client, &self.h, &name, &mut env, &lists.0, &lists.1)?;
             self.mark_ok(sent.0, sent.1);
             Ok((out, lists.0))
         });

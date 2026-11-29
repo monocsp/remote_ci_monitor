@@ -13832,6 +13832,19 @@ MUTANTS = (
         tests=("worker::tests::rw13_p6_g1_c_a_panicking_heartbeat_helper_gives_its_slot_back",),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 G2 — 버전 409 를 따라 exec 할 때 세션 폴더를 지우지 않고 잠금만 놓는다:
+        # exec 가 성공하면 돌아오지 않아 그 폴더가 남는다(Python 은 WorkerFollow 에서 먼저 지운다)
+        name="rs-follow-exec-keeps-its-folder",
+        path="rust/rcmw/src/worker.rs",
+        old="                    dir.drop_own(); // mutcheck: rs-follow-exec-keeps-its-folder",
+        new="                    drop(dir);",
+        tests=(
+            "worker::tests::"
+            "rw25_p6_g2_a_following_version_409_removes_the_session_folder_before_the_exec",
+        ),
+        runner="cargo",
+    ),
 )
 
 
