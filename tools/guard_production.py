@@ -1636,22 +1636,26 @@ def _open_tail(token: str) -> bool:
 # `grep`, `cat` heredoc 의 몸까지 막혔다(2026-11-29 하루에 수십 번). 여기서는 명령 글을 셸처럼
 # 읽어 명령 자리의 낱말만 본다. 모든 명령 자리가 글만 읽고 내는 명령(`_TEXT_COMMANDS`)이면 인자 ·
 # 따옴표 글 · heredoc 몸의 rcm · setup 은 명령이 아니다. 읽는 법은 일부러 좁다. 명령 치환,
-# `${`, 할당, 역슬래시, 주석, 묶음 `( )`, 목록 밖의 명령, 경로로 부른 명령, 점 파일 · 서비스
-# 자리에 쓰는 리다이렉션 가운데 하나라도 있으면 그물이 #272 그대로 본다(모르면 막는다).
+# `${`, `$'` · `$"` 따옴표, 할당, 역슬래시, 주석, 묶음 `( )`, 목록 밖의 명령, 경로로 부른 명령,
+# 점 파일 · 서비스 자리에 쓰는 리다이렉션, `cd` 가 있는 줄의 상대 경로 쓰기 가운데 하나라도
+# 있으면 그물이 #272 그대로 본다(모르면 막는다). 셸과 똑같이 읽는다고 확신하는 꼴만 남긴다.
 
 #: 받은 글을 명령으로 실행하는 길(플래그 · 프로그램 인자 · 수식 평가)이 없는 명령. 이름 그대로만
 #: 센다 — `/bin/cat` 처럼 경로로 부르면 목록 밖이다. 넣지 않은 것: `printf`(`-v` 로 변수를 쓰고
 #: zsh 는 수 인자를 수식으로 평가한다) · `sort`(`--compress-program`) · `rg`(`--pre`) · `sed`(`e`)
-#: · `awk`(`system`) · `tee`(파일 이름을 받는다) · `[` · `test` · `[[`(수식 평가)
+#: · `awk`(`system`) · `tee`(파일 이름을 받는다) · `[` · `test` · `[[`(수식 평가) · `uniq`(둘째
+#: 인자 파일에 쓴다, P2-2). 남은 이름은 파일에 쓰는 옵션 · 인자가 없다(GNU · BSD, 2026-11-29 확인)
 _TEXT_COMMANDS = frozenset(
     {
-        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", "true", "uniq",
+        "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "tail", "tr", "true",
         "wc", ":",
     }
 )  # fmt: skip
 #: 어디에 있든(따옴표 · heredoc 몸 안도) 셸이 글을 명령으로 만들 수 있는 조각. `${` 는 zsh 의
-#: `${(e)X}` · bash 의 `${X@P}` 가 값을 다시 펼친다
-_TEXT_UNSAFE = ("`", "$(", "${", "$[")
+#: `${(e)X}` · bash 의 `${X@P}` 가 값을 다시 펼친다. `$'` · `$"` 는 따옴표의 짝을 셸과 다르게 맞출
+#: 수 있다 — ANSI-C 따옴표 `$'…'` 안의 `\'` 는 이스케이프다(P2-2). zsh 의 `$~X` 는 값을 글롭으로
+#: 펼치고 글롭 한정자 `(e:…:)` 는 코드를 실행한다
+_TEXT_UNSAFE = ("`", "$(", "${", "$[", "$'", '$"', "$~")
 #: 셸 연산자 — 긴 것부터 맞춘다
 _TEXT_OPERATORS = (
     "&>>", "<<<", "<<-", "&&", "||", "|&", ";;", "<<", ">>", ">&", "<&", "&>", ">|", "<>",
@@ -1665,8 +1669,9 @@ _TEXT_WRITES = frozenset({">", ">>", ">|", "<>", "&>", "&>>", ">&"})
 #: 명령 자리에 있어도 다음 낱말을 명령 자리로 두는 셸 낱말
 _TEXT_KEYWORDS = frozenset({"{", "}", "!"})
 #: 쓰면 다른 무언가가 나중에 실행할 수 있는 자리 — 점으로 시작하는 조각(`~/.zshenv` ·
-#: `.git/hooks`)과 서비스 관리자가 읽는 폴더
-_TEXT_RUN_PLACES = frozenset({"LaunchAgents", "LaunchDaemons", "systemd", "autostart"})
+#: `.git/hooks`)과 서비스 관리자가 읽는 폴더. 접은 글자(`casefold`)로 견준다 — APFS 는 대소문자를
+#: 가리지 않는다(`~/library/launchagents` 도 같은 폴더다, P2-2)
+_TEXT_RUN_PLACES = frozenset({"launchagents", "launchdaemons", "systemd", "autostart"})
 #: 리다이렉션 앞에 붙은 fd 번호(`2>`)
 _IO_NUMBER = re.compile(r"\d+(?=[<>])")
 #: heredoc 의 끝 낱말로 받는 꼴
@@ -1685,6 +1690,7 @@ def _only_text(command: str) -> bool:
     if tokens is None:
         return False
     at_command, has_command, redirected = True, False, False
+    changes_dir, relative_write = False, False
     index = 0
     while index < len(tokens):
         operator, value = tokens[index]
@@ -1706,6 +1712,7 @@ def _only_text(command: str) -> bool:
                 continue
             if value not in _TEXT_WRITES or not _text_target_ok(target):
                 return False
+            relative_write = relative_write or not target.startswith(("/", "~/"))
             continue
         if not at_command:
             continue
@@ -1713,19 +1720,27 @@ def _only_text(command: str) -> bool:
             continue
         if value not in _TEXT_COMMANDS:
             return False  # 목록 밖 · 경로 · 변수 · 할당 · 글롭
+        changes_dir = changes_dir or value == "cd"
         at_command, has_command = False, True
+    if changes_dir and relative_write:
+        return False  # `cd` 뒤의 상대 경로는 어디에 쓰는지 모른다(`cd .git/hooks && … > x`, P2-2)
     return not (redirected and not has_command)
 
 
 def _text_target_ok(target: str) -> bool:
     """글을 써도 되는 리다이렉션 자리인가. 셸이 바꿀 글자가 없고(맨 앞 `~/` 는 된다), 점으로
     시작하는 조각과 서비스 관리자 폴더(`_TEXT_RUN_PLACES`)가 없어야 한다. `!` 도 안 된다 — zsh 의
-    `>!` 는 연산자라서 그 뒤 낱말이 진짜 자리다."""
+    `>!` 는 연산자라서 그 뒤 낱말이 진짜 자리다. ASCII 밖 글자가 있으면 거짓이다 — 파일 시스템이
+    접어서 같게 보는 글자(`ſ` 는 s)를 다 셀 수 없다."""
+    if not target.isascii():
+        return False
     path = target[2:] if target.startswith("~/") else target
     if not path or path.startswith("=") or any(c in path for c in "$*?[]{}~!"):
         return False
     for part in path.split("/"):
-        if part in _TEXT_RUN_PLACES or (part.startswith(".") and part not in (".", "..")):
+        if part.casefold() in _TEXT_RUN_PLACES or (
+            part.startswith(".") and part not in (".", "..")
+        ):
             return False
     return True
 
@@ -1801,6 +1816,8 @@ def _text_word(command: str, index: int) -> tuple[str | None, int]:
             quoted = command[index + 1 : end]
             if char == '"' and "\\" in quoted:
                 return None, index
+            if char == "'" and "\\" in quoted:
+                return None, index  # bash · zsh 는 글자로 읽지만 모든 셸이 그렇다고 확신하지 않는다
             letters.append(quoted)
             index = end + 1
             continue
