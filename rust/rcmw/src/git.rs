@@ -730,33 +730,35 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    fn alive(pid: i32) -> bool {
-        // SAFETY: 신호 0 은 존재만 본다
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
-
     #[test]
     fn rw17_d_a_fetch_past_its_timeout_reaps_its_grandchildren() {
-        // 가짜 git(PATH 맨 앞) — 손자를 남기고 멈춘다. 시한이 지나면 그룹째 끝나 손자도 없다
+        // 가짜 git(PATH 맨 앞) — 손자를 남기고 멈춘다. 시한이 지나면 그룹째 끝나 손자도 없다.
+        // P6-1 T2: 손자는 pid 파일이 아니라 이 시험만의 인자(`sleep 60.<고유 숫자>`)로 찾는다. 부하가 큰
+        // 머신에서는 가짜 git 이 pid 를 적기 전에 시한이 와 그룹째 끝날 수 있다 — 그때 pid 파일은 없고
+        // 남은 손자도 없다. 그룹 끝내기가 퇴행해도 시험 끝에서 그 인자로 거둔다
         let d = tmp("slow");
         let bin = d.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let pidfile = d.join("grandchild.pid");
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.subsec_nanos()).unwrap_or(0);
+        let tag = format!("60.{}{nanos:09}", std::process::id());
         let fake = bin.join("git");
-        std::fs::write(&fake, format!("#!/bin/sh\nsleep 60 &\necho $! > {}\nwait\n", pidfile.display())).unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\nsleep {tag} &\nwait\n")).unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let env = vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display()))];
         let lines: Lines = Mutex::new(Vec::new());
         let log = |l: &str| lines.lock().unwrap().push(l.to_string());
         let e = run_git(&[s("fetch")], "git fetch", Duration::from_secs(1), None, Some(&log), None, &env, &Shim::system()).err().unwrap();
-        assert!(e.timeout);
-        assert_eq!((e.kind, e.op.as_str(), e.seconds, e.message.as_str()), ("timeout", "git fetch", Some(1), "git fetch timed out after 1s"));
-        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let pattern = format!("sleep {tag}");
+        let left = || std::process::Command::new("pgrep").args(["-f", &pattern]).output().is_ok_and(|o| o.status.success());
         let until = Instant::now() + Duration::from_secs(10);
-        while alive(pid) && Instant::now() < until {
+        while left() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!alive(pid), "the git grandchild {pid} outlived the timeout");
+        let outlived = left();
+        let _ = std::process::Command::new("pkill").args(["-9", "-f", &pattern]).status();
+        assert!(e.timeout);
+        assert_eq!((e.kind, e.op.as_str(), e.seconds, e.message.as_str()), ("timeout", "git fetch", Some(1), "git fetch timed out after 1s"));
+        assert!(!outlived, "the git grandchild ({pattern}) outlived the timeout");
         // 실패한 git 의 공개 인자는 구조만, 원문은 로그로
         std::fs::write(&fake, "#!/bin/sh\necho 'fatal: https://host/secret/repo' >&2\nexit 128\n").unwrap();
         let e = run_git(&[s("fetch")], "git fetch", Duration::from_secs(5), None, Some(&log), None, &env, &Shim::system()).err().unwrap();
