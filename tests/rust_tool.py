@@ -22,7 +22,8 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,12 +102,20 @@ def passed_count(output: str) -> int:
 _BUILT: dict[str, Path] = {}
 
 
-def _locked(key: str, args: tuple[str, ...]) -> None:
-    """대상 폴더의 잠금을 잡고 `cargo <args>` 를 돌린다. 실패면 AssertionError(출력 꼬리와 함께)."""
+@contextmanager
+def build_lock() -> Iterator[None]:
+    """대상 폴더의 빌드 잠금(`.rcm-pytest.lock` 의 flock). 그 폴더에 바이너리를 놓는 cargo 는 이
+    잠금 아래에서 돈다."""
     folder = target_dir()
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / ".rcm-pytest.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _locked(key: str, args: tuple[str, ...]) -> None:
+    """대상 폴더의 잠금을 잡고 `cargo <args>` 를 돌린다. 실패면 AssertionError(출력 꼬리와 함께)."""
+    with build_lock():
         done = cargo(*args)
     if done.returncode != 0:
         tail = "\n".join(done.stdout.splitlines()[-20:] + done.stderr.splitlines()[-20:])
