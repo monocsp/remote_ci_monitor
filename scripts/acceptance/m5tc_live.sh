@@ -1751,12 +1751,12 @@ ${SCAN_MUST:-}
 EOF
   h scan --toml "$WCONF" --screen "$RUN/pair.screen" --tok "$ATOK" --tok "$CTOK" \
     --skip "$WCONF" --skip "$RUN/pair.screen" --skip "$RUN/tok" --skip "$RUN/web/chrome" \
-    --skip "$OUT/summary.txt" ${must[@]+"${must[@]}"} -- "$@"
+    ${must[@]+"${must[@]}"} -- "$@"
 }
 
 # 꼭 읽어야 할 파일 — 이 실행에서 생긴 것만(앞 단계가 막히면 뒤 단계의 파일은 없다)
 scan_must() {
-  printf '%s\n' "$OUT/timeline.txt" "$OUT/server.log" "$RUN/relay/index.tsv" \
+  printf '%s\n' "$OUT/summary.txt" "$OUT/timeline.txt" "$OUT/server.log" "$RUN/relay/index.tsv" \
     "$RUN/relay/pair-capture.bin" "$SRV/rcm.sqlite3"
   [ -z "$W_PID" ] || printf '%s\n' "$OUT/worker.log"
   [ -z "$I_PID" ] || printf '%s\n' "$RUN/imp/index.tsv" "$RUN/imp/capture.bin"
@@ -1787,8 +1787,18 @@ scan_verdict() { # scan_verdict <secret_scan 의 글>
 }
 
 # 마지막으로 out/ 에 쓴 뒤의 검사 — 0 깨끗, 1 맞음, 3 모름. out/ 에는 아무것도 쓰지 않는다
+# (판정 줄 · 시각 줄 · 해시 목록까지 읽는다. 결과는 종료 코드와 stderr 로만 알린다)
 final_check() { # final_check <out>
-  return 0
+  local got
+  got=$(SCAN_MUST=$(printf '%s\n' "$1/summary.txt" "$1/timeline.txt") && secret_scan "$1" 2>&1)
+  (
+    BAD="" UNK=""
+    scan_verdict "$got"
+    [ "$(printf '%s\n' "$got" | sed -n 's/^missing=//p')" = - ] || unk "no needle for some kind"
+    [ -z "$BAD" ] || exit 1
+    [ -z "$UNK" ] || exit 3
+    exit 0
+  )
 }
 
 # PI31-g: 비밀 0건
@@ -2013,7 +2023,7 @@ pick_port() { # pick_port <제외 포트…> → 8870~8899 에서 빈 포트 하
 }
 
 main() {
-  local real_home=${HOME:-} mode=all rc
+  local real_home=${HOME:-} mode=all rc fc
   case "${1:-}" in
     "") ;;
     --list)
@@ -2114,17 +2124,33 @@ main() {
     fi
   fi
   h dumpjobs "$URL" "$CTOK" "$OUT/jobs.json" || true
-  step_scan
-  fill_missing "an earlier step stopped"
-  rollup PI31 PI31-
-  rollup PI32 PI32-
+  # 프로세스를 먼저 모두 거둔다 — 서버가 멈출 때 쓰는 로그까지 비밀 찾기가 읽는다
   stop_all
   rc=$(leftovers)
   if [ "$rc" = 0 ]; then verdict CLEANUP PASS "every process this harness started is gone"; else verdict CLEANUP FAIL "$rc process(es) still running"; fi
-  (cd "$OUT" && find . -type f ! -name 'sha256.txt*' | sort | sed 's|^\./||' | while IFS= read -r f; do shasum -a 256 "$f"; done) >"$OUT/sha256.txt.tmp" &&
-    mv "$OUT/sha256.txt.tmp" "$OUT/sha256.txt"
+  step_scan
+  # 여기서부터 out/ 에 쓰는 것은 판정 낱말 · 수 · 고정 문장 · 해시뿐이다. 그것도 final_check 가 읽는다
+  fill_missing "an earlier step stopped"
+  rollup PI31 PI31-
+  rollup PI32 PI32-
   rc=$(summary_rc "$OUT/summary.txt")
   log "done · $FAILS failed · exit $rc · results in <base>/out"
+  (cd "$OUT" && find . -type f ! -name 'sha256.txt*' | sort | sed 's|^\./||' | while IFS= read -r f; do shasum -a 256 "$f"; done) >"$OUT/sha256.txt.tmp" &&
+    mv "$OUT/sha256.txt.tmp" "$OUT/sha256.txt"
+  # out/ 에 마지막으로 쓴 뒤 — 결과는 stderr 와 종료 코드로만(out/ 은 이제 바꾸지 않는다)
+  fc=0
+  final_check "$OUT" || fc=$?
+  case "$fc" in
+    0) ;;
+    1)
+      echo "m5tc_live: out/ holds a secret after the last write (see <base>/out) — exit 1" >&2
+      rc=1
+      ;;
+    *)
+      echo "m5tc_live: the last check of out/ could not read every file — exit 3 unless something failed" >&2
+      [ "$rc" = 1 ] || rc=3
+      ;;
+  esac
   FINISHED=1
   remove_own
   return "$rc"
