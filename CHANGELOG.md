@@ -64,6 +64,20 @@ of a key bumps that number and is listed here.
   and the drain on a server version change are not in it yet. See
   [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
   ([#311](https://github.com/monocsp/remote_ci_monitor/pull/311))
+- **The Rust worker runs `git_ref` jobs, reports what its machine can do and drains on a server
+  version change.** With `implementation = "rust"` a `git_ref` job is fetched into the worker's
+  own mirror (`data_dir/mirrors/<repo>`, the same folder the Python worker uses) from the URL and
+  `token_file` of the worker's own `[[repos]]`, and runs on the commit fixed at submit time; the
+  failures close with the Python worker's codes (`repo_missing`, `commit_missing`, `git_failed`),
+  and git's own messages stay in the protected job log. The worker now sends its host facts when
+  it registers, a capability report (probes, missing tools, environment names the service does
+  not have) before its lanes start and again when the server's configuration changes, and a host
+  sample with its heartbeats, so it takes any-capable jobs and shows its load like a Python
+  worker. When the server moves to another version, it stops claiming, finishes and reports the
+  jobs it has, and restarts through the installed `rcm` in the same process, as the Python worker
+  does. Artifacts are collected into the same bundle the Python worker builds, but the Rust worker
+  does not upload it yet: such a job reports its artifacts as `failed` (`upload_failed`), never as
+  `ready`.
 
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
