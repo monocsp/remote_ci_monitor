@@ -1425,3 +1425,252 @@ def test_pr274_the_over_blocking_is_an_accepted_cost(command):
     보여야 한다."""
     verdict = judge(command, environ=TEST_XDG)
     assert verdict is not None and verdict.decision == "deny", command
+
+
+# ── 글만 다루는 명령은 그물 밖이다 (2026-11-29, SN 카드) ──
+#
+# 2026-11-29 하루 동안 세션들이 rcm 을 부르지 않는 명령에서 그물의 거절을 수십 번 받았다 — `echo` 로
+# 쓴 메모, `grep` 의 찾는 글, `cat` heredoc 의 몸에 `rcm setup` 이 글로 있을 뿐이었다. 그물은 명령
+# 자리의 낱말을 본다: 모든 명령 자리가 글만 읽고 내는 명령(`echo` · `cat` · `grep` …)이고 명령
+# 치환 · 변수 할당 · 역슬래시 · 주석이 없으며 리다이렉션이 점 파일 · 서비스 자리에 쓰지 않으면, 글
+# 속의 rcm · setup 은 명령이 아니다. 하나라도 모르면 #272 그물 그대로다.
+
+#: 2026-11-29 에 막힌 꼴 — 글 속에만 rcm · setup 이 있다
+SN1_TEXT_ONLY = [
+    'echo "run rcm setup --role worker later" > note.txt',
+    "echo 'rcm setup --role worker' >> /tmp/n.txt",
+    'grep -rn "rcm setup" docs | head -3',
+    "grep -n 'rcm setup' docs/operating.md; echo $?",
+    'cat ~/Documents/rcm-progress/x.txt | grep -n "rcm setup" | head -3',
+    "cat <<'EOF' > /tmp/note.txt\nrun rcm setup --role worker; then $HOME | x\nEOF",
+    "cat <<EOF > note.txt\n$HOME: rcm setup --role worker\nEOF\nwc -l note.txt",
+    "cat > note.txt <<-'END'\n\trcm setup (later) && rcm status\n\tEND",
+    'cd /home/op/src/remote_ci_monitor-x && grep -c "rcm setup" README.md',
+    'cd /home/op/src/remote_ci_monitor-cli-pair-command-and-setup-pairing && grep -n "rcm setup" '
+    "docs/*.md",
+]
+
+
+@pytest.mark.parametrize("command", SN1_TEXT_ONLY)
+def test_sn1_text_that_only_mentions_rcm_setup_passes(command):
+    # SN1: 2026-11-29 의 거짓 양성 — rcm 을 부르지 않는 명령의 글에 `rcm setup` 이 있을 뿐이다
+    assert judge(command, environ=TEST_XDG) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/Documents/rcm-progress/x.txt | head -3",
+        "bash /private/tmp/claude-501/-Users-op-src-remote-ci-monitor-x/s/scratchpad/x.sh",
+        'for f in ~/.config/rcm/*.toml; do grep -n server "$f"; done',
+        "cd /home/op/src/remote_ci_monitor-cli-pair-command-and-setup-pairing && git status",
+    ],
+)
+def test_sn1_paths_that_hold_rcm_or_setup_pass(command):
+    # SN1 잠금(처음부터 초록): 카드가 적은 경로 꼴 — 경로의 `rcm` · `remote-ci-monitor` ·
+    # `…-setup-…` 은 rcm 낱말도 setup 낱말도 아니다. c37764e 에서도 지나갔다(빨강을 못 만들었다)
+    assert judge(command, environ=TEST_XDG) is None, command
+
+
+#: 진짜 `rcm setup` 에 닿는 꼴 — 지금처럼 판정한다
+SN2_REAL_SETUP = [
+    f"rcm {PROD_SETUP}",
+    f"./.venv/bin/rcm {PROD_SETUP}",
+    f"python -m remote_ci_monitor.cli {PROD_SETUP}",
+    f"env HOME=/tmp/h rcm {PROD_SETUP}",
+    "$RCM setup --help",
+    "bash -c 'rcm setup --help'",
+]
+
+#: 글만 다루는 명령 곁에 글을 실행할 수 있는 것이 있다 — 모르면 막는다
+SN2_TEXT_NEXT_TO_AN_EXECUTOR = [
+    'echo "rcm setup --help" | sh',
+    "echo 'rcm setup --help' | bash",
+    "echo 'rcm setup --help' | $SHELL",
+    "echo 'rcm setup --help' |& zsh",
+    "{ echo 'rcm setup --help'; } | sh",
+    "cat <<'EOF' | sh\nrcm setup --help\nEOF",
+    "sh <<'EOF'\nrcm setup --help\nEOF",
+    "python3 -I - <<'EOF'\nimport os; os.system('rcm setup --help')\nEOF",
+    # 카드가 통과를 바란 꼴이지만 python 이 stdin 의 프로그램을 실행한다 — 모르면 막는다
+    "python3 -I - <<'EOF'\nprint('rcm setup')\nEOF",
+    'echo "$(rcm setup --help)"',
+    "echo `rcm setup --help`",
+    "cat <<EOF > n.txt\n$(rcm setup --help)\nEOF",
+    "cat < <(rcm setup --help)",
+    'echo "${X}" rcm setup',
+    "X=1 echo 'rcm setup --help'",
+    "PATH=/tmp/e:$PATH cat 'rcm setup --help'",
+    "printf 'rcm setup --help' > /tmp/n.txt",
+    "/tmp/e/cat 'rcm setup --help'",
+    "echo 'rcm setup --help' | tee /tmp/x.sh",
+    "echo 'rcm setup --help' | sort --compress-program=sh",
+    "echo 'rcm setup --help' > ~/.zshenv",
+    "echo 'rcm setup --help' >> .git/hooks/post-commit",
+    "echo 'rcm setup --help' > ~/Library/LaunchAgents/x.plist",
+    "echo 'rcm setup --help' > \"$F\"",
+    "echo 'rcm setup --help' > /tmp/*.sh",
+    'echo "<<EOF"\nrcm setup --help\nEOF',
+    # 따옴표 없는 heredoc 몸의 역슬래시+줄바꿈은 셸이 잇는다 — `E\`+`OF` 가 끝 낱말 줄이 된다
+    "cat <<EOF > /tmp/n.txt\nE\\\nOF\nrcm setup --help\nEOF",
+    "cat <<EOF\nEOF2\nEOF\nrcm setup --help",
+    # zsh 의 `>!` 는 연산자다 — 진짜 자리는 그 뒤 낱말이다
+    "echo 'rcm setup --help' >! ~/.zshenv",
+    "echo x # rcm setup --help",
+    "# note\nrcm setup --help",
+    "echo a \\\nrcm setup --help",
+    # 따옴표 밖 역슬래시 · 겹따옴표 안 역슬래시가 따옴표의 짝을 바꾼다 — 둘째 줄을 셸은 실행한다
+    "echo \\'x\nrcm setup --help\necho '",
+    'echo "a\\" b "\nrcm setup --help\necho "',
+    # 명령 없는 리다이렉션은 zsh 가 NULLCMD · READNULLCMD 로 돌린다
+    "echo 'rcm setup --help' > /tmp/x.sh; < /tmp/x.sh; echo done",
+    "echo 'rcm setup --help'; rcm status",
+    "echo 'rcm setup --help' & rcm status",
+    "echo 'rcm setup --help' 'unclosed",
+    "> /tmp/n.txt rcm setup --help",
+    'git commit -m "fix rcm setup"',
+]
+
+
+@pytest.mark.parametrize("command", SN2_REAL_SETUP)
+def test_sn2_a_real_setup_call_is_judged_as_before(command):
+    # SN2 잠금: 진짜 setup 호출 — 운영 data_dir 을 고르거나 평범한 모양이 아니면 막는다
+    assert denied(command, environ=TEST_XDG), command
+
+
+@pytest.mark.parametrize("command", SN2_TEXT_NEXT_TO_AN_EXECUTOR)
+def test_sn2_text_next_to_something_that_can_run_it_is_denied(command):
+    # SN2: 명령 치환 · 셸 · 인터프리터 · 할당 · 경로로 부른 명령 · 점 파일에 쓰기 · 주석 · 역슬래시
+    # 가 있으면 글이 명령이 될 수 있다 — #272 그물 그대로 막는다
+    verdict = judge(command, environ=TEST_XDG)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert PLAIN_MESSAGE in verdict.reason, command
+
+
+#: setup 에 닿는 낱말들 — 글 자리와 명령 자리에 번갈아 둔다
+SN3_SETUP_WORDS = [
+    "rcm setup --role worker",
+    "./.venv/bin/rcm setup --role worker",
+    "python3 -m remote_ci_monitor setup --role worker",
+    "remote-ci-monitor setup",
+]
+#: 글 자리 — `{}` 에 낱말이 들어간다
+SN3_TEXT_PLACES = [
+    "echo {}",
+    "echo '{}' > /tmp/n.txt",
+    'grep -n "{}" docs/operating.md | head -1',
+    "cat <<'EOF' > /tmp/n.txt\n{}\nEOF",
+    "> /tmp/n.txt echo '{}'",
+    "cd /tmp && ls -l && echo '{}' && true",
+    "grep -n xargs docs/x.md; echo '{}'",
+]
+#: 명령 자리 — 같은 낱말이 실행된다
+SN3_COMMAND_PLACES = [
+    "{}",
+    "echo x; {}",
+    "echo x && {}",
+    "echo x | {}",
+    "{{ {}; }}",
+    "! {}",
+    "> /tmp/o {}",
+    "echo x\n{}",
+    "cat <<'EOF'\nx\nEOF\n{}",
+]
+
+
+@pytest.mark.parametrize("words", SN3_SETUP_WORDS)
+def test_sn3_the_verdict_follows_where_the_words_stand(words):
+    # SN3: 판정은 명령 자리의 낱말로 한다 — 같은 낱말이 글 자리면 지나가고 명령 자리면 그물이 본다
+    for place in SN3_TEXT_PLACES:
+        command = place.replace("{}", words)
+        assert judge(command, environ=TEST_XDG) is None, command
+    for place in SN3_COMMAND_PLACES:
+        command = place.format(words)
+        assert denied(command, environ=TEST_XDG), command
+
+
+@pytest.mark.parametrize("head", ["$X", "${X}", '"$X"', "$(echo rcm)", "`echo rcm`"])
+def test_sn3_a_variable_where_the_command_goes_is_denied(head):
+    # SN3: 명령 자리의 셸 변수 · 치환은 무엇이 될지 모른다 — 막는다
+    assert denied(f"{head} setup --help", environ=TEST_XDG), head
+    assert denied(f"echo 'rcm' && {head} setup --help", environ=TEST_XDG), head
+
+
+# ── P2-2: 셸과 다르게 읽을 수 있는 꼴은 그물로 돌린다 (2026-11-29, 검증자 둘) ──
+#
+# `_only_text` 는 셸과 똑같이 읽는다고 확신하는 꼴만 그물 밖에 둔다. 조금이라도 다르게 읽을 수
+# 있으면 #272 그물이 본다(모르면 막는다).
+
+#: ANSI-C 따옴표 `$'…'` 안의 `\'` 는 이스케이프다 — 가드가 홑따옴표 짝을 셸과 다르게 맞추면 셸이
+#: 실행하는 `rcm setup` 을 따옴표 글로 본다(메인 세션이 PASS 로 확인한 우회)
+SN2_QUOTES_THE_SHELL_READS_OTHERWISE = [
+    "echo $'\\'' ; rcm setup --role server ; # '",
+    "echo $'\\'' ; rcm setup --role server ; echo '",
+    "echo $'a\\'b' ; rcm setup --role worker ; echo 'x'",
+    "echo x $'\\''\nrcm setup --role server\necho '",
+    'echo $"rcm setup --role worker"',
+    'echo $"a" ; rcm setup --role server',
+    "grep -n $'rcm setup \\t' docs/operating.md | head -1",
+    'echo "x $\'" rcm setup',
+    # 홑따옴표 안 역슬래시도 셸마다 같게 읽는다고 확신하지 않는다
+    "echo 'a\\' ; rcm setup --role server ; echo '",
+    "grep -n 'rcm setup \\w' docs/operating.md | head -1",
+    # zsh 의 `$~X` 는 값을 글롭으로 펼친다 — 글롭 한정자 `(e:…:)` 는 코드를 실행한다
+    "echo $~X rcm setup",
+]
+
+
+@pytest.mark.parametrize("command", SN2_QUOTES_THE_SHELL_READS_OTHERWISE)
+def test_sn2_quotes_the_shell_may_read_otherwise_go_to_the_net(command):
+    # SN2 (P2-2 HIGH): `$'` · `$"` · 홑따옴표 안 역슬래시 · `$~` 가 있으면 글로 보지 않는다
+    verdict = judge(command, environ=TEST_XDG)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert PLAIN_MESSAGE in verdict.reason, command
+
+
+#: 파일을 쓰는 형태가 있는 명령 · `cd` 뒤 상대 경로 쓰기 · 대소문자가 다른 서비스 폴더
+SN2_WRITES_THE_GUARD_DID_NOT_SEE = [
+    # `uniq IN OUT` 은 둘째 인자 파일을 쓴다
+    "echo 'rcm setup --role worker' > /tmp/n; uniq /tmp/n ~/.zshenv",
+    "uniq /tmp/rcm-setup-note ~/.zshenv; echo rcm setup",
+    # `cd` 뒤 상대 경로는 어디인지 모른다
+    "cd .git/hooks && echo 'rcm setup --role worker' > post-commit",
+    "cd ~/Library/LaunchAgents && echo 'rcm setup --role server' > x.plist",
+    "cd /tmp; echo 'rcm setup' >> n.txt",
+    "cd ~ && cat > Library/LaunchAgents/x.plist <<'EOF'\nrcm setup --role server\nEOF",
+    # APFS 는 대소문자를 가리지 않는다 — 같은 서비스 폴더다
+    "echo 'rcm setup --role server' > ~/library/launchagents/x.plist",
+    "echo 'rcm setup --role server' > /Library/LAUNCHDAEMONS/x.plist",
+    "echo 'rcm setup' > /home/op/config/SystemD/user/x.service",
+    "echo 'rcm setup --role server' > /home/op/AutoStart/x.desktop",
+    # 접으면 같아지는 유니코드 글자(ſ 는 s 로 접힌다) — 쓰는 자리가 ASCII 가 아니면 모른다
+    "echo 'rcm setup --role server' > /home/op/\u017fystemd/x.service",
+    # HFS+ 는 U+200C 같은 글자를 이름에서 무시했다(git CVE-2014-9390). 접어도 사라지지
+    # 않으니 ASCII 밖 글자는 그 자체로 모른다
+    "echo 'rcm setup --role server' > /home/op/Library/Launch\u200cAgents/x.plist",
+    # zsh EXTENDED_GLOB 의 `^` 부정 글롭: MULTIOS 로 맞는 폴더마다 쓴다(P3 2라운드 MED)
+    "echo 'rcm setup --role server' > ~/Library/^zzz/x.plist",
+]
+
+
+@pytest.mark.parametrize("command", SN2_WRITES_THE_GUARD_DID_NOT_SEE)
+def test_sn2_writes_the_guard_cannot_place_go_to_the_net(command):
+    # SN2 (P2-2 MED · LOW): 쓰는 자리를 확신하지 못하면 글로 보지 않는다
+    verdict = judge(command, environ=TEST_XDG)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert PLAIN_MESSAGE in verdict.reason, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /tmp && grep -n 'rcm setup' /home/op/n.txt",
+        "cd /tmp && echo 'rcm setup --role worker' > /tmp/n.txt",
+        "cd /tmp && echo 'rcm setup --role worker' > ~/notes/n.txt",
+        "echo 'rcm setup --role worker' > notes/n.txt",
+        'echo "rcm setup --role worker" > /home/op/Library/Notes/n.txt',
+    ],
+)
+def test_sn1_plain_text_writes_still_pass(command):
+    # SN1 잠금: P2-2 가 좁히는 것은 위 꼴뿐이다 — `cd` 없는 상대 경로 · `cd` 뒤 절대 경로는 지나간다
+    assert judge(command, environ=TEST_XDG) is None, command
