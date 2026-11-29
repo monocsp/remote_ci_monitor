@@ -221,9 +221,10 @@ fn xcode_select_answers() -> bool {
     status.success() && has_text(&out)
 }
 
-/// Python `bool(out.strip())` — 답에 공백 밖의 글자가 있나
+/// Python `bool(out.strip())` — 답에 공백 밖의 글자가 있나. `bytes.strip()` 은 ASCII 공백 여섯을
+/// 벗긴다. Rust 의 `is_ascii_whitespace` 에는 `\x0b`(세로 탭)가 없다
 fn has_text(out: &[u8]) -> bool {
-    out.iter().any(|b| !b.is_ascii_whitespace())
+    out.iter().any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) // mutcheck: rs-clt-answer-vertical-tab
 }
 
 /// Python `tool_blocked`: 실행하면 CLT 설치 대화상자를 띄우는 shim 인가
