@@ -679,20 +679,28 @@ def test_rw10_the_golden_and_the_vectors_carry_no_private_values():
 # ── 워커 구현 선택기(conftest · §4.1) ──────────────────────────────────────────
 
 
-def test_the_worker_selector_is_python_by_default_and_refuses_rust_before_pr4():
+def test_the_worker_selector_is_python_by_default_and_takes_rust():
+    # RW26 — PR4 부터 `rust` 를 고를 수 있다. 모르는 값은 여전히 세션 오류다
     import conftest
 
     assert conftest.worker_impl({}) == "python"
     assert conftest.worker_impl({"RCM_TEST_WORKER_IMPL": " Python "}) == "python"
-    with pytest.raises(pytest.UsageError, match="M5u PR4"):
-        conftest.worker_impl({"RCM_TEST_WORKER_IMPL": "rust"})
-    with pytest.raises(pytest.UsageError, match="expected one of python"):
+    assert conftest.worker_impl({"RCM_TEST_WORKER_IMPL": "rust"}) == "rust"
+    with pytest.raises(pytest.UsageError, match="expected one of python, rust"):
         conftest.worker_impl({"RCM_TEST_WORKER_IMPL": "go"})
 
 
-def test_the_selector_ends_the_session_with_an_error_instead_of_skipping():
-    # 「Python 으로 몰래 물러나 통과」를 막는다 — rust 를 고르면 시험이 하나도 돌지 않고 오류다
-    env = {**os.environ, "RCM_TEST_WORKER_IMPL": "rust"}
+@pytest.mark.parametrize("broken", ["missing", "not_executable", "wrong_arch"])
+def test_the_selector_ends_the_session_with_an_error_instead_of_skipping(tmp_path, broken):
+    # RW26 (b) — 「Python 으로 몰래 물러나 통과」를 막는다. rust 를 골랐는데 바이너리가 없거나
+    # 돌 수 없으면 시험이 하나도 돌지 않고 세션 오류다(skip 이 아니다)
+    binary = tmp_path / "rcmw"
+    if broken == "not_executable":
+        binary.write_bytes(b"\xcf\xfa\xed\xfe")
+    elif broken == "wrong_arch":  # 셸 스크립트 — 어느 아키텍처의 실행 파일도 아니다
+        binary.write_text("#!/bin/sh\necho 0.0.0\n")
+        binary.chmod(0o755)
+    env = {**os.environ, "RCM_TEST_WORKER_IMPL": "rust", "RCM_WORKER_RUST_BINARY": str(binary)}
     node = (
         "tests/test_request_recorder_m5u.py::"
         "test_rw12_b_bytes_after_the_body_are_counted_as_trailing"
@@ -707,7 +715,8 @@ def test_the_selector_ends_the_session_with_an_error_instead_of_skipping():
     )
     text = out.stdout + out.stderr
     assert out.returncode not in (0, 5), text
-    assert "M5u PR4" in text and "passed" not in text and "skipped" not in text, text
+    assert "the Rust worker binary" in text, text
+    assert "passed" not in text and "skipped" not in text, text
 
 
 def test_rw10_the_golden_comparison_uses_the_selected_worker(worker_impl, success, allowed):

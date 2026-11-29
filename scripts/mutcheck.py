@@ -12527,6 +12527,35 @@ MUTANTS = (
         tests=("watchdog::tests::rl1_rw5_an_irreversible_job_stops_at_g_minus_m_and_not_before",),
         runner="cargo",
     ),
+    # ── M5u PR4 셋째 라운드 — 시험 선택기(§7.6) ──
+    Mutant(
+        # 선택기가 쓸 수 없는 Rust 바이너리를 세션 오류로 만들지 않는다 — 워커가 시작하지 못하거나
+        # 엉뚱한 바이너리로 도는데도 세션이 시작한다
+        name="m5u-selector-skips-missing-binary",
+        path="tests/conftest.py",
+        old="    if problem is not None:  # mutcheck: m5u-selector-skips-missing-binary\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_b_the_selector_refuses_a_binary_it_cannot_run",
+            "tests/test_worker_golden_m5u.py::"
+            "test_the_selector_ends_the_session_with_an_error_instead_of_skipping",
+        ),
+    ),
+    Mutant(
+        # 선택기가 모든 시험에 `test-knobs` 빌드를 준다 — 배포와 다른 바이너리로 매트릭스가 돈다
+        name="m5u-knob-binary-everywhere",
+        path="tests/conftest.py",
+        old=(
+            '    if nodeid.split("[", 1)[0] in RUST_KNOB_TESTS:'
+            "  # mutcheck: m5u-knob-binary-everywhere\n"
+        ),
+        new="    if True:\n",
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_d_only_the_knob_tests_get_the_test_knobs_build",
+        ),
+    ),
 )
 
 
