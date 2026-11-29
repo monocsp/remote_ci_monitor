@@ -762,13 +762,20 @@ open the production database with a build other than the service's own (`rcm tok
 serve`, `rcm worker` — a different build migrates the database on open), and asks before a
 deploy. `rcm gc --dry-run --config` is allowed: it plans on a temporary copy. It also refuses
 `rcm serve` on 8787, the production port, even over a test config: `--port 8787`,
-`--port=8787` or `RCM_SERVER_PORT=8787`, and a port the shell builds (`--port $P`), since the hook
-cannot tell what that becomes. It reads an option the way rcm's own parser does, so an
-abbreviation such as `--conf`, `--data-d` or `--por` counts as the full option, and one that
-fits two options (`--d` for `--data-dir` and `--debug`) counts as the guarded one. A repeated
-option counts by its last value, the one rcm uses (`--config test.toml --config <production>`
-is refused), and an empty `--config=` counts as no `--config`; when the values differ and the hook
-cannot tell which one rcm takes, it refuses. A machine with no such install sees nothing. For `rcm setup` the hook does not try to read arbitrary shell. On a
+`--port=8787` or `RCM_SERVER_PORT=8787`, and a port the shell builds (`--port $P`), since the
+hook cannot tell what that becomes. With neither `--port` nor `RCM_SERVER_PORT`, the server
+takes the `port` of the config it finds (the search above): a test config that names no `port`
+binds the default 8787 and is refused, as are `port = 8787` and a config file that is there
+but does not read as TOML with a whole-number port (a missing file stops rcm itself).
+It reads an option the way rcm's own parser does, so an abbreviation such as `--conf`, `--data-d`
+or `--por` counts as the full option, and one that fits two options (`--d` for `--data-dir` and
+`--debug`) counts as the guarded one. A repeated option counts by its last value, the one rcm
+uses (`--config test.toml --config <production>` is refused), and an empty `--config=` counts as
+no `--config`; when the values differ and the hook cannot tell which one rcm takes, it refuses.
+Words after a `--` that follows the subcommand are arguments, not options, as rcm reads them:
+`rcm token revoke -- --config=x` names a token `--config=x`, and `-h` there is not help. An
+option name the shell builds (`--port$E`, `--data-dir$E`) is refused. A machine with no such
+install sees nothing. For `rcm setup` the hook does not try to read arbitrary shell. On a
 machine with a production install it lets setup through only as **one plain command**: optional
 `NAME=value` words, then `rcm` (any path ending in `/rcm`, or `python3 -m remote_ci_monitor`),
 then `setup` and its arguments — no `;` `&` `|` `$` `` ` `` `(` `)` `<` `>`, backslash, glob or
