@@ -720,7 +720,9 @@ def _files(paths: list[str], skip: list[str]) -> list[Path]:
 
 
 def _read_all(files: list[Path], found: dict[str, list[bytes]]) -> tuple[dict[str, int], dict]:
-    """파일을 하나씩 읽어 센다 → (종류마다 합, 합계). 못 읽은 파일도 센다 — 못 본 것은 깨끗함이 아니다."""
+    """파일을 하나씩 읽어 센다 → (종류마다 합, 합계).
+
+    못 읽은 파일도 센다 — 못 본 것은 깨끗함이 아니다."""
     by_kind = {k: 0 for k in found}
     tot = {"files": len(files), "read": 0, "bytes": 0, "hits": 0, "unreadable": 0, "seen": set()}
     for f in files:
