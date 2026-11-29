@@ -621,14 +621,46 @@ pub(crate) mod tests {
         sh(&d, &format!("git init -q --bare {} && git --git-dir {} config gc.auto 0", mirror.display(), mirror.display()));
         sh(&d, &format!("git --git-dir {} fetch -q {} '+refs/heads/*:refs/heads/*'", mirror.display(), url.display()));
         std::fs::write(mirror.join("rcm-marker"), b"kept").unwrap();
+        // `git init` 은 있는 폴더의 표지를 지우지 않는다 — 다시 init 하면 되살아나는 `description` 을 지워 둔다
+        let _ = std::fs::remove_file(mirror.join("description"));
         let first: &'static str = Box::leak(first.into_boxed_str());
         let second: &'static str = Box::leak(second.into_boxed_str());
         // 40 hex ref 이고 미러에 이미 있으면 원격을 부르지 않는다(원격이 사라져도 돈다)
         prepare_git_ref(&job(first), &d.join("w1"), &g).unwrap();
         prepare_git_ref(&job(second), &d.join("w2"), &g).unwrap();
         assert_eq!(std::fs::read(mirror.join("rcm-marker")).unwrap(), b"kept");
+        assert!(!mirror.join("description").exists(), "the mirror was initialised again");
         assert!(!lines.lock().unwrap().iter().any(|l| l.starts_with("[rcm] fetched")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// RW17 (a) 두 구현 사이의 미러 — `tests/test_rust_extras_m5u.py` 의
+    /// `test_rw17_a_python_and_rust_reuse_each_others_mirrors` 가 Python `prepare_git_ref` 로 미러를 만든
+    /// 뒤 이 시험 하나를 `--ignored` 로 부른다. 계획(`plan.json`)의 Python 미러를 이어 쓰고(미러에 있는
+    /// 40 hex 는 원격을 부르지 않고, 새 커밋은 그 미러로 받는다) 새 미러 하나를 만든다. 잡마다 로그 줄을
+    /// `rust-lines.json` 에 적는다 — 그 미러를 다시 쓰는 Python 쪽과 판정은 pytest 가 한다
+    #[test]
+    #[ignore = "runs only under tests/test_rust_extras_m5u.py (Python makes and reads the mirrors)"]
+    fn rw17_a_cross_mirror_entry() {
+        let Ok(dir) = std::env::var("RCMW_TEST_CROSS_MIRROR") else { return };
+        let dir = PathBuf::from(dir);
+        let plan = crate::outbox::json::parse(&std::fs::read_to_string(dir.join("plan.json")).unwrap()).unwrap();
+        let p = |k: &str| plan.get(k).and_then(Value::as_str).unwrap().to_string();
+        let (origin, first, third) = (p("origin"), p("first"), p("third"));
+        let env = base_env();
+        let shim = Shim::system();
+        let lines: Lines = Mutex::new(Vec::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let g = git(&env, &shim, &lines, &log);
+        let mut said = Vec::new();
+        let jobs: [(&str, &str, &str, &str); 3] =
+            [(&first, &first, "py_mirror", "rust-ws1"), (&third, "main", "py_mirror", "rust-ws2"), (&first, "main", "rust_mirror", "rust-ws3")];
+        for (sha, r, mirror, ws) in jobs {
+            let job = Job { sha: Some(sha), r: Some(r), repo_name: "app", repo_url: &origin, credential: None, mirror: PathBuf::from(p(mirror)) };
+            prepare_git_ref(&job, &dir.join(ws), &g).unwrap();
+            said.push(Value::Array(std::mem::take(&mut *lines.lock().unwrap()).into_iter().map(Value::Str).collect()));
+        }
+        std::fs::write(dir.join("rust-lines.json"), crate::client::dumps(&Value::Array(said))).unwrap();
     }
 
     #[test]
@@ -684,6 +716,17 @@ pub(crate) mod tests {
         assert_eq!(*lines.lock().unwrap(), vec![format!("[git] credential file is not readable: {}", missing.display())]);
         assert_eq!(expand_user("~/t", Some("/home/x")), PathBuf::from("/home/x/t"));
         assert_eq!(expand_user("/abs/t", Some("/home/x")), PathBuf::from("/abs/t"));
+        // 자격을 단 잡 하나를 끝까지 — 워크스페이스 `.git/config` 와 미러 `config` 에 토큰 값도 그 파일의
+        // 경로도 없다(헬퍼는 git 의 env 로만 간다)
+        let (url, first, _) = remote(&d);
+        let (env, shim) = (base_env(), Shim::system());
+        let g = git(&env, &shim, &lines, &log);
+        let job = Job { sha: Some(&first), r: Some("main"), repo_name: "app", repo_url: url.to_str().unwrap(), credential: Some(token.clone()), mirror: d.join("mirrors/app") };
+        prepare_git_ref(&job, &d.join("ws"), &g).unwrap();
+        for config in [d.join("ws/.git/config"), d.join("mirrors/app/config")] {
+            let text = std::fs::read_to_string(&config).unwrap();
+            assert!(!text.contains(&secret) && !text.contains("token's file"), "{}: {text}", config.display());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
