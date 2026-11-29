@@ -784,15 +784,16 @@ impl From<io::Error> for WriteError {
     }
 }
 
-/// 묶음 안의 이름(Python `check_path` 의 순서). UTF-8 이면 그 글이고 검사는 `open_anchored` 가 한다.
-/// UTF-8 이 아니면 Python 의 문자열은 짝 없는 surrogate 를 품는다 — 앞의 규칙(길이 · NUL 이나 역슬래시 ·
-/// 절대 경로 · 빈 조각과 `.` `..` · `.git`)에 걸리면 그 규칙의 오류이고, 아니면 조각마다 하는
-/// `encode("utf-8")` 이 `UnicodeEncodeError` 를 낸다
+/// 묶음 안의 이름(Python `check_path` 의 순서). 경로 규칙을 어기면 Python 처럼 `PolicyError` 다 —
+/// `collect` 가 받는 `ArtifactError` · `OSError` 가 아니라서 `unsafe_path` 가 되지 않고 `collect` 밖으로
+/// 샌다(P6-2 G7). UTF-8 이 아니면 Python 의 문자열은 짝 없는 surrogate 를 품는다 — 앞의 규칙(길이 ·
+/// NUL 이나 역슬래시 · 절대 경로 · 빈 조각과 `.` `..` · `.git`)에 걸리면 `PolicyError` 이고, 아니면
+/// 조각마다 하는 `encode("utf-8")` 이 `UnicodeEncodeError` 를 낸다
 fn member_name(raw: &[u8]) -> Result<&str, WriteError> {
+    let policy = || WriteError::Raised("PolicyError"); // mutcheck: rs-artifact-policy-error-dropped
     if let Ok(s) = std::str::from_utf8(raw) {
-        return Ok(s);
+        return check_path(s).map(|()| s).map_err(|_| policy());
     }
-    let policy = || WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput, "artifact path breaks a path rule"));
     let chars = py_chars(raw);
     let parts: Vec<&[u8]> = raw.split(|b| *b == b'/').collect();
     if chars.len() > MAX_PATH_LEN || raw.contains(&0) || raw.contains(&b'\\') || raw.first() == Some(&b'/') {
