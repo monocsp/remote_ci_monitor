@@ -101,42 +101,62 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
     let mut child = cmd.spawn().ok()?;
     let pid = child.id() as i32;
     let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
     let until = Instant::now() + timeout;
-    // SAFETY: 그 자식이 세션 리더라 pid = pgid 다. 리더가 끝났어도 남은 식구가 있으면 그룹은 산다
-    let kill_group = || {
-        note_killpg(pid);
-        unsafe { libc::killpg(pid, libc::SIGKILL) }
-    };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                if kill_group() != 0 {
-                    let _ = child.kill();
-                }
-                let _ = child.wait();
-                return None;
-            }
+    let mut buf = Vec::new();
+    let mut open = true;
+    // 우두머리는 거두지 않고 본다(`probe::leader_exited`, waitid + WNOWAIT). 끝난 우두머리는 좀비로
+    // 남아 pid(= pgid)를 쥔다 — 그래서 시한의 killpg 는 늘 거두기 전이고 그 번호는 남의 그룹일 수
+    // 없다(triage-1 L3, probe.rs 의 P6-1 T4 와 같은 순서). stdout 은 이 스레드가 poll 로 읽는다 —
+    // 손자가 제 setsid 로 그룹을 나가 파이프를 쥐어도 막힌 채 떨어져 남는 읽기 스레드가 없다
+    loop {
+        if open {
+            open = read_ready(&mut out, &mut buf);
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
         }
-    };
-    // 자식은 끝났는데 손자가 stdout 을 쥐고 남을 수 있다 — 같은 시한까지만 읽는다(Python
-    // `subprocess.run(timeout=)` 의 `communicate`). 넘기면 그룹을 끝내고 None 이다
-    while !reader.is_finished() {
+        let exited = crate::probe::leader_exited(pid); // mutcheck: rs-host-command-reaps-before-killpg
+        if exited && !open {
+            break;
+        }
+        // 우두머리가 시한을 넘겼거나, 끝났는데 손자가 stdout 을 쥐고 남았다(Python
+        // `subprocess.run(timeout=)` 의 `communicate`). 그룹을 끝내고 None 이다
         if Instant::now() >= until { // mutcheck: rs-host-command-waits-for-the-pipe
-            kill_group();
+            note_killpg(pid);
+            // SAFETY: 그 자식이 세션 리더라 pid = pgid 다. 아직 거두지 않았으니 남의 그룹 번호가 아니다
+            if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 && !exited {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
             return None;
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    let buf = reader.join().unwrap_or_default();
+    let status = child.wait().ok()?;
     let code = status.code().unwrap_or(-1);
     Some((code, String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// stdout 에 읽을 것이 있으면(많아야 10ms 기다린다) 읽어 `buf` 에 붙인다. 파이프가 닫혔으면(EOF ·
+/// 오류) 거짓이다
+fn read_ready(out: &mut std::process::ChildStdout, buf: &mut Vec<u8>) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fds = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: pollfd 하나를 가리키는 포인터와 그 수다
+    let rc = unsafe { libc::poll(&mut fds, 1, 10) };
+    if rc < 0 {
+        return std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+    }
+    if rc == 0 {
+        return true;
+    }
+    let mut chunk = [0u8; 65536];
+    match out.read(&mut chunk) {
+        Ok(0) => false,
+        Ok(n) => {
+            buf.extend_from_slice(&chunk[..n]);
+            true
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::Interrupted,
+    }
 }
 
 /// 0 으로 끝난 명령의 stdout(Python `_run_command`)

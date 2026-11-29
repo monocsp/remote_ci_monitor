@@ -225,7 +225,7 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live:
 /// 우두머리가 끝났나 — 거두지 않고 본다(`waitid` + `WNOWAIT`). 끝난 우두머리는 좀비로 남아 pid(=
 /// pgid)를 쥔다. 그래서 끝낼 목록에서 뺀 뒤에 거두면 그사이 그 번호가 다른 그룹에 쓰이지 않는다
 /// (P6-1 T4). 못 보면(오류) 끝난 것으로 본다 — 거두는 `wait` 가 답을 준다
-fn leader_exited(pid: i32) -> bool {
+pub(crate) fn leader_exited(pid: i32) -> bool {
     // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     // SAFETY: 이 프로세스의 자식 하나를 본다. WNOWAIT 라 거두지 않는다. WNOHANG 에 아직이면 si_signo 는 0
