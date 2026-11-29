@@ -3524,4 +3524,47 @@ mod tests {
         assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)), "{body}");
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    #[test]
+    fn rw14_b7_2_d_the_300s_cap_does_not_cut_off_the_first_finish_while_its_answer_is_on_the_way() {
+        // RW14 · batch-7 #2 — 위 시험의 짝. 빚진 finish 의 첫 요청이 떠 있는 동안 등록 대기는 그 큐를
+        // 끊지 않는다(상한 60초는 백오프 한 번과 요청 두 번이다). 서버는 finish 를 받고 등록 대기가
+        // 단조 시계를 세 번 더 읽을 때까지(대기 틱 셋) 답을 쥔다 — 1판은 그 틈에 「queue not
+        // delivered」 를 적고 큐를 멈췄다(rcm-ci 4482 의 대조 실행이 부하에서 그 틈에 걸렸다)
+        let wall = wall_now();
+        let (clock, hand) = hand_clock(wall);
+        let h2 = hand.clone();
+        let srv = crate::http::testserver::start_threaded(move |req, _| {
+            let path = path_of(req);
+            if let Some(a) = start_answer(&path, 1) {
+                return Some(a);
+            }
+            Some(match path.as_str() {
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/log" => {
+                    h2.advance(150.0);
+                    answer(503, r#"{"error": "log store down"}"#)
+                }
+                "/worker/jobs/1/finish" => {
+                    let seen = h2.calls();
+                    wait_until(10.0, || h2.calls() >= seen + 3);
+                    answer(200, "{}")
+                }
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("dead-in-flight");
+        let d = dead_session_jobs(&data, &srv.url(), wall - 10.0, &[1]);
+        let (w, logs) = worker_with_clock(&srv.url(), &data, clock);
+        assert!(run_until_registered(&w, &srv, 60.0).is_some(), "{:?}", logs.lock().unwrap());
+        let logs = logs.lock().unwrap().clone();
+        assert!(!logs.iter().any(|l| l.contains("queue not delivered")), "{logs:?}");
+        let order = lines(&srv);
+        let reg = order.iter().position(|l| l == "POST /worker/register").unwrap();
+        let fin = order.iter().position(|l| l == "POST /worker/jobs/1/finish");
+        assert!(fin.is_some_and(|f| f < reg), "the finish in flight was cut off: {order:?}");
+        let body = String::from_utf8(srv.requests()[fin.unwrap()].body.clone()).unwrap();
+        assert!(body.contains(&format!(r#""worker_session_id": "{d}""#)), "{body}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
