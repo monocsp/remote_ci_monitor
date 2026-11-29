@@ -271,6 +271,9 @@ pub mod json {
     /// 여기서는 거절한다
     const MAX_DEPTH: usize = 900;
 
+    /// Python 이 10진 글에서 읽는 정수의 최대 자리 수(`sys.int_info.default_max_str_digits`)
+    const INT_MAX_STR_DIGITS: usize = 4300;
+
     struct Parser<'a> {
         t: &'a str,
         s: &'a [u8],
@@ -478,6 +481,11 @@ pub mod json {
             let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
             if float {
                 return text.parse().ok().map(Value::Float);
+            }
+            // Python 3.11 의 `int()` 는 4300 자리(부호 빼고)를 넘는 글을 ValueError 로 거절한다
+            // (`sys.int_info.default_max_str_digits`) — `json.loads` 도 그래서 받지 않는다
+            if text.trim_start_matches('-').len() > INT_MAX_STR_DIGITS { // mutcheck: rs-json-int-digit-limit
+                return None;
             }
             // i128 밖의 정수는 글자 그대로 — Python 의 int 와 같은 출력이다
             Some(match text.parse::<i128>() {
