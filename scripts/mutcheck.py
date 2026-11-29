@@ -13755,6 +13755,33 @@ MUTANTS = (
             "test_rw23_p3r1_2_worker_check_fails_on_the_binary_the_start_would_refuse",
         ),
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #4(Python 수정 브랜치와 맞춤) — 자기 경로가 목적지 폴더인 링크 멤버를
+        # 거르지 않는다(3.11 의 꼴). 3.14.6 은 escapes_workspace 로 거절한다
+        name="rs-tar-link-at-destination",
+        path="rust/rcmw/src/tar.rs",
+        old="        if target == dest { // mutcheck: rs-tar-link-at-destination",
+        new="        if false && target == dest {",
+        tests=("tar::tests::rw16_the_tar_filter_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #4(Python 수정 브랜치와 맞춤) — 대상 없는 하드 링크를 멤버 이름 없는
+        # OS 오류로 닫는다. Python 은 LinkTargetMissingError 로 그 멤버 이름을 싣는다
+        name="rs-tar-missing-link-target-unnamed",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "        if passed.link_source.as_deref()"
+            ".is_some_and(|s| fs::symlink_metadata(s).is_err())"
+            " { // mutcheck: rs-tar-missing-link-target-unnamed"
+        ),
+        new=(
+            "        if false && passed.link_source.as_deref()"
+            ".is_some_and(|s| fs::symlink_metadata(s).is_err()) {"
+        ),
+        tests=("tar::tests::rw16_the_tar_filter_vector",),
+        runner="cargo",
+    ),
 )
 
 

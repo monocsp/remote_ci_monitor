@@ -756,6 +756,11 @@ fn filtered(m: &Member, dest: &Path) -> Result<Passed, Rejected> {
         if m.linkname.starts_with(b"/") {
             return Err(reject("absolute_link", m, format!("AbsoluteLinkError: {} is a link to an absolute path", m.name_text())));
         }
+        if target == dest { // mutcheck: rs-tar-link-at-destination
+            // 링크 멤버 자신이 목적지 폴더면 그 폴더를 링크로 바꿔 뒤 멤버가 모두 다른 곳으로 간다
+            // (3.14 `OutsideDestinationError`, 벡터 symlink_at_destination)
+            return Err(reject("escapes_workspace", m, format!("OutsideDestinationError: {} would be extracted to {}, which is outside the destination", m.name_text(), target.display())));
+        }
         let normalized = normpath(&m.linkname); // mutcheck: rs-tar-link-checked-by-raw-name
         let base = if m.is_sym() {
             // 링크는 끝 `/` 를 지운 이름에 만들어진다 — 그 디렉터리가 상대 경로의 기준이다(3.14
@@ -893,6 +898,12 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
         let passed = filtered(&m, &dest)?;
         if m.kind == b'S' {
             return Err(Rejected { kind: "unreadable", member: Some(m.name_text()), log: "GNU sparse members are not supported".into() });
+        }
+        if passed.link_source.as_deref().is_some_and(|s| fs::symlink_metadata(s).is_err()) { // mutcheck: rs-tar-missing-link-target-unnamed
+            // 하드 링크의 대상이 앞 멤버에도 디스크에도 없다 — Python 의 `LinkTargetMissingError`
+            // 와 같이 그 멤버 이름을 싣고 `unreadable` 이다(벡터 hardlink_missing_target)
+            let log = format!("LinkTargetMissingError: '{}': link target is not in the archive", m.name_text());
+            return Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|t| !t.is_empty()), log });
         }
         // Python 의 OSError 에는 tarinfo 가 없다 — 멤버 이름을 싣지 않는다
         extract_one(&mut stream, &m, &passed, &dest).map_err(from_io)?;
