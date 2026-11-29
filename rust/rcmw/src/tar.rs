@@ -905,6 +905,13 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
             let log = format!("LinkTargetMissingError: '{}': link target is not in the archive", m.name_text());
             return Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|t| !t.is_empty()), log });
         }
+        if passed.link_source.as_deref().is_some_and(|s| fs::symlink_metadata(s).is_ok_and(|md| md.is_dir())) { // mutcheck: rs-tar-dir-hardlink-unnamed
+            // 폴더에는 하드 링크를 걸 수 없다 — 멤버 이름을 싣고 거절한다(P6 L5). 전에는 복사 대체 길의
+            // OS 오류(IsADirectoryError)로 닫혀 이름이 없었다. Python 은 그 폴더 멤버를 빈 폴더로 다시
+            // 푼다(다른 동작, §13)
+            let log = format!("IsADirectoryError: '{}': hard link to a folder", m.name_text());
+            return Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|t| !t.is_empty()), log });
+        }
         // Python 의 OSError 에는 tarinfo 가 없다 — 멤버 이름을 싣지 않는다
         extract_one(&mut stream, &m, &passed, &dest).map_err(from_io)?;
     }

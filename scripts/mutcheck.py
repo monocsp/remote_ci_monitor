@@ -13906,6 +13906,65 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # M5u PR4 P6 L5 — 폴더를 가리키는 하드 링크를 미리 거르지 않는다: 복사 대체 길의 OS 오류로
+        # 닫혀 거절에 멤버 이름이 없다
+        name="rs-tar-dir-hardlink-unnamed",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "        if passed.link_source.as_deref()"
+            ".is_some_and(|s| fs::symlink_metadata(s).is_ok_and(|md| md.is_dir()))"
+            " { // mutcheck: rs-tar-dir-hardlink-unnamed"
+        ),
+        new=(
+            "        if false && passed.link_source.as_deref()"
+            ".is_some_and(|s| fs::symlink_metadata(s).is_ok_and(|md| md.is_dir())) {"
+        ),
+        tests=("tar::tests::rw16_p6_l5_a_hard_link_to_a_folder_is_refused_with_its_member_name",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 L5(P3 1라운드 #5 의 고침) — 블록 올림의 넘침을 감싼다: u64 끝 가까운 크기의
+        # 건너뛰기 멤버가 건너뛰기 0 이 되어 그 데이터를 다음 머리로 읽는다
+        name="rs-tar-blocks-wrap",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "    n.div_ceil(BLOCK as u64).checked_mul(BLOCK as u64)"
+            ".ok_or_else(|| issue(Issue::BadTar))"
+        ),
+        new="    Ok(n.div_ceil(BLOCK as u64).wrapping_mul(BLOCK as u64))",
+        tests=("tar::tests::rw16_p6_l5_b_a_skipped_member_whose_blocks_pass_u64_is_not_a_tarball",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 L5(P3 1라운드 #4 의 고침) — 하드 링크를 거르기가 본 realpath 가 아니라 링크
+        # 이름으로 만든다: 안쪽 심볼릭 링크를 가리키면 그 링크 자체에 걸려 얕은 자리에서 바깥을
+        # 가리킨다
+        name="rs-tar-hardlink-made-from-raw-name",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "        let Some(source) = passed.link_source.as_deref()"
+            ".filter(|s| within(s, dest)) else {"
+        ),
+        new=(
+            "        let raw = join(dest, &normpath(&m.linkname));\n"
+            "        let Some(source) = Some(raw.as_path()).filter(|s| within(s, dest)) else {"
+        ),
+        tests=("tar::tests::rw16_p3r1_4_a_hard_link_to_an_inside_symlink_links_the_file_it_names",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M5u PR4 P6 L5 — 러너가 낸 결과를 잡 관찰자에 두지 않는다: 그 뒤의 panic 이 끝난 잡을
+        # `worker error` 실패로 닫는다(Python 은 observer.result 를 보낸다)
+        name="rs-panic-after-run-drops-the-result",
+        path="rust/rcmw/src/worker.rs",
+        old="                *lock(&o.ran) = Some((result.clone(), started));",
+        new="                let _ = started;",
+        tests=(
+            "worker::tests::rw4_p3r1_1_b_a_panic_after_the_run_sends_the_result_the_runner_had",
+        ),
+        runner="cargo",
+    ),
 )
 
 
