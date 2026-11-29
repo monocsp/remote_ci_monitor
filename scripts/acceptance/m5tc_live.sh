@@ -4,8 +4,8 @@
 # pytest 가 부르지 않는다.
 #
 #   bash scripts/acceptance/m5tc_live.sh --list        # 단계 표(판정 ID → 확인하는 것)
-#   bash scripts/acceptance/m5tc_live.sh --self-test   # rcm 없이 검출기(비밀 찾기 · 위장 서버 기록 · 중계)만, 약 5초
-#   bash scripts/acceptance/m5tc_live.sh               # 전부(약 3분)
+#   bash scripts/acceptance/m5tc_live.sh --self-test   # rcm 없이 검출기(비밀 찾기 · 위장 서버 기록 · 중계)만, 약 6초
+#   bash scripts/acceptance/m5tc_live.sh               # 전부(1분 남짓)
 #   M5TC_PORT=8871 bash scripts/acceptance/m5tc_live.sh
 #   M5TC_KEEP=all bash scripts/acceptance/m5tc_live.sh # 시험 폴더를 통째로 남긴다(DB · 설정 · 캡처 · 진짜
 #                                                      # 시험 비밀까지 — 그 폴더를 레포에 넣지 않는다)
@@ -45,9 +45,11 @@
 #     lstart=)이 지금도 같을 때만. 이름으로 찾지 않는다.
 #   - 비밀(코드 · 토큰 · pair_secret)은 stdout 에 찍지 않는다. 코드는 rcm pair 의 화면 파일(run/pair.screen,
 #     0600)에만 있고 셸 변수로 rcm setup 의 stdin 에 간다. 토큰은 0600 파일과 환경 변수로만 간다.
-#     중계 · 위장 서버의 요청 캡처는 run/ 안 0600 이다.
+#     중계 · 위장 서버의 요청 캡처는 run/ 안 0600 이다. 하네스가 umask 077 로 돌아 셸 리다이렉트로
+#     만드는 파일도 0600 이다.
 #   - 끝나면(실패해도) 자기 프로세스를 모두 거두고, 이 실행이 만든 작업 폴더(run · srv · whome · chome ·
-#     home · xdg · src · bin)를 지운다. 증거 out/ 는 남긴다(비밀 0건을 이 하네스가 확인한 폴더다).
+#     home · xdg · src · bin)를 지운다. 증거 out/ 는 남긴다(비밀 0건을 이 하네스가 확인한 폴더다:
+#     PI31-g 가 프로세스를 거둔 뒤 out/ 전부를 읽고, 해시 목록까지 쓴 뒤 마지막 검사가 한 번 더 읽는다).
 #     M5TC_KEEP=all 이면 아무것도 지우지 않고, M5TC_KEEP=none 이면 out/ 까지 지운다.
 #
 # 판정 줄(out/summary.txt): PASS · FAIL · UNKNOWN. 모르면 PASS 가 아니라 UNKNOWN 이다(PLAN.md 「fail-open
