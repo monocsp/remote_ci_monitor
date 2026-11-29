@@ -664,6 +664,9 @@ pub struct Worker {
     /// 시험 빌드에서만: 이름 붙은 자리에서 panic 한다(`fault`). 항목 하나가 panic 하나다
     #[cfg(test)]
     fault_at: Mutex<Vec<&'static str>>,
+    /// 시험 빌드에서만: 닿은 자리의 이름(`reach`). 다른 스레드가 어디까지 갔는지 시험이 본다
+    #[cfg(test)]
+    reached: Mutex<Vec<&'static str>>,
     /// heartbeat 하나를 기다리는 상한(결정 335 — 15초). 시험만 줄인다
     hb_deadline: Mutex<Duration>,
     hb: Mutex<Hb>,
@@ -711,6 +714,8 @@ impl Worker {
             st_probe: Mutex::new(None),
             #[cfg(test)]
             fault_at: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            reached: Mutex::new(Vec::new()),
             hb_deadline: Mutex::new(Duration::from_secs(watchdog::HEARTBEAT_DEADLINE_SECONDS as u64)),
             hb: Mutex::new(Hb::default()),
             session: Mutex::new(None),
@@ -816,6 +821,18 @@ impl Worker {
     #[cfg(not(test))]
     #[inline(always)]
     fn fault(&self, _at: &str) {}
+
+    /// 시험 빌드에서만: 이 스레드가 `at` 에 닿았다고 적는다. finish 를 보내는 것은 보내는 스레드고
+    /// 잡을 heartbeat 목록에 두는 것은 레인 스레드다 — 시험은 서버가 본 것만으로 레인의 자리를 알 수
+    /// 없다(triage-1 #1, 4506 번 잡)
+    #[cfg(test)]
+    fn reach(&self, at: &'static str) {
+        lock(&self.reached).push(at);
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn reach(&self, _at: &'static str) {}
 
     /// `[base, 2 × base)` 의 대기 — 빈 204 를 받은 레인들이 같은 격자에 묶이지 않게(M5f §15-C4)
     fn backoff(&self, base: f64) -> f64 {
@@ -1816,6 +1833,7 @@ impl Worker {
     /// 기다린다 — 그 뒤 레인은 풀리고 다시 실행한다. 보내는 스레드는 멈추지 않고 exec 까지 보낸다.
     /// 남은 것은 디스크에 있고 새 이미지가 등록 전에 보낸다(M5q · §4.4)
     fn await_queue(&self, sender: &Arc<JobSender>) -> bool {
+        self.reach("await_queue");
         let mut since: Option<f64> = None;
         while sender.alive() {
             sender.join(0.2);
@@ -3960,11 +3978,16 @@ mod tests {
         let run = std::thread::spawn(move || run_worker(&me));
         let finishing = || srv.requests().iter().any(|r| r.request_line().starts_with("POST /worker/jobs/1/finish"));
         let held = wait_until(30.0, finishing);
+        // finish 를 서버에 보내는 것은 보내는 스레드다. 레인 스레드는 그때 아직 큐를 기다리는 자리 앞일
+        // 수 있다 — 그 자리에 닿은 뒤에 heartbeat 을 쏜다. 그래야 그 앞에서 잡을 빼는 결함이 부하와
+        // 상관없이 늘 이 heartbeat 에 보인다(triage-1 #1, 4506 번 잡)
+        let waiting = wait_until(30.0, || lock(&w.reached).contains(&"await_queue"));
         let n = srv.requests().len();
         let beat = w.heartbeat_once();
         release.store(true, Ordering::SeqCst);
         assert_eq!(run.join().unwrap(), Ok(0));
         assert!(held && beat, "the finish never reached the server");
+        assert!(waiting, "the lane never reached await_queue");
         let beats: Vec<String> = srv.requests()[n..]
             .iter()
             .filter(|r| r.request_line().starts_with("POST /worker/heartbeat"))
