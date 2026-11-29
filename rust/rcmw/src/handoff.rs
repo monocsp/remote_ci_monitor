@@ -275,6 +275,16 @@ mod tests {
     }
 
     #[test]
+    fn rw23_p3r1_6_debug_never_prints_the_token() {
+        // P3 1라운드 #6 — `{:?}` 로 찍힌 넘기기 문서(패닉 · 로그)에 토큰이 없다
+        let h = parse(&sample()).unwrap();
+        let shown = format!("{h:?}");
+        assert!(!shown.contains("tk\u{e9}") && !shown.contains("tké"), "{shown}");
+        assert!(shown.contains("token: <redacted>"), "{shown}");
+        assert!(shown.contains("server: \"http://127.0.0.1:8790\""), "{shown}");
+    }
+
+    #[test]
     fn rw32_d_the_key_lists_are_the_vectors() {
         let v = vector();
         assert_eq!(names(v.get("keys").unwrap()), KEYS);

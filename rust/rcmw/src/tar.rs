@@ -1090,6 +1090,73 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// 크기 칸을 GNU base-256 바이트로 바꾸고 체크섬을 다시 단다
+    fn with_size_field(mut h: [u8; BLOCK], field: [u8; 12]) -> [u8; BLOCK] {
+        h[124..136].copy_from_slice(&field);
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        h
+    }
+
+    #[test]
+    fn rw16_p3r1_5_a_size_past_u64_or_its_blocks_is_rejected_not_cut() {
+        // P3 1라운드 #5 — 크기 칸의 i128 을 `as u64` 로 자르면 2^64 바이트 멤버가 0 바이트로
+        // 풀리고, u64 끝 가까운 크기는 블록 올림(`div_ceil(512) * 512`)이 넘친다. 둘 다 거절이다
+        let root = tmp("size");
+        let tar = root.join("t.tar.gz");
+        let ws = root.join("ws");
+        let kind = |field: [u8; 12], pax: Option<&str>| {
+            let mut bytes = Vec::new();
+            if let Some(size) = pax {
+                let body = format!(" size={size}\n");
+                let mut len = body.len() + 1;
+                while len != body.len() + len.to_string().len() {
+                    len = body.len() + len.to_string().len();
+                }
+                let rec = format!("{len}{body}");
+                bytes.extend_from_slice(&header("PaxHeader/big", b'x', 0o644, rec.len(), ""));
+                bytes.extend_from_slice(rec.as_bytes());
+                bytes.resize(bytes.len().div_ceil(BLOCK) * BLOCK, 0);
+            }
+            bytes.extend_from_slice(&with_size_field(header("big", b'0', 0o644, 0, ""), field));
+            bytes.extend_from_slice(&[0u8; BLOCK * 2]);
+            fs::write(&tar, gzip(&bytes)).unwrap();
+            std::panic::catch_unwind(|| match extract_tree(&tar, &ws) {
+                Err(TreeError::Rejected(r)) => r.kind,
+                Ok(_) => "ok",
+                Err(TreeError::Io(e)) => panic!("{e}"),
+            })
+            .map_err(|_| "panicked")
+        };
+        let mut two_to_64 = [0u8; 12];
+        two_to_64[0] = 0x80;
+        two_to_64[3] = 1;
+        assert_eq!(kind(two_to_64, None), Ok("not_a_tarball"), "2^64 bytes read as 0");
+        let mut near_max = [0xffu8; 12];
+        near_max[..4].copy_from_slice(&[0x80, 0, 0, 0]);
+        assert_eq!(kind(near_max, None), Ok("not_a_tarball"), "u64::MAX bytes");
+        let zero = with_size_field(header("z", b'0', 0o644, 0, ""), [0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(kind(zero[124..136].try_into().unwrap(), Some(&u64::MAX.to_string())), Ok("not_a_tarball"), "PAX size");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rw16_p3r1_4_a_hard_link_to_an_inside_symlink_links_the_file_it_names() {
+        // P3 1라운드 #4 — 거르기는 링크를 따라간 realpath 를 본다. 만들기도 그 경로로 만든다:
+        // 심볼릭 링크 자체에 하드 링크를 걸면 더 얕은 자리에서 그 상대 경로가 바깥을 가리킨다
+        let root = tmp("lnk-sym");
+        let dir = |n: &str| (n.to_string(), b'5', 0o755, Vec::new(), String::new());
+        let sym = |n: &str, l: &str| (n.to_string(), b'2', 0o777, Vec::new(), l.to_string());
+        let lnk = |n: &str, l: &str| (n.to_string(), b'1', 0o644, Vec::new(), l.to_string());
+        let members = [dir("d1"), dir("d1/d2"), file("x", 0o644, b"inside\n"), sym("d1/d2/s", "../../x"), lnk("h", "d1/d2/s")];
+        assert_eq!(run(&members, &root), Ok(5));
+        let h = root.join("ws/h");
+        assert!(!fs::symlink_metadata(&h).unwrap().file_type().is_symlink(), "h is a link to the symlink");
+        assert_eq!(fs::read(&h).unwrap(), b"inside\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn rw16_realpath_is_pythons() {
         let root = realpath(&tmp("real")).unwrap();

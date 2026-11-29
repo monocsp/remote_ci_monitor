@@ -503,6 +503,26 @@ mod tests {
     }
 
     #[test]
+    fn rw12_p3r1_8_a_2xx_without_a_length_past_the_cap_is_an_error_not_cut() {
+        // P3 1라운드 #8 — 길이도 chunked 도 없는 2xx 를 메모리로 읽을 때 16 MiB 를 넘으면 오류다.
+        // 말없이 잘라 돌려주면 부른 쪽이 잘린 JSON 을 답으로 읽는다. 상한까지는 그대로 받는다
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec();
+        let answer = |n: usize| {
+            let mut bytes = head.clone();
+            bytes.resize(head.len() + n, b'a');
+            io::Cursor::new(bytes)
+        };
+        let fits = read_response(&mut answer(MAX_BODY_BYTES), false, None).unwrap();
+        assert_eq!(fits.body.len(), MAX_BODY_BYTES);
+        let over = read_response(&mut answer(MAX_BODY_BYTES + 1), false, None);
+        assert!(over.as_ref().is_err_and(|e| e.to_string() == "the answer is too large"), "{:?}", over.map(|r| r.body.len()));
+        // 오류 답(4xx · 5xx)은 앞부분만 읽고 나머지는 버린다 — 그대로
+        let mut bad = b"HTTP/1.1 500 X\r\n\r\n".to_vec();
+        bad.resize(bad.len() + MAX_ERROR_BODY_BYTES + 10, b'e');
+        assert_eq!(read_response(&mut io::Cursor::new(bad), false, None).unwrap().body.len(), MAX_ERROR_BODY_BYTES);
+    }
+
+    #[test]
     fn rw12_answers_by_length_by_eof_and_chunked() {
         let srv = start(|_, n| {
             Some(match n {
