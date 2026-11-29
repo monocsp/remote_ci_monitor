@@ -214,6 +214,8 @@ pub const CLAIM_MIN_INTERVAL: f64 = 1.0;
 /// 503 · 연결 실패 뒤 다시 claim 하기까지
 pub const RETRY_WAIT_SECONDS: f64 = 2.0;
 pub const STOP_SUMMARY: &str = "worker stopped";
+/// 잡 고리의 panic 이 `worker error: <종류>` 에 싣는 종류(Python 은 예외 클래스 이름)
+pub const PANIC_CLASS: &str = "panic";
 pub const PROTOCOL_OLD_SERVER: &str =
     "the server speaks worker protocol 1 — upgrade rcm on the server (this worker needs protocol 2)";
 /// 죽은 세션 D 의 큐가 서버 오류를 받는 시간이 이만큼이면 큐를 디스크에 둔 채 등록한다(결정 337)
@@ -451,6 +453,8 @@ pub struct Observed {
     pub closed_state: Mutex<Option<String>>,
     pub launching: AtomicBool,
     pub finish_sent: AtomicBool,
+    /// 러너가 낸 결과와 시작 시각 — 그 뒤에 panic 해도 이 결과를 보낸다(Python `observer.result`)
+    ran: Mutex<Option<(runner::RunResult, f64)>>,
     last_wake: Mutex<f64>,
 }
 
@@ -1080,7 +1084,13 @@ impl Worker {
             let me = Arc::clone(self);
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run_claimed(lane, &claimed)));
             if ran.is_err() {
+                // run_claimed 가 제 잡을 닫는다. 여기 닿는 것은 보고 큐 전(claim 답 읽기)의 panic 이다
                 self.log(&format!("lane {lane}: panic in the job loop"));
+                if let Some(id) = claimed.get("job").and_then(|j| j.get("id")).and_then(Value::as_strict_int) {
+                    if id >= 0 && !self.st().senders.contains_key(&(id as u64)) {
+                        self.forget_job(id as u64);
+                    }
+                }
             }
             if self.h.once {
                 self.stopping.set();
@@ -1162,6 +1172,26 @@ impl Worker {
         let job_id = spec.job_id as u64;
         self.st().running.insert(job_id, lane);
         self.log(&format!("lane {lane}: claimed #{job_id} {}", spec.preset_name));
+        // 잡 하나의 panic 이 그 잡을 `running` 에 남기지 않는다 — Python `run_claimed` 의 바깥
+        // except 와 같은 결과다(P3 1라운드 #1). 레인은 다음 claim 으로 간다
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_job(job_id, &spec)));
+        let observer = match opened {
+            Ok(o) => o,
+            Err(_) => {
+                // 보고 큐도 관찰자도 아직 없다 — 닫을 길이 없으니 heartbeat 에서 뺀다(서버가 닫는다)
+                self.log(&format!("lane {lane}: #{job_id} worker error: {PANIC_CLASS}"));
+                self.forget_job(job_id);
+                return;
+            }
+        };
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_one(lane, &spec, &observer)));
+        if ran.is_err() { // mutcheck: rs-job-panic-leaves-job-running
+            self.job_panicked(lane, &spec, &observer);
+        }
+    }
+
+    /// 잡의 보고 큐 · 보내는 스레드 · 관찰자
+    fn open_job(self: &Arc<Self>, job_id: u64, spec: &RunSpec) -> Arc<Observed> {
         self.fault("open");
         let notes = self.notes();
         let n2 = notes.clone();
@@ -1188,10 +1218,64 @@ impl Worker {
             closed_state: Mutex::new(None),
             launching: AtomicBool::new(false),
             finish_sent: AtomicBool::new(false),
+            ran: Mutex::new(None),
             last_wake: Mutex::new(self.mono()),
         });
         self.st().observers.insert(job_id, observer.clone());
-        self.run_one(lane, &spec, &observer);
+        observer
+    }
+
+    /// 잡 고리의 panic(P3 1라운드 #1). 완료를 이미 큐에 적었으면 그 큐가 끝내며 heartbeat 에서
+    /// 뺀다. 아니면 Python 의 바깥 except 처럼 닫는다: 러너가 결과를 냈으면 그 결과를, 없으면
+    /// `worker error: panic` failed 를 보낸다. 띄우기 전이면 그룹은 없고, 띄운 뒤면 모른다(None)
+    fn job_panicked(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>) {
+        let job_id = o.job_id;
+        let sender = self.st().senders.get(&job_id).cloned().unwrap_or_else(|| o.sender.clone());
+        let recorded = {
+            let s = sender.ob.state();
+            s.finish.is_some() || s.done
+        };
+        if o.finish_sent.load(Ordering::SeqCst) && recorded {
+            // Python 은 다시 올리고 레인이 한 줄을 남긴다. 큐가 끝날 때 빼는 고리를 다시 건다 —
+            // panic 이 그 고리를 걸기 전에 났을 수 있다(같은 일을 두 번 해도 결과는 같다)
+            self.log(&format!("lane {lane}: panic in the job loop"));
+            let me = Arc::clone(self);
+            let s2 = sender.clone();
+            sender.when_ended(Box::new(move || me.queue_ended(job_id, &s2)));
+            return;
+        }
+        self.log(&format!("lane {lane}: #{job_id} worker error: {PANIC_CLASS}"));
+        let ran = lock(&o.ran).take();
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ran {
+            Some((result, started)) => self.ran_to_end(lane, spec, o, result, started),
+            None => {
+                o.final_flush();
+                let gone = if o.launching.load(Ordering::SeqCst) { None } else { Some(true) };
+                let summary = Some(format!("worker error: {PANIC_CLASS}"));
+                self.finish(job_id, "failed", Value::Null, summary, o, None, None, None, None, gone);
+                self.cleanup(spec, true);
+            }
+        }));
+        if closed.is_err() {
+            // 닫다가 또 panic 했다 — heartbeat 에 영영 남기지 않는다(서버가 빠진 잡을 닫는다)
+            self.log(&format!("lane {lane}: #{job_id} panic while closing it — dropping it from the heartbeat"));
+            self.forget_job(job_id);
+        }
+    }
+
+    /// 닫을 수 없는 잡을 heartbeat 목록 · 관찰자 · 보내는 스레드에서 뺀다
+    fn forget_job(&self, job_id: u64) {
+        let sender = {
+            let mut st = self.st();
+            st.running.remove(&job_id);
+            st.observers.remove(&job_id);
+            st.cancel_requested.remove(&job_id);
+            st.senders.remove(&job_id)
+        };
+        if let Some(s) = sender {
+            s.halt.set();
+            s.wake.set();
+        }
     }
 
     fn notes(&self) -> Arc<Notes> {
@@ -1292,6 +1376,7 @@ impl Worker {
         let side = lock(&failed_tree).take();
         let failure = match ran {
             Ok(result) => {
+                *lock(&o.ran) = Some((result.clone(), started));
                 self.fault("ran");
                 return self.ran_to_end(lane, spec, o, result, started);
             }
@@ -2538,6 +2623,7 @@ mod tests {
             closed_state: Mutex::new(None),
             launching: AtomicBool::new(false),
             finish_sent: AtomicBool::new(false),
+            ran: Mutex::new(None),
             last_wake: Mutex::new(0.0),
         });
         let mut st = w.st.lock().unwrap();

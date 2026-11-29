@@ -13652,6 +13652,18 @@ MUTANTS = (
             "test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers",
         ),
     ),
+    Mutant(
+        # M5u PR4 P3 1라운드 #1 — 잡 고리의 panic 을 삼키기만 한다: finish 도 안전망도 없이 잡이
+        # running 에 남아 heartbeat 이 영영 싣는다(Python `run_claimed` 의 바깥 except 의 짝)
+        name="rs-job-panic-leaves-job-running",
+        path="rust/rcmw/src/worker.rs",
+        old="        if ran.is_err() { // mutcheck: rs-job-panic-leaves-job-running",
+        new="        if false && ran.is_err() {",
+        tests=(
+            "worker::tests::rw4_p3r1_1_a_panic_before_the_launch_closes_the_job_as_a_worker_error",
+        ),
+        runner="cargo",
+    ),
 )
 
 
