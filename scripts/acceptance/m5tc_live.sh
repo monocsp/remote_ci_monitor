@@ -1194,6 +1194,17 @@ give_up() {
   exit 3
 }
 
+# 도우미 실패 기록을 다른 판정 몫으로 옮긴다(hf_take)·되돌린다(hf_give) — 한 단계가 두 판정의 사실을
+# 섞어 모을 때 실패가 엉뚱한 판정에 붙지 않게
+hf_take() { # hf_take <file>
+  cat "$RUN/helper-fail" >>"$1" 2>/dev/null || true
+  : >"$RUN/helper-fail"
+}
+hf_give() { # hf_give <file>
+  cat "$1" >>"$RUN/helper-fail" 2>/dev/null || true
+  : >"$1"
+}
+
 # 도우미 한 번. 죽어도(0 이 아닌 종료) 하네스를 멈추지 않는다 — run/helper-fail 에 적고 0 을 돌려준다.
 # 다음 judge 가 그 단계를 UNKNOWN 으로 둔다(set -e 가 종료 1 로 끝내면 FAIL 로 읽힌다)
 h() {
@@ -1610,7 +1621,7 @@ step_job1() {
 
 # PI32-a~d: 주소 뒤를 위장 서버로
 step_impostor() {
-  local off j2 j4 imp n i facts st rc doc dj2 has
+  local off j2 j4 imp n i facts st rc doc dj2 j2_seen alive_before
   j2=$(h sentence j2 "$RURL")
   j4=$(h sentence j4 "$RURL")
   dj2=$(h sentence j2doctor "$RURL")
@@ -1646,12 +1657,16 @@ step_impostor() {
   done
   WORKER_HELLOS=${n:-0}
   [ "${n:-0}" -ge 2 ] || bad "the impostor got ${n:-0} hello(s) from the worker in 60 s, not 2 or more"
-  wait_text "$OUT/worker.log" "$off" "$j2" 10 || bad "the worker log has no J2 sentence"
-  alive "$W_PID" || bad "the worker process is gone"
+  # 워커 쪽 사실(J2 문장 · 살아 있음 · 상태 파일)은 검사 명령을 돌리기 전에 모으고 PI32-b 가 판정한다
+  j2_seen=0
+  wait_text "$OUT/worker.log" "$off" "$j2" 10 && j2_seen=1
+  alive_before=0
+  alive "$W_PID" && alive_before=1
+  hf_take "$RUN/helper-fail.a"
   facts=$(HOME="$WH" h pairstate "$WCONF")
+  hf_take "$RUN/helper-fail.b"
+  hf_give "$RUN/helper-fail.a"
   printf '%s\n' "$facts" >"$OUT/pair-state-impostor.txt"
-  [ "$(kv identity "$facts")" = failing ] || bad "state file server_identity is $(kv identity "$facts")"
-  [ "$(kv reason "$facts")" = hello_bad_mac ] || bad "state file reason is $(kv reason "$facts")"
 
   log "PI32: rcm worker --check and rcm doctor --role worker while the impostor holds the address"
   rc=0
@@ -1668,10 +1683,13 @@ step_impostor() {
   [ "$(kv requests "$imp")" -gt 0 ] 2>/dev/null || unk "the impostor log is empty"
   judge PI32-a "impostor log: $(kv requests "$imp") request(s), all POST /pair/hello, Authorization 0 · the worker said hello $WORKER_HELLOS times before the checks"
 
+  hf_give "$RUN/helper-fail.b"
+  [ "$alive_before" = 1 ] || bad "the worker process was gone before the checks"
   alive "$W_PID" || bad "the worker exited while the impostor held the address"
-  has=$(has_after "$OUT/worker.log" "$off" "$j2")
-  [ "$has" = 1 ] || bad "no J2 sentence in the worker log"
-  judge PI32-b "worker pid $W_PID still running · J2 sentence in its log · state file failing · hello_bad_mac"
+  [ "$j2_seen" = 1 ] || bad "the worker log has no J2 sentence within 10 s of the impostor's hellos"
+  [ "$(kv identity "$facts")" = failing ] || bad "state file server_identity is $(kv identity "$facts")"
+  [ "$(kv reason "$facts")" = hello_bad_mac ] || bad "state file reason is $(kv reason "$facts")"
+  judge PI32-b "worker pid $W_PID still running (before and after the checks) · J2 sentence in its log · state file (read before the checks) failing · hello_bad_mac"
 
   [ "$CHECK_RC" = 1 ] || bad "rcm worker --check exited $CHECK_RC, not 1"
   grep -qxF -- "FAIL  server identity $j2" "$OUT/worker-check.txt" || bad "no 'FAIL  server identity <J2>' row"
