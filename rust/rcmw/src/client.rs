@@ -134,6 +134,18 @@ impl WorkerClient {
         })
     }
 
+    /// 같은 서버 · 토큰, 다른 세션 id(죽은 세션 D 의 큐 · 재확인 — Python `copy.copy(client)`)
+    pub fn with_session(&self, session_id: &str) -> WorkerClient {
+        WorkerClient {
+            base: self.base.clone(),
+            server: self.server.clone(),
+            token: self.token.clone(),
+            session_id: session_id.to_string(),
+            timeout: self.timeout,
+            pool: self.pool.clone(),
+        }
+    }
+
     pub fn spec_path(&self) -> String {
         match &self.pool {
             Some(p) => format!("/worker/spec?pool={}", quote(p)),

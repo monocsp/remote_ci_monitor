@@ -30,6 +30,23 @@ pub const STOP_REPORT_SECONDS: f64 = 7.0;
 /// 3xx 줄을 다시 쓰는 간격(§4.7 — 1분에 한 번)
 pub const REDIRECT_LINE_SECONDS: f64 = 60.0;
 
+/// 로그 조각의 보통 상한. `test-knobs` 빌드만 env 로 줄인다(결정 373 — e2e RL18 의 200바이트,
+/// Python 시험의 `WRAPPER` 가 `remote_worker.LOG_BATCH_BYTES` 를 바꾸는 자리의 짝). 릴리스 빌드에는
+/// 그 env 의 이름이 없다(RW26 d)
+pub fn batch_bytes() -> u64 {
+    #[cfg(feature = "test-knobs")]
+    {
+        static KNOB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let knob = *KNOB.get_or_init(|| {
+            std::env::var("RCM_TEST_LOG_BATCH_BYTES").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(0)
+        });
+        if knob > 0 {
+            return knob;
+        }
+    }
+    chunk::LOG_BATCH_BYTES
+}
+
 /// Python `threading.Event`
 #[derive(Default)]
 pub struct Event {
@@ -278,7 +295,7 @@ impl JobSender {
             return true;
         }
         let since = self.proc.mono() - self.lock_flags().last_log;
-        let due = pending >= chunk::LOG_BATCH_BYTES || since >= LOG_FLUSH_SECONDS;
+        let due = pending >= batch_bytes() || since >= LOG_FLUSH_SECONDS;
         due && self.chunk().is_some_and(|c| !c.is_empty())
     }
 
@@ -417,7 +434,7 @@ impl JobSender {
     }
 
     fn chunk(&self) -> Option<Vec<u8>> {
-        chunk::next_piece(self.ob.as_ref(), self.dead.is_some())
+        chunk::piece(self.ob.as_ref(), self.dead.is_some(), batch_bytes(), chunk::LOG_PIECE_MAX_BYTES)
     }
 
     // ── 보내기 ──

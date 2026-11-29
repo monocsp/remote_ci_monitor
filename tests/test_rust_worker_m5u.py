@@ -4,8 +4,10 @@ M5u PR4 · RW10 · RW11 · RW12 · RW21 · RW23 · RW32 (d) · RW35 · RL13 · R
 추적에 잡히지 않는다(m5u F35). 그래서 RW 행마다 이 래퍼가 `cargo test --locked -- <이름 접두>`
 를 돌리고 「N passed」 가 기대 수 이상인지 단언한다(§7.2). 0 은 실패다.
 
-이 판의 `rcmw run` 은 기동까지다(넘기기 · 기동 등록의 거절 표 · 버전 409 의 다시 실행). 잡 고리는
-다음 라운드가 잇는다 — 그때 e2e 매트릭스(`RCM_TEST_WORKER_IMPL=rust`)가 켜진다.
+둘째 라운드부터 `rcmw run` 은 잡 고리까지 돈다: heartbeat(`seq` · `claims_settled`) · claim ·
+스냅샷 받기와 tar.gz 거절 필터 · 러너 · 잡마다 보내는 스레드(응답 표) · finish · 감시 틱 · W4 표 ·
+펜싱 · 죽은 세션 큐. 기존 e2e 를 Rust 로 다시 도는 매트릭스는 `tests/test_e2e_worker_impl_m5u.py`
+다(RW26).
 """
 
 from __future__ import annotations
@@ -83,16 +85,65 @@ def test_rw35_the_rust_worker_registers_with_worker_impl_rust(request):
     ran(request, "client::tests::rw10_register_", 1)
 
 
+@pytest.mark.slow
+def test_rw16_the_snapshot_filter_is_the_python_data_filter(request):
+    """RW16 — 벡터 `tar_filter` 를 Rust 가 같은 기대로 먹는다(절대 경로 · `..` · 바깥 링크 · 절대
+    링크 · 장치 · FIFO · 링크를 지난 멤버), 모드는 `filter="data"`, 깨진 gz 는 닫힌 까닭, PAX 이름,
+    realpath 는 posixpath. 거절이면 워크스페이스를 지우고 밖에 생긴 파일 0."""
+    ran(request, "tar::tests::rw16_", 6)
+
+
+@pytest.mark.slow
+def test_rw12_b_rw16_b_the_snapshot_is_streamed_to_a_part_file(request):
+    """RW12 (b) · RW16 (b) — 스냅샷은 `.part` 에 받아 길이를 본 뒤 바꾸고, 짧으면
+    `snapshot_unreachable`(Python 과 같이 상태 0), 404 는 `snapshot_download_failed` + 상태, `.part`
+    0. 거절된 스냅샷은 `snapshot_rejected` + `kind` + `member`."""
+    ran(request, "tree::tests::rw", 3)
+
+
+@pytest.mark.slow
+def test_rw11_rw14_rw15_the_report_sender_is_pythons(request):
+    """RW11 · RW14 · RW15 · RW3 · RL16 · RL46 — 잡마다 보내는 스레드: phase → 로그(오프셋) → finish,
+    `log_gap` 은 `expected_offset` 부터, 응답 표(5xx 백오프 · 4xx 버림 · `job_closed` 와 늦은 결과
+    키 · `not_registered` 재등록 · `protocol_required` · 펜싱), 3xx 는 따르지 않고 물러섬, 펜싱되면
+    좁은 확인 finish, 죽은 세션 큐는 D 로 재등록하지 않고 ok_at 을 올리지 않음, 끝난 지 300초 5xx 면
+    finish 먼저, 연결 실패는 순서 유지, 이어 보내기는 오프셋 질의부터."""
+    ran(request, "sender::tests::rw", 10)
+
+
+@pytest.mark.slow
+def test_rw5_rl1_rl26_the_self_stop_clock_is_pythons(request):
+    """RW5 · RL1 · RL2 · RL26 · RL30 · RL33 · RL56 — 문턱 `G − (T_req + grace_J + 10)`, 연결 상한
+    `L`, 표식 잡 grace 줄이기, `wgap = max(벽, 단조)`(잠듦 · 벽시계 뒤로), 일반 잡은 멈추지 않음."""
+    ran(request, "watchdog::tests::rl", 5)
+    ran(request, "worker::tests::rw5_", 1)
+
+
+@pytest.mark.slow
+def test_rw10_rw13_rw15_the_worker_loop_runs_a_job(request):
+    """RW10 · RW13 · RW15 · RW16 · RL25 · RL50 — 가짜 서버로 고리 전체: spec → whoami → register →
+    claim → phase → tree → phase → log → finish(골든 순서), 거절된 스냅샷은 프로세스 없이 failed,
+    옛 서버는 POST 없이 종료 3, 늦은 heartbeat 답은 취소 · 멈춤을 적용하지 않음(seq), W4 표,
+    펜싱된 heartbeat 은 종료 0."""
+    ran(request, "worker::tests::rw10_rl14_", 1)
+    ran(request, "worker::tests::rw16_", 2)
+    ran(request, "worker::tests::rw11_rl25_", 1)
+    ran(request, "worker::tests::rw13_", 1)
+    ran(request, "worker::tests::rw15_", 2)
+
+
 # ── 바이너리를 앞단과 이어서 ──────────────────────────────────────────────────
 
 
 class _Recorder(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, status: int, answer: dict):
+    def __init__(self, status: int, answer: dict, by_path: dict | None = None):
         self.seen: list[tuple[str, str, dict, bytes]] = []
         self.status = status
         self.answer = answer
+        #: 경로마다 다른 (상태, 본문) — 없으면 위의 둘
+        self.by_path = by_path or {}
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
@@ -102,8 +153,9 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         srv: _Recorder = self.server  # type: ignore[assignment]
         srv.seen.append((self.command, self.path, dict(self.headers), body))
-        data = json.dumps(srv.answer).encode()
-        self.send_response(srv.status)
+        status, answer = srv.by_path.get(self.path, (srv.status, srv.answer))
+        data = json.dumps(answer).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -120,8 +172,8 @@ class _Handler(BaseHTTPRequestHandler):
 def recorder():
     servers: list[_Recorder] = []
 
-    def make(status: int, answer: dict) -> _Recorder:
-        srv = _Recorder(status, answer)
+    def make(status: int, answer: dict, by_path: dict | None = None) -> _Recorder:
+        srv = _Recorder(status, answer, by_path)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         servers.append(srv)
         return srv
@@ -177,7 +229,15 @@ def test_rw23_rcm_worker_execs_rcmw_which_registers_with_the_token_from_the_fd(
     등록하고(`worker_impl: "rust"`, 등록 `version` = `rcmw --version`), 401 이면 Python 과 같은
     `rcm: … — set RCM_WORKER_TOKEN` 과 종료 2."""
     binary = rust_tool.release_binary(request)
-    srv = recorder(401, {"error": "unauthorized"})
+    # 등록 전의 GET 둘(프로토콜 · 토큰 이름)은 지나고 등록이 401 — 골든 순서
+    srv = recorder(
+        401,
+        {"error": "unauthorized"},
+        {
+            "/worker/spec?pool=mac": (200, {"worker_protocol": 2}),
+            "/api/whoami": (200, {"name": "build-02"}),
+        },
+    )
     token = "tok-from-the-fd"
     cfg = tmp_path / "worker.toml"
     cfg.write_text(
