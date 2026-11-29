@@ -1648,7 +1648,7 @@ SN2_WRITES_THE_GUARD_DID_NOT_SEE = [
     # HFS+ 는 U+200C 같은 글자를 이름에서 무시했다(git CVE-2014-9390). 접어도 사라지지
     # 않으니 ASCII 밖 글자는 그 자체로 모른다
     "echo 'rcm setup --role server' > /home/op/Library/Launch\u200cAgents/x.plist",
-    # zsh EXTENDED_GLOB \uc758 `^` \ubd80\uc815 \uae00\ub86d \u2014 MULTIOS \ub85c \ub9de\ub294 \ud3f4\ub354\ub9c8\ub2e4 \uc4f4\ub2e4(P3 2\ub77c\uc6b4\ub4dc MED)
+    # zsh EXTENDED_GLOB 의 `^` 부정 글롭: MULTIOS 로 맞는 폴더마다 쓴다(P3 2라운드 MED)
     "echo 'rcm setup --role server' > ~/Library/^zzz/x.plist",
 ]
 

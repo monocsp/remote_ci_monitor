@@ -1735,7 +1735,7 @@ def _text_target_ok(target: str) -> bool:
     if not target.isascii():
         return False
     path = target[2:] if target.startswith("~/") else target
-    if not path or path.startswith("=") or any(c in path for c in "$*?[]{}~!"):
+    if not path or path.startswith("=") or any(c in path for c in "$*?[]{}~!^"):
         return False
     for part in path.split("/"):
         if part.casefold() in _TEXT_RUN_PLACES or (

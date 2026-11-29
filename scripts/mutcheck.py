@@ -12593,6 +12593,18 @@ MUTANTS = (
             "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
         ),
     ),
+    Mutant(
+        # 쓰는 자리의 zsh `^` 부정 글롭을 믿는다 — EXTENDED_GLOB 에서 `> ~/Library/^zzz/x.plist` 가
+        # MULTIOS 로 LaunchAgents 를 포함한 맞는 폴더마다 쓴다(PR #309 P3 2라운드)
+        name="guard-setup-net-caret-glob-target-trusted",
+        path="tools/guard_production.py",
+        old='any(c in path for c in "$*?[]{}~!^")',
+        new='any(c in path for c in "$*?[]{}~!")',
+        tests=(
+            "tests/test_guard_production_setup.py::"
+            "test_sn2_writes_the_guard_cannot_place_go_to_the_net",
+        ),
+    ),
 )
 
 
