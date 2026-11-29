@@ -29,7 +29,7 @@ import pytest
 
 from remote_ci_monitor import __version__, follow, hostsample, remote_worker
 from remote_ci_monitor.config import Probe, WorkerConfig, parse_preset
-from remote_ci_monitor.core.model import LOST, QUEUED, SUCCEEDED
+from remote_ci_monitor.core.model import BUSY_STATES, LOST, QUEUED, SUCCEEDED
 from remote_ci_monitor.remote_worker import RemoteWorker
 from remote_ci_monitor.server import ApiError
 from test_cli_worker import WORKER, make_server
@@ -220,6 +220,12 @@ class Rig:
 
     def state(self, jid: int) -> Any:
         return self.srv.store.get_job(jid)
+
+    def settled(self, jid: int) -> Any:
+        """잡이 도는 상태(`BUSY_STATES`)를 떠날 때까지 기다린 뒤의 잡. 어느 끝 상태인지는 부르는
+        쪽이 본다 — 재등록이 잡을 lost 로 닫았으면 그 lost 가 돌아온다."""
+        self.until(lambda: self.state(jid).state not in BUSY_STATES, f"#{jid} settled")
+        return self.state(jid)
 
     def count(self, text: str) -> int:
         return sum(1 for ln in self.logs if text in ln)
@@ -800,7 +806,7 @@ def test_registering_again_waits_for_a_registration_already_running(rig, monkeyp
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
     assert released, "a lane or the report thread registered again without waiting for the lock"
     rig.report_gate.set()
-    job = rig.state(jid)
+    job = rig.settled(jid)  # FW3 — 보고는 재등록 뒤에 닿을 수 있다. 끝 상태를 기다려서 본다
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
     assert rig.join() == 0
@@ -848,7 +854,7 @@ def test_a_job_not_reported_is_tried_again_before_registering_again(rig, monkeyp
     rig.down = False
     rig.until(lambda: rig.srv.store.get_worker(WORKER) is not None, "registered again")
     rig.report_gate.set()
-    job = rig.state(jid)
+    job = rig.settled(jid)  # FW3 — 보고는 재등록 뒤에 닿을 수 있다. 끝 상태를 기다려서 본다
     assert job.state == SUCCEEDED, (job.state, job.summary)
     rw.stop()
     assert rig.join() == 0
