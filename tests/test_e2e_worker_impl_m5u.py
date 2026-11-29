@@ -23,17 +23,37 @@ RW23 · RW25). 워커마다 env 로 구현을 고르므로 선택기와 상관�
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
+import signal
+import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import conftest
 import rust_tool
-from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV, check_real_worker
+from request_recorder import RequestRecorder
+from tcp_relay import TcpRelay
+from test_e2e_worker import (
+    PID_LINE,
+    TERMINAL,
+    WORKER_BINARY_ENV,
+    WORKER_IMPL_ENV,
+    _recorded_pgid,
+    check_real_worker,
+    is_dead,
+    pgrep_workers,
+    wait_until,
+)
+from test_e2e_worker_grace_m5tb import Grace, GWorker
+from test_e2e_worker_outbox_m5tb import GATED, GATED_TOML, queued_finish, server_log
 
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
@@ -200,3 +220,561 @@ def test_rw26_d_the_knob_build_reads_the_knob_and_the_release_build_does_not(req
     assert KNOB_ENV.encode() in knob.read_bytes()
     release = rust_tool.release_binary(request)
     assert b"RCM_TEST_" not in release.read_bytes()
+
+
+# ── 두 구현 섞기: 한 data_dir · 한 토큰 위에서 Python 과 Rust 가 번갈아 돈다 ─────────────────
+
+#: 잡 프로세스가 시작할 때의 상태를 한 줄 JSON 으로 찍는다(RW7). 파이썬이 시작하며 바꾸는
+#: SIGPIPE 는 보지 않는다 — 두 구현의 같은 프로브를 맞대어 본다
+PROBE_PY = """\
+import json, os, signal, sys
+fds = []
+for fd in range(3, 256):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    fds.append(fd)
+null, out, err = (os.fstat(n) for n in (0, 1, 2))
+dev = os.stat("/dev/null")
+doc = {
+    "env_keys": list(os.environ),
+    "leader": os.getpid() == os.getpgid(0) == os.getsid(0),
+    "blocked": sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])),
+    "term_default": signal.getsignal(signal.SIGTERM) == signal.SIG_DFL,
+    "int_ignored": signal.getsignal(signal.SIGINT) == signal.SIG_IGN,
+    "fds": fds,
+    "stdin_null": (null.st_dev, null.st_ino) == (dev.st_dev, dev.st_ino),
+    "one_pipe": (out.st_dev, out.st_ino) == (err.st_dev, err.st_ino),
+    "cwd_ws": os.path.realpath(os.getcwd()) == os.path.realpath(os.environ["RCM_WORKSPACE"]),
+}
+print("PROBE " + json.dumps(doc), flush=True)
+"""
+#: 첫 TERM 을 무시하는 잡 — 워커가 그 그룹을 멈추는 동안(grace) 두 번째 신호가 닿는다(RW23)
+STUBBORN = f'{PID_LINE}; trap "" TERM; while :; do sleep 1; done'
+CROSS_TOML = """
+[[presets]]
+name = "probe"
+pool = "linux"
+argv = ["{python}", "{probe}"]
+env_passthrough = ["PATH", "HOME"]
+timeout_seconds = 60
+[presets.env]
+RCM_PROBE = "1"
+
+[[presets]]
+name = "stubborn"
+pool = "linux"
+argv = ["sh", "-c", '{stubborn}']
+timeout_seconds = 300
+[presets.env]
+RCM_MARK_DIR = "{marks}"
+"""
+#: 구현을 바꿔 가며 같은 data_dir 를 도는 순서 — 두 방향과 두 번 뒤집기(RW25 (d))
+FLIPS = ("rust", "python", "rust", "python")
+BOTH_WAYS = [("python", "rust"), ("rust", "python")]
+
+
+def impl_env(env: dict[str, str], impl: str, binary: Path) -> dict[str, str]:
+    """워커 하나의 env — `rust` 면 앞단이 `rcmw` 를 exec 하고, `python` 이면 그 env 가 없다."""
+    out = dict(env)
+    if impl == "rust":
+        out[WORKER_IMPL_ENV] = "rust"
+        out[WORKER_BINARY_ENV] = str(binary)
+    else:
+        out.pop(WORKER_IMPL_ENV, None)
+        out.pop(WORKER_BINARY_ENV, None)
+    return out
+
+
+class Cross(Grace):
+    """`Grace` 에 구현을 고르는 `spawn_impl` 과 RW 프리셋을 더한 것."""
+
+    def __init__(self, tmp: Path, binary: Path, *, grace_seconds: int | None = None):
+        super().__init__(tmp)
+        self.binary = binary
+        probe = tmp / "probe.py"
+        probe.write_text(PROBE_PY)
+        text = self.server.config.read_text()
+        if grace_seconds is not None:
+            assert "grace_seconds = 2\n" in text
+            text = text.replace("grace_seconds = 2\n", f"grace_seconds = {grace_seconds}\n", 1)
+        self.server.config.write_text(
+            text
+            + GATED_TOML.format(gated=GATED, marks=self.marks)
+            + CROSS_TOML.format(
+                python=sys.executable, probe=probe, stubborn=STUBBORN, marks=self.marks
+            )
+        )
+        self.shared = tmp / "wdata-shared"
+
+    def spawn_impl(
+        self,
+        impl: str,
+        *,
+        name: str = "build-02",
+        data_dir: Path | None = None,
+        url: str | None = None,
+        lanes: int = 1,
+        timeout: float = 30,
+    ) -> GWorker:
+        if url is None:
+            url = self.relay.url if self.relay is not None else self.server.url
+        w = GWorker(self.server, name, self.tokens[name], self.tmp, url, len(self.workers))
+        if data_dir is not None:
+            w.data_dir = data_dir
+            w.argv[w.argv.index("--data") + 1] = str(data_dir)
+        w.argv[w.argv.index("--lanes") + 1] = str(lanes)
+        w.env = impl_env(w.env, impl, self.binary)
+        self.workers.append(w)
+        w.start(self.client, timeout)
+        return w
+
+    def kill9(self, w: GWorker) -> None:
+        """워커 프로세스만 SIGKILL — 잡 그룹은 그대로(진짜 충돌처럼)."""
+        assert w.proc is not None
+        os.kill(w.proc.pid, signal.SIGKILL)
+        w.proc.wait(timeout=10)
+
+
+@pytest.fixture
+def cross(tmp_path: Path, request):
+    c = Cross(tmp_path, rust_tool.release_binary(request))
+    yield c
+    c.teardown()
+
+
+def _probe(grace: Grace, jid: int) -> dict[str, Any]:
+    lines = [ln for ln in server_log(grace, jid).decode().splitlines() if ln.startswith("PROBE ")]
+    assert len(lines) == 1, server_log(grace, jid)
+    return json.loads(lines[0][len("PROBE ") :])
+
+
+def _session_files_held(pid: int, data_dir: Path) -> list[str]:
+    """`lsof -p <pid>` 에 보이는 세션 폴더 아래 파일(RW2 (b) — 잡이 물려받은 lock · outbox ·
+    stream)."""
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-Ffn"], capture_output=True, text=True, timeout=10
+    ).stdout
+    root = os.path.realpath(data_dir / "worker-sessions")
+    held, fd = [], ""
+    for line in out.splitlines():
+        if line.startswith("f"):
+            fd = line[1:]
+        elif line.startswith("n") and fd.isdigit():  # 열린 fd 만 — cwd · txt 는 빼고
+            if os.path.realpath(line[1:]).startswith(root):
+                held.append(f"{fd}:{line[1:]}")
+    return held
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("preset", ["plain", "ship"])
+def test_rw1_rw25_b_d_kill_9_and_the_other_implementation_takes_the_folder(cross, preset):
+    """RW1 · RW25 (b)(d) · RW2 (b) — 잡이 도는 중 워커를 `kill -9` 하고 같은 data_dir 로 다른
+    구현을 띄운다. 두 방향으로 두 번 뒤집는다. 새 워커는 앞 구현의 `proc.json`(pgid · 시작 시각)을
+    같은 프로세스로 읽어 산 그룹(일반 잡)을 멈추고, 등록이 앞 세션을 확인된 고아로 닫는다: 잡은
+    lost(`worker_restarted_without_job`), 홀드 0, `rcm wait` 는 lost 의 3. 표식 잡은 감독자가 먼저
+    끝낸다(RL43). 잡의 fd 에는 세션 폴더 파일이 없다(O_CLOEXEC). 서버 쪽은 바꾸지 않는다."""
+    cross.server.start()
+    jid = pid = None
+    for step, impl in enumerate(FLIPS):
+        w = cross.spawn_impl(impl, data_dir=cross.shared)
+        if jid is not None:
+            assert pid is not None
+            wait_until(lambda p=pid: is_dead(p), 30, f"{impl} to stop the orphan of #{jid}")
+            if preset == "plain":  # 산 그룹을 다음 구현이 멈췄다
+                line = f"orphan #{jid}: stopped process group"
+                wait_until(lambda ln=line, me=w: ln in me.log_text(), 10, f"{impl}: {line}")
+            done = cross.wait_state(jid, TERMINAL, 30)
+            assert (done["state"], done["summary_code"]) == (
+                "lost",
+                "worker_restarted_without_job",
+            ), (impl, done)
+            assert cross.holds() == [], impl
+            assert cross.wait_exit(jid, 10) == 3
+        if step == len(FLIPS) - 1:
+            break
+        jid = cross.submit(preset)
+        pid = cross.pid(jid)
+        wait_until(
+            lambda j=jid: _recorded_pgid(cross.shared, j) is not None, 10, f"proc.json #{jid}"
+        )
+        assert _session_files_held(pid, cross.shared) == [], impl
+        cross.kill9(w)
+        if preset == "plain":
+            assert not is_dead(pid)  # 감독자가 없는 일반 잡은 워커가 죽어도 산다
+    last = cross.submit("fails")
+    assert cross.wait_exit(last, 30) == 1  # 마지막 구현이 다음 잡을 받는다
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("log_5xx", [False, True], ids=["plain", "log_5xx"])
+@pytest.mark.parametrize("first,second", BOTH_WAYS, ids=["py-rust", "rust-py"])
+def test_rw3_rw14_a_finish_left_on_disk_is_sent_by_the_other_implementation(
+    cross, first, second, log_5xx
+):
+    """RW3 · RW14 (a) · RW25 (b) — 잡이 끝나 finish 를 디스크 큐에 쓴 채 워커가 `kill -9` 로 죽고
+    다른 구현이 같은 data_dir 로 이어 보낸다. 큐 파일은 아홉 키, 이어 보내기는 남은 로그만, finish
+    는 한 번이다: 잡은 진짜 결과(종료 5 → failed), `late_result` 없음, `log_complete`, 서버
+    `log.txt` 바이트가 잡 출력과 같다. `log_5xx` 면 서버의 로그 쓰기를 막아 두어 이어 보내기가 5xx
+    를 받는다 — 그동안 등록은 0이고 큐는 디스크에 남으며, 막은 것을 풀면 마저 보낸다."""
+    cross.server.start()
+    rec = RequestRecorder(cross.server.port)  # 워커 → 중계 → 녹화기 → 서버
+    cross.relay = TcpRelay(rec.port)
+    old = cross.spawn_impl(first, data_dir=cross.shared)
+    jid = cross.submit("gated")
+    cross.wait_state(jid, ("running",), 30)
+    wait_until(lambda: b"before" in _log_or_empty(cross, jid), 20, "the first line")
+    cross.relay.stop()
+    (cross.marks / f"go.{jid}").touch()
+    wait_until(lambda: queued_finish(cross.shared, jid) is not None, 30, "the finish on disk")
+    fin = queued_finish(cross.shared, jid)
+    assert fin is not None and (fin["outcome"], fin["exit_code"]) == ("failed", 5), fin
+    (box,) = cross.shared.glob(f"worker-sessions/*/jobs/{jid}/outbox.json")
+    keys = {"acked", "phase", "finish", "ended_at", "bundle", "log_stopped", "done", "broken"}
+    assert keys | {"length"} >= set(json.loads(box.read_text())) >= keys, box.read_text()
+    cross.kill9(old)
+    log = cross.server.data_dir / "jobs" / str(jid) / "log.txt"
+    if log_5xx:
+        log.chmod(0o444)
+    cross.relay.resume()
+    rec.clear()
+    if log_5xx:
+        late: list[GWorker] = []
+        starter = threading.Thread(
+            target=lambda: late.append(cross.spawn_impl(second, data_dir=cross.shared, timeout=90))
+        )
+        starter.start()
+
+        def refused_logs() -> int:
+            return sum(
+                1
+                for r in rec.snapshot()
+                if r["target"].endswith(f"/jobs/{jid}/log") and (r["status"] or 0) >= 500
+            )
+
+        wait_until(lambda: refused_logs() >= 2, 30, "the resumed log to get 5xx twice")
+        # 그동안 등록 0 — 죽은 세션 큐를 다 보내기(또는 300초) 전에는 등록하지 않는다
+        assert [r for r in rec.snapshot() if r["target"] == "/worker/register"] == []
+        assert cross.job(jid)["state"] == "running"
+        assert server_log(cross, jid) == b"before\n"
+        log.chmod(0o644)
+        starter.join(120)  # 서버가 앞 세션의 레인을 아직 보여 주므로 등록 전에도 돌아온다
+        assert late, cross.workers[-1].log_text()
+        again = late[0]
+
+        def targets() -> list[str]:
+            return [r["target"] for r in rec.snapshot()]
+
+        wait_until(lambda: "/worker/register" in targets(), 60, "the register after the queue")
+        order = targets()
+        assert order.index("/worker/register") > max(
+            i for i, t in enumerate(order) if t.endswith(f"/jobs/{jid}/finish")
+        ), order
+    else:
+        again = cross.spawn_impl(second, data_dir=cross.shared)
+    assert cross.wait_exit(jid, 60) == 1, (again.log_text(), cross.job(jid))
+    doc = cross.job(jid)
+    assert (doc["state"], doc["exit_code"]) == ("failed", 5), doc
+    assert doc["late_result"] is None and doc["log_complete"] is True, doc
+    assert server_log(cross, jid) == b"before\nafter\n"
+    rec.close()
+
+
+def _log_or_empty(grace: Grace, jid: int) -> bytes:
+    try:
+        return server_log(grace, jid)
+    except OSError:
+        return b""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("first,second", BOTH_WAYS, ids=["py-rust", "rust-py"])
+def test_rw15_a_rw2_a_the_other_implementation_fences_a_live_worker_on_the_same_folder(
+    cross, first, second
+):
+    """RW15 (a) · RW2 (a) — 같은 토큰 · 같은 data_dir 로 다른 구현 B 가 뜬다. A 는 살아서 세션 폴더
+    `lock` 을 쥐고 있으므로 B 는 그 폴더를 잠그지 못해 건너뛴다(flock 이 두 구현 사이에 보인다 —
+    고아 줄 0, 등록이 A 세션을 고아로 닫지 않는다). B 의 등록이 A 를 펜싱하고, A 는 표식 잡 그룹을
+    멈춘 뒤 좁은 확인 finish(lost · `worker_replaced` · 홀드 0)를 보내고 종료 0 이다."""
+    cross.server.start()
+    a = cross.spawn_impl(first, data_dir=cross.shared)
+    x = cross.submit("ship")
+    px = cross.pid(x)
+    wait_until(lambda: _recorded_pgid(cross.shared, x) is not None, 10, f"proc.json #{x}")
+    b = cross.spawn_impl(second, data_dir=cross.shared)
+    assert a.wait_exit(30) == 0, a.log_text()
+    wait_until(lambda: is_dead(px), 10, "the fenced worker to stop its group")
+    lx = cross.wait_state(x, TERMINAL, 30)
+    assert (lx["state"], lx["summary_code"]) == ("lost", "worker_replaced"), lx
+    assert cross.wait_exit(x, 10) == 3
+    assert cross.holds() == []
+    assert "orphan #" not in b.log_text(), b.log_text()
+    y = cross.submit("fails")
+    assert cross.wait_exit(y, 30) == 1  # 남은 B 가 다음 잡을 받는다
+
+
+@pytest.mark.slow
+def test_rw7_the_job_starts_in_the_same_state_under_both_implementations(cross):
+    """RW7 — 같은 프리셋을 Python 워커와 Rust 워커가 차례로 돌린다. 잡 env 의 키와 순서가 같고
+    (`build_env`: passthrough · preset.env · RCM_* — 워커의 토큰 · 서버 · 구현 env 는 0), 잡은 새
+    세션 · 새 그룹의 리더, 막힌 신호 0, SIGTERM 은 기본 처분, SIGINT 는 무시하지 않음, 3번 이상의
+    fd 0, stdin 은 /dev/null, stdout · stderr 는 한 파이프, cwd 는 워크스페이스다. 토큰은 서버
+    로그에 0건이다."""
+    cross.server.start()
+    seen: dict[str, dict[str, Any]] = {}
+    for impl in ("python", "rust"):
+        w = cross.spawn_impl(impl)
+        jid = cross.submit("probe")
+        assert cross.wait_exit(jid, 30) == 0, w.log_text()
+        seen[impl] = _probe(cross, jid)
+        assert cross.tokens["build-02"].encode() not in server_log(cross, jid)
+        w.signal(signal.SIGTERM)
+        assert w.wait_exit(30) == 0
+    py, rs = seen["python"], seen["rust"]
+    assert rs["env_keys"] == py["env_keys"], (py["env_keys"], rs["env_keys"])
+    assert not [k for k in rs["env_keys"] if k.startswith(("RCM_WORKER", "RCM_SERVER", "RCM_TOK"))]
+    assert {"PATH", "HOME", "RCM_PROBE", "RCM_JOB_ID", "RCM_LOG_FILE"} <= set(rs["env_keys"])
+    for doc in (py, rs):
+        assert doc["leader"] and doc["blocked"] == [] and doc["term_default"], doc
+        assert not doc["int_ignored"] and doc["fds"] == [], doc
+        assert doc["stdin_null"] and doc["one_pipe"] and doc["cwd_ws"], doc
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["python", "rust"])
+def test_rw23_a_second_signal_exits_one_at_once_and_ps_shows_a_worker(tmp_path, request, impl):
+    """RW23 — `ps` · `pgrep -f "worker --server …"` 에 워커로 보이고(exec argv 꼬리), 첫 SIGTERM
+    은 도는 잡을 멈추기 시작하며(TERM 을 무시하는 잡이라 grace 동안 기다린다) 그사이 둘째 SIGTERM
+    은 곧바로 종료 1 이다. 시험 서버의 grace 는 20초로 늘려 둘째 신호가 닿을 창을 연다."""
+    c = Cross(tmp_path, rust_tool.release_binary(request), grace_seconds=20)
+    try:
+        c.server.start()
+        w = c.spawn_impl(impl)
+        assert w.proc is not None
+        assert str(w.proc.pid) in pgrep_workers(c.server.port)
+        jid = c.submit("stubborn")
+        c.pid(jid)
+        w.signal(signal.SIGTERM)
+        wait_until(lambda: "signal 15: stopping" in w.log_text(), 10, "the first signal line")
+        w.signal(signal.SIGTERM)
+        assert w.wait_exit(10) == 1, w.log_text()
+        assert "signal 15 again: exiting now" in w.log_text(), w.log_text()
+    finally:
+        c.teardown()
+
+
+@pytest.mark.slow
+def test_rw12_a_every_request_is_its_own_connection_under_both_implementations(cross):
+    """RW12 (a) — 요청마다 새 연결과 `Connection: close` 다(결정 387). 녹화기 앞에서 두 구현이 각각
+    잡 하나를 돌린다: 받은 연결 수 = 요청 수, 본문 뒤 바이트 0(연결을 다시 쓰지 않는다), 워커 로그의
+    `server unreachable` 0줄."""
+    cross.server.start()
+    for impl in ("python", "rust"):
+        rec = RequestRecorder(cross.server.port)
+        try:
+            w = cross.spawn_impl(impl, url=rec.url)
+            jid = cross.submit("fails")
+            assert cross.wait_exit(jid, 30) == 1
+            w.signal(signal.SIGTERM)
+            assert w.wait_exit(30) == 0
+            reqs = rec.snapshot()
+            assert reqs and rec.accepted == len(reqs), (impl, rec.accepted, len(reqs))
+            assert sum(r["trailing_bytes"] for r in reqs) == 0, impl
+            closes = [dict((k.lower(), v) for k, v in r["headers"]).get("connection") for r in reqs]
+            assert set(closes) == {"close"}, (impl, closes)
+            assert "server unreachable" not in w.log_text(), w.log_text()
+        finally:
+            rec.close()
+
+
+class TimedRecorder(RequestRecorder):
+    """요청 머리가 닿은 순간(`at`)과 답이 끝나 연결을 닫은 순간(`done_at`)을 단조 시계로 적는
+    녹화기 — 시험이 폴링한 순간이 아니다."""
+
+    def _append(self, record: dict[str, Any]) -> None:
+        record["at"] = time.monotonic()
+        super()._append(record)
+
+    def _back(self, upstream: socket.socket, client: socket.socket, req: Any) -> None:
+        super()._back(upstream, client, req)
+        if req.record is not None:
+            req.record["done_at"] = time.monotonic()
+
+
+@pytest.mark.slow
+def test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503(cross):
+    """RW12 (c) — Rust 워커 레인 48 개가 빈 claim 을 되풀이하는 동안 `/api/status` 가 503 을 내지
+    않는다. 빈 답을 받은 레인은 다음 claim 전에 1초 이상 2초 미만의 지터를 쉰다: 쉰 시간(답이 끝난
+    순간부터 다음 claim 까지)은 1초 아래로 내려가지 않고, 한 값에 몰리지 않아 1.5초를 넘는 것이
+    적지 않다(같은 격자에 묶이지 않는다)."""
+    cross.server.start()
+    rec = TimedRecorder(cross.server.port)
+    try:
+        cross.spawn_impl("rust", url=rec.url, lanes=48, timeout=60)
+        codes: list[int] = []
+        until = time.monotonic() + 12
+        while time.monotonic() < until:
+            codes.append(cross.server.get("/api/status", cross.client)[0])
+            time.sleep(0.1)
+        seen: dict[int, list[dict[str, Any]]] = {}
+        for r in rec.snapshot():
+            if r["target"] == "/worker/claim" and r["body"] and r["status"] == 204:
+                seen.setdefault(json.loads(r["body"])["lane"], []).append(r)
+        assert set(codes) == {200}, sorted(set(codes))
+        assert len(seen) == 48, sorted(seen)
+        rests = [
+            b["at"] - a["done_at"]
+            for claims in seen.values()
+            for a, b in zip(claims, claims[1:], strict=False)
+            if "done_at" in a
+        ]
+        assert len(rests) >= 48, len(rests)
+        # 몇은 0에 가깝다 — 답의 끝(`done_at`)은 서버가 연결을 닫은 순간이라 워커가 답을 다 읽은
+        # 순간보다 늦을 수 있다. 그래서 하한은 대부분(90%)에만 건다
+        short = sum(1 for r in rests if r < 0.9)
+        assert short <= len(rests) // 10, (short, len(rests), sorted(rests)[:10])
+        long = sum(1 for r in rests if r >= 1.5)
+        assert long >= len(rests) // 5, (long, len(rests), sorted(rests)[::10])
+    finally:
+        rec.close()
+
+
+class DripProxy:
+    """요청줄에 `path` 가 든 첫 연결의 응답을 `count` 바이트까지 1초에 한 바이트씩 넘기고 그 뒤로는
+    아무것도 넘기지 않는 중계(RW12 (d) — 소켓 시한 안쪽으로 흘리다 멈추는 서버). 마지막 바이트를
+    보낸 시각과 클라이언트가 그 연결을 끊은 시각을 적는다. 나머지 연결은 그대로 넘긴다."""
+
+    def __init__(self, upstream_port: int, path: str, count: int):
+        self.upstream = ("127.0.0.1", upstream_port)
+        self.path = path.encode()
+        self.count = count
+        self.started: float | None = None
+        self.last_byte: float | None = None
+        self.ended: float | None = None
+        self._taken = False
+        self._lock = threading.Lock()
+        self._listener = socket.socket()
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(64)
+        self.port = self._listener.getsockname()[1]
+        self._socks: list[socket.socket] = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self._listener.close()
+        for s in self._socks:
+            _quiet_close(s)
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client: socket.socket) -> None:
+        try:
+            first = client.recv(65536)
+            up = socket.create_connection(self.upstream, timeout=30)
+        except OSError:
+            _quiet_close(client)
+            return
+        up.settimeout(None)
+        self._socks += [client, up]
+        with self._lock:
+            drip = not self._taken and self.path in first.split(b"\r\n", 1)[0]
+            self._taken = self._taken or drip
+        up.sendall(first)
+        if not drip:
+            threading.Thread(target=self._copy, args=(client, up), daemon=True).start()
+            self._copy(up, client)
+            return
+        threading.Thread(target=self._watch_client, args=(client, up), daemon=True).start()
+        self.started = time.monotonic()
+        answer = b""
+        try:
+            while len(answer) < self.count:
+                more = up.recv(65536)
+                if not more:
+                    break
+                answer += more
+            for i in range(min(self.count, len(answer))):
+                client.sendall(answer[i : i + 1])
+                self.last_byte = time.monotonic()
+                time.sleep(1.0)
+        except OSError:
+            pass
+
+    def _watch_client(self, client: socket.socket, up: socket.socket) -> None:
+        """클라이언트 쪽 읽기 — 남은 요청 본문은 위로 넘기고, 끊으면(0 바이트 · 오류) 시각을
+        적는다."""
+        try:
+            while True:
+                data = client.recv(65536)
+                if not data:
+                    break
+                up.sendall(data)
+        except OSError:
+            pass
+        self.ended = time.monotonic()
+        _quiet_close(client)
+        _quiet_close(up)
+
+    @staticmethod
+    def _copy(src: socket.socket, dst: socket.socket) -> None:
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        _quiet_close(src)
+        _quiet_close(dst)
+
+
+def _quiet_close(s: socket.socket) -> None:
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        s.close()
+    except OSError:
+        pass
+
+
+#: 흘리는 바이트 수 — 1초에 하나라 그 동안은 소켓 시한(15초)이 걸리지 않는다
+DRIP_BYTES = 20
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["python", "rust"])
+def test_rw12_d_a_dripping_heartbeat_ends_at_the_socket_timeout_like_python(cross, impl):
+    """RW12 (d) — 요청 기한은 Python 과 같은 뜻이다: 연결 · 쓰기 · 읽기 한 번마다의 시한(일반 15초)
+    이고 요청 전체의 시한이 아니다. heartbeat 응답을 1초에 한 바이트씩 20초 흘리는 동안 워커는 그
+    연결을 끊지 않고, 흘리기를 멈추면 마지막 바이트에서 15초 전에는 끊지 않는다(그리고 끊는다).
+    그사이 워커는 잡을 받는다 — 붙잡힌 heartbeat 하나가 레인을 막지 않는다."""
+    cross.server.start()
+    drip = DripProxy(cross.server.port, "/worker/heartbeat", DRIP_BYTES)
+    try:
+        cross.spawn_impl(impl, url=drip.url)
+        wait_until(lambda: drip.started is not None, 30, "the dripping heartbeat")
+        jid = cross.submit("fails")
+        assert cross.wait_exit(jid, 30) == 1
+        wait_until(lambda: drip.ended is not None, 120, "the worker to give the heartbeat up")
+        assert drip.started is not None and drip.ended is not None
+        assert drip.last_byte is not None, "the worker cut the drip before its first byte"
+        dripped = drip.last_byte - drip.started
+        assert dripped >= DRIP_BYTES - 2, (dripped, "the worker cut a request that kept talking")
+        silent = drip.ended - drip.last_byte
+        assert silent >= 14.0, silent
+    finally:
+        drip.close()
