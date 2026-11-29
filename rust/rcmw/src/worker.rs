@@ -17,6 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::client::{ClientError, WorkerClient};
 use crate::drain::{self, Drain};
+use crate::host::{self, Sampler};
+use crate::probe;
 use crate::handoff::{self, Handoff};
 use crate::outbox::JobOutbox;
 use crate::outbox::json::{self, Value};
@@ -161,20 +163,22 @@ fn strerror(e: &std::io::Error) -> String {
 /// 기동 등록(Python `RemoteWorker.register` 의 거절 표 + `cmd_worker` 의 `WorkerFollow`).
 /// 성공하면 등록 답. 끝내야 하면 `Exit`. 따라가야 하면 `restart` 로 exec 하고 돌아오지 않는다
 pub fn start_register(client: &WorkerClient, h: &Handoff, name: &str, env: &mut StartEnv) -> Result<Value, Exit> {
-    register_with(client, h, name, env, &[], &[])
+    register_with(client, h, name, env, None, &[], &[])
 }
 
-/// 등록 고리(Python `RemoteWorker.register`) — `previous` · `unverified` 는 첫 등록만 싣는다
+/// 등록 고리(Python `RemoteWorker.register`) — `previous` · `unverified` 는 첫 등록만 싣는다.
+/// `host` 는 호스트 사실 아홉 키(등록마다 같은 값)
 pub fn register_with(
     client: &WorkerClient,
     h: &Handoff,
     name: &str,
     env: &mut StartEnv,
+    host: Option<Value>,
     previous: &[String],
     unverified: &[String],
 ) -> Result<Value, Exit> {
     loop {
-        match client.register(&h.pool, h.lanes, Some(name), crate::VERSION, None, previous, unverified) {
+        match client.register(&h.pool, h.lanes, Some(name), crate::VERSION, host.clone(), previous, unverified) {
             Ok(out) => return Ok(out),
             Err(e) => {
                 if e.status == 409 && e.code() == Some("session_fenced") {
@@ -645,6 +649,14 @@ pub struct Worker {
     pub drain: Drain,
     /// 첫 신호를 받았다 — 드레인 끝이어도 다시 실행하지 않는다(Python `signalled`)
     pub signalled: AtomicBool,
+    /// 호스트 사실 — 프로세스 하나에 한 번 잰다(등록과 능력 보고가 같은 값을 보낸다)
+    facts: std::sync::OnceLock<Value>,
+    /// 능력 보고의 세대 · 주기 · 재는 중(`probe.rs`)
+    pub reporter: probe::Reporter,
+    /// heartbeat 의 `host_sample` 을 내는 표본 스레드
+    sampler: Mutex<Option<Arc<Sampler>>>,
+    /// 표본 스레드를 띄우나 — 시험 빌드는 기본이 끔(`top` · `ioreg` 를 시험마다 돌리지 않게)
+    pub sample_host: AtomicBool,
 }
 
 impl Worker {
@@ -678,11 +690,68 @@ impl Worker {
             restarted_at,
             drain: Drain::new(policy, restarted_epoch),
             signalled: AtomicBool::new(false),
+            facts: std::sync::OnceLock::new(),
+            reporter: probe::Reporter::default(),
+            sampler: Mutex::new(None),
+            sample_host: AtomicBool::new(!cfg!(test)),
         })
     }
 
     pub fn session_id(&self) -> &str {
         &self.client.session_id
+    }
+
+    /// 호스트 사실 아홉 키(Python `host_facts`) — `python` 은 앞단이 잰 값(결정 375)
+    pub fn host_facts(&self) -> Value {
+        self.facts.get_or_init(|| host::host_facts(self.h.python.as_deref())).clone()
+    }
+
+    /// 명세를 받아 재고 보낸다(Python `measure_and_report`). 레인이 뜨기 전 · 세대가 바뀌었을 때
+    pub fn measure_and_report(&self) -> bool {
+        let name = lock(&self.name).clone();
+        let key = host::host_key_from(host::hardware_id().as_deref(), &name);
+        let env = probe::process_env();
+        let log = |l: &str| self.log(l);
+        self.reporter.measure_and_report(probe::Inputs {
+            client: &self.client,
+            env: &env,
+            host_key: &key,
+            accept_any: self.h.accept_any,
+            host: self.host_facts(),
+            mono: self.mono(),
+            log: &log,
+        })
+    }
+
+    /// heartbeat 스레드에서 재지 않는다 — 프로브 묶음이 `worker_timeout_seconds` 를 넘으면 서버가
+    /// 이 워커를 down 으로 본다. 따로 띄우고, 재는 중이면 겹치지 않는다
+    fn measure_later(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("rcm-worker-measure".into()).spawn(move || {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.measure_and_report()));
+            if ran.is_err() {
+                me.log(&format!("capabilities: {PANIC_CLASS}"));
+            }
+        });
+    }
+
+    /// 낡지 않은 마지막 표본(없으면 None — 키째 안 보낸다)
+    fn host_sample(&self) -> Option<Value> {
+        let sampler = lock(&self.sampler).clone()?;
+        sampler.heartbeat_doc(self.epoch())
+    }
+
+    fn start_sampler(self: &Arc<Self>) {
+        if !self.sample_host.load(Ordering::SeqCst) {
+            return;
+        }
+        let sampler = Sampler::new(self.h.host.clone(), self.h.data_dir.clone());
+        let stop = Arc::clone(self);
+        let clock = Arc::clone(self);
+        let started = sampler.start(Arc::new(move |d| stop.stopping.wait(d)), Arc::new(move || clock.epoch()));
+        if started.is_ok() {
+            *lock(&self.sampler) = Some(sampler);
+        }
     }
 
     fn st(&self) -> StGuard<'_> {
@@ -783,9 +852,11 @@ impl Worker {
         loop {
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
-            match self.client.register(&self.h.pool, self.h.lanes, Some(&name), crate::VERSION, None, &[], &[]) {
+            let host = Some(self.host_facts()); // mutcheck: rs-reregister-without-host-facts
+            match self.client.register(&self.h.pool, self.h.lanes, Some(&name), crate::VERSION, host, &[], &[]) {
                 Ok(out) => {
                     self.mark_ok(sent.0, sent.1);
+                    self.reporter.forget_generation();
                     self.apply_register(&out);
                     return Ok(());
                 }
@@ -844,12 +915,13 @@ impl Worker {
             hb.inflight += 1;
         }
         let sent = (self.epoch(), self.mono());
+        let sample = self.host_sample(); // mutcheck: rs-heartbeat-without-host-sample
         let (tx, rx) = std::sync::mpsc::channel();
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("rcm-worker-heartbeat-call".into()).spawn(move || {
             let held = Inflight(&me.hb);
             me.fault("hb_call");
-            let out = me.client.heartbeat(&jobs, None, seq, settled);
+            let out = me.client.heartbeat(&jobs, sample, seq, settled);
             if out.is_ok() {
                 me.mark_ok(sent.0, sent.1);
             }
@@ -954,6 +1026,11 @@ impl Worker {
             st.hb_applied = seq;
             st.cancel_requested = cancel;
             st.paused = paused; // mutcheck: rs-stale-hb-paused-applied
+        }
+        drop(st);
+        // 서버가 설정을 다시 읽었거나(세대) 다시 잴 때가 됐다 — 명세부터 다시 받는다(M5n §4.2)
+        if self.reporter.due(out.get("generation"), self.mono()) { // mutcheck: rs-generation-change-not-measured
+            self.measure_later();
         }
         true
     }
@@ -1931,7 +2008,8 @@ impl Worker {
                 log: &mut *env.log,
                 wait: &mut *env.wait,
             };
-            let out = register_with(&self.client, &self.h, &name, &mut env, &lists.0, &lists.1)?;
+            let host = Some(self.host_facts()); // mutcheck: rs-register-without-host-facts
+            let out = register_with(&self.client, &self.h, &name, &mut env, host, &lists.0, &lists.1)?;
             self.mark_ok(sent.0, sent.1);
             Ok((out, lists.0))
         });
@@ -1959,6 +2037,9 @@ impl Worker {
             self.client.server,
             self.heartbeat_seconds()
         ));
+        self.start_sampler();
+        // 레인이 뜨기 **전에** 재서 보낸다 — 첫 claim 부터 이 워커가 무엇을 할 수 있는지 서버가 안다
+        self.measure_and_report(); // mutcheck: rs-lanes-start-before-the-report
         self.heartbeat_guarded();
         let spawn = |name: String, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name).spawn(f);
         let me = Arc::clone(self);
@@ -2031,8 +2112,10 @@ impl Worker {
         1
     }
 
-    /// exec 직전 — 측정이 돌고 있으면 프로브를 정리한다(`probe.rs`)
-    fn release_probes(&self) {}
+    /// exec 직전 — 측정이 돌고 있으면 `grace_seconds` 까지 기다리고, 그래도 돌면 그 프로브를 끝낸다
+    fn release_probes(&self) {
+        self.reporter.release_probes(self.h.grace_seconds as f64);
+    }
 }
 
 impl Proc for Worker {
@@ -2537,9 +2620,10 @@ mod tests {
         let data = tmp("e2e");
         let (w, logs) = worker_at(&srv.url(), &data, true);
         assert_eq!(run_worker(&w), Ok(0));
-        // 골든 success.jsonl 의 순서(능력 보고는 PR5) — heartbeat 는 따로 돈다. phase 는 보내는
-        // 스레드가 마지막 값만 보내므로 스냅샷 GET 과 앞뒤가 바뀌거나 하나로 합쳐질 수 있다(Python 도
-        // 같다) — phase 는 따로 본다
+        // 골든 success.jsonl 의 순서 — heartbeat 는 따로 돈다. 등록 뒤 레인이 뜨기 전에 명세를 다시
+        // 받아 능력 보고를 보낸다(PR5, Python `measure_and_report`). phase 는 보내는 스레드가 마지막
+        // 값만 보내므로 스냅샷 GET 과 앞뒤가 바뀌거나 하나로 합쳐질 수 있다(Python 도 같다) — phase 는
+        // 따로 본다
         let all = paths(&srv);
         let phases = all.iter().filter(|p| *p == "POST /worker/jobs/1/phase").count();
         assert!((1..=2).contains(&phases), "{all:?}");
@@ -2550,6 +2634,8 @@ mod tests {
                 "GET /worker/spec?pool=mac",
                 "GET /api/whoami",
                 "POST /worker/register",
+                "GET /worker/spec?pool=mac",
+                "POST /worker/capabilities",
                 "POST /worker/claim",
                 "GET /worker/jobs/1/tree",
                 "POST /worker/jobs/1/log",
@@ -4389,6 +4475,139 @@ mod tests {
         assert_eq!(code, Ok(1), "{logs:?}");
         assert_eq!(execs.lock().unwrap().len(), 1, "{logs:?}");
         assert!(logs.iter().any(|l| l == &format!("lane 1: server runs v9.9.9 — {}", drain::DRAINING)), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR5: 호스트 사실 · 능력 보고 · 표본 (RW19) ──
+
+    fn bodies(srv: &crate::http::testserver::Server, line_start: &str) -> Vec<Value> {
+        srv.requests()
+            .iter()
+            .filter(|r| r.request_line().starts_with(line_start))
+            .map(|r| json::parse(std::str::from_utf8(&r.body).unwrap()).unwrap())
+            .collect()
+    }
+
+    fn keys(v: &Value) -> Vec<String> {
+        match v {
+            Value::Object(items) => items.iter().map(|(k, _)| k.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rw19_worker_a_register_and_the_report_carry_the_host_facts_before_the_first_claim() {
+        // RW19 (a)(c) — 등록 본문에 호스트 사실 아홉 키(`python` 은 앞단 값), 등록 뒤 레인이 뜨기 전에
+        // 명세를 다시 받아 능력 보고를 보낸다. 보고의 키 순서 · host_key 꼴 · 같은 호스트 사실
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(claim_answer(r#"["/bin/sh", "-c", "true"]"#, ""), gzip(&tar_bytes(&[])));
+        let data = tmp("rw19-reg");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let reg = &bodies(&srv, "POST /worker/register")[0];
+        assert_eq!(
+            keys(reg),
+            ["worker_session_id", "pool", "lanes", "host_name", "version", "worker_protocol", "previous_sessions", "unverified_sessions", "host", "worker_impl"]
+        );
+        let host_doc = reg.get("host").unwrap();
+        assert_eq!(keys(host_doc), host::HOST_KEYS);
+        assert_eq!(host_doc.get("python"), Some(&Value::Str("3.11.15".into())));
+        let caps = bodies(&srv, "POST /worker/capabilities");
+        assert_eq!(caps.len(), 1);
+        assert_eq!(keys(&caps[0]), ["worker_session_id", "generation", "host_key", "accept_any", "fingerprint", "presets", "host"]);
+        assert!(caps[0].get("host").unwrap().same(host_doc));
+        let key = caps[0].get("host_key").and_then(Value::as_str).unwrap();
+        assert!(key.len() == 16 || key == "worker:build-02", "{key}");
+        let lines = lines(&srv);
+        let report = lines.iter().position(|l| l.starts_with("POST /worker/capabilities")).unwrap();
+        let claim = lines.iter().position(|l| l.starts_with("POST /worker/claim")).unwrap();
+        assert!(report < claim, "{lines:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_a_a_re_registration_sends_the_host_facts_and_forgets_the_generation() {
+        // RW19 (a) — 도는 중의 재등록도 호스트 사실을 싣고, 서버가 이 워커의 보고를 지웠으니 세대를
+        // 잊는다(다음 heartbeat 이 다시 잰다, M5n §19-5)
+        let srv = start(|req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/register" => answer(200, r#"{"name": "build-02", "heartbeat_seconds": 1}"#),
+                "/worker/spec?pool=mac" => answer(200, r#"{"generation": "g1", "presets": []}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("rw19-rereg");
+        let (w, _logs) = worker_at(&srv.url(), &data, false);
+        assert!(w.measure_and_report());
+        assert_eq!(w.reporter.generation().as_deref(), Some("g1"));
+        assert!(w.register_running().is_ok());
+        assert_eq!(w.reporter.generation(), None);
+        let reg = &bodies(&srv, "POST /worker/register")[0];
+        assert_eq!(keys(reg.get("host").unwrap()), host::HOST_KEYS);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_c_a_new_generation_in_the_heartbeat_measures_again_off_the_heartbeat_thread() {
+        // RW19 (c) — heartbeat 응답의 `generation` 이 보고한 세대와 다르면 따로 띄운 스레드에서 다시
+        // 재서 보낸다. 같은 세대면(주기 안) 보내지 않는다. 세대를 안 보내는 서버에는 보고하지 않는다
+        let served = Arc::new(Mutex::new(String::from("g1")));
+        let g2 = served.clone();
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            let g = g2.lock().unwrap().clone();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, &format!(r#"{{"generation": "{g}", "presets": []}}"#)),
+                "/worker/heartbeat" => answer(200, &format!(r#"{{"generation": "{g}"}}"#)),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("rw19-gen");
+        let (w, _logs) = worker_at(&srv.url(), &data, false);
+        assert!(w.measure_and_report());
+        let count = || bodies(&srv, "POST /worker/capabilities").len();
+        assert!(w.heartbeat_once());
+        // 같은 세대 — 다시 재지 않는다(그사이 다른 보고가 가면 빨개진다)
+        assert!(!w.reporter.due(Some(&Value::Str("g1".into())), w.mono()));
+        assert_eq!(count(), 1);
+        *served.lock().unwrap() = "g2".into();
+        assert!(w.heartbeat_once());
+        assert!(wait_until(10.0, || count() == 2), "a new generation was not measured");
+        assert!(wait_until(10.0, || w.reporter.generation().as_deref() == Some("g2")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_d_the_heartbeat_carries_a_fresh_host_sample_and_drops_a_stale_one() {
+        // RW19 (d) — 표본이 있으면 heartbeat 끝에 `host_sample`(Python `host_json` 에서 다섯 키를 뺀
+        // 것), 3 × 주기보다 낡으면 키째 보내지 않는다(fail-open 구멍을 막는다, M5f §3.1)
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("rw19-sample");
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, _logs) = worker_with_clock(&srv.url(), &data, clock);
+        let sampler = Sampler::new(w.h.host.clone(), data.clone());
+        let raw = || host::Raw {
+            cpu: host::parse_top_cpu("CPU usage: 1.0% user, 2.0% sys, 97.0% idle"),
+            memory: host::mac_memory(None, Some(1024)),
+            load: Some([0.5, 0.5, 0.5]),
+            top: Vec::new(),
+            gpu: None,
+            gpu_note: None,
+            gpu_note_code: None,
+        };
+        sampler.record(raw(), w.epoch());
+        *lock(&w.sampler) = Some(sampler);
+        assert!(w.heartbeat_call(Vec::new(), 1, 0).is_ok());
+        let hb = bodies(&srv, "POST /worker/heartbeat");
+        assert_eq!(keys(&hb[0]), ["worker_session_id", "jobs", "seq", "claims_settled", "host_sample"]);
+        let sample = hb[0].get("host_sample").unwrap();
+        assert_eq!(keys(sample).first().map(String::as_str), Some("interval_seconds"));
+        assert!(sample.get("name").is_none() && sample.get("stale").is_none() && sample.get("sampled_at").is_none());
+        hand.advance(3.0 * 5.0 + 1.0);
+        assert!(w.heartbeat_call(Vec::new(), 2, 0).is_ok());
+        let hb = bodies(&srv, "POST /worker/heartbeat");
+        assert_eq!(keys(&hb[1]), ["worker_session_id", "jobs", "seq", "claims_settled"]);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

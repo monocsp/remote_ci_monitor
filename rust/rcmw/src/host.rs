@@ -1,0 +1,1116 @@
+//! 호스트 사실 · 하드웨어 신원 · 호스트 표본(M5u PR5, Python `hostsample.py` · `core/hostparse.py`
+//! 의 짝, RW19).
+//!
+//! - 호스트 사실(`host_facts`)은 등록과 능력 보고에 싣는 아홉 키다(`HOST_KEYS`, 서버의
+//!   `HOST_FACT_KEYS` 와 같다). 명령은 `LANG=C` · `LC_ALL=C` 와 `FACT_PATH` 로만 돈다. `python` 은
+//!   앞단이 잰 값을 넘기기 문서로 받는다(결정 375). 프로세스 하나에 한 번 잰다.
+//! - 하드웨어 신원(`hardware_id`)의 원문은 이 프로세스 밖으로 나가지 않는다 — `host_key_from` 이
+//!   sha256 앞 16자로 바꾼다. 같은 머신에서 Python 워커와 같은 `host_key` 가 나온다.
+//! - 표본(`Sampler`)은 `[host] interval_seconds` 마다 CPU · 메모리 · 부하 · GPU · 디스크 · 상위
+//!   프로세스를 잰다. heartbeat 에는 낡지 않은 마지막 표본만 싣는다(낡으면 키째 안 보냄, M5f §3.1).
+//!
+//! 파서는 순수 함수다. 값이 없으면 `None`(0 이 아니다) — 화면은 「모름」을 「0」과 다르게 그린다.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::handoff::Host;
+use crate::outbox::json::{self, Value};
+use crate::sender::lock;
+
+/// 등록 · 능력 보고에 싣는 호스트 사실의 키(Python `remote_worker.HOST_KEYS`)
+pub const HOST_KEYS: [&str; 9] =
+    ["os", "os_release", "os_like", "arch", "rosetta", "container", "root", "package_manager", "python"];
+/// 명령 하나의 시한(Python `COMMAND_TIMEOUT`)
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+/// 패키지 관리자를 찾고 사실 명령을 부르는 PATH(Python `FACT_PATH`)
+pub const FACT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// 있는지만 본다(실행하지 않는다)
+pub const PACKAGE_MANAGERS: [&str; 4] = ["brew", "apt-get", "dnf", "pacman"];
+pub const CONTAINER_MARKERS: [&str; 2] = ["/.dockerenv", "/run/.containerenv"];
+pub const LINUX_MACHINE_ID: [&str; 2] = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+pub const PAGE_SIZE_DEFAULT: i128 = 4096;
+pub const STALE_MULTIPLIER: f64 = 3.0;
+pub const PROC_STAT_DELTA_SECONDS: f64 = 1.0;
+pub const GPU_NO_SAMPLER: &str = "no_sampler";
+pub const GPU_NO_GPU: &str = "no_gpu";
+pub const GPU_SAMPLER_FAILED: &str = "sampler_failed";
+
+/// 멈춤을 기다리는 함수 — 많아야 그 초만큼 기다리고 멈춤이 켜졌으면 참(워커의 `stopping`)
+pub type Wait = Arc<dyn Fn(f64) -> bool + Send + Sync>;
+
+/// Python `sys.platform` 꼴(`darwin` · `linux`)
+pub fn platform() -> &'static str {
+    if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }
+}
+
+// ── 명령 ───────────────────────────────────────────────────────────────────
+
+/// 명령 하나의 (종료 코드, stdout). 못 띄웠거나 시한을 넘겼으면 None. `env` 가 있으면 그것만
+/// 넘기고(실행 파일도 그 PATH 로 찾는다) 없으면 이 프로세스의 env 를 물려준다
+pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duration) -> Option<(i32, String)> {
+    let (first, rest) = argv.split_first()?;
+    let exe = match env {
+        Some(vars) => {
+            let path = vars.iter().find(|(k, _)| *k == "PATH").map(|(_, v)| *v).unwrap_or("");
+            crate::tools::which(first, path)?
+        }
+        None => first.to_string(),
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(vars) = env {
+        cmd.env_clear();
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let until = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                // Python `subprocess.run(timeout=…)` 처럼 자식만 끝낸다
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let buf = reader.join().unwrap_or_default();
+    let code = status.code().unwrap_or(-1);
+    Some((code, String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// 0 으로 끝난 명령의 stdout(Python `_run_command`)
+fn run_ok(argv: &[&str]) -> Option<String> {
+    match run_command(argv, None, COMMAND_TIMEOUT) {
+        Some((0, out)) => Some(out),
+        _ => None,
+    }
+}
+
+fn read_file(path: &str) -> Option<String> {
+    std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Python `str.strip()` — 유니코드 공백을 벗긴다
+fn py_strip(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
+// ── 신원 (M5n §3 · §4.1) ────────────────────────────────────────────────────
+
+/// 이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id`). 못 읽으면 None
+pub fn hardware_id() -> Option<String> {
+    if platform() == "darwin" {
+        return ioreg_platform_uuid(&run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).unwrap_or_default());
+    }
+    LINUX_MACHINE_ID.iter().find_map(|p| read_file(p).map(|t| py_strip(&t).to_string()).filter(|t| !t.is_empty()))
+}
+
+/// `ioreg -rd1 -c IOPlatformExpertDevice` 의 `"IOPlatformUUID" = "…"` 값
+pub fn ioreg_platform_uuid(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if line.contains("\"IOPlatformUUID\"") {
+            if let Some((_, value)) = line.split_once('=') {
+                let v = py_strip(value).trim_matches('"');
+                return (!v.is_empty()).then(|| v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 하드웨어 신원의 sha256 앞 16자. 못 읽었으면 `worker:<이름>`(그 워커 혼자 한 호스트)
+pub fn host_key_from(raw: Option<&str>, worker: &str) -> String {
+    let raw = py_strip(raw.unwrap_or(""));
+    if raw.is_empty() {
+        return format!("worker:{worker}");
+    }
+    crate::session::sha256_hex(raw.as_bytes())[..16].to_string()
+}
+
+// ── 호스트 사실 (M5t-a 결정 246) ─────────────────────────────────────────────
+
+const FACT_ENV: [(&str, &str); 3] = [("PATH", FACT_PATH), ("LANG", "C"), ("LC_ALL", "C")];
+
+/// 사실 명령 하나의 stdout(Python `_fact_command`). `systemd-detect-virt` 는 0 이 아닌 종료에도
+/// stdout 이 답이다(컨테이너가 아니면 `none` 을 찍고 1 로 끝난다)
+fn fact_command(argv: &[&str]) -> Option<String> {
+    let (code, out) = run_command(argv, Some(&FACT_ENV), COMMAND_TIMEOUT)?;
+    if code == 0 || (argv[0] == "systemd-detect-virt" && !py_strip(&out).is_empty()) {
+        return Some(out);
+    }
+    None
+}
+
+fn fact(argv: &[&str]) -> Option<String> {
+    let out = fact_command(argv)?;
+    let t = py_strip(&out);
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// `/etc/os-release` — `KEY=value` 줄(값의 따옴표는 벗긴다)
+pub fn parse_os_release(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for raw in text.lines() {
+        let line = py_strip(raw);
+        if line.is_empty() || line.starts_with('#') || !line.contains('=') {
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or(("", ""));
+        let mut value = py_strip(value);
+        let b = value.as_bytes();
+        if b.len() >= 2 && b[0] == b[b.len() - 1] && (b[0] == b'"' || b[0] == b'\'') {
+            value = &value[1..value.len() - 1];
+        }
+        let key = py_strip(key).to_string();
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = value.to_string(),
+            None => out.push((key, value.to_string())),
+        }
+    }
+    out
+}
+
+/// (실제 arch, Rosetta 아래인가) — Python `real_arch`
+pub fn real_arch(machine: Option<&str>, arm64: Option<&str>, translated: Option<&str>) -> (Option<String>, Option<bool>) {
+    let t = py_strip(translated.unwrap_or(""));
+    let a = py_strip(arm64.unwrap_or(""));
+    if t == "1" {
+        return (Some("arm64".into()), Some(true));
+    }
+    let m = Some(py_strip(machine.unwrap_or(""))).filter(|m| !m.is_empty()).map(str::to_string);
+    if m.as_deref() == Some("x86_64") && a == "1" {
+        return (Some("arm64".into()), Some(false));
+    }
+    if t == "0" || a == "0" || m.as_deref() == Some("arm64") {
+        return (m, Some(false));
+    }
+    (m, None)
+}
+
+/// 호스트 사실 아홉 키(`HOST_KEYS` 순서). 실패한 칸은 null 이다 — Rosetta 와 컨테이너도 답을 못
+/// 얻으면 거짓이 아니라 null(모름)이다
+pub fn host_facts(python: Option<&str>) -> Value {
+    let os = platform();
+    let machine = fact(&["uname", "-m"]);
+    let mut os_like: Option<String> = None;
+    let rosetta: Option<bool>;
+    let mut container: Option<bool> = Some(false);
+    let release: Option<String>;
+    let arch: Option<String>;
+    if os == "darwin" {
+        release = fact(&["sw_vers", "-productVersion"]);
+        let (a, r) = real_arch(
+            machine.as_deref(),
+            fact(&["sysctl", "-n", "hw.optional.arm64"]).as_deref(),
+            fact(&["sysctl", "-n", "sysctl.proc_translated"]).as_deref(),
+        );
+        arch = a;
+        rosetta = r;
+    } else {
+        let info = parse_os_release(&read_file("/etc/os-release").unwrap_or_default());
+        let get = |k: &str| info.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+        let joined: Vec<String> = [get("ID"), get("VERSION_ID")].into_iter().flatten().collect();
+        release = (!joined.is_empty()).then(|| joined.join(" "));
+        os_like = get("ID_LIKE");
+        arch = machine.clone();
+        rosetta = None;
+        let marked = CONTAINER_MARKERS.iter().any(|p| std::path::Path::new(p).exists());
+        container = Some(marked);
+        if !marked && os == "linux" {
+            // 표지 파일이 없고 `systemd-detect-virt` 도 답하지 않으면 모른다(null)
+            container = fact(&["systemd-detect-virt", "-c"]).map(|v| v != "none");
+        }
+    }
+    // SAFETY: geteuid 는 실패하지 않는다
+    let root = unsafe { libc::geteuid() } == 0;
+    let pm = PACKAGE_MANAGERS.iter().find(|n| crate::tools::which(n, FACT_PATH).is_some()).map(|n| n.to_string());
+    let opt = |v: Option<bool>| v.map_or(Value::Null, Value::Bool);
+    json::object(vec![
+        ("os", Value::Str(os.into())),
+        ("os_release", json::opt_str(release.as_deref())),
+        ("os_like", json::opt_str(os_like.as_deref())),
+        ("arch", json::opt_str(arch.as_deref())),
+        ("rosetta", opt(rosetta)),
+        ("container", opt(container)),
+        ("root", Value::Bool(root)),
+        ("package_manager", json::opt_str(pm.as_deref())),
+        ("python", json::opt_str(python)),
+    ])
+}
+
+// ── 파서 (Python `core/hostparse.py`) ────────────────────────────────────────
+
+/// Python `round(v, digits)` — 이진 값 그대로의 십진 반올림(`5.55` 는 실제로 5.5499… 라 5.5).
+/// Rust 의 자리수 서식이 같은 규칙(정확한 값, 동점은 짝수)으로 자른다
+pub fn round_to(v: f64, digits: i32) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    format!("{:.*}", digits.max(0) as usize, v).parse().unwrap_or(v) // mutcheck: rs-host-round-not-pythons
+}
+
+/// `[\d.]+` 로 시작하는 앞부분과 나머지
+fn take_num(s: &str) -> (&str, &str) {
+    let end = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    (&s[..end], &s[end..])
+}
+
+fn py_float(s: &str) -> Option<f64> {
+    if s.is_empty() || s.matches('.').count() > 1 || s == "." {
+        return None;
+    }
+    s.parse::<f64>().ok()
+}
+
+fn skip_ws(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_whitespace())
+}
+
+/// `vm_stat` → (키, 페이지 수)(+ `page_size`). 「Pages …:」 줄이 하나도 없으면 None
+pub fn parse_vm_stat(text: &str) -> Option<Vec<(String, i128)>> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut out: Vec<(String, i128)> = Vec::new();
+    let page = text
+        .find("page size of ")
+        .and_then(|i| {
+            let rest = &text[i + "page size of ".len()..];
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            (end > 0 && rest[end..].starts_with(" bytes")).then(|| rest[..end].parse::<i128>().ok()).flatten()
+        })
+        .unwrap_or(PAGE_SIZE_DEFAULT);
+    out.push(("page_size".into(), page));
+    for line in text.lines() {
+        let l = skip_ws(line);
+        let Some(rest) = l.strip_prefix("Pages ") else { continue };
+        let Some(colon) = rest.find(':') else { continue };
+        let name = &rest[..colon];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphabetic() || c == ' ') {
+            continue;
+        }
+        let after = skip_ws(&rest[colon + 1..]);
+        if after.len() == rest[colon + 1..].len() {
+            continue; // `:\s+` — 공백이 하나는 있어야 한다
+        }
+        let end = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+        if end == 0 {
+            continue;
+        }
+        let tail = &after[end..];
+        let tail = tail.strip_prefix('.').unwrap_or(tail);
+        if !py_strip(tail).is_empty() {
+            continue;
+        }
+        let raw = name.trim_end_matches(' ').to_lowercase();
+        let raw = raw.trim().to_string();
+        let key = match raw.as_str() {
+            "wired down" => "wired".to_string(),
+            "occupied by compressor" => "compressor".to_string(),
+            "stored in compressor" => "stored_in_compressor".to_string(),
+            other => other.replace(' ', "_"),
+        };
+        let n = after[..end].parse::<i128>().ok()?;
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = n,
+            None => out.push((key, n)),
+        }
+    }
+    (out.len() > 1).then_some(out)
+}
+
+fn vm_get(vm: &[(String, i128)], key: &str) -> Option<i128> {
+    vm.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+}
+
+/// used = (active + wired + compressor) × page_size. compressed = compressor × page_size
+pub fn mac_memory(vm: Option<&[(String, i128)]>, total: Option<i128>) -> Value {
+    let mut used = None;
+    let mut compressed = None;
+    if let Some(vm) = vm {
+        let page = vm_get(vm, "page_size").filter(|p| *p != 0).unwrap_or(PAGE_SIZE_DEFAULT);
+        if let (Some(a), Some(w), Some(c)) = (vm_get(vm, "active"), vm_get(vm, "wired"), vm_get(vm, "compressor")) {
+            used = Some((a + w + c) * page);
+        }
+        compressed = vm_get(vm, "compressor").map(|c| c * page);
+    }
+    let int = |v: Option<i128>| v.map_or(Value::Null, Value::Int);
+    json::object(vec![("total_bytes", int(total)), ("used_bytes", int(used)), ("compressed_bytes", int(compressed))])
+}
+
+/// 대소문자를 가리지 않고 `needle` 을 찾는다(ASCII)
+fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if h.len() < n.len() {
+        return None;
+    }
+    (from..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+/// `CPU usage: X% user, Y% sys, Z% idle` 를 `at` 에서 읽는다
+fn top_cpu_at(text: &str, at: usize) -> Option<(f64, f64, f64)> {
+    let mut s = skip_ws(&text[at + "CPU usage:".len()..]);
+    let mut vals = [0f64; 3];
+    for (i, word) in ["user", "sys", "idle"].iter().enumerate() {
+        let (num, rest) = take_num(s);
+        if num.is_empty() {
+            return None;
+        }
+        vals[i] = py_float(num)?;
+        let rest = rest.strip_prefix('%')?;
+        let rest = skip_ws(rest);
+        if rest.len() < word.len() || !rest[..word.len()].eq_ignore_ascii_case(word) {
+            return None;
+        }
+        let rest = &rest[word.len()..];
+        if i < 2 {
+            s = skip_ws(rest.strip_prefix(',')?);
+        }
+    }
+    Some((vals[0], vals[1], vals[2]))
+}
+
+/// `top -l 2 -n 0 -s 1` 의 **마지막** CPU usage 줄. 첫 표본은 부팅 이후 누적이라 버린다
+pub fn parse_top_cpu(text: &str) -> Option<Value> {
+    let mut last = None;
+    let mut from = 0;
+    while let Some(i) = find_ci(text, "CPU usage:", from) {
+        if let Some(v) = top_cpu_at(text, i) {
+            last = Some(v);
+        }
+        from = i + 1;
+    }
+    let (user, sys, idle) = last?;
+    Some(json::object(vec![
+        ("user", Value::Float(round_to(user, 2))),
+        ("sys", Value::Float(round_to(sys, 2))),
+        ("idle", Value::Float(round_to(idle, 2))),
+        ("busy", Value::Float(round_to(100.0 - idle, 2))),
+    ]))
+}
+
+/// `Load Avg: a, b, c` 의 마지막
+pub fn parse_top_load(text: &str) -> Option<[f64; 3]> {
+    let mut last = None;
+    let mut from = 0;
+    while let Some(i) = text[from..].find("Load Avg:").map(|i| i + from) {
+        let mut s = skip_ws(&text[i + "Load Avg:".len()..]);
+        let mut vals = [0f64; 3];
+        let mut ok = true;
+        for (k, slot) in vals.iter_mut().enumerate() {
+            let (num, rest) = take_num(s);
+            match (!num.is_empty()).then(|| py_float(num)).flatten() {
+                Some(v) => *slot = v,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+            if k < 2 {
+                match rest.strip_prefix(',') {
+                    Some(r) => s = skip_ws(r),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ok {
+            last = Some(vals);
+        }
+        from = i + 1;
+    }
+    last
+}
+
+/// `%cpu rss comm` 줄 → cpu 내림차순 `limit` 개. comm 은 basename, rss 는 KiB → MB 정수
+pub fn parse_ps(text: &str, limit: i64) -> Vec<Value> {
+    if text.is_empty() || limit <= 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<(f64, Value)> = Vec::new();
+    for line in text.lines() {
+        let s = skip_ws(line);
+        let (num, rest) = take_num(s);
+        if num.is_empty() {
+            continue;
+        }
+        let r = skip_ws(rest);
+        if r.len() == rest.len() {
+            continue;
+        }
+        let end = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+        if end == 0 {
+            continue;
+        }
+        let after = &r[end..];
+        let comm_part = skip_ws(after);
+        if comm_part.len() == after.len() {
+            continue;
+        }
+        let comm = py_strip(comm_part);
+        if comm.is_empty() {
+            continue;
+        }
+        let Some(cpu) = py_float(num) else { continue };
+        let Ok(rss) = r[..end].parse::<i128>() else { continue };
+        let trimmed = comm.trim_end_matches('/');
+        let base = trimmed.rsplit('/').next().unwrap_or("");
+        let name = if base.is_empty() { comm } else { base };
+        let cpu = round_to(cpu, 1);
+        rows.push((
+            cpu,
+            json::object(vec![
+                ("comm", Value::Str(name.to_string())),
+                ("cpu", Value::Float(cpu)),
+                ("rss_mb", Value::Int((rss as f64 / 1024.0).round_ties_even() as i128)),
+            ]),
+        ));
+    }
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    rows.into_iter().take(limit as usize).map(|(_, v)| v).collect()
+}
+
+/// `ioreg -r -d 1 -w 0 -c IOAccelerator` 의 PerformanceStatistics → (gpu, note). 가속기가 여럿이면
+/// util 은 max, 메모리는 합. Apple Silicon 은 통합 메모리라 `mem_total_bytes` 는 null
+pub fn parse_ioreg_gpu(text: &str) -> (Option<Value>, Option<String>) {
+    let none = || (None, Some("no IOAccelerator PerformanceStatistics".to_string()));
+    if text.is_empty() {
+        return none();
+    }
+    let mut blocks = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("\"PerformanceStatistics\"").map(|i| i + from) {
+        let rest = skip_ws(&text[i + "\"PerformanceStatistics\"".len()..]);
+        from = i + 1;
+        let Some(rest) = rest.strip_prefix('=') else { continue };
+        let Some(rest) = skip_ws(rest).strip_prefix('{') else { continue };
+        let Some(end) = rest.find('}') else { continue };
+        blocks.push(&rest[..end]);
+    }
+    if blocks.is_empty() {
+        return none();
+    }
+    let (mut utils, mut mems) = (Vec::new(), Vec::new());
+    for block in blocks {
+        let mut stats: Vec<(String, i128)> = Vec::new();
+        let mut s = block;
+        while let Some(q) = s.find('"') {
+            let after = &s[q + 1..];
+            let Some(close) = after.find('"') else { break };
+            let key = &after[..close];
+            let rest = skip_ws(&after[close + 1..]);
+            s = &after[close + 1..];
+            if key.is_empty() {
+                continue;
+            }
+            let Some(rest) = rest.strip_prefix('=') else { continue };
+            let rest = skip_ws(rest);
+            let neg = rest.starts_with('-');
+            let digits = if neg { &rest[1..] } else { rest };
+            let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+            if end == 0 {
+                continue;
+            }
+            let n: i128 = digits[..end].parse().unwrap_or(0);
+            let n = if neg { -n } else { n };
+            match stats.iter_mut().find(|(k, _)| k == key) {
+                Some(slot) => slot.1 = n,
+                None => stats.push((key.to_string(), n)),
+            }
+        }
+        if let Some((_, u)) = stats.iter().find(|(k, _)| k == "Device Utilization %") {
+            utils.push(*u);
+        }
+        if let Some((_, m)) = stats.iter().find(|(k, _)| k == "In use system memory") {
+            mems.push(*m);
+        }
+    }
+    if utils.is_empty() && mems.is_empty() {
+        return (None, Some("PerformanceStatistics without utilization or memory keys".into()));
+    }
+    let int = |v: Option<i128>| v.map_or(Value::Null, Value::Int);
+    let gpu = json::object(vec![
+        ("util_pct", int(utils.iter().copied().max())),
+        ("mem_used_bytes", int((!mems.is_empty()).then(|| mems.iter().sum()))),
+        ("mem_total_bytes", Value::Null),
+        ("source", Value::Str("ioreg".into())),
+    ]);
+    (Some(gpu), None)
+}
+
+pub fn parse_sysctl_int(text: &str) -> Option<i128> {
+    py_strip(text).split_whitespace().next()?.parse().ok()
+}
+
+pub fn parse_proc_loadavg(text: &str) -> Option<[f64; 3]> {
+    let mut s = skip_ws(text);
+    let mut vals = [0f64; 3];
+    for (k, slot) in vals.iter_mut().enumerate() {
+        let (num, rest) = take_num(s);
+        if num.is_empty() {
+            return None;
+        }
+        *slot = py_float(num)?;
+        if k < 2 {
+            let r = skip_ws(rest);
+            if r.len() == rest.len() {
+                return None;
+            }
+            s = r;
+        }
+    }
+    Some(vals)
+}
+
+/// MemTotal · MemAvailable(kB) → bytes. MemAvailable 이 없으면(옛 커널) used 는 null
+pub fn parse_proc_meminfo(text: &str) -> Value {
+    let mut values: Vec<(String, i128)> = Vec::new();
+    for line in text.lines() {
+        let Some((key, rest)) = line.split_once(':') else { continue };
+        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let r = skip_ws(rest);
+        if r.len() == rest.len() {
+            continue;
+        }
+        let end = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+        if end == 0 || !skip_ws(&r[end..]).starts_with("kB") {
+            continue;
+        }
+        let n: i128 = r[..end].parse().unwrap_or(0);
+        match values.iter_mut().find(|(k, _)| k == key) {
+            Some(slot) => slot.1 = n,
+            None => values.push((key.to_string(), n)),
+        }
+    }
+    let get = |k: &str| values.iter().find(|(key, _)| key == k).map(|(_, v)| *v);
+    let total = get("MemTotal");
+    let avail = get("MemAvailable");
+    let int = |v: Option<i128>| v.map_or(Value::Null, Value::Int);
+    let used = match (total, avail) {
+        (Some(t), Some(a)) => Some((t - a) * 1024),
+        _ => None,
+    };
+    json::object(vec![
+        ("total_bytes", int(total.map(|t| t * 1024))),
+        ("used_bytes", int(used)),
+        ("compressed_bytes", Value::Null),
+    ])
+}
+
+fn cpu_fields(text: &str) -> Option<Vec<i128>> {
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    line.split_whitespace().skip(1).map(|x| x.parse::<i128>().ok()).collect()
+}
+
+/// 두 /proc/stat 표본의 `cpu` 줄 차분. total 이 0 이면 None
+pub fn parse_proc_stat_cpu(first: &str, second: &str) -> Option<Value> {
+    let a = cpu_fields(first)?;
+    let b = cpu_fields(second)?;
+    if a.len() < 4 || b.len() < 4 {
+        return None;
+    }
+    let n = a.len().min(b.len());
+    let delta: Vec<i128> = (0..n).map(|i| b[i] - a[i]).collect();
+    if delta.iter().any(|d| *d < 0) {
+        return None; // 카운터가 줄었다(재부팅 · 오버플로) — 모른다
+    }
+    let total: i128 = delta.iter().take(8).sum();
+    if total <= 0 {
+        return None;
+    }
+    let at = |i: usize| if i < n { delta[i] } else { 0 };
+    let pct = |v: i128| round_to((v as f64 / total as f64 * 100.0).clamp(0.0, 100.0), 2);
+    let idle = pct(at(3) + at(4));
+    Some(json::object(vec![
+        ("user", Value::Float(pct(at(0) + at(1)))),
+        ("sys", Value::Float(pct(at(2) + at(5) + at(6)))),
+        ("idle", Value::Float(idle)),
+        ("busy", Value::Float(round_to(100.0 - idle, 2))),
+    ]))
+}
+
+/// `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits`
+pub fn parse_nvidia_smi(text: &str) -> Option<Value> {
+    let first = py_strip(text).lines().next().unwrap_or("");
+    if first.is_empty() {
+        return None;
+    }
+    let lowered = first.to_lowercase();
+    if ["failed", "error", "not found", "couldn't", "unable"].iter().any(|h| lowered.contains(h)) {
+        return None;
+    }
+    let parts: Vec<&str> = first.split(',').map(py_strip).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let num = |s: &str| s.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.trunc() as i128);
+    let (util, used, total) = (num(parts[0])?, num(parts[1])?, num(parts[2])?);
+    Some(json::object(vec![
+        ("util_pct", Value::Int(util)),
+        ("mem_used_bytes", Value::Int(used << 20)),
+        ("mem_total_bytes", Value::Int(total << 20)),
+        ("source", Value::Str("nvidia-smi".into())),
+    ]))
+}
+
+// ── 표본 (Python `HostSampler`) ──────────────────────────────────────────────
+
+/// 그 경로가 앉은 파일 시스템의 사용량(Python `shutil.disk_usage`)
+pub fn disk_usage(path: &std::path::Path) -> Option<Value> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: c 는 NUL 로 끝나고 st 는 쓸 수 있는 메모리다
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let frsize = st.f_frsize as i128;
+    let total = st.f_blocks as i128 * frsize;
+    let free = st.f_bavail as i128 * frsize;
+    let used = (st.f_blocks as i128 - st.f_bfree as i128) * frsize;
+    Some(json::object(vec![
+        ("used_bytes", Value::Int(used)),
+        ("free_bytes", Value::Int(free)),
+        ("total_bytes", Value::Int(total)),
+        ("path", Value::Str(path.to_string_lossy().into_owned())),
+    ]))
+}
+
+fn loadavg() -> Option<[f64; 3]> {
+    let mut l = [0f64; 3];
+    // SAFETY: 세 칸 배열
+    let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
+    (n == 3).then(|| [round_to(l[0], 2), round_to(l[1], 2), round_to(l[2], 2)])
+}
+
+fn cpu_count() -> Option<i128> {
+    // SAFETY: sysconf 는 실패하면 -1
+    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    (n > 0).then_some(n as i128)
+}
+
+fn load_value(l: Option<[f64; 3]>) -> Value {
+    l.map_or(Value::Null, |l| Value::Array(l.iter().map(|v| Value::Float(*v)).collect()))
+}
+
+/// 표본 하나 — heartbeat 에 싣는 키 순서(Python `host_json` 에서 `name` · `source` · `sampled_at` ·
+/// `age_seconds` · `stale` 을 뺀 것)
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub sampled_at: f64,
+    pub doc: Value,
+}
+
+/// 수집 한 번의 날것
+pub struct Raw {
+    pub cpu: Option<Value>,
+    pub memory: Value,
+    pub load: Option<[f64; 3]>,
+    pub top: Vec<Value>,
+    pub gpu: Option<Value>,
+    pub gpu_note: Option<String>,
+    pub gpu_note_code: Option<String>,
+}
+
+/// `[host] interval_seconds` 마다 표본 하나(Python `HostSampler`)
+pub struct Sampler {
+    pub cfg: Host,
+    pub disk_path: std::path::PathBuf,
+    latest: Mutex<Option<Sample>>,
+    history: Mutex<VecDeque<Value>>,
+    pub error: Mutex<Option<String>>,
+}
+
+impl Sampler {
+    pub fn new(cfg: Host, disk_path: std::path::PathBuf) -> Arc<Sampler> {
+        Arc::new(Sampler {
+            cfg,
+            disk_path,
+            latest: Mutex::new(None),
+            history: Mutex::new(VecDeque::new()),
+            error: Mutex::new(None),
+        })
+    }
+
+    fn collect_mac(&self) -> Raw {
+        let vm = parse_vm_stat(&run_ok(&["vm_stat"]).unwrap_or_default());
+        let total = parse_sysctl_int(&run_ok(&["sysctl", "-n", "hw.memsize"]).unwrap_or_default());
+        let top_text = run_ok(&["top", "-l", "2", "-n", "0", "-s", "1"]).unwrap_or_default();
+        let cpu = parse_top_cpu(&top_text);
+        let load = loadavg().or_else(|| parse_top_load(&top_text));
+        let top = parse_ps(&run_ok(&["ps", "-Aro", "%cpu=,rss=,comm="]).unwrap_or_default(), self.cfg.top_processes);
+        let (gpu, note, code) = if self.cfg.gpu == "off" {
+            (None, Some("disabled".to_string()), Some(GPU_NO_GPU.to_string()))
+        } else {
+            let (gpu, note) = parse_ioreg_gpu(&run_ok(&["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).unwrap_or_default());
+            let code = gpu.is_none().then(|| GPU_SAMPLER_FAILED.to_string());
+            (gpu, note, code)
+        };
+        Raw { cpu, memory: mac_memory(vm.as_deref(), total), load, top, gpu, gpu_note: note, gpu_note_code: code }
+    }
+
+    fn collect_linux(&self, wait: &dyn Fn(f64) -> bool) -> Raw {
+        let load = parse_proc_loadavg(&read_file("/proc/loadavg").unwrap_or_default()).or_else(loadavg);
+        let memory = parse_proc_meminfo(&read_file("/proc/meminfo").unwrap_or_default());
+        let first = read_file("/proc/stat").unwrap_or_default();
+        if !first.is_empty() {
+            wait(PROC_STAT_DELTA_SECONDS);
+        }
+        let second = read_file("/proc/stat").unwrap_or_default();
+        let cpu = if !first.is_empty() && !second.is_empty() { parse_proc_stat_cpu(&first, &second) } else { None };
+        let top = parse_ps(&run_ok(&["ps", "-eo", "%cpu=,rss=,comm=", "--sort=-%cpu"]).unwrap_or_default(), self.cfg.top_processes);
+        let (mut gpu, mut note, mut code) = (None, None, None);
+        if self.cfg.gpu == "off" {
+            note = Some("disabled".into());
+            code = Some(GPU_NO_GPU.into());
+        } else {
+            let argv = ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"];
+            match run_ok(&argv) {
+                None => {
+                    note = Some("nvidia-smi not found".into());
+                    code = Some(GPU_NO_SAMPLER.into());
+                }
+                Some(out) => {
+                    gpu = parse_nvidia_smi(&out);
+                    if gpu.is_none() {
+                        note = Some("nvidia-smi returned no usable data".into());
+                        code = Some(GPU_SAMPLER_FAILED.into());
+                    }
+                }
+            }
+        }
+        Raw { cpu, memory, load, top, gpu, gpu_note: note, gpu_note_code: code }
+    }
+
+    /// 한 번 수집해 마지막 표본과 이력을 갱신한다. 전부 실패면 None 과 `error`
+    pub fn sample_once(&self, now: f64, wait: &dyn Fn(f64) -> bool) -> Option<Sample> {
+        let raw = match platform() {
+            "darwin" => self.collect_mac(),
+            "linux" => self.collect_linux(wait),
+            other => {
+                *lock(&self.error) = Some(format!("sampler: unsupported platform {other}"));
+                return None;
+            }
+        };
+        Some(self.record(raw, now))
+    }
+
+    /// 수집한 것을 표본으로 — 시험은 날것을 넣는다
+    pub fn record(&self, raw: Raw, now: f64) -> Sample {
+        let used = raw.memory.get("used_bytes").cloned().unwrap_or(Value::Null);
+        let disk = disk_usage(&self.disk_path);
+        let busy = raw.cpu.as_ref().and_then(|c| c.get("busy")).cloned().unwrap_or(Value::Null);
+        let util = raw.gpu.as_ref().and_then(|g| g.get("util_pct")).cloned().unwrap_or(Value::Null);
+        let entry = json::object(vec![
+            ("at", Value::Str(iso_seconds(now))),
+            ("cpu_busy", busy),
+            ("mem_used_bytes", used),
+            ("gpu_util_pct", util),
+        ]);
+        let history = {
+            let mut h = lock(&self.history);
+            h.push_back(entry);
+            while h.len() > self.cfg.history_samples.max(1) as usize {
+                h.pop_front();
+            }
+            Value::Array(h.iter().cloned().collect())
+        };
+        let nonempty = |v: Option<Value>| v.filter(|v| !matches!(v, Value::Object(o) if o.is_empty())).unwrap_or(Value::Null);
+        let doc = json::object(vec![
+            ("interval_seconds", Value::Float(self.cfg.interval_seconds as f64)),
+            ("os", Value::Str(platform().into())),
+            ("cores", cpu_count().map_or(Value::Null, Value::Int)),
+            ("load", load_value(raw.load)),
+            ("cpu", nonempty(raw.cpu)),
+            ("memory", nonempty(Some(raw.memory))),
+            ("gpu", nonempty(raw.gpu)),
+            ("disk", nonempty(disk)),
+            ("gpu_note", json::opt_str(raw.gpu_note.as_deref())),
+            ("gpu_note_code", json::opt_str(raw.gpu_note_code.as_deref())),
+            ("top", Value::Array(raw.top)),
+            ("history", history),
+        ]);
+        let sample = Sample { sampled_at: now, doc };
+        *lock(&self.latest) = Some(sample.clone());
+        *lock(&self.error) = None;
+        sample
+    }
+
+    /// 전부 실패한 수집인가(cpu · 메모리 used · 부하가 모두 모름) — Python `sample_once` 의 거름
+    pub fn all_failed(raw: &Raw) -> bool {
+        raw.cpu.is_none() && raw.memory.get("used_bytes").is_none_or(|v| *v == Value::Null) && raw.load.is_none()
+    }
+
+    /// heartbeat 에 실을 표본. 없거나 낡았으면(3 × 주기를 넘긴 나이) None — 아예 안 보낸다(M5f §3.1)
+    pub fn heartbeat_doc(&self, now: f64) -> Option<Value> {
+        let latest = lock(&self.latest).clone()?;
+        let age = now - latest.sampled_at;
+        if age > STALE_MULTIPLIER * self.cfg.interval_seconds as f64 { // mutcheck: rs-stale-host-sample-sent
+            return None;
+        }
+        Some(latest.doc)
+    }
+
+    /// 표본 스레드 — 멈출 때까지 `max(2, interval)` 마다
+    pub fn start(self: &Arc<Self>, wait: Wait, now: Arc<dyn Fn() -> f64 + Send + Sync>) -> std::io::Result<std::thread::JoinHandle<()>> {
+        let me = Arc::clone(self);
+        std::thread::Builder::new().name("rcm-hostsample".into()).spawn(move || {
+            let interval = (me.cfg.interval_seconds as f64).max(2.0);
+            while !wait(0.0) {
+                let started = Instant::now();
+                let raw = match platform() {
+                    "darwin" => Some(me.collect_mac()),
+                    "linux" => Some(me.collect_linux(&*wait)),
+                    _ => None,
+                };
+                match raw {
+                    Some(raw) if !Sampler::all_failed(&raw) => {
+                        me.record(raw, now());
+                    }
+                    Some(_) => {
+                        *lock(&me.error) = Some("sampler: all collectors failed (cpu, memory, load are unknown)".into());
+                    }
+                    None => *lock(&me.error) = Some(format!("sampler: unsupported platform {}", platform())),
+                }
+                let took = started.elapsed().as_secs_f64();
+                if wait((interval - took).max(0.5)) {
+                    break;
+                }
+            }
+        })
+    }
+}
+
+/// UTC · 초 단위 · `Z`(Python `core.status.iso`)
+pub fn iso_seconds(epoch: f64) -> String {
+    let secs = epoch.floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem / 60) % 60, rem % 60)
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vector() -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/host.json");
+        json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn cases(doc: &Value, group: &str) -> Vec<Value> {
+        match doc.get(group) {
+            Some(Value::Array(items)) => items.clone(),
+            _ => panic!("no {group} in the vector"),
+        }
+    }
+
+    fn s<'a>(c: &'a Value, k: &str) -> &'a str {
+        c.get(k).and_then(Value::as_str).unwrap_or("")
+    }
+
+    fn triple(v: Option<[f64; 3]>) -> Value {
+        load_value(v)
+    }
+
+    fn pairs(v: Option<Vec<(String, i128)>>) -> Value {
+        v.map_or(Value::Null, |v| Value::Object(v.into_iter().map(|(k, n)| (k, Value::Int(n))).collect()))
+    }
+
+    fn opt(v: Option<Value>) -> Value {
+        v.unwrap_or(Value::Null)
+    }
+
+    fn same(got: &Value, want: &Value, what: &str) {
+        assert!(got.same(want), "{what}: got {} want {}", json::dumps_sorted(got), json::dumps_sorted(want));
+    }
+
+    #[test]
+    fn rw19_b_the_parsers_answer_what_python_answers() {
+        let doc = vector();
+        let mut n = 0;
+        for c in cases(&doc, "parsers") {
+            let input = s(&c, "input");
+            let want = c.get("expect").unwrap();
+            let got = match s(&c, "fn") {
+                "parse_vm_stat" => pairs(parse_vm_stat(input)),
+                "parse_top_cpu" => opt(parse_top_cpu(input)),
+                "parse_top_load" => triple(parse_top_load(input)),
+                "parse_ps" => Value::Array(parse_ps(input, c.get("limit").and_then(Value::as_py_int).unwrap_or(5) as i64)),
+                "parse_ioreg_gpu" => {
+                    let (g, note) = parse_ioreg_gpu(input);
+                    Value::Array(vec![opt(g), json::opt_str(note.as_deref())])
+                }
+                "parse_sysctl_int" => parse_sysctl_int(input).map_or(Value::Null, Value::Int),
+                "parse_proc_loadavg" => triple(parse_proc_loadavg(input)),
+                "parse_proc_meminfo" => parse_proc_meminfo(input),
+                "parse_proc_stat_cpu" => opt(parse_proc_stat_cpu(input, s(&c, "second"))),
+                "parse_nvidia_smi" => opt(parse_nvidia_smi(input)),
+                "parse_os_release" => Value::Object(parse_os_release(input).into_iter().map(|(k, v)| (k, Value::Str(v))).collect()),
+                "ioreg_platform_uuid" => json::opt_str(ioreg_platform_uuid(input).as_deref()),
+                "mac_memory" => {
+                    let vm = parse_vm_stat(input);
+                    mac_memory(vm.as_deref(), c.get("total").and_then(Value::as_py_int))
+                }
+                other => panic!("unknown parser {other}"),
+            };
+            same(&got, want, &format!("{} {:?}", s(&c, "fn"), c.get("id")));
+            n += 1;
+        }
+        assert!(n >= 20, "{n}");
+    }
+
+    #[test]
+    fn rw19_b_real_arch_and_host_key_are_pythons() {
+        let doc = vector();
+        for c in cases(&doc, "real_arch") {
+            let arg = |k: &str| c.get(k).and_then(Value::as_str);
+            let (a, r) = real_arch(arg("machine"), arg("arm64"), arg("translated"));
+            let got = Value::Array(vec![json::opt_str(a.as_deref()), r.map_or(Value::Null, Value::Bool)]);
+            same(&got, c.get("expect").unwrap(), "real_arch");
+        }
+        for c in cases(&doc, "host_key") {
+            let raw = c.get("raw").and_then(Value::as_str);
+            assert_eq!(host_key_from(raw, s(&c, "worker")), s(&c, "expect"));
+        }
+    }
+
+    #[test]
+    fn rw19_a_host_facts_have_the_nine_keys_in_order_and_the_fronts_python() {
+        let facts = host_facts(Some("3.11.15"));
+        let Value::Object(items) = &facts else { panic!() };
+        let keys: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, HOST_KEYS);
+        assert_eq!(facts.get("python"), Some(&Value::Str("3.11.15".into())));
+        assert_eq!(facts.get("os").and_then(Value::as_str), Some(platform()));
+        assert!(matches!(facts.get("root"), Some(Value::Bool(_))));
+        if platform() == "darwin" {
+            // 이 맥에서 Python `hostsample.host_facts()` 가 내는 타입과 같다(골든 `host` 칸)
+            assert!(matches!(facts.get("os_release"), Some(Value::Str(_))));
+            assert_eq!(facts.get("os_like"), Some(&Value::Null));
+            assert!(matches!(facts.get("arch"), Some(Value::Str(_))));
+            assert!(matches!(facts.get("rosetta"), Some(Value::Bool(_))));
+            assert_eq!(facts.get("container"), Some(&Value::Bool(false)));
+        }
+        assert_eq!(host_facts(None).get("python"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn rw19_b_hardware_id_hashes_to_a_stable_host_key() {
+        let raw = hardware_id();
+        let key = host_key_from(raw.as_deref(), "w");
+        if raw.is_some() {
+            assert_eq!(key.len(), 16);
+            assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(key, host_key_from(hardware_id().as_deref(), "other-name"));
+        } else {
+            assert_eq!(key, "worker:w");
+        }
+    }
+
+    fn sampler(interval: i64, history: i64) -> Arc<Sampler> {
+        let cfg = Host { interval_seconds: interval, gpu: "auto".into(), top_processes: 5, history_samples: history };
+        Sampler::new(cfg, std::env::temp_dir())
+    }
+
+    fn raw() -> Raw {
+        Raw {
+            cpu: parse_top_cpu("CPU usage: 10.0% user, 5.0% sys, 85.0% idle"),
+            memory: mac_memory(None, Some(1 << 30)),
+            load: Some([1.0, 2.0, 3.0]),
+            top: Vec::new(),
+            gpu: None,
+            gpu_note: Some("no IOAccelerator PerformanceStatistics".into()),
+            gpu_note_code: Some(GPU_SAMPLER_FAILED.into()),
+        }
+    }
+
+    #[test]
+    fn rw19_d_a_stale_sample_is_not_sent() {
+        let s = sampler(5, 60);
+        assert_eq!(s.heartbeat_doc(1000.0), None);
+        s.record(raw(), 1000.0);
+        assert!(s.heartbeat_doc(1015.0).is_some(), "exactly 3 × interval is not stale yet");
+        assert_eq!(s.heartbeat_doc(1015.5), None, "a stale sample was sent");
+    }
+
+    #[test]
+    fn rw19_d_the_heartbeat_sample_has_pythons_keys_and_a_bounded_history() {
+        let s = sampler(5, 2);
+        for t in [1000.0, 1005.0, 1010.0] {
+            s.record(raw(), t);
+        }
+        let doc = s.heartbeat_doc(1010.0).unwrap();
+        let Value::Object(items) = &doc else { panic!() };
+        let keys: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["interval_seconds", "os", "cores", "load", "cpu", "memory", "gpu", "disk", "gpu_note", "gpu_note_code", "top", "history"]
+        );
+        assert_eq!(doc.get("interval_seconds"), Some(&Value::Float(5.0)));
+        assert_eq!(doc.get("gpu"), Some(&Value::Null));
+        let Some(Value::Array(h)) = doc.get("history") else { panic!() };
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[1].get("at").and_then(Value::as_str), Some("1970-01-01T00:16:50Z"));
+        let Value::Object(e) = &h[0] else { panic!() };
+        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["at", "cpu_busy", "mem_used_bytes", "gpu_util_pct"]);
+        let disk = doc.get("disk").unwrap();
+        assert!(matches!(disk.get("total_bytes"), Some(Value::Int(_))), "{}", json::dumps_sorted(disk));
+        // 전부 실패한 수집은 표본이 아니다
+        let mut bad = raw();
+        bad.cpu = None;
+        bad.load = None;
+        assert!(Sampler::all_failed(&bad));
+        assert!(!Sampler::all_failed(&raw()));
+    }
+
+    #[test]
+    fn rw19_d_the_sampler_thread_measures_this_machine_and_stops() {
+        let s = sampler(2, 60);
+        let stop = Arc::new(crate::sender::Event::new());
+        let s2 = stop.clone();
+        let t = s.start(Arc::new(move |d| s2.wait(d)), Arc::new(crate::runner::wall)).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while s.heartbeat_doc(crate::runner::wall()).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.set();
+        let doc = s.heartbeat_doc(crate::runner::wall()).expect("no sample from this machine");
+        assert!(matches!(doc.get("cores"), Some(Value::Int(n)) if *n > 0));
+        assert!(t.join().is_ok());
+    }
+}

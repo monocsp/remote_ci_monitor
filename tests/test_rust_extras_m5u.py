@@ -5,20 +5,81 @@ M5u PR5 · RW17 · RW18 · RW19 · RW21 · RL12 (b) · RL22. cargo 시험은 시
 (m5u F35). 그래서 RW 행마다 이 래퍼가 `cargo test --locked -- <이름 접두>` 를 돌리고 「N passed」
 가 기대 수 이상인지 단언한다(§7.2). 0 은 실패다 — 필터가 아무것도 고르지 않은 것을 통과로 세지
 않는다.
+
+공유 벡터 `tests/vectors/worker/host.json` 은 Python 함수의 답이다. 이 파일의 Python 시험이 같은
+행을 Python 함수에 먹여 벡터가 낡지 않았는지 본다(PR1 의 `test_worker_vectors_m5u.py` 와 같은
+규칙). cargo 시험은 같은 행을 Rust 함수에 먹인다.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 import rust_tool
+from remote_ci_monitor import hostsample
+from remote_ci_monitor.core import capability as cap
+from remote_ci_monitor.core import hostparse as hp
 
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+
+ROOT = Path(__file__).resolve().parents[1]
+VECTORS = ROOT / "tests" / "vectors" / "worker"
 
 
 def ran(request, prefix: str, expected: int) -> None:
     passed, output = rust_tool.cargo_test(prefix, request)
     assert passed >= expected, f"{prefix}: {passed} passed, expected {expected}\n{output[-3000:]}"
+
+
+def plain(value: Any) -> Any:
+    """튜플을 목록으로 — JSON 으로 읽은 벡터와 견준다."""
+    if isinstance(value, tuple | list):
+        return [plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    return value
+
+
+def python_parser(row: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    fn, text = row["fn"], row["input"]
+    if fn == "parse_ps":
+        return hp.parse_ps(text, row["limit"])
+    if fn == "parse_ioreg_gpu":
+        return list(hp.parse_ioreg_gpu(text))
+    if fn == "parse_proc_stat_cpu":
+        return hp.parse_proc_stat_cpu(text, row["second"])
+    if fn == "mac_memory":
+        return hp.mac_memory(hp.parse_vm_stat(text), row["total"])
+    if fn == "ioreg_platform_uuid":
+        # `hostsample.hardware_id` 의 macOS 갈래가 `ioreg` 출력에서 읽는 값
+        monkeypatch.setattr(hostsample.sys, "platform", "darwin")
+        monkeypatch.setattr(hostsample, "_run_command", lambda argv: text)
+        return hostsample.hardware_id()
+    return getattr(hp, fn)(text)
+
+
+def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
+    """RW19 (b)(c) — 벡터 `host` 의 행마다 Python 함수가 같은 답을 낸다(파서 · `real_arch` ·
+    `host_key_from` · `normalize_probe_output`). 벡터가 Python 의 실제 동작이라는 보증이다."""
+    doc = json.loads((VECTORS / "host.json").read_text(encoding="utf-8"))
+    assert len(doc["parsers"]) >= 40
+    for row in doc["parsers"]:
+        assert plain(python_parser(row, monkeypatch)) == row["expect"], row
+    for row in doc["real_arch"]:
+        got = hp.real_arch(row["machine"], row["arm64"], row["translated"])
+        assert list(got) == row["expect"], row
+    for row in doc["host_key"]:
+        assert cap.host_key_from(row["raw"], row["worker"]) == row["expect"], row
+    for row in doc["probe_output"]:
+        raw = None if row["output_hex"] is None else bytes.fromhex(row["output_hex"])
+        r = cap.normalize_probe_output(
+            raw, row["returncode"], missing=row["missing"], timed_out=row["timed_out"]
+        )
+        assert {"state": r.state, "value": r.value} == row["expect"], row
 
 
 @pytest.mark.slow
@@ -39,3 +100,29 @@ def test_rw21_rl12_b_the_rust_worker_drains_and_execs_its_restart(request):
     없음, 실패는 종료 1). 드레인 중 레인은 제 잡의 큐를 60초까지만 기다리고 큐는 디스크에 남긴다.
     신호가 드레인을 이긴다. 따라가는 워커의 레인 재등록 버전 409 는 종료가 아니라 드레인이다(④)."""
     ran(request, "worker::tests::rw21_drain_", 4)
+
+
+@pytest.mark.slow
+def test_rw19_host_facts_parsers_and_samples_are_pythons(request):
+    """RW19 (a)(b)(d) — 호스트 사실 아홉 키(`HOST_KEYS` 순서, `python` 은 앞단 값), 하드웨어 신원의
+    sha256 앞 16자(못 읽으면 `worker:<이름>`), 파서가 벡터 `host` 의 Python 답과 같음, heartbeat
+    표본의 키 · 이력 상한, 3 × 주기를 넘긴 표본은 안 보냄, 표본 스레드가 이 머신을 잰다."""
+    ran(request, "host::tests::rw19_", 7)
+
+
+@pytest.mark.slow
+def test_rw19_c_the_capability_report_is_pythons(request):
+    """RW19 (c) — 프로브는 셸 없이 준 PATH 로(없으면 missing, shim 은 띄우지 않음), 시한을 넘기면
+    손자까지 그룹째 거둠, 출력 정규화가 벡터 `host` 의 Python 답과 같음, 프리셋마다 잡 환경에서
+    `missing_tools` · `workspace_tools` · `missing_passthrough`, 409 는 한 번 더, 옛 서버는 한 줄,
+    다시 실행 직전에 grace 를 넘겨 도는 프로브는 끝내고 새 프로브를 띄우지 않는다."""
+    ran(request, "probe::tests::rw19_", 7)
+
+
+@pytest.mark.slow
+def test_rw19_the_rust_worker_registers_reports_and_samples_like_python(request):
+    """RW19 (a)(c)(d) — 등록(기동 · 재등록) 본문에 호스트 사실 아홉 키, 레인이 뜨기 전에 명세를
+    다시 받아 능력 보고(Python 과 같은 키 순서 · 같은 호스트 사실), 재등록은 세대를 잊는다,
+    heartbeat 의 새 세대는 heartbeat 스레드 밖에서 다시 잰다, heartbeat 끝의 `host_sample` 은
+    낡으면 키째 없다."""
+    ran(request, "worker::tests::rw19_worker_", 4)

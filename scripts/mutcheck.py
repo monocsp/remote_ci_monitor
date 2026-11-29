@@ -14503,6 +14503,149 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    # ── M5u PR5 — Rust 워커의 호스트 사실 · 능력 보고 · 표본 (RW19) ──
+    Mutant(
+        # 표본 값의 반올림이 Python `round` 와 다르다(이진 값을 무시하고 ×10 반올림)
+        name="rs-host-round-not-pythons",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '    format!("{:.*}", digits.max(0) as usize, v).parse().unwrap_or(v)'
+            " // mutcheck: rs-host-round-not-pythons\n"
+        ),
+        new="    (v * 10f64.powi(digits)).round() / 10f64.powi(digits)\n",
+        tests=("host::tests::rw19_b_the_parsers_answer_what_python_answers",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 낡은 표본도 heartbeat 에 싣는다 — 서버가 굳은 표본을 새것으로 보고 부하 게이트가 열린다
+        name="rs-stale-host-sample-sent",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "        if age > STALE_MULTIPLIER * self.cfg.interval_seconds as f64 {"
+            " // mutcheck: rs-stale-host-sample-sent\n"
+        ),
+        new="        if age < 0.0 {\n",
+        tests=("host::tests::rw19_d_a_stale_sample_is_not_sent",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시한을 넘긴 프로브의 우두머리만 끝낸다 — 손자가 남는다
+        name="rs-probe-timeout-leaves-the-group",
+        path="rust/rcmw/src/probe.rs",
+        old="        kill_group(child); // mutcheck: rs-probe-timeout-leaves-the-group\n",
+        new="        let _ = child.kill();\n",
+        tests=("probe::tests::rw19_c_a_probe_past_its_timeout_is_killed_with_its_grandchildren",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 프리셋의 env 가 주는 이름도 「서비스 환경에 없음」으로 센다(운영 ipf-verify 거짓 FAIL)
+        name="rs-missing-passthrough-ignores-preset-env",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "                .filter(|n| !has(env, n) && !has(&fixed, n))"
+            " // mutcheck: rs-missing-passthrough-ignores-preset-env\n"
+        ),
+        new="                .filter(|n| !has(env, n))\n",
+        tests=("probe::tests::rw19_c_measure_reports_the_presets_on_the_job_environment",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 재등록 뒤에도 세대를 기억한다 — 서버가 지운 보고를 주기(10분)까지 다시 보내지 않는다
+        name="rs-register-keeps-the-generation",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "        *lock(&self.generation) = None;"
+            " // mutcheck: rs-register-keeps-the-generation\n"
+        ),
+        new="        let _ = &self.generation;\n",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_a_a_re_registration_sends_the_host_facts_and_forgets_the_generation",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 다시 실행 직전에 grace 를 넘긴 프로브를 끝내지 않는다 — exec 뒤에 고아 프로브가 남는다
+        name="rs-exec-leaves-the-probes",
+        path="rust/rcmw/src/probe.rs",
+        old="            self.live.kill_probes(); // mutcheck: rs-exec-leaves-the-probes\n",
+        new="            let _ = &self.live;\n",
+        tests=("probe::tests::rw19_c_rw21_the_exec_ends_a_probe_still_running_after_grace",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 재등록 본문에 호스트 사실을 싣지 않는다 — 서버 재시작 뒤 그 워커의 호스트 칸이 빈다
+        name="rs-reregister-without-host-facts",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let host = Some(self.host_facts());"
+            " // mutcheck: rs-reregister-without-host-facts\n"
+        ),
+        new="            let host = None;\n",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_a_a_re_registration_sends_the_host_facts_and_forgets_the_generation",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 기동 등록 본문에 호스트 사실을 싣지 않는다(PR4 의 빈 자리로 돌아간다)
+        name="rs-register-without-host-facts",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let host = Some(self.host_facts());"
+            " // mutcheck: rs-register-without-host-facts\n"
+        ),
+        new="            let host = None;\n",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_a_register_and_the_report_carry_the_host_facts_before_the_first_claim",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # heartbeat 에 표본을 싣지 않는다 — 서버의 호스트 부하 게이트가 이 워커를 못 본다
+        name="rs-heartbeat-without-host-sample",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        let sample = self.host_sample();"
+            " // mutcheck: rs-heartbeat-without-host-sample\n"
+        ),
+        new="        let sample: Option<Value> = None;\n",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_d_the_heartbeat_carries_a_fresh_host_sample_and_drops_a_stale_one",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # heartbeat 의 새 세대를 듣고도 다시 재지 않는다 — 바뀐 서버 설정을 any-capable 배치가
+        # 못 본다
+        name="rs-generation-change-not-measured",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            '        if self.reporter.due(out.get("generation"), self.mono()) {'
+            " // mutcheck: rs-generation-change-not-measured\n"
+        ),
+        new='        if false && self.reporter.due(out.get("generation"), self.mono()) {\n',
+        tests=(
+            "worker::tests::"
+            "rw19_worker_c_a_new_generation_in_the_heartbeat_measures_again_off_the_heartbeat_thread",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 레인이 뜨기 전에 재서 보내지 않는다 — 첫 claim 때 서버가 이 워커의 능력을 모른다
+        name="rs-lanes-start-before-the-report",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.measure_and_report(); // mutcheck: rs-lanes-start-before-the-report\n",
+        new="",
+        tests=(
+            "worker::tests::"
+            "rw19_worker_a_register_and_the_report_carry_the_host_facts_before_the_first_claim",
+        ),
+        runner="cargo",
+    ),
 )
 
 
