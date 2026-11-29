@@ -8,11 +8,16 @@
 - 명세: `docs/m5tc-workplan.md` 의 §5 PR6 행과 §7 의 PI31 · PI32 행이다. 완료 줄은 PI25 를, 워커 문장은
   §4.3 판정 표의 J2 · J4 · J6 을 따른다. 문장과 종료 코드가 명세와 다른 곳은 §13 의 PR1~PR5 표대로
   구현을 기준으로 본다.
-- 다시 돌리는 법: 워크트리에서 `bash scripts/acceptance/m5tc_live.sh` 를 돌린다. 1분쯤 걸린다. 검출기만
-  볼 때는 `--self-test`(rcm 없이 2초쯤), 판정 ID 표는 `--list` 다. 포트는 8870~8899 에서 빈 것을 고르고,
-  서버 포트는 `M5TC_PORT` 로 정할 수 있다. 시험 폴더를 통째로 남기려면 `M5TC_KEEP=all` 을 준다.
-- 종료 코드: FAIL 이 하나라도 있으면 1, 시작 전 검사에서 멈추면 2, UNKNOWN 이 하나라도 있으면 3 이다.
-  모두 PASS 여야 0 이다. 앞 단계가 막혀 돌지 못한 판정도 UNKNOWN 줄을 받는다.
+- 다시 돌리는 법: 워크트리에서 `bash scripts/acceptance/m5tc_live.sh` 를 돌린다. 1분 남짓 걸린다.
+  검출기만 볼 때는 `--self-test`(rcm 없이 6초쯤), 판정 ID 표는 `--list` 다. 포트는 8870~8899 에서 빈 것을
+  고르고, 서버 포트는 `M5TC_PORT` 로 정할 수 있다. 시험 폴더는 `M5TC_BASE` 로 정할 수 있다(그 자리의 새
+  폴더만 받는다). 도우미의 파이썬은 `M5TC_PY` 다. 시험 폴더를 통째로 남기려면 `M5TC_KEEP=all` 을 준다.
+- 시작 전 검사는 `.venv/bin/rcm` 이 실제로 돌리는 파이썬과 도우미의 파이썬이 둘 다 이 체크아웃의
+  `src/` 를 들여오는지 본다. 아니면 종료 2 로 멈춘다.
+- 종료 코드: FAIL 이 하나라도 있으면 1, 시작 전 검사에서 멈추면 2 다. 시험 폴더를 이미 만들었으면
+  `out/` 까지 지운다. UNKNOWN 이 하나라도 있으면 3 이다. 서버를 띄운 뒤 더 갈 수 없을 때와 하네스가
+  뜻하지 않게 멈춘 때도 FAIL 이 없으면 3 이다. 모두 PASS 여야 0 이다. 앞 단계가 막혀 돌지 못한 판정도
+  UNKNOWN 줄을 받는다. Ctrl-C 나 TERM 으로 멈추면 130 이고, 정리하는 동안 받은 두 번째 신호는 무시한다.
 
 ## 무엇을 어디서 어떻게 돌렸나
 
@@ -30,10 +35,13 @@
   `rcm setup --pair` 가 쓴 `whome/cfg/worker.toml` 하나이고, 서비스 라벨은
   `com.example.rcm-m5tc-live-<무작위>` 다. 하네스는 launchctl 을 부르지 않는다.
 - 신호: 하네스가 띄운 자식에게만, 띄울 때 적은 pid 와 시작 시각이 지금도 같을 때만 보낸다.
-- 비밀: 코드는 `rcm pair` 의 화면 파일(0600)에만 있고 셸 변수로 `rcm setup` 의 stdin 에 간다. 토큰은
-  0600 파일과 환경 변수로만 간다. 요청 캡처도 실행 폴더 안 0600 이다.
+- 비밀: 하네스는 `umask 077` 로 돌아 만드는 파일이 모두 0600, 폴더가 0700 이다. 코드는 `rcm pair` 의
+  화면 파일에만 있고 셸 변수로 `rcm setup` 의 stdin 에 간다. 토큰은 파일과 환경 변수로만 간다. 요청
+  캡처도 실행 폴더 안에 있다.
 - 정리: 끝나면 실패해도 띄운 프로세스를 모두 거두고, 이 실행이 만든 작업 폴더를 지운다. 증거 `out/`
-  만 남긴다. `out/` 에 비밀이 0건인지는 PI31-g 가 본다.
+  만 남긴다. `out/` 에 비밀이 0건인지는 두 번 본다. PI31-g 는 프로세스를 모두 거둔 뒤 `out/` 전부를
+  `summary.txt` 까지 읽는다. 해시 목록까지 쓴 뒤에는 마지막 검사가 `out/` 을 한 번 더 읽고, 결과를
+  종료 코드와 stderr 로만 알린다. 그 사이에 `out/` 에 쓰는 것은 판정 낱말, 수, 고정 문장, 해시뿐이다.
 
 운영 서버 · 운영 설정 · 운영 data_dir 는 읽지도 열지도 않았다.
 
@@ -42,8 +50,14 @@
 PI32 의 위장 서버를 명세는 별칭 루프백 주소(예: 127.0.0.2)에 띄우라고 한다. macOS 는 `lo0` 에 별칭이
 없으면 그 주소에 bind 하지 못하고, 별칭을 만들려면 sudo 가 필요하다. 하네스는 sudo 를 쓰지 않는다. 그래서
 워커가 부르는 주소를 중계 하나로 두고, 중계가 그 주소 뒤의 서버를 바꾼다. 위장 서버는 127.0.0.2 에 bind 가
-되면 거기에, 안 되면 127.0.0.1 의 다른 포트에 뜬다. 이 Mac 에서는 bind 가 되지 않아 127.0.0.1 에 떴다.
-「같은 주소를 다른 머신이 잡았다」는 상황은 두 방식에서 같다.
+되면 거기에, 안 되면 127.0.0.1 의 다른 포트에 뜬다. 중계는 뒤 서버를 「호스트:포트」 로 받아 그 호스트로
+건다. 이 Mac 에서는 127.0.0.2 에 bind 가 되지 않아 위장 서버가 127.0.0.1 에 떴다. 「같은 주소를 다른 머신이
+잡았다」는 상황은 두 방식에서 같다.
+
+c6dc927 까지의 중계는 포트만 받고 늘 127.0.0.1 로 걸었다. 그래서 127.0.0.2 에 bind 되는 머신에서는 PI32 와
+`--self-test` 가 실패했을 것이다(P3 1라운드 지적). 고친 판의 `--self-test` 는 SELF-relayhost 로 이 갈래를
+본다. 위장 서버가 없는 쪽 호스트로 보낸 hello 는 닿지 않아야 하고, 위장 서버의 호스트로 보낸 hello 는 J2
+여야 한다. 127.0.0.2 에 bind 되는 머신에서 전체 실행을 돌린 적은 아직 없다.
 
 1. 중계(`run/relay`)는 서버의 `public_url` 이다. `rcm pair` 가 그 URL 을 찍고, 워커는 그 URL 로 짝짓고
    일한다. 중계는 모든 연결의 메서드 · 경로 · Authorization 머리가 있었는지를 적는다. 머리의 값은 적지
@@ -57,10 +71,17 @@ PI32 의 위장 서버를 명세는 별칭 루프백 주소(예: 127.0.0.2)에 �
 4. 위장 서버를 내리고 중계를 진짜 서버로 되돌린 뒤, 같은 워커 프로세스가 다시 붙는지 본다.
 
 비밀 찾기가 0건을 내도 찾기 함수가 고장 난 것일 수 있다. 그래서 같은 실행에서 찾을 값을 모두 담은
-대조군을 메모리에 만들어 찾게 하고, 하나라도 못 찾으면 PI31-g 를 UNKNOWN 으로 둔다(PLAN.md 「fail-open
-금지」). `--self-test` 는 심은 가짜 비밀(소문자 · 대시 없는 코드, Authorization 머리의 토큰,
-pair_secret 의 키 부분)을 찾는지, Authorization 머리를 실은 요청을 위장 서버 기록이 세는지, 중계가
-거부한 뒤 같은 포트로 다시 여는지를 rcm 없이 본다.
+대조군을 파일에 쓰고 같은 읽기 길로 읽어 찾게 한다. 하나라도 못 찾으면 PI31-g 를 UNKNOWN 으로 둔다
+(PLAN.md 「fail-open 금지」). 아무것도 못 본 찾기도 깨끗함이 아니다. 없는 뿌리, 못 읽은 파일, 읽지 못한
+필수 파일(이 실행의 로그, 중계와 위장 서버의 캡처, 서버 DB, `summary.txt`)이 하나라도 있거나 읽은 파일이
+0 이면 PI31-g 는 UNKNOWN 이다. 일부러 빼는 것은 워커 설정, `rcm pair` 화면, 토큰 파일, 웹 시험의 Chrome
+프로필 넷이다. 넷 모두 설계상 비밀을 담는다.
+
+`--self-test` 는 rcm 없이 검출기만 본다. 심은 가짜 비밀(소문자 · 대시 없는 코드, Authorization 머리의
+토큰, pair_secret 의 키 부분)을 찾는지, 아무것도 못 본 찾기를 UNKNOWN 으로 두는지, `summary.txt` 에 심은
+비밀을 찾는지, 마지막 검사가 심은 비밀에 1 을 내는지 본다. 도우미가 죽은 단계와 빈 판정 문장이 UNKNOWN
+인지, 셸 리다이렉트로 만든 파일이 0600 인지도 본다. 위장 서버 기록이 Authorization 머리를 실은 요청을
+세는지, 중계가 거부한 뒤 같은 포트로 다시 여는지, 받은 호스트로 거는지도 본다.
 
 ## 시나리오 표
 
@@ -77,7 +98,7 @@ pair_secret 의 키 부분)을 찾는지, Authorization 머리를 실은 요청�
 | PI31 | 엉뚱한 머신을 `rcm token list` 의 paired from 으로 알아본다(PI25 (c)) | PI31-d | `rcm token list` 의 `m5tc-w1` 행에 `<host> @ 127.0.0.1` | PASS | PASS · `token-list.txt` 4행의 paired-from 칸 | PASS · `token-list.txt` |
 | PI31 | 워커가 붙어 잡을 끝내고 요청자의 `rcm wait` 가 0 으로 끝난다 | PI31-e | `/api/status` 에 idle · 기본 풀 잡 #1 succeeded · 잡의 `worker` 가 `m5tc-w1` · `rcm wait --job 1` 종료 0 | PASS | PASS · `jobs.json` 의 잡 1 succeeded · worker `m5tc-w1` · `wait-job1.out` 종료 0 · `worker.log` 2-3행 | PASS · `wait-job1.out` |
 | PI31 | 폐기 뒤 워커 호출이 401 이고 워커는 종료 0 이다 | PI31-f | `rcm token revoke` 종료 0 · 그 토큰으로 `GET /worker/spec` 401 · 워커 로그에 J6 문장 · 워커 종료 0 · 상태 파일 `token_rejected` | PASS | PASS · `token 'm5tc-w1' revoked` · `worker.log` 의 J6 문장 · 상태 파일 `exited_code=0` · `token_rejected` · `reject_verified=True` · `GET /worker/spec` 401 | PASS · `revoke.out` · `worker.log` 의 J6 문장 · 401 은 하네스 줄 |
-| PI31 | 모든 로그와 교환 요청 캡처에 코드 · 토큰 · `pair_secret` 이 0건이다 | PI31-g | 교환 요청 캡처 있음(`POST /pair/exchange` 1번) · `out/` · 실행 폴더 · 서버와 워커의 data_dir(DB · 잡 로그 · 세션 · 상태 파일) · 서비스 파일 62개에서 코드(네 꼴) · 워커 토큰 · `pair_secret` 과 그 키 · 시험 admin · client 토큰 0건 · 대조군은 모두 찾음 | PASS | PASS · 교환 캡처 1건 · 파일 62개에서 0건 · 심어 둔 대조값은 찾음 | PASS · `secret-scan` 62개 0건 · `relay-requests` 의 교환 1 · hello 8 |
+| PI31 | 모든 로그와 교환 요청 캡처에 코드 · 토큰 · `pair_secret` 이 0건이다 | PI31-g | 교환 요청 캡처 있음(`POST /pair/exchange` 1번) · `out/` · 실행 폴더 · 서버와 워커의 data_dir(DB · 잡 로그 · 세션 · 상태 파일) · 서비스 파일 62개에서 코드(다섯 꼴) · 워커 토큰 · `pair_secret` 과 그 키 · 시험 admin · client 토큰 0건 · 대조군은 모두 찾음. 고친 판은 `summary.txt` 까지 65개를 읽고, 못 읽은 파일이나 빠진 필수 파일이 있으면 UNKNOWN 이다 | PASS | PASS · 교환 캡처 1건 · 파일 62개에서 0건 · 심어 둔 대조값은 찾음 | PASS · `secret-scan` 62개 0건 · `relay-requests` 의 교환 1 · hello 8 |
 | PI32 | 위장 서버 요청 기록에 hello 만 있다 | PI32-a | 위장 서버 기록 4건이 모두 `POST /pair/hello`, Authorization 머리 0. 워커 hello 2번과 `--check` · doctor 의 hello 각 1번이다 | PASS | PASS · `requests=4 hello=4 other=0 auth=0`(색인 파일에서 4건 모두 `POST /pair/hello`) | PASS · `impostor-requests` 4/4/0/0 |
 | PI32 | 워커는 종료하지 않고 J2 문장을 내며 hello 를 되풀이한다 | PI32-a · PI32-b | 같은 pid · 시작 시각 · 워커 로그에 J2 문장(`client.hello_sentence` 가 만든 글 그대로) · 검사 전 워커 hello 2번 · 상태 파일 `failing` · `hello_bad_mac` | PASS | PASS · `worker.log` 6행의 J2 문장(명세 757행과 같음) · 상태 파일 `failing` · `hello_bad_mac` · `exited_code` 없음 · 같은 pid 가 뒤에 `verified again` 과 잡 2 를 돌림 | PASS · `worker.log` 의 J2 문장 · 상태 파일의 같은 pid |
 | PI32 | `rcm worker --check` 가 서버 신원을 FAIL 로 보인다 | PI32-c | 종료 1 · `FAIL  server identity <J2 문장>` · server · token · presets 행은 `— skipped: server not verified` | PASS | PASS · `FAIL  server identity …` · server · token · presets 행은 `skipped: server not verified` · 종료 1 | PASS · `worker-check.txt` 의 FAIL |
@@ -105,6 +126,24 @@ P2 리드가 하네스를 네 번 끝까지 돌렸고 네 번 모두 PASS 16 · 
 - 시작 전 검사는 `M5TC_PORT=8787`, `/tmp` 아래의 시험 폴더, `~/.local/share/rcm`, 이미 있는 시험 폴더,
   모르는 옵션을 모두 종료 2 로 거절했고 아무것도 만들지 않았다.
 
+**P3 지적을 고친 뒤 다시 돌린 실행.** P3 1라운드에서 두 검증자가 하네스 결함 열한 개를 적었다. rcm-ci
+#4459 는 `tests/test_shell_pipefail.py` 에서 열두 번째를 찾았다(pipefail 아래 파이프 끝의 `head` 와
+`grep -q`). 리드가 열둘을 고친 판 `04d80602cfc2cf6a9327251a20b9c72c17dfe4fc` 로 2026-11-29 10:36(KST)에
+다시 돌렸다.
+
+- `--self-test` 는 SELF 판정 13개와 CLEANUP 이 모두 PASS 였고 종료 0, 6초쯤 걸렸다. 새로 더한 사례는
+  고치기 전에 빨간 것을 먼저 봤다.
+- 전체 실행은 판정 16행이 모두 PASS 였고 종료 0, 1분 5초 걸렸다. 시험 폴더는 `live-f0419416`, 서버 8872 ·
+  중계 8875 · 위장 서버 `127.0.0.1:8876` 이다.
+- PI31-g 는 `summary.txt` 와 `timeline.txt` 를 포함해 파일 65개를 읽었다. 맞은 것, 못 읽은 것, 빠진 필수
+  파일이 모두 0 이었다. 해시 목록을 쓴 뒤의 마지막 검사도 깨끗했다.
+- `out/` 의 파일 31개는 모두 0600 이다. 그 `out/sha256.txt` 의 sha256 은
+  `5e6bbd793ada45657680162f3af5805598095fc47d7a7f9b1de1e77e4c2f6609` 다.
+- 실행 도중 하네스 pid 에 TERM 을 0.15초 간격으로 두 번 보낸 실행(`live-947b256d`)은 종료 130 이었다. 남은
+  프로세스와 리스너는 0 이었고 `out/` 과 표지 파일만 남았다. 가짜 `git` 으로 사전 검사를 멈춘 실행은 종료
+  2 였고 시험 폴더가 남지 않았다.
+- 이 실행 뒤 하네스에서 바뀐 것은 머리말 주석(걸리는 시간, umask 와 검사 범위의 설명)뿐이다.
+
 ## 명세와 다르게 한 것
 
 - PI32 의 「별칭 루프백 주소」: 위 「하네스가 만드는 장면」대로 중계로 대신했다. 워커가 보는 주소와
@@ -115,6 +154,10 @@ P2 리드가 하네스를 네 번 끝까지 돌렸고 네 번 모두 PASS 16 · 
   검증자 몫으로 남긴다.
 
 ## 검증자 결과
+
+검증한 판은 `c6dc92735f9971fccb0b3e58206d9886dcc4c499` 다. 그 뒤 P3 1라운드 지적으로 하네스를 고쳤고, 고친
+판은 리드가 한 번 더 돌렸다(위 「P3 지적을 고친 뒤 다시 돌린 실행」). 고친 판을 검증자가 다시 돌리지는
+않았다. 아래는 c6dc927 판의 결과다.
 
 두 검증자는 head `c6dc92735f9971fccb0b3e58206d9886dcc4c499` 를 macOS 에서 돌렸고 버전 문자열은
 rcm 0.12.0 이다. 둘 다 `--self-test` 가 종료 0 이었다. 전체 실행도 종료 0 이었고 판정 16행이 모두
@@ -163,7 +206,7 @@ P2 리드의 시험 실행에 이어 두 검증자도 제품 결함을 찾지 �
   Chrome 프로필을 덮지 않는다. 기본 실행은 `run/` 을 지우지만 `M5TC_KEEP=all` 이면 그 프로필에 진짜 시험
   토큰이 남는다. 후속 후보는 프로필을 비밀 검사에 넣거나 Chrome 을 멈출 때 지우는 것이다.
 - **F2** (LOW, 검증자 1) PI31-g 의 요약 문장이 일부러 빼는 파일(`worker.toml` · `pair.screen` · `run/tok`)을
-  말하지 않는다.
+  말하지 않는다. 고친 판의 PASS 문장은 빼는 넷(Chrome 프로필 포함)을 밝힌다.
 - **F3** (LOW, 검증자 1) `M5TC_KEEP=all` 로 남긴 실행 폴더에는 진짜 시험 비밀이 남는다. 그 폴더를 통째로
   레포에 넣으면 안 된다.
 - **F4** (LOW, 검증자 1) 두 실행이 동시에 돌면 하네스는 다음 빈 포트를 골라 충돌을 피한다. 그러나
@@ -181,7 +224,8 @@ P2 리드의 시험 실행에 이어 두 검증자도 제품 결함을 찾지 �
   둔다. 클라이언트 짝짓기는 `tests/test_setup_pair.py` 와 `tests/test_cli_pair.py` 가 본다.
 - 이름 URL 의 주소 집합이 바뀌는 J14. 그 경우는 `tests/test_pairing_client.py` 가 주입한 이름 풀기로 본다.
 - 명세의 127.0.0.2 경우. 리드 실행처럼 검증자 2 의 실행에서도 위장 서버는 127.0.0.1 의 다른 포트에 떴다.
-  sudo 로 `lo0` 에 별칭을 만든 머신에서 이 경우를 돌리는 일이 후속 후보로 남았다.
+  고친 판의 `--self-test` 는 중계가 받은 호스트로 거는지만 본다. sudo 로 `lo0` 에 별칭을 만든 머신에서
+  전체 실행을 돌리는 일이 후속 후보로 남았다.
 - 명세 §13 의 PR1~PR5 를 하나씩 감사하는 일. 이 실기는 이 빌드에서 짝짓기가 끝까지 동작하는지만 봤다.
   검증자 1 의 summary 에 있는 unknown 1 이 이것이다.
 
