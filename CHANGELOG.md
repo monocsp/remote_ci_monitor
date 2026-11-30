@@ -99,11 +99,14 @@ of a key bumps that number and is listed here.
   (or `-p rcmw`) is judged the same way, and a redirection written in front of a command no longer
   hides it from the hook (this also holds for `rcm worker`). On such a machine the hook reads
   `rcmw` the way it reads `rcm setup`, from an allow list: a command with the word `rcmw`, a glob
-  that matches it or `--handoff-fd` anywhere in its text passes only as one plain `rcmw` command on
-  its own, with one line, no `cd`, wrapper, `NAME=value`, `$`, glob, backslash, quoted `~` or
-  second command, and exactly one `<n><file>` for the handoff fd. Text-only commands such as
-  `echo` and `grep`, the message of `git commit|tag|notes` and `gh pr|issue|release`, and one plain
-  `cargo build|test|check|clippy|doc|fmt` are outside that rule; anything else, such as
+  that matches it or `--handoff-fd` anywhere in its text (also behind `$'…'` escapes, a
+  `$(…)` or `${…}` glued to letters, or a bracket glob such as `rc[!x]w`) passes only as one
+  plain `rcmw` command on its own, with one line, no `cd`, wrapper, `NAME=value`, `$`, glob,
+  backslash, quoted `~` or second command, and exactly one `<n><file>` for the handoff fd.
+  Text-only commands such as `echo` and `grep`, the message of `git commit|tag|notes` and
+  `gh pr|issue|release`, and one plain `cargo build|test|check|clippy|doc|fmt` with only listed
+  options such as `-p`, `--bin` and `--release` (not `--config`) are outside that rule; anything
+  else, such as
   `time cargo build -p rcmw` or a renamed copy of the binary, is refused with `cannot judge — …`.
   A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is now a
   refusal rather than a warning. For every command the hook splits the text as the shell does and

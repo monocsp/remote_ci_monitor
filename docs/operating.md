@@ -873,8 +873,12 @@ reads for certain, and nothing else. On a machine with a production install, a c
 the `rcmw` net when **anywhere** in its text, quoted text, arguments and here-documents included,
 there is a word whose name (the last part of a path) is `rcmw`, a glob that could match `rcmw`
 (`r?mw`, `*`), the word `--handoff-fd`, or `--handoff-fd` hidden behind `$` or a glob
-(`--handoff-f$X`). The hook does not look for the command's place. Only three kinds of text are
-outside the net:
+(`--handoff-f$X`). The hook reads a word the way bash builds it: it decodes `$'…'` escapes
+(`$'\x72cmw'` is `rcmw`), drops the `$` of `$"…"`, takes a `$(…)`, backticks, `${…}` or `$X`
+glued to other letters as "anything" (`r$(:)cmw`, `r${X}mw`), and takes one bracket expression
+as one letter (`rc[^x]w`, `rc[!x]w`, `rc[[:alpha:]]w`). A word that is only a substitution
+(`"$HOME"`) is not a name. The hook does not look for the command's place. Only three kinds of
+text are outside the net:
 
 - a command that only prints or searches text (`echo`, `cat`, `grep`, `ls`, as for `rcm setup`);
 - the message that `git` or `gh` only stores: `-m`, `--message`, `-F` or `--file` of `git commit`,
@@ -885,12 +889,18 @@ outside the net:
   backticks in it. Text that git runs is not a message (`git -c alias.x='!…'`, `git rebase -x`,
   `git bisect run`, `GIT_EDITOR=…`);
 - one plain `cargo build|test|check|clippy|doc|fmt …` on its own (`cargo build -p rcmw`), with no
-  second command, redirection, `$`, backslash or glob; `--handoff-fd` in it still counts, and
+  second command, redirection, `$`, backslash or glob, and before `--` only these options:
+  `-p`/`--package <name>`, `--bin <name>`, `--test <name>`, `--lib`, `--tests`, `--release`,
+  `--locked`, `--frozen`, `--offline`, `--workspace`, `--all-targets`, `--no-run`, `--no-deps`,
+  `-q`, `-v`. Any other option (`--config`, which can make `rcmw` the runner or the
+  rustc wrapper, `-Z`, `--manifest-path`, `--target-dir`, `+toolchain`) puts it back under the
+  net. The words after `--` (a test-name filter) still count, so does `--handoff-fd` anywhere, and
   `cargo run` is not this case.
 
 The price is that ordinary commands naming `rcmw` are refused unless they are written that way:
 `sudo cp target/release/rcmw /usr/local/bin`, `command -v rcmw`, `time cargo build -p rcmw`,
-`cd rust && cargo test -p rcmw`, `cargo build -p rcmw > build.log`, `rm -rf build/*`,
+`cd rust && cargo test -p rcmw`, `cargo build -p rcmw > build.log`,
+`cargo test -p rcmw --features x`, `rm -rf build/*`, `git add src/[A-Z]*`, `cat ${LOG}w`,
 `git grep -e '--handoff-fd'` and `rg -- --handoff-fd`. Each line of a here-document is judged too,
 so a document or message whose body holds a refused command line (`rcmw run …`) is refused; write
 it with an editor or the Write tool and pass the file (`git commit -F <file>`).
@@ -923,7 +933,9 @@ follows. Run the plain `rcmw` command as its own Bash call, for example
 The hook stops mistakes. It does not see a deliberate way around it: a renamed binary called from
 a script file, a command that hides both names (a variable or a brace such as `r{c,}mw` for the
 name, and a variable that builds `--handoff-fd`), or an alias or function from a shell profile.
-This is the same line as the `rcm` rules. It does not resolve symlinks either: a renamed copy is
+This is the same line as the `rcm` rules. The hook does not promise to see through every name or
+`--handoff-fd` hidden on purpose with quotes, escapes, substitutions, globs or variables; it is
+there to stop mistakes. It does not resolve symlinks either: a renamed copy is
 out of reach anyway, and a renamed `run` still shows `--handoff-fd`, so it falls outside the plain
 shape and is refused.
 
