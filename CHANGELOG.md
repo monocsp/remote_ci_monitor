@@ -7,6 +7,211 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-01
+
+The remote worker can now run as a Rust binary, `rcmw` (experimental and opt-in, macOS on Apple
+silicon only). With `implementation = "rust"` in `worker.toml` a worker hands its checked
+configuration to `rcmw`, which runs snapshot and `git_ref` jobs, uploads artifacts, reports what
+its machine can do and drains on a server upgrade as the Python worker does; the default stays
+`implementation = "python"`. The server hands out the `rcmw` of its own version from
+`[server] worker_binaries_dir`, `rcm worker --check`, `rcm doctor` and `rcm machines` say which
+implementation runs, and `tools/guard_production.py` refuses `rcmw` with the production config or
+data directory as it refuses `rcm worker`. The database stays at v27, the worker protocol at 2 and
+the `/api/status` `schema_version` at 1, so upgrading is a restart with no migration. To hand out
+`rcmw`, set `worker_binaries_dir` and put the release's `rcmw` and `SHA256SUMS` there; to have the
+`rcm-ci-connect` watcher check a paired server, copy its new template to the build machine.
+
+### Changed
+- **`tools/guard_production.py` sees the production port and abbreviated options.** On a machine
+  with a production install it now refuses `rcm serve` on port 8787 over a test config
+  (`--port 8787`, `--port=8787`, `RCM_SERVER_PORT=8787`) and a port the shell builds
+  (`--port $P`). With neither `--port` nor `RCM_SERVER_PORT` it reads the `port` of the config
+  rcm would pick, so a test config that names no `port` (rcm's default is 8787), says
+  `port = 8787` or is there but cannot be read is refused too. It reads an option the way rcm's
+  parser does, so `--conf`, `--data-d` and `--por` are judged like `--config`, `--data-dir` and
+  `--port`; an abbreviation that fits two options counts as the guarded one, and an option name
+  the shell builds (`--port$E`) is refused. A repeated option is read by its last value, as rcm
+  uses it, so `rcm token --config <test> --config <production> …` is refused, and an empty
+  `--config=` counts as no `--config`; when the values differ and the hook cannot tell which one
+  rcm takes, it refuses. Words after a `--` that follows the subcommand are arguments, as rcm
+  reads them: `rcm token --config <production> revoke -- --config=<test>` is refused, and `-h`
+  after `--` is not help. A word that starts with shell syntax and may expand into an option
+  (`$E--port 8787`, `{--port,8787}`, `add $NAME`) is refused, while an option's value
+  (`--config $D/server.toml`) is not; a `--config` or `RCM_CONFIG` path written as plain letters
+  that is not a file is refused, since an earlier part of the command could copy the production
+  config there; and a `./rcm.toml` or XDG config that is a folder is skipped, as rcm skips it.
+  Other ports and other options pass as before
+  ([#306](https://github.com/monocsp/remote_ci_monitor/pull/306)).
+- **`tools/guard_production.py` lets a command that only reads and prints text past the
+  `rcm setup` net.** When every command in the line is `echo`, `cat`, `grep`, `head`, `tail`,
+  `wc`, `ls`, `cut`, `tr`, `cd`, `true`, `false` or `:`, the hook reads where each word stands,
+  and `rcm setup` in an argument, quoted text or a here-document body no longer gets the line
+  refused: `echo "… rcm setup …" > note.txt`, `grep -rn "rcm setup" docs | head` and
+  `cat <<'EOF' > note.txt` pass. A command substitution, `${`, `$'`, `$"`, `$~`, an
+  assignment, a backslash, a comment, any other command or one called by its path, a
+  redirection into a dot path (`~/.zshenv`, `.git/hooks/…`) or a service manager folder in any
+  letter case, or a relative write in a line with `cd` keeps the line under the net, so
+  `echo "rcm setup" | sh`, `python3 - <<'EOF' … EOF` and `git commit -m "… rcm setup …"` are
+  refused as before ([#309](https://github.com/monocsp/remote_ci_monitor/pull/309)).
+- **`docs/operating.md` says which Local Network entry a Rust worker needs.** After a launchd
+  worker is switched to Rust, macOS judges the Local Network permission for `rcmw`, not for the
+  Python the service file names: on a test service on macOS 27, `rcmw`, which had not been allowed,
+  got `No route to host (os error 65)` to another machine on the LAN, and the kernel named the test
+  service's process `rcmw` when it dropped that connection. A worker whose server runs on the
+  same Mac is not affected. The section shows the worker's log line and says to allow `rcmw` and
+  restart the worker; the run did not allow it, so the prompt and the registration after allowing
+  it have not been checked yet. ([#318](https://github.com/monocsp/remote_ci_monitor/pull/318))
+- **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
+  reads only its own pool's presets, so it never reports the others, and every one of them showed
+  as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
+  text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
+  them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
+  and placement is unchanged.
+  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
+
+### Added
+- **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
+  Rust worker will run jobs with: the job runner (a fresh environment built like the Python
+  runner's, a new session and process group, an empty signal mask, no inherited descriptors,
+  timeouts, cancels and the `rcmw supervise` wrap for irreversible jobs), tool lookup with the
+  Command Line Tools rule, process identity, the session folder lock, owner and orphan checks,
+  and the report queue and log pieces. They read and write the same session files as the
+  Python worker, byte for byte, so either worker can pick up the other's folder. Nothing runs
+  them yet (`rcmw run` comes next); the Python worker is unchanged and no crate was added.
+  ([#302](https://github.com/monocsp/remote_ci_monitor/pull/302))
+- **`implementation` and `rust_binary` in `worker.toml` (experimental).** `implementation = "rust"`
+  (or `RCM_WORKER_IMPLEMENTATION=rust`) hands a checked worker configuration to the `rcmw` binary
+  at `rust_binary` (or `RCM_WORKER_RUST_BINARY`) in the same process. The configuration, token
+  included, goes over an unnamed file, not the command line; a token given in `RCM_WORKER_TOKEN`
+  stays in the worker's environment, as with the Python worker. A missing, non-executable,
+  wrong-platform or wrong-version binary stops the worker with exit 2 — there is no silent
+  fallback to the Python worker — and `rcm worker --check` shows the same check as a
+  `rust binary` row. Before it looks for a server, `rcm worker` refuses what the Rust worker
+  cannot run yet: `server = "auto"` or empty, `pair_secret` and an `https://` server. The
+  default stays `implementation = "python"`. The Rust
+  worker runs snapshot jobs end to end (the next entry adds the rest). See
+  [the Rust worker](docs/configuration.md#second-build-machine-remote-worker).
+  ([#311](https://github.com/monocsp/remote_ci_monitor/pull/311))
+- **The Rust worker runs `git_ref` jobs, uploads artifacts, reports what its machine can do and
+  drains on a server version change.** With `implementation = "rust"` a `git_ref` job is fetched
+  into the worker's own mirror (`data_dir/mirrors/<repo>`, the same folder the Python worker uses)
+  from the URL and `token_file` of the worker's own `[[repos]]`, and runs on the commit fixed at
+  submit time; the failures close with the Python worker's codes (`repo_missing`,
+  `commit_missing`, `git_failed`), and git's own messages stay in the protected job log. The
+  worker now sends its host facts when it registers, a capability report (probes, missing
+  tools, environment names the service does not have) before its lanes start and again when the
+  server's configuration changes, and a host
+  sample with its heartbeats, so it takes any-capable jobs and shows its load like a Python
+  worker. When the server moves to another version, it stops claiming, finishes and reports the
+  jobs it has, and restarts through the installed `rcm` in the same process, as the Python worker
+  does. Artifacts are collected into the same bundle the Python worker builds and uploaded before
+  the job's result is sent, so `rcm wait --fetch-artifacts` and `rcm artifacts --fetch` get them
+  as from a Python worker; an upload that fails is retried, and a bundle that is gone from the
+  worker's disk is reported as `failed` (`upload_failed`), never as `ready`.
+  ([#314](https://github.com/monocsp/remote_ci_monitor/pull/314))
+- **The server hands out the Rust worker binary, and Rust workers follow it.** A new
+  `[server] worker_binaries_dir` holds `<version>/aarch64-apple-darwin/rcmw` and
+  `<version>/SHA256SUMS`, the release assets as they are published; the server serves its own
+  version's `rcmw` at `GET /worker/binary/<target>` to worker tokens, and answers
+  `404 no_worker_binary` when it has none (or cannot read it). A Rust worker without
+  `rust_binary` fetches it into `$XDG_CACHE_HOME/rcm/workers/<sha256 prefix>/rcmw` (a `0700`
+  folder of its own, which keeps the three binaries used last), checks the size and the sha256,
+  never follows a redirect, and runs it; after a server upgrade it drains,
+  follows the server's new client and fetches the new `rcmw` in the same process. When the
+  server has no `rcmw` for its version, the worker says `no rcmw <version> for <target> on the
+  server — running the Python worker` and runs the Python worker; every other problem with the
+  binary stops it with exit 2 and one line. On the server machine, `rcm check --config` shows a
+  `local rcmw` row when the key is set: a warning when this version's `rcmw` is missing (the exit
+  code does not change), ok when it is there. When the file is there but the server cannot open
+  it, the row names the file and the reason, and the server log says so once. Only macOS on Apple
+  silicon gets an `rcmw`; other machines keep the Python worker. Tagged releases now build
+  `rcmw`, run a smoke test on that exact file, and attach it with `SHA256SUMS`; a failed smoke
+  test stops the whole release. See
+  [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
+  ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
+- **`rcm worker --check`, `rcm doctor` and `rcm machines` say which worker implementation runs.**
+  `rcm worker --check` and `rcm doctor --role worker` have a `worker impl` row: `python`, or
+  `rust` with the `rcmw` binary's path, version, target and sha256, and
+  `(RCM_WORKER_IMPLEMENTATION)` when that variable chose it. When the binary cannot run, the row
+  says how to fix it (a missing file, `chmod +x`, another platform or version), and a binary with
+  the macOS quarantine
+  attribute gets `xattr -d com.apple.quarantine <path>`. The server now reads the `worker_impl`
+  key a Rust worker sends when it registers: `rcm machines --machine <name>` prints
+  `impl     rust` (`—` for a Python worker, which sends no key), and `GET /api/machines` carries
+  `"worker_impl": "rust"` to a request with a token. The value is kept in memory and replaced at
+  every registration; a registration the pairing check refuses does not change it. Other keys and
+  rows are unchanged. `tools/guard_production.py` now knows `rcmw`: `rcmw run` with the
+  production config, data directory or a handoff that names it is refused like `rcm worker`, and
+  `rcmw supervise` no longer hides the command it runs. With a production install, `rcmw run`
+  passes only when the hook can read the handoff it is given and that handoff names a test data
+  directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
+  (or `-p rcmw`) is judged the same way, and a redirection written in front of a command no longer
+  hides it from the hook (this also holds for `rcm worker`). On such a machine the hook reads
+  `rcmw` the way it reads `rcm setup`, from an allow list: a command with the word `rcmw`, a glob
+  that matches it or `--handoff-fd` anywhere in its text (also behind `$'…'` escapes, a
+  `$(…)` or `${…}` glued to letters, or a bracket glob such as `rc[!x]w`) passes only as one
+  plain `rcmw` command on its own, with one line, no `cd`, wrapper, `NAME=value`, `$`, glob,
+  backslash, quoted `~` or second command, and exactly one `<n><file>` for the handoff fd.
+  Text-only commands such as `echo` and `grep`, the message of `git commit|tag|notes` and
+  `gh pr|issue|release`, and one plain `cargo build|test|check|clippy|doc|fmt` with only listed
+  options such as `-p`, `--bin` and `--release` (not `--config`) are outside that rule; anything
+  else, such as
+  `time cargo build -p rcmw` or a renamed copy of the binary, is refused with `cannot judge — …`.
+  A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is now a
+  refusal rather than a warning. For every command the hook splits the text as the shell does and
+  judges every line of a here-document, so a `\`-newline continuation, a backslash, `$'…'`, a
+  single `&` (also right after a quoted redirection target, `echo >'f'& …`) and an apostrophe or a
+  quote in a here-document no longer hide a command such as `rcm worker --config <production>`.
+  `docs/operating.md` states what the hook does not see (a
+  renamed binary called from a script, or a command that hides both names), and has a new section
+  on switching a worker to Rust, going back, what it refuses, signing and Local Network.
+  Without `rust_binary`, `rcm worker --check` shows the path and sha256 of the `rcmw` it fetched
+  from the server, and `rcm doctor --role worker`, which does not download it, says
+  `rust · the rcmw the server hands out (not checked here)` as a warning rather than a failure. A
+  `rust_binary` this user cannot reach is refused with `cannot be read` instead of a traceback, a
+  relative `rust_binary` is a config error (exit 2), as is one whose `~` names no home directory
+  (it was a traceback), and a sha256 or quarantine attribute that
+  cannot be read makes the `worker impl` row a warning rather than `ok`. Going back to the Python
+  worker now waits for running jobs first and says how to make launchd and systemd read an edited
+  service file.
+  ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
+
+### Security
+- **The `rcm-ci-connect` watcher checks a paired server before it sends the token.** When the
+  watcher reads its rcm token from a `client.toml` that holds `pair_secret`, it now asks its
+  `server` to prove it is the paired coordinator, as the rcm client does, before any request
+  that carries the token (`GET /jobs/<n>`, the `rcm` it runs, `/api/whoami` in `--check`). A
+  server that cannot prove it, or does not answer, gets no token: the watcher skips that round,
+  posts nothing on GitHub and logs one line, and the next round asks again. The check holds for
+  10 minutes or until the address behind a name URL changes, and `--check` shows it as
+  `rcm server identity`. The rcm client the watcher runs asks the question in its own Python, so
+  it must know pairing. A paired watcher does not follow a redirect on a request that carries the
+  token: a checked server that sends it to another host gets one log line, and that host gets
+  nothing. A malformed `pair_secret` stops the watcher with exit 2. A watcher with a
+  token file or an unpaired `client.toml` is unchanged. Copy the new template to the build
+  machine to get it ([#310](https://github.com/monocsp/remote_ci_monitor/pull/310)).
+- **A snapshot with a link that reaches outside the workspace through a symlink is rejected.**
+  On Python 3.11 the `tarfile` data filter let a hard link or symlink whose target passes
+  through a symlink in the same archive point outside the destination. The worker now checks
+  each link at the path it is created with and rejects such an archive with
+  `snapshot rejected: link points outside the workspace`, the same as any other outside link,
+  on every Python version. `rcm artifacts --fetch` applies the same check when it unpacks a bundle.
+  A link whose own path is the destination folder is rejected as `member escapes the workspace`
+  on Python 3.11 as on 3.14, and a hard link whose target is not in the archive is a
+  `snapshot rejected: unreadable archive` instead of a crash that left the workspace behind.
+  ([#313](https://github.com/monocsp/remote_ci_monitor/pull/313))
+
+### Fixed
+- **A worker that restarts right after a job ends no longer loses the job's result to a slow
+  finish answer.** Before registering again, a restarted worker sends what the previous process
+  left on disk and stops waiting after 300 seconds of server errors. It counted a job's finish as
+  tried the moment it sent it, so when the server's answer took longer than that wait, the worker
+  stopped the queue, registered, and the job closed as `restarted-without-job` instead of with its
+  result. The finish now counts as tried only once its answer (or an error) comes back, so the
+  worker waits for it, still no longer than the fixed 60-second wait for an owed finish. Requests
+  and their order are unchanged.
+  ([#312](https://github.com/monocsp/remote_ci_monitor/pull/312))
+
 ## [0.13.0] - 2026-11-29
 
 ### Breaking changes
@@ -2742,7 +2947,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.0...v0.11.1

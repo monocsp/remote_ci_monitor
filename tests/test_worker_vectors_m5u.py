@@ -454,6 +454,9 @@ def test_log_chunks_match_the_vector(case, tmp_path, monkeypatch):
     _check("chunk", case, tmp_path, monkeypatch)
 
 
+#: 링크 행(링크를 지난 `..` · 끝 `/` 심볼릭 링크 · 대상 없는 하드 링크 · 목적지 자리의 링크)은
+#: #313 의 `materialize.data_filter` 로 Python 3.11 에서도 3.14 와 같이 거절된다 — 두 구현이
+#: 같은 벡터를 지킨다(M5u PR4 §13: 그 전에는 strict xfail 목록이 있었다)
 @pytest.mark.parametrize("case", cases("tar_filter"))
 def test_the_snapshot_tar_filter_matches_the_vector(case, tmp_path, monkeypatch):
     _check("tar_filter", case, tmp_path, monkeypatch)

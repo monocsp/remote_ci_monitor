@@ -10,6 +10,7 @@ rcm/ci 는 pytest 안에서 cargo 를 돌린다(결정 369 · Q7 (a)). 이 모�
 from __future__ import annotations
 
 import ast
+import fcntl
 import importlib.util
 import os
 import re
@@ -32,26 +33,39 @@ ROOT = rust_tool.ROOT
 RUST_BUILD_PROPERTY = "rcmw_build"
 
 
+#: §4.6 의 세 명령 — (보고의 이름, cargo 인자)
+_THREE_COMMANDS = (
+    ("release", ("build", "--release", "--locked")),
+    ("test-knobs", ("build", "--locked", "--features", "test-knobs")),
+    ("test", ("test", "--locked")),
+)
+
+
+def _three_commands() -> tuple[dict[str, float], dict[str, str], int]:
+    """세 명령을 돌린 (걸린 시간, 출력, 릴리스 바이너리 크기). 하나라도 실패면 AssertionError."""
+    took: dict[str, float] = {}
+    outputs: dict[str, str] = {}
+    # cargo 는 빌드마다 `release/rcmw` 를 다시 놓는다 — 다른 워커가 그 자리를 보는 동안 지우지 않게
+    # `release_binary()` 와 같은 잠금 아래에서 돈다(P2-4)
+    with rust_tool.build_lock():  # mutcheck: m5u-three-cargo-commands-unlocked
+        for name, args in _THREE_COMMANDS:
+            began = time.monotonic()
+            done = rust_tool.cargo(*args)
+            took[name] = time.monotonic() - began
+            outputs[name] = done.stdout + done.stderr
+            assert done.returncode == 0, f"cargo {' '.join(args)}\n{outputs[name][-3000:]}"
+        size = (rust_tool.target_dir() / "release" / "rcmw").stat().st_size
+    return took, outputs, size
+
+
 @pytest.mark.slow
 def test_rw27_rw30_the_three_cargo_commands_build_and_run_tests(record_property):
     """§4.6 의 세 명령. 시험이 0개인 판은 통과로 세지 않는다. 걸린 시간 · 크기 · cargo 시험 수는
     rcm-ci 잡 로그에 남긴다(§3.6) — `record_property` 로 넘기면 `tests/conftest.py` 가 `-s`
     없이도 요약 구역 「Rust build」 에 찍는다."""
-    took: dict[str, float] = {}
-    outputs: dict[str, str] = {}
-    for name, args in (
-        ("release", ("build", "--release", "--locked")),
-        ("test-knobs", ("build", "--locked", "--features", "test-knobs")),
-        ("test", ("test", "--locked")),
-    ):
-        began = time.monotonic()
-        done = rust_tool.cargo(*args)
-        took[name] = time.monotonic() - began
-        outputs[name] = done.stdout + done.stderr
-        assert done.returncode == 0, f"cargo {' '.join(args)}\n{outputs[name][-3000:]}"
+    took, outputs, size = _three_commands()
     passed = rust_tool.passed_count(outputs["test"])
     assert passed > 0, outputs["test"][-3000:]
-    size = (rust_tool.target_dir() / "release" / "rcmw").stat().st_size
     report = (
         "rcmw build: "
         + ", ".join(f"{k} {v:.1f}s" for k, v in took.items())
@@ -112,6 +126,54 @@ def test_rw27_the_release_binary_carries_no_test_hook(request):
     없다(결정 373 · RW26 (d) 의 바이트 검사)."""
     data = rust_tool.release_binary(request).read_bytes()
     assert b"RCM_TEST_" not in data
+
+
+def _build_lock_is_held() -> bool:
+    """`rust_tool` 의 빌드 잠금을 지금 누가 쥐고 있는가. flock 은 같은 프로세스라도 따로 연 파일끼리
+    부딪치므로 이 프로세스가 쥔 잠금도 보인다."""
+    folder = rust_tool.target_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".rcm-pytest.lock", "w") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        return False
+
+
+def test_rw27_the_three_cargo_commands_run_under_the_build_lock(monkeypatch, tmp_path):
+    """P2-4 — cargo 는 아무것도 안 바뀐 빌드에서도 `release/rcmw` 를 지우고 새 inode 로 다시
+    놓는다. 세 명령이 빌드 잠금 밖에서 돌면 다른 xdist 워커의 `release_binary()` 가 확인하거나
+    띄우는 그 파일이 사라진다(`FileNotFoundError` · 「no rcmw at」). 세 명령은 모두 그 잠금
+    아래에서 돈다. cargo 는 가짜다 — 부를 때마다 잠금이 쥐어져 있는지 본다."""
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path))
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release" / "rcmw").write_bytes(b"rcmw")
+    held: list[tuple[str, ...]] = []
+
+    def fake_run(cmd, **kwargs):
+        if _build_lock_is_held():
+            held.append(tuple(cmd[1:]))
+        return subprocess.CompletedProcess(cmd, 0, "test result: ok. 1 passed; 0 failed", "")
+
+    monkeypatch.setattr(rust_tool.subprocess, "run", fake_run)
+    _three_commands()
+    assert held == [args for _name, args in _THREE_COMMANDS]
+
+
+@pytest.mark.slow
+def test_rw27_the_release_binary_a_test_runs_is_not_replaced_by_another_build(request):
+    """P2-4 — `release_binary()` 가 준 경로는 다른 워커의 빌드(같은 대상 폴더의
+    `cargo build --release`)가 지우거나 바꾸지 못한다: cargo 가 다시 놓는 `release/rcmw` 가 아니라
+    이 프로세스 몫의 하드 링크다."""
+    mine = rust_tool.release_binary(request)
+    before = mine.stat().st_ino
+    with rust_tool.build_lock():  # 다른 워커의 빌드 그대로
+        rebuilt = rust_tool.cargo("build", "--release", "--locked")
+    assert rebuilt.returncode == 0, rebuilt.stderr[-2000:]
+    after = mine.stat().st_ino if mine.exists() else None
+    assert after == before, f"another build replaced the rcmw this process runs: {mine}"
 
 
 @pytest.mark.slow

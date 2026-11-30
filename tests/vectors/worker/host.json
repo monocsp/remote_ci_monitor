@@ -1,0 +1,1054 @@
+{
+ "about": "M5u PR5 RW19 — host facts, host sample parsers and probe output, measured on the pinned Python (src/remote_ci_monitor/core/hostparse.py, core/capability.py, hostsample.hardware_id with sys.platform, _run_command and _read_file replaced per row in hardware_id; RemoteWorker.measure with a stub worker named build-02, the row's env and hostsample.hardware_id replaced in capabilities, expect being json.dumps of the report). tests/test_rust_extras_m5u.py feeds the same rows to the Python functions; rust/rcmw/src/host.rs and probe.rs feed them to Rust.",
+ "parsers": [
+  {
+   "id": 0,
+   "fn": "parse_vm_stat",
+   "input": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               12345.\nPages active:                            200000.\nPages inactive:                          190000.\nPages speculative:                         5000.\nPages throttled:                              0.\nPages wired down:                         80000.\nPages purgeable:                           1000.\n\"Translation faults\":                 123456789.\nPages copy-on-write:                    9999999.\nPages zero filled:                     88888888.\nPages reactivated:                        11111.\nPages purged:                              2222.\nFile-backed pages:                        77777.\nAnonymous pages:                         333333.\nPages stored in compressor:              444444.\nPages occupied by compressor:             55555.\nDecompressions:                           66666.\n",
+   "expect": {
+    "page_size": 16384,
+    "free": 12345,
+    "active": 200000,
+    "inactive": 190000,
+    "speculative": 5000,
+    "throttled": 0,
+    "wired": 80000,
+    "purgeable": 1000,
+    "zero_filled": 88888888,
+    "reactivated": 11111,
+    "purged": 2222,
+    "stored_in_compressor": 444444,
+    "compressor": 55555
+   }
+  },
+  {
+   "id": 1,
+   "fn": "parse_vm_stat",
+   "input": "Pages free: 10.\nPages active: 20.\nPages wired down: 5.\nPages occupied by compressor: 1.\n",
+   "expect": {
+    "page_size": 4096,
+    "free": 10,
+    "active": 20,
+    "wired": 5,
+    "compressor": 1
+   }
+  },
+  {
+   "id": 2,
+   "fn": "parse_vm_stat",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 3,
+   "fn": "parse_vm_stat",
+   "input": "no pages here\n",
+   "expect": null
+  },
+  {
+   "id": 4,
+   "fn": "mac_memory",
+   "input": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               12345.\nPages active:                            200000.\nPages inactive:                          190000.\nPages speculative:                         5000.\nPages throttled:                              0.\nPages wired down:                         80000.\nPages purgeable:                           1000.\n\"Translation faults\":                 123456789.\nPages copy-on-write:                    9999999.\nPages zero filled:                     88888888.\nPages reactivated:                        11111.\nPages purged:                              2222.\nFile-backed pages:                        77777.\nAnonymous pages:                         333333.\nPages stored in compressor:              444444.\nPages occupied by compressor:             55555.\nDecompressions:                           66666.\n",
+   "total": 17179869184,
+   "expect": {
+    "total_bytes": 17179869184,
+    "used_bytes": 5497733120,
+    "compressed_bytes": 910213120
+   }
+  },
+  {
+   "id": 5,
+   "fn": "mac_memory",
+   "input": "Pages free: 10.\nPages active: 20.\nPages wired down: 5.\nPages occupied by compressor: 1.\n",
+   "total": null,
+   "expect": {
+    "total_bytes": null,
+    "used_bytes": 106496,
+    "compressed_bytes": 4096
+   }
+  },
+  {
+   "id": 6,
+   "fn": "mac_memory",
+   "input": "",
+   "total": 8,
+   "expect": {
+    "total_bytes": 8,
+    "used_bytes": null,
+    "compressed_bytes": null
+   }
+  },
+  {
+   "id": 7,
+   "fn": "parse_top_cpu",
+   "input": "Processes: 600 total, 2 running, 598 sleeping, 3000 threads\n2026/11/30 10:00:00\nLoad Avg: 2.10, 2.05, 1.98\nCPU usage: 4.25% user, 3.10% sys, 92.65% idle\nSharedLibs: 1M resident\nProcesses: 600 total, 2 running, 598 sleeping, 3000 threads\n2026/11/30 10:00:01\nLoad Avg: 2.20, 2.06, 1.99\nCPU usage: 12.34% user, 6.66% sys, 81.0% idle\n",
+   "expect": {
+    "user": 12.34,
+    "sys": 6.66,
+    "idle": 81.0,
+    "busy": 19.0
+   }
+  },
+  {
+   "id": 8,
+   "fn": "parse_top_cpu",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 9,
+   "fn": "parse_top_cpu",
+   "input": "CPU usage: 1.5% user, 2.5% sys, 96% idle",
+   "expect": {
+    "user": 1.5,
+    "sys": 2.5,
+    "idle": 96.0,
+    "busy": 4.0
+   }
+  },
+  {
+   "id": 10,
+   "fn": "parse_top_cpu",
+   "input": "cpu usage: 1% USER, 2% sys, 97% Idle",
+   "expect": {
+    "user": 1.0,
+    "sys": 2.0,
+    "idle": 97.0,
+    "busy": 3.0
+   }
+  },
+  {
+   "id": 11,
+   "fn": "parse_top_load",
+   "input": "Processes: 600 total, 2 running, 598 sleeping, 3000 threads\n2026/11/30 10:00:00\nLoad Avg: 2.10, 2.05, 1.98\nCPU usage: 4.25% user, 3.10% sys, 92.65% idle\nSharedLibs: 1M resident\nProcesses: 600 total, 2 running, 598 sleeping, 3000 threads\n2026/11/30 10:00:01\nLoad Avg: 2.20, 2.06, 1.99\nCPU usage: 12.34% user, 6.66% sys, 81.0% idle\n",
+   "expect": [
+    2.2,
+    2.06,
+    1.99
+   ]
+  },
+  {
+   "id": 12,
+   "fn": "parse_top_load",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 13,
+   "fn": "parse_top_load",
+   "input": "Load Avg: 1, 2",
+   "expect": null
+  },
+  {
+   "id": 14,
+   "fn": "parse_ps",
+   "input": " 12.3  20480 /Applications/Foo.app/Contents/MacOS/Foo\n  0.0   1536 /usr/sbin/cfprefsd\n 99.9 102400 /usr/local/bin/python3.11\n  5.55   2560 kernel_task\n  bad line here\n  5.5   1024 /trailing/slash/\n 12.3  4096 tie\n",
+   "limit": 5,
+   "expect": [
+    {
+     "comm": "python3.11",
+     "cpu": 99.9,
+     "rss_mb": 100
+    },
+    {
+     "comm": "Foo",
+     "cpu": 12.3,
+     "rss_mb": 20
+    },
+    {
+     "comm": "tie",
+     "cpu": 12.3,
+     "rss_mb": 4
+    },
+    {
+     "comm": "kernel_task",
+     "cpu": 5.5,
+     "rss_mb": 2
+    },
+    {
+     "comm": "slash",
+     "cpu": 5.5,
+     "rss_mb": 1
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "fn": "parse_ps",
+   "input": " 12.3  20480 /Applications/Foo.app/Contents/MacOS/Foo\n  0.0   1536 /usr/sbin/cfprefsd\n 99.9 102400 /usr/local/bin/python3.11\n  5.55   2560 kernel_task\n  bad line here\n  5.5   1024 /trailing/slash/\n 12.3  4096 tie\n",
+   "limit": 2,
+   "expect": [
+    {
+     "comm": "python3.11",
+     "cpu": 99.9,
+     "rss_mb": 100
+    },
+    {
+     "comm": "Foo",
+     "cpu": 12.3,
+     "rss_mb": 20
+    }
+   ]
+  },
+  {
+   "id": 16,
+   "fn": "parse_ps",
+   "input": "",
+   "limit": 5,
+   "expect": []
+  },
+  {
+   "id": 17,
+   "fn": "parse_ps",
+   "input": " 12.3  20480 /Applications/Foo.app/Contents/MacOS/Foo\n  0.0   1536 /usr/sbin/cfprefsd\n 99.9 102400 /usr/local/bin/python3.11\n  5.55   2560 kernel_task\n  bad line here\n  5.5   1024 /trailing/slash/\n 12.3  4096 tie\n",
+   "limit": 0,
+   "expect": []
+  },
+  {
+   "id": 18,
+   "fn": "parse_ioreg_gpu",
+   "input": "+-o AGXAcceleratorG13X  <class AGXAcceleratorG13X>\n    {\n      \"PerformanceStatistics\" = {\"In use system memory\"=123456789,\"Device Utilization %\"=17,\"Renderer Utilization %\"=12}\n      \"Other\" = {\"x\"=1}\n    }\n+-o Second  <class IOAccelerator>\n    {\n      \"PerformanceStatistics\" = {\"In use system memory\"=1000,\"Device Utilization %\"=33}\n    }\n",
+   "expect": [
+    {
+     "util_pct": 33,
+     "mem_used_bytes": 123457789,
+     "mem_total_bytes": null,
+     "source": "ioreg"
+    },
+    null
+   ]
+  },
+  {
+   "id": 19,
+   "fn": "parse_ioreg_gpu",
+   "input": "",
+   "expect": [
+    null,
+    "no IOAccelerator PerformanceStatistics"
+   ]
+  },
+  {
+   "id": 20,
+   "fn": "parse_ioreg_gpu",
+   "input": "nothing",
+   "expect": [
+    null,
+    "no IOAccelerator PerformanceStatistics"
+   ]
+  },
+  {
+   "id": 21,
+   "fn": "parse_ioreg_gpu",
+   "input": "\"PerformanceStatistics\" = {\"Tiler Utilization %\"=3}",
+   "expect": [
+    null,
+    "PerformanceStatistics without utilization or memory keys"
+   ]
+  },
+  {
+   "id": 22,
+   "fn": "parse_sysctl_int",
+   "input": "17179869184\n",
+   "expect": 17179869184
+  },
+  {
+   "id": 23,
+   "fn": "parse_sysctl_int",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 24,
+   "fn": "parse_sysctl_int",
+   "input": "abc",
+   "expect": null
+  },
+  {
+   "id": 25,
+   "fn": "parse_sysctl_int",
+   "input": "  42 extra",
+   "expect": 42
+  },
+  {
+   "id": 26,
+   "fn": "parse_proc_loadavg",
+   "input": "0.52 0.58 0.59 1/389 12345\n",
+   "expect": [
+    0.52,
+    0.58,
+    0.59
+   ]
+  },
+  {
+   "id": 27,
+   "fn": "parse_proc_loadavg",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 28,
+   "fn": "parse_proc_loadavg",
+   "input": "x y z",
+   "expect": null
+  },
+  {
+   "id": 29,
+   "fn": "parse_proc_meminfo",
+   "input": "MemTotal:       16303340 kB\nMemFree:          1234 kB\nMemAvailable:   8000000 kB\nBogus: x kB\n",
+   "expect": {
+    "total_bytes": 16694620160,
+    "used_bytes": 8502620160,
+    "compressed_bytes": null
+   }
+  },
+  {
+   "id": 30,
+   "fn": "parse_proc_meminfo",
+   "input": "",
+   "expect": {
+    "total_bytes": null,
+    "used_bytes": null,
+    "compressed_bytes": null
+   }
+  },
+  {
+   "id": 31,
+   "fn": "parse_proc_meminfo",
+   "input": "MemTotal: 100 kB\n",
+   "expect": {
+    "total_bytes": 102400,
+    "used_bytes": null,
+    "compressed_bytes": null
+   }
+  },
+  {
+   "id": 32,
+   "fn": "parse_proc_stat_cpu",
+   "input": "cpu  100 5 50 1000 20 3 2 0 0 0\ncpu0 1 2 3 4\n",
+   "second": "cpu  160 5 70 1300 30 4 3 0 0 0\ncpu0 1 2 3 4\n",
+   "expect": {
+    "user": 15.31,
+    "sys": 5.61,
+    "idle": 79.08,
+    "busy": 20.92
+   }
+  },
+  {
+   "id": 33,
+   "fn": "parse_proc_stat_cpu",
+   "input": "cpu  160 5 70 1300 30 4 3 0 0 0\ncpu0 1 2 3 4\n",
+   "second": "cpu  100 5 50 1000 20 3 2 0 0 0\ncpu0 1 2 3 4\n",
+   "expect": null
+  },
+  {
+   "id": 34,
+   "fn": "parse_proc_stat_cpu",
+   "input": "cpu  100 5 50 1000 20 3 2 0 0 0\ncpu0 1 2 3 4\n",
+   "second": "cpu  100 5 50 1000 20 3 2 0 0 0\ncpu0 1 2 3 4\n",
+   "expect": null
+  },
+  {
+   "id": 35,
+   "fn": "parse_proc_stat_cpu",
+   "input": "",
+   "second": "cpu  160 5 70 1300 30 4 3 0 0 0\ncpu0 1 2 3 4\n",
+   "expect": null
+  },
+  {
+   "id": 36,
+   "fn": "parse_nvidia_smi",
+   "input": "35, 2048, 8192\n",
+   "expect": {
+    "util_pct": 35,
+    "mem_used_bytes": 2147483648,
+    "mem_total_bytes": 8589934592,
+    "source": "nvidia-smi"
+   }
+  },
+  {
+   "id": 37,
+   "fn": "parse_nvidia_smi",
+   "input": "NVIDIA-SMI has failed because it couldn't communicate",
+   "expect": null
+  },
+  {
+   "id": 38,
+   "fn": "parse_nvidia_smi",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 39,
+   "fn": "parse_nvidia_smi",
+   "input": "1, 2",
+   "expect": null
+  },
+  {
+   "id": 40,
+   "fn": "parse_nvidia_smi",
+   "input": "x, 1, 2",
+   "expect": null
+  },
+  {
+   "id": 41,
+   "fn": "parse_os_release",
+   "input": "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n# comment\nPRETTY_NAME='Ubuntu 24.04 LTS'\nBROKEN\n",
+   "expect": {
+    "NAME": "Ubuntu",
+    "ID": "ubuntu",
+    "ID_LIKE": "debian",
+    "VERSION_ID": "24.04",
+    "PRETTY_NAME": "Ubuntu 24.04 LTS"
+   }
+  },
+  {
+   "id": 42,
+   "fn": "parse_os_release",
+   "input": "",
+   "expect": {}
+  },
+  {
+   "id": 43,
+   "fn": "ioreg_platform_uuid",
+   "input": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000201>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "expect": "0A1B2C3D-0000-1111-2222-333344445555"
+  },
+  {
+   "id": 44,
+   "fn": "ioreg_platform_uuid",
+   "input": "",
+   "expect": null
+  },
+  {
+   "id": 45,
+   "fn": "ioreg_platform_uuid",
+   "input": "\"IOPlatformUUID\" = \"\"",
+   "expect": null
+  }
+ ],
+ "real_arch": [
+  {
+   "machine": "arm64",
+   "arm64": "1",
+   "translated": "0",
+   "expect": [
+    "arm64",
+    false
+   ]
+  },
+  {
+   "machine": "x86_64",
+   "arm64": "1",
+   "translated": "1",
+   "expect": [
+    "arm64",
+    true
+   ]
+  },
+  {
+   "machine": "x86_64",
+   "arm64": "1",
+   "translated": null,
+   "expect": [
+    "arm64",
+    false
+   ]
+  },
+  {
+   "machine": "x86_64",
+   "arm64": null,
+   "translated": null,
+   "expect": [
+    "x86_64",
+    null
+   ]
+  },
+  {
+   "machine": "x86_64",
+   "arm64": "0",
+   "translated": null,
+   "expect": [
+    "x86_64",
+    false
+   ]
+  },
+  {
+   "machine": null,
+   "arm64": null,
+   "translated": null,
+   "expect": [
+    null,
+    null
+   ]
+  },
+  {
+   "machine": "arm64",
+   "arm64": null,
+   "translated": null,
+   "expect": [
+    "arm64",
+    false
+   ]
+  }
+ ],
+ "host_key": [
+  {
+   "raw": "0A1B2C3D-0000-1111-2222-333344445555",
+   "worker": "mac2",
+   "expect": "63a6cc9f8a300095"
+  },
+  {
+   "raw": "  abc\n",
+   "worker": "x",
+   "expect": "ba7816bf8f01cfea"
+  },
+  {
+   "raw": null,
+   "worker": "mac2",
+   "expect": "worker:mac2"
+  },
+  {
+   "raw": "   ",
+   "worker": "build-02",
+   "expect": "worker:build-02"
+  }
+ ],
+ "probe_output": [
+  {
+   "output_hex": "76312e322e330a",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "v1.2.3"
+   }
+  },
+  {
+   "output_hex": "0a0a2020666972737420200a7365636f6e640a74686972640a",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "first · second"
+   }
+  },
+  {
+   "output_hex": "787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  },
+  {
+   "output_hex": "611b5b306d620d0a630064",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "a[0mb · cd"
+   }
+  },
+  {
+   "output_hex": "fffe2062726f6b656e20757466380a",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "�� broken utf8"
+   }
+  },
+  {
+   "output_hex": "6f6f7073",
+   "returncode": 1,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "error",
+    "value": "exit 1"
+   }
+  },
+  {
+   "output_hex": "6f6f7073",
+   "returncode": -9,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "error",
+    "value": "exit -9"
+   }
+  },
+  {
+   "output_hex": null,
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": ""
+   }
+  },
+  {
+   "output_hex": "",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": ""
+   }
+  },
+  {
+   "output_hex": null,
+   "returncode": null,
+   "missing": true,
+   "timed_out": false,
+   "expect": {
+    "state": "missing",
+    "value": null
+   }
+  },
+  {
+   "output_hex": null,
+   "returncode": null,
+   "missing": false,
+   "timed_out": true,
+   "expect": {
+    "state": "timeout",
+    "value": null
+   }
+  },
+  {
+   "output_hex": "6c696e65e280a86e657874c2857468697264",
+   "returncode": 0,
+   "missing": false,
+   "timed_out": false,
+   "expect": {
+    "state": "ok",
+    "value": "line · next"
+   }
+  }
+ ],
+ "hardware_id": [
+  {
+   "id": "mac_uuid",
+   "platform": "darwin",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {},
+   "expect": "0A1B2C3D-0000-1111-2222-333344445555",
+   "host_key": "63a6cc9f8a300095"
+  },
+  {
+   "id": "mac_ioreg_failed",
+   "platform": "darwin",
+   "ioreg": null,
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_no_uuid_line",
+   "platform": "darwin",
+   "ioreg": "    \"IOPlatformSerialNumber\" = \"XXXX\"\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_empty_uuid",
+   "platform": "darwin",
+   "ioreg": "      \"IOPlatformUUID\" = \"\"\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "mac_ignores_machine_id",
+   "platform": "darwin",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "abc\n"
+   },
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "linux_etc",
+   "platform": "linux",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {
+    "/etc/machine-id": "4f1e2d3c4b5a69788796a5b4c3d2e1f0\n"
+   },
+   "expect": "4f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "host_key": "5db3170c70c30851"
+  },
+  {
+   "id": "linux_etc_wins",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "first\n",
+    "/var/lib/dbus/machine-id": "second\n"
+   },
+   "expect": "first",
+   "host_key": "a7937b64b8caa58f"
+  },
+  {
+   "id": "linux_dbus_when_etc_missing",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/var/lib/dbus/machine-id": "  dbus-id \n"
+   },
+   "expect": "dbus-id",
+   "host_key": "f642cce2b25ca83e"
+  },
+  {
+   "id": "linux_dbus_when_etc_blank",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": " \n\t\n",
+    "/var/lib/dbus/machine-id": "dbus-id\n"
+   },
+   "expect": "dbus-id",
+   "host_key": "f642cce2b25ca83e"
+  },
+  {
+   "id": "linux_none",
+   "platform": "linux",
+   "ioreg": "+-o J316sAP  <class IOPlatformExpertDevice, id 0x100000253>\n    {\n      \"IOPlatformSerialNumber\" = \"XXXX\"\n      \"IOPlatformUUID\" = \"0A1B2C3D-0000-1111-2222-333344445555\"\n    }\n",
+   "files": {},
+   "expect": null,
+   "host_key": "worker:build-02"
+  },
+  {
+   "id": "linux_both_blank",
+   "platform": "linux",
+   "ioreg": null,
+   "files": {
+    "/etc/machine-id": "\n",
+    "/var/lib/dbus/machine-id": ""
+   },
+   "expect": null,
+   "host_key": "worker:build-02"
+  }
+ ],
+ "capabilities": [
+  {
+   "id": "probes",
+   "accept_any": true,
+   "hardware_id": "0A1B2C3D-0000-1111-2222-333344445555",
+   "host": {
+    "os": "macos",
+    "os_release": "27.2",
+    "os_like": null,
+    "arch": "arm64",
+    "rosetta": false,
+    "container": null,
+    "root": false,
+    "package_manager": "brew",
+    "python": "3.11.9"
+   },
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/h",
+    "LANG": "C"
+   },
+   "spec": {
+    "generation": "g7",
+    "probe_interval_seconds": 600,
+    "probes": [
+     {
+      "name": "echo",
+      "argv": [
+       "echo",
+       "v1.2",
+       "x"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "lines",
+      "argv": [
+       "printf",
+       "a\\n\\n  b  \\nc\\n"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "stderr",
+      "argv": [
+       "sh",
+       "-c",
+       "echo only-err >&2"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "fails",
+      "argv": [
+       "sh",
+       "-c",
+       "echo out; exit 3"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "killed",
+      "argv": [
+       "sh",
+       "-c",
+       "kill -9 $$"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "empty",
+      "argv": [
+       "true"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "nothere",
+      "argv": [
+       "no-such-tool-rcmw"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "abs",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "echo abs"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "absmissing",
+      "argv": [
+       "/no/such/rcmw-tool"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "env",
+      "argv": [
+       "sh",
+       "-c",
+       "echo \"$HOME|$LANG|$RCMW_UNSET\""
+      ]
+     },
+     {
+      "name": "bytes",
+      "argv": [
+       "printf",
+       "\\377ab \\303\\251\\001z\\n"
+      ]
+     },
+     {
+      "name": "long",
+      "argv": [
+       "sh",
+       "-c",
+       "printf '%0150d\\n' 7"
+      ],
+      "timeout_seconds": 5
+     },
+     {
+      "name": "slow",
+      "argv": [
+       "sh",
+       "-c",
+       "sleep 30"
+      ],
+      "timeout_seconds": 1
+     },
+     {
+      "name": "noargv",
+      "argv": []
+     },
+     "not-an-object",
+     {
+      "name": 5,
+      "argv": [
+       "echo",
+       "five"
+      ],
+      "timeout_seconds": 0
+     }
+    ],
+    "presets": []
+   },
+   "expect": "{\"generation\": \"g7\", \"host_key\": \"63a6cc9f8a300095\", \"accept_any\": true, \"fingerprint\": {\"echo\": {\"state\": \"ok\", \"value\": \"v1.2 x\"}, \"lines\": {\"state\": \"ok\", \"value\": \"a \\u00b7 b\"}, \"stderr\": {\"state\": \"ok\", \"value\": \"only-err\"}, \"fails\": {\"state\": \"error\", \"value\": \"exit 3\"}, \"killed\": {\"state\": \"error\", \"value\": \"exit -9\"}, \"empty\": {\"state\": \"ok\", \"value\": \"\"}, \"nothere\": {\"state\": \"missing\", \"value\": null}, \"abs\": {\"state\": \"ok\", \"value\": \"abs\"}, \"absmissing\": {\"state\": \"missing\", \"value\": null}, \"env\": {\"state\": \"ok\", \"value\": \"/h|C|\"}, \"bytes\": {\"state\": \"ok\", \"value\": \"\\ufffdab \\u00e9z\"}, \"long\": {\"state\": \"ok\", \"value\": \"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}, \"slow\": {\"state\": \"timeout\", \"value\": null}, \"5\": {\"state\": \"ok\", \"value\": \"five\"}}, \"presets\": {}, \"host\": {\"os\": \"macos\", \"os_release\": \"27.2\", \"os_like\": null, \"arch\": \"arm64\", \"rosetta\": false, \"container\": null, \"root\": false, \"package_manager\": \"brew\", \"python\": \"3.11.9\"}}"
+  },
+  {
+   "id": "presets",
+   "accept_any": false,
+   "hardware_id": null,
+   "host": {
+    "os": "linux",
+    "os_release": "24.04",
+    "os_like": [
+     "debian"
+    ],
+    "arch": "x86_64",
+    "rosetta": null,
+    "container": "docker",
+    "root": true,
+    "package_manager": "apt-get",
+    "python": null
+   },
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/h",
+    "LANG": "C",
+    "EMPTY": "",
+    "JAVA_HOME": "/opt/jdk"
+   },
+   "spec": {
+    "generation": "g8",
+    "probes": [],
+    "presets": [
+     {
+      "name": "a",
+      "requires": [
+       "sh",
+       "no-such-tool-rcmw",
+       "/no/such/abs",
+       "/bin/sh",
+       "env"
+      ],
+      "env_passthrough": [
+       "PATH",
+       "JAVA_HOME",
+       "GIVEN",
+       "EMPTY",
+       "ABSENT"
+      ],
+      "env": {
+       "GIVEN": 1
+      }
+     },
+     {
+      "name": "rel",
+      "requires": [
+       "env",
+       "tool",
+       "/no/such/abs"
+      ],
+      "env_passthrough": [],
+      "env": {
+       "PATH": "tools:/usr/bin"
+      }
+     },
+     {
+      "name": "emptyentry",
+      "requires": [
+       "sh",
+       "tool"
+      ],
+      "env_passthrough": [],
+      "env": {
+       "PATH": ":/bin"
+      }
+     },
+     {
+      "name": "nopath",
+      "requires": [
+       "sh"
+      ],
+      "env_passthrough": [],
+      "env": {}
+     },
+     {
+      "name": "fixedpath",
+      "requires": [
+       "sh",
+       "env"
+      ],
+      "env_passthrough": [
+       "PATH"
+      ],
+      "env": {
+       "PATH": "/no/such/dir"
+      }
+     },
+     {
+      "name": "values",
+      "requires": [],
+      "env_passthrough": [
+       "N",
+       "B",
+       "Z",
+       7
+      ],
+      "env": {
+       "N": 1,
+       "B": true,
+       "Z": null
+      }
+     },
+     {
+      "name": "bare"
+     },
+     {
+      "name": "a",
+      "requires": [
+       "no-such-second"
+      ],
+      "env_passthrough": [
+       "ABSENT2"
+      ]
+     },
+     {
+      "bad": true
+     },
+     {
+      "name": 3,
+      "requires": [
+       "sh"
+      ]
+     },
+     "not-an-object",
+     {
+      "name": "z-last",
+      "requires": null,
+      "env_passthrough": null,
+      "env": null
+     }
+    ]
+   },
+   "expect": "{\"generation\": \"g8\", \"host_key\": \"worker:build-02\", \"accept_any\": false, \"fingerprint\": {}, \"presets\": {\"a\": {\"missing_tools\": [\"no-such-second\"], \"workspace_tools\": [], \"missing_passthrough\": [\"ABSENT2\"]}, \"rel\": {\"missing_tools\": [\"/no/such/abs\"], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"emptyentry\": {\"missing_tools\": [], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"nopath\": {\"missing_tools\": [\"sh\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"fixedpath\": {\"missing_tools\": [\"sh\", \"env\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"values\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [\"7\"]}, \"bare\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}, \"z-last\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}}, \"host\": {\"os\": \"linux\", \"os_release\": \"24.04\", \"os_like\": [\"debian\"], \"arch\": \"x86_64\", \"rosetta\": null, \"container\": \"docker\", \"root\": true, \"package_manager\": \"apt-get\", \"python\": null}}"
+  },
+  {
+   "id": "old_spec",
+   "accept_any": true,
+   "hardware_id": "machine-id-abc",
+   "host": {
+    "os": null,
+    "os_release": null,
+    "os_like": null,
+    "arch": null,
+    "rosetta": null,
+    "container": null,
+    "root": null,
+    "package_manager": null,
+    "python": null
+   },
+   "env": {
+    "HOME": "/h"
+   },
+   "spec": {},
+   "expect": "{\"generation\": null, \"host_key\": \"87d625077a8a31b2\", \"accept_any\": true, \"fingerprint\": {}, \"presets\": {}, \"host\": {\"os\": null, \"os_release\": null, \"os_like\": null, \"arch\": null, \"rosetta\": null, \"container\": null, \"root\": null, \"package_manager\": null, \"python\": null}}"
+  }
+ ]
+}

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -372,6 +373,223 @@ def local_network_requirement() -> dict[str, Any]:
         "network; rcm cannot check it (docs/operating.md)",
         'advertising and server = "auto"',
     )
+
+
+# ── 워커 구현(M5u PR7 · 결정 362 · 374) ─────────────────────────────────────
+
+#: `rcm worker --check` 와 `rcm doctor --role worker` 의 구현 행 이름
+IMPL_ROW = "worker impl"
+#: 구현 행이 「무엇에 필요한가」 칸에 적는 것
+IMPL_NEEDED_FOR = "rcm worker"
+#: 브라우저로 받은 파일에 macOS 가 붙이는 격리 속성(결정 366)
+QUARANTINE = "com.apple.quarantine"
+#: 구현을 고르는 env — 파일을 이긴다(§4.3). 행이 그 이름을 말해야 파일만 고친 사람이 안다
+IMPL_ENV = "RCM_WORKER_IMPLEMENTATION"
+BINARY_ENV = "RCM_WORKER_RUST_BINARY"
+_TARGET_ARCH = {"arm64": "aarch64", "x86_64": "x86_64"}
+_TARGET_OS = {"darwin": "apple-darwin", "linux": "unknown-linux-gnu"}
+
+
+def rust_target(arch: str, platform: str | None = None) -> str:
+    """Rust target 이름 — `arm64` 의 macOS 면 `aarch64-apple-darwin`. 모르는 조합은
+    `<arch>-<os>` 다. `platform` 을 안 주면 `PLATFORM` 이다."""
+    platform = platform or PLATFORM
+    os_name = next((v for k, v in _TARGET_OS.items() if platform.startswith(k)), platform)
+    return f"{_TARGET_ARCH.get(arch, arch)}-{os_name}"
+
+
+def quarantined(path: Path) -> bool | None:
+    """`com.apple.quarantine` 확장 속성이 붙었나. macOS 밖이면 해당이 없어 거짓이다 — 표준
+    라이브러리의 `os.getxattr` 는 macOS 에 없어 libc 의 `getxattr` 를 부른다. 시험이 바꿔 끼우는
+    `PLATFORM` 이 아니라 이 프로세스가 도는 OS 로 고른다 — libc 의 함수 꼴이 OS 마다 다르다.
+
+    속성이 없으면(ENOATTR) 거짓, 파일이 없으면(ENOENT) 붙을 곳이 없어 거짓이다. libc 를 못
+    부르거나 다른 오류(EPERM · ENOTSUP · EACCES …)면 모른다 — None 이고 부르는 쪽이 warn 으로
+    말한다(P6 G5)."""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+    import ctypes.util
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        getxattr = libc.getxattr
+    except (OSError, AttributeError):
+        return None
+    getxattr.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+        ctypes.c_int,
+    ]
+    getxattr.restype = ctypes.c_ssize_t
+    if getxattr(os.fsencode(path), QUARANTINE.encode(), None, 0, 0, 0) >= 0:
+        return True
+    # mutcheck: m5u-quarantine-error-is-clean
+    return False if ctypes.get_errno() in (errno.ENOATTR, errno.ENOENT) else None
+
+
+def file_sha256(path: Path) -> str | None:
+    import hashlib
+
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class WorkerImpl:
+    """지금 설정이 고른 워커 구현과 그 바이너리의 사실. `rcm worker --check` 와 doctor 가 같은
+    것을 읽는다.
+
+    `usable` 은 시작이 이 설정으로 뜨나다 — 판정은 시작과 같은 `worker_launch.check_binary` 다.
+    못 뜨면 `problem` 이 시작이 낼 그 한 줄이고 `fix` 가 고치는 법이다. 격리 속성은 뜨더라도
+    `fix` 에 지우는 법을 싣는다(`quarantine`). `unsure` 는 확인하지 못한 사실이 있다는 것이다 —
+    ok 가 아니라 warn 이고 `fix` 가 무엇을 모르는지와 확인하는 법이다(P6 G1 · G5)."""
+
+    implementation: str
+    usable: bool
+    facts: str
+    problem: str = ""
+    fix: str = ""
+    quarantine: bool = False
+    unsure: bool = False
+
+
+#: doctor 가 서버가 내주는 `rcmw` 를 말하는 사실 — 받지 않으니 확인하지 않았다(P6 G1)
+SERVED_NOT_CHECKED = "the rcmw the server hands out (not checked here)"
+SERVED_FIX = (
+    "rcm worker fetches it from the server at start; rcm worker --check --config <worker.toml> "
+    "fetches it now and shows its path, version and sha256"
+)
+
+
+def worker_impl(
+    cfg: Any,
+    environ: Mapping[str, str],
+    *,
+    checked: tuple[bool, str] | None = None,
+    found: Path | None = None,
+) -> WorkerImpl:
+    """`cfg`(관문을 지난 설정)의 구현 · 바이너리 사실. `environ` 은 구현을 고른 env 를 말하는 데만
+    쓴다 — 값은 `cfg` 에 이미 들었다.
+
+    `checked` 는 같은 설정으로 이미 돈 `worker_launch.find_binary` 의 결과다(통과했나, 거절의 한
+    줄)이고 `found` 는 그것이 찾은 바이너리다. 주면 바이너리 검사(`rcmw --version`)를 다시 하지
+    않는다 — `rcm worker --check` 의 `rust binary` 행과 이 행이 한 번의 검사를 함께 쓴다(P3
+    1라운드 L2). 서버가 내준 `rcmw` 는 설정에 경로가 없으니 `found` 가 그 캐시 파일이다(P6 G1).
+
+    `checked` 없이(doctor) `rust_binary` 가 비었으면 서버에 묻지 않는다: 배포 target 이 아니면
+    시작이 낼 줄로 못 씀, 맞으면 「확인 안 함」(`unsure`)이다."""
+    from remote_ci_monitor import worker_launch as wl
+
+    impl = getattr(cfg, "implementation", "python")
+    head = impl + (f" ({IMPL_ENV})" if environ.get(IMPL_ENV) else "")
+    if impl != "rust":
+        return WorkerImpl(impl, True, head)
+    if checked is not None and not checked[0]:
+        return WorkerImpl(impl, False, head, problem=checked[1], fix=_binary_fix(cfg))
+    if checked is not None:
+        if found is None:
+            # `find_binary` 가 통과했는데 파일을 모른다 — 지어내지 않는다
+            fix = "the check did not say which file it found"
+            return WorkerImpl(impl, True, head, fix=fix, unsure=True)
+        path = found
+    elif not cfg.rust_binary:
+        try:
+            wl.served_target()  # mutcheck: m5u-doctor-served-anywhere
+        except wl.LaunchError as e:
+            return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
+        facts = f"{head} · {SERVED_NOT_CHECKED}"
+        return WorkerImpl(impl, True, facts, fix=SERVED_FIX, unsure=True)
+    else:
+        try:
+            path = wl.check_binary(cfg)  # 시작과 같은 검사 — `--version` 까지
+        except wl.LaunchError as e:
+            return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
+    here = wl.normalize_arch(platform_machine())
+    digest = file_sha256(path)
+    facts = (
+        f"{head} · {path} · v{__version__} · {rust_target(here)} · sha256 {digest or 'unreadable'}"
+    )
+    marked = quarantined(path)
+    if marked:
+        return WorkerImpl(impl, True, facts, fix=_quarantine_fix(path), quarantine=True)
+    # 모르는 사실은 ok 가 아니다 — 무엇을 모르는지 말한다(P6 G5)
+    unknown = []
+    if digest is None:  # mutcheck: m5u-impl-unreadable-sha-is-ok
+        unknown.append(f"cannot read {path} to hash it — let this user read it")
+    if marked is None:  # mutcheck: m5u-impl-unknown-quarantine-is-ok
+        unknown.append(
+            f"cannot read the {QUARANTINE} attribute of {path} — look with xattr -l {path}"
+        )
+    if unknown:
+        return WorkerImpl(impl, True, facts, fix=" · ".join(unknown), unsure=True)
+    return WorkerImpl(impl, True, facts)
+
+
+def platform_machine() -> str:
+    import platform
+
+    return platform.machine()
+
+
+def _quarantine_fix(path: Path) -> str:
+    return f"{QUARANTINE} is set (a browser download) — clear it: xattr -d {QUARANTINE} {path}"
+
+
+def _binary_fix(cfg: Any) -> str:
+    """시작이 거절한 바이너리를 고치는 법 — `check_binary` 와 같은 순서로 무엇이 틀렸는지 본다.
+    격리 속성이 붙었으면 그것이 먼저다: 그 파일은 macOS 가 실행을 막아 `--version` 도 안 돈다."""
+    from remote_ci_monitor import worker_launch as wl
+
+    back = 'or use implementation = "python"'
+    if not cfg.rust_binary:
+        return f"set rust_binary (or {BINARY_ENV}) to the rcmw path, {back}"
+    path = Path(cfg.rust_binary).expanduser().absolute()
+    state, _ = wl.stat_state(path)  # 접근 못 하는 폴더에서 `exists()` 는 올린다(P6 G2)
+    if state == "missing":
+        return f"put rcmw at {path} or point rust_binary at it, {back}"
+    if state == "unreadable":
+        return f"let this user read {path} and the folders above it, {back}"
+    if state != "file":
+        return f"{path} is not a file — point rust_binary at the rcmw binary, {back}"
+    if quarantined(path):
+        return _quarantine_fix(path)
+    if not os.access(path, os.X_OK):
+        return f"chmod +x {path}"
+    here = wl.normalize_arch(platform_machine())
+    if here not in wl.binary_archs(path):
+        return f"use an rcmw built for {rust_target(here)}, {back}"
+    return f"use the rcmw of v{__version__} (the release assets or cargo build at that tag), {back}"
+
+
+def impl_requirement(cfg: Any, environ: Mapping[str, str]) -> dict[str, Any]:
+    """doctor 의 구현 행. `rcm worker` 가 거절할 설정(관문, 결정 390)과 시작이 거절할 바이너리는
+    fail, 격리 속성만 붙은 바이너리는 warn 이다."""
+    from remote_ci_monitor import worker_launch as wl
+    from remote_ci_monitor.config import ConfigError
+
+    try:
+        wl.refuse_unsupported(cfg)
+    except ConfigError as e:
+        detail = f"rcm worker refuses this config: {e}"
+        return requirement(IMPL_ROW, "fail", detail, IMPL_NEEDED_FOR)
+    got = worker_impl(cfg, environ)
+    if not got.usable:
+        return requirement(IMPL_ROW, "fail", got.problem, IMPL_NEEDED_FOR, got.fix)
+    if got.quarantine:
+        return requirement(IMPL_ROW, "warn", got.facts, IMPL_NEEDED_FOR, got.fix)
+    if got.unsure:  # mutcheck: m5u-doctor-unsure-is-ok
+        return requirement(IMPL_ROW, "warn", got.facts, IMPL_NEEDED_FOR, got.fix)
+    return requirement(IMPL_ROW, "ok", got.facts, IMPL_NEEDED_FOR)
 
 
 def sleep_requirement() -> dict[str, Any]:
@@ -2385,6 +2603,7 @@ class _Run:
         )
 
     def worker_requirements(self, cfg: Any, env: Mapping[str, str]) -> None:
+        self.requirements.append(self.impl_row(cfg, env))
         if cfg.repos:
             if self.opts.offline:
                 self.requirements.append(
@@ -2436,6 +2655,30 @@ class _Run:
                     "a systemd user service",
                 )
             )
+
+    def impl_row(self, cfg: Any, env: Mapping[str, str]) -> dict[str, Any]:
+        """구현 행(M5u PR7). 서비스 파일의 env 가 설정 파일을 이긴다 — 서비스는 그 env 로 돈다.
+        값이 틀린 env 는 `rcm worker` 와 같은 설정 오류 문장의 fail 이다(상대 경로 `rust_binary` 도,
+        P6 G4)."""
+        from remote_ci_monitor.config import WORKER_IMPLEMENTATIONS, ConfigError, check_rust_binary
+
+        chosen = replace(
+            cfg,
+            implementation=env.get(IMPL_ENV) or cfg.implementation,
+            rust_binary=env.get(BINARY_ENV) or cfg.rust_binary,
+        )
+        if chosen.implementation not in WORKER_IMPLEMENTATIONS:
+            detail = 'worker implementation must be "python" or "rust"'
+            return requirement(IMPL_ROW, "fail", detail, IMPL_NEEDED_FOR)
+        try:
+            check_rust_binary(chosen.rust_binary)
+        except ConfigError as e:
+            return self.mask_row(requirement(IMPL_ROW, "fail", str(e), IMPL_NEEDED_FOR))
+        return self.mask_row(impl_requirement(chosen, {**self.ctx.environ, **env}))
+
+    def mask_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        """홈 경로를 가린 행 — doctor 출력에는 홈 경로가 없다(머리말)."""
+        return {**row, "detail": self.mask(row["detail"]), "install": self.mask(row["install"])}
 
     def repo_reach(
         self, repo: Any, git: str | None, env: Mapping[str, str]

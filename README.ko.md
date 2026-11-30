@@ -47,7 +47,7 @@
 빌드 머신은 macOS(Apple Silicon · Intel)와 Linux. Windows 는 범위 밖이고, Windows 의 세션은 WSL
 로 제출한다([Windows (WSL)](docs/usage.ko.md#windows-wsl)).
 
-Status: **v0.12.0, M5t-b 출시 · 다음은 M5t-c**. GitHub 백엔드는 없고 계획도 없다. 계획서는 `PLAN.md`, 변경
+Status: **v0.14.0, M5u 출시(실험 기능인 Rust 워커)**. GitHub 백엔드는 없고 계획도 없다. 계획서는 `PLAN.md`, 변경
 이력은 `CHANGELOG.md`.
 
 ## Install
@@ -143,7 +143,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 머신에
 `rcm token add <name> --worker` 로 받은 토큰을 그 파일에 넣는다. 더 자세한 것은
 [머신 더 붙이기](docs/usage.ko.md#머신-더-붙이기),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker),
-[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다.
+[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다. 워커는
+실험 단계인 Rust 워커 `rcmw` 로도 돌릴 수 있다(`worker.toml` 에 `implementation = "rust"`).
+[Rust 워커](docs/operating.md#the-rust-worker-experimental)를 본다.
 
 ## Session machine (3 commands)
 

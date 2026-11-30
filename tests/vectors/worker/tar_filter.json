@@ -1,7 +1,7 @@
 {
  "about": "materialize.extract_tree — tarfile filter='data'; a rejected archive is snapshot_rejected with a closed kind and the member name",
  "source": [
-  "src/remote_ci_monitor/materialize.py:43-87"
+  "src/remote_ci_monitor/materialize.py:46-163"
  ],
  "cases": [
   {
@@ -136,6 +136,119 @@
    }
   },
   {
+   "id": "hardlink_through_symlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d1/d2",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "x",
+      "type": "file",
+      "data": "x"
+     },
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "d1/d2"
+     },
+     {
+      "name": "h",
+      "type": "hardlink",
+      "link": "a/../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "h"
+   }
+  },
+  {
+   "id": "symlink_through_symlink_outside",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d1/d2",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "x",
+      "type": "file",
+      "data": "x"
+     },
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "d1/d2"
+     },
+     {
+      "name": "h",
+      "type": "symlink",
+      "link": "a/../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "h"
+   }
+  },
+  {
+   "id": "hardlink_missing_target",
+   "input": {
+    "members": [
+     {
+      "name": "h",
+      "type": "hardlink",
+      "link": "missing"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "unreadable",
+    "member": "h"
+   }
+  },
+  {
+   "id": "symlink_at_destination",
+   "input": {
+    "members": [
+     {
+      "name": "d1",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": ".",
+      "type": "symlink",
+      "link": "d1"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "escapes_workspace",
+    "member": "."
+   }
+  },
+  {
    "id": "fifo",
    "input": {
     "members": [
@@ -165,6 +278,140 @@
     "code": "snapshot_rejected",
     "kind": "special_file",
     "member": "c"
+   }
+  },
+  {
+   "id": "link_chain_normalized",
+   "input": {
+    "members": [
+     {
+      "name": "a",
+      "type": "symlink",
+      "link": "b/.."
+     },
+     {
+      "name": "b",
+      "type": "symlink",
+      "link": "c/d/../.."
+     },
+     {
+      "name": "a/evil",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 3
+   }
+  },
+  {
+   "id": "write_through_inner_link",
+   "input": {
+    "members": [
+     {
+      "name": "d",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "d"
+     },
+     {
+      "name": "l/x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 3
+   }
+  },
+  {
+   "id": "link_through_a_link_outside",
+   "input": {
+    "members": [
+     {
+      "name": "l",
+      "type": "symlink",
+      "link": "."
+     },
+     {
+      "name": "l/l2",
+      "type": "symlink",
+      "link": ".."
+     },
+     {
+      "name": "l/l2/x",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "l/l2"
+   }
+  },
+  {
+   "id": "non_ascii_name",
+   "input": {
+    "members": [
+     {
+      "name": "été.txt",
+      "type": "file",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 1
+   }
+  },
+  {
+   "id": "setuid_file",
+   "input": {
+    "members": [
+     {
+      "name": "s",
+      "type": "file",
+      "mode": "4755",
+      "data": "x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "ok",
+    "members": 1
+   }
+  },
+  {
+   "id": "symlink_with_a_trailing_slash",
+   "input": {
+    "members": [
+     {
+      "name": "d",
+      "type": "dir",
+      "mode": "755"
+     },
+     {
+      "name": "d/s/",
+      "type": "symlink",
+      "link": "../../x"
+     }
+    ]
+   },
+   "expect": {
+    "code": "snapshot_rejected",
+    "kind": "link_outside",
+    "member": "d/s/"
    }
   }
  ]

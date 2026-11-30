@@ -9,6 +9,8 @@
 #   bash scripts/acceptance/m5tb_live.sh                # 전부(약 20분 — G 만료를 실제로 기다린다)
 #   bash scripts/acceptance/m5tb_live.sh --only RL43,RL45
 #   M5TB_PORT=8797 bash scripts/acceptance/m5tb_live.sh
+#   RCM_LIVE_WORKER_IMPL=rust RCM_LIVE_RUST_BINARY=<rcmw 절대 경로> bash scripts/acceptance/m5tb_live.sh
+#                                                       # 워커를 Rust 로(M5u PR8, scripts/acceptance/m5u_live.sh 가 부른다)
 #
 # 지키는 것(.claude/skills/_shared/test-server.md · .claude/skills/live-verify/SKILL.md §1):
 #   - 이 체크아웃의 .venv/bin/rcm 만 쓴다. 운영(8787 · ~/.config/rcm · ~/.local/share/rcm ·
@@ -33,6 +35,11 @@ set -euo pipefail
 M5TB_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 RCM="$M5TB_ROOT/.venv/bin/rcm"
 PY=${M5TB_PY:-$M5TB_ROOT/.venv/bin/python}
+# 워커 구현(M5u PR8 — 한 곳): python(기본, 지금까지의 실기 그대로) · rust. rust 면 워커 설정에
+# implementation = "rust" 와 rust_binary(RCM_LIVE_RUST_BINARY 의 절대 경로)를 쓴다 — 제품 설정
+# 키 그대로이고 시험용 손잡이가 없다. isolate_env 가 RCM_* 를 지우므로 여기서 읽어 둔다
+LIVE_IMPL=${RCM_LIVE_WORKER_IMPL:-python}
+LIVE_RUST_BINARY=${RCM_LIVE_RUST_BINARY:-}
 PROD_LABEL_PREFIX="com.remote-ci-monitor"
 TEST_DIR_NAME="rcm-devtest-m5tb"
 POOL="m5tb"
@@ -156,8 +163,9 @@ EOF
   [ "$got" = free ]
 }
 
-# 운영 launchd 라벨인가(대소문자와 상관없이 com.remote-ci-monitor 이거나 그 아래). 하네스는 launchd
-# 를 아예 쓰지 않으므로(launchctl 이 없다 — 시험이 잠근다) 지금은 아무 자리도 이것을 부르지 않는다
+# 운영 launchd 라벨인가(대소문자와 상관없이 com.remote-ci-monitor 이거나 그 아래). 이 하네스는 launchd
+# 를 쓰지 않아(launchctl 이 없다 — 시험이 잠근다) 여기서는 부르지 않는다. 이 파일을 source 하는
+# scripts/acceptance/m5u_live.sh 의 launchd 판이 시험 라벨을 올리기 전에 이것으로 운영 라벨을 거절한다
 is_prod_label() { # is_prod_label <label>
   local lower
   lower=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
@@ -359,7 +367,7 @@ WEB_EMPTY_HINT=" starts immediately."
 WEB_LANE_UNHEARD="quiet"
 WEB_LANE_LIVE="run"
 # 하네스가 부르는 rcm 하위 명령과 그 옵션(시험이 cli.build_parser() 와 견준다). --no-follow 는 맨 앞
-CLI_USES="wait:--job,--timeout,--return-on-action release-hold:--reason,--json doctor:--role,--config,--json run:--by,--no-wait,--no-join cancel: top: logs: check: eta:--job worker:--config serve:--config token:--config"
+CLI_USES="wait:--job,--timeout,--return-on-action release-hold:--reason,--json doctor:--role,--config,--json run:--by,--no-wait,--no-join cancel: top: logs: check: eta:--job worker:--config serve:--config token:--config machines:--machine"
 # 판정 표(도우미 JUDGES)에서 꼬리가 붙은 판정 — 그 ID(꼬리 앞)의 단계가 돌면 이것도 한 줄을 내야 한다.
 # 시험이 JUDGES 와 견준다
 SUB_VERDICTS="RL28-web RL28-cancel RL29-web RL45-web RL45-empty"
@@ -2252,8 +2260,11 @@ worker_start() {
   W_LOG="$OUT/worker-$name-$WN.log"
   (
     umask 077
-    printf 'server = "%s"\npool = "%s"\nlanes = %s\ndata_dir = "%s"\ngrace_seconds = %s\ntoken = "%s"\n' \
-      "$url" "$POOL" "${W_LANES:-1}" "$W_DATA" "$grace" "$(cat "$B/tok/w-$name")" >"$W_CONF"
+    {
+      printf 'server = "%s"\npool = "%s"\nlanes = %s\ndata_dir = "%s"\ngrace_seconds = %s\ntoken = "%s"\n' \
+        "$url" "$POOL" "${W_LANES:-1}" "$W_DATA" "$grace" "$(cat "$B/tok/w-$name")"
+      if [ "$LIVE_IMPL" = rust ]; then printf 'implementation = "rust"\nrust_binary = "%s"\n' "$LIVE_RUST_BINARY"; fi
+    } >"$W_CONF"
   )
   spawn "worker-$name-$WN" "$W_LOG" "$RCM" --no-follow worker --config "$W_CONF" || return 1
   W_PID=$SPAWNED
@@ -2263,6 +2274,18 @@ worker_start() {
     log "worker $name did not register (out/$(basename "$W_LOG"))"
     return 1
   }
+  if [ "$LIVE_IMPL" = rust ]; then impl_record "$name"; fi
+}
+
+# 등록한 워커가 정말 그 구현인가(M5u PR8): rcm machines --machine 의 impl 칸과 프로세스 이름(comm)을
+# out/worker-impl.tsv 에 한 줄로 — 이름 · pid · impl · comm. scripts/acceptance/m5u_live.sh 가 읽는다
+impl_record() { # impl_record <워커 이름>
+  local impl comm
+  impl=$(client machines --machine "$1" 2>>"$OUT/impl.err" | sed -n 's/^impl  *//p' || true)
+  impl=${impl%%$'\n'*}
+  comm=$(ps -o comm= -p "$W_PID" 2>/dev/null || true)
+  printf '%s\t%s\t%s\t%s\n' "$1" "$W_PID" "${impl:-<absent>}" "$(basename "${comm:-<absent>}")" \
+    >>"$OUT/worker-impl.tsv"
 }
 
 wait_registered() { # wait_registered <이름> <초>
@@ -3494,6 +3517,14 @@ main() {
   is_test_port "$P" || die "M5TB_PORT $P is not a test port (8790-8899)"
   [ -x "$PY" ] || die "no $PY"
   port_free "$P" || die "port $P is in use (or could not be checked)"
+  case "$LIVE_IMPL" in
+    python) ;;
+    rust)
+      plain_abs "$LIVE_RUST_BINARY" && [ -x "$LIVE_RUST_BINARY" ] ||
+        die "RCM_LIVE_WORKER_IMPL=rust needs RCM_LIVE_RUST_BINARY, the absolute path of an rcmw"
+      ;;
+    *) die "RCM_LIVE_WORKER_IMPL is $LIVE_IMPL, not python or rust" ;;
+  esac
   if [ -n "$only" ]; then runners=$(runners_for "$only"); else runners=$ALL_RUNNERS; fi
 
   RID=$("$PY" -I -c 'import secrets; print(secrets.token_hex(4))')
@@ -3540,7 +3571,7 @@ main() {
   trap 'exit 130' INT TERM
   HAS_PR2=$("$PY" -I -c 'from remote_ci_monitor.store import Store; print(int(hasattr(Store, "record_late_result")))' 2>/dev/null || echo 0)
   HAS_PR3=$("$PY" -I -c 'from remote_ci_monitor.core import render_text as r; print(int(hasattr(r, "held_group")))' 2>/dev/null || echo 0)
-  log "base <HOME>${B#"$REAL_HOME"} · port $P · PR2 $HAS_PR2 · PR3 $HAS_PR3 · mode $mode"
+  log "base <HOME>${B#"$REAL_HOME"} · port $P · PR2 $HAS_PR2 · PR3 $HAS_PR3 · mode $mode · worker $LIVE_IMPL"
 
   if [ "$mode" = self ]; then
     self_test

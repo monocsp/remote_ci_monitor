@@ -50,7 +50,7 @@ or just slow, is the machine on fire, did it pass? rcm answers that in one scree
 Build machines run macOS (Apple Silicon or Intel) and Linux. Windows is out of scope; sessions on
 Windows submit through WSL ([Windows (WSL)](docs/usage.md#windows-wsl)).
 
-Status: **v0.12.0, M5t-b released; M5t-c next**. There is no GitHub backend and none is planned. `PLAN.md`
+Status: **v0.14.0, M5u released (an experimental Rust worker)**. There is no GitHub backend and none is planned. `PLAN.md`
 (Korean) is the plan of record; `CHANGELOG.md` is what changed.
 
 ## Install
@@ -152,7 +152,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # on the new ma
 coordinator's URL and a token from `rcm token add <name> --worker` in it. More in
 [more machines](docs/usage.md#more-machines),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker) and
-[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job).
+[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job). A worker can also
+run on `rcmw`, the experimental Rust worker (`implementation = "rust"` in `worker.toml`):
+[the Rust worker](docs/operating.md#the-rust-worker-experimental).
 
 ## Session machine (3 commands)
 

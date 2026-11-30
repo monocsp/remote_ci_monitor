@@ -335,6 +335,117 @@
    }
   },
   {
+   "id": "live_401_dropped",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 401,
+    "body": {},
+    "message": "unauthorized",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": true,
+    "acked": 0,
+    "lines": [
+     "#7 log: unauthorized — dropped"
+    ]
+   }
+  },
+  {
+   "id": "live_403_dropped",
+   "input": {
+    "kind": "step",
+    "step": "finish",
+    "status": 403,
+    "body": {},
+    "message": "worker token required",
+    "dead": false,
+    "finish": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": true,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 finish: worker token required — dropped"
+    ]
+   }
+  },
+  {
+   "id": "411_dropped",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 411,
+    "body": {},
+    "message": "length required",
+    "dead": false
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": true,
+    "acked": 0,
+    "lines": [
+     "#7 log: length required — dropped"
+    ]
+   }
+  },
+  {
+   "id": "502_backs_off",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 502,
+    "body": {},
+    "message": "HTTP 502",
+    "dead": false
+   },
+   "expect": {
+    "proceed": false,
+    "calls": [],
+    "halt": false,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "#7 log: HTTP 502 — retrying (1)"
+    ]
+   }
+  },
+  {
+   "id": "dead_403_keeps_the_queue",
+   "input": {
+    "kind": "step",
+    "step": "log",
+    "status": 403,
+    "body": {},
+    "message": "worker token required",
+    "dead": true
+   },
+   "expect": {
+    "proceed": true,
+    "calls": [],
+    "halt": true,
+    "done": false,
+    "log_stopped": false,
+    "acked": 0,
+    "lines": [
+     "dead session dddddddd #7: worker token required — keeping the queue on disk"
+    ]
+   }
+  },
+  {
    "id": "register_401",
    "input": {
     "kind": "register",

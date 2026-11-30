@@ -2,7 +2,7 @@
 name = "rcmw"
 # __version__ (src/remote_ci_monitor/__init__.py) 과 rust/Cargo.lock 의 rcmw 항목과 늘 같다 —
 # tests/test_rcmw_version_lock_m5u.py 가 셋을 대조한다(CONTRIBUTING 「Releasing」 1단계)
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 publish = false
 description = "The rcm remote worker binary (M5u): rcmw supervise, rcmw --version"
@@ -25,3 +25,5 @@ test-knobs = []
 # 허용 목록(결정 368): libc · serde · serde_json · sha2 · miniz_oxide 와 그 전이 의존성만.
 # tests/test_rust_deps_m5u.py 가 잠근다
 libc = "0.2"
+# 스냅샷 tar.gz 의 inflate(M5u PR4 tar.rs). 적의 있는 입력을 받는 자리라 직접 짜지 않는다
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }

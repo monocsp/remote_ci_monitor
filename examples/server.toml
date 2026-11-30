@@ -71,6 +71,9 @@ max_concurrent_artifact_transfers = 2       # over this, the server answers 503 
 # schedule_start_deadline_seconds = 900   # rcm run --at/--in: a lane must pick the job up this soon
 #                                   # after its time, or it ends expired (a preset's start_deadline_seconds wins)
 # schedule_max_ahead_days = 14      # --at/--in further ahead than this is refused
+# worker_binaries_dir = "~/.local/share/rcm/worker-binaries"   # rcmw for Rust workers:
+#                                   # <version>/aarch64-apple-darwin/rcmw and <version>/SHA256SUMS
+#                                   # from the release assets. Unset: Rust workers run the Python worker
 
 [estimate]
 sample_days = 45

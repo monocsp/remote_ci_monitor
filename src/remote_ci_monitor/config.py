@@ -162,6 +162,9 @@ class ServerSection:
     # M5s — 예약 실행(§4.1 · 결정 207 · 208). 재시작해야 바뀐다(`[server]` 는 reload 되지 않는다)
     schedule_start_deadline_seconds: int = 900  # 정한 시각 + 이만큼 안에 못 집히면 expired
     schedule_max_ahead_days: int = 14  # 이보다 먼 시각은 400 — 잊힌 예약이 쌓이지 않게
+    # M5u — 서버가 내주는 Rust 워커 바이너리(결정 364 · Q3 (a)). 아래에 `<버전>/<target>/rcmw` 와
+    # `<버전>/SHA256SUMS` 를 운영자가 둔다. 비면 라우트가 404 `no_worker_binary` 로 답한다
+    worker_binaries_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -540,6 +543,12 @@ class WorkerConfig:
     path: Path | None = None
     #: 짝짓기로 받은 서버 신원 비밀(M5t-c §4.2). 파일로만 받는다(플래그 · 환경 변수 없음)
     pair_secret: str = ""
+    #: 워커 구현(M5u 결정 362, 실험). `"python"`(기본) 이나 `"rust"` — env
+    #: `RCM_WORKER_IMPLEMENTATION` 이 파일보다 먼저다(토큰과 같은 우선순위)
+    implementation: str = "python"
+    #: `implementation = "rust"` 일 때 띄울 `rcmw` 경로(env `RCM_WORKER_RUST_BINARY` 가 먼저).
+    #: PATH 는 보지 않는다 — 서비스 PATH 에 따라 다른 파일이 뜨는 길을 막는다(§4.3)
+    rust_binary: str = ""
 
     @property
     def wants_discovery(self) -> bool:
@@ -1793,8 +1802,32 @@ _WORKER_KEYS = {
     "server_name",
     "accept_any",
     "pair_secret",
+    "implementation",
+    "rust_binary",
 }
+#: 워커 구현의 값(M5u 결정 362)
+WORKER_IMPLEMENTATIONS = ("python", "rust")
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
+
+
+def check_rust_binary(value: str) -> None:
+    """`rust_binary`(파일이나 env)는 비었거나 절대 경로다(`~` 는 홈을 푼 뒤). 상대 경로는 부른
+    폴더마다 다른 파일이라 `--check` 와 서비스가 다른 바이너리를 볼 수 있다 — `ConfigError`
+    (M5u P6 G4). doctor 도 서비스 env 의 값에 같은 판정을 쓴다.
+
+    집 폴더를 정할 수 없는 `~`(없는 사용자의 `~이름`, HOME 이 없고 pwd 도 모름)는
+    `Path.expanduser()` 가 `RuntimeError` 를 올린다 — 트레이스백이 아니라 같은 설정 오류의
+    한 줄이다(triage-1 3)."""
+    try:
+        Path(value).expanduser()
+    except RuntimeError:  # mutcheck: m5u-rust-binary-home-unknown
+        raise ConfigError(
+            f'worker rust_binary "{value}" starts with ~ but that home directory cannot be found'
+            " — write the absolute path"
+        ) from None
+    # mutcheck: m5u-relative-rust-binary
+    if value and not Path(value).expanduser().is_absolute():
+        raise ConfigError(f'worker rust_binary must be an absolute path, not "{value}"')
 
 
 def _parse_release_secret(where: str, raw: Any) -> ReleaseSecret:
@@ -2048,6 +2081,15 @@ def load_worker_config(
         cfg.path = found
     if env.get("RCM_WORKER_TOKEN"):
         cfg.token = env["RCM_WORKER_TOKEN"]
+    # 구현과 바이너리도 토큰 곁에서 env 가 파일을 이긴다(M5u §4.3) — 관문(`cli._worker_config`)이
+    # 보는 자리에서는 구현이 이미 정해져 있다(F64)
+    if env.get("RCM_WORKER_IMPLEMENTATION"):
+        cfg.implementation = env["RCM_WORKER_IMPLEMENTATION"]
+    if env.get("RCM_WORKER_RUST_BINARY"):
+        cfg.rust_binary = env["RCM_WORKER_RUST_BINARY"]
+    if cfg.implementation not in WORKER_IMPLEMENTATIONS:
+        raise ConfigError('worker implementation must be "python" or "rust"')
+    check_rust_binary(cfg.rust_binary)
     for key, value in (overrides or {}).items():
         if value is None:
             continue

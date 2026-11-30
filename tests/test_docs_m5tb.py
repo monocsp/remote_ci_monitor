@@ -130,7 +130,10 @@ def test_the_changelog_names_what_a_user_sees_change_in_this_release():
     assert "`session_fenced`" in text and "409" in text
     assert "`irreversible_holds` is `null`" in text
     assert f"protocol {WORKER_PROTOCOL - 1} worker" in text and "without `group_gone`" in text
-    fixed = flat(section(unreleased, "Fixed"))
+    # `/api/status` 500 항목은 M5t-b 가 나간 판(0.12.0)의 `### Fixed` 에 있다. 범위의 첫 `### Fixed`
+    # 를 보면 뒤의 `[Unreleased]` 에 생긴 `### Fixed` 가 그 절을 가린다
+    released = unreleased[unreleased.index("\n## [0.12.0]") :]
+    fixed = flat(section(released, "Fixed"))
     assert "`/api/status`" in fixed and "500" in fixed
 
 
@@ -772,3 +775,17 @@ def test_b8_the_report_queue_section_gives_the_worst_wait_for_an_owed_finish():
     assert "A job whose end time is ahead of the clock (the clock went back) is not waited for" in (
         body
     )
+
+
+def test_ft_the_report_queue_section_says_a_finish_on_its_way_is_waited_for():
+    """# FT1 이미 보낸 finish 는 답(오류 · 시한 초과도)이 온 뒤에야 가 본 것이다 — 300초 상한에
+    닿을 때 답을 기다리는 finish 를 등록이 같은 60초 상한까지 기다린다는 것을 적는다."""
+    from remote_ci_monitor import remote_worker as rw
+
+    body = flat(section(CONFIGURATION, "The worker's log and its report queue"))
+    extra = int(rw.OWED_FINISH_WAIT_SECONDS)
+    assert (
+        "A finish already sent counts as tried only when its answer comes back, an error or a"
+        f" timeout included, so registration also waits up to the same {extra} s for a finish"
+        " whose answer is still on its way"
+    ) in body

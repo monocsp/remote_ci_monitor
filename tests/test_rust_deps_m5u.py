@@ -69,8 +69,10 @@ def test_rw27_rl52_the_lock_holds_only_allow_listed_crates():
 
 
 def test_rw27_a_crate_outside_the_allow_list_is_named():
+    # rcmw 의 의존 목록 첫 줄(`libc`) 뒤에 끼운다 — 목록 끝 모양(`miniz_oxide` 가 더 있음)에 기대지
+    # 않는다(M5u PR4 가 miniz_oxide 를 더했다)
     lock = LOCK.read_text().replace(
-        'dependencies = [\n "libc",\n]', 'dependencies = [\n "libc",\n "tar",\n]'
+        'dependencies = [\n "libc",\n', 'dependencies = [\n "libc",\n "tar",\n', 1
     )
     lock += (
         f'\n[[package]]\nname = "tar"\nversion = "0.4.0"\nsource = "{CRATES_IO}"\nchecksum = "00"\n'

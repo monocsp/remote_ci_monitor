@@ -1,0 +1,575 @@
+//! 워커가 서버에 말하는 쪽(Python `client.WorkerClient` 의 짝, M5u 결정 385 · 387 · 374).
+//!
+//! 와이어는 프로토콜 2 그대로다: 같은 경로 · 같은 헤더 이름 · 같은 JSON 키와 순서(골든
+//! `tests/golden/worker/` 가 잠근다). 더하는 것은 Rust 만 보내는 등록 키 `worker_impl` 하나다(Q9 (a)).
+//! JSON 본문은 Python `json.dumps(body)` 와 같은 바이트다(`", "` · `": "`, `ensure_ascii`, 넣은 순서).
+//!
+//! 오류는 Python `ClientError` 와 같은 꼴이다: 닿지 않으면 상태 0 과 `cannot reach <server>: <이유>`,
+//! 서버가 거절하면 그 상태와 본문의 `error`(없으면 `HTTP <code>`), 2xx 인데 JSON 이 아니면 502.
+//! 다른 것은 3xx 하나다 — Python 은 따르지만 rcmw 는 따르지 않고 그 상태로 오류를 낸다(Q11 (a) +
+//! (a1)). 부르는 쪽은 5xx 처럼 물러서고 1분에 한 번 [`redirect_line`] 을 쓴다.
+
+use std::time::Duration;
+
+use crate::http::{self, Base, Body, Request};
+use crate::outbox::json::{self, Value};
+
+/// 요청 하나의 기한(Python `WORKER_REQUEST_TIMEOUT_SECONDS`)
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// 로그 POST 의 기한
+pub const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+/// 산출물 PUT 의 기한
+pub const ARTIFACTS_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientError {
+    /// 0 은 닿지 않음
+    pub status: u16,
+    pub message: String,
+    /// 오류 본문(객체가 아니면 빈 객체)
+    pub body: Value,
+}
+
+impl ClientError {
+    pub fn code(&self) -> Option<&str> {
+        self.body.get("code").and_then(Value::as_str)
+    }
+    pub fn is_redirect(&self) -> bool {
+        (300..400).contains(&self.status)
+    }
+}
+
+/// 3xx 를 받았을 때 1분에 한 번 쓰는 줄(§4.7)
+pub fn redirect_line(status: u16) -> String {
+    format!("server answered {status} — rcmw does not follow redirects; set server to the final URL")
+}
+
+/// Python `json.dumps(value)` 와 같은 글(넣은 순서 그대로)
+pub fn dumps(value: &Value) -> String {
+    let mut out = String::new();
+    write_ordered(&mut out, value);
+    out
+}
+
+fn write_ordered(out: &mut String, value: &Value) {
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_ordered(out, item);
+            }
+            out.push(']');
+        }
+        Value::Object(items) => {
+            out.push('{');
+            for (i, (k, v)) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                // 문자열 하나의 글은 정렬과 무관하다 — 같은 이스케이프 규칙을 빌린다
+                out.push_str(&json::dumps_sorted(&Value::Str(k.clone())));
+                out.push_str(": ");
+                write_ordered(out, v);
+            }
+            out.push('}');
+        }
+        other => out.push_str(&json::dumps_sorted(other)),
+    }
+}
+
+/// 32자 소문자 hex — `secrets.token_hex(16)` 처럼 운영체제의 CSPRNG 에서
+pub fn session_id() -> String {
+    let mut buf = [0u8; 16];
+    fill_random(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fill_random(buf: &mut [u8]) {
+    use std::io::Read;
+    // getentropy(2) 는 macOS · Linux(glibc 2.25+) 둘 다 있다. 실패하면 /dev/urandom
+    // SAFETY: buf 는 256 바이트 이하의 쓸 수 있는 메모리다
+    if unsafe { libc::getentropy(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+        return;
+    }
+    let mut f = std::fs::File::open("/dev/urandom").expect("no CSPRNG on this machine");
+    f.read_exact(buf).expect("cannot read /dev/urandom");
+}
+
+/// `urllib.parse.quote(value, safe="")`
+fn quote(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+pub struct WorkerClient {
+    pub base: Base,
+    pub server: String,
+    token: String,
+    pub session_id: String,
+    pub timeout: Duration,
+    /// 있으면 `/worker/spec?pool=<인코딩>`(M5t-c §4.5)
+    pub pool: Option<String>,
+}
+
+fn empty() -> Value {
+    Value::Object(Vec::new())
+}
+
+impl WorkerClient {
+    pub fn new(server: &str, token: &str) -> Result<WorkerClient, String> {
+        let base = Base::parse(server)?;
+        Ok(WorkerClient {
+            server: base.url.clone(),
+            base,
+            token: token.to_string(),
+            session_id: session_id(),
+            timeout: REQUEST_TIMEOUT,
+            pool: None,
+        })
+    }
+
+    /// 같은 서버 · 토큰, 다른 세션 id(죽은 세션 D 의 큐 · 재확인 — Python `copy.copy(client)`)
+    pub fn with_session(&self, session_id: &str) -> WorkerClient {
+        WorkerClient {
+            base: self.base.clone(),
+            server: self.server.clone(),
+            token: self.token.clone(),
+            session_id: session_id.to_string(),
+            timeout: self.timeout,
+            pool: self.pool.clone(),
+        }
+    }
+
+    pub fn spec_path(&self) -> String {
+        match &self.pool {
+            Some(p) => format!("/worker/spec?pool={}", quote(p)),
+            None => String::from("/worker/spec"),
+        }
+    }
+
+    fn headers(&self, accept: &str) -> Vec<(String, String)> {
+        vec![
+            ("Accept-Encoding".into(), "identity".into()),
+            ("User-Agent".into(), format!("rcm/{}", crate::VERSION)),
+            ("Accept".into(), accept.into()),
+            ("Authorization".into(), format!("Bearer {}", self.token)),
+        ]
+    }
+
+    pub fn session_header(&self) -> (String, String) {
+        ("X-RCM-Worker-Session".into(), self.session_id.clone())
+    }
+
+    /// 요청 하나 — 답을 `ClientError` 규칙으로 읽는다. 2xx 면 본문 바이트(204 · 빈 본문은 None)
+    pub fn request(&self, req: Request, sink: Option<&mut dyn std::io::Write>) -> Result<Option<Vec<u8>>, ClientError> {
+        let resp = match http::send(&self.base, req, sink) {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(ClientError {
+                    status: 0,
+                    message: format!("cannot reach {}: {e}", self.server),
+                    body: empty(),
+                });
+            }
+        };
+        let status = resp.status;
+        if (200..300).contains(&status) {
+            if status == 204 || (resp.body.is_empty() && resp.body_len == 0) {
+                return Ok(None);
+            }
+            return Ok(Some(resp.body));
+        }
+        if (300..400).contains(&status) {
+            // 따르지 않는다 — Location 으로 가는 요청 0건(Q11 (a) + (a1))
+            return Err(ClientError { status, message: redirect_line(status), body: empty() });
+        }
+        let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
+        let body = parsed.unwrap_or_else(empty);
+        let message = match body.get("error").and_then(Value::as_str) {
+            Some(m) if !m.is_empty() => m.to_string(),
+            _ => format!("HTTP {status}"),
+        };
+        Err(ClientError { status, message, body })
+    }
+
+    fn json_answer(raw: Option<Vec<u8>>, status_hint: u16) -> Result<Option<Value>, ClientError> {
+        let Some(raw) = raw else { return Ok(None) };
+        match std::str::from_utf8(&raw).ok().and_then(json::parse) {
+            Some(v) => Ok(Some(v)),
+            None => Err(ClientError {
+                status: 502,
+                message: format!("HTTP {status_hint} with an answer that is not JSON"),
+                body: empty(),
+            }),
+        }
+    }
+
+    /// `POST <path>` 에 JSON — 세션 id 를 맨 앞에 싣는다(Python `_post`). 204 · 빈 본문은 None
+    pub fn post(&self, path: &str, body: Vec<(&str, Value)>, timeout: Duration) -> Result<Option<Value>, ClientError> {
+        let mut items = vec![("worker_session_id", Value::Str(self.session_id.clone()))];
+        items.extend(body);
+        let text = dumps(&json::object(items));
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/json".into()));
+        let req = Request { method: "POST", path, headers, body: Body::Bytes(text.as_bytes()), timeout };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    /// `GET <path>` 의 JSON(세션 없음 — `/worker/spec` · `/api/whoami`)
+    pub fn get(&self, path: &str) -> Result<Option<Value>, ClientError> {
+        let req = Request {
+            method: "GET",
+            path,
+            headers: self.headers("application/json"),
+            body: Body::Empty,
+            timeout: self.timeout,
+        };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register(
+        &self,
+        pool: &str,
+        lanes: u32,
+        host_name: Option<&str>,
+        version: &str,
+        host: Option<Value>,
+        previous_sessions: &[String],
+        unverified_sessions: &[String],
+    ) -> Result<Value, ClientError> {
+        let list = |v: &[String]| Value::Array(v.iter().map(|s| Value::Str(s.clone())).collect());
+        let mut body = vec![
+            ("pool", Value::Str(pool.into())),
+            ("lanes", Value::Int(i128::from(lanes))),
+            ("host_name", json::opt_str(host_name)),
+            ("version", Value::Str(version.into())),
+            ("worker_protocol", Value::Int(2)),
+            ("previous_sessions", list(previous_sessions)),
+            ("unverified_sessions", list(unverified_sessions)),
+        ];
+        if let Some(h) = host {
+            body.push(("host", h));
+        }
+        // Rust 만 보내는 구현 표식(Q9 (a), 결정 374). 옛 서버는 모르는 키를 버린다
+        body.push(("worker_impl", Value::Str("rust".into())));
+        Ok(self.post("/worker/register", body, self.timeout)?.unwrap_or_else(empty))
+    }
+
+    /// `GET /worker/spec`(Python `spec`) — 빈 본문은 빈 객체
+    pub fn spec(&self) -> Result<Value, ClientError> {
+        Ok(self.get(&self.spec_path())?.unwrap_or_else(empty))
+    }
+
+    pub fn health(&self) -> Result<Value, ClientError> {
+        Ok(self.get("/api/health")?.unwrap_or_else(empty))
+    }
+
+    pub fn whoami(&self) -> Result<Value, ClientError> {
+        Ok(self.get("/api/whoami")?.unwrap_or_else(empty))
+    }
+
+    /// `seq` · `claims_settled` 는 목록을 찍은 순간의 값이다(M5t-b 결정 339-a)
+    pub fn heartbeat(&self, jobs: &[u64], host_sample: Option<Value>, seq: u64, claims_settled: u64) -> Result<Value, ClientError> {
+        let mut body = vec![
+            ("jobs", Value::Array(jobs.iter().map(|j| Value::Int(i128::from(*j))).collect())),
+            ("seq", Value::Int(i128::from(seq))),
+            ("claims_settled", Value::Int(i128::from(claims_settled))),
+        ];
+        if let Some(h) = host_sample {
+            body.push(("host_sample", h));
+        }
+        Ok(self.post("/worker/heartbeat", body, self.timeout)?.unwrap_or_else(empty))
+    }
+
+    /// 잡이 있으면 claim 응답, 없으면(204) None. 기한은 `timeout + wait + 5`(Python 과 같다)
+    pub fn claim(&self, lane: u32, wait_seconds: u64, claim_seq: u64) -> Result<Option<Value>, ClientError> {
+        let body = vec![
+            ("lane", Value::Int(i128::from(lane))), // mutcheck: rs-golden-claim-key-order
+            ("wait_seconds", Value::Int(i128::from(wait_seconds))),
+            ("claim_seq", Value::Int(i128::from(claim_seq))),
+        ];
+        let timeout = self.timeout + Duration::from_secs(wait_seconds + 5);
+        self.post("/worker/claim", body, timeout)
+    }
+
+    pub fn phase(&self, job_id: u64, phase: &str) -> Result<Option<Value>, ClientError> {
+        self.post(&format!("/worker/jobs/{job_id}/phase"), vec![("phase", Value::Str(phase.into()))], self.timeout)
+    }
+
+    /// 로그 조각 하나(빈 본문은 오프셋 질의). 기한 60초
+    pub fn log(&self, job_id: u64, data: &[u8], offset: u64) -> Result<Option<Value>, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/log");
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/octet-stream".into()));
+        headers.push(self.session_header());
+        headers.push(("X-RCM-Log-Offset".into(), offset.to_string()));
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "POST", path: &path, headers, body: Body::Bytes(data), timeout };
+        Self::json_answer(self.request(req, None)?, 200)
+    }
+
+    /// Python `finish` — 키 순서는 outcome · exit_code · log_bytes · group_gone · summary ·
+    /// summary_code · summary_args · artifacts · finished_at(있는 것만). `extra` 의 순서는 보지 않는다
+    pub fn finish(&self, job_id: u64, outcome: &str, exit_code: Value, summary: Value, extra: Vec<(&str, Value)>) -> Result<Option<Value>, ClientError> {
+        let pick = |k: &str| extra.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).filter(|v| *v != Value::Null);
+        let mut body = vec![("outcome", Value::Str(outcome.into())), ("exit_code", exit_code)];
+        for key in ["log_bytes", "group_gone"] {
+            if let Some(v) = pick(key) {
+                body.push((key, v));
+            }
+        }
+        if summary != Value::Null {
+            body.push(("summary", summary));
+        }
+        if let Some(code) = pick("summary_code") {
+            body.push(("summary_code", code));
+            body.push(("summary_args", pick("summary_args").unwrap_or_else(empty)));
+        }
+        for key in ["artifacts", "finished_at"] {
+            if let Some(v) = pick(key) {
+                body.push((key, v));
+            }
+        }
+        self.post(&format!("/worker/jobs/{job_id}/finish"), body, self.timeout)
+    }
+
+    /// `GET /worker/jobs/{id}/tree` 를 `dest` 에 흘려 받는다(`.part` → 바꾸기). 받은 바이트 수.
+    /// `Content-Length` 와 다르면 상태 0 의 오류다(Python 과 같다 — 잘린 다운로드로 풀지 않는다)
+    pub fn download_tree(&self, job_id: u64, dest: &std::path::Path) -> Result<u64, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/tree");
+        let mut headers = self.headers("application/gzip");
+        headers.push(self.session_header());
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| self.unreachable(&e))?;
+        }
+        let mut part_name = dest.file_name().unwrap_or_default().to_os_string();
+        part_name.push(".part");
+        let part = dest.with_file_name(part_name);
+        let mut file = std::fs::File::create(&part).map_err(|e| self.unreachable(&e))?;
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "GET", path: &path, headers, body: Body::Empty, timeout };
+        let sent = http::send(&self.base, req, Some(&mut file));
+        drop(file);
+        let resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                let text = e.to_string();
+                if text.starts_with("the answer ended before its Content-Length") {
+                    return Err(ClientError { status: 0, message: format!("snapshot download incomplete: {text}"), body: empty() });
+                }
+                return Err(self.unreachable(&e));
+            }
+        };
+        if !(200..300).contains(&resp.status) {
+            let _ = std::fs::remove_file(&part);
+            let err = if resp.status < 400 && resp.status >= 300 {
+                ClientError { status: resp.status, message: redirect_line(resp.status), body: empty() }
+            } else {
+                let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
+                let body = parsed.unwrap_or_else(empty);
+                let message = match body.get("error").and_then(Value::as_str) {
+                    Some(m) if !m.is_empty() => m.to_string(),
+                    _ => format!("HTTP {}", resp.status),
+                };
+                ClientError { status: resp.status, message, body }
+            };
+            return Err(err);
+        }
+        std::fs::rename(&part, dest).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            self.unreachable(&e)
+        })?;
+        Ok(resp.body_len)
+    }
+
+    /// `PUT /worker/jobs/{id}/artifacts` — 모은 묶음을 흘려 올리고 영수증을 받는다(Python
+    /// `upload_bundle`, M5e §6). 본문은 `Content-Length` 로 보내고 메모리에 올리지 않는다(RW12 (b)).
+    /// 기한은 300초(Python `max(self.timeout, 300)`). 파일을 여는 것은 부르는 쪽이다 — 못 열면
+    /// 네트워크 오류가 아니라 묶음이 없는 것이다(Python `_bundle_unreadable`). 읽는 쪽을 `Read` 로 받아
+    /// 시험이 한 번에 읽는 크기를 센다(통째로 읽지 않음, RW12 (b))
+    pub fn upload_bundle(&self, job_id: u64, file: &mut dyn std::io::Read, size: u64) -> Result<Value, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/artifacts");
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/x-tar".into()));
+        headers.push(self.session_header());
+        let timeout = self.timeout.max(ARTIFACTS_TIMEOUT);
+        let req = Request { method: "PUT", path: &path, headers, body: Body::Stream(file, size), timeout }; // mutcheck: rs-bundle-put-read-whole
+        Ok(Self::json_answer(self.request(req, None)?, 200)?.unwrap_or_else(empty))
+    }
+
+    fn unreachable(&self, e: &dyn std::fmt::Display) -> ClientError {
+        ClientError { status: 0, message: format!("cannot reach {}: {e}", self.server), body: empty() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::testserver::{json as answer, start};
+
+    fn obj(text: &str) -> Value {
+        json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn rw10_json_bodies_are_pythons_bytes() {
+        // 비 ASCII 는 \u 이스케이프로 나간다(ensure_ascii) — 시험 글은 그 여섯 글자를 직접 만든다
+        let esc = format!("{}u00e9", '\\');
+        let v = obj(&format!(r#"{{"b": [1, 2.5, true, null], "a": "{}\"x\n", "n": {{"z": 1e20}}}}"#, '\u{e9}'));
+        let want = format!(r#"{{"b": [1, 2.5, true, null], "a": "{esc}\"x\n", "n": {{"z": 1e+20}}}}"#);
+        assert_eq!(dumps(&v), want);
+        assert_eq!(dumps(&obj("[]")), "[]");
+        assert_eq!(dumps(&obj("{}")), "{}");
+    }
+
+    #[test]
+    fn rw10_session_ids_are_32_lowercase_hex_and_fresh() {
+        let a = session_id();
+        let b = session_id();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rw10_rl47_register_sends_pythons_keys_then_worker_impl() {
+        let srv = start(|_, _| Some(answer(200, r#"{"name": "build-02", "heartbeat_seconds": 5}"#)));
+        let c = WorkerClient::new(&srv.url(), "tok-123").unwrap();
+        let out = c
+            .register("mac", 2, Some("host-a"), "0.13.0", None, &["d".repeat(32)], &[])
+            .unwrap();
+        assert_eq!(out.get("name").and_then(Value::as_str), Some("build-02"));
+        let r = &srv.requests()[0];
+        assert_eq!(r.request_line(), "POST /worker/register HTTP/1.1");
+        assert_eq!(r.header("authorization").as_deref(), Some("Bearer tok-123"));
+        assert_eq!(r.header("user-agent"), Some(format!("rcm/{}", crate::VERSION)));
+        assert_eq!(r.header("accept").as_deref(), Some("application/json"));
+        assert_eq!(r.header("accept-encoding").as_deref(), Some("identity"));
+        assert_eq!(r.header("content-type").as_deref(), Some("application/json"));
+        let want = format!(
+            concat!(
+                r#"{{"worker_session_id": "{}", "pool": "mac", "lanes": 2, "host_name": "host-a", "#,
+                r#""version": "0.13.0", "worker_protocol": 2, "previous_sessions": ["{}"], "#,
+                r#""unverified_sessions": [], "worker_impl": "rust"}}"#
+            ),
+            c.session_id,
+            "d".repeat(32)
+        );
+        assert_eq!(String::from_utf8(r.body.clone()).unwrap(), want);
+    }
+
+    #[test]
+    fn rw11_refusals_carry_status_message_and_body() {
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(409, r#"{"error": "fenced", "code": "session_fenced"}"#),
+                1 => b"HTTP/1.1 500 X\r\nContent-Length: 4\r\n\r\noops".to_vec(),
+                2 => b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope".to_vec(),
+                3 => b"HTTP/1.1 307 X\r\nLocation: http://elsewhere/\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                4 => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                _ => answer(403, r#"["not", "an", "object"]"#),
+            })
+        });
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str(), e.code()), (409, "fenced", Some("session_fenced")));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (500, "HTTP 500"));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (502, "HTTP 200 with an answer that is not JSON"));
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!(e.status, 307);
+        assert!(e.is_redirect());
+        assert_eq!(e.message, redirect_line(307));
+        assert_eq!(c.post("/worker/claim", vec![], REQUEST_TIMEOUT).unwrap(), None);
+        let e = c.post("/worker/heartbeat", vec![], REQUEST_TIMEOUT).unwrap_err();
+        assert_eq!((e.status, e.message.as_str(), e.body.clone()), (403, "HTTP 403", Value::Object(vec![])));
+    }
+
+    #[test]
+    fn rw11_the_refused_vector_answers_come_out_of_the_client_as_the_senders_errors() {
+        // RW11 — 보내는 쪽 행(벡터 `refused`)의 답을 가짜 서버가 그대로 내면 클라이언트가 그 행의
+        // 오류(상태 · 문장 · 본문)를 낸다. 2xx 인데 JSON 이 아니면 502, 문장이 없으면 `HTTP <code>`,
+        // 닿지 않으면 상태 0. 보내는 스레드는 그 오류를 같은 표로 판정한다(sender.rs 의 같은 벡터 시험)
+        let rows = crate::sender::tests::refused_rows("step");
+        assert!(rows.len() >= 19, "{}", rows.len());
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
+            let input = row.get("input").unwrap();
+            let status = input.get("status").and_then(Value::as_py_int).unwrap() as u16;
+            let message = input.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("HTTP {status}"));
+            let body = match input.get("body") {
+                Some(Value::Object(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            let path = match input.get("step").and_then(Value::as_str).unwrap() {
+                "heartbeat" => "/worker/heartbeat".to_string(),
+                step => format!("/worker/jobs/7/{step}"),
+            };
+            if status == 0 {
+                let e = WorkerClient::new(&closed, "t").unwrap().post(&path, vec![], REQUEST_TIMEOUT).unwrap_err();
+                assert_eq!(e.status, 0, "{id}");
+                assert!(e.message.starts_with(&format!("cannot reach {closed}: ")), "{id}: {}", e.message);
+                continue;
+            }
+            let raw = if message.ends_with("with an answer that is not JSON") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope".to_vec()
+            } else {
+                let mut items = body.clone();
+                if message != format!("HTTP {status}") {
+                    items.insert(0, ("error".into(), Value::Str(message.clone())));
+                }
+                answer(status, &dumps(&Value::Object(items)))
+            };
+            let srv = start(move |_, _| Some(raw.clone()));
+            let e = WorkerClient::new(&srv.url(), "t").unwrap().post(&path, vec![], REQUEST_TIMEOUT).unwrap_err();
+            assert_eq!((e.status, e.message.as_str()), (status, message.as_str()), "{id}");
+            for (k, v) in &body {
+                assert_eq!(e.body.get(k), Some(v), "{id}: body {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn rw11_an_unreachable_server_is_status_zero() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let url = format!("http://127.0.0.1:{port}");
+        let c = WorkerClient::new(&url, "t").unwrap();
+        let e = c.get("/api/whoami").unwrap_err();
+        assert_eq!(e.status, 0);
+        assert!(e.message.starts_with(&format!("cannot reach {url}: ")), "{}", e.message);
+    }
+
+    #[test]
+    fn rw11_the_spec_query_carries_the_pool() {
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let mut c = WorkerClient::new(&srv.url(), "t").unwrap();
+        c.pool = Some("ios lab".into());
+        c.get(&c.spec_path()).unwrap();
+        assert_eq!(srv.requests()[0].request_line(), "GET /worker/spec?pool=ios%20lab HTTP/1.1");
+        assert_eq!(srv.requests()[0].header("content-length"), None);
+    }
+
+    #[test]
+    fn rw32_https_and_auto_are_not_clients() {
+        assert!(WorkerClient::new("https://ci.example", "t").is_err());
+        assert!(WorkerClient::new("auto", "t").is_err());
+    }
+}

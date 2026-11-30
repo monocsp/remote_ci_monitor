@@ -7,6 +7,7 @@ docs/m5r-workplan.md §2.6 · §5.4 · §6 H. GitHub 은 `FakeGitHub`, `rcm` 클
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import socket
@@ -30,7 +31,7 @@ from ci_fakes import (
     pr,
     submitted,
 )
-from fake_rcm_http import FakeRcm, free_port
+from fake_rcm_http import FakeRcm, RawReply, free_port
 from remote_ci_monitor.cli import main as cli_main
 from remote_ci_monitor.core.model import Preset
 from remote_ci_monitor.core.status import preset_json
@@ -1219,3 +1220,434 @@ def test_the_watcher_follows_a_retried_job_to_the_attempt_that_ends_the_chain(ri
     rig.run()
     last = rig.posts(S1)[-1]
     assert last["state"] == "success" and "#13" in last["description"], last
+
+
+# ── CW: 짝지은 client.toml 의 토큰은 서버가 신원을 증명한 뒤에만 나간다 ──
+#
+# `rcm_client_config` 의 `client.toml` 에 `pair_secret` 이 있으면 감시는 rcm 클라이언트와 같은
+# hello(`POST /pair/hello`)를 먼저 한다. 확인이 안 되면 토큰을 싣는 요청(`GET /jobs/<n>` ·
+# `/api/whoami` · `rcm` 하위 프로세스)을 하나도 하지 않고 그 바퀴를 건너뛴다(docs/configuration.md
+# 「A paired machine checks the server before it sends its token」). 키 · `pair_id` 는 실행 중에
+# 만든다 — 커밋하는 hex 리터럴은 없다(gitleaks).
+
+
+class Paired:
+    """짝지은 코디네이터 흉내 — `core/pairing.py` 의 계산으로 진짜와 같은 hello 답을 만든다."""
+
+    def __init__(self) -> None:
+        from remote_ci_monitor.core import pairing as cp  # noqa: PLC0415
+
+        self.cp = cp
+        self.key = os.urandom(32)
+        self.pair_id = os.urandom(16).hex()
+        self.secret = cp.format_pair_secret(
+            self.pair_id, cp.derive_pair_secret(self.key, self.pair_id)
+        )
+        self.hellos = 0
+
+    def answer(self, *, key: bytes | None = None):
+        """hello 의 200 본문을 만드는 경로 함수. `key` 를 주면 그 키로 MAC 을 만든다(위장)."""
+
+        def reply(body):
+            self.hellos += 1
+            used = key or self.key
+            pid = body["pair_id"]
+            c = self.cp.make_challenge(used, pid, int(time.time()), os.urandom(8))
+            k = self.cp.derive_pair_secret(used, pid)
+            mac = self.cp.hello_mac(k, pid, body["nonce"], body["dialed"], c)
+            return {"v": 1, "challenge": c, "mac": mac}
+
+        return reply
+
+
+def paired_rig(rig, tmp_path, *, hello: str = "ok") -> Paired:
+    """짝지은 `client.toml`(토큰 + `pair_secret`)로 감시를 설정한다. `hello` 가 서버의 답이다."""
+    p = Paired()
+    client = tmp_path / "client.toml"
+    client.write_text(
+        '# rcm client\nserver = "http://100.64.0.1:8787"\n'
+        f'token = "{RCM_TOKEN}"\npair_secret = "{p.secret}"\n'
+    )
+    client.chmod(0o600)
+    rig.rcm_token.unlink()
+    rig.write_config((), rcm_token_line=f'rcm_client_config = "{client}"\n')
+    if hello == "ok":
+        rig.rcm_http.route("POST", "/pair/hello", p.answer())
+    elif hello == "impostor":
+        rig.rcm_http.route("POST", "/pair/hello", p.answer(key=os.urandom(32)))
+    elif hello == "refused":
+        rig.rcm_http.route("POST", "/pair/hello", {"code": "host_not_this_server"}, 421)
+    elif hello == "down":
+        rig.rcm_http.route("POST", "/pair/hello", {"error": "starting"}, 503)
+    # "old": 경로가 없다 — 404(짝짓기를 모르는 서버)
+    return p
+
+
+def token_requests(rig) -> list:
+    return [r for r in rig.rcm_http.requests if r.headers.get("authorization")]
+
+
+def assert_nothing_secret(rig, p: Paired) -> None:
+    # CW4 — 토큰 · `pair_secret`(과 그 키 부분)은 로그 · 출력 어디에도 없다
+    text = rig.printed + rig.log()
+    assert RCM_TOKEN not in text and p.secret not in text
+    assert p.secret.split(":", 1)[1] not in text
+
+
+def test_cw1_a_paired_watcher_proves_the_server_before_its_first_token(rig, tmp_path):
+    p = paired_rig(rig, tmp_path)
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    rig.exe.set(run={"stdout": submitted(12, S1)})
+    rig.job(12, state="queued", reason=None)
+    assert rig.run() == 0
+    paths = [r.path for r in rig.rcm_http.requests]
+    assert paths[0] == "/pair/hello", paths  # 토큰을 실은 어떤 요청보다 먼저
+    hello = rig.rcm_http.requests[0]
+    assert "authorization" not in hello.headers and hello.body["pair_id"] == p.pair_id
+    assert p.hellos == 1  # 한 바퀴에 한 번 — 그 뒤의 요청은 확인 결과를 쓴다
+    seen = [r for r in rig.rcm_http.requests if r.path == "/jobs/12"]
+    assert seen and seen[0].headers.get("authorization") == f"Bearer {RCM_TOKEN}"
+    assert rig.exe.calls() and rig.exe.calls()[0]["has_token"]
+    assert_nothing_secret(rig, p)  # CW4
+
+
+@pytest.mark.parametrize("hello", ["impostor", "refused", "down", "old"])
+def test_cw1_an_unproven_server_gets_no_token_and_the_round_is_skipped(rig, tmp_path, hello):
+    p = paired_rig(rig, tmp_path, hello=hello)
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    rig.exe.set(run={"stdout": submitted(12, S1)})
+    assert rig.run() == 0
+    assert [r.path for r in rig.rcm_http.requests] == ["/pair/hello"]
+    assert token_requests(rig) == []
+    assert rig.exe.calls() == []  # `rcm run` 도 토큰을 싣는다 — 내지 않는다
+    assert rig.gh.posted() == [] and rig.gh.requests == []  # 바퀴를 통째로 건너뛴다
+    lines = [ln for ln in rig.log().splitlines() if "not sending the token" in ln]
+    assert len(lines) == 1, rig.log()
+    assert rig.rcm_http.url.split("//", 1)[1] in lines[0]
+    assert_nothing_secret(rig, p)  # CW4
+    # 다음 바퀴(launchd 의 다음 실행)는 다시 묻는다
+    rig.run()
+    assert [r.path for r in rig.rcm_http.requests] == ["/pair/hello", "/pair/hello"]
+
+
+@pytest.mark.parametrize("first", ["submit", "follow"])
+def test_cw1_a_check_that_expires_mid_round_is_redone_before_the_next_token(
+    rig, tmp_path, monkeypatch, first
+):
+    """바퀴 가운데서도 토큰 요청마다 확인 결과를 본다 — 끝난 확인을 다시 못 하면 토큰은 안 나간다.
+
+    10분을 0초로 줄여 매 토큰 요청 앞에 hello 가 오게 하고, 둘째 hello 부터 위장 답을 준다."""
+    p = paired_rig(rig, tmp_path)
+    good, bad = p.answer(), p.answer(key=os.urandom(32))
+    rig.rcm_http.route("POST", "/pair/hello", lambda body: (good if p.hellos == 0 else bad)(body))
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    if first == "submit":
+        rig.exe.set(run={"stdout": submitted(12, S1)})
+    else:
+        rig.state_dir.mkdir(parents=True, exist_ok=True)
+        entry = {"first_seen": rig.clock.now, "branch": "feat/x", "event": "pull_request",
+                 "job": 12, "word": "queued", "context": "rcm/ci"}  # fmt: skip
+        (rig.state_dir / f"{REPO.replace('/', '__')}.json").write_text(
+            json.dumps({"shas": {S1: entry}, "override": None, "override_at": rig.clock.now})
+        )
+        rig.job(12, state="running", reason=None)
+    monkeypatch.setattr(watchmod, "PAIR_REHELLO_SECONDS", 0, raising=False)
+    assert rig.run() == 0
+    assert p.hellos == 2, [r.path for r in rig.rcm_http.requests]
+    assert token_requests(rig) == [] and rig.exe.calls() == []
+    assert "not sending the token" in rig.log()
+    assert_nothing_secret(rig, p)  # CW4
+
+
+def test_cw1_check_proves_the_server_before_whoami(rig, tmp_path):
+    p = paired_rig(rig, tmp_path, hello="impostor")
+    assert rig.run("--check") == 1, rig.printed
+    assert token_requests(rig) == []
+    fails = [ln for ln in rig.printed.splitlines() if ln.startswith("FAIL")]
+    assert any("not sending the token" in ln for ln in fails), rig.printed
+    assert_nothing_secret(rig, p)  # CW4
+    rig.printed = ""
+    rig.rcm_http.route("POST", "/pair/hello", p.answer())
+    assert rig.run("--check") == 0, rig.printed
+    oks = [ln for ln in rig.printed.splitlines() if ln.startswith("OK")]
+    assert any("rcm server identity" in ln for ln in oks), rig.printed
+    whoami = [r for r in rig.rcm_http.requests if r.path == "/api/whoami"]
+    assert len(whoami) == 1 and whoami[0].headers.get("authorization")
+    assert_nothing_secret(rig, p)  # CW4
+
+
+def test_cw1_the_check_is_redone_after_10_minutes_and_when_the_address_moves():
+    """확인 결과 캐시는 rcm 클라이언트의 `PairGate` 와 같다 — 마지막 확인에서 10분, 그리고 이름
+    URL 의 주소 집합이 바뀌면 다시 hello. 시계와 이름 풀기는 손으로 민다."""
+    assert hasattr(watchmod, "ServerCheck"), "the watcher has no server check"
+    clock = FakeClock(0.0)
+    asked: list[str] = []
+    addresses = {"now": {"192.0.2.10"}}
+
+    def hello(python, server, secret, tail):
+        asked.append(server)
+        return {"verdict": "ok", "status": 200, "dialed": server}
+
+    gate = watchmod.ServerCheck(
+        "http://rcm.example.test:8787", "the-secret", "py", clock=clock, hello=hello,
+        resolve=lambda host: set(addresses["now"]),
+    )  # fmt: skip
+    gate.ensure()
+    assert len(asked) == 1
+    clock.advance(599)
+    gate.ensure()
+    assert len(asked) == 1  # 10분 안 — 그대로 쓴다
+    clock.advance(1)
+    gate.ensure()
+    assert len(asked) == 2  # 10분 — 다시
+    clock.advance(31)
+    gate.ensure()
+    assert len(asked) == 2  # 주소가 그대로다
+    addresses["now"] = {"192.0.2.99"}
+    clock.advance(31)
+    gate.ensure()
+    assert len(asked) == 3  # 이름 뒤의 주소가 바뀌었다 — 다시
+    clock.advance(31)
+    gate.ensure()
+    assert len(asked) == 3  # 새 집합이 기준이다
+    assert "the-secret" not in repr(gate)  # 값은 repr 에도 없다
+
+    def no_resolve(host):
+        raise AssertionError("an IP URL has no name to resolve")
+
+    ip_gate = watchmod.ServerCheck(
+        "http://127.0.0.1:8787", "s", "py", clock=clock, hello=hello, resolve=no_resolve
+    )
+    ip_gate.ensure()
+    clock.advance(100)
+    ip_gate.ensure()
+    assert len(asked) == 4
+
+
+def test_cw1_the_cache_rules_are_the_rcm_clients():
+    import remote_ci_monitor.client as rc  # noqa: PLC0415
+
+    for name in ("PAIR_REHELLO_SECONDS", "PAIR_RESOLVE_RECHECK_SECONDS",
+                 "PAIR_RESOLVE_DEADLINE_SECONDS"):  # fmt: skip
+        assert getattr(watchmod, name, None) == getattr(rc, name), name
+
+
+def test_cw1_a_malformed_pair_secret_stops_the_run(rig, tmp_path):
+    p = paired_rig(rig, tmp_path)
+    client = tmp_path / "client.toml"
+    client.write_text(client.read_text().replace('pair_secret = "', 'pair_secret = "X'))
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    assert rig.run() == 2
+    assert "pair_secret" in rig.log() and "malformed" in rig.log()
+    assert rig.rcm_http.requests == [] and rig.exe.calls() == []
+    assert_nothing_secret(rig, p)  # CW4
+
+
+# ── CW2: 짝짓지 않은 설정은 그대로다 ──
+
+
+@pytest.mark.parametrize("source", ["token-file", "client-config"])
+def test_cw2_an_unpaired_watcher_sends_no_hello(rig, tmp_path, source):
+    if source == "client-config":
+        client = write_client_toml(tmp_path / "client.toml")
+        rig.rcm_token.unlink()
+        rig.write_config((), rcm_token_line=f'rcm_client_config = "{client}"\n')
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    rig.exe.set(run={"stdout": submitted(12, S1)})
+    rig.job(12, state="queued", reason=None)
+    assert rig.run() == 0
+    assert "/pair/hello" not in [r.path for r in rig.rcm_http.requests]
+    assert rig.exe.argvs("run") and rig.posts(S1)
+    assert rig.run("--check") == 0, rig.printed
+    assert "rcm server identity" not in rig.printed
+    assert "/pair/hello" not in [r.path for r in rig.rcm_http.requests]
+
+
+# ── CW3: hello 는 rcm 클라이언트의 것을, 그 클라이언트의 python 으로 돌린다 ──
+
+
+def test_cw3_the_rcm_clients_python_is_read_from_its_launcher(tmp_path):
+    assert hasattr(watchmod, "client_python"), "the watcher does not look for the client python"
+    direct = tmp_path / "a" / "rcm"
+    direct.parent.mkdir()
+    direct.write_text("#!/opt/rcm-client-venv/bin/python3.11\nimport sys\n")
+    assert watchmod.client_python(str(direct)) == "/opt/rcm-client-venv/bin/python3.11"
+    # pip 가 긴 경로 · 빈칸 경로에 쓰는 sh 꼴
+    wrapped = tmp_path / "b" / "rcm"
+    wrapped.parent.mkdir()
+    wrapped.write_text(
+        "#!/bin/sh\n'''exec' \"/opt/my venv/bin/python\" \"$0\" \"$@\"\n' '''\nimport sys\n"
+    )
+    assert watchmod.client_python(str(wrapped)) == "/opt/my venv/bin/python"
+    assert watchmod.client_python(str(tmp_path / "missing" / "rcm")) is None
+
+
+def test_cw3_a_client_python_without_the_pairing_check_sends_no_token(rig, tmp_path):
+    """감시의 `rcm` 이 짝짓기 검사를 못 하는 python 으로 돌면 확인이 안 된 것이다 — 토큰 0."""
+    p = paired_rig(rig, tmp_path)
+    broken = tmp_path / "oldpy" / "python"
+    broken.parent.mkdir()
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    text = rig.exe.path.read_text()
+    rig.exe.path.write_text(text.replace(f"#!{sys.executable}", f"#!{broken}", 1))
+    rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+    assert rig.run() == 0
+    assert rig.rcm_http.requests == [] and rig.gh.posted() == []
+    assert "not sending the token" in rig.log()
+    assert_nothing_secret(rig, p)  # CW4
+
+
+# ── CW 2차: 확인된 서버가 돌려보내도 토큰은 따라가지 않는다 · 주소 기준 · python · 시한 ──
+
+
+def redirect_to(other: FakeRcm, path: str) -> RawReply:
+    return RawReply(headers={"Location": f"{other.url}{path}"})
+
+
+def test_cw1_a_paired_watcher_does_not_follow_a_redirect_with_its_token(rig, tmp_path):
+    """확인을 통과한 서버가 `/jobs/<n>` 을 다른 호스트로 302 해도 그 호스트는 토큰을 받지 않는다 —
+    rcm 클라이언트는 짝지은 머신의 리디렉트를 따르지 않는다(`Client._open`, 309)."""
+    p = paired_rig(rig, tmp_path)
+    other = FakeRcm()
+    try:
+        other.route("GET", "/jobs/12", {"id": 12, "state": "running", "reason": None})
+        rig.rcm_http.route("GET", "/jobs/12", redirect_to(other, "/jobs/12"), 302)
+        rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+        rig.exe.set(run={"stdout": submitted(12, S1)})
+        assert rig.run() == 0
+        asked = [r for r in rig.rcm_http.requests if r.path == "/jobs/12"]
+        assert asked and asked[0].headers.get("authorization")  # 확인된 서버에는 갔다
+        assert other.requests == []  # 돌려보낸 곳에는 요청 자체가 없다
+        lines = [ln for ln in rig.log().splitlines() if "redirect" in ln]
+        assert len(lines) == len(asked), rig.log()
+        assert other.url.split("//", 1)[1] in lines[0] and "302" in lines[0]
+        assert_nothing_secret(rig, p)  # CW4
+    finally:
+        other.close()
+
+
+def test_cw1_check_does_not_follow_a_redirect_of_whoami(rig, tmp_path):
+    p = paired_rig(rig, tmp_path)
+    other = FakeRcm()
+    try:
+        other.route("GET", "/api/whoami", {"name": "ci-watch", "admin": False})
+        rig.rcm_http.route("GET", "/api/whoami", redirect_to(other, "/api/whoami"), 302)
+        assert rig.run("--check") == 1, rig.printed
+        assert other.requests == []
+        fails = [ln for ln in rig.printed.splitlines() if ln.startswith("FAIL")]
+        assert any("rcm token" in ln and "redirect" in ln for ln in fails), rig.printed
+        assert_nothing_secret(rig, p)  # CW4
+    finally:
+        other.close()
+
+
+def test_cw2_an_unpaired_watcher_follows_a_redirect_as_the_rcm_client_does(rig):
+    """짝짓지 않은 설정은 오늘 그대로 따라간다 — rcm 클라이언트도 짝짓지 않은 머신은 따른다."""
+    other = FakeRcm()
+    try:
+        other.route("GET", "/jobs/12", {"id": 12, "state": "running", "reason": None})
+        rig.rcm_http.route("GET", "/jobs/12", redirect_to(other, "/jobs/12"), 302)
+        rig.add_pr(7, S1, "feat/x", toml=repo_ci_toml())
+        rig.exe.set(run={"stdout": submitted(12, S1)})
+        assert rig.run() == 0
+        assert [r.path for r in other.requests] == ["/jobs/12"]
+        assert "redirect" not in rig.log()
+    finally:
+        other.close()
+
+
+def test_cw1_a_name_url_whose_first_lookup_fails_is_not_verified():
+    """이름 URL 의 주소 기준을 못 재면 「확인 안 됨」이다 — 뒤에 처음 잰 주소가 기준이 되면 그
+    사이의 이동이 숨는다. 토큰도 hello 도 나가지 않는다."""
+    clock = FakeClock(0.0)
+    asked: list[str] = []
+    looked: list[str] = []
+
+    def hello(python, server, secret, tail):
+        asked.append(server)
+        return {"verdict": "ok", "status": 200, "dialed": server}
+
+    def resolve(host):
+        looked.append(host)
+        if len(looked) == 1:
+            raise OSError("no answer")
+        return {"192.0.2.99"}
+
+    gate = watchmod.ServerCheck(
+        "http://rcm.example.test:8787", "s", "py", clock=clock, hello=hello, resolve=resolve
+    )
+    with pytest.raises(watchmod.Unverified) as e:
+        gate.ensure()
+    assert "rcm.example.test" in str(e.value) and "not sending the token" in str(e.value)
+    assert asked == [] and not gate.fresh()
+
+
+def test_cw1_a_move_right_after_the_hello_is_seen():
+    """기준은 hello 가 건 주소다 — hello 바로 뒤에 이름이 옮겨 가도 다음 토큰 요청 앞에서 다시
+    hello 한다(기준을 hello 뒤에 재면 옮긴 주소가 기준이 되어 숨는다)."""
+    clock = FakeClock(0.0)
+    asked: list[str] = []
+    addresses = {"now": {"192.0.2.10"}}
+
+    def hello(python, server, secret, tail):
+        asked.append(server)
+        addresses["now"] = {"192.0.2.99"}  # 답한 바로 뒤에 이름이 다른 곳을 가리킨다
+        return {"verdict": "ok", "status": 200, "dialed": server}
+
+    gate = watchmod.ServerCheck(
+        "http://rcm.example.test:8787", "s", "py", clock=clock, hello=hello,
+        resolve=lambda host: set(addresses["now"]),
+    )  # fmt: skip
+    gate.ensure()
+    clock.advance(31)
+    gate.ensure()
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    "first_line",
+    ["#!python3", "#!/usr/bin/env python3", "#!bin/python3"],
+    ids=["bare-name", "env-name", "relative-path"],
+)
+def test_cw3_a_relative_python_in_the_launcher_is_not_looked_up(tmp_path, first_line):
+    """`#!` 의 python 은 절대 경로만 받는다 — 감시의 PATH 에서 찾은 python 은 그 rcm 이 도는 python
+    이라는 보장이 없다. 운영 rcm 의 `#!` 은 pip 가 쓴 절대 경로다."""
+    launcher = tmp_path / "rcm"
+    launcher.write_text(first_line + "\nimport sys\n")
+    assert watchmod.client_python(str(launcher)) is None
+    wrapped = tmp_path / "wrapped-rcm"
+    wrapped.write_text("#!/bin/sh\n'''exec' \"venv/bin/python\" \"$0\" \"$@\"\n' '''\n")
+    assert watchmod.client_python(str(wrapped)) is None
+    absolute = tmp_path / "env-abs-rcm"
+    absolute.write_text("#!/usr/bin/env /opt/rcm-client-venv/bin/python3\n")
+    assert watchmod.client_python(str(absolute)) == "/opt/rcm-client-venv/bin/python3"
+
+
+def test_cw1_the_hello_fits_in_what_is_left_of_the_round(monkeypatch):
+    """hello 하위 프로세스 시한은 `min(HELLO_TIMEOUT, 바퀴의 남은 시간)` 이다 — 바퀴 가운데 다시
+    확인해도 50초 바퀴를 넘기지 않는다. 남은 시간이 없으면 hello 없이 「확인 안 됨」."""
+    params = inspect.signature(watchmod.ServerCheck).parameters
+    assert "deadline" in params, "the server check does not know the round's deadline"
+    seen: list[float] = []
+
+    def fake_run(argv, **kw):
+        seen.append(kw["timeout"])
+        out = json.dumps({"verdict": "ok", "status": 200, "dialed": "127.0.0.1:8787"})
+        return watchmod.subprocess.CompletedProcess(argv, 0, stdout=out + "\n", stderr="")
+
+    monkeypatch.setattr(watchmod.subprocess, "run", fake_run)
+    clock = FakeClock(0.0)
+    gate = watchmod.ServerCheck("http://127.0.0.1:8787", "s", "/py", clock=clock, deadline=612.0)
+    gate.ensure()
+    assert seen == [watchmod.HELLO_TIMEOUT]
+    clock.advance(600)  # 10분 — 다시 hello, 바퀴에는 12초가 남았다
+    gate.ensure()
+    assert seen == [watchmod.HELLO_TIMEOUT, 12.0]
+    clock.advance(600)
+    with pytest.raises(watchmod.Unverified):
+        gate.ensure()
+    assert len(seen) == 2
+    unbounded = watchmod.ServerCheck("http://127.0.0.1:8787", "s", "/py", clock=clock)
+    unbounded.ensure()  # `--check` 에는 바퀴가 없다
+    assert seen[-1] == watchmod.HELLO_TIMEOUT
