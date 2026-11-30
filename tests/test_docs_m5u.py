@@ -167,6 +167,20 @@ def test_rw29_a_docs_claim_only_what_the_run_measured():
     assert "the run did not allow it" in bullet
 
 
+def test_rw29_a_entry_docs_rest_on_the_kernel_line_not_the_unbound_lookup():
+    # 다시 돈 실기(live-0b89cfaa)의 RW29-a-entry 는 UNKNOWN 이다: LocalNetwork 줄에는 PID 가 없고
+    # 탐침 동안 다른 rcmw 프로세스가 떠 있었다. 권한 주체의 근거는 이 서비스의 PID 가 적힌
+    # NECP 줄이다 — 문서는 LocalNetwork 줄을 이 서비스의 것이라고 말하지 않는다
+    body = flat(section(OPERATING, "Local Network permission"))
+    assert "the system log said `LocalNetwork: found bundle id rcmw by PID`, and" not in body
+    assert "the kernel log named the service's process `rcmw`" in body
+    assert "was not tied to the service" in body
+    bullets = CHANGELOG.split("\n- ")
+    bullet = flat(next(b for b in bullets if "Local Network entry a Rust worker" in b))
+    assert "a test service on macOS 27 logged `LocalNetwork" not in bullet
+    assert "the kernel named the test service's process `rcmw`" in bullet
+
+
 def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
     # 레인이 죽을 때의 종료 1 은 오너 확인 전이다(§13 PR4 77) — 문서는 지금 코드 그대로를 적는다
     assert '"lane {lane}: panic outside a job — stopping the worker (exit {EXIT_LANE_PANIC})"' in (
