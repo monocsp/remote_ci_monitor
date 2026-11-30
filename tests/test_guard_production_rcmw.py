@@ -612,7 +612,6 @@ def test_rw24_p3r2_simple_test_commands_still_pass(docs):
         f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test}",
         f"rcmw run --handoff-fd 3 3<'{good}' >/tmp/w.log 2>&1",
         "rcmw --version",
-        "cargo build --release --locked --bin rcmw && cargo test --locked",
         f"cargo run --bin rcmw -- run --handoff-fd 3 3<{good}",
     ):
         assert bash(command) is None, command
@@ -845,12 +844,10 @@ def test_rw24_p3r3_4_the_split_sees_the_ampersand_after_a_quoted_target():
         './.venv/bin/python -m pytest tests/test_guard_production_rcmw.py -k "a and b" -q',
         "cd rust && cargo test --locked",
         "cargo build -p rcmw",
-        "cargo build --release --locked -p rcmw && ls -la rust/target/release/rcmw",
         "rcmw --version",
         f"{RCMW_ABS} --version",
         "rcmw supervise --parent 1 --grace 5 -- sleep 1",
-        # here-document 몸은 명령이 아니다 — 글로 받는 cat · git 의 몸
-        "cat <<'EOF' > notes.md\nrcmw run --handoff-fd 3 3<h.json\nEOF",
+        # 글만 남기는 git 의 here-document 몸(정확히 이 꼴, P3 5라운드 `_message_heredoc`)
         "git commit -F - <<'EOF'\nfix(guard): rcmw run --handoff-fd 3 3<h.json\nEOF",
     ],
 )
@@ -986,42 +983,23 @@ def test_rw24_p3r4_1_a_body_apostrophe_does_not_hide_rcm_worker():
     assert denied(f"cat <<'EOF' > x.md\nit's\nEOF\n{WORKER_PROD}") == want
 
 
-def test_rw24_p3r4_1_only_here_document_body_lines_are_left_unjudged():
-    # `rcmw=False`(그물 밖)에서도 몸이 아닌 조각은 판정한다
+def test_rw24_p3r4_1_here_document_body_lines_are_judged_too():
+    # P3 5라운드: 그물 밖이어도 몸 줄을 건너뛰지 않는다. 몸은 그 몸만의 글로 나누고(`it's` 가
+    # 끝 낱말 뒤로 새지 않는다) 끝 낱말 줄도 조각이다
     from test_guard_production import PROD, WORKTREE, guard
 
     command = f"rcmw supervise --parent 1 --grace 5 -- {WORKER_PROD}"
-    verdict = guard._segments_verdict(command, WORKTREE, PROD, False, {}, rcmw=False)
+    verdict = guard._segments_verdict(command, WORKTREE, PROD, False, {})
     assert verdict is not None and verdict.decision == "deny", verdict
     assert guard._split_segments("cat <<'EOF' > x\nit's\nEOF\nls") == [
         "cat <<'EOF' > x",
         "it's",
+        "EOF",
         "ls",
     ]
 
 
 # ── P3 4라운드: 감싸는 명령 뒤의 명령 자리는 첫 낱말 하나다 ──────────────────────────
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "time cargo build -p rcmw",
-        "timeout 900 cargo test -p rcmw",
-        "env RUSTFLAGS=x cargo clippy -p rcmw",
-        "time pytest -k rcmw",
-        "sudo cp rust/target/release/rcmw /usr/local/bin",
-        "time ls *",
-        "for f in a b; do ls *; done",
-        "nice -n 5 cargo test -p rcmw --locked",
-        "timeout -k 5 600 ./.venv/bin/python -m pytest -k rcmw -q",
-        "nohup cargo build -p rcmw > build.log 2>&1",
-        "cat <<'EOF' > notes.md\nrcmw supervise --parent 1 --grace 5 -- " + WORKER_PROD + "\nEOF",
-    ],
-)
-def test_rw24_p3r4_2_only_the_word_a_wrapper_runs_is_a_command_place(command):
-    # MED — 감싸기 뒤 낱말을 모두 명령 자리로 읽어 평범한 명령을 막았다
-    assert bash(command) is None, command
 
 
 @pytest.mark.parametrize(
@@ -1092,7 +1070,6 @@ def test_rw24_p3r4_3_text_that_git_or_gh_runs_is_under_the_net(shape):
         "gh issue comment 1 -b 'rcmw run --handoff-fd 3'",
         "gh release create v1 --notes 'rcmw run --handoff-fd 3'",
         "gh pr edit 315 --body '" + HANDOFF_RUN + "'",
-        "git commit -F - <<'EOF'\n" + HANDOFF_RUN + "\nEOF",
     ],
 )
 def test_rw24_p3r4_3_text_left_by_commit_tag_notes_and_gh_passes(command):
@@ -1139,3 +1116,198 @@ def test_rw24_p3r4_4c_a_word_the_shell_may_expand_is_not_plain(docs, shape):
     # 4c — `=명령`(zsh) · 가운데의 `~` 는 셸이 펼칠 수 있다
     _, good, _ = docs
     cannot_judge(shape.format(good=good))
+
+
+# ── P3 5라운드: 그물은 「낱말이 어디든 있으면」 이다 ──────────────────────────────────────
+#
+# 3~5라운드 HIGH 는 모두 그물이 rcmw 의 명령 자리를 셸 문법으로 찾는 데서 나왔다(메인 세션 결정
+# 2026-11-30). 그래서 명령 자리를 찾지 않는다: 운영 설치가 있을 때 글 어디에든(따옴표 · 인자 ·
+# here-document 몸 포함) basename 이 rcmw 인 낱말 · rcmw 에 맞을 수 있는 글롭 · `--handoff-fd` ·
+# 가린 `--h…` 가 있으면 그물이다. 그물 밖은 `_only_text`, git · gh 의 메시지 값, 조각 하나짜리
+# 평범한 `cargo build|test|check|clippy|doc|fmt` 셋뿐이다.
+
+SUPERVISE_PROD = "rcmw supervise --parent 1 --grace 5 -- " + WORKER_PROD
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "if true; then X=1 {s}; fi",
+        "for a in b; do X=1 {s}; done",
+        "if false; then :; else X=1 {s}; fi",
+        "if false; then :; elif X=1 {s}; then :; fi",
+        "while X=1 {s}; do break; done",
+        "until X=1 {s}; do :; done",
+        "! X=1 {s}",
+        "eval X=1 {s}",
+    ],
+)
+def test_rw24_p3r5_1_a_keyword_and_an_assignment_do_not_hide_rcmw(shape):
+    # HIGH — 키워드 뒤의 할당을 명령 자리로 읽어 그 뒤의 rcmw 를 놓쳤다
+    cannot_judge(shape.format(s=SUPERVISE_PROD))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "echo hi # <<EOF\n{s}\nEOF",
+        "echo hi # <<'{s}'\n{s}",
+        "echo $[1<<2]\n{s}",
+        "echo $((1<<2))\n{s}",
+    ],
+)
+def test_rw24_p3r5_2_a_here_document_the_shell_does_not_open_hides_no_rcmw(shape):
+    # HIGH — 주석 · 수식 안의 `<<` 를 here-document 로 읽어 다음 줄을 글로 건너뛰었다. `$((`
+    # 는 setup 그물이 먼저 막을 수 있어(`_setup_net`) 까닭 글은 보지 않는다
+    reason = denied(shape.format(s=SUPERVISE_PROD))
+    assert "cannot" in reason, reason
+    from test_guard_production import guard
+
+    assert guard._rcmw_net(shape.format(s=SUPERVISE_PROD))
+
+
+def test_rw24_p3r5_2_a_closing_word_line_is_still_a_command():
+    # 주석 안의 `<<'…'` 의 끝 낱말 줄이 진짜 명령이다 — 끝 낱말 줄도 조각으로 판정한다
+    want = denied(WORKER_PROD)
+    assert want in denied(f"echo hi # <<'{WORKER_PROD}'\n{WORKER_PROD}")
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [WORKER_PROD, SUPERVISE_PROD],
+)
+def test_rw24_p3r5_3_a_quote_across_the_lines_of_a_run_body_is_split_with_the_body(inner):
+    # MED — 셸이 실행하는 몸을 줄마다 나누어 여러 줄 따옴표 뒤의 명령을 놓쳤다. 몸은 그 몸만의
+    # 글로 나눈다
+    want = denied(WORKER_PROD)
+    reason = denied(f"bash <<'EOF'\necho 'x\n'; {inner}\nEOF")
+    assert want in reason, reason
+
+
+def test_rw24_p3r5_3_the_split_reads_a_body_as_one_text():
+    from test_guard_production import guard
+
+    assert guard._split_segments("bash <<'EOF'\necho 'x\n'; ls\nEOF\npwd") == [
+        "bash <<'EOF'",
+        "echo 'x\n'",
+        " ls",
+        "EOF",
+        "pwd",
+    ]
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "sudo -Eu me {s}",
+        "sudo -nu root {s}",
+        "ssh -vp 22 host {s}",
+        "su me -c '{s}'",
+        "su - me -c '{s}'",
+    ],
+)
+def test_rw24_p3r5_4_an_option_cluster_of_a_wrapper_does_not_hide_rcmw(shape):
+    # HIGH — 옵션 묶음(`-Eu`) · `su -c` 를 표로 읽지 못해 rcmw 를 놓쳤다
+    cannot_judge(shape.format(s=SUPERVISE_PROD))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # 대가: 명령 자리가 아니어도 rcmw 낱말이 있으면 그물이다(P3 4라운드에는 지나갔다)
+        "sudo cp rust/target/release/rcmw /usr/local/bin",
+        "command -v rcmw",
+        "time cargo build -p rcmw",
+        "timeout 900 cargo test -p rcmw",
+        "env RUSTFLAGS=x cargo clippy -p rcmw",
+        "nice -n 5 cargo test -p rcmw --locked",
+        "nohup cargo build -p rcmw > build.log 2>&1",
+        "cargo build --release --locked --bin rcmw && cargo test --locked",
+        "cargo build --release --locked -p rcmw && ls -la rust/target/release/rcmw",
+        "time pytest -k rcmw",
+        "timeout -k 5 600 ./.venv/bin/python -m pytest -k rcmw -q",
+        # rcmw 에 맞을 수 있는 글롭
+        "time ls *",
+        "for f in a b; do ls *; done",
+        # 낱말 `--handoff-fd`
+        "git grep -e '--handoff-fd'",
+        "rg -- --handoff-fd",
+    ],
+)
+def test_rw24_p3r5_5_an_rcmw_word_anywhere_puts_the_text_under_the_net(command):
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # here-document 몸의 줄도 판정한다 — 글로 읽는 몸이어도 건너뛰지 않는다
+        "cat <<'EOF' > notes.md\nrcmw run --handoff-fd 3 3<h.json\nEOF",
+        "cat <<'EOF' > notes.md\n" + SUPERVISE_PROD + "\nEOF",
+        "git commit -F - <<'EOF'\n" + HANDOFF_RUN + "\nEOF",
+    ],
+)
+def test_rw24_p3r5_5_a_here_document_body_line_is_judged(command):
+    # 대가(P3 4라운드에는 지나갔다): 문서 · 메시지는 Write 도구나 `-F <파일>` 로 쓴다
+    denied(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo build -p rcmw",
+        "cargo test -p rcmw",
+        "cargo check --bin=rcmw",
+        "cargo clippy -p rcmw -- -D warnings",
+        "cargo doc -p rcmw --no-deps",
+        "cargo fmt -p rcmw -- --check",
+        'git commit -m "feat(rust): rcmw 를 고친다"',
+        "git commit -F - <<'EOF'\nfeat(rust): rcmw 를 고친다\nEOF",
+        "gh pr create --base dev --title 'rcmw' --body-file - <<'EOF'\nrcmw run\nEOF",
+        "grep -rn 'rcmw' tools",
+        "ls rust/rcmw/src/*.rs",
+        # `ls` 는 글만 내는 명령이다(`_only_text`) — 명령 글 전체가 글만 다룬다
+        "ls -la rust/target/release/rcmw",
+        "rcmw --version",
+        "rcmw supervise --parent 1 --grace 5 -- sleep 1",
+        "cargo run -p rcmw -- supervise --parent 1 --grace 5 -- sleep 1",
+    ],
+)
+def test_rw24_p3r5_6_the_three_ways_out_of_the_net_pass(command):
+    assert bash(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # 조각 하나짜리 평범한 cargo 만 그물 밖이다
+        "cargo build -p rcmw > build.log",
+        "cargo build -p rcmw; true",
+        "cargo build -p rcmw | tail",
+        "cargo test -p rcmw $X",
+        "cargo test -p rcmw -- 'r*'",
+        "cargo +stable build -p rcmw",
+        "cargo install --path rust/rcmw",
+        "cargo test -p rcmw -- --handoff-fd 3",
+        # 메시지 값 밖의 낱말은 센다
+        'git commit -m "x" -- rust/target/release/rcmw',
+        'git commit -m "$(rcmw --version)"',
+        # 메시지 here-document 는 정확히 그 꼴만 — 주석 · 수식 · 둘째 명령이 있으면 몸을 센다
+        "git commit -F - # <<'EOF'\nsudo -u me rcmw --version\nEOF",
+        "git commit -F - $[1<<2] <<'EOF'\nsudo -u me rcmw --version\nEOF",
+        "git commit -F - <<'EOF' && true\nsudo -u me rcmw --version\nEOF",
+        "git commit -F - <<'EOF'\nx\nEOF\nsudo -u me rcmw --version\nEOF",
+        "git commit -F - <<EOF\nsudo -u me rcmw --version\nEOF",
+    ],
+)
+def test_rw24_p3r5_6_each_way_out_is_exactly_its_shape(command):
+    cannot_judge(command)
+
+
+def test_rw24_p3r5_rcmw_in_capitals_anywhere_on_a_case_folding_disk(monkeypatch):
+    from test_guard_production import guard
+
+    monkeypatch.setattr(guard, "FOLD_CASE", True)
+    cannot_judge("sudo -Eu me RCMW --version")
+    monkeypatch.setattr(guard, "FOLD_CASE", False)
+    assert bash("sudo -Eu me RCMW --version") is None
