@@ -16481,7 +16481,8 @@ MUTANTS = (
             '        found = getattr(binary, "path", None)'
             "  # mutcheck: m5u-check-impl-reads-the-config-path\n"
         ),
-        new="        found = None\n",
+        # 원래 결함 그대로 — 설정의 빈 경로를 바이너리로 읽어 현재 폴더가 된다(triage-1 2)
+        new="        found = Path(cfg.rust_binary).expanduser().absolute()\n",
         tests=(
             "tests/test_worker_impl_marker_m5u.py::"
             "test_rw24_p6_g1_check_shows_the_served_rcmw_it_fetched",
