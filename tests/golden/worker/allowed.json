@@ -1,5 +1,5 @@
 {
-  "about": "M5u §4.1 — allowed differences for the worker wire golden (tests/worker_golden.py). typed_values: paths whose value is compared by type only (key names and order are still compared). rust_only_keys: body keys only the Rust worker sends, dropped from the actual side when a Rust run is compared.",
+  "about": "M5u §4.1 — allowed differences for the worker wire golden (tests/worker_golden.py). typed_values: paths whose value is compared by type only (key names and order are still compared). rust_only_keys: body keys only the Rust worker sends, dropped from the actual side when a Rust run is compared. nullable_values: path (no *) -> the type name there; <null> on either side reads as that type, because some machines cannot read the value (a virtual Mac's ioreg reports no GPU utilization). Any other type still differs.",
   "typed_values": [
     "headers.user-agent",
     "headers.authorization",
@@ -28,5 +28,9 @@
   ],
   "rust_only_keys": {
     "POST /worker/register": ["worker_impl"]
+  },
+  "nullable_values": {
+    "body.host_sample.gpu.util_pct": "<int>",
+    "body.host_sample.gpu.mem_used_bytes": "<int>"
   }
 }
