@@ -2639,8 +2639,9 @@ class _Run:
 
     def impl_row(self, cfg: Any, env: Mapping[str, str]) -> dict[str, Any]:
         """구현 행(M5u PR7). 서비스 파일의 env 가 설정 파일을 이긴다 — 서비스는 그 env 로 돈다.
-        값이 틀린 env 는 `rcm worker` 와 같은 설정 오류 문장의 fail 이다."""
-        from remote_ci_monitor.config import WORKER_IMPLEMENTATIONS
+        값이 틀린 env 는 `rcm worker` 와 같은 설정 오류 문장의 fail 이다(상대 경로 `rust_binary` 도,
+        P6 G4)."""
+        from remote_ci_monitor.config import WORKER_IMPLEMENTATIONS, ConfigError, check_rust_binary
 
         chosen = replace(
             cfg,
@@ -2650,6 +2651,10 @@ class _Run:
         if chosen.implementation not in WORKER_IMPLEMENTATIONS:
             detail = 'worker implementation must be "python" or "rust"'
             return requirement(IMPL_ROW, "fail", detail, IMPL_NEEDED_FOR)
+        try:
+            check_rust_binary(chosen.rust_binary)
+        except ConfigError as e:
+            return self.mask_row(requirement(IMPL_ROW, "fail", str(e), IMPL_NEEDED_FOR))
         return self.mask_row(impl_requirement(chosen, {**self.ctx.environ, **env}))
 
     def mask_row(self, row: dict[str, Any]) -> dict[str, Any]:
