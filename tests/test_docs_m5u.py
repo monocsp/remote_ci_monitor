@@ -272,8 +272,15 @@ def test_triage1_3_the_config_page_says_a_home_that_cannot_be_found_is_a_config_
     assert words in flat(CONFIGURATION)
 
 
+def _m5u_changelog() -> str:
+    """릴리스 뒤에는 M5u 항목이 `[Unreleased]` 가 아니라 그 버전의 절(0.14.0)에 있다 —
+    `[Unreleased]` 부터 M5u 앞의 마지막 판 `[0.13.0]` 절 앞까지를 본다(test_docs_m5tc 와
+    같은 꼴)."""
+    start = CHANGELOG.index("## [Unreleased]")
+    return CHANGELOG[start : CHANGELOG.index("\n## [0.13.0]", start + 1)]
+
+
 def test_the_changelog_names_what_a_user_sees():
-    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    body = flat(unreleased)
+    body = flat(_m5u_changelog())
     assert "`worker impl`" in body and "`worker_impl`" in body
     assert "`rcmw`" in body and "tools/guard_production.py" in body

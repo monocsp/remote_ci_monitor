@@ -48,6 +48,15 @@ NEW = "99.0.1"
 OTHER_ARCH = "x86_64" if platform.machine() in ("arm64", "aarch64") else "arm64"
 
 
+def _m5u_changelog() -> str:
+    """릴리스 뒤에는 M5u 항목이 `[Unreleased]` 가 아니라 그 버전의 절(0.14.0)에 있다 —
+    `[Unreleased]` 부터 M5u 앞의 마지막 판 `[0.13.0]` 절 앞까지를 본다(test_docs_m5tc 와
+    같은 꼴)."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = changelog.index("## [Unreleased]")
+    return changelog[start : changelog.index("\n## [0.13.0]", start + 1)]
+
+
 def stage(
     folder: Path,
     data: bytes,
@@ -959,8 +968,7 @@ def test_rw22_the_example_and_the_template_carry_the_key_and_the_changelog_names
     assert blocks[0] == blocks[1], "the example and the template say the same"
     assert f"<version>/{TARGET}/rcmw and <version>/{wb.SUMS_NAME}" in blocks[0]
     assert "Unset: Rust workers run the Python worker" in blocks[0]
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = _m5u_changelog()
     assert "`[server] worker_binaries_dir`" in unreleased
     assert "docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir" in (
         unreleased
@@ -1488,8 +1496,7 @@ def test_rw22_c_the_whole_fetch_is_bounded_by_120_seconds(monkeypatch, tmp_path)
 
 def test_rw22_the_changelog_entry_ends_like_the_others():
     # P6-1 P3-L (d) — 링크는 본문 바로 다음 줄이고 절의 끝에는 빈 줄이 있다
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = _m5u_changelog()
     link = "  ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))\n"
     assert link in unreleased
     at = unreleased.index(link)
@@ -1537,6 +1544,5 @@ def test_rw20_a_l1_docs_quote_the_unopenable_row_and_say_the_server_logs_it_once
         "reason, and the server log says the same once" in flat
     )
     assert "the worker still gets the same `404 no_worker_binary`" in flat
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = _flat(changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0])
+    unreleased = _flat(_m5u_changelog())
     assert "the row names the file and the reason, and the server log says so once" in unreleased
