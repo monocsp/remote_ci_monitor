@@ -96,17 +96,21 @@ of a key bumps that number and is listed here.
   `rcmw supervise` no longer hides the command it runs. With a production install, `rcmw run`
   passes only when the hook can read the handoff it is given and that handoff names a test data
   directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
-  is judged the same way, and a redirection written in front of a command no longer hides it from
-  the hook (this also holds for `rcm worker`). On such a machine a command that names `rcmw` or
-  `--handoff-fd` is judged only when it is plain text the hook reads as the shell does; one with a
-  backslash or line continuation, `$'…'`, `$(…)`, backticks, parentheses, braces, globs, `#`, a
-  here-document, a single `&` between commands, a character outside printable ASCII, or a
-  launcher such as `eval`, `xargs` or `bash -c` in a command's place is refused with
-  `cannot judge — …`. A crash of the hook while it judges a command that names `rcm`, `rcmw` or
-  `cargo` is now a refusal rather than a warning. For every command the hook splits the text as
-  the shell does, so a `\`-newline continuation, a backslash, `$'…'` and a single `&` no longer
-  hide a command such as `rcm worker --config <production>`. `docs/operating.md` has a new
-  section on switching a worker to Rust, going back, what it refuses, signing and Local Network.
+  (or `-p rcmw`) is judged the same way, and a redirection written in front of a command no longer
+  hides it from the hook (this also holds for `rcm worker`). On such a machine the hook reads
+  `rcmw` the way it reads `rcm setup`, from an allow list: a command with `rcmw` in a command's
+  place or the word `--handoff-fd` (quoted text given to `git` or `gh` aside, and text-only
+  commands such as `echo` and `grep` aside) passes only as one plain `rcmw` command on its own,
+  with one line, no `cd`, wrapper, `NAME=value`, `$`, glob, backslash or second command, and
+  exactly one `<n><file>` for the handoff fd. Anything else, such as a renamed copy of the binary,
+  `tmux new -d "rcmw run …"`, `cd -P /other && rcmw run …` or the same fd redirected twice, is
+  refused with `cannot judge — …`. A crash of the hook while it judges a command that names `rcm`,
+  `rcmw` or `cargo` is now a refusal rather than a warning. For every command the hook splits the
+  text as the shell does, so a `\`-newline continuation, a backslash, `$'…'` and a single `&`
+  (also right after a quoted redirection target, `echo >'f'& …`) no longer hide a command such as
+  `rcm worker --config <production>`. `docs/operating.md` states what the hook does not see (a
+  renamed binary called from a script, or a command that hides both names), and has a new section
+  on switching a worker to Rust, going back, what it refuses, signing and Local Network.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
 ### Changed

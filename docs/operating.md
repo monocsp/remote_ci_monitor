@@ -861,29 +861,59 @@ A redirection in front of a command (`2>/dev/null rcm worker …`) does not hide
 
 The Rust worker `rcmw` gets the same refusals. `rcmw run --handoff-fd <n> -- <words>` is judged
 as `rcm <words>`, but `rcmw` reads its configuration only from the handoff on fd `<n>`, not from
-those words. So on a machine with a production install it passes only when the last redirection
-of that fd in the same command is a plain file (`3<handoff.json`, in front of the command or after
-the `--` as well) whose `data_dir` is not production's. A pipe, a here-string, an `exec 3<…` in an
-earlier command, `3<&4`, `3<>` or a `$` in the file name is refused, whatever the words after
-`--` say. `cargo run --bin rcmw -- …` (also `-p rcmw`, or a `cargo run` that names no binary
-when the words after its `--` hold `--handoff-fd`) is judged the same way, and
-`rcmw supervise … -- <command>` by the command it runs.
+those words. So on a machine with a production install it passes only when that fd is filled
+from a plain file (`3<handoff.json`, in front of the command or after the `--` as well) whose
+`data_dir` is not production's. A pipe, a here-string, an `exec 3<…` in an earlier command,
+`3<&4`, `3<>` or a `$` in the file name is refused, whatever the words after `--` say.
+`cargo run --bin rcmw -- …` (also `--bin=rcmw`, `-p rcmw`, `--package rcmw`) is judged the same
+way, and `rcmw supervise … -- <command>` by the command it runs.
 
-The hook judges such a command only when it can read it the way the shell does. On a machine with
-a production install, a command that names `rcmw` or `--handoff-fd` must be plain text: printable
-ASCII only, quotes as `'…'` or `"…"` without escapes, commands joined only by `;`, `&&`, `||`,
-`|` or a new line, and a single `&` only at the very end. Anything else gets
-`cannot judge — …` and is refused, even with a test handoff: a backslash (so also a `\`-newline
-line continuation), `$'…'`, `$(…)`, backticks, `<(…)` or any other parenthesis, braces, glob
-characters, `#`, a here-document, a word that starts with `=`, a single `&` between two commands,
-a NUL or other character outside printable ASCII, and, in a command's place, a launcher
-(`eval`, `xargs`, `bash -c`, `sh`, `caffeinate`, `ssh` …), a shell word (`if`, `then`, `!`), a
-word that starts with `-` or holds a `$`. Write the `rcmw` command as plain words on one line, for
-example `rcmw run --handoff-fd 3 3<handoff.json`. A crash of the hook while it judges a command
-that names `rcm`, `rcmw` or `cargo` is a refusal too; for any other command the hook warns and
-lets it run. For every command the hook now splits the text as the shell does: a `\`-newline
-joins two lines, a backslash escapes the next character, `\'` inside `$'…'` does not end it, and
-a single `&` starts a new command, so `true & rcm worker --config <production>` is refused.
+The hook judges an `rcmw` command the way it judges `rcm setup`: from a short list of shapes it
+reads for certain, and nothing else. On a machine with a production install, a command is under
+the `rcmw` net when a word in a command's place is `rcmw` (by name or path, also after `time`,
+`nohup`, `sudo` or another launcher, and a glob such as `r?mw`), or when a word holds
+`--handoff-fd` (also inside quoted text or a here-document, or hidden as `--handoff-f$X`). Quoted
+text given to `git` or `gh` does not count unless it holds `$(…)` or backticks, so
+`git commit -m "… rcmw run --handoff-fd 3 …"` and `gh pr comment --body '…'` pass. A command
+that only prints or searches text (`echo`, `cat`, `grep`, `ls`, as for `rcm setup`) is outside the
+net, and so is a here-document body read as text (`cat <<'EOF' > note.md`).
+
+A command under the net passes only as **one plain `rcmw` command** on its own, and then gets the
+judgement above:
+
+- one line of printable ASCII, with none of ``; | $ ` ( ) { } \ * ? [ ] # ! ^``, so a single
+  command: no `&&`, `||`, pipe, background `&`, `cd`, `pushd`, wrapper (`nohup`, `env`, `sudo`,
+  `time`, `tmux` …), `NAME=value` in front, command substitution, glob or backslash;
+- the command is `rcmw` (by name or path) or a `cargo run` that picks `rcmw` with `--bin rcmw`,
+  `--bin=rcmw`, `-p rcmw` or `--package rcmw`; a `cargo run` that names no binary is not read;
+- `rcmw run --handoff-fd <n> [-- <rcm worker words>]` exactly as `rcmw` takes it (not
+  `--handoff-fd=<n>`), and fd `<n>` is filled by exactly one `<n><file>` (`<file>` for fd 0). A
+  second redirection of the same fd is refused rather than guessed: bash uses the last one and
+  zsh's MULTIOS joins them. Output redirections (`>log`, `>>log`, `2>&1`, `&>log`) are fine;
+- `rcmw supervise … -- <command>` follows the same rule for the command it runs, which must not
+  be a wrapper or `NAME=value`.
+
+Anything else gets `cannot judge — …` and is refused, even with a test handoff, for example a
+copy of the binary under another name (`/tmp/w run --handoff-fd 3 …`), `tmux new -d "rcmw run …"`,
+`cd -P /other && rcmw run …`, `cp prod.json h.json && rcmw run …`, or `3<good.json 3<prod.json`.
+When the command would be refused on its own too (a production handoff or config), that reason
+follows. Run the plain `rcmw` command as its own Bash call, for example
+`rcmw run --handoff-fd 3 3<handoff.json`, or start the worker with
+`rcm worker --config <test worker.toml>`.
+
+The hook stops mistakes. It does not see a deliberate way around it: a renamed binary called from
+a script file, a command that hides both names (a variable in the command's place and a variable
+that builds `--handoff-fd`), or an alias or function from a shell profile. This is the same line
+as the `rcm` rules. It does not resolve symlinks either: a renamed copy is out of reach anyway,
+and a renamed `run` still shows `--handoff-fd`, so it falls outside the plain shape and is
+refused.
+
+A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is a refusal
+too; for any other command the hook warns and lets it run. For every command the hook splits the
+text as the shell does: a `\`-newline joins two lines, a backslash escapes the next character,
+`\'` inside `$'…'` does not end it, and a single `&` starts a new command, also right after a
+quoted redirection target, so `true & rcm worker --config <production>` and
+`echo >'f'& rcm worker --config <production>` are refused.
 
 ## Keeping clients on the server's version
 
