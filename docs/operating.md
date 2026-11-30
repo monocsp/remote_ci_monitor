@@ -1385,10 +1385,12 @@ The default stays `implementation = "python"`; nothing switches by itself.
    row is a `warn` that says `rust · the rcmw the server hands out (not checked here)`, and
    `rcm worker --check` is the way to see that binary.
 5. Restart the service: `launchctl kickstart -k gui/<uid>/<label>` or
-   `systemctl --user restart <unit>`. If you put the variables above into the service file, a
-   restart does not read the changed file: on launchd run `launchctl bootout gui/<uid>/<label>`
-   and `launchctl bootstrap gui/<uid> <file>`, on systemd `systemctl --user daemon-reload` and
-   then the restart.
+   `systemctl --user restart <unit>`. If you put the variables above into the service file, edit
+   the installed copy, `~/Library/LaunchAgents/<label>.plist` on macOS or
+   `~/.config/systemd/user/<unit>` on Linux, not the file setup wrote under `<config dir>/service`.
+   A restart does not read the changed file: on launchd run `launchctl bootout gui/<uid>/<label>`
+   and `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist`, on systemd
+   `systemctl --user daemon-reload` and then the restart.
 6. `rcm machines --machine <name>` now shows `impl     rust`, and `GET /api/machines` carries
    `"worker_impl": "rust"` for that machine to a request with a token. A Python worker shows `—`
    and has no key: it does not send one, and the server does not fill one in. The value lives in
@@ -1406,8 +1408,10 @@ The default stays `implementation = "python"`; nothing switches by itself.
 3. Then restart the service. `launchctl kickstart -k` and `systemctl --user restart` restart the
    process but `kickstart -k` does not read the service file again, and systemd keeps the unit it
    loaded, so after you edit the service file's environment use `launchctl bootout
-   gui/<uid>/<label>` then `launchctl bootstrap gui/<uid> <file>` on launchd, or
-   `systemctl --user daemon-reload` then `systemctl --user restart <unit>` on systemd.
+   gui/<uid>/<label>` then `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist`
+   on launchd, or `systemctl --user daemon-reload` then `systemctl --user restart <unit>` on
+   systemd. The file to edit is the installed copy, `~/Library/LaunchAgents/<label>.plist` or
+   `~/.config/systemd/user/<unit>`, not the file setup wrote under `<config dir>/service`.
 
 `rcm worker --check` shows `worker impl` as `python`, or as
 `python (RCM_WORKER_IMPLEMENTATION)` when that variable chose it. Both workers use the same
