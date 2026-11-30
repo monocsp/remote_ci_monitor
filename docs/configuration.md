@@ -1533,7 +1533,8 @@ makes `rcm worker` read and check `worker.toml` as always and then hand the work
 `rcmw` binary in the same process. `rust_binary` (or `RCM_WORKER_RUST_BINARY`, which wins over the
 file) is its absolute path (`~/` is fine; a relative path is a config error (exit 2), since the
 service and the shell that runs `--check` may start in different folders); `PATH` is not
-searched. The default is `implementation = "python"`. The binary
+searched. A `~` whose home directory cannot be found (`~name` of no such user, or no `HOME`)
+is a config error (exit 2) too. The default is `implementation = "python"`. The binary
 must exist, be executable, be built for this machine and print the same version as
 `rcm --version`; otherwise `rcm worker` stops with exit 2 and says which, and never falls back to
 the Python worker. `rcm worker --check` runs the same check and shows it as a `rust binary` row

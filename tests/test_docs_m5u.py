@@ -208,6 +208,23 @@ def test_rw24_p6_g1_g4_the_switch_steps_say_the_served_row_and_the_absolute_path
     assert "cannot be read" in body
 
 
+def test_triage1_3_the_config_page_says_a_home_that_cannot_be_found_is_a_config_error():
+    # triage-1 3 — 펼칠 수 없는 `~` 도 상대 경로와 같은 설정 오류(종료 2)다
+    from remote_ci_monitor.config import ConfigError, check_rust_binary
+
+    try:
+        check_rust_binary("~rcm-no-such-user-docs/rcmw")
+    except ConfigError as e:
+        assert "home directory cannot be found" in str(e)
+    else:
+        raise AssertionError("a ~ of no such user was accepted")
+    words = (
+        "A `~` whose home directory cannot be found (`~name` of no such user, or no `HOME`)"
+        " is a config error (exit 2)"
+    )
+    assert words in flat(CONFIGURATION)
+
+
 def test_the_changelog_names_what_a_user_sees():
     unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     body = flat(unreleased)

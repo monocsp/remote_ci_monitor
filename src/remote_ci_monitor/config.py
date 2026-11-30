@@ -1813,7 +1813,18 @@ _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 def check_rust_binary(value: str) -> None:
     """`rust_binary`(파일이나 env)는 비었거나 절대 경로다(`~` 는 홈을 푼 뒤). 상대 경로는 부른
     폴더마다 다른 파일이라 `--check` 와 서비스가 다른 바이너리를 볼 수 있다 — `ConfigError`
-    (M5u P6 G4). doctor 도 서비스 env 의 값에 같은 판정을 쓴다."""
+    (M5u P6 G4). doctor 도 서비스 env 의 값에 같은 판정을 쓴다.
+
+    집 폴더를 정할 수 없는 `~`(없는 사용자의 `~이름`, HOME 이 없고 pwd 도 모름)는
+    `Path.expanduser()` 가 `RuntimeError` 를 올린다 — 트레이스백이 아니라 같은 설정 오류의
+    한 줄이다(triage-1 3)."""
+    try:
+        Path(value).expanduser()
+    except RuntimeError:  # mutcheck: m5u-rust-binary-home-unknown
+        raise ConfigError(
+            f'worker rust_binary "{value}" starts with ~ but that home directory cannot be found'
+            " — write the absolute path"
+        ) from None
     # mutcheck: m5u-relative-rust-binary
     if value and not Path(value).expanduser().is_absolute():
         raise ConfigError(f'worker rust_binary must be an absolute path, not "{value}"')
