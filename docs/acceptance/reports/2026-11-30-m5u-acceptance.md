@@ -5,8 +5,9 @@
   `scripts/acceptance/m5u_live.sh` 와 `scripts/acceptance/m5tb_live.sh` 다. 전체 실행은 그 앞 커밋
   `ee64216fae501b399adc2e7a2c6f23f354ced383` 에서 돌았다(아래 「판정 표」). 이 브랜치의 `src/` 와 `rust/` 는
   `dev` 의 `8e2ce6123bc134912e75630f6d6874d845b2f984` 와 같다. M5u 의 PR1(#298), PR2(#297), PR3(#302),
-  PR4(#311), PR5(#314), PR6(#316), PR7(#315)이 모두 머지된 판이다. 이 PR 은 하네스와 이 보고서만 더하고
-  `src/` 를 바꾸지 않는다.
+  PR4(#311), PR5(#314), PR6(#316), PR7(#315)이 모두 머지된 판이다. 이 PR 은 하네스와 이 보고서를 더하고
+  `docs/operating.md` 의 Local Network 문단과 그 잠금 시험을 이 실기의 측정으로 바꾼다(F3). `src/` 는
+  바꾸지 않는다.
 - 명세: `docs/m5u-workplan.md` 의 §5 PR8 행, §7.1 의 RW29 · RW30 · RL29 행이다. 문장과 종료 코드가 명세와
   다른 곳은 §13 의 PR1~PR7 표대로 구현을 기준으로 본다.
 - 다시 돌리는 법: 워크트리에서 `bash scripts/acceptance/m5u_live.sh` 를 돌린다. 22분쯤 걸린다. 대부분은
@@ -148,15 +149,23 @@ target 은 macOS arm64 하나다. Linux 와 x86_64 는 Q8 (d) 대로 「미검�
 
 | target | 빌드 | RW1 | RW2 | RW8 | RW10 |
 |---|---|---|---|---|---|
-| `aarch64-apple-darwin` (macOS arm64) | rcm-ci #4534 · #4538, 이 실기의 BUILD | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538, 이 실기의 M5TB-IMPL · SERVED |
+| `aarch64-apple-darwin` (macOS arm64) | rcm-ci #4538 · #4539 의 `rcmw build` 줄(아래), 이 실기의 BUILD | #4538 · #4539 의 pytest 단계 통과(ALL GREEN), 이름별 줄 없음 | #4538 · #4539 의 pytest 단계 통과(ALL GREEN), 이름별 줄 없음 | #4538 · #4539 의 pytest 단계 통과(ALL GREEN), 이름별 줄 없음 | #4538 · #4539 의 pytest 단계 통과(ALL GREEN), 이름별 줄 없음, 이 실기의 M5TB-IMPL · SERVED |
 | `x86_64-apple-darwin` (macOS Intel) | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
 | `x86_64-unknown-linux-gnu` | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
 | `aarch64-unknown-linux-gnu` | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
 
-macOS arm64 칸의 잡은 메인 세션이 준 rcm-ci 잡 번호다. #4534 는 PR6 을 머지한 뒤의 `dev`(`2dc5a6b`),
-#4538 은 PR7 의 마지막 head(`c3819aa`)에서 돌았다. 두 잡은 `RCM_REQUIRE_RUST=1` 로 전체 시험을 돌리므로
-아래 시험이 그 잡 안에서 돈다. 다만 잡 로그는 운영 data_dir 에 있어 이 실기를 돌린 리드가 열지 않았다.
-그래서 시험마다 찍힌 로그 줄은 이 표에 옮기지 못했다(—). 메인 세션이 로그에서 줄을 찾아 채울 자리다.
+macOS arm64 칸의 출처는 rcm-ci 잡 4538 · 4539 로그(메인 세션이 읽음)다. 잡 로그는 운영 data_dir 에
+있으므로 리드는 열지 않았다. 메인 세션이 읽기 전용 `rcm logs` 로 읽은 값을 받아 적었다. #4538 은 PR7 의
+마지막 head(`c3819aa`)에서 돌았고 ALL GREEN 이었으며 2527초 걸렸다. #4539 는 PR7 을 머지한 뒤의
+`dev`(`8e2ce61`)에서 돌았다. 두 잡은 `RCM_REQUIRE_RUST=1` 로 전체 시험을 돌리므로 아래 시험이 그 잡
+안에서 돈다. pytest 단계는 `-q` 출력이라 시험 이름별 줄이 로그에 없다. 그래서 RW1 · RW2 · RW8 · RW10 칸에는
+그 시험들을 포함한 pytest 단계가 통과했다는 것만 적었다. 앞 라운드가 받은 #4534 는 로그를 읽지 않았으므로
+칸에서 뺐다.
+
+| 잡 | 로그의 Rust 빌드 줄 |
+|---|---|
+| #4538 | `rcmw build: release 0.0s, test-knobs 2.3s, test 14.6s, release binary 1284384 bytes, cargo tests 324 passed` |
+| #4539 | `rcmw build: release 0.1s, test-knobs 3.3s, test 19.7s, … cargo tests 324 passed` |
 
 | 행 | 그 잡 안에서 도는 시험 |
 |---|---|
@@ -166,9 +175,39 @@ macOS arm64 칸의 잡은 메인 세션이 준 rcm-ci 잡 번호다. #4534 는 P
 | RW8 | `tests/test_rust_runner_m5u.py::test_rw8_the_exit_rules_codes_signals_and_clocks_are_pythons`, cargo `rw8_*`(runner.rs) |
 | RW10 | `tests/test_worker_golden_m5u.py` 의 `test_rw10_*`, `tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden`, `tests/test_rust_worker_m5u.py::test_rw10_rw11_the_worker_client_speaks_pythons_wire` |
 
-예산은 이렇다. 명세가 적은 `rcm-ci` 예산은 전체 16분 안팎(960초)이고 시험 하나는 20초다. 메인 세션이 준
-#4538 의 걸린 시간은 2527초(42분 7초)로 예산의 두 배를 넘는다(F5). 그 가운데 cargo 빌드와 cargo 시험이
-차지한 몫은 잡 로그에 있어 재지 못했다(—). 이 Mac 에서 리드가 잰 값은 아래와 같다.
+예산은 이렇다. 명세가 적은 `rcm-ci` 예산은 전체 16분 안팎(960초)이고 시험 하나는 20초다. 이 예산은
+지금 잡과 맞지 않는다. #4538 은 2527초(42분 7초) 걸렸다(F5). 운영 `rcm-ci` 의 시한은 오너가 2026-11-30 에
+5400초로 올렸다. 아래 숫자의 출처도 rcm-ci 잡 4538 · 4539 로그(메인 세션이 읽음)다. 단계의 걸린 시간은 다음
+단계가 시작한 시각까지로 셈했다.
+
+| 단계 시작 | #4538 | #4539 |
+|---|---|---|
+| venv | 22:01:37 | — |
+| pytest | 22:01:41 | 22:44:35 |
+| node | 22:14:24 | 22:57:29 |
+| mutcheck | 22:14:25 | 22:57:30 |
+| wheel | 22:43:17 | 23:27:51 |
+| smoke | 22:43:18 | — |
+| secrets | 22:43:23 | — |
+| pytest 단계(pytest → node) | 약 12분 43초 | 약 12분 54초 |
+| mutcheck 단계(mutcheck → wheel) | 약 28분 52초 | 약 30분 21초 |
+| 잡 전체 | 2527초 | — |
+
+mutcheck 는 변이 1329개를 한 번에 5개씩 돌린다. 아래는 변이마다 로그에 적힌 시간의 합이다. 5개가 함께 돌므로
+이 합은 단계의 걸린 시간과 같은 값이 아니다.
+
+| 변이 | 개수 | #4538 시간 합 | #4539 시간 합 |
+|---|---|---|---|
+| 전체 | 1329 | 2694초 | 2741초 |
+| `rs-*`(Rust) | 239 | 776초(약 29%) | 785초 |
+| `m5u-*` | 145 | 146초 | — |
+| 나머지 | 945 | 1772초 | — |
+
+#4538 의 42분 가운데 대부분은 mutcheck 전체(약 29분)다. Rust 의 몫은 cargo 빌드와 cargo 시험(#4538 에서
+16.9초, #4539 에서 23.1초로 약 20초)과 Rust 변이가 변이 시간 합에서 차지하는 약 29% 다. 이 숫자를 예산과 견준
+평가는 이 보고서에 적지 않는다.
+
+이 Mac 에서 리드가 잰 값은 아래와 같다.
 
 | 무엇 | 값 |
 |---|---|
@@ -185,7 +224,8 @@ macOS arm64 칸의 잡은 메인 세션이 준 rcm-ci 잡 번호다. #4534 는 P
 
 ## 발견
 
-이 PR 은 `src/` 를 바꾸지 않으므로 아래 발견은 고치지 않고 적기만 했다. 심각도는 `isolated-verifier` 의
+이 PR 은 `src/` 를 바꾸지 않으므로 아래 발견은 고치지 않고 적기만 했다. F3 의 문서만 이 PR 이 고쳤다.
+어디서 고칠지는 끝의 「찾은 것 · 후속」 표에 있다. 심각도는 `isolated-verifier` 의
 정의를 따른 리드의 판단이고 격리 검증이 다시 매길 수 있다.
 
 - **F1** (MED) 서명을 뗀 `rcmw` 는 실행하자마자 커널이 SIGKILL 로 끝낸다(AppleSystemPolicy 거부). 앞단은
@@ -212,16 +252,18 @@ macOS arm64 칸의 잡은 메인 세션이 준 rcm-ci 잡 번호다. #4534 는 P
   그래서 다른 머신의 서버를 쓰는 워커는 전환한 뒤 `rcmw` 를 허용해야 등록할 것으로 보인다. 허용한 뒤 등록하는
   것은 사람 손이 필요해 보지 못했다. 그동안 워커 로그에는 5초마다
   `register: cannot reach <server>: No route to host (os error 65) — retrying in 5s` 가 남는다.
-  `docs/operating.md` 「Local Network permission」 은 「which entry macOS asks about or lists has not been measured
-  yet」 이라고 적고 있다. 이 문단과 명세 F45 의 「—」 는 이 측정으로 채울 수 있다. 허용 창의 이름과 설정
-  화면의 항목은 GUI 라 보지 못했다(RW29-a-allow SKIP). 재현은 `--only launchd` 의 RW29-a-probe 다.
+  `docs/operating.md` 「Local Network permission」 은 어느 항목인지 아직 재지 않았다고 적고 있었다. 이 PR 이
+  그 문단을 이 측정으로 바꾸었다. 명세 F45 의 「—」 칸은 얼린 명세라 메인 세션이 채운다. 허용 창의 이름과 설정
+  화면의 항목은 GUI 라 보지 못했다(RW29-a-allow SKIP). 문서도 그렇게 적는다. 재현은 `--only launchd` 의
+  RW29-a-probe 다.
 - **F4** (LOW, 가설) 워커의 `data_dir` 을 서버의 `data_dir` 과 같은 폴더로 준 실행(`live-21e9b325`, 하네스
   결함으로 생긴 설정)에서 Python 워커는 잡 둘을 끝냈다. 같은 폴더를 이어받은 `rcmw` 는 잡 #3 을
   `the worker could not reach the server for the snapshot` 으로 끝냈고 서버에는 `lost` 로 남았다. 서버도 같은
   폴더의 `jobs/<n>/` 에 스냅숏을 두므로 두 쪽의 잡 폴더가 겹친 것으로 보인다. 원인은 증명하지 않았다. 잘못된
   설정이지만 두 구현이 다르게 행동한 경우다. 하네스는 고쳐 두 폴더를 나누었다.
-- **F5** (MED, 운영) rcm-ci #4538 이 2527초 걸렸다. 명세가 적은 예산 16분 안팎을 크게 넘는다. cargo 몫은
-  위 「RW30 증거 표」 대로 재지 못했다.
+- **F5** (MED, 운영) rcm-ci #4538 이 2527초 걸렸다. 명세가 적은 예산 16분 안팎과 맞지 않는다. 운영 시한은
+  오너가 2026-11-30 에 5400초로 올렸다. 42분의 대부분은 mutcheck 전체(약 29분)다. Rust 의 몫은 cargo 빌드와
+  시험 약 20초, 그리고 변이 시간 합의 약 29% 인 Rust 변이다. 숫자는 위 「RW30 증거 표」 에 있다.
 
 관찰 하나를 더 적는다. 한가한 워커는 SIGTERM 을 받은 뒤 진행 중인 claim long-poll(서버의
 `worker_claim_wait_seconds`, 기본 20초)이 끝나야 멈춘다. 두 구현 모두 17초쯤 걸렸으므로(리드의 따로 돌린
@@ -298,3 +340,15 @@ lsof -nP -iTCP:8811 -sTCP:LISTEN; lsof -nP -iTCP:8812 -sTCP:LISTEN # 출력 없�
 | launchd | `lw-probe-rust.log` | 게이트웨이로 간 `rcmw` 의 로그 | `b0a2883338632962cc36113fcdaed98111b7e3942fe36db3e0b6a5f72b91bcf4` |
 | launchd | `lw-syslog.txt` | AppleSystemPolicy · LocalNetwork · NECP 줄 22개 | `648784bc032c7472e6434f93d9cfa792a7bdfe944ec7f0de8b128359ad233a0d` |
 | launchd | `lw-clean.txt` | 라벨 · plist · LaunchAgents 확인 | `71de807735906f72f580a3f39ad82d43755093c27aa49360bb5058d1467bf939` |
+
+## 찾은 것 · 후속
+
+위 「발견」 의 다섯을 어디서 고칠지로 모았다. 심각도는 리드의 판단이고 격리 검증이 다시 매길 수 있다.
+
+| ID | 심각도 | 무엇 | 재현 | 어디서 고치나 |
+|---|---|---|---|---|
+| F1 | MED | 서명 없는 사본은 SIGKILL 로 끝나는데 앞단 · 점검 · doctor 가 다른 버전의 문제처럼 말한다 | 사본에 `codesign --remove-signature` 를 하고 `rust_binary` 로 준 뒤 `rcm worker --check --config <worker.toml>` | `src/` 문구의 후속 PR(`worker_launch.py:214` 의 버전 줄, `doctor.py:571` 의 고치는 법) |
+| F2 | LOW | 격리 속성 사본은 서비스 로그가 원인을 말하지 않고 재시작마다 10초를 기다린다 | 사본에 `xattr -w com.apple.quarantine "0081;<16진 시각>;Safari;"` 를 붙이고 F1 처럼 돌린다 | `src/` 문구의 후속 PR(같은 버전 줄) |
+| F3 | MED | 형태 A 로 바꾼 뒤 Local Network 권한은 `rcmw` 가 따로 받는다 | `bash scripts/acceptance/m5u_live.sh --only launchd` 의 RW29-a-probe · RW29-a-entry | 이번 라운드의 문서(`docs/operating.md` 「Local Network permission」 · 「Run as a service」, 커밋 `18da69cb7ca641ecc440f7f2a6a0032dc685384f`). 명세 F45 칸은 메인 세션 |
+| F4 | LOW, 가설 | 워커와 서버의 data_dir 이 같을 때 Python 과 `rcmw` 가 다르게 끝난다 | 서버 data_dir 과 워커 data_dir 을 같은 폴더로 둔 launchd 판(`live-21e9b325`) | 원인 증명부터 하는 후속 |
+| F5 | MED, 운영 | rcm-ci #4538 이 2527초로 명세의 예산 16분 안팎과 맞지 않는다 | rcm-ci 잡 4538 · 4539 로그 | 숫자는 「RW30 증거 표」. 운영 시한은 오너가 5400초로 올렸다(2026-11-30). 명세의 예산 문구는 메인 세션 |
