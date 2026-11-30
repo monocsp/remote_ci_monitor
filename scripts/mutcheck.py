@@ -15287,6 +15287,18 @@ MUTANTS = (
             "tests/test_worker_binaries_m5u.py::test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code",
         ),
     ),
+    Mutant(
+        # `github-release` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 Release 가 나간다
+        # (결정 391 · RW33 · PLAN 「fail-open 금지」)
+        name="m5u-release-ignores-rcmw-smoke",
+        path=".github/workflows/release.yml",
+        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke\n",
+        new="    needs: smoke\n",
+        tests=(
+            "tests/test_ci_release_workflow.py::"
+            "test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke",
+        ),
+    ),
 )
 
 
@@ -15404,8 +15416,9 @@ def syntax_problem(path: str, text: str) -> str | None:
 
 
 def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
-    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u)
-    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", "pyproject.toml"):
+    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u).
+    # `.github` — 릴리스 워크플로 변이(M5u PR6 `m5u-release-ignores-rcmw-smoke`)
+    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", ".github", "pyproject.toml"):
         src = ROOT / name
         if src.is_dir():
             shutil.copytree(src, tmp / name, ignore=_copy_ignore)

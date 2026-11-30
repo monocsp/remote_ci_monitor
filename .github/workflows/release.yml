@@ -6,6 +6,10 @@
 # (GITHUB_TOKEN 이 만든 태그는 `on: push: tags` 를 깨우지 않는다 — 결정 82). 손으로 민 태그도 그대로 돈다(재실행 경로).
 # 태그 이름은 잡 수준 env `TAG` 하나로 정한다(`inputs.tag || github.ref_name`) — 불려 왔을 때 github.ref_name 은
 # 호출한 쪽의 브랜치(main)라 쓰면 안 되고, checkout 도 기본 ref 가 아니라 그 태그를 받아야 한다.
+# Rust 워커 바이너리(M5u 결정 391 · 오너 Q3 (i)): rcmw-build 가 macOS arm64 에서 rust/rust-toolchain.toml 의
+# 버전으로 빌드하고, rcmw-smoke 가 그 같은 파일로 tests/test_rust_smoke_m5u.py 를 돈 뒤에만 github-release 가
+# 그 파일을 자산과 SHA256SUMS 로 올린다. github-release · pypi 는 rcmw-smoke 를 기다린다 — 스모크가 빨가면
+# Release 도 wheel 도 나가지 않는다(fail-open 금지). 두 잡이 그 파일의 sha256 을 각각 찍는다.
 name: Release
 
 on:
@@ -101,9 +105,64 @@ jobs:
       - name: 설치 스모크 (새 venv · README 절차 · 루프백)
         run: scripts/smoke_install.sh dist/*.whl
 
+  rcmw-build:
+    name: rcmw-build
+    runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Rust 툴체인 (rust/rust-toolchain.toml 의 버전)
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+      - name: rcmw 빌드 (--locked · 빌드 머신 경로를 지운다)
+        working-directory: rust
+        run: |
+          uname -m
+          # 패닉 메시지에 박히는 소스 경로(/Users/runner/…)를 지운다 — 스모크가 그 바이트를 본다
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/rcm --remap-path-prefix=$HOME=~"
+          cargo build --release --locked
+          mkdir -p ../rcmw-out/aarch64-apple-darwin
+          cp target/release/rcmw ../rcmw-out/aarch64-apple-darwin/rcmw
+          ../rcmw-out/aarch64-apple-darwin/rcmw --version
+          shasum -a 256 ../rcmw-out/aarch64-apple-darwin/rcmw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rcmw
+          path: rcmw-out/
+          if-no-files-found: error
+
+  rcmw-smoke:
+    name: rcmw-smoke
+    needs: rcmw-build
+    runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: rcmw
+          path: rcmw-out
+      - name: 스모크 (같은 파일 — --version · supervise · 등록 · 잡 · 골든 · 경로)
+        run: |
+          chmod +x rcmw-out/aarch64-apple-darwin/rcmw
+          shasum -a 256 rcmw-out/aarch64-apple-darwin/rcmw
+          python -m pip install -q -e . pytest
+          RCMW_SMOKE_BINARY="$PWD/rcmw-out/aarch64-apple-darwin/rcmw" python -m pytest tests/test_rust_smoke_m5u.py -p no:cacheprovider
+
   github-release:
     name: github-release
-    needs: smoke
+    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,6 +176,16 @@ jobs:
         with:
           name: dist
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: rcmw
+          path: rcmw-out
+      - name: rcmw 자산과 SHA256SUMS (스모크한 그 파일)
+        run: |
+          cd rcmw-out
+          # 줄의 이름은 운영자가 worker_binaries_dir/<버전>/ 아래에 두는 자리 그대로다
+          sha256sum aarch64-apple-darwin/rcmw | tee SHA256SUMS
+          cp aarch64-apple-darwin/rcmw rcmw-aarch64-apple-darwin
       - name: CHANGELOG 의 해당 절을 릴리스 노트로
         run: |
           python - "$TAG" <<'PY' > notes.md
@@ -133,14 +202,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/SHA256SUMS --clobber
           else
-            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md
+            gh release create "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/SHA256SUMS --title "$TAG" --notes-file notes.md
           fi
 
   pypi:
     name: pypi
-    needs: smoke
+    needs: [smoke, rcmw-smoke]
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi

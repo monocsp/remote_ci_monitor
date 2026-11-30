@@ -355,3 +355,75 @@ def test_contributing_releasing_says_the_tag_is_automatic():
     assert has(sec, r"git push origin :refs/tags/v"), "delete the tag before pushing it again"
     assert has(sec, r"git tag (-f )?v[\d.]+ <main-sha> && git push origin v"), "the hand tag"
     assert has(sec, r"alone[^\n]*\n?[^\n]*no-op"), "`git push origin vX` alone starts nothing"
+
+
+# ── release.yml — 배포하는 rcmw 는 스모크한 그 파일이다 (M5u PR6 · RW33 · 결정 391) ────────
+
+RCMW_JOBS = ("rcmw-build", "rcmw-smoke")
+#: `rcmw-build` 가 올리고 `rcmw-smoke` · `github-release` 가 내려받는 산출물 이름
+RCMW_ARTIFACT = "rcmw"
+
+
+def _artifact_names(block: str, action: str) -> set[str]:
+    return set(
+        re.findall(rf"uses: actions/{action}@v4\n(?:\s{{8,}}[^\n]*\n)*?\s+name:\s*(\S+)", block)
+    )
+
+
+def test_rw33_rcmw_jobs_take_the_tag_like_every_job():
+    text = read(RELEASE)
+    for job in RCMW_JOBS:
+        block = job_block(text, job)
+        head = block.split("steps:", 1)[0]
+        assert has(head, r"^\s*TAG:\s*\$\{\{\s*inputs\.tag \|\| github\.ref_name\s*\}\}"), job
+        assert has(block, r"^\s*ref:\s*refs/tags/\$\{\{\s*env\.TAG\s*\}\}"), f"{job}: checkout ref"
+        assert has(head, r"^\s*runs-on:\s*macos-latest\s*$"), (
+            f"{job}: the published target is macOS"
+        )
+
+
+def test_rw33_rcmw_build_uses_the_pinned_toolchain_locked_and_remapped():
+    build = job_block(read(RELEASE), "rcmw-build")
+    # 툴체인은 rust/rust-toolchain.toml — rust/ 안에서 rustup 이 그 파일을 읽는다
+    assert has(build, r"^\s*working-directory:\s*rust\s*$"), "cargo runs in rust/"
+    assert "rustup" in build and "rustup default" not in build
+    assert has(build, r"cargo build --release --locked\b")
+    # 빌드 머신 경로(패닉 메시지의 소스 경로)를 지운다 — 스모크가 같은 플래그로 그 바이트를 본다
+    from test_rust_smoke_m5u import REMAP
+
+    want = [r.format(workspace="$GITHUB_WORKSPACE", home="$HOME") for r in REMAP]
+    for flag in want:
+        assert f"--remap-path-prefix={flag}" in build, flag
+    assert "uname -m" in build  # 그 러너의 arch 가 로그에 남는다(§3.6)
+    assert has(build, r"shasum -a 256 [^\n]*aarch64-apple-darwin/rcmw")
+    assert _artifact_names(build, "upload-artifact") == {RCMW_ARTIFACT}
+
+
+def test_rw33_rcmw_smoke_runs_the_smoke_tests_on_the_built_file():
+    smoke = job_block(read(RELEASE), "rcmw-smoke")
+    assert needs_of(smoke.split("steps:", 1)[0]) == {"rcmw-build"}
+    assert _artifact_names(smoke, "download-artifact") == {RCMW_ARTIFACT}
+    assert has(
+        smoke,
+        r"RCMW_SMOKE_BINARY=[^\n]*aarch64-apple-darwin/rcmw[^\n]*tests/test_rust_smoke_m5u\.py",
+    )
+    assert has(smoke, r"shasum -a 256 [^\n]*aarch64-apple-darwin/rcmw")  # 같은 파일의 sha256
+    assert "cargo build" not in smoke, "the smoke must not build its own binary"
+
+
+def test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke():
+    # 스모크가 빨가면 Release 도 wheel 도 나가지 않는다(PLAN 「fail-open 금지」)
+    text = read(RELEASE)
+    for job in ("github-release", "pypi"):
+        needs = needs_of(job_block(text, job).split("steps:", 1)[0])
+        assert {"smoke", "rcmw-smoke"} <= needs, (job, needs)
+
+
+def test_rw33_github_release_uploads_the_smoked_file_with_sha256sums():
+    gh = job_block(read(RELEASE), "github-release")
+    assert _artifact_names(gh, "download-artifact") == {"dist", RCMW_ARTIFACT}
+    # SHA256SUMS 의 줄은 운영자가 worker_binaries_dir/<버전>/ 에 그대로 두는 꼴이다
+    assert has(gh, r"sha256sum aarch64-apple-darwin/rcmw[^\n]*SHA256SUMS")
+    for line in re.findall(r"^\s*gh release (?:upload|create) [^\n]*$", gh, re.M):
+        assert "rcmw-aarch64-apple-darwin" in line and "SHA256SUMS" in line, line
+        assert "dist/" in line, line
