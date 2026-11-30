@@ -15500,6 +15500,130 @@ MUTANTS = (
             "test_rw24_p3r1_l2_check_runs_rcmw_version_once_for_both_rows",
         ),
     ),
+    Mutant(
+        # PR7 P3 2라운드 원칙 — rcmw 를 부를 수 있는 명령이 단순한 글이 아니어도 판정한다
+        name="m5u-guard-rcmw-not-simple",
+        path="tools/guard_production.py",
+        old="        unsure = _rcmw_unsure(command)  # mutcheck: m5u-guard-rcmw-not-simple\n",
+        new="        unsure = None\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_the_hook_refuses_rcmw_text_it_cannot_read_as_bash_does",
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_5_a_command_substitution_is_refused",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 1 — `²` · `٣` 같은 ASCII 밖의 숫자를 fd 로 읽는다(`²` 는 훅을 터뜨린다)
+        name="m5u-guard-unicode-digit-fd",
+        path="tools/guard_production.py",
+        old=(
+            "        digits = prefix.isascii() and prefix.isdigit()"
+            "  # mutcheck: m5u-guard-unicode-digit-fd\n"
+        ),
+        new="        digits = prefix.isdigit()\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::test_rw24_p3r2_1_only_ascii_digits_name_a_fd",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 2 — 조각 나누기가 줄 잇기와 따옴표 밖의 역슬래시를 모른다
+        name="m5u-guard-split-ignores-backslashes",
+        path="tools/guard_production.py",
+        old='        if char == "\\\\":  # mutcheck: m5u-guard-split-ignores-backslashes\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_2_the_split_reads_backslashes_as_bash_does",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 3 — 조각 나누기가 `$'…'` 를 평범한 작은따옴표로 읽는다
+        name="m5u-guard-split-misses-ansi-quote",
+        path="tools/guard_production.py",
+        old=(
+            '        if command.startswith("$\'", index):'
+            "  # mutcheck: m5u-guard-split-misses-ansi-quote\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_3_the_split_reads_ansi_c_quotes_as_bash_does",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 4 — 한 개짜리 `&` 가 명령을 나누지 않는다
+        name="m5u-guard-split-misses-ampersand",
+        path="tools/guard_production.py",
+        old=(
+            "        # 한 개짜리 `&` 는 바탕 실행이라 명령을 나눈다"
+            "  # mutcheck: m5u-guard-split-misses-ampersand\n"
+            '        amp = char == "&" and prev not in ("<", ">") and not command.startswith'
+            '(("&&", "&>"), index)\n'
+        ),
+        new="        amp = False\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_4_a_single_ampersand_does_not_hide_rcm_worker",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 — 대소문자를 가리지 않는 디스크에서 `RCMW` 를 rcmw 로 읽지 않는다
+        name="m5u-guard-rcmw-case",
+        path="tools/guard_production.py",
+        old="    if FOLD_CASE and head.lower() == RCMW:  # mutcheck: m5u-guard-rcmw-case\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_rcmw_in_capitals_is_rcmw_on_a_case_folding_disk",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 6 — 대상을 고르지 않은 `cargo run -- run …` 을 모두 rcmw 로 읽는다
+        name="m5u-guard-cargo-run-any-project",
+        path="tools/guard_production.py",
+        old="    if not named and not handoff:  # mutcheck: m5u-guard-cargo-run-any-project\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_6_cargo_run_names_rcmw_only_with_a_handoff_fd",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 6 — 넘기기가 FIFO 여도 연다(쓰는 쪽이 올 때까지 훅이 멈춘다)
+        name="m5u-guard-opens-a-fifo",
+        path="tools/guard_production.py",
+        old=(
+            "        if not stat.S_ISREG(source.stat().st_mode):"
+            "  # mutcheck: m5u-guard-opens-a-fifo\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::test_rw24_p3r2_6_a_fifo_handoff_is_not_opened",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 6 — NUL 이 든 넘기기 경로의 ValueError 가 훅을 터뜨린다
+        name="m5u-guard-nul-path-crashes",
+        path="tools/guard_production.py",
+        old="    except (OSError, ValueError):  # mutcheck: m5u-guard-nul-path-crashes\n",
+        new="    except OSError:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_6_a_nul_in_the_handoff_path_is_unreadable",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 2라운드 — rcm · rcmw 를 판정하다 훅이 터지면 경고하고 허용한다
+        name="m5u-guard-crash-allows-rcm",
+        path="tools/guard_production.py",
+        old="            if not _about_rcm(payload):  # mutcheck: m5u-guard-crash-allows-rcm\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r2_a_crash_while_judging_rcm_or_rcmw_is_a_deny",
+        ),
+    ),
 )
 
 
