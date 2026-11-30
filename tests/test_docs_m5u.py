@@ -145,6 +145,55 @@ def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
     )
 
 
+def test_rw25_p6_g3_going_back_drains_first_and_rereads_a_changed_service_file():
+    # P6 G3 — 되돌리기도 전환 1단계처럼 잡이 없을 때까지 기다린다. 바이너리가 죽어 돌아가는 경우는
+    # 드레인할 워커가 없다. 서비스 파일의 env 를 바꿨으면 재시작만으로는 다시 읽지 않는다
+    body = flat(section(OPERATING, "Going back to the Python worker"))
+    assert "Wait until the worker runs no job (`rcm top`)" in body
+    assert "reports its running jobs as `lost`" in body
+    assert "there is nothing to drain" in body
+    for words in ("launchctl bootout gui/<uid>/<label>", "launchctl bootstrap gui/<uid>"):
+        assert words in body, words
+    assert "systemctl --user daemon-reload" in body
+    assert "`kickstart -k`" in body and "does not read the service file again" in body
+
+
+def test_rw24_p6_g3_switching_rereads_a_changed_service_file_too():
+    body = flat(section(OPERATING, "Switching a worker to Rust"))
+    assert "launchctl bootout gui/<uid>/<label>" in body
+    assert "systemctl --user daemon-reload" in body
+
+
+def test_rw25_p6_g3_the_fallback_sentence_names_the_one_404_that_runs_python():
+    import inspect
+
+    body = flat(section(OPERATING, "Going back to the Python worker"))
+    line = "no rcmw <version> for <target> on the server — running the Python worker"
+    assert f"`rcm: {line}`" in body
+    # 문서의 줄은 시작이 찍는 그 꼴이다
+    assert '"no rcmw {e.version} for {e.target} on the server — running the Python worker"' in (
+        inspect.getsource(worker_launch.run_rust)
+    )
+    assert "`404 no_worker_binary`" in body
+    assert "no automatic fallback" in body
+
+
+def test_rw24_p6_g1_g4_the_switch_steps_say_the_served_row_and_the_absolute_path():
+    from remote_ci_monitor.config import ConfigError, check_rust_binary
+
+    body = flat(section(OPERATING, "Switching a worker to Rust"))
+    assert doctor.SERVED_NOT_CHECKED in body
+    try:
+        check_rust_binary("bin/rcmw")
+    except ConfigError as e:
+        assert str(e) == 'worker rust_binary must be an absolute path, not "bin/rcmw"'
+    else:
+        raise AssertionError("a relative rust_binary was accepted")
+    assert "a relative path is a config error (exit 2)" in body
+    assert "a relative path is a config error (exit 2)" in flat(CONFIGURATION)
+    assert "cannot be read" in body
+
+
 def test_the_changelog_names_what_a_user_sees():
     unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     body = flat(unreleased)
