@@ -65,9 +65,9 @@ Rust 워커 `rcmw`(M5u, 형태 A)도 이름으로 알아본다. `rcmw run --hand
 정하므로, 운영 설치가 있으면 그 fd 를 채우는 리다이렉션(명령 앞 · `--` 뒤 포함)이 훅이 읽는
 파일(`3<파일`)이고 그 `data_dir` 이 운영 밖일 때만 지나간다. 파이프 · here-string · 앞 조각의
 `exec 3<…` · `3<&4` · `$` 가 든 대상은 판정하지 못하니 꼬리가 시험 설정이어도 막는다.
-`cargo run --bin rcmw -- …`(`-p rcmw`, 대상을 고르지 않았으면 `--` 뒤에 `--handoff-fd` 가 있는
-`cargo run`)도 같은 판정이다. `rcmw supervise … -- <명령>` 은 감싸기라 안의 명령을 판정한다. 이
-조각 판정은 아래 rcmw 그물 뒤에 있다 — 그물에 든 글은 평범한 꼴일 때만 이 판정이 답이다.
+`cargo run --bin rcmw -- …`(`--bin=rcmw` · `-p rcmw` · `--package rcmw`)도 같은 판정이다.
+`rcmw supervise … -- <명령>` 은 감싸기라 안의 명령을 판정한다. 이 조각 판정은 아래 rcmw 그물
+뒤에 있다 — 그물에 든 글은 평범한 꼴일 때만 이 판정이 답이다.
 `rcmw` 는 DB 를 열지 않는다. 명령 앞의 리다이렉션(`2>/dev/null rcm …`)은 명령을 가리지 않는다.
 
 rcmw 판정은 `rcm setup` 과 같은 허용 목록이다(M5u PR7 P3 3라운드, 결정 2026-11-30). 운영 설치가
@@ -1296,31 +1296,13 @@ _CARGO_TARGET_FLAGS = ("--bin", "--package", "--example", "-p")
 
 def _cargo_rcmw(argv: list[str]) -> list[str] | None:
     """`cargo [+도구] [플래그] run|r … -- <인자>` 가 `rcmw` 를 실행하면 `["rcmw", *인자]`.
-    `--bin rcmw` · `-p rcmw` · `--package rcmw` 이거나 대상을 고르지 않으면(작업 공간의 바이너리는
-    `rcmw` 하나다) rcmw 로 본다. `--example` 이나 다른 이름을 고르면 None(P3 1라운드 M2).
+    대상을 `--bin rcmw` · `--bin=rcmw` · `-p rcmw` · `--package rcmw` 로 골랐을 때만 rcmw 다
+    (P3 1라운드 M2). 다른 이름 · `--example` 이 하나라도 있거나 대상을 고르지 않으면 None 이다.
 
-    대상을 고르지 않은 `cargo run` 은 `--` 뒤에 `--handoff-fd` 로 시작하는 낱말이 있을 때만 rcmw
-    다 — 같은 세션에서 `run` 하위 명령이 있는 다른 Rust 프로젝트를 돌릴 수 있고, rcmw 의 `run` 은
-    `--handoff-fd` 없이는 시작하지 않는다(`handoff::parse_args`, P3 2라운드 LOW). 어느 폴더에서
-    도는지(이 레포의 `rust/` 작업 공간인지)는 보지 않는다 — cargo 가 위로 올라가며 찾는
-    `Cargo.toml` 과 `--manifest-path` 를 글만으로 확실히 읽을 수 없다."""
-    split = _cargo_run_words(argv)
-    if split is None:
-        return None
-    named, inner = split
-    if any(flag == "--example" for flag, _ in named):
-        return None
-    if named and all(value != RCMW for _, value in named):
-        return None
-    handoff = any(word.startswith("--handoff-fd") for word in inner)
-    if not named and not handoff:  # mutcheck: m5u-guard-cargo-run-any-project
-        return None
-    return [RCMW, *inner]
-
-
-def _cargo_run_words(argv: list[str]) -> tuple[list[tuple[str, str]], list[str]] | None:
-    """`cargo [+도구] [플래그] run|r [플래그] [-- <인자>]` 를 (대상을 고르는 플래그와 그 값,
-    `--` 뒤의 인자)로 나눈다. `cargo run` 이 아니면 None."""
+    대상을 고르지 않은 `cargo run` 은 cargo 가 위로 올라가며 찾는 `Cargo.toml` 과
+    `--manifest-path` 에 기대므로 글만으로 rcmw 인지 확실히 읽을 수 없다. 2라운드에는 `--` 뒤에
+    `--handoff-fd` 가 있으면 rcmw 로 읽었지만, 3라운드부터는 그 낱말이 rcmw 그물(`_rcmw_net`)에
+    들고 평범한 꼴(`_rcmw_plain`)이 아니라 막힌다."""
     words = argv[1:]
     index = 0
     while index < len(words) and words[index].startswith(("+", "-")):
@@ -1339,7 +1321,10 @@ def _cargo_run_words(argv: list[str]) -> tuple[list[tuple[str, str]], list[str]]
             else:
                 continue
             break
-    return named, rest[cut + 1 :]
+    # 대상은 rcmw 로만  # mutcheck: m5u-guard-cargo-run-any-project
+    if not named or any(flag == "--example" or value != RCMW for flag, value in named):
+        return None
+    return [RCMW, *rest[cut + 1 :]]
 
 
 def _handoff_data_dir(source: Path, cwd: Path) -> Path | None:
@@ -1720,14 +1705,10 @@ def _plain_cargo(argv: list[str]) -> list[str] | str:
     """평범한 `cargo run` 이 rcmw 를 고르면 rcmw 의 인자(`--` 뒤), 아니면 까닭. 대상은 `--bin
     rcmw` · `--bin=rcmw` · `-p rcmw` · `--package rcmw` 로만 고른다 — 대상을 고르지 않은
     `cargo run` 은 cargo 가 찾는 작업 공간에 기대므로 받지 않는다."""
-    split = _cargo_run_words(argv)
-    if split is None:
-        return "`cargo` other than `cargo run`"
-    named, inner = split
-    # 대상은 rcmw 로만  # mutcheck: m5u-guard-rcmw-plain-cargo-any-target
-    if not named or any(flag == "--example" or value != RCMW for flag, value in named):
-        return "a `cargo run` that does not pick `rcmw` with `--bin rcmw` or `-p rcmw`"
-    return inner
+    inner = _cargo_rcmw(argv)
+    if inner is None:
+        return "a `cargo` command other than a `cargo run` that picks `--bin rcmw` or `-p rcmw`"
+    return inner[1:]
 
 
 def _plain_rcmw_argv(argv: list[str]) -> tuple[str | None, int | None]:
