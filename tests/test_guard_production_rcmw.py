@@ -118,6 +118,145 @@ def test_rw24_a_handoff_the_hook_cannot_read_is_refused(tmp_path):
         assert "rcmw" in reason, (command, reason)
 
 
+# ── P3 1라운드 H1 · M1 · M2: 판정하지 못하면 막는다(fail-closed) ───────────────
+#
+# rcmw 는 꼬리를 읽지 않는다(`handoff::parse_args`) — 워커가 여는 data_dir 은 fd 의 문서가 정한다.
+# 셸이 그 fd 를 채우는 것은 같은 fd 의 마지막 리다이렉트이고, 그것은 명령 앞 · `--` 뒤에도 쓸 수
+# 있다. 훅이 그 문서를 읽어 시험 쪽이라고 확인하지 못하면 꼬리가 시험 설정이어도 막는다.
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "exec 3<{prod}; rcmw run --handoff-fd 3 -- worker --config {test}",
+        "rcmw run --handoff-fd 3 -- worker --config {test}",
+        'rcmw run --handoff-fd 3 3<<<\'{{"data_dir":"{data}"}}\' -- worker --config {test}',
+        "cat {prod} | rcmw run --handoff-fd 0 -- worker --config {test}",
+        "rcmw run --handoff-fd 3 3<>{prod} -- worker --config {test}",
+        "rcmw run --handoff-fd 3 3<&4 4<{good} -- worker --config {test}",
+        "rcmw run --handoff-fd 3 3< <(cat {prod}) -- worker --config {test}",
+        "rcmw run --handoff-fd 3 '3<{good}' -- worker --config {test}",
+        "rcmw run --handoff-fd 3 3<$H -- worker --config {test}",
+        "rcmw run --handoff-fd 3 -- worker --config {test} # 3<{good}",
+        "{{h}}<{good} rcmw run --handoff-fd 0 -- worker --config {test}",
+    ],
+)
+def test_rw24_p3r1_h1_a_handoff_the_hook_cannot_read_is_refused_even_with_a_test_tail(
+    tmp_path, monkeypatch, shape
+):
+    # H1 — 꼬리가 시험 설정이라는 것만으로 지나가지 않는다
+    monkeypatch.setenv("H", str(tmp_path / "good.json"))
+    prod = handoff(tmp_path, DATA, "prod.json")
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    test = worker_config(tmp_path)
+    command = shape.format(prod=prod, good=good, test=test, data=DATA)
+    reason = denied(command)
+    assert "`rcmw run`" in reason and "cannot" in reason, (command, reason)
+
+
+def test_rw24_p3r1_h1_the_last_redirection_of_the_fd_is_the_one_the_shell_uses(tmp_path):
+    # H1 — `3<시험 3<운영` 이면 셸은 운영을 쓴다. 거꾸로면 시험이다
+    prod = handoff(tmp_path, DATA, "prod.json")
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    test = worker_config(tmp_path)
+    for command in (
+        f"rcmw run --handoff-fd 3 3<{good} 3<{prod}",
+        f"rcmw run --handoff-fd 3 3<{good} 3< {prod} -- worker --config {test}",
+        f"rcmw run --handoff-fd 0 <{good} 0<{prod}",
+    ):
+        reason = denied(command)
+        assert str(prod) in reason and str(DATA) in reason, (command, reason)
+    assert bash(f"rcmw run --handoff-fd 3 3<{prod} 3<{good}") is None
+
+
+def test_rw24_p3r1_h1_a_redirection_after_the_double_dash_is_read(tmp_path):
+    # H1 — `--` 뒤에 쓴 리다이렉트도 셸이 건다
+    prod = handoff(tmp_path, DATA, "prod.json")
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    test = worker_config(tmp_path)
+    for command in (
+        f"rcmw run --handoff-fd 3 -- worker --config {test} 3<{prod}",
+        f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test} 3<{prod}",
+    ):
+        reason = denied(command)
+        assert str(prod) in reason, (command, reason)
+    # 꼬리 뒤의 리다이렉트는 `rcm worker` 의 인자가 아니다 — 시험 문서면 지나간다
+    assert bash(f"rcmw run --handoff-fd 3 -- worker --config {test} 3<{good}") is None
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "3<{prod} rcmw run --handoff-fd 3",
+        "3< {prod} rcmw run --handoff-fd 3 -- worker --config {test}",
+        "<{prod} rcmw run --handoff-fd 0",
+        "FOO=1 3<{prod} " + RCMW_ABS + " run --handoff-fd 3",
+        "nohup 3<{prod} rcmw run --handoff-fd 3",
+        "3<{prod} rcmw supervise --parent 1 --grace 5 -- rcmw run --handoff-fd 3",
+    ],
+)
+def test_rw24_p3r1_m1_a_redirection_before_the_command_does_not_hide_rcmw(tmp_path, shape):
+    # M1 — 명령 앞의 리다이렉트가 `rcmw` 를 argv[0] 에서 밀어내지 않는다
+    prod = handoff(tmp_path, DATA, "prod.json")
+    test = worker_config(tmp_path)
+    command = shape.format(prod=prod, test=test)
+    reason = denied(command)
+    assert str(prod) in reason and "rcmw" in reason, (command, reason)
+
+
+def test_rw24_p3r1_m1_a_redirection_before_rcm_worker_does_not_hide_it():
+    # M1 — 같은 까닭으로 `rcm worker` 도 숨지 않는다
+    want = denied(f"rcm worker --config {PROD_WORKER}")
+    assert denied(f"2>/dev/null rcm worker --config {PROD_WORKER}") == want
+
+
+def test_rw24_p3r1_m1_a_test_handoff_before_the_command_passes(tmp_path):
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    assert bash(f"3<{good} rcmw run --handoff-fd 3") is None
+    assert bash(f"<{good} rcmw run --handoff-fd 0 2>&1") is None
+    assert bash(f"rcmw run --handoff-fd 3 3<{good} >{good}.log 2>&1 &") is None
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [
+        "cargo run --bin rcmw -- run --handoff-fd 3 {redirect}",
+        "cargo run --release --locked --bin=rcmw -- run --handoff-fd 3 {redirect}",
+        "cargo run -p rcmw -- run --handoff-fd 3 {redirect}",
+        "cargo +stable run --manifest-path rust/Cargo.toml --package rcmw -- run "
+        "--handoff-fd 3 {redirect}",
+        "cargo -q run -- run --handoff-fd 3 {redirect}",  # 작업 공간의 바이너리는 rcmw 하나다
+        "cargo r --bin rcmw -- run --handoff-fd 3 {redirect}",
+        "./target/release/rcmw run --handoff-fd 3 {redirect}",
+        "rust/target/debug/rcmw run --handoff-fd 3 {redirect}",
+    ],
+)
+def test_rw24_p3r1_m2_rcmw_through_cargo_run_gets_the_same_judgement(tmp_path, launch):
+    # M2 — `cargo run …-- run …` 은 `rcmw run …` 이다
+    prod = handoff(tmp_path, DATA, "prod.json")
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    reason = denied(launch.format(redirect=f"3<{prod}"))
+    assert str(prod) in reason and str(DATA) in reason, reason
+    denied(launch.format(redirect=f"-- worker --config {PROD_WORKER}"))
+    denied(launch.format(redirect=""))
+    assert bash(launch.format(redirect=f"3<{good}")) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo build --release --locked --bin rcmw",
+        "cargo test --locked -- run",
+        "cargo run --bin rcmw -- --version",
+        "cargo run --example demo -- run --handoff-fd 3",
+        "cargo run --bin other -- run --handoff-fd 3",
+        "cargo clippy --locked -- -D warnings",
+    ],
+)
+def test_rw24_p3r1_m2_other_cargo_commands_pass(command):
+    assert bash(command) is None, command
+
+
 # ── 지나가는 것 ──────────────────────────────────────────────────────────────
 
 
@@ -126,7 +265,6 @@ def test_rw24_a_test_handoff_and_a_test_config_pass(tmp_path):
     test = worker_config(tmp_path)
     assert bash(f"rcmw run --handoff-fd 3 3<{h}") is None
     assert bash(f"rcmw run --handoff-fd 3 3<{h} -- worker --config {test}") is None
-    assert bash(f"rcmw run --handoff-fd 3 -- worker --config {test}") is None
 
 
 @pytest.mark.parametrize(
