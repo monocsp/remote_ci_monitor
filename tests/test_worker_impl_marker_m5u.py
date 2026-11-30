@@ -1,0 +1,521 @@
+"""서버와 진단이 말하는 워커 구현(M5u PR7 · 결정 374 · Q9 (a) · RW35 · RW24 · RW25).
+
+서버 쪽(RW35): Rust 워커만 등록 본문 최상위에 `"worker_impl": "rust"` 를 싣는다(PR4). 서버는
+`_register_session` 의 두 갈래(같은 세션의 재등록 · 새 세션)에서 그 값을 읽어 호스트 사실과 따로
+메모리에 둔다. `"rust"` · `"python"` 만 받고 그 밖은 없음이다. 토큰 있는 머신 문서에는
+`worker_impl` 로, `rcm machines --machine` 에는 `impl` 줄의 「rust」나 「—」로 보인다. 키를 안
+보내는 Python 워커를 서버가 python 으로 지어내지 않는다. `_check_pairing` 이 거절한 등록은 표식을
+바꾸지 않는다.
+
+진단 쪽(RW24 · RW25): `rcm worker --check` 와 `rcm doctor --role worker` 가 `worker impl` 행으로
+지금 고른 구현과 바이너리(경로 · 버전 · target · sha256)를 한 줄로 말하고, 바이너리를 못 쓰면
+고치는 법을 말한다. 바이너리의 `--version` 은 가짜로 바꾼다 — cargo 가 필요 없다.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import hashlib
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from remote_ci_monitor import __version__, cli, doctor, follow, worker_launch
+from remote_ci_monitor.capabilities import HOST_FACT_KEYS
+from remote_ci_monitor.remote_worker import HOST_KEYS
+from test_doctor_cli import plist, preset, run_json, spec_doc
+from test_server_m5n import MACHINE_KEYS
+from test_worker_api import WorkerServer
+from test_worker_launch_m5u import check_rows, fake_binary, write_toml
+
+ROW = "worker impl"
+UNSET_FIX = (
+    'set rust_binary (or RCM_WORKER_RUST_BINARY) to the rcmw path, or use implementation = "python"'
+)
+QUARANTINE = "com.apple.quarantine"
+
+
+@pytest.fixture
+def srv(tmp_path):
+    s = WorkerServer(tmp_path)
+    yield s
+    s.close()
+
+
+def machine(srv: WorkerServer, worker: str, *, token: str | None = "alice") -> dict[str, Any]:
+    status, doc = srv.req("GET", "/api/machines", token=token)
+    assert status == 200, doc
+    return {m["id"]: m for m in doc["machines"]}[worker]
+
+
+# ── RW35 서버가 아는 구현 ─────────────────────────────────────────────────────
+
+
+def test_rw35_a_rust_worker_shows_rust_and_a_python_worker_has_no_key(srv):
+    # Rust 워커(build-02)와 Python 워커(build-03)가 같은 서버에 붙는다
+    srv.registered("build-02", worker_impl="rust")
+    srv.registered("build-03")
+    assert machine(srv, "build-02").get("worker_impl") == "rust"
+    # 키를 안 보낸 Python 워커는 키가 없다 — 서버가 python 으로 지어내지 않는다
+    assert "worker_impl" not in machine(srv, "build-03")
+
+
+def test_rw35_b_every_registration_replaces_the_marker(srv):
+    # 같은 이름으로 Rust 프로세스 뒤에 Python 프로세스가 등록하고 다시 Rust 가 등록한다
+    srv.registered("build-02", worker_impl="rust")
+    srv.new_process("build-02")
+    srv.registered("build-02")
+    assert "worker_impl" not in machine(srv, "build-02"), "앞 프로세스의 값을 물려받았다"
+    srv.new_process("build-02")
+    srv.registered("build-02", worker_impl="rust")
+    assert machine(srv, "build-02").get("worker_impl") == "rust"
+    # 같은 세션의 재등록(레인의 `not_registered`)도 그 등록의 값으로 바꾼다
+    srv.registered("build-02", worker_impl="python")
+    assert machine(srv, "build-02").get("worker_impl") == "python"
+    srv.registered("build-02")
+    assert "worker_impl" not in machine(srv, "build-02")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["RUST", "Rust", "rust ", "go", "", 1, 0, True, None, ["rust"], {"rust": 1}, "r" * 65],
+    ids=lambda v: repr(v)[:20],
+)
+def test_rw35_c_a_value_outside_rust_and_python_is_no_marker(srv, value):
+    # 틀린 값(다른 문자열 · 숫자 · 64자 넘음 · 다른 타입)은 없음이다. 등록 자체는 된다
+    srv.registered("build-02", worker_impl="rust")
+    srv.new_process("build-02")
+    srv.registered("build-02", worker_impl=value)
+    assert "worker_impl" not in machine(srv, "build-02"), value
+
+
+def test_rw35_c_python_is_kept_as_python(srv):
+    srv.registered("build-02", worker_impl="python")
+    assert machine(srv, "build-02").get("worker_impl") == "python"
+
+
+def test_rw35_d_a_registration_refused_by_pairing_leaves_no_marker(tmp_path):
+    # 짝지은 토큰 — 증명 없는 등록(403)과 묶인 풀이 아닌 등록(409)은 `_check_pairing` 에서 거절된다
+    from test_pairing_pool import PoolServer
+
+    pp = PoolServer(tmp_path)
+    try:
+        w = pp.pair_worker()
+        name = w["name"]
+        pp.proof_registered(w)  # Python 워커 — 키 없음
+        assert "worker_impl" not in machine(pp, name)
+        status, doc = pp.register(name, pool="default", worker_impl="rust")
+        assert (status, doc.get("code")) == (403, "pair_proof_required"), doc
+        assert "worker_impl" not in machine(pp, name), "거절된 등록이 표식을 남겼다"
+        pp.new_process(name)
+        proof = pp.proof(w, pp.session(name))
+        status, doc = pp.register(name, pool="x", worker_impl="rust", pair_proof=proof)
+        assert (status, doc.get("code")) == (409, "pool_mismatch"), doc
+        assert "worker_impl" not in machine(pp, name), "거절된 등록이 표식을 남겼다"
+        # 대조: 받아들인 등록의 표식은 그 뒤에 거절된 등록이 지우지도 않는다
+        pp.proof_registered(w, worker_impl="rust")
+        assert machine(pp, name).get("worker_impl") == "rust"
+        pp.new_process(name)
+        status, doc = pp.register(name, pool="default")
+        assert status == 403, doc
+        assert machine(pp, name).get("worker_impl") == "rust"
+    finally:
+        pp.close()
+
+
+def test_rw35_e_the_token_less_machine_document_keeps_its_key_set(srv):
+    # 토큰 없는 머신 문서의 키 집합(`MACHINE_KEYS`)과 호스트 사실 아홉 키는 그대로다
+    srv.registered("build-02", worker_impl="rust")
+    anonymous = machine(srv, "build-02", token=None)
+    assert set(anonymous) == MACHINE_KEYS, set(anonymous) ^ MACHINE_KEYS
+    assert "worker_impl" not in anonymous
+    assert HOST_KEYS == HOST_FACT_KEYS and len(HOST_FACT_KEYS) == 9
+    assert "worker_impl" not in HOST_FACT_KEYS
+    assert "worker_impl" not in (machine(srv, "build-02").get("host") or {})
+
+
+def test_rw35_f_an_older_server_drops_the_key_and_still_registers(srv, monkeypatch):
+    # 옛 서버(키를 모름) — 등록의 모르는 최상위 키는 버린다. 이 서버가 그 키를 읽지 않던 때와 같게
+    # 읽기를 빼도 등록은 200 이고 문서에는 키가 없다
+    monkeypatch.setattr(srv.app, "remember_worker_impl", lambda worker, raw: None, raising=False)
+    body = srv.registered("build-02", worker_impl="rust", some_future_key={"x": 1})
+    assert body.get("worker_session_id") or body, body
+    assert "worker_impl" not in machine(srv, "build-02")
+
+
+def test_rw35_g_rcm_machines_shows_rust_or_a_dash(srv, tmp_path, monkeypatch, capsys):
+    # e2e: 진짜 서버 → `rcm machines --machine <id>`(텍스트 · --json)
+    srv.registered("build-02", worker_impl="rust")
+    srv.registered("build-03")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    for var in ("XDG_CONFIG_HOME", "RCM_CONFIG", "RCM_LABEL", follow.ENV_MODE):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("RCM_SERVER", f"http://127.0.0.1:{srv.port}")
+    monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
+
+    def run(*argv: str) -> str:
+        code = cli.main(["machines", *argv])
+        cap = capsys.readouterr()
+        assert code == 0, cap.err
+        return cap.out
+
+    doc = json.loads(run("--machine", "build-02", "--json"))
+    assert doc.get("worker_impl") == "rust"
+    assert "worker_impl" not in json.loads(run("--machine", "build-03", "--json"))
+    lines = run("--machine", "build-02").splitlines()
+    assert "impl     rust" in lines, lines
+    assert lines.index("impl     rust") == 2, lines  # 머리 · host 다음
+    assert "impl     —" in run("--machine", "build-03").splitlines()
+
+
+def test_rw35_g_machine_detail_cleans_what_the_server_sent():
+    # 서버가 보낸 문자열은 rust · python 만 그대로 보인다 — 다른 값(제어 문자 포함)은 —
+    base = {"id": "w", "kind": "remote", "pool": "p"}
+    for value, shown in [("rust", "rust"), ("python", "python"), ("\x1b[2Jx", "—"), (7, "—")]:
+        lines = cli._machine_detail({**base, "worker_impl": value})
+        assert f"impl     {shown}" in lines, (value, lines)
+    assert "impl     —" in cli._machine_detail(base)
+
+
+# ── RW24 · RW25 `rcm worker --check` 의 구현 행 ────────────────────────────────
+
+
+@pytest.fixture
+def check_server(monkeypatch, tmp_path):
+    """진짜 `/worker/*` 서버와 그 워커 토큰(test_worker_launch_m5u 의 같은 이름 픽스처와 같다)."""
+    from test_cli_worker import TOKEN_ENV, WORKER, make_server
+
+    for name in (*follow.BOOT_ENV, "RCM_SERVER", "RCM_CLIENT_VERSION", follow.ENV_MODE):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("RCM_WORKER_IMPLEMENTATION", "RCM_WORKER_RUST_BINARY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    home = tmp_path / "home"
+    (home / ".local" / "share").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    s = make_server(tmp_path / "srv")
+    monkeypatch.setenv(TOKEN_ENV, s.tokens[WORKER])
+    s.secret = s.tokens[WORKER]
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def version_ok(monkeypatch):
+    monkeypatch.setattr(worker_launch, "binary_version", lambda path: __version__)
+
+
+def target() -> str:
+    """이 머신의 Rust target 이름(배포 target 과 같은 꼴)."""
+    arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}[
+        platform.machine().lower()
+    ]
+    return f"{arch}-apple-darwin" if sys.platform == "darwin" else f"{arch}-unknown-linux-gnu"
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check(capsys, cfg: Path) -> tuple[int, str, dict[str, tuple[str, str]]]:
+    code = cli.main(["worker", "--config", str(cfg), "--check"])
+    out = capsys.readouterr().out
+    return code, out, check_rows(out)
+
+
+def names(out: str) -> list[str]:
+    return list(check_rows(out))
+
+
+def rust_toml(tmp_path: Path, srv, binary: Path | None) -> Path:
+    line = f'rust_binary = "{binary}"\n' if binary else ""
+    url = f"http://127.0.0.1:{srv.port}"
+    body = f'implementation = "rust"\n{line}server = "{url}"\npool = "linux"\n'
+    return write_toml(tmp_path, body)
+
+
+def test_rw24_rw25_check_names_the_python_implementation(tmp_path, check_server, capsys):
+    url = f"http://127.0.0.1:{check_server.port}"
+    code, out, rows = check(capsys, write_toml(tmp_path, f'server = "{url}"\npool = "linux"\n'))
+    assert rows.get(ROW) == ("ok", "python"), out
+    assert code == 0, out
+    assert check_server.secret not in out
+
+
+def test_rw24_rw25_check_says_which_variable_chose_the_implementation(
+    tmp_path, check_server, capsys, monkeypatch
+):
+    # 되돌리기(RW25): env 가 파일을 이긴다 — 행이 그 변수를 말해야 파일만 고친 사람이 안다
+    monkeypatch.setenv("RCM_WORKER_IMPLEMENTATION", "python")
+    url = f"http://127.0.0.1:{check_server.port}"
+    cfg = write_toml(tmp_path, f'implementation = "rust"\nserver = "{url}"\npool = "linux"\n')
+    code, out, rows = check(capsys, cfg)
+    assert rows.get(ROW) == ("ok", "python (RCM_WORKER_IMPLEMENTATION)"), out
+    assert code == 0, out
+
+
+def test_rw24_check_shows_rust_with_path_version_target_and_sha256(
+    tmp_path, check_server, capsys, version_ok
+):
+    binary = fake_binary(tmp_path)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    want = f"rust · {binary} · v{__version__} · {target()} · sha256 {sha(binary)}"
+    assert rows.get(ROW) == ("ok", want), out
+    assert rows.get("rust binary") == ("ok", f"{binary} · v{__version__}"), out
+    assert code == 0, out
+    assert check_server.secret not in out
+
+
+def test_rw24_the_existing_check_rows_keep_their_names_and_order(
+    tmp_path, check_server, capsys, version_ok
+):
+    # 구현 행 하나가 `data dir` 행 다음에 더해질 뿐이다(Rust 면 PR4 의 `rust binary` 행이 python
+    # 행 다음에 있다). 다른 행의 이름과 차례는 Python 설정 · Rust 설정 어느 쪽이든 같다
+    url = f"http://127.0.0.1:{check_server.port}"
+    _, py_out, _ = check(capsys, write_toml(tmp_path, f'server = "{url}"\npool = "linux"\n'))
+    _, rs_out, _ = check(capsys, rust_toml(tmp_path, check_server, fake_binary(tmp_path)))
+    py, rs = names(py_out), names(rs_out)
+    assert py[0] == "python" and py.count(ROW) == 1, py_out
+    assert py[py.index(ROW) - 1] == "data dir", py_out
+    assert rs[:2] == ["python", "rust binary"], rs_out
+    assert rs[rs.index(ROW) - 1] == "data dir", rs_out
+    assert [n for n in py if n != ROW] == [n for n in rs if n not in (ROW, "rust binary")]
+
+
+def _setxattr(path: Path, name: str, value: bytes) -> None:
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    fn = libc.setxattr
+    fn.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+        ctypes.c_int,
+    ]
+    fn.restype = ctypes.c_int
+    if fn(os.fsencode(path), name.encode(), value, len(value), 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "setxattr")
+
+
+def quarantined_binary(tmp_path: Path) -> Path:
+    binary = fake_binary(tmp_path)
+    _setxattr(binary, QUARANTINE, b"0081;00000000;Safari;")
+    return binary
+
+
+@pytest.mark.parametrize(
+    "problem, fix",
+    [
+        ("unset", UNSET_FIX),
+        ("missing", "put rcmw at {binary} or point rust_binary at it"),
+        ("not_executable", "chmod +x {binary}"),
+        ("wrong_arch", "use an rcmw built for {target}"),
+        ("wrong_version", f"use the rcmw of v{__version__}"),
+    ],
+)
+def test_rw24_check_says_how_to_fix_a_binary_the_start_would_refuse(
+    tmp_path, check_server, capsys, monkeypatch, problem, fix
+):
+    # 바이너리 없음 · 실행 권한 없음 · 아키텍처 불일치 · 다른 판 — `rust binary` 행이 시작의 한
+    # 줄(FAIL)이고 구현 행이 고치는 법이다. FAIL 은 여전히 `rust binary` 하나다(PR4 의 계약)
+    other = "x86_64" if platform.machine() in ("arm64", "aarch64") else "arm64"
+    reported = "0.0.1" if problem == "wrong_version" else __version__
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: reported)
+    binary = {
+        "unset": lambda: None,
+        "missing": lambda: tmp_path / "nope" / "rcmw",
+        "not_executable": lambda: fake_binary(tmp_path, mode=0o644),
+        "wrong_arch": lambda: fake_binary(tmp_path, arch=other),
+        "wrong_version": lambda: fake_binary(tmp_path),
+    }[problem]()
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn", out
+    assert detail.startswith("rust · "), out
+    assert fix.format(binary=binary, target=target()) in detail, out
+    assert [n for n, (m, _) in rows.items() if m == "FAIL"] == ["rust binary"], out
+    assert code == 1, out
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
+def test_rw24_check_names_the_quarantine_attribute_and_how_to_clear_it(
+    tmp_path, check_server, capsys, version_ok
+):
+    # 브라우저로 받은 바이너리(격리 속성) — `--version` 이 돌아도 구현 행이 warn 과 지우는 법이다
+    binary = quarantined_binary(tmp_path)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn", out
+    assert f"xattr -d {QUARANTINE} {binary}" in detail, out
+    assert f"sha256 {sha(binary)}" in detail, out
+    assert code == 0, out  # warn 은 종료 코드를 바꾸지 않는다
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
+def test_rw24_a_quarantined_binary_that_will_not_run_is_explained_by_the_attribute(
+    tmp_path, check_server, capsys, monkeypatch
+):
+    # 격리 속성 때문에 `--version` 이 돌지 않으면 시작은 「reports version (none)」 — 고치는 법은
+    # 다른 판을 받으라는 말이 아니라 격리 속성을 지우라는 말이다
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: None)
+    binary = quarantined_binary(tmp_path)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    assert rows["rust binary"][0] == "FAIL", out
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn" and f"xattr -d {QUARANTINE} {binary}" in detail, out
+    assert "use the rcmw of" not in detail, out
+    assert code == 1, out
+
+
+def test_rw24_the_quarantine_reader_sees_only_that_attribute(tmp_path):
+    binary = fake_binary(tmp_path)
+    assert doctor.quarantined(binary) is False
+    if sys.platform == "darwin":
+        _setxattr(binary, "com.example.other", b"x")
+        assert doctor.quarantined(binary) is False
+        _setxattr(binary, QUARANTINE, b"0081;00000000;Safari;")
+        assert doctor.quarantined(binary) is True
+    assert doctor.quarantined(tmp_path / "nope") is False
+
+
+# ── RW24 · RW25 `rcm doctor --role worker` 의 구현 행 ──────────────────────────
+
+
+@pytest.fixture
+def doctor_env(tmp_path, monkeypatch):
+    """test_doctor_cli 의 `env` · `srv` · `svcbin` 과 같은 준비(그 파일의 픽스처를 그대로 쓴다)."""
+    from fake_rcm_http import FakeRcm
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    for var in (
+        "XDG_CONFIG_HOME",
+        "RCM_CONFIG",
+        "RCM_SERVER",
+        "RCM_TOKEN",
+        "JAVA_HOME",
+        "XDG_RUNTIME_DIR",
+        "RCM_WORKER_IMPLEMENTATION",
+        "RCM_WORKER_RUST_BINARY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("USER", "tester")
+    monkeypatch.setenv("LOGNAME", "tester")
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("RCM_WORKER_TOKEN", "rcm-td-worker-token")
+    monkeypatch.setattr(doctor, "is_tty", lambda: False)
+    svcbin = home / "svcbin"
+    svcbin.mkdir()
+    s = FakeRcm()
+    s.route("GET", "/api/health", {"ok": True, "version": __version__})
+    s.route("GET", "/api/whoami", {"name": "mbp", "admin": False, "kind": "worker"})
+    s.route("GET", "/worker/spec", spec_doc(preset("build", requires=())))
+    s.svcbin = svcbin
+    yield s
+    s.close()
+
+
+def run_doctor(capsys, tmp_path: Path, srv, body: str, svc_env=None) -> tuple[int, dict]:
+    cfg = write_toml(tmp_path, f'server = "{srv.url}"\npool = "mbp"\n{body}')
+    # 서비스 파일은 형태 A 그대로 — `rcm worker --config …`
+    sf = plist(tmp_path / "svc", f"{srv.svcbin}:/usr/bin:/bin", extra=svc_env)
+    return run_json(capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf))
+
+
+def requirement(doc: dict, name: str) -> dict | None:
+    return next((r for r in doc["rcm_requirements"] if r["name"] == name), None)
+
+
+def same_but_the_row(a: dict, b: dict) -> None:
+    """두 doctor 문서가 구현 행 말고는 같은 사실을 말한다 — 서비스 · 역할 · 설정 · 서버."""
+    for key in ("role", "measured_in", "service", "server", "presets", "summary", "pairing"):
+        assert a[key] == b[key], key
+    strip = [{k: v for k, v in r.items()} for r in a["rcm_requirements"] if r["name"] != ROW]
+    other = [{k: v for k, v in r.items()} for r in b["rcm_requirements"] if r["name"] != ROW]
+    assert strip == other
+
+
+def test_rw24_doctor_reads_a_rust_service_as_before_and_adds_the_implementation_row(
+    tmp_path, doctor_env, capsys, version_ok
+):
+    # 서비스 파일은 `rcm worker` 그대로이고 설정만 `implementation = "rust"` — doctor 가 서비스를
+    # 찾고 인자를 풀며 역할 · 설정 · 서버 행이 Python 설정과 같다. 새 구현 행만 더해진다
+    py_code, py = run_doctor(capsys, tmp_path, doctor_env, "")
+    binary = fake_binary(tmp_path)
+    rs_code, rs = run_doctor(
+        capsys, tmp_path, doctor_env, f'implementation = "rust"\nrust_binary = "{binary}"\n'
+    )
+    assert (py_code, rs_code) == (0, 0), (py, rs)
+    assert rs["service"]["file"] is not None and rs["service"]["manager"] == "launchd", rs
+    same_but_the_row(py, rs)
+    assert requirement(py, ROW) == {
+        "name": ROW,
+        "state": "ok",
+        "detail": "python",
+        "needed_for": "rcm worker",
+        "install": "",
+    }
+    row = requirement(rs, ROW)
+    assert row is not None and row["state"] == "ok", rs
+    want = f"rust · {binary} · v{__version__} · {target()} · sha256 {sha(binary)}"
+    assert row["detail"] == want
+    assert "rcm-td-worker-token" not in json.dumps(rs)
+
+
+def test_rw24_doctor_fails_on_a_binary_rcm_worker_would_refuse(
+    tmp_path, doctor_env, capsys, version_ok
+):
+    binary = tmp_path / "nope" / "rcmw"
+    code, doc = run_doctor(
+        capsys, tmp_path, doctor_env, f'implementation = "rust"\nrust_binary = "{binary}"\n'
+    )
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert row["detail"] == f"rust_binary {binary} does not exist"  # 시작이 내는 그 줄
+    assert row["install"].startswith(f"put rcmw at {binary}"), row
+    assert any(p.startswith(f"{ROW}: ") for p in doc["problems"]), doc
+    assert code == 1, doc
+
+
+def test_rw24_doctor_names_a_config_the_rust_gate_refuses(tmp_path, doctor_env, capsys):
+    # 관문이 거절할 설정(여기서는 `https://`)은 구현 행 FAIL 과 `rcm worker` 가 낼 그 줄이다
+    cfg = write_toml(
+        tmp_path, 'server = "https://127.0.0.1:9"\npool = "mbp"\nimplementation = "rust"\n'
+    )
+    sf = plist(tmp_path / "svc", f"{doctor_env.svcbin}:/usr/bin:/bin")
+    code, doc = run_json(
+        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf), "--offline"
+    )
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert row["detail"] == (
+        'rcm worker refuses this config: server = "https://127.0.0.1:9" '
+        + worker_launch.REFUSED_TAIL
+    )
+    assert code == 1, doc
+
+
+def test_rw24_doctor_reads_the_implementation_from_the_service_environment(
+    tmp_path, doctor_env, capsys, version_ok
+):
+    # 서비스 파일의 환경 변수가 설정 파일을 이긴다 — 서비스가 그 env 로 돈다
+    binary = fake_binary(tmp_path)
+    svc_env = {"RCM_WORKER_IMPLEMENTATION": "rust", "RCM_WORKER_RUST_BINARY": str(binary)}
+    code, doc = run_doctor(capsys, tmp_path, doctor_env, "", svc_env=svc_env)
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "ok", doc
+    assert row["detail"].startswith(f"rust (RCM_WORKER_IMPLEMENTATION) · {binary} · v"), row
+    assert code == 0, doc
