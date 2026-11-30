@@ -84,9 +84,10 @@ of a key bumps that number and is listed here.
   `[server] worker_binaries_dir` holds `<version>/aarch64-apple-darwin/rcmw` and
   `<version>/SHA256SUMS`, the release assets as they are published; the server serves its own
   version's `rcmw` at `GET /worker/binary/<target>` to worker tokens, and answers
-  `404 no_worker_binary` when it has none. A Rust worker without `rust_binary` fetches it into
-  `$XDG_CACHE_HOME/rcm/workers/<sha256 prefix>/rcmw` (a `0700` folder of its own), checks the
-  size and the sha256, never follows a redirect, and runs it; after a server upgrade it drains,
+  `404 no_worker_binary` when it has none (or cannot read it). A Rust worker without
+  `rust_binary` fetches it into `$XDG_CACHE_HOME/rcm/workers/<sha256 prefix>/rcmw` (a `0700`
+  folder of its own, which keeps the three binaries used last), checks the size and the sha256,
+  never follows a redirect, and runs it; after a server upgrade it drains,
   follows the server's new client and fetches the new `rcmw` in the same process. When the
   server has no `rcmw` for its version, the worker says `no rcmw <version> for <target> on the
   server — running the Python worker` and runs the Python worker; every other problem with the
@@ -96,8 +97,8 @@ of a key bumps that number and is listed here.
   machines keep the Python worker. Tagged releases now build `rcmw`, run a smoke test on that
   exact file, and attach it with `SHA256SUMS`; a failed smoke test stops the whole release. See
   [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
-
   ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
+
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
   reads only its own pool's presets, so it never reports the others, and every one of them showed

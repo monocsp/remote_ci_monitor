@@ -1378,3 +1378,15 @@ def test_rw22_the_changelog_entry_ends_like_the_others():
     assert unreleased[:at].endswith("worker_binaries_dir).\n"), "the link follows the text"
     after = unreleased[at + len(link) :]
     assert after.startswith(("- **", "\n### ")), repr(after[:40])
+
+
+def test_rw22_docs_say_how_the_cache_is_kept_and_what_counts_as_no_binary():
+    # P6-1 G2 · G3 · G5 · G6 — 고친 동작을 문서가 말한다
+    flat = _flat(_doc_section())
+    assert "a file the server cannot open (check its mode and owner)" in flat
+    assert "it measures the file again at each start" in flat
+    assert "It keeps the three binaries it used last, the one it is about to run among them" in flat
+    assert follow.KEEP_VERSIONS == 3 and follow.LEFTOVER_SECONDS == 3600
+    assert "left behind once it is an hour old" in flat
+    unreleased = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## [Unreleased]", 1)[1]
+    assert "`404 no_worker_binary` when it has none (or cannot read it)" in _flat(unreleased)

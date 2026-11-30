@@ -1585,14 +1585,18 @@ A file downloaded with a browser carries the quarantine attribute; remove it wit
 `xattr -d com.apple.quarantine aarch64-apple-darwin/rcmw`.
 
 The server serves only its own version, at `GET /worker/binary/aarch64-apple-darwin`, to worker
-tokens; the answer carries the sha256 from `SHA256SUMS`. With no file, no `SHA256SUMS` line or no
-`worker_binaries_dir`, it answers `404` with the code `no_worker_binary`. Only macOS on Apple
+tokens; the answer carries the sha256 from `SHA256SUMS`. With no file, a file the server cannot
+open (check its mode and owner), no `SHA256SUMS` line or no `worker_binaries_dir`, it answers
+`404` with the code `no_worker_binary`. Only macOS on Apple
 silicon (`aarch64-apple-darwin`) is published; on any other machine `implementation = "rust"`
 needs `rust_binary`, and without it the worker stops with exit 2.
 
 The worker (the `rcm worker` that hands over to `rcmw`) keeps the file in
 `$XDG_CACHE_HOME/rcm/workers/<first 16 characters of the sha256>/rcmw` (`~/.cache` when
-`XDG_CACHE_HOME` is not set) and fetches it only when its sha256 is not already there. The trust
+`XDG_CACHE_HOME` is not set) and fetches it only when the file there does not have that sha256 (it
+measures the file again at each start). It keeps the three binaries it used last, the one it is
+about to run among them, and removes what a download killed midway left behind once it is an
+hour old. The trust
 model is the one of client following: the worker runs code its server hands out. The sha256 catches
 a broken transfer; it does not prove who built the file. The worker uses the folder only when it
 is its own and `0700`, refuses an answer over 64 MiB, a short download, a sha256 that does not
