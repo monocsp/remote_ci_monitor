@@ -3131,6 +3131,9 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
         f"{'' if m.get('alive', True) else ' · down'})"
     ]
     out.append(f"host     {_host_facts_text(m.get('host'))}")
+    # 서버가 아는 구현(M5u 결정 374) — 키를 안 보내는 Python 워커와 옛 서버는 —
+    impl = m.get("worker_impl")
+    out.append(f"impl     {impl if impl in ('rust', 'python') else DASH}")
     presets = m.get("presets") if isinstance(m.get("presets"), dict) else {}
     out.append("presets")
     rows = [["preset", "state", "code", "detail"]]
@@ -5334,6 +5337,32 @@ def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
 
 
+def _impl_row(
+    cfg: Any, binary: tuple[str, bool | None, str] | None = None
+) -> tuple[str, bool | None, str]:
+    """`worker impl` 행(M5u PR7) — 지금 고른 구현과 바이너리를 한 줄로. 관문을 지난 설정에서만
+    온다(`_worker_config`). 바이너리를 못 쓰면 FAIL 은 PR4 의 `rust binary` 행 하나이고 이 행은
+    고치는 법의 warn 이다. 격리 속성만 붙었으면 사실과 지우는 법의 warn — 종료 코드는 그대로다.
+    `binary` 는 그 `rust binary` 행이다 — 그 검사 결과를 함께 써서 `rcmw --version` 을 한 번만
+    부른다(P3 1라운드 L2). 그 행이 찾은 바이너리(`BinaryRow.path`)가 이 행이 말하는 파일이다 —
+    서버가 내준 `rcmw` 는 설정에 경로가 없고 캐시에 있다(P6 G1)."""
+    from remote_ci_monitor import doctor
+
+    checked = None
+    found = None
+    if binary is not None and binary[0] == worker_launch.CHECK_ROW:
+        checked = (binary[1] is True, binary[2])  # mutcheck: m5u-check-runs-rcmw-twice
+        found = getattr(binary, "path", None)  # mutcheck: m5u-check-impl-reads-the-config-path
+    got = doctor.worker_impl(cfg, os.environ, checked=checked, found=found)
+    if not got.usable:
+        return (doctor.IMPL_ROW, None, f"{got.implementation} · {got.fix}")
+    if got.quarantine:  # mutcheck: m5u-check-ignores-quarantine
+        return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
+    if got.unsure:  # 모르는 사실은 ok 가 아니다(P6 G5)  # mutcheck: m5u-check-unsure-is-ok
+        return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
+    return (doctor.IMPL_ROW, True, got.facts)
+
+
 def _worker_check(
     cfg: Any,
     client: Any,
@@ -5371,6 +5400,7 @@ def _worker_check(
     if not verified:
         rows.extend((name, None, NOT_VERIFIED) for name in ("server", "token", "presets"))
         rows.append(("pool", True, f"{cfg.pool} · lanes {cfg.lanes}"))
+        rows.append(_impl_row(cfg, binary))
         for name, ok, detail in rows:
             mark = "ok " if ok else ("warn" if ok is None else "FAIL")
             print(f"{mark}  {name:<13} {detail}")
@@ -5438,6 +5468,8 @@ def _worker_check(
     d = cfg.data_path
     writable = _dir_writable(d)
     rows.append(("data dir", writable, f"{d} ({'writable' if writable else 'not writable'})"))
+    # 구현 행(M5u PR7)은 이 워커 자신의 사실 끝에 둔다 — 앞 행의 이름과 차례는 그대로다
+    rows.append(_impl_row(cfg, binary))
     capability_rows, missing = _worker_capability_rows(cfg, client)
     rows.extend(capability_rows)
     version = _worker_version_row(health)

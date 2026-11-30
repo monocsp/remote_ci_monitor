@@ -100,6 +100,52 @@ of a key bumps that number and is listed here.
   test stops the whole release. See
   [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
   ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
+- **`rcm worker --check`, `rcm doctor` and `rcm machines` say which worker implementation runs.**
+  `rcm worker --check` and `rcm doctor --role worker` have a `worker impl` row: `python`, or
+  `rust` with the `rcmw` binary's path, version, target and sha256, and
+  `(RCM_WORKER_IMPLEMENTATION)` when that variable chose it. When the binary cannot run, the row
+  says how to fix it (a missing file, `chmod +x`, another platform or version), and a binary with
+  the macOS quarantine
+  attribute gets `xattr -d com.apple.quarantine <path>`. The server now reads the `worker_impl`
+  key a Rust worker sends when it registers: `rcm machines --machine <name>` prints
+  `impl     rust` (`—` for a Python worker, which sends no key), and `GET /api/machines` carries
+  `"worker_impl": "rust"` to a request with a token. The value is kept in memory and replaced at
+  every registration; a registration the pairing check refuses does not change it. Other keys and
+  rows are unchanged. `tools/guard_production.py` now knows `rcmw`: `rcmw run` with the
+  production config, data directory or a handoff that names it is refused like `rcm worker`, and
+  `rcmw supervise` no longer hides the command it runs. With a production install, `rcmw run`
+  passes only when the hook can read the handoff it is given and that handoff names a test data
+  directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
+  (or `-p rcmw`) is judged the same way, and a redirection written in front of a command no longer
+  hides it from the hook (this also holds for `rcm worker`). On such a machine the hook reads
+  `rcmw` the way it reads `rcm setup`, from an allow list: a command with the word `rcmw`, a glob
+  that matches it or `--handoff-fd` anywhere in its text (also behind `$'…'` escapes, a
+  `$(…)` or `${…}` glued to letters, or a bracket glob such as `rc[!x]w`) passes only as one
+  plain `rcmw` command on its own, with one line, no `cd`, wrapper, `NAME=value`, `$`, glob,
+  backslash, quoted `~` or second command, and exactly one `<n><file>` for the handoff fd.
+  Text-only commands such as `echo` and `grep`, the message of `git commit|tag|notes` and
+  `gh pr|issue|release`, and one plain `cargo build|test|check|clippy|doc|fmt` with only listed
+  options such as `-p`, `--bin` and `--release` (not `--config`) are outside that rule; anything
+  else, such as
+  `time cargo build -p rcmw` or a renamed copy of the binary, is refused with `cannot judge — …`.
+  A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is now a
+  refusal rather than a warning. For every command the hook splits the text as the shell does and
+  judges every line of a here-document, so a `\`-newline continuation, a backslash, `$'…'`, a
+  single `&` (also right after a quoted redirection target, `echo >'f'& …`) and an apostrophe or a
+  quote in a here-document no longer hide a command such as `rcm worker --config <production>`.
+  `docs/operating.md` states what the hook does not see (a
+  renamed binary called from a script, or a command that hides both names), and has a new section
+  on switching a worker to Rust, going back, what it refuses, signing and Local Network.
+  Without `rust_binary`, `rcm worker --check` shows the path and sha256 of the `rcmw` it fetched
+  from the server, and `rcm doctor --role worker`, which does not download it, says
+  `rust · the rcmw the server hands out (not checked here)` as a warning rather than a failure. A
+  `rust_binary` this user cannot reach is refused with `cannot be read` instead of a traceback, a
+  relative `rust_binary` is a config error (exit 2), as is one whose `~` names no home directory
+  (it was a traceback), and a sha256 or quarantine attribute that
+  cannot be read makes the `worker impl` row a warning rather than `ok`. Going back to the Python
+  worker now waits for running jobs first and says how to make launchd and systemd read an edited
+  service file.
+  ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker

@@ -59,9 +59,54 @@ sh`, 인터프리터가 명령을 만드는 꼴(`python3 -c 'os.system(…)'`), 
 (launchd · systemd 의 사용자 · 시스템 자리)가 쓰는 설정 · data_dir · venv · 체크아웃 · 라벨을 스스로
 알아보고 거절한다(`remote_ci_monitor.setup._check_production`).
 
+Rust 워커 `rcmw`(M5u, 형태 A)도 이름으로 알아본다. `rcmw run --handoff-fd <n> -- <argv>` 는
+`rcm worker` 가 같은 PID 로 넘긴 워커다 — `--` 뒤의 꼬리는 그 `rcm worker` 의 원래 인자라
+`rcm <꼬리>` 로 판정한다. 그런데 `rcmw` 는 꼬리를 읽지 않고 fd 의 넘기기 문서가 `data_dir` 을
+정하므로, 운영 설치가 있으면 그 fd 를 채우는 리다이렉션(명령 앞 · `--` 뒤 포함)이 훅이 읽는
+파일(`3<파일`)이고 그 `data_dir` 이 운영 밖일 때만 지나간다. 파이프 · here-string · 앞 조각의
+`exec 3<…` · `3<&4` · `$` 가 든 대상은 판정하지 못하니 꼬리가 시험 설정이어도 막는다.
+`cargo run --bin rcmw -- …`(`--bin=rcmw` · `-p rcmw` · `--package rcmw`)도 같은 판정이다.
+`rcmw supervise … -- <명령>` 은 감싸기라 안의 명령을 판정한다. 이 조각 판정은 아래 rcmw 그물
+뒤에 있다 — 그물에 든 글은 평범한 꼴일 때만 이 판정이 답이다.
+`rcmw` 는 DB 를 열지 않는다. 명령 앞의 리다이렉션(`2>/dev/null rcm …`)은 명령을 가리지 않는다.
+
+rcmw 판정은 `rcm setup` 과 같은 허용 목록이다(M5u PR7 P3 3라운드, 결정 2026-11-30). 운영 설치가
+있을 때 명령이 rcmw 그물(`_rcmw_net`)에 들면 명령 글 **전체**가 평범한 rcmw 명령 하나
+(`_rcmw_plain`)일 때만 위의 판정을 쓰고, 그 밖에는 「cannot judge — …」 로 막는다. 그물은 명령
+자리를 찾지 않는다(P3 5라운드): 글 어디에든(따옴표 글 · 인자 · here-document 몸 포함) 이름이나
+경로의 끝 조각이 rcmw 인 낱말(대소문자를 접는 디스크에서는 접어서), rcmw 에 맞을 수 있는 글롭,
+`--handoff-fd`, `$` · 글롭으로 가린 `--h…` 가 있으면 그물이다. 낱말은 `$'…'` 의 이스케이프를
+풀고(`$'\\x72cmw'`) `$"…"` 의 `$` 를 떼서 보며, 낱말에 붙은 치환(`$(…)` · 백틱 · `${…}` ·
+`$X`)은 무엇이든 될 수 있는 조각, 괄호 식(`rc[!x]w`)은 한 글자로 본다(P3 6라운드). 그물 밖은
+셋뿐이다: 글만 다루는 명령(`_only_text`), 글만 남기는 git · gh 하위 명령의 메시지 값
+(`_message_places`, 명령 치환이 있으면 센다), 조각 하나짜리 평범한
+`cargo build|test|check|clippy|doc|fmt`(`_quiet_cargo` — `-p` · `--bin` · `--test` ·
+`--release` · `--locked` 같은 정한 옵션만, `--config` · `-Z` · `--manifest-path` 가 있으면 아니다).
+평범한 rcmw 명령: 한 줄의 printable ASCII 에 `;` · `|` · `$` · 백틱 · 괄호 · 중괄호 · 역슬래시 ·
+글롭 · `#` · `!` · `^` 가 없고(그래서 조각이 하나, `&&` · `||` · 바탕 실행 `&` 도 없다), 명령
+자리가 rcmw 이거나 `--bin rcmw` · `-p rcmw` 로 rcmw 를 고른 `cargo run` 이며(그래서 `cd` ·
+`pushd` · 감싸기 · 할당이 없다), `run --handoff-fd N` 의 fd N 을 채우는 입력 리다이렉션이 정확히
+하나(`N<파일`)다. 같은 fd 를 두 번 채우면 「마지막이 이긴다」 를 흉내 내지 않고 막는다. 출력
+리다이렉션(`>log` · `2>&1` · `&>log`)은 받는다. `rcmw supervise … -- <명령>` 은 안쪽 명령을 같은
+규칙으로 본다. 따옴표 안의 `~` 는 평범한 꼴이 아니다 — 셸은 펼치지 않는데 훅의 경로 읽기는 펼친다.
+
+조각 판정은 그물 안이든 밖이든 모든 조각을 본다. 조각 나누기(`_split_segments`)는 모든 명령에서
+bash 처럼 줄 잇기를 잇고 역슬래시 · `$'…'` 를 읽으며, 따옴표로 쓴 리다이렉트 대상 뒤의 것까지 한
+개짜리 `&` 로 나눈다. here-document 몸은 그 몸만의 글로 나누고 끝 낱말 줄도 조각이다 — 몸 줄을
+건너뛰지 않는다(P3 5라운드).
+
+이 훅은 실수를 막는다. 일부러 비켜 가는 것 — 이름을 바꾼 바이너리를 스크립트 파일 안에서 부르기,
+두 이름을 다 숨긴 글(변수 `$R` · 중괄호 `r{c,}mw` 처럼 rcmw 도 `--handoff-fd` 도 글에 없는 것),
+셸 설정의 별칭 · 함수 — 은 보지 못한다. 기존 rcm 규칙과 같은 선이다. 이름이나 `--handoff-fd` 를
+따옴표 · 이스케이프 · 치환 · 글롭 · 변수로 일부러 숨긴 글은 이 훅이 다 알아본다고 약속하지 않는다 —
+실수 막기다. 심볼릭 링크를 풀어 비교하지
+않는다: 이름을 바꾼 복사본은 어차피 못 막고, 이름을 바꾼 `run` 호출도 `--handoff-fd` 가 보이니
+평범한 꼴 밖이라 막힌다.
+
 훅 자체가 터지면 막지 않고 경고만 남긴다. 모든 Bash 를 막는 가드는 가드가 아니라 고장이다.
 다만 `rcm setup` 에 닿을 수 있는 명령(`_setup_net`)의 판정 중에 터지면 막는다 — setup 이
-어디에 쓸지 모르기 때문이다(P3 3라운드).
+어디에 쓸지 모르기 때문이다(P3 3라운드). rcm · rcmw · cargo 를 부를 수 있는 명령(`_about_rcm`)
+도 판정 중에 터지면 막는다 — 운영 DB 를 열지 모르기 때문이다(M5u PR7 P3 2라운드).
 """
 
 from __future__ import annotations
@@ -75,6 +120,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import unicodedata
 import urllib.parse
@@ -182,6 +228,10 @@ WRAPPERS = frozenset({"sudo", "env", "exec", "command", "nohup", "time", "builti
 #: 볼륨마다 재는 길을 파이썬이 내주지 않으므로 darwin 이면 늘 접는다(막는 쪽). setup 의
 #: `core.setup.folds_case` 와 같은 규칙이고, `core.where` 에 이 값을 준다. 시험이 바꿔 끼운다
 FOLD_CASE = sys.platform == "darwin"
+#: Rust 워커 바이너리의 이름(M5u 결정 384) — 경로가 어디든 이름(basename)으로 본다
+RCMW = "rcmw"
+#: `rcmw run` 의 넘기기 문서를 훅이 읽는 상한 — 앞단이 쓰는 문서는 수 KiB 다
+HANDOFF_READ_LIMIT = 1 << 20
 #: 맨 이름(`rcm`)을 실행 파일로 푸는 함수 — 테스트가 바꿔 끼운다.
 _which = shutil.which
 
@@ -287,30 +337,90 @@ def _hit(tokens: list[str], cwd: Path, prod: Production) -> tuple[str, Path] | N
 
 
 def _split_segments(command: str) -> list[str]:
-    """`;` `&&` `||` `|` 로 나눈다. 각 조각을 따로 판정한다."""
+    """`;` `&` `&&` `||` `|` 줄바꿈으로 나눈다. 각 조각을 따로 판정한다.
+
+    따옴표는 bash 처럼 읽는다(M5u PR7 P3 2라운드): 따옴표 밖과 큰따옴표 안의 줄 잇기(`\\`+줄바꿈)는
+    지워 한 줄로 잇고, 따옴표 밖의 `\\x` · 큰따옴표 안의 `\\"` 는 글자 하나이며, ANSI-C 따옴표
+    `$'…'` 안의 `\\'` 는 따옴표를 닫지 않는다. 작은따옴표 안에는 이스케이프가 없다. `&` 는 `&&` ·
+    `>&` · `<&` · `&>` 의 일부가 아니면 명령을 나눈다(바탕 실행). 따옴표로 쓴 리다이렉트 대상 뒤의
+    `&`(`echo >'f'& …`)도 나눈다 — 따옴표 글은 `>&` 의 `>` 가 아니다(P3 3라운드).
+
+    따옴표 밖의 `<<` · `<<-` 는 그 줄이 끝난 다음 줄부터 끝 낱말만 있는 줄까지를 몸으로 둔다. 몸은
+    그 몸만의 글로 나눈다(P3 5라운드): 몸 줄의 아포스트로피(`it's`)가 끝 낱말 뒤의 명령을 숨기지
+    않고, 셸이 실행하는 몸(`bash <<'EOF'`)의 여러 줄 따옴표도 셸처럼 이어 읽는다. 끝 낱말 줄도
+    조각이다 — 주석 · 수식 안의 `<<`(`echo # <<'X'` · `$[1<<2]`)를 here-document 로 잘못 읽어도
+    어느 줄도 판정에서 빠지지 않는다. 몸을 건너뛰지 않으니 몸인지 확실하지 않아도 된다."""
     out: list[str] = []
     buf: list[str] = []
-    quote = ""
+    pending: list[tuple[str, bool, bool]] = []  # 이 줄이 연 here-document
+    quote = ""  # "'" · '"' · "$'"
+    prev = ""  # 이스케이프되지 않은 앞 글자 — `>&` · `<&` 를 가린다
     index = 0
     while index < len(command):
         char = command[index]
         if quote:
+            prev = "'"  # mutcheck: m5u-guard-split-quote-keeps-prev
+        if quote == "'":
             buf.append(char)
-            if char == quote:
-                quote = ""
+            quote = "" if char == "'" else quote
             index += 1
+            continue
+        if quote:
+            if char == "\\" and index + 1 < len(command):
+                if quote == '"' and command[index + 1] == "\n":
+                    index += 2  # 큰따옴표 안의 줄 잇기도 지운다
+                    continue
+                buf.append(command[index : index + 2])
+                index += 2
+                continue
+            buf.append(char)
+            quote = "" if char == quote[-1] else quote
+            index += 1
+            continue
+        if char == "\\":  # mutcheck: m5u-guard-split-ignores-backslashes
+            if command.startswith("\\\n", index):
+                index += 2  # 줄 잇기 — bash 가 두 글자를 지우고 한 줄로 읽는다
+                continue
+            buf.append(command[index : index + 2])
+            prev, index = "", index + 2
+            continue
+        if command.startswith("$'", index):  # mutcheck: m5u-guard-split-misses-ansi-quote
+            quote = "$'"
+            buf.append("$'")
+            index += 2
             continue
         if char in "'\"":
             quote = char
             buf.append(char)
             index += 1
             continue
-        if char in ";\n" or command.startswith(("&&", "||"), index) or char == "|":
+        # here-document 를 여는 `<<`  # mutcheck: m5u-guard-split-misses-heredoc
+        if command.startswith("<<", index) and not command.startswith("<<<", index):
+            found, end = _heredoc_word(command, index)
+            pending += [found] if found else []
+            buf.append(command[index:end])
+            prev, index = "", end
+            continue
+        # 한 개짜리 `&` 는 바탕 실행이라 명령을 나눈다  # mutcheck: m5u-guard-split-misses-ampersand
+        amp = char == "&" and prev not in ("<", ">") and not command.startswith(("&&", "&>"), index)
+        if amp or char in ";\n|" or command.startswith(("&&", "||"), index):
             out.append("".join(buf))
             buf = []
+            prev = char
             index += 2 if command.startswith(("&&", "||"), index) else 1
+            if char == "\n":
+                for word, strip, _ in pending:
+                    start = index
+                    lines, index = _heredoc_lines(command, index, word, strip)
+                    # 몸은 그 몸만의 글로  # mutcheck: m5u-guard-split-body-by-lines
+                    out += _split_segments("\n".join(lines))
+                    closing = start + sum(len(line) + 1 for line in lines)
+                    # 끝 낱말 줄도 조각  # mutcheck: m5u-guard-split-drops-closing-line
+                    out += _split_segments(command[closing:index])
+                pending = []
             continue
         buf.append(char)
+        prev = char
         index += 1
     out.append("".join(buf))
     return [segment for segment in out if segment.strip()]
@@ -348,6 +458,200 @@ def _tokens(segment: str) -> list[str]:
         return text.split()
 
 
+# ── 리다이렉션 (M5u PR7 P3 1라운드 H1 · M1) ─────────────────────────────────────
+
+#: 셸의 리다이렉션 연산자 — 긴 것부터 견준다
+_REDIRECT_OPS = ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&", ">|", ">")
+#: 토큰(따옴표를 벗긴 뒤)이 리다이렉션의 꼴인가 — `3<f` · `<f` · `2>&1` · `&>f` · `{fd}<f`(조각
+#: 첫머리의 `{` 는 `_tokens` 가 묶음으로 벗겨 `fd}<f` 로 온다)
+_REDIRECT_TOKEN = re.compile(
+    r"(?:\d*|\{?\w+\})(?:" + "|".join(re.escape(op) for op in _REDIRECT_OPS) + ")"
+)
+#: 따옴표 밖에서 낱말을 끊는 글자
+_WORD_BREAK = frozenset(" \t\n;|&()<>")
+
+
+def _redirection_width(tokens: list[str], index: int) -> int:
+    """`tokens[index]` 가 리다이렉션이면 그것이 차지하는 토큰 수(대상이 따로 오면 2), 아니면 0.
+    토큰은 따옴표를 벗긴 꼴이라 `'3<f'` 도 리다이렉션으로 센다 — 이 값으로 지나가게 하는 판정은
+    없다(`rcmw` 의 넘기기 문서는 `_redirections` 가 셸 글에서 읽는다)."""
+    match = _REDIRECT_TOKEN.match(tokens[index])
+    if match is None:
+        return 0
+    return 1 if match.end() < len(tokens[index]) or index + 1 >= len(tokens) else 2
+
+
+def _drop_redirections(tokens: list[str]) -> list[str]:
+    """리다이렉션을 뺀 낱말 — 프로그램이 argv 로 받는 것."""
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        width = _redirection_width(tokens, index)
+        if width:
+            index += width
+            continue
+        out.append(tokens[index])
+        index += 1
+    return out
+
+
+@dataclass(frozen=True)
+class Redirect:
+    """조각 하나에 셸이 거는 리다이렉션. `fds` 는 그것이 채우는 fd 이고(`{name}<f` 는 셸이 고르는
+    새 fd 라 비었다), `target` 은 따옴표를 벗긴 대상, `plain` 은 셸이 대상을 펼치지 않나(`$` ·
+    `` ` `` · 글롭 · `<(…)` 가 없나)다. `raw` 는 적힌 그대로다."""
+
+    fds: frozenset[int]
+    op: str
+    target: str
+    raw: str
+    plain: bool
+
+
+def _quote_end(text: str, index: int) -> int:
+    """`text[index]` 의 따옴표가 닫힌 다음 자리. 큰따옴표 안의 백슬래시는 한 글자를 건넌다."""
+    quote = text[index]
+    index += 1
+    while index < len(text) and text[index] != quote:
+        index += 2 if quote == '"' and text[index] == "\\" else 1
+    return min(index + 1, len(text))
+
+
+def _heredoc_word(text: str, index: int) -> tuple[tuple[str, bool, bool] | None, int]:
+    """`text[index]` 의 `<<` · `<<-` 가 여는 here-document 의 (끝 낱말, 앞 탭을 떼나, 끝 낱말을
+    따옴표 · 역슬래시로 감쌌나)와 끝 낱말 다음 자리. 끝 낱말이 없으면 None."""
+    at = index + 2
+    strip = text.startswith("-", at)
+    at += strip
+    while at < len(text) and text[at] in " \t":
+        at += 1
+    end = _word_end(text, at)
+    raw = text[at:end]
+    word = _letters(raw)
+    if not word:
+        return None, max(end, index + 2)
+    return (word, strip, any(c in raw for c in "'\"\\")), end
+
+
+def _heredoc_lines(text: str, index: int, word: str, strip: bool) -> tuple[list[str], int]:
+    """`index` 줄부터 끝 낱말만 있는 줄 앞까지의 몸 줄들과 끝 낱말 줄 다음 자리. 끝 낱말이
+    없으면 셸처럼 글 끝까지가 몸이다."""
+    lines: list[str] = []
+    while index < len(text):
+        end = text.find("\n", index)
+        line = text[index : end if end >= 0 else len(text)]
+        index = end + 1 if end >= 0 else len(text)
+        if (line.lstrip("\t") if strip else line) == word:
+            break
+        lines.append(line)
+    return lines, index
+
+
+def _paren_end(text: str, index: int) -> int:
+    """`text[index]` 의 `(` 가 닫힌 다음 자리(따옴표 안의 괄호는 세지 않는다). 안의
+    here-document(`$(cat <<'EOF' … EOF)`) 몸은 글자 그대로 건너뛴다 — 몸의 아포스트로피 · 괄호는
+    따옴표 · 묶음이 아니다(M5u PR7 P3 4라운드 4b)."""
+    depth = 0
+    pending: list[tuple[str, bool, bool]] = []
+    while index < len(text):
+        char = text[index]
+        if char == "\n" and pending:  # mutcheck: m5u-guard-paren-ignores-heredoc
+            index += 1
+            for word, strip, _ in pending:
+                index = _heredoc_lines(text, index, word, strip)[1]
+            pending = []
+            continue
+        if text.startswith("<<", index) and not text.startswith("<<<", index):
+            found, index = _heredoc_word(text, index)
+            pending += [found] if found else []
+            continue
+        if char in "'\"":
+            index = _quote_end(text, index)
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        index += 1
+        if depth == 0:
+            break
+    return index
+
+
+def _word_end(text: str, index: int) -> int:
+    """`text[index]` 에서 시작하는 셸 낱말 하나의 끝."""
+    while index < len(text):
+        char = text[index]
+        if char in "'\"":
+            index = _quote_end(text, index)
+        elif char == "\\":
+            index += 2
+        elif text.startswith(("<(", ">(", "$("), index):
+            index = _paren_end(text, index + 1)
+        elif char in _WORD_BREAK:
+            break
+        else:
+            index += 1
+    return min(index, len(text))
+
+
+def _redirections(text: str) -> list[Redirect]:
+    """조각의 셸 글에서 셸이 거는 리다이렉션을 적힌 차례로 — 명령 앞 · 인자 사이 · `--` 뒤 어디든.
+    같은 fd 는 셸이 마지막 것을 쓴다. 따옴표 · 백슬래시 안의 `<` · `>` 는 글자이고(`'3<f'` 는
+    인자다), `#` 로 시작하는 낱말부터는 주석이다. `env -S '…'` 의 글 안은 셸이 아니라 리다이렉션이
+    아니다."""
+    out: list[Redirect] = []
+    index, start = 0, 0
+    while index < len(text):
+        char = text[index]
+        if char == "#" and index == start:
+            break
+        if char in "'\"":
+            index = _quote_end(text, index)
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        op = next((o for o in _REDIRECT_OPS if text.startswith(o, index)), None)
+        if op is None and char in _WORD_BREAK:
+            index += 1
+            start = index
+            continue
+        if op is None:
+            index += 1
+            continue
+        if op in ("<", ">") and text.startswith("(", index + 1) and index == start:
+            index = _paren_end(text, index + 1)  # `<(…)` 는 리다이렉션이 아니라 낱말이다
+            continue
+        prefix = text[start:index]
+        at = index + len(op)
+        while at < len(text) and text[at] in " \t":
+            at += 1
+        end = _word_end(text, at)
+        word = text[at:end]
+        try:
+            target = "".join(shlex.split(word)) if word else ""
+        except ValueError:
+            target = word
+        plain = bool(word) and re.search(r"[$`*?\[]|^[<>]\(", word) is None
+        # 낱말 첫머리부터 붙은 숫자 · `{이름}` 만 fd 다. `foo<f` 는 낱말 `foo` 와 fd 0 이다. 숫자는
+        # ASCII 만이다 — `²` 는 isdigit 이지만 int 가 못 읽고, `٣` 은 셸에게 낱말이다(P3 2라운드)
+        named = re.fullmatch(r"\{\w+\}", prefix) is not None
+        digits = prefix.isascii() and prefix.isdigit()  # mutcheck: m5u-guard-unicode-digit-fd
+        if digits:
+            fds = frozenset({int(prefix)})
+        elif named:
+            fds = frozenset()
+        elif op in ("&>", "&>>") or (op == ">&" and not re.fullmatch(r"\d+-?|-", target)):
+            fds = frozenset({1, 2})
+        else:
+            fds = frozenset({0 if op.startswith("<") else 1})
+        begin = start if digits or named else index
+        out.append(Redirect(fds, op, target, text[begin:end], plain))
+        index = start = end
+    return out
+
+
 #: timeout 의 시간 낱말(`30` · `1.5m` · `2h`). GNU timeout 은 strtod 로 읽으므로 `.5` · `1.` ·
 #: `1e1` · `inf` · `infinity` 도 시간이다(P6 재확인 v1-6 · v2-5)
 _DURATION = re.compile(
@@ -381,7 +685,8 @@ def _split_string(tokens: list[str], index: int) -> list[str] | None:
 def _strip_prefix(tokens: list[str]) -> tuple[list[str], dict[str, str], set[str], bool]:
     """(argv, 조각 앞의 VAR=value, `-u` 로 지운 이름, `-i` 가 있었나). `env` 의 `-i`·`-u NAME`·
     `--unset=NAME`·`-S STRING`·`--` 를 알고, `sudo`·`exec`·`nohup` 같은 감싸기와 `nice`(조정값)
-    · `timeout`(플래그와 시간 하나)을 뗀다(P6 재확인 7 · v2-7)."""
+    · `timeout`(플래그와 시간 하나)을 뗀다(P6 재확인 7 · v2-7). 명령 앞의 리다이렉션(`3<f` ·
+    `2> /dev/null`)도 명령이 아니라 뗀다 — 셸은 그것을 명령에 걸 뿐이다(M5u PR7 P3 1라운드 M1)."""
     env: dict[str, str] = {}
     unset: set[str] = set()
     cleared = False
@@ -389,6 +694,10 @@ def _strip_prefix(tokens: list[str]) -> tuple[list[str], dict[str, str], set[str
     index = 0
     while index < len(tokens):
         head = tokens[index]
+        skip = _redirection_width(tokens, index)  # mutcheck: m5u-guard-prefix-redirect-hides
+        if skip:
+            index += skip
+            continue
         if _name(head) in WRAPPERS:
             in_env = _name(head) == "env"
             index += 1
@@ -772,9 +1081,34 @@ def _bash_verdict(
     그 폴더에서 다시 본다(`(cd …)` 서브셸의 `cd` 도 뒤로 새지만 그쪽이 안전한 방향이다).
 
     `rcm setup` 은 조각으로 나누지 않는다. 운영 설치가 있고 명령이 setup 에 닿을 수 있으면
-    (`_setup_net`) 명령 글 전체가 평범한 setup 명령 하나여야 한다(`_setup_verdict`, P3 4라운드)."""
+    (`_setup_net`) 명령 글 전체가 평범한 setup 명령 하나여야 한다(`_setup_verdict`, P3 4라운드).
+
+    `rcmw` 도 명령 글 전체로 먼저 본다(M5u PR7 P3 3라운드). 운영 설치가 있고 명령이 rcmw 그물
+    (`_rcmw_net`)에 들면 글 전체가 평범한 rcmw 명령 하나(`_rcmw_plain`)여야 조각 판정의 답을
+    쓴다. 아니면 「cannot judge」 로 막고, 조각 판정도 막는 글이면 그 까닭을 덧붙인다. 조각
+    판정은 그물 안이든 밖이든 모든 조각을 본다 — here-document 몸의 줄도 건너뛰지 않는다(P3
+    5라운드)."""
+    net = prod.known and _rcmw_net(command)
+    gate = _rcmw_plain(command) if net else None  # mutcheck: m5u-guard-rcmw-not-simple
     if prod.known and _setup_net(command):
-        return _setup_verdict(command, cwd, prod, session)
+        verdict = _setup_verdict(command, cwd, prod, session)
+        if verdict is not None or gate is None:
+            return verdict
+        return _rcmw_cannot_judge(gate, prod, None)
+    verdict = _segments_verdict(command, cwd, prod, local_config, session)
+    if gate is not None:
+        return _rcmw_cannot_judge(gate, prod, verdict)
+    return verdict
+
+
+def _segments_verdict(
+    command: str,
+    cwd: Path,
+    prod: Production,
+    local_config: bool,
+    session: Mapping[str, str],
+) -> Verdict | None:
+    """조각마다(`_split_segments`) 판정한다 — 처음 나온 판정이 답이다."""
     for segment in _split_segments(command):
         argv = _argv(segment)
         if not argv:
@@ -787,7 +1121,9 @@ def _bash_verdict(
             continue
         env = _env_of(segment, session)
         try:
-            verdict = _segment_verdict(argv, cwd, prod, local_config, env=env)
+            verdict = _segment_verdict(
+                argv, cwd, prod, local_config, env=env, redirects=_redirections(segment)
+            )
         except UnsureOption as unsure:
             verdict = Verdict("deny", unsure.reason)
         if verdict is not None:
@@ -801,11 +1137,27 @@ def _segment_verdict(
     prod: Production,
     local_config: bool,
     env: SegmentEnv | None = None,
+    redirects: list[Redirect] | None = None,
 ) -> Verdict | None:
     """조각 하나의 판정. `rcm setup` 은 여기 오지 않는다 — 명령 글 전체로 `_setup_verdict` 가
-    본다."""
+    본다. `redirects` 는 셸이 이 조각에 거는 리다이렉션(`_redirections`)이다 — 모르면(None)
+    `rcmw run` 의 넘기기 문서를 읽지 못한 것으로 본다."""
     head = _name(argv[0])
     env = env or SegmentEnv({})
+
+    # 대소문자를 가리지 않는 디스크(macOS)에서는 `RCMW` 도 rcmw 를 실행한다(P3 2라운드)
+    if FOLD_CASE and head.lower() == RCMW:  # mutcheck: m5u-guard-rcmw-case
+        head = RCMW
+    if head == RCMW:  # mutcheck: m5u-guard-misses-rcmw
+        return _rcmw_verdict(argv, cwd, prod, local_config, env, redirects)
+    if head == "cargo":
+        inner = _cargo_rcmw(argv)  # mutcheck: m5u-guard-misses-cargo-rcmw
+        verdict = _rcmw_verdict(inner, cwd, prod, local_config, env, redirects) if inner else None
+        if verdict is not None:
+            return Verdict(
+                verdict.decision,
+                f"`cargo run` here runs `rcmw` with the words after its `--`: {verdict.reason}",
+            )
 
     if head in DESTRUCTIVE:
         found = _hit(argv[1:], cwd, prod)
@@ -899,6 +1251,979 @@ def _segment_verdict(
             return verdict
 
     return None
+
+
+# ── Rust 워커 `rcmw` (M5u PR7 · RW24) ───────────────────────────────────────
+
+
+def _rcmw_verdict(
+    argv: list[str],
+    cwd: Path,
+    prod: Production,
+    local_config: bool,
+    env: SegmentEnv,
+    redirects: list[Redirect] | None = None,
+) -> Verdict | None:
+    """`rcmw` 조각 하나. `run` 은 `rcm worker` 가 넘긴 워커이고 `supervise` 는 감싸기다. 그 밖
+    (`--version`, 사용법)은 아무것도 열지 않는다.
+
+    `rcmw run` 은 꼬리를 읽지 않는다(`handoff::parse_args`) — 워커가 여는 `data_dir` 은 fd 로
+    받는 넘기기 문서가 정한다. 그래서 꼬리가 운영이면 막고, 꼬리가 시험 설정이어도 그 fd 를
+    채우는 셸의 마지막 리다이렉션이 훅이 읽는 파일(`3<f`)이고 그 `data_dir` 이 운영 밖일 때만
+    지나간다. 그 밖(파이프 · here-string · 앞 조각의 `exec 3<…` · `3<&4` · `$` 가 든 대상)은
+    판정하지 못하니 막는다(P3 1라운드 H1)."""
+    words = argv[1:]
+    if words[:1] == ["supervise"]:
+        return _rcmw_supervise_verdict(words, cwd, prod, local_config, env, redirects)
+    if words[:1] != ["run"]:
+        return None
+    rest = words[1:]
+    cut = rest.index("--") if "--" in rest else len(rest)
+    opts, tail = rest[:cut], _drop_redirections(rest[cut + 1 :])
+    if tail:
+        # 꼬리는 그 워커를 넘긴 `rcm worker` 의 원래 인자다(`cli._main` 의 `follow_argv`)
+        inner = _segment_verdict(["rcm", *tail], cwd, prod, local_config, env)
+        if inner is not None:
+            return Verdict(
+                inner.decision,
+                "`rcmw run` is the worker `rcm worker` hands over, and the words after its `--` "
+                f"are that `rcm` command: {inner.reason}",
+            )
+    if not prod.known:
+        return None
+    fd = _rcmw_handoff_fd(_drop_redirections(opts))
+    if fd is None:
+        return _rcmw_unknown(fd, "no `--handoff-fd <n>`", prod)
+    last = next((r for r in reversed(redirects or []) if int(fd) in r.fds), None)
+    if last is None:  # mutcheck: m5u-guard-trusts-the-tail
+        return _rcmw_unknown(fd, "this command does not redirect it from a file", prod)
+    if last.op != "<" or not last.plain:
+        return _rcmw_unknown(fd, f"`{last.raw}` is not a plain `{fd}<file`", prod)
+    source = _as_path(last.target, cwd)
+    if source is None:
+        return _rcmw_unknown(fd, f"`{last.raw}` does not name a file", prod)
+    data = _handoff_data_dir(source, cwd)
+    if data is None:
+        return _rcmw_unknown(fd, f"{source} is not a handoff document with a `data_dir`", prod)
+    if inside(data, prod.data_dir):
+        return Verdict(
+            "deny",
+            f"`rcmw run` here would open the production worker data directory "
+            f"({prod.data_dir}): its handoff {source} names `data_dir` {data}, which "
+            "`rcm worker` refuses too. Give the test worker its own `data_dir` and start it "
+            f"with `rcm worker --config <its worker.toml>`. See {DOCS}.",
+        )
+    return None
+
+
+def _rcmw_supervise_verdict(
+    words: list[str],
+    cwd: Path,
+    prod: Production,
+    local_config: bool,
+    env: SegmentEnv,
+    redirects: list[Redirect] | None = None,
+) -> Verdict | None:
+    """`rcmw supervise --parent <pid> --grace <s> -- <명령>` 은 그 명령을 실행한다 — 안의 명령을
+    조각 하나로 판정한다. 안의 `env`·`VAR=` 도 그 명령의 환경이고, 조각의 리다이렉션은 안의
+    명령이 물려받는다."""
+    if "--" not in words:
+        return None
+    inner, vars_, unset, cleared = _strip_prefix(words[words.index("--") + 1 :])
+    if not inner:
+        return None
+    inner_env = SegmentEnv(
+        env.session, {**env.vars, **vars_}, env.unset | frozenset(unset), env.cleared or cleared
+    )
+    verdict = _segment_verdict(inner, cwd, prod, local_config, inner_env, redirects)
+    if verdict is None:
+        return None
+    return Verdict(
+        verdict.decision, f"`rcmw supervise` runs the command after its `--`: {verdict.reason}"
+    )
+
+
+def _rcmw_handoff_fd(opts: list[str]) -> str | None:
+    """`--handoff-fd <n>` · `--handoff-fd=<n>` 의 n(숫자일 때만, `03` 은 `3`)."""
+    for index, token in enumerate(opts):
+        if token == "--handoff-fd" and index + 1 < len(opts):
+            value = opts[index + 1]
+        elif token.startswith("--handoff-fd="):
+            value = token.split("=", 1)[1]
+        else:
+            continue
+        return str(int(value)) if value.isascii() and value.isdigit() else None
+    return None
+
+
+#: `cargo` 의 하위 명령 앞 플래그 가운데 값을 다음 낱말로 받는 것
+_CARGO_GLOBAL_VALUE = frozenset({"-C", "--config", "-Z", "--color", "--explain"})
+#: `cargo run` 이 실행할 대상을 고르는 플래그
+_CARGO_TARGET_FLAGS = ("--bin", "--package", "--example", "-p")
+
+
+def _cargo_rcmw(argv: list[str]) -> list[str] | None:
+    """`cargo [+도구] [플래그] run|r … -- <인자>` 가 `rcmw` 를 실행하면 `["rcmw", *인자]`.
+    대상을 `--bin rcmw` · `--bin=rcmw` · `-p rcmw` · `--package rcmw` 로 골랐을 때만 rcmw 다
+    (P3 1라운드 M2). 다른 이름 · `--example` 이 하나라도 있거나 대상을 고르지 않으면 None 이다.
+
+    대상을 고르지 않은 `cargo run` 은 cargo 가 위로 올라가며 찾는 `Cargo.toml` 과
+    `--manifest-path` 에 기대므로 글만으로 rcmw 인지 확실히 읽을 수 없다. 2라운드에는 `--` 뒤에
+    `--handoff-fd` 가 있으면 rcmw 로 읽었지만, 3라운드부터는 그 낱말이 rcmw 그물(`_rcmw_net`)에
+    들고 평범한 꼴(`_rcmw_plain`)이 아니라 막힌다."""
+    words = argv[1:]
+    index = 0
+    while index < len(words) and words[index].startswith(("+", "-")):
+        index += 2 if words[index] in _CARGO_GLOBAL_VALUE else 1
+    if index >= len(words) or words[index] not in ("run", "r"):
+        return None
+    rest = words[index + 1 :]
+    cut = rest.index("--") if "--" in rest else len(rest)
+    named: list[tuple[str, str]] = []
+    for at, word in enumerate(rest[:cut]):
+        for flag in _CARGO_TARGET_FLAGS:
+            if word == flag:
+                named.append((flag, rest[at + 1] if at + 1 < cut else ""))
+            elif word.startswith(flag + "=") or (flag == "-p" and word[:2] == "-p" and word[2:3]):
+                named.append((flag, word.split("=", 1)[1] if "=" in word else word[2:]))
+            else:
+                continue
+            break
+    # 대상은 rcmw 로만  # mutcheck: m5u-guard-cargo-run-any-project
+    if not named or any(flag == "--example" or value != RCMW for flag, value in named):
+        return None
+    return [RCMW, *rest[cut + 1 :]]
+
+
+def _handoff_data_dir(source: Path, cwd: Path) -> Path | None:
+    """넘기기 문서(`worker_launch.handoff` 의 JSON)의 `data_dir`. 못 읽으면 None. 정규 파일이
+    아니면(FIFO · 장치) 열지 않는다 — FIFO 는 쓰는 쪽이 올 때까지 open 이 멈춘다. NUL 이 든 경로의
+    `ValueError` 도 「읽지 못함」 이다(P3 2라운드 LOW)."""
+    try:
+        if not stat.S_ISREG(source.stat().st_mode):  # mutcheck: m5u-guard-opens-a-fifo
+            return None
+        with source.open("rb") as handle:
+            raw = handle.read(HANDOFF_READ_LIMIT + 1)
+    except (OSError, ValueError):  # mutcheck: m5u-guard-nul-path-crashes
+        return None
+    if len(raw) > HANDOFF_READ_LIMIT:
+        return None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None
+    value = doc.get("data_dir") if isinstance(doc, dict) else None
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value).expanduser()
+    return _norm(path if path.is_absolute() else cwd / path)
+
+
+def _rcmw_unknown(fd: str | None, why: str, prod: Production) -> Verdict:
+    where = f"fd {fd}" if fd is not None else "a file descriptor it does not name"
+    return Verdict(
+        "deny",
+        f"`rcmw run` here reads its worker configuration from {where}, and the hook cannot "
+        f"read it ({why}), so it cannot tell whether the worker opens the production data "
+        f"directory ({prod.data_dir}). Start it with `rcm worker --config <test worker.toml>`, "
+        f"which hands the configuration over, or give the handoff as a file (`3<handoff.json`). "
+        f"See {DOCS}.",
+    )
+
+
+#: rcmw 를 부를 수 있는 명령의 낱말(따옴표 · 역슬래시를 벗긴 글자에서, 대소문자 없이): 이름
+#: `rcmw`(경로의 끝 조각으로도)와 `handoff-fd`. 훅이 터질 때(`_about_rcm`) 쓰는 거친 낱말이다.
+#: `rust/rcmw/src` · `rcmw.sha256` · `…_rcmw.py` 는 아니다
+_RCMW_WORD = re.compile(r"(?<![\w.-])rcmw(?![\w./-])|handoff-fd", re.IGNORECASE)
+
+
+# ── rcmw 그물과 평범한 rcmw 명령 (M5u PR7 P3 3 · 5라운드) ─────────────────────────────
+#
+# 1 · 2 · 3라운드 HIGH 는 가드의 셸 읽기가 bash 와 다른 철자에서 나왔다. 그래서 `rcm setup` 규칙
+# (`_setup_net` · `_plain_setup` · `_only_text`)과 같은 허용 목록이 되었다(결정 2026-11-30): 그물에
+# 든 글은 글 전체가 평범한 rcmw 명령 하나일 때만 조각 판정의 답을 쓴다. 3~5라운드 HIGH 는 다시
+# 그물이 rcmw 의 명령 자리를 셸 문법으로 찾는 데서 나왔다(이름 바꾼 머리, 감싸기, 키워드 뒤의
+# 할당, 옵션 묶음, `su -c`, 가짜 heredoc). 그래서 그물은 명령 자리를 찾지 않는다(P3 5라운드, 메인
+# 세션 결정 2026-11-30): 낱말이 글 어디에든 있으면 그물이다.
+
+#: 낱말 `--handoff-fd`(앞에 글자 · `-` 가 붙지 않은 것) — 평범한 꼴(`_rcmw_plain`)이 센다. rcmw 의
+#: `run` 은 이 낱말 없이는 시작하지 않는다(`handoff::parse_args`)
+_HANDOFF_WORD = re.compile(r"(?<![\w-])--handoff-fd")
+#: 펼치기로 가린 `--handoff-fd` — `--h` 로 시작하는 낱말에 `$` · 백틱 · 글롭 · 중괄호가 있다
+#: (`--handoff-f$X`, `--hand*`)
+_HIDDEN_HANDOFF = re.compile(r"(?<![\w-])--h[\w-]*[$`*?\[{]")
+#: 글 안에서 셸이 명령을 실행하는 조각
+_RUNS_TEXT = ("$(", "`", "<(", ">(")
+#: 그물이 명령 글을 나누는 리다이렉션 연산자 — 긴 것부터 견준다
+_NET_REDIRECTS = ("<<<", "<<-", "<<", "&>>", "&>", "<>", "<&", ">&", ">>", ">|", "<", ">")
+#: 그물이 낱말을 자르는 글자: 공백, 셸이 명령을 나누고 묶는 글자, 리다이렉션, 할당 · 옵션 값의
+#: `=`, 중괄호 펼치기의 `{` `,` `}`, git 별칭의 `!`, `:`. 자른 조각의 이름(경로의 끝 조각)을 본다
+_NET_BREAKS = re.compile(r"[\s;&|()<>`=!{},:]+")
+#: 그물 밖의 평범한 cargo 하위 명령 — 빌드 · 시험 · 검사만 하고 rcmw 를 실행하지 않는다
+#: (`cargo run` 은 아니다)
+_CARGO_QUIET = frozenset({"build", "test", "check", "clippy", "doc", "fmt"})
+#: 그 평범한 cargo 가 `--` 앞에 받는 옵션(P3 6라운드). `--no-deps` 는 `cargo doc` 의 것이다
+_CARGO_FLAGS = frozenset(
+    {
+        "--lib", "--tests", "--release", "--locked", "--frozen", "--offline", "--workspace",
+        "--all-targets", "--no-run", "--no-deps", "-q", "-v",
+    }
+)  # fmt: skip
+#: 값을 받는 옵션 — `-p rcmw` · `--package=rcmw` · `--bin rcmw` · `--test <이름>`
+_CARGO_VALUES = frozenset({"-p", "--package", "--bin", "--test"})
+
+#: 글만 남기는 git 하위 명령과 그 글 인자(P3 4라운드 3). `git notes` 는 `add` · `append` 만이다
+_GIT_TEXT_SUBCOMMANDS = frozenset({"commit", "tag"})
+_GIT_MESSAGE_FLAGS = ("-m", "--message", "-F", "--file")
+#: `git` 과 하위 명령 사이에 와도 되는 옵션 — `-C <폴더>` · `--no-pager` · `-P`. `-c` 는 별칭 ·
+#: `core.pager` · `core.sshCommand` 로 명령을 실행하게 하므로 없다
+_GIT_TEXT_GLOBALS = frozenset({"-C", "--no-pager", "-P"})
+#: 글만 남기는 gh 명령(`gh pr|issue|release create|edit|comment`)과 그 글 인자
+_GH_TEXT_COMMANDS = frozenset({"pr", "issue", "release"})
+_GH_TEXT_ACTIONS = frozenset({"create", "edit", "comment"})
+_GH_MESSAGE_FLAGS = (
+    "-t", "--title", "-b", "--body", "-F", "--body-file", "-n", "--notes", "--notes-file",
+)  # fmt: skip
+#: 끝 낱말을 따옴표로 감싼 here-document 를 `cat` 으로 읽는 커밋 메시지(`"$(cat <<'EOF' … EOF )"`)
+#: — 몸은 글자 그대로이고 `cat` 은 글만 낸다
+_QUOTED_CAT = re.compile(r"\"\$\(cat <<(-?)'([A-Za-z_][A-Za-z0-9_]*)'\n(.*)\n\2\n?\)\"", re.S)
+#: 글만 남기는 git · gh 명령 한 줄에 끝 낱말을 따옴표로 감싼 here-document 하나를 준 글 전체
+#: (`git commit -F - <<'EOF'` … `EOF`) — 몸은 그 명령이 메시지로 읽는다(P3 5라운드)
+_MESSAGE_HEREDOC = re.compile(r"([^\n]*?)<<(-?)'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*\n(.*)\n\3\n?", re.S)
+#: 메시지 here-document 의 첫 줄에서 따옴표 밖에 없어야 하는 글자 — 명령을 잇고 묶는 글자,
+#: 펼치기 · 치환, 역슬래시, 주석, 리다이렉션(`<<` 는 따로 뗀다)
+_MESSAGE_LINE_FORBIDDEN = frozenset(";&|$`(){}\\*?[]#!^<>")
+
+
+def _first_word(words: list[str]) -> int | None:
+    """할당(`NAME=value`)이 아닌 첫 낱말의 번호."""
+    return next((at for at, word in enumerate(words) if not _ASSIGNMENT.match(word)), None)
+
+
+def _message_places(words: list[str]) -> set[int] | None:
+    """글만 남기는 git · gh 하위 명령이면 그 글 인자 낱말의 번호들, 아니면 None(P3 4라운드 3).
+
+    `git [-C <폴더>] [--no-pager] commit|tag|notes add|notes append` 의 `-m` · `--message` ·
+    `-F` · `--file` 값(`-m<글>` · `--message=<글>` · `-am <글>` 도), `gh pr|issue|release
+    create|edit|comment` 의 `--title` · `-t` · `--body` · `-b` · `--body-file` · `-F` · `--notes`
+    · `-n` · `--notes-file` 값이다. 그 밖의 git · gh(별칭 · `-c` · `rebase -x` · `bisect run` ·
+    `submodule foreach` · `filter-branch`)는 보통 명령이다 — git 이 그 글을 실행한다."""
+    head = _first_word(words)
+    if head is None:
+        return None
+    name, index = _name(words[head]), head + 1
+    if name == "git":
+        while index < len(words) and words[index] in _GIT_TEXT_GLOBALS:
+            index += 2 if words[index] == "-C" else 1
+        sub, action = (words[index : index + 2] + ["", ""])[:2]
+        if sub == "notes" and action in ("add", "append"):
+            index += 1
+        elif sub not in _GIT_TEXT_SUBCOMMANDS:
+            return None
+        flags = _GIT_MESSAGE_FLAGS
+    elif name == "gh":
+        group, action = (words[index : index + 2] + ["", ""])[:2]
+        if group not in _GH_TEXT_COMMANDS or action not in _GH_TEXT_ACTIONS:
+            return None
+        index, flags = index + 1, _GH_MESSAGE_FLAGS
+    else:
+        return None
+    places: set[int] = set()
+    for at in range(index + 1, len(words)):
+        word = words[at]
+        if word == "--":
+            break
+        if word in flags or (name == "git" and re.fullmatch(r"-[A-Za-z]*[mF]", word)):
+            places.add(at + 1)
+        elif any(
+            word.startswith(f + "=") if f.startswith("--") else word.startswith(f) and word != f
+            for f in flags
+        ):
+            places.add(at)
+    return places
+
+
+def _quoted_cat(raw: str) -> bool:
+    """적힌 낱말이 `"$(cat <<'EOF' … EOF )"` 꼴의 글인가 — 몸 안에 끝 낱말 줄이 먼저 오면 그 뒤
+    줄은 `$(…)` 안의 명령이라 아니다."""
+    match = _QUOTED_CAT.fullmatch(raw)
+    if match is None:
+        return False
+    strip, word, body = match.groups()
+    lines = [line.lstrip("\t") if strip else line for line in body.split("\n")]
+    return word not in lines  # mutcheck: m5u-guard-rcmw-quoted-cat-ends-early
+
+
+@dataclass
+class _NetSegment:
+    """그물이 보는 조각 하나: 낱말(따옴표를 벗긴 글자, 적힌 그대로, 리다이렉션 대상인가)과 그
+    조각의 here-document 몸."""
+
+    words: list[tuple[str, str, bool]] = field(default_factory=list)
+    bodies: list[str] = field(default_factory=list)
+
+    def plain(self) -> list[str]:
+        """리다이렉션 대상이 아닌 낱말(따옴표를 벗긴 글자)."""
+        return [letters for letters, _, target in self.words if not target]
+
+
+def _rcmw_name(word: str, *, glob: bool = False) -> bool:
+    """낱말이 rcmw 를 부르나 — 이름이나 경로의 끝 조각이 `rcmw`(대소문자를 접는 디스크에서는
+    접어서). `glob` 이면 펼쳐 rcmw 가 될 수 있는 글롭(`r?mw`)도 센다."""
+    name = _name(word).lower() if FOLD_CASE else _name(word)
+    if name == RCMW:
+        return True
+    # 펼쳐 rcmw 가 될 수 있는 글롭  # mutcheck: m5u-guard-rcmw-net-misses-glob
+    return glob and any(c in name for c in "*?[") and fnmatch.fnmatchcase(RCMW, name)
+
+
+# ── 그물이 보는 낱말의 모양 (P3 6라운드) ──────────────────────────────────────────────
+#
+# `_letters` 는 따옴표 · 역슬래시만 벗긴다. 그래서 `$'rcmw'` 가 `$rcmw` 로, `$'\x72cmw'` 가
+# `$x72cmw` 로 남았고 낱말에 붙은 치환(`r$(:)cmw`, ``r`:`cmw``)은 `_NET_BREAKS` 에 잘렸다. 괄호
+# 글롭(`rc[!x]w`)도 괄호 안의 `!` · `,` · `:` · `=` 에서 잘렸다. 그물은 `_letters` 글과 함께
+# `_shown` 글도 보고, 괄호 식 하나를 한 글자(`?`)로 본다(`_net_globs`). 이름이나 `--handoff-fd`
+# 를 따옴표 · 이스케이프 · 치환 · 글롭 · 변수로 일부러 숨긴 글은 이 훅이 다 알아본다고 약속하지
+# 않는다 — 실수 막기다. 위 꼴만 값싸게 막는다.
+
+#: 낱말에 붙은 치환(`$(…)` · 백틱 · `${…}` · `$NAME` · `$[…]`) 자리 — 무엇이든 될 수 있는 조각
+_ANY = ""
+#: `$'…'` 의 한 글자 이스케이프
+_ANSI_C = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+    "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}  # fmt: skip
+#: `$'…'` 의 숫자 이스케이프: 8진 `\NNN`, `\xHH`, `\uHHHH`, `\UHHHHHHHH`
+_ANSI_C_NUMBER = re.compile(
+    r"([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})"
+)
+#: `$` 뒤의 변수 이름과 특수 변수
+_DOLLAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]")
+
+
+def _ansi_c(body: str) -> str:
+    """`$'…'` 몸의 이스케이프를 bash 처럼 푼다(`\\x72` · `\\162` · `\\u0072` · `\\n` · `\\cX`).
+    모르는 이스케이프는 뒤 글자만 남긴다(넓게 본다)."""
+    out: list[str] = []
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 >= len(body):
+            out.append(char)
+            index += 1
+            continue
+        escape = body[index + 1]
+        number = _ANSI_C_NUMBER.match(body, index + 1)
+        if escape in _ANSI_C:
+            out.append(_ANSI_C[escape])
+            index += 2
+        elif number is not None:
+            octal, *hexes = number.groups()
+            value = int(octal, 8) if octal else int(next(h for h in hexes if h), 16)
+            out.append(chr(value) if value <= 0x10FFFF else "")
+            index = number.end()
+        elif escape == "c" and index + 2 < len(body):
+            out.append(chr(ord(body[index + 2]) & 0x1F))
+            index += 3
+        else:
+            out.append(escape)
+            index += 2
+    return "".join(out)
+
+
+def _substitution_end(text: str, index: int) -> int | None:
+    """`text[index]` 에서 시작하는 치환(`$(…)` · `$((…))` · 백틱 · `${…}` · `$[…]` · `$NAME` ·
+    `$1`)이 끝난 다음 자리. 치환이 아니면 None. 닫히지 않으면 글 끝이다."""
+    size = len(text)
+    if text[index] == "`":
+        at = index + 1
+        while at < size and text[at] != "`":
+            at += 2 if text[at] == "\\" else 1
+        return min(at + 1, size)
+    if text[index] != "$" or index + 1 >= size:
+        return None
+    after = text[index + 1]
+    if after == "(":
+        return _paren_end(text, index + 1)
+    if after in "{[":
+        end = text.find("}" if after == "{" else "]", index + 2)
+        return end + 1 if end >= 0 else size
+    name = _DOLLAR_NAME.match(text, index + 1)
+    return name.end() if name is not None else None
+
+
+def _shown(text: str) -> str:
+    """셸이 낱말로 만들 글자 — `_letters` 와 달리 `$'…'` 의 이스케이프를 풀고(`$'\\x72cmw'` →
+    `rcmw`), `$"…"` 의 `$` 를 떼며, 치환은 무엇이든 될 수 있는 조각 `_ANY` 로 둔다(`r$(:)cmw` →
+    `r` `_ANY` `cmw`). 줄 잇기는 지우고 역슬래시는 뒤 글자만 남긴다. 닫히지 않은 따옴표는 글
+    끝까지다."""
+    out: list[str] = []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char == "\\":
+            out.append(text[index + 1 : index + 2].replace("\n", ""))
+            index += 2
+        elif text.startswith("$'", index):
+            at = index + 2
+            while at < size and text[at] != "'":
+                at += 2 if text[at] == "\\" else 1
+            # `$'…'` 의 이스케이프를 푼다  # mutcheck: m5u-guard-rcmw-shown-keeps-escapes
+            out.append(_ansi_c(text[index + 2 : min(at, size)]))
+            index = at + 1
+        elif text.startswith('$"', index):
+            index += 1
+        elif char == "'":
+            end = text.find("'", index + 1)
+            end = size if end < 0 else end
+            out.append(text[index + 1 : end])
+            index = end + 1
+        elif char == '"':
+            index += 1
+            while index < size and text[index] != '"':
+                end = _substitution_end(text, index)
+                if end is not None:
+                    out.append(_ANY)
+                    index = end
+                elif text[index] == "\\":
+                    out.append(text[index + 1 : index + 2].replace("\n", ""))
+                    index += 2
+                else:
+                    out.append(text[index])
+                    index += 1
+            index += 1
+        else:
+            end = _substitution_end(text, index)
+            # 낱말에 붙은 치환  # mutcheck: m5u-guard-rcmw-shown-cuts-substitutions
+            out.append(char if end is None else _ANY)
+            index = index + 1 if end is None else end
+    return "".join(out)
+
+
+def _bracket_end(text: str, index: int) -> int | None:
+    """`text[index]` 의 `[` 로 여는 괄호 식(`[^x]` · `[!x]` · `[a,m]` · `[[:alpha:]]` · `[=m=]`)이
+    끝난 다음 자리. 공백 · `/` 전에 닫히지 않으면 None(글자 그대로의 `[`)."""
+    at = index + 1
+    if text[at : at + 1] in ("!", "^"):
+        at += 1
+    if text[at : at + 1] == "]":
+        at += 1
+    while at < len(text):
+        if text.startswith(("[:", "[=", "[."), at):
+            close = text.find(text[at + 1] + "]", at + 2)
+            if close < 0:
+                return None
+            at = close + 2
+        elif text[at] == "]":
+            return at + 1
+        elif text[at].isspace() or text[at] == "/":
+            return None
+        else:
+            at += 1
+    return None
+
+
+def _net_globs(text: str) -> list[str]:
+    """그물이 이름을 견줄 조각 — `_NET_BREAKS` 로 자르되 괄호 식 안은 자르지 않는다. 괄호 식 하나는
+    한 글자 `?` 이고(막는 쪽으로 넓게), 닫히지 않은 `[` 는 글자 그대로(`[[]`), `_ANY` 는 `*` 다.
+    `_ANY` 만으로 된 조각은 이름을 만들 글자가 없어 뺀다 — 그 치환 안의 글은 `_letters` 로 센다."""
+    pieces: list[str] = []
+    piece: list[str] = []
+    lettered = False
+    index = 0
+    while index <= len(text):
+        char = text[index] if index < len(text) else " "
+        if char == "[":  # mutcheck: m5u-guard-rcmw-net-cuts-brackets
+            end = _bracket_end(text, index)
+            piece.append("[[]" if end is None else "?")
+            lettered, index = True, index + 1 if end is None else end
+            continue
+        if _NET_BREAKS.fullmatch(char):
+            if lettered:  # mutcheck: m5u-guard-rcmw-net-substitution-alone
+                pieces.append("".join(piece))
+            piece, lettered = [], False
+        elif char == _ANY:
+            piece.append("*")
+        else:
+            piece.append(char)
+            lettered = True
+        index += 1
+    return pieces
+
+
+def _net_handoff(text: str) -> bool:
+    """글(적힌 그대로)에 `--handoff-fd` 나 펼치기로 가린 `--h…` 가 있나 — `_letters` 글과
+    `_shown` 글(치환 자리는 `$`) 둘 다 본다."""
+    for form in (_letters(text), _shown(text).replace(_ANY, "$")):
+        # 낱말 `--handoff-fd`  # mutcheck: m5u-guard-rcmw-net-misses-handoff
+        if "--handoff-fd" in form:
+            return True
+        # 펼치기로 가린 `--h…`  # mutcheck: m5u-guard-rcmw-net-misses-hidden
+        if _HIDDEN_HANDOFF.search(form):
+            return True
+    return False
+
+
+def _net_named(text: str) -> bool:
+    """글(적힌 그대로)에 rcmw 를 부를 수 있는 낱말이 있나 — `_letters` 글을 `_NET_BREAKS` 로 자른
+    조각과, `_letters` · `_shown` 글의 `_net_globs` 조각 가운데 이름이 rcmw 이거나 rcmw 에 맞을 수
+    있는 글롭(`_rcmw_name`)이 있으면 참이다."""
+    letters = _letters(text)
+    pieces = _NET_BREAKS.split(letters)
+    # 감싼 이름 · 괄호 글롭  # mutcheck: m5u-guard-rcmw-net-ignores-shown
+    pieces += _net_globs(letters) + _net_globs(_shown(text))
+    return any(_rcmw_name(piece, glob=True) for piece in pieces)
+
+
+def _net_hit(text: str) -> bool:
+    """글에 그물 낱말(`_net_handoff` · `_net_named`)이 있나."""
+    return _net_handoff(text) or _net_named(text)
+
+
+def _quoted_end(command: str, index: int) -> int | None:
+    """`command[index]` 에서 시작하는 따옴표 · 치환 조각(`'…'` · `$'…'` · `"…"` · `$(…)` ·
+    `${…}` · 백틱)이 끝난 다음 자리. 닫히지 않으면 None."""
+    if command.startswith("$'", index):
+        at = index + 2
+        while at < len(command) and command[at] != "'":
+            at += 2 if command[at] == "\\" else 1
+        return at + 1 if at < len(command) else None
+    if command.startswith("$(", index):
+        end = _paren_end(command, index + 1)
+        return end if command[end - 1 : end] == ")" else None
+    if command.startswith("${", index):
+        end = command.find("}", index)
+        return end + 1 if end >= 0 else None
+    char = command[index]
+    if char == "'":
+        end = command.find("'", index + 1)
+        return end + 1 if end >= 0 else None
+    at = index + 1
+    while at < len(command) and command[at] != char:
+        if command[at] == "\\":
+            at += 2
+        elif char == '"' and command.startswith(("$(", "`"), at):
+            inner = _quoted_end(command, at)
+            if inner is None:
+                return None
+            at = inner
+        else:
+            at += 1
+    return at + 1 if at < len(command) else None
+
+
+def _net_segments(command: str) -> list[_NetSegment] | None:
+    """명령 글을 그물이 보는 조각으로 — 따옴표 · 치환을 한 낱말로 묶고, `;` · `&` · `|` · 괄호 ·
+    줄바꿈에서 나누며, here-document 몸은 낱말이 아니라 그 조각의 몸으로 둔다. 리다이렉션 연산자
+    뒤 낱말은 대상이다. 따옴표가 닫히지 않으면 None(모른다). 그물은 이 조각에서 git · gh 의 메시지
+    값만 가려낸다 — 몸도 대상도 낱말로 센다(`_net_texts`)."""
+    segments = [_NetSegment()]
+    raw: list[str] = []
+    target = False  # 다음 낱말이 리다이렉션 대상이다
+    delimiter: bool | None = None  # 다음 낱말이 here-document 끝 낱말이다(`<<-` 면 참)
+    pending: list[tuple[_NetSegment, str, bool]] = []
+
+    def flush() -> None:
+        nonlocal target, delimiter
+        if not raw:
+            return
+        text = "".join(raw)
+        raw.clear()
+        letters = _letters(text)
+        if delimiter is not None:
+            pending.append((segments[-1], letters, delimiter))
+            delimiter = None
+        segments[-1].words.append((letters, text, target))
+        target = False
+
+    index, size = 0, len(command)
+    while index < size:
+        char = command[index]
+        if char == "\\":
+            if not command.startswith("\\\n", index):
+                raw.append(command[index : index + 2])
+            index += 2
+            continue
+        if char in "'\"`" or command.startswith(("$'", "$(", "${"), index):
+            end = _quoted_end(command, index)
+            if end is None:
+                return None
+            raw.append(command[index:end])
+            index = end
+            continue
+        if char in " \t":
+            flush()
+            index += 1
+            continue
+        if char == "\n":
+            flush()
+            segments.append(_NetSegment())
+            index += 1
+            for segment, word, strip in pending:
+                start = index
+                while index < size:
+                    end = command.find("\n", index)
+                    line = command[index : end if end >= 0 else size]
+                    after = end + 1 if end >= 0 else size
+                    if (line.lstrip("\t") if strip else line) == word:
+                        segment.bodies.append(command[start:index])
+                        index = after
+                        break
+                    index = after
+                else:
+                    segment.bodies.append(command[start:index])
+            pending.clear()
+            continue
+        op = next((o for o in _NET_REDIRECTS if command.startswith(o, index)), None)
+        if op is not None:
+            flush()
+            target = True
+            if op in ("<<", "<<-"):
+                delimiter = op == "<<-"
+            index += len(op)
+            continue
+        if char in ";&|()":
+            flush()
+            segments.append(_NetSegment())
+            index += 1
+            continue
+        raw.append(char)
+        index += 1
+    flush()
+    return segments
+
+
+def _net_texts(segments: list[_NetSegment]) -> list[str]:
+    """그물이 보는 글(적힌 그대로 — 따옴표 · 이스케이프는 `_net_hit` 이 읽는다) — 모든
+    낱말(리다이렉션 대상 · here-document 끝 낱말 포함)과 몸. 글만 남기는 git · gh 하위 명령의
+    메시지 값(`_message_places`)만 뺀다. 메시지 값에 명령 치환이 있으면 센다 —
+    `"$(cat <<'EOF' … EOF)"` 꼴(`_quoted_cat`)이면 그 몸도 메시지다."""
+    out: list[str] = []
+    for segment in segments:
+        messages = _message_places(segment.plain())  # mutcheck: m5u-guard-rcmw-net-trusts-any-git
+        at = 0
+        for _, raw, target in segment.words:
+            message = not target and messages is not None and at in messages
+            at += not target
+            runs = any(piece in raw for piece in _RUNS_TEXT) and not _quoted_cat(raw)
+            if message and not runs:  # mutcheck: m5u-guard-rcmw-net-trusts-git
+                continue
+            out.append(raw)
+        # here-document 몸  # mutcheck: m5u-guard-rcmw-net-skips-bodies
+        out += segment.bodies
+    return out
+
+
+def _message_heredoc(command: str) -> str | None:
+    """명령 글 전체가 메시지 here-document 꼴이면 그 첫 줄(`<<'EOF'` 앞), 아니면 None(P3 5라운드).
+
+    꼴은 정확히 이렇다: 한 줄의 글만 남기는 git · gh 명령(`_message_places`)에 끝 낱말을 따옴표로
+    감싼 `<<'WORD'` 하나, 몸, 끝 낱말 줄, 그리고 끝. 첫 줄에는 따옴표 밖에
+    `_MESSAGE_LINE_FORBIDDEN` 이 없고 큰따옴표 안에 `$` · 백틱 · 역슬래시가 없다 — 주석 안의 `<<`
+    (`# <<'EOF'`), 수식(`$[1<<2]`), 둘째 명령(`&& …`)이면 몸은 셸이 실행하는 줄일 수 있다. 몸
+    안에 끝 낱말 줄이 먼저 오면 그 뒤는 명령이라 아니다."""
+    match = _MESSAGE_HEREDOC.fullmatch(command)
+    if match is None:
+        return None
+    line, strip, word, body = match.groups()
+    if word in (x.lstrip("\t") if strip else x for x in body.split("\n")):
+        return None
+    quote = ""
+    for char in line:
+        if quote:
+            if quote == '"' and char in "$`\\":
+                return None
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in _MESSAGE_LINE_FORBIDDEN:  # mutcheck: m5u-guard-rcmw-message-heredoc-loose
+            return None
+    segments = _net_segments(line)
+    if quote or segments is None or len(segments) != 1:
+        return None
+    return line if _message_places(segments[0].plain()) is not None else None
+
+
+def _quiet_cargo(command: str) -> list[str] | None:
+    """명령 글 전체가 조각 하나짜리 평범한 `cargo build|test|check|clippy|doc|fmt …` 이면 그
+    `--` 뒤 꼬리(시험 이름 거르기 · 도구 인자)의 낱말, 아니면 None(P3 5 · 6라운드).
+
+    평범한 낱말뿐이고(`_plain_rcmw_tokens`: 한 줄, `;` · `|` · `$` · 백틱 · 괄호 · 역슬래시 ·
+    글롭 · `#` 없음, 그래서 `&&` 도 없다) 리다이렉션이 없다. `--` 앞의 옵션은 `_CARGO_FLAGS` 와
+    값을 받는 `_CARGO_VALUES`(`-p rcmw` · `--bin=rcmw`, 값은 `-` 로 시작하지 않는다)뿐이다.
+    `--config`(runner · rustc-wrapper · browser 로 rcmw 를 돌린다) · `-Z` · `--manifest-path` ·
+    `--target-dir` · `+도구` · 위치 인자가 있으면 아니다. `cargo run` · `cargo install` 도 아니다.
+    꼬리의 낱말은 그물이 그대로 센다."""
+    parsed = _plain_rcmw_tokens(command)
+    if isinstance(parsed, str):
+        return None
+    words, redirects = parsed
+    # 평범한 cargo 한 조각  # mutcheck: m5u-guard-rcmw-quiet-cargo-loose
+    if redirects or len(words) < 2 or words[0] != "cargo" or words[1] not in _CARGO_QUIET:
+        return None
+    at = 2
+    while at < len(words):
+        word = words[at]
+        if word == "--":
+            return words[at + 1 :]
+        name, eq, value = word.partition("=")
+        if word in _CARGO_FLAGS:
+            at += 1
+        elif word in _CARGO_VALUES and words[at + 1 : at + 2] and words[at + 1][:1] != "-":
+            at += 2
+        elif eq and name.startswith("--") and name in _CARGO_VALUES and value[:1] not in "-":
+            at += 1
+        else:  # 받지 않는 옵션 · 위치 인자  # mutcheck: m5u-guard-rcmw-quiet-cargo-any-option
+            return None
+    return []
+
+
+def _rcmw_net(command: str) -> bool:
+    """이 명령이 `rcmw run` 을 부를 수 있나 — rcmw 의 하나뿐인 그물(M5u PR7 P3 5라운드).
+
+    운영 설치가 있을 때 명령 글 어디에든(따옴표 글 · 인자 · 리다이렉션 대상 · here-document 몸
+    포함) 다음 하나가 있으면 참이다(`_net_hit`): 따옴표를 벗긴 글(`_letters`)이나 이스케이프를
+    풀고 치환을 「무엇이든」 으로 둔 글(`_shown`)을 공백 · 셸 구분자 · `=` 등(`_NET_BREAKS`)으로
+    자른 조각의 이름(경로의 끝 조각)이 `rcmw`(대소문자를 접는 디스크에서는 접어서)이거나 펼쳐
+    rcmw 가 될 수 있는 글롭이다(`_rcmw_name`, 괄호 식 하나는 한 글자 — `_net_globs`), 또는 글에
+    `--handoff-fd` 나 펼치기로 가린 `--h…`(`_HIDDEN_HANDOFF`)가 있다. 명령 자리를 찾지 않는다.
+
+    그물 밖은 셋뿐이다. 글만 다루는 명령(`_only_text`), 글만 남기는 git · gh 의 메시지 값
+    (`_net_texts` 가 뺀다. 글 전체가 `_message_heredoc` 꼴이면 그 몸도), 조각 하나짜리 평범한
+    `cargo build|test|check|clippy|doc|fmt`(`_quiet_cargo` — 정한 옵션만, `--` 앞의 rcmw 이름만
+    빼고 `--handoff-fd` 와 꼬리는 센다). 명령 글을 나누지 못하면(닫히지 않은 따옴표) 글 전체를
+    본다. 이름이나 `--handoff-fd` 를 따옴표 · 이스케이프 · 치환 · 글롭 · 변수로 일부러 숨긴 글은
+    이 훅이 다 알아본다고 약속하지 않는다 — 실수 막기다."""
+    if _only_text(command):  # mutcheck: m5u-guard-rcmw-net-reads-text
+        return False
+    line = _message_heredoc(command)
+    if line is not None:  # mutcheck: m5u-guard-rcmw-net-message-body
+        command = line
+    tail = _quiet_cargo(command)  # mutcheck: m5u-guard-rcmw-net-trusts-cargo
+    segments = _net_segments(command)
+    texts = [command] if segments is None else _net_texts(segments)
+    for text in texts:
+        if _net_handoff(text):
+            return True
+        # 어디에 있든 rcmw 낱말  # mutcheck: m5u-guard-rcmw-net-misses-word
+        if tail is None and _net_named(text):
+            return True
+    # 평범한 cargo 의 `--` 뒤 꼬리  # mutcheck: m5u-guard-rcmw-net-trusts-cargo-tail
+    return tail is not None and any(_net_named(word) for word in tail)
+
+
+#: 평범한 rcmw 명령에 없는 글자 — 명령을 잇는 글자(`;` · `|`), 펼치기(`$` · 백틱 · 중괄호 · 글롭 ·
+#: `!` · `^`), 묶음 · 치환(괄호), 역슬래시, 주석 `#`. `&` · `<` · `>` 는 리다이렉션의 꼴만 받는다
+_PLAIN_RCMW_FORBIDDEN = frozenset(";|$`(){}\\*?[]#!^")
+#: 평범한 리다이렉션: fd 숫자(ASCII) 와 연산자. `<<` · `<>` · `<&` · `>|` 는 받지 않는다
+_PLAIN_REDIRECT = re.compile(r"([0-9]*)(&>>|&>|>>|>&|>|<)")
+#: 평범한 낱말: 따옴표 없는 글자와 통째로 감싼 `'…'` · `"…"` 조각을 이은 것
+_PLAIN_RCMW_WORD = re.compile(r"""(?:[^ \t'"<>&]+|'[^']*'|"[^"]*")+""")
+_PLAIN_PIECE = re.compile(r"""'([^']*)'|"([^"]*)"|([^'"]+)""")
+
+
+@dataclass(frozen=True)
+class _PlainRedirect:
+    """평범한 리다이렉션 하나 — 채우는 fd, 연산자, 따옴표를 벗긴 대상."""
+
+    fds: frozenset[int]
+    op: str
+    target: str
+
+
+def _unquote(word: str) -> str:
+    """평범한 낱말의 따옴표를 벗긴다(평범한 글에는 역슬래시 · `$` 가 없으니 글자 그대로다)."""
+    pieces = (next(g for g in m.groups() if g is not None) for m in _PLAIN_PIECE.finditer(word))
+    return "".join(pieces)
+
+
+def _plain_expands(text: str) -> bool:
+    """셸이 펼칠 수 있는 낱말인가 — `=` 로 시작하거나(zsh 의 `=명령`), 맨 앞의 `~` · `~/` 밖에
+    `~` 가 있다(`~user`, 가운데의 `~`)."""
+    if text.startswith("="):  # mutcheck: m5u-guard-rcmw-plain-expands
+        return True
+    rest = text[2:] if text.startswith("~/") else text[1:] if text == "~" else text
+    return "~" in rest
+
+
+def _quoted_tilde(word: str) -> bool:
+    """적힌 낱말의 따옴표 안에 `~` 가 있나. 셸은 따옴표 안의 `~` 를 홈으로 펼치지 않는다
+    (`3<'~/h.json'` 은 cwd 의 `./~/h.json`) — 훅의 경로 읽기(`_as_path`)는 펼치므로 그 꼴은
+    평범하지 않다(P3 4라운드 4a)."""
+    pieces = (m.group(1) or m.group(2) or "" for m in _PLAIN_PIECE.finditer(word))
+    return any("~" in piece for piece in pieces)  # mutcheck: m5u-guard-rcmw-plain-quoted-tilde
+
+
+def _plain_rcmw_tokens(command: str) -> tuple[list[str], list[_PlainRedirect]] | str:
+    """평범한 글을 (따옴표를 벗긴 낱말, 리다이렉션)으로. 평범하지 않으면 그 까닭."""
+    for char in command:
+        if char == "\n":
+            return "more than one line"
+        if not (" " <= char <= "~" or char == "\t"):
+            return f"the character {char!r}, which is not printable ASCII"
+    bad = next((c for c in command if c in _PLAIN_RCMW_FORBIDDEN), None)
+    if bad is not None:
+        return f"`{bad}`, which the shell uses to join, group or expand words"
+    words: list[str] = []
+    redirects: list[_PlainRedirect] = []
+    index, size = 0, len(command)
+    while True:
+        while index < size and command[index] in " \t":
+            index += 1
+        if index >= size:
+            return words, redirects
+        match = _PLAIN_REDIRECT.match(command, index)
+        if match is not None:
+            fd_text, op = match.groups()
+            at = match.end()
+            if op == "<" and command[at : at + 1] in ("<", ">", "&"):
+                return f"`{command[index : at + 1]}`, which is not a plain `<file`"
+            while at < size and command[at] in " \t":
+                at += 1
+            word = _PLAIN_RCMW_WORD.match(command, at)
+            if word is None or (word.end() < size and command[word.end()] not in " \t"):
+                return f"`{command[index:]}`, which is not a plain redirection to one file"
+            target = _unquote(word.group(0))
+            if _plain_expands(target) or _quoted_tilde(word.group(0)):
+                return f"`{word.group(0)}`, which the shell may expand or leaves as it is"
+            fd = int(fd_text) if fd_text else None
+            if op == ">&":
+                if not (target.isascii() and target.isdigit()):
+                    return f"`{command[index : word.end()]}`, which is not `N>&M`"
+                fds = frozenset({1 if fd is None else fd})
+            elif op in ("&>", "&>>"):
+                if fd is not None:
+                    return f"`{command[index : word.end()]}`, which is not a plain redirection"
+                fds = frozenset({1, 2})
+            else:
+                fds = frozenset({fd if fd is not None else (0 if op == "<" else 1)})
+            redirects.append(_PlainRedirect(fds, op, target))
+            index = word.end()
+            continue
+        word = _PLAIN_RCMW_WORD.match(command, index)
+        if word is None or (word.end() < size and command[word.end()] not in " \t"):
+            return f"`{command[index:].split()[0]}`, which is not a plain word"
+        text = _unquote(word.group(0))
+        if _plain_expands(text) or _quoted_tilde(word.group(0)):
+            return f"`{word.group(0)}`, which the shell may expand or leaves as it is"
+        words.append(text)
+        index = word.end()
+
+
+def _plain_rcmw_args(args: list[str]) -> tuple[str | None, int | None]:
+    """rcmw 의 인자(`rcmw` 뒤)가 평범한 꼴인가 — (까닭 또는 None, `run` 의 넘기기 fd 또는 None).
+
+    `run` 은 rcmw 가 받는 꼴 그대로 `--handoff-fd <ASCII 숫자> [-- <꼬리>]` 이다
+    (`handoff::parse_args`). `supervise … -- <명령>` 은 안쪽 명령을 같은 규칙으로 본다: 안쪽이
+    rcmw · `cargo run` 이면 그 꼴이고, 다른 명령이면 할당 · 감싸기 · 런처가 아니어야 한다. 그 밖
+    (`--version`, 사용법)은 아무것도 열지 않는다."""
+    if args[:1] == ["run"]:
+        rest = args[1:]
+        if (
+            len(rest) < 2
+            or rest[0] != "--handoff-fd"
+            or re.fullmatch(r"[0-9]+", rest[1]) is None
+            or (len(rest) > 2 and rest[2] != "--")
+        ):
+            return "`rcmw run` words other than `--handoff-fd <n> [-- …]`", None
+        return None, int(rest[1])
+    if args[:1] == ["supervise"] and "--" in args:
+        inner = args[args.index("--") + 1 :]
+        if not inner:
+            return None, None
+        head = inner[0]
+        if _rcmw_name(head) or _name(head) == "cargo":
+            return _plain_rcmw_argv(inner)
+        # 안쪽의 할당 · 감싸기 · 런처  # mutcheck: m5u-guard-rcmw-plain-supervise-wrapper
+        if _ASSIGNMENT.match(head) or _name(head) in _LAUNCHERS | {"cd", "pushd"}:
+            return f"`{head}` after `rcmw supervise … --`, which runs another command", None
+    return None, None
+
+
+def _plain_cargo(argv: list[str]) -> list[str] | str:
+    """평범한 `cargo run` 이 rcmw 를 고르면 rcmw 의 인자(`--` 뒤), 아니면 까닭. 대상은 `--bin
+    rcmw` · `--bin=rcmw` · `-p rcmw` · `--package rcmw` 로만 고른다 — 대상을 고르지 않은
+    `cargo run` 은 cargo 가 찾는 작업 공간에 기대므로 받지 않는다."""
+    inner = _cargo_rcmw(argv)
+    if inner is None:
+        return "a `cargo` command other than a `cargo run` that picks `--bin rcmw` or `-p rcmw`"
+    return inner[1:]
+
+
+def _plain_rcmw_argv(argv: list[str]) -> tuple[str | None, int | None]:
+    """평범한 낱말의 argv 가 rcmw 명령인가 — (까닭 또는 None, 넘기기 fd 또는 None)."""
+    head = argv[0]
+    if _name(head) == "cargo" or (FOLD_CASE and _name(head).lower() == "cargo"):
+        inner = _plain_cargo(argv)
+        if isinstance(inner, str):
+            return inner, None
+        return _plain_rcmw_args(inner)
+    if not _rcmw_name(head):  # mutcheck: m5u-guard-rcmw-plain-any-head
+        return (
+            f"`{head}` in the command's place — only `rcmw …` (by name or path) or "
+            "`cargo run --bin rcmw -- …` is read",
+            None,
+        )
+    return _plain_rcmw_args(argv[1:])
+
+
+def _rcmw_plain(command: str) -> str | None:
+    """명령 글 **전체**가 평범한 rcmw 명령 하나면 None, 아니면 까닭 한 마디.
+
+    평범한 rcmw 명령은 이렇다. 한 줄의 printable ASCII 이고 `_PLAIN_RCMW_FORBIDDEN` 이 없다. 그래서
+    조각이 하나뿐이고(`;` · `&&` · `||` · `|` · `&` · 줄바꿈이 없다) 명령 치환 · 글롭 · 역슬래시 ·
+    `$` 도 없다. 낱말은 따옴표 없는 글자나 통째로 감싼 `'…'` · `"…"` 이고, `=` 로 시작하지 않으며
+    `~` 는 따옴표 밖 맨 앞의 `~` · `~/` 뿐이다(`'~/h.json'` 은 펼쳐지지 않는다). 명령 자리는
+    rcmw(이름이나 경로, 끝 조각이 rcmw)이거나 rcmw 를 고른 `cargo run` 이다 — 그래서 `cd` ·
+    `pushd` · 감싸기 · 할당이 없다. 리다이렉션은 낱말 앞에서 시작하는 `N<f` · `<f` · `>f` ·
+    `N>f` · `>>f` · `N>>f` · `N>&M` · `&>f` · `&>>f` 뿐이다. `rcmw run --handoff-fd N` 이면
+    fd N 을 채우는 입력 리다이렉션이 정확히 하나(`N<파일`, N 이 0 이면 `<파일` 도)이고 다른
+    입력 리다이렉션도, fd N 에 거는 다른 리다이렉션도 없다 — 같은 fd 가 둘이면 「마지막이
+    이긴다」(bash) 와 「둘을 잇는다」(zsh 의 MULTIOS) 가 갈리니 막는다. 낱말 `--handoff-fd` 는 그
+    자리 하나에만 있다."""
+    parsed = _plain_rcmw_tokens(command)
+    if isinstance(parsed, str):
+        return parsed
+    words, redirects = parsed
+    if not words:
+        return "no command"
+    why, fd = _plain_rcmw_argv(words)
+    if why is not None:
+        return why
+    handoffs = sum(1 for w in words + [r.target for r in redirects] if _HANDOFF_WORD.search(w))
+    if handoffs != (0 if fd is None else 1):  # mutcheck: m5u-guard-rcmw-plain-extra-handoff
+        return "a `--handoff-fd` word outside `rcmw run --handoff-fd <n>`"
+    if fd is None:
+        return None
+    inputs = [r for r in redirects if r.op == "<"]
+    # 넘기기 fd 의 입력은 정확히 하나  # mutcheck: m5u-guard-rcmw-plain-duplicate-fd
+    if len(inputs) != 1 or fd not in inputs[0].fds:
+        return f"not exactly one input redirection, `{fd}<file`, for fd {fd}"
+    # 넘기기 fd 에 거는 다른 리다이렉션  # mutcheck: m5u-guard-rcmw-plain-other-redirect
+    if any(fd in r.fds for r in redirects if r.op != "<"):
+        return f"another redirection of fd {fd}"
+    return None
+
+
+def _rcmw_cannot_judge(why: str, prod: Production, alone: Verdict | None) -> Verdict:
+    """그물에 든 글이 평범한 rcmw 명령이 아닐 때의 거절. 조각 판정도 막는 글이면(`alone`) 그
+    까닭을 덧붙인다 — 무엇을 고쳐야 하는지 둘 다 보인다."""
+    also = ""
+    if alone is not None and alone.decision == "deny":
+        also = f" On its own it is refused too: {alone.reason}"
+    return Verdict(
+        "deny",
+        "cannot judge — this command can run `rcmw run` (it has the word `rcmw`, a glob that "
+        f"matches it, or `--handoff-fd` somewhere in it), but it is not one plain `rcmw` "
+        f"command: {why}. The hook reads only `rcmw run --handoff-fd <n> <n><file> [-- <rcm "
+        "worker words>]` (also through `cargo run --bin rcmw -- …` or `rcmw supervise … -- "
+        "<command>`) written alone: one command on one line, with no `cd`, wrapper, "
+        "`NAME=value`, `$`, glob, backslash or second command and exactly one `<n><file>`. "
+        f"Anything else could open the production data directory ({prod.data_dir}) without the "
+        "hook seeing it. Run the plain command (or a plain `cargo build -p rcmw`) as its own "
+        "Bash call, start the worker with `rcm worker --config <test worker.toml>`, or write "
+        f"text with the Write tool and pass the file (`git commit -F <file>`). See {DOCS}.{also}",
+    )
 
 
 def _missing_config_verdict(
@@ -2344,6 +3669,34 @@ def _about_setup(payload: Any) -> bool:
         return True
 
 
+#: Rust 워커를 실행할 수 있는 낱말(`_about_rcm`) — `cargo run` 이 rcmw 를 부른다
+_CARGO_WORD = re.compile(r"(?<![\w.-])cargo(?![\w.-])", re.IGNORECASE)
+
+
+def _about_rcm(payload: Any) -> bool:
+    """훅 입력이 setup 그물(`_setup_net`) 밖에서 rcm · rcmw 를 부를 수 있는 Bash 명령인가 —
+    따옴표를 벗긴 글에 rcm 낱말(`_RCM_WORD`), rcmw 낱말(`_RCMW_WORD`) 이나 `cargo` 가 있거나, 글
+    전체가 rcmw 그물과 같은 판정(`_net_hit`: 감싼 이름 · 글롭 · 가린 `--h…`)에 드나(P3 6라운드).
+    판정 중에 훅이 터지면 이런 명령은 막는다(M5u PR7 P3 2라운드). 그물 안의 명령은
+    `_about_setup` 이 맡는다. 무엇이 터져도 답한다 — 모양이 이상한 입력은 아니고, 글을 읽다
+    터지면 그렇다."""
+    try:
+        if payload.get("tool_name") != "Bash":
+            return False
+        command = str((payload.get("tool_input") or {}).get("command") or "")
+    except Exception:  # noqa: BLE001 — 모양이 이상한 입력은 rcm 명령이 아니다
+        return False
+    try:
+        if _setup_net(command):
+            return False
+        letters = _letters(command)
+        if any(word.search(letters) for word in (_RCM_WORD, _RCMW_WORD, _CARGO_WORD)):
+            return True
+        return _net_hit(command)  # mutcheck: m5u-guard-crash-misses-hidden-rcmw
+    except Exception:  # noqa: BLE001 — 글을 읽다 터지면 rcm 을 부를지 모른다
+        return True
+
+
 def main() -> int:
     payload: Any = {}
     try:
@@ -2359,16 +3712,26 @@ def main() -> int:
         )
     except Exception as error:
         if not _about_setup(payload):
-            # 가드가 터져도 작업은 막지 않는다 — 대신 눈에 보이게 알린다
-            print(json.dumps({"systemMessage": f"guard_production.py failed: {error!r}"}))
-            return 0
-        # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
-        verdict = Verdict(
-            "deny",
-            f"The hook failed while judging this `rcm setup` command ({error!r}), so it cannot "
-            "tell where setup would write; it refuses it. Write it as a plain `rcm setup …` "
-            f"command, or fix tools/guard_production.py. See {DOCS}.",
-        )
+            if not _about_rcm(payload):  # mutcheck: m5u-guard-crash-allows-rcm
+                # rcm 과 무관한 명령은 가드가 터져도 막지 않는다 — 대신 눈에 보이게 알린다
+                print(json.dumps({"systemMessage": f"guard_production.py failed: {error!r}"}))
+                return 0
+            # rcm · rcmw · cargo 를 판정하다 터지면 막는다 — 운영 DB 를 열지 모른다(P3 2라운드)
+            verdict = Verdict(
+                "deny",
+                f"cannot judge — the hook failed while judging this command ({error!r}), which "
+                "names `rcm`, `rcmw` or `cargo`, so it cannot tell whether it opens the production "
+                "data directory; it refuses it. Write the command as plain words on one line, or "
+                f"fix tools/guard_production.py. See {DOCS}.",
+            )
+        else:
+            # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
+            verdict = Verdict(
+                "deny",
+                f"The hook failed while judging this `rcm setup` command ({error!r}), so it "
+                "cannot tell where setup would write; it refuses it. Write it as a plain "
+                f"`rcm setup …` command, or fix tools/guard_production.py. See {DOCS}.",
+            )
     if verdict is None:
         return 0
     print(

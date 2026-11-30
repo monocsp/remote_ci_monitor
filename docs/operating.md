@@ -857,6 +857,98 @@ is still the production one — and so is a test config run with `RCM_SERVER_DAT
 production. `cd <dir> && rcm …` is judged in `<dir>`; `env -i`, `env -u NAME`, `env -S '…'`, `exec`,
 `nohup`, `time`, `nice`, `timeout <duration>` (`30`, `1.5m`, `.5`, `1e1`, `inf`), `command` and a `( … )` or `{ … }` group do not hide the command. The hook does not look
 inside `bash -c '…'`, `xargs`, `uv run` or `$(…)`, and does not resolve symlinks.
+A redirection in front of a command (`2>/dev/null rcm worker …`) does not hide it either.
+
+The Rust worker `rcmw` gets the same refusals. `rcmw run --handoff-fd <n> -- <words>` is judged
+as `rcm <words>`, but `rcmw` reads its configuration only from the handoff on fd `<n>`, not from
+those words. So on a machine with a production install it passes only when that fd is filled
+from a plain file (`3<handoff.json`, in front of the command or after the `--` as well) whose
+`data_dir` is not production's. A pipe, a here-string, an `exec 3<…` in an earlier command,
+`3<&4`, `3<>` or a `$` in the file name is refused, whatever the words after `--` say.
+`cargo run --bin rcmw -- …` (also `--bin=rcmw`, `-p rcmw`, `--package rcmw`) is judged the same
+way, and `rcmw supervise … -- <command>` by the command it runs.
+
+The hook judges an `rcmw` command the way it judges `rcm setup`: from a short list of shapes it
+reads for certain, and nothing else. On a machine with a production install, a command is under
+the `rcmw` net when **anywhere** in its text, quoted text, arguments and here-documents included,
+there is a word whose name (the last part of a path) is `rcmw`, a glob that could match `rcmw`
+(`r?mw`, `*`), the word `--handoff-fd`, or `--handoff-fd` hidden behind `$` or a glob
+(`--handoff-f$X`). The hook reads a word the way bash builds it: it decodes `$'…'` escapes
+(`$'\x72cmw'` is `rcmw`), drops the `$` of `$"…"`, takes a `$(…)`, backticks, `${…}` or `$X`
+glued to other letters as "anything" (`r$(:)cmw`, `r${X}mw`), and takes one bracket expression
+as one letter (`rc[^x]w`, `rc[!x]w`, `rc[[:alpha:]]w`). A word that is only a substitution
+(`"$HOME"`) is not a name. The hook does not look for the command's place. Only three kinds of
+text are outside the net:
+
+- a command that only prints or searches text (`echo`, `cat`, `grep`, `ls`, as for `rcm setup`);
+- the message that `git` or `gh` only stores: `-m`, `--message`, `-F` or `--file` of `git commit`,
+  `git tag`, `git notes add` and `git notes append`, and `--title`, `--body`, `--body-file` or
+  `--notes` of `gh pr|issue|release create|edit|comment`, also as `"$(cat <<'EOF' … EOF)"`, and a
+  here-document when the whole text is that one command line and one `<<'EOF'`
+  (`git commit -F - <<'EOF'`). Words outside the message count, and so does a `$(…)` or
+  backticks in it. Text that git runs is not a message (`git -c alias.x='!…'`, `git rebase -x`,
+  `git bisect run`, `GIT_EDITOR=…`);
+- one plain `cargo build|test|check|clippy|doc|fmt …` on its own (`cargo build -p rcmw`), with no
+  second command, redirection, `$`, backslash or glob, and before `--` only these options:
+  `-p`/`--package <name>`, `--bin <name>`, `--test <name>`, `--lib`, `--tests`, `--release`,
+  `--locked`, `--frozen`, `--offline`, `--workspace`, `--all-targets`, `--no-run`, `--no-deps`,
+  `-q`, `-v`. Any other option (`--config`, which can make `rcmw` the runner or the
+  rustc wrapper, `-Z`, `--manifest-path`, `--target-dir`, `+toolchain`) puts it back under the
+  net. The words after `--` (a test-name filter) still count, so does `--handoff-fd` anywhere, and
+  `cargo run` is not this case.
+
+The price is that ordinary commands naming `rcmw` are refused unless they are written that way:
+`sudo cp target/release/rcmw /usr/local/bin`, `command -v rcmw`, `time cargo build -p rcmw`,
+`cd rust && cargo test -p rcmw`, `cargo build -p rcmw > build.log`,
+`cargo test -p rcmw --features x`, `rm -rf build/*`, `git add src/[A-Z]*`, `cat ${LOG}w`,
+`git grep -e '--handoff-fd'` and `rg -- --handoff-fd`. Each line of a here-document is judged too,
+so a document or message whose body holds a refused command line (`rcmw run …`) is refused; write
+it with an editor or the Write tool and pass the file (`git commit -F <file>`).
+
+A command under the net passes only as **one plain `rcmw` command** on its own, and then gets the
+judgement above:
+
+- one line of printable ASCII, with none of ``; | $ ` ( ) { } \ * ? [ ] # ! ^``, so a single
+  command: no `&&`, `||`, pipe, background `&`, `cd`, `pushd`, wrapper (`nohup`, `env`, `sudo`,
+  `time`, `tmux` …), `NAME=value` in front, command substitution, glob or backslash;
+- the command is `rcmw` (by name or path) or a `cargo run` that picks `rcmw` with `--bin rcmw`,
+  `--bin=rcmw`, `-p rcmw` or `--package rcmw`; a `cargo run` that names no binary is not read;
+- a `~` only as the unquoted start of a path (`3<~/h.json`); bash leaves a quoted one as it is
+  (`3<'~/h.json'` is `./~/h.json`), so that shape is refused;
+- `rcmw run --handoff-fd <n> [-- <rcm worker words>]` exactly as `rcmw` takes it (not
+  `--handoff-fd=<n>`), and fd `<n>` is filled by exactly one `<n><file>` (`<file>` for fd 0). A
+  second redirection of the same fd is refused rather than guessed: bash uses the last one and
+  zsh's MULTIOS joins them. Output redirections (`>log`, `>>log`, `2>&1`, `&>log`) are fine;
+- `rcmw supervise … -- <command>` follows the same rule for the command it runs, which must not
+  be a wrapper or `NAME=value`.
+
+Anything else gets `cannot judge — …` and is refused, even with a test handoff, for example a
+copy of the binary under another name (`/tmp/w run --handoff-fd 3 …`), `tmux new -d "rcmw run …"`,
+`cd -P /other && rcmw run …`, `cp prod.json h.json && rcmw run …`, or `3<good.json 3<prod.json`.
+When the command would be refused on its own too (a production handoff or config), that reason
+follows. Run the plain `rcmw` command as its own Bash call, for example
+`rcmw run --handoff-fd 3 3<handoff.json`, or start the worker with
+`rcm worker --config <test worker.toml>`.
+
+The hook stops mistakes. It does not see a deliberate way around it: a renamed binary called from
+a script file, a command that hides both names (a variable or a brace such as `r{c,}mw` for the
+name, and a variable that builds `--handoff-fd`), or an alias or function from a shell profile.
+This is the same line as the `rcm` rules. The hook does not promise to see through every name or
+`--handoff-fd` hidden on purpose with quotes, escapes, substitutions, globs or variables; it is
+there to stop mistakes. It does not resolve symlinks either: a renamed copy is
+out of reach anyway, and a renamed `run` still shows `--handoff-fd`, so it falls outside the plain
+shape and is refused.
+
+A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is a refusal
+too; for any other command the hook warns and lets it run. For every command the hook splits the
+text as the shell does: a `\`-newline joins two lines, a backslash escapes the next character,
+`\'` inside `$'…'` does not end it, and a single `&` starts a new command, also right after a
+quoted redirection target, so `true & rcm worker --config <production>` and
+`echo >'f'& rcm worker --config <production>` are refused. A here-document body is split as a
+text of its own, so an apostrophe in it (`it's`) does not hide the command after its closing word,
+and a quote over two lines of a body that `bash <<'EOF'` runs is read as bash reads it. The closing
+line is judged as well, so a `<<` that the shell does not open (in a comment or `$[1<<2]`) hides no
+line.
 
 ## Keeping clients on the server's version
 
@@ -1255,6 +1347,125 @@ rcm version
 Point `RCM_VENV` at the virtual environment that holds `rcm` when it is not the one on `PATH`,
 and set `RCM_TOKEN` on a server with `read_auth = "basic"`. `pipx` users run
 `pipx install --force "$tmp"/*.whl` in place of the `pip install` line.
+
+## The Rust worker (experimental)
+
+A remote worker can run on `rcmw`, the Rust implementation of the worker, instead of the Python
+one. The service file does not change: it still starts `rcm worker --config <worker.toml>`, which
+reads and checks the config as always and then hands the worker over to `rcmw` in the same
+process, so launchd and systemd see the same PID and `rcm doctor` reads the service as before.
+The default stays `implementation = "python"`; nothing switches by itself.
+
+### Switching a worker to Rust
+
+1. Wait until the worker runs no job (`rcm top`). Restarting it reports its running jobs as
+   `lost` (`worker stopped`), as with any restart.
+2. Put an `rcmw` of the same version as `rcm --version`, built for this machine, where the
+   service can read it — not under `~/Documents`, `~/Desktop` or `~/Downloads` on macOS. Build
+   it with `cargo build --release --locked` in `rust/` at that release's tag, or take the one the
+   server hands out (`worker_binaries_dir` in the server keys, see
+   [Configuration](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
+3. In `worker.toml`, set `implementation = "rust"` and `rust_binary = "<absolute path to rcmw>"`,
+   or leave `rust_binary` out to run the `rcmw` the server hands out. The path must be absolute
+   (`~/` is fine); a relative path is a config error (exit 2), because the shell that runs
+   `--check` and the service may start in different folders.
+   `RCM_WORKER_IMPLEMENTATION` and `RCM_WORKER_RUST_BINARY` in the service environment win over
+   the file. `PATH` is never searched.
+4. Run `rcm worker --check --config <worker.toml>`. Its `worker impl` row says
+   `rust · <path> · v<version> · <target> · sha256 <hash>`; compare the hash with the release's
+   `SHA256SUMS`. Without `rust_binary` the check fetches the server's `rcmw` as the start does,
+   and `<path>` is the file in the cache. When the binary cannot run, the `rust binary` row is a
+   FAIL with the line `rcm worker` would stop on (exit 2), and the `worker impl` row says how to
+   fix it: a missing file, a path this user cannot reach (`cannot be read`), `chmod +x`, a binary
+   for another platform or another version. When the sha256 or the quarantine attribute cannot be
+   read, the row is a warning that says which. `rcm doctor --role worker` shows the same
+   `worker impl` row: `ok` with those facts, `warn` for a binary that runs but carries the macOS
+   quarantine attribute or a fact it could not read, and `fail` for a binary or a config
+   `rcm worker` refuses. doctor does not download the server's `rcmw`: without `rust_binary` its
+   row is a `warn` that says `rust · the rcmw the server hands out (not checked here)`, and
+   `rcm worker --check` is the way to see that binary.
+5. Restart the service: `launchctl kickstart -k gui/<uid>/<label>` or
+   `systemctl --user restart <unit>`. If you put the variables above into the service file, edit
+   the installed copy, `~/Library/LaunchAgents/<label>.plist` on macOS or
+   `~/.config/systemd/user/<unit>` on Linux, not the file setup wrote under `<config dir>/service`.
+   A restart does not read the changed file: on launchd run `launchctl bootout gui/<uid>/<label>`
+   and `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist`, on systemd
+   `systemctl --user daemon-reload` and then the restart.
+6. `rcm machines --machine <name>` now shows `impl     rust`, and `GET /api/machines` carries
+   `"worker_impl": "rust"` for that machine to a request with a token. A Python worker shows `—`
+   and has no key: it does not send one, and the server does not fill one in. The value lives in
+   the server's memory and is replaced at every registration. A worker keeps its registration
+   across a server restart, so after one the machine shows `—` until the worker itself restarts.
+
+### Going back to the Python worker
+
+1. Wait until the worker runs no job (`rcm top`), as when switching: restarting it reports its
+   running jobs as `lost` (`worker stopped`). When you go back because `rcmw` itself stopped
+   (its binary is gone or broken, so `rcm worker` exits 2 at each start), there is nothing to
+   drain: no worker is running, and the jobs it ran when it stopped were already reported `lost`.
+2. Set `implementation = "python"` in `worker.toml` (or delete the line), and remove
+   `RCM_WORKER_IMPLEMENTATION` from the service environment if you put it there.
+3. Then restart the service. `launchctl kickstart -k` and `systemctl --user restart` restart the
+   process but `kickstart -k` does not read the service file again, and systemd keeps the unit it
+   loaded, so after you edit the service file's environment use `launchctl bootout
+   gui/<uid>/<label>` then `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist`
+   on launchd, or `systemctl --user daemon-reload` then `systemctl --user restart <unit>` on
+   systemd. The file to edit is the installed copy, `~/Library/LaunchAgents/<label>.plist` or
+   `~/.config/systemd/user/<unit>`, not the file setup wrote under `<config dir>/service`.
+
+`rcm worker --check` shows `worker impl` as `python`, or as
+`python (RCM_WORKER_IMPLEMENTATION)` when that variable chose it. Both workers use the same
+`data_dir`: the reports a stopped worker left on disk are sent, and the orphan checks of the
+previous process run, whichever implementation starts next. The server needs no change.
+
+There is no automatic fallback for a broken binary: a Rust worker whose `rcmw` is missing or
+wrong, or whose download from the server fails, stops with exit 2 rather than running Python.
+The one way a Rust config runs Python is a worker without `rust_binary` whose server answers
+`404 no_worker_binary` (it has no `rcmw` of this version): the worker writes
+`rcm: no rcmw <version> for <target> on the server — running the Python worker` and runs the
+Python worker
+([the worker binary](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
+
+### What the Rust worker refuses
+
+`rcm worker` refuses, before it looks for a server, a configuration the Rust worker cannot run
+yet, and exits 2 with one line:
+
+```
+rcm: server = "auto" is not supported by the Rust worker yet — use implementation = "python"
+```
+
+The same line names `server = ""`, `pair_secret` (a paired worker) and an `https://` server: the
+Rust worker has no TLS. Run those machines on the Python worker. The Rust worker does not follow
+redirects either. A 3xx answer counts as a failed request: the worker backs off as for a 5xx,
+keeps what it has to report, and logs once a minute
+
+```
+server answered 301 — rcmw does not follow redirects; set server to the final URL
+```
+
+The Python worker follows redirects, so a `server` URL behind a redirect works there.
+
+### Signing and the quarantine attribute
+
+`rcmw` carries only the ad-hoc signature the linker puts on an arm64 macOS binary; it is not
+notarized. A browser marks what it downloads with `com.apple.quarantine`, and macOS may then
+refuse to run the file. `rcm worker --check` and `rcm doctor --role worker` name the attribute
+and the fix:
+
+```sh
+xattr -d com.apple.quarantine <path to rcmw>
+```
+
+### Local Network permission
+
+On macOS 15 and later, a launchd service without Local Network permission cannot send to the
+LAN (`EHOSTUNREACH`, `No route to host`) while the queue still looks healthy
+([run as a service](#run-as-a-service)). After the switch the program running is `rcmw`, and which
+entry macOS asks about or lists has not been measured yet. If the worker's log says it cannot
+reach the server with `No route to host` and `rcm machines` shows it `down`, allow the entry in
+System Settings ▸ Privacy & Security ▸ Local Network and restart the worker; it then registers.
+`rcm doctor --role worker` keeps its `local network` reminder.
 
 ## When a worker cannot be reached
 
