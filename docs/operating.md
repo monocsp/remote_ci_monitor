@@ -1464,10 +1464,12 @@ On macOS 15 and later, a launchd service without Local Network permission cannot
 LAN (`EHOSTUNREACH`, `No route to host`) while the queue still looks healthy
 ([run as a service](#run-as-a-service)). After the switch macOS judges the permission for
 `rcmw`, not for the Python that the service file names. A test launchd service switched this way
-on macOS 27 showed it: the system log said `LocalNetwork: found bundle id rcmw by PID`, and before
-`rcmw` was allowed its connections to another machine on the LAN failed with
-`No route to host (os error 65)` (the kernel log names `rcmw` and `NECP`), where the Python
-worker's connections from the same service went out. So a Rust worker whose server runs on another
+on macOS 27 showed it: before `rcmw` was allowed its connections to another machine on the LAN
+failed with `No route to host (os error 65)`, and the kernel log named the service's process `rcmw`
+with the reason `NECP`, where the Python worker's connections from the same service went out. In
+the same seconds the system log said `LocalNetwork: found bundle id rcmw by PID`; that line carries
+no process ID and other `rcmw` processes were running on that Mac, so it was not tied to the
+service. So a Rust worker whose server runs on another
 machine is likely not to register until `rcmw` is allowed. This is inferred from that one
 connection to the LAN's gateway; a worker with its server on another machine was not run. A server
 on the same Mac is not affected, even at its LAN address: that traffic stays on the loopback

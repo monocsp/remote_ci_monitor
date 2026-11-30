@@ -150,9 +150,9 @@ of a key bumps that number and is listed here.
 ### Changed
 - **`docs/operating.md` says which Local Network entry a Rust worker needs.** After a launchd
   worker is switched to Rust, macOS judges the Local Network permission for `rcmw`, not for the
-  Python the service file names: a test service on macOS 27 logged
-  `LocalNetwork: found bundle id rcmw by PID`, and `rcmw`, which had not been allowed, got
-  `No route to host (os error 65)` to another machine on the LAN. A worker whose server runs on the
+  Python the service file names: on a test service on macOS 27, `rcmw`, which had not been allowed,
+  got `No route to host (os error 65)` to another machine on the LAN, and the kernel named the test
+  service's process `rcmw` when it dropped that connection. A worker whose server runs on the
   same Mac is not affected. The section shows the worker's log line and says to allow `rcmw` and
   restart the worker; the run did not allow it, so the prompt and the registration after allowing
   it have not been checked yet. ([#318](https://github.com/monocsp/remote_ci_monitor/pull/318))
