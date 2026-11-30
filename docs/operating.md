@@ -1363,7 +1363,8 @@ The default stays `implementation = "python"`; nothing switches by itself.
 2. Put an `rcmw` of the same version as `rcm --version`, built for this machine, where the
    service can read it — not under `~/Documents`, `~/Desktop` or `~/Downloads` on macOS. Build
    it with `cargo build --release --locked` in `rust/` at that release's tag, or take the one the
-   server hands out (`worker_binaries_dir` in the server keys).
+   server hands out (`worker_binaries_dir` in the server keys, see
+   [Configuration](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
 3. In `worker.toml`, set `implementation = "rust"` and `rust_binary = "<absolute path to rcmw>"`.
    `RCM_WORKER_IMPLEMENTATION` and `RCM_WORKER_RUST_BINARY` in the service environment win over
    the file. `PATH` is never searched.
