@@ -304,7 +304,9 @@ def test_rw24_rcmw_supervise_does_not_hide_the_command_it_runs(inner):
     assert want is not None, inner
     got = bash(f"rcmw supervise --parent 1 --grace 5 -- {inner}")
     assert got is not None and got.decision == want.decision, inner
-    assert want.reason in got.reason
+    # P3 3라운드 — 안쪽이 평범한 rcmw 명령이 아니면 둘 다 「cannot judge」 이고, 그 뒤에 붙는
+    # 「혼자서도 막히는 까닭」 이 안쪽 명령의 것이다
+    assert want.reason.rsplit("refused too: ", 1)[-1] in got.reason
 
 
 # ── 개발 빌드가 운영 `worker-sessions` 를 건드리지 않는다(주인 해시) ─────────
@@ -683,6 +685,9 @@ def test_rw24_p3r2_common_commands_still_pass(command):
         # git · gh 의 인자여도 명령 치환은 실행된다
         'git commit -m "$(rcmw run --handoff-fd 3 3<{prod})"',
         'gh pr comment 1 --body "`/tmp/w run --handoff-fd 3 3<{prod}`"',
+        # 셸이 읽는 here-document 몸
+        "sh <<'EOF'\nrcmw run --handoff-fd 3 3<{prod}\nEOF",
+        "cat <<EOF | sh\n/tmp/w run --handoff-fd 3 3<{prod}\nEOF",
     ],
 )
 def test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused(docs, shape):
@@ -841,6 +846,9 @@ def test_rw24_p3r3_4_the_split_sees_the_ampersand_after_a_quoted_target():
         "rcmw --version",
         f"{RCMW_ABS} --version",
         "rcmw supervise --parent 1 --grace 5 -- sleep 1",
+        # here-document 몸은 명령이 아니다 — 글로 받는 cat · git 의 몸
+        "cat <<'EOF' > notes.md\nrcmw run --handoff-fd 3 3<h.json\nEOF",
+        "git commit -F - <<'EOF'\nfix(guard): rcmw run --handoff-fd 3 3<h.json\nEOF",
     ],
 )
 def test_rw24_p3r3_ordinary_commands_pass(command):
