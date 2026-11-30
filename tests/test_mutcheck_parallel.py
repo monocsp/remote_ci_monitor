@@ -114,7 +114,7 @@ def test_the_report_follows_the_list_not_the_finish_order(monkeypatch, capsys):
     mutants = tuple(M(f"m{i}", "VALUE = 1", "VALUE = 2") for i in range(5))
     delays = {"m0": 0.4, "m1": 0.3, "m2": 0.0, "m3": 0.2, "m4": 0.0}
 
-    def fake(m, keep):
+    def fake(m, keep, cargo_target=None):
         time.sleep(delays[m.name])
         return (m.name != "m3"), f"done {m.name}"
 
@@ -134,7 +134,7 @@ def test_the_report_follows_the_list_not_the_finish_order(monkeypatch, capsys):
 def test_a_mutant_that_crashes_is_a_failure_and_the_rest_still_report(monkeypatch, capsys):
     mutants = (M("a", "x", "y"), M("boom", "x", "y"), M("c", "x", "y"))
 
-    def fake(m, keep):
+    def fake(m, keep, cargo_target=None):
         if m.name == "boom":
             raise RuntimeError("copy failed")
         return True, "fine"
@@ -155,7 +155,7 @@ def test_chrome_mutants_never_run_at_the_same_time(monkeypatch, capsys):
     peak = []
     lock = threading.Lock()
 
-    def fake(m, keep):
+    def fake(m, keep, cargo_target=None):
         with lock:
             running.append(m.name)
             peak.append(sum(1 for n in running if n.startswith("c")))
