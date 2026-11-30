@@ -62,7 +62,8 @@ RW29-b-quarantine|launchd|격리 속성을 붙인 rcmw: --check · doctor 가 �
 RW29-b-unsigned|launchd|서명을 뗀 rcmw: --check · doctor 가 FAIL 을 말하고, 서비스는 로그 · launchctl 에 드러난다(조용한 중단 0)
 RW29-a-lan|launchd|LAN 주소로 연 시험 서버에 launchd 워커(Python · Rust)가 등록하는가
 RW29-a-probe|launchd|launchd 워커(Python · Rust)가 기본 게이트웨이(다른 LAN 호스트)로 보낸 연결의 결과 — EHOSTUNREACH 면 Local Network 거부
-RW29-a-entry|launchd|Local Network 권한 항목이 누구 이름인가 — 허용 창 · 설정 화면은 사람 손(SKIP, 잰 것을 적는다)
+RW29-a-entry|launchd|Local Network 권한 항목이 누구 이름인가 — 시스템 로그(/usr/bin/log)의 「LocalNetwork: found bundle id … by PID」 와 NECP 로 떨어진 연결
+RW29-a-allow|launchd|허용 창을 눌러 허용한 뒤 다시 시작하면 등록되는가 — 사람 손(SKIP, 잰 것을 적는다)
 RW29-clean|launchd|시험 라벨이 launchd 에 없고(launchctl print 실패) plist 가 없고 띄운 프로세스가 없다
 EOF
 }
@@ -462,7 +463,7 @@ svc_watch() { # svc_watch <tag> <seconds> — mark 뒤의 것만 → REG(1 · 0)
 
 run_launchd() {
   local reg1 pid1 comm1 impl1 j1 s1 w1 j2 s2 w2 reg2 pid2 comm2 impl2 j3 s3 w3 lost states rc
-  local qc qd qrc qdrc uc ud urc udrc row
+  local qc qd qrc qdrc uc ud urc udrc qrow urow qok uok
   UIDN=$(id -u)
   LW="$B/lw"
   LABEL="$LABEL_PREFIX.$RID"
@@ -543,6 +544,9 @@ run_launchd() {
     verdict RW29-c FAIL "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data: outside_tcc=$(outside_tcc "$LW/worker-data" "$REAL_HOME" && echo 1 || echo 0) · written=$([ -n "$(ls -A "$LW/worker-data" 2>/dev/null)" ] && echo 1 || echo 0)"
   fi
 
+  # 여기부터 시스템 로그를 읽는다 — (b) 의 AppleSystemPolicy 거부와 (a) 의 Local Network 판정
+  SYS_T0=$(date '+%Y-%m-%d %H:%M:%S')
+
   # (b) 격리 속성을 붙인 rcmw
   cp "$RCMW" "$LW/q/rcmw"
   xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$LW/q/rcmw"
@@ -557,12 +561,9 @@ run_launchd() {
   svc_down || true
   qc=$(grep -c 'com.apple.quarantine' "$OUT/lw-q-check.txt" || true)
   qd=$(grep -c 'com.apple.quarantine' "$OUT/lw-q-doctor.txt" || true)
-  row="check exit $qrc (quarantine named ${qc}×) · doctor exit $qdrc (named ${qd}×) · --version $(tr '\n' ' ' <"$OUT/lw-q-version.txt")· service registered=$REG · log lines $(grep -c . "$OUT/lw-q.log" || true) (quarantine named $(grep -c quarantine "$OUT/lw-q.log" || true)) · $(grep -v '^registered' "$OUT/lw-q.launchctl.txt" | tr '\n' ' ')"
-  if [ "$qc" -ge 1 ] && [ "$qd" -ge 1 ] && { [ "$REG" = 1 ] || grep -q . "$OUT/lw-q.log"; }; then
-    verdict RW29-b-quarantine PASS "$row"
-  else
-    verdict RW29-b-quarantine FAIL "$row"
-  fi
+  qrow="check exit $qrc (quarantine named ${qc}×) · doctor exit $qdrc (named ${qd}×) · --version $(tr '\n' ' ' <"$OUT/lw-q-version.txt")· service registered=$REG · log lines $(grep -c . "$OUT/lw-q.log" || true) (quarantine named $(grep -c quarantine "$OUT/lw-q.log" || true)) · $(grep -v '^registered' "$OUT/lw-q.launchctl.txt" | tr '\n' ' ')"
+  qok=0
+  if [ "$qc" -ge 1 ] && [ "$qd" -ge 1 ] && { [ "$REG" = 1 ] || grep -q . "$OUT/lw-q.log"; }; then qok=1; fi
 
   # (b) 서명을 뗀 rcmw
   cp "$RCMW" "$LW/u/rcmw"
@@ -579,12 +580,9 @@ run_launchd() {
   svc_down || true
   uc=$(grep -c 'FAIL' "$OUT/lw-u-check.txt" || true)
   ud=$(grep -ci 'fail' "$OUT/lw-u-doctor.txt" || true)
-  row="check exit $urc (FAIL rows $uc) · doctor exit $udrc (fail rows $ud) · --version $(tr '\n' ' ' <"$OUT/lw-u-version.txt")· service registered=$REG · log lines $(grep -c . "$OUT/lw-u.log" || true) (signature named $(grep -ci 'sign' "$OUT/lw-u.log" || true)) · $(grep -v '^registered' "$OUT/lw-u.launchctl.txt" | tr '\n' ' ')"
-  if [ "$urc" != 0 ] && [ "$uc" -ge 1 ] && [ "$ud" -ge 1 ] && { [ "$REG" = 1 ] || grep -q . "$OUT/lw-u.log"; }; then
-    verdict RW29-b-unsigned PASS "$row"
-  else
-    verdict RW29-b-unsigned FAIL "$row"
-  fi
+  urow="check exit $urc (FAIL rows $uc) · doctor exit $udrc (fail rows $ud) · --version $(tr '\n' ' ' <"$OUT/lw-u-version.txt")· service registered=$REG · log lines $(grep -c . "$OUT/lw-u.log" || true) (signature named $(grep -ci 'sign' "$OUT/lw-u.log" || true)) · $(grep -v '^registered' "$OUT/lw-u.launchctl.txt" | tr '\n' ' ')"
+  uok=0
+  if [ "$urc" != 0 ] && [ "$uc" -ge 1 ] && [ "$ud" -ge 1 ] && { [ "$REG" = 1 ] || grep -q . "$OUT/lw-u.log"; }; then uok=1; fi
 
   # (a) LAN — 이 머신의 LAN 주소로 연 서버에 두 구현이 등록했는가(위 (d))
   if [ -z "$LAN" ]; then
@@ -615,9 +613,32 @@ run_launchd() {
       *) verdict RW29-a-probe PASS "python → <gateway-ip>: $pa · rcmw → <gateway-ip>: $ra — each said it in its log (out/lw-probe-*.log)" ;;
     esac
   fi
-  log show --last 10m --style compact --predicate 'process == "nehelper" OR subsystem == "com.apple.networkextension"' \
-    2>/dev/null | grep -iE 'rcmw|python|local ?network' | redact | tail -40 >"$OUT/lw-nehelper.txt" || true
-  verdict RW29-a-entry SKIP "— (사람 손 필요, 잰 것: LAN 서버 등록 python=$reg1 · rcmw=$reg2, 게이트웨이 연결 python=$pa · rcmw=$ra, nehelper 로그 $(grep -c . "$OUT/lw-nehelper.txt" || true)줄 — 허용 창과 설정의 항목 이름은 GUI 라 보지 못함)"
+  # 시스템 로그(이름이 log 인 하네스 함수와 헷갈리지 않게 /usr/bin/log). 같은 경로의 rcmw 만 센다
+  local sys asp_q asp_u lnet necp
+  sys="$OUT/lw-syslog.txt"
+  /usr/bin/log show --start "$SYS_T0" --style compact --predicate 'eventMessage CONTAINS[c] "rcmw"' \
+    2>/dev/null | grep -E 'LocalNetwork|NECP|AppleSystemPolicy|Security policy' | redact >"$sys" || true
+  asp_q=$(grep -c "Security policy would not allow process: .*/lw/q/rcmw" "$sys" || true)
+  asp_u=$(grep -c "Security policy would not allow process: .*/lw/u/rcmw" "$sys" || true)
+  lnet=$(grep -c 'LocalNetwork: found bundle id rcmw by PID' "$sys" || true)
+  necp=$(grep -c 'process: rcmw:.*reason: NECP' "$sys" || true)
+  if [ "$qok" = 1 ]; then
+    verdict RW29-b-quarantine PASS "${qrow}· AppleSystemPolicy refused it ${asp_q}× (out/lw-syslog.txt)"
+  else
+    verdict RW29-b-quarantine FAIL "${qrow}· AppleSystemPolicy refused it ${asp_q}×"
+  fi
+  if [ "$uok" = 1 ]; then
+    verdict RW29-b-unsigned PASS "${urow}· AppleSystemPolicy refused it ${asp_u}× (out/lw-syslog.txt)"
+  else
+    verdict RW29-b-unsigned FAIL "${urow}· AppleSystemPolicy refused it ${asp_u}×"
+  fi
+  # (a) 권한 항목의 이름 — macOS 가 Local Network 판정에서 이 프로세스를 무엇으로 찾았나
+  if [ "$lnet" -ge 1 ] && [ "$necp" -ge 1 ]; then
+    verdict RW29-a-entry PASS "macOS looked the worker up as 'rcmw' (LocalNetwork: found bundle id rcmw by PID ${lnet}×) and dropped its connection by NECP policy ${necp}× — the entry is rcmw, not the Python named in the service file (out/lw-syslog.txt)"
+  else
+    verdict RW29-a-entry UNKNOWN "the system log has no LocalNetwork lookup of rcmw (${lnet}×) or NECP drop (${necp}×) since the probe (out/lw-syslog.txt)"
+  fi
+  verdict RW29-a-allow SKIP "— (사람 손 필요, 잰 것: LAN 서버 등록 python=$reg1 · rcmw=$reg2, 게이트웨이 연결 python=$pa · rcmw=$ra, 시스템 로그의 rcmw 조회 ${lnet}회 — 허용 창을 눌러 허용한 뒤 다시 시작해 등록되는지는 GUI 라 보지 못함)"
 
   launchd_clean
   server_stop
