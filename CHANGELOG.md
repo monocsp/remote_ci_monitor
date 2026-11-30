@@ -7,13 +7,17 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-01
+
+A patch release. The release workflow's `rcmw` smoke test now accepts a host whose GPU utilization cannot be read (`null`), so the GitHub release of 0.14.0 — which stopped at that test on the hosted macOS runner — is published as 0.14.1 with the wheel, `rcmw-aarch64-apple-darwin` and `SHA256SUMS`. No database, wire or configuration change; restart only.
+
 ### Fixed
 - **A release publishes its `rcmw` assets again when the build runner cannot read GPU use.** The
   release smoke test compared the Rust worker's heartbeat with the committed wire golden, which
   holds a GPU utilization number; a virtual Mac runner reports none (`util_pct` is `null`, as the
   Python worker sends there too), so v0.14.0's `rcmw-smoke` job failed and the GitHub release and
   wheel were not published. The golden now takes `null` for the GPU utilization and used memory;
-  any other type there is still a difference.
+  any other type there is still a difference. ([#321](https://github.com/monocsp/remote_ci_monitor/pull/321))
 
 ## [0.14.0] - 2026-12-01
 
@@ -2955,7 +2959,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.1...v0.12.0
