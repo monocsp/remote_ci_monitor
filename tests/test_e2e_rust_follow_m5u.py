@@ -25,6 +25,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -32,11 +33,12 @@ from typing import Any
 import pytest
 
 import rust_tool
-from follow_helpers import INSTALLED, NEW, NEW2, entries, make_bootloader
-from remote_ci_monitor import follow
+from follow_helpers import INSTALLED, NEW, NEW2, child_env, entries, make_bootloader
+from remote_ci_monitor import follow, remote_worker
 from remote_ci_monitor import worker_binaries as wb
 from remote_ci_monitor.core.model import QUEUED, SUCCEEDED
 from remote_ci_monitor.server import ApiError
+from test_cli_worker import WORKER
 from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV, check_real_worker
 from test_e2e_worker_m5q import (
     DRAINING,
@@ -122,6 +124,38 @@ class RustStack(Stack):
         self.binaries.mkdir()
         self.srv.cfg.server.worker_binaries_dir = str(self.binaries)
         self.shas: dict[str, str] = {}
+        #: 받아들인 등록마다 (워커 이름, 본문) — 세션 id 와 `previous_sessions` 를 본다
+        self.bodies: list[tuple[str, dict[str, Any]]] = []
+        counted = self.srv.app.worker_register
+
+        def register(token: Any, body: Any) -> Any:
+            out = counted(token, body)
+            if isinstance(body, dict):
+                self.bodies.append((token.name, dict(body)))
+            return out
+
+        self.srv.app.worker_register = register  # type: ignore[method-assign]
+
+    def sessions_of(self, name: str, version: str) -> list[dict[str, Any]]:
+        """`name` 이 `version` 으로 받아들여진 등록 본문들."""
+        return [b for n, b in self.bodies if n == name and b.get("version") == version]
+
+    def spawn_python(self, log: Path, name: str) -> subprocess.Popen:
+        """같은 서버 · 같은 풀의 Python 워커(설치본 앞단, 구현 env 없음). 다른 머신처럼 자기
+        HOME · 캐시 · data_dir 를 쓴다."""
+        env = child_env(
+            self.tmp / f"py-{name}",
+            self.boot,
+            RCM_WORKER_TOKEN=self.srv.tokens[name],
+            PYTHONUNBUFFERED="1",
+        )
+        argv = self.argv()
+        argv[argv.index("--data") + 1] = str(self.tmp / f"worker-data-{name}")
+        f = log.open("ab")
+        p = subprocess.Popen(argv, env=env, stdout=f, stderr=subprocess.STDOUT, cwd=str(self.tmp))
+        f.close()
+        self.procs.append(p)
+        return p
 
     def serve(self, version: str) -> str:
         """`version` 의 `rcmw` 를 서버 폴더에 둔다(운영자가 릴리스 자산을 놓듯이). sha256 을
@@ -167,6 +201,17 @@ def clean_log(text: str) -> None:
     assert "panicked at" not in text and "Traceback" not in text, text[-4000:]
 
 
+def assert_previous_session(stack: RustStack, name: str = WORKER) -> None:
+    """RW21 — 따라간 뒤 서버가 내준 새 rcmw 가 새 세션이고, 드레인 전 세션은 새 등록의
+    `previous_sessions` 에 오른다."""
+    old = stack.sessions_of(name, INSTALLED)
+    new = stack.sessions_of(name, NEW)
+    assert len(old) == 1 and len(new) == 1, stack.bodies
+    before, after = old[0]["worker_session_id"], new[0]["worker_session_id"]
+    assert before != after, stack.bodies
+    assert before in new[0].get("previous_sessions", []), new[0]
+
+
 @pytest.fixture(scope="module")
 def bootloader(tmp_path_factory):
     return make_bootloader(tmp_path_factory.mktemp("boot") / "venv")
@@ -195,6 +240,7 @@ def test_rw21_rust_follows_on_start_in_the_same_process(stack, tmp_path):
     assert p.poll() is None, log.read_text()
     stack.assert_rust(p.pid, NEW)
     assert stack.registers == [NEW]
+    assert stack.health == 1, stack.paths  # m5q 와 같다 — ① 의 한 번
     assert stack.client == 1 and stack.binary_gets == 1, stack.paths
     text = log.read_text()
     assert f"rcm: following server v{NEW} (installed v{INSTALLED})" in text
@@ -216,6 +262,7 @@ def test_rw21_rl32_rust_follows_a_409_in_the_same_process(stack, tmp_path):
     assert p.poll() is None, log.read_text()
     stack.assert_rust(p.pid, NEW)
     assert stack.registers == [INSTALLED, NEW]
+    assert stack.health == 2, stack.paths  # m5q 와 같다 — 첫 ① · 409 뒤 설치본의 ①
     assert stack.client == 1 and stack.binary_gets == 2, stack.paths
     text = log.read_text()
     assert f"[rcm worker] register: server runs v{NEW} — following" in text
@@ -317,7 +364,9 @@ def test_rw21_a_rust_drain_restarts_in_the_same_process_without_losing_the_job(s
         wait_for(lambda: stack.srv.store.get_job(nxt).state == SUCCEEDED, "next job", log)
         job = stack.srv.store.get_job(jid)
         assert job.state == SUCCEEDED, (job.state, job.summary)
+        assert job.summary != remote_worker.STOP_SUMMARY
         assert stack.registers == [INSTALLED, NEW]
+        assert_previous_session(stack)
         assert len(sup.spawned) == 1 and p.poll() is None, log.read_text()
         stack.assert_rust(p.pid, NEW)
         text = log.read_text()
@@ -430,6 +479,7 @@ def test_rl12_b_rw21_b_rust_drain_exec_report_is_sent_before_the_new_image_regis
         new_reg = [at for kind, at, v in events if kind == "register" and v == NEW]
         assert len(ok) == 1 and new_reg and ok[0] < new_reg[0], events
         assert any(st == 503 for kind, _, st in events if kind == "finish"), events
+        assert_previous_session(stack)
         assert len(sup.spawned) == 1 and p.poll() is None, log.read_text()
         stack.assert_rust(p.pid, NEW)
         beats = sum(1 for x in stack.paths if x == "/worker/heartbeat")
@@ -485,3 +535,90 @@ def test_rw20_a_rust_drains_then_runs_the_python_worker_when_the_server_has_no_r
         clean_log(text)
     finally:
         sup.close()
+
+
+# ── RW20 (c): 한 서버에 두 구현이 섞여 붙는다 ──────────────────────────────────────────
+
+#: 같은 서버의 Python 워커 이름(토큰은 `WorkerServer` 가 만든다)
+PY_WORKER = "build-03"
+
+
+@pytest.mark.slow
+def test_rw20_c_python_and_rust_workers_on_one_server_share_the_pool_and_the_decisions(
+    stack, tmp_path
+):
+    # RW20 (c) 「구현이 달라도 같은 풀 · 같은 판정이다」. 같은 서버 버전에 Rust 워커(build-02,
+    # 서버가 내준 rcmw)와 Python 워커(build-03, 설치본)가 같은 풀 linux 로 붙는다. 서버는 둘의
+    # 등록을 같은 버전으로 받고, 같은 풀의 잡을 둘이 하나씩 집는다. 서버가 올라가면 둘 다 새 잡을
+    # 집지 않고 도는 잡을 끝까지 보고한 뒤, 같은 PID 로 새 버전에 다시 등록한다. 드레인 뒤에 넣은
+    # 잡은 다시 뜬 쪽이 집는다
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    add_presets(stack, marks)
+    stack.serve(INSTALLED)
+    stack.serve(NEW)
+    logs = {WORKER: tmp_path / "rust.log", PY_WORKER: tmp_path / "python.log"}
+    procs = {
+        WORKER: stack.spawn(logs[WORKER]),
+        PY_WORKER: stack.spawn_python(logs[PY_WORKER], PY_WORKER),
+    }
+    both = tmp_path / "both.log"
+
+    def version_of(name: str) -> str | None:
+        row = stack.srv.store.get_worker(name)
+        return row.version if row is not None else None
+
+    def dump() -> None:
+        both.write_text("".join(f"── {n}\n{p.read_text()}" for n, p in logs.items()))
+
+    def waiting(cond: Any, what: str, timeout: float = 45) -> None:
+        def check() -> bool:
+            dump()
+            return bool(cond())
+
+        wait_for(check, what, both, timeout=timeout)
+
+    waiting(lambda: all(version_of(n) == INSTALLED for n in logs), f"both registered v{INSTALLED}")
+    for name in logs:
+        row = stack.srv.store.get_worker(name)
+        assert row is not None and row.pool == "linux" and row.version == INSTALLED, row
+    stack.assert_rust(procs[WORKER].pid, INSTALLED)
+    assert "rcmw" not in command_of(procs[PY_WORKER].pid)
+    # 같은 풀의 잡 둘을 둘이 하나씩 집는다(레인 1 씩)
+    jobs = [stack.srv.queued_job(preset="hold") for _ in range(2)]
+    waiting(lambda: all((marks / f"started.{j}").exists() for j in jobs), "both holds started")
+    takers = {stack.srv.store.get_job(j).worker_name for j in jobs}
+    assert takers == {WORKER, PY_WORKER}, takers
+    # 서버가 올라간다 — 같은 판정: 둘 다 드레인한다
+    stack.bump(NEW)
+    waiting(lambda: all(DRAINING in p.read_text() for p in logs.values()), "both draining")
+    nxt = stack.srv.queued_job(preset="envdump")
+    beats = sum(1 for x in stack.paths if x == "/worker/heartbeat")
+    waiting(
+        lambda: sum(1 for x in stack.paths if x == "/worker/heartbeat") >= beats + 4,
+        "heartbeats while both drain",
+    )
+    assert stack.srv.store.get_job(nxt).state == QUEUED  # 드레인 중에는 어느 쪽도 집지 않는다
+    for j in jobs:
+        (marks / f"go.{j}").touch()
+    waiting(lambda: all(version_of(n) == NEW for n in logs), f"both registered v{NEW}", 60)
+    for j in jobs:
+        job = stack.srv.store.get_job(j)
+        assert job.state == SUCCEEDED, (j, job.state, job.summary)
+        assert job.summary != remote_worker.STOP_SUMMARY
+    waiting(
+        lambda: stack.srv.store.get_job(nxt).state == SUCCEEDED, "the job queued while draining"
+    )
+    for name, p in procs.items():
+        assert p.poll() is None, (name, logs[name].read_text())  # 같은 PID 다
+        row = stack.srv.store.get_worker(name)
+        assert row is not None and row.pool == "linux" and row.version == NEW, row
+        text = logs[name].read_text()
+        assert f"[rcm worker] server runs v{NEW} — {DRAINING}" in text, text
+        assert "install the same release" not in text
+        clean_log(text)
+    stack.assert_rust(procs[WORKER].pid, NEW)
+    assert " -P -c " in command_of(procs[PY_WORKER].pid)  # Python 은 따라간 BOOT 로 돈다
+    assert sorted(stack.registers) == sorted([INSTALLED, INSTALLED, NEW, NEW]), stack.registers
+    assert_previous_session(stack, WORKER)
+    assert_previous_session(stack, PY_WORKER)
