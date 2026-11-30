@@ -15230,6 +15230,63 @@ MUTANTS = (
         tests=("probe::tests::p6_t4_",),
         runner="cargo",
     ),
+    # ── M5u PR6 — 서버가 내주는 rcmw 와 앞단의 받기(docs/m5u-workplan.md §4.5 · §7.6) ──
+    Mutant(
+        # 바이너리 받기가 리다이렉트를 따른다 — Bearer 토큰이 Location 의 호스트로 간다(F25 · RW22)
+        name="m5u-binary-follow-takes-redirect",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    return no_redirect_opener()  # mutcheck: m5u-binary-follow-takes-redirect\n",
+        new="    return urllib.request.build_opener()\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_redirect_is_not_followed_and_the_token_stays",
+        ),
+    ),
+    Mutant(
+        # sha256 대조를 건너뛴다 — 깨진 바이트가 캐시에 남고 exec 된다(RW22 (c))
+        name="m5u-binary-sha-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if actual != sha:  # mutcheck: m5u-binary-sha-unchecked\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 서버가 준 바이너리의 sha256 이 틀리면 Python 으로 물러난다 — 그 길은 404
+        # `no_worker_binary` 하나뿐이다(결정 362 · 365)
+        name="m5u-fallback-on-bad-binary",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="            raise FetchError(  # mutcheck: m5u-fallback-on-bad-binary\n",
+        new="            raise NoServedBinary(actual, sha) if True else FetchError(\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 0700 이 아닌 캐시 폴더도 쓴다 — 남이 바꿔칠 수 있는 자리의 코드를 실행한다(RW22 (c))
+        name="m5u-binary-cache-mode-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "    if stat.S_IMODE(st.st_mode) != 0o700:"
+            "  # mutcheck: m5u-binary-cache-mode-unchecked\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_that_is_not_0700_is_refused",
+        ),
+    ),
+    Mutant(
+        # `local_rcmw_row` 가 바이너리가 없어도 ok 행을 낸다 — 라우트는 404 인데 `rcm check` 는
+        # 말하지 않는다(결정 365 · RW20 (a))
+        name="m5u-check-row-ignores-missing-rcmw",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_local_rcmw_row_is_absent_warn_or_ok",
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code",
+        ),
+    ),
 )
 
 

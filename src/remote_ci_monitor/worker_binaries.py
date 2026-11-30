@@ -1,43 +1,408 @@
-"""서버가 Rust 워커 바이너리 `rcmw` 를 내주고 앞단이 받아 둔다(M5u PR6) — 구현 전 자리.
+"""서버가 Rust 워커 바이너리 `rcmw` 를 내주고 앞단이 받아 둔다.
 
-시험(`tests/test_worker_binaries_m5u.py`)이 먼저다. 이름만 두고 아무것도 하지 않는다.
+M5u 결정 364 · 365 · 370, 오너 Q3 (a) · Q4 (a) · Q8 (d).
+
+서버 쪽. `[server] worker_binaries_dir` 아래에 운영자가 릴리스 자산(또는 `cargo build`)으로
+
+    <버전>/<target>/rcmw
+    <버전>/SHA256SUMS          # `<sha256>  <target>/rcmw` 줄(sha256sum 꼴)
+
+을 둔다. 라우트 `GET /worker/binary/<target>`(워커 토큰)은 **서버 자기 버전**의 그 파일을 내주고
+`X-RCM-SHA256`(SHA256SUMS 의 값) · `X-RCM-Version` 을 머리에 싣는다. 결정 81 의 「서버가 도는 것과
+받는 것이 같다」를 지키려고 다른 버전은 내주지 않는다. 없으면 404 `no_worker_binary` 다. 서버
+머신의 `rcm check` 는 같은 판정(`served_binary`)으로 `local rcmw` 행을 낸다 — 라우트와 행이
+갈리지 않는다.
+
+앞단 쪽. `implementation = "rust"` 인데 `rust_binary` 가 없으면 `fetch` 가 서버의 `rcmw` 를
+`$XDG_CACHE_HOME/rcm/workers/<sha256 앞 16자>/rcmw` 에 받는다. 신뢰 모델은 따라가기와 같다
+(`follow.py` 머리, F25): 서버가 준 코드를 실행한다. sha256 은 전송 중 깨짐을 잡는 장치이지 위조를
+막는 장치가 아니다. 막는 것은 셋 — 리다이렉트를 따르지 않아 토큰이 다른 호스트로 가지 않고, 0700 ·
+내 소유 폴더만 써서 남이 바꿔치지 못하고, 크기 상한과 sha256 으로 잘리거나 깨진 파일을 쓰지 않는다.
+「서명 검증」은 약속하지 않는다.
+
+Python 으로 도는 길은 서버의 404 `no_worker_binary`(`NoServedBinary`) 하나다. 나머지는 모두
+`FetchError` 이고 부르는 쪽이 한 줄과 종료 2 로 끝낸다(결정 362 · 365).
 """
 
 from __future__ import annotations
 
+import hashlib
+import http.client
+import json
+import os
+import platform
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+#: 내주는 target(Q8 (d) — 증거가 있는 macOS arm64 하나). 증거가 없는 target 은 이 목록과
+#: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
 SERVED_TARGETS = ("aarch64-apple-darwin",)
+BINARY_NAME = "rcmw"
 SUMS_NAME = "SHA256SUMS"
+ROUTE = "/worker/binary/"
 NO_BINARY_CODE = "no_worker_binary"
 SHA_HEADER = "X-RCM-SHA256"
 VERSION_HEADER = "X-RCM-Version"
+#: 받는 바이너리의 상한(바이트). 릴리스 `rcmw` 는 1~2 MB 다
 MAX_BINARY_BYTES = 64 * 1024 * 1024
+#: 받기 전체의 시한(초) — 조금씩 흘리는 서버도 이 안에 끊는다
+FETCH_TOTAL_SECONDS = 120.0
+#: 소켓 동작마다의 시한(초)
+FETCH_SOCKET_SECONDS = 15.0
+#: 404 본문을 읽는 상한
+ERROR_BODY_MAX = 64 * 1024
+CHUNK = 64 * 1024
+CHECK_ROW = "local rcmw"
+#: 캐시 폴더 이름(`$XDG_CACHE_HOME/rcm/` 아래 — 따라가기의 `clients/` 곁)
+CACHE_DIR = "workers"
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+_TRIPLES = {
+    ("darwin", "arm64"): "aarch64-apple-darwin",
+    ("darwin", "x86_64"): "x86_64-apple-darwin",
+    ("linux", "arm64"): "aarch64-unknown-linux-gnu",
+    ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
+}
 
 
 @dataclass(frozen=True)
 class Served:
+    """서버가 내줄 수 있는 바이너리 하나."""
+
     path: Path
     sha256: str
 
 
+class FetchError(Exception):
+    """서버의 바이너리를 쓸 수 없다 — 한 줄과 종료 2(Python 으로 물러나지 않는다)."""
+
+
+class NoServedBinary(Exception):
+    """서버가 404 `no_worker_binary` 로 답했다 — 그 버전 · target 의 바이너리가 서버에 없다.
+    Q4 (a) 의 길: 앞단이 한 줄을 남기고 Python 워커로 돈다."""
+
+    def __init__(self, version: str, target: str):
+        super().__init__(version, target)
+        self.version = version
+        self.target = target
+
+
+class VersionMismatch(Exception):
+    """서버가 내주는 `rcmw` 가 이 앞단과 다른 버전이다 — 받지 않는다."""
+
+    def __init__(self, served: str):
+        super().__init__(served)
+        self.served = served
+
+
+# ── 서버 쪽 ───────────────────────────────────────────────────────────────────
+
+
 def read_sums(text: str) -> dict[str, str]:
-    return {}
+    """`SHA256SUMS` 의 {이름: sha256}. sha256sum 이 쓰는 두 꼴(`<hex>  <이름>`, `<hex> *<이름>`)만
+    읽고 나머지 줄은 건너뛴다."""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](\S.*)", raw.strip())
+        if m:
+            out[m.group(2).strip()] = m.group(1).lower()
+    return out
+
+
+def _version_ok(version: str) -> bool:
+    from remote_ci_monitor.follow import valid_version
+
+    return valid_version(version)
 
 
 def served_binary(folder: Any, version: str, target: str) -> Served | None:
-    return None
+    """`folder/<version>/<target>/rcmw` 가 보통 파일이고 `SHA256SUMS` 에 그 줄이 있으면 그것.
+    아니면 None — 라우트의 404 `no_worker_binary` 와 `local rcmw` 의 warn 이 이 하나로 정해진다.
+
+    target 은 `SERVED_TARGETS` 에 든 것만 받는다(경로 조각이 되기 전에 허용 목록으로 거른다)."""
+    if not folder or target not in SERVED_TARGETS or not _version_ok(version):
+        return None
+    base = Path(folder).expanduser() / version
+    path = base / target / BINARY_NAME
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        sums = read_sums((base / SUMS_NAME).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    sha = sums.get(f"{target}/{BINARY_NAME}")
+    return Served(path, sha) if sha else None
 
 
-def target_for(plat: str, machine: str, translated: bool | None = None) -> str | None:
-    return None
-
-
-def host_target() -> str | None:
-    return None
+def send_binary(handler: Any, served: Served, version: str) -> None:
+    """200 과 그 파일. HEAD 면 머리만. 받는 쪽이 끊으면(캐시에 이미 있었다) 조용히 멈춘다."""
+    try:
+        fh = open(served.path, "rb")  # noqa: SIM115 — 아래 with
+    except OSError:
+        raise FileNotFoundError(served.path) from None
+    with fh:
+        size = os.fstat(fh.fileno()).st_size
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/octet-stream")
+        handler.send_header("Content-Length", str(size))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header(SHA_HEADER, served.sha256)
+        handler.send_header(VERSION_HEADER, version)
+        handler.end_headers()
+        if handler.command == "HEAD":
+            return
+        try:
+            while True:
+                chunk = fh.read(CHUNK)
+                if not chunk:
+                    break
+                handler.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            handler.close_connection = True
 
 
 def local_rcmw_row(cfg: Any) -> tuple[str, bool | None, str] | None:
-    return None
+    """서버 머신 `rcm check --config` 의 `local rcmw` 행(결정 365 · RW20 (a)). 키가 없으면 None
+    (행 없음 — Rust 를 쓰지 않는 서버에 새 warn 이 생기지 않는다). 이 설치의 버전으로 target 마다
+    `served_binary` 를 부르고, 하나라도 없으면 warn(종료 코드는 그대로), 다 있으면 ok."""
+    from remote_ci_monitor import __version__
+
+    raw = cfg.server.worker_binaries_dir
+    if not raw:
+        return None
+    folder = Path(raw).expanduser()
+    missing = [t for t in SERVED_TARGETS if served_binary(folder, __version__, t) is None]
+    if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw
+        return (
+            CHECK_ROW,
+            None,
+            f"no rcmw {__version__} for {missing[0]} in {folder} — "
+            "Rust workers will run the Python worker",
+        )
+    return (CHECK_ROW, True, f"{__version__} · {' · '.join(SERVED_TARGETS)} · {folder}")
+
+
+# ── 앞단 쪽 ───────────────────────────────────────────────────────────────────
+
+
+def target_for(plat: str, machine: str, translated: bool | None = None) -> str | None:
+    """이 머신의 target 이름. Rosetta 아래(`translated`)의 macOS 는 x86_64 로 보여도 arm64 다."""
+    m = (machine or "").lower()
+    m = {"aarch64": "arm64", "amd64": "x86_64", "x64": "x86_64"}.get(m, m)
+    name = "darwin" if plat == "darwin" else ("linux" if plat.startswith("linux") else plat)
+    if name == "darwin" and m == "x86_64" and translated:
+        m = "arm64"
+    return _TRIPLES.get((name, m))
+
+
+def _translated() -> bool | None:
+    """macOS 의 `sysctl.proc_translated` — 1 이면 이 프로세스는 Rosetta 아래다. 모르면 None."""
+    try:
+        done = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = done.stdout.strip()
+    return True if value == "1" else (False if value == "0" else None)
+
+
+def host_arch() -> str:
+    """이 기계의 실제 아키텍처 이름(arm64 · x86_64 …). Rosetta 아래의 macOS 는 arm64."""
+    from remote_ci_monitor.worker_launch import normalize_arch
+
+    machine = normalize_arch(platform.machine())
+    if sys.platform == "darwin" and machine == "x86_64" and _translated():
+        return "arm64"
+    return machine
+
+
+def host_target() -> str | None:
+    """이 머신의 target(`aarch64-apple-darwin` …). 모르는 플랫폼이면 None."""
+    return target_for(sys.platform, host_arch(), False)
+
+
+def _strict_dir(path: Path) -> None:
+    """내 소유 · 0700 인 폴더만 쓴다(없으면 0700 으로 만든다). 아니면 `FetchError`."""
+    try:
+        if not os.path.isdir(path):
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+        st = os.lstat(path)
+    except OSError as e:
+        raise FetchError(f"cannot use {path}: {e.strerror or e}") from e
+    if not stat.S_ISDIR(st.st_mode):
+        raise FetchError(f"{path} is not a folder")
+    if st.st_uid != os.geteuid():
+        raise FetchError(f"{path} belongs to another user")
+    if stat.S_IMODE(st.st_mode) != 0o700:  # mutcheck: m5u-binary-cache-mode-unchecked
+        raise FetchError(f"{path} is not 0700 (mode {stat.S_IMODE(st.st_mode):o})")
+
+
+def _cache_folder(root: Path) -> Path:
+    """`<root>/workers` — 뿌리(`$XDG_CACHE_HOME/rcm`)는 따라가기와 같은 규칙으로 보고 그 아래
+    `workers/` 는 0700 이어야 한다."""
+    from remote_ci_monitor.follow import FollowError, check_cache_safe
+
+    try:
+        check_cache_safe(root)
+    except FollowError as e:
+        raise FetchError(f"the cache {root} cannot be used: {e.reason()}") from e
+    folder = root / CACHE_DIR
+    _strict_dir(folder)
+    return folder
+
+
+def _sha_of(path: Path) -> str | None:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(CHUNK), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    from remote_ci_monitor.follow import no_redirect_opener
+
+    return no_redirect_opener()  # mutcheck: m5u-binary-follow-takes-redirect
+
+
+def _open(url: str, token: str | None, version: str, target: str) -> Any:
+    from remote_ci_monitor.follow import _headers
+
+    req = urllib.request.Request(url, headers=_headers(token, "application/octet-stream", url))
+    try:
+        return _opener().open(req, timeout=FETCH_SOCKET_SECONDS)
+    except urllib.error.HTTPError as e:
+        code = e.code
+        try:
+            body = e.read(ERROR_BODY_MAX) if code == 404 else b""
+        except (OSError, http.client.HTTPException):
+            body = b""
+        finally:
+            e.close()
+        if code == 404:
+            try:
+                doc = json.loads(body) if body else None
+            except ValueError:
+                doc = None
+            if isinstance(doc, dict) and doc.get("code") == NO_BINARY_CODE:
+                raise NoServedBinary(version, target) from None
+        if 300 <= code < 400:
+            raise FetchError(
+                f"the server answered {code} — rcm does not follow redirects; set server to the "
+                "final URL"
+            ) from None
+        raise FetchError(f"the server answered HTTP {code} for {ROUTE}{target}") from None
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        reason = getattr(e, "reason", None) or e
+        text = getattr(reason, "strerror", None) or str(reason)
+        raise FetchError(f"cannot reach the server: {text}") from e
+
+
+def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
+    """본문을 `dest_folder` 의 임시 파일로 흘려 받고 sha256 을 맞춘 뒤 그 경로를 준다. 실패면
+    임시 파일을 지우고 `FetchError` — 캐시에 아무것도 남지 않는다."""
+    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=dest_folder)
+    tmp = Path(name)
+    ok = False
+    try:
+        digest = hashlib.sha256()
+        got = 0
+        with os.fdopen(fd, "wb") as fh:
+            while True:
+                try:
+                    reader = getattr(resp, "read1", None) or resp.read
+                    chunk = reader(CHUNK)
+                except http.client.IncompleteRead as e:
+                    got += len(e.partial)
+                    chunk = b""
+                except (OSError, http.client.HTTPException) as e:
+                    raise FetchError(f"the download broke off after {got} bytes: {e}") from e
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > size:
+                    raise FetchError(f"the server sent more than the {size} bytes it announced")
+                digest.update(chunk)
+                fh.write(chunk)
+        if got < size:
+            raise FetchError(f"the download was truncated: got {got} of {size} bytes")
+        actual = digest.hexdigest()
+        if actual != sha:  # mutcheck: m5u-binary-sha-unchecked
+            raise FetchError(  # mutcheck: m5u-fallback-on-bad-binary
+                f"its sha256 {actual[:16]}… does not match the server's {sha[:16]}…"
+            )
+        os.chmod(tmp, 0o700)
+        ok = True
+        return tmp
+    except OSError as e:
+        raise FetchError(f"cannot write {tmp}: {e.strerror or e}") from e
+    finally:
+        if not ok:
+            tmp.unlink(missing_ok=True)
+
+
+def _fetch(server: str, token: str | None, target: str, root: Path, version: str) -> Path:
+    folder = _cache_folder(root)
+    url = server.rstrip("/") + ROUTE + target
+    resp = _open(url, token, version, target)
+    with resp:
+        served = resp.headers.get(VERSION_HEADER) or ""
+        if served != version:
+            raise VersionMismatch(served or "?")
+        sha = (resp.headers.get(SHA_HEADER) or "").strip().lower()
+        if not _SHA_RE.fullmatch(sha):
+            raise FetchError(f"the server's answer has no {SHA_HEADER}")
+        try:
+            size = int(resp.headers.get("Content-Length") or "")
+        except ValueError:
+            raise FetchError("the server's answer has no Content-Length") from None
+        if size > MAX_BINARY_BYTES:
+            raise FetchError(f"the server's rcmw is larger than {MAX_BINARY_BYTES} bytes")
+        if size <= 0:
+            raise FetchError("the server's rcmw is empty")
+        dest_folder = folder / sha[:16]
+        dest = dest_folder / BINARY_NAME
+        _strict_dir(dest_folder)
+        if _sha_of(dest) == sha:
+            return dest  # 이미 받아 둔 같은 바이트 — 본문은 읽지 않고 닫는다
+        tmp = _download(resp, dest_folder, size, sha)
+    try:
+        os.replace(tmp, dest)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise FetchError(f"cannot write {dest}: {e.strerror or e}") from e
+    return dest
+
+
+def fetch(server: str, token: str | None, target: str, *, root: Path, version: str) -> Path:
+    """서버의 `rcmw`(이 앞단과 같은 `version`)를 캐시에 두고 그 경로를 준다. 이미 같은 sha256 의
+    파일이 있으면 본문을 받지 않는다. 받기 전체에 `FETCH_TOTAL_SECONDS` 를 건다.
+
+    `NoServedBinary`(404 `no_worker_binary`) · `VersionMismatch` · `FetchError` 를 낸다."""
+    from remote_ci_monitor.follow import _TIMEOUT, _bounded
+
+    got = _bounded(
+        lambda: _fetch(server, token, target, root, version),
+        FETCH_TOTAL_SECONDS,
+        "rcm-rcmw-fetch",
+    )
+    if got is _TIMEOUT:
+        raise FetchError(f"the download took longer than {FETCH_TOTAL_SECONDS:.0f} s")
+    return got

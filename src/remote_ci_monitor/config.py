@@ -162,6 +162,9 @@ class ServerSection:
     # M5s — 예약 실행(§4.1 · 결정 207 · 208). 재시작해야 바뀐다(`[server]` 는 reload 되지 않는다)
     schedule_start_deadline_seconds: int = 900  # 정한 시각 + 이만큼 안에 못 집히면 expired
     schedule_max_ahead_days: int = 14  # 이보다 먼 시각은 400 — 잊힌 예약이 쌓이지 않게
+    # M5u — 서버가 내주는 Rust 워커 바이너리(결정 364 · Q3 (a)). 아래에 `<버전>/<target>/rcmw` 와
+    # `<버전>/SHA256SUMS` 를 운영자가 둔다. 비면 라우트가 404 `no_worker_binary` 로 답한다
+    worker_binaries_dir: str = ""
 
 
 @dataclass(frozen=True)

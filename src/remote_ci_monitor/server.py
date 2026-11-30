@@ -6125,6 +6125,24 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             t = self.app.require_worker_token(self._token())
             self._send_json(200, self.app.worker_spec_for(t, (query.get("pool") or [None])[0]))
             return
+        if path.startswith("/worker/binary/"):
+            # M5u 결정 364 · 365 — 이 서버 버전의 Rust 워커 바이너리. 없으면 404 `no_worker_binary`
+            # (앞단은 그때만 Python 워커로 돈다, Q4 (a)). 판정은 `rcm check` 의 `local rcmw` 와 같다
+            from remote_ci_monitor import worker_binaries as wb
+
+            self._only(method, "GET")
+            self.app.require_worker_token(self._token())
+            target = path[len(wb.ROUTE) :]
+            folder = self.config.server.worker_binaries_dir
+            served = wb.served_binary(folder, self.app.version, target)
+            if served is None:
+                raise ApiError(
+                    404,
+                    f"no rcmw {self.app.version} for {target} on this server",
+                    code=wb.NO_BINARY_CODE,
+                )
+            wb.send_binary(self, served, self.app.version)
+            return
         if path.startswith("/worker/"):
             self._worker_route(method, path)
             return
