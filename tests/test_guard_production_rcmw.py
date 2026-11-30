@@ -152,6 +152,9 @@ def test_rw24_p3r1_h1_a_handoff_the_hook_cannot_read_is_refused_even_with_a_test
     command = shape.format(prod=prod, good=good, test=test, data=DATA)
     reason = denied(command)
     assert "`rcmw run`" in reason and "cannot" in reason, (command, reason)
+    # P3 3라운드 — 그물이 「cannot judge」 로 먼저 막아도, 그 뒤의 조각 판정이 넘기기를 읽지 못해
+    # 막는다는 까닭(`_rcmw_unknown`)이 함께 나온다. 그물 뒤의 판정도 fail-closed 로 남는다
+    assert "the hook cannot read it" in reason, (command, reason)
 
 
 def test_rw24_p3r1_h1_the_last_redirection_of_the_fd_is_the_one_the_shell_uses(tmp_path):
@@ -916,13 +919,16 @@ def test_rw24_p3r3_a_refused_shape_also_says_the_rule_that_refuses_it_alone(docs
 
 
 def test_rw24_p3r3_a_cargo_run_that_names_no_binary_never_passes(docs):
-    # 대상을 고르지 않은 `cargo run -- run --handoff-fd …` 은 rcmw 로 읽혀 운영 넘기기를 그대로
-    # 말하지만, 평범한 rcmw 명령의 꼴은 아니라 시험 넘기기여도 지나가지 않는다(P3 1라운드 M2
-    # 의 바뀜)
+    # 대상을 고르지 않은 `cargo run -- run --handoff-fd …` 은 평범한 rcmw 명령의 꼴이 아니라 운영
+    # 넘기기든 시험 넘기기든 지나가지 않는다(P3 1라운드 M2 의 바뀜). rcmw 를 고른 `cargo run`
+    # 만 rcmw 로 읽는다(`_cargo_rcmw`)
     prod, good, _ = docs
-    reason = cannot_judge(f"cargo -q run -- run --handoff-fd 3 3<{prod}")
-    assert str(prod) in reason and str(DATA) in reason, reason
+    cannot_judge(f"cargo -q run -- run --handoff-fd 3 3<{prod}")
     cannot_judge(f"cargo -q run -- run --handoff-fd 3 3<{good}")
+    from test_guard_production import guard
+
+    assert guard._cargo_rcmw(["cargo", "-q", "run", "--", "run", "--handoff-fd", "3"]) is None
+    assert guard._cargo_rcmw(["cargo", "run", "-p", "rcmw", "--", "run"]) == ["rcmw", "run"]
 
 
 def test_rw24_p3r3_no_production_install_means_no_rcmw_net(docs):
