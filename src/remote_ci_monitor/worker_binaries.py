@@ -33,10 +33,12 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -66,7 +68,9 @@ CHECK_ROW = "local rcmw"
 CACHE_DIR = "workers"
 #: 받는 중인 임시 파일의 머리(따라가기 캐시와 같은 이름 — `follow.prune` 의 규칙)
 TMP_PREFIX = ".tmp-"
+TRASH_PREFIX = ".trash-"
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
+_SHA16_RE = re.compile(r"[0-9a-f]{16}")
 _TRIPLES = {
     ("darwin", "arm64"): "aarch64-apple-darwin",
     ("darwin", "x86_64"): "x86_64-apple-darwin",
@@ -372,6 +376,70 @@ def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
             _discard(tmp)
 
 
+def _older_than(path: Path, seconds: float, now: float) -> bool:
+    try:
+        return now - os.lstat(path).st_mtime > seconds
+    except OSError:
+        return False
+
+
+def _remove(path: Path) -> None:
+    """폴더면 통째로, 아니면 그 이름만(링크는 링크만) 지운다. 오류는 삼킨다."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def prune_cache(
+    folder: Path,
+    *,
+    keep: int | None = None,
+    protect: Path | None = None,
+    now: float | None = None,
+) -> list[Path]:
+    """`workers/` 를 따라가기 캐시(`follow.prune`)와 같은 규칙으로 치운다. 앞단이 바이너리를 고른
+    뒤마다 부른다. 지운 경로를 돌려준다. 치우다 난 오류는 삼킨다 — 치우기가 기동을 막지 않는다.
+
+    받다가 죽었거나(SIGKILL · SIGTERM) 받기 상한에 버려진 앞단이 `<sha16>/` 에 남긴 `.tmp-*` 와
+    `workers/` 의 `.trash-*` 는 `follow.LEFTOVER_SECONDS`(한 시간)가 지나면 지운다. 그보다 젊은
+    것은 다른 앞단이 지금 받는 중일 수 있어 남긴다(P6-1 G2)."""
+    from remote_ci_monitor.follow import LEFTOVER_SECONDS
+
+    now = time.time() if now is None else now
+    removed: list[Path] = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return removed
+    for name in names:
+        path = folder / name
+        if name.startswith((TMP_PREFIX, TRASH_PREFIX)):
+            if _older_than(path, LEFTOVER_SECONDS, now):
+                _remove(path)
+                removed.append(path)
+            continue
+        if not _SHA16_RE.fullmatch(name):
+            continue  # 모르는 이름은 남의 것일 수 있다
+        try:
+            st = os.lstat(path)
+            inner = sorted(os.listdir(path)) if stat.S_ISDIR(st.st_mode) else []
+        except OSError:
+            continue
+        gone = False
+        for leftover in (path / n for n in inner if n.startswith(TMP_PREFIX)):
+            if _older_than(leftover, LEFTOVER_SECONDS, now):
+                _remove(leftover)
+                removed.append(leftover)
+                gone = True
+        if gone:
+            # 치운 것으로 폴더의 mtime(마지막으로 쓴 때)이 새로 보이지 않게 되돌린다
+            with contextlib.suppress(OSError):
+                os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return removed
+
+
 def _fetch(server: str, token: str | None, target: str, root: Path, version: str) -> Path:
     folder = _cache_folder(root)
     url = server.rstrip("/") + ROUTE + target
@@ -394,14 +462,16 @@ def _fetch(server: str, token: str | None, target: str, root: Path, version: str
         dest_folder = folder / sha[:16]
         dest = dest_folder / BINARY_NAME
         _strict_dir(dest_folder)
-        if _sha_of(dest) == sha:
-            return dest  # 이미 받아 둔 같은 바이트 — 본문은 읽지 않고 닫는다
-        tmp = _download(resp, dest_folder, size, sha)
-    try:
-        os.replace(tmp, dest)
-    except OSError as e:
-        _discard(tmp)
-        raise FetchError(f"cannot write {dest}: {e.strerror or e}") from e
+        tmp: Path | None = None
+        if _sha_of(dest) != sha:  # 같으면 이미 받아 둔 같은 바이트 — 본문은 읽지 않고 닫는다
+            tmp = _download(resp, dest_folder, size, sha)
+    if tmp is not None:
+        try:
+            os.replace(tmp, dest)
+        except OSError as e:
+            _discard(tmp)
+            raise FetchError(f"cannot write {dest}: {e.strerror or e}") from e
+    prune_cache(folder, protect=dest_folder)  # mutcheck: m5u-binary-cache-never-pruned
     return dest
 
 
