@@ -163,8 +163,9 @@ EOF
   [ "$got" = free ]
 }
 
-# 운영 launchd 라벨인가(대소문자와 상관없이 com.remote-ci-monitor 이거나 그 아래). 하네스는 launchd
-# 를 아예 쓰지 않으므로(launchctl 이 없다 — 시험이 잠근다) 지금은 아무 자리도 이것을 부르지 않는다
+# 운영 launchd 라벨인가(대소문자와 상관없이 com.remote-ci-monitor 이거나 그 아래). 이 하네스는 launchd
+# 를 쓰지 않아(launchctl 이 없다 — 시험이 잠근다) 여기서는 부르지 않는다. 이 파일을 source 하는
+# scripts/acceptance/m5u_live.sh 의 launchd 판이 시험 라벨을 올리기 전에 이것으로 운영 라벨을 거절한다
 is_prod_label() { # is_prod_label <label>
   local lower
   lower=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
