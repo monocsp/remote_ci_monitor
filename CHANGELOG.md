@@ -93,7 +93,11 @@ of a key bumps that number and is listed here.
   every registration; a registration the pairing check refuses does not change it. Other keys and
   rows are unchanged. `tools/guard_production.py` now knows `rcmw`: `rcmw run` with the
   production config, data directory or a handoff that names it is refused like `rcm worker`, and
-  `rcmw supervise` no longer hides the command it runs. `docs/operating.md` has a new section on
+  `rcmw supervise` no longer hides the command it runs. With a production install, `rcmw run`
+  passes only when the hook can read the handoff it is given and that handoff names a test data
+  directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
+  is judged the same way, and a redirection written in front of a command no longer hides it from
+  the hook (this also holds for `rcm worker`). `docs/operating.md` has a new section on
   switching a worker to Rust, going back, what it refuses, signing and Local Network.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
