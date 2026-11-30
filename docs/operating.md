@@ -82,7 +82,8 @@ Three things learned from a real deployment (a Flutter monorepo gate on a Mac mi
   ordinary unicast fail with `EHOSTUNREACH` — and launchd services are denied by default. Incoming
   HTTP still works, so the queue looks healthy while `rcm discover` finds nothing and the server log
   says `mdns: send failed: EHOSTUNREACH`. Grant it once in System Settings ▸ Privacy & Security ▸
-  Local Network (the entry is the interpreter or binary named in the service file) and restart the
+  Local Network (the entry is the interpreter or binary named in the service file; a Rust worker's
+  entry is `rcmw`, see [Local Network permission](#local-network-permission)) and restart the
   service. Until then sessions reach the server by address — `server = "http://<host>.local:8787"`
   in `client.toml` works on the same Wi-Fi without any permission.
 
@@ -1461,10 +1462,25 @@ xattr -d com.apple.quarantine <path to rcmw>
 
 On macOS 15 and later, a launchd service without Local Network permission cannot send to the
 LAN (`EHOSTUNREACH`, `No route to host`) while the queue still looks healthy
-([run as a service](#run-as-a-service)). After the switch the program running is `rcmw`, and which
-entry macOS asks about or lists has not been measured yet. If the worker's log says it cannot
-reach the server with `No route to host` and `rcm machines` shows it `down`, allow the entry in
-System Settings ▸ Privacy & Security ▸ Local Network and restart the worker; it then registers.
+([run as a service](#run-as-a-service)). After the switch macOS judges the permission for
+`rcmw`, not for the Python that the service file names. A test launchd service switched this way
+on macOS 27 showed it: the system log said `LocalNetwork: found bundle id rcmw by PID`, and before
+`rcmw` was allowed its connections to another machine on the LAN failed with
+`No route to host (os error 65)` (the kernel log names `rcmw` and `NECP`), where the Python
+worker's connections from the same service went out. So a Python worker that was allowed does not
+carry the permission over: a Rust worker whose server runs on another machine does not register
+until `rcmw` is allowed. A server on the same Mac is not affected, even at its LAN address: that
+traffic stays on the loopback interface (`lo0`).
+
+Until then the worker's log repeats
+
+```
+register: cannot reach <server>: No route to host (os error 65) — retrying in 5s
+```
+
+and `rcm machines` shows it `down`. Then allow `rcmw` in System Settings ▸ Privacy & Security ▸
+Local Network and restart the worker. The prompt, the name the entry has in System Settings and
+the registration after you allow it need a person at the screen and have not been checked yet.
 `rcm doctor --role worker` keeps its `local network` reminder.
 
 ## When a worker cannot be reached

@@ -148,6 +148,13 @@ of a key bumps that number and is listed here.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
 ### Changed
+- **`docs/operating.md` says which Local Network entry a Rust worker needs.** After a launchd
+  worker is switched to Rust, macOS judges the Local Network permission for `rcmw`, not for the
+  Python the service file names: a test service on macOS 27 logged
+  `LocalNetwork: found bundle id rcmw by PID`, and `rcmw` got `No route to host (os error 65)` to
+  another machine on the LAN until it was allowed. A worker whose server runs on the same Mac is
+  not affected. The section shows the worker's log line and says to allow `rcmw` and restart the
+  worker; the prompt and the registration after allowing it have not been checked yet.
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
   reads only its own pool's presets, so it never reports the others, and every one of them showed
   as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
