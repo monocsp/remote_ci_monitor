@@ -453,19 +453,31 @@ class WorkerImpl:
     quarantine: bool = False
 
 
-def worker_impl(cfg: Any, environ: Mapping[str, str]) -> WorkerImpl:
+def worker_impl(
+    cfg: Any, environ: Mapping[str, str], *, checked: tuple[bool, str] | None = None
+) -> WorkerImpl:
     """`cfg`(관문을 지난 설정)의 구현 · 바이너리 사실. `environ` 은 구현을 고른 env 를 말하는 데만
-    쓴다 — 값은 `cfg` 에 이미 들었다."""
+    쓴다 — 값은 `cfg` 에 이미 들었다.
+
+    `checked` 는 같은 설정으로 이미 돈 `worker_launch.check_binary` 의 결과다(통과했나, 거절의 한
+    줄). 주면 바이너리 검사(`rcmw --version`)를 다시 하지 않는다 — `rcm worker --check` 의 `rust
+    binary` 행과 이 행이 한 번의 검사를 함께 쓴다(P3 1라운드 L2)."""
     from remote_ci_monitor import worker_launch as wl
 
     impl = getattr(cfg, "implementation", "python")
     head = impl + (f" ({IMPL_ENV})" if environ.get(IMPL_ENV) else "")
     if impl != "rust":
         return WorkerImpl(impl, True, head)
-    try:
-        path = wl.check_binary(cfg)  # 시작과 같은 검사 — `--version` 까지
-    except wl.LaunchError as e:
-        return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
+    if checked is not None and not checked[0]:
+        return WorkerImpl(impl, False, head, problem=checked[1], fix=_binary_fix(cfg))
+    if checked is not None:
+        # `check_binary` 가 돌려주는 경로와 같은 식이다
+        path = Path(cfg.rust_binary).expanduser().absolute()
+    else:
+        try:
+            path = wl.check_binary(cfg)  # 시작과 같은 검사 — `--version` 까지
+        except wl.LaunchError as e:
+            return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
     here = wl.normalize_arch(platform_machine())
     facts = (
         f"{head} · {path} · v{__version__} · {rust_target(here)} · "
