@@ -33,6 +33,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -404,11 +405,18 @@ def prune_cache(
 
     받다가 죽었거나(SIGKILL · SIGTERM) 받기 상한에 버려진 앞단이 `<sha16>/` 에 남긴 `.tmp-*` 와
     `workers/` 의 `.trash-*` 는 `follow.LEFTOVER_SECONDS`(한 시간)가 지나면 지운다. 그보다 젊은
-    것은 다른 앞단이 지금 받는 중일 수 있어 남긴다(P6-1 G2)."""
-    from remote_ci_monitor.follow import LEFTOVER_SECONDS
+    것은 다른 앞단이 지금 받는 중일 수 있어 남긴다(P6-1 G2).
 
+    `<sha16>/` 폴더는 최근에 쓴 `keep`(기본 `follow.KEEP_VERSIONS`, 3) 개와 `protect`(지금 exec
+    할 바이너리의 폴더)를 남기고 지운다. 「최근에 쓴」 은 폴더의 mtime 이다 — 앞단이 고를 때마다
+    찍는다(`_touch`). 지울 폴더는 `.trash-*` 로 옮긴 뒤 지운다 — 반쯤 지운 폴더가 받아 둔 것처럼
+    보이지 않게. 링크 · 파일 · 모르는 이름은 남긴다(P6-1 G6)."""
+    from remote_ci_monitor.follow import KEEP_VERSIONS, LEFTOVER_SECONDS
+
+    keep = KEEP_VERSIONS if keep is None else keep
     now = time.time() if now is None else now
     removed: list[Path] = []
+    used: list[tuple[int, str, Path]] = []
     try:
         names = sorted(os.listdir(folder))
     except OSError:
@@ -437,7 +445,26 @@ def prune_cache(
             # 치운 것으로 폴더의 mtime(마지막으로 쓴 때)이 새로 보이지 않게 되돌린다
             with contextlib.suppress(OSError):
                 os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        if stat.S_ISDIR(st.st_mode):
+            used.append((st.st_mtime_ns, name, path))
+    used.sort(reverse=True)
+    for i, (_, _name, path) in enumerate(used):
+        if i < keep or path == protect:  # mutcheck: m5u-binary-prune-drops-the-running-one
+            continue
+        trash = folder / f"{TRASH_PREFIX}{secrets.token_hex(6)}"
+        try:
+            os.rename(path, trash)
+        except OSError:
+            continue  # 다른 앞단이 먼저 옮겼다
+        shutil.rmtree(trash, ignore_errors=True)
+        removed.append(path)
     return removed
+
+
+def _touch(path: Path) -> None:
+    """`<sha16>/` 를 「방금 썼다」로 찍는다 — `prune_cache` 가 최근에 쓴 판을 남긴다."""
+    with contextlib.suppress(OSError):
+        os.utime(path)  # mutcheck: m5u-binary-use-not-stamped
 
 
 def _fetch(server: str, token: str | None, target: str, root: Path, version: str) -> Path:
@@ -462,6 +489,7 @@ def _fetch(server: str, token: str | None, target: str, root: Path, version: str
         dest_folder = folder / sha[:16]
         dest = dest_folder / BINARY_NAME
         _strict_dir(dest_folder)
+        _touch(dest_folder)  # 받는 중에도 가장 최근 — 다른 앞단의 정리가 이 폴더를 옮기지 않는다
         tmp: Path | None = None
         if _sha_of(dest) != sha:  # 같으면 이미 받아 둔 같은 바이트 — 본문은 읽지 않고 닫는다
             tmp = _download(resp, dest_folder, size, sha)
