@@ -166,7 +166,8 @@ def test_rw24_p3r1_h1_the_last_redirection_of_the_fd_is_the_one_the_shell_uses(t
     ):
         reason = denied(command)
         assert str(prod) in reason and str(DATA) in reason, (command, reason)
-    assert bash(f"rcmw run --handoff-fd 3 3<{prod} 3<{good}") is None
+    # P3 3라운드 — 같은 fd 가 둘이면 거꾸로여도 막는다(「마지막이 이긴다」 를 흉내 내지 않는다)
+    cannot_judge(f"rcmw run --handoff-fd 3 3<{prod} 3<{good}")
 
 
 def test_rw24_p3r1_h1_a_redirection_after_the_double_dash_is_read(tmp_path):
@@ -214,7 +215,8 @@ def test_rw24_p3r1_m1_a_test_handoff_before_the_command_passes(tmp_path):
     good = handoff(tmp_path, tmp_path / "w", "good.json")
     assert bash(f"3<{good} rcmw run --handoff-fd 3") is None
     assert bash(f"<{good} rcmw run --handoff-fd 0 2>&1") is None
-    assert bash(f"rcmw run --handoff-fd 3 3<{good} >{good}.log 2>&1 &") is None
+    # P3 3라운드 — 바탕 실행 `&` 는 조각 하나의 꼴 밖이다
+    cannot_judge(f"rcmw run --handoff-fd 3 3<{good} >{good}.log 2>&1 &")
 
 
 @pytest.mark.parametrize(
@@ -225,7 +227,6 @@ def test_rw24_p3r1_m1_a_test_handoff_before_the_command_passes(tmp_path):
         "cargo run -p rcmw -- run --handoff-fd 3 {redirect}",
         "cargo +stable run --manifest-path rust/Cargo.toml --package rcmw -- run "
         "--handoff-fd 3 {redirect}",
-        "cargo -q run -- run --handoff-fd 3 {redirect}",  # 작업 공간의 바이너리는 rcmw 하나다
         "cargo r --bin rcmw -- run --handoff-fd 3 {redirect}",
         "./target/release/rcmw run --handoff-fd 3 {redirect}",
         "rust/target/debug/rcmw run --handoff-fd 3 {redirect}",
@@ -248,8 +249,6 @@ def test_rw24_p3r1_m2_rcmw_through_cargo_run_gets_the_same_judgement(tmp_path, l
         "cargo build --release --locked --bin rcmw",
         "cargo test --locked -- run",
         "cargo run --bin rcmw -- --version",
-        "cargo run --example demo -- run --handoff-fd 3",
-        "cargo run --bin other -- run --handoff-fd 3",
         "cargo clippy --locked -- -D warnings",
     ],
 )
@@ -606,11 +605,8 @@ def test_rw24_p3r2_simple_test_commands_still_pass(docs):
     for command in (
         f"rcmw run --handoff-fd 3 3<{good}",
         f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test}",
-        f"cd /tmp && rcmw run --handoff-fd 3 3<'{good}' >/tmp/w.log 2>&1 &",
-        f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test} && echo done",
-        f'rcmw run --handoff-fd 3 3<"{good}" || true',
+        f"rcmw run --handoff-fd 3 3<'{good}' >/tmp/w.log 2>&1",
         "rcmw --version",
-        "rcmw --version | head -1",
         "cargo build --release --locked --bin rcmw && cargo test --locked",
         f"cargo run --bin rcmw -- run --handoff-fd 3 3<{good}",
     ):
@@ -648,3 +644,285 @@ def test_rw24_p3r2_no_production_install_means_no_simple_text_rule(docs):
 )
 def test_rw24_p3r2_common_commands_still_pass(command):
     assert bash(command) is None, command
+
+
+# ── P3 3라운드: rcmw 판정은 setup 식 허용 목록이다 ───────────────────────────────
+#
+# 세 라운드 연속 같은 종류의 HIGH(가드의 셸 읽기가 bash 와 다른 철자)가 나왔다. 그래서 `rcm setup`
+# 규칙과 같은 허용 목록으로 바꾼다(결정 2026-11-30). 그물: 따옴표 밖 낱말 `--handoff-fd`(따옴표 글
+# 안의 것도, 그 글이 git · gh 가 아닌 명령의 인자이면), 따옴표 밖 명령 자리의 `rcmw`. 그물에 든 글은
+# 글 전체가 평범한 rcmw 명령 하나일 때만 판정하고 그 밖은 「cannot judge」 로 막는다.
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        # 이름을 바꾼 복사본 · 링크 · 별칭 — 머리가 rcmw 가 아니어도 `--handoff-fd` 가 그물이다
+        "cp rust/target/release/rcmw /tmp/w && /tmp/w run --handoff-fd 3 3<{prod}",
+        "/tmp/w run --handoff-fd 3 3<{prod}",
+        "/tmp/w run --handoff-fd 3 3<{good}",
+        "ln -s {rcmw} ./w && ./w run --handoff-fd 3 3<{prod}",
+        "./w run --handoff-fd 3 3<{good}",
+        "alias w=rcmw; w run --handoff-fd 3 3<{prod}",
+        "shopt -s expand_aliases\nalias w=rcmw\nw run --handoff-fd 3 3<{prod}",
+        # 목록 밖의 런처
+        "taskset -c 0 rcmw run --handoff-fd 3 3<{prod}",
+        "lockf /tmp/l rcmw run --handoff-fd 3 3<{prod}",
+        "chrt -f 1 rcmw run --handoff-fd 3 3<{prod}",
+        "numactl -C 0 rcmw run --handoff-fd 3 3<{prod}",
+        "systemd-run --user rcmw run --handoff-fd 3 3<{prod}",
+        # 따옴표 글 안의 `--handoff-fd` — git · gh 가 아닌 명령의 인자다
+        'tmux new -d "rcmw run --handoff-fd 3 3<{prod}"',
+        "perl -e 'system \"rcmw run --handoff-fd 3 3<{prod}\"'",
+        "ssh build-02 'rcmw run --handoff-fd 3 3<{prod}'",
+        "python3 -c 'import os; os.system(\"/tmp/w run --handoff-fd 3 3<{prod}\")'",
+        # 펼치기로 가린 이름 — 「--h」 로 시작하는 낱말의 `$` · 글롭, 명령 자리의 글롭
+        "/tmp/w run --handoff-f$X 3 3<{prod}",
+        "X=d; ./target/release/r?mw run --handoff-f$X 3 3<{prod}",
+        "./target/release/r?mw run $F 3 3<{prod}",
+        # git · gh 의 인자여도 명령 치환은 실행된다
+        'git commit -m "$(rcmw run --handoff-fd 3 3<{prod})"',
+        'gh pr comment 1 --body "`/tmp/w run --handoff-fd 3 3<{prod}`"',
+    ],
+)
+def test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused(docs, shape):
+    # HIGH — 머리가 rcmw 가 아니면 판정하지 않던 틈. `--handoff-fd` 가 보이면 그물이고, 꼴 밖이면
+    # 막는다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good, rcmw=RCMW_ABS))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "cd -P /other && rcmw run --handoff-fd 3 3<h.json",
+        "cd -- /other && rcmw run --handoff-fd 3 3<h.json",
+        "pushd /other && rcmw run --handoff-fd 3 3<h.json",
+        "pushd /other; rcmw run --handoff-fd 3 3<h.json",
+        "cp {prod} h.json && rcmw run --handoff-fd 3 3<h.json",
+        "cp {prod} {good} && rcmw run --handoff-fd 3 3<{good}",
+        "rcmw run --handoff-fd 3 3<{good} >{good}.log 2>&1 &",
+        "rcmw run --handoff-fd 3 3<{good} && echo done",
+        'rcmw run --handoff-fd 3 3<"{good}" || true',
+        "FOO=1 rcmw run --handoff-fd 3 3<{good}",
+        "env rcmw run --handoff-fd 3 3<{good}",
+        "nohup rcmw run --handoff-fd 3 3<{good}",
+    ],
+)
+def test_rw24_p3r3_one_command_only_no_cd_no_second_command(docs, shape):
+    # HIGH · MED — 조각이 정확히 하나이고 cd · pushd · 감싸기 · 할당 · 바탕 실행이 없어야 한다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{prod} 3<{good}",
+        "rcmw run --handoff-fd 3 3<{good} 3<{good}",
+        "rcmw run --handoff-fd 3 3<{good} -- worker --config {test} 3<{good}",
+        "rcmw run --handoff-fd 3 3<{good} 3>/tmp/x",
+        "rcmw run --handoff-fd 3 3<{good} 0<{good}",
+        "rcmw run --handoff-fd 1 1<{good} >/tmp/x",
+        "rcmw run --handoff-fd 3 3<>{good}",
+        "rcmw run --handoff-fd 3 3<&0 <{good}",
+        "rcmw run --handoff-fd 3 3<{good} >&/tmp/x",
+        "rcmw run --handoff-fd=3 3<{good}",
+        "rcmw run --handoff-fd 3 --handoff-fd 4 3<{good}",
+        "rcmw run --handoff-fd 3 extra 3<{good}",
+        "rcmw run --handoff-fd +3 3<{good}",
+        "rcmw run --handoff-fd 3 3<{good}x>/tmp/y",
+        "rcmw run --handoff-fd 3 3<~other/h.json",
+    ],
+)
+def test_rw24_p3r3_the_handoff_fd_has_exactly_one_plain_input_redirect(docs, shape):
+    # 같은 fd 가 둘이면 「마지막이 이긴다」 를 흉내 내지 않고 막는다(zsh 의 MULTIOS 는 둘을 잇는다).
+    # 넘기기 fd 의 입력 리다이렉트는 `N<파일` 하나뿐이고, 다른 입력 · 그 fd 의 출력은 없다
+    prod, good, test = docs
+    cannot_judge(shape.format(prod=prod, good=good, test=test))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "cargo -q run -- run --handoff-fd 3 3<{good}",
+        "cargo run -- run --handoff-fd 3 3<{good}",
+        "cargo run --example demo -- run --handoff-fd 3 3<{good}",
+        "cargo run --bin other -- run --handoff-fd 3 3<{good}",
+        "cargo run --bin rcmw --bin other -- run --handoff-fd 3 3<{good}",
+        "cargo test -- --handoff-fd 3",
+        "cargo run --bin rcmw --handoff-fd 3 -- run --handoff-fd 3 3<{good}",
+    ],
+)
+def test_rw24_p3r3_cargo_run_must_name_rcmw(docs, shape):
+    # `cargo run` 은 `--bin rcmw` · `--bin=rcmw` · `-p rcmw` · `--package rcmw` 로 rcmw 를
+    # 골라야 한다
+    _, good, _ = docs
+    cannot_judge(shape.format(good=good))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw supervise --parent 1 --grace 5 -- nohup rcmw run --handoff-fd 3 3<{good}",
+        "rcmw supervise --parent 1 --grace 5 -- /tmp/w run --handoff-fd 3 3<{good}",
+        "rcmw supervise --parent 1 --grace 5 -- sh -c 'rcmw run --handoff-fd 3 3<{good}'",
+        "rcmw supervise --parent 1 --grace 5 -- rcmw run --handoff-fd 3 3<{good} 3<{prod}",
+        "rcmw supervise --parent 1 --grace 5 -- FOO=1 rcm worker --config {test}",
+    ],
+)
+def test_rw24_p3r3_supervise_judges_its_command_by_the_same_rule(docs, shape):
+    # `rcmw supervise … -- <명령>` 의 안쪽 명령도 같은 규칙이다 — 감싸기 · 이름 바꾼 rcmw 는
+    # 꼴 밖이다
+    prod, good, test = docs
+    cannot_judge(shape.format(prod=prod, good=good, test=test))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw --version | head -1",
+        "cd /tmp && rcmw --version",
+        "rcmw --version; true",
+        "time rcmw --version && true",
+    ],
+)
+def test_rw24_p3r3_rcmw_in_a_command_place_puts_the_whole_text_under_the_net(shape):
+    # 그물: 따옴표 밖 명령 자리의 `rcmw` — 평범한 rcmw 명령 하나가 아니면 막는다
+    cannot_judge(shape)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "echo >'f'& rcm worker --config {prod}",
+        'cat <"in"& rcm worker --config {prod}',
+        "echo >$'f'& rcm worker --config {prod}",
+        'echo 2>"f"& rcm worker --config {prod}',
+    ],
+)
+def test_rw24_p3r3_4_a_quoted_redirect_target_does_not_glue_the_next_ampersand(quote):
+    # HIGH(4) — 따옴표가 닫힌 뒤 `prev` 가 `>` · `<` 로 남아 `&` 를 `>&` 로 읽었다. rcm worker
+    # 에도 걸린다
+    want = denied(f"rcm worker --config {PROD_WORKER}")
+    assert denied(quote.format(prod=PROD_WORKER)) == want
+
+
+def test_rw24_p3r3_4_the_split_sees_the_ampersand_after_a_quoted_target():
+    from test_guard_production import guard
+
+    assert guard._split_segments("echo >'f'& ls") == ["echo >'f'", " ls"]
+    assert guard._split_segments('cat <"in"& ls') == ['cat <"in"', " ls"]
+    assert guard._split_segments("echo >$'f'& ls") == ["echo >$'f'", " ls"]
+    assert guard._split_segments("ls 2>&1 & ls") == ["ls 2>&1 ", " ls"]
+
+
+# ── P3 3라운드: 막으면 안 되는 것 ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "feat(rust): rcmw 를 고친다"',
+        'git commit -m "fix(guard): rcmw run --handoff-fd 3 3<h.json 을 읽는다"',
+        "git commit -F /tmp/msg.txt",
+        "gh pr create --base dev --title 'x' --body-file pr-body.md",
+        "gh pr comment 315 --body 'rcmw run --handoff-fd 3 3<h.json 은 막힌다'",
+        "grep -rn 'rcmw' tools",
+        "grep -rn -- --handoff-fd rust/rcmw/src",
+        "ls rust/rcmw/src/*.rs",
+        "cat rust/rcmw/src/handoff.rs | head -20",
+        'echo "rcmw run --handoff-fd 3 3<h.json"',
+        "python3 -c 'print(1)'",
+        './.venv/bin/python -m pytest tests/test_guard_production_rcmw.py -k "a and b" -q',
+        "cd rust && cargo test --locked",
+        "cargo build -p rcmw",
+        "cargo build --release --locked -p rcmw && ls -la rust/target/release/rcmw",
+        "rcmw --version",
+        f"{RCMW_ABS} --version",
+        "rcmw supervise --parent 1 --grace 5 -- sleep 1",
+    ],
+)
+def test_rw24_p3r3_ordinary_commands_pass(command):
+    assert bash(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{good}",
+        "rcmw run --handoff-fd 3 3< {good}",
+        "rcmw run --handoff-fd 03 3<{good}",
+        "rcmw run --handoff-fd 0 <{good}",
+        "3<{good} rcmw run --handoff-fd 3",
+        "rcmw run --handoff-fd 3 3<{good} >{good}.log 2>&1",
+        "rcmw run --handoff-fd 3 3<{good} >>{good}.log 2>>{good}.err",
+        "rcmw run --handoff-fd 3 3<{good} &>{good}.log",
+        "rcmw run --handoff-fd 3 3<'{good}' -- worker --config '{test}'",
+        "rcmw run --handoff-fd 3 -- worker --config {test} 3<{good}",
+        "{rcmw} run --handoff-fd 3 3<{good}",
+        "./target/release/rcmw run --handoff-fd 3 3<{good}",
+        "cargo run --bin rcmw -- run --handoff-fd 3 3<{good}",
+        "cargo run --release --bin=rcmw -- run --handoff-fd 3 3<{good}",
+        "cargo run -p rcmw -- run --handoff-fd 3 3<{good}",
+        "cargo +stable run --manifest-path rust/Cargo.toml --package rcmw -- run --handoff-fd 3 "
+        "3<{good}",
+        "rcmw supervise --parent 1 --grace 5 -- rcmw run --handoff-fd 3 3<{good}",
+        "rcmw supervise --parent 1 --grace 5 -- rcm worker --config {test}",
+    ],
+)
+def test_rw24_p3r3_a_plain_rcmw_command_with_a_test_handoff_passes(docs, shape):
+    _, good, test = docs
+    command = shape.format(good=good, test=test, rcmw=RCMW_ABS)
+    assert bash(command) is None, command
+
+
+def test_rw24_p3r3_a_plain_relative_handoff_is_read_from_the_hook_cwd(tmp_path):
+    good = handoff(tmp_path, tmp_path / "w", "h.json")
+    prod = handoff(tmp_path, DATA, "p.json")
+    assert bash(f"rcmw run --handoff-fd 3 3<{good.name}", cwd=tmp_path) is None
+    reason = denied(f"rcmw run --handoff-fd 3 3<{prod.name}", cwd=tmp_path)
+    assert str(prod) in reason and str(DATA) in reason, reason
+
+
+def test_rw24_p3r3_a_plain_command_with_a_production_handoff_names_it(docs):
+    # 평범한 꼴이면 기존 판정(넘기기의 data_dir) 문구가 나온다
+    prod, _, _ = docs
+    for command in (
+        f"rcmw run --handoff-fd 3 3<{prod}",
+        f"cargo run --bin rcmw -- run --handoff-fd 3 3<{prod}",
+        f"rcmw supervise --parent 1 --grace 5 -- rcmw run --handoff-fd 3 3<{prod}",
+    ):
+        reason = denied(command)
+        assert str(prod) in reason and str(DATA) in reason and "cannot judge" not in reason
+
+
+def test_rw24_p3r3_a_refused_shape_also_says_the_rule_that_refuses_it_alone(docs):
+    # 꼴 밖이라 막힌 글이 혼자서도 막히는 것이면(운영 넘기기 · 운영 설정) 그 까닭도 함께 말한다
+    prod, good, _ = docs
+    reason = cannot_judge(f"rcmw run --handoff-fd 3 3<{good} 3<{prod}")
+    assert str(prod) in reason, reason
+    want = denied(f"rcm worker --config {PROD_WORKER}")
+    reason = cannot_judge(f"nohup rcmw run --handoff-fd 3 -- worker --config {PROD_WORKER}")
+    assert want in reason, reason
+
+
+def test_rw24_p3r3_a_cargo_run_that_names_no_binary_never_passes(docs):
+    # 대상을 고르지 않은 `cargo run -- run --handoff-fd …` 은 rcmw 로 읽혀 운영 넘기기를 그대로
+    # 말하지만, 평범한 rcmw 명령의 꼴은 아니라 시험 넘기기여도 지나가지 않는다(P3 1라운드 M2
+    # 의 바뀜)
+    prod, good, _ = docs
+    reason = cannot_judge(f"cargo -q run -- run --handoff-fd 3 3<{prod}")
+    assert str(prod) in reason and str(DATA) in reason, reason
+    cannot_judge(f"cargo -q run -- run --handoff-fd 3 3<{good}")
+
+
+def test_rw24_p3r3_no_production_install_means_no_rcmw_net(docs):
+    prod, good, _ = docs
+    for command in (
+        f"/tmp/w run --handoff-fd 3 3<{prod}",
+        f"cd /tmp && rcmw run --handoff-fd 3 3<{good} &",
+        f'tmux new -d "rcmw run --handoff-fd 3 3<{prod}"',
+        "rcmw --version | head -1",
+    ):
+        assert bash(command, prod=NO_PROD) is None, command
