@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -397,10 +398,14 @@ def rust_target(arch: str, platform: str | None = None) -> str:
     return f"{_TARGET_ARCH.get(arch, arch)}-{os_name}"
 
 
-def quarantined(path: Path) -> bool:
-    """`com.apple.quarantine` 확장 속성이 붙었나. macOS 밖이거나 읽을 수 없으면 거짓이다 — 표준
+def quarantined(path: Path) -> bool | None:
+    """`com.apple.quarantine` 확장 속성이 붙었나. macOS 밖이면 해당이 없어 거짓이다 — 표준
     라이브러리의 `os.getxattr` 는 macOS 에 없어 libc 의 `getxattr` 를 부른다. 시험이 바꿔 끼우는
-    `PLATFORM` 이 아니라 이 프로세스가 도는 OS 로 고른다 — libc 의 함수 꼴이 OS 마다 다르다."""
+    `PLATFORM` 이 아니라 이 프로세스가 도는 OS 로 고른다 — libc 의 함수 꼴이 OS 마다 다르다.
+
+    속성이 없으면(ENOATTR) 거짓, 파일이 없으면(ENOENT) 붙을 곳이 없어 거짓이다. libc 를 못
+    부르거나 다른 오류(EPERM · ENOTSUP · EACCES …)면 모른다 — None 이고 부르는 쪽이 warn 으로
+    말한다(P6 G5)."""
     if sys.platform != "darwin":
         return False
     import ctypes
@@ -410,7 +415,7 @@ def quarantined(path: Path) -> bool:
         libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
         getxattr = libc.getxattr
     except (OSError, AttributeError):
-        return False
+        return None
     getxattr.argtypes = [
         ctypes.c_char_p,
         ctypes.c_char_p,
@@ -420,7 +425,10 @@ def quarantined(path: Path) -> bool:
         ctypes.c_int,
     ]
     getxattr.restype = ctypes.c_ssize_t
-    return getxattr(os.fsencode(path), QUARANTINE.encode(), None, 0, 0, 0) >= 0
+    if getxattr(os.fsencode(path), QUARANTINE.encode(), None, 0, 0, 0) >= 0:
+        return True
+    # mutcheck: m5u-quarantine-error-is-clean
+    return False if ctypes.get_errno() in (errno.ENOATTR, errno.ENOENT) else None
 
 
 def file_sha256(path: Path) -> str | None:
@@ -507,12 +515,23 @@ def worker_impl(
         except wl.LaunchError as e:
             return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
     here = wl.normalize_arch(platform_machine())
+    digest = file_sha256(path)
     facts = (
-        f"{head} · {path} · v{__version__} · {rust_target(here)} · "
-        f"sha256 {file_sha256(path) or 'unreadable'}"
+        f"{head} · {path} · v{__version__} · {rust_target(here)} · sha256 {digest or 'unreadable'}"
     )
-    if quarantined(path):
+    marked = quarantined(path)
+    if marked:
         return WorkerImpl(impl, True, facts, fix=_quarantine_fix(path), quarantine=True)
+    # 모르는 사실은 ok 가 아니다 — 무엇을 모르는지 말한다(P6 G5)
+    unknown = []
+    if digest is None:  # mutcheck: m5u-impl-unreadable-sha-is-ok
+        unknown.append(f"cannot read {path} to hash it — let this user read it")
+    if marked is None:  # mutcheck: m5u-impl-unknown-quarantine-is-ok
+        unknown.append(
+            f"cannot read the {QUARANTINE} attribute of {path} — look with xattr -l {path}"
+        )
+    if unknown:
+        return WorkerImpl(impl, True, facts, fix=" · ".join(unknown), unsure=True)
     return WorkerImpl(impl, True, facts)
 
 

@@ -5358,6 +5358,8 @@ def _impl_row(
         return (doctor.IMPL_ROW, None, f"{got.implementation} · {got.fix}")
     if got.quarantine:  # mutcheck: m5u-check-ignores-quarantine
         return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
+    if got.unsure:  # 모르는 사실은 ok 가 아니다(P6 G5)  # mutcheck: m5u-check-unsure-is-ok
+        return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
     return (doctor.IMPL_ROW, True, got.facts)
 
 
