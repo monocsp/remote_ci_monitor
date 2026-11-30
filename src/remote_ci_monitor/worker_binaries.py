@@ -132,6 +132,15 @@ def _version_ok(version: str) -> bool:
     return valid_version(version)
 
 
+def _expand(raw: Any) -> Path | None:
+    """`~` 를 푼 경로. 모르는 사용자(`~nosuchuser/…`)의 RuntimeError 는 None 이다 — 행과 라우트가
+    트레이스백 대신 「없다」 로 답한다(P6-1 P3-L (a))."""
+    try:
+        return Path(raw).expanduser()
+    except (RuntimeError, ValueError):  # mutcheck: m5u-binary-folder-name-crashes
+        return None
+
+
 def _no_block(path: str, flags: int) -> int:
     # 그 자리에 FIFO 가 있어도 여는 데서 멈추지 않는다 — 보통 파일인지는 연 fd 로 본다
     return os.open(path, flags | os.O_NONBLOCK)
@@ -152,11 +161,16 @@ def served_binary(
     target 은 `SERVED_TARGETS` 에 든 것만 받는다(경로 조각이 되기 전에 허용 목록으로 거른다)."""
     if not folder or target not in SERVED_TARGETS or not _version_ok(version):
         return None
-    base = Path(folder).expanduser() / version
+    root = _expand(folder)
+    if root is None:
+        return None
+    base = root / version
     path = base / target / BINARY_NAME
     try:
         fh = open(path, "rb", opener=_no_block)  # noqa: SIM115 — 아래에서 닫거나 넘긴다
     except OSError:  # mutcheck: m5u-binary-served-unopenable
+        return None
+    except ValueError:  # 경로에 NUL — 그런 이름의 파일은 없다(P6-1 P3-L (a))
         return None
     try:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
@@ -211,7 +225,7 @@ def local_rcmw_row(cfg: Any) -> tuple[str, bool | None, str] | None:
     raw = cfg.server.worker_binaries_dir
     if not raw:
         return None
-    folder = Path(raw).expanduser()
+    folder = _expand(raw) or Path(raw)
     missing = [t for t in SERVED_TARGETS if served_binary(folder, __version__, t) is None]
     if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw
         return (
