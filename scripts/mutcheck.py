@@ -8,18 +8,24 @@
 Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 은 빼고)를 넣는다.
 `runner="cargo"` 면 `cargo test --locked -- <tests…>`(필터)를 돌리고, 대조군에서 고른 시험이
 0개면 실패다. `.rs` 를 바꾸는 변이는 먼저 사본이 컴파일되는지 본다 — 컴파일 오류로 빨간 것은
-감지가 아니다. cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 일꾼)마다
-하나이고 사본 밖에 있다(`CargoSlots`). 한 자리의 다음 변이가 그 폴더를 다시 쓰므로 의존 크레이트는
-자리마다 한 번만 컴파일한다. 두 변이가 한 폴더를 동시에 쓰지는 않는다: 병렬 변이가 한 폴더의
+감지가 아니다. 컴파일 확인은 `cargo test --locked --no-run` 이고, 이어지는 `cargo test` 는 그
+산출물을 다시 컴파일하지 않고 쓴다. 릴리스 빌드는 pytest 러너의 `.rs` 변이만 본다. 그 시험들이
+릴리스 바이너리를 쓰기 때문이다(`rust_compile_problem`).
+
+cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 일꾼)마다 하나이고 사본 밖에
+있다(`CargoSlots`). 한 자리의 다음 변이가 그 폴더를 다시 쓰므로 의존 크레이트는 자리마다 한 번만
+컴파일한다. 두 변이가 한 폴더를 동시에 쓰지는 않는다: 병렬 변이가 한 폴더의
 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다. 사본은 원본의 mtime 을
 가져오므로 cargo 가 앞 변이의 빌드를 「새것」으로 읽지 않게 사본의 `rust/` mtime 을 지금으로
 바꾼다(`fresh_rust_sources`). 터진 변이의 폴더는 다시 쓰지 않는다. 자리 폴더는 실행이 끝나면
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
-  dev-lite CS — `mc-*` 다섯: cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
+  dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
-     안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`)
+     안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
+     변이의 컴파일 확인을 깬다(cargo 러너도 릴리스 빌드 · pytest 러너가 릴리스 빌드를 안 봄 ·
+     컴파일 오류를 「잡힘」으로 셈)
   dev-lite OP — `op-machines-*` 넷: 다른 풀 프리셋을 다시 「보고 없음」으로 보임 · 옛 보고의
      판정까지 other_pool 로 덮음 · `pools` 를 안 봄 · 짧은 글이 코드 그대로
      (`capabilities.py` · `core/render_text.py`, 2026-11-29 운영 mac2-worker 31개 중 21개)
@@ -15304,6 +15310,46 @@ MUTANTS = (
             "test_cs2_ctrl_c_removes_the_slots_and_runs_no_queued_mutant",
         ),
     ),
+    Mutant(
+        # cargo 러너의 `.rs` 변이도 컴파일 확인에서 릴리스 빌드를 한다 — 그 `cargo test` 가 쓰지
+        # 않는 LTO 빌드에 변이마다 12초쯤 쓴다(CS5)
+        name="mc-cargo-mutant-builds-release",
+        path="scripts/mutcheck.py",
+        old='    if runner != "cargo":  # mutcheck: mc-cargo-mutant-builds-release\n',
+        new="    if True:\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs5_a_cargo_mutant_checks_its_compile_with_the_test_build_only",
+        ),
+    ),
+    Mutant(
+        # pytest 러너의 `.rs` 변이가 릴리스 빌드를 확인하지 않는다 — 그 시험이 쓰는 릴리스
+        # 바이너리만 컴파일되지 않는 변이를 「잡힘」으로 센다(CS5 · CS6)
+        name="mc-rs-release-unchecked",
+        path="scripts/mutcheck.py",
+        old=(
+            '        builds.append(("build", "--release", "--locked"))'
+            "  # mutcheck: mc-rs-release-unchecked\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs5_a_cargo_mutant_checks_its_compile_with_the_test_build_only",
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs6_a_mutant_that_does_not_compile_is_a_problem_not_a_catch",
+        ),
+    ),
+    Mutant(
+        # 컴파일 확인의 실패를 보지 않는다 — 컴파일 오류로 빨간 변이를 「잡힘」으로 센다(CS6)
+        name="mc-compile-error-counted-as-caught",
+        path="scripts/mutcheck.py",
+        old="        if done.returncode != 0:  # mutcheck: mc-compile-error-counted-as-caught\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs6_a_mutant_that_does_not_compile_is_a_problem_not_a_catch",
+        ),
+    ),
 )
 
 
@@ -15466,7 +15512,7 @@ def _run_in_copy(
         return False, f"the cargo filters select no test: {' '.join(m.tests)}"
     _write_mutant(target, changed)
     if m.path.endswith(".rs"):
-        problem = rust_compile_problem(tmp, env)
+        problem = rust_compile_problem(tmp, env, m.runner)
         if problem is not None:
             return False, problem
     mutated = _pytest(cmd, cwd, env)
@@ -15522,15 +15568,23 @@ def cargo_selected(cmd: list[str], cwd: Path, env: dict[str, str]) -> int:
     return sum(1 for line in done.stdout.splitlines() if line.endswith(": test"))
 
 
-def rust_compile_problem(tmp: Path, env: dict[str, str]) -> str | None:
-    """`.rs` 변이를 넣은 사본이 컴파일되지 않으면 그 까닭(`syntax_problem` 의 Rust 짝). 시험 빌드와
-    pytest 래퍼가 쓰는 릴리스 빌드를 둘 다 본다."""
+def rust_compile_problem(tmp: Path, env: dict[str, str], runner: str) -> str | None:
+    """`.rs` 변이를 넣은 사본이 컴파일되지 않으면 그 까닭(`syntax_problem` 의 Rust 짝).
+
+    시험 빌드(`cargo test --no-run`)는 늘 본다. 릴리스 빌드는 `runner` 가 pytest 일 때만 본다.
+    그 시험들은 릴리스 바이너리를 쓰고, `tests/rust_tool.py` 의 `release_binary` 가 같은 자리
+    폴더에서 같은 명령을 불러 이 빌드를 다시 쓴다. cargo 러너의 `cargo test` 는 릴리스 바이너리를
+    쓰지 않는다. 그 명령은 이 시험 빌드의 산출물을 다시 컴파일하지 않고 쓴다. LTO 를 켠 릴리스
+    빌드는 변이 하나 20초 가운데 12초쯤이었다."""
     cargo = shutil.which("cargo", path=env.get("PATH"))
     if cargo is None:
         return "cargo is not on PATH (needed for the Rust mutant)"
-    for args in (("test", "--no-run"), ("build", "--release")):
+    builds = [("test", "--locked", "--no-run")]
+    if runner != "cargo":  # mutcheck: mc-cargo-mutant-builds-release
+        builds.append(("build", "--release", "--locked"))  # mutcheck: mc-rs-release-unchecked
+    for args in builds:
         done = subprocess.run(
-            [cargo, *args, "--locked"],
+            [cargo, *args],
             cwd=cargo_cwd(tmp),
             env=env,
             capture_output=True,
@@ -15538,7 +15592,7 @@ def rust_compile_problem(tmp: Path, env: dict[str, str]) -> str | None:
             timeout=PYTEST_TIMEOUT_SECONDS,
             check=False,
         )
-        if done.returncode != 0:
+        if done.returncode != 0:  # mutcheck: mc-compile-error-counted-as-caught
             tail = "\n".join(done.stderr.strip().splitlines()[-6:])
             return f"the mutant does not compile (cargo {args[0]}) — fix its `new`\n{tail}"
     return None
