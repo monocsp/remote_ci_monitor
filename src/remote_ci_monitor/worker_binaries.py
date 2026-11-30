@@ -26,6 +26,7 @@ Python 으로 도는 길은 서버의 404 `no_worker_binary`(`NoServedBinary`) �
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -63,6 +64,8 @@ CHUNK = 64 * 1024
 CHECK_ROW = "local rcmw"
 #: 캐시 폴더 이름(`$XDG_CACHE_HOME/rcm/` 아래 — 따라가기의 `clients/` 곁)
 CACHE_DIR = "workers"
+#: 받는 중인 임시 파일의 머리(따라가기 캐시와 같은 이름 — `follow.prune` 의 규칙)
+TMP_PREFIX = ".tmp-"
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _TRIPLES = {
     ("darwin", "arm64"): "aarch64-apple-darwin",
@@ -317,13 +320,22 @@ def _open(url: str, token: str | None, version: str, target: str) -> Any:
         raise FetchError(f"cannot reach the server: {text}") from e
 
 
+def _discard(tmp: Path) -> None:
+    """임시 파일을 지운다. 지우다 난 오류(읽기 전용 · 사라진 폴더)는 삼킨다 — 앞의 사유를 가리지
+    않게. 남은 것은 `prune_cache` 가 한 시간 뒤에 치운다(P6-1 G1)."""
+    with contextlib.suppress(OSError):  # mutcheck: m5u-binary-cleanup-hides-reason
+        tmp.unlink(missing_ok=True)
+
+
 def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
     """본문을 `dest_folder` 의 임시 파일로 흘려 받고 sha256 을 맞춘 뒤 그 경로를 준다. 실패면
-    임시 파일을 지우고 `FetchError` — 캐시에 아무것도 남지 않는다."""
-    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=dest_folder)
-    tmp = Path(name)
+    임시 파일을 지우고 `FetchError` — 캐시에 아무것도 남지 않는다. 임시 파일을 만들지 못하는
+    것(가득 찬 디스크 · inode 바닥 · 읽기 전용)도 `FetchError` 다(P6-1 G1)."""
+    tmp: Path | None = None
     ok = False
     try:
+        fd, name = tempfile.mkstemp(prefix=TMP_PREFIX, dir=dest_folder)
+        tmp = Path(name)
         digest = hashlib.sha256()
         got = 0
         with os.fdopen(fd, "wb") as fh:
@@ -354,10 +366,10 @@ def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
         ok = True
         return tmp
     except OSError as e:
-        raise FetchError(f"cannot write {tmp}: {e.strerror or e}") from e
+        raise FetchError(f"cannot write {tmp or dest_folder}: {e.strerror or e}") from e
     finally:
-        if not ok:
-            tmp.unlink(missing_ok=True)
+        if not ok and tmp is not None:
+            _discard(tmp)
 
 
 def _fetch(server: str, token: str | None, target: str, root: Path, version: str) -> Path:
@@ -388,7 +400,7 @@ def _fetch(server: str, token: str | None, target: str, root: Path, version: str
     try:
         os.replace(tmp, dest)
     except OSError as e:
-        tmp.unlink(missing_ok=True)
+        _discard(tmp)
         raise FetchError(f"cannot write {dest}: {e.strerror or e}") from e
     return dest
 
