@@ -22,6 +22,7 @@ README_KO = (ROOT / "README.ko.md").read_text()
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text()
 REFUSED_VECTOR = ROOT / "tests" / "vectors" / "worker" / "refused.json"
 WORKER_RS = (ROOT / "rust" / "rcmw" / "src" / "worker.rs").read_text()
+CLIENT_RS = (ROOT / "rust" / "rcmw" / "src" / "client.rs").read_text()
 ANCHOR = "the-rust-worker-experimental"
 
 
@@ -127,11 +128,28 @@ def test_signing_and_the_quarantine_fix_match_the_check_row():
     assert f"xattr -d {doctor.QUARANTINE} /x/rcmw" in doctor._quarantine_fix(Path("/x/rcmw"))
 
 
-def test_f45_local_network_says_what_is_not_measured_yet():
+def test_f45_rw29_local_network_names_rcmw_as_measured():
+    # F45 의 「—」 를 PR8 실기가 채웠다(RW29-a-probe · RW29-a-entry,
+    # docs/acceptance/reports/2026-11-30-m5u-acceptance.md) — 「아직 못 잼」 문장은 사라진다
     body = flat(section(OPERATING, "Local Network permission"))
     assert "EHOSTUNREACH" in body and "No route to host" in body
-    assert "has not been measured yet" in body  # F45: exec 뒤 누구 이름인지는 PR8 이 잰다
+    assert "has not been measured yet" not in body
+    assert "LocalNetwork: found bundle id rcmw by PID" in body
+    assert "No route to host (os error 65)" in body
+    # 같은 Mac 의 서버는 LAN 주소여도 lo0 로 가서 권한과 상관없다
+    assert "`lo0`" in body
+    assert "allow `rcmw` in System Settings ▸ Privacy & Security ▸ Local Network" in body
     assert "restart the worker" in body
+    # 허용한 뒤의 등록은 사람 손이 필요해 재지 못했다(RW29-a-allow SKIP) — 문서가 그렇다고 말한다
+    assert "not been checked" in body
+    # 문서에 적은 로그 줄은 rcmw 가 쓰는 꼴 그대로다
+    line = "register: cannot reach <server>: No route to host (os error 65) — retrying in 5s"
+    assert line in body
+    assert 'format!("register: {} — retrying in {}s"' in WORKER_RS
+    assert 'format!("cannot reach {}: {e}", self.server)' in CLIENT_RS
+    # 서비스 절의 일반 문장(「서비스 파일에 적힌 인터프리터」)도 Rust 워커의 항목을 말한다
+    service = flat(section(OPERATING, "Run as a service"))
+    assert "a Rust worker's entry is `rcmw`" in service
 
 
 def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
