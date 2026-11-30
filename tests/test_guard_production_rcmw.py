@@ -1263,7 +1263,7 @@ def test_rw24_p3r5_5_a_here_document_body_line_is_judged(command):
         "cargo fmt -p rcmw -- --check",
         'git commit -m "feat(rust): rcmw 를 고친다"',
         "git commit -F - <<'EOF'\nfeat(rust): rcmw 를 고친다\nEOF",
-        "gh pr create --base dev --title 'rcmw' --body-file - <<'EOF'\nrcmw run\nEOF",
+        "gh pr create --base dev --title 'rcmw' --body-file - <<'EOF'\nrcmw 를 고친다\nEOF",
         "grep -rn 'rcmw' tools",
         "ls rust/rcmw/src/*.rs",
         # `ls` 는 글만 내는 명령이다(`_only_text`) — 명령 글 전체가 글만 다룬다
