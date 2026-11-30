@@ -535,9 +535,12 @@ def _binary_fix(cfg: Any) -> str:
     if not cfg.rust_binary:
         return f"set rust_binary (or {BINARY_ENV}) to the rcmw path, {back}"
     path = Path(cfg.rust_binary).expanduser().absolute()
-    if not path.exists():
+    state, _ = wl.stat_state(path)  # 접근 못 하는 폴더에서 `exists()` 는 올린다(P6 G2)
+    if state == "missing":
         return f"put rcmw at {path} or point rust_binary at it, {back}"
-    if not path.is_file():
+    if state == "unreadable":
+        return f"let this user read {path} and the folders above it, {back}"
+    if state != "file":
         return f"{path} is not a file — point rust_binary at the rcmw binary, {back}"
     if quarantined(path):
         return _quarantine_fix(path)

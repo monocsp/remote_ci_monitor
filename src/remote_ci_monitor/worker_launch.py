@@ -26,6 +26,7 @@ import dataclasses
 import json
 import os
 import platform
+import stat
 import struct
 import subprocess
 import sys
@@ -179,11 +180,28 @@ NEEDS_BINARY = (
 )
 
 
+def stat_state(path: Path) -> tuple[str, str]:
+    """`path` 의 상태 — `("file", "")` · `("other", "")`(폴더 등) · `("missing", "")` ·
+    `("unreadable", 까닭)`. `Path.exists()` 는 EACCES · EPERM 을 올리므로 쓰지 않는다 — 접근할 수
+    없는 폴더 아래의 경로가 트레이스백이 아니라 한 줄이 되게(P6 G2)."""
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return ("missing", "")
+    except (OSError, ValueError) as e:  # mutcheck: m5u-binary-stat-raises
+        return ("unreadable", getattr(e, "strerror", None) or type(e).__name__)
+    return ("file" if stat.S_ISREG(st.st_mode) else "other", "")
+
+
 def check_file(path: Path, label: str, *, machine: str | None = None) -> Path:
-    """`path` 를 띄울 수 있나 — 있음 · 실행 비트 · 아키텍처 · `--version`. 아니면 `LaunchError`."""
-    if not path.exists():
+    """`path` 를 띄울 수 있나 — 있음 · 읽힘 · 실행 비트 · 아키텍처 · `--version`. 아니면
+    `LaunchError`."""
+    state, why = stat_state(path)
+    if state == "missing":
         raise LaunchError(f"{label} {path} does not exist")
-    if not path.is_file() or not os.access(path, os.X_OK):
+    if state == "unreadable":
+        raise LaunchError(f"{label} {path} cannot be read: {why}")
+    if state != "file" or not os.access(path, os.X_OK):
         raise LaunchError(f"{label} {path} is not executable")
     here = normalize_arch(machine or worker_binaries.host_arch())
     archs = binary_archs(path)
