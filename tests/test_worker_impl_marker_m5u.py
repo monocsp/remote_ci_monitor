@@ -566,3 +566,84 @@ def test_rw24_doctor_reads_the_implementation_from_the_service_environment(
     assert row is not None and row["state"] == "ok", doc
     assert row["detail"].startswith(f"rust (RCM_WORKER_IMPLEMENTATION) · {binary} · v"), row
     assert code == 0, doc
+
+
+# ── P6 G1: 서버가 내주는 rcmw(`rust_binary` 빈 값) ──────────────────────────────
+#
+# `rust_binary` 가 없으면 시작은 서버의 `rcmw` 를 캐시에 받아 돈다(PR6). 점검의 구현 행은 그
+# 캐시 파일의 경로 · sha256 을 말해야 하고(빈 경로를 현재 폴더로 읽지 않는다), doctor 는 서버에
+# 묻지 않으니 그 바이너리를 「확인 안 함」 warn 으로 말한다 — fail 도 ok 도 아니다.
+
+
+@pytest.fixture
+def serving(monkeypatch, tmp_path):
+    """`worker_binaries_dir` 를 가진 진짜 서버와 그 워커 토큰. target 은 배포 target 으로 고정한다
+    (`test_worker_binaries_m5u.served` 와 같다)."""
+    from remote_ci_monitor import worker_binaries as wb
+    from test_cli_worker import TOKEN_ENV, WORKER, make_server
+
+    for name in (*follow.BOOT_ENV, "RCM_SERVER", "RCM_CLIENT_VERSION", follow.ENV_MODE):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("RCM_WORKER_IMPLEMENTATION", "RCM_WORKER_RUST_BINARY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    home = tmp_path / "home"
+    (home / ".local" / "share").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    folder = tmp_path / "binaries"
+    folder.mkdir()
+    s = make_server(tmp_path / "srv", worker_binaries_dir=str(folder))
+    s.folder = folder
+    monkeypatch.setenv(TOKEN_ENV, s.tokens[WORKER])
+    s.secret = s.tokens[WORKER]
+    monkeypatch.setattr(wb, "host_target", lambda: wb.SERVED_TARGETS[0])
+    yield s
+    s.close()
+
+
+def test_rw24_p6_g1_check_shows_the_served_rcmw_it_fetched(tmp_path, serving, capsys, version_ok):
+    from test_worker_binaries_m5u import fake_bytes, stage
+
+    digest = stage(serving.folder, fake_bytes())
+    code, out, rows = check(capsys, rust_toml(tmp_path, serving, None))
+    cached = follow.cache_root() / "workers" / digest[:16] / "rcmw"
+    assert rows.get("rust binary") == ("ok", f"{cached} · v{__version__}"), out
+    want = f"rust · {cached} · v{__version__} · {target()} · sha256 {digest}"
+    assert rows.get(ROW) == ("ok", want), out
+    assert code == 0, out
+    assert serving.secret not in out
+
+
+def test_rw24_p6_g1_doctor_says_the_served_rcmw_is_not_checked_rather_than_fail(
+    tmp_path, doctor_env, capsys, monkeypatch
+):
+    # doctor 는 서버에서 바이너리를 받지 않는다 — 받으면 캐시를 쓰고 큰 파일을 내려받는다
+    from remote_ci_monitor import worker_binaries as wb
+
+    def no_fetch(*_a, **_kw):
+        raise AssertionError("doctor fetched the served rcmw")
+
+    monkeypatch.setattr(wb, "fetch", no_fetch)
+    monkeypatch.setattr(wb, "host_target", lambda: wb.SERVED_TARGETS[0])
+    code, doc = run_doctor(capsys, tmp_path, doctor_env, 'implementation = "rust"\n')
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "warn", doc
+    assert row["detail"] == "rust · the rcmw the server hands out (not checked here)", row
+    assert "rcm worker --check" in row["install"], row
+    assert "set rust_binary" not in row["install"], row
+    assert not any(p.startswith(f"{ROW}: ") for p in doc["problems"]), doc
+    assert code == 0, doc
+
+
+def test_rw24_p6_g1_doctor_fails_where_no_rcmw_is_published_with_the_start_s_line(
+    tmp_path, doctor_env, capsys, monkeypatch
+):
+    # 배포 target 이 아닌 머신은 서버에 묻지 않고도 시작이 종료 2 로 멈춘다 — doctor 도 fail 이다
+    from remote_ci_monitor import worker_binaries as wb
+
+    monkeypatch.setattr(wb, "host_target", lambda: "x86_64-unknown-linux-gnu")
+    code, doc = run_doctor(capsys, tmp_path, doctor_env, 'implementation = "rust"\n')
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert "no rcmw is published for x86_64-unknown-linux-gnu" in row["detail"], row
+    assert code == 1, doc
