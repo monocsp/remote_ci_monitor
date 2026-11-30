@@ -122,7 +122,8 @@ jobs:
       - name: rcmw 빌드 (--locked · 빌드 머신 경로를 지운다)
         working-directory: rust
         run: |
-          uname -m
+          # 그 러너의 arch 를 찍고 arm64 가 아니면 멈춘다 — x86_64 바이너리가 aarch64 이름으로 나가지 않게
+          ARCH=$(uname -m); echo "$ARCH"; [ "$ARCH" = arm64 ] || { echo "::error::rcmw-build runs on $ARCH; the published target is arm64"; exit 1; }  # mutcheck: m5u-rcmw-build-takes-any-arch
           # 패닉 메시지에 박히는 소스 경로(/Users/runner/…)를 지운다 — 스모크가 그 바이트를 본다
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/rcm --remap-path-prefix=$HOME=~"
           cargo build --release --locked
