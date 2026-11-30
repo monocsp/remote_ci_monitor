@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import socket
 import stat
 import threading
@@ -561,3 +562,416 @@ def test_rw30_a_machine_with_no_published_target_stops_with_exit_2(
     assert code == 2, err
     assert "no rcmw is published for x86_64-unknown-linux-gnu" in err, err
     assert fake_exec.calls == [] and py_ran == [] and cached_files() == []
+
+
+# ── 404 `no_worker_binary` 밖의 실패는 Python 으로 물러나지 않는다 (RW22 (c) · 결정 362 · 365) ──
+
+
+def json_answer(status: int, body: bytes) -> bytes:
+    head = (
+        f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    )
+    return head.encode() + body
+
+
+class Routed(Canned):
+    """경로마다 답이 다른 `Canned` — `/api/health` 는 이 버전의 health, 바이너리 라우트는 시험이
+    정한 바이트, 그 밖은 404."""
+
+    def __init__(self, binary_answer: bytes) -> None:
+        self.binary_answer = binary_answer
+        super().__init__(b"")
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.settimeout(5)
+                head = b""
+                try:
+                    while b"\r\n\r\n" not in head:
+                        piece = conn.recv(4096)
+                        if not piece:
+                            break
+                        head += piece
+                    line = head.split(b"\r\n", 1)[0]
+                    self.requests.append(line)
+                    conn.sendall(self._answer(line))
+                except OSError:
+                    pass
+
+    def _answer(self, line: bytes) -> bytes:
+        if f" {wb.ROUTE}".encode() in line:
+            return self.binary_answer
+        if b" /api/health" in line:
+            return json_answer(200, HEALTH)
+        return json_answer(404, b'{"error":"not found"}')
+
+    @property
+    def binary_requests(self) -> int:
+        return sum(1 for r in self.requests if f" {wb.ROUTE}{TARGET} ".encode() in r)
+
+
+#: 바이너리 라우트의 실패 — 서버의 404 `no_worker_binary` 가 아닌 것은 모두 종료 2 다
+NOT_NO_BINARY = {
+    "500": json_answer(500, b'{"error":"internal error"}'),
+    "503": json_answer(503, b'{"error":"busy"}'),
+    "401": json_answer(401, b'{"error":"unauthorized"}'),
+    "403": json_answer(403, b'{"error":"forbidden"}'),
+    # 라우트가 없는 서버의 404 — 코드가 없다
+    "404_plain": json_answer(404, b'{"error":"not found"}'),
+    "404_other_code": json_answer(404, b'{"error":"no such job","code":"no_such_job"}'),
+    # 코드 키가 아니라 글에 든 이름
+    "404_text": json_answer(404, b'{"error":"no_worker_binary"}'),
+    "404_html": json_answer(404, b"<html>no_worker_binary</html>"),
+    "404_list": json_answer(404, b'["no_worker_binary"]'),
+    # 답 없이 끊김
+    "hangup": b"",
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_NO_BINARY))
+def test_rw22_c_q4_a_only_404_no_worker_binary_falls_back_other_failures_stop_with_exit_2(
+    monkeypatch, tmp_path, capsys, front, versions, py_ran, case
+):
+    # 「Python 으로 도는 길은 하나뿐」 — 5xx · 401 · 403 · 다른 코드의 404 · 끊김은 Python 워커로
+    # 물러나지 않고 한 줄과 종료 2 다. 서버에 바이너리 라우트를 실제로 물은 뒤의 판정이다
+    monkeypatch.setattr(wb, "host_target", lambda: TARGET)
+    srv = Routed(NOT_NO_BINARY[case])
+    try:
+        cfg = rust_toml(tmp_path, srv.url)
+        code, err, fake_exec = start(monkeypatch, capsys, cfg, token="tok-failure")
+        asked = srv.binary_requests
+    finally:
+        srv.close()
+    assert asked >= 1, srv.requests
+    assert code == 2, err
+    assert py_ran == [], err
+    assert "running the Python worker" not in err, err
+    assert f"cannot get it from {srv.url}" in err, err
+    assert fake_exec.calls == [] and cached_files() == []
+    assert "Traceback" not in err and "tok-failure" not in err
+
+
+def test_rw22_c_q4_a_an_unreachable_server_stops_with_exit_2_not_python(
+    monkeypatch, tmp_path, capsys, front, versions, py_ran
+):
+    monkeypatch.setattr(wb, "host_target", lambda: TARGET)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    sock.close()  # 아무도 듣지 않는 자리 — 연결 거절
+    cfg = rust_toml(tmp_path, url)
+    code, err, fake_exec = start(monkeypatch, capsys, cfg, token="tok-unreachable")
+    assert code == 2, err
+    assert py_ran == [] and "running the Python worker" not in err, err
+    assert f"cannot get it from {url}: cannot reach the server" in err, err
+    assert fake_exec.calls == [] and cached_files() == []
+    assert "Traceback" not in err and "tok-unreachable" not in err
+
+
+def test_rw20_a_q4_a_the_one_fallback_is_a_404_whose_code_is_no_worker_binary(
+    monkeypatch, tmp_path, capsys, front, versions, py_ran
+):
+    # 위 표의 짝 — 같은 가짜 서버가 404 `{"code": "no_worker_binary"}` 로 답하면 Python 워커다
+    monkeypatch.setattr(wb, "host_target", lambda: TARGET)
+    body = json.dumps({"error": "no worker binary", "code": wb.NO_BINARY_CODE}).encode()
+    srv = Routed(json_answer(404, body))
+    try:
+        cfg = rust_toml(tmp_path, srv.url)
+        code, err, fake_exec = start(monkeypatch, capsys, cfg, token="tok-fallback")
+    finally:
+        srv.close()
+    line = f"rcm: no rcmw {__version__} for {TARGET} on the server — running the Python worker"
+    assert err.count(line) == 1, err
+    assert code == 0 and py_ran == [1] and fake_exec.calls == []
+
+
+# ── 캐시 폴더: 뿌리 · workers/ · <sha16>/ 의 권한과 소유 (RW22 (c)) ─────────────────────
+
+
+def _cache_dirs(sha: str, make: tuple[str, ...] = ("root", "workers", "leaf")) -> dict[str, Path]:
+    """뿌리 · `workers/` · `<sha16>/` 의 경로. `make` 의 것은 0700 으로 미리 만든다."""
+    d = {
+        "root": follow.cache_root(),
+        "workers": cache_workers(),
+        "leaf": cache_workers() / sha[:16],
+    }
+    for name in make:
+        d[name].mkdir(parents=True, exist_ok=True)
+        d[name].chmod(0o700)
+    return d
+
+
+@pytest.mark.parametrize(
+    "where, mode, says",
+    [
+        ("root", 0o777, "is writable by others"),
+        ("root", 0o770, "is writable by others"),
+        ("leaf", 0o755, "is not 0700"),
+        ("leaf", 0o777, "is not 0700"),
+        ("leaf", 0o750, "is not 0700"),
+    ],
+)
+def test_rw22_c_the_cache_root_and_the_sha_folder_are_checked_too(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran, where, mode, says
+):
+    sha = stage(served.folder, fake_bytes())
+    d = _cache_dirs(sha)
+    d[where].chmod(mode)
+    cfg = rust_toml(tmp_path, served.url)
+    try:
+        code, err, fake_exec = start(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    finally:
+        d[where].chmod(0o700)
+    assert code == 2, err
+    assert f"{d[where]} {says}" in err, err
+    assert fake_exec.calls == [] and py_ran == [] and cached_files() == []
+
+
+@pytest.mark.parametrize("where", ["root", "workers", "leaf"])
+def test_rw22_c_a_cache_folder_of_another_user_is_refused(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran, where
+):
+    # 「0700 · 내 소유」 의 둘째 반 — 폴더의 소유자가 내가 아니면 권한이 0700 이어도 쓰지 않는다.
+    # 남의 uid 는 그 경로의 stat 만 바꿔 흉내 낸다(시험 머신에 다른 사용자를 만들 수 없다)
+    sha = stage(served.folder, fake_bytes())
+    d = _cache_dirs(sha)
+    victim = str(d[where])
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def foreign(fn):
+        def wrapped(path, *args, **kwargs):
+            st = fn(path, *args, **kwargs)
+            if isinstance(path, (str, os.PathLike)) and os.fspath(path) == victim:
+                fields = list(st[:10])
+                fields[4] = os.geteuid() + 1  # st_uid
+                return os.stat_result(fields)
+            return st
+
+        return wrapped
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "stat", foreign(real_stat))
+        m.setattr(os, "lstat", foreign(real_lstat))
+        cfg = rust_toml(tmp_path, served.url)
+        code, err, fake_exec = start(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 2, err
+    assert f"{victim} belongs to another user" in err, err
+    assert fake_exec.calls == [] and py_ran == [] and cached_files() == []
+
+
+@pytest.mark.parametrize("where", ["workers", "leaf"])
+def test_rw22_c_a_symlink_in_place_of_a_cache_folder_is_refused(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran, where
+):
+    # 링크가 가리키는 폴더가 0700 · 내 소유여도 링크 자체는 받지 않는다 — 링크는 바꿔칠 수 있다
+    sha = stage(served.folder, fake_bytes())
+    d = _cache_dirs(sha, ("root",) if where == "workers" else ("root", "workers"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    d[where].symlink_to(elsewhere, target_is_directory=True)
+    cfg = rust_toml(tmp_path, served.url)
+    code, err, fake_exec = start(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 2, err
+    assert f"{d[where]} is not a folder" in err, err
+    assert fake_exec.calls == [] and py_ran == []
+    assert list(elsewhere.iterdir()) == []
+
+
+# ── 크기 상한은 받은 바이트에도 걸린다 (RW22 (c)) ───────────────────────────────────────
+
+
+def chunked(data: bytes, piece: int = 512) -> bytes:
+    out = b""
+    for i in range(0, len(data), piece):
+        part = data[i : i + piece]
+        out += f"{len(part):x}\r\n".encode() + part + b"\r\n"
+    return out + b"0\r\n\r\n"
+
+
+def binary_head(sha: str, *, length: int | None) -> bytes:
+    lines = [
+        "HTTP/1.1 200 OK",
+        "Content-Type: application/octet-stream",
+        f"{wb.SHA_HEADER}: {sha}",
+        f"{wb.VERSION_HEADER}: {__version__}",
+        "Transfer-Encoding: chunked",
+        "Connection: close",
+    ]
+    if length is not None:
+        lines.append(f"Content-Length: {length}")
+    return ("\r\n".join(lines) + "\r\n\r\n").encode()
+
+
+@pytest.mark.parametrize("declared", [None, 100], ids=["no_length", "lying_length"])
+def test_rw22_c_a_stream_past_the_cap_is_refused_whatever_the_length_says(
+    monkeypatch, tmp_path, capsys, front, versions, py_ran, declared
+):
+    # 상한이 선언한 길이에만 걸리면 길이를 빼거나 속인 서버가 상한 넘게 흘려 넣는다. 본문은
+    # chunked 라 http.client 가 Content-Length 를 보지 않고 끝까지 읽는다 — sha256 은 그 본문 전체의
+    # 것이라 sha256 대조로는 걸러지지 않는다. 상한은 MAX_BINARY_BYTES(여기서 1000), 본문은
+    # 4 KiB 넘게
+    monkeypatch.setattr(wb, "host_target", lambda: TARGET)
+    monkeypatch.setattr(wb, "MAX_BINARY_BYTES", 1000)
+    data = fake_bytes()
+    assert len(data) > 4000
+    sha = hashlib.sha256(data).hexdigest()
+    srv = Routed(binary_head(sha, length=declared) + chunked(data))
+    try:
+        cfg = rust_toml(tmp_path, srv.url)
+        code, err, fake_exec = start(monkeypatch, capsys, cfg, token="tok-stream")
+        asked = srv.binary_requests
+    finally:
+        srv.close()
+    assert asked >= 1, srv.requests
+    assert code == 2, err
+    if declared is None:
+        assert "the server's answer has no Content-Length" in err, err
+    else:
+        assert f"the server sent more than the {declared} bytes it announced" in err, err
+    assert py_ran == [] and fake_exec.calls == [] and cached_files() == [], err
+    assert "Traceback" not in err and "tok-stream" not in err
+
+
+def test_rw22_c_the_read_loop_stops_past_the_declared_length(tmp_path):
+    # 위 시험의 아래층 — 응답 객체가 선언보다 많이 내주면 받기가 그 조각에서 멈추고 임시 파일이
+    # 남지 않는다. 읽은 바이트는 선언 + 한 조각을 넘지 않는다
+    folder = tmp_path / "leaf"
+    folder.mkdir(mode=0o700)
+    data = b"x" * (wb.CHUNK * 4)
+    pos = {"n": 0}
+
+    class Resp:
+        def read1(self, n: int) -> bytes:
+            at = pos["n"]
+            pos["n"] += n
+            return data[at : at + n]
+
+    with pytest.raises(wb.FetchError, match="more than the 100 bytes it announced"):
+        wb._download(Resp(), folder, 100, hashlib.sha256(data).hexdigest())
+    assert pos["n"] <= wb.CHUNK
+    assert list(folder.iterdir()) == []
+
+
+# ── 문서 잠금 (RW22 「무결성과 신뢰 모델을 문서가 말한다」 · 결정 365 · 371) ───────────────
+
+ROOT = Path(__file__).resolve().parents[1]
+DOC_HEAD = "### The worker binary the server hands out: `worker_binaries_dir`"
+
+
+def _doc_section() -> str:
+    text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    assert text.count(DOC_HEAD) == 1, "the worker_binaries_dir subsection is gone or doubled"
+    body = text.split(DOC_HEAD, 1)[1]
+    end = re.search(r"^#{1,3} |^\*\*Following the server's version\.\*\*", body, re.M)
+    return body[: end.start()] if end else body
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_rw22_docs_say_the_layout_the_route_and_the_cache_the_code_uses():
+    sec = _doc_section()
+    flat = _flat(sec)
+    assert '[server]\nworker_binaries_dir = "' in sec
+    assert f"`GET {wb.ROUTE}{TARGET}`" in sec, "the route the server answers"
+    assert f"`404` with the code `{wb.NO_BINARY_CODE}`" in flat
+    assert f"{wb.SUMS_NAME}" in sec and f"{TARGET}/{wb.BINARY_NAME}" in sec
+    assert f"$XDG_CACHE_HOME/rcm/{wb.CACHE_DIR}/<first 16 characters of the sha256>/rcmw" in flat
+    # 내주는 target 은 Q8 (d) 의 하나 — 문서도 그 하나만 말한다
+    assert wb.SERVED_TARGETS == (TARGET,) and "Only macOS on Apple silicon" in flat
+
+
+def test_rw22_docs_say_the_trust_model_and_the_integrity_limits():
+    flat = _flat(_doc_section())
+    # 신뢰 모델(F25): 서버가 준 코드를 실행하고, sha256 은 깨짐을 잡을 뿐 만든 이를 증명하지 않는다
+    assert "the worker runs code its server hands out" in flat
+    assert "it does not prove who built the file" in flat
+    assert "signature" not in flat.lower()  # 「서명 검증」 을 약속하지 않는다
+    # 크기 상한은 코드의 값 그대로다
+    assert wb.MAX_BINARY_BYTES == 64 * 1024 * 1024
+    assert "refuses an answer over 64 MiB" in flat
+    for rule in (
+        "its own and `0700`",
+        "a short download",
+        "a sha256 that does not match",
+        "does not follow a redirect, so the token never goes to another host",
+        "stops the worker with exit 2 and one line; it does not fall back to the Python worker",
+    ):
+        assert rule in flat, rule
+
+
+def test_rw20_a_rw22_docs_quote_the_fallback_line_and_the_check_rows_as_printed(tmp_path):
+    flat = _flat(_doc_section())
+    # Q4 (a) 의 줄 — 문서의 예 버전을 이 설치의 버전으로 바꾸면 앞단이 찍는 줄과 같다
+    m = re.search(
+        r"`rcm: no rcmw (\d+\.\d+\.\d+) for (\S+) on the server — running the Python worker`", flat
+    )
+    assert m is not None, "the Python fallback line"
+    assert m.group(2) == TARGET
+    # 404 `no_worker_binary` 만이 그 줄의 길이다
+    assert f"The one exception is the server's `404 {wb.NO_BINARY_CODE}`" in flat
+    # `rcm check` 의 두 행은 `local_rcmw_row` 의 글 틀과 같다
+    sec = _doc_section()
+    cfg = ServerConfig()
+    cfg.server.worker_binaries_dir = str(tmp_path / "b")
+    name, ok, warn = wb.local_rcmw_row(cfg)  # type: ignore[misc]
+    assert ok is None
+    doc_warn = re.search(r"^warn\s+local rcmw\s+(.+)$", sec, re.M)
+    doc_ok = re.search(r"^ok\s+local rcmw\s+(.+)$", sec, re.M)
+    assert name == "local rcmw" and doc_warn and doc_ok, sec
+    want_warn = warn.replace(__version__, m.group(1)).replace(
+        str(tmp_path / "b"), "/…/worker-binaries"
+    )
+    assert doc_warn.group(1).strip() == want_warn
+    stage(tmp_path / "b", fake_bytes())
+    _, ok, text = wb.local_rcmw_row(cfg)  # type: ignore[misc]
+    assert ok is True
+    want_ok = text.replace(__version__, m.group(1)).replace(
+        str(tmp_path / "b"), "/…/worker-binaries"
+    )
+    assert doc_ok.group(1).strip() == want_ok
+    assert "the exit code does not change" in flat and "there is no row when" in flat
+
+
+def test_rw22_the_example_and_the_template_carry_the_key_and_the_changelog_names_it():
+    key = '# worker_binaries_dir = "~/.local/share/rcm/worker-binaries"'
+    texts = [
+        (ROOT / "examples" / "server.toml").read_text(encoding="utf-8"),
+        (ROOT / "src" / "remote_ci_monitor" / "templates" / "server.toml").read_text(
+            encoding="utf-8"
+        ),
+    ]
+    blocks = []
+    for text in texts:
+        assert text.count(key) == 1
+        at = text.index(key)
+        blocks.append(text[at : text.index("\n\n", at)])
+    assert blocks[0] == blocks[1], "the example and the template say the same"
+    assert f"<version>/{TARGET}/rcmw and <version>/{wb.SUMS_NAME}" in blocks[0]
+    assert "Unset: Rust workers run the Python worker" in blocks[0]
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    assert "`[server] worker_binaries_dir`" in unreleased
+    assert "docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir" in (
+        unreleased
+    )
+
+
+def test_rw22_plan_s_dependency_rule_is_the_q10_a_sentence():
+    # RW22 「PLAN 결정 8 의 『런타임 의존성 0』 이 Q10 (a) 의 문장으로 갱신된다」(결정 371, E2)
+    plan = (ROOT / "PLAN.md").read_text(encoding="utf-8")
+    assert "**의존성 원칙**: Python 패키지(wheel)는 런타임 의존성 0 그대로다" in plan, (
+        "PLAN's dependency rule"
+    )
+    assert (
+        "원격 워커의 Rust 바이너리 `rcmw` 는 별도 산출물이고 `rust/Cargo.lock` 에 고정한 "
+        "허용 목록의 크레이트만 정적으로 넣는다(M5u 결정 368 · 371)" in plan
+    )
+    assert re.search(r"^\| 8 \| 언어·런타임 \| [^\n]*원격 워커 바이너리는 Rust", plan, re.M)
