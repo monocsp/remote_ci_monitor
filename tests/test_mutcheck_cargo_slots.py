@@ -13,6 +13,11 @@ mutcheck 36분). 이제 `-j N` 의 자리 N 개가 폴더를 하나씩 갖고, �
 - CS4: 앞 변이가 남긴 빌드를 다음 사본이 시험하지 않는다. cargo 는 mtime 으로 낡음을 본다.
   사본은 원본의 mtime 을 가져오므로 그대로 두면 앞 변이가 바꾼 소스로 지은 바이너리를 「새것」으로
   읽는다(진짜 cargo 로 본다).
+- CS5: `runner="cargo"` 인 `.rs` 변이의 컴파일 확인은 시험 빌드(`cargo test --no-run`)뿐이다.
+  그 `cargo test` 는 릴리스 바이너리를 쓰지 않는데, 릴리스 빌드(LTO)가 변이 하나 20초 가운데
+  12초쯤이었다. pytest 러너의 `.rs` 변이는 그 시험이 릴리스 바이너리를 쓰므로 지금처럼 릴리스
+  빌드도 본다.
+- CS6: 컴파일되지 않는 변이는 어느 러너에서도 「잡힘」 이 아니라 문제(실패)다.
 """
 
 from __future__ import annotations
@@ -204,3 +209,91 @@ def test_cs4_the_next_copy_in_a_slot_is_rebuilt_from_its_own_source(tmp_path, mo
     seen: list[str] = []
     outcomes = mc.run_all([m, m], 1, False, lambda m, ok, info: seen.append(info))
     assert outcomes == [True, True], seen
+
+
+def _rust_project(base: Path) -> Path:
+    """`.rs` 변이 하나를 넣을 만큼의 가짜 작업 공간 — cargo 는 아래 가짜가 대신 답한다."""
+    root = base / "proj"
+    (root / "rust" / "k" / "src").mkdir(parents=True)
+    (root / "rust" / "k" / "src" / "lib.rs").write_text("pub const VALUE: u32 = 1;\n")
+    return root
+
+
+def _fake_cargo(monkeypatch, *, fail: tuple[str, ...] = ()) -> tuple[list[tuple[str, ...]], list]:
+    """cargo 를 가짜로 바꾼다. 돌려주는 것은 (컴파일 확인 · `--list` 가 부른 cargo 인자들,
+    `_pytest` 가 돈 명령들). `fail` 의 첫 인자(`test` · `build`)로 시작하는 컴파일 확인은 컴파일
+    오류로 끝난다. `_pytest` 는 대조군이 초록, 변이가 빨강이다 — 컴파일 확인을 지나치면 변이가
+    「잡혔다」로 보인다."""
+    calls: list[tuple[str, ...]] = []
+    runs: list = []
+
+    def fake_run(cmd, **kwargs):
+        assert cmd[0] == "/fake/bin/cargo", cmd
+        args = tuple(cmd[1:])
+        calls.append(args)
+        if "--list" in args:
+            return mc.subprocess.CompletedProcess(cmd, 0, "tests::cs_value: test\n", "")
+        if args[0] in fail:
+            return mc.subprocess.CompletedProcess(cmd, 101, "", "error[E0308]: mismatched types\n")
+        return mc.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_pytest(cmd, cwd, env=None):
+        runs.append(cmd)
+        return (0 if len(runs) == 1 else 101), 0.1, ""
+
+    monkeypatch.setattr(mc.shutil, "which", lambda name, path=None: f"/fake/bin/{name}")
+    monkeypatch.setattr(mc.subprocess, "run", fake_run)
+    monkeypatch.setattr(mc, "_pytest", fake_pytest)
+    return calls, runs
+
+
+def _rs_mutant(runner: str) -> object:
+    return mc.Mutant(
+        name="cs-rs",
+        path="rust/k/src/lib.rs",
+        old="pub const VALUE: u32 = 1;",
+        new="pub const VALUE: u32 = 2;",
+        tests=("tests::cs_",),
+        runner=runner,
+    )
+
+
+@pytest.mark.parametrize(
+    ("runner", "builds"),
+    [
+        # cargo 러너의 `cargo test` 는 시험 빌드만 쓴다 — 릴리스 빌드(LTO)는 변이마다 12초쯤 버린다
+        ("cargo", [("test", "--locked", "--no-run")]),
+        # pytest 러너의 시험은 릴리스 바이너리를 쓴다 — 그것이 컴파일되는지 본다
+        ("pytest", [("test", "--locked", "--no-run"), ("build", "--release", "--locked")]),
+    ],
+)
+def test_cs5_a_cargo_mutant_checks_its_compile_with_the_test_build_only(
+    tmp_path, monkeypatch, runner, builds
+):
+    monkeypatch.setattr(mc, "ROOT", _rust_project(tmp_path))
+    calls, runs = _fake_cargo(monkeypatch)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    ok, info = mc._run_in_copy(_rs_mutant(runner), copy, {"PATH": "/fake/bin"})
+    assert ok is True, info
+    # 낱말 차례는 cargo 에 상관없다 — 무엇을 짓는지만 본다
+    assert [set(args) for args in calls if "--list" not in args] == [set(b) for b in builds]
+    assert len(runs) == 2  # 대조군과 변이
+
+
+@pytest.mark.parametrize(
+    ("runner", "fail"),
+    [("cargo", "test"), ("pytest", "test"), ("pytest", "build")],
+)
+def test_cs6_a_mutant_that_does_not_compile_is_a_problem_not_a_catch(
+    tmp_path, monkeypatch, runner, fail
+):
+    monkeypatch.setattr(mc, "ROOT", _rust_project(tmp_path))
+    _, runs = _fake_cargo(monkeypatch, fail=(fail,))
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    ok, info = mc._run_in_copy(_rs_mutant(runner), copy, {"PATH": "/fake/bin"})
+    assert ok is False, info
+    assert info.startswith(f"the mutant does not compile (cargo {fail})"), info
+    assert "error[E0308]" in info
+    assert len(runs) == 1  # 대조군만 — 컴파일되지 않는 변이로는 시험을 돌리지 않는다
