@@ -4,7 +4,7 @@
 # 시험 launchd 라벨로 Python → Rust 전환(RW29)을 돌린다. pytest 가 부르지 않는다.
 #
 #   bash scripts/acceptance/m5u_live.sh --list               # 판정 ID 표
-#   bash scripts/acceptance/m5u_live.sh                      # 전부(약 25분 — m5tb 전체 실기가 G 만료를 기다린다)
+#   bash scripts/acceptance/m5u_live.sh                      # 전부(약 22분 — m5tb 전체 실기가 G 만료를 기다린다)
 #   bash scripts/acceptance/m5u_live.sh --m5tb-self-test     # m5tb 는 --self-test 만(전체 약 3분)
 #   bash scripts/acceptance/m5u_live.sh --only served,launchd # 판: m5tb · served · launchd (build 는 늘 돈다)
 #   M5U_PORT=8811 M5TB_PORT=8812 bash scripts/acceptance/m5u_live.sh
@@ -55,16 +55,16 @@ BUILD|build|cargo build --release --locked 의 rcmw: --version = rcm 버전 · a
 M5TB-RUST|m5tb|RCM_LIVE_WORKER_IMPL=rust 로 돈 m5tb 실기의 판정 줄 — FAIL 0, UNKNOWN 0
 M5TB-IMPL|m5tb|그 실기가 띄운 워커마다 등록 직후 rcm machines --machine 의 impl rust · 프로세스 이름(comm) rcmw
 SERVED|served|rust_binary 빈 값 + 서버 worker_binaries_dir: --check 의 worker impl 행이 캐시의 rcmw · 등록 · impl rust · comm 이 캐시의 rcmw · sha256 = SHA256SUMS · 잡 하나 succeeded
-SERVED-XATTR|served|서버에서 받은 캐시 파일에 com.apple.quarantine 이 없다(§4.5 의 —)
+SERVED-XATTR|served|앞단이 받은 캐시 파일(<XDG_CACHE_HOME>/rcm/workers/<sha256 앞 16자>/rcmw)에 com.apple.quarantine 이 없다(§4.5 의 —). 워커가 그 캐시에서 돌지 않았거나 파일이 없으면 UNKNOWN
 RW29-d|launchd|시험 라벨 launchd 워커: Python 으로 잡 둘(둘째가 끝나기를 기다림 = 드레인) → implementation = "rust" → bootout · bootstrap → 같은 서비스가 rcmw 로 등록 · impl rust · 잡 하나 · 서버의 lost 0
-RW29-c|launchd|launchd 워커의 data_dir 이 ~/Documents · ~/Desktop · ~/Downloads 밖이고 그 서비스가 그 폴더에 썼다
+RW29-c|launchd|launchd 워커의 data_dir 이 ~/Documents · ~/Desktop · ~/Downloads 밖이고, Python 서비스가 빈 그 폴더에 썼고 전환 뒤 rcmw 서비스가 그 폴더에 새로 썼다(누가 썼는지 못 가리면 UNKNOWN)
 RW29-b-quarantine|launchd|격리 속성을 붙인 rcmw: --check · doctor 가 속성과 고칠 명령을 말하고, 서비스는 돌거나 로그에 한 줄을 남긴다(조용한 중단 0)
 RW29-b-unsigned|launchd|서명을 뗀 rcmw: --check · doctor 가 FAIL 을 말하고, 서비스는 로그 · launchctl 에 드러난다(조용한 중단 0)
 RW29-a-lan|launchd|LAN 주소로 연 시험 서버에 launchd 워커(Python · Rust)가 등록하는가
 RW29-a-probe|launchd|launchd 워커(Python · Rust)가 기본 게이트웨이(다른 LAN 호스트)로 보낸 연결의 결과 — EHOSTUNREACH 면 Local Network 거부
-RW29-a-entry|launchd|Local Network 권한 항목이 누구 이름인가 — 시스템 로그(/usr/bin/log)의 「LocalNetwork: found bundle id … by PID」 와 NECP 로 떨어진 연결
+RW29-a-entry|launchd|Local Network 권한 항목이 누구 이름인가 — 시스템 로그(/usr/bin/log)의 「LocalNetwork: found bundle id … by PID」(게이트웨이 탐침 시간 안의 줄만)와 이 판의 서비스 PID 가 NECP 로 떨어진 연결. 탐침 동안 다른 rcmw 프로세스가 돌았으면 줄을 이 판에 묶을 수 없어 UNKNOWN
 RW29-a-allow|launchd|허용 창을 눌러 허용한 뒤 다시 시작하면 등록되는가 — 사람 손(SKIP, 잰 것을 적는다)
-RW29-clean|launchd|시험 라벨이 launchd 에 없고(launchctl print 실패) plist 가 없고 띄운 프로세스가 없다
+RW29-clean|launchd|시험 라벨이 launchd 에 없고(launchctl print 실패), 시험 폴더의 plist 가 없고, ~/Library/LaunchAgents 에 rcm-m5u-live 가 0개이고, 명령줄이나 작업 폴더가 이 판의 시험 폴더 안인 프로세스(서비스와 그 자식, 시험 서버)가 0개다
 EOF
 }
 
@@ -264,12 +264,15 @@ run_m5tb() {
   fails=$(awk '$2 == "FAIL"' "$OUT/m5tb-summary.txt" | wc -l | tr -d ' ')
   unknowns=$(awk '$2 == "UNKNOWN"' "$OUT/m5tb-summary.txt" | wc -l | tr -d ' ')
   passes=$(awk '$2 == "PASS"' "$OUT/m5tb-summary.txt" | wc -l | tr -d ' ')
+  # --m5tb-self-test 면 m5tb 는 자기 점검만 돌았다 — 판정 줄이 그것을 말한다(전체 실기로 읽히지 않게)
+  local mt="m5tb"
+  if [ "$M5TB_MODE" = self-test ]; then mt="m5tb --self-test only (not the live run)"; fi
   if [ "$fails" = 0 ] && [ "$unknowns" = 0 ] && [ "$rc" = 0 ]; then
-    verdict M5TB-RUST PASS "m5tb exit 0 · $passes PASS · 0 FAIL · 0 UNKNOWN (out/m5tb-summary.txt)"
+    verdict M5TB-RUST PASS "$mt exit 0 · $passes PASS · 0 FAIL · 0 UNKNOWN (out/m5tb-summary.txt)"
   elif [ "$fails" != 0 ]; then
-    verdict M5TB-RUST FAIL "m5tb exit $rc · $passes PASS · $fails FAIL ($(awk '$2 == "FAIL" { printf "%s ", $1 }' "$OUT/m5tb-summary.txt")) · $unknowns UNKNOWN"
+    verdict M5TB-RUST FAIL "$mt exit $rc · $passes PASS · $fails FAIL ($(awk '$2 == "FAIL" { printf "%s ", $1 }' "$OUT/m5tb-summary.txt")) · $unknowns UNKNOWN"
   else
-    verdict M5TB-RUST UNKNOWN "m5tb exit $rc · $passes PASS · 0 FAIL · $unknowns UNKNOWN ($(awk '$2 == "UNKNOWN" { printf "%s ", $1 }' "$OUT/m5tb-summary.txt"))"
+    verdict M5TB-RUST UNKNOWN "$mt exit $rc · $passes PASS · 0 FAIL · $unknowns UNKNOWN ($(awk '$2 == "UNKNOWN" { printf "%s ", $1 }' "$OUT/m5tb-summary.txt"))"
   fi
   if [ ! -s "$mb/out/worker-impl.tsv" ]; then
     verdict M5TB-IMPL FAIL "the m5tb run left no out/worker-impl.tsv — its workers were not started as Rust workers"
@@ -288,7 +291,7 @@ run_m5tb() {
 # ── 서버가 내주는 rcmw 로 ────────────────────────────────────────────────────
 
 run_served() {
-  local bins wtok wconf wdata rc=0 implrow reg impl comm path cached sha want q jid st who
+  local bins wtok wconf wdata rc=0 implrow reg impl comm path cached sha want q jid st who cfile csha
   bins="$B/served/bins"
   mkdir -p "$bins/$VER/$TARGET"
   cp "$RCMW" "$bins/$VER/$TARGET/rcmw"
@@ -319,7 +322,11 @@ run_served() {
   cached=0
   case "$path" in "$XDG_CACHE_HOME/rcm/workers/"????????????????/rcmw) cached=1 ;; esac
   sha=$( [ -f "$path" ] && shasum -a 256 "$path" | cut -d' ' -f1 || echo none)
-  q=$( [ -f "$path" ] && { xattr -p com.apple.quarantine "$path" 2>/dev/null || echo none; } || echo "<no file>")
+  # 격리 속성은 앞단이 받아 둔 캐시 파일에서 읽는다 — 자리는 서버가 준 sha256 의 앞 16자
+  # (src/remote_ci_monitor/worker_binaries.py 의 캐시 규칙). ps 가 가리키는 파일이 아니라 받은 파일이 판정 대상이다
+  cfile="$XDG_CACHE_HOME/rcm/workers/${want:0:16}/rcmw"
+  csha=$( [ -f "$cfile" ] && shasum -a 256 "$cfile" | cut -d' ' -f1 || echo none)
+  q=$( [ -f "$cfile" ] && { xattr -p com.apple.quarantine "$cfile" 2>/dev/null || echo none; } || echo "<no file>")
   jid=$(submit m5u-ok)
   st=$( [ -n "$jid" ] && h waitstate "$URL" "$CTOK" "$jid" 60 terminal || echo "<no job>")
   who=$( [ -n "$jid" ] && h job "$URL" "$CTOK" "$jid" worker || echo "<no job>")
@@ -327,7 +334,8 @@ run_served() {
     echo "check_exit=$rc"
     echo "check_row=$implrow"
     echo "registered=$reg impl=$impl comm=$comm cached=$cached"
-    echo "sha256=$sha served=$want quarantine=$q"
+    echo "sha256=$sha served=$want"
+    echo "cache_file=$cfile cache_sha256=$csha quarantine=$q"
     echo "job=$jid state=$st worker=$who"
   } | sed "s|$REAL_HOME|<HOME>|g" >"$OUT/served.txt"
   case "$implrow" in
@@ -339,11 +347,15 @@ run_served() {
   else
     verdict SERVED FAIL "$(tr '\n' ' ' <"$OUT/served.txt")"
   fi
-  case "$q" in
-    none) verdict SERVED-XATTR PASS "the rcmw the front fetched has no com.apple.quarantine attribute" ;;
-    "<no file>") verdict SERVED-XATTR UNKNOWN "no cached file to read" ;;
-    *) verdict SERVED-XATTR FAIL "the fetched rcmw carries com.apple.quarantine '$q'" ;;
-  esac
+  if [ "$cached" != 1 ]; then
+    verdict SERVED-XATTR UNKNOWN "the worker did not run from the cache (process path $(echo "${path:-<none>}" | sed "s|$REAL_HOME|<HOME>|g")), so the file the front fetched is not known"
+  elif [ "$q" = "<no file>" ]; then
+    verdict SERVED-XATTR UNKNOWN "no cached file at <cache>/rcm/workers/${want:0:16}/rcmw to read"
+  elif [ "$q" = none ]; then
+    verdict SERVED-XATTR PASS "the file the front fetched into <cache>/rcm/workers/${want:0:16}/rcmw (sha256 $([ "$csha" = "$want" ] && echo '= SHA256SUMS' || echo "$csha, not SHA256SUMS")) has no com.apple.quarantine attribute; the worker ran from the cache"
+  else
+    verdict SERVED-XATTR FAIL "the fetched <cache>/rcm/workers/${want:0:16}/rcmw carries com.apple.quarantine '$q'"
+  fi
   stop_ours "$W_PID"
   server_stop
 }
@@ -439,15 +451,24 @@ mark() { # 다음 svc_watch 의 기준 — 로그 크기와 지금 시각
 }
 
 svc_watch() { # svc_watch <tag> <seconds> — mark 뒤의 것만 → REG(1 · 0)
-  local i
+  local i p
   REG=0
+  # 지켜보는 동안 본 서비스 PID(out/lw-<tag>.pids)와 이름이 rcmw 인 모든 프로세스(out/lw-<tag>.rcmw-pids).
+  # 시스템 로그 줄을 이 판의 프로세스에 묶을 때(RW29-a-entry)와 남은 프로세스를 셀 때(RW29-clean) 읽는다
+  : >"$OUT/lw-$1.pids"
+  : >"$OUT/lw-$1.rcmw-pids"
   for i in $(seq 1 $(($2 * 2))); do
+    p=$(svc_pid)
+    [ -z "$p" ] || echo "$p" >>"$OUT/lw-$1.pids"
+    pgrep -x rcmw >>"$OUT/lw-$1.rcmw-pids" 2>/dev/null || true
     if registered_since "$T0"; then
       REG=1
       break
     fi
     sleep 0.5
   done
+  sort -u -o "$OUT/lw-$1.pids" "$OUT/lw-$1.pids"
+  sort -u -o "$OUT/lw-$1.rcmw-pids" "$OUT/lw-$1.rcmw-pids"
   # 새 세션의 등록이 /api/status 에도 보이게(바로 뒤의 잡 제출이 그 워커를 찾게)
   [ "$REG" = 0 ] || wait_registered "$LW_NAME" 10 || true
   svc_log_since "$OFF" >"$OUT/lw-$1.log"
@@ -463,7 +484,7 @@ svc_watch() { # svc_watch <tag> <seconds> — mark 뒤의 것만 → REG(1 · 0)
 
 run_launchd() {
   local reg1 pid1 comm1 impl1 j1 s1 w1 j2 s2 w2 reg2 pid2 comm2 impl2 j3 s3 w3 lost states rc
-  local qc qd qrc qdrc uc ud urc udrc qrow urow qok uok
+  local qc qd qrc qdrc uc ud urc udrc qrow urow qok uok py_n rs_n
   UIDN=$(id -u)
   LW="$B/lw"
   LABEL="$LABEL_PREFIX.$RID"
@@ -504,6 +525,8 @@ run_launchd() {
   s2=$( [ -n "$j2" ] && h waitstate "$URL" "$CTOK" "$j2" 60 terminal || echo "<no job>")
   w2=$( [ -n "$j2" ] && h job "$URL" "$CTOK" "$j2" worker || echo "<no job>")
   echo "last_heartbeat_before_switch=$(h now)" >"$OUT/lw-switch.txt"
+  # (c) 처음에 빈 data_dir 에 Python 서비스가 남긴 것(전환 전)
+  py_n=$(find "$LW/worker-data" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 
   # (d) Rust 로 — 설정만 바꾸고 서비스 파일을 다시 읽힌다
   m5u_worker_toml "$WCONF" "$URL" "$B/tok/w-lw" "$LW/worker-data" rust "$RCMW"
@@ -511,6 +534,10 @@ run_launchd() {
   "$RCM" worker --check --config "$WCONF" >"$OUT/lw-check-rust.txt" 2>&1 || rc=$?
   echo "check_exit=$rc" >>"$OUT/lw-switch.txt"
   svc_down || true
+  # (c) Python 서비스가 멈춘 뒤의 표지 — 이보다 새로운 data_dir 안의 경로는 rcmw 서비스가 쓴 것이다
+  sleep 1
+  touch "$LW/switch-mark"
+  sleep 1
   mark
   svc_up || log "bootstrap with the Rust config failed (out/launchctl.err)"
   svc_watch rust 60
@@ -537,11 +564,16 @@ run_launchd() {
     verdict RW29-d FAIL "$(tr '\n' ' ' <"$OUT/lw-switch.txt" | redact)"
   fi
 
-  # (c) data_dir 이 TCC 자리 밖이고 서비스가 거기에 썼다
-  if outside_tcc "$LW/worker-data" "$REAL_HOME" && [ -n "$(ls -A "$LW/worker-data" 2>/dev/null)" ] && [ "$reg2" = 1 ]; then
-    verdict RW29-c PASS "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data is outside ~/Documents · ~/Desktop · ~/Downloads and both services wrote to it"
+  # (c) data_dir 이 TCC 자리 밖이고 두 서비스가 거기에 썼다 — Python 은 빈 폴더에 남긴 것으로,
+  # rcmw 는 Python 서비스가 멈춘 뒤의 표지보다 새로운 경로로 가린다
+  rs_n=$(find "$LW/worker-data" -mindepth 1 -newer "$LW/switch-mark" 2>/dev/null | wc -l | tr -d ' ')
+  echo "data_dir: python left ${py_n} path(s) before the switch · rcmw wrote ${rs_n} path(s) newer than the switch mark" >>"$OUT/lw-switch.txt"
+  if ! outside_tcc "$LW/worker-data" "$REAL_HOME"; then
+    verdict RW29-c FAIL "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data is inside ~/Documents · ~/Desktop · ~/Downloads"
+  elif [ "${py_n:-0}" -ge 1 ] && [ "${rs_n:-0}" -ge 1 ] && [ "$reg1" = 1 ] && [ "$reg2" = 1 ]; then
+    verdict RW29-c PASS "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data is outside ~/Documents · ~/Desktop · ~/Downloads; the Python service left ${py_n} path(s) in the empty folder before the switch and the rcmw service wrote ${rs_n} path(s) after the Python service had stopped"
   else
-    verdict RW29-c FAIL "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data: outside_tcc=$(outside_tcc "$LW/worker-data" "$REAL_HOME" && echo 1 || echo 0) · written=$([ -n "$(ls -A "$LW/worker-data" 2>/dev/null)" ] && echo 1 || echo 0)"
+    verdict RW29-c UNKNOWN "data_dir <HOME>${LW#"$REAL_HOME"}/worker-data is outside the TCC folders, but who wrote it is not shown: python paths ${py_n} (registered $reg1) · rcmw paths after the switch ${rs_n} (registered $reg2)"
   fi
 
   # 여기부터 시스템 로그를 읽는다 — (b) 의 AppleSystemPolicy 거부와 (a) 의 Local Network 판정
@@ -604,9 +636,12 @@ run_launchd() {
     svc_watch probe-python 20
     svc_down || true
     pa=$(probe_kind "$OUT/lw-probe-python.log")
+    # 탐침 시간(시스템 로그와 같은 지역 시각, 초 단위) — LocalNetwork 줄에는 PID 가 없어 시간으로 묶는다
+    PROBE_T0=$(date '+%Y-%m-%d %H:%M:%S')
     svc_switch rust "http://$GW:$P" "$RCMW"
     svc_watch probe-rust 20
     svc_down || true
+    PROBE_T1=$(date '+%Y-%m-%d %H:%M:%S')
     ra=$(probe_kind "$OUT/lw-probe-rust.log")
     case "$pa/$ra" in
       *unknown*) verdict RW29-a-probe UNKNOWN "python → <gateway-ip>: $pa · rcmw → <gateway-ip>: $ra (out/lw-probe-*.log)" ;;
@@ -620,8 +655,14 @@ run_launchd() {
     2>/dev/null | grep -E 'LocalNetwork|NECP|AppleSystemPolicy|Security policy' | redact >"$sys" || true
   asp_q=$(grep -c "Security policy would not allow process: .*/lw/q/rcmw" "$sys" || true)
   asp_u=$(grep -c "Security policy would not allow process: .*/lw/u/rcmw" "$sys" || true)
-  lnet=$(grep -c 'LocalNetwork: found bundle id rcmw by PID' "$sys" || true)
-  necp=$(grep -c 'process: rcmw:.*reason: NECP' "$sys" || true)
+  # 이 판의 rcmw 에 묶는다: NECP 줄은 탐침 동안 본 서비스 PID, LocalNetwork 줄은 탐침 시간 안
+  local ours others counts
+  ours=$(tr '\n' ' ' <"$OUT/lw-probe-rust.pids" 2>/dev/null || true)
+  others=$(comm -13 "$OUT/lw-probe-rust.pids" "$OUT/lw-probe-rust.rcmw-pids" 2>/dev/null | grep -c . || true)
+  counts=$(entry_counts "$sys" "${PROBE_T0:-}" "${PROBE_T1:-}" "$ours")
+  echo "probe window ${PROBE_T0:-—} .. ${PROBE_T1:-—} · service pids ${ours:-none} · other rcmw processes alive then ${others} · $counts" >"$OUT/lw-entry.txt"
+  lnet=$(kv lnet_in "$counts")
+  necp=$(kv necp_ours "$counts")
   if [ "$qok" = 1 ]; then
     verdict RW29-b-quarantine PASS "${qrow}· AppleSystemPolicy refused it ${asp_q}× (out/lw-syslog.txt)"
   else
@@ -633,15 +674,19 @@ run_launchd() {
     verdict RW29-b-unsigned FAIL "${urow}· AppleSystemPolicy refused it ${asp_u}×"
   fi
   # (a) 권한 항목의 이름 — macOS 가 Local Network 판정에서 이 프로세스를 무엇으로 찾았나
-  if [ "$lnet" -ge 1 ] && [ "$necp" -ge 1 ]; then
-    verdict RW29-a-entry PASS "macOS looked the worker up as 'rcmw' (LocalNetwork: found bundle id rcmw by PID ${lnet}×) and dropped its connection by NECP policy ${necp}× — the entry is rcmw, not the Python named in the service file (out/lw-syslog.txt)"
+  # 다른 곳의 rcmw 줄은 세기만 한다(이 판의 PASS 문장에는 넣지 않는다)
+  local elsewhere="other rcmw PIDs in NECP lines $(kv other_pids "$counts") · LocalNetwork lines outside the probe window $(kv lnet_out "$counts")"
+  if [ "${others:-0}" != 0 ]; then
+    verdict RW29-a-entry UNKNOWN "${others} other rcmw process(es) ran during the probe, so the LocalNetwork lines (they carry no PID) cannot be tied to this run's rcmw · this run's NECP drops ${necp}× · ${elsewhere} (out/lw-entry.txt)"
+  elif [ -n "$ours" ] && [ "${lnet:-0}" -ge 1 ] && [ "${necp:-0}" -ge 1 ]; then
+    verdict RW29-a-entry PASS "while only this run's rcmw ran (service PID ${ours% }), macOS looked it up as 'rcmw' (LocalNetwork: found bundle id rcmw by PID ${lnet}× inside the probe window) and the kernel dropped that PID's connections by NECP policy ${necp}× — the entry is rcmw, not the Python named in the service file · elsewhere: ${elsewhere} (out/lw-entry.txt · out/lw-syslog.txt)"
   else
-    verdict RW29-a-entry UNKNOWN "the system log has no LocalNetwork lookup of rcmw (${lnet}×) or NECP drop (${necp}×) since the probe (out/lw-syslog.txt)"
+    verdict RW29-a-entry UNKNOWN "no system log line tied to this run's rcmw: service PID(s) ${ours:-none} · LocalNetwork lookups in the probe window ${lnet:-0}× · NECP drops by that PID ${necp:-0}× · ${elsewhere} (out/lw-entry.txt)"
   fi
-  verdict RW29-a-allow SKIP "— (사람 손 필요, 잰 것: LAN 서버 등록 python=$reg1 · rcmw=$reg2, 게이트웨이 연결 python=$pa · rcmw=$ra, 시스템 로그의 rcmw 조회 ${lnet}회 — 허용 창을 눌러 허용한 뒤 다시 시작해 등록되는지는 GUI 라 보지 못함)"
+  verdict RW29-a-allow SKIP "— (사람 손 필요, 잰 것: LAN 서버 등록 python=$reg1 · rcmw=$reg2, 게이트웨이 연결 python=$pa · rcmw=$ra, 탐침 시간 안 시스템 로그의 rcmw 조회 ${lnet}회 — 허용 창을 눌러 허용한 뒤 다시 시작해 등록되는지는 GUI 라 보지 못함)"
 
-  launchd_clean
   server_stop
+  launchd_clean
 }
 
 # 게이트웨이 연결이 어떻게 끝났나 — 로그 글에서
@@ -657,8 +702,50 @@ probe_kind() { # probe_kind <log>
   fi
 }
 
+kv() { # kv <key> <"k=v k=v …"> — 그 key 의 값(없으면 0)
+  local v
+  v=$(printf '%s\n' "$2" | tr ' ' '\n' | sed -n "s/^$1=//p" | sed -n 1p)
+  echo "${v:-0}"
+}
+
+# 시스템 로그(compact) 줄을 이 판의 rcmw 에 묶어 센다. LocalNetwork 줄에는 PID 가 없으므로 줄 머리의
+# 시각(초까지)이 <t0>..<t1> 안이면 이 판의 것, NECP 줄은 「process: rcmw:<pid>」 의 pid 가 <pids> 에
+# 있으면 이 판의 것이다. 시각이 비면 LocalNetwork 줄은 모두 바깥이다
+entry_counts() { # entry_counts <syslog file> <t0> <t1> <"pid pid …">
+  awk -v t0="$2" -v t1="$3" -v pids=" $4 " '
+    /LocalNetwork: found bundle id rcmw by PID/ {
+      ts = substr($0, 1, 19)
+      if (t0 != "" && t1 != "" && ts >= t0 && ts <= t1) lin++; else lout++
+    }
+    /process: rcmw:[0-9]+.*reason: NECP/ {
+      s = $0; sub(/.*process: rcmw:/, "", s); sub(/[^0-9].*/, "", s)
+      if (index(pids, " " s " ") > 0) nours++; else { nother++; if (!(s in seen)) { seen[s] = 1; po++ } }
+    }
+    END { printf "lnet_in=%d lnet_out=%d necp_ours=%d necp_other=%d other_pids=%d\n", lin, lout, nours, nother, po }
+  ' "$1" 2>/dev/null || echo "lnet_in=0 lnet_out=0 necp_ours=0 necp_other=0 other_pids=0"
+}
+
+# 이 판의 시험 폴더(<B>)가 명령줄에 있거나 작업 폴더가 그 안인 프로세스 — 이 하네스($$)는 뺀다.
+# 서비스가 띄운 잡(sh · sleep)은 명령줄에 폴더가 없어도 작업 폴더가 data_dir 안이라 잡힌다.
+# 부르는 쪽은 먼저 cd / 한다(하네스의 파이프 자식이 시험 폴더를 작업 폴더로 갖지 않게). 폴더는
+# 환경으로 넘긴다(awk 의 명령줄에 폴더가 보이면 awk 자신이 잡힌다)
+leftover_procs() { # leftover_procs <base> → 「pid comm」 줄
+  local c
+  {
+    ps -axww -o pid=,command= 2>/dev/null | LEFT_B="$1/" awk 'index($0, ENVIRON["LEFT_B"]) > 0 { print $1 }'
+    lsof -nP -d cwd -F pn 2>/dev/null | LEFT_B="$1" awk '
+      /^p/ { pid = substr($0, 2) }
+      /^n/ { b = ENVIRON["LEFT_B"]; n = substr($0, 2); if (n == b || index(n, b "/") == 1) print pid }'
+  } | sort -un | while IFS= read -r p; do
+    [ "$p" != "$$" ] || continue
+    c=$(ps -o comm= -p "$p" 2>/dev/null || true)
+    [ -z "$c" ] || echo "$p $(basename "$c")"
+  done
+}
+
+# 시험 서버를 멈춘 뒤에 부른다(서버의 명령줄에도 시험 폴더가 있다)
 launchd_clean() {
-  local loaded plist_left
+  local loaded plist_left agents left i seen
   [ -n "${LABEL:-}" ] || return 0
   svc_down || true
   rm -f "$PLIST"
@@ -666,17 +753,41 @@ launchd_clean() {
   svc_loaded && loaded=1
   plist_left=0
   [ -e "$PLIST" ] && plist_left=1
+  agents=$(find "$REAL_HOME/Library/LaunchAgents" -maxdepth 1 -name '*rcm-m5u-live*' 2>/dev/null | wc -l | tr -d ' ')
+  # 띄운 프로세스: 서비스(본 PID 들)와 그 자식, 시험 서버. bootout 뒤 끝나는 데 몇 초 줄 수 있다
+  cd /
+  left=""
+  for i in $(seq 1 20); do
+    left=$(leftover_procs "$B")
+    [ -n "$left" ] || break
+    sleep 0.5
+  done
+  cd "$B/home"
+  seen=$(cat "$OUT"/lw-*.pids 2>/dev/null | sort -u | tr '\n' ' ')
   {
     echo "launchctl print gui/<uid>/$LABEL → $(launchctl print "gui/$UIDN/$LABEL" >/dev/null 2>&1 && echo found || echo 'not found')"
     echo "plist $([ -e "$PLIST" ] && echo present || echo absent)"
-    echo "LaunchAgents entries named rcm-m5u-live: $(find "$REAL_HOME/Library/LaunchAgents" -maxdepth 1 -name '*rcm-m5u-live*' 2>/dev/null | wc -l | tr -d ' ')"
+    echo "LaunchAgents entries named rcm-m5u-live: $agents"
+    echo "processes whose command line or working folder is in the test folder: $(printf '%s' "$left" | grep -c . || true)${left:+ ($(printf '%s' "$left" | tr '\n' ',' | sed 's/,$//'))}"
+    echo "service PIDs seen during the round: ${seen:-none}"
   } >"$OUT/lw-clean.txt"
-  if [ "$loaded" = 0 ] && [ "$plist_left" = 0 ]; then
+  if [ "$loaded" = 0 ] && [ "$plist_left" = 0 ] && [ "$agents" = 0 ] && [ -z "$left" ]; then
     verdict RW29-clean PASS "$(tr '\n' ' ' <"$OUT/lw-clean.txt")"
   else
     verdict RW29-clean FAIL "$(tr '\n' ' ' <"$OUT/lw-clean.txt")"
   fi
   LABEL=""
+}
+
+# 돌린 판(build 와 --only 의 판)의 판정 ID 가운데 줄이 없는 것을 UNKNOWN 으로 채운다 — 판이 중간에
+# 돌아오면(서버가 안 뜸 등) 그 뒤 ID 가 요약에서 조용히 빠지지 않게
+fill_missing() { # fill_missing <rounds csv>
+  local id round rest
+  while IFS='|' read -r id round rest; do
+    case ",build,$1," in *,"$round",*) ;; *) continue ;; esac
+    awk -v id="$id" '$1 == id { f = 1 } END { exit !f }' "$OUT/summary.txt" ||
+      verdict "$id" UNKNOWN "no verdict line: the $round round returned before this check (out/timeline.txt)"
+  done < <(m5u_steps)
 }
 
 m5u_cleanup() {
@@ -770,6 +881,7 @@ m5u_main() {
     m5u_die "git repo failed"
   case ",$only," in *,served,*) run_served ;; esac
   case ",$only," in *,launchd,*) run_launchd ;; esac
+  fill_missing "$only"
 
   m5u_cleanup
   trap - EXIT
