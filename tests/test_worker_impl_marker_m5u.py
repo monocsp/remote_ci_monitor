@@ -763,3 +763,84 @@ def test_rw24_p6_g4_doctor_fails_on_a_relative_rust_binary_in_the_service_env(
     assert row is not None and row["state"] == "fail", doc
     assert row["detail"] == RELATIVE_LINE, row
     assert code == 1, doc
+
+
+# ── P6 G5: 모르는 것을 깨끗함으로 읽지 않는다 ───────────────────────────────────
+#
+# sha256 을 읽지 못했거나 격리 속성을 읽지 못했으면(ENOATTR 아닌 실패 · libc 를 못 부름) 그
+# 사실은 모르는 것이다 — 행은 ok 가 아니라 warn 이고 무엇을 모르는지 말한다. macOS 밖에서 격리
+# 속성은 해당이 없다(False).
+
+
+def _fake_libc(monkeypatch, err: int) -> None:
+    """`getxattr` 가 -1 과 `err` 를 내는 libc."""
+    import types
+
+    def getxattr(*_a):
+        ctypes.set_errno(err)
+        return -1
+
+    libc = types.SimpleNamespace(getxattr=getxattr)
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: libc)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
+@pytest.mark.parametrize("err", ["no_libc", "EPERM", "ENOTSUP", "EACCES"])
+def test_rw24_p6_g5_an_attribute_that_cannot_be_read_is_unknown(tmp_path, monkeypatch, err):
+    import errno
+
+    binary = fake_binary(tmp_path)
+    if err == "no_libc":
+
+        def no_libc(*_a, **_kw):
+            raise OSError("no libc")
+
+        monkeypatch.setattr(ctypes, "CDLL", no_libc)
+    else:
+        _fake_libc(monkeypatch, getattr(errno, err))
+    assert doctor.quarantined(binary) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
+def test_rw24_p6_g5_no_attribute_is_still_not_quarantined(tmp_path, monkeypatch):
+    import errno
+
+    _fake_libc(monkeypatch, errno.ENOATTR)
+    assert doctor.quarantined(fake_binary(tmp_path)) is False
+
+
+def test_rw24_p6_g5_check_warns_when_the_sha256_cannot_be_read(
+    tmp_path, check_server, capsys, monkeypatch, version_ok
+):
+    binary = fake_binary(tmp_path)
+    monkeypatch.setattr(doctor, "file_sha256", lambda path: None)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn", out
+    assert "sha256 unreadable" in detail and f"cannot read {binary} to hash it" in detail, out
+    assert code == 0, out  # warn 은 종료 코드를 바꾸지 않는다
+
+
+def test_rw24_p6_g5_check_warns_when_the_quarantine_attribute_cannot_be_read(
+    tmp_path, check_server, capsys, monkeypatch, version_ok
+):
+    binary = fake_binary(tmp_path)
+    monkeypatch.setattr(doctor, "quarantined", lambda path: None)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn", out
+    assert f"cannot read the {QUARANTINE} attribute of {binary}" in detail, out
+    assert code == 0, out
+
+
+def test_rw24_p6_g5_doctor_warns_when_the_sha256_cannot_be_read(
+    tmp_path, doctor_env, capsys, monkeypatch, version_ok
+):
+    binary = fake_binary(tmp_path)
+    monkeypatch.setattr(doctor, "file_sha256", lambda path: None)
+    body = f'implementation = "rust"\nrust_binary = "{binary}"\n'
+    code, doc = run_doctor(capsys, tmp_path, doctor_env, body)
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "warn", doc
+    assert row["install"].startswith(f"cannot read {binary} to hash it"), row
+    assert code == 0, doc
