@@ -156,12 +156,26 @@ def test_rw25_p6_g3_going_back_drains_first_and_rereads_a_changed_service_file()
         assert words in body, words
     assert "systemctl --user daemon-reload" in body
     assert "`kickstart -k`" in body and "does not read the service file again" in body
+    _the_installed_copy_is_the_one_to_edit(body)  # triage-1 1
+
+
+def _the_installed_copy_is_the_one_to_edit(body: str) -> None:
+    """고치고 다시 읽힐 파일은 설치된 사본이다 — `<config dir>/service` 의 준비 파일이
+    아니다. 서비스 절(「To remove it」)과 같은 경로로 적는다(triage-1 1)."""
+    assert "launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist" in body
+    assert "`~/.config/systemd/user/<unit>`" in body
+    assert "not the file setup wrote under `<config dir>/service`" in body
+    assert "launchctl bootstrap gui/<uid> <file>" not in body
+    # 같은 말: 서비스 절도 그 두 경로를 쓴다
+    assert "`rm -f ~/Library/LaunchAgents/<label>.plist`" in OPERATING
+    assert "`rm -f ~/.config/systemd/user/<unit>`" in OPERATING
 
 
 def test_rw24_p6_g3_switching_rereads_a_changed_service_file_too():
     body = flat(section(OPERATING, "Switching a worker to Rust"))
     assert "launchctl bootout gui/<uid>/<label>" in body
     assert "systemctl --user daemon-reload" in body
+    _the_installed_copy_is_the_one_to_edit(body)  # triage-1 1
 
 
 def test_rw25_p6_g3_the_fallback_sentence_names_the_one_404_that_runs_python():
