@@ -1,0 +1,300 @@
+# M5u 실기 확인 (Rust 워커로 다시 돈 m5tb 실기 · launchd 전환)
+
+- 날짜: 2026-11-30
+- 대상: 브랜치 `test/m5u-live-acceptance`. 하네스는 커밋 `a6f567919b59be33c23246154bd906c89b03016c` 의
+  `scripts/acceptance/m5u_live.sh` 와 `scripts/acceptance/m5tb_live.sh` 다. 전체 실행은 그 앞 커밋
+  `ee64216fae501b399adc2e7a2c6f23f354ced383` 에서 돌았다(아래 「판정 표」). 이 브랜치의 `src/` 와 `rust/` 는
+  `dev` 의 `8e2ce6123bc134912e75630f6d6874d845b2f984` 와 같다. M5u 의 PR1(#298), PR2(#297), PR3(#302),
+  PR4(#311), PR5(#314), PR6(#316), PR7(#315)이 모두 머지된 판이다. 이 PR 은 하네스와 이 보고서만 더하고
+  `src/` 를 바꾸지 않는다.
+- 명세: `docs/m5u-workplan.md` 의 §5 PR8 행, §7.1 의 RW29 · RW30 · RL29 행이다. 문장과 종료 코드가 명세와
+  다른 곳은 §13 의 PR1~PR7 표대로 구현을 기준으로 본다.
+- 다시 돌리는 법: 워크트리에서 `bash scripts/acceptance/m5u_live.sh` 를 돌린다. 22분쯤 걸린다. 대부분은
+  m5tb 실기가 G 만료를 실제로 기다리는 시간이다. m5tb 를 `--self-test` 로만 돌리려면 `--m5tb-self-test`,
+  판을 고르려면 `--only m5tb,served,launchd`, 판정 ID 표는 `--list` 다. 포트는 `M5U_PORT`(기본 8811)와
+  `M5TB_PORT`(기본 8812)로 정한다.
+- 종료 코드는 m5tb 하네스와 같다. FAIL 이 하나라도 있으면 1, 시작 전 검사에서 멈추면 2, UNKNOWN 이 하나라도
+  있으면 3 이다. 모두 PASS 나 SKIP 이어야 0 이다. SKIP 은 사람 손이 있어야 하는 몫 하나(RW29-a-allow)뿐이다.
+
+## 무엇을 어디서 어떻게 돌렸나
+
+시험은 Apple Silicon Mac 한 대(macOS 27.2.1, Python 3.11.15, rcm 0.13.0, rustc 1.100.1)에서 했다. 이 Mac
+에서는 운영 rcm 이 서비스로 돌며 포트 8787 을 쓴다. 하네스는 그 옆에 시험 서버를 따로 띄운다.
+
+- 빌드: 하네스가 이 체크아웃의 `rust/` 에서 `cargo build --release --locked` 를 돌리고 나온 `rcmw` 를 시험
+  폴더의 `bin/rcmw` 로 복사해 쓴다. 시험용 손잡이는 쓰지 않는다. 워커는 제품 설정 키 `implementation` ·
+  `rust_binary` 와 서버 키 `worker_binaries_dir` 로만 고른다.
+- 시험 폴더: `<HOME>/.local/share/rcm-devtest-m5u/live-<무작위>` 이고 m5tb 판은
+  `<HOME>/.local/share/rcm-devtest-m5tb/m5u-<무작위>` 다. 둘 다 실행마다 새로 만든다. `/tmp` 아래, 운영
+  경로, 이미 있는 폴더는 아무것도 만들기 전에 거절한다.
+- 환경: rcm 명령은 시험 폴더 안의 `HOME` 과 XDG 폴더 넷으로, 셸의 `RCM_*` 를 비운 채 돈다(m5tb 의
+  `isolate_env`). m5tb 판은 m5tb 하네스가 같은 격리를 스스로 한다.
+- served 판과 launchd 판의 서버: 워크트리의 `.venv/bin/rcm serve`, `advertise = false`, `lanes = 0`,
+  `worker_claim_wait_seconds = 2`. 프리셋은 `sh -c` 로 표식만 찍는 가짜 둘(`m5u-ok`, 6초 자는
+  `m5u-drain`)이다. served 판은 `127.0.0.1` 에 bind 하고 `worker_binaries_dir` 에 이 빌드의 `rcmw` 와
+  `SHA256SUMS` 를 둔다. launchd 판은 이 Mac 의 LAN 주소(`<lan-ip>`)에 bind 한다.
+- launchd: 라벨은 `local.rcm-m5u-live.worker.<무작위>` 다. `com.remote-ci-monitor` 로 시작하면 하네스가
+  멈춘다. plist 는 제품의 `cli.worker_plist` 가 만든 것에서 `Label` 만 바꾸었고 `~/Library/LaunchAgents`
+  가 아니라 시험 폴더에 둔다. `launchctl bootstrap gui/<uid> <plist>` 로 올리고 `launchctl bootout` 으로
+  내린다. 서비스 파일은 `rcm worker --config <worker.toml>` 을 띄우고 구현은 그 설정 파일 한 줄로만
+  바꾼다(형태 A). 서비스의 `HOME` 은 시험 폴더 안이고 로그도 그 아래 `Library/Logs/rcm/worker.log` 다.
+- 신호: 하네스가 띄운 서버와 워커에만, 띄울 때 적은 pid 와 시작 시각이 지금도 같을 때만 보낸다.
+  launchd 워커는 `bootout` 으로만 멈춘다.
+
+운영 서버 · 운영 설정 · 운영 data_dir · 운영 launchd 라벨은 읽지도 열지도 않았다.
+
+## 판정 표
+
+리드가 돌린 실행은 둘이다. 전체 실행(`live-fc8ba5c1`)은 커밋 `ee64216` 에서 2026-11-30 14:08:40(UTC)에
+시작해 21분 41초 걸렸고 종료 0 이었다. 이 실행에서 launchd 판의 시스템 로그 조회가 하네스 결함으로 돌지
+않았다. 결함을 고친 `a6f567919b59be33c23246154bd906c89b03016c` 에서 `--only launchd` 를 14:33:15 에 다시
+돌렸다(`live-31700d1f`, 2분 39초, 종료 0). 아래 표의 RW29 줄은 그 두 번째 실행의 것이다. 첫 실행의 RW29
+줄도 판정이 같았다. 다만 첫 실행에는 RW29-a-allow 가 없었고 그 내용이 RW29-a-entry 의 SKIP 줄에 있었다.
+
+| 판정 ID | 행 | 확인할 결과 | 결과 | 근거 |
+|---|---|---|---|---|
+| BUILD | RW30 | `cargo build --release --locked` 의 `rcmw` 가 `--version` 0.13.0, arm64, ad-hoc(linker-signed), 격리 속성 없음 | PASS | `build.txt` |
+| M5TB-RUST | RL29 · RW10 | Rust 워커로 돈 m5tb 실기가 FAIL 0 · UNKNOWN 0 | PASS | m5tb 실기 22 PASS, 종료 0(`m5tb-summary.txt`) |
+| M5TB-IMPL | RW10 · RW35 | 그 실기의 워커가 정말 Rust 였다 | PASS | 워커 시작 28번 모두 `impl rust` · 이름 `rcmw`(`m5tb-worker-impl.tsv`) |
+| SERVED | RW22 | `rust_binary` 없이 서버가 내준 `rcmw` 로 돈다 | PASS | `--check` 종료 0, `worker impl` 행이 `rust · <캐시>/rcmw · v0.13.0 · aarch64-apple-darwin · sha256 <SHA256SUMS 의 값>`, 등록 · `impl rust` · 프로세스가 캐시의 `rcmw`, 잡 #1 succeeded(`served.txt`) |
+| SERVED-XATTR | RW29 · §4.5 | 앞단이 받은 파일에 격리 속성이 붙지 않는다 | PASS | 캐시 파일에 `com.apple.quarantine` 없음(`served.txt`) |
+| RW29-d | RW29 (d) | Python 에서 Rust 로 바꾸는 사이에 `lost` 가 없다 | PASS | Python 이 잡 #1 · #2(6초 잡, 끝나기를 기다림) → 설정만 `implementation = "rust"` → bootout · bootstrap → 같은 라벨이 `rcmw` 로 등록 · `impl rust` · 잡 #3 succeeded · 서버의 lost 0(`lw-switch.txt`) |
+| RW29-c | RW29 (c) | data_dir 이 `~/Documents` · `~/Desktop` · `~/Downloads` 밖이다 | PASS | `<HOME>/.local/share/rcm-devtest-m5u/…/lw/worker-data`, 두 구현이 그 폴더에 썼다 |
+| RW29-b-quarantine | RW29 (b) | 격리 속성 사본이 조용히 멈추지 않는다 | PASS | `--check` 종료 1 · `worker impl` 행이 속성과 `xattr -d` 를 말함, doctor 종료 1 · install 칸도 같음, 서비스 로그에 줄 2개(원인은 말하지 않음, F2), AppleSystemPolicy 거부 6번(`lw-syslog.txt`) |
+| RW29-b-unsigned | RW29 (b) | 서명 없는 사본이 조용히 멈추지 않는다 | PASS | `--version` 이 SIGKILL(-9), `--check` · doctor 종료 1 과 FAIL, 서비스 로그에 줄 3개(원인은 말하지 않음, F1), AppleSystemPolicy 거부 6번 |
+| RW29-a-lan | RW29 (a) | LAN 주소로 연 서버에 두 구현이 등록한다 | PASS | 같은 Mac 의 `<lan-ip>` 로 가는 연결은 `lo0` 를 지난다 |
+| RW29-a-probe | RW29 (a) | 다른 LAN 호스트로 가는 연결이 어떻게 끝나는가 | PASS | Python: `timed out`(나감) · `rcmw`: `No route to host (os error 65)`(막힘, F3) |
+| RW29-a-entry | RW29 (a) | 권한이 누구 이름으로 매겨지는가 | PASS | 시스템 로그 `LocalNetwork: found bundle id rcmw by PID` 5번, `process: rcmw … reason: NECP` 로 떨어진 연결 5번 |
+| RW29-a-allow | RW29 (a) | 한 번 허용하고 다시 시작하면 등록된다 | SKIP | — (사람 손 필요, 잰 것: 위 세 줄) |
+| RW29-clean | RW29 | 시험 라벨 · plist · 프로세스가 남지 않는다 | PASS | `launchctl print gui/<uid>/<라벨>` 이 not found, plist 없음, `~/Library/LaunchAgents` 에 `rcm-m5u-live` 0개(`lw-clean.txt`) |
+
+RW29 의 (d) 에서 「전환 전 마지막 heartbeat 와 전환 후 첫 등록 사이」 는 3초 안팎이었다(`lw-switch.txt` 의 두
+시각). 그 사이에 도는 잡은 없었고 드레인은 도는 잡이 끝나기를 기다리는 것으로 했다
+(`docs/operating.md` 「Switching a worker to Rust」 1단계).
+
+## m5tb 실기를 Rust 워커로
+
+m5tb 하네스는 `RCM_LIVE_WORKER_IMPL=rust` 와 `RCM_LIVE_RUST_BINARY=<시험 폴더>/bin/rcmw` 를 받으면 워커
+설정마다 `implementation = "rust"` 와 `rust_binary` 를 쓴다. 나머지는 2026-11-27 의 M5t-b 실기와 같다
+(`docs/acceptance/reports/2026-11-27-m5tb-acceptance.md`). 워커가 등록할 때마다 `rcm machines --machine` 의
+`impl` 칸과 프로세스 이름을 적는다. 이 실행에서 워커는 28번 시작했고 28번 모두 `impl rust` 와 이름 `rcmw`
+였다.
+
+m5tb 의 실기 판정 22개가 모두 PASS 였고 FAIL 과 UNKNOWN 은 없었으며 종료 코드는 0 이었다. 하네스가 일부러
+돌리지 않는 몫(단위 시험 몫과 Linux 몫)은 SKIP 이고 2026-11-27 보고서의 SKIP 표와 같다. 시작 14:08:41,
+끝 14:27:38(UTC)으로 18분 57초 걸렸다. 2026-11-27 의 Python 워커 실기는 18분 46초였다.
+
+| m5tb 판정 | 결과 | 이 실행의 하네스 줄 |
+|---|---|---|
+| RL50 | PASS | the late heartbeat closed nothing; the second same-group job waited |
+| RL10 | PASS | the first process stopped its job, reported lost (worker_replaced) and exited 0, 2 sessions, no hold |
+| RL51 | PASS | ignoring child gone: alive worker 3.801s, killed worker 3.094s, slow exit 3.643s (grace_J 3) |
+| RL18 | PASS | no secret in log.txt, rcm logs, SSE, the web log route or the job document |
+| RL28 | PASS | running with reason worker_unreachable_grace, no ETA, health fixed, rcm wait lines after 13.157s / 1.695s, --timeout exit 3 |
+| RL28-web | PASS | 390px, en and ko, 0 page errors, banner 75px / 76px |
+| RL28-cancel | PASS | top, eta and wait promise a cancel on the return; cancelled after the return |
+| RL34 | PASS | default grace: gone 63.190s after the cut (threshold 62s); big grace: 52.045s (grace_J 13) |
+| RL40 | PASS | finished while refused, reported after the return: succeeded, exit 0, same log |
+| RL15 | PASS | identity by ps: the orphan was stopped before the next claim; a leaderless group was left alone and held |
+| RL1 | PASS | command gone 62.345s after the cut (server still running), lost worker_unreachable once, rcm wait 3, hold 1 |
+| RL5 | PASS | lost worker_unreachable, exit 3, process kept running and logging, no hold, one late_result (succeeded) |
+| RL42 | PASS | one hold row and one hold event; the same group waited through a server restart while another group ran |
+| RL8 | PASS | both cancelling, both lost worker_unreachable (exit 3); the returning worker released the hold |
+| RL2 | PASS | self-stop while the server was down, lost worker_self_stopped once, rcm wait 3 |
+| RL43 | PASS | (a) 0.188s (b) 3.150s (grace_J 3) (d) 0.920s, plain job alive, holds after G, released by rcm release-hold |
+| RL45 | PASS | held job needs_action with no ETA; both holds in status and health; --return-on-action 4 |
+| RL45-web | PASS | both holds shown, 3 lines and 'and 1 more' for at least 4 |
+| RL45-empty | PASS | empty queue with an open hold: the page says the held group does not start |
+| F78 | PASS | detect 0.188s · ignoring 3.150s − grace_J 3 · CPU 0.010s/30s |
+| RL29 | PASS | 5 lost endings: exit 3, their sentence, one notify call each |
+| RL29-web | PASS | 390px, en and ko, 0 page errors |
+
+RL29 는 명세 §7.4 에서 「요청자 쪽(Python), 실기는 PR8 이 Rust 워커로 다시」 로 남긴 행이다. 다섯 lost 끝이
+Rust 워커에서도 종료 3, `core/outcome.py` 가 그린 문장, 잡마다 알림 한 번으로 끝났다.
+
+## RW29 launchd 전환에서 잰 것
+
+명세 F45 는 형태 A 에서 exec 뒤 Local Network 권한이 누구 이름으로 매겨지는지를 「—」 로 남겼다. 이 실기는
+그것을 두 가지 길로 쟀다.
+
+첫째 길은 연결의 결과다. 같은 시험 라벨을 기본 게이트웨이의 시험 포트(받는 쪽이 없다)로 향하게 두고 두
+구현을 차례로 띄웠다. Python 워커는 `timed out` 을 받았다. 연결 시도가 네트워크로 나갔다는 뜻이다. `rcmw` 는
+`No route to host (os error 65)` 를 받았고 커널 기록은 그 연결을 `reason: NECP` 로 떨어뜨렸다고 적었다.
+`EHOSTUNREACH` 는 Local Network 권한이 없는 프로세스가 받는 값이다.
+
+둘째 길은 macOS 자신의 기록이다. 같은 시각에 `UserEventAgent` 가 `LocalNetwork: found bundle id rcmw by PID` 를
+다섯 번 적었다. 서비스 파일의 `ProgramArguments` 는 그대로 `rcm worker` 였지만 macOS 는 이 프로세스를
+`rcmw` 로 찾았다. 그래서 권한 항목은 서비스 파일에 적힌 인터프리터가 아니라 exec 된 `rcmw` 의 것으로 판단한다.
+허용 창이 떴는지, 설정 화면에 어떤 이름으로 나오는지, 허용한 뒤 등록되는지는 GUI 라 보지 못했다(RW29-a-allow
+SKIP).
+
+같은 Mac 의 LAN 주소로 연 서버에는 두 구현 모두 등록했다. `route -n get <lan-ip>` 가 `interface: lo0` 를
+내므로 이 연결은 LAN 으로 나가지 않는다. 운영처럼 서버와 워커가 한 Mac 에 있으면 이 권한이 등록을 막지 않는
+까닭이 이것으로 보인다.
+
+격리 속성과 서명은 이렇게 드러났다. 커널의 AppleSystemPolicy 가 두 사본의 실행을 모두 막았다(`Security
+policy would not allow process`). 서명 없는 사본은 바로 SIGKILL 로 끝났고 격리 속성 사본은 10초 안에
+돌아오지 않았다. 두 경우 모두 앞단의 `--version` 확인에서 걸려 `rcmw` 로 exec 하지 않았다. 서비스는 종료 2
+로 끝났고 launchd 가 10초마다 다시 띄우며 같은 한 줄을 남겼다. `rcm worker --check` 와 `rcm doctor --role
+worker` 는 둘 다 종료 1 이었다. 다만 서비스 로그의 줄은 두 경우 모두 원인을 말하지 않는다. 서명 없는 경우는
+점검과 doctor 의 문장도 다른 버전을 쓰라고 권한다(F1 · F2).
+
+## RW30 증거 표
+
+필수 체크 `rcm/ci` 는 맥미니(macOS arm64) 한 대에서 도는 rcm 잡 `rcm-ci` 가 올린다. 그래서 실행 증거가 있는
+target 은 macOS arm64 하나다. Linux 와 x86_64 는 Q8 (d) 대로 「미검증」이고 서버가 내주는 목록
+`SERVED_TARGETS` 에도 `aarch64-apple-darwin` 하나만 있다(§13 PR6 4번). x86_64 macOS 는 Rosetta 아래의 arm64
+빌드로 갈음하지 않고 따로 적었다.
+
+| target | 빌드 | RW1 | RW2 | RW8 | RW10 |
+|---|---|---|---|---|---|
+| `aarch64-apple-darwin` (macOS arm64) | rcm-ci #4534 · #4538, 이 실기의 BUILD | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538 | rcm-ci #4534 · #4538, 이 실기의 M5TB-IMPL · SERVED |
+| `x86_64-apple-darwin` (macOS Intel) | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
+| `x86_64-unknown-linux-gnu` | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
+| `aarch64-unknown-linux-gnu` | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
+
+macOS arm64 칸의 잡은 메인 세션이 준 rcm-ci 잡 번호다. #4534 는 PR6 을 머지한 뒤의 `dev`(`2dc5a6b`),
+#4538 은 PR7 의 마지막 head(`c3819aa`)에서 돌았다. 두 잡은 `RCM_REQUIRE_RUST=1` 로 전체 시험을 돌리므로
+아래 시험이 그 잡 안에서 돈다. 다만 잡 로그는 운영 data_dir 에 있어 이 실기를 돌린 리드가 열지 않았다.
+그래서 시험마다 찍힌 로그 줄은 이 표에 옮기지 못했다(—). 메인 세션이 로그에서 줄을 찾아 채울 자리다.
+
+| 행 | 그 잡 안에서 도는 시험 |
+|---|---|
+| 빌드 | `tests/test_rust_build_m5u.py`(cargo build · `RCM_REQUIRE_RUST` 판정) |
+| RW1 | `tests/test_rust_session_m5u.py::test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process`, `tests/test_e2e_worker_impl_m5u.py::test_rw1_rw25_b_d_kill_9_and_the_other_implementation_takes_the_folder`, cargo `rw1_*`(ident.rs · worker.rs) |
+| RW2 | `tests/test_rust_session_m5u.py::test_rw2_session_locks_owners_and_the_sweep` · `test_rw2_a_python_flock_and_the_rust_flock_see_each_other`, `tests/test_e2e_worker_impl_m5u.py::test_rw2_a_a_live_folder_is_left_byte_for_byte_and_its_session_id_is_never_sent`, cargo `rw2_*` |
+| RW8 | `tests/test_rust_runner_m5u.py::test_rw8_the_exit_rules_codes_signals_and_clocks_are_pythons`, cargo `rw8_*`(runner.rs) |
+| RW10 | `tests/test_worker_golden_m5u.py` 의 `test_rw10_*`, `tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden`, `tests/test_rust_worker_m5u.py::test_rw10_rw11_the_worker_client_speaks_pythons_wire` |
+
+예산은 이렇다. 명세가 적은 `rcm-ci` 예산은 전체 16분 안팎(960초)이고 시험 하나는 20초다. 메인 세션이 준
+#4538 의 걸린 시간은 2527초(42분 7초)로 예산의 두 배를 넘는다(F5). 그 가운데 cargo 빌드와 cargo 시험이
+차지한 몫은 잡 로그에 있어 재지 못했다(—). 이 Mac 에서 리드가 잰 값은 아래와 같다.
+
+| 무엇 | 값 |
+|---|---|
+| 이 워크트리에서 처음 돈 `cargo build --release --locked`(의존성까지) | 14.5초 |
+| 같은 명령을 다시 돌린 것(하네스의 BUILD) | 1초 안쪽 |
+| 전체 시험 한 번(`-n 8`, `RCM_REQUIRE_RUST=1`, `PATH` 앞에 `~/.cargo/bin`) | 551초, 13018 passed · 3 skipped · 0 failed |
+| 그 실행의 `Rust build` 요약 줄 | `rcmw build: release 0.2s, test-knobs 3.3s, test 16.1s, release binary 1284384 bytes, cargo tests 324 passed` |
+| 그 실행에서 `tests/test_rust_*` 모듈의 시험 시간 합(8개 워커에 나뉨) | 596.8초 |
+| 시험 하나로 가장 긴 것 | `tests/test_rust_build_m5u.py::test_rw27_the_build_report_reaches_the_job_log_without_s` 28.6초(`slow` 표시) |
+| RW1 · RW2 · RW8 · RW10 시험 | 모두 passed. 가장 긴 것은 RW10 골든 비교 `partition` 11.6초 |
+
+이 Mac 의 전체 시험 551초는 리드가 같은 머신에서 다른 잡과 겹쳐 돌린 값이다. rcm-ci 잡과 견줄 수 있는 값은
+아니다. skipped 셋은 macOS APFS 가 이름을 접는 경우 둘과 Linux `/proc` 하나로, Rust 와 관계가 없다.
+
+## 발견
+
+이 PR 은 `src/` 를 바꾸지 않으므로 아래 발견은 고치지 않고 적기만 했다. 심각도는 `isolated-verifier` 의
+정의를 따른 리드의 판단이고 격리 검증이 다시 매길 수 있다.
+
+- **F1** (MED) 서명을 뗀 `rcmw` 는 실행하자마자 커널이 SIGKILL 로 끝낸다(AppleSystemPolicy 거부). 앞단은
+  이것을 `rust_binary <path> reports version (none), this rcm is 0.13.0` 으로 적는다. `rcm worker --check` 의
+  `worker impl` 행과 doctor 의 install 칸은 `use the rcmw of v0.13.0 (the release assets or cargo build at that
+  tag), or use implementation = "python"` 이라고 권한다. 서비스는 조용히 멈추지 않고 이 줄을 재시작마다 남긴다.
+  그러나 어느 줄도 서명이 없다는 것과 프로세스가 죽었다는 것을 말하지 않는다. 그래서 다른 버전의 문제처럼 읽힌다.
+  RW29 (b) 는 「같은 방식으로 드러난다」를 요구하므로 문장의 정확성은 모자란다. 재현:
+  `rcmw` 를 복사하고 `codesign --remove-signature <사본>` 을 한 뒤 `rust_binary = "<사본>"` 으로
+  `rcm worker --check --config <worker.toml>` 을 돌린다.
+- **F2** (LOW) 격리 속성(`com.apple.quarantine`)을 붙인 `rcmw` 는 실행하면 돌아오지 않는다. 하네스의 직접
+  실행은 10초에 끊었다. 앞단은 `--version` 을 `VERSION_TIMEOUT_SECONDS`(10초)에 끊고 F1 과 같은
+  `reports version (none)` 줄을 쓴다. `rcm worker --check` 의 `worker impl` 행과 doctor 의 install 칸은
+  속성과 `xattr -d com.apple.quarantine <path>` 를 정확히 말한다. 서비스 로그만 원인을 말하지 않는다. launchd
+  가 재시작할 때마다 앞단이 10초를 기다린다. 재현: 사본에 `xattr -w com.apple.quarantine
+  "0081;<16진 시각>;Safari;" <사본>` 을 붙이고 F1 처럼 돌린다.
+- **F3** (MED) 형태 A 로 바꾼 뒤에는 Local Network 권한을 `rcmw` 가 따로 받는다. 같은 launchd 라벨에서
+  Python 워커는 기본 게이트웨이의 시험 포트로 연결이 나갔다(`timed out`). 설정만 `implementation = "rust"`
+  로 바꾼 `rcmw` 는 같은 주소에 `No route to host (os error 65)` 를 받았다. 이 값은 `EHOSTUNREACH` 이고 권한이
+  없는 프로세스가 받는 값이다(`docs/operating.md` 「run as a service」). 서비스 파일에 적힌 실행 파일은 그대로
+  `rcm` 이다. 그런데 macOS 의 기록은 이 프로세스를 `rcmw` 로 찾았다(`LocalNetwork: found bundle id rcmw by
+  PID`). 그래서 권한 항목은 서비스 파일의 인터프리터가 아니라 exec 된 `rcmw` 의 것으로 판단한다. 같은 Mac 의
+  LAN 주소로 연 서버에는 두 구현 모두 등록했다. 그 주소로 가는 연결은 `lo0` 를 지나기 때문이다(`route get`).
+  그래서 다른 머신의 서버를 쓰는 워커는 전환한 뒤 `rcmw` 를 허용해야 등록할 것으로 보인다. 허용한 뒤 등록하는
+  것은 사람 손이 필요해 보지 못했다. 그동안 워커 로그에는 5초마다
+  `register: cannot reach <server>: No route to host (os error 65) — retrying in 5s` 가 남는다.
+  `docs/operating.md` 「Local Network permission」 은 「which entry macOS asks about or lists has not been measured
+  yet」 이라고 적고 있다. 이 문단과 명세 F45 의 「—」 는 이 측정으로 채울 수 있다. 허용 창의 이름과 설정
+  화면의 항목은 GUI 라 보지 못했다(RW29-a-allow SKIP). 재현은 `--only launchd` 의 RW29-a-probe 다.
+- **F4** (LOW, 가설) 워커의 `data_dir` 을 서버의 `data_dir` 과 같은 폴더로 준 실행(`live-21e9b325`, 하네스
+  결함으로 생긴 설정)에서 Python 워커는 잡 둘을 끝냈다. 같은 폴더를 이어받은 `rcmw` 는 잡 #3 을
+  `the worker could not reach the server for the snapshot` 으로 끝냈고 서버에는 `lost` 로 남았다. 서버도 같은
+  폴더의 `jobs/<n>/` 에 스냅숏을 두므로 두 쪽의 잡 폴더가 겹친 것으로 보인다. 원인은 증명하지 않았다. 잘못된
+  설정이지만 두 구현이 다르게 행동한 경우다. 하네스는 고쳐 두 폴더를 나누었다.
+- **F5** (MED, 운영) rcm-ci #4538 이 2527초 걸렸다. 명세가 적은 예산 16분 안팎을 크게 넘는다. cargo 몫은
+  위 「RW30 증거 표」 대로 재지 못했다.
+
+관찰 하나를 더 적는다. 한가한 워커는 SIGTERM 을 받은 뒤 진행 중인 claim long-poll(서버의
+`worker_claim_wait_seconds`, 기본 20초)이 끝나야 멈춘다. 두 구현 모두 17초쯤 걸렸으므로(리드의 따로 돌린
+측정) M5u 의 차이는 아니다. 그래서 하네스의 시험 서버는 이 값을 2초로 둔다.
+
+## 남긴 것
+
+하네스가 띄운 것은 끝에 모두 거두었다. 두 실행 모두 RW29-clean 이 PASS 였고 끝난 뒤 리드가 따로 확인했다.
+
+```sh
+launchctl print gui/$(id -u)/local.rcm-m5u-live.worker.<무작위>   # Could not find service
+launchctl list | grep -c rcm-m5u                                  # 0
+ls ~/Library/LaunchAgents | grep -c rcm-m5u-live                  # 0 (하네스는 여기에 쓰지 않는다)
+lsof -nP -iTCP:8811 -sTCP:LISTEN; lsof -nP -iTCP:8812 -sTCP:LISTEN # 출력 없음
+```
+
+남은 것은 셋이다.
+
+- 시험 폴더. `<HOME>/.local/share/rcm-devtest-m5u/live-*` 와 `<HOME>/.local/share/rcm-devtest-m5tb/m5u-*` 는
+  증거를 담고 있어 지우지 않았다. 보고서가 머지된 뒤 정확한 경로로 지운다. 서버와 워커의 토큰도 이 폴더 안의
+  0600 파일에 있으므로 폴더를 통째로 레포에 넣으면 안 된다.
+- Local Network 의 기록. RW29-a-probe 가 `rcmw` 의 연결을 일으킬 때마다 macOS 가 허용 창을 띄웠을 수 있다.
+  리드는 화면을 보지 못했다. 시스템 설정 ▸ 개인정보 보호 및 보안 ▸ 로컬 네트워크에 `rcmw` 항목이 남았다면
+  사람이 지운다.
+- 격리 속성 · 서명 시험이 남긴 시스템 로그. AppleSystemPolicy 기록은 macOS 가 스스로 지운다.
+
+개인정보: 이 보고서는 홈 경로를 `<HOME>`, LAN 주소를 `<lan-ip>`, 게이트웨이를 `<gateway-ip>`, 사용자 번호를
+`<uid>` 로 적었다. 사용자 이름과 호스트 이름은 적지 않았다. 증거 파일 가운데 `server.log`, `submit.err`,
+`served-check.txt`, `lw-check-rust.txt`, `lw-q-*`·`lw-u-*` 의 점검 · doctor · codesign 출력에는 홈 경로(곧
+사용자 이름)나 LAN 주소가 그대로 있다. 하네스의 판정 줄, `lw-*.log`, `lw-plist.xml`, `lw-syslog.txt` 는 그것을
+가린다. 증거 파일은 레포에 넣지 않고 이 보고서에 해시만 적는다.
+
+## 보지 않은 것
+
+- Local Network 허용 창과 설정 화면의 항목, 허용한 뒤의 등록. 하네스는 GUI 를 누르지 않는다. 권한이
+  누구 이름으로 매겨지는지는 시스템 로그로만 쟀다(RW29-a-entry).
+- 다른 머신에서 도는 서버. 이 실기의 서버는 모두 같은 Mac 에 있었다. 다른 LAN 호스트로 가는 길은 게이트웨이
+  연결 시도 하나로만 쟀다(F3).
+- Linux 와 x86_64 target. 이 Mac 에는 그 머신이 없고 명세 Q8 (d) 가 그 target 을 미검증으로 둔다.
+- 브라우저로 받은 `rcmw`. 격리 속성은 하네스가 `xattr -w` 로 붙였다. 서버가 내준 파일에는 속성이 붙지
+  않았다(SERVED-XATTR).
+- 옛 서버에 Rust 워커를 붙이는 RW35 (f). §13 PR7 8번은 이 실기에서 볼 수 있다고 적었다. 그러나 이 하네스는 이
+  빌드의 서버만 띄운다.
+- TCC 의 거부. launchd 워커는 `~/Documents` 아래 워크트리의 `.venv/bin/rcm` 을 실행했고 막히지 않았다. 이
+  Mac 의 Python 에 이미 허용이 있었던 것으로 보인다. 따라서 RW29-c 는 data_dir 의 자리만 본다.
+
+## 증거 파일
+
+전체 실행(`live-fc8ba5c1`)의 `out/` 에는 파일 43개가 있다. 파일마다 sha256 은 `out/sha256.txt` 에 있고 그
+파일의 sha256 은 `aa9ff54d9ae1bf597e90dbd3ad122c100443ec3c7a858516bb8a26bd4ff2f006` 다. `--only launchd`
+실행(`live-31700d1f`)의 `out/` 에는 36개가 있고 `out/sha256.txt` 의 sha256 은
+`cfe020279f33b1d54ec48c861e05680786f925e031476225afc988bb1b99a9fd` 다. m5tb 판의 `out/` 은
+`<HOME>/.local/share/rcm-devtest-m5tb/m5u-fc8ba5c1/out` 에 있다. 판정을 읽을 때 여는 파일은 아래와 같다.
+
+| 실행 | 파일 | 담은 것 | sha256 |
+|---|---|---|---|
+| 전체 | `summary.txt` | 판정 줄 13개 | `541be473867bc3d9972d281e3848a0875d75d7d33749a313a411446c5f7b2c91` |
+| 전체 | `timeline.txt` | 시작 · 끝 시각 | `5d11c5400aef54401681ae20f9c1cba5048d7d5d3f1d5c2547a8c721d0c9f7f2` |
+| 전체 | `build.txt` | 빌드 초 · `--version` · arch · 서명 · 격리 속성 | `eac0ae4030b1cae9f5d5186b9ddd9259822d24cb42bf457652c58b81de29dfec` |
+| 전체 | `m5tb-summary.txt` | m5tb 판정 줄(실기 22 PASS, 나머지 SKIP) | `464a1fcb4357dfd6b4cc002982102f6ce2e1f9dac058c48158c2c9cc8cc681f8` |
+| 전체 | `m5tb-worker-impl.tsv` | 워커 시작 28번의 이름 · pid · impl · 프로세스 이름 | `b37f9e852393800b00b84ab261fb5a9f89d2d8d7727f5f0eb319e9e0eb2a0385` |
+| 전체 | `served.txt` | served 판의 `--check` 행 · 등록 · impl · 캐시 경로 · sha256 · 격리 속성 · 잡 | `1e099c4f1258313f5945ebe82213c9f3993bff6839384aa0dcef8f29118d5afd` |
+| 전체 | `served-check.txt` | served 판의 `rcm worker --check` 전체 | `80a3a660bc00a81183a7acc7939e0ff2d830873eeca7ebbbb8f1413ca57761d5` |
+| m5tb | `jobs.json` | m5tb 실기 잡들의 마지막 행 | `e06eda8ce3f9982602931a21d6f0f45be9035582f412501b68ccaa82f8d7ad04` |
+| m5tb | `lost.tsv` | lost 로 끝난 잡마다 요약 코드와 잡 번호 | `e844ee9873e40815c6e00a20a80b5c1f30fc94b7f08414d027a09b1ad270855e` |
+| launchd | `summary.txt` | 판정 줄 10개 | `c77cb6442dd793c0b24351b7ea5aef178a54969899b37c8d7fe0ed194089c431` |
+| launchd | `lw-switch.txt` | 전환 전후 등록 · pid · 프로세스 이름 · impl · 잡 · 서버의 lost 수 | `b7a4590c05fea8946cbe5a5e3fd63dd411216bec6ed17a9127f7211461c8fe09` |
+| launchd | `lw-check-rust.txt` | 전환 직전 `rcm worker --check` | `2f62d707a2020a77cda14a62728bf8ccf46d039523d62d1ed77c11f4a2d99041` |
+| launchd | `lw-q-check.txt` | 격리 속성 사본의 `--check` | `b468744da385231ff0816f69953f53c34cd51726dd249c5c00045e587c10e9e1` |
+| launchd | `lw-q-doctor.txt` | 격리 속성 사본의 doctor | `33f93549daabe2743e1626f14926b6d84aaa5653ca6a638646794148d3300306` |
+| launchd | `lw-u-check.txt` | 서명 없는 사본의 `--check` | `caf8ee774122a5abce1c39785ecc648f728b115ec4aaf41bc6114e0e4c001e23` |
+| launchd | `lw-u-doctor.txt` | 서명 없는 사본의 doctor | `2d6cd48b91c2bafce5b6c7a7867c34c397cf173637c3a87512d0c598c92b4060` |
+| launchd | `lw-probe-python.log` | 게이트웨이로 간 Python 워커의 로그 | `a976f62380dae1211c485becc2fe9eddaf07e3d397fbfa35874b9e2017be36ed` |
+| launchd | `lw-probe-rust.log` | 게이트웨이로 간 `rcmw` 의 로그 | `b0a2883338632962cc36113fcdaed98111b7e3942fe36db3e0b6a5f72b91bcf4` |
+| launchd | `lw-syslog.txt` | AppleSystemPolicy · LocalNetwork · NECP 줄 22개 | `648784bc032c7472e6434f93d9cfa792a7bdfe944ec7f0de8b128359ad233a0d` |
+| launchd | `lw-clean.txt` | 라벨 · plist · LaunchAgents 확인 | `71de807735906f72f580a3f39ad82d43755093c27aa49360bb5058d1467bf939` |
