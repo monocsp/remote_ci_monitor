@@ -6134,7 +6134,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self.app.require_worker_token(self._token())
             target = path[len(wb.ROUTE) :]
             folder = self.config.server.worker_binaries_dir
-            served = wb.served_binary(folder, self.app.version, target, keep_open=True)
+            served, why = wb.judge(folder, self.app.version, target, keep_open=True)
+            # 있는데 못 여는 파일이면 까닭을 서버 로그에 한 번(triage-1 L1). 404 는 그대로다
+            wb.note_refusal(folder, self.app.version, target, why, log_line)
             if served is None:
                 raise ApiError(
                     404,

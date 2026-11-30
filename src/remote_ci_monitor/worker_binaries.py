@@ -27,6 +27,7 @@ Python 으로 도는 길은 서버의 404 `no_worker_binary`(`NoServedBinary`) �
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import json
@@ -39,9 +40,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -146,12 +149,34 @@ def _no_block(path: str, flags: int) -> int:
     return os.open(path, flags | os.O_NONBLOCK)
 
 
+#: 「없다」 로 보는 errno — 그 밖의 OSError 는 있는데 못 여는 것이라 까닭을 말한다(triage-1 L1)
+_ABSENT = frozenset({errno.ENOENT, errno.ENOTDIR})
+
+
+def _unopenable(path: Path, e: OSError) -> str | None:
+    """`path` 를 못 연 까닭(행 · 서버 로그에 그대로). 그냥 없으면 None."""
+    if e.errno in _ABSENT:
+        return None
+    if e.errno == errno.EISDIR:
+        return f"{path} is not a regular file"
+    return f"cannot read {path} ({e.strerror or e})"
+
+
 def served_binary(
     folder: Any, version: str, target: str, *, keep_open: bool = False
 ) -> Served | None:
+    """`judge` 의 판정만. 라우트와 행은 까닭도 받으려고 `judge` 를 부른다."""
+    return judge(folder, version, target, keep_open=keep_open)[0]
+
+
+def judge(
+    folder: Any, version: str, target: str, *, keep_open: bool = False
+) -> tuple[Served | None, str | None]:
     """`folder/<version>/<target>/rcmw` 를 열 수 있고, 연 것이 보통 파일이고, `SHA256SUMS` 에 그
-    줄이 있으면 그것. 아니면 None — 라우트의 404 `no_worker_binary` 와 `local rcmw` 의 warn 이 이
-    하나로 정해진다.
+    줄이 있으면 (그것, None). 아니면 (None, 까닭) — 라우트의 404 `no_worker_binary` 와
+    `local rcmw` 의 warn 이 이 하나로 정해진다. 까닭은 파일이 있는데 못 열 때만 있다(모드 ·
+    소유자 · 보통 파일 아님 · `SHA256SUMS` 를 못 읽음). 그냥 없으면 None 이다 — 올린 뒤 아직
+    옮기지 않은 서버의 정상 상태라서(Q4 (a)) 행의 「no rcmw … in <폴더>」 로 충분하다.
 
     「내준다」 는 열 수 있다는 뜻이다(P6-1 G5). 있기만 하고 못 여는 파일(모드 000 · 남의 소유)을
     행은 ok 로, 라우트는 일반 500 으로 말하면 모든 Rust 워커가 종료 2 인데 점검은 정상으로
@@ -160,38 +185,65 @@ def served_binary(
 
     target 은 `SERVED_TARGETS` 에 든 것만 받는다(경로 조각이 되기 전에 허용 목록으로 거른다)."""
     if not folder or target not in SERVED_TARGETS or not _version_ok(version):
-        return None
+        return None, None
     root = _expand(folder)
     if root is None:
-        return None
+        return None, None
     base = root / version
     path = base / target / BINARY_NAME
     try:
         fh = open(path, "rb", opener=_no_block)  # noqa: SIM115 — 아래에서 닫거나 넘긴다
-    except OSError:  # mutcheck: m5u-binary-served-unopenable
-        return None
+    except OSError as e:  # mutcheck: m5u-binary-served-unopenable
+        return None, _unopenable(path, e)
     except ValueError:  # 경로에 NUL — 그런 이름의 파일은 없다(P6-1 P3-L (a))
-        return None
+        return None, None
+    sums_path = base / SUMS_NAME
     try:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             fh.close()
-            return None
-        sums = read_sums((base / SUMS_NAME).read_text(encoding="utf-8", errors="replace"))
-    except OSError:
+            return None, f"{path} is not a regular file"
+        sums = read_sums(sums_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError as e:
         fh.close()
-        return None
+        return None, _unopenable(sums_path, e)
     sha = sums.get(f"{target}/{BINARY_NAME}")
     if not sha or not keep_open:
         fh.close()
     if not sha:
-        return None
-    return Served(path, sha, fh if keep_open else None)
+        return None, None
+    return Served(path, sha, fh if keep_open else None), None
+
+
+#: 서버 로그에 남긴 못 내주는 까닭 — {(폴더, target): 까닭}. 같은 까닭은 요청마다 쏟아지지 않게
+#: 한 번만, 내준 뒤(또는 그냥 없어진 뒤) 다시 못 열면 다시 한 번(triage-1 L1). 열쇠는
+#: `SERVED_TARGETS` 의 target 과 설정의 폴더뿐이라 요청이 늘리지 못한다
+_REFUSALS: dict[tuple[str, str], str] = {}
+_REFUSALS_LOCK = threading.Lock()
+
+
+def note_refusal(
+    folder: Any, version: str, target: str, why: str | None, log: Callable[[str], None]
+) -> None:
+    """라우트가 판정마다 부른다. `why` 가 있으면 처음 한 번 서버 로그에 한 줄, 없으면 잊는다.
+    워커가 받는 404 는 그대로다(와이어 고정) — 까닭은 서버를 돌리는 사람에게만 간다."""
+    key = (str(folder), target)
+    with _REFUSALS_LOCK:
+        if why is None:
+            _REFUSALS.pop(key, None)
+            return
+        if _REFUSALS.get(key) == why:  # mutcheck: m5u-route-logs-every-refusal
+            return
+        _REFUSALS[key] = why
+    log(
+        f"rcmw {version} for {target}: {why} — answering 404 {NO_BINARY_CODE}, "
+        "so Rust workers run the Python worker"
+    )
 
 
 def send_binary(handler: Any, served: Served, version: str) -> None:
     """200 과 `served_binary(..., keep_open=True)` 가 연 그 파일(닫는다). HEAD 면 머리만. 받는
     쪽이 끊으면(캐시에 이미 있었다) 조용히 멈춘다."""
-    fh = served.fh
+    fh = served.fh  # mutcheck: m5u-send-binary-reopens-the-path
     if fh is None:
         raise ValueError("send_binary needs served_binary(..., keep_open=True)")
     with fh:
@@ -226,13 +278,18 @@ def local_rcmw_row(cfg: Any) -> tuple[str, bool | None, str] | None:
     if not raw:
         return None
     folder = _expand(raw) or Path(raw)
-    missing = [t for t in SERVED_TARGETS if served_binary(folder, __version__, t) is None]
+    judged = [(t, judge(folder, __version__, t)) for t in SERVED_TARGETS]
+    missing = [(t, why) for t, (got, why) in judged if got is None]
     if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw
+        target, why = missing[0]
+        where = f" in {folder}"
+        if why:  # mutcheck: m5u-check-row-hides-why-unopenable
+            # 있는데 못 연다 — 경로와 까닭이 운영자가 고칠 것이다(triage-1 L1)
+            where = f": {why}"
         return (
             CHECK_ROW,
             None,
-            f"no rcmw {__version__} for {missing[0]} in {folder} — "
-            "Rust workers will run the Python worker",
+            f"no rcmw {__version__} for {target}{where} — Rust workers will run the Python worker",
         )
     return (CHECK_ROW, True, f"{__version__} · {' · '.join(SERVED_TARGETS)} · {folder}")
 

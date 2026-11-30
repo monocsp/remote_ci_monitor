@@ -1411,7 +1411,11 @@ def test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_
         err = capsys.readouterr().err
     finally:
         _mend(binary, data)
-    assert row == ("local rcmw", None, f"{why} — Rust workers will run the Python worker")
+    assert row == (
+        "local rcmw",
+        None,
+        f"no rcmw {__version__} for {TARGET}: {why} — Rust workers will run the Python worker",
+    )
     for status, _h, body in answers:
         assert status == 404, body
         assert body == absent  # 와이어는 그대로
