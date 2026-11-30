@@ -1,0 +1,152 @@
+"""M5u 문서 잠금 — Rust 워커의 전환 · 되돌리기 · 거절 · 서명 · Local Network(docs/m5u-workplan.md
+§5 PR7 · RW25 · F45 · F70 · 결정 366 · 374 · 377 · 383 · 390).
+
+문서가 코드와 같은 이름 · 같은 문장을 말하는지 본다. 문장은 코드나 벡터에서 읽어 와 대조한다 —
+코드가 바뀌면 문서도 바뀌어야 초록이다.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from remote_ci_monitor import cli, doctor, worker_launch
+from remote_ci_monitor.capabilities import WORKER_IMPLS
+
+ROOT = Path(__file__).resolve().parents[1]
+OPERATING = (ROOT / "docs" / "operating.md").read_text()
+CONFIGURATION = (ROOT / "docs" / "configuration.md").read_text()
+README = (ROOT / "README.md").read_text()
+README_KO = (ROOT / "README.ko.md").read_text()
+CHANGELOG = (ROOT / "CHANGELOG.md").read_text()
+REFUSED_VECTOR = ROOT / "tests" / "vectors" / "worker" / "refused.json"
+WORKER_RS = (ROOT / "rust" / "rcmw" / "src" / "worker.rs").read_text()
+ANCHOR = "the-rust-worker-experimental"
+
+
+def section(text: str, heading: str) -> str:
+    """`## heading` 또는 `### heading` 의 몸 — 같은 깊이 이하의 다음 머리까지."""
+    m = re.search(rf"^(#{{2,4}}) {re.escape(heading)}\s*$", text, re.M)
+    assert m, f"no heading {heading!r}"
+    depth = len(m.group(1))
+    rest = text[m.end() :]
+    nxt = re.search(rf"^#{{2,{depth}}} ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def slug(heading: str) -> str:
+    """GitHub 의 머리 앵커 — 소문자, 글자 · 숫자 · 공백 · `-` 만 두고 공백은 `-`."""
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
+RUST = section(OPERATING, "The Rust worker (experimental)")
+
+
+def test_the_operating_section_has_the_anchor_readme_and_configuration_point_at():
+    assert slug("The Rust worker (experimental)") == ANCHOR
+    for text in (README, README_KO):
+        assert f"(docs/operating.md#{ANCHOR})" in text
+    assert f"(operating.md#{ANCHOR})" in CONFIGURATION
+
+
+def test_f70_both_readmes_name_the_rust_worker_in_the_worker_paragraph():
+    # README · README.ko 의 워커 절(두 번째 머신) 한 줄 — 같은 PR 에서 두 판을 함께(F70)
+    for text, head in ((README, "**A second machine**"), (README_KO, "**두 번째 컴퓨터**")):
+        start = text.index(head)
+        para = text[start : text.index("\n## ", start)]
+        assert 'implementation = "rust"' in para and "rcmw" in para, para
+        assert f"operating.md#{ANCHOR}" in para
+
+
+def test_rw24_the_switch_steps_name_the_rows_and_lines_the_code_prints():
+    raw = section(OPERATING, "Switching a worker to Rust")
+    body = flat(raw)
+    assert 'implementation = "rust"' in body and "rust_binary" in body
+    assert "RCM_WORKER_IMPLEMENTATION" in body and "RCM_WORKER_RUST_BINARY" in body
+    assert "`PATH` is never searched" in body
+    assert f"`{doctor.IMPL_ROW}`" in body and f"`{worker_launch.CHECK_ROW}`" in body
+    assert "rust · <path> · v<version> · <target> · sha256 <hash>" in body
+    assert "rcm doctor --role worker" in body
+    # `rcm machines --machine` 의 줄은 코드가 찍는 그 꼴이다
+    shown = cli._machine_detail({"id": "w", "worker_impl": "rust"})
+    assert "impl     rust" in shown and "`impl     rust`" in raw
+    assert '`"worker_impl": "rust"`' in body
+    assert "worker_impl" in CONFIGURATION and "`impl     rust`" in CONFIGURATION
+    assert WORKER_IMPLS == ("rust", "python")
+
+
+def test_rw25_going_back_is_one_key_and_a_restart_with_no_automatic_fallback():
+    body = flat(section(OPERATING, "Going back to the Python worker"))
+    assert 'implementation = "python"' in body and "restart the service" in body
+    assert "`python (RCM_WORKER_IMPLEMENTATION)`" in body
+    assert "same `data_dir`" in body
+    assert "no automatic fallback" in body
+    assert "The server needs no change" in body
+
+
+def test_the_refused_configurations_quote_the_gate_line():
+    body = section(OPERATING, "What the Rust worker refuses")
+    line = f'rcm: server = "auto" {worker_launch.REFUSED_TAIL}'
+    assert line in body
+    assert line.removeprefix("rcm: ") in flat(CONFIGURATION)
+    for name in sorted(worker_launch.RUST_REFUSED_KEYS):
+        assert f"`{name}`" in body, name
+    assert "`https://`" in body and 'server = ""' in body
+
+
+def test_the_redirect_line_is_the_one_rcmw_logs():
+    rows = json.loads(REFUSED_VECTOR.read_text())
+    lines = [r["log_once_a_minute"] for r in _rows(rows) if "log_once_a_minute" in r]
+    line = next(x for x in lines if x.startswith("server answered 301 "))
+    assert line in section(OPERATING, "What the Rust worker refuses")
+    assert line in flat(CONFIGURATION)
+
+
+def _rows(doc):
+    if isinstance(doc, list):
+        for item in doc:
+            yield from _rows(item)
+    elif isinstance(doc, dict):
+        yield doc
+        for value in doc.values():
+            if isinstance(value, (list, dict)):
+                yield from _rows(value)
+
+
+def test_signing_and_the_quarantine_fix_match_the_check_row():
+    body = flat(section(OPERATING, "Signing and the quarantine attribute"))
+    assert "ad-hoc" in body and "not notarized" in body
+    assert doctor.QUARANTINE == "com.apple.quarantine"
+    assert f"xattr -d {doctor.QUARANTINE} <path to rcmw>" in body
+    # 점검 행이 내는 고치는 법도 같은 명령이다
+    assert f"xattr -d {doctor.QUARANTINE} /x/rcmw" in doctor._quarantine_fix(Path("/x/rcmw"))
+
+
+def test_f45_local_network_says_what_is_not_measured_yet():
+    body = flat(section(OPERATING, "Local Network permission"))
+    assert "EHOSTUNREACH" in body and "No route to host" in body
+    assert "has not been measured yet" in body  # F45: exec 뒤 누구 이름인지는 PR8 이 잰다
+    assert "restart the worker" in body
+
+
+def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
+    # 레인이 죽을 때의 종료 1 은 오너 확인 전이다(§13 PR4 77) — 문서는 지금 코드 그대로를 적는다
+    assert '"lane {lane}: panic outside a job — stopping the worker (exit {EXIT_LANE_PANIC})"' in (
+        WORKER_RS
+    )
+    assert re.search(r"const EXIT_LANE_PANIC: i32 = 1;", WORKER_RS)
+    assert "lane N: panic outside a job — stopping the worker\n(exit 1)" in CONFIGURATION or (
+        "lane N: panic outside a job — stopping the worker (exit 1)" in flat(CONFIGURATION)
+    )
+
+
+def test_the_changelog_names_what_a_user_sees():
+    unreleased = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    body = flat(unreleased)
+    assert "`worker impl`" in body and "`worker_impl`" in body
+    assert "`rcmw`" in body and "tools/guard_production.py" in body

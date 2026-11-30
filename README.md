@@ -152,7 +152,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # on the new ma
 coordinator's URL and a token from `rcm token add <name> --worker` in it. More in
 [more machines](docs/usage.md#more-machines),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker) and
-[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job).
+[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job). A worker can also
+run on `rcmw`, the experimental Rust worker (`implementation = "rust"` in `worker.toml`):
+[the Rust worker](docs/operating.md#the-rust-worker-experimental).
 
 ## Session machine (3 commands)
 

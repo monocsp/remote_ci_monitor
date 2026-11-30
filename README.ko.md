@@ -143,7 +143,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 머신에
 `rcm token add <name> --worker` 로 받은 토큰을 그 파일에 넣는다. 더 자세한 것은
 [머신 더 붙이기](docs/usage.ko.md#머신-더-붙이기),
 [Second build machine](docs/configuration.md#second-build-machine-remote-worker),
-[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다.
+[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다. 워커는
+실험 단계인 Rust 워커 `rcmw` 로도 돌릴 수 있다(`worker.toml` 에 `implementation = "rust"`).
+[Rust 워커](docs/operating.md#the-rust-worker-experimental)를 본다.
 
 ## Session machine (3 commands)
 

@@ -80,6 +80,20 @@ of a key bumps that number and is listed here.
   as from a Python worker; an upload that fails is retried, and a bundle that is gone from the
   worker's disk is reported as `failed` (`upload_failed`), never as `ready`.
   ([#314](https://github.com/monocsp/remote_ci_monitor/pull/314))
+- **`rcm worker --check`, `rcm doctor` and `rcm machines` say which worker implementation runs.**
+  `rcm worker --check` and `rcm doctor --role worker` have a `worker impl` row: `python`, or
+  `rust` with the `rcmw` binary's path, version, target and sha256, and
+  `(RCM_WORKER_IMPLEMENTATION)` when that variable chose it. When the binary cannot run, the row says how to fix it (a missing
+  file, `chmod +x`, another platform or version), and a binary with the macOS quarantine
+  attribute gets `xattr -d com.apple.quarantine <path>`. The server now reads the `worker_impl`
+  key a Rust worker sends when it registers: `rcm machines --machine <name>` prints
+  `impl     rust` (`—` for a Python worker, which sends no key), and `GET /api/machines` carries
+  `"worker_impl": "rust"` to a request with a token. The value is kept in memory and replaced at
+  every registration; a registration the pairing check refuses does not change it. Other keys and
+  rows are unchanged. `tools/guard_production.py` now knows `rcmw`: `rcmw run` with the
+  production config, data directory or a handoff that names it is refused like `rcm worker`, and
+  `rcmw supervise` no longer hides the command it runs. `docs/operating.md` has a new section on
+  switching a worker to Rust, going back, what it refuses, signing and Local Network.
 
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker

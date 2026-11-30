@@ -1256,6 +1256,91 @@ Point `RCM_VENV` at the virtual environment that holds `rcm` when it is not the 
 and set `RCM_TOKEN` on a server with `read_auth = "basic"`. `pipx` users run
 `pipx install --force "$tmp"/*.whl` in place of the `pip install` line.
 
+## The Rust worker (experimental)
+
+A remote worker can run on `rcmw`, the Rust implementation of the worker, instead of the Python
+one. The service file does not change: it still starts `rcm worker --config <worker.toml>`, which
+reads and checks the config as always and then hands the worker over to `rcmw` in the same
+process, so launchd and systemd see the same PID and `rcm doctor` reads the service as before.
+The default stays `implementation = "python"`; nothing switches by itself.
+
+### Switching a worker to Rust
+
+1. Wait until the worker runs no job (`rcm top`). Restarting it reports its running jobs as
+   `lost` (`worker stopped`), as with any restart.
+2. Put an `rcmw` of the same version as `rcm --version`, built for this machine, where the
+   service can read it — not under `~/Documents`, `~/Desktop` or `~/Downloads` on macOS. Build
+   it with `cargo build --release --locked` in `rust/` at that release's tag, or take the one the
+   server hands out (`worker_binaries_dir` in the server keys).
+3. In `worker.toml`, set `implementation = "rust"` and `rust_binary = "<absolute path to rcmw>"`.
+   `RCM_WORKER_IMPLEMENTATION` and `RCM_WORKER_RUST_BINARY` in the service environment win over
+   the file. `PATH` is never searched.
+4. Run `rcm worker --check --config <worker.toml>`. Its `worker impl` row says
+   `rust · <path> · v<version> · <target> · sha256 <hash>`; compare the hash with the release's
+   `SHA256SUMS`. When the binary cannot run, the `rust binary` row is a FAIL with the line
+   `rcm worker` would stop on (exit 2), and the `worker impl` row says how to fix it: a missing
+   file, `chmod +x`, a binary for another platform or another version. `rcm doctor --role worker`
+   shows the same `worker impl` row, as a failure.
+5. Restart the service: `launchctl kickstart -k gui/<uid>/<label>` or
+   `systemctl --user restart <unit>`.
+6. `rcm machines --machine <name>` now shows `impl     rust`, and `GET /api/machines` carries
+   `"worker_impl": "rust"` for that machine to a request with a token. A Python worker shows `—`
+   and has no key: it does not send one, and the server does not fill one in. The value lives in
+   the server's memory and is replaced at every registration. A worker keeps its registration
+   across a server restart, so after one the machine shows `—` until the worker itself restarts.
+
+### Going back to the Python worker
+
+Set `implementation = "python"` in `worker.toml` (or delete the line, and remove
+`RCM_WORKER_IMPLEMENTATION` from the service environment), then restart the service.
+`rcm worker --check` shows `worker impl` as `python`, or as
+`python (RCM_WORKER_IMPLEMENTATION)` when that variable chose it. Both workers use the same
+`data_dir`: the reports a stopped worker left on disk are sent, and the orphan checks of the
+previous process run, whichever implementation starts next. The server needs no change. There is
+no automatic fallback: a Rust worker whose binary is missing or wrong stops with exit 2 rather
+than running Python.
+
+### What the Rust worker refuses
+
+`rcm worker` refuses, before it looks for a server, a configuration the Rust worker cannot run
+yet, and exits 2 with one line:
+
+```
+rcm: server = "auto" is not supported by the Rust worker yet — use implementation = "python"
+```
+
+The same line names `server = ""`, `pair_secret` (a paired worker) and an `https://` server: the
+Rust worker has no TLS. Run those machines on the Python worker. The Rust worker does not follow
+redirects either. A 3xx answer counts as a failed request: the worker backs off as for a 5xx,
+keeps what it has to report, and logs once a minute
+
+```
+server answered 301 — rcmw does not follow redirects; set server to the final URL
+```
+
+The Python worker follows redirects, so a `server` URL behind a redirect works there.
+
+### Signing and the quarantine attribute
+
+`rcmw` carries only the ad-hoc signature the linker puts on an arm64 macOS binary; it is not
+notarized. A browser marks what it downloads with `com.apple.quarantine`, and macOS may then
+refuse to run the file. `rcm worker --check` and `rcm doctor --role worker` name the attribute
+and the fix:
+
+```sh
+xattr -d com.apple.quarantine <path to rcmw>
+```
+
+### Local Network permission
+
+On macOS 15 and later, a launchd service without Local Network permission cannot send to the
+LAN (`EHOSTUNREACH`, `No route to host`) while the queue still looks healthy
+([run as a service](#run-as-a-service)). After the switch the program running is `rcmw`, and which
+entry macOS asks about or lists has not been measured yet. If the worker's log says it cannot
+reach the server with `No route to host` and `rcm machines` shows it `down`, allow the entry in
+System Settings ▸ Privacy & Security ▸ Local Network and restart the worker; it then registers.
+`rcm doctor --role worker` keeps its `local network` reminder.
+
 ## When a worker cannot be reached
 
 A remote job keeps running while the server waits the

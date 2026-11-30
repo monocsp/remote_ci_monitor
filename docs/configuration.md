@@ -1535,13 +1535,17 @@ file) is its path; `PATH` is not searched. The default is `implementation = "pyt
 must exist, be executable, be built for this machine and print the same version as
 `rcm --version`; otherwise `rcm worker` stops with exit 2 and says which, and never falls back to
 the Python worker. `rcm worker --check` runs the same check and shows it as a `rust binary` row
-(`FAIL` with that line, so `--check` exits 1). The worker configuration, token included, reaches
+(`FAIL` with that line, so `--check` exits 1), and its `worker impl` row names the implementation
+and the binary (path, version, target, sha256) or says how to fix the binary; `rcm doctor --role
+worker` shows the same row. The worker configuration, token included, reaches
 `rcmw` over an unnamed file rather than the command line; a token given in `RCM_WORKER_TOKEN`
 stays in the worker's environment, as it does for the Python worker. The Rust worker does not
 do everything yet, so `rcm worker` refuses, before it
 looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
 `pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
-yet — use implementation = "python"` and exit 2. It does not follow redirects either. If one of
+yet — use implementation = "python"` and exit 2. It does not follow redirects either: a 3xx
+answer is retried like a 5xx and logged once a minute (`server answered 301 — rcmw does not
+follow redirects; set server to the final URL`). If one of
 its lane threads fails outside a job, it logs `lane N: panic outside a job — stopping the worker
 (exit 1)`, reports its running jobs as it does on a stop and exits 1, so a service manager that
 restarts a failed worker (launchd `SuccessfulExit = false`, systemd `Restart=on-failure`) starts
@@ -1554,9 +1558,12 @@ the same bundle and uploaded before the job's result is sent; a bundle that cann
 is reported as `failed` (`upload_failed`), never as `ready`. The worker sends its host facts,
 capability reports and host samples, so it takes any-capable jobs, and when the server moves to
 another version it stops claiming, reports the jobs it has and restarts through the installed
-`rcm` in the same process. To go back,
+`rcm` in the same process. The server shows which machines run it: `rcm machines --machine
+<name>` prints `impl     rust` (`—` for a Python worker) and `GET /api/machines` carries
+`"worker_impl": "rust"` to a request with a token. To go back,
 set `implementation = "python"` (or remove the variable) and restart the worker; both use the same
-`data_dir`.
+`data_dir`. Switching, going back, signing and Local Network are in
+[the Rust worker](operating.md#the-rust-worker-experimental).
 
 **Following the server's version.** A worker installed from a wheel runs the server's version
 of `rcm`, as a session does. When it starts, it asks the server for its version (always afresh)

@@ -186,6 +186,29 @@ def test_rw35_g_machine_detail_cleans_what_the_server_sent():
     assert "impl     —" in cli._machine_detail(base)
 
 
+def test_rw35_b_a_server_restart_forgets_the_marker_until_the_worker_registers(tmp_path):
+    # 표식은 메모리에만 있다(결정 374). 서버가 다시 떠도 워커의 세션은 DB 에 남아 heartbeat 가
+    # 그대로 받아들여진다 — 재등록이 없으니 표식은 워커가 다시 등록할 때까지 —(operating.md)
+    from test_server_m5n import M5nServer
+
+    first = M5nServer(tmp_path)
+    tokens = first.tokens
+    try:
+        first.registered("build-02", worker_impl="rust", pool="mac2")
+        assert machine(first, "build-02").get("worker_impl") == "rust"
+    finally:
+        first.close()
+    again = M5nServer(tmp_path, tokens=tokens)
+    try:
+        status, body = again.heartbeat("build-02")
+        assert status == 200, body  # 같은 세션 — `not_registered` 가 아니다
+        assert "worker_impl" not in machine(again, "build-02")
+        again.registered("build-02", worker_impl="rust", pool="mac2")
+        assert machine(again, "build-02").get("worker_impl") == "rust"
+    finally:
+        again.close()
+
+
 # ── RW24 · RW25 `rcm worker --check` 의 구현 행 ────────────────────────────────
 
 
