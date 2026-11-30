@@ -22,6 +22,7 @@ README_KO = (ROOT / "README.ko.md").read_text()
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text()
 REFUSED_VECTOR = ROOT / "tests" / "vectors" / "worker" / "refused.json"
 WORKER_RS = (ROOT / "rust" / "rcmw" / "src" / "worker.rs").read_text()
+CLIENT_RS = (ROOT / "rust" / "rcmw" / "src" / "client.rs").read_text()
 ANCHOR = "the-rust-worker-experimental"
 
 
@@ -127,11 +128,57 @@ def test_signing_and_the_quarantine_fix_match_the_check_row():
     assert f"xattr -d {doctor.QUARANTINE} /x/rcmw" in doctor._quarantine_fix(Path("/x/rcmw"))
 
 
-def test_f45_local_network_says_what_is_not_measured_yet():
+def test_f45_rw29_local_network_names_rcmw_as_measured():
+    # F45 의 「—」 를 PR8 실기가 채웠다(RW29-a-probe · RW29-a-entry,
+    # docs/acceptance/reports/2026-11-30-m5u-acceptance.md) — 「아직 못 잼」 문장은 사라진다
     body = flat(section(OPERATING, "Local Network permission"))
     assert "EHOSTUNREACH" in body and "No route to host" in body
-    assert "has not been measured yet" in body  # F45: exec 뒤 누구 이름인지는 PR8 이 잰다
+    assert "has not been measured yet" not in body
+    assert "LocalNetwork: found bundle id rcmw by PID" in body
+    assert "No route to host (os error 65)" in body
+    # 같은 Mac 의 서버는 LAN 주소여도 lo0 로 가서 권한과 상관없다
+    assert "`lo0`" in body
+    assert "allow `rcmw` in System Settings ▸ Privacy & Security ▸ Local Network" in body
     assert "restart the worker" in body
+    # 허용한 뒤의 등록은 사람 손이 필요해 재지 못했다(RW29-a-allow SKIP) — 문서가 그렇다고 말한다
+    assert "not been checked" in body
+    # 문서에 적은 로그 줄은 rcmw 가 쓰는 꼴 그대로다
+    line = "register: cannot reach <server>: No route to host (os error 65) — retrying in 5s"
+    assert line in body
+    assert 'format!("register: {} — retrying in {}s"' in WORKER_RS
+    assert 'format!("cannot reach {}: {e}", self.server)' in CLIENT_RS
+    # 서비스 절의 일반 문장(「서비스 파일에 적힌 인터프리터」)도 Rust 워커의 항목을 말한다
+    service = flat(section(OPERATING, "Run as a service"))
+    assert "a Rust worker's entry is `rcmw`" in service
+
+
+def test_rw29_a_docs_claim_only_what_the_run_measured():
+    # P3 1라운드(A1 · A2 · B8): 실기는 허용하기 전의 실패만 쟀다. 허용한 Python 의
+    # 권한이 넘어가는지와 다른 머신의 서버로 가는 등록은 재지 않았다 — 게이트웨이로 간
+    # 연결 한 번에서 미룬 것이다
+    body = flat(section(OPERATING, "Local Network permission"))
+    assert "does not carry the permission over" not in body
+    assert "inferred from that one connection to the LAN's gateway" in body
+    assert "a worker with its server on another machine was not run" in body
+    bullet = next(b for b in CHANGELOG.split("\n- ") if "Local Network entry a Rust worker" in b)
+    bullet = flat(bullet)
+    assert "until it was allowed" not in bullet
+    assert "which had not been allowed" in bullet
+    assert "the run did not allow it" in bullet
+
+
+def test_rw29_a_entry_docs_rest_on_the_kernel_line_not_the_unbound_lookup():
+    # 다시 돈 실기(live-0b89cfaa)의 RW29-a-entry 는 UNKNOWN 이다: LocalNetwork 줄에는 PID 가 없고
+    # 탐침 동안 다른 rcmw 프로세스가 떠 있었다. 권한 주체의 근거는 이 서비스의 PID 가 적힌
+    # NECP 줄이다 — 문서는 LocalNetwork 줄을 이 서비스의 것이라고 말하지 않는다
+    body = flat(section(OPERATING, "Local Network permission"))
+    assert "the system log said `LocalNetwork: found bundle id rcmw by PID`, and" not in body
+    assert "the kernel log named the service's process `rcmw`" in body
+    assert "was not tied to the service" in body
+    bullets = CHANGELOG.split("\n- ")
+    bullet = flat(next(b for b in bullets if "Local Network entry a Rust worker" in b))
+    assert "a test service on macOS 27 logged `LocalNetwork" not in bullet
+    assert "the kernel named the test service's process `rcmw`" in bullet
 
 
 def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
