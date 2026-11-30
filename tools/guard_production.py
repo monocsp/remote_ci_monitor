@@ -2860,10 +2860,10 @@ _CARGO_WORD = re.compile(r"(?<![\w.-])cargo(?![\w.-])", re.IGNORECASE)
 
 
 def _about_rcm(payload: Any) -> bool:
-    """훅 입력이 rcm · rcmw 를 부를 수 있는 Bash 명령인가 — 따옴표를 벗긴 글에 rcm 낱말
-    (`_RCM_WORD`), rcmw 낱말(`_RCMW_WORD`) 이나 `cargo` 가 있나. 판정 중에 훅이 터지면 이런 명령은
-    막는다(M5u PR7 P3 2라운드). 무엇이 터져도 답한다 — 모양이 이상한 입력은 아니고, 글을 읽다 터지면
-    그렇다."""
+    """훅 입력이 setup 그물(`_setup_net`) 밖에서 rcm · rcmw 를 부를 수 있는 Bash 명령인가 —
+    따옴표를 벗긴 글에 rcm 낱말(`_RCM_WORD`), rcmw 낱말(`_RCMW_WORD`) 이나 `cargo` 가 있나. 판정
+    중에 훅이 터지면 이런 명령은 막는다(M5u PR7 P3 2라운드). 그물 안의 명령은 `_about_setup` 이
+    맡는다. 무엇이 터져도 답한다 — 모양이 이상한 입력은 아니고, 글을 읽다 터지면 그렇다."""
     try:
         if payload.get("tool_name") != "Bash":
             return False
@@ -2871,6 +2871,8 @@ def _about_rcm(payload: Any) -> bool:
     except Exception:  # noqa: BLE001 — 모양이 이상한 입력은 rcm 명령이 아니다
         return False
     try:
+        if _setup_net(command):
+            return False
         letters = _letters(command)
         return any(word.search(letters) for word in (_RCM_WORD, _RCMW_WORD, _CARGO_WORD))
     except Exception:  # noqa: BLE001 — 글을 읽다 터지면 rcm 을 부를지 모른다
@@ -2891,15 +2893,11 @@ def main() -> int:
             environ=os.environ,
         )
     except Exception as error:
-        if _about_setup(payload):
-            # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
-            verdict = Verdict(
-                "deny",
-                f"The hook failed while judging this `rcm setup` command ({error!r}), so it "
-                "cannot tell where setup would write; it refuses it. Write it as a plain "
-                f"`rcm setup …` command, or fix tools/guard_production.py. See {DOCS}.",
-            )
-        elif _about_rcm(payload):  # mutcheck: m5u-guard-crash-allows-rcm
+        if not _about_setup(payload):
+            if not _about_rcm(payload):  # mutcheck: m5u-guard-crash-allows-rcm
+                # rcm 과 무관한 명령은 가드가 터져도 막지 않는다 — 대신 눈에 보이게 알린다
+                print(json.dumps({"systemMessage": f"guard_production.py failed: {error!r}"}))
+                return 0
             # rcm · rcmw · cargo 를 판정하다 터지면 막는다 — 운영 DB 를 열지 모른다(P3 2라운드)
             verdict = Verdict(
                 "deny",
@@ -2909,9 +2907,13 @@ def main() -> int:
                 f"fix tools/guard_production.py. See {DOCS}.",
             )
         else:
-            # rcm 과 무관한 명령은 가드가 터져도 막지 않는다 — 대신 눈에 보이게 알린다
-            print(json.dumps({"systemMessage": f"guard_production.py failed: {error!r}"}))
-            return 0
+            # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
+            verdict = Verdict(
+                "deny",
+                f"The hook failed while judging this `rcm setup` command ({error!r}), so it "
+                "cannot tell where setup would write; it refuses it. Write it as a plain "
+                f"`rcm setup …` command, or fix tools/guard_production.py. See {DOCS}.",
+            )
     if verdict is None:
         return 0
     print(
