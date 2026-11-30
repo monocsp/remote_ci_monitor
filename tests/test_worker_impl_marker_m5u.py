@@ -647,3 +647,69 @@ def test_rw24_p6_g1_doctor_fails_where_no_rcmw_is_published_with_the_start_s_lin
     assert row is not None and row["state"] == "fail", doc
     assert "no rcmw is published for x86_64-unknown-linux-gnu" in row["detail"], row
     assert code == 1, doc
+
+
+# ── P6 G2: 읽을 수 없는 바이너리 경로 ───────────────────────────────────────────
+#
+# 접근할 수 없는 폴더 아래의 `rust_binary` 는 `stat` 이 EACCES 다. 3.11 의 `Path.exists()` 는 그
+# 오류를 올린다 — 점검 · doctor · 시작이 트레이스백이 아니라 「읽을 수 없음」의 한 줄이어야 한다.
+
+
+@pytest.fixture
+def locked(tmp_path):
+    """권한 0 폴더 안의 rcmw. 끝나면 권한을 돌려놓는다(tmp_path 를 지울 수 있게)."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads a folder of mode 0")
+    (tmp_path / "locked").mkdir()
+    binary = fake_binary(tmp_path / "locked")
+    binary.parent.chmod(0)
+    yield binary
+    binary.parent.chmod(0o755)
+
+
+def no_traceback(call):
+    """`call()` 의 답 — 예외가 새면 단언 실패로(트레이스백이 사용자에게 가는 길이다)."""
+    try:
+        return call()
+    except Exception as e:  # noqa: BLE001
+        raise AssertionError(f"a traceback instead of a line: {e!r}") from None
+
+
+def test_rw24_p6_g2_check_says_an_unreadable_binary_cannot_be_read(
+    tmp_path, check_server, capsys, version_ok, locked
+):
+    cfg = rust_toml(tmp_path, check_server, locked)
+    code, out, rows = no_traceback(lambda: check(capsys, cfg))
+    assert rows.get("rust binary") == (
+        "FAIL",
+        f"rust_binary {locked} cannot be read: Permission denied",
+    ), out
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn" and f"let this user read {locked}" in detail, out
+    assert code == 1, out
+
+
+def test_rw24_p6_g2_doctor_fails_on_an_unreadable_binary_with_a_line(
+    tmp_path, doctor_env, capsys, version_ok, locked
+):
+    body = f'implementation = "rust"\nrust_binary = "{locked}"\n'
+    code, doc = no_traceback(lambda: run_doctor(capsys, tmp_path, doctor_env, body))
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert row["detail"] == f"rust_binary {locked} cannot be read: Permission denied", row
+    assert row["install"].startswith(f"let this user read {locked}"), row
+    assert code == 1, doc
+
+
+def test_rw24_p6_g2_the_start_stops_with_exit_2_on_an_unreadable_binary(
+    tmp_path, check_server, capsys, monkeypatch, version_ok, locked
+):
+    from test_worker_launch_m5u import FakeExec, run_main
+
+    cfg = rust_toml(tmp_path, check_server, locked)
+    fake = FakeExec()
+    code = no_traceback(lambda: run_main(monkeypatch, ["worker", "--config", str(cfg)], fake))
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert f"rcm: rust_binary {locked} cannot be read: Permission denied" in err, err
+    assert fake.calls == []
