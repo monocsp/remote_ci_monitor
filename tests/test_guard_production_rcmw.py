@@ -1311,3 +1311,177 @@ def test_rw24_p3r5_rcmw_in_capitals_anywhere_on_a_case_folding_disk(monkeypatch)
     cannot_judge("sudo -Eu me RCMW --version")
     monkeypatch.setattr(guard, "FOLD_CASE", False)
     assert bash("sudo -Eu me RCMW --version") is None
+
+
+# ── P3 6라운드: 감싸 숨긴 이름 · 괄호 글롭 · cargo 예외의 꼴 ─────────────────────────────
+#
+# 이름이나 `--handoff-fd` 를 따옴표 · 이스케이프 · 치환 · 글롭 · 변수로 일부러 숨긴 글은 이 훅이
+# 다 알아본다고 약속하지 않는다(실수 막기다). 다만 아래 꼴은 값싸게 막는다.
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "$'rcmw'",
+        '$"rcmw"',
+        "$'\\x72cmw'",
+        "$'\\162cmw'",
+        "$'\\u0072cmw'",
+        "$'\\U00000072cmw'",
+        "rc$'m'w",
+        "r$(:)cmw",
+        "r`:`cmw",
+        "r${X}mw",
+        "rc$X",
+        "\"r\"$'\\x63'mw",
+    ],
+)
+def test_rw24_p3r6_1_a_name_wrapped_in_quotes_escapes_or_substitutions_is_rcmw(name):
+    # HIGH — `_letters` 는 따옴표 · 역슬래시만 벗겨 `$'rcmw'` 가 `$rcmw` 가 되었다. `$'…'` 를 풀고
+    # 낱말에 붙은 치환은 무엇이든 될 수 있는 조각으로 본다
+    from test_guard_production import guard
+
+    command = f"{name} {SUPERVISE_PROD[len('rcmw ') :]}"
+    assert guard._rcmw_net(command), command
+    denied(command)
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    ["$'\\x2d\\x2dhandoff-fd'", "$'--handoff-fd'", '$"--handoff-fd"', "--handoff-f$'\\144'"],
+)
+def test_rw24_p3r6_1_a_handoff_word_from_an_escape_is_handoff(docs, hidden):
+    from test_guard_production import guard
+
+    prod, _, _ = docs
+    command = f"./w run {hidden} 3 3<{prod}"
+    assert guard._rcmw_net(command), command
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # 낱말 전체가 치환 · 변수면 이름을 만들 글자가 없다 — 그물이 아니다(그 안의 글은 센다)
+        'cd "$(git rev-parse --show-toplevel)" && make',
+        'cp "$HOME/a" "${TMPDIR}/b"',
+        "X=$(date) make",
+    ],
+)
+def test_rw24_p3r6_1_a_word_that_is_only_a_substitution_is_not_a_name(command):
+    from test_guard_production import guard
+
+    assert not guard._rcmw_net(command), command
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["rc[^x]w", "rc[!x]w", "rc[a,m]w", "rc[[:alpha:]]w", "rc[=m=]w", "r[a-c]mw", "[r]cmw"],
+)
+def test_rw24_p3r6_2_a_bracket_glob_is_one_letter_and_is_not_cut(name):
+    # HIGH — bash 는 `rc[^x]w` 를 rcmw 로 펼친다. fnmatch 는 `^` 부정을 모르고, 그물은 괄호 안의
+    # `! , : =` 에서 낱말을 잘랐다. 괄호 식 하나를 `?` 로 본 글롭이 rcmw 에 맞으면 그물이다
+    from test_guard_production import guard
+
+    command = f"{name} {SUPERVISE_PROD[len('rcmw ') :]}"
+    assert guard._rcmw_net(command), command
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo test --config 'target.x.runner=\"" + SUPERVISE_PROD + "\"' -p rcmw",
+        "cargo build --config build.rustc-wrapper=rcmw",
+        "cargo doc --config doc.browser=rcmw -p rcmw",
+        "cargo test -Z unstable-options -p rcmw",
+        "cargo build --manifest-path rust/rcmw/Cargo.toml",
+        "cargo build --target-dir /tmp/x -p rcmw",
+        "cargo test -p rcmw --features x",
+        "cargo test -p rcmw name",
+        "cargo test -p --config -p rcmw",
+        # `--` 뒤 꼬리(시험 이름 거르기)의 낱말은 그대로 센다
+        "cargo test -p x -- rcmw",
+    ],
+)
+def test_rw24_p3r6_3_the_cargo_way_out_takes_only_the_listed_options(command):
+    # MED — 예외가 `--config '…runner="rcmw …"'` · `build.rustc-wrapper` · `doc.browser` 를 받았다
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo test -p rcmw --release --locked -- handoff_parse",
+        "cargo build --release --locked --bin rcmw",
+        "cargo build --release --frozen --offline --bin=rcmw",
+        "cargo test --package rcmw --test handoff -q",
+        "cargo test --package=rcmw --test=handoff -v",
+        "cargo test --workspace --all-targets --no-run",
+        "cargo build --lib -p rcmw",
+        "cargo test --tests -p rcmw",
+        "cargo doc -p rcmw --no-deps",
+    ],
+)
+def test_rw24_p3r6_3_a_cargo_with_the_listed_options_passes(command):
+    assert bash(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # `=` — 할당 · 옵션 값
+        "X=rcmw " + SUPERVISE_PROD[len("rcmw ") :],
+        # `!` — git 별칭이 셸로 실행하는 글
+        "git -c alias.x='!" + SUPERVISE_PROD + "' x",
+        # `:` — 경로 목록 · 원격 자리
+        "rsync -a build/w host:rcmw",
+        # `{` · `,` · `}` — 중괄호 펼치기
+        "{rcmw,x} " + SUPERVISE_PROD[len("rcmw ") :],
+        "{x,rcmw} " + SUPERVISE_PROD[len("rcmw ") :],
+    ],
+)
+def test_rw24_p3r6_4_each_cutting_letter_finds_rcmw_without_a_handoff_word(command):
+    # MED — `_NET_BREAKS` 의 `= ! , : { }` 가 하나라도 빠지면 이 글이 그대로 지나간다
+    from test_guard_production import guard
+
+    assert "--handoff-fd" not in command
+    assert guard._rcmw_net(command), command
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rc[!x]w supervise --parent 1 --grace 5 -- sleep 1",
+        "$'\\x72cmw' --version",
+        "r`:`cmw --version",
+        "./w run --handoff-f$X 3 3</tmp/h.json",
+    ],
+)
+def test_rw24_p3r6_5_a_crash_on_a_hidden_name_is_a_deny(command, monkeypatch, capsys):
+    # LOW — 훅이 터졌을 때(`_about_rcm`)도 그물과 같은 판정으로 본다
+    from test_guard_production import guard
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(guard, "_redirections", boom)
+    assert "boom" in hook_denied(command, monkeypatch, capsys), command
+
+
+def test_rw24_p3r6_6_a_plain_cargo_build_of_rcmw_is_outside_the_net():
+    # 변이 m5u-guard-rcmw-net-trusts-cargo 가 빨개지는 좁은 시험
+    from test_guard_production import guard
+
+    assert not guard._rcmw_net("cargo build -p rcmw")
+    assert bash("cargo build -p rcmw") is None
+
+
+def test_rw24_p3r6_6_a_commit_message_here_document_body_is_outside_the_net():
+    # 변이 m5u-guard-rcmw-net-message-body 가 빨개지는 좁은 시험
+    from test_guard_production import guard
+
+    command = "git commit -F - <<'EOF'\nfeat(rust): rcmw 를 고친다\nEOF"
+    assert not guard._rcmw_net(command)
+    assert bash(command) is None
