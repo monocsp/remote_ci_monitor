@@ -15501,11 +15501,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # PR7 P3 2라운드 원칙 — rcmw 를 부를 수 있는 명령이 단순한 글이 아니어도 판정한다
+        # PR7 P3 2라운드 원칙(3라운드에 허용 목록으로 다시 걸었다) — rcmw 그물에 든 명령이 평범한
+        # rcmw 명령 하나가 아니어도 조각 판정의 답을 쓴다
         name="m5u-guard-rcmw-not-simple",
         path="tools/guard_production.py",
-        old="        unsure = _rcmw_unsure(command)  # mutcheck: m5u-guard-rcmw-not-simple\n",
-        new="        unsure = None\n",
+        old=(
+            "    gate = _rcmw_plain(command) if net else None"
+            "  # mutcheck: m5u-guard-rcmw-not-simple\n"
+        ),
+        new="    gate = None\n",
         tests=(
             "tests/test_guard_production_rcmw.py::"
             "test_rw24_p3r2_the_hook_refuses_rcmw_text_it_cannot_read_as_bash_does",
@@ -15579,14 +15583,20 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # PR7 P3 2라운드 6 — 대상을 고르지 않은 `cargo run -- run …` 을 모두 rcmw 로 읽는다
+        # PR7 P3 2라운드 6 — 대상을 고르지 않은(또는 다른 대상을 고른) `cargo run` 을 rcmw 로
+        # 읽는다. 3라운드에 「rcmw 를 고를 때만」 규칙으로 다시 걸었다
         name="m5u-guard-cargo-run-any-project",
         path="tools/guard_production.py",
-        old="    if not named and not handoff:  # mutcheck: m5u-guard-cargo-run-any-project\n",
+        old=(
+            "    # 대상은 rcmw 로만  # mutcheck: m5u-guard-cargo-run-any-project\n"
+            '    if not named or any(flag == "--example" or value != RCMW'
+            " for flag, value in named):\n"
+        ),
         new="    if False:\n",
         tests=(
+            "tests/test_guard_production_rcmw.py::test_rw24_p3r3_cargo_run_must_name_rcmw",
             "tests/test_guard_production_rcmw.py::"
-            "test_rw24_p3r2_6_cargo_run_names_rcmw_only_with_a_handoff_fd",
+            "test_rw24_p3r3_a_cargo_run_that_names_no_binary_never_passes",
         ),
     ),
     Mutant(
@@ -15623,6 +15633,148 @@ MUTANTS = (
             "tests/test_guard_production_rcmw.py::"
             "test_rw24_p3r2_a_crash_while_judging_rcm_or_rcmw_is_a_deny",
         ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 4 — 따옴표가 닫힌 뒤 앞 글자가 `>` 로 남아 `echo >'f'& rcm …` 의 `&` 를
+        # `>&` 로 읽는다(rcm worker 가 숨는다)
+        name="m5u-guard-split-quote-keeps-prev",
+        path="tools/guard_production.py",
+        old='            prev = "\'"  # mutcheck: m5u-guard-split-quote-keeps-prev\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_4_a_quoted_redirect_target_does_not_glue_the_next_ampersand",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 그물 — 글만 다루는 명령(`echo "… --handoff-fd …"`)도 그물에 든다
+        name="m5u-guard-rcmw-net-reads-text",
+        path="tools/guard_production.py",
+        old="    if _only_text(command):  # mutcheck: m5u-guard-rcmw-net-reads-text\n",
+        new="    if False:\n",
+        tests=("tests/test_guard_production_rcmw.py::test_rw24_p3r3_ordinary_commands_pass",),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 그물 — 명령 자리의 rcmw 를 보지 않는다(`rcmw --version | head -1`)
+        name="m5u-guard-rcmw-net-misses-head",
+        path="tools/guard_production.py",
+        old=(
+            "        # 명령 자리의 rcmw  # mutcheck: m5u-guard-rcmw-net-misses-head\n"
+            "        if any(_rcmw_name(word, glob=True) for word in segment.command_words()):\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_rcmw_in_a_command_place_puts_the_whole_text_under_the_net",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 그물 — 낱말 `--handoff-fd` 를 보지 않는다(이름을 바꾼 `/tmp/w run …`)
+        name="m5u-guard-rcmw-net-misses-handoff",
+        path="tools/guard_production.py",
+        old=(
+            "            # 낱말 `--handoff-fd`  # mutcheck: m5u-guard-rcmw-net-misses-handoff\n"
+            "            seen = bool(_HANDOFF_WORD.search(letters))\n"
+        ),
+        new="            seen = False\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 그물 — `$` · 글롭으로 가린 `--handoff-f$X` 를 보지 않는다
+        name="m5u-guard-rcmw-net-misses-hidden",
+        path="tools/guard_production.py",
+        old=(
+            "            # 펼치기로 가린 `--h…`  # mutcheck: m5u-guard-rcmw-net-misses-hidden\n"
+            "            seen = seen or bool(_HIDDEN_HANDOFF.search(letters))\n"
+        ),
+        new="            seen = seen or False\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 그물 — git · gh 의 글이면 명령 치환이 있어도 세지 않는다
+        name="m5u-guard-rcmw-net-trusts-git",
+        path="tools/guard_production.py",
+        old=(
+            "            if seen and (not text_head or runs):"
+            "  # mutcheck: m5u-guard-rcmw-net-trusts-git\n"
+        ),
+        new="            if seen and not text_head:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 평범한 꼴 — 명령 자리가 rcmw 가 아니어도(`./w run …`) 받는다
+        name="m5u-guard-rcmw-plain-any-head",
+        path="tools/guard_production.py",
+        old="    if not _rcmw_name(head):  # mutcheck: m5u-guard-rcmw-plain-any-head\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_a_command_that_is_not_one_plain_rcmw_command_is_refused",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 평범한 꼴 — 넘기기 fd 를 두 번 채워도 마지막 것만 본다
+        name="m5u-guard-rcmw-plain-duplicate-fd",
+        path="tools/guard_production.py",
+        old=(
+            "    # 넘기기 fd 의 입력은 정확히 하나  # mutcheck: m5u-guard-rcmw-plain-duplicate-fd\n"
+            "    if len(inputs) != 1 or fd not in inputs[0].fds:\n"
+        ),
+        new="    if not inputs or fd not in inputs[-1].fds:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_the_handoff_fd_has_exactly_one_plain_input_redirect",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 평범한 꼴 — `rcmw supervise … --` 안쪽의 할당 · 감싸기를 받는다
+        name="m5u-guard-rcmw-plain-supervise-wrapper",
+        path="tools/guard_production.py",
+        old=(
+            "        # 안쪽의 할당 · 감싸기 · 런처"
+            "  # mutcheck: m5u-guard-rcmw-plain-supervise-wrapper\n"
+            '        if _ASSIGNMENT.match(head) or _name(head) in _LAUNCHERS | {"cd", "pushd"}:\n'
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_supervise_judges_its_command_by_the_same_rule",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 평범한 꼴 — `run` 자리 밖의 `--handoff-fd`(이름 바꾼 안쪽 rcmw)를 받는다
+        name="m5u-guard-rcmw-plain-extra-handoff",
+        path="tools/guard_production.py",
+        old=(
+            "    if handoffs != (0 if fd is None else 1):"
+            "  # mutcheck: m5u-guard-rcmw-plain-extra-handoff\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r3_supervise_judges_its_command_by_the_same_rule",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 3라운드 — 그물 밖 글의 here-document 몸 줄(`rcmw run …`)을 rcmw 로 판정해 막는다
+        name="m5u-guard-rcmw-body-judged",
+        path="tools/guard_production.py",
+        old=(
+            "        # 그물 밖의 rcmw 조각  # mutcheck: m5u-guard-rcmw-body-judged\n"
+            '        if not rcmw and (_rcmw_name(argv[0]) or (_name(argv[0]) == "cargo" and '
+            "_cargo_rcmw(argv))):\n"
+        ),
+        new="        if False:\n",
+        tests=("tests/test_guard_production_rcmw.py::test_rw24_p3r3_ordinary_commands_pass",),
     ),
 )
 
