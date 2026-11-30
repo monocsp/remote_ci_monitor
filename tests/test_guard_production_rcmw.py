@@ -1485,3 +1485,55 @@ def test_rw24_p3r6_6_a_commit_message_here_document_body_is_outside_the_net():
     command = "git commit -F - <<'EOF'\nfeat(rust): rcmw 를 고친다\nEOF"
     assert not guard._rcmw_net(command)
     assert bash(command) is None
+
+
+# ── P6 6: `_NET_BREAKS` 의 셸 글자마다 좁은 시험 ─────────────────────────────────
+#
+# 따옴표 글 안에서 이름 바로 앞에 셸 글자가 붙은 꼴이다. `--handoff-fd` 가 없으니 그물에 드는
+# 길은 그 글자에서 낱말을 자르는 것 하나다. 글자 하나를 `_NET_BREAKS` 에서 빼는 변이
+# `m5u-guard-rcmw-net-keeps-<글자>` 가 이 시험을 빨갛게 한다.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c 'true;" + SUPERVISE_PROD + "'",
+        "bash -c 'true&" + SUPERVISE_PROD + "'",
+        "bash -c 'true|" + SUPERVISE_PROD + "'",
+        "bash -c '(" + SUPERVISE_PROD + ")'",
+        "bash -c 'case x in x)" + SUPERVISE_PROD + ";; esac'",
+        "bash -c 'true<" + SUPERVISE_PROD + "'",
+        "bash -c 'true>" + SUPERVISE_PROD + "'",
+        "bash -c 'echo `" + SUPERVISE_PROD + "`'",
+    ],
+    ids=["semicolon", "amp", "pipe", "lparen", "rparen", "lt", "gt", "backtick"],
+)
+def test_rw24_p6_6_each_shell_letter_cuts_a_quoted_rcmw_name(command):
+    from test_guard_production import guard
+
+    assert "--handoff-fd" not in command
+    assert guard._rcmw_net(command), command
+    cannot_judge(command)
+
+
+# ── P6 7: `_shown` · `_bracket_end` · `_net_handoff` 갈래마다 좁은 시험 ─────────────────
+#
+# 갈래 하나를 끄는 변이(`$"` · `$'` 를 풀지 않음, 괄호 식 안의 `[.` 클래스를 모름, `--h…` 를
+# `_shown` 글에서 찾지 않음)가 자기 id 의 경우를 빨갛게 한다. 가드 코드는 바꾸지 않는다.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'r$"c"mw ' + SUPERVISE_PROD[len("rcmw ") :],
+        "r$'c'mw " + SUPERVISE_PROD[len("rcmw ") :],
+        "rc[[.m.]]w " + SUPERVISE_PROD[len("rcmw ") :],
+        "./w run $'\\x2d\\x2dhandoff-fd' 3 3</tmp/h.json",
+    ],
+    ids=["dollar-double", "dollar-single", "bracket-class", "handoff-shown"],
+)
+def test_rw24_p6_7_each_shown_and_bracket_branch_has_its_own_case(command):
+    from test_guard_production import guard
+
+    assert guard._rcmw_net(command), command
+    denied(command)
