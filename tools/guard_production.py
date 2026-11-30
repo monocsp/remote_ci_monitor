@@ -65,13 +65,20 @@ Rust 워커 `rcmw`(M5u, 형태 A)도 이름으로 알아본다. `rcmw run --hand
 정하므로, 운영 설치가 있으면 그 fd 를 채우는 셸의 마지막 리다이렉션(명령 앞 · `--` 뒤 포함)이
 훅이 읽는 파일(`3<파일`)이고 그 `data_dir` 이 운영 밖일 때만 지나간다. 파이프 · here-string ·
 앞 조각의 `exec 3<…` · `3<&4` · `$` 가 든 대상은 판정하지 못하니 꼬리가 시험 설정이어도 막는다.
-`cargo run --bin rcmw -- …`(`-p rcmw`, 대상을 고르지 않은 `cargo run`)도 같은 판정이다. `rcmw
-supervise … -- <명령>` 은 감싸기라 안의 명령을 판정한다. `rcmw` 는 DB 를 열지 않는다. 명령 앞의
-리다이렉션(`2>/dev/null rcm …`)은 명령을 가리지 않는다.
+`cargo run --bin rcmw -- …`(`-p rcmw`, 대상을 고르지 않았으면 `--` 뒤에 `--handoff-fd` 가 있는
+`cargo run`)도 같은 판정이다. `rcmw supervise … -- <명령>` 은 감싸기라 안의 명령을 판정한다.
+`rcmw` 는 DB 를 열지 않는다. 명령 앞의 리다이렉션(`2>/dev/null rcm …`)은 명령을 가리지 않는다.
+운영 설치가 있으면 rcmw 를 부를 수 있는 명령(글에 `rcmw` 나 `--handoff-fd` 가 있다)은 가드가
+bash 와 같게 읽는 단순한 글일 때만 조각 판정으로 간다(`_rcmw_unsure`, M5u PR7 P3 2라운드). 줄
+잇기 · 역슬래시 · `$'…'` · `$(…)` · 백틱 · 괄호 · 중괄호 · 글롭 · `#` · here-document · 글
+가운데의 한 개짜리 `&` · ASCII 밖의 글자 · 명령 자리의 런처나 셸 낱말이 있으면 「cannot judge」
+로 막는다. 조각 나누기(`_split_segments`)는 모든 명령에서 bash 처럼 줄 잇기를 잇고 역슬래시 ·
+`$'…'` 를 읽으며 한 개짜리 `&` 로 나눈다.
 
 훅 자체가 터지면 막지 않고 경고만 남긴다. 모든 Bash 를 막는 가드는 가드가 아니라 고장이다.
 다만 `rcm setup` 에 닿을 수 있는 명령(`_setup_net`)의 판정 중에 터지면 막는다 — setup 이
-어디에 쓸지 모르기 때문이다(P3 3라운드).
+어디에 쓸지 모르기 때문이다(P3 3라운드). rcm · rcmw · cargo 를 부를 수 있는 명령(`_about_rcm`)
+도 판정 중에 터지면 막는다 — 운영 DB 를 열지 모르기 때문이다(M5u PR7 P3 2라운드).
 """
 
 from __future__ import annotations
@@ -85,6 +92,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import unicodedata
 import urllib.parse
@@ -301,30 +309,63 @@ def _hit(tokens: list[str], cwd: Path, prod: Production) -> tuple[str, Path] | N
 
 
 def _split_segments(command: str) -> list[str]:
-    """`;` `&&` `||` `|` 로 나눈다. 각 조각을 따로 판정한다."""
+    """`;` `&` `&&` `||` `|` 줄바꿈으로 나눈다. 각 조각을 따로 판정한다.
+
+    따옴표는 bash 처럼 읽는다(M5u PR7 P3 2라운드): 따옴표 밖과 큰따옴표 안의 줄 잇기(`\\`+줄바꿈)는
+    지워 한 줄로 잇고, 따옴표 밖의 `\\x` · 큰따옴표 안의 `\\"` 는 글자 하나이며, ANSI-C 따옴표
+    `$'…'` 안의 `\\'` 는 따옴표를 닫지 않는다. 작은따옴표 안에는 이스케이프가 없다. `&` 는 `&&` ·
+    `>&` · `<&` · `&>` 의 일부가 아니면 명령을 나눈다(바탕 실행)."""
     out: list[str] = []
     buf: list[str] = []
-    quote = ""
+    quote = ""  # "'" · '"' · "$'"
+    prev = ""  # 이스케이프되지 않은 앞 글자 — `>&` · `<&` 를 가린다
     index = 0
     while index < len(command):
         char = command[index]
-        if quote:
+        if quote == "'":
             buf.append(char)
-            if char == quote:
-                quote = ""
+            quote = "" if char == "'" else quote
             index += 1
+            continue
+        if quote:
+            if char == "\\" and index + 1 < len(command):
+                if quote == '"' and command[index + 1] == "\n":
+                    index += 2  # 큰따옴표 안의 줄 잇기도 지운다
+                    continue
+                buf.append(command[index : index + 2])
+                index += 2
+                continue
+            buf.append(char)
+            quote = "" if char == quote[-1] else quote
+            index += 1
+            continue
+        if char == "\\":  # mutcheck: m5u-guard-split-ignores-backslashes
+            if command.startswith("\\\n", index):
+                index += 2  # 줄 잇기 — bash 가 두 글자를 지우고 한 줄로 읽는다
+                continue
+            buf.append(command[index : index + 2])
+            prev, index = "", index + 2
+            continue
+        if command.startswith("$'", index):  # mutcheck: m5u-guard-split-misses-ansi-quote
+            quote = "$'"
+            buf.append("$'")
+            index += 2
             continue
         if char in "'\"":
             quote = char
             buf.append(char)
             index += 1
             continue
-        if char in ";\n" or command.startswith(("&&", "||"), index) or char == "|":
+        # 한 개짜리 `&` 는 바탕 실행이라 명령을 나눈다  # mutcheck: m5u-guard-split-misses-ampersand
+        amp = char == "&" and prev not in ("<", ">") and not command.startswith(("&&", "&>"), index)
+        if amp or char in ";\n|" or command.startswith(("&&", "||"), index):
             out.append("".join(buf))
             buf = []
+            prev = char
             index += 2 if command.startswith(("&&", "||"), index) else 1
             continue
         buf.append(char)
+        prev = char
         index += 1
     out.append("".join(buf))
     return [segment for segment in out if segment.strip()]
@@ -495,9 +536,11 @@ def _redirections(text: str) -> list[Redirect]:
         except ValueError:
             target = word
         plain = bool(word) and re.search(r"[$`*?\[]|^[<>]\(", word) is None
-        # 낱말 첫머리부터 붙은 숫자 · `{이름}` 만 fd 다. `foo<f` 는 낱말 `foo` 와 fd 0 이다
+        # 낱말 첫머리부터 붙은 숫자 · `{이름}` 만 fd 다. `foo<f` 는 낱말 `foo` 와 fd 0 이다. 숫자는
+        # ASCII 만이다 — `²` 는 isdigit 이지만 int 가 못 읽고, `٣` 은 셸에게 낱말이다(P3 2라운드)
         named = re.fullmatch(r"\{\w+\}", prefix) is not None
-        if prefix.isdigit():
+        digits = prefix.isascii() and prefix.isdigit()  # mutcheck: m5u-guard-unicode-digit-fd
+        if digits:
             fds = frozenset({int(prefix)})
         elif named:
             fds = frozenset()
@@ -505,7 +548,7 @@ def _redirections(text: str) -> list[Redirect]:
             fds = frozenset({1, 2})
         else:
             fds = frozenset({0 if op.startswith("<") else 1})
-        begin = start if prefix.isdigit() or named else index
+        begin = start if digits or named else index
         out.append(Redirect(fds, op, target, text[begin:end], plain))
         index = start = end
     return out
@@ -940,7 +983,22 @@ def _bash_verdict(
     그 폴더에서 다시 본다(`(cd …)` 서브셸의 `cd` 도 뒤로 새지만 그쪽이 안전한 방향이다).
 
     `rcm setup` 은 조각으로 나누지 않는다. 운영 설치가 있고 명령이 setup 에 닿을 수 있으면
-    (`_setup_net`) 명령 글 전체가 평범한 setup 명령 하나여야 한다(`_setup_verdict`, P3 4라운드)."""
+    (`_setup_net`) 명령 글 전체가 평범한 setup 명령 하나여야 한다(`_setup_verdict`, P3 4라운드).
+
+    `rcmw` 도 명령 글 전체로 먼저 본다. 운영 설치가 있고 명령이 rcmw 를 부를 수 있으면 가드가
+    확실히 읽는 단순한 글이어야 조각 판정으로 간다(`_rcmw_unsure`, M5u PR7 P3 2라운드)."""
+    if prod.known:
+        unsure = _rcmw_unsure(command)  # mutcheck: m5u-guard-rcmw-not-simple
+        if unsure is not None:
+            return Verdict(
+                "deny",
+                "cannot judge — this command can run `rcmw run` (it names `rcmw` or "
+                f"`--handoff-fd`) and has {unsure}, which the hook does not read the way the "
+                "shell does, so it cannot tell whether the worker opens the production data "
+                f"directory ({prod.data_dir}). Write the `rcmw` command as plain words on one "
+                "line (`rcmw run --handoff-fd 3 3<handoff.json`), or start the worker with "
+                f"`rcm worker --config <test worker.toml>`. See {DOCS}.",
+            )
     if prod.known and _setup_net(command):
         return _setup_verdict(command, cwd, prod, session)
     for segment in _split_segments(command):
@@ -979,6 +1037,9 @@ def _segment_verdict(
     head = _name(argv[0])
     env = env or SegmentEnv({})
 
+    # 대소문자를 가리지 않는 디스크(macOS)에서는 `RCMW` 도 rcmw 를 실행한다(P3 2라운드)
+    if FOLD_CASE and head.lower() == RCMW:  # mutcheck: m5u-guard-rcmw-case
+        head = RCMW
     if head == RCMW:  # mutcheck: m5u-guard-misses-rcmw
         return _rcmw_verdict(argv, cwd, prod, local_config, env, redirects)
     if head == "cargo":
@@ -1196,7 +1257,13 @@ _CARGO_TARGET_FLAGS = ("--bin", "--package", "--example", "-p")
 def _cargo_rcmw(argv: list[str]) -> list[str] | None:
     """`cargo [+도구] [플래그] run|r … -- <인자>` 가 `rcmw` 를 실행하면 `["rcmw", *인자]`.
     `--bin rcmw` · `-p rcmw` · `--package rcmw` 이거나 대상을 고르지 않으면(작업 공간의 바이너리는
-    `rcmw` 하나다) rcmw 로 본다. `--example` 이나 다른 이름을 고르면 None(P3 1라운드 M2)."""
+    `rcmw` 하나다) rcmw 로 본다. `--example` 이나 다른 이름을 고르면 None(P3 1라운드 M2).
+
+    대상을 고르지 않은 `cargo run` 은 `--` 뒤에 `--handoff-fd` 로 시작하는 낱말이 있을 때만 rcmw
+    다 — 같은 세션에서 `run` 하위 명령이 있는 다른 Rust 프로젝트를 돌릴 수 있고, rcmw 의 `run` 은
+    `--handoff-fd` 없이는 시작하지 않는다(`handoff::parse_args`, P3 2라운드 LOW). 어느 폴더에서
+    도는지(이 레포의 `rust/` 작업 공간인지)는 보지 않는다 — cargo 가 위로 올라가며 찾는
+    `Cargo.toml` 과 `--manifest-path` 를 글만으로 확실히 읽을 수 없다."""
     words = argv[1:]
     index = 0
     while index < len(words) and words[index].startswith(("+", "-")):
@@ -1219,15 +1286,23 @@ def _cargo_rcmw(argv: list[str]) -> list[str] | None:
         return None
     if named and all(value != RCMW for _, value in named):
         return None
-    return [RCMW, *rest[cut + 1 :]]
+    inner = rest[cut + 1 :]
+    handoff = any(word.startswith("--handoff-fd") for word in inner)
+    if not named and not handoff:  # mutcheck: m5u-guard-cargo-run-any-project
+        return None
+    return [RCMW, *inner]
 
 
 def _handoff_data_dir(source: Path, cwd: Path) -> Path | None:
-    """넘기기 문서(`worker_launch.handoff` 의 JSON)의 `data_dir`. 못 읽으면 None."""
+    """넘기기 문서(`worker_launch.handoff` 의 JSON)의 `data_dir`. 못 읽으면 None. 정규 파일이
+    아니면(FIFO · 장치) 열지 않는다 — FIFO 는 쓰는 쪽이 올 때까지 open 이 멈춘다. NUL 이 든 경로의
+    `ValueError` 도 「읽지 못함」 이다(P3 2라운드 LOW)."""
     try:
+        if not stat.S_ISREG(source.stat().st_mode):  # mutcheck: m5u-guard-opens-a-fifo
+            return None
         with source.open("rb") as handle:
             raw = handle.read(HANDOFF_READ_LIMIT + 1)
-    except OSError:
+    except (OSError, ValueError):  # mutcheck: m5u-guard-nul-path-crashes
         return None
     if len(raw) > HANDOFF_READ_LIMIT:
         return None
@@ -1252,6 +1327,89 @@ def _rcmw_unknown(fd: str | None, why: str, prod: Production) -> Verdict:
         f"which hands the configuration over, or give the handoff as a file (`3<handoff.json`). "
         f"See {DOCS}.",
     )
+
+
+#: rcmw 를 부를 수 있는 명령의 낱말(따옴표 · 역슬래시를 벗긴 글자에서, 대소문자 없이): 이름
+#: `rcmw`(경로의 끝 조각으로도)와 `handoff-fd`. `rcmw run` 은 `--handoff-fd` 낱말 없이는 시작하지
+#: 않는다(`handoff::parse_args`). `rust/rcmw/src` · `rcmw.sha256` · `…_rcmw.py` 는 아니다
+_RCMW_WORD = re.compile(r"(?<![\w.-])rcmw(?![\w./-])|handoff-fd", re.IGNORECASE)
+#: 단순한 글에 없는 글자 조각과 그 까닭 — 앞에서부터 견준다
+_RCMW_UNSURE_TEXT = (
+    ("$'", "an ANSI-C quote `$'…'`"),
+    ('$"', 'a locale quote `$"…"`'),
+    ("<<", "a here-document or a here-string (`<<`)"),
+    ("\\", "a backslash (an escape or a `\\`-newline line continuation)"),
+    ("`", "a backtick command substitution"),
+    ("$(", "a command substitution `$(…)`"),
+    ("<(", "a process substitution `<(…)`"),
+    (">(", "a process substitution `>(…)`"),
+    ("(", "a parenthesis (a subshell, a substitution or a glob group)"),
+    (")", "a parenthesis (a subshell, a substitution or a glob group)"),
+    ("{", "a brace (an expansion, a group or a named file descriptor)"),
+    ("}", "a brace (an expansion, a group or a named file descriptor)"),
+    ("#", "a `#`, which can start a comment"),
+    ("*", "a glob character"),
+    ("?", "a glob character"),
+    ("[", "a glob character"),
+    ("]", "a glob character"),
+)
+#: 단순한 글에서 명령 자리에 오면 안 되는 낱말 — 그 뒤의 낱말을 명령으로 실행하는 셸 낱말과 zsh 의
+#: 앞 명령. 런처(`_LAUNCHERS`: eval · xargs · 셸 · caffeinate …)도 같다
+_RCMW_UNSURE_HEADS = frozenset(
+    {
+        "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case",
+        "esac", "select", "function", "coproc", "noglob", "nocorrect", "-",
+    }
+)  # fmt: skip
+
+
+def _rcmw_unsure(command: str) -> str | None:
+    """rcmw 를 부를 수 있는 명령(`_RCMW_WORD`)이 가드가 bash 와 같게 읽는다고 보일 수 있는 단순한
+    글이 아니면 그 까닭 한 마디, 단순하거나 rcmw 와 무관하면 None(M5u PR7 P3 2라운드).
+
+    1 · 2라운드 HIGH 는 모두 셸 해석이 bash 와 어긋나는 철자였다(유니코드 숫자, 줄 잇기, `$'…'`,
+    한 개짜리 `&`, `$(…)`). 철자를 하나씩 막으면 다음 라운드에 또 나오니 허용 목록으로 둔다.
+    단순한 글은 이렇다. ASCII 의 보이는 글자와 빈칸 · 탭 · 줄바꿈만 있다. 따옴표는 `'…'` ·
+    `"…"` 뿐이고, 역슬래시가 없으니 이스케이프도 줄 잇기도 없다. 명령은 `;` · `&&` · `||` ·
+    `|` · 줄바꿈으로 나뉘고, 한 개짜리 `&` 는 글 끝의 바탕 실행 하나만 된다. 리다이렉션은
+    `<f` · `N<f` · `>f` · `>>f` · `N>&M` · `&>f` 꼴이고 here-document 는 없다. 괄호 · 중괄호 ·
+    글롭 글자 · `#` 이 없으니 치환 · 묶음 · 펼치기 · 주석도 없다. `=` 로 시작하는 낱말(zsh 가
+    명령의 경로로 펼친다)도 없다. 조각마다 명령 자리(`_argv` 의 첫 낱말)는 글자 그대로의
+    이름이다. `-` 로 시작하지 않고 `$` 가 없으며, 셸 낱말 · zsh 앞 명령(`_RCMW_UNSURE_HEADS`) ·
+    런처(`_LAUNCHERS`)가 아니고, find 의 `-exec` 무리(`_FEEDER_FLAGS`)도 없다. 그 밖은 막는다
+    (fail-closed). 막는 쪽으로 틀리면 명령을 단순하게 다시 쓰면 되지만, 통과시키는 쪽으로
+    틀리면 운영 DB 가 마이그레이션된다.
+
+    남는 한계: rcmw 이름과 `--handoff-fd` 를 모두 변수로 만든 명령(세션 환경의 `$F`), 스크립트 ·
+    인터프리터(`python -c`) 안에서 부르는 rcmw 는 글에 보이지 않는다."""
+    if not _RCMW_WORD.search(_letters(command)):
+        return None
+    for char in command:
+        if char not in "\t\n" and not " " <= char <= "~":
+            return f"the character {char!r}, which is not printable ASCII"
+    for piece, what in _RCMW_UNSURE_TEXT:
+        if piece in command:
+            return what
+    if re.search(r"(?:^|[\s;&|<>'\"])=", command):
+        return "a word that starts with `=`, which zsh expands to a command's path"
+    for index, char in enumerate(command):
+        if char != "&" or command[index - 1 : index] in ("&", "<", ">"):
+            continue
+        if command[index + 1 : index + 2] not in ("&", ">") and command[index + 1 :].strip():
+            return "a single `&` between two commands"
+    for segment in _split_segments(command):
+        argv = _argv(segment)
+        if not argv:
+            continue
+        head = argv[0]
+        if (
+            head.startswith(("-", "="))
+            or "$" in head
+            or _name(head) in _RCMW_UNSURE_HEADS | _LAUNCHERS
+            or _FEEDER_FLAGS.intersection(argv)
+        ):
+            return f"`{head}` in a command's place, which the hook does not read as a command"
+    return None
 
 
 def _missing_config_verdict(
@@ -2697,6 +2855,28 @@ def _about_setup(payload: Any) -> bool:
         return True
 
 
+#: Rust 워커를 실행할 수 있는 낱말(`_about_rcm`) — `cargo run` 이 rcmw 를 부른다
+_CARGO_WORD = re.compile(r"(?<![\w.-])cargo(?![\w.-])", re.IGNORECASE)
+
+
+def _about_rcm(payload: Any) -> bool:
+    """훅 입력이 rcm · rcmw 를 부를 수 있는 Bash 명령인가 — 따옴표를 벗긴 글에 rcm 낱말
+    (`_RCM_WORD`), rcmw 낱말(`_RCMW_WORD`) 이나 `cargo` 가 있나. 판정 중에 훅이 터지면 이런 명령은
+    막는다(M5u PR7 P3 2라운드). 무엇이 터져도 답한다 — 모양이 이상한 입력은 아니고, 글을 읽다 터지면
+    그렇다."""
+    try:
+        if payload.get("tool_name") != "Bash":
+            return False
+        command = str((payload.get("tool_input") or {}).get("command") or "")
+    except Exception:  # noqa: BLE001 — 모양이 이상한 입력은 rcm 명령이 아니다
+        return False
+    try:
+        letters = _letters(command)
+        return any(word.search(letters) for word in (_RCM_WORD, _RCMW_WORD, _CARGO_WORD))
+    except Exception:  # noqa: BLE001 — 글을 읽다 터지면 rcm 을 부를지 모른다
+        return True
+
+
 def main() -> int:
     payload: Any = {}
     try:
@@ -2711,17 +2891,27 @@ def main() -> int:
             environ=os.environ,
         )
     except Exception as error:
-        if not _about_setup(payload):
-            # 가드가 터져도 작업은 막지 않는다 — 대신 눈에 보이게 알린다
+        if _about_setup(payload):
+            # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
+            verdict = Verdict(
+                "deny",
+                f"The hook failed while judging this `rcm setup` command ({error!r}), so it "
+                "cannot tell where setup would write; it refuses it. Write it as a plain "
+                f"`rcm setup …` command, or fix tools/guard_production.py. See {DOCS}.",
+            )
+        elif _about_rcm(payload):  # mutcheck: m5u-guard-crash-allows-rcm
+            # rcm · rcmw · cargo 를 판정하다 터지면 막는다 — 운영 DB 를 열지 모른다(P3 2라운드)
+            verdict = Verdict(
+                "deny",
+                f"cannot judge — the hook failed while judging this command ({error!r}), which "
+                "names `rcm`, `rcmw` or `cargo`, so it cannot tell whether it opens the production "
+                "data directory; it refuses it. Write the command as plain words on one line, or "
+                f"fix tools/guard_production.py. See {DOCS}.",
+            )
+        else:
+            # rcm 과 무관한 명령은 가드가 터져도 막지 않는다 — 대신 눈에 보이게 알린다
             print(json.dumps({"systemMessage": f"guard_production.py failed: {error!r}"}))
             return 0
-        # setup 판정 중 터지면 막는다 — setup 이 어디에 쓸지 모른다(P3 3라운드, fail closed)
-        verdict = Verdict(
-            "deny",
-            f"The hook failed while judging this `rcm setup` command ({error!r}), so it cannot "
-            "tell where setup would write; it refuses it. Write it as a plain `rcm setup …` "
-            f"command, or fix tools/guard_production.py. See {DOCS}.",
-        )
     if verdict is None:
         return 0
     print(
