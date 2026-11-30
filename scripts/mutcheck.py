@@ -15439,6 +15439,67 @@ MUTANTS = (
             "test_rw24_a_handoff_file_that_names_the_production_data_dir_is_refused",
         ),
     ),
+    Mutant(
+        # PR7 P3 1라운드 H1 — 꼬리가 시험 설정이면 읽지 못한 넘기기를 믿는다(fail-open)
+        name="m5u-guard-trusts-the-tail",
+        path="tools/guard_production.py",
+        old="    if last is None:  # mutcheck: m5u-guard-trusts-the-tail\n",
+        new="    if last is None and tail:\n        return None\n    if last is None:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r1_h1_a_handoff_the_hook_cannot_read_is_refused_even_with_a_test_tail",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 1라운드 H1 — 같은 fd 의 첫 리다이렉션을 쓴다. 셸은 마지막 것을 쓴다
+        name="m5u-guard-first-redirect-wins",
+        path="tools/guard_production.py",
+        old="    last = next((r for r in reversed(redirects or []) if int(fd) in r.fds), None)\n",
+        new="    last = next((r for r in (redirects or []) if int(fd) in r.fds), None)\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r1_h1_the_last_redirection_of_the_fd_is_the_one_the_shell_uses",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 1라운드 M1 — 명령 앞의 리다이렉션이 argv[0] 에 남아 `rcmw` 를 가린다
+        name="m5u-guard-prefix-redirect-hides",
+        path="tools/guard_production.py",
+        old=(
+            "        skip = _redirection_width(tokens, index)"
+            "  # mutcheck: m5u-guard-prefix-redirect-hides\n"
+        ),
+        new="        skip = 0\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r1_m1_a_redirection_before_the_command_does_not_hide_rcmw",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 1라운드 M2 — `cargo run --bin rcmw -- run …` 을 보지 않는다
+        name="m5u-guard-misses-cargo-rcmw",
+        path="tools/guard_production.py",
+        old="        inner = _cargo_rcmw(argv)  # mutcheck: m5u-guard-misses-cargo-rcmw\n",
+        new="        inner = None\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_p3r1_m2_rcmw_through_cargo_run_gets_the_same_judgement",
+        ),
+    ),
+    Mutant(
+        # PR7 P3 1라운드 L2 — `--check` 의 구현 행이 `rust binary` 행의 검사를 다시 한다
+        name="m5u-check-runs-rcmw-twice",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        checked = (binary[1] is True, binary[2])"
+            "  # mutcheck: m5u-check-runs-rcmw-twice\n"
+        ),
+        new="        checked = None\n",
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw24_p3r1_l2_check_runs_rcmw_version_once_for_both_rows",
+        ),
+    ),
 )
 
 
