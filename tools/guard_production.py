@@ -59,6 +59,12 @@ sh`, 인터프리터가 명령을 만드는 꼴(`python3 -c 'os.system(…)'`), 
 (launchd · systemd 의 사용자 · 시스템 자리)가 쓰는 설정 · data_dir · venv · 체크아웃 · 라벨을 스스로
 알아보고 거절한다(`remote_ci_monitor.setup._check_production`).
 
+Rust 워커 `rcmw`(M5u, 형태 A)도 이름으로 알아본다. `rcmw run --handoff-fd <n> -- <argv>` 는
+`rcm worker` 가 같은 PID 로 넘긴 워커다 — `--` 뒤의 꼬리는 그 `rcm worker` 의 원래 인자라
+`rcm <꼬리>` 로 판정하고, 넘기기 문서를 리다이렉션(`3<파일`)으로 주면 그 문서의 `data_dir` 도
+본다. 꼬리도 읽을 문서도 없으면 그 워커가 어느 `data_dir` 을 열지 모르니 막는다. `rcmw supervise
+… -- <명령>` 은 감싸기라 안의 명령을 판정한다. `rcmw` 는 DB 를 열지 않는다.
+
 훅 자체가 터지면 막지 않고 경고만 남긴다. 모든 Bash 를 막는 가드는 가드가 아니라 고장이다.
 다만 `rcm setup` 에 닿을 수 있는 명령(`_setup_net`)의 판정 중에 터지면 막는다 — setup 이
 어디에 쓸지 모르기 때문이다(P3 3라운드).
@@ -182,6 +188,10 @@ WRAPPERS = frozenset({"sudo", "env", "exec", "command", "nohup", "time", "builti
 #: 볼륨마다 재는 길을 파이썬이 내주지 않으므로 darwin 이면 늘 접는다(막는 쪽). setup 의
 #: `core.setup.folds_case` 와 같은 규칙이고, `core.where` 에 이 값을 준다. 시험이 바꿔 끼운다
 FOLD_CASE = sys.platform == "darwin"
+#: Rust 워커 바이너리의 이름(M5u 결정 384) — 경로가 어디든 이름(basename)으로 본다
+RCMW = "rcmw"
+#: `rcmw run` 의 넘기기 문서를 훅이 읽는 상한 — 앞단이 쓰는 문서는 수 KiB 다
+HANDOFF_READ_LIMIT = 1 << 20
 #: 맨 이름(`rcm`)을 실행 파일로 푸는 함수 — 테스트가 바꿔 끼운다.
 _which = shutil.which
 
@@ -807,6 +817,9 @@ def _segment_verdict(
     head = _name(argv[0])
     env = env or SegmentEnv({})
 
+    if head == RCMW:  # mutcheck: m5u-guard-misses-rcmw
+        return _rcmw_verdict(argv, cwd, prod, local_config, env)
+
     if head in DESTRUCTIVE:
         found = _hit(argv[1:], cwd, prod)
         if found is not None:
@@ -899,6 +912,133 @@ def _segment_verdict(
             return verdict
 
     return None
+
+
+# ── Rust 워커 `rcmw` (M5u PR7 · RW24) ───────────────────────────────────────
+
+
+def _rcmw_verdict(
+    argv: list[str], cwd: Path, prod: Production, local_config: bool, env: SegmentEnv
+) -> Verdict | None:
+    """`rcmw` 조각 하나. `run` 은 `rcm worker` 가 넘긴 워커이고 `supervise` 는 감싸기다. 그 밖
+    (`--version`, 사용법)은 아무것도 열지 않는다."""
+    words = argv[1:]
+    if words[:1] == ["supervise"]:
+        return _rcmw_supervise_verdict(words, cwd, prod, local_config, env)
+    if words[:1] != ["run"]:
+        return None
+    rest = words[1:]
+    cut = rest.index("--") if "--" in rest else len(rest)
+    opts, tail = rest[:cut], rest[cut + 1 :]
+    if tail:
+        # 꼬리는 그 워커를 넘긴 `rcm worker` 의 원래 인자다(`cli._main` 의 `follow_argv`)
+        inner = _segment_verdict(["rcm", *tail], cwd, prod, local_config, env)
+        if inner is not None:
+            return Verdict(
+                inner.decision,
+                "`rcmw run` is the worker `rcm worker` hands over, and the words after its `--` "
+                f"are that `rcm` command: {inner.reason}",
+            )
+    if not prod.known:
+        return None
+    fd = _rcmw_handoff_fd(opts)
+    source = _rcmw_handoff_source(opts, fd, cwd) if fd is not None else None
+    if source is None:
+        if tail:
+            return None  # 꼬리가 시험 설정이다 — 문서는 그 설정에서 나왔다
+        why = "no `--handoff-fd <n>`" if fd is None else "the shell fills it"
+        return _rcmw_unknown(fd, why, prod)
+    data = _handoff_data_dir(source, cwd)
+    if data is None:
+        return _rcmw_unknown(fd, f"{source} is not a handoff document with a `data_dir`", prod)
+    if inside(data, prod.data_dir):
+        return Verdict(
+            "deny",
+            f"`rcmw run` here would open the production worker data directory "
+            f"({prod.data_dir}): its handoff {source} names `data_dir` {data}, which "
+            "`rcm worker` refuses too. Give the test worker its own `data_dir` and start it "
+            f"with `rcm worker --config <its worker.toml>`. See {DOCS}.",
+        )
+    return None
+
+
+def _rcmw_supervise_verdict(
+    words: list[str], cwd: Path, prod: Production, local_config: bool, env: SegmentEnv
+) -> Verdict | None:
+    """`rcmw supervise --parent <pid> --grace <s> -- <명령>` 은 그 명령을 실행한다 — 안의 명령을
+    조각 하나로 판정한다. 안의 `env`·`VAR=` 도 그 명령의 환경이다."""
+    if "--" not in words:
+        return None
+    inner, vars_, unset, cleared = _strip_prefix(words[words.index("--") + 1 :])
+    if not inner:
+        return None
+    inner_env = SegmentEnv(
+        env.session, {**env.vars, **vars_}, env.unset | frozenset(unset), env.cleared or cleared
+    )
+    verdict = _segment_verdict(inner, cwd, prod, local_config, inner_env)
+    if verdict is None:
+        return None
+    return Verdict(
+        verdict.decision, f"`rcmw supervise` runs the command after its `--`: {verdict.reason}"
+    )
+
+
+def _rcmw_handoff_fd(opts: list[str]) -> str | None:
+    """`--handoff-fd <n>` · `--handoff-fd=<n>` 의 n(숫자일 때만)."""
+    for index, token in enumerate(opts):
+        if token == "--handoff-fd" and index + 1 < len(opts):
+            value = opts[index + 1]
+        elif token.startswith("--handoff-fd="):
+            value = token.split("=", 1)[1]
+        else:
+            continue
+        return value if value.isdigit() else None
+    return None
+
+
+def _rcmw_handoff_source(opts: list[str], fd: str, cwd: Path) -> Path | None:
+    """그 fd 를 채우는 리다이렉션의 파일(`3<파일` · `3< 파일`, fd 0 은 `<파일` 도). here-doc ·
+    here-string(`3<<`)과 파이프는 파일이 아니다 — None."""
+    pattern = re.compile(rf"^(?:{fd}|{'' if fd == '0' else '(?!)'})<(?![<>&])(.*)$")
+    for index, token in enumerate(opts):
+        match = pattern.match(token)
+        if match is None:
+            continue
+        target = match.group(1) or (opts[index + 1] if index + 1 < len(opts) else "")
+        return _as_path(target, cwd) if target else None
+    return None
+
+
+def _handoff_data_dir(source: Path, cwd: Path) -> Path | None:
+    """넘기기 문서(`worker_launch.handoff` 의 JSON)의 `data_dir`. 못 읽으면 None."""
+    try:
+        with source.open("rb") as handle:
+            raw = handle.read(HANDOFF_READ_LIMIT + 1)
+    except OSError:
+        return None
+    if len(raw) > HANDOFF_READ_LIMIT:
+        return None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None
+    value = doc.get("data_dir") if isinstance(doc, dict) else None
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value).expanduser()
+    return _norm(path if path.is_absolute() else cwd / path)
+
+
+def _rcmw_unknown(fd: str | None, why: str, prod: Production) -> Verdict:
+    where = f"fd {fd}" if fd is not None else "a file descriptor it does not name"
+    return Verdict(
+        "deny",
+        f"`rcmw run` here reads its worker configuration from {where}, and the hook cannot "
+        f"read it ({why}), so it cannot tell whether the worker opens the production data "
+        f"directory ({prod.data_dir}). Start it with `rcm worker --config <test worker.toml>`, "
+        f"which hands the configuration over, or give the handoff as a file (`3<handoff.json`). "
+        f"See {DOCS}.",
+    )
 
 
 def _missing_config_verdict(
