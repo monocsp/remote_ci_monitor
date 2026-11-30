@@ -1615,6 +1615,14 @@ warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin in /…/worker-binar
 ok    local rcmw    0.14.0 · aarch64-apple-darwin · /…/worker-binaries
 ```
 
+When the file is there but the server cannot open it, the row names the file and the reason, and
+the server log says the same once (and once more only after the file was served in between); the
+worker still gets the same `404 no_worker_binary`:
+
+```
+warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin: cannot read /…/worker-binaries/0.14.0/aarch64-apple-darwin/rcmw (Permission denied) — Rust workers will run the Python worker
+```
+
 The row is a warning, not a failure, so the exit code does not change, and there is no row when
 `worker_binaries_dir` is not set. Each tagged release builds `rcmw` on a macOS runner, runs the
 smoke test on that exact file and only then attaches it to the release with `SHA256SUMS`; when the

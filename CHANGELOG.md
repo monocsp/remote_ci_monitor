@@ -93,9 +93,11 @@ of a key bumps that number and is listed here.
   server — running the Python worker` and runs the Python worker; every other problem with the
   binary stops it with exit 2 and one line. On the server machine, `rcm check --config` shows a
   `local rcmw` row when the key is set: a warning when this version's `rcmw` is missing (the exit
-  code does not change), ok when it is there. Only macOS on Apple silicon gets an `rcmw`; other
-  machines keep the Python worker. Tagged releases now build `rcmw`, run a smoke test on that
-  exact file, and attach it with `SHA256SUMS`; a failed smoke test stops the whole release. See
+  code does not change), ok when it is there. When the file is there but the server cannot open
+  it, the row names the file and the reason, and the server log says so once. Only macOS on Apple
+  silicon gets an `rcmw`; other machines keep the Python worker. Tagged releases now build
+  `rcmw`, run a smoke test on that exact file, and attach it with `SHA256SUMS`; a failed smoke
+  test stops the whole release. See
   [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
   ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
 

@@ -1508,3 +1508,35 @@ def test_rw22_docs_say_how_the_cache_is_kept_and_what_counts_as_no_binary():
     assert "left behind once it is an hour old" in flat
     unreleased = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## [Unreleased]", 1)[1]
     assert "`404 no_worker_binary` when it has none (or cannot read it)" in _flat(unreleased)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file")
+def test_rw20_a_l1_docs_quote_the_unopenable_row_and_say_the_server_logs_it_once(tmp_path):
+    # triage-1 L1 — 못 여는 파일의 행을 문서가 찍히는 그대로 보이고, 서버 로그의 한 줄을 말한다
+    sec = _doc_section()
+    rows = re.findall(r"^warn\s+local rcmw\s+(.+)$", sec, re.M)
+    assert len(rows) == 2, rows
+    m = re.match(r"no rcmw (\d+\.\d+\.\d+) for ", rows[0])
+    assert m is not None, rows[0]
+    folder = tmp_path / "b"
+    cfg = ServerConfig()
+    cfg.server.worker_binaries_dir = str(folder)
+    stage(folder, fake_bytes())
+    binary = folder / __version__ / TARGET / "rcmw"
+    binary.chmod(0o000)
+    try:
+        _name, ok, warn = wb.local_rcmw_row(cfg)  # type: ignore[misc]
+    finally:
+        binary.chmod(0o755)
+    assert ok is None
+    want = warn.replace(str(folder), "/…/worker-binaries").replace(__version__, m.group(1))
+    assert rows[1].strip() == want
+    flat = _flat(sec)
+    assert (
+        "When the file is there but the server cannot open it, the row names the file and the "
+        "reason, and the server log says the same once" in flat
+    )
+    assert "the worker still gets the same `404 no_worker_binary`" in flat
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = _flat(changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0])
+    assert "the row names the file and the reason, and the server log says so once" in unreleased
