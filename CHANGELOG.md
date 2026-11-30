@@ -136,6 +136,14 @@ of a key bumps that number and is listed here.
   `docs/operating.md` states what the hook does not see (a
   renamed binary called from a script, or a command that hides both names), and has a new section
   on switching a worker to Rust, going back, what it refuses, signing and Local Network.
+  Without `rust_binary`, `rcm worker --check` shows the path and sha256 of the `rcmw` it fetched
+  from the server, and `rcm doctor --role worker`, which does not download it, says
+  `rust · the rcmw the server hands out (not checked here)` as a warning rather than a failure. A
+  `rust_binary` this user cannot reach is refused with `cannot be read` instead of a traceback, a
+  relative `rust_binary` is a config error (exit 2), and a sha256 or quarantine attribute that
+  cannot be read makes the `worker impl` row a warning rather than `ok`. Going back to the Python
+  worker now waits for running jobs first and says how to make launchd and systemd read an edited
+  service file.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
 ### Changed

@@ -1365,19 +1365,30 @@ The default stays `implementation = "python"`; nothing switches by itself.
    it with `cargo build --release --locked` in `rust/` at that release's tag, or take the one the
    server hands out (`worker_binaries_dir` in the server keys, see
    [Configuration](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
-3. In `worker.toml`, set `implementation = "rust"` and `rust_binary = "<absolute path to rcmw>"`.
+3. In `worker.toml`, set `implementation = "rust"` and `rust_binary = "<absolute path to rcmw>"`,
+   or leave `rust_binary` out to run the `rcmw` the server hands out. The path must be absolute
+   (`~/` is fine); a relative path is a config error (exit 2), because the shell that runs
+   `--check` and the service may start in different folders.
    `RCM_WORKER_IMPLEMENTATION` and `RCM_WORKER_RUST_BINARY` in the service environment win over
    the file. `PATH` is never searched.
 4. Run `rcm worker --check --config <worker.toml>`. Its `worker impl` row says
    `rust · <path> · v<version> · <target> · sha256 <hash>`; compare the hash with the release's
-   `SHA256SUMS`. When the binary cannot run, the `rust binary` row is a FAIL with the line
-   `rcm worker` would stop on (exit 2), and the `worker impl` row says how to fix it: a missing
-   file, `chmod +x`, a binary for another platform or another version. `rcm doctor --role worker`
-   shows the same `worker impl` row: `ok` with those facts, `warn` for a binary that runs but
-   carries the macOS quarantine attribute, and `fail` for a binary or a config `rcm worker`
-   refuses.
+   `SHA256SUMS`. Without `rust_binary` the check fetches the server's `rcmw` as the start does,
+   and `<path>` is the file in the cache. When the binary cannot run, the `rust binary` row is a
+   FAIL with the line `rcm worker` would stop on (exit 2), and the `worker impl` row says how to
+   fix it: a missing file, a path this user cannot reach (`cannot be read`), `chmod +x`, a binary
+   for another platform or another version. When the sha256 or the quarantine attribute cannot be
+   read, the row is a warning that says which. `rcm doctor --role worker` shows the same
+   `worker impl` row: `ok` with those facts, `warn` for a binary that runs but carries the macOS
+   quarantine attribute or a fact it could not read, and `fail` for a binary or a config
+   `rcm worker` refuses. doctor does not download the server's `rcmw`: without `rust_binary` its
+   row is a `warn` that says `rust · the rcmw the server hands out (not checked here)`, and
+   `rcm worker --check` is the way to see that binary.
 5. Restart the service: `launchctl kickstart -k gui/<uid>/<label>` or
-   `systemctl --user restart <unit>`.
+   `systemctl --user restart <unit>`. If you put the variables above into the service file, a
+   restart does not read the changed file: on launchd run `launchctl bootout gui/<uid>/<label>`
+   and `launchctl bootstrap gui/<uid> <file>`, on systemd `systemctl --user daemon-reload` and
+   then the restart.
 6. `rcm machines --machine <name>` now shows `impl     rust`, and `GET /api/machines` carries
    `"worker_impl": "rust"` for that machine to a request with a token. A Python worker shows `—`
    and has no key: it does not send one, and the server does not fill one in. The value lives in
@@ -1386,14 +1397,30 @@ The default stays `implementation = "python"`; nothing switches by itself.
 
 ### Going back to the Python worker
 
-Set `implementation = "python"` in `worker.toml` (or delete the line, and remove
-`RCM_WORKER_IMPLEMENTATION` from the service environment), then restart the service.
+1. Wait until the worker runs no job (`rcm top`), as when switching: restarting it reports its
+   running jobs as `lost` (`worker stopped`). When you go back because `rcmw` itself stopped
+   (its binary is gone or broken, so `rcm worker` exits 2 at each start), there is nothing to
+   drain: no worker is running, and the jobs it ran when it stopped were already reported `lost`.
+2. Set `implementation = "python"` in `worker.toml` (or delete the line), and remove
+   `RCM_WORKER_IMPLEMENTATION` from the service environment if you put it there.
+3. Then restart the service. `launchctl kickstart -k` and `systemctl --user restart` restart the
+   process but `kickstart -k` does not read the service file again, and systemd keeps the unit it
+   loaded, so after you edit the service file's environment use `launchctl bootout
+   gui/<uid>/<label>` then `launchctl bootstrap gui/<uid> <file>` on launchd, or
+   `systemctl --user daemon-reload` then `systemctl --user restart <unit>` on systemd.
+
 `rcm worker --check` shows `worker impl` as `python`, or as
 `python (RCM_WORKER_IMPLEMENTATION)` when that variable chose it. Both workers use the same
 `data_dir`: the reports a stopped worker left on disk are sent, and the orphan checks of the
-previous process run, whichever implementation starts next. The server needs no change. There is
-no automatic fallback: a Rust worker whose binary is missing or wrong stops with exit 2 rather
-than running Python.
+previous process run, whichever implementation starts next. The server needs no change.
+
+There is no automatic fallback for a broken binary: a Rust worker whose `rcmw` is missing or
+wrong, or whose download from the server fails, stops with exit 2 rather than running Python.
+The one way a Rust config runs Python is a worker without `rust_binary` whose server answers
+`404 no_worker_binary` (it has no `rcmw` of this version): the worker writes
+`rcm: no rcmw <version> for <target> on the server — running the Python worker` and runs the
+Python worker
+([the worker binary](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
 
 ### What the Rust worker refuses
 
