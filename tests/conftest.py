@@ -422,8 +422,40 @@ RUST_KNOB_TESTS = frozenset(
         "test_rl18_a_b_c_a_release_secret_never_reaches_the_server_log",
     }
 )
-#: Rust 워커가 아직 통과하지 못하는 기존 e2e — Rust 판에서 빠진다(한 줄에 노드 하나, `#` 뒤 까닭)
+#: Rust 워커가 아직 통과하지 못하는 기존 e2e — Rust 판에서 빠진다(한 줄에 노드 하나, `#` 뒤 까닭).
+#: PR6 부터 비어 있고 `tests/test_e2e_worker_impl_m5u.py` 가 빈 것을 잠근다
 RUST_PENDING_FILE = Path(__file__).resolve().parent / "rust_pending.txt"
+_E2E_FOLLOW = "tests/test_e2e_rust_follow_m5u.py::"
+#: python 판에서만 도는 기존 e2e → 그것을 대신하는 Rust 시험(RW26 (e) · §4.1 · §7.3). 설치본 wheel
+#: 따라가기를 쓰는 일곱(m5q 여섯 · RL12 (b))이라 선택기로는 Rust 가 못 돈다(F53). Rust 판에서 빠지고
+#: 요약에 「replaced N」 이 찍힌다. 키와 값이 실제 시험인지는 `rust_replaced_problems` 가 본다
+RUST_REPLACED = {
+    "tests/test_e2e_worker_m5q.py::test_worker_follows_on_start_in_the_same_process": (
+        _E2E_FOLLOW + "test_rw21_rust_follows_on_start_in_the_same_process"
+    ),
+    "tests/test_e2e_worker_m5q.py::test_worker_follows_a_409_in_the_same_process": (
+        _E2E_FOLLOW + "test_rw21_rl32_rust_follows_a_409_in_the_same_process"
+    ),
+    "tests/test_e2e_worker_m5q.py::"
+    "test_followed_child_restarts_through_the_installed_rcm_on_a_409": (
+        _E2E_FOLLOW + "test_rw21_rl32_followed_rust_restarts_through_the_installed_rcm_on_a_409"
+    ),
+    "tests/test_e2e_worker_m5q.py::test_broken_cache_is_not_entered_again": (
+        _E2E_FOLLOW + "test_rw21_rust_front_does_not_enter_a_broken_cache_again"
+    ),
+    "tests/test_e2e_worker_m5q.py::"
+    "test_drain_restarts_in_the_same_process_without_losing_the_job": (
+        _E2E_FOLLOW + "test_rw21_a_rust_drain_restarts_in_the_same_process_without_losing_the_job"
+    ),
+    "tests/test_e2e_worker_m5q.py::test_worker_follows_the_server_back_down": (
+        _E2E_FOLLOW + "test_rw21_d_rust_follows_the_server_back_down"
+    ),
+    "tests/test_e2e_worker_outbox_m5tb.py::"
+    "test_rl12_b_a_report_left_by_the_drain_exec_is_sent_before_the_new_image_registers": (
+        _E2E_FOLLOW
+        + "test_rl12_b_rw21_b_rust_drain_exec_report_is_sent_before_the_new_image_registers"
+    ),
+}
 
 
 def worker_impl(environ=os.environ) -> str:
@@ -448,6 +480,32 @@ def rust_pending(text: str | None = None) -> dict[str, str]:
             continue
         node, _, why = line.partition("#")
         out[node.strip()] = why.strip()
+    return out
+
+
+def _top_tests(path: Path) -> set[str]:
+    """파일 맨 위의 `def test_…` 이름들 — 수집하지 않고 소스를 읽는다."""
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return set()
+    return {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+
+def rust_replaced_problems(
+    replaced: dict[str, str] | None = None, root: Path | None = None
+) -> list[str]:
+    """`RUST_REPLACED` 의 키 · 값 가운데 실제 시험이 아닌 노드(정렬). 빈 목록이 맞는 상태다 —
+    이름이 틀리면 python 전용 시험이 Rust 판에서 조용히 빠진 채 대신하는 시험이 없다."""
+    replaced = RUST_REPLACED if replaced is None else replaced
+    root = Path(__file__).resolve().parents[1] if root is None else root
+    out = []
+    for node in sorted({*replaced, *replaced.values()}):
+        path, _, name = node.partition("::")
+        if not name or name not in _top_tests(root / path):
+            out.append(node)
     return out
 
 
@@ -540,13 +598,18 @@ def rust_knob_binary() -> Path:
 
 #: 이 세션이 고른 구현 — `pytest_sessionstart` 가 정한다
 _SELECTED = ["python"]
-_IMPL_COUNTS = {"passed": 0, "pending": 0}
+_IMPL_COUNTS = {"passed": 0, "pending": 0, "replaced": 0}
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionstart(session):
     _SELECTED[0] = worker_impl()
     if _SELECTED[0] == "rust":
+        problems = rust_replaced_problems()
+        if problems:
+            raise pytest.UsageError(
+                f"{WORKER_IMPL_ENV}=rust: RUST_REPLACED names tests that do not exist: {problems}"
+            )
         os.environ[PRODUCT_BINARY_ENV] = str(rust_worker_binary())
         os.environ[PRODUCT_IMPL_ENV] = "rust"
     else:  # 개발자 셸에 남은 값이 Python 판 워커를 몰래 Rust 로 바꾸지 않게
@@ -556,24 +619,31 @@ def pytest_sessionstart(session):
 
 @pytest.hookimpl(specname="pytest_collection_modifyitems")
 def pytest_collection_modifyitems_rust_pending(config, items):
-    """Rust 판에서 `rust_pending.txt` 의 시험을 뺀다(deselect — skip 이 아니다)."""
+    """Rust 판에서 `rust_pending.txt` 의 시험과 `RUST_REPLACED` 의 python 전용 시험을 뺀다
+    (deselect — skip 이 아니다). 둘의 수를 따로 센다."""
     if worker_impl() != "rust":
         return
     pending = rust_pending()
-    dropped = [i for i in items if i.nodeid.split("[", 1)[0] in pending]
-    if dropped:
-        config.hook.pytest_deselected(items=dropped)
-        items[:] = [i for i in items if i not in dropped]
+    base = [i.nodeid.split("[", 1)[0] for i in items]
+    dropped = [i for i, n in zip(items, base, strict=True) if n in pending]
+    replaced = [i for i, n in zip(items, base, strict=True) if n in RUST_REPLACED]
+    gone = dropped + replaced
+    if gone:
+        config.hook.pytest_deselected(items=gone)
+        items[:] = [i for i in items if i not in gone]
     _IMPL_COUNTS["pending"] = len(dropped)
+    _IMPL_COUNTS["replaced"] = len(replaced)
     if hasattr(config, "workerinput"):  # xdist 워커 — 컨트롤러는 모으지 않으므로 수를 실어 보낸다
         config.workeroutput["rust_pending"] = len(dropped)
+        config.workeroutput["rust_replaced"] = len(replaced)
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
     """xdist 컨트롤러 — 워커마다 같은 목록을 모았으니 빠진 수는 가장 큰 값이다."""
-    got = getattr(node, "workeroutput", {}).get("rust_pending", 0)
-    _IMPL_COUNTS["pending"] = max(_IMPL_COUNTS["pending"], got)
+    out = getattr(node, "workeroutput", {})
+    _IMPL_COUNTS["pending"] = max(_IMPL_COUNTS["pending"], out.get("rust_pending", 0))
+    _IMPL_COUNTS["replaced"] = max(_IMPL_COUNTS["replaced"], out.get("rust_replaced", 0))
 
 
 @pytest.fixture(autouse=True)
@@ -601,7 +671,7 @@ def pytest_terminal_summary_impl(terminalreporter, exitstatus, config):
         return
     terminalreporter.write_line(
         f"worker implementation rust: passed {_IMPL_COUNTS['passed']} · "
-        f"pending {_IMPL_COUNTS['pending']} · replaced 0"
+        f"pending {_IMPL_COUNTS['pending']} · replaced {_IMPL_COUNTS['replaced']}"
     )
 
 

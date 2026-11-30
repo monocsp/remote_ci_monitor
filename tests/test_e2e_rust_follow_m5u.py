@@ -1,0 +1,487 @@
+"""Rust 워커가 서버가 내준 `rcmw` 로 서버 버전을 따라간다.
+
+M5u PR6 · RW20 · RW21 · RL12 (b) · RL32.
+
+`tests/test_e2e_worker_m5q.py` 의 여섯과 `tests/test_e2e_worker_outbox_m5tb.py` 의 RL12 (b) 는
+설치본 wheel 따라가기를 쓰므로 Rust 선택기로 돌 수 없다(F53). 여기의 시험이 같은 시나리오를 Rust
+의 길로 대신한다(`tests/conftest.py` 의 `RUST_REPLACED`). 그 길은 이렇다. 드레인(또는 기동 등록의
+버전 409) 뒤 Rust 가 넘기기 문서의 `restart` 로 같은 PID 를 설치본 앞단으로 exec 한다. 앞단이 ①
+에서 새 버전 wheel 을 따라가고, 새 버전 앞단이 서버가 내준 새 `rcmw` 를 받아 다시 exec 한다.
+
+- 서버는 pytest 안의 진짜 `WorkerServer`(m5q 의 `Stack`)다. `[server] worker_binaries_dir` 에 버전
+  마다 `rcmw` 와 `SHA256SUMS` 를 둔다. 둘째 · 셋째 버전의 `rcmw` 는 `rust/` 를 대상 폴더 안에 떠서
+  `Cargo.toml` · `Cargo.lock` 의 `rcmw` 버전만 바꿔 릴리스 프로필로 빌드한다(`versioned_rcmw`).
+- 워커 env 에는 `RCM_WORKER_RUST_BINARY` 가 없다(§4.1 의 예외). env 가 따라가기 캐시를 이기므로
+  두면 둘째 버전 서버 앞에서 옛 바이너리로 종료 2 가 난다. 「진짜 Rust」 확인의 기대 파일은
+  서버가 내준 캐시 파일 `$XDG_CACHE_HOME/rcm/workers/<sha256 앞 16자>/rcmw` 이고 sha256 은 서버가
+  준 값이다.
+- 감독자 흉내 · 프리셋 · 대기 도우미는 m5q 의 것을 그대로 쓴다. 워커 로그에 `panicked at` 과
+  `Traceback` 이 없어야 한다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import rust_tool
+from follow_helpers import INSTALLED, NEW, NEW2, entries, make_bootloader
+from remote_ci_monitor import follow
+from remote_ci_monitor import worker_binaries as wb
+from remote_ci_monitor.core.model import QUEUED, SUCCEEDED
+from remote_ci_monitor.server import ApiError
+from test_e2e_worker import WORKER_BINARY_ENV, WORKER_IMPL_ENV, check_real_worker
+from test_e2e_worker_m5q import (
+    DRAINING,
+    FALLBACK,
+    Stack,
+    Supervisor,
+    add_presets,
+    assert_remove_line_once,
+    command_of,
+    job_log,
+    wait_for,
+)
+
+pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+
+TARGET = wb.SERVED_TARGETS[0]
+#: Rust 워커가 기동할 때 남기는 첫 줄의 머리(`rust/rcmw/src/worker.rs` — Python 과 같은 꼴)
+BANNER = "[rcm worker] rcm worker build-02 · pool linux"
+
+
+# ── 버전마다의 rcmw ─────────────────────────────────────────────────────────────────────
+
+
+def _patched(text: str, pattern: str, version: str) -> str:
+    out, n = re.subn(pattern, lambda m: m.group(1) + version + '"', text, count=1, flags=re.M)
+    assert n == 1, pattern
+    return out
+
+
+def versioned_rcmw(version: str) -> Path:
+    """`version` 을 `--version` 과 등록 `version` 으로 내는 릴리스 프로필 `rcmw`.
+
+    설치본 버전이면 `rust_tool.release_binary()` 그대로다. 다른 버전은 `rust/`(대상 폴더 빼고)를
+    `<target>/rcm-version-src-<v>/` 에 떠서 `rcmw/Cargo.toml` 과 `Cargo.lock` 의 `rcmw` 항목 버전만
+    바꾸고 `--locked` 로 빌드한다. 툴체인은 `rust/` 의 `rust-toolchain.toml` 이다(cargo 는 `rust/`
+    에서 돈다). 빌드는 대상 폴더의 잠금 아래이고, 그 잠금 안에서 이 프로세스 몫의 하드 링크를 떠
+    준다 — 다른 xdist 워커의 빌드가 파일을 다시 놓아도 이 경로는 그대로다."""
+    if version == INSTALLED:
+        return rust_tool.release_binary()
+    target = rust_tool.target_dir()
+    src = target / f"rcm-version-src-{version}"
+    out = target / f"rcm-version-{version}"
+    with rust_tool.build_lock():
+        shutil.copytree(
+            rust_tool.RUST_DIR, src, ignore=shutil.ignore_patterns("target"), dirs_exist_ok=True
+        )
+        toml = src / "rcmw" / "Cargo.toml"
+        toml.write_text(_patched(toml.read_text(), r'^(version = ")[^"]+"', version))
+        lock = src / "Cargo.lock"
+        lock.write_text(_patched(lock.read_text(), r'(name = "rcmw"\nversion = ")[^"]+"', version))
+        rust_tool._checked(
+            (
+                "build",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                str(src / "Cargo.toml"),
+                "--target-dir",
+                str(out),
+            )
+        )
+        built = out / "release" / "rcmw"
+        mine = target / "rcm-pytest-held-versions" / str(os.getpid()) / version
+        mine.mkdir(parents=True, exist_ok=True)
+        held = mine / "rcmw"
+        held.unlink(missing_ok=True)
+        try:
+            os.link(built, held)
+        except OSError:
+            shutil.copy2(built, held)
+    return held
+
+
+# ── 하네스 ──────────────────────────────────────────────────────────────────────────────
+
+
+class RustStack(Stack):
+    """m5q 의 `Stack` 에 `worker_binaries_dir` 와 Rust 구현 env 를 더한 것."""
+
+    def __init__(self, tmp: Path, boot: Any):
+        super().__init__(tmp, boot)
+        self.binaries = tmp / "binaries"
+        self.binaries.mkdir()
+        self.srv.cfg.server.worker_binaries_dir = str(self.binaries)
+        self.shas: dict[str, str] = {}
+
+    def serve(self, version: str) -> str:
+        """`version` 의 `rcmw` 를 서버 폴더에 둔다(운영자가 릴리스 자산을 놓듯이). sha256 을
+        돌려준다."""
+        data = versioned_rcmw(version).read_bytes()
+        d = self.binaries / version / TARGET
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "rcmw").write_bytes(data)
+        (d / "rcmw").chmod(0o755)
+        sha = hashlib.sha256(data).hexdigest()
+        (self.binaries / version / wb.SUMS_NAME).write_text(f"{sha}  {TARGET}/rcmw\n")
+        self.shas[version] = sha
+        return sha
+
+    def env(self) -> dict[str, str]:
+        env = super().env()
+        env[WORKER_IMPL_ENV] = "rust"
+        env.pop(WORKER_BINARY_ENV, None)  # 서버가 내준 캐시가 이겨야 한다(§4.1 의 예외)
+        return env
+
+    @property
+    def cache(self) -> Path:
+        return Path(os.path.realpath(self.tmp / "cache")) / "rcm" / wb.CACHE_DIR
+
+    def cached(self, version: str) -> Path:
+        return self.cache / self.shas[version][:16] / "rcmw"
+
+    @property
+    def binary_gets(self) -> int:
+        return sum(1 for p in self.paths if p.startswith(wb.ROUTE))
+
+    def assert_rust(self, pid: int, version: str) -> None:
+        """그 pid 가 서버가 내준 `version` 의 캐시 파일로 돈다 — 진짜 Rust(RW26 (c)). 그 파일의
+        sha256 은 서버가 준 값이다."""
+        want = self.cached(version)
+        assert hashlib.sha256(want.read_bytes()).hexdigest() == self.shas[version]
+        check_real_worker(pid, {WORKER_IMPL_ENV: "rust", WORKER_BINARY_ENV: str(want)})
+        cmd = command_of(pid)
+        assert "rcmw run --handoff-fd" in cmd and f"worker --server {self.url}" in cmd, cmd
+
+
+def clean_log(text: str) -> None:
+    assert "panicked at" not in text and "Traceback" not in text, text[-4000:]
+
+
+@pytest.fixture(scope="module")
+def bootloader(tmp_path_factory):
+    return make_bootloader(tmp_path_factory.mktemp("boot") / "venv")
+
+
+@pytest.fixture
+def stack(tmp_path, bootloader):
+    s = RustStack(tmp_path, bootloader)
+    yield s
+    s.close()
+
+
+# ── m5q 여섯의 Rust 판 ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.slow
+def test_rw21_rust_follows_on_start_in_the_same_process(stack, tmp_path):
+    # m5q `test_worker_follows_on_start_in_the_same_process` 의 Rust 판 — 서버가 처음부터 새
+    # 버전이다. 설치본 앞단이 ① 에서 새 wheel 을 따라가고, 새 앞단이 서버가 내준 새 rcmw 를 받아
+    # 같은 PID 로 exec 한다
+    stack.serve(NEW)
+    stack.bump(NEW)
+    log = tmp_path / "worker.log"
+    p = stack.spawn(log)
+    stack.wait_registered(NEW)
+    assert p.poll() is None, log.read_text()
+    stack.assert_rust(p.pid, NEW)
+    assert stack.registers == [NEW]
+    assert stack.client == 1 and stack.binary_gets == 1, stack.paths
+    text = log.read_text()
+    assert f"rcm: following server v{NEW} (installed v{INSTALLED})" in text
+    assert BANNER in text
+    clean_log(text)
+
+
+@pytest.mark.slow
+def test_rw21_rl32_rust_follows_a_409_in_the_same_process(stack, tmp_path):
+    # m5q `test_worker_follows_a_409_in_the_same_process` 의 Rust 판 — ① 은 같은 버전을 봤고
+    # Rust 의 기동 등록 직전에 서버가 올라갔다. Rust 가 `restart` 로 설치본을 exec 하고, 설치본이
+    # 따라간 새 앞단이 새 rcmw 를 받는다
+    stack.serve(INSTALLED)
+    stack.serve(NEW)
+    stack.before_register.append(lambda: stack.bump(NEW))
+    log = tmp_path / "worker.log"
+    p = stack.spawn(log)
+    stack.wait_registered(NEW)
+    assert p.poll() is None, log.read_text()
+    stack.assert_rust(p.pid, NEW)
+    assert stack.registers == [INSTALLED, NEW]
+    assert stack.client == 1 and stack.binary_gets == 2, stack.paths
+    text = log.read_text()
+    assert f"[rcm worker] register: server runs v{NEW} — following" in text
+    assert "install the same release" not in text
+    clean_log(text)
+
+
+@pytest.mark.slow
+def test_rw21_rl32_followed_rust_restarts_through_the_installed_rcm_on_a_409(stack, tmp_path):
+    # m5q `test_followed_child_restarts_through_the_installed_rcm_on_a_409` 의 Rust 판 — 따라간
+    # 새 앞단이 띄운 rcmw 의 등록 직전에 서버가 또 바뀐다. Rust 가 설치본으로 exec 하고, 설치본이 ①
+    # 부터 해서 셋째 버전의 앞단과 rcmw 가 된다. 감독자 없이 같은 프로세스다
+    stack.serve(NEW)
+    stack.serve(NEW2)
+    stack.bump(NEW)
+    stack.before_register.append(lambda: stack.bump(NEW2))
+    log = tmp_path / "worker.log"
+    p = stack.spawn(log)
+    stack.wait_registered(NEW2)
+    assert p.poll() is None, log.read_text()
+    stack.assert_rust(p.pid, NEW2)
+    assert stack.registers == [NEW, NEW2]
+    assert stack.client == 2, stack.paths
+    text = log.read_text()
+    assert f"[rcm worker] register: server runs v{NEW2} — following" in text
+    assert "install the same release" not in text
+    clean_log(text)
+
+
+@pytest.mark.slow
+def test_rw21_rust_front_does_not_enter_a_broken_cache_again(stack, tmp_path):
+    # m5q `test_broken_cache_is_not_entered_again` 의 Rust 판 — 표지는 있고 코드가 깨진 폴더.
+    # 첫 실행은 BOOT 가 `.bad` 를 남기고 설치본으로 돌아간다. 설치본 앞단은 서버가 내주는 rcmw 가
+    # 다른 버전이라 받지 않고 Python 의 409 와 같은 문장으로 종료 2. 다음 실행은 그 폴더로 들어가지
+    # 않고 이유를 말한다. wheel 도 rcmw 도 다시 받지 않고 트레이스백 · 패닉이 없다
+    stack.serve(NEW)
+    stack.bump(NEW)
+    root = Path(os.path.realpath(tmp_path / "cache")) / "rcm"
+    health = stack.srv.app.health()[1]
+    key = follow.normalize_server(stack.url)
+    entry = follow.fetch(key, None, follow.parse_health(key, health, now=time.time()), root=root)
+    (entry.path / "remote_ci_monitor" / "cli.py").unlink()
+    fetched_before = stack.client
+    first = stack.run()
+    assert first.returncode == 2, first.stdout + first.stderr
+    assert FALLBACK in first.stderr
+    assert "· not following: the cached client did not load" in first.stderr
+    assert (entry.path / ".bad").exists()
+    remove = f"rcm: remove {entry.path} to fetch it again"
+    assert_remove_line_once(first.stderr, remove)
+    second = stack.run()
+    assert second.returncode == 2, second.stdout + second.stderr
+    assert FALLBACK not in second.stderr
+    assert f"· not following: the cached client v{NEW} did not load before" in second.stderr
+    assert_remove_line_once(second.stderr, remove)
+    assert "— following" not in second.stderr
+    for r in (first, second):
+        assert "Traceback" not in r.stderr and "panicked at" not in r.stderr
+        assert f"worker version {INSTALLED}, server {NEW} — install the same release" in r.stderr
+    assert stack.client == fetched_before
+    assert len(entries(stack.clients)) == 1
+    # 다른 버전의 rcmw 는 머리만 보고 받지 않는다 — 캐시에 바이너리가 없다
+    assert not any(p.is_file() for p in stack.cache.rglob("*")) if stack.cache.is_dir() else True
+
+
+@pytest.mark.slow
+def test_rw21_a_rust_drain_restarts_in_the_same_process_without_losing_the_job(stack, tmp_path):
+    # m5q `test_drain_restarts_in_the_same_process_without_losing_the_job` 의 Rust 판 — 서버가
+    # 올라가면 Rust 가 도는 잡을 끝까지 보고한 뒤 같은 PID 로 설치본을 exec 하고, 설치본이 따라간
+    # 새 앞단이 새 rcmw 를 받아 새 버전으로 등록한다. 감독자가 띄운 횟수는 1. 드레인 뒤에 넣은 잡은
+    # 다시 뜬 Rust 가 집고, 그 잡의 환경에 따라가기 변수와 재실행 시각이 없다. 300초 창 안의 다음
+    # 버전 변경은 드레인하지 않는다(RW21 (c))
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    add_presets(stack, marks)
+    stack.serve(INSTALLED)
+    stack.serve(NEW)
+    log = tmp_path / "worker.log"
+    sup = Supervisor(stack, log)
+    try:
+        stack.wait_registered(INSTALLED)
+        p = sup.spawned[0]
+        stack.assert_rust(p.pid, INSTALLED)
+        jid = stack.srv.queued_job(preset="hold")
+        wait_for(lambda: (marks / f"started.{jid}").exists(), "hold started", log)
+        stack.bump(NEW)
+        wait_for(lambda: DRAINING in log.read_text(), "draining", log)
+        nxt = stack.srv.queued_job(preset="envdump")
+        # 드레인 중에는 새 잡을 집지 않는다 — heartbeat 두 번(1초 주기) 뒤에도 큐에 있다
+        beats = sum(1 for x in stack.paths if x == "/worker/heartbeat")
+        wait_for(
+            lambda: sum(1 for x in stack.paths if x == "/worker/heartbeat") >= beats + 2,
+            "two heartbeats while draining",
+            log,
+        )
+        assert stack.srv.store.get_job(nxt).state == QUEUED
+        (marks / f"go.{jid}").touch()
+        stack.wait_registered(NEW)
+        wait_for(lambda: stack.srv.store.get_job(nxt).state == SUCCEEDED, "next job", log)
+        job = stack.srv.store.get_job(jid)
+        assert job.state == SUCCEEDED, (job.state, job.summary)
+        assert stack.registers == [INSTALLED, NEW]
+        assert len(sup.spawned) == 1 and p.poll() is None, log.read_text()
+        stack.assert_rust(p.pid, NEW)
+        text = log.read_text()
+        order = [
+            f"[rcm worker] server runs v{NEW} — {DRAINING}",
+            f"[rcm worker] drained — restarting through the installed rcm for v{NEW}",
+            f"rcm: following server v{NEW} (installed v{INSTALLED})",
+        ]
+        at = [text.index(line) for line in order]
+        assert at == sorted(at), text
+        assert text.count(BANNER) == 2, text
+        env = job_log(stack, nxt)
+        assert "RCM_JOB_ID=" in env
+        assert "RCM_WORKER_RESTARTED_AT" not in env and "RCM_FOLLOWED" not in env
+        stack.bump(NEW2)
+        wait_for(
+            lambda: f"server runs v{NEW2} — not draining: restarted" in log.read_text(),
+            "suppressed inside the window",
+            log,
+        )
+        assert log.read_text().count(DRAINING) == 1
+        clean_log(log.read_text())
+    finally:
+        sup.close()
+
+
+@pytest.mark.slow
+def test_rw21_d_rust_follows_the_server_back_down(stack, tmp_path):
+    # m5q `test_worker_follows_the_server_back_down` 의 Rust 판 — 새 버전으로 도는 Rust 는 서버와
+    # 같으면 드레인하지 않는다. 서버가 설치본 버전으로 내려가면 드레인하고, 다시 실행한 설치본
+    # 앞단이 ① 에서 서버와 같음을 보고 설치본 버전의 rcmw 를 받아 그 버전으로 등록한다
+    stack.serve(INSTALLED)
+    stack.serve(NEW)
+    stack.bump(NEW)
+    log = tmp_path / "worker.log"
+    p = stack.spawn(log)
+    stack.wait_registered(NEW)
+    stack.assert_rust(p.pid, NEW)
+    beats = sum(1 for x in stack.paths if x == "/worker/heartbeat")
+    wait_for(
+        lambda: sum(1 for x in stack.paths if x == "/worker/heartbeat") >= beats + 2,
+        "two heartbeats on the same version",
+        log,
+    )
+    assert DRAINING not in log.read_text()
+    stack.bump(INSTALLED)
+    stack.wait_registered(INSTALLED)
+    assert p.poll() is None, log.read_text()
+    stack.assert_rust(p.pid, INSTALLED)
+    assert stack.registers == [NEW, INSTALLED]
+    assert stack.client == 1, stack.paths
+    text = log.read_text()
+    assert f"[rcm worker] server runs v{INSTALLED} — {DRAINING}" in text
+    clean_log(text)
+
+
+# ── RL12 (b) 의 Rust 판 ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.slow
+def test_rl12_b_rw21_b_rust_drain_exec_report_is_sent_before_the_new_image_registers(
+    stack, tmp_path
+):
+    """`test_e2e_worker_outbox_m5tb.py` RL12 (b) 의 Rust 판 — 드레인 중 끝난 잡의 finish 가 서버
+    오류로 60초 안에 못 가면 Rust 는 큐를 디스크에 둔 채 같은 PID 로 설치본을 exec 한다. 새 앞단이
+    받은 새 rcmw 가 등록 전에 옛 세션의 큐를 보내고, 잡은 진짜 결과로 닫힌다."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    add_presets(stack, marks)
+    stack.serve(INSTALLED)
+    stack.serve(NEW)
+    app = stack.srv.app
+    finish, register = app.worker_finish, app.worker_register
+    failing = {"on": False}
+    events: list[tuple[str, float, Any]] = []
+
+    def worker_finish(token: str, job_id: int, body: Any) -> Any:
+        if failing["on"]:
+            events.append(("finish", time.monotonic(), 503))
+            raise ApiError(503, "busy")
+        out = finish(token, job_id, body)
+        events.append(("finish", time.monotonic(), 200))
+        return out
+
+    def worker_register(token: str, body: Any) -> Any:
+        events.append(("register", time.monotonic(), body.get("version")))
+        return register(token, body)
+
+    app.worker_finish = worker_finish  # type: ignore[method-assign]
+    app.worker_register = worker_register  # type: ignore[method-assign]
+    log = tmp_path / "worker.log"
+    sup = Supervisor(stack, log)
+    try:
+        stack.wait_registered(INSTALLED)
+        p = sup.spawned[0]
+        stack.assert_rust(p.pid, INSTALLED)
+        jid = stack.srv.queued_job(preset="hold")
+        wait_for(lambda: (marks / f"started.{jid}").exists(), "hold started", log)
+        failing["on"] = True
+        stack.bump(NEW)
+        wait_for(lambda: DRAINING in log.read_text(), "draining", log)
+        (marks / f"go.{jid}").touch()
+        anyway = f"job #{jid} still not reported — restarting anyway"
+        wait_for(lambda: anyway in log.read_text(), "the drain limit", log, timeout=120)
+        failing["on"] = False
+        stack.wait_registered(NEW, timeout=60)
+        job = stack.srv.store.get_job(jid)
+        assert job.state == SUCCEEDED and job.exit_code == 0, (job.state, job.summary, events)
+        ok = [at for kind, at, st in events if kind == "finish" and st == 200]
+        new_reg = [at for kind, at, v in events if kind == "register" and v == NEW]
+        assert len(ok) == 1 and new_reg and ok[0] < new_reg[0], events
+        assert any(st == 503 for kind, _, st in events if kind == "finish"), events
+        assert len(sup.spawned) == 1 and p.poll() is None, log.read_text()
+        stack.assert_rust(p.pid, NEW)
+        beats = sum(1 for x in stack.paths if x == "/worker/heartbeat")
+        wait_for(
+            lambda: sum(1 for x in stack.paths if x == "/worker/heartbeat") >= beats + 2,
+            "the new session's heartbeats",
+            log,
+        )
+        assert stack.srv.store.get_job(jid).state == SUCCEEDED
+        clean_log(log.read_text())
+    finally:
+        sup.close()
+
+
+# ── Q4 (a): 서버에 그 버전의 rcmw 가 없으면 Python 워커로 (RW20 (a)) ─────────────────
+
+
+@pytest.mark.slow
+def test_rw20_a_rust_drains_then_runs_the_python_worker_when_the_server_has_no_rcmw(
+    stack, tmp_path
+):
+    # 결정 365 — 서버를 올렸는데 그 버전의 rcmw 가 없다. 도는 잡은 드레인으로 끝까지 보고되고(lost
+    # 0), 같은 PID 가 설치본 → 새 앞단으로 이어진 뒤 서버의 404 `no_worker_binary` 를 듣고 한 줄을
+    # 남기고 Python 워커로 같은 서버 버전에 등록한다. 감독자가 띄운 횟수는 1, 등록 고리가 없다
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    add_presets(stack, marks)
+    stack.serve(INSTALLED)
+    log = tmp_path / "worker.log"
+    sup = Supervisor(stack, log)
+    try:
+        stack.wait_registered(INSTALLED)
+        p = sup.spawned[0]
+        stack.assert_rust(p.pid, INSTALLED)
+        jid = stack.srv.queued_job(preset="hold")
+        wait_for(lambda: (marks / f"started.{jid}").exists(), "hold started", log)
+        stack.bump(NEW)
+        wait_for(lambda: DRAINING in log.read_text(), "draining", log)
+        (marks / f"go.{jid}").touch()
+        stack.wait_registered(NEW)
+        line = f"rcm: no rcmw {NEW} for {TARGET} on the server — running the Python worker"
+        wait_for(lambda: line in log.read_text(), "the Python line", log)
+        job = stack.srv.store.get_job(jid)
+        assert job.state == SUCCEEDED, (job.state, job.summary)
+        nxt = stack.srv.queued_job(preset="envdump")
+        wait_for(lambda: stack.srv.store.get_job(nxt).state == SUCCEEDED, "next job", log)
+        assert stack.registers == [INSTALLED, NEW]
+        assert len(sup.spawned) == 1 and p.poll() is None, log.read_text()
+        # 같은 PID 가 이제 파이썬이다 — 따라간 새 앞단(BOOT) 그대로
+        assert " -P -c " in command_of(p.pid)
+        text = log.read_text()
+        assert text.count(line) == 1, text
+        clean_log(text)
+    finally:
+        sup.close()
