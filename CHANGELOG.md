@@ -7,6 +7,14 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Fixed
+- **A release publishes its `rcmw` assets again when the build runner cannot read GPU use.** The
+  release smoke test compared the Rust worker's heartbeat with the committed wire golden, which
+  holds a GPU utilization number; a virtual Mac runner reports none (`util_pct` is `null`, as the
+  Python worker sends there too), so v0.14.0's `rcmw-smoke` job failed and the GitHub release and
+  wheel were not published. The golden now takes `null` for the GPU utilization and used memory;
+  any other type there is still a difference.
+
 ## [0.14.0] - 2026-12-01
 
 The remote worker can now run as a Rust binary, `rcmw` (experimental and opt-in, macOS on Apple
