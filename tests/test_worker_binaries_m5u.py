@@ -30,6 +30,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1223,13 +1224,15 @@ def test_rw22_c_a_cached_binary_that_changed_on_disk_is_fetched_again(
     assert leftovers() == []
 
 
-class Together(Canned):
-    """연결마다 스레드 하나 — 두 요청이 다 온 뒤에야 둘 다에 답한다(동시 받기)."""
+class Staged(Canned):
+    """연결마다 스레드 하나. 머리는 바로 보내고 본문은 시험이 그 연결의 `go` 를 켤 때 보낸다 —
+    두 받기가 겹치는 순서를 시험이 정한다(동시 받기)."""
 
-    def __init__(self, answer: bytes, n: int = 2) -> None:
-        self.barrier = threading.Barrier(n, timeout=20)
+    def __init__(self, head: bytes, body: bytes, n: int = 2) -> None:
+        self.head, self.body = head, body
+        self.go = [threading.Event() for _ in range(n)]
         self.handlers: list[threading.Thread] = []
-        super().__init__(answer)
+        super().__init__(b"")
 
     def _serve(self) -> None:
         while not self._stop.is_set():
@@ -1237,13 +1240,14 @@ class Together(Canned):
                 conn, _ = self.sock.accept()
             except OSError:
                 continue
-            t = threading.Thread(target=self._one, args=(conn,), daemon=True)
+            go = self.go[len(self.handlers)]
+            t = threading.Thread(target=self._one, args=(conn, go), daemon=True)
             t.start()
             self.handlers.append(t)
 
-    def _one(self, conn: socket.socket) -> None:
+    def _one(self, conn: socket.socket, go: threading.Event) -> None:
         with conn:
-            conn.settimeout(20)
+            conn.settimeout(30)
             head = b""
             try:
                 while b"\r\n\r\n" not in head:
@@ -1252,28 +1256,41 @@ class Together(Canned):
                         return
                     head += piece
                 self.requests.append(head.split(b"\r\n", 1)[0])
-                self.barrier.wait()
-                conn.sendall(self.answer)
-            except (OSError, threading.BrokenBarrierError):
+                conn.sendall(self.head)
+                if go.wait(30):
+                    conn.sendall(self.body)
+            except OSError:
                 pass
 
     def close(self) -> None:
+        for go in self.go:
+            go.set()
         super().close()
         for t in self.handlers:
             t.join(5)
 
 
+def _wait_until(cond, what: str, limit: float = 30.0) -> None:
+    """조건 대기 — 다른 스레드의 진행을 보고 나서 단언한다(시간을 단언하지 않는다)."""
+    end = time.monotonic() + limit
+    while not cond():
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
 def test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file(
     monkeypatch, tmp_path
 ):
-    # P6-1 G4 — 한 머신의 두 앞단이 같은 캐시에 동시에 받는다. 각자 자기 임시 파일에 받고
-    # `os.replace` 로 옮기므로 둘 다 같은 파일을 얻고, 진 쪽도 임시 파일을 남기지 않는다. 가짜
-    # 서버는 두 요청이 다 온 뒤에 둘 다에 답한다 — 두 받기가 실제로 겹친다
+    # P6-1 G4 — 한 머신의 두 앞단이 같은 캐시에 동시에 받는다. 가짜 서버는 두 요청에 머리만 먼저
+    # 보내고, 두 앞단이 각자 임시 파일을 만든 것을 본 뒤에 한쪽 본문을, 그쪽이 끝난 뒤에 다른 쪽
+    # 본문을 보낸다. 진 쪽(나중에 옮기는 쪽)도 같은 파일을 얻고 임시 파일을 남기지 않는다
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     data = fake_bytes()
     sha = hashlib.sha256(data).hexdigest()
-    srv = Together(canned_binary(data, length=len(data), sha=sha))
+    whole = canned_binary(data, length=len(data), sha=sha)
+    srv = Staged(whole[: -len(data)], data)
     got: dict[int, object] = {}
+    leaf = cache_workers() / sha[:16]
 
     def one(i: int) -> None:
         try:
@@ -1285,15 +1302,21 @@ def test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file(
     try:
         for t in threads:
             t.start()
+        _wait_until(lambda: len(list(leaf.glob(".tmp-*"))) == 2, "two temp files")
+        temps = sorted(p.name for p in leaf.glob(".tmp-*"))
+        srv.go[0].set()
+        _wait_until(lambda: len(got) == 1, "the first fetch")
+        assert (leaf / "rcmw").read_bytes() == data
+        srv.go[1].set()
         for t in threads:
-            t.join(60)
+            t.join(30)
     finally:
         srv.close()
-    assert len(srv.requests) == 2, srv.requests  # 둘 다 실제로 받았다
-    want = cache_workers() / sha[:16] / "rcmw"
+    assert len(set(temps)) == 2, temps  # 각자 자기 임시 파일
+    want = leaf / "rcmw"
     assert got == {0: want, 1: want}, got
     assert want.read_bytes() == data and os.access(want, os.X_OK)
-    assert sorted(p.name for p in want.parent.iterdir()) == ["rcmw"]
+    assert sorted(p.name for p in leaf.iterdir()) == ["rcmw"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file")
