@@ -80,6 +80,26 @@ of a key bumps that number and is listed here.
   as from a Python worker; an upload that fails is retried, and a bundle that is gone from the
   worker's disk is reported as `failed` (`upload_failed`), never as `ready`.
   ([#314](https://github.com/monocsp/remote_ci_monitor/pull/314))
+- **The server hands out the Rust worker binary, and Rust workers follow it.** A new
+  `[server] worker_binaries_dir` holds `<version>/aarch64-apple-darwin/rcmw` and
+  `<version>/SHA256SUMS`, the release assets as they are published; the server serves its own
+  version's `rcmw` at `GET /worker/binary/<target>` to worker tokens, and answers
+  `404 no_worker_binary` when it has none (or cannot read it). A Rust worker without
+  `rust_binary` fetches it into `$XDG_CACHE_HOME/rcm/workers/<sha256 prefix>/rcmw` (a `0700`
+  folder of its own, which keeps the three binaries used last), checks the size and the sha256,
+  never follows a redirect, and runs it; after a server upgrade it drains,
+  follows the server's new client and fetches the new `rcmw` in the same process. When the
+  server has no `rcmw` for its version, the worker says `no rcmw <version> for <target> on the
+  server — running the Python worker` and runs the Python worker; every other problem with the
+  binary stops it with exit 2 and one line. On the server machine, `rcm check --config` shows a
+  `local rcmw` row when the key is set: a warning when this version's `rcmw` is missing (the exit
+  code does not change), ok when it is there. When the file is there but the server cannot open
+  it, the row names the file and the reason, and the server log says so once. Only macOS on Apple
+  silicon gets an `rcmw`; other machines keep the Python worker. Tagged releases now build
+  `rcmw`, run a smoke test on that exact file, and attach it with `SHA256SUMS`; a failed smoke
+  test stops the whole release. See
+  [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
+  ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
 - **`rcm worker --check`, `rcm doctor` and `rcm machines` say which worker implementation runs.**
   `rcm worker --check` and `rcm doctor --role worker` have a `worker impl` row: `python`, or
   `rust` with the `rcmw` binary's path, version, target and sha256, and

@@ -3,10 +3,10 @@
 선택기는 `tests/conftest.py` 다. `RCM_TEST_WORKER_IMPL=rust` 면 conftest 가 세션 시작에
 `RCM_WORKER_IMPLEMENTATION=rust` 와 `RCM_WORKER_RUST_BINARY=<릴리스 프로필 빌드>` 를 `os.environ` 에
 넣고(`clean_env` 가 복사해 `rcm worker` 가 `rcmw` 를 exec 한다 — 형태 A, §4.4),
-`rust_pending.txt` 의 시험을 빼고(deselect), `RUST_KNOB_TESTS` 의 시험만 `test-knobs` 빌드로 바꿔
-끼고, 요약에
-「worker implementation rust: passed N · pending M · replaced 0」 을 찍는다. 바이너리가 없거나 돌 수
-없으면 skip 이 아니라 세션 오류다.
+`rust_pending.txt`(PR6 부터 빈 파일)와 `RUST_REPLACED`(python 전용 일곱 — 대신하는 Rust 시험은
+`tests/test_e2e_rust_follow_m5u.py`)의 시험을 빼고(deselect), `RUST_KNOB_TESTS` 의 시험만
+`test-knobs` 빌드로 바꿔 끼고, 요약에 「worker implementation rust: passed N · pending M · replaced
+R」 을 찍는다. 바이너리가 없거나 돌 수 없으면 skip 이 아니라 세션 오류다.
 
 rcm-ci 의 전체 pytest 는 python 판이다. 이 파일의 `slow` 시험이 워커 e2e 를 시험 노드마다 자식
 pytest(`RCM_TEST_WORKER_IMPL=rust`) 하나로 다시 돌린다 — 노드마다 따로 두어 xdist 가 그 시간을 여러
@@ -94,9 +94,9 @@ def _all_nodes() -> list[str]:
 
 
 def _matrix_nodes() -> list[str]:
-    """Rust 판으로 도는 노드 — `rust_pending.txt` 를 뺀 나머지 전부."""
+    """Rust 판으로 도는 노드 — `rust_pending.txt` 와 `RUST_REPLACED` 를 뺀 나머지 전부."""
     pending = conftest.rust_pending()
-    return [n for n in _all_nodes() if n not in pending]
+    return [n for n in _all_nodes() if n not in pending and n not in conftest.RUST_REPLACED]
 
 
 #: 아래 골든 대조 시험(RW10)의 노드 — 시나리오마다 하나. `rust_pending.txt` 가 시나리오 하나를 뺄 수
@@ -119,7 +119,6 @@ def test_rw26_the_pending_list_names_real_e2e_tests_with_a_reason():
     """RW26 — `rust_pending.txt` 의 노드는 다섯 파일의 실제 시험이고 까닭이 있다. 이름이 틀리면
     그 시험이 Rust 판에서 조용히 빠진 채 남는다."""
     pending = conftest.rust_pending()
-    assert pending, "the list is empty — PR6 locks that, not PR4"
     real = set(_all_nodes()) | set(_golden_nodes())
     assert sorted(set(pending) - real) == []
     assert [n for n, why in pending.items() if not why] == []
@@ -140,6 +139,71 @@ def test_rw26_a_pending_reason_is_one_of_the_pr5_pr6_tags():
     글이면 빨갛다."""
     pending = conftest.rust_pending()
     assert {n: why for n, why in pending.items() if why not in PENDING_TAGS} == {}
+
+
+def test_rw26_pr6_the_pending_list_is_empty():
+    """RW26 (PR6) — `rust_pending.txt` 는 비어 있다. 기존 워커 e2e 는 모두 Rust 판으로 돌거나
+    (매트릭스) `RUST_REPLACED` 의 Rust 시험이 대신한다. 새 줄이 생기면 빨갛다 — 「나중에」 로 빼 둘
+    자리가 없다."""
+    assert conftest.rust_pending() == {}
+    covered = set(_matrix_nodes()) | set(conftest.RUST_REPLACED)
+    assert sorted(set(_all_nodes()) - covered) == []
+
+
+#: python 판에서만 도는 일곱 — m5q 여섯과 RL12 (b)(F53)
+PYTHON_ONLY = (
+    *(f"tests/test_e2e_worker_m5q.py::{n}" for n in _test_names("tests/test_e2e_worker_m5q.py")),
+    "tests/test_e2e_worker_outbox_m5tb.py::"
+    "test_rl12_b_a_report_left_by_the_drain_exec_is_sent_before_the_new_image_registers",
+)
+
+
+def test_rw26_e_the_replaced_tests_are_real_and_each_has_a_rust_twin():
+    """RW26 (e) — `RUST_REPLACED` 는 설치본 따라가기를 쓰는 일곱을 빠짐없이 키로 갖고, 값은
+    `tests/test_e2e_rust_follow_m5u.py` 의 실제 시험이며 서로 다르다. 이름이 틀리면 python 전용
+    시험이 Rust 판에서 빠진 채 아무것도 대신하지 않는다."""
+    assert sorted(conftest.RUST_REPLACED) == sorted(PYTHON_ONLY)
+    assert conftest.rust_replaced_problems() == []
+    values = list(conftest.RUST_REPLACED.values())
+    assert len(set(values)) == len(values)
+    assert all(v.startswith("tests/test_e2e_rust_follow_m5u.py::") for v in values)
+    assert conftest.RUST_KNOB_TESTS.isdisjoint(conftest.RUST_REPLACED)
+    # 틀린 이름은 문제로 나온다(잠금이 공허하지 않다)
+    wrong = {PYTHON_ONLY[0]: "tests/test_e2e_rust_follow_m5u.py::test_no_such_test"}
+    assert conftest.rust_replaced_problems(wrong) == [
+        "tests/test_e2e_rust_follow_m5u.py::test_no_such_test"
+    ]
+
+
+def test_rw26_e_a_twin_that_is_skipped_or_xfailed_does_not_replace_anything(tmp_path):
+    """RW26 (e) — 대신하는 Rust 시험이 skip · xfail 이면 이름은 맞아도 아무것도 대신하지 않는다.
+    함수의 표식(`skip` · `skipif` · `xfail`), 본문 맨 위의 `pytest.skip` · `pytest.xfail` 부르기,
+    모듈 `pytestmark` 의 `skip` · `xfail` 은 문제로 나온다. 모듈의 `skipif`(cargo 가 없는 머신 —
+    `RCM_REQUIRE_RUST=1` 이면 세션 오류)는 받는다."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    head = "import pytest\n\n"
+    (tests / "ok.py").write_text(
+        head + "pytestmark = pytest.mark.skipif(False, reason='no cargo')\n\n"
+        "def test_old():\n    pass\n\n\ndef test_twin():\n    assert True\n"
+    )
+    bodies = {
+        "skip": "@pytest.mark.skip(reason='later')\ndef test_twin():\n    pass\n",
+        "skipif": "@pytest.mark.skipif(True, reason='x')\ndef test_twin():\n    pass\n",
+        "xfail": "@pytest.mark.xfail\ndef test_twin():\n    pass\n",
+        "call_skip": "def test_twin():\n    pytest.skip('later')\n",
+        "call_xfail": "def test_twin():\n    pytest.xfail('later')\n",
+        "module_xfail": "pytestmark = [pytest.mark.xfail]\n\ndef test_twin():\n    pass\n",
+        "module_skip": "pytestmark = pytest.mark.skip\n\ndef test_twin():\n    pass\n",
+    }
+    for name, body in bodies.items():
+        (tests / f"{name}.py").write_text(head + body)
+    old = "tests/ok.py::test_old"
+    assert conftest.rust_replaced_problems({old: "tests/ok.py::test_twin"}, tmp_path) == []
+    for name in bodies:
+        twin = f"tests/{name}.py::test_twin"
+        got = conftest.rust_replaced_problems({old: twin}, tmp_path)
+        assert got == [f"{twin} (skipped or xfailed)"], (name, got)
 
 
 def test_rw26_the_pending_parser_skips_comments_and_keeps_the_reason():
@@ -320,16 +384,17 @@ def test_rw26_a_the_worker_e2e_passes_with_the_rust_worker(request, node):
 
 
 @pytest.mark.slow
-def test_rw26_a_the_selector_deselects_the_pending_tests(request):
-    """RW26 (a) — 선택기는 `rust_pending.txt` 의 시험을 skip 이 아니라 deselect 로 빼고 요약에
-    그 수를 적는다. m5q 의 여섯은 모두 PR6 몫이라 아무 워커도 띄우지 않고 끝난다(종료 5 ·
-    0 passed)."""
+def test_rw26_a_e_the_selector_deselects_the_replaced_tests(request):
+    """RW26 (a) · (e) — 선택기는 `RUST_REPLACED` 의 시험을 skip 이 아니라 deselect 로 빼고 요약에
+    「replaced N」 을 적는다. m5q 의 여섯은 모두 대신하는 Rust 시험이 있어 아무 워커도 띄우지 않고
+    끝난다(종료 5 · 0 passed · pending 0)."""
     binary = rust_tool.release_binary(request)
     path = "tests/test_e2e_worker_m5q.py"
-    pending = [n for n in conftest.rust_pending() if n.startswith(f"{path}::")]
+    replaced = [n for n in conftest.RUST_REPLACED if n.startswith(f"{path}::")]
+    assert len(replaced) == 6
     code, output = _run_child([path], binary)
-    assert code == 5 and _summary(output) == (0, len(pending), 0), output[-4000:]
-    assert f"{len(pending)} deselected" in output and "skipped" not in output, output[-4000:]
+    assert code == 5 and _summary(output) == (0, 0, len(replaced)), output[-4000:]
+    assert f"{len(replaced)} deselected" in output and "skipped" not in output, output[-4000:]
 
 
 #: 자식 pytest 가 돌릴 시험 — `SessionProc` 하나를 띄우고 거두지 않은 채 끝난다(teardown 없이
