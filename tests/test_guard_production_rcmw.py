@@ -346,3 +346,295 @@ def test_rw24_the_setup_worker_service_path_does_not_start_with_a_venv():
     assert parts[0] == "/opt/homebrew/bin", parts
     assert all("venv" not in p and p != str(Path(sys.executable).parent) for p in parts), parts
     assert "/usr/sbin" in parts  # macOS 의 sysctl · ioreg
+
+
+# ── P3 2라운드: 가드가 확실히 읽지 못하는 rcmw 글은 막는다(fail-closed) ─────────
+#
+# 1 · 2라운드 HIGH 는 모두 같은 종류였다 — 가드의 셸 해석이 bash 와 어긋나는 철자(유니코드 숫자,
+# 줄 잇기, `$'…'`, 한 개짜리 `&`, `$(…)`)가 있으면 그 틈으로 운영 data_dir 을 여는 `rcmw run` 이
+# 지나갔다. 운영 설치가 있으면 rcmw 를 부를 수 있는 명령은 가드가 확실히 읽는 단순한 글일 때만
+# 판정하고, 그 밖은 「cannot judge」 로 막는다.
+
+
+def hook(command: str, monkeypatch, capsys, prod=None) -> dict:
+    """훅 진입점(`main`)을 지나는 판정 — 예외가 경고 · 허용으로 새는지 본다."""
+    import io
+    import sys
+
+    from test_guard_production import PROD, guard
+
+    monkeypatch.setattr(guard, "find_production", lambda: prod or PROD)
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert guard.main() == 0
+    return json.loads(capsys.readouterr().out or "{}")
+
+
+def hook_denied(command: str, monkeypatch, capsys) -> str:
+    out = hook(command, monkeypatch, capsys)
+    decision = out.get("hookSpecificOutput", {}).get("permissionDecision")
+    assert decision == "deny", (command, out)
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def cannot_judge(command: str, **kw) -> str:
+    reason = denied(command, **kw)
+    assert "cannot judge" in reason and "rcmw" in reason, (command, reason)
+    return reason
+
+
+@pytest.fixture
+def docs(tmp_path):
+    """(운영 넘기기, 시험 넘기기, 시험 워커 설정)"""
+    prod = handoff(tmp_path, DATA, "prod.json")
+    good = handoff(tmp_path, tmp_path / "w", "good.json")
+    return prod, good, worker_config(tmp_path)
+
+
+def test_rw24_p3r2_1_a_unicode_digit_does_not_make_the_hook_allow(docs, monkeypatch, capsys):
+    # 1 (HIGH) — `²` 는 isdigit 이지만 int 가 못 읽는다. 훅이 터져 경고하고 허용했다. `rcm worker`
+    # 는 이 PR 전에는 막혔다
+    prod, good, _ = docs
+    for command in (
+        f"rcmw run --handoff-fd 3 3<{prod} ²>x",
+        f"rcm worker --config {PROD_WORKER} ²>x",
+    ):
+        hook_denied(command, monkeypatch, capsys)
+
+
+def test_rw24_p3r2_1_an_arabic_indic_digit_is_not_the_fd(docs):
+    # 1 (HIGH) — `٣<good` 은 bash 에서 fd 3 이 아니다(낱말 `٣` 와 fd 0). fd 3 은 운영이다
+    prod, good, _ = docs
+    cannot_judge(f"rcmw run --handoff-fd 3 3<{prod} ٣<{good}")
+
+
+def test_rw24_p3r2_1_only_ascii_digits_name_a_fd():
+    # 1 — `_redirections` 는 ASCII 숫자만 fd 로 읽는다. 다른 숫자는 낱말이고 리다이렉션은 fd 0 · 1
+    from test_guard_production import guard
+
+    assert [r.fds for r in guard._redirections("x 3<a ٣<b")] == [{3}, {0}]
+    assert [r.fds for r in guard._redirections("x ²>y")] == [{1}]
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{good} \\\n 3<{prod}",
+        "rcmw run --handoff-fd 3 \\\n 3<{prod}",
+        "echo \\'; rcmw run --handoff-fd 3 3<{prod}; echo \\'",
+    ],
+)
+def test_rw24_p3r2_2_a_line_continuation_or_backslash_is_refused(docs, shape):
+    # 2 (HIGH) — 줄 잇기는 bash 가 한 줄로 잇는다. `\'` 는 따옴표가 아니다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good))
+
+
+def test_rw24_p3r2_2_a_line_continued_rcmw_with_a_test_handoff_is_refused_too(docs):
+    # 2 — 흔한 꼴이지만 rcmw 는 한 줄로 쓴다(가드가 확실히 읽는 글만 판정한다)
+    _, good, _ = docs
+    cannot_judge(f"rcmw run --handoff-fd 3 \\\n 3<{good}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"echo \\'; rcm worker --config {PROD_WORKER}; echo \\'",
+        f"rm \\\n -rf {DATA}",
+        f"rcm worker \\\n --config {PROD_WORKER}",
+    ],
+)
+def test_rw24_p3r2_2_the_split_reads_backslashes_as_bash_does(command):
+    # 2 — `_split_segments` 는 줄 잇기를 잇고 `\'` 를 글자로 읽는다(rcm worker · rm 도 같은 틈)
+    denied(command)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{good} -- $'\\'' 3<{prod}",
+        "echo $'\\''; rcmw run --handoff-fd 3 3<{prod}; echo $'\\''",
+    ],
+)
+def test_rw24_p3r2_3_an_ansi_c_quote_is_refused(docs, shape):
+    # 3 (HIGH) — `$'…'` 안의 `\'` 는 이스케이프다. 가드는 평범한 `'` 로 읽어 따옴표 끝을 잘못 맞췄다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good))
+
+
+def test_rw24_p3r2_3_the_split_reads_ansi_c_quotes_as_bash_does():
+    # 3 — `rcm worker` 도 같은 틈이었다
+    denied(f"echo $'\\''; rcm worker --config {PROD_WORKER}; echo $'\\''")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{prod} & true 3<{good}",
+        "true & rcmw run --handoff-fd 3 3<{prod}",
+    ],
+)
+def test_rw24_p3r2_4_a_single_ampersand_is_a_separator(docs, shape):
+    # 4 (HIGH) — 한 개짜리 `&` 는 명령을 나눈다
+    prod, good, _ = docs
+    reason = denied(shape.format(prod=prod, good=good))
+    assert "rcmw" in reason, reason
+
+
+def test_rw24_p3r2_4_a_single_ampersand_does_not_hide_rcm_worker():
+    # 4 — 이 PR 전부터 있던 `rcm worker` 의 같은 틈
+    want = denied(f"rcm worker --config {PROD_WORKER}")
+    assert denied(f"true & rcm worker --config {PROD_WORKER}") == want
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{prod} $(true 3<{good})",
+        "rcmw run --handoff-fd 3 3<{prod} `true 3<{good}`",
+        "rcmw run --handoff-fd 3 3<{good} -- worker --config <(cat {prod})",
+        "echo $(rcmw run --handoff-fd 3 3<{prod})",
+    ],
+)
+def test_rw24_p3r2_5_a_command_substitution_is_refused(docs, shape):
+    # 5 (MED) — 치환 안의 리다이렉션은 바깥 명령의 것이 아니다. 치환 안의 rcmw 도 실행된다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "eval 'rcmw run --handoff-fd 3 3<{good}'",
+        "bash -c 'rcmw run --handoff-fd 3 3<{good}'",
+        "sh -c 'rcmw run --handoff-fd 3 3<{good}'",
+        "echo {good} | xargs rcmw run --handoff-fd 3",
+        "rcmw run --handoff-fd 3 3<{good} # 3<{prod}",
+        "rcmw run --handoff-fd 3 3<{good} -- worker --config {{a,b}}",
+        "cat <<EOF\n'\nEOF\nrcmw run --handoff-fd 3 3<{prod}",
+        "rcmw run --handoff-fd 3 3<{good}\x00",
+    ],
+)
+def test_rw24_p3r2_the_hook_refuses_rcmw_text_it_cannot_read_as_bash_does(docs, shape):
+    # 원칙 — 목록이 정본은 아니다: 가드가 bash 와 같게 읽는다고 보일 수 없는 것은 막는다
+    prod, good, _ = docs
+    cannot_judge(shape.format(prod=prod, good=good))
+
+
+def test_rw24_p3r2_6_cargo_run_names_rcmw_only_with_a_handoff_fd():
+    # 6 (LOW) — 대상 없는 `cargo run -- run …` 은 `--handoff-fd` 가 있을 때만 rcmw 다. rcmw 의
+    # `run` 은 `--handoff-fd` 없이는 시작하지 않는다(`handoff::parse_args`)
+    for command in ("cargo run -- run serve", "cargo run -- run", "cargo run -q -- run --port 3"):
+        assert bash(command) is None, command
+    denied("cargo run -- run --handoff-fd 3")
+
+
+def test_rw24_p3r2_6_a_nul_in_the_handoff_path_is_unreadable(tmp_path):
+    # 6 (LOW) — `Path.open` 은 NUL 에 ValueError 를 낸다. 「읽지 못함」 이다
+    from test_guard_production import guard
+
+    assert guard._handoff_data_dir(tmp_path / "a\x00b.json", tmp_path) is None
+
+
+def test_rw24_p3r2_6_a_fifo_handoff_is_not_opened(tmp_path, monkeypatch):
+    # 6 (LOW) — `3<fifo` 는 쓰는 쪽이 올 때까지 open 이 멈춘다. 정규 파일이 아니면 열지 않는다
+    import os
+
+    from test_guard_production import guard
+
+    fifo = tmp_path / "h.fifo"
+    os.mkfifo(fifo)
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def recording_open(self, *a, **kw):
+        if self == fifo:
+            opened.append(self)
+            raise OSError("would block")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    assert guard._handoff_data_dir(fifo, tmp_path) is None
+    assert opened == []
+    denied(f"rcmw run --handoff-fd 3 3<{fifo}")
+
+
+def test_rw24_p3r2_a_crash_while_judging_rcm_or_rcmw_is_a_deny(monkeypatch, capsys):
+    # 해석기의 어떤 예외도 허용이 되지 않는다 — rcm · rcmw · cargo-rcmw 를 부를 수 있는 명령의
+    # 판정 중 예외는 거절이다. rcm 과 무관한 명령은 그대로 경고만 남긴다
+    from test_guard_production import guard
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(guard, "_redirections", boom)
+    for command in (
+        "rcmw run --handoff-fd 3 3</tmp/h.json",
+        "cargo run --bin rcmw -- run --handoff-fd 3 3</tmp/h.json",
+        "rcm worker --config /tmp/w.toml",
+    ):
+        assert "boom" in hook_denied(command, monkeypatch, capsys), command
+    out = hook("ls /tmp", monkeypatch, capsys)
+    assert "hookSpecificOutput" not in out and "boom" in out.get("systemMessage", ""), out
+
+
+def test_rw24_p3r2_rcmw_in_capitals_is_rcmw_on_a_case_folding_disk(docs, monkeypatch):
+    # macOS 의 디스크는 대소문자를 가리지 않는다 — `RCMW` 도 rcmw 를 실행한다(`FOLD_CASE`)
+    from test_guard_production import guard
+
+    prod, _, _ = docs
+    monkeypatch.setattr(guard, "FOLD_CASE", True)
+    denied(f"RCMW run --handoff-fd 3 3<{prod}")
+    denied(f"./target/release/Rcmw run --handoff-fd 3 3<{prod}")
+
+
+# ── P3 2라운드: 막으면 안 되는 단순한 명령 ─────────────────────────────────────
+
+
+def test_rw24_p3r2_simple_test_commands_still_pass(docs):
+    _, good, test = docs
+    for command in (
+        f"rcmw run --handoff-fd 3 3<{good}",
+        f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test}",
+        f"cd /tmp && rcmw run --handoff-fd 3 3<'{good}' >/tmp/w.log 2>&1 &",
+        f"rcmw run --handoff-fd 3 3<{good} -- worker --config {test} && echo done",
+        f'rcmw run --handoff-fd 3 3<"{good}" || true',
+        "rcmw --version",
+        "rcmw --version | head -1",
+        "cargo build --release --locked --bin rcmw && cargo test --locked",
+        f"cargo run --bin rcmw -- run --handoff-fd 3 3<{good}",
+    ):
+        assert bash(command) is None, command
+
+
+def test_rw24_p3r2_no_production_install_means_no_simple_text_rule(docs):
+    prod, good, _ = docs
+    for command in (
+        f"rcmw run --handoff-fd 3 \\\n 3<{good}",
+        f"rcmw run --handoff-fd 3 3<{good} $(true)",
+        f"true & rcmw run --handoff-fd 3 3<{prod}",
+    ):
+        assert bash(command, prod=NO_PROD) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status && git diff | head -20",
+        "git log --oneline -5 || true",
+        "ls -la rust/rcmw/src/*.rs",
+        "wc -l rust/rcmw/src/*.rs | tail -1",
+        "cat target/release/rcmw.sha256 | cut -d' ' -f1",
+        "grep -rn 'rcmw' tools | head",
+        "./.venv/bin/python -m pytest \\\n  tests/test_guard_production_rcmw.py -q",
+        "python3 -c 'print(1)' && pytest -q",
+        "cargo build --release \\\n  --locked && cargo test --locked -- --nocapture",
+        "gh pr view 315 --json title | cat",
+        "git commit \\\n  -F msg.txt",
+        "sleep 1 & wait",
+        "ls &>/dev/null; ls 2>&1 | head",
+        "echo a\\;b",
+    ],
+)
+def test_rw24_p3r2_common_commands_still_pass(command):
+    assert bash(command) is None, command
