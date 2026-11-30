@@ -15490,8 +15490,8 @@ MUTANTS = (
         # 트레이스백(G5)
         name="m5u-binary-served-unopenable",
         path="src/remote_ci_monitor/worker_binaries.py",
-        old="    except OSError:  # mutcheck: m5u-binary-served-unopenable\n",
-        new="    except FileNotFoundError:\n",
+        old="    except OSError as e:  # mutcheck: m5u-binary-served-unopenable\n",
+        new="    except FileNotFoundError as e:\n",
         tests=(
             "tests/test_worker_binaries_m5u.py::test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning",
         ),
@@ -15541,6 +15541,45 @@ MUTANTS = (
         tests=(
             "tests/test_e2e_rust_follow_m5u.py::"
             "test_rw21_versioned_rcmw_builds_each_version_once_and_clears_what_dead_runs_left",
+        ),
+    ),
+    # ── M5u PR6 triage-1 — 못 여는 rcmw 의 까닭 · 판정한 그 파일을 보내기 ──
+    Mutant(
+        # 있는데 못 여는 바이너리에도 행이 「no rcmw … in <폴더>」 만 말한다 — 운영자가 모드 ·
+        # 소유자를 볼 줄 모른다(triage-1 L1)
+        name="m5u-check-row-hides-why-unopenable",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if why:  # mutcheck: m5u-check-row-hides-why-unopenable\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_once",
+        ),
+    ),
+    Mutant(
+        # 같은 까닭을 요청마다 서버 로그에 남긴다 — 워커마다 재시작마다 한 줄씩 쏟아진다
+        # (triage-1 L1)
+        name="m5u-route-logs-every-refusal",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if _REFUSALS.get(key) == why:  # mutcheck: m5u-route-logs-every-refusal\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_once",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_the_server_logs_the_reason_again_only_after_it_was_served_in_between",
+        ),
+    ),
+    Mutant(
+        # 보내기가 판정한 파일 대신 경로를 다시 연다 — 판정과 보내기 사이에 지워지면 500,
+        # 바뀌면 판정하지 않은 바이트를 보낸다(triage-1 L2)
+        name="m5u-send-binary-reopens-the-path",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    fh = served.fh  # mutcheck: m5u-send-binary-reopens-the-path\n",
+        new='    fh = open(served.path, "rb")  # noqa: SIM115\n',
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_a_binary_removed_while_the_route_reads_its_sums_is_never_a_500",
         ),
     ),
     # ── mutcheck 의 cargo 대상 폴더를 자리마다 하나 (perf/mutcheck-cargo-target-per-slot) ──
