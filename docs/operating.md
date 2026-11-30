@@ -1467,10 +1467,11 @@ LAN (`EHOSTUNREACH`, `No route to host`) while the queue still looks healthy
 on macOS 27 showed it: the system log said `LocalNetwork: found bundle id rcmw by PID`, and before
 `rcmw` was allowed its connections to another machine on the LAN failed with
 `No route to host (os error 65)` (the kernel log names `rcmw` and `NECP`), where the Python
-worker's connections from the same service went out. So a Python worker that was allowed does not
-carry the permission over: a Rust worker whose server runs on another machine does not register
-until `rcmw` is allowed. A server on the same Mac is not affected, even at its LAN address: that
-traffic stays on the loopback interface (`lo0`).
+worker's connections from the same service went out. So a Rust worker whose server runs on another
+machine is likely not to register until `rcmw` is allowed. This is inferred from that one
+connection to the LAN's gateway; a worker with its server on another machine was not run. A server
+on the same Mac is not affected, even at its LAN address: that traffic stays on the loopback
+interface (`lo0`).
 
 Until then the worker's log repeats
 
