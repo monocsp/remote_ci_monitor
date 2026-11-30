@@ -139,3 +139,27 @@ def test_rw33_s8_the_binary_holds_no_build_machine_paths(rcmw):
     assert b"/Users/" not in data
     assert b"/home/" not in data
     assert b"RCM_TEST_" not in data  # 시험 훅이 없는 릴리스 프로필(결정 373)
+
+
+def test_rw33_the_remapped_build_clears_what_dead_runs_left(monkeypatch, tmp_path):
+    # P6-1 P3-L (e) — 끝난 프로세스의 `rcm-pytest-held-remap/<pid>/` 는 남기지 않는다
+    # (`rust_tool._hold` 와 같은 규칙). cargo 는 가짜다
+    target = tmp_path / "target"
+    p = subprocess.Popen(["/usr/bin/true"])
+    p.wait()
+    assert not rust_tool._alive(p.pid)
+    dead = target / "rcm-pytest-held-remap" / str(p.pid)
+    dead.mkdir(parents=True)
+    (dead / "rcmw").write_bytes(b"old")
+
+    def fake_run(argv, **kwargs):
+        out = Path(argv[argv.index("--target-dir") + 1]) / "release"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "rcmw").write_bytes(b"rcmw")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(rust_tool, "target_dir", lambda: target)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    held = _remapped_release()
+    assert held.read_bytes() == b"rcmw" and held.parent.name == str(os.getpid())
+    assert not dead.exists(), "a dead run's hold stays"

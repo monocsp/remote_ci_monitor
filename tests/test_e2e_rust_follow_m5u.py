@@ -212,6 +212,50 @@ def assert_previous_session(stack: RustStack, name: str = WORKER) -> None:
     assert before in new[0].get("previous_sessions", []), new[0]
 
 
+def _dead_pid() -> int:
+    """막 끝나 거둔 자식의 pid — 살아 있지 않다."""
+    p = subprocess.Popen(["/usr/bin/true"])
+    p.wait()
+    assert not rust_tool._alive(p.pid)
+    return p.pid
+
+
+def test_rw21_versioned_rcmw_builds_each_version_once_and_clears_what_dead_runs_left(
+    monkeypatch, tmp_path
+):
+    # P6-1 P3-L (e) — 판마다 프로세스 안에서 한 번만 빌드하고(부를 때마다 cargo 를 다시 돌지
+    # 않는다), 끝난 프로세스의 `rcm-pytest-held-versions/<pid>/` 와 빌드에만 쓰는
+    # `rcm-version-src-<v>/` 는 남기지 않는다(`rust_tool._hold` 와 같은 규칙). cargo 는 가짜다
+    rust = tmp_path / "rust"
+    (rust / "rcmw").mkdir(parents=True)
+    (rust / "rcmw" / "Cargo.toml").write_text('[package]\nname = "rcmw"\nversion = "0.0.1"\n')
+    (rust / "Cargo.lock").write_text('[[package]]\nname = "rcmw"\nversion = "0.0.1"\n')
+    target = tmp_path / "target"
+    builds: list[tuple[str, ...]] = []
+
+    def fake_cargo(args: tuple[str, ...]) -> None:
+        out = Path(args[args.index("--target-dir") + 1]) / "release"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "rcmw").write_bytes(b"rcmw " + args[args.index("--manifest-path") + 1].encode())
+        builds.append(args)
+
+    monkeypatch.setattr(rust_tool, "RUST_DIR", rust)
+    monkeypatch.setattr(rust_tool, "target_dir", lambda: target)
+    monkeypatch.setattr(rust_tool, "_checked", fake_cargo)
+    monkeypatch.setitem(globals(), "_VERSIONED", {})
+    dead = target / "rcm-pytest-held-versions" / str(_dead_pid())
+    (dead / "99.9.1").mkdir(parents=True)
+    (dead / "99.9.1" / "rcmw").write_bytes(b"old")
+    first = versioned_rcmw("99.9.1")
+    second = versioned_rcmw("99.9.1")
+    other = versioned_rcmw("99.9.2")
+    assert first == second and first != other
+    assert len(builds) == 2, builds  # 판마다 한 번
+    assert first.read_bytes().startswith(b"rcmw ") and os.getpid() == int(first.parent.parent.name)
+    assert not dead.exists(), "a dead run's hold stays"
+    assert sorted(p.name for p in target.glob("rcm-version-src-*")) == []
+
+
 @pytest.fixture(scope="module")
 def bootloader(tmp_path_factory):
     return make_bootloader(tmp_path_factory.mktemp("boot") / "venv")

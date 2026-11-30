@@ -442,3 +442,30 @@ def test_rw33_the_publishing_jobs_do_not_build_their_own_rcmw():
     writes = re.findall(r"^[^\n#]*\brcmw-aarch64-apple-darwin\b[^\n]*$", gh, re.M)
     made = [ln.strip() for ln in writes if not re.match(r"\s*gh release ", ln)]
     assert made == ["cp aarch64-apple-darwin/rcmw rcmw-aarch64-apple-darwin"], made
+
+
+@needs_bash
+def test_rw33_rcmw_build_refuses_a_runner_that_is_not_arm64(tmp_path: Path):
+    # P6-1 P3-L (c) — `uname -m` 를 찍기만 하면 x86_64 러너가 x86_64 바이너리를 aarch64 이름으로
+    # 올린다. 그 줄을 진짜 bash 로, 가짜 `uname` 을 PATH 앞에 두고 돌려 본다. cargo 보다 앞이다
+    build = job_block(read(RELEASE), "rcmw-build")
+    lines = [ln.strip() for ln in build.splitlines() if "uname -m" in ln]
+    assert len(lines) == 1, lines
+    assert build.index(lines[0]) < build.index("cargo build"), "the check runs before the build"
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for arch, want in (("arm64", 0), ("x86_64", 1)):
+        uname = fake / "uname"
+        uname.write_text(f"#!/bin/sh\necho {arch}\n")
+        uname.chmod(0o755)
+        done = subprocess.run(
+            ["bash", "-c", lines[0]],
+            env={"PATH": f"{fake}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert done.returncode == want, (arch, done.stdout, done.stderr)
+        if want:
+            assert "::error::" in done.stdout + done.stderr, done

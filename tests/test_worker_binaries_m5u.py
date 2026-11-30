@@ -20,6 +20,7 @@ Q8 (d))이다.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ import platform
 import re
 import socket
 import stat
+import tempfile
 import threading
 from pathlib import Path
 
@@ -975,3 +977,404 @@ def test_rw22_plan_s_dependency_rule_is_the_q10_a_sentence():
         "허용 목록의 크레이트만 정적으로 넣는다(M5u 결정 368 · 371)" in plan
     )
     assert re.search(r"^\| 8 \| 언어·런타임 \| [^\n]*원격 워커 바이너리는 Rust", plan, re.M)
+
+
+# ── P6-1: 디스크 · 남은 임시 파일 · 옛 판 · 바뀐 캐시 · 동시 받기 · 못 여는 바이너리 ─────────
+
+
+def start_no_escape(monkeypatch, capsys, cfg: Path, *, token: str) -> tuple[int, str, FakeExec]:
+    """`start` 와 같되 앞단을 뚫고 나온 예외를 시험 실패로 바꾼다 — 사용자에게는 트레이스백이
+    아니라 한 줄과 종료 2 여야 하는 자리다."""
+    try:
+        return start(monkeypatch, capsys, cfg, token=token)
+    except Exception as e:  # noqa: BLE001 — 그 자체가 결함이다
+        pytest.fail(f"the front crashed with a traceback: {type(e).__name__}: {e}")
+
+
+def _in_cache(path: object) -> bool:
+    return os.fspath(path).startswith(os.fspath(cache_workers()))
+
+
+def leftovers() -> list[Path]:
+    root = cache_workers()
+    return sorted(root.rglob(".tmp-*")) if root.is_dir() else []
+
+
+def _fill(monkeypatch, where: str, err: int) -> None:
+    """캐시 쓰기의 한 자리에 `err`(ENOSPC · EROFS)를 심는다. 캐시 밖의 호출은 그대로 둔다."""
+    real_mkstemp, real_fdopen, real_replace = tempfile.mkstemp, os.fdopen, os.replace
+    ours: set[int] = set()
+
+    def mkstemp(*args, **kwargs):
+        if _in_cache(kwargs.get("dir") or ""):
+            if where == "mkstemp":
+                raise OSError(err, os.strerror(err))
+            fd, name = real_mkstemp(*args, **kwargs)
+            ours.add(fd)
+            return fd, name
+        return real_mkstemp(*args, **kwargs)
+
+    class Full:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def write(self, data):
+            raise OSError(err, os.strerror(err))
+
+    def fdopen(fd, *args, **kwargs):
+        fh = real_fdopen(fd, *args, **kwargs)
+        return Full(fh) if where == "write" and fd in ours else fh
+
+    def replace(src, dst, *args, **kwargs):
+        if where == "replace" and _in_cache(dst):
+            raise OSError(err, os.strerror(err))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(os, "fdopen", fdopen)
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize("err", [errno.ENOSPC, errno.EROFS], ids=["full", "read_only"])
+@pytest.mark.parametrize("where", ["mkstemp", "write", "replace"])
+def test_rw22_c_a_full_or_read_only_cache_stops_with_one_line_and_exit_2(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran, where, err
+):
+    # P6-1 G1 — 임시 파일을 못 만들고(inode 바닥 포함) · 쓰다가 디스크가 차고 · 읽기 전용이라
+    # 옮기지 못해도 트레이스백이 아니라 한 줄과 종료 2. Python 으로 물러나지 않고 임시 파일도 없다
+    stage(served.folder, fake_bytes())
+    cfg = rust_toml(tmp_path, served.url)
+    _fill(monkeypatch, where, err)
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 2, out
+    assert f"cannot get it from {served.url}: cannot write" in out, out
+    assert os.strerror(err) in out, out
+    assert "Traceback" not in out and len(out.strip().splitlines()) == 1, out
+    assert fake_exec.calls == [] and py_ran == []
+    assert leftovers() == []
+
+
+def test_rw22_c_a_cleanup_that_fails_does_not_hide_the_reason(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran
+):
+    # P6-1 G1 — 틀린 sha256 의 임시 파일을 지우다 읽기 전용 오류가 나도 사유는 sha256 이다
+    stage(served.folder, fake_bytes(), sums=f"{'0' * 64}  {TARGET}/rcmw\n")
+    cfg = rust_toml(tmp_path, served.url)
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self.name.startswith(".tmp-") and _in_cache(self):
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 2, out
+    assert "does not match" in out and "Traceback" not in out, out
+    assert fake_exec.calls == [] and py_ran == []
+
+
+def test_rw22_worker_check_shows_a_full_cache_as_one_fail_row(
+    monkeypatch, tmp_path, capsys, front, served, versions
+):
+    # P6-1 G1 — `rcm worker --check` 의 바이너리 행도 같은 판정(FAIL 한 줄, 종료 1)
+    stage(served.folder, fake_bytes())
+    cfg = rust_toml(tmp_path, served.url, 'pool = "linux"\n')
+    monkeypatch.setenv("RCM_WORKER_TOKEN", served.tokens[WORKER])
+    _fill(monkeypatch, "mkstemp", errno.ENOSPC)
+    try:
+        code = cli.main(["worker", "--config", str(cfg), "--check"])
+    except Exception as e:  # noqa: BLE001
+        pytest.fail(f"--check crashed with a traceback: {type(e).__name__}: {e}")
+    out = capsys.readouterr().out
+    rows = [line for line in out.splitlines() if "rust binary" in line]
+    assert len(rows) == 1 and rows[0].startswith("FAIL"), out
+    assert os.strerror(errno.ENOSPC) in rows[0], out
+    assert code == 1, out
+
+
+def _aged(path: Path, seconds: float) -> None:
+    """mtime 을 `seconds` 만큼 과거로 — 나이를 기다리지 않고 만든다."""
+    then = os.lstat(path).st_mtime - seconds
+    os.utime(path, (then, then), follow_symlinks=False)
+
+
+def _old_sha_folder(name: str, age: float) -> Path:
+    d = cache_workers() / name
+    d.mkdir(parents=True, exist_ok=True)
+    d.chmod(0o700)
+    (d / "rcmw").write_bytes(b"old")
+    _aged(d, age)
+    return d
+
+
+def test_rw22_c_downloads_left_by_a_killed_front_are_removed_after_an_hour(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran
+):
+    # P6-1 G2 — SIGKILL · SIGTERM 으로 죽었거나 120초 상한에 버려진 받기의 `.tmp-*` 는 치우는 곳이
+    # 없었다. 따라가기 캐시(`follow.prune`)와 같은 규칙: 한 시간이 지난 것만 지운다(지금 받는 중일
+    # 수 있는 것은 남긴다)
+    sha = stage(served.folder, fake_bytes())
+    _cache_dirs(sha)
+    leaf = cache_workers() / sha[:16]
+    other = _old_sha_folder("0123456789abcdef", 60)
+    dead = [leaf / ".tmp-killed", other / ".tmp-abandoned"]
+    live = leaf / ".tmp-live"
+    for p in (*dead, live):
+        p.write_bytes(b"x" * 1000)
+    for p in dead:
+        _aged(p, follow.LEFTOVER_SECONDS + 60)
+    _aged(live, follow.LEFTOVER_SECONDS - 600)
+    trash = cache_workers() / ".trash-0123abcd"
+    trash.mkdir()
+    (trash / "rcmw").write_bytes(b"x")
+    _aged(trash, follow.LEFTOVER_SECONDS + 60)
+    cfg = rust_toml(tmp_path, served.url)
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 0, out
+    assert [p for p in dead if os.path.lexists(p)] == [], "an hour-old leftover stays"
+    assert live.exists(), "a download that may still be running was removed"
+    assert not os.path.lexists(trash)
+    assert (leaf / "rcmw").read_bytes() == fake_bytes()
+
+
+def _sha_names() -> list[str]:
+    return sorted(
+        p.name for p in cache_workers().iterdir() if re.fullmatch(r"[0-9a-f]{16}", p.name)
+    )
+
+
+def test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran
+):
+    # P6-1 G6 — 서버를 올릴 때마다 `<sha16>/` 가 하나씩 쌓였다. 따라가기 캐시처럼 최근에 쓴
+    # `follow.KEEP_VERSIONS`(3) 판만 둔다. 지금 exec 할 것은 남는다. 모르는 이름 · 링크 · 파일은
+    # 건드리지 않는다
+    data = fake_bytes()
+    sha = stage(served.folder, data)
+    _cache_dirs(sha, ("root", "workers"))
+    names = [f"{i:x}" * 16 for i in range(1, 6)]  # 1111… 2222… … 5555…
+    olds = [_old_sha_folder(n, 3600 * (i + 1)) for i, n in enumerate(names)]
+    notes = cache_workers() / "notes"
+    notes.mkdir()
+    _aged(notes, 30 * 86400)
+    link = cache_workers() / ("f" * 16)
+    link.symlink_to(tmp_path, target_is_directory=True)
+    _aged(link, 30 * 86400)
+    stray = cache_workers() / "README"
+    stray.write_text("mine")
+    cfg = rust_toml(tmp_path, served.url)
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    leaf = cache_workers() / sha[:16]
+    assert code == 0 and [c[0] for c in fake_exec.calls] == [str(leaf / "rcmw")], out
+    assert _sha_names() == sorted([sha[:16], names[0], names[1], "f" * 16]), _sha_names()
+    assert [p for p in olds[2:] if os.path.lexists(p)] == []
+    assert notes.is_dir() and stray.read_text() == "mine" and link.is_symlink()
+    assert [p.name for p in cache_workers().iterdir() if p.name.startswith(".trash-")] == []
+    # 둘째 기동 — 쓰는 판은 캐시에서 고르고, 디스크에서 가장 오래됐어도 쓴 것이라 남는다
+    _aged(leaf, 30 * 86400)
+    newer = ["abcdef0123456789", names[0], names[1]]
+    for i, n in enumerate(newer):
+        _old_sha_folder(n, 60 * (i + 1))
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=served.tokens[WORKER])
+    assert code == 0 and [c[0] for c in fake_exec.calls] == [str(leaf / "rcmw")], out
+    assert (leaf / "rcmw").read_bytes() == data
+    assert _sha_names() == sorted([sha[:16], newer[0], newer[1], "f" * 16]), _sha_names()
+
+
+def test_rw22_c_prune_keeps_the_protected_folder_even_when_it_is_the_oldest(tmp_path):
+    # P6-1 G6 — 아래층: keep=1 이어도 protect 는 남는다. 시계는 `now` 로 준다
+    workers = tmp_path / "workers"
+    workers.mkdir(mode=0o700)
+    now = 1_000_000.0
+    folders = {}
+    for i, name in enumerate(["a" * 16, "b" * 16, "c" * 16]):
+        d = workers / name
+        d.mkdir(mode=0o700)
+        (d / "rcmw").write_bytes(b"x")
+        os.utime(d, (now - 100 * (i + 1), now - 100 * (i + 1)))
+        folders[name] = d
+    removed = wb.prune_cache(workers, keep=1, protect=folders["c" * 16], now=now)
+    assert sorted(p.name for p in removed) == ["b" * 16]
+    assert sorted(p.name for p in workers.iterdir()) == ["a" * 16, "c" * 16]
+
+
+def test_rw22_c_a_cached_binary_that_changed_on_disk_is_fetched_again(
+    monkeypatch, tmp_path, capsys, front, served, versions, py_ran
+):
+    # P6-1 G3 — 캐시의 파일이 나중에 바뀌면(디스크 깨짐 · 누가 덮어씀) 시작할 때 sha256 을 다시
+    # 재서 맞지 않으면 서버에서 다시 받는다. 있다는 것만 보고 그 바이트를 exec 하지 않는다
+    data = fake_bytes()
+    sha = stage(served.folder, data)
+    cfg = rust_toml(tmp_path, served.url)
+    token = served.tokens[WORKER]
+    assert start_no_escape(monkeypatch, capsys, cfg, token=token)[0] == 0
+    cached = cache_workers() / sha[:16] / "rcmw"
+    cached.write_bytes(data[:-8] + b"tampered")  # 머리(아키텍처)는 그대로 — 내용만 다르다
+    code, out, fake_exec = start_no_escape(monkeypatch, capsys, cfg, token=token)
+    assert code == 0 and [c[0] for c in fake_exec.calls] == [str(cached)], out
+    assert cached.read_bytes() == data, "the changed bytes were exec'd"
+    assert leftovers() == []
+
+
+class Together(Canned):
+    """연결마다 스레드 하나 — 두 요청이 다 온 뒤에야 둘 다에 답한다(동시 받기)."""
+
+    def __init__(self, answer: bytes, n: int = 2) -> None:
+        self.barrier = threading.Barrier(n, timeout=20)
+        self.handlers: list[threading.Thread] = []
+        super().__init__(answer)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            t = threading.Thread(target=self._one, args=(conn,), daemon=True)
+            t.start()
+            self.handlers.append(t)
+
+    def _one(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(20)
+            head = b""
+            try:
+                while b"\r\n\r\n" not in head:
+                    piece = conn.recv(4096)
+                    if not piece:
+                        return
+                    head += piece
+                self.requests.append(head.split(b"\r\n", 1)[0])
+                self.barrier.wait()
+                conn.sendall(self.answer)
+            except (OSError, threading.BrokenBarrierError):
+                pass
+
+    def close(self) -> None:
+        super().close()
+        for t in self.handlers:
+            t.join(5)
+
+
+def test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file(
+    monkeypatch, tmp_path
+):
+    # P6-1 G4 — 한 머신의 두 앞단이 같은 캐시에 동시에 받는다. 각자 자기 임시 파일에 받고
+    # `os.replace` 로 옮기므로 둘 다 같은 파일을 얻고, 진 쪽도 임시 파일을 남기지 않는다. 가짜
+    # 서버는 두 요청이 다 온 뒤에 둘 다에 답한다 — 두 받기가 실제로 겹친다
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    data = fake_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    srv = Together(canned_binary(data, length=len(data), sha=sha))
+    got: dict[int, object] = {}
+
+    def one(i: int) -> None:
+        try:
+            got[i] = wb.fetch(srv.url, "tok", TARGET, root=follow.cache_root(), version=__version__)
+        except Exception as e:  # noqa: BLE001 — 아래에서 단언한다
+            got[i] = e
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(2)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+    finally:
+        srv.close()
+    assert len(srv.requests) == 2, srv.requests  # 둘 다 실제로 받았다
+    want = cache_workers() / sha[:16] / "rcmw"
+    assert got == {0: want, 1: want}, got
+    assert want.read_bytes() == data and os.access(want, os.X_OK)
+    assert sorted(p.name for p in want.parent.iterdir()) == ["rcmw"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file")
+def test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning(served):
+    # P6-1 G5 — 열 수 없는 바이너리(모드 000 · 남의 소유)를 행은 ok 로, 라우트는 일반 500 으로
+    # 말했다. 그러면 모든 Rust 워커가 종료 2 인데 점검은 정상이다. 「내준다」는 열 수 있다는 뜻:
+    # 라우트는 404 `no_worker_binary`(Q4 (a) — 워커는 한 줄과 Python 워커), 행은 warn
+    stage(served.folder, fake_bytes())
+    binary = served.folder / __version__ / TARGET / "rcmw"
+    binary.chmod(0o000)
+    try:
+        status, _h, body = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
+        row = wb.local_rcmw_row(served.cfg)
+    finally:
+        binary.chmod(0o755)
+    assert status == 404, body
+    assert json.loads(body)["code"] == wb.NO_BINARY_CODE
+    assert row is not None and row[1] is None, row
+    assert f"no rcmw {__version__} for {TARGET}" in row[2]
+
+
+def test_rw22_a_binary_removed_while_the_route_reads_its_sums_is_never_a_500(served, monkeypatch):
+    # P6-1 G5 — 판정과 여는 것 사이에 파일이 지워져도 일반 500 이 아니다. 판정이 연 파일을 그대로
+    # 보내면 200 과 그 바이트다(연 뒤라 지워져도 읽힌다). 못 열었으면 404 `no_worker_binary`
+    data = fake_bytes()
+    stage(served.folder, data)
+    binary = served.folder / __version__ / TARGET / "rcmw"
+    real = wb.read_sums
+
+    def sums_then_gone(text: str) -> dict[str, str]:
+        binary.unlink(missing_ok=True)
+        return real(text)
+
+    monkeypatch.setattr(wb, "read_sums", sums_then_gone)
+    status, _h, body = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
+    assert status != 500, body
+    if status == 200:
+        assert body == data
+    else:
+        assert status == 404 and json.loads(body)["code"] == wb.NO_BINARY_CODE, body
+
+
+@pytest.mark.parametrize(
+    "raw", ["~no-such-user-rcm-p6/binaries", "bin\0aries"], ids=["unknown_user", "nul"]
+)
+def test_rw20_a_a_folder_that_cannot_be_named_is_a_warning_not_a_traceback(served, raw):
+    # P6-1 P3-L (a) — `~모르는사용자` 는 RuntimeError, NUL 은 ValueError 로 행 · 라우트를 뚫었다
+    served.cfg.server.worker_binaries_dir = raw
+    try:
+        row = wb.local_rcmw_row(served.cfg)
+        status, _h, body = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
+    except Exception as e:  # noqa: BLE001
+        pytest.fail(f"crashed with a traceback: {type(e).__name__}: {e}")
+    assert row is not None and row[1] is None, row
+    assert row[2].startswith(f"no rcmw {__version__} for {TARGET} in "), row
+    assert status == 404 and json.loads(body)["code"] == wb.NO_BINARY_CODE, body
+
+
+def test_rw22_c_the_whole_fetch_is_bounded_by_120_seconds(monkeypatch, tmp_path):
+    # P6-1 P3-L (b) — 조금씩 흘리는 서버도 받기 전체 120초 안에 끊는다. 시계는 기다리지 않는다:
+    # `_bounded` 가 상한을 다 썼다고(`_TIMEOUT`) 답하게 하고 넘긴 상한 값을 본다
+    seen: list[float] = []
+
+    def bounded(fn, seconds, name="x"):
+        seen.append(seconds)
+        return follow._TIMEOUT
+
+    monkeypatch.setattr(follow, "_bounded", bounded)
+    assert wb.FETCH_TOTAL_SECONDS == 120.0
+    with pytest.raises(wb.FetchError, match=r"^the download took longer than 120 s$"):
+        wb.fetch("http://127.0.0.1:9", None, TARGET, root=tmp_path, version=__version__)
+    assert seen == [120.0]
+
+
+def test_rw22_the_changelog_entry_ends_like_the_others():
+    # P6-1 P3-L (d) — 링크는 본문 바로 다음 줄이고 절의 끝에는 빈 줄이 있다
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    link = "  ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))\n"
+    assert link in unreleased
+    at = unreleased.index(link)
+    assert unreleased[:at].endswith("worker_binaries_dir).\n"), "the link follows the text"
+    after = unreleased[at + len(link) :]
+    assert after.startswith(("- **", "\n### ")), repr(after[:40])
