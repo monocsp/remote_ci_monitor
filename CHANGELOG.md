@@ -97,6 +97,7 @@ of a key bumps that number and is listed here.
   exact file, and attach it with `SHA256SUMS`; a failed smoke test stops the whole release. See
   [the worker binary](docs/configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir).
 
+  ([#316](https://github.com/monocsp/remote_ci_monitor/pull/316))
 ### Changed
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
   reads only its own pool's presets, so it never reports the others, and every one of them showed
