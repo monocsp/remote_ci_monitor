@@ -857,6 +857,16 @@ is still the production one — and so is a test config run with `RCM_SERVER_DAT
 production. `cd <dir> && rcm …` is judged in `<dir>`; `env -i`, `env -u NAME`, `env -S '…'`, `exec`,
 `nohup`, `time`, `nice`, `timeout <duration>` (`30`, `1.5m`, `.5`, `1e1`, `inf`), `command` and a `( … )` or `{ … }` group do not hide the command. The hook does not look
 inside `bash -c '…'`, `xargs`, `uv run` or `$(…)`, and does not resolve symlinks.
+A redirection in front of a command (`2>/dev/null rcm worker …`) does not hide it either.
+
+The Rust worker `rcmw` gets the same refusals. `rcmw run --handoff-fd <n> -- <words>` is judged
+as `rcm <words>`, but `rcmw` reads its configuration only from the handoff on fd `<n>`, not from
+those words. So on a machine with a production install it passes only when the last redirection
+of that fd in the same command is a plain file (`3<handoff.json`, in front of the command or after
+the `--` as well) whose `data_dir` is not production's. A pipe, a here-string, an `exec 3<…` in an
+earlier command, `3<&4`, `3<>` or a `$` in the file name is refused, whatever the words after
+`--` say. `cargo run --bin rcmw -- …` (also `-p rcmw`, or a `cargo run` that names no binary) is
+judged the same way, and `rcmw supervise … -- <command>` by the command it runs.
 
 ## Keeping clients on the server's version
 
@@ -1280,7 +1290,9 @@ The default stays `implementation = "python"`; nothing switches by itself.
    `SHA256SUMS`. When the binary cannot run, the `rust binary` row is a FAIL with the line
    `rcm worker` would stop on (exit 2), and the `worker impl` row says how to fix it: a missing
    file, `chmod +x`, a binary for another platform or another version. `rcm doctor --role worker`
-   shows the same `worker impl` row, as a failure.
+   shows the same `worker impl` row: `ok` with those facts, `warn` for a binary that runs but
+   carries the macOS quarantine attribute, and `fail` for a binary or a config `rcm worker`
+   refuses.
 5. Restart the service: `launchctl kickstart -k gui/<uid>/<label>` or
    `systemctl --user restart <unit>`.
 6. `rcm machines --machine <name>` now shows `impl     rust`, and `GET /api/machines` carries
