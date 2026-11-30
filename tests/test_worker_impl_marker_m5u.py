@@ -713,3 +713,53 @@ def test_rw24_p6_g2_the_start_stops_with_exit_2_on_an_unreadable_binary(
     assert code == 2, err
     assert f"rcm: rust_binary {locked} cannot be read: Permission denied" in err, err
     assert fake.calls == []
+
+
+# ── P6 G4: 상대 경로 `rust_binary` ──────────────────────────────────────────────
+#
+# 상대 경로는 부른 폴더에 따라 다른 파일이다 — `--check` 를 돈 셸과 서비스의 작업 폴더가 다르면
+# 점검이 본 파일과 시작이 띄울 파일이 갈린다. 설정 단계에서 거절한다(문서는 이미 절대 경로를
+# 요구한다). `~` 로 시작하는 경로는 홈을 풀면 절대 경로다.
+
+RELATIVE_LINE = 'worker rust_binary must be an absolute path, not "bin/rcmw"'
+
+
+@pytest.mark.parametrize("where", ["file", "env"])
+def test_rw24_p6_g4_a_relative_rust_binary_is_a_config_error(tmp_path, where):
+    from remote_ci_monitor.config import ConfigError, load_worker_config
+
+    body = 'server = "http://x"\n' + ('rust_binary = "bin/rcmw"\n' if where == "file" else "")
+    env = {"RCM_WORKER_RUST_BINARY": "bin/rcmw"} if where == "env" else {}
+    with pytest.raises(ConfigError) as caught:
+        load_worker_config(write_toml(tmp_path, body), environ=env)
+    assert str(caught.value) == RELATIVE_LINE
+
+
+@pytest.mark.parametrize("value", ["", "/opt/rcm/rcmw", "~/bin/rcmw"])
+def test_rw24_p6_g4_an_absolute_or_home_rust_binary_is_kept(tmp_path, value):
+    from remote_ci_monitor.config import load_worker_config
+
+    body = f'server = "http://x"\nrust_binary = "{value}"\n'
+    assert load_worker_config(write_toml(tmp_path, body), environ={}).rust_binary == value
+
+
+def test_rw24_p6_g4_check_stops_with_exit_2_on_a_relative_rust_binary(
+    tmp_path, check_server, capsys
+):
+    url = f"http://127.0.0.1:{check_server.port}"
+    body = f'implementation = "rust"\nrust_binary = "bin/rcmw"\nserver = "{url}"\npool = "linux"\n'
+    code = cli.main(["worker", "--config", str(write_toml(tmp_path, body)), "--check"])
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert f"rcm: {RELATIVE_LINE}" in err, err
+
+
+def test_rw24_p6_g4_doctor_fails_on_a_relative_rust_binary_in_the_service_env(
+    tmp_path, doctor_env, capsys, version_ok
+):
+    svc_env = {"RCM_WORKER_IMPLEMENTATION": "rust", "RCM_WORKER_RUST_BINARY": "bin/rcmw"}
+    code, doc = run_doctor(capsys, tmp_path, doctor_env, "", svc_env=svc_env)
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert row["detail"] == RELATIVE_LINE, row
+    assert code == 1, doc
