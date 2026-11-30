@@ -16717,6 +16717,21 @@ MUTANTS = (
             "test_rw24_p6_7_each_shown_and_bracket_branch_has_its_own_case[handoff-shown]",
         ),
     ),
+    Mutant(
+        # triage-1 3 — 펼칠 수 없는 `~` 의 `RuntimeError` 가 설정 오류가 아니라 트레이스백으로 샌다
+        name="m5u-rust-binary-home-unknown",
+        path="src/remote_ci_monitor/config.py",
+        old="    except RuntimeError:  # mutcheck: m5u-rust-binary-home-unknown\n",
+        new="    except ArithmeticError:\n",
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_triage1_3_a_home_that_cannot_be_found_is_a_config_error",
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_triage1_3_check_stops_with_exit_2_on_a_home_that_cannot_be_found",
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_triage1_3_doctor_fails_on_a_home_that_cannot_be_found_in_the_service_env",
+        ),
+    ),
 )
 
 
