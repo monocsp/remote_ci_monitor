@@ -224,13 +224,9 @@ def version_refused(served: str, state: Any, tail: str | None) -> str:
     return msg
 
 
-def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None) -> Path:
-    """띄울 `rcmw`(§4.3). `rust_binary`(env 가 파일보다 먼저)가 있으면 그 파일이고, 없으면 서버가
-    내주는 이 버전의 `rcmw` 를 캐시에 받은 것이다(PR6, Q3 (a)). 쓸 수 없으면 `LaunchError`(한
-    줄) — Python 으로 물러나지 않는다. 서버가 404 `no_worker_binary` 로 답하면
-    `worker_binaries.NoServedBinary` 를 그대로 올린다(Q4 (a) — 부르는 쪽이 Python 워커로 돈다)."""
-    if cfg.rust_binary:
-        return check_binary(cfg)
+def served_target() -> str:
+    """서버가 `rcmw` 를 내줄 수 있는 이 머신의 target. 배포 target 이 아니면 `LaunchError` —
+    서버에 묻지 않고도 시작이 멈출 것을 안다(Q8 (d) · RW30). doctor 도 같은 판정을 쓴다(P6 G1)."""
     target = worker_binaries.host_target()
     if target not in worker_binaries.SERVED_TARGETS:
         # Q8 (d) · RW30 — 증거가 없는 target 은 목록에 없다. 서버에 묻지 않는다
@@ -239,6 +235,17 @@ def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None
             f"{NEEDS_BINARY} — no rcmw is published for {target or 'this platform'} (only "
             f'{published}); set rust_binary or use implementation = "python"'
         )
+    return target
+
+
+def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None) -> Path:
+    """띄울 `rcmw`(§4.3). `rust_binary`(env 가 파일보다 먼저)가 있으면 그 파일이고, 없으면 서버가
+    내주는 이 버전의 `rcmw` 를 캐시에 받은 것이다(PR6, Q3 (a)). 쓸 수 없으면 `LaunchError`(한
+    줄) — Python 으로 물러나지 않는다. 서버가 404 `no_worker_binary` 로 답하면
+    `worker_binaries.NoServedBinary` 를 그대로 올린다(Q4 (a) — 부르는 쪽이 Python 워커로 돈다)."""
+    if cfg.rust_binary:
+        return check_binary(cfg)
+    target = served_target()
     try:
         path = worker_binaries.fetch(
             cfg.server, cfg.token or None, target, root=follow.cache_root(), version=__version__
@@ -254,7 +261,20 @@ def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None
 CHECK_ROW = "rust binary"
 
 
-def binary_row(cfg: WorkerConfig) -> tuple[str, bool, str]:
+class BinaryRow(tuple):
+    """`binary_row` 의 행 — 표의 다른 행과 같은 (이름, 통과, 한 줄) 세 칸이고, 통과했으면 `path` 가
+    찾은 바이너리다. 구현 행이 그 파일의 경로 · sha256 을 말한다: 서버가 내준 `rcmw` 는 설정에
+    경로가 없고 캐시에 있다(P6 G1)."""
+
+    path: Path | None
+
+    def __new__(cls, row: tuple[str, bool, str], path: Path | None = None) -> BinaryRow:
+        self = super().__new__(cls, row)
+        self.path = path
+        return self
+
+
+def binary_row(cfg: WorkerConfig) -> BinaryRow:
     """`rcm worker --check` 의 바이너리 행 — 시작과 같은 `check_binary` 다(P3 1라운드 #2).
 
     시작이 종료 2 로 거절할 바이너리는 점검도 지나지 않는다: FAIL 과 그 한 줄. 쓸 수 있으면 ok 와
@@ -263,16 +283,18 @@ def binary_row(cfg: WorkerConfig) -> tuple[str, bool, str]:
     try:
         path = find_binary(cfg)
     except LaunchError as e:
-        return (CHECK_ROW, False, " · ".join(str(e).splitlines()))
+        return BinaryRow((CHECK_ROW, False, " · ".join(str(e).splitlines())))
     except worker_binaries.NoServedBinary as e:
         # 시작은 Python 워커로 돈다(Q4 (a)) — 고른 구현이 돌지 않으니 점검에서는 실패로 말한다
-        return (
-            CHECK_ROW,
-            False,
-            f"{NEEDS_BINARY} — no rcmw {e.version} for {e.target} on the server, so the start "
-            "runs the Python worker",
+        return BinaryRow(
+            (
+                CHECK_ROW,
+                False,
+                f"{NEEDS_BINARY} — no rcmw {e.version} for {e.target} on the server, so the start "
+                "runs the Python worker",
+            )
         )
-    return (CHECK_ROW, True, f"{path} · v{__version__}")
+    return BinaryRow((CHECK_ROW, True, f"{path} · v{__version__}"), path)
 
 
 # ── 넘기기 ────────────────────────────────────────────────────────────────────

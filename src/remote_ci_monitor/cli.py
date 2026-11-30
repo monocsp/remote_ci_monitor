@@ -5344,13 +5344,16 @@ def _impl_row(
     온다(`_worker_config`). 바이너리를 못 쓰면 FAIL 은 PR4 의 `rust binary` 행 하나이고 이 행은
     고치는 법의 warn 이다. 격리 속성만 붙었으면 사실과 지우는 법의 warn — 종료 코드는 그대로다.
     `binary` 는 그 `rust binary` 행이다 — 그 검사 결과를 함께 써서 `rcmw --version` 을 한 번만
-    부른다(P3 1라운드 L2)."""
+    부른다(P3 1라운드 L2). 그 행이 찾은 바이너리(`BinaryRow.path`)가 이 행이 말하는 파일이다 —
+    서버가 내준 `rcmw` 는 설정에 경로가 없고 캐시에 있다(P6 G1)."""
     from remote_ci_monitor import doctor
 
     checked = None
+    found = None
     if binary is not None and binary[0] == worker_launch.CHECK_ROW:
         checked = (binary[1] is True, binary[2])  # mutcheck: m5u-check-runs-rcmw-twice
-    got = doctor.worker_impl(cfg, os.environ, checked=checked)
+        found = getattr(binary, "path", None)  # mutcheck: m5u-check-impl-reads-the-config-path
+    got = doctor.worker_impl(cfg, os.environ, checked=checked, found=found)
     if not got.usable:
         return (doctor.IMPL_ROW, None, f"{got.implementation} · {got.fix}")
     if got.quarantine:  # mutcheck: m5u-check-ignores-quarantine

@@ -443,7 +443,8 @@ class WorkerImpl:
 
     `usable` 은 시작이 이 설정으로 뜨나다 — 판정은 시작과 같은 `worker_launch.check_binary` 다.
     못 뜨면 `problem` 이 시작이 낼 그 한 줄이고 `fix` 가 고치는 법이다. 격리 속성은 뜨더라도
-    `fix` 에 지우는 법을 싣는다(`quarantine`)."""
+    `fix` 에 지우는 법을 싣는다(`quarantine`). `unsure` 는 확인하지 못한 사실이 있다는 것이다 —
+    ok 가 아니라 warn 이고 `fix` 가 무엇을 모르는지와 확인하는 법이다(P6 G1 · G5)."""
 
     implementation: str
     usable: bool
@@ -451,17 +452,34 @@ class WorkerImpl:
     problem: str = ""
     fix: str = ""
     quarantine: bool = False
+    unsure: bool = False
+
+
+#: doctor 가 서버가 내주는 `rcmw` 를 말하는 사실 — 받지 않으니 확인하지 않았다(P6 G1)
+SERVED_NOT_CHECKED = "the rcmw the server hands out (not checked here)"
+SERVED_FIX = (
+    "rcm worker fetches it from the server at start; rcm worker --check --config <worker.toml> "
+    "fetches it now and shows its path, version and sha256"
+)
 
 
 def worker_impl(
-    cfg: Any, environ: Mapping[str, str], *, checked: tuple[bool, str] | None = None
+    cfg: Any,
+    environ: Mapping[str, str],
+    *,
+    checked: tuple[bool, str] | None = None,
+    found: Path | None = None,
 ) -> WorkerImpl:
     """`cfg`(관문을 지난 설정)의 구현 · 바이너리 사실. `environ` 은 구현을 고른 env 를 말하는 데만
     쓴다 — 값은 `cfg` 에 이미 들었다.
 
-    `checked` 는 같은 설정으로 이미 돈 `worker_launch.check_binary` 의 결과다(통과했나, 거절의 한
-    줄). 주면 바이너리 검사(`rcmw --version`)를 다시 하지 않는다 — `rcm worker --check` 의 `rust
-    binary` 행과 이 행이 한 번의 검사를 함께 쓴다(P3 1라운드 L2)."""
+    `checked` 는 같은 설정으로 이미 돈 `worker_launch.find_binary` 의 결과다(통과했나, 거절의 한
+    줄)이고 `found` 는 그것이 찾은 바이너리다. 주면 바이너리 검사(`rcmw --version`)를 다시 하지
+    않는다 — `rcm worker --check` 의 `rust binary` 행과 이 행이 한 번의 검사를 함께 쓴다(P3
+    1라운드 L2). 서버가 내준 `rcmw` 는 설정에 경로가 없으니 `found` 가 그 캐시 파일이다(P6 G1).
+
+    `checked` 없이(doctor) `rust_binary` 가 비었으면 서버에 묻지 않는다: 배포 target 이 아니면
+    시작이 낼 줄로 못 씀, 맞으면 「확인 안 함」(`unsure`)이다."""
     from remote_ci_monitor import worker_launch as wl
 
     impl = getattr(cfg, "implementation", "python")
@@ -471,8 +489,18 @@ def worker_impl(
     if checked is not None and not checked[0]:
         return WorkerImpl(impl, False, head, problem=checked[1], fix=_binary_fix(cfg))
     if checked is not None:
-        # `check_binary` 가 돌려주는 경로와 같은 식이다
-        path = Path(cfg.rust_binary).expanduser().absolute()
+        if found is None:
+            # `find_binary` 가 통과했는데 파일을 모른다 — 지어내지 않는다
+            fix = "the check did not say which file it found"
+            return WorkerImpl(impl, True, head, fix=fix, unsure=True)
+        path = found
+    elif not cfg.rust_binary:
+        try:
+            wl.served_target()  # mutcheck: m5u-doctor-served-anywhere
+        except wl.LaunchError as e:
+            return WorkerImpl(impl, False, head, problem=str(e), fix=_binary_fix(cfg))
+        facts = f"{head} · {SERVED_NOT_CHECKED}"
+        return WorkerImpl(impl, True, facts, fix=SERVED_FIX, unsure=True)
     else:
         try:
             path = wl.check_binary(cfg)  # 시작과 같은 검사 — `--version` 까지
@@ -536,6 +564,8 @@ def impl_requirement(cfg: Any, environ: Mapping[str, str]) -> dict[str, Any]:
     if not got.usable:
         return requirement(IMPL_ROW, "fail", got.problem, IMPL_NEEDED_FOR, got.fix)
     if got.quarantine:
+        return requirement(IMPL_ROW, "warn", got.facts, IMPL_NEEDED_FOR, got.fix)
+    if got.unsure:  # mutcheck: m5u-doctor-unsure-is-ok
         return requirement(IMPL_ROW, "warn", got.facts, IMPL_NEEDED_FOR, got.fix)
     return requirement(IMPL_ROW, "ok", got.facts, IMPL_NEEDED_FOR)
 
