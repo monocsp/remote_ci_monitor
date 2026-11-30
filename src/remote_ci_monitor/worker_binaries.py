@@ -42,9 +42,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 #: 내주는 target(Q8 (d) — 증거가 있는 macOS arm64 하나). 증거가 없는 target 은 이 목록과
 #: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
@@ -86,6 +86,8 @@ class Served:
 
     path: Path
     sha256: str
+    #: 라우트가 판정할 때 연 파일(`keep_open`) — 보내기가 같은 파일을 쓴다
+    fh: BinaryIO | None = field(default=None, compare=False, repr=False)
 
 
 class FetchError(Exception):
@@ -130,9 +132,22 @@ def _version_ok(version: str) -> bool:
     return valid_version(version)
 
 
-def served_binary(folder: Any, version: str, target: str) -> Served | None:
-    """`folder/<version>/<target>/rcmw` 가 보통 파일이고 `SHA256SUMS` 에 그 줄이 있으면 그것.
-    아니면 None — 라우트의 404 `no_worker_binary` 와 `local rcmw` 의 warn 이 이 하나로 정해진다.
+def _no_block(path: str, flags: int) -> int:
+    # 그 자리에 FIFO 가 있어도 여는 데서 멈추지 않는다 — 보통 파일인지는 연 fd 로 본다
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def served_binary(
+    folder: Any, version: str, target: str, *, keep_open: bool = False
+) -> Served | None:
+    """`folder/<version>/<target>/rcmw` 를 열 수 있고, 연 것이 보통 파일이고, `SHA256SUMS` 에 그
+    줄이 있으면 그것. 아니면 None — 라우트의 404 `no_worker_binary` 와 `local rcmw` 의 warn 이 이
+    하나로 정해진다.
+
+    「내준다」 는 열 수 있다는 뜻이다(P6-1 G5). 있기만 하고 못 여는 파일(모드 000 · 남의 소유)을
+    행은 ok 로, 라우트는 일반 500 으로 말하면 모든 Rust 워커가 종료 2 인데 점검은 정상으로
+    보인다. 라우트는 `keep_open` 으로 판정할 때 연 파일(`Served.fh`)을 받아 그대로 보낸다 —
+    판정과 보내기 사이에 지워져도 500 이 아니다. 행은 판정만 하고 닫는다.
 
     target 은 `SERVED_TARGETS` 에 든 것만 받는다(경로 조각이 되기 전에 허용 목록으로 거른다)."""
     if not folder or target not in SERVED_TARGETS or not _version_ok(version):
@@ -140,21 +155,31 @@ def served_binary(folder: Any, version: str, target: str) -> Served | None:
     base = Path(folder).expanduser() / version
     path = base / target / BINARY_NAME
     try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
+        fh = open(path, "rb", opener=_no_block)  # noqa: SIM115 — 아래에서 닫거나 넘긴다
+    except OSError:  # mutcheck: m5u-binary-served-unopenable
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            fh.close()
             return None
         sums = read_sums((base / SUMS_NAME).read_text(encoding="utf-8", errors="replace"))
     except OSError:
+        fh.close()
         return None
     sha = sums.get(f"{target}/{BINARY_NAME}")
-    return Served(path, sha) if sha else None
+    if not sha or not keep_open:
+        fh.close()
+    if not sha:
+        return None
+    return Served(path, sha, fh if keep_open else None)
 
 
 def send_binary(handler: Any, served: Served, version: str) -> None:
-    """200 과 그 파일. HEAD 면 머리만. 받는 쪽이 끊으면(캐시에 이미 있었다) 조용히 멈춘다."""
-    try:
-        fh = open(served.path, "rb")  # noqa: SIM115 — 아래 with
-    except OSError:
-        raise FileNotFoundError(served.path) from None
+    """200 과 `served_binary(..., keep_open=True)` 가 연 그 파일(닫는다). HEAD 면 머리만. 받는
+    쪽이 끊으면(캐시에 이미 있었다) 조용히 멈춘다."""
+    fh = served.fh
+    if fh is None:
+        raise ValueError("send_binary needs served_binary(..., keep_open=True)")
     with fh:
         size = os.fstat(fh.fileno()).st_size
         handler.send_response(200)

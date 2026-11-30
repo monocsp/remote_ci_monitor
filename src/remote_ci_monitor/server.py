@@ -6134,7 +6134,7 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self.app.require_worker_token(self._token())
             target = path[len(wb.ROUTE) :]
             folder = self.config.server.worker_binaries_dir
-            served = wb.served_binary(folder, self.app.version, target)
+            served = wb.served_binary(folder, self.app.version, target, keep_open=True)
             if served is None:
                 raise ApiError(
                     404,
