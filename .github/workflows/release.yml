@@ -209,7 +209,7 @@ jobs:
 
   pypi:
     name: pypi
-    needs: [smoke, rcmw-smoke]
+    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi

@@ -427,3 +427,18 @@ def test_rw33_github_release_uploads_the_smoked_file_with_sha256sums():
     for line in re.findall(r"^\s*gh release (?:upload|create) [^\n]*$", gh, re.M):
         assert "rcmw-aarch64-apple-darwin" in line and "SHA256SUMS" in line, line
         assert "dist/" in line, line
+
+
+def test_rw33_the_publishing_jobs_do_not_build_their_own_rcmw():
+    # 배포하는 rcmw 는 rcmw-smoke 가 시험한 산출물 그대로다 — github-release 나 pypi 가 다시
+    # 빌드하면 스모크하지 않은 바이트가 나간다(결정 391). 그 잡의 rcmw 는 내려받은 파일을
+    # 복사한 것 하나다
+    text = read(RELEASE)
+    for job in ("github-release", "pypi"):
+        block = job_block(text, job)
+        for word in ("cargo", "rustup", "rustc", "dtolnay/rust-toolchain"):
+            assert word not in block, (job, word)
+    gh = job_block(text, "github-release")
+    writes = re.findall(r"^[^\n#]*\brcmw-aarch64-apple-darwin\b[^\n]*$", gh, re.M)
+    made = [ln.strip() for ln in writes if not re.match(r"\s*gh release ", ln)]
+    assert made == ["cp aarch64-apple-darwin/rcmw rcmw-aarch64-apple-darwin"], made

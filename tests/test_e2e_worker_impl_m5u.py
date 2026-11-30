@@ -175,6 +175,37 @@ def test_rw26_e_the_replaced_tests_are_real_and_each_has_a_rust_twin():
     ]
 
 
+def test_rw26_e_a_twin_that_is_skipped_or_xfailed_does_not_replace_anything(tmp_path):
+    """RW26 (e) — 대신하는 Rust 시험이 skip · xfail 이면 이름은 맞아도 아무것도 대신하지 않는다.
+    함수의 표식(`skip` · `skipif` · `xfail`), 본문 맨 위의 `pytest.skip` · `pytest.xfail` 부르기,
+    모듈 `pytestmark` 의 `skip` · `xfail` 은 문제로 나온다. 모듈의 `skipif`(cargo 가 없는 머신 —
+    `RCM_REQUIRE_RUST=1` 이면 세션 오류)는 받는다."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    head = "import pytest\n\n"
+    (tests / "ok.py").write_text(
+        head + "pytestmark = pytest.mark.skipif(False, reason='no cargo')\n\n"
+        "def test_old():\n    pass\n\n\ndef test_twin():\n    assert True\n"
+    )
+    bodies = {
+        "skip": "@pytest.mark.skip(reason='later')\ndef test_twin():\n    pass\n",
+        "skipif": "@pytest.mark.skipif(True, reason='x')\ndef test_twin():\n    pass\n",
+        "xfail": "@pytest.mark.xfail\ndef test_twin():\n    pass\n",
+        "call_skip": "def test_twin():\n    pytest.skip('later')\n",
+        "call_xfail": "def test_twin():\n    pytest.xfail('later')\n",
+        "module_xfail": "pytestmark = [pytest.mark.xfail]\n\ndef test_twin():\n    pass\n",
+        "module_skip": "pytestmark = pytest.mark.skip\n\ndef test_twin():\n    pass\n",
+    }
+    for name, body in bodies.items():
+        (tests / f"{name}.py").write_text(head + body)
+    old = "tests/ok.py::test_old"
+    assert conftest.rust_replaced_problems({old: "tests/ok.py::test_twin"}, tmp_path) == []
+    for name in bodies:
+        twin = f"tests/{name}.py::test_twin"
+        got = conftest.rust_replaced_problems({old: twin}, tmp_path)
+        assert got == [f"{twin} (skipped or xfailed)"], (name, got)
+
+
 def test_rw26_the_pending_parser_skips_comments_and_keeps_the_reason():
     text = "# head\n\ntests/a.py::test_x  # PR5 git_ref\ntests/b.py::test_y#PR6\n"
     got = conftest.rust_pending(text)

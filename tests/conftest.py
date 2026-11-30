@@ -494,18 +494,65 @@ def _top_tests(path: Path) -> set[str]:
     return {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
 
 
+def _marks(node, names: set[str]) -> bool:
+    """`node` 안에 `pytest.mark.<names>` 나 `pytest.<names>(…)` 가 있나."""
+    import ast
+
+    for sub in ast.walk(node):
+        if not isinstance(sub, ast.Attribute) or sub.attr not in names:
+            continue
+        base = sub.value
+        if isinstance(base, ast.Attribute) and base.attr == "mark":
+            return True
+        if isinstance(base, ast.Name) and base.id == "pytest":
+            return True
+    return False
+
+
+def _skipped_tests(path: Path) -> set[str]:
+    """파일 맨 위의 시험 가운데 skip · xfail 인 것 — 함수의 표식(`skip` · `skipif` · `xfail`),
+    본문의 `pytest.skip` · `pytest.xfail`, 모듈 `pytestmark` 의 `skip` · `xfail`. 모듈의 `skipif`
+    는 받는다(cargo 가 없는 머신의 건너뛰기 — `RCM_REQUIRE_RUST=1` 이면 세션 오류다)."""
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return set()
+    tests = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    module = any(
+        isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)
+        and _marks(n.value, {"skip", "xfail"})
+        for n in tree.body
+    )
+    if module:
+        return {n.name for n in tests}
+    return {
+        n.name
+        for n in tests
+        if any(_marks(d, {"skip", "skipif", "xfail"}) for d in n.decorator_list)
+        or any(_marks(s, {"skip", "xfail"}) for s in n.body)
+    }
+
+
 def rust_replaced_problems(
     replaced: dict[str, str] | None = None, root: Path | None = None
 ) -> list[str]:
     """`RUST_REPLACED` 의 키 · 값 가운데 실제 시험이 아닌 노드(정렬). 빈 목록이 맞는 상태다 —
-    이름이 틀리면 python 전용 시험이 Rust 판에서 조용히 빠진 채 대신하는 시험이 없다."""
+    이름이 틀리면 python 전용 시험이 Rust 판에서 조용히 빠진 채 대신하는 시험이 없다. 대신하는
+    시험(값)이 skip · xfail 이면 `<노드> (skipped or xfailed)` 다 — 이름은 맞아도 아무것도 대신하지
+    않는다."""
     replaced = RUST_REPLACED if replaced is None else replaced
     root = Path(__file__).resolve().parents[1] if root is None else root
+    twins = set(replaced.values())
     out = []
     for node in sorted({*replaced, *replaced.values()}):
         path, _, name = node.partition("::")
         if not name or name not in _top_tests(root / path):
             out.append(node)
+        elif node in twins and name in _skipped_tests(root / path):  # mutcheck: m5u-twin-skip-ok
+            out.append(f"{node} (skipped or xfailed)")
     return out
 
 

@@ -15346,6 +15346,32 @@ MUTANTS = (
             "test_rw22_c_q4_a_only_404_no_worker_binary_falls_back_other_failures_stop_with_exit_2",
         ),
     ),
+    Mutant(
+        # `pypi` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 wheel 이 나간다(결정 391)
+        name="m5u-pypi-ignores-rcmw-smoke",
+        path=".github/workflows/release.yml",
+        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n",
+        new="    needs: smoke\n",
+        tests=(
+            "tests/test_ci_release_workflow.py::"
+            "test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke",
+        ),
+    ),
+    Mutant(
+        # `RUST_REPLACED` 의 대신하는 시험이 skip · xfail 이어도 받는다 — 이름은 맞는데 Rust 판에서
+        # 아무것도 대신하지 않는다(RW26 (e))
+        name="m5u-twin-skip-ok",
+        path="tests/conftest.py",
+        old=(
+            "        elif node in twins and name in _skipped_tests(root / path):"
+            "  # mutcheck: m5u-twin-skip-ok\n"
+        ),
+        new="        elif False:\n",
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_e_a_twin_that_is_skipped_or_xfailed_does_not_replace_anything",
+        ),
+    ),
 )
 
 
