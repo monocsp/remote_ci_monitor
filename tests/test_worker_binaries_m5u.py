@@ -1339,8 +1339,10 @@ def test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning(serv
 
 
 def test_rw22_a_binary_removed_while_the_route_reads_its_sums_is_never_a_500(served, monkeypatch):
-    # P6-1 G5 — 판정과 여는 것 사이에 파일이 지워져도 일반 500 이 아니다. 판정이 연 파일을 그대로
-    # 보내면 200 과 그 바이트다(연 뒤라 지워져도 읽힌다). 못 열었으면 404 `no_worker_binary`
+    # P6-1 G5 — 판정과 보내기 사이에 파일이 지워져도 일반 500 이 아니다. 판정이 연 파일을 그대로
+    # 보내므로 200 과 판정한 그 바이트다(연 뒤라 지워져도 읽힌다). triage-1 L2: 200 과 404 를
+    # 둘 다 받던 단언은 「판정한 바로 그 파일을 보낸다」를 잠그지 않았다(경로로 다시 열고 못 열면
+    # 404 로 답해도 초록). 변이 `m5u-send-binary-reopens-the-path` 가 그 보내기를 본다
     data = fake_bytes()
     stage(served.folder, data)
     binary = served.folder / __version__ / TARGET / "rcmw"
@@ -1351,12 +1353,101 @@ def test_rw22_a_binary_removed_while_the_route_reads_its_sums_is_never_a_500(ser
         return real(text)
 
     monkeypatch.setattr(wb, "read_sums", sums_then_gone)
-    status, _h, body = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
-    assert status != 500, body
-    if status == 200:
-        assert body == data
+    status, headers, body = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
+    assert not binary.exists(), "the file went away between the check and the send"
+    assert status == 200, body
+    assert body == data
+    sha = {k.lower(): v for k, v in headers.items()}[wb.SHA_HEADER.lower()]
+    assert sha == hashlib.sha256(data).hexdigest()
+
+
+def _rcmw_log_lines(err: str) -> list[str]:
+    return [line for line in err.splitlines() if "rcmw" in line]
+
+
+def _break(binary: Path, kind: str) -> str:
+    """`binary` 를 있는데 못 여는 것으로 바꾸고 행이 말할 까닭을 돌려준다."""
+    if kind == "mode_000":
+        binary.chmod(0o000)
+        return f"cannot read {binary} (Permission denied)"
+    binary.unlink()
+    if kind == "fifo":
+        os.mkfifo(binary)
     else:
-        assert status == 404 and json.loads(body)["code"] == wb.NO_BINARY_CODE, body
+        binary.mkdir()
+    return f"{binary} is not a regular file"
+
+
+def _mend(binary: Path, data: bytes) -> None:
+    if binary.is_dir() and not binary.is_symlink():
+        binary.rmdir()
+    elif binary.exists() and not stat.S_ISREG(binary.stat().st_mode):
+        binary.unlink()
+    if not binary.exists():
+        binary.write_bytes(data)
+    binary.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file")
+@pytest.mark.parametrize("kind", ["mode_000", "fifo", "folder"])
+def test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_once(
+    served, capsys, kind
+):
+    # triage-1 L1 — 있는데 못 여는 파일이면 `local rcmw` 행은 「no rcmw … in <폴더>」 만 말했고 서버
+    # 로그에는 404 의 까닭이 없었다. 그러면 모든 Rust 워커가 Python 워커로 도는데(결정 365)
+    # 운영자는 모드 · 소유자를 볼 줄 모른다. 행은 경로와 까닭을, 서버 로그는 같은 까닭을 한 번
+    # 말한다. 워커가 받는 404 는 파일이 없을 때와 한 글자도 다르지 않다(와이어 고정)
+    data = fake_bytes()
+    _gone, _h, absent = served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)
+    stage(served.folder, data)
+    binary = served.folder / __version__ / TARGET / "rcmw"
+    why = _break(binary, kind)
+    try:
+        row = wb.local_rcmw_row(served.cfg)
+        capsys.readouterr()
+        answers = [
+            served.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True) for _ in range(3)
+        ]
+        err = capsys.readouterr().err
+    finally:
+        _mend(binary, data)
+    assert row == ("local rcmw", None, f"{why} — Rust workers will run the Python worker")
+    for status, _h, body in answers:
+        assert status == 404, body
+        assert body == absent  # 와이어는 그대로
+    assert _rcmw_log_lines(err) == [
+        f"[rcm] rcmw {__version__} for {TARGET}: {why} — answering 404 {wb.NO_BINARY_CODE}, "
+        "so Rust workers run the Python worker"
+    ], err
+    assert WORKER not in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file")
+def test_rw20_a_l1_the_server_logs_the_reason_again_only_after_it_was_served_in_between(
+    served, capsys
+):
+    # triage-1 L1 — 요청마다 쏟아지지 않는다: 같은 까닭은 한 번. 고쳐져 내준 뒤 다시 못 열면
+    # 다시 한 번. 파일이 그냥 없는 것은(올린 뒤 아직 안 옮긴 서버, Q4 (a)) 로그에 남기지 않는다
+    data = fake_bytes()
+    url = f"/worker/binary/{TARGET}"
+    capsys.readouterr()
+    assert served.req("GET", url, token=WORKER, raw=True)[0] == 404  # 아직 없다
+    assert _rcmw_log_lines(capsys.readouterr().err) == []
+    stage(served.folder, data)
+    binary = served.folder / __version__ / TARGET / "rcmw"
+    try:
+        binary.chmod(0o000)
+        assert served.req("GET", url, token=WORKER, raw=True)[0] == 404
+        assert served.req("GET", url, token=WORKER, raw=True)[0] == 404
+        binary.chmod(0o755)
+        status, _h, body = served.req("GET", url, token=WORKER, raw=True)
+        assert (status, body) == (200, data)
+        binary.chmod(0o000)
+        assert served.req("GET", url, token=WORKER, raw=True)[0] == 404
+        err = capsys.readouterr().err
+    finally:
+        binary.chmod(0o755)
+    assert len(_rcmw_log_lines(err)) == 2, err
 
 
 @pytest.mark.parametrize(
