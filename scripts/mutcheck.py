@@ -15230,6 +15230,95 @@ MUTANTS = (
         tests=("probe::tests::p6_t4_",),
         runner="cargo",
     ),
+    # ── M5u PR7 — 서버의 구현 표식 · 점검과 doctor 의 구현 행 · 가드의 rcmw ──
+    Mutant(
+        # 서버가 키 없는 워커(Python)를 python 으로 채운다 — 결정 374 는 「—」(§7.6)
+        name="m5u-impl-marker-defaults-python",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            impl = self.worker_impl_of(view.id)"
+            "  # mutcheck: m5u-impl-marker-defaults-python\n"
+        ),
+        new='            impl = self.worker_impl_of(view.id) or "python"\n',
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw35_a_rust_worker_shows_rust_and_a_python_worker_has_no_key",
+        ),
+    ),
+    Mutant(
+        # 표식을 `_check_pairing` 앞에서 읽는다 — 짝짓기가 거절한 등록이 표식을 바꾼다(RW35)
+        name="m5u-impl-marker-before-pairing",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        self._check_pairing(token, body, session, pool)\n",
+        new=(
+            '        self.remember_worker_impl(token.name, body.get("worker_impl"))\n'
+            "        self._check_pairing(token, body, session, pool)\n"
+        ),
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw35_d_a_registration_refused_by_pairing_leaves_no_marker",
+        ),
+    ),
+    Mutant(
+        # 새 세션(새 프로세스)이 표식을 바꾸지 않는다 — 앞 프로세스의 rust 를 물려받는다(RW35)
+        name="m5u-impl-marker-inherited",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        # 구현 표식(M5u 결정 374) — 새 프로세스의 값이다."
+            " 안 보낸 Python 워커면 지운다\n"
+            '        self.remember_worker_impl(token.name, body.get("worker_impl"))'
+            "  # type: ignore[attr-defined]\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw35_b_every_registration_replaces_the_marker",
+        ),
+    ),
+    Mutant(
+        # `rcm worker --check` 가 격리 속성을 보지 않는다 — 브라우저로 받은 rcmw 가 ok(RW24)
+        name="m5u-check-ignores-quarantine",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if got.quarantine:  # mutcheck: m5u-check-ignores-quarantine\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw24_check_names_the_quarantine_attribute_and_how_to_clear_it",
+        ),
+    ),
+    Mutant(
+        # doctor 의 구현 행이 관문을 보지 않는다 — `rcm worker` 가 종료 2 로 거절할 설정이 ok(RW24)
+        name="m5u-doctor-skips-the-gate",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        wl.refuse_unsupported(cfg)\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw24_doctor_names_a_config_the_rust_gate_refuses",
+        ),
+    ),
+    Mutant(
+        # 가드가 `rcmw` 를 알아보지 못한다 — 운영 설정으로 부른 `rcmw run` 이 지나간다(§7.6)
+        name="m5u-guard-misses-rcmw",
+        path="tools/guard_production.py",
+        old="    if head == RCMW:  # mutcheck: m5u-guard-misses-rcmw\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_rcmw_run_gets_the_same_refusal_as_rcm_worker",
+        ),
+    ),
+    Mutant(
+        # 가드가 넘기기 문서의 `data_dir` 을 보지 않는다 — 운영 data_dir 을 넘긴 rcmw 가 지나간다
+        name="m5u-guard-ignores-the-handoff",
+        path="tools/guard_production.py",
+        old="    if inside(data, prod.data_dir):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_production_rcmw.py::"
+            "test_rw24_a_handoff_file_that_names_the_production_data_dir_is_refused",
+        ),
+    ),
 )
 
 
