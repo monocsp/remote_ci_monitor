@@ -940,3 +940,196 @@ def test_rw24_p3r3_no_production_install_means_no_rcmw_net(docs):
         "rcmw --version | head -1",
     ):
         assert bash(command, prod=NO_PROD) is None, command
+
+
+# ── P3 4라운드: 그물 밖이라고 건너뛰는 것은 글로 읽는 here-document 몸뿐이다 ─────────────
+#
+# 3라운드는 그물 밖 글에서 rcmw 로 읽힌 조각을 모두 건너뛰었다. 그래서 그물이 명령 자리로 보지
+# 않는 rcmw(`cargo run -p rcmw` 의 인자, `{fd}<x` 뒤의 머리)가 감싼 운영 명령이 다시 지나갔다.
+# 3라운드 전에는 막혔다.
+
+WORKER_PROD = f"rcm worker --config {PROD_WORKER}"
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "cargo run -p rcmw -- supervise --parent 1 --grace 5 -- {inner}",
+        "cargo run --bin rcmw -- supervise --parent 1 --grace 5 -- {inner}",
+        "cargo r --package=rcmw -- supervise --parent 1 --grace 5 -- {inner}",
+        "{{fd}}<x rcmw supervise --parent 1 --grace 5 -- {inner}",
+        "{{fd}}<x cargo run -p rcmw -- supervise --parent 1 --grace 5 -- {inner}",
+        "3<x rcmw supervise --parent 1 --grace 5 -- {inner}",
+        "time cargo run -p rcmw -- supervise --parent 1 --grace 5 -- {inner}",
+        "nice -n 5 rcmw supervise --parent 1 --grace 5 -- {inner}",
+        "env -u X rcmw supervise --parent 1 --grace 5 -- {inner}",
+        "timeout -s KILL 5 rcmw supervise --parent 1 --grace 5 -- {inner}",
+        # 셸이 실행하는 here-document 몸은 글이 아니다
+        "bash <<'EOF'\ncargo run -p rcmw -- supervise --parent 1 --grace 5 -- {inner}\nEOF",
+        "cat <<'EOF' | sh\nrcmw supervise --parent 1 --grace 5 -- {inner}\nEOF",
+        # 몸의 아포스트로피가 뒤의 진짜 명령을 몸 줄에 붙이지 않는다
+        "cat <<'EOF' > x.md\nit's\nEOF\nrcmw supervise --parent 1 --grace 5 -- {inner}",
+    ],
+)
+def test_rw24_p3r4_1_an_inner_production_command_is_refused_again(shape):
+    # HIGH(퇴행) — 3라운드 전에는 막혔다
+    want = denied(WORKER_PROD)
+    reason = denied(shape.format(inner=WORKER_PROD))
+    assert want in reason, reason
+
+
+def test_rw24_p3r4_1_a_body_apostrophe_does_not_hide_rcm_worker():
+    # 같은 붙음이 rcm worker 도 숨겼다 — 몸 줄 `it's` 가 따옴표를 열어 뒤 줄까지 한 조각이었다
+    want = denied(WORKER_PROD)
+    assert denied(f"cat <<'EOF' > x.md\nit's\nEOF\n{WORKER_PROD}") == want
+
+
+def test_rw24_p3r4_1_only_here_document_body_lines_are_left_unjudged():
+    # `rcmw=False`(그물 밖)에서도 몸이 아닌 조각은 판정한다
+    from test_guard_production import PROD, WORKTREE, guard
+
+    command = f"rcmw supervise --parent 1 --grace 5 -- {WORKER_PROD}"
+    verdict = guard._segments_verdict(command, WORKTREE, PROD, False, {}, rcmw=False)
+    assert verdict is not None and verdict.decision == "deny", verdict
+    assert guard._split_segments("cat <<'EOF' > x\nit's\nEOF\nls") == [
+        "cat <<'EOF' > x",
+        "it's",
+        "ls",
+    ]
+
+
+# ── P3 4라운드: 감싸는 명령 뒤의 명령 자리는 첫 낱말 하나다 ──────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "time cargo build -p rcmw",
+        "timeout 900 cargo test -p rcmw",
+        "env RUSTFLAGS=x cargo clippy -p rcmw",
+        "time pytest -k rcmw",
+        "sudo cp rust/target/release/rcmw /usr/local/bin",
+        "time ls *",
+        "for f in a b; do ls *; done",
+        "nice -n 5 cargo test -p rcmw --locked",
+        "timeout -k 5 600 ./.venv/bin/python -m pytest -k rcmw -q",
+        "nohup cargo build -p rcmw > build.log 2>&1",
+        "cat <<'EOF' > notes.md\nrcmw supervise --parent 1 --grace 5 -- " + WORKER_PROD + "\nEOF",
+    ],
+)
+def test_rw24_p3r4_2_only_the_word_a_wrapper_runs_is_a_command_place(command):
+    # MED — 감싸기 뒤 낱말을 모두 명령 자리로 읽어 평범한 명령을 막았다
+    assert bash(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "sudo -u me rcmw --version; true",
+        "sudo -u me rcmw supervise --parent 1 --grace 5 -- " + WORKER_PROD,
+        "timeout 5 rcmw --version; true",
+        "nice -n 5 rcmw --version | cat",
+        "env -u X FOO=1 rcmw --version | cat",
+        "env -S 'rcmw --version' | cat",
+        "time -p r?mw --version | cat",
+        "sudo -- rcmw --version | cat",
+        "uv run rcmw --version | cat",
+        "bash -lc 'rcmw --version' | cat",
+        "watch -n 1 'rcmw --version' | cat",
+        "ssh -p 22 build-02 rcmw --version | cat",
+        "if true; then rcmw --version; fi",
+    ],
+)
+def test_rw24_p3r4_2_the_command_a_wrapper_runs_is_still_under_the_net(shape):
+    # 감싸기의 옵션 · 옵션 값을 지난 첫 낱말은 여전히 명령 자리다
+    cannot_judge(shape)
+
+
+# ── P3 4라운드: git · gh 예외는 글만 남기는 하위 명령의 글 인자뿐이다 ─────────────────
+
+HANDOFF_RUN = "rcmw run --handoff-fd 3 3<h.json"
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "git -c alias.x='!{h}' x",
+        "git config alias.x '!{h}'",
+        "gh alias set x '!{h}'",
+        "git rebase -x '{h}' HEAD~1",
+        "git bisect run {h}",
+        "git submodule foreach '{h}'",
+        "git filter-branch --tree-filter '{h}' HEAD",
+        "git -c core.sshCommand='{h}' fetch",
+        "git -c core.pager='{h}' log",
+        "git -c alias.x='!{h}' commit -m 'x'",
+        "GIT_EDITOR='{h}' git commit",
+        "git commit -m x && git -c core.pager='{h}' log",
+    ],
+)
+def test_rw24_p3r4_3_text_that_git_or_gh_runs_is_under_the_net(shape):
+    # MED/LOW — git · gh 의 모든 글을 커밋 메시지로 보았다. 별칭 · `-x` · `bisect run` ·
+    # `core.pager` 는 git 이 실행한다
+    cannot_judge(shape.format(h=HANDOFF_RUN))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "fix(guard): ' + HANDOFF_RUN + ' 을 읽는다"',
+        "git commit --message='" + HANDOFF_RUN + "'",
+        "git commit -m'rcmw run --handoff-fd 3'",
+        'git -C /tmp/x commit -q -m "rcmw run --handoff-fd 3"',
+        'git tag -a v1 -m "rcmw run --handoff-fd 3"',
+        'git notes add -m "rcmw run --handoff-fd 3"',
+        'gh pr create --base dev --title "rcmw --handoff-fd" --body "' + HANDOFF_RUN + '"',
+        "gh issue comment 1 -b 'rcmw run --handoff-fd 3'",
+        "gh release create v1 --notes 'rcmw run --handoff-fd 3'",
+        "gh pr edit 315 --body '" + HANDOFF_RUN + "'",
+        "git commit -F - <<'EOF'\n" + HANDOFF_RUN + "\nEOF",
+    ],
+)
+def test_rw24_p3r4_3_text_left_by_commit_tag_notes_and_gh_passes(command):
+    assert bash(command) is None, command
+
+
+# ── P3 4라운드: 따옴표 안의 `~` · heredoc 을 품은 커밋 메시지 ─────────────────────────
+
+
+def test_rw24_p3r4_4a_a_quoted_tilde_is_not_the_home_folder(tmp_path, monkeypatch):
+    # LOW — bash 는 `3<'~/h.json'` 을 cwd 의 `./~/h.json` 으로 읽는다. 훅은 홈으로 펼쳤다
+    handoff(tmp_path, tmp_path / "w", "h.json")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert bash("rcmw run --handoff-fd 3 3<~/h.json") is None
+    for shape in (
+        "rcmw run --handoff-fd 3 3<'~/h.json'",
+        'rcmw run --handoff-fd 3 3<"~/h.json"',
+        "rcmw run --handoff-fd 3 3<'~'/h.json",
+    ):
+        cannot_judge(shape)
+
+
+def test_rw24_p3r4_4b_a_commit_message_from_a_quoted_here_document_passes():
+    # LOW — `$(cat <<'EOF' … EOF)` 몸의 아포스트로피를 따옴표로 읽어 글을 나누지 못했다
+    for body in ("fix(rust): rcmw don't stop", "fix(rust): " + HANDOFF_RUN + ", don't"):
+        command = "git commit -m \"$(cat <<'EOF'\n" + body + '\n\nbody\nEOF\n)"'
+        assert bash(command) is None, command
+
+
+def test_rw24_p3r4_4b_a_here_document_that_ends_early_runs_the_rest():
+    # 몸 안에 끝 낱말 줄이 먼저 오면 그 뒤 줄은 `$(…)` 안의 명령이다
+    command = "git commit -m \"$(cat <<'EOF'\nx\nEOF\n" + HANDOFF_RUN + '\nEOF\n)"'
+    cannot_judge(command)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rcmw run --handoff-fd 3 3<{good} -- worker --config =rcm",
+        "rcmw run --handoff-fd 3 3<{good} -- worker --config a~b",
+    ],
+)
+def test_rw24_p3r4_4c_a_word_the_shell_may_expand_is_not_plain(docs, shape):
+    # 4c — `=명령`(zsh) · 가운데의 `~` 는 셸이 펼칠 수 있다
+    _, good, _ = docs
+    cannot_judge(shape.format(good=good))
