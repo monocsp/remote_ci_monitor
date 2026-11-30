@@ -1558,6 +1558,76 @@ another version it stops claiming, reports the jobs it has and restarts through 
 set `implementation = "python"` (or remove the variable) and restart the worker; both use the same
 `data_dir`.
 
+### The worker binary the server hands out: `worker_binaries_dir`
+
+A Rust worker without `rust_binary` gets `rcmw` from its server, so upgrading the server upgrades
+every Rust worker. Put the binaries in a folder on the server machine and name it in
+`server.toml` (read at start, so restart the server after changing it):
+
+```toml
+[server]
+worker_binaries_dir = "~/.local/share/rcm/worker-binaries"
+```
+
+The folder holds one subfolder per rcm version, laid out like the release assets
+(`rcmw-aarch64-apple-darwin` and `SHA256SUMS` on the release page):
+
+```
+worker-binaries/
+  0.14.0/
+    SHA256SUMS                    # <sha256>  aarch64-apple-darwin/rcmw
+    aarch64-apple-darwin/rcmw     # the release asset rcmw-aarch64-apple-darwin, chmod +x
+```
+
+`shasum -a 256 -c SHA256SUMS`, run inside the version folder, checks the copy. A binary built
+with `cargo build --release --locked` in `rust/` works the same way, with its own `SHA256SUMS` line.
+A file downloaded with a browser carries the quarantine attribute; remove it with
+`xattr -d com.apple.quarantine aarch64-apple-darwin/rcmw`.
+
+The server serves only its own version, at `GET /worker/binary/aarch64-apple-darwin`, to worker
+tokens; the answer carries the sha256 from `SHA256SUMS`. With no file, a file the server cannot
+open (check its mode and owner), no `SHA256SUMS` line or no `worker_binaries_dir`, it answers
+`404` with the code `no_worker_binary`. Only macOS on Apple
+silicon (`aarch64-apple-darwin`) is published; on any other machine `implementation = "rust"`
+needs `rust_binary`, and without it the worker stops with exit 2.
+
+The worker (the `rcm worker` that hands over to `rcmw`) keeps the file in
+`$XDG_CACHE_HOME/rcm/workers/<first 16 characters of the sha256>/rcmw` (`~/.cache` when
+`XDG_CACHE_HOME` is not set) and fetches it only when the file there does not have that sha256 (it
+measures the file again at each start). It keeps the three binaries it used last, the one it is
+about to run among them, and removes what a download killed midway left behind once it is an
+hour old. The trust
+model is the one of client following: the worker runs code its server hands out. The sha256 catches
+a broken transfer; it does not prove who built the file. The worker uses the folder only when it
+is its own and `0700`, refuses an answer over 64 MiB, a short download, a sha256 that does not
+match and an `rcmw` of another version, and does not follow a redirect, so the token never goes to
+another host. Each of these stops the worker with exit 2 and one line; it does not fall back to the
+Python worker. The one exception is the server's `404 no_worker_binary`: the worker writes
+`rcm: no rcmw 0.14.0 for aarch64-apple-darwin on the server — running the Python worker` and runs
+the Python worker, so a server upgraded before its binaries were copied keeps its machines working.
+The running jobs of a Rust worker are reported as usual before it restarts into the new version.
+
+`rcm check --config server.toml` on the server machine shows whether this version's binary is in
+place, from the same check the route uses:
+
+```
+warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin in /…/worker-binaries — Rust workers will run the Python worker
+ok    local rcmw    0.14.0 · aarch64-apple-darwin · /…/worker-binaries
+```
+
+When the file is there but the server cannot open it, the row names the file and the reason, and
+the server log says the same once (and once more only after the file was served in between); the
+worker still gets the same `404 no_worker_binary`:
+
+```
+warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin: cannot read /…/worker-binaries/0.14.0/aarch64-apple-darwin/rcmw (Permission denied) — Rust workers will run the Python worker
+```
+
+The row is a warning, not a failure, so the exit code does not change, and there is no row when
+`worker_binaries_dir` is not set. Each tagged release builds `rcmw` on a macOS runner, runs the
+smoke test on that exact file and only then attaches it to the release with `SHA256SUMS`; when the
+smoke test fails, neither the release nor the wheel is published.
+
 **Following the server's version.** A worker installed from a wheel runs the server's version
 of `rcm`, as a session does. When it starts, it asks the server for its version (always afresh)
 and, when they differ, fetches the server's wheel and starts that version in the same process.

@@ -6,8 +6,11 @@
 1. 서버를 찾기 전에 Rust 가 모르는 설정을 거절한다(`refuse_unsupported`, `cli._worker_config`
    안 `load_worker_config` 바로 뒤의 한 줄). 빈 `server` · `auto`, `RUST_REFUSED_KEYS` 의 값,
    `https://` 서버 — 처음 걸린 하나만 말하고 종료 2. 그 머신은 Python 워커로 돈다.
-2. 따라가기 ① 뒤에 바이너리를 찾고 검사한다(`check_binary`). 경로 · 실행 비트 · 아키텍처 ·
-   `--version` 이 하나라도 틀리면 종료 2 와 한 줄이고 Python 으로 물러나지 않는다(결정 362).
+2. 따라가기 ① 뒤에 바이너리를 찾고 검사한다(`find_binary`). `rust_binary`(env 가 파일보다 먼저)가
+   있으면 그 파일, 없으면 서버가 내주는 `rcmw` 를 캐시에 받은 것이다(`worker_binaries.fetch`,
+   PR6). 경로 · 실행 비트 · 아키텍처 · `--version` · sha256 · 크기 · 캐시 폴더 권한이 하나라도
+   틀리면 종료 2 와 한 줄이고 Python 으로 물러나지 않는다(결정 362). Python 으로 도는 길은 서버가
+   404 `no_worker_binary` 로 답한 때 하나다(Q4 (a), 결정 365).
 3. 풀린 설정을 JSON 한 문서로 이름 없는 0600 임시 파일에 쓰고 그 fd 만 상속시켜 같은 PID 로
    `rcmw run --handoff-fd <n> -- <원래 argv>` 를 exec 한다. 토큰은 argv · 디스크 경로에 없다.
 
@@ -31,7 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow
+from remote_ci_monitor import __version__, follow, worker_binaries
 from remote_ci_monitor.config import ConfigError, WorkerConfig
 
 #: 풀린 설정 가운데 Rust 에 넘기는 필드(F62). 토큰 · `server_name` 포함
@@ -169,32 +172,82 @@ def binary_version(path: Path) -> str | None:
     return done.stdout.decode("utf-8", "replace").strip()
 
 
-def check_binary(cfg: WorkerConfig, *, machine: str | None = None) -> Path:
-    """띄울 `rcmw` 경로. 쓸 수 없으면 `LaunchError`(한 줄) — Python 으로 물러나지 않는다.
+#: `rust_binary` 도 서버의 `rcmw` 도 못 쓸 때의 줄 머리
+NEEDS_BINARY = (
+    'implementation = "rust" needs rust_binary (or RCM_WORKER_RUST_BINARY) or the rcmw the '
+    "server hands out"
+)
 
-    찾는 순서는 `rust_binary`(env 가 파일보다 먼저 — `load_worker_config` 가 적용했다) 하나다.
-    서버가 내주는 바이너리의 캐시(PR6)는 아직 없다. PATH 는 보지 않는다(§4.3)."""
-    if not cfg.rust_binary:
-        raise LaunchError(
-            'implementation = "rust" needs rust_binary (or RCM_WORKER_RUST_BINARY) — '
-            "the path of the rcmw binary"
-        )
-    path = Path(cfg.rust_binary).expanduser().absolute()
+
+def check_file(path: Path, label: str, *, machine: str | None = None) -> Path:
+    """`path` 를 띄울 수 있나 — 있음 · 실행 비트 · 아키텍처 · `--version`. 아니면 `LaunchError`."""
     if not path.exists():
-        raise LaunchError(f"rust_binary {path} does not exist")
+        raise LaunchError(f"{label} {path} does not exist")
     if not path.is_file() or not os.access(path, os.X_OK):
-        raise LaunchError(f"rust_binary {path} is not executable")
-    here = normalize_arch(machine or platform.machine())
+        raise LaunchError(f"{label} {path} is not executable")
+    here = normalize_arch(machine or worker_binaries.host_arch())
     archs = binary_archs(path)
     if here not in archs:
         built = ", ".join(sorted(archs)) or "an unknown platform"
-        raise LaunchError(f"rust_binary {path} is built for {built}, this machine is {here}")
+        raise LaunchError(f"{label} {path} is built for {built}, this machine is {here}")
     got = binary_version(path)
     if got != __version__:
         raise LaunchError(
-            f"rust_binary {path} reports version {got or '(none)'}, this rcm is {__version__}"
+            f"{label} {path} reports version {got or '(none)'}, this rcm is {__version__}"
         )
     return path
+
+
+def check_binary(cfg: WorkerConfig, *, machine: str | None = None) -> Path:
+    """`rust_binary` 의 경로를 검사해 준다. 없으면 `LaunchError` — 서버의 `rcmw` 는
+    `find_binary` 가 받는다. PATH 는 보지 않는다(§4.3)."""
+    if not cfg.rust_binary:
+        raise LaunchError(f"{NEEDS_BINARY} — the path of the rcmw binary")
+    path = Path(cfg.rust_binary).expanduser().absolute()
+    return check_file(path, "rust_binary", machine=machine)
+
+
+def version_refused(served: str, state: Any, tail: str | None) -> str:
+    """서버가 다른 버전의 `rcmw` 를 내줄 때의 줄 — 등록의 버전 409 와 같은 문장과 꼬리다
+    (`cli._worker_follow_409` 의 따라가지 않는 갈래). 줄이 둘이면 줄바꿈으로 잇는다."""
+    msg = f"worker version {__version__}, server {served} — install the same release"
+    boot = follow.booted()
+    if boot is not None and not boot.get("loaded"):
+        # BOOT 가 그 폴더에 `.bad` 를 남겼다 — 치우는 안내를 먼저(cli 의 같은 갈래와 같은 순서)
+        path = boot.get(follow.ENV_FOLLOWED_PATH)
+        head = f"remove {path} to fetch it again\n" if path else ""
+        return f"{head}{msg} · not following: {follow.reason_text('boot_failed')}"
+    if tail:
+        return f"{msg} · {tail}"
+    if state is not None and getattr(state, "warn", None):
+        return f"{msg} · not following: {state.warn_text}"
+    return msg
+
+
+def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None) -> Path:
+    """띄울 `rcmw`(§4.3). `rust_binary`(env 가 파일보다 먼저)가 있으면 그 파일이고, 없으면 서버가
+    내주는 이 버전의 `rcmw` 를 캐시에 받은 것이다(PR6, Q3 (a)). 쓸 수 없으면 `LaunchError`(한
+    줄) — Python 으로 물러나지 않는다. 서버가 404 `no_worker_binary` 로 답하면
+    `worker_binaries.NoServedBinary` 를 그대로 올린다(Q4 (a) — 부르는 쪽이 Python 워커로 돈다)."""
+    if cfg.rust_binary:
+        return check_binary(cfg)
+    target = worker_binaries.host_target()
+    if target not in worker_binaries.SERVED_TARGETS:
+        # Q8 (d) · RW30 — 증거가 없는 target 은 목록에 없다. 서버에 묻지 않는다
+        published = ", ".join(worker_binaries.SERVED_TARGETS)
+        raise LaunchError(
+            f"{NEEDS_BINARY} — no rcmw is published for {target or 'this platform'} (only "
+            f'{published}); set rust_binary or use implementation = "python"'
+        )
+    try:
+        path = worker_binaries.fetch(
+            cfg.server, cfg.token or None, target, root=follow.cache_root(), version=__version__
+        )
+    except worker_binaries.VersionMismatch as e:
+        raise LaunchError(version_refused(follow.clean(e.served), state, tail)) from None
+    except worker_binaries.FetchError as e:
+        raise LaunchError(f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}") from None
+    return check_file(path, "rcmw", machine=None)
 
 
 #: `rcm worker --check` 표의 바이너리 행 이름
@@ -208,9 +261,17 @@ def binary_row(cfg: WorkerConfig) -> tuple[str, bool, str]:
     경로 · 버전이다. 행 하나만 더하고, 종료 코드는 `--check` 의 규칙(FAIL 이 있으면 1) 그대로다.
     경로 · target · sha256 을 늘어놓는 구현 행은 PR7 의 몫이다."""
     try:
-        path = check_binary(cfg)
+        path = find_binary(cfg)
     except LaunchError as e:
-        return (CHECK_ROW, False, str(e))
+        return (CHECK_ROW, False, " · ".join(str(e).splitlines()))
+    except worker_binaries.NoServedBinary as e:
+        # 시작은 Python 워커로 돈다(Q4 (a)) — 고른 구현이 돌지 않으니 점검에서는 실패로 말한다
+        return (
+            CHECK_ROW,
+            False,
+            f"{NEEDS_BINARY} — no rcmw {e.version} for {e.target} on the server, so the start "
+            "runs the Python worker",
+        )
     return (CHECK_ROW, True, f"{path} · v{__version__}")
 
 
@@ -298,9 +359,9 @@ def run_rust(
 ) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 
-    None 은 「Python 워커로 돈다」이다. 지금은 그 길이 없다 — 서버가 그 버전의 바이너리가 없다고
-    404 `no_worker_binary` 로 답한 때만 열린다(Q4 (a), PR6). 그 밖의 바이너리 문제는 종료 2 이고
-    물러나지 않는다(결정 362)."""
+    None 은 「Python 워커로 돈다」이다. 서버가 그 버전의 바이너리가 없다고 404
+    `no_worker_binary` 로 답한 때만이다(Q4 (a), 결정 365) — 한 줄을 남긴다. 그 밖의 바이너리
+    문제는 종료 2 이고 물러나지 않는다(결정 362)."""
     state = None
     if getattr(args, "follow_enabled", False):
         try:
@@ -310,9 +371,13 @@ def run_rust(
             return 2
     following, tail = follow_policy(state)
     try:
-        binary = check_binary(cfg)
+        binary = find_binary(cfg, state=state, tail=tail)
+    except worker_binaries.NoServedBinary as e:
+        err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
+        return None
     except LaunchError as e:
-        err(str(e))
+        for line in str(e).splitlines():
+            err(line)
         return 2  # mutcheck: m5u-impl-falls-back-to-python
     doc = handoff(
         cfg,

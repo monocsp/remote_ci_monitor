@@ -4863,6 +4863,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             rows.append(_public_url_row(cfg.server))
             rows.append(local_presets_row(cfg))
             rows.append(local_shelf_row(cfg))
+            rows.extend(r for r in [worker_launch.worker_binaries.local_rcmw_row(cfg)] if r)
             tools_row = _local_preset_tools_row(cfg)
             if tools_row is not None:
                 rows.append(tools_row)

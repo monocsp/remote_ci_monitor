@@ -15246,6 +15246,342 @@ MUTANTS = (
         tests=("probe::tests::p6_t4_",),
         runner="cargo",
     ),
+    # ── M5u PR6 — 서버가 내주는 rcmw 와 앞단의 받기(docs/m5u-workplan.md §4.5 · §7.6) ──
+    Mutant(
+        # 바이너리 받기가 리다이렉트를 따른다 — Bearer 토큰이 Location 의 호스트로 간다(F25 · RW22)
+        name="m5u-binary-follow-takes-redirect",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    return no_redirect_opener()  # mutcheck: m5u-binary-follow-takes-redirect\n",
+        new="    return urllib.request.build_opener()\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_redirect_is_not_followed_and_the_token_stays",
+        ),
+    ),
+    Mutant(
+        # sha256 대조를 건너뛴다 — 깨진 바이트가 캐시에 남고 exec 된다(RW22 (c))
+        name="m5u-binary-sha-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if actual != sha:  # mutcheck: m5u-binary-sha-unchecked\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 서버가 준 바이너리의 sha256 이 틀리면 Python 으로 물러난다 — 그 길은 404
+        # `no_worker_binary` 하나뿐이다(결정 362 · 365)
+        name="m5u-fallback-on-bad-binary",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="            raise FetchError(  # mutcheck: m5u-fallback-on-bad-binary\n",
+        new="            raise NoServedBinary(actual, sha) if True else FetchError(\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 0700 이 아닌 캐시 폴더도 쓴다 — 남이 바꿔칠 수 있는 자리의 코드를 실행한다(RW22 (c))
+        name="m5u-binary-cache-mode-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "    if stat.S_IMODE(st.st_mode) != 0o700:"
+            "  # mutcheck: m5u-binary-cache-mode-unchecked\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_that_is_not_0700_is_refused",
+        ),
+    ),
+    Mutant(
+        # `local_rcmw_row` 가 바이너리가 없어도 ok 행을 낸다 — 라우트는 404 인데 `rcm check` 는
+        # 말하지 않는다(결정 365 · RW20 (a))
+        name="m5u-check-row-ignores-missing-rcmw",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_local_rcmw_row_is_absent_warn_or_ok",
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code",
+        ),
+    ),
+    Mutant(
+        # `github-release` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 Release 가 나간다
+        # (결정 391 · RW33 · PLAN 「fail-open 금지」)
+        name="m5u-release-ignores-rcmw-smoke",
+        path=".github/workflows/release.yml",
+        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke\n",
+        new="    needs: smoke\n",
+        tests=(
+            "tests/test_ci_release_workflow.py::"
+            "test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke",
+        ),
+    ),
+    # ── M5u PR6 P2-2 — 대조 검증자의 빈 곳(캐시 뿌리 · 소유 · 흘림 상한 · 404 코드) ──
+    Mutant(
+        # 캐시 뿌리가 안전하지 않을 때 `FollowError.reason`(속성)을 불러 TypeError 로 죽는다 —
+        # 앞단이 한 줄 · 종료 2 대신 트레이스백을 남긴다(P2-2 에서 고친 결함, RW22 (c))
+        name="m5u-binary-cache-root-reason-crash",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        reason = e.reason  # mutcheck: m5u-binary-cache-root-reason-crash\n",
+        new="        reason = e.reason()\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_cache_root_and_the_sha_folder_are_checked_too",
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+        ),
+    ),
+    Mutant(
+        # 남의 소유인 캐시 폴더도 쓴다 — 「0700 · 내 소유」 의 둘째 반(RW22 (c))
+        name="m5u-binary-cache-owner-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if st.st_uid != os.geteuid():  # mutcheck: m5u-binary-cache-owner-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+        ),
+    ),
+    Mutant(
+        # 상한을 선언한 길이에만 건다 — 길이를 속이고 chunked 로 흘리는 서버가 상한을 넘긴다
+        # (RW22 (c) · 64 MiB)
+        name="m5u-binary-stream-past-length",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="                if got > size:  # mutcheck: m5u-binary-stream-past-length\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_stream_past_the_cap_is_refused_whatever_the_length_says",
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_read_loop_stops_past_the_declared_length",
+        ),
+    ),
+    Mutant(
+        # 코드를 보지 않고 404 면 모두 Python 으로 물러난다 — 라우트가 없는 서버 · 다른 코드의
+        # 404 도 Python 워커가 된다(결정 362 · 365, 「Python 으로 도는 길은 하나뿐」)
+        name="m5u-fallback-on-any-404",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old='            if isinstance(doc, dict) and doc.get("code") == NO_BINARY_CODE:\n',
+        new="            if True:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_q4_a_only_404_no_worker_binary_falls_back_other_failures_stop_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # `pypi` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 wheel 이 나간다(결정 391)
+        name="m5u-pypi-ignores-rcmw-smoke",
+        path=".github/workflows/release.yml",
+        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n",
+        new="    needs: smoke\n",
+        tests=(
+            "tests/test_ci_release_workflow.py::"
+            "test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke",
+        ),
+    ),
+    Mutant(
+        # `RUST_REPLACED` 의 대신하는 시험이 skip · xfail 이어도 받는다 — 이름은 맞는데 Rust 판에서
+        # 아무것도 대신하지 않는다(RW26 (e))
+        name="m5u-twin-skip-ok",
+        path="tests/conftest.py",
+        old=(
+            "        elif node in twins and name in _skipped_tests(root / path):"
+            "  # mutcheck: m5u-twin-skip-ok\n"
+        ),
+        new="        elif False:\n",
+        tests=(
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_e_a_twin_that_is_skipped_or_xfailed_does_not_replace_anything",
+        ),
+    ),
+    # ── M5u PR6 P6-1 — 캐시 쓰기 실패 · 치우기 · 바뀐 캐시 · 동시 받기 · 못 여는 바이너리 ──
+    Mutant(
+        # 임시 파일을 만드는 mkstemp 가 try 밖이다 — 가득 찬 디스크 · 읽기 전용이면 OSError 가
+        # 앞단과 `rcm worker --check` 를 트레이스백으로 뚫는다(G1)
+        name="m5u-binary-mkstemp-escapes",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=("    try:\n        fd, name = tempfile.mkstemp(prefix=TMP_PREFIX, dir=dest_folder)\n"),
+        new=("    fd, name = tempfile.mkstemp(prefix=TMP_PREFIX, dir=dest_folder)\n    try:\n"),
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_full_or_read_only_cache_stops_with_one_line_and_exit_2",
+            "tests/test_worker_binaries_m5u.py::test_rw22_worker_check_shows_a_full_cache_as_one_fail_row",
+        ),
+    ),
+    Mutant(
+        # 임시 파일을 지우다 난 오류가 앞의 사유(sha256 불일치)를 가린다(G1)
+        name="m5u-binary-cleanup-hides-reason",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    with contextlib.suppress(OSError):  # mutcheck: m5u-binary-cleanup-hides-reason\n",
+        new="    with contextlib.nullcontext():\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cleanup_that_fails_does_not_hide_the_reason",
+        ),
+    ),
+    Mutant(
+        # `<sha16>/` 안의 받다 죽은 `.tmp-*` 를 보지 않는다 — 64 MiB 까지 영영 남는다(G2)
+        name="m5u-binary-leftovers-stay",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="            inner = sorted(os.listdir(path)) if stat.S_ISDIR(st.st_mode) else []\n",
+        new="            inner = []\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_downloads_left_by_a_killed_front_are_removed_after_an_hour",
+        ),
+    ),
+    Mutant(
+        # 앞단이 캐시를 치우지 않는다 — 서버 판마다 `<sha16>/` 가 쌓인다(G6)
+        name="m5u-binary-cache-never-pruned",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "    prune_cache(folder, protect=dest_folder)"
+            "  # mutcheck: m5u-binary-cache-never-pruned\n"
+        ),
+        new="    pass\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
+        ),
+    ),
+    Mutant(
+        # 지금 exec 할 판도 오래됐으면 지운다(G6 「지금 도는 바이너리는 지우지 않는다」)
+        name="m5u-binary-prune-drops-the-running-one",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "        if i < keep or path == protect:"
+            "  # mutcheck: m5u-binary-prune-drops-the-running-one\n"
+        ),
+        new="        if i < keep:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_prune_keeps_the_protected_folder_even_when_it_is_the_oldest",
+        ),
+    ),
+    Mutant(
+        # 고를 때 「방금 썼다」 를 찍지 않는다 — 쓰는 판이 디스크에서 오래됐다는 이유로 세 판에서
+        # 밀려나고, 쓰지 않는 판이 남는다(G6)
+        name="m5u-binary-use-not-stamped",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        os.utime(path)  # mutcheck: m5u-binary-use-not-stamped\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
+        ),
+    ),
+    Mutant(
+        # 캐시에 파일이 있기만 하면 그 바이트를 exec 한다 — 나중에 바뀐 파일을 다시 받지 않는다(G3)
+        name="m5u-binary-cache-hit-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "        if _sha_of(dest) != sha:"
+            "  # 같으면 이미 받아 둔 같은 바이트 — 본문은 읽지 않고 닫는다\n"
+        ),
+        new="        if not dest.exists():\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cached_binary_that_changed_on_disk_is_fetched_again",
+        ),
+    ),
+    Mutant(
+        # 동시에 받다 진 쪽이 「이미 있다」 며 옮기지 않고 임시 파일을 남긴다(G4)
+        name="m5u-binary-loser-leaves-temp",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if tmp is not None:\n        try:\n            os.replace(tmp, dest)\n",
+        new=(
+            "    if tmp is not None and not dest.exists():\n"
+            "        try:\n"
+            "            os.replace(tmp, dest)\n"
+        ),
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file",
+        ),
+    ),
+    Mutant(
+        # 있기만 하고 못 여는 바이너리(모드 000)를 「내준다」 로 본다 — 라우트는 일반 500, 행은
+        # 트레이스백(G5)
+        name="m5u-binary-served-unopenable",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    except OSError as e:  # mutcheck: m5u-binary-served-unopenable\n",
+        new="    except FileNotFoundError as e:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning",
+        ),
+    ),
+    Mutant(
+        # `~모르는사용자` 의 RuntimeError 가 `rcm check` 와 라우트를 뚫는다(P3 LOW (a))
+        name="m5u-binary-folder-name-crashes",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    except (RuntimeError, ValueError):  # mutcheck: m5u-binary-folder-name-crashes\n",
+        new="    except ValueError:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw20_a_a_folder_that_cannot_be_named_is_a_warning_not_a_traceback",
+        ),
+    ),
+    Mutant(
+        # 받기 전체의 120초 상한이 지나도 끊지 않는다 — 조금씩 흘리는 서버에 앞단이 매달린다
+        # (P3 LOW (b))
+        name="m5u-binary-fetch-unbounded",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if got is _TIMEOUT:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_whole_fetch_is_bounded_by_120_seconds",
+        ),
+    ),
+    Mutant(
+        # `rcmw-build` 가 러너의 arch 를 찍기만 한다 — x86_64 바이너리가 aarch64 이름으로
+        # 나간다(P3 LOW (c))
+        name="m5u-rcmw-build-takes-any-arch",
+        path=".github/workflows/release.yml",
+        old=(
+            '[ "$ARCH" = arm64 ] || { echo "::error::rcmw-build runs on $ARCH; the published '
+            'target is arm64"; exit 1; }  # mutcheck: m5u-rcmw-build-takes-any-arch\n'
+        ),
+        new="true\n",
+        tests=(
+            "tests/test_ci_release_workflow.py::test_rw33_rcmw_build_refuses_a_runner_that_is_not_arm64",
+        ),
+    ),
+    Mutant(
+        # e2e 가 부를 때마다 같은 판을 다시 빌드한다 — 빌드 잠금 아래에서 다른 xdist 워커가
+        # 기다린다(P3 LOW (e))
+        name="m5u-versioned-rcmw-rebuilds",
+        path="tests/test_e2e_rust_follow_m5u.py",
+        old="    if version in _VERSIONED:\n        return _VERSIONED[version]\n",
+        new="",
+        tests=(
+            "tests/test_e2e_rust_follow_m5u.py::"
+            "test_rw21_versioned_rcmw_builds_each_version_once_and_clears_what_dead_runs_left",
+        ),
+    ),
+    # ── M5u PR6 triage-1 — 못 여는 rcmw 의 까닭 · 판정한 그 파일을 보내기 ──
+    Mutant(
+        # 있는데 못 여는 바이너리에도 행이 「no rcmw … in <폴더>」 만 말한다 — 운영자가 모드 ·
+        # 소유자를 볼 줄 모른다(triage-1 L1)
+        name="m5u-check-row-hides-why-unopenable",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if why:  # mutcheck: m5u-check-row-hides-why-unopenable\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_once",
+        ),
+    ),
+    Mutant(
+        # 같은 까닭을 요청마다 서버 로그에 남긴다 — 워커마다 재시작마다 한 줄씩 쏟아진다
+        # (triage-1 L1)
+        name="m5u-route-logs-every-refusal",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        if _REFUSALS.get(key) == why:  # mutcheck: m5u-route-logs-every-refusal\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_a_binary_there_but_unopenable_is_named_in_the_row_and_logged_once",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_l1_the_server_logs_the_reason_again_only_after_it_was_served_in_between",
+        ),
+    ),
+    Mutant(
+        # 보내기가 판정한 파일 대신 경로를 다시 연다 — 판정과 보내기 사이에 지워지면 500,
+        # 바뀌면 판정하지 않은 바이트를 보낸다(triage-1 L2)
+        name="m5u-send-binary-reopens-the-path",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    fh = served.fh  # mutcheck: m5u-send-binary-reopens-the-path\n",
+        new='    fh = open(served.path, "rb")  # noqa: SIM115\n',
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_a_binary_removed_while_the_route_reads_its_sums_is_never_a_500",
+        ),
+    ),
     # ── mutcheck 의 cargo 대상 폴더를 자리마다 하나 (perf/mutcheck-cargo-target-per-slot) ──
     Mutant(
         # 사본의 `rust/` mtime 을 원본 값 그대로 둔다 — cargo 가 자리 폴더에 앞 변이가 남긴
@@ -15470,8 +15806,9 @@ def syntax_problem(path: str, text: str) -> str | None:
 def _run_in_copy(
     m: Mutant, tmp: Path, env: dict[str, str], cargo_target: Path | None = None
 ) -> tuple[bool, str]:
-    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u)
-    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", "pyproject.toml"):
+    # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u).
+    # `.github` — 릴리스 워크플로 변이(M5u PR6 `m5u-release-ignores-rcmw-smoke`)
+    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", ".github", "pyproject.toml"):
         src = ROOT / name
         if src.is_dir():
             shutil.copytree(src, tmp / name, ignore=_copy_ignore)
