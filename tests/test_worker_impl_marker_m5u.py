@@ -298,6 +298,30 @@ def test_rw24_check_shows_rust_with_path_version_target_and_sha256(
     assert check_server.secret not in out
 
 
+@pytest.mark.parametrize("reported", [__version__, "0.0.1"])
+def test_rw24_p3r1_l2_check_runs_rcmw_version_once_for_both_rows(
+    tmp_path, check_server, capsys, monkeypatch, reported
+):
+    # P3 1라운드 L2 — `rust binary` 행과 `worker impl` 행은 한 번의 검사(`rcmw --version`)를 함께
+    # 쓴다. 행 내용 · 종료 코드는 그대로다
+    calls: list[Path] = []
+
+    def version(path: Path) -> str:
+        calls.append(path)
+        return reported
+
+    monkeypatch.setattr(worker_launch, "binary_version", version)
+    binary = fake_binary(tmp_path)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    assert calls == [binary], out
+    if reported == __version__:
+        assert rows.get("rust binary") == ("ok", f"{binary} · v{__version__}"), out
+        assert rows.get(ROW, ("", ""))[0] == "ok" and code == 0, out
+    else:
+        assert rows.get("rust binary", ("", ""))[0] == "FAIL", out
+        assert rows.get(ROW, ("", ""))[0] == "warn" and code == 1, out
+
+
 def test_rw24_the_existing_check_rows_keep_their_names_and_order(
     tmp_path, check_server, capsys, version_ok
 ):
