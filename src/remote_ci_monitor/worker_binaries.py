@@ -245,7 +245,7 @@ def _strict_dir(path: Path) -> None:
         raise FetchError(f"cannot use {path}: {e.strerror or e}") from e
     if not stat.S_ISDIR(st.st_mode):
         raise FetchError(f"{path} is not a folder")
-    if st.st_uid != os.geteuid():
+    if st.st_uid != os.geteuid():  # mutcheck: m5u-binary-cache-owner-unchecked
         raise FetchError(f"{path} belongs to another user")
     if stat.S_IMODE(st.st_mode) != 0o700:  # mutcheck: m5u-binary-cache-mode-unchecked
         raise FetchError(f"{path} is not 0700 (mode {stat.S_IMODE(st.st_mode):o})")
@@ -259,7 +259,9 @@ def _cache_folder(root: Path) -> Path:
     try:
         check_cache_safe(root)
     except FollowError as e:
-        raise FetchError(f"the cache {root} cannot be used: {e.reason()}") from e
+        # `reason` 은 속성이다 — 부르면 TypeError 로 앞단이 트레이스백과 함께 죽는다(P2-2)
+        reason = e.reason  # mutcheck: m5u-binary-cache-root-reason-crash
+        raise FetchError(f"the cache {root} cannot be used: {reason}") from e
     folder = root / CACHE_DIR
     _strict_dir(folder)
     return folder
@@ -337,7 +339,7 @@ def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
                 if not chunk:
                     break
                 got += len(chunk)
-                if got > size:
+                if got > size:  # mutcheck: m5u-binary-stream-past-length
                     raise FetchError(f"the server sent more than the {size} bytes it announced")
                 digest.update(chunk)
                 fh.write(chunk)

@@ -15299,6 +15299,53 @@ MUTANTS = (
             "test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke",
         ),
     ),
+    # ── M5u PR6 P2-2 — 대조 검증자의 빈 곳(캐시 뿌리 · 소유 · 흘림 상한 · 404 코드) ──
+    Mutant(
+        # 캐시 뿌리가 안전하지 않을 때 `FollowError.reason`(속성)을 불러 TypeError 로 죽는다 —
+        # 앞단이 한 줄 · 종료 2 대신 트레이스백을 남긴다(P2-2 에서 고친 결함, RW22 (c))
+        name="m5u-binary-cache-root-reason-crash",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="        reason = e.reason  # mutcheck: m5u-binary-cache-root-reason-crash\n",
+        new="        reason = e.reason()\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_cache_root_and_the_sha_folder_are_checked_too",
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+        ),
+    ),
+    Mutant(
+        # 남의 소유인 캐시 폴더도 쓴다 — 「0700 · 내 소유」 의 둘째 반(RW22 (c))
+        name="m5u-binary-cache-owner-unchecked",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="    if st.st_uid != os.geteuid():  # mutcheck: m5u-binary-cache-owner-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+        ),
+    ),
+    Mutant(
+        # 상한을 선언한 길이에만 건다 — 길이를 속이고 chunked 로 흘리는 서버가 상한을 넘긴다
+        # (RW22 (c) · 64 MiB)
+        name="m5u-binary-stream-past-length",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="                if got > size:  # mutcheck: m5u-binary-stream-past-length\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_stream_past_the_cap_is_refused_whatever_the_length_says",
+            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_read_loop_stops_past_the_declared_length",
+        ),
+    ),
+    Mutant(
+        # 코드를 보지 않고 404 면 모두 Python 으로 물러난다 — 라우트가 없는 서버 · 다른 코드의
+        # 404 도 Python 워커가 된다(결정 362 · 365, 「Python 으로 도는 길은 하나뿐」)
+        name="m5u-fallback-on-any-404",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old='            if isinstance(doc, dict) and doc.get("code") == NO_BINARY_CODE:\n',
+        new="            if True:\n",
+        tests=(
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_q4_a_only_404_no_worker_binary_falls_back_other_failures_stop_with_exit_2",
+        ),
+    ),
 )
 
 
