@@ -68,6 +68,10 @@ def _patched(text: str, pattern: str, version: str) -> str:
     return out
 
 
+#: 이 프로세스가 판마다 빌드해 둔 몫 — 판 하나에 cargo 한 번
+_VERSIONED: dict[str, Path] = {}
+
+
 def versioned_rcmw(version: str) -> Path:
     """`version` 을 `--version` 과 등록 `version` 으로 내는 릴리스 프로필 `rcmw`.
 
@@ -75,13 +79,24 @@ def versioned_rcmw(version: str) -> Path:
     `<target>/rcm-version-src-<v>/` 에 떠서 `rcmw/Cargo.toml` 과 `Cargo.lock` 의 `rcmw` 항목 버전만
     바꾸고 `--locked` 로 빌드한다. 툴체인은 `rust/` 의 `rust-toolchain.toml` 이다(cargo 는 `rust/`
     에서 돈다). 빌드는 대상 폴더의 잠금 아래이고, 그 잠금 안에서 이 프로세스 몫의 하드 링크를 떠
-    준다 — 다른 xdist 워커의 빌드가 파일을 다시 놓아도 이 경로는 그대로다."""
+    준다 — 다른 xdist 워커의 빌드가 파일을 다시 놓아도 이 경로는 그대로다.
+
+    판마다 프로세스 안에서 한 번만 빌드한다(`_VERSIONED`). 끝난 프로세스의 몫
+    (`rcm-pytest-held-versions/<pid>/`)은 `rust_tool._hold` 처럼 지우고, 빌드에만 쓰는 사본
+    `rcm-version-src-<v>/` 는 빌드 뒤에 지운다(P6-1 P3-L (e))."""
     if version == INSTALLED:
         return rust_tool.release_binary()
+    if version in _VERSIONED:
+        return _VERSIONED[version]
     target = rust_tool.target_dir()
     src = target / f"rcm-version-src-{version}"
     out = target / f"rcm-version-{version}"
     with rust_tool.build_lock():
+        held_dir = target / "rcm-pytest-held-versions"
+        for entry in held_dir.iterdir() if held_dir.is_dir() else ():
+            pid = int(entry.name) if entry.name.isdigit() else os.getpid()
+            if pid != os.getpid() and not rust_tool._alive(pid):
+                shutil.rmtree(entry, ignore_errors=True)
         shutil.copytree(
             rust_tool.RUST_DIR, src, ignore=shutil.ignore_patterns("target"), dirs_exist_ok=True
         )
@@ -109,6 +124,8 @@ def versioned_rcmw(version: str) -> Path:
             os.link(built, held)
         except OSError:
             shutil.copy2(built, held)
+        shutil.rmtree(src, ignore_errors=True)
+    _VERSIONED[version] = held
     return held
 
 

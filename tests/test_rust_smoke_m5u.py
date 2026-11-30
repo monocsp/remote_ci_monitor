@@ -48,11 +48,17 @@ def remap_flags(workspace: Path, home: Path) -> str:
 
 def _remapped_release() -> Path:
     """`rust/` 를 태그 잡과 같은 `RUSTFLAGS` 로 `--release --locked` 빌드한 이 프로세스 몫.
-    대상 폴더(`<target>/rcm-remap`)를 따로 둬 보통 릴리스 빌드의 inode 를 건드리지 않는다."""
+    대상 폴더(`<target>/rcm-remap`)를 따로 둬 보통 릴리스 빌드의 inode 를 건드리지 않는다.
+    끝난 프로세스의 몫(`rcm-pytest-held-remap/<pid>/`)은 `rust_tool._hold` 처럼 지운다."""
     target = rust_tool.target_dir()
     out = target / "rcm-remap"
     flags = remap_flags(rust_tool.ROOT, Path.home())
     with rust_tool.build_lock():
+        held_dir = target / "rcm-pytest-held-remap"
+        for entry in held_dir.iterdir() if held_dir.is_dir() else ():
+            pid = int(entry.name) if entry.name.isdigit() else os.getpid()
+            if pid != os.getpid() and not rust_tool._alive(pid):
+                shutil.rmtree(entry, ignore_errors=True)
         done = subprocess.run(
             [
                 rust_tool.CARGO or "cargo",
