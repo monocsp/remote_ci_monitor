@@ -513,6 +513,16 @@ def test_rw24_p3r2_5_a_command_substitution_is_refused(docs, shape):
         "rcmw run --handoff-fd 3 3<{good} -- worker --config {{a,b}}",
         "cat <<EOF\n'\nEOF\nrcmw run --handoff-fd 3 3<{prod}",
         "rcmw run --handoff-fd 3 3<{good}\x00",
+        # 명령 자리에 가드가 읽지 않는 낱말이 오면 그 뒤의 rcmw 가 판정에서 빠진다
+        "if true; then rcmw run --handoff-fd 3 3<{prod}; fi",
+        "! rcmw run --handoff-fd 3 3<{prod}",
+        "caffeinate -i rcmw run --handoff-fd 3 3<{prod}",
+        "sudo -u me rcmw run --handoff-fd 3 3<{prod}",
+        "time -p rcmw run --handoff-fd 3 3<{prod}",
+        "R=rcmw; $R run --handoff-fd 3 3<{prod}",
+        "noglob rcmw run --handoff-fd 3 3<{prod}",
+        "=rcmw run --handoff-fd 3 3<{prod}",
+        "echo rcmw run --handoff-fd 3 3<{good} | sh",
     ],
 )
 def test_rw24_p3r2_the_hook_refuses_rcmw_text_it_cannot_read_as_bash_does(docs, shape):
