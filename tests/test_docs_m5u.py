@@ -152,6 +152,21 @@ def test_f45_rw29_local_network_names_rcmw_as_measured():
     assert "a Rust worker's entry is `rcmw`" in service
 
 
+def test_rw29_a_docs_claim_only_what_the_run_measured():
+    # P3 1라운드(A1 · A2 · B8): 실기는 허용하기 전의 실패만 쟀다. 허용한 Python 의
+    # 권한이 넘어가는지와 다른 머신의 서버로 가는 등록은 재지 않았다 — 게이트웨이로 간
+    # 연결 한 번에서 미룬 것이다
+    body = flat(section(OPERATING, "Local Network permission"))
+    assert "does not carry the permission over" not in body
+    assert "inferred from that one connection to the LAN's gateway" in body
+    assert "a worker with its server on another machine was not run" in body
+    bullet = next(b for b in CHANGELOG.split("\n- ") if "Local Network entry a Rust worker" in b)
+    bullet = flat(bullet)
+    assert "until it was allowed" not in bullet
+    assert "which had not been allowed" in bullet
+    assert "the run did not allow it" in bullet
+
+
 def test_pr4_77_the_lane_death_line_and_exit_one_are_documented_as_they_are():
     # 레인이 죽을 때의 종료 1 은 오너 확인 전이다(§13 PR4 77) — 문서는 지금 코드 그대로를 적는다
     assert '"lane {lane}: panic outside a job — stopping the worker (exit {EXIT_LANE_PANIC})"' in (
