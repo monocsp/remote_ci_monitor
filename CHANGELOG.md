@@ -154,7 +154,7 @@ of a key bumps that number and is listed here.
   `LocalNetwork: found bundle id rcmw by PID`, and `rcmw` got `No route to host (os error 65)` to
   another machine on the LAN until it was allowed. A worker whose server runs on the same Mac is
   not affected. The section shows the worker's log line and says to allow `rcmw` and restart the
-  worker; the prompt and the registration after allowing it have not been checked yet.
+  worker; the prompt and the registration after allowing it have not been checked yet. ([#318](https://github.com/monocsp/remote_ci_monitor/pull/318))
 - **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
   reads only its own pool's presets, so it never reports the others, and every one of them showed
   as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
