@@ -969,6 +969,8 @@ WORKER_PROD = f"rcm worker --config {PROD_WORKER}"
         "cat <<'EOF' | sh\nrcmw supervise --parent 1 --grace 5 -- {inner}\nEOF",
         # 몸의 아포스트로피가 뒤의 진짜 명령을 몸 줄에 붙이지 않는다
         "cat <<'EOF' > x.md\nit's\nEOF\nrcmw supervise --parent 1 --grace 5 -- {inner}",
+        # 끝 낱말을 감싸지 않은 몸의 역슬래시 — 셸이 줄을 이어 끝 낱말 줄을 만들 수 있다
+        "cat <<EOF > x.md\nEO\\\nF\nrcmw supervise --parent 1 --grace 5 -- {inner}\nEOF",
     ],
 )
 def test_rw24_p3r4_1_an_inner_production_command_is_refused_again(shape):
@@ -1038,6 +1040,10 @@ def test_rw24_p3r4_2_only_the_word_a_wrapper_runs_is_a_command_place(command):
         "watch -n 1 'rcmw --version' | cat",
         "ssh -p 22 build-02 rcmw --version | cat",
         "if true; then rcmw --version; fi",
+        # 앞의 이름 붙인 fd 를 지난 머리, rcmw 를 고르는 `cargo run`
+        "{fd}<x rcmw --version | cat",
+        "cargo run -p rcmw -- --version | cat",
+        "time cargo run --bin rcmw -- --version | cat",
     ],
 )
 def test_rw24_p3r4_2_the_command_a_wrapper_runs_is_still_under_the_net(shape):
