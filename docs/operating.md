@@ -865,8 +865,25 @@ those words. So on a machine with a production install it passes only when the l
 of that fd in the same command is a plain file (`3<handoff.json`, in front of the command or after
 the `--` as well) whose `data_dir` is not production's. A pipe, a here-string, an `exec 3<…` in an
 earlier command, `3<&4`, `3<>` or a `$` in the file name is refused, whatever the words after
-`--` say. `cargo run --bin rcmw -- …` (also `-p rcmw`, or a `cargo run` that names no binary) is
-judged the same way, and `rcmw supervise … -- <command>` by the command it runs.
+`--` say. `cargo run --bin rcmw -- …` (also `-p rcmw`, or a `cargo run` that names no binary
+when the words after its `--` hold `--handoff-fd`) is judged the same way, and
+`rcmw supervise … -- <command>` by the command it runs.
+
+The hook judges such a command only when it can read it the way the shell does. On a machine with
+a production install, a command that names `rcmw` or `--handoff-fd` must be plain text: printable
+ASCII only, quotes as `'…'` or `"…"` without escapes, commands joined only by `;`, `&&`, `||`,
+`|` or a new line, and a single `&` only at the very end. Anything else gets
+`cannot judge — …` and is refused, even with a test handoff: a backslash (so also a `\`-newline
+line continuation), `$'…'`, `$(…)`, backticks, `<(…)` or any other parenthesis, braces, glob
+characters, `#`, a here-document, a word that starts with `=`, a single `&` between two commands,
+a NUL or other character outside printable ASCII, and, in a command's place, a launcher
+(`eval`, `xargs`, `bash -c`, `sh`, `caffeinate`, `ssh` …), a shell word (`if`, `then`, `!`), a
+word that starts with `-` or holds a `$`. Write the `rcmw` command as plain words on one line, for
+example `rcmw run --handoff-fd 3 3<handoff.json`. A crash of the hook while it judges a command
+that names `rcm`, `rcmw` or `cargo` is a refusal too; for any other command the hook warns and
+lets it run. For every command the hook now splits the text as the shell does: a `\`-newline
+joins two lines, a backslash escapes the next character, `\'` inside `$'…'` does not end it, and
+a single `&` starts a new command, so `true & rcm worker --config <production>` is refused.
 
 ## Keeping clients on the server's version
 

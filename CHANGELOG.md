@@ -97,8 +97,16 @@ of a key bumps that number and is listed here.
   passes only when the hook can read the handoff it is given and that handoff names a test data
   directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
   is judged the same way, and a redirection written in front of a command no longer hides it from
-  the hook (this also holds for `rcm worker`). `docs/operating.md` has a new section on
-  switching a worker to Rust, going back, what it refuses, signing and Local Network.
+  the hook (this also holds for `rcm worker`). On such a machine a command that names `rcmw` or
+  `--handoff-fd` is judged only when it is plain text the hook reads as the shell does; one with a
+  backslash or line continuation, `$'…'`, `$(…)`, backticks, parentheses, braces, globs, `#`, a
+  here-document, a single `&` between commands, a character outside printable ASCII, or a
+  launcher such as `eval`, `xargs` or `bash -c` in a command's place is refused with
+  `cannot judge — …`. A crash of the hook while it judges a command that names `rcm`, `rcmw` or
+  `cargo` is now a refusal rather than a warning. For every command the hook splits the text as
+  the shell does, so a `\`-newline continuation, a backslash, `$'…'` and a single `&` no longer
+  hide a command such as `rcm worker --config <production>`. `docs/operating.md` has a new
+  section on switching a worker to Rust, going back, what it refuses, signing and Local Network.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
 
 ### Changed
