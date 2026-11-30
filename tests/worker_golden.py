@@ -10,7 +10,7 @@
 `body_sha256` 만 싣는다. 같은 줄은 처음 나온 한 번만 남는다(heartbeat 처럼 되풀이되는 요청이
 시간에 따라 몇 번 오든 같은 골든이 되게).
 
-**허용 차이**는 `tests/golden/worker/allowed.json` 의 두 갈래다.
+**허용 차이**는 `tests/golden/worker/allowed.json` 의 세 갈래다.
 
 - `typed_values` — 값을 보지 않고 타입만 보는 자리의 경로 목록. 경로는 줄 문서 안의 점 경로이고
   (`body.host.os`, `headers.user-agent`) `*` 는 그 층의 아무 키 · 아무 목록 칸이다. 그 자리의 값은
@@ -18,6 +18,10 @@
   바꾼다(`host_sample.cpu` 의 키도 대조한다). 키 이름과 순서는 계속 대조한다.
 - `rust_only_keys` — 라우트(`"POST /worker/register"`)마다 Rust 만 보내는 본문 최상위 키. Rust 를
   대조할 때만 실제 쪽에서 뺀다. Python 이 그 키를 보내면 다른 키와 같이 빨갛다.
+- `nullable_values` — 경로(`*` 없이) → 그 자리의 타입 이름. 대조할 때 양쪽의 그 자리가 `<null>`
+  이면 그 타입 이름으로 읽는다. 기계에 따라 못 읽는 값이다: 가상 머신의 `ioreg` 에는
+  `Device Utilization %` 가 없어 `host_sample.gpu.util_pct` 가 null 이다(v0.14.0 릴리스 스모크,
+  dev-lite SG). 다른 꼴(`<str>` · `<float>`)은 그대로 다르다.
 
 **대조**(`compare`)는 셋을 본다. (1) 라우트(`method path`) 집합이 같다. (2) 라우트마다 키 모양
 (`header_names` · `body_keys`)의 집합이 같다. (3) 라우트마다 값 — 두 줄에 함께 있는 키의 정규화한
@@ -312,6 +316,22 @@ def _job_orders(lines: list[dict[str, Any]]) -> dict[str, list[str]]:
     return orders
 
 
+def _null_as(value: Any, rest: list[str], kind: str) -> Any:
+    """`rest` 경로의 값이 `<null>` 이면 `kind` 로 바꾼 사본(경로가 없으면 그대로)."""
+    if not rest:
+        return kind if value == "<null>" else value  # mutcheck: sg-golden-refuses-null-gpu-value
+    head, tail = rest[0], rest[1:]
+    if isinstance(value, dict):
+        return {k: (_null_as(v, tail, kind) if k == head else v) for k, v in value.items()}
+    return value
+
+
+def _fold_nullable(line: dict[str, Any], allowed: dict[str, Any]) -> dict[str, Any]:
+    for path, kind in allowed.get("nullable_values", {}).items():
+        line = _null_as(line, path.split("."), kind)
+    return line
+
+
 def compare(
     golden: list[dict[str, Any]],
     actual: list[dict[str, Any]],
@@ -322,6 +342,8 @@ def compare(
     """골든과 실제 줄의 차이(빈 목록이면 같다)."""
     if impl == "rust":
         actual = [_drop_rust_only(line, allowed) for line in actual]
+    golden = [_fold_nullable(line, allowed) for line in golden]
+    actual = [_fold_nullable(line, allowed) for line in actual]
     problems: list[str] = []
     g_routes = {route(x) for x in golden}
     a_routes = {route(x) for x in actual}

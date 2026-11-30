@@ -16732,6 +16732,25 @@ MUTANTS = (
             "test_triage1_3_doctor_fails_on_a_home_that_cannot_be_found_in_the_service_env",
         ),
     ),
+    Mutant(
+        # dev-lite SG — 골든 대조가 `nullable_values` 자리의 `<null>` 을 다시 다른 타입으로 본다.
+        # GPU 사용률을 못 읽는 러너에서 릴리스 스모크가 빨개진다(v0.14.0 `rcmw-smoke`)
+        name="sg-golden-refuses-null-gpu-value",
+        path="tests/worker_golden.py",
+        old=(
+            '        return kind if value == "<null>" else value'
+            "  # mutcheck: sg-golden-refuses-null-gpu-value\n"
+        ),
+        new="        return value\n",
+        tests=(
+            "tests/test_worker_golden_gpu_null_sg.py::"
+            "test_sg1_a_heartbeat_without_gpu_utilization_matches_the_golden",
+            "tests/test_worker_golden_gpu_null_sg.py::"
+            "test_sg1_a_raw_heartbeat_with_a_null_utilization_matches_one_with_a_number",
+            "tests/test_worker_golden_gpu_null_sg.py::"
+            "test_sg2_a_heartbeat_without_gpu_memory_matches_the_golden",
+        ),
+    ),
 )
 
 
