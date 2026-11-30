@@ -98,21 +98,19 @@ of a key bumps that number and is listed here.
   directory; a handoff it cannot read is refused whatever follows `--`. `cargo run --bin rcmw`
   (or `-p rcmw`) is judged the same way, and a redirection written in front of a command no longer
   hides it from the hook (this also holds for `rcm worker`). On such a machine the hook reads
-  `rcmw` the way it reads `rcm setup`, from an allow list: a command with `rcmw` (or a
-  `cargo run` that picks it) in a command's place, which after a wrapper such as `time` or `sudo`
-  is the one word the wrapper runs, or with the word `--handoff-fd` (the message text of
-  `git commit`, `git tag`, `git notes` and `gh pr|issue|release create|edit|comment` aside, but not
-  git aliases, `git -c`, `rebase -x` or `bisect run`; text-only commands such as `echo` and `grep`
-  aside) passes only as one plain `rcmw` command on its own, with one line, no `cd`, wrapper,
-  `NAME=value`, `$`, glob, backslash, quoted `~` or second command, and exactly one `<n><file>`
-  for the handoff fd. Anything else, such as a renamed copy of the binary,
-  `tmux new -d "rcmw run …"`, `cd -P /other && rcmw run …` or the same fd redirected twice, is
-  refused with `cannot judge — …`. Only the lines of a here-document read as text are skipped;
-  `bash <<'EOF'` and `cat <<'EOF' | sh` are judged. A crash of the hook while it judges a command
-  that names `rcm`, `rcmw` or `cargo` is now a refusal rather than a warning. For every command
-  the hook splits the text as the shell does, so a `\`-newline continuation, a backslash, `$'…'`,
-  a single `&` (also right after a quoted redirection target, `echo >'f'& …`) and an apostrophe
-  in a here-document no longer hide a command such as `rcm worker --config <production>`. `docs/operating.md` states what the hook does not see (a
+  `rcmw` the way it reads `rcm setup`, from an allow list: a command with the word `rcmw`, a glob
+  that matches it or `--handoff-fd` anywhere in its text passes only as one plain `rcmw` command on
+  its own, with one line, no `cd`, wrapper, `NAME=value`, `$`, glob, backslash, quoted `~` or
+  second command, and exactly one `<n><file>` for the handoff fd. Text-only commands such as
+  `echo` and `grep`, the message of `git commit|tag|notes` and `gh pr|issue|release`, and one plain
+  `cargo build|test|check|clippy|doc|fmt` are outside that rule; anything else, such as
+  `time cargo build -p rcmw` or a renamed copy of the binary, is refused with `cannot judge — …`.
+  A crash of the hook while it judges a command that names `rcm`, `rcmw` or `cargo` is now a
+  refusal rather than a warning. For every command the hook splits the text as the shell does and
+  judges every line of a here-document, so a `\`-newline continuation, a backslash, `$'…'`, a
+  single `&` (also right after a quoted redirection target, `echo >'f'& …`) and an apostrophe or a
+  quote in a here-document no longer hide a command such as `rcm worker --config <production>`.
+  `docs/operating.md` states what the hook does not see (a
   renamed binary called from a script, or a command that hides both names), and has a new section
   on switching a worker to Rust, going back, what it refuses, signing and Local Network.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
