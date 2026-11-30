@@ -870,13 +870,30 @@ way, and `rcmw supervise … -- <command>` by the command it runs.
 
 The hook judges an `rcmw` command the way it judges `rcm setup`: from a short list of shapes it
 reads for certain, and nothing else. On a machine with a production install, a command is under
-the `rcmw` net when a word in a command's place is `rcmw` (by name or path, also after `time`,
-`nohup`, `sudo` or another launcher, and a glob such as `r?mw`), or when a word holds
-`--handoff-fd` (also inside quoted text or a here-document, or hidden as `--handoff-f$X`). Quoted
-text given to `git` or `gh` does not count unless it holds `$(…)` or backticks, so
-`git commit -m "… rcmw run --handoff-fd 3 …"` and `gh pr comment --body '…'` pass. A command
-that only prints or searches text (`echo`, `cat`, `grep`, `ls`, as for `rcm setup`) is outside the
-net, and so is a here-document body read as text (`cat <<'EOF' > note.md`).
+the `rcmw` net when a word in a command's place is `rcmw` (by name or path, or a glob such as
+`r?mw`) or a `cargo run` that picks `rcmw`, or when a word holds `--handoff-fd` (also inside
+quoted text or a here-document, or hidden as `--handoff-f$X`). A command's place is the first
+word of a command, after any `NAME=value` and any redirection in front of it (`3<f`, `{fd}<f`).
+After a wrapper (`time`, `nohup`, `sudo`, `env`, `nice`, `timeout`, `xargs`, `ssh` and other
+launchers, or `then`, `do`), it is the one word the wrapper runs, past the wrapper's own options
+and their values: `sudo -u me rcmw …` and `timeout 5 rcmw …` are under the net, while
+`time cargo build -p rcmw`, `env RUSTFLAGS=x cargo clippy -p rcmw` and
+`sudo cp target/release/rcmw /usr/local/bin` are not. The command text given to `env -S`,
+`bash -c` or `su -c` counts as a command's place too.
+
+Text that `git` or `gh` only stores does not count: the message of `git commit` and `git tag`
+(`-m`, `--message`, `-F`, `--file`), of `git notes add` and `git notes append`, and the `--title`,
+`--body`, `--body-file` and `--notes` of `gh pr`, `gh issue` or `gh release` `create`, `edit` and
+`comment`, with a here-document given to those commands. So
+`git commit -m "… rcmw run --handoff-fd 3 …"`, `git commit -F - <<'EOF'`,
+`git commit -m "$(cat <<'EOF' … EOF)"` and `gh pr comment --body '…'` pass. Text that git runs
+counts like any other command: an alias (`git -c alias.x='!…'`, `git config alias.x`,
+`gh alias set`), `git -c core.pager=…` or `core.sshCommand`, `git rebase -x`, `git bisect run`,
+`git submodule foreach`, `git filter-branch`, `GIT_EDITOR=…`, and any `$(…)` or backticks. A
+command that only prints or searches text (`echo`, `cat`, `grep`, `ls`, as for `rcm setup`) is
+outside the net. Lines of a here-document are skipped only when every command in the text reads
+text that way (those commands, or `git` and `gh` storing a message); `bash <<'EOF'` or
+`cat <<'EOF' | sh` runs the lines, so they are judged as commands.
 
 A command under the net passes only as **one plain `rcmw` command** on its own, and then gets the
 judgement above:
@@ -886,6 +903,8 @@ judgement above:
   `time`, `tmux` …), `NAME=value` in front, command substitution, glob or backslash;
 - the command is `rcmw` (by name or path) or a `cargo run` that picks `rcmw` with `--bin rcmw`,
   `--bin=rcmw`, `-p rcmw` or `--package rcmw`; a `cargo run` that names no binary is not read;
+- a `~` only as the unquoted start of a path (`3<~/h.json`); bash leaves a quoted one as it is
+  (`3<'~/h.json'` is `./~/h.json`), so that shape is refused;
 - `rcmw run --handoff-fd <n> [-- <rcm worker words>]` exactly as `rcmw` takes it (not
   `--handoff-fd=<n>`), and fd `<n>` is filled by exactly one `<n><file>` (`<file>` for fd 0). A
   second redirection of the same fd is refused rather than guessed: bash uses the last one and
@@ -903,7 +922,10 @@ follows. Run the plain `rcmw` command as its own Bash call, for example
 
 The hook stops mistakes. It does not see a deliberate way around it: a renamed binary called from
 a script file, a command that hides both names (a variable in the command's place and a variable
-that builds `--handoff-fd`), or an alias or function from a shell profile. This is the same line
+that builds `--handoff-fd`), or an alias or function from a shell profile. Nor does it see
+`rcmw` named only as text that another program runs (`git bisect run rcmw supervise …`,
+`find -exec rcmw …`) or behind an option value of a wrapper it has no option list for
+(`uv run --with x rcmw …`), unless the text also holds `--handoff-fd`. This is the same line
 as the `rcm` rules. It does not resolve symlinks either: a renamed copy is out of reach anyway,
 and a renamed `run` still shows `--handoff-fd`, so it falls outside the plain shape and is
 refused.
@@ -913,7 +935,8 @@ too; for any other command the hook warns and lets it run. For every command the
 text as the shell does: a `\`-newline joins two lines, a backslash escapes the next character,
 `\'` inside `$'…'` does not end it, and a single `&` starts a new command, also right after a
 quoted redirection target, so `true & rcm worker --config <production>` and
-`echo >'f'& rcm worker --config <production>` are refused.
+`echo >'f'& rcm worker --config <production>` are refused. A here-document body is split line by
+line, so an apostrophe in it (`it's`) does not hide the command after its closing word.
 
 ## Keeping clients on the server's version
 
