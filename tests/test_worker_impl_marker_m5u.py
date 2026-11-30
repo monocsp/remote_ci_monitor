@@ -765,6 +765,88 @@ def test_rw24_p6_g4_doctor_fails_on_a_relative_rust_binary_in_the_service_env(
     assert code == 1, doc
 
 
+# ── triage-1 3: `~` 를 펼칠 수 없는 rust_binary ──────────────────────────────────
+#
+# `Path.expanduser()` 는 집 폴더를 정할 수 없으면(없는 사용자의 `~이름`, HOME 이 없고 pwd 조회도
+# 실패) `RuntimeError` 를 올린다. 상대 경로처럼 설정 오류의 한 줄(종료 2)이어야 한다.
+
+NO_USER = "~rcm-no-such-user-triage1/rcmw"
+
+
+def home_line(value: str) -> str:
+    return (
+        f'worker rust_binary "{value}" starts with ~ but that home directory cannot be found'
+        " — write the absolute path"
+    )
+
+
+def _refusal(call) -> str:
+    """`call` 이 낸 `ConfigError` 의 줄. 다른 예외는 그 이름으로 — 빨강이 단언에서 나도록."""
+    from remote_ci_monitor.config import ConfigError
+
+    try:
+        call()
+    except ConfigError as e:
+        return str(e)
+    except RuntimeError as e:
+        return f"RuntimeError: {e}"
+    return "accepted"
+
+
+@pytest.mark.parametrize("where", ["file", "env", "no_home"])
+def test_triage1_3_a_home_that_cannot_be_found_is_a_config_error(tmp_path, monkeypatch, where):
+    # triage-1 3
+    import pwd
+
+    from remote_ci_monitor.config import load_worker_config
+
+    value = NO_USER
+    if where == "no_home":
+        # HOME 이 없고 pwd 도 이 사용자를 모른다 — `~/…` 도 펼칠 수 없다
+        value = "~/bin/rcmw"
+        monkeypatch.delenv("HOME", raising=False)
+
+        def unknown(_uid):
+            raise KeyError(_uid)
+
+        monkeypatch.setattr(pwd, "getpwuid", unknown)
+    body = 'server = "http://x"\n' + (f'rust_binary = "{value}"\n' if where != "env" else "")
+    env = {"RCM_WORKER_RUST_BINARY": value} if where == "env" else {}
+    toml = write_toml(tmp_path, body)
+    assert _refusal(lambda: load_worker_config(toml, environ=env)) == home_line(value)
+
+
+def test_triage1_3_check_stops_with_exit_2_on_a_home_that_cannot_be_found(
+    tmp_path, check_server, capsys
+):
+    # triage-1 3
+    url = f"http://127.0.0.1:{check_server.port}"
+    body = f'implementation = "rust"\nrust_binary = "{NO_USER}"\nserver = "{url}"\npool = "linux"\n'
+    argv = ["worker", "--config", str(write_toml(tmp_path, body)), "--check"]
+    try:
+        code: Any = cli.main(argv)
+    except RuntimeError as e:
+        code = f"RuntimeError: {e}"
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert f"rcm: {home_line(NO_USER)}" in err, err
+
+
+def test_triage1_3_doctor_fails_on_a_home_that_cannot_be_found_in_the_service_env(
+    tmp_path, doctor_env, capsys, version_ok
+):
+    # triage-1 3
+    svc_env = {"RCM_WORKER_IMPLEMENTATION": "rust", "RCM_WORKER_RUST_BINARY": NO_USER}
+    try:
+        code, doc = run_doctor(capsys, tmp_path, doctor_env, "", svc_env=svc_env)
+    except RuntimeError as e:
+        raise AssertionError(f"doctor raised RuntimeError: {e}") from None
+    row = requirement(doc, ROW)
+    assert row is not None and row["state"] == "fail", doc
+    assert row["detail"] == home_line(NO_USER), row
+    assert code == 1, doc
+
+
 # ── P6 G5: 모르는 것을 깨끗함으로 읽지 않는다 ───────────────────────────────────
 #
 # sha256 을 읽지 못했거나 격리 속성을 읽지 못했으면(ENOATTR 아닌 실패 · libc 를 못 부름) 그
