@@ -16,6 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::client::{ClientError, WorkerClient};
+use crate::collect;
+use crate::drain::{self, Drain};
+use crate::git;
+use crate::host::{self, Sampler};
+use crate::probe;
 use crate::handoff::{self, Handoff};
 use crate::outbox::JobOutbox;
 use crate::outbox::json::{self, Value};
@@ -160,20 +165,22 @@ fn strerror(e: &std::io::Error) -> String {
 /// 기동 등록(Python `RemoteWorker.register` 의 거절 표 + `cmd_worker` 의 `WorkerFollow`).
 /// 성공하면 등록 답. 끝내야 하면 `Exit`. 따라가야 하면 `restart` 로 exec 하고 돌아오지 않는다
 pub fn start_register(client: &WorkerClient, h: &Handoff, name: &str, env: &mut StartEnv) -> Result<Value, Exit> {
-    register_with(client, h, name, env, &[], &[])
+    register_with(client, h, name, env, None, &[], &[])
 }
 
-/// 등록 고리(Python `RemoteWorker.register`) — `previous` · `unverified` 는 첫 등록만 싣는다
+/// 등록 고리(Python `RemoteWorker.register`) — `previous` · `unverified` 는 첫 등록만 싣는다.
+/// `host` 는 호스트 사실 아홉 키(등록마다 같은 값)
 pub fn register_with(
     client: &WorkerClient,
     h: &Handoff,
     name: &str,
     env: &mut StartEnv,
+    host: Option<Value>,
     previous: &[String],
     unverified: &[String],
 ) -> Result<Value, Exit> {
     loop {
-        match client.register(&h.pool, h.lanes, Some(name), crate::VERSION, None, previous, unverified) {
+        match client.register(&h.pool, h.lanes, Some(name), crate::VERSION, host.clone(), previous, unverified) {
             Ok(out) => return Ok(out),
             Err(e) => {
                 if e.status == 409 && e.code() == Some("session_fenced") {
@@ -331,11 +338,24 @@ pub fn clean_args(code: &str, args: &[(String, Value)]) -> Vec<(String, Value)> 
                 name_ok(s).then(|| Value::Str(s.into()))
             }
             ("repo_missing", "where", Value::Str(s)) => Some(Value::Str(s.clone())),
+            ("commit_missing", "sha", Value::Str(s)) => {
+                let s = s.trim();
+                (4..=64).contains(&s.len()).then_some(()).filter(|_| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(|_| Value::Str(s.into()))
+            }
+            ("git_failed", "op", Value::Str(s)) => {
+                let s = s.trim();
+                let verb = s.strip_prefix("git ").unwrap_or("");
+                ((1..=12).contains(&verb.len()) && verb.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')).then(|| Value::Str(s.into()))
+            }
+            ("git_failed", "kind", Value::Str(s)) => {
+                ["timeout", "exit", "no_git", "spawn"].contains(&s.as_str()).then(|| Value::Str(s.clone())) // mutcheck: rs-git-kind-not-closed
+            }
             (_, "error", Value::Str(s)) => {
                 let s = s.trim();
                 class_ok(s).then(|| Value::Str(s.into()))
             }
             (_, "status" | "seconds", Value::Int(n)) if (-(1i128 << 31)) < *n && *n < (1i128 << 31) => Some(Value::Int(*n)),
+            ("git_failed", "code", Value::Int(n)) if (-(1i128 << 31)) < *n && *n < (1i128 << 31) => Some(Value::Int(*n)),
             _ => None,
         };
         if let Some(v) = kept {
@@ -406,6 +426,21 @@ pub fn summary_text(code: &str, args: &[(String, Value)]) -> String {
             }
         }
         "snapshot_unreachable" => "the worker could not reach the server for the snapshot".into(),
+        "commit_missing" => format!("commit {} not found after fetch (ref moved or was force-pushed?)", arg_text(args, "sha")),
+        "git_failed" => {
+            // `op`(소스 리터럴)와 닫힌 `kind` 로만 만든다 — git 의 stderr 는 보호된 잡 로그로만 간다
+            let op = arg(args, "op").map(py_str).unwrap_or_else(|| "git".into());
+            match arg(args, "kind").and_then(Value::as_str) {
+                Some("timeout") => {
+                    let secs = arg(args, "seconds").and_then(Value::as_py_int).map(|n| git::fmt_seconds(n as f64)).unwrap_or_else(|| "?".into());
+                    format!("{op} timed out after {secs}")
+                }
+                Some("exit") => format!("{op} failed (exit {}), see the job log", arg_text(args, "code")),
+                Some("no_git") => "git is not installed on the build machine".into(),
+                Some("spawn") => format!("{op} could not start git: {}", arg_text(args, "error")),
+                _ => format!("{op} failed, see the job log"),
+            }
+        }
         "worker_self_stopped" => {
             format!("worker stopped the job itself after {}s without the server", arg_text(args, "seconds"))
         }
@@ -629,6 +664,9 @@ pub struct Worker {
     /// 시험 빌드에서만: 이름 붙은 자리에서 panic 한다(`fault`). 항목 하나가 panic 하나다
     #[cfg(test)]
     fault_at: Mutex<Vec<&'static str>>,
+    /// 시험 빌드에서만: 닿은 자리의 이름(`reach`). 다른 스레드가 어디까지 갔는지 시험이 본다
+    #[cfg(test)]
+    reached: Mutex<Vec<&'static str>>,
     /// heartbeat 하나를 기다리는 상한(결정 335 — 15초). 시험만 줄인다
     hb_deadline: Mutex<Duration>,
     hb: Mutex<Hb>,
@@ -640,11 +678,29 @@ pub struct Worker {
     name: Mutex<String>,
     /// `RCM_WORKER_RESTARTED_AT`
     pub restarted_at: Option<String>,
+    /// 서버 버전이 바뀌었을 때의 드레인(M5u PR5, `drain.rs`)
+    pub drain: Drain,
+    /// 첫 신호를 받았다 — 드레인 끝이어도 다시 실행하지 않는다(Python `signalled`)
+    pub signalled: AtomicBool,
+    /// 호스트 사실 — 프로세스 하나에 한 번 잰다(등록과 능력 보고가 같은 값을 보낸다)
+    facts: std::sync::OnceLock<Value>,
+    /// 능력 보고의 세대 · 주기 · 재는 중(`probe.rs`)
+    pub reporter: probe::Reporter,
+    /// heartbeat 의 `host_sample` 을 내는 표본 스레드
+    sampler: Mutex<Option<Arc<Sampler>>>,
+    /// 표본 스레드를 띄우나 — 시험 빌드는 기본이 끔(`top` · `ioreg` 를 시험마다 돌리지 않게)
+    pub sample_host: AtomicBool,
+    /// 도는 잡의 claim 답(git_ref 의 `repo` · `sha`, 산출물 정책) — 잡이 끝나면 뺀다
+    claims: Mutex<HashMap<u64, Value>>,
 }
 
 impl Worker {
     pub fn new(h: Handoff, client: WorkerClient, name: String, log: Arc<dyn Fn(&str) + Send + Sync>, clock: Clock) -> Arc<Worker> {
         let seed = client.session_id.bytes().fold(0x9e37_79b9_7f4a_7c15u64, |a, b| a.rotate_left(5) ^ u64::from(b)) | 1;
+        let restarted_at = std::env::var("RCM_WORKER_RESTARTED_AT").ok();
+        // 재실행 시각은 프로세스가 시작할 때 한 번 읽는다(§14 B질문9)
+        let restarted_epoch = restart::restarted_at(restarted_at.as_deref(), (clock.wall)());
+        let policy = drain::Policy { once: h.once, following: h.following, follow_tail: h.follow_tail.clone() };
         Arc::new(Worker {
             h,
             client: Arc::new(client),
@@ -658,6 +714,8 @@ impl Worker {
             st_probe: Mutex::new(None),
             #[cfg(test)]
             fault_at: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            reached: Mutex::new(Vec::new()),
             hb_deadline: Mutex::new(Duration::from_secs(watchdog::HEARTBEAT_DEADLINE_SECONDS as u64)),
             hb: Mutex::new(Hb::default()),
             session: Mutex::new(None),
@@ -666,12 +724,72 @@ impl Worker {
             dead_dropped: Mutex::new(HashSet::new()),
             rand: Mutex::new(seed),
             name: Mutex::new(name),
-            restarted_at: std::env::var("RCM_WORKER_RESTARTED_AT").ok(),
+            restarted_at,
+            drain: Drain::new(policy, restarted_epoch),
+            signalled: AtomicBool::new(false),
+            facts: std::sync::OnceLock::new(),
+            reporter: probe::Reporter::default(),
+            sampler: Mutex::new(None),
+            sample_host: AtomicBool::new(!cfg!(test)),
+            claims: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn session_id(&self) -> &str {
         &self.client.session_id
+    }
+
+    /// 호스트 사실 아홉 키(Python `host_facts`) — `python` 은 앞단이 잰 값(결정 375)
+    pub fn host_facts(&self) -> Value {
+        self.facts.get_or_init(|| host::host_facts(self.h.python.as_deref())).clone()
+    }
+
+    /// 명세를 받아 재고 보낸다(Python `measure_and_report`). 레인이 뜨기 전 · 세대가 바뀌었을 때
+    pub fn measure_and_report(&self) -> bool {
+        let name = lock(&self.name).clone();
+        let key = host::host_key_from(host::hardware_id().as_deref(), &name); // mutcheck: rs-host-key-falls-back-on-a-mac
+        let env = probe::process_env(); // mutcheck: rs-caps-measured-without-home
+        let log = |l: &str| self.log(l);
+        self.reporter.measure_and_report(probe::Inputs {
+            client: &self.client,
+            env: &env,
+            host_key: &key,
+            accept_any: self.h.accept_any,
+            host: self.host_facts(),
+            mono: self.mono(),
+            log: &log,
+        })
+    }
+
+    /// heartbeat 스레드에서 재지 않는다 — 프로브 묶음이 `worker_timeout_seconds` 를 넘으면 서버가
+    /// 이 워커를 down 으로 본다. 따로 띄우고, 재는 중이면 겹치지 않는다
+    fn measure_later(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("rcm-worker-measure".into()).spawn(move || {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.measure_and_report()));
+            if ran.is_err() {
+                me.log(&format!("capabilities: {PANIC_CLASS}"));
+            }
+        });
+    }
+
+    /// 낡지 않은 마지막 표본(없으면 None — 키째 안 보낸다)
+    fn host_sample(&self) -> Option<Value> {
+        let sampler = lock(&self.sampler).clone()?;
+        sampler.heartbeat_doc(self.epoch())
+    }
+
+    fn start_sampler(self: &Arc<Self>) {
+        if !self.sample_host.load(Ordering::SeqCst) {
+            return;
+        }
+        let sampler = Sampler::new(self.h.host.clone(), self.h.data_dir.clone());
+        let stop = Arc::clone(self);
+        let clock = Arc::clone(self);
+        let started = sampler.start(Arc::new(move |d| stop.stopping.wait(d)), Arc::new(move || clock.epoch()));
+        if started.is_ok() {
+            *lock(&self.sampler) = Some(sampler);
+        }
     }
 
     fn st(&self) -> StGuard<'_> {
@@ -703,6 +821,18 @@ impl Worker {
     #[cfg(not(test))]
     #[inline(always)]
     fn fault(&self, _at: &str) {}
+
+    /// 시험 빌드에서만: 이 스레드가 `at` 에 닿았다고 적는다. finish 를 보내는 것은 보내는 스레드고
+    /// 잡을 heartbeat 목록에 두는 것은 레인 스레드다 — 시험은 서버가 본 것만으로 레인의 자리를 알 수
+    /// 없다(triage-1 #1, 4506 번 잡)
+    #[cfg(test)]
+    fn reach(&self, at: &'static str) {
+        lock(&self.reached).push(at);
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn reach(&self, _at: &'static str) {}
 
     /// `[base, 2 × base)` 의 대기 — 빈 204 를 받은 레인들이 같은 격자에 묶이지 않게(M5f §15-C4)
     fn backoff(&self, base: f64) -> f64 {
@@ -766,45 +896,49 @@ impl Worker {
         }
     }
 
-    /// 도는 중의 재등록(같은 세션 id — 멱등, 결정 260). 버전 409 의 드레인은 PR5 — 여기서는 종료한다
-    fn register_running(&self) -> Result<(), Exit> {
+    /// 도는 중의 재등록(같은 세션 id — 멱등, 결정 260). 버전 409 면 `Err` 의 둘째 값이 서버 버전이다 —
+    /// 따라가는 워커의 레인은 그 값으로 드레인한다(④, Python `WorkerFollow`)
+    fn register_running(&self) -> Result<(), (Exit, Option<String>)> {
         loop {
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
-            match self.client.register(&self.h.pool, self.h.lanes, Some(&name), crate::VERSION, None, &[], &[]) {
+            let host = Some(self.host_facts()); // mutcheck: rs-reregister-without-host-facts
+            match self.client.register(&self.h.pool, self.h.lanes, Some(&name), crate::VERSION, host, &[], &[]) {
                 Ok(out) => {
                     self.mark_ok(sent.0, sent.1);
+                    self.reporter.forget_generation();
                     self.apply_register(&out);
                     return Ok(());
                 }
                 Err(e) => {
                     if e.status == 409 && e.code() == Some("session_fenced") {
-                        return Err(Exit::new(0, FENCED));
+                        return Err((Exit::new(0, FENCED), None));
                     }
                     if e.status == 409 && e.code() == Some("protocol_required") {
-                        return Err(Exit::new(EXIT_PROTOCOL, e.message));
+                        return Err((Exit::new(EXIT_PROTOCOL, e.message), None));
                     }
                     if e.status == 403 {
-                        return Err(Exit::new(2, format!("{} (rcm token add NAME --worker on the server)", e.message)));
+                        return Err((Exit::new(2, format!("{} (rcm token add NAME --worker on the server)", e.message)), None));
                     }
                     if e.status == 401 {
-                        return Err(Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)));
+                        return Err((Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)), None));
                     }
                     if e.status == 409 {
                         let mut quiet = |_: &str| {};
                         let version = follow_version(&e, &mut quiet);
                         let tail = self.h.follow_tail.as_deref().filter(|t| !t.is_empty() && version.is_some());
-                        return Err(Exit::new(2, match tail {
+                        let exit = Exit::new(2, match tail {
                             Some(t) => format!("{} · {t}", e.message),
                             None => e.message,
-                        }));
+                        });
+                        return Err((exit, version));
                     }
                     if e.status != 0 {
-                        return Err(Exit::new(2, e.message));
+                        return Err((Exit::new(2, e.message), None));
                     }
                     self.log(&format!("register: {} — retrying in {}s", e.message, REGISTER_RETRY.as_secs()));
                     if self.stopping.wait(REGISTER_RETRY.as_secs_f64()) {
-                        return Err(Exit::new(0, "stopped before registering"));
+                        return Err((Exit::new(0, "stopped before registering"), None));
                     }
                 }
             }
@@ -831,12 +965,13 @@ impl Worker {
             hb.inflight += 1;
         }
         let sent = (self.epoch(), self.mono());
+        let sample = self.host_sample(); // mutcheck: rs-heartbeat-without-host-sample
         let (tx, rx) = std::sync::mpsc::channel();
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("rcm-worker-heartbeat-call".into()).spawn(move || {
             let held = Inflight(&me.hb);
             me.fault("hb_call");
-            let out = me.client.heartbeat(&jobs, None, seq, settled);
+            let out = me.client.heartbeat(&jobs, sample, seq, settled);
             if out.is_ok() {
                 me.mark_ok(sent.0, sent.1);
             }
@@ -921,6 +1056,8 @@ impl Worker {
         }
         // 서버가 닫은 잡을 먼저 안다(W4) — 이미 기록된 finish 를 다시 보내지 않게
         self.apply_closed_jobs(out.get("closed_jobs")); // mutcheck: rs-closed-jobs-ignored
+        // 서버 버전이 바뀌었으면 드레인한다(③). heartbeat 스레드는 보고를 다시 보내지 않는다
+        self.drain.heard(out.get("server_version"), crate::VERSION, self.epoch(), &|l| self.log(l));
         let cancel: HashSet<u64> = match out.get("cancel") {
             Some(Value::Array(items)) => items.iter().filter_map(|v| v.as_py_int()).filter(|n| *n >= 0).map(|n| n as u64).collect(),
             _ => HashSet::new(),
@@ -939,6 +1076,11 @@ impl Worker {
             st.hb_applied = seq;
             st.cancel_requested = cancel;
             st.paused = paused; // mutcheck: rs-stale-hb-paused-applied
+        }
+        drop(st);
+        // 서버가 설정을 다시 읽었거나(세대) 다시 잴 때가 됐다 — 명세부터 다시 받는다(M5n §4.2)
+        if self.reporter.due(out.get("generation"), self.mono()) { // mutcheck: rs-generation-change-not-measured
+            self.measure_later();
         }
         true
     }
@@ -1071,6 +1213,11 @@ impl Worker {
     fn lane_loop(self: &Arc<Self>, lane: u32) {
         while !self.stopping.is_set() {
             self.fault("lane");
+            if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
+                // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
+                self.stopping.wait(drain::DRAIN_WAIT_SECONDS);
+                continue;
+            }
             if self.lane_held(lane) { // mutcheck: rs-lane-claims-over-its-open-queue
                 self.stopping.wait(1.0);
                 continue;
@@ -1120,7 +1267,12 @@ impl Worker {
                             let _g = lock(&self.rereg);
                             self.register_running()
                         };
-                        if let Err(x) = done {
+                        if let Err((x, follow)) = done {
+                            if let Some(version) = follow.filter(|_| self.h.following) { // mutcheck: rs-lane-409-ends-a-following-worker
+                                // ④ — 다른 레인의 잡을 잃지 않고 드레인한다(M5q §3.2)
+                                self.drain.from_lane(lane, &version, &|l| self.log(l));
+                                continue;
+                            }
                             self.log(&format!("lane {lane}: {}", x.message));
                             if x.code != 0 {
                                 self.exit_code.store(x.code, Ordering::SeqCst);
@@ -1238,6 +1390,15 @@ impl Worker {
         let job_id = spec.job_id as u64;
         self.st().running.insert(job_id, lane);
         self.log(&format!("lane {lane}: claimed #{job_id} {}", spec.preset_name));
+        // 잡을 닫는 길이 claim 답을 읽는다(git_ref 의 저장소 · sha, 산출물 정책). 어떻게 끝나든 뺀다
+        lock(&self.claims).insert(job_id, claimed.clone());
+        struct Forget<'a>(&'a Mutex<HashMap<u64, Value>>, u64);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                lock(self.0).remove(&self.1);
+            }
+        }
+        let _claim = Forget(&self.claims, job_id);
         // 잡 하나의 panic 이 그 잡을 `running` 에 남기지 않는다 — Python `run_claimed` 의 바깥
         // except 와 같은 결과다(P3 1라운드 #1). 레인은 다음 claim 으로 간다
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_job(job_id, &spec)));
@@ -1321,7 +1482,8 @@ impl Worker {
         self.log(&format!("lane {lane}: #{job_id} worker error: {PANIC_CLASS}"));
         // 여기서 또 panic 하면 부른 쪽(run_claimed)이 받아 잡을 heartbeat 에서 뺀다
         match lock(&o.ran).take() {
-            Some((result, started)) => self.ran_to_end(lane, spec, o, result, started),
+            // 러너는 이미 결과를 냈다 — 그 결과를 보낸다. 산출물은 없다(Python 안전망과 같다)
+            Some((result, started)) => self.ran_to_end(lane, spec, o, result, started, false),
             None => {
                 o.final_flush();
                 let gone = if o.launching.load(Ordering::SeqCst) { None } else { Some(true) };
@@ -1419,16 +1581,12 @@ impl Worker {
         o.phase(PHASE_MATERIALIZING);
         let failed_tree: Mutex<Option<tree::Failure>> = Mutex::new(None);
         let materialize = |s: &RunSpec| -> Result<(), RunFailure> {
-            if s.source.mode == "git_ref" {
-                // git_ref 는 PR5 — 이 판은 워크스페이스를 만들 수 없다고 닫는다
-                *lock(&failed_tree) = Some(tree::Failure::Code {
-                    code: "workspace_failed",
-                    args: vec![("error".into(), Value::Str("NotImplementedError".into()))],
-                    log: "git_ref jobs are not in this rcmw build yet (M5u PR5)".into(),
-                });
-                return Err(RunFailure::Runner(RunnerError::new("workspace_failed", String::new())));
-            }
-            match tree::materialize_tree(&self.client, self.data(), job_id, &s.workspace) {
+            let made = if s.source.mode == "git_ref" {
+                self.materialize_git(s, job_id)
+            } else {
+                tree::materialize_tree(&self.client, self.data(), job_id, &s.workspace)
+            };
+            match made {
                 Ok(()) => Ok(()),
                 Err(tree::Failure::Io(e)) => Err(RunFailure::Io(e)),
                 Err(other) => {
@@ -1447,7 +1605,7 @@ impl Worker {
             Ok(result) => {
                 *lock(&o.ran) = Some((result.clone(), started));
                 self.fault("ran");
-                return self.ran_to_end(lane, spec, o, result, started);
+                return self.ran_to_end(lane, spec, o, result, started, true);
             }
             Err(f) => f,
         };
@@ -1496,19 +1654,72 @@ impl Worker {
         self.cleanup(spec, true);
     }
 
-    fn ran_to_end(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>, result: runner::RunResult, started: f64) {
+    /// git_ref 잡의 워크스페이스(Python `_materialize` 의 git_ref 갈래). 저장소는 **이 워커의**
+    /// `[[repos]]` 에서 찾는다 — 토큰은 선을 타지 않는다. 없으면 고칠 설정이 워커 쪽이라
+    /// `repo_missing` + `where = worker`. git 이 남기는 줄은 그 잡의 로그 파일로 간다
+    fn materialize_git(&self, s: &RunSpec, job_id: u64) -> Result<(), tree::Failure> {
+        if s.workspace.exists() {
+            let _ = std::fs::remove_dir_all(&s.workspace);
+        }
+        let claimed = lock(&self.claims).get(&job_id).cloned().unwrap_or(Value::Null);
+        let src = claimed.get("job").and_then(|j| j.get("source")).cloned().unwrap_or(Value::Null);
+        let field = |k: &str| src.get(k).and_then(Value::as_str).map(str::to_string);
+        let wanted = field("repo");
+        let Some(repo) = self.h.repos.iter().find(|r| Some(&r.name) == wanted.as_ref()) else { // mutcheck: rs-git-repo-from-the-server
+            let args = vec![
+                ("repo".to_string(), Value::Str(wanted.unwrap_or_default())),
+                ("where".to_string(), Value::Str("worker".into())),
+            ];
+            return Err(tree::Failure::Code { code: "repo_missing", args, log: String::new() });
+        };
+        if let Some(parent) = s.workspace.parent() {
+            std::fs::create_dir_all(parent).map_err(tree::Failure::Io)?;
+        }
+        if let Some(parent) = s.log_path.parent() {
+            std::fs::create_dir_all(parent).map_err(tree::Failure::Io)?;
+        }
+        let log_path = s.log_path.clone();
+        let log = move |line: &str| {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                let _ = f.write_all(format!("{line}\n").as_bytes());
+            }
+        };
+        let home = std::env::var("HOME").ok();
+        let sha = field("sha");
+        let r = field("ref");
+        let job = git::Job {
+            sha: sha.as_deref(),
+            r: r.as_deref(),
+            repo_name: &repo.name,
+            repo_url: &repo.url,
+            credential: repo.token_file.as_deref().map(|t| git::expand_user(t, home.as_deref())),
+            mirror: self.data().join("mirrors").join(&repo.name),
+        };
+        let base = probe::process_env();
+        let shim = crate::tools::Shim::system();
+        let g = git::Git { base: &base, shim: &shim, timeout: Duration::from_secs(self.h.git_fetch_timeout_seconds), log: &log };
+        git::prepare_git_ref(&job, &s.workspace, &g)
+            .map_err(|f| tree::Failure::Code { code: f.code, args: f.args, log: f.log })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ran_to_end(self: &Arc<Self>, lane: u32, spec: &RunSpec, o: &Arc<Observed>, result: runner::RunResult, started: f64, collect: bool) {
         o.final_flush();
         let out = runner::result_outcome(&result, spec.timeout_seconds, self.stop_summary(o));
         let rc = result.rc.map_or(Value::Null, |r| Value::Int(i128::from(r)));
         let args = out.summary_args.clone();
-        // 산출물 수집 · 올리기는 PR5 — 이 판은 처분을 싣지 않는다(서버는 `unknown` 으로 읽는다)
+        // 워크스페이스를 지우기 전에 모으고, 큐에 finish 를 적기 전에 묶음을 큐에 둔다(M5e §5).
+        // 정책이 없거나 그 상태에서 모으지 않으면 처분을 싣지 않는다 — 그게 `unknown` 이다
+        let bundle = if collect { self.collect_artifacts(o.job_id, spec, &result) } else { None };
+        let artifacts = bundle.as_ref().map(collect::disposition);
         self.finish(
             o.job_id,
             out.outcome,
             rc,
             out.summary.clone(),
             o,
-            None,
+            artifacts,
             Some(result.finished),
             out.summary_code.map(str::to_string),
             args,
@@ -1516,6 +1727,31 @@ impl Worker {
         );
         self.log(&format!("lane {lane}: #{} {} in {}", o.job_id, out.outcome, fmt_seconds(self.mono() - started)));
         self.cleanup(spec, out.outcome != "succeeded");
+    }
+
+    /// 모아서 그 잡의 보고 큐에 둔다(Python `_collect_artifacts`). 올리기는 보고 큐에서 finish 바로
+    /// 앞 단계다(M5t-b 결정 275) — 재시작 뒤에도 같은 스풀을 올린다. 스풀은 지우지 않는다 — 전송
+    /// 결과가 불확실하면 다시 보내야 한다(시작할 때 나이로 쓸어 간다). 오류는 여기서 잡는다 — 산출물
+    /// 때문에 잡이 죽지 않는다
+    fn collect_artifacts(&self, job_id: u64, spec: &RunSpec, result: &runner::RunResult) -> Option<collect::CollectResult> {
+        let claimed = lock(&self.claims).get(&job_id).cloned()?;
+        let mono = || self.mono();
+        let log = |l: &str| self.log(l);
+        let ended = (result.rc, result.cancelled, result.timed_out);
+        let out = collect::collect_for_job(&claimed, ended, &self.data(), job_id, &spec.workspace, &mono, &log)?;
+        let Some(path) = out.bundle_path.clone().filter(|_| out.state == collect::READY) else { return Some(out) };
+        let sender = self.st().senders.get(&job_id).cloned();
+        let Some(sender) = sender else {
+            // 큐 없이는 올릴 길이 없다 — `ready` 로 위장하지 않는다(F50)
+            return Some(collect::CollectResult::of(collect::FAILED, Some("upload_failed")));
+        };
+        sender.ob.state().bundle = Some(json::object(vec![
+            ("path", Value::Str(path.to_string_lossy().into_owned())),
+            ("state", Value::Str("pending".into())),
+            ("sha256", Value::Null),
+        ]));
+        sender.ob.save();
+        Some(out)
     }
 
     fn cleanup(&self, spec: &RunSpec, failed: bool) {
@@ -1593,12 +1829,24 @@ impl Worker {
     }
 
     /// 레인이 제 잡의 큐가 끝나기를 기다린다. 끝났으면(`done`) 참. 멈추는 중이면 보내는 스레드가
-    /// `STOP_REPORT_SECONDS` 뒤 디스크에 남기고 끝난다(드레인의 60초 한도는 PR5)
+    /// `STOP_REPORT_SECONDS` 뒤 디스크에 남기고 끝난다. 드레인 중이면 `DRAIN_REPORT_SECONDS` 까지만
+    /// 기다린다 — 그 뒤 레인은 풀리고 다시 실행한다. 보내는 스레드는 멈추지 않고 exec 까지 보낸다.
+    /// 남은 것은 디스크에 있고 새 이미지가 등록 전에 보낸다(M5q · §4.4)
     fn await_queue(&self, sender: &Arc<JobSender>) -> bool {
+        self.reach("await_queue");
+        let mut since: Option<f64> = None;
         while sender.alive() {
             sender.join(0.2);
+            if self.drain.draining() && !self.stopping.is_set() {
+                let now = self.mono();
+                let s = *since.get_or_insert(now);
+                if now - s >= drain::DRAIN_REPORT_SECONDS && !sender.ob.state().done { // mutcheck: rs-drain-waits-for-the-queue-forever
+                    self.log(&format!("job #{} still not reported — restarting anyway", sender.job_id));
+                    return false;
+                }
+            }
         }
-        sender.ob.state().done
+        sender.ob.state().done // mutcheck: rs-drain-delivered-queue-said-unsent
     }
 
     /// 보내는 스레드가 끝났다 — heartbeat 목록에서 빼고, 다 보냈으면 폴더를 지운다
@@ -1676,19 +1924,23 @@ impl Worker {
         }
     }
 
+    /// 시작할 때 `WORKSPACE_KEEP_DAYS` 넘은 워크스페이스 · 잡 폴더 · 묶음 스풀을 지운다(Python
+    /// `_sweep_workspaces`). 나이는 워커의 주입 시계로 잰다 — 바로 다음의 `sweep_sessions` 와 같은
+    /// 시계다(P6-1 G4). mtime 은 링크를 따라 읽고(`entry.stat()`), 지우는 것은 진짜 폴더뿐이다 — Python
+    /// 의 `shutil.rmtree(ignore_errors=True)` 는 파일과 링크에서 실패하고 넘어간다
     fn sweep_workspaces(&self) {
-        let cutoff = SystemTime::now() - Duration::from_secs(WORKSPACE_KEEP_DAYS * 86_400);
+        let cutoff = self.epoch() - (WORKSPACE_KEEP_DAYS * 86_400) as f64; // mutcheck: rs-sweep-on-the-real-clock
+        let epoch_of = |t: SystemTime| match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs_f64(),
+            Err(e) => -e.duration().as_secs_f64(),
+        };
         for base in ["workspaces", "jobs", "artifacts"] {
             let Ok(entries) = std::fs::read_dir(self.data().join(base)) else { continue };
             for entry in entries.flatten() {
-                let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff);
-                if old {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        let _ = std::fs::remove_dir_all(&p);
-                    } else {
-                        let _ = std::fs::remove_file(&p);
-                    }
+                let p = entry.path();
+                let old = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| epoch_of(t) < cutoff);
+                if old && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    let _ = std::fs::remove_dir_all(&p);
                 }
             }
         }
@@ -1895,7 +2147,8 @@ impl Worker {
                 log: &mut *env.log,
                 wait: &mut *env.wait,
             };
-            let out = register_with(&self.client, &self.h, &name, &mut env, &lists.0, &lists.1)?;
+            let host = Some(self.host_facts()); // mutcheck: rs-register-without-host-facts
+            let out = register_with(&self.client, &self.h, &name, &mut env, host, &lists.0, &lists.1)?;
             self.mark_ok(sent.0, sent.1);
             Ok((out, lists.0))
         });
@@ -1923,6 +2176,9 @@ impl Worker {
             self.client.server,
             self.heartbeat_seconds()
         ));
+        self.start_sampler();
+        // 레인이 뜨기 **전에** 재서 보낸다 — 첫 claim 부터 이 워커가 무엇을 할 수 있는지 서버가 안다
+        self.measure_and_report(); // mutcheck: rs-lanes-start-before-the-report
         self.heartbeat_guarded();
         let spawn = |name: String, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name).spawn(f);
         let me = Arc::clone(self);
@@ -1938,12 +2194,20 @@ impl Worker {
             }
         }
         while lanes.iter().any(|(_, t)| !t.is_finished()) {
+            let alive: BTreeSet<u32> = lanes.iter().filter(|(_, t)| !t.is_finished()).map(|(n, _)| *n).collect();
+            if self.drain.drained(&alive, self.stopping.is_set()) {
+                break; // 레인은 이미 잡 없이 기다린다(§3.3 의 4) — 여기서 처음 멈춘다
+            }
             self.stopping.wait(0.2);
             if self.stopping.is_set() {
                 break;
             }
         }
         self.stopping.set();
+        if self.h.once && self.drain.draining() {
+            // `--once` 의 ④ — 등록이 막혀 잡을 받지 못했다(§14 B질문4)
+            self.exit_code.store(2, Ordering::SeqCst);
+        }
         let until = self.mono() + self.h.grace_seconds as f64 + 10.0;
         for (n, t) in lanes {
             while !t.is_finished() && self.mono() < until { // mutcheck: rs-stop-waits-for-a-stuck-lane
@@ -1960,11 +2224,36 @@ impl Worker {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        self.log("stopped");
+        let restart_for = self.drain.restart_for();
+        if restart_for.is_none() {
+            self.log("stopped"); // 드레인 끝이면 다시 실행 줄을 쓴다
+        }
         if self.fenced.load(Ordering::SeqCst) {
             return Ok(0); // 펜싱 — 감독자가 되살리지 않는다(결정 258)
         }
-        Ok(self.exit_code.load(Ordering::SeqCst))
+        let code = self.exit_code.load(Ordering::SeqCst);
+        match restart_for {
+            Some(version) if !self.signalled.load(Ordering::SeqCst) && self.h.following => {
+                Ok(self.restart_after_drain(&version, env))
+            }
+            _ => Ok(code),
+        }
+    }
+
+    /// 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 넘기기 문서의 `restart` 로 같은 PID
+    /// 에서 다시 실행한다(Python `cmd_worker` 의 드레인 끝 · 결정 393). 진짜 exec 는 돌아오지 않는다 —
+    /// 돌아오면 실패라 로그 한 줄과 종료 1. 감독자가 다시 띄우면 앞단이 ① 부터 한다
+    fn restart_after_drain(&self, version: &str, env: &mut StartEnv) -> i32 {
+        self.release_probes();
+        self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
+        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
+        self.log(&format!("restart failed: {}", strerror(&err)));
+        1
+    }
+
+    /// exec 직전 — 측정이 돌고 있으면 `grace_seconds` 까지 기다리고, 그래도 돌면 그 프로브를 끝낸다
+    fn release_probes(&self) {
+        self.reporter.release_probes(self.h.grace_seconds as f64);
     }
 }
 
@@ -2006,7 +2295,7 @@ impl Proc for Worker {
     fn reregister(&self, what: &str) {
         let _g = lock(&self.rereg);
         self.log(&format!("{what}: worker not registered — registering again"));
-        if let Err(x) = self.register_running() {
+        if let Err((x, _)) = self.register_running() {
             self.log(&format!("{what}: {}", x.message));
         }
     }
@@ -2100,6 +2389,7 @@ fn watch_signals(stopping: Arc<Worker>) {
                 let _ = writeln!(err, "signal {sig}: stopping — running jobs are reported as lost");
                 let _ = err.flush();
                 drop(err);
+                stopping.signalled.store(true, Ordering::SeqCst);
                 stopping.stopping.set();
                 return;
             }
@@ -2469,9 +2759,10 @@ mod tests {
         let data = tmp("e2e");
         let (w, logs) = worker_at(&srv.url(), &data, true);
         assert_eq!(run_worker(&w), Ok(0));
-        // 골든 success.jsonl 의 순서(능력 보고는 PR5) — heartbeat 는 따로 돈다. phase 는 보내는
-        // 스레드가 마지막 값만 보내므로 스냅샷 GET 과 앞뒤가 바뀌거나 하나로 합쳐질 수 있다(Python 도
-        // 같다) — phase 는 따로 본다
+        // 골든 success.jsonl 의 순서 — heartbeat 는 따로 돈다. 등록 뒤 레인이 뜨기 전에 명세를 다시
+        // 받아 능력 보고를 보낸다(PR5, Python `measure_and_report`). phase 는 보내는 스레드가 마지막
+        // 값만 보내므로 스냅샷 GET 과 앞뒤가 바뀌거나 하나로 합쳐질 수 있다(Python 도 같다) — phase 는
+        // 따로 본다
         let all = paths(&srv);
         let phases = all.iter().filter(|p| *p == "POST /worker/jobs/1/phase").count();
         assert!((1..=2).contains(&phases), "{all:?}");
@@ -2482,6 +2773,8 @@ mod tests {
                 "GET /worker/spec?pool=mac",
                 "GET /api/whoami",
                 "POST /worker/register",
+                "GET /worker/spec?pool=mac",
+                "POST /worker/capabilities",
                 "POST /worker/claim",
                 "GET /worker/jobs/1/tree",
                 "POST /worker/jobs/1/log",
@@ -3685,11 +3978,16 @@ mod tests {
         let run = std::thread::spawn(move || run_worker(&me));
         let finishing = || srv.requests().iter().any(|r| r.request_line().starts_with("POST /worker/jobs/1/finish"));
         let held = wait_until(30.0, finishing);
+        // finish 를 서버에 보내는 것은 보내는 스레드다. 레인 스레드는 그때 아직 큐를 기다리는 자리 앞일
+        // 수 있다 — 그 자리에 닿은 뒤에 heartbeat 을 쏜다. 그래야 그 앞에서 잡을 빼는 결함이 부하와
+        // 상관없이 늘 이 heartbeat 에 보인다(triage-1 #1, 4506 번 잡)
+        let waiting = wait_until(30.0, || lock(&w.reached).contains(&"await_queue"));
         let n = srv.requests().len();
         let beat = w.heartbeat_once();
         release.store(true, Ordering::SeqCst);
         assert_eq!(run.join().unwrap(), Ok(0));
         assert!(held && beat, "the finish never reached the server");
+        assert!(waiting, "the lane never reached await_queue");
         let beats: Vec<String> = srv.requests()[n..]
             .iter()
             .filter(|r| r.request_line().starts_with("POST /worker/heartbeat"))
@@ -4114,5 +4412,933 @@ mod tests {
         assert!(left_the_heartbeat(&w, 1), "the job stayed in running");
         assert_eq!(posts(&srv, "/worker/jobs/1/finish"), 0);
         let _ = std::fs::remove_dir_all(w.data());
+    }
+
+    // ── M5u PR5: 드레인 고리 (RW21 · RL12 b) ──
+
+    /// 따라가는 워커(넘기기 문서 `following: true`) — 시계와 레인 수를 고를 수 있다
+    fn following_worker(url: &str, data: &Path, lanes: u32, clock: Clock) -> (Arc<Worker>, Logs) {
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let mut h = loop_handoff(url, data, false);
+        h.following = true;
+        h.lanes = lanes;
+        h.restart = handoff::Restart {
+            argv: vec!["/py".into(), "-P".into(), "-c".into(), "boot".into(), "worker".into()],
+            drop_env: vec!["RCM_FOLLOWED".into()],
+            stamp_env: "RCM_WORKER_RESTARTED_AT".into(),
+        };
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), clock);
+        (w, logs)
+    }
+
+    type Execs = Arc<Mutex<Vec<(Vec<String>, Vec<String>)>>>;
+
+    /// `run` 을 가짜 execve 로 — exec 한 argv · env 를 모은다(돌아오면 실패로 읽힌다)
+    fn run_capturing_exec(w: &Arc<Worker>) -> (Result<i32, Exit>, Execs) {
+        let execs: Execs = Arc::new(Mutex::new(Vec::new()));
+        let e2 = execs.clone();
+        let mut log = |_: &str| {};
+        let mut execve = move |_: &CString, a: &[CString], e: &[CString]| {
+            let s = |c: &CString| c.to_str().unwrap().to_string();
+            e2.lock().unwrap().push((a.iter().map(s).collect(), e.iter().map(s).collect()));
+            io::Error::other("fake exec returned")
+        };
+        let stop = Arc::clone(w);
+        let mut wait = move |d: Duration| stop.stopping.wait(d.as_secs_f64());
+        // 묶인 워커가 시험을 영영 붙잡지 않게 — 상한이 지나면 멈춘다(그 시험은 단언에서 빨개진다)
+        let bound = Arc::clone(w);
+        std::thread::spawn(move || {
+            bound.stopping.wait(25.0);
+            bound.stopping.set();
+        });
+        let mut env = StartEnv {
+            restarted_at: None,
+            now: epoch_now(),
+            environ: vec![("HOME".into(), "/h".into()), ("RCM_FOLLOWED".into(), "x".into())],
+            execve: &mut execve,
+            log: &mut log,
+            wait: &mut wait,
+        };
+        (w.run(&mut env), execs)
+    }
+
+    /// 잡 하나를 주고, 그 claim 뒤의 heartbeat 부터 `server_version` 을 바꿔 답하는 서버
+    fn drain_server(argv: &'static str, version: &'static str) -> crate::http::testserver::Server {
+        use crate::tar::tests::{gzip, tar_bytes};
+        let tarball = gzip(&tar_bytes(&[]));
+        let claimed = Arc::new(AtomicBool::new(false));
+        start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 2, "heartbeat_seconds": 1, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/heartbeat" if claimed.load(Ordering::SeqCst) => {
+                    answer(200, &format!(r#"{{"server_version": "{version}"}}"#))
+                }
+                "/worker/claim" if !claimed.swap(true, Ordering::SeqCst) => answer(200, &claim_answer(argv, "")),
+                "/worker/claim" => b"HTTP/1.1 204 X\r\n\r\n".to_vec(),
+                "/worker/jobs/1/tree" => {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", tarball.len()).into_bytes();
+                    out.extend_from_slice(&tarball);
+                    out
+                }
+                _ => answer(200, "{}"),
+            })
+        })
+    }
+
+    #[test]
+    fn rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart() {
+        // RW21 (a) — 잡이 도는 중 heartbeat 이 새 서버 버전을 알린다: 새 claim 0, 받은 잡은 끝까지 돌려
+        // finish 를 보내고, 레인 둘이 모두 잡 없이 기다리면 넘기기 문서의 `restart` 로 exec 한다(env 는
+        // `drop_env` 를 지우고 `RCM_WORKER_RESTARTED_AT` 을 넣은 것). 「stopped」 는 쓰지 않는다
+        let srv = drain_server(r#"["/bin/sh", "-c", "sleep 2; echo done"]"#, "9.9.9");
+        let data = tmp("drain-a");
+        let (w, logs) = following_worker(&srv.url(), &data, 2, Clock::default());
+        let before = wall_now().floor() as u64;
+        let (code, execs) = run_capturing_exec(&w);
+        let after = wall_now().ceil() as u64;
+        let logs = logs.lock().unwrap().clone();
+        assert_eq!(code, Ok(1), "{logs:?}"); // 가짜 exec 가 돌아왔다 — 진짜면 돌아오지 않는다
+        let execs = execs.lock().unwrap().clone();
+        assert_eq!(execs.len(), 1, "{logs:?}");
+        assert_eq!(execs[0].0, vec!["/py", "-P", "-c", "boot", "worker"]);
+        assert!(execs[0].1.iter().any(|e| e == "HOME=/h"));
+        assert!(!execs[0].1.iter().any(|e| e.starts_with("RCM_FOLLOWED=")), "{:?}", execs[0].1);
+        // 값은 exec 하던 때의 벽시계 초(정수 — Python `str(int(time.time()))`, F56)다
+        let stamps: Vec<&String> = execs[0].1.iter().filter(|e| e.starts_with("RCM_WORKER_RESTARTED_AT=")).collect();
+        assert_eq!(stamps.len(), 1, "{:?}", execs[0].1);
+        let at: u64 = stamps[0].trim_start_matches("RCM_WORKER_RESTARTED_AT=").parse().expect("the stamp is not whole seconds");
+        assert!((before..=after).contains(&at), "stamp {at} is not the exec time ({before}..={after})");
+        let draining = logs.iter().position(|l| l == &format!("server runs v9.9.9 — {}", drain::DRAINING)).expect("no drain line");
+        let drained = logs.iter().position(|l| l == "drained — restarting through the installed rcm for v9.9.9").expect("no drained line");
+        assert!(draining < drained);
+        assert!(logs.iter().any(|l| l.starts_with("lane ") && l.contains("#1 succeeded in")), "{logs:?}");
+        assert!(logs.iter().any(|l| l == "restart failed: fake exec returned"), "{logs:?}");
+        assert!(!logs.iter().any(|l| l == "stopped"), "{logs:?}");
+        // 받은 잡은 끝까지 보고했다 — finish 는 exec 전에 갔다. 드레인 뒤로는 claim 이 없다
+        let lines = lines(&srv);
+        let finish = lines.iter().position(|l| l.starts_with("POST /worker/jobs/1/finish")).expect("no finish");
+        let claims_after = lines[finish..].iter().filter(|l| l.starts_with("POST /worker/claim")).count();
+        assert_eq!(claims_after, 0, "{lines:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_e_a_signal_during_the_drain_stops_without_restarting() {
+        // RW21 (e) — 신호가 드레인을 이긴다: 멈춘 워커는 다시 실행하지 않고 「stopped」 로 끝난다
+        let srv = drain_server(r#"["/bin/sh", "-c", "sleep 30"]"#, "9.9.9");
+        let data = tmp("drain-sig");
+        let (w, logs) = following_worker(&srv.url(), &data, 1, Clock::default());
+        let w2 = w.clone();
+        let l2 = logs.clone();
+        let watcher = std::thread::spawn(move || {
+            // 드레인이 시작되면 신호를 받은 것처럼 멈춘다
+            let drained = wait_until(20.0, || l2.lock().unwrap().iter().any(|l| l.contains(drain::DRAINING)));
+            w2.signalled.store(true, Ordering::SeqCst);
+            w2.stopping.set();
+            drained
+        });
+        let (code, execs) = run_capturing_exec(&w);
+        assert!(watcher.join().unwrap(), "{:?}", logs.lock().unwrap());
+        assert_eq!(code, Ok(0));
+        assert!(execs.lock().unwrap().is_empty());
+        assert!(logs.lock().unwrap().iter().any(|l| l == "stopped"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_a_queue_not_delivered_in_60s_releases_the_lane() {
+        // RW21 (b) · RL12 (b) — 드레인 중 레인은 제 잡의 큐를 60초까지만 기다린다(손으로 미는 시계).
+        // 그 뒤 「restarting anyway」 한 줄과 함께 풀리고 큐는 디스크에 남는다(보내는 스레드는 계속 돈다)
+        let srv = start(|_, _| Some(answer(500, r#"{"error": "busy"}"#)));
+        let data = tmp("drain-60");
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, logs) = following_worker(&srv.url(), &data, 1, clock);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"x\n");
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        sender.start();
+        w.drain.from_lane(1, "9.9.9", &|_| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w2, s2) = (w.clone(), sender.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(w2.await_queue(&s2));
+        });
+        let released: Mutex<Option<bool>> = Mutex::new(None);
+        let got = wait_until(10.0, || {
+            hand.advance(1.0);
+            if let Ok(v) = rx.try_recv() {
+                *released.lock().unwrap() = Some(v);
+            }
+            released.lock().unwrap().is_some()
+        });
+        assert!(got, "the lane waited past 60s for its queue while draining");
+        assert_eq!(*released.lock().unwrap(), Some(false));
+        assert!(sender.alive(), "the sender stopped with the lane");
+        let anyway = fill(&contract("drain_restart_anyway"), &[("id", "1")]); // 벡터 `log_contract` 의 줄
+        assert!(logs.lock().unwrap().iter().any(|l| *l == anyway), "{:?}", logs.lock().unwrap());
+        assert!(data.join("worker-sessions").join(w.session_id()).join("jobs/1/outbox.json").exists());
+        w.stopping.set();
+        sender.halt.set();
+        sender.wake.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 드레인 중인 레인 하나와 그 잡의 큐 — finish 는 서버가 `release` 를 받을 때까지 붙잡는다. 큐를
+    /// 기다리는 레인(`await_queue`)은 제 스레드에서 돌고 그 답이 `rx` 로 온다. 돌아올 때 시계는 아직
+    /// 움직이지 않았고, 기다리는 쪽이 그 시계를 이미 두 번 읽었다(보내는 스레드는 finish 에 서 있어 시계를
+    /// 읽지 않는다) — 60초를 세는 출발점이 손으로 민 적 없는 그 값이다
+    #[allow(clippy::type_complexity)]
+    fn held_finish_queue(tag: &str) -> (crate::http::testserver::Server, Arc<Worker>, Logs, Arc<Hand>, Arc<JobSender>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>, PathBuf) {
+        let (release, held_rx) = std::sync::mpsc::channel::<()>();
+        let held_rx = Mutex::new(held_rx);
+        let held = Arc::new(AtomicBool::new(false));
+        let h2 = held.clone();
+        let srv = start(move |req, _| {
+            if req.request_line().contains("/finish ") {
+                h2.store(true, Ordering::SeqCst);
+                let _ = held_rx.lock().unwrap().recv();
+                return Some(answer(200, "{}"));
+            }
+            Some(answer(200, r#"{"offset": 2}"#))
+        });
+        let data = tmp(tag);
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, logs) = following_worker(&srv.url(), &data, 1, clock);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"x\n");
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        sender.start();
+        assert!(wait_until(10.0, || held.load(Ordering::SeqCst)), "the finish never reached the server");
+        w.drain.from_lane(1, "9.9.9", &|_| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w2, s2) = (w.clone(), sender.clone());
+        let before = hand.calls();
+        std::thread::spawn(move || {
+            let _ = tx.send(w2.await_queue(&s2));
+        });
+        assert!(wait_until(10.0, || hand.calls() >= before + 2), "the waiting lane never read the clock");
+        (srv, w, logs, hand, sender, release, rx, data)
+    }
+
+    /// 기다리는 레인이 지금 시계를 몇 번 더 읽거나 풀릴 때까지 — 풀렸으면 그 답
+    fn after_reads(hand: &Hand, rx: &std::sync::mpsc::Receiver<bool>, reads: i64) -> Option<bool> {
+        let before = hand.calls();
+        let got = Mutex::new(None);
+        let seen = wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some() || hand.calls() >= before + reads
+        });
+        assert!(seen, "the waiting lane neither read the clock nor let go");
+        let v = *got.lock().unwrap();
+        v
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_the_queue_wait_does_not_end_before_60s() {
+        // RW21 (b) · RL12 (b) 아래 한계 — 손으로 민 시계로 59초가 지나도 레인은 제 잡의 큐를 계속 기다리고
+        // 「restarting anyway」 를 쓰지 않는다. 1초를 더 밀어 60초가 되면 그제야 거짓으로 풀린다
+        let (_srv, w, logs, hand, sender, release, rx, data) = held_finish_queue("drain-59");
+        hand.advance(59.0);
+        assert_eq!(after_reads(&hand, &rx, 3), None, "the lane let go of its queue before 60s");
+        assert!(!logs.lock().unwrap().iter().any(|l| l.ends_with("restarting anyway")), "{:?}", logs.lock().unwrap());
+        hand.advance(1.0);
+        let got = Mutex::new(None);
+        assert!(wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some()
+        }));
+        assert_eq!(*got.lock().unwrap(), Some(false));
+        let anyway = fill(&contract("drain_restart_anyway"), &[("id", "1")]); // 벡터 `log_contract` 의 줄
+        assert!(logs.lock().unwrap().iter().any(|l| *l == anyway), "{:?}", logs.lock().unwrap());
+        let _ = release.send(());
+        w.stopping.set();
+        sender.halt.set();
+        sender.wake.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_rl12_b_a_queue_delivered_within_60s_releases_the_lane_as_reported() {
+        // RW21 (b) · RL12 (b) 제시간 전달 — 드레인 30초째에 서버가 붙잡던 finish 에 답한다. 레인은 그 큐가
+        // 끝나자 곧 참으로 풀리고(60초를 채우지 않는다) 「restarting anyway」 는 없다
+        let (_srv, w, logs, hand, sender, release, rx, data) = held_finish_queue("drain-30");
+        hand.advance(30.0);
+        assert_eq!(after_reads(&hand, &rx, 3), None);
+        release.send(()).unwrap();
+        let got = Mutex::new(None);
+        assert!(wait_until(10.0, || {
+            if let Ok(v) = rx.try_recv() {
+                *got.lock().unwrap() = Some(v);
+            }
+            got.lock().unwrap().is_some()
+        }), "the lane did not let go when its queue was delivered");
+        assert_eq!(*got.lock().unwrap(), Some(true));
+        assert!(sender.ob.state().done);
+        assert!(!logs.lock().unwrap().iter().any(|l| l.ends_with("restarting anyway")), "{:?}", logs.lock().unwrap());
+        w.stopping.set();
+        sender.join(5.0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw21_drain_m5q_a_lane_409_drains_a_following_worker_instead_of_exiting() {
+        // RW21 · M5q ④ — 따라가는 워커의 레인 재등록이 버전 409 면 종료하지 않고 드레인한다. 잡이
+        // 없으니 곧 드레인을 마치고 다시 실행한다
+        let r = Arc::new(AtomicI64::new(0));
+        let r2 = r.clone();
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, r#"{"worker_protocol": 2}"#),
+                "/api/whoami" => answer(200, r#"{"name": "build-02", "role": "worker"}"#),
+                "/worker/register" if r2.fetch_add(1, Ordering::SeqCst) == 0 => answer(
+                    200,
+                    r#"{"name": "build-02", "pool": "mac", "lanes": 1, "heartbeat_seconds": 60, "claim_wait_seconds": 0}"#,
+                ),
+                "/worker/register" => answer(409, r#"{"error": "worker version 0.0.1 does not match the server", "server_version": "9.9.9"}"#),
+                "/worker/claim" => answer(409, r#"{"error": "worker session not registered"}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("drain-lane");
+        let (w, logs) = following_worker(&srv.url(), &data, 1, Clock::default());
+        let (code, execs) = run_capturing_exec(&w);
+        let logs = logs.lock().unwrap().clone();
+        assert_eq!(code, Ok(1), "{logs:?}");
+        assert_eq!(execs.lock().unwrap().len(), 1, "{logs:?}");
+        assert!(logs.iter().any(|l| l == &format!("lane 1: server runs v9.9.9 — {}", drain::DRAINING)), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR5: 호스트 사실 · 능력 보고 · 표본 (RW19) ──
+
+    fn bodies(srv: &crate::http::testserver::Server, line_start: &str) -> Vec<Value> {
+        srv.requests()
+            .iter()
+            .filter(|r| r.request_line().starts_with(line_start))
+            .map(|r| json::parse(std::str::from_utf8(&r.body).unwrap()).unwrap())
+            .collect()
+    }
+
+    fn keys(v: &Value) -> Vec<String> {
+        match v {
+            Value::Object(items) => items.iter().map(|(k, _)| k.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rw19_worker_a_register_and_the_report_carry_the_host_facts_before_the_first_claim() {
+        // RW19 (a)(c) — 등록 본문에 호스트 사실 아홉 키(`python` 은 앞단 값), 등록 뒤 레인이 뜨기 전에
+        // 명세를 다시 받아 능력 보고를 보낸다. 보고의 키 순서 · host_key 꼴 · 같은 호스트 사실
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(claim_answer(r#"["/bin/sh", "-c", "true"]"#, ""), gzip(&tar_bytes(&[])));
+        let data = tmp("rw19-reg");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let reg = &bodies(&srv, "POST /worker/register")[0];
+        assert_eq!(
+            keys(reg),
+            ["worker_session_id", "pool", "lanes", "host_name", "version", "worker_protocol", "previous_sessions", "unverified_sessions", "host", "worker_impl"]
+        );
+        let host_doc = reg.get("host").unwrap();
+        assert_eq!(keys(host_doc), host::HOST_KEYS);
+        assert_eq!(host_doc.get("python"), Some(&Value::Str("3.11.15".into())));
+        let caps = bodies(&srv, "POST /worker/capabilities");
+        assert_eq!(caps.len(), 1);
+        assert_eq!(keys(&caps[0]), ["worker_session_id", "generation", "host_key", "accept_any", "fingerprint", "presets", "host"]);
+        assert!(caps[0].get("host").unwrap().same(host_doc));
+        let key = caps[0].get("host_key").and_then(Value::as_str).unwrap();
+        assert_eq!(key, host::host_key_from(host::hardware_id().as_deref(), "build-02"), "the reported host_key is not this machine's");
+        let lines = lines(&srv);
+        let report = lines.iter().position(|l| l.starts_with("POST /worker/capabilities")).unwrap();
+        let claim = lines.iter().position(|l| l.starts_with("POST /worker/claim")).unwrap();
+        assert!(report < claim, "{lines:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_a_a_re_registration_sends_the_host_facts_and_forgets_the_generation() {
+        // RW19 (a) — 도는 중의 재등록도 호스트 사실을 싣고, 서버가 이 워커의 보고를 지웠으니 세대를
+        // 잊는다(다음 heartbeat 이 다시 잰다, M5n §19-5)
+        let srv = start(|req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            Some(match path.as_str() {
+                "/worker/register" => answer(200, r#"{"name": "build-02", "heartbeat_seconds": 1}"#),
+                "/worker/spec?pool=mac" => answer(200, r#"{"generation": "g1", "presets": []}"#),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("rw19-rereg");
+        let (w, _logs) = worker_at(&srv.url(), &data, false);
+        assert!(w.measure_and_report());
+        assert_eq!(w.reporter.generation().as_deref(), Some("g1"));
+        assert!(w.register_running().is_ok());
+        assert_eq!(w.reporter.generation(), None);
+        let reg = &bodies(&srv, "POST /worker/register")[0];
+        assert_eq!(keys(reg.get("host").unwrap()), host::HOST_KEYS);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_c_a_new_generation_in_the_heartbeat_measures_again_off_the_heartbeat_thread() {
+        // RW19 (c) — heartbeat 응답의 `generation` 이 보고한 세대와 다르면 따로 띄운 스레드에서 다시
+        // 재서 보낸다. 같은 세대면(주기 안) 보내지 않는다. 세대를 안 보내는 서버에는 보고하지 않는다
+        let served = Arc::new(Mutex::new(String::from("g1")));
+        let g2 = served.clone();
+        let srv = start(move |req, _| {
+            let path = req.request_line().split(' ').nth(1).unwrap_or("").to_string();
+            let g = g2.lock().unwrap().clone();
+            Some(match path.as_str() {
+                "/worker/spec?pool=mac" => answer(200, &format!(r#"{{"generation": "{g}", "presets": []}}"#)),
+                "/worker/heartbeat" => answer(200, &format!(r#"{{"generation": "{g}"}}"#)),
+                _ => answer(200, "{}"),
+            })
+        });
+        let data = tmp("rw19-gen");
+        let (w, _logs) = worker_at(&srv.url(), &data, false);
+        assert!(w.measure_and_report());
+        let count = || bodies(&srv, "POST /worker/capabilities").len();
+        assert!(w.heartbeat_once());
+        // 같은 세대 — 다시 재지 않는다(그사이 다른 보고가 가면 빨개진다)
+        assert!(!w.reporter.due(Some(&Value::Str("g1".into())), w.mono()));
+        assert_eq!(count(), 1);
+        *served.lock().unwrap() = "g2".into();
+        assert!(w.heartbeat_once());
+        assert!(wait_until(10.0, || count() == 2), "a new generation was not measured");
+        assert!(wait_until(10.0, || w.reporter.generation().as_deref() == Some("g2")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw19_worker_d_the_heartbeat_carries_a_fresh_host_sample_and_drops_a_stale_one() {
+        // RW19 (d) — 표본이 있으면 heartbeat 끝에 `host_sample`(Python `host_json` 에서 다섯 키를 뺀
+        // 것), 3 × 주기보다 낡으면 키째 보내지 않는다(fail-open 구멍을 막는다, M5f §3.1)
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("rw19-sample");
+        let (clock, hand) = hand_clock(wall_now());
+        let (w, _logs) = worker_with_clock(&srv.url(), &data, clock);
+        let sampler = Sampler::new(w.h.host.clone(), data.clone());
+        let raw = || host::Raw {
+            cpu: host::parse_top_cpu("CPU usage: 1.0% user, 2.0% sys, 97.0% idle"),
+            memory: host::mac_memory(None, Some(1024)),
+            load: Some([0.5, 0.5, 0.5]),
+            top: Vec::new(),
+            gpu: None,
+            gpu_note: None,
+            gpu_note_code: None,
+        };
+        sampler.record(raw(), w.epoch());
+        *lock(&w.sampler) = Some(sampler);
+        assert!(w.heartbeat_call(Vec::new(), 1, 0).is_ok());
+        let hb = bodies(&srv, "POST /worker/heartbeat");
+        assert_eq!(keys(&hb[0]), ["worker_session_id", "jobs", "seq", "claims_settled", "host_sample"]);
+        let sample = hb[0].get("host_sample").unwrap();
+        assert_eq!(keys(sample).first().map(String::as_str), Some("interval_seconds"));
+        assert!(sample.get("name").is_none() && sample.get("stale").is_none() && sample.get("sampled_at").is_none());
+        hand.advance(3.0 * 5.0 + 1.0);
+        assert!(w.heartbeat_call(Vec::new(), 2, 0).is_ok());
+        let hb = bodies(&srv, "POST /worker/heartbeat");
+        assert_eq!(keys(&hb[1]), ["worker_session_id", "jobs", "seq", "claims_settled"]);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5u PR5: git_ref 잡 (RW17 · RW16 c) ──
+
+    fn git_claim(repo: &str, r: &str, sha: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "#,
+                r#""source": {{"mode": "git_ref", "repo": "{}", "ref": "{}", "sha": "{}"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": ["/bin/sh", "-c", "cat f; git rev-parse HEAD"], "env": {{}}, "env_passthrough": ["PATH", "HOME"]}}}}"#
+            ),
+            repo, r, sha
+        )
+    }
+
+    fn git_worker(url: &str, data: &Path, repos: Vec<handoff::Repo>) -> (Arc<Worker>, Logs) {
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut client = WorkerClient::new(url, "tok").unwrap();
+        client.pool = Some("mac".into());
+        let mut h = loop_handoff(url, data, true);
+        h.repos = repos;
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
+        (w, logs)
+    }
+
+    fn finish_of(srv: &crate::http::testserver::Server) -> String {
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().contains("/finish ")).expect("no finish");
+        String::from_utf8(fin.body.clone()).unwrap()
+    }
+
+    fn log_of(srv: &crate::http::testserver::Server) -> String {
+        srv.requests()
+            .iter()
+            .filter(|r| r.request_line().contains("/jobs/1/log "))
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn rw17_worker_a_a_git_ref_job_runs_on_the_submitted_sha_from_this_workers_repos() {
+        // RW17 (a) — 서버는 저장소 이름만 준다. URL 은 이 워커의 `[[repos]]` 의 것이고, 제출 때 확정한
+        // sha 를 분리 헤드로 돈다. 미러는 data_dir/mirrors/<이름> 이고 잡이 끝나도 남는다
+        let d = git::tests::tmp("worker-ref");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let data = d.join("data");
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &data, repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""outcome": "succeeded", "exit_code": 0"#), "{fin} {:?}", logs.lock().unwrap());
+        let log = log_of(&srv);
+        assert!(log.contains(&format!("one\n{first}\n")), "{log:?}");
+        assert!(data.join("mirrors/app/HEAD").is_file());
+        // git 이 남긴 줄은 그 잡의 로그 파일로(Python `_materialize` 의 `_log`)
+        let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
+        assert!(local.starts_with("[rcm] fetching main from app\n"), "{local}");
+        assert!(!srv.requests().iter().any(|r| r.request_line().contains("/tree ")), "a git_ref job asked for a snapshot");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw16_c_rw17_worker_a_repo_this_worker_does_not_have_is_repo_missing_where_worker() {
+        // RW16 (c) — 서버에는 있고 이 워커에는 없는 저장소: 프로세스 없이 failed + repo_missing(where=worker)
+        let srv = job_server(git_claim("other", "main", "0123456789abcdef0123456789abcdef01234567"), Vec::new());
+        let d = git::tests::tmp("worker-missing");
+        // 이 워커에는 다른 이름의 저장소 하나 — 서버가 준 이름으로만 찾는다
+        let repos = vec![handoff::Repo { name: "app".into(), url: d.join("app.git").display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d, repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "repo 'other' is not configured on this worker", "summary_code": "repo_missing", "summary_args": {"repo": "other", "where": "worker"}"#),
+            "{fin}"
+        );
+        assert!(fin.contains(r#""outcome": "failed", "exit_code": null"#), "{fin}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw17_worker_b_a_force_pushed_commit_and_a_failing_git_close_with_their_codes() {
+        // RW17 (b) — 사라진 커밋은 commit_missing(짧은 sha). git 이 실패하면 git_failed 의 구조만 공개하고
+        // 원문(stderr)은 보호된 잡 로그로 간다
+        let d = git::tests::tmp("worker-gone");
+        let (remote, _first, _second) = git::tests::remote(&d);
+        let lost = "0123456789abcdef0123456789abcdef01234567";
+        let srv = job_server(git_claim("app", "main", lost), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "commit 0123456 not found after fetch (ref moved or was force-pushed?)", "summary_code": "commit_missing", "summary_args": {"sha": "0123456"}"#),
+            "{fin}"
+        );
+        // 없는 원격 — git fetch 가 실패한다
+        let srv = job_server(git_claim("app", "main", lost), Vec::new());
+        let gone = d.join("no-such-remote.git");
+        let repos = vec![handoff::Repo { name: "app".into(), url: gone.display().to_string(), token_file: None }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(
+            fin.contains(r#""summary": "git fetch failed (exit 128), see the job log", "summary_code": "git_failed", "summary_args": {"kind": "exit", "op": "git fetch", "code": 128}"#),
+            "{fin}"
+        );
+        assert!(!fin.contains(gone.to_str().unwrap()), "the remote path is in the public summary");
+        let log = log_of(&srv);
+        assert!(log.starts_with("[rcm] git fetch failed (exit 128) — see the job log\n"), "{log:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rw17_worker_c_a_token_file_never_reaches_the_server() {
+        // RW17 (c) — `token_file` 의 토큰은 서버로 가지 않는다: 어느 요청 본문에도 그 값이 없다. 못 읽는
+        // 파일이면 git_failed(no_credential 은 닫힌 kind 가 아니라 kind 없이 「failed, see the job log」)
+        let d = git::tests::tmp("worker-cred");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let token = d.join("token");
+        let secret = format!("tok{}", "en-in-a-file-y");
+        std::fs::write(&token, &secret).unwrap();
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: Some(token.display().to_string()) }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert!(finish_of(&srv).contains(r#""outcome": "succeeded""#));
+        for r in srv.requests() {
+            assert!(!String::from_utf8_lossy(&r.body).contains(&secret), "{}", r.request_line());
+            assert!(!r.request_line().contains(&secret));
+        }
+        // 디스크에도 없다 — 미러의 `config`, 잡 로그, 세션 큐 어디에도 토큰 값이 적히지 않는다. 데이터
+        // 폴더의 파일을 모두 훑는다(워크스페이스 `.git/config` 는 `git::tests::rw17_c_` 가 본다)
+        let mut stack = vec![d.join("data")];
+        let mut scanned = 0;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(p);
+                } else if let Ok(bytes) = std::fs::read(&p) {
+                    scanned += 1;
+                    assert!(!String::from_utf8_lossy(&bytes).contains(&secret), "the token is in {}", p.display());
+                }
+            }
+        }
+        assert!(scanned > 0 && d.join("data/mirrors/app/config").is_file());
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let missing = d.join("missing-token");
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: Some(missing.display().to_string()) }];
+        let (w, _logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""summary": "git fetch failed, see the job log", "summary_code": "git_failed", "summary_args": {"op": "git fetch"}"#), "{fin}");
+        assert!(!fin.contains(missing.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 데이터 폴더의 파일을 모두 읽어 `needles` 중 하나라도 있으면 그 경로(훑은 파일 수와 함께)
+    fn scan_for(dir: &Path, needles: &[&str]) -> (usize, Option<String>) {
+        let mut stack = vec![dir.to_path_buf()];
+        let mut scanned = 0;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(p);
+                } else if let Ok(bytes) = std::fs::read(&p) {
+                    scanned += 1;
+                    let text = String::from_utf8_lossy(&bytes);
+                    if needles.iter().any(|n| text.contains(n)) {
+                        return (scanned, Some(p.display().to_string()));
+                    }
+                }
+            }
+        }
+        (scanned, None)
+    }
+
+    #[test]
+    fn rw17_worker_c_a_credential_in_the_url_never_leaves_git() {
+        // RW17 (c) — `[[repos]]` 의 URL 에 박힌 자격(`scheme://user:password@host/…`)으로 git_ref 잡을
+        // 끝까지 돈다. 그 자격은 git 의 argv 로만 간다(Python `gitops` 와 같은 자리 — 지우는 곳은 git 의
+        // URL 익명화다): 어느 요청(줄 · 본문)에도, 잡 로그 · 공개 요약에도, 잡이 도는 동안의 작업 공간
+        // (`.git` 전체를 잡이 훑는다)에도, 끝난 뒤의 데이터 폴더(미러 `config` · `FETCH_HEAD`, 세션 큐)
+        // 에도 없다. 원격이 없어 실패해도 같다(요약은 구조만)
+        let d = git::tests::tmp("worker-url-cred");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let secret = format!("pass{}", "word-in-the-url-z");
+        let user = "x-access-token";
+        let url = format!("file://{user}:{secret}@localhost{}", remote.display());
+        let claim = format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "#,
+                r#""source": {{"mode": "git_ref", "repo": "app", "ref": "main", "sha": "{}"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": ["/bin/sh", "-c", "cat f; cat .git/config; grep -rlF {} . || echo ws-clean"], "env": {{}}, "env_passthrough": ["PATH", "HOME"]}}}}"#
+            ),
+            first, user
+        );
+        let srv = job_server(claim, Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: url.clone(), token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &d.join("data"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""outcome": "succeeded""#), "{fin}");
+        let log = log_of(&srv);
+        assert!(log.contains("one\n") && log.contains("ws-clean\n"), "{log:?}");
+        let check = |srv: &crate::http::testserver::Server, logs: &Logs, data: &Path| {
+            for r in srv.requests() {
+                let body = String::from_utf8_lossy(&r.body).into_owned();
+                for needle in [secret.as_str(), user] {
+                    assert!(!body.contains(needle) && !r.request_line().contains(needle), "{needle} in {}: {body}", r.request_line());
+                }
+            }
+            let said = logs.lock().unwrap().join("\n");
+            assert!(!said.contains(&secret) && !said.contains(user), "{said}");
+            let (scanned, hit) = scan_for(data, &[secret.as_str(), user]);
+            assert_eq!(hit, None, "the URL credential is on disk");
+            assert!(scanned > 0 && data.join("mirrors/app/config").is_file());
+        };
+        check(&srv, &logs, &d.join("data"));
+        // 없는 원격 — git 이 실패해도 자격은 요약 · 로그 · 디스크에 없다
+        let gone = format!("file://{user}:{secret}@localhost{}", d.join("no-such.git").display());
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let repos = vec![handoff::Repo { name: "app".into(), url: gone, token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &d.join("data2"), repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""summary_code": "git_failed", "summary_args": {"kind": "exit", "op": "git fetch", "code": 128}"#), "{fin}");
+        // git 이 남긴 줄(원격 경로가 든 `fatal:`)은 보호된 잡 로그 파일에 있다 — 훑는 범위에 든다
+        assert!(scan_for(&d.join("data2"), &["[git] fatal:"]).1.is_some(), "git's own lines are not on disk");
+        check(&srv, &logs, &d.join("data2"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ── M5u PR5: 산출물 (RW18 · F50) ──
+
+    fn artifact_claim(argv: &str, policy: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"job": {{"id": 1, "preset": "lin", "state": "running", "source": {{"mode": "tree"}}, "#,
+                r#""requester": {{"name": "ci", "label": "ci"}}, "inputs": {{}}}}, "#,
+                r#""preset": {{"name": "lin", "argv": {}, "env": {{}}, "env_passthrough": ["PATH"]}}, "#,
+                r#""artifacts": {}}}"#
+            ),
+            argv, policy
+        )
+    }
+
+    fn finish_artifacts(srv: &crate::http::testserver::Server) -> Option<Value> {
+        let reqs = srv.requests();
+        let fin = reqs.iter().find(|r| r.request_line().contains("/finish "))?;
+        let body = json::parse(std::str::from_utf8(&fin.body).unwrap()).unwrap();
+        body.get("artifacts").cloned()
+    }
+
+    fn bundles(data: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(data.join("artifacts")) else { return Vec::new() };
+        entries.flatten().map(|e| e.path().join("bundle.tar")).filter(|p| p.is_file()).collect()
+    }
+
+    #[test]
+    fn rw18_worker_a_the_bundle_is_collected_before_the_workspace_goes_and_never_reported_ready_unsent() {
+        // RW18 (a)(b) · F50 — 잡이 끝나면 워크스페이스를 지우기 전에 글롭에 맞는 파일을 묶음으로 모은다.
+        // finish 의 처분은 그 묶음의 수를 싣고, 올리지 못한 묶음을 `ready` 로 위장하지 않는다(올렸으면
+        // PUT 하나와 `ready`, 아니면 `failed` + `upload_failed`)
+        let script = r#"["/bin/sh", "-c", "mkdir -p out/sub && echo one > out/a.txt && echo two > out/sub/b.txt && ln -s a.txt out/link.txt && echo x > out/c.png"]"#;
+        let policy = r#"{"globs": ["out/**/*.txt"], "max_files": 10}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(script, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-a");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).expect("the finish has no artifacts disposition");
+        assert_eq!(d.get("file_count"), Some(&Value::Int(2)), "{}", json::dumps_sorted(&d));
+        assert_eq!(d.get("total_bytes"), Some(&Value::Int(8)));
+        assert_eq!(d.get("skipped_count"), Some(&Value::Int(1)), "the symlink was not skipped");
+        // RW18 (c) · RW12 (b) — 묶음은 보고 큐에서 finish 바로 앞에 PUT 하나로 올라가고(본문은 스풀의
+        // 바이트 그대로), 그 뒤에야 finish 가 `ready` 를 싣는다
+        let reqs = srv.requests();
+        let puts: Vec<usize> = (0..reqs.len()).filter(|&i| reqs[i].request_line().starts_with("PUT /worker/jobs/1/artifacts")).collect();
+        let fin = reqs.iter().position(|r| r.request_line().contains("/finish ")).unwrap();
+        assert_eq!(d.get("state"), Some(&Value::Str("ready".into())), "{}", json::dumps_sorted(&d));
+        assert_eq!(puts.len(), 1, "ready without exactly one upload");
+        assert!(puts[0] < fin, "the finish went before the upload");
+        // 스풀은 지우지 않는다 — 다시 올릴 수 있어야 한다. 워크스페이스는 지웠다
+        let found = bundles(&data);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(reqs[puts[0]].body == std::fs::read(&found[0]).unwrap(), "the PUT body is not the spooled bundle");
+        let listing = std::process::Command::new("tar").arg("-tf").arg(&found[0]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listing.stdout), "out/a.txt\nout/sub/b.txt\n");
+        assert!(!data.join("workspaces/1").exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw18_worker_a_a_green_job_with_collect_on_failure_sends_no_disposition() {
+        // RW18 (a) — `collect_on = "failure"` 면 성공한 잡은 모으지 않는다. 처분 키가 없으면 서버는
+        // `unknown` 으로 읽는다(빈 수집 `empty` 와 다르다)
+        let policy = r#"{"globs": ["*.txt"], "collect_on": "failure"}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt"]"#, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-green");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        assert_eq!(finish_artifacts(&srv), None);
+        assert!(bundles(&data).is_empty());
+        // 실패한 잡은 모은다
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt; exit 3"]"#, policy), gzip(&tar_bytes(&[])));
+        let data2 = tmp("rw18-red");
+        let (w, _logs) = worker_at(&srv.url(), &data2, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).expect("a failed job was not collected");
+        assert_eq!(d.get("file_count"), Some(&Value::Int(1)));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&data2);
+    }
+
+    #[test]
+    fn rw18_worker_b_a_bundle_over_its_limit_is_dropped_with_the_counts() {
+        // RW18 (b) — 상한을 넘긴 묶음은 통째로 버리고(`dropped` + `over_files`) 그 수치만 공개한다
+        let policy = r#"{"globs": ["*.txt"], "max_files": 1}"#;
+        use crate::tar::tests::{gzip, tar_bytes};
+        let srv = job_server(artifact_claim(r#"["/bin/sh", "-c", "echo a > a.txt; echo b > b.txt"]"#, policy), gzip(&tar_bytes(&[])));
+        let data = tmp("rw18-limit");
+        let (w, _logs) = worker_at(&srv.url(), &data, true);
+        assert_eq!(run_worker(&w), Ok(0));
+        let d = finish_artifacts(&srv).unwrap();
+        assert_eq!(
+            crate::client::dumps(&d),
+            r#"{"state": "dropped", "bundle_sha256": null, "file_count": 0, "total_bytes": 0, "skipped_count": 0, "reason_code": "over_files", "reason_args": {"limit": 1, "seen": 2}}"#
+        );
+        assert!(!srv.requests().iter().any(|r| r.request_line().starts_with("PUT ")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn rw18_worker_a_a_timed_out_or_cancelled_job_collects_within_the_cancel_budget() {
+        // RW18 (a) — 취소 · 시간초과 잡은 `cancel_timeout_seconds`(기본 5초) 예산 안에서 모은다. 걷는
+        // 동안 단조 시계가 그 예산을 넘기면 `dropped` + `timed_out`. 평범하게 끝난 잡은 `timeout_seconds`
+        let data = tmp("rw18-budget");
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let (w, _logs) = worker_with_clock(&srv.url(), &data, racing_clock(wall_now(), 3.0));
+        let claimed = json::parse(&artifact_claim(r#"["true"]"#, r#"{"globs": ["*.txt"]}"#)).unwrap();
+        lock(&w.claims).insert(1, claimed.clone());
+        let spec = w.spec_from_claim(&claimed).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::create_dir_all(&spec.workspace).unwrap();
+            std::fs::write(spec.workspace.join(name), b"x").unwrap();
+        }
+        let result = |timed_out: bool| runner::RunResult {
+            rc: if timed_out { None } else { Some(1) },
+            started: 0.0,
+            finished: 0.0,
+            cancelled: false,
+            timed_out,
+            lost: false,
+            term_sent_at: None,
+            kill_sent: false,
+            group_gone: None,
+        };
+        let forced = w.collect_artifacts(1, &spec, &result(true)).unwrap();
+        assert_eq!((forced.state, forced.reason_code), (collect::DROPPED, Some("timed_out")), "{forced:?}");
+        assert_eq!(forced.reason_args.as_ref().map(json::dumps_sorted).as_deref(), Some(r#"{"seconds": 5}"#));
+        let plain = w.collect_artifacts(1, &spec, &result(false)).unwrap();
+        assert_ne!(plain.state, collect::DROPPED, "{plain:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn p6_g5_a_death_between_the_bundle_and_the_finish_record_sends_neither_on_the_next_start() {
+        // P6-1 G5 — 워커가 묶음을 모아 큐에 `pending` 으로 저장한 뒤, finish 기록을 큐에 적기 전에
+        // 죽었다(collect_artifacts 와 finish 사이). 다음 프로세스는 그 세션을 죽은 세션 D 로 읽고 D 의
+        // 로그만 보낸다. 결과를 모르니 finish 는 보내지 않고 묶음도 올리지 않는다(Python `_JobSender`
+        // 의 「D 의 끝나지 않은 잡」 갈래). 등록은 D 를 넘겨 서버가 그 잡을 닫게 하고, D 의 폴더는
+        // 지운다. 그다음 시작도 그 잡의 묶음 · finish 를 보내지 않는다. 스풀은 나이로 쓸어 간다
+        let srv = dead_server(|p, _| answer(200, if p.ends_with("/log") { r#"{"offset": 6}"# } else { "{}" }));
+        let data = tmp("g5-window");
+        let (a, _) = worker_at(&srv.url(), &data, false);
+        let owner = session::owner_of(&srv.url(), "", "build-02");
+        let s = SessionDir::prepare(&data, a.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.append(b"built\n");
+        ob.save();
+        *lock(&a.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&a) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob.clone(), a.client.clone(), None, false);
+        lock(&a.st).senders.insert(1, sender.clone());
+        let claimed = json::parse(&artifact_claim(r#"["true"]"#, r#"{"globs": ["*.txt"]}"#)).unwrap();
+        lock(&a.claims).insert(1, claimed.clone());
+        let spec = a.spec_from_claim(&claimed).unwrap();
+        std::fs::create_dir_all(&spec.workspace).unwrap();
+        std::fs::write(spec.workspace.join("a.txt"), b"x").unwrap();
+        let ran = runner::RunResult { rc: Some(0), started: 0.0, finished: 0.0, cancelled: false, timed_out: false, lost: false, term_sent_at: None, kill_sent: false, group_gone: None };
+        let out = a.collect_artifacts(1, &spec, &ran).unwrap();
+        assert_eq!(out.state, collect::READY, "{out:?}");
+        // 여기서 죽는다 — finish 는 적지 않았다. 세션 락이 풀린다
+        let dead = a.session_id().to_string();
+        let on_disk = JobOutbox::load(&data.join("worker-sessions").join(&dead).join("jobs/1")).expect("the queue was not on disk");
+        assert!(on_disk.state().finish.is_none());
+        assert_eq!(on_disk.state().bundle.as_ref().and_then(|b| b.get("state")).cloned(), Some(Value::Str("pending".into())));
+        drop(on_disk);
+        *lock(&a.session) = None;
+        let sent_for_job = |srv: &crate::http::testserver::Server| -> Vec<String> {
+            lines(srv).into_iter().filter(|l| l.starts_with("PUT /worker/jobs/1/artifacts") || l.starts_with("POST /worker/jobs/1/finish")).collect()
+        };
+        for round in 0..2 {
+            let before = srv.requests().len();
+            let (b, logs) = worker_with_clock(&srv.url(), &data, racing_clock(wall_now(), 1.0));
+            assert!(run_until_registered(&b, &srv, 60.0).is_some(), "round {round}: {:?}", logs.lock().unwrap());
+            assert_eq!(sent_for_job(&srv), Vec::<String>::new(), "round {round}: the bundle or a finish went for the dead job");
+            let reqs = srv.requests();
+            let reg = reqs[before..].iter().find(|r| r.request_line().starts_with("POST /worker/register")).unwrap();
+            let body = String::from_utf8(reg.body.clone()).unwrap();
+            if round == 0 {
+                assert!(reqs[before..].iter().any(|r| r.request_line().starts_with("POST /worker/jobs/1/log")), "D's log did not go");
+                assert!(body.contains(&format!(r#""previous_sessions": ["{dead}"]"#)), "{body}");
+                assert!(!data.join("worker-sessions").join(&dead).exists(), "the reported dead folder is still there");
+            } else {
+                assert!(!body.contains(&dead), "the dead session came back: {body}");
+            }
+        }
+        assert_eq!(bundles(&data).len(), 1, "the spool goes by age, not here");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 폴더나 파일의 mtime 을 epoch 초로 맞춘다
+    fn set_mtime(path: &Path, epoch: f64) {
+        let t = UNIX_EPOCH + Duration::from_secs_f64(epoch);
+        std::fs::File::open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn p6_g4_the_start_sweep_ages_entries_by_the_injected_clock() {
+        // P6-1 G4 — 시작 청소(Python `_sweep_workspaces`)는 주입 시계로 7일을 잰다. 바로 다음의
+        // `sweep_sessions` 와 같은 시계다. 7일이 지난 워크스페이스 · 잡 폴더 · 묶음 스풀은 지우고, 덜 된
+        // 것은 둔다. Python 의 `shutil.rmtree` 는 폴더가 아닌 것(파일 · 링크)에서 실패하고 넘어간다 —
+        // 오래된 파일과 링크는 남는다. 진짜 시계로 재면 두 시각이 모두 오래돼 둘 다 지워진다
+        let t0 = 1_000_000_000.0;
+        let day = 86_400.0;
+        let data = tmp("g4-sweep");
+        let (clock, _hand) = hand_clock(t0 + 7.0 * day + 3600.0);
+        let (w, _logs) = worker_with_clock("http://127.0.0.1:9", &data, clock);
+        let mut old = Vec::new();
+        let mut kept = Vec::new();
+        for base in ["workspaces", "jobs", "artifacts"] {
+            let stale = data.join(base).join("1");
+            let fresh = data.join(base).join("2");
+            for (dir, at) in [(&stale, t0), (&fresh, t0 + 6.0 * day)] {
+                std::fs::create_dir_all(dir.join("sub")).unwrap();
+                std::fs::write(dir.join("sub/f"), b"x").unwrap();
+                set_mtime(dir, at);
+            }
+            let file = data.join(base).join("stray");
+            std::fs::write(&file, b"x").unwrap();
+            set_mtime(&file, t0);
+            let link = data.join(base).join("link");
+            std::os::unix::fs::symlink(&stale, &link).unwrap();
+            old.push(stale);
+            kept.extend([fresh, file, link]);
+        }
+        w.sweep_workspaces();
+        for p in &old {
+            assert!(!p.exists(), "{} is older than 7 days by the worker clock and stayed", p.display());
+        }
+        for p in &kept {
+            assert!(p.symlink_metadata().is_ok(), "{} was swept", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

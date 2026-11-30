@@ -4,9 +4,6 @@
 #   PR6:rust_replaced(드레인 · 설치본 따라가기 — RUST_REPLACED 로 옮긴다)
 # tests/test_e2e_worker_impl_m5u.py 가 이 줄들을 빼고 Rust 판을 돌리며, 이름이 실제 시험인지 ·
 # 꼬리표가 위 다섯 가운데 하나인지 본다. PR6 가 이 파일을 비우고 잠근다.
-tests/test_e2e_worker.py::test_git_ref_job_is_fetched_by_the_worker_from_its_own_repos  # PR5:git_ref
-tests/test_e2e_m5n.py::test_an_any_capable_job_runs_only_on_the_worker_that_has_the_tool  # PR5:host
-tests/test_e2e_m5n.py::test_a_changed_probe_triggers_one_automatic_check_and_a_failure_sticks  # PR5:host
 tests/test_e2e_worker_outbox_m5tb.py::test_rl12_b_a_report_left_by_the_drain_exec_is_sent_before_the_new_image_registers  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_worker_follows_on_start_in_the_same_process  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_worker_follows_a_409_in_the_same_process  # PR6:rust_replaced
@@ -14,5 +11,3 @@ tests/test_e2e_worker_m5q.py::test_followed_child_restarts_through_the_installed
 tests/test_e2e_worker_m5q.py::test_broken_cache_is_not_entered_again  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_drain_restarts_in_the_same_process_without_losing_the_job  # PR6:rust_replaced
 tests/test_e2e_worker_m5q.py::test_worker_follows_the_server_back_down  # PR6:rust_replaced
-tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[artifacts]  # PR5:artifacts
-tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[git_ref]  # PR5:git_ref

@@ -18,6 +18,8 @@ use crate::outbox::json::{self, Value};
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// 로그 POST 의 기한
 pub const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+/// 산출물 PUT 의 기한
+pub const ARTIFACTS_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClientError {
@@ -388,6 +390,21 @@ impl WorkerClient {
             self.unreachable(&e)
         })?;
         Ok(resp.body_len)
+    }
+
+    /// `PUT /worker/jobs/{id}/artifacts` — 모은 묶음을 흘려 올리고 영수증을 받는다(Python
+    /// `upload_bundle`, M5e §6). 본문은 `Content-Length` 로 보내고 메모리에 올리지 않는다(RW12 (b)).
+    /// 기한은 300초(Python `max(self.timeout, 300)`). 파일을 여는 것은 부르는 쪽이다 — 못 열면
+    /// 네트워크 오류가 아니라 묶음이 없는 것이다(Python `_bundle_unreadable`). 읽는 쪽을 `Read` 로 받아
+    /// 시험이 한 번에 읽는 크기를 센다(통째로 읽지 않음, RW12 (b))
+    pub fn upload_bundle(&self, job_id: u64, file: &mut dyn std::io::Read, size: u64) -> Result<Value, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/artifacts");
+        let mut headers = self.headers("application/json");
+        headers.push(("Content-Type".into(), "application/x-tar".into()));
+        headers.push(self.session_header());
+        let timeout = self.timeout.max(ARTIFACTS_TIMEOUT);
+        let req = Request { method: "PUT", path: &path, headers, body: Body::Stream(file, size), timeout }; // mutcheck: rs-bundle-put-read-whole
+        Ok(Self::json_answer(self.request(req, None)?, 200)?.unwrap_or_else(empty))
     }
 
     fn unreachable(&self, e: &dyn std::fmt::Display) -> ClientError {

@@ -8,7 +8,7 @@
 //! - 거른 결과의 거절: `snapshot_rejected` + `kind` + `member`
 //! - 워크스페이스를 못 만듦: Python 은 그 OSError 가 올라가 안전망이 `worker error` 로 닫는다
 //!
-//! git_ref 잡은 PR5 다 — 이 판은 `repo_missing`(where=worker)으로 닫는다.
+//! git_ref 잡은 이 파일이 아니라 `git.rs` 가 이 워커의 미러에서 받는다(M5u PR5, RW17).
 
 use std::path::Path;
 
