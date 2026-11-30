@@ -8,10 +8,18 @@
 Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 은 빼고)를 넣는다.
 `runner="cargo"` 면 `cargo test --locked -- <tests…>`(필터)를 돌리고, 대조군에서 고른 시험이
 0개면 실패다. `.rs` 를 바꾸는 변이는 먼저 사본이 컴파일되는지 본다 — 컴파일 오류로 빨간 것은
-감지가 아니다. cargo 의 대상 폴더는 사본마다 따로다(`CARGO_TARGET_DIR` = 사본의 `rust/target`):
-병렬 변이가 한 폴더의 `release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다.
+감지가 아니다. cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 일꾼)마다
+하나이고 사본 밖에 있다(`CargoSlots`). 한 자리의 다음 변이가 그 폴더를 다시 쓰므로 의존 크레이트는
+자리마다 한 번만 컴파일한다. 두 변이가 한 폴더를 동시에 쓰지는 않는다: 병렬 변이가 한 폴더의
+`release/rcmw` 를 서로 덮어쓰면 다른 변이의 바이너리를 시험하게 된다. 사본은 원본의 mtime 을
+가져오므로 cargo 가 앞 변이의 빌드를 「새것」으로 읽지 않게 사본의 `rust/` mtime 을 지금으로
+바꾼다(`fresh_rust_sources`). 터진 변이의 폴더는 다시 쓰지 않는다. 자리 폴더는 실행이 끝나면
+(실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  dev-lite CS — `mc-*` 다섯: cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
+     mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
+     안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`)
   dev-lite OP — `op-machines-*` 넷: 다른 풀 프리셋을 다시 「보고 없음」으로 보임 · 옛 보고의
      판정까지 other_pool 로 덮음 · `pools` 를 안 봄 · 짧은 글이 코드 그대로
      (`capabilities.py` · `core/render_text.py`, 2026-11-29 운영 mac2-worker 31개 중 21개)
@@ -269,7 +277,8 @@ Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
 `-j N` 은 변이 N 개를 동시에 돌린다(기본 1 — 직렬, `0` 이면 CPU 수의 절반). 변이마다 이미 자기
-임시 사본에서 대조군과 변이 pytest 를 돌리므로 사본끼리는 부딪히지 않는다. 같이 쓰는 것은 셋이다.
+임시 사본에서 대조군과 변이 pytest 를 돌리므로 사본끼리는 부딪히지 않는다. cargo 대상 폴더는
+자리마다 하나라 동시에 도는 변이끼리 나누지 않는다(위). 같이 쓰는 것은 셋이다.
   - 임시 폴더: 변이마다 자기 `TMPDIR` 을 준다. pytest 의 `pytest-of-<user>` 번호 폴더 정리와 시스템
     임시 폴더를 세는 시험(`rcm-gc-dryrun-*`, `tests/test_offline_gc.py`)이 남의 것을 보지 않게.
   - Chrome: `needs_chrome` 변이는 한 번에 하나만 돈다. 부하 속에 Chrome 을 여럿 띄우면 CDP 가
@@ -285,6 +294,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import queue
 import re
 import shutil
 import signal
@@ -15230,6 +15240,70 @@ MUTANTS = (
         tests=("probe::tests::p6_t4_",),
         runner="cargo",
     ),
+    # ── mutcheck 의 cargo 대상 폴더를 자리마다 하나 (perf/mutcheck-cargo-target-per-slot) ──
+    Mutant(
+        # 사본의 `rust/` mtime 을 원본 값 그대로 둔다 — cargo 가 자리 폴더에 앞 변이가 남긴
+        # 빌드를 「새것」으로 읽어 다음 변이가 남의 바이너리를 시험한다(CS4)
+        name="mc-slot-keeps-the-copied-mtimes",
+        path="scripts/mutcheck.py",
+        old="    fresh_rust_sources(tmp)  # mutcheck: mc-slot-keeps-the-copied-mtimes\n",
+        new="",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs4_the_next_copy_in_a_slot_is_rebuilt_from_its_own_source",
+        ),
+    ),
+    Mutant(
+        # 돌려받은 폴더를 두 번 줄 세운다 — 두 변이가 한 대상 폴더를 동시에 쓴다(CS1)
+        name="mc-slot-shared-at-once",
+        path="scripts/mutcheck.py",
+        old="            self._free.put(folder)  # mutcheck: mc-slot-shared-at-once\n",
+        new="            self._free.put(folder)\n            self._free.put(folder)\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs1_slots_are_reused_never_shared_at_once_and_live_outside_the_copy",
+        ),
+    ),
+    Mutant(
+        # 터진 변이의 폴더도 돌려받는다 — 시한을 넘긴 cargo 의 rustc 가 쓰는 폴더를 다음 변이가
+        # 쓴다(CS3)
+        name="mc-slot-of-a-crash-reused",
+        path="scripts/mutcheck.py",
+        old="        if reusable:  # mutcheck: mc-slot-of-a-crash-reused\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs3_a_slot_whose_mutant_crashed_is_not_reused",
+        ),
+    ),
+    Mutant(
+        # 실행이 끝나도 자리 폴더를 지우지 않는다 — 돌 때마다 임시 폴더에 빌드가 쌓인다(CS2)
+        name="mc-slots-left-behind",
+        path="scripts/mutcheck.py",
+        old=(
+            "        shutil.rmtree(self.root, ignore_errors=True)"
+            "  # mutcheck: mc-slots-left-behind\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs2_no_slot_folder_is_left_after_a_run_a_failure_or_a_crash",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 뒤에 줄 선 변이를 다 돌린다 — 자리 폴더도 그 뒤에야 지운다(CS2)
+        name="mc-ctrl-c-runs-the-queue",
+        path="scripts/mutcheck.py",
+        old=(
+            "                pool.shutdown(wait=False, cancel_futures=True)"
+            "  # mutcheck: mc-ctrl-c-runs-the-queue\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_mutcheck_cargo_slots.py::"
+            "test_cs2_ctrl_c_removes_the_slots_and_runs_no_queued_mutant",
+        ),
+    ),
 )
 
 
@@ -15308,9 +15382,10 @@ def list_mutants() -> int:
     return 0
 
 
-def run_mutant(m: Mutant, keep: bool) -> tuple[bool | None, str]:
+def run_mutant(m: Mutant, keep: bool, cargo_target: Path | None = None) -> tuple[bool | None, str]:
     """복사본에 변이를 넣고 pytest 를 돌린다. (감지됨? — None 은 SKIP, 설명).
 
+    `cargo_target` 은 이 변이의 자리 폴더(`CargoSlots`)다. 없으면 사본 안의 `rust/target` 이다.
     아무것도 직접 찍지 않는다. 병렬로 돌 때 줄이 섞이지 않게 `--keep` 의 사본 경로도 설명에
     싣는다."""
     if m.needs_chrome and not chrome_available():
@@ -15324,7 +15399,7 @@ def run_mutant(m: Mutant, keep: bool) -> tuple[bool | None, str]:
         # 남긴 `.pyc` 를 그대로 읽어 잡혀야 할 변이가 「초록」으로 보인다(가짜 프로젝트 시험)
         env = {**os.environ, "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"}
         env[SESSION_PIDS_ENV] = str(scratch / "sessions")  # timeout 때 같이 죽일 자식들
-        ok, info = _run_in_copy(m, tmp, env)
+        ok, info = _run_in_copy(m, tmp, env, cargo_target)
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -15346,7 +15421,9 @@ def syntax_problem(path: str, text: str) -> str | None:
     return None
 
 
-def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
+def _run_in_copy(
+    m: Mutant, tmp: Path, env: dict[str, str], cargo_target: Path | None = None
+) -> tuple[bool, str]:
     # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u)
     for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", "pyproject.toml"):
         src = ROOT / name
@@ -15354,8 +15431,9 @@ def _run_in_copy(m: Mutant, tmp: Path, env: dict[str, str]) -> tuple[bool, str]:
             shutil.copytree(src, tmp / name, ignore=_copy_ignore)
         elif src.is_file():
             shutil.copy2(src, tmp / name)
-    # cargo 의 대상 폴더는 사본마다 따로(모듈 docstring) — 데운 캐시 `CARGO_TARGET_DIR` 을 덮는다
-    env["CARGO_TARGET_DIR"] = str(tmp / "rust" / "target")
+    # cargo 의 대상 폴더는 자리마다 하나(모듈 docstring) — 데운 캐시 `CARGO_TARGET_DIR` 을 덮는다
+    env["CARGO_TARGET_DIR"] = str(cargo_target or tmp / "rust" / "target")
+    fresh_rust_sources(tmp)  # mutcheck: mc-slot-keeps-the-copied-mtimes
     target = tmp / m.path
     text = target.read_text(encoding="utf-8")
     if text.count(m.old) != 1:
@@ -15406,6 +15484,21 @@ def _copy_ignore(folder: str, names: list[str]) -> set[str]:
     if Path(folder) == ROOT / "rust" and "target" in names:
         skip.add("target")
     return skip
+
+
+def fresh_rust_sources(tmp: Path) -> None:
+    """사본의 `rust/` 파일 mtime 을 모두 지금으로 바꾼다. cargo 는 mtime 으로 낡음을 본다. 사본은
+    원본의 mtime 을 가져오므로 그대로 두면 자리 폴더에 앞 변이가 바꾼 소스로 지은 빌드를 「새것」
+    으로 읽는다(작업 공간의 크레이트는 사본 경로가 달라도 산출물 이름이 같다). 자리의 앞 변이는
+    끝났으므로 그 빌드가 시작된 때보다 지금이 늦고, cargo 는 이 사본의 소스로 다시 짓는다. 의존
+    크레이트는 레지스트리에 있어 그대로 쓴다."""
+    rust = tmp / "rust"
+    if not rust.is_dir():
+        return
+    now = time.time_ns()
+    for path in rust.rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(now, now))
 
 
 def cargo_cwd(tmp: Path) -> Path:
@@ -15469,11 +15562,43 @@ def resolve_jobs(jobs: int) -> int:
 _CHROME_LOCK = threading.Lock()
 
 
-def _run_one(m: Mutant, keep: bool) -> tuple[bool | None, str]:
+class CargoSlots:
+    """동시에 도는 자리마다 cargo 대상 폴더 하나(모듈 docstring). mutcheck 한 번의 실행 동안만 있다.
+
+    `take` 는 쉬는 폴더를 주고, 쉬는 것이 없으면 새로 만든다. 일꾼 하나가 변이 하나씩 돌리므로
+    동시에 쓰이는 폴더는 일꾼 수를 넘지 않고, 한 폴더를 두 변이가 함께 쥐지 않는다. 터진 변이의
+    폴더는 돌려받지 않는다: 시한을 넘긴 `subprocess.run` 은 cargo 만 죽이고 그 rustc 는 아직 그
+    폴더에 쓰고 있을 수 있다. `close` 가 모두 지운다."""
+
+    def __init__(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="mutcheck-cargo-"))
+        self._free: queue.SimpleQueue[Path] = queue.SimpleQueue()
+        self._made = 0
+        self._lock = threading.Lock()
+
+    def take(self) -> Path:
+        try:
+            return self._free.get_nowait()
+        except queue.Empty:
+            with self._lock:
+                self._made += 1
+                folder = self.root / f"slot-{self._made}"
+            folder.mkdir()
+            return folder
+
+    def give_back(self, folder: Path, reusable: bool) -> None:
+        if reusable:  # mutcheck: mc-slot-of-a-crash-reused
+            self._free.put(folder)  # mutcheck: mc-slot-shared-at-once
+
+    def close(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)  # mutcheck: mc-slots-left-behind
+
+
+def _run_one(m: Mutant, keep: bool, cargo_target: Path) -> tuple[bool | None, str]:
     if m.needs_chrome:
         with _CHROME_LOCK:
-            return run_mutant(m, keep)
-    return run_mutant(m, keep)
+            return run_mutant(m, keep, cargo_target)
+    return run_mutant(m, keep, cargo_target)
 
 
 def run_all(
@@ -15483,27 +15608,48 @@ def run_all(
     report: Callable[[Mutant, bool | None, str], None],
 ) -> list[bool | None]:
     """변이를 `jobs` 개씩 동시에 돌리고, 결과는 끝난 순서가 아니라 `mutants` 순서로 `report` 에
-    넘긴다. 앞의 것이 끝나는 대로 이어지는 만큼 바로 넘기므로 직렬(`jobs=1`)은 예전과 같다."""
+    넘긴다. 앞의 것이 끝나는 대로 이어지는 만큼 바로 넘기므로 직렬(`jobs=1`)은 예전과 같다.
+
+    cargo 대상 폴더는 자리마다 하나다(`CargoSlots`). 끝나면 지운다. Ctrl-C 나 `report` 가 터지면
+    줄 선 변이는 돌리지 않고, 도는 변이가 끝나기를 기다린 뒤 지운다."""
     results: list[tuple[bool | None, str] | None] = [None] * len(mutants)
     done = threading.Condition()
+    slots = CargoSlots()
 
     def work(index: int) -> None:
+        folder: Path | None = None
+        reusable = False
         try:
-            outcome = _run_one(mutants[index], keep)
+            # 폴더를 못 만들어도 이 변이의 결과는 남긴다 — 안 남기면 보고가 그 자리에서 멈춘다
+            folder = slots.take()
+            outcome = _run_one(mutants[index], keep, folder)
+            reusable = True
         except Exception as error:  # 한 변이가 터져도 나머지는 끝난다 — 실패로 센다
             outcome = (False, f"mutcheck crashed on this mutant: {error!r}")
+        finally:
+            if folder is not None:
+                slots.give_back(folder, reusable)
         with done:
             results[index] = outcome
             done.notify_all()
 
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for index in range(len(mutants)):
-            pool.submit(work, index)
-        for index, m in enumerate(mutants):
-            with done:
-                done.wait_for(lambda index=index: results[index] is not None)
-            ok, info = results[index]  # type: ignore[misc]
-            report(m, ok, info)
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            try:
+                for index in range(len(mutants)):
+                    pool.submit(work, index)
+                for index, m in enumerate(mutants):
+                    with done:
+                        done.wait_for(lambda index=index: results[index] is not None)
+                    ok, info = results[index]  # type: ignore[misc]
+                    report(m, ok, info)
+            except BaseException:
+                # `with` 를 나가며 기다리는 것은 도는 변이뿐이다. 줄 선 변이까지 기다리면 Ctrl-C 가
+                # 남은 변이를 다 돌린 뒤에야 돌아온다
+                pool.shutdown(wait=False, cancel_futures=True)  # mutcheck: mc-ctrl-c-runs-the-queue
+                raise
+    finally:
+        slots.close()
     return [r[0] for r in results]  # type: ignore[index]
 
 
