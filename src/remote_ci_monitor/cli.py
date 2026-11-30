@@ -3131,6 +3131,9 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
         f"{'' if m.get('alive', True) else ' · down'})"
     ]
     out.append(f"host     {_host_facts_text(m.get('host'))}")
+    # 서버가 아는 구현(M5u 결정 374) — 키를 안 보내는 Python 워커와 옛 서버는 —
+    impl = m.get("worker_impl")
+    out.append(f"impl     {impl if impl in ('rust', 'python') else DASH}")
     presets = m.get("presets") if isinstance(m.get("presets"), dict) else {}
     out.append("presets")
     rows = [["preset", "state", "code", "detail"]]

@@ -142,6 +142,10 @@ HOST_FACT_KEYS = (
 HOST_FACT_MAX = 64
 #: 참 · 거짓 · null 만 받는 칸 — 나머지는 문자열 · null 이다. 문자열 "false" 를 참으로 읽지 않게
 HOST_FACT_BOOLS = frozenset({"rosetta", "container", "root"})
+#: 등록 본문 최상위의 구현 표식 `worker_impl` 이 가질 수 있는 값(M5u 결정 374 · Q9 (a)). Rust
+#: 워커만 `"rust"` 를 보낸다. 이 둘 밖의 값(다른 문자열 · 숫자 · 긴 글)은 없음이다. 호스트 사실의
+#: 아홉 키와 따로 둔다 — `HOST_KEYS == HOST_FACT_KEYS` 잠금과 토큰 없는 머신 문서는 그대로다
+WORKER_IMPLS = ("rust", "python")
 
 
 def clean_host_facts(raw: Any) -> dict[str, Any] | None:
@@ -322,6 +326,8 @@ class CapabilitiesMixin:
         # 워커 → 등록 · 능력 보고가 보낸 호스트 사실(M5t-a §4.5). 메모리에만 — 재시작하면 다음
         # 보고가 다시 채운다(TD42)
         self._host_facts: dict[str, dict[str, Any]] = {}
+        # 워커 → 마지막 등록이 보낸 구현 표식(M5u 결정 374). 메모리에만 — 등록마다 바꾼다
+        self._worker_impls: dict[str, str] = {}
         self._cap_thread: threading.Thread | None = None
         # 로컬 측정은 한 번에 하나 — 기동 · reload(뒤에서) · 주기가 겹쳐도 앞 지문을 같이 읽지 않게
         self._measure_lock = threading.Lock()
@@ -494,6 +500,21 @@ class CapabilitiesMixin:
                 self._host_facts[worker] = facts
             elif replace:
                 self._host_facts.pop(worker, None)
+
+    def remember_worker_impl(self, worker: str, raw: Any) -> None:
+        """등록이 보낸 구현 표식을 둔다(M5u 결정 374). 등록 = 새 값이다 — 안 보냈거나 틀린 값이면
+        지운다. 앞 프로세스의 값을 물려받지 않고, 키를 안 보내는 Python 워커를 python 으로
+        지어내지 않는다. `_register_session` 만 부른다 — `_check_pairing` 이 거절한 등록은 여기
+        오지 않는다."""
+        with self._cap_lock:
+            if isinstance(raw, str) and raw in WORKER_IMPLS:
+                self._worker_impls[worker] = raw
+            else:
+                self._worker_impls.pop(worker, None)
+
+    def worker_impl_of(self, worker: str) -> str | None:
+        with self._cap_lock:
+            return self._worker_impls.get(worker)
 
     def host_facts_of(self, worker: str) -> dict[str, Any] | None:
         with self._cap_lock:
@@ -931,6 +952,12 @@ class CapabilitiesMixin:
         host = self.host_facts_of(view.id) if authenticated else None
         if host is not None:
             doc["host"] = host
+        # 구현 표식도 호스트 사실처럼 토큰 있는 요청에만, 받은 적이 있을 때만 싣는다(결정 374)
+        impl = None
+        if authenticated and view.kind == "remote":
+            impl = self.worker_impl_of(view.id)  # mutcheck: m5u-impl-marker-defaults-python
+        if impl is not None:
+            doc["worker_impl"] = impl
         return doc
 
     def _shown_verdict(

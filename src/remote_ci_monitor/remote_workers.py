@@ -742,6 +742,8 @@ class RemoteWorkersMixin:
             )
             self._hear(session)
             self.remember_host(token.name, body.get("host"), replace=True)  # type: ignore[attr-defined]
+            # 구현 표식(M5u 결정 374) — 이 등록이 보낸 값으로 바꾼다
+            self.remember_worker_impl(token.name, body.get("worker_impl"))  # type: ignore[attr-defined]
             self._mark_dirty()
             self._publish_server()
             return self._register_answer(row)
@@ -804,6 +806,8 @@ class RemoteWorkersMixin:
         self.forget_report(token.name)  # type: ignore[attr-defined]
         # 호스트 사실(M5t-a §4.5) — 메모리에만 둔다. 안 보낸 옛 워커면 「모름」으로 바꾼다
         self.remember_host(token.name, body.get("host"), replace=True)  # type: ignore[attr-defined]
+        # 구현 표식(M5u 결정 374) — 새 프로세스의 값이다. 안 보낸 Python 워커면 지운다
+        self.remember_worker_impl(token.name, body.get("worker_impl"))  # type: ignore[attr-defined]
         self._mark_dirty()
         self._publish_server()
         if opened.closed or opened.released:
