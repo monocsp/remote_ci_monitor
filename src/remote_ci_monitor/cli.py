@@ -5336,6 +5336,20 @@ def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
 
 
+def _impl_row(cfg: Any) -> tuple[str, bool | None, str]:
+    """`worker impl` 행(M5u PR7) — 지금 고른 구현과 바이너리를 한 줄로. 관문을 지난 설정에서만
+    온다(`_worker_config`). 바이너리를 못 쓰면 FAIL 은 PR4 의 `rust binary` 행 하나이고 이 행은
+    고치는 법의 warn 이다. 격리 속성만 붙었으면 사실과 지우는 법의 warn — 종료 코드는 그대로다."""
+    from remote_ci_monitor import doctor
+
+    got = doctor.worker_impl(cfg, os.environ)
+    if not got.usable:
+        return (doctor.IMPL_ROW, None, f"{got.implementation} · {got.fix}")
+    if got.quarantine:  # mutcheck: m5u-check-ignores-quarantine
+        return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
+    return (doctor.IMPL_ROW, True, got.facts)
+
+
 def _worker_check(
     cfg: Any,
     client: Any,
@@ -5373,6 +5387,7 @@ def _worker_check(
     if not verified:
         rows.extend((name, None, NOT_VERIFIED) for name in ("server", "token", "presets"))
         rows.append(("pool", True, f"{cfg.pool} · lanes {cfg.lanes}"))
+        rows.append(_impl_row(cfg))
         for name, ok, detail in rows:
             mark = "ok " if ok else ("warn" if ok is None else "FAIL")
             print(f"{mark}  {name:<13} {detail}")
@@ -5440,6 +5455,8 @@ def _worker_check(
     d = cfg.data_path
     writable = _dir_writable(d)
     rows.append(("data dir", writable, f"{d} ({'writable' if writable else 'not writable'})"))
+    # 구현 행(M5u PR7)은 이 워커 자신의 사실 끝에 둔다 — 앞 행의 이름과 차례는 그대로다
+    rows.append(_impl_row(cfg))
     capability_rows, missing = _worker_capability_rows(cfg, client)
     rows.extend(capability_rows)
     version = _worker_version_row(health)
