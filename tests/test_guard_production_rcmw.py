@@ -1395,7 +1395,7 @@ def test_rw24_p3r6_2_a_bracket_glob_is_one_letter_and_is_not_cut(name):
         "cargo build --config build.rustc-wrapper=rcmw",
         "cargo doc --config doc.browser=rcmw -p rcmw",
         "cargo test -Z unstable-options -p rcmw",
-        "cargo build --manifest-path rust/rcmw/Cargo.toml",
+        "cargo build --manifest-path rust/rcmw/Cargo.toml --bin rcmw",
         "cargo build --target-dir /tmp/x -p rcmw",
         "cargo test -p rcmw --features x",
         "cargo test -p rcmw name",
