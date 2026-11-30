@@ -7,6 +7,20 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-01
+
+The remote worker can now run as a Rust binary, `rcmw` (experimental and opt-in, macOS on Apple
+silicon only). With `implementation = "rust"` in `worker.toml` a worker hands its checked
+configuration to `rcmw`, which runs snapshot and `git_ref` jobs, uploads artifacts, reports what
+its machine can do and drains on a server upgrade as the Python worker does; the default stays
+`implementation = "python"`. The server hands out the `rcmw` of its own version from
+`[server] worker_binaries_dir`, `rcm worker --check`, `rcm doctor` and `rcm machines` say which
+implementation runs, and `tools/guard_production.py` refuses `rcmw` with the production config or
+data directory as it refuses `rcm worker`. The database stays at v27, the worker protocol at 2 and
+the `/api/status` `schema_version` at 1, so upgrading is a restart with no migration. To hand out
+`rcmw`, set `worker_binaries_dir` and put the release's `rcmw` and `SHA256SUMS` there; to have the
+`rcm-ci-connect` watcher check a paired server, copy its new template to the build machine.
+
 ### Changed
 - **`tools/guard_production.py` sees the production port and abbreviated options.** On a machine
   with a production install it now refuses `rcm serve` on port 8787 over a test config
@@ -39,6 +53,21 @@ of a key bumps that number and is listed here.
   letter case, or a relative write in a line with `cd` keeps the line under the net, so
   `echo "rcm setup" | sh`, `python3 - <<'EOF' … EOF` and `git commit -m "… rcm setup …"` are
   refused as before ([#309](https://github.com/monocsp/remote_ci_monitor/pull/309)).
+- **`docs/operating.md` says which Local Network entry a Rust worker needs.** After a launchd
+  worker is switched to Rust, macOS judges the Local Network permission for `rcmw`, not for the
+  Python the service file names: on a test service on macOS 27, `rcmw`, which had not been allowed,
+  got `No route to host (os error 65)` to another machine on the LAN, and the kernel named the test
+  service's process `rcmw` when it dropped that connection. A worker whose server runs on the
+  same Mac is not affected. The section shows the worker's log line and says to allow `rcmw` and
+  restart the worker; the run did not allow it, so the prompt and the registration after allowing
+  it have not been checked yet. ([#318](https://github.com/monocsp/remote_ci_monitor/pull/318))
+- **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
+  reads only its own pool's presets, so it never reports the others, and every one of them showed
+  as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
+  text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
+  them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
+  and placement is unchanged.
+  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
 
 ### Added
 - **The Rust worker's runner and session files, as a library.** `rcmw` now holds the pieces the
@@ -146,23 +175,6 @@ of a key bumps that number and is listed here.
   worker now waits for running jobs first and says how to make launchd and systemd read an edited
   service file.
   ([#315](https://github.com/monocsp/remote_ci_monitor/pull/315))
-
-### Changed
-- **`docs/operating.md` says which Local Network entry a Rust worker needs.** After a launchd
-  worker is switched to Rust, macOS judges the Local Network permission for `rcmw`, not for the
-  Python the service file names: on a test service on macOS 27, `rcmw`, which had not been allowed,
-  got `No route to host (os error 65)` to another machine on the LAN, and the kernel named the test
-  service's process `rcmw` when it dropped that connection. A worker whose server runs on the
-  same Mac is not affected. The section shows the worker's log line and says to allow `rcmw` and
-  restart the worker; the run did not allow it, so the prompt and the registration after allowing
-  it have not been checked yet. ([#318](https://github.com/monocsp/remote_ci_monitor/pull/318))
-- **`rcm machines` no longer shows another pool's presets as `no report`.** Since 0.13.0 a worker
-  reads only its own pool's presets, so it never reports the others, and every one of them showed
-  as `unknown · report_missing`. They now show as `ineligible · other_pool` (`other pool` in the
-  text table) in `rcm machines` and `GET /api/machines`, and the presets column no longer counts
-  them as `no report`. `other_pool` is a new code; the meaning of the existing codes is unchanged,
-  and placement is unchanged.
-  ([#308](https://github.com/monocsp/remote_ci_monitor/pull/308))
 
 ### Security
 - **The `rcm-ci-connect` watcher checks a paired server before it sends the token.** When the
@@ -2935,7 +2947,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.11.0...v0.11.1
