@@ -16768,6 +16768,23 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
     ),
+    Mutant(
+        # dev-lite CK — 주소 없는 `rcm check --config <server.toml>` 이 다시 같은 망을 찾는다.
+        # 설치 시험에서 시험 서버 대신 운영 서버를 점검했다(결정 2A, 2026-12-01)
+        name="check-config-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if cfg is not None and named and cfg.wants_discovery:"
+            "  # mutcheck: check-config-discovers\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck1_check_config_checks_its_own_server_and_does_not_discover",
+            "tests/test_cli_check_config_server.py::"
+            "test_ck2_an_any_address_bind_is_checked_on_loopback",
+        ),
+    ),
 )
 
 
