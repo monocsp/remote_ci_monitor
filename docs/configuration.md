@@ -1581,7 +1581,9 @@ rcm setup --role worker --knock --server http://<coordinator>:8787   # ask that 
 rcm setup --role client --knock --server http://<coordinator>:8787   # a session machine
 ```
 
-The machine prints two lines and waits (Ctrl-C stops it, exit 130, nothing written):
+The machine prints two lines and waits (Ctrl-C stops it, exit 130, nothing written; SIGTERM and
+SIGHUP, such as a closed terminal or SSH session, do the same unless the command was started to
+ignore them, as `nohup` does):
 
 ```text
 this machine: build-01 · macos · rcm 0.15.0 · asks to be a worker
@@ -1631,6 +1633,7 @@ A `--pool` that differs from the chosen pool stops it with exit 2 and no token. 
 |---|---|---|
 | `paired with <URL> as '<name>' · …` | connected; the file is written | 0 |
 | `<path> exists — pass --force config to replace it (nothing was written)` | the config is already there; nothing was announced or sent | 2 |
+| `<path> appeared while this machine was waiting — run again with --force config, or move that file away (no claim was sent; nothing was written)` | the file was not there at the start but is now (you, or another `rcm setup` for the same file, wrote it); the machine checks again just before it asks for the token, so no token was issued | 2 |
 | `this Python has no hashlib.scrypt …` | this Python cannot make the code's key | 2 |
 | `--pool P differs from the coordinator's pool '<pool>' — nothing was issued` | the admin chose another pool | 2 |
 | `cannot send on this network: EHOSTUNREACH — macOS needs Local Network permission …` | the announcement was blocked; give the terminal Local Network permission, or pass `--server` | 1 |
@@ -1639,6 +1642,9 @@ A `--pool` that differs from the chosen pool stops it with exit 2 and no token. 
 | `the coordinator already has a token named '<name>' — …` | pick another name, or replace that token, on the Nearby tab and connect again | 1 |
 | `no coordinator connected this machine within 60 minutes — run it again` | nobody connected it | 1 |
 | `no answer to the claim from <URL> — a token may have been issued: …` | the machine asked for the token and lost the answer (no answer, or a 5xx other than 503 `pair_failed`); on the coordinator check `rcm token list` (paired from) and revoke it | 1 |
+| `<path> appeared after the claim — it was not replaced — nothing was written; issued as '<name>' but not saved — on the coordinator: rcm token revoke <name>, …` | the file appeared between the token and the write; the machine never replaces a file it did not check (without `--force config`), so revoke that token | 1 |
+| `cannot write <path>: … — nothing was written; issued as '<name>' but not saved — …` | the config folder cannot be written; revoke that token, fix the folder and run again | 1 |
+| `cannot show the code on stdout (…) — nothing was sent; nothing was written` | standard output is closed, so nobody could read the code; the machine stops before it sends anything | 1 |
 
 A coordinator that is busy with too many requests answers 429; the machine waits as long as its
 `Retry-After` says (10 seconds when it says nothing usable, at most 60) and asks again. While it
@@ -1647,8 +1653,17 @@ minutes per coordinator. When the window closes before the machine claims it (th
 it, or it expired), the machine says so and keeps waiting. It also keeps waiting when its request
 for the token gets 429 or 503 `pair_failed`, or could not be sent at all. Once that request has
 gone out, a lost answer may mean the token was issued: the machine stops with the line in the
-table above, and Ctrl-C at that moment (exit 130) gives the same advice. However the command
-ends, it withdraws its announcement.
+table above, and Ctrl-C, SIGTERM or SIGHUP at that moment (exit 130) gives the same advice. However
+the command ends, it withdraws its announcement.
+
+Without `--server`, the machine also watches its announcement while it waits. When the
+announcement stops (the network changed, or its socket failed), the machine starts it again once
+and says `the announcement on this network stopped (<reason>) — started it again`. When that fails
+too, it says `no longer announcing on this network: <errno> — still asking any coordinator found
+here; or stop and run again with --server <URL>` once and keeps asking the coordinators it finds.
+A send error at the start other than a Local Network block gets the same treatment, and then the
+waiting line ends with `asking the coordinators found on this network (not announcing)` rather
+than `announcing on this network`.
 
 ### The worker binary the server hands out: `worker_binaries_dir`
 
