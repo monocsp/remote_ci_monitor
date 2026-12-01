@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -37,6 +38,7 @@ from remote_ci_monitor.core.pairing import (
     parse_pair_secret,
     same_mac,
 )
+from remote_ci_monitor.core.progress import clean_line
 
 #: 용도 라벨(§4.2 「새 라벨」 · §4.7 얼린 계약). `enc` 의 첫 필드다
 KNOCK_ID_LABEL = "rcm-knock-id-v1"
@@ -67,6 +69,25 @@ KNOCK_TXT_NAME_MAX_BYTES = 179
 #: 인스턴스 라벨 `<라벨>-<short>` 는 DNS 라벨 하나라 63바이트까지
 KNOCK_INSTANCE_LABEL_MAX = 63
 KNOCK_FALLBACK_LABEL = "rcm"
+
+#: 이름에서 `clean_line` 뒤에 한 번 더 지우는 글자(P6 GAP E-f2 · T15). `clean_line` 은 다른 입구도
+#: 쓰므로 그대로 두고 knock 쪽에서 거른다. 범주 Cc · Cf · Cs(soft hyphen · 태그 · interlinear
+#: annotation · 몽골 모음 구분자 등)는 범주로 지운다. 범주는 글자 · 기호 · 결합 표시인데 화면에
+#: 아무것도 그리지 않는 채움 · 변이 선택자는 아래 범위로 지운다(Unicode 의 Default_Ignorable 가운데
+#: Cf 가 아닌 것과 점자 빈칸). 남기면 「mac<U+00AD>mini」 가 다른 기기 이름과 똑같아 보이고, 채움
+#: 문자만으로 된 이름은 빈칸처럼 보인다
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
+_INVISIBLE_RANGES = (
+    (0x034F, 0x034F),  # 결합 문자소 결합자
+    (0x115F, 0x1160),  # 한글 초성 · 중성 채움
+    (0x17B4, 0x17B5),  # 크메르 내재 모음
+    (0x180B, 0x180F),  # 몽골 자유 변이 선택자 · 모음 구분자
+    (0x2800, 0x2800),  # 점자 빈칸
+    (0x3164, 0x3164),  # 한글 채움
+    (0xFE00, 0xFE0F),  # 변이 선택자
+    (0xFFA0, 0xFFA0),  # 반각 한글 채움
+    (0xE0000, 0xE0FFF),  # 태그 · 변이 선택자 보충 · 무시 기본값으로 예약된 영역
+)
 
 #: `enc` 가 MAC 칸에서 내는 예외. 짝 없는 서로게이트는 UTF-8 로 인코딩되지 않고(UnicodeEncodeError),
 #: 문자열이 아닌 칸은 TypeError 다. 바깥 값을 MAC 에 넣는 검증 함수는 이 둘을 거짓으로 읽는다
@@ -316,11 +337,27 @@ def verify_knock_response(
 # ── 이름 · 인스턴스 라벨 ────────────────────────────────────────────────────
 
 
+def _visible(ch: str) -> bool:
+    cp = ord(ch)
+    if unicodedata.category(ch) in _INVISIBLE_CATEGORIES:
+        return False
+    return not any(lo <= cp <= hi for lo, hi in _INVISIBLE_RANGES)
+
+
+def _drop_invisible(text: str) -> str:
+    """`clean_line` 이 남긴 보이지 않는 글자를 지우고 앞뒤 공백을 다시 걷는다. 채움 문자를 지운 뒤
+    공백만 남으면 빈 문자열이다."""
+    return "".join(ch for ch in text if _visible(ch)).strip()
+
+
 def clean_knock_name(text: Any) -> str:
-    """TXT · 목록에 싣는 이름 — 제어 문자 · bidi 제어 · 폭 없는 글자를 지우고 64 코드 포인트로
-    자른다(`core.doctor.clean_text`, F39). 서버는 읽은 값을 표시하기 전에 이 규칙으로 다시
-    정리한다."""
-    return clean_text(text, KNOCK_NAME_MAX)
+    """TXT · 목록에 싣는 이름 — 제어 문자 · bidi 제어 · 폭 없는 글자(`clean_line`, F39)와 보이지
+    않는 서식 문자 · 채움 · 변이 선택자(`_INVISIBLE_RANGES`, P6 GAP E-f2)를 지우고 64 코드
+    포인트로 자른다. 지운 뒤 비면 빈 이름이다. 기기는 TXT 를 만들 때, 서버는 읽은 값을 표시하기
+    전에 이 규칙으로 정리한다. None 은 빈 문자열이다."""
+    if text is None:
+        return ""
+    return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]
 
 
 def _fit_bytes(text: str, limit: int) -> str:

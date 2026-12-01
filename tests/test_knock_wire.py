@@ -626,7 +626,9 @@ def test_lf31_hostile_names_are_cleaned_when_written_and_when_read():
     assert t["name"].startswith("evil[31m")
     assert len(f"name={t['name']}".encode()) <= 255
     inst = "evil-0c066f._rcm-knock._tcp.local."
-    raw = "‮evil\x1b[31m⁦" + "".join(INVISIBLE) + "y" * 200
+    # 보이지 않는 글자 스물한 개가 66 바이트라 `name=` 항목이 255 바이트 안에 들게 줄였다
+    raw = "‮evil\x1b[31m⁦" + "".join(INVISIBLE) + "y" * 150
+    assert len(f"name={raw}".encode()) <= 255
     rec = [
         Record(KNOCK_SERVICE, TYPE_PTR, 120, inst),
         Record(inst, TYPE_TXT, 120, ("v=1", f"id={KID}", f"name={raw}", "os=macos")),
@@ -634,7 +636,7 @@ def test_lf31_hostile_names_are_cleaned_when_written_and_when_read():
     got = knocks_from_records(rec)
     assert len(got) == 1
     assert_clean(got[0].name)
-    assert got[0].name == ("evil[31m" + "y" * 200)[:64]
+    assert got[0].name == ("evil[31m" + "y" * 150)[:64]
 
 
 @pytest.mark.parametrize("ch", INVISIBLE, ids=[f"U+{ord(c):04X}" for c in INVISIBLE])
