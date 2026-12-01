@@ -169,24 +169,48 @@ KNOCK_RETRY_AFTER_DEFAULT = 10.0
 KNOCK_RETRY_AFTER_MAX = 60.0
 
 
+#: knock 의 `version` 에 들어갈 수 있는 글자(§4.2 `^[0-9A-Za-z.+-]{1,32}$`)
+_KNOCK_VERSION_CHARS = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-"
+)
+KNOCK_VERSION_MAX = 32
+
+
 def knock_problem(role: str | None, *, pair: bool, knock: bool) -> str | None:
-    """`--knock` 의 사용법 오류 문장(종료 2) — 없으면 None."""
+    """`--knock` 의 사용법 오류 문장(종료 2) — 없으면 None. `--pair` 와 함께 쓸 수 없고, 역할은
+    worker · client 뿐이다(F29). 역할을 아직 모르면(물어서 정한다) 판정하지 않는다."""
+    if not knock:
+        return None
+    if pair:
+        return "--knock and --pair do not go together — pick one"
+    if role is not None and role not in (dc.ROLE_WORKER, dc.ROLE_CLIENT):
+        return "--knock is for --role worker or --role client"
     return None
 
 
 def knock_os(platform: str, in_wsl: bool) -> str:
     """knock 본문 · TXT 의 `os` 값(`macos` · `linux` · `wsl` · `other`)."""
+    if platform.startswith("darwin"):
+        return "macos"
+    if platform.startswith("linux"):
+        return "wsl" if in_wsl else "linux"
     return "other"
 
 
 def knock_version(version: str) -> str:
-    """knock 본문 · TXT 의 `version` — `^[0-9A-Za-z.+-]{1,32}$` 에 맞춘 rcm 판."""
-    return version
+    """knock 본문 · TXT 의 `version` — `^[0-9A-Za-z.+-]{1,32}$` 에 맞춘 rcm 판. 밖의 글자는 빼고
+    32자에서 자른다. 남는 것이 없으면 `0` 이다(서버가 신청을 형식 오류로 거절하지 않게)."""
+    kept = "".join(c for c in version if c in _KNOCK_VERSION_CHARS)[:KNOCK_VERSION_MAX]
+    return kept or "0"
 
 
 def retry_after_seconds(raw: str | None) -> float:
-    """429 의 `Retry-After` 를 초로 읽는다."""
-    return KNOCK_RETRY_AFTER_DEFAULT
+    """429 의 `Retry-After` 를 초로 읽는다. ASCII 숫자만 읽고(날짜 꼴 · 소수 · 음수 · 전각 숫자는
+    깨진 값), 깨졌거나 없으면 10초, 60초에서 자른다(§4.2)."""
+    text = (raw or "").strip()
+    if not text or not (text.isascii() and text.isdecimal()):
+        return KNOCK_RETRY_AFTER_DEFAULT
+    return min(float(int(text)), KNOCK_RETRY_AFTER_MAX)
 
 
 #: 이름을 준 `--bind` 의 거절 — setup 은 이름을 풀지 않는다(DNS · mDNS, P5 A-E7)

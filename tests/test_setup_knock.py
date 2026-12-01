@@ -518,7 +518,7 @@ def test_lf44_success_and_ctrl_c_both_send_the_goodbye(servers, cfg):
 
     stopped = Announcer()
     fake2 = Fake(Clock(interrupt_at=1.0), announcer=stopped)
-    assert go(fake2, *worker()) == 130, fake2.text
+    assert go(fake2, *worker("--force")) == 130, fake2.text
     assert goodbyes(stopped.packets()) == [stopped.packets()[-1]]
     assert len(stopped.packets()) >= 2  # announce 뒤 goodbye
 
