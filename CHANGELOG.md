@@ -12,7 +12,7 @@ of a key bumps that number and is listed here.
   to be connected will announce itself under its own mDNS service, `_rcm-knock._tcp`, which
   `rcm discover` and `server = "auto"` never read as a server. The server's own `_rcm._tcp`
   advertisement keeps the same bytes. Nothing changes for a user yet: the Nearby tab and the
-  machine-side command arrive in the next pull requests.
+  machine-side command arrive in the next pull requests. ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328))
 
 ## [0.14.2] - 2026-12-01
 
