@@ -201,6 +201,31 @@ def test_lf17_a_silent_machine_goes_stale_after_10_s_and_away_after_120_s(ps):
     assert dev.knock_id not in devices(ps)
 
 
+def test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps(ps):
+    """행의 낡음(10초) · 지움(120초)은 단조 시계로 센다(P5 GAP). 벽시계가 한 시간 뒤로 가도
+    조용한 행은 낡고 지워지며, 한 시간 앞으로 가도 방금 신청한 행은 그대로다. 화면의
+    `first_seen` · `last_seen` 은 벽시계 시각 그대로다."""
+    back, ahead = Device("back-box"), Device("ahead-box")
+    assert knock(ps, back, addr="192.0.2.41") == (200, WAITING)
+    ps.clock.jump(-3600)  # 벽시계만 한 시간 뒤로
+    ps.clock.advance(11)
+    assert devices(ps)[back.knock_id]["stale"] is True
+    ps.clock.advance(110)
+    assert back.knock_id not in devices(ps)
+
+    first = ps.clock()
+    assert knock(ps, ahead, addr="192.0.2.42") == (200, WAITING)
+    ps.clock.jump(3600)  # 벽시계만 한 시간 앞으로
+    row = devices(ps)[ahead.knock_id]
+    assert row["stale"] is False
+    ps.clock.advance(5)
+    assert knock(ps, ahead, addr="192.0.2.42") == (200, WAITING)
+    row = devices(ps)[ahead.knock_id]
+    assert (row["first_seen"], row["last_seen"]) == (iso(first), iso(ps.clock()))
+    ps.clock.advance(11)
+    assert devices(ps)[ahead.knock_id]["stale"] is True
+
+
 def test_lf12_a_refused_search_is_a_failure_never_zero_machines(ps, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     doc = search(ps, [], send_error=OSError(65, "No route to host"))
@@ -478,6 +503,26 @@ def test_lf70_a_repeat_within_2_s_folds_and_after_2_s_counts(ps):
     r.handle(query, at("192.0.2.50"))
     rows = nearby(ps)["viewers"]["rows"]
     assert [(x["addr"], x["count"]) for x in rows] == [("192.0.2.50", 2)]
+
+
+def test_lf70_b_folding_follows_the_monotonic_clock_when_the_wall_clock_jumps(ps):
+    """조회자의 2초 접기는 단조 시계로 센다(P5 GAP). 벽시계가 뒤로 가도 2초 뒤의 질의는 새로
+    세고, 앞으로 가도 2초 안의 질의는 접는다. `last_seen` 은 벽시계 시각이다."""
+    r = server_responder(ps)
+    ps.app.responder = r
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    r.handle(query, at("192.0.2.51"))
+    ps.clock.jump(-3600)
+    ps.clock.advance(2.5)
+    r.handle(query, at("192.0.2.51"))
+    rows = nearby(ps)["viewers"]["rows"]
+    assert [(x["addr"], x["count"]) for x in rows] == [("192.0.2.51", 2)]
+    ps.clock.jump(3600)
+    ps.clock.advance(1)
+    r.handle(query, at("192.0.2.51"))
+    rows = nearby(ps)["viewers"]["rows"]
+    assert [(x["addr"], x["count"]) for x in rows] == [("192.0.2.51", 2)]
+    assert rows[0]["last_seen"] == iso(ps.clock())
 
 
 def test_lf71_the_server_itself_and_loopback_are_not_viewers(ps):
