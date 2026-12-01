@@ -171,6 +171,39 @@ def test_chrome_mutants_never_run_at_the_same_time(monkeypatch, capsys):
     assert max(peak) == 1, peak
 
 
+def test_fl1_a_chrome_mutant_runs_its_tests_with_the_parallel_budget(tmp_path, monkeypatch):
+    """FL1 — Chrome 변이의 pytest 는 직렬이지만 다른 변이(`-j`)와 CI 의 부하 속에서 돈다. 직렬
+    예산 20초로 재면 Chrome 의 찬 기동이 대조군을 빨갛게 만든다(rcm-ci 잡 4541: 혼자 1.5초인
+    `test_local_host_card_…` 가 27.2초). 그 기동 값이 `tests/conftest.py` 의 병렬 예산 60초의
+    근거(잡 #3849)와 같으므로 그 값을 준다. 바깥에서 정한 `RCM_TEST_SLOW_SECONDS` 는 그대로 이긴다.
+    다른 변이는 예산을 건드리지 않는다."""
+    import conftest
+
+    monkeypatch.setattr(mc, "ROOT", fake_project(tmp_path))
+    monkeypatch.setattr(mc, "chrome_available", lambda: True)
+    monkeypatch.delenv("RCM_TEST_SLOW_SECONDS", raising=False)
+    seen: dict[str, str | None] = {}
+
+    def fake_pytest(cmd, cwd, env=None):
+        seen[Path(cwd).name] = (env or {}).get("RCM_TEST_SLOW_SECONDS")
+        return 1, 0.1, ""  # 대조군에서 멈춘다 — 본 것은 env 뿐이다
+
+    monkeypatch.setattr(mc, "_pytest", fake_pytest)
+    for m in (
+        M("chrome", "VALUE = 1", "VALUE = 2", needs_chrome=True),
+        M("plain", "VALUE = 1", "VALUE = 2"),
+    ):
+        seen.clear()
+        mc.run_mutant(m, keep=False)
+        (got,) = seen.values()
+        want = f"{conftest.PARALLEL_SLOW_SECONDS:g}" if m.needs_chrome else None
+        assert got == want, (m.name, got)
+    monkeypatch.setenv("RCM_TEST_SLOW_SECONDS", "90")
+    seen.clear()
+    mc.run_mutant(M("chrome", "VALUE = 1", "VALUE = 2", needs_chrome=True), keep=False)
+    assert list(seen.values()) == ["90"]
+
+
 def _no_inherited_bytecode_setting(monkeypatch):
     """mutcheck 안에서 돌 때는 바깥 mutcheck 가 준 값이 환경에 남는다 — 이 mutcheck 가 스스로
     주는지 보려면 지운다."""
