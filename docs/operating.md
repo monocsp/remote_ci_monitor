@@ -1782,6 +1782,70 @@ first:
   again every 5 to 10 seconds, without a state file. Upgrade that machine, or pair it with
   `rcm setup --role worker --pair`.
 
+### Nearby machines: the Nearby tab and knock windows
+
+A new machine can also wait for the coordinator to connect it. While it waits it shows a one-time
+code and a six-character mark on its own screen, and it knocks on the coordinator: it announces
+itself under its own mDNS service, `_rcm-knock._tcp`, and asks the coordinator directly with
+`POST /pair/knock` every two seconds. An admin finds it in the web's Nearby tab, types the code
+shown on the machine and connects it. The coordinator then opens a knock window bound to that
+machine. The machine picks the window up on its next request, checks that the coordinator knows
+the code, and only then sends its proof and receives its token and `pair_secret`. The config it
+writes is the same as with `rcm setup --pair`.
+
+What the coordinator does and keeps:
+
+- **Admin only.** The list (`GET /pair/nearby`), the search (`POST /pair/nearby/search`) and
+  opening a knock window (`POST /pair` with `knock_id` and `code`) need an admin token sent as
+  `Authorization: Bearer`. A Basic login under `read_auth = "basic"` is not enough. Nothing about
+  nearby machines appears in `/api/status`, `/api/machines` or the server's own mDNS
+  advertisement, which keeps the same bytes.
+- **Memory only.** The list, the search state, the "found this server" log and the windows live in
+  the server process. A restart empties them; nothing is written to the database.
+- **The code never comes back.** The coordinator does not make the code, so the 201 of a knock
+  window carries `"code": null`, and no answer, list or log line holds it. The code crosses the
+  network once, in the admin's request; on plain HTTP outside loopback and Tailscale the connect
+  dialog warns about it. The machine's secret (`knock_secret`) is never stored or logged either:
+  the server derives the public `knock_id` from it and drops it.
+- **The server never connects to a machine.** The search asks the multicast group for three
+  seconds and listens; the machine always pulls. Rows show the source address of what arrived.
+- **Limits.** The list keeps 32 machines and at most 4 per source address; a machine not heard from
+  for 120 seconds leaves it (after 10 seconds it shows as stale). A row that only mDNS has seen
+  gives way first; a machine that asked directly, or one with an open window, stays.
+  `devices_truncated` counts what the limits kept out or pushed out since the server started.
+- **One window per kind.** A knock window counts as the open `worker` (or `client`) window:
+  `rcm pair --worker` answers `a worker pairing window is already open until …` while one is open,
+  and `rcm pair --cancel --worker` closes it. `rcm setup --pair` codes do not reach a knock window.
+  A machine that reports a different code closes its window as `code_mismatch` (`GET /pair` shows
+  the reason); open it again with the right code.
+- **Rate limit.** The two anonymous routes, `POST /pair/knock` and `POST /pair/knock/claim`, share
+  one budget per 10 seconds: 40 requests per source address and 400 in total. Over it the
+  coordinator answers `429 knock_rate_limited` with `Retry-After: 10` before reading the body, and
+  closes the connection. Refused requests are not counted, so one flooding address does not use up
+  the others' budget. At most one line a minute goes to the server log:
+
+  ```
+  pair: knock requests over the rate limit — refused 60 since 2026-12-01T09:00:04Z, most from 192.0.2.30 (60 in the last 10 s)
+  ```
+
+  Several addresses flooding together can fill the total and keep a real machine waiting for as
+  long as the flood lasts. Find the address in that line and take the machine off the network;
+  meanwhile `rcm pair` on the coordinator with `rcm setup --pair` on the machine still works, since
+  those routes have no such limit.
+- **"Found this server".** When the server advertises, the Nearby tab lists the addresses that
+  asked for `_rcm._tcp` (what `rcm discover` and `server = "auto"` do), with a count and the last
+  time: 32 addresses, newest kept, a repeat within 2 seconds counted once, the server itself and
+  loopback left out. A UDP source address can be forged, so treat the list as a hint, not proof.
+  With `advertise = false` nothing is recorded, and the tab says so instead of showing zero.
+
+The log lines name who connected what, without codes, tokens or secrets:
+
+```
+pair: worker window opened by macmini-admin for nearby machine mac-mini (001122) until 2026-12-01T09:10:00Z (pool default)
+pair: worker 'mac-mini' paired from 192.0.2.10 (host mac-mini, pool default) — knock 001122
+pair: worker window for mac-mini (001122) closed — the machine reported a different code
+```
+
 ## Security notes
 
 - The client wheel (`/client/…whl`) is the server's own installed code, served under the read
