@@ -162,6 +162,33 @@ def missing_for_yes(role: str, given: Mapping[str, Any]) -> list[str]:
     return [f"--{name}" for name in YES_REQUIRED.get(role, ()) if given.get(name) is None]
 
 
+# ── `--knock`(M5w §4.5) — 순수 판정 ─────────────────────────────────────────
+
+#: `Retry-After` 가 없거나 깨졌을 때 기다리는 초와 따르는 최대 초(§4.2 「… · 429」)
+KNOCK_RETRY_AFTER_DEFAULT = 10.0
+KNOCK_RETRY_AFTER_MAX = 60.0
+
+
+def knock_problem(role: str | None, *, pair: bool, knock: bool) -> str | None:
+    """`--knock` 의 사용법 오류 문장(종료 2) — 없으면 None."""
+    return None
+
+
+def knock_os(platform: str, in_wsl: bool) -> str:
+    """knock 본문 · TXT 의 `os` 값(`macos` · `linux` · `wsl` · `other`)."""
+    return "other"
+
+
+def knock_version(version: str) -> str:
+    """knock 본문 · TXT 의 `version` — `^[0-9A-Za-z.+-]{1,32}$` 에 맞춘 rcm 판."""
+    return version
+
+
+def retry_after_seconds(raw: str | None) -> float:
+    """429 의 `Retry-After` 를 초로 읽는다."""
+    return KNOCK_RETRY_AFTER_DEFAULT
+
+
 #: 이름을 준 `--bind` 의 거절 — setup 은 이름을 풀지 않는다(DNS · mDNS, P5 A-E7)
 NAME_NOT_ADDRESS = "give an address, not a name"
 
@@ -726,6 +753,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="pair with the coordinator: type the code rcm pair printed there; this writes the "
         "token and pair_secret (worker, client)",
+    )
+    p.add_argument(
+        "--knock",
+        action="store_true",
+        help="wait for the coordinator to connect this machine: show a code here, type it on the "
+        "coordinator's web page (Nearby tab); without --server, announce on this network "
+        "(worker, client)",
     )
 
 

@@ -603,8 +603,34 @@ class World:
     read_code: Callable[[str], str] = field(default_factory=lambda: getpass.getpass)
     #: `--pair`: 교환의 `host_name` 이 될 호스트 이름
     host_name: Callable[[], str] = field(default_factory=lambda: socket.gethostname)
-    #: `--pair`: 교환 · 주소 확인의 전체 기한을 재는 단조 시계
+    #: `--pair`: 교환 · 주소 확인의 전체 기한을 재는 단조 시계. `--knock` 의 신청 간격 · 60분도
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic)
+    #: `--knock`: 신청 사이의 잠(M5w §4.5) — 시험은 시계와 함께 손으로 민다
+    sleep: Callable[[float], None] = field(default_factory=lambda: time.sleep)
+    #: `--knock` LAN 모드: 같은 망의 코디네이터 찾기(`mdns.discover`)
+    discover: Callable[[], list[Any]] = field(default_factory=lambda: _discover)
+    #: `--knock` LAN 모드: 연결 대기 알림 응답기 만들기(`mdns.KnockResponder`)
+    knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
+    #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
+    in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+
+
+def _discover() -> list[Any]:
+    from remote_ci_monitor import mdns
+
+    return mdns.discover()
+
+
+def _knock_responder(knock_id: str, **kw: Any) -> Any:
+    from remote_ci_monitor import mdns
+
+    return mdns.KnockResponder(knock_id, **kw)
+
+
+def _in_wsl() -> bool:
+    from remote_ci_monitor import cli
+
+    return cli._in_wsl()
 
 
 def _is_tty() -> bool:
@@ -1975,6 +2001,9 @@ def run(args: argparse.Namespace, world: World) -> int:
     if pairing and not cpair.scrypt_available():  # mutcheck: setup-scrypt-missing-crashes
         _say(world, f"rcm: {PAIR_NO_SCRYPT}")
         return EXIT_USAGE
+    if getattr(args, "knock", False):
+        _say(world, "rcm: --knock is not built yet")
+        return EXIT_FAILED
     try:
         plan = _plan(args, world)
         _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
