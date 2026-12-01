@@ -29,6 +29,7 @@ import shutil
 import subprocess
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,91 @@ def cargo(*args: str, timeout: float = CARGO_TIMEOUT_SECONDS) -> subprocess.Comp
         timeout=timeout,
         check=False,
     )
+
+
+@dataclass
+class TreeRun:
+    """`Tree.finish()` 의 결과. `returncode` 가 None 이면 시한에 걸렸다. `survivors` 는 정리한
+    뒤에도 살아 있는 자손(`"<pid> <명령>"`) — 비어 있어야 한다."""
+
+    returncode: int | None
+    stdout: str
+    stderr: str
+    survivors: list[str] = field(default_factory=list)
+
+
+def _processes() -> list[tuple[int, int, int, str, str]]:
+    """`ps` 로 읽은 (pid, ppid, pgid, stat, 명령) 전부."""
+    out = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,command="],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    ).stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 4 and all(p.isdigit() for p in parts[:3]):
+            command = parts[4] if len(parts) == 5 else ""
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3], command))
+    return rows
+
+
+def _tree_of(root: int) -> dict[int, str]:
+    """`root` 의 자손(pid → 명령). 부모를 잃고 1 에 붙은 것은 못 본다."""
+    rows = _processes()
+    children: dict[int, list[tuple[int, str]]] = {}
+    for pid, ppid, _pgid, _stat, command in rows:
+        children.setdefault(ppid, []).append((pid, command))
+    found: dict[int, str] = {}
+    todo = [root]
+    while todo:
+        for pid, command in children.get(todo.pop(), []):
+            if pid not in found:
+                found[pid] = command
+                todo.append(pid)
+    return found
+
+
+def _alive_of(pids: dict[int, str]) -> list[str]:
+    """`pids` 가운데 아직 살아 있는 것(좀비는 죽은 것으로 본다)."""
+    return [
+        f"{pid} {command}"
+        for pid, _ppid, _pgid, stat, command in _processes()
+        if pid in pids and not stat.startswith("Z")
+    ]
+
+
+class Tree:
+    """시험이 띄운 자식 하나와 그 자손. `finish(timeout)` 이 기다리고 정리한다."""
+
+    def __init__(self, argv: list[str], *, cwd: Path, env: Mapping[str, str] | None = None):
+        self.proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=None if env is None else dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    def finish(self, timeout: float) -> TreeRun:
+        try:
+            out, err = self.proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            seen = _tree_of(self.proc.pid)
+            self.proc.kill()
+            out, err = self.proc.communicate()
+            return TreeRun(None, out, err, _alive_of(seen))
+        return TreeRun(self.proc.returncode, out, err)
+
+
+def run_tree(
+    argv: list[str], *, cwd: Path, timeout: float, env: Mapping[str, str] | None = None
+) -> TreeRun:
+    """`argv` 를 돌리고 끝나거나 `timeout` 초가 지나면 정리한다(`Tree`)."""
+    return Tree(argv, cwd=cwd, env=env).finish(timeout)
 
 
 def passed_count(output: str) -> int:
