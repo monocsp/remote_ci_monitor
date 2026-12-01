@@ -1017,31 +1017,46 @@ def test_start_passes_version_id_to_the_driver_and_the_round_marks_the_row_runni
 
 
 class _LateLineLog(list):
-    """`server_log` 의 대역 — `line` 이 든 줄을, 시험이 로그를 **한 번 더 읽은 뒤에** 붙인다.
+    """`server_log` 의 대역 — `line` 이 든 줄을, 시험 스레드가 로그를 **두 번 더 읽은 뒤에** 붙인다.
 
     회차의 끝은 드라이버 감시 스레드가 판정한다. `_version_settle` 은 행을 `editing` 으로 쓰고
     **그다음에** 로그 줄을 남긴다(`server.py` 의 `_version_settle`). 그래서 시험 스레드가 상태를 본
-    순간 그 줄이 아직 없을 수 있다(rcm-ci 잡 4557, 부하 속). 이 대역은 그 순서를 강제한다: 그 줄이
-    오면 감시 스레드를 붙잡고, 시험이 로그를 읽으면(그 읽기는 줄이 붙기 전의 사본을 본다) 놓아
-    준다. 아무도 읽지 않으면 `hold` 초 뒤에 그냥 붙인다."""
+    순간 그 줄이 아직 없을 수 있다(rcm-ci 잡 4557, 부하 속). 이 대역은 그 순서를 강제한다. 그 줄이
+    오면 감시 스레드를 붙잡고, 대역을 만든 스레드(시험)가 로그를 두 번 읽어야 놓아 준다. 그 두
+    읽기는 줄이 붙기 전의 사본을 본다. 그래서 상태만 기다린 뒤 곧바로 한 번 읽는 본문은 스레드
+    순서와 관계없이 그 줄을 못 본다. 한 번 읽고 놓아 주던 판은 감시 스레드가 그 읽기와 단언
+    사이에 줄을 붙이면 그 본문을 놓쳤다(P3 검증). 다른 스레드의 읽기는 세지 않는다. `hold` 초는
+    시험이 빨갛게 끝나 아무도 읽지 않을 때 감시 스레드를 풀어 주는 상한이다."""
 
-    def __init__(self, items: list[str], line: str, hold: float = 10.0):
+    #: 줄을 놓아 주기 전에 시험 스레드가 읽어야 하는 횟수
+    READS_TO_RELEASE = 2
+
+    def __init__(self, items: list[str], line: str, hold: float = 120.0):
         super().__init__(items)
         self.line = line
         self.hold = hold
+        self.reader = threading.get_ident()
+        #: 줄을 붙잡은 동안 시험 스레드가 읽은 횟수 — 대역이 실제로 줄을 붙잡았다는 증거
+        self.held_reads = 0
         self._pending = threading.Event()
-        self._read = threading.Event()
+        self._release = threading.Event()
 
     def log(self, message: str) -> None:
         if self.line in message and not self._pending.is_set():
             self._pending.set()
-            self._read.wait(self.hold)
+            self._release.wait(self.hold)
         self.append(message)
 
     def __iter__(self):
         snapshot = list.copy(self)
-        if self._pending.is_set():
-            self._read.set()
+        if (
+            self._pending.is_set()
+            and not self._release.is_set()
+            and threading.get_ident() == self.reader
+        ):
+            self.held_reads += 1
+            if self.held_reads >= self.READS_TO_RELEASE:
+                self._release.set()
         return iter(snapshot)
 
 
@@ -1053,6 +1068,9 @@ def test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state(vsrv
     vsrv.app.log = late.log
     vsrv.app.driver.log = late.log
     _start_round_and_return_to_editing(vsrv)
+    # 대역이 서버의 로그 길에 있어 줄을 실제로 붙잡았다 — 배선이 바뀌어 줄이 대역을 비껴가면
+    # 이 시험은 순서를 강제하지 못한 채 초록이 된다
+    assert late.held_reads == late.READS_TO_RELEASE, "the double never held the round line"
 
 
 def test_fl2_b_the_double_holds_the_line_past_one_read_and_other_threads_reads():
