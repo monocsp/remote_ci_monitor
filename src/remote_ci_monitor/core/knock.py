@@ -68,6 +68,10 @@ KNOCK_TXT_NAME_MAX_BYTES = 179
 KNOCK_INSTANCE_LABEL_MAX = 63
 KNOCK_FALLBACK_LABEL = "rcm"
 
+#: `enc` 가 MAC 칸에서 내는 예외. 짝 없는 서로게이트는 UTF-8 로 인코딩되지 않고(UnicodeEncodeError),
+#: 문자열이 아닌 칸은 TypeError 다. 바깥 값을 MAC 에 넣는 검증 함수는 이 둘을 거짓으로 읽는다
+_UNENCODABLE = (UnicodeEncodeError, TypeError)
+
 _REQUEST_KEYS = frozenset({"v", "knock_secret", "host_name", "os", "version", "role", "nonce"})
 _CLAIM_KEYS = frozenset({"v", "knock_secret", "window_id", "host_name", "worker_nonce", "proof"})
 _MISMATCH_KEYS = frozenset({"v", "knock_secret", "window_id", "mismatch"})
@@ -223,7 +227,8 @@ def _pool_ok(kind: str, pool: Any) -> bool:
 
 def verify_knock_ready(code_key: bytes, knock_id: str, nonce: str, body: Any) -> bool:
     """기기가 claim 하기 **전에** 보는 ready 답 검사(§4.2 「기기의 검증」). 꼴이 맞고 `proof` 가
-    자기 코드 키로 계산한 값과 같을 때만 참이다. 거짓이면 기기는 claim proof 를 보내지 않는다."""
+    자기 코드 키로 계산한 값과 같을 때만 참이다. 거짓이면 기기는 claim proof 를 보내지 않는다.
+    예외는 내지 않는다(인코딩되지 않는 값도 거짓)."""
     if not isinstance(body, dict) or any(k not in body for k in _READY_KEYS):
         return False
     if not _is_one(body["v"]) or body["state"] != "ready":
@@ -231,16 +236,25 @@ def verify_knock_ready(code_key: bytes, knock_id: str, nonce: str, body: Any) ->
     window_id, kind, pool = body["window_id"], body["kind"], body["pool"]
     if not _window_id_ok(window_id) or kind not in KNOCK_ROLES or not _pool_ok(kind, pool):
         return False
-    want = knock_ready_proof(code_key, knock_id, nonce, window_id, kind, pool)
+    try:
+        want = knock_ready_proof(code_key, knock_id, nonce, window_id, kind, pool)
+    except _UNENCODABLE:
+        return False
     return same_mac(body["proof"], want)
 
 
 def knock_claim_proof_ok(code_key: bytes, knock_id: str, kind: str, body: Any) -> bool:
-    """서버의 claim 증명 검사. `body` 는 `knock_claim_form` 이 `"claim"` 이라고 한 본문이다.
-    `knock_id` 는 본문의 기기 비밀에서 파생한 값, `kind` 는 그 창의 kind 다."""
-    want = knock_claim_proof(
-        code_key, knock_id, body["window_id"], kind, body["host_name"], body["worker_nonce"]
-    )
+    """서버의 claim 증명 검사. `body` 는 `knock_claim_form` 이 `"claim"` 이라고 한 본문이어야 하고,
+    그렇지 않으면 여기서도 거짓이다(꼴 검사를 건너뛰고 불러도 예외가 나지 않는다). `knock_id` 는
+    본문의 기기 비밀에서 파생한 값, `kind` 는 그 창의 kind 다."""
+    if knock_claim_form(body) != "claim":
+        return False
+    try:
+        want = knock_claim_proof(
+            code_key, knock_id, body["window_id"], kind, body["host_name"], body["worker_nonce"]
+        )
+    except _UNENCODABLE:
+        return False
     return same_mac(body["proof"], want)
 
 
@@ -255,7 +269,8 @@ def verify_knock_response(
     body: Any,
 ) -> bool:
     """기기가 저장하기 **전에** 보는 claim 200 검사(§4.2 「기기의 검증」). `kind` 는 ready 답의
-    kind 다. 하나라도 어긋나면 거짓이고, MAC 이 틀린 것과 같이 다룬다.
+    kind 다. 하나라도 어긋나면 거짓이고, MAC 이 틀린 것과 같이 다룬다. 어떤 응답에도 예외 없이
+    bool 을 돌려준다. UTF-8 로 인코딩되지 않는 칸(짝 없는 서로게이트)도 거짓이다.
 
     꼴 검사는 `core.pairing.verify_exchange_response` 와 같은 규칙이다. 그 함수는 교환의 MAC
     라벨에 묶여 있어 knock MAC 으로는 부를 수 없다."""
@@ -278,20 +293,23 @@ def verify_knock_response(
         return False
     if not _hex64(body["server_nonce"]) or not _hex64(body["mac"]):
         return False
-    want = knock_response_mac(
-        code_key,
-        knock_id=knock_id,
-        window_id=window_id,
-        kind=kind,
-        host_name=host_name,
-        worker_nonce=worker_nonce,
-        server_nonce=body["server_nonce"],
-        name=name,
-        pool=pool,
-        presets_count=count,
-        token=token,
-        pair_secret=secret,
-    )
+    try:
+        want = knock_response_mac(
+            code_key,
+            knock_id=knock_id,
+            window_id=window_id,
+            kind=kind,
+            host_name=host_name,
+            worker_nonce=worker_nonce,
+            server_nonce=body["server_nonce"],
+            name=name,
+            pool=pool,
+            presets_count=count,
+            token=token,
+            pair_secret=secret,
+        )
+    except _UNENCODABLE:  # token 등에 짝 없는 서로게이트: MAC 이 틀린 것과 같다
+        return False
     return hmac.compare_digest(body["mac"], want)
 
 
