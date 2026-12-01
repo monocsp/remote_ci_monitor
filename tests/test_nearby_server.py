@@ -595,6 +595,34 @@ def test_lf114_mdns_cannot_push_out_confirmed_rows_of_its_address(ps):
     assert doc["devices_truncated"] == truncated + 1
 
 
+def test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth(ps):
+    """주소 상한(결정 419 (2) · 425)은 새 knock id 에만 걸리지 않는다. 이미 있는 행에 그 주소가
+    붙어도 「그 주소를 `addrs` 에 가진 행」 이 다섯이 되면 안 된다 — 붙이지 않고 행의 나머지
+    갱신은 한다. 직접 신청이면 `changed_since_first` 의 `addr` 는 그대로 켜진다(427)."""
+    a, b, c = "192.0.2.20", "192.0.2.21", "192.0.2.22"
+    four = [Device(f"nat-{i}") for i in range(4)]
+    for d in four:
+        assert knock(ps, d, addr=a) == (200, WAITING)
+    roamer = Device("roamer")
+    assert knock(ps, roamer, addr=b) == (200, WAITING)
+    ps.clock.advance(2)
+    assert knock(ps, roamer, addr=a) == (200, WAITING)
+    doc = nearby(ps)
+    row = {d["id"]: d for d in doc["devices"]}[roamer.knock_id]
+    assert row["addrs"] == [b]
+    assert row["last_seen"] == iso(ps.clock())
+    assert row["changed_since_first"] == ["addr"]
+    assert sum(a in d["addrs"] for d in doc["devices"]) == 4
+
+    # mDNS 로만 본 행도 같다 — 다른 주소에서 본 행에 꽉 찬 주소의 답이 와도 붙지 않는다
+    seen = Device("seen-only")
+    search(ps, [(answer(seen), at(c))])
+    doc = search(ps, [(answer(seen), at(a))])
+    row = {d["id"]: d for d in doc["devices"]}[seen.knock_id]
+    assert row["addrs"] == [c]
+    assert sum(a in d["addrs"] for d in doc["devices"]) == 4
+
+
 def test_lf120_a_secret_holder_rewrites_the_row_but_the_change_flag_stays(ps):
     d = Device("mac-mini", os_name="macos")
     holder = Device("build-box", os_name="linux", secret=d.secret)
