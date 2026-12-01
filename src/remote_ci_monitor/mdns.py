@@ -446,7 +446,11 @@ def search_knocks(
     순서로 `KNOCK_SEARCH_ADDRS_MAX` 개까지 남긴다. goodbye(TTL 0)는 `gone` 으로 남되 대기 기기의
     자리를 차지하지 않는다: 상한이 차면 대기 기기에 자리를 내주고, 처음 보는 id 의 goodbye 는
     빈칸이 있을 때만 남는다. 검색 질의는 멀티캐스트 그룹으로만 나간다.
-    답한 기기의 주소로는 아무것도 보내지 않는다(결정 404)."""
+    답한 기기의 주소로는 아무것도 보내지 않는다(결정 404).
+
+    행은 knock id 로 나뉜다. 호스트 이름이 같은 두 기기도, short 가 겹쳐 인스턴스 이름까지 같은
+    두 기기도 답이 따로 오면 `found` 에 각자 있다. 512 바이트를 넘는 패킷(1 바이트 TXT 항목 255개
+    등)은 `decode` 가 거절해 건너뛴다. 한 패킷 안의 규칙은 `core.mdns.knocks_from_records` 다."""
     try:
         sock = sock_factory() if sock_factory else _querier_socket()
     except OSError as e:

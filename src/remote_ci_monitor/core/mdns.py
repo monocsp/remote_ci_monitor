@@ -411,7 +411,14 @@ def knocks_from_records(records: list[Record]) -> list[Knock]:
     인스턴스의 TXT 가 `v=1` 이고 `id` 가 hex 32자일 때만 싣는다. 다른 서비스(`_rcm._tcp` 서버 ·
     `_http._tcp` 등)는 TXT 가 knock 꼴이어도 읽지 않는다. TTL 0 PTR 은 `gone=True`(떠남)다. 같은
     knock id 는 처음 것 하나만, 순서는 PTR 이 온 순서다. 깨진 TXT 항목은 버리고 예외는 내지
-    않는다."""
+    않는다.
+
+    레코드는 answer · authority · additional 어느 절에서 왔든 같다(`decode` 가 한 목록으로 준다).
+    항목이 없는 TXT(rdlength 0)는 `v` · `id` 가 없어 knock 이 아니다. 한 인스턴스 이름에는 TXT 를
+    하나만 읽는다(그 이름의 첫 TXT). 그래서 knock id 앞 6자(short)가 겹쳐 인스턴스 이름이 같은
+    두 기기의 TXT 가 **한 패킷**에 함께 오면 첫 기기만 나온다. 실제 기기는 저마다 자기 답만
+    보내므로 따로 온 패킷에서는 둘 다 나오고, 검색(`mdns.search_knocks`)은 knock id 로 합친다.
+    `instance` 는 짝짓기에 쓴 원래 이름이 아니라 `clean_knock_instance` 로 정리한 값이다."""
     ptrs: dict[str, bool] = {}
     for r in records:
         if r.rtype == TYPE_PTR and _norm(r.name) == KNOCK_SERVICE and isinstance(r.data, str):
