@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from remote_ci_monitor.core.knock import knock_id_of
 from remote_ci_monitor.core.mdns import (
     KNOCK_SERVICE,
     MAX_ANSWERS_PER_SECOND,
+    MAX_PACKET,
     MDNS_GROUP,
     MDNS_PORT,
     SERVICE,
@@ -33,7 +35,9 @@ from remote_ci_monitor.core.mdns import (
     TYPE_SRV,
     TYPE_TXT,
     Found,
+    MdnsError,
     Question,
+    Record,
     decode,
     encode_knock_response,
     encode_query,
@@ -465,6 +469,178 @@ def test_search_goodbyes_of_unseen_ids_never_take_the_place_of_a_waiting_machine
         (knock_id_of(f"{1:064x}"), True),
         (knock_id_of(f"{10:064x}"), False),
     ]
+
+
+# ── P6 GAP E-a2 · E-b: 손으로 만든 패킷 ─────────────────────────────────────
+
+
+def dns_name(name: str) -> bytes:
+    parts = name.rstrip(".").split(".")
+    return b"".join(bytes([len(p.encode())]) + p.encode() for p in parts) + b"\x00"
+
+
+def rr(name: str, rtype: int, rdata: bytes, *, ttl: int = 120) -> bytes:
+    """레코드 하나(압축 없음, class IN)."""
+    return dns_name(name) + struct.pack("!HHIH", rtype, 1, ttl, len(rdata)) + rdata
+
+
+def ptr_rr(instance: str, *, ttl: int = 120) -> bytes:
+    return rr(KNOCK_SERVICE, TYPE_PTR, dns_name(instance), ttl=ttl)
+
+
+def txt_rr(instance: str, items: list[bytes], *, ttl: int = 120) -> bytes:
+    return rr(instance, TYPE_TXT, b"".join(bytes([len(i)]) + i for i in items), ttl=ttl)
+
+
+def answer_packet(answers: list[bytes], additional: tuple[bytes, ...] | list[bytes] = ()) -> bytes:
+    """응답 패킷 — answer 절과 additional 절을 따로 받는다(authority 는 비운다)."""
+    head = struct.pack("!6H", 0, 0x8400, 0, len(answers), 0, len(additional))
+    return head + b"".join(answers) + b"".join(additional)
+
+
+def items_of(kid: str, name: str = "mac-mini") -> list[bytes]:
+    return [
+        b"v=1",
+        b"id=" + kid.encode(),
+        b"name=" + name.encode(),
+        b"os=macos",
+        b"ver=0.15.0",
+        b"role=worker",
+    ]
+
+
+def kid_of(i: int) -> str:
+    return knock_id_of(f"{i:064x}")
+
+
+def test_gap_e_a2_odd_txt_shapes_are_read_by_rule_without_an_exception():
+    """P6 GAP E-a2. 무엇을 기대하는지:
+
+    (a) 1 바이트 TXT 항목 255개. 레코드로 직접 읽으면(`knocks_from_records`) knock 여섯 항목과 함께
+        온 것은 그 knock 으로 읽히고(`=` 없는 1 바이트 항목은 깨진 항목으로 버린다), 1 바이트 항목만
+        있는 것은 knock 이 아니다. 패킷으로는 255개가 rdata 510 바이트라 패킷이 512 바이트를 넘고
+        `decode` 가 거절한다(`MAX_PACKET`). 검색은 그 패킷을 건너뛰고 다음 답을 읽는다. 512 바이트
+        안에 드는 만큼 1 바이트 항목을 채운 knock 답은 읽힌다.
+    (b) rdlength 0 TXT 는 항목이 없어 `v` · `id` 가 없으므로 knock 이 아니다. 예외는 없다.
+    (c) additional 절에만 있는 PTR(TXT 는 answer 절, 또는 둘 다 additional 절)은 읽힌다. `decode` 는
+        answer · authority · additional 을 한 목록으로 읽는다(RFC 6762 §6 은 응답기가 레코드를
+        additional 에 둘 수 있게 한다).
+    """
+    one_byte = [b"x"] * 255
+    inst_a = f"box-a-{kid_of(1)[:6]}.{KNOCK_SERVICE}"
+    rec = [
+        Record(KNOCK_SERVICE, TYPE_PTR, 120, inst_a),
+        Record(inst_a, TYPE_TXT, 120, tuple(i.decode() for i in items_of(kid_of(1)) + one_byte)),
+    ]
+    got = knocks_from_records(rec)
+    assert [(k.knock_id, k.name, k.os, k.version, k.role) for k in got] == [
+        (kid_of(1), "mac-mini", "macos", "0.15.0", "worker")
+    ]
+    only_bytes = [rec[0], Record(inst_a, TYPE_TXT, 120, tuple(i.decode() for i in one_byte))]
+    assert knocks_from_records(only_bytes) == []
+
+    over = answer_packet([ptr_rr(inst_a), txt_rr(inst_a, items_of(kid_of(1)) + one_byte)])
+    assert len(over) > MAX_PACKET
+    with pytest.raises(MdnsError):
+        decode(over)
+
+    inst_b = f"box-b-{kid_of(2)[:6]}.{KNOCK_SERVICE}"
+    empty_txt = answer_packet([ptr_rr(inst_b), rr(inst_b, TYPE_TXT, b"")])
+    assert decode(empty_txt)[1][1].data == ()
+    assert knocks_from_records(decode(empty_txt)[1]) == []
+
+    inst_c = f"box-c-{kid_of(3)[:6]}.{KNOCK_SERVICE}"
+    ptr_in_additional = answer_packet([txt_rr(inst_c, items_of(kid_of(3)))], [ptr_rr(inst_c)])
+    inst_d = f"box-d-{kid_of(4)[:6]}.{KNOCK_SERVICE}"
+    all_additional = answer_packet([], [ptr_rr(inst_d), txt_rr(inst_d, items_of(kid_of(4)))])
+    for packet, kid in ((ptr_in_additional, kid_of(3)), (all_additional, kid_of(4))):
+        assert [k.knock_id for k in knocks_from_records(decode(packet)[1])] == [kid]
+
+    inst_e = f"box-e-{kid_of(5)[:6]}.{KNOCK_SERVICE}"
+
+    def filled_with(n: int) -> bytes:
+        return answer_packet([ptr_rr(inst_e), txt_rr(inst_e, items_of(kid_of(5)) + [b"x"] * n)])
+
+    fill = 0
+    while len(filled_with(fill + 1)) <= MAX_PACKET:
+        fill += 1
+    filled = filled_with(fill)
+    assert fill > 100 and len(filled) <= MAX_PACKET
+
+    src = ("192.0.2.5", MDNS_PORT)
+    result, _ = run_search(
+        [
+            (over, src),
+            (empty_txt, src),
+            (ptr_in_additional, src),
+            (all_additional, src),
+            (filled, src),
+        ]
+    )
+    assert result.error is None and result.dropped == 0
+    assert [k.knock_id for k in result.found] == [kid_of(3), kid_of(4), kid_of(5)]
+    assert {k.name for k in result.found} == {"mac-mini"}
+
+
+def test_gap_e_b_one_host_name_with_two_knock_ids_gives_two_rows():
+    """P6 GAP E-b. 같은 호스트 이름 · 다른 knock id 둘(같은 기계에서 두 번 띄운 기기, 이름이 같은
+    두 기계)은 (a) 한 검색의 따로 온 답에서도, (b) 한 패킷에 함께 와도 `found` 에 각자 있다.
+    인스턴스 라벨 `<라벨>-<short>` 의 short 가 다르기 때문이다.
+
+    short(knock id 앞 6자)가 겹치면 인스턴스 이름이 같다. 이때 (c) 따로 온 답 둘은 검색이 knock id
+    로 합치므로 둘 다 있다(실제 기기는 저마다 자기 답만 보낸다). (d) 한 패킷에 같은 인스턴스 이름의
+    TXT 가 둘이면 `knocks_from_records` 는 그 이름의 첫 TXT 만 읽어 하나만 있다: RFC 6762 에서
+    인스턴스 이름은 서비스 하나를 가리키고, 한 응답기는 자기 인스턴스의 TXT 를 하나만 낸다.
+    """
+    kid1, kid2 = kid_of(11), kid_of(12)
+    assert kid1[:6] != kid2[:6]
+    a, b = knock_responder(kid1), knock_responder(kid2)
+    assert a.instance != b.instance and a.txt_fn()["name"] == b.txt_fn()["name"] == "mac-mini"
+    result, _ = run_search(
+        [(a.response(), ("192.0.2.1", MDNS_PORT)), (b.response(), ("192.0.2.2", MDNS_PORT))]
+    )
+    assert [(k.knock_id, k.name, k.addrs) for k in result.found] == [
+        (kid1, "mac-mini", ("192.0.2.1",)),
+        (kid2, "mac-mini", ("192.0.2.2",)),
+    ]
+
+    both = answer_packet(
+        [
+            ptr_rr(a.instance),
+            txt_rr(a.instance, [f"{k}={v}".encode() for k, v in a.txt_fn().items()]),
+            ptr_rr(b.instance),
+            txt_rr(b.instance, [f"{k}={v}".encode() for k, v in b.txt_fn().items()]),
+        ]
+    )
+    result, _ = run_search([(both, ("192.0.2.3", MDNS_PORT))])
+    assert [(k.knock_id, k.instance, k.addrs) for k in result.found] == [
+        (kid1, a.instance, ("192.0.2.3",)),
+        (kid2, b.instance, ("192.0.2.3",)),
+    ]
+
+    twin = kid1[:6] + "0" * 26
+    assert twin != kid1
+    c = knock_responder(twin)
+    assert c.instance == a.instance
+    result, _ = run_search(
+        [(a.response(), ("192.0.2.1", MDNS_PORT)), (c.response(), ("192.0.2.4", MDNS_PORT))]
+    )
+    assert [(k.knock_id, k.instance, k.addrs) for k in result.found] == [
+        (kid1, a.instance, ("192.0.2.1",)),
+        (twin, a.instance, ("192.0.2.4",)),
+    ]
+
+    one_packet = answer_packet(
+        [
+            ptr_rr(a.instance),
+            txt_rr(a.instance, [f"{k}={v}".encode() for k, v in a.txt_fn().items()]),
+            ptr_rr(c.instance),
+            txt_rr(c.instance, [f"{k}={v}".encode() for k, v in c.txt_fn().items()]),
+        ]
+    )
+    assert [k.knock_id for k in knocks_from_records(decode(one_packet)[1])] == [kid1]
+    result, _ = run_search([(one_packet, ("192.0.2.3", MDNS_PORT))])
+    assert [k.knock_id for k in result.found] == [kid1]
 
 
 # ── LF28 옛 발견은 대기 기기를 보지 못한다 ──────────────────────────────────
