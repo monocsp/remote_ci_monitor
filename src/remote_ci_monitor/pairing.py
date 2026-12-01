@@ -954,7 +954,12 @@ class PairingMixin:
             raise _no_window()
         label = cp.clean_pair_label(host_name)
         name = win.name or label or f"{kind}-{secrets.token_hex(3)}"
-        if not win.replace and self.store.token_row(name) is not None:
+        try:
+            taken = not win.replace and self.store.token_row(name) is not None
+        # 이름을 보는 읽기도 토큰 행 쓰기의 한 단계다 — 실패하면 쓰기 실패와 같은 503(P5 GAP)
+        except (StoreError, sqlite3.Error) as e:  # mutcheck: knock-claim-name-read-unguarded
+            raise self._knock_store_failed(win, kind, now, e) from e
+        if taken:
             # 증명이 맞은 뒤에만 나오는 답이다. 창은 열린 채(LF6)
             raise PairRefusal(
                 409,
@@ -989,17 +994,7 @@ class PairingMixin:
                 name=name,
             ) from e
         except (StoreError, sqlite3.Error) as e:
-            win.close("pair_failed", now)
-            self.log(
-                f"pair: {kind} window for {win.knock_name or '—'} closed — the token could not "
-                f"be stored ({type(e).__name__}); connect it again from the Nearby tab"
-            )
-            raise PairRefusal(
-                503,
-                "the coordinator could not store the token and closed the window — connect "
-                "this machine again from the Nearby tab",
-                code="pair_failed",
-            ) from e
+            raise self._knock_store_failed(win, kind, now, e) from e
         win.state = "used"
         win.closed_at = now
         win.paired = {
@@ -1036,6 +1031,23 @@ class PairingMixin:
             "mac": mac,
         }
         return doc, label
+
+    def _knock_store_failed(
+        self, win: PairWindow, kind: str, now: datetime, e: Exception
+    ) -> PairRefusal:
+        """창 잠금 안에서 부른다. 토큰 행을 읽거나 쓰다 저장소가 실패했다 — 창을 `pair_failed` 로
+        닫고 한 줄 남긴 뒤 503 을 돌려준다(교환과 같은 처리)."""
+        win.close("pair_failed", now)
+        self.log(
+            f"pair: {kind} window for {win.knock_name or '—'} closed — the token could not "
+            f"be stored ({type(e).__name__}); connect it again from the Nearby tab"
+        )
+        return PairRefusal(
+            503,
+            "the coordinator could not store the token and closed the window — connect "
+            "this machine again from the Nearby tab",
+            code="pair_failed",
+        )
 
     def nearby_doc(self) -> dict[str, Any]:
         """`GET /pair/nearby`(admin) — 근처 목록 · 마지막 검색 · 조회자(§4.4 「목록 읽기」)."""
