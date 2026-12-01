@@ -230,7 +230,8 @@ class Responder:
             except Exception as e:  # noqa: BLE001 — 기록이 실패해도 답은 나간다
                 if not self._hook_failed:  # 질의 홍수에 로그가 같은 줄로 차지 않게 한 번만
                     self._hook_failed = True
-                    self.log(f"mdns: query hook failed: {type(e).__name__}: {e}")
+                    # 메시지는 바깥 값(주소 · 패킷의 글)을 담을 수 있어 종류 이름만 싣는다
+                    self.log(f"mdns: query hook failed: {type(e).__name__}")
         if not self._should_answer(questions):
             return None
         if not self.limiter.allow(self.clock()):
