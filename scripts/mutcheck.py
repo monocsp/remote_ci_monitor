@@ -17078,6 +17078,66 @@ MUTANTS = (
             "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
         ),
     ),
+    # ── M5w PR2 P6 — P5 1라운드 엣지 감사 GAP 1~3 ──
+    Mutant(
+        # claim 직전에 대상 파일을 다시 보지 않는다 — 60분 대기 중 생긴 설정을 덮으려고 토큰을
+        # 받는다(P5 1라운드 GAP 1)
+        name="knock-claims-over-a-file-that-appeared",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "            _knock_still_free(args, plan)"
+            "  # mutcheck: knock-claims-over-a-file-that-appeared\n"
+        ),
+        new="            pass  # mutcheck: knock-claims-over-a-file-that-appeared\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_while_waiting_is_kept_and_no_claim_is_sent",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_two_runs_on_one_path_the_later_one_does_not_claim",
+        ),
+    ),
+    Mutant(
+        # 「없을 때만 만들기」 링크 대신 이름 바꾸기 — 쓰기 직전 검사 뒤에 생긴 파일을 덮는다
+        # (P5 1라운드 GAP 1 의 좁은 틈)
+        name="knock-write-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old="        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        new="        os.replace(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced",
+        ),
+    ),
+    Mutant(
+        # 기다리는 고리가 알림의 건강을 보지 않는다 — 죽은 알림을 두고 「announcing」 이 남는다
+        # (P5 1라운드 GAP 2)
+        name="knock-dead-announcement-unnoticed",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.health is not None:"
+            "  # mutcheck: knock-dead-announcement-unnoticed\n"
+        ),
+        new="            if False:  # mutcheck: knock-dead-announcement-unnoticed\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_is_restarted_once_then_reported",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_that_restarts_keeps_announcing",
+        ),
+    ),
+    Mutant(
+        # SIGTERM · SIGHUP 처리기가 기다림을 끊지 않는다 — goodbye · 발급 안내 없이 계속된다
+        # (P5 1라운드 GAP 3, `pair-signal-not-cancelled` 의 `--knock` 판)
+        name="knock-signal-not-interrupt",
+        path="src/remote_ci_monitor/setup.py",
+        old="        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt\n",
+        new="        pass  # mutcheck: knock-signal-not-interrupt\n",
+        tests=(
+            "tests/test_setup_knock.py::test_p5_gap3_sigterm_while_waiting_is_like_ctrl_c",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued",
+        ),
+    ),
 )
 
 
