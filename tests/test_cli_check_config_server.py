@@ -308,6 +308,10 @@ def test_ck4_an_explicit_auto_still_discovers_with_check_config(
     assert status == "ok" and detail.startswith(f"http://127.0.0.1:{srv.port} "), out
     assert detail.endswith("(found on this network)"), out
     assert disc.called
+    # 찾은 서버의 포트가 설정의 포트와 다르면 CK3 의 경고가 그 auto 를 출처로 말한다
+    source = "--server auto" if how == "flag" else "RCM_SERVER=auto"
+    warned = [ln for ln in out.splitlines() if ln.startswith("warn  server config ")]
+    assert len(warned) == 1 and f"port {srv.port} (from {source})" in warned[0], out
 
 
 @pytest.mark.parametrize("how", ["flag", "env"])
