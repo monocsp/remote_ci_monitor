@@ -17138,6 +17138,22 @@ MUTANTS = (
             "test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued",
         ),
     ),
+    Mutant(
+        # 하드 링크가 없는 파일 시스템의 폴백이 있는지 보지 않고 바꾼다 — 그 사이 생긴 설정 파일을
+        # 덮는다(P6 MED 1)
+        name="knock-link-fallback-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if os.path.lexists(path):\n"
+            "            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))"
+            " from e\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced",
+        ),
+    ),
 )
 
 
