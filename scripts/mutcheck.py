@@ -16876,6 +16876,18 @@ MUTANTS = (
             "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
         ),
     ),
+    Mutant(
+        # 루프백 송신이 나간 것을 같은 망 송신으로 친다 — Local Network 거부가 「0대」로 보인다
+        # (결정 406, P3 1라운드 MED)
+        name="knock-search-hides-a-refused-lan-send",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    if error is None and lan_error is not None and not lan_ok:\n",
+        new="    if error is None and lan_error is not None and not sent_any:\n",
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_search_reports_a_refused_same_network_send_even_when_loopback_went_out",
+        ),
+    ),
 )
 
 
