@@ -71,6 +71,11 @@ class KnockStop(Exception):
         self.usage = usage
 
 
+class CodeNotShown(Exception):
+    """stdout 에 기기 줄 · 코드 줄을 쓰지 못했다(닫힌 stdout · 끊긴 파이프). `__cause__` 가 그
+    오류다. stderr 쪽 경고 줄의 오류는 이것이 아니다(P6 LOW 2)."""
+
+
 @dataclass(frozen=True)
 class Device:
     """이 실행의 기기. knock id 는 공개 이름표이고, 기기 비밀 · 코드 · 코드 키는 repr 에도 싣지
@@ -197,15 +202,17 @@ def show(
     from remote_ci_monitor import cli
 
     name = _name(device)
-    out.write(
+    lines = (
         f"this machine: {name} · {device.os_name} · rcm {device.version} · asks to be a "
         f"{device.role}\n"
-    )
-    out.write(
         f"code: {cpair.format_pair_code(device.code)}  — type it on the coordinator's web page "
         f"(Nearby tab), next to {name} · {device.short}\n"
     )
-    out.flush()
+    try:
+        out.write(lines)
+        out.flush()
+    except (OSError, ValueError) as e:
+        raise CodeNotShown(str(e)) from e
     if server is None and in_wsl:  # mutcheck: knock-wsl-hint-missing
         say(f"warning: {cli.WSL_MULTICAST_HINT} — pass --server <URL> if no coordinator shows up")
 

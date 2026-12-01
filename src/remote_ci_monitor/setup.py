@@ -1585,12 +1585,13 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
         kc.show(
             device, server=server, in_wsl=in_wsl, out=world.stdout, say=lambda s: _say(world, s)
         )
-    except (OSError, ValueError) as e:
+    except kc.CodeNotShown as e:
         # 코드를 보일 수 없으면 아무도 이 기기를 연결할 수 없다 — 기기 비밀을 보내기 전에 멈춘다
-        # (P5 1라운드 GAP 4: 닫힌 stdout · 끊긴 파이프)
+        # (P5 1라운드 GAP 4: 닫힌 stdout · 끊긴 파이프). stderr 경고 줄의 오류는 이 문장이 아니라
+        # 경계의 원래 길로 간다(P6 LOW 2)
         raise SetupFailed(
-            f"cannot show the code on stdout ({_one_line(e)}) — nothing was sent; nothing was "
-            "written"
+            f"cannot show the code on stdout ({_one_line(e.__cause__ or e)}) — nothing was sent; "
+            "nothing was written"
         ) from None
     warned: set[str] = set()
 

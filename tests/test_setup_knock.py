@@ -1596,3 +1596,34 @@ def test_p6_med1_without_hard_links_the_config_is_still_written(monkeypatch, ser
     doc = tomllib.loads((cfg / "worker.toml").read_text())
     assert (doc["server"], doc["token"]) == (srv.url, srv.coord.token)
     assert (cfg / "worker.toml").stat().st_mode & 0o777 == 0o600
+
+
+def test_p6_low2_a_failing_warning_line_is_not_called_a_closed_stdout(
+    tmp_path, monkeypatch, servers, cfg
+):
+    """P6 LOW 2: 코드는 stdout 에 보였고, stderr 쪽 경고 줄(WSL)을 내다가 오류가 났다. 그것을
+    「cannot show the code on stdout」 이라 부르지 않는다 — 경계의 원래 길(예상 못 한 오류,
+    종료 1)로 가고, 아무것도 신청하지 않았다."""
+    proc = tmp_path / "proc-version"
+    proc.write_text("Linux version 5.15.153.1-microsoft-standard-WSL2\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "PROC_VERSION", proc)
+    real_say = setup._say
+
+    def say(world: setup.World, line: str) -> None:
+        if cli.WSL_MULTICAST_HINT in line:
+            raise OSError(errno.EIO, "stderr broke")
+        real_say(world, line)
+
+    monkeypatch.setattr(setup, "_say", say)
+    announcer = Announcer()
+    fake = Fake(announcer=announcer)
+    srv = servers(fake)
+    fake.world.discover = lambda: found_at(srv.url)
+    assert go(fake, *worker()) == 1, fake.text
+    assert fake.code() is not None
+    err = fake.err.getvalue()
+    assert "cannot show the code on stdout" not in err, err
+    assert "rcm: setup stopped on an unexpected error (" in err, err
+    assert "stderr broke" in err, err
+    assert srv.knocks == [] and announcer.made == []
+    assert files_under(cfg) == []
