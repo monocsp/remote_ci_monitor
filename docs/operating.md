@@ -1814,11 +1814,17 @@ What the coordinator does and keeps:
   that only mDNS has seen gives way first. A machine that asks directly keeps its row while it keeps
   asking; once it has been quiet for more than 10 seconds, a new machine asking directly can take
   its place (from the same address, or from any address when the list is full). An mDNS answer
-  never pushes out a machine that asked directly, and a row with an open window always stays.
+  never pushes out a machine that asked directly. A row with an open window always stays, even
+  after 120 quiet seconds; once its window closes, the usual rules apply again. These ages are
+  counted on the server's monotonic clock, so setting the system clock neither ages rows nor drops
+  them; `first_seen` and `last_seen` still show wall-clock times.
   `devices_truncated` counts what the limits kept out or pushed out since the server started.
-- **One window per kind.** A knock window counts as the open `worker` (or `client`) window:
-  `rcm pair --worker` answers `a worker pairing window is already open until …` while one is open,
-  and `rcm pair --cancel --worker` closes it. `rcm setup --pair` codes do not reach a knock window.
+- **One window per kind, and one per machine.** A knock window counts as the open `worker` (or
+  `client`) window: `rcm pair --worker` answers `a worker pairing window is already open until …`
+  while one is open, and `rcm pair --cancel --worker` closes it. A machine that already has an open
+  window gets no second one of the other kind: `POST /pair` answers the same `409
+  pair_window_open`, `… already open for this machine until …`, so the machine and its row always
+  show the same window. `rcm setup --pair` codes do not reach a knock window.
   A machine that reports a different code closes its window as `code_mismatch` (`GET /pair` shows
   the reason); open it again with the right code.
 - **Rate limit.** The two anonymous routes, `POST /pair/knock` and `POST /pair/knock/claim`, share
