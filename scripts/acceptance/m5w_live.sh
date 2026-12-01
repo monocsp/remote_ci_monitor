@@ -12,8 +12,9 @@
 # 실기 규칙(명세 §7, 결정 423):
 #   1. 시험 서버 server.toml 은 bind = "127.0.0.1" · advertise = false · public_url =
 #      "http://127.0.0.1:<시험 포트>" · port(8790~8899 의 빈 포트) · data_dir(시험 폴더 안, /tmp 밖)이다.
-#      서버를 띄우기 전에 이 다섯 값과 알림 훅 0 을 읽고 하나라도 다르면 멈춘다(check_server_toml,
-#      scripts/acceptance/m5tc_live.sh 와 같은 꼴).
+#      서버를 띄우기 전에 이 다섯 값(형까지)과 알림 훅 0 · include 0 을 읽고 하나라도 다르면 멈춘다
+#      (check_server_toml, scripts/acceptance/m5tc_live.sh 와 같은 꼴). 검사 함수는
+#      tests/test_acceptance_m5w_live.py 가 source 해서 잠근다.
 #   2. 모든 rcm 명령은 역할마다 시험 폴더 안의 HOME · XDG 와 시험 경로의 --config 로 돈다. 셸의 RCM_* 는
 #      지운다. 진짜 HOME 을 쓰는 것은 Chrome(CDP)뿐이다.
 #   3. 기기는 언제나 --server http://127.0.0.1:<시험 포트> 로 직접 신청한다. LAN 모드(--server 없음)
@@ -25,11 +26,18 @@
 #
 # 지키는 것(.claude/skills/_shared/test-server.md):
 #   - 이 체크아웃의 .venv/bin/rcm 만 쓴다. 운영(8787 · ~/.config/rcm · ~/.local/share/rcm · launchd
-#     com.remote-ci-monitor.*)은 읽지도 쓰지도 않는다. launchctl 을 부르지 않는다.
+#     com.remote-ci-monitor.*)은 읽지도 쓰지도 않는다. 하네스 자신은 launchctl 을 부르지 않는다.
+#     `rcm setup --role worker` 는 같은 라벨의 서비스가 이미 있는지 `launchctl print gui/<uid>/<라벨>`
+#     로 한 번 묻는다(읽기 전용, setup.py 의 service_loaded). 그 라벨은 이 실행의 시험 라벨
+#     (com.example.rcm-m5w-live-<무작위>)이고 bootstrap · load 는 하지 않는다. 서비스 파일은 시험 HOME
+#     안에만 쓴다. 같은 setup 은 운영에 쓰지 않으려고 진짜 계정 홈의 서비스 파일 자리
+#     (~/Library/LaunchAgents 등, setup.py 의 scan_services · 결정 352)를 읽기만 한다.
 #   - 시험 폴더는 새로 만든다: ~/.local/share/rcm-devtest-m5w-<이름>. 있는 폴더는 받지 않고, 이 하네스는
 #     어떤 폴더도 지우지 않는다. 끝나면 폴더 경로를 찍는다 — 증거를 본 뒤 그 경로 하나로 지운다.
 #   - 신호는 이 하네스가 띄운 자식에게만 보낸다: 띄울 때 적은 pid 와 시작 시각(LC_ALL=C TZ=UTC
-#     ps -o lstart=)이 지금도 같을 때만. 이름으로 찾지 않는다. 실패해도 EXIT 트랩이 모두 멈춘다.
+#     ps -o lstart=)이 지금도 같을 때만. 이름으로 찾지 않는다. 예외는 웹 도우미가 띄운 Chrome 하나다:
+#     명령줄에 이 실행의 프로필 폴더(--user-data-dir=<시험 폴더>/run/web/chrome)가 든 프로세스만
+#     찾아 멈추고, CLEANUP 이 남은 수를 센다. 실패해도 EXIT 트랩이 모두 멈춘다.
 #   - 비밀(코드 · 토큰 · pair_secret · 기기 비밀)은 찍지 않는다. 기기 화면(코드)은 run/ 의 0600 파일에만
 #     있고, 토큰은 0600 파일로만 간다(umask 077). out/ 에는 판정 · 수 · 고정 문장만 쓰고, 마지막에
 #     out/ 에 비밀이 없는지 본다(OUT-CLEAN).
@@ -157,13 +165,18 @@ import sys, tomllib
 with open(sys.argv[1], "rb") as fh:
     d = tomllib.load(fh)
 s = d.get("server", {})
-def show(v):
+# 형까지 본다: advertise = "false"(문자열)나 port = "8851" 은 시험 값이 아니다
+WANT = {"port": int, "advertise": bool}
+def show(k, v):
     if v is None:
         return "<missing>"
+    if type(v) is not WANT.get(k, str):
+        return f"<{type(v).__name__}>"
     return str(v).lower() if isinstance(v, bool) else str(v)
 for k in ("port", "advertise", "data_dir", "bind", "public_url"):
-    print(f"{k}={show(s.get(k))}")
+    print(f"{k}={show(k, s.get(k))}")
 print(f"notify={len(d.get('notify') or [])}")
+print(f"include={len(d.get('include') or [])}")
 EOF
   ) || {
     echo "cannot read $f as TOML"
@@ -203,6 +216,30 @@ EOF
     echo "server.toml has $v notify hook(s); this harness runs none"
     return 1
   }
+  # include 로 들인 파일은 이 검사가 읽지 않는다 — 알림 훅이 거기서 올 수 있다
+  v=$(printf '%s\n' "$got" | sed -n 's/^include=//p')
+  [ "$v" = 0 ] || {
+    echo "server.toml has $v include(s); this harness reads only its own file"
+    return 1
+  }
+  return 0
+}
+
+# 시험 폴더: ~/.local/share/rcm-devtest-m5w-<이름>, 아직 없고 /tmp 밖이다(test-server.md)
+check_new_base() { # check_new_base <base> <real home> — 틀리면 까닭 한 줄과 1
+  local b=${1:-} h=${2:-}
+  is_test_base "$b" "$h" || {
+    echo "base $b is not ~/.local/share/$TEST_PREFIX<name>"
+    return 1
+  }
+  [ ! -e "$b" ] || {
+    echo "$b exists — pick a new name with M5W_NAME (this harness never reuses or removes a folder)"
+    return 1
+  }
+  if is_inside "$b" /tmp || is_inside "$b" /private/tmp; then
+    echo "base $b is under /tmp"
+    return 1
+  fi
   return 0
 }
 
@@ -704,15 +741,30 @@ stop_proc() { # stop_proc <pid> [TERM|INT] — 기록한 그 프로세스에만,
   wait "$pid" 2>/dev/null || STOP_RC=$?
 }
 
-stop_chrome() { # 웹 도우미가 남긴 Chrome — 명령줄에 이 실행의 프로필 폴더가 있을 때만
-  local pid cmd
-  pid=$(tr -d ' \n' <"$RUN/web/chrome.pid" 2>/dev/null || true)
-  case "$pid" in "" | *[!0-9]*) return 0 ;; esac
-  proc_gone "$pid" && return 0
-  cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
-  case "$cmd" in *"--user-data-dir=$RUN/web/chrome"*) ;; *) return 0 ;; esac
-  printf '%s\t%s\t%s\n' chrome "$pid" "$(proc_start "$pid")" >>"$RUN/procs.tsv"
-  stop_proc "$pid"
+# 명령줄에 `--user-data-dir=<profile>` 이 낱말 하나로 든 pid. tests/test_web_browser.py 의 Chrome 은
+# `--user-data-dir={profile}` 로 띄우고, 도우미의 profile 은 "$RUN/web/chrome" 이다. 그 폴더 이름에는
+# 실행마다 새 이름이 들어 있어 다른 실행 · 사용자의 Chrome 과 섞이지 않는다. Chrome 이 띄운 도우미
+# 프로세스(렌더러 등)도 같은 낱말을 물려받는다.
+chrome_pids() { # chrome_pids <profile>
+  [ -n "${1:-}" ] || return 0
+  ps -A -o pid=,command= 2>/dev/null | WANT="--user-data-dir=$1" awk '
+    { for (i = 2; i <= NF; i++) if ($i == ENVIRON["WANT"]) { print $1; next } }' || true
+}
+
+stop_chrome() { # 웹 도우미가 남긴 Chrome — 도우미가 적은 pid 와 이 실행의 프로필 폴더를 쓰는 프로세스
+  local pid
+  # chrome.pid 는 CDP 가 붙은 뒤에야 생긴다. 그 전에 도우미가 죽었으면 프로필 폴더로만 찾는다
+  for pid in $(tr -d ' ' <"$RUN/web/chrome.pid" 2>/dev/null || true) $(chrome_pids "$RUN/web/chrome"); do
+    case "$pid" in "" | *[!0-9]*) continue ;; esac
+    proc_gone "$pid" && continue
+    case " $(ps -o command= -p "$pid" 2>/dev/null || true) " in
+      *" --user-data-dir=$RUN/web/chrome "*) ;;
+      *) continue ;;
+    esac
+    [ -n "$(recorded_start "$pid")" ] ||
+      printf '%s\t%s\t%s\n' chrome "$pid" "$(proc_start "$pid")" >>"$RUN/procs.tsv"
+    stop_proc "$pid"
+  done
 }
 
 stop_all() {
@@ -1003,9 +1055,7 @@ main() {
   RID=$("$PY" -I -c 'import secrets; print(secrets.token_hex(4))')
   name=${M5W_NAME:-live-$RID}
   B="$real_home/.local/share/$TEST_PREFIX$name"
-  is_test_base "$B" "$real_home" || die "base $B is not ~/.local/share/$TEST_PREFIX<name>"
-  if is_inside "$B" /tmp || is_inside "$B" /private/tmp; then die "base $B is under /tmp"; fi
-  [ ! -e "$B" ] || die "$B exists — pick a new name with M5W_NAME (this harness never reuses or removes a folder)"
+  why=$(check_new_base "$B" "$real_home") || die "$why"
   LABEL="$LABEL_PREFIX$RID"
   is_test_label "$LABEL" || die "label $LABEL is not a test label"
   umask 077
@@ -1076,7 +1126,16 @@ main() {
 
   stop_all
   rc=$(leftovers)
-  if [ "$rc" = 0 ]; then verdict CLEANUP PASS "every process this harness started is gone"; else verdict CLEANUP FAIL "$rc process(es) still running"; fi
+  # Chrome 은 도우미의 자식이라 procs.tsv 에 없을 수 있다 — 이 실행의 프로필 폴더로 따로 센다
+  chrome_left=0
+  for p in $(chrome_pids "$RUN/web/chrome"); do
+    proc_gone "$p" || chrome_left=$((chrome_left + 1))
+  done
+  if [ "$rc" = 0 ] && [ "$chrome_left" = 0 ]; then
+    verdict CLEANUP PASS "every process this harness started is gone · Chrome left 0"
+  else
+    verdict CLEANUP FAIL "$rc recorded process(es) and $chrome_left Chrome process(es) still running"
+  fi
   step_scan
   fill_missing "an earlier step stopped"
   rc=$(summary_rc "$OUT/summary.txt")

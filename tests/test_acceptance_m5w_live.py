@@ -295,7 +295,7 @@ def test_is_ours_refuses_the_harness_shell_itself() -> None:
 
 def _fake_ps(tmp_path: Path, lines: list[str]) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(parents=True)
     ps = bin_dir / "ps"
     body = "".join(f"echo '{x}'\n" for x in lines)
     ps.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
