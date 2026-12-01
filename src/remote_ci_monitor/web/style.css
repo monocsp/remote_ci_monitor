@@ -1220,6 +1220,10 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .nb-check { display: flex; align-items: center; gap: 6px; }
 .dlg .nb-check input { width: auto; }
 #nearby-dialog [data-nearby-device] { margin: 0; overflow-wrap: anywhere; }
+/* 끊김 없는 긴 이름(64자)도 390px 대화상자 안에서 줄을 바꾼다. 창 줄의 이름 · 줄의 표지는 따로
+   격리한다 — 이름 속 방향 바꿈 문자가 뒤의 글을 뒤집지 않게 */
+#nearby-dialog h2, #nearby-dialog [data-nearby-status] { overflow-wrap: anywhere; }
+.nb-wname, .nb-short { unicode-bidi: isolate; }
 @media (max-width: 720px) {
   /* iOS 는 16px 밑의 칸에 포커스하면 화면을 확대한다 */
   #nearby-dialog input[type="text"], #nearby-dialog select { font-size: 16px; }
