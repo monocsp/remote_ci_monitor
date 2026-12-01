@@ -36,7 +36,7 @@ from remote_ci_monitor.core.knock import (
     verify_knock_response,
 )
 from remote_ci_monitor.store import StoreError
-from test_pairing_server import PairServer
+from test_pairing_server import OrderLock, PairServer, run_named
 
 WAITING = b'{"v":1,"state":"waiting"}'
 BAD_KNOCK = b'{"error":"bad knock request","code":"bad_knock_request"}'
@@ -320,6 +320,149 @@ def test_lf10_a_replayed_claim_and_six_wrong_proofs_never_mint_a_second_token(ps
     w = window(ps, ready2["window_id"])
     assert (w["state"], w["reason"]) == ("closed", "too_many_wrong_codes")
     assert token_rows(ps) == before
+
+
+# ── claim 경쟁: 창 잠금 하나가 claim · claim · 취소 · mismatch 를 차례로 세운다 ──────
+
+
+def pause_claim_inside(ps: PairServer, monkeypatch, thread: str):
+    """`thread` 이름의 claim 이 증명을 맞춘 뒤(잠금 안, 행을 쓰기 전) `go` 까지 멈추게 한다.
+    다른 스레드는 멈추지 않는다. 기다림의 10초는 결과를 정하지 않는 안전 한도다."""
+    inside, go = threading.Event(), threading.Event()
+    real = ps.app.pair_presets_count
+
+    def paused(pool: str) -> int:
+        if threading.current_thread().name == thread:
+            inside.set()
+            go.wait(10)
+        return real(pool)
+
+    monkeypatch.setattr(ps.app, "pair_presets_count", paused)
+    return inside, go
+
+
+def race(ps: PairServer, first: tuple[str, Any], second: tuple[str, Any], *, hold: bool) -> dict:
+    """`first` 가 잠금 안에서 멈춘 사이 `second` 가 잠금 앞에 온 뒤 `first` 를 풀어 준다.
+    `hold` 면 `first` 는 잠금을 잡자마자 멈추고(OrderLock.hold), 아니면 claim 이 행을 쓰기 직전에
+    멈춘다(`pause_claim_inside` 가 미리 걸어 둔다). 잠금이 없으면 `second` 는 기다리지 않고 먼저
+    끝난다 — 그래서 `seen` 은 「잠금 앞에 옴」 또는 「끝남」 어느 쪽에도 켜진다."""
+    lock = ps.app._pair_windows.lock
+    assert isinstance(lock, OrderLock)
+    (name1, fn1), (name2, fn2) = first, second
+    results: dict = {}
+    held, go = threading.Event(), threading.Event()
+    if hold:
+        lock.hold[name1] = (held, go)
+    t1 = run_named(name1, fn1, results, threading.Event())
+    assert (held if hold else ps.inside).wait(10)
+    seen = threading.Event()
+    lock.arrive[name2] = seen
+    t2 = run_named(name2, fn2, results, seen)
+    assert seen.wait(10)
+    (go if hold else ps.go).set()
+    t1.join(10)
+    t2.join(10)
+    return results
+
+
+@pytest.fixture
+def locked(ps, monkeypatch):
+    """창 잠금을 순서를 볼 수 있는 잠금으로 바꾸고 `claim-1` 이 행을 쓰기 직전에 멈추게 한다."""
+    monkeypatch.setattr(ps.app._pair_windows, "lock", OrderLock())
+    ps.inside, ps.go = pause_claim_inside(ps, monkeypatch, "claim-1")
+    return ps
+
+
+def test_lf10_b_two_claims_with_one_secret_at_once_mint_one_token(locked):
+    """같은 기기 비밀의 claim 둘이 겹쳐도 토큰은 하나이고 둘째는 같은 404 다(P5 GAP)."""
+    ps = locked
+    dev = Device()
+    ready = ready_window(ps, dev)
+    before = token_rows(ps)
+    one = dev.claim_body(ready["window_id"], "worker")
+    two = dev.claim_body(ready["window_id"], "worker")
+    results = race(
+        ps,
+        ("claim-1", lambda: ps.app.pair_knock_claim(one, ADDR)),
+        ("claim-2", lambda: ps.app.pair_knock_claim(two, ADDR)),
+        hold=False,
+    )
+    assert results["claim-2"] == (404, "no_pairing_window"), results
+    assert isinstance(results["claim-1"], dict) and results["claim-1"]["name"] == "mac-mini"
+    assert token_rows(ps) == before + 1
+    assert window(ps, ready["window_id"])["state"] == "used"
+
+
+def test_lf10_c_a_claim_and_a_cancel_at_once_end_in_one_of_two_orders(locked):
+    """claim 과 취소가 겹치면 claim 200 → 취소 404, 또는 취소 200 → claim 404 뿐이다. 취소된
+    창으로 토큰이 나가지 않는다(P5 GAP, m5tc G3 와 같은 규칙)."""
+    ps = locked
+    dev = Device("box-c1")
+    ready = ready_window(ps, dev)
+    before = token_rows(ps)
+    body = dev.claim_body(ready["window_id"], "worker")
+    results = race(
+        ps,
+        ("claim-1", lambda: ps.app.pair_knock_claim(body, ADDR)),
+        ("cancel-1", lambda: ps.app.pair_cancel({"kind": "worker"})),
+        hold=False,
+    )
+    assert results["cancel-1"] == (404, "no_open_window"), results
+    assert isinstance(results["claim-1"], dict), results
+    assert window(ps, ready["window_id"])["state"] == "used"
+    assert token_rows(ps) == before + 1
+
+    dev2 = Device("box-c2")
+    ready2 = ready_window(ps, dev2)
+    body2 = dev2.claim_body(ready2["window_id"], "worker")
+    results = race(
+        ps,
+        ("cancel-2", lambda: ps.app.pair_cancel({"kind": "worker"})),
+        ("claim-2", lambda: ps.app.pair_knock_claim(body2, ADDR)),
+        hold=True,
+    )
+    assert results["claim-2"] == (404, "no_pairing_window"), results
+    assert results["cancel-2"]["reason"] == "cancelled", results
+    w = window(ps, ready2["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "cancelled")
+    assert token_rows(ps) == before + 1
+
+
+def test_lf63_b_a_claim_and_a_mismatch_report_at_once_end_in_one_of_two_orders(locked):
+    """claim 과 mismatch 보고가 겹치면 claim 200 → mismatch 404(창은 used), 또는 mismatch 가
+    닫은 뒤 claim 404 뿐이다. 닫힌 창으로 토큰이 나가지 않는다(P5 GAP)."""
+    ps = locked
+    dev = Device("box-m1")
+    ready = ready_window(ps, dev)
+    before = token_rows(ps)
+    body = dev.claim_body(ready["window_id"], "worker")
+    report = dev.mismatch_body(ready["window_id"])
+    results = race(
+        ps,
+        ("claim-1", lambda: ps.app.pair_knock_claim(body, ADDR)),
+        ("mismatch-1", lambda: ps.app.pair_knock_claim(report, ADDR)),
+        hold=False,
+    )
+    assert results["mismatch-1"] == (404, "no_pairing_window"), results
+    assert isinstance(results["claim-1"], dict), results
+    assert window(ps, ready["window_id"])["state"] == "used"
+    assert token_rows(ps) == before + 1
+
+    dev2 = Device("box-m2")
+    ready2 = ready_window(ps, dev2)
+    body2 = dev2.claim_body(ready2["window_id"], "worker")
+    report2 = dev2.mismatch_body(ready2["window_id"])
+    results = race(
+        ps,
+        ("mismatch-2", lambda: ps.app.pair_knock_claim(report2, ADDR)),
+        ("claim-2", lambda: ps.app.pair_knock_claim(body2, ADDR)),
+        hold=True,
+    )
+    assert results["claim-2"] == (404, "no_pairing_window"), results
+    assert results["mismatch-2"] == {"v": 1, "state": "closed", "reason": "code_mismatch"}
+    w = window(ps, ready2["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "code_mismatch")
+    assert token_rows(ps) == before + 1
 
 
 def test_lf24_an_unused_knock_window_expires_on_the_server_clock(ps):
