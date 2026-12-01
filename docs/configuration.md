@@ -1608,7 +1608,13 @@ is elsewhere`, at once and then every 2 minutes. With `--server` it does not ann
 one coordinator only. Use `--server` under WSL2: its default NAT network does not pass multicast,
 so in WSL without `--server` the machine first warns `under WSL2 the default NAT network does not
 pass multicast, …`. Use `--server` also when a machine on the same network could pretend to be a
-coordinator: without it, every server that answers as `_rcm._tcp` gets the machine's requests.
+coordinator: without it, every server that answers as `_rcm._tcp` gets the machine's requests,
+and with them the machine secret. A server that pretends to be a coordinator gets no token and
+cannot make the machine save anything, since it does not know the code. With the machine secret,
+though, it can ask the real coordinator as this machine while a window for it is open. The
+answer gives it material to guess the code offline, and it can change the name, OS and version
+the Nearby tab shows for this machine. So on a network you do not trust, pass `--server`. The
+machine then asks that coordinator only, and no other server sees the secret.
 
 **What the machine checks.** When the admin connects it, the machine first checks that the
 coordinator knows its code; only then does it ask for the token, and it saves nothing until the
@@ -1632,12 +1638,17 @@ A `--pool` that differs from the chosen pool stops it with exit 2 and no token. 
 | `the server at <URL> answered but does not know this code — …; nothing was saved` | the answer did not prove the code | 1 |
 | `the coordinator already has a token named '<name>' — …` | pick another name, or replace that token, on the Nearby tab and connect again | 1 |
 | `no coordinator connected this machine within 60 minutes — run it again` | nobody connected it | 1 |
+| `no answer to the claim from <URL> — a token may have been issued: …` | the machine asked for the token and lost the answer (no answer, or a 5xx other than 503 `pair_failed`); on the coordinator check `rcm token list` (paired from) and revoke it | 1 |
 
 A coordinator that is busy with too many requests answers 429; the machine waits as long as its
-`Retry-After` says (10 seconds when it says nothing usable, at most 60) and asks again. Connection
-failures and 5xx answers are retried too, with a warning at most every 10 minutes per coordinator.
-When the window closes before the machine claims it (the admin cancelled it, or it expired), the
-machine says so and keeps waiting. However the command ends, it withdraws its announcement.
+`Retry-After` says (10 seconds when it says nothing usable, at most 60) and asks again. While it
+waits, connection failures and 5xx answers are retried too, with a warning at most every 10
+minutes per coordinator. When the window closes before the machine claims it (the admin cancelled
+it, or it expired), the machine says so and keeps waiting. It also keeps waiting when its request
+for the token gets 429 or 503 `pair_failed`, or could not be sent at all. Once that request has
+gone out, a lost answer may mean the token was issued: the machine stops with the line in the
+table above, and Ctrl-C at that moment (exit 130) gives the same advice. However the command
+ends, it withdraws its announcement.
 
 ### The worker binary the server hands out: `worker_binaries_dir`
 
