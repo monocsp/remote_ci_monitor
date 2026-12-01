@@ -267,6 +267,19 @@ def test_lf50_twenty_searches_at_once_run_one_query_batch(ps):
     assert made == [1]
 
 
+def test_a_search_takes_an_empty_body_and_refuses_a_broken_one(ps):
+    """§4.4 「검색」: 본문은 1 KiB 이하이고 비어도 된다. 웹은 본문 없이 보낼 수 있다."""
+    use_packets(ps, [])
+    for body in (None, b""):
+        status, _, payload = ps.req(
+            "POST", "/pair/nearby/search", token="admin", body=body, raw=True
+        )
+        assert status == 202, payload
+        assert ps.app.nearby_search.wait(30)
+    status, doc = ps.req("POST", "/pair/nearby/search", token="admin", body=b"{nope")
+    assert (status, doc["code"]) == (400, "bad_pair_admin_request")
+
+
 def test_lf76_a_goodbye_removes_a_row_seen_only_over_mdns(ps):
     dev = Device()
     search(ps, [(answer(dev), at("192.0.2.31"))])
