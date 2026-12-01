@@ -700,3 +700,74 @@ describe("GAP8 time limits and slower reads after failures", () => {
     assert.deepEqual(win, [2000, 2000, 4000, 8000, 16000, 30000]);
   });
 });
+
+// ── 4라운드(P6 확인 지적 1) ──
+
+describe("round 4 · a connect whose outcome the page does not know", () => {
+  test("no answer, a network error and a 5xx without a server code are unsure; an answer the server chose is not", () => {
+    const M = N();
+    assert.equal(typeof M.openUnsure, "function", "rcm.nearby.openUnsure is missing");
+    [
+      { ok: false, status: 0, body: null, timeout: 30000 },
+      { ok: false, status: 0, body: null },
+      { ok: false, status: 502, body: null },
+      { ok: false, status: 504, body: { error: "gateway timeout" } },
+      { ok: false, status: 500, body: { error: "internal" } },
+      null,
+    ].forEach((r) => assert.equal(M.openUnsure(r), true, JSON.stringify(r)));
+    [
+      { ok: true, status: 201, body: { id: "a1b2c3d4e5f60718" } },
+      { ok: false, status: 409, body: { error: "a worker pairing window is already open", code: "pair_window_open" } },
+      { ok: false, status: 409, body: { error: "gone", code: "device_gone" } },
+      { ok: false, status: 400, body: { error: "bad", code: "bad_pair_admin_request" } },
+      { ok: false, status: 400, body: null },
+      { ok: false, status: 503, body: { error: "could not save", code: "pair_failed" } },
+      { ok: false, status: 501, body: { error: "pairing is not available", code: "pairing_unavailable" } },
+    ].forEach((r) => assert.equal(M.openUnsure(r), false, JSON.stringify(r)));
+  });
+  test("the windows read finds the open window of that machine and kind, says none, or does not know", () => {
+    const M = N();
+    assert.equal(typeof M.openFound, "function", "rcm.nearby.openFound is missing");
+    const mine = Object.assign({}, WIN, { knock_id: KNOCK, opened_at: fromNow(-20) });
+    const read = (rows) => ({ ok: true, status: 200, body: { windows: rows } });
+    const got = M.openFound(read([mine]), KNOCK, "worker");
+    assert.equal(got.state, "found");
+    assert.equal(got.row.id, WIN.id);
+    // 그 사이 기기가 받아 간 창도 이 기기 · 이 kind 의 것이면 찾은 것이다
+    const used = Object.assign({}, mine, { state: "used", paired: { name: "mbp-kim" } });
+    assert.equal(M.openFound(read([used]), KNOCK, "worker").state, "found");
+    // 둘이면 나중에 연 것
+    const older = Object.assign({}, mine, { id: "0000000000000001", opened_at: fromNow(-900), state: "used" });
+    assert.equal(M.openFound(read([older, mine]), KNOCK, "worker").row.id, WIN.id);
+    const other = "f".repeat(32);
+    [
+      [],
+      [Object.assign({}, mine, { knock_id: other })],
+      [Object.assign({}, mine, { kind: "client" })],
+      [Object.assign({}, mine, { state: "closed", reason: "cancelled" })],
+      [Object.assign({}, mine, { knock_id: undefined })],
+    ].forEach((rows) => assert.equal(M.openFound(read(rows), KNOCK, "worker").state, "none", JSON.stringify(rows)));
+    [
+      { ok: false, status: 503, body: { error: "server busy" } },
+      { ok: false, status: 0, body: null, timeout: 10000 },
+      { ok: true, status: 200, body: {} },
+      { ok: true, status: 200, body: null },
+      null,
+    ].forEach((r) => assert.equal(M.openFound(r, KNOCK, "worker").state, "unknown", JSON.stringify(r)));
+  });
+  test("the three outcomes read differently in both languages, and none of them says failed for a window that opened", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      const late = M.openOutcomeText("found", "worker", "no answer within 30 s", lang);
+      const none = M.openOutcomeText("none", "worker", "no answer within 30 s", lang);
+      const unknown = M.openOutcomeText("unknown", "worker", "no answer within 30 s", lang);
+      assert.equal(new Set([late, none, unknown]).size, 3, lang);
+      [late, none, unknown].forEach((t) => assert.ok(t.includes("no answer within 30 s"), t));
+      assert.doesNotMatch(late, /Not connected|연결하지 못했습니다/, late);
+      assert.doesNotMatch(unknown, /Not connected|연결하지 못했습니다|did not open|열리지 않았습니다/, unknown);
+      assert.ok(unknown.includes("rcm pair --cancel --worker"), unknown);
+    });
+    assert.match(M.openOutcomeText("none", "worker", "x", "en"), /^Not connected: x\b.*did not open/);
+    assert.match(M.openOutcomeText("unknown", "client", "x", "en"), /^Not known whether the window opened/);
+  });
+});
