@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import sys
 import threading
@@ -208,6 +209,45 @@ def test_lf12_a_refused_search_is_a_failure_never_zero_machines(ps, monkeypatch)
     assert s["hint"] == LOCAL_NETWORK_HINT
 
 
+def test_lf12_b_a_search_that_fails_after_answers_keeps_their_rows_and_reports_failure(ps):
+    """답 몇 개를 모은 뒤 실패한 검색: 모은 답은 진짜라 행으로 남고, 상태는 실패다
+    (`ok` false · `found` null — 「찾은 기기 n대」 로 읽히지 않는다, fail-open 금지)."""
+    early, late = Device("early-one"), Device("early-two")
+
+    def refused_after_answers() -> Any:
+        # 답 둘을 받은 뒤 같은 망 송신이 거절됐다(macOS Local Network) — 검색 결과의 꼴 그대로
+        clock = FakeClock()
+        packets = [(answer(early), at("192.0.2.61")), (answer(late), at("192.0.2.62"))]
+        got = search_knocks(3.0, 128, sock_factory=lambda: FakeSock(packets, clock), clock=clock)
+        assert len(got.found) == 2
+        return dataclasses.replace(got, error="EHOSTUNREACH")
+
+    ps.app.nearby_search_fn = refused_after_answers
+    start_search(ps)
+    assert ps.app.nearby_search.wait(30)
+    doc = nearby(ps)
+    s = doc["search"]
+    assert (s["ok"], s["error"], s["found"], s["running"]) == (False, "EHOSTUNREACH", None, False)
+    assert {early.knock_id, late.knock_id} <= {d["id"] for d in doc["devices"]}
+
+    # 받다가 소켓이 실패한 검색(PR1 의 `recv_error` 길)도 같다
+    third = Device("third-one")
+    packets = [(answer(third), at("192.0.2.63"))]
+
+    def failed_while_receiving() -> Any:
+        clock = FakeClock()
+        sock = FakeSock(list(packets), clock, recv_error=OSError(65, "No route to host"))
+        return search_knocks(3.0, 128, sock_factory=lambda: sock, clock=clock)
+
+    ps.app.nearby_search_fn = failed_while_receiving
+    start_search(ps)
+    assert ps.app.nearby_search.wait(30)
+    doc = nearby(ps)
+    s = doc["search"]
+    assert (s["ok"], s["error"], s["found"]) == (False, "EHOSTUNREACH", None)
+    assert third.knock_id in {d["id"] for d in doc["devices"]}
+
+
 def test_lf14_a_flood_of_500_answers_keeps_32_rows_and_counts_468(ps):
     flood = [Device(f"box{i}") for i in range(500)]
     packets = [(answer(d), at(f"10.0.{i // 250}.{i % 250 + 1}")) for i, d in enumerate(flood)]
@@ -382,6 +422,20 @@ def test_lf59_with_advertising_off_viewers_are_not_recorded(tmp_path):
         assert doc["search"] is None
     finally:
         s.close()
+
+
+def test_lf59_b_a_responder_whose_socket_failed_is_not_recorded(ps):
+    """응답기는 있지만 소켓이 실패했으면(`responder.error`) 질의를 못 듣고 있을 수 있다 —
+    `recorded` 는 false 다. 0명으로 그리면 fail-open 이다(§4.4 「응답기가 없으면(광고 꺼짐 ·
+    소켓 실패) false」)."""
+    r = server_responder(ps)
+    ps.app.responder = r
+    r.handle(encode_query([(SERVICE, TYPE_PTR)]), at("192.0.2.50"))
+    assert nearby(ps)["viewers"]["recorded"] is True
+    r.error = "OSError: [Errno 49] Can't assign requested address"
+    assert nearby(ps)["viewers"]["recorded"] is False
+    r.error = None
+    assert nearby(ps)["viewers"]["recorded"] is True
 
 
 # ── 조회자 ──────────────────────────────────────────────────────────────────
