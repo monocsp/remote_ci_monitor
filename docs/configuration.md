@@ -7,10 +7,17 @@ keeps `worker.toml`.
 
 `rcm check --config server.toml` validates a server file (and its data dir and git) without
 starting anything. When no server address is given (`--server`, `RCM_SERVER` or `client.toml`),
-it checks the server that file describes, at its `bind` and `port` (`0.0.0.0` and `::` become the
-loopback address), and does not look for a server on the network. When an address is given and
-its port is not the file's, a `warn  server config` row names both ports and where the address came
-from; the server rows are about the address given.
+it checks the server that file describes, at its `bind` and `port` (`0.0.0.0`, `::` and `[::]`
+become the loopback address; a file without `port` is checked on 8787, the port `rcm serve` binds
+then), and does not look for a server on the network. The token (`RCM_TOKEN` or `client.toml`)
+goes to that server even from a client that is not paired: the paired-client rule for
+`server = "auto"` keeps a token from a server found on the network, and this address is your own
+file's. A paired client still checks the server's identity first and stops at a failed
+`server identity` row before any token is sent. In this case `rcm check` does not follow the
+server's version either. `--server auto` or `RCM_SERVER=auto` asks for the network search, so it
+runs as it does without `--config`. When an address is given and its port is not the file's, a
+`warn  server config` row names both ports and where the address came from; the server rows are
+about the address given.
 
 The server file is found in this order: `--config`, `$RCM_CONFIG`, `./rcm.toml`,
 `$XDG_CONFIG_HOME/rcm/server.toml`, `~/.config/rcm/server.toml`. Any key of the `[server]`,

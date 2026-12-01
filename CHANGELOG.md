@@ -13,7 +13,12 @@ of a key bumps that number and is listed here.
   install bound to `127.0.0.1` was checked against the running install on the same network. With no
   address given it now checks the file's `bind` and `port` (`0.0.0.0` and `::` become the loopback
   address) and does not look on the network; an address given with `--server`, `RCM_SERVER` or
-  `client.toml` still wins, and a `warn  server config` row says when its port is not the file's. ([#325](https://github.com/monocsp/remote_ci_monitor/pull/325))
+  `client.toml` still wins, and a `warn  server config` row says when its port is not the file's.
+  The token goes to the file's server even from a client that is not paired (the paired-client
+  rule for `server = "auto"` is about servers found on the network); a paired client checks that
+  server's identity first. `--server auto` and `RCM_SERVER=auto` still look on the network, a
+  `bind` of `[::]` is checked on `[::1]`, a file without `port` on 8787, and `rcm check` does not
+  follow the server's version when it checks the file's server. ([#325](https://github.com/monocsp/remote_ci_monitor/pull/325))
 
 ## [0.14.2] - 2026-12-01
 
