@@ -1093,3 +1093,71 @@ def test_discover_returns_empty_when_no_socket_or_no_route() -> None:
 def test_discover_stops_at_the_deadline_without_packets() -> None:
     found, sock = run_discover([])
     assert found == [] and sock.closed
+
+
+# ── LF55 서버 광고 골든(M5w PR1, docs/m5w-workplan.md §4.7) ──────────────────
+
+# base 59843a2c(v0.14.2)의 `Responder.handle`(PTR 질의) · `encode_goodbye` 가 낸 바이트
+GOLDEN_RESPONSE = bytes.fromhex(
+    "000084000000000500000000045f72636d045f746370056c6f63616c00000c0001000011940019076d61636d"
+    "696e69045f72636d045f746370056c6f63616c00076d61636d696e69045f72636d045f746370056c6f6361"
+    "6c0000218001000000780015000000002253076d61636d696e69056c6f63616c00076d61636d696e69045f"
+    "72636d045f746370056c6f63616c000010800100000078001d07763d302e322e310c6e616d653d6d61636d"
+    "696e69076c616e65733d32076d61636d696e69056c6f63616c0000018001000000780004c000020a076d61"
+    "636d696e69056c6f63616c0000018001000000780004c000020b"
+)
+GOLDEN_GOODBYE = bytes.fromhex(
+    "000084000000000300000000045f72636d045f746370056c6f63616c00000c0001000000000019076d61636d"
+    "696e69045f72636d045f746370056c6f63616c00076d61636d696e69045f72636d045f746370056c6f6361"
+    "6c0000218001000000000015000000002253076d61636d696e69056c6f63616c00076d61636d696e69045f"
+    "72636d045f746370056c6f63616c000010800100000000000100"
+)
+
+
+def golden_responder(clock: Any = None, on_query: Any = None) -> Any:
+    from remote_ci_monitor.mdns import Responder
+
+    return Responder(
+        INSTANCE,
+        HOST,
+        PORT,
+        ips_fn=lambda: list(IPS),
+        txt_fn=lambda: dict(TXT),
+        clock=clock or FakeClock(),
+        route_fn=lambda _ip: None,
+        on_query=on_query,
+    )
+
+
+@pytest.mark.parametrize("hooked", [False, True], ids=["no-hook", "viewer-hook"])
+def test_lf55_server_answers_and_goodbye_are_the_base_golden_bytes(hooked: bool) -> None:
+    """M5w PR1 은 서버 광고를 바꾸지 않는다. 서버 서비스 PTR · ANY · 인스턴스 SRV · TXT · 호스트
+    A 질의의 답과 goodbye 가 base 의 바이트 그대로이고, 조회자 훅을 달아도 같다(변이
+    `mdns-responder-answers-knock-service` 가 여기서 빨개진다)."""
+    seen: list[Any] = []
+    r = golden_responder(on_query=seen.append if hooked else None)
+    for q in [(SERVICE, TYPE_PTR), (SERVICE, TYPE_ANY), (INSTANCE, TYPE_SRV), (INSTANCE, TYPE_TXT)]:
+        assert r.handle(encode_query([q]), ADDR) == GOLDEN_RESPONSE
+    assert r.handle(encode_query([(HOST, TYPE_A)]), ADDR) == GOLDEN_RESPONSE
+    assert r.response() == GOLDEN_RESPONSE
+    assert r.goodbye() == GOLDEN_GOODBYE
+    assert response() == GOLDEN_RESPONSE
+    assert encode_goodbye(INSTANCE, HOST, PORT) == GOLDEN_GOODBYE
+    assert r.handle(encode_query([("_rcm-knock._tcp.local.", TYPE_PTR)]), ADDR) is None
+
+
+def test_lf55_server_answers_stay_at_twenty_per_second_with_the_viewer_hook() -> None:
+    """질의 상한은 초당 20 그대로다. 조회자 훅은 상한에 걸린 질의에서도 불리지만 답의 수를
+    바꾸지 않는다."""
+    clock = FakeClock()
+    seen: list[Any] = []
+    r = golden_responder(clock=clock, on_query=seen.append)
+    q = encode_query([(SERVICE, TYPE_PTR)])
+    assert MAX_ANSWERS_PER_SECOND == 20
+    answers = [r.handle(q, ADDR) for _ in range(MAX_ANSWERS_PER_SECOND)]
+    assert answers == [GOLDEN_RESPONSE] * MAX_ANSWERS_PER_SECOND
+    assert r.handle(q, ADDR) is None
+    clock.t = 0.9
+    assert r.handle(q, ADDR) is None
+    clock.t = 1.0
+    assert r.handle(q, ADDR) == GOLDEN_RESPONSE

@@ -1,0 +1,423 @@
+"""M5w PR1 — mDNS 소켓 쪽 knock(docs/m5w-workplan.md §4.2 · §4.4 · §7).
+
+`remote_ci_monitor.mdns` 의 새 부분을 가짜 소켓으로 본다. 진짜 멀티캐스트에는 아무것도 보내지
+않는다. 이 맥에는 `_rcm._tcp` 를 광고하는 운영 서버가 돈다(시험이 그 망에 `_rcm-knock._tcp` 를
+알리거나 `_rcm._tcp` 를 찾지 않는다).
+
+- 서버 `Responder` 의 `on_query` 훅: 서버 서비스의 PTR · ANY 질의에서만 불린다(LF84, 결정 394).
+- `KnockResponder`: 기기 쪽 알림. knock 서비스 질의에만 답하고 첫 announce 결과를 남긴다.
+- `search_knocks`: 서버의 검색. 수집 상한과 버린 수(LF101), 실패의 errno(결정 406).
+- 옛 `discover()` · `rcm discover --json` 은 대기 기기를 보지 못한다(LF28).
+
+순수 쪽(knock id · MAC · TXT · 레코드)은 `test_knock_wire.py` 다. 시계는 손으로 민다.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from remote_ci_monitor import cli
+from remote_ci_monitor.core.knock import knock_id_of
+from remote_ci_monitor.core.mdns import (
+    KNOCK_SERVICE,
+    MAX_ANSWERS_PER_SECOND,
+    MDNS_GROUP,
+    MDNS_PORT,
+    SERVICE,
+    TYPE_A,
+    TYPE_ANY,
+    TYPE_PTR,
+    TYPE_SRV,
+    TYPE_TXT,
+    Found,
+    Question,
+    decode,
+    encode_knock_response,
+    encode_query,
+    encode_response,
+    knock_goodbye,
+    knocks_from_records,
+)
+from remote_ci_monitor.mdns import (
+    KnockResponder,
+    KnockSearch,
+    Responder,
+    discover,
+    search_knocks,
+)
+
+INSTANCE = "macmini._rcm._tcp.local."
+HOST = "macmini.local."
+PORT = 8787
+IPS = ["192.0.2.10", "192.0.2.11"]
+TXT = {"v": "0.2.1", "name": "macmini", "lanes": "2"}
+ADDR = ("192.0.2.50", MDNS_PORT)
+LEGACY_ADDR = ("192.0.2.60", 40000)
+KID = knock_id_of("ab" * 32)
+KNOCK_INSTANCE = f"mac-mini-{KID[:6]}.{KNOCK_SERVICE}"
+JSON_KEYS = {"name", "host", "port", "ips", "address", "version", "lanes"}
+
+
+class FakeClock:
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class FakeSock:
+    """질의기 · 응답기 소켓 대역. `recvfrom` 은 준비된 (패킷, 주소)를 하나씩 주며 시계를 `step` 만큼
+    민다. 다 떨어지면 시계를 크게 밀고 TimeoutError, `recv_error` 가 있으면 그 OSError."""
+
+    def __init__(
+        self,
+        packets: list[tuple[bytes, tuple[str, int]]],
+        clock: FakeClock,
+        *,
+        step: float = 0.001,
+        send_error: OSError | None = None,
+        recv_error: OSError | None = None,
+    ) -> None:
+        self.packets = list(packets)
+        self.clock = clock
+        self.step = step
+        self.send_error = send_error
+        self.recv_error = recv_error
+        self.sent: list[tuple[bytes, tuple[str, int]]] = []
+        self.closed = False
+
+    def settimeout(self, t: float | None) -> None:
+        pass
+
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> int:
+        if self.send_error is not None:
+            raise self.send_error
+        self.sent.append((bytes(data), addr))
+        return len(data)
+
+    def recvfrom(self, bufsize: int) -> tuple[bytes, tuple[str, int]]:
+        if self.packets:
+            self.clock.t += self.step
+            return self.packets.pop(0)
+        if self.recv_error is not None:
+            raise self.recv_error
+        self.clock.t += 10.0
+        raise TimeoutError("timed out")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def server_responder(**kw: Any) -> Responder:
+    return Responder(
+        INSTANCE,
+        HOST,
+        PORT,
+        ips_fn=lambda: list(IPS),
+        txt_fn=lambda: dict(TXT),
+        clock=kw.pop("clock", FakeClock()),
+        route_fn=lambda _ip: None,
+        **kw,
+    )
+
+
+def knock_responder(kid: str = KID, **kw: Any) -> KnockResponder:
+    return KnockResponder(
+        kid,
+        host_name=kw.pop("host_name", "mac-mini"),
+        os_name="macos",
+        version="0.15.0",
+        role="worker",
+        clock=kw.pop("clock", FakeClock()),
+        **kw,
+    )
+
+
+def server_answer() -> bytes:
+    return encode_response(INSTANCE, HOST, PORT, IPS, TXT)
+
+
+def knock_answer(i: int) -> bytes:
+    kid = knock_id_of(f"{i:064x}")
+    return knock_responder(kid, host_name=f"box{i}").response()
+
+
+# ── LF84 조회자 훅 ──────────────────────────────────────────────────────────
+
+
+def test_lf84_on_query_fires_only_for_service_ptr_and_any_questions():
+    """다른 주소에서 `_rcm._tcp` PTR · `_rcm._tcp` ANY · 서버 인스턴스 SRV · 같은 인스턴스 TXT ·
+    서버 호스트 이름 A 를 하나씩(패킷 다섯) 보내면 `on_query` 는 정확히 두 번(PTR · ANY 패킷)
+    불린다. 답 바이트는 다섯 모두 그대로다(변이 `viewer-hook-counts-any-question` 이 여기서
+    빨개진다)."""
+    calls: list[tuple[int, Any]] = []
+    sent = 0
+    r = server_responder(on_query=lambda addr: calls.append((sent, addr)))
+    questions = [
+        (SERVICE, TYPE_PTR),
+        (SERVICE, TYPE_ANY),
+        (INSTANCE, TYPE_SRV),
+        (INSTANCE, TYPE_TXT),
+        (HOST, TYPE_A),
+    ]
+    for sent, q in enumerate(questions):  # noqa: B007 — 훅이 지금 몇 번째 패킷인지 읽는다
+        assert r.handle(encode_query([q]), ADDR) == server_answer()
+    assert calls == [(0, ADDR), (1, ADDR)]
+
+
+def test_on_query_runs_before_the_rate_limit_and_survives_a_raising_hook():
+    """훅은 속도 상한과 무관하게 불리고, 훅이 던져도 답은 나가며 로그는 한 줄이다."""
+    clock = FakeClock()
+    seen: list[Any] = []
+    r = server_responder(clock=clock, on_query=seen.append)
+    q = encode_query([(SERVICE, TYPE_PTR)])
+    answers = [r.handle(q, ADDR) for _ in range(MAX_ANSWERS_PER_SECOND + 3)]
+    assert sum(a is not None for a in answers) == MAX_ANSWERS_PER_SECOND
+    assert len(seen) == MAX_ANSWERS_PER_SECOND + 3
+
+    logs: list[str] = []
+
+    def boom(_addr: Any) -> None:
+        raise RuntimeError("viewer log is full")
+
+    r = server_responder(on_query=boom, log=logs.append)
+    assert r.handle(q, ADDR) == server_answer()
+    assert r.handle(q, ADDR) == server_answer()
+    assert len(logs) == 1 and "RuntimeError" in logs[0]
+
+
+@pytest.mark.parametrize(
+    "packet",
+    [
+        server_answer(),
+        encode_query([(KNOCK_SERVICE, TYPE_PTR)]),
+        encode_query([("_http._tcp.local.", TYPE_PTR)]),
+        b"garbage",
+    ],
+    ids=["a-response", "knock-service-query", "other-service", "garbage"],
+)
+def test_on_query_ignores_responses_other_services_and_garbage(packet):
+    seen: list[Any] = []
+    server_responder(on_query=seen.append).handle(packet, ADDR)
+    assert seen == []
+
+
+def test_on_query_needs_a_source_address():
+    seen: list[Any] = []
+    r = server_responder(on_query=seen.append)
+    assert r.handle(encode_query([(SERVICE, TYPE_PTR)]), None) == server_answer()
+    assert seen == []
+
+
+# ── KnockResponder ──────────────────────────────────────────────────────────
+
+
+def test_knock_responder_answers_knock_questions_only():
+    r = knock_responder()
+    assert r.instance == KNOCK_INSTANCE
+    want = encode_knock_response(KNOCK_INSTANCE, r.txt_fn())
+    for q in [(KNOCK_SERVICE, TYPE_PTR), (KNOCK_SERVICE, TYPE_ANY), (KNOCK_INSTANCE, TYPE_TXT)]:
+        assert r.handle(encode_query([q]), ADDR) == want
+    for q in [
+        (SERVICE, TYPE_PTR),
+        (SERVICE, TYPE_ANY),
+        (INSTANCE, TYPE_SRV),
+        (KNOCK_INSTANCE, TYPE_SRV),
+        ("mac-mini.local.", TYPE_A),
+    ]:
+        assert r.handle(encode_query([q]), ADDR) is None
+    legacy = r.handle(encode_query([(KNOCK_SERVICE, TYPE_PTR)]), LEGACY_ADDR)
+    assert legacy is not None and legacy[2:] == want[2:]
+    got = knocks_from_records(decode(want)[1])
+    assert [(k.knock_id, k.name, k.os, k.version, k.role) for k in got] == [
+        (KID, "mac-mini", "macos", "0.15.0", "worker")
+    ]
+    assert r.goodbye() == knock_goodbye(KNOCK_INSTANCE, r.txt_fn())
+
+
+def test_knock_responder_start_sends_the_first_announce_then_a_goodbye_on_stop():
+    """`start()` 가 첫 announce 를 바로 보내고(`first_send_error` None), `stop()` 이 goodbye 를
+    보낸다. 받는 소켓이 닫히면 스레드는 끝난다."""
+    clock = FakeClock()
+    sock = FakeSock([], clock, recv_error=OSError(9, "Bad file descriptor"))
+    logs: list[str] = []
+    r = knock_responder(clock=clock, sock_factory=lambda: sock, log=logs.append)
+    assert r.start() is True
+    assert r.first_send_error is None
+    r.stop()
+    assert [p for p, _ in sock.sent] == [r.response(), r.goodbye()]
+    assert {dest for _, dest in sock.sent} == {(MDNS_GROUP, MDNS_PORT)}
+    assert sock.closed
+
+
+def test_knock_responder_reports_a_refused_first_send_by_errno_name():
+    """§4.5 ③: 기기는 「waiting」 줄을 찍기 전에 첫 송신의 errno 를 본다."""
+    clock = FakeClock()
+    sock = FakeSock(
+        [],
+        clock,
+        send_error=OSError(65, "No route to host"),
+        recv_error=OSError(9, "Bad file descriptor"),
+    )
+    r = knock_responder(clock=clock, sock_factory=lambda: sock)
+    assert r.start() is True
+    assert r.first_send_error == "EHOSTUNREACH"
+    r.stop()
+
+    def no_socket() -> Any:
+        raise OSError(48, "Address already in use")
+
+    r = knock_responder(sock_factory=no_socket)
+    assert r.start() is False and r.error and "Address already in use" in r.error
+
+
+# ── LF101 · 검색 ────────────────────────────────────────────────────────────
+
+
+def run_search(packets: list[tuple[bytes, tuple[str, int]]], **kw: Any) -> tuple[KnockSearch, Any]:
+    clock = FakeClock()
+    sock = FakeSock(packets, clock, **kw)
+    result = search_knocks(3.0, 128, sock_factory=lambda: sock, clock=clock)
+    return result, sock
+
+
+def test_lf101_search_keeps_128_distinct_ids_and_counts_the_372_it_dropped():
+    """`search_knocks(limit=128)` 가 한 검색에서 서로 다른 knock id 답 500개를 받으면 `found`
+    128개 · `dropped` 372(변이 `knock-search-collect-uncapped` 가 여기서 빨개진다)."""
+    packets = [(knock_answer(i), (f"192.0.2.{i % 250 + 1}", MDNS_PORT)) for i in range(500)]
+    result, sock = run_search(packets)
+    assert result.error is None
+    assert len(result.found) == 128
+    assert result.dropped == 372
+    want = [knock_id_of(f"{i:064x}") for i in range(128)]
+    assert [k.knock_id for k in result.found] == want
+    assert sock.closed
+
+
+def test_search_sends_the_knock_ptr_query_to_the_group():
+    result, sock = run_search([])
+    assert result == KnockSearch(found=(), error=None, dropped=0)
+    assert sock.sent and {dest for _, dest in sock.sent} == {(MDNS_GROUP, MDNS_PORT)}
+    assert {
+        decode(data) == ([Question(KNOCK_SERVICE, TYPE_PTR, False)], []) for data, _ in sock.sent
+    } == {True}
+
+
+def test_search_merges_repeats_of_one_id_and_keeps_their_addresses():
+    """같은 id 의 답이 되풀이되면 하나로 합치고(버린 수에 안 센다) 출발 주소를 처음 본 순서로
+    넷까지 남긴다. goodbye 는 `gone` 으로 온다."""
+    packets = [(knock_answer(0), (f"192.0.2.{n}", MDNS_PORT)) for n in (1, 2, 1, 3, 4, 5)]
+    packets.append((knock_responder(host_name="mac-mini").goodbye(), ("192.0.2.9", MDNS_PORT)))
+    clock = FakeClock()
+    sock = FakeSock(packets, clock)
+    result = search_knocks(3.0, 1, sock_factory=lambda: sock, clock=clock)
+    assert result.dropped == 1  # 다른 id 의 goodbye 는 상한 1 을 넘는다
+    assert [k.addrs for k in result.found] == [("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4")]
+    result, _ = run_search(
+        [
+            (knock_responder().response(), ("192.0.2.1", MDNS_PORT)),
+            (knock_responder().goodbye(), ("192.0.2.1", MDNS_PORT)),
+        ]
+    )
+    assert [(k.knock_id, k.gone) for k in result.found] == [(KID, True)]
+
+
+def test_search_skips_garbage_queries_and_other_services_without_a_traceback():
+    packets = [
+        (b"garbage", ("192.0.2.1", MDNS_PORT)),
+        (b"", ("192.0.2.1", MDNS_PORT)),
+        (b"\x00" * 600, ("192.0.2.1", MDNS_PORT)),
+        (encode_query([(KNOCK_SERVICE, TYPE_PTR)]), ("192.0.2.1", MDNS_PORT)),
+        (server_answer(), ("192.0.2.10", MDNS_PORT)),
+        (knock_responder().response(), ("192.0.2.70", MDNS_PORT)),
+    ]
+    result, _ = run_search(packets)
+    assert result.error is None and result.dropped == 0
+    assert [(k.knock_id, k.addrs) for k in result.found] == [(KID, ("192.0.2.70",))]
+
+
+def test_search_failure_is_an_errno_never_an_empty_success():
+    """결정 406 · PLAN 「fail-open 금지」: 소켓을 못 열거나 질의를 하나도 못 보냈거나 받다가 소켓이
+    실패하면 `error` 에 errno 이름이 있다. 빈 `found` 를 「없음」으로 내지 않는다."""
+
+    def no_socket() -> Any:
+        raise OSError(1, "Operation not permitted")
+
+    assert search_knocks(3.0, 128, sock_factory=no_socket, clock=FakeClock()) == KnockSearch(
+        found=(), error="EPERM", dropped=0
+    )
+    result, sock = run_search([], send_error=OSError(65, "No route to host"))
+    assert result.error == "EHOSTUNREACH" and result.found == () and sock.closed
+    result, _ = run_search(
+        [(knock_responder().response(), ("192.0.2.70", MDNS_PORT))],
+        recv_error=OSError(54, "Connection reset by peer"),
+    )
+    assert result.error == "ECONNRESET"
+    assert [k.knock_id for k in result.found] == [KID]
+
+
+# ── LF28 옛 발견은 대기 기기를 보지 못한다 ──────────────────────────────────
+
+
+def run_cli(capsys: Any, argv: list[str]) -> tuple[int, str, str]:
+    try:
+        code = cli.main(argv)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 2
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", str(h))
+    for var in ("XDG_CONFIG_HOME", "RCM_LABEL", "RCM_SERVER", "RCM_TOKEN", "RCM_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    return h
+
+
+def test_lf28_discover_and_rcm_discover_do_not_see_a_waiting_machine(home, monkeypatch, capsys):
+    """knock 응답기가 답하는 중에 `discover()` 와 `rcm discover --json` 을 돌린다. 같은 패킷을 서버
+    검색은 대기 기기로 읽지만(양성 대조) `discover()` 결과에는 그 기기가 없다. `--json` 의 키는
+    `name host port ips address version lanes` 그대로이고, 코디네이터가 없으면 종료 1 이다."""
+    kr = knock_responder()
+    assert kr.handle(encode_query([(SERVICE, TYPE_PTR)]), ADDR) is None  # discover 의 질의
+    asked = kr.handle(encode_query([(KNOCK_SERVICE, TYPE_PTR)]), LEGACY_ADDR)
+    assert asked is not None
+    knock_packets = [(kr.response(), ("192.0.2.70", MDNS_PORT)), (asked, ("192.0.2.70", 40000))]
+
+    seen, _ = run_search(list(knock_packets))
+    assert [k.knock_id for k in seen.found] == [KID]
+
+    def fake_discover(packets: list[tuple[bytes, tuple[str, int]]]) -> Any:
+        def call(timeout: float = 1.5, **_kw: Any) -> list[Found]:
+            clock = FakeClock()
+            sock = FakeSock(list(packets), clock, step=0.1)
+            return discover(timeout=timeout, sock_factory=lambda: sock, clock=clock)
+
+        return call
+
+    assert fake_discover(knock_packets)() == []
+    both = [*knock_packets, (server_answer(), ("192.0.2.10", MDNS_PORT))]
+    assert [f.name for f in fake_discover(both)()] == ["macmini"]
+
+    monkeypatch.setattr(cli, "discover", fake_discover(both))
+    code, out, err = run_cli(capsys, ["discover", "--json"])
+    assert code == 0, err
+    docs = json.loads(out)
+    assert [d["name"] for d in docs] == ["macmini"]
+    assert all(set(d) == JSON_KEYS for d in docs)
+
+    monkeypatch.setattr(cli, "discover", fake_discover(knock_packets))
+    code, out, err = run_cli(capsys, ["discover", "--json"])
+    assert code == 1, (out, err)
+    assert KID not in out + err
