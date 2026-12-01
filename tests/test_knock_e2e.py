@@ -610,6 +610,8 @@ def test_lf61_a_direct_knock_shows_up_as_a_direct_row_at_once(made, tmp_path, mo
     assert row0 is None
     first = posts.knocks()[0]
     assert first["doc"] == {"v": 1, "state": "waiting"}
+    # 두 시각은 같은 손시계라 늘 0 이다. 이 줄은 명세의 2초를 적어 둘 뿐이고, 행을 지키는 것은
+    # 첫 신청 전에는 없던 줄이 첫 답 직후에 있다는 것과 그 via 다(아래 단언).
     assert t1 - first["t"] <= 2.0
     assert row1 is not None
     assert row1["via"] == ["direct"]
