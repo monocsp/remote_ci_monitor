@@ -289,6 +289,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      `pairing.py`), 근처 목록 · 조회자 · 검색 · 속도 상한(`nearby.py`), 근처 라우트의 admin
      (`server.py`) (`docs/m5w-workplan.md` §7 「변이」 · `tests/test_knock_server.py` ·
      `tests/test_nearby_server.py`)
+     2 · 3라운드가 열을 더했다(모두 마흔): 429 본문 · 응답기 소켓 실패 · 기존 행 주소 상한,
+     한 기기의 둘째 창 · 창에 묶인 행 지움 · 벽시계 나이 · claim 잠금 · 검색 시작 실패 ·
+     replace claim · 이름 읽기 실패
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -17285,6 +17288,105 @@ MUTANTS = (
         tests=(
             (
                 "tests/test_nearby_server.py::test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth"
+            ),
+        ),
+    ),
+    Mutant(
+        # 한 기기에 kind 가 다른 둘째 창이 열린다 — 기기는 먼저 연 창, 목록은 나중 창을 본다
+        name="knock-window-second-kind-for-one-machine",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            if bound is not None:"
+            "  # mutcheck: knock-window-second-kind-for-one-machine\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf36_b_one_machine_has_one_open_window_whatever_the_kind"
+            ),
+        ),
+    ),
+    Mutant(
+        # 열린 창에 묶인 행도 120초 낡음으로 지운다 — 창은 열린 채 목록에서 사라진다
+        name="nearby-prunes-open-window-row",
+        path="src/remote_ci_monitor/nearby.py",
+        old="            and k not in pinned  # mutcheck: nearby-prunes-open-window-row\n",
+        new="            and True\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf100_b_a_row_with_an_open_window_outlives_120_quiet_seconds"
+            ),
+        ),
+    ),
+    Mutant(
+        # 근처 목록 · 조회자의 나이를 벽시계로 잰다 — 시계가 뒤로 가면 행이 낡지 않는다
+        name="nearby-ages-on-wall-clock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        return self.mono_fn()  # mutcheck: nearby-ages-on-wall-clock\n",
+        new="        return self.now_fn().timestamp()\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps"
+            ),
+            (
+                "tests/test_nearby_server.py::test_lf70_b_folding_follows_the_monotonic_clock_when_the_wall_clock_jumps"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 이 창 잠금을 잡지 않는다 — 같은 비밀의 claim 둘 · 취소된 창이 토큰을 낸다
+        name="knock-claim-without-lock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        with windows.lock:  # mutcheck: knock-claim-without-lock\n",
+        new="        if True:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf10_b_two_claims_with_one_secret_at_once_mint_one_token"
+            ),
+            (
+                "tests/test_knock_server.py::test_lf10_c_a_claim_and_a_cancel_at_once_end_in_one_of_two_orders"
+            ),
+            (
+                "tests/test_knock_server.py::test_lf63_b_a_claim_and_a_mismatch_report_at_once_end_in_one_of_two_orders"
+            ),
+        ),
+    ),
+    Mutant(
+        # 검색 스레드를 못 띄워도 상태가 「도는 중」으로 남는다 — 다음 검색도 시작하지 않는다
+        name="nearby-search-start-failure-left-running",
+        path="src/remote_ci_monitor/nearby.py",
+        old="                self._finish(None, type(e).__name__)\n",
+        new="                pass\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf12_c_a_search_whose_thread_fails_to_start_or_raises_is_a_failure"
+            ),
+        ),
+    ),
+    Mutant(
+        # replace knock 창의 claim 이 토큰을 바꾸지 않고 새로 쓴다 — 같은 이름이라 409
+        name="knock-claim-replace-ignored",
+        path="src/remote_ci_monitor/pairing.py",
+        old="                now=now,\n                replace=win.replace,\n",
+        new="                now=now,\n                replace=False,\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf6_b_a_replace_knock_window_swaps_the_token_of_that_name"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 전 이름 읽기의 저장소 실패를 받지 않는다 — 500 이 나가고 창은 열린 채
+        name="knock-claim-name-read-unguarded",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        except (StoreError, sqlite3.Error) as e:"
+            "  # mutcheck: knock-claim-name-read-unguarded\n"
+        ),
+        new="        except ZeroDivisionError as e:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf93_b_a_store_failure_reading_the_name_is_pair_failed_too"
             ),
         ),
     ),

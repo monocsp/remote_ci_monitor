@@ -900,7 +900,7 @@ class PairingMixin:
             raise _bad_knock()
         kid = knock_id_of(body["knock_secret"])
         windows = self._pair_windows
-        with windows.lock:
+        with windows.lock:  # mutcheck: knock-claim-without-lock
             now = self.now_fn()
             windows.expire(now)
             win = windows.by_id(body["window_id"])
