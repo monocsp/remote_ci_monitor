@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -37,6 +38,7 @@ from remote_ci_monitor.core.pairing import (
     parse_pair_secret,
     same_mac,
 )
+from remote_ci_monitor.core.progress import clean_line
 
 #: 용도 라벨(§4.2 「새 라벨」 · §4.7 얼린 계약). `enc` 의 첫 필드다
 KNOCK_ID_LABEL = "rcm-knock-id-v1"
@@ -66,7 +68,32 @@ KNOCK_TXT_ITEM_MAX = 255
 KNOCK_TXT_NAME_MAX_BYTES = 179
 #: 인스턴스 라벨 `<라벨>-<short>` 는 DNS 라벨 하나라 63바이트까지
 KNOCK_INSTANCE_LABEL_MAX = 63
+#: 읽은 인스턴스 이름의 바이트 상한(RFC 1035 §2.3.4 의 이름 상한, P6 GAP N-1)
+KNOCK_INSTANCE_NAME_MAX = 255
 KNOCK_FALLBACK_LABEL = "rcm"
+
+#: 이름에서 `clean_line` 뒤에 한 번 더 지우는 글자(P6 GAP E-f2 · T15). `clean_line` 은 다른 입구도
+#: 쓰므로 그대로 두고 knock 쪽에서 거른다. 범주 Cc · Cf · Cs(soft hyphen · 태그 · interlinear
+#: annotation · 몽골 모음 구분자 등)는 범주로 지운다. 범주는 글자 · 기호 · 결합 표시인데 화면에
+#: 아무것도 그리지 않는 채움 · 변이 선택자는 아래 범위로 지운다(Unicode 의 Default_Ignorable 가운데
+#: Cf 가 아닌 것과 점자 빈칸). 남기면 「mac<U+00AD>mini」 가 다른 기기 이름과 똑같아 보이고, 채움
+#: 문자만으로 된 이름은 빈칸처럼 보인다
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
+_INVISIBLE_RANGES = (
+    (0x034F, 0x034F),  # 결합 문자소 결합자
+    (0x115F, 0x1160),  # 한글 초성 · 중성 채움
+    (0x17B4, 0x17B5),  # 크메르 내재 모음
+    (0x180B, 0x180F),  # 몽골 자유 변이 선택자 · 모음 구분자
+    (0x2800, 0x2800),  # 점자 빈칸
+    (0x3164, 0x3164),  # 한글 채움
+    (0xFE00, 0xFE0F),  # 변이 선택자
+    (0xFFA0, 0xFFA0),  # 반각 한글 채움
+    (0xE0000, 0xE0FFF),  # 태그 · 변이 선택자 보충 · 무시 기본값으로 예약된 영역
+)
+
+#: `enc` 가 MAC 칸에서 내는 예외. 짝 없는 서로게이트는 UTF-8 로 인코딩되지 않고(UnicodeEncodeError),
+#: 문자열이 아닌 칸은 TypeError 다. 바깥 값을 MAC 에 넣는 검증 함수는 이 둘을 거짓으로 읽는다
+_UNENCODABLE = (UnicodeEncodeError, TypeError)
 
 _REQUEST_KEYS = frozenset({"v", "knock_secret", "host_name", "os", "version", "role", "nonce"})
 _CLAIM_KEYS = frozenset({"v", "knock_secret", "window_id", "host_name", "worker_nonce", "proof"})
@@ -223,7 +250,8 @@ def _pool_ok(kind: str, pool: Any) -> bool:
 
 def verify_knock_ready(code_key: bytes, knock_id: str, nonce: str, body: Any) -> bool:
     """기기가 claim 하기 **전에** 보는 ready 답 검사(§4.2 「기기의 검증」). 꼴이 맞고 `proof` 가
-    자기 코드 키로 계산한 값과 같을 때만 참이다. 거짓이면 기기는 claim proof 를 보내지 않는다."""
+    자기 코드 키로 계산한 값과 같을 때만 참이다. 거짓이면 기기는 claim proof 를 보내지 않는다.
+    예외는 내지 않는다(인코딩되지 않는 값도 거짓)."""
     if not isinstance(body, dict) or any(k not in body for k in _READY_KEYS):
         return False
     if not _is_one(body["v"]) or body["state"] != "ready":
@@ -231,16 +259,25 @@ def verify_knock_ready(code_key: bytes, knock_id: str, nonce: str, body: Any) ->
     window_id, kind, pool = body["window_id"], body["kind"], body["pool"]
     if not _window_id_ok(window_id) or kind not in KNOCK_ROLES or not _pool_ok(kind, pool):
         return False
-    want = knock_ready_proof(code_key, knock_id, nonce, window_id, kind, pool)
+    try:
+        want = knock_ready_proof(code_key, knock_id, nonce, window_id, kind, pool)
+    except _UNENCODABLE:
+        return False
     return same_mac(body["proof"], want)
 
 
 def knock_claim_proof_ok(code_key: bytes, knock_id: str, kind: str, body: Any) -> bool:
-    """서버의 claim 증명 검사. `body` 는 `knock_claim_form` 이 `"claim"` 이라고 한 본문이다.
-    `knock_id` 는 본문의 기기 비밀에서 파생한 값, `kind` 는 그 창의 kind 다."""
-    want = knock_claim_proof(
-        code_key, knock_id, body["window_id"], kind, body["host_name"], body["worker_nonce"]
-    )
+    """서버의 claim 증명 검사. `body` 는 `knock_claim_form` 이 `"claim"` 이라고 한 본문이어야 하고,
+    그렇지 않으면 여기서도 거짓이다(꼴 검사를 건너뛰고 불러도 예외가 나지 않는다). `knock_id` 는
+    본문의 기기 비밀에서 파생한 값, `kind` 는 그 창의 kind 다."""
+    if knock_claim_form(body) != "claim":
+        return False
+    try:
+        want = knock_claim_proof(
+            code_key, knock_id, body["window_id"], kind, body["host_name"], body["worker_nonce"]
+        )
+    except _UNENCODABLE:
+        return False
     return same_mac(body["proof"], want)
 
 
@@ -255,7 +292,8 @@ def verify_knock_response(
     body: Any,
 ) -> bool:
     """기기가 저장하기 **전에** 보는 claim 200 검사(§4.2 「기기의 검증」). `kind` 는 ready 답의
-    kind 다. 하나라도 어긋나면 거짓이고, MAC 이 틀린 것과 같이 다룬다.
+    kind 다. 하나라도 어긋나면 거짓이고, MAC 이 틀린 것과 같이 다룬다. 어떤 응답에도 예외 없이
+    bool 을 돌려준다. UTF-8 로 인코딩되지 않는 칸(짝 없는 서로게이트)도 거짓이다.
 
     꼴 검사는 `core.pairing.verify_exchange_response` 와 같은 규칙이다. 그 함수는 교환의 MAC
     라벨에 묶여 있어 knock MAC 으로는 부를 수 없다."""
@@ -278,35 +316,65 @@ def verify_knock_response(
         return False
     if not _hex64(body["server_nonce"]) or not _hex64(body["mac"]):
         return False
-    want = knock_response_mac(
-        code_key,
-        knock_id=knock_id,
-        window_id=window_id,
-        kind=kind,
-        host_name=host_name,
-        worker_nonce=worker_nonce,
-        server_nonce=body["server_nonce"],
-        name=name,
-        pool=pool,
-        presets_count=count,
-        token=token,
-        pair_secret=secret,
-    )
+    try:
+        want = knock_response_mac(
+            code_key,
+            knock_id=knock_id,
+            window_id=window_id,
+            kind=kind,
+            host_name=host_name,
+            worker_nonce=worker_nonce,
+            server_nonce=body["server_nonce"],
+            name=name,
+            pool=pool,
+            presets_count=count,
+            token=token,
+            pair_secret=secret,
+        )
+    except _UNENCODABLE:  # token 등에 짝 없는 서로게이트: MAC 이 틀린 것과 같다
+        return False
     return hmac.compare_digest(body["mac"], want)
 
 
 # ── 이름 · 인스턴스 라벨 ────────────────────────────────────────────────────
 
 
+def _visible(ch: str) -> bool:
+    cp = ord(ch)
+    if unicodedata.category(ch) in _INVISIBLE_CATEGORIES:
+        return False
+    return not any(lo <= cp <= hi for lo, hi in _INVISIBLE_RANGES)
+
+
+def _drop_invisible(text: str) -> str:
+    """`clean_line` 이 남긴 보이지 않는 글자를 지우고 앞뒤 공백을 다시 걷는다. 채움 문자를 지운 뒤
+    공백만 남으면 빈 문자열이다."""
+    return "".join(ch for ch in text if _visible(ch)).strip()
+
+
 def clean_knock_name(text: Any) -> str:
-    """TXT · 목록에 싣는 이름 — 제어 문자 · bidi 제어 · 폭 없는 글자를 지우고 64 코드 포인트로
-    자른다(`core.doctor.clean_text`, F39). 서버는 읽은 값을 표시하기 전에 이 규칙으로 다시
-    정리한다."""
-    return clean_text(text, KNOCK_NAME_MAX)
+    """TXT · 목록에 싣는 이름 — 제어 문자 · bidi 제어 · 폭 없는 글자(`clean_line`, F39)와 보이지
+    않는 서식 문자 · 채움 · 변이 선택자(`_INVISIBLE_RANGES`, P6 GAP E-f2)를 지우고 64 코드
+    포인트로 자른다. 지운 뒤 비면 빈 이름이다. 기기는 TXT 를 만들 때, 서버는 읽은 값을 표시하기
+    전에 이 규칙으로 정리한다. None 은 빈 문자열이다."""
+    if text is None:
+        return ""
+    return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]
+
+
+def clean_knock_instance(text: Any) -> str:
+    """읽은 knock 인스턴스 이름(`Knock.instance`)을 소비자(서버 로그 · 웹 목록)에 싣는 꼴로
+    정리한다(P6 GAP N-1). 받은 DNS 이름은 UTF-8 이 아닌 바이트가 U+FFFD 로 읽힌 그대로라 제어 ·
+    bidi 글자가 들 수 있다. 이름과 같은 규칙(`clean_line` + 보이지 않는 글자)으로 지우고 DNS 이름
+    상한 `KNOCK_INSTANCE_NAME_MAX` 바이트로 자른다. 표시용이며 이 값으로 레코드를 짝짓지 않는다."""
+    if text is None:
+        return ""
+    return _fit_bytes(_drop_invisible(clean_line(str(text))), KNOCK_INSTANCE_NAME_MAX)
 
 
 def _fit_bytes(text: str, limit: int) -> str:
     """UTF-8 바이트가 `limit` 안에 들도록 뒤에서 코드 포인트 단위로 자른다."""
+    text = text[:limit]  # 코드 포인트 하나는 1 바이트 이상이다. 긴 입력을 먼저 줄인다
     while len(text.encode("utf-8")) > limit:
         text = text[:-1]
     return text
@@ -397,6 +465,7 @@ __all__ = [
     "KNOCK_CLAIM_LABEL",
     "KNOCK_ID_LABEL",
     "KNOCK_ID_LENGTH",
+    "KNOCK_INSTANCE_NAME_MAX",
     "KNOCK_NAME_MAX",
     "KNOCK_OS",
     "KNOCK_READY_LABEL",
@@ -407,6 +476,7 @@ __all__ = [
     "KNOCK_TXT_KEYS",
     "KNOCK_TXT_NAME_MAX_BYTES",
     "KNOCK_VERSION_RE",
+    "clean_knock_instance",
     "clean_knock_name",
     "knock_claim_form",
     "knock_claim_proof",
