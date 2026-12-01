@@ -1263,7 +1263,13 @@ mod tests {
         // 셋과 함께). 실패한 행위 스레드는 취소를 걸어 잡을 끝내야 한다 — 시험은 빨갛게 끝난다
         let dir = scratch("actorfail");
         let obs = Arc::new(Obs::default());
-        let failed = actor(&obs, || panic!("no pid before the deadline (simulated)"));
+        // 잡이 뜬 뒤에 실패한다 — 잡 4527 의 고아처럼 잡과 그 그룹이 이미 있다. 뜨기 전에 실패하면
+        // 러너는 띄우기 직전 확인에서 곧바로 돌아오고, 그것은 이 시험이 보려는 길이 아니다
+        let o = obs.clone();
+        let failed = actor(&obs, move || {
+            o.wait_pid();
+            panic!("no pid before the deadline (simulated)")
+        });
         let mut s = spec(&dir, &[]);
         s.argv = sh("trap 'exit 0' TERM; while :; do sleep 0.1; done");
         s.grace_seconds = 1;
@@ -1281,7 +1287,8 @@ mod tests {
         runner.join().unwrap();
         assert!(failed.join().is_err(), "the actor was meant to fail");
         let r = ended.expect("run_job never returned after its actor failed: the test binary would hang").unwrap();
-        assert!(r.cancelled && r.group_gone == Some(true), "{r:?}");
+        // `group_gone` 은 보지 않는다 — 표식 없는 잡의 펌프 길은 그 값을 정하지 않는다(None)
+        assert!(r.cancelled, "{r:?}");
     }
 
     /// `rcmw` 바이너리(감독자). 시험 바이너리는 `rcmw supervise` 가 아니므로 같은 작업 공간을 따로
