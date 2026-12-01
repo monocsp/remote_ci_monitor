@@ -1102,12 +1102,11 @@ rcm setup --role worker --knock --server http://macmini.local:8787  # elsewhere,
 The machine prints a one-time code and a six-character tag, then waits. On the coordinator's web
 page, with an admin token, open the **Nearby** tab and find the row with that name and tag
 (press **Search** if it is not listed yet). Press **Connect**, choose the role, pool and name, and
-type the code. The code never
-crosses the network between the machine and the coordinator: the machine sends only proofs made
-from it, and it saves `worker.toml` only when the coordinator's answer proves the code again. The
-machine then prints the same `paired with …` line as above. Without `--server` the machine
-announces itself on the local network and asks the coordinators it finds there, so on a network
-you do not trust pass `--server`. Details are in
+type the code. The code never crosses the network between the machine and the coordinator: the
+machine sends only proofs made from it, and it saves `worker.toml` only when the coordinator's
+answer proves the code again. The machine then prints the same `paired with …` line as above.
+Without `--server` the machine announces itself on the local network and asks the coordinators it
+finds there, so on a network you do not trust pass `--server`. Details are in
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 and [The Nearby tab](#the-nearby-tab).
 
