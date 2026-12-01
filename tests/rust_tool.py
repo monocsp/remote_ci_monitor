@@ -22,11 +22,14 @@ cargo 는 `PATH` 에서만 찾는다. 운영 프리셋 `rcm-ci` 는 cargo 가 �
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -124,23 +127,26 @@ def _processes() -> list[tuple[int, int, int, str, str]]:
     return rows
 
 
-def _tree_of(root: int) -> dict[int, str]:
-    """`root` 의 자손(pid → 명령). 부모를 잃고 1 에 붙은 것은 못 본다."""
+def _tree_of(root: int) -> dict[int, int]:
+    """`root` 와 같은 그룹의 프로세스(부모를 잃고 1 에 붙은 것도)와 그 모두의 자손(새 세션으로
+    나간 것도) — pid → pgid. `root` 자신은 뺀다."""
     rows = _processes()
-    children: dict[int, list[tuple[int, str]]] = {}
-    for pid, ppid, _pgid, _stat, command in rows:
-        children.setdefault(ppid, []).append((pid, command))
-    found: dict[int, str] = {}
-    todo = [root]
+    children: dict[int, list[int]] = {}
+    pgid_of: dict[int, int] = {}
+    for pid, ppid, pgid, _stat, _command in rows:
+        children.setdefault(ppid, []).append(pid)
+        pgid_of[pid] = pgid
+    found = {pid: pgid for pid, pgid in pgid_of.items() if pgid == root and pid != root}
+    todo = [root, *found]
     while todo:
-        for pid, command in children.get(todo.pop(), []):
-            if pid not in found:
-                found[pid] = command
+        for pid in children.get(todo.pop(), []):
+            if pid not in found and pid != root:
+                found[pid] = pgid_of[pid]
                 todo.append(pid)
     return found
 
 
-def _alive_of(pids: dict[int, str]) -> list[str]:
+def _alive_of(pids: dict[int, int]) -> list[str]:
     """`pids` 가운데 아직 살아 있는 것(좀비는 죽은 것으로 본다)."""
     return [
         f"{pid} {command}"
@@ -149,8 +155,24 @@ def _alive_of(pids: dict[int, str]) -> list[str]:
     ]
 
 
+#: 새 세션으로 띄운 자식의 pid 를 남길 폴더 — `scripts/mutcheck.py` 가 변이마다 정하고 pytest 가
+#: 시간을 넘기면 그 그룹도 죽인다(`tests/test_e2e_worker.py` 의 `SessionProc` 와 같은 약속)
+SESSION_PIDS_ENV = "RCM_TEST_SESSION_PIDS"
+#: 죽인 자손이 사라지기를 기다리는 상한(초). SIGKILL 은 곧바로 듣고 고아는 1 이 거둔다
+REAP_SECONDS = 15.0
+
+
 class Tree:
-    """시험이 띄운 자식 하나와 그 자손. `finish(timeout)` 이 기다리고 정리한다."""
+    """시험이 띄운 자식 하나와 그 자손. `finish(timeout)` 이 기다리고 정리한다.
+
+    자식은 새 세션 · 새 그룹의 우두머리다. 그래서 자식 pytest 의 xdist 워커, cargo, cargo 시험
+    바이너리는 부모를 잃어도 그 그룹에 남는다. 시한에 걸리면 그 그룹과, 그 그룹에서 새 세션으로
+    나간 자손(러너의 잡 · 감독자)의 그룹까지 SIGKILL 하고 다 사라질 때까지 기다린다. 자식이
+    정상으로 끝나도 그룹에 남은 것은 같은 식으로 거둔다. `subprocess.run(timeout=…)` 은 바로
+    아래 자식만 죽인다 — rcm-ci 잡 4527 에서 cargo 시험 바이너리와 감독자 셋이 7시간 넘게 남았다.
+
+    새 세션은 pytest 의 그룹 밖이라 mutcheck 의 시한 정리(killpg)가 닿지 않는다. 그래서
+    `SESSION_PIDS_ENV` 폴더에 pid 를 적고 거둔 뒤에 지운다(`SessionProc` 와 같다)."""
 
     def __init__(self, argv: list[str], *, cwd: Path, env: Mapping[str, str] | None = None):
         self.proc = subprocess.Popen(
@@ -160,17 +182,55 @@ class Tree:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            start_new_session=True,
         )
+        self._mark: Path | None = None
+        folder = (env if env is not None else os.environ).get(SESSION_PIDS_ENV)
+        if folder:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            self._mark = Path(folder) / str(self.proc.pid)
+            self._mark.touch()
 
     def finish(self, timeout: float) -> TreeRun:
         try:
             out, err = self.proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            seen = _tree_of(self.proc.pid)
-            self.proc.kill()
+        except BaseException as e:
+            # 파이프를 물려받은 자손이 살아 있으면 communicate 가 끝나지 않는다 — 먼저 죽인다
+            seen = self._kill()
             out, err = self.proc.communicate()
-            return TreeRun(None, out, err, _alive_of(seen))
-        return TreeRun(self.proc.returncode, out, err)
+            survivors = self._reap(seen)
+            if not isinstance(e, subprocess.TimeoutExpired):
+                raise
+            return TreeRun(None, out, err, survivors)
+        return TreeRun(self.proc.returncode, out, err, self._reap(self._kill()))
+
+    def _kill(self) -> dict[int, int]:
+        """자식의 그룹과 자손을 SIGKILL 하고 본 것(pid → pgid)을 돌려준다. 이 pytest 의 그룹은
+        건드리지 않는다."""
+        seen = _tree_of(self.proc.pid)
+        mine = os.getpgrp()
+        for pgid in {self.proc.pid, *seen.values()}:
+            if pgid > 1 and pgid != mine:
+                with contextlib.suppress(OSError):
+                    os.killpg(pgid, signal.SIGKILL)
+        for pid in seen:
+            if pid != os.getpid():
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        return seen
+
+    def _reap(self, seen: dict[int, int]) -> list[str]:
+        """본 자손이 사라질 때까지(`REAP_SECONDS` 상한) 기다리고 그래도 남은 것을 돌려준다."""
+        self.proc.wait()
+        if self._mark is not None:
+            self._mark.unlink(missing_ok=True)
+            self._mark = None
+        began = time.monotonic()
+        while True:
+            left = _alive_of(seen)
+            if not left or time.monotonic() - began > REAP_SECONDS:
+                return left
+            time.sleep(0.05)
 
 
 def run_tree(
