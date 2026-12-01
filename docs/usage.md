@@ -171,6 +171,11 @@ current folder, so the block makes a small empty one and runs the job from there
 `unset RCM_TOKEN` last only in the shell that runs them, so type the block's lines one after
 another in the same terminal; only `rcm serve` gets a terminal of its own.
 
+`rcm check --config ~/rcm-test/server.toml` checks the test server even without `RCM_SERVER`: with
+no address given it uses the `bind` and `port` of that file and does not look on the network, where
+it could find the running install. If `RCM_SERVER` points at another port, a `warn  server config`
+row names both ports.
+
 In a test install, `rcm version`, `rcm doctor` and `rcm setup` can still show the running
 install's default config, service or cache: they look in the default places too. `rcm doctor
 --config ~/rcm-test/server.toml` measures the service file setup put in `~/rcm-test/service/`, or

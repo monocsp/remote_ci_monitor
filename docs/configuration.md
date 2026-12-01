@@ -6,7 +6,11 @@ comment on each. Sessions keep a much smaller `~/.config/rcm/client.toml`, and a
 keeps `worker.toml`.
 
 `rcm check --config server.toml` validates a server file (and its data dir and git) without
-starting anything.
+starting anything. When no server address is given (`--server`, `RCM_SERVER` or `client.toml`),
+it checks the server that file describes, at its `bind` and `port` (`0.0.0.0` and `::` become the
+loopback address), and does not look for a server on the network. When an address is given and
+its port is not the file's, a `warn  server config` row names both ports and where the address came
+from; the server rows are about the address given.
 
 The server file is found in this order: `--config`, `$RCM_CONFIG`, `./rcm.toml`,
 `$XDG_CONFIG_HOME/rcm/server.toml`, `~/.config/rcm/server.toml`. Any key of the `[server]`,
