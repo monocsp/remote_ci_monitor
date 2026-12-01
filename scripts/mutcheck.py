@@ -16776,6 +16776,53 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
     ),
+    # ── test/ci-flaky-load-tests — 부하에서 흔들린 rcm-ci 시험 셋(FL1 · FL2 · FL3) ──
+    Mutant(
+        # Chrome 변이의 pytest 가 다시 직렬 예산 20초로 잰다 — 부하 속 찬 Chrome 기동이 대조군을
+        # 빨갛게 만든다(rcm-ci 잡 4541)
+        name="fl1-chrome-mutant-serial-budget",
+        path="scripts/mutcheck.py",
+        old="            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_mutcheck_parallel.py::"
+            "test_fl1_a_chrome_mutant_runs_its_tests_with_the_parallel_budget",
+        ),
+    ),
+    Mutant(
+        # start 시험이 행 상태만 기다리고 회차 끝 로그 줄은 곧바로 본다 — 감시 스레드가 줄을
+        # 상태보다 늦게 남기면 빨갛다(rcm-ci 잡 4557)
+        name="fl2-round-line-not-waited",
+        path="tests/test_server_release_versions.py",
+        old='        return ended and srv.store.get_version(vid)["state"] != "running"\n',
+        new='        return srv.store.get_version(vid)["state"] != "running"\n',
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # 자식 시험을 pytest 의 그룹에 둔다 — 자식이 끝난 뒤 부모 1 에 붙은 자손을 찾을 그룹이
+        # 없어 남는다(rcm-ci 잡 4527 의 고아)
+        name="fl3-tree-child-stays-in-the-pytest-group",
+        path="tests/rust_tool.py",
+        old="            start_new_session=True,\n",
+        new="            start_new_session=False,\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_b_a_finished_tree_sweeps_what_its_leader_left_in_its_group",
+        ),
+    ),
+    Mutant(
+        # 행위 스레드가 패닉해도 취소를 걸지 않는다 — SIGTERM 에만 끝나는 잡을 끝낼 쪽이 없어
+        # run_job 이 돌아오지 않고 시험 바이너리가 멈춘다(rcm-ci 잡 4527 · 4566)
+        name="rs-test-actor-panic-leaves-the-job-running",
+        path="rust/rcmw/src/runner.rs",
+        old="                self.0.cancel.store(true, Ordering::SeqCst);\n",
+        new="                let _ = &self.0;\n",
+        tests=("runner::tests::fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test",),
+        runner="cargo",
+    ),
 )
 
 
