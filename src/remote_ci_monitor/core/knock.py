@@ -68,6 +68,8 @@ KNOCK_TXT_ITEM_MAX = 255
 KNOCK_TXT_NAME_MAX_BYTES = 179
 #: 인스턴스 라벨 `<라벨>-<short>` 는 DNS 라벨 하나라 63바이트까지
 KNOCK_INSTANCE_LABEL_MAX = 63
+#: 읽은 인스턴스 이름의 바이트 상한(RFC 1035 §2.3.4 의 이름 상한, P6 GAP N-1)
+KNOCK_INSTANCE_NAME_MAX = 255
 KNOCK_FALLBACK_LABEL = "rcm"
 
 #: 이름에서 `clean_line` 뒤에 한 번 더 지우는 글자(P6 GAP E-f2 · T15). `clean_line` 은 다른 입구도
@@ -360,8 +362,19 @@ def clean_knock_name(text: Any) -> str:
     return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]
 
 
+def clean_knock_instance(text: Any) -> str:
+    """읽은 knock 인스턴스 이름(`Knock.instance`)을 소비자(서버 로그 · 웹 목록)에 싣는 꼴로
+    정리한다(P6 GAP N-1). 받은 DNS 이름은 UTF-8 이 아닌 바이트가 U+FFFD 로 읽힌 그대로라 제어 ·
+    bidi 글자가 들 수 있다. 이름과 같은 규칙(`clean_line` + 보이지 않는 글자)으로 지우고 DNS 이름
+    상한 `KNOCK_INSTANCE_NAME_MAX` 바이트로 자른다. 표시용이며 이 값으로 레코드를 짝짓지 않는다."""
+    if text is None:
+        return ""
+    return _fit_bytes(_drop_invisible(clean_line(str(text))), KNOCK_INSTANCE_NAME_MAX)
+
+
 def _fit_bytes(text: str, limit: int) -> str:
     """UTF-8 바이트가 `limit` 안에 들도록 뒤에서 코드 포인트 단위로 자른다."""
+    text = text[:limit]  # 코드 포인트 하나는 1 바이트 이상이다. 긴 입력을 먼저 줄인다
     while len(text.encode("utf-8")) > limit:
         text = text[:-1]
     return text
@@ -452,6 +465,7 @@ __all__ = [
     "KNOCK_CLAIM_LABEL",
     "KNOCK_ID_LABEL",
     "KNOCK_ID_LENGTH",
+    "KNOCK_INSTANCE_NAME_MAX",
     "KNOCK_NAME_MAX",
     "KNOCK_OS",
     "KNOCK_READY_LABEL",
@@ -462,6 +476,7 @@ __all__ = [
     "KNOCK_TXT_KEYS",
     "KNOCK_TXT_NAME_MAX_BYTES",
     "KNOCK_VERSION_RE",
+    "clean_knock_instance",
     "clean_knock_name",
     "knock_claim_form",
     "knock_claim_proof",

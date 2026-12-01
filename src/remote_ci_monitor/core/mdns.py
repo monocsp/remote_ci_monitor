@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from remote_ci_monitor.core.knock import read_knock_txt
+from remote_ci_monitor.core.knock import clean_knock_instance, read_knock_txt
 
 SERVICE = "_rcm._tcp.local."
 #: 연결을 기다리는 기기의 서비스(M5w 결정 407). 서버 서비스와 이름이 달라 옛 `rcm discover` ·
@@ -82,7 +82,9 @@ class Found:
 @dataclass(frozen=True)
 class Knock:
     """mDNS 로 본 대기 기기 하나(M5w §4.2 「읽기」). 값은 `core.knock.read_knock_txt` 가 정리한
-    것이다. `gone` 은 TTL 0 답(떠남), `addrs` 는 답이 온 출발 주소(표시용, 검색이 채운다)."""
+    것이다. `instance` 는 받은 인스턴스 이름을 `core.knock.clean_knock_instance` 로 정리한 표시용
+    값이다(P6 GAP N-1). `gone` 은 TTL 0 답(떠남), `addrs` 는 답이 온 출발 주소(표시용, 검색이
+    채운다)."""
 
     knock_id: str
     name: str
@@ -432,7 +434,7 @@ def knocks_from_records(records: list[Record]) -> list[Knock]:
                 os=kv["os"],
                 version=kv["version"],
                 role=kv["role"],
-                instance=inst,
+                instance=clean_knock_instance(inst),
                 gone=gone,
             )
         )
