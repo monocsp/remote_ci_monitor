@@ -17249,6 +17249,45 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        # 429 가 본문을 버리지 않는다 — 선언된 본문을 1 MiB 까지 먹는다(결정 421)
+        name="knock-429-drains-body",
+        path="src/remote_ci_monitor/server.py",
+        old="        if self.abandoned:  # mutcheck: knock-429-drains-body\n",
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf96_b_a_refused_knock_reads_no_byte_of_a_large_declared_body"
+            ),
+        ),
+    ),
+    Mutant(
+        # 응답기 소켓이 실패해도 recorded: true — 질의를 못 듣는데 0명으로 보인다(§4.4)
+        name="viewer-socket-error-reported-as-recorded",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        recorded = responder is not None and responder.error is None\n",
+        new="        recorded = responder is not None\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf59_b_a_responder_whose_socket_failed_is_not_recorded"
+            ),
+        ),
+    ),
+    Mutant(
+        # 이미 있는 행에 붙는 주소는 주소 상한을 보지 않는다 — 한 주소를 가진 행이 다섯이 된다
+        name="nearby-addr-cap-skips-known-rows",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "        if holders >= self.rows_per_addr:"
+            "  # mutcheck: nearby-addr-cap-skips-known-rows\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth"
+            ),
+        ),
+    ),
 )
 
 
