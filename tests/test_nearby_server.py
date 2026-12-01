@@ -273,6 +273,52 @@ def test_lf12_b_a_search_that_fails_after_answers_keeps_their_rows_and_reports_f
     assert third.knock_id in {d["id"] for d in doc["devices"]}
 
 
+class _NoThread(threading.Thread):
+    """`start` 가 언제나 실패하는 스레드 — 스레드를 더 못 만드는 서버를 흉내 낸다."""
+
+    def start(self) -> None:
+        raise RuntimeError("can't start new thread")
+
+
+def test_lf12_c_a_search_whose_thread_fails_to_start_or_raises_is_a_failure(ps, monkeypatch):
+    """검색 스레드를 못 띄우거나 검색 함수가 예외를 내도 상태는 `running` false · `ok` false 로
+    끝나고 0대로 그리지 않는다. 다음 「검색」은 새로 시작한다(P5 GAP, 결정 406)."""
+    made = use_packets(ps, [])
+    with monkeypatch.context() as m:
+        # 이 블록 안에서는 HTTP 요청을 보내지 않는다 — 서버의 요청 스레드도 못 뜬다
+        m.setattr(threading, "Thread", _NoThread)
+        doc = ps.app.nearby_search_start()["search"]
+    expect = (False, False, "RuntimeError", None)
+    assert (doc["running"], doc["ok"], doc["error"], doc["found"]) == expect, doc
+    assert made == []
+    s = nearby(ps)["search"]
+    assert (s["running"], s["ok"], s["error"], s["found"]) == expect, s
+
+    start_search(ps)
+    assert ps.app.nearby_search.wait(30)
+    s = nearby(ps)["search"]
+    assert (s["running"], s["ok"], s["error"], s["found"]) == (False, True, None, 0), s
+    assert made == [1]
+
+    def broken() -> Any:
+        raise ValueError("broken search")
+
+    ps.app.nearby_search_fn = broken
+    start_search(ps)
+    assert ps.app.nearby_search.wait(30)
+    s = nearby(ps)["search"]
+    assert (s["running"], s["ok"], s["error"], s["found"]) == (False, False, "ValueError", None)
+
+    made = use_packets(ps, [])
+    doc = start_search(ps)["search"]
+    # 새 검색이다 — 지난 실패를 물려받지 않는다(start 는 잠금 안에서 이 문서를 만든다)
+    assert (doc["running"], doc["ok"], doc["error"]) == (True, None, None), doc
+    assert ps.app.nearby_search.wait(30)
+    s = nearby(ps)["search"]
+    assert (s["running"], s["ok"], s["error"], s["found"]) == (False, True, None, 0), s
+    assert made == [1]
+
+
 def test_lf14_a_flood_of_500_answers_keeps_32_rows_and_counts_468(ps):
     flood = [Device(f"box{i}") for i in range(500)]
     packets = [(answer(d), at(f"10.0.{i // 250}.{i % 250 + 1}")) for i, d in enumerate(flood)]
