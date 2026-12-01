@@ -118,6 +118,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5w PR4 — `nearby-*` 일곱: 근처 기기 탭의 nav 가 admin 을 안 봄 · 평문 경고가 늘 꺼짐 · 검색
      실패를 0대로 · 광고 꺼짐을 조회자 0명으로 · null 칸이 대시가 아님 · 광고가 꺼져도 「최대
      30초」 · 바뀜 표지와 경고를 안 그림 (`web/app.js`, `docs/m5w-workplan.md` §7, node --test)
+     + 2라운드 넷: 보낼 때 코드 칸을 안 비움(Chrome) · 사라진 창을 기다리는 중으로 · 만료가 지난
+     창을 기다리는 중으로 · 실패한 검색에 「기기 없음」 (P3 1라운드 MED)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -16851,6 +16853,59 @@ MUTANTS = (
             "   // mutcheck: nearby-changed-not-shown\n"
         ),
         new="    return null;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 2라운드 — P3 1라운드 MED(LF5 · 사라진 창 · 실패한 검색) ──
+    Mutant(
+        # 보낼 때 코드 칸을 비우지 않는다 — 409 · 503 으로 대화상자가 열린 채면 코드가 칸에 남고,
+        # 보내는 동안에도 칸에 있다(LF5). 닫힘 처리기가 성공 길을 가려 1라운드 시험은 초록이었다
+        name="nearby-code-kept-while-sending",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    codeInput.value = "";'
+            "   // 보내자마자 비운다 — 코드는 아래 요청 본문에만 있다(LF5)\n"
+        ),
+        new="    void codeInput;\n",
+        tests=(
+            "tests/test_web_browser_nearby.py::"
+            "test_lf5_the_code_field_is_empty_while_sending_and_stays_empty_after_a_refused_send",
+            "tests/test_web_browser_nearby.py::"
+            "test_lf35_lf5_connect_goes_once_and_the_code_is_nowhere_on_the_page",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # `GET /pair` 에 그 창이 없어도 지난 값(열림)을 그대로 둔다 — 서버가 다시 시작해 창이
+        # 없어졌는데 「기다리는 중」 과 취소 단추가 남고 폴링이 멈추지 않는다
+        name="nearby-window-gone-kept-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      base.state = "gone";   // mutcheck: nearby-window-gone-kept-waiting\n',
+        new="      return p;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 페이지 시계로 만료가 지나도 열림으로 그린다 — 끝난 창을 계속 기다린다
+        name="nearby-window-expired-still-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (live && exp != null && isNum(nowMs) && exp <= nowMs) {"
+            "   // mutcheck: nearby-window-expired-still-waiting\n"
+        ),
+        new="    if (false) {\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 실패한 검색 + 빈 목록에 「기기 없음」 문장과 「망을 확인」 힌트를 같이 그린다(LF13)
+        name="nearby-failed-search-says-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (searchFailed === true || (s && s.ok === false)) return null;"
+            "   // mutcheck: nearby-failed-search-says-empty\n"
+        ),
+        new="    if (false) return null;\n",
         tests=("tests/web/nearby.test.js",),
         runner="node",
     ),
