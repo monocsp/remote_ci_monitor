@@ -1,8 +1,9 @@
 # M5w 실기 확인 (같은 망 기기 찾기와 웹에서 연결)
 
 - 날짜: 2026-12-02
-- 대상: 브랜치 `test/m5w-knock-e2e-live-acceptance`. 하네스를 돌린 커밋은
-  `4556a8a3bde5f24b8fa857ae49a6700b22878fa5` 다. 고정한 기준은 `dev` 의
+- 대상: 브랜치 `test/m5w-knock-e2e-live-acceptance`. 판정표의 하네스 실행은 커밋
+  `14657f846cf1fbb0b8aaf0b4831bbde9ff19df43` 에서 돌렸다. P3 1라운드 지적을 고친 하네스가 든
+  커밋이다. 고정한 기준은 `dev` 의
   `c7253e8abff4b6baba73207b0aefd33b6bc4853d` 이고, 여기에 아직 `dev` 에 머지되지 않은 PR4 의 head
   `ae87c465d863b58ce4248566a546e40696ea04ca` 를 머지 커밋으로 합쳐 두었다. 그래서 웹 · 서버 · 기기
   코드가 모두 진짜다.
@@ -34,6 +35,18 @@ M5W_PORT=8851 M5W_NAME=<새 이름> bash scripts/acceptance/m5w_live.sh
 시작 전 검사에서 멈추면 2, UNKNOWN 이 있으면 3, 모두 PASS 면 0 이다. Ctrl-C 나 TERM 이면 띄운
 프로세스를 거둔 뒤 130 이다.
 
+하네스의 안전 검사는 pytest 가 잠근다. 다음 시험은 스크립트를 source 해서 검사 함수만 부르고, 서버나
+rcm 프로세스는 띄우지 않는다.
+
+```sh
+./.venv/bin/python -m pytest tests/test_acceptance_m5w_live.py -q
+```
+
+이 시험은 포트 8787 · 8788 · 범위 밖 포트, 이미 있는 시험 폴더, `/tmp` 아래 폴더를 거절하는지 본다.
+`advertise = true`, loopback 아닌 bind, `public_url` 없음, 알림 훅, include 가 든 `server.toml` 도
+거절해야 한다. 신호는 기록한 시작 시각이 같은 프로세스에만 가야 하고, `--list` 는 실기 네 행을 내야
+한다. `--server` 없는 `--knock` 기기 명령이 스크립트에 없다는 것도 본다.
+
 ## 설정
 
 시험은 Apple Silicon Mac 한 대(macOS 27.2.1, Darwin 27.2.0, Python 3.11.15, 워크트리의 rcm 0.14.2)에서
@@ -52,13 +65,17 @@ M5W_PORT=8851 M5W_NAME=<새 이름> bash scripts/acceptance/m5w_live.sh
 - 관리자: 웹의 「연결」 대화상자가 보내는 것과 같은 admin 라우트(`GET /pair/nearby`, `POST /pair`)를
   부른다. 화면은 CDP Chrome(`tests/test_web_browser.py`)으로 근처 기기 탭의 「검색」 과 머신 표를 본다.
   Chrome 만 진짜 HOME 으로 돈다.
-- 신호는 하네스가 기록한 pid 와 시작 시각이 지금도 같을 때만 보낸다. 실패해도 EXIT 트랩이 띄운
-  프로세스를 모두 멈춘다.
+- 신호는 하네스가 기록한 pid 와 시작 시각이 지금도 같을 때만 보낸다. 예외는 웹 도우미가 띄운
+  Chrome 이다. 명령줄에 이 실행의 프로필 폴더가 든 프로세스만 찾아 멈추고, CLEANUP 이 남은 수를
+  센다. 실패해도 EXIT 트랩이 띄운 프로세스를 모두 멈춘다.
+- launchctl: 하네스는 부르지 않는다. `rcm setup --role worker` 는 같은 라벨의 서비스가 이미 있는지
+  `launchctl print gui/<uid>/<라벨>` 로 한 번 묻는다. 읽기만 하는 조회이고, 라벨은 이 실행의 시험
+  라벨이다. 같은 setup 은 운영 자리에 쓰지 않으려고 진짜 계정 홈의 서비스 파일 자리를 읽는다.
 
 ## 판정표
 
-e2e 는 pytest 로, 실기는 하네스의 마지막 실행(시험 폴더 `rcm-devtest-m5w-live-35c45fa1`, 포트 8791)으로
-판정했다.
+e2e 는 pytest 로, 실기는 커밋 `14657f84` 에서 돌린 하네스(시험 폴더 `rcm-devtest-m5w-live-3d3cbf5f`,
+포트 8790, 종료 0)로 판정했다.
 
 | ID | 한 일 | 명령 | 관찰 | 판정 |
 |---|---|---|---|---|
@@ -72,17 +89,21 @@ e2e 는 pytest 로, 실기는 하네스의 마지막 실행(시험 폴더 `rcm-d
 | LF119 | 같은 루프백 주소의 신청 40번으로 상한을 채운 뒤 진짜 기기 | `pytest …::test_lf119_…` | 첫 신청 429 · `Retry-After: 10` · `knock_rate_limited`, 429 는 한 번, 다음 신청은 10.0초 뒤 `waiting`, 창이 열린 뒤 `worker.toml` 과 종료 0 | PASS |
 | LF21 | `rcm setup --role worker --knock --server <시험 URL>` 을 띄우고 관리자가 그 줄에 worker 창(pool default, 이름 `m5w-w1`)을 연다 | `bash scripts/acceptance/m5w_live.sh` | setup 종료 0, `paired with … as 'm5w-w1' · pool default` 줄, `worker.toml` 0600(token · pair_secret 꼴), `rcm worker --check` 종료 0, `rcm worker` 를 띄운 뒤 `/api/machines` 와 웹 머신 표의 `tr[data-machine="m5w-w1"]` 에 있다 | PASS |
 | LF22 | 같은 길로 client 창(이름 `m5w-c1`) | 같은 하네스 | setup 종료 0, `client.toml` 0600(token · pair_secret 꼴), `rcm check` 종료 0 | PASS |
-| LF108 | 알림기가 알리는 동안 근처 기기 탭에서 「검색」 을 누른다 | 같은 하네스 | 그 knock id 의 줄이 「mDNS 만(확인 안 됨)」 으로 3.06초 뒤에 보였다(상한 4초). 페이지 오류 0, goodbye 보냄. admin 라우트로 다시 물어도 `via` 는 mdns 다 | PASS |
-| LF78 | 기기가 기다리는 동안 시험 서버(기록한 pid)에 SIGTERM, 3초 뒤 같은 설정으로 다시 띄운다 | 같은 하네스 | 기기 명령은 끝나지 않았고 traceback 0. 서버가 다시 답한 뒤 0.33초에 `via direct` 행이 다시 보였다(상한 3초). 기기는 마지막 SIGTERM 에 130 으로 끝나고 아무것도 쓰지 않았다 | PASS |
+| LF108 | 알림기가 알리는 동안 근처 기기 탭에서 「검색」 을 누른다 | 같은 하네스 | 그 knock id 의 줄이 「mDNS 만(확인 안 됨)」 으로 3.05초 뒤에 보였다(상한 4초). 페이지 오류 0, goodbye 보냄. admin 라우트로 다시 물어도 `via` 는 mdns 다 | PASS |
+| LF78 | 기기가 기다리는 동안 시험 서버(기록한 pid)에 SIGTERM, 3초 뒤 같은 설정으로 다시 띄운다 | 같은 하네스 | 기기 명령은 끝나지 않았고 traceback 0. 서버가 `/api/health` 에 다시 답한 뒤 첫 조회에서 `via direct` 행이 이미 보였다(0.00초, 상한 3초). 기기의 신청이 그 사이에 먼저 닿았다. 기기는 마지막 SIGTERM 에 130 으로 끝나고 아무것도 쓰지 않았다 | PASS |
 | LF60 | 문서 잠금 | `pytest tests/test_docs_m5w.py -q` | README 두 판 · 사용법 두 판 · operating · configuration · PLAN · CHANGELOG 잠금 일곱이 통과 | PASS |
 
-하네스는 같은 실행에서 CLEANUP(띄운 프로세스 모두 사라짐)과 OUT-CLEAN(`out/` 의 스무 파일에 비밀
-열아홉 꼴 0건)도 PASS 로 찍었다.
+하네스는 같은 실행에서 CLEANUP(띄운 프로세스 모두 사라짐, 남은 Chrome 0)과 OUT-CLEAN(`out/` 의
+스무 파일에 비밀 열아홉 꼴 0건)도 PASS 로 찍었다. 1라운드의 실행(커밋 `4556a8a3`, 폴더
+`rcm-devtest-m5w-live-35c45fa1`)도 여섯 줄 모두 PASS 였다.
 
-e2e 의 빨강은 행마다 제품에 결함을 잠시 넣어 확인한 뒤 되돌렸다. 성공 로그에 토큰을 싣기(LF3), 신청
-본문에 코드를 붙이기(LF8), 신청마다 기기 주소로 연결하기(LF32), claim 뒤에도 창을 열어 두기(LF9),
-창 상태를 보지 않는 claim(LF23), 재시작에도 남는 창(LF25), 목록 갱신 빼기(LF61)가 모두 단언에서
-빨개졌다. LF119 는 변이 `knock-ignores-retry-after` 에서 429 를 다섯 번 받아 빨개진다.
+e2e 의 빨강은 임시 고장으로 확인했고, 영구 변이는 LF119 의 `knock-ignores-retry-after` 하나다. 임시
+고장은 행마다 제품에 결함을 잠시 넣고 시험이 단언에서 빨개지는 것을 본 뒤 되돌린 것이다. 성공 로그에
+토큰을 싣기(LF3), 신청 본문에 코드를 붙이기(LF8), 신청마다 기기 주소로 연결하기(LF32), claim 뒤에도
+창을 열어 두기(LF9), 창 상태를 보지 않는 claim(LF23), 재시작에도 남는 창(LF25), 목록 갱신
+빼기(LF61)가 그렇다. 이 고장들은 `scripts/mutcheck.py` 에 없으므로 rcm-ci 가 다시 돌리지 않는다.
+LF119 는 `scripts/mutcheck.py` 의 변이 `knock-ignores-retry-after` 에서 429 를 다섯 번 받아
+빨개진다. rcm-ci 는 이 변이를 판마다 돌린다.
 
 ## 발견
 
@@ -123,18 +144,39 @@ admin 토큰으로 연다. 행마다 대신 잠그는 단위 · e2e 행을 적�
 | LF109 | 다른 맥에서 `rcm setup --role worker --knock`(LAN 모드, `--server` 없음). 코디네이터 탭에서 「검색」 과 「연결」. 그다음 `rcm worker --check` | 그 맥에 `worker.toml` 이 생기고 `rcm worker --check` 종료 0. 처음 몇 초 안에 기기가 `found 1 coordinator(s) on this network` 를 찍는다 | LF15 · LF16 · LF21 · LF62 · LF105 |
 | LF110 | 광고가 켜진 코디네이터에 다른 컴퓨터가 `rcm discover` 를 한 번 돌린다. 코디네이터 웹의 근처 기기 탭을 다시 읽는다 | 「이 서버를 찾은 컴퓨터」 에 그 컴퓨터의 주소가 `count` 1 로 보인다 | LF20 · LF70 · LF71 · LF84 |
 
+LF109 의 `found 1 coordinator(s)` 는 같은 망에 광고를 켠 코디네이터가 하나일 때의 기대 결과다. 광고를
+켠 다른 rcm 서버가 같은 망에 있으면 수가 달라지고 그 주소도 함께 찍힌다. 그때는 수가 아니라 오너의
+코디네이터 주소가 목록에 있는지 본다.
+
 macOS 기기에서 LAN 모드가 `cannot send on this network: …` 로 바로 끝나면 그 터미널 앱의 로컬 네트워크
 권한이 꺼진 것이다. 시스템 설정에서 켜거나 `--server` 를 준다.
 
+LF57 · LF58 · LF109 의 연결은 시험이 아니라 운영 코디네이터에 진짜 토큰을 만들고 그 기기를 등록한다.
+실기를 마친 뒤 그 기기를 남기지 않으려면 다음처럼 되돌린다.
+
+1. 코디네이터에서 `rcm token list` 로 그 기기의 토큰 이름을 찾는다. 연결로 만든 토큰은 `paired from`
+   칸에 기기의 호스트와 주소가 있다. `rcm token` 은 운영 서비스가 쓰는 rcm 과 `--config` 로 부른다.
+   다른 빌드의 rcm 은 여는 DB 를 마이그레이션한다(docs/operating.md 「Resetting the server's
+   identity」 2번).
+2. `rcm token revoke <이름>` 으로 그 토큰을 폐기한다. 웹 화면에는 토큰을 폐기하는 곳이 없다. 폐기한
+   토큰도 이름은 남으므로, 같은 기기를 같은 이름으로 다시 연결하려면 `--replace` 나 새 이름이
+   필요하다(같은 문서 「Before you restore the database or revoke a token」).
+3. 시험 기기에서 `rcm worker` 나 그 서비스를 띄웠으면 먼저 멈춘다. 그다음 setup 이 쓴 파일을 지운다.
+   worker 로 연결한 기기(LF57 · LF109)는 `worker.toml` 과 서비스 파일이고, client 로 연결한
+   기기(LF58)는 `client.toml` 이다. worker 의 setup 은 끝에 그 파일들을 지우는 `to remove:` 줄을
+   찍는다(이번 실기 LF21 의 기기 출력에서 확인했다).
+
 ## 증거 폴더
 
-하네스는 실행마다 새 폴더를 만들고 지우지 않는다. 이번 작업에서 네 번 돌렸고 네 폴더가 남아 있다.
-마지막 실행이 판정표의 근거다. 앞의 세 폴더는 위 「발견」 의 하네스 실패 기록이다.
+하네스는 실행마다 새 폴더를 만들고 지우지 않는다. 이번 작업에서 다섯 번 돌렸고 다섯 폴더가 남아
+있다. 마지막 실행이 판정표의 근거다. 처음 세 폴더는 위 「발견」 의 하네스 실패 기록이고, 넷째는
+1라운드에서 모두 PASS 였던 실행이다.
 
 - `<HOME>/.local/share/rcm-devtest-m5w-live-092bb6cf`
 - `<HOME>/.local/share/rcm-devtest-m5w-live-80ab564f`
 - `<HOME>/.local/share/rcm-devtest-m5w-live-daee118d`
-- `<HOME>/.local/share/rcm-devtest-m5w-live-35c45fa1`(판정표)
+- `<HOME>/.local/share/rcm-devtest-m5w-live-35c45fa1`(1라운드, 커밋 `4556a8a3`)
+- `<HOME>/.local/share/rcm-devtest-m5w-live-3d3cbf5f`(판정표, 커밋 `14657f84`)
 
 각 폴더의 `out/summary.txt` 가 판정이고 `out/timeline.txt` 가 순서다. `run/` 과 설정 파일에는 시험
 토큰과 기기 화면의 코드가 0600 으로 남아 있다. 증거를 본 뒤 폴더 경로 하나씩 지운다.
