@@ -1233,6 +1233,64 @@ mod tests {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 
+    /// 행위 스레드가 패닉으로 끝나면 취소를 건다 — 잡을 끝낼 쪽이 사라져 `run_job` 이 영영 돌아오지
+    /// 않는 일을 막는다(FL3)
+    struct CancelOnPanic(Arc<Obs>);
+
+    impl Drop for CancelOnPanic {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// 잡을 지켜보다 끝내는 시험 스레드(취소를 걸거나 감독자를 죽인다). 그 스레드가 실패하면
+    /// 취소를 걸어 잡을 끝낸다 — 시험은 `join()` 에서 그 패닉으로 빨갛게 끝나고 멈추지 않는다
+    fn actor<T: Send + 'static>(obs: &Arc<Obs>, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+        let guard = CancelOnPanic(obs.clone());
+        std::thread::spawn(move || {
+            let _guard = guard;
+            f()
+        })
+    }
+
+    #[test]
+    fn fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test_binary() {
+        // FL3 (rcm-ci 잡 4527 · 4566): 감독자 시험 셋은 SIGTERM 에만 끝나는 잡을 띄우고 행위
+        // 스레드가 취소하거나 감독자를 죽인다. 그 스레드가 `read_pid` 의 10초 시한에 패닉하면 아무도
+        // 잡을 끝내지 않아 `run_job` 이 돌아오지 않고 시험 바이너리가 멈춘다(7시간 넘게, 감독자
+        // 셋과 함께). 실패한 행위 스레드는 취소를 걸어 잡을 끝내야 한다 — 시험은 빨갛게 끝난다
+        let dir = scratch("actorfail");
+        let obs = Arc::new(Obs::default());
+        // 잡이 뜬 뒤에 실패한다 — 잡 4527 의 고아처럼 잡과 그 그룹이 이미 있다. 뜨기 전에 실패하면
+        // 러너는 띄우기 직전 확인에서 곧바로 돌아오고, 그것은 이 시험이 보려는 길이 아니다
+        let o = obs.clone();
+        let failed = actor(&obs, move || {
+            o.wait_pid();
+            panic!("no pid before the deadline (simulated)")
+        });
+        let mut s = spec(&dir, &[]);
+        s.argv = sh("trap 'exit 0' TERM; while :; do sleep 0.1; done");
+        s.grace_seconds = 1;
+        let (tx, rx) = mpsc::channel();
+        let runner = {
+            let obs = obs.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(run(&s, &obs));
+            })
+        };
+        let ended = rx.recv_timeout(Duration::from_secs(30));
+        if ended.is_err() {
+            obs.cancel.store(true, Ordering::SeqCst); // 빨간 판도 끝나게
+        }
+        runner.join().unwrap();
+        assert!(failed.join().is_err(), "the actor was meant to fail");
+        let r = ended.expect("run_job never returned after its actor failed: the test binary would hang").unwrap();
+        // `group_gone` 은 보지 않는다 — 표식 없는 잡의 펌프 길은 그 값을 정하지 않는다(None)
+        assert!(r.cancelled, "{r:?}");
+    }
+
     /// `rcmw` 바이너리(감독자). 시험 바이너리는 `rcmw supervise` 가 아니므로 같은 작업 공간을 따로
     /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`.
     ///
@@ -2096,15 +2154,18 @@ mod tests {
         let pidfile = dir.join("child.pid");
         let obs = Arc::new(Obs::default());
         let box_ = Arc::new(Mutex::new(None));
+        // 감독자는 행위 스레드보다 먼저 짓는다 — 그 빌드(부하 · 다른 시험 프로세스의 잠금)가
+        // `read_pid` 의 10초에 들어가면 행위 스레드가 패닉한다(FL3, rcm-ci 잡 4527 · 4566)
+        let opts = opts_with_rcmw();
         let killer = {
-            let (obs, box_, pidfile) = (obs.clone(), box_.clone(), pidfile.clone());
-            std::thread::spawn(move || {
+            let (o, box_, pidfile) = (obs.clone(), box_.clone(), pidfile.clone());
+            actor(&obs, move || {
                 let child = read_pid(&pidfile);
-                kill_quietly(i64::from(obs.wait_pid()));
+                kill_quietly(i64::from(o.wait_pid()));
                 *box_.lock().unwrap() = Some((child, Instant::now()));
             })
         };
-        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), 1), &*obs, &opts_with_rcmw()).unwrap();
+        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), 1), &*obs, &opts).unwrap();
         killer.join().unwrap();
         let (child, leader_end) = box_.lock().unwrap().unwrap();
         let took = leader_end.elapsed();
@@ -2124,12 +2185,15 @@ mod tests {
         let grace = 3u64;
         let obs = Arc::new(Obs::default());
         let box_ = Arc::new(Mutex::new(None));
-        let actor = {
-            let (obs, box_, pidfile) = (obs.clone(), box_.clone(), pidfile.clone());
-            std::thread::spawn(move || {
+        // 감독자는 행위 스레드보다 먼저 짓는다 — 그 빌드(부하 · 다른 시험 프로세스의 잠금)가
+        // `read_pid` 의 10초에 들어가면 행위 스레드가 패닉한다(FL3, rcm-ci 잡 4527 · 4566)
+        let opts = opts_with_rcmw();
+        let acting = {
+            let (o, box_, pidfile) = (obs.clone(), box_.clone(), pidfile.clone());
+            actor(&obs, move || {
                 let child = read_pid(&pidfile);
-                let leader = obs.wait_pid();
-                obs.cancel.store(true, Ordering::SeqCst);
+                let leader = o.wait_pid();
+                o.cancel.store(true, Ordering::SeqCst);
                 let term = Instant::now();
                 *box_.lock().unwrap() = Some((child, term));
                 std::thread::sleep(Duration::from_secs_f64(grace as f64 * 0.8));
@@ -2139,8 +2203,8 @@ mod tests {
                 dead
             })
         };
-        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), grace), &*obs, &opts_with_rcmw()).unwrap();
-        let dead = actor.join().unwrap();
+        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), grace), &*obs, &opts).unwrap();
+        let dead = acting.join().unwrap();
         assert!(r.cancelled && r.group_gone == Some(true));
         let dead = dead.expect("the child never died");
         assert!(dead < Duration::from_secs_f64(grace as f64 + 1.5), "{dead:?}");
@@ -2151,20 +2215,23 @@ mod tests {
         let dir = scratch("sweep");
         let pidfile = dir.join("child.pid");
         let obs = Arc::new(Obs::default());
-        let actor = {
-            let (obs, pidfile) = (obs.clone(), pidfile.clone());
-            std::thread::spawn(move || {
+        // 감독자는 행위 스레드보다 먼저 짓는다 — 그 빌드(부하 · 다른 시험 프로세스의 잠금)가
+        // `read_pid` 의 10초에 들어가면 행위 스레드가 패닉한다(FL3, rcm-ci 잡 4527 · 4566)
+        let opts = opts_with_rcmw();
+        let acting = {
+            let (o, pidfile) = (obs.clone(), pidfile.clone());
+            actor(&obs, move || {
                 let child = read_pid(&pidfile);
-                obs.wait_pid();
+                o.wait_pid();
                 let term = Instant::now();
-                obs.cancel.store(true, Ordering::SeqCst);
+                o.cancel.store(true, Ordering::SeqCst);
                 let dead = wait_dead(child, 10.0).map(|_| term.elapsed());
                 kill_quietly(child);
                 dead
             })
         };
-        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), 1), &*obs, &opts_with_rcmw()).unwrap();
-        let dead = actor.join().unwrap().expect("the term-ignoring child outlived the cancel");
+        let r = run_job(&irreversible(&dir, leaves_a_term_ignoring_child(&pidfile), 1), &*obs, &opts).unwrap();
+        let dead = acting.join().unwrap().expect("the term-ignoring child outlived the cancel");
         assert!(r.cancelled && r.group_gone == Some(true));
         assert!(dead < Duration::from_secs_f64(1.0 + 0.5 + 1.5), "{dead:?}");
     }

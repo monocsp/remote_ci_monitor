@@ -1013,7 +1013,91 @@ def test_a_preset_that_does_not_know_build_name_android_refuses_the_split_names(
 
 def test_start_passes_version_id_to_the_driver_and_the_round_marks_the_row_running(vsrv):
     """(c) `--version-id` 전달 · `release_id` 링크 · (d) 회차가 끝나면 다시 `editing`."""
-    srv = vsrv
+    _start_round_and_return_to_editing(vsrv)
+
+
+class _LateLineLog(list):
+    """`server_log` 의 대역 — `line` 이 든 줄을, 시험 스레드가 로그를 **두 번 더 읽은 뒤에** 붙인다.
+
+    회차의 끝은 드라이버 감시 스레드가 판정한다. `_version_settle` 은 행을 `editing` 으로 쓰고
+    **그다음에** 로그 줄을 남긴다(`server.py` 의 `_version_settle`). 그래서 시험 스레드가 상태를 본
+    순간 그 줄이 아직 없을 수 있다(rcm-ci 잡 4557, 부하 속). 이 대역은 그 순서를 강제한다. 그 줄이
+    오면 감시 스레드를 붙잡고, 대역을 만든 스레드(시험)가 로그를 두 번 읽어야 놓아 준다. 그 두
+    읽기는 줄이 붙기 전의 사본을 본다. 그래서 상태만 기다린 뒤 곧바로 한 번 읽는 본문은 스레드
+    순서와 관계없이 그 줄을 못 본다. 한 번 읽고 놓아 주던 판은 감시 스레드가 그 읽기와 단언
+    사이에 줄을 붙이면 그 본문을 놓쳤다(P3 검증). 다른 스레드의 읽기는 세지 않는다. `hold` 초는
+    시험이 빨갛게 끝나 아무도 읽지 않을 때 감시 스레드를 풀어 주는 상한이다."""
+
+    #: 줄을 놓아 주기 전에 시험 스레드가 읽어야 하는 횟수
+    READS_TO_RELEASE = 2
+
+    def __init__(self, items: list[str], line: str, hold: float = 120.0):
+        super().__init__(items)
+        self.line = line
+        self.hold = hold
+        self.reader = threading.get_ident()
+        #: 줄을 붙잡은 동안 시험 스레드가 읽은 횟수 — 대역이 실제로 줄을 붙잡았다는 증거
+        self.held_reads = 0
+        self._pending = threading.Event()
+        self._release = threading.Event()
+
+    def log(self, message: str) -> None:
+        if self.line in message and not self._pending.is_set():
+            self._pending.set()
+            self._release.wait(self.hold)
+        self.append(message)
+
+    def __iter__(self):
+        snapshot = list.copy(self)
+        if (
+            self._pending.is_set()
+            and not self._release.is_set()
+            and threading.get_ident() == self.reader
+        ):
+            self.held_reads += 1
+            if self.held_reads >= self.READS_TO_RELEASE:
+                self._release.set()
+        return iter(snapshot)
+
+
+def test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state(vsrv):
+    """FL2 — 위 시험의 본문 그대로, 회차 끝의 로그 줄이 `editing` 보다 늦게 남는 순서를 대역으로
+    강제한다(rcm-ci 잡 4557: 상태를 본 직후의 `any(… in srv.server_log)` 가 빨갛게 끝났다)."""
+    late = _LateLineLog(vsrv.server_log, "round #1 ended → editing")
+    vsrv.server_log = late
+    vsrv.app.log = late.log
+    vsrv.app.driver.log = late.log
+    _start_round_and_return_to_editing(vsrv)
+    # 대역이 서버의 로그 길에 있어 줄을 실제로 붙잡았다 — 배선이 바뀌어 줄이 대역을 비껴가면
+    # 이 시험은 순서를 강제하지 못한 채 초록이 된다
+    assert late.held_reads == late.READS_TO_RELEASE, "the double never held the round line"
+
+
+def test_fl2_b_the_double_holds_the_line_past_one_read_and_other_threads_reads():
+    """FL2 — 대역은 그 줄을 시험 스레드가 로그를 **두 번** 읽을 때까지 붙잡는다. 다른 스레드의
+    읽기로는 놓지 않는다. 한 번 읽고 놓아 주면 상태만 기다리는 옛 본문(변이
+    `fl2-round-line-not-waited`)이 스레드 순서에 따라 살아남는다 — 감시 스레드가 그 한 번의 읽기와
+    단언 사이에 줄을 붙일 수 있다(P3 검증)."""
+    line = "round #1 ended → editing"
+    late = _LateLineLog([], line, hold=30)  # 빨강이어도 30초 뒤엔 감시 스레드가 풀린다
+    writer = threading.Thread(target=late.log, args=(f"x: {line}",), daemon=True)
+    writer.start()
+    began = time.monotonic()
+    while not late._pending.is_set():  # 준비 기다림(시한이 아니다)
+        assert time.monotonic() - began < 60, "the writer never reached the double"
+        time.sleep(0.01)
+    assert [m for m in late] == []
+    other = threading.Thread(target=lambda: [m for m in late], daemon=True)
+    other.start()
+    other.join(10)
+    writer.join(0.5)
+    assert writer.is_alive(), "the double let the line go after one read by the test"
+    assert [m for m in late] == []
+    writer.join(10)
+    assert not writer.is_alive() and [m for m in late] == [f"x: {line}"]
+
+
+def _start_round_and_return_to_editing(srv) -> None:
     srv.fetch()
     vid = editing_draft(srv)
     (srv.secrets_root / "hold").touch()
@@ -1029,8 +1113,15 @@ def test_start_passes_version_id_to_the_driver_and_the_round_marks_the_row_runni
     rel = wait_run(srv, body["release_id"])
     log = Path(rel["log_path"]).read_text()
     assert "driver --build-name 1.1.1 --version-id 1 --dry-run" in log
+
+    # 감시 스레드는 행을 쓰고 **그다음에** 로그 줄을 남긴다(`_version_settle`) — 둘 다 기다린다.
+    # 상태만 기다리고 줄을 곧바로 보면 부하 속에서 빨갛다(rcm-ci 잡 4557, FL2)
+    def settled() -> bool:
+        ended = any("round #1 ended → editing" in m for m in srv.server_log)
+        return ended and srv.store.get_version(vid)["state"] != "running"
+
     deadline = 200
-    while srv.store.get_version(vid)["state"] == "running" and deadline:
+    while not settled() and deadline:
         deadline -= 1
         time.sleep(0.05)
     assert srv.store.get_version(vid)["state"] == "editing"
