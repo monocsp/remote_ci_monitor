@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 from remote_ci_monitor import __version__, cli, mdns, setup
+from remote_ci_monitor import knock_client as kc
 from remote_ci_monitor.core import knock as ck
 from remote_ci_monitor.core import pairing as cp
 from remote_ci_monitor.core.mdns import TYPE_PTR, TYPE_TXT, Found, decode
@@ -938,3 +939,54 @@ def test_the_announcer_gets_this_runs_knock_id_and_the_txt_values(cfg):
     assert (txt["name"], txt["os"], txt["role"]) == ("mac-mini", "macos", "client")
     assert txt["ver"] == __version__
     assert isinstance(mdns.KnockResponder, type)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# claim 의 답 · 다시 계획 · 평문 경고(P3 1라운드 지적)
+# ════════════════════════════════════════════════════════════════════════════
+
+MAY_BE_ISSUED = (
+    "a token may have been issued: on the coordinator check rcm token list (paired from) and "
+    "revoke it"
+)
+INTERRUPTED_MAY_BE_ISSUED = (
+    "interrupted — nothing was written; a token may have been issued: on the coordinator check "
+    "rcm token list (paired from) and revoke it, then open a new window"
+)
+
+
+def intercept(monkeypatch, wrap: Callable[[Callable[..., kc.Reply]], Callable[..., kc.Reply]]):
+    """기기의 HTTP 한 번(`Waiter.post`)을 감싼다 — 진짜 요청 앞뒤에 Ctrl-C · 보내지 못함을 끼운다.
+    서버 스레드가 아니라 기기 쪽에서 일어나야 하는 일이라 가짜 서버로는 만들 수 없다."""
+    real_init = kc.Waiter.__init__
+
+    def init(self: kc.Waiter, *a: Any, **kw: Any) -> None:
+        real_init(self, *a, **kw)
+        self.post = wrap(self.post)
+
+    monkeypatch.setattr(kc.Waiter, "__init__", init)
+
+
+def is_claim(path: str, body: dict[str, Any]) -> bool:
+    return path == "/pair/knock/claim" and "proof" in body
+
+
+def test_lf107_a_huge_retry_after_keeps_the_device_waiting(servers, cfg):
+    """LF107 · P3 1라운드 MED: 위장 응답기가 `POST /pair/knock` 에 4301자리 `Retry-After` 의 429 로
+    답한다. 기기 명령은 끝나지 않고(예외로 종료 1 이 아니다) 그 서버를 상한 60초 동안 쉰다."""
+    clock = Clock(interrupt_at=150.0)
+    fake = Fake(clock)
+    srv = servers(fake, open_after=10**6)
+    huge = {"Retry-After": "9" * 4301}
+
+    def limited(s: KnockServer, doc: dict[str, Any]) -> Any:
+        if len(s.knocks) == 1:
+            return jbody(429, {"error": "too many", "code": "knock_rate_limited"}, huge)
+        return None
+
+    srv.knock_answer = limited
+    assert go(fake, *worker(server=srv.url)) == 130, fake.text
+    assert "unexpected error" not in fake.err.getvalue()
+    t = srv.knock_times
+    assert len(t) >= 3, t
+    assert 60.0 <= t[1] - t[0] <= 62.0, t

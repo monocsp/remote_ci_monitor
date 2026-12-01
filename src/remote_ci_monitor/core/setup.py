@@ -204,13 +204,24 @@ def knock_version(version: str) -> str:
     return kept or "0"
 
 
+#: `Retry-After` 숫자의 자릿수 상한(앞의 0 을 뺀 뒤) — 넘으면 `int()` 를 부르지 않고 상한이다
+_RETRY_AFTER_MAX_DIGITS = 6
+
+
 def retry_after_seconds(raw: str | None) -> float:
     """429 의 `Retry-After` 를 초로 읽는다. ASCII 숫자만 읽고(날짜 꼴 · 소수 · 음수 · 전각 숫자는
-    깨진 값), 깨졌거나 없으면 10초, 60초에서 자른다(§4.2)."""
+    깨진 값), 깨졌거나 없으면 10초, 60초에서 자른다(§4.2).
+
+    `int()` 를 부르기 전에 자릿수를 본다. 파이썬은 4300자리를 넘는 문자열에 `ValueError` 를 내고,
+    그 값을 보낸 위장 응답기가 429 한 번으로 기기의 기다림을 끝낼 수 있었다(P3 1라운드). 앞의 0 을
+    뺀 숫자가 여섯 자리를 넘으면 아주 긴 값이니 상한 60초다."""
     text = (raw or "").strip()
     if not text or not (text.isascii() and text.isdecimal()):
         return KNOCK_RETRY_AFTER_DEFAULT
-    return min(float(int(text)), KNOCK_RETRY_AFTER_MAX)
+    digits = text.lstrip("0") or "0"
+    if len(digits) > _RETRY_AFTER_MAX_DIGITS:  # mutcheck: knock-retry-after-huge-crashes
+        return KNOCK_RETRY_AFTER_MAX
+    return min(float(int(digits)), KNOCK_RETRY_AFTER_MAX)
 
 
 #: 이름을 준 `--bind` 의 거절 — setup 은 이름을 풀지 않는다(DNS · mDNS, P5 A-E7)

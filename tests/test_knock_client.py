@@ -219,6 +219,16 @@ def test_retry_after_seconds_defaults_to_10_and_caps_at_60():
         assert core.retry_after_seconds(broken) == 10.0, broken
 
 
+def test_lf107_a_huge_retry_after_is_the_cap_not_a_crash():
+    """LF107 · P3 1라운드 MED: 위장 응답기가 4301자리 `Retry-After` 를 준다. 파이썬의 `int()` 는
+    4300자리를 넘는 문자열에 `ValueError` 를 낸다. 숫자 길이를 먼저 보고, 긴 숫자는 상한 60초다.
+    앞의 0 은 길이에 세지 않는다."""
+    assert core.retry_after_seconds("9" * 4301) == 60.0
+    assert core.retry_after_seconds("1" + "0" * 7) == 60.0
+    assert core.retry_after_seconds("0" * 4400 + "5") == 5.0
+    assert core.retry_after_seconds("0" * 4400) == 0.0
+
+
 def test_knock_os_names_the_platform():
     assert core.knock_os("darwin", False) == "macos"
     assert core.knock_os("linux", False) == "linux"
