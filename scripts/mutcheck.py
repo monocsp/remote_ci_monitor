@@ -17833,7 +17833,10 @@ MUTANTS = (
             "            target.next_at = now + KNOCK_POLL_SECONDS"
             "  # mutcheck: knock-ignores-retry-after\n"
         ),
-        tests=("tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",),
+        tests=(
+            "tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",
+            "tests/test_knock_e2e.py::test_lf119_a_full_rate_limit_holds_the_real_device_for_retry_after_then_it_connects",
+        ),
     ),
     # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
     Mutant(
