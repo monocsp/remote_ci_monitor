@@ -528,6 +528,29 @@ def test_lf100_a_row_with_an_open_window_survives_a_flood(ps):
     assert len(rows) == 32
 
 
+def test_lf100_b_a_row_with_an_open_window_outlives_120_quiet_seconds(ps):
+    """열린 창에 묶인 행은 120초 조용해도 지우지 않는다 — 밀어냄과 같은 규칙(P5 GAP). 지우면
+    창은 열려 있는데 목록에서 그 기기와 창이 사라진다. 창이 닫히면 보통 규칙으로 돌아간다."""
+    dev, mdns_only = Device("k-box"), Device("m-box")
+    assert knock(ps, dev) == (200, WAITING)
+    doc = opened_knock(ps, dev)
+    search(ps, [(answer(mdns_only), at("192.0.2.33"))])
+    opened_knock(ps, mdns_only, "client")
+    ps.clock.advance(121)
+    rows = devices(ps)
+    for d in (dev, mdns_only):
+        assert d.knock_id in rows, d.host_name
+        assert rows[d.knock_id]["stale"] is True
+        assert rows[d.knock_id]["window"]["state"] == "open"
+    status, _ = ps.req(
+        "POST", "/pair/cancel", token="admin", json_body={"kind": "worker", "id": doc["id"]}
+    )
+    assert status == 200
+    rows = devices(ps)
+    assert dev.knock_id not in rows
+    assert mdns_only.knock_id in rows
+
+
 def test_lf111_a_direct_knock_pushes_out_the_oldest_mdns_row_of_its_address(ps):
     fakes = [Device(f"fake-{i}") for i in range(4)]
     for d in fakes:
