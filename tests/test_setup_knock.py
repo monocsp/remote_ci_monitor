@@ -90,7 +90,10 @@ class Runaway(BaseException):
 
 
 class Clock:
-    """손으로 미는 단조 시계와 그 시계를 미는 잠. `interrupt_at` 을 넘는 잠은 Ctrl-C 다."""
+    """손으로 미는 단조 시계와 그 시계를 미는 잠. `interrupt_at` 을 넘는 잠은 Ctrl-C 다. 시계가
+    `limit` 을 넘거나 잠이 `MAX_SLEEPS` 번을 넘으면(0초 잠으로 도는 고리) `Runaway` 다."""
+
+    MAX_SLEEPS = 20_000
 
     def __init__(self, *, limit: float = 3 * 3600.0, interrupt_at: float | None = None):
         self.t = 0.0
@@ -107,8 +110,8 @@ class Clock:
         self.t += seconds
         if self.interrupt_at is not None and self.t >= self.interrupt_at:
             raise KeyboardInterrupt
-        if self.t > self.limit:
-            raise Runaway(f"still waiting at {self.t}")
+        if self.t > self.limit or len(self.slept) > self.MAX_SLEEPS:
+            raise Runaway(f"still waiting at {self.t} after {len(self.slept)} sleeps")
 
 
 class Stamped(io.StringIO):
