@@ -5752,6 +5752,8 @@ class _BodyReader:
         self.raw = raw
         self.remaining = remaining  # None = 길이를 모른다(chunked · 깨진 Content-Length)
         self.broken = False  # EOF 나 오류로 끊겼다 — 더 기다려도 안 온다
+        # 본문을 읽지 않기로 한 거절(속도 상한의 429, M5w 결정 421) — `drain` 이 읽지 않는다
+        self.abandoned = False
         # 거절 MAC 이 묶는 본문의 sha256(M5t-c 342). 라우트가 읽은 바이트와 `drain` 이 흘려보낸
         # 바이트를 모두 넣는다. `MAX_DRAIN_BODY` 안에서 끝을 아는 본문만 센다 — 그 밖은 MAC 이 없다
         self._sha = (
@@ -5792,6 +5794,8 @@ class _BodyReader:
             return True
         if self.remaining is None or self.broken or self.remaining > limit:
             return False
+        if self.abandoned:  # mutcheck: knock-429-drains-body
+            return False
         while self.remaining:
             try:
                 if not self.read(min(UPLOAD_CHUNK, self.remaining)):
@@ -5799,6 +5803,14 @@ class _BodyReader:
             except (OSError, ValueError):
                 return False
         return True
+
+    def abandon(self) -> None:
+        """남은 본문을 읽지 않고 버린다 — 이 뒤의 `drain` 은 읽지 않고 False(「닫아라」)다.
+
+        본문을 읽는 값을 치르지 않아야 하는 거절이 부른다. 속도 상한의 429 는 큰
+        `Content-Length` 를 선언하고 본문을 늦게 보내는 요청에도 곧바로 답하고 연결을 닫는다
+        (M5w §4.2 ① · 결정 421). 다른 거절은 부르지 않으니 그 연결 재사용은 그대로다."""
+        self.abandoned = True
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.raw, name)
@@ -6034,7 +6046,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 addr = str(self.client_address[0])
                 route = "knock" if path == "/pair/knock" else "claim"
                 if not self.app.knock_admit(addr, route=route):
-                    # 넘친 요청은 본문을 읽지 않고 429 와 함께 연결을 닫는다(결정 421)
+                    # 넘친 요청은 본문을 읽지 않고 429 와 함께 연결을 닫는다(결정 421). 거절
+                    # 응답도 답 뒤의 정리도 남은 본문을 먹지 않게 먼저 버린다
+                    self.body.abandon()
                     err = ApiError(
                         429,
                         KNOCK_RATE_MESSAGE,
