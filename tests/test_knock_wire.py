@@ -417,6 +417,69 @@ def test_verify_response_needs_the_mac_and_the_ready_kind():
     assert not check(None)
 
 
+LONE = "\udc80"  # 짝 없는 서로게이트 — UTF-8 로 인코딩되지 않는다
+
+
+def outcome(fn: Any, *args: Any, **kw: Any) -> Any:
+    """부른 결과, 예외가 나면 그 종류 이름(빨강이 단언에서 보이게)."""
+    try:
+        return fn(*args, **kw)
+    except Exception as e:  # noqa: BLE001 — 시험이 예외를 값으로 읽는다
+        return type(e).__name__
+
+
+@pytest.mark.parametrize("field", ["token", "name", "pool"])
+def test_verify_response_is_false_not_an_exception_for_a_lone_surrogate(field):
+    """P3 1라운드 MED: 서버(또는 위장 서버)가 보낸 응답의 어느 칸에 UTF-8 로 인코딩되지 않는
+    문자열이 있어도 검증은 예외 없이 False 다. 기기는 그 값을 MAC 에 넣기 전에 거른다."""
+    assert outcome(check, response_body(**{field: f"mac{LONE}mini"})) is False
+
+
+def test_verify_response_is_false_for_a_lone_surrogate_in_its_own_inputs():
+    """기기 자신의 값(호스트 이름은 OS 가 준 것이라 서로게이트가 섞일 수 있다)에 있어도 False."""
+    assert (
+        outcome(
+            verify_knock_response,
+            CODE_KEY,
+            knock_id=KID,
+            window_id=WINDOW,
+            kind="worker",
+            host_name=f"mac{LONE}",
+            worker_nonce=WORKER_NONCE,
+            body=response_body(),
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        claim(host_name=f"mac{LONE}"),
+        claim(window_id=f"{WINDOW[:-1]}{LONE}"),
+        claim(worker_nonce=LONE),
+        claim(proof=LONE),
+        {"v": 1},
+        None,
+    ],
+    ids=["host_name", "window_id", "worker_nonce", "proof", "missing-keys", "not-an-object"],
+)
+def test_server_claim_proof_check_is_false_not_an_exception_for_any_body(body):
+    """서버의 claim 증명 검사도 바깥 본문을 MAC 에 넣는다. 꼴 검사를 건너뛰고 불러도 예외 없이
+    False 다."""
+    assert outcome(knock_claim_proof_ok, CODE_KEY, KID, "worker", body) is False
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"window_id": LONE}, {"kind": LONE}, {"pool": LONE}, {"proof": LONE}, {"state": LONE}],
+    ids=["window_id", "kind", "pool", "proof", "state"],
+)
+def test_verify_ready_is_false_not_an_exception_for_a_lone_surrogate(over):
+    assert outcome(verify_knock_ready, CODE_KEY, KID, NONCE, ready(**over)) is False
+    assert outcome(verify_knock_ready, CODE_KEY, KID, f"{NONCE[:-1]}{LONE}", ready()) is False
+
+
 # ── LF43 TXT ────────────────────────────────────────────────────────────────
 
 
