@@ -19,6 +19,7 @@ import io
 import json
 import secrets
 import socket
+import sqlite3
 import threading
 from typing import Any
 
@@ -620,6 +621,28 @@ def test_lf93_a_store_failure_after_a_right_proof_closes_the_window_as_pair_fail
     w = window(ps, ready["window_id"])
     assert (w["state"], w["reason"]) == ("closed", "pair_failed")
     assert paired_rows(ps) == 0
+
+
+@pytest.mark.parametrize(
+    "error", [StoreError("disk full"), sqlite3.OperationalError("disk I/O error")]
+)
+def test_lf93_b_a_store_failure_reading_the_name_is_pair_failed_too(ps, monkeypatch, error):
+    """claim 이 이름을 보려고 토큰 행을 읽다가 저장소가 실패해도 쓰기 실패와 같은 503
+    `pair_failed` 이고 창은 `pair_failed` 로 닫힌다(P5 GAP). 500 한 줄이 아니다."""
+    dev = Device()
+    ready = ready_window(ps, dev)
+
+    def broken(*a: Any, **kw: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(ps.store, "token_row", broken)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"))
+    monkeypatch.undo()
+    assert status == 503 and json.loads(payload)["code"] == "pair_failed", payload
+    w = window(ps, ready["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "pair_failed")
+    assert paired_rows(ps) == 0
+    assert any("the token could not be stored" in line for line in ps.logs), ps.logs
 
 
 def test_lf94_knock_id_and_code_go_together(ps):
