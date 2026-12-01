@@ -301,7 +301,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   - 임시 폴더: 변이마다 자기 `TMPDIR` 을 준다. pytest 의 `pytest-of-<user>` 번호 폴더 정리와 시스템
     임시 폴더를 세는 시험(`rcm-gc-dryrun-*`, `tests/test_offline_gc.py`)이 남의 것을 보지 않게.
   - Chrome: `needs_chrome` 변이는 한 번에 하나만 돈다. 부하 속에 Chrome 을 여럿 띄우면 CDP 가
-    마감을 넘겨 대조군이 빨개진다.
+    마감을 넘겨 대조군이 빨개진다. 그 pytest 는 직렬이어도 시간 예산은 병렬 값
+    (`CHROME_SLOW_SECONDS`)을 받는다 — 찬 Chrome 기동이 부하 속에서 20초를 넘는다(rcm-ci 잡 4541).
   - 고정 포트: `tests/test_mdns_loopback.py` 는 15353 을 나눠 듣는다. 그 파일을 쓰는 변이는 두지
     않는다(`tests/test_mutcheck_parallel.py` 가 지킨다).
 결과는 끝난 순서가 아니라 `MUTANTS` 순서로 찍는다 — 직렬과 같은 출력이고 종료 코드 규칙도 같다.
@@ -331,6 +332,13 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTEST_TIMEOUT_SECONDS = 300
 #: e2e 하네스가 새 세션으로 띄운 자식의 pid 를 남기는 폴더(tests/test_e2e_worker.py 와 같은 이름)
 SESSION_PIDS_ENV = "RCM_TEST_SESSION_PIDS"
+#: 한 시험의 시간 예산을 정하는 env(`tests/conftest.py` 의 `slow_budget`)와 Chrome 변이에 주는 값.
+#: conftest 의 `PARALLEL_SLOW_SECONDS` 와 같다(시험이 맞춰 본다). 변이의 pytest 는 직렬이라 예산이
+#: 20초인데, 다른 변이(`-j`)와 CI 의 부하 속에서 띄우는 찬 Chrome 이 그것을 넘는다 — 혼자
+#: 1.5초인 시험이 27.2초가 됐다(rcm-ci 잡 4541). conftest 가 병렬 예산 60초를 둔 근거(잡 #3849)와
+#: 같은 비용이다
+SLOW_SECONDS_ENV = "RCM_TEST_SLOW_SECONDS"
+CHROME_SLOW_SECONDS = "60"
 # tests/test_web_browser.py 의 `find_chrome()` 과 같은 후보(그 모듈을 import 하면 서버 픽스처까지
 # 끌려오므로 여기서 다시 적는다).
 CHROME_PATHS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",)
@@ -16781,6 +16789,88 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
     ),
+    # ── test/ci-flaky-load-tests — 부하에서 흔들린 rcm-ci 시험 셋(FL1 · FL2 · FL3) ──
+    Mutant(
+        # Chrome 변이의 pytest 가 다시 직렬 예산 20초로 잰다 — 부하 속 찬 Chrome 기동이 대조군을
+        # 빨갛게 만든다(rcm-ci 잡 4541)
+        name="fl1-chrome-mutant-serial-budget",
+        path="scripts/mutcheck.py",
+        old="            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_mutcheck_parallel.py::"
+            "test_fl1_a_chrome_mutant_runs_its_tests_with_the_parallel_budget",
+        ),
+    ),
+    Mutant(
+        # start 시험이 행 상태만 기다리고 회차 끝 로그 줄은 곧바로 본다 — 감시 스레드가 줄을
+        # 상태보다 늦게 남기면 빨갛다(rcm-ci 잡 4557)
+        name="fl2-round-line-not-waited",
+        path="tests/test_server_release_versions.py",
+        old='        return ended and srv.store.get_version(vid)["state"] != "running"\n',
+        new='        return srv.store.get_version(vid)["state"] != "running"\n',
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # 자식 시험을 pytest 의 그룹에 둔다 — 자식이 끝난 뒤 부모 1 에 붙은 자손을 찾을 그룹이
+        # 없어 남는다(rcm-ci 잡 4527 의 고아)
+        name="fl3-tree-child-stays-in-the-pytest-group",
+        path="tests/rust_tool.py",
+        old="            start_new_session=True,\n",
+        new="            start_new_session=False,\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_b_a_finished_tree_sweeps_what_its_leader_left_in_its_group",
+        ),
+    ),
+    Mutant(
+        # FL2 시험의 대역을 서버의 로그 길에서 뺀다 — 줄이 붙잡히지 않아 순서를 강제하지 못한 채
+        # 초록이 된다. 대역이 줄을 실제로 붙잡았다는 단언(held_reads)이 잡는다(P3 검증)
+        name="fl2-double-out-of-the-log-path",
+        path="tests/test_server_release_versions.py",
+        old="    vsrv.app.log = late.log\n    vsrv.app.driver.log = late.log\n",
+        new="    vsrv.app.log = late.append\n    vsrv.app.driver.log = late.append\n",
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # ps 가 실패해도 그 빈 결과를 「프로세스 없음」으로 읽는다 — survivors == [] 가 거짓으로
+        # 통과한다(P3 검증)
+        name="fl3-ps-failure-reads-as-no-process",
+        path="tests/rust_tool.py",
+        old="    if done.returncode != 0 or os.getpid() not in {row[0] for row in rows}:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_c_a_failed_ps_is_an_error_not_an_empty_process_list",
+        ),
+    ),
+    Mutant(
+        # 거둔 자식의 pid 가 다시 쓰여 남의 그룹 우두머리가 됐어도 그 그룹을 우리 것으로 본다 —
+        # 남의 프로세스에 SIGKILL 이 간다(P3 검증)
+        name="fl3-reaped-tree-signals-a-reused-group",
+        path="tests/rust_tool.py",
+        old="    if reaped and root in pgid_of:\n        return {}\n",
+        new="    pass\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::test_fl3_d_a_reaped_child_s_reused_pid_gets_no_signal",
+        ),
+    ),
+    Mutant(
+        # 행위 스레드가 패닉해도 취소를 걸지 않는다 — SIGTERM 에만 끝나는 잡을 끝낼 쪽이 없어
+        # run_job 이 돌아오지 않고 시험 바이너리가 멈춘다(rcm-ci 잡 4527 · 4566)
+        name="rs-test-actor-panic-leaves-the-job-running",
+        path="rust/rcmw/src/runner.rs",
+        old="                self.0.cancel.store(true, Ordering::SeqCst);\n",
+        new="                let _ = &self.0;\n",
+        tests=("runner::tests::fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test",),
+        runner="cargo",
+    ),
     # ── M5w PR1 — knock 와이어 · mDNS knock 레코드 · 조회자 훅 · 검색(m5w §7 「변이」) ──
     Mutant(
         # ready proof 가 kind 를 덮지 않는다 — 관리자가 고른 kind 를 경로 위에서 바꿔도 기기가
@@ -16880,6 +16970,32 @@ MUTANTS = (
         old='        "name": clean_knock_name(kv.get("name", "")),\n',
         new='        "name": kv.get("name", ""),\n',
         tests=(
+            "tests/test_knock_wire.py::"
+            "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
+        ),
+    ),
+    Mutant(
+        # 루프백 송신이 나간 것을 같은 망 송신으로 친다 — Local Network 거부가 「0대」로 보인다
+        # (결정 406, P3 1라운드 MED)
+        name="knock-search-hides-a-refused-lan-send",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    if error is None and lan_error is not None and not lan_ok:\n",
+        new="    if error is None and lan_error is not None and not sent_any:\n",
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_search_reports_a_refused_same_network_send_even_when_loopback_went_out",
+        ),
+    ),
+    Mutant(
+        # knock 이름에서 보이지 않는 서식 문자 · 채움 문자를 지우지 않는다 — 「mac<U+00AD>mini」 가
+        # 다른 기기 이름과 똑같아 보이고 채움 문자만인 이름이 빈칸처럼 보인다(P6 GAP E-f2, T15)
+        name="knock-name-keeps-invisible",
+        path="src/remote_ci_monitor/core/knock.py",
+        old="    return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]\n",
+        new="    return clean_line(str(text))[:KNOCK_NAME_MAX]\n",
+        tests=(
+            "tests/test_knock_wire.py::"
+            "test_gap_e_f2_invisible_characters_leave_the_name_when_written_and_when_read",
             "tests/test_knock_wire.py::"
             "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
         ),
@@ -17485,6 +17601,8 @@ def run_mutant(m: Mutant, keep: bool, cargo_target: Path | None = None) -> tuple
         # 남긴 `.pyc` 를 그대로 읽어 잡혀야 할 변이가 「초록」으로 보인다(가짜 프로젝트 시험)
         env = {**os.environ, "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"}
         env[SESSION_PIDS_ENV] = str(scratch / "sessions")  # timeout 때 같이 죽일 자식들
+        if m.needs_chrome:  # 바깥에서 정한 예산이 있으면 그것이 이긴다
+            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)
         ok, info = _run_in_copy(m, tmp, env, cargo_target)
     finally:
         if not keep:
