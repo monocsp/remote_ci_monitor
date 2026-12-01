@@ -1037,10 +1037,18 @@ each next read, up to a minute for the list and 30 seconds for a window.
   reads again. A state the page does not know is shown as unknown and read again, not as closed.
   Once a window is used, closed or gone, a late answer never turns it back into waiting. **Cancel**
   is there only while the window is open. A code that the server refused (the dialog stays open) is
-  gone from the box too; type it again to resend. A worker window and a client window can be open
-  at once (one per kind); each has its own line and its own **Cancel**. The page reads its windows
-  every two seconds while the tab is shown, not while the browser tab is hidden or updates are
-  paused, and not from another tab of the page; coming back resumes it.
+  gone from the box too; type it again to resend. A connect that gets no answer (the 30-second
+  limit, a network error) or a server error without a reason may still have opened the window, so
+  the page reads the server's windows once before it says anything: when a window for that machine
+  is there, the page follows it and its line says the answer came late; when there is none, the
+  dialog says the window did not open; when the windows cannot be read either, it says it does not
+  know and names `rcm pair --cancel --<kind>`. An answer that comes after you closed the dialog or
+  opened another machine's leaves the open dialog alone. When the page loses its admin token it
+  forgets the windows it followed, so a new token does not bring their lines back. A worker window
+  and a client window can be open at once (one per kind); each has its own line and its own
+  **Cancel**. The page reads its windows every two seconds while the tab is shown, not while the
+  browser tab is hidden or updates are paused, and not from another tab of the page; coming back
+  resumes it.
 - **Computers that looked for this server** lists the addresses that asked the network for this
   server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
   cleared on restart, and a source address can be forged. When nothing is recorded it says *Not
