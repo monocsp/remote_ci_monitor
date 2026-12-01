@@ -1,0 +1,446 @@
+"use strict";
+// 근처 기기 탭(M5w PR4) — 순수 함수. docs/m5w-workplan.md §4.6 · §4.7 의 얼린 계약(`GET /pair/nearby` ·
+// `POST /pair/nearby/search` · `POST /pair` 의 `knock_id` · `code`)대로 그린다. 서버 라우트(PR3)는
+// 아직 없어서 문서 꼴은 명세가 정한 그대로 손으로 만든다.
+//
+// 잠그는 것:
+// - admin 이면 저장소 · 보관함이 없어도 nav 가 보이고 「근처 기기」 링크가 있다(LF51, 결정 413).
+// - 검색 실패는 실패 문장과 error · hint 이고 「0대」가 아니다(LF13, PLAN fail-open).
+// - 빈 목록 꼬리말은 WSL2 기본 NAT 과 `--server` 길을 두 언어로 말한다(LF19).
+// - 평문 경고 판정은 F38 과 같은 규칙이다(LF38).
+// - null 칸은 `—` 이고 화면 글에 undefined · null · NaN 이 없다(LF41).
+// - 광고가 꺼진 서버에서는 조회자 절이 「기록 안 함」이고 0 이 아니다(LF77).
+// - 광고가 꺼졌는데 기기가 직접 묻지 않은 창은 `--server` 안내다(LF106).
+// - `changed_since_first` 가 있으면 줄의 표지와 대화상자 경고가 있다(LF121, 결정 427).
+
+const { test, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const { load, NOW, TZ, fromNow } = require("./helpers");
+
+const rcm = load();
+const DASH = "—";
+const KNOCK = "0123456789abcdef0123456789abcdef";
+
+// 모듈이 아직 없으면 TypeError 가 아니라 단언으로 빨개지게 한다
+function N() {
+  assert.equal(typeof rcm.nearby, "object", "rcm.nearby is missing");
+  return rcm.nearby;
+}
+
+function dev(patch) {
+  return Object.assign({
+    id: KNOCK, short: "012345", name: "mbp-kim", os: "macOS 15.2", version: "0.15.0", role: "worker",
+    addrs: ["192.0.2.20"], via: ["mdns", "direct"], first_seen: fromNow(-300), last_seen: fromNow(-2),
+    stale: false, name_taken: false, changed_since_first: [], window: null,
+  }, patch || {});
+}
+function doc(patch) {
+  return Object.assign({
+    v: 1, advertise: { on: true, name: "macmini", error: null },
+    search: { running: false, started_at: fromNow(-10), finished_at: fromNow(-7), ok: true, error: null, hint: null, found: 1 },
+    devices: [dev()], devices_truncated: 0,
+    viewers: { recorded: true, since: fromNow(-3600), rows: [], evicted: 0 },
+  }, patch || {});
+}
+
+describe("module contract", () => {
+  test("rcm.nearby exposes the pure functions and the frozen constants", () => {
+    const M = N();
+    ["plainWarning", "normalizeCode", "codeOk", "cleanLabel", "searchLine", "emptyHints", "rowModel",
+      "viewersModel", "windowLine", "changedWarning", "openBody", "pruneHidden", "serverUrlHint",
+      "makeNearbyApi"].forEach((k) => assert.equal(typeof M[k], "function", k));
+    assert.equal(M.NEARBY_REFRESH_MS, 5000);
+    assert.equal(M.NEARBY_WINDOW_POLL_MS, 2000);
+    assert.equal(M.NEARBY_HIDDEN_KEY, "rcm.nearby.hidden");
+    assert.equal(M.NEARBY_HIDDEN_MAX, 32);
+  });
+  test("#/nearby is its own route; other hashes stay where they were", () => {
+    assert.equal(rcm.store.parseRoute("#/nearby").view, "nearby");
+    assert.equal(rcm.store.parseRoute("#/nearby/").view, "nearby");
+    assert.equal(rcm.store.parseRoute("#/nearbyx").view, "queue");
+    assert.equal(rcm.store.parseRoute("#/store/app").view, "store");
+  });
+});
+
+describe("LF51 navModel — admin shows the Nearby link even with no repos and no shelf", () => {
+  const bare = { status: { server: {} }, repos: [], view: "queue", lang: "en" };
+  test("admin: nav is visible and carries the nearby link", () => {
+    const m = rcm.navModel(Object.assign({ admin: true }, bare));
+    assert.equal(m.hidden, false);
+    const keys = m.links.map((l) => l.key);
+    assert.deepEqual(keys, ["queue", "nearby"]);
+    const nb = m.links.find((l) => l.key === "nearby");
+    assert.equal(nb.href, "#/nearby");
+    assert.equal(nb.text, "Nearby");
+    assert.equal(nb.external, false);
+    assert.equal(rcm.navModel(Object.assign({ admin: true }, bare, { lang: "ko" })).links[1].text, "근처 기기");
+  });
+  test("not admin: hidden as before, no nearby link anywhere", () => {
+    assert.deepEqual(rcm.navModel(Object.assign({ admin: false }, bare)), { hidden: true, links: [] });
+    assert.deepEqual(rcm.navModel(bare), { hidden: true, links: [] });
+    const withRepo = rcm.navModel({ status: { server: {} }, repos: [{ name: "app" }], view: "queue", lang: "en", admin: false });
+    assert.ok(!withRepo.links.some((l) => l.key === "nearby"));
+  });
+  test("the current link follows the view", () => {
+    const m = rcm.navModel(Object.assign({}, bare, { admin: true, view: "nearby" }));
+    assert.deepEqual(m.links.map((l) => [l.key, l.current]), [["queue", false], ["nearby", true]]);
+    const q = rcm.navModel(Object.assign({}, bare, { admin: true }));
+    assert.deepEqual(q.links.map((l) => [l.key, l.current]), [["queue", true], ["nearby", false]]);
+  });
+});
+
+describe("LF38 plainWarning — same rule as cli._pair_host_kind (F38)", () => {
+  test("a LAN address or a name over http warns", () => {
+    const M = N();
+    ["http://192.0.2.10:8787/", "http://192.0.2.10:8787/#/nearby", "http://macmini.local:8787/",
+      "http://10.0.0.5/", "http://100.128.0.1:8787/", "http://100.63.255.255:8787/", "http://[fe80::1]:8787/"]
+      .forEach((u) => assert.equal(M.plainWarning(u), true, u));
+  });
+  test("loopback, Tailscale 100.64.0.0/10 and https do not", () => {
+    const M = N();
+    ["http://127.0.0.1:8790/", "http://127.9.9.9:8790/", "http://localhost:8790/", "http://a.localhost/",
+      "http://[::1]:8790/", "http://[::ffff:127.0.0.1]:8790/", "http://100.64.0.5:8787/",
+      "http://100.127.255.254:8787/", "https://192.0.2.10:8787/", "https://macmini.example/"]
+      .forEach((u) => assert.equal(M.plainWarning(u), false, u));
+  });
+  test("an unreadable address is treated as a name (warns)", () => {
+    assert.equal(N().plainWarning("not a url"), true);
+  });
+});
+
+describe("code — the same normalisation and shape as core/pairing (307)", () => {
+  test("normalise: upper case, no hyphen, no space; no 0→O mapping", () => {
+    const M = N();
+    assert.equal(M.normalizeCode(" abcde-fghjk "), "ABCDEFGHJK");
+    assert.equal(M.normalizeCode("ab cd\tef-gh-jk"), "ABCDEFGHJK");
+    assert.equal(M.normalizeCode("0OOOO-OOOOO"), "0OOOOOOOOO");
+  });
+  test("shape: 10 characters of the base32 alphabet", () => {
+    const M = N();
+    assert.equal(M.codeOk("ABCDEFGHJK"), true);
+    assert.equal(M.codeOk("ABCDE23456"), true);
+    ["ABCDEFGHJ", "ABCDEFGHJKL", "ABCDEFGH1K", "ABCDEFGH0K", "ABCDEFGH8K", "abcdefghjk", ""]
+      .forEach((c) => assert.equal(M.codeOk(c), false, c));
+  });
+});
+
+describe("openBody — what POST /pair gets (§4.3 「열기」)", () => {
+  const base = { knockId: KNOCK, role: "worker", pool: "", name: "mbp-kim", replace: false, code: "abcde-fghjk" };
+  test("a worker window carries knock_id, the normalised code, pool default and the name", () => {
+    const r = N().openBody(base);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.body, { kind: "worker", pool: "default", name: "mbp-kim", knock_id: KNOCK, code: "ABCDEFGHJK" });
+  });
+  test("a client window has no pool; replace only with a name", () => {
+    const M = N();
+    assert.deepEqual(M.openBody(Object.assign({}, base, { role: "client", pool: "linux", replace: true })).body,
+      { kind: "client", name: "mbp-kim", replace: true, knock_id: KNOCK, code: "ABCDEFGHJK" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { name: " ", replace: true })).body,
+      { kind: "worker", pool: "default", knock_id: KNOCK, code: "ABCDEFGHJK" });
+  });
+  test("a bad code, name or pool is refused here — nothing is sent", () => {
+    const M = N();
+    assert.deepEqual(M.openBody(Object.assign({}, base, { code: "ABCDE-FGHJ" })), { ok: false, error: "code" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { code: "ABCDE-FGH1K" })), { ok: false, error: "code" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { name: "-bad" })), { ok: false, error: "name" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { pool: "a b" })), { ok: false, error: "pool" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { role: "admin" })), { ok: false, error: "role" });
+    assert.deepEqual(M.openBody(Object.assign({}, base, { knockId: "XYZ" })), { ok: false, error: "knock" });
+  });
+  test("cleanLabel follows clean_pair_label", () => {
+    const M = N();
+    assert.equal(M.cleanLabel("Kim's MacBook Pro"), "Kim-s-MacBook-Pro");
+    assert.equal(M.cleanLabel("._-a.b"), "a.b");
+    assert.equal(M.cleanLabel("한글"), "");
+    assert.equal(M.cleanLabel("x".repeat(80)).length, 64);
+    assert.equal(M.cleanLabel(null), "");
+  });
+});
+
+describe("LF13 searchLine — a failed search is not 0 machines", () => {
+  test("success with an empty list says 0 and is not a failure", () => {
+    const M = N();
+    const d = doc({ devices: [], search: { running: false, started_at: fromNow(-10), finished_at: fromNow(-7), ok: true, error: null, hint: null, found: 0 } });
+    const en = M.searchLine(d, "en", TZ, NOW);
+    assert.equal(en.state, "done");
+    assert.match(en.text, /^0 machines\b/);
+    assert.equal(en.hint, null);
+    assert.match(M.searchLine(d, "ko", TZ, NOW).text, /^0대/);
+  });
+  test("failure is the failure sentence with error and hint, never 0", () => {
+    const M = N();
+    const hint = "macOS blocked local network access — allow it in System Settings";
+    const d = doc({ devices: [], search: { running: false, started_at: fromNow(-10), finished_at: fromNow(-7), ok: false, error: "EHOSTUNREACH", hint: hint, found: null } });
+    ["en", "ko"].forEach((lang) => {
+      const l = M.searchLine(d, lang, TZ, NOW);
+      assert.equal(l.state, "failed", lang);
+      assert.match(l.text, /EHOSTUNREACH/, lang);
+      assert.equal(l.hint, hint, lang);
+      assert.doesNotMatch(l.text, /\b0\b|0대|machines?\b/, lang);
+    });
+    assert.match(M.searchLine(d, "en", TZ, NOW).text, /^Search failed: EHOSTUNREACH/);
+    assert.match(M.searchLine(d, "ko", TZ, NOW).text, /^검색 실패: EHOSTUNREACH/);
+  });
+  test("running, never searched, and not loaded are their own states", () => {
+    const M = N();
+    const running = doc({ search: { running: true, started_at: fromNow(-1), finished_at: null, ok: null, error: null, hint: null, found: null } });
+    assert.equal(M.searchLine(running, "en", TZ, NOW).state, "running");
+    assert.equal(M.searchLine(running, "ko", TZ, NOW).text, "검색 중…");
+    const never = doc({ search: null });
+    assert.equal(M.searchLine(never, "en", TZ, NOW).state, "never");
+    assert.doesNotMatch(M.searchLine(never, "en", TZ, NOW).text, /\b0\b/);
+    assert.deepEqual(M.searchLine(null, "en", TZ, NOW), { state: "unknown", text: DASH, hint: null, at: null });
+  });
+  test("the count is the list the page draws, and the search time is shown", () => {
+    const M = N();
+    const two = doc({ devices: [dev(), dev({ id: "f".repeat(32), short: "ffffff" })] });
+    const l = M.searchLine(two, "en", TZ, NOW);
+    assert.match(l.text, /^2 machines/);
+    assert.equal(l.at, "09:52");
+  });
+});
+
+describe("LF19 emptyHints — the footer under an empty list", () => {
+  const url = "http://192.0.2.10:8787";
+  test("both languages name WSL2's default NAT and the --server command", () => {
+    const M = N();
+    const en = M.emptyHints(doc({ devices: [] }), "en", url).join("\n");
+    assert.match(en, /WSL2/);
+    assert.match(en, /NAT/);
+    assert.match(en, /multicast/);
+    assert.ok(en.includes("rcm setup --role <worker|client> --knock --server " + url), en);
+    assert.match(en, /same network/);
+    const ko = M.emptyHints(doc({ devices: [] }), "ko", url).join("\n");
+    assert.match(ko, /WSL2/);
+    assert.match(ko, /NAT/);
+    assert.match(ko, /멀티캐스트/);
+    assert.ok(ko.includes("rcm setup --role <worker|client> --knock --server " + url), ko);
+    assert.match(ko, /같은 망/);
+  });
+  test("the plain --knock command is there too", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      assert.ok(M.emptyHints(doc({ devices: [] }), lang, url).some((s) => s.includes("rcm setup --role <worker|client> --knock") && !s.includes("--server")), lang);
+    });
+  });
+});
+
+describe("LF77 advertising off — viewers are not recorded, the footer says --server", () => {
+  const url = "http://192.0.2.10:8787";
+  const off = doc({ devices: [], advertise: { on: false, name: null, error: null },
+    viewers: { recorded: false, since: fromNow(-3600), rows: [], evicted: 0 } });
+  test("viewers: not recorded, not zero", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      const v = M.viewersModel(off.viewers, lang, TZ, NOW);
+      assert.equal(v.recorded, false, lang);
+      assert.deepEqual(v.rows, [], lang);
+      const text = v.lines.join("\n");
+      assert.doesNotMatch(text, /\b0\b/, lang);
+    });
+    assert.match(M.viewersModel(off.viewers, "en", TZ, NOW).lines[0], /^Not recorded/);
+    assert.match(M.viewersModel(off.viewers, "ko", TZ, NOW).lines[0], /기록하지 않습니다/);
+    assert.doesNotMatch(M.viewersModel(off.viewers, "en", TZ, NOW).lines.join(" "), /No computer has looked/);
+  });
+  test("footer: the advertising-off line with --server comes first", () => {
+    const M = N();
+    const en = M.emptyHints(off, "en", url);
+    assert.match(en[0], /not advertising/);
+    assert.ok(en[0].includes("--server " + url), en[0]);
+    const ko = M.emptyHints(off, "ko", url);
+    assert.match(ko[0], /광고/);
+    assert.ok(ko[0].includes("--server " + url), ko[0]);
+    // 광고가 켜져 있으면 그 줄이 없다
+    assert.ok(!M.emptyHints(doc({ devices: [] }), "en", url).some((s) => /not advertising/.test(s)));
+  });
+  test("recorded viewers: rows, the evicted note and the forgeable note", () => {
+    const M = N();
+    const v = M.viewersModel({ recorded: true, since: fromNow(-3600),
+      rows: [{ addr: "192.0.2.50", count: 3, first_seen: fromNow(-600), last_seen: fromNow(-60) }], evicted: 4 }, "en", TZ, NOW);
+    assert.equal(v.recorded, true);
+    assert.deepEqual(v.rows, [{ addr: "192.0.2.50", count: "3 times", last: "1m ago" }]);
+    assert.ok(v.lines.some((s) => /oldest 4/.test(s)), v.lines.join("|"));
+    assert.ok(v.lines.some((s) => /forged/.test(s)), v.lines.join("|"));
+    const none = M.viewersModel({ recorded: true, since: fromNow(-3600), rows: [], evicted: 0 }, "en", TZ, NOW);
+    assert.match(none.lines[0], /No computer has looked/);
+  });
+  test("an unread viewers block is unknown, not recorded-and-empty", () => {
+    const v = N().viewersModel(null, "en", TZ, NOW);
+    assert.equal(v.recorded, null);
+    assert.deepEqual(v.lines, [DASH]);
+  });
+});
+
+describe("LF41 rowModel — null cells are a dash", () => {
+  test("os, version and role null draw — and no undefined/null/NaN", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      const r = M.rowModel(dev({ os: null, version: null, role: null }), lang, TZ, NOW);
+      const facts = Object.fromEntries(r.facts.map((f) => [f.key, f.value]));
+      assert.equal(facts.os, DASH, lang);
+      assert.equal(facts.version, DASH, lang);
+      assert.equal(facts.role, DASH, lang);
+      const text = JSON.stringify(r);
+      assert.doesNotMatch(text, /undefined|null|NaN/, lang + ": " + text);
+    });
+  });
+  test("every missing field is a dash, the name too", () => {
+    const M = N();
+    const r = M.rowModel({ id: KNOCK }, "en", TZ, NaN);
+    assert.equal(r.name, DASH);
+    assert.equal(r.title, "");
+    assert.equal(r.short, DASH);
+    r.facts.forEach((f) => assert.equal(f.value, DASH, f.key));
+    assert.doesNotMatch(JSON.stringify(r), /undefined|null|NaN/);
+  });
+  test("a full row: values, via, first seen, last seen", () => {
+    const M = N();
+    const r = M.rowModel(dev(), "en", TZ, NOW);
+    assert.equal(r.id, KNOCK);
+    assert.equal(r.name, "mbp-kim");
+    assert.equal(r.title, "mbp-kim");
+    assert.equal(r.short, "012345");
+    const facts = Object.fromEntries(r.facts.map((f) => [f.key, f.value]));
+    assert.equal(facts.addr, "192.0.2.20");
+    assert.equal(facts.os, "macOS 15.2");
+    assert.equal(facts.version, "0.15.0");
+    assert.equal(facts.role, "worker");
+    assert.equal(facts.via, "mDNS · direct");
+    assert.equal(facts.first, "09:47");
+    assert.equal(facts.last, "2s ago");
+    assert.equal(r.confirmed, true);
+    const mdnsOnly = M.rowModel(dev({ via: ["mdns"] }), "en", TZ, NOW);
+    assert.equal(Object.fromEntries(mdnsOnly.facts.map((f) => [f.key, f.value])).via, "mDNS only (not confirmed)");
+    assert.equal(mdnsOnly.confirmed, false);
+  });
+  test("name_taken and stale are flags with words", () => {
+    const M = N();
+    const r = M.rowModel(dev({ name_taken: true, stale: true }), "ko", TZ, NOW);
+    assert.equal(r.nameTaken, "같은 이름의 토큰이 있음");
+    assert.equal(r.stale, true);
+    assert.equal(M.rowModel(dev(), "ko", TZ, NOW).nameTaken, null);
+  });
+});
+
+describe("LF121 changed_since_first — the row badge and the dialog warning", () => {
+  test("[name, addr] draws the badge with both field names and the first-seen time", () => {
+    const M = N();
+    const r = M.rowModel(dev({ changed_since_first: ["name", "addr"] }), "ko", TZ, NOW);
+    assert.ok(r.changed, "no badge");
+    assert.match(r.changed, /처음 신청 뒤 바뀜/);
+    assert.match(r.changed, /이름/);
+    assert.match(r.changed, /주소/);
+    assert.equal(Object.fromEntries(r.facts.map((f) => [f.key, f.value])).first, "09:47");
+    const en = M.rowModel(dev({ changed_since_first: ["name", "addr"] }), "en", TZ, NOW);
+    assert.equal(en.changed, "changed since its first request: name, address");
+  });
+  test("[] draws no badge", () => {
+    const M = N();
+    assert.equal(M.rowModel(dev({ changed_since_first: [] }), "ko", TZ, NOW).changed, null);
+    assert.equal(M.rowModel(dev({ changed_since_first: undefined }), "en", TZ, NOW).changed, null);
+  });
+  test("the dialog warns at the top for the changed row only", () => {
+    const M = N();
+    const w = M.changedWarning(dev({ changed_since_first: ["name", "addr"], via: ["direct"] }), "ko", TZ, NOW);
+    assert.ok(w, "no warning");
+    assert.match(w, /이름/);
+    assert.match(w, /주소/);
+    assert.match(w, /012345/, "the warning names the tag to check on the machine's screen");
+    assert.match(w, /09:47/, "a direct-only row's first_seen is its first direct request");
+    assert.equal(M.changedWarning(dev(), "ko", TZ, NOW), null);
+  });
+  test("a row first seen by mDNS does not pass first_seen off as the first request", () => {
+    const M = N();
+    const w = M.changedWarning(dev({ changed_since_first: ["os"], via: ["mdns", "direct"] }), "en", TZ, NOW);
+    assert.match(w, /OS/);
+    assert.doesNotMatch(w, /09:47/);
+  });
+  test("an unknown field name is shown as it came", () => {
+    const r = N().rowModel(dev({ changed_since_first: ["colour"] }), "en", TZ, NOW);
+    assert.equal(r.changed, "changed since its first request: colour");
+  });
+});
+
+describe("LF106 windowLine — advertising off and the machine has not asked directly", () => {
+  const url = "http://192.0.2.10:8787";
+  const win = { id: "a1b2c3d4e5f60718", kind: "worker", state: "open", reason: null, expires_at: fromNow(600) };
+  test("advertising off: the --server sentence, not the 30 s one", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      const l = M.windowLine(win, dev({ via: ["mdns"] }), false, lang, TZ, NOW, url);
+      assert.ok(l.hint.includes("--server " + url), lang + ": " + l.hint);
+      assert.doesNotMatch(l.hint, /30/, lang);
+    });
+    assert.match(M.windowLine(win, dev({ via: ["mdns"] }), false, "en", TZ, NOW, url).hint, /not advertising/);
+  });
+  test("advertising on: up to 30 s", () => {
+    const l = N().windowLine(win, dev({ via: ["mdns"] }), true, "en", TZ, NOW, url);
+    assert.equal(l.hint, "The machine has not asked this server yet (up to 30 s)");
+  });
+  test("a machine that asked directly needs no hint", () => {
+    assert.equal(N().windowLine(win, dev(), false, "en", TZ, NOW, url).hint, null);
+  });
+  test("open, used and every closed reason have their own sentence", () => {
+    const M = N();
+    const open = M.windowLine(win, dev(), true, "en", TZ, NOW, url);
+    assert.equal(open.state, "open");
+    assert.equal(open.cancellable, true);
+    assert.equal(open.text, "Waiting for the machine to pick it up · until 10:02");
+    const used = M.windowLine(Object.assign({}, win, { state: "used", paired: { name: "mbp-kim" } }), dev(), true, "en", TZ, NOW, url);
+    assert.equal(used.text, "Connected: mbp-kim");
+    assert.equal(used.cancellable, false);
+    const seen = new Set();
+    ["cancelled", "expired", "too_many_wrong_codes", "code_mismatch", "pair_failed"].forEach((reason) => {
+      const c = M.windowLine(Object.assign({}, win, { state: "closed", reason: reason }), dev(), true, "ko", TZ, NOW, url);
+      assert.equal(c.state, "closed");
+      assert.doesNotMatch(c.text, new RegExp(reason), "the raw code is not the sentence");
+      seen.add(c.text);
+    });
+    assert.equal(seen.size, 5);
+    assert.match(M.windowLine(Object.assign({}, win, { state: "closed", reason: "code_mismatch" }), dev(), true, "ko", TZ, NOW, url).text, /코드/);
+    assert.equal(M.windowLine(null, dev(), true, "en", TZ, NOW, url), null);
+  });
+});
+
+describe("pruneHidden and serverUrlHint", () => {
+  test("hidden ids drop when the machine leaves the list; at most 32 are kept", () => {
+    const M = N();
+    const devices = [dev(), dev({ id: "b".repeat(32) })];
+    assert.deepEqual(M.pruneHidden([KNOCK, "c".repeat(32)], devices), [KNOCK]);
+    const many = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(32, "0"));
+    const kept = M.pruneHidden(many, many.map((id) => ({ id })));
+    assert.equal(kept.length, 32);
+    assert.equal(kept[31], many[39], "the newest stay");
+    assert.deepEqual(M.pruneHidden("junk", devices), []);
+  });
+  test("the URL in hints is the page's origin, or <URL> on loopback", () => {
+    const M = N();
+    assert.equal(M.serverUrlHint("http://192.0.2.10:8787/#/nearby"), "http://192.0.2.10:8787");
+    assert.equal(M.serverUrlHint("http://127.0.0.1:8790/?poll=1#/nearby"), "<URL>");
+    assert.equal(M.serverUrlHint("http://localhost:8790/"), "<URL>");
+  });
+});
+
+describe("makeNearbyApi — the frozen admin wire (§4.7)", () => {
+  test("paths, methods, bodies and the bearer token", async () => {
+    const calls = [];
+    const fetchFn = (path, opts) => {
+      calls.push([opts.method, path, opts.body || null, opts.headers.Authorization || null]);
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"v":1}') });
+    };
+    const api = N().makeNearbyApi(fetchFn, () => "tok");
+    const r = await api.nearby();
+    assert.deepEqual(r, { ok: true, status: 200, body: { v: 1 } });
+    await api.search();
+    await api.open({ kind: "client", knock_id: KNOCK, code: "ABCDEFGHJK" });
+    await api.windows();
+    await api.cancel("worker", "a1b2c3d4e5f60718");
+    assert.deepEqual(calls, [
+      ["GET", "/pair/nearby", null, "Bearer tok"],
+      ["POST", "/pair/nearby/search", "{}", "Bearer tok"],
+      ["POST", "/pair", JSON.stringify({ kind: "client", knock_id: KNOCK, code: "ABCDEFGHJK" }), "Bearer tok"],
+      ["GET", "/pair", null, "Bearer tok"],
+      ["POST", "/pair/cancel", JSON.stringify({ kind: "worker", id: "a1b2c3d4e5f60718" }), "Bearer tok"],
+    ]);
+  });
+});
