@@ -282,6 +282,7 @@ class Waiter:
         sleep: Callable[[float], None],
         discover: Callable[[], list[Any]],
         post: Callable[..., Reply] = post_json,
+        first_contact: Callable[[str], None] | None = None,
     ):
         self.device = device
         self.server = server
@@ -300,6 +301,9 @@ class Waiter:
         self.none_said_at: float | None = None
         self.dropped: set[str] = set()
         self.reported: set[tuple[str, str]] = set()
+        #: URL 마다 첫 신청 직전에 한 번 부른다(평문 경고, §4.5 ② · F38)
+        self.first_contact = first_contact
+        self.contacted: set[str] = set()
 
     # ── 찾기(LAN 모드) ──────────────────────────────────────────────────────
 
@@ -363,6 +367,11 @@ class Waiter:
 
     def _knock(self, target: _Target) -> Ready | None:
         d = self.device
+        if target.url not in self.contacted:
+            # 기기 비밀을 실은 첫 요청 **전에** — LAN 모드의 URL 은 찾은 뒤에야 안다(P3 1라운드)
+            self.contacted.add(target.url)
+            if self.first_contact is not None:  # mutcheck: knock-plain-warning-after-the-secret
+                self.first_contact(target.url)
         nonce = secrets.token_hex(32)
         body = {
             "v": 1,

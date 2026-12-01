@@ -1123,3 +1123,28 @@ def test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been
     assert INTERRUPTED_MAY_BE_ISSUED in err, err
     assert len(srv.proof_claims()) == 1
     assert files_under(cfg) == []
+
+
+def test_lan_mode_warns_about_a_plain_url_before_its_first_knock(monkeypatch, servers, cfg):
+    """§4.5 ② · F38 · P3 1라운드 LOW: LAN 모드에서 찾은 코디네이터의 평문 URL 경고는 그 URL 로
+    기기 비밀을 실은 첫 신청을 보내기 **전에** 한 번 나온다(claim 직전이 아니라)."""
+    events: list[tuple[str, str]] = []
+
+    def warnings(urls: list[str]) -> list[str]:
+        events.extend(("warn", u) for u in urls)
+        return [f"plain text to {u}" for u in urls]
+
+    monkeypatch.setattr(cli, "pair_url_warnings", warnings)
+    fake = Fake(announcer=Announcer())
+    srv = servers(fake, open_after=3)
+
+    def knocked(s: KnockServer, doc: dict[str, Any]) -> Any:
+        events.append(("knock", s.url))
+        return None
+
+    srv.knock_answer = knocked
+    fake.world.discover = lambda: found_at(srv.url)
+    assert go(fake, *worker()) == 0, fake.text
+    assert events[0] == ("warn", srv.url), events
+    assert events.count(("warn", srv.url)) == 1, events
+    assert fake.err.getvalue().count(f"warning: plain text to {srv.url}") == 1

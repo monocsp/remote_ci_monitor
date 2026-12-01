@@ -1514,6 +1514,7 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
             clock=world.clock,
             sleep=world.sleep,
             discover=world.discover,
+            first_contact=plain_warnings,
         )
         while True:
             ready = waiter.wait_ready()
@@ -1530,7 +1531,6 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
                     f"--pool {job.pool} differs from the coordinator's pool '{ready.pool}' — "
                     "nothing was issued"
                 )
-            plain_warnings(ready.url)
             try:
                 doc = waiter.claim(ready)
             except KeyboardInterrupt:
