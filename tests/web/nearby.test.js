@@ -581,3 +581,122 @@ describe("viewers off does not claim one cause", () => {
     assert.match(M.viewersModel(off, "ko", TZ, NOW).lines[0], /광고가 꺼졌거나 응답기가 없/);
   });
 });
+
+// ── 3라운드(P5 엣지 감사 GAP 1 · 2 · 5 · 8) ──
+
+describe("GAP1 a refused token on any nearby call", () => {
+  test("401 and 403 are a lost token; other failures are not", () => {
+    const M = N();
+    assert.equal(typeof M.tokenLost, "function", "rcm.nearby.tokenLost is missing");
+    assert.equal(M.tokenLost({ ok: false, status: 401, body: null }), true);
+    assert.equal(M.tokenLost({ ok: false, status: 403, body: { error: "admin only" } }), true);
+    [200, 202, 0, 404, 409, 429, 500, 503].forEach((s) =>
+      assert.equal(M.tokenLost({ ok: s < 300, status: s, body: null }), false, String(s)));
+    assert.equal(M.tokenLost(null), false);
+  });
+});
+
+describe("GAP2 a finished window stays finished", () => {
+  const open = Object.assign({}, WIN);
+  const read = (row) => ({ ok: true, status: 200, body: { windows: [row] } });
+  test("a late 'open' answer does not reopen a used, closed or gone window", () => {
+    const M = N();
+    const used = Object.assign({}, WIN, { state: "used", paired: { name: "mbp-kim" } });
+    const closed = Object.assign({}, WIN, { state: "closed", reason: "cancelled" });
+    const gone = M.windowNext(WIN, { ok: true, status: 200, body: { windows: [] } }, "en");
+    [used, closed, gone].forEach((prev) => {
+      const next = M.windowNext(prev, read(open), "en");
+      assert.equal(next.state, prev.state, prev.state);
+      const l = M.windowLine(next, dev(), true, "en", TZ, NOW, URL_HINT);
+      assert.equal(l.poll, false, prev.state);
+      assert.equal(l.cancellable, false, prev.state);
+      assert.doesNotMatch(l.text, /Waiting/, prev.state);
+    });
+  });
+  test("an unread window comes back to open when the server says so", () => {
+    const M = N();
+    const unk = M.windowNext(WIN, { ok: false, status: 503, body: null }, "en");
+    assert.equal(M.windowNext(unk, read(open), "en").state, "open");
+  });
+});
+
+describe("GAP5 a window state the page does not know", () => {
+  test("anything but open, used and closed is unknown and read again — not closed", () => {
+    const M = N();
+    [{ state: "paused" }, { state: "gone" }, { state: null }, {}].forEach((patch) => {
+      const row = Object.assign({}, WIN, { state: undefined }, patch);
+      const next = M.windowNext(WIN, { ok: true, status: 200, body: { windows: [row] } }, "en");
+      assert.equal(next.state, "unknown", JSON.stringify(patch));
+      ["en", "ko"].forEach((lang) => {
+        const l = M.windowLine(next, dev(), true, lang, TZ, NOW, URL_HINT);
+        assert.equal(l.state, "unknown", lang + JSON.stringify(patch));
+        assert.equal(l.poll, true, "keeps reading");
+        assert.equal(l.cancellable, false);
+        assert.doesNotMatch(l.text, /Closed|닫힘|Waiting|기다리는 중/, l.text);
+      });
+    });
+    const odd = M.windowNext(WIN, { ok: true, status: 200, body: { windows: [Object.assign({}, WIN, { state: "paused" })] } }, "en");
+    assert.ok(M.windowLine(odd, dev(), true, "en", TZ, NOW, URL_HINT).text.includes("paused"));
+  });
+  test("windowLine on its own: a strange state is unknown, not closed", () => {
+    const l = N().windowLine(Object.assign({}, WIN, { state: "suspended" }), dev(), true, "en", TZ, NOW, URL_HINT);
+    assert.equal(l.state, "unknown");
+    assert.equal(l.poll, true);
+  });
+});
+
+describe("GAP8 time limits and slower reads after failures", () => {
+  // 가짜 시계 — 타이머를 받아 두고 시험이 손으로 돌린다(벽시계를 기다리지 않는다)
+  function fakeClock() {
+    const timers = new Map();
+    let next = 1;
+    return {
+      timers,
+      setTimeout: (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      fire(ms) {
+        for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.fn(); }
+      },
+    };
+  }
+  test("a read that never answers ends after 10 s, a write after 30 s; the request is aborted", async () => {
+    const M = N();
+    const clock = fakeClock();
+    const signals = [];
+    const hang = (path, opts) => { signals.push([opts.method, path, opts.signal]); return new Promise(() => {}); };
+    const api = M.makeNearbyApi(hang, () => "tok", clock);
+    const reads = [api.nearby(), api.windows()];
+    const writes = [api.search(), api.open({ kind: "worker" }), api.cancel("worker", "a1b2c3d4e5f60718")];
+    assert.deepEqual([...clock.timers.values()].map((t) => t.ms).sort((a, b) => a - b),
+      [10000, 10000, 30000, 30000, 30000]);
+    clock.fire(10000);
+    for (const r of reads) {
+      const got = await r;
+      assert.equal(got.ok, false);
+      assert.equal(got.status, 0);
+      assert.equal(got.timeout, 10000);
+    }
+    const readSignals = signals.filter(([m]) => m === "GET").map(([, , s]) => s);
+    assert.equal(readSignals.length, 2);
+    assert.ok(readSignals.every((s) => s && s.aborted), "the timed-out reads are aborted");
+    clock.fire(30000);
+    for (const w of writes) assert.equal((await w).timeout, 30000);
+    assert.match(M.errorDetail({ ok: false, status: 0, body: null, timeout: 10000 }, "en"), /10 s/);
+    assert.match(M.errorDetail({ ok: false, status: 0, body: null, timeout: 10000 }, "ko"), /10초/);
+  });
+  test("an answer in time clears its timer", async () => {
+    const clock = fakeClock();
+    const ok = () => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{}") });
+    const r = await N().makeNearbyApi(ok, () => "tok", clock).nearby();
+    assert.equal(r.status, 200);
+    assert.equal(clock.timers.size, 0);
+  });
+  test("two failures in a row keep the pace, then the wait doubles up to a cap", () => {
+    const M = N();
+    assert.equal(typeof M.backoffMs, "function", "rcm.nearby.backoffMs is missing");
+    const list = [0, 1, 2, 3, 4, 5, 6, 9].map((n) => M.backoffMs(M.NEARBY_REFRESH_MS, n, M.NEARBY_REFRESH_MAX_MS));
+    assert.deepEqual(list, [5000, 5000, 5000, 10000, 20000, 40000, 60000, 60000]);
+    const win = [0, 2, 3, 4, 5, 40].map((n) => M.backoffMs(M.NEARBY_WINDOW_POLL_MS, n, M.NEARBY_WINDOW_POLL_MAX_MS));
+    assert.deepEqual(win, [2000, 2000, 4000, 8000, 16000, 30000]);
+  });
+});
