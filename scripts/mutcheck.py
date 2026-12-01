@@ -121,6 +121,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      + 2라운드 넷: 보낼 때 코드 칸을 안 비움(Chrome) · 사라진 창을 기다리는 중으로 · 만료가 지난
      창을 기다리는 중으로 · 실패한 검색에 「기기 없음」 (P3 1라운드 MED)
      + 3라운드 둘: 401 · 403 을 토큰 거절로 안 봄 · 끝난 창을 늦은 「열림」 이 되돌림 (P5 MED)
+     + 4라운드 하나: 답 없는 연결을 창 목록을 읽지 않고 실패로 단정함 (P6 MED)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -16934,6 +16935,20 @@ MUTANTS = (
             "   // mutcheck: nearby-window-finished-reopened\n"
         ),
         new="    if (false) return p;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 4라운드 — P6 확인 지적(결과를 모르는 연결) ──
+    Mutant(
+        # 답이 없거나 이유 없는 5xx 로 끝난 연결을 바로 실패로 단정한다 — 서버에 열린 창이 있어도
+        # 따라가지 않고 「연결하지 못했습니다」 라고 그린다(P6 지적 1)
+        name="nearby-open-unsure-called-failed",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return !res.ok && (res.status === 0 || (res.status >= 500 && !coded));"
+            "   // mutcheck: nearby-open-unsure-called-failed\n"
+        ),
+        new="    return false;\n",
         tests=("tests/web/nearby.test.js",),
         runner="node",
     ),
