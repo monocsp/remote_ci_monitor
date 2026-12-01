@@ -1071,8 +1071,15 @@ def _start_round_and_return_to_editing(srv) -> None:
     rel = wait_run(srv, body["release_id"])
     log = Path(rel["log_path"]).read_text()
     assert "driver --build-name 1.1.1 --version-id 1 --dry-run" in log
+
+    # 감시 스레드는 행을 쓰고 **그다음에** 로그 줄을 남긴다(`_version_settle`) — 둘 다 기다린다.
+    # 상태만 기다리고 줄을 곧바로 보면 부하 속에서 빨갛다(rcm-ci 잡 4557, FL2)
+    def settled() -> bool:
+        ended = any("round #1 ended → editing" in m for m in srv.server_log)
+        return ended and srv.store.get_version(vid)["state"] != "running"
+
     deadline = 200
-    while srv.store.get_version(vid)["state"] == "running" and deadline:
+    while not settled() and deadline:
         deadline -= 1
         time.sleep(0.05)
     assert srv.store.get_version(vid)["state"] == "editing"
