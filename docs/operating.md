@@ -1810,8 +1810,11 @@ What the coordinator does and keeps:
 - **The server never connects to a machine.** The search asks the multicast group for three
   seconds and listens; the machine always pulls. Rows show the source address of what arrived.
 - **Limits.** The list keeps 32 machines and at most 4 per source address; a machine not heard from
-  for 120 seconds leaves it (after 10 seconds it shows as stale). A row that only mDNS has seen
-  gives way first; a machine that asked directly, or one with an open window, stays.
+  for 120 seconds leaves it (after 10 seconds it shows as stale). When a limit is reached, a row
+  that only mDNS has seen gives way first. A machine that asks directly keeps its row while it keeps
+  asking; once it has been quiet for more than 10 seconds, a new machine asking directly can take
+  its place (from the same address, or from any address when the list is full). An mDNS answer
+  never pushes out a machine that asked directly, and a row with an open window always stays.
   `devices_truncated` counts what the limits kept out or pushed out since the server started.
 - **One window per kind.** A knock window counts as the open `worker` (or `client`) window:
   `rcm pair --worker` answers `a worker pairing window is already open until …` while one is open,
