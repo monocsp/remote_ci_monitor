@@ -1472,16 +1472,15 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
     assert job is not None and job.knock
     asked = job.kind
     server = job.url or None
-    in_wsl = server is None and world.in_wsl()
+    # `os` 는 `--server` 여도 `wsl` 이다. 경고는 LAN 모드일 때만(`kc.show`)
+    in_wsl = bool(world.in_wsl())
     device = kc.new_device(
         host_name=_host_name(world),
-        os_name=core.knock_os(world.platform, bool(in_wsl)),
+        os_name=core.knock_os(world.platform, in_wsl),
         version=core.knock_version(__version__),
         role=job.kind,
     )
-    kc.show(
-        device, server=server, in_wsl=bool(in_wsl), out=world.stdout, say=lambda s: _say(world, s)
-    )
+    kc.show(device, server=server, in_wsl=in_wsl, out=world.stdout, say=lambda s: _say(world, s))
     warned: set[str] = set()
 
     def plain_warnings(url: str) -> None:
