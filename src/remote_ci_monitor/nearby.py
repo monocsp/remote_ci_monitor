@@ -227,8 +227,8 @@ class _Row:
 class NearbyList:
     """연결을 기다리는 기기의 목록(§4.4). 잠금 하나가 갱신 · 밀어냄 · 읽기를 차례로 세운다.
 
-    `pinned` 는 열린 창에 묶인 knock id 다. 그 행은 어떤 상한으로도 밀어내지 않는다. 낡은 행은
-    읽고 쓸 때마다 지운다(120초)."""
+    `pinned` 는 열린 창에 묶인 knock id 다. 그 행은 어떤 상한으로도 밀어내지 않고 120초 낡음으로도
+    지우지 않는다. 나머지 낡은 행은 읽고 쓸 때마다 지운다(120초)."""
 
     def __init__(
         self,
@@ -245,8 +245,15 @@ class NearbyList:
 
     # ── 안쪽(잠금 안에서 부른다) ──
 
-    def _prune(self, now: datetime) -> None:
-        gone = [k for k, r in self._rows.items() if _age(now, r.last_seen) > NEARBY_STALE_SECONDS]
+    def _prune(self, now: datetime, pinned: frozenset[str]) -> None:
+        """120초 넘게 안 본 행을 지운다. 열린 창에 묶인 행은 남긴다 — 지우면 창은 열린 채 목록에서
+        그 기기와 창이 사라진다. 창이 닫히면 다음 읽기 · 쓰기에서 보통 규칙대로 지운다."""
+        gone = [
+            k
+            for k, r in self._rows.items()
+            if _age(now, r.last_seen) > NEARBY_STALE_SECONDS
+            and k not in pinned  # mutcheck: nearby-prunes-open-window-row
+        ]
         for kid in gone:  # mutcheck: nearby-stale-never-dropped
             del self._rows[kid]
 
@@ -344,7 +351,7 @@ class NearbyList:
         `waiting` 바이트다). 처음 직접 신청의 값과 다른 칸이 오면 `changed_since_first` 를 켜고
         행이 지워질 때까지 그대로 둔다(결정 427)."""
         with self.lock:
-            self._prune(now)
+            self._prune(now, pinned)
             row = self._rows.get(knock_id)
             if row is None:
                 if not self._make_room(addr, direct=True, pinned=pinned, now=now):
@@ -375,7 +382,7 @@ class NearbyList:
     def mdns(self, knock: Knock, now: datetime, pinned: frozenset[str] = frozenset()) -> None:
         """mDNS 답 하나(검색이 모은 `Knock`)."""
         with self.lock:
-            self._prune(now)
+            self._prune(now, pinned)
             self._seen_over_mdns(knock, now, pinned)
 
     def apply_search(
@@ -383,15 +390,15 @@ class NearbyList:
     ) -> None:
         """검색 한 번의 결과를 넣는다. 수집 상한에서 버린 답도 `truncated` 에 센다."""
         with self.lock:
-            self._prune(now)
+            self._prune(now, pinned)
             for knock in result.found:
                 self._seen_over_mdns(knock, now, pinned)
             self.truncated += result.dropped
 
-    def contains(self, knock_id: str, now: datetime) -> bool:
+    def contains(self, knock_id: str, now: datetime, pinned: frozenset[str] = frozenset()) -> bool:
         """그 knock id 가 지금 목록에 있나(직접 신청으로 확인된 행이든 mDNS 로만 본 행이든)."""
         with self.lock:
-            self._prune(now)
+            self._prune(now, pinned)
             return knock_id in self._rows
 
     def name_of(self, knock_id: str) -> str | None:
@@ -404,10 +411,10 @@ class NearbyList:
         with self.lock:
             self._rows.pop(knock_id, None)
 
-    def rows(self, now: datetime) -> list[dict[str, Any]]:
+    def rows(self, now: datetime, pinned: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
         """행 문서들(이름 → 첫 주소 순). `name_taken` 과 `window` 는 부르는 쪽이 채운다."""
         with self.lock:
-            self._prune(now)
+            self._prune(now, pinned)
             docs = [r.doc(now) for r in self._rows.values()]
         docs.sort(key=lambda d: (d["name"], d["addrs"][0] if d["addrs"] else "", d["id"]))
         return docs

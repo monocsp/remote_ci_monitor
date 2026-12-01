@@ -561,7 +561,7 @@ class PairingMixin:
         knock_name: str | None = None
         if knock_id is not None:
             # 목록에 없는 기기(사라졌거나 120초 넘게 안 보인 기기)로는 창을 열지 않는다(m5w §4.3)
-            waiting = self.nearby.contains(knock_id, self.now_fn())
+            waiting = self.nearby.contains(knock_id, self.now_fn(), self._open_knock_ids())
             if not waiting:  # mutcheck: knock-window-unknown-device-accepted
                 raise PairRefusal(
                     409, "that machine is no longer waiting — search again", code="device_gone"
@@ -1034,7 +1034,7 @@ class PairingMixin:
     def nearby_doc(self) -> dict[str, Any]:
         """`GET /pair/nearby`(admin) — 근처 목록 · 마지막 검색 · 조회자(§4.4 「목록 읽기」)."""
         now = self.now_fn()
-        rows = self.nearby.rows(now)
+        rows = self.nearby.rows(now, self._open_knock_ids())
         windows = self._pair_windows
         with windows.lock:
             windows.expire(now)
