@@ -277,6 +277,25 @@ def test_lf6_a_taken_name_refuses_the_claim_and_keeps_the_window_and_the_old_tok
     assert ps.req("GET", "/api/whoami", token=old)[0] == 200
 
 
+def test_lf6_b_a_replace_knock_window_swaps_the_token_of_that_name(ps):
+    """replace 로 연 knock 창의 claim 은 같은 이름의 토큰을 바꾼다 — 옛 토큰은 401, 새 토큰은
+    통과, 그 이름의 살아 있는 행은 하나다(P5 GAP, m5tc PI19 b 와 같은 규칙)."""
+    first = ps.paired_by_exchange("worker", "build-01")
+    ps.tokens["old"] = first["token"]
+    dev = Device("elsewhere")
+    ready = ready_window(ps, dev, name=first["name"], replace=True)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"))
+    assert status == 200, payload
+    out = json.loads(payload)
+    assert out["name"] == first["name"]
+    ps.tokens["new"] = out["token"]
+    assert ps.req("GET", "/worker/spec", token="old")[0] == 401
+    assert ps.req("GET", "/worker/spec", token="new")[0] == 200
+    active = [t for t in ps.store.list_tokens() if t.name == first["name"] and t.revoked_at is None]
+    assert len(active) == 1
+    assert ps.store.token_pair_id(first["token"]) is None
+
+
 def test_lf7_the_admin_picks_the_kind_and_admin_is_not_a_kind(ps):
     dev = Device("build-box", role="worker")
     ready = ready_window(ps, dev, "client")
