@@ -6,9 +6,11 @@
 - 기기(`new_device`): 실행마다 기기 비밀(`knock_secret`, hex 64자)과 그 파생 knock id, 코드와
   코드 키(scrypt 한 번)를 만든다. 기기 비밀 · 코드 · 코드 키는 어떤 출력 · 로그 · 파일에도 쓰지
   않는다. 기기 비밀은 `POST /pair/knock` · `POST /pair/knock/claim` 본문에만 실린다(결정 420).
-- 알림(`start_announcing` · `stop_announcing`): `--server` 가 없을 때만 PR1 의 `KnockResponder`
-  로 `_rcm-knock._tcp` 를 알린다. 첫 송신이 Local Network 거부 등으로 막히면 「waiting」 줄을
-  찍기 전에 멈춘다(§4.5 ③). 끝날 때는 언제나 goodbye 를 보낸다.
+- 알림(`Announcement` · `start_announcing` · `stop_announcing`): `--server` 가 없을 때만 PR1 의
+  `KnockResponder` 로 `_rcm-knock._tcp` 를 알린다. 첫 송신이 Local Network 거부 등으로 막히면
+  「waiting」 줄을 찍기 전에 멈춘다(§4.5 ③). 기다리는 동안 알림이 죽으면(망이 바뀜 · 소켓 오류)
+  한 번 다시 시작하고, 안 되면 한 줄로 말하고 알리지 않는 채 계속 신청한다. 끝날 때는 언제나
+  goodbye 를 보낸다.
 - 신청 고리(`Waiter.wait_ready`): `--server` 면 그 URL 하나, 아니면 `discover()` 를 30초마다 다시
   불러 찾은 코디네이터 최대 8곳에 2초마다 신청한다. 429 는 `Retry-After` 동안 그 URL 을 쉰다.
   ready 증명이 자기 코드 키로 맞을 때만 돌려준다. 틀리면 그 창에 mismatch 를 한 번 보고하고 계속
@@ -22,8 +24,10 @@ HTTP 는 리디렉트를 따르지 않고(m5tc 309) 응답을 4096 바이트까�
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
+import re
 import secrets
 import urllib.error
 import urllib.request
@@ -206,11 +210,17 @@ def show(
         say(f"warning: {cli.WSL_MULTICAST_HINT} — pass --server <URL> if no coordinator shows up")
 
 
-def waiting_line(device: Device, server: str | None) -> str:
-    """「waiting」 줄 — 기기 비밀도 코드도 싣지 않는다(knock id 의 표지는 이미 stdout 에 있다)."""
+def waiting_line(device: Device, server: str | None, *, announcing: bool = True) -> str:
+    """「waiting」 줄 — 기기 비밀도 코드도 싣지 않는다(knock id 의 표지는 이미 stdout 에 있다).
+    LAN 모드인데 알리지 못하면 「announcing」 이라고 하지 않는다(P5 1라운드 GAP 2)."""
     from remote_ci_monitor import client as rc
 
-    where = f"asking {rc.redact_userinfo(server)}" if server else "announcing on this network"
+    if server:
+        where = f"asking {rc.redact_userinfo(server)}"
+    elif announcing:
+        where = "announcing on this network"
+    else:
+        where = "asking the coordinators found on this network (not announcing)"
     return f"waiting for a coordinator to connect this machine (Ctrl-C to stop) — {where}"
 
 
@@ -243,6 +253,114 @@ def stop_announcing(responder: Any) -> None:
     """알림을 멈추며 goodbye(같은 PTR · TXT, TTL 0)를 보낸다(LF44). 성공 · 실패 · Ctrl-C 모두."""
     if responder is not None:
         responder.stop()  # mutcheck: knock-no-goodbye
+
+
+_ERRNO_IN_TEXT = re.compile(r"\[Errno (\d+)\]")
+
+
+def _errno_text(text: str) -> str:
+    """`OSError: [Errno 50] Network is down` 같은 글에서 errno 이름(`ENETDOWN`)을, 없으면 글
+    그대로(제어문자를 걷어 200자까지)."""
+    from remote_ci_monitor.mdns import SEND_ERROR
+
+    if text.startswith(SEND_ERROR):
+        return text[len(SEND_ERROR) :]
+    m = _ERRNO_IN_TEXT.search(text)
+    if m is not None and int(m.group(1)) in errno.errorcode:
+        return errno.errorcode[int(m.group(1))]
+    return _server_text(text) or "unknown error"
+
+
+def announce_trouble(responder: Any) -> str | None:
+    """알림이 죽었으면 그 까닭, 살았으면 None. `error` 는 연속 송신 실패(`cannot send on this
+    network: <errno>`)나 응답기 스레드의 예외이고, 끝난 스레드는 받기가 실패했다는 뜻이다(소켓이
+    닫힘 · 망이 바뀜 — PR1 의 `_serve` 는 그 errno 를 남기지 않는다)."""
+    error = getattr(responder, "error", None)
+    if error:
+        return _errno_text(str(error))
+    thread = getattr(responder, "_thread", None)
+    if thread is not None and not thread.is_alive():
+        return "its socket stopped receiving"
+    return None
+
+
+class Announcement:
+    """③ LAN 모드의 알림 하나와 그 건강(P5 1라운드 GAP 2). `start` 는 처음 알림이고 막히면
+    `KnockStop` 이다(LF33). 그 밖의 첫 송신 오류와, 기다리는 동안 `check` 가 본 죽음은 같은
+    규칙이다: 한 번(실행 전체에서) 다시 시작해 보고, 안 되면 stderr 에 한 줄을 한 번 내고 알리지
+    않은 채 둔다(찾은 코디네이터에는 계속 신청한다). 알리지 못하는데 알린다고 하지 않는다."""
+
+    def __init__(
+        self,
+        device: Device,
+        factory: Callable[..., Any],
+        *,
+        platform: str,
+        say: Callable[[str], None],
+    ):
+        self.device = device
+        self.factory = factory
+        self.platform = platform
+        self.say = say
+        self.responder: Any = None
+        self.restarted = False
+        #: 알리기를 그만둔 까닭 — 알리고 있으면 None
+        self.lost: str | None = None
+
+    @property
+    def on(self) -> bool:
+        return self.responder is not None
+
+    def start(self) -> None:
+        self.responder = start_announcing(self.device, self.factory, platform=self.platform)
+        code = self.responder.first_send_error
+        if code is not None:  # `BLOCKED_CODES` 가 아닌 송신 오류 — 죽은 알림과 같은 규칙
+            self._recover(code)
+
+    def check(self) -> None:
+        """기다리는 고리가 돌 때마다 — 죽었으면 다시 시작하거나 그만둔다."""
+        if self.responder is None:
+            return
+        why = announce_trouble(self.responder)
+        if why is not None:
+            self._recover(why)
+
+    def _recover(self, why: str) -> None:
+        stop_announcing(self.responder)  # 죽은 소켓에도 goodbye 를 해 본다
+        self.responder = None
+        if not self.restarted:
+            self.restarted = True
+            again, why_again = self._again()
+            if again is not None:
+                self.responder = again
+                self.say(f"the announcement on this network stopped ({why}) — started it again")
+                return
+            why = why_again or why
+        self.lost = why
+        self.say(
+            f"no longer announcing on this network: {why} — still asking any coordinator found "
+            "here; or stop and run again with --server <URL>"
+        )
+
+    def _again(self) -> tuple[Any, str | None]:
+        d = self.device
+        try:
+            r = self.factory(
+                d.knock_id, host_name=d.host_name, os_name=d.os_name, version=d.version, role=d.role
+            )
+            if not r.start():
+                return None, _errno_text(str(r.error or ""))
+        except Exception as e:  # noqa: BLE001 — 다시 시작은 덤이다. 실패는 그만두는 까닭이 된다
+            return None, _errno_text(f"{type(e).__name__}: {e}")
+        code = r.first_send_error
+        if code is not None:
+            stop_announcing(r)
+            return None, code
+        return r, None
+
+    def stop(self) -> None:
+        stop_announcing(self.responder)
+        self.responder = None
 
 
 # ── 신청 고리 ────────────────────────────────────────────────────────────────
@@ -283,6 +401,7 @@ class Waiter:
         discover: Callable[[], list[Any]],
         post: Callable[..., Reply] = post_json,
         first_contact: Callable[[str], None] | None = None,
+        health: Callable[[], None] | None = None,
     ):
         self.device = device
         self.server = server
@@ -304,6 +423,8 @@ class Waiter:
         #: URL 마다 첫 신청 직전에 한 번 부른다(평문 경고, §4.5 ② · F38)
         self.first_contact = first_contact
         self.contacted: set[str] = set()
+        #: 고리가 돌 때마다 부른다 — LAN 모드의 알림 건강(`Announcement.check`, P5 1라운드 GAP 2)
+        self.health = health
 
     # ── 찾기(LAN 모드) ──────────────────────────────────────────────────────
 
@@ -349,6 +470,8 @@ class Waiter:
                     f"no coordinator connected this machine within {KNOCK_GIVE_UP_MINUTES} "
                     "minutes — run it again"
                 )
+            if self.health is not None:  # mutcheck: knock-dead-announcement-unnoticed
+                self.health()
             if self.server is None and now >= self.next_discover:
                 self._discover(now)
             for target in list(self.targets.values()):
@@ -554,6 +677,7 @@ __all__ = [
     "KNOCK_POLL_SECONDS",
     "KNOCK_REDISCOVER_SECONDS",
     "KNOCK_WARN_EVERY_SECONDS",
+    "Announcement",
     "Device",
     "KnockStop",
     "Ready",
@@ -561,6 +685,7 @@ __all__ = [
     "Waiter",
     "new_device",
     "post_json",
+    "announce_trouble",
     "show",
     "start_announcing",
     "stop_announcing",

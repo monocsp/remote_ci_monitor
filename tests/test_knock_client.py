@@ -265,3 +265,98 @@ def test_the_knock_flag_is_in_the_shared_setup_parser():
     """F28: `--knock` 은 setup 과 운영 보호 훅이 함께 쓰는 정의에 있다."""
     assert core.parse_args(["--role", "worker", "--knock"]).knock is True
     assert core.parse_args(["--role", "worker"]).knock is False
+
+
+# ── 알림의 건강(P5 1라운드 GAP 2) ────────────────────────────────────────────
+
+
+class Thread:
+    def __init__(self, alive: bool = True):
+        self.alive = alive
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+
+class Responder:
+    """`KnockResponder` 대역 — 소켓 없이 `error` · 스레드 · 첫 송신 오류만 흉내 낸다."""
+
+    def __init__(self, *, opens: bool = True, first: str | None = None, error: str | None = None):
+        self.opens = opens
+        self.first_send_error = first
+        self.error = error
+        self._thread: Thread | None = None
+        self.stopped = 0
+
+    def start(self) -> bool:
+        if not self.opens:
+            return False
+        self._thread = Thread()
+        return True
+
+    def stop(self) -> None:
+        self.stopped += 1
+
+
+def announcement(*made: Responder) -> tuple[kc.Announcement, list[str], list[Responder]]:
+    queue = list(made)
+    used: list[Responder] = []
+    said: list[str] = []
+
+    def factory(knock_id: str, **kw: Any) -> Responder:
+        r = queue.pop(0)
+        used.append(r)
+        return r
+
+    a = kc.Announcement(device(), factory, platform="linux", say=said.append)
+    return a, said, used
+
+
+def test_p5_gap2_an_announcement_with_a_send_error_restarts_once_then_stops_for_good():
+    """P5 1라운드 GAP 2: 응답기의 `error`(연속 송신 실패, `cannot send on this network: <errno>`)를
+    `check` 가 본다. 한 번 다시 시작하고, 새것도 죽으면 그 errno 로 한 줄을 내고 그만둔다. 그 뒤의
+    `check` 는 조용하다. 죽은 것마다 goodbye 를 해 본다."""
+    first, second = Responder(), Responder()
+    a, said, used = announcement(first, second)
+    a.start()
+    assert a.on and said == []
+    a.check()
+    assert said == [] and used == [first]
+    first.error = "cannot send on this network: ENETDOWN"
+    a.check()
+    assert said == ["the announcement on this network stopped (ENETDOWN) — started it again"]
+    assert a.on and a.responder is second and first.stopped == 1
+    second.error = "cannot send on this network: EADDRNOTAVAIL"
+    a.check()
+    a.check()
+    assert said[1:] == [
+        "no longer announcing on this network: EADDRNOTAVAIL — still asking any coordinator found "
+        "here; or stop and run again with --server <URL>"
+    ]
+    assert not a.on and a.lost == "EADDRNOTAVAIL" and second.stopped == 1
+    assert used == [first, second]
+
+
+def test_p5_gap2_a_dead_thread_and_a_restart_that_cannot_open_name_the_errno():
+    """P5 1라운드 GAP 2: 응답기 스레드가 끝났다(받기 실패). 다시 시작이 소켓을 열지 못하면 그
+    errno 이름(`[Errno N]` 에서)으로 말한다. `stop` 은 두 번 불려도 된다."""
+    import errno
+
+    first = Responder()
+    broken = Responder(opens=False)
+    broken.error = f"OSError: [Errno {errno.ENETDOWN}] Network is down"
+    a, said, _ = announcement(first, broken)
+    a.start()
+    assert first._thread is not None
+    first._thread.alive = False
+    a.check()
+    assert said == [
+        "no longer announcing on this network: ENETDOWN — still asking any coordinator found "
+        "here; or stop and run again with --server <URL>"
+    ]
+    a.stop()
+    a.stop()
+    assert kc.announce_trouble(first) == "its socket stopped receiving"
+    assert kc.waiting_line(device(), None, announcing=False).endswith(
+        "— asking the coordinators found on this network (not announcing)"
+    )

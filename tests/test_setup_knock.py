@@ -1210,6 +1210,7 @@ UNSAVED = (
     "issued as 'build-01' but not saved — on the coordinator: rcm token revoke build-01, then "
     "open a new window"
 )
+NO_LONGER = "no longer announcing on this network: "
 
 
 def at(clock: Clock, when: float, do: Callable[[], None]) -> Callable[[float], None]:
@@ -1325,3 +1326,75 @@ def test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced(monkeypa
     assert (cfg / "worker.toml").read_text() == THEIRS
     assert files_under(cfg) == ["worker.toml"]
     assert UNSAVED in fake.err.getvalue(), fake.err.getvalue()
+
+
+def kill_first_announcement(announcer: Announcer) -> Callable[[], None]:
+    """첫 응답기의 소켓이 죽는다(망이 바뀜) — 그 스레드가 끝날 때까지 기다려 시험이 흔들리지
+    않게 한다."""
+
+    def kill() -> None:
+        announcer.sock.kill()
+        thread = announcer.made[0]._thread
+        assert thread is not None
+        thread.join(5)
+        assert not thread.is_alive()
+
+    return kill
+
+
+def test_p5_gap2_a_dead_announcement_is_restarted_once_then_reported(servers, cfg):
+    """P5 1라운드 GAP 2: LAN 모드에서 기다리는 중 알림 소켓이 죽는다(망이 바뀜). 기기는 한 번
+    다시 시작해 보고, 그것도 안 되면(망이 내려감) stderr 에 한 줄을 한 번 내고 찾은 코디네이터에
+    계속 신청한다 — 연결되면 종료 0 이다. 그 뒤로 다시 시작하지 않는다."""
+    announcer = Announcer(later=(Unopenable(OSError(errno.ENETDOWN, "Network is down")),))
+    clock = Clock()
+    fake = Fake(clock, announcer=announcer)
+    srv = servers(fake, open_after=30)
+    fake.world.discover = lambda: found_at(srv.url)
+    fake.world.sleep = at(clock, 10.0, kill_first_announcement(announcer))
+    assert go(fake, *worker()) == 0, fake.text
+    err = fake.err.getvalue()
+    lines = [x for x in err.splitlines() if x.startswith(NO_LONGER)]
+    assert lines == [
+        f"{NO_LONGER}ENETDOWN — still asking any coordinator found here; or stop and run again "
+        "with --server <URL>"
+    ], err
+    assert len(announcer.made) == 2
+    assert len(srv.proof_claims()) == 1
+
+
+def test_p5_gap2_a_dead_announcement_that_restarts_keeps_announcing(servers, cfg):
+    """P5 1라운드 GAP 2: 죽은 알림을 다시 시작해 되면 한 줄로 알리고 계속 알린다. 끝날 때
+    goodbye 는 새 소켓으로 나간다."""
+    announcer = Announcer(later=(None,))
+    clock = Clock()
+    fake = Fake(clock, announcer=announcer)
+    srv = servers(fake, open_after=30)
+    fake.world.discover = lambda: found_at(srv.url)
+    fake.world.sleep = at(clock, 10.0, kill_first_announcement(announcer))
+    assert go(fake, *worker()) == 0, fake.text
+    err = fake.err.getvalue()
+    assert NO_LONGER not in err, err
+    assert err.count("the announcement on this network stopped (") == 1, err
+    assert "— started it again" in err
+    assert len(announcer.made) == 2
+    second = announcer.socks[1].sent
+    assert goodbyes(second) == [second[-1]]
+
+
+def test_p5_gap2_a_send_error_at_start_that_is_not_blocked_is_the_same_rule(servers, cfg):
+    """P5 1라운드 GAP 2: 시작 때 첫 송신이 `BLOCKED_CODES` 가 아닌 오류(`EADDRNOTAVAIL`)로
+    실패한다. 종료 1 이 아니라 한 번 다시 시작해 보고, 안 되면 그 줄을 한 번 내고 「waiting」 줄은
+    「announcing」 이라고 하지 않는다. 찾은 코디네이터로는 연결된다."""
+    assert "EADDRNOTAVAIL" not in BLOCKED_CODES
+    announcer = Announcer(OSError(errno.EADDRNOTAVAIL, "Can't assign requested address"))
+    fake = Fake(announcer=announcer)
+    srv = servers(fake, open_after=3)
+    fake.world.discover = lambda: found_at(srv.url)
+    assert go(fake, *worker()) == 0, fake.text
+    err = fake.err.getvalue()
+    assert err.count(f"{NO_LONGER}EADDRNOTAVAIL — ") == 1, err
+    assert f"{WAITING} — announcing on this network" not in err, err
+    lan_only = f"{WAITING} — asking the coordinators found on this network (not announcing)"
+    assert lan_only in err, err
+    assert len(announcer.made) == 2

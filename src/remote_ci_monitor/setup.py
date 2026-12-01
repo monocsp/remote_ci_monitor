@@ -1547,11 +1547,18 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
 
     if server is not None:
         plain_warnings(server)
-    responder = None
+    announcement: kc.Announcement | None = None
     try:
         if server is None:
-            responder = kc.start_announcing(device, world.knock_responder, platform=world.platform)
-        _say(world, kc.waiting_line(device, server))
+            announcement = kc.Announcement(
+                device,
+                world.knock_responder,
+                platform=world.platform,
+                say=lambda s: _say(world, s),
+            )
+            announcement.start()
+        on = announcement is None or announcement.on
+        _say(world, kc.waiting_line(device, server, announcing=on))
         waiter = kc.Waiter(
             device,
             server=server,
@@ -1560,6 +1567,7 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
             sleep=world.sleep,
             discover=world.discover,
             first_contact=plain_warnings,
+            health=announcement.check if announcement is not None else None,
         )
         while True:
             ready = waiter.wait_ready()
@@ -1594,7 +1602,8 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
             raise SetupUsage(str(e)) from None
         raise SetupFailed(str(e)) from None
     finally:
-        kc.stop_announcing(responder)
+        if announcement is not None:
+            announcement.stop()
     job.url = ready.url  # LAN 모드면 찾은 그 코디네이터(`Found.address`)
     job.replaced = plan.config.exists()
     job.issued = Issued(
