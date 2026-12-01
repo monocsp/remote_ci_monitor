@@ -1450,6 +1450,16 @@ def _knock_check_free(args: argparse.Namespace, plan: Plan) -> None:
         raise SetupUsage(str(e)) from None
 
 
+class _KnockInterrupted(KeyboardInterrupt):
+    """`--knock` 기다림 · claim 중의 Ctrl-C 가 그때의 계획을 싣는다. 다시 계획했으면(⑤) `run` 이
+    쥔 계획은 옛것이라, 옛것을 보면 claim 뒤 「토큰이 발급됐을 수 있다」 안내가 사라진다(P3
+    1라운드). 그래서 경계는 이 계획으로 보고한다."""
+
+    def __init__(self, plan: Plan):
+        super().__init__()
+        self.plan = plan
+
+
 def _knock_replan(args: argparse.Namespace, world: World, kind: str) -> Plan:
     """⑤ 관리자가 고른 kind 가 `--role` 과 다르면 그 kind 로 ① 을 다시 한다 — 파일 검사 포함,
     토큰 0 인 상태다(결정 399, LF64). 다시 묻지 않는다."""
@@ -1525,11 +1535,13 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
                 doc = waiter.claim(ready)
             except KeyboardInterrupt:
                 # claim 이 나갔는지 모른다 — 나갔다고 보는 쪽이 안전하다(`--pair` 와 같은 힌트)
-                job.unanswered = True
+                job.unanswered = True  # mutcheck: knock-interrupt-after-claim-no-hint
                 raise
             if doc is None:
                 continue  # 창이 닫혔다 — 다시 기다린다
             break
+    except KeyboardInterrupt:
+        raise _KnockInterrupted(plan) from None  # 다시 계획한 계획을 경계로 넘긴다
     except kc.KnockStop as e:
         if e.usage:
             raise SetupUsage(str(e)) from None
@@ -2158,7 +2170,9 @@ def run(args: argparse.Namespace, world: World) -> int:
     except SetupFailed as e:
         _say(world, f"rcm: {e}{_issued_tail(plan)}")
         return EXIT_FAILED
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
+        if isinstance(e, _KnockInterrupted):
+            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan
         _say(world, f"\nrcm: interrupted — {_after(plan, False)}")
         return EXIT_INTERRUPTED
     except Exception as e:  # noqa: BLE001 — setup 의 맨 바깥 경계

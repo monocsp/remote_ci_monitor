@@ -1106,3 +1106,20 @@ def test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued(
     assert INTERRUPTED_MAY_BE_ISSUED in fake.err.getvalue(), fake.err.getvalue()
     assert len(srv.proof_claims()) == 1
     assert files_under(cfg) == []
+
+
+def test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been_issued(
+    monkeypatch, servers, cfg
+):
+    """§4.5 ⑤ ⑥ · P3 1라운드 MED: `--role worker` 기기를 관리자가 client 로 열어 기기가 다시
+    계획한 뒤 claim 중 Ctrl-C — 종료 130, 쓴 것 0, 그리고 같은 안내다. 경계가 다시 계획하기 전의
+    계획을 보면 이 안내가 사라진다."""
+    interrupt_after_the_claim(monkeypatch)
+    fake = Fake()
+    srv = servers(fake, kind="client")
+    assert go(fake, *worker(server=srv.url)) == 130, fake.text
+    err = fake.err.getvalue()
+    assert "the coordinator chose client for this machine (you asked for worker)" in err, err
+    assert INTERRUPTED_MAY_BE_ISSUED in err, err
+    assert len(srv.proof_claims()) == 1
+    assert files_under(cfg) == []
