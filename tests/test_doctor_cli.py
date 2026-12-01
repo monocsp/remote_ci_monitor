@@ -4964,6 +4964,76 @@ def test_x_python_the_same_python_adds_no_row(worker, env, srv, svcbin, capsys):
     assert code == 0, doc
 
 
+# ── DP: 빈칸이 든 설치 경로의 sh 트램펄린(설치 시험 VM 4-3) ─────────────────────────
+
+
+def test_dp1_doctor_measures_the_service_python_behind_a_spaced_trampoline(
+    worker, env, srv, svcbin, capsys
+):
+    """새 Mac 의 pipx 는 `~/Library/Application Support/pipx/venvs/…` 에 rcm 을 깐다. 서비스의 rcm
+    이 그 따옴표 트램펄린이면 doctor 는 따옴표 안의 Python 전체를 재서 `service python` 행을
+    낸다 — 빈칸에서 잘라 `cannot run …/Application` 모름(종료 3)이 되지 않는다."""
+    cfg = worker_toml(env, srv.url)
+    venv_bin = env / "home" / "Library" / "Application Support" / "pipx" / "venvs" / "rcm" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = script(venv_bin / "python3.12", 'echo "3 12 1 True"')
+    rcm = venv_bin / "rcm"
+    rcm.write_text(f"#!/bin/sh\n'''exec' \"{py}\" \"$0\" \"$@\"\n' '''\nimport sys\n")
+    rcm.chmod(0o755)
+    sf = service_plist(env, [str(rcm), "worker", "--config", str(cfg)], svcbin)
+    code, doc = run_json(
+        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
+    )
+    row = req(doc, "service python")
+    assert row is not None and row["state"] == "ok", doc["rcm_requirements"]
+    assert "3.12.1" in row["detail"], row
+    assert code == 0, doc
+
+
+def test_dp3_a_pip_made_console_script_in_a_spaced_venv(worker, env, srv, svcbin, capsys):
+    """진짜 pip 이 빈칸 든 venv 에 깐 콘솔 스크립트(손으로 만든 작은 wheel, `--no-index`)를 서비스의
+    rcm 으로 둔다. pip 이 쓴 트램펄린에서 doctor 가 그 venv 의 Python 을 읽는다 — 그 Python 은
+    doctor 를 돌린 것과 같은 실행 파일이라 행이 붙지 않고 종료 0 이다(VM 에서는 종료 3 이었다)."""
+    import zipfile
+
+    root = env / "home" / "Library" / "Application Support" / "pipx" / "venvs"
+    venv = root / "rcm td"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    dist = "rcm_td_probe-1.0.dist-info"
+    files = {
+        "rcm_td_probe.py": "def main():\n    return 0\n",
+        f"{dist}/METADATA": "Metadata-Version: 2.1\nName: rcm-td-probe\nVersion: 1.0\n",
+        f"{dist}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: td\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+        f"{dist}/entry_points.txt": "[console_scripts]\nrcm = rcm_td_probe:main\n",
+    }
+    wheel = root / "rcm_td_probe-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        for name, body in files.items():
+            z.writestr(name, body)
+        z.writestr(f"{dist}/RECORD", "".join(f"{n},,\n" for n in [*files, f"{dist}/RECORD"]))
+    pip = [sys.executable, "-m", "pip", "--isolated", "--disable-pip-version-check"]
+    target = ["--python", str(venv / "bin" / "python")]
+    subprocess.run(
+        [*pip, *target, "install", "--no-index", "--no-deps", "-q", str(wheel)],
+        check=True,
+        capture_output=True,
+    )
+    rcm = venv / "bin" / "rcm"
+    head = rcm.read_text().splitlines()
+    # pip 이 빈칸 경로에 쓰는 꼴 그대로인지 먼저 본다 — 꼴이 바뀌면 이 시험이 보는 것이 없다
+    assert head[0] == "#!/bin/sh" and head[1].startswith("'''exec' \""), head[:3]
+    assert doctor.service_interpreter(str(rcm), None) == str(venv / "bin" / "python")
+    cfg = worker_toml(env, srv.url)
+    sf = service_plist(env, [str(rcm), "worker", "--config", str(cfg)], svcbin)
+    code, doc = run_json(
+        capsys, "--role", "worker", "--config", str(cfg), "--service-file", str(sf)
+    )
+    assert req(doc, "service python") is None, doc["rcm_requirements"]
+    assert code == 0, doc
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # M5t-c PR3 — `rcm doctor` 의 짝짓기(§4.3 `auto` 표 A5 · A6 · A7 · A9 · A10, §4.6 `rcm doctor`
 # 행, PI41 · PI50). 서버는 `test_pairing_client.Recorder`(hello 를 진짜처럼 계산하는
