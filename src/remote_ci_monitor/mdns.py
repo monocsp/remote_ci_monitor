@@ -24,11 +24,12 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from remote_ci_monitor.core.knock import knock_instance_label, knock_txt
 from remote_ci_monitor.core.mdns import (
+    KNOCK_SERVICE,
     MDNS_GROUP,
     MDNS_PORT,
     SERVICE,
@@ -37,6 +38,7 @@ from remote_ci_monitor.core.mdns import (
     Knock,
     MdnsError,
     RateLimiter,
+    asks_for_service,
     decode,
     encode_goodbye,
     encode_knock_response,
@@ -46,6 +48,7 @@ from remote_ci_monitor.core.mdns import (
     is_query,
     knock_goodbye,
     knock_instance_name,
+    knocks_from_records,
     order_ipv4s,
     query_id,
     should_answer,
@@ -221,6 +224,13 @@ class Responder:
             questions, _ = decode(packet)
         except MdnsError:
             return None
+        if self.on_query is not None and addr and asks_for_service(questions):
+            try:
+                self.on_query(addr)
+            except Exception as e:  # noqa: BLE001 — 기록이 실패해도 답은 나간다
+                if not self._hook_failed:  # 질의 홍수에 로그가 같은 줄로 차지 않게 한 번만
+                    self._hook_failed = True
+                    self.log(f"mdns: query hook failed: {type(e).__name__}: {e}")
         if not self._should_answer(questions):
             return None
         if not self.limiter.allow(self.clock()):
@@ -433,7 +443,65 @@ def search_knocks(
     모은다. 깨진 패킷은 건너뛴다. 같은 knock id 의 답은 마지막 값으로 합치고 출발 주소는 처음 본
     순서로 `KNOCK_SEARCH_ADDRS_MAX` 개까지 남긴다. 검색 질의는 멀티캐스트 그룹으로만 나간다.
     답한 기기의 주소로는 아무것도 보내지 않는다(결정 404)."""
-    return KnockSearch(found=(), error=None, dropped=0)
+    try:
+        sock = sock_factory() if sock_factory else _querier_socket()
+    except OSError as e:
+        return KnockSearch(found=(), error=errno_name(e), dropped=0)
+    found: dict[str, Knock] = {}
+    dropped = 0
+    error: str | None = None
+    query = encode_query([(KNOCK_SERVICE, TYPE_PTR)])
+    deadline = clock() + timeout
+    next_send = clock()
+    sends = 0
+    sent_any = False
+    try:
+        while True:
+            now = clock()
+            if sends < 2 and now >= next_send:
+                failures: list[OSError] = []
+                if _send_query(sock, query, (MDNS_GROUP, mdns_port), failures):
+                    sent_any = True
+                elif not sent_any:
+                    error = errno_name(failures[-1]) if failures else "OSError"
+                    break
+                sends += 1
+                next_send = now + 0.4
+            remaining = deadline - now
+            if remaining <= 0:
+                break
+            try:
+                sock.settimeout(min(0.2, remaining))
+                packet, addr = sock.recvfrom(RECV_SIZE)
+            except TimeoutError:
+                continue
+            except OSError as e:
+                error = errno_name(e)
+                break
+            if not packet or is_query(packet):
+                continue
+            try:
+                _, records = decode(packet)
+            except (MdnsError, struct.error, IndexError):
+                continue
+            src = str(addr[0]) if addr else ""
+            for knock in knocks_from_records(records):
+                prev = found.get(knock.knock_id)
+                if prev is not None:
+                    addrs = prev.addrs
+                    if src and src not in addrs and len(addrs) < KNOCK_SEARCH_ADDRS_MAX:
+                        addrs = (*addrs, src)
+                    found[knock.knock_id] = replace(knock, addrs=addrs)
+                elif len(found) < limit:
+                    found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
+                else:
+                    dropped += 1
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    return KnockSearch(found=tuple(found.values()), error=error, dropped=dropped)
 
 
 def discover(
