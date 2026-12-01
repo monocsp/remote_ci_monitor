@@ -288,6 +288,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      않음 · goodbye 없음 · 60분 상한 없음 · 3xx 를 따라감 · Local Network 거부를 무시 · 기기 비밀을
      찍음 · WSL 경고 없음 · 찾은 0 줄 없음 · 429 뒤 바로 다시 신청(`knock_client.py` · `setup.py`,
      `tests/test_setup_knock.py` · `tests/test_knock_client.py`)
+  M5w PR2 2라운드 — 다섯: 아주 긴 Retry-After 로 멈춤 · claim 뒤 답을 잃어도 토큰 안내 없음 ·
+     claim 중 Ctrl-C 의 토큰 안내 없음 · 다시 계획 뒤 Ctrl-C 가 옛 계획을 봄 · LAN 평문 경고가
+     첫 신청 뒤(`core/setup.py` · `knock_client.py` · `setup.py`)
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -16913,6 +16916,8 @@ MUTANTS = (
         tests=(
             "tests/test_setup_knock.py::"
             "test_lf64_a_worker_knock_the_coordinator_opens_as_client_writes_client_toml_only",
+            "tests/test_setup_knock.py::"
+            "test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_only",
         ),
     ),
     Mutant(
@@ -17001,6 +17006,77 @@ MUTANTS = (
             "  # mutcheck: knock-ignores-retry-after\n"
         ),
         tests=("tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",),
+    ),
+    # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
+    Mutant(
+        # 아주 긴 `Retry-After` 를 그대로 `int()` 에 넣는다 — 4301자리 값 하나가 `ValueError` 로
+        # 기기의 기다림을 끝낸다(위장 응답기의 429 한 번)
+        name="knock-retry-after-huge-crashes",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "    if len(digits) > _RETRY_AFTER_MAX_DIGITS:"
+            "  # mutcheck: knock-retry-after-huge-crashes\n"
+        ),
+        new="    if False:  # mutcheck: knock-retry-after-huge-crashes\n",
+        tests=(
+            "tests/test_knock_client.py::test_lf107_a_huge_retry_after_is_the_cap_not_a_crash",
+            "tests/test_setup_knock.py::test_lf107_a_huge_retry_after_keeps_the_device_waiting",
+        ),
+    ),
+    Mutant(
+        # claim 을 보낸 뒤 답을 잃어도 「nothing was saved」 만 말한다 — 서버가 낸 토큰이 폐기되지
+        # 않고 남는다(`--pair` 의 `PAIR_NO_ANSWER` 와 같은 길)
+        name="knock-claim-lost-answer-no-hint",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "        if status == 0 or status >= 500:"
+            "  # mutcheck: knock-claim-lost-answer-no-hint\n"
+        ),
+        new="        if False:  # mutcheck: knock-claim-lost-answer-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_claim_sent_but_unanswered_is_exit_1_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # claim 중 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(`setup-interrupt-after-send-no-hint` 의
+        # `--knock` 판)
+        name="knock-interrupt-after-claim-no-hint",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "                job.unanswered = True"
+            "  # mutcheck: knock-interrupt-after-claim-no-hint\n"
+        ),
+        new="                pass  # mutcheck: knock-interrupt-after-claim-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # 경계가 다시 계획하기 전의 계획으로 보고한다 — 다시 계획한 뒤 claim 중 Ctrl-C 의 안내가
+        # 사라진다
+        name="knock-interrupt-forgets-the-replan",
+        path="src/remote_ci_monitor/setup.py",
+        old="            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        new="            pass  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # LAN 모드의 평문 URL 경고를 첫 신청 전에 내지 않는다 — 기기 비밀이 평문으로 먼저 나간다
+        name="knock-plain-warning-after-the-secret",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.first_contact is not None:"
+            "  # mutcheck: knock-plain-warning-after-the-secret\n"
+        ),
+        new="            if False:  # mutcheck: knock-plain-warning-after-the-secret\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
+        ),
     ),
 )
 

@@ -525,7 +525,7 @@ class Waiter:
                 f"the coordinator already has a token{named} — pick another name (or replace) "
                 "on its Nearby tab and connect again; nothing was saved"
             )
-        if status == 0 or status >= 500:
+        if status == 0 or status >= 500:  # mutcheck: knock-claim-lost-answer-no-hint
             raise KnockStop(f"no answer to the claim from {shown} — {_MAY_BE_ISSUED}")
         said = _server_text(doc.get("error") if isinstance(doc, dict) else None)
         raise KnockStop(
