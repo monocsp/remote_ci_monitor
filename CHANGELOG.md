@@ -7,6 +7,17 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-01
+
+A patch release. `rcm doctor` read the service's Python from pip's console-script trampoline and cut the quoted path at its first space, so on a new Mac — where pipx 1.19 installs under `~/Library/Application Support/pipx` — every role ended with exit 3 and a `cannot run ~/Library/Application …` row. No database, wire or configuration change; restart only.
+
+### Fixed
+- **`rcm doctor` reads the service's Python from an install path with spaces.** On a new Mac,
+  pipx puts rcm under `~/Library/Application Support/pipx/venvs/`, and pip writes the `rcm`
+  script as a `/bin/sh` trampoline with that Python's path in double quotes. `rcm doctor` cut the
+  path at its first space, so every role ended with `cannot run ~/Library/Application to read its
+  version` and exit 3; it now reads the quoted path whole and measures that Python. ([#323](https://github.com/monocsp/remote_ci_monitor/pull/323))
+
 ## [0.14.1] - 2026-12-01
 
 A patch release. The release workflow's `rcmw` smoke test now accepts a host whose GPU utilization cannot be read (`null`), so the GitHub release of 0.14.0 — which stopped at that test on the hosted macOS runner — is published as 0.14.1 with the wheel, `rcmw-aarch64-apple-darwin` and `SHA256SUMS`. No database, wire or configuration change; restart only.
@@ -2959,7 +2970,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.12.0...v0.13.0

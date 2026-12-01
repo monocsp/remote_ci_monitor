@@ -47,7 +47,7 @@
 빌드 머신은 macOS(Apple Silicon · Intel)와 Linux. Windows 는 범위 밖이고, Windows 의 세션은 WSL
 로 제출한다([Windows (WSL)](docs/usage.ko.md#windows-wsl)).
 
-Status: **v0.14.1, M5u 출시(실험 기능인 Rust 워커)**. GitHub 백엔드는 없고 계획도 없다. 계획서는 `PLAN.md`, 변경
+Status: **v0.14.2, M5u 출시(실험 기능인 Rust 워커)**. GitHub 백엔드는 없고 계획도 없다. 계획서는 `PLAN.md`, 변경
 이력은 `CHANGELOG.md`.
 
 ## Install

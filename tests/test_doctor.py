@@ -560,3 +560,39 @@ def test_x_python_the_service_interpreter_is_read_from_the_rcm_script(tmp_path):
     assert doctor.service_interpreter(str(tmp_path / "missing" / "rcm"), None) is None
     assert doctor.service_interpreter(str(py), None) == str(py)
     assert doctor.service_interpreter("/usr/bin/env", None) is None
+
+
+def _trampoline(python: str) -> str:
+    """pip 이 긴 경로 · 빈칸 경로의 콘솔 스크립트에 쓰는 sh 트램펄린 — 머리 세 줄 그대로."""
+    return f"#!/bin/sh\n'''exec' {python} \"$0\" \"$@\"\n' '''\nimport sys\n"
+
+
+def test_dp1_a_quoted_trampoline_path_with_spaces_is_read_whole(tmp_path):
+    """새 Mac 의 pipx 는 `~/Library/Application Support/pipx/venvs/…` 에 깐다. pip 은 그 Python 을
+    큰따옴표로 감싸 트램펄린에 적는다 — 닫는 따옴표까지가 경로다. 빈칸에서 자르면 doctor 가
+    `…/Application` 을 돌리려다 모름(종료 3)이 된다(설치 시험 VM 4-3)."""
+    folder = tmp_path / "Application Support" / "venv" / "bin"
+    folder.mkdir(parents=True)
+    py = folder / "python3.12"
+    py.write_text("#!/bin/sh\n")
+    rcm = folder / "rcm"
+    rcm.write_text(_trampoline(f'"{py}"'))
+    assert doctor.service_interpreter(str(rcm), None) == str(py)
+    # 닫히지 않은 따옴표는 sh 도 못 돌린다 — 반쪽 경로를 잡지 않고 모름이다
+    rcm.write_text(_trampoline(f'"{py}'))
+    assert doctor.service_interpreter(str(rcm), None) is None
+
+
+def test_dp2_an_unquoted_trampoline_and_a_plain_shebang_are_read_as_before(tmp_path):
+    """과잉 교정 막기: 따옴표 없는 트램펄린(빈칸 없는 긴 경로)과 빈칸 없는 `#!` 줄은 전처럼 읽는다.
+    빈 트램펄린은 모름(None)이다."""
+    py = tmp_path / ("long" * 40) / "bin" / "python3.12"
+    py.parent.mkdir(parents=True)
+    py.write_text("#!/bin/sh\n")
+    rcm = tmp_path / "rcm"
+    rcm.write_text(_trampoline(str(py)))
+    assert doctor.service_interpreter(str(rcm), None) == str(py)
+    rcm.write_text(f"#!{py}\nimport sys\n")
+    assert doctor.service_interpreter(str(rcm), None) == str(py)
+    rcm.write_text("#!/bin/sh\n'''exec' \n")
+    assert doctor.service_interpreter(str(rcm), None) is None

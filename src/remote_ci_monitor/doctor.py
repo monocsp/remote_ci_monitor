@@ -208,9 +208,11 @@ SERVICE_PYTHON = "the Python the service runs"
 #: 서비스의 Python 을 재는 시한(초)
 SERVICE_PYTHON_TIMEOUT = 10.0
 _PYTHON_PROBE = "import sys, tarfile; print(*sys.version_info[:3], hasattr(tarfile, 'data_filter'))"
-#: pip 이 긴 경로의 콘솔 스크립트에 쓰는 sh 트램펄린의 둘째 줄 — 작은따옴표 셋, `exec`, 작은따옴표
-#: 하나 뒤에 따옴표로 감싼 Python 경로가 온다
-_TRAMPOLINE = re.compile(r"^'{3}exec' \"?([^\" ]+)")
+#: pip 이 긴 경로 · 빈칸 경로의 콘솔 스크립트에 쓰는 sh 트램펄린의 둘째 줄 — 작은따옴표 셋, `exec`,
+#: 작은따옴표 하나 뒤에 Python 경로가 온다. 빈칸이 든 경로는 큰따옴표로 감싸 있으니 나머지를 sh
+#: 처럼 낱말로 나눠 읽는다. 빈칸에서 자르면 `…/Application Support/…` 가 `…/Application` 이 된다
+#: (2026-12-01 VM 설치 시험, pipx 1.19.2)
+_TRAMPOLINE = re.compile(r"^'{3}exec' (.*)$")
 
 
 def python_requirement(
@@ -253,9 +255,13 @@ def service_interpreter(program: str | None, path: str | None) -> str | None:
             return None
         if os.path.basename(words[0]) == "sh":
             m = _TRAMPOLINE.match(head[1]) if len(head) > 1 else None
-            if m is None:
+            try:
+                exec_words = shlex.split(m.group(1)) if m is not None else []
+            except ValueError:  # 닫히지 않은 따옴표 — sh 도 못 돌린다
                 return None
-            candidate = m.group(1)
+            if not exec_words:
+                return None
+            candidate = exec_words[0]
         elif os.path.basename(words[0]) == "env" and len(words) > 1:
             candidate = words[1]
         else:

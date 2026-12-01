@@ -16751,6 +16751,23 @@ MUTANTS = (
             "test_sg2_a_heartbeat_without_gpu_memory_matches_the_golden",
         ),
     ),
+    Mutant(
+        # dev-lite DP — doctor 가 pip 트램펄린의 따옴표 경로를 다시 빈칸에서 자른다. 새 Mac 의 pipx
+        # 경로(`~/Library/Application Support/…`)에서 `service python` 이 모름, 종료 3 이 된다
+        name="dp-trampoline-splits-on-spaces",
+        path="src/remote_ci_monitor/doctor.py",
+        old="                exec_words = shlex.split(m.group(1)) if m is not None else []\n",
+        new=(
+            "                exec_words = m.group(1).replace('\"', ' ').split()"
+            " if m is not None else []\n"
+        ),
+        tests=(
+            "tests/test_doctor.py::test_dp1_a_quoted_trampoline_path_with_spaces_is_read_whole",
+            "tests/test_doctor_cli.py::"
+            "test_dp1_doctor_measures_the_service_python_behind_a_spaced_trampoline",
+            "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
+        ),
+    ),
 )
 
 
