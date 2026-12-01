@@ -16888,6 +16888,20 @@ MUTANTS = (
             "test_search_reports_a_refused_same_network_send_even_when_loopback_went_out",
         ),
     ),
+    Mutant(
+        # knock 이름에서 보이지 않는 서식 문자 · 채움 문자를 지우지 않는다 — 「mac<U+00AD>mini」 가
+        # 다른 기기 이름과 똑같아 보이고 채움 문자만인 이름이 빈칸처럼 보인다(P6 GAP E-f2, T15)
+        name="knock-name-keeps-invisible",
+        path="src/remote_ci_monitor/core/knock.py",
+        old="    return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]\n",
+        new="    return clean_line(str(text))[:KNOCK_NAME_MAX]\n",
+        tests=(
+            "tests/test_knock_wire.py::"
+            "test_gap_e_f2_invisible_characters_leave_the_name_when_written_and_when_read",
+            "tests/test_knock_wire.py::"
+            "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
+        ),
+    ),
 )
 
 
