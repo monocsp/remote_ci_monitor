@@ -198,6 +198,8 @@ from remote_ci_monitor.nearby import (
 )
 from remote_ci_monitor.notify import Notifier
 from remote_ci_monitor.pairing import (
+    KNOCK_RATE_MESSAGE,
+    KNOCK_RETRY_AFTER_SECONDS,
     NONCE_HEADER,
     REJECT_MAC_KEY,
     ChallengeLedger,
@@ -841,7 +843,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
             step("discovery", "off")
 
     def _make_responder(self, name: str, host: str) -> Responder:
-        """서버 광고 응답기(M5c). 띄우지는 않는다 — 시험이 소켓 없이 `handle` 을 부르려고."""
+        """서버 광고 응답기(M5c). 띄우지는 않는다 — 시험이 소켓 없이 `handle` 을 부르려고.
+        `on_query` 는 `_rcm._tcp` 를 PTR · ANY 로 물은 주소를 조회자 기록에 넘긴다(M5w 결정 394).
+        답 바이트는 훅과 상관없이 그대로다."""
         return Responder(
             instance_name(name),
             f"{host}.local.",
@@ -852,6 +856,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                 "lanes": str(self.config.server.lanes),
             },
             log=self.log,
+            on_query=self.record_viewer,
         )
 
     def shutdown(self) -> None:
@@ -6018,8 +6023,44 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             raise ApiError(400, message, code=code) from None
 
     def _pair_route(self, method: str, path: str) -> None:
-        """M5t-c 의 `/pair*`(§4.2 · §4.4). hello · exchange 는 익명, 나머지는 admin."""
+        """M5t-c 의 `/pair*`(§4.2 · §4.4). hello · exchange 는 익명, 나머지는 admin.
+
+        M5w(docs/m5w-workplan.md §4.7)가 넷을 더한다. `POST /pair/knock` · `POST /pair/knock/claim`
+        은 익명이고 속도 상한을 본문을 읽기 **전에** 본다. `GET /pair/nearby` ·
+        `POST /pair/nearby/search` 는 admin 이다. 서버는 기기 쪽 주소로 연결하지 않는다."""
         try:
+            if path in ("/pair/knock", "/pair/knock/claim"):
+                self._only(method, "POST")
+                addr = str(self.client_address[0])
+                route = "knock" if path == "/pair/knock" else "claim"
+                if not self.app.knock_admit(addr, route=route):
+                    # 넘친 요청은 본문을 읽지 않고 429 와 함께 연결을 닫는다(결정 421)
+                    err = ApiError(
+                        429,
+                        KNOCK_RATE_MESSAGE,
+                        code="knock_rate_limited",
+                        headers={"Retry-After": str(KNOCK_RETRY_AFTER_SECONDS)},
+                    )
+                    self._send_error(err, close=True)
+                    return
+                body = self._pair_body("bad knock request", "bad_knock_request")
+                if route == "knock":
+                    self._send_json(200, self.app.pair_knock(body, addr))
+                else:
+                    self._send_json(200, self.app.pair_knock_claim(body, addr))
+                return
+            if path == "/pair/nearby":
+                self._only(method, "GET")
+                # mutcheck: nearby-route-without-admin
+                self.app.require_admin(self._token())
+                self._send_json(200, self.app.nearby_doc())
+                return
+            if path == "/pair/nearby/search":
+                self._only(method, "POST")
+                self.app.require_admin(self._token())
+                self._pair_body("the search request is not JSON", "bad_pair_admin_request")
+                self._send_json(202, self.app.nearby_search_start())
+                return
             if path == "/pair/hello":
                 self._only(method, "POST")
                 body = self._pair_body("bad hello request", "bad_hello")
