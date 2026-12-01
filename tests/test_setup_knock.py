@@ -990,3 +990,119 @@ def test_lf107_a_huge_retry_after_keeps_the_device_waiting(servers, cfg):
     t = srv.knock_times
     assert len(t) >= 3, t
     assert 60.0 <= t[1] - t[0] <= 62.0, t
+
+
+def test_claim_sent_but_unanswered_is_exit_1_and_says_a_token_may_have_been_issued(servers, cfg):
+    """§4.5 ⑥ · P3 1라운드 MED: claim 을 보낸 뒤 답이 없다(연결이 끊김) 또는 503 이 아닌 5xx 다.
+    서버가 토큰을 냈을 수 있으니 종료 1 과 「a token may have been issued」 안내(m5tc `--pair` 의
+    `PAIR_NO_ANSWER` 와 같은 길), 저장 0 이다."""
+    for answer in ("drop", jbody(500, {}), jbody(502, {"error": "bad gateway"})):
+        fake = Fake()
+        srv = servers(fake)
+        srv.claim_answer = lambda s, doc, a=answer: a if "proof" in doc else None
+        assert go(fake, *worker(server=srv.url)) == 1, (answer, fake.text)
+        err = fake.err.getvalue()
+        assert f"no answer to the claim from {srv.url} — {MAY_BE_ISSUED}" in err, (answer, err)
+        assert "nothing was saved" not in err
+        assert len(srv.proof_claims()) == 1
+        assert files_under(cfg) == []
+
+
+def test_claim_429_holds_the_server_for_retry_after_then_connects(servers, cfg):
+    """§4.5 ⑥ · LF107: claim 이 429 와 `Retry-After: 20` 을 받는다. 기기는 끝나지 않고 그 서버로
+    20초 동안 보내지 않으며, 그 뒤 다시 기다려 연결된다."""
+    fake = Fake()
+    srv = servers(fake)
+    claimed_at: list[float] = []
+    limited = {"error": "too many", "code": "knock_rate_limited"}
+
+    def once_429(s: KnockServer, doc: dict[str, Any]) -> Any:
+        if "proof" in doc and not claimed_at:
+            claimed_at.append(fake.clock())
+            return jbody(429, limited, {"Retry-After": "20"})
+        return None
+
+    srv.claim_answer = once_429
+    assert go(fake, *worker(server=srv.url)) == 0, fake.text
+    assert len(srv.proof_claims()) == 2
+    after = [t for t in srv.knock_times if t > claimed_at[0]]
+    assert after, srv.knock_times
+    assert 20.0 <= after[0] - claimed_at[0] <= 22.0, (claimed_at, srv.knock_times)
+    assert tomllib.loads((cfg / "worker.toml").read_text())["server"] == srv.url
+
+
+def test_claim_503_pair_failed_keeps_the_device_waiting(servers, cfg):
+    """§4.5 ⑥: claim 503 `pair_failed`(서버가 토큰을 저장하지 못하고 창을 닫았다)는 한 줄 뒤 계속
+    기다린다. 관리자가 다시 열면 연결된다."""
+    fake = Fake()
+    srv = servers(fake)
+    failed: list[bool] = []
+
+    def once_503(s: KnockServer, doc: dict[str, Any]) -> Any:
+        if "proof" in doc and not failed:
+            failed.append(True)
+            return jbody(503, {"error": "could not store the token", "code": "pair_failed"})
+        return None
+
+    srv.claim_answer = once_503
+    assert go(fake, *worker(server=srv.url)) == 0, fake.text
+    assert len(srv.proof_claims()) == 2
+    err = fake.err.getvalue()
+    assert (
+        f"the coordinator at {srv.url} could not store the token and closed the window — "
+        "still waiting"
+    ) in err, err
+    assert MAY_BE_ISSUED not in err
+
+
+def test_a_claim_that_could_not_be_sent_keeps_the_device_waiting(monkeypatch, servers, cfg):
+    """§4.5 ⑥: claim 을 보내기 전에 연결하지 못했다(요청이 나가지 않음) — 토큰은 없으니 한 줄 뒤
+    계속 기다리고, 다음 ready 에서 연결된다."""
+    skipped: list[bool] = []
+
+    def wrap(post: Callable[..., kc.Reply]) -> Callable[..., kc.Reply]:
+        def once_unsent(url: str, path: str, body: dict[str, Any], *a: Any) -> kc.Reply:
+            if is_claim(path, body) and not skipped:
+                skipped.append(True)
+                return kc.Reply(0, None, sent=False)
+            return post(url, path, body, *a)
+
+        return once_unsent
+
+    intercept(monkeypatch, wrap)
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 0, fake.text
+    assert skipped == [True] and len(srv.proof_claims()) == 1
+    err = fake.err.getvalue()
+    assert f"cannot reach {srv.url} to claim the window — nothing was sent; still waiting" in err
+    assert MAY_BE_ISSUED not in err
+
+
+def interrupt_after_the_claim(monkeypatch) -> None:
+    """claim 요청이 나가고 답을 받은 직후 Ctrl-C — 기기는 서버가 토큰을 냈는지 모른다."""
+
+    def wrap(post: Callable[..., kc.Reply]) -> Callable[..., kc.Reply]:
+        def then_ctrl_c(url: str, path: str, body: dict[str, Any], *a: Any) -> kc.Reply:
+            got = post(url, path, body, *a)
+            if is_claim(path, body):
+                raise KeyboardInterrupt
+            return got
+
+        return then_ctrl_c
+
+    intercept(monkeypatch, wrap)
+
+
+def test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued(
+    monkeypatch, servers, cfg
+):
+    """§4.5 ⑥ · LF79: claim 중 Ctrl-C 는 종료 130, 아무것도 쓰지 않고, 토큰이 발급됐을 수 있다고
+    말한다(`--pair` 의 교환 중 Ctrl-C 와 같은 안내)."""
+    interrupt_after_the_claim(monkeypatch)
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 130, fake.text
+    assert INTERRUPTED_MAY_BE_ISSUED in fake.err.getvalue(), fake.err.getvalue()
+    assert len(srv.proof_claims()) == 1
+    assert files_under(cfg) == []
