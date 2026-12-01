@@ -926,7 +926,12 @@
     "nearby.window.late": function (a) { return "The window opened; the server's answer came late (" + a.detail + ")."; },
     "nearby.dialog.checking": function (a) { return "No clear answer (" + a.detail + "). Reading the server's windows to see whether it opened…"; },
     "nearby.dialog.not_opened": function (a) {
-      return "Not connected: " + a.detail + ". The server lists no window for this machine, so the window did not open.";
+      return "Not connected: " + a.detail + ". The server's list shows no window for this machine opened after this request yet. "
+        + "If one opens late, rcm pair --cancel --" + a.kind + " closes it.";
+    },
+    "nearby.window.open_unknown": function (a) {
+      return "Not known whether the window for " + a.name + " opened: " + a.detail + ", and the server's windows could not be read. "
+        + "rcm pair --cancel --" + a.kind + " closes an open window.";
     },
     "nearby.dialog.open_unknown": function (a) {
       return "Not known whether the window opened: " + a.detail + ", and the server's windows could not be read. "
@@ -2268,7 +2273,12 @@
     "nearby.window.late": function (a) { return "창은 열렸습니다. 서버의 답이 늦었습니다(" + a.detail + ")."; },
     "nearby.dialog.checking": function (a) { return "답이 분명하지 않습니다(" + a.detail + "). 창이 열렸는지 서버의 창 목록을 읽는 중…"; },
     "nearby.dialog.not_opened": function (a) {
-      return "연결하지 못했습니다: " + a.detail + ". 서버 목록에 이 기기의 창이 없어서 창은 열리지 않았습니다.";
+      return "연결하지 못했습니다: " + a.detail + ". 서버 목록에 이 요청 뒤에 열린 이 기기의 창이 아직 없습니다. "
+        + "늦게 열리면 rcm pair --cancel --" + a.kind + " 로 닫습니다.";
+    },
+    "nearby.window.open_unknown": function (a) {
+      return a.name + " 의 창이 열렸는지 모릅니다: " + a.detail + ", 서버의 창 목록도 읽지 못했습니다. "
+        + "열린 창은 rcm pair --cancel --" + a.kind + " 로 닫습니다.";
     },
     "nearby.dialog.open_unknown": function (a) {
       return "창이 열렸는지 모릅니다: " + a.detail + ", 서버의 창 목록도 읽지 못했습니다. "
