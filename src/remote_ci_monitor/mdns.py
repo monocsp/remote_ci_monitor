@@ -423,8 +423,9 @@ class KnockSearch:
     """`search_knocks` 의 결과(M5w §4.4 · 결정 406). `found` 는 서로 다른 knock id 최대 `limit`
     개이고 PTR 이 처음 온 순서다(각 `Knock.addrs` 에 답이 온 출발 주소). `dropped` 는 `limit` 을
     넘어 버린 새 knock id 답의 수다. `error` 는 소켓을 못 열었거나 질의를 하나도 못 보냈거나 받다가
-    소켓이 실패했을 때의 errno 이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open
-    금지)."""
+    소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는 한 번도 못 나갔을 때의 errno
+    이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open 금지). 마지막 경우에는 같은
+    호스트에서 찾은 기기가 `found` 에 그대로 있다."""
 
     found: tuple[Knock, ...]
     error: str | None
@@ -456,16 +457,22 @@ def search_knocks(
     next_send = clock()
     sends = 0
     sent_any = False
+    lan_ok = False  # 같은 망 송신이 한 번이라도 나갔다
+    lan_error: OSError | None = None  # 같은 망 송신의 마지막 실패
     try:
         while True:
             now = clock()
             if sends < 2 and now >= next_send:
-                failures: list[OSError] = []
-                if _send_query(sock, query, (MDNS_GROUP, mdns_port), failures):
+                legs: dict[str, OSError | None] = {}
+                if _send_query(sock, query, (MDNS_GROUP, mdns_port), legs):
                     sent_any = True
                 elif not sent_any:
-                    error = errno_name(failures[-1]) if failures else "OSError"
+                    failed = [e for e in legs.values() if e is not None]
+                    error = errno_name(failed[0]) if failed else "OSError"
                     break
+                if "lan" in legs:
+                    lan_ok = lan_ok or legs["lan"] is None
+                    lan_error = legs["lan"] or lan_error
                 sends += 1
                 next_send = now + 0.4
             remaining = deadline - now
@@ -502,6 +509,10 @@ def search_knocks(
             sock.close()
         except OSError:
             pass
+    # 루프백만 나가고 같은 망 송신은 한 번도 못 나갔다(macOS Local Network 거부 등): 같은 호스트의
+    # 기기는 찾았어도 같은 망에는 묻지 못했다. 찾은 것은 두고 그 errno 를 싣는다(결정 406)
+    if error is None and lan_error is not None and not lan_ok:
+        error = errno_name(lan_error)
     return KnockSearch(found=tuple(found.values()), error=error, dropped=dropped)
 
 
@@ -563,23 +574,29 @@ def _send_query(
     sock: socket.socket,
     query: bytes,
     dest: tuple[str, int],
-    failures: list[OSError] | None = None,
+    legs: dict[str, OSError | None] | None = None,
 ) -> bool:
     """질의를 소켓의 멀티캐스트 인터페이스(기본: LAN)로, 이어서 루프백 인터페이스로 한 번 더
     보내고 인터페이스를 원래 값으로 되돌린다. 이미 루프백이면 한 번만. 한쪽이 실패해도 다른 쪽은
-    보낸다 — 하나라도 나갔으면 True. 송신 실패는 `failures` 에 모은다(검색이 errno 를 알리려고)."""
+    보낸다 — 하나라도 나갔으면 True. `legs` 를 주면 보낸 쪽마다(`"lan"` · `"loopback"`) 결과를
+    남긴다: 나갔으면 None, 실패했으면 그 OSError(검색이 같은 망에 묻지 못한 것을 알리려고).
+    소켓이 처음부터 루프백이면 첫 송신은 `"loopback"` 이고 `"lan"` 은 남지 않는다."""
     sent = False
+    first: OSError | None = None
     try:
         sock.sendto(query, dest)
         sent = True
     except OSError as e:
-        if failures is not None:
-            failures.append(e)
+        first = e
     loopback = socket.inet_aton(LOOPBACK_IF)
     try:
         before = sock.getsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, 4)
     except (OSError, AttributeError):  # `sock_factory` 의 소켓이 이 옵션을 모르면 LAN 만
+        if legs is not None:
+            legs["lan"] = first
         return sent
+    if legs is not None:
+        legs["loopback" if before == loopback else "lan"] = first
     if before == loopback:
         return sent
     try:
@@ -589,9 +606,11 @@ def _send_query(
     try:
         sock.sendto(query, dest)
         sent = True
+        if legs is not None:
+            legs["loopback"] = None
     except OSError as e:
-        if failures is not None:
-            failures.append(e)
+        if legs is not None:
+            legs["loopback"] = e
     finally:
         try:
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, before)
