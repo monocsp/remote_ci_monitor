@@ -1568,6 +1568,103 @@ set `implementation = "python"` (or remove the variable) and restart the worker;
 `data_dir`. Switching, going back, signing and Local Network are in
 [the Rust worker](operating.md#the-rust-worker-experimental).
 
+### Letting the coordinator connect this machine: `--knock`
+
+`rcm pair` needs someone at the coordinator to read a code out and someone at the new machine to
+type it. `--knock` turns that around: the new machine shows the code, and an admin types it on the
+coordinator's web page (the Nearby tab), next to that machine's row.
+
+```sh
+# on the new machine (macOS, Linux, or WSL with --server)
+rcm setup --role worker --knock                        # announce on this network and wait
+rcm setup --role worker --knock --server http://<coordinator>:8787   # ask that coordinator only
+rcm setup --role client --knock --server http://<coordinator>:8787   # a session machine
+```
+
+The machine prints two lines and waits (Ctrl-C stops it, exit 130, nothing written; SIGTERM and
+SIGHUP, such as a closed terminal or SSH session, do the same unless the command was started to
+ignore them, as `nohup` does):
+
+```text
+this machine: build-01 · macos · rcm 0.15.0 · asks to be a worker
+code: ABCDE-FGHJK  — type it on the coordinator's web page (Nearby tab), next to build-01 · 3f9a1c
+```
+
+The six characters after the name are the machine's short mark; the coordinator's list shows the
+same mark, so you can tell two machines with the same name apart. Each run makes a new code and a
+new mark.
+
+**Where the code goes.** The code never crosses the network between the machine and the
+coordinator: the machine sends proofs made from it, as `rcm setup --pair` does. The code crosses
+the network once, when the admin's browser sends it to the coordinator, so open the coordinator's
+page on the coordinator itself or over a Tailscale address when the network is not yours. Each
+run also makes a machine secret that only its requests to the coordinator carry. No screen, log,
+file or mDNS record shows it.
+
+**Two ways to be found.** Without `--server` the machine announces itself on the local network
+under its own mDNS service, `_rcm-knock._tcp` (so `rcm discover` and `server = "auto"` never take
+it for a server), looks for coordinators the way `rcm discover` does, every 30 seconds, and asks
+at most 8 of them every 2 seconds. It says how many it found when that number changes; while it
+finds none it says `found 0 coordinators on this network — pass --server <URL> if the coordinator
+is elsewhere`, at once and then every 2 minutes. With `--server` it does not announce and asks that
+one coordinator only. Use `--server` under WSL2: its default NAT network does not pass multicast,
+so in WSL without `--server` the machine first warns `under WSL2 the default NAT network does not
+pass multicast, …`. Use `--server` also when a machine on the same network could pretend to be a
+coordinator: without it, every server that answers as `_rcm._tcp` gets the machine's requests,
+and with them the machine secret. A server that pretends to be a coordinator gets no token and
+cannot make the machine save anything, since it does not know the code. With the machine secret,
+though, it can ask the real coordinator as this machine while a window for it is open. The
+answer gives it material to guess the code offline, and it can change the name, OS and version
+the Nearby tab shows for this machine. So on a network you do not trust, pass `--server`. The
+machine then asks that coordinator only, and no other server sees the secret.
+
+**What the machine checks.** When the admin connects it, the machine first checks that the
+coordinator knows its code; only then does it ask for the token, and it saves nothing until the
+answer proves the code again. A coordinator that shows a different code gets one report back and
+nothing else (`the coordinator at <URL> opened a window for this machine with a different code —
+check the code typed there`), and the machine keeps waiting. The admin chooses the role, the pool
+and the name. When the role differs from `--role`, the machine says `the coordinator chose client
+for this machine (you asked for worker)` and checks the other file before it asks for the token.
+A `--pool` that differs from the chosen pool stops it with exit 2 and no token. After that,
+`--knock` writes the same `worker.toml` or `client.toml` as `--pair` (mode 600, with `token` and
+`pair_secret`), says hello to the coordinator once, and prints the same report.
+
+| the machine says | what happened | exit |
+|---|---|---|
+| `paired with <URL> as '<name>' · …` | connected; the file is written | 0 |
+| `<path> exists — pass --force config to replace it (nothing was written)` | the config is already there; nothing was announced or sent | 2 |
+| `<path> appeared while this machine was waiting — run again with --force config, or move that file away (no claim was sent; nothing was written)` | the file was not there at the start but is now (you, or another `rcm setup` for the same file, wrote it); the machine checks again just before it asks for the token, so no token was issued | 2 |
+| `this Python has no hashlib.scrypt …` | this Python cannot make the code's key | 2 |
+| `--pool P differs from the coordinator's pool '<pool>' — nothing was issued` | the admin chose another pool | 2 |
+| `cannot send on this network: EHOSTUNREACH — macOS needs Local Network permission …` | the announcement was blocked; give the terminal Local Network permission, or pass `--server` | 1 |
+| `the server at <URL> does not accept knocks (rcm older than this) — …` | with `--server`, that coordinator's rcm predates `--knock`; use `rcm pair` there and `rcm setup --pair` here (without `--server` the machine skips that server and keeps asking the others) | 1 |
+| `the server at <URL> answered but does not know this code — …; nothing was saved` | the answer did not prove the code | 1 |
+| `the coordinator already has a token named '<name>' — …` | pick another name, or replace that token, on the Nearby tab and connect again | 1 |
+| `no coordinator connected this machine within 60 minutes — run it again` | nobody connected it | 1 |
+| `no answer to the claim from <URL> — a token may have been issued: …` | the machine asked for the token and lost the answer (no answer, or a 5xx other than 503 `pair_failed`); on the coordinator check `rcm token list` (paired from) and revoke it | 1 |
+| `<path> appeared after the claim — it was not replaced — nothing was written; issued as '<name>' but not saved — on the coordinator: rcm token revoke <name>, …` | the file appeared between the token and the write; the machine never replaces a file it did not check (without `--force config`), so revoke that token | 1 |
+| `cannot write <path>: … — nothing was written; issued as '<name>' but not saved — …` | the config folder cannot be written; revoke that token, fix the folder and run again | 1 |
+| `cannot show the code on stdout (…) — nothing was sent; nothing was written` | standard output is closed, so nobody could read the code; the machine stops before it sends anything | 1 |
+
+A coordinator that is busy with too many requests answers 429; the machine waits as long as its
+`Retry-After` says (10 seconds when it says nothing usable, at most 60) and asks again. While it
+waits, connection failures and 5xx answers are retried too, with a warning at most every 10
+minutes per coordinator. When the window closes before the machine claims it (the admin cancelled
+it, or it expired), the machine says so and keeps waiting. It also keeps waiting when its request
+for the token gets 429 or 503 `pair_failed`, or could not be sent at all. Once that request has
+gone out, a lost answer may mean the token was issued: the machine stops with the line in the
+table above, and Ctrl-C, SIGTERM or SIGHUP at that moment (exit 130) gives the same advice. However
+the command ends, it withdraws its announcement.
+
+Without `--server`, the machine also watches its announcement while it waits. When the
+announcement stops (the network changed, or its socket failed), the machine starts it again once
+and says `the announcement on this network stopped (<reason>) — started it again`. When that fails
+too, it says `no longer announcing on this network: <errno> — still asking any coordinator found
+here; or stop and run again with --server <URL>` once and keeps asking the coordinators it finds.
+A send error at the start other than a Local Network block gets the same treatment, and then the
+waiting line ends with `asking the coordinators found on this network (not announcing)` rather
+than `announcing on this network`.
+
 ### The worker binary the server hands out: `worker_binaries_dir`
 
 A Rust worker without `rust_binary` gets `rcmw` from its server, so upgrading the server upgrades
