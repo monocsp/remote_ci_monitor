@@ -998,6 +998,72 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 7. **Booked and running** lists what is booked for this version, with **Cancel**.
 8. The rule again, under the area.
 
+### The Nearby tab
+
+With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
+no shelf. It finds machines on the same network that wait to be connected — a new machine where
+someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
+browser. Without an admin token the tab says why and shows the token button; it asks the server
+nothing. If the server refuses the token on any of the tab's calls (401 or 403), the page drops it
+as the other tabs do: the tab goes back to that reason, an open dialog closes and the tab stops
+asking. A call that gets no answer ends after 10 seconds (list and window reads) or 30 seconds
+(search, connect, cancel); after three failed reads in a row the page waits twice as long before
+each next read, up to a minute for the list and 30 seconds for a window.
+
+- **Search** asks the network for about three seconds. While it runs the button is disabled and the
+  status reads *Searching…*; then it shows how many machines are listed. A search that could not
+  send (for example macOS refused Local Network access) says *Search failed* with the reason and a
+  hint — it is never drawn as 0 machines, and an empty list under a failed search gets no
+  *no machine* line or empty-list hints. When the server's list limits left answers out, a short
+  line beside the status says how many (a count of answers, not of machines).
+- **Each machine** shows its name (cut to one line; the whole name is in the tooltip), a short tag,
+  its address, OS, rcm version, the role it asks for, how it was seen (*mDNS only (not confirmed)*
+  until the machine itself asks this server), when it was first and last seen, and — if its name,
+  OS, version, role or address changed since its first request — a *changed since its first
+  request* badge. A missing value is `—`. **Hide here** hides a row in this browser only.
+- **An empty list** says what to check: the same network, `--knock` running on the machine, and
+  that WSL2's default NAT network does not pass multicast, so there the machine needs
+  `--server <this server's URL>`. When this server does not advertise, that line comes first.
+- **Connect** opens a dialog: role, pool (worker only), token name, *replace* when a token with
+  that name exists, and the **code shown on the machine's screen** (`ABCDE-FGHJK`). A code of the
+  wrong shape is not sent. The code leaves the input box the moment it is sent and is kept nowhere
+  — not in the page, the address or the browser's storage. If the page was opened over plain HTTP
+  on a LAN address, the dialog warns that the code and the admin token cross the network in plain
+  text; open it on the coordinator or through its Tailscale address. If the row changed since its
+  first request, the dialog warns at the top: check the name and the tag on the machine's screen.
+  Nothing is refused for it. While the dialog is open it follows that row when the list is read
+  again: the warning updates, and if the machine left the list the dialog says so. Leaving the tab
+  (Back, another tab) closes the dialog and clears the code.
+- **The window** you opened shows under the search line: waiting for the machine, then *Connected*
+  or why it closed (cancelled, expired, too many wrong codes, the machine reported a different code).
+  **Cancel** closes it. The page does not show *waiting* for what it cannot vouch for: when the
+  server no longer lists the window (it restarted), or the page's clock is past the window's expiry,
+  it says so and stops asking; when the window cannot be read, it says the state is unknown and
+  reads again. A state the page does not know is shown as unknown and read again, not as closed.
+  Once a window is used, closed or gone, a late answer never turns it back into waiting. **Cancel**
+  is there only while the window is open. A code that the server refused (the dialog stays open) is
+  gone from the box too; type it again to resend. A connect that gets no answer (the 30-second
+  limit, a network error), a server error without a reason or a success answer without a window id
+  (a proxy's page) may still have opened the window, so the page reads the server's windows once
+  before it says anything. Only a window of that machine and kind opened after this request counts
+  (by the server's clock, a few seconds of slack); an older window of the same machine does not.
+  When such a window is there, the page follows it and its line says the answer came late; when
+  there is none, the dialog says the server lists no such window yet and names
+  `rcm pair --cancel --<kind>` in case it opens late; when the windows cannot be read, or the
+  page cannot tell new from old (its clock offset to the server is unknown), it says it does not
+  know and names `rcm pair --cancel --<kind>`, in the dialog or, when you closed the dialog
+  meanwhile, as a line under the windows. An answer that comes after you closed the dialog or
+  opened another machine's leaves the open dialog alone. When the page loses its admin token it
+  forgets the windows it followed, so a new token does not bring their lines back. A worker window
+  and a client window can be open at once (one per kind); each has its own line and its own
+  **Cancel**. The page reads its windows every two seconds while the tab is shown, not while the
+  browser tab is hidden or updates are paused, and not from another tab of the page; coming back
+  resumes it.
+- **Computers that looked for this server** lists the addresses that asked the network for this
+  server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
+  cleared on restart, and a source address can be forged. When nothing is recorded it says *Not
+  recorded* — advertising is off or the responder is not running.
+
 ## 11. A second machine
 
 One build machine is a queue of one. A second computer — a MacBook in the office, a Linux box —

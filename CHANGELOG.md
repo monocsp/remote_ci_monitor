@@ -30,6 +30,14 @@ of a key bumps that number and is listed here.
   the coordinator knows the code. Without `--force config` it does not overwrite a config file
   that appears while it waits, and SIGTERM or SIGHUP stops it like Ctrl-C (exit 130). It gives up after 60 minutes. See
   [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock). ([#331](https://github.com/monocsp/remote_ci_monitor/pull/331))
+- **The web page has a Nearby tab for admins.** `#/nearby` searches this network for machines
+  waiting to be connected and lists each one's name, tag, address, OS, rcm version, wished role,
+  when it was first and last seen, and a badge when those changed since its first request.
+  **Connect** opens a dialog for the role, pool, token name and the code shown on the machine's
+  screen; the code leaves the input box the moment it is sent and is kept nowhere. A failed search
+  says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
+  section lists the computers that looked this server up. Without an admin token the tab only
+  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab). ([#329](https://github.com/monocsp/remote_ci_monitor/pull/329))
 
 ### Fixed
 - **`rcm check --config server.toml` checks the server of that file.** With no client config and
