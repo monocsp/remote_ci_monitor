@@ -288,7 +288,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   - 임시 폴더: 변이마다 자기 `TMPDIR` 을 준다. pytest 의 `pytest-of-<user>` 번호 폴더 정리와 시스템
     임시 폴더를 세는 시험(`rcm-gc-dryrun-*`, `tests/test_offline_gc.py`)이 남의 것을 보지 않게.
   - Chrome: `needs_chrome` 변이는 한 번에 하나만 돈다. 부하 속에 Chrome 을 여럿 띄우면 CDP 가
-    마감을 넘겨 대조군이 빨개진다.
+    마감을 넘겨 대조군이 빨개진다. 그 pytest 는 직렬이어도 시간 예산은 병렬 값
+    (`CHROME_SLOW_SECONDS`)을 받는다 — 찬 Chrome 기동이 부하 속에서 20초를 넘는다(rcm-ci 잡 4541).
   - 고정 포트: `tests/test_mdns_loopback.py` 는 15353 을 나눠 듣는다. 그 파일을 쓰는 변이는 두지
     않는다(`tests/test_mutcheck_parallel.py` 가 지킨다).
 결과는 끝난 순서가 아니라 `MUTANTS` 순서로 찍는다 — 직렬과 같은 출력이고 종료 코드 규칙도 같다.
@@ -318,6 +319,13 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTEST_TIMEOUT_SECONDS = 300
 #: e2e 하네스가 새 세션으로 띄운 자식의 pid 를 남기는 폴더(tests/test_e2e_worker.py 와 같은 이름)
 SESSION_PIDS_ENV = "RCM_TEST_SESSION_PIDS"
+#: 한 시험의 시간 예산을 정하는 env(`tests/conftest.py` 의 `slow_budget`)와 Chrome 변이에 주는 값.
+#: conftest 의 `PARALLEL_SLOW_SECONDS` 와 같다(시험이 맞춰 본다). 변이의 pytest 는 직렬이라 예산이
+#: 20초인데, 다른 변이(`-j`)와 CI 의 부하 속에서 띄우는 찬 Chrome 이 그것을 넘는다 — 혼자
+#: 1.5초인 시험이 27.2초가 됐다(rcm-ci 잡 4541). conftest 가 병렬 예산 60초를 둔 근거(잡 #3849)와
+#: 같은 비용이다
+SLOW_SECONDS_ENV = "RCM_TEST_SLOW_SECONDS"
+CHROME_SLOW_SECONDS = "60"
 # tests/test_web_browser.py 의 `find_chrome()` 과 같은 후보(그 모듈을 import 하면 서버 픽스처까지
 # 끌려오므로 여기서 다시 적는다).
 CHROME_PATHS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",)
@@ -16863,6 +16871,8 @@ def run_mutant(m: Mutant, keep: bool, cargo_target: Path | None = None) -> tuple
         # 남긴 `.pyc` 를 그대로 읽어 잡혀야 할 변이가 「초록」으로 보인다(가짜 프로젝트 시험)
         env = {**os.environ, "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"}
         env[SESSION_PIDS_ENV] = str(scratch / "sessions")  # timeout 때 같이 죽일 자식들
+        if m.needs_chrome:  # 바깥에서 정한 예산이 있으면 그것이 이긴다
+            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)
         ok, info = _run_in_copy(m, tmp, env, cargo_target)
     finally:
         if not keep:
