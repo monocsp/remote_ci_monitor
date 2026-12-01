@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import secrets
+import socket
 import threading
 from typing import Any
 
@@ -625,6 +626,75 @@ def test_lf96_one_address_gets_40_answers_then_429_with_retry_after(ps):
             assert headers.get("Retry-After") == "10"
             assert headers.get("Connection") == "close"
     assert seen == [200] * 40 + [429] * 60
+
+
+class _CountingBody(io.BytesIO):
+    """요청 본문 자리 — 서버가 몇 바이트를 읽었는지 `tell()` 로 본다."""
+
+
+def test_lf96_b_a_refused_knock_reads_no_byte_of_a_large_declared_body(ps):
+    """429 는 본문을 읽지 않는다(§4.2 ① · F46 · 결정 421). 1 MiB 를 선언하고 앞 조각만 보낸
+    요청이 거절될 때 `_dispatch` 의 어느 단계도(거절 응답 · 답 뒤 정리) 본문을 먹지 않는다."""
+    dev = Device()
+    for _ in range(40):
+        assert knock(ps, dev)[0] == 200
+    for path in ("/pair/knock", "/pair/knock/claim"):
+        raw = _CountingBody(b'{"v":1,"knock_secret":"' + b"0" * 64)
+        h = server_mod.Handler.__new__(server_mod.Handler)
+        msg = email.message.Message()
+        msg["Content-Length"] = str(1024 * 1024)
+        msg["Content-Type"] = "application/json"
+        h.headers = msg
+        h.command, h.path = "POST", path
+        h.request_version, h.requestline = "HTTP/1.1", f"POST {path} HTTP/1.1"
+        h.client_address = (ADDR, 40000)
+        h.close_connection = False
+        h.app = ps.app
+        h.server = ps.httpd
+        h.wfile = io.BytesIO()
+        h.rfile = raw
+        h._dispatch()
+        head = h.wfile.getvalue().partition(b"\r\n\r\n")[0].decode("latin-1")
+        assert head.startswith("HTTP/1.1 429 "), head
+        assert "Retry-After: 10" in head and "Connection: close" in head
+        assert h.close_connection is True
+        assert raw.tell() == 0, (path, raw.tell())
+
+
+def test_lf96_c_over_a_socket_the_429_comes_before_the_declared_body(ps, monkeypatch):
+    """진짜 소켓: 1 MiB 를 선언하고 앞 조각만 보낸 채 기다린다. 서버는 나머지를 기다리지 않고
+    429 를 보내고 연결을 닫는다. 서버 소켓의 읽기 시한을 120초로 늘려 두었으니, 본문을 기다리는
+    서버라면 15초 안에 답이 오지 않는다(이 15초는 멈춤을 막는 울타리이고 잰 값이 아니다)."""
+    monkeypatch.setattr(server_mod.Handler, "timeout", 120)
+    dev = Device()
+    for _ in range(40):
+        status, _, _ = ps.req("POST", "/pair/knock", json_body=dev.knock_body(), raw=True)
+        assert status == 200
+    head = (
+        b"POST /pair/knock HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        b"Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n"
+    )
+    got = b""
+    closed = False
+    with socket.create_connection(("127.0.0.1", ps.port), timeout=15) as s:
+        s.sendall(head + b'{"v":1,"knock_secret":"')
+        try:
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    closed = True
+                    break
+                got += chunk
+        except ConnectionResetError:
+            closed = True  # 안 읽은 조각을 둔 채 닫으면 RST 가 FIN 뒤에 올 수 있다
+        except TimeoutError:
+            pass
+    status_line, _, rest = got.partition(b"\r\n")
+    assert status_line == b"HTTP/1.1 429 Too Many Requests", got
+    headers, _, payload = rest.partition(b"\r\n\r\n")
+    assert b"Retry-After: 10" in headers and b"Connection: close" in headers
+    assert json.loads(payload)["code"] == RATE_LIMITED
+    assert closed
 
 
 def test_lf97_fifty_addresses_share_the_total_of_400(ps):
