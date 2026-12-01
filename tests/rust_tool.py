@@ -110,34 +110,49 @@ class TreeRun:
 
 
 def _processes() -> list[tuple[int, int, int, str, str]]:
-    """`ps` 로 읽은 (pid, ppid, pgid, stat, 명령) 전부."""
-    out = subprocess.run(
+    """`ps` 로 읽은 (pid, ppid, pgid, stat, 명령) 전부.
+
+    `ps` 가 실패했거나 그 목록에 이 프로세스조차 없으면 `RuntimeError` 다. 빈 목록으로 읽으면
+    정리할 것도 남은 것도 0 이 되어 `survivors == []` 가 거짓으로 통과한다."""
+    done = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,command="],
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
-    ).stdout
+    )
     rows = []
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         parts = line.split(None, 4)
         if len(parts) >= 4 and all(p.isdigit() for p in parts[:3]):
             command = parts[4] if len(parts) == 5 else ""
             rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3], command))
+    if done.returncode != 0 or os.getpid() not in {row[0] for row in rows}:
+        raise RuntimeError(
+            f"ps could not list the processes (exit {done.returncode}, {len(rows)} rows, "
+            f"this process not among them): {done.stderr.strip()[:200]}"
+        )
     return rows
 
 
-def _tree_of(root: int) -> dict[int, int]:
-    """`root` 와 같은 그룹의 프로세스(부모를 잃고 1 에 붙은 것도)와 그 모두의 자손(새 세션으로
-    나간 것도) — pid → pgid. `root` 자신은 뺀다."""
+def _tree_of(root: int, *, reaped: bool = False) -> dict[int, int]:
+    """그룹 `root` 의 프로세스(부모를 잃고 1 에 붙은 것도)와 그 모두의 자손(새 세션으로 나간
+    것도) — pid → pgid. 우두머리 `root` 자신은 뺀다.
+
+    `reaped` 면 우두머리는 이미 거뒀고 그 pid 는 다른 프로세스에게 다시 쓰였을 수 있다. 그때는
+    `root` 를 부모로 둔 것을 따라가지 않는다(우리 고아는 부모 1 에 붙는다). 그룹이 남아 있는
+    동안에는 그 번호가 pid 로 다시 쓰이지 않는다. 그러니 pid 가 `root` 인 프로세스가 보이면 우리
+    그룹은 이미 비었고 그 번호는 남의 것이다 — 아무것도 고르지 않는다."""
     rows = _processes()
     children: dict[int, list[int]] = {}
     pgid_of: dict[int, int] = {}
     for pid, ppid, pgid, _stat, _command in rows:
         children.setdefault(ppid, []).append(pid)
         pgid_of[pid] = pgid
+    if reaped and root in pgid_of:
+        return {}
     found = {pid: pgid for pid, pgid in pgid_of.items() if pgid == root and pid != root}
-    todo = [root, *found]
+    todo = [*found] if reaped else [root, *found]
     while todo:
         for pid in children.get(todo.pop(), []):
             if pid not in found and pid != root:
@@ -147,11 +162,12 @@ def _tree_of(root: int) -> dict[int, int]:
 
 
 def _alive_of(pids: dict[int, int]) -> list[str]:
-    """`pids` 가운데 아직 살아 있는 것(좀비는 죽은 것으로 본다)."""
+    """`pids`(pid → 본 때의 pgid) 가운데 아직 살아 있는 것(좀비는 죽은 것으로 본다). 그룹이
+    달라졌으면 죽은 뒤 다시 쓰인 pid 로 보고 세지 않는다."""
     return [
         f"{pid} {command}"
-        for pid, _ppid, _pgid, stat, command in _processes()
-        if pid in pids and not stat.startswith("Z")
+        for pid, _ppid, pgid, stat, command in _processes()
+        if pids.get(pid) == pgid and not stat.startswith("Z")
     ]
 
 
@@ -184,6 +200,8 @@ class Tree:
             text=True,
             start_new_session=True,
         )
+        # 새 세션의 우두머리라 그룹 번호는 자기 pid 다. 거둔 뒤에는 이 번호와 그때 본 자손만 쓴다
+        self.pgid = self.proc.pid
         self._mark: Path | None = None
         folder = (env if env is not None else os.environ).get(SESSION_PIDS_ENV)
         if folder:
@@ -195,21 +213,25 @@ class Tree:
         try:
             out, err = self.proc.communicate(timeout=timeout)
         except BaseException as e:
-            # 파이프를 물려받은 자손이 살아 있으면 communicate 가 끝나지 않는다 — 먼저 죽인다
-            seen = self._kill()
+            # 파이프를 물려받은 자손이 살아 있으면 communicate 가 끝나지 않는다 — 먼저 죽인다.
+            # 시한에 걸린 communicate 는 자식을 거두지 않는다. 그 pid 는 아직 우리 자식의 것이다
+            seen = self._kill(reaped=self.proc.returncode is not None)
             out, err = self.proc.communicate()
             survivors = self._reap(seen)
             if not isinstance(e, subprocess.TimeoutExpired):
                 raise
             return TreeRun(None, out, err, survivors)
-        return TreeRun(self.proc.returncode, out, err, self._reap(self._kill()))
+        # communicate 가 자식을 거뒀다. 그 pid 는 이제 남의 것일 수 있다
+        return TreeRun(self.proc.returncode, out, err, self._reap(self._kill(reaped=True)))
 
-    def _kill(self) -> dict[int, int]:
+    def _kill(self, *, reaped: bool) -> dict[int, int]:
         """자식의 그룹과 자손을 SIGKILL 하고 본 것(pid → pgid)을 돌려준다. 이 pytest 의 그룹은
-        건드리지 않는다."""
-        seen = _tree_of(self.proc.pid)
+        건드리지 않는다. `reaped` 면 자식은 이미 거뒀다. 그때는 그 그룹에 남은 것이 보일 때만 그
+        그룹에 신호한다(`_tree_of`)."""
+        seen = _tree_of(self.pgid, reaped=reaped)
         mine = os.getpgrp()
-        for pgid in {self.proc.pid, *seen.values()}:
+        groups = set(seen.values()) if reaped else {self.pgid, *seen.values()}
+        for pgid in groups:
             if pgid > 1 and pgid != mine:
                 with contextlib.suppress(OSError):
                     os.killpg(pgid, signal.SIGKILL)
