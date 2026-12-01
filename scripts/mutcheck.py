@@ -115,6 +115,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      (`docs/m5p-workplan.md` §10 · `docs/m5p-test-scenarios-c.md`)
   M5p 뒤 — `shelf-expand-keeps-apple-double`: 펼침이 macOS 메타데이터 멤버(`._*`)를 거르지 않음
      (`shelf_copier.py`, 2026-11-20 운영 잡 #3821 — 깨진 그림 23개)
+  M5w PR4 — `nearby-*` 일곱: 근처 기기 탭의 nav 가 admin 을 안 봄 · 평문 경고가 늘 꺼짐 · 검색
+     실패를 0대로 · 광고 꺼짐을 조회자 0명으로 · null 칸이 대시가 아님 · 광고가 꺼져도 「최대
+     30초」 · 바뀜 표지와 경고를 안 그림 (`web/app.js`, `docs/m5w-workplan.md` §7, node --test)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -16767,6 +16770,89 @@ MUTANTS = (
             "test_dp1_doctor_measures_the_service_python_behind_a_spaced_trampoline",
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
+    ),
+    # ── M5w PR4 — 근처 기기 탭(docs/m5w-workplan.md §7 「변이」 PR4 행, `web/app.js`) ──
+    Mutant(
+        # nav 가 admin 을 안 본다 — 저장소 · 보관함 없는 서버에서 admin 에게도 「근처 기기」 가
+        # 없다(LF51)
+        name="nearby-nav-admin-ignored",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    var nearby = ctx.admin === true;   // mutcheck: nearby-nav-admin-ignored\n",
+        new="    var nearby = false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 평문 경고 판정이 언제나 거짓 — LAN 주소로 연 페이지에서 코드와 admin 토큰이 평문으로
+        # 지나는데 대화상자가 말하지 않는다(LF38)
+        name="nearby-plain-warning-off",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    try { u = new URL(String(href)); } catch (e) { return true; }"
+            "   // mutcheck: nearby-plain-warning-off\n"
+        ),
+        new="    return false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 검색 실패를 「0대」로 그린다 — Local Network 거부가 「기기가 없다」로 보인다
+        # (LF13, fail-open)
+        name="nearby-failed-drawn-as-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (s.ok === false) {   // mutcheck: nearby-failed-drawn-as-empty\n",
+        new=(
+            "    if (s.ok === false) {\n"
+            '      return { state: "done", text: T(lang, "nearby.search.found", { n: 0 }),'
+            " hint: null, at: at };\n"
+        ),
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 광고가 꺼진 서버의 조회자 절을 「찾은 컴퓨터 없음」(0명)으로 그린다(LF77)
+        name="nearby-viewers-off-as-zero",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (viewers.recorded !== true) {   // mutcheck: nearby-viewers-off-as-zero\n",
+        new='    if (viewers.recorded === "never") {\n',
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # null 칸을 `—` 로 바꾸지 않는다 — 줄에 「null」 이 그려진다(LF41)
+        name="nearby-null-cell-not-dash",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return v == null || v === "" ? DASH : String(v);'
+            "   // mutcheck: nearby-null-cell-not-dash\n"
+        ),
+        new="    return String(v);\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 광고가 꺼져도 「최대 30초」 문장을 보인다 — 기기는 스스로 못 찾는데 기다리라고 한다(LF106)
+        name="nearby-via-hint-ignores-advertise",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        hint = advertiseOn === false"
+            "   // mutcheck: nearby-via-hint-ignores-advertise\n"
+        ),
+        new="        hint = false\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # `changed_since_first` 가 있어도 줄의 표지와 대화상자 경고를 그리지 않는다(LF121, 결정 427)
+        name="nearby-changed-not-shown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (!Array.isArray(list) || !list.length) return null;"
+            "   // mutcheck: nearby-changed-not-shown\n"
+        ),
+        new="    return null;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
     ),
 )
 
