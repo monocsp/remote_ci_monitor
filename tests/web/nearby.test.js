@@ -703,6 +703,9 @@ describe("GAP8 time limits and slower reads after failures", () => {
 
 // ── 4라운드(P6 확인 지적 1) ──
 
+// 연결을 보낸 때(서버 시계) — 30초 전. 그 뒤에 연 창만 이 보내기가 연 것이다(5라운드)
+const SENT = NOW - 30000;
+
 describe("round 4 · a connect whose outcome the page does not know", () => {
   test("no answer, a network error and a 5xx without a server code are unsure; an answer the server chose is not", () => {
     const M = N();
@@ -730,15 +733,15 @@ describe("round 4 · a connect whose outcome the page does not know", () => {
     assert.equal(typeof M.openFound, "function", "rcm.nearby.openFound is missing");
     const mine = Object.assign({}, WIN, { knock_id: KNOCK, opened_at: fromNow(-20) });
     const read = (rows) => ({ ok: true, status: 200, body: { windows: rows } });
-    const got = M.openFound(read([mine]), KNOCK, "worker");
+    const got = M.openFound(read([mine]), KNOCK, "worker", SENT);
     assert.equal(got.state, "found");
     assert.equal(got.row.id, WIN.id);
     // 그 사이 기기가 받아 간 창도 이 기기 · 이 kind 의 것이면 찾은 것이다
     const used = Object.assign({}, mine, { state: "used", paired: { name: "mbp-kim" } });
-    assert.equal(M.openFound(read([used]), KNOCK, "worker").state, "found");
+    assert.equal(M.openFound(read([used]), KNOCK, "worker", SENT).state, "found");
     // 둘이면 나중에 연 것
     const older = Object.assign({}, mine, { id: "0000000000000001", opened_at: fromNow(-900), state: "used" });
-    assert.equal(M.openFound(read([older, mine]), KNOCK, "worker").row.id, WIN.id);
+    assert.equal(M.openFound(read([older, mine]), KNOCK, "worker", SENT).row.id, WIN.id);
     const other = "f".repeat(32);
     [
       [],
@@ -746,14 +749,14 @@ describe("round 4 · a connect whose outcome the page does not know", () => {
       [Object.assign({}, mine, { kind: "client" })],
       [Object.assign({}, mine, { state: "closed", reason: "cancelled" })],
       [Object.assign({}, mine, { knock_id: undefined })],
-    ].forEach((rows) => assert.equal(M.openFound(read(rows), KNOCK, "worker").state, "none", JSON.stringify(rows)));
+    ].forEach((rows) => assert.equal(M.openFound(read(rows), KNOCK, "worker", SENT).state, "none", JSON.stringify(rows)));
     [
       { ok: false, status: 503, body: { error: "server busy" } },
       { ok: false, status: 0, body: null, timeout: 10000 },
       { ok: true, status: 200, body: {} },
       { ok: true, status: 200, body: null },
       null,
-    ].forEach((r) => assert.equal(M.openFound(r, KNOCK, "worker").state, "unknown", JSON.stringify(r)));
+    ].forEach((r) => assert.equal(M.openFound(r, KNOCK, "worker", SENT).state, "unknown", JSON.stringify(r)));
   });
   test("the three outcomes read differently in both languages, and none of them says failed for a window that opened", () => {
     const M = N();
@@ -767,7 +770,71 @@ describe("round 4 · a connect whose outcome the page does not know", () => {
       assert.doesNotMatch(unknown, /Not connected|연결하지 못했습니다|did not open|열리지 않았습니다/, unknown);
       assert.ok(unknown.includes("rcm pair --cancel --worker"), unknown);
     });
-    assert.match(M.openOutcomeText("none", "worker", "x", "en"), /^Not connected: x\b.*did not open/);
+    assert.match(M.openOutcomeText("none", "worker", "x", "en"), /^Not connected: x\b.*\byet\b/);
     assert.match(M.openOutcomeText("unknown", "client", "x", "en"), /^Not known whether the window opened/);
+  });
+});
+
+describe("round 5 · only a window opened after this send counts as the one it opened", () => {
+  const read = (rows) => ({ ok: true, status: 200, body: { windows: rows } });
+  const mine = (patch) => Object.assign({}, WIN, { knock_id: KNOCK, opened_at: fromNow(-20) }, patch);
+  test("a used window of that machine from minutes ago is not taken for the one just asked", () => {
+    const M = N();
+    const old = mine({ id: "0000000000000001", state: "used", opened_at: fromNow(-300), paired: { name: "mbp-kim" } });
+    assert.equal(M.openFound(read([old]), KNOCK, "worker", SENT).state, "none");
+    const oldOpen = mine({ id: "0000000000000002", opened_at: fromNow(-600) });
+    assert.equal(M.openFound(read([oldOpen]), KNOCK, "worker", SENT).state, "none");
+    // 새로 연 창은 찾은 것이다 — 옛 행과 같이 있어도
+    const got = M.openFound(read([old, mine()]), KNOCK, "worker", SENT);
+    assert.equal(got.state, "found");
+    assert.equal(got.row.id, WIN.id);
+    // 보낸 뒤에 연 창이 둘이면 나중에 연 것
+    const a = mine({ id: "0000000000000003", opened_at: fromNow(-25) });
+    const b = mine({ id: "0000000000000004", opened_at: fromNow(-10) });
+    assert.equal(M.openFound(read([b, a]), KNOCK, "worker", SENT).row.id, "0000000000000004");
+    assert.equal(M.openFound(read([a, b]), KNOCK, "worker", SENT).row.id, "0000000000000004");
+    // 시계 차이를 재는 오차 몇 초는 봐준다 — 보낸 때보다 2초 앞선 창도 찾은 것이다
+    assert.equal(M.openFound(read([mine({ opened_at: fromNow(-32) })]), KNOCK, "worker", SENT).state, "found");
+  });
+  test("when the send time or the window's opened_at is not known, a matching row is not known either", () => {
+    const M = N();
+    [null, undefined, NaN].forEach((since) => {
+      assert.equal(M.openFound(read([mine()]), KNOCK, "worker", since).state, "unknown", String(since));
+      // 그 기기 · 그 kind 의 행이 아예 없으면 시각을 몰라도 「없다」
+      assert.equal(M.openFound(read([]), KNOCK, "worker", since).state, "none", String(since));
+    });
+    [null, "", "yesterday"].forEach((at) => {
+      assert.equal(M.openFound(read([mine({ opened_at: at })]), KNOCK, "worker", SENT).state, "unknown", String(at));
+    });
+  });
+  test("a 2xx without a string window id is an unsure answer too", () => {
+    const M = N();
+    [
+      { ok: true, status: 200, body: { error: "<html>proxy login</html>" } },
+      { ok: true, status: 200, body: null },
+      { ok: true, status: 201, body: {} },
+      { ok: true, status: 201, body: { id: 5 } },
+      { ok: true, status: 204, body: null },
+    ].forEach((r) => assert.equal(M.openUnsure(r), true, JSON.stringify(r)));
+    assert.equal(M.openUnsure({ ok: true, status: 201, body: { id: "a1b2c3d4e5f60718" } }), false);
+  });
+  test("none says the server lists no new window yet, without claiming it never opens", () => {
+    const M = N();
+    const en = M.openOutcomeText("none", "worker", "no answer within 30 s", "en");
+    const ko = M.openOutcomeText("none", "worker", "no answer within 30 s", "ko");
+    assert.doesNotMatch(en, /did not open|so the window/, en);
+    assert.doesNotMatch(ko, /열리지 않았습니다|없어서/, ko);
+    assert.match(en, /\byet\b/, en);
+    assert.match(ko, /아직/, ko);
+    [en, ko].forEach((t) => assert.ok(t.includes("rcm pair --cancel --worker"), t));
+  });
+  test("the notice for an unknown outcome after the dialog closed names the machine and how to cancel", () => {
+    const M = N();
+    ["en", "ko"].forEach((lang) => {
+      const t = M.openOutcomeText("notice", "client", "no answer within 30 s", lang, "mbp-kim");
+      assert.ok(t.includes("mbp-kim") && t.includes("no answer within 30 s"), t);
+      assert.ok(t.includes("rcm pair --cancel --client"), t);
+      assert.notEqual(t, M.openOutcomeText("unknown", "client", "no answer within 30 s", lang), t);
+    });
   });
 });
