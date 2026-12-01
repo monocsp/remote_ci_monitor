@@ -28,6 +28,7 @@ import pytest
 
 from remote_ci_monitor import cli, follow
 from test_cli_discover import FakeDiscover, client_toml, found, found_lines, row, run
+from test_pairing_client import Coordinator, Recorder, impostor_hello
 from test_server import Server
 
 #: 가짜 탐지가 돌려주는 「다른 서버」 — 닫힌 포트라 붙으면 server 행이 FAIL 이 된다
@@ -83,7 +84,8 @@ def test_ck1_check_config_checks_its_own_server_and_does_not_discover(
     status, detail = row(out, "server")
     assert status == "ok" and detail.startswith(f"http://127.0.0.1:{srv.port} "), out
     assert "found on this network" not in out and found_lines(err) == [], out + err
-    assert row(out, "token")[0] == "ok", out  # 토큰이 있어도 A7 거절이 아니다
+    # 토큰이 있어도 A7 거절이 아니다 — 토큰 행은 그 시험 서버의 whoami 이름을 말한다
+    assert row(out, "token") == ("ok", "alice-laptop"), out
     assert not ghost.called
 
 
@@ -148,6 +150,7 @@ def test_ck2_an_any_address_bind_is_checked_on_loopback(srv, home, ghost, tmp_pa
         ("0.0.0.0", "http://127.0.0.1:8790"),
         ("", "http://127.0.0.1:8790"),
         ("::", "http://[::1]:8790"),
+        ("[::]", "http://[::1]:8790"),
         ("127.0.0.1", "http://127.0.0.1:8790"),
         ("192.168.0.5", "http://192.168.0.5:8790"),
         ("fe80::1", "http://[fe80::1]:8790"),
@@ -218,3 +221,126 @@ def test_ck1_an_unreadable_config_does_not_fall_back_to_discovery(home, ghost, t
     status, detail = row(out, "server")
     assert status == "warn" and "skipped" in detail, out
     assert not ghost.called
+
+
+# ── A7 과 토큰 경로 · 짝지은 클라이언트 · 명시한 auto (P3 r1, 2026-12-01) ─────────────────
+
+
+@pytest.fixture
+def rec():
+    r = Recorder()
+    yield r
+    r.close()
+
+
+def rec_port(r: Recorder) -> int:
+    return int(r.url.rsplit(":", 1)[1])
+
+
+def test_ck1_an_unpaired_token_goes_only_to_the_config_server(
+    srv, home, rec, tmp_path, monkeypatch, capsys
+):
+    # CK1 — A7 은 탐지로 찾은 서버에 토큰을 보내지 않으려는 규칙이다. `--config` 가 가리키는
+    # 서버는 사용자 자신의 주소라 A7 이 아니다: 토큰은 설정 서버에만 가고, 탐지 대역(같은 망의
+    # 다른 서버)은 요청을 하나도 받지 않는다
+    disc = FakeDiscover((found("prod", "127.0.0.1", rec_port(rec)),))
+    monkeypatch.setattr(cli, "discover", disc)
+    monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=srv.port)
+    code, out, err = run(capsys, ["check", "--config", str(cfg)])
+    assert row(out, "token") == ("ok", "alice-laptop"), out + err
+    assert cli.A7_UNPAIRED_AUTO_CLIENT not in out + err
+    assert disc.calls == [] and rec.seen == [], out + err
+
+
+@pytest.mark.parametrize("server_key", ["", 'server = "auto"\n'], ids=["none", "auto"])
+def test_ck1_a_paired_client_proves_the_config_server_before_any_token(
+    home, rec, ghost, tmp_path, capsys, server_key: str
+):
+    # CK1 — 짝지은 클라이언트(`pair_secret`)는 설정 서버에도 hello 로 신원을 먼저 본다. 다른
+    # `pair.key` 의 서버면 server identity 가 FAIL 이고 토큰 행 전에 멈춘다(토큰이 가지 않는다)
+    coord = Coordinator()
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    text = f'{server_key}token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+    client_toml(home, text).chmod(0o600)
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=rec_port(rec))
+    code, out, err = run(capsys, ["check", "--config", str(cfg)])
+    assert code == 1, out + err
+    assert row(out, "server identity")[0] == "FAIL", out + err
+    assert row(out, "token") == ("warn", "— skipped: server not verified"), out
+    assert rec.paths() and rec.paths()[0] == "POST /pair/hello", rec.paths()
+    assert rec.with_authorization() == [], rec.paths()
+    assert not ghost.called
+
+
+def test_ck1_a_paired_client_meets_its_own_config_server_hello_first(
+    home, rec, ghost, tmp_path, capsys
+):
+    # CK1 — 같은 `pair.key` 의 설정 서버면 hello 가 맨 먼저이고, 토큰은 그 뒤에만 간다
+    coord = Coordinator()
+    rec.routes[("POST", "/pair/hello")] = coord.hello_route()
+    text = f'token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+    client_toml(home, text).chmod(0o600)
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=rec_port(rec))
+    code, out, err = run(capsys, ["check", "--config", str(cfg)])
+    assert row(out, "server identity")[0] == "ok", out + err
+    assert rec.paths()[0] == "POST /pair/hello", rec.paths()
+    assert rec.with_authorization(), rec.paths()  # 확인한 뒤의 토큰 요청은 설정 서버로 간다
+    assert not ghost.called
+
+
+@pytest.mark.parametrize("how", ["flag", "env"])
+def test_ck4_an_explicit_auto_still_discovers_with_check_config(
+    srv, home, tmp_path, monkeypatch, capsys, how: str
+):
+    # CK4 — `--server auto` · `RCM_SERVER=auto` 는 탐지를 원한 것이다. 설정 서버로 바꾸지 않는다
+    disc = FakeDiscover((found("macmini", "127.0.0.1", srv.port),))
+    monkeypatch.setattr(cli, "discover", disc)
+    other = srv.port + 1 if srv.port < 65535 else srv.port - 1
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=other)
+    argv = ["check", "--config", str(cfg)]
+    if how == "flag":
+        argv += ["--server", "auto"]
+    else:
+        monkeypatch.setenv("RCM_SERVER", "auto")
+    code, out, err = run(capsys, argv)
+    status, detail = row(out, "server")
+    assert status == "ok" and detail.startswith(f"http://127.0.0.1:{srv.port} "), out
+    assert detail.endswith("(found on this network)"), out
+    assert disc.called
+
+
+@pytest.mark.parametrize("how", ["flag", "env"])
+def test_ck4_an_explicit_auto_with_an_unpaired_token_is_refused_by_a7(
+    srv, home, ghost, tmp_path, monkeypatch, capsys, how: str
+):
+    # CK4 — 명시한 auto 는 지금의 탐지 길이다. 짝짓지 않은 토큰이면 A7 이 찾기 전에 거절한다
+    monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=srv.port)
+    argv = ["check", "--config", str(cfg)]
+    if how == "flag":
+        argv += ["--server", "AUTO"]
+    else:
+        monkeypatch.setenv("RCM_SERVER", "auto")
+    code, out, err = run(capsys, argv)
+    assert code == 1, out + err
+    assert row(out, "server") == ("FAIL", cli.A7_UNPAIRED_AUTO_CLIENT), out
+    assert row(out, "token") is None, out
+    assert not ghost.called
+
+
+def test_ck4_the_follow_step_discovers_for_an_explicit_auto(srv, home, tmp_path, monkeypatch):
+    # CK4 — 따라가기도 명시한 auto 면 지금처럼 찾는다(토큰이 없으니 따라가지는 않는다, A8)
+    disc = FakeDiscover((found("macmini", "127.0.0.1", srv.port),))
+    monkeypatch.setattr(cli, "discover", disc)
+    monkeypatch.setattr(cli, "_DISCOVERY", None)
+    monkeypatch.setattr(follow, "install_kind", lambda: "wheel")
+    cfg = server_toml(tmp_path, bind="127.0.0.1", port=srv.port)
+    argv = ["rcm", "check", "--config", str(cfg), "--server", "auto"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    def no_exec(path: str, *_: object) -> None:
+        raise AssertionError("must not exec")
+
+    assert cli._follow_first(no_exec) is None
+    assert disc.called
