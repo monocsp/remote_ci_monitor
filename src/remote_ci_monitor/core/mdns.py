@@ -19,6 +19,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from remote_ci_monitor.core.knock import read_knock_txt
+
 SERVICE = "_rcm._tcp.local."
 #: 연결을 기다리는 기기의 서비스(M5w 결정 407). 서버 서비스와 이름이 달라 옛 `rcm discover` ·
 #: `server = "auto"` 는 대기 기기를 서버로 읽지 않는다
@@ -254,7 +256,7 @@ def knock_instance_name(label: str) -> str:
     """knock 인스턴스 이름 `<label>._rcm-knock._tcp.local.`.
 
     `label` 은 `core.knock.knock_instance_label` 의 값이다."""
-    return label
+    return f"{label}.{KNOCK_SERVICE}"
 
 
 def encode_knock_response(
@@ -268,13 +270,21 @@ def encode_knock_response(
     """knock 응답 패킷: PTR(knock 서비스 → 인스턴스, TTL 4500) + TXT(인스턴스, TTL 120,
     cache-flush). SRV · A 는 없다(기기는 어떤 포트도 열지 않는다, 결정 407). 512 바이트를 넘으면
     `MdnsError`."""
-    return b""
+    inst = _norm(instance)
+    answers = [
+        _rr(KNOCK_SERVICE, TYPE_PTR, ttl_ptr, encode_name(inst), flush=False),
+        _rr(inst, TYPE_TXT, ttl_other, txt_rdata(txt), flush=True),
+    ]
+    packet = _header(True, 0, len(answers), query_id=query_id) + b"".join(answers)
+    if len(packet) > MAX_PACKET:
+        raise MdnsError("response larger than 512 bytes")
+    return packet
 
 
 def knock_goodbye(instance: str, txt: dict[str, str]) -> bytes:
     """기기가 떠날 때: 같은 PTR · TXT 를 TTL 0 으로. TXT 를 그대로 실어 듣는 쪽이 어느 knock id
     가 떠나는지 안다."""
-    return b""
+    return encode_knock_response(instance, txt, ttl_ptr=0, ttl_other=0)
 
 
 # ── 디코딩 ───────────────────────────────────────────────────────────────────
@@ -377,6 +387,13 @@ def should_answer(questions: list[Question], instance: str, host: str) -> bool:
 def should_answer_knock(questions: list[Question], instance: str) -> bool:
     """기기의 knock 응답기가 답하는 질의: knock 서비스의 PTR/ANY · 자기 인스턴스의 TXT/ANY.
     서버 서비스 `_rcm._tcp` 질의에는 답하지 않는다."""
+    inst = _norm(instance)
+    for q in questions:
+        name = _norm(q.name)
+        if name == KNOCK_SERVICE and q.qtype in (TYPE_PTR, TYPE_ANY):
+            return True
+        if name == inst and q.qtype in (TYPE_TXT, TYPE_ANY):
+            return True
     return False
 
 
@@ -384,7 +401,7 @@ def asks_for_service(questions: list[Question]) -> bool:
     """조회자 기록이 세는 질의인가(결정 394). 서버 서비스 `_rcm._tcp.local.` 의 PTR 이나 ANY
     질문이 하나라도 있으면 참이다. 서버 인스턴스의 SRV · TXT 나 서버 호스트 이름의 A 를 푸는 질문만
     있는 패킷은 세지 않는다. 브라우저가 서버 주소를 열 때 하는 이름 풀이가 그런 질의다."""
-    return False
+    return any(_norm(q.name) == SERVICE and q.qtype in (TYPE_PTR, TYPE_ANY) for q in questions)
 
 
 def knocks_from_records(records: list[Record]) -> list[Knock]:
@@ -393,7 +410,33 @@ def knocks_from_records(records: list[Record]) -> list[Knock]:
     `_http._tcp` 등)는 TXT 가 knock 꼴이어도 읽지 않는다. TTL 0 PTR 은 `gone=True`(떠남)다. 같은
     knock id 는 처음 것 하나만, 순서는 PTR 이 온 순서다. 깨진 TXT 항목은 버리고 예외는 내지
     않는다."""
-    return []
+    ptrs: dict[str, bool] = {}
+    for r in records:
+        if r.rtype == TYPE_PTR and _norm(r.name) == KNOCK_SERVICE and isinstance(r.data, str):
+            ptrs.setdefault(_norm(r.data), r.ttl == 0)
+    txts: dict[str, tuple[Any, ...]] = {}
+    for r in records:
+        if r.rtype == TYPE_TXT and isinstance(r.data, tuple):
+            txts.setdefault(_norm(r.name), r.data)
+    out: list[Knock] = []
+    seen: set[str] = set()
+    for inst, gone in ptrs.items():
+        kv = read_knock_txt(txts.get(inst, ()))
+        if kv is None or kv["id"] in seen:
+            continue
+        seen.add(kv["id"])
+        out.append(
+            Knock(
+                knock_id=kv["id"],
+                name=kv["name"],
+                os=kv["os"],
+                version=kv["version"],
+                role=kv["role"],
+                instance=inst,
+                gone=gone,
+            )
+        )
+    return out
 
 
 def found_from_records(records: list[Record]) -> list[Found]:
