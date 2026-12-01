@@ -1543,3 +1543,56 @@ def test_p5_gap4_a_closed_stdout_stops_before_any_knock(servers, cfg):
     assert ") — nothing was sent; nothing was written" in err, err
     assert srv.knocks == [] and announcer.made == []
     assert files_under(cfg) == []
+
+
+# ── P6 확인 지적(batch-4) ─────────────────────────────────────────────────────
+
+
+def no_hard_links(monkeypatch, cfg: Path, *, then: Callable[[], None] | None = None) -> list[str]:
+    """하드 링크를 못 만드는 파일 시스템(FAT · 일부 네트워크 드라이브) — 설정 자리로의 `os.link` 는
+    `EPERM` 이다. `then` 이 있으면 그 실패 직전에 부른다(검사와 폴백 사이에 파일이 생긴다)."""
+    real_link = os.link
+    tried: list[str] = []
+
+    def link(src: Any, dst: Any, *a: Any, **kw: Any) -> None:
+        if Path(dst).parent != cfg:
+            real_link(src, dst, *a, **kw)
+            return
+        tried.append(str(dst))
+        if then is not None:
+            then()
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(dst))
+
+    monkeypatch.setattr(os, "link", link)
+    return tried
+
+
+def test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced(monkeypatch, servers, cfg):
+    """P6 MED 1(a): 하드 링크가 없는 파일 시스템에서 링크가 `EPERM` 이고, 그 사이 설정 파일이
+    생겼다. 폴백은 있는지 보고 `FileExistsError` 로 멈춘다 — 종료 1, 그 파일 그대로, 임시 파일
+    없음, 받은 토큰의 이름으로 폐기하라는 안내."""
+    tried = no_hard_links(monkeypatch, cfg, then=put_theirs(cfg))
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 1, fake.text
+    assert tried == [str(cfg / "worker.toml")]
+    assert (cfg / "worker.toml").read_text() == THEIRS
+    assert files_under(cfg) == ["worker.toml"]
+    err = fake.err.getvalue()
+    assert f"cannot write {cfg / 'worker.toml'}: " in err, err
+    assert UNSAVED in err, err
+    assert len(srv.proof_claims()) == 1
+
+
+def test_p6_med1_without_hard_links_the_config_is_still_written(monkeypatch, servers, cfg):
+    """P6 MED 1(b): 하드 링크가 없는 파일 시스템이고 그 자리는 비어 있다 — 폴백이 이름 바꾸기로
+    쓴다. 종료 0, 설정 폴더에 받은 토큰이 든 `worker.toml` 하나(임시 파일 없음), 0600."""
+    tried = no_hard_links(monkeypatch, cfg)
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 0, fake.text
+    assert tried == [str(cfg / "worker.toml")]
+    assert [p for p in files_under(cfg) if "/" not in p] == ["worker.toml"]
+    doc = tomllib.loads((cfg / "worker.toml").read_text())
+    assert (doc["server"], doc["token"]) == (srv.url, srv.coord.token)
+    assert (cfg / "worker.toml").stat().st_mode & 0o777 == 0o600
