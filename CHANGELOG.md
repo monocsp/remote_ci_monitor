@@ -13,6 +13,14 @@ of a key bumps that number and is listed here.
   `rcm discover` and `server = "auto"` never read as a server. The server's own `_rcm._tcp`
   advertisement keeps the same bytes. Nothing changes for a user yet: the Nearby tab and the
   machine-side command arrive in the next pull requests. ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328))
+- **The coordinator finds machines waiting on the same network and opens a window for one.** An
+  admin can list the machines that knock (`GET /pair/nearby`, `POST /pair/nearby/search`) and open
+  a knock window with the code shown on the machine (`POST /pair` with `knock_id` and `code`). The
+  machine collects its token through two new anonymous routes, `POST /pair/knock` and
+  `POST /pair/knock/claim`, which share a rate limit of 40 requests per address and 400 in total
+  per 10 seconds (`429 knock_rate_limited`). The list, the search and the addresses that looked for
+  this server stay in memory and are visible to admins only; the server never connects to a
+  machine. See [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
 
 ## [0.14.2] - 2026-12-01
 
