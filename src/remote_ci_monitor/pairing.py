@@ -585,6 +585,20 @@ class PairingMixin:
                     code="pair_window_open",
                     expires_at=until,
                 )
+            # 한 기기(knock id)에 열린 창은 kind 와 상관없이 하나다. 둘이면 기기는 먼저 연 창을
+            # ready 로 받고 근처 목록 행은 나중 창을 보여, 관리자가 본 kind 와 기기가 받는 토큰의
+            # kind 가 달라진다(P5 GAP). 같은 409 `pair_window_open` 을 쓴다 — 웹은 그 문장을 그대로
+            # 보인다(m5w §4.6 「오류」)
+            bound = windows.knock_window(knock_id) if knock_id is not None else None
+            if bound is not None:  # mutcheck: knock-window-second-kind-for-one-machine
+                until = iso(bound.expires_at)
+                raise PairRefusal(
+                    409,
+                    f"a {bound.kind} pairing window is already open for this machine until "
+                    f"{until} — close it with rcm pair --cancel --{bound.kind}",
+                    code="pair_window_open",
+                    expires_at=until,
+                )
             if name is not None:
                 row = self.store.token_row(name)
                 if replace and (row is None or row.kind != kind):
