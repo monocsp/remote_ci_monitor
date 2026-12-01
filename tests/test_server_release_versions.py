@@ -1013,7 +1013,49 @@ def test_a_preset_that_does_not_know_build_name_android_refuses_the_split_names(
 
 def test_start_passes_version_id_to_the_driver_and_the_round_marks_the_row_running(vsrv):
     """(c) `--version-id` 전달 · `release_id` 링크 · (d) 회차가 끝나면 다시 `editing`."""
-    srv = vsrv
+    _start_round_and_return_to_editing(vsrv)
+
+
+class _LateLineLog(list):
+    """`server_log` 의 대역 — `line` 이 든 줄을, 시험이 로그를 **한 번 더 읽은 뒤에** 붙인다.
+
+    회차의 끝은 드라이버 감시 스레드가 판정한다. `_version_settle` 은 행을 `editing` 으로 쓰고
+    **그다음에** 로그 줄을 남긴다(`server.py` 의 `_version_settle`). 그래서 시험 스레드가 상태를 본
+    순간 그 줄이 아직 없을 수 있다(rcm-ci 잡 4557, 부하 속). 이 대역은 그 순서를 강제한다: 그 줄이
+    오면 감시 스레드를 붙잡고, 시험이 로그를 읽으면(그 읽기는 줄이 붙기 전의 사본을 본다) 놓아
+    준다. 아무도 읽지 않으면 `hold` 초 뒤에 그냥 붙인다."""
+
+    def __init__(self, items: list[str], line: str, hold: float = 10.0):
+        super().__init__(items)
+        self.line = line
+        self.hold = hold
+        self._pending = threading.Event()
+        self._read = threading.Event()
+
+    def log(self, message: str) -> None:
+        if self.line in message and not self._pending.is_set():
+            self._pending.set()
+            self._read.wait(self.hold)
+        self.append(message)
+
+    def __iter__(self):
+        snapshot = list.copy(self)
+        if self._pending.is_set():
+            self._read.set()
+        return iter(snapshot)
+
+
+def test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state(vsrv):
+    """FL2 — 위 시험의 본문 그대로, 회차 끝의 로그 줄이 `editing` 보다 늦게 남는 순서를 대역으로
+    강제한다(rcm-ci 잡 4557: 상태를 본 직후의 `any(… in srv.server_log)` 가 빨갛게 끝났다)."""
+    late = _LateLineLog(vsrv.server_log, "round #1 ended → editing")
+    vsrv.server_log = late
+    vsrv.app.log = late.log
+    vsrv.app.driver.log = late.log
+    _start_round_and_return_to_editing(vsrv)
+
+
+def _start_round_and_return_to_editing(srv) -> None:
     srv.fetch()
     vid = editing_draft(srv)
     (srv.secrets_root / "hold").touch()
