@@ -999,7 +999,11 @@ With an admin token the header gains **Nearby** (`#/nearby`), even on a server w
 no shelf. It finds machines on the same network that wait to be connected — a new machine where
 someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
 browser. Without an admin token the tab says why and shows the token button; it asks the server
-nothing.
+nothing. If the server refuses the token on any of the tab's calls (401 or 403), the page drops it
+as the other tabs do: the tab goes back to that reason, an open dialog closes and the tab stops
+asking. A call that gets no answer ends after 10 seconds (list and window reads) or 30 seconds
+(search, connect, cancel); after three failed reads in a row the page waits twice as long before
+each next read, up to a minute for the list and 30 seconds for a window.
 
 - **Search** asks the network for about three seconds. While it runs the button is disabled and the
   status reads *Searching…*; then it shows how many machines are listed. A search that could not
@@ -1022,14 +1026,21 @@ nothing.
   on a LAN address, the dialog warns that the code and the admin token cross the network in plain
   text; open it on the coordinator or through its Tailscale address. If the row changed since its
   first request, the dialog warns at the top: check the name and the tag on the machine's screen.
-  Nothing is refused for it.
+  Nothing is refused for it. While the dialog is open it follows that row when the list is read
+  again: the warning updates, and if the machine left the list the dialog says so. Leaving the tab
+  (Back, another tab) closes the dialog and clears the code.
 - **The window** you opened shows under the search line: waiting for the machine, then *Connected*
   or why it closed (cancelled, expired, too many wrong codes, the machine reported a different code).
   **Cancel** closes it. The page does not show *waiting* for what it cannot vouch for: when the
   server no longer lists the window (it restarted), or the page's clock is past the window's expiry,
   it says so and stops asking; when the window cannot be read, it says the state is unknown and
-  reads again. **Cancel** is there only while the window is open. A code that the server refused
-  (the dialog stays open) is gone from the box too; type it again to resend.
+  reads again. A state the page does not know is shown as unknown and read again, not as closed.
+  Once a window is used, closed or gone, a late answer never turns it back into waiting. **Cancel**
+  is there only while the window is open. A code that the server refused (the dialog stays open) is
+  gone from the box too; type it again to resend. A worker window and a client window can be open
+  at once (one per kind); each has its own line and its own **Cancel**. The page reads its windows
+  every two seconds while the tab is shown, not while the browser tab is hidden or updates are
+  paused, and not from another tab of the page; coming back resumes it.
 - **Computers that looked for this server** lists the addresses that asked the network for this
   server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
   cleared on restart, and a source address can be forged. When nothing is recorded it says *Not
