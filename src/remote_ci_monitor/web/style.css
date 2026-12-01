@@ -1180,3 +1180,47 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .golive-live, .golive-result { margin-top: 8px; }
 .golive-live .t, .golive-result .t { font: var(--t-label); color: var(--muted); }
 .golive-live ul.plain { margin: 4px 0 0; }
+/* 근처 기기 탭(M5w §4.6) — 줄은 표가 아니라 카드다: 390px 폭에서도 옆으로 넘치지 않는다(LF30).
+   이름은 한 줄 말줄임이고 전문은 title · 누르면 보이는 `data-cut` 으로(LF11). 방향 바꿈 문자가
+   옆 칸을 뒤집지 않게 이름 · 사실 칸을 격리한다. */
+.nb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; }
+.nb-status { font-weight: 600; }
+.nb-status[data-state="failed"] { color: var(--bad); }
+.nb-hint, .nb-err { margin: 0 0 8px; overflow-wrap: anywhere; }
+.nb-err { color: var(--bad); }
+.nb-list { display: grid; gap: 8px; }
+.nb-row { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 8px 10px; min-width: 0; }
+.nb-row.stale { opacity: 0.75; }
+.nb-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.nb-name { flex: 1 1 12ch; min-width: 0; max-width: 100%; font-weight: 600; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; unicode-bidi: isolate; }
+.nb-short { color: var(--muted); }
+.nb-chip { display: inline-block; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px;
+  font: 500 11px var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.nb-chip.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.nb-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; min-width: 0; }
+.nb-fact { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.nb-fact .lab { color: var(--muted); }
+.nb-act { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.nb-window { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft);
+  overflow-wrap: anywhere; }
+.nb-window[data-state="closed"] { border-color: var(--line); background: var(--surface); }
+.nb-whint, .nb-werr { margin: 4px 0 0; }
+.nb-empty ul { margin: 6px 0 0; padding: 0; list-style: none; text-align: left; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.nb-hidden { margin: 6px 0 0; }
+.nb-viewers { margin-top: 14px; }
+.nb-h { margin: 0 0 4px; font: var(--t-label); color: var(--muted); }
+.nb-vlist { margin: 0 0 4px; padding: 0; list-style: none; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.nb-viewers p { margin: 2px 0; overflow-wrap: anywhere; }
+.nb-admin p { margin: 0 0 8px; }
+.nb-warn { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); overflow-wrap: anywhere; }
+.nb-field { display: grid; gap: 4px; font: var(--t-label); }
+.nb-field select { font: 13px var(--mono); padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface-2); color: var(--ink); }
+.nb-check { display: flex; align-items: center; gap: 6px; }
+.dlg .nb-check input { width: auto; }
+#nearby-dialog [data-nearby-device] { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  /* iOS 는 16px 밑의 칸에 포커스하면 화면을 확대한다 */
+  #nearby-dialog input[type="text"], #nearby-dialog select { font-size: 16px; }
+}

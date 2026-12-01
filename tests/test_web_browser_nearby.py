@@ -221,7 +221,10 @@ def test_lf41_null_os_version_and_role_are_a_dash_and_nothing_says_undefined():
         m = value(r, lang)
         facts = {f["key"]: f["value"] for f in m["facts"]}
         assert facts["os"] == DASH and facts["version"] == DASH and facts["role"] == DASH, facts
-        text = json.dumps(m, ensure_ascii=False)
+        # 그리는 글만 — 모형의 플래그 칸(없으면 null)은 화면 글이 아니다
+        parts = [m["name"], m["title"], m["short"], m["changed"] or "", m["nameTaken"] or ""]
+        parts += [f"{f['label']} {f['value']}" for f in m["facts"]]
+        text = "\n".join(parts)
         assert not re.search(r"undefined|null|NaN", text), text
 
 
@@ -368,7 +371,7 @@ NEARBY_STUB_JS = r"""
       return res(202, { v: 1, search: search() });
     },
     open: (body) => {
-      calls.push(["open", body.kind, body.knock_id, body.code === "ABCDEFGHJK",
+      calls.push(["open", body.kind, body.knock_id, body.code === "KMNPQRS2TV",
         Object.keys(body).sort().join(",")]);
       win = { id: "a1b2c3d4e5f60718", kind: body.kind, pool: body.pool || null,
         name: body.name || null, opened_by: "macmini-admin", opened_at: iso(0),
@@ -400,7 +403,7 @@ NEARBY_STUB_JS = r"""
 })();
 """
 
-CODE = "abcde-fghjk"
+CODE = "kmnpq-rs2tv"  # 자리표시자(ABCDE-FGHJK)와 다른 코드 — 찾을 때 헷갈리지 않게
 
 
 def _js_wait(c: Chrome, js: str, timeout: float = 8.0) -> Any:
@@ -489,19 +492,25 @@ def test_lf49_search_shows_searching_on_the_next_frame_and_draws_the_result_with
     with Chrome(tmp_path / "chrome-nb-49", window="1200,900") as c:
         _open(c, srv, "&lang=en&fresh=1")
         _js_wait(c, _q("#nearby [data-nearby-empty]") + " !== null")
-        t0 = time.monotonic()
         c.eval(_q("#nearby [data-nearby-search]", ".click()"))
         c.frames(1)
         status = c.eval(_q("#nearby [data-nearby-status-line]", ".textContent"))
         assert "Searching" in status, status
         assert c.eval(_q("#nearby [data-nearby-search]", ".disabled")) is True
-        _js_wait(c, "document.querySelectorAll('#nearby [data-nearby-connect]').length === 1", 4.0)
-        assert time.monotonic() - t0 < 4.0
-        _js_wait(c, _q("#nearby [data-nearby-search]", ".disabled") + " === false", 4.0)
+        # 4초 마감은 벽시계로 재지 않는다(부하 걸린 rcm-ci 에서 거짓 빨강). 순서로 본다:
+        # 스텁의 검색은 목록 읽기 두 번 동안 running 이고, 페이지는 1초
+        # (NEARBY_SEARCH_POLL_MS)마다 읽어 셋째 읽기에서 결과를 그린다. 서버의 3초 검색
+        # + 1초 주기 = 4초. 진짜 서버의 4초는 P4 실기가 잰다.
+        _js_wait(c, "document.querySelectorAll('#nearby [data-nearby-connect]').length === 1", 15)
+        _js_wait(c, _q("#nearby [data-nearby-search]", ".disabled") + " === false")
         status = c.eval(_q("#nearby [data-nearby-status-line]", ".textContent"))
         assert "1 machine" in status, status
         calls = [x[0] for x in _calls(c)]
         assert calls.count("search") == 1, calls
+        after = calls[calls.index("search") + 1 :]
+        # 1초 주기 읽기 셋 + 5초 갱신 하나가 끼어들 수 있다
+        assert after.count("nearby") <= 4, f"kept reading past the finished search: {calls}"
+        assert c.eval("window.rcm.nearby.NEARBY_SEARCH_POLL_MS") == 1000
         assert c.page_errors() == []
 
 
@@ -571,7 +580,7 @@ def test_lf35_lf5_connect_goes_once_and_the_code_is_nowhere_on_the_page(srv, tmp
                 " return out.join('\\n'); })()"
             )
             flat = seen.upper().replace("-", "")
-            assert "ABCDEFGHJK" not in flat, f"the code is still on the page {when}"
+            assert "KMNPQRS2TV" not in flat, f"the code is still on the page {when}"
 
         code_nowhere("right after sending")
         _js_wait(c, _q("#nearby [data-nearby-window]", ".textContent") + ".includes('Connected')")
@@ -606,7 +615,12 @@ def test_lf30_phone_width_keeps_the_list_and_dialog_inside_390_korean_first_engl
         _js_wait(c, "document.documentElement.lang === 'en'")
         c.eval(_q("#nearby [data-nearby-connect]", ".click()"))
         _js_wait(c, "document.getElementById('nearby-dialog').open")
-        body = c.eval("document.body.innerText")
+        # 언어 단추는 일부러 다른 언어의 이름(「한국어」)을 쓴다 — 그것 말고는 한글이 없어야 한다
+        body = c.eval(
+            "['#view-nav', '#nearby', '#nearby-dialog']"
+            ".map((s) => document.querySelector(s).innerText).join('\\n')"
+        )
+        assert "Nearby" in body and "Connect" in body, body[:400]
         assert not re.search(r"[가-힣]", body), re.findall(r".{0,20}[가-힣].{0,20}", body)
         assert c.eval("document.documentElement.scrollWidth") <= 390
         assert c.page_errors() == []

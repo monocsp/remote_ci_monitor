@@ -53,6 +53,7 @@ describe("module contract", () => {
     assert.equal(M.NEARBY_WINDOW_POLL_MS, 2000);
     assert.equal(M.NEARBY_HIDDEN_KEY, "rcm.nearby.hidden");
     assert.equal(M.NEARBY_HIDDEN_MAX, 32);
+    assert.equal(M.NEARBY_SEARCH_POLL_MS, 1000, "§4.6 「머리」: 1초마다 읽는다");
   });
   test("#/nearby is its own route; other hashes stay where they were", () => {
     assert.equal(rcm.store.parseRoute("#/nearby").view, "nearby");
@@ -270,6 +271,12 @@ describe("LF77 advertising off — viewers are not recorded, the footer says --s
     assert.deepEqual(v.lines, [DASH]);
   });
 });
+// 그리는 글만 모은다 — 모형의 플래그 칸(nameTaken · changed 가 없으면 null)은 화면 글이 아니다
+function drawn(r) {
+  return [r.name, r.title, r.short, r.changed || "", r.nameTaken || ""]
+    .concat(r.facts.map((f) => f.label + " " + f.value)).join("\n");
+}
+
 
 describe("LF41 rowModel — null cells are a dash", () => {
   test("os, version and role null draw — and no undefined/null/NaN", () => {
@@ -280,7 +287,7 @@ describe("LF41 rowModel — null cells are a dash", () => {
       assert.equal(facts.os, DASH, lang);
       assert.equal(facts.version, DASH, lang);
       assert.equal(facts.role, DASH, lang);
-      const text = JSON.stringify(r);
+      const text = drawn(r);
       assert.doesNotMatch(text, /undefined|null|NaN/, lang + ": " + text);
     });
   });
@@ -291,7 +298,7 @@ describe("LF41 rowModel — null cells are a dash", () => {
     assert.equal(r.title, "");
     assert.equal(r.short, DASH);
     r.facts.forEach((f) => assert.equal(f.value, DASH, f.key));
-    assert.doesNotMatch(JSON.stringify(r), /undefined|null|NaN/);
+    assert.doesNotMatch(drawn(r), /undefined|null|NaN/);
   });
   test("a full row: values, via, first seen, last seen", () => {
     const M = N();
