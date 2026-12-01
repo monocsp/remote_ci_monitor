@@ -1148,3 +1148,19 @@ def test_lan_mode_warns_about_a_plain_url_before_its_first_knock(monkeypatch, se
     assert events[0] == ("warn", srv.url), events
     assert events.count(("warn", srv.url)) == 1, events
     assert fake.err.getvalue().count(f"warning: plain text to {srv.url}") == 1
+
+
+def test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_only(servers, cfg):
+    """LF64(거꾸로): `--role client --knock` 기기를 관리자가 worker 로 연다. 기기는 claim 전에
+    worker 로 다시 계획해 창의 풀 · 이름으로 `worker.toml` 만 쓴다. `client.toml` 은 없다."""
+    fake = Fake()
+    srv = servers(fake, kind="worker", pool="lin", name="build-07")
+    assert go(fake, *client("--label", LABEL, server=srv.url)) == 0, fake.text
+    assert (cfg / "worker.toml").is_file()
+    assert not (cfg / "client.toml").exists()
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert (doc["server"], doc["pool"], doc["name"]) == (srv.url, "lin", "build-07")
+    assert doc["token"] == srv.coord.token
+    err = fake.err.getvalue()
+    assert "the coordinator chose worker for this machine (you asked for client)" in err, err
+    assert len(srv.proof_claims()) == 1
