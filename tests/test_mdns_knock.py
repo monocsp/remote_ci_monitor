@@ -206,6 +206,19 @@ def test_on_query_ignores_responses_other_services_and_garbage(packet):
     assert seen == []
 
 
+def test_a_raising_hook_is_logged_by_its_type_name_only():
+    """P3 1라운드 LOW: 훅 예외의 메시지는 바깥 값(주소 · 패킷에서 온 글)을 담을 수 있다. 로그 줄에는
+    예외 종류 이름만 싣는다."""
+    logs: list[str] = []
+
+    def boom(_addr: Any) -> None:
+        raise ValueError("\x1b[2Jforged line\nmdns: announcing evil")
+
+    r = server_responder(on_query=boom, log=logs.append)
+    assert r.handle(encode_query([(SERVICE, TYPE_PTR)]), ADDR) == server_answer()
+    assert logs == ["mdns: query hook failed: ValueError"]
+
+
 def test_on_query_needs_a_source_address():
     seen: list[Any] = []
     r = server_responder(on_query=seen.append)
@@ -315,7 +328,9 @@ def test_search_merges_repeats_of_one_id_and_keeps_their_addresses():
     clock = FakeClock()
     sock = FakeSock(packets, clock)
     result = search_knocks(3.0, 1, sock_factory=lambda: sock, clock=clock)
-    assert result.dropped == 1  # 다른 id 의 goodbye 는 상한 1 을 넘는다
+    # 다른 id 의 goodbye 는 상한 1 이 대기 기기로 차 있어 버린다. 기기를 가린 게 아니라 세지 않는다
+    assert result.dropped == 0
+    assert [k.knock_id for k in result.found] == [knock_id_of(f"{0:064x}")]
     assert [k.addrs for k in result.found] == [("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4")]
     result, _ = run_search(
         [
@@ -358,6 +373,98 @@ def test_search_failure_is_an_errno_never_an_empty_success():
     )
     assert result.error == "ECONNRESET"
     assert [k.knock_id for k in result.found] == [KID]
+
+
+LOOPBACK_IF = bytes([127, 0, 0, 1])
+
+
+class TwoLegSock(FakeSock):
+    """멀티캐스트 인터페이스를 아는 질의기 소켓 대역. 인터페이스가 루프백이 아닐 때(같은 망)의
+    송신만 `lan_error` 로 실패한다. `start_if` 를 루프백으로 주면 처음부터 루프백 소켓이다."""
+
+    def __init__(self, *args: Any, lan_error: OSError | None, start_if: bytes, **kw: Any):
+        super().__init__(*args, **kw)
+        self.lan_error = lan_error
+        self.mcast_if = start_if
+        self.legs: list[str] = []
+
+    def getsockopt(self, level: int, opt: int, size: int) -> bytes:
+        return self.mcast_if
+
+    def setsockopt(self, level: int, opt: int, value: bytes) -> None:
+        self.mcast_if = value
+
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> int:
+        leg = "loopback" if self.mcast_if == LOOPBACK_IF else "lan"
+        if leg == "lan" and self.lan_error is not None:
+            raise self.lan_error
+        self.legs.append(leg)
+        return super().sendto(data, addr)
+
+
+def run_two_leg_search(
+    *, lan_error: OSError | None, start_if: bytes = bytes([192, 0, 2, 5])
+) -> tuple[KnockSearch, TwoLegSock]:
+    clock = FakeClock()
+    sock = TwoLegSock(
+        [(knock_responder().response(), ("127.0.0.1", MDNS_PORT))],
+        clock,
+        lan_error=lan_error,
+        start_if=start_if,
+    )
+    return search_knocks(3.0, 128, sock_factory=lambda: sock, clock=clock), sock
+
+
+def test_search_reports_a_refused_same_network_send_even_when_loopback_went_out():
+    """P3 1라운드 MED · 결정 406: 같은 망 송신이 `EHOSTUNREACH`(macOS Local Network 거부)로 막히고
+    루프백 송신만 나갔으면 같은 호스트의 기기는 찾아도 같은 망에는 묻지 못했다. 찾은 것은 그대로
+    두고 `error` 에 그 errno 이름을 싣는다(「0대」 와 「못 물었다」 를 가른다). 같은 망 송신이
+    나갔거나 소켓이 처음부터 루프백이면 `error` 는 없다(변이 `knock-search-hides-a-refused-lan-send`
+    가 여기서 빨개진다)."""
+    result, sock = run_two_leg_search(lan_error=OSError(65, "No route to host"))
+    assert sock.legs == ["loopback", "loopback"]
+    assert result.error == "EHOSTUNREACH"
+    assert [k.knock_id for k in result.found] == [KID]
+
+    result, sock = run_two_leg_search(lan_error=None)
+    assert sock.legs == ["lan", "loopback", "lan", "loopback"]
+    assert result.error is None and [k.knock_id for k in result.found] == [KID]
+
+    result, sock = run_two_leg_search(
+        lan_error=OSError(65, "No route to host"), start_if=LOOPBACK_IF
+    )
+    assert sock.legs == ["loopback", "loopback"]
+    assert result.error is None and [k.knock_id for k in result.found] == [KID]
+
+
+def other_goodbye(i: int) -> bytes:
+    kid = knock_id_of(f"{i:064x}")
+    return knock_responder(kid, host_name=f"box{i}").goodbye()
+
+
+def test_search_goodbyes_of_unseen_ids_never_take_the_place_of_a_waiting_machine():
+    """P3 1라운드 LOW · §4.4 「떠남」: 처음 보는 id 의 goodbye(TTL 0)는 `found` 에 빈칸이 있을 때만
+    `gone` 으로 남고(서버가 앞선 검색의 행을 지우는 근거), 대기 중인 새 id 가 오면 그 자리를
+    내준다. 상한이 대기 기기로 차 있으면 버리며, 기기를 가린 것이 아니므로 `dropped` 에 세지
+    않는다."""
+    clock = FakeClock()
+    goodbyes = [(other_goodbye(i), ("192.0.2.9", MDNS_PORT)) for i in range(1, 4)]
+    live = [(knock_answer(i), ("192.0.2.1", MDNS_PORT)) for i in (10, 11)]
+    sock = FakeSock([*goodbyes, *live, (other_goodbye(5), ("192.0.2.9", MDNS_PORT))], clock)
+    result = search_knocks(3.0, 2, sock_factory=lambda: sock, clock=clock)
+    assert [(k.knock_id, k.gone) for k in result.found] == [
+        (knock_id_of(f"{10:064x}"), False),
+        (knock_id_of(f"{11:064x}"), False),
+    ]
+    assert result.dropped == 0 and result.error is None
+
+    clock = FakeClock()
+    sock = FakeSock([goodbyes[0], live[0]], clock)
+    result = search_knocks(3.0, 2, sock_factory=lambda: sock, clock=clock)
+    assert [(k.knock_id, k.gone) for k in result.found] == [
+        (knock_id_of(f"{1:064x}"), True),
+        (knock_id_of(f"{10:064x}"), False),
+    ]
 
 
 # ── LF28 옛 발견은 대기 기기를 보지 못한다 ──────────────────────────────────
