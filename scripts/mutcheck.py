@@ -120,6 +120,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      30초」 · 바뀜 표지와 경고를 안 그림 (`web/app.js`, `docs/m5w-workplan.md` §7, node --test)
      + 2라운드 넷: 보낼 때 코드 칸을 안 비움(Chrome) · 사라진 창을 기다리는 중으로 · 만료가 지난
      창을 기다리는 중으로 · 실패한 검색에 「기기 없음」 (P3 1라운드 MED)
+     + 3라운드 둘: 401 · 403 을 토큰 거절로 안 봄 · 끝난 창을 늦은 「열림」 이 되돌림 (P5 MED)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -16906,6 +16907,33 @@ MUTANTS = (
             "   // mutcheck: nearby-failed-search-says-empty\n"
         ),
         new="    if (false) return null;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 3라운드 — P5 엣지 감사 MED(토큰 거절 · 창 읽기 순서) ──
+    Mutant(
+        # 근처 기기 호출의 401 · 403 을 토큰 거절로 보지 않는다 — 거절된 토큰으로 목록 5초 · 창 2초
+        # 읽기가 멈추지 않고, 화면은 토큰 문제라고 말하지 않는다(P5 GAP 1)
+        name="nearby-token-loss-ignored",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return !!res && (res.status === 401 || res.status === 403);"
+            "   // mutcheck: nearby-token-loss-ignored\n"
+        ),
+        new="    return false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 끝난 창(쓰임 · 닫힘 · 사라짐)을 늦게 온 옛 「열림」 답이 되돌린다 — 연결된 기기를 다시
+        # 「기다리는 중」 으로 그린다(P5 GAP 2)
+        name="nearby-window-finished-reopened",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (nearbyWindowDone(p)) return p;"
+            "   // mutcheck: nearby-window-finished-reopened\n"
+        ),
+        new="    if (false) return p;\n",
         tests=("tests/web/nearby.test.js",),
         runner="node",
     ),
