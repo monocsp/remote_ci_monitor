@@ -258,7 +258,7 @@ def test_lf77_advertising_off_is_not_recorded_rather_than_zero_and_the_footer_sa
     v_en, v_ko = value(r, "v_en"), value(r, "v_ko")
     assert v_en["recorded"] is False and v_en["rows"] == []
     assert v_en["lines"][0].startswith("Not recorded"), v_en
-    assert "기록하지 않습니다" in v_ko["lines"][0], v_ko
+    assert "기록하지 않는" in v_ko["lines"][0], v_ko
     for v in (v_en, v_ko):
         assert not re.search(r"\b0\b", " ".join(v["lines"])), v
     footer = value(r, "f_en")
@@ -329,6 +329,8 @@ NEARBY_STUB_JS = r"""
   if (scene === "hostile") {
     devices = [row(K("b"), hostile, { os: "<script>window.__pwned=2</script>", role: "client" })];
   }
+  if (scene === "none") devices = [];
+  if (scene === "mdns") devices = [row(K("a"), "mbp-kim", { via: ["mdns"] })];
   if (scene === "many") {
     devices = [
       row(K("a"), "mbp-kim-with-a-rather-long-host-name-for-a-phone",
@@ -339,33 +341,56 @@ NEARBY_STUB_JS = r"""
         { stale: true, addrs: ["192.0.2.31", "192.0.2.32", "192.0.2.33", "192.0.2.34"] }),
     ];
   }
+  // 그 밖의 손잡이: adv=off(광고 꺼짐 · 조회자 기록 안 함) · search=failed(실패한 검색) ·
+  // running=1(열 때 이미 검색 중) · trunc=N(`devices_truncated`) · open=409|503(보내기 거절) ·
+  // win=gone|fail|expired|closed|open(`GET /pair` 가 창을 빼먹음 · 읽기 실패 · 이미 지난
+  // 만료 · 닫힘 · 계속 열림)
+  const arg = (k) => (new RegExp("[?&]" + k + "=([a-z0-9]+)").exec(location.search) || [])[1] || "";
+  const advOff = arg("adv") === "off";
+  const failedSearch = arg("search") === "failed";
+  const trunc = parseInt(arg("trunc") || "0", 10);
+  const openFail = arg("open");
+  const winScene = arg("win");
   const calls = window.rcmNearbyCalls = [];
-  let searchLeft = 0, searched = false, win = null, winPolls = 0;
+  // 부른 시각(페이지 시계) — 간격을 본다. 코드 칸이 보내는 동안 비었는지 — 코드 자체는 적지 않는다
+  const times = window.rcmNearbyTimes = [];
+  const codeField = window.rcmNearbyCodeField = [];
+  const runningAtLoad = arg("running") === "1";
+  let searchLeft = runningAtLoad ? 2 : 0, searched = failedSearch || runningAtLoad;
+  let win = null, winPolls = 0;
   const search = () => {
     if (searchLeft > 0) {
       return { running: true, started_at: iso(-1), finished_at: null, ok: null, error: null,
         hint: null, found: null };
     }
     if (!searched) return null;
+    if (failedSearch) {
+      return { running: false, started_at: iso(-3), finished_at: iso(0), ok: false,
+        error: "EHOSTUNREACH", hint: "allow Local Network for rcm", found: null };
+    }
     return { running: false, started_at: iso(-3), finished_at: iso(0), ok: true, error: null,
       hint: null, found: devices.length };
   };
   const doc = () => ({
-    v: 1, advertise: { on: true, name: "macmini", error: null }, search: search(),
-    devices: searched || !fresh ? devices : [], devices_truncated: 0,
-    viewers: { recorded: true, since: iso(-3600), evicted: 0,
-      rows: [{ addr: "192.0.2.50", count: 2, first_seen: iso(-600), last_seen: iso(-60) }] } });
+    v: 1, advertise: { on: !advOff, name: advOff ? null : "macmini", error: null },
+    search: search(),
+    devices: searched || !fresh ? devices : [], devices_truncated: trunc,
+    viewers: advOff ? { recorded: false, since: iso(-3600), evicted: 0, rows: [] }
+      : { recorded: true, since: iso(-3600), evicted: 0,
+        rows: [{ addr: "192.0.2.50", count: 2, first_seen: iso(-600), last_seen: iso(-60) }] } });
   const res = (status, body) => Promise.resolve(
     { ok: status >= 200 && status < 300, status: status, body: body });
   window.rcmNearbyApi = {
     nearby: () => {
       calls.push(["nearby"]);
+      times.push(["nearby", performance.now()]);
       const d = doc();
       if (searchLeft > 0) searchLeft -= 1;
       return res(200, d);
     },
     search: () => {
       calls.push(["search"]);
+      times.push(["search", performance.now()]);
       searched = true;
       searchLeft = 2;
       return res(202, { v: 1, search: search() });
@@ -373,10 +398,19 @@ NEARBY_STUB_JS = r"""
     open: (body) => {
       calls.push(["open", body.kind, body.knock_id, body.code === "KMNPQRS2TV",
         Object.keys(body).sort().join(",")]);
+      codeField.push(document.getElementById("nearby-code").value === "");
+      if (openFail === "409") {
+        return new Promise((done) => setTimeout(() => done({ ok: false, status: 409,
+          body: { error: "device_gone: the machine left the list" } }), 300));
+      }
+      if (openFail === "503") {
+        return new Promise((done) => setTimeout(
+          () => done({ ok: false, status: 503, body: null }), 300));
+      }
       win = { id: "a1b2c3d4e5f60718", kind: body.kind, pool: body.pool || null,
         name: body.name || null, opened_by: "macmini-admin", opened_at: iso(0),
-        expires_at: iso(600), closed_at: null, state: "open", reason: null, paired: null,
-        knock_id: body.knock_id };
+        expires_at: iso(winScene === "expired" ? -5 : 600), closed_at: null, state: "open",
+        reason: null, paired: null, knock_id: body.knock_id };
       const doc201 = { id: win.id, kind: win.kind, pool: win.pool, name: win.name,
         replace: false, code: null, knock_id: body.knock_id, urls: [],
         opened_at: win.opened_at, expires_at: win.expires_at, presets_count: 1, warnings: [] };
@@ -385,6 +419,15 @@ NEARBY_STUB_JS = r"""
     },
     windows: () => {
       calls.push(["windows"]);
+      if (winScene === "gone") return res(200, { windows: [] });
+      if (winScene === "fail") return res(503, { error: "server busy" });
+      if (winScene === "expired" || winScene === "open") {
+        return res(200, { windows: win ? [win] : [] });
+      }
+      if (win && winScene === "closed") {
+        win.state = "closed"; win.reason = "expired"; win.closed_at = iso(0);
+        return res(200, { windows: [win] });
+      }
       if (win) {
         winPolls += 1;
         if (winPolls >= 2) {
@@ -425,7 +468,13 @@ def _q(selector: str, prop: str = "") -> str:
 
 
 def _open(
-    c: Chrome, srv: Server, query: str, *, admin: bool = True, ready: str | None = None
+    c: Chrome,
+    srv: Server,
+    query: str,
+    *,
+    admin: bool = True,
+    ready: str | None = None,
+    host: str = "127.0.0.1",
 ) -> str:
     c.call("Page.addScriptToEvaluateOnNewDocument", {"source": NEARBY_STUB_JS})
     if admin:
@@ -434,10 +483,70 @@ def _open(
             "Page.addScriptToEvaluateOnNewDocument",
             {"source": f"localStorage.setItem('rcm.token', {tok});"},
         )
-    base = f"http://127.0.0.1:{srv.port}/?poll=1{query}"
+    base = f"http://{host}:{srv.port}/?poll=1{query}"
     ready_js = ready or (_q("#nearby [data-nearby-search]") + " !== null")
     c.open(base + "#/nearby", ready_js=ready_js)
     return base
+
+
+def _goto(c: Chrome, srv: Server, query: str, *, ready: str | None = None) -> str:
+    """스텁 · 토큰 스크립트를 이미 심은 Chrome 으로 다른 장면을 연다(새 문서마다 다시 돈다)."""
+    base = f"http://127.0.0.1:{srv.port}/?poll=1{query}"
+    c.open(base + "#/nearby", ready_js=ready or (_q("#nearby [data-nearby-search]") + " !== null"))
+    return base
+
+
+class LanChrome(Chrome):
+    """LAN 이름으로 연 페이지 — `rcm-lan.test` 를 시험 서버(127.0.0.1)로 돌린다. 페이지의 주소는
+    루프백이 아니어서 평문 경고 판정이 진짜 배선으로 켜진다(LF38). 시험용 훅은 없다."""
+
+    FLAGS = (*Chrome.FLAGS, "--host-resolver-rules=MAP rcm-lan.test 127.0.0.1")
+
+
+def _page_wait(c: Chrome, ms: int) -> None:
+    """페이지의 타이머로 ms 를 기다린다. 그 전에 걸린 `setInterval` 은 마감이 더 이르면 이
+    타이머보다 먼저 돈다 — 벽시계 마감이 아니라 같은 시계 위의 순서다(부하에도 거짓 빨강이 없다)."""
+    r = c.call(
+        "Runtime.evaluate",
+        {
+            "expression": f"new Promise((done) => setTimeout(() => done(true), {int(ms)}))",
+            "awaitPromise": True,
+            "returnByValue": True,
+        },
+        timeout=60.0,
+    )
+    assert "exceptionDetails" not in r, r
+
+
+def _code_nowhere(c: Chrome, when: str) -> None:
+    """DOM · 입력값 · 주소 · 두 저장소 어디에도 코드가 없다(LF5)."""
+    seen = c.eval(
+        "(() => { const out = [document.documentElement.outerHTML, location.href];"
+        " document.querySelectorAll('input, textarea, select')"
+        ".forEach((i) => out.push(i.value));"
+        " for (const s of [localStorage, sessionStorage])"
+        " for (let k = 0; k < s.length; k++)"
+        " { out.push(s.key(k)); out.push(s.getItem(s.key(k))); }"
+        " return out.join('\\n'); })()"
+    )
+    flat = seen.upper().replace("-", "")
+    assert "KMNPQRS2TV" not in flat, f"the code is still on the page {when}"
+
+
+def _connect_with_code(c: Chrome, knock: str = "a" * 32) -> None:
+    """그 줄의 「연결」 → 코드를 치고 → 보낸다."""
+    c.eval(_q(f'#nearby [data-nearby-connect="{knock}"]', ".click()"))
+    _js_wait(c, "document.getElementById('nearby-dialog').open")
+    _type_code(c)
+    c.eval(_q("#nearby-dialog [data-nearby-go]", ".click()"))
+
+
+def _type_code(c: Chrome) -> None:
+    c.eval(
+        "(() => { const i = document.getElementById('nearby-code'); i.value = "
+        + json.dumps(CODE)
+        + "; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"
+    )
 
 
 def _calls(c: Chrome) -> list[Any]:
@@ -509,8 +618,19 @@ def test_lf49_search_shows_searching_on_the_next_frame_and_draws_the_result_with
         assert calls.count("search") == 1, calls
         after = calls[calls.index("search") + 1 :]
         # 1초 주기 읽기 셋 + 5초 갱신 하나가 끼어들 수 있다
-        assert after.count("nearby") <= 4, f"kept reading past the finished search: {calls}"
-        assert c.eval("window.rcm.nearby.NEARBY_SEARCH_POLL_MS") == 1000
+        assert 3 <= after.count("nearby") <= 4, f"reads to see the search end: {calls}"
+        # 간격은 행동으로 본다(상수 단언 대신): 검색 뒤 첫 읽기는 1초 주기를 기다린 뒤다 — 페이지
+        # 시계의 아래 한계라 부하에도 거짓 빨강이 없다(타이머는 일찍 돌지 않는다)
+        times = json.loads(c.eval("JSON.stringify(window.rcmNearbyTimes)"))
+        t_search = next(t for name, t in times if name == "search")
+        reads = [t for name, t in times if name == "nearby" and t > t_search]
+        assert reads[0] - t_search >= 900, (reads[0] - t_search, times)
+        # 끝난 뒤에는 1초 주기가 멈춘다: 페이지 시계로 2.5초 동안 읽기는 많아야 5초 갱신 하나
+        done_at = len(reads)
+        _page_wait(c, 2500)
+        times = json.loads(c.eval("JSON.stringify(window.rcmNearbyTimes)"))
+        later = [t for name, t in times if name == "nearby" and t > t_search][done_at:]
+        assert len(later) <= 1, f"kept polling after the search ended: {later}"
         assert c.page_errors() == []
 
 
@@ -569,24 +689,14 @@ def test_lf35_lf5_connect_goes_once_and_the_code_is_nowhere_on_the_page(srv, tmp
         assert len(opens) == 1, opens
         assert opens[0][1:] == ["worker", "a" * 32, True, "code,kind,knock_id,name,pool"], opens
 
-        def code_nowhere(when: str) -> None:
-            seen = c.eval(
-                "(() => { const out = [document.documentElement.outerHTML, location.href];"
-                " document.querySelectorAll('input, textarea, select')"
-                ".forEach((i) => out.push(i.value));"
-                " for (const s of [localStorage, sessionStorage])"
-                " for (let k = 0; k < s.length; k++)"
-                " { out.push(s.key(k)); out.push(s.getItem(s.key(k))); }"
-                " return out.join('\\n'); })()"
-            )
-            flat = seen.upper().replace("-", "")
-            assert "KMNPQRS2TV" not in flat, f"the code is still on the page {when}"
-
-        code_nowhere("right after sending")
+        # 보내는 동안(스텁 `open()` 안에서) 코드 칸은 이미 비어 있다 — 닫힘 처리기가 아니라
+        # 보내는 줄이 비운다
+        assert json.loads(c.eval("JSON.stringify(window.rcmNearbyCodeField)")) == [True]
+        _code_nowhere(c, "right after sending")
         _js_wait(c, _q("#nearby [data-nearby-window]", ".textContent") + ".includes('Connected')")
-        code_nowhere("after the window was used")
+        _code_nowhere(c, "after the window was used")
         c.open(base + "#/nearby", ready_js=_q("#nearby [data-nearby-search]") + " !== null")
-        code_nowhere("after a reload")
+        _code_nowhere(c, "after a reload")
         assert c.page_errors() == []
 
 
@@ -652,4 +762,214 @@ def test_lf52_the_nearby_address_opens_directly_survives_a_reload_and_back_goes_
         c.eval("history.back()")
         _js_wait(c, "document.getElementById('queue').hidden === false")
         assert c.eval("document.getElementById('nearby').hidden") is True
+        assert c.page_errors() == []
+
+
+# ── 2라운드(P3 1라운드 MED 1 · 2 · 3 · 4 · 5) ────────────────────────────────────
+
+STATUS = _q("#nearby-dialog [data-nearby-status]", ".textContent")
+
+
+def _code_field(c: Chrome) -> list[bool]:
+    return json.loads(c.eval("JSON.stringify(window.rcmNearbyCodeField)"))
+
+
+def _window_calls(c: Chrome) -> int:
+    return [x[0] for x in _calls(c)].count("windows")
+
+
+@needs_chrome
+@pytest.mark.parametrize(
+    ("refusal", "said"),
+    [("409", "device_gone: the machine left the list"), ("503", "http 503")],
+)
+def test_lf5_the_code_field_is_empty_while_sending_and_stays_empty_after_a_refused_send(
+    srv, tmp_path, refusal, said
+):
+    with Chrome(tmp_path / f"chrome-nb-5-{refusal}", window="1200,900") as c:
+        _open(c, srv, f"&lang=en&open={refusal}")
+        _js_wait(c, _q("#nearby [data-nearby-connect]") + " !== null")
+        _connect_with_code(c)
+        _js_wait(c, STATUS + ".startsWith('Not connected')")
+        assert said in c.eval(STATUS)
+        # 거절되면 대화상자는 열린 채다 — 닫힘 처리기가 지워 줄 수 없는 길
+        assert c.eval("document.getElementById('nearby-dialog').open") is True
+        assert _code_field(c) == [True], "the code field was not empty while the request was out"
+        assert c.eval("document.getElementById('nearby-code').value") == ""
+        assert c.eval(_q("#nearby-dialog [data-nearby-go]", ".disabled")) is False
+        _code_nowhere(c, f"after a {refusal} with the dialog still open")
+        # 다시 보내려면 코드를 다시 친다 — 빈 칸으로는 아무것도 나가지 않는다
+        c.eval(_q("#nearby-dialog [data-nearby-go]", ".click()"))
+        _js_wait(c, STATUS + ".includes('10 characters')")
+        assert [x[0] for x in _calls(c)].count("open") == 1
+        _type_code(c)
+        c.eval(_q("#nearby-dialog [data-nearby-go]", ".click()"))
+        _js_wait(c, "window.rcmNearbyCodeField.length === 2")
+        assert _code_field(c) == [True, True]
+        _js_wait(c, STATUS + ".startsWith('Not connected')")
+        _code_nowhere(c, f"after the second {refusal}")
+        assert c.page_errors() == []
+
+
+@needs_chrome
+@pytest.mark.parametrize(
+    ("scene", "state", "words"),
+    [
+        ("gone", "gone", "no longer lists"),
+        ("expired", "expired", "expiry"),
+        ("closed", "closed", "expired"),
+        ("fail", "unknown", "unknown"),
+    ],
+)
+def test_lf5_a_gone_expired_closed_or_unread_window_is_not_drawn_as_waiting(
+    srv, tmp_path, scene, state, words
+):
+    with Chrome(tmp_path / f"chrome-nb-w-{scene}", window="1200,900") as c:
+        _open(c, srv, f"&lang=en&win={scene}")
+        _js_wait(c, _q("#nearby [data-nearby-connect]") + " !== null")
+        _connect_with_code(c)
+        _js_wait(c, "!document.getElementById('nearby-dialog').open", 5.0)
+        line = _q("#nearby [data-nearby-window]")
+        _js_wait(c, line + f"?.getAttribute('data-state') === {json.dumps(state)}")
+        text = c.eval(line + ".textContent")
+        assert words in text.lower(), text
+        assert "Waiting" not in text, text
+        assert c.eval(_q("#nearby [data-nearby-window-cancel]")) is None, "no cancel"
+        _code_nowhere(c, f"after the window became {state}")
+        n = _window_calls(c)
+        if state == "unknown":
+            assert "server busy" in text, text
+            # 잠깐의 읽기 실패는 다시 읽는다 — 「상태 모름」 그대로, 취소 단추 없이
+            _js_wait(
+                c, f"window.rcmNearbyCalls.filter((x) => x[0] === 'windows').length >= {n + 2}", 10
+            )
+            assert c.eval(line + ".getAttribute('data-state')") == "unknown"
+            assert c.eval(_q("#nearby [data-nearby-window-cancel]")) is None
+        else:
+            # 폴링이 멈췄다: 2초 주기가 살아 있으면 페이지 시계로 2.5초 안에 한 번은 돈다
+            _page_wait(c, 2500)
+            assert _window_calls(c) == n, f"kept polling GET /pair: {_calls(c)}"
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_lf121_the_dialog_draws_the_changed_warning_on_top_and_no_plain_warning_on_loopback(
+    srv, tmp_path
+):
+    changed, other = "a" * 32, "c" * 32
+    with Chrome(tmp_path / "chrome-nb-121", window="1200,900") as c:
+        _open(c, srv, "&lang=en&nb=many")
+        _js_wait(c, "document.querySelectorAll('#nearby [data-nearby-connect]').length === 3")
+        # 다시 그려도 초점은 그 「연결」 단추에 남는다
+        c.eval(_q(f'#nearby [data-nearby-connect="{other}"]', ".focus()"))
+        c.eval("document.getElementById('lang-btn').click()")
+        _js_wait(c, "document.documentElement.lang === 'ko'")
+        assert c.eval("document.activeElement.getAttribute('data-nearby-connect')") == other
+        c.eval("document.getElementById('lang-btn').click()")
+        _js_wait(c, "document.documentElement.lang === 'en'")
+        c.eval(_q(f'#nearby [data-nearby-connect="{changed}"]', ".click()"))
+        _js_wait(c, "document.getElementById('nearby-dialog').open")
+        got = c.eval(
+            "(() => { const f = document.querySelector('#nearby-dialog form');"
+            " const vis = (el) => !el.hidden && el.getBoundingClientRect().height > 0;"
+            " const ch = f.querySelector('[data-nearby-changed]');"
+            " const bottom = ch.getBoundingClientRect().bottom;"
+            " const rest = [...f.children]"
+            ".filter((el) => el !== ch && el.tagName !== 'H2' && vis(el));"
+            " return { shown: vis(ch), text: ch.textContent, n: rest.length,"
+            " below: rest.every((el) => el.getBoundingClientRect().top >= bottom - 1),"
+            " plain: f.querySelector('[data-nearby-plain]').hidden }; })()"
+        )
+        assert got["shown"] is True and got["n"] > 3, got
+        assert got["below"] is True, f"the changed warning is not at the top: {got}"
+        assert "name, address" in got["text"] and "aaaaaa" in got["text"], got
+        assert got["plain"] is True, "a loopback page does not cross the network in plain text"
+        # 열린 대화상자도 언어를 따른다
+        c.eval("document.getElementById('lang-btn').click()")
+        _js_wait(c, "document.documentElement.lang === 'ko'")
+        assert "처음 직접 신청" in c.eval(
+            _q("#nearby-dialog [data-nearby-changed]", ".textContent")
+        )
+        assert "연결" in c.eval(_q("#nearby-dialog [data-nearby-dialog-title]", ".textContent"))
+        assert "기기 화면" in c.eval(_q("#nearby-dialog [data-nearby-device]", ".textContent"))
+        c.eval("document.getElementById('nearby-dialog').close()")
+        # 바뀌지 않은 줄 — 경고가 없다
+        c.eval(_q(f'#nearby [data-nearby-connect="{other}"]', ".click()"))
+        _js_wait(c, "document.getElementById('nearby-dialog').open")
+        assert c.eval(_q("#nearby-dialog [data-nearby-changed]", ".hidden")) is True
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_lf38_a_page_opened_on_a_lan_name_shows_the_plain_text_warning_in_the_dialog(srv, tmp_path):
+    with LanChrome(tmp_path / "chrome-nb-38", window="1200,900") as c:
+        _open(c, srv, "&lang=en", host="rcm-lan.test")
+        assert c.eval("location.hostname") == "rcm-lan.test"
+        _js_wait(c, _q("#nearby [data-nearby-connect]") + " !== null")
+        c.eval(_q("#nearby [data-nearby-connect]", ".click()"))
+        _js_wait(c, "document.getElementById('nearby-dialog').open")
+        plain = c.eval(
+            "(() => { const p = document.querySelector('#nearby-dialog [data-nearby-plain]');"
+            " return { hidden: p.hidden, h: p.getBoundingClientRect().height,"
+            " text: p.textContent }; })()"
+        )
+        assert plain["hidden"] is False and plain["h"] > 0, plain
+        assert "plain text" in plain["text"] and "Tailscale" in plain["text"], plain
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_lf77_lf13_lf106_the_viewers_the_failed_search_and_the_window_hint_as_drawn(srv, tmp_path):
+    with Chrome(tmp_path / "chrome-nb-77", window="1200,900") as c:
+        # LF77 — 광고가 꺼진 서버: 조회자 절은 「기록하지 않는 중」, 꼬리말 맨 앞은 --server
+        _open(
+            c,
+            srv,
+            "&lang=en&nb=none&adv=off",
+            ready=_q("#nearby [data-nearby-viewers]") + " !== null",
+        )
+        viewers = _q("#nearby [data-nearby-viewers]")
+        assert c.eval(viewers + ".getAttribute('data-recorded')") == "false"
+        vt = c.eval(viewers + ".textContent")
+        assert "Not recorded" in vt and "No computer has looked" not in vt, vt
+        assert not re.search(r"\b0\b", vt), vt
+        first = c.eval(_q("#nearby [data-nearby-empty] li", ".textContent"))
+        assert "not advertising" in first and "--server <URL>" in first, first
+        # LF13 — 실패한 검색 + 빈 목록: 실패 머리줄과 힌트만, 「기기 없음」 · 망 힌트 없음.
+        # devices_truncated 는 상태 줄 옆에
+        failed = (
+            _q("#nearby [data-nearby-status-line]") + "?.getAttribute('data-state') === 'failed'"
+        )
+        _goto(c, srv, "&lang=en&nb=none&search=failed&trunc=3", ready=failed)
+        line = c.eval(_q("#nearby [data-nearby-status-line]", ".textContent"))
+        assert line.startswith("Search failed: EHOSTUNREACH"), line
+        hint = c.eval(_q("#nearby [data-nearby-search-hint]", ".textContent"))
+        assert hint == "allow Local Network for rcm", hint
+        assert c.eval(_q("#nearby [data-nearby-empty]")) is None
+        body = c.eval(_q("#nearby", ".textContent"))
+        assert "No machine is waiting" not in body and "same network" not in body, body
+        assert not re.search(r"\b0 machines\b", body), body
+        trunc = c.eval(_q("#nearby [data-nearby-truncated]", ".textContent"))
+        assert re.search(r"\b3\b", trunc) and "machine" not in trunc, trunc
+        # 열 때 이미 검색 중이면 단추는 꺼져 있고, 끝나면 켜진다
+        running = (
+            _q("#nearby [data-nearby-status-line]") + "?.getAttribute('data-state') === 'running'"
+        )
+        _goto(c, srv, "&lang=en&running=1", ready=running)
+        assert c.eval(_q("#nearby [data-nearby-search]", ".disabled")) is True
+        _js_wait(
+            c,
+            _q("#nearby [data-nearby-status-line]", ".getAttribute('data-state')") + " === 'done'",
+            15,
+        )
+        _js_wait(c, _q("#nearby [data-nearby-search]", ".disabled") + " === false")
+        # LF106 — 광고가 꺼진 서버에서 mDNS 로만 본 기기의 창: --server 안내, 「최대 30초」 아님
+        _goto(c, srv, "&lang=en&nb=mdns&adv=off&win=open")
+        _js_wait(c, _q("#nearby [data-nearby-connect]") + " !== null")
+        _connect_with_code(c)
+        whint = _q("#nearby [data-nearby-window] .nb-whint")
+        _js_wait(c, whint + " !== null", 8)
+        wtext = c.eval(whint + ".textContent")
+        assert "not advertising" in wtext and "--server <URL>" in wtext, wtext
+        assert "30" not in wtext, wtext
         assert c.page_errors() == []

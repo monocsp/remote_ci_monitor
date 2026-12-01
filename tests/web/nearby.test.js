@@ -240,7 +240,7 @@ describe("LF77 advertising off — viewers are not recorded, the footer says --s
       assert.doesNotMatch(text, /\b0\b/, lang);
     });
     assert.match(M.viewersModel(off.viewers, "en", TZ, NOW).lines[0], /^Not recorded/);
-    assert.match(M.viewersModel(off.viewers, "ko", TZ, NOW).lines[0], /기록하지 않습니다/);
+    assert.match(M.viewersModel(off.viewers, "ko", TZ, NOW).lines[0], /기록하지 않는/);
     assert.doesNotMatch(M.viewersModel(off.viewers, "en", TZ, NOW).lines.join(" "), /No computer has looked/);
   });
   test("footer: the advertising-off line with --server comes first", () => {
@@ -449,5 +449,135 @@ describe("makeNearbyApi — the frozen admin wire (§4.7)", () => {
       ["GET", "/pair", null, "Bearer tok"],
       ["POST", "/pair/cancel", JSON.stringify({ kind: "worker", id: "a1b2c3d4e5f60718" }), "Bearer tok"],
     ]);
+  });
+});
+
+// ── 2라운드(P3 1라운드 MED 2 · 4 · 5, LOW) ──
+const WIN = { id: "a1b2c3d4e5f60718", kind: "worker", state: "open", reason: null, expires_at: fromNow(600) };
+const URL_HINT = "http://192.0.2.10:8787";
+
+describe("a window the page cannot vouch for is not drawn as waiting", () => {
+  test("GET /pair answered without this window: gone — no cancel, no more polling", () => {
+    const M = N();
+    assert.equal(typeof M.windowNext, "function", "rcm.nearby.windowNext is missing");
+    const next = M.windowNext(WIN, { ok: true, status: 200, body: { windows: [] } }, "en");
+    assert.equal(next.state, "gone");
+    assert.equal(next.id, WIN.id);
+    ["en", "ko"].forEach((lang) => {
+      const l = M.windowLine(next, dev(), true, lang, TZ, NOW, URL_HINT);
+      assert.equal(l.state, "gone", lang);
+      assert.equal(l.cancellable, false, lang);
+      assert.equal(l.poll, false, lang);
+      assert.doesNotMatch(l.text, /Waiting|기다리는 중/, lang);
+    });
+  });
+  test("GET /pair with this window: the server's row wins", () => {
+    const M = N();
+    const used = Object.assign({}, WIN, { state: "used", paired: { name: "mbp-kim" } });
+    assert.deepEqual(M.windowNext(WIN, { ok: true, status: 200, body: { windows: [used] } }, "en"), used);
+  });
+  test("a failed read: state unknown with the reason, no cancel, keep polling", () => {
+    const M = N();
+    const next = M.windowNext(WIN, { ok: false, status: 503, body: { error: "server busy" } }, "en");
+    assert.equal(next.state, "unknown");
+    assert.equal(next.expires_at, WIN.expires_at, "the expiry stays known");
+    const l = M.windowLine(next, dev(), true, "en", TZ, NOW, URL_HINT);
+    assert.equal(l.state, "unknown");
+    assert.equal(l.cancellable, false);
+    assert.equal(l.poll, true, "a short outage is read again");
+    assert.match(l.text, /unknown/i);
+    assert.ok(l.text.includes("server busy"), l.text);
+    assert.doesNotMatch(l.text, /Waiting/);
+    assert.match(M.windowLine(next, dev(), true, "ko", TZ, NOW, URL_HINT).text, /모릅니다/);
+  });
+  test("past expires_at by the page's clock: expired, even if the server still says open", () => {
+    const M = N();
+    const late = Object.assign({}, WIN, { expires_at: fromNow(-1) });
+    ["en", "ko"].forEach((lang) => {
+      const l = M.windowLine(late, dev(), true, lang, TZ, NOW, URL_HINT);
+      assert.equal(l.state, "expired", lang);
+      assert.equal(l.cancellable, false, lang);
+      assert.equal(l.poll, false, lang);
+      assert.doesNotMatch(l.text, /Waiting|기다리는 중/, lang);
+    });
+    // 읽기에 실패한 채로 만료 시각이 지나도 만료다 — 더 읽지 않는다
+    const unk = M.windowNext(late, { ok: false, status: 0, body: null }, "en");
+    assert.equal(M.windowLine(unk, dev(), true, "en", TZ, NOW, URL_HINT).state, "expired");
+    // 시계를 모르면(NaN) 만료를 지어내지 않는다
+    assert.equal(M.windowLine(late, dev(), true, "en", TZ, NaN, URL_HINT).state, "open");
+  });
+  test("open polls and offers cancel; used and closed stop", () => {
+    const M = N();
+    const open = M.windowLine(WIN, dev(), true, "en", TZ, NOW, URL_HINT);
+    assert.equal(open.poll, true);
+    assert.equal(open.cancellable, true);
+    assert.equal(M.windowLine(Object.assign({}, WIN, { state: "used" }), dev(), true, "en", TZ, NOW, URL_HINT).poll, false);
+    assert.equal(M.windowLine(Object.assign({}, WIN, { state: "closed", reason: "cancelled" }), dev(), true, "en", TZ, NOW, URL_HINT).poll, false);
+  });
+});
+
+describe("a failed search over an empty list draws only the failure", () => {
+  const failed = { running: false, started_at: fromNow(-10), finished_at: fromNow(-7), ok: false,
+    error: "EHOSTUNREACH", hint: "allow Local Network for rcm", found: null };
+  test("search.ok false: no 'no machine' sentence and no 'check the network' hints", () => {
+    const M = N();
+    assert.equal(typeof M.emptyBlock, "function", "rcm.nearby.emptyBlock is missing");
+    assert.equal(M.emptyBlock(doc({ devices: [], search: failed }), "en", URL_HINT, false), null);
+    assert.equal(M.emptyBlock(doc({ devices: [], search: failed }), "ko", URL_HINT, false), null);
+  });
+  test("the search request itself failed: the same", () => {
+    assert.equal(N().emptyBlock(doc({ devices: [] }), "en", URL_HINT, true), null);
+  });
+  test("a good search over an empty list: the sentence and the hints", () => {
+    const b = N().emptyBlock(doc({ devices: [] }), "en", URL_HINT, false);
+    assert.equal(b.text, "No machine is waiting to be connected.");
+    assert.ok(b.hints.some((s) => /same network/.test(s)), b.hints.join("|"));
+    const never = N().emptyBlock(doc({ devices: [], search: null }), "en", URL_HINT, false);
+    assert.ok(never && never.text, "never searched is still an empty list");
+  });
+});
+
+describe("devices_truncated — the list is not the whole picture", () => {
+  test("above 0: a short sentence in both languages that does not call them machines", () => {
+    const M = N();
+    assert.equal(typeof M.truncatedText, "function", "rcm.nearby.truncatedText is missing");
+    const en = M.truncatedText(doc({ devices_truncated: 7 }), "en");
+    const ko = M.truncatedText(doc({ devices_truncated: 7 }), "ko");
+    assert.match(en, /\b7\b/);
+    assert.match(en, /not listed|did not fit/);
+    assert.match(ko, /7/);
+    assert.match(ko, /넣지 못한/);
+    assert.doesNotMatch(en, /machine/, "one knock id can count more than once (§4.4)");
+    assert.doesNotMatch(ko, /7대/);
+  });
+  test("0, missing or junk: nothing", () => {
+    const M = N();
+    assert.equal(M.truncatedText(doc({ devices_truncated: 0 }), "en"), null);
+    assert.equal(M.truncatedText(doc({ devices_truncated: undefined }), "en"), null);
+    assert.equal(M.truncatedText(doc({ devices_truncated: "9" }), "en"), null);
+    assert.equal(M.truncatedText(null, "en"), null);
+  });
+});
+
+describe("errorDetail — the server's error, at most 200 characters", () => {
+  test("a long body is cut; short ones and status codes pass", () => {
+    const M = N();
+    assert.equal(typeof M.errorDetail, "function", "rcm.nearby.errorDetail is missing");
+    const long = M.errorDetail({ ok: false, status: 409, body: { error: "x".repeat(5000) } }, "en");
+    assert.ok(long.length <= 201, String(long.length));
+    assert.ok(long.startsWith("xxxx"));
+    assert.equal(M.errorDetail({ ok: false, status: 409, body: { error: "device_gone: the machine left" } }, "en"),
+      "device_gone: the machine left");
+    assert.equal(M.errorDetail({ ok: false, status: 503, body: null }, "en"), "http 503");
+    assert.ok(M.errorDetail({ ok: false, status: 0, body: null }, "ko").length > 0);
+  });
+});
+
+describe("viewers off does not claim one cause", () => {
+  test("advertising off or no responder — both are named", () => {
+    const M = N();
+    const off = { recorded: false, since: fromNow(-3600), rows: [], evicted: 0 };
+    assert.match(M.viewersModel(off, "en", TZ, NOW).lines[0], /advertising is off or the responder is not running/);
+    assert.match(M.viewersModel(off, "ko", TZ, NOW).lines[0], /광고가 꺼졌거나 응답기가 없/);
   });
 });
