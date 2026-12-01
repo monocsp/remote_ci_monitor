@@ -13,6 +13,14 @@ of a key bumps that number and is listed here.
   `rcm discover` and `server = "auto"` never read as a server. The server's own `_rcm._tcp`
   advertisement keeps the same bytes. Nothing changes for a user yet: the Nearby tab and the
   machine-side command arrive in the next pull requests. ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328))
+- **`rcm setup --role worker|client --knock` waits for the coordinator to connect this machine
+  (M5w).** The machine shows a one-time code and a short mark, and an admin types the code on the
+  coordinator's web page next to that machine. Without `--server` it announces itself on the local
+  network and asks the coordinators it finds; with `--server` it asks that one coordinator only
+  (the way to use it under WSL2). The code never crosses the network between the machine and the
+  coordinator, and the machine saves `worker.toml` or `client.toml` only when the answer proves
+  the coordinator knows the code. It gives up after 60 minutes. See
+  [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock).
 
 ## [0.14.2] - 2026-12-01
 
