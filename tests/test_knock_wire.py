@@ -578,23 +578,55 @@ def test_lf42_odd_host_names_encode_within_one_label_and_one_packet(host):
 # ── LF31 깨진 필드 ──────────────────────────────────────────────────────────
 
 
+# P6 GAP E-f2: `clean_line` 의 고정 목록 밖에서 보이지 않는 글자. 범주 Cf(soft hyphen · 태그 ·
+# interlinear annotation · 몽골 모음 구분자)와, 범주는 글자 · 기호 · 결합 표시지만 화면에 아무것도
+# 그리지 않는 채움 · 변이 선택자. 이것들이 남으면 「mac<U+00AD>mini」 가 다른 기기 이름과 똑같아
+# 보이고, 채움 문자만으로 된 이름은 빈칸처럼 보인다(T15 표시 위장)
+INVISIBLE = (
+    "\u00ad",  # soft hyphen
+    "\U000e0000",  # 태그 영역 시작(미할당, 무시 기본값)
+    "\U000e0001",  # 언어 태그
+    "\U000e0041",  # 태그 라틴 대문자 A
+    "\U000e007f",  # 태그 끝
+    "\ufff9",  # interlinear annotation anchor
+    "\ufffa",
+    "\ufffb",
+    "\u3164",  # 한글 채움
+    "\uffa0",  # 반각 한글 채움
+    "\u115f",  # 한글 초성 채움
+    "\u1160",  # 한글 중성 채움
+    "\u2800",  # 점자 빈칸
+    "\u034f",  # 결합 문자소 결합자
+    "\u17b4",  # 크메르 내재 모음
+    "\u180e",  # 몽골 모음 구분자
+    "\u180b",  # 몽골 자유 변이 선택자
+    "\ufe00",  # 변이 선택자 1
+    "\ufe0f",  # 변이 선택자 16
+    "\U000e0100",  # 변이 선택자 보충 17
+    "\U000e01ef",  # 변이 선택자 보충 256
+)
+
+
 def assert_clean(name: str) -> None:
     assert len(name) <= 64
     assert not set(name) & BIDI_AND_CONTROL
-    assert all(unicodedata.category(ch) not in {"Cc", "Cf"} for ch in name)
+    assert not set(name) & set(INVISIBLE)
+    assert all(unicodedata.category(ch) not in {"Cc", "Cf", "Cs"} for ch in name)
+    assert name == name.strip()
 
 
 def test_lf31_hostile_names_are_cleaned_when_written_and_when_read():
-    """이름 5,000자 · 제어 · bidi 문자: 만든 TXT 와 읽은 행의 이름 모두 제어 · bidi 없는 64 코드
-    포인트 이하(변이 `knock-name-not-cleaned` 가 여기서 빨개진다)."""
-    hostile = "‮evil\x1b[31m\x00​" + "x" * 5000
+    """이름 5,000자 · 제어 · bidi · 보이지 않는 글자: 만든 TXT 와 읽은 행의 이름 모두 그런 글자가
+    없는 64 코드 포인트 이하(변이 `knock-name-not-cleaned` · `knock-name-keeps-invisible` 가 여기서
+    빨개진다)."""
+    hostile = "‮evil\x1b[31m\x00​" + "".join(INVISIBLE) + "x" * 5000
     t = txt(host_name=hostile)
     assert list(t) == list(KNOCK_TXT_KEYS)
     assert_clean(t["name"])
     assert t["name"].startswith("evil[31m")
     assert len(f"name={t['name']}".encode()) <= 255
     inst = "evil-0c066f._rcm-knock._tcp.local."
-    raw = "‮evil\x1b[31m⁦" + "y" * 200
+    raw = "‮evil\x1b[31m⁦" + "".join(INVISIBLE) + "y" * 200
     rec = [
         Record(KNOCK_SERVICE, TYPE_PTR, 120, inst),
         Record(inst, TYPE_TXT, 120, ("v=1", f"id={KID}", f"name={raw}", "os=macos")),
@@ -603,6 +635,63 @@ def test_lf31_hostile_names_are_cleaned_when_written_and_when_read():
     assert len(got) == 1
     assert_clean(got[0].name)
     assert got[0].name == ("evil[31m" + "y" * 200)[:64]
+
+
+@pytest.mark.parametrize("ch", INVISIBLE, ids=[f"U+{ord(c):04X}" for c in INVISIBLE])
+def test_gap_e_f2_invisible_characters_leave_the_name_when_written_and_when_read(ch):
+    """P6 GAP E-f2 · T15: 보이지 않는 글자 하나가 끼면 다른 기기 이름과 똑같아 보인다. 쓸 때
+    (`knock_txt`)와 읽을 때(`read_knock_txt` · 패킷에서 `knocks_from_records`) 모두 그 글자를
+    지워 「mac<글자>mini」 는 「macmini」 다. 그 글자만으로 된 이름은 지운 뒤 비므로 빈 이름이다
+    (변이 `knock-name-keeps-invisible` 가 여기서 빨개진다)."""
+    assert clean_knock_name(f"mac{ch}mini") == "macmini"
+    assert txt(host_name=f"mac{ch}mini")["name"] == "macmini"
+    assert txt(host_name=ch * 3)["name"] == ""
+    assert txt(host_name=f" {ch} {ch} ")["name"] == ""
+    read = read_knock_txt(["v=1", f"id={KID}", f"name=mac{ch}mini"])
+    assert read is not None and read["name"] == "macmini"
+    read = read_knock_txt(["v=1", f"id={KID}", f"name={ch}{ch}"])
+    assert read is not None and read["name"] == ""
+    inst = "m-0c066f._rcm-knock._tcp.local."
+    item = f"name=mac{ch}mini".encode()
+    packet = raw_answer(KNOCK_SERVICE, inst, [*knock_items()[:2], item, *knock_items()[3:]])
+    got = knocks_from_records(records_of(packet))
+    assert [k.name for k in got] == ["macmini"]
+
+
+def test_gap_n1_knock_instance_is_cleaned_like_a_name_and_capped():
+    """P6 GAP N-1: `Knock.instance` 는 받은 DNS 이름(UTF-8 이 아닌 바이트는 U+FFFD)이다. 소비자
+    (서버 로그 · 웹 목록)가 쓰는 칸이므로 읽을 때 이름과 같은 규칙으로 제어 · bidi · 보이지 않는
+    글자를 지우고, DNS 이름 상한 255 바이트로 자른다. TXT 와 짝짓는 것은 정리 전의 이름이다."""
+    hostile = "\u202eevil\x1b[2j" + "".join(INVISIBLE) + "\u200b-0c066f._rcm-knock._tcp.local."
+    rec = [
+        Record(KNOCK_SERVICE, TYPE_PTR, 120, hostile),
+        Record(hostile, TYPE_TXT, 120, tuple(i.decode() for i in knock_items())),
+    ]
+    got = knocks_from_records(rec)
+    assert len(got) == 1 and got[0].knock_id == KID
+    assert got[0].instance == "evil[2j-0c066f._rcm-knock._tcp.local."
+    # 패킷으로 온 제어 바이트 · UTF-8 아닌 바이트 · bidi · soft hyphen 이 든 라벨
+    label = "\u202ebox\x07\u00ad".encode() + b"\xff-0c066f"
+    service = labels(KNOCK_SERVICE)
+    name = bytes([len(label)]) + label + service
+    txt_rdata = b"".join(bytes([len(i)]) + i for i in knock_items())
+    packet = struct.pack("!6H", 0, 0x8400, 0, 2, 0, 0)
+    packet += service + struct.pack("!HHIH", TYPE_PTR, CLASS_IN, 120, len(name)) + name
+    packet += name + struct.pack("!HHIH", TYPE_TXT, CLASS_IN, 120, len(txt_rdata)) + txt_rdata
+    got = knocks_from_records(records_of(packet))
+    assert len(got) == 1
+    assert got[0].instance == "box\ufffd-0c066f._rcm-knock._tcp.local."
+    for k in got:
+        assert not set(k.instance) & (BIDI_AND_CONTROL | set(INVISIBLE))
+        assert all(unicodedata.category(ch) not in {"Cc", "Cf", "Cs"} for ch in k.instance)
+    long_inst = "x" * 1000 + "._rcm-knock._tcp.local."
+    got = knocks_from_records(
+        [
+            Record(KNOCK_SERVICE, TYPE_PTR, 120, long_inst),
+            Record(long_inst, TYPE_TXT, 120, tuple(i.decode() for i in knock_items())),
+        ]
+    )
+    assert len(got) == 1 and len(got[0].instance.encode()) <= 255
 
 
 def test_lf31_broken_txt_items_are_dropped_without_an_exception():
