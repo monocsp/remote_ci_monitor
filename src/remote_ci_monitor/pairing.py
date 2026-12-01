@@ -710,6 +710,29 @@ class PairingMixin:
             "mac": mac,
         }
 
+    # ── M5w knock · 근처 기기(뼈대 — 다음 커밋이 채운다) ──
+
+    def knock_admit(self, addr: str, *, route: str = "knock") -> bool:
+        return True
+
+    def pair_knock(self, body: Any, addr: str) -> dict[str, Any]:
+        return {"v": 1, "state": "waiting"}
+
+    def pair_knock_claim(self, body: Any, addr: str) -> dict[str, Any]:
+        raise _no_window()
+
+    def nearby_doc(self) -> dict[str, Any]:
+        return {}
+
+    def nearby_search_start(self) -> dict[str, Any]:
+        return {}
+
+    def record_viewer(self, addr: Any) -> None:
+        return None
+
+    def _apply_nearby_search(self, result: Any) -> None:
+        return None
+
     # ── 등록 증명 · 거절 MAC ──
 
     def check_register_proof(

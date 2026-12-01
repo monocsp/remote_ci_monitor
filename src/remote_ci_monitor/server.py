@@ -187,7 +187,15 @@ from remote_ci_monitor.gitops import (
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.janitor import Janitor, reconcile_shelf_on_start
 from remote_ci_monitor.materialize import blob_path, stale_blob_keys
-from remote_ci_monitor.mdns import Responder, local_ipv4s
+from remote_ci_monitor.mdns import Responder, local_ipv4s, search_knocks
+from remote_ci_monitor.nearby import (
+    NEARBY_SEARCH_COLLECT_MAX,
+    NEARBY_SEARCH_SECONDS,
+    KnockRateLimiter,
+    NearbyList,
+    SearchRunner,
+    ViewerLog,
+)
 from remote_ci_monitor.notify import Notifier
 from remote_ci_monitor.pairing import (
     NONCE_HEADER,
@@ -579,6 +587,13 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self._pair_windows = PairWindows()
         self._pair_challenges = ChallengeLedger()
         self.pair_ips_fn: Callable[[], list[str]] = local_ipv4s  # 화면 URL 후보(시험이 바꾼다)
+        # 근처 기기(M5w §4.4) — 목록 · 조회자 · knock 속도 상한 · 검색은 메모리에만 둔다(결정 410).
+        # 검색 함수는 시험이 가짜 소켓으로 바꾼다(진짜 망에 `_rcm-knock._tcp` 를 묻지 않게)
+        self.nearby = NearbyList()
+        self.knock_rate = KnockRateLimiter()
+        self.nearby_search_fn: Callable[[], Any] = lambda: search_knocks(
+            NEARBY_SEARCH_SECONDS, NEARBY_SEARCH_COLLECT_MAX
+        )
         # 단조 시계(M5t-b 결정 266) — 끊김 유예는 벽시계가 아니라 이것으로 잰다. 바닥은 기동 시각.
         # 주입 시계만 받은 곳(시험)에서는 그 시계를 따른다 — 시간을 미는 시험이 유예도 민다
         if mono_fn is None:
@@ -588,6 +603,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self.version = version
         self.debug = debug
         self.started_at = now_fn()
+        self.viewers = ViewerLog(lambda: self.pair_ips_fn(), started_at=self.started_at)
+        self.nearby_search = SearchRunner(
+            lambda: self.nearby_search_fn(), self._apply_nearby_search, now_fn
+        )
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.workers: list[Worker] = []
@@ -812,17 +831,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self.responder = None
         if advertise_enabled(self.config.server):
             name = self.config.server.advertise_name or host
-            self.responder = Responder(
-                instance_name(name),
-                f"{host}.local.",
-                self.config.server.port,
-                txt_fn=lambda: {
-                    "v": self.version,
-                    "name": name,
-                    "lanes": str(self.config.server.lanes),
-                },
-                log=self.log,
-            )
+            self.responder = self._make_responder(name, host)
             self.responder.start()
             step("discovery", instance_name(name))
             warning = advertise_warning(self.config.server)
@@ -830,6 +839,20 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                 self.log(warning)
         else:
             step("discovery", "off")
+
+    def _make_responder(self, name: str, host: str) -> Responder:
+        """서버 광고 응답기(M5c). 띄우지는 않는다 — 시험이 소켓 없이 `handle` 을 부르려고."""
+        return Responder(
+            instance_name(name),
+            f"{host}.local.",
+            self.config.server.port,
+            txt_fn=lambda: {
+                "v": self.version,
+                "name": name,
+                "lanes": str(self.config.server.lanes),
+            },
+            log=self.log,
+        )
 
     def shutdown(self) -> None:
         self.stop.set()
