@@ -382,6 +382,14 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    `%UserProfile%\.wslconfig`, then `wsl --shutdown`) gives WSL the Windows network interfaces
    and may let discovery work. This has not been confirmed with rcm; `--server` always works. See
    Microsoft's [WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking) page.
+
+   The same holds for letting the coordinator connect this machine from its web page
+   ([A second machine](#11-a-second-machine)). Under WSL2 pass `--knock --server <URL>`: the
+   machine then asks that coordinator directly and does not announce itself over multicast.
+
+   ```sh
+   rcm setup --role client --knock --server http://192.0.2.10:8787
+   ```
 5. **Tailscale.** Install Tailscale on Windows, not inside WSL. WSL reaches the tailnet through
    Windows. Give the build machine's Tailscale address to `--server`.
 6. **Keep the repository in WSL's file system.** Clone it under `~/` inside WSL, not under
@@ -1087,6 +1095,25 @@ say when it worked: `rcm pair` prints who paired from where, and setup prints
 `paired with <URL> as '<name>' · pool default · N presets can come here · …`. From then on the
 worker checks that the server is the coordinator it paired with before it sends its token
 ([pairing and the server's identity](operating.md#pairing-and-the-servers-identity)).
+
+Or turn it around and let the coordinator connect the new machine from its web page. On the new
+machine:
+
+```sh
+rcm setup --role worker --knock                                   # on the same network
+rcm setup --role worker --knock --server http://macmini.local:8787  # elsewhere, or under WSL2
+```
+
+The machine prints a one-time code and a six-character tag, then waits. On the coordinator's web
+page, with an admin token, open the **Nearby** tab and find the row with that name and tag
+(press **Search** if it is not listed yet). Press **Connect**, choose the role, pool and name, and
+type the code. The code never crosses the network between the machine and the coordinator: the
+machine sends only proofs made from it, and it saves `worker.toml` only when the coordinator's
+answer proves the code again. The machine then prints the same `paired with …` line as above.
+Without `--server` the machine announces itself on the local network and asks the coordinators it
+finds there, so on a network you do not trust pass `--server`. Details are in
+[Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
+and [The Nearby tab](#the-nearby-tab).
 
 Without pairing, make a worker token on the build machine. It is printed once, followed by the line
 to type on the new machine:

@@ -17559,277 +17559,6 @@ MUTANTS = (
             ),
         ),
     ),
-    # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
-    Mutant(
-        # ready 증명을 보지 않고 claim 한다 — 위장 `_rcm._tcp` 서버가 기기의 코드 증명을 모은다
-        # (T16, 결정 397)
-        name="knock-claim-before-ready-proof",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="        if ok:  # mutcheck: knock-claim-before-ready-proof\n",
-        new="        if True:  # mutcheck: knock-claim-before-ready-proof\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_lf62_a_wrong_ready_proof_gets_one_mismatch_report_and_no_claim_proof",
-        ),
-    ),
-    Mutant(
-        # 응답 MAC 을 보지 않고 저장한다 — 코드를 모르는 서버의 토큰 · 서버 주소가 설정에 들어간다
-        name="knock-saves-without-response-mac",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="            if not ok:  # mutcheck: knock-saves-without-response-mac\n",
-        new="            if False:  # mutcheck: knock-saves-without-response-mac\n",
-        tests=(
-            "tests/test_setup_knock.py::test_lf80_a_wrong_response_mac_saves_nothing_and_exits_1",
-        ),
-    ),
-    Mutant(
-        # 관리자가 고른 kind 가 달라도 다시 계획하지 않는다 — client 토큰이 worker.toml 로 간다
-        # (결정 399)
-        name="knock-replan-skipped",
-        path="src/remote_ci_monitor/setup.py",
-        old="            if ready.kind != plan.pair.kind:  # mutcheck: knock-replan-skipped\n",
-        new="            if False:  # mutcheck: knock-replan-skipped\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_lf64_a_worker_knock_the_coordinator_opens_as_client_writes_client_toml_only",
-            "tests/test_setup_knock.py::"
-            "test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_only",
-        ),
-    ),
-    Mutant(
-        # 멈출 때 goodbye 를 보내지 않는다 — 떠난 기기가 서버 목록에 TTL 동안 남는다
-        name="knock-no-goodbye",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="        responder.stop()  # mutcheck: knock-no-goodbye\n",
-        new="        pass  # mutcheck: knock-no-goodbye\n",
-        tests=("tests/test_setup_knock.py::test_lf44_success_and_ctrl_c_both_send_the_goodbye",),
-    ),
-    Mutant(
-        # 60분 상한이 없다 — 아무도 연결하지 않는 기기가 끝없이 신청한다
-        name="knock-never-gives-up",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="            if now >= self.give_up_at:  # mutcheck: knock-never-gives-up\n",
-        new="            if False:  # mutcheck: knock-never-gives-up\n",
-        tests=("tests/test_setup_knock.py::test_lf69_nobody_connects_within_60_minutes_is_exit_1",),
-    ),
-    Mutant(
-        # 3xx 를 따라간다 — 서버가 기기 비밀이 든 본문을 다른 호스트로 보내게 할 수 있다(m5tc 309)
-        name="knock-follows-redirect",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="        opener = rc._hello_opener(end, clock)  # mutcheck: knock-follows-redirect\n",
-        new="        opener = urllib.request.build_opener()  # mutcheck: knock-follows-redirect\n",
-        tests=(
-            "tests/test_knock_client.py::test_lf73_post_json_does_not_follow_a_redirect",
-            "tests/test_setup_knock.py::test_lf73_a_redirect_on_knock_or_claim_is_never_followed",
-        ),
-    ),
-    Mutant(
-        # 알림 송신이 Local Network 거부로 막혀도 기다린다 — 아무도 못 듣는데 「알리는 중」
-        name="knock-local-network-ignored",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="    if code in BLOCKED_CODES:  # mutcheck: knock-local-network-ignored\n",
-        new="    if False:  # mutcheck: knock-local-network-ignored\n",
-        tests=(
-            "tests/test_setup_knock.py::test_lf33_a_refused_announce_exits_1_before_the_waiting_line",
-        ),
-    ),
-    Mutant(
-        # 「waiting」 줄에 기기 비밀을 붙인다 — 화면 · 로그를 본 쪽이 그 기기인 척 신청한다
-        # (결정 420)
-        name="knock-secret-printed",
-        path="src/remote_ci_monitor/knock_client.py",
-        old=(
-            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
-            ' — {where}"\n'
-        ),
-        new=(
-            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
-            ' — {where} {device.secret}"\n'
-        ),
-        tests=(
-            "tests/test_setup_knock.py::test_lf103_the_device_secret_is_in_no_output_file_or_packet",
-        ),
-    ),
-    Mutant(
-        # WSL 경고를 내지 않는다 — 멀티캐스트가 안 넘는 WSL2 에서 「알리는 중」 만 보인다(결정 424)
-        name="knock-wsl-hint-missing",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="    if server is None and in_wsl:  # mutcheck: knock-wsl-hint-missing\n",
-        new="    if False:  # mutcheck: knock-wsl-hint-missing\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_lf104_under_wsl_the_lan_mode_warns_once_before_the_waiting_line",
-        ),
-    ),
-    Mutant(
-        # 찾은 코디네이터 0 줄을 내지 않는다 — 아무도 듣지 않는 기다림이 화면에 남는다(결정 424)
-        name="knock-none-found-silent",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="            if self.found_count != 0 or due:  # mutcheck: knock-none-found-silent\n",
-        new="            if False:  # mutcheck: knock-none-found-silent\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_lf105_found_zero_coordinators_at_once_then_every_120_seconds",
-        ),
-    ),
-    Mutant(
-        # 429 뒤 바로 다시 신청한다 — 속도 상한에 걸린 서버를 2초마다 두드린다(결정 421)
-        name="knock-ignores-retry-after",
-        path="src/remote_ci_monitor/knock_client.py",
-        old="            target.next_at = now + pause  # mutcheck: knock-ignores-retry-after\n",
-        new=(
-            "            target.next_at = now + KNOCK_POLL_SECONDS"
-            "  # mutcheck: knock-ignores-retry-after\n"
-        ),
-        tests=("tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",),
-    ),
-    # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
-    Mutant(
-        # 아주 긴 `Retry-After` 를 그대로 `int()` 에 넣는다 — 4301자리 값 하나가 `ValueError` 로
-        # 기기의 기다림을 끝낸다(위장 응답기의 429 한 번)
-        name="knock-retry-after-huge-crashes",
-        path="src/remote_ci_monitor/core/setup.py",
-        old=(
-            "    if len(digits) > _RETRY_AFTER_MAX_DIGITS:"
-            "  # mutcheck: knock-retry-after-huge-crashes\n"
-        ),
-        new="    if False:  # mutcheck: knock-retry-after-huge-crashes\n",
-        tests=(
-            "tests/test_knock_client.py::test_lf107_a_huge_retry_after_is_the_cap_not_a_crash",
-            "tests/test_setup_knock.py::test_lf107_a_huge_retry_after_keeps_the_device_waiting",
-        ),
-    ),
-    Mutant(
-        # claim 을 보낸 뒤 답을 잃어도 「nothing was saved」 만 말한다 — 서버가 낸 토큰이 폐기되지
-        # 않고 남는다(`--pair` 의 `PAIR_NO_ANSWER` 와 같은 길)
-        name="knock-claim-lost-answer-no-hint",
-        path="src/remote_ci_monitor/knock_client.py",
-        old=(
-            "        if status == 0 or status >= 500:"
-            "  # mutcheck: knock-claim-lost-answer-no-hint\n"
-        ),
-        new="        if False:  # mutcheck: knock-claim-lost-answer-no-hint\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_claim_sent_but_unanswered_is_exit_1_and_says_a_token_may_have_been_issued",
-        ),
-    ),
-    Mutant(
-        # claim 중 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(`setup-interrupt-after-send-no-hint` 의
-        # `--knock` 판)
-        name="knock-interrupt-after-claim-no-hint",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "                job.unanswered = True"
-            "  # mutcheck: knock-interrupt-after-claim-no-hint\n"
-        ),
-        new="                pass  # mutcheck: knock-interrupt-after-claim-no-hint\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued",
-        ),
-    ),
-    Mutant(
-        # 경계가 다시 계획하기 전의 계획으로 보고한다 — 다시 계획한 뒤 claim 중 Ctrl-C 의 안내가
-        # 사라진다
-        name="knock-interrupt-forgets-the-replan",
-        path="src/remote_ci_monitor/setup.py",
-        old="            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan\n",
-        new="            pass  # mutcheck: knock-interrupt-forgets-the-replan\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been_issued",
-        ),
-    ),
-    Mutant(
-        # LAN 모드의 평문 URL 경고를 첫 신청 전에 내지 않는다 — 기기 비밀이 평문으로 먼저 나간다
-        name="knock-plain-warning-after-the-secret",
-        path="src/remote_ci_monitor/knock_client.py",
-        old=(
-            "            if self.first_contact is not None:"
-            "  # mutcheck: knock-plain-warning-after-the-secret\n"
-        ),
-        new="            if False:  # mutcheck: knock-plain-warning-after-the-secret\n",
-        tests=(
-            "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
-        ),
-    ),
-    # ── M5w PR2 P6 — P5 1라운드 엣지 감사 GAP 1~3 ──
-    Mutant(
-        # claim 직전에 대상 파일을 다시 보지 않는다 — 60분 대기 중 생긴 설정을 덮으려고 토큰을
-        # 받는다(P5 1라운드 GAP 1)
-        name="knock-claims-over-a-file-that-appeared",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "            _knock_still_free(args, plan)"
-            "  # mutcheck: knock-claims-over-a-file-that-appeared\n"
-        ),
-        new="            pass  # mutcheck: knock-claims-over-a-file-that-appeared\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_p5_gap1_a_config_that_appears_while_waiting_is_kept_and_no_claim_is_sent",
-            "tests/test_setup_knock.py::"
-            "test_p5_gap1_two_runs_on_one_path_the_later_one_does_not_claim",
-        ),
-    ),
-    Mutant(
-        # 「없을 때만 만들기」 링크 대신 이름 바꾸기 — 쓰기 직전 검사 뒤에 생긴 파일을 덮는다
-        # (P5 1라운드 GAP 1 의 좁은 틈)
-        name="knock-write-replaces-a-new-file",
-        path="src/remote_ci_monitor/setup.py",
-        old="        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
-        new="        os.replace(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced",
-        ),
-    ),
-    Mutant(
-        # 기다리는 고리가 알림의 건강을 보지 않는다 — 죽은 알림을 두고 「announcing」 이 남는다
-        # (P5 1라운드 GAP 2)
-        name="knock-dead-announcement-unnoticed",
-        path="src/remote_ci_monitor/knock_client.py",
-        old=(
-            "            if self.health is not None:"
-            "  # mutcheck: knock-dead-announcement-unnoticed\n"
-        ),
-        new="            if False:  # mutcheck: knock-dead-announcement-unnoticed\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_p5_gap2_a_dead_announcement_is_restarted_once_then_reported",
-            "tests/test_setup_knock.py::"
-            "test_p5_gap2_a_dead_announcement_that_restarts_keeps_announcing",
-        ),
-    ),
-    Mutant(
-        # SIGTERM · SIGHUP 처리기가 기다림을 끊지 않는다 — goodbye · 발급 안내 없이 계속된다
-        # (P5 1라운드 GAP 3, `pair-signal-not-cancelled` 의 `--knock` 판)
-        name="knock-signal-not-interrupt",
-        path="src/remote_ci_monitor/setup.py",
-        old="        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt\n",
-        new="        pass  # mutcheck: knock-signal-not-interrupt\n",
-        tests=(
-            "tests/test_setup_knock.py::test_p5_gap3_sigterm_while_waiting_is_like_ctrl_c",
-            "tests/test_setup_knock.py::"
-            "test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued",
-        ),
-    ),
-    Mutant(
-        # 하드 링크가 없는 파일 시스템의 폴백이 있는지 보지 않고 바꾼다 — 그 사이 생긴 설정 파일을
-        # 덮는다(P6 MED 1)
-        name="knock-link-fallback-replaces-a-new-file",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "        if os.path.lexists(path):\n"
-            "            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))"
-            " from e\n"
-        ),
-        new="        pass\n",
-        tests=(
-            "tests/test_setup_knock.py::"
-            "test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced",
-        ),
-    ),
     # ── M5w PR4 — 근처 기기 탭(docs/m5w-workplan.md §7 「변이」 PR4 행, `web/app.js`) ──
     Mutant(
         # nav 가 admin 을 안 본다 — 저장소 · 보관함 없는 서버에서 admin 에게도 「근처 기기」 가
@@ -18019,6 +17748,280 @@ MUTANTS = (
         new="      else fresh.push({ row: x, at: at });\n",
         tests=("tests/web/nearby.test.js",),
         runner="node",
+    ),
+    # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
+    Mutant(
+        # ready 증명을 보지 않고 claim 한다 — 위장 `_rcm._tcp` 서버가 기기의 코드 증명을 모은다
+        # (T16, 결정 397)
+        name="knock-claim-before-ready-proof",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        if ok:  # mutcheck: knock-claim-before-ready-proof\n",
+        new="        if True:  # mutcheck: knock-claim-before-ready-proof\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf62_a_wrong_ready_proof_gets_one_mismatch_report_and_no_claim_proof",
+        ),
+    ),
+    Mutant(
+        # 응답 MAC 을 보지 않고 저장한다 — 코드를 모르는 서버의 토큰 · 서버 주소가 설정에 들어간다
+        name="knock-saves-without-response-mac",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if not ok:  # mutcheck: knock-saves-without-response-mac\n",
+        new="            if False:  # mutcheck: knock-saves-without-response-mac\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lf80_a_wrong_response_mac_saves_nothing_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # 관리자가 고른 kind 가 달라도 다시 계획하지 않는다 — client 토큰이 worker.toml 로 간다
+        # (결정 399)
+        name="knock-replan-skipped",
+        path="src/remote_ci_monitor/setup.py",
+        old="            if ready.kind != plan.pair.kind:  # mutcheck: knock-replan-skipped\n",
+        new="            if False:  # mutcheck: knock-replan-skipped\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf64_a_worker_knock_the_coordinator_opens_as_client_writes_client_toml_only",
+            "tests/test_setup_knock.py::"
+            "test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_only",
+        ),
+    ),
+    Mutant(
+        # 멈출 때 goodbye 를 보내지 않는다 — 떠난 기기가 서버 목록에 TTL 동안 남는다
+        name="knock-no-goodbye",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        responder.stop()  # mutcheck: knock-no-goodbye\n",
+        new="        pass  # mutcheck: knock-no-goodbye\n",
+        tests=("tests/test_setup_knock.py::test_lf44_success_and_ctrl_c_both_send_the_goodbye",),
+    ),
+    Mutant(
+        # 60분 상한이 없다 — 아무도 연결하지 않는 기기가 끝없이 신청한다
+        name="knock-never-gives-up",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if now >= self.give_up_at:  # mutcheck: knock-never-gives-up\n",
+        new="            if False:  # mutcheck: knock-never-gives-up\n",
+        tests=("tests/test_setup_knock.py::test_lf69_nobody_connects_within_60_minutes_is_exit_1",),
+    ),
+    Mutant(
+        # 3xx 를 따라간다 — 서버가 기기 비밀이 든 본문을 다른 호스트로 보내게 할 수 있다(m5tc 309)
+        name="knock-follows-redirect",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        opener = rc._hello_opener(end, clock)  # mutcheck: knock-follows-redirect\n",
+        new="        opener = urllib.request.build_opener()  # mutcheck: knock-follows-redirect\n",
+        tests=(
+            "tests/test_knock_client.py::test_lf73_post_json_does_not_follow_a_redirect",
+            "tests/test_setup_knock.py::test_lf73_a_redirect_on_knock_or_claim_is_never_followed",
+        ),
+    ),
+    Mutant(
+        # 알림 송신이 Local Network 거부로 막혀도 기다린다 — 아무도 못 듣는데 「알리는 중」
+        name="knock-local-network-ignored",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="    if code in BLOCKED_CODES:  # mutcheck: knock-local-network-ignored\n",
+        new="    if False:  # mutcheck: knock-local-network-ignored\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lf33_a_refused_announce_exits_1_before_the_waiting_line",
+        ),
+    ),
+    Mutant(
+        # 「waiting」 줄에 기기 비밀을 붙인다 — 화면 · 로그를 본 쪽이 그 기기인 척 신청한다
+        # (결정 420)
+        name="knock-secret-printed",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
+            ' — {where}"\n'
+        ),
+        new=(
+            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
+            ' — {where} {device.secret}"\n'
+        ),
+        tests=(
+            "tests/test_setup_knock.py::test_lf103_the_device_secret_is_in_no_output_file_or_packet",
+        ),
+    ),
+    Mutant(
+        # WSL 경고를 내지 않는다 — 멀티캐스트가 안 넘는 WSL2 에서 「알리는 중」 만 보인다(결정 424)
+        name="knock-wsl-hint-missing",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="    if server is None and in_wsl:  # mutcheck: knock-wsl-hint-missing\n",
+        new="    if False:  # mutcheck: knock-wsl-hint-missing\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf104_under_wsl_the_lan_mode_warns_once_before_the_waiting_line",
+        ),
+    ),
+    Mutant(
+        # 찾은 코디네이터 0 줄을 내지 않는다 — 아무도 듣지 않는 기다림이 화면에 남는다(결정 424)
+        name="knock-none-found-silent",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if self.found_count != 0 or due:  # mutcheck: knock-none-found-silent\n",
+        new="            if False:  # mutcheck: knock-none-found-silent\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf105_found_zero_coordinators_at_once_then_every_120_seconds",
+        ),
+    ),
+    Mutant(
+        # 429 뒤 바로 다시 신청한다 — 속도 상한에 걸린 서버를 2초마다 두드린다(결정 421)
+        name="knock-ignores-retry-after",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            target.next_at = now + pause  # mutcheck: knock-ignores-retry-after\n",
+        new=(
+            "            target.next_at = now + KNOCK_POLL_SECONDS"
+            "  # mutcheck: knock-ignores-retry-after\n"
+        ),
+        tests=(
+            "tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",
+            "tests/test_knock_e2e.py::test_lf119_a_full_rate_limit_holds_the_real_device_for_retry_after_then_it_connects",
+        ),
+    ),
+    # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
+    Mutant(
+        # 아주 긴 `Retry-After` 를 그대로 `int()` 에 넣는다 — 4301자리 값 하나가 `ValueError` 로
+        # 기기의 기다림을 끝낸다(위장 응답기의 429 한 번)
+        name="knock-retry-after-huge-crashes",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "    if len(digits) > _RETRY_AFTER_MAX_DIGITS:"
+            "  # mutcheck: knock-retry-after-huge-crashes\n"
+        ),
+        new="    if False:  # mutcheck: knock-retry-after-huge-crashes\n",
+        tests=(
+            "tests/test_knock_client.py::test_lf107_a_huge_retry_after_is_the_cap_not_a_crash",
+            "tests/test_setup_knock.py::test_lf107_a_huge_retry_after_keeps_the_device_waiting",
+        ),
+    ),
+    Mutant(
+        # claim 을 보낸 뒤 답을 잃어도 「nothing was saved」 만 말한다 — 서버가 낸 토큰이 폐기되지
+        # 않고 남는다(`--pair` 의 `PAIR_NO_ANSWER` 와 같은 길)
+        name="knock-claim-lost-answer-no-hint",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "        if status == 0 or status >= 500:"
+            "  # mutcheck: knock-claim-lost-answer-no-hint\n"
+        ),
+        new="        if False:  # mutcheck: knock-claim-lost-answer-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_claim_sent_but_unanswered_is_exit_1_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # claim 중 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(`setup-interrupt-after-send-no-hint` 의
+        # `--knock` 판)
+        name="knock-interrupt-after-claim-no-hint",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "                job.unanswered = True"
+            "  # mutcheck: knock-interrupt-after-claim-no-hint\n"
+        ),
+        new="                pass  # mutcheck: knock-interrupt-after-claim-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # 경계가 다시 계획하기 전의 계획으로 보고한다 — 다시 계획한 뒤 claim 중 Ctrl-C 의 안내가
+        # 사라진다
+        name="knock-interrupt-forgets-the-replan",
+        path="src/remote_ci_monitor/setup.py",
+        old="            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        new="            pass  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # LAN 모드의 평문 URL 경고를 첫 신청 전에 내지 않는다 — 기기 비밀이 평문으로 먼저 나간다
+        name="knock-plain-warning-after-the-secret",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.first_contact is not None:"
+            "  # mutcheck: knock-plain-warning-after-the-secret\n"
+        ),
+        new="            if False:  # mutcheck: knock-plain-warning-after-the-secret\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
+        ),
+    ),
+    # ── M5w PR2 P6 — P5 1라운드 엣지 감사 GAP 1~3 ──
+    Mutant(
+        # claim 직전에 대상 파일을 다시 보지 않는다 — 60분 대기 중 생긴 설정을 덮으려고 토큰을
+        # 받는다(P5 1라운드 GAP 1)
+        name="knock-claims-over-a-file-that-appeared",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "            _knock_still_free(args, plan)"
+            "  # mutcheck: knock-claims-over-a-file-that-appeared\n"
+        ),
+        new="            pass  # mutcheck: knock-claims-over-a-file-that-appeared\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_while_waiting_is_kept_and_no_claim_is_sent",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_two_runs_on_one_path_the_later_one_does_not_claim",
+        ),
+    ),
+    Mutant(
+        # 「없을 때만 만들기」 링크 대신 이름 바꾸기 — 쓰기 직전 검사 뒤에 생긴 파일을 덮는다
+        # (P5 1라운드 GAP 1 의 좁은 틈)
+        name="knock-write-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old="        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        new="        os.replace(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced",
+        ),
+    ),
+    Mutant(
+        # 기다리는 고리가 알림의 건강을 보지 않는다 — 죽은 알림을 두고 「announcing」 이 남는다
+        # (P5 1라운드 GAP 2)
+        name="knock-dead-announcement-unnoticed",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.health is not None:"
+            "  # mutcheck: knock-dead-announcement-unnoticed\n"
+        ),
+        new="            if False:  # mutcheck: knock-dead-announcement-unnoticed\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_is_restarted_once_then_reported",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_that_restarts_keeps_announcing",
+        ),
+    ),
+    Mutant(
+        # SIGTERM · SIGHUP 처리기가 기다림을 끊지 않는다 — goodbye · 발급 안내 없이 계속된다
+        # (P5 1라운드 GAP 3, `pair-signal-not-cancelled` 의 `--knock` 판)
+        name="knock-signal-not-interrupt",
+        path="src/remote_ci_monitor/setup.py",
+        old="        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt\n",
+        new="        pass  # mutcheck: knock-signal-not-interrupt\n",
+        tests=(
+            "tests/test_setup_knock.py::test_p5_gap3_sigterm_while_waiting_is_like_ctrl_c",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # 하드 링크가 없는 파일 시스템의 폴백이 있는지 보지 않고 바꾼다 — 그 사이 생긴 설정 파일을
+        # 덮는다(P6 MED 1)
+        name="knock-link-fallback-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if os.path.lexists(path):\n"
+            "            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))"
+            " from e\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced",
+        ),
     ),
 )
 

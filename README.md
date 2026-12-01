@@ -104,6 +104,11 @@ Each step explained, adding workers and clients, a coordinator that runs nothing
 and undo and uninstall are in the usage guide's
 [Getting started](docs/usage.md#getting-started-pick-a-role-and-set-it-up).
 
+A second machine can also wait for the coordinator to connect it, with no token copied by hand:
+run `rcm setup --role worker --knock` on it (add `--server <URL>` under WSL2) and connect it from
+the web page's **Nearby** tab with the code it shows. See
+[A second machine](docs/usage.md#11-a-second-machine).
+
 ## Build machine (3 commands)
 
 **If this machine already runs rcm as a service, do not run these commands.** They use the default
@@ -311,6 +316,10 @@ has merely gone quiet is not listed as needing a look; see
 Updates arrive over the event stream; if it drops, the page polls every 10 s, and after 30 s
 without a successful response a **Lost connection** banner appears while the ages keep counting.
 The page never pretends to be current. `#/jobs/N` deep-links to a job.
+
+With an admin token the header also has **Nearby** (`#/nearby`): it lists the machines on this
+network that wait to be connected (`rcm setup --knock`) and connects one with the code shown on
+its screen. See [The Nearby tab](docs/usage.md#the-nearby-tab).
 
 When a repository in `server.toml` has a `[repos.<name>.release]` profile, the header gains a
 **Queue | Store** switch and `#/store/<name>` opens the Store tab: a settings gate until its
