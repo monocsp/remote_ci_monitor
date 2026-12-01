@@ -7,6 +7,13 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Fixed
+- **`rcm doctor` reads the service's Python from an install path with spaces.** On a new Mac,
+  pipx puts rcm under `~/Library/Application Support/pipx/venvs/`, and pip writes the `rcm`
+  script as a `/bin/sh` trampoline with that Python's path in double quotes. `rcm doctor` cut the
+  path at its first space, so every role ended with `cannot run ~/Library/Application to read its
+  version` and exit 3; it now reads the quoted path whole and measures that Python.
+
 ## [0.14.1] - 2026-12-01
 
 A patch release. The release workflow's `rcmw` smoke test now accepts a host whose GPU utilization cannot be read (`null`), so the GitHub release of 0.14.0 — which stopped at that test on the hosted macOS runner — is published as 0.14.1 with the wheel, `rcmw-aarch64-apple-darwin` and `SHA256SUMS`. No database, wire or configuration change; restart only.
