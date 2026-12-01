@@ -19,7 +19,8 @@ of a key bumps that number and is listed here.
   network and asks the coordinators it finds; with `--server` it asks that one coordinator only
   (the way to use it under WSL2). The code never crosses the network between the machine and the
   coordinator, and the machine saves `worker.toml` or `client.toml` only when the answer proves
-  the coordinator knows the code. It gives up after 60 minutes. See
+  the coordinator knows the code. Without `--force config` it does not overwrite a config file
+  that appears while it waits, and SIGTERM or SIGHUP stops it like Ctrl-C (exit 130). It gives up after 60 minutes. See
   [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock).
 
 ## [0.14.2] - 2026-12-01
