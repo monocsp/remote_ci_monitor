@@ -21,6 +21,14 @@ of a key bumps that number and is listed here.
   per 10 seconds (`429 knock_rate_limited`). The list, the search and the addresses that looked for
   this server stay in memory and are visible to admins only; the server never connects to a
   machine. See [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
+- **The web page has a Nearby tab for admins.** `#/nearby` searches this network for machines
+  waiting to be connected and lists each one's name, tag, address, OS, rcm version, wished role,
+  when it was first and last seen, and a badge when those changed since its first request.
+  **Connect** opens a dialog for the role, pool, token name and the code shown on the machine's
+  screen; the code leaves the input box the moment it is sent and is kept nowhere. A failed search
+  says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
+  section lists the computers that looked this server up. Without an admin token the tab only
+  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab). ([#329](https://github.com/monocsp/remote_ci_monitor/pull/329))
 - **`rcm setup --role worker|client --knock` waits for the coordinator to connect this machine
   (M5w).** The machine shows a one-time code and a short mark, and an admin types the code on the
   coordinator's web page next to that machine. Without `--server` it announces itself on the local
