@@ -187,9 +187,19 @@ from remote_ci_monitor.gitops import (
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.janitor import Janitor, reconcile_shelf_on_start
 from remote_ci_monitor.materialize import blob_path, stale_blob_keys
-from remote_ci_monitor.mdns import Responder, local_ipv4s
+from remote_ci_monitor.mdns import Responder, local_ipv4s, search_knocks
+from remote_ci_monitor.nearby import (
+    NEARBY_SEARCH_COLLECT_MAX,
+    NEARBY_SEARCH_SECONDS,
+    KnockRateLimiter,
+    NearbyList,
+    SearchRunner,
+    ViewerLog,
+)
 from remote_ci_monitor.notify import Notifier
 from remote_ci_monitor.pairing import (
+    KNOCK_RATE_MESSAGE,
+    KNOCK_RETRY_AFTER_SECONDS,
     NONCE_HEADER,
     REJECT_MAC_KEY,
     ChallengeLedger,
@@ -579,6 +589,13 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self._pair_windows = PairWindows()
         self._pair_challenges = ChallengeLedger()
         self.pair_ips_fn: Callable[[], list[str]] = local_ipv4s  # 화면 URL 후보(시험이 바꾼다)
+        # 근처 기기(M5w §4.4) — 목록 · 조회자 · knock 속도 상한 · 검색은 메모리에만 둔다(결정 410).
+        # 검색 함수는 시험이 가짜 소켓으로 바꾼다(진짜 망에 `_rcm-knock._tcp` 를 묻지 않게)
+        self.nearby = NearbyList()
+        self.knock_rate = KnockRateLimiter()
+        self.nearby_search_fn: Callable[[], Any] = lambda: search_knocks(
+            NEARBY_SEARCH_SECONDS, NEARBY_SEARCH_COLLECT_MAX
+        )
         # 단조 시계(M5t-b 결정 266) — 끊김 유예는 벽시계가 아니라 이것으로 잰다. 바닥은 기동 시각.
         # 주입 시계만 받은 곳(시험)에서는 그 시계를 따른다 — 시간을 미는 시험이 유예도 민다
         if mono_fn is None:
@@ -588,6 +605,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self.version = version
         self.debug = debug
         self.started_at = now_fn()
+        self.viewers = ViewerLog(lambda: self.pair_ips_fn(), started_at=self.started_at)
+        self.nearby_search = SearchRunner(
+            lambda: self.nearby_search_fn(), self._apply_nearby_search, now_fn
+        )
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.workers: list[Worker] = []
@@ -812,17 +833,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self.responder = None
         if advertise_enabled(self.config.server):
             name = self.config.server.advertise_name or host
-            self.responder = Responder(
-                instance_name(name),
-                f"{host}.local.",
-                self.config.server.port,
-                txt_fn=lambda: {
-                    "v": self.version,
-                    "name": name,
-                    "lanes": str(self.config.server.lanes),
-                },
-                log=self.log,
-            )
+            self.responder = self._make_responder(name, host)
             self.responder.start()
             step("discovery", instance_name(name))
             warning = advertise_warning(self.config.server)
@@ -830,6 +841,23 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                 self.log(warning)
         else:
             step("discovery", "off")
+
+    def _make_responder(self, name: str, host: str) -> Responder:
+        """서버 광고 응답기(M5c). 띄우지는 않는다 — 시험이 소켓 없이 `handle` 을 부르려고.
+        `on_query` 는 `_rcm._tcp` 를 PTR · ANY 로 물은 주소를 조회자 기록에 넘긴다(M5w 결정 394).
+        답 바이트는 훅과 상관없이 그대로다."""
+        return Responder(
+            instance_name(name),
+            f"{host}.local.",
+            self.config.server.port,
+            txt_fn=lambda: {
+                "v": self.version,
+                "name": name,
+                "lanes": str(self.config.server.lanes),
+            },
+            log=self.log,
+            on_query=self.record_viewer,
+        )
 
     def shutdown(self) -> None:
         self.stop.set()
@@ -5724,6 +5752,8 @@ class _BodyReader:
         self.raw = raw
         self.remaining = remaining  # None = 길이를 모른다(chunked · 깨진 Content-Length)
         self.broken = False  # EOF 나 오류로 끊겼다 — 더 기다려도 안 온다
+        # 본문을 읽지 않기로 한 거절(속도 상한의 429, M5w 결정 421) — `drain` 이 읽지 않는다
+        self.abandoned = False
         # 거절 MAC 이 묶는 본문의 sha256(M5t-c 342). 라우트가 읽은 바이트와 `drain` 이 흘려보낸
         # 바이트를 모두 넣는다. `MAX_DRAIN_BODY` 안에서 끝을 아는 본문만 센다 — 그 밖은 MAC 이 없다
         self._sha = (
@@ -5764,6 +5794,8 @@ class _BodyReader:
             return True
         if self.remaining is None or self.broken or self.remaining > limit:
             return False
+        if self.abandoned:  # mutcheck: knock-429-drains-body
+            return False
         while self.remaining:
             try:
                 if not self.read(min(UPLOAD_CHUNK, self.remaining)):
@@ -5771,6 +5803,14 @@ class _BodyReader:
             except (OSError, ValueError):
                 return False
         return True
+
+    def abandon(self) -> None:
+        """남은 본문을 읽지 않고 버린다 — 이 뒤의 `drain` 은 읽지 않고 False(「닫아라」)다.
+
+        본문을 읽는 값을 치르지 않아야 하는 거절이 부른다. 속도 상한의 429 는 큰
+        `Content-Length` 를 선언하고 본문을 늦게 보내는 요청에도 곧바로 답하고 연결을 닫는다
+        (M5w §4.2 ① · 결정 421). 다른 거절은 부르지 않으니 그 연결 재사용은 그대로다."""
+        self.abandoned = True
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.raw, name)
@@ -5995,8 +6035,48 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             raise ApiError(400, message, code=code) from None
 
     def _pair_route(self, method: str, path: str) -> None:
-        """M5t-c 의 `/pair*`(§4.2 · §4.4). hello · exchange 는 익명, 나머지는 admin."""
+        """M5t-c 의 `/pair*`(§4.2 · §4.4). hello · exchange 는 익명, 나머지는 admin.
+
+        M5w(docs/m5w-workplan.md §4.7)가 넷을 더한다. `POST /pair/knock` · `POST /pair/knock/claim`
+        은 익명이고 속도 상한을 본문을 읽기 **전에** 본다. `GET /pair/nearby` ·
+        `POST /pair/nearby/search` 는 admin 이다. 서버는 기기 쪽 주소로 연결하지 않는다."""
         try:
+            if path in ("/pair/knock", "/pair/knock/claim"):
+                self._only(method, "POST")
+                addr = str(self.client_address[0])
+                route = "knock" if path == "/pair/knock" else "claim"
+                if not self.app.knock_admit(addr, route=route):
+                    # 넘친 요청은 본문을 읽지 않고 429 와 함께 연결을 닫는다(결정 421). 거절
+                    # 응답도 답 뒤의 정리도 남은 본문을 먹지 않게 먼저 버린다
+                    self.body.abandon()
+                    err = ApiError(
+                        429,
+                        KNOCK_RATE_MESSAGE,
+                        code="knock_rate_limited",
+                        headers={"Retry-After": str(KNOCK_RETRY_AFTER_SECONDS)},
+                    )
+                    self._send_error(err, close=True)
+                    return
+                body = self._pair_body("bad knock request", "bad_knock_request")
+                if route == "knock":
+                    self._send_json(200, self.app.pair_knock(body, addr))
+                else:
+                    self._send_json(200, self.app.pair_knock_claim(body, addr))
+                return
+            if path == "/pair/nearby":
+                self._only(method, "GET")
+                # mutcheck: nearby-route-without-admin
+                self.app.require_admin(self._token())
+                self._send_json(200, self.app.nearby_doc())
+                return
+            if path == "/pair/nearby/search":
+                self._only(method, "POST")
+                self.app.require_admin(self._token())
+                # 본문은 비어도 된다(m5w §4.4) — 있으면 1 KiB 이하의 JSON 이어야 한다
+                if self._declared_length() != 0:
+                    self._pair_body("the search request is not JSON", "bad_pair_admin_request")
+                self._send_json(202, self.app.nearby_search_start())
+                return
             if path == "/pair/hello":
                 self._only(method, "POST")
                 body = self._pair_body("bad hello request", "bad_hello")
