@@ -1,0 +1,619 @@
+# M5w 작업 명세: 같은 망 기기 찾기와 웹에서 연결
+
+> 이 문서는 M5w 의 작업 명세 1판이고 아직 격리 반박을 거치지 않았다. 다루는 일은 둘이다. 같은 공유기 안에서 연결을 기다리는 새 기기를 코디네이터의 웹 화면에서 찾는 일과, 찾은 기기를 그 화면에서 연결하는 일이다. 이 문서는 코디네이터를 서버라고도 부른다.
+>
+> 출처는 셋이다. 2026-12-01 오너와 메인 세션이 나눈 대화, 같은 날 메인 세션이 위임받아 정한 결정(Q1~Q8 · SSRF · 레인), scenario-author 가 쓴 시나리오 표 `scenarios-LF.md` 다. 오너의 말은 말한 순서대로 아래에 그대로 옮긴다. 날짜는 모두 2026-12-01 이다. 2 뒤에 붙은 「답」은 메인 세션이 한 답이다.
+>
+> 1. 「자 이거를 윈도우나 맥에서 설치하면, 같은공유기내에서 네가 탐지할 수 있다 이거지?」
+> 2. 「자 그러면 내가 다른컴퓨터 그걸 조회하고있다는거를 어디서 어떻게 확인이 가능한데? rcm 큐에서 볼수있는거야? 웹에서? 아니면 어디에서?」 — 답: 지금은 조회가 어디에도 기록되지 않고, 붙은 뒤에만 웹 「머신」 · `rcm machines` · 서버 로그에 보인다.
+> 3. 「아니 rcm 웹에 탭 만들어서 검색하기 이런거 만들어서 검색해서 확인할 수 있도록 하는게 나아보이는데?? 그리고 어떻게 연결할건지까지 작업해야지 이거 내가 무슨말하는지 알아들어? 그걸 바탕으로 계획하고 테스트케이스만들고 구현하고 테스트까지 진행해」
+> 4. (같은 날, 설치 수정안을 두고) 「음? 1B는 뭔소리지? 그걸 왜 공개해? 9B도 뭔소리야 이거 내가 배포하고 그럴 생각이 전혀없는데?」 — 공개 배포(PyPI · Apple 서명)는 이번 계획에 넣지 않는다.
+>
+> 결정 번호는 394 에서 시작하고 이 판은 419 까지 쓴다. 시나리오 접두어는 `LF` 다. 2026-12-01 이 워크트리에서 `tools/scenario_trace.py --prefix-usage LF` 를 돌린 결과는 「no test uses it — free for a new workplan」이었다. DB 는 v27 그대로이고(`src/remote_ci_monitor/store.py:88` `DB_VERSION = 27`) 새 표는 더하지 않는다(결정 410).
+>
+> 코드 핀은 `59843a2cf3d5c06e980c9695d41bac9e23b023de` 다. dev 의 v0.14.2 이고 origin/dev 와 같다. 이 문서에 적은 `file:line` 은 모두 이 sha 의 줄이다.
+
+## 0. 한 줄
+
+새 기기(맥 · 리눅스 · WSL)에서 `rcm setup --role worker --knock` 을 치면 기기는 코디네이터가 자기를 연결해 주기를 기다린다. client 로 붙일 기기에는 `--role client` 를 준다. 이 계획은 새 기기가 「연결 대기」를 알리고 연결을 신청하는 일을 knock 이라고 부른다. 기기는 실행할 때마다 knock id 를 새로 만들고, 일회용 코드(`ABCDE-FGHJK`)와 짧은 표지를 자기 화면에 띄운다. 표지는 knock id 의 앞 6자다. `--server` 를 주지 않았으면 같은 망에 mDNS 서비스 `_rcm-knock._tcp` 로 연결 대기를 알리고, 찾은 코디네이터에 `POST /pair/knock` 으로 직접 신청하면서 기다린다. `--server <URL>` 를 주었으면 mDNS 로 알리지 않고 그 서버 하나에만 직접 신청한다.
+
+코디네이터의 웹에는 admin 만 쓰는 새 탭 「근처 기기」(`#/nearby`)가 생긴다. 「검색」을 누르면 서버가 3초 동안 `_rcm-knock._tcp` 를 묻고, 그 답과 직접 신청한 기기를 합쳐 목록으로 보인다. 같은 탭의 「이 서버를 찾은 컴퓨터」 절에는 조회자가 나온다. 조회자는 `rcm discover` 나 `server = "auto"` 처럼 서버의 mDNS 서비스 `_rcm._tcp` 를 물은 컴퓨터다. 그 절은 조회자의 주소와 물은 횟수, 마지막 시각을 보인다.
+
+관리자는 목록에서 줄을 골라 역할 · 풀 · 이름을 정하고, 기기 화면에 뜬 코드를 쳐서 「연결」을 누른다. 그러면 서버는 그 기기에 묶인 짝짓기 창을 연다. 이 창은 기존 `rcm pair` 의 창과 같은 목록에 들어가고, 종류(kind)마다 창이 하나라는 규칙도 같이 따른다. 기기는 2초 안에 돌아오는 다음 신청에서 「준비됨」 답과 ready proof 를 받는다. ready proof 는 서버가 그 코드를 안다는 증명이다. 증명이 맞을 때만 기기는 자기 증명을 보내 토큰을 받는다(`POST /pair/knock/claim`). 받은 응답에서 응답 MAC 까지 맞아야 기기가 `worker.toml` 이나 `client.toml` 을 쓴다. 응답 MAC 은 서버가 코드 키로 응답에 붙인 인증 값이다. 코드 키는 코드를 scrypt 로 늘린 값이다. 기기가 쓰는 파일은 `rcm setup --pair` 가 쓰는 파일과 같다.
+
+코드는 기기와 서버 사이의 망으로 나가지 않는다. m5tc 위협 모델의 T4 를 그대로 지킨다. 서버는 승인하기 전에도 뒤에도 기기 쪽의 어떤 주소로도 연결하지 않는다. `rcm pair` 와 `rcm setup --pair` 는 바뀌지 않는다.
+
+## 1. 출처와 오너 결정
+
+### 요구와 이 계획이 정하는 것
+
+| 요구(원문) | 이 계획이 정하는 것 | 결정 |
+|---|---|---|
+| 1 「윈도우나 맥에서 설치하면, 같은공유기내에서 네가 탐지할 수 있다 이거지?」 | 설치만으로는 알리지 않는다. 새 기기에서 `rcm setup --role <worker\|client> --knock` 을 치는 동안 알린다. 맥 · 리눅스는 mDNS 로, WSL2(기본 NAT)는 멀티캐스트가 안 넘으므로 `--server <URL>` 직접 신청으로(또는 WSL mirrored 네트워크). 네이티브 Windows 는 rcm 이 실행을 거부한다(F19) | 396 |
+| 2 「…조회하고있다는거를 어디서 어떻게 확인이 가능한데? …웹에서? 아니면 어디에서?」 | 웹 「근처 기기」 탭에 「이 서버를 찾은 컴퓨터」 절: `_rcm._tcp` 를 물은 출발 주소 · 횟수 · 마지막 시각. admin 만 · 메모리만 · 상한 32 | 394 · 395 |
+| 3 「rcm 웹에 탭 만들어서 검색하기 … 검색해서 확인」 | 탭 「근처 기기」(`#/nearby`) · 「검색」 단추 · 결과 목록 | 395 · 402 · 405 · 406 · 413 |
+| 3 「어떻게 연결할건지까지 작업해야지」 | 목록 줄의 「연결」 → 대화상자(역할 · 풀 · 이름 · 기기 화면의 코드) → 기기가 받아 설정을 쓴다 | 397 · 398 · 399 |
+| 3 「계획하고 테스트케이스만들고 구현하고 테스트까지」 | 이 명세 → PR1~PR5 → PR5 의 실기 | 417 |
+| 4 공개 배포(PyPI · Apple 서명)는 하지 않는다 | 넣지 않는다 | — |
+
+### 이미 정해진 것
+
+아래에 인용한 결정은 새로 묻지 않는다.
+
+- 메인 세션의 위임 결정(2026-12-01)이다. in file 의 「메인 세션이 정한 것」 절에 있고, 메인 세션이 완료 보고서에 보고한다.
+  - Q1 조회자 기록을 넣는다. admin 에게만 보이고 출발 주소 · 횟수 · 마지막 시각을 남긴다. 상한은 32 이고 중복은 접으며 서버 자신과 루프백은 뺀다. 기록은 메모리에만 두고, 출발 주소를 속인 폭주에도 메모리가 늘지 않게 한다.
+  - Q2 검색 결과 · 조회자 · 연결 창은 admin 전용 경로로만 보인다. `/api/status` · `/api/machines` · 서버 광고 TXT 에는 싣지 않는다.
+  - Q3 두 길을 모두 둔다. (a) 서버와 다른 서비스 이름으로 하는 멀티캐스트 알림과 (b) 서버 URL 로 보내는 직접 신청이다. 네이티브 Windows 에는 「WSL + 직접 신청(또는 mirrored)」만 약속한다.
+  - Q4 일회용 코드는 새 기기 화면에 뜨고 관리자가 웹에서 그 기기 줄 옆에 친다. 코드는 망으로 나가지 않는다. 새 기기와 서버 사이에는 코드에서 만든 증명만 오간다.
+  - Q5 알림에 적힌 역할은 힌트다. 역할 · 풀 · 이름은 관리자가 최종으로 정한다.
+  - Q6 「거절」 단추는 두지 않는다.
+  - Q7 코디네이터가 둘이면 먼저 끝난 쪽만 쓰인다. 나중에 연 창은 쓰이지 않은 채 만료되고, 기기 설정에는 서버 하나만 남는다.
+  - Q8 웹 검색 시한은 3초이고 CLI 의 1.5초는 그대로 둔다. 목록 상한은 32, 낡음 TTL 은 2분이다. 동시 검색은 한 묶음만 돌고 나머지 요청은 그 결과를 함께 쓴다. 웹으로 연 창의 수명은 기본 10분, 최대 60분이다.
+  - 서버는 승인 전에 알림에 적힌 주소로 어떤 연결도 내지 않는다. 서버가 남의 주소로 요청을 대신 보내게 만드는 SSRF 를 막으려는 결정이다.
+  - 레인은 full 이다. DB 표는 더하지 않는 쪽을 먼저 검토한다.
+- 이 계획은 m5tc 의 아래 결정과 위협 행을 넓힌다.
+  - 결정 280: 사람이 연 짧은 창 안에서만 토큰을 발급한다(`docs/m5tc-workplan.md:1320`).
+  - 결정 286: 두 번째 승인은 없다(`:1326`).
+  - 결정 291: 창은 메모리에 두고 kind 마다 하나이며, 5회 제한과 같은 404 를 쓴다(`:1331`).
+  - 결정 297: 익명 쓰기는 정확히 hello 와 exchange 둘이다(`:1337`).
+  - 결정 301: 교환 요청에는 코드가 없다(`:1341`).
+  - 결정 310: 후보는 최대 8개다(`:1350`).
+  - 위협 모델 T4 · T5(`:498` · `:499`).
+- PLAN 의 「fail-open 금지」(`PLAN.md:523-535`)를 따른다. 수집이나 조회가 실패했을 때 0건으로 그리지 않는다.
+- AGENTS 의 「Rules」를 따른다. 런타임 의존성은 0 이고, 웹은 한국어를 먼저 쓰며, 비밀은 로그에 남기지 않는다.
+
+### 이 계획이 넓히거나 좁히는 기존 동작
+
+이미 있는 동작 가운데 이 계획이 넓히거나 좁히는 것을 모두 적었다. 조용히 뒤집는 동작은 없다.
+
+| 기존 | 출처 | 이 계획 |
+|---|---|---|
+| 익명 쓰기는 정확히 `POST /pair/hello` · `POST /pair/exchange`(+ none 의 eta · restore) | 결정 297, `tests/test_pairing_server.py:1533-1542` | 둘을 더한다: `POST /pair/knock` · `POST /pair/knock/claim`(결정 409). 잠금 시험은 m5tc §4.7 표 ∪ M5w §4.7 표 |
+| 코드는 서버가 만들고 `POST /pair` 201 응답에만 있다 | m5tc §4.4 「코드 노출」(`:850`) · `pairing.py:491` · `:546` | knock 창은 코드를 **기기**가 만든다. 코드는 관리자 브라우저 → 서버의 `POST /pair` 요청 본문에만 있고 어떤 응답에도 없다(201 `code: null`). CLI 창은 그대로(결정 397 · 398) |
+| `POST /pair` 본문 키 `kind · pool · name · replace · ttl_minutes` | `pairing.py:45` `OPEN_KEYS` | `knock_id` · `code` 를 더한다(둘 다 있거나 둘 다 없거나). `GET /pair` 창에 `knock_id`, 닫힌 이유에 `code_mismatch`(결정 398 · 416) |
+| 교환은 그 kind 의 열린 창을 본다 | `pairing.py:607` | 교환은 knock 에 묶이지 않은 창만 본다(결정 398) |
+| `navModel` 은 저장소 · 보관함이 없으면 nav 를 숨긴다 | `web/app.js:1588` | admin 이면 「근처 기기」 링크 때문에 숨기지 않는다(결정 413) |
+| 서버 mDNS 응답기는 `_rcm._tcp` 질의에 답만 한다 | `mdns.py:177-207` | 같은 질의의 출발 주소를 조회자 기록에 넘긴다(답 바이트는 그대로, 결정 394) |
+
+### 이 계획이 하지 않는 것
+
+- 공개 배포(PyPI · Apple 서명)는 하지 않는다. 오너 말 4 가 그렇다.
+- 네이티브 Windows 는 지원하지 않는다. `cli.py:19-23` 의 거절은 그대로다.
+- 설치만으로 기기를 알리지 않고 상시 알림 서비스도 두지 않는다. 알림은 `rcm setup --knock` 이 도는 동안에만 나간다.
+- 코디네이터 쪽 CLI 검색 명령(`rcm nearby` 같은 것)은 만들지 않는다. 검색과 연결은 웹 탭에서만 하고 `rcm pair` 는 그대로다.
+- HTTP 로 `/api/status` 나 웹을 읽은 사람은 기록하지 않는다. 조회자는 mDNS 로 `_rcm._tcp` 를 물은 주소뿐이다(결정 394).
+- DB 에 남기지 않는다. 목록 · 조회자 · 창은 메모리에 두고 재시작하면 빈다(결정 410).
+- 서버가 기기로 밀어 보내지 않고 기기가 포트를 열지도 않는다. 언제나 기기가 당겨 온다(결정 404).
+- 거절 상태와 거절 단추는 두지 않는다(Q6).
+- `rcm discover` 의 출력과 동작, `server = "auto"` 의 동작은 바꾸지 않는다(LF28).
+- 대화형 `rcm setup` 의 질문 문장은 바꾸지 않는다. `--knock` 은 플래그로만 켠다.
+- TLS 는 넣지 않는다.
+
+## 2. 범위
+
+| 누가 | 무엇 |
+|---|---|
+| rcm(이 계획 PR1~PR5) | mDNS knock 레코드 · 질의, 기기 쪽 `rcm setup --knock`, 서버의 knock 라우트 · 검색 · 조회자 · knock 창, 웹 탭, 문서, e2e, 실기 |
+| 하류 프로젝트 | 없음 |
+| 메인 세션 | 명세 PR · 검증 라운드 · 위임 결정 보고 · P4 실기(시험 서버, 한 호스트의 루프백 mDNS — `mdns.py:8-10`) · 릴리스 여부 |
+| 오너 | 두 물리 기기 · WSL 기기에서의 실기 확인(LF21 · LF22 의 다른 호스트 판, EXTERNAL 질문 1) · 운영 반영 |
+
+이 계획의 어떤 단계도 운영 환경을 읽거나 쓰지 않는다. 운영 환경은 포트 8787, `~/.config/rcm`, `~/.local/share/rcm*`, launchd `com.remote-ci-monitor.*` 를 말한다. 실기는 `.claude/skills/_shared/test-server.md` 의 시험 서버에서만 한다. 시험 서버는 포트 8790 같은 다른 포트를 쓰고 `data_dir` 을 `/tmp` 밖에 둔다.
+
+## 3. 실측과 코드 제약
+
+측정한 숫자는 없다. F 행은 코드에서 읽은 사실이고 모두 핀 `59843a2c…` 의 줄이다. 재지 못한 숫자는 `—` 로 두고 재는 법을 적었다(M1 · M2). 다른 절은 이 표의 F 번호로 사실을 가리킨다.
+
+| # | 사실 (`file:line`) | 설계에 미치는 것 |
+|---|---|---|
+| F1 | 짝짓기 창은 서버 메모리의 `PairWindows`, 잠금 하나, kind 마다 열린 창 하나(`open_of`) — `src/remote_ci_monitor/pairing.py:301-334`(`open_of` `:315-316`). 재시작하면 사라진다 | knock 창도 같은 목록 · 같은 잠금 · kind 당 하나(결정 398). DB 없음(410) |
+| F2 | `POST /pair` 는 `OPEN_KEYS = {kind, pool, name, replace, ttl_minutes}` 밖의 키를 400 `bad_pair_admin_request` 로 거절 — `pairing.py:45` · `:452-454` | `knock_id` · `code` 를 이 집합에 더해야 한다(계약 변경, §4.7) |
+| F3 | `pair_open` 은 코드를 서버에서 만들고(`new_code()` `:491`) scrypt 코드 키를 잠금 밖에서 만든다(`:491-492`), 201 에 `code` 를 싣는다(`:546`) | knock 창은 관리자가 보낸 코드로 같은 자리에서 코드 키를 만든다. 201 `code` 는 null |
+| F4 | 같은 kind 창이 열려 있으면 409 `pair_window_open` 문장 `a {kind} pairing window is already open until … — close it with rcm pair --cancel --{kind}` — `pairing.py:497-507` | LF26 · LF36: knock 창과 CLI 창이 같은 409 를 낸다 |
+| F5 | 루프백 bind 에 `public_url` 이 없으면 409 `pair_unreachable`, 창을 열지 않는다 — `pairing.py:420-435` | LF34: knock 창도 같은 규칙(기기가 닿을 수 없다) |
+| F6 | 교환은 `windows.open_of(kind)` 로 창을 찾고(`:607`), 틀린 증명은 `win.failures += 1`(`:615`), 5번째에 `too_many_wrong_codes`(`:616-621`), 이름은 `win.name or clean_pair_label(host_name)`(`:622-623`), 행 쓰기 · `name_taken` · `pair_failed`(`:624-670`), 로그 줄 `pair: {kind} '{name}' paired from {addr} (host …, pool …)`(`:699-700`) | claim 은 이 처리를 그대로 쓴다. 교환이 knock 창을 집지 않게 `open_of` 에 knock 여부를 걸러야 한다(LF65) |
+| F7 | `GET /pair` 는 창마다 `doc()` 를 싣고 코드 · 코드 키는 없다 — `pairing.py:282-299` · `:554-559` | `knock_id` 칸을 더한다. 코드는 여전히 없다(LF4) |
+| F8 | `pair_window_state` 가 창의 `failures` 를 시험 · 진단용으로 준다 — `pairing.py:582-591` | LF65 가 이 값으로 「knock 창 실패 0」을 본다 |
+| F9 | 코드 규칙: 알파벳 · 10자 · 5회(`core/pairing.py:43-46`), 정규화 · 형식 · 표시(`:388-401`), 코드 키 scrypt(`:408`), `clean_pair_label`(`:424`), `exchange_proof`(`:435`), 응답 MAC(`:444`), 라벨 상수(`:27-33`), 본문 상한 `PAIR_BODY_MAX = 1024`(`:41`) | knock 의 새 MAC 셋은 같은 `pair_mac` · `enc` 위에 새 라벨로(§4.2) |
+| F10 | `/pair*` 라우터: hello · exchange 는 익명, `/pair` · `/pair/cancel` 은 `require_admin(self._token())` — `server.py:5997-6030`. `_token()` 은 Bearer 만(`server.py:5938-5939` → `authenticate` `:1158`), Basic 은 읽기 라우트만(`authenticate_read` `:1166-1186`) | 새 admin 라우트도 같은 갈래에 둔다 → Basic 으로는 못 쓴다(LF2 · LF48) |
+| F11 | pair 본문은 1 KiB 상한 · JSON 아님은 그 라우트의 고정 400 — `server.py:5985-5995` | knock 본문도 `_pair_body` 를 쓴다 |
+| F12 | `/pair` 갈래는 `/api/*` 보다 앞에서 잡힌다 — `server.py:6081-6083` | 새 경로를 `/pair/…` 아래 두면 라우터 한 곳만 고친다 |
+| F13 | 서버 광고: `advertise_enabled` 면 `Responder(instance, host, port, txt_fn={v, name, lanes})` — `server.py:812-831`, `config.py:395-399`(명시값 없으면 bind 가 루프백이 아닐 때) | 조회자 기록은 이 응답기가 있을 때만 생긴다. 광고가 꺼지면 「기록 안 함」으로 보여야 한다(LF59, FO) |
+| F14 | `_advertise_json` = `{on, name, error}` — `server.py:5416-5420` | `GET /pair/nearby` 의 `advertise` 가 같은 모양을 쓴다 |
+| F15 | `Responder.handle(packet, addr)` 가 질의 · 우리 이름 · 속도 상한을 보고 답한다 — `mdns.py:177-207`. 5353 아닌 포트의 질의는 그 주소로 유니캐스트 답(`:265-266`) | 조회자 기록 훅 자리(답 바이트는 그대로). 서버의 검색 질의기(임의 포트)는 기기의 유니캐스트 답을 받는다 |
+| F16 | `discover()` 는 소켓을 못 열면 `[]`(`mdns.py:312-315`), 송신 실패면 루프를 끊고 빈 목록(`:325-326`) — 실패와 「없음」을 가르지 못한다 | 웹 검색은 새 함수로, 실패를 errno 와 함께 돌려준다(결정 406). `discover()` 는 그대로(LF28) |
+| F17 | 송신 실패는 errno 이름으로 남기고 macOS 면 Local Network 안내 — `mdns.py:46-55` · `:226-236` | 검색 실패 · 기기 알림 실패 문장이 같은 상수를 쓴다(LF12 · LF33) |
+| F18 | `SERVICE = "_rcm._tcp.local."`(`core/mdns.py:18`), `should_answer` 는 그 서비스만(`:312-325`), `found_from_records` 는 PTR 이름이 그 서비스인 것만 서버로 읽는다(`:328-374`) | knock 을 다른 서비스 이름으로 내면 옛 `rcm discover` · `server = "auto"` 가 대기 기기를 서버로 오인하지 않는다(LF18 · LF28, 결정 407) |
+| F19 | `encode_response` 는 서비스가 고정이고 언제나 SRV · A 를 싣는다(`core/mdns.py:186-223`), 패킷 512 바이트 상한(`:19` · `:221-222`), TXT 항목 255 바이트 상한(`:172-179`), 질의 상한 20/s(`:32` · `:378-393`) | knock 응답은 별도 인코더(PTR + TXT 만). 서버 광고 바이트가 바뀌지 않게 골든(LF55) |
+| F20 | `rcm discover` 의 JSON 키 `name host port ips address version lanes` 와 없으면 종료 1 — `cli.py:4893-4919` | LF28 회귀 |
+| F21 | 못 찾았을 때 안내 상수 `DISCOVER_NONE_HINT` · `DISCOVER_ADDRESS_HINT` · `WSL_MULTICAST_HINT`, `_in_wsl()` — `cli.py:447-474` | 탭 빈 목록 꼬리말 · 기기 안내가 같은 뜻을 쓴다(LF19) |
+| F22 | 네이티브 Windows 는 시작 전에 거절 — `cli.py:17-23` | Windows 약속은 WSL 로만(396) |
+| F23 | 짝지은 `auto` 의 후보 최대 8개 `PAIR_DISCOVERY_MAX = 8` — `remote_worker.py:194`, `_pick_proving` `cli.py:529-541` | 기기의 LAN 모드는 찾은 코디네이터 최대 8개에 신청한다(T14 규칙 상속) |
+| F24 | `rcm setup` 순서 ⓪ scrypt → ① 계획 · 파일 검사 → ②③④ 교환 · 응답 검사 → ⑤ 쓰기 → ⑥ 주소 확인, 종료 0/1/2/130 — `setup.py:1962-2023`, 상수 `setup.py:78` | `--knock` 은 ②③④ 자리를 「기다림 → ready 검증 → (다시 계획) → claim → 응답 검사」로 바꾼다. 나머지는 같은 함수(결정 412) |
+| F25 | `--pair` 의 풀 비교는 교환 **뒤**(토큰 발급 뒤)라 어긋나면 「issued as … but not saved」 — `setup.py:1385-1390` | knock 은 ready 단계에서 풀을 알므로 claim **전에** 멈춘다(토큰 0, LF75, 결정 399) |
+| F26 | `_host_name` = 호스트 이름 첫 조각 64 코드 포인트, 엄격한 UTF-8 아니면 빈 값 — `setup.py:1218-1230` | knock 본문 · TXT 의 이름 출처 |
+| F27 | `_paired_config` 가 `worker.toml` · `client.toml` 에 server · token · pair_secret 을 채운다 — `setup.py:1395-1412`, `_address_check` hello — `setup.py:1423-1446` | knock 도 같은 함수로 쓴다(파일 모양 그대로) |
+| F28 | setup 인자 정의는 `core/setup.py:666-730` 하나이고 훅의 파서와 함께 쓴다(`--pair` `:724-729`) | `--knock` 을 여기 더하면 `tools/guard_production.py` 훅이 그대로 읽는다 |
+| F29 | `--pair` 는 `--role worker` · `client` 만 — `setup.py:1006-1009` | `--knock` 도 같은 검사, `--pair` 와 함께 쓰면 2 |
+| F30 | `navModel` 은 저장소 · 보관함이 둘 다 없으면 `hidden` — `web/app.js:1580-1597`; `parseRoute` 는 `#/store/…` 만 안다 — `app.js:1827-1835`; `applyHash` — `app.js:7671-7680`; `showView` 가 절을 숨긴다 — `app.js:5577-5588` | 새 경로 `#/nearby` 와 nav 링크(LF51 · LF52) |
+| F31 | 웹의 admin 여부는 `/api/whoami` 의 `admin` — `app.js:3896-3914`(`state.admin`) | 탭의 단추는 `state.admin` 일 때만(LF29) |
+| F32 | `esc` — `app.js:67`; 서버 호출 `api()` — `app.js:3809`; 대화상자 `<dialog>` 들 — `web/index.html:97-207` | 새 대화상자 `#nearby-dialog`, 모든 서버 글은 `esc` 로(LF11) |
+| F33 | i18n 키 집합 같음 시험 — `tests/web/i18n.test.js:27-32`; nav 키 — `web/i18n.js:849-852`(en) · `:2092-2095`(ko) | 새 키 `nav.nearby` · `nearby.*`. LF53 은 기존 시험이 잠근다(§12) |
+| F34 | 익명 쓰기 탐침: PLAN 「서버 API」 표의 모든 경로 + `EXTRA_BRANCHES` 에 익명 POST · PUT · DELETE 를 보내 401 · 403 · 405 가 아닌 것을 모은다, 기대 집합 `ANON_ACCEPTED` — `tests/test_pairing_server.py:1467-1558`; 그 집합 == m5tc §4.7 표 — `tests/test_docs_m5tc.py:46-64` | (a) PLAN 「서버 API」 표에 `/pair/knock` 행을 라우트보다 먼저 넣으면 404 가 「받음」으로 세어져 dev 가 빨개진다 → API 행은 라우트와 같은 PR3(결정 417). (b) 잠금 시험은 m5tc 표 ∪ M5w 표를 읽게 고친다(PR3, shared) |
+| F35 | PLAN 「보안」 절의 「M5t-c 가 더한 익명 쓰기는 둘이다」 문장을 시험이 찾는다 — `tests/test_docs_m5tc.py:39-43`, `PLAN.md:245` | 그 문장은 두고 M5w 문장을 뒤에 더한다(PR3) |
+| F36 | 서버 요청 동시 상한 `max_concurrent_requests = 32` — `config.py:102`, `server.py:6847` | 3초 검색을 요청 스레드에서 돌리면 20번 클릭이 슬롯 20개를 3초 잡는다 → 검색은 백그라운드 스레드, POST 는 바로 202(결정 405, LF50) |
+| F37 | 짝짓기 창 수명 상수 `PAIR_TTL_DEFAULT_MINUTES = 10` · `PAIR_TTL_MAX_MINUTES = 60` — `pairing.py:36-37`; CLI `PAIR_TTL_MAX = 60` — `cli.py:5659` | Q8 「웹으로 연 창 수명은 CLI 와 같게」 = 같은 상수 |
+| F38 | 평문 경고 판정 `_pair_host_kind`(루프백 · Tailscale 100.64.0.0/10 · ip · name) — `cli.py:5686-5711`, `pair_url_warnings` `:5722-5733` | 기기 쪽 경고는 같은 함수, 웹 대화상자 경고(LF38)는 같은 규칙을 JS 로 |
+| F39 | 문자 정리 `clean_text` — `core/doctor.py:185`, CLI 가 mDNS 이름을 찍을 때 쓴다(`cli.py:484-489`) | 서버가 knock 의 이름 · os · 버전을 목록에 넣기 전에 같은 규칙으로 정리(LF31) |
+| F40 | `local_ipv4s()` — `mdns.py:123-127`(호스트 이름 `getaddrinfo` 를 부른다), 서버는 `pair_ips_fn = local_ipv4s` — `server.py:581` | 조회자 「서버 자신 제외」의 자기 주소 집합. 질의마다 부르지 않고 60초마다 새로 읽는다(결정 403) |
+| F41 | `origin/dev` 의 CHANGELOG `[Unreleased]` 는 비어 있다(`CHANGELOG.md:8-9`), 마지막 마이그레이션은 v27 | 형제 세션이 같은 질문에 답을 내지 않았다 |
+| F42 | 형제 브랜치 `origin/fix/cli-check-config-uses-its-server`(a50a6a41) 가 `src/remote_ci_monitor/cli.py`(+104) · `follow.py` · `CHANGELOG.md` · `docs/configuration.md` · `docs/usage.md` · `docs/usage.ko.md` · `scripts/mutcheck.py` 를 고친다(`git diff --stat origin/dev...origin/fix/cli-check-config-uses-its-server`) | 이 계획은 `cli.py` 를 고치지 않는다. 겹치는 shared 파일은 덧붙이기만 — 나중에 머지하는 쪽이 맞춘다 |
+| F43 | 기존 웹 시험 하네스는 `window.rcmStoreApi` 로 서버 호출을 바꿔 끼운다 — `app.js:5557-5560` | PR4 는 같은 꼴의 `window.rcmNearbyApi` 스텁으로 PR3 없이 만든다(병렬) |
+| F44 | 이름 겹침 grep(이 워크트리, `src tests docs scripts tools rust README.md PLAN.md`): `knock` 0 · `_rcm-knock` 0 · `/pair/knock` 0 · `/pair/nearby` 0 · `nearby` 2(`tests/test_docs_m5g.py:47-48` 지역 변수, 무관) · `Nearby` 0 · `NEARBY` 0 · `KNOCK_` 0 · `VIEWER_` 0 · `knock_id` 0 · `bad_knock_request` 0 · `device_gone` 0 · `code_mismatch` 0 · `"--knock"` 0 · `rcm-knock-ready-v1` 등 라벨 0 · `search_knocks` 0 · `knocks_from_records` 0 · `encode_knock` 0. 버린 후보: `"--join"` 0 이지만 `join` 은 잡 합류(`POST /jobs` `join`, PLAN `:257`)와 겹친다 · `--ask` 0 이지만 setup 의 `_Ask`(`setup.py:719`) 와 겹친다 · `lan` 은 `LAN_`(61) · `state.lang` · `data-lanes` · `#lang` 부분 문자열에 걸린다 | 결정 408 의 이름 |
+| M1 | 실제 LAN 에서 기기 mDNS 답이 오는 시간 | — (PR5 실기에서 잰다: 검색 시작부터 첫 답까지, 두 호스트) |
+| M2 | 이 맥에서 `pair_code_key` 한 번의 시간 | — (재지 않았다. m5tc M7 의 수치를 쓴다. 기기는 실행에 한 번, 서버는 knock 창 열 때 한 번) |
+
+## 4. 설계
+
+소절마다 제목에 그 소절이 기대는 결정 번호를 적었다.
+
+### 4.1 위협 모델에 더하는 행
+
+자산 S1~S7 은 m5tc 그대로다. 기존 T1~T14 도 그대로 둔다. 특히 T4(기기와 서버 사이에 코드가 없다)와 T5(익명 라우트는 scrypt 를 부르지 않는다)를 지킨다. 이 계획은 m5tc §4.1 에 아래 행을 더한다.
+
+| # | 공격자 위치 | 노리는 것 | 이 계획이 하는 것 | 남는 위험 | 결정 | 시나리오 |
+|---|---|---|---|---|---|---|
+| T15 | 같은 망, 가짜 knock(가짜 이름 · 대량 · 제어 문자) | S5 · 가용성 · 관리자의 눈 | 창이 쓰이려면 관리자가 **기기 화면의 코드**를 쳐야 한다 → 가짜 줄을 골라도 칠 코드가 없다(토큰 0). 목록 상한 32 + 넘친 수. 표시 전 정리 · `esc` | 가짜 줄 홍수로 진짜 줄을 밀어내는 방해. 공격자가 자기 화면의 코드를 보여 주며 관리자를 속이면 T8 급 사람 실수 — 양쪽 화면의 표지(knock id 앞 6자)와 `rcm token list` 의 `paired from` 으로 줄인다 | 397 · 419 | LF1 · LF11 · LF14 · LF31 |
+| T16 | 같은 망, 가짜 `_rcm._tcp` 서버(기기가 LAN 모드에서 묻는 곳) | S1 · S2 · S3(기기가 믿게 될 서버) | 두 단계: 서버가 먼저 코드 키로 만든 ready proof 를 보여야 기기가 claim proof 를 보낸다. 응답 MAC 이 맞을 때만 저장 | 기기를 계속 기다리게 하는 방해 | 397 | LF62 · LF80 |
+| T17 | 관리자 브라우저 ↔ 서버 경로 엿보기(평문 LAN) | S5 · S1 | 코드는 admin 요청 본문에만, 응답 · 로그 · 목록에 없다. 대화상자의 평문 경고 · Tailscale 권고 | 엿본 코드와 `window_id`(201 응답)로 창이 열린 동안 claim 을 먼저 낼 수 있다 — m5tc T4(d)(코디네이터 밖에서 친 `rcm pair`)와 같은 급 | 397 · 414 | LF38 |
+| T18 | knock id 를 본 쪽(mDNS 는 공개) | S5 | claim 은 코드 키 증명 · 창당 5회 · 실패는 같은 404. ready proof 는 창이 열린 동안에만 나온다 | (a) ready proof 로 창이 열린 동안 오프라인 추측(m5tc T4(b) 급, scrypt) (b) mismatch 위조 · 틀린 증명 5번으로 창을 닫는 방해(m5tc T5 급) | 397 · 416 | LF10 · LF63 |
+| T19 | knock 에 내부 장비 주소를 실어 서버가 대신 요청하게(SSRF) | 내부망 | knock 레코드 · 본문에 주소 칸이 없다. 목록의 주소는 패킷 출발 주소(표시용). 서버는 기기 쪽 어떤 주소로도 연결하지 않는다 — 승인 전 · 뒤 모두 | 없음 | 404 · 407 | LF32 |
+| T20 | 조회자 기록 오염(출발 주소 위조 · 폭주) | 가용성 · 관리자의 판단 | 상한 32 · 가장 오래 안 보인 것부터 밀어냄 + 밀어낸 수 · 같은 주소 2초 접기 · 서버 자신과 127/8 제외 · 메모리만 | 기록은 정보이지 증거가 아니다(UDP 출발 주소는 위조 가능) — 화면과 문서에 그렇게 적는다 | 394 · 419 | LF47 · LF70 · LF71 |
+
+### 4.2 knock 와이어 (결정 397 · 398 · 404 · 407 · 409)
+
+순수 계산은 새 모듈 `src/remote_ci_monitor/core/knock.py` 에 둔다(PR1). 새로 만드는 계산은 없다. `core/pairing.py` 의 `enc` · `pair_mac` · `pair_code_key` · `clean_pair_label` · `HEX64_RE` 를 가져다 쓴다.
+
+| 항목 | 정한 것 |
+|---|---|
+| knock id | 기기 실행마다 `secrets.token_hex(16)`(소문자 hex 32자, `PAIR_ID_RE` 꼴). 표지 `short` = 앞 6자 |
+| 기기의 코드 | 실행마다 `pairing.new_code()`(10자 base32), 화면 표시 `format_pair_code`(`ABCDE-FGHJK`). 코드 키 = `pair_code_key(code)`(scrypt, 실행에 한 번). 코드는 인자 · 환경 변수 · 파일 · mDNS · HTTP 어디에도 없다 |
+| mDNS 서비스 | `_rcm-knock._tcp.local.`(상수 `KNOCK_SERVICE`). 인스턴스 `<라벨>-<short>._rcm-knock._tcp.local.`, 라벨 = `clean_pair_label(host_name)` 을 63바이트 안으로 자른 것(비면 `rcm`) |
+| knock 레코드 | PTR(서비스 → 인스턴스, TTL 4500) + TXT(인스턴스, TTL 120, cache-flush). SRV · A 없음 — 기기는 어떤 포트도 열지 않는다. goodbye = 같은 PTR · TXT 를 TTL 0 으로 |
+| TXT 키 | 정확히 `v`(`"1"`) · `id`(knock id) · `name`(호스트 이름 첫 조각, 제어 · bidi 제거, ≤64 코드 포인트 · `name=` 포함 255바이트 안) · `os`(`macos` · `linux` · `wsl` · `other`) · `ver`(rcm 버전, ≤32) · `role`(`worker` · `client`). 사용자 이름 · 경로 · 토큰 · 코드 없음. 패킷 ≤ 512 바이트(F19) |
+| 읽기(`knocks_from_records`) | PTR 이름이 `KNOCK_SERVICE` 인 것만, TXT 의 `v == "1"` 이고 `id` 가 hex32 인 것만. 깨진 TXT 항목은 버린다. 값은 `clean_text`(F39) 로 다시 정리(받은 바이트를 믿지 않는다). TTL 0 PTR = 떠남 |
+| 직접 신청 `POST /pair/knock`(익명) | 본문 ≤ 1 KiB `{"v": 1, "knock_id": <hex32>, "host_name": <0~64 코드 포인트, 엄격한 UTF-8>, "os": <위 넷 중>, "version": <^[0-9A-Za-z.+-]{1,32}$>, "role": "worker"\|"client", "nonce": <hex64>}`. 키 집합이 정확히 이것이 아니거나 꼴이 틀리면 창을 찾기 **전에** 400 `{"error": "bad knock request", "code": "bad_knock_request"}`(고정 바이트). 효과: 목록 행을 갱신(출발 주소 = 소켓 상대 주소, `via` 에 `direct`). 응답 200 `{"v": 1, "state": "waiting"}` 또는 그 knock id 에 묶인 열린 창이 있으면 200 `{"v": 1, "state": "ready", "window_id": <hex16>, "kind": "worker"\|"client", "pool": <str\|null>, "proof": pair_mac(코드 키, "rcm-knock-ready-v1", knock_id, nonce, window_id, kind, pool 또는 "")}`. scrypt 를 부르지 않는다(HMAC 하나, T5) |
+| claim `POST /pair/knock/claim`(익명) | 본문 ≤ 1 KiB 둘 중 하나. (가) `{"v": 1, "knock_id", "window_id", "host_name", "worker_nonce": <hex64>, "proof": pair_mac(코드 키, "rcm-knock-claim-v1", knock_id, window_id, kind, host_name, worker_nonce)}` (나) mismatch 보고 `{"v": 1, "knock_id", "window_id", "mismatch": true}`. 둘이 섞이거나 꼴이 틀리면 400 `bad_knock_request`. 창 잠금 안에서: `window_id` 의 창이 열림 · 만료 전 · 그 knock id 에 묶임이 아니면 404 `{"error": "no open pairing window for that code", "code": "no_pairing_window"}`(교환과 같은 고정 바이트). (가) 증명이 틀리면 `failures += 1`, 5번째에 `too_many_wrong_codes`, 같은 404. 맞으면 교환과 같은 처리(F6: 이름 · `name_taken` 409 · 행 쓰기 · `pair_failed` 503 · `used`) → 200 `{"v": 1, "name", "kind", "pool", "presets_count", "token", "pair_secret", "server_nonce", "mac": pair_mac(코드 키, "rcm-knock-response-v1", knock_id, window_id, kind, host_name, worker_nonce, server_nonce, name, pool 또는 "", presets_count 10진 또는 "", token, pair_secret)}`. (나) 창을 `closed` · `reason: code_mismatch` 로 닫고 200 `{"v": 1, "state": "closed", "reason": "code_mismatch"}` |
+| 기기의 검증 | ready: `proof` 가 자기 코드 키로 계산한 값과 `compare_digest` 로 같을 때만 다음으로. 다르면 그 `window_id` 에 mismatch 보고 **한 번**, claim proof 는 보내지 않는다. claim 200: 형식 · `kind` 가 ready 의 kind 와 같음 · MAC 이 맞을 때만 저장(m5tc 301 과 같은 규칙) |
+| 리디렉트 · 응답 한도 | 기기의 knock · claim 은 3xx 를 따르지 않는다(m5tc 309), 응답은 `PAIR_RESPONSE_MAX_BYTES`(4096) 안에서만 읽는다 |
+| 새 라벨 | `rcm-knock-ready-v1` · `rcm-knock-claim-v1` · `rcm-knock-response-v1`(F44: 0 hits) |
+
+아래는 wire 예시다. 값은 엔트로피를 낮춘 자리 표시이고 `<…>` 는 계산 결과다. PR1 시험이 이 식을 잠근다.
+
+```
+knock_id   = "00112233445566778899aabbccddeeff"        short = "001122"
+code       = "ABCDEFGHJK"   (기기 화면: ABCDE-FGHJK)
+code_key   = pair_code_key("ABCDEFGHJK")              # scrypt, m5tc 4.2.1 과 같은 매개변수
+
+mDNS (기기 → 224.0.0.251:5353, 질의에 대한 답)
+  PTR  _rcm-knock._tcp.local.  → mac-mini-001122._rcm-knock._tcp.local.   TTL 4500
+  TXT  mac-mini-001122._rcm-knock._tcp.local.  "v=1" "id=00112233445566778899aabbccddeeff"
+       "name=mac-mini" "os=macos" "ver=0.15.0" "role=worker"            TTL 120
+
+POST /pair/knock
+  {"v": 1, "knock_id": "00112233445566778899aabbccddeeff", "host_name": "mac-mini",
+   "os": "macos", "version": "0.15.0", "role": "worker", "nonce": "<hex64>"}
+200 {"v": 1, "state": "waiting"}
+200 {"v": 1, "state": "ready", "window_id": "0123456789abcdef", "kind": "worker", "pool": "default",
+     "proof": pair_mac(code_key, "rcm-knock-ready-v1", knock_id, nonce, "0123456789abcdef", "worker", "default")}
+
+POST /pair/knock/claim
+  {"v": 1, "knock_id": "…", "window_id": "0123456789abcdef", "host_name": "mac-mini",
+   "worker_nonce": "<hex64>",
+   "proof": pair_mac(code_key, "rcm-knock-claim-v1", knock_id, window_id, "worker", "mac-mini", worker_nonce)}
+200 {"v": 1, "name": "mac-mini", "kind": "worker", "pool": "default", "presets_count": 3,
+     "token": "<token>", "pair_secret": "<pair_id>:<hex64>", "server_nonce": "<hex64>",
+     "mac": pair_mac(code_key, "rcm-knock-response-v1", knock_id, window_id, "worker", "mac-mini",
+                     worker_nonce, server_nonce, "mac-mini", "default", "3", token, pair_secret)}
+```
+
+### 4.3 knock 창과 기존 짝짓기의 공존 (결정 398 · 416)
+
+knock 창과 기존 짝짓기 창, 교환이 한 서버에서 함께 도는 규칙이다.
+
+| 항목 | 정한 것 |
+|---|---|
+| 창을 두는 곳 | 같은 `PairWindows` 목록 · 같은 잠금(F1). `PairWindow` 에 `knock_id: str \| None`(CLI 창은 None) |
+| kind 당 하나 | 공유. knock 창이 열린 동안 `rcm pair --worker` 는 오늘 문장의 409(F4, LF26), 관리자 둘이 동시에 열면 201 하나 · 409 하나(LF36) |
+| 열기 | `POST /pair`(admin) 본문에 `knock_id`(hex32) 와 `code`(문자열) 를 **함께** 주면 knock 창. 하나만 주면 400 `bad_pair_admin_request`. `code` 는 `normalize_pair_code` 뒤 `pair_code_shape_ok` 가 아니면 400(문장에 값을 싣지 않는다). `knock_id` 가 근처 목록(직접 신청 · TTL 안의 검색 결과)에 없으면 409 `{"error": "that machine is no longer waiting — search again", "code": "device_gone"}`(창 0, LF68). 그 밖의 규칙(kind · pool · name · replace · ttl · 501 · `pair_unreachable` · `name_taken`)은 CLI 창과 같다 |
+| 201 | 같은 키 집합 + `knock_id`. knock 창의 `code` 는 null — 서버가 만들지 않은 코드를 돌려주지 않는다(LF4) |
+| 교환(`/pair/exchange`) | knock 에 묶이지 않은 창만 본다. knock 창이 열린 동안 CLI 교환은 404 이고 knock 창의 실패 수는 그대로(LF65) |
+| knock · claim | 그 knock id 에 묶인 창만 본다 |
+| `GET /pair` | 창마다 `knock_id` 를 더한다. `reason` 값 집합에 `code_mismatch` 를 더한다(`expired` · `too_many_wrong_codes` · `cancelled` · `pair_failed` · `code_mismatch`) |
+| 취소 | `POST /pair/cancel`(오늘 그대로)이 knock 창도 닫는다 — `rcm pair --cancel --worker` 포함(LF26) |
+| mismatch | 보고 하나로 창을 바로 닫는다(`code_mismatch`). 버린 안: 실패 5회에 세기 — 관리자의 오타가 10초 동안 「기다림」으로 보이고, 위조 방해의 비용은 어느 쪽이든 패킷 몇 개라 차이가 없다(결정 416) |
+| 로그 | 열기: `pair: <kind> window opened by <admin> for nearby machine <정리한 이름> (<short>) until <iso> (pool <p>)`. 성공: 오늘 줄(F6) 끝에 ` — knock <short>`. mismatch: `pair: <kind> window for <정리한 이름> (<short>) closed — the machine reported a different code`. 코드 · 코드 키 · 토큰 · `pair_secret` 없음(LF39) |
+
+### 4.4 근처 목록 · 검색 · 조회자 (결정 394 · 395 · 402 · 403 · 405 · 406 · 419)
+
+새 I/O 모듈 `src/remote_ci_monitor/nearby.py` 를 둔다(PR3). 이 모듈에는 `NearbyList`(행 · 잠금 · 상한)와 `ViewerLog`, 백그라운드 스레드 하나로 도는 `SearchRunner` 가 있다.
+
+| 항목 | 정한 것 |
+|---|---|
+| 행 키 | knock id. 칸: `id` · `short` · `name` · `os` · `version` · `role` · `addrs`(출발 주소, 최대 4, 처음 본 순서) · `via`(`mdns` · `direct` 의 부분집합) · `first_seen` · `last_seen` · `stale` · `name_taken` · `window`(그 knock id 에 묶인 가장 최근 창 `{id, kind, state, reason, expires_at}` 또는 null) |
+| 갱신 | 직접 신청마다(via direct), 검색의 답마다(via mdns). 같은 knock id 의 이름 · os 는 마지막 값 |
+| 낡음 | `last_seen` 에서 `NEARBY_FRESH_SECONDS = 10` 넘으면 `stale: true`, `NEARBY_STALE_SECONDS = 120`(Q8 「낡음 TTL 2분」) 넘으면 행을 지운다(읽을 때 지운다) |
+| 상한 | `NEARBY_LIST_MAX = 32`(Q8). 넘치면 `last_seen` 이 가장 오래된 행부터 밀어내고 `devices_truncated` 를 센다(마지막 검색 기준 + 직접 신청으로 밀어낸 수의 합, 재시작까지) |
+| 떠남 | TTL 0 답을 받으면 mdns 로만 본 행을 지운다. claim 성공 행은 바로 지운다 |
+| `name_taken` | `clean_pair_label(name)` 이 이미 있는 토큰 이름이면 true(LF40) |
+| 검색 | `POST /pair/nearby/search`(admin, 본문 ≤ 1 KiB, 비어도 된다) → 이미 도는 검색이 있으면 그 상태를, 없으면 새로 시작한 상태를 바로 202 `{"v": 1, "search": <search 문서>}`. 검색은 백그라운드 스레드 하나가 `mdns.search_knocks(timeout=NEARBY_SEARCH_SECONDS=3.0)` 를 부른다(동시 묶음 1, Q8). 요청 스레드는 기다리지 않는다(F36) |
+| `search_knocks` | PR1 의 새 함수(`mdns.py`): 임의 포트 질의 소켓, `_rcm-knock._tcp.local.` PTR 질의를 0 · 0.4 초에 두 번(LAN + 루프백, `_send_query` 와 같은 규칙), 시한 동안 답을 모아 `(found, error)` 를 돌려준다. 소켓을 못 열거나 질의를 하나도 못 보냈으면 `error` = errno 이름(`EHOSTUNREACH` 등), 깨진 패킷은 건너뛴다(traceback 없음). `discover()` 는 바꾸지 않는다 |
+| search 문서 | `{"running": bool, "started_at", "finished_at", "ok": bool\|null, "error": str\|null, "hint": str\|null, "found": int\|null}`. 실패면 `ok: false` · `error` · macOS 면 `hint` = `LOCAL_NETWORK_HINT`(F17). 실패를 `found: 0` 으로 그리지 않는다(PLAN fail-open) |
+| 목록 읽기 | `GET /pair/nearby`(admin) → 200 `{"v": 1, "advertise": <_advertise_json 모양>, "search": <search 문서 \| 한 번도 안 했으면 null>, "devices": [행…](이름 → 첫 주소 순), "devices_truncated": int, "viewers": {"recorded": bool, "since": iso, "rows": [{"addr", "count", "first_seen", "last_seen"}], "evicted": int}}` |
+| 조회자 | 서버 응답기가 받은 질의 가운데 `should_answer` 가 참인 것(곧 `_rcm._tcp` 를 묻는 것)의 출발 주소(포트는 버린다 — `rcm discover` 는 실행마다 다른 포트). 속도 상한과 무관하게 센다. 제외: 서버 자신의 주소(`local_ipv4s()` 를 `VIEWER_SELF_REFRESH_SECONDS = 60` 마다 다시 읽은 집합) · 127.0.0.0/8. 같은 주소가 `VIEWER_FOLD_SECONDS = 2` 안에 다시 물으면 `last_seen` 만 바꾸고 `count` 는 그대로(`rcm discover` 의 두 번 송신 · LAN + 루프백). 상한 `VIEWER_MAX = 32`, 넘치면 `last_seen` 이 가장 오래된 것을 밀어내고 `evicted += 1`. 메모리만, `since` = 서버 시작. 응답기가 없으면(광고 꺼짐 · 소켓 실패) `recorded: false` — 「0명」으로 보이지 않게(LF59) |
+| 권한 | 두 라우트 모두 `require_admin(self._token())`(F10): 토큰 없음 401, admin 아님 403, Basic 불가. `/api/status` · `/api/machines` · 서버 TXT 에 아무것도 더하지 않는다(LF27) |
+| 연결 0 | 이 모듈과 knock 라우트는 기기 쪽 주소로 소켓을 열지 않는다. 검색 질의는 멀티캐스트 그룹으로만 나간다(결정 404) |
+
+### 4.5 기기 쪽 `rcm setup --knock` (결정 396 · 399 · 401 · 412)
+
+새 I/O 모듈 `src/remote_ci_monitor/knock_client.py` 를 둔다(PR2). 알림 응답기와 신청 고리, claim 이 여기 있다. 알림 응답기는 PR1 의 `Responder` 에 knock 레코드를 실은 것이다. 이 단계들은 setup 순서(F24)에 끼워 넣는다.
+
+| 단계 | 정한 것 |
+|---|---|
+| 인자 | `rcm setup --role worker\|client --knock [--server URL] [--pool P] [--lanes N] [--config PATH] [--force] [--yes]`. `--knock` 와 `--pair` 함께 → 2. role 이 worker · client 가 아니면 2(F29 규칙). `--yes` 에도 `--server` 는 필요 없다 |
+| ⓪ | scrypt 없음 → 2(`PAIR_NO_SCRYPT`, F24 와 같은 자리, LF82) |
+| ① | `_plan` · `_refuse_symlinked_pair_config` · `_check_free`: 대상 설정이 있고 `--force` 없음 → 2, 알림 · 신청 0(LF81) |
+| ② 표시 | stdout 에 한 번: `this machine: <이름> · <os> · rcm <ver> · asks to be a <role>` / `code: ABCDE-FGHJK  — type it on the coordinator's web page (Nearby tab), next to <이름> · <short>` / stderr `waiting for a coordinator to connect this machine (Ctrl-C to stop)` + `--server` 면 ` — asking <URL>`, 아니면 ` — announcing on this network`. 평문 경고는 `pair_url_warnings`(F38) |
+| ③ 알림 | `--server` 없으면 knock 응답기를 띄운다. 첫 송신이 `BLOCKED_CODES` 로 실패하면 「waiting」 줄을 찍기 전에 종료 1: `cannot send on this network: <errno> — <LOCAL_NETWORK_HINT(macOS)> — or pass --server <URL>`(LF33). `--server` 가 있으면 mDNS 알림은 하지 않는다(직접 신청만) |
+| ④ 신청 | `--server` 면 그 URL 하나. 아니면 `discover()` 를 `KNOCK_REDISCOVER_SECONDS = 30` 마다 다시 불러 찾은 코디네이터 최대 8개(F23). 각각에 `KNOCK_POLL_SECONDS = 2` 마다 `POST /pair/knock`(nonce 매번 새로). 연결 실패 · 5xx 는 다시 시도하고 경고는 URL 마다 600초에 한 번. 옛 서버(404 이고 본문 `code` 가 없음)는: `--server` 면 종료 1 `the server at <URL> does not accept knocks (rcm older than this) — upgrade rcm there, or use rcm pair there and rcm setup --pair here`(LF74), LAN 모드면 그 URL 을 빼고 로그 한 줄 |
+| ⑤ ready | proof 검증(4.2). 틀리면 mismatch 보고 한 번 · 출력 `the coordinator at <URL> opened a window for this machine with a different code — check the code typed there` · 계속 기다린다(LF62). 맞으면: `kind` 가 `--role` 과 다르면 출력 `the coordinator chose <kind> for this machine (you asked for <role>)` 뒤 그 kind 로 ① 을 다시 한다(파일 검사 포함, 토큰 0 상태, LF64). `--pool P` 를 줬고 ready 의 pool 과 다르면 claim 하지 않고 종료 2 `--pool P differs from the coordinator's pool '<p>' — nothing was issued`(LF75) |
+| ⑥ claim | 4.2 의 claim. 200 의 검증 실패 → 저장 0 · 종료 1(m5tc 문장 재사용 `… does not know this code … nothing was saved`, LF80). 409 `name_taken` → 종료 1 + 이름 · `--replace` 안내 없음(관리자가 웹에서 replace 를 고른다). 404 → 창이 닫혔다(취소 · 만료) → 출력 한 줄 뒤 계속 기다린다 |
+| ⑦ 쓰기 · 주소 확인 · 보고 | `_paired_config` · `_write` · `_address_check` · `_report`(F27). 서버 URL 은 신청한 그 URL(LAN 모드면 `Found.address`) |
+| 끝 | 성공 · 실패 · Ctrl-C 모두 알림 응답기를 멈추며 goodbye 를 보낸다(LF44). 성공 0 · Ctrl-C 130(파일 없음, LF79) · `KNOCK_GIVE_UP_MINUTES = 60` 동안 아무도 연결하지 않으면 종료 1 `no coordinator connected this machine within 60 minutes — run it again`(파일 없음, LF69) |
+| 코디네이터 둘(Q7) | 먼저 검증되는 ready 하나만 claim 하고, 성공하면 다른 서버로의 신청을 멈춘다. 다른 창은 쓰이지 않은 채 만료(LF9) |
+
+### 4.6 웹 탭 「근처 기기」 (결정 395 · 400 · 413 · 414 · 415)
+
+PR4 가 `web/app.js` · `web/i18n.js` · `web/index.html` · `web/style.css` 를 고친다. 서버가 보낸 글은 번역하지 않고 그대로 보인다. 화면 글은 한국어를 먼저 쓴다.
+
+| 항목 | 정한 것 |
+|---|---|
+| 경로 · nav | `#/nearby`. `navModel` 에 `admin` 을 넘겨 admin 이면 링크 `nav.nearby`(ko 「근처 기기」 · en "Nearby")를 더하고 저장소 · 보관함이 없어도 nav 를 보인다(LF51). admin 아닌 사람에게 링크 없음 |
+| admin 아님 | `#/nearby` 를 직접 열면 이유 문장(「admin 토큰이 있어야 근처 기기를 찾고 연결할 수 있다」)과 토큰 단추만. 서버 호출 0, 검색 · 연결 단추 DOM 에 없음(LF29) |
+| 머리 | 「검색」 단추 · 마지막 검색 시각 · 상태(검색 중 · 실패(error · hint) · N대). 누르면 즉시 「검색 중」 · 단추 disabled, `GET /pair/nearby` 를 1초마다 `search.running` 이 false 가 될 때까지(LF49). 실패와 0대는 다른 문장(LF12 · LF13) |
+| 목록 | 줄마다 이름(한 줄 말줄임, 전문은 `title`) · 표지 · 주소 · OS · rcm 버전 · 원하는 역할 · 경로(mDNS · 직접) · 마지막으로 본 때(낡음 표시) · 「연결」. 빈 칸은 `—`(LF41). `name_taken` 이면 「같은 이름의 토큰 있음」. 「이 브라우저에서 숨기기」 → `localStorage` `rcm.nearby.hidden`(knock id 최대 32, 목록에서 사라진 id 는 지운다, Q6) |
+| 빈 목록 꼬리말 | 같은 망인지 · 기기에서 `rcm setup --role <worker\|client> --knock` 을 켰는지 · WSL2 기본 NAT 은 멀티캐스트를 못 넘기니 `--server <이 서버 URL>`(LF19) · `advertise.on` false 면 「광고가 꺼져 있어 기기가 이 서버를 찾지 못한다 — 기기에서 `--server <URL>`」(LF77) |
+| 연결 대화상자 `#nearby-dialog` | 역할(worker · client, 기본 = 알린 역할) · 풀(worker 만, 기본 `default`) · 이름(기본 = 정리한 이름) · replace(이름이 있을 때만, 명시 체크) · 코드 입력(10자, `ABCDE-FGHJK` 꼴, 같은 정규화 · 형식 규칙을 JS 로, 틀리면 보내지 않는다). ttl 칸 없음(기본 10분). 보내는 동안 단추 disabled(한 번만 나간다, LF35). 보내자마자 입력값을 비운다. 코드는 `state` · `localStorage` · `sessionStorage` · URL 어디에도 두지 않는다(LF5) |
+| 평문 경고 | 페이지가 `https:` 가 아니고 호스트가 루프백 · 100.64.0.0/10 이 아니면 대화상자에 「코드와 admin 토큰이 이 망을 평문으로 지난다 — 코디네이터에서 열거나 Tailscale 주소로 연다」(LF38). 규칙은 F38 과 같다 |
+| 창 상태 | 201 뒤 `GET /pair` 를 `NEARBY_WINDOW_POLL_MS = 2000` 마다: 열림(「기기가 받으러 오기를 기다리는 중 · ~<만료>」 + 「취소」 → `POST /pair/cancel {kind, id}`) · used(「연결됨: <이름>」) · closed(이유별 문장: cancelled · expired · too_many_wrong_codes · code_mismatch(「기기가 코드가 다르다고 알렸다 — 기기 화면의 코드를 다시 확인」) · pair_failed). 그 줄의 `via` 에 `direct` 가 없으면 「기기가 아직 이 서버에 묻지 않았다(최대 30초)」 |
+| 오류 | 409 `device_gone` · `pair_window_open` · `name_taken` · `pair_unreachable` 은 서버 `error` 를 그대로 보인다 |
+| 조회자 절 | 「이 서버를 찾은 컴퓨터」: 주소 · 횟수 · 마지막 시각, `evicted` > 0 이면 「오래된 N개는 지웠다」, `recorded: false` 면 「광고가 꺼져 있어 기록하지 않는다」(「0」 아님, LF77), 「서버를 다시 시작하면 비운다 · 출발 주소는 위조될 수 있다」 |
+| 갱신 | 탭이 보이는 동안 `NEARBY_REFRESH_MS = 5000` 마다 `GET /pair/nearby`. 다른 화면으로 가면 멈춘다 |
+| 폰 | 390px 에서 가로 넘침 없음(LF30) |
+| 시험 스텁 | `window.rcmNearbyApi`(F43 꼴) |
+
+### 4.7 얼리는 계약
+
+머지한 뒤에는 바꾸지 않는 계약이다. 오른쪽 열에 이 계획이 그 계약에서 바꾸는 것을 적었다.
+
+| 계약 | 바뀌는 것 |
+|---|---|
+| `/api/status` `schema_version` | 그대로 1, 새 키 없음(LF27) |
+| `/api/health` · `/api/machines` | 그대로 |
+| 서버 mDNS 광고 | 레코드 · TXT 키(`v` · `name` · `lanes`) · 바이트 그대로(LF55) |
+| DB | v27 그대로(결정 410) |
+| 설정 키 | 새 키 없음(결정 411). `--knock` 이 쓰는 `worker.toml` · `client.toml` 은 `--pair` 와 같은 모양 |
+| 새 mDNS 서비스 | `_rcm-knock._tcp.local.`, PTR + TXT, TXT 키 집합(4.2) |
+| 와이어 — 새 익명 라우트 | `POST /pair/knock` · `POST /pair/knock/claim` 본문 · 응답(4.2). 오류 `bad_knock_request`(400) · `no_pairing_window`(404, 교환과 같은 바이트) · `name_taken`(409) · `pair_failed`(503) · 413 |
+| 와이어 — 새 admin 라우트 | `GET /pair/nearby` · `POST /pair/nearby/search` 본문 · 응답(4.4) |
+| 와이어 — 바뀌는 admin 라우트 | `POST /pair` 키 `knock_id` · `code`, 오류 `device_gone`(409), knock 창 201 `code: null` + `knock_id`. `GET /pair` 창에 `knock_id`, `reason` 에 `code_mismatch` |
+| MAC 라벨 | `rcm-knock-ready-v1` · `rcm-knock-claim-v1` · `rcm-knock-response-v1` 과 필드 순서(4.2) |
+| 익명 쓰기 | 아래 표 |
+| CLI | `rcm setup --knock`(4.5 의 인자 · 출력 줄 · 종료 0/1/2/130) |
+| 상수 | `NEARBY_SEARCH_SECONDS = 3.0` · `NEARBY_LIST_MAX = 32` · `NEARBY_STALE_SECONDS = 120` · `NEARBY_FRESH_SECONDS = 10` · `VIEWER_MAX = 32` · `VIEWER_FOLD_SECONDS = 2` · `VIEWER_SELF_REFRESH_SECONDS = 60` · `KNOCK_POLL_SECONDS = 2` · `KNOCK_REDISCOVER_SECONDS = 30` · `KNOCK_GIVE_UP_MINUTES = 60` · 창 수명은 `PAIR_TTL_DEFAULT_MINUTES` · `PAIR_TTL_MAX_MINUTES` 그대로 |
+| 웹 | 경로 `#/nearby`, `localStorage` 키 `rcm.nearby.hidden` |
+
+아래는 이 명세가 더하는 익명 쓰기 표다. 잠금 시험은 m5tc §4.7 표와 이 표의 합집합을 `ANON_ACCEPTED` 와 견준다. 표 행의 꼴은 `tests/test_docs_m5tc.py:46-55` 의 정규식에 맞췄다.
+
+| `read_auth` | 익명 쓰기를 받는 (메서드, 라우트) — 이 명세가 더하는 것 | 근거 |
+|---|---|---|
+| `none` | `POST /pair/knock` · `POST /pair/knock/claim` | 결정 409 |
+| `basic` | `POST /pair/knock` · `POST /pair/knock/claim` | 결정 409 |
+
+### 4.8 호환
+
+| 조합 | 결과 |
+|---|---|
+| 새 기기(`--knock --server`) ↔ 옛 서버(0.14.2) | `POST /pair/knock` 404(경로 힌트, `code` 없음) → 종료 1 안내, 저장 0(LF74) |
+| 새 기기(LAN) ↔ 옛 서버 | 그 서버를 빼고 로그 한 줄, 다른 서버를 계속 묻는다 |
+| 옛 `rcm discover` · `server = "auto"` ↔ knock 중인 기기 | 다른 서비스 이름이라 보이지 않는다(F18, LF28) |
+| 옛 `rcm pair` ↔ 새 서버 | 그대로. `GET /pair` 의 새 키는 무시한다(`cli.py:6088-6100` 은 `id` · `state` · `paired` 만 읽는다) |
+| 새 서버의 웹 | 페이지는 서버가 내주므로 언제나 같은 판 |
+| 옛 빌드가 새 서버의 knock 창 | 볼 일 없음(웹 · `rcm pair --cancel` 만 닫는다) |
+
+## 5. 작업 분할과 병렬
+
+PR0 은 이 명세 PR 이다(브랜치 `docs/m5w-lan-find-and-connect-workplan`). PR0 의 PLAN 편집은 마지막 격리 라운드가 끝난 뒤 마지막 커밋으로 넣는다. PR0 이 고칠 줄은 아래와 같다.
+
+| # | 파일:줄 | 지금 | 바꿀 것 |
+|---|---|---|---|
+| E1 | `PLAN.md:1` · 머리 판 줄(`:16` 다음) | 「(v2.15, 2026-11-26)」 | 다음 판 번호 · 날짜, 머리 인용에 M5w 한 줄(명세 `docs/m5w-workplan.md` · 결정 394~419 · DB v27 그대로) |
+| E2 | `PLAN.md` 「마일스톤과 완료 기준」 M5t-c 줄(`:636`) 다음 | 없음 | 「M5w — 같은 망 기기 찾기와 웹에서 연결(계획 2026-12-01, 명세 `docs/m5w-workplan.md` · 결정 394~419)」 한 줄 요약 |
+| E3 | `PLAN.md:760` 결정 번호 안내 문단 | 「… 280~319 · 340~343 은 M5t-c 명세 …」 | 문단 끝에 「394~419 는 M5w 명세 `docs/m5w-workplan.md` §11 에 있다.」(M5u 의 번호 안내가 없으면 같은 문단에 맞춰 적는다) |
+
+PLAN 「보안」 절의 익명 쓰기 문장(E4)과 「서버 API」 표의 새 행(E5)은 PR0 이 아니라 PR3 이 라우트와 함께 넣는다. API 행이 라우트보다 먼저 들어가면 `test_pi20_the_anonymous_writes_are_exactly_the_spec_table` 이 404 를 「받음」으로 세어 dev 가 빨개지기 때문이다(F34).
+
+| PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 함께 도는 PR | owns | shared | 머지 순서 | lane(추천 · 이유) |
+|---|---|---|---|---|---|---|---|---|---|
+| PR0 | `docs/m5w-lan-find-and-connect-workplan`(이 PR) | 이 명세 + E1~E3(마지막 커밋) | — | 0 | — | `docs/m5w-workplan.md` | `PLAN.md` | 먼저 | — (명세 PR) |
+| PR1 | `feat/mdns-knock-wire-core` | `core/knock.py`(상수 · 본문 꼴 검사 · ready/claim/response MAC 과 검증 · TXT 만들기 · 읽기 · 이름 정리) · `core/mdns.py`(knock 인코더 · goodbye · `knocks_from_records` · `should_answer` 를 서비스 인자로, 기본값은 오늘 바이트) · `mdns.py`(`Responder` 가 knock 레코드를 내는 길 · 질의 출발 주소 훅 `on_query` · `search_knocks` 가 `(found, error)`) · `tests/test_docs_m5w.py` 뼈대 · LF18(레코드 읽기) · LF28 · LF31 · LF42 · LF43 · LF55 | PR0 머지 | 1 | — | `src/remote_ci_monitor/core/knock.py`(새), `src/remote_ci_monitor/core/mdns.py`, `src/remote_ci_monitor/mdns.py`, `tests/test_knock_wire.py`(새), `tests/test_mdns_knock.py`(새), `tests/test_docs_m5w.py`(새 뼈대) | `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/test_mdns_packets.py`(LF55 골든 덧붙이기) | 1 | full · mDNS 와이어 · 보안 MAC |
+| PR2 | `feat/setup-knock-wait-for-coordinator` | `knock_client.py`(알림 응답기 · 신청 고리 · ready 검증 · mismatch 한 번 · claim · goodbye · 60분) · `setup.py`(`--knock` 순서 ⓪~⑦, 다시 계획, ready 단계 풀 검사) · `core/setup.py`(`--knock` 인자) · 기기 쪽 문서 · 시험은 가짜 서버(4.2 와이어대로)로 · LF33 · LF44 · LF62 · LF64 · LF69 · LF72~LF75 · LF79~LF82 | PR1 머지 | 2 | PR3 · PR4 | `src/remote_ci_monitor/knock_client.py`(새), `src/remote_ci_monitor/setup.py`, `src/remote_ci_monitor/core/setup.py`, `tests/test_setup_knock.py`(새), `tests/test_knock_client.py`(새) | `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/test_docs_m5w.py`, `docs/configuration.md`(「Pairing」 아래 새 소절 「Knock: let the coordinator connect this machine」) | PR2 · PR3 · PR4 아무 순서, shared 는 나중 쪽이 맞춤 | full · 토큰 · `pair_secret` 을 쓰는 보안, mDNS |
+| PR3 | `feat/server-nearby-search-and-knock-windows` | `nearby.py`(목록 · 조회자 · 검색 스레드) · `pairing.py`(knock 창 · `POST /pair` 두 키 · `device_gone` · 교환 거르기 · knock · claim · mismatch · 로그) · `server.py`(`_pair_route` 네 갈래 · App 초기화 · 응답기 `on_query` 연결) · PLAN E4 · E5 · `ANON_ACCEPTED` 두 줄 · 잠금 시험 합집합 · 시험은 `core/knock` 로 만든 시험용 기기로 · LF1 · LF2 · LF4 · LF6 · LF7 · LF10 · LF12 · LF14~LF18 · LF20 · LF24 · LF26 · LF27 · LF34 · LF36 · LF39 · LF40 · LF45 · LF47 · LF48 · LF50 · LF59 · LF63 · LF65~LF68 · LF70 · LF71 · LF76 | PR1 머지 | 2 | PR2 · PR4 | `src/remote_ci_monitor/nearby.py`(새), `src/remote_ci_monitor/pairing.py`, `src/remote_ci_monitor/server.py`, `tests/test_nearby_server.py`(새), `tests/test_knock_server.py`(새) | `PLAN.md`(E4 · E5), `tests/test_pairing_server.py`(`ANON_ACCEPTED` 덧붙이기), `tests/test_docs_m5tc.py`(표 합집합), `tests/test_docs_m5w.py`, `CHANGELOG.md`, `scripts/mutcheck.py`, `docs/configuration.md`(서버 라우트 소절), `docs/operating.md`(「Nearby machines」 소절) | 같음 | full · 와이어 · 익명 쓰기 · 검색 스레드(동시성) |
+| PR4 | `feat/web-nearby-tab-connect-dialog` | 탭 · nav · 대화상자 · 조회자 절 · ko/en · 390px · `rcmNearbyApi` 스텁 · LF5 · LF11 · LF13 · LF19 · LF29 · LF30 · LF35 · LF38 · LF41 · LF49 · LF51 · LF52 · LF77 | PR1 머지(와이어는 명세가 얼린다) — 실기(P4)는 PR3 머지 뒤 | 2 | PR2 · PR3 | `src/remote_ci_monitor/web/app.js`, `src/remote_ci_monitor/web/i18n.js`, `src/remote_ci_monitor/web/index.html`, `src/remote_ci_monitor/web/style.css`, `tests/web/nearby.test.js`(새), `tests/test_web_browser_nearby.py`(새) | `docs/usage.md` · `docs/usage.ko.md`(「10. The web page」 아래 새 소절), `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/test_docs_m5w.py` | PR3 뒤(P4 실기가 진짜 서버를 쓴다) | full · 웹 UI |
+| PR5 | `test/m5w-knock-e2e-live-acceptance` | 기기 + 서버 e2e(LF3 · LF8 · LF9 · LF21 · LF22 · LF23 · LF25 · LF32 · LF61 · LF78) · 실기 하네스 `scripts/acceptance/m5w_live.sh` · 보고서 · README · `docs/usage.md` 「Windows (WSL)」 · 처음 설정 안내 · LF60 문서 잠금 · CHANGELOG 정리 | PR2 · PR3 · PR4 머지 | 3 | — | `tests/test_knock_e2e.py`(새), `scripts/acceptance/m5w_live.sh`(새), `docs/acceptance/reports/<날짜>-m5w-acceptance.md`(새) | `README.md`, `docs/usage.md`, `docs/usage.ko.md`, `CHANGELOG.md`, `tests/test_docs_m5w.py` | 마지막 | full · 메인 세션이 레인 full 로 정함(in file). 내용만 보면 short 도 된다(`src/` 를 바꾸지 않는다) |
+| 릴리스 | — | 버전은 메인 세션이 정한다 → dev → main(§8) → 태그. 운영 반영은 오너 | PR5 | — | — | — | — | — | — |
+
+겹치는 파일과 머지 순서다.
+
+| 파일 | PR1 | PR2 | PR3 | PR4 | PR5 | 규칙 |
+|---|---|---|---|---|---|---|
+| `src/remote_ci_monitor/core/mdns.py` · `mdns.py` | 고침 | 읽음 | 읽음 | — | — | PR1 만 고친다(물결 1) |
+| `src/remote_ci_monitor/core/knock.py` | 새로 | 읽음 | 읽음 | — | 읽음 | PR1 만 |
+| `src/remote_ci_monitor/setup.py` · `core/setup.py` | — | 고침 | — | — | — | PR2 만 |
+| `src/remote_ci_monitor/pairing.py` · `server.py` | — | — | 고침 | — | — | PR3 만 |
+| `src/remote_ci_monitor/web/*` | — | — | — | 고침 | — | PR4 만 |
+| `src/remote_ci_monitor/cli.py` | — | — | — | — | — | 아무도 고치지 않는다(형제 브랜치 F42 와 안 겹침) |
+| `PLAN.md` | — | — | E4 · E5 | — | — | PR0(E1~E3) 다음 PR3 |
+| `docs/configuration.md` | — | 소절 하나 | 소절 하나 | — | — | 덧붙이기, 나중 머지 쪽이 맞춤 |
+| `docs/usage.md` · `usage.ko.md` | — | — | — | 소절 하나 | WSL · 처음 설정 | 덧붙이기, PR5 가 마지막 |
+| `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/test_docs_m5w.py` | 덧붙이기 | 덧붙이기 | 덧붙이기 | 덧붙이기 | 정리 | registry · add-only |
+| `tests/test_pairing_server.py` · `tests/test_docs_m5tc.py` | — | — | 덧붙이기 · 합집합 | — | — | PR3 만 |
+
+물결 2 의 세 PR 은 같은 `src/` 파일을 고치지 않는다. 묶음 경로가 겹치지 않는지는 `tools/dev_batch.py` 로 확인한다. PR2 는 가짜 서버로, PR4 는 스텁으로 만들어 PR3 없이 진행한다. 진짜 서버와 진짜 기기를 함께 돌려야 하는 행은 PR5 로 모았다.
+
+## 6. 진행 체크리스트
+
+| # | 할 일 | PR | 의존 | 상태 |
+|---|---|---|---|---|
+| 0 | 명세 1판 · 시나리오 추적(`tools/scenario_trace.py`) | PR0 | — | [ ] |
+| 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [ ] |
+| 2 | 결정 페이지 · 위임 결정 보고(§11 의 추천 행) | — | 1 | [ ] |
+| 3 | PR0 마지막 커밋: PLAN.md E1~E3 | PR0 | 1 · 2 | [ ] |
+| 4 | PR0 머지 | PR0 | 3 | [ ] |
+| 5 | PR1 knock 와이어 · mDNS 레코드 · 검색 함수 · 응답기 훅 | PR1 | 4 | [ ] |
+| 6 | PR2 기기 `rcm setup --knock` | PR2 | 5 | [ ] |
+| 7 | PR3 서버 knock 창 · 근처 목록 · 검색 · 조회자 · PLAN E4 · E5 · 익명 쓰기 잠금 | PR3 | 5 | [ ] |
+| 8 | PR4 웹 탭(스텁으로 만들고, 실기는 7 뒤) | PR4 | 5 (머지는 7 뒤) | [ ] |
+| 9 | mutcheck 변이(§7)가 PR 마다 들어갔는지 | PR1~PR4 | — | [ ] |
+| 10 | 형제 브랜치(`fix/cli-check-config-uses-its-server`)와 shared 문서 · CHANGELOG 맞춤 | 나중 머지 쪽 | — | [ ] |
+| 11 | PR5 e2e · 실기(한 호스트 루프백 mDNS + 시험 서버) · 문서 · CHANGELOG 정리 | PR5 | 6 · 7 · 8 | [ ] |
+| 12 | 오너 실기: 두 물리 기기 · WSL 기기(EXTERNAL 질문 1) | — | 11 | [ ] |
+| 13 | 릴리스 여부(메인 세션) · dev→main 개인정보 점검(§8) · 태그 | 릴리스 | 11 | [ ] |
+| 14 | 운영 반영(오너, 큐가 빌 때) | — | 13 | [ ] |
+
+## 7. 시험 계획
+
+시나리오 표는 scenario-author 의 표에서 만들었다. 그 표의 본 행은 LF1~LF30 이고 예비 행은 LF31~LF60 이다. 메인 세션의 지시대로 예비 행 일부를 본 표로 올렸고, 이 계획의 설계가 새로 필요로 하는 행 LF61~LF82 를 더했다. 버린 행과 고친 행은 §12 에 적었다. 30행 상한은 이 계획에 적용하지 않는다(메인 세션 결정).
+
+<!-- scenario-prefix: LF -->
+| ID | 시나리오 | 확인할 결과 | 어디서 | PR |
+|---|---|---|---|---|
+| LF1 | [보안] 같은 망의 낯선 기기가 가짜 이름으로 knock 을 계속 보낸다(mDNS 답 + `POST /pair/knock`). 관리자는 검색만 하고 아무것도 승인하지 않는다 | 검색이 몇 번 돌아도 `GET /pair` 의 `state: open` 창 0, 토큰 행 수 그대로 | unit · 가짜 mDNS 소켓 | PR3 |
+| LF2 | [보안] 토큰 없음 · client 토큰 · worker 토큰 · admin 의 Basic 자격으로 knock 창 열기(`POST /pair` + `knock_id` · `code`). `read_auth` none · basic 둘 | 전부 401 또는 403, `GET /pair`(admin Bearer)의 창 수 그대로 | unit | PR3 |
+| LF3 | [보안] 웹에서 시작한 연결 한 번을 끝까지(검색 · 창 열기 · 목록 · claim · 취소) | 브라우저 쪽이 받은 모든 응답 본문과 서버 로그에 발급 토큰 문자열과 `pair_secret` 이 없다. 토큰은 기기가 받은 claim 200 에만 있다 | e2e · 응답 · 로그 가로채기 | PR5 |
+| LF4 | [보안] knock 창을 연 뒤 `POST /pair` 201 · `GET /pair` · `GET /pair/nearby` · `/api/status` · `/api/machines` · 서버 로그를 읽는다 | 코드(`ABCDE-FGHJK` 꼴과 하이픈 뺀 10자)가 어디에도 없다. knock 창의 201 은 `code: null` | unit | PR3 |
+| LF5 | [보안] 연결 대화상자에 코드를 넣고 보낸다. 창이 쓰이거나 · 닫히거나 · 만료된 뒤, 새로고침 뒤 | DOM 텍스트 · 입력값 · `location.href` · `localStorage` · `sessionStorage` 어디에도 코드가 없다 | browser · CDP (live) | PR4 |
+| LF6 | [보안] 기기 이름이 이미 있는 토큰 이름과 같고 replace 없이 claim | claim 이 409 `name_taken`, 창은 열린 채, 옛 토큰으로 `GET /api/whoami` 가 200 | unit | PR3 |
+| LF7 | [보안] knock 의 role 은 worker 인데 관리자가 client 로 연다. 따로, `POST /pair` 본문에 `kind: "admin"` 과 `knock_id` · `code` | 첫째: 만들어진 토큰은 kind client · pool 없음. 둘째: 400 `bad_pair_admin_request` 이고 admin 토큰 0 | unit | PR3 |
+| LF8 | [보안] 웹에서 시작한 전 과정의 기기 ↔ 서버 요청 · 응답과 mDNS 패킷을 모두 녹음한다 | 코드 원문(대문자 · 하이픈 뺀 꼴 포함)이 한 바이트도 없다 | e2e · 가로채는 프록시 + 가짜 mDNS 소켓 | PR5 |
+| LF9 | [보안] 같은 망에 코디네이터 둘(시험 서버 둘)이 있고 대기 기기 하나를 두 관리자가 모두 연결한다 | 기기의 설정에 서버 하나, 두 서버의 토큰을 합쳐 그 기기의 토큰이 정확히 1개, 다른 쪽 창은 `used` 가 아닌 채 `expired` 로 닫힌다(시계 주입) | e2e · 서버 둘 + 기기 | PR5 |
+| LF10 | [보안] 성공한 claim 요청을 그대로 되풀이하고, 다른 창에서 틀린 증명으로 claim 을 여섯 번 보낸다 | 토큰 수가 정당한 1개에서 늘지 않는다. 재생은 404 `no_pairing_window`, 다섯 번째 틀린 증명에 창이 `too_many_wrong_codes` 로 닫힌다 | unit | PR3 |
+| LF11 | [보안] 낯선 기기가 이름 `<img src=x onerror=alert(1)>` · ESC · 줄바꿈 · 우→좌 덮어쓰기 문자 · 5,000자 · 가짜 os 로 knock 한다 | 탭 DOM 에 `img` · `script` · `on*` 속성 0(`querySelectorAll`), 이름은 한 줄 말줄임이고 전문은 `title` | browser · CDP (live) | PR4 |
+| LF12 | [fail-open] 서버의 검색 송신이 `EHOSTUNREACH`(macOS Local Network 거부) | `GET /pair/nearby` 의 `search.ok` false · `error` `EHOSTUNREACH` · darwin 이면 `hint` 가 `LOCAL_NETWORK_HINT`, `found` null | unit · 가짜 소켓 | PR3 |
+| LF13 | [fail-open] 탭의 상태 그리기: 검색 성공 + 빈 목록, 그리고 검색 실패 | 성공 + 빈 목록은 「0대」와 이유 힌트, 실패는 실패 문장과 error · hint 이며 「0대」가 아니다 | unit (node) | PR4 |
+| LF14 | [찾기] 낯선 기기가 서로 다른 knock id 의 답 500개를 2초 안에 보낸다 | `devices` 32개, `devices_truncated` 468, 같은 때 `/api/health` 가 1초 안에 200 | unit | PR3 |
+| LF15 | [찾기] 대기 기기 한 대가 mDNS 로 답한다 | 행 하나에 이름 · 주소(답 패킷의 출발 주소) · os · 버전 · 역할 다섯 칸이 그 기기의 값과 같다 | unit · 가짜 소켓 | PR3 |
+| LF16 | [찾기] 한 기기가 두 출발 주소로, 또 한 검색 안에서 두 번 답하고, 직접 신청도 한다 | 행 하나, `addrs` 에 두 주소, `via` 에 `mdns` · `direct` | unit | PR3 |
+| LF17 | [찾기] 기기가 goodbye 없이 사라진다 | 마지막으로 본 뒤 10초 넘고 120초 이하의 읽기에서는 행이 `stale: true` 로 남고, 120초를 넘긴 뒤 첫 `GET /pair/nearby` 부터 행이 없다 | unit · 시계 주입 | PR3 |
+| LF18 | [찾기] 같은 망에 (a) `_airplay._tcp` · `_http._tcp` 답, (b) 다른 코디네이터의 `_rcm._tcp` 답, (c) knock 을 모르는 0.14.2 가 있다 | 셋 다 `knocks_from_records` 결과와 `devices` 에 없다 | unit | PR1 |
+| LF19 | [플랫폼] 빈 목록 꼬리말 | ko · en 둘 다 WSL2 기본 NAT 이 멀티캐스트를 못 넘긴다는 이유와 `rcm setup --role <worker 또는 client> --knock --server <URL>` 를 말한다 | unit (node) · 문구 카탈로그 | PR4 |
+| LF20 | [조회자] 다른 주소(192.0.2.50)에서 `_rcm._tcp` PTR 질의가 응답기에 온다 | `viewers.rows` 에 그 주소 · `count` 1 · `last_seen` 한 줄 | unit | PR3 |
+| LF21 | [연결] 관리자가 웹에서 대기 중인 맥 줄을 골라 worker · pool · 이름을 정하고 기기 화면의 코드를 쳐서 연결한다 | 기기에 `worker.toml`(모드 0600, 토큰과 `pair_secret`)이 생기고 `rcm worker --check` 종료 0, 워커가 돈 뒤 `/api/machines` 와 웹 「머신」의 `tr[data-machine]` 에 그 기기가 있다 | e2e (live) | PR5 |
+| LF22 | [연결] 같은 흐름을 client 로, 리눅스 기기에서 | 기기에 `client.toml`(모드 0600, 토큰과 `pair_secret`)이 생기고 `rcm check` 종료 0 | e2e (live) | PR5 |
+| LF23 | [연결] 관리자가 창을 연 뒤 기기가 claim 하기 전에 웹에서 「취소」를 누른다 | 창이 `state: closed` · `reason: cancelled`, 그 뒤 그 창으로 한 claim 은 404 이고 토큰 행이 늘지 않는다 | e2e | PR5 |
+| LF24 | [연결] knock 창이 쓰이지 않은 채 만료 시각이 지난다 | 만료 전 `open`, 만료 뒤 `closed` · `expired` · `closed_at` = `expires_at`, 그 뒤 기기의 신청은 `waiting` | unit · 시계 주입 | PR3 |
+| LF25 | [연결] knock 창이 열린 동안 서버가 재시작한다 | 재시작 뒤 그 `window_id` 로 한 claim 은 404 이고 토큰 행 0 | e2e · 서버 재시작 | PR5 |
+| LF26 | [회귀] 웹으로 연 worker knock 창이 열린 동안 CLI `rcm pair --worker`, 이어서 `rcm pair --cancel --worker` | 앞은 오늘 문장 `a worker pairing window is already open until … — close it with rcm pair --cancel --worker` 와 종료 1, 뒤는 그 knock 창을 `cancelled` 로 닫는다 | e2e(in-process `cmd_pair`) | PR3 |
+| LF27 | [회귀] knock · 검색 기능이 있는 서버의 `/api/status` · `/api/machines` 와 서버 광고 TXT | `schema_version` 1 이고 기존 키 그대로, 근처 목록 · 조회자 · 창 키가 없고, TXT 키는 `v` · `name` · `lanes` 뿐 | unit | PR3 |
+| LF28 | [회귀] knock 응답기가 답하는 중에 `rcm discover --json` · `discover()` 를 돌린다 | 결과에 그 기기가 없고 키가 `name host port ips address version lanes` 그대로, 코디네이터가 없으면 종료 1 | unit · 가짜 소켓 | PR1 |
+| LF29 | [웹] 토큰이 없거나 admin 이 아닌 방문자가 `#/nearby` 를 연다 | 검색 · 연결 단추가 DOM 에 없고 이유 문장이 있으며 `/pair/nearby` 호출 0, admin 토큰을 넣으면 단추가 생긴다 | browser · CDP (live) | PR4 |
+| LF30 | [웹] 폰 너비 390px 에서 목록과 연결 대화상자, 한국어(기본)와 EN | `document.documentElement.scrollWidth <= 390`, EN 화면에 한글 없음, 처음 화면 한국어, 페이지 오류 수집기 비어 있음 | browser · CDP (live) | PR4 |
+| LF31 | [보안] knock 필드: 이름 5,000자 · 제어 · bidi 문자 · 255 바이트 넘는 TXT 항목 · UTF-8 아닌 TXT | 읽은 행의 이름은 제어 · bidi 없는 64 코드 포인트 이하, 깨진 항목은 버려지고 예외 0 | unit | PR1 |
+| LF32 | [보안 · SSRF] knock 에는 주소 칸이 없다. 기기의 출발 주소에서 듣는 가짜 수신기를 두고 검색 · 창 열기 · claim 전 과정을 돈다 | 가짜 수신기의 accept 0(승인 전과 뒤 모두) | e2e | PR5 |
+| LF33 | [fail-open] `--server` 없는 기기가 Local Network 거부(`sendto` `EHOSTUNREACH`) | `rcm setup --knock` 종료 1 + Local Network 안내, 「waiting」 줄 없음 | unit · 가짜 소켓 | PR2 |
+| LF34 | [연결] 루프백 bind · `public_url` 없는 서버에서 knock 창 열기 | 409 `pair_unreachable`, 창 0 | unit | PR3 |
+| LF35 | [연결] 대화상자의 「연결」을 두 번 빨리 누른다 | `POST /pair` 가 한 번만 나간다(스텁 호출 1) | browser · CDP (live) | PR4 |
+| LF36 | [연결] 관리자 둘이 동시에 같은 kind 의 knock 창을 연다 | 201 하나와 409 `pair_window_open` 하나 | unit | PR3 |
+| LF38 | [연결] 페이지 주소별 평문 경고 판정 | `http://192.0.2.10:8787` 은 경고, `http://127.0.0.1:8790` · `http://100.64.0.5:8787` · `https://…` 는 경고 없음 | unit (node) | PR4 |
+| LF39 | [연결] knock 창 열기와 claim 성공 뒤의 서버 로그 | 연 admin 이름 · 기기 이름 · 표지가 있는 열기 줄과 `paired from <addr>` 줄이 있고, 코드 · 토큰 · `pair_secret` 문자열은 없다 | unit | PR3 |
+| LF40 | [연결] knock 이름이 이미 있는 토큰 이름이다 | 그 행의 `name_taken` 이 true | unit | PR3 |
+| LF41 | [찾기] os · 버전 · 역할 칸이 null 인 행 | 그 칸은 `—`, 화면 글에 `undefined` · `null` · `NaN` 이 없다 | unit (node) | PR4 |
+| LF42 | [찾기] 호스트 이름이 한글 · 공백 · 작은따옴표 · 64 바이트 초과 | knock 레코드 인코딩이 예외 없이 512 바이트 안, 인스턴스 라벨 ≤ 63 바이트, 토큰 이름 후보는 `clean_pair_label` 규칙 | unit | PR1 |
+| LF43 | [찾기] knock TXT 를 만든다 | 키는 정확히 `v` · `id` · `name` · `os` · `ver` · `role`, 항목마다 ≤ 255 바이트, 패킷 ≤ 512 바이트 | unit | PR1 |
+| LF44 | [찾기] 기기 명령이 Ctrl-C 로 끝나거나 저장에 성공한다 | 두 경우 모두 TTL 0 PTR · TXT(goodbye) 패킷을 보낸다 | unit · 가짜 소켓 | PR2 |
+| LF45 | [찾기] 깨진 · 잘린 · 압축 포인터가 순환하는 답이 검색 중에 온다 | 검색 스레드 예외 0, `search.ok` true, `/api/health` 200 | unit | PR3 |
+| LF47 | [조회자] 서로 다른 출발 주소 10,000개에서 `_rcm._tcp` 질의 | `viewers.rows` 32개, `evicted` 9,968 | unit | PR3 |
+| LF48 | [조회자 · 보안] `GET /pair/nearby` · `POST /pair/nearby/search` 를 토큰 없음 · client 토큰 · Basic(`read_auth = basic`) · 토큰 없는 `read_auth = none` 으로 | 전부 401 또는 403, 본문에 `devices` · `viewers` 없음 | unit | PR3 |
+| LF49 | [웹] 「검색」을 누른다 | 「검색 중」이 다음 프레임에 보이고 단추가 disabled, 결과가 4초 안에 그려진다 | browser · CDP (live) | PR4 |
+| LF50 | [웹] `POST /pair/nearby/search` 를 동시에 20번 | 질의 묶음 1번(가짜 소켓의 검색 시작 1), 20개 모두 0.5초 안에 202, 같은 때 `/api/health` 가 1초 안에 200 | unit | PR3 |
+| LF51 | [웹] 저장소 · 보관함이 없는 서버의 `navModel` | admin 이면 `hidden` false 이고 `nearby` 링크가 있다, admin 이 아니면 오늘처럼 `hidden` true | unit (node) | PR4 |
+| LF52 | [웹] `#/nearby` 를 주소로 바로 열기 · 새로고침 · 뒤로가기 | 앞의 둘은 탭이 열린 채, 뒤로가기는 큐 화면 | browser · CDP (live) | PR4 |
+| LF55 | [회귀] 서버 광고 응답(PTR · SRV · TXT · A)과 질의 상한 | 바이트가 base 의 골든과 같고 초당 20 상한 그대로 | unit · 골든 | PR1 |
+| LF59 | [fail-open] `advertise = false` 서버의 `GET /pair/nearby` | `advertise.on` false 이고 `viewers.recorded` false | unit | PR3 |
+| LF60 | [문서] README · `docs/usage.md` · `usage.ko.md` · `operating.md` · `configuration.md` | 탭 · `rcm setup --knock` · WSL 우회(`--server` 또는 mirrored) · 「코드는 기기와 서버 사이 망으로 나가지 않는다」가 적혀 있고 `tests/test_docs_m5w.py` 가 그 문장을 읽는다 | unit | PR5 |
+| LF61 | [연결 · 직접] 기기가 `rcm setup --role worker --knock --server <URL>` 로만(mDNS 없이) 기다린다 | 첫 신청 뒤 2초 안에 `GET /pair/nearby` 에 `via: ["direct"]` 행 | e2e | PR5 |
+| LF62 | [보안] 가짜 `_rcm._tcp` 서버가 `ready` 를 틀린 proof 로 답한다 | 기기가 그 서버로 보낸 claim 본문 가운데 `proof` 가 있는 것 0, `mismatch` 보고 1 | unit · 가짜 서버 | PR2 |
+| LF63 | [연결] 관리자가 코드를 잘못 쳐서 기기가 mismatch 를 보고한다 | 창이 `closed` · `code_mismatch`, 토큰 행 0 | unit | PR3 |
+| LF64 | [연결] `--role worker --knock` 기기를 관리자가 client 로 연다 | 기기는 claim 전에 다시 계획해 `client.toml` 만 쓰고 `worker.toml` 은 없다 | unit · 가짜 서버 | PR2 |
+| LF65 | [회귀 · 보안] knock 창이 열린 동안 CLI 교환(`POST /pair/exchange`, 같은 kind) | 404 `no_pairing_window`, knock 창의 `failures` 0 그대로 | unit | PR3 |
+| LF66 | [보안] 익명 `POST /pair/knock` · `POST /pair/knock/claim` 수백 번 | `hashlib.scrypt` 호출 0(spy) | unit | PR3 |
+| LF67 | [보안] 익명 쓰기 탐침 | 받는 집합이 m5tc §4.7 표 ∪ M5w §4.7 표와 정확히 같다(`POST /pair/knock` · `POST /pair/knock/claim` 더함) | unit | PR3 |
+| LF68 | [연결] 목록에 없는 knock id 로 창 열기(사라진 기기) | 409 `device_gone`, 창 0 | unit | PR3 |
+| LF69 | [기기] 60분 동안 아무도 연결하지 않는다 | `rcm setup --knock` 종료 1 과 `no coordinator connected this machine within 60 minutes` 줄, 설정 파일 없음 | unit · 시계 주입 | PR2 |
+| LF70 | [조회자] 같은 주소의 질의 두 번 | 2초 안이면 `count` 1, 2초 넘어 다시 오면 2 | unit | PR3 |
+| LF71 | [조회자] 서버 자신의 주소와 127.0.0.0/8 에서 온 질의 | `viewers.rows` 에 없다 | unit | PR3 |
+| LF72 | [기기] 기기 화면과 남는 것 | stdout 에 `ABCDE-FGHJK` 꼴 코드 한 번과 표지 6자, 쓴 설정 파일 · stderr 로그에 코드 없음 | unit | PR2 |
+| LF73 | [보안] knock · claim 에 서버가 3xx 로 답한다 | 기기는 따라가지 않는다(다른 호스트로 간 요청 0) | unit · 가짜 서버 | PR2 |
+| LF74 | [호환] knock 을 모르는 옛 서버(404 경로 힌트)에 `--server` 로 | 종료 1 과 `does not accept knocks` 안내, 저장 0 | unit · 가짜 서버 | PR2 |
+| LF75 | [연결] `--pool P` 를 준 기기를 관리자가 다른 풀로 연다 | claim 0(토큰 0)이고 종료 2 와 `differs from the coordinator's pool` 줄 | unit · 가짜 서버 | PR2 |
+| LF76 | [찾기] 검색 중에 TTL 0(goodbye) 답이 온다 | mdns 로만 본 그 행이 다음 `GET /pair/nearby` 에 없다 | unit | PR3 |
+| LF77 | [fail-open · 웹] `advertise.on` false · `viewers.recorded` false 인 상태를 그린다 | 조회자 절은 「기록하지 않는다(광고 꺼짐)」이고 「0」이 아니며, 빈 목록 꼬리말에 `--server` 안내가 있다 | unit (node) | PR4 |
+| LF78 | [기기] 기기가 기다리는 동안 서버가 재시작한다 | 기기 명령은 끝나지 않고(traceback 0) 서버가 다시 뜬 뒤 첫 신청 주기 안에 `via: direct` 행이 다시 보인다 | e2e · live lane · SIGTERM the test server (live) | PR5 |
+| LF79 | [기기] 기다리는 중 Ctrl-C | 종료 130, 설정 파일 없음 | unit · live lane · SIGINT to the client's recorded pid (live) | PR2 |
+| LF80 | [보안] claim 200 의 MAC 이 틀리다 | 저장 0, 종료 1 | unit · 가짜 서버 | PR2 |
+| LF81 | [기기] 대상 설정이 이미 있고 `--force` 없음 | 알림 · 신청 0 으로 종료 2 | unit | PR2 |
+| LF82 | [기기] 이 파이썬에 `hashlib.scrypt` 가 없다 | 코드를 만들기 전에 종료 2 와 `PAIR_NO_SCRYPT` 문장 | unit | PR2 |
+
+드물어서 행을 두지 않은 경우는 아래 네 줄에 적었다.
+
+Excluded (rare): Local Network 거부가 서버와 기기 양쪽에 동시에 · ① · 한쪽씩은 LF12 · LF33(이력: `Local Network` log 13 · CHANGELOG 5 — 한쪽 거부는 흔하다, 둘이 겹치는 것은 0)
+Excluded (rare): 승인 클릭이 창 만료 초와 같은 순간 · ② · 창 잠금이 열기 · claim · 만료를 줄 세운다, 기존 변이 `pair-cancel-without-lock`(이력: `same moment` 0)
+Excluded (rare): 검색 도중 서버 재시작과 knock 홍수가 같은 순간 · ① · 각각 LF25 · LF78 과 LF14(이력: `flood` 0)
+Excluded (rare): 기기가 claim 200 을 받은 직후 · 설정을 쓰기 전에 디스크가 가득 참 · ① · 쓰기 실패는 `--pair` 와 같은 `_write` 길(m5tc `_unsaved` 꼬리)
+
+P5 의 live lane 에서 증명하는 행은 LF78 · LF79 둘이고, 두 행의 「어디서」 칸에 표시해 두었다. 그 밖의 (live) 행인 LF5 · LF11 · LF21 · LF22 · LF29 · LF30 · LF35 · LF49 · LF52 는 P4 실기에서 증명한다.
+
+### 변이
+
+`scripts/mutcheck.py` 에 아래 변이를 더한다.
+
+| 이름 | 자리 | 바꾸는 것 | 빨개질 시험 | PR |
+|---|---|---|---|---|
+| `knock-ready-mac-skips-kind` | `core/knock.py` | ready MAC 필드에서 kind 를 뺀다 | LF64 · 와이어 벡터 | PR1 |
+| `knock-txt-extra-key` | `core/knock.py` | TXT 에 호스트 전체 이름 키를 더한다 | LF43 | PR1 |
+| `knock-records-accept-rcm-service` | `core/mdns.py` | `knocks_from_records` 가 `_rcm._tcp` PTR 도 읽는다 | LF18 | PR1 |
+| `mdns-server-response-bytes-changed` | `core/mdns.py` | `encode_response` 기본 서비스 인자를 knock 서비스로 | LF55 | PR1 |
+| `knock-name-not-cleaned` | `core/knock.py` | 읽은 TXT 이름을 정리하지 않는다 | LF31 | PR1 |
+| `knock-claim-before-ready-proof` | `knock_client.py` | ready proof 검증을 건너뛰고 claim | LF62 | PR2 |
+| `knock-saves-without-response-mac` | `knock_client.py` | 응답 MAC 검증을 건너뛴다 | LF80 | PR2 |
+| `knock-replan-skipped` | `setup.py` | kind 가 달라도 다시 계획하지 않는다 | LF64 | PR2 |
+| `knock-no-goodbye` | `knock_client.py` | 멈출 때 goodbye 를 보내지 않는다 | LF44 | PR2 |
+| `knock-never-gives-up` | `knock_client.py` | 60분 상한을 없앤다 | LF69 | PR2 |
+| `knock-follows-redirect` | `knock_client.py` | 3xx 를 따라간다 | LF73 | PR2 |
+| `knock-local-network-ignored` | `knock_client.py` | 알림 송신 실패를 무시하고 기다린다 | LF33 | PR2 |
+| `knock-poll-runs-scrypt` | `pairing.py` | knock 신청에서 코드 키를 다시 만든다 | LF66 | PR3 |
+| `exchange-sees-knock-window` | `pairing.py` | 교환이 knock 창도 집는다 | LF65 | PR3 |
+| `knock-claim-wrong-proof-not-counted` | `pairing.py` | claim 의 틀린 증명을 세지 않는다 | LF10 | PR3 |
+| `knock-window-echoes-code` | `pairing.py` | knock 창 201 에 코드를 싣는다 | LF4 | PR3 |
+| `knock-window-unknown-device-accepted` | `pairing.py` | 목록에 없는 knock id 도 창을 연다 | LF68 | PR3 |
+| `nearby-list-uncapped` | `nearby.py` | 목록 상한을 없앤다 | LF14 | PR3 |
+| `nearby-search-error-as-empty` | `nearby.py` | 검색 실패를 `ok: true` · `found: 0` 으로 | LF12 | PR3 |
+| `nearby-search-not-shared` | `nearby.py` | POST 마다 새 검색을 띄운다 | LF50 | PR3 |
+| `nearby-stale-never-dropped` | `nearby.py` | 120초가 지나도 행을 지우지 않는다 | LF17 | PR3 |
+| `viewer-log-uncapped` | `nearby.py` | 조회자 상한을 없앤다 | LF47 | PR3 |
+| `viewer-self-not-excluded` | `nearby.py` | 자기 주소 · 루프백을 빼지 않는다 | LF71 | PR3 |
+| `viewer-no-fold` | `nearby.py` | 2초 접기를 없앤다 | LF70 | PR3 |
+| `viewer-off-reported-as-recorded` | `nearby.py` | 응답기가 없어도 `recorded: true` | LF59 | PR3 |
+| `nearby-route-without-admin` | `server.py` | 근처 라우트의 `require_admin` 을 뺀다 | LF48 | PR3 |
+| `nearby-nav-admin-ignored` | `web/app.js` | `navModel` 이 admin 을 보지 않는다 | LF51 | PR4 |
+| `nearby-plain-warning-off` | `web/app.js` | 평문 경고 판정이 언제나 거짓 | LF38 | PR4 |
+| `nearby-failed-drawn-as-empty` | `web/app.js` | 실패 상태를 「0대」로 그린다 | LF13 | PR4 |
+| `nearby-viewers-off-as-zero` | `web/app.js` | `recorded: false` 를 0명으로 그린다 | LF77 | PR4 |
+| `nearby-null-cell-not-dash` | `web/app.js` | null 칸을 `—` 로 바꾸지 않는다 | LF41 | PR4 |
+
+## 8. 개인정보 점검
+
+메인 세션이 릴리스를 정해 main 으로 갈 때 아래를 점검한다.
+
+- 명세와 문서, 시험 고정값에는 사람 이름 · 다른 레포 이름 · 집 경로를 쓰지 않는다. 시험 주소는 TEST-NET(192.0.2.0/24 · 198.51.100.0/24 · 203.0.113.0/24)과 루프백, 100.64.0.0/10 의 예시만 쓴다. 호스트 이름은 `mac-mini` 같은 자리 표시를 쓴다.
+- 실기 보고서와 스크린샷에서는 호스트 이름 · LAN 주소 · 토큰 이름을 가린다. 조회자 절을 찍은 스크린샷은 실제 LAN 주소를 가린다.
+- 와이어 예시에는 엔트로피를 낮춘 자리 표시를 쓴다(gitleaks, AGENTS 「Traps」).
+- 레포 밖 패턴 파일 점검은 메인 세션의 규칙대로 한다.
+
+## 9. 위험
+
+이 설계가 막는 위험과 막는 법이다.
+
+| 위험 | 막는 법 |
+|---|---|
+| 코드가 관리자 브라우저 → 서버 평문 경로를 지난다 | 대화상자 평문 경고(LF38) · 문서의 Tailscale 권고 · 남는 위험으로 적는다(T17) |
+| 가짜 knock 줄로 관리자를 속임 | 기기 화면의 코드 없이는 창이 쓰이지 않는다 · 양쪽 화면의 표지 · `paired from`(T15) |
+| 가짜 `_rcm._tcp` 서버가 기기의 증명을 모음 | 두 단계 — ready proof 검증 전에는 claim proof 0(LF62) |
+| 서버가 기기 쪽 주소로 연결(SSRF) | 주소 칸 없음 · 연결 코드 없음 · LF32 e2e |
+| 옛 클라이언트가 대기 기기를 서버로 오인 | 다른 서비스 이름(LF18 · LF28) |
+| 응답기 일반화가 서버 광고 바이트를 바꿈 | 골든(LF55) · 변이 `mdns-server-response-bytes-changed` |
+| PLAN API 행이 라우트보다 먼저 들어가 dev 가 빨개짐 | E4 · E5 는 PR3(결정 417, F34) |
+| 검색이 요청 슬롯을 잡음 | 백그라운드 스레드 · 202(F36, LF50) |
+| 관리자가 다른 역할을 골라 기기가 예상과 다른 파일을 씀 | 출력 줄 · 다시 계획이 파일 검사를 지난 뒤에만 claim(LF64 · LF81) |
+| 조회자 기록을 증거로 오해 | 화면 · 문서에 「출발 주소는 위조될 수 있다」(T20) |
+| knock · 조회자 홍수로 메모리 증가 | 상한 32 · 밀어냄 셈(LF14 · LF47) |
+| 형제 브랜치와 shared 문서 충돌 | `cli.py` 를 고치지 않는다 · shared 는 덧붙이기 · 나중 머지 쪽이 맞춤(§6 10) |
+
+남는 위험은 T17, T18 의 (a)와 (b), T15 의 방해, T20 의 위조 가능성이다. 어느 것도 토큰을 잘못 내주지 않는 방해이거나, m5tc 가 이미 받아들인 수준의 위험이다.
+
+## 10. 요청자 문서에 돌려줄 것
+
+해당하지 않는다. 요청자가 다른 프로젝트가 아니다.
+
+## 11. 결정 표
+
+「오너 확인」 열의 「위임 — 메인 세션」은 오너가 맡긴 결정을 메인 세션이 정했다는 뜻이다. 메인 세션은 이 결정들을 완료 보고서에 보고한다. 「추천」은 이 계획이 권하는 값이고, §6 의 2번 행에서 결정 페이지에 올린다.
+
+| # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
+|---|---|---|---|---|
+| 394 | 조회자 기록(Q1) | 넣는다. `_rcm._tcp` 를 물은 mDNS 질의의 출발 주소 · 횟수 · 처음 · 마지막 시각. admin 만, 상한 32(가장 오래 안 보인 것부터 밀어냄 + `evicted`), 같은 주소 2초 접기, 서버 자신과 127/8 제외, 메모리만, 광고가 꺼지면 `recorded: false`. HTTP 로 읽은 사람은 기록하지 않는다 | 위임 — 메인 세션(확정 2026-12-01). 범위(mDNS 질의만)는 추천 | 오너 말 2 는 「어디서 확인」만 물었다 — 기록 범위는 이 계획이 좁힘 |
+| 395 | 누가 보나(Q2) | 검색 결과 · 조회자 · knock 창은 admin 전용 경로 `GET /pair/nearby` · `POST /pair/nearby/search` · `POST /pair`. `/api/status` · `/api/machines` · 서버 TXT 에 싣지 않는다. Basic 은 받지 않는다(F10) | 위임 — 메인 세션(확정 2026-12-01) | — |
+| 396 | 대기 기기가 보이는 길(Q3) | 둘 다: (a) mDNS `_rcm-knock._tcp`, (b) `POST /pair/knock` 직접 신청. Windows 는 「WSL + `--server` 직접 신청(또는 mirrored)」만 문서로 약속 | 위임 — 메인 세션(확정 2026-12-01) | 오너 말 1(윈도우) — 네이티브 Windows 는 안 된다 |
+| 397 | 코드의 자리와 증명(Q4) | 기기가 코드를 만들어 자기 화면에 띄우고 관리자가 웹에서 친다. 기기 ↔ 서버에는 코드가 없다. 두 단계: 서버의 ready proof → 기기의 claim proof → 응답 MAC. 버린 안: 한 단계(가짜 `_rcm._tcp` 서버가 증명을 모아 오프라인 추측) · 서버가 기기로 밀어 보내기(기기가 포트를 열고 SSRF 면이 생김) · 브라우저 scrypt(WebCrypto 에 scrypt 가 없다) | 위임 — 메인 세션(확정 2026-12-01). 두 단계는 추천 | — |
+| 398 | 기존 짝짓기와 공존 | knock 창은 같은 `PairWindows` 목록 · 같은 잠금 · kind 당 하나를 나눠 쓴다. 교환은 knock 창을 보지 않고 knock · claim 은 자기 knock id 의 창만 본다. `POST /pair` 에 `knock_id` · `code`(둘 다), knock 창 201 `code: null`, `GET /pair` 에 `knock_id`, `rcm pair --cancel` 이 knock 창도 닫는다. 버린 안: 따로 된 목록(kind 당 하나라는 발급 상한이 깨진다) | 추천 | — |
+| 399 | 역할 · 풀 · 이름(Q5) | 알림의 역할은 대화상자의 기본값. 관리자가 정한 kind 가 기기의 `--role` 과 다르면 기기는 claim 전에 그 kind 로 다시 계획한다. `--pool` 이 다르면 claim 전에 종료 2(토큰 0) | 위임 — 메인 세션(확정 2026-12-01). 다시 계획 · 풀 검사 자리는 추천 | — |
+| 400 | 거절 단추(Q6) | 없음. 줄은 이 브라우저에서만 숨긴다(`localStorage` `rcm.nearby.hidden`) | 위임 — 메인 세션(확정 2026-12-01) | — |
+| 401 | 코디네이터 둘(Q7) | 기기는 먼저 검증된 ready 하나만 claim 하고 다른 신청을 멈춘다. 다른 창은 쓰이지 않은 채 만료. 기기 설정에는 서버 하나 | 위임 — 메인 세션(확정 2026-12-01) | — |
+| 402 | 상수(Q8) | 웹 검색 시한 3초(CLI 1.5초 그대로) · 목록 상한 32 · 낡음 TTL 120초 · 동시 검색 묶음 1(나머지는 결과 공유) · 웹으로 연 창 수명 기본 10분 · 최대 60분(`pairing.py:36-37`) | 위임 — 메인 세션(확정 2026-12-01) | — |
+| 403 | 이 계획이 더한 상수 | `NEARBY_FRESH_SECONDS = 10` · `VIEWER_MAX = 32` · `VIEWER_FOLD_SECONDS = 2` · `VIEWER_SELF_REFRESH_SECONDS = 60` · `KNOCK_POLL_SECONDS = 2` · `KNOCK_REDISCOVER_SECONDS = 30` · `KNOCK_GIVE_UP_MINUTES = 60` · 웹 `NEARBY_REFRESH_MS = 5000` · `NEARBY_WINDOW_POLL_MS = 2000` | 추천 | — |
+| 404 | 서버의 연결 | 서버는 knock 에서 나온 어떤 주소로도 연결하지 않는다 — 승인 전(위임)과 뒤(이 계획) 모두. 기기가 언제나 당긴다 | 위임 — 메인 세션(승인 전, 확정 2026-12-01) · 승인 뒤는 추천 | — |
+| 405 | 검색 실행 | 백그라운드 스레드 하나, `POST /pair/nearby/search` 는 바로 202, 결과는 `GET /pair/nearby`. 근거 F36 | 추천 | — |
+| 406 | 검색 실패 | `ok: false` + errno + macOS 안내. 「0대」로 그리지 않는다(PLAN fail-open). 새 함수 `search_knocks`, `discover()` 는 그대로 | 추천 | — |
+| 407 | knock 레코드 | `_rcm-knock._tcp.local.` 의 PTR + TXT 만(SRV · A 없음), TXT 키 여섯, 주소는 패킷 출발 주소(표시용), 행은 knock id 로 합친다(주소 최대 4) | 추천 | — |
+| 408 | 이름 | `rcm setup --knock`, 서비스 `_rcm-knock._tcp`, 라우트 `/pair/knock` · `/pair/knock/claim` · `/pair/nearby` · `/pair/nearby/search`, 웹 `#/nearby` 「근처 기기」 / "Nearby". 버린 안: `--join`(잡 합류) · `--ask`(setup 의 `_Ask`) · `lan`(부분 문자열 겹침) — F44 | 추천 — 머지하면 CLI 와 와이어가 얼므로 바꾸려면 지금 | — |
+| 409 | 익명 쓰기 | `POST /pair/knock` · `POST /pair/knock/claim` 을 더한다(결정 297 의 「정확히 둘」을 넓힘, Q3 (b) 에서 따라 나옴). 잠금 시험은 두 표의 합집합 | 추천(위임 Q3 의 결과) | — |
+| 410 | 저장 | DB 변경 없음(v27). 목록 · 조회자 · 창은 메모리, 재시작하면 빈다 | 위임 — 메인 세션(「DB 표는 더하지 않는 쪽을 먼저」) | — |
+| 411 | 설정 키 | 새 키 없음. 버린 안: `[server]` 의 근처 기능 끄기 키(요청 없음, 나중에 더할 수 있다) | 추천 | — |
+| 412 | `rcm setup --knock` 종료 | 0 저장 · 1 실패(포기 60분 · 응답 검증 실패 · `name_taken` · 옛 서버 · LAN 모드 Local Network 거부 · 주소 확인 실패) · 2 사용법(scrypt 없음 · `--pair` 와 함께 · role · 있는 설정 · `--pool` 불일치) · 130 Ctrl-C | 추천 | — |
+| 413 | 웹 nav · 권한 | nav 링크는 admin 에게만, admin 이면 저장소 · 보관함이 없어도 nav 를 보인다. admin 아닌 사람의 `#/nearby` 는 이유 문장만, 서버 호출 0 | 추천 | — |
+| 414 | 웹의 코드 | 입력칸에만 잠깐, 보내자마자 비운다. `state` · 저장소 · URL 에 없다. 평문 경고는 F38 규칙 | 추천 | — |
+| 415 | 같은 이름 | 행의 `name_taken` 표시, replace 는 관리자가 명시로 고른다 | 추천 | — |
+| 416 | mismatch | 보고 하나로 창을 `code_mismatch` 로 닫는다. 버린 안: 5회에 세기 | 추천 | — |
+| 417 | PR 분할 | PR1(와이어 코어) → PR2 · PR3 · PR4 병렬 → PR5(e2e · 실기 · 문서). PLAN 「보안」 문장 · 「서버 API」 행은 PR3(F34) | 추천 | 메인 세션 예시는 4 PR — 공유 순수 모듈 때문에 물결 1 을 따로 둠 |
+| 418 | 레인 | PR1~PR5 모두 full | 위임 — 메인 세션(in file 「레인: full」) | — |
+| 419 | 목록 · 조회자 넘침 | 상한에서 가장 오래 안 보인 것을 밀어내고 그 수를 보인다. 홍수로 진짜 줄이 밀리는 것은 방해로 남긴다 | 추천 | — |
+
+## 12. 격리 반박에서 바뀐 것
+
+1판은 반박을 거치기 전이라 라운드 기록이 없다. 아래는 scenario-author 의 표에서 옮기면서 버리거나 바꾼 행이다.
+
+| 행 | 처리 | 까닭 |
+|---|---|---|
+| LF32 | 바꿈 | 원문의 「알린 주소와 출발 주소가 다르면 불일치 표시」는 이 설계에서 생기지 않는다 — knock 에 주소 칸이 없다(결정 407). 남은 반쪽(서버가 어떤 연결도 내지 않는다)을 e2e 행으로(in file 이 SSRF 를 LF1 · LF32 에 걸었다) |
+| LF1 | 바꿈 | 원문의 세 결과 가운데 「알린 주소로 낸 연결 0」을 LF32 로 옮겼다(한 행 한 결과) |
+| LF20 | 바꿈 | 「서버 자신 · 루프백 제외」를 LF71 로 나눴다 |
+| LF47 | 바꿈 | 「중복 접기 · 서버 자신 제외」를 LF70 · LF71 로 나눴다. 메모리 상한은 `rows` 32 · `evicted` 로 본다 |
+| LF23 | 바꿈 | 원문 「새 머신의 명령은 0 이 아닌 코드로 끝난다」 → 이 설계에서 기기는 계속 기다린다(관리자가 다시 연결할 수 있다, Q6 · 결정 400). 행은 서버 쪽 결과로 |
+| LF24 · LF25 | 바꿈 | 웹 화면 갱신 결과는 LF13 · LF77 의 상태 그리기와 브라우저 행이 맡고, 이 행은 서버 결과 하나로 |
+| LF9 | 바꿈 | 「미정(Q7)」 → Q7 위임 결정대로 |
+| LF20 · LF48 | 바꿈 | 「미정(Q1 · Q2)」 → 위임 결정대로 |
+| LF37 | 버림 | 폐기된 admin 토큰은 서버에 「틀린 토큰」과 같은 길(`authenticate` → None → 401)이라 LF2 · LF48 이 덮는다 |
+| LF46 | 버림 | 정렬은 표시일 뿐이고 상한은 LF14 가 본다 |
+| LF53 | 버림 | `tests/web/i18n.test.js:27-32` 가 모든 키의 ko · en 집합을 이미 잠근다 |
+| LF54 | 버림 | 기존 `tests/test_web_browser.py` 가 큐 · 호스트 · 머신 · 최근 절을 그린다. 새 절은 `showView` 에만 더한다 |
+| LF56 | 버림 | Q5: 알림의 역할은 기본값일 뿐 — 대화상자 기본값은 LF64 · LF7 이 결과로 본다 |
+| LF57 | 버림 | 리눅스 worker 끝까지는 LF21(맥 worker) · LF22(리눅스 client)와 같은 코드 길, 실기 시간 |
+| LF58 | 버림 | 저장소의 실기 수단에 WSL 호스트가 없다. WSL 이 쓰는 직접 신청 길은 LF61 이 증명하고, 실제 WSL 확인은 오너 실기(§6 12, EXTERNAL 질문 1) |
+| LF59 | 바꿈 | 서버 결과(LF59)와 화면(LF77)으로 나눴다 |
+| LF41 | 바꿈 | 서버는 null 을 싣고 화면이 `—` 로 — 화면 행으로 |
+| LF44 | 바꿈 | 「다음 검색에 없다」(서버)는 LF76 으로 나눴다 |
+| LF61~LF82 | 더함 | 이 설계의 새 갈래(직접 신청 · 두 단계 · mismatch · 다시 계획 · 교환 거르기 · scrypt 0 · 익명 집합 · `device_gone` · 60분 · 접기 · 자기 제외 · 화면 · 3xx · 옛 서버 · 풀 · goodbye · 재시작 · Ctrl-C · MAC · 있는 설정 · scrypt 없음) |
+
+## 13. 구현하며 바뀐 것 (Changed while implementing)
+
+비어 있다. 승인 뒤에 메인 세션만 채운다.
