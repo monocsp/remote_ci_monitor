@@ -16814,6 +16814,41 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # FL2 시험의 대역을 서버의 로그 길에서 뺀다 — 줄이 붙잡히지 않아 순서를 강제하지 못한 채
+        # 초록이 된다. 대역이 줄을 실제로 붙잡았다는 단언(held_reads)이 잡는다(P3 검증)
+        name="fl2-double-out-of-the-log-path",
+        path="tests/test_server_release_versions.py",
+        old="    vsrv.app.log = late.log\n    vsrv.app.driver.log = late.log\n",
+        new="    vsrv.app.log = late.append\n    vsrv.app.driver.log = late.append\n",
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # ps 가 실패해도 그 빈 결과를 「프로세스 없음」으로 읽는다 — survivors == [] 가 거짓으로
+        # 통과한다(P3 검증)
+        name="fl3-ps-failure-reads-as-no-process",
+        path="tests/rust_tool.py",
+        old="    if done.returncode != 0 or os.getpid() not in {row[0] for row in rows}:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_c_a_failed_ps_is_an_error_not_an_empty_process_list",
+        ),
+    ),
+    Mutant(
+        # 거둔 자식의 pid 가 다시 쓰여 남의 그룹 우두머리가 됐어도 그 그룹을 우리 것으로 본다 —
+        # 남의 프로세스에 SIGKILL 이 간다(P3 검증)
+        name="fl3-reaped-tree-signals-a-reused-group",
+        path="tests/rust_tool.py",
+        old="    if reaped and root in pgid_of:\n        return {}\n",
+        new="    pass\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::test_fl3_d_a_reaped_child_s_reused_pid_gets_no_signal",
+        ),
+    ),
+    Mutant(
         # 행위 스레드가 패닉해도 취소를 걸지 않는다 — SIGTERM 에만 끝나는 잡을 끝낼 쪽이 없어
         # run_job 이 돌아오지 않고 시험 바이너리가 멈춘다(rcm-ci 잡 4527 · 4566)
         name="rs-test-actor-panic-leaves-the-job-running",
