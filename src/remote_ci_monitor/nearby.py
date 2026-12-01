@@ -285,6 +285,17 @@ class NearbyList:
             del self._rows[victim.id]
         return True
 
+    def _attach(self, row: _Row, addr: str) -> None:
+        """행에 출발 주소를 붙인다. 그 주소를 가진 다른 행이 이미 `rows_per_addr` 개면 붙이지
+        않는다 — 주소 상한(결정 419 (2) · 425)은 새 knock id 만이 아니라 이미 있는 행에 붙는
+        주소에도 걸린다. 그래서 한 주소를 `addrs` 에 가진 행은 언제나 그 상한 안이다."""
+        if not addr or addr in row.addrs:
+            return
+        holders = sum(1 for r in self._rows.values() if r is not row and addr in r.addrs)
+        if holders >= self.rows_per_addr:  # mutcheck: nearby-addr-cap-skips-known-rows
+            return
+        row.add_addr(addr)
+
     def _seen_over_mdns(self, knock: Knock, now: datetime, pinned: frozenset[str]) -> None:
         row = self._rows.get(knock.knock_id)
         if knock.gone:
@@ -311,7 +322,7 @@ class NearbyList:
             self._rows[row.id] = row
         row.name, row.os, row.version, row.role = knock.name, knock.os, knock.version, knock.role
         for a in addrs:
-            row.add_addr(a)
+            self._attach(row, a)
         row.via.add("mdns")
         row.last_seen = now
 
@@ -356,7 +367,7 @@ class NearbyList:
                     if first != new:  # mutcheck: nearby-changed-not-flagged
                         row.changed.add(f)
             row.name, row.os, row.version, row.role = name, os, version, role
-            row.add_addr(addr)
+            self._attach(row, addr)
             row.via.add("direct")
             row.last_seen = now
             return True
