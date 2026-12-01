@@ -7,6 +7,16 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **The web page has a Nearby tab for admins.** `#/nearby` searches this network for machines
+  waiting to be connected and lists each one's name, tag, address, OS, rcm version, wished role,
+  when it was first and last seen, and a badge when those changed since its first request.
+  **Connect** opens a dialog for the role, pool, token name and the code shown on the machine's
+  screen; the code leaves the input box the moment it is sent and is kept nowhere. A failed search
+  says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
+  section lists the computers that looked this server up. Without an admin token the tab only
+  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab).
+
 ## [0.14.2] - 2026-12-01
 
 A patch release. `rcm doctor` read the service's Python from pip's console-script trampoline and cut the quoted path at its first space, so on a new Mac — where pipx 1.19 installs under `~/Library/Application Support/pipx` — every role ended with exit 3 and a `cannot run ~/Library/Application …` row. No database, wire or configuration change; restart only.

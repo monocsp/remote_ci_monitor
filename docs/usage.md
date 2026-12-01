@@ -993,6 +993,42 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 7. **Booked and running** lists what is booked for this version, with **Cancel**.
 8. The rule again, under the area.
 
+### The Nearby tab
+
+With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
+no shelf. It finds machines on the same network that wait to be connected — a new machine where
+someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
+browser. Without an admin token the tab says why and shows the token button; it asks the server
+nothing.
+
+- **Search** asks the network for about three seconds. While it runs the button is disabled and the
+  status reads *Searching…*; then it shows how many machines are listed. A search that could not
+  send (for example macOS refused Local Network access) says *Search failed* with the reason and a
+  hint — it is never drawn as 0 machines.
+- **Each machine** shows its name (cut to one line; the whole name is in the tooltip), a short tag,
+  its address, OS, rcm version, the role it asks for, how it was seen (*mDNS only (not confirmed)*
+  until the machine itself asks this server), when it was first and last seen, and — if its name,
+  OS, version, role or address changed since its first request — a *changed since its first
+  request* badge. A missing value is `—`. **Hide here** hides a row in this browser only.
+- **An empty list** says what to check: the same network, `--knock` running on the machine, and
+  that WSL2's default NAT network does not pass multicast, so there the machine needs
+  `--server <this server's URL>`. When this server does not advertise, that line comes first.
+- **Connect** opens a dialog: role, pool (worker only), token name, *replace* when a token with
+  that name exists, and the **code shown on the machine's screen** (`ABCDE-FGHJK`). A code of the
+  wrong shape is not sent. The code leaves the input box the moment it is sent and is kept nowhere
+  — not in the page, the address or the browser's storage. If the page was opened over plain HTTP
+  on a LAN address, the dialog warns that the code and the admin token cross the network in plain
+  text; open it on the coordinator or through its Tailscale address. If the row changed since its
+  first request, the dialog warns at the top: check the name and the tag on the machine's screen.
+  Nothing is refused for it.
+- **The window** you opened shows under the search line: waiting for the machine, then *Connected*
+  or why it closed (cancelled, expired, too many wrong codes, the machine reported a different code).
+  **Cancel** closes it.
+- **Computers that looked for this server** lists the addresses that asked the network for this
+  server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
+  cleared on restart, and a source address can be forged. When the server does not advertise it
+  says *Not recorded*.
+
 ## 11. A second machine
 
 One build machine is a queue of one. A second computer — a MacBook in the office, a Linux box —
