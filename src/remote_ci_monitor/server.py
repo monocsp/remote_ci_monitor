@@ -6058,7 +6058,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             if path == "/pair/nearby/search":
                 self._only(method, "POST")
                 self.app.require_admin(self._token())
-                self._pair_body("the search request is not JSON", "bad_pair_admin_request")
+                # 본문은 비어도 된다(m5w §4.4) — 있으면 1 KiB 이하의 JSON 이어야 한다
+                if self._declared_length() != 0:
+                    self._pair_body("the search request is not JSON", "bad_pair_admin_request")
                 self._send_json(202, self.app.nearby_search_start())
                 return
             if path == "/pair/hello":
