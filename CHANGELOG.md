@@ -15,7 +15,7 @@ of a key bumps that number and is listed here.
   screen; the code leaves the input box the moment it is sent and is kept nowhere. A failed search
   says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
   section lists the computers that looked this server up. Without an admin token the tab only
-  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab).
+  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab). ([#329](https://github.com/monocsp/remote_ci_monitor/pull/329))
 
 ## [0.14.2] - 2026-12-01
 
