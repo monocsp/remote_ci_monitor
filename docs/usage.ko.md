@@ -365,6 +365,14 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    `wsl --shutdown` 으로 다시 띄운다. 그러면 발견이 될 수도 있지만 rcm 으로는 확인하지 않았다.
    `--server` 는 언제나 된다. 자세한 건 Microsoft 의
    [WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking) 문서를 본다.
+
+   코디네이터가 웹 화면에서 이 머신을 연결하게 할 때도 같다([두 번째 컴퓨터](#11-두-번째-컴퓨터)).
+   WSL2 에서는 `--knock --server <URL>` 을 준다. 그러면 머신은 그 코디네이터에 직접 신청하고
+   멀티캐스트로 자기를 알리지 않는다.
+
+   ```sh
+   rcm setup --role client --knock --server http://192.0.2.10:8787
+   ```
 5. **Tailscale.** Tailscale 은 WSL 안이 아니라 Windows 에 깐다. WSL 은 Windows 를 거쳐 tailnet 에
    닿는다. `--server` 에는 빌드 머신의 Tailscale 주소를 준다.
 6. **저장소는 WSL 의 파일 시스템에 둔다.** `/mnt/c` 아래가 아니라 WSL 안의 `~/` 아래에 받는다.
@@ -1023,6 +1031,23 @@ setup 은 토큰과 짝짓기 비밀과 창의 풀을 `worker.toml`(모드 600)�
 `paired with <URL> as '<name>' · pool default · N presets can come here · …` 를 찍는다. 그 뒤로
 워커는 토큰을 보내기 전에 그 서버가 짝지은 코디네이터인지 확인한다
 ([pairing and the server's identity](operating.md#pairing-and-the-servers-identity)).
+
+방향을 바꿔 코디네이터가 웹 화면에서 새 컴퓨터를 연결하게 할 수도 있다. 새 컴퓨터에서 실행한다.
+
+```sh
+rcm setup --role worker --knock                                   # 같은 망에서
+rcm setup --role worker --knock --server http://macmini.local:8787  # 다른 망이거나 WSL2 에서
+```
+
+새 컴퓨터는 한 번 쓰는 코드와 여섯 글자 표지를 찍고 기다린다. 코디네이터의 웹 화면에서 admin 토큰으로
+**근처 기기** 탭을 열고 그 이름과 표지가 있는 줄을 찾는다. 줄이 아직 없으면 **검색**을 누른다.
+**연결**을 누르고 역할과 풀과 이름을 고른 뒤 코드를 친다. 코드는 기기와 코디네이터 사이 망으로
+나가지 않는다. 기기는 코드로 만든 증명만 보내고, 코디네이터의 답이 그 코드를 다시 증명할 때만
+`worker.toml` 을 쓴다. 그다음 기기는 위와 같은 `paired with …` 줄을 찍는다. `--server` 가 없으면
+기기는 같은 망에 자기를 알리고 거기서 찾은 코디네이터들에 신청한다. 그러니 믿지 못하는 망에서는
+`--server` 를 준다. 자세한 건
+[Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
+과 [근처 기기 탭](#근처-기기-탭)에 있다.
 
 짝짓지 않으려면 빌드 머신에서 워커 토큰을 만든다. 한 번만 찍히고, 그 다음 줄에 새 컴퓨터에서 칠
 명령이 나온다.

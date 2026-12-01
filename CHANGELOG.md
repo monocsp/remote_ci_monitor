@@ -8,19 +8,18 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
-- **The groundwork for finding waiting machines on the same network (M5w).** A machine that waits
-  to be connected will announce itself under its own mDNS service, `_rcm-knock._tcp`, which
-  `rcm discover` and `server = "auto"` never read as a server. The server's own `_rcm._tcp`
-  advertisement keeps the same bytes. Nothing changes for a user yet: the Nearby tab and the
-  machine-side command arrive in the next pull requests. ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328))
-- **The coordinator finds machines waiting on the same network and opens a window for one.** An
-  admin can list the machines that knock (`GET /pair/nearby`, `POST /pair/nearby/search`) and open
-  a knock window with the code shown on the machine (`POST /pair` with `knock_id` and `code`). The
-  machine collects its token through two new anonymous routes, `POST /pair/knock` and
-  `POST /pair/knock/claim`, which share a rate limit of 40 requests per address and 400 in total
-  per 10 seconds (`429 knock_rate_limited`). The list, the search and the addresses that looked for
-  this server stay in memory and are visible to admins only; the server never connects to a
-  machine. See [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
+- **A new machine can wait for the coordinator to connect it, with no token copied by hand
+  (M5w).** `rcm setup --role worker|client --knock` shows a one-time code and a short mark, and an
+  admin types the code on the coordinator's web page next to that machine. Without `--server` it
+  announces itself on the local network under its own mDNS service, `_rcm-knock._tcp`, which
+  `rcm discover` and `server = "auto"` never read as a server, and asks the coordinators it finds.
+  The server's own `_rcm._tcp` advertisement keeps the same bytes. With `--server` it asks that one
+  coordinator only (the way to use it under WSL2). The code never crosses the network between the
+  machine and the coordinator, and the machine saves `worker.toml` or `client.toml` only when the
+  answer proves the coordinator knows the code. Without `--force config` it does not overwrite a
+  config file that appears while it waits, and SIGTERM or SIGHUP stops it like Ctrl-C (exit 130).
+  It gives up after 60 minutes. See
+  [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock). ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328), [#331](https://github.com/monocsp/remote_ci_monitor/pull/331))
 - **The web page has a Nearby tab for admins.** `#/nearby` searches this network for machines
   waiting to be connected and lists each one's name, tag, address, OS, rcm version, wished role,
   when it was first and last seen, and a badge when those changed since its first request.
@@ -29,15 +28,16 @@ of a key bumps that number and is listed here.
   says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
   section lists the computers that looked this server up. Without an admin token the tab only
   says why. See [The Nearby tab](docs/usage.md#the-nearby-tab). ([#329](https://github.com/monocsp/remote_ci_monitor/pull/329))
-- **`rcm setup --role worker|client --knock` waits for the coordinator to connect this machine
-  (M5w).** The machine shows a one-time code and a short mark, and an admin types the code on the
-  coordinator's web page next to that machine. Without `--server` it announces itself on the local
-  network and asks the coordinators it finds; with `--server` it asks that one coordinator only
-  (the way to use it under WSL2). The code never crosses the network between the machine and the
-  coordinator, and the machine saves `worker.toml` or `client.toml` only when the answer proves
-  the coordinator knows the code. Without `--force config` it does not overwrite a config file
-  that appears while it waits, and SIGTERM or SIGHUP stops it like Ctrl-C (exit 130). It gives up after 60 minutes. See
-  [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock). ([#331](https://github.com/monocsp/remote_ci_monitor/pull/331))
+- **The coordinator side of the Nearby tab.** An admin can list the machines that knock
+  (`GET /pair/nearby`, `POST /pair/nearby/search`) and open a knock window with the code shown on
+  the machine (`POST /pair` with `knock_id` and `code`). The machine collects its token through two
+  new anonymous routes, `POST /pair/knock` and `POST /pair/knock/claim`, which share a rate limit
+  of 40 requests per address and 400 in total per 10 seconds (`429 knock_rate_limited`). The list,
+  the search and the addresses that looked for this server stay in memory and are visible to
+  admins only; the server never connects to a machine. See
+  [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
+- **The README and the usage guide show the `--knock` path**, including `--knock --server` under
+  WSL2, and an end-to-end test runs the real machine-side command against a real coordinator.
 
 ## [0.14.2] - 2026-12-01
 
