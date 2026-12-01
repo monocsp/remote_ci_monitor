@@ -43,10 +43,10 @@ def test_pi20_plan_security_names_the_two_anonymous_pair_writes_and_points_at_th
     assert "`docs/m5tc-workplan.md` §4.7 「익명 쓰기」 표" in body
 
 
-def anonymous_writes_table() -> dict[str, set[tuple[str, str]]]:
+def anonymous_writes_table(text: str = WORKPLAN) -> dict[str, set[tuple[str, str]]]:
     """§4.7 「익명 쓰기」 표 — `read_auth` 마다 (메서드, 라우트). 경로 변수는 `1` 로 채운다."""
     out: dict[str, set[tuple[str, str]]] = {}
-    for line in section(WORKPLAN, "4.7 얼리는 계약").splitlines():
+    for line in section(text, "4.7 얼리는 계약").splitlines():
         m = re.match(r"^\| `(none|basic)` \| (.+?) \| [^|]+ \|$", line)
         if not m:
             continue
@@ -61,7 +61,13 @@ def test_pi20_the_workplan_table_is_the_set_the_server_test_probes():
         import test_pairing_server as probe
     finally:
         sys.path.remove(str(ROOT / "tests"))
-    assert anonymous_writes_table() == probe.ANON_ACCEPTED
+    # M5w 가 익명 쓰기 둘을 더했다 — 받는 집합은 m5tc 표 ∪ M5w 표다(docs/m5w-workplan.md §4.7)
+    want = anonymous_writes_table()
+    m5w = anonymous_writes_table((ROOT / "docs" / "m5w-workplan.md").read_text())
+    assert set(m5w) == {"none", "basic"}
+    for read_auth, routes in m5w.items():
+        want[read_auth] = want.get(read_auth, set()) | routes
+    assert want == probe.ANON_ACCEPTED
 
 
 # ── PI29 문서 · 공개 레포 ───────────────────────────────────────────────────

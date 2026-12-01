@@ -750,7 +750,9 @@ def test_pi47_b_closed_windows_carry_state_and_reason(ps, monkeypatch):
             "state",
             "reason",
             "paired",
+            "knock_id",  # M5w §4.3 — 창마다 knock id(CLI 창은 None)
         }
+        assert r["knock_id"] is None
     assert rows[("client", "closed", "too_many_wrong_codes")]["id"] == doc["id"]
     assert rows[("worker", "closed", "cancelled")]["id"] == w["id"]
 
@@ -1539,6 +1541,9 @@ ANON_ACCEPTED = {
     },
     "basic": {("POST", "/pair/hello"), ("POST", "/pair/exchange")},
 }
+# M5w 가 더한 익명 쓰기(docs/m5w-workplan.md §4.7 「익명 쓰기」 표, 결정 409)
+ANON_ACCEPTED["none"] |= {("POST", "/pair/knock"), ("POST", "/pair/knock/claim")}
+ANON_ACCEPTED["basic"] |= {("POST", "/pair/knock"), ("POST", "/pair/knock/claim")}
 
 
 @pytest.mark.parametrize("read_auth", ["none", "basic"])

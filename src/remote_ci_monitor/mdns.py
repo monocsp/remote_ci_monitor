@@ -9,6 +9,10 @@
   멀티캐스트를 받지 못해도(실측 2026-11-26: macOS 에서 터미널로 띄운 서버는 en0 로 온 질의를 하나도
   못 받았고 lo0 로 온 것은 받았다) 루프백으로 듣고 답한다.
 - 소켓은 `sock_factory` 로 바꿔 끼울 수 있다(테스트 · 다른 포트).
+- knock(M5w §4.2 · §4.4): 서버 응답기의 `on_query` 훅은 서버 서비스의 PTR · ANY 질의를 보낸
+  주소를 넘긴다(조회자 기록, 결정 394). 답 바이트는 그대로다. 기기 쪽 알림은 `KnockResponder`
+  (같은 스레드 · 송신 · 속도 상한, 레코드와 답하는 질의만 다르다), 서버의 검색은 `search_knocks`
+  다. `search_knocks` 는 실패를 errno 이름으로 돌려준다(결정 406). `discover()` 는 그대로다.
 """
 
 from __future__ import annotations
@@ -20,25 +24,35 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
+from remote_ci_monitor.core.knock import knock_instance_label, knock_txt
 from remote_ci_monitor.core.mdns import (
+    KNOCK_SERVICE,
     MDNS_GROUP,
     MDNS_PORT,
     SERVICE,
     TYPE_PTR,
     Found,
+    Knock,
     MdnsError,
     RateLimiter,
+    asks_for_service,
     decode,
     encode_goodbye,
+    encode_knock_response,
     encode_query,
     encode_response,
     found_from_records,
     is_query,
+    knock_goodbye,
+    knock_instance_name,
+    knocks_from_records,
     order_ipv4s,
     query_id,
     should_answer,
+    should_answer_knock,
 )
 
 RECV_SIZE = 2048
@@ -55,6 +69,15 @@ SEND_ERROR = "cannot send on this network: "
 SEND_FAILURES_BEFORE_ERROR = 2
 #: 같은 호스트의 서버와 질의기가 만나는 인터페이스
 LOOPBACK_IF = "127.0.0.1"
+#: 검색 한 번에서 knock id 하나에 남기는 출발 주소 수(목록 행의 `addrs` 상한과 같다, §4.4)
+KNOCK_SEARCH_ADDRS_MAX = 4
+
+
+def errno_name(error: OSError) -> str:
+    """OSError 의 errno 이름(`EHOSTUNREACH` 등). errno 가 없으면 예외 종류 이름."""
+    if error.errno is None:
+        return type(error).__name__
+    return errno.errorcode.get(error.errno, str(error.errno))
 
 
 def _multicast_socket(port: int, *, bind_ip: str = "0.0.0.0", loop: bool = True) -> socket.socket:
@@ -128,7 +151,11 @@ def local_ipv4s() -> list[str]:
 
 
 class Responder:
-    """서버 쪽 광고. `handle` 은 소켓 없이도 시험할 수 있다(패킷 → 응답 바이트 또는 None)."""
+    """서버 쪽 광고. `handle` 은 소켓 없이도 시험할 수 있다(패킷 → 응답 바이트 또는 None).
+
+    `on_query(addr)` 는 서버 서비스의 PTR · ANY 질문이 든 질의마다 불린다(`asks_for_service`,
+    M5w 결정 394). 속도 상한과 무관하게 부르고, 훅이 던진 예외는 삼킨다. 답 바이트는 훅이 있든
+    없든 같다."""
 
     def __init__(
         self,
@@ -143,6 +170,7 @@ class Responder:
         sock_factory: Callable[[], socket.socket] | None = None,
         clock: Callable[[], float] = time.monotonic,
         route_fn: Callable[[str], str | None] = _source_ipv4_for,
+        on_query: Callable[[Any], None] | None = None,
     ):
         self.instance = instance
         self.host = host
@@ -154,6 +182,8 @@ class Responder:
         self.sock_factory = sock_factory or (lambda: _multicast_socket(mdns_port))
         self.clock = clock
         self.route_fn = route_fn  # 질의자 IP → 그쪽으로 나가는 우리 주소(멀티홈: 첫 A 로)
+        self.on_query = on_query  # 조회자 기록(서버 서비스의 PTR · ANY 질의를 보낸 주소)
+        self._hook_failed = False
         self.limiter = RateLimiter()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -162,8 +192,19 @@ class Responder:
         self.answered = 0
         self.send_failures = 0  # 연속 송신 실패 수(성공하면 0)
         self._last_send_code: str | None = None  # 같은 errno 를 로그에 반복하지 않으려고
+        # 스레드가 보낼 announce 수와 첫 announce 까지의 초. knock 응답기는 첫 announce 를
+        # start() 에서 직접 보내므로 둘을 바꾼다
+        self._announces = ANNOUNCE_TIMES
+        self._first_announce_delay = 0.0
 
     # ── 규칙 ────────────────────────────────────────────────────────────────
+
+    def _should_answer(self, questions: list[Any]) -> bool:
+        return should_answer(questions, self.instance, self.host)
+
+    def goodbye(self) -> bytes:
+        """떠날 때 보내는 바이트(TTL 0)."""
+        return encode_goodbye(self.instance, self.host, self.port)
 
     def response(self, query_id: int = 0, *, prefer: str | None = None) -> bytes:
         """응답 바이트. `prefer` 가 우리 주소 중 하나면 그것을 첫 A 로(질의자가 닿는 주소)."""
@@ -183,7 +224,15 @@ class Responder:
             questions, _ = decode(packet)
         except MdnsError:
             return None
-        if not should_answer(questions, self.instance, self.host):
+        if self.on_query is not None and addr and asks_for_service(questions):
+            try:
+                self.on_query(addr)
+            except Exception as e:  # noqa: BLE001 — 기록이 실패해도 답은 나간다
+                if not self._hook_failed:  # 질의 홍수에 로그가 같은 줄로 차지 않게 한 번만
+                    self._hook_failed = True
+                    # 메시지는 바깥 값(주소 · 패킷의 글)을 담을 수 있어 종류 이름만 싣는다
+                    self.log(f"mdns: query hook failed: {type(e).__name__}")
+        if not self._should_answer(questions):
             return None
         if not self.limiter.allow(self.clock()):
             return None
@@ -246,8 +295,8 @@ class Responder:
         assert self._sock is not None
         self._sock.settimeout(0.2)
         # announce 는 recv 루프 안에서 시각으로 — 시작 직후에도 질의에 바로 답한다(실측: 2초 귀먹음)
-        announces_left = ANNOUNCE_TIMES
-        next_announce = self.clock()
+        announces_left = self._announces
+        next_announce = self.clock() + self._first_announce_delay
         while not self._stop.is_set():
             if announces_left and self.clock() >= next_announce:
                 self._send(self.response())
@@ -284,10 +333,7 @@ class Responder:
         self._stop.set()
         if self._sock is not None:
             try:
-                self._sock.sendto(
-                    encode_goodbye(self.instance, self.host, self.port),
-                    (MDNS_GROUP, self.mdns_port),
-                )
+                self._sock.sendto(self.goodbye(), (MDNS_GROUP, self.mdns_port))
             except OSError:
                 pass
         if self._thread is not None:
@@ -298,6 +344,193 @@ class Responder:
             except OSError:
                 pass
             self._sock = None
+
+
+def _no_route(_ip: str) -> str | None:
+    return None
+
+
+class KnockResponder(Responder):
+    """기기 쪽 「연결 대기」 알림(M5w §4.2 · 결정 407). `_rcm-knock._tcp` 의 PTR + TXT 만 싣는다.
+    SRV · A 는 없다(기기는 어떤 포트도 열지 않는다). 서버 `Responder` 와 같은 스레드 · 송신 ·
+    속도 상한을 쓰고, 답하는 질의(`should_answer_knock`)와 레코드만 다르다. 서버 서비스
+    `_rcm._tcp` 질의에는 답하지 않는다. `on_query` 는 두지 않는다(조회자 기록은 서버의 일이다).
+
+    `start()` 는 첫 announce 를 부르는 스레드에서 바로 보내고 그 결과를 `first_send_error`(errno
+    이름, 보냈으면 None)에 남긴다. 기기는 「waiting」 줄을 찍기 전에 이 값으로 Local Network 거부를
+    알아챈다(§4.5 ③). 나머지 announce 는 1초 뒤 스레드가 보낸다. `stop()` 은 goodbye(같은 PTR ·
+    TXT, TTL 0)를 보낸다."""
+
+    def __init__(
+        self,
+        knock_id: str,
+        *,
+        host_name: str,
+        os_name: str,
+        version: str,
+        role: str,
+        log: Callable[[str], None] | None = None,
+        mdns_port: int = MDNS_PORT,
+        sock_factory: Callable[[], socket.socket] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        txt = knock_txt(knock_id, host_name=host_name, os_name=os_name, version=version, role=role)
+        super().__init__(
+            knock_instance_name(knock_instance_label(host_name, knock_id)),
+            "",
+            0,
+            ips_fn=list,
+            txt_fn=lambda: dict(txt),
+            log=log,
+            mdns_port=mdns_port,
+            sock_factory=sock_factory,
+            clock=clock,
+            route_fn=_no_route,
+        )
+        self.knock_id = knock_id
+        self.first_send_error: str | None = None
+
+    def _should_answer(self, questions: list[Any]) -> bool:
+        return should_answer_knock(questions, self.instance)
+
+    def response(self, query_id: int = 0, *, prefer: str | None = None) -> bytes:
+        """knock 응답 바이트(PTR + TXT). `prefer` 는 쓰지 않는다(A 레코드가 없다)."""
+        return encode_knock_response(self.instance, self.txt_fn(), query_id=query_id)
+
+    def goodbye(self) -> bytes:
+        return knock_goodbye(self.instance, self.txt_fn())
+
+    def start(self) -> bool:
+        """소켓을 열고 첫 announce 를 보낸 뒤 스레드를 띄운다. 소켓을 못 열면 False + `error`."""
+        try:
+            self._sock = self.sock_factory()
+        except OSError as e:
+            self.error = f"{type(e).__name__}: {e}"
+            self.log(f"mdns: knock announce off — {self.error}")
+            return False
+        self._send(self.response())
+        self.first_send_error = self._last_send_code
+        self._announces = ANNOUNCE_TIMES - 1
+        self._first_announce_delay = 1.0
+        self._thread = threading.Thread(target=self._loop, name="rcm-mdns-knock", daemon=True)
+        self._thread.start()
+        self.log(f"mdns: announcing {self.instance}")
+        return True
+
+
+@dataclass(frozen=True)
+class KnockSearch:
+    """`search_knocks` 의 결과(M5w §4.4 · 결정 406). `found` 는 서로 다른 knock id 최대 `limit`
+    개이고 PTR 이 처음 온 순서다(각 `Knock.addrs` 에 답이 온 출발 주소). `dropped` 는 `limit` 을
+    넘어 버린 새 knock id 답의 수다. `error` 는 소켓을 못 열었거나 질의를 하나도 못 보냈거나 받다가
+    소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는 한 번도 못 나갔을 때의 errno
+    이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open 금지). 마지막 경우에는 같은
+    호스트에서 찾은 기기가 `found` 에 그대로 있다."""
+
+    found: tuple[Knock, ...]
+    error: str | None
+    dropped: int
+
+
+def search_knocks(
+    timeout: float,
+    limit: int,
+    *,
+    sock_factory: Callable[[], socket.socket] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    mdns_port: int = MDNS_PORT,
+) -> KnockSearch:
+    """같은 망의 대기 기기를 묻는다(서버의 「검색」). 임의 포트 소켓에서 `_rcm-knock._tcp.local.`
+    PTR 질의를 0 · 0.4초에 두 번(LAN + 루프백, `discover` 와 같은 규칙) 보내고 `timeout` 동안 답을
+    모은다. 깨진 패킷은 건너뛴다. 같은 knock id 의 답은 마지막 값으로 합치고 출발 주소는 처음 본
+    순서로 `KNOCK_SEARCH_ADDRS_MAX` 개까지 남긴다. goodbye(TTL 0)는 `gone` 으로 남되 대기 기기의
+    자리를 차지하지 않는다: 상한이 차면 대기 기기에 자리를 내주고, 처음 보는 id 의 goodbye 는
+    빈칸이 있을 때만 남는다. 검색 질의는 멀티캐스트 그룹으로만 나간다.
+    답한 기기의 주소로는 아무것도 보내지 않는다(결정 404).
+
+    행은 knock id 로 나뉜다. 호스트 이름이 같은 두 기기도, short 가 겹쳐 인스턴스 이름까지 같은
+    두 기기도 답이 따로 오면 `found` 에 각자 있다. 512 바이트를 넘는 패킷(1 바이트 TXT 항목 255개
+    등)은 `decode` 가 거절해 건너뛴다. 한 패킷 안의 규칙은 `core.mdns.knocks_from_records` 다."""
+    try:
+        sock = sock_factory() if sock_factory else _querier_socket()
+    except OSError as e:
+        return KnockSearch(found=(), error=errno_name(e), dropped=0)
+    found: dict[str, Knock] = {}
+    dropped = 0
+    error: str | None = None
+    query = encode_query([(KNOCK_SERVICE, TYPE_PTR)])
+    deadline = clock() + timeout
+    next_send = clock()
+    sends = 0
+    sent_any = False
+    lan_ok = False  # 같은 망 송신이 한 번이라도 나갔다
+    lan_error: OSError | None = None  # 같은 망 송신의 마지막 실패
+    try:
+        while True:
+            now = clock()
+            if sends < 2 and now >= next_send:
+                legs: dict[str, OSError | None] = {}
+                if _send_query(sock, query, (MDNS_GROUP, mdns_port), legs):
+                    sent_any = True
+                elif not sent_any:
+                    failed = [e for e in legs.values() if e is not None]
+                    error = errno_name(failed[0]) if failed else "OSError"
+                    break
+                if "lan" in legs:
+                    lan_ok = lan_ok or legs["lan"] is None
+                    lan_error = legs["lan"] or lan_error
+                sends += 1
+                next_send = now + 0.4
+            remaining = deadline - now
+            if remaining <= 0:
+                break
+            try:
+                sock.settimeout(min(0.2, remaining))
+                packet, addr = sock.recvfrom(RECV_SIZE)
+            except TimeoutError:
+                continue
+            except OSError as e:
+                error = errno_name(e)
+                break
+            if not packet or is_query(packet):
+                continue
+            try:
+                _, records = decode(packet)
+            except (MdnsError, struct.error, IndexError):
+                continue
+            src = str(addr[0]) if addr else ""
+            for knock in knocks_from_records(records):
+                prev = found.get(knock.knock_id)
+                if prev is not None:
+                    addrs = prev.addrs
+                    if src and src not in addrs and len(addrs) < KNOCK_SEARCH_ADDRS_MAX:
+                        addrs = (*addrs, src)
+                    found[knock.knock_id] = replace(knock, addrs=addrs)
+                elif knock.gone:
+                    # 처음 보는 id 의 goodbye 는 빈칸에만 남긴다(서버가 앞선 검색의 행을 지우는
+                    # 근거, §4.4 「떠남」). 기기를 가린 게 아니라 버려도 `dropped` 에 세지 않는다
+                    if len(found) < limit:
+                        found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
+                elif len(found) < limit:
+                    found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
+                else:
+                    # 상한이 찼으면 goodbye 칸(먼저 온 것)을 대기 기기에 내준다. 없으면 버린다
+                    leaving = next((kid for kid, k in found.items() if k.gone), None)
+                    if leaving is None:
+                        dropped += 1
+                    else:
+                        del found[leaving]
+                        found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    # 루프백만 나가고 같은 망 송신은 한 번도 못 나갔다(macOS Local Network 거부 등): 같은 호스트의
+    # 기기는 찾았어도 같은 망에는 묻지 못했다. 찾은 것은 두고 그 errno 를 싣는다(결정 406)
+    if error is None and lan_error is not None and not lan_ok:
+        error = errno_name(lan_error)
+    return KnockSearch(found=tuple(found.values()), error=error, dropped=dropped)
 
 
 def discover(
@@ -354,21 +587,33 @@ def discover(
     return sorted(found.values(), key=lambda f: (f.name, f.port))
 
 
-def _send_query(sock: socket.socket, query: bytes, dest: tuple[str, int]) -> bool:
+def _send_query(
+    sock: socket.socket,
+    query: bytes,
+    dest: tuple[str, int],
+    legs: dict[str, OSError | None] | None = None,
+) -> bool:
     """질의를 소켓의 멀티캐스트 인터페이스(기본: LAN)로, 이어서 루프백 인터페이스로 한 번 더
     보내고 인터페이스를 원래 값으로 되돌린다. 이미 루프백이면 한 번만. 한쪽이 실패해도 다른 쪽은
-    보낸다 — 하나라도 나갔으면 True."""
+    보낸다 — 하나라도 나갔으면 True. `legs` 를 주면 보낸 쪽마다(`"lan"` · `"loopback"`) 결과를
+    남긴다: 나갔으면 None, 실패했으면 그 OSError(검색이 같은 망에 묻지 못한 것을 알리려고).
+    소켓이 처음부터 루프백이면 첫 송신은 `"loopback"` 이고 `"lan"` 은 남지 않는다."""
     sent = False
+    first: OSError | None = None
     try:
         sock.sendto(query, dest)
         sent = True
-    except OSError:
-        pass
+    except OSError as e:
+        first = e
     loopback = socket.inet_aton(LOOPBACK_IF)
     try:
         before = sock.getsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, 4)
     except (OSError, AttributeError):  # `sock_factory` 의 소켓이 이 옵션을 모르면 LAN 만
+        if legs is not None:
+            legs["lan"] = first
         return sent
+    if legs is not None:
+        legs["loopback" if before == loopback else "lan"] = first
     if before == loopback:
         return sent
     try:
@@ -378,8 +623,11 @@ def _send_query(sock: socket.socket, query: bytes, dest: tuple[str, int]) -> boo
     try:
         sock.sendto(query, dest)
         sent = True
-    except OSError:
-        pass
+        if legs is not None:
+            legs["loopback"] = None
+    except OSError as e:
+        if legs is not None:
+            legs["loopback"] = e
     finally:
         try:
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, before)
@@ -396,4 +644,12 @@ def _querier_socket() -> socket.socket:
     return s
 
 
-__all__ = ["Responder", "discover", "local_ipv4s"]
+__all__ = [
+    "KnockResponder",
+    "KnockSearch",
+    "Responder",
+    "discover",
+    "errno_name",
+    "local_ipv4s",
+    "search_knocks",
+]

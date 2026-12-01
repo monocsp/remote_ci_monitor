@@ -86,8 +86,13 @@ _BUILD_REPORT = re.compile(
 def test_rw27_the_build_report_reaches_the_job_log_without_s():
     """P3 1라운드 LOW · §3.6 — 빌드 시간 · 바이너리 크기 · cargo 시험 수는 rcm-ci 잡 로그(pytest
     의 출력)에 남아야 한다. 통과한 시험의 `print` 는 `-s` 없이 안 보이므로 요약 구역으로 낸다.
-    xdist(`-n 2`)에서도 컨트롤러의 요약에 나온다."""
-    out = subprocess.run(
+    xdist(`-n 2`)에서도 컨트롤러의 요약에 나온다.
+
+    자식 pytest 는 `rust_tool.run_tree` 로 돈다. 시한에 걸리면 자식의 그룹과 거기서 새 세션으로
+    나간 자손(cargo 시험의 잡 · 감독자)까지 거두고, 끝난 뒤 남은 프로세스가 0 인지 본다(FL3 —
+    rcm-ci 잡 4527 에서 `subprocess.run` 의 시한이 cargo 시험 바이너리와 감독자 셋을 7시간 넘게
+    남겼다). 시한은 자식이 도는 세 cargo 명령의 상한(`CARGO_TIMEOUT_SECONDS`, 하나마다)의 합이다."""
+    out = rust_tool.run_tree(
         [
             sys.executable,
             "-m",
@@ -101,11 +106,10 @@ def test_rw27_the_build_report_reaches_the_job_log_without_s():
             "tests/test_rust_build_m5u.py::test_rw27_rw30_the_three_cargo_commands_build_and_run_tests",
         ],
         cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=rust_tool.CARGO_TIMEOUT_SECONDS * 3,
-        check=False,
+        timeout=rust_tool.CARGO_TIMEOUT_SECONDS * len(_THREE_COMMANDS),
     )
+    assert out.survivors == [], f"the child run left processes behind: {out.survivors}"
+    assert out.returncode is not None, f"the child run timed out\n{out.stdout[-2000:]}"
     assert out.returncode == 0, out.stdout[-2000:]
     assert _BUILD_REPORT.search(out.stdout), out.stdout[-2000:]
 
