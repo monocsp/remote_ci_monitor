@@ -836,6 +836,9 @@ class Planned:
     kind: str  # "config" | "service"
     #: `--pair` 의 설정 — O_EXCL 0600 임시 파일 · fsync · 이름 바꾸기(`write_synced`)로 쓴다
     synced: bool = False
+    #: `--knock` 이고 `--force config` 가 없으면 — 이름 바꾸기 대신 「없을 때만 만드는」 링크로
+    #: 쓴다. 기다리는 동안 · claim 뒤에 생긴 파일을 덮지 않는다(P5 1라운드 GAP 1)
+    exclusive: bool = False
 
 
 @dataclass
@@ -1450,6 +1453,48 @@ def _knock_check_free(args: argparse.Namespace, plan: Plan) -> None:
         raise SetupUsage(str(e)) from None
 
 
+def _forced(args: argparse.Namespace) -> set[str]:
+    """`--force` 가 바꿔도 된다고 한 파일 종류(`config` · `service`)."""
+    forced = set(args.force or ())
+    if "all" in forced:
+        forced |= {"config", "service"}
+    return forced
+
+
+def _appeared(args: argparse.Namespace, plan: Plan) -> list[Planned]:
+    """① 뒤에 생긴, `--force` 가 허락하지 않은 쓸 파일들. 대상이 없는 링크도 있는 것으로 센다."""
+    forced = _forced(args)
+    return [f for f in plan.files if os.path.lexists(f.path) and f.kind not in forced]
+
+
+def _knock_still_free(args: argparse.Namespace, plan: Plan) -> None:
+    """⑥ claim **직전**: ① 의 파일 검사는 60분 대기 전이다. 그 사이 생긴 파일(사용자 · 같은 자리를
+    노리는 다른 `rcm setup`)이 있으면 claim 하지 않는다 — 토큰이 나가지 않으니 종료 2 다(P5
+    1라운드 GAP 1)."""
+    found = _appeared(args, plan)
+    if found:
+        raise SetupUsage(
+            "; ".join(
+                f"{f.path} appeared while this machine was waiting — run again with --force "
+                f"{f.kind}, or move that file away"
+                for f in found
+            )
+            + " (no claim was sent; nothing was written)"
+        )
+
+
+def _knock_nothing_appeared(args: argparse.Namespace, plan: Plan) -> None:
+    """쓰기 직전: claim 과 쓰기 사이에 생긴 파일도 덮지 않는다. 토큰은 이미 발급됐으니 종료 1 과
+    그 이름의 폐기 안내다(`_issued_tail`). 이 검사 뒤의 좁은 틈은 `write_synced(exclusive=True)`
+    의 링크가 막는다."""
+    found = _appeared(args, plan)
+    if found:
+        raise SetupFailed(
+            "; ".join(f"{f.path} appeared after the claim — it was not replaced" for f in found)
+            + " — nothing was written"
+        )
+
+
 class _KnockInterrupted(KeyboardInterrupt):
     """`--knock` 기다림 · claim 중의 Ctrl-C 가 그때의 계획을 싣는다. 다시 계획했으면(⑤) `run` 이
     쥔 계획은 옛것이라, 옛것을 보면 claim 뒤 「토큰이 발급됐을 수 있다」 안내가 사라진다(P3
@@ -1531,6 +1576,8 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
                     f"--pool {job.pool} differs from the coordinator's pool '{ready.pool}' — "
                     "nothing was issued"
                 )
+            _knock_still_free(args, plan)  # mutcheck: knock-claims-over-a-file-that-appeared
+            _refuse_symlinked_pair_config(plan)
             try:
                 doc = waiter.claim(ready)
             except KeyboardInterrupt:
@@ -1558,6 +1605,7 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
         pair_secret=doc["pair_secret"],
     )
     plan.files[0].data = _paired_config(plan, job, job.issued)
+    plan.files[0].exclusive = "config" not in _forced(args)
     return plan
 
 
@@ -1893,6 +1941,8 @@ def _write(plan: Plan) -> None:
             old = current.path.read_bytes() if current.path.is_file() else None
             mode = current.path.stat().st_mode & 0o777 if old is not None else current.mode
             write = write_synced if current.synced else cli.write_private
+            if current.synced and current.exclusive:
+                write = _write_synced_new
             write(current.path, current.data, current.mode)
             done.append((current, old, mode))
     except BaseException as e:
@@ -1912,10 +1962,15 @@ def _write(plan: Plan) -> None:
         raise SetupFailed(f"cannot write {where}: {e.strerror or e} — {_left(plan)}") from e
 
 
-def write_synced(path: Path, data: bytes, mode: int) -> None:
+def write_synced(path: Path, data: bytes, mode: int, *, exclusive: bool = False) -> None:
     """`--pair` 의 설정 쓰기(§4.6 ⑤): 임시 파일을 `O_CREAT | O_EXCL` 로 `mode` 로 만들고, 쓰고,
     `fsync` 한 뒤 이름을 바꾼다 — 느슨한 umask 에서도 비밀이 든 파일에 넓은 권한의 순간이 없고,
-    반쯤 쓴 파일이 그 자리에 남지 않는다."""
+    반쯤 쓴 파일이 그 자리에 남지 않는다.
+
+    `exclusive` 면(`--knock`, `--force config` 없음) 이름 바꾸기 대신 하드 링크를 만든다. 링크는
+    그 자리에 무엇이든(링크 포함) 있으면 `EEXIST` 로 실패하는 원자적 「없을 때만 만들기」다 —
+    검사와 쓰기 사이에 생긴 파일을 덮지 않는다(P5 1라운드 GAP 1). 하드 링크를 못 만드는 파일
+    시스템이면 있는지 보고 바꾼다(그때만 좁은 틈이 남는다)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
@@ -1925,10 +1980,41 @@ def write_synced(path: Path, data: bytes, mode: int) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)  # umask 가 깎은 비트를 되돌린다
-        os.replace(tmp, path)
+        if exclusive:
+            _link_new(tmp, path)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass  # 새 설정은 이미 제자리다. 0600 임시 이름 하나가 남을 뿐이다
+        else:
+            os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+#: 하드 링크를 지원하지 않는 파일 시스템의 errno(FAT · 일부 네트워크 드라이브)
+_NO_HARD_LINKS = frozenset(
+    getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS") if hasattr(errno, n)
+)
+
+
+def _link_new(tmp: Path, path: Path) -> None:
+    """`tmp` 를 `path` 로 — `path` 가 없을 때만. 있으면 `FileExistsError`."""
+    try:
+        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno not in _NO_HARD_LINKS:
+            raise
+        if os.path.lexists(path):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path)) from e
+        os.replace(tmp, path)
+
+
+def _write_synced_new(path: Path, data: bytes, mode: int) -> None:
+    write_synced(path, data, mode, exclusive=True)
 
 
 def _left(plan: Plan) -> str:
@@ -2161,6 +2247,8 @@ def run(args: argparse.Namespace, world: World) -> int:
             plan.pair.replaced = plan.config.exists()
             _pair_exchange(plan, world)  # ② ③ ④
         _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
+        if knocking:
+            _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
         _write(plan)  # ⑤
         if plan.pair is not None:
             plan.pair.written = True

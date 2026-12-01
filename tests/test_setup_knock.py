@@ -14,11 +14,13 @@ mDNS 는 가짜 소켓뿐이다. 진짜 망에 `_rcm-knock._tcp` 를 알리지 �
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
 import re
 import secrets
+import threading
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -131,12 +133,15 @@ class Stamped(io.StringIO):
 
 
 class Sock:
-    """knock 응답기의 소켓 대역. 보낸 패킷을 모은다. 받기는 바로 실패해 응답기 스레드가 끝난다."""
+    """knock 응답기의 소켓 대역. 보낸 패킷을 모은다. 받기는 닫히거나 `kill` 될 때까지 짧게 기다렸다
+    시간 초과로 돌아가 응답기 스레드가 산다. `kill` 은 망이 바뀌어 소켓이 죽은 것이다(받기가
+    OSError, 스레드가 끝난다)."""
 
     def __init__(self, send_error: OSError | None = None):
         self.send_error = send_error
         self.sent: list[bytes] = []
         self.closed = False
+        self.dead = threading.Event()
 
     def settimeout(self, t: float | None) -> None:
         pass
@@ -148,26 +153,56 @@ class Sock:
         return len(data)
 
     def recvfrom(self, bufsize: int) -> tuple[bytes, tuple[str, int]]:
-        raise OSError(9, "Bad file descriptor")
+        if self.dead.wait(0.02):
+            raise OSError(errno.EBADF, "Bad file descriptor")
+        raise TimeoutError
+
+    def kill(self) -> None:
+        self.dead.set()
 
     def close(self) -> None:
         self.closed = True
+        self.dead.set()
+
+
+class Unopenable:
+    """`Announcer` 의 다음 응답기가 소켓을 열지 못한다(`start()` 가 False)."""
+
+    def __init__(self, error: OSError):
+        self.error = error
 
 
 class Announcer:
-    """`World.knock_responder` 대역 — 진짜 `KnockResponder` 를 가짜 소켓으로 만든다."""
+    """`World.knock_responder` 대역 — 진짜 `KnockResponder` 를 가짜 소켓으로 만든다. 만들 때마다
+    새 소켓이고, `later` 는 두 번째부터의 소켓(None 은 성한 소켓, OSError 는 보내기마다 그 오류,
+    `Unopenable` 은 열지 못함)이다. 마지막 것이 그 뒤에도 쓰인다. 응답기의 시계는 0 에 멈춰
+    스레드가 announce 를 더 보내지 않는다(패킷 순서가 시험마다 같다)."""
 
-    def __init__(self, send_error: OSError | None = None):
-        self.sock = Sock(send_error)
+    def __init__(self, send_error: OSError | None = None, *, later: tuple[Any, ...] = ()):
+        self.specs: list[Any] = [send_error, *later]
+        self.socks: list[Sock] = []
         self.made: list[KnockResponder] = []
 
+    @property
+    def sock(self) -> Sock:
+        return self.socks[0]
+
     def __call__(self, knock_id: str, **kw: Any) -> KnockResponder:
-        r = KnockResponder(knock_id, sock_factory=lambda: self.sock, **kw)
+        spec = self.specs[min(len(self.made), len(self.specs) - 1)]
+
+        def factory() -> Any:
+            if isinstance(spec, Unopenable):
+                raise spec.error
+            s = Sock(spec)
+            self.socks.append(s)
+            return s
+
+        r = KnockResponder(knock_id, sock_factory=factory, clock=lambda: 0.0, **kw)
         self.made.append(r)
         return r
 
     def packets(self) -> list[bytes]:
-        return list(self.sock.sent)
+        return [p for s in self.socks for p in s.sent]
 
 
 def no_announcer(knock_id: str, **kw: Any) -> Any:
@@ -1164,3 +1199,129 @@ def test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_
     err = fake.err.getvalue()
     assert "the coordinator chose worker for this machine (you asked for client)" in err, err
     assert len(srv.proof_claims()) == 1
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# P5 1라운드 엣지 감사 GAP(대기 중 생긴 파일 · 죽은 알림 · SIGTERM · SIGHUP · 시험 잠금)
+# ════════════════════════════════════════════════════════════════════════════
+
+THEIRS = 'server = "http://theirs:8787"\ntoken = "kept"\n'
+UNSAVED = (
+    "issued as 'build-01' but not saved — on the coordinator: rcm token revoke build-01, then "
+    "open a new window"
+)
+
+
+def at(clock: Clock, when: float, do: Callable[[], None]) -> Callable[[float], None]:
+    """시계를 미는 잠 — 시계가 `when` 을 처음 넘는 잠 뒤에 `do` 를 한 번 부른다."""
+    done: list[bool] = []
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if clock.t >= when and not done:
+            done.append(True)
+            do()
+
+    return sleep
+
+
+def put_theirs(cfg: Path, name: str = "worker.toml") -> Callable[[], None]:
+    def put() -> None:
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / name).write_text(THEIRS)
+
+    return put
+
+
+def test_p5_gap1_a_config_that_appears_while_waiting_is_kept_and_no_claim_is_sent(servers, cfg):
+    """P5 1라운드 GAP 1(a): 시작 때 없던 `worker.toml` 이 60분 대기 중에 생긴다(사용자 · 다른
+    `rcm setup`). ready 를 검증한 뒤 claim **전에** 다시 보고, `--force` 가 없으면 claim 0 ·
+    종료 2 · 그 파일 그대로다. 토큰은 나가지 않았다. `--force config` 면 claim 하고 바꾼다."""
+    clock = Clock()
+    fake = Fake(clock)
+    srv = servers(fake, open_after=5)
+    fake.world.sleep = at(clock, 4.0, put_theirs(cfg))
+    assert go(fake, *worker(server=srv.url)) == 2, fake.text
+    assert srv.claims == []
+    assert (cfg / "worker.toml").read_text() == THEIRS
+    err = fake.err.getvalue()
+    assert (
+        f"{cfg / 'worker.toml'} appeared while this machine was waiting — run again with --force "
+        "config, or move that file away (no claim was sent; nothing was written)"
+    ) in err, err
+    assert MAY_BE_ISSUED not in err
+
+    (cfg / "worker.toml").unlink()
+    clock2 = Clock()
+    fake2 = Fake(clock2)
+    srv2 = servers(fake2, open_after=5)
+    fake2.world.sleep = at(clock2, 4.0, put_theirs(cfg))
+    assert go(fake2, *worker("--force", "config", server=srv2.url)) == 0, fake2.text
+    assert tomllib.loads((cfg / "worker.toml").read_text())["token"] == srv2.coord.token
+
+
+def test_p5_gap1_two_runs_on_one_path_the_later_one_does_not_claim(servers, cfg):
+    """P5 1라운드 GAP 1: 같은 `worker.toml` 을 노리는 `rcm setup --knock` 둘이 같이 기다린다.
+    먼저 연결된 쪽(A)이 쓰고, 뒤에 ready 를 받은 쪽(B)은 claim 하지 않고 종료 2 다. A 의 토큰이
+    든 파일은 그대로다."""
+    clock_b = Clock()
+    fake_b = Fake(clock_b)
+    srv_b = servers(fake_b, open_after=5)
+    fake_a = Fake()
+    srv_a = servers(fake_a, name="build-01")
+    first: list[int] = []
+
+    def run_a() -> None:
+        first.append(go(fake_a, *worker(server=srv_a.url)))
+
+    fake_b.world.sleep = at(clock_b, 4.0, run_a)
+    assert go(fake_b, *worker(server=srv_b.url)) == 2, fake_b.text
+    assert first == [0], fake_a.text
+    assert srv_b.claims == [] and len(srv_a.proof_claims()) == 1
+    doc = tomllib.loads((cfg / "worker.toml").read_text())
+    assert (doc["server"], doc["token"]) == (srv_a.url, srv_a.coord.token)
+    assert "appeared while this machine was waiting" in fake_b.err.getvalue()
+
+
+def test_p5_gap1_a_config_that_appears_after_the_claim_is_not_replaced(monkeypatch, servers, cfg):
+    """P5 1라운드 GAP 1(b): claim 이 토큰을 받은 뒤 · 쓰기 전에 그 파일이 생긴다. 쓰지 않고
+    종료 1, 그 파일 그대로, 받은 토큰의 이름으로 폐기하라고 말한다(`_unsaved` 길)."""
+
+    def wrap(post: Callable[..., kc.Reply]) -> Callable[..., kc.Reply]:
+        def then_put(url: str, path: str, body: dict[str, Any], *a: Any) -> kc.Reply:
+            got = post(url, path, body, *a)
+            if is_claim(path, body):
+                put_theirs(cfg)()
+            return got
+
+        return then_put
+
+    intercept(monkeypatch, wrap)
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 1, fake.text
+    assert (cfg / "worker.toml").read_text() == THEIRS
+    err = fake.err.getvalue()
+    assert f"{cfg / 'worker.toml'} appeared after the claim — it was not replaced" in err, err
+    assert UNSAVED in err, err
+    assert len(srv.proof_claims()) == 1
+
+
+def test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced(monkeypatch, servers, cfg):
+    """P5 1라운드 GAP 1(b) 의 좁은 틈: 쓰기 직전 검사를 지난 뒤, 임시 파일을 쓰는 사이에 그
+    파일이 생긴다. 이름 바꾸기가 아니라 「없을 때만 만드는」 링크라서 덮지 않는다 — 종료 1, 그
+    파일 그대로, 임시 파일은 남지 않고, 폐기 안내다."""
+    real_fsync = os.fsync
+
+    def fsync_then_put(fd: int) -> None:
+        real_fsync(fd)
+        if not (cfg / "worker.toml").exists():
+            put_theirs(cfg)()
+
+    monkeypatch.setattr(os, "fsync", fsync_then_put)
+    fake = Fake()
+    srv = servers(fake)
+    assert go(fake, *worker(server=srv.url)) == 1, fake.text
+    assert (cfg / "worker.toml").read_text() == THEIRS
+    assert files_under(cfg) == ["worker.toml"]
+    assert UNSAVED in fake.err.getvalue(), fake.err.getvalue()
