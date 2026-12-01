@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 import rust_tool
 
 #: 자식이 띄우는 자손 둘 — 같은 그룹의 것, 그리고 감독자처럼 새 세션으로 나간 것. 둘 다 오래 잔다
@@ -87,3 +89,50 @@ def test_fl3_b_a_finished_tree_sweeps_what_its_leader_left_in_its_group(tmp_path
         assert got.survivors == []
     finally:
         _kill(pids)
+
+
+def test_fl3_c_a_failed_ps_is_an_error_not_an_empty_process_list(monkeypatch):
+    """FL3 — `ps` 가 실패하거나(종료 코드 0 아님) 아무것도 내지 않으면(자기 자신조차 없으면)
+    그것은 「남은 것 0」이 아니라 모름이다. 빈 목록으로 읽으면 `survivors == []` 가 거짓으로
+    초록이 된다."""
+
+    def fake(rc: int, out: str):
+        def run(argv, **_kw):
+            return subprocess.CompletedProcess(argv, rc, stdout=out, stderr="ps: no luck")
+
+        return run
+
+    me = f"{os.getpid()} 1 {os.getpgrp()} S python\n"
+    cases = [(1, ""), (1, me), (0, ""), (0, "1 0 1 Ss launchd\n")]
+    for rc, out in cases:
+        monkeypatch.setattr(rust_tool.subprocess, "run", fake(rc, out))
+        with pytest.raises(RuntimeError, match="ps"):
+            rust_tool._processes()
+    monkeypatch.setattr(rust_tool.subprocess, "run", fake(0, me))
+    assert [row[0] for row in rust_tool._processes()] == [os.getpid()]
+
+
+def test_fl3_d_a_reaped_child_s_reused_pid_gets_no_signal(tmp_path, monkeypatch):
+    """FL3 — 자식을 거둔 뒤에는 그 pid 가 다른 프로세스에게 다시 쓰였을 수 있다. 정리는 띄울
+    때 기록한 그룹에 아직 남은 것만 다룬다. 그 pid 를 뿌리로 자식을 찾지 않고, 그 pid 가 다시
+    우두머리가 된 그룹에 신호하지 않는다. 가짜 `ps` 가 재사용을 흉내 낸다 — 거둔 자식의 pid 로
+    남의 그룹 우두머리 하나, 그 아래 같은 그룹의 자식 하나, 그 pid 를 부모로 둔 다른 그룹의 자식
+    하나."""
+    tree = rust_tool.Tree([sys.executable, "-c", "pass"], cwd=tmp_path)
+    child = tree.proc.pid
+    me = os.getpid()
+    stranger_same_group, stranger_other_group = 4_000_001, 4_000_002
+    rows = [
+        (me, 1, os.getpgrp(), "S", "pytest"),
+        (child, 1, child, "Ss", "someone else's leader"),
+        (stranger_same_group, child, child, "S", "someone else's worker"),
+        (stranger_other_group, child, 777, "S", "someone else's helper"),
+    ]
+    sent: list[tuple[str, int]] = []
+    monkeypatch.setattr(rust_tool, "_processes", lambda: rows)
+    monkeypatch.setattr(rust_tool.os, "kill", lambda pid, _sig: sent.append(("kill", pid)))
+    monkeypatch.setattr(rust_tool.os, "killpg", lambda pg, _sig: sent.append(("killpg", pg)))
+    monkeypatch.setattr(rust_tool, "REAP_SECONDS", 0.2)
+    got = tree.finish(timeout=120)
+    assert got.returncode == 0, got.stderr
+    assert sent == [] and got.survivors == [], (sent, got.survivors)
