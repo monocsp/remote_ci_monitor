@@ -3649,6 +3649,7 @@
   var NEARBY_SEARCH_POLL_MS = 1000;    // 검색이 끝날 때까지 목록을 읽는 간격(§4.6 「머리」)
   var NEARBY_HIDDEN_KEY = "rcm.nearby.hidden";   // 이 브라우저에서 숨긴 knock id(§4.7 「웹」)
   var NEARBY_HIDDEN_MAX = 32;
+  var NEARBY_ERROR_MAX = 200;          // 화면에 보이는 서버 오류의 앞 글자 수
   var NEARBY_CHANGED_FIELDS = ["name", "os", "version", "role", "addr"];   // `changed_since_first` 의 순서
   // `core/pairing.py` 와 같은 꼴 — 코드는 base32 알파벳 10자, 이름 · 풀은 `PAIR_NAME_RE`
   var PAIR_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -3732,6 +3733,31 @@
     out.push(T(lang, "nearby.empty.wsl", { text: url }));
     return out;
   }
+  /** 빈 목록 자리에 그릴 것 — 「기기 없음」 문장과 꼬리말. 검색이 실패했으면(문서의 `search.ok`
+      false 거나 검색 요청 자체가 실패) null: 실패 머리줄만 남고 「기기 없음」 · 「망을 확인」 을
+      말하지 않는다(실패를 빈 결과로 그리지 않는다, PLAN fail-open). */
+  function nearbyEmptyBlock(doc, lang, url, searchFailed) {
+    var s = doc && doc.search;
+    if (searchFailed === true || (s && s.ok === false)) return null;   // mutcheck: nearby-failed-search-says-empty
+    return { text: T(lang, "nearby.empty"), hints: nearbyEmptyHints(doc, lang, url) };
+  }
+  /** `devices_truncated` > 0 이면 상태 줄 옆의 짧은 문장. 그 수는 기기 수가 아니라 넣지 못한
+      답 · 신청의 수다(§4.4 — 같은 knock id 가 여러 번 세질 수 있다). */
+  function nearbyTruncatedText(doc, lang) {
+    var n = doc && doc.devices_truncated;
+    if (!(isNum(n) && n > 0)) return null;
+    return T(lang, "nearby.truncated", { n: n });
+  }
+  /** 서버가 보낸 오류를 앞 200자만 — 긴 본문이 화면을 밀지 않게. 본문이 없으면 http 상태, 상태도
+      없으면 망 오류 문장. */
+  function nearbyErrorText(res, lang) {
+    var b = res && res.body;
+    if (b && typeof b === "object" && b.error) {
+      var s = String(b.error);
+      return s.length > NEARBY_ERROR_MAX ? s.slice(0, NEARBY_ERROR_MAX) + "…" : s;
+    }
+    return res && res.status ? "http " + res.status : T(lang, "version.edit.save.network");
+  }
   function nbVia(via, lang) {
     var v = Array.isArray(via) ? via : [];
     if (!v.length) return DASH;
@@ -3814,6 +3840,19 @@
       묻지 않았을 때 광고가 꺼진 서버면 「최대 30초」 가 아니라 `--server` 안내다(LF106). */
   function nearbyWindowLine(win, dev, advertiseOn, lang, tzName, nowMs, url) {
     if (!win || typeof win !== "object") return null;
+    // 페이지 시계로 만료가 지났으면 서버가 아직 열림이라 해도 기다리지 않는다. 시계를 모르면(NaN)
+    // 만료를 지어내지 않는다
+    var exp = parseIso(win.expires_at);
+    var live = win.state === "open" || win.state === "unknown";
+    if (live && exp != null && isNum(nowMs) && exp <= nowMs) {   // mutcheck: nearby-window-expired-still-waiting
+      return { state: "expired", text: T(lang, "nearby.window.expired_clock"), hint: null, cancellable: false, poll: false };
+    }
+    if (win.state === "unknown") {
+      return { state: "unknown", text: T(lang, "nearby.window.unknown", { detail: nbCell(win.error) }), hint: null, cancellable: false, poll: true };
+    }
+    if (win.state === "gone") {
+      return { state: "gone", text: T(lang, "nearby.window.gone"), hint: null, cancellable: false, poll: false };
+    }
     if (win.state === "open") {
       var hint = null;
       var asked = dev && Array.isArray(dev.via) && dev.via.indexOf("direct") >= 0;
@@ -3821,15 +3860,32 @@
         hint = advertiseOn === false   // mutcheck: nearby-via-hint-ignores-advertise
           ? T(lang, "nearby.window.advertise_off", { text: url }) : T(lang, "nearby.window.not_asked");
       }
-      return { state: "open", text: T(lang, "nearby.window.open", { clock: fmtClock(win.expires_at, tzName, nowMs) }), hint: hint, cancellable: true };
+      return { state: "open", text: T(lang, "nearby.window.open", { clock: fmtClock(win.expires_at, tzName, nowMs) }), hint: hint, cancellable: true, poll: true };
     }
     if (win.state === "used") {
       var who = (win.paired && win.paired.name) || win.name;
-      return { state: "used", text: T(lang, "nearby.window.used", { name: nbCell(who) }), hint: null, cancellable: false };
+      return { state: "used", text: T(lang, "nearby.window.used", { name: nbCell(who) }), hint: null, cancellable: false, poll: false };
     }
     var key = "nearby.window.closed." + win.reason;
     var text = win.reason && I18N.has(key) ? T(lang, key) : T(lang, "nearby.window.closed.other", { reason: nbCell(win.reason) });
-    return { state: "closed", text: text, hint: null, cancellable: false };
+    return { state: "closed", text: text, hint: null, cancellable: false, poll: false };
+  }
+  /** `GET /pair` 를 읽은 뒤의 창 — 응답에 그 창이 있으면 서버의 행, 읽었는데 없으면 gone(서버가
+      다시 시작했거나 목록에서 밀렸다), 못 읽었으면 unknown(만료 시각은 지난 값 그대로 두고 다시
+      읽는다). 모르는 것을 「기다리는 중」 으로 그리지 않는다. */
+  function nearbyWindowNext(prev, res, lang) {
+    var p = prev || {};
+    var base = { id: p.id, kind: p.kind, name: p.name || null, reason: null, expires_at: p.expires_at || null };
+    var rows = res && res.ok && res.body && Array.isArray(res.body.windows) ? res.body.windows : null;
+    if (rows) {
+      var found = rows.filter(function (x) { return x && x.id === p.id; })[0];
+      if (found) return found;
+      base.state = "gone";   // mutcheck: nearby-window-gone-kept-waiting
+      return base;
+    }
+    base.state = "unknown";
+    base.error = nearbyErrorText(res, lang);
+    return base;
   }
   /** 대화상자 값 → `POST /pair` 본문(§4.3 「열기」 · §4.7). 틀리면 `{ok: false, error}` — 보내지 않는다.
       코드는 정규화한 꼴로 본문에만 있다. form: {knockId, role, pool, name, replace, code}. */
@@ -3890,7 +3946,9 @@
     cleanLabel: nearbyCleanLabel, searchLine: nearbySearchLine, emptyHints: nearbyEmptyHints,
     rowModel: nearbyRowModel, viewersModel: nearbyViewersModel, windowLine: nearbyWindowLine,
     changedWarning: nearbyChangedWarning, openBody: nearbyOpenBody, pruneHidden: nearbyPruneHidden,
-    serverUrlHint: nearbyServerUrlHint, makeNearbyApi: makeNearbyApi
+    serverUrlHint: nearbyServerUrlHint, makeNearbyApi: makeNearbyApi,
+    windowNext: nearbyWindowNext, emptyBlock: nearbyEmptyBlock, truncatedText: nearbyTruncatedText,
+    errorDetail: nearbyErrorText
   };
 
   var storePure = {
@@ -4011,7 +4069,7 @@
     // `window` 는 이 페이지가 연 창 하나({id, kind, knockId, doc}), `hidden` 은 이 브라우저에서 숨긴 knock id.
     nearby: { api: null, doc: null, error: null, searching: false, searchError: null, timer: null,
       searchTimer: null, windowTimer: null, window: null, windowError: null, dialogId: null, sending: false,
-      hidden: null, seq: 0 }
+      hidden: null, seq: 0, searchPosting: false, dialogDev: null, dialogStatus: null }
   };
   function now() { return state.skewUnknown ? NaN : Date.now() + state.skewMs; }
   /** 지금을 ISO 로 — 시계 차이를 모르면 null(나이를 지어내지 않는다). */
@@ -4066,6 +4124,8 @@
     render();
     renderTokenButton();
     renderNav(); renderStore(); renderNearby();
+    var nbd = $("#nearby-dialog");
+    if (nbd && nbd.open) nearbyDialogTexts();
     if (state.cancelTarget) openCancel(state.cancelTarget);
     if (state.drawer.jobId != null) {
       var d = $("[data-drawer-title]");
@@ -5353,7 +5413,8 @@
   function focusKey(el) {
     if (!el || el === document.body) return null;
     if (el.id) return "#" + el.id;
-    var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull"];
+    var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
+      "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -7987,7 +8048,7 @@
     state.nearby.timer = setInterval(function () {
       if (state.view === "nearby" && state.conn.mode !== "paused" && !document.hidden) loadNearby();
     }, NEARBY_REFRESH_MS);
-    if (state.nearby.window && state.nearby.window.open) startNearbyWindowPoll();
+    if (state.nearby.window && nearbyWindowLive(state.nearby.window)) startNearbyWindowPoll();
   }
   function stopNearby() {
     clearInterval(state.nearby.timer); state.nearby.timer = null;
@@ -8007,32 +8068,37 @@
         // 못 읽었으면 「0대」가 아니라 실패다 — 지난 목록도 그리지 않는다(PLAN fail-open)
         state.nearby.doc = null; state.nearby.error = res;
       }
-      if (state.nearby.searching && !(state.nearby.doc && state.nearby.doc.search && state.nearby.doc.search.running)) {
+      // 서버가 검색 중이라 하면(새로 고침 뒤에도) 단추를 끄고 1초 주기로 끝을 본다. 검색 요청이
+      // 아직 나가는 중이면 그 전의 문서가 「끝남」 이라도 단추를 켜지 않는다
+      var running = !!(state.nearby.doc && state.nearby.doc.search && state.nearby.doc.search.running === true);
+      if (running) {
+        state.nearby.searching = true;
+        if (!state.nearby.searchTimer) pollNearbySearch();
+      } else if (state.nearby.searching && !state.nearby.searchPosting) {
         state.nearby.searching = false;
       }
       renderNearby();
     }).catch(function () {
       if (seq !== state.nearby.seq) return;
-      state.nearby.doc = null; state.nearby.error = { status: 0, body: null }; state.nearby.searching = false;
+      state.nearby.doc = null; state.nearby.error = { status: 0, body: null };
+      if (!state.nearby.searchPosting) state.nearby.searching = false;
       renderNearby();
     });
   }
-  function nearbyErrorDetail(res) {
-    var b = res && res.body;
-    if (b && typeof b === "object" && b.error) return String(b.error);
-    return res && res.status ? "http " + res.status : tr("version.edit.save.network");
-  }
+  function nearbyErrorDetail(res) { return nearbyErrorText(res, L()); }
   // 「검색」 — 누르면 바로 「검색 중」 · 단추 disabled, 그 뒤 1초마다 목록을 읽어 끝나기를 본다(LF49)
   function nearbySearch() {
     if (state.nearby.searching || !nearbyAdmin()) return;
-    state.nearby.searching = true; state.nearby.searchError = null;
+    state.nearby.searching = true; state.nearby.searchError = null; state.nearby.searchPosting = true;
     renderNearby();
     nearbyApi().search().then(function (res) {
+      state.nearby.searchPosting = false;
       if (!res.ok) {
         state.nearby.searching = false; state.nearby.searchError = res; renderNearby(); return;
       }
       pollNearbySearch();
     }).catch(function () {
+      state.nearby.searchPosting = false;
       state.nearby.searching = false; state.nearby.searchError = { status: 0, body: null }; renderNearby();
     });
   }
@@ -8048,19 +8114,30 @@
     clearInterval(state.nearby.windowTimer);
     state.nearby.windowTimer = setInterval(loadNearbyWindow, NEARBY_WINDOW_POLL_MS);
   }
+  function stopNearbyWindowPoll() {
+    clearInterval(state.nearby.windowTimer); state.nearby.windowTimer = null;
+  }
+  /** 이 페이지가 연 창의 지금 문서 — 아직 `GET /pair` 를 못 읽었으면 201 의 값으로. */
+  function nearbyWindowDoc(w) {
+    return w.doc || { id: w.id, kind: w.kind, state: "open", reason: null, expires_at: w.expiresAt, name: w.name };
+  }
+  /** 아직 읽을 값이 있는 창인가 — 열림이거나 잠깐 못 읽은 것이고, 페이지 시계로 만료 전이다. */
+  function nearbyWindowLive(w) {
+    var line = nearbyWindowLine(nearbyWindowDoc(w), null, null, L(), tz(), now(), "");
+    return !!(line && line.poll);
+  }
   function loadNearbyWindow() {
     var w = state.nearby.window;
     if (!w || !nearbyAdmin()) return;
-    nearbyApi().windows().then(function (res) {
+    // 만료 · 사라짐 · 닫힘이면 더 묻지 않는다 — 모르는 것을 「기다리는 중」 으로 그리지 않는다
+    if (!nearbyWindowLive(w)) { stopNearbyWindowPoll(); renderNearby(); return; }
+    function took(res) {
       if (state.nearby.window !== w) return;
-      var rows = res.ok && res.body && Array.isArray(res.body.windows) ? res.body.windows : null;
-      var found = rows && rows.filter(function (x) { return x && x.id === w.id; })[0];
-      if (found) {
-        w.doc = found; w.open = found.state === "open";
-        if (!w.open) { clearInterval(state.nearby.windowTimer); state.nearby.windowTimer = null; }
-      }
+      w.doc = nearbyWindowNext(nearbyWindowDoc(w), res, L());
+      if (!nearbyWindowLive(w)) stopNearbyWindowPoll();
       renderNearby();
-    }).catch(function () { /* 다음 주기에 다시 읽는다 — 마지막 상태를 그대로 둔다 */ });
+    }
+    nearbyApi().windows().then(took).catch(function () { took({ ok: false, status: 0, body: null }); });
   }
   function cancelNearbyWindow() {
     var w = state.nearby.window;
@@ -8077,7 +8154,7 @@
   function nearbyWindowHtml() {
     var w = state.nearby.window;
     if (!w) return "";
-    var doc = w.doc || { id: w.id, kind: w.kind, state: "open", reason: null, expires_at: w.expiresAt, name: w.name };
+    var doc = nearbyWindowDoc(w);
     var adv = state.nearby.doc && state.nearby.doc.advertise;
     var line = nearbyWindowLine(doc, nearbyDevice(w.knockId), adv ? adv.on : null, L(), tz(), now(), nearbyServerUrlHint(location.href));
     if (!line) return "";
@@ -8099,7 +8176,7 @@
       return '<span class="nb-fact" data-fact="' + esc(f.key) + '"><span class="lab">' + esc(f.label) + "</span> " + esc(f.value) + "</span>";
     }).join("");
     var w = state.nearby.window;
-    var connectable = !!m.id && !(w && w.open && w.knockId === m.id);
+    var connectable = !!m.id && !(w && w.knockId === m.id && nearbyWindowLive(w));
     return '<div class="nb-row' + (m.stale ? " stale" : "") + '" data-knock="' + esc(m.id) + '">'
       + '<div class="nb-top"><span class="nb-name" data-cut="nb-name" title="' + esc(m.title) + '">' + esc(m.name) + "</span>"
       + '<span class="nb-short mono">' + esc(m.short) + "</span>" + chips + "</div>"
@@ -8120,7 +8197,9 @@
     }
     return h + v.lines.map(function (l) { return '<p class="sub">' + esc(l) + "</p>"; }).join("") + "</section>";
   }
-  function renderNearby() {
+  // 다시 그려도 초점(검색 · 연결 · 숨기기 단추)이 제자리에 남는다 — 5초마다 innerHTML 을 바꾼다
+  function renderNearby() { withFocus(drawNearby); }
+  function drawNearby() {
     var body = $("[data-nearby-body]");
     if (!body || state.view !== "nearby") return;
     if (!nearbyAdmin()) {
@@ -8132,10 +8211,12 @@
     var url = nearbyServerUrlHint(location.href);
     var line = state.nearby.searching ? { state: "running", text: tr("nearby.searching"), hint: null, at: null }
       : nearbySearchLine(doc, L(), tz(), now());
+    var trunc = nearbyTruncatedText(doc, L());
     var head = '<div class="nb-head">'
       + '<button type="button" class="btn primary" data-nearby-search' + (state.nearby.searching ? " disabled" : "") + ">" + esc(tr("nearby.search")) + "</button>"
       + '<span class="nb-status" data-nearby-status-line data-state="' + esc(line.state) + '">' + esc(line.text) + "</span>"
       + (line.at ? '<span class="sub">' + esc(tr("nearby.search.at", { clock: line.at })) + "</span>" : "")
+      + (trunc ? '<span class="sub nb-trunc" data-nearby-truncated>' + esc(trunc) + "</span>" : "")
       + "</div>";
     if (line.hint) head += '<p class="sub nb-hint" data-nearby-search-hint>' + esc(line.hint) + "</p>";
     if (state.nearby.searchError) head += '<p class="sub nb-err">' + esc(tr("nearby.search.failed", { error: nearbyErrorDetail(state.nearby.searchError) })) + "</p>";
@@ -8150,8 +8231,12 @@
     var shown = nearbyDevices().filter(function (d) { return d && hidden.indexOf(d.id) < 0; });
     if (shown.length) h += '<div class="nb-list" data-nearby-list>' + shown.map(nearbyRowHtml).join("") + "</div>";
     else {
-      h += '<div class="empty nb-empty" data-nearby-empty><p>' + esc(tr("nearby.empty")) + "</p><ul>"
-        + nearbyEmptyHints(doc, L(), url).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ul></div>";
+      // 검색이 실패했으면 「기기 없음」 · 「망을 확인」 을 그리지 않는다 — 실패 머리줄만
+      var empty = nearbyEmptyBlock(doc, L(), url, !!state.nearby.searchError);
+      if (empty) {
+        h += '<div class="empty nb-empty" data-nearby-empty><p>' + esc(empty.text) + "</p><ul>"
+          + empty.hints.map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ul></div>";
+      }
     }
     var hiddenHere = nearbyDevices().length - shown.length;
     if (hiddenHere > 0) {
@@ -8170,6 +8255,22 @@
     state.lastTrigger = trigger || null;
     state.nearby.dialogId = id;
     state.nearby.sending = false;
+    state.nearby.dialogDev = dev;
+    state.nearby.dialogStatus = null;
+    nearbyDialogTexts();
+    $("#nearby-role").value = dev.role === "client" ? "client" : "worker";
+    $("#nearby-pool").value = "default";
+    $("#nearby-name").value = nearbyCleanLabel(dev.name);
+    $("#nearby-replace").checked = false;
+    $("#nearby-code").value = "";
+    renderNearbyDialogState();
+    if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    $("#nearby-code").focus();
+  }
+  /** 대화상자의 글 — 제목 · 기기 줄 · 바뀜 경고 · 평문 경고 · 상태 줄. 언어를 바꾸면 다시 쓴다. */
+  function nearbyDialogTexts() {
+    var dev = state.nearby.dialogDev;
+    if (!dev) return;
     var m = nearbyRowModel(dev, L(), tz(), now());
     $("[data-nearby-dialog-title]").textContent = tr("nearby.dialog.title", { name: m.name });
     $("[data-nearby-device]").textContent = tr("nearby.dialog.device", { name: m.name, hash: m.short });
@@ -8179,15 +8280,12 @@
     var plain = $("[data-nearby-plain]");
     var bare = nearbyPlainWarning(location.href);
     plain.textContent = bare ? tr("nearby.dialog.plain") : ""; plain.hidden = !bare;
-    $("#nearby-role").value = dev.role === "client" ? "client" : "worker";
-    $("#nearby-pool").value = "default";
-    $("#nearby-name").value = nearbyCleanLabel(dev.name);
-    $("#nearby-replace").checked = false;
-    $("#nearby-code").value = "";
-    $("[data-nearby-status]").textContent = "";
-    renderNearbyDialogState();
-    if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
-    $("#nearby-code").focus();
+    var st = state.nearby.dialogStatus;
+    $("[data-nearby-status]").textContent = st ? tr(st.key, st.args) : "";
+  }
+  function setNearbyStatus(key, args) {
+    state.nearby.dialogStatus = key ? { key: key, args: args || null } : null;
+    $("[data-nearby-status]").textContent = key ? tr(key, args) : "";
   }
   function renderNearbyDialogState() {
     var worker = $("#nearby-role").value === "worker";
@@ -8204,36 +8302,35 @@
     var id = state.nearby.dialogId;
     var dev = nearbyDevice(id);
     var codeInput = $("#nearby-code");
-    var status = $("[data-nearby-status]");
     var made = nearbyOpenBody({ knockId: id, role: $("#nearby-role").value, pool: $("#nearby-pool").value,
       name: $("#nearby-name").value, replace: $("#nearby-replace").checked, code: codeInput.value });
     if (!made.ok) {
-      status.textContent = tr(made.error === "name" ? "nearby.dialog.name_bad" : made.error === "pool" ? "nearby.dialog.pool_bad" : "nearby.dialog.code_bad");
+      setNearbyStatus(made.error === "name" ? "nearby.dialog.name_bad" : made.error === "pool" ? "nearby.dialog.pool_bad" : "nearby.dialog.code_bad");
       return;
     }
     codeInput.value = "";   // 보내자마자 비운다 — 코드는 아래 요청 본문에만 있다(LF5)
     state.nearby.sending = true;
     renderNearbyDialogState();
-    status.textContent = tr("nearby.dialog.sending");
+    setNearbyStatus("nearby.dialog.sending");
     var label = made.body.name || (dev && dev.name) || id;
     nearbyApi().open(made.body).then(function (res) {
       state.nearby.sending = false;
       if (res.ok && res.body && typeof res.body.id === "string") {
         state.nearby.window = { id: res.body.id, kind: res.body.kind || made.body.kind, knockId: id, label: label,
-          name: res.body.name || null, expiresAt: res.body.expires_at || null, open: true, doc: null };
+          name: res.body.name || null, expiresAt: res.body.expires_at || null, doc: null };
         state.nearby.windowError = null;
         var dlg = $("#nearby-dialog");
         if (dlg && dlg.open) dlg.close();
         renderNearby();
-        loadNearbyWindow();
         startNearbyWindowPoll();
+        loadNearbyWindow();
         return;
       }
-      status.textContent = tr("nearby.dialog.failed", { detail: nearbyErrorDetail(res) });
+      setNearbyStatus("nearby.dialog.failed", { detail: nearbyErrorDetail(res) });
       renderNearbyDialogState();
     }).catch(function () {
       state.nearby.sending = false;
-      status.textContent = tr("nearby.dialog.failed", { detail: tr("version.edit.save.network") });
+      setNearbyStatus("nearby.dialog.failed", { detail: tr("version.edit.save.network") });
       renderNearbyDialogState();
     });
   }
@@ -8259,7 +8356,10 @@
     dlg.addEventListener("change", renderNearbyDialogState);
     $("[data-nearby-cancel]").addEventListener("click", function () { dlg.close(); });
     // 닫히면 친 코드를 지운다 — 보내지 않고 닫아도 칸에 남지 않는다
-    dlg.addEventListener("close", function () { $("#nearby-code").value = ""; state.nearby.dialogId = null; restoreTrigger(); });
+    dlg.addEventListener("close", function () {
+      $("#nearby-code").value = ""; state.nearby.dialogId = null; state.nearby.dialogDev = null; state.nearby.dialogStatus = null;
+      restoreTrigger();
+    });
   }
 
   function applyHash() {
