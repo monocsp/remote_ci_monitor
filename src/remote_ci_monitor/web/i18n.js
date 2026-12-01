@@ -923,6 +923,15 @@
     "nearby.dialog.gone": "This machine is no longer in the list. The server will not open a window for it until it asks again; search again.",
     "nearby.window.cancel": "Cancel",
     "nearby.window.cancel_failed": function (a) { return "Could not cancel: " + a.detail; },
+    "nearby.window.late": function (a) { return "The window opened; the server's answer came late (" + a.detail + ")."; },
+    "nearby.dialog.checking": function (a) { return "No clear answer (" + a.detail + "). Reading the server's windows to see whether it opened…"; },
+    "nearby.dialog.not_opened": function (a) {
+      return "Not connected: " + a.detail + ". The server lists no window for this machine, so the window did not open.";
+    },
+    "nearby.dialog.open_unknown": function (a) {
+      return "Not known whether the window opened: " + a.detail + ", and the server's windows could not be read. "
+        + "Check before you connect again; rcm pair --cancel --" + a.kind + " closes an open window.";
+    },
     "nearby.dialog.title": function (a) { return "Connect " + a.name; },
     "nearby.dialog.device": function (a) { return "On the machine's screen: " + a.name + " · " + a.hash; },
     "nearby.dialog.role": "Role",
@@ -2256,6 +2265,15 @@
     "nearby.dialog.gone": "이 기기가 목록에서 빠졌습니다. 기기가 다시 신청하기 전에는 서버가 창을 열지 않습니다. 다시 검색합니다.",
     "nearby.window.cancel": "취소",
     "nearby.window.cancel_failed": function (a) { return "취소하지 못했습니다: " + a.detail; },
+    "nearby.window.late": function (a) { return "창은 열렸습니다. 서버의 답이 늦었습니다(" + a.detail + ")."; },
+    "nearby.dialog.checking": function (a) { return "답이 분명하지 않습니다(" + a.detail + "). 창이 열렸는지 서버의 창 목록을 읽는 중…"; },
+    "nearby.dialog.not_opened": function (a) {
+      return "연결하지 못했습니다: " + a.detail + ". 서버 목록에 이 기기의 창이 없어서 창은 열리지 않았습니다.";
+    },
+    "nearby.dialog.open_unknown": function (a) {
+      return "창이 열렸는지 모릅니다: " + a.detail + ", 서버의 창 목록도 읽지 못했습니다. "
+        + "다시 연결하기 전에 확인합니다. 열린 창은 rcm pair --cancel --" + a.kind + " 로 닫습니다.";
+    },
     "nearby.dialog.title": function (a) { return a.name + " 연결"; },
     "nearby.dialog.device": function (a) { return "기기 화면에 보이는 것: " + a.name + " · " + a.hash; },
     "nearby.dialog.role": "역할",

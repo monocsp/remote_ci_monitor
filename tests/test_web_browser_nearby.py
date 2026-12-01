@@ -1494,8 +1494,9 @@ def test_losing_the_token_forgets_the_windows_so_a_new_token_does_not_bring_them
             " document.querySelector('#tok-dialog form').requestSubmit(); return true; })()"
         )
         _js_wait(c, _q("#nearby [data-nearby-search]") + " !== null")
-        n_list, n_win = _count(c, "nearby"), _count(c, "windows")
-        _js_wait(c, f"window.rcmNearbyCalls.filter((x) => x[0] === 'nearby').length > {n_list}")
+        _js_wait(c, _q("#nearby [data-nearby-connect]") + " !== null")
+        n_win = _count(c, "windows")
+        # 창 읽기는 2초마다 — 따라가는 창이 남아 있으면 페이지 시계로 2.5초 안에 한 번은 돈다
         _page_wait(c, 2500)
         assert c.eval(WINDOW) is None, "the old window line came back with the new token"
         assert _count(c, "windows") == n_win, _calls(c)
