@@ -1004,7 +1004,9 @@ nothing.
 - **Search** asks the network for about three seconds. While it runs the button is disabled and the
   status reads *Searching…*; then it shows how many machines are listed. A search that could not
   send (for example macOS refused Local Network access) says *Search failed* with the reason and a
-  hint — it is never drawn as 0 machines.
+  hint — it is never drawn as 0 machines, and an empty list under a failed search gets no
+  *no machine* line or empty-list hints. When the server's list limits left answers out, a short
+  line beside the status says how many (a count of answers, not of machines).
 - **Each machine** shows its name (cut to one line; the whole name is in the tooltip), a short tag,
   its address, OS, rcm version, the role it asks for, how it was seen (*mDNS only (not confirmed)*
   until the machine itself asks this server), when it was first and last seen, and — if its name,
@@ -1023,11 +1025,15 @@ nothing.
   Nothing is refused for it.
 - **The window** you opened shows under the search line: waiting for the machine, then *Connected*
   or why it closed (cancelled, expired, too many wrong codes, the machine reported a different code).
-  **Cancel** closes it.
+  **Cancel** closes it. The page does not show *waiting* for what it cannot vouch for: when the
+  server no longer lists the window (it restarted), or the page's clock is past the window's expiry,
+  it says so and stops asking; when the window cannot be read, it says the state is unknown and
+  reads again. **Cancel** is there only while the window is open. A code that the server refused
+  (the dialog stays open) is gone from the box too; type it again to resend.
 - **Computers that looked for this server** lists the addresses that asked the network for this
   server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
-  cleared on restart, and a source address can be forged. When the server does not advertise it
-  says *Not recorded*.
+  cleared on restart, and a source address can be forged. When nothing is recorded it says *Not
+  recorded* — advertising is off or the responder is not running.
 
 ## 11. A second machine
 
