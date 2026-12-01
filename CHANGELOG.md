@@ -20,7 +20,7 @@ of a key bumps that number and is listed here.
   `POST /pair/knock/claim`, which share a rate limit of 40 requests per address and 400 in total
   per 10 seconds (`429 knock_rate_limited`). The list, the search and the addresses that looked for
   this server stay in memory and are visible to admins only; the server never connects to a
-  machine. See [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows).
+  machine. See [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
 
 ## [0.14.2] - 2026-12-01
 
