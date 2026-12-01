@@ -1507,3 +1507,39 @@ def test_p5_gap3_an_ignored_sighup_stays_ignored(servers, cfg):
     finally:
         signal.signal(signal.SIGHUP, before)
     assert seen == [signal.SIG_IGN]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_p5_gap4_an_unwritable_config_folder_names_the_token_to_revoke(servers, cfg):
+    """P5 1라운드 GAP 4(시험 잠금): 설정 폴더를 쓸 수 없다. claim 이 토큰을 받은 뒤 쓰기가
+    실패한다 — 종료 1, 파일 0(임시 파일도), 그 토큰의 이름으로 폐기하라는 안내."""
+    cfg.mkdir(parents=True)
+    cfg.chmod(0o500)
+    try:
+        fake = Fake()
+        srv = servers(fake)
+        code = go(fake, *worker(server=srv.url))
+    finally:
+        cfg.chmod(0o700)
+    assert code == 1, fake.text
+    err = fake.err.getvalue()
+    assert f"cannot write {cfg / 'worker.toml'}: " in err, err
+    assert UNSAVED in err, err
+    assert files_under(cfg) == []
+    assert len(srv.proof_claims()) == 1
+
+
+def test_p5_gap4_a_closed_stdout_stops_before_any_knock(servers, cfg):
+    """P5 1라운드 GAP 4: stdout 이 닫혀 코드를 보일 수 없다 — 아무도 이 기기를 연결할 수 없으니
+    신청 · 알림 전에 종료 1 이고 그 까닭을 말한다. 기기 비밀은 나가지 않았다."""
+    announcer = Announcer()
+    fake = Fake(announcer=announcer)
+    srv = servers(fake)
+    fake.world.discover = lambda: found_at(srv.url)
+    fake.out.close()
+    assert go(fake, *worker()) == 1
+    err = fake.err.getvalue()
+    assert "cannot show the code on stdout (" in err, err
+    assert ") — nothing was sent; nothing was written" in err, err
+    assert srv.knocks == [] and announcer.made == []
+    assert files_under(cfg) == []
