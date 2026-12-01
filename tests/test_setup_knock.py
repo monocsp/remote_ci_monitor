@@ -800,7 +800,7 @@ def test_lf104_under_wsl_the_lan_mode_warns_once_before_the_waiting_line(tmp_pat
         f"warning: {cli.WSL_MULTICAST_HINT} — pass --server <URL> if no coordinator shows up"
     )
 
-    fake2 = Fake(Clock(interrupt_at=1.0))
+    fake2 = Fake(Clock(interrupt_at=1.0), platform="linux")
     srv = Recorder()
     try:
         srv.routes[("POST", "/pair/knock")] = lambda r, s: jbody(200, {"v": 1, "state": "waiting"})
@@ -808,6 +808,8 @@ def test_lf104_under_wsl_the_lan_mode_warns_once_before_the_waiting_line(tmp_pat
     finally:
         srv.close()
     assert cli.WSL_MULTICAST_HINT not in fake2.err.getvalue()
+    # 경고는 없어도 신청의 `os` 는 `wsl` 이다(§4.2 「TXT 키」)
+    assert json.loads(srv.seen[0].body)["os"] == "wsl"
 
 
 def test_lf105_found_zero_coordinators_at_once_then_every_120_seconds(cfg):
