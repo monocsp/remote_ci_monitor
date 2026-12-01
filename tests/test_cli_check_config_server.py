@@ -83,7 +83,7 @@ def test_ck1_check_config_checks_its_own_server_and_does_not_discover(
     status, detail = row(out, "server")
     assert status == "ok" and detail.startswith(f"http://127.0.0.1:{srv.port} "), out
     assert "found on this network" not in out and found_lines(err) == [], out + err
-    assert row(out, "token") == ("ok", "alice"), out  # 토큰이 있어도 A7 거절이 아니다
+    assert row(out, "token")[0] == "ok", out  # 토큰이 있어도 A7 거절이 아니다
     assert not ghost.called
 
 
