@@ -1,0 +1,716 @@
+"""M5w PR3 서버 — knock 창 · 직접 신청 · claim · mismatch · 속도 상한(docs/m5w-workplan.md §4.2 ·
+§4.3 · §4.4 「속도 상한」 · §4.7 · §7).
+
+서버는 in-process HTTP(`test_pairing_server.PairServer`, 주입 시계)다. 기기는 진짜 기기 코드가
+아니라 `core.knock` 로 와이어대로 신청 · claim 을 보내는 시험용 기기(`Device`)다. 진짜 기기와
+함께 도는 행은 PR5 의 e2e 가 맡는다.
+
+출발 주소가 여럿 필요한 시험은 소켓 없이 핸들러를 부른다(`send`). HTTP 로 가면 출발 주소가
+언제나 127.0.0.1 이기 때문이다. 기기 비밀 · 코드 · 토큰은 실행 중에 만든다(§8 — 커밋하는 64자
+hex 리터럴은 없다). 시계는 손으로 민다. 진짜 잠은 없다.
+"""
+
+from __future__ import annotations
+
+import base64
+import email.message
+import hashlib
+import io
+import json
+import secrets
+import threading
+from typing import Any
+
+import pytest
+
+from remote_ci_monitor import cli
+from remote_ci_monitor import pairing as pairing_mod
+from remote_ci_monitor import server as server_mod
+from remote_ci_monitor.core import pairing as cp
+from remote_ci_monitor.core.knock import (
+    knock_claim_proof,
+    knock_id_of,
+    verify_knock_ready,
+    verify_knock_response,
+)
+from remote_ci_monitor.store import StoreError
+from test_pairing_server import PairServer
+
+WAITING = b'{"v":1,"state":"waiting"}'
+BAD_KNOCK = b'{"error":"bad knock request","code":"bad_knock_request"}'
+NO_WINDOW = b'{"error":"no open pairing window for that code","code":"no_pairing_window"}'
+RATE_LIMITED = "knock_rate_limited"
+ADDR = "192.0.2.10"
+
+
+# ── 시험용 기기 ─────────────────────────────────────────────────────────────
+
+
+_CODE_KEYS: dict[str, bytes] = {}
+
+
+def code_key_of(code: str) -> bytes:
+    """scrypt 는 코드마다 한 번만(시험이 빨리 돌게)."""
+    if code not in _CODE_KEYS:
+        _CODE_KEYS[code] = cp.pair_code_key(code)
+    return _CODE_KEYS[code]
+
+
+class Device:
+    """와이어대로 말하는 시험용 기기 — 기기 비밀 · 코드는 실행마다 새로 만든다(§4.2)."""
+
+    def __init__(
+        self,
+        host_name: str = "mac-mini",
+        *,
+        os_name: str = "macos",
+        version: str = "0.15.0",
+        role: str = "worker",
+        secret: str | None = None,
+    ) -> None:
+        self.secret = secret or secrets.token_hex(32)
+        self.knock_id = knock_id_of(self.secret)
+        self.short = self.knock_id[:6]
+        self.host_name = host_name
+        self.os_name = os_name
+        self.version = version
+        self.role = role
+        self.code = pairing_mod.new_code()
+        self.nonce = ""
+        self.worker_nonce = ""
+
+    @property
+    def code_key(self) -> bytes:
+        return code_key_of(self.code)
+
+    def knock_body(self, **override: Any) -> dict[str, Any]:
+        self.nonce = secrets.token_hex(32)
+        body = {
+            "v": 1,
+            "knock_secret": self.secret,
+            "host_name": self.host_name,
+            "os": self.os_name,
+            "version": self.version,
+            "role": self.role,
+            "nonce": self.nonce,
+        }
+        body.update(override)
+        return body
+
+    def claim_body(self, window_id: str, kind: str, *, code_key: bytes | None = None) -> dict:
+        self.worker_nonce = secrets.token_hex(32)
+        key = self.code_key if code_key is None else code_key
+        return {
+            "v": 1,
+            "knock_secret": self.secret,
+            "window_id": window_id,
+            "host_name": self.host_name,
+            "worker_nonce": self.worker_nonce,
+            "proof": knock_claim_proof(
+                key, self.knock_id, window_id, kind, self.host_name, self.worker_nonce
+            ),
+        }
+
+    def mismatch_body(self, window_id: str) -> dict:
+        return {"v": 1, "knock_secret": self.secret, "window_id": window_id, "mismatch": True}
+
+
+# ── 출발 주소를 고르는 요청(소켓 없이 핸들러를 부른다) ──────────────────────
+
+
+def send(
+    ps: PairServer,
+    path: str,
+    body: Any = None,
+    *,
+    addr: str = ADDR,
+    method: str = "POST",
+    raw: bytes | None = None,
+    token: str | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """`client_address` 를 `addr` 로 둔 핸들러에 요청 하나를 넣고 (상태, 헤더, 본문 바이트)."""
+    data = raw if raw is not None else (b"" if body is None else json.dumps(body).encode())
+    h = server_mod.Handler.__new__(server_mod.Handler)
+    msg = email.message.Message()
+    msg["Content-Length"] = str(len(data))
+    msg["Content-Type"] = "application/json"
+    if token is not None:
+        msg["Authorization"] = f"Bearer {ps.tokens.get(token, token)}"
+    h.headers = msg
+    h.command, h.path = method, path
+    h.request_version, h.requestline = "HTTP/1.1", f"{method} {path} HTTP/1.1"
+    h.client_address = (addr, 40000)
+    h.close_connection = False
+    h.app = ps.app
+    h.server = ps.httpd
+    h.wfile = io.BytesIO()
+    h.body = server_mod._BodyReader(io.BytesIO(data), len(data))
+    h.rfile = h.body
+    h._dispatch_inner()
+    out = h.wfile.getvalue()
+    head, _, payload = out.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split()[1])
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(":")
+        headers[k.strip().lower()] = v.strip()
+    return status, headers, payload
+
+
+def knock(ps: PairServer, dev: Device, *, addr: str = ADDR, **override: Any) -> tuple[int, Any]:
+    status, _, payload = send(ps, "/pair/knock", dev.knock_body(**override), addr=addr)
+    return status, payload
+
+
+def claim(ps: PairServer, body: dict, *, addr: str = ADDR) -> tuple[int, bytes]:
+    status, _, payload = send(ps, "/pair/knock/claim", body, addr=addr)
+    return status, payload
+
+
+def open_knock(ps: PairServer, dev: Device, kind: str = "worker", **body: Any):
+    return ps.req(
+        "POST",
+        "/pair",
+        token="admin",
+        json_body={"kind": kind, "knock_id": dev.knock_id, "code": dev.code, **body},
+    )
+
+
+def opened_knock(ps: PairServer, dev: Device, kind: str = "worker", **body: Any) -> dict:
+    status, doc = open_knock(ps, dev, kind, **body)
+    assert status == 201, (status, doc)
+    return doc
+
+
+def windows(ps: PairServer) -> list[dict]:
+    status, doc = ps.req("GET", "/pair", token="admin")
+    assert status == 200, doc
+    return doc["windows"]
+
+
+def window(ps: PairServer, wid: str) -> dict:
+    return next(w for w in windows(ps) if w["id"] == wid)
+
+
+def failures(ps: PairServer, kind: str = "worker") -> int:
+    state = ps.app.pair_window_state(kind)
+    assert state is not None
+    return state["failures"]
+
+
+def token_rows(ps: PairServer) -> int:
+    return int(ps.store._conn().execute("SELECT COUNT(*) FROM tokens").fetchone()[0])
+
+
+def paired_rows(ps: PairServer) -> int:
+    q = "SELECT COUNT(*) FROM tokens WHERE pair_id IS NOT NULL"
+    return int(ps.store._conn().execute(q).fetchone()[0])
+
+
+def ready_window(ps: PairServer, dev: Device, kind: str = "worker", **body: Any) -> dict:
+    """기기가 신청해 목록에 오른 뒤 관리자가 창을 열고, 기기가 ready 를 받는다."""
+    assert knock(ps, dev)[1] == WAITING
+    opened_knock(ps, dev, kind, **body)
+    status, payload = knock(ps, dev)
+    assert status == 200, payload
+    ready = json.loads(payload)
+    assert verify_knock_ready(dev.code_key, dev.knock_id, dev.nonce, ready), ready
+    return ready
+
+
+@pytest.fixture
+def ps(tmp_path):
+    s = PairServer(tmp_path)
+    yield s
+    s.close()
+
+
+# ── 창 열기 · 권한 ──────────────────────────────────────────────────────────
+
+
+def test_lf2_knock_windows_open_only_with_an_admin_bearer_token(tmp_path):
+    for read_auth in ("none", "basic"):
+        s = PairServer(tmp_path / read_auth, read_auth=read_auth)
+        try:
+            dev = Device()
+            assert knock(s, dev)[1] == WAITING
+            body = {"kind": "worker", "knock_id": dev.knock_id, "code": dev.code}
+            seen = [s.req("POST", "/pair", json_body=body)[0]]
+            seen.append(s.req("POST", "/pair", token="alice", json_body=body)[0])
+            seen.append(s.req("POST", "/pair", token="build-02", json_body=body)[0])
+            basic = f"macmini-admin:{s.tokens['admin']}".encode()
+            auth = {"Authorization": "Basic " + base64.b64encode(basic).decode()}
+            seen.append(s.req("POST", "/pair", json_body=body, headers=auth)[0])
+            assert set(seen) <= {401, 403}, (read_auth, seen)
+            assert windows(s) == []
+        finally:
+            s.close()
+
+
+def test_lf4_the_code_is_nowhere_after_a_knock_window_opens(ps):
+    dev = Device()
+    assert knock(ps, dev)[1] == WAITING
+    status, doc = open_knock(ps, dev)
+    assert status == 201, doc
+    assert doc["code"] is None and doc["knock_id"] == dev.knock_id
+    texts = [json.dumps(doc)]
+    texts.append(json.dumps(ps.req("GET", "/pair", token="admin")[1]))
+    texts.append(json.dumps(ps.req("GET", "/pair/nearby", token="admin")[1]))
+    texts.append(json.dumps(ps.req("GET", "/api/status", token="admin")[1]))
+    texts.append(json.dumps(ps.req("GET", "/api/machines", token="admin")[1]))
+    texts.extend(ps.logs)
+    blob = "\n".join(texts)
+    assert cp.format_pair_code(dev.code) not in blob
+    assert dev.code not in blob
+
+
+def test_lf6_a_taken_name_refuses_the_claim_and_keeps_the_window_and_the_old_token(ps):
+    old = ps.store.add_token("mac-mini", admin=False, now=ps.clock())
+    dev = Device("mac-mini")
+    ready = ready_window(ps, dev)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"))
+    assert status == 409 and json.loads(payload)["code"] == "name_taken", payload
+    assert window(ps, ready["window_id"])["state"] == "open"
+    assert ps.req("GET", "/api/whoami", token=old)[0] == 200
+
+
+def test_lf7_the_admin_picks_the_kind_and_admin_is_not_a_kind(ps):
+    dev = Device("build-box", role="worker")
+    ready = ready_window(ps, dev, "client")
+    assert ready["kind"] == "client" and ready["pool"] is None
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "client"))
+    assert status == 200, payload
+    assert verify_knock_response(
+        dev.code_key,
+        knock_id=dev.knock_id,
+        window_id=ready["window_id"],
+        kind="client",
+        host_name=dev.host_name,
+        worker_nonce=dev.worker_nonce,
+        body=json.loads(payload),
+    )
+    info = ps.store.verify_token(json.loads(payload)["token"])
+    assert (info.kind, info.pool, info.admin) == ("client", None, False)
+    other = Device("other-box")
+    assert knock(ps, other)[1] == WAITING
+    admins = sum(1 for t in ps.store.list_tokens() if t.admin)
+    status, doc = open_knock(ps, other, "admin")
+    assert (status, doc["code"]) == (400, "bad_pair_admin_request")
+    assert sum(1 for t in ps.store.list_tokens() if t.admin) == admins
+
+
+def test_lf10_a_replayed_claim_and_six_wrong_proofs_never_mint_a_second_token(ps):
+    dev = Device()
+    ready = ready_window(ps, dev)
+    body = dev.claim_body(ready["window_id"], "worker")
+    status, payload = claim(ps, body)
+    assert status == 200, payload
+    before = token_rows(ps)
+    assert claim(ps, body) == (404, NO_WINDOW)
+    dev2 = Device("build-two")
+    ready2 = ready_window(ps, dev2)
+    wrong = code_key_of(pairing_mod.new_code())
+    answers = [
+        claim(ps, dev2.claim_body(ready2["window_id"], "worker", code_key=wrong)) for _ in range(6)
+    ]
+    assert answers == [(404, NO_WINDOW)] * 6
+    w = window(ps, ready2["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "too_many_wrong_codes")
+    assert token_rows(ps) == before
+
+
+def test_lf24_an_unused_knock_window_expires_on_the_server_clock(ps):
+    dev = Device()
+    ready = ready_window(ps, dev, ttl_minutes=10)
+    ps.clock.advance(599)
+    assert window(ps, ready["window_id"])["state"] == "open"
+    assert json.loads(knock(ps, dev)[1])["state"] == "ready"
+    ps.clock.advance(2)
+    w = window(ps, ready["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "expired")
+    assert w["closed_at"] == w["expires_at"]
+    assert knock(ps, dev) == (200, WAITING)
+
+
+def test_lf26_rcm_pair_sees_the_knock_window_and_cancel_closes_it(
+    ps, capsys, monkeypatch, tmp_path
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("RCM_CONFIG", "RCM_SERVER", "RCM_TOKEN", "RCM_CLIENT_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    dev = Device()
+    ready = ready_window(ps, dev)
+    admin = ["--server", f"http://127.0.0.1:{ps.port}", f"--token={ps.tokens['admin']}"]
+    rc = cli.main(["pair", "--worker", *admin])
+    out, err = capsys.readouterr()
+    assert rc == 1, err
+    assert "a worker pairing window is already open until" in err, err
+    assert "rcm pair --cancel --worker" in err, err
+    assert cli.main(["pair", "--cancel", "--worker", *admin]) == 0, capsys.readouterr().err
+    w = window(ps, ready["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "cancelled")
+
+
+def test_lf34_a_loopback_server_without_public_url_opens_no_knock_window(tmp_path):
+    s = PairServer(tmp_path, public_url="", bind="127.0.0.1")
+    try:
+        dev = Device()
+        assert knock(s, dev)[1] == WAITING
+        status, doc = open_knock(s, dev)
+        assert (status, doc["code"]) == (409, "pair_unreachable")
+        assert windows(s) == []
+    finally:
+        s.close()
+
+
+def test_lf36_two_admins_opening_the_same_kind_get_one_201_and_one_409(ps):
+    ps.tokens["admin2"] = ps.store.add_token("second-admin", admin=True, now=ps.clock())
+    a, b = Device("box-a"), Device("box-b")
+    for d in (a, b):
+        assert knock(ps, d)[1] == WAITING
+        d.code_key  # noqa: B018 — scrypt 를 미리 돌려 두 요청이 거의 같이 잠금에 닿게
+    barrier = threading.Barrier(2)
+    results: dict[str, tuple[int, Any]] = {}
+
+    def go(name: str, dev: Device, token: str) -> None:
+        barrier.wait()
+        body = {"kind": "worker", "knock_id": dev.knock_id, "code": dev.code}
+        results[name] = ps.req("POST", "/pair", token=token, json_body=body)
+
+    threads = [
+        threading.Thread(target=go, args=("a", a, "admin")),
+        threading.Thread(target=go, args=("b", b, "admin2")),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    statuses = sorted(r[0] for r in results.values())
+    assert statuses == [201, 409], results
+    loser = next(r for r in results.values() if r[0] == 409)
+    assert loser[1]["code"] == "pair_window_open"
+
+
+def test_lf39_the_open_and_paired_log_lines_name_the_machine_but_hold_no_secret(ps):
+    dev = Device("mac-mini")
+    ready = ready_window(ps, dev)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"), addr="192.0.2.44")
+    assert status == 200, payload
+    out = json.loads(payload)
+    opened = [line for line in ps.logs if "window opened by" in line]
+    assert len(opened) == 1, ps.logs
+    assert "macmini-admin" in opened[0] and "mac-mini" in opened[0] and dev.short in opened[0]
+    paired = [line for line in ps.logs if "paired from 192.0.2.44" in line]
+    assert len(paired) == 1, ps.logs
+    assert f"knock {dev.short}" in paired[0]
+    blob = "\n".join(ps.logs)
+    for secret in (dev.code, cp.format_pair_code(dev.code), out["token"], out["pair_secret"]):
+        assert secret not in blob
+
+
+def test_lf63_a_mismatch_report_closes_the_window_and_mints_nothing(ps):
+    dev = Device()
+    ready = ready_window(ps, dev)
+    status, payload = claim(ps, dev.mismatch_body(ready["window_id"]))
+    assert status == 200 and json.loads(payload) == {
+        "v": 1,
+        "state": "closed",
+        "reason": "code_mismatch",
+    }
+    w = window(ps, ready["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "code_mismatch")
+    assert paired_rows(ps) == 0
+    assert any("closed — the machine reported a different code" in line for line in ps.logs)
+
+
+def test_lf65_a_cli_exchange_does_not_see_a_knock_window(ps):
+    dev = Device()
+    ready_window(ps, dev)
+    body = ps.exchange_body(dev.code, "worker", "build-01")
+    status, doc = ps.exchange(body)
+    assert (status, doc["code"]) == (404, "no_pairing_window")
+    assert failures(ps) == 0
+
+
+def test_lf66_hundreds_of_anonymous_knocks_and_claims_run_no_scrypt(ps, monkeypatch):
+    dev = Device()
+    ready = ready_window(ps, dev)
+    stranger = Device("stranger")
+    wrong_key = code_key_of(pairing_mod.new_code())
+    calls: list[int] = []
+    real = hashlib.scrypt
+
+    def spy(*a: Any, **kw: Any) -> bytes:
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(hashlib, "scrypt", spy)
+    for i in range(300):
+        if i % 10 == 0:
+            ps.clock.advance(10)  # 속도 상한 창을 넘긴다 — 여기서 보는 것은 scrypt 다
+        assert knock(ps, dev)[0] == 200
+        assert knock(ps, stranger)[0] == 200
+        status, _ = claim(ps, stranger.claim_body(ready["window_id"], "worker", code_key=wrong_key))
+        assert status == 404
+    assert calls == []
+
+
+def test_lf67_the_knock_routes_are_anonymous_writes_and_the_nearby_routes_are_not(tmp_path):
+    import test_pairing_server as probe
+
+    for read_auth in ("none", "basic"):
+        s = PairServer(tmp_path / read_auth, read_auth=read_auth)
+        try:
+            for path in ("/pair/knock", "/pair/knock/claim"):
+                assert s.req("POST", path, body=b"{}", raw=True)[0] == 400
+                for method in ("PUT", "DELETE"):
+                    assert s.req(method, path, body=b"{}", raw=True)[0] == 405
+            assert s.req("GET", "/pair/nearby", raw=True)[0] == 401
+            assert s.req("POST", "/pair/nearby/search", body=b"{}", raw=True)[0] == 401
+            assert {("POST", "/pair/knock"), ("POST", "/pair/knock/claim")} <= probe.ANON_ACCEPTED[
+                read_auth
+            ]
+        finally:
+            s.close()
+
+
+def test_lf68_a_knock_id_not_in_the_nearby_list_is_device_gone(ps):
+    dev = Device()
+    status, doc = open_knock(ps, dev)
+    assert (status, doc["code"]) == (409, "device_gone")
+    assert doc["error"] == "that machine is no longer waiting — search again"
+    assert windows(ps) == []
+
+
+def test_lf86_a_stranger_who_copies_a_knock_id_gets_the_plain_waiting_bytes(ps):
+    stranger = Device("stranger")
+    assert knock(ps, stranger) == (200, WAITING)
+    dev = Device()
+    ready_window(ps, dev)
+    assert knock(ps, stranger) == (200, WAITING)
+
+
+def test_lf87_another_secret_cannot_claim_or_close_the_window(ps):
+    dev = Device()
+    ready = ready_window(ps, dev)
+    other = Device("other")
+    wid = ready["window_id"]
+    assert claim(ps, other.claim_body(wid, "worker", code_key=dev.code_key)) == (404, NO_WINDOW)
+    assert claim(ps, other.mismatch_body(wid)) == (404, NO_WINDOW)
+    w = window(ps, wid)
+    assert w["state"] == "open"
+    assert failures(ps) == 0
+
+
+def test_lf88_a_right_secret_cannot_reach_another_knock_window_or_a_cli_window(ps):
+    me = Device("me")
+    assert knock(ps, me)[1] == WAITING
+    them = Device("them")
+    ready = ready_window(ps, them)
+    cli_doc = ps.opened("client")
+    cli_key = code_key_of(cp.normalize_pair_code(cli_doc["code"]))
+    assert claim(ps, me.claim_body(ready["window_id"], "worker", code_key=them.code_key)) == (
+        404,
+        NO_WINDOW,
+    )
+    assert claim(ps, me.claim_body(cli_doc["id"], "client", code_key=cli_key)) == (404, NO_WINDOW)
+    assert window(ps, ready["window_id"])["state"] == "open"
+    assert window(ps, cli_doc["id"])["state"] == "open"
+    assert failures(ps, "worker") == 0 and failures(ps, "client") == 0
+
+
+def malformed_knocks(dev: Device) -> list[dict]:
+    good = dev.knock_body()
+    out = []
+    for key in good:
+        out.append({k: v for k, v in good.items() if k != key})
+    out.append({**good, "knock_id": dev.knock_id})
+    out.append({**good, "extra": 1})
+    out.append({**good, "knock_secret": dev.secret[:-1]})
+    out.append({**good, "knock_secret": dev.secret.upper()})
+    out.append({**good, "os": "windows"})
+    out.append({**good, "role": "admin"})
+    return out
+
+
+def malformed_claims(dev: Device, wid: str) -> list[dict]:
+    good = dev.claim_body(wid, "worker")
+    out = [{k: v for k, v in good.items() if k != key} for key in good]
+    out.append({**good, "knock_id": dev.knock_id})
+    out.append({**good, "mismatch": True})
+    out.append({**good, "knock_secret": "zz" * 32})
+    out.append({**dev.mismatch_body(wid), "mismatch": False})
+    return out
+
+
+def test_lf90_bad_shapes_are_the_same_400_with_or_without_a_window(ps):
+    dev = Device()
+    before = [send(ps, "/pair/knock", b)[::2] for b in malformed_knocks(dev)]
+    assert set(before) == {(400, BAD_KNOCK)}
+    fake_wid = secrets.token_hex(8)
+    before_claims = [send(ps, "/pair/knock/claim", b)[::2] for b in malformed_claims(dev, fake_wid)]
+    assert set(before_claims) == {(400, BAD_KNOCK)}
+    ps.clock.advance(10)  # 속도 상한의 다음 창 — 여기서 보는 것은 꼴 검사다
+    ready = ready_window(ps, dev)
+    after = [send(ps, "/pair/knock", b)[::2] for b in malformed_knocks(dev)]
+    assert after == before
+    claims = malformed_claims(dev, ready["window_id"])
+    assert {send(ps, "/pair/knock/claim", b)[::2] for b in claims} == {(400, BAD_KNOCK)}
+    assert failures(ps) == 0
+    assert window(ps, ready["window_id"])["state"] == "open"
+
+
+def test_lf91_a_body_over_one_kib_is_413_and_adds_no_row(ps):
+    big = json.dumps({"v": 1, "pad": "x" * 1100}).encode()
+    for path in ("/pair/knock", "/pair/knock/claim"):
+        assert send(ps, path, raw=big)[0] == 413
+    assert ps.req("GET", "/pair/nearby", token="admin")[1]["devices"] == []
+
+
+def test_lf92_non_json_non_utf8_and_deep_bodies_are_400_not_500(ps):
+    for path in ("/pair/knock", "/pair/knock/claim"):
+        for raw in (b"{nope", b"\xff\xfe{}", b"[" * 1000):
+            assert send(ps, path, raw=raw)[::2] == (400, BAD_KNOCK), (path, raw[:4])
+
+
+def test_lf93_a_store_failure_after_a_right_proof_closes_the_window_as_pair_failed(ps, monkeypatch):
+    dev = Device()
+    ready = ready_window(ps, dev)
+
+    def broken(*a: Any, **kw: Any) -> str:
+        raise StoreError("disk full")
+
+    monkeypatch.setattr(ps.store, "add_paired_token", broken)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"))
+    assert status == 503 and json.loads(payload)["code"] == "pair_failed", payload
+    w = window(ps, ready["window_id"])
+    assert (w["state"], w["reason"]) == ("closed", "pair_failed")
+    assert paired_rows(ps) == 0
+
+
+def test_lf94_knock_id_and_code_go_together(ps):
+    dev = Device()
+    assert knock(ps, dev)[1] == WAITING
+    for body in ({"knock_id": dev.knock_id}, {"code": dev.code}):
+        status, doc = ps.req("POST", "/pair", token="admin", json_body={"kind": "worker", **body})
+        assert (status, doc["code"]) == (400, "bad_pair_admin_request"), doc
+    assert windows(ps) == []
+
+
+def test_lf95_a_badly_shaped_code_is_400_and_the_answer_does_not_echo_it(ps):
+    dev = Device()
+    assert knock(ps, dev)[1] == WAITING
+    for code in ("ABCDEFGHJ", "ABCDEFGH0J", 1234567890):
+        status, doc = open_knock(ps, dev, code=code)
+        assert (status, doc["code"]) == (400, "bad_pair_admin_request"), doc
+        assert str(code) not in json.dumps(doc)
+    assert windows(ps) == []
+
+
+def test_lf96_one_address_gets_40_answers_then_429_with_retry_after(ps):
+    dev = Device()
+    seen = []
+    for _ in range(100):
+        status, headers, payload = ps.req(
+            "POST", "/pair/knock", json_body=dev.knock_body(), raw=True
+        )
+        seen.append(status)
+        if status == 429:
+            doc = json.loads(payload)
+            assert doc["code"] == RATE_LIMITED
+            assert doc["error"] == "too many knock requests — try again in a few seconds"
+            assert headers.get("Retry-After") == "10"
+            assert headers.get("Connection") == "close"
+    assert seen == [200] * 40 + [429] * 60
+
+
+def test_lf97_fifty_addresses_share_the_total_of_400(ps):
+    dev = Device()
+    seen = []
+    for i in range(50):
+        for _ in range(10):
+            status, headers, payload = send(
+                ps, "/pair/knock", dev.knock_body(), addr=f"192.0.2.{i + 1}"
+            )
+            seen.append(status)
+            if status == 429:
+                assert json.loads(payload)["code"] == RATE_LIMITED
+                assert headers["retry-after"] == "10"
+    assert seen.count(200) == 400
+    assert seen.count(429) == 100
+
+
+def test_lf102_the_device_secret_is_in_no_answer_list_or_log(ps):
+    dev = Device()
+    ready = ready_window(ps, dev)
+    status, payload = claim(ps, dev.claim_body(ready["window_id"], "worker"))
+    assert status == 200, payload
+    dev2 = Device("second")
+    ready2 = ready_window(ps, dev2)
+    assert claim(ps, dev2.mismatch_body(ready2["window_id"]))[0] == 200
+    dev3 = Device("third")
+    assert knock(ps, dev3)[1] == WAITING
+    texts = [payload.decode(), json.dumps(opened_knock(ps, dev3))]
+    texts.append(json.dumps(ps.req("GET", "/pair", token="admin")[1]))
+    texts.append(json.dumps(ps.req("GET", "/pair/nearby", token="admin")[1]))
+    texts.extend(ps.logs)
+    blob = "\n".join(texts)
+    for d in (dev, dev2, dev3):
+        assert d.secret not in blob
+
+
+def test_lf115_knock_and_claim_count_in_the_same_bucket(ps):
+    dev = Device()
+    wid = secrets.token_hex(8)
+    first = [knock(ps, dev)[0] for _ in range(40)]
+    assert first == [200] * 40
+    assert claim(ps, dev.claim_body(wid, "worker"))[0] == 429
+    ps.clock.advance(10)
+    second = [claim(ps, dev.claim_body(wid, "worker"))[0] for _ in range(40)]
+    assert second == [404] * 40
+    assert knock(ps, dev)[0] == 429
+
+
+def test_lf116_a_new_window_empties_the_table(ps):
+    app = ps.app
+    for i in range(360):
+        assert app.knock_admit(f"10.1.{i // 250}.{i % 250}")
+    for _ in range(40):
+        assert app.knock_admit("192.0.2.77")
+    assert not app.knock_admit("192.0.2.77")
+    ps.clock.advance(10)
+    assert app.knock_admit("192.0.2.77")
+    assert app.knock_rate.tracked_addrs() == 1
+    for w in range(20):
+        ps.clock.advance(10)
+        for i in range(400):
+            app.knock_admit(f"10.{2 + w}.{i // 250}.{i % 250}")
+            assert app.knock_rate.tracked_addrs() <= 400
+
+
+def test_lf117_refused_requests_do_not_fill_the_total(ps):
+    app = ps.app
+    for n in range(5):
+        for _ in range(40):
+            assert app.knock_admit(f"192.0.2.{n + 1}")
+    for _ in range(300):
+        assert not app.knock_admit("192.0.2.1")
+    assert [app.knock_admit("192.0.2.99") for _ in range(40)] == [True] * 40
+
+
+def test_lf118_a_steady_flood_writes_one_summary_line_a_minute(ps):
+    dev = Device()
+    ps.clock.advance(0.05)
+    tick_ms = 50
+    while tick_ms < 125_000:
+        send(ps, "/pair/knock", dev.knock_body(), addr="192.0.2.30")
+        tick_ms += 100
+        ps.clock.advance(0.1)
+    lines = [line for line in ps.logs if "over the rate limit" in line]
+    assert len(lines) == 3, lines
+    for line in lines:
+        assert "192.0.2.30" in line and "refused " in line
+        assert dev.secret not in line
