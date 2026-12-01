@@ -279,6 +279,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      신호 마스크) (`tools/live_proc.py`, `tests/test_live_proc.py`, PR #287 batch-6)
      batch-7 이 여덟을 더했다: 따옴표 포트 · 설정의 8787 · 워커와 클라이언트의 서버 찾기 · 확인
      못 한 옛 기록 덮기 · ps 의 이상한 종료 · `RCM_SERVER_BIND` · `RCM_SERVER_PORT`
+  M5w PR1 — 여덟: ready MAC 이 kind 를 안 덮음 · knock id 를 파생하지 않음 · TXT 에 키를 더함 ·
+     `_rcm._tcp` 답을 knock 으로 읽음 · 이름을 정리하지 않음(`core/knock.py` · `core/mdns.py`),
+     서버 응답기가 knock 규칙으로 답함 · 조회자 훅이 모든 질문에 불림 · 검색이 수집 상한을 무시
+     (`mdns.py`, `docs/m5w-workplan.md` §7 「변이」 · `tests/test_knock_wire.py` ·
+     `tests/test_mdns_knock.py`)
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -16766,6 +16771,109 @@ MUTANTS = (
             "tests/test_doctor_cli.py::"
             "test_dp1_doctor_measures_the_service_python_behind_a_spaced_trampoline",
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
+        ),
+    ),
+    # ── M5w PR1 — knock 와이어 · mDNS knock 레코드 · 조회자 훅 · 검색(m5w §7 「변이」) ──
+    Mutant(
+        # ready proof 가 kind 를 덮지 않는다 — 관리자가 고른 kind 를 경로 위에서 바꿔도 기기가
+        # 알아채지 못한다
+        name="knock-ready-mac-skips-kind",
+        path="src/remote_ci_monitor/core/knock.py",
+        old=(
+            "    return pair_mac(code_key, KNOCK_READY_LABEL, knock_id, nonce, window_id, kind,"
+            " _opt_text(pool))\n"
+        ),
+        new=(
+            "    return pair_mac(code_key, KNOCK_READY_LABEL, knock_id, nonce, window_id,"
+            " _opt_text(pool))\n"
+        ),
+        tests=(
+            "tests/test_knock_wire.py::test_lf85_fixed_vectors_for_the_knock_id_and_the_three_macs",
+        ),
+    ),
+    Mutant(
+        # knock id 가 기기 비밀의 앞 32자다 — 공개 TXT 가 비밀의 절반을 알린다(결정 420)
+        name="knock-id-not-derived",
+        path="src/remote_ci_monitor/core/knock.py",
+        old=(
+            "    return hashlib.sha256(enc(KNOCK_ID_LABEL, knock_secret))"
+            ".hexdigest()[:KNOCK_ID_LENGTH]\n"
+        ),
+        new="    return knock_secret[:KNOCK_ID_LENGTH]\n",
+        tests=(
+            "tests/test_knock_wire.py::test_lf85_fixed_vectors_for_the_knock_id_and_the_three_macs",
+        ),
+    ),
+    Mutant(
+        # knock TXT 에 호스트 전체 이름이 실린다 — 키 여섯 밖의 값이 같은 망에 나간다
+        name="knock-txt-extra-key",
+        path="src/remote_ci_monitor/core/knock.py",
+        old='        "role": role,\n    }\n',
+        new='        "role": role,\n        "host": str(host_name),\n    }\n',
+        tests=(
+            "tests/test_knock_wire.py::test_lf43_knock_txt_has_exactly_the_six_keys_and_fits_a_packet",
+        ),
+    ),
+    Mutant(
+        # `_rcm._tcp` 서버 답도 knock 으로 읽는다 — 코디네이터가 대기 기기 목록에 섞인다
+        name="knock-records-accept-rcm-service",
+        path="src/remote_ci_monitor/core/mdns.py",
+        old=(
+            "        if r.rtype == TYPE_PTR and _norm(r.name) == KNOCK_SERVICE"
+            " and isinstance(r.data, str):\n"
+        ),
+        new=(
+            "        if r.rtype == TYPE_PTR and _norm(r.name) in (KNOCK_SERVICE, SERVICE)"
+            " and isinstance(r.data, str):\n"
+        ),
+        tests=("tests/test_knock_wire.py::test_lf18_answers_of_other_services_are_never_knocks",),
+    ),
+    Mutant(
+        # 서버 응답기가 knock 규칙으로 답한다 — `rcm discover` 에 서버가 안 보인다
+        name="mdns-responder-answers-knock-service",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        return should_answer(questions, self.instance, self.host)\n",
+        new="        return should_answer_knock(questions, self.instance)\n",
+        tests=(
+            "tests/test_mdns_packets.py::"
+            "test_lf55_server_answers_and_goodbye_are_the_base_golden_bytes",
+        ),
+    ),
+    Mutant(
+        # 조회자 훅이 서버 이름의 A · SRV · TXT 풀이에도 불린다 — 웹 주소를 연 브라우저가
+        # 「조회자」 로 잡힌다(결정 394)
+        name="viewer-hook-counts-any-question",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        if self.on_query is not None and addr and asks_for_service(questions):\n",
+        new=(
+            "        if self.on_query is not None and addr"
+            " and should_answer(questions, self.instance, self.host):\n"
+        ),
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_lf84_on_query_fires_only_for_service_ptr_and_any_questions",
+        ),
+    ),
+    Mutant(
+        # 검색이 수집 상한을 무시한다 — 가짜 knock 홍수가 서버 메모리를 채운다(결정 419)
+        name="knock-search-collect-uncapped",
+        path="src/remote_ci_monitor/mdns.py",
+        old="                elif len(found) < limit:\n",
+        new="                elif True:\n",
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_lf101_search_keeps_128_distinct_ids_and_counts_the_372_it_dropped",
+        ),
+    ),
+    Mutant(
+        # 읽은 TXT 이름을 정리하지 않는다 — bidi · 제어 문자가 목록에 그대로 간다
+        name="knock-name-not-cleaned",
+        path="src/remote_ci_monitor/core/knock.py",
+        old='        "name": clean_knock_name(kv.get("name", "")),\n',
+        new='        "name": kv.get("name", ""),\n',
+        tests=(
+            "tests/test_knock_wire.py::"
+            "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
         ),
     ),
 )
