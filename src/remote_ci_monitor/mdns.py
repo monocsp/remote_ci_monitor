@@ -443,7 +443,9 @@ def search_knocks(
     """같은 망의 대기 기기를 묻는다(서버의 「검색」). 임의 포트 소켓에서 `_rcm-knock._tcp.local.`
     PTR 질의를 0 · 0.4초에 두 번(LAN + 루프백, `discover` 와 같은 규칙) 보내고 `timeout` 동안 답을
     모은다. 깨진 패킷은 건너뛴다. 같은 knock id 의 답은 마지막 값으로 합치고 출발 주소는 처음 본
-    순서로 `KNOCK_SEARCH_ADDRS_MAX` 개까지 남긴다. 검색 질의는 멀티캐스트 그룹으로만 나간다.
+    순서로 `KNOCK_SEARCH_ADDRS_MAX` 개까지 남긴다. goodbye(TTL 0)는 `gone` 으로 남되 대기 기기의
+    자리를 차지하지 않는다: 상한이 차면 대기 기기에 자리를 내주고, 처음 보는 id 의 goodbye 는
+    빈칸이 있을 때만 남는다. 검색 질의는 멀티캐스트 그룹으로만 나간다.
     답한 기기의 주소로는 아무것도 보내지 않는다(결정 404)."""
     try:
         sock = sock_factory() if sock_factory else _querier_socket()
@@ -500,10 +502,21 @@ def search_knocks(
                     if src and src not in addrs and len(addrs) < KNOCK_SEARCH_ADDRS_MAX:
                         addrs = (*addrs, src)
                     found[knock.knock_id] = replace(knock, addrs=addrs)
+                elif knock.gone:
+                    # 처음 보는 id 의 goodbye 는 빈칸에만 남긴다(서버가 앞선 검색의 행을 지우는
+                    # 근거, §4.4 「떠남」). 기기를 가린 게 아니라 버려도 `dropped` 에 세지 않는다
+                    if len(found) < limit:
+                        found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
                 elif len(found) < limit:
                     found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
                 else:
-                    dropped += 1
+                    # 상한이 찼으면 goodbye 칸(먼저 온 것)을 대기 기기에 내준다. 없으면 버린다
+                    leaving = next((kid for kid, k in found.items() if k.gone), None)
+                    if leaving is None:
+                        dropped += 1
+                    else:
+                        del found[leaving]
+                        found[knock.knock_id] = replace(knock, addrs=(src,) if src else ())
     finally:
         try:
             sock.close()
