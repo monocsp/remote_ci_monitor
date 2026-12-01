@@ -46,11 +46,13 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -1505,6 +1507,50 @@ class _KnockInterrupted(KeyboardInterrupt):
         self.plan = plan
 
 
+def _knock_signals() -> Callable[[], None]:
+    """`--knock` 이 기다리는 동안 SIGTERM(`kill` · 서비스 관리자) · SIGHUP(터미널 · SSH 가 닫힘)을
+    Ctrl-C 와 같게 — KeyboardInterrupt 로 — 받는다(P5 1라운드 GAP 3, `rcm pair` 의
+    `cli._pair_signals` 와 같은 규칙). 그래야 goodbye 가 나가고, claim 을 보낸 뒤면 「토큰이
+    발급됐을 수 있다」 를 말한다. 무시하게 띄운 신호(`nohup`)는 그대로 두고, 메인 스레드가 아니면
+    아무것도 바꾸지 않는다. 돌려주는 함수가 원래 처리기로 돌린다."""
+
+    def as_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt
+
+    saved: list[tuple[int, Any]] = []
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name, None)
+            if sig is None or signal.getsignal(sig) is signal.SIG_IGN:
+                continue
+            try:
+                saved.append((sig, signal.signal(sig, as_interrupt)))
+            except (OSError, ValueError):
+                pass
+
+    def restore() -> None:
+        for sig, old in saved:
+            try:
+                # 파이썬 밖에서 건 처리기는 None 으로 읽힌다 — 기본 동작으로 돌린다
+                signal.signal(sig, signal.SIG_DFL if old is None else old)
+            except (OSError, ValueError, TypeError):
+                pass
+
+    return restore
+
+
+def _knock_end(announcement: Any, plan: Plan, restore: Callable[[], None]) -> None:
+    """기다림의 끝: goodbye 를 보내고 신호 처리기를 돌려놓는다. goodbye 를 보내는 사이의 Ctrl-C ·
+    신호도 지금 계획(다시 계획했으면 그것, 받은 토큰이 있으면 그 이름)으로 경계에 넘긴다."""
+    try:
+        if announcement is not None:
+            announcement.stop()
+    except KeyboardInterrupt:
+        raise _KnockInterrupted(plan) from None
+    finally:
+        restore()
+
+
 def _knock_replan(args: argparse.Namespace, world: World, kind: str) -> Plan:
     """⑤ 관리자가 고른 kind 가 `--role` 과 다르면 그 kind 로 ① 을 다시 한다 — 파일 검사 포함,
     토큰 0 인 상태다(결정 399, LF64). 다시 묻지 않는다."""
@@ -1548,6 +1594,7 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
     if server is not None:
         plain_warnings(server)
     announcement: kc.Announcement | None = None
+    restore = _knock_signals()
     try:
         if server is None:
             announcement = kc.Announcement(
@@ -1594,6 +1641,14 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
                 raise
             if doc is None:
                 continue  # 창이 닫혔다 — 다시 기다린다
+            # 받은 즉시 — 그 뒤(goodbye 중)의 Ctrl-C · 신호가 폐기할 이름을 말하게(P5 1라운드 GAP 3)
+            job.issued = Issued(
+                name=doc["name"],
+                pool=doc["pool"],
+                presets_count=doc["presets_count"],
+                token=doc["token"],
+                pair_secret=doc["pair_secret"],
+            )
             break
     except KeyboardInterrupt:
         raise _KnockInterrupted(plan) from None  # 다시 계획한 계획을 경계로 넘긴다
@@ -1602,17 +1657,9 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
             raise SetupUsage(str(e)) from None
         raise SetupFailed(str(e)) from None
     finally:
-        if announcement is not None:
-            announcement.stop()
+        _knock_end(announcement, plan, restore)
     job.url = ready.url  # LAN 모드면 찾은 그 코디네이터(`Found.address`)
     job.replaced = plan.config.exists()
-    job.issued = Issued(
-        name=doc["name"],
-        pool=doc["pool"],
-        presets_count=doc["presets_count"],
-        token=doc["token"],
-        pair_secret=doc["pair_secret"],
-    )
     plan.files[0].data = _paired_config(plan, job, job.issued)
     plan.files[0].exclusive = "config" not in _forced(args)
     return plan

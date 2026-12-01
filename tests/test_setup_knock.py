@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
 import tomllib
 from collections.abc import Callable
@@ -1398,3 +1399,111 @@ def test_p5_gap2_a_send_error_at_start_that_is_not_blocked_is_the_same_rule(serv
     lan_only = f"{WAITING} — asking the coordinators found on this network (not announcing)"
     assert lan_only in err, err
     assert len(announcer.made) == 2
+
+
+def raise_at(clock: Clock, when: float, sig: int) -> Callable[[float], None]:
+    return at(clock, when, lambda: signal.raise_signal(sig))
+
+
+class Outside:
+    """시험 밖의 신호 처리기 — setup 이 제 것을 걸었다가 돌려놓는지 본다. 이것이 불리면 setup 이
+    그 신호를 받지 못한 것이다."""
+
+    def __init__(self, sig: int):
+        self.sig = sig
+        self.reached: list[int] = []
+
+    def __call__(self, signum: int, frame: Any) -> None:
+        self.reached.append(signum)
+
+    def __enter__(self) -> Outside:
+        self.before = signal.signal(self.sig, self)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        signal.signal(self.sig, self.before)
+
+
+def test_p5_gap3_sigterm_while_waiting_is_like_ctrl_c(servers, cfg):
+    """P5 1라운드 GAP 3: 기다리는 동안 SIGTERM(`kill` · 서비스 관리자)을 받으면 Ctrl-C 와 같다 —
+    goodbye, 종료 130, 쓴 것 0. 처리기는 기다림 안에서만이고 끝나면 원래 것으로 돌아간다."""
+    with Outside(signal.SIGTERM) as outside:
+        announcer = Announcer()
+        clock = Clock()
+        fake = Fake(clock, announcer=announcer)
+        srv = servers(fake, open_after=10**6)
+        fake.world.discover = lambda: found_at(srv.url)
+        fake.world.sleep = raise_at(clock, 6.0, signal.SIGTERM)
+        code = go(fake, *worker())
+        after = signal.getsignal(signal.SIGTERM)
+    assert code == 130, fake.text
+    assert "interrupted — nothing was written" in fake.err.getvalue()
+    assert goodbyes(announcer.packets()) == [announcer.packets()[-1]]
+    assert files_under(cfg) == []
+    assert outside.reached == [] and after is outside
+
+
+def test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued(
+    monkeypatch, servers, cfg
+):
+    """P5 1라운드 GAP 3: 터미널이 닫혀(SIGHUP) claim 을 보낸 직후 멈춘다 — 종료 130, 쓴 것 0,
+    「a token may have been issued」 안내(Ctrl-C 와 같다)."""
+
+    def wrap(post: Callable[..., kc.Reply]) -> Callable[..., kc.Reply]:
+        def then_hup(url: str, path: str, body: dict[str, Any], *a: Any) -> kc.Reply:
+            got = post(url, path, body, *a)
+            if is_claim(path, body):
+                signal.raise_signal(signal.SIGHUP)
+            return got
+
+        return then_hup
+
+    intercept(monkeypatch, wrap)
+    with Outside(signal.SIGHUP) as outside:
+        fake = Fake()
+        srv = servers(fake)
+        code = go(fake, *worker(server=srv.url))
+        after = signal.getsignal(signal.SIGHUP)
+    assert code == 130, fake.text
+    assert INTERRUPTED_MAY_BE_ISSUED in fake.err.getvalue(), fake.err.getvalue()
+    assert files_under(cfg) == []
+    assert outside.reached == [] and after is outside
+
+
+def test_p5_gap3_sigterm_during_the_goodbye_after_a_claim_names_the_token(
+    monkeypatch, servers, cfg
+):
+    """P5 1라운드 GAP 3: claim 이 토큰을 받은 뒤 goodbye 를 보내는 사이에 SIGTERM — 종료 130,
+    쓴 것 0. 토큰은 발급됐으니 그 이름으로 폐기하라고 말한다."""
+    real_stop = kc.stop_announcing
+
+    def stop_then_term(responder: Any) -> None:
+        real_stop(responder)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(kc, "stop_announcing", stop_then_term)
+    with Outside(signal.SIGTERM) as outside:
+        fake = Fake(announcer=Announcer())
+        srv = servers(fake)
+        fake.world.discover = lambda: found_at(srv.url)
+        code = go(fake, *worker())
+    assert code == 130, fake.text
+    err = fake.err.getvalue()
+    assert f"interrupted — nothing was written; {UNSAVED}" in err, err
+    assert files_under(cfg) == []
+    assert outside.reached == []
+
+
+def test_p5_gap3_an_ignored_sighup_stays_ignored(servers, cfg):
+    """P5 1라운드 GAP 3: `nohup` 처럼 SIGHUP 을 무시하게 띄웠으면 기다리는 동안에도 그대로다."""
+    seen: list[Any] = []
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        clock = Clock()
+        fake = Fake(clock)
+        srv = servers(fake, open_after=3)
+        fake.world.sleep = at(clock, 1.0, lambda: seen.append(signal.getsignal(signal.SIGHUP)))
+        assert go(fake, *worker(server=srv.url)) == 0, fake.text
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert seen == [signal.SIG_IGN]
