@@ -395,6 +395,36 @@ def test_lf36_two_admins_opening_the_same_kind_get_one_201_and_one_409(ps):
     assert loser[1]["code"] == "pair_window_open"
 
 
+def test_lf36_b_one_machine_has_one_open_window_whatever_the_kind(ps):
+    """한 knock id 에 열린 창은 kind 와 상관없이 하나다(P5 GAP). worker 창이 열린 기기에 client
+    창을 또 열면 같은 409 `pair_window_open` 이고 창은 그대로 하나다. 그래서 기기가 ready 로 받는
+    창과 근처 목록 행이 보이는 창이 언제나 같다. 다른 기기 · CLI 창은 kind 당 하나 규칙 그대로다."""
+    dev = Device("box-one")
+    ready = ready_window(ps, dev, "worker")
+    first = window(ps, ready["window_id"])
+    status, doc = open_knock(ps, dev, "client")
+    assert (status, doc["code"]) == (409, "pair_window_open"), doc
+    assert doc["expires_at"] == first["expires_at"]
+    assert "worker pairing window is already open" in doc["error"], doc
+    opened = [(w["id"], w["kind"]) for w in windows(ps) if w["state"] == "open"]
+    assert opened == [(ready["window_id"], "worker")]
+    status, payload = knock(ps, dev)
+    again = json.loads(payload)
+    assert (status, again["state"], again["window_id"], again["kind"]) == (
+        200,
+        "ready",
+        ready["window_id"],
+        "worker",
+    )
+    rows = ps.req("GET", "/pair/nearby", token="admin")[1]["devices"]
+    row = next(d for d in rows if d["id"] == dev.knock_id)
+    assert (row["window"]["id"], row["window"]["kind"]) == (ready["window_id"], "worker")
+    # 다른 기기의 client 창은 열린다 — 막는 것은 한 기기의 둘째 창뿐이다
+    other = Device("box-two")
+    assert knock(ps, other)[1] == WAITING
+    assert open_knock(ps, other, "client")[0] == 201
+
+
 def test_lf39_the_open_and_paired_log_lines_name_the_machine_but_hold_no_secret(ps):
     dev = Device("mac-mini")
     ready = ready_window(ps, dev)
