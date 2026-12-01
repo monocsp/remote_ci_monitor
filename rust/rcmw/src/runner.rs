@@ -1233,6 +1233,41 @@ mod tests {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 
+    /// 잡을 지켜보다 끝내는 시험 스레드(취소를 걸거나 감독자를 죽인다)
+    fn actor<T: Send + 'static>(obs: &Arc<Obs>, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+        let _ = obs;
+        std::thread::spawn(f)
+    }
+
+    #[test]
+    fn fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test_binary() {
+        // FL3 (rcm-ci 잡 4527 · 4566): 감독자 시험 셋은 SIGTERM 에만 끝나는 잡을 띄우고 행위
+        // 스레드가 취소하거나 감독자를 죽인다. 그 스레드가 `read_pid` 의 10초 시한에 패닉하면 아무도
+        // 잡을 끝내지 않아 `run_job` 이 돌아오지 않고 시험 바이너리가 멈춘다(7시간 넘게, 감독자
+        // 셋과 함께). 실패한 행위 스레드는 취소를 걸어 잡을 끝내야 한다 — 시험은 빨갛게 끝난다
+        let dir = scratch("actorfail");
+        let obs = Arc::new(Obs::default());
+        let failed = actor(&obs, || panic!("no pid before the deadline (simulated)"));
+        let mut s = spec(&dir, &[]);
+        s.argv = sh("trap 'exit 0' TERM; while :; do sleep 0.1; done");
+        s.grace_seconds = 1;
+        let (tx, rx) = mpsc::channel();
+        let runner = {
+            let obs = obs.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(run(&s, &obs));
+            })
+        };
+        let ended = rx.recv_timeout(Duration::from_secs(30));
+        if ended.is_err() {
+            obs.cancel.store(true, Ordering::SeqCst); // 빨간 판도 끝나게
+        }
+        runner.join().unwrap();
+        assert!(failed.join().is_err(), "the actor was meant to fail");
+        let r = ended.expect("run_job never returned after its actor failed: the test binary would hang").unwrap();
+        assert!(r.cancelled && r.group_gone == Some(true), "{r:?}");
+    }
+
     /// `rcmw` 바이너리(감독자). 시험 바이너리는 `rcmw supervise` 가 아니므로 같은 작업 공간을 따로
     /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`.
     ///
