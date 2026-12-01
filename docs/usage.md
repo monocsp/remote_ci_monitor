@@ -1038,11 +1038,16 @@ each next read, up to a minute for the list and 30 seconds for a window.
   Once a window is used, closed or gone, a late answer never turns it back into waiting. **Cancel**
   is there only while the window is open. A code that the server refused (the dialog stays open) is
   gone from the box too; type it again to resend. A connect that gets no answer (the 30-second
-  limit, a network error) or a server error without a reason may still have opened the window, so
-  the page reads the server's windows once before it says anything: when a window for that machine
-  is there, the page follows it and its line says the answer came late; when there is none, the
-  dialog says the window did not open; when the windows cannot be read either, it says it does not
-  know and names `rcm pair --cancel --<kind>`. An answer that comes after you closed the dialog or
+  limit, a network error), a server error without a reason or a success answer without a window id
+  (a proxy's page) may still have opened the window, so the page reads the server's windows once
+  before it says anything. Only a window of that machine and kind opened after this request counts
+  (by the server's clock, a few seconds of slack); an older window of the same machine does not.
+  When such a window is there, the page follows it and its line says the answer came late; when
+  there is none, the dialog says the server lists no such window yet and names
+  `rcm pair --cancel --<kind>` in case it opens late; when the windows cannot be read, or the
+  page cannot tell new from old (its clock offset to the server is unknown), it says it does not
+  know and names `rcm pair --cancel --<kind>`, in the dialog or, when you closed the dialog
+  meanwhile, as a line under the windows. An answer that comes after you closed the dialog or
   opened another machine's leaves the open dialog alone. When the page loses its admin token it
   forgets the windows it followed, so a new token does not bring their lines back. A worker window
   and a client window can be open at once (one per kind); each has its own line and its own
