@@ -1055,6 +1055,30 @@ def test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state(vsrv
     _start_round_and_return_to_editing(vsrv)
 
 
+def test_fl2_b_the_double_holds_the_line_past_one_read_and_other_threads_reads():
+    """FL2 — 대역은 그 줄을 시험 스레드가 로그를 **두 번** 읽을 때까지 붙잡는다. 다른 스레드의
+    읽기로는 놓지 않는다. 한 번 읽고 놓아 주면 상태만 기다리는 옛 본문(변이
+    `fl2-round-line-not-waited`)이 스레드 순서에 따라 살아남는다 — 감시 스레드가 그 한 번의 읽기와
+    단언 사이에 줄을 붙일 수 있다(P3 검증)."""
+    line = "round #1 ended → editing"
+    late = _LateLineLog([], line, hold=30)  # 빨강이어도 30초 뒤엔 감시 스레드가 풀린다
+    writer = threading.Thread(target=late.log, args=(f"x: {line}",), daemon=True)
+    writer.start()
+    began = time.monotonic()
+    while not late._pending.is_set():  # 준비 기다림(시한이 아니다)
+        assert time.monotonic() - began < 60, "the writer never reached the double"
+        time.sleep(0.01)
+    assert [m for m in late] == []
+    other = threading.Thread(target=lambda: [m for m in late], daemon=True)
+    other.start()
+    other.join(10)
+    writer.join(0.5)
+    assert writer.is_alive(), "the double let the line go after one read by the test"
+    assert [m for m in late] == []
+    writer.join(10)
+    assert not writer.is_alive() and [m for m in late] == [f"x: {line}"]
+
+
 def _start_round_and_return_to_editing(srv) -> None:
     srv.fetch()
     vid = editing_draft(srv)
