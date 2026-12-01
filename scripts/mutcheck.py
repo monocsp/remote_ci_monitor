@@ -17157,7 +17157,7 @@ MUTANTS = (
         name="viewer-self-not-excluded",
         path="src/remote_ci_monitor/nearby.py",
         old=(
-            "        if parsed.is_loopback or self._own(ip, now):"
+            "        if parsed.is_loopback or self._own(ip, mono):"
             "  # mutcheck: viewer-self-not-excluded\n"
         ),
         new="        if False:\n",

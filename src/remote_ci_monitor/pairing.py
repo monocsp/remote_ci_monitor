@@ -561,7 +561,7 @@ class PairingMixin:
         knock_name: str | None = None
         if knock_id is not None:
             # 목록에 없는 기기(사라졌거나 120초 넘게 안 보인 기기)로는 창을 열지 않는다(m5w §4.3)
-            waiting = self.nearby.contains(knock_id, self.now_fn(), self._open_knock_ids())
+            waiting = self.nearby.contains(knock_id, self._nearby_mono(), self._open_knock_ids())
             if not waiting:  # mutcheck: knock-window-unknown-device-accepted
                 raise PairRefusal(
                     409, "that machine is no longer waiting — search again", code="device_gone"
@@ -821,6 +821,11 @@ class PairingMixin:
 
     # ── M5w knock · 근처 기기(docs/m5w-workplan.md §4.2 ~ §4.4) ──
 
+    def _nearby_mono(self) -> float:
+        """근처 목록 · 조회자의 나이를 재는 시계 — 속도 상한과 같은 단조 시계다(P5 GAP). 벽시계는
+        화면 시각에만 쓴다. 창 만료는 m5tc 와 같은 벽시계 그대로다."""
+        return self.mono_fn()  # mutcheck: nearby-ages-on-wall-clock
+
     def _open_knock_ids(self) -> frozenset[str]:
         windows = self._pair_windows
         with windows.lock:
@@ -864,6 +869,7 @@ class PairingMixin:
             role=body["role"],
             addr=addr,
             now=self.now_fn(),
+            mono=self._nearby_mono(),
             pinned=self._open_knock_ids(),
         )
         windows = self._pair_windows
@@ -1034,7 +1040,7 @@ class PairingMixin:
     def nearby_doc(self) -> dict[str, Any]:
         """`GET /pair/nearby`(admin) — 근처 목록 · 마지막 검색 · 조회자(§4.4 「목록 읽기」)."""
         now = self.now_fn()
-        rows = self.nearby.rows(now, self._open_knock_ids())
+        rows = self.nearby.rows(self._nearby_mono(), self._open_knock_ids())
         windows = self._pair_windows
         with windows.lock:
             windows.expire(now)
@@ -1075,10 +1081,12 @@ class PairingMixin:
 
     def record_viewer(self, addr: Any) -> None:
         """서버 응답기의 `on_query` 훅 — `_rcm._tcp` 를 PTR · ANY 로 물은 출발 주소(결정 394)."""
-        self.viewers.record(addr, self.now_fn())
+        self.viewers.record(addr, self.now_fn(), mono=self._nearby_mono())
 
     def _apply_nearby_search(self, result: Any) -> None:
-        self.nearby.apply_search(result, self.now_fn(), self._open_knock_ids())
+        self.nearby.apply_search(
+            result, self.now_fn(), mono=self._nearby_mono(), pinned=self._open_knock_ids()
+        )
 
     # ── 등록 증명 · 거절 MAC ──
 

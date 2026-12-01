@@ -15,6 +15,10 @@
   400 이다. 받은 요청만 세고 창이 바뀌면 표를 비운다. 거절은 요약 줄로 60초에 많아야 한 번
   알린다(결정 421 · 426).
 
+나이는 단조 시계(`mono`, 초)로 센다. 행의 낡음 · 지움 · 밀어냄 순서, 조회자 접기 · 밀어냄 ·
+자기 주소 다시 읽기가 그렇다. 벽시계는 화면에 보이는 `first_seen` · `last_seen` 시각에만 쓴다 —
+NTP 가 시계를 뒤로 돌려도 조용한 행이 낡고, 앞으로 돌려도 살아 있는 행이 지워지지 않는다.
+
 이 모듈은 기기 쪽 주소로 소켓을 열지 않는다(결정 404). 기기 비밀은 받지도 두지도 않는다.
 행에 남는 것은 서버가 파생한 knock id 뿐이다(결정 420).
 """
@@ -57,10 +61,6 @@ KNOCK_RATE_LOG_SECONDS = 60
 #: `changed_since_first` 의 칸 이름과 그 고정 순서(결정 427)
 CHANGED_FIELDS = ("name", "os", "version", "role", "addr")
 VIA_ORDER = ("mdns", "direct")
-
-
-def _age(now: datetime, then: datetime) -> float:
-    return (now - then).total_seconds()
 
 
 def _ms(seconds: float) -> int:
@@ -192,6 +192,8 @@ class _Row:
     role: str
     first_seen: datetime
     last_seen: datetime
+    # 마지막으로 본 때의 단조 시계 — 낡음 · 지움 · 밀어냄 순서는 이것으로 잰다
+    seen_mono: float
     addrs: list[str] = field(default_factory=list)
     via: set[str] = field(default_factory=set)
     # 처음 직접 신청의 값(이름 · os · 판 · 역할 · 출발 주소) — 서버 안에만 둔다(결정 427)
@@ -207,7 +209,11 @@ class _Row:
         if addr and addr not in self.addrs and len(self.addrs) < NEARBY_ADDRS_PER_ROW:
             self.addrs.append(addr)
 
-    def doc(self, now: datetime) -> dict[str, Any]:
+    def quiet(self, mono: float) -> float:
+        """마지막으로 본 뒤 지난 초(단조 시계)."""
+        return mono - self.seen_mono
+
+    def doc(self, mono: float) -> dict[str, Any]:
         return {
             "id": self.id,
             "short": knock_short(self.id),
@@ -219,7 +225,7 @@ class _Row:
             "via": [v for v in VIA_ORDER if v in self.via],
             "first_seen": iso(self.first_seen),
             "last_seen": iso(self.last_seen),
-            "stale": _age(now, self.last_seen) > NEARBY_FRESH_SECONDS,
+            "stale": self.quiet(mono) > NEARBY_FRESH_SECONDS,
             "changed_since_first": [f for f in CHANGED_FIELDS if f in self.changed],
         }
 
@@ -245,20 +251,20 @@ class NearbyList:
 
     # ── 안쪽(잠금 안에서 부른다) ──
 
-    def _prune(self, now: datetime, pinned: frozenset[str]) -> None:
+    def _prune(self, mono: float, pinned: frozenset[str]) -> None:
         """120초 넘게 안 본 행을 지운다. 열린 창에 묶인 행은 남긴다 — 지우면 창은 열린 채 목록에서
         그 기기와 창이 사라진다. 창이 닫히면 다음 읽기 · 쓰기에서 보통 규칙대로 지운다."""
         gone = [
             k
             for k, r in self._rows.items()
-            if _age(now, r.last_seen) > NEARBY_STALE_SECONDS
+            if r.quiet(mono) > NEARBY_STALE_SECONDS
             and k not in pinned  # mutcheck: nearby-prunes-open-window-row
         ]
         for kid in gone:  # mutcheck: nearby-stale-never-dropped
             del self._rows[kid]
 
     def _victim(
-        self, candidates: Iterable[_Row], *, direct: bool, pinned: frozenset[str], now: datetime
+        self, candidates: Iterable[_Row], *, direct: bool, pinned: frozenset[str], mono: float
     ) -> _Row | None:
         """밀어낼 행. ① mDNS 로만 본 행 가운데 가장 오래 안 본 것, 직접 신청이면 ② 없을 때
         `stale` 인 확인된 행 가운데 가장 오래 안 본 것. 열린 창에 묶인 행은 고르지 않는다."""
@@ -267,25 +273,25 @@ class NearbyList:
         # mutcheck: nearby-evicts-verified-first
         unconfirmed = [r for r in free if not r.confirmed]
         if unconfirmed:
-            return min(unconfirmed, key=lambda r: r.last_seen)
+            return min(unconfirmed, key=lambda r: r.seen_mono)
         if not direct:  # mutcheck: nearby-list-cap-mdns-evicts-confirmed
             return None
-        stale = [r for r in free if r.confirmed and _age(now, r.last_seen) > NEARBY_FRESH_SECONDS]
-        return min(stale, key=lambda r: r.last_seen) if stale else None
+        stale = [r for r in free if r.confirmed and r.quiet(mono) > NEARBY_FRESH_SECONDS]
+        return min(stale, key=lambda r: r.seen_mono) if stale else None
 
-    def _make_room(self, addr: str, *, direct: bool, pinned: frozenset[str], now: datetime) -> bool:
+    def _make_room(self, addr: str, *, direct: bool, pinned: frozenset[str], mono: float) -> bool:
         """새 knock id 에 자리를 낸다. 주소 상한(결정 425) 뒤 목록 상한(결정 419). 못 내면
         False 이고, 넣지 못한 것 · 밀려난 것을 모두 `truncated` 에 센다."""
         if addr:
             same = [r for r in self._rows.values() if addr in r.addrs]
             if len(same) >= self.rows_per_addr:  # mutcheck: nearby-rows-per-addr-uncapped
-                victim = self._victim(same, direct=direct, pinned=pinned, now=now)
+                victim = self._victim(same, direct=direct, pinned=pinned, mono=mono)
                 self.truncated += 1
                 if victim is None:  # mutcheck: nearby-addr-cap-never-evicts
                     return False
                 del self._rows[victim.id]
         if len(self._rows) >= self.max_rows:  # mutcheck: nearby-list-uncapped
-            victim = self._victim(self._rows.values(), direct=direct, pinned=pinned, now=now)
+            victim = self._victim(self._rows.values(), direct=direct, pinned=pinned, mono=mono)
             self.truncated += 1
             if victim is None:
                 return False
@@ -303,7 +309,9 @@ class NearbyList:
             return
         row.add_addr(addr)
 
-    def _seen_over_mdns(self, knock: Knock, now: datetime, pinned: frozenset[str]) -> None:
+    def _seen_over_mdns(
+        self, knock: Knock, now: datetime, mono: float, pinned: frozenset[str]
+    ) -> None:
         row = self._rows.get(knock.knock_id)
         if knock.gone:
             # 떠남은 mDNS 로만 본 행만 지운다 — 확인된 행은 TTL 0 답으로도 그대로(결정 422)
@@ -315,7 +323,7 @@ class NearbyList:
         addrs = [a for a in knock.addrs if a]
         if row is None:
             first = addrs[0] if addrs else ""
-            if not self._make_room(first, direct=False, pinned=pinned, now=now):
+            if not self._make_room(first, direct=False, pinned=pinned, mono=mono):
                 return
             row = _Row(
                 id=knock.knock_id,
@@ -325,13 +333,14 @@ class NearbyList:
                 role=knock.role,
                 first_seen=now,
                 last_seen=now,
+                seen_mono=mono,
             )
             self._rows[row.id] = row
         row.name, row.os, row.version, row.role = knock.name, knock.os, knock.version, knock.role
         for a in addrs:
             self._attach(row, a)
         row.via.add("mdns")
-        row.last_seen = now
+        row.last_seen, row.seen_mono = now, mono
 
     # ── 바깥 ──
 
@@ -345,16 +354,18 @@ class NearbyList:
         role: str,
         addr: str,
         now: datetime,
+        mono: float,
         pinned: frozenset[str] = frozenset(),
     ) -> bool:
         """직접 신청 하나로 행을 만들거나 갱신한다. 상한 때문에 넣지 못하면 False(답은 그래도
         `waiting` 바이트다). 처음 직접 신청의 값과 다른 칸이 오면 `changed_since_first` 를 켜고
-        행이 지워질 때까지 그대로 둔다(결정 427)."""
+        행이 지워질 때까지 그대로 둔다(결정 427). `now` 는 화면 시각(벽시계), `mono` 는 나이를
+        재는 단조 시계다."""
         with self.lock:
-            self._prune(now, pinned)
+            self._prune(mono, pinned)
             row = self._rows.get(knock_id)
             if row is None:
-                if not self._make_room(addr, direct=True, pinned=pinned, now=now):
+                if not self._make_room(addr, direct=True, pinned=pinned, mono=mono):
                     return False
                 row = _Row(
                     id=knock_id,
@@ -364,6 +375,7 @@ class NearbyList:
                     role=role,
                     first_seen=now,
                     last_seen=now,
+                    seen_mono=mono,
                 )
                 self._rows[knock_id] = row
             values = (name, os, version, role, addr)
@@ -376,29 +388,36 @@ class NearbyList:
             row.name, row.os, row.version, row.role = name, os, version, role
             self._attach(row, addr)
             row.via.add("direct")
-            row.last_seen = now
+            row.last_seen, row.seen_mono = now, mono
             return True
 
-    def mdns(self, knock: Knock, now: datetime, pinned: frozenset[str] = frozenset()) -> None:
+    def mdns(
+        self, knock: Knock, now: datetime, *, mono: float, pinned: frozenset[str] = frozenset()
+    ) -> None:
         """mDNS 답 하나(검색이 모은 `Knock`)."""
         with self.lock:
-            self._prune(now, pinned)
-            self._seen_over_mdns(knock, now, pinned)
+            self._prune(mono, pinned)
+            self._seen_over_mdns(knock, now, mono, pinned)
 
     def apply_search(
-        self, result: KnockSearch, now: datetime, pinned: frozenset[str] = frozenset()
+        self,
+        result: KnockSearch,
+        now: datetime,
+        *,
+        mono: float,
+        pinned: frozenset[str] = frozenset(),
     ) -> None:
         """검색 한 번의 결과를 넣는다. 수집 상한에서 버린 답도 `truncated` 에 센다."""
         with self.lock:
-            self._prune(now, pinned)
+            self._prune(mono, pinned)
             for knock in result.found:
-                self._seen_over_mdns(knock, now, pinned)
+                self._seen_over_mdns(knock, now, mono, pinned)
             self.truncated += result.dropped
 
-    def contains(self, knock_id: str, now: datetime, pinned: frozenset[str] = frozenset()) -> bool:
+    def contains(self, knock_id: str, mono: float, pinned: frozenset[str] = frozenset()) -> bool:
         """그 knock id 가 지금 목록에 있나(직접 신청으로 확인된 행이든 mDNS 로만 본 행이든)."""
         with self.lock:
-            self._prune(now, pinned)
+            self._prune(mono, pinned)
             return knock_id in self._rows
 
     def name_of(self, knock_id: str) -> str | None:
@@ -411,11 +430,11 @@ class NearbyList:
         with self.lock:
             self._rows.pop(knock_id, None)
 
-    def rows(self, now: datetime, pinned: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    def rows(self, mono: float, pinned: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
         """행 문서들(이름 → 첫 주소 순). `name_taken` 과 `window` 는 부르는 쪽이 채운다."""
         with self.lock:
-            self._prune(now, pinned)
-            docs = [r.doc(now) for r in self._rows.values()]
+            self._prune(mono, pinned)
+            docs = [r.doc(mono) for r in self._rows.values()]
         docs.sort(key=lambda d: (d["name"], d["addrs"][0] if d["addrs"] else "", d["id"]))
         return docs
 
@@ -429,6 +448,8 @@ class _Viewer:
     count: int
     first_seen: datetime
     last_seen: datetime
+    # 마지막 질의의 단조 시계 — 2초 접기와 밀어냄 순서는 이것으로 잰다
+    seen_mono: float
 
 
 class ViewerLog:
@@ -451,12 +472,12 @@ class ViewerLog:
         self._rows: dict[str, _Viewer] = {}
         self.evicted = 0
         self._self_ips: frozenset[str] = frozenset()
-        self._self_at: datetime | None = None
+        self._self_at: float | None = None  # 자기 주소를 마지막으로 읽은 단조 시계
 
-    def _own(self, ip: str, now: datetime) -> bool:
+    def _own(self, ip: str, mono: float) -> bool:
         """서버 자신의 주소인가. 자기 주소 집합은 60초마다 다시 읽는다(질의마다 읽지 않는다)."""
         with self.lock:
-            due = self._self_at is None or (_age(now, self._self_at) >= VIEWER_SELF_REFRESH_SECONDS)
+            due = self._self_at is None or mono - self._self_at >= VIEWER_SELF_REFRESH_SECONDS
         if due:
             try:
                 ips = frozenset(str(x) for x in self.self_ips_fn())
@@ -465,35 +486,38 @@ class ViewerLog:
             with self.lock:
                 if ips is not None:
                     self._self_ips = ips
-                self._self_at = now
+                self._self_at = mono
         with self.lock:
             return ip in self._self_ips
 
-    def record(self, addr: Any, now: datetime) -> None:
+    def record(self, addr: Any, now: datetime, *, mono: float) -> None:
+        """질의 하나를 센다. `now` 는 화면 시각(벽시계), `mono` 는 접기를 재는 단조 시계다."""
         ip = str(addr[0] if isinstance(addr, tuple | list) else addr)
         try:
             parsed = ipaddress.ip_address(ip)
         except ValueError:
             return
-        if parsed.is_loopback or self._own(ip, now):  # mutcheck: viewer-self-not-excluded
+        if parsed.is_loopback or self._own(ip, mono):  # mutcheck: viewer-self-not-excluded
             return
         with self.lock:
             row = self._rows.get(ip)
             if row is not None:
-                folded = _age(now, row.last_seen) <= VIEWER_FOLD_SECONDS
+                folded = mono - row.seen_mono <= VIEWER_FOLD_SECONDS
                 if not folded:  # mutcheck: viewer-no-fold
                     row.count += 1
-                row.last_seen = now
+                row.last_seen, row.seen_mono = now, mono
                 return
             if len(self._rows) >= self.max_rows:  # mutcheck: viewer-log-uncapped
-                oldest = min(self._rows.values(), key=lambda r: r.last_seen)
+                oldest = min(self._rows.values(), key=lambda r: r.seen_mono)
                 del self._rows[oldest.addr]
                 self.evicted += 1
-            self._rows[ip] = _Viewer(addr=ip, count=1, first_seen=now, last_seen=now)
+            self._rows[ip] = _Viewer(
+                addr=ip, count=1, first_seen=now, last_seen=now, seen_mono=mono
+            )
 
     def doc(self, recorded: bool) -> dict[str, Any]:
         with self.lock:
-            rows = sorted(self._rows.values(), key=lambda r: (r.last_seen, r.addr), reverse=True)
+            rows = sorted(self._rows.values(), key=lambda r: (r.seen_mono, r.addr), reverse=True)
             return {
                 "recorded": recorded,
                 "since": iso(self.started_at),
