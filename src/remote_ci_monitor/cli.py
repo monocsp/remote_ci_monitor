@@ -4750,21 +4750,112 @@ def notify_failures_row(server: Any) -> tuple[str, bool | None, str] | None:
     )
 
 
+def _config_server_url(section: Any) -> str:
+    """서버 설정의 `bind` · `port` 로 이 머신에서 그 서버에 닿는 주소. `0.0.0.0` · 빈 값은
+    `127.0.0.1`, `::` 은 `[::1]` 이다(`rcm check --config`, 결정 2A). 대괄호로 적은 IPv6
+    (`[::]`)도 같다."""
+    bind = (section.bind or "").strip()
+    if bind.startswith("[") and bind.endswith("]"):
+        bind = bind[1:-1].strip()
+    if bind in ("", "0.0.0.0"):
+        host = "127.0.0.1"
+    elif bind == "::":
+        host = "[::1]"
+    elif ":" in bind:
+        host = f"[{bind}]"
+    else:
+        host = bind
+    return f"http://{host}:{section.port}"
+
+
+def _asked_for_discovery(server: str | None) -> bool:
+    """사용자가 `--server auto` 나 `RCM_SERVER=auto` 로 찾기를 명시했나. 그러면 `check --config`
+    도 설정 서버로 바꾸지 않고 오늘의 탐지 길(A7 포함)을 간다. `--server` 가 `RCM_SERVER` 를
+    이긴다(`load_client_config` 와 같은 순서)."""
+    given = server or os.environ.get("RCM_SERVER") or ""
+    return given.strip().lower() == "auto"
+
+
+def _url_port(url: str) -> int | None:
+    """주소의 포트 — 적지 않았으면 scheme 의 기본값. 읽을 수 없으면 None."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+    return port
+
+
+def _config_port_row(
+    args: argparse.Namespace, cfg: Any, server_cfg: Any
+) -> tuple[str, bool | None, str] | None:
+    """사용자가 준 주소의 포트가 `--config` 서버 설정의 포트와 다르면 warn 행 하나. 주소 ·
+    토큰은 적지 않는다 — 포트와 그 주소를 준 설정의 이름만. 설정의 `public_url` 포트와 같으면
+    (앞에 둔 프록시) 말하지 않는다."""
+    port = _url_port(cfg.server)
+    section = server_cfg.server
+    if port is None or port == section.port:
+        return None
+    if section.public_url and _url_port(section.public_url) == port:
+        return None
+    if getattr(cfg, "discovered", None) is not None:
+        # 명시한 auto 로 같은 망에서 찾은 서버다
+        source = "--server auto" if getattr(args, "server", None) else "RCM_SERVER=auto"
+    elif getattr(args, "server", None):
+        source = "--server"
+    elif os.environ.get("RCM_SERVER"):
+        source = "RCM_SERVER"
+    else:
+        source = str(cfg.path) if cfg.path is not None else "the client config"
+    return (
+        "server config",
+        None,
+        f"port {section.port} in {server_cfg.path}, but the server checked above is on port "
+        f"{port} (from {source})",
+    )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     # ok 는 True(ok) · False(FAIL, 종료 코드 1) · None(warn — 알려는 주되 실패는 아니다)
     rows: list[tuple[str, bool | None, str]] = [python_row()]
     client = None
     cfg = None
+    #: `--config` 로 이름 지은 서버 설정 — 주소가 없을 때 점검할 서버를 정한다(결정 2A).
+    #: 읽기 오류는 아래 `server config` 행이 오늘대로 말한다
+    named = getattr(args, "config", None)
+    server_cfg: Any = None
+    server_cfg_error: ConfigError | None = None
+    try:
+        server_cfg = load_server_config(named, check_tools=False)
+    except ConfigError as e:
+        server_cfg_error = e
+    port_row = None
     try:
         cfg = _client_config(args)
     except ConfigError as e:
         rows.append(("client config", False, str(e)))
-    if cfg is not None:
+    #: `--server auto` · `RCM_SERVER=auto` 는 찾기를 원한 것이다 — 그때는 오늘의 탐지 길(A7 포함)
+    explicit_auto = _asked_for_discovery(getattr(args, "server", None))
+    own_server = cfg is not None and bool(named) and cfg.wants_discovery and not explicit_auto
+    if own_server:  # mutcheck: check-config-discovers
+        # 주소를 준 곳이 없다 — 같은 망을 찾지 않고 그 서버 설정의 bind · port 를 점검한다.
+        # A7 은 탐지로 찾은 서버에 토큰을 보내지 않으려는 규칙이라 여기(사용자 자신의 설정
+        # 주소)에는 걸리지 않는다. 짝지은 클라이언트는 아래 관문이 hello 로 신원을 먼저 본다
+        if server_cfg is not None:
+            cfg.server = _config_server_url(server_cfg.server)
+        else:
+            rows.append(("server", None, "— skipped: --config could not be read (see below)"))
+            cfg = None
+    elif cfg is not None:
         try:
             _resolve_server(cfg)  # 주소가 없으면 같은 네트워크에서 찾는다 — 결과는 server 행에
         except ConfigError as e:
             rows.append(("server", False, str(e)))
             cfg = None
+        if cfg is not None and named and server_cfg is not None and cfg.server:
+            port_row = _config_port_row(args, cfg, server_cfg)
     if cfg is not None:
         if cfg.server:
             client = _client_for(cfg)
@@ -4854,8 +4945,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                 rows.append(shelf)
         except ClientError as e:
             rows.append(("presets", False, e.message))
+    if port_row is not None:  # mutcheck: check-config-port-row-silent
+        rows.append(port_row)
     try:
-        cfg = load_server_config(getattr(args, "config", None), check_tools=False)
+        if server_cfg_error is not None:
+            raise server_cfg_error
+        cfg = server_cfg
         if cfg.path is not None:
             d = cfg.data_dir
             writable = _dir_writable(d)
@@ -7058,6 +7153,11 @@ def _follow_first(execve: Any) -> int | None:
     try:
         cfg = load_client_config(p.client_config, server=p.server, token=p.token)
         wanted = cfg.wants_discovery
+        own = p.command == "check" and p.check_config and not _asked_for_discovery(p.server)
+        if wanted and own:  # mutcheck: check-config-follow-discovers
+            # 주소가 없는 `check --config` 는 그 서버 설정의 서버를 점검한다 — 같은 망의 다른
+            # 서버를 찾지도, 따라가지도 않는다(결정 2A, 2026-12-01). 명시한 auto 는 오늘대로 찾는다
+            return None
         _resolve_server(cfg)
     except ConfigError:
         return None  # 명령이 오늘의 문장으로 말한다(§2.1 의 4)

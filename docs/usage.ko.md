@@ -165,6 +165,11 @@ unset RCM_TOKEN                                # 시험 토큰이 export 된 채
 치면 홈 폴더를 통째로 올린다. `export RCM_TOKEN` 과 `unset RCM_TOKEN` 은 그 셸 안에서만 효력이
 있으므로 블록의 줄은 같은 터미널에서 차례로 친다. `rcm serve` 만 따로 연 터미널에서 돌린다.
 
+`rcm check --config ~/rcm-test/server.toml` 은 `RCM_SERVER` 가 없어도 시험 서버를 점검한다.
+주소를 준 곳이 없으면 그 파일의 `bind` 와 `port` 를 쓴다. 도는 설치를 찾을 수도 있는 네트워크
+탐색은 하지 않는다. `RCM_SERVER` 가 다른 포트를 가리키면 `warn  server config` 행이 두 포트를
+적는다.
+
 시험 설치에서도 `rcm version` · `rcm doctor` · `rcm setup` 은 도는 설치의 기본 설정 · 서비스 ·
 캐시를 보여 줄 수 있다. 이 명령들은 기본 자리도 보기 때문이다. `rcm doctor --config
 ~/rcm-test/server.toml` 은 setup 이 `~/rcm-test/service/` 에 둔 서비스 파일로 재고, 그 파일을

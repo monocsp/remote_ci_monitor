@@ -16796,6 +16796,44 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
     ),
+    Mutant(
+        # dev-lite CK — 주소 없는 `rcm check --config <server.toml>` 이 다시 같은 망을 찾는다.
+        # 설치 시험에서 시험 서버 대신 운영 서버를 점검했다(결정 2A, 2026-12-01)
+        name="check-config-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if own_server:  # mutcheck: check-config-discovers\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck1_check_config_checks_its_own_server_and_does_not_discover",
+            "tests/test_cli_check_config_server.py::"
+            "test_ck2_an_any_address_bind_is_checked_on_loopback",
+        ),
+    ),
+    Mutant(
+        # dev-lite CK — 따라가기(`_follow_first`)가 주소 없는 `check --config` 에서도 다시 같은
+        # 망을 찾는다. 명령은 설정 서버를 보지만 따라가기는 운영 서버를 찾는다(P3 r1, 2026-12-01)
+        name="check-config-follow-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if wanted and own:  # mutcheck: check-config-follow-discovers\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck1_the_follow_step_does_not_discover_for_check_config",
+        ),
+    ),
+    Mutant(
+        # dev-lite CK3 — 준 주소의 포트가 `--config` 의 포트와 달라도 경고 행이 나오지 않는다
+        # (P3 r1, 2026-12-01)
+        name="check-config-port-row-silent",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if port_row is not None:  # mutcheck: check-config-port-row-silent\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck3_a_given_server_wins_and_a_different_port_is_warned",
+        ),
+    ),
     # ── test/ci-flaky-load-tests — 부하에서 흔들린 rcm-ci 시험 셋(FL1 · FL2 · FL3) ──
     Mutant(
         # Chrome 변이의 pytest 가 다시 직렬 예산 20초로 잰다 — 부하 속 찬 Chrome 기동이 대조군을
