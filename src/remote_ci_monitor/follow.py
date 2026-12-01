@@ -213,6 +213,8 @@ class Prescan:
     wants_help: bool  # -h · --help · --version
     has_gc_config: bool  # gc --config
     ambiguous: bool = False  # 줄인 이름이 여럿과 맞는다 — 따라가지 않는다(§14 A질문2)
+    #: `check --config` 의 값 — 주소가 없으면 그 서버 설정의 서버를 점검하니 찾지 않는다(결정 2A)
+    check_config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -339,6 +341,8 @@ _TARGETS = frozenset(
 )
 _VALUED = ("--server", "--token", "--client-config")
 _TOP_DEFAULT = frozenset({"--help", "--version", "--no-follow"})
+#: 훑기가 `--config` 의 값을 읽는 명령 — gc 는 따라가지 않고, check 는 찾지 않는다
+_CONFIG_COMMANDS = ("gc", "check")
 
 
 def _resolve(name: str, candidates: frozenset[str] | set[str]) -> tuple[str | None, bool]:
@@ -364,7 +368,7 @@ def prescan(
     top = frozenset(opts.get(None, frozenset())) | _TOP_DEFAULT
     command: str | None = None
     no_follow = wants_help = has_gc_config = ambiguous = False
-    server = token = client_config = None
+    server = token = client_config = check_config = None
     args = list(argv)
     i = 0
     while i < len(args):
@@ -398,7 +402,7 @@ def prescan(
         if command in opts:
             cands = frozenset(opts[command])
         else:
-            cands = _TARGETS | ({"--config"} if command == "gc" else set())
+            cands = _TARGETS | ({"--config"} if command in _CONFIG_COMMANDS else set())
         full, amb = _resolve(name, cands)
         ambiguous = ambiguous or amb
         if full is None:
@@ -409,7 +413,7 @@ def prescan(
         if full == "--no-follow":
             no_follow = no_follow or not eq
             continue
-        if full not in _VALUED and not (command == "gc" and full == "--config"):
+        if full not in _VALUED and not (command in _CONFIG_COMMANDS and full == "--config"):
             continue
         val: str | None = value if eq else None
         if not eq:
@@ -422,12 +426,22 @@ def prescan(
             token = val
         elif full == "--client-config":
             client_config = val
-        else:
+        elif command == "gc":
             has_gc_config = True
+        else:
+            check_config = val
     if command is not None and not _CMD_RE.fullmatch(command):
         command = None
     return Prescan(
-        command, no_follow, server, token, client_config, wants_help, has_gc_config, ambiguous
+        command,
+        no_follow,
+        server,
+        token,
+        client_config,
+        wants_help,
+        has_gc_config,
+        ambiguous,
+        check_config,
     )
 
 
