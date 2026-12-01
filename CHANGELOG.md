@@ -37,7 +37,7 @@ of a key bumps that number and is listed here.
   admins only; the server never connects to a machine. See
   [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
 - **The README and the usage guide show the `--knock` path**, including `--knock --server` under
-  WSL2, and an end-to-end test runs the real machine-side command against a real coordinator.
+  WSL2, and an end-to-end test runs the real machine-side command against a real coordinator. ([#332](https://github.com/monocsp/remote_ci_monitor/pull/332))
 
 ### Fixed
 - **`rcm check --config server.toml` checks the server of that file.** With no client config and
