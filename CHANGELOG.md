@@ -7,6 +7,13 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **The groundwork for finding waiting machines on the same network (M5w).** A machine that waits
+  to be connected will announce itself under its own mDNS service, `_rcm-knock._tcp`, which
+  `rcm discover` and `server = "auto"` never read as a server. The server's own `_rcm._tcp`
+  advertisement keeps the same bytes. Nothing changes for a user yet: the Nearby tab and the
+  machine-side command arrive in the next pull requests. ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328))
+
 ## [0.14.2] - 2026-12-01
 
 A patch release. `rcm doctor` read the service's Python from pip's console-script trampoline and cut the quoted path at its first space, so on a new Mac — where pipx 1.19 installs under `~/Library/Application Support/pipx` — every role ended with exit 3 and a `cannot run ~/Library/Application …` row. No database, wire or configuration change; restart only.
