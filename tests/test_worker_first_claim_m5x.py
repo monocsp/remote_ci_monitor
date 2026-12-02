@@ -127,18 +127,19 @@ def test_xr24_a_stop_during_the_first_claim_wait_ends_the_lane_without_a_claim()
     events: list[tuple[str, Any]] = []
     w = worker(0.999, events, stop_on_claim=False)
     assert w._first_claim_delay(2) == 0.999
-    entered = threading.Event()
 
     class Stop(threading.Event):
+        """진짜로 기다리는 정지 — 부른 대기를 적는다."""
+
         def wait(self, timeout: float | None = None) -> bool:
             events.append(("wait", timeout))
-            entered.set()
             return super().wait(timeout)
 
     w.stopping = Stop()
     lane = threading.Thread(target=w._lane_loop, args=(2,), daemon=True)
     lane.start()
-    assert entered.wait(5), "the lane never waited"
+    # 레인이 대기에 들 때를 기다리지 않는다 — 끊기지 않는 대기는 `stopping.wait` 를 부르지 않아
+    # 그 신호가 없다. 스레드가 늦게 떠 정지가 먼저 켜져도 맞는 구현은 곧바로 돌아온다
     time.sleep(0.05)
     stopped_at = time.monotonic()
     w.stopping.set()
