@@ -115,6 +115,14 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      (`docs/m5p-workplan.md` §10 · `docs/m5p-test-scenarios-c.md`)
   M5p 뒤 — `shelf-expand-keeps-apple-double`: 펼침이 macOS 메타데이터 멤버(`._*`)를 거르지 않음
      (`shelf_copier.py`, 2026-11-20 운영 잡 #3821 — 깨진 그림 23개)
+  M5w PR4 — `nearby-*` 일곱: 근처 기기 탭의 nav 가 admin 을 안 봄 · 평문 경고가 늘 꺼짐 · 검색
+     실패를 0대로 · 광고 꺼짐을 조회자 0명으로 · null 칸이 대시가 아님 · 광고가 꺼져도 「최대
+     30초」 · 바뀜 표지와 경고를 안 그림 (`web/app.js`, `docs/m5w-workplan.md` §7, node --test)
+     + 2라운드 넷: 보낼 때 코드 칸을 안 비움(Chrome) · 사라진 창을 기다리는 중으로 · 만료가 지난
+     창을 기다리는 중으로 · 실패한 검색에 「기기 없음」 (P3 1라운드 MED)
+     + 3라운드 둘: 401 · 403 을 토큰 거절로 안 봄 · 끝난 창을 늦은 「열림」 이 되돌림 (P5 MED)
+     + 4라운드 하나: 답 없는 연결을 창 목록을 읽지 않고 실패로 단정함 (P6 MED)
+     + 5라운드 하나: 답 없는 연결 뒤 같은 기기의 옛 창을 방금 연 창으로 읽음 (라운드 4 확인 MED)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -279,6 +287,26 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      신호 마스크) (`tools/live_proc.py`, `tests/test_live_proc.py`, PR #287 batch-6)
      batch-7 이 여덟을 더했다: 따옴표 포트 · 설정의 8787 · 워커와 클라이언트의 서버 찾기 · 확인
      못 한 옛 기록 덮기 · ps 의 이상한 종료 · `RCM_SERVER_BIND` · `RCM_SERVER_PORT`
+  M5w PR1 — 여덟: ready MAC 이 kind 를 안 덮음 · knock id 를 파생하지 않음 · TXT 에 키를 더함 ·
+     `_rcm._tcp` 답을 knock 으로 읽음 · 이름을 정리하지 않음(`core/knock.py` · `core/mdns.py`),
+     서버 응답기가 knock 규칙으로 답함 · 조회자 훅이 모든 질문에 불림 · 검색이 수집 상한을 무시
+     (`mdns.py`, `docs/m5w-workplan.md` §7 「변이」 · `tests/test_knock_wire.py` ·
+     `tests/test_mdns_knock.py`)
+  M5w PR3 — 서른: knock 창(신청이 scrypt · 교환이 knock 창을 집음 · 남의 창 ready · 비밀 없는
+     mismatch · 남의 창 claim · 틀린 증명 안 셈 · 201 에 코드 · 사라진 기기 창 · 로그에 기기 비밀,
+     `pairing.py`), 근처 목록 · 조회자 · 검색 · 속도 상한(`nearby.py`), 근처 라우트의 admin
+     (`server.py`) (`docs/m5w-workplan.md` §7 「변이」 · `tests/test_knock_server.py` ·
+     `tests/test_nearby_server.py`)
+     2 · 3라운드가 열을 더했다(모두 마흔): 429 본문 · 응답기 소켓 실패 · 기존 행 주소 상한,
+     한 기기의 둘째 창 · 창에 묶인 행 지움 · 벽시계 나이 · claim 잠금 · 검색 시작 실패 ·
+     replace claim · 이름 읽기 실패
+  M5w PR2 — 열하나: ready 증명 없이 claim · 응답 MAC 없이 저장 · kind 가 달라도 다시 계획하지
+     않음 · goodbye 없음 · 60분 상한 없음 · 3xx 를 따라감 · Local Network 거부를 무시 · 기기 비밀을
+     찍음 · WSL 경고 없음 · 찾은 0 줄 없음 · 429 뒤 바로 다시 신청(`knock_client.py` · `setup.py`,
+     `tests/test_setup_knock.py` · `tests/test_knock_client.py`)
+  M5w PR2 2라운드 — 다섯: 아주 긴 Retry-After 로 멈춤 · claim 뒤 답을 잃어도 토큰 안내 없음 ·
+     claim 중 Ctrl-C 의 토큰 안내 없음 · 다시 계획 뒤 Ctrl-C 가 옛 계획을 봄 · LAN 평문 경고가
+     첫 신청 뒤(`core/setup.py` · `knock_client.py` · `setup.py`)
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -288,7 +316,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   - 임시 폴더: 변이마다 자기 `TMPDIR` 을 준다. pytest 의 `pytest-of-<user>` 번호 폴더 정리와 시스템
     임시 폴더를 세는 시험(`rcm-gc-dryrun-*`, `tests/test_offline_gc.py`)이 남의 것을 보지 않게.
   - Chrome: `needs_chrome` 변이는 한 번에 하나만 돈다. 부하 속에 Chrome 을 여럿 띄우면 CDP 가
-    마감을 넘겨 대조군이 빨개진다.
+    마감을 넘겨 대조군이 빨개진다. 그 pytest 는 직렬이어도 시간 예산은 병렬 값
+    (`CHROME_SLOW_SECONDS`)을 받는다 — 찬 Chrome 기동이 부하 속에서 20초를 넘는다(rcm-ci 잡 4541).
   - 고정 포트: `tests/test_mdns_loopback.py` 는 15353 을 나눠 듣는다. 그 파일을 쓰는 변이는 두지
     않는다(`tests/test_mutcheck_parallel.py` 가 지킨다).
 결과는 끝난 순서가 아니라 `MUTANTS` 순서로 찍는다 — 직렬과 같은 출력이고 종료 코드 규칙도 같다.
@@ -318,6 +347,13 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTEST_TIMEOUT_SECONDS = 300
 #: e2e 하네스가 새 세션으로 띄운 자식의 pid 를 남기는 폴더(tests/test_e2e_worker.py 와 같은 이름)
 SESSION_PIDS_ENV = "RCM_TEST_SESSION_PIDS"
+#: 한 시험의 시간 예산을 정하는 env(`tests/conftest.py` 의 `slow_budget`)와 Chrome 변이에 주는 값.
+#: conftest 의 `PARALLEL_SLOW_SECONDS` 와 같다(시험이 맞춰 본다). 변이의 pytest 는 직렬이라 예산이
+#: 20초인데, 다른 변이(`-j`)와 CI 의 부하 속에서 띄우는 찬 Chrome 이 그것을 넘는다 — 혼자
+#: 1.5초인 시험이 27.2초가 됐다(rcm-ci 잡 4541). conftest 가 병렬 예산 60초를 둔 근거(잡 #3849)와
+#: 같은 비용이다
+SLOW_SECONDS_ENV = "RCM_TEST_SLOW_SECONDS"
+CHROME_SLOW_SECONDS = "60"
 # tests/test_web_browser.py 의 `find_chrome()` 과 같은 후보(그 모듈을 import 하면 서버 픽스처까지
 # 끌려오므로 여기서 다시 적는다).
 CHROME_PATHS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",)
@@ -16768,6 +16804,1225 @@ MUTANTS = (
             "tests/test_doctor_cli.py::test_dp3_a_pip_made_console_script_in_a_spaced_venv",
         ),
     ),
+    Mutant(
+        # dev-lite CK — 주소 없는 `rcm check --config <server.toml>` 이 다시 같은 망을 찾는다.
+        # 설치 시험에서 시험 서버 대신 운영 서버를 점검했다(결정 2A, 2026-12-01)
+        name="check-config-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if own_server:  # mutcheck: check-config-discovers\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck1_check_config_checks_its_own_server_and_does_not_discover",
+            "tests/test_cli_check_config_server.py::"
+            "test_ck2_an_any_address_bind_is_checked_on_loopback",
+        ),
+    ),
+    Mutant(
+        # dev-lite CK — 따라가기(`_follow_first`)가 주소 없는 `check --config` 에서도 다시 같은
+        # 망을 찾는다. 명령은 설정 서버를 보지만 따라가기는 운영 서버를 찾는다(P3 r1, 2026-12-01)
+        name="check-config-follow-discovers",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if wanted and own:  # mutcheck: check-config-follow-discovers\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck1_the_follow_step_does_not_discover_for_check_config",
+        ),
+    ),
+    Mutant(
+        # dev-lite CK3 — 준 주소의 포트가 `--config` 의 포트와 달라도 경고 행이 나오지 않는다
+        # (P3 r1, 2026-12-01)
+        name="check-config-port-row-silent",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if port_row is not None:  # mutcheck: check-config-port-row-silent\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_config_server.py::"
+            "test_ck3_a_given_server_wins_and_a_different_port_is_warned",
+        ),
+    ),
+    # ── test/ci-flaky-load-tests — 부하에서 흔들린 rcm-ci 시험 셋(FL1 · FL2 · FL3) ──
+    Mutant(
+        # Chrome 변이의 pytest 가 다시 직렬 예산 20초로 잰다 — 부하 속 찬 Chrome 기동이 대조군을
+        # 빨갛게 만든다(rcm-ci 잡 4541)
+        name="fl1-chrome-mutant-serial-budget",
+        path="scripts/mutcheck.py",
+        old="            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_mutcheck_parallel.py::"
+            "test_fl1_a_chrome_mutant_runs_its_tests_with_the_parallel_budget",
+        ),
+    ),
+    Mutant(
+        # start 시험이 행 상태만 기다리고 회차 끝 로그 줄은 곧바로 본다 — 감시 스레드가 줄을
+        # 상태보다 늦게 남기면 빨갛다(rcm-ci 잡 4557)
+        name="fl2-round-line-not-waited",
+        path="tests/test_server_release_versions.py",
+        old='        return ended and srv.store.get_version(vid)["state"] != "running"\n',
+        new='        return srv.store.get_version(vid)["state"] != "running"\n',
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # 자식 시험을 pytest 의 그룹에 둔다 — 자식이 끝난 뒤 부모 1 에 붙은 자손을 찾을 그룹이
+        # 없어 남는다(rcm-ci 잡 4527 의 고아)
+        name="fl3-tree-child-stays-in-the-pytest-group",
+        path="tests/rust_tool.py",
+        old="            start_new_session=True,\n",
+        new="            start_new_session=False,\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_b_a_finished_tree_sweeps_what_its_leader_left_in_its_group",
+        ),
+    ),
+    Mutant(
+        # FL2 시험의 대역을 서버의 로그 길에서 뺀다 — 줄이 붙잡히지 않아 순서를 강제하지 못한 채
+        # 초록이 된다. 대역이 줄을 실제로 붙잡았다는 단언(held_reads)이 잡는다(P3 검증)
+        name="fl2-double-out-of-the-log-path",
+        path="tests/test_server_release_versions.py",
+        old="    vsrv.app.log = late.log\n    vsrv.app.driver.log = late.log\n",
+        new="    vsrv.app.log = late.append\n    vsrv.app.driver.log = late.append\n",
+        tests=(
+            "tests/test_server_release_versions.py::"
+            "test_fl2_the_round_check_passes_when_the_log_line_lands_after_the_state",
+        ),
+    ),
+    Mutant(
+        # ps 가 실패해도 그 빈 결과를 「프로세스 없음」으로 읽는다 — survivors == [] 가 거짓으로
+        # 통과한다(P3 검증)
+        name="fl3-ps-failure-reads-as-no-process",
+        path="tests/rust_tool.py",
+        old="    if done.returncode != 0 or os.getpid() not in {row[0] for row in rows}:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::"
+            "test_fl3_c_a_failed_ps_is_an_error_not_an_empty_process_list",
+        ),
+    ),
+    Mutant(
+        # 거둔 자식의 pid 가 다시 쓰여 남의 그룹 우두머리가 됐어도 그 그룹을 우리 것으로 본다 —
+        # 남의 프로세스에 SIGKILL 이 간다(P3 검증)
+        name="fl3-reaped-tree-signals-a-reused-group",
+        path="tests/rust_tool.py",
+        old="    if reaped and root in pgid_of:\n        return {}\n",
+        new="    pass\n",
+        tests=(
+            "tests/test_rust_tool_tree.py::test_fl3_d_a_reaped_child_s_reused_pid_gets_no_signal",
+        ),
+    ),
+    Mutant(
+        # 행위 스레드가 패닉해도 취소를 걸지 않는다 — SIGTERM 에만 끝나는 잡을 끝낼 쪽이 없어
+        # run_job 이 돌아오지 않고 시험 바이너리가 멈춘다(rcm-ci 잡 4527 · 4566)
+        name="rs-test-actor-panic-leaves-the-job-running",
+        path="rust/rcmw/src/runner.rs",
+        old="                self.0.cancel.store(true, Ordering::SeqCst);\n",
+        new="                let _ = &self.0;\n",
+        tests=("runner::tests::fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test",),
+        runner="cargo",
+    ),
+    # ── M5w PR1 — knock 와이어 · mDNS knock 레코드 · 조회자 훅 · 검색(m5w §7 「변이」) ──
+    Mutant(
+        # ready proof 가 kind 를 덮지 않는다 — 관리자가 고른 kind 를 경로 위에서 바꿔도 기기가
+        # 알아채지 못한다
+        name="knock-ready-mac-skips-kind",
+        path="src/remote_ci_monitor/core/knock.py",
+        old=(
+            "    return pair_mac(code_key, KNOCK_READY_LABEL, knock_id, nonce, window_id, kind,"
+            " _opt_text(pool))\n"
+        ),
+        new=(
+            "    return pair_mac(code_key, KNOCK_READY_LABEL, knock_id, nonce, window_id,"
+            " _opt_text(pool))\n"
+        ),
+        tests=(
+            "tests/test_knock_wire.py::test_lf85_fixed_vectors_for_the_knock_id_and_the_three_macs",
+        ),
+    ),
+    Mutant(
+        # knock id 가 기기 비밀의 앞 32자다 — 공개 TXT 가 비밀의 절반을 알린다(결정 420)
+        name="knock-id-not-derived",
+        path="src/remote_ci_monitor/core/knock.py",
+        old=(
+            "    return hashlib.sha256(enc(KNOCK_ID_LABEL, knock_secret))"
+            ".hexdigest()[:KNOCK_ID_LENGTH]\n"
+        ),
+        new="    return knock_secret[:KNOCK_ID_LENGTH]\n",
+        tests=(
+            "tests/test_knock_wire.py::test_lf85_fixed_vectors_for_the_knock_id_and_the_three_macs",
+        ),
+    ),
+    Mutant(
+        # knock TXT 에 호스트 전체 이름이 실린다 — 키 여섯 밖의 값이 같은 망에 나간다
+        name="knock-txt-extra-key",
+        path="src/remote_ci_monitor/core/knock.py",
+        old='        "role": role,\n    }\n',
+        new='        "role": role,\n        "host": str(host_name),\n    }\n',
+        tests=(
+            "tests/test_knock_wire.py::test_lf43_knock_txt_has_exactly_the_six_keys_and_fits_a_packet",
+        ),
+    ),
+    Mutant(
+        # `_rcm._tcp` 서버 답도 knock 으로 읽는다 — 코디네이터가 대기 기기 목록에 섞인다
+        name="knock-records-accept-rcm-service",
+        path="src/remote_ci_monitor/core/mdns.py",
+        old=(
+            "        if r.rtype == TYPE_PTR and _norm(r.name) == KNOCK_SERVICE"
+            " and isinstance(r.data, str):\n"
+        ),
+        new=(
+            "        if r.rtype == TYPE_PTR and _norm(r.name) in (KNOCK_SERVICE, SERVICE)"
+            " and isinstance(r.data, str):\n"
+        ),
+        tests=("tests/test_knock_wire.py::test_lf18_answers_of_other_services_are_never_knocks",),
+    ),
+    Mutant(
+        # 서버 응답기가 knock 규칙으로 답한다 — `rcm discover` 에 서버가 안 보인다
+        name="mdns-responder-answers-knock-service",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        return should_answer(questions, self.instance, self.host)\n",
+        new="        return should_answer_knock(questions, self.instance)\n",
+        tests=(
+            "tests/test_mdns_packets.py::"
+            "test_lf55_server_answers_and_goodbye_are_the_base_golden_bytes",
+        ),
+    ),
+    Mutant(
+        # 조회자 훅이 서버 이름의 A · SRV · TXT 풀이에도 불린다 — 웹 주소를 연 브라우저가
+        # 「조회자」 로 잡힌다(결정 394)
+        name="viewer-hook-counts-any-question",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        if self.on_query is not None and addr and asks_for_service(questions):\n",
+        new=(
+            "        if self.on_query is not None and addr"
+            " and should_answer(questions, self.instance, self.host):\n"
+        ),
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_lf84_on_query_fires_only_for_service_ptr_and_any_questions",
+        ),
+    ),
+    Mutant(
+        # 검색이 수집 상한을 무시한다 — 가짜 knock 홍수가 서버 메모리를 채운다(결정 419)
+        name="knock-search-collect-uncapped",
+        path="src/remote_ci_monitor/mdns.py",
+        old="                elif len(found) < limit:\n",
+        new="                elif True:\n",
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_lf101_search_keeps_128_distinct_ids_and_counts_the_372_it_dropped",
+        ),
+    ),
+    Mutant(
+        # 읽은 TXT 이름을 정리하지 않는다 — bidi · 제어 문자가 목록에 그대로 간다
+        name="knock-name-not-cleaned",
+        path="src/remote_ci_monitor/core/knock.py",
+        old='        "name": clean_knock_name(kv.get("name", "")),\n',
+        new='        "name": kv.get("name", ""),\n',
+        tests=(
+            "tests/test_knock_wire.py::"
+            "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
+        ),
+    ),
+    Mutant(
+        # 루프백 송신이 나간 것을 같은 망 송신으로 친다 — Local Network 거부가 「0대」로 보인다
+        # (결정 406, P3 1라운드 MED)
+        name="knock-search-hides-a-refused-lan-send",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    if error is None and lan_error is not None and not lan_ok:\n",
+        new="    if error is None and lan_error is not None and not sent_any:\n",
+        tests=(
+            "tests/test_mdns_knock.py::"
+            "test_search_reports_a_refused_same_network_send_even_when_loopback_went_out",
+        ),
+    ),
+    Mutant(
+        # knock 이름에서 보이지 않는 서식 문자 · 채움 문자를 지우지 않는다 — 「mac<U+00AD>mini」 가
+        # 다른 기기 이름과 똑같아 보이고 채움 문자만인 이름이 빈칸처럼 보인다(P6 GAP E-f2, T15)
+        name="knock-name-keeps-invisible",
+        path="src/remote_ci_monitor/core/knock.py",
+        old="    return _drop_invisible(clean_line(str(text)))[:KNOCK_NAME_MAX]\n",
+        new="    return clean_line(str(text))[:KNOCK_NAME_MAX]\n",
+        tests=(
+            "tests/test_knock_wire.py::"
+            "test_gap_e_f2_invisible_characters_leave_the_name_when_written_and_when_read",
+            "tests/test_knock_wire.py::"
+            "test_lf31_hostile_names_are_cleaned_when_written_and_when_read",
+        ),
+    ),
+    # ── M5w PR3 — 서버 knock 창 · 근처 목록 · 조회자 · 속도 상한(m5w §7 「변이」) ──
+    Mutant(
+        # knock 신청이 코드 키를 다시 만든다 — 익명 신청마다 scrypt 가 돈다(T5)
+        name="knock-poll-runs-scrypt",
+        path="src/remote_ci_monitor/pairing.py",
+        old="            code_key = win.code_key  # mutcheck: knock-poll-runs-scrypt\n",
+        new='            code_key = cp.pair_code_key("A" * 10)\n',
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf66_hundreds_of_anonymous_knocks_and_claims_run_no_scrypt"
+            ),
+        ),
+    ),
+    Mutant(
+        # 교환이 knock 창도 집는다 — CLI 교환의 틀린 증명이 knock 창을 닫는다
+        name="exchange-sees-knock-window",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            if win is None or win.knock_id is not None:"
+            "  # mutcheck: exchange-sees-knock-window\n"
+        ),
+        new="            if win is None:\n",
+        tests=(
+            ("tests/test_knock_server.py::test_lf65_a_cli_exchange_does_not_see_a_knock_window"),
+        ),
+    ),
+    Mutant(
+        # ready 를 파생 knock id 가 아니라 아무 열린 knock 창으로 준다
+        name="knock-ready-any-window",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            '        bound = [w for w in self.windows if w.state == "open" and'
+            " w.knock_id == knock_id]\n"
+        ),
+        new=('        bound = [w for w in self.windows if w.state == "open" and w.knock_id]\n'),
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf86_a_stranger_who_copies_a_knock_id_gets_the_plain_waiting_bytes"
+            ),
+        ),
+    ),
+    Mutant(
+        # mismatch 가 window_id 만 보고 창을 닫는다 — 남의 비밀로 창을 닫는 방해
+        name="knock-mismatch-without-secret",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "                if win.knock_id != kid:  # mutcheck: knock-mismatch-without-secret\n"
+        ),
+        new="                if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf87_another_secret_cannot_claim_or_close_the_window"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 이 win.knock_id 를 비교하지 않는다 — 남의 창 · CLI 창의 실패 수가 오른다
+        name="knock-claim-other-window",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("                if win.knock_id != kid:  # mutcheck: knock-claim-other-window\n"),
+        new="                if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf88_a_right_secret_cannot_reach_another_knock_window_or_a_cli_window"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 의 틀린 증명을 세지 않는다 — 온라인 추측에 한도가 없다
+        name="knock-claim-wrong-proof-not-counted",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("            win.failures += 1  # mutcheck: knock-claim-wrong-proof-not-counted\n"),
+        new="            pass\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf10_a_replayed_claim_and_six_wrong_proofs_never_mint_a_second_token"
+            ),
+        ),
+    ),
+    Mutant(
+        # knock 창 201 에 코드를 싣는다 — 관리자가 친 코드가 응답으로 되돌아간다
+        name="knock-window-echoes-code",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("        shown_code = cp.format_pair_code(code) if knock_id is None else None\n"),
+        new="        shown_code = cp.format_pair_code(code)\n",
+        tests=(
+            ("tests/test_knock_server.py::test_lf4_the_code_is_nowhere_after_a_knock_window_opens"),
+        ),
+    ),
+    Mutant(
+        # 목록에 없는 knock id 도 창을 연다 — 사라진 기기에 창이 열린다
+        name="knock-window-unknown-device-accepted",
+        path="src/remote_ci_monitor/pairing.py",
+        old=("            if not waiting:  # mutcheck: knock-window-unknown-device-accepted\n"),
+        new="            if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf68_a_knock_id_not_in_the_nearby_list_is_device_gone"
+            ),
+        ),
+    ),
+    Mutant(
+        # 로그 줄에 기기 비밀을 싣는다
+        name="knock-secret-logged",
+        path="src/remote_ci_monitor/pairing.py",
+        old='            + f" — knock {short}"  # mutcheck: knock-secret-logged\n',
+        new="            + f\" — knock {body['knock_secret']}\"\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf102_the_device_secret_is_in_no_answer_list_or_log"
+            ),
+        ),
+    ),
+    Mutant(
+        # KnockRateLimiter 가 언제나 받는다
+        name="knock-rate-unlimited",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("            if over_addr or over_total:  # mutcheck: knock-rate-unlimited\n"),
+        new="            if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf96_one_address_gets_40_answers_then_429_with_retry_after"
+            ),
+        ),
+    ),
+    Mutant(
+        # 전체 상한을 보지 않는다 — 여러 주소의 홍수에 끝이 없다
+        name="knock-rate-total-unlimited",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "            over_total = self._accepted >= self.total"
+            "  # mutcheck: knock-rate-total-unlimited\n"
+        ),
+        new="            over_total = False\n",
+        tests=(("tests/test_knock_server.py::test_lf97_fifty_addresses_share_the_total_of_400"),),
+    ),
+    Mutant(
+        # claim 이 신청과 다른 칸을 센다 — 한 주소가 상한의 두 배를 보낸다
+        name="knock-rate-claim-separate-bucket",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("            slot_key = addr  # mutcheck: knock-rate-claim-separate-bucket\n"),
+        new="            slot_key = (addr, route)\n",
+        tests=(
+            ("tests/test_knock_server.py::test_lf115_knock_and_claim_count_in_the_same_bucket"),
+        ),
+    ),
+    Mutant(
+        # 창이 바뀌어도 표를 비우지 않는다 — 첫 창의 상한이 영원히 남는다
+        name="knock-rate-window-never-resets",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("        if window != self._window:  # mutcheck: knock-rate-window-never-resets\n"),
+        new="        if self._window is None:\n",
+        tests=("tests/test_knock_server.py::test_lf116_a_new_window_empties_the_table",),
+    ),
+    Mutant(
+        # 429 로 거절한 요청도 칸에 센다 — 한 주소의 홍수가 전체 칸을 채운다
+        name="knock-rate-counts-refused",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("                self._pending += 1  # mutcheck: knock-rate-counts-refused\n"),
+        new="                self._pending += 1\n                self._accepted += 1\n",
+        tests=(("tests/test_knock_server.py::test_lf117_refused_requests_do_not_fill_the_total"),),
+    ),
+    Mutant(
+        # 목록 상한을 없앤다 — 가짜 knock 홍수가 메모리를 채운다
+        name="nearby-list-uncapped",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("        if len(self._rows) >= self.max_rows:  # mutcheck: nearby-list-uncapped\n"),
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf14_a_flood_of_500_answers_keeps_32_rows_and_counts_468"
+            ),
+        ),
+    ),
+    Mutant(
+        # 주소당 행 상한을 없앤다 — 한 주소가 목록을 다 차지한다
+        name="nearby-rows-per-addr-uncapped",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "            if len(same) >= self.rows_per_addr:"
+            "  # mutcheck: nearby-rows-per-addr-uncapped\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf98_one_address_holds_four_rows_and_the_rest_wait"
+            ),
+        ),
+    ),
+    Mutant(
+        # 밀어낼 때 확인된 행을 먼저 고른다 — mDNS 가짜 행이 진짜 신청을 가린다
+        name="nearby-evicts-verified-first",
+        path="src/remote_ci_monitor/nearby.py",
+        old="        unconfirmed = [r for r in free if not r.confirmed]\n",
+        new="        unconfirmed = [r for r in free if r.confirmed]\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf99_a_direct_knock_pushes_out_an_mdns_only_row_when_the_list_is_full"
+            ),
+        ),
+    ),
+    Mutant(
+        # 창이 열린 행도 밀어낸다 — 관리자가 연결하던 줄이 홍수에 사라진다
+        name="nearby-evicts-open-window-row",
+        path="src/remote_ci_monitor/nearby.py",
+        old="        free = [r for r in candidates if r.id not in pinned]\n",
+        new="        free = list(candidates)\n",
+        tests=(
+            ("tests/test_nearby_server.py::test_lf100_a_row_with_an_open_window_survives_a_flood"),
+        ),
+    ),
+    Mutant(
+        # mDNS 답이 확인된 행의 칸을 바꾼다(결정 422)
+        name="nearby-mdns-overwrites-verified",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "        if row is not None and row.confirmed:"
+            "  # mutcheck: nearby-mdns-overwrites-verified\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf89_mdns_never_rewrites_or_removes_a_directly_confirmed_row"
+            ),
+        ),
+    ),
+    Mutant(
+        # 검색 실패를 ok: true · found: 0 으로 그린다(fail-open)
+        name="nearby-search-error-as-empty",
+        path="src/remote_ci_monitor/nearby.py",
+        old="        ok = error is None  # mutcheck: nearby-search-error-as-empty\n",
+        new="        ok = True\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf12_a_refused_search_is_a_failure_never_zero_machines"
+            ),
+        ),
+    ),
+    Mutant(
+        # POST 마다 새 검색을 띄운다 — 클릭 스무 번이 질의 스무 묶음
+        name="nearby-search-not-shared",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            '            if self._doc is not None and self._doc["running"]:'
+            "  # mutcheck: nearby-search-not-shared\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            ("tests/test_nearby_server.py::test_lf50_twenty_searches_at_once_run_one_query_batch"),
+        ),
+    ),
+    Mutant(
+        # 120초가 지나도 행을 지우지 않는다
+        name="nearby-stale-never-dropped",
+        path="src/remote_ci_monitor/nearby.py",
+        old="        for kid in gone:  # mutcheck: nearby-stale-never-dropped\n",
+        new="        for kid in []:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf17_a_silent_machine_goes_stale_after_10_s_and_away_after_120_s"
+            ),
+        ),
+    ),
+    Mutant(
+        # 조회자 상한을 없앤다 — 주소를 속인 폭주가 메모리를 채운다
+        name="viewer-log-uncapped",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("            if len(self._rows) >= self.max_rows:  # mutcheck: viewer-log-uncapped\n"),
+        new="            if False:\n",
+        tests=("tests/test_nearby_server.py::test_lf47_ten_thousand_viewers_keep_32_rows",),
+    ),
+    Mutant(
+        # 자기 주소 · 루프백을 빼지 않는다
+        name="viewer-self-not-excluded",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "        if parsed.is_loopback or self._own(ip, mono):"
+            "  # mutcheck: viewer-self-not-excluded\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf71_the_server_itself_and_loopback_are_not_viewers"
+            ),
+        ),
+    ),
+    Mutant(
+        # 2초 접기를 없앤다 — 한 번의 discover 가 여러 번으로 센다
+        name="viewer-no-fold",
+        path="src/remote_ci_monitor/nearby.py",
+        old="                if not folded:  # mutcheck: viewer-no-fold\n",
+        new="                if True:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf70_a_repeat_within_2_s_folds_and_after_2_s_counts"
+            ),
+        ),
+    ),
+    Mutant(
+        # 응답기가 없어도 recorded: true — 광고가 꺼졌는데 0명으로 보인다
+        name="viewer-off-reported-as-recorded",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        recorded = responder is not None and responder.error is None\n",
+        new="        recorded = True\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf59_with_advertising_off_viewers_are_not_recorded"
+            ),
+        ),
+    ),
+    Mutant(
+        # 근처 라우트의 require_admin 을 뺀다 — 목록 · 조회자가 익명에게 보인다
+        name="nearby-route-without-admin",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "              "
+            "  # mutcheck: nearby-route-without-admin\n"
+            "                self.app.require_admin(self._token())\n"
+        ),
+        new="                pass\n",
+        tests=(
+            ("tests/test_nearby_server.py::test_lf48_the_nearby_routes_need_an_admin_bearer_token"),
+        ),
+    ),
+    Mutant(
+        # 주소 상한에서 밀어내지 않고 언제나 거절한다(2판 동작, 결정 425)
+        name="nearby-addr-cap-never-evicts",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("                if victim is None:  # mutcheck: nearby-addr-cap-never-evicts\n"),
+        new="                if True:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf111_a_direct_knock_pushes_out_the_oldest_mdns_row_of_its_address"
+            ),
+        ),
+    ),
+    Mutant(
+        # 목록 상한에서 mDNS 답이 확인된 행을 밀어낸다(도착 종류를 가르지 않는 3판 첫 판 동작)
+        name="nearby-list-cap-mdns-evicts-confirmed",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "        if not direct:"
+            "  # mutcheck: nearby-list-cap-mdns-evicts-confirmed\n"
+            "            return None\n"
+        ),
+        new=(
+            "        if not direct:\n"
+            "            return min(free, key=lambda r: r.last_seen) if free else"
+            " None\n"
+        ),
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf122_a_list_full_of_live_confirmed_rows_takes_no_newcomer_until_one_goes_quiet"
+            ),
+        ),
+    ),
+    Mutant(
+        # 직접 신청이 처음 값과 달라도 changed_since_first 를 켜지 않는다(결정 427)
+        name="nearby-changed-not-flagged",
+        path="src/remote_ci_monitor/nearby.py",
+        old=("                    if first != new:  # mutcheck: nearby-changed-not-flagged\n"),
+        new="                    if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf120_a_secret_holder_rewrites_the_row_but_the_change_flag_stays"
+            ),
+        ),
+    ),
+    Mutant(
+        # 429 가 본문을 버리지 않는다 — 선언된 본문을 1 MiB 까지 먹는다(결정 421)
+        name="knock-429-drains-body",
+        path="src/remote_ci_monitor/server.py",
+        old="        if self.abandoned:  # mutcheck: knock-429-drains-body\n",
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf96_b_a_refused_knock_reads_no_byte_of_a_large_declared_body"
+            ),
+        ),
+    ),
+    Mutant(
+        # 응답기 소켓이 실패해도 recorded: true — 질의를 못 듣는데 0명으로 보인다(§4.4)
+        name="viewer-socket-error-reported-as-recorded",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        recorded = responder is not None and responder.error is None\n",
+        new="        recorded = responder is not None\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf59_b_a_responder_whose_socket_failed_is_not_recorded"
+            ),
+        ),
+    ),
+    Mutant(
+        # 이미 있는 행에 붙는 주소는 주소 상한을 보지 않는다 — 한 주소를 가진 행이 다섯이 된다
+        name="nearby-addr-cap-skips-known-rows",
+        path="src/remote_ci_monitor/nearby.py",
+        old=(
+            "        if holders >= self.rows_per_addr:"
+            "  # mutcheck: nearby-addr-cap-skips-known-rows\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth"
+            ),
+        ),
+    ),
+    Mutant(
+        # 한 기기에 kind 가 다른 둘째 창이 열린다 — 기기는 먼저 연 창, 목록은 나중 창을 본다
+        name="knock-window-second-kind-for-one-machine",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            if bound is not None:"
+            "  # mutcheck: knock-window-second-kind-for-one-machine\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf36_b_one_machine_has_one_open_window_whatever_the_kind"
+            ),
+        ),
+    ),
+    Mutant(
+        # 열린 창에 묶인 행도 120초 낡음으로 지운다 — 창은 열린 채 목록에서 사라진다
+        name="nearby-prunes-open-window-row",
+        path="src/remote_ci_monitor/nearby.py",
+        old="            and k not in pinned  # mutcheck: nearby-prunes-open-window-row\n",
+        new="            and True\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf100_b_a_row_with_an_open_window_outlives_120_quiet_seconds"
+            ),
+        ),
+    ),
+    Mutant(
+        # 근처 목록 · 조회자의 나이를 벽시계로 잰다 — 시계가 뒤로 가면 행이 낡지 않는다
+        name="nearby-ages-on-wall-clock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        return self.mono_fn()  # mutcheck: nearby-ages-on-wall-clock\n",
+        new="        return self.now_fn().timestamp()\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps"
+            ),
+            (
+                "tests/test_nearby_server.py::test_lf70_b_folding_follows_the_monotonic_clock_when_the_wall_clock_jumps"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 이 창 잠금을 잡지 않는다 — 같은 비밀의 claim 둘 · 취소된 창이 토큰을 낸다
+        name="knock-claim-without-lock",
+        path="src/remote_ci_monitor/pairing.py",
+        old="        with windows.lock:  # mutcheck: knock-claim-without-lock\n",
+        new="        if True:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf10_b_two_claims_with_one_secret_at_once_mint_one_token"
+            ),
+            (
+                "tests/test_knock_server.py::test_lf10_c_a_claim_and_a_cancel_at_once_end_in_one_of_two_orders"
+            ),
+            (
+                "tests/test_knock_server.py::test_lf63_b_a_claim_and_a_mismatch_report_at_once_end_in_one_of_two_orders"
+            ),
+        ),
+    ),
+    Mutant(
+        # 검색 스레드를 못 띄워도 상태가 「도는 중」으로 남는다 — 다음 검색도 시작하지 않는다
+        name="nearby-search-start-failure-left-running",
+        path="src/remote_ci_monitor/nearby.py",
+        old="                self._finish(None, type(e).__name__)\n",
+        new="                pass\n",
+        tests=(
+            (
+                "tests/test_nearby_server.py::test_lf12_c_a_search_whose_thread_fails_to_start_or_raises_is_a_failure"
+            ),
+        ),
+    ),
+    Mutant(
+        # replace knock 창의 claim 이 토큰을 바꾸지 않고 새로 쓴다 — 같은 이름이라 409
+        name="knock-claim-replace-ignored",
+        path="src/remote_ci_monitor/pairing.py",
+        old="                now=now,\n                replace=win.replace,\n",
+        new="                now=now,\n                replace=False,\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf6_b_a_replace_knock_window_swaps_the_token_of_that_name"
+            ),
+        ),
+    ),
+    Mutant(
+        # claim 전 이름 읽기의 저장소 실패를 받지 않는다 — 500 이 나가고 창은 열린 채
+        name="knock-claim-name-read-unguarded",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        except (StoreError, sqlite3.Error) as e:"
+            "  # mutcheck: knock-claim-name-read-unguarded\n"
+        ),
+        new="        except ZeroDivisionError as e:\n",
+        tests=(
+            (
+                "tests/test_knock_server.py::test_lf93_b_a_store_failure_reading_the_name_is_pair_failed_too"
+            ),
+        ),
+    ),
+    # ── M5w PR4 — 근처 기기 탭(docs/m5w-workplan.md §7 「변이」 PR4 행, `web/app.js`) ──
+    Mutant(
+        # nav 가 admin 을 안 본다 — 저장소 · 보관함 없는 서버에서 admin 에게도 「근처 기기」 가
+        # 없다(LF51)
+        name="nearby-nav-admin-ignored",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    var nearby = ctx.admin === true;   // mutcheck: nearby-nav-admin-ignored\n",
+        new="    var nearby = false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 평문 경고 판정이 언제나 거짓 — LAN 주소로 연 페이지에서 코드와 admin 토큰이 평문으로
+        # 지나는데 대화상자가 말하지 않는다(LF38)
+        name="nearby-plain-warning-off",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    try { u = new URL(String(href)); } catch (e) { return true; }"
+            "   // mutcheck: nearby-plain-warning-off\n"
+        ),
+        new="    return false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 검색 실패를 「0대」로 그린다 — Local Network 거부가 「기기가 없다」로 보인다
+        # (LF13, fail-open)
+        name="nearby-failed-drawn-as-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (s.ok === false) {   // mutcheck: nearby-failed-drawn-as-empty\n",
+        new=(
+            "    if (s.ok === false) {\n"
+            '      return { state: "done", text: T(lang, "nearby.search.found", { n: 0 }),'
+            " hint: null, at: at };\n"
+        ),
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 광고가 꺼진 서버의 조회자 절을 「찾은 컴퓨터 없음」(0명)으로 그린다(LF77)
+        name="nearby-viewers-off-as-zero",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (viewers.recorded !== true) {   // mutcheck: nearby-viewers-off-as-zero\n",
+        new='    if (viewers.recorded === "never") {\n',
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # null 칸을 `—` 로 바꾸지 않는다 — 줄에 「null」 이 그려진다(LF41)
+        name="nearby-null-cell-not-dash",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return v == null || v === "" ? DASH : String(v);'
+            "   // mutcheck: nearby-null-cell-not-dash\n"
+        ),
+        new="    return String(v);\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 광고가 꺼져도 「최대 30초」 문장을 보인다 — 기기는 스스로 못 찾는데 기다리라고 한다(LF106)
+        name="nearby-via-hint-ignores-advertise",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        hint = advertiseOn === false"
+            "   // mutcheck: nearby-via-hint-ignores-advertise\n"
+        ),
+        new="        hint = false\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # `changed_since_first` 가 있어도 줄의 표지와 대화상자 경고를 그리지 않는다(LF121, 결정 427)
+        name="nearby-changed-not-shown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (!Array.isArray(list) || !list.length) return null;"
+            "   // mutcheck: nearby-changed-not-shown\n"
+        ),
+        new="    return null;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 2라운드 — P3 1라운드 MED(LF5 · 사라진 창 · 실패한 검색) ──
+    Mutant(
+        # 보낼 때 코드 칸을 비우지 않는다 — 409 · 503 으로 대화상자가 열린 채면 코드가 칸에 남고,
+        # 보내는 동안에도 칸에 있다(LF5). 닫힘 처리기가 성공 길을 가려 1라운드 시험은 초록이었다
+        name="nearby-code-kept-while-sending",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    codeInput.value = "";'
+            "   // 보내자마자 비운다 — 코드는 아래 요청 본문에만 있다(LF5)\n"
+        ),
+        new="    void codeInput;\n",
+        tests=(
+            "tests/test_web_browser_nearby.py::"
+            "test_lf5_the_code_field_is_empty_while_sending_and_stays_empty_after_a_refused_send",
+            "tests/test_web_browser_nearby.py::"
+            "test_lf35_lf5_connect_goes_once_and_the_code_is_nowhere_on_the_page",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # `GET /pair` 에 그 창이 없어도 지난 값(열림)을 그대로 둔다 — 서버가 다시 시작해 창이
+        # 없어졌는데 「기다리는 중」 과 취소 단추가 남고 폴링이 멈추지 않는다
+        name="nearby-window-gone-kept-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      base.state = "gone";   // mutcheck: nearby-window-gone-kept-waiting\n',
+        new="      return p;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 페이지 시계로 만료가 지나도 열림으로 그린다 — 끝난 창을 계속 기다린다
+        name="nearby-window-expired-still-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (live && exp != null && isNum(nowMs) && exp <= nowMs) {"
+            "   // mutcheck: nearby-window-expired-still-waiting\n"
+        ),
+        new="    if (false) {\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 실패한 검색 + 빈 목록에 「기기 없음」 문장과 「망을 확인」 힌트를 같이 그린다(LF13)
+        name="nearby-failed-search-says-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (searchFailed === true || (s && s.ok === false)) return null;"
+            "   // mutcheck: nearby-failed-search-says-empty\n"
+        ),
+        new="    if (false) return null;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 3라운드 — P5 엣지 감사 MED(토큰 거절 · 창 읽기 순서) ──
+    Mutant(
+        # 근처 기기 호출의 401 · 403 을 토큰 거절로 보지 않는다 — 거절된 토큰으로 목록 5초 · 창 2초
+        # 읽기가 멈추지 않고, 화면은 토큰 문제라고 말하지 않는다(P5 GAP 1)
+        name="nearby-token-loss-ignored",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return !!res && (res.status === 401 || res.status === 403);"
+            "   // mutcheck: nearby-token-loss-ignored\n"
+        ),
+        new="    return false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 끝난 창(쓰임 · 닫힘 · 사라짐)을 늦게 온 옛 「열림」 답이 되돌린다 — 연결된 기기를 다시
+        # 「기다리는 중」 으로 그린다(P5 GAP 2)
+        name="nearby-window-finished-reopened",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (nearbyWindowDone(p)) return p;"
+            "   // mutcheck: nearby-window-finished-reopened\n"
+        ),
+        new="    if (false) return p;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR4 4라운드 — P6 확인 지적(결과를 모르는 연결) ──
+    Mutant(
+        # 답이 없거나 이유 없는 5xx 로 끝난 연결을 바로 실패로 단정한다 — 서버에 열린 창이 있어도
+        # 따라가지 않고 「연결하지 못했습니다」 라고 그린다(P6 지적 1)
+        name="nearby-open-unsure-called-failed",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return !res.ok && (res.status === 0 || (res.status >= 500 && !coded));"
+            "   // mutcheck: nearby-open-unsure-called-failed\n"
+        ),
+        new="    return false;\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 결과를 모르는 연결 뒤 같은 기기 · kind 의 옛 창(몇 분 전에 받아 간 창)도 이번 보내기의
+        # 창으로 친다 — 열리지 않은 창을 「답이 늦었다」 로 따라간다(라운드 4 확인 MED)
+        name="nearby-open-found-takes-old-window",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      else if (at >= sinceMs - NEARBY_OPEN_SLACK_MS) fresh.push({ row: x, at: at });"
+            "   // mutcheck: nearby-open-found-takes-old-window\n"
+        ),
+        new="      else fresh.push({ row: x, at: at });\n",
+        tests=("tests/web/nearby.test.js",),
+        runner="node",
+    ),
+    # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
+    Mutant(
+        # ready 증명을 보지 않고 claim 한다 — 위장 `_rcm._tcp` 서버가 기기의 코드 증명을 모은다
+        # (T16, 결정 397)
+        name="knock-claim-before-ready-proof",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        if ok:  # mutcheck: knock-claim-before-ready-proof\n",
+        new="        if True:  # mutcheck: knock-claim-before-ready-proof\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf62_a_wrong_ready_proof_gets_one_mismatch_report_and_no_claim_proof",
+        ),
+    ),
+    Mutant(
+        # 응답 MAC 을 보지 않고 저장한다 — 코드를 모르는 서버의 토큰 · 서버 주소가 설정에 들어간다
+        name="knock-saves-without-response-mac",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if not ok:  # mutcheck: knock-saves-without-response-mac\n",
+        new="            if False:  # mutcheck: knock-saves-without-response-mac\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lf80_a_wrong_response_mac_saves_nothing_and_exits_1",
+        ),
+    ),
+    Mutant(
+        # 관리자가 고른 kind 가 달라도 다시 계획하지 않는다 — client 토큰이 worker.toml 로 간다
+        # (결정 399)
+        name="knock-replan-skipped",
+        path="src/remote_ci_monitor/setup.py",
+        old="            if ready.kind != plan.pair.kind:  # mutcheck: knock-replan-skipped\n",
+        new="            if False:  # mutcheck: knock-replan-skipped\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf64_a_worker_knock_the_coordinator_opens_as_client_writes_client_toml_only",
+            "tests/test_setup_knock.py::"
+            "test_lf64_a_client_knock_the_coordinator_opens_as_worker_writes_worker_toml_only",
+        ),
+    ),
+    Mutant(
+        # 멈출 때 goodbye 를 보내지 않는다 — 떠난 기기가 서버 목록에 TTL 동안 남는다
+        name="knock-no-goodbye",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        responder.stop()  # mutcheck: knock-no-goodbye\n",
+        new="        pass  # mutcheck: knock-no-goodbye\n",
+        tests=("tests/test_setup_knock.py::test_lf44_success_and_ctrl_c_both_send_the_goodbye",),
+    ),
+    Mutant(
+        # 60분 상한이 없다 — 아무도 연결하지 않는 기기가 끝없이 신청한다
+        name="knock-never-gives-up",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if now >= self.give_up_at:  # mutcheck: knock-never-gives-up\n",
+        new="            if False:  # mutcheck: knock-never-gives-up\n",
+        tests=("tests/test_setup_knock.py::test_lf69_nobody_connects_within_60_minutes_is_exit_1",),
+    ),
+    Mutant(
+        # 3xx 를 따라간다 — 서버가 기기 비밀이 든 본문을 다른 호스트로 보내게 할 수 있다(m5tc 309)
+        name="knock-follows-redirect",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="        opener = rc._hello_opener(end, clock)  # mutcheck: knock-follows-redirect\n",
+        new="        opener = urllib.request.build_opener()  # mutcheck: knock-follows-redirect\n",
+        tests=(
+            "tests/test_knock_client.py::test_lf73_post_json_does_not_follow_a_redirect",
+            "tests/test_setup_knock.py::test_lf73_a_redirect_on_knock_or_claim_is_never_followed",
+        ),
+    ),
+    Mutant(
+        # 알림 송신이 Local Network 거부로 막혀도 기다린다 — 아무도 못 듣는데 「알리는 중」
+        name="knock-local-network-ignored",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="    if code in BLOCKED_CODES:  # mutcheck: knock-local-network-ignored\n",
+        new="    if False:  # mutcheck: knock-local-network-ignored\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lf33_a_refused_announce_exits_1_before_the_waiting_line",
+        ),
+    ),
+    Mutant(
+        # 「waiting」 줄에 기기 비밀을 붙인다 — 화면 · 로그를 본 쪽이 그 기기인 척 신청한다
+        # (결정 420)
+        name="knock-secret-printed",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
+            ' — {where}"\n'
+        ),
+        new=(
+            '    return f"waiting for a coordinator to connect this machine (Ctrl-C to stop)'
+            ' — {where} {device.secret}"\n'
+        ),
+        tests=(
+            "tests/test_setup_knock.py::test_lf103_the_device_secret_is_in_no_output_file_or_packet",
+        ),
+    ),
+    Mutant(
+        # WSL 경고를 내지 않는다 — 멀티캐스트가 안 넘는 WSL2 에서 「알리는 중」 만 보인다(결정 424)
+        name="knock-wsl-hint-missing",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="    if server is None and in_wsl:  # mutcheck: knock-wsl-hint-missing\n",
+        new="    if False:  # mutcheck: knock-wsl-hint-missing\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf104_under_wsl_the_lan_mode_warns_once_before_the_waiting_line",
+        ),
+    ),
+    Mutant(
+        # 찾은 코디네이터 0 줄을 내지 않는다 — 아무도 듣지 않는 기다림이 화면에 남는다(결정 424)
+        name="knock-none-found-silent",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            if self.found_count != 0 or due:  # mutcheck: knock-none-found-silent\n",
+        new="            if False:  # mutcheck: knock-none-found-silent\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_lf105_found_zero_coordinators_at_once_then_every_120_seconds",
+        ),
+    ),
+    Mutant(
+        # 429 뒤 바로 다시 신청한다 — 속도 상한에 걸린 서버를 2초마다 두드린다(결정 421)
+        name="knock-ignores-retry-after",
+        path="src/remote_ci_monitor/knock_client.py",
+        old="            target.next_at = now + pause  # mutcheck: knock-ignores-retry-after\n",
+        new=(
+            "            target.next_at = now + KNOCK_POLL_SECONDS"
+            "  # mutcheck: knock-ignores-retry-after\n"
+        ),
+        tests=(
+            "tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",
+            "tests/test_knock_e2e.py::test_lf119_a_full_rate_limit_holds_the_real_device_for_retry_after_then_it_connects",
+        ),
+    ),
+    # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
+    Mutant(
+        # 아주 긴 `Retry-After` 를 그대로 `int()` 에 넣는다 — 4301자리 값 하나가 `ValueError` 로
+        # 기기의 기다림을 끝낸다(위장 응답기의 429 한 번)
+        name="knock-retry-after-huge-crashes",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "    if len(digits) > _RETRY_AFTER_MAX_DIGITS:"
+            "  # mutcheck: knock-retry-after-huge-crashes\n"
+        ),
+        new="    if False:  # mutcheck: knock-retry-after-huge-crashes\n",
+        tests=(
+            "tests/test_knock_client.py::test_lf107_a_huge_retry_after_is_the_cap_not_a_crash",
+            "tests/test_setup_knock.py::test_lf107_a_huge_retry_after_keeps_the_device_waiting",
+        ),
+    ),
+    Mutant(
+        # claim 을 보낸 뒤 답을 잃어도 「nothing was saved」 만 말한다 — 서버가 낸 토큰이 폐기되지
+        # 않고 남는다(`--pair` 의 `PAIR_NO_ANSWER` 와 같은 길)
+        name="knock-claim-lost-answer-no-hint",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "        if status == 0 or status >= 500:"
+            "  # mutcheck: knock-claim-lost-answer-no-hint\n"
+        ),
+        new="        if False:  # mutcheck: knock-claim-lost-answer-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_claim_sent_but_unanswered_is_exit_1_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # claim 중 Ctrl-C 가 발급됐을 토큰을 말하지 않는다(`setup-interrupt-after-send-no-hint` 의
+        # `--knock` 판)
+        name="knock-interrupt-after-claim-no-hint",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "                job.unanswered = True"
+            "  # mutcheck: knock-interrupt-after-claim-no-hint\n"
+        ),
+        new="                pass  # mutcheck: knock-interrupt-after-claim-no-hint\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_is_130_and_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # 경계가 다시 계획하기 전의 계획으로 보고한다 — 다시 계획한 뒤 claim 중 Ctrl-C 의 안내가
+        # 사라진다
+        name="knock-interrupt-forgets-the-replan",
+        path="src/remote_ci_monitor/setup.py",
+        old="            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        new="            pass  # mutcheck: knock-interrupt-forgets-the-replan\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_ctrl_c_during_the_claim_after_a_replan_still_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # LAN 모드의 평문 URL 경고를 첫 신청 전에 내지 않는다 — 기기 비밀이 평문으로 먼저 나간다
+        name="knock-plain-warning-after-the-secret",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.first_contact is not None:"
+            "  # mutcheck: knock-plain-warning-after-the-secret\n"
+        ),
+        new="            if False:  # mutcheck: knock-plain-warning-after-the-secret\n",
+        tests=(
+            "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
+        ),
+    ),
+    # ── M5w PR2 P6 — P5 1라운드 엣지 감사 GAP 1~3 ──
+    Mutant(
+        # claim 직전에 대상 파일을 다시 보지 않는다 — 60분 대기 중 생긴 설정을 덮으려고 토큰을
+        # 받는다(P5 1라운드 GAP 1)
+        name="knock-claims-over-a-file-that-appeared",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "            _knock_still_free(args, plan)"
+            "  # mutcheck: knock-claims-over-a-file-that-appeared\n"
+        ),
+        new="            pass  # mutcheck: knock-claims-over-a-file-that-appeared\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_while_waiting_is_kept_and_no_claim_is_sent",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_two_runs_on_one_path_the_later_one_does_not_claim",
+        ),
+    ),
+    Mutant(
+        # 「없을 때만 만들기」 링크 대신 이름 바꾸기 — 쓰기 직전 검사 뒤에 생긴 파일을 덮는다
+        # (P5 1라운드 GAP 1 의 좁은 틈)
+        name="knock-write-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old="        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        new="        os.replace(tmp, path)  # mutcheck: knock-write-replaces-a-new-file\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap1_a_config_that_appears_during_the_write_is_not_replaced",
+        ),
+    ),
+    Mutant(
+        # 기다리는 고리가 알림의 건강을 보지 않는다 — 죽은 알림을 두고 「announcing」 이 남는다
+        # (P5 1라운드 GAP 2)
+        name="knock-dead-announcement-unnoticed",
+        path="src/remote_ci_monitor/knock_client.py",
+        old=(
+            "            if self.health is not None:"
+            "  # mutcheck: knock-dead-announcement-unnoticed\n"
+        ),
+        new="            if False:  # mutcheck: knock-dead-announcement-unnoticed\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_is_restarted_once_then_reported",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap2_a_dead_announcement_that_restarts_keeps_announcing",
+        ),
+    ),
+    Mutant(
+        # SIGTERM · SIGHUP 처리기가 기다림을 끊지 않는다 — goodbye · 발급 안내 없이 계속된다
+        # (P5 1라운드 GAP 3, `pair-signal-not-cancelled` 의 `--knock` 판)
+        name="knock-signal-not-interrupt",
+        path="src/remote_ci_monitor/setup.py",
+        old="        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt\n",
+        new="        pass  # mutcheck: knock-signal-not-interrupt\n",
+        tests=(
+            "tests/test_setup_knock.py::test_p5_gap3_sigterm_while_waiting_is_like_ctrl_c",
+            "tests/test_setup_knock.py::"
+            "test_p5_gap3_sighup_during_the_claim_says_a_token_may_have_been_issued",
+        ),
+    ),
+    Mutant(
+        # 하드 링크가 없는 파일 시스템의 폴백이 있는지 보지 않고 바꾼다 — 그 사이 생긴 설정 파일을
+        # 덮는다(P6 MED 1)
+        name="knock-link-fallback-replaces-a-new-file",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if os.path.lexists(path):\n"
+            "            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))"
+            " from e\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_setup_knock.py::"
+            "test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced",
+        ),
+    ),
 )
 
 
@@ -16863,6 +18118,8 @@ def run_mutant(m: Mutant, keep: bool, cargo_target: Path | None = None) -> tuple
         # 남긴 `.pyc` 를 그대로 읽어 잡혀야 할 변이가 「초록」으로 보인다(가짜 프로젝트 시험)
         env = {**os.environ, "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"}
         env[SESSION_PIDS_ENV] = str(scratch / "sessions")  # timeout 때 같이 죽일 자식들
+        if m.needs_chrome:  # 바깥에서 정한 예산이 있으면 그것이 이긴다
+            env.setdefault(SLOW_SECONDS_ENV, CHROME_SLOW_SECONDS)
         ok, info = _run_in_copy(m, tmp, env, cargo_target)
     finally:
         if not keep:

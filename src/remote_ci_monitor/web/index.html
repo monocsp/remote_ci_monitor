@@ -87,6 +87,13 @@
     <div data-store-body></div>
   </section>
 
+  <!-- 근처 기기 탭 (docs/m5w-workplan.md §4.6) — `#/nearby`, admin 만. 머리(검색) · 연 창 · 목록 ·
+       이 서버를 찾은 컴퓨터. 본문은 `renderNearby` 가 채운다. 큐 절들은 이때 `hidden` 이다. -->
+  <section id="nearby" class="s-section last" aria-label="근처 기기" data-i18n-attr="aria-label:nav.nearby" hidden>
+    <div class="s-h"><span class="t" data-i18n="nearby.title">근처 기기</span></div>
+    <div data-nearby-body></div>
+  </section>
+
   <footer class="foot sub">
     <span data-foot-server></span>
     <a href="/api/status" data-foot-status>/api/status</a>
@@ -212,6 +219,39 @@
     <div class="dlg-actions">
       <button type="button" class="btn" data-discard-cancel autofocus data-i18n="dialog.close">닫기</button>
       <button type="submit" class="btn danger" data-discard-go data-i18n="version.discard.go">버리기</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 근처 기기 연결 (M5w §4.6). 기기 화면에 뜬 코드는 이 입력칸에만 잠깐 있고, 보내는 순간 비운다 —
+     state · localStorage · sessionStorage · URL 어디에도 남지 않는다. ttl 칸은 없다(기본 10분). -->
+<dialog id="nearby-dialog" aria-labelledby="nearby-dialog-title">
+  <form method="dialog" class="dlg" autocomplete="off">
+    <h2 id="nearby-dialog-title" data-nearby-dialog-title data-i18n="nearby.connect">연결</h2>
+    <p class="nb-warn" data-nearby-changed role="alert" hidden></p>
+    <p class="nb-warn" data-nearby-dialog-gone role="status" hidden></p>
+    <p class="nb-warn" data-nearby-plain hidden></p>
+    <p class="sub" data-nearby-device></p>
+    <label class="nb-field"><span data-i18n="nearby.dialog.role">역할</span>
+      <select id="nearby-role">
+        <option value="worker" data-i18n="nearby.role.worker">worker</option>
+        <option value="client" data-i18n="nearby.role.client">client</option>
+      </select>
+    </label>
+    <label class="nb-field" data-nearby-pool-field><span data-i18n="nearby.dialog.pool">풀</span>
+      <input id="nearby-pool" type="text" autocomplete="off" spellcheck="false" maxlength="64">
+    </label>
+    <label class="nb-field"><span data-i18n="nearby.dialog.name">토큰 이름</span>
+      <input id="nearby-name" type="text" autocomplete="off" spellcheck="false" maxlength="64">
+    </label>
+    <label class="nb-check"><input id="nearby-replace" type="checkbox"> <span data-i18n="nearby.dialog.replace">같은 이름의 토큰을 바꿉니다</span></label>
+    <label class="nb-field"><span data-i18n="nearby.dialog.code">기기 화면의 코드</span>
+      <input id="nearby-code" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" maxlength="16" placeholder="ABCDE-FGHJK">
+    </label>
+    <p class="dlg-status sub" data-nearby-status></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-nearby-cancel data-i18n="dialog.close">닫기</button>
+      <button type="submit" class="btn primary" data-nearby-go data-i18n="nearby.dialog.go">연결</button>
     </div>
   </form>
 </dialog>

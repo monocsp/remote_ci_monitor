@@ -6,6 +6,10 @@
   SRV(포트 · 호스트) · TXT(`v=` · `name=` · `lanes=`) · A(LAN IPv4) 가 따라간다.
 - 파싱은 바깥에서 오는 바이트다: 길이 검사 · 압축 포인터 루프/범위 검사 · 512 바이트 상한. 어긋나면
   `MdnsError`. 응답에는 비밀이 없다(이름 · 포트 · 버전 · 레인 수 · IP).
+- knock(M5w §4.2 · 결정 407): 연결을 기다리는 기기는 다른 서비스 `_rcm-knock._tcp.local.` 로
+  PTR + TXT 만 알린다(SRV · A 없음). 서버 광고 함수(`encode_response` · `should_answer` ·
+  `found_from_records`)와 그 바이트는 그대로다. `asks_for_service` 는 조회자 기록이 세는 질의,
+  곧 서버 서비스의 PTR · ANY 질문만 가린다(결정 394).
 """
 
 from __future__ import annotations
@@ -15,7 +19,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from remote_ci_monitor.core.knock import clean_knock_instance, read_knock_txt
+
 SERVICE = "_rcm._tcp.local."
+#: 연결을 기다리는 기기의 서비스(M5w 결정 407). 서버 서비스와 이름이 달라 옛 `rcm discover` ·
+#: `server = "auto"` 는 대기 기기를 서버로 읽지 않는다
+KNOCK_SERVICE = "_rcm-knock._tcp.local."
 MAX_PACKET = 512
 MDNS_GROUP = "224.0.0.251"
 MDNS_PORT = 5353
@@ -68,6 +77,23 @@ class Found:
     def address(self) -> str:
         target = self.ips[0] if self.ips else self.host.rstrip(".")
         return f"http://{target}:{self.port}"
+
+
+@dataclass(frozen=True)
+class Knock:
+    """mDNS 로 본 대기 기기 하나(M5w §4.2 「읽기」). 값은 `core.knock.read_knock_txt` 가 정리한
+    것이다. `instance` 는 받은 인스턴스 이름을 `core.knock.clean_knock_instance` 로 정리한 표시용
+    값이다(P6 GAP N-1). `gone` 은 TTL 0 답(떠남), `addrs` 는 답이 온 출발 주소(표시용, 검색이
+    채운다)."""
+
+    knock_id: str
+    name: str
+    os: str
+    version: str
+    role: str
+    instance: str
+    gone: bool = False
+    addrs: tuple[str, ...] = ()
 
 
 # ── 이름 ─────────────────────────────────────────────────────────────────────
@@ -228,6 +254,41 @@ def encode_goodbye(instance: str, host: str, port: int) -> bytes:
     return encode_response(instance, host, port, [], {}, ttl_ptr=0, ttl_other=0)
 
 
+def knock_instance_name(label: str) -> str:
+    """knock 인스턴스 이름 `<label>._rcm-knock._tcp.local.`.
+
+    `label` 은 `core.knock.knock_instance_label` 의 값이다."""
+    return f"{label}.{KNOCK_SERVICE}"
+
+
+def encode_knock_response(
+    instance: str,
+    txt: dict[str, str],
+    *,
+    ttl_ptr: int = TTL_PTR,
+    ttl_other: int = TTL_OTHER,
+    query_id: int = 0,
+) -> bytes:
+    """knock 응답 패킷: PTR(knock 서비스 → 인스턴스, TTL 4500) + TXT(인스턴스, TTL 120,
+    cache-flush). SRV · A 는 없다(기기는 어떤 포트도 열지 않는다, 결정 407). 512 바이트를 넘으면
+    `MdnsError`."""
+    inst = _norm(instance)
+    answers = [
+        _rr(KNOCK_SERVICE, TYPE_PTR, ttl_ptr, encode_name(inst), flush=False),
+        _rr(inst, TYPE_TXT, ttl_other, txt_rdata(txt), flush=True),
+    ]
+    packet = _header(True, 0, len(answers), query_id=query_id) + b"".join(answers)
+    if len(packet) > MAX_PACKET:
+        raise MdnsError("response larger than 512 bytes")
+    return packet
+
+
+def knock_goodbye(instance: str, txt: dict[str, str]) -> bytes:
+    """기기가 떠날 때: 같은 PTR · TXT 를 TTL 0 으로. TXT 를 그대로 실어 듣는 쪽이 어느 knock id
+    가 떠나는지 안다."""
+    return encode_knock_response(instance, txt, ttl_ptr=0, ttl_other=0)
+
+
 # ── 디코딩 ───────────────────────────────────────────────────────────────────
 
 
@@ -323,6 +384,68 @@ def should_answer(questions: list[Question], instance: str, host: str) -> bool:
         if name == hostn and q.qtype in (TYPE_A, TYPE_ANY):
             return True
     return False
+
+
+def should_answer_knock(questions: list[Question], instance: str) -> bool:
+    """기기의 knock 응답기가 답하는 질의: knock 서비스의 PTR/ANY · 자기 인스턴스의 TXT/ANY.
+    서버 서비스 `_rcm._tcp` 질의에는 답하지 않는다."""
+    inst = _norm(instance)
+    for q in questions:
+        name = _norm(q.name)
+        if name == KNOCK_SERVICE and q.qtype in (TYPE_PTR, TYPE_ANY):
+            return True
+        if name == inst and q.qtype in (TYPE_TXT, TYPE_ANY):
+            return True
+    return False
+
+
+def asks_for_service(questions: list[Question]) -> bool:
+    """조회자 기록이 세는 질의인가(결정 394). 서버 서비스 `_rcm._tcp.local.` 의 PTR 이나 ANY
+    질문이 하나라도 있으면 참이다. 서버 인스턴스의 SRV · TXT 나 서버 호스트 이름의 A 를 푸는 질문만
+    있는 패킷은 세지 않는다. 브라우저가 서버 주소를 열 때 하는 이름 풀이가 그런 질의다."""
+    return any(_norm(q.name) == SERVICE and q.qtype in (TYPE_PTR, TYPE_ANY) for q in questions)
+
+
+def knocks_from_records(records: list[Record]) -> list[Knock]:
+    """레코드에서 대기 기기를 읽는다(§4.2 「읽기」). PTR 이름이 `KNOCK_SERVICE` 인 것만 보고, 그
+    인스턴스의 TXT 가 `v=1` 이고 `id` 가 hex 32자일 때만 싣는다. 다른 서비스(`_rcm._tcp` 서버 ·
+    `_http._tcp` 등)는 TXT 가 knock 꼴이어도 읽지 않는다. TTL 0 PTR 은 `gone=True`(떠남)다. 같은
+    knock id 는 처음 것 하나만, 순서는 PTR 이 온 순서다. 깨진 TXT 항목은 버리고 예외는 내지
+    않는다.
+
+    레코드는 answer · authority · additional 어느 절에서 왔든 같다(`decode` 가 한 목록으로 준다).
+    항목이 없는 TXT(rdlength 0)는 `v` · `id` 가 없어 knock 이 아니다. 한 인스턴스 이름에는 TXT 를
+    하나만 읽는다(그 이름의 첫 TXT). 그래서 knock id 앞 6자(short)가 겹쳐 인스턴스 이름이 같은
+    두 기기의 TXT 가 **한 패킷**에 함께 오면 첫 기기만 나온다. 실제 기기는 저마다 자기 답만
+    보내므로 따로 온 패킷에서는 둘 다 나오고, 검색(`mdns.search_knocks`)은 knock id 로 합친다.
+    `instance` 는 짝짓기에 쓴 원래 이름이 아니라 `clean_knock_instance` 로 정리한 값이다."""
+    ptrs: dict[str, bool] = {}
+    for r in records:
+        if r.rtype == TYPE_PTR and _norm(r.name) == KNOCK_SERVICE and isinstance(r.data, str):
+            ptrs.setdefault(_norm(r.data), r.ttl == 0)
+    txts: dict[str, tuple[Any, ...]] = {}
+    for r in records:
+        if r.rtype == TYPE_TXT and isinstance(r.data, tuple):
+            txts.setdefault(_norm(r.name), r.data)
+    out: list[Knock] = []
+    seen: set[str] = set()
+    for inst, gone in ptrs.items():
+        kv = read_knock_txt(txts.get(inst, ()))
+        if kv is None or kv["id"] in seen:
+            continue
+        seen.add(kv["id"])
+        out.append(
+            Knock(
+                knock_id=kv["id"],
+                name=kv["name"],
+                os=kv["os"],
+                version=kv["version"],
+                role=kv["role"],
+                instance=clean_knock_instance(inst),
+                gone=gone,
+            )
+        )
+    return out
 
 
 def found_from_records(records: list[Record]) -> list[Found]:
@@ -435,6 +558,7 @@ def order_ipv4s(candidates: Iterable[str], *, first: str | None = None) -> list[
 __all__ = [
     "CACHE_FLUSH",
     "CLASS_IN",
+    "KNOCK_SERVICE",
     "MAX_ANSWERS_PER_SECOND",
     "MAX_PACKET",
     "MDNS_GROUP",
@@ -448,13 +572,16 @@ __all__ = [
     "TYPE_SRV",
     "TYPE_TXT",
     "Found",
+    "Knock",
     "MdnsError",
     "Question",
     "RateLimiter",
     "Record",
+    "asks_for_service",
     "decode",
     "decode_name",
     "encode_goodbye",
+    "encode_knock_response",
     "encode_name",
     "encode_query",
     "encode_response",
@@ -462,8 +589,12 @@ __all__ = [
     "instance_name",
     "ipv4_rank",
     "is_query",
+    "knock_goodbye",
+    "knock_instance_name",
+    "knocks_from_records",
     "order_ipv4s",
     "query_id",
     "should_answer",
+    "should_answer_knock",
     "txt_rdata",
 ]

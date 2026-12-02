@@ -280,6 +280,7 @@ def test_the_chrome_files_are_the_ones_that_bring_in_the_harness():
     found = sorted(p.name for p in (ROOT / "tests").glob("test_*.py") if uses_chrome(str(p)))
     assert found == [
         "test_web_browser.py",
+        "test_web_browser_nearby.py",
         "test_web_browser_shelf.py",
         "test_web_layout.py",
         "test_web_layout_host_edges.py",

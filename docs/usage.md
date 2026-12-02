@@ -171,6 +171,11 @@ current folder, so the block makes a small empty one and runs the job from there
 `unset RCM_TOKEN` last only in the shell that runs them, so type the block's lines one after
 another in the same terminal; only `rcm serve` gets a terminal of its own.
 
+`rcm check --config ~/rcm-test/server.toml` checks the test server even without `RCM_SERVER`: with
+no address given it uses the `bind` and `port` of that file and does not look on the network, where
+it could find the running install. If `RCM_SERVER` points at another port, a `warn  server config`
+row names both ports.
+
 In a test install, `rcm version`, `rcm doctor` and `rcm setup` can still show the running
 install's default config, service or cache: they look in the default places too. `rcm doctor
 --config ~/rcm-test/server.toml` measures the service file setup put in `~/rcm-test/service/`, or
@@ -377,6 +382,14 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    `%UserProfile%\.wslconfig`, then `wsl --shutdown`) gives WSL the Windows network interfaces
    and may let discovery work. This has not been confirmed with rcm; `--server` always works. See
    Microsoft's [WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking) page.
+
+   The same holds for letting the coordinator connect this machine from its web page
+   ([A second machine](#11-a-second-machine)). Under WSL2 pass `--knock --server <URL>`: the
+   machine then asks that coordinator directly and does not announce itself over multicast.
+
+   ```sh
+   rcm setup --role client --knock --server http://192.0.2.10:8787
+   ```
 5. **Tailscale.** Install Tailscale on Windows, not inside WSL. WSL reaches the tailnet through
    Windows. Give the build machine's Tailscale address to `--server`.
 6. **Keep the repository in WSL's file system.** Clone it under `~/` inside WSL, not under
@@ -993,6 +1006,72 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 7. **Booked and running** lists what is booked for this version, with **Cancel**.
 8. The rule again, under the area.
 
+### The Nearby tab
+
+With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
+no shelf. It finds machines on the same network that wait to be connected — a new machine where
+someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
+browser. Without an admin token the tab says why and shows the token button; it asks the server
+nothing. If the server refuses the token on any of the tab's calls (401 or 403), the page drops it
+as the other tabs do: the tab goes back to that reason, an open dialog closes and the tab stops
+asking. A call that gets no answer ends after 10 seconds (list and window reads) or 30 seconds
+(search, connect, cancel); after three failed reads in a row the page waits twice as long before
+each next read, up to a minute for the list and 30 seconds for a window.
+
+- **Search** asks the network for about three seconds. While it runs the button is disabled and the
+  status reads *Searching…*; then it shows how many machines are listed. A search that could not
+  send (for example macOS refused Local Network access) says *Search failed* with the reason and a
+  hint — it is never drawn as 0 machines, and an empty list under a failed search gets no
+  *no machine* line or empty-list hints. When the server's list limits left answers out, a short
+  line beside the status says how many (a count of answers, not of machines).
+- **Each machine** shows its name (cut to one line; the whole name is in the tooltip), a short tag,
+  its address, OS, rcm version, the role it asks for, how it was seen (*mDNS only (not confirmed)*
+  until the machine itself asks this server), when it was first and last seen, and — if its name,
+  OS, version, role or address changed since its first request — a *changed since its first
+  request* badge. A missing value is `—`. **Hide here** hides a row in this browser only.
+- **An empty list** says what to check: the same network, `--knock` running on the machine, and
+  that WSL2's default NAT network does not pass multicast, so there the machine needs
+  `--server <this server's URL>`. When this server does not advertise, that line comes first.
+- **Connect** opens a dialog: role, pool (worker only), token name, *replace* when a token with
+  that name exists, and the **code shown on the machine's screen** (`ABCDE-FGHJK`). A code of the
+  wrong shape is not sent. The code leaves the input box the moment it is sent and is kept nowhere
+  — not in the page, the address or the browser's storage. If the page was opened over plain HTTP
+  on a LAN address, the dialog warns that the code and the admin token cross the network in plain
+  text; open it on the coordinator or through its Tailscale address. If the row changed since its
+  first request, the dialog warns at the top: check the name and the tag on the machine's screen.
+  Nothing is refused for it. While the dialog is open it follows that row when the list is read
+  again: the warning updates, and if the machine left the list the dialog says so. Leaving the tab
+  (Back, another tab) closes the dialog and clears the code.
+- **The window** you opened shows under the search line: waiting for the machine, then *Connected*
+  or why it closed (cancelled, expired, too many wrong codes, the machine reported a different code).
+  **Cancel** closes it. The page does not show *waiting* for what it cannot vouch for: when the
+  server no longer lists the window (it restarted), or the page's clock is past the window's expiry,
+  it says so and stops asking; when the window cannot be read, it says the state is unknown and
+  reads again. A state the page does not know is shown as unknown and read again, not as closed.
+  Once a window is used, closed or gone, a late answer never turns it back into waiting. **Cancel**
+  is there only while the window is open. A code that the server refused (the dialog stays open) is
+  gone from the box too; type it again to resend. A connect that gets no answer (the 30-second
+  limit, a network error), a server error without a reason or a success answer without a window id
+  (a proxy's page) may still have opened the window, so the page reads the server's windows once
+  before it says anything. Only a window of that machine and kind opened after this request counts
+  (by the server's clock, a few seconds of slack); an older window of the same machine does not.
+  When such a window is there, the page follows it and its line says the answer came late; when
+  there is none, the dialog says the server lists no such window yet and names
+  `rcm pair --cancel --<kind>` in case it opens late; when the windows cannot be read, or the
+  page cannot tell new from old (its clock offset to the server is unknown), it says it does not
+  know and names `rcm pair --cancel --<kind>`, in the dialog or, when you closed the dialog
+  meanwhile, as a line under the windows. An answer that comes after you closed the dialog or
+  opened another machine's leaves the open dialog alone. When the page loses its admin token it
+  forgets the windows it followed, so a new token does not bring their lines back. A worker window
+  and a client window can be open at once (one per kind); each has its own line and its own
+  **Cancel**. The page reads its windows every two seconds while the tab is shown, not while the
+  browser tab is hidden or updates are paused, and not from another tab of the page; coming back
+  resumes it.
+- **Computers that looked for this server** lists the addresses that asked the network for this
+  server (`rcm discover`, `server = "auto"`), how often and when last. It is kept in memory and
+  cleared on restart, and a source address can be forged. When nothing is recorded it says *Not
+  recorded* — advertising is off or the responder is not running.
+
 ## 11. A second machine
 
 One build machine is a queue of one. A second computer — a MacBook in the office, a Linux box —
@@ -1016,6 +1095,25 @@ say when it worked: `rcm pair` prints who paired from where, and setup prints
 `paired with <URL> as '<name>' · pool default · N presets can come here · …`. From then on the
 worker checks that the server is the coordinator it paired with before it sends its token
 ([pairing and the server's identity](operating.md#pairing-and-the-servers-identity)).
+
+Or turn it around and let the coordinator connect the new machine from its web page. On the new
+machine:
+
+```sh
+rcm setup --role worker --knock                                   # on the same network
+rcm setup --role worker --knock --server http://macmini.local:8787  # elsewhere, or under WSL2
+```
+
+The machine prints a one-time code and a six-character tag, then waits. On the coordinator's web
+page, with an admin token, open the **Nearby** tab and find the row with that name and tag
+(press **Search** if it is not listed yet). Press **Connect**, choose the role, pool and name, and
+type the code. The code never crosses the network between the machine and the coordinator: the
+machine sends only proofs made from it, and it saves `worker.toml` only when the coordinator's
+answer proves the code again. The machine then prints the same `paired with …` line as above.
+Without `--server` the machine announces itself on the local network and asks the coordinators it
+finds there, so on a network you do not trust pass `--server`. Details are in
+[Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
+and [The Nearby tab](#the-nearby-tab).
 
 Without pairing, make a worker token on the build machine. It is printed once, followed by the line
 to type on the new machine:

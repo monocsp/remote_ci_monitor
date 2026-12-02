@@ -46,11 +46,13 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -603,8 +605,34 @@ class World:
     read_code: Callable[[str], str] = field(default_factory=lambda: getpass.getpass)
     #: `--pair`: 교환의 `host_name` 이 될 호스트 이름
     host_name: Callable[[], str] = field(default_factory=lambda: socket.gethostname)
-    #: `--pair`: 교환 · 주소 확인의 전체 기한을 재는 단조 시계
+    #: `--pair`: 교환 · 주소 확인의 전체 기한을 재는 단조 시계. `--knock` 의 신청 간격 · 60분도
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic)
+    #: `--knock`: 신청 사이의 잠(M5w §4.5) — 시험은 시계와 함께 손으로 민다
+    sleep: Callable[[float], None] = field(default_factory=lambda: time.sleep)
+    #: `--knock` LAN 모드: 같은 망의 코디네이터 찾기(`mdns.discover`)
+    discover: Callable[[], list[Any]] = field(default_factory=lambda: _discover)
+    #: `--knock` LAN 모드: 연결 대기 알림 응답기 만들기(`mdns.KnockResponder`)
+    knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
+    #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
+    in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+
+
+def _discover() -> list[Any]:
+    from remote_ci_monitor import mdns
+
+    return mdns.discover()
+
+
+def _knock_responder(knock_id: str, **kw: Any) -> Any:
+    from remote_ci_monitor import mdns
+
+    return mdns.KnockResponder(knock_id, **kw)
+
+
+def _in_wsl() -> bool:
+    from remote_ci_monitor import cli
+
+    return cli._in_wsl()
 
 
 def _is_tty() -> bool:
@@ -810,6 +838,9 @@ class Planned:
     kind: str  # "config" | "service"
     #: `--pair` 의 설정 — O_EXCL 0600 임시 파일 · fsync · 이름 바꾸기(`write_synced`)로 쓴다
     synced: bool = False
+    #: `--knock` 이고 `--force config` 가 없으면 — 이름 바꾸기 대신 「없을 때만 만드는」 링크로
+    #: 쓴다. 기다리는 동안 · claim 뒤에 생긴 파일을 덮지 않는다(P5 1라운드 GAP 1)
+    exclusive: bool = False
 
 
 @dataclass
@@ -842,6 +873,8 @@ class PairJob:
     written: bool = False
     #: 주소 확인이 통과하지 못한 이유(⑥) — None 이면 통과
     problem: str | None = None
+    #: `--knock`(M5w §4.5) — `url` 은 `--server` 가 없으면 claim 한 서버로 나중에 채운다
+    knock: bool = False
 
 
 @dataclass
@@ -1006,13 +1039,20 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
         role = _ask_role(ask)
-    pairing = bool(getattr(args, "pair", False))
+    knocking = bool(getattr(args, "knock", False))
+    problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
+    if problem is not None:
+        raise SetupUsage(problem)
+    pairing = bool(getattr(args, "pair", False)) or knocking
     if pairing and role not in (dc.ROLE_WORKER, dc.ROLE_CLIENT):
         raise SetupUsage("--pair is for --role worker or --role client")
     if not asking:
         # `--pair` 면 풀은 창이 정한다 — `--yes` 에 `--pool` 이 필요 없다(§4.6)
         pool = args.pool if not pairing else (args.pool or "(the window's)")
-        given = {"server": args.server, "pool": pool, "lanes": args.lanes, "bind": args.bind}
+        # `--knock` 은 `--server` 가 없으면 같은 망에서 찾고, lanes 는 주지 않으면 1 이다(M5w §4.5)
+        server = args.server if not knocking else (args.server or "(found on this network)")
+        lanes = args.lanes if not knocking else (args.lanes or 1)
+        given = {"server": server, "pool": pool, "lanes": lanes, "bind": args.bind}
         missing = core.missing_for_yes(role, given)
         if missing:
             raise SetupUsage(f"--role {role} without questions needs {' '.join(missing)}")
@@ -1099,23 +1139,24 @@ def _label(args: argparse.Namespace, ask: _Ask | None, role: str) -> str:
 def _client(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
     from remote_ci_monitor import cli
 
-    raw = args.server if args.server is not None else ask.line("coordinator URL") if ask else ""
-    url = _url(raw)
+    url = _coordinator_url(args, ask)
     by = args.by
     if by is None and ask is not None:
         by = ask.line("your name in the queue (empty: user@host)", "")
     if by and any(c in "\r\n" for c in by):
         raise SetupUsage("--by must not contain line breaks")
+    path = _where(args, world, dc.ROLE_CLIENT).config
+    plan = Plan(role=dc.ROLE_CLIENT, config=path)
+    knocking = bool(getattr(args, "knock", False))
+    if getattr(args, "pair", False) or knocking:
+        # 내용은 교환(`--knock` 이면 claim)이 끝나야 정해진다 — 토큰을 넣을 줄은 없다
+        plan.pair = PairJob(kind="client", url=url or "", by=by or None, knock=knocking)
+        plan.files.append(Planned(path, b"", 0o600, "config", synced=True))
+        return plan
+    assert url is not None
     text = cli.client_template(url).decode("utf-8")
     if by:
         text = core.set_value(text, "label", core.toml_str(by))
-    path = _where(args, world, dc.ROLE_CLIENT).config
-    plan = Plan(role=dc.ROLE_CLIENT, config=path)
-    if getattr(args, "pair", False):
-        # 내용은 교환이 끝나야 정해진다(`_pair_exchange`) — 토큰을 넣을 줄은 없다
-        plan.pair = PairJob(kind="client", url=url, by=by or None)
-        plan.files.append(Planned(path, b"", 0o600, "config", synced=True))
-        return plan
     # 토큰이 들어갈 수 있는 파일이라 600 이다(`init client` 와 같다)
     plan.files.append(Planned(path, text.encode("utf-8"), 0o600, "config"))
     plan.tokens = [
@@ -1128,10 +1169,10 @@ def _client(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
 def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
     from remote_ci_monitor import cli
 
-    raw = args.server if args.server is not None else ask.line("coordinator URL") if ask else ""
-    url = _url(raw)
-    if getattr(args, "pair", False):
+    url = _coordinator_url(args, ask)
+    if getattr(args, "pair", False) or getattr(args, "knock", False):
         return _pair_worker(args, ask, world, url)
+    assert url is not None
     pool = args.pool
     if pool is None and ask is not None:
         pool = ask.line("pool", cli._short_hostname())
@@ -1152,9 +1193,18 @@ def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
     return plan
 
 
-def _pair_worker(args: argparse.Namespace, ask: _Ask | None, world: World, url: str) -> Plan:
-    """`--role worker --pair` 의 계획 — 풀은 묻지 않는다(창이 정한다). 준 `--pool` 은 교환 뒤에
-    창의 풀과 견준다."""
+def _coordinator_url(args: argparse.Namespace, ask: _Ask | None) -> str | None:
+    """코디네이터 URL — `--server`, 없으면 묻는다. `--knock` 은 묻지 않고 None(같은 망에서 찾는다,
+    M5w §4.5)."""
+    if args.server is None and getattr(args, "knock", False):
+        return None
+    raw = args.server if args.server is not None else ask.line("coordinator URL") if ask else ""
+    return _url(raw)
+
+
+def _pair_worker(args: argparse.Namespace, ask: _Ask | None, world: World, url: str | None) -> Plan:
+    """`--role worker --pair` · `--knock` 의 계획 — 풀은 묻지 않는다(창이 정한다). 준 `--pool` 은
+    `--pair` 면 교환 뒤에, `--knock` 이면 claim 전에(ready 의 풀과) 견준다."""
     from remote_ci_monitor import cli
 
     if args.pool is not None and not cli._WORKER_NAME_RE.match(args.pool):
@@ -1164,7 +1214,8 @@ def _pair_worker(args: argparse.Namespace, ask: _Ask | None, world: World, url: 
         lanes = ask.number("lanes", 1, 1, 64) if ask is not None else 1
     path = _where(args, world, dc.ROLE_WORKER).config
     plan = Plan(role=dc.ROLE_WORKER, config=path)
-    plan.pair = PairJob(kind="worker", url=url, pool=args.pool, lanes=lanes)
+    knocking = bool(getattr(args, "knock", False))
+    plan.pair = PairJob(kind="worker", url=url or "", pool=args.pool, lanes=lanes, knock=knocking)
     plan.files.append(Planned(path, b"", 0o600, "config", synced=True))
     return plan
 
@@ -1390,6 +1441,239 @@ def _pair_exchange(plan: Plan, world: World) -> None:
             f"{_unsaved(job.issued.name)}"
         )
     plan.files[0].data = _paired_config(plan, job, job.issued)
+
+
+# ── `--knock`: 기다림 → ready 검증 → (다시 계획) → claim → 응답 검사(M5w §4.5) ──────
+
+
+def _knock_check_free(args: argparse.Namespace, plan: Plan) -> None:
+    """① `--knock` 의 파일 검사 — 있는 파일은 `--force` 없이 거절하고, 사용법 오류(종료 2)다
+    (결정 412, LF81). 알리기 · 신청 · 코드 만들기 전이다."""
+    try:
+        _check_free(args, plan)
+    except SetupFailed as e:
+        raise SetupUsage(str(e)) from None
+
+
+def _forced(args: argparse.Namespace) -> set[str]:
+    """`--force` 가 바꿔도 된다고 한 파일 종류(`config` · `service`)."""
+    forced = set(args.force or ())
+    if "all" in forced:
+        forced |= {"config", "service"}
+    return forced
+
+
+def _appeared(args: argparse.Namespace, plan: Plan) -> list[Planned]:
+    """① 뒤에 생긴, `--force` 가 허락하지 않은 쓸 파일들. 대상이 없는 링크도 있는 것으로 센다."""
+    forced = _forced(args)
+    return [f for f in plan.files if os.path.lexists(f.path) and f.kind not in forced]
+
+
+def _knock_still_free(args: argparse.Namespace, plan: Plan) -> None:
+    """⑥ claim **직전**: ① 의 파일 검사는 60분 대기 전이다. 그 사이 생긴 파일(사용자 · 같은 자리를
+    노리는 다른 `rcm setup`)이 있으면 claim 하지 않는다 — 토큰이 나가지 않으니 종료 2 다(P5
+    1라운드 GAP 1)."""
+    found = _appeared(args, plan)
+    if found:
+        raise SetupUsage(
+            "; ".join(
+                f"{f.path} appeared while this machine was waiting — run again with --force "
+                f"{f.kind}, or move that file away"
+                for f in found
+            )
+            + " (no claim was sent; nothing was written)"
+        )
+
+
+def _knock_nothing_appeared(args: argparse.Namespace, plan: Plan) -> None:
+    """쓰기 직전: claim 과 쓰기 사이에 생긴 파일도 덮지 않는다. 토큰은 이미 발급됐으니 종료 1 과
+    그 이름의 폐기 안내다(`_issued_tail`). 이 검사 뒤의 좁은 틈은 `write_synced(exclusive=True)`
+    의 링크가 막는다."""
+    found = _appeared(args, plan)
+    if found:
+        raise SetupFailed(
+            "; ".join(f"{f.path} appeared after the claim — it was not replaced" for f in found)
+            + " — nothing was written"
+        )
+
+
+class _KnockInterrupted(KeyboardInterrupt):
+    """`--knock` 기다림 · claim 중의 Ctrl-C 가 그때의 계획을 싣는다. 다시 계획했으면(⑤) `run` 이
+    쥔 계획은 옛것이라, 옛것을 보면 claim 뒤 「토큰이 발급됐을 수 있다」 안내가 사라진다(P3
+    1라운드). 그래서 경계는 이 계획으로 보고한다."""
+
+    def __init__(self, plan: Plan):
+        super().__init__()
+        self.plan = plan
+
+
+def _knock_signals() -> Callable[[], None]:
+    """`--knock` 이 기다리는 동안 SIGTERM(`kill` · 서비스 관리자) · SIGHUP(터미널 · SSH 가 닫힘)을
+    Ctrl-C 와 같게 — KeyboardInterrupt 로 — 받는다(P5 1라운드 GAP 3, `rcm pair` 의
+    `cli._pair_signals` 와 같은 규칙). 그래야 goodbye 가 나가고, claim 을 보낸 뒤면 「토큰이
+    발급됐을 수 있다」 를 말한다. 무시하게 띄운 신호(`nohup`)는 그대로 두고, 메인 스레드가 아니면
+    아무것도 바꾸지 않는다. 돌려주는 함수가 원래 처리기로 돌린다."""
+
+    def as_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt  # mutcheck: knock-signal-not-interrupt
+
+    saved: list[tuple[int, Any]] = []
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name, None)
+            if sig is None or signal.getsignal(sig) is signal.SIG_IGN:
+                continue
+            try:
+                saved.append((sig, signal.signal(sig, as_interrupt)))
+            except (OSError, ValueError):
+                pass
+
+    def restore() -> None:
+        for sig, old in saved:
+            try:
+                # 파이썬 밖에서 건 처리기는 None 으로 읽힌다 — 기본 동작으로 돌린다
+                signal.signal(sig, signal.SIG_DFL if old is None else old)
+            except (OSError, ValueError, TypeError):
+                pass
+
+    return restore
+
+
+def _knock_end(announcement: Any, plan: Plan, restore: Callable[[], None]) -> None:
+    """기다림의 끝: goodbye 를 보내고 신호 처리기를 돌려놓는다. goodbye 를 보내는 사이의 Ctrl-C ·
+    신호도 지금 계획(다시 계획했으면 그것, 받은 토큰이 있으면 그 이름)으로 경계에 넘긴다."""
+    try:
+        if announcement is not None:
+            announcement.stop()
+    except KeyboardInterrupt:
+        raise _KnockInterrupted(plan) from None
+    finally:
+        restore()
+
+
+def _knock_replan(args: argparse.Namespace, world: World, kind: str) -> Plan:
+    """⑤ 관리자가 고른 kind 가 `--role` 과 다르면 그 kind 로 ① 을 다시 한다 — 파일 검사 포함,
+    토큰 0 인 상태다(결정 399, LF64). 다시 묻지 않는다."""
+    again = argparse.Namespace(**{**vars(args), "role": kind, "yes": True})
+    plan = _plan(again, world)
+    _refuse_symlinked_pair_config(plan)
+    _knock_check_free(again, plan)
+    return plan
+
+
+def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
+    """①′ ~ ⑥: 기기 비밀 · 코드를 만들고 보이고, (LAN 모드면) 알리며 신청한다. 검증된 ready 와
+    claim 을 지나 응답 MAC 이 맞으면 쓸 설정의 내용을 채운 계획을 돌려준다(kind 가 바뀌었으면 새
+    계획). 실패는 `SetupUsage`(2) · `SetupFailed`(1)이고 그때 아무것도 쓰지 않았다. 알림은 어떻게
+    끝나든 goodbye 로 멈춘다."""
+    from remote_ci_monitor import __version__, cli
+    from remote_ci_monitor import knock_client as kc
+
+    job = plan.pair
+    assert job is not None and job.knock
+    asked = job.kind
+    server = job.url or None
+    # `os` 는 `--server` 여도 `wsl` 이다. 경고는 LAN 모드일 때만(`kc.show`)
+    in_wsl = bool(world.in_wsl())
+    device = kc.new_device(
+        host_name=_host_name(world),
+        os_name=core.knock_os(world.platform, in_wsl),
+        version=core.knock_version(__version__),
+        role=job.kind,
+    )
+    try:
+        kc.show(
+            device, server=server, in_wsl=in_wsl, out=world.stdout, say=lambda s: _say(world, s)
+        )
+    except kc.CodeNotShown as e:
+        # 코드를 보일 수 없으면 아무도 이 기기를 연결할 수 없다 — 기기 비밀을 보내기 전에 멈춘다
+        # (P5 1라운드 GAP 4: 닫힌 stdout · 끊긴 파이프). stderr 경고 줄의 오류는 이 문장이 아니라
+        # 경계의 원래 길로 간다(P6 LOW 2)
+        raise SetupFailed(
+            f"cannot show the code on stdout ({_one_line(e.__cause__ or e)}) — nothing was sent; "
+            "nothing was written"
+        ) from None
+    warned: set[str] = set()
+
+    def plain_warnings(url: str) -> None:
+        if url in warned:
+            return
+        warned.add(url)
+        for line in cli.pair_url_warnings([url]):  # 평문 · 이름 URL 경고(F38)
+            _say(world, f"warning: {line}")
+
+    if server is not None:
+        plain_warnings(server)
+    announcement: kc.Announcement | None = None
+    restore = _knock_signals()
+    try:
+        if server is None:
+            announcement = kc.Announcement(
+                device,
+                world.knock_responder,
+                platform=world.platform,
+                say=lambda s: _say(world, s),
+            )
+            announcement.start()
+        on = announcement is None or announcement.on
+        _say(world, kc.waiting_line(device, server, announcing=on))
+        waiter = kc.Waiter(
+            device,
+            server=server,
+            say=lambda s: _say(world, s),
+            clock=world.clock,
+            sleep=world.sleep,
+            discover=world.discover,
+            first_contact=plain_warnings,
+            health=announcement.check if announcement is not None else None,
+        )
+        while True:
+            ready = waiter.wait_ready()
+            if ready.kind != plan.pair.kind:  # mutcheck: knock-replan-skipped
+                _say(
+                    world,
+                    f"the coordinator chose {ready.kind} for this machine (you asked for {asked})",
+                )
+                plan = _knock_replan(args, world, ready.kind)
+            job = plan.pair
+            assert job is not None
+            if job.kind == "worker" and job.pool is not None and job.pool != ready.pool:
+                raise SetupUsage(
+                    f"--pool {job.pool} differs from the coordinator's pool '{ready.pool}' — "
+                    "nothing was issued"
+                )
+            _knock_still_free(args, plan)  # mutcheck: knock-claims-over-a-file-that-appeared
+            _refuse_symlinked_pair_config(plan)
+            try:
+                doc = waiter.claim(ready)
+            except KeyboardInterrupt:
+                # claim 이 나갔는지 모른다 — 나갔다고 보는 쪽이 안전하다(`--pair` 와 같은 힌트)
+                job.unanswered = True  # mutcheck: knock-interrupt-after-claim-no-hint
+                raise
+            if doc is None:
+                continue  # 창이 닫혔다 — 다시 기다린다
+            # 받은 즉시 — 그 뒤(goodbye 중)의 Ctrl-C · 신호가 폐기할 이름을 말하게(P5 1라운드 GAP 3)
+            job.issued = Issued(
+                name=doc["name"],
+                pool=doc["pool"],
+                presets_count=doc["presets_count"],
+                token=doc["token"],
+                pair_secret=doc["pair_secret"],
+            )
+            break
+    except KeyboardInterrupt:
+        raise _KnockInterrupted(plan) from None  # 다시 계획한 계획을 경계로 넘긴다
+    except kc.KnockStop as e:
+        if e.usage:
+            raise SetupUsage(str(e)) from None
+        raise SetupFailed(str(e)) from None
+    finally:
+        _knock_end(announcement, plan, restore)
+    job.url = ready.url  # LAN 모드면 찾은 그 코디네이터(`Found.address`)
+    job.replaced = plan.config.exists()
+    plan.files[0].data = _paired_config(plan, job, job.issued)
+    plan.files[0].exclusive = "config" not in _forced(args)
+    return plan
 
 
 def _paired_config(plan: Plan, job: PairJob, got: Issued) -> bytes:
@@ -1724,6 +2008,8 @@ def _write(plan: Plan) -> None:
             old = current.path.read_bytes() if current.path.is_file() else None
             mode = current.path.stat().st_mode & 0o777 if old is not None else current.mode
             write = write_synced if current.synced else cli.write_private
+            if current.synced and current.exclusive:
+                write = _write_synced_new
             write(current.path, current.data, current.mode)
             done.append((current, old, mode))
     except BaseException as e:
@@ -1743,10 +2029,15 @@ def _write(plan: Plan) -> None:
         raise SetupFailed(f"cannot write {where}: {e.strerror or e} — {_left(plan)}") from e
 
 
-def write_synced(path: Path, data: bytes, mode: int) -> None:
+def write_synced(path: Path, data: bytes, mode: int, *, exclusive: bool = False) -> None:
     """`--pair` 의 설정 쓰기(§4.6 ⑤): 임시 파일을 `O_CREAT | O_EXCL` 로 `mode` 로 만들고, 쓰고,
     `fsync` 한 뒤 이름을 바꾼다 — 느슨한 umask 에서도 비밀이 든 파일에 넓은 권한의 순간이 없고,
-    반쯤 쓴 파일이 그 자리에 남지 않는다."""
+    반쯤 쓴 파일이 그 자리에 남지 않는다.
+
+    `exclusive` 면(`--knock`, `--force config` 없음) 이름 바꾸기 대신 하드 링크를 만든다. 링크는
+    그 자리에 무엇이든(링크 포함) 있으면 `EEXIST` 로 실패하는 원자적 「없을 때만 만들기」다 —
+    검사와 쓰기 사이에 생긴 파일을 덮지 않는다(P5 1라운드 GAP 1). 하드 링크를 못 만드는 파일
+    시스템이면 있는지 보고 바꾼다(그때만 좁은 틈이 남는다)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
@@ -1756,10 +2047,41 @@ def write_synced(path: Path, data: bytes, mode: int) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)  # umask 가 깎은 비트를 되돌린다
-        os.replace(tmp, path)
+        if exclusive:
+            _link_new(tmp, path)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass  # 새 설정은 이미 제자리다. 0600 임시 이름 하나가 남을 뿐이다
+        else:
+            os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+#: 하드 링크를 지원하지 않는 파일 시스템의 errno(FAT · 일부 네트워크 드라이브)
+_NO_HARD_LINKS = frozenset(
+    getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS") if hasattr(errno, n)
+)
+
+
+def _link_new(tmp: Path, path: Path) -> None:
+    """`tmp` 를 `path` 로 — `path` 가 없을 때만. 있으면 `FileExistsError`."""
+    try:
+        os.link(tmp, path)  # mutcheck: knock-write-replaces-a-new-file
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno not in _NO_HARD_LINKS:
+            raise
+        if os.path.lexists(path):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path)) from e
+        os.replace(tmp, path)
+
+
+def _write_synced_new(path: Path, data: bytes, mode: int) -> None:
+    write_synced(path, data, mode, exclusive=True)
 
 
 def _left(plan: Plan) -> str:
@@ -1968,21 +2290,32 @@ def run(args: argparse.Namespace, world: World) -> int:
     줄을 붙인다(P3 2 · 3라운드).
 
     `--pair`(M5t-c §4.6)는 ⓪ scrypt → ① 쓸 파일 → ② 코드 형식 → ③ 교환 → ④ 응답 검사 →
-    ⑤ 쓰기 → ⑥ 주소 확인 순서다. ⑥ 이 통과하지 못하면 파일은 둔 채 종료 1 이다."""
+    ⑤ 쓰기 → ⑥ 주소 확인 순서다. ⑥ 이 통과하지 못하면 파일은 둔 채 종료 1 이다.
+
+    `--knock`(M5w §4.5)은 ⓪ scrypt → ① 쓸 파일(있으면 종료 2) → ①′ 기기 비밀 · 코드 → ② 표시 →
+    ③ 알림(LAN 모드) → ④ 신청 → ⑤ ready 검증(kind 가 다르면 ① 다시 · 풀 검사) → ⑥ claim · 응답
+    검사 → 쓰기 → 주소 확인이다. 쓰기부터는 `--pair` 와 같은 함수다."""
     plan: Plan | None = None
-    # ⓪ 맨 앞: 코드를 묻기 전에, 파일 검사보다도 먼저(F69)
-    pairing = bool(getattr(args, "pair", False))
+    knocking = bool(getattr(args, "knock", False))
+    # ⓪ 맨 앞: 코드를 묻기(`--knock` 이면 만들기) 전에, 파일 검사보다도 먼저(F69 · M5w LF82)
+    pairing = bool(getattr(args, "pair", False)) or knocking
     if pairing and not cpair.scrypt_available():  # mutcheck: setup-scrypt-missing-crashes
         _say(world, f"rcm: {PAIR_NO_SCRYPT}")
         return EXIT_USAGE
     try:
         plan = _plan(args, world)
         _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
-        _check_free(args, plan)  # ① 교환 전에 — 있는 파일은 `--force` 없이 거절
-        if plan.pair is not None:
+        if knocking:
+            _knock_check_free(args, plan)  # ① 알리기 · 신청 전에(LF81, 종료 2)
+            plan = _knock(plan, args, world)  # ①′ ~ ⑥
+        else:
+            _check_free(args, plan)  # ① 교환 전에 — 있는 파일은 `--force` 없이 거절
+        if plan.pair is not None and not knocking:
             plan.pair.replaced = plan.config.exists()
             _pair_exchange(plan, world)  # ② ③ ④
         _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
+        if knocking:
+            _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
         _write(plan)  # ⑤
         if plan.pair is not None:
             plan.pair.written = True
@@ -1992,7 +2325,9 @@ def run(args: argparse.Namespace, world: World) -> int:
     except SetupFailed as e:
         _say(world, f"rcm: {e}{_issued_tail(plan)}")
         return EXIT_FAILED
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
+        if isinstance(e, _KnockInterrupted):
+            plan = e.plan  # mutcheck: knock-interrupt-forgets-the-replan
         _say(world, f"\nrcm: interrupted — {_after(plan, False)}")
         return EXIT_INTERRUPTED
     except Exception as e:  # noqa: BLE001 — setup 의 맨 바깥 경계

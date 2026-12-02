@@ -7,6 +7,55 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-02
+
+A minor release. A new machine can wait with `rcm setup --knock` and be connected from the coordinator's new Nearby tab by typing the code it shows, with no token copied by hand. The server gains the `_rcm-knock._tcp` browse and four routes (two anonymous, rate-limited); `rcm check --config` now checks the server of the file it is given. No database change (still v27) and no configuration change; restart the server and the workers.
+
+### Added
+- **A new machine can wait for the coordinator to connect it, with no token copied by hand
+  (M5w).** `rcm setup --role worker|client --knock` shows a one-time code and a short mark, and an
+  admin types the code on the coordinator's web page next to that machine. Without `--server` it
+  announces itself on the local network under its own mDNS service, `_rcm-knock._tcp`, which
+  `rcm discover` and `server = "auto"` never read as a server, and asks the coordinators it finds.
+  The server's own `_rcm._tcp` advertisement keeps the same bytes. With `--server` it asks that one
+  coordinator only (the way to use it under WSL2). The code never crosses the network between the
+  machine and the coordinator, and the machine saves `worker.toml` or `client.toml` only when the
+  answer proves the coordinator knows the code. Without `--force config` it does not overwrite a
+  config file that appears while it waits, and SIGTERM or SIGHUP stops it like Ctrl-C (exit 130).
+  It gives up after 60 minutes. See
+  [Letting the coordinator connect this machine](docs/configuration.md#letting-the-coordinator-connect-this-machine---knock). ([#328](https://github.com/monocsp/remote_ci_monitor/pull/328), [#331](https://github.com/monocsp/remote_ci_monitor/pull/331))
+- **The web page has a Nearby tab for admins.** `#/nearby` searches this network for machines
+  waiting to be connected and lists each one's name, tag, address, OS, rcm version, wished role,
+  when it was first and last seen, and a badge when those changed since its first request.
+  **Connect** opens a dialog for the role, pool, token name and the code shown on the machine's
+  screen; the code leaves the input box the moment it is sent and is kept nowhere. A failed search
+  says so instead of showing 0 machines, an empty list explains the WSL2 `--server` path, and a
+  section lists the computers that looked this server up. Without an admin token the tab only
+  says why. See [The Nearby tab](docs/usage.md#the-nearby-tab). ([#329](https://github.com/monocsp/remote_ci_monitor/pull/329))
+- **The coordinator side of the Nearby tab.** An admin can list the machines that knock
+  (`GET /pair/nearby`, `POST /pair/nearby/search`) and open a knock window with the code shown on
+  the machine (`POST /pair` with `knock_id` and `code`). The machine collects its token through two
+  new anonymous routes, `POST /pair/knock` and `POST /pair/knock/claim`, which share a rate limit
+  of 40 requests per address and 400 in total per 10 seconds (`429 knock_rate_limited`). The list,
+  the search and the addresses that looked for this server stay in memory and are visible to
+  admins only; the server never connects to a machine. See
+  [Nearby machines](docs/operating.md#nearby-machines-the-nearby-tab-and-knock-windows). ([#330](https://github.com/monocsp/remote_ci_monitor/pull/330))
+- **The README and the usage guide show the `--knock` path**, including `--knock --server` under
+  WSL2, and an end-to-end test runs the real machine-side command against a real coordinator. ([#332](https://github.com/monocsp/remote_ci_monitor/pull/332))
+
+### Fixed
+- **`rcm check --config server.toml` checks the server of that file.** With no client config and
+  no `RCM_SERVER`, it looked for a server on the network and checked the one it found, so a test
+  install bound to `127.0.0.1` was checked against the running install on the same network. With no
+  address given it now checks the file's `bind` and `port` (`0.0.0.0` and `::` become the loopback
+  address) and does not look on the network; an address given with `--server`, `RCM_SERVER` or
+  `client.toml` still wins, and a `warn  server config` row says when its port is not the file's.
+  The token goes to the file's server even from a client that is not paired (the paired-client
+  rule for `server = "auto"` is about servers found on the network); a paired client checks that
+  server's identity first. `--server auto` and `RCM_SERVER=auto` still look on the network, a
+  `bind` of `[::]` is checked on `[::1]`, a file without `port` on 8787, and `rcm check` does not
+  follow the server's version when it checks the file's server. ([#325](https://github.com/monocsp/remote_ci_monitor/pull/325))
+
 ## [0.14.2] - 2026-12-01
 
 A patch release. `rcm doctor` read the service's Python from pip's console-script trampoline and cut the quoted path at its first space, so on a new Mac — where pipx 1.19 installs under `~/Library/Application Support/pipx` — every role ended with exit 3 and a `cannot run ~/Library/Application …` row. No database, wire or configuration change; restart only.
@@ -2970,7 +3019,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
