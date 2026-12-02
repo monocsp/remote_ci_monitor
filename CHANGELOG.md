@@ -17,7 +17,7 @@ of a key bumps that number and is listed here.
   says. A group with a live member is still held and never signalled. All the checks of one start
   share those 2 seconds, so registering is delayed by at most 2 seconds. When the group cannot be
   signalled and does not disappear, the worker logs
-  `orphan #<N>: cannot signal process group <pgid> — not touching it`.
+  `orphan #<N>: cannot signal process group <pgid> — not touching it`. ([#337](https://github.com/monocsp/remote_ci_monitor/pull/337))
 
 ## [0.15.0] - 2026-12-02
 
