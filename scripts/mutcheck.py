@@ -18098,6 +18098,36 @@ MUTANTS = (
         tests=("worker::tests::xr22_",),
         runner="cargo",
     ),
+    Mutant(
+        # 레인이 첫 claim 대기 전에 「잡 없이 기다림」에 든다 — 그 대기 중에 켜진 드레인이 레인 2 를
+        # 기다리지 않고 끝난다(P5 1라운드 E1). 옛 XR25 드레인 시험은 대기 뒤의 idle 만 봐 초록이었다
+        name="first-claim-wait-ends-the-drain",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        delay = self._first_claim_delay(lane)\n",
+        new="        delay = self._first_claim_delay(lane)\n        self._idle_lanes.add(lane)\n",
+        tests=(
+            "tests/test_worker_first_claim_m5x.py::"
+            "test_xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_it_ends",
+        ),
+    ),
+    Mutant(
+        # `first-claim-wait-ends-the-drain` 의 Rust 짝. `idle` 은 `drain.rs` 밖에서 무조건 넣을
+        # 길이 없어 판정 쪽을 깬다: 아직 드레인을 본 레인이 없으면 살아 있는 레인을 idle 로
+        # 친다 — 첫 claim 대기 중인 레인 2 만 살아 있어도 드레인이 끝난다. 닻 줄은 기존
+        # `rs-m5q-worker-drain-does-not-wait` 와 같다(변이는 하나씩 돈다)
+        name="rs-first-claim-wait-ends-the-drain",
+        path="rust/rcmw/src/drain.rs",
+        old=(
+            "        if !alive.is_subset(&st.idle) {"
+            " // mutcheck: rs-m5q-worker-drain-does-not-wait\n"
+        ),
+        new="        if !st.idle.is_empty() && !alive.is_subset(&st.idle) {\n",
+        tests=(
+            "worker::tests::"
+            "xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_cancelled",
+        ),
+        runner="cargo",
+    ),
 )
 
 
