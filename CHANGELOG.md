@@ -7,6 +7,13 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Fixed
+- **A worker with many lanes no longer sends all its first claims at the same instant.** Lane 1
+  claims at once as before; lanes 2 and up each wait a random 0 to 1 second before their first
+  claim. With 48 lanes the first claims used to arrive within about 10 ms, went over the server's
+  limit of 32 concurrent requests, and `/api/status` answered 503 at that moment. Both the Python
+  and the Rust worker do this; the jitter after an empty answer is unchanged.
+
 ## [0.15.0] - 2026-12-02
 
 A minor release. A new machine can wait with `rcm setup --knock` and be connected from the coordinator's new Nearby tab by typing the code it shows, with no token copied by hand. The server gains the `_rcm-knock._tcp` browse and four routes (two anonymous, rate-limited); `rcm check --config` now checks the server of the file it is given. No database change (still v27) and no configuration change; restart the server and the workers.
