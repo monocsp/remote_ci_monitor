@@ -2033,11 +2033,18 @@ mod tests {
         let ready = dir.join("ready");
         let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
-        // 시험이 빨개도 끝나도록: 20초 뒤 FIFO 를 열고 닫아 읽기를 풀어 준다(읽는 쪽이 없으면 ENXIO)
+        // 시험이 빨개도 끝나도록: 20초 뒤부터 FIFO 를 열고 닫아 읽기를 풀어 준다. 한 번으로는 읽는 쪽이
+        // `read` 에 남은 일이 있어(rcm-ci 4661, 변이 실행이 300초 상한까지 멈춤) 읽는 쪽이 없어질
+        // 때(ENXIO)까지 되풀이한다
         let unblock = fifo.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(20));
-            let _ = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&unblock);
+            for _ in 0..100 {
+                if OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&unblock).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
         });
         let now = || if ready.exists() { 1010.0 } else { 1000.0 };
         let obs = Obs::default();
