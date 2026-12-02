@@ -1,0 +1,93 @@
+# 명령 안내
+
+`rcm` 명령 전부와 옵션, 그리고 종료 코드의 정확한 규칙이다. 처음이면
+[README](../README.ko.md)를, 화면 그림과 함께 따라 하려면 [사용법 가이드](usage.ko.md)를 읽는다.
+`rcm <명령> --help` 는 설치된 판의 옵션을 찍는다.
+
+영어판: [Command reference](commands.md).
+
+**차례** — [명령](#명령) · [머신을 설정하고 돌리기](#머신을-설정하고-돌리기) ·
+[종료 코드](#종료-코드) · [클라이언트를 최신으로](#클라이언트를-최신으로)
+
+## 명령
+
+| 명령 | 무엇을 보여 주나 |
+|---|---|
+| `rcm run PRESET [-f k=v] [--source tree\|git_ref] [--ref REF] [--priority P] [--pool NAME] [--machine ID] [--no-cache] [--by LABEL] [--link URL [--link-label TEXT]] [--no-join] [--no-supersede] [--keep] [--at TIME \| --in DURATION] [--no-wait] [--exclude PATTERN] [--dir DIR] [--fetch-artifacts [--output DIR] [--force] [--dry-run]] [--timeout S] [--poll]` | 스냅샷 → 제출(같은 작업이 이미 돌면 합류) → 업로드(캐시가 켜져 있으면 바뀐 파일만) → 대기. `--ref` 는 `git_ref` 프리셋용이다. 스냅샷 없이 서버가 ref 를 받아 온다. `--priority low\|normal\|high`, `--no-cache` 는 전체 tarball, `--link` 는 웹 화면의 작업 이름 옆에 http(s) 페이지(예: 그 PR) 링크를 단다([작업 링크](configuration.md#linking-a-job-to-a-page)), `--no-join` 은 절대 합류하지 않기, `--no-supersede` 는 프리셋이 치우는 같은 브랜치의 내 옛 작업을 이번엔 남겨 두기([옛 작업 치우기](configuration.md#superseding-older-jobs-of-the-same-branch)), `--keep` 은 작업의 결과 파일을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 같은 네트워크의 브라우저가 여는 링크를 찍기, `--at 15:00` · `--in 90m` 은 지금 대신 시각을 서버에 넘기고 작업은 `scheduled` 로 기다리기([나중에 돌리기](configuration.md#running-a-job-later---at-and---in)), `--no-wait` 는 큐에 들어가자마자 순번과 ETA 를 찍고 돌아오기, `--exclude` 는 `.rcmignore` 패턴 하나 추가, `--dir` 은 다른 디렉터리 스냅샷, `--fetch-artifacts` 는 작업이 만든 파일을 보낸 폴더로 다시 가져오기(`--output DIR` 이면 그 폴더로. `--force` 는 내가 고친 파일도 덮어쓰고 `--dry-run` 은 무엇이 바뀔지만 보인다. `git_ref` 작업에는 `--output` 이 있어야 하고 `--no-wait` 과는 함께 쓰지 못한다. [파일을 돌려받기](usage.ko.md#8-파일을-돌려받기)), `--source` 는 업로드와 ref 를 다 받는 프리셋에서 하나를 고르기(`--ref` 만 주면 `git_ref` 다), `--machine ID` 는 잡을 한 머신에 고정(점검 프리셋은 아무 토큰, 그 밖은 관리자) |
+| `rcm wait --job N [--timeout S] [--poll] [--return-on-action] [--notify]` | 이벤트 스트림으로 따라간다. 스트림이 막히면 2초 폴링. `--return-on-action` 은 작업에 사람의 손이 필요해지면 종료 코드 4 로 돌아오고, `--notify` 는 기다림이 끝날 때 데스크톱 알림을 띄운다 |
+| `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | 대기 순번 · 앞 작업 수 · 대기 시간 · 예상 소요 · 끝나는 시각 · 그 추정의 confidence. 이미 도는 작업은 대기 대신 상태와 경과 |
+| `rcm top [--watch N] [--json]` | 한 화면: 이유와 ETA 가 붙은 큐 · 최근 결과 · 중앙값 · 호스트 부하(CPU · 메모리 · 디스크 · GPU · top 프로세스) |
+| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다 |
+| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업) |
+| `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
+| `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
+| `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | 보관함 목록과 각 항목이 정리 대기로 넘어가는 날. `get` 은 보관한 파일을 어느 컴퓨터에서든 토큰 없이 다시 받는다(`--latest PRESET [--branch B]`, `--file PATH`). `rm` 은 그 자리에서 지운다(관리자) |
+| `rcm check [--config PATH]` | 서버, 이 컴퓨터의 토큰, 프리셋, 디스크가 준비됐는지 확인한다. 행마다 `ok` · `warn` · `FAIL` 이고 `FAIL` 이 하나라도 있으면 종료 코드 1 이다. `--config server.toml` 이면 그 서버의 데이터 폴더도 본다 |
+| `rcm version [--json]` | 설치된 판과, 따라가는 서버의 판 |
+| `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
+| `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
+| `rcm machines [--json] [--machine ID]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)) |
+| `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
+| `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다 |
+| `rcm reload [--dry-run] [--json]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |
+| `rcm gc [--dry-run] [--json] [--timeout S] [--config PATH]` | 서버의 디스크 공간을 지금 비운다(관리자). `--dry-run` 은 지울 것만 보인다. `--config server.toml` 을 함께 주면 서버가 돌지 않아도 된다 |
+| `rcm bump N [--priority high]` | 대기 중인 작업의 우선순위 변경(관리자) |
+| `rcm release-hold N [--reason TEXT] [--json]` | 그 머신을 확인한 뒤 `irreversible` 작업이 동시성 그룹에 남긴 홀드를 푼다(관리자). `--reason` 은 감사 기록에 남는다. 그 작업에 열린 홀드가 없으면 종료 코드 1 ([그룹이 잡혔을 때](operating.md#when-a-group-is-held-rcm-release-hold)) |
+| `rcm release new [--repo R] [--ios X] [--android Y] [--yes\|-y] [--json]` · `list [--json]` · `delete N [--json]` · `open N [--json]` | 스토어 버전 드래프트(관리자). 버전 인자가 없으면 `new` 는 **이름만** 묻고 서버의 힌트를 기본값으로 준다 — 엔터는 힌트, `-` 는 그 스토어를 건너뛴다, `--yes` 는 둘 다 힌트로. `open` 은 버전 페이지의 주소를 찍는다 |
+| `rcm release status [REPO\|--repo REPO] [--build-name X] [--json]` | 두 스토어의 심사 상태. 저장소의 `status` 역할을 돌리고 기다린 뒤 스토어마다 버전 · 빌드 · 상태 · 스토어의 원래 낱말을 찍는다(클라이언트 토큰) |
+| `rcm release golive [REPO\|--repo REPO] --build-name X --platform ios\|android\|both --plan [--json]` · `… --confirm-build-number N [--at TIME \| --in DURATION]` | 승인된 빌드의 출시([출시하기](configuration.md#going-live-golive)). `--plan` 은 승인 여부와 승인된 빌드를 읽고 기다린다. 없으면 직접 친 승인 빌드 번호로 지금이나 정한 시각에 출시를 요청한다(관리자). 승인됐다고 저절로 출시되지 않는다 |
+
+모든 추정에는 `confidence` 가 붙는다. `high`(실제 5회 이상의 중앙값) · `med`(그보다 적음) ·
+`low`(프리셋이나 기본 추측) · `group wait`(동시성 그룹에 막힘) · `overdue`. 모르는 값은 `0` 이
+아니라 `—` 로 찍힌다.
+
+위 명령은 `rcm discover` 와 `rcm version` 을 빼면 모두 `--server URL` · `--token TOKEN` ·
+`--client-config PATH` 도 받는다. 그 명령 한 번만 `RCM_SERVER` · `RCM_TOKEN` ·
+`~/.config/rcm/client.toml` 대신 쓰인다. `--no-follow` 는 [서버의 판](#클라이언트를-최신으로) 대신
+설치된 rcm 을 돌린다. 아래의 `rcm pair` 도 이 옵션을 받는다.
+
+## 머신을 설정하고 돌리기
+
+| 명령 | 하는 일 |
+|---|---|
+| `rcm setup --role ROLE [--yes\|-y]` | 설정 파일을 쓰고, `client` 가 아닌 역할이면 서비스 파일도 쓴 뒤 실행할 줄을 찍는다. 옵션은 모두 [머신 설정하기](operating.md#set-a-machine-up-rcm-setup)에 있다: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise`(코디네이터 역할), `--server` `--pair` `--knock`(워커와 클라이언트), `--pool` `--lanes`(워커), `--by`(클라이언트), `--label` `--service-file`(`client` 가 아닌 역할), `--config` `--force`(모든 역할) |
+| `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
+| `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다 |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다 |
+| `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |
+| `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
+| `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬 |
+
+## 종료 코드
+
+| `rcm run` · `rcm wait` 종료 코드 | 뜻 |
+|---|---|
+| 0 | 성공 |
+| 1 | 실패(JSON 의 `summary`, 그리고 스크립트가 선언했으면 `failed_step` · 아니면 `last_step`). [반복](configuration.md#trying-again-later-presetsretry)하는 프리셋이 마지막 시도에서도 「아직」이라고 답한 경우(`exhausted`)도 1 이다 |
+| 2 | 취소되었거나 시간 초과, 또는 예약이 시작하지 못함(`expired`) |
+| 3 | **모름**: 서버 재시작으로 작업을 잃음 · 서버에 못 닿음 · `--timeout` 경과. 절대 실패로 치지 않는다 |
+| 4 | `--return-on-action` 을 줄 때만: 잡이 사람에게 할 일을 알렸다(`::rcm::action::`). 잡은 **계속 돈다**. 다시 기다리려면 `rcm wait --job N` |
+| 5 | 파일을 달라고 했을 때만(`rcm run --fetch-artifacts`, `rcm artifacts N --fetch`): 파일이 다 오지 않았다. `rcm run` 은 작업 자체가 통과했을 때만 5 를 내고, `rcm artifacts` 는 작업의 결과와 상관없이 5 를 낸다([파일을 돌려받기](usage.ko.md#8-파일을-돌려받기)) |
+
+`retried` 로 끝난 시도에서는 기다림이 끝나지 않는다. `rcm wait` 은 `retried_as` 가 가리키는 다음
+시도를 따라가고 마지막 시도의 종료 코드로 끝난다([나중에 다시 돌리기](configuration.md#trying-again-later-presetsretry)).
+
+서버까지 가지도 못한 사용법 오류·검증 실패도 2 다(제출 전에 서버에 못 닿은 `rcm run` 포함).
+서버가 작업을 만들지 않았다고 확실히 말한 제출 거절도 2 다. 400 · 401 · 403 · 413 과, 코드가
+`schedule_exists` · `release_route_required` 인 409 와,
+[`local_only`](configuration.md#keeping-a-preset-on-the-server-local_only) 프리셋을
+서버 레인이 받을 수 없을 때의 409 `no_capable_machine` · `tool_missing` 이 그렇다.
+그 밖의 409 는 작업이 생겼는지 알 수 없으므로 3 이다.
+2 가 되는 경우를 늘리는 옵션이 둘 있다. `--machine` 을 주면 404 와 409 가 모두 2 이고, `--ref` 를
+주면 서버가 찾지 못하는 ref 도 2 다.
+`rcm wait` 은 서버가 안 닿으면 60초 동안 기다렸다가(`reconnecting…`) 3 으로 나간다. `rcm eta` ·
+`rcm jobs` · `rcm top` 은 곧바로 `cannot reach <url>` 과 함께 3 이다.
+
+## 클라이언트를 최신으로
+
+0.8.0 부터 설치한 `rcm` 은 서버 버전을 따라간다. 서버가 다른 버전을
+돌리면 다음 명령이 서버의 클라이언트를 받아 sha256 을 확인하고 그 코드로 돈다.
+`RCM_CLIENT_VERSION=installed` 를 두면 따라가지 않는다. 처음 설치할 때와 설치한 `rcm` 자체를
+올릴 때는 `examples/session/update-client.sh` 를 쓴다
+([클라이언트를 서버 판에 맞추기](operating.md#keeping-clients-on-the-servers-version)).

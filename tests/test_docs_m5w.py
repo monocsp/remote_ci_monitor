@@ -74,19 +74,30 @@ def tab_label(lang: str) -> str:
     return labels[0] if lang == "en" else labels[1]
 
 
-def test_lf60_both_readmes_name_the_knock_command_and_the_nearby_tab():
-    """LF60: 두 README 의 「First run」 은 `rcm setup --role worker --knock` 과 WSL2 의 `--server`
-    를, 「Web UI」 는 화면과 같은 이름의 탭과 그 사용법 절 링크를 적는다."""
-    for text, lang, link in (
-        (README, "en", "docs/usage.md#the-nearby-tab"),
-        (README_KO, "ko", "docs/usage.ko.md#근처-기기-탭"),
+def test_lf60_both_readmes_name_the_nearby_tab_as_the_screen_does():
+    """LF60: 두 README 의 웹 화면 절은 화면과 같은 이름의 탭과 그것이 admin 토큰 뒤에 나온다는 것을
+    적고, 탭의 사용법이 든 사용 안내 10절로 보낸다."""
+    for text, lang, heading, admin, link in (
+        (README, "en", "The web page", "admin token", "docs/usage.md#10-the-web-page"),
+        (README_KO, "ko", "웹 화면", "관리자 토큰", "docs/usage.ko.md#10-웹-화면"),
     ):
-        first = flat(section(text, "First run: pick a role and set it up"))
-        assert f"`{KNOCK_CMD}`" in first, lang
-        assert "`--server <URL>`" in first and "WSL2" in first, lang
-        web = flat(section(text, "Web UI"))
-        assert re.search(rf"\*\*{re.escape(tab_label(lang))}\*\* ?\(`#/nearby`\)", web), lang
-        assert "`rcm setup --knock`" in web and f"]({link})" in web, lang
+        web = section(text, heading)
+        items = [flat(i) for i in re.split(r"^- ", web, flags=re.M)[1:]]
+        hits = [i for i in items if i.startswith(f"**{tab_label(lang)}**")]
+        assert len(hits) == 1 and admin in hits[0], (lang, hits)
+        assert f"]({link})" in web, lang
+
+
+def test_lf60_the_nearby_tab_sections_name_the_route_and_the_knock_command():
+    """LF60: 기기에서 치는 `rcm setup --role worker --knock` 과 탭의 주소 `#/nearby` 는 사용 안내의
+    탭 절(영 · 한)에 있다. WSL2 의 `--server` 길은 아래 두 시험(3절 · 11절)이 본다."""
+    for text, lang, heading in (
+        (USAGE, "en", "The Nearby tab"),
+        (USAGE_KO, "ko", "근처 기기 탭"),
+    ):
+        body = flat(section(text, heading))
+        assert re.search(rf"\*\*{re.escape(tab_label(lang))}\*\* ?\(`#/nearby`\)", body), lang
+        assert f"`{KNOCK_CMD}`" in body, lang
 
 
 def test_lf60_both_usage_guides_give_wsl_the_knock_server_path():

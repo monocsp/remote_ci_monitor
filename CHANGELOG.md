@@ -7,6 +7,22 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Changed
+- **The README is written for someone who has never used rcm.** It goes in the order a newcomer
+  needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the
+  daily commands, a first preset, the web page, exit codes, troubleshooting and security. It is about
+  half the size it was. Every command with all its options and the exact exit code rules moved to the
+  new [command reference](docs/commands.md), in English and Korean. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+
+### Fixed
+- The install instructions no longer name a PyPI package. rcm is not published there, so
+  `pipx install remote-ci-monitor` and `uvx --from remote-ci-monitor` could not work. The apt line no
+  longer covers Debian 12, whose Python 3.11.2 is too old for rcm. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- The documentation says that `rcm pair` needs `--server` on a build machine without a
+  `client.toml`, that the web page starts in Korean, and that a token lets its holder run code on the
+  build machine. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+
 ## [0.15.1] - 2026-12-02
 
 A patch release that fixes two worker races which made two tests fail now and then on a loaded build machine (M5x). A worker restarted after `kill -9` now closes a job whose process group has just ended at once instead of a minute later, and a worker with many lanes spreads their first claims so they no longer go over the server's limit of concurrent requests. Both the Python and the Rust worker. No database (still v27), wire or configuration change; restart the server and the workers.
