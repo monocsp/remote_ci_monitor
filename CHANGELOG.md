@@ -15,9 +15,10 @@ of a key bumps that number and is listed here.
   Python and the Rust worker now wait up to 2 seconds for such a group to disappear, then close the
   job as [the restart rule](docs/configuration.md#a-lost-connection-disconnect_grace_seconds)
   says. A group with a live member is still held and never signalled. All the checks of one start
-  share those 2 seconds, so registering is delayed by at most 2 seconds. When the group cannot be
-  signalled and does not disappear, the worker logs
-  `orphan #<N>: cannot signal process group <pgid> — not touching it`. ([#337](https://github.com/monocsp/remote_ci_monitor/pull/337))
+  share those 2 seconds, so this new wait adds at most 2 seconds to a start; stopping a group that
+  is still running (SIGTERM, then the worker's `grace_seconds`) takes its own time before
+  registering, as before. When the group cannot be signalled and does not disappear, the worker
+  logs `orphan #<N>: cannot signal process group <pgid> — not touching it`. ([#337](https://github.com/monocsp/remote_ci_monitor/pull/337))
 
 ## [0.15.0] - 2026-12-02
 
