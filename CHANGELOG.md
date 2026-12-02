@@ -7,6 +7,10 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-02
+
+A minor release. A new machine can wait with `rcm setup --knock` and be connected from the coordinator's new Nearby tab by typing the code it shows, with no token copied by hand. The server gains the `_rcm-knock._tcp` browse and four routes (two anonymous, rate-limited); `rcm check --config` now checks the server of the file it is given. No database change (still v27) and no configuration change; restart the server and the workers.
+
 ### Added
 - **A new machine can wait for the coordinator to connect it, with no token copied by hand
   (M5w).** `rcm setup --role worker|client --knock` shows a one-time code and a short mark, and an
@@ -3015,7 +3019,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.13.0...v0.14.0
