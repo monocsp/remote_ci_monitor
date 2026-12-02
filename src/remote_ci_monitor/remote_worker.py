@@ -3145,7 +3145,14 @@ class RemoteWorker:
         """
         return base + self.rand_fn() * base
 
+    def _first_claim_delay(self, lane: int) -> float:
+        """레인이 첫 claim 앞에서 쉬는 초(M5x 결정 434). 아직 흩지 않는다."""
+        return 0.0
+
     def _lane_loop(self, lane: int) -> None:
+        delay = self._first_claim_delay(lane)
+        if delay > 0 and self.stopping.wait(delay):
+            return
         while not self.stopping.is_set():
             if self.finishing is not None:
                 break  # 끝내는 중 — 새 claim 0(M5t-c §4.3). 도는 잡은 그 레인이 이미 끝냈다

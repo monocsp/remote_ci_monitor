@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -1069,7 +1070,134 @@ def test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503(cross):
         assert fast == {}, (fast, len(means))
         long = sum(1 for g in gaps if g >= 1.5)
         assert long >= len(gaps) // 5, (long, len(gaps), sorted(gaps)[::10])
+        # XR26 — 빈 204 뒤 쉼이 [1, 2) 초의 지터다(정상 상태, M5x 가 바꾸지 않는다)
     finally:
+        rec.close()
+
+
+# ── M5x PR2: 레인 48 개의 첫 claim 흩기(docs/m5x-workplan.md §4.4 · XR19 · XR20 · XR23 · XR28) ──
+
+#: 등록(또는 일시정지 해제) 뒤 `/api/status` 를 지켜보는 시간(RW12 (c) 의 12 초)
+WATCH_SECONDS = 12
+#: `/api/status` 를 읽는 간격(XR19 — 0.1 초 이하)
+STATUS_EVERY = 0.05
+
+
+class StatusPoller:
+    """`/api/status` 를 `STATUS_EVERY` 마다 읽는 스레드 — 워커를 띄우기 전에 켠다(XR19). 답마다
+    (읽기 시작한 순간, 상태 코드)를 남기고, 연결 실패는 답이 아니므로 따로 남긴다."""
+
+    def __init__(self, cross: Cross):
+        self.cross = cross
+        self.codes: list[tuple[float, int]] = []
+        self.errors: list[str] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> StatusPoller:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(15)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            at = time.monotonic()
+            try:
+                self.codes.append((at, self.cross.server.get("/api/status", self.cross.client)[0]))
+            except OSError as e:
+                self.errors.append(f"{at:.3f} {e!r}")
+            self._stop.wait(STATUS_EVERY)
+
+
+def _admin_post(cross: Cross, path: str) -> int:
+    req = urllib.request.Request(
+        cross.server.url + path,
+        data=b"{}",
+        method="POST",
+        headers={"Authorization": f"Bearer {cross.admin}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.status
+
+
+def _first_claims(reqs: list[dict[str, Any]], since: float = 0.0) -> dict[int, float]:
+    """레인마다 `since` 뒤 첫 claim 의 머리가 녹화기에 닿은 순간."""
+    out: dict[int, float] = {}
+    for r in reqs:
+        if r["target"] == "/worker/claim" and r["body"] and r["at"] >= since:
+            lane = json.loads(r["body"])["lane"]
+            out[lane] = min(out.get(lane, r["at"]), r["at"])
+    return out
+
+
+def _worker_503s(reqs: list[dict[str, Any]]) -> int:
+    """녹화기가 본 `/worker/*` 의 503 수 — 단언하지 않고 찍기만 한다(RW12 (c) 는 `/api/status` 만
+    요구한다. 워커는 claim 503 에서 [2, 4) 초로 회복한다)."""
+    return sum(1 for r in reqs if r["target"].startswith("/worker/") and r["status"] == 503)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["python", "rust"])
+def test_xr19_xr20_xr23_48_lanes_spread_their_first_claims_and_status_never_503(cross, impl):
+    """XR19 (python) · XR20 (rust) · XR23 — 레인 48 개 워커가 뜬다. `/api/status` 는 워커를 띄우기
+    전부터 등록 뒤 12 초까지 0.05 초마다 읽고, 그 답이 모두 200 이다(RW12 (c) 글자대로 · M5f
+    §15-C4). 레인 2..48 의 첫 claim 가운데 가장 늦은 것이 레인 1 의 첫 claim 보다 0.3 초 이상 5.0
+    초 미만 늦다(결정 439) — 흩지 않으면 48 개가 10 ms 안에 몰린다(m5x §3.2 M4)."""
+    cross.server.start()
+    rec = TimedRecorder(cross.server.port)
+    poll = StatusPoller(cross).start()
+    try:
+        cross.spawn_impl(impl, url=rec.url, lanes=48, timeout=60)
+        time.sleep(WATCH_SECONDS)
+        poll.stop()
+        reqs = rec.snapshot()
+        print(f"worker 503: {_worker_503s(reqs)}")
+        codes = [c for _, c in poll.codes]
+        assert set(codes) == {200}, sorted(set(codes))
+        assert poll.errors == [], poll.errors
+        firsts = _first_claims(reqs)
+        assert sorted(firsts) == list(range(1, 49)), sorted(firsts)
+        late = max(firsts[lane] for lane in range(2, 49)) - firsts[1]
+        assert 0.3 <= late < 5.0, f"lanes 2..48 started {late:.3f}s after lane 1"
+    finally:
+        poll.stop()
+        rec.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["python", "rust"])
+def test_xr28_48_lanes_started_while_paused_stay_spread_after_the_resume(cross, impl):
+    """XR28 (결정 436) — 서버가 일시정지인 채로 레인 48 개 워커가 뜨고 5 초 뒤 풀린다. 흩기가
+    `paused` 검사보다 앞이라 레인마다 흩어진 위상이 `wait(1.0)` 격자에 남는다: 해제 뒤 레인들의 첫
+    claim 가운데 마지막이 처음 것보다 0.3 초 이상 늦고, 해제 뒤 12 초 동안 `/api/status` 는 모두
+    200 이다."""
+    cross.server.start()
+    assert _admin_post(cross, "/pause") == 200
+    rec = TimedRecorder(cross.server.port)
+    poll: StatusPoller | None = None
+    try:
+        cross.spawn_impl(impl, url=rec.url, lanes=48, timeout=60)
+        time.sleep(5)
+        poll = StatusPoller(cross).start()
+        resumed = time.monotonic()
+        assert _admin_post(cross, "/resume") == 200
+        time.sleep(WATCH_SECONDS)
+        poll.stop()
+        reqs = rec.snapshot()
+        print(f"worker 503: {_worker_503s(reqs)}")
+        codes = [c for _, c in poll.codes]
+        assert set(codes) == {200}, sorted(set(codes))
+        assert poll.errors == [], poll.errors
+        firsts = _first_claims(reqs, since=resumed)
+        assert sorted(firsts) == list(range(1, 49)), sorted(firsts)
+        spread = max(firsts.values()) - min(firsts.values())
+        assert spread >= 0.3, f"the first claims after the resume came within {spread:.3f}s"
+    finally:
+        if poll is not None:
+            poll.stop()
         rec.close()
 
 
