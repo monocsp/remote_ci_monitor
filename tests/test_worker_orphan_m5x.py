@@ -11,8 +11,12 @@
 그룹(`process_group=0`)으로, 멤버를 `process_group=<리더>` 로 띄워 만든다. setsid 로 만든 그룹에는
 멤버를 넣을 수 없다(F33 (2)). 주입 쌍둥이와 진짜 프로세스 시험은 OS 와 무관하다.
 
-시각 상한(5.0 초 · XR8 의 1.0 초 · XR38 의 4.0 초)은 구현이 다른 길(grace 30 초 고리, 잡마다 쌓이는
-기다림, 잠든 뒤 첫 검사)로 갔는지만 가른다. 하한(2.0 초)은 규칙 자체의 기다림이다(§7.1).
+시계는 재려는 판정 호출 바로 앞에서 켠다. 창 (a) 모의는 리더를 거둔 뒤에 켠다 — 프로세스 띄우기 ·
+`ps` · 잡 폴더 만들기 · 리더 kill · wait 는 창 밖이다. 부하로 느려진 준비가 거짓 빨강을 내지 않게
+(P5 E1). 「기다리지 않음」의 증거는 잠듦 감시(`sleeps == []`)이고, 그 시각 상한 2.0 초는 2 초
+기다림과만 가른다. 몫을 나누는 XR38 의 상한 6.0 초는 잡마다 2 초(셋이면 6 초 이상)와 가르고, 잠든
+시간의 합은 몫 2 초 안이다. 나머지 상한 5.0 초는 grace 30 초 고리로 갔는지만 가른다. 하한(2.0
+초)은 규칙 자체의 기다림이다(§7.1).
 """
 
 from __future__ import annotations
@@ -287,20 +291,23 @@ def test_xr8_leader_gone_during_the_identity_read_and_the_group_empty_is_confirm
     leader = _session_leader(["sleep", "30"])
     try:
         d = _dead_job(tmp_path, {"pgid": leader.pid, "start": _start_of(leader.pid)})
+        read_at: list[float] = []
 
         def leader_ends_then_none(pid: int) -> None:
             _kill_pid(pid)
             leader.wait()  # 시한을 주면 wait 가 잠들며 돈다
+            read_at.append(time.monotonic())  # 시계는 리더를 거둔 뒤 켠다(E1)
             return None
 
         monkeypatch.setattr(rw, "process_start", leader_ends_then_none)
         sleeps = _main_thread_sleeps(monkeypatch)
         logs: list[str] = []
-        began = time.monotonic()
         verdict = rw.judge_orphan(d, GRACE, logs.append)
-        took = time.monotonic() - began
+        took = time.monotonic() - read_at[0]
         assert verdict == rw.CONFIRMED
-        assert took < 1.0, took  # 그룹이 이미 없으면 기다림은 잠들지 않는다(§4.2)
+        # 그룹이 이미 없으면 기다림은 잠들지 않는다(§4.2). 증거는 sleeps 이고,
+        # 상한은 2 초 기다림과만 가른다
+        assert took < 2.0, took
         assert sleeps == []
         assert spy.stops() == []
         assert not any("cannot verify process" in m for m in logs), logs
@@ -580,17 +587,19 @@ def _dead_session(w: RemoteWorker, jobs: dict[int, dict[str, Any]]) -> Path:
 
 
 def test_xr38_three_dead_sessions_with_leaderless_live_groups_share_one_two_second_wait(
-    tmp_path, spy
+    tmp_path, monkeypatch, spy
 ):
     logs: list[str] = []
     w = _worker(tmp_path, logs)
     groups = [_leaderless_group(tmp_path) for _ in range(3)]
     try:
         folders = [_dead_session(w, {5: {"pgid": pgid, "start": OLD_START}}) for pgid, _ in groups]
+        sleeps = _main_thread_sleeps(monkeypatch)
         began = time.monotonic()
         w.prepare_sessions()
         took = time.monotonic() - began
-        assert 2.0 <= took < 4.0, took  # 잡마다 2 초면 6 초
+        assert 2.0 <= took < 6.0, took  # 잡마다 2 초면 6 초 이상
+        assert sum(sleeps) < 2.1, sum(sleeps)  # 잠든 시간의 합은 부하와 무관하게 몫 안이다
         assert sorted(w.unverified_sessions) == sorted(f.name for f in folders)
         assert all(d.verdicts == {5: rw.UNKNOWN} for d in w.dead_sessions)
         assert spy.stops() == []
@@ -623,25 +632,29 @@ def test_xr38_a_spent_budget_looks_once_and_still_confirms_a_group_already_gone(
     try:
         budget = rw._GoneBudget(2)
         live = _dead_job(tmp_path, {"pgid": pgid, "start": OLD_START}, 5)
+        # 창 (a) 의 잡도 시계 앞에 만든다 — `ps` 는 창 밖이다(E1)
+        gone = _dead_job(tmp_path, {"pgid": leader.pid, "start": _start_of(leader.pid)}, 6)
         logs: list[str] = []
         assert rw.judge_orphan(live, GRACE, logs.append, budget) == rw.UNKNOWN
         assert budget.left == 0.0
         sleeps = _main_thread_sleeps(monkeypatch)
-        began = time.monotonic()
         logs.clear()
+        began = time.monotonic()
         assert rw.judge_orphan(live, GRACE, logs.append, budget) == rw.UNKNOWN
+        assert time.monotonic() - began < 2.0
         assert logs == [LEADER_GONE]
         # 창 (a): 신원을 읽는 사이 리더가 끝났고 그룹도 없다 — 한 번 보고 확인됨
-        gone = _dead_job(tmp_path, {"pgid": leader.pid, "start": _start_of(leader.pid)}, 6)
+        read_at: list[float] = []
 
         def leader_ends_then_none(pid: int) -> None:
             _kill_pid(pid)
             leader.wait()  # 시한을 주면 wait 가 잠들며 돈다
+            read_at.append(time.monotonic())  # 시계는 리더를 거둔 뒤 켠다(E1)
             return None
 
         monkeypatch.setattr(rw, "process_start", leader_ends_then_none)
         assert rw.judge_orphan(gone, GRACE, logs.append, budget) == rw.CONFIRMED
-        assert time.monotonic() - began < 1.0
+        assert time.monotonic() - read_at[0] < 2.0
         assert sleeps == []
         assert spy.stops() == []
         assert _alive(member)

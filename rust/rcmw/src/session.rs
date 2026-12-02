@@ -1461,8 +1461,12 @@ mod tests {
 
     // ── M5x 고아 판정의 세 창 · 기다림 몫(XR, docs/m5x-workplan.md §4.1 · §4.2 · §4.10 · §4.11) ──
     //
-    // 시각 상한(5.0 초 · XR9 의 1.0 초 · XR38 의 4.0 초)은 구현이 다른 길(grace 30 초 고리, 잡마다
-    // 쌓이는 기다림, 잠든 뒤 첫 검사)로 갔는지만 가른다. 하한(2.0 초)은 규칙 자체의 기다림이다.
+    // 시계는 재려는 판정 호출 바로 앞에서 켠다. 창 (a) 모의는 리더를 거둔 뒤에 켠다 — 프로세스
+    // 띄우기 · `ps` · 잡 폴더 만들기 · 리더 kill · wait 는 창 밖이다. 부하로 느려진 준비가 거짓
+    // 빨강을 내지 않게(P5 E1). 「기다리지 않음」의 상한 2.0 초는 2 초 기다림과만 가른다 — 기다림은
+    // `until` 에 닿을 때까지 돌므로 기다린 판정은 2.0 초 아래로 돌아올 수 없다. 몫을 나누는 XR38 의
+    // 상한 6.0 초는 잡마다 2 초(셋이면 6 초 이상)와 가른다. 나머지 상한 5.0 초는 grace 30 초 고리로
+    // 갔는지만 가른다. 하한(2.0 초)은 규칙 자체의 기다림이다.
     // 실제 좀비 시험은 macOS 에서만 돈다(결정 442) — 좀비만 든 그룹에 `killpg` 가 EPERM 인 동작(M8)에
     // 기댄다. 실제 좀비는 리더를 이 시험 프로세스 세션 안의 자기 그룹(`process_group(0)`)으로, 멤버를
     // `process_group(<리더>)` 로 띄워 만든다. setsid 로 만든 그룹에는 멤버를 넣을 수 없다(F33 (2))
@@ -1599,18 +1603,25 @@ mod tests {
         let d = dead_job(&root, Some(&record(leader, start.as_deref())));
         let spy = GroupSpy::new(false);
         let seen = Mutex::new(Vec::new());
-        let began = std::time::Instant::now();
+        let read_at = Mutex::new(None);
+        let read = |pid: i64| {
+            let none = leader_ends_then_none(pid);
+            *read_at.lock().unwrap() = Some(std::time::Instant::now()); // 리더를 거둔 뒤 켠다(E1)
+            none
+        };
         let v = judge_orphan_with(
             &d,
             XR_GRACE,
             &|l: &str| seen.lock().unwrap().push(l.to_string()),
-            &leader_ends_then_none,
+            &read,
             &|p, s| spy.send(p, s),
             &fresh(),
         );
-        let took = began.elapsed().as_secs_f64();
+        let done = std::time::Instant::now();
         assert_eq!(v, Verdict::Confirmed);
-        assert!(took < 1.0, "{took}"); // 그룹이 이미 없으면 기다림은 잠들지 않는다(§4.2)
+        let read_at = read_at.lock().unwrap().expect("the identity was never read");
+        let took = (done - read_at).as_secs_f64();
+        assert!(took < 2.0, "{took}"); // 그룹이 이미 없으면 기다림은 잠들지 않는다(§4.2)
         assert_eq!(spy.signals(), Vec::<i32>::new());
         let lines = seen.lock().unwrap().clone();
         assert!(!lines.iter().any(|l| l.contains("cannot verify process")), "{lines:?}");
@@ -1757,7 +1768,7 @@ mod tests {
         let began = std::time::Instant::now();
         let s = SessionDir::prepare(&data, &sid('a'), owner(), XR_GRACE, n).unwrap();
         let took = began.elapsed().as_secs_f64();
-        assert!((2.0..4.0).contains(&took), "{took}"); // 잡마다 2 초면 6 초
+        assert!((2.0..6.0).contains(&took), "{took}"); // 잡마다 2 초면 6 초 이상
         assert_eq!(s.unverified, vec![sid('1'), sid('2'), sid('3')]);
         assert!(s.dead.iter().all(|d| d.verdicts == vec![(5, Verdict::Unknown)]));
         assert!(groups.iter().all(|(_, m)| ident::pid_alive(*m)), "a member was touched");
@@ -1783,6 +1794,12 @@ mod tests {
         let root = scratch("xr38spent");
         let (pgid, member) = leaderless(&root, "sleep 30");
         let live = dead_job(&root, Some(&record(pgid, Some(other_start()))));
+        // 창 (a) 의 잡도 시계 앞에 만든다 — 프로세스 띄우기 · `ps` 는 창 밖이다(E1)
+        let leader = spawn_group(&["sleep", "30"]);
+        let start_now = ident::process_start(leader);
+        assert!(start_now.is_some());
+        let other = root.join("other");
+        let gone_job = dead_job(&other, Some(&record(leader, start_now.as_deref())));
         let budget = GoneBudget::new(GONE_WAIT_SECONDS);
         let spy = GroupSpy::new(false);
         let seen = Mutex::new(Vec::new());
@@ -1794,16 +1811,22 @@ mod tests {
         seen.lock().unwrap().clear();
         let began = std::time::Instant::now();
         assert_eq!(judge_orphan_with(&live, XR_GRACE, &log, &start, &send, &budget), Verdict::Unknown);
+        let took = began.elapsed().as_secs_f64();
+        assert!(took < 2.0, "{took}");
         assert_eq!(seen.lock().unwrap().clone(), vec![XR_LEADER_GONE.to_string()]);
         // 창 (a): 신원을 읽는 사이 리더가 끝났고 그룹도 없다 — 한 번 보고 확인됨
-        let leader = spawn_group(&["sleep", "30"]);
-        let start_now = ident::process_start(leader);
-        assert!(start_now.is_some());
-        let other = root.join("other");
-        let gone_job = dead_job(&other, Some(&record(leader, start_now.as_deref())));
-        let v = judge_orphan_with(&gone_job, XR_GRACE, &log, &leader_ends_then_none, &send, &budget);
+        let read_at = Mutex::new(None);
+        let read = |pid: i64| {
+            let none = leader_ends_then_none(pid);
+            *read_at.lock().unwrap() = Some(std::time::Instant::now()); // 리더를 거둔 뒤 켠다(E1)
+            none
+        };
+        let v = judge_orphan_with(&gone_job, XR_GRACE, &log, &read, &send, &budget);
+        let done = std::time::Instant::now();
         assert_eq!(v, Verdict::Confirmed);
-        assert!(began.elapsed().as_secs_f64() < 1.0, "{:?}", began.elapsed());
+        let read_at = read_at.lock().unwrap().expect("the identity was never read");
+        let took = (done - read_at).as_secs_f64();
+        assert!(took < 2.0, "{took}");
         assert_eq!(spy.signals(), Vec::<i32>::new());
         assert!(ident::pid_alive(member));
         kill_group(pgid);
