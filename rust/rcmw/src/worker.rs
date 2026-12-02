@@ -1239,6 +1239,7 @@ impl Worker {
             self.fault("lane");
             if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
                 // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
+                self.reach("drain_wait");
                 self.stopping.wait(drain::DRAIN_WAIT_SECONDS);
                 continue;
             }
@@ -5492,24 +5493,26 @@ mod tests {
     #[test]
     fn xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_cancelled() {
         // XR25 — 첫 claim 을 기다리는 동안 드레인이 켜지면 레인은 claim 없이 「잡 없이 기다림」에 든다
-        // (`drain.lane_waits`). 드레인이 풀리면(서버가 지금 버전으로 돌아옴) 그때 claim 한다. 레인의
-        // 회차는 밖에서 보이지 않아 첫 claim 대기(1 초 미만)가 끝날 만큼 기다린 뒤 claim 수를 본다 —
-        // 부하로 그 기다림이 모자라면 거짓 초록이지 거짓 빨강은 아니다
+        // (`drain.lane_waits`). 드레인이 풀리면(서버가 지금 버전으로 돌아옴) 그때 claim 한다. claim 수는
+        // 레인이 첫 claim 대기를 끝내고 드레인 갈래에 든 뒤(`drain_wait` 도달점, 시험 빌드에서만 남는다)
+        // 센다 — 고정 시간을 자고 세면 부하로 대기가 덜 끝났을 때 거짓 초록이다(P3 1라운드 B1). 난수는
+        // 0.9 이상으로 둔다: 대기가 길어야 드레인이 확실히 대기 안에서 켜진다
         let srv = empty_claims();
         let data = tmp("xr25-drain");
         let (w, _) = following_worker(&srv.url(), &data, 1, Clock::default());
-        seed_rand_at_least(&w, 0.5);
+        seed_rand_at_least(&w, 0.9);
         let me = Arc::clone(&w);
         let lane = std::thread::spawn(move || me.lane_loop(2));
         let waiting = wait_until(5.0, || lock(&w.reached).contains(&"first_claim_wait"));
         w.drain.from_lane(9, "9.9.9", &|_| {});
-        std::thread::sleep(Duration::from_millis(1500));
+        let held = wait_until(20.0, || lock(&w.reached).contains(&"drain_wait"));
         let while_draining = claims_of(&srv);
         w.drain.heard(Some(&Value::Str(crate::VERSION.into())), crate::VERSION, epoch_now(), &|_| {});
         let claimed = wait_until(20.0, || claims_of(&srv) >= 1);
         w.stopping.set();
         lane.join().unwrap();
         assert!(waiting, "lane 2 never waited before its first claim");
+        assert!(held, "the lane never held its claim for the drain: {:?}", lock(&w.reached));
         assert!(!w.drain.draining(), "the drain did not end");
         assert_eq!(while_draining, 0, "the lane claimed while draining");
         assert!(claimed, "the lane never claimed after the drain ended");
