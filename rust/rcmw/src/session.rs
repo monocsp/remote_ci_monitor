@@ -249,6 +249,10 @@ fn judge_orphan_with(
     let pgid = pgid as i64;
     let recorded = proc.get("start").cloned().unwrap_or(Value::Null);
     if !ident::pid_alive(pgid) {
+        // 창 (c): 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남았을 수 있다 — macOS 는 좀비만 든 그룹에
+        // `killpg(pgid, 0)` 이 EPERM 이라 산 것으로 읽힌다. 몫에서 기다린 뒤 그룹으로 판정한다
+        // (M5x 결정 445). 결과는 버린다 — 증거는 아래 줄 그대로다
+        budget.wait(pgid); // mutcheck: rs-orphan-leaderless-group-not-waited
         if ident::group_alive(pgid) { // mutcheck: rs-m5tb-leaderless-group-confirmed
             log(&format!("orphan #{name}: leader gone but its group is alive — not touching it"));
             return Verdict::Unknown; // 리더만 죽고 멤버가 산다(m5tb F59 · W13)
@@ -258,6 +262,14 @@ fn judge_orphan_with(
     let now = start_of(pgid); // mutcheck: rs-orphan-ps-failure-same-process
     let now_valid = now.as_ref().is_some_and(|s| ident::start_valid(&Value::Str(s.clone())));
     if !(ident::start_valid(&recorded) && now_valid) {
+        // 창 (a): 신원을 읽는 사이 리더가 끝나 거둬졌으면 창 (c) 와 같이 기다린 뒤 그룹으로 판정한다
+        // (M5x 결정 429). 리더가 살아 있으면(`ps` 실패 · 시한 초과) 기다리지 않고 모름이다(RL31 (a))
+        if !ident::pid_alive(pgid) { // mutcheck: rs-orphan-exited-before-ps-unknown
+            budget.wait(pgid); // mutcheck: rs-orphan-exited-before-ps-not-waited
+            if !ident::group_alive(pgid) { // mutcheck: rs-orphan-exited-before-ps-ignores-group
+                return Verdict::Confirmed;
+            }
+        }
         log(&format!("orphan #{name}: cannot verify process {pgid} — not touching it"));
         return Verdict::Unknown;
     }
@@ -266,9 +278,18 @@ fn judge_orphan_with(
     }
     let pg = pgid as libc::pid_t;
     if let Err(e) = send_group(pgid, libc::SIGTERM) {
-        let _ = budget;
         return match e.raw_os_error() {
             Some(libc::ESRCH) => Verdict::Confirmed,
+            Some(libc::EPERM) => {
+                // 창 (b): 거두지 않은 좀비 리더만 남은 그룹(macOS 의 EPERM)이거나 진짜 권한 오류다.
+                // pid 와 그룹이 몫 안에 둘 다 사라지면 확인됨, 남으면 모름이다(M5x 결정 430)
+                let gone = budget.wait(pgid); // mutcheck: rs-orphan-zombie-leader-unknown
+                if gone { // mutcheck: rs-orphan-eperm-confirmed-without-gone
+                    return Verdict::Confirmed;
+                }
+                log(&format!("orphan #{name}: cannot signal process group {pgid} — not touching it"));
+                Verdict::Unknown
+            }
             _ => Verdict::Unknown,
         };
     }
