@@ -1081,16 +1081,21 @@ def test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503(cross):
 WATCH_SECONDS = 12
 #: `/api/status` 를 읽는 간격(XR19 — 0.1 초 이하)
 STATUS_EVERY = 0.05
+#: 지켜본 1 초마다 받아야 하는 `/api/status` 답의 최소 수. 0.05 초 간격이면 초마다 스무 개쯤 온다.
+#: 부하로 답 몇 개가 시한을 넘겨도 이만큼은 받아야 「지켜봤다」 고 말한다(P3 1라운드 A3)
+MIN_STATUS_ANSWERS_PER_SECOND = 1
 
 
 class StatusPoller:
     """`/api/status` 를 `STATUS_EVERY` 마다 읽는 스레드 — 워커를 띄우기 전에 켠다(XR19). 답마다
-    (읽기 시작한 순간, 상태 코드)를 남기고, 연결 실패는 답이 아니므로 따로 남긴다."""
+    (읽기 시작한 순간, 상태 코드)를 남긴다. 503 도 답이다. 시한 초과(`E2EServer.get` 의 5 초 소켓
+    시한) · 연결 오류는 답이 아니므로 `no_answer` 에 따로 남기고 찍기만 한다(XR19 는 「받은 답이
+    모두 200」 이다 — P3 1라운드 A3 = B2)."""
 
     def __init__(self, cross: Cross):
         self.cross = cross
         self.codes: list[tuple[float, int]] = []
-        self.errors: list[str] = []
+        self.no_answer: list[str] = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -1113,13 +1118,18 @@ class StatusPoller:
         try:
             self.codes.append((at, self.cross.server.get("/api/status", self.cross.client)[0]))
         except OSError as e:
-            self.errors.append(f"{at:.3f} {e!r}")
+            self.no_answer.append(f"{at:.3f} {e!r}")
 
     def check(self, seconds: float) -> None:
-        """`seconds` 초를 지켜본 폴러의 판정 — 받은 답이 모두 200 이고 연결 실패가 없다."""
+        """`seconds` 초를 지켜본 폴러의 판정 — 받은 답이 모두 200 이고(503 은 답이라 실패다),
+        답을 초마다 `MIN_STATUS_ANSWERS_PER_SECOND` 개 이상 받았다. 답 없음은 수와 앞의 셋을
+        찍기만 한다."""
         codes = [c for _, c in self.codes]
+        missed = f"no answer: {len(self.no_answer)} {self.no_answer[:3]}"
+        print(f"/api/status: {len(codes)} answers, {missed}")
         assert set(codes) == {200}, sorted(set(codes))
-        assert self.errors == [], self.errors
+        least = seconds * MIN_STATUS_ANSWERS_PER_SECOND
+        assert len(codes) >= least, f"{len(codes)} answers in {seconds}s, {least} needed; {missed}"
 
 
 class _StatusAnswers:
