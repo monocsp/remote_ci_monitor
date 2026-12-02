@@ -12,7 +12,7 @@ of a key bumps that number and is listed here.
   claims at once as before; lanes 2 and up each wait a random 0 to 1 second before their first
   claim. With 48 lanes the first claims used to arrive within about 10 ms, went over the server's
   limit of 32 concurrent requests, and `/api/status` answered 503 at that moment. Both the Python
-  and the Rust worker do this; the jitter after an empty answer is unchanged.
+  and the Rust worker do this; the jitter after an empty answer is unchanged. ([#338](https://github.com/monocsp/remote_ci_monitor/pull/338))
 
 ## [0.15.0] - 2026-12-02
 
