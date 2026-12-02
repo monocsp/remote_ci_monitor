@@ -702,23 +702,23 @@ PR0 → PR1 · PR2(서로 아무 순서. 나중 것은 dev 를 받은 뒤 머지
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 0 | 명세 1판 · 시나리오 추적(`tools/scenario_trace.py docs/m5x-workplan.md`) | PR0 | — | [ ] |
-| 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [ ] |
+| 0 | 명세 1판 · 시나리오 추적(`tools/scenario_trace.py docs/m5x-workplan.md`) | PR0 | — | [x] #335 |
+| 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [x] #335 |
 | 2 | 결정 접기: 오너 위임(상시 규칙 2026-12-01)으로 §11 의 모든 행 확정(2026-12-02, 레인 결정 440 포함) — 결정 페이지 없음. 완료 보고서의 결정 절에 §11 사후 보고 | — | 1 | [x] 4판 |
-| 3 | PR0 마지막 커밋: PLAN.md E1~E3 | PR0 | 1 · 2 | [ ] |
-| 4 | PR0 머지 | PR0 | 3 | [ ] |
-| 5 | PR1 Python 판정 고침(창 a · b · c, 창 a 도 기다림) + `_gone_within`(첫 검사는 잠들기 앞) · `_GoneBudget` · `prepare_sessions` 의 몫 하나(§4.11) + 단위(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36 · XR37 · XR38), 실제 좀비 시험에 `skipif(sys.platform != "darwin")` · 실제 좀비 준비는 `process_group=0` 리더(F33) | PR1 | 4 | [ ] |
-| 6 | PR1 Rust 판정 고침(창 a · b · c, 창 a 도 기다림) + `gone_within` · `GoneBudget` · `SessionDir::prepare` 의 몫 하나 + `send_group` + cargo · 래퍼(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36 · XR37 · XR38), 실제 좀비 시험에 `#[cfg(target_os = "macos")]`, 래퍼 기대 수 `7 + (6 if sys.platform == "darwin" else 0)` | PR1 | 4 | [ ] |
-| 7 | PR1 FLIPS e2e 태그 · 로그 단언(XR13 · XR14 · XR15) | PR1 | 5 · 6 | [ ] |
-| 8 | PR1 P4 부하 루프 XR16 · P5 live lane XR32 | PR1 | 7 | [ ] |
-| 9 | PR2 Python 흩기(레인 조건은 `_first_claim_delay` 안에만, 대기는 `stopping.wait`) + 단위(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [ ] |
-| 10 | PR2 Rust 흩기(레인 조건은 `first_claim_delay` 안에만, 대기 앞 `reach("first_claim_wait")`, 대기는 `stopping.wait`) + cargo · 래퍼(XR22 · XR33 · XR24 · XR25, `ran(request, "worker::tests::xr", 6)`) | PR2 | 4 | [ ] |
-| 11 | PR2 48 레인 e2e 두 구현(XR19 · XR20 · XR23 · XR28) · 도우미(XR29) · 지터 태그(XR26) | PR2 | 9 · 10 | [ ] |
-| 12 | PR2 P4 부하 루프 XR27 | PR2 | 11 | [ ] |
-| 13 | 변이(§7.2, PR1 16 · PR2 6)가 PR 마다 들어갔고 빨개지는지(XR30) | PR1 · PR2 | 5~11 | [ ] |
-| 14 | 기존 RL15 · RL31 · RW12(c) · FLIPS 시험의 단언이 diff 에서 약해지지 않았는지(P3 확인 항목, §12 의 XR7) | PR1 · PR2 | — | [ ] |
-| 15 | 레인 2 시험 확인: Python `tests/test_worker_m5q_drain.py` 는 측정 M10 으로 끝남(흉내 0.999 초에서 44 개 통과). Rust `worker::tests::rw21_drain_a_…`(`worker.rs:4498`)를 고친 뒤 돌린다(§9 R3) | PR2 | 10 | [ ] |
-| 16 | CHANGELOG `Fixed` 두 줄 | PR1 · PR2 | — | [ ] |
+| 3 | PR0 마지막 커밋: PLAN.md E1~E3 | PR0 | 1 · 2 | [x] #336 |
+| 4 | PR0 머지 | PR0 | 3 | [x] #335 |
+| 5 | PR1 Python 판정 고침(창 a · b · c, 창 a 도 기다림) + `_gone_within`(첫 검사는 잠들기 앞) · `_GoneBudget` · `prepare_sessions` 의 몫 하나(§4.11) + 단위(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36 · XR37 · XR38), 실제 좀비 시험에 `skipif(sys.platform != "darwin")` · 실제 좀비 준비는 `process_group=0` 리더(F33) | PR1 | 4 | [x] #337 |
+| 6 | PR1 Rust 판정 고침(창 a · b · c, 창 a 도 기다림) + `gone_within` · `GoneBudget` · `SessionDir::prepare` 의 몫 하나 + `send_group` + cargo · 래퍼(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36 · XR37 · XR38), 실제 좀비 시험에 `#[cfg(target_os = "macos")]`, 래퍼 기대 수 `7 + (6 if sys.platform == "darwin" else 0)` | PR1 | 4 | [x] #337 |
+| 7 | PR1 FLIPS e2e 태그 · 로그 단언(XR13 · XR14 · XR15) | PR1 | 5 · 6 | [x] #337 |
+| 8 | PR1 P4 부하 루프 XR16 · P5 live lane XR32 | PR1 | 7 | [x] #337 |
+| 9 | PR2 Python 흩기(레인 조건은 `_first_claim_delay` 안에만, 대기는 `stopping.wait`) + 단위(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [x] #338 |
+| 10 | PR2 Rust 흩기(레인 조건은 `first_claim_delay` 안에만, 대기 앞 `reach("first_claim_wait")`, 대기는 `stopping.wait`) + cargo · 래퍼(XR22 · XR33 · XR24 · XR25, `ran(request, "worker::tests::xr", 6)`) | PR2 | 4 | [x] #338 |
+| 11 | PR2 48 레인 e2e 두 구현(XR19 · XR20 · XR23 · XR28) · 도우미(XR29) · 지터 태그(XR26) | PR2 | 9 · 10 | [x] #338 |
+| 12 | PR2 P4 부하 루프 XR27 | PR2 | 11 | [x] #338 |
+| 13 | 변이(§7.2, PR1 16 · PR2 6)가 PR 마다 들어갔고 빨개지는지(XR30) | PR1 · PR2 | 5~11 | [x] #337 · #338 |
+| 14 | 기존 RL15 · RL31 · RW12(c) · FLIPS 시험의 단언이 diff 에서 약해지지 않았는지(P3 확인 항목, §12 의 XR7) | PR1 · PR2 | — | [x] #337 · #338 |
+| 15 | 레인 2 시험 확인: Python `tests/test_worker_m5q_drain.py` 는 측정 M10 으로 끝남(흉내 0.999 초에서 44 개 통과). Rust `worker::tests::rw21_drain_a_…`(`worker.rs:4498`)를 고친 뒤 돌린다(§9 R3) | PR2 | 10 | [x] #338 |
+| 16 | CHANGELOG `Fixed` 두 줄 | PR1 · PR2 | — | [x] #337 · #338 |
 | 17 | 릴리스 여부(메인 세션) · dev→main 개인정보 점검(§8) · 태그 | 릴리스 | 8 · 12 · 13 | [ ] |
 | 18 | 운영 반영(오너, 큐가 빌 때, `rcmw` 새 판 바이너리 먼저) | — | 17 | [ ] |
 
