@@ -1539,14 +1539,16 @@ mod tests {
         format!("(while [ ! -e {} ]; do sleep 0.05; done)", marker.display())
     }
 
-    /// `seconds` 뒤 표식 파일을 만들고 그 시각을 남기는 스레드
+    /// `seconds` 뒤 표식 파일을 만들고 그 시각을 남기는 스레드. 시각은 표식을 쓰기 앞에 남긴다 —
+    /// 멤버는 표식을 봐야 끝나므로 판정이 확인되었으면 시각은 이미 있다(쓴 뒤에 남기면 판정이 그
+    /// 저장보다 먼저 돌아와 거짓 빨강이 난다)
     fn mark_after(marker: &Path, seconds: f64) -> Arc<Mutex<Option<std::time::Instant>>> {
         let at = Arc::new(Mutex::new(None));
         let (marker, slot) = (marker.to_path_buf(), at.clone());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs_f64(seconds));
-            std::fs::write(&marker, b"").unwrap();
             *slot.lock().unwrap() = Some(std::time::Instant::now());
+            std::fs::write(&marker, b"").unwrap();
         });
         at
     }
@@ -1870,8 +1872,9 @@ mod tests {
                 if go {
                     let _ = rx.recv_timeout(Duration::from_secs_f64(delay));
                 }
-                let _ = child.wait();
+                // 시각을 거두기 앞에 남긴다 — 거둔 뒤에 남기면 판정이 그 저장보다 먼저 돌아올 수 있다
                 *slot.lock().unwrap() = Some(std::time::Instant::now());
+                let _ = child.wait();
             });
             Reaper { at, tx, handle: Some(handle) }
         }
@@ -1971,8 +1974,8 @@ mod tests {
         let watcher = std::thread::spawn(move || {
             until("the leader to end", 10.0, &|| stat_of(pid).starts_with('Z'));
             std::thread::sleep(Duration::from_millis(300));
+            *slot.lock().unwrap() = Some(std::time::Instant::now()); // 거두기 앞에 남긴다
             let _ = leader.wait();
-            *slot.lock().unwrap() = Some(std::time::Instant::now());
         });
         let d = dead_job(&root, Some(&record(pid, Some(&start))));
         let spy = GroupSpy::new(false);
