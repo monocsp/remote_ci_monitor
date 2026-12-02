@@ -13,6 +13,17 @@ of a key bumps that number and is listed here.
   claim. With 48 lanes the first claims used to arrive within about 10 ms, went over the server's
   limit of 32 concurrent requests, and `/api/status` answered 503 at that moment. Both the Python
   and the Rust worker do this; the jitter after an empty answer is unchanged. ([#338](https://github.com/monocsp/remote_ci_monitor/pull/338))
+- **A worker restarted after `kill -9` closes a job whose process group has just ended at once,
+  instead of leaving it `running` for about a minute (M5x).** When the group ended while the new
+  worker was checking it (the leader exited between two checks, or only an unreaped zombie leader
+  or member was left), the check read it as "unknown" and the job waited for the recheck. Both the
+  Python and the Rust worker now wait up to 2 seconds for such a group to disappear, then close the
+  job as [the restart rule](docs/configuration.md#a-lost-connection-disconnect_grace_seconds)
+  says. A group with a live member is still held and never signalled. All the checks of one start
+  share those 2 seconds, so this new wait adds at most 2 seconds to a start; stopping a group that
+  is still running (SIGTERM, then the worker's `grace_seconds`) takes its own time before
+  registering, as before. When the group cannot be signalled and does not disappear, the worker
+  logs `orphan #<N>: cannot signal process group <pgid> — not touching it`. ([#337](https://github.com/monocsp/remote_ci_monitor/pull/337))
 
 ## [0.15.0] - 2026-12-02
 

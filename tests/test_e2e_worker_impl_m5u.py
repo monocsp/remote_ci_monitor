@@ -661,6 +661,8 @@ def test_rw1_rw25_b_d_kill_9_and_the_other_implementation_takes_the_folder(cross
     같은 프로세스로 읽어 산 그룹(일반 잡)을 멈추고, 등록이 앞 세션을 확인된 고아로 닫는다: 잡은
     lost(`worker_restarted_without_job`), 홀드 0, `rcm wait` 는 lost 의 3. 표식 잡은 감독자가 먼저
     끝낸다(RL43). 잡의 fd 에는 세션 폴더 파일이 없다(O_CLOEXEC). 서버 쪽은 바꾸지 않는다."""
+    # XR13 · XR14 — `[ship]`: 감독 잡, FLIPS 1 · 3 단계는 Rust → Python, 2 단계는 Python → Rust
+    # XR15 — `[plain]`: 감독자 없는 일반 잡, 새 워커가 산 그룹을 멈춘다
     cross.server.start()
     jid = pid = None
     for step, impl in enumerate(FLIPS):
@@ -678,6 +680,18 @@ def test_rw1_rw25_b_d_kill_9_and_the_other_implementation_takes_the_folder(cross
             ), (impl, done)
             assert cross.holds() == [], impl
             assert cross.wait_exit(jid, 10) == 3
+            if preset == "ship":
+                # 끝 상태 단언 뒤에 둔다(M5x XR13). 정당한 모름(`ps` 시한 초과 · 산 멤버)이면 잡이
+                # 63 초 running 이라 위의 30 초 단언이 먼저 빨갛다 — 이 단언은 판정이 어느 길로
+                # 갔는지 이름만 붙인다. 새 워커가 방금 끝난 그룹을 모름으로 읽은 흔적이 없다
+                text = w.log_text()
+                for unknown in (
+                    "process identity unknown",
+                    "cannot verify process",
+                    "cannot signal process group",
+                    "leader gone but its group is alive",
+                ):
+                    assert unknown not in text, (impl, unknown)
         if step == len(FLIPS) - 1:
             break
         jid = cross.submit(preset)

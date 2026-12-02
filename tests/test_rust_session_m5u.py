@@ -15,6 +15,7 @@ from __future__ import annotations
 import fcntl
 import os
 import subprocess
+import sys
 import time
 
 import pytest
@@ -45,9 +46,28 @@ def test_rw1_rw31_process_identity_matches_the_vector_and_the_live_process(reque
             "ident::tests::rw1_": 4,
             "ident::tests::rw31_": 1,
             "session::tests::rl15_": 3,  # TERM 을 무시하는 그룹에 SIGTERM → grace → SIGKILL
-            "session::tests::rl31_": 4,  # 기록은 맞는데 지금의 `ps` 가 못 읽음
+            # XR5 — 기록은 맞는데 지금의 `ps` 가 못 읽음(산 리더는 기다리지 않고 모름)
+            "session::tests::rl31_": 4,
         },
     )
+
+
+#: M5x 의 cargo 시험 수(§4.9 · 결정 442). OS 와 무관한 아홉 — XR2 · XR4 · XR9 · XR35 쌍둥이 ·
+#: XR36 · XR37 쌍둥이 · XR38 셋(몫 하나 · 몫을 다 쓴 뒤 한 번 보기 · 재확인의 새 몫). macOS 에서만
+#: 도는 여섯 — 실제 좀비 XR6 · XR11 · XR12 · XR31 · XR35 · XR37. cargo 가 있는 비 macOS 머신에서는
+#: `#[cfg(target_os = "macos")]` 시험이 컴파일되지 않아 통과 수에 들지 않는다(F36)
+XR_CARGO_TESTS = 9 + (6 if sys.platform == "darwin" else 0)
+
+
+@pytest.mark.slow
+def test_xr2_xr4_xr9_the_rust_orphan_check_waits_for_a_group_that_just_ended(request):
+    """M5x PR1 — Rust 고아 판정의 세 창(docs/m5x-workplan.md §4.1 · §4.2 · §4.10)과 등록 전
+    판정의 기다림 몫(§4.11). 창 (a) 신원 읽기 사이에 리더가 끝남, (b) 좀비 리더와 EPERM,
+    (c) 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남음. 확인됨은 ESRCH 를 본 뒤에만이고 산 그룹에는
+    신호가 없다. 등록 전 판정은 몫 하나(2 초)를 나눠 쓰고 재확인은 새 몫을 받는다."""
+    # XR2 XR4 XR6 XR9 XR11 XR12 XR31 XR35 XR36 XR37 XR38
+    # XR30 — 접두어 잠금: 새 cargo 시험 하나가 빠지거나 이름이 바뀌면 통과 수가 모자라 빨갛다
+    ran(request, {"session::tests::xr": XR_CARGO_TESTS})
 
 
 @pytest.mark.slow
