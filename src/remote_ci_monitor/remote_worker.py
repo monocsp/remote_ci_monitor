@@ -1458,12 +1458,22 @@ def judge_orphan(
         return UNKNOWN  # 띄우는 순간 죽었을 수 있다
     recorded = proc.get("start")
     if not _pid_alive(pgid):
+        # 창 (c): 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남았을 수 있다 — macOS 는 좀비만 든 그룹에
+        # `killpg(pgid, 0)` 이 EPERM 이라 산 것으로 읽힌다. 몫에서 기다린 뒤 그룹으로 판정한다
+        # (M5x 결정 445). 결과는 버린다 — 증거는 아래 줄 그대로다
+        budget.wait(pgid)  # mutcheck: orphan-leaderless-group-not-waited
         if _group_alive(pgid):
             log(f"orphan #{job_dir.name}: leader gone but its group is alive — not touching it")
             return UNKNOWN  # 리더만 죽고 멤버가 산다(F59 · W13)
         return CONFIRMED
     now = process_start(pgid)
     if not (_start_valid(recorded) and _start_valid(now)):
+        # 창 (a): 신원을 읽는 사이 리더가 끝나 거둬졌으면 창 (c) 와 같이 기다린 뒤 그룹으로 판정한다
+        # (M5x 결정 429). 리더가 살아 있으면(`ps` 실패 · 시한 초과) 기다리지 않고 모름이다(RL31 (a))
+        if not _pid_alive(pgid):  # mutcheck: orphan-exited-before-ps-unknown
+            budget.wait(pgid)  # mutcheck: orphan-exited-before-ps-not-waited
+            if not _group_alive(pgid):  # mutcheck: orphan-exited-before-ps-ignores-group
+                return CONFIRMED
         log(f"orphan #{job_dir.name}: cannot verify process {pgid} — not touching it")
         return UNKNOWN
     if recorded != now:  # mutcheck: orphan-kill-no-lstart
@@ -1473,6 +1483,12 @@ def judge_orphan(
     except ProcessLookupError:
         return CONFIRMED
     except PermissionError:
+        # 창 (b): 거두지 않은 좀비 리더만 남은 그룹(macOS 의 EPERM)이거나 진짜 권한 오류다. pid 와
+        # 그룹이 몫 안에 둘 다 사라지면 확인됨, 남으면 모름이다(M5x 결정 430)
+        gone = budget.wait(pgid)  # mutcheck: orphan-zombie-leader-unknown
+        if gone:  # mutcheck: orphan-eperm-confirmed-without-gone
+            return CONFIRMED
+        log(f"orphan #{job_dir.name}: cannot signal process group {pgid} — not touching it")
         return UNKNOWN
     deadline = time.monotonic() + grace_seconds
     while _group_alive(pgid) and time.monotonic() < deadline:

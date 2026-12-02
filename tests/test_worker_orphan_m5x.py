@@ -240,7 +240,7 @@ def test_xr1_leader_gone_during_the_identity_read_with_a_live_member_is_unknown_
 
         def leader_ends_then_none(pid: int) -> None:
             _kill_pid(pid)
-            leader.wait(5)
+            leader.wait()  # 시한을 주면 wait 가 잠들며 돈다
             return None
 
         monkeypatch.setattr(rw, "process_start", leader_ends_then_none)
@@ -287,7 +287,7 @@ def test_xr8_leader_gone_during_the_identity_read_and_the_group_empty_is_confirm
 
         def leader_ends_then_none(pid: int) -> None:
             _kill_pid(pid)
-            leader.wait(5)
+            leader.wait()  # 시한을 주면 wait 가 잠들며 돈다
             return None
 
         monkeypatch.setattr(rw, "process_start", leader_ends_then_none)
@@ -351,7 +351,7 @@ def test_xr37_real_zombie_member_left_after_the_leader_ends_during_the_read_is_c
 
         def leader_ends_then_none(pid: int) -> None:
             leader.kill()
-            leader.wait(5)
+            leader.wait()
             reaper.start()
             return None
 
@@ -633,7 +633,7 @@ def test_xr38_a_spent_budget_looks_once_and_still_confirms_a_group_already_gone(
 
         def leader_ends_then_none(pid: int) -> None:
             _kill_pid(pid)
-            leader.wait(5)
+            leader.wait()  # 시한을 주면 wait 가 잠들며 돈다
             return None
 
         monkeypatch.setattr(rw, "process_start", leader_ends_then_none)
