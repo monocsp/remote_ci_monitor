@@ -167,6 +167,7 @@ M8 과 M9 는 `zprobe.py` 로 잰다. 아래 명령으로 돌린다. `process_gr
 
 ```python
 """M5x M8 · M9 측정: macOS 좀비와 고아 거두기. 사용: python -I zprobe.py [회수]"""
+
 import errno
 import os
 import signal
@@ -210,8 +211,10 @@ def m8():
     rows = ps("-A", "-o", "pid=", "-o", "pgid=")[1].splitlines()
     listed = any(line.split()[0] == str(z.pid) for line in rows)
     rc, lstart = ps("-o", "lstart=", "-p", str(z.pid))
-    print(f"M8(1) zombie {z.pid}: stat={stat_of(z.pid)} listed_by_ps_A={listed} "
-          f"kill0={err(os.kill, z.pid, 0)} lstart_rc={rc} lstart={lstart!r}")
+    print(
+        f"M8(1) zombie {z.pid}: stat={stat_of(z.pid)} listed_by_ps_A={listed} "
+        f"kill0={err(os.kill, z.pid, 0)} lstart_rc={rc} lstart={lstart!r}"
+    )
     z.wait()
     # (2) 리더(자기 그룹, 이 프로세스의 세션 안 — process_group=0) + 같은 그룹의 좀비 멤버
     # (process_group=리더). 리더만 죽이고 거둔다. setsid 로 만든 리더에는 멤버를 넣을 수 없다(EPERM)
@@ -221,9 +224,11 @@ def m8():
     leader.send_signal(signal.SIGKILL)
     leader.wait()
     g = leader.pid
-    print(f"M8(2) leader {g} reaped, member {member.pid} zombie: kill(leader,0)={err(os.kill, g, 0)} "
-          f"killpg(leader,0)={err(os.killpg, g, 0)} "
-          f"killpg(leader,SIGTERM)={err(os.killpg, g, signal.SIGTERM)}")
+    print(
+        f"M8(2) leader {g} reaped, member {member.pid} zombie: kill(leader,0)={err(os.kill, g, 0)} "
+        f"killpg(leader,0)={err(os.killpg, g, 0)} "
+        f"killpg(leader,SIGTERM)={err(os.killpg, g, signal.SIGTERM)}"
+    )
     member.wait()
     print(f"M8(2) member reaped: killpg(leader,0)={err(os.killpg, g, 0)}")
 
@@ -261,8 +266,10 @@ def m9(n):
     def q(p):
         return times[min(len(times) - 1, int(p * len(times)))]
 
-    print(f"M9 n={n} median={statistics.median(times):.4f} p95={q(0.95):.4f} "
-          f"p99={q(0.99):.4f} max={times[-1]:.4f} s (pipe close -> kill(pid,0)=ESRCH)")
+    print(
+        f"M9 n={n} median={statistics.median(times):.4f} p95={q(0.95):.4f} "
+        f"p99={q(0.99):.4f} max={times[-1]:.4f} s (pipe close -> kill(pid,0)=ESRCH)"
+    )
 
 
 if __name__ == "__main__":
@@ -293,6 +300,7 @@ ZDELAY=25 PYTHONPATH=<D> ./.venv/bin/python -m pytest -p zdelay_plugin "tests/te
 ```python
 """M5x M10: 레인 2 이상이 첫 claim 전에 ZDELAY 초(기본 0.999, 결정 434 의 가장 나쁜 값) 기다리는
 흉내. pytest 플러그인 — `PYTHONPATH=<이 폴더> python -m pytest -p zdelay_plugin …`."""
+
 import os
 
 from remote_ci_monitor import remote_worker as rw
@@ -325,6 +333,7 @@ M11 은 4판에서 더했고 `zreap.py` 로 잰다. 아래 명령으로 돌린�
 Z: C 는 먼저 끝나 좀비(S 가 거두지 않음) → S 만 SIGKILL. 좀비 C 가 launchd 로 넘어가 거둬지는 시간.
 K: C 는 산다 → 그룹 SIGKILL(감독자가 grace 뒤 자기 그룹에 SIGKILL). S · C 가 함께 죽어 거둬지는 시간.
 재는 것: 신호 직전부터 killpg(S, 0) 이 ESRCH 가 될 때까지(EPERM = 좀비만 남음 = 아직)."""
+
 import os
 import signal
 import statistics
@@ -336,7 +345,9 @@ ENV = dict(os.environ, LC_ALL="C", TZ="UTC")
 
 
 def stat_of(pid):
-    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, env=ENV)
+    r = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, env=ENV
+    )
     return r.stdout.strip()
 
 
@@ -398,8 +409,10 @@ def report(kind, times):
     def q(p):
         return times[min(len(times) - 1, int(p * len(times)))]
 
-    print(f"M11{kind} n={len(times)} median={statistics.median(times):.4f} p95={q(0.95):.4f} "
-          f"p99={q(0.99):.4f} max={times[-1]:.4f} s (signal -> killpg(leader,0)=ESRCH)")
+    print(
+        f"M11{kind} n={len(times)} median={statistics.median(times):.4f} p95={q(0.95):.4f} "
+        f"p99={q(0.99):.4f} max={times[-1]:.4f} s (signal -> killpg(leader,0)=ESRCH)"
+    )
 
 
 if __name__ == "__main__":
@@ -962,5 +975,17 @@ scenario-author 의 표에서 옮기면서 빼거나 고치거나 더한 행이�
 | (참고) XR22 Rust 의 `reached` 는 워커 하나가 공유(`worker.rs:669`) · 「끝나 가는 멤버」 쌍둥이는 init 이 없는 Linux 컨테이너에서 좀비가 남는다 | 참고 | 없음 | XR22 Rust 는 `w.lane_loop(1)` 직접 호출(기존 `worker.rs:3742` 처럼)로 준비(F37, XR22). XR35 · XR37 Rust 쌍둥이에 컨테이너 주석만(§4.9) | 442 고침 |
 | unknown: M8~M10 출력과 doc-lock 시험은 읽기만 함 | unknown | — | 고칠 것 없음. M11 도 같은 꼴(스크립트 전문 · 명령 · 출력, §3.2.1)로 실어 누구든 다시 돌릴 수 있다 | — |
 | 결정 접기(in 파일 §4, 지적 아님) | — | §11 「추천(위임 · 사후 보고)」, 레인은 결정 페이지 | §11 의 모든 행 「확정(위임 · 사후 보고, 2026-12-02)」, 결정 페이지 없음(§1.1 · §6 2 · §11 머리 줄). 답이 추천과 다른 행 없음, ⛔ 없음 | 모든 행 |
+
+### 마지막 라운드
+
+검증 기록은 PR #335 에 남은 `verify-round: ea8ac8c78c134ac5c575af79b2777988220487ed stage=P1 verifiers=2 high=0 medium=0 low=6 unknown=1` 이다. HIGH · MED 가 없어 명세는 4판 내용으로 머지하고, 아래 LOW 여섯은 명세를 다시 고치지 않고 P2 로 넘긴다. 구현 PR 이 각 행을 처리하고 그 결과를 §13 에 적는다. 4판 뒤에 이 문서에서 바뀐 것은 이 절과 §3.2.1 코드 블록의 `ruff format` 줄바꿈(rcm/ci 4645 의 format 단계)뿐이고, 스크립트의 동작은 같다.
+
+| 지적 | 등급 | 넘기는 곳 |
+|---|---|---|
+| A1 XR38 을 더하면서 §4.9 · R8 · 결정 442 의 「실제 프로세스 시험」 목록에 XR38 이 빠졌다(래퍼 수 `7 +` 에는 들어 있음) | LOW | PR1: 목록을 맞추고 §13 에 적음 |
+| A2 · B2 몫을 다 쓴 뒤의 한 번 보기는 창 (a) · (b) 에서 오늘의 「모름」 대신 CONFIRMED 를 낼 수 있고(안전한 쪽), 확인 안 된 D 가 7 일 남는 동안 「몫이 떨어지는」 조건은 드물지 않다(`sorted(base.iterdir())` 순서에 따라). 몫을 다 쓴 뒤의 한 번 보기와 재확인이 새 2 초를 받는 것을 잠그는 행이 없다 | LOW | PR1: §4.11 의 「오늘의 판정 · 드물다」 문구를 고치고, 몫 0 에서 한 번 보는 것과 재확인의 새 몫을 잠그는 시험을 XR38 옆에 더함(필요하면 그룹이 남는 잡을 먼저 판정) |
+| A3 결정 446 의 「judge_orphan 서명 그대로」는 Rust 만 정확하다 — Python 은 선택 매개변수 `budget` 이 하나 는다(부르는 쪽은 그대로) | LOW | PR1: 문구를 §13 에서 바로잡음. 기본값은 `budget if budget is not None else _GoneBudget(2)` |
+| A4 XR25 행에 Rust 시험 수가 없다 — PR2 래퍼 수 6 은 `paused` · 드레인 둘을 전제로 한다 | LOW | PR2: XR25 Rust 시험 둘을 쓰고 래퍼 수와 맞춤 |
+| B1 레인(결정 440)을 상시 위임으로 확정했다 — 스킬 글은 레인을 결정 페이지의 오너 답으로 적는다 | LOW | 완료 보고서의 결정 절에 따로 적음 |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
