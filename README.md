@@ -50,7 +50,7 @@ or just slow, is the machine on fire, did it pass? rcm answers that in one scree
 Build machines run macOS (Apple Silicon or Intel) and Linux. Windows is out of scope; sessions on
 Windows submit through WSL ([Windows (WSL)](docs/usage.md#windows-wsl)).
 
-Status: **v0.15.0, M5w released (finding and connecting machines on the same network)**. There is no GitHub backend and none is planned. `PLAN.md`
+Status: **v0.15.1, M5x released (two worker race fixes)**. There is no GitHub backend and none is planned. `PLAN.md`
 (Korean) is the plan of record; `CHANGELOG.md` is what changed.
 
 ## Install
