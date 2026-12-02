@@ -149,19 +149,79 @@ fn class_of(e: &io::Error) -> &'static str {
     crate::runner::error_class(e.raw_os_error())
 }
 
+/// 그룹에 신호를 보낸다(`libc::killpg`). `judge_orphan` 과 `SessionDir::prepare` 가 이 이름을
+/// `judge_orphan_with` 의 `send_group` 으로 넘긴다 — 시험은 그 자리에 EPERM 을 준다(M5x 결정 433)
+fn killpg_send(pgid: i64, sig: i32) -> io::Result<()> {
+    if unsafe { libc::killpg(pgid as libc::pid_t, sig) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Python `_gone_within`: `seconds` 안에 리더 pid 와 그룹(pgid)이 둘 다 ESRCH 가 되면 참(M5x 결정
+/// 430). 첫 검사는 잠들기 전에 한다 — 이미 없으면 잠들지 않고 바로 참이고, `seconds` 가 0 이면 한
+/// 번만 본다(§4.2). 그래서 2 초를 다 쓰는 것은 그룹이 남는 잡뿐이다
+fn gone_within(pgid: i64, seconds: f64) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0)); // mutcheck: rs-gone-within-sleeps-first
+    loop {
+        if !ident::pid_alive(pgid) && !ident::group_alive(pgid) {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= until {
+            return false;
+        }
+        std::thread::sleep((until - now).min(Duration::from_millis(50)));
+    }
+}
+
+/// Python `_GoneBudget`: 등록 전 판정 한 번이 나눠 쓰는 기다림 몫(M5x 결정 446, §4.11). 「모름」 죽은
+/// 세션은 7 일까지 남아 시작마다 다시 판정되므로, 잡마다 2 초를 쓰면 등록이 그룹이 남는 잡 수만큼
+/// 끝없이 늦어진다. `wait` 는 남은 몫만큼 `gone_within` 을 부르고 쓴 시간을 몫에서 뺀다. 몫이 0 이면
+/// 한 번만 본다. prepare 는 한 스레드에서 돌므로 `Cell` 이면 된다
+struct GoneBudget {
+    left: std::cell::Cell<f64>,
+}
+
+impl GoneBudget {
+    fn new(seconds: f64) -> GoneBudget {
+        GoneBudget { left: std::cell::Cell::new(seconds.max(0.0)) }
+    }
+
+    fn wait(&self, pgid: i64) -> bool {
+        let began = std::time::Instant::now();
+        let gone = gone_within(pgid, self.left.get());
+        self.left.set((self.left.get() - began.elapsed().as_secs_f64()).max(0.0));
+        gone
+    }
+}
+
 /// Python `judge_orphan`: 죽은 세션의 잡 하나를 판정한다(m5tb §4.4 step 6). 같은 그룹일 때만 신호를
-/// 보낸다 — SIGTERM, `grace_seconds` 뒤 SIGKILL, 2초 안에 사라졌으면 확인됨
+/// 보낸다 — SIGTERM, `grace_seconds` 뒤 SIGKILL, 2초 안에 사라졌으면 확인됨. 재확인이 부르는
+/// 자리라 기다림 몫은 늘 새 2 초다(M5x 결정 446)
 pub fn judge_orphan(job_dir: &Path, grace_seconds: f64, log: &dyn Fn(&str)) -> Verdict {
-    judge_orphan_with(job_dir, grace_seconds, log, &ident::process_start)
+    judge_orphan_with(
+        job_dir,
+        grace_seconds,
+        log,
+        &ident::process_start,
+        &killpg_send,
+        &GoneBudget::new(GONE_WAIT_SECONDS),
+    )
 }
 
 /// `judge_orphan` 의 몸. `start_of` 는 지금 그 pid 의 시작 문자열을 읽는다(`ident::process_start`).
-/// 시험은 산 pid 에서 `ps` 가 실패한 경우를 이 자리로 준다
+/// 시험은 산 pid 에서 `ps` 가 실패한 경우를 이 자리로 준다. `send_group` 은 그룹에 SIGTERM 을
+/// 보낸다(`killpg_send`) — 시험은 EPERM 을 준다. 방금 끝난 그룹을 「모름」으로 읽지 않도록 세 창에서
+/// `budget` 으로 기다린다(M5x 결정 429 · 430 · 445)
 fn judge_orphan_with(
     job_dir: &Path,
     grace_seconds: f64,
     log: &dyn Fn(&str),
     start_of: &dyn Fn(i64) -> Option<String>,
+    send_group: &dyn Fn(i64, i32) -> io::Result<()>,
+    budget: &GoneBudget,
 ) -> Verdict {
     let name = job_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let bytes = match std::fs::read(job_dir.join("proc.json")) {
@@ -205,8 +265,9 @@ fn judge_orphan_with(
         return Verdict::Confirmed; // pid 가 재사용됐다 — 원래 그룹은 없다. 손대지 않는다
     }
     let pg = pgid as libc::pid_t;
-    if unsafe { libc::killpg(pg, libc::SIGTERM) } != 0 {
-        return match io::Error::last_os_error().raw_os_error() {
+    if let Err(e) = send_group(pgid, libc::SIGTERM) {
+        let _ = budget;
+        return match e.raw_os_error() {
             Some(libc::ESRCH) => Verdict::Confirmed,
             _ => Verdict::Unknown,
         };
@@ -573,6 +634,9 @@ impl SessionDir {
             return Err(format!("cannot write the worker session file {} ({})", owner_file.display(), class_of(&e)));
         }
         let log = |line: &str| notes.log(line);
+        // 이 시작의 판정 전체가 기다림 몫 하나를 나눠 쓴다 — 등록이 늦어지는 시간은 합쳐 2 초
+        // 이하다(M5x 결정 446)
+        let budget = GoneBudget::new(GONE_WAIT_SECONDS);
         for entry in listed(&base)? {
             if entry == own || !entry.is_dir() || !is_session_name(&name_of(&entry)) {
                 continue;
@@ -591,7 +655,15 @@ impl SessionDir {
                 for job_dir in listed(&jobs)? { // mutcheck: rs-dead-session-unlisted-jobs-confirmed
                     let name = name_of(&job_dir);
                     if let (true, Ok(id)) = (is_job_name(&name), name.parse::<u64>()) {
-                        verdicts.push((id, judge_orphan(&job_dir, grace_seconds, &log)));
+                        let verdict = judge_orphan_with(
+                            &job_dir,
+                            grace_seconds,
+                            &log,
+                            &ident::process_start,
+                            &killpg_send,
+                            &budget, // mutcheck: rs-orphan-gone-budget-per-job
+                        );
+                        verdicts.push((id, verdict));
                     } else if looks_numeric(&name) {
                         unjudged.push(name); // mutcheck: rs-unjudgeable-job-name-skipped
                     }
@@ -1252,7 +1324,14 @@ mod tests {
         assert!(start.is_some());
         let d = dead_job(&root, Some(&record(pid, start.as_deref())));
         let seen = Mutex::new(Vec::new());
-        let v = judge_orphan_with(&d, 0.3, &|l: &str| seen.lock().unwrap().push(l.to_string()), &|_| None);
+        let v = judge_orphan_with(
+            &d,
+            0.3,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &|_| None,
+            &killpg_send,
+            &GoneBudget::new(GONE_WAIT_SECONDS),
+        );
         assert_eq!(v, Verdict::Unknown);
         assert!(ident::pid_alive(pid), "signalled a group whose start could not be read");
         let want = format!("orphan #5: cannot verify process {pid} — not touching it");
@@ -1356,6 +1435,639 @@ mod tests {
         let want = "orphan #5: leader gone but its group is alive — not touching it";
         assert_eq!(seen.lock().unwrap().clone(), vec![want.to_string()]);
         kill_group(leader);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── M5x 고아 판정의 세 창 · 기다림 몫(XR, docs/m5x-workplan.md §4.1 · §4.2 · §4.10 · §4.11) ──
+    //
+    // 시각 상한(5.0 초 · XR9 의 1.0 초 · XR38 의 4.0 초)은 구현이 다른 길(grace 30 초 고리, 잡마다
+    // 쌓이는 기다림, 잠든 뒤 첫 검사)로 갔는지만 가른다. 하한(2.0 초)은 규칙 자체의 기다림이다.
+    // 실제 좀비 시험은 macOS 에서만 돈다(결정 442) — 좀비만 든 그룹에 `killpg` 가 EPERM 인 동작(M8)에
+    // 기댄다. 실제 좀비는 리더를 이 시험 프로세스 세션 안의 자기 그룹(`process_group(0)`)으로, 멤버를
+    // `process_group(<리더>)` 로 띄워 만든다. setsid 로 만든 그룹에는 멤버를 넣을 수 없다(F33 (2))
+
+    const XR_GRACE: f64 = 30.0;
+
+    /// `send_group` 을 센다. `refuse_term` 이면 SIGTERM 에 EPERM 을 주고(다른 uid 의 멤버를 흉내),
+    /// 아니면 진짜 `killpg` 를 보낸다
+    struct GroupSpy {
+        sent: Mutex<Vec<(i32, std::time::Instant)>>,
+        refuse_term: bool,
+    }
+
+    impl GroupSpy {
+        fn new(refuse_term: bool) -> GroupSpy {
+            GroupSpy { sent: Mutex::new(Vec::new()), refuse_term }
+        }
+
+        fn send(&self, pgid: i64, sig: i32) -> io::Result<()> {
+            self.sent.lock().unwrap().push((sig, std::time::Instant::now()));
+            if self.refuse_term && sig == libc::SIGTERM {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
+            killpg_send(pgid, sig)
+        }
+
+        fn signals(&self) -> Vec<i32> {
+            self.sent.lock().unwrap().iter().map(|(s, _)| *s).collect()
+        }
+
+        fn first_at(&self) -> std::time::Instant {
+            self.sent.lock().unwrap()[0].1
+        }
+    }
+
+    fn fresh() -> GoneBudget {
+        GoneBudget::new(GONE_WAIT_SECONDS)
+    }
+
+    fn until(what: &str, seconds: f64, cond: &dyn Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs_f64(seconds);
+        while !cond() {
+            assert!(std::time::Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn pid_in(path: &Path) -> Option<i64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    /// 산 리더(`exec` 한 뒤의 명령)와 같은 그룹의 산 멤버(`member`). (리더, 멤버)
+    fn group_with_member(root: &Path, member: &str, leader_then: &str) -> (i64, i64) {
+        let pidfile = root.join(format!("member-{}.pid", N_GROUP.fetch_add(1, Ordering::SeqCst)));
+        let script = format!("{member} & echo $! > {}; {leader_then}", pidfile.display());
+        let leader = spawn_group(&["sh", "-c", &script]);
+        until("the member pid", 5.0, &|| pid_in(&pidfile).is_some());
+        (leader, pid_in(&pidfile).unwrap())
+    }
+
+    static N_GROUP: AtomicUsize = AtomicUsize::new(0);
+
+    /// 리더(pid = pgid)는 끝나 거둬졌고 멤버만 남은 그룹(RL31 (b)). (pgid, 멤버)
+    fn leaderless(root: &Path, member: &str) -> (i64, i64) {
+        let (leader, m) = group_with_member(root, member, "exit 0");
+        until("the leader to end", 5.0, &|| !ident::pid_alive(leader));
+        (leader, m)
+    }
+
+    /// 「끝나 가는 멤버」: 표식 파일이 생기면 끝난다. 끝난 멤버는 고아라 launchd · init 이 거둔다 —
+    /// 고아를 거두지 않는 PID 1 의 Linux 컨테이너(init 없이 시험이 PID 1)에서는 좀비로 남아 이
+    /// 쌍둥이가 빨개질 수 있다(§4.9)
+    fn ending_member(marker: &Path) -> String {
+        format!("(while [ ! -e {} ]; do sleep 0.05; done)", marker.display())
+    }
+
+    /// `seconds` 뒤 표식 파일을 만들고 그 시각을 남기는 스레드
+    fn mark_after(marker: &Path, seconds: f64) -> Arc<Mutex<Option<std::time::Instant>>> {
+        let at = Arc::new(Mutex::new(None));
+        let (marker, slot) = (marker.to_path_buf(), at.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(seconds));
+            std::fs::write(&marker, b"").unwrap();
+            *slot.lock().unwrap() = Some(std::time::Instant::now());
+        });
+        at
+    }
+
+    fn leader_ends_then_none(pid: i64) -> Option<String> {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        assert!(gone(pid, 5.0), "the leader did not end");
+        None
+    }
+
+    const XR_LEADER_GONE: &str = "orphan #5: leader gone but its group is alive — not touching it";
+
+    #[test]
+    fn xr2_leader_gone_during_the_identity_read_with_a_live_member_is_unknown_after_the_wait() {
+        let root = scratch("xr2");
+        let (leader, member) = group_with_member(&root, "sleep 30", "exec sleep 30");
+        let start = ident::process_start(leader);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(leader, start.as_deref())));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &leader_ends_then_none,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(v, Verdict::Unknown);
+        assert!((2.0..5.0).contains(&took), "{took}");
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        assert!(ident::pid_alive(member), "the member was touched");
+        let want = format!("orphan #5: cannot verify process {leader} — not touching it");
+        assert_eq!(seen.lock().unwrap().clone(), vec![want]);
+        kill_group(leader);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr9_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once() {
+        let root = scratch("xr9");
+        let leader = spawn_group(&["sleep", "30"]);
+        let start = ident::process_start(leader);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(leader, start.as_deref())));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &leader_ends_then_none,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(v, Verdict::Confirmed);
+        assert!(took < 1.0, "{took}"); // 그룹이 이미 없으면 기다림은 잠들지 않는다(§4.2)
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        let lines = seen.lock().unwrap().clone();
+        assert!(!lines.iter().any(|l| l.contains("cannot verify process")), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr4_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait() {
+        let root = scratch("xr4");
+        let (leader, member) = group_with_member(&root, "sleep 30", "exec sleep 30");
+        let start = ident::process_start(leader);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(leader, start.as_deref())));
+        let spy = GroupSpy::new(true);
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Unknown);
+        assert_eq!(spy.signals(), vec![libc::SIGTERM]);
+        let took = (done - spy.first_at()).as_secs_f64();
+        assert!((2.0..5.0).contains(&took), "{took}");
+        assert!(ident::pid_alive(member) && ident::pid_alive(leader), "the group was touched");
+        let want = format!("orphan #5: cannot signal process group {leader} — not touching it");
+        assert_eq!(seen.lock().unwrap().clone(), vec![want]);
+        kill_group(leader);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr36_a_leaderless_group_with_a_live_member_is_unknown_after_the_wait() {
+        let root = scratch("xr36");
+        let (pgid, member) = leaderless(&root, "sleep 30");
+        let d = dead_job(&root, Some(&record(pgid, Some(other_start()))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(v, Verdict::Unknown);
+        assert!((2.0..5.0).contains(&took), "{took}");
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        assert!(ident::pid_alive(member), "the member was touched");
+        assert_eq!(seen.lock().unwrap().clone(), vec![XR_LEADER_GONE.to_string()]);
+        kill_group(pgid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr35_ending_member_left_by_a_gone_leader_is_confirmed_once_it_ends() {
+        // 「끝나 가는 멤버」 쌍둥이(OS 무관): 리더는 끝나 거둬졌고 멤버는 판정 시작 0.3 초 뒤 끝난다
+        let root = scratch("xr35");
+        let marker = root.join("end");
+        let (pgid, _member) = leaderless(&root, &ending_member(&marker));
+        let d = dead_job(&root, Some(&record(pgid, Some(other_start()))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let marked = mark_after(&marker, 0.3);
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        let marked = marked.lock().unwrap().expect("confirmed before the member was told to end");
+        assert!(marked <= done && (done - began).as_secs_f64() >= 0.3);
+        assert!((done - began).as_secs_f64() < 5.0);
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        assert!(!seen.lock().unwrap().contains(&XR_LEADER_GONE.to_string()));
+        kill_group(pgid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr37_ending_member_left_by_a_leader_that_ends_during_the_read_is_confirmed() {
+        // 「끝나 가는 멤버」 쌍둥이(OS 무관): 신원 읽기 안에서 리더가 끝나 거둬지고, 멤버는 읽기가
+        // 돌아온 0.3 초 뒤 끝난다
+        let root = scratch("xr37");
+        let marker = root.join("end");
+        let (leader, _member) = group_with_member(&root, &ending_member(&marker), "exec sleep 30");
+        let start = ident::process_start(leader);
+        assert!(start.is_some());
+        let d = dead_job(&root, Some(&record(leader, start.as_deref())));
+        let marked: Mutex<Option<Arc<Mutex<Option<std::time::Instant>>>>> = Mutex::new(None);
+        let read_then_end = |pid: i64| {
+            let none = leader_ends_then_none(pid);
+            *marked.lock().unwrap() = Some(mark_after(&marker, 0.3));
+            none
+        };
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &read_then_end,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        let at = marked.lock().unwrap().clone().expect("the identity was never read");
+        let at = at.lock().unwrap().expect("confirmed before the member was told to end");
+        assert!(at <= done);
+        assert!((done - began).as_secs_f64() < 5.0);
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        let lines = seen.lock().unwrap().clone();
+        assert!(!lines.iter().any(|l| l.contains("cannot verify process")), "{lines:?}");
+        kill_group(leader);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr38_three_dead_sessions_with_leaderless_live_groups_share_one_two_second_wait() {
+        let data = scratch("xr38");
+        let mut groups = Vec::new();
+        for c in ['1', '2', '3'] {
+            let (pgid, member) = leaderless(&data, "sleep 30");
+            let d = dead_folder(&data, &sid(c), Some(&owner()));
+            std::fs::create_dir_all(d.join("jobs/5")).unwrap();
+            std::fs::write(d.join("jobs/5/proc.json"), record(pgid, Some(other_start()))).unwrap();
+            groups.push((pgid, member));
+        }
+        let (seen, n) = notes();
+        let began = std::time::Instant::now();
+        let s = SessionDir::prepare(&data, &sid('a'), owner(), XR_GRACE, n).unwrap();
+        let took = began.elapsed().as_secs_f64();
+        assert!((2.0..4.0).contains(&took), "{took}"); // 잡마다 2 초면 6 초
+        assert_eq!(s.unverified, vec![sid('1'), sid('2'), sid('3')]);
+        assert!(s.dead.iter().all(|d| d.verdicts == vec![(5, Verdict::Unknown)]));
+        assert!(groups.iter().all(|(_, m)| ident::pid_alive(*m)), "a member was touched");
+        let lines = lines(&seen);
+        assert_eq!(lines.iter().filter(|l| *l == XR_LEADER_GONE).count(), 3, "{lines:?}");
+        for c in ['1', '2', '3'] {
+            let want = format!(
+                "dead session {}: process identity unknown — keeping its group held, checking again later",
+                sid(c).get(..8).unwrap()
+            );
+            assert!(lines.contains(&want), "{lines:?}");
+        }
+        for (pgid, _) in groups {
+            kill_group(pgid);
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn xr38_a_spent_budget_looks_once_and_still_confirms_a_group_already_gone() {
+        // 몫을 다 쓴 뒤의 잡은 기다리지 않고 한 번만 본다(§4.11). 그룹이 남으면 지금처럼 모름이고,
+        // 이미 없으면 확인됨이다(안전한 쪽)
+        let root = scratch("xr38spent");
+        let (pgid, member) = leaderless(&root, "sleep 30");
+        let live = dead_job(&root, Some(&record(pgid, Some(other_start()))));
+        let budget = GoneBudget::new(GONE_WAIT_SECONDS);
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let log = |l: &str| seen.lock().unwrap().push(l.to_string());
+        let send = |p: i64, s: i32| spy.send(p, s);
+        let start = ident::process_start;
+        assert_eq!(judge_orphan_with(&live, XR_GRACE, &log, &start, &send, &budget), Verdict::Unknown);
+        assert_eq!(budget.left.get(), 0.0);
+        seen.lock().unwrap().clear();
+        let began = std::time::Instant::now();
+        assert_eq!(judge_orphan_with(&live, XR_GRACE, &log, &start, &send, &budget), Verdict::Unknown);
+        assert_eq!(seen.lock().unwrap().clone(), vec![XR_LEADER_GONE.to_string()]);
+        // 창 (a): 신원을 읽는 사이 리더가 끝났고 그룹도 없다 — 한 번 보고 확인됨
+        let leader = spawn_group(&["sleep", "30"]);
+        let start_now = ident::process_start(leader);
+        assert!(start_now.is_some());
+        let other = root.join("other");
+        let gone_job = dead_job(&other, Some(&record(leader, start_now.as_deref())));
+        let v = judge_orphan_with(&gone_job, XR_GRACE, &log, &leader_ends_then_none, &send, &budget);
+        assert_eq!(v, Verdict::Confirmed);
+        assert!(began.elapsed().as_secs_f64() < 1.0, "{:?}", began.elapsed());
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        assert!(ident::pid_alive(member));
+        kill_group(pgid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xr38_the_recheck_after_registering_gets_a_fresh_two_second_wait() {
+        // 재확인(`worker.rs` 의 recheck)은 `judge_orphan` 을 부른다 — 잡마다 새 2 초 몫(F35)
+        let data = scratch("xr38recheck");
+        let (pgid, member) = leaderless(&data, "sleep 30");
+        let d = dead_folder(&data, &sid('1'), Some(&owner()));
+        std::fs::create_dir_all(d.join("jobs/5")).unwrap();
+        std::fs::write(d.join("jobs/5/proc.json"), record(pgid, Some(other_start()))).unwrap();
+        let (_seen, n) = notes();
+        let s = SessionDir::prepare(&data, &sid('a'), owner(), XR_GRACE, n).unwrap(); // 몫을 다 쓴다
+        assert_eq!(s.unverified, vec![sid('1')]);
+        let began = std::time::Instant::now();
+        let v = judge_orphan(&d.join("jobs/5"), XR_GRACE, &|_| {});
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(v, Verdict::Unknown);
+        assert!((2.0..5.0).contains(&took), "{took}");
+        assert!(ident::pid_alive(member));
+        kill_group(pgid);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── 실제 좀비(macOS 만, 결정 442) ──
+
+    #[cfg(target_os = "macos")]
+    fn stat_of(pid: i64) -> String {
+        Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .env("LC_ALL", "C")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_zombie(pid: i64) {
+        until("a zombie", 5.0, &|| stat_of(pid).starts_with('Z'));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn in_group(argv: &[&str], group: i32) -> Child {
+        Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).process_group(group).spawn().unwrap()
+    }
+
+    /// 시작 신호를 받은 뒤 `delay` 초가 지나면(또는 `now` 를 부르면) 자식을 거두고 그 시각을 남긴다
+    #[cfg(target_os = "macos")]
+    struct Reaper {
+        at: Arc<Mutex<Option<std::time::Instant>>>,
+        tx: std::sync::mpsc::Sender<bool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Reaper {
+        fn new(mut child: Child, delay: f64, started: bool) -> Reaper {
+            let (tx, rx) = std::sync::mpsc::channel::<bool>();
+            let at = Arc::new(Mutex::new(None));
+            let slot = at.clone();
+            let handle = std::thread::spawn(move || {
+                let go = started || rx.recv().unwrap_or(false);
+                if go {
+                    let _ = rx.recv_timeout(Duration::from_secs_f64(delay));
+                }
+                let _ = child.wait();
+                *slot.lock().unwrap() = Some(std::time::Instant::now());
+            });
+            Reaper { at, tx, handle: Some(handle) }
+        }
+
+        fn start(&self) {
+            let _ = self.tx.send(true);
+        }
+
+        fn at(&self) -> Option<std::time::Instant> {
+            *self.at.lock().unwrap()
+        }
+
+        fn now(mut self) {
+            let _ = self.tx.send(false);
+            let _ = self.tx.send(false);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    /// 거두지 않은 좀비 리더(시작 문자열은 살아 있을 때 읽은 것)
+    #[cfg(target_os = "macos")]
+    fn zombie_leader() -> (Child, i64, String) {
+        let leader = in_group(&["sleep", "30"], 0);
+        let pid = i64::from(leader.id());
+        let start = ident::process_start(pid).expect("the leader start");
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        wait_zombie(pid);
+        (leader, pid, start)
+    }
+
+    /// 리더(`sleep 30`)와 같은 그룹의 거두지 않은 좀비 멤버(M8 (2))
+    #[cfg(target_os = "macos")]
+    fn zombie_member_group() -> (Child, Child, i64, String) {
+        let leader = in_group(&["sleep", "30"], 0);
+        let pid = i64::from(leader.id());
+        let member = in_group(&["true"], pid as i32);
+        wait_zombie(i64::from(member.id()));
+        let start = ident::process_start(pid).expect("the leader start");
+        (leader, member, pid, start)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr6_zombie_leader_with_a_live_member_is_stopped_and_confirmed() {
+        let root = scratch("xr6");
+        let leader = in_group(&["sleep", "30"], 0);
+        let pid = i64::from(leader.id());
+        let start = ident::process_start(pid).expect("the leader start");
+        let member = in_group(&["sleep", "30"], pid as i32);
+        let member_pid = i64::from(member.id());
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        wait_zombie(pid);
+        let member_reaper = Reaper::new(member, 0.0, true); // 멤버는 끝나는 대로 거둔다
+        let reaper = Reaper::new(leader, 0.3, true);
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan(&d, XR_GRACE, &|l: &str| seen.lock().unwrap().push(l.to_string()));
+        assert_eq!(v, Verdict::Confirmed);
+        assert_eq!(seen.lock().unwrap().clone(), vec![format!("orphan #5: stopped process group {pid}")]);
+        unsafe { libc::kill(member_pid as libc::pid_t, libc::SIGKILL) };
+        member_reaper.now();
+        reaper.now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr11_zombie_leader_alone_is_confirmed_once_it_is_reaped() {
+        let root = scratch("xr11");
+        let (leader, pid, start) = zombie_leader();
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let reaper = Reaper::new(leader, 0.3, true);
+        let v = judge_orphan(&d, XR_GRACE, &|l: &str| seen.lock().unwrap().push(l.to_string()));
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        assert!(reaper.at().is_some_and(|at| at <= done), "confirmed before the zombie was reaped");
+        assert!((done - began).as_secs_f64() < 5.0);
+        let lines = seen.lock().unwrap().clone();
+        assert!(!lines.iter().any(|l| l.contains("not touching it")), "{lines:?}");
+        reaper.now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr12_a_leader_that_ends_on_sigterm_and_is_reaped_later_is_confirmed() {
+        let root = scratch("xr12");
+        let mut leader = in_group(&["sleep", "30"], 0);
+        let pid = i64::from(leader.id());
+        let start = ident::process_start(pid).expect("the leader start");
+        let reaped = Arc::new(Mutex::new(None));
+        let slot = reaped.clone();
+        let watcher = std::thread::spawn(move || {
+            until("the leader to end", 10.0, &|| stat_of(pid).starts_with('Z'));
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = leader.wait();
+            *slot.lock().unwrap() = Some(std::time::Instant::now());
+        });
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        assert_eq!(spy.signals(), vec![libc::SIGTERM]);
+        assert!((done - spy.first_at()).as_secs_f64() < 5.0);
+        assert!(reaped.lock().unwrap().is_some_and(|at| at <= done));
+        assert_eq!(seen.lock().unwrap().clone(), vec![format!("orphan #5: stopped process group {pid}")]);
+        let _ = watcher.join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr31_a_zombie_leader_nobody_reaps_in_the_wait_is_unknown() {
+        let root = scratch("xr31");
+        let (leader, pid, start) = zombie_leader();
+        let reaper = Reaper::new(leader, 6.0, true);
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Unknown);
+        assert!(reaper.at().is_none(), "the zombie was reaped before the verdict");
+        assert_eq!(spy.signals(), vec![libc::SIGTERM]);
+        let took = (done - spy.first_at()).as_secs_f64();
+        assert!((2.0..5.0).contains(&took), "{took}");
+        let want = format!("orphan #5: cannot signal process group {pid} — not touching it");
+        assert_eq!(seen.lock().unwrap().clone(), vec![want]);
+        reaper.now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr35_real_zombie_member_left_by_a_reaped_leader_is_confirmed() {
+        let root = scratch("xr35z");
+        let (mut leader, member, pid, start) = zombie_member_group();
+        let _ = leader.kill();
+        let _ = leader.wait();
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let reaper = Reaper::new(member, 0.3, true);
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &ident::process_start,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        assert!(reaper.at().is_some_and(|at| at <= done), "confirmed before the member was reaped");
+        assert!((done - began).as_secs_f64() < 5.0);
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        assert!(!seen.lock().unwrap().contains(&XR_LEADER_GONE.to_string()));
+        reaper.now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xr37_real_zombie_member_left_after_the_leader_ends_during_the_read_is_confirmed() {
+        let root = scratch("xr37z");
+        let (leader, member, pid, start) = zombie_member_group();
+        let reaper = Reaper::new(member, 0.3, false);
+        let leader = Mutex::new(Some(leader));
+        let read_then_reap = |_: i64| {
+            if let Some(mut l) = leader.lock().unwrap().take() {
+                let _ = l.kill();
+                let _ = l.wait();
+            }
+            reaper.start();
+            None
+        };
+        let d = dead_job(&root, Some(&record(pid, Some(&start))));
+        let spy = GroupSpy::new(false);
+        let seen = Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
+        let v = judge_orphan_with(
+            &d,
+            XR_GRACE,
+            &|l: &str| seen.lock().unwrap().push(l.to_string()),
+            &read_then_reap,
+            &|p, s| spy.send(p, s),
+            &fresh(),
+        );
+        let done = std::time::Instant::now();
+        assert_eq!(v, Verdict::Confirmed);
+        assert!(reaper.at().is_some_and(|at| at <= done), "confirmed before the member was reaped");
+        assert!((done - began).as_secs_f64() < 5.0);
+        assert_eq!(spy.signals(), Vec::<i32>::new());
+        let lines = seen.lock().unwrap().clone();
+        assert!(!lines.iter().any(|l| l.contains("cannot verify process")), "{lines:?}");
+        reaper.now();
         let _ = std::fs::remove_dir_all(&root);
     }
 
