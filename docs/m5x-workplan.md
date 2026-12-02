@@ -1,6 +1,6 @@
 # M5x 작업 명세: 고아 판정과 첫 claim 의 경쟁 고침
 
-> 이 문서는 M5x 의 작업 명세 2판이다. 1판(커밋 `910a2a6334d3c67d4bf159255eb91bcd43ff30a9`)에 1라운드 격리 반박의 지적을 반영했다(§12). rcm-ci(PR 마다 macOS 한 대에서 도는 검사 잡)에서 가끔 빨개지는 시험 두 건을 조사했더니 두 시험 모두 워커 코드의 결함을 잡고 있었다. 이 계획은 그 결함 둘을 두 워커 구현(Python · Rust)에서 고치고, 결함을 `KeyError` 로 가리던 시험 도우미 하나를 고친다.
+> 이 문서는 M5x 의 작업 명세 3판이다. 1판은 커밋 `910a2a6334d3c67d4bf159255eb91bcd43ff30a9`, 2판은 커밋 `e32f53121ee125fb8e33e1e7674f3cbb4f753508` 이다. 2판은 1판에 1라운드 격리 반박의 지적을 반영했고, 3판은 2판에 2라운드 지적을 반영했다(§12). rcm-ci(PR 마다 macOS 한 대에서 도는 검사 잡)에서 가끔 빨개지는 시험 두 건을 조사했더니 두 시험 모두 워커 코드의 결함을 잡고 있었다. 이 계획은 그 결함 둘을 두 워커 구현(Python · Rust)에서 고치고, 결함을 `KeyError` 로 가리던 e2e 등록 대기 도우미 둘을 고친다.
 >
 > 출처는 셋이다. 첫째는 2026-12-02 오너의 말이다. 둘째는 조사 보고서 `flaky-races-20261202.md` 다. 레포 밖 핸드오프 폴더에 있고 원인과 재현, 제안 패치를 담았다. 보고서의 값은 dev @ ad4b44e7 을 origin/dev 로 빨리감기(ff)한 트리에서 코드를 읽기만 하며 잰 것이다. 셋째는 scenario-author 가 쓴 시나리오 표 `scenarios-1.md` 다. 같은 핸드오프 폴더에 있고 XR1~XR30 행과 질문 Q1~Q6 을 담았다. scenario-author 는 고침안을 보지 않고 이 표를 썼다. §7 의 시나리오 표는 이 표에서 만들었고, 뺀 행은 §12 에 적었다.
 >
@@ -12,17 +12,21 @@
 >
 > 두 시험은 모두 `tests/test_e2e_worker_impl_m5u.py` 에 있다. `test_rw1_rw25_b_d_kill_9_and_the_other_implementation_takes_the_folder[ship]` 은 rcm-ci 잡 4621 에서 실패했다. `test_rw12_c_48_lanes_of_empty_claims_spread_and_status_never_503` 은 잡 4592 · 4613 · 4617 에서 실패했다. 이 문서는 앞의 것을 `[ship]` 시험, 뒤의 것을 RW12(c) 시험이라고 부른다.
 >
-> 결정 번호는 428 에서 시작해 445 까지 쓴다. 445 는 2판에서 더했다. 마지막으로 쓴 번호는 M5w 의 427 이다(`docs/m5w-workplan.md` §11). `docs/` 에는 `| 428 ` 부터 `| 439 ` 까지로 시작하는 결정 행이 없었다. m5r 에 「429 와 …」로 시작하는 줄이 하나 있지만 HTTP 코드를 말하는 문장이라 결정 행이 아니다. 440~445 도 같은 방법으로 찾았고 결정 행은 없었다(445 는 2판을 쓰며 `git grep -n "^| 445 " -- docs PLAN.md` 로 찾아 0건이었다. `docs/plans/web-queue-plain-korean-stall-rule.md:260` 의 `437` 은 표의 숫자 칸이라 결정 행이 아니다, 2026-12-02).
+> 결정 번호는 428 에서 시작해 446 까지 쓴다. 445 는 2판에서, 446 은 3판에서 더했다. 마지막으로 쓴 번호는 M5w 의 427 이다(`docs/m5w-workplan.md` §11). `docs/` 에는 `| 428 ` 부터 `| 439 ` 까지로 시작하는 결정 행이 없었다. m5r 에 「429 와 …」로 시작하는 줄이 하나 있지만 HTTP 코드를 말하는 문장이라 결정 행이 아니다. 440~445 도 같은 방법으로 찾았고 결정 행은 없었다(445 는 2판을 쓰며 `git grep -n "^| 445 " -- docs PLAN.md` 로 찾아 0건이었다. `docs/plans/web-queue-plain-korean-stall-rule.md:260` 의 `437` 은 표의 숫자 칸이라 결정 행이 아니다, 2026-12-02). 446 은 3판을 쓰며 `git grep -n "^| 446 " -- docs PLAN.md` 로 찾았고 0건이었다.
 >
 > 시나리오 접두어는 `XR` 이다. 2026-12-02 이 워크트리에서 `./.venv/bin/python tools/scenario_trace.py --prefix-usage XR` 을 돌린 결과는 「prefix XR: no test uses it — free for a new workplan」이었고, 2판을 쓸 때 다시 돌려도 같았다. DB 는 v27 그대로이고(`src/remote_ci_monitor/store.py:88` `DB_VERSION = 27`) 이 계획은 DB 를 바꾸지 않는다.
 >
-> 코드 핀은 `7a1605b5a9c528cfe12aa29415b78a8f1f4593de` 다. dev 에서 v0.15.0 릴리스를 머지한 커밋(#333)이고, 이 워크트리의 `origin/dev` 도 같은 sha 였다(`git rev-parse origin/dev`). 이 문서에 적은 `file:line` 은 모두 이 sha 의 줄이다. 워크트리 head `910a2a6334d3c67d4bf159255eb91bcd43ff30a9` 는 그 위에 명세 1판만 더한 커밋이라 코드 줄은 같다. 재료를 모은 리드는 `git fetch` 를 하지 않았다. 그래서 메인 세션이 다음 커밋 전에 `git fetch` 한 뒤 dev 의 `[Unreleased]` 와 열린 PR 을 다시 본다. `origin/dev` 의 CHANGELOG `[Unreleased]` 는 비어 있고(`CHANGELOG.md:8-9`, 다음 줄이 `## [0.15.0] - 2026-12-02`) 형제 세션이 같은 문제에 답을 낸 흔적은 없다.
+> 코드 핀은 `7a1605b5a9c528cfe12aa29415b78a8f1f4593de` 다. dev 에서 v0.15.0 릴리스를 머지한 커밋(#333)이다. 이 워크트리의 `origin/dev` 도 같은 sha 였고, 3판을 쓸 때 다시 봐도 같았다(`git rev-parse origin/dev`, 2026-12-02). 이 문서에 적은 `file:line` 은 모두 이 sha 의 줄이다. 워크트리 head `e32f53121ee125fb8e33e1e7674f3cbb4f753508` 는 그 위에 명세 1판과 2판만 더한 커밋이라 코드 줄은 같다. 재료를 모은 리드는 `git fetch` 를 하지 않았다. 그래서 메인 세션이 다음 커밋 전에 `git fetch` 한 뒤 dev 의 `[Unreleased]` 와 열린 PR 을 다시 본다. `origin/dev` 의 CHANGELOG `[Unreleased]` 는 비어 있고(`CHANGELOG.md:8-9`, 다음 줄이 `## [0.15.0] - 2026-12-02`) 형제 세션이 같은 문제에 답을 낸 흔적은 없다.
 
 ## 0. 한 줄
 
 워커가 같은 머신과 데이터 폴더로 다시 뜨면, 앞 프로세스가 남긴 잡마다 그 프로세스 그룹이 사라졌는지 판정한다. 이 문서는 이 판정을 고아 판정(`judge_orphan`)이라고 부른다. 판정이 「확인됨」(CONFIRMED)이면 워커는 그 잡을 바로 닫는다. 「모름」(UNKNOWN)이면 그 그룹을 홀드한다. 다른 쪽에 넘기지 않고 잡아 둔 채 나중에 다시 확인한다는 뜻이다.
 
-Python 과 Rust 두 구현의 고아 판정에는 방금 끝난 그룹을 「모름」으로 읽는 경쟁 창이 셋 있다. 창 (a) 는 리더가 `kill(0)` 과 `ps` 사이에 끝나 거둬진 경우다. 창 (b) 는 리더가 좀비로 남아 `killpg` 가 EPERM(권한 없음)을 돌려주는 경우다. 좀비는 끝났지만 부모가 아직 거두지 않은 프로세스다. 창 (c) 는 리더는 이미 거둬졌고 그룹에 좀비 멤버나 끝나 가는 멤버만 남은 경우다. 이 계획은 세 창을 닫는다. 고친 판정은 pid 와 그룹이 둘 다 ESRCH(그런 프로세스 없음)일 때만 「확인됨」을 낸다. 이 증거는 지금 코드가 「리더 없음 · 그룹 없음」을 확인됨으로 보는 코드(`remote_worker.py:1421-1425`)와 같다. 산 멤버가 남은 그룹은 지금처럼 「모름」으로 두고 신호를 보내지 않는다(m5tb RL31 (b)).
+Python 과 Rust 두 구현의 고아 판정에는 방금 끝난 그룹을 「모름」으로 읽는 경쟁 창이 셋 있다. 창 (a) 는 리더가 `kill(0)` 과 `ps` 사이에 끝나 거둬진 경우다. 창 (b) 는 리더가 좀비로 남아 `killpg` 가 EPERM(권한 없음)을 돌려주는 경우다. 좀비는 끝났지만 부모가 아직 거두지 않은 프로세스다. 창 (c) 는 리더는 이미 거둬졌고 그룹에 좀비 멤버나 끝나 가는 멤버만 남은 경우다. 이 계획은 세 창을 닫는다. 고친 판정은 세 창 모두에서 최대 2 초(`GONE_WAIT`)를 기다린 뒤에 판정한다.
+
+확인됨의 증거는 창마다 다르다. 창 (a) 와 창 (c) 에서는 리더 pid 가 ESRCH(그런 프로세스 없음)인 것을 본 뒤에 그룹(pgid)도 ESRCH 여야 한다. 이 증거는 지금 코드가 「리더 없음 · 그룹 없음」을 확인됨으로 보는 코드(`remote_worker.py:1421-1425`)와 같다. 창 (b) 에서는 기다리는 동안 pid 와 그룹이 둘 다 ESRCH 가 되어야 한다. 산 멤버가 남은 그룹은 지금처럼 「모름」으로 두고 신호를 보내지 않는다(m5tb RL31 (b)).
+
+이 기다림은 워커가 등록하기 전에 하는 판정에서 잡마다 차례로 쌓인다. 2 초를 다 쓰는 잡은 산 멤버가 남았거나 진짜 EPERM 인 잡이고, 그런 잡 하나마다 등록이 최대 2 초 늦어진다. 이 계획은 그 기다림을 묶지 않고 상한을 적어 둔다(결정 446).
 
 레인은 워커 하나가 동시에 잡을 받는 칸이고, claim 은 워커가 서버에 잡을 달라고 보내는 요청이다. 지금은 레인 48 개의 첫 claim 이 10 ms 안에 몰려 서버의 동시 요청 상한 32 를 넘고, 그 순간에는 `/api/status` 까지 503 을 돌려준다. 이 계획은 레인이 여럿인 워커가 시작할 때 레인 2..N 의 첫 claim 을 `[0, 1)` 초 안에 흩는다. 레인 1 은 지금처럼 바로 claim 한다.
 
@@ -38,7 +42,7 @@ e2e 시험(실제 서버와 워커를 띄워 끝까지 보는 시험)의 등록 
 
 | 요구(출처) | 이 계획 |
 |---|---|
-| 「흔들리는 시험 두 건 명세 작업 시작해」(오너 2026-12-02) — 시험 1: `[ship]` 교차 kill -9 | 시험이 잡은 것은 제품 결함이다: 감독 잡이 워커가 죽은 뒤 63 초 넘게 `running`. 판정 고침(결정 428 · 429 · 430 · 445). 시험의 30 초 한도는 그대로 |
+| 「흔들리는 시험 두 건 명세 작업 시작해」(오너 2026-12-02) — 시험 1: `[ship]` 교차 kill -9 | 시험이 잡은 것은 제품 결함이다: 감독 잡이 워커가 죽은 뒤 63 초 넘게 `running`. 판정 고침(결정 428 · 429 · 430 · 445 · 446). 시험의 30 초 한도는 그대로 |
 | 같은 말 — 시험 2: RW12(c) 48 레인 | 시험이 잡은 것은 제품 결함이다: m5u RW12(c) 「48레인에서 `/api/status` 503 이 안 난다」를 시작 순간에 어김. 첫 claim 흩기(결정 434 · 435). 시험의 단언은 그대로 |
 | in 파일 §3 (3) 시험 도우미가 503 본문을 상태 문서로 읽음 | 도우미가 200 이 아니면 바로 실패(결정 437, Q5) |
 | in 파일 §3 「서버 쪽 고침은 대안으로 §4 에서 따져 보되 고르는 것은 결정 표의 추천으로」 | 서버 쪽 셋을 따져 버림(결정 444) |
@@ -101,7 +105,7 @@ F 행은 코드에서 읽은 사실이고 모두 핀 `7a1605b5…` 의 줄이다
 | F9 | `ident::pid_alive` · `ident::group_alive` 는 EPERM 을 산 것으로 | `rust/rcmw/src/ident.rs:145-165` | 공유 함수 — 바꾸면 러너 · 짝 상태가 같이 바뀐다(F10) |
 | F10 | 공유 신원 함수를 쓰는 다른 곳: `pair_state.writer_alive` 가 `_pid_alive` · `process_start` 를 import(`src/remote_ci_monitor/pair_state.py:192-205`), Rust 러너가 `ident::group_alive`(`rust/rcmw/src/runner.rs:575-577`, 쓰임 `:985` · `:995` · `:1018-1021`) · `ident::pid_alive`(`:1197` 시험, `:1340`). Python 러너는 자기 사본 `_group_alive`(`src/remote_ci_monitor/runner.py:665-672`) | grep | 공유 함수는 그대로 두고 판정 안에서만 다시 본다(결정 431). scenario-author 의 XR17 · XR18 · Q6 이 필요 없어진다(§12) |
 | F11 | 러너는 이미 「좀비 리더는 그룹에 남는다」를 안다: `_abandon` · `_reap_group` docstring, Rust `signal_group` 의 「그룹에 못 보내면(EPERM) 아직 안 거둔 프로세스에만」 | `runner.py:640-662` · `:675-684`, `rust/rcmw/src/runner.rs:562-573` | EPERM = 「좀비만 남은 그룹」이 레포의 기존 이해와 맞다. 그래도 진짜 권한 오류와 구별해야 해서 「사라질 때까지 기다림」으로 확인(결정 430 · 445) |
-| F12 | `prepare_sessions` 가 죽은 세션의 잡마다 `judge_orphan` → 하나라도 확인 안 되면 로그 「dead session <8자>: process identity unknown — keeping its group held, checking again later」 + `unverified_sessions` | `remote_worker.py:2090-2137` (판정 `:2116-2118`, 로그 `:2122-2127`, 목록 `:2133`) | UNKNOWN 하나로 등록이 그 잡을 닫지 않는다 |
+| F12 | `prepare_sessions` 가 죽은 세션의 잡마다 `judge_orphan` → 하나라도 확인 안 되면 로그 「dead session <8자>: process identity unknown — keeping its group held, checking again later」 + `unverified_sessions` | `remote_worker.py:2090-2137` (잡 고리 `:2115-2119`, 판정 `:2117`, 로그 `:2122-2127`, 목록 `:2133`). Rust 는 `SessionDir::prepare`(`rust/rcmw/src/session.rs:545`) 의 잡 고리 `:591-594` | UNKNOWN 하나로 등록이 그 잡을 닫지 않는다. 잡을 하나씩 차례로 판정한다 → 판정 안의 기다림은 잡 수만큼 쌓인다(F35, 결정 446) |
 | F13 | 「모름」 잡은 `D.ok_at + self_stop_threshold(G, grace_J)` 에 재확인. 문턱 = `G − (15 + grace_J + 10)` | `remote_worker.py:2160-2179` · `:2290-2293` · `HEARTBEAT_DEADLINE_SECONDS = 15`(`:128`) · `SELF_STOP_SLACK_SECONDS = 10`(`:132`) | e2e 설정 `disconnect_grace_seconds = 90`(`tests/test_e2e_worker.py:95`) · `grace_seconds = 2`(`:89`) → 90 − 27 = 63 초 > 시험의 `wait_state(jid, TERMINAL, 30)`(`tests/test_e2e_worker_impl_m5u.py:673`). 재확인 시각은 그대로 두고(결정 320 · 327) 첫 판정을 고친다 |
 | F14 | Rust 재확인도 같은 `session::judge_orphan` 을 부른다 | `rust/rcmw/src/worker.rs:2043-2083` | 판정만 고치면 재확인도 같이 고쳐진다(재확인 행을 따로 두지 않음) |
 | F15 | 감독자(그룹 리더)는 부모가 죽으면 0.25 초 안에 알아채고 그룹에 SIGTERM 한 뒤, 남은 멤버가 없을 때까지 `ps` 로 보고(grace 가 지나면 그룹 SIGKILL) 끝난다: Rust `watch_parent`(`rust/rcmw/src/supervise.rs:433`, 부름 `:494` · `:499`) · `members_left`(`:371-408`, 고리 `:504-510`). Python `watch_parent`(`src/remote_ci_monitor/job_supervisor.py:182`) · `_members_left`(`:72-98`, 고리 `:199-202`). 둘 다 `ps -A -o pid= -o pgid=` 를 읽고 자기와 그 `ps` 만 뺀다(Rust `members_in` `:357-368`, 비교 `:364`; Python 비교 `:96`) — 상태 칸을 보지 않으므로 **좀비 멤버도 센다**(측정 M8: 이 명령이 좀비를 줄에 낸다) | 코드 · M8 | (1) 정상 퇴장(쓸기가 끝남)에서는 감독자가 끝날 때 그룹에 자기 말고 아무도 없다 → 남는 것은 좀비가 된 감독자 하나 = 창 (b). (2) 창 (c) 는 감독자가 쓸기를 마치지 못하고 끝날 때 열린다: grace 뒤 그룹 SIGKILL 이 감독자 자신도 죽인다(Rust `:496` · `:506`, Python `:194` · `:201`, 주석 「감독자 자신도 함께 끝난다」). e2e `grace_seconds = 2`(F13)라 부하에서 쓸기가 2 초를 넘으면 이 길이다. 그때 리더와 멤버를 launchd 가 제 순서로 거둔다 — 리더가 먼저 거둬지면 좀비 멤버만 든 그룹이 남는다. 감독자는 고치지 않는다 |
@@ -122,12 +126,15 @@ F 행은 코드에서 읽은 사실이고 모두 핀 `7a1605b5…` 의 줄이다
 | F30 | 「좀비 리더가 그룹을 붙든다」는 이 레포에서 이미 두 번 고쳤다: `e316b7e1 fix(rust): 호스트 명령이 우두머리를 거두기 전에 그룹을 끝낸다`, `5733516e fix(rust): 프로브 우두머리를 끝낼 목록에서 뺀 뒤에 거둔다` | `git log origin/dev --grep=좀비` | edge-scope: 보고된 적 있음 → 좀비 행(XR10 · XR11 · XR12 · XR31 · XR34 · XR35)은 common |
 | F31 | 기존 변이 닻(고침이 지켜야 할 줄): Python `m5tb-leaderless-group-confirmed` 의 `old` = `        if _group_alive(pgid):\n            log(f"orphan #{job_dir.name}: leader gone`(`scripts/mutcheck.py:5321-5329`), `orphan-kill-no-lstart` 의 `    if recorded != now:  # mutcheck: orphan-kill-no-lstart\n`(`:5289-5296`). Rust `rs-m5tb-leaderless-group-confirmed`(`:11751-11755`, `session.rs:192` 의 표식 줄), `rs-orphan-ps-failure-same-process`(`:11993-11998`, `session.rs:198` 의 `let now = start_of(pgid);` 줄), `rs-orphan-kill-no-lstart`(`:11717`), `rs-orphan-term-ignoring-group-left`(`:12003-12011`) | `grep -n 'name="orphan\|name="rs-orphan\|leaderless' scripts/mutcheck.py` | 결정 445 의 기다림은 `if _group_alive(pgid):` / `if ident::group_alive(pgid) {` **앞에** 한 줄로 넣어 그 닻을 그대로 둔다. 창 (a) 의 다시 보기는 `let now = start_of(pgid);` 줄 뒤에 둔다 |
 | F32 | 드레인은 살아 있는 레인이 모두 「잡 없이 기다림」에 들어가야 끝난다: Python `_drained` 의 `alive <= self._idle_lanes`(`remote_worker.py:2984-2985`), Rust `drained` 의 `alive.is_subset(&st.idle)`(`rust/rcmw/src/drain.rs:194`). 레인은 고리 안 `_lane_waits` / `drain.lane_waits`(`remote_worker.py:2958-2965`, `drain.rs:177-185`)에서만 그 표시를 한다 | 코드 | 첫 claim 을 기다리는 레인은 살아 있되 아직 idle 이 아니다 → 드레인이 그 레인을 건너뛰지 않고 최대 1 초 더 기다린다(안전 쪽). 기다림이 끝나면 고리 첫 검사가 `_lane_waits` 라 claim 없이 idle 이 된다 |
-| F33 | Python 실제 좀비 · 그룹 시험 도우미 `_spawn_group`(`tests/test_worker_session_m5tb.py:1236`), Rust `spawn_group`(`rust/rcmw/src/session.rs:866`). 기존 RL31 (b) 시험: Python `test_rl31_a_leaderless_group_is_unknown_and_left_alone`(`tests/test_worker_session_m5tb.py:1349`, `judge_orphan(d, 1, …)`), Rust `rl31_a_leaderless_group_is_unknown_and_left_alone`(`session.rs:1340`, 로그 목록을 정확히 한 줄로 단언 `:1355-1356`). 둘 다 시각을 단언하지 않는다 | grep | 결정 445 뒤에 두 시험은 단언 그대로 통과하고 2 초 늘어난다. 기다림의 시각은 새 XR36 이 본다 |
-| F34 | live 수락 시험이 로그 글을 코드에서 찾는다: `tests/test_acceptance_m5tb_live.py:548` 「orphan #{job_dir.name}: leader gone but its group is alive」 | grep | 결정 445 는 그 로그 글을 바꾸지 않는다 |
+| F33 | 기존 그룹 시험 도우미: Python `_spawn_group`(`tests/test_worker_session_m5tb.py:1236-1240`) 은 `start_new_session=True`(`:1237`)로 새 세션을 만들고 리더를 스레드에서 곧바로 거둔다(`:1239`). Rust `spawn_group`(`rust/rcmw/src/session.rs:866-880`) 은 `pre_exec` 에서 `libc::setsid()`(`:871`) 하고 스레드에서 거둔다(`:877-879`). 기존 RL31 (b) 시험: Python `test_rl31_a_leaderless_group_is_unknown_and_left_alone`(`tests/test_worker_session_m5tb.py:1349`, `judge_orphan(d, 1, …)`), Rust `rl31_a_leaderless_group_is_unknown_and_left_alone`(`session.rs:1340`, 리더 `sh -c 'sleep 30 & echo $! > …; exit 0'` `:1343-1344`, 로그 목록을 정확히 한 줄로 단언 `:1356-1357`). 둘 다 시각을 단언하지 않는다 | grep · 읽기 | (1) 결정 445 뒤에 두 RL31 (b) 시험은 단언 그대로 통과하고 2 초 늘어난다. 기다림의 시각은 새 XR36 이 본다. (2) 이 도우미들로는 「리더 그룹 안의 좀비 멤버」를 만들 수 없다: 좀비로 남으려면 멤버가 시험 프로세스의 자식이어야 하고, 그 자식을 다른 세션(setsid)의 그룹에 넣는 `setpgid` 는 EPERM 이다. 그래서 XR34 · XR35 · XR37 의 실제 좀비는 리더를 **시험 세션 안의 자기 그룹**으로 만든다 — Python `subprocess.Popen(…, process_group=0)`(Python 3.11+, `pyproject.toml:13` `requires-python = ">=3.11.4"`), Rust `std::os::unix::process::CommandExt::process_group(0)` — 그리고 멤버를 `process_group=<리더 pid>` / `.process_group(<리더 pid>)` 로 넣는다(측정 M8 (2) 가 이 준비로 쟀다, §3.2.1). (3) Rust 의 `sh -c 'sleep N & …; exit 0'` 꼴(RL31 시험)은 멤버가 고아가 되어 launchd · init 이 거둔다 → 「끝나 가는 멤버」 쌍둥이(XR35 · XR37 Rust)의 OS 무관 준비로 쓴다 |
+| F34 | 로그 글을 찾는 곳 둘: (1) live 수락 시험의 정적 잠금 `tests/test_acceptance_m5tb_live.py:548` 「orphan #{job_dir.name}: leader gone but its group is alive」. (2) 실기 하네스 `scripts/acceptance/m5tb_live.sh:2897-2902`(RL15 마지막 단계): 워커와 감독자를 함께 죽인 뒤(`:2897`) `W_LANES=2 worker_start rl15 …`(`:2900`) → `sleep 5`(`:2901`) → `grep -q "orphan #$x3: leader gone but its group is alive" "$W_LOG"`(`:2902`), 판정 `leader_line`(`:1477`). 같은 글은 로그 모음 패턴 `WORKER_LINES`(`:334`)에도 있다. `worker_start` 는 `wait_registered "$name" 30`(`:2273`)으로 등록을 30 초까지 기다린 뒤 돌아온다. 워커는 판정을 등록 **전에** 한다: Python `prepare_sessions()`(`remote_worker.py:3797`) → `send_dead_queues()`(`:3799`) → `register()`(`:3801`), Rust `SessionDir::prepare`(`worker.rs:2114`) → `send_dead_queues`(`:2127`) → 등록. 로그는 바로 나간다(Python `print(…, file=sys.stderr, flush=True)` `remote_worker.py:1609`, Rust `Notes::log` 가 콜백을 바로 부름 `session.rs:503-505`) | grep · 읽기 | 결정 445 는 로그 글을 바꾸지 않는다. 그 줄은 2 초 늦게 나오지만 여전히 등록보다 먼저라 `worker_start` 가 돌아올 때 이미 `$W_LOG` 에 있다 — 2 초는 `wait_registered` 의 30 초 안에서 쓰이고 `sleep 5` 의 여유는 줄지 않는다. 하네스는 고치지 않는다(§5 PR1, §12) |
+| F35 | 등록 전 판정의 비용은 지금도 잡마다 쌓인다: 신원이 맞는 그룹이 SIGTERM 을 무시하면 `grace_seconds` + 2 초를 기다린다(Python `remote_worker.py:1438-1447`, Rust `session.rs:214-224`), 기본 `grace_seconds = 10`(`src/remote_ci_monitor/config.py:534`) → 잡 하나에 최대 12 초. 레인 수는 1~64(`config.py:2107-2108`). 러너는 잡이 끝날 때 남은 그룹을 거둔다(`src/remote_ci_monitor/runner.py:675-684` `_reap_group`) → 죽은 세션에 살아 있는 그룹은 대개 그 세션이 죽을 때 돌던 잡의 것이다. 재확인은 잡마다 따로 도는 타이머 스레드다(Python `threading.Timer` `remote_worker.py:2176`, Rust `worker.rs:2071`) — heartbeat 를 막지 않고 서로 쌓이지 않는다 | 코드 | 결정 445 · 429 의 2 초는 등록 전 판정에서만 쌓이고, 그 크기는 기존 grace 길(잡마다 12 초)보다 작다. 결정 446 |
+| F36 | Rust cargo 래퍼: `ran()` 이 접두어마다 `passed >= want`(`tests/test_rust_session_m5u.py:28-33`), 파일 전체는 cargo 가 없을 때만 건너뜀(`:25` `pytest.mark.skipif(not rust_tool.AVAILABLE, …)`). `rust_tool.cargo_test` 는 `cargo test --locked -- <접두어>` 의 통과 수(`tests/rust_tool.py:370-378`) — 접두어는 이름의 부분 문자열로 거른다. 레포에 `#[cfg(target_os = "macos")]` 가 이미 있다(`rust/rcmw/src/runner.rs:51` · `:495`, `supervise.rs:45` · `:684`) | 코드 | `#[cfg(target_os = "macos")]` 시험은 비 macOS 에서 컴파일되지 않아 통과 수가 모자란다 → 래퍼의 기대 수를 플랫폼으로 나눈다(결정 442). 래퍼는 cargo 와 같은 머신에서 돌아 `sys.platform` 이 시험 바이너리의 대상과 같다 |
+| F37 | Rust 워커에 시험 빌드 전용 도달 기록이 있다: `#[cfg(test)] fn reach(&self, at: &'static str)` 가 `self.reached`(`rust/rcmw/src/worker.rs:669`)에 넣는다(`:829-831`, 비시험 빌드는 빈 함수 `:835`). 기존 쓰임 `reach("await_queue")`(`:1836`), 시험이 `lock(&w.reached).contains(&"await_queue")`(`:3984`) | 코드 | XR22 의 Rust 관찰(「레인 1 은 첫 claim 앞에서 기다리지 않는다」)을 이 기록으로 본다 — Python 의 「`stopping.wait` 0회」와 같은 꼴(결정 443) |
 
 ### 3.2 실측
 
-M1~M7 은 조사 보고서 `flaky-races-20261202.md` 에서 옮긴 값이다. in 파일 §5 가 다시 재지 않아도 된다고 했으므로 이 계획은 그 값을 다시 재지 않았다. M8~M10 은 2판을 쓰며 리드가 새로 잰 값이다. 잰 방법은 행마다 적었다.
+M1~M7 은 조사 보고서 `flaky-races-20261202.md` 에서 옮긴 값이다. in 파일 §5 가 다시 재지 않아도 된다고 했으므로 이 계획은 그 값을 다시 재지 않았다. M8~M10 은 리드가 잰 값이다. 2판의 값은 명세에 싣지 않은 스크립트로 잰 것이어서, 3판에서 §3.2.1 에 실은 스크립트로 다시 쟀다. 그래서 이 표의 M8~M10 에는 3판의 값만 싣는다. 누구든 §3.2.1 의 명령으로 다시 돌릴 수 있다. 잰 방법은 행마다 적었다.
 
 | # | 값 | 잰 방법 | 설계에 주는 것 |
 |---|---|---|---|
@@ -138,9 +145,166 @@ M1~M7 은 조사 보고서 `flaky-races-20261202.md` 에서 옮긴 값이다. in
 | M5 | RW12(c) 시험 전체 20 회 중 1 회 `KeyError: 'server'`(잡 4613 · 4617 과 같은 꼴), 머신 부하 평균 약 15 | 시험 루프 | XR27 기준선. 도우미가 503 을 KeyError 로 숨긴다(결정 437) |
 | M6 | rcm-ci 실패 잡: 4621(`[ship]`, `tests/test_e2e_worker_impl_m5u.py:673`), 4592(`:1054` `[200, 503]`), 4613 · 4617(`tests/test_e2e_worker.py:392` KeyError) | 보고서 §1 · §2 | — |
 | M7 | 정상 상태 지터의 효과(M5f): 128 레인 claim 503 406 → 36 | `docs/m5f-workplan.md:603` | 같은 지터를 첫 바퀴에도. 지터 뒤에도 claim 503 은 0 이 아니다 → e2e 는 `/worker/*` 503 을 단언하지 않는다 |
-| M8 | macOS(Darwin 27.2, 10 코어, 이 워크트리 머신) 좀비 동작, 2026-12-02: (1) 거두지 않은 자식(좀비)이 `ps -A -o pid= -o pgid=`(LC_ALL=C)의 줄에 나온다, `ps -o stat=` = `Z`, 자기 좀비에 `kill(pid, 0)` 은 **성공**, `ps -o lstart= -p <좀비>`(LC_ALL=C TZ=UTC) 는 종료 0 과 시작 문자열. (2) 리더를 SIGKILL · waitpid 하고 같은 그룹의 멤버는 좀비로 둠: `kill(리더, 0)` = ESRCH, `killpg(리더, 0)` = **EPERM**, `killpg(리더, SIGTERM)` = EPERM. 멤버를 거둔 뒤 `killpg(리더, 0)` = ESRCH | 레포 밖 스크립트(scratchpad `zprobe.py`, `/usr/bin/python3 -I`), 1 회 — 결정적 | (1) 감독자의 `members_left` 는 좀비를 센다(F15) · 좀비 리더의 신원은 읽힌다(결정 432). (2) 창 (c) 의 상태가 macOS 에서 실제로 「리더 없음 · 그룹 산 것」으로 읽힌다 → 결정 445 |
-| M9 | launchd 가 고아를 거두는 시간: 손자 프로세스를 고아로 만들고(부모가 먼저 끝남) 그 손자가 끝난 순간부터 `kill(pid, 0)` 이 ESRCH 가 될 때까지 300 회 — 중앙값 0.0008 초, p95 0.0011, p99 0.0015, 최대 0.0016 초. 그때 부하 평균(1 · 5 · 15 분) 8.98 · 11.91 · 12.76 → 끝날 때 8.44 · 11.66 · 12.66 | 같은 스크립트, 1 ms 폴링, `time.monotonic()`(시스템 단위) | 기다림 2 초(결정 430 · 445)는 잰 최대의 1000 배가 넘는다. XR13 이 기대는 「launchd 가 감독자 좀비를 곧 거둔다」의 근거. 부하 평균 15 의 값은 `—`(§3.3) |
-| M10 | 첫 claim 흩기를 가장 나쁜 값으로 흉내 내고 `tests/test_worker_m5q_drain.py` 를 돌림: 레인 ≥ 2 가 첫 claim 전에 `stopping.wait(0.999)` → **44 개 모두 통과**(두 번 돌림, `-n 0`). 대조: 기다림을 25 초로 하면 `test_once_lane_409_drains_then_ends_with_2` 가 `tests/test_worker_m5q_drain.py:201`(`Rig.until` 20 초)에서 실패 — 흉내가 실제로 걸렸다는 확인. 부하 평균 5.31 · 7.90 · 10.65 | 레포 밖 pytest 플러그인(scratchpad `zdelay/zdelay_plugin.py`, `RemoteWorker._lane_loop` 을 감쌈), `PYTHONPATH=<scratchpad>/zdelay ./.venv/bin/python -m pytest -p zdelay_plugin tests/test_worker_m5q_drain.py -n 0` | 레인 2 rig 시험은 레인 2 의 첫 claim 시각에 기대지 않는다 → `rand_fn` 주입 같은 rig 변경이 필요 없다(§9 R3). Rust `rw21_drain_a_…` 는 흉내를 못 냈다 — P2 가 고친 뒤 돌린다 |
+| M8 | macOS 27.2.1(10 코어, 이 워크트리 머신) 좀비 동작, 2026-12-02: (1) 거두지 않은 자식(좀비)이 `ps -A -o pid= -o pgid=`(LC_ALL=C)의 줄에 나온다, `ps -o stat=` = `Z`, 자기 좀비에 `kill(pid, 0)` 은 **성공**, `ps -o lstart= -p <좀비>`(LC_ALL=C TZ=UTC) 는 종료 0 과 시작 문자열. (2) 리더를 이 프로세스 세션 안의 자기 그룹으로(`process_group=0`), 멤버를 그 그룹에(`process_group=<리더>`) 띄우고, 멤버는 좀비로 두고 리더만 SIGKILL · wait: `kill(리더, 0)` = ESRCH, `killpg(리더, 0)` = **EPERM**, `killpg(리더, SIGTERM)` = EPERM. 멤버를 거둔 뒤 `killpg(리더, 0)` = ESRCH | §3.2.1 `zprobe.py` 의 `m8()`, 1 회 — 결정적(2판 때와 같은 답) | (1) 감독자의 `members_left` 는 좀비를 센다(F15) · 좀비 리더의 신원은 읽힌다(결정 432). (2) 창 (c) · 창 (a) 뒤의 상태가 macOS 에서 실제로 「리더 없음 · 그룹 산 것」으로 읽힌다 → 결정 445 · 429. (2) 의 준비가 XR34 · XR35 · XR37 실제 좀비의 준비다(F33) |
+| M9 | launchd 가 고아를 거두는 시간: 중간 프로세스가 손자를 띄우고 끝나 손자가 고아가 된 뒤, 손자가 막고 있는 파이프의 쓰는 끝을 닫은 순간부터 `kill(손자, 0)` 이 ESRCH 가 될 때까지(손자가 깨어나 끝나는 시간 + 거둬지는 시간 — 거두는 시간의 위 한계). 300 회: 중앙값 0.0008 초, p95 0.0008, p99 0.0009, 최대 0.0009 초. 그때 부하 평균(1 · 5 · 15 분) 6.61 · 11.39 · 14.95 | §3.2.1 `zprobe.py` 의 `m9(300)`, 0.5 ms 폴링, `time.monotonic()` | 기다림 2 초(결정 429 · 430 · 445)는 잰 최대의 2000 배가 넘는다. XR13 이 기대는 「launchd 가 감독자 · 멤버 좀비를 곧 거둔다」의 근거. 1 분 부하 평균 15 의 값은 `—`(§3.3) |
+| M10 | 첫 claim 흩기를 가장 나쁜 값으로 흉내 내고 `tests/test_worker_m5q_drain.py` 를 돌림: 레인 ≥ 2 가 첫 claim 전에 `stopping.wait(0.999)` → **44 passed in 61.53s**(`-n 0`, 3판에서 1 회. 2판에서도 두 번 44 개 통과). 대조: 기다림을 25 초로 하면 `test_once_lane_409_drains_then_ends_with_2` 가 `tests/test_worker_m5q_drain.py:624` 에서 부른 `Rig.until`(`:201`, 20 초)에서 `AssertionError`(1 failed in 21.65s) — 흉내가 실제로 걸렸다는 확인. 부하 평균 6.93 · 11.15 · 14.78 | §3.2.1 `zdelay_plugin.py`(`RemoteWorker._lane_loop` 을 감쌈) | 레인 2 rig 시험은 레인 2 의 첫 claim 시각에 기대지 않는다 → `rand_fn` 주입 같은 rig 변경이 필요 없다(§9 R3). Rust `rw21_drain_a_…` 는 흉내를 못 냈다 — P2 가 고친 뒤 돌린다 |
+
+#### 3.2.1 재현 스크립트 (M8 · M9 · M10)
+
+이 스크립트들은 레포에 넣지 않고 명세에 글로만 싣는다. 아무 빈 임시 폴더에 저장해서 돌리면 된다. 운영 서버와 시험 서버는 쓰지 않는다. M9 는 300 번 fork 하는 가벼운 고리이고, M10 은 시험 파일 하나를 돌린다.
+
+M8 과 M9 는 `zprobe.py` 로 잰다. 아래 명령으로 돌린다. `process_group=` 인자를 쓰므로 Python 3.11 이상이 필요하고, macOS 의 `/usr/bin/python3` 는 쓰지 않는다.
+
+```sh
+<워크트리>/.venv/bin/python -I zprobe.py 300
+```
+
+```python
+"""M5x M8 · M9 측정: macOS 좀비와 고아 거두기. 사용: python -I zprobe.py [회수]"""
+import errno
+import os
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+ENV = dict(os.environ, LC_ALL="C", TZ="UTC")
+
+
+def err(fn, *a):
+    try:
+        fn(*a)
+        return "ok"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+
+
+def ps(*args):
+    r = subprocess.run(["ps", *args], capture_output=True, text=True, env=ENV)
+    return r.returncode, r.stdout.strip()
+
+
+def stat_of(pid):
+    return ps("-o", "stat=", "-p", str(pid))[1]
+
+
+def wait_zombie(pid):
+    for _ in range(500):
+        if stat_of(pid).startswith("Z"):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def m8():
+    # (1) 거두지 않은 자식 = 좀비
+    z = subprocess.Popen(["/usr/bin/true"])
+    assert wait_zombie(z.pid)
+    rows = ps("-A", "-o", "pid=", "-o", "pgid=")[1].splitlines()
+    listed = any(line.split()[0] == str(z.pid) for line in rows)
+    rc, lstart = ps("-o", "lstart=", "-p", str(z.pid))
+    print(f"M8(1) zombie {z.pid}: stat={stat_of(z.pid)} listed_by_ps_A={listed} "
+          f"kill0={err(os.kill, z.pid, 0)} lstart_rc={rc} lstart={lstart!r}")
+    z.wait()
+    # (2) 리더(자기 그룹, 이 프로세스의 세션 안 — process_group=0) + 같은 그룹의 좀비 멤버
+    # (process_group=리더). 리더만 죽이고 거둔다. setsid 로 만든 리더에는 멤버를 넣을 수 없다(EPERM)
+    leader = subprocess.Popen(["/bin/sleep", "30"], process_group=0)
+    member = subprocess.Popen(["/usr/bin/true"], process_group=leader.pid)
+    assert wait_zombie(member.pid)
+    leader.send_signal(signal.SIGKILL)
+    leader.wait()
+    g = leader.pid
+    print(f"M8(2) leader {g} reaped, member {member.pid} zombie: kill(leader,0)={err(os.kill, g, 0)} "
+          f"killpg(leader,0)={err(os.killpg, g, 0)} "
+          f"killpg(leader,SIGTERM)={err(os.killpg, g, signal.SIGTERM)}")
+    member.wait()
+    print(f"M8(2) member reaped: killpg(leader,0)={err(os.killpg, g, 0)}")
+
+
+def m9(n):
+    times = []
+    for _ in range(n):
+        r, w = os.pipe()
+        rp, wp = os.pipe()
+        mid = os.fork()
+        if mid == 0:
+            g = os.fork()
+            if g == 0:
+                os.close(w)
+                os.read(r, 1)  # 쓰는 끝이 모두 닫히면 EOF 로 깨어나 끝난다
+                os._exit(0)
+            os.write(wp, str(g).encode())
+            os._exit(0)
+        os.close(wp)
+        g = int(os.read(rp, 32))
+        os.close(rp)
+        os.waitpid(mid, 0)  # 손자는 이제 고아 — launchd 가 거둔다
+        os.close(r)
+        t0 = time.monotonic()
+        os.close(w)
+        while True:
+            try:
+                os.kill(g, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.0005)
+        times.append(time.monotonic() - t0)
+    times.sort()
+
+    def q(p):
+        return times[min(len(times) - 1, int(p * len(times)))]
+
+    print(f"M9 n={n} median={statistics.median(times):.4f} p95={q(0.95):.4f} "
+          f"p99={q(0.99):.4f} max={times[-1]:.4f} s (pipe close -> kill(pid,0)=ESRCH)")
+
+
+if __name__ == "__main__":
+    print("loadavg before", os.getloadavg())
+    m8()
+    m9(int(sys.argv[1]) if len(sys.argv) > 1 else 300)
+    print("loadavg after", os.getloadavg())
+```
+
+3판에서 돌린 출력은 아래와 같다.
+
+```
+loadavg before (6.61083984375, 11.390625, 14.94677734375)
+M8(1) zombie 18697: stat=Z listed_by_ps_A=True kill0=ok lstart_rc=0 lstart='Wed Dec  2 01:50:25 2026'
+M8(2) leader 18702 reaped, member 18703 zombie: kill(leader,0)=ESRCH killpg(leader,0)=EPERM killpg(leader,SIGTERM)=EPERM
+M8(2) member reaped: killpg(leader,0)=ESRCH
+M9 n=300 median=0.0008 p95=0.0008 p99=0.0009 max=0.0009 s (pipe close -> kill(pid,0)=ESRCH)
+loadavg after (6.61083984375, 11.390625, 14.94677734375)
+```
+
+M10 은 `zdelay_plugin.py` 로 잰다. 이 파일을 빈 폴더 `<D>` 에 두고 워크트리에서 아래 두 명령을 돌린다. 첫 명령은 0.999 초를 흉내 낸다. 둘째 명령은 대조 실험이라 실패해야 한다.
+
+```sh
+PYTHONPATH=<D> ./.venv/bin/python -m pytest -p zdelay_plugin tests/test_worker_m5q_drain.py -n 0
+ZDELAY=25 PYTHONPATH=<D> ./.venv/bin/python -m pytest -p zdelay_plugin "tests/test_worker_m5q_drain.py::test_once_lane_409_drains_then_ends_with_2" -n 0
+```
+
+```python
+"""M5x M10: 레인 2 이상이 첫 claim 전에 ZDELAY 초(기본 0.999, 결정 434 의 가장 나쁜 값) 기다리는
+흉내. pytest 플러그인 — `PYTHONPATH=<이 폴더> python -m pytest -p zdelay_plugin …`."""
+import os
+
+from remote_ci_monitor import remote_worker as rw
+
+DELAY = float(os.environ.get("ZDELAY", "0.999"))
+_orig = rw.RemoteWorker._lane_loop
+
+
+def _lane_loop(self, lane):
+    if lane >= 2 and self.stopping.wait(DELAY):
+        return
+    return _orig(self, lane)
+
+
+rw.RemoteWorker._lane_loop = _lane_loop
+```
+
+3판에서 흉내는 `44 passed in 61.53s (0:01:01)` 였다. 대조는 `tests/test_worker_m5q_drain.py:624:` 를 거쳐 `tests/test_worker_m5q_drain.py:201: AssertionError` 로 실패했고 `1 failed in 21.65s` 였다.
 
 ### 3.3 재지 않은 것 (`—`)
 
@@ -151,7 +315,8 @@ M1~M7 은 조사 보고서 `flaky-races-20261202.md` 에서 옮긴 값이다. in
 | 흩기 뒤 시작 순간의 서버 동시 요청 최댓값 | 32 칸 안의 여유 | `—` — 서버 세마포어 수는 밖에서 안 보인다. 결과(`/api/status` 503 0건)로 본다(XR19 · XR20 · XR27). 보고서도 「48 claims spread over 1 s against 24 free slots … has not been run」 |
 | Python 48 레인 시작의 503 기준선 | XR27 Python 루프의 비교값 | `—` — Python 48 레인 e2e 가 지금 없다(F24). PR2 의 새 시험이 처음 잰다(`/worker/*` 503 수도 정보로 남긴다) |
 | Linux 에서 좀비만 남은 그룹에 `killpg` 의 답 | 창 (b) · (c) 가 Linux 에도 있는가 | `—` — rcm-ci 는 macOS 한 대(m5u 결정 370). 고침은 ESRCH 만 믿으므로 어느 답이든 안전 쪽(§4.9). 실제 좀비 시험은 macOS 에서만 돈다(결정 442) |
-| 부하 평균 15 에서 launchd 가 좀비를 거두기까지 걸리는 시간 | 기다림 2 초가 충분한가(XR13) | 부하 평균 약 9 에서는 잼(M9, 최대 1.6 ms). 15 는 `—` — 머신에 부하를 일부러 만들면 다른 세션의 시간 시험이 빨개진다(2026-11-20 기록, stage-lead 규칙 6). 2 초를 넘으면 UNKNOWN → 재확인(오늘과 같은 결과, 더 나빠지지 않음). 위험 R10 |
+| 1 분 부하 평균 15 에서 launchd 가 좀비를 거두기까지 걸리는 시간 | 기다림 2 초가 충분한가(XR13) | 1 분 부하 평균 약 6.6(15 분 평균 14.95)에서는 잼(M9, 최대 0.9 ms). 1 분 평균 15 는 `—` — 머신에 부하를 일부러 만들면 다른 세션의 시간 시험이 빨개진다(2026-11-20 기록, stage-lead 규칙 6). 2 초를 넘으면 UNKNOWN → 재확인(오늘과 같은 결과, 더 나빠지지 않음). 위험 R10 |
+| 등록 전 판정에서 2 초를 다 쓰는 잡이 한 죽은 세션에 몇 개 생기는가 | 결정 446 의 누적 상한이 실제로 얼마인가 | `—` — 운영 값은 in 파일에 없다. 그런 잡은 오늘 모두 UNKNOWN 으로 63 초 재확인에 가는 잡이라, 운영 로그의 `dead session <8자>: process identity unknown` 줄 수가 위 한계를 준다(메인 세션이 읽기 전용 길로 셀 수 있다). 상한은 F35 · 결정 446 의 식으로 적는다 |
 | 운영 워커의 레인 수 | 운영 영향 | `—` — in 파일에 없음. 레인 1 은 그대로라 운영 판단에 필요 없음 |
 
 ## 4. 설계
@@ -160,18 +325,38 @@ M1~M7 은 조사 보고서 `flaky-races-20261202.md` 에서 옮긴 값이다. in
 
 ### 4.1 고아 판정 창 (a): 신원 읽기 사이에 리더가 끝남 (결정 429)
 
-고치는 곳은 Python `remote_worker.py:1427-1429` 의 UNKNOWN 앞과 Rust `session.rs:199-203` 의 Unknown 앞이다. Rust 에서 신원을 읽는 줄은 `:198-203` 이다. 그 첫 줄 `let now = start_of(pgid);`(`:198`)는 변이 `rs-orphan-ps-failure-same-process` 의 닻이라 그대로 둔다(F31).
+고치는 곳은 Python `remote_worker.py:1427-1429` 의 로그 · UNKNOWN 앞과 Rust `session.rs:200-202` 의 로그 · Unknown 앞이다. Rust 에서 신원을 읽는 줄은 `:198-203` 이다. 그 첫 줄 `let now = start_of(pgid);`(`:198`)는 변이 `rs-orphan-ps-failure-same-process` 의 닻이라 그대로 둔다(F31).
 
-신원을 못 읽었으면 판정은 `_pid_alive(pgid)` 와 `_group_alive(pgid)` 를 한 번 더 본다. 둘 다 거짓(ESRCH)이면 CONFIRMED 를 돌려주고 로그는 쓰지 않는다. `:1425` 의 CONFIRMED 가 로그를 쓰지 않는 것과 같다. 둘 중 하나라도 참이면 지금처럼 `cannot verify process` 로그 한 줄을 쓰고 UNKNOWN 을 돌려준다.
+3판에서 규칙을 고쳤다. 신원을 못 읽었으면 판정은 리더 pid 를 다시 본다.
 
-다시 보는 사이에 pid 가 다른 프로세스에 재사용되면 `_pid_alive` 가 참이므로 UNKNOWN 이 나온다. 이쪽이 안전한 쪽이다. 리더만 끝나고 멤버가 살아 있으면 `_group_alive` 가 참이므로 역시 UNKNOWN 이다. 그래서 RL31 (b) 는 그대로 지켜진다(XR1 · XR2).
+`_pid_alive(pgid)` 가 참이면 리더가 살아 있는 것이다. `ps` 가 실패했거나, 5 초 시한을 넘겼거나, `/proc` 를 못 읽은 경우다. 이때는 기다리지 않고 지금처럼 `cannot verify process` 로그 한 줄을 쓰고 UNKNOWN 을 돌려준다(RL31 (a), XR5).
 
-다시 보기는 한 번만 하고 기다리지 않는다. 다시 볼 때 리더가 좀비 멤버만 남긴 채 이미 거둬졌다면 창 (c) 와 같은 상태지만, 이 자리에서는 UNKNOWN 이 나온다. 그 경우가 생기려면 신원 읽기 실패와 리더 거둠이 같은 1 ms 안에 겹쳐야 한다(M9). 그래서 결정 445 의 기다림을 여기에는 두지 않는다. UNKNOWN 이면 지금처럼 재확인으로 간다.
+`_pid_alive(pgid)` 가 거짓이면 신원을 읽는 사이에 리더가 끝나 거둬진 것이다. 이때는 창 (c) 와 같은 기다림을 둔다. Python 은 `_gone_within(pgid, 2)` 를, Rust 는 `gone_within(pgid, GONE_WAIT_SECONDS)` 를 부르고 결과는 버린다. 그 뒤 `_group_alive(pgid)` / `ident::group_alive(pgid)` 가 거짓이면 CONFIRMED 를 돌려주고 로그는 쓰지 않는다. `:1425` 의 CONFIRMED 가 로그를 쓰지 않는 것과 같다. 참이면 지금처럼 `cannot verify process` 로그를 쓰고 UNKNOWN 을 돌려주며, 신호는 보내지 않는다.
 
-버린 안은 둘이다.
+Python 으로 쓰면 아래 꼴이다. 재료로 든 꼴이므로 P2 가 이대로 쓸 필요는 없다.
+
+  ```python
+  if not (_start_valid(recorded) and _start_valid(now)):
+      if not _pid_alive(pgid):  # mutcheck: orphan-exited-before-ps-unknown
+          _gone_within(pgid, 2)  # mutcheck: orphan-exited-before-ps-not-waited
+          if not _group_alive(pgid):  # mutcheck: orphan-exited-before-ps-ignores-group
+              return CONFIRMED
+      log(f"orphan #{job_dir.name}: cannot verify process {pgid} — not touching it")
+      return UNKNOWN
+  ```
+
+Rust 도 같은 세 줄을 `:200` 의 `if !(ident::start_valid(&recorded) && now_valid) {` 안, 로그(`:201`) 앞에 넣는다. 변이 닻은 표식 주석이 붙은 줄이라서, 글자가 같은 `:191` 의 `if !ident::pid_alive(pgid) {` 와 겹치지 않는다.
+
+기다림을 두는 이유는 2라운드 지적 B1 에서 나왔다. 창 (a) 는 리더가 거둬지는 그 순간에만 열린다. 감독 잡이면 그때 launchd 가 리더와 멤버를 하나씩 약 1 ms 간격으로 거둔다(F15 (2), M9). 그래서 창 (a) 가 났을 때 다시 보기가 「리더는 거둬졌고 멤버는 아직 좀비」인 상태를 보는 일은, 서로 무관한 두 사건이 겹쳐야 하는 드문 일이 아니다. 기다리지 않고 다시 보면 같은 63 초 `running` 이 남는다. 2판에 적은 「1 ms 안에 겹쳐야 해서 드물다」는 틀렸다(§12 2라운드).
+
+판정의 증거는 리더 pid 가 ESRCH 인 것을 본 뒤 그룹도 ESRCH 인 것이다. 오늘 `:1421-1425` 가 쓰는 증거와 같다. 기다리는 동안 pid 가 그룹 리더가 아닌 프로세스에 재사용되면 원래 그룹(pgid)은 없으므로 CONFIRMED 가 나온다. 오늘 `recorded != now` 이면 CONFIRMED 를 내는 판단(`remote_worker.py:1430-1431`, 「pid 가 재사용됐다 — 원래 그룹은 없다」)과 같다. pid 가 새 그룹의 리더로 재사용되면 그 그룹이 살아 있으므로 UNKNOWN 이 나오고, 이쪽이 안전한 쪽이다. 리더만 끝나고 멤버가 살아 있으면 2 초 뒤 `_group_alive` 가 참이므로 UNKNOWN 이다. 그래서 RL31 (b) 는 그대로 지켜지고, 다만 판정이 2 초 늦게 나온다(XR1 · XR2).
+
+버린 안은 넷이다.
 
 - `ps` 를 다시 읽는다. 같은 창이 다시 열린다.
 - 신원을 못 읽으면 확인됨으로 본다. 산 그룹과 `ps` 실패가 겹친 경우까지 확인됨이 되어 RL31 (a) 와 m5u RW1 의 「그 경로는 0건」을 어긴다. 실패했을 때 열어 주는 쪽(fail-open)이다.
+- 기다리지 않고 한 번만 다시 본다. 2판의 안이고, 위의 「기다림을 두는 이유」 때문에 버렸다.
+- 리더가 살아 있어도 기다린다. `ps` 시한을 넘긴 산 리더에서 등록만 2 초 늦어지고 결과는 같은 UNKNOWN 이다.
 
 ### 4.2 고아 판정 창 (b): 좀비 리더와 EPERM (결정 430 · 432 · 433)
 
@@ -183,7 +368,7 @@ SIGTERM 을 보내는 `killpg` 가 EPERM 이면 판정은 `GONE_WAIT` 동안 0.0
 orphan #<N>: cannot signal process group <pgid> — not touching it
 ```
 
-새 도우미의 이름은 Python `_gone_within(pgid, seconds)` 와 Rust `gone_within(pgid, seconds)`(session.rs 안)다. 2026-12-02 `git grep` 에서 이 이름은 0건이었고, 새 로그 글 「cannot signal process group」도 0건이었다. 두 구현은 이 로그 줄을 같은 바이트로 쓴다. 결정 445 의 기다림도 같은 도우미를 쓴다.
+새 도우미는 Python `_gone_within(pgid, seconds) -> bool` 과 Rust `gone_within(pgid, seconds) -> bool`(session.rs 안)이다. `seconds` 안에 pid 와 그룹이 둘 다 ESRCH 가 되면 참을 돌려준다. 2026-12-02 핀 sha 에서 이 이름을 `git grep` 으로 찾았더니 0건이었고, 새 로그 글 「cannot signal process group」도 0건이었다. 두 구현은 이 로그 줄을 같은 바이트로 쓴다. 결정 445 와 3판의 결정 429 도 같은 도우미를 쓰지만, 결과는 버리고 기다림 뒤의 그룹으로 판정한다(§4.1 · §4.10). 도우미의 결과로 판정하는 것은 창 (b) 뿐이다.
 
 확인됨은 좀비가 거둬진 뒤에만 나온다. 좀비가 남아 있는 동안에는 CONFIRMED 가 나오지 않는다(XR31). m5tb 결정 268 의 「「확인됨」은 그룹 소멸까지 확인」을 그대로 따른다. 다른 uid 의 산 멤버 때문에 생긴 진짜 권한 오류라면 2 초 뒤에도 그룹이 남으므로 UNKNOWN 이 나온다(XR3 · XR4).
 
@@ -213,6 +398,8 @@ Python 의 `_pid_alive` · `_group_alive` · `process_start` 와 Rust 의 `ident
 레인 1 은 바로 고리에 들어간다. 레인 k ≥ 2 는 `r × CLAIM_MIN_INTERVAL` 을 `stopping.wait` 로 한 번 기다린 뒤 고리에 들어간다. r 은 [0, 1) 의 난수이고 지금의 지터와 같은 난수원에서 뽑는다. 기다리는 동안 정지가 켜지면 레인은 claim 없이 끝난다.
 
 새 이름은 셋이다. Python 메서드 `RemoteWorker._first_claim_delay(lane) -> float` 는 `self.rand_fn` 을 쓴다. `rand_fn` 은 이미 주입할 수 있다(`remote_worker.py:1576` · `:1608`). Rust 에는 순수 함수 `first_claim_delay(lane: u32, r: f64) -> f64` 와 `Worker::rand01(&self) -> f64` 를 둔다. `rand01` 은 지금 `backoff` 안에 있는 xorshift 를 떼어 낸 것이고, 고친 뒤의 `backoff` 는 `base + rand01() * base` 다. `first_claim_delay` · `_first_claim_delay` · `rand01` 은 `git grep` 에서 0건이었다.
+
+레인 조건을 두는 자리는 3판에서 정했다(2라운드 A5). 「레인 1 은 0」이라는 조건은 두 함수 안에만 둔다. `_first_claim_delay` 의 첫 줄 `if lane < 2: return 0.0` 과 `first_claim_delay` 의 첫 줄 `if lane < 2 { return 0.0; }` 이 그 자리이고, 변이 `first-claim-lane1-waits` · `rs-first-claim-lane1-waits` 의 닻이 된다. 고리 쪽은 레인 번호를 보지 않고, 받은 대기가 0 보다 클 때만 기다린다. Python 고리는 `delay = self._first_claim_delay(lane)` 뒤에 `if delay > 0 and self.stopping.wait(delay): return` 을 둔다. Rust 고리는 `let delay = first_claim_delay(lane, self.rand01());` 뒤에 `if delay > 0.0 { self.reach("first_claim_wait"); if self.stopping.wait(delay) { return; } }` 를 둔다. `reach` 는 시험 빌드에서만 기록하는 기존 갈고리다(F37). `first_claim_wait` 라는 이름은 `git grep` 에서 0건이었다.
 
 흩는 폭은 `CLAIM_MIN_INTERVAL`(1.0 초)이다. 새 상수나 설정 키는 없다(결정 435).
 
@@ -271,9 +458,13 @@ in 파일 §3 은 서버 쪽 고침을 대안으로 따져 보라고 했다. 아
 
 ### 4.9 Linux (결정 442)
 
-rcm-ci 는 macOS 한 대에서 돈다(m5u 결정 370). 주입으로 만드는 시험(XR1 · XR2 · XR3 · XR4 · XR8 · XR9, XR31 과 XR34 의 주입 쌍둥이)은 OS 와 무관하다. 이 시험들이 Linux 에서도 「pid · 그룹이 ESRCH 일 때만 확인됨」과 「2 초 뒤 UNKNOWN」 규칙을 본다.
+rcm-ci 는 macOS 한 대에서 돈다(m5u 결정 370). OS 와 무관한 시험은 Linux 에서도 「확인됨은 ESRCH 뒤에만」과 「2 초 뒤 UNKNOWN」 규칙을 본다. 주입으로 만드는 시험은 XR1 · XR2 · XR3 · XR4 · XR8 · XR9 와 XR34 의 쌍둥이, XR37 의 Python 쌍둥이다. 진짜 프로세스를 쓰는 시험은 두 구현의 XR36 과, XR35 · XR37 의 Rust 「끝나 가는 멤버」 쌍둥이다. 끝나 가는 멤버 쌍둥이에서는 멤버가 시험이 정한 순간에 스스로 끝나고 launchd 나 init 이 그 멤버를 거둔다(F33 (3)).
 
-실제 좀비를 쓰는 시험(XR6 · XR10 · XR11 · XR12 · XR31 · XR34 · XR35 의 실제 좀비 부분)은 macOS 에서만 돈다. pytest 시험에는 `@pytest.mark.skipif(sys.platform != "darwin", reason=…)` 를, cargo 시험에는 `#[cfg(target_os = "macos")]` 를 단다. 이 시험들은 macOS 에서 좀비만 든 그룹에 `killpg` 를 보내면 EPERM 이 나는 동작(M8)에 기대기 때문이다. Linux 의 답은 재지 않았다(`—`, §3.3). Linux 에서 신호가 성공하면 XR31 은 grace 고리로 들어가고, 좀비가 거둬진 뒤 CONFIRMED 를 내므로 기대(UNKNOWN)와 다르다. Rust 는 macOS 에만 배포하므로(결정 370) cargo 표식은 시험이 이 동작에 기댄다는 사실을 코드에 적어 두는 뜻이다.
+실제 좀비를 쓰는 시험(XR6 · XR10 · XR11 · XR12 · XR31 · XR34 · XR35 · XR37 의 실제 좀비 부분)은 macOS 에서만 돈다. pytest 시험에는 `@pytest.mark.skipif(sys.platform != "darwin", reason=…)` 를, cargo 시험에는 `#[cfg(target_os = "macos")]` 를 단다. 이 시험들은 macOS 에서 좀비만 든 그룹에 `killpg` 를 보내면 EPERM 이 나는 동작(M8)에 기대기 때문이다. Linux 의 답은 재지 않았다(`—`, §3.3). Linux 에서 신호가 성공하면 XR31 은 grace 고리로 들어가고, 좀비가 거둬진 뒤 CONFIRMED 를 내므로 기대(UNKNOWN)와 다르다. Rust 는 macOS 에만 배포하므로(결정 370) cargo 표식은 시험이 이 동작에 기댄다는 사실을 코드에 적어 두는 뜻이다.
+
+XR31 의 Linux 쌍둥이는 3판에서 뺐다. 2판의 쌍둥이는 SIGTERM 에 EPERM 을 주입하고 리더를 진짜 `sleep` 으로 두는 시험이었다. 이 준비는 XR3 과 같고(XR3 은 멤버가 하나 더 있을 뿐이다) 단언도 같다. 둘 다 2.0 초 이상 5.0 초 미만에 UNKNOWN 이 나오고 `cannot signal process group` 줄이 한 줄 찍혀야 한다. Linux 에서 「2 초 뒤 UNKNOWN」 규칙은 XR3 · XR4 가 본다.
+
+cargo 래퍼의 기대 수는 3판에서 정했다(2라운드 A3). `tests/test_rust_session_m5u.py` 의 새 래퍼는 접두어 `session::tests::xr` 의 기대 수를 `6 + (6 if sys.platform == "darwin" else 0)` 으로 둔다. OS 와 무관한 여섯(XR2 · XR4 · XR9 · XR35 쌍둥이 · XR36 · XR37 쌍둥이)에 macOS 에서만 도는 여섯(XR6 · XR11 · XR12 · XR31 · XR35 · XR37)을 더한 수다. cargo 가 있는 비 macOS 머신에서는 macOS 시험이 컴파일되지 않아 통과 수에 들지 않는다(F36). macOS 시험에 따로 접두어를 두는 안은 버렸다. 한 행의 두 시험(쌍둥이와 실제 좀비)이 서로 다른 접두어로 갈려 행 번호로 찾기 어려워지기 때문이다. 기대 수를 플랫폼으로 나누면 같은 잠금이 된다. PR2 의 `worker::tests::xr` 시험은 모두 OS 와 무관하므로 나누지 않는다.
 
 고침은 「pid · 그룹 ESRCH」만 믿는다. 그래서 Linux 에서 EPERM 이 나지 않아도 결과는 안전한 쪽이다. 그때는 신호가 성공해 F4 의 기다림으로 들어가고, 좀비가 거둬지면 확인됨이 된다.
 
@@ -287,11 +478,17 @@ Linux 의 Python 워커에도 같은 고침이 들어간다.
 
 고치는 곳은 Python `remote_worker.py:1421-1425` 와 Rust `session.rs:191-197` 이다. 기다림은 `if _group_alive(pgid):` / `if ident::group_alive(pgid) {` 줄 앞에 한 줄로 넣는다. 그 한 줄은 `_gone_within(pgid, 2)` / `gone_within(pgid, GONE_WAIT_SECONDS)` 이고 결과는 버린다. 그 줄 뒤는 글자 그대로 두므로 기존 변이 `m5tb-leaderless-group-confirmed` · `rs-m5tb-leaderless-group-confirmed` 의 닻이 남는다(F31).
 
-리더가 없으면 판정은 `GONE_WAIT`(2 초) 동안 0.05 초마다 pid 와 그룹이 ESRCH 인지 본다. 사라지면 CONFIRMED 를 돌려주고 로그는 쓰지 않는다. `:1425` 와 같다. 2 초 뒤에도 그룹이 남으면 지금 그대로 `leader gone but its group is alive — not touching it` 한 줄을 쓰고 UNKNOWN 을 돌려준다. 신호는 하나도 보내지 않는다.
+규칙은 이렇다. 리더가 없으면 판정은 `_gone_within(pgid, 2)` / `gone_within(pgid, GONE_WAIT_SECONDS)` 로 최대 2 초 동안 0.05 초마다 보고, 결과는 버린다. 그 뒤의 판정은 기존 줄 그대로 그룹으로 한다. 그룹이 없으면 CONFIRMED 를 돌려주고 로그는 쓰지 않는다. `:1425` 와 같다. 그룹이 남으면 지금 그대로 `leader gone but its group is alive — not touching it` 한 줄을 쓰고 UNKNOWN 을 돌려준다. 신호는 하나도 보내지 않는다.
 
-RL31 (b) 의 안전 규칙은 그대로다. 산 멤버가 2 초 넘게 남으면 UNKNOWN 이고, 신호는 0 이며, 멤버는 산 채로 남는다(XR36, 기존 시험 F33). 산 멤버가 그 2 초 안에 스스로 끝나면 그룹이 없어진 것이므로 CONFIRMED 다. m5tb 결정 268 의 「「확인됨」은 그룹 소멸까지 확인」과 같은 증거다. 기다리는 동안 pid 가 다른 프로세스에 재사용되면 `_pid_alive` 가 참이라 사라지지 않은 것으로 보고 UNKNOWN 을 낸다. 이쪽이 안전한 쪽이다.
+판정의 증거는 「리더 pid 가 ESRCH 인 것을 본 뒤, 기다림 끝에 그룹(pgid)이 ESRCH 면 CONFIRMED」다. 3판에서 이 글을 설계에 맞췄다(2라운드 A1 = B2). 2판의 글은 「pid 와 그룹이 둘 다 없어야 CONFIRMED 이고, 기다리는 중에 pid 가 재사용되면 UNKNOWN」이었다. 이 글은 결과를 버리고 기존 `_group_alive` 줄로 판정하는 설계와 어긋났다.
 
-치르는 값도 있다. RL31 (b) 의 진짜 경우, 곧 산 멤버가 남은 그룹은 등록과 재확인 때 그 잡마다 2 초 늦어진다(R2). 기존 RL31 (b) 시험 둘은 단언을 그대로 두고 2 초 길어진다(F33).
+기다리는 동안 pid 가 그룹 리더가 아닌 프로세스에 재사용되면 `_gone_within` 은 2 초를 다 쓴다. 그 뒤 원래 그룹이 없으므로 CONFIRMED 가 나온다. 오늘 `recorded != now` 이면 CONFIRMED 를 내는 판단(`remote_worker.py:1430-1431`)과 같고, 원래 그룹에는 아무도 없다. pid 가 새 그룹의 리더로 재사용되면 그 그룹이 살아 있으므로 UNKNOWN 이 나오고, 이쪽이 안전한 쪽이다. 이 길을 잠그는 행은 두지 않는다. 2 초 안에 pid 가 재사용되는 경우는 Excluded (rare) 줄에 적었고, 결과는 오늘의 재사용 판정과 같다. 산 그룹을 확인됨으로 읽지 않는다는 안전한 쪽은 XR36 과 기존 변이 `m5tb-leaderless-group-confirmed` 짝이 잠근다.
+
+기존 줄을 그대로 두는 데에도 이유가 있다. `_gone_within` 의 결과로 판정하려면 `if _group_alive(pgid):` 줄을 바꿔야 한다. 그러면 기존 변이 `m5tb-leaderless-group-confirmed` · `rs-m5tb-leaderless-group-confirmed` 의 닻이 깨진다(F31).
+
+RL31 (b) 의 안전 규칙은 그대로다. 산 멤버가 2 초 넘게 남으면 UNKNOWN 이고, 신호는 0 이며, 멤버는 산 채로 남는다(XR36, 기존 시험 F33). 산 멤버가 그 2 초 안에 스스로 끝나면 그룹이 없어진 것이므로 CONFIRMED 다. m5tb 결정 268 의 「「확인됨」은 그룹 소멸까지 확인」과 같은 증거이고, XR35 의 Rust 쌍둥이가 이 길을 본다.
+
+치르는 값도 있다. RL31 (b) 의 진짜 경우, 곧 산 멤버가 남은 그룹은 등록과 재확인 때 그 잡마다 2 초 늦어진다. 등록 전에는 이 2 초가 잡마다 차례로 쌓이며, 그 상한은 결정 446 에 적었다(R2). 기존 RL31 (b) 시험 둘은 단언을 그대로 두고 2 초 길어진다(F33). 실기 하네스 `m5tb_live.sh` 의 RL15 리더 줄 단계는 영향을 받지 않는다(F34).
 
 버린 안은 다섯이다.
 
@@ -299,7 +496,9 @@ RL31 (b) 의 안전 규칙은 그대로다. 산 멤버가 2 초 넘게 남으면
 - `ps -o stat=` 로 그룹 멤버가 모두 `Z` 인지 본다. 새 `ps` 호출과 상태 문자 판정이 필요하고 「그룹 소멸까지 확인」과 다르다. 결정 430 에서 둘째 안을 버린 것과 같은 이유다.
 - 리더 없음과 EPERM 을 없는 그룹으로 본다. 다른 uid 의 산 멤버를 확인됨으로 읽는 fail-open 이다.
 - 감독자를 고쳐 SIGKILL 전에 멤버를 모두 거둔다. 감독자는 멤버의 부모가 아니라서 거둘 수 없다(§1.3).
-- 기다림을 신원 다시 보기(§4.1)에도 둔다. 두 일이 1 ms 안에 겹쳐야 하는 경우라 버렸다.
+- `_gone_within` 의 결과로 판정한다. 그러면 pid 재사용이 UNKNOWN 이 되지만 기존 변이 닻을 바꿔야 하고, 얻는 것은 원래 그룹이 없는 경우의 UNKNOWN 뿐이다.
+
+2판에서 다섯째로 버렸던 「기다림을 신원 다시 보기에도 두기」는 3판에서 받아들였다(§4.1, 결정 429).
 
 ## 5. 작업 분할과 병렬
 
@@ -307,17 +506,17 @@ PR0 은 이 명세 PR 이다. PR0 의 PLAN 편집은 마지막 격리 라운드�
 
 | # | 파일:줄 | 지금 | 바꿀 것 |
 |---|---|---|---|
-| E1 | `PLAN.md:1` · 머리 판 줄(`:17` 다음) | 「(v2.16, 2026-12-01)」 | 다음 판 번호 · 날짜, 머리 인용에 M5x 한 줄(명세 `docs/m5x-workplan.md` · 결정 428~445 · DB v27 그대로) |
-| E2 | `PLAN.md` 「마일스톤과 완료 기준」 M5w 줄(`:642`) 다음 | 없음 | 「M5x — 고아 판정 · 첫 claim 경쟁 고침(계획 2026-12-02, 명세 `docs/m5x-workplan.md` · 결정 428~445)」 한 줄 |
-| E3 | `PLAN.md:766` 결정 번호 안내 문단 | 「… 394~427 은 M5w 명세 `docs/m5w-workplan.md` §11 에 있다. 옛 번호는 다시 쓰지 않는다.」 | 「옛 번호는」 앞에 「428~445 는 M5x 명세 `docs/m5x-workplan.md` §11 에 있다.」 |
+| E1 | `PLAN.md:1` · 머리 판 줄(`:17` 다음) | 「(v2.16, 2026-12-01)」 | 다음 판 번호 · 날짜, 머리 인용에 M5x 한 줄(명세 `docs/m5x-workplan.md` · 결정 428~446 · DB v27 그대로) |
+| E2 | `PLAN.md` 「마일스톤과 완료 기준」 M5w 줄(`:642`) 다음 | 없음 | 「M5x — 고아 판정 · 첫 claim 경쟁 고침(계획 2026-12-02, 명세 `docs/m5x-workplan.md` · 결정 428~446)」 한 줄 |
+| E3 | `PLAN.md:766` 결정 번호 안내 문단 | 「… 394~427 은 M5w 명세 `docs/m5w-workplan.md` §11 에 있다. 옛 번호는 다시 쓰지 않는다.」 | 「옛 번호는」 앞에 「428~446 는 M5x 명세 `docs/m5x-workplan.md` §11 에 있다.」 |
 
 PR 마다 맡는 일과 파일, 레인 추천은 아래 표에 있다.
 
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 함께 도는 PR | owns | shared | 머지 순서 | lane(추천 · 이유) |
 |---|---|---|---|---|---|---|---|---|---|
 | PR0 | `docs/m5x-orphan-check-and-first-claim-races-workplan`(이 PR) | 이 명세 + E1~E3(마지막 커밋) | — | 0 | — | `docs/m5x-workplan.md` | `PLAN.md` | 1 | — (명세 PR) |
-| PR1 | `fix/worker-orphan-check-confirms-a-group-that-just-ended` | Python `judge_orphan` 창 (a) · (b) · (c) + `_gone_within` + 새 로그 줄, Rust `judge_orphan_with` 같은 고침 + `gone_within` + `send_group` 주입 자리, 단위 Python(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36), cargo(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36) + 래퍼, 실제 좀비 시험에 macOS 표식(결정 442), FLIPS e2e 태그 · 로그 단언(XR13 · XR14 · XR15), 변이 10, CHANGELOG 한 줄 | PR0 머지 | 1 | PR2 | `rust/rcmw/src/session.rs`, `tests/test_worker_orphan_m5x.py`(새), `tests/test_rust_session_m5u.py` | `src/remote_ci_monitor/remote_worker.py`(`judge_orphan` · `_gone_within` 만), `tests/test_e2e_worker_impl_m5u.py`(FLIPS 시험의 태그 · 단언만), `scripts/mutcheck.py`, `CHANGELOG.md` | 2 · 3(PR2 와 아무 순서) | full — 신호 · 재시작(고아 SIGTERM/SIGKILL, kill -9 뒤 재시작) 조건. P4 부하 루프 XR16, P5 live lane XR32 |
-| PR2 | `fix/worker-spread-first-claims-across-lanes` | Python `_first_claim_delay` + `_lane_loop` 앞 대기, Rust `rand01` · `first_claim_delay` + `lane_loop` 앞 대기, 단위 · cargo(XR22 · XR33 · XR24 · XR25) + 래퍼, 48 레인 e2e 두 구현(XR19 · XR20 · XR23 · XR28), 도우미 둘(XR29), 기존 지터 시험 태그(XR26), 변이 6, Rust `rw21_drain_a_…`(`worker.rs:4498`) 를 고친 뒤 돌려 확인(§9 R3), CHANGELOG 한 줄 | PR0 머지 | 1 | PR1 | `rust/rcmw/src/worker.rs`, `tests/test_worker_first_claim_m5x.py`(새), `tests/test_e2e_wait_registered_m5x.py`(새), `tests/test_rust_worker_m5u.py`, `tests/test_e2e_worker.py`(`WorkerProc.wait_registered` 만), `tests/test_e2e_worker_grace_m5tb.py`(`GWorker.wait_registered` 만), `tests/test_worker_client.py` · `tests/test_cli_worker.py`(XR26 태그 주석만) | `src/remote_ci_monitor/remote_worker.py`(`_lane_loop` · `_first_claim_delay` 만), `tests/test_e2e_worker_impl_m5u.py`(새 시험 · RW12(c) 태그만), `scripts/mutcheck.py`, `CHANGELOG.md` | 2 · 3(PR1 과 아무 순서) | full — 동시성(claim) 조건. P4 부하 루프 XR27 |
+| PR1 | `fix/worker-orphan-check-confirms-a-group-that-just-ended` | Python `judge_orphan` 창 (a) · (b) · (c) + `_gone_within` + 새 로그 줄, Rust `judge_orphan_with` 같은 고침 + `gone_within` + `send_group` 주입 자리, 단위 Python(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36 · XR37), cargo(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36 · XR37) + 래퍼(접두어 `session::tests::xr` 기대 수 `6 + (6 if sys.platform == "darwin" else 0)`, §4.9), 실제 좀비 시험에 macOS 표식(결정 442), FLIPS e2e 태그 · 로그 단언(XR13 · XR14 · XR15), 변이 12, CHANGELOG 한 줄. `scripts/acceptance/m5tb_live.sh` 의 RL15 리더 줄 단계(`:2900-2902`)는 고치지 않는다 — 그 줄은 등록 전에 나와 `worker_start` 의 등록 대기 안에 든다(F34) | PR0 머지 | 1 | PR2 | `rust/rcmw/src/session.rs`, `tests/test_worker_orphan_m5x.py`(새), `tests/test_rust_session_m5u.py` | `src/remote_ci_monitor/remote_worker.py`(`judge_orphan` · `_gone_within` 만), `tests/test_e2e_worker_impl_m5u.py`(FLIPS 시험의 태그 · 단언만), `scripts/mutcheck.py`, `CHANGELOG.md` | 2 · 3(PR2 와 아무 순서) | full — 신호 · 재시작(고아 SIGTERM/SIGKILL, kill -9 뒤 재시작) 조건. P4 부하 루프 XR16, P5 live lane XR32 |
+| PR2 | `fix/worker-spread-first-claims-across-lanes` | Python `_first_claim_delay` + `_lane_loop` 앞 대기, Rust `rand01` · `first_claim_delay` + `lane_loop` 앞 대기(레인 조건은 두 함수 안에만, Rust 대기 앞 `reach("first_claim_wait")` — §4.4), 단위 · cargo(XR22 · XR33 · XR24 · XR25) + 래퍼, 48 레인 e2e 두 구현(XR19 · XR20 · XR23 · XR28), 도우미 둘(XR29), 기존 지터 시험 태그(XR26), 변이 6, Rust `rw21_drain_a_…`(`worker.rs:4498`) 를 고친 뒤 돌려 확인(§9 R3), CHANGELOG 한 줄 | PR0 머지 | 1 | PR1 | `rust/rcmw/src/worker.rs`, `tests/test_worker_first_claim_m5x.py`(새), `tests/test_e2e_wait_registered_m5x.py`(새), `tests/test_rust_worker_m5u.py`, `tests/test_e2e_worker.py`(`WorkerProc.wait_registered` 만), `tests/test_e2e_worker_grace_m5tb.py`(`GWorker.wait_registered` 만), `tests/test_worker_client.py` · `tests/test_cli_worker.py`(XR26 태그 주석만) | `src/remote_ci_monitor/remote_worker.py`(`_lane_loop` · `_first_claim_delay` 만), `tests/test_e2e_worker_impl_m5u.py`(새 시험 · RW12(c) 태그만), `scripts/mutcheck.py`, `CHANGELOG.md` | 2 · 3(PR1 과 아무 순서) | full — 동시성(claim) 조건. P4 부하 루프 XR27 |
 | 릴리스 | — | 버전은 메인 세션 → dev → main(§8) → 태그. 운영 반영은 오너, Rust 바이너리 새 판 놓기 포함 | PR1 · PR2 머지 | — | — | — | — | 4 | — |
 
 머지 순서는 아래 한 줄이 정본이다.
@@ -346,15 +545,15 @@ PR0 → PR1 · PR2(서로 아무 순서. 나중 것은 dev 를 받은 뒤 머지
 | 2 | 결정 페이지: 레인(결정 440) · Q1(결정 439) · Q2(결정 432) · Q3(결정 438) · Q5(결정 437), 나머지는 §11 추천 사후 보고 | — | 1 | [ ] |
 | 3 | PR0 마지막 커밋: PLAN.md E1~E3 | PR0 | 1 · 2 | [ ] |
 | 4 | PR0 머지 | PR0 | 3 | [ ] |
-| 5 | PR1 Python 판정 고침(창 a · b · c) + 단위(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36), 실제 좀비 시험에 `skipif(sys.platform != "darwin")` | PR1 | 4 | [ ] |
-| 6 | PR1 Rust 판정 고침(창 a · b · c) + `send_group` + cargo · 래퍼(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36), 실제 좀비 시험에 `#[cfg(target_os = "macos")]` | PR1 | 4 | [ ] |
+| 5 | PR1 Python 판정 고침(창 a · b · c, 창 a 도 기다림) + 단위(XR1 · XR3 · XR5 · XR6 · XR8 · XR10 · XR12 · XR31 · XR34 · XR36 · XR37), 실제 좀비 시험에 `skipif(sys.platform != "darwin")` · 실제 좀비 준비는 `process_group=0` 리더(F33) | PR1 | 4 | [ ] |
+| 6 | PR1 Rust 판정 고침(창 a · b · c, 창 a 도 기다림) + `send_group` + cargo · 래퍼(XR2 · XR4 · XR6 · XR9 · XR11 · XR12 · XR31 · XR35 · XR36 · XR37), 실제 좀비 시험에 `#[cfg(target_os = "macos")]`, 래퍼 기대 수 `6 + (6 if sys.platform == "darwin" else 0)` | PR1 | 4 | [ ] |
 | 7 | PR1 FLIPS e2e 태그 · 로그 단언(XR13 · XR14 · XR15) | PR1 | 5 · 6 | [ ] |
 | 8 | PR1 P4 부하 루프 XR16 · P5 live lane XR32 | PR1 | 7 | [ ] |
-| 9 | PR2 Python 흩기 + 단위(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [ ] |
-| 10 | PR2 Rust 흩기 + cargo · 래퍼(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [ ] |
+| 9 | PR2 Python 흩기(레인 조건은 `_first_claim_delay` 안에만) + 단위(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [ ] |
+| 10 | PR2 Rust 흩기(레인 조건은 `first_claim_delay` 안에만, 대기 앞 `reach("first_claim_wait")`) + cargo · 래퍼(XR22 · XR33 · XR24 · XR25) | PR2 | 4 | [ ] |
 | 11 | PR2 48 레인 e2e 두 구현(XR19 · XR20 · XR23 · XR28) · 도우미(XR29) · 지터 태그(XR26) | PR2 | 9 · 10 | [ ] |
 | 12 | PR2 P4 부하 루프 XR27 | PR2 | 11 | [ ] |
-| 13 | 변이(§7.2, PR1 10 · PR2 6)가 PR 마다 들어갔고 빨개지는지(XR30) | PR1 · PR2 | 5~11 | [ ] |
+| 13 | 변이(§7.2, PR1 12 · PR2 6)가 PR 마다 들어갔고 빨개지는지(XR30) | PR1 · PR2 | 5~11 | [ ] |
 | 14 | 기존 RL15 · RL31 · RW12(c) · FLIPS 시험의 단언이 diff 에서 약해지지 않았는지(P3 확인 항목, §12 의 XR7) | PR1 · PR2 | — | [ ] |
 | 15 | 레인 2 시험 확인: Python `tests/test_worker_m5q_drain.py` 는 측정 M10 으로 끝남(흉내 0.999 초에서 44 개 통과). Rust `worker::tests::rw21_drain_a_…`(`worker.rs:4498`)를 고친 뒤 돌린다(§9 R3) | PR2 | 10 | [ ] |
 | 16 | CHANGELOG `Fixed` 두 줄 | PR1 · PR2 | — | [ ] |
@@ -365,7 +564,7 @@ PR0 → PR1 · PR2(서로 아무 순서. 나중 것은 dev 를 받은 뒤 머지
 
 ### 7.1 시나리오 표
 
-scenario-author 의 표(XR1~XR30)에서 만들었다. 뺀 행 XR7 · XR17 · XR18 · XR21 과 고친 행, 새로 더한 행 XR31 · XR32 · XR33(1판) · XR34 · XR35 · XR36(2판)은 §12 에 적었다. 「출처 · 축」 칸의 「기대 A」 · 「기대 B」 · 「기대 C」 는 scenario-author 에게 준 기대 동작 세 문단이다. A: 워커가 죽고(kill -9) 같은 data_dir 로 새 워커(같은 구현이든 다른 구현이든)가 뜰 때, 고아의 프로세스 그룹이 실제로 끝났으면(검사 중에 리더가 끝났거나 거두지 않은 좀비로만 남았어도) 판정이 바로 나서 잡이 시험의 대기 안에 끝 상태에 닿는다. 신원을 확인할 수 없는 산 그룹에는 여전히 신호를 보내지 않는다. 두 구현, 감독 잡과 일반 잡 모두. B: 레인이 많은(48) 워커가 뜰 때 레인들의 첫 claim 이 서버 동시 요청 상한(32)을 넘지 않아 시작 때 `/api/status` 와 claim 이 503 을 내지 않는다(RW12 (c) 글자대로). 레인 하나짜리 워커는 눈에 띄게 느려지지 않고, 빈 답 뒤의 정상 상태 지터는 그대로다. 두 구현 모두. C: 등록을 기다리는 e2e 도우미가 503 본문을 상태 문서로 읽는 것(KeyError `'server'`) — 상태 코드를 알리게 할지 따진다.
+scenario-author 의 표(XR1~XR30)에서 만들었다. 뺀 행 XR7 · XR17 · XR18 · XR21 과 고친 행, 새로 더한 행 XR31 · XR32 · XR33(1판) · XR34 · XR35 · XR36(2판) · XR37(3판)은 §12 에 적었다. 「출처 · 축」 칸의 「기대 A」 · 「기대 B」 · 「기대 C」 는 scenario-author 에게 준 기대 동작 세 문단이다. A: 워커가 죽고(kill -9) 같은 data_dir 로 새 워커(같은 구현이든 다른 구현이든)가 뜰 때, 고아의 프로세스 그룹이 실제로 끝났으면(검사 중에 리더가 끝났거나 거두지 않은 좀비로만 남았어도) 판정이 바로 나서 잡이 시험의 대기 안에 끝 상태에 닿는다. 신원을 확인할 수 없는 산 그룹에는 여전히 신호를 보내지 않는다. 두 구현, 감독 잡과 일반 잡 모두. B: 레인이 많은(48) 워커가 뜰 때 레인들의 첫 claim 이 서버 동시 요청 상한(32)을 넘지 않아 시작 때 `/api/status` 와 claim 이 503 을 내지 않는다(RW12 (c) 글자대로). 레인 하나짜리 워커는 눈에 띄게 느려지지 않고, 빈 답 뒤의 정상 상태 지터는 그대로다. 두 구현 모두. C: 등록을 기다리는 e2e 도우미가 503 본문을 상태 문서로 읽는 것(KeyError `'server'`) — 상태 코드를 알리게 할지 따진다.
 
 시간 상한에는 2판에서 공통 규칙을 두었다. 하한은 규칙 자체(기다림 2.0 초, 거두기 전에는 확인 없음)에서 나오므로 그대로 둔다. 상한은 구현이 다른 길로 갔는지만 가르면 된다. 다른 길이란 grace 30 초 고리나 레인마다 쌓이는 대기를 말한다. 그래서 상한은 넉넉히 `< 5.0` 초로 둔다. rcm-ci 맥미니의 부하 평균은 약 15 이고(M5), 0.05 초 폴링과 스레드가 깨어나는 시간도 그만큼 늘어난다. 판정을 부르는 시험은 `grace_seconds=30` 으로 불러서, grace 고리로 간 구현은 5 초 안에 돌아올 수 없게 한다.
 
@@ -374,8 +573,8 @@ scenario-author 의 표(XR1~XR30)에서 만들었다. 뺀 행 XR7 · XR17 · XR1
 <!-- scenario-prefix: XR -->
 | ID | 시나리오 | 확인할 결과 | 어디서 | PR |
 |---|---|---|---|---|
-| XR1 | [기대 A · RL31 (b) · 안전] Python 판정: 리더가 `_pid_alive` 뒤 `process_start` 전에 끝나 거둬졌고 같은 그룹에 산 멤버가 남는다 | UNKNOWN. `os.killpg` 의 SIGTERM · SIGKILL 호출 0회, 멤버는 판정 뒤에도 산다(`os.kill(member, 0)` 성공), 로그에 `orphan #<N>: cannot verify process <pgid> — not touching it` 한 줄 | 단위 `tests/test_worker_orphan_m5x.py` — `rw.process_start` 를 「리더만 SIGKILL · waitpid 한 뒤 None」으로 바꾸고 `os.killpg` 를 감시 | PR1 |
-| XR2 | [기대 A · RL31 (b) · 안전] Rust 판정: XR1 과 같은 순간 | `Verdict::Unknown`. 주입한 `send_group` 호출 0회, 멤버 산 채, 같은 로그 한 줄 | cargo `session::tests::xr2_…`(`judge_orphan_with` 의 `start_of` 가 리더만 죽이고 거둔 뒤 None) · 래퍼 `tests/test_rust_session_m5u.py` | PR1 |
+| XR1 | [기대 A · RL31 (b) · 안전] Python 판정: 리더가 `_pid_alive` 뒤 `process_start` 전에 끝나 거둬졌고 같은 그룹에 산 멤버가 남는다 | UNKNOWN 이 판정 시작 2.0 초 이상 5.0 초 미만에(결정 429 의 기다림 뒤). `os.killpg` 의 SIGTERM · SIGKILL 호출 0회, 멤버는 판정 뒤에도 산다(`os.kill(member, 0)` 성공), 로그에 `orphan #<N>: cannot verify process <pgid> — not touching it` 한 줄 | 단위 `tests/test_worker_orphan_m5x.py` — `rw.process_start` 를 「리더만 SIGKILL · waitpid 한 뒤 None」으로 바꾸고 `os.killpg` 를 감시. OS 무관 | PR1 |
+| XR2 | [기대 A · RL31 (b) · 안전] Rust 판정: XR1 과 같은 순간 | `Verdict::Unknown` 이 2.0 초 이상 5.0 초 미만에. 주입한 `send_group` 호출 0회, 멤버 산 채, 같은 로그 한 줄 | cargo `session::tests::xr2_…`(`judge_orphan_with` 의 `start_of` 가 리더만 죽이고 거둔 뒤 None) · 래퍼 `tests/test_rust_session_m5u.py`. OS 무관 | PR1 |
 | XR3 | [기대 A · 안전 · 되돌릴 수 없음(산 그룹을 확인됨으로)] Python 판정(`grace_seconds=30`): 신원이 맞는 산 리더 + 산 멤버인데 SIGTERM 의 `killpg` 가 EPERM | UNKNOWN 이 SIGTERM 시도 뒤 2.0 초 이상 5.0 초 미만에 돌아온다(하한 = 결정 430 의 기다림, 상한 = grace 고리가 아님, 부하 여유 3 초). 멤버 산 채, 로그 `orphan #<N>: cannot signal process group <pgid> — not touching it` 한 줄 | 단위: `os.killpg` 가 SIGTERM 에만 `PermissionError`(신호 0 은 진짜로), 그룹에 진짜 `sleep` 멤버. OS 무관 | PR1 |
 | XR4 | [기대 A · 안전] Rust 판정: XR3 과 같다 | `Verdict::Unknown` 이 2.0 초 이상 5.0 초 미만에, 멤버 산 채, 같은 로그 한 줄 | cargo — `send_group` 이 SIGTERM 에 EPERM | PR1 |
 | XR5 | [기대 A · RL31 (a) · 부하] 리더가 판정 내내 살고 `proc.json` 의 start 는 맞는데 지금 신원을 못 읽는다(`ps` 실패 · 5 초 시한 초과 · `/proc` 못 읽음 — 모두 `process_start` 가 None) | UNKNOWN. 신호 0, `cannot verify process` 한 줄, 리더 산 채 | py 단위 새 시험(`process_start` → None, 로그 단언 포함) · cargo 기존 `rl31_a_live_group_whose_start_ps_cannot_read_is_unknown`(`session.rs:1245`, 래퍼에 태그 주석) | PR1 |
@@ -391,8 +590,8 @@ scenario-author 의 표(XR1~XR30)에서 만들었다. 뺀 행 XR7 · XR17 · XR1
 | XR16 | [기대 A · 부하 · 보고서 M1] XR13 · XR14 를 부하 속에서 되풀이: 같은 시험 루프 둘 + 동시에 `pytest -n 8 tests/test_e2e_worker_grace_m5tb.py tests/test_e2e_worker.py` | 180 회(루프 둘 × 90) 중 실패 0(결정 438). 고치기 전 기준선 60 회 중 1 회 | P4 부하 루프, 메인 세션 (live) | PR1 |
 | XR19 | [기대 B · RW12 (c) 글자대로 · M5f §15-C4] Python 워커 레인 48 개가 뜬다. `/api/status` 폴링을 워커를 띄우기 전에 시작해 등록 뒤 12 초까지 0.1 초 이하 간격으로 | 모든 `/api/status` 답이 200(RW12 (c) 가 요구하는 것만 단언). 녹화기가 본 `/worker/*` 503 수는 단언하지 않고 시험 끝에 한 줄로 찍는다(`worker 503: <n>`) — 워커는 claim 503 에서 `[2, 4)` 초로 회복하고(F21) 지터는 claim 503 을 0 으로 만들지 않는다(M7) | e2e 새 시험(`tests/test_e2e_worker_impl_m5u.py`, impl 매개변수 python), `TimedRecorder` + 따로 도는 폴링 스레드 | PR2 |
 | XR20 | [기대 B · RW12 (c) · 보고서 M4] Rust 워커 레인 48 개, XR19 와 같은 관찰 | XR19 와 같은 결과(`/api/status` 모두 200, `/worker/*` 503 수는 정보) | 같은 새 시험(rust). 기존 RW12(c) 시험은 단언 그대로 | PR2 |
-| XR22 | [기대 B · 단일 레인 속도] 레인 1 의 첫 claim | 첫 claim 앞 대기가 정확히 0: `_first_claim_delay(1) == 0.0` · `first_claim_delay(1, r) == 0.0`(r = 0.0 · 0.5 · 0.999), 첫 claim 전에 `stopping.wait` 호출 0회 | 단위 py · cargo | PR2 |
-| XR23 | [기대 B · 속도 · Q1] 레인 48 개 워커의 첫 claim 들 | 녹화기에서 마지막 레인의 첫 claim 머리가 레인 1 의 첫 claim 머리보다 0.3 초 이상 5.0 초 미만 늦다(결정 439). 상한은 레인마다 누적되는 대기(`lane × 1.0` 이면 47 초) 같은 큰 잘못만 가른다 — 폭이 정확히 1.0 초인지는 XR33 이 결정적으로 본다 | e2e 새 시험(두 구현) | PR2 |
+| XR22 | [기대 B · 단일 레인 속도] 레인 1 의 첫 claim | 첫 claim 앞 대기가 정확히 0: `_first_claim_delay(1) == 0.0`(`rand_fn` 주입 0.5 · 0.999) · `first_claim_delay(1, r) == 0.0`(r = 0.0 · 0.5 · 0.999). 고리 관찰: Python 레인 1 은 첫 claim 전에 `stopping.wait` 호출 0회, Rust `lane_loop(1)` 은 첫 claim 이 가짜 서버에 닿은 뒤 `w.reached` 에 `"first_claim_wait"` 가 없다(F37) | 단위 py · cargo(`worker::tests::xr22_…` 둘 — 순수 함수 · 고리) | PR2 |
+| XR23 | [기대 B · 속도 · Q1] 레인 48 개 워커의 첫 claim 들 | 녹화기에서 레인 2..48 의 첫 claim 가운데 가장 늦은 것의 머리가 레인 1 의 첫 claim 머리보다 0.3 초 이상 5.0 초 미만 늦다(결정 439). 레인 48 하나만 보면 그 레인의 r 이 0.3 미만일 확률 0.3 으로 실패한다 — 「가장 늦은 것」이어야 0.3^47 이다. 상한은 레인마다 누적되는 대기(`lane × 1.0` 이면 47 초) 같은 큰 잘못만 가른다 — 폭이 정확히 1.0 초인지는 XR33 이 결정적으로 본다 | e2e 새 시험(두 구현) | PR2 |
 | XR24 | [기대 B · 비회귀 · 정지 뒤 claim 은 `lost` 를 만든다] 레인 k ≥ 2 가 첫 claim 을 기다리는 동안 정지가 켜진다. 두 구현 | 레인이 claim 없이 끝난다(가짜 클라이언트 `claim` 호출 0회) | 단위 py · cargo | PR2 |
 | XR25 | [기대 B · 비회귀 · M5q 드레인 · M5t-c `finishing`] 첫 claim 을 기다리는 동안 `paused` · 드레인(`_lane_waits` / `drain.lane_waits`) · `finishing`(Python 만)이 켜진다. 두 구현 | 켜져 있는 동안 `claim` 호출 0회, 풀리면 그때부터 claim 한다 | 단위: 가짜 클라이언트가 `claim` 호출을 센다 | PR2 |
 | XR26 | [기대 B 마지막 문장 · RW12 (c) · 비회귀] 빈 204 · 오류 뒤 쉼(정상 상태). 두 구현 | 빈 204 뒤 `[1, 2)` 초, 오류 뒤 `[2, 4)` 초. 즉시 204 서버에서 뜨거운 고리 아님 | 기존 `test_backoff_*` 넷(`tests/test_worker_client.py:557-585`) · `test_an_immediate_204_is_not_retried_in_a_hot_loop`(`tests/test_cli_worker.py:496`) · RW12(c) 시험에 태그 주석, 변이 `rs-claim-backoff-no-jitter` 그대로 | PR2 |
@@ -400,23 +599,23 @@ scenario-author 의 표(XR1~XR30)에서 만들었다. 뺀 행 XR7 · XR17 · XR1
 | XR28 | [결정 436 · Q4] 서버가 일시정지인 채로 레인 48 개 워커가 뜨고 5 초 뒤 풀린다. 두 구현 | 해제 뒤 12 초 동안 `/api/status` 모두 200, 해제 뒤 레인들의 첫 claim 가운데 마지막이 처음 것보다 0.3 초 이상 늦다. `/worker/*` 503 수는 XR19 처럼 정보로 찍는다 | e2e(admin `POST /pause` · `/resume`, `server.py:6291-6295`) | PR2 |
 | XR29 | [기대 C · 결정 437] e2e 등록 대기 도우미 `WorkerProc.wait_registered` · `GWorker.wait_registered` 가 `/api/status` 에서 503 `{"error": "too many concurrent requests"}` 를 읽는다 | 첫 503 에서 바로 `AssertionError`, 메시지에 `503` 과 본문이 있다(`KeyError` 아님) | 단위 `tests/test_e2e_wait_registered_m5x.py`(가짜 서버가 503) | PR2 |
 | XR30 | [AGENTS.md 「Checks before a pull request」] 이번에 더한 판정 · 대기마다 변이(§7.2)와 cargo 접두어 잠금 | 변이를 넣으면 해당 XR 시험이 빨갛고, 새 cargo 시험을 지우면 래퍼의 접두어 잠금이 빨갛다 | `./.venv/bin/python scripts/mutcheck.py --only <name>` · `tests/test_rust_session_m5u.py` · `tests/test_rust_worker_m5u.py` | PR1 · PR2 |
-| XR31 | [기대 A · 안전 · 결정 430] 좀비 리더(멤버 없음)를 기다림 안에 아무도 거두지 않는다(시험이 판정 시작 6 초 뒤 거둔다). 두 구현. Linux 쌍둥이: SIGTERM 의 `killpg` 에 EPERM 을 주입하고 리더는 진짜 `sleep` 으로 기다림 내내 산다 | UNKNOWN 이 SIGTERM 시도 뒤 2.0 초 이상 5.0 초 미만에(거두기 전) 돌아온다, 로그 `cannot signal process group` 한 줄 | py 단위 + cargo(실제 좀비, macOS 만 — 결정 442) · py 단위 주입 쌍둥이(OS 무관 — Linux 에서 「2 초 뒤 UNKNOWN」 규칙) | PR1 |
+| XR31 | [기대 A · 안전 · 결정 430] 좀비 리더(멤버 없음)를 기다림 안에 아무도 거두지 않는다(시험이 판정 시작 6 초 뒤 거둔다). 두 구현 | UNKNOWN 이 SIGTERM 시도 뒤 2.0 초 이상 5.0 초 미만에(거두기 전) 돌아온다, 로그 `cannot signal process group` 한 줄 | py 단위 + cargo(실제 좀비, macOS 만 — 결정 442). Linux 의 「2 초 뒤 UNKNOWN」 규칙은 준비가 같은 XR3 · XR4 가 본다(2판의 주입 쌍둥이는 XR3 과 겹쳐 뺌) | PR1 |
 | XR32 | [기대 A · live lane] 시험 서버에서 `ship` 잡을 쥔 Rust 워커를 `kill -9` 하고 같은 data_dir 로 Python 워커를 띄운다 | 새 워커가 뜬 뒤 30 초 안에 잡이 `lost` / `worker_restarted_without_job`, `/api/status` 의 홀드 0, `rcm wait --job N` 종료 3 | live lane · kill -9 the worker (live) | PR1 |
-| XR33 | [기대 B · 결정 434] 레인 k ≥ 2 의 첫 claim | 첫 claim 전에 `stopping.wait(r × 1.0)` 한 번(주입 r = 0.5 → 0.5 초, r = 0 → 0), 그 뒤 claim. 대기는 0 이상 1.0 초 미만 | 단위 py(`rand_fn` 주입 · `stopping` 기록) · cargo(`first_claim_delay(k, r)`) | PR2 |
-| XR34 | [결정 445 · 창 (c) · 고침] Python 판정(`grace_seconds=30`): 리더는 끝나 거둬졌고 같은 그룹에 거두지 않은 좀비 멤버 하나만 남는다. 시험이 판정 시작 0.3 초 뒤 그 멤버를 거둔다 | CONFIRMED 가 거둔 뒤에(거두기 전에는 돌아오지 않는다) 판정 시작 5.0 초 안에 돌아온다. `os.killpg` 의 SIGTERM · SIGKILL 호출 0회, 로그에 `leader gone but its group is alive` 줄 없음 | 단위 `tests/test_worker_orphan_m5x.py`: 실제 좀비(리더 그룹에 `os.setpgid` 로 넣은 자식이 바로 끝나고 시험이 거두지 않음 — M8 (2) 의 방법, `skipif(sys.platform != "darwin")`) · 주입 쌍둥이(OS 무관: `rw._pid_alive` 거짓, `rw._group_alive` 가 0.3 초까지 참 그 뒤 거짓) | PR1 |
-| XR35 | [결정 445 · 창 (c) · 고침] Rust 판정: XR34 와 같다 | `Verdict::Confirmed` 가 거둔 뒤 판정 시작 5.0 초 안에, `send_group` 호출 0회, `leader gone` 줄 없음 | cargo `session::tests::xr35_…`(실제 좀비 — 표준 라이브러리 `std::os::unix::process::CommandExt::process_group(<리더>)`(레포에 아직 쓰임 없음) 로 멤버를 넣고 기다리지 않음, `#[cfg(target_os = "macos")]`) · 래퍼 | PR1 |
-| XR36 | [RL31 (b) · 안전 · 결정 445 의 기다림 뒤] 리더가 죽고 산 멤버(`sleep 30`)가 기다림 내내 남는다(`grace_seconds=30`). 두 구현 | UNKNOWN 이 판정 시작 2.0 초 이상 5.0 초 미만에, 신호 0(`os.killpg` SIGTERM · SIGKILL 0회 / `send_group` 0회), 멤버 산 채, 로그 `orphan #<N>: leader gone but its group is alive — not touching it` 정확히 한 줄 | py 단위 새 시험 · cargo `session::tests::xr36_…`. 기존 `test_rl31_a_leaderless_group_is_unknown_and_left_alone`(`tests/test_worker_session_m5tb.py:1349`) · `rl31_a_leaderless_group_is_unknown_and_left_alone`(`session.rs:1340`)은 단언 그대로 태그 주석만 | PR1 |
+| XR33 | [기대 B · 결정 434] 레인 k ≥ 2 의 첫 claim | 주입 r = 0.5 → 첫 claim 전에 `stopping.wait(0.5)` 정확히 한 번, 그 뒤 claim. `_first_claim_delay(k)` / `first_claim_delay(k, r)` 는 r = 0 → 0.0, r = 0.5 → 0.5, r = 0.999 → 0.999(0 이상 1.0 초 미만) | 단위 py(`rand_fn` 주입 · `stopping` 기록) · cargo(`first_claim_delay(k, r)`) | PR2 |
+| XR34 | [결정 445 · 창 (c) · 고침] Python 판정(`grace_seconds=30`): 리더는 끝나 거둬졌고 같은 그룹에 거두지 않은 좀비 멤버 하나만 남는다. 시험이 판정 시작 0.3 초 뒤 그 멤버를 거둔다 | CONFIRMED 가 거둔 뒤에(거두기 전에는 돌아오지 않는다) 판정 시작 5.0 초 안에 돌아온다. `os.killpg` 의 SIGTERM · SIGKILL 호출 0회, 로그에 `leader gone but its group is alive` 줄 없음 | 단위 `tests/test_worker_orphan_m5x.py`: 실제 좀비(macOS 만, `skipif(sys.platform != "darwin")`) — 리더를 시험 세션 안의 자기 그룹으로 `subprocess.Popen(["sleep", "30"], process_group=0)`, 멤버를 `subprocess.Popen(["true"], process_group=<리더 pid>)` 로 띄워 기다리지 않음(좀비), 리더만 SIGKILL · wait. 기존 `_spawn_group`(setsid · 스레드가 거둠)은 쓰지 않는다 — 다른 세션의 그룹에는 `setpgid` 가 EPERM(F33 (2), M8 (2) 와 같은 준비). 주입 쌍둥이(OS 무관): `rw._pid_alive` 거짓, `rw._group_alive` 가 판정 시작 0.3 초까지 참 그 뒤 거짓 | PR1 |
+| XR35 | [결정 445 · 창 (c) · 고침] Rust 판정: XR34 와 같다 | `Verdict::Confirmed` 가 거둔 뒤(쌍둥이는 표식 뒤) 판정 시작 5.0 초 안에, `send_group` 호출 0회, `leader gone` 줄 없음 | cargo `session::tests::xr35_…` 둘: (1) 실제 좀비(`#[cfg(target_os = "macos")]`) — 리더 `Command::new("sleep").arg("30").process_group(0)`, 멤버 `Command::new("true").process_group(<리더 pid>)`(`std::os::unix::process::CommandExt::process_group`, 레포에 아직 쓰임 없음) 를 띄워 `Child` 를 쥐고 기다리지 않음, 리더만 kill · wait. 기존 `spawn_group`(setsid, `session.rs:871`)은 쓰지 않는다(F33 (2)). (2) 「끝나 가는 멤버」 쌍둥이(OS 무관) — 기존 `spawn_group` 으로 `sh -c '(while [ ! -e <표식> ]; do sleep 0.05; done) & echo $! > <pid 파일>; exit 0'`, 리더가 끝나 멤버가 고아(launchd · init 이 거둠), 시험이 판정 시작 0.3 초 뒤 표식 파일을 만든다. `Confirmed` 가 판정 시작 0.3 초 이상 뒤에 와야 한다(기다렸다는 증거) · 래퍼 | PR1 |
+| XR36 | [RL31 (b) · 안전 · 결정 445 의 기다림 뒤] 리더가 죽고 산 멤버(`sleep 30`)가 기다림 내내 남는다(`grace_seconds=30`). 두 구현 | UNKNOWN 이 판정 시작 2.0 초 이상 5.0 초 미만에, 신호 0(`os.killpg` SIGTERM · SIGKILL 0회 / `send_group` 0회), 멤버 산 채, 로그 `orphan #<N>: leader gone but its group is alive — not touching it` 정확히 한 줄 | py 단위 새 시험 · cargo `session::tests::xr36_…`(OS 무관). 기존 `test_rl31_a_leaderless_group_is_unknown_and_left_alone`(`tests/test_worker_session_m5tb.py:1349`) · `rl31_a_leaderless_group_is_unknown_and_left_alone`(`session.rs:1340`)은 단언 그대로 태그 주석만. 등록 전 판정에서 이런 잡 J 개가 쌓이는 약 2J 초는 단언하지 않는다 — 동작이 아니라 비용이고 상한은 결정 446 · R2 가 적는다 | PR1 |
+| XR37 | [결정 429 · 창 (a) 뒤 좀비 멤버 · 고침, 2라운드 B1] 판정이 리더를 산 것으로 본 뒤 신원을 읽는 사이 리더가 끝나 거둬졌고, 같은 그룹에 거두지 않은 좀비(또는 끝나 가는) 멤버만 남는다. 시험이 신원 읽기가 돌아온 0.3 초 뒤 그 멤버를 거둔다(쌍둥이는 끝나게 한다). 두 구현 | CONFIRMED 가 멤버가 사라진 뒤에(그 전에는 돌아오지 않는다) 판정 시작 5.0 초 안에. 신호 0(`os.killpg` SIGTERM · SIGKILL 0회 / `send_group` 0회), 로그에 `cannot verify process` 줄 없음 | 단위 `tests/test_worker_orphan_m5x.py`: 실제 좀비(macOS 만) — XR34 와 같은 준비(`process_group=0` 리더 + `process_group=<리더>` 좀비 멤버), `rw.process_start` 를 「리더만 SIGKILL · wait 한 뒤 None」으로. 주입 쌍둥이(OS 무관) — `rw._pid_alive` 첫 부름 참 · 그 뒤 거짓, `rw.process_start` → None, `rw._group_alive` 가 `process_start` 가 돌아온 0.3 초 뒤까지 참. cargo `session::tests::xr37_…` 둘: 실제 좀비(`#[cfg(target_os = "macos")]`, XR35 (1) 의 준비, `start_of` 가 리더만 kill · wait 한 뒤 None) · 「끝나 가는 멤버」 쌍둥이(OS 무관, 리더 `sh -c '(while [ ! -e <표식> ]; do sleep 0.05; done) & echo $! > <pid 파일>; exec sleep 30'` 를 `spawn_group` 으로, `start_of` 가 리더 pid 에 SIGKILL 하고 사라질 때까지 본 뒤 0.3 초 뒤 표식을 만들 스레드를 띄우고 None) · 래퍼 | PR1 |
 
-드물어서 행을 두지 않은 경우는 아래 네 줄에 적었다.
+드물어서 행을 두지 않은 경우는 아래 세 줄에 적었다.
 
-Excluded (rare): 두 검사 사이에 리더 pid 가 다른 프로세스로 재사용된다 · ② · 고침 뒤에도 `_pid_alive` 참 → UNKNOWN(안전 쪽). `git log --grep='pid 재사용'` 3건은 m5u 시험 · 변이 커밋(368ba54e · 4386c5d4 · 137799c7)이지 사고 보고가 아니다. CHANGELOG · reports 0건
+Excluded (rare): 두 검사 사이 또는 2 초 기다림 동안 리더 pid 가 다른 프로세스로 재사용된다 · ② · 그룹 리더가 아닌 프로세스면 원래 그룹이 없어 CONFIRMED(오늘 `recorded != now` 판정 `remote_worker.py:1430-1431` 과 같음, 원래 그룹에 아무도 없다), 새 그룹의 리더면 그 그룹이 살아 UNKNOWN(안전 쪽). `git log --grep='pid 재사용'` 3건은 m5u 시험 · 변이 커밋(368ba54e · 4386c5d4 · 137799c7)이지 사고 보고가 아니다. CHANGELOG · reports 0건
 Excluded (rare): 48 레인 가운데 일부 스레드를 못 띄운다(`lane N: cannot start a thread`, `worker.rs:2193`) · ③ · 되돌릴 수 있다(레인이 모자란 채 돈다, 로그 한 줄). `git log` · CHANGELOG · reports 0건
 Excluded (rare): 409 `not_registered` 뒤 재등록 직후 레인들이 같은 순간 claim 한다 · ② · 레인들이 이미 지터로 흩어져 있어 같은 순간에 409 를 받지 않고, 결과는 503 한 번이라 되돌릴 수 있다. CHANGELOG 2건 · `git log` 1건은 재등록 기능 자체의 기록이지 몰림 보고가 아니다
-Excluded (rare): 신원 다시 보기(§4.1) 때 리더가 막 거둬지고 좀비 멤버만 남는다 · ② · 신원 읽기 실패와 리더 거둠이 약 1 ms(M9) 안에 겹쳐야 한다. 결과는 UNKNOWN → 재확인(오늘과 같음, 되돌릴 수 있음). CHANGELOG · reports 0건
 
 아래 길은 드물어서가 아니라 이 계획이 바꾸지 않아서 일부러 뺐다.
 
-- 재확인(`recheck`, `remote_worker.py:2182-2186` · `worker.rs:2081-2083`)의 좀비 행과 창 (a) · (c) 행. 재확인도 같은 `judge_orphan` 을 부르므로 XR8~XR12 · XR31 · XR34~XR36 이 덮는다(F14).
+- 재확인(`recheck`, `remote_worker.py:2182-2186` · `worker.rs:2081-2083`)의 좀비 행과 창 (a) · (c) 행. 재확인도 같은 `judge_orphan` 을 부르므로 XR1 · XR2 · XR8~XR12 · XR31 · XR34~XR37 이 덮는다(F14).
 - `killpg` 가 신원 읽기 뒤에 ESRCH 를 주는 길. 이미 CONFIRMED 이고(`remote_worker.py:1434-1435`, `session.rs:210`) 이 계획이 건드리지 않는다.
 - 다른 클라이언트가 서버 칸 32 개를 따로 채운 순간에 워커가 뜨는 경우. 그때의 503 은 설계된 과부하 답이다(`docs/acceptance/reports/2026-09-06-plan-A-I.md:113` H8 이 확인한 동작). 워커가 503 뒤 `[2, 4)` 초에 다시 시도하는 동작(F21)은 이 계획이 바꾸지 않는다.
 - 감독자의 쓸기(F15). 쓸기는 좀비를 이미 세므로(M8) 고칠 것이 없다.
@@ -428,26 +627,32 @@ Live lane cut (limit): 없음(PR1 은 XR32 하나, PR2 는 live lane 조건 2(�
 
 ### 7.2 변이
 
-변이는 코드를 일부러 망가뜨려 맞는 시험이 빨개지는지 보는 장치다. `scripts/mutcheck.py` 에 아래 열여섯 개를 더한다. 이름은 모두 2026-12-02 `git grep` 에서 0건이었다.
+변이는 코드를 일부러 망가뜨려 맞는 시험이 빨개지는지 보는 장치다. `scripts/mutcheck.py` 에 아래 열여덟 개를 더한다. 이름은 모두 2026-12-02 `git grep` 에서 0건이었다.
 
 | 이름 | 파일 | 바꾸는 것 | 빨개질 시험 | PR |
 |---|---|---|---|---|
-| `orphan-exited-before-ps-unknown` | `src/remote_ci_monitor/remote_worker.py` | 신원 실패 뒤 다시 보기를 지운다(늘 UNKNOWN) | XR8 | PR1 |
-| `orphan-exited-before-ps-ignores-group` | `remote_worker.py` | 다시 보기에서 `_group_alive` 를 뺀다(리더만 본다) | XR1 | PR1 |
-| `orphan-zombie-leader-unknown` | `remote_worker.py` | EPERM 이면 기다리지 않고 UNKNOWN | XR10 | PR1 |
-| `orphan-eperm-confirmed-without-gone` | `remote_worker.py` | EPERM 이면 `_gone_within` 없이 CONFIRMED | XR3 · XR31 | PR1 |
-| `orphan-leaderless-group-not-waited` | `remote_worker.py` | 리더 없음 가지의 `_gone_within` 줄을 지운다(오늘처럼 바로 UNKNOWN) | XR34 | PR1 |
-| `rs-orphan-exited-before-ps-unknown` | `rust/rcmw/src/session.rs` | 같은 것 | XR9 | PR1 |
-| `rs-orphan-exited-before-ps-ignores-group` | `session.rs` | 같은 것 | XR2 | PR1 |
-| `rs-orphan-zombie-leader-unknown` | `session.rs` | 같은 것 | XR11 | PR1 |
-| `rs-orphan-eperm-confirmed-without-gone` | `session.rs` | 같은 것 | XR4 · XR31 | PR1 |
-| `rs-orphan-leaderless-group-not-waited` | `session.rs` | 리더 없음 가지의 `gone_within` 줄을 지운다 | XR35 | PR1 |
+| `orphan-exited-before-ps-unknown` | `src/remote_ci_monitor/remote_worker.py` | 창 (a) 의 `if not _pid_alive(pgid):` 를 `if False:` 로(다시 보기를 지움, 늘 UNKNOWN) | XR8 (OS 무관) | PR1 |
+| `orphan-exited-before-ps-ignores-group` | `remote_worker.py` | 창 (a) 의 `if not _group_alive(pgid):` 를 `if True:` 로(리더만 본다) | XR1 (OS 무관) | PR1 |
+| `orphan-exited-before-ps-not-waited` | `remote_worker.py` | 창 (a) 의 `_gone_within(pgid, 2)` 줄을 지운다(2판처럼 기다리지 않고 한 번만 봄) | XR37 (주입 쌍둥이 OS 무관 · 실제 좀비 macOS) | PR1 |
+| `orphan-zombie-leader-unknown` | `remote_worker.py` | EPERM 이면 기다리지 않고 UNKNOWN | XR10 (macOS) · XR3 (OS 무관 — 하한 2.0 초를 어김) | PR1 |
+| `orphan-eperm-confirmed-without-gone` | `remote_worker.py` | EPERM 이면 `_gone_within` 없이 CONFIRMED | XR3 (OS 무관) · XR31 (macOS) | PR1 |
+| `orphan-leaderless-group-not-waited` | `remote_worker.py` | 리더 없음 가지의 `_gone_within` 줄을 지운다(오늘처럼 바로 UNKNOWN) | XR34 (주입 쌍둥이 OS 무관 · 실제 좀비 macOS) | PR1 |
+| `rs-orphan-exited-before-ps-unknown` | `rust/rcmw/src/session.rs` | Python 과 같은 자리 · 같은 바꿈 | XR9 (OS 무관) | PR1 |
+| `rs-orphan-exited-before-ps-ignores-group` | `session.rs` | Python 과 같은 자리 · 같은 바꿈 | XR2 (OS 무관) | PR1 |
+| `rs-orphan-exited-before-ps-not-waited` | `session.rs` | 창 (a) 의 `gone_within(pgid, GONE_WAIT_SECONDS);` 줄을 지운다 | XR37 (끝나 가는 멤버 쌍둥이 OS 무관 · 실제 좀비 macOS) | PR1 |
+| `rs-orphan-zombie-leader-unknown` | `session.rs` | Python 과 같은 자리 · 같은 바꿈 | XR11 (macOS) · XR4 (OS 무관 — 하한 2.0 초) | PR1 |
+| `rs-orphan-eperm-confirmed-without-gone` | `session.rs` | Python 과 같은 자리 · 같은 바꿈 | XR4 (OS 무관) · XR31 (macOS) | PR1 |
+| `rs-orphan-leaderless-group-not-waited` | `session.rs` | 리더 없음 가지의 `gone_within` 줄을 지운다 | XR35 (끝나 가는 멤버 쌍둥이 OS 무관 · 실제 좀비 macOS) | PR1 |
 | `first-claim-not-spread` | `remote_worker.py` | `_first_claim_delay` 가 늘 0 | XR33 | PR2 |
 | `first-claim-ignores-stop` | `remote_worker.py` | 흩기 대기의 `stopping.wait` 결과를 버린다 | XR24 | PR2 |
-| `first-claim-lane1-waits` | `remote_worker.py` | 레인 1 도 흩기 대기를 한다(레인 조건 `lane >= 2` → `lane >= 1`) | XR22 | PR2 |
+| `first-claim-lane1-waits` | `remote_worker.py` | `_first_claim_delay` 안의 `if lane < 2: return 0.0` 을 `if lane < 1:` 로(레인 1 도 r 만큼 기다림) | XR22 (함수 값 · `stopping.wait` 0회 둘 다) | PR2 |
 | `rs-first-claim-not-spread` | `rust/rcmw/src/worker.rs` | `first_claim_delay` 가 늘 0 | XR33 | PR2 |
-| `rs-first-claim-ignores-stop` | `worker.rs` | 같은 것 | XR24 | PR2 |
-| `rs-first-claim-lane1-waits` | `worker.rs` | 같은 것 | XR22 | PR2 |
+| `rs-first-claim-ignores-stop` | `worker.rs` | 흩기 대기의 `stopping.wait` 결과를 버린다 | XR24 | PR2 |
+| `rs-first-claim-lane1-waits` | `worker.rs` | `first_claim_delay` 안의 `if lane < 2 { return 0.0; }` 를 `if lane < 1` 로 | XR22 (순수 함수 `first_claim_delay(1, 0.5) == 0.0` · 고리의 `reached` 에 `"first_claim_wait"` 없음 둘 다) | PR2 |
+
+레인 조건의 자리는 3판에서 정했다(2라운드 A5). 레인 조건은 `_first_claim_delay` / `first_claim_delay` 안에만 있고 고리는 레인 번호를 보지 않는다(§4.4). 그래서 lane1 변이는 순수 함수의 값을 바꾸고, 함수 값 단언과 고리 관찰 둘 다에서 빨개진다. 고리 관찰은 Python 에서는 `stopping.wait` 0회이고 Rust 에서는 `reach` 기록이다. 고리 안에 레인 조건을 따로 두는 구현은 §4.4 와 다르므로 P3 이 확인한다.
+
+플랫폼도 3판에서 다시 봤다(2라운드 참고 지적). orphan 변이마다 OS 와 무관한 시험이 하나 이상 있다. 2판은 `*-zombie-leader-unknown` 두 변이가 macOS 의 실제 좀비 시험(XR10 · XR11)에서만 빨개진다고 적었다. 실제로는 XR3 · XR4 의 하한(2.0 초)이 같은 변이를 OS 와 무관하게 잡는다.
 
 RL31 (b) 의 안전 쪽은 기존 변이 `m5tb-leaderless-group-confirmed` · `rs-m5tb-leaderless-group-confirmed`(F31)가 지킨다. 결정 445 의 기다림 뒤에 산 그룹을 확인됨으로 읽는 잘못을 막는 변이다. 기다림을 그 닻 줄 앞에 두므로 두 변이는 그대로 적용된다. 두 변이의 빨개질 시험에 XR36 의 새 시험을 더해도 된다(add-only). 기존 항목의 `tests` 를 고칠지는 P2 가 판단한다. 고치지 않아도 기존 시험이 빨개진다.
 
@@ -457,9 +662,11 @@ XR6 에는 변이를 두지 않는다. XR6 은 새 줄이 아니라 오늘 동�
 
 ### 7.3 시험 시간
 
-실제 좀비와 EPERM 을 쓰는 시험 가운데 2~5 초 걸리는 것이 있다. XR3 · XR4 · XR31 · XR36 은 2 초를 기다리고, XR31 의 실제 좀비 시험은 6 초 뒤에 좀비를 거둔다. 기존 RL31 (b) 시험 둘은 2 초 길어진다(F33). 20 초를 넘는 시험에는 `@pytest.mark.slow` 를 단다(AGENTS.md 「Traps」).
+실제 좀비와 EPERM 을 쓰는 시험 가운데 2~5 초 걸리는 것이 있다. XR1 · XR2 · XR3 · XR4 · XR31 · XR36 은 2 초를 기다리고, XR31 의 실제 좀비 시험은 6 초 뒤에 좀비를 거둔다. XR34 · XR35 · XR37 은 0.3 초 뒤에 멤버를 거두거나 끝나게 하므로 1 초 안팎이 걸린다. 기존 RL31 (b) 시험 둘은 2 초 길어진다(F33). 20 초를 넘는 시험에는 `@pytest.mark.slow` 를 단다(AGENTS.md 「Traps」).
 
-실제 좀비 시험은 macOS 에서만 돈다(결정 442). pytest 시험은 `skipif(sys.platform != "darwin")` 를, cargo 시험은 `#[cfg(target_os = "macos")]` 를 쓴다.
+실제 좀비 시험은 macOS 에서만 돈다(결정 442). pytest 시험은 `skipif(sys.platform != "darwin")` 를, cargo 시험은 `#[cfg(target_os = "macos")]` 를 쓴다. cargo 래퍼의 기대 수는 `sys.platform` 으로 나눈다(§4.9).
+
+실제 좀비는 `process_group=0` 으로 띄운 리더와 `process_group=<리더>` 로 띄운 멤버로 준비한다(F33 (2)). 기존 `_spawn_group` · `spawn_group` 은 setsid 로 새 세션을 만들기 때문에 이 준비에 쓸 수 없다.
 
 48 레인 e2e 에도 기존 RW12(c) 처럼 `@pytest.mark.slow` 를 단다. 새 e2e 는 넷이다(XR19/XR20 두 구현, XR28 두 구현). 걸리는 시간은 `—` 이고 PR2 가 잰다.
 
@@ -467,7 +674,7 @@ XR6 에는 변이를 두지 않는다. XR6 은 새 줄이 아니라 오늘 동�
 
 이 마일스톤은 main 릴리스로 끝나고 버전은 메인 세션이 정한다.
 
-다른 레포에서 가져온 내용은 없다. 보고서에 적힌 사용자 경로(`/Users/...`)는 레포 밖 핸드오프 폴더에만 있고 이 명세에는 옮기지 않는다. 데이터 폴더는 `~/.local/share/rcm-devtest-flaky` 꼴로만 적고, 측정 스크립트는 「레포 밖 scratchpad」라고만 적는다.
+다른 레포에서 가져온 내용은 없다. 보고서에 적힌 사용자 경로(`/Users/...`)는 레포 밖 핸드오프 폴더에만 있고 이 명세에는 옮기지 않는다. 데이터 폴더는 `~/.local/share/rcm-devtest-flaky` 꼴로만 적는다. 측정 스크립트는 §3.2.1 에 전문을 싣되 저장 경로는 싣지 않고 `<워크트리>` · `<D>` 같은 자리표시자만 쓴다. 출력에 나오는 pid 와 시각은 개인정보가 아니다.
 
 dev 에서 main 으로 가는 PR 전의 점검은 메인 세션의 절차대로 한다.
 
@@ -477,16 +684,16 @@ dev 에서 main 으로 가는 PR 전의 점검은 메인 세션의 절차대로 
 
 | # | 위험 | 막는 것 |
 |---|---|---|
-| R1 | 고침이 산 그룹을 확인됨으로 읽어 홀드를 풀고 같은 일이 두 번 돈다(되돌릴 수 없음) | 확인됨은 pid · 그룹 둘 다 ESRCH 일 때만(결정 429 · 430 · 445). XR1 · XR2 · XR3 · XR4 · XR5 · XR31 · XR36 + 변이 `*-ignores-group` · `*-eperm-confirmed-without-gone` · 기존 `m5tb-leaderless-group-confirmed` 짝 |
-| R2 | 기다림 2 초가 등록을 늦춘다 | 그 잡에서만, 최대 2 초. 진짜 EPERM(다른 uid)과 RL31 (b) 의 진짜 경우(리더 죽음 · 산 멤버)만 2 초를 다 쓴다. 둘 다 오늘 UNKNOWN 이고 63 초 재확인으로 가는 드문 길이다 |
+| R1 | 고침이 산 그룹을 확인됨으로 읽어 홀드를 풀고 같은 일이 두 번 돈다(되돌릴 수 없음) | 확인됨은 ESRCH 뒤에만: (a) · (c) 는 리더 pid ESRCH 를 본 뒤 기다림 끝의 그룹 ESRCH(결정 429 · 445 — 오늘 `remote_worker.py:1421-1425` 와 같은 증거), (b) 는 기다림 안에 pid · 그룹 둘 다 ESRCH(결정 430). pid 가 기다리는 동안 그룹 리더가 아닌 프로세스로 재사용되면 원래 그룹이 없어 CONFIRMED — 오늘 재사용 판정(`:1430-1431`)과 같고 산 그룹을 확인됨으로 읽는 길이 아니다(§4.10). XR1 · XR2 · XR3 · XR4 · XR5 · XR31 · XR36 + 변이 `*-ignores-group` · `*-eperm-confirmed-without-gone` · 기존 `m5tb-leaderless-group-confirmed` 짝 |
+| R2 | 기다림 2 초가 등록을 늦춘다 | 2 초를 다 쓰는 것은 그룹이 남는 잡뿐이다: 진짜 EPERM(다른 uid), RL31 (b) 의 진짜 경우(리더 죽음 · 산 멤버, 창 (a) 뒤 포함). 좀비가 남는 경우는 약 1 ms(M9). 등록 전 판정은 잡을 하나씩 차례로 보므로(F12, `remote_worker.py:2115-2119`, `session.rs:591-594`) 그런 잡이 J 개면 등록이 약 2J 초 늦다. J 는 그 죽은 세션이 죽을 때 돌던 잡 수 이하이고 레인은 1~64(`config.py:2107-2108`) → 한 죽은 세션에 최대 128 초(48 레인이면 96 초). 같은 판정의 기존 grace 길이 이미 잡마다 최대 12 초(기본 `grace_seconds` 10 + 2, F35)를 차례로 쓰므로 새 기다림은 그 크기를 넘지 않는다. 그런 잡은 모두 오늘 UNKNOWN 으로 63 초 재확인에 가는 드문 잡이다. 재확인은 잡마다 따로 도는 타이머라 쌓이지 않고 heartbeat 를 막지 않는다(F35). 묶지 않는 이유는 결정 446 |
 | R3 | 흩기가 레인 2 시험을 늦추거나 깨뜨린다 | Python: `tests/test_worker_m5q_drain.py`(`Rig.worker` 기본 레인 2, `:160`)를 가장 나쁜 대기 0.999 초로 흉내 내 44 개 모두 통과(M10) — rig 변경 없음. 드레인은 대기 중인 레인을 기다린다(F32). Rust: `rw21_drain_a_…`(`worker.rs:4498`, 레인 2)는 흉내를 못 냈다 → P2 가 고친 뒤 돌린다(§6 15). 깨지면 그 시험의 기다림만 늘리지 않고 원인을 §13 에 적는다 |
 | R4 | 두 구현이 어긋난다 | 행마다 두 구현, 같은 로그 바이트, 짝 변이 |
 | R5 | 흩기만으로 부하 큰 맥미니에서 시작 503 이 다 안 사라진다(보고서 확신 「Medium」) | XR27 루프(`/api/status` 기준). 남으면 서버 쪽 S1 을 새 명세로(이 계획의 §13 이 아니라 새 승인). `/worker/*` 503 수는 루프가 모아 보고한다 |
 | R6 | 형제 세션이 같은 문제를 반대로 고친다 | spec PR 전에 메인 세션이 `git fetch` 뒤 dev 의 `[Unreleased]` · 열린 PR 을 다시 본다 |
 | R7 | 운영 반영 때 Rust 고침이 안 닿는다(서버가 내주는 `rcmw` 가 옛 판) | §6 18 — 새 판 바이너리를 먼저 놓는다 |
-| R8 | Linux 의 좀비 동작이 다르다 | 고침은 ESRCH 만 믿는다(§4.9). 실제 좀비 시험은 macOS 표식(결정 442), 규칙은 주입 쌍둥이(XR31 · XR34)가 OS 무관하게 본다. Linux 실행 증거는 m5u 결정 370 대로 없음 |
+| R8 | Linux 의 좀비 동작이 다르다 | 고침은 ESRCH 만 믿는다(§4.9). 실제 좀비 시험은 macOS 표식(결정 442), 규칙은 OS 무관 시험(주입 XR1~XR4 · XR8 · XR9 · XR34 쌍둥이 · XR37 Python 쌍둥이, 끝나 가는 멤버 XR35 · XR37 Rust 쌍둥이, XR36)이 본다. cargo 래퍼 기대 수는 플랫폼으로 나눠 비 macOS 에서 거짓 빨강이 없다(F36). Linux 실행 증거는 m5u 결정 370 대로 없음 |
 | R9 | 기존 시험 단언이 몰래 약해진다 | §6 14 를 P3 이 본다 |
-| R10 | 부하 평균 15 에서 launchd 가 좀비를 2 초 안에 거두지 못한다(XR13 · XR16 이 기댐) | 부하 평균 약 9 에서 잰 최대 1.6 ms(M9) — 2 초는 1000 배가 넘는 여유. 넘으면 UNKNOWN → 63 초 재확인(오늘과 같음, 안전 쪽)이고 XR16 루프의 실패로 보인다. 15 의 값은 `—`(§3.3) |
+| R10 | 1 분 부하 평균 15 에서 launchd 가 좀비를 2 초 안에 거두지 못한다(XR13 · XR16 이 기댐) | 1 분 부하 평균 약 6.6(15 분 평균 14.95)에서 잰 최대 0.9 ms(M9, §3.2.1 로 다시 잴 수 있다) — 2 초는 2000 배가 넘는 여유. 넘으면 UNKNOWN → 63 초 재확인(오늘과 같음, 안전 쪽)이고 XR16 루프의 실패로 보인다. 1 분 평균 15 의 값은 `—`(§3.3) |
 
 ## 10. 요청자 문서에 돌려줄 것
 
@@ -499,7 +706,7 @@ dev 에서 main 으로 가는 PR 전의 점검은 메인 세션의 절차대로 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
 | 428 | 범위 | 두 시험이 잡은 것은 제품 결함 — 두 워커 구현을 고친다. 시험 한도 · 단언은 그대로. 버린 안: `wait_state` 를 63 초 넘게(감독 잡이 1 분 넘게 `running` 인 결함을 숨김), 다시 돌리기 · 격리 | 추천(위임 · 사후 보고) | 오너 말은 「흔들리는 시험 두 건」 — 이 계획은 시험이 아니라 제품을 고친다 |
-| 429 | 창 (a) | 신원을 못 읽으면(Python `remote_worker.py:1426-1429`, Rust `session.rs:198-203`) `_pid_alive` · `_group_alive` 를 한 번 더 보고 둘 다 ESRCH 면 CONFIRMED, 아니면 오늘대로 로그 + UNKNOWN. 두 구현. 버린 안: `ps` 다시 읽기 · 못 읽으면 확인됨 | 추천(위임 · 사후 보고) | — |
+| 429 | 창 (a) | 신원을 못 읽으면(Python `remote_worker.py:1426-1429`, Rust `session.rs:198-203`) 리더 pid 를 다시 본다. 살아 있으면 기다리지 않고 오늘대로 `cannot verify process` 로그 + UNKNOWN. 없으면(3판) 결정 445 와 같은 기다림 `_gone_within(pgid, 2)` / `gone_within(pgid, GONE_WAIT_SECONDS)`(결과는 버림) 뒤 그룹이 ESRCH 면 CONFIRMED, 남으면 오늘대로 로그 + UNKNOWN, 신호 0. 두 구현. 이유: 창 (a) 는 리더가 거둬지는 순간에만 열리고 그때 멤버 좀비가 약 1 ms 간격으로 거둬지는 중일 수 있다(F15, M9 — 2라운드 B1). 버린 안: `ps` 다시 읽기 · 못 읽으면 확인됨 · 기다림 없이 한 번만 다시 보기(2판) · 산 리더에서도 기다리기 | 추천(위임 · 사후 보고) | — |
 | 430 | 창 (b) | SIGTERM 의 `killpg` EPERM → 2 초 동안 pid · 그룹 ESRCH 를 기다려 사라지면 CONFIRMED, 남으면 새 로그 `orphan #<N>: cannot signal process group <pgid> — not touching it` + UNKNOWN. 새 도우미 `_gone_within` / `gone_within`. 시험 시각 범위는 `2.0 ≤ t < 5.0` 초(상한은 grace 고리가 아님만 가름, 부하 여유). 버린 안: EPERM = 바로 확인됨 · `ps -o stat=` 로 좀비 판정 · grace + 2 기다림 · 재확인 당기기 | 추천(위임 · 사후 보고) | 새 로그 줄(요청에 정의 없음) |
 | 431 | 공유 신원 함수 | `_pid_alive` · `_group_alive` · `process_start` · `ident::*` 는 그대로. 판정 안에서만 다시 본다. 짝 상태 · 러너 영향 0 → XR17 · XR18 · Q6 뺌 | 추천(위임 · 사후 보고) | — |
 | 432 | 좀비 리더 + 산 멤버(Q2) | 오늘대로 그룹에 신호를 보내고 멈춘 뒤 확인. 근거: 좀비의 시작 문자열이 신원을 증명(M8), 좀비가 pid 를 쥐는 동안 재사용 없음. 이것은 일부러 RL31 (b)(리더 pid 가 없는 그룹)가 아니다 — 좀비 리더는 pid 를 쥐어 신원이 유효하다. 버린 안: UNKNOWN(산 멤버가 63 초 재확인까지 남음) | 추천(위임 · 사후 보고) — 결정 페이지 Q2 | — |
@@ -509,13 +716,14 @@ dev 에서 main 으로 가는 PR 전의 점검은 메인 세션의 절차대로 
 | 436 | 일시정지 중 시작(Q4) | 흩기가 `paused` 검사보다 앞이라 각 레인의 위상이 `wait(1.0)` 격자에 남는다 — 따로 코드 없이 범위에 넣고 XR28 로 확인 | 추천(위임 · 사후 보고) | — |
 | 437 | 등록 대기 도우미(Q5) | 200 이 아니면 바로 `AssertionError`(상태 코드 · 본문), 다시 묻지 않음. `OSError` 는 지금처럼 「아직」. 버린 안: 「아직」으로 다시 묻기 · 그대로 | 추천(위임 · 사후 보고) — 결정 페이지 Q5 | — |
 | 438 | 부하 루프 횟수 · 실패의 뜻(Q3) | XR16 180 회(루프 둘 × 90): 고치지 않은 코드가 통과할 확률 (59/60)^180 ≈ 4.9 %. XR27 구현마다 60 회: Rust 기준선 1/20 이면 (19/20)^60 ≈ 4.6 %. Python 기준선 `—`. XR27 의 실패는 `/api/status` 비 200 · 도우미 실패 · 시험의 다른 단언이고 `/worker/*` 503 은 세어 보고만 한다(RW12 (c) 는 `/api/status` 만 요구, `docs/m5u-workplan.md:1035`) | 추천(위임 · 사후 보고) — 결정 페이지 Q3 | — |
-| 439 | XR23 시각 범위(Q1) | 마지막 레인의 첫 claim 이 레인 1 의 첫 claim 보다 0.3 초 이상 5.0 초 미만 늦다. 레인 1 대기는 0(XR22). 하한 0.3: 47 개 균등 난수의 최댓값이 0.3 미만일 확률 0.3^47. 상한 5.0: 누적 대기 같은 큰 잘못만 가르고 부하(평균 약 15)의 여유를 둔다 — 폭 1.0 초는 XR33 이 결정적으로 본다 | 추천(위임 · 사후 보고) — 결정 페이지 Q1 | — |
+| 439 | XR23 시각 범위(Q1) | 레인 2..48 의 첫 claim 가운데 가장 늦은 것이 레인 1 의 첫 claim 보다 0.3 초 이상 5.0 초 미만 늦다(3판: 「마지막 레인」을 이렇게 고침 — 레인 48 하나로 읽으면 확률 0.3 으로 실패). 레인 1 대기는 0(XR22). 하한 0.3: 47 개 균등 난수의 최댓값이 0.3 미만일 확률 0.3^47. 상한 5.0: 누적 대기 같은 큰 잘못만 가르고 부하(평균 약 15)의 여유를 둔다 — 폭 1.0 초는 XR33 이 결정적으로 본다 | 추천(위임 · 사후 보고) — 결정 페이지 Q1 | — |
 | 440 | PR 분할 · 레인 | PR1 고아 판정 · PR2 첫 claim + 도우미, 물결 1 에서 함께. 둘 다 full(신호 · 재시작 / 동시성 조건) | 추천 — 결정 페이지(레인은 오너의 답) | — |
 | 441 | 문서 | CHANGELOG `Fixed` 두 줄만. `docs/configuration.md:1779-1780` 의 약속을 되살리는 고침이고 흩기는 1 초 미만이라 문서 안 고침. 버린 안: `lanes` 설명에 한 줄 | 추천(위임 · 사후 보고) | — |
-| 442 | Linux · 플랫폼 표식 | 주입 시험(XR1~XR4 · XR8 · XR9 · XR31 쌍둥이 · XR34 쌍둥이)은 OS 무관. 실제 좀비 시험(XR6 · XR10 · XR11 · XR12 · XR31 · XR34 · XR35 의 실제 좀비 부분)은 pytest `skipif(sys.platform != "darwin")` · cargo `#[cfg(target_os = "macos")]` — macOS 의 「좀비만 든 그룹에 `killpg` EPERM」(M8)에 기대고 Linux 의 답은 `—`. Linux 증거는 m5u 결정 370 대로 없음 | 추천(위임 · 사후 보고) | — |
-| 443 | 변이 | §7.2 의 16 개(Python 8 · Rust 8). XR6 은 변이 없음(오늘 동작을 잠그는 행) | 추천(위임 · 사후 보고) | — |
+| 442 | Linux · 플랫폼 표식 | OS 무관: 주입(XR1~XR4 · XR8 · XR9 · XR34 쌍둥이 · XR37 Python 쌍둥이), 진짜 프로세스(XR36, XR35 · XR37 의 Rust 「끝나 가는 멤버」 쌍둥이). 실제 좀비 시험(XR6 · XR10 · XR11 · XR12 · XR31 · XR34 · XR35 · XR37 의 실제 좀비 부분)은 pytest `skipif(sys.platform != "darwin")` · cargo `#[cfg(target_os = "macos")]` — macOS 의 「좀비만 든 그룹에 `killpg` EPERM」(M8)에 기대고 Linux 의 답은 `—`. 실제 좀비 준비는 `process_group=0` 리더 + `process_group=<리더>` 멤버(setsid 도우미는 EPERM, F33). cargo 래퍼 `session::tests::xr` 기대 수는 `6 + (6 if sys.platform == "darwin" else 0)`(F36). XR31 의 2판 Linux 쌍둥이는 XR3 과 겹쳐 뺌. Linux 증거는 m5u 결정 370 대로 없음 | 추천(위임 · 사후 보고) | — |
+| 443 | 변이 | §7.2 의 18 개(Python 9 · Rust 9, PR1 12 · PR2 6). 3판에서 `orphan-exited-before-ps-not-waited` · `rs-orphan-exited-before-ps-not-waited`(→ XR37) 더함. lane1 변이의 자리는 `_first_claim_delay` / `first_claim_delay` 안의 레인 조건이고 XR22 가 함수 값과 고리 관찰(Python `stopping.wait` 0회 · Rust `reach("first_claim_wait")` 없음)로 잡는다. orphan 변이마다 OS 무관 시험이 하나 이상. XR6 은 변이 없음(오늘 동작을 잠그는 행) | 추천(위임 · 사후 보고) | — |
 | 444 | 서버 쪽 고침 | 버림: S1 `/api/status` 칸 분리 · S2 `max_concurrent_requests` 올리기 · S3 서버가 claim 늦추기(§4.5). 흩기로 남는 `/api/status` 503 이 XR27 에 보이면 새 명세 | 추천(위임 · 사후 보고) | in 파일이 대안으로 따져 보라 한 것 — 고르지 않음 |
-| 445 | 창 (c): 리더 없음 · 그룹 산 것 | 리더가 없으면 `_gone_within(pgid, 2)` / `gone_within(pgid, GONE_WAIT_SECONDS)` 로 2 초 기다린 뒤(사라지면 CONFIRMED) 그대로 `leader gone but its group is alive` + UNKNOWN, 신호 0. 기다림은 기존 `if _group_alive(pgid):` 줄 앞에(변이 닻 유지, F31). RL31 (b) 안전 규칙 그대로(XR36). 버린 안: XR13 로그 목록에만 더함 · `ps -o stat=` 로 좀비 판정 · 리더 없음 + EPERM = 없음 · 감독자 고침 · 신원 다시 보기에도 기다림 | 추천(위임 · 사후 보고) | 리더 없는 산 그룹의 「모름」이 2 초 늦게 나온다(요청에 정의 없음) |
+| 445 | 창 (c): 리더 없음 · 그룹 산 것 | 리더가 없으면 `_gone_within(pgid, 2)` / `gone_within(pgid, GONE_WAIT_SECONDS)` 로 최대 2 초 기다린다(결과는 버림). 그 뒤 기존 줄 그대로: 그룹이 ESRCH 면 CONFIRMED, 남으면 `leader gone but its group is alive` + UNKNOWN, 신호 0. 증거는 「리더 pid ESRCH 를 본 뒤 그룹 ESRCH」(3판에서 글을 설계에 맞춤 — 2판의 「pid 와 그룹 둘 다 · 재사용이면 UNKNOWN」은 설계와 어긋났다). 기다리는 동안 pid 가 그룹 리더가 아닌 프로세스로 재사용되면 원래 그룹이 없어 CONFIRMED(오늘 `remote_worker.py:1430-1431` 의 재사용 판정과 같음), 새 그룹의 리더면 UNKNOWN. 그 길에는 행을 두지 않음(Excluded (rare), §4.10). 기다림은 기존 `if _group_alive(pgid):` 줄 앞에(변이 닻 유지, F31). RL31 (b) 안전 규칙 그대로(XR36). 버린 안: XR13 로그 목록에만 더함 · `ps -o stat=` 로 좀비 판정 · 리더 없음 + EPERM = 없음 · 감독자 고침 · `_gone_within` 결과로 판정(닻이 깨짐). 2판의 버린 안 「신원 다시 보기에도 기다림」은 3판에서 받아들임(결정 429) | 추천(위임 · 사후 보고) | 리더 없는 산 그룹의 「모름」이 2 초 늦게 나온다(요청에 정의 없음) |
+| 446 | 등록 전 판정의 누적 기다림(3판, 2라운드 A6 = B3) | 묶지 않고 상한을 적는다. 등록 전 판정(`prepare_sessions` `remote_worker.py:2115-2119` · Rust `SessionDir::prepare` `session.rs:591-594`)은 잡을 하나씩 보므로 결정 429 · 430 · 445 의 2 초는 그룹이 남는 잡(산 멤버 · 진짜 EPERM)마다 쌓인다: 그런 잡 J 개 → 등록이 약 2J 초 늦다. J ≤ 그 세션이 죽을 때 돌던 잡 수 ≤ 레인 수(1~64, `config.py:2107-2108`) → 한 죽은 세션에 최대 128 초(48 레인 96 초). 같은 판정의 기존 grace 길(SIGTERM 을 무시하는 그룹마다 `grace_seconds` + 2, 기본 12 초, F35)보다 작다. 좀비만 남는 경우는 약 1 ms(M9)라 쌓이지 않는다. 재확인은 잡마다 따로 도는 타이머라 쌓이지 않고 heartbeat 를 막지 않는다. 버린 안: ① 판정 전체에 기한 하나(뒤에 놓인 잡일수록 덜 기다려 폴더 순서가 판정을 바꾸고, 재확인도 같은 `judge_orphan` 을 불러 서명이 바뀜) ② 잡들을 한꺼번에 기다림(지금 차례로 도는 판정을 두 단계로 나누는 큰 고침 — 얻는 것은 드문 잡의 등록 시각뿐) | 추천(위임 · 사후 보고) | 그룹이 남는 잡마다 등록이 최대 2 초 늦다(요청에 정의 없음) |
 
 ## 12. 격리 반박에서 바뀐 것
 
@@ -564,5 +772,22 @@ scenario-author 의 표에서 옮기면서 빼거나 고치거나 더한 행이�
 | 결정 432 를 §1.2 에 RL31 (b) 와 구별해 적기(제안) | LOW | §1.2 에 없음 | §1.2 · §4.2 · 결정 432 행에 「일부러 RL31 (b) 가 아니다 — 좀비는 pid 를 쥐어 신원이 유효」 | 432 고침 |
 | unknown: 부하에서 launchd 가 감독자 좀비를 2 초 안에 거두는가 | unknown | §3.3 `—` | 잼(M9): 부하 평균 약 9 에서 300 회 최대 1.6 ms. 15 는 `—`, 위험 R10 | — |
 | unknown: lanes=2 rig 시험이 레인 2 의 첫 claim 시각에 기대는가(R3) | unknown | `:619` · `:789` · `:846` 셋만 들고 「P2 가 확인」 | `Rig.worker` 기본 레인 2(`:160`)라 그 파일 전체가 대상. 가장 나쁜 대기로 흉내 내 44 개 통과(M10) → rig 변경 없음. 드레인은 대기 레인을 기다린다(F32). Rust `rw21_drain_a_…` 는 P2 가 돌린다 | — |
+
+### 2라운드
+
+검증 기록은 PR #335 에 남은 `verify-round: e32f53121ee125fb8e33e1e7674f3cbb4f753508 stage=P1 verifiers=2 high=0 medium=1 low=9 unknown=1` 이다. 받아들이지 않은 지적은 A2 의 대응 부분 하나다. A2 는 sleep 을 늘리거나 로그 줄을 기다리게 하자고 했고, 받아들이지 않은 이유는 아래 표의 A2 행에 적었다. 나머지 지적은 모두 받아들였다.
+
+| 지적 | 등급 | 2판 | 3판 | 결정 |
+|---|---|---|---|---|
+| B1 창 (a) 다시 보기에 기다림이 없다 — 창 (a) 는 리더가 거둬지는 순간에만 나고 그때 멤버 좀비가 약 1 ms 간격으로 거둬지는 중이라, 다시 보기가 「리더는 거둬졌고 멤버는 좀비」를 보는 일이 독립적으로 드문 일이 아니다 | MED | 한 번만 다시 봄(기다림 없음). 「1 ms 안에 겹쳐야 해서 드물다」(§4.1, Excluded (rare) 줄, 결정 445 의 버린 안 ⑤) | 리더 pid 가 없으면 결정 445 와 같은 `_gone_within` / `gone_within` 2 초 기다림 뒤 그룹으로 판정(§4.1). 리더가 살면 기다리지 않음(XR5 그대로). 그 Excluded 줄은 뺌. 새 행 XR37(두 구현, 실제 좀비 + OS 무관 쌍둥이), 새 변이 `orphan-exited-before-ps-not-waited` · `rs-orphan-exited-before-ps-not-waited`. XR1 · XR2 에 2 초 시각 범위. XR8 의 로그 줄 `cannot verify process` 는 1판부터 XR13 의 「없어야 할 줄」 목록에 있다 — 고칠 것 없음 | 429 · 443 · 445 고침 |
+| A1 = B2 결정 445 · §0 · §4.10 · R1 의 「pid 와 그룹 둘 다 없어야 CONFIRMED, 재사용이면 UNKNOWN」과 결과를 버리는 설계가 어긋남 | LOW | 글: pid · 그룹 둘 다. 설계: 결과를 버리고 기존 `_group_alive` 줄로 판정 | 글을 설계에 맞춤: (a) · (c) 는 「리더 pid ESRCH 를 본 뒤 그룹 ESRCH」, (b) 만 「pid · 그룹 둘 다」. 그룹 리더가 아닌 프로세스로의 재사용은 CONFIRMED(오늘 `remote_worker.py:1430-1431` 의 재사용 판정과 같음), 새 그룹 리더로의 재사용은 UNKNOWN. 잠그는 행은 두지 않음 — 2 초 안 pid 재사용은 Excluded (rare) 줄(그 줄을 고쳐 적음), 결과가 오늘 판정과 같고, 안전 쪽은 XR36 · 기존 `m5tb-leaderless-group-confirmed` 짝이 잠근다. 설계를 글에 맞추는 안은 기존 변이 닻을 깨서 버림(§4.10 ⑤) | 445 고침 |
+| A6 = B3 등록 전 판정이 잡마다 2 초씩 쌓인다(48 레인이면 최대 96 초) | LOW | R2 · §4.10 「그 잡에서만」 | 상한을 적음: 그룹이 남는 잡 J 개 → 약 2J 초, 한 죽은 세션에 최대 128 초(64 레인). 기존 grace 길이 잡마다 최대 12 초를 이미 차례로 쓴다(F35). 묶는 안 둘(기한 하나 · 한꺼번에 기다림)은 이유와 함께 버림. R2 · XR36 · §0 에 반영 | 446 새로 |
+| A2 `m5tb_live.sh:2898-2902` 의 RL31(b) 실기 줄이 `sleep 5` 뒤 grep — 445 로 그 줄이 2 초 늦어진다 | LOW | F34 에 정적 잠금 시험만 | F34 에 하네스를 더함(`:2897-2902`, `:1477`, `:334`). 대응(sleep 늘리기 · 줄 기다리기)은 **받아들이지 않음**: 그 줄은 등록 전 판정에서 나오고(Python `remote_worker.py:3797` → `:3801`, Rust `worker.rs:2114` → `:2127`), 로그는 바로 나가며(`remote_worker.py:1609` flush, `session.rs:503-505`), `worker_start` 는 등록을 30 초까지 기다린 뒤 돌아온다(`m5tb_live.sh:2273`). 2 초는 그 30 초 안에서 쓰이고 `sleep 5` 는 줄이 이미 있는 뒤에 시작한다. PR1 범위에 「하네스 안 고침」과 이유를 적음 | — |
+| A3 cargo 래퍼 `ran()` 은 접두어마다 `passed >= want`, cargo 가 없을 때만 건너뜀 — `#[cfg(target_os = "macos")]` 시험이 비 macOS 에서 수를 모자라게 한다 | LOW | 래퍼 기대 수 언급 없음 | 접두어 `session::tests::xr` 기대 수를 `6 + (6 if sys.platform == "darwin" else 0)` 으로(§4.9, F36). 접두어를 따로 두는 안은 버림 | 442 고침 |
+| A4 XR23 · 결정 439 의 「마지막 레인」 | LOW | 「마지막 레인의 첫 claim」 | 「레인 2..48 의 첫 claim 가운데 가장 늦은 것」(레인 48 하나면 0.3 확률로 실패) | 439 고침 |
+| A5 `rs-first-claim-lane1-waits` 의 자리가 「같은 것」뿐 — 레인 조건이 고리 안에 있으면 XR22 Rust 칸이 못 잡는다 | LOW | 자리 미정, XR22 Rust 는 순수 함수 값만 | 레인 조건은 `_first_claim_delay` / `first_claim_delay` 안에만, 고리는 대기 > 0 일 때만 기다림(§4.4). 두 lane1 변이의 바꿈을 그 줄로 적음. XR22 Rust 에 고리 관찰(`reach("first_claim_wait")` 이 `reached` 에 없음, F37) 더함 — Python 의 「`stopping.wait` 0회」와 같은 꼴 | 443 고침 |
+| B4 XR34 · XR35 의 실제 좀비 준비 — `_spawn_group`(setsid) · `spawn_group`(setsid)으로는 다른 세션의 그룹에 `setpgid` 할 수 없다(EPERM) | LOW | 「리더 그룹에 `os.setpgid` 로 넣은 자식」 · 「`process_group(<리더>)`」 | 리더를 시험 세션 안의 자기 그룹으로(`Popen(…, process_group=0)` · `Command::process_group(0)`), 멤버를 `process_group=<리더 pid>` 로. 기존 setsid 도우미는 쓰지 않는다(F33 (2)). M8 (2) 를 이 준비로 다시 쟀다(§3.2.1) | 442 고침 |
+| (참고) `orphan-zombie-leader-unknown` 두 변이는 darwin 가드 시험으로만 빨개진다 · XR31 의 Linux 쌍둥이가 XR3 과 같은 준비면 중복 | 참고 | 두 변이의 빨개질 시험 XR10 · XR11 만, XR31 에 주입 쌍둥이 | XR3 · XR4 의 하한 2.0 초가 두 변이를 OS 무관하게 잡는다 — §7.2 표에 OS 를 적음. XR31 쌍둥이는 XR3 과 겹쳐 뺌. XR35 · XR37 Rust 에 「끝나 가는 멤버」 OS 무관 쌍둥이를 두어 Rust 의 not-waited 변이도 OS 무관하게 잡힘 | 442 · 443 고침 |
+| unknown: M8~M10 은 저장소 밖 측정이라 읽기만으로 확인 못 함 | unknown | 「레포 밖 scratchpad 스크립트」 | 스크립트 둘의 전문과 실행 명령 · 출력을 §3.2.1 에 실음(저장소 밖 경로 없음). 3판에서 그 스크립트로 다시 쟀다: M8 같은 답, M9 최대 0.9 ms(1 분 부하 6.6), M10 44 passed · 대조 실패 | — |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
