@@ -1104,12 +1104,66 @@ class StatusPoller:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            at = time.monotonic()
-            try:
-                self.codes.append((at, self.cross.server.get("/api/status", self.cross.client)[0]))
-            except OSError as e:
-                self.errors.append(f"{at:.3f} {e!r}")
+            self.read_once()
             self._stop.wait(STATUS_EVERY)
+
+    def read_once(self) -> None:
+        """`/api/status` 를 한 번 읽는다 — 스레드가 `STATUS_EVERY` 마다 부른다."""
+        at = time.monotonic()
+        try:
+            self.codes.append((at, self.cross.server.get("/api/status", self.cross.client)[0]))
+        except OSError as e:
+            self.errors.append(f"{at:.3f} {e!r}")
+
+    def check(self, seconds: float) -> None:
+        """`seconds` 초를 지켜본 폴러의 판정 — 받은 답이 모두 200 이고 연결 실패가 없다."""
+        codes = [c for _, c in self.codes]
+        assert set(codes) == {200}, sorted(set(codes))
+        assert self.errors == [], self.errors
+
+
+class _StatusAnswers:
+    """`/api/status` 의 답을 차례로 내주는 가짜 서버 — 예외는 그대로 던진다(`E2EServer.get` 의 꼴).
+    `Cross` 자리에도 그대로 들어간다(`server` 는 자기 자신, `client` 는 토큰)."""
+
+    def __init__(self, answers: list[int | OSError]):
+        self.answers = list(answers)
+        self.server = self
+        self.client = "token"
+
+    def get(self, path: str, token: str | None = None) -> tuple[int, Any]:
+        got = self.answers.pop(0)
+        if isinstance(got, OSError):
+            raise got
+        return got, {}
+
+
+def _polled(answers: list[int | OSError]) -> StatusPoller:
+    """스레드 없이 `read_once` 를 답 수만큼 부른 폴러 — 시계를 기다리지 않는다."""
+    poll = StatusPoller(_StatusAnswers(answers))  # type: ignore[arg-type]
+    for _ in answers:
+        poll.read_once()
+    return poll
+
+
+def test_xr19_a_status_read_that_times_out_is_no_answer_not_a_failure():
+    """XR19 — 받은 답이 모두 200 이고 충분하면 그 사이의 시한 초과(`E2EServer.get` 의 5 초 소켓
+    시한) · 연결 오류는 실패가 아니다. 「답 없음」 으로 따로 세어 찍기만 한다(P3 1라운드 A3 = B2:
+    부하 평균 15 에서 느린 답 하나가 48 레인 시험을 503 이 아닌 시한 초과로 빨갛게 했다)."""
+    _polled([200] * 12 + [TimeoutError("timed out"), ConnectionResetError(54, "reset")]).check(12)
+
+
+def test_xr19_a_503_answer_still_fails_the_status_check():
+    """XR19 — 503 은 답이다. 다른 답이 모두 200 이어도 폴러 판정은 상태 코드를 담아 실패한다."""
+    with pytest.raises(AssertionError, match="503"):
+        _polled([200] * 20 + [503]).check(12)
+
+
+def test_xr19_too_few_status_answers_fail_the_status_check():
+    """XR19 — 지켜본 시간에 견줘 답이 너무 적으면(초마다 `MIN_STATUS_ANSWERS_PER_SECOND` 개 미만)
+    「지켜봤다」 고 말할 수 없어 실패한다. 답이 모두 시한을 넘겨도 초록이 되지 않게 한다."""
+    with pytest.raises(AssertionError, match="answers"):
+        _polled([200] * 5 + [TimeoutError("timed out")] * 3).check(12)
 
 
 def _admin_post(cross: Cross, path: str) -> int:
@@ -1155,9 +1209,7 @@ def test_xr19_xr20_xr23_48_lanes_spread_their_first_claims_and_status_never_503(
         poll.stop()
         reqs = rec.snapshot()
         print(f"worker 503: {_worker_503s(reqs)}")
-        codes = [c for _, c in poll.codes]
-        assert set(codes) == {200}, sorted(set(codes))
-        assert poll.errors == [], poll.errors
+        poll.check(WATCH_SECONDS)
         firsts = _first_claims(reqs)
         assert sorted(firsts) == list(range(1, 49)), sorted(firsts)
         late = max(firsts[lane] for lane in range(2, 49)) - firsts[1]
@@ -1188,9 +1240,7 @@ def test_xr28_48_lanes_started_while_paused_stay_spread_after_the_resume(cross, 
         poll.stop()
         reqs = rec.snapshot()
         print(f"worker 503: {_worker_503s(reqs)}")
-        codes = [c for _, c in poll.codes]
-        assert set(codes) == {200}, sorted(set(codes))
-        assert poll.errors == [], poll.errors
+        poll.check(WATCH_SECONDS)
         firsts = _first_claims(reqs, since=resumed)
         assert sorted(firsts) == list(range(1, 49)), sorted(firsts)
         spread = max(firsts.values()) - min(firsts.values())
