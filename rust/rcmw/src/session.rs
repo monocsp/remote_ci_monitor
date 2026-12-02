@@ -1538,9 +1538,14 @@ mod tests {
 
     /// 「끝나 가는 멤버」: 표식 파일이 생기면 끝난다. 끝난 멤버는 고아라 launchd · init 이 거둔다 —
     /// 고아를 거두지 않는 PID 1 의 Linux 컨테이너(init 없이 시험이 PID 1)에서는 좀비로 남아 이
-    /// 쌍둥이가 빨개질 수 있다(§4.9)
+    /// 쌍둥이가 빨개질 수 있다(§4.9). 고리는 600 번(30 초 남짓)에서 스스로 끝난다 — 시험이 단언에서
+    /// 빨개지면(변이를 넣은 실행이 늘 그렇다) `mark_after` 의 스레드가 표식을 쓰기 전에 시험
+    /// 프로세스가 끝나고, 상한이 없으면 고리가 빌드 머신에 영영 남는다
     fn ending_member(marker: &Path) -> String {
-        format!("(while [ ! -e {} ]; do sleep 0.05; done)", marker.display())
+        format!(
+            "(n=0; while [ ! -e {} ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done)",
+            marker.display()
+        )
     }
 
     /// `seconds` 뒤 표식 파일을 만들고 그 시각을 남기는 스레드. 시각은 표식을 쓰기 앞에 남긴다 —
