@@ -8,6 +8,11 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Fixed
+- **A worker with many lanes no longer sends all its first claims at the same instant.** Lane 1
+  claims at once as before; lanes 2 and up each wait a random 0 to 1 second before their first
+  claim. With 48 lanes the first claims used to arrive within about 10 ms, went over the server's
+  limit of 32 concurrent requests, and `/api/status` answered 503 at that moment. Both the Python
+  and the Rust worker do this; the jitter after an empty answer is unchanged. ([#338](https://github.com/monocsp/remote_ci_monitor/pull/338))
 - **A worker restarted after `kill -9` closes a job whose process group has just ended at once,
   instead of leaving it `running` for about a minute (M5x).** When the group ended while the new
   worker was checking it (the leader exited between two checks, or only an unreaped zombie leader

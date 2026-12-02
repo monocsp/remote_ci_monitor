@@ -3206,7 +3206,24 @@ class RemoteWorker:
         """
         return base + self.rand_fn() * base
 
+    def _first_claim_delay(self, lane: int) -> float:
+        """레인이 첫 claim 앞에서 쉬는 초(M5x 결정 434 · 435). 레인 1 은 0, 레인 k ≥ 2 는
+        `[0, CLAIM_MIN_INTERVAL)` — 지터와 같은 난수원.
+
+        레인 스레드는 첫 heartbeat 뒤 한꺼번에 뜬다. 흩지 않으면 레인 48 개의 첫 claim 이 10 ms 안에
+        몰려 서버의 동시 요청 상한(32)을 넘고, 그 순간 `/api/status` 까지 503 이다(m5x §3.2 M4).
+        레인 번호로 정한 고정 간격은 쓰지 않는다 — 함께 재부팅한 워커들이 같은 격자에 묶인다.
+        """
+        if lane < 2:  # mutcheck: first-claim-lane1-waits
+            return 0.0
+        return self.rand_fn() * CLAIM_MIN_INTERVAL  # mutcheck: first-claim-not-spread
+
     def _lane_loop(self, lane: int) -> None:
+        # 흩기는 고리 앞이다 — `finishing` · 드레인 · 열린 큐 · `paused` 검사는 대기 뒤 첫 바퀴에서
+        # 그대로 돌고, 일시정지 중에 뜬 레인도 흩어진 위상을 지닌다(결정 436). 대기는 정지로 끊긴다
+        delay = self._first_claim_delay(lane)
+        if delay > 0 and self.stopping.wait(delay):  # mutcheck: first-claim-wait-not-interruptible
+            return
         while not self.stopping.is_set():
             if self.finishing is not None:
                 break  # 끝내는 중 — 새 claim 0(M5t-c §4.3). 도는 잡은 그 레인이 이미 끝냈다

@@ -197,6 +197,16 @@ def test_rw10_rw13_rw15_the_worker_loop_runs_a_job(request):
     ran(request, "worker::tests::rw23_", 1)
 
 
+@pytest.mark.slow
+def test_xr22_xr24_xr25_xr33_the_rust_lanes_spread_their_first_claims(request):
+    """XR22 · XR24 · XR25 · XR33 (M5x PR2, docs/m5x-workplan.md §4.4 · §4.9) — 레인 1 은 첫 claim
+    앞에서 기다리지 않고(순수 함수 · 고리), 레인 k ≥ 2 는 `r × CLAIM_MIN_INTERVAL` 을 기다린다.
+    그 대기는 정지로 끊기고, 대기 중에 켜진 `paused` · 드레인이 풀릴 때까지 claim 하지 않는다.
+    여섯은 모두 OS 와 무관해 기대 수를 플랫폼으로 나누지 않는다(결정 442)."""
+    # XR30 — 새 cargo 시험 하나를 지우면 이 접두어 잠금이 빨갛다
+    ran(request, "worker::tests::xr", 6)
+
+
 # ── 바이너리를 앞단과 이어서 ──────────────────────────────────────────────────
 
 
