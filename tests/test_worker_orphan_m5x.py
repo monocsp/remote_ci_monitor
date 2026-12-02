@@ -190,13 +190,16 @@ class Reaper:
         return self
 
     def reap(self) -> None:
-        self.child.wait()
+        # 시각을 거두기 앞에 남긴다 — 거둔 뒤에 남기면 판정이 그 저장보다 먼저 돌아올 수 있다
         self.at = time.monotonic()
+        self.child.wait()
 
     def now(self) -> None:
         self.timer.cancel()
         if self.at is None:
             self.reap()
+        else:
+            self.timer.join(5)
 
 
 def _zombie_member_group() -> tuple[subprocess.Popen, subprocess.Popen, str]:
@@ -438,8 +441,8 @@ def test_xr12_a_leader_that_ends_on_sigterm_and_is_reaped_later_is_confirmed(tmp
     def reap_after_it_ends() -> None:
         _until(lambda: _stat(leader.pid).startswith("Z"), 10, "the leader to end")
         time.sleep(0.3)
+        reaped.append(time.monotonic())  # 거두기 앞에 남긴다
         leader.wait()
-        reaped.append(time.monotonic())
 
     watcher = threading.Thread(target=reap_after_it_ends, daemon=True)
     try:
