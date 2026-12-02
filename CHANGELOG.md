@@ -7,6 +7,18 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Fixed
+- **A worker restarted after `kill -9` closes a job whose process group has just ended at once,
+  instead of leaving it `running` for about a minute (M5x).** When the group ended while the new
+  worker was checking it (the leader exited between two checks, or only an unreaped zombie leader
+  or member was left), the check read it as "unknown" and the job waited for the recheck. Both the
+  Python and the Rust worker now wait up to 2 seconds for such a group to disappear, then close the
+  job as [the restart rule](docs/configuration.md#a-lost-connection-disconnect_grace_seconds)
+  says. A group with a live member is still held and never signalled. All the checks of one start
+  share those 2 seconds, so registering is delayed by at most 2 seconds. When the group cannot be
+  signalled and does not disappear, the worker logs
+  `orphan #<N>: cannot signal process group <pgid> — not touching it`.
+
 ## [0.15.0] - 2026-12-02
 
 A minor release. A new machine can wait with `rcm setup --knock` and be connected from the coordinator's new Nearby tab by typing the code it shows, with no token copied by hand. The server gains the `_rcm-knock._tcp` browse and four routes (two anonymous, rate-limited); `rcm check --config` now checks the server of the file it is given. No database change (still v27) and no configuration change; restart the server and the workers.
