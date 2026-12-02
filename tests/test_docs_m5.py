@@ -1,4 +1,5 @@
-"""문서 문면 잠금(M5a) — 문서 묶음(README · docs/configuration.md · docs/operating.md)의
+"""문서 문면 잠금(M5a) — 문서 묶음(README · docs/commands.md · docs/configuration.md ·
+docs/operating.md)의
 `--priority` · `rcm bump` · high 기아 안내 · `snapshot_cache` · `--no-cache` · `[[notify]]` +
 `RCM_STATE`, `examples/server.toml` 의 주석 `[[notify]]` 예시와 `snapshot_cache*` 키,
 CHANGELOG `[Unreleased]` 의 priority · cache · notify.
@@ -23,8 +24,24 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 SERVER_TOML = ROOT / "examples" / "server.toml"
 CONFIGURATION = ROOT / "docs" / "configuration.md"
 OPERATING = ROOT / "docs" / "operating.md"
+USAGE = ROOT / "docs" / "usage.md"
+USAGE_KO = ROOT / "docs" / "usage.ko.md"
+#: 명령 표 · 종료 코드 규칙 · 「클라이언트를 최신으로」 — README 에 있던 것이 여기로 왔다
+COMMANDS = ROOT / "docs" / "commands.md"
+COMMANDS_KO = ROOT / "docs" / "commands.ko.md"
+#: 명령 안내 두 판의 절 제목(영어 · 한국어) — 아래 네 번호로 고른다
+COMMANDS_HEADS = {
+    COMMANDS: (
+        "Commands",
+        "Setting up and running machines",
+        "Exit codes",
+        "Keeping the client current",
+    ),
+    COMMANDS_KO: ("명령", "머신을 설정하고 돌리기", "종료 코드", "클라이언트를 최신으로"),
+}
+COMMAND_TABLE, MACHINE_TABLE, EXIT_CODES, CLIENT_CURRENT = range(4)
 #: 기능 문면은 이 묶음 어딘가에 있으면 된다 — README 는 앞문이고 상세는 docs/ 로 나뉘어 있다.
-DOC_SET = (README, CONFIGURATION, OPERATING)
+DOC_SET = (README, COMMANDS, CONFIGURATION, OPERATING)
 
 
 # ── 도우미 ───────────────────────────────────────────────────────────────────
@@ -56,6 +73,21 @@ def paragraphs(text: str) -> list[str]:
         else:
             out.append(block)
     return out
+
+
+def commands_section(path: Path, index: int) -> str:
+    """명령 안내의 절 하나 — `COMMAND_TABLE` · `MACHINE_TABLE` · `EXIT_CODES` · `CLIENT_CURRENT`."""
+    title = COMMANDS_HEADS[path][index]
+    m = re.search(rf"^## {re.escape(title)}[ \t]*$", read(path), re.M)
+    assert m, f"{path.name}: no '## {title}'"
+    rest = read(path)[m.end() :]
+    nxt = re.search(r"^## ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def korean_docs() -> str:
+    """한국어로 읽는 문서 셋 — README · 명령 안내 · 사용 안내. 설정 · 운영 문서는 영어뿐이다."""
+    return " ".join(" ".join(read(p).split()) for p in (README_KO, COMMANDS_KO, USAGE_KO))
 
 
 def unreleased(text: str) -> str:

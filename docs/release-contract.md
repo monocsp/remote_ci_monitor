@@ -308,7 +308,7 @@ anything else red with the word shown as-is. `observed.auto_release == true` als
 
 ## 3. Markers — what a running job tells the page
 
-Any rcm job may print these at the start of a stdout line (see README «Presets and step markers»):
+Any rcm job may print these at the start of a stdout line (see [Presets and step markers](configuration.md#presets-and-step-markers)):
 
 ```
 ::rcm::steps::7                      # total steps — only if the script knows it

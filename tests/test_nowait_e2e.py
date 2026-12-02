@@ -7,9 +7,10 @@
    `wait`·`finish_at` 을 **null 로** 주고 줄에 `eta` 를 **안 찍는지**(fail-open 금지), 합류한
    세션과 원 요청자가 같은 순간에 같은 숫자를 말하는지, 그리고 그 숫자가 `rcm eta --job N` ·
    `rcm jobs --json` · `rcm top --json` 과 일치하는지.
-2. **문서와 스크린샷 기계**. `docs/usage*.md` §5 두 거울이 지금 찍히는 것을 말하는지, README 의
-   `rcm run` 행과 CHANGELOG `[Unreleased]` 항목이 있는지, 그리고 `tools/screenshots/build.py` 의
-   상자 앵커가 CLI 가 **실제로 찍는 줄**을 96칸에서 접어도 여전히 찾아내는지.
+2. **문서와 스크린샷 기계**. `docs/usage*.md` §5 두 거울이 지금 찍히는 것을 말하는지,
+   `docs/commands*.md` 의 `rcm run` 행과 CHANGELOG `[Unreleased]` 항목이 있는지, 그리고
+   `tools/screenshots/build.py` 의 상자 앵커가 CLI 가 **실제로 찍는 줄**을 96칸에서 접어도 여전히
+   찾아내는지.
 
 JSON 키 계약·순번 경계(A)와 조회 실패·플래그 조합(B)은 다른 문서가 맡는다 — 여기서는 안 다룬다.
 시간 단언은 하나도 없다. 기다림은 전부 마감 있는 폴링(`Server.wait_state`·`wait_terminal`)이다.
@@ -35,8 +36,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_PY = ROOT / "tools" / "screenshots" / "build.py"
 USAGE = ROOT / "docs" / "usage.md"
 USAGE_KO = ROOT / "docs" / "usage.ko.md"
-README = ROOT / "README.md"
-README_KO = ROOT / "README.ko.md"
+COMMANDS = ROOT / "docs" / "commands.md"
+COMMANDS_KO = ROOT / "docs" / "commands.ko.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 #: 스크린샷이 접는 폭. `build.py` 의 `lines(..., wrap=96)` 과 같은 값이어야 한다.
@@ -341,7 +342,7 @@ def test_the_numbers_agree_with_rcm_eta_rcm_jobs_and_rcm_top_for_the_same_job(
     assert "2nd in line" in submitted_line(_err)
 
 
-# ── 6. 문서: usage §5 두 거울 · README 행 · CHANGELOG ────────────────────────
+# ── 6. 문서: usage §5 두 거울 · 명령 표의 행 · CHANGELOG ─────────────────────
 
 
 def read(path: Path) -> str:
@@ -377,7 +378,7 @@ def table_row(text: str, command: str) -> str:
 
 
 USAGE_GUIDES = [pytest.param(USAGE, id="en"), pytest.param(USAGE_KO, id="ko")]
-READMES = [pytest.param(README, id="en"), pytest.param(README_KO, id="ko")]
+COMMAND_GUIDES = [pytest.param(COMMANDS, id="en"), pytest.param(COMMANDS_KO, id="ko")]
 
 #: §5 가 반드시 말해야 하는 사실. 두 언어를 한 정규식으로 받는다(test_docs_m5c 의 방식).
 SECTION_5_FACTS = [
@@ -435,8 +436,8 @@ def test_the_section_5_image_alt_text_says_what_the_picture_now_shows(path: Path
     assert has(alt.group(1), r"position|in line|\bETA\b|순번|몇 번째", re.I), alt.group(1)
 
 
-@pytest.mark.parametrize("path", READMES)
-def test_readme_run_row_says_no_wait_returns_the_position_and_the_eta(path: Path):
+@pytest.mark.parametrize("path", COMMAND_GUIDES)
+def test_commands_run_row_says_no_wait_returns_the_position_and_the_eta(path: Path):
     """명령 표의 `rcm run` 행이 `--no-wait` 가 이제 무엇을 주는지 말한다."""
     row = table_row(read(path), "run")
     assert "--no-wait" in row, row

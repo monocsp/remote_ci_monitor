@@ -57,9 +57,9 @@ def test_usage_guides_mention_the_dry_run_in_both_languages():
         assert "include" in text, rel
 
 
-def test_readme_command_tables_list_the_flag():
-    for rel in ("README.md", "README.ko.md"):
-        assert "`rcm reload [--dry-run]`" in read(rel), rel
+def test_command_references_list_the_flag():
+    for rel in ("docs/commands.md", "docs/commands.ko.md"):
+        assert "| `rcm reload [--dry-run]" in read(rel), rel
 
 
 def test_example_server_toml_shows_include_commented_out():

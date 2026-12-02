@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "docs" / "release-contract.md"
 CONFIGURATION = ROOT / "docs" / "configuration.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
+#: 명령 표와 종료 코드 규칙(영 · 한) — README 에서 여기로 왔다
+COMMAND_GUIDES = ("docs/commands.md", "docs/commands.ko.md")
 
 
 def m5s_changelog(text: str) -> str:
@@ -104,8 +106,9 @@ def read(rel: str) -> str:
 
 
 def test_scheduled_jobs_are_documented():
-    """PR A — 예약 실행(§4.1). 설정 문서가 규칙의 정본이고 README · 사용 안내(영 · 한)가 그곳을
-    가리킨다. 운영 문서는 정지 중에도 마감 시계가 흐른다고 말한다."""
+    """PR A — 예약 실행(§4.1). 설정 문서가 규칙의 정본이고 명령 안내 · 사용 안내(영 · 한)가 그곳을
+    가리킨다. README 의 명령 표에는 두 플래그가 있다. 운영 문서는 정지 중에도 마감 시계가
+    흐른다고 말한다."""
     config = read("docs/configuration.md")
     assert "## Running a job later: `--at` and `--in`" in config
     for word in (
@@ -131,10 +134,12 @@ def test_scheduled_jobs_are_documented():
     ):
         assert word in config, f"docs/configuration.md does not mention {word}"
     anchor = "configuration.md#running-a-job-later---at-and---in"
-    for rel in ("README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md"):
+    for rel in (*COMMAND_GUIDES, "docs/usage.md", "docs/usage.ko.md"):
         text = read(rel)
         assert anchor in text, f"{rel} does not link to the scheduling section"
         assert "--at" in text and "--in" in text, rel
+    for rel in ("README.md", "README.ko.md"):
+        assert "`rcm run test --at 23:00`" in read(rel) and "`--in 90m`" in read(rel), rel
     operating = read("docs/operating.md")
     assert "rcm jobs --state scheduled" in operating and "`expired`" in operating
     for rel in ("examples/server.toml", "src/remote_ci_monitor/templates/server.toml"):
@@ -149,7 +154,7 @@ def test_scheduled_jobs_are_documented():
 
 
 def test_retry_on_exit_is_documented():
-    """PR D — `[presets.retry]`(§4.2). 설정 문서가 규칙의 정본이고 README 의 종료 코드 표 · 사용
+    """PR D — `[presets.retry]`(§4.2). 설정 문서가 규칙의 정본이고 명령 안내의 종료 코드 표 · 사용
     안내(영 · 한) · 계약 문서가 그곳을 가리킨다. 옛 클라이언트 대비(결정 230)와 반복 시도에는
     시작 마감이 없다는 것(결정 231)을 말한다."""
     config = read("docs/configuration.md")
@@ -180,14 +185,13 @@ def test_retry_on_exit_is_documented():
         assert word in config, f"docs/configuration.md does not mention {word}"
     anchor = "configuration.md#trying-again-later-presetsretry"
     for rel in (
-        "README.md",
-        "README.ko.md",
+        *COMMAND_GUIDES,
         "docs/usage.md",
         "docs/usage.ko.md",
         "docs/release-contract.md",
     ):
         assert anchor in read(rel), f"{rel} does not link to the retry section"
-    for rel in ("README.md", "README.ko.md"):
+    for rel in COMMAND_GUIDES:
         assert "`exhausted`" in read(rel), f"{rel} exit codes do not name `exhausted`"
     unreleased = m5s_changelog(read("CHANGELOG.md"))
     for word in (
@@ -222,13 +226,21 @@ def test_action_marker_contract_section_3_names_the_marker_and_the_privacy_rule(
         assert word in sec, word
 
 
-def test_action_marker_readme_lists_the_marker_and_exit_4_in_both_languages():
-    for rel in ("README.md", "README.ko.md"):
+def test_action_marker_and_exit_4_are_listed_in_both_languages():
+    """마커 목록은 설정 문서에, 마커의 꼴과 자세한 절의 링크는 사용 안내(영 · 한)에, 종료 코드 4 는
+    명령 안내(영 · 한)의 표에 있다."""
+    config = read("docs/configuration.md")
+    markers = config[config.index("## Presets and step markers") :]
+    markers = markers[: markers.index("\n### ")]
+    assert "::rcm::action::login::" in markers, "configuration.md's marker list lacks the marker"
+    for rel in ("docs/usage.md", "docs/usage.ko.md"):
         text = read(rel)
-        assert "::rcm::action::login::" in text, rel
+        assert "`::rcm::action::<code>::<note>`" in text, rel
         assert "configuration.md#when-a-person-has-to-act" in text, rel
-        rows = [ln for ln in text.splitlines() if ln.startswith("| 4 |")]
+    for rel in COMMAND_GUIDES:
+        rows = [ln for ln in read(rel).splitlines() if ln.startswith("| 4 |")]
         assert len(rows) == 1 and "--return-on-action" in rows[0], (rel, rows)
+        assert "`::rcm::action::`" in rows[0], (rel, rows)
 
 
 def test_action_marker_configuration_has_the_section_and_the_hook_env():
@@ -300,17 +312,17 @@ def test_release_status_panel_configuration_names_the_route_and_the_window():
         assert needle in text, f"docs/configuration.md lacks {needle!r}"
 
 
-def test_release_status_panel_readmes_and_changelog_name_the_panel():
-    en = re.sub(r"\s+", " ", (ROOT / "README.md").read_text())
-    ko = re.sub(r"\s+", " ", (ROOT / "README.ko.md").read_text())
+def test_release_status_panel_usage_guides_and_changelog_name_the_panel():
+    en = re.sub(r"\s+", " ", (ROOT / "docs" / "usage.md").read_text())
+    ko = re.sub(r"\s+", " ", (ROOT / "docs" / "usage.ko.md").read_text())
     assert "With a `status` preset the panel also shows each store's review state" in en, (
-        "README.md lacks the review panel's store state"
+        "usage.md lacks the review panel's store state"
     )
-    assert "**Check again** runs the preset once more" in en, "README.md lacks **Check again**"
+    assert "**Check again** runs the preset once more" in en, "usage.md lacks **Check again**"
     assert "`status` 프리셋이 있으면 패널에 두 스토어의 심사 상태도 나온다" in ko, (
-        "README.ko.md lacks the review panel's store state"
+        "usage.ko.md lacks the review panel's store state"
     )
-    assert "**새로 조회**는 그 프리셋을 한 번 더 돌린다" in ko, "README.ko.md lacks **새로 조회**"
+    assert "**새로 조회**는 그 프리셋을 한 번 더 돌린다" in ko, "usage.ko.md lacks **새로 조회**"
     text = re.sub(r"\s+", " ", m5s_changelog(CHANGELOG.read_text()))
     for needle in (
         "`POST /api/repos/<repo>/release/status`",
@@ -326,8 +338,8 @@ def test_release_status_panel_readmes_and_changelog_name_the_panel():
 
 def test_web_schedule_and_action_are_documented_on_screen():
     """예약 절 · `rcm top` 한 줄 · 웹의 「사람이 할 일」 · 알림 실패 배지 · `not_scheduled` 문구 ·
-    끝난 잡은 「needs action」 줄을 찍지 않는다는 것을 설정 문서 · 사용 안내(영 · 한) · README
-    (영 · 한) · CHANGELOG 가 말한다."""
+    끝난 잡은 「needs action」 줄을 찍지 않는다는 것을 설정 문서 · 사용 안내(영 · 한) ·
+    CHANGELOG 가 말한다."""
     config = action_flat(read("docs/configuration.md"))
     for word in (
         "**Scheduled (N)**",
@@ -346,8 +358,8 @@ def test_web_schedule_and_action_are_documented_on_screen():
     assert "**예약 (N)**" in ko and "`알림 실패 N`" in ko
     for text in (en, ko):
         assert "scheduled — 2 · next 15:00 golive" in text
-    assert "needs action · login" in read("README.md")
-    assert "사람이 할 일 · login" in read("README.ko.md")
+        assert "`needs action · login · Sign in on the build machine`" in text
+    assert "`needs action · <code> · <note>` (`사람이 할 일 · …` in Korean)" in config
     unreleased = m5s_changelog(read("CHANGELOG.md"))
     for word in (
         "**Scheduled (N)**",
@@ -359,6 +371,15 @@ def test_web_schedule_and_action_are_documented_on_screen():
         "`exhausted`",
     ):
         assert word in unreleased, f"CHANGELOG [0.10.0] does not mention {word!r}"
+
+
+def test_a_korean_document_names_the_needs_action_row_as_the_korean_screen_prints_it():
+    """한국어 화면의 그 행은 `사람이 할 일 · login · …` 이다(i18n 의 `reason.needs_action`)."""
+    from test_docs_m5 import korean_docs
+
+    i18n = read("src/remote_ci_monitor/web/i18n.js")
+    label = re.findall(r'"reason\.needs_action": "([^"]+)"', i18n)[1]
+    assert f"{label} · login" in korean_docs(), f"no Korean document shows `{label} · login · …`"
 
 
 # ── PR F: golive 라우트와 원칙 문장 (§4.5 · §3 #8 · 결정 217 · 235) ─────────────────
@@ -397,6 +418,10 @@ PRINCIPLE_PLACES = (
     "docs/configuration.md",
     "README.md",
     "README.ko.md",
+    "docs/commands.md",
+    "docs/commands.ko.md",
+    "docs/usage.md",
+    "docs/usage.ko.md",
     "src/remote_ci_monitor/skills/rcm-store-connect/SKILL.md",
     "src/remote_ci_monitor/skills/rcm-connect/SKILL.md",
     "src/remote_ci_monitor/skills/rcm-store-connect/templates/profile.toml",
@@ -430,7 +455,7 @@ def test_golive_route_principle_sentence_replaces_the_old_one_everywhere():
     for rel in (
         "docs/release-contract.md",
         "docs/configuration.md",
-        "README.md",
+        "docs/commands.md",
         "src/remote_ci_monitor/skills/rcm-store-connect/SKILL.md",
         "src/remote_ci_monitor/skills/rcm-connect/SKILL.md",
     ):
@@ -439,7 +464,9 @@ def test_golive_route_principle_sentence_replaces_the_old_one_everywhere():
     assert PRINCIPLE_EN in contract and ANDROID_EN in contract
     section6 = contract[contract.index(" 6. Rules the page enforces") :]
     assert section6.index(PRINCIPLE_EN) < section6.index("Submitting for review is one button")
-    assert "승인됐다고 저절로" in read("README.ko.md")
+    for rel in ("docs/commands.ko.md", "docs/usage.ko.md"):
+        assert "승인됐다고 저절로 출시되지 않는다" in flat(read(rel)), rel
+    assert "nothing goes live on approval by itself" in flat(read("docs/usage.md"))
     for rel in (
         "docs/wireframes/web-store.html",
         "docs/wireframes/web-version-page.html",
@@ -449,7 +476,7 @@ def test_golive_route_principle_sentence_replaces_the_old_one_everywhere():
 
 def test_golive_route_409s_and_the_cli_are_documented():
     """§4.5 · 결정 215 · 232 · 235 — 설정 문서가 라우트 · 409 · 일반 경로 막기의 정본이고
-    README(영 · 한)가 두 CLI 명령을 싣는다. 계약 §2 의 2 설명과 §8 스킬 표도 맞춘다."""
+    명령 안내(영 · 한)가 두 CLI 명령을 싣는다. 계약 §2 의 2 설명과 §8 스킬 표도 맞춘다."""
     config = read("docs/configuration.md")
     assert "### Going live (`golive`)" in config
     for word in (
@@ -466,7 +493,7 @@ def test_golive_route_409s_and_the_cli_are_documented():
         "start_in_seconds",
     ):
         assert word in config, f"docs/configuration.md does not mention {word}"
-    for rel in ("README.md", "README.ko.md"):
+    for rel in COMMAND_GUIDES:
         text = read(rel)
         assert "rcm release golive" in text and "rcm release status" in text, rel
         assert "configuration.md#going-live-golive" in text, rel
@@ -504,13 +531,13 @@ def test_web_schedule_and_action_docs_say_a_known_409_refusal_exits_2():
     """H 실기 — `schedule_exists` 거절은 결과 모름(3)이 아니라 2 다. `golive_running` 은
     `POST /jobs` 로는 나오지 않는다(그 앞에서 `release_route_required` 로 막힌다 — #257 검증 P3).
     그래서 `rcm run` 의 2 를 말하는 문장에 그 이름이 있으면 거짓이다."""
-    for rel in ("README.md", "README.ko.md"):
+    for rel in COMMAND_GUIDES:
         text = action_flat(read(rel))
         for code in ("`schedule_exists`", "`release_route_required`"):
             assert code in text, (rel, code)
-    en = action_flat(read("README.md"))
+    en = action_flat(read("docs/commands.md"))
     assert "409 whose code is `schedule_exists` or `release_route_required`" in en
-    ko = action_flat(read("README.ko.md"))
+    ko = action_flat(read("docs/commands.ko.md"))
     assert "`schedule_exists` · `release_route_required` 인 409" in ko
     assert "(`rcm run` exits 2: no job was made)" in action_flat(read("docs/configuration.md"))
     changelog = action_flat(m5s_changelog(read("CHANGELOG.md")))

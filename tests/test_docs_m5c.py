@@ -1,6 +1,6 @@
-"""문서 문면 잠금(M5c) — README 두 언어의 `rcm discover` · `advertise` · 「같은 네트워크면
-`server` 를 비워도 된다」(Session machine) · Build machine 의 `advertise` · Security notes 의
-「발견 응답에 비밀 없음」 · Session commands 표의 `rcm discover` 행, `examples/server.toml` 의
+"""문서 문면 잠금(M5c) — 명령 안내(docs/commands*.md)의 `rcm discover` 행, 사용 안내
+(docs/usage*.md) 2절 「Opening it to other computers」 의 `advertise`, 3절의 「같은 네트워크면
+`server` 를 비워도 된다」, 보안 문서의 「발견 응답에 비밀 없음」, `examples/server.toml` 의
 `advertise` 줄(주석 허용), CHANGELOG `[Unreleased]` 의 discovery. 명세는 docs/m5c-workplan.md §4.
 
 test_docs_m5 처럼 정규식과 절 스캔만 한다. 구현보다 먼저 썼다(test-first) — 문서가 없으면 빨갛다.
@@ -14,54 +14,81 @@ from pathlib import Path
 import pytest
 
 from remote_ci_monitor.config import load_server_config
-from test_docs_m5 import CHANGELOG, README, SERVER_TOML, has, paragraphs, read, unreleased
+from test_docs_m5 import (
+    CHANGELOG,
+    COMMAND_TABLE,
+    COMMANDS,
+    COMMANDS_KO,
+    OPERATING,
+    SERVER_TOML,
+    USAGE,
+    USAGE_KO,
+    commands_section,
+    has,
+    korean_docs,
+    paragraphs,
+    read,
+    unreleased,
+)
 from test_docs_m5b import section, table_row
+from test_docs_m5t import flat, h3, numbered
 
-README_KO = README.parent / "README.ko.md"
-READMES = [pytest.param(README, id="en"), pytest.param(README_KO, id="ko")]
+COMMAND_GUIDES = [pytest.param(COMMANDS, id="en"), pytest.param(COMMANDS_KO, id="ko")]
+USAGE_GUIDES = [pytest.param(USAGE, id="en"), pytest.param(USAGE_KO, id="ko")]
+#: 사용 안내 2절의 하위 절 — 빌드 머신을 다른 컴퓨터에 여는 법
+OPENING = {USAGE: "Opening it to other computers", USAGE_KO: "다른 컴퓨터에 열기"}
 
-# 「같은 네트워크」 · 「server」 · 「비워도 된다」 가 한 문단에 — 두 언어의 표현을 함께 받는다
 SAME_NETWORK = r"same (network|Wi-?Fi|LAN)|같은 (네트워크|Wi-?Fi|LAN|와이파이|내부망)"
-MAY_BE_EMPTY = r"\bempty\b|\bleave\b|\bomit|\bblank\b|비워|비우|생략|없어도|적지 않아도"
+#: 서버가 하나뿐이면 `server` 를 비워도 된다는 문장(두 언어)
+MAY_BE_EMPTY = (
+    r"can leave `server` out of its config and rcm will use it"
+    r"|설정에서 `server` 를 아예 빼도 된다\. rcm 이 그걸 쓴다"
+)
+#: 다른 네트워크면 주소를 직접 적는다
+BY_HAND = (
+    r"on another network, or its `advertise` is off — put its address in the file by hand"
+    r"|다른 네트워크에 있거나 `advertise` 가 꺼진 것이다\. 그럴 땐 주소를 직접 적는다"
+)
 
 
-# ── README (en · ko) ─────────────────────────────────────────────────────────
+# ── 명령 안내 · 사용 안내 · 보안 문서(en · ko) ────────────────────────────────
 
 
-@pytest.mark.parametrize("path", READMES)
-@pytest.mark.parametrize("pattern", [r"rcm discover", r"\badvertise\b"])
-def test_readme_mentions(path: Path, pattern: str):
-    assert has(read(path), pattern), f"{path.name} lacks /{pattern}/"
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+def test_usage_section_3_says_server_may_be_left_empty_on_the_same_network(path: Path):
+    sec = flat(numbered(read(path), 3))
+    assert "rcm discover" in sec, path.name
+    assert has(sec, SAME_NETWORK, re.I), f"{path.name} §3 never mentions the same network"
+    assert has(sec, MAY_BE_EMPTY), f"{path.name} §3 does not say `server` may be left out"
+    assert has(sec, BY_HAND), f"{path.name} §3 does not say what to do on another network"
 
 
-@pytest.mark.parametrize("path", READMES)
-def test_readme_session_machine_says_server_may_be_left_empty_on_the_same_network(path: Path):
-    sec = section(read(path), "Session machine")
-    ps = [p for p in paragraphs(sec) if has(p, SAME_NETWORK, re.I)]
-    assert ps, f"{path.name}: Session machine never mentions the same network"
-    hits = [p for p in ps if has(p, r"\bserver\b") and has(p, MAY_BE_EMPTY, re.I)]
-    assert hits, f"{path.name}: no paragraph says `server` may be left empty on the same network"
-    # 다른 네트워크는 Tailscale — 같은 절에서 말한다
-    assert has(sec, r"Tailscale"), f"{path.name}: Session machine does not mention Tailscale"
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+def test_usage_opening_the_build_machine_mentions_advertise_and_tailscale(path: Path):
+    """빌드 머신을 여는 절이 광고를 끄는 키와 이름을 바꾸는 키를 말하고, 다른 네트워크에서 닿는
+    Tailscale 주소를 `bind` 의 첫 예로 든다."""
+    sec = flat(h3(numbered(read(path), 2), OPENING[path]))
+    for word in ("`advertise = false`", "`advertise_name`", "`_rcm._tcp`", "`bind`", "Tailscale"):
+        assert word in sec, f"{path.name} '### {OPENING[path]}' lacks {word}"
 
 
-@pytest.mark.parametrize("path", READMES)
-def test_readme_build_machine_mentions_advertise(path: Path):
-    sec = section(read(path), "Build machine")
-    assert has(sec, r"\badvertise\b"), f"{path.name}: Build machine lacks `advertise`"
+def test_security_notes_say_the_discovery_response_carries_no_secret():
+    hits = [p for p in paragraphs(section(read(OPERATING), "Security notes")) if "Discovery" in p]
+    assert hits, "operating.md Security notes never mention discovery"
+    assert "never tokens, presets or paths" in flat(hits[0]), hits
 
 
-@pytest.mark.parametrize("path", READMES)
-def test_readme_security_notes_say_the_discovery_response_carries_no_secret(path: Path):
-    sec = section(read(path), "Security notes")
-    ps = [p for p in paragraphs(sec) if has(p, r"advertise|discover|mDNS|발견|광고", re.I)]
-    assert ps, f"{path.name}: Security notes never mention discovery/advertise"
-    assert any(has(p, r"\btoken|\bsecret|토큰|비밀", re.I) for p in ps), ps
+def test_korean_docs_say_the_discovery_response_carries_no_secret():
+    """발견 응답에는 서버 이름 · 포트 · 버전 · 레인 수 · LAN 주소만 있고 토큰 · 프리셋 · 경로는
+    없다 — 한국어 문서 어딘가가 말한다."""
+    assert has(korean_docs(), r"토큰[ ,·]+프리셋[ ,·]+경로"), (
+        "no Korean document says discovery answers carry no tokens, presets or paths"
+    )
 
 
-@pytest.mark.parametrize("path", READMES)
-def test_readme_session_commands_table_has_a_discover_row(path: Path):
-    row = table_row(section(read(path), "Session commands"), "discover")
+@pytest.mark.parametrize("path", COMMAND_GUIDES)
+def test_commands_table_has_a_discover_row(path: Path):
+    row = table_row(commands_section(path, COMMAND_TABLE), "discover")
     assert "--json" in row and "--timeout" in row, row
 
 
@@ -90,5 +117,5 @@ def test_changelog_unreleased_mentions_discovery(pattern: str):
 
 
 def test_docs_paths_exist():
-    for p in (README, README_KO, CHANGELOG, SERVER_TOML):
+    for p in (COMMANDS, COMMANDS_KO, USAGE, USAGE_KO, OPERATING, CHANGELOG, SERVER_TOML):
         assert Path(p).is_file(), p

@@ -7,7 +7,8 @@ usage.ko.md)이 같은 단계를 같은 번호로 말하는지, 문서가 인용
 
 - WW4 사용 안내 3절의 「Windows (WSL)」: WSL2 Ubuntu 의 Python, pipx, `rcm setup --role client`,
   NAT 망과 mirrored 망, Tailscale, 저장소 자리와 CRLF, `--notify`, 네이티브 Windows 의 한 줄.
-- WW5 README 두 언어: PEP 668 배포판의 pipx 한 줄, 「Windows is out of scope」 문장의 새 절 링크.
+- WW5 README 두 언어: Ubuntu 의 apt pipx 한 줄과 Python 이 낮은 배포판의 uv 길, 「Windows is out of
+  scope」 문장의 새 절 링크. PEP 668 이 왜 막는지는 사용 안내의 Windows 절(WW4)이 말한다.
 - WW6 여러 서버: 클라이언트는 고르지 않고 멈춘다, `--server` · `client.toml` · `server_name` 으로
   하나를 적는다, `rcm setup --role client` 는 네트워크를 뒤지지 않는다, `advertise_name` 은
   server.toml 에 적는다.
@@ -142,28 +143,39 @@ def test_ww4_the_native_windows_line_names_the_section_that_exists():
 # ── WW5 README ───────────────────────────────────────────────────────────────
 
 
+INSTALL = {README: "Install", README_KO: "설치"}
+
+
 def install(path: Path) -> str:
     text = read(path)
-    m = re.search(r"^## Install[ \t]*$", text, re.M)
-    assert m, f"{path.name}: no '## Install'"
+    m = re.search(rf"^## {INSTALL[path]}[ \t]*$", text, re.M)
+    assert m, f"{path.name}: no '## {INSTALL[path]}'"
     rest = text[m.end() :]
     nxt = re.search(r"^## ", rest, re.M)
     return rest[: nxt.start()] if nxt else rest
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_ww5_readme_install_names_apt_pipx_on_pep_668_distributions(path: Path):
+def test_ww5_readme_install_names_a_way_that_works_on_each_distribution(path: Path):
+    """PEP 668 배포판은 `pip install --user pipx` 를 거절한다. 그래서 README 는 그 줄을 싣지 않고
+    Ubuntu 24.04 이상은 apt 의 pipx 로, 시스템 Python 이 3.11.4 보다 낮은 Debian 12 · Ubuntu 22.04
+    는 자기 Python 을 가져오는 uv 로 보낸다."""
     sec = flat(install(path))
-    assert "python3 -m pip install --user pipx" in sec, path.name  # 옛 줄은 그대로 둔다
-    assert "sudo apt install pipx" in sec, path.name
-    assert "PEP 668" in sec, path.name
-    assert re.search(r"Ubuntu 23\.04", sec) and re.search(r"Debian 12", sec), path.name
+    assert "pip install --user" not in sec, path.name
+    ubuntu = next((ln for ln in install(path).splitlines() if "Ubuntu 24.04" in ln), "")
+    assert "`sudo apt install pipx && pipx ensurepath`" in ubuntu and "WSL" in ubuntu, path.name
+    old = re.search(r"3\.11\.4[^.]{0,30}\(Debian 12, Ubuntu 22\.04\).*", sec)
+    assert old, f"{path.name}: nothing for a system Python older than 3.11.4"
+    assert (
+        "`uv tool install --python 3.12 git+https://github.com/monocsp/remote_ci_monitor`"
+        in old.group(0)
+    ), path.name
 
 
 @pytest.mark.parametrize("path", READMES)
 def test_ww5_readme_out_of_scope_sentence_links_the_windows_section(path: Path):
     text = flat(read(path))
-    m = re.search(r"Windows (is out of scope|는 범위 밖)[^.]*\.", text)
+    m = re.search(r"Windows (is out of scope|는 빌드 머신으로 지원하지 않습니다)[^.]*\.", text)
     assert m, f"{path.name}: no 'Windows is out of scope' sentence"
     tail = text[m.start() : m.start() + 400]
     assert f"]({README_LINK[path]})" in tail, f"{path.name}: {tail!r}"

@@ -1,12 +1,13 @@
-"""문서 문면 잠금(M5t-a PR6) — README 두 언어의 처음 설정 절, 사용 안내의 처음 설정 절 · setup ·
-doctor, 툴체인 카탈로그, CHANGELOG (명세 docs/m5t-workplan.md §5 PR6 행 · §6 #11).
+"""문서 문면 잠금(M5t-a PR6) — README 두 언어의 써 보기 · 팀 설정 절, 사용 안내의 처음 설정 절 ·
+setup · doctor, 툴체인 카탈로그, CHANGELOG (명세 docs/m5t-workplan.md §5 PR6 행 · §6 #11).
 
-README 의 「First run」 절은 입구다. 역할 표, 가장 짧은 길, 사용 안내로 가는 링크, 운영 rcm 이 도는
-머신이면 시험 설치부터 읽으라는 한 줄만 둔다. 단계별 차례(한 머신 → 머신 더 → 도는 설치 옆의 시험
-설치 → 되돌리기)는 사용 안내의 「Getting started」 절에 있고, 처음 쓰는 사람이 그 절만 보고 한
-머신에서 역할을 고르고 `rcm setup` → 서비스 설치 → 토큰 → `rcm doctor` · `rcm check` → 첫 잡까지
-가야 한다. 이 시험은 그 절에 단계가 다 있는지, 두 거울이 같은 단계를 같은 번호로 말하는지, 링크가
-가리키는 절이 정말 있는지를 본다.
+README 는 입구다. 「Quick start」 는 컴퓨터 한 대에서 5분 만에 써 보는 길이고, 첫 명령 앞에서 운영
+rcm 이 도는 머신을 시험 설치로 보낸다. 「Set it up for your team」 은 역할 표, 가장 짧은 길, 사용
+안내로 가는 링크만 둔다. 단계별 차례(한 머신 → 머신 더 → 도는 설치 옆의 시험 설치 → 되돌리기)는
+사용 안내의 「Getting started」 절에 있고, 처음 쓰는 사람이 그 절만 보고 한 머신에서 역할을 고르고
+`rcm setup` → 서비스 설치 → 토큰 → `rcm doctor` · `rcm check` → 첫 잡까지 가야 한다. 이 시험은 그
+절들에 단계가 다 있는지, 두 거울이 같은 단계를 같은 번호로 말하는지, 링크가 가리키는 절이 정말
+있는지를 본다. README 의 나머지 앞문 규칙은 `test_docs_front_door.py` 에 있다.
 """
 
 from __future__ import annotations
@@ -28,7 +29,9 @@ EXAMPLE = ROOT / "examples" / "server.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 READMES = [pytest.param(README, id="en"), pytest.param(README_KO, id="ko")]
-FIRST_RUN = "First run"
+#: README 의 두 설정 절 — 컴퓨터 한 대에서 써 보기, 팀에서 쓰도록 설정하기
+QUICK_START = {README: "Quick start", README_KO: "5분 만에 써 보기"}
+TEAM_SETUP = {README: "Set it up for your team", README_KO: "팀에서 쓰도록 설정하기"}
 ONE_MACHINE = "On one machine"
 CATALOG_BEGIN = "# ── Toolchain catalog"
 CATALOG_END = "# ── End of the toolchain catalog"
@@ -105,7 +108,7 @@ def anchors(path: Path) -> set[str]:
     return out
 
 
-# ── README: 처음 설정 절은 입구다 ─────────────────────────────────────────────
+# ── README: 써 보기 절과 팀 설정 절은 입구다 ───────────────────────────────────
 
 #: 사용 안내의 처음 설정 절 — 단계별 차례는 README 가 아니라 여기 산다
 #: (docs/documentation.md 「README」: README 는 입구, 한 화면을 넘는 절은 docs/ 로)
@@ -129,104 +132,140 @@ TEST_INSTALL_LINK = {
     README_KO: "docs/usage.ko.md#도는-설치-옆의-시험-설치",
 }
 USAGE_GUIDES = [pytest.param(USAGE, id="en"), pytest.param(USAGE_KO, id="ko")]
-#: README 의 처음 설정 절이 넘지 않을 줄 수 — 역할 표 · 가장 짧은 길 · 링크면 이 안에 든다
-FIRST_RUN_MAX_LINES = 40
+#: README 의 두 설정 절이 각각 넘지 않을 줄 수 — 역할 표 · 가장 짧은 길 · 링크면 이 안에 든다
+SETUP_SECTION_MAX_LINES = 60
+
+
+def readme_heads(path: Path) -> list[str]:
+    return re.findall(r"^## ([^\n]+)$", read(path), re.M)
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_readme_first_run_sits_between_install_and_build_machine(path: Path):
-    text = read(path)
-    heads = [m.group(1) for m in re.finditer(r"^## ([^\n]+)$", text, re.M)]
-    names = [h.split(" (")[0].split(":")[0] for h in heads]
-    assert FIRST_RUN in names, heads
-    assert names.index("Install") < names.index(FIRST_RUN) < names.index("Build machine"), heads
+def test_readme_install_then_quick_start_then_team_setup(path: Path):
+    """설치 다음이 한 대에서 써 보기, 그다음이 팀 설정이다."""
+    heads = readme_heads(path)
+    at = heads.index({README: "Install", README_KO: "설치"}[path])
+    assert heads[at + 1 : at + 3] == [QUICK_START[path], TEAM_SETUP[path]], heads
 
 
-#: README 처음 설정 절의 가장 짧은 길 — 역할 표와 명령 서너 줄
-README_FIRST_RUN_MUST = [
-    ("four roles", r"`client`.*`worker`.*`coordinator`.*`coordinator-worker`"),
-    ("setup, one machine", r"rcm setup --role coordinator-worker --bind \S+ --yes"),
+#: README 팀 설정 절의 가장 짧은 길 — 역할 표와 짝짓기 명령. 한 머신의 클라이언트 setup(`--role
+#: client --server … --yes`)과 setup 이 찍는 `tokens —` 줄은 사용 안내의 차례에 있다(FIRST_RUN_MUST)
+README_TEAM_MUST = [
+    ("setup, the build machine", r"rcm setup --role coordinator-worker --bind \S+ --yes"),
     ("the printed lines", r"`next —`"),
-    ("the printed token line", r"`tokens —`"),
-    ("client on the same machine", r"rcm setup --role client --server \S+ --yes"),
-    ("the token for the client", r"RCM_TOKEN"),
-    ("doctor", r"rcm doctor --role coordinator-worker"),
+    ("the admin token for pairing", r"export RCM_TOKEN=\$\(rcm token add ops --admin\)"),
+    ("a pairing window for a laptop", r"rcm pair --client --server \S+"),
+    ("the laptop pairs", r"rcm setup --role client --pair --server \S+"),
     ("check", r"rcm check"),
-    ("first job", r"rcm run ok"),
-    ("a machine that already runs rcm", r"already runs rcm as a service|이미 서비스로 도는"),
+    ("a pairing window for a worker", r"rcm pair --worker --server \S+"),
+    ("the worker pairs", r"rcm setup --role worker --pair --lanes 1 --server \S+"),
+    ("doctor", r"`rcm doctor`"),
 ]
 
 
 @pytest.mark.parametrize("path", READMES)
 @pytest.mark.parametrize(
-    ("what", "pattern"), README_FIRST_RUN_MUST, ids=[w for w, _ in README_FIRST_RUN_MUST]
+    ("what", "pattern"), README_TEAM_MUST, ids=[w for w, _ in README_TEAM_MUST]
 )
-def test_readme_first_run_has(path: Path, what: str, pattern: str):
-    sec = flat(h2(read(path), FIRST_RUN))
-    assert re.search(pattern, sec, re.S), f"{path.name} '## {FIRST_RUN}' lacks {what}: /{pattern}/"
+def test_readme_team_setup_has(path: Path, what: str, pattern: str):
+    sec = flat(h2(read(path), TEAM_SETUP[path]))
+    assert re.search(pattern, sec), f"{path.name} '## {TEAM_SETUP[path]}' lacks {what}: /{pattern}/"
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_readme_first_run_links_the_usage_guide_walkthrough_and_its_test_install(path: Path):
-    sec = h2(read(path), FIRST_RUN)
-    for link in (GETTING_STARTED_LINK[path], TEST_INSTALL_LINK[path]):
-        assert f"]({link})" in sec, f"{path.name} '## {FIRST_RUN}' does not link {link}"
+def test_readme_team_setup_links_the_usage_guide_walkthrough(path: Path):
+    """시험 설치 링크는 「Quick start」 의 경고에 있다(`test_p3_1_readme_quick_start_…`)."""
+    link = GETTING_STARTED_LINK[path]
+    assert f"]({link})" in h2(read(path), TEAM_SETUP[path]), f"{path.name} does not link {link}"
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_readme_first_run_is_a_front_door(path: Path):
+def test_readme_setup_sections_are_a_front_door(path: Path):
     """단계별 차례 · 머신 더 붙이기 · 시험 설치 · 되돌리기는 사용 안내에 있다. README 절이 다시
     자라 그 차례를 베끼면 두 곳이 어긋난다(batch-1 의 577줄 README)."""
-    sec = h2(read(path), FIRST_RUN)
-    assert not re.search(r"^### ", sec, re.M), f"{path.name}: '## {FIRST_RUN}' grew subsections"
-    lines = sec.strip("\n").count("\n") + 1
-    assert lines <= FIRST_RUN_MAX_LINES, f"{path.name}: '## {FIRST_RUN}' is {lines} lines"
+    for title in (QUICK_START[path], TEAM_SETUP[path]):
+        sec = h2(read(path), title)
+        assert not re.search(r"^### ", sec, re.M), f"{path.name}: '## {title}' grew subsections"
+        lines = sec.strip("\n").count("\n") + 1
+        assert lines <= SETUP_SECTION_MAX_LINES, f"{path.name}: '## {title}' is {lines} lines"
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_every_readme_link_to_a_doc_section_resolves(path: Path):
-    """README 가 거는 `docs/…#앵커` 와 쪽 안 `#앵커` 는 모두 있는 제목이어야 한다."""
-    text = read(path)
-    bad: list[str] = []
-    links = re.findall(r"\]\(((?:docs/[\w.-]+\.md)?)#([^)\s]+)\)", text)
-    links += re.findall(r'href="((?:docs/[\w.-]+\.md)?)#([^"]+)"', text)
-    for target, frag in links:
-        doc = ROOT / target if target else path
-        if not doc.is_file() or frag not in anchors(doc):
-            bad.append(f"{target}#{frag}")
-    assert bad == [], bad
+def test_readme_team_setup_tells_a_machine_that_did_the_quick_start_what_to_add(path: Path):
+    """「Quick start」 를 한 컴퓨터에는 설정 파일과 DB 가 이미 있어서 `rcm setup` 이 멈춘다. 그때
+    붙일 `--force config` 와 `--reuse-data-dir` 을 첫 명령보다 먼저 말한다."""
+    sec = h2(read(path), TEAM_SETUP[path])
+    before = sec[: sec.index("```")]
+    for flag in ("`--force config`", "`--reuse-data-dir`"):
+        assert flag in before, f"{path.name}: {flag} is not named before the first command"
 
 
-def test_readme_mirrors_say_the_same_first_run():
-    en = h2(read(README), FIRST_RUN)
-    ko = h2(read(README_KO), FIRST_RUN)
-    cmds = [rcm_lines(s) for s in (en, ko)]
-    assert cmds[0] == cmds[1], cmds
-    assert cmds[0], "no rcm command in a code block"
-    roles = [re.findall(r"^\| `([a-z-]+)` \|", s, re.M) for s in (en, ko)]
-    assert roles[0] == roles[1] == ["client", "worker", "coordinator", "coordinator-worker"], roles
+def rcm_commands(text: str) -> list[str]:
+    """`rcm_lines` 에 `$(rcm …)` 안의 명령까지 — 두 언어가 달리 쓰는 `<자리>` 는 `<>` 로."""
+    out: list[str] = []
+    for block in re.findall(r"^```sh\n(.*?)^```", text, re.S | re.M):
+        for raw in block.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            line = re.sub(r"^(?:export\s+)?[A-Z_]+=\$\((rcm [^)]*)\)$", r"\1", line)
+            if line.startswith("rcm "):
+                out.append(re.sub(r"<[^>]+>", "<>", line))
+    return out
 
 
-def test_readme_mirrors_have_the_same_h2_headings():
-    heads = [re.findall(r"^## ([^\n]+)$", read(p), re.M) for p in (README, README_KO)]
-    assert heads[0] == heads[1], heads
+def test_readme_mirrors_show_the_same_commands_and_roles():
+    """코드 블록의 `rcm …` 줄이 절마다 같은 차례로 같고, 역할 표의 네 역할이 같다."""
+    for en, ko in zip(readme_heads(README), readme_heads(README_KO), strict=True):
+        cmds = [rcm_commands(h2(read(README), en)), rcm_commands(h2(read(README_KO), ko))]
+        assert cmds[0] == cmds[1], (en, ko, cmds)
+    for titles in (QUICK_START, TEAM_SETUP):
+        assert len(rcm_commands(h2(read(README), titles[README]))) >= 6, titles[README]
+    roles = [
+        re.findall(r"^\| `([a-z-]+)` \|", h2(read(p), TEAM_SETUP[p]), re.M)
+        for p in (README, README_KO)
+    ]
+    assert roles[0] == roles[1] == ["client", "worker", "coordinator-worker", "coordinator"], roles
+
+
+#: 두 README 의 절 — 같은 차례의 영어 제목과 한국어 제목
+H2_PAIRS = [
+    ("Why rcm", "왜 rcm 인가"),
+    ("How it works", "동작 방식"),
+    ("Install", "설치"),
+    ("Quick start", "5분 만에 써 보기"),
+    ("Set it up for your team", "팀에서 쓰도록 설정하기"),
+    ("Everyday commands", "자주 쓰는 명령"),
+    ("Write your own preset", "내 프리셋 만들기"),
+    ("The web page", "웹 화면"),
+    ("Exit codes", "종료 코드"),
+    ("Troubleshooting", "문제 해결"),
+    ("Security", "보안"),
+    ("Documentation", "문서"),
+    ("Contributing", "기여하기"),
+    ("License", "라이선스"),
+]
+
+
+def test_readme_mirrors_have_the_same_sections_in_the_same_order():
+    assert readme_heads(README) == [en for en, _ in H2_PAIRS]
+    assert readme_heads(README_KO) == [ko for _, ko in H2_PAIRS]
 
 
 def nav_line(path: Path) -> str:
-    """README 머리의 길잡이 줄 — `#install` 링크로 여는 `<p align="center">` 단락. 머리의 단락
+    """README 머리의 길잡이 줄 — 설치 절 링크로 여는 `<p align="center">` 단락. 머리의 단락
     수가 바뀌어도(배지 줄 · 그림) 같은 단락을 찾는다."""
-    m = re.search(r'<p align="center">\s*<a href="#install">.*?</p>', read(path), re.S)
-    assert m, f"{path.name}: no nav line opening with the #install link"
+    install = slug({README: "Install", README_KO: "설치"}[path])
+    m = re.search(rf'<p align="center">\s*<a href="#{install}">.*?</p>', read(path), re.S)
+    assert m, f"{path.name}: no nav line opening with the #{install} link"
     return m.group(0)
 
 
-def test_readme_nav_line_links_the_first_run_and_the_test_install():
-    """README 첫 화면(머리의 길잡이 줄)에서 처음 설정과 시험 설치로 갈 수 있다 — 운영 rcm 이 도는
-    머신에서 따라 하는 사람이 운영 자리에 setup 을 치기 전에 시험 설치 길을 본다."""
-    for path in (README, README_KO):
-        nav = nav_line(path)
-        assert 'href="#first-run' in nav, f"{path.name}: the nav line does not link the first run"
-        assert f'href="{TEST_INSTALL_LINK[path]}"' in nav, f"{path.name}: no test install link"
+@pytest.mark.parametrize("path", READMES)
+def test_readme_nav_line_links_the_quick_start_and_the_team_setup(path: Path):
+    """README 첫 화면(머리의 길잡이 줄)에서 써 보기와 팀 설정으로 갈 수 있다. 운영 rcm 이 도는
+    머신을 시험 설치로 보내는 링크는 써 보기 절의 경고에 있다."""
+    nav = nav_line(path)
+    for title in (QUICK_START[path], TEAM_SETUP[path]):
+        assert f'href="#{slug(title)}"' in nav, f"{path.name}: the nav line does not link {title}"
 
 
 # ── PR #275 P3: 운영 머신 주의 · 그대로 도는 코드 블록 · 시험 설치 ──────────────────
@@ -235,6 +274,11 @@ def test_readme_nav_line_links_the_first_run_and_the_test_install():
 RUNS_AS_A_SERVICE = {
     "en": r"If this machine already runs rcm as a service, do not run these commands",
     "ko": r"이 머신에서 rcm 이 이미 서비스로 돈다면 이 명령을 돌리지 않는다",
+}
+#: README 「Quick start」 의 같은 경고 — 굵은 문장 그대로
+README_RUNS_AS_A_SERVICE = {
+    README: "**If this machine already runs rcm as a service, do not run these commands.**",
+    README_KO: "**이 컴퓨터에서 rcm 이 이미 서비스로 돌고 있다면 아래 명령을 실행하지 마십시오.**",
 }
 #: 같은 쪽 안에서 본 시험 설치 앵커
 TEST_INSTALL_ANCHOR = {
@@ -252,14 +296,18 @@ def lang(path: Path) -> str:
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_p3_1_readme_build_machine_opens_with_the_running_service_warning(path: Path):
-    """# PR275-P3-1 — 「Build machine (3 commands)」의 `rcm init server` · `rcm token add` ·
-    `rcm serve` 는 기본 server.toml 과 기본 data_dir 을 쓴다. 운영 rcm 이 도는 머신에서 서비스가
-    아닌 빌드가 그 DB 를 열면 마이그레이션한다(AGENTS.md 「The build machine's own install」).
-    그래서 절의 첫 단락이 멈추라고 하고 시험 설치로 보낸다."""
-    para = flat(first_paragraph(h2(read(path), "Build machine")))
-    assert re.search(RUNS_AS_A_SERVICE[lang(path)], para), f"{path.name}: {para[:160]!r}"
-    assert f"]({TEST_INSTALL_LINK[path]})" in para, f"{path.name}: no test install link"
+def test_p3_1_readme_quick_start_warns_before_its_first_command(path: Path):
+    """# PR275-P3-1 — 「Quick start」 의 `rcm init server` · `rcm token add` · `rcm serve` 는 기본
+    server.toml 과 기본 data_dir 을 쓴다. 운영 rcm 이 도는 머신에서 서비스가 아닌 빌드가 그 DB 를
+    열면 마이그레이션한다(AGENTS.md 「The build machine's own install」). 그래서 첫 명령 앞의 경고
+    상자가 멈추라고 하고 시험 설치로 보낸다."""
+    sec = h2(read(path), QUICK_START[path])
+    before = sec[: min(sec.index("```"), sec.index("rcm init server"))]
+    boxes = [p for p in re.split(r"\n\s*\n", before) if p.startswith("> [!WARNING]")]
+    assert len(boxes) == 1, f"{path.name}: {len(boxes)} warning boxes before the first command"
+    box = flat(re.sub(r"^> ?", "", boxes[0], flags=re.M))
+    assert README_RUNS_AS_A_SERVICE[path] in box, f"{path.name}: {box[:200]!r}"
+    assert f"]({TEST_INSTALL_LINK[path]})" in box, f"{path.name}: no test install link"
 
 
 @pytest.mark.parametrize("path", USAGE_GUIDES)
@@ -270,24 +318,65 @@ def test_p3_1_usage_section_2_opens_with_the_running_service_warning(path: Path)
     assert f"]({TEST_INSTALL_ANCHOR[path]})" in para, f"{path.name}: no test install link"
 
 
-def first_run_block(path: Path) -> list[str]:
-    blocks = re.findall(r"```sh\n(.*?)```", h2(read(path), FIRST_RUN), re.S)
-    assert len(blocks) == 1, f"{path.name}: '## {FIRST_RUN}' has {len(blocks)} sh blocks"
-    return blocks[0].splitlines()
+def sh_lines(path: Path, title: str) -> list[str]:
+    """절의 sh 블록들을 차례로 이은 줄 — 사람이 위에서부터 따라 하는 순서다."""
+    blocks = re.findall(r"^```sh\n(.*?)^```", h2(read(path), title), re.S | re.M)
+    assert blocks, f"{path.name}: '## {title}' has no sh block"
+    return [ln for block in blocks for ln in block.splitlines()]
+
+
+def in_order(lines: list[str], prefixes: list[str]) -> None:
+    """`prefixes` 로 시작하는 줄이 그 차례로 있다."""
+    at = -1
+    for prefix in prefixes:
+        nxt = next((i for i, ln in enumerate(lines) if i > at and ln.startswith(prefix)), None)
+        assert nxt is not None, f"no {prefix!r} after line {at}: {lines}"
+        at = nxt
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_p3_2_readme_first_run_block_runs_in_order(path: Path):
-    """# PR275-P3-2 — 코드 블록만 따라 해도 된다: 서버 setup 뒤, 클라이언트 setup 앞에 「setup 이
-    찍은 `next —` 줄과 `tokens —` 의 첫 줄을 돌린다」 주석 줄이 있다. 없으면 서비스도 토큰도 없이
-    `export RCM_TOKEN` 으로 간다."""
-    lines = first_run_block(path)
-    server = next(i for i, ln in enumerate(lines) if "--role coordinator-worker" in ln)
-    client = next(i for i, ln in enumerate(lines) if "--role client" in ln)
-    token = next(i for i, ln in enumerate(lines) if "RCM_TOKEN" in ln)
-    between = [ln for ln in lines[server + 1 : client] if ln.lstrip().startswith("#")]
-    assert any("`next —`" in ln and "`tokens —`" in ln for ln in between), (path.name, lines)
-    assert server < client < token, (path.name, lines)
+def test_p3_2_readme_quick_start_blocks_run_in_order(path: Path):
+    """# PR275-P3-2 — 코드 블록만 따라 해도 된다: 토큰을 만든 뒤에 서버를 띄우고, 새 터미널에서
+    클라이언트 설정 → 그 토큰 → 확인 → 첫 잡이다."""
+    in_order(
+        sh_lines(path, QUICK_START[path]),
+        [
+            "rcm init server",
+            "rcm token add laptop",
+            "rcm serve",
+            "rcm init client --server ",
+            "export RCM_TOKEN=<",
+            "rcm check",
+            "rcm run ok",
+        ],
+    )
+
+
+@pytest.mark.parametrize("path", READMES)
+def test_p3_2_readme_team_setup_blocks_run_in_order(path: Path):
+    """# PR275-P3-2 — 빌드 머신의 setup 다음, 첫 짝짓기 앞에 「`next —` 아래의 줄을 돌린다」가 있다.
+    없으면 서비스도 없이 `rcm pair` 로 간다. 짝짓기 앞에 관리자 토큰을 두고, 창을 연 뒤에 새 머신이
+    짝짓는다. 빌드 머신에는 `client.toml` 이 없으므로 `rcm pair` 줄마다 `--server` 가 있다(없으면
+    종료 2 로 멈춘다 — 사용 안내 11절)."""
+    title = TEAM_SETUP[path]
+    lines = sh_lines(path, title)
+    in_order(
+        lines,
+        [
+            "rcm setup --role coordinator-worker",
+            "export RCM_TOKEN=$(rcm token add ops --admin)",
+            "rcm pair --client",
+            "rcm setup --role client --pair",
+            "rcm check",
+            "rcm pair --worker",
+            "rcm setup --role worker --pair",
+        ],
+    )
+    pairs = [ln for ln in lines if ln.startswith("rcm pair ")]
+    assert pairs and all(" --server http" in ln for ln in pairs), (path.name, pairs)
+    sec = h2(read(path), title)
+    setup = sec.index("rcm setup --role coordinator-worker")
+    assert "`next —`" in sec[setup : sec.index("rcm pair ")], f"{path.name}: no `next —` step"
 
 
 def trial_install(path: Path) -> str:
@@ -404,6 +493,8 @@ FIRST_RUN_MUST = [
     ("setup registers nothing", r"(registers|starts) nothing|등록하지도 띄우지도 않"),
     ("service on macOS", r"launchctl bootstrap"),
     ("service on Linux", r"loginctl enable-linger"),
+    ("the printed lines", r"`next —`"),
+    ("the tokens heading", r"`tokens —`"),
     ("the printed token line", r"token --config \S+ add "),
     ("client on the same machine", r"rcm setup --role client --server \S+ --yes"),
     ("the token for the client", r"RCM_TOKEN"),

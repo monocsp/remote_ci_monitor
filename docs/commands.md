@@ -1,0 +1,94 @@
+# Command reference
+
+Every `rcm` command with its options, and the exact exit codes.
+For a first look, read the [README](../README.md); for a walkthrough with screenshots, the
+[usage guide](usage.md). `rcm <command> --help` prints the same options for the version you have.
+
+The same page in Korean: [명령 안내](commands.ko.md).
+
+**Contents** — [Commands](#commands) ·
+[Setting up and running machines](#setting-up-and-running-machines) ·
+[Exit codes](#exit-codes) · [Keeping the client current](#keeping-the-client-current)
+
+## Commands
+
+| command | what it shows |
+|---|---|
+| `rcm run PRESET [-f k=v] [--source tree\|git_ref] [--ref REF] [--priority P] [--pool NAME] [--machine ID] [--no-cache] [--by LABEL] [--link URL [--link-label TEXT]] [--no-join] [--no-supersede] [--keep] [--at TIME \| --in DURATION] [--no-wait] [--exclude PATTERN] [--dir DIR] [--fetch-artifacts [--output DIR] [--force] [--dry-run]] [--timeout S] [--poll]` | snapshot → submit (joins an identical active job) → upload (only changed files when the server caches) → wait. `--ref` for `git_ref` presets: no snapshot, the server fetches the ref. `--priority low\|normal\|high`; `--no-cache` uploads a full tarball; `--link` shows an http(s) page — its pull request, say — next to the job's name in the web UI ([job links](configuration.md#linking-a-job-to-a-page)); `--no-join` never joins an identical job; `--no-supersede` keeps your older job of the same branch when the preset would clear it ([superseding](configuration.md#superseding-older-jobs-of-the-same-branch)); `--keep` puts the job's artifacts on the [shelf](configuration.md#keeping-a-jobs-files-the-shelf) and prints a link any browser on the network opens; `--at 15:00` or `--in 90m` hands the server a time instead and the job waits as `scheduled` ([running a job later](configuration.md#running-a-job-later---at-and---in)); `--no-wait` returns as soon as the job is queued and prints its position and ETA; `--exclude` adds an `.rcmignore` pattern; `--dir` snapshots another directory; `--fetch-artifacts` writes the files the job made back into the folder you sent, or into `--output DIR`, where `--force` overwrites files you edited and `--dry-run` only shows what would happen; a `git_ref` job needs `--output`, and `--no-wait` does not go with it ([getting the files back](usage.md#8-getting-the-files-back)); `--source` chooses when a preset takes both an upload and a ref (`--ref` alone means `git_ref`); `--machine ID` pins the job to one machine (a check preset with any token, anything else admin) |
+| `rcm wait --job N [--timeout S] [--poll] [--return-on-action] [--notify]` | follows the job over the event stream, polls every 2 s if the stream is refused. `--return-on-action` returns with exit 4 when the job needs a person, and `--notify` shows a desktop notification when the wait ends |
+| `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | queue position, jobs ahead, wait, expected duration, finish time and the confidence of that estimate; a job that is already running shows its state and elapsed time instead of a wait |
+| `rcm top [--watch N] [--json]` | one screen: queue with reasons and ETAs, recent results, medians, host load (CPU · memory · disk · GPU · top processes) |
+| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | queued, running and recent jobs; `--mine` needs your token and includes jobs you joined |
+| `rcm logs N [--follow]` | the job log (your jobs, jobs you joined, or any job with an admin token) |
+| `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | what the job produced, and fetching it. `rcm run --fetch-artifacts` does it in one step, into the tree you submitted |
+| `rcm keep N [--json]` | put a job on the [shelf](configuration.md#keeping-a-jobs-files-the-shelf) while its bundle still exists (a running job goes on it when it finishes) and print the link |
+| `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | what is on the shelf, with the day each item moves to cleanup pending; `get` downloads a kept job's files again, from any computer and without a token (`--latest PRESET [--branch B]`, `--file PATH`); `rm` removes one now (admin) |
+| `rcm check [--config PATH]` | is everything in place: the server, this computer's token, the presets, the disk. Each row is `ok`, `warn` or `FAIL`, and any `FAIL` exits 1. `--config server.toml` also checks that server's data folder |
+| `rcm version [--json]` | the installed version, and which server version it follows |
+| `rcm presets [--json]` | presets the server offers and their inputs |
+| `rcm discover [--json] [--timeout S]` | rcm servers on this network (mDNS); `rcm check` says `(found on this network)` when it used one |
+| `rcm machines [--json] [--machine ID]` | every machine that runs jobs: host, pool, lanes, its environment fingerprint (`xcode 27.2 · flutter 3.47.8`) and how many presets it can run, with the reasons for the rest. `--machine` shows one machine's verdict per preset and its checks ([machines](configuration.md#which-machine-runs-a-job)) |
+| `rcm recheck MACHINE [CHECK…]` | run a machine's check presets again after you fixed it (admin) |
+| `rcm cancel N` · `rcm pause` · `rcm resume` | cancel (joiners only leave the join list) · pause/resume the queue (admin). `rcm cancel` uses the cancel token `rcm run` saved; `--cancel-token T` or `--submission-id ID` names another one |
+| `rcm reload [--dry-run] [--json]` | re-read the config file and its `include` files — presets and repos only, no restart (admin); `--dry-run` names what would change and applies nothing |
+| `rcm gc [--dry-run] [--json] [--timeout S] [--config PATH]` | free disk space on the server now (admin). `--dry-run` only lists what would go; with `--config server.toml` it needs no running server |
+| `rcm bump N [--priority high]` | change a waiting job's priority (admin) |
+| `rcm release-hold N [--reason TEXT] [--json]` | after you checked the machine, release the hold an `irreversible` job left on its concurrency group (admin). `--reason` goes into the audit trail; exit 1 when the job has no open hold ([when a group is held](operating.md#when-a-group-is-held-rcm-release-hold)) |
+| `rcm release new [--repo R] [--ios X] [--android Y] [--yes\|-y] [--json]` · `list [--json]` · `delete N [--json]` · `open N [--json]` | store version drafts (admin). With no version arguments `new` asks only for the names, offering the server's hints: enter takes the hint, `-` skips that store, `--yes` takes both. `open` prints the address of the version page |
+| `rcm release status [REPO\|--repo REPO] [--build-name X] [--json]` | both stores' review state: runs the repository's `status` role, waits, and prints each store's version, build, state and the store's own word (any client token) |
+| `rcm release golive [REPO\|--repo REPO] --build-name X --platform ios\|android\|both --plan [--json]` · `… --confirm-build-number N [--at TIME \| --in DURATION]` | going live with an approved build ([going live](configuration.md#going-live-golive)). `--plan` reads approval and the approved build and waits; without it you ask for the release now or at a time, with the approved build number you typed (admin). Nothing goes live on approval by itself |
+
+Every estimate carries a `confidence`: `high` (median of ≥ 5 real runs), `med` (fewer), `low`
+(a preset or default guess), `group wait` (blocked by a concurrency group) or `overdue`. Unknown
+values print as `—`, never as `0`.
+
+Every command above except `rcm discover` and `rcm version` also takes `--server URL`,
+`--token TOKEN` and `--client-config PATH`, which replace `RCM_SERVER`, `RCM_TOKEN` and
+`~/.config/rcm/client.toml` for one command, and `--no-follow`, which runs the installed rcm instead
+of [the server's version](#keeping-the-client-current). So does `rcm pair` below.
+
+## Setting up and running machines
+
+| command | what it does |
+|---|---|
+| `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role) |
+| `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | what this machine can build and test, and what to install first ([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
+| `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | on the coordinator, with an admin token: open a pairing window and print a one-time code |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | on the server: make, list and end tokens. `--config PATH` or `--data-dir DIR` goes before `add`, `list` or `revoke` |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | run the server in this terminal |
+| `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | run a worker in this terminal. `--check` only verifies the server, the token, the pool and the repositories; `--once` stops after one job |
+| `rcm init server\|client\|worker [--path PATH] [--force]` | write a config file from the template and nothing else. `client` needs `--server URL`; `worker` takes `--server` `--pool` `--lanes` `--name`, and `--service-file` to write a service file instead |
+| `rcm skills list` · `rcm skills install --into DIR [--force]` | the Claude Code skills rcm ships for [connecting a project](usage.md#the-store-tab-connecting-a-project) |
+
+## Exit codes
+
+| `rcm run` · `rcm wait` exit | meaning |
+|---|---|
+| 0 | job succeeded |
+| 1 | job failed (see `summary`, plus `failed_step` when the script declared one and `last_step` otherwise), or a preset that [retries](configuration.md#trying-again-later-presetsretry) still said "not yet" on its last attempt (`exhausted`) |
+| 2 | cancelled, timed out, or a schedule that never started (`expired`) |
+| 3 | **unknown**: lost after a server restart, server unreachable, or `--timeout` elapsed. Never treated as a failure. |
+| 4 | only with `--return-on-action`: the job asked a person to act (`::rcm::action::`) and **keeps running**. Resume with `rcm wait --job N`. |
+| 5 | only when you asked for the files (`rcm run --fetch-artifacts`, `rcm artifacts N --fetch`): they are not all here. `rcm run` says 5 only when the job itself passed; `rcm artifacts` says it whatever the job's result ([getting the files back](usage.md#8-getting-the-files-back)) |
+
+A `retried` attempt is not an end: `rcm wait` follows its `retried_as` to the next attempt and
+exits with the last one's code ([trying again later](configuration.md#trying-again-later-presetsretry)).
+
+Usage errors and validation failures that never reach the server also exit 2, including `rcm run`
+when the server cannot be reached before submit. So does a submission the server refuses for
+certain without making a job — 400, 401, 403, 413, a 409 whose code is `schedule_exists`
+or `release_route_required`, and a 409 `no_capable_machine` or `tool_missing` for a
+[`local_only`](configuration.md#keeping-a-preset-on-the-server-local_only) preset the
+server's lanes cannot take; any other 409 is 3, since rcm cannot tell whether a job was made.
+Two options add to that list: with `--machine`, every 404 and 409 is 2, and with `--ref`, so is a
+ref the server cannot resolve.
+`rcm wait` gives an unreachable server 60 s to come back (printing `reconnecting…`) before
+exiting 3; `rcm eta`, `rcm jobs` and `rcm top` fail fast with `cannot reach <url>` and exit 3.
+
+## Keeping the client current
+
+From 0.8.0 the installed `rcm` follows the server: when the
+server runs another version, the next command downloads the server's own client, checks its
+sha256 and runs it (`RCM_CLIENT_VERSION=installed` turns that off). Use
+`examples/session/update-client.sh` for the first install and to upgrade the installed `rcm`
+itself ([keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version)).

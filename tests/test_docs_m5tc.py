@@ -385,34 +385,57 @@ def test_pi42_d_configuration_second_machine_pairs_first():
     assert "pair it with `rcm pair --worker` and `rcm setup --role worker --pair`" in body
 
 
+#: README 두 판의 팀 설정 절 제목
+TEAM_SETUP = {"README": "Set it up for your team", "README.ko": "팀에서 쓰도록 설정하기"}
+
+
 @pytest.mark.parametrize(
-    ("text", "unfinished"),
-    [(README, "unfinished template"), (README_KO, "미완성 틀")],
-    ids=["README", "README.ko"],
+    ("name", "text"), [("README", README), ("README.ko", README_KO)], ids=["README", "README.ko"]
 )
-def test_pi42_d_readme_first_setup_pairs_another_machine_first(text, unfinished):
-    """README 의 「First run」 은 sh 블록 하나 · 40줄로 잠겨 있다(tests/test_docs_m5t.py). 두 번째
-    머신을 붙이는 처음 설정 블록은 「Build machine」 의 끝, 「A second machine」 단락에 있다."""
-    sec = section(text, "Build machine (3 commands)")
-    blocks = [b for b in sh_blocks(sec) if "rcm pair --worker" in b]
-    assert len(blocks) == 1, sec
+def test_pi42_d_readme_team_setup_pairs_another_machine_first(name, text):
+    """README 가 두 번째 머신을 붙이는 길은 짝짓기뿐이다. 「Set it up for your team」 의 3단계
+    블록이 `rcm pair --worker` → `rcm setup --role worker --pair` 순서이고, `rcm init worker` 는
+    없다."""
+    blocks = [b for b in sh_blocks(section(text, TEAM_SETUP[name])) if "rcm pair --worker" in b]
+    assert len(blocks) == 1, name
     assert blocks[0].index("rcm pair --worker") < blocks[0].index("rcm setup --role worker --pair")
-    assert "rcm init worker" in sec and unfinished in sec
+    assert "rcm init worker" not in text, name
 
 
-def test_r21_readme_session_machine_has_both_ways_and_no_never_api():
-    """R21: 토큰을 내주는 API(짝짓기 교환)가 생겼다 — 「there will not be one」 을 지우고 수동
-    토큰과 짝짓기 두 길을 적는다. 토큰을 든 짝짓지 않은 클라이언트는 URL 이 있어야 한다(A7)."""
-    for text in (README, README_KO):
-        sec = section(text, "Session machine (3 commands)")
-        assert "rcm pair --client" in sec and "rcm setup --role client --pair" in sec
-        assert "rcm token add" in sec
-    en = flat(section(README, "Session machine (3 commands)"))
-    assert "there will not be one" not in en and "no API that hands a token out" not in en
-    assert "A client that holds a token without pairing needs the server's URL" in en
-    ko = flat(section(README_KO, "Session machine (3 commands)"))
-    assert "앞으로도 두지 않는다" not in ko and "토큰을 내주는 API 는 없고" not in ko
-    assert "짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다" in ko
+@pytest.mark.parametrize(
+    ("rel", "unfinished"),
+    [("docs/usage.md", "unfinished template"), ("docs/usage.ko.md", "미완성 틀")],
+    ids=["usage", "usage.ko"],
+)
+def test_pi42_d_usage_section_11_calls_init_worker_an_unfinished_template(rel, unfinished):
+    """PI42 (d): 사용 안내 11절도 짝짓기를 먼저 보이고 `rcm init worker` 는 미완성 틀로 소개한다."""
+    sec = numbered_section((ROOT / rel).read_text(), 11)
+    first = sh_blocks(sec)[0]
+    assert first.index("rcm pair --worker") < first.index("rcm setup --role worker --pair"), first
+    body = flat(sec)
+    assert "`rcm init worker`" in body and unfinished in body, rel
+    assert body.index("rcm setup --role worker --pair") < body.index("`rcm init worker`"), rel
+
+
+@pytest.mark.parametrize(
+    ("name", "text"), [("README", README), ("README.ko", README_KO)], ids=["README", "README.ko"]
+)
+def test_r21_readme_has_both_ways_and_no_never_api(name, text):
+    """R21: 토큰을 내주는 API(짝짓기 교환)가 생겼다. README 는 혼자 써 볼 때의 수동 토큰과 팀에서
+    쓰는 짝짓기 두 길을 다 보이고 「there will not be one」 은 없다. 두 길의 설명과 「토큰을 든
+    짝짓지 않은 클라이언트는 URL 이 있어야 한다」(A7)는 사용 안내 3절에 있다
+    (`test_pi51_usage_guides_have_both_ways_and_no_never_api`)."""
+    team = section(text, TEAM_SETUP[name])
+    assert "rcm pair --client" in team and "rcm setup --role client --pair" in team, name
+    quick = section(text, {"README": "Quick start", "README.ko": "5분 만에 써 보기"}[name])
+    assert "rcm token add" in quick and "RCM_TOKEN" in quick, name
+    for never in (
+        "there will not be one",
+        "no API that hands a token out",
+        "앞으로도 두지 않는다",
+        "토큰을 내주는 API 는 없고",
+    ):
+        assert never not in flat(text), (name, never)
 
 
 def test_r23_configuration_client_example_says_auto_needs_pairing():
@@ -615,13 +638,20 @@ def test_r10_operating_says_a_followed_paired_worker_checks_the_server_again():
 
 
 def test_pi29_security_notes_name_the_two_anonymous_pair_writes():
-    """R1 · PI20: 익명 쓰기 둘. README 와 운영 문서의 「Every write … needs a bearer token」 문장
-    옆에 예외를 적는다."""
-    for text, heading in ((OPERATING, "Security notes"), (README, "Security notes")):
-        body = flat(h2_section(text, heading))
-        assert "`POST /pair/hello`" in body and "`POST /pair/exchange`" in body, heading
-    ko = flat(h2_section(README_KO, "Security notes"))  # 거울은 머리가 같다
-    assert "`POST /pair/hello`" in ko and "`POST /pair/exchange`" in ko
+    """R1 · PI20: 익명 쓰기 둘. 운영 문서의 「Every write … needs a bearer token」 문장 옆에 예외를
+    적는다."""
+    body = flat(h2_section(OPERATING, "Security notes"))
+    assert "`POST /pair/hello`" in body and "`POST /pair/exchange`" in body
+    assert "Two writes take no token." in body
+
+
+def test_pi29_a_korean_document_names_the_two_anonymous_pair_writes():
+    """R1 · PI20 의 한국어 판 — 토큰 없이 받는 쓰기 둘을 한국어 문서 어딘가가 말한다."""
+    from test_docs_m5 import korean_docs
+
+    ko = korean_docs()
+    for route in ("`POST /pair/hello`", "`POST /pair/exchange`"):
+        assert route in ko, f"no Korean document names {route}"
 
 
 @pytest.mark.parametrize(

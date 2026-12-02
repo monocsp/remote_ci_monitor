@@ -111,11 +111,11 @@ def test_usage_guides_show_keep_in_both_languages():
     assert "처음부터 --keep" in flat(read("docs/usage.ko.md"))
 
 
-# ── README 두 언어 ───────────────────────────────────────────────────────────
+# ── 명령 안내 두 언어 ─────────────────────────────────────────────────────────
 
 
-def test_readme_command_tables_list_keep_and_shelf():
-    for rel in ("README.md", "README.ko.md"):
+def test_command_references_list_keep_and_shelf():
+    for rel in ("docs/commands.md", "docs/commands.ko.md"):
         text = read(rel)
         assert "| `rcm keep N [--json]` |" in text, rel
         assert "`rcm shelf [--state active\\|stale\\|all] [--preset P] [--json]`" in text, rel
@@ -208,8 +208,8 @@ def test_usage_guides_show_the_script_path_in_both_languages():
         assert "v0.7.0" in text, rel
 
 
-def test_readme_names_shelf_get():
-    for rel in ("README.md", "README.ko.md"):
+def test_command_references_name_shelf_get():
+    for rel in ("docs/commands.md", "docs/commands.ko.md"):
         assert "`rcm shelf get N\\|URL --output DIR`" in read(rel), rel
 
 
