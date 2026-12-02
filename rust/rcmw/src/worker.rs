@@ -245,9 +245,15 @@ fn claim_job_id(job: &Value) -> Option<u64> {
     i64::try_from(n).ok().and_then(|n| u64::try_from(n).ok())
 }
 
-/// 레인이 첫 claim 앞에서 쉬는 초(Python `_first_claim_delay`, M5x 결정 434). 아직 흩지 않는다
-pub fn first_claim_delay(_lane: u32, _r: f64) -> f64 {
-    0.0
+/// 레인이 첫 claim 앞에서 쉬는 초(Python `_first_claim_delay`, M5x 결정 434 · 435). 레인 1 은 0,
+/// 레인 k ≥ 2 는 `r × CLAIM_MIN_INTERVAL`(r ∈ [0, 1), 지터와 같은 난수원 `rand01`). 레인 스레드는
+/// 첫 heartbeat 뒤 한꺼번에 뜬다 — 흩지 않으면 레인 48 개의 첫 claim 이 10 ms 안에 몰려 서버의
+/// 동시 요청 상한(32)을 넘고 그 순간 `/api/status` 까지 503 이다(m5x §3.2 M4)
+pub fn first_claim_delay(lane: u32, r: f64) -> f64 {
+    if lane < 2 { // mutcheck: rs-first-claim-lane1-waits
+        return 0.0;
+    }
+    r * CLAIM_MIN_INTERVAL // mutcheck: rs-first-claim-not-spread
 }
 
 /// Python `_fmt_seconds`
@@ -1220,6 +1226,8 @@ impl Worker {
     }
 
     fn lane_loop(self: &Arc<Self>, lane: u32) {
+        // 흩기는 고리 앞이다 — 드레인 · 열린 큐 · `paused` 검사는 대기 뒤 첫 바퀴에서 그대로 돌고,
+        // 일시정지 중에 뜬 레인도 흩어진 위상을 지닌다(결정 436). 대기는 정지로 끊긴다
         let delay = first_claim_delay(lane, self.rand01());
         if delay > 0.0 {
             self.reach("first_claim_wait");
