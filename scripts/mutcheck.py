@@ -307,6 +307,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5w PR2 2라운드 — 다섯: 아주 긴 Retry-After 로 멈춤 · claim 뒤 답을 잃어도 토큰 안내 없음 ·
      claim 중 Ctrl-C 의 토큰 안내 없음 · 다시 계획 뒤 Ctrl-C 가 옛 계획을 봄 · LAN 평문 경고가
      첫 신청 뒤(`core/setup.py` · `knock_client.py` · `setup.py`)
+  M5x PR2 — 여섯: 레인 2..N 의 첫 claim 을 흩지 않음 · 흩기 대기가 정지로 끊기지 않음 · 레인 1 도
+     기다림, 셋 다 Python 과 Rust 짝(`remote_worker.py` · `rust/rcmw/src/worker.rs`,
+     `tests/test_worker_first_claim_m5x.py` · cargo `worker::tests::xr`)
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -18022,6 +18025,321 @@ MUTANTS = (
             "tests/test_setup_knock.py::"
             "test_p6_med1_without_hard_links_a_file_that_appeared_is_not_replaced",
         ),
+    ),
+    # ── M5x PR2 — 레인들의 첫 claim 흩기(docs/m5x-workplan.md §4.4 · §7.2) ──
+    Mutant(
+        # 레인 2..N 도 첫 claim 앞에서 기다리지 않는다 — 레인 48 개의 첫 claim 이 다시 몰린다
+        name="first-claim-not-spread",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        return self.rand_fn() * CLAIM_MIN_INTERVAL"
+            "  # mutcheck: first-claim-not-spread\n"
+        ),
+        new="        return 0.0  # mutcheck: first-claim-not-spread\n",
+        tests=(
+            "tests/test_worker_first_claim_m5x.py::"
+            "test_xr33_lanes_two_and_up_wait_r_times_the_claim_interval",
+            "tests/test_worker_first_claim_m5x.py::test_xr33_lane_two_waits_once_then_claims",
+        ),
+    ),
+    Mutant(
+        # 흩기 대기가 정지로 끊기지 않는다 — 레인이 정지 뒤 최대 1 초 더 산다(3판의
+        # `first-claim-ignores-stop` 은 고리 머리가 정지를 다시 봐 죽일 수 없었다, F39)
+        name="first-claim-wait-not-interruptible",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        if delay > 0 and self.stopping.wait(delay):"
+            "  # mutcheck: first-claim-wait-not-interruptible\n"
+        ),
+        new="        if delay > 0 and (time.sleep(delay) or False):\n",
+        tests=(
+            "tests/test_worker_first_claim_m5x.py::"
+            "test_xr24_a_stop_during_the_first_claim_wait_ends_the_lane_without_a_claim",
+        ),
+    ),
+    Mutant(
+        # 레인 1 도 r 만큼 기다린다 — 레인 하나짜리 워커의 첫 잡이 늦어진다
+        name="first-claim-lane1-waits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        if lane < 2:  # mutcheck: first-claim-lane1-waits\n",
+        new="        if lane < 1:  # mutcheck: first-claim-lane1-waits\n",
+        tests=(
+            "tests/test_worker_first_claim_m5x.py::test_xr22_lane_one_has_no_first_claim_delay",
+            "tests/test_worker_first_claim_m5x.py::test_xr22_lane_one_claims_without_waiting_first",
+        ),
+    ),
+    Mutant(
+        # `first-claim-not-spread` 의 Rust 짝
+        name="rs-first-claim-not-spread",
+        path="rust/rcmw/src/worker.rs",
+        old="    r * CLAIM_MIN_INTERVAL // mutcheck: rs-first-claim-not-spread",
+        new="    0.0 * r // mutcheck: rs-first-claim-not-spread",
+        tests=("worker::tests::xr33_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `first-claim-wait-not-interruptible` 의 Rust 짝 — 끊기지 않는 잠으로 기다린다
+        name="rs-first-claim-wait-not-interruptible",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            if self.stopping.wait(delay) {"
+            " // mutcheck: rs-first-claim-wait-not-interruptible"
+        ),
+        new="            if { std::thread::sleep(Duration::from_secs_f64(delay)); false } {",
+        tests=("worker::tests::xr24_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `first-claim-lane1-waits` 의 Rust 짝 — 순수 함수 값과 고리의 `reach` 기록 둘 다에서 빨갛다
+        name="rs-first-claim-lane1-waits",
+        path="rust/rcmw/src/worker.rs",
+        old="    if lane < 2 { // mutcheck: rs-first-claim-lane1-waits",
+        new="    if lane < 1 {",
+        tests=("worker::tests::xr22_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 레인이 첫 claim 대기 전에 「잡 없이 기다림」에 든다 — 그 대기 중에 켜진 드레인이 레인 2 를
+        # 기다리지 않고 끝난다(P5 1라운드 E1). 옛 XR25 드레인 시험은 대기 뒤의 idle 만 봐 초록이었다
+        name="first-claim-wait-ends-the-drain",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        delay = self._first_claim_delay(lane)\n",
+        new="        delay = self._first_claim_delay(lane)\n        self._idle_lanes.add(lane)\n",
+        tests=(
+            "tests/test_worker_first_claim_m5x.py::"
+            "test_xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_it_ends",
+        ),
+    ),
+    Mutant(
+        # `first-claim-wait-ends-the-drain` 의 Rust 짝. `idle` 은 `drain.rs` 밖에서 무조건 넣을
+        # 길이 없어 판정 쪽을 깬다: 아직 드레인을 본 레인이 없으면 살아 있는 레인을 idle 로
+        # 친다 — 첫 claim 대기 중인 레인 2 만 살아 있어도 드레인이 끝난다. 닻 줄은 기존
+        # `rs-m5q-worker-drain-does-not-wait` 와 같다(변이는 하나씩 돈다)
+        name="rs-first-claim-wait-ends-the-drain",
+        path="rust/rcmw/src/drain.rs",
+        old=(
+            "        if !alive.is_subset(&st.idle) {"
+            " // mutcheck: rs-m5q-worker-drain-does-not-wait\n"
+        ),
+        new="        if !st.idle.is_empty() && !alive.is_subset(&st.idle) {\n",
+        tests=(
+            "worker::tests::"
+            "xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_cancelled",
+        ),
+        runner="cargo",
+    ),
+    # ── M5x PR1 — 고아 판정의 세 창 · 기다림 몫(docs/m5x-workplan.md §7.2, 결정 443) ──
+    Mutant(
+        # 창 (a) 의 다시 보기를 지운다 — 신원을 읽는 사이 끝난 리더는 늘 「모름」
+        name="orphan-exited-before-ps-unknown",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        if not _pid_alive(pgid):  # mutcheck: orphan-exited-before-ps-unknown\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr8_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once",
+        ),
+    ),
+    Mutant(
+        # 창 (a) 에서 리더만 보고 그룹을 보지 않는다 — 산 멤버가 남은 그룹을 확인됨으로 읽는다
+        name="orphan-exited-before-ps-ignores-group",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            if not _group_alive(pgid):"
+            "  # mutcheck: orphan-exited-before-ps-ignores-group\n"
+        ),
+        new="            if True:\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr1_leader_gone_during_the_identity_read_with_a_live_member_is_unknown_after_the_wait",
+        ),
+    ),
+    Mutant(
+        # 창 (a) 에서 기다리지 않고 한 번만 다시 본다(2판의 안) — 거두는 중인 좀비 멤버를
+        # 「모름」으로 읽는다
+        name="orphan-exited-before-ps-not-waited",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            budget.wait(pgid)  # mutcheck: orphan-exited-before-ps-not-waited\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr37_injected_leader_gone_during_the_read_and_a_member_that_ends_is_confirmed",
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr37_real_zombie_member_left_after_the_leader_ends_during_the_read_is_confirmed",
+        ),
+    ),
+    Mutant(
+        # 창 (b) 의 EPERM 에서 기다리지 않고 「모름」 — 좀비 리더만 남은 그룹이 63 초 running
+        name="orphan-zombie-leader-unknown",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        gone = budget.wait(pgid)  # mutcheck: orphan-zombie-leader-unknown\n",
+        new="        gone = False\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr10_zombie_leader_alone_is_confirmed_once_it_is_reaped",
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr3_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait",
+        ),
+    ),
+    Mutant(
+        # 창 (b) 의 EPERM 을 기다림 없이 확인됨으로 — 다른 uid 의 산 그룹이 풀린다(fail-open)
+        name="orphan-eperm-confirmed-without-gone",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        gone = budget.wait(pgid)  # mutcheck: orphan-zombie-leader-unknown\n"
+            "        if gone:  # mutcheck: orphan-eperm-confirmed-without-gone\n"
+        ),
+        new="        if True:\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr3_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait",
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr31_a_zombie_leader_nobody_reaps_in_the_wait_is_unknown",
+        ),
+    ),
+    Mutant(
+        # 창 (c) 의 기다림을 지운다(고침 전) — 좀비 멤버만 남은 그룹을 바로 「모름」으로
+        name="orphan-leaderless-group-not-waited",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        budget.wait(pgid)  # mutcheck: orphan-leaderless-group-not-waited\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr34_injected_leaderless_group_that_ends_in_the_wait_is_confirmed",
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr34_real_zombie_member_left_by_a_reaped_leader_is_confirmed",
+        ),
+    ),
+    Mutant(
+        # `_gone_within` 이 첫 검사 전에 다 잔다 — 그룹이 이미 없는 잡도 늘 2 초를 쓴다
+        name="gone-within-sleeps-first",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "    deadline = time.monotonic() + max(0.0, seconds)"
+            "  # mutcheck: gone-within-sleeps-first\n"
+        ),
+        new="    time.sleep(max(0.0, seconds))\n    deadline = time.monotonic()\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr8_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once",
+        ),
+    ),
+    Mutant(
+        # 등록 전 판정이 몫을 넘기지 않는다(3판) — 그룹이 남는 잡마다 새 2 초, 셋이면 6 초
+        name="orphan-gone-budget-per-job",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                        budget,  # mutcheck: orphan-gone-budget-per-job\n",
+        new="                        None,\n",
+        tests=(
+            "tests/test_worker_orphan_m5x.py::"
+            "test_xr38_three_dead_sessions_with_leaderless_live_groups_share_one_two_second_wait",
+        ),
+    ),
+    Mutant(
+        # `orphan-exited-before-ps-unknown` 의 짝
+        name="rs-orphan-exited-before-ps-unknown",
+        path="rust/rcmw/src/session.rs",
+        old="        if !ident::pid_alive(pgid) { // mutcheck: rs-orphan-exited-before-ps-unknown",
+        new="        if false {",
+        tests=(
+            "session::tests::"
+            "xr9_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-exited-before-ps-ignores-group` 의 짝
+        name="rs-orphan-exited-before-ps-ignores-group",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "            if !ident::group_alive(pgid) {"
+            " // mutcheck: rs-orphan-exited-before-ps-ignores-group"
+        ),
+        new="            if true {",
+        tests=(
+            "session::tests::"
+            "xr2_leader_gone_during_the_identity_read_with_a_live_member_is_unknown_after_the_wait",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-exited-before-ps-not-waited` 의 짝
+        name="rs-orphan-exited-before-ps-not-waited",
+        path="rust/rcmw/src/session.rs",
+        old="            budget.wait(pgid); // mutcheck: rs-orphan-exited-before-ps-not-waited",
+        new="",
+        tests=("session::tests::xr37_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-zombie-leader-unknown` 의 짝
+        name="rs-orphan-zombie-leader-unknown",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                let gone = budget.wait(pgid);"
+            " // mutcheck: rs-orphan-zombie-leader-unknown"
+        ),
+        new="                let gone = false;",
+        tests=(
+            "session::tests::xr11_zombie_leader_alone_is_confirmed_once_it_is_reaped",
+            "session::tests::xr4_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-eperm-confirmed-without-gone` 의 짝
+        name="rs-orphan-eperm-confirmed-without-gone",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "                let gone = budget.wait(pgid);"
+            " // mutcheck: rs-orphan-zombie-leader-unknown\n"
+            "                if gone { // mutcheck: rs-orphan-eperm-confirmed-without-gone"
+        ),
+        new="                if true {",
+        tests=(
+            "session::tests::xr4_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait",
+            "session::tests::xr31_a_zombie_leader_nobody_reaps_in_the_wait_is_unknown",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-leaderless-group-not-waited` 의 짝
+        name="rs-orphan-leaderless-group-not-waited",
+        path="rust/rcmw/src/session.rs",
+        old="        budget.wait(pgid); // mutcheck: rs-orphan-leaderless-group-not-waited",
+        new="",
+        tests=("session::tests::xr35_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `gone-within-sleeps-first` 의 짝
+        name="rs-gone-within-sleeps-first",
+        path="rust/rcmw/src/session.rs",
+        old=(
+            "    let until = std::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0));"
+            " // mutcheck: rs-gone-within-sleeps-first"
+        ),
+        new=(
+            "    std::thread::sleep(Duration::from_secs_f64(seconds.max(0.0)));\n"
+            "    let until = std::time::Instant::now();"
+        ),
+        tests=(
+            "session::tests::"
+            "xr9_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # `orphan-gone-budget-per-job` 의 짝 — `SessionDir::prepare` 가 잡마다 새 몫을 넘긴다
+        name="rs-orphan-gone-budget-per-job",
+        path="rust/rcmw/src/session.rs",
+        old="                            &budget, // mutcheck: rs-orphan-gone-budget-per-job",
+        new="                            &GoneBudget::new(GONE_WAIT_SECONDS),",
+        tests=(
+            "session::tests::"
+            "xr38_three_dead_sessions_with_leaderless_live_groups_share_one_two_second_wait",
+        ),
+        runner="cargo",
     ),
 )
 

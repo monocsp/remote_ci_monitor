@@ -556,12 +556,14 @@ def _worker(rand):
 
 def test_backoff_never_goes_below_the_base():
     """`uniform(0, base)` 로 하면 하한이 0 이 돼 뜨거운 루프가 된다."""
+    # XR26 — 정상 상태의 쉼은 M5x 가 바꾸지 않는다
     from remote_ci_monitor.remote_worker import CLAIM_MIN_INTERVAL
 
     assert _worker(lambda: 0.0)._backoff(CLAIM_MIN_INTERVAL) == CLAIM_MIN_INTERVAL
 
 
 def test_backoff_spreads_over_one_whole_base():
+    # XR26
     from remote_ci_monitor.remote_worker import CLAIM_MIN_INTERVAL, RETRY_WAIT_SECONDS
 
     w = _worker(lambda: 0.999)
@@ -571,12 +573,14 @@ def test_backoff_spreads_over_one_whole_base():
 
 def test_backoff_draws_a_new_number_every_call():
     """한 번 뽑아 두면 그 워커의 레인들이 다시 같은 격자에 묶인다."""
+    # XR26
     draws = iter([0.0, 0.25, 0.5, 0.75])
     w = _worker(lambda: next(draws))
     assert [w._backoff(1.0) for _ in range(4)] == [1.0, 1.25, 1.5, 1.75]
 
 
 def test_backoff_uses_the_real_random_by_default():
+    # XR26
     from remote_ci_monitor.config import WorkerConfig
     from remote_ci_monitor.remote_worker import RemoteWorker
 

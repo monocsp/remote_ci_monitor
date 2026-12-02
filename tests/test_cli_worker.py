@@ -498,6 +498,7 @@ def test_an_immediate_204_is_not_retried_in_a_hot_loop(home, srv0, token, data_d
     때도 같은 모양)에서 워커는 잠깐 쉬고 다시 묻는다: 잡이 0.5초 뒤에 오면 그 사이 claim 은 몇
     번이지 수백 번이 아니다. 오늘의 루프(`204 → 바로 다시`)는 CPU 100% 로 서버를 두드린다 — 이
     시험이 잠근다. 잡은 여전히 받아 끝낸다."""
+    # XR26 — 즉시 204 서버에서 뜨거운 고리 아님(M5x 가 바꾸지 않는다)
     token(srv0)
     calls: list[float] = []
     orig = srv0.app.worker_claim

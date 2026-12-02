@@ -245,6 +245,17 @@ fn claim_job_id(job: &Value) -> Option<u64> {
     i64::try_from(n).ok().and_then(|n| u64::try_from(n).ok())
 }
 
+/// 레인이 첫 claim 앞에서 쉬는 초(Python `_first_claim_delay`, M5x 결정 434 · 435). 레인 1 은 0,
+/// 레인 k ≥ 2 는 `r × CLAIM_MIN_INTERVAL`(r ∈ [0, 1), 지터와 같은 난수원 `rand01`). 레인 스레드는
+/// 첫 heartbeat 뒤 한꺼번에 뜬다 — 흩지 않으면 레인 48 개의 첫 claim 이 10 ms 안에 몰려 서버의
+/// 동시 요청 상한(32)을 넘고 그 순간 `/api/status` 까지 503 이다(m5x §3.2 M4)
+pub fn first_claim_delay(lane: u32, r: f64) -> f64 {
+    if lane < 2 { // mutcheck: rs-first-claim-lane1-waits
+        return 0.0;
+    }
+    r * CLAIM_MIN_INTERVAL // mutcheck: rs-first-claim-not-spread
+}
+
 /// Python `_fmt_seconds`
 pub fn fmt_seconds(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
@@ -834,14 +845,18 @@ impl Worker {
     #[inline(always)]
     fn reach(&self, _at: &'static str) {}
 
-    /// `[base, 2 × base)` 의 대기 — 빈 204 를 받은 레인들이 같은 격자에 묶이지 않게(M5f §15-C4)
-    fn backoff(&self, base: f64) -> f64 {
+    /// `[0, 1)` 의 난수(xorshift). 지터(`backoff`)와 첫 claim 흩기(`first_claim_delay`)가 나눠 쓴다
+    fn rand01(&self) -> f64 {
         let mut x = lock(&self.rand);
         *x ^= *x << 13;
         *x ^= *x >> 7;
         *x ^= *x << 17;
-        let r = (*x >> 11) as f64 / (1u64 << 53) as f64;
-        base + r * base // mutcheck: rs-claim-backoff-no-jitter
+        (*x >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// `[base, 2 × base)` 의 대기 — 빈 204 를 받은 레인들이 같은 격자에 묶이지 않게(M5f §15-C4)
+    fn backoff(&self, base: f64) -> f64 {
+        base + self.rand01() * base // mutcheck: rs-claim-backoff-no-jitter
     }
 
     fn heartbeat_seconds(&self) -> i64 {
@@ -1211,10 +1226,20 @@ impl Worker {
     }
 
     fn lane_loop(self: &Arc<Self>, lane: u32) {
+        // 흩기는 고리 앞이다 — 드레인 · 열린 큐 · `paused` 검사는 대기 뒤 첫 바퀴에서 그대로 돌고,
+        // 일시정지 중에 뜬 레인도 흩어진 위상을 지닌다(결정 436). 대기는 정지로 끊긴다
+        let delay = first_claim_delay(lane, self.rand01());
+        if delay > 0.0 {
+            self.reach("first_claim_wait");
+            if self.stopping.wait(delay) { // mutcheck: rs-first-claim-wait-not-interruptible
+                return;
+            }
+        }
         while !self.stopping.is_set() {
             self.fault("lane");
             if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
                 // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
+                self.reach("drain_wait");
                 self.stopping.wait(drain::DRAIN_WAIT_SECONDS);
                 continue;
             }
@@ -5339,6 +5364,163 @@ mod tests {
         for p in &kept {
             assert!(p.symlink_metadata().is_ok(), "{} was swept", p.display());
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M5x PR2: 레인들의 첫 claim 흩기(docs/m5x-workplan.md §4.4 · XR22 · XR24 · XR25 · XR33) ──
+
+    /// claim 에 늘 빈 204 를 주는 서버
+    fn empty_claims() -> crate::http::testserver::Server {
+        start(|req, _| {
+            Some(if path_of(req) == "/worker/claim" { b"HTTP/1.1 204 X\r\n\r\n".to_vec() } else { answer(200, "{}") })
+        })
+    }
+
+    fn claims_of(srv: &crate::http::testserver::Server) -> usize {
+        srv.requests().iter().filter(|r| r.request_line().starts_with("POST /worker/claim")).count()
+    }
+
+    /// 다음 `rand01()` 이 `at_least` 이상이 되는 시드를 골라 다시 넣는다(F37)
+    fn seed_rand_at_least(w: &Worker, at_least: f64) {
+        for n in 1u64.. {
+            let seed = n.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            *lock(&w.rand) = seed;
+            if w.rand01() >= at_least {
+                *lock(&w.rand) = seed;
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn xr22_lane_one_has_no_first_claim_delay() {
+        // XR22 — 레인 1 의 첫 claim 앞 대기는 난수와 상관없이 정확히 0 이다
+        for r in [0.0, 0.5, 0.999] {
+            assert_eq!(first_claim_delay(1, r), 0.0, "r = {r}");
+        }
+    }
+
+    #[test]
+    fn xr22_lane_one_claims_without_the_first_claim_wait() {
+        // XR22 — 레인 1 의 고리는 첫 claim 앞에서 기다리지 않는다. 난수는 0.5 이상으로 둔다 — 레인
+        // 1 도 흩는 구현이면 그만큼 기다리며 `first_claim_wait` 를 남긴다. `reached` 는 워커 하나에
+        // 하나라 다른 레인이 섞이지 않게 `lane_loop(1)` 을 직접 부른다
+        let srv = empty_claims();
+        let data = tmp("xr22");
+        let (w, _) = worker_at(&srv.url(), &data, false);
+        seed_rand_at_least(&w, 0.5);
+        let me = Arc::clone(&w);
+        let lane = std::thread::spawn(move || me.lane_loop(1));
+        let claimed = wait_until(20.0, || claims_of(&srv) >= 1);
+        w.stopping.set();
+        lane.join().unwrap();
+        assert!(claimed, "lane 1 never claimed");
+        assert!(!lock(&w.reached).contains(&"first_claim_wait"), "{:?}", lock(&w.reached));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn xr33_lanes_two_and_up_wait_r_times_the_claim_interval() {
+        // XR33 — 레인 k ≥ 2 의 대기는 `r × CLAIM_MIN_INTERVAL`(r = 0 → 0.0, 0.5 → 0.5, 0.999 →
+        // 0.999). 폭은 1.0 초이고 새 상수나 설정 키는 없다(결정 435)
+        assert_eq!(CLAIM_MIN_INTERVAL, 1.0);
+        for lane in [2, 3, 48] {
+            for r in [0.0, 0.5, 0.999] {
+                let got = first_claim_delay(lane, r);
+                assert_eq!(got, r * CLAIM_MIN_INTERVAL, "lane {lane}, r = {r}");
+                assert!((0.0..1.0).contains(&got), "lane {lane}: {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn xr24_a_stop_during_the_first_claim_wait_ends_the_lane_without_a_claim() {
+        // XR24 — 레인 2 가 0.95 초 이상의 첫 claim 대기에 든 뒤 0.05 초에 정지가 켜진다. 레인은 claim
+        // 없이 끝나고 정지 뒤 0.5 초 안에 돌아온다 — 대기가 정지로 끊긴다. 끊기지 않는 대기면 정지 뒤
+        // 0.9 초 넘어 돌아온다(F39: claim 0 회만으로는 그런 대기도 통과한다)
+        let srv = empty_claims();
+        let data = tmp("xr24");
+        let (w, _) = worker_at(&srv.url(), &data, false);
+        seed_rand_at_least(&w, 0.95);
+        let me = Arc::clone(&w);
+        let lane = std::thread::spawn(move || me.lane_loop(2));
+        let waiting = wait_until(5.0, || lock(&w.reached).contains(&"first_claim_wait"));
+        std::thread::sleep(Duration::from_millis(50));
+        let stopped_at = std::time::Instant::now();
+        w.stopping.set();
+        lane.join().unwrap();
+        let back = stopped_at.elapsed().as_secs_f64();
+        assert!(waiting, "lane 2 never waited before its first claim");
+        assert_eq!(claims_of(&srv), 0, "{:?}", lines(&srv));
+        assert!(back < 0.5, "the lane came back {back:.3}s after the stop");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn xr25_paused_during_the_first_claim_wait_holds_the_claim_until_resumed() {
+        // XR25 — 첫 claim 을 기다리는 동안 `paused` 가 켜지면 켜져 있는 동안 claim 0 회, 풀리면 그때
+        // claim 한다(흩기는 `paused` 검사보다 앞이다 — 결정 436). 레인이 대기 뒤 `paused` 를 봤는지는
+        // `st` 잠금 구간이 끝날 때 `paused` 가 켜져 있던 횟수로 센다(여기서 켠 한 번 + 레인의 회차마다 둘)
+        let srv = empty_claims();
+        let data = tmp("xr25-paused");
+        let (w, _) = worker_at(&srv.url(), &data, false);
+        seed_rand_at_least(&w, 0.5);
+        let me = Arc::clone(&w);
+        let lane = std::thread::spawn(move || me.lane_loop(2));
+        let waiting = wait_until(5.0, || lock(&w.reached).contains(&"first_claim_wait"));
+        let seen = Arc::new(AtomicI64::new(0));
+        let s2 = seen.clone();
+        *w.st_probe.lock().unwrap() = Some(Box::new(move |st: &St| {
+            if st.paused {
+                s2.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        w.st().paused = true;
+        let looked = wait_until(20.0, || seen.load(Ordering::SeqCst) >= 5);
+        let while_paused = claims_of(&srv);
+        w.st().paused = false;
+        let claimed = wait_until(20.0, || claims_of(&srv) >= 1);
+        w.stopping.set();
+        lane.join().unwrap();
+        *w.st_probe.lock().unwrap() = None;
+        assert!(waiting, "lane 2 never waited before its first claim");
+        assert!(looked, "the lane never looked at paused after its first claim wait");
+        assert_eq!(while_paused, 0, "the lane claimed while paused");
+        assert!(claimed, "the lane never claimed after the pause ended");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_cancelled() {
+        // XR25 — 첫 claim 을 기다리는 동안 드레인이 켜지면 레인은 claim 없이 「잡 없이 기다림」에 든다
+        // (`drain.lane_waits`). 드레인이 풀리면(서버가 지금 버전으로 돌아옴) 그때 claim 한다. claim 수는
+        // 레인이 첫 claim 대기를 끝내고 드레인 갈래에 든 뒤(`drain_wait` 도달점, 시험 빌드에서만 남는다)
+        // 센다 — 고정 시간을 자고 세면 부하로 대기가 덜 끝났을 때 거짓 초록이다(P3 1라운드 B1). 난수는
+        // 0.9 이상으로 둔다: 대기가 길어야 드레인이 확실히 대기 안에서 켜진다.
+        // 드레인이 켜진 바로 그때 레인 2 는 아직 첫 claim 대기 안이다 — 「잡 없이 기다림」이 아니라
+        // 살아 있는 레인 2 만으로는 드레인을 마치지 않는다(P5 1라운드 E1: 대기 전에 레인을 idle 로
+        // 넣는 고침이면 드레인이 일찍 끝난다). 거짓이면 아무것도 바꾸지 않는 판정이라 뒤를 흐리지 않는다
+        let srv = empty_claims();
+        let data = tmp("xr25-drain");
+        let (w, _) = following_worker(&srv.url(), &data, 1, Clock::default());
+        seed_rand_at_least(&w, 0.9);
+        let me = Arc::clone(&w);
+        let lane = std::thread::spawn(move || me.lane_loop(2));
+        let waiting = wait_until(5.0, || lock(&w.reached).contains(&"first_claim_wait"));
+        w.drain.from_lane(9, "9.9.9", &|_| {});
+        let drained_in_first_wait = w.drain.drained(&BTreeSet::from([2]), false);
+        let held = wait_until(20.0, || lock(&w.reached).contains(&"drain_wait"));
+        let while_draining = claims_of(&srv);
+        w.drain.heard(Some(&Value::Str(crate::VERSION.into())), crate::VERSION, epoch_now(), &|_| {});
+        let claimed = wait_until(20.0, || claims_of(&srv) >= 1);
+        w.stopping.set();
+        lane.join().unwrap();
+        assert!(waiting, "lane 2 never waited before its first claim");
+        assert!(!drained_in_first_wait, "the drain ended while lane 2 was still in its first claim wait");
+        assert!(held, "the lane never held its claim for the drain: {:?}", lock(&w.reached));
+        assert!(!w.drain.draining(), "the drain did not end");
+        assert_eq!(while_draining, 0, "the lane claimed while draining");
+        assert!(claimed, "the lane never claimed after the drain ended");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -565,9 +565,17 @@ class WorkerProc:
                     f"(argv {self.argv[3:]}):\n{self.log_text()}"
                 )
             try:
-                _, doc = self.server.get("/api/status", client_token)
+                status, doc = self.server.get("/api/status", client_token)
             except OSError:
-                doc = None
+                doc = None  # 서버가 아직 받지 않는다 — 다시 묻는다
+            else:
+                # 200 이 아닌 답은 바로 실패다(M5x 결정 437). 503 본문을 상태 문서로 읽으면
+                # `KeyError: 'server'` 만 남아 원인이 가려진다(rcm-ci 잡 4613 · 4617)
+                if status != 200:
+                    raise AssertionError(
+                        f"/api/status answered {status} while waiting for {WORKER} to register: "
+                        f"{doc!r}"
+                    )
             if doc and any(
                 w["worker"] == WORKER and w["state"] in ("idle", "busy") for w in remote_lanes(doc)
             ):

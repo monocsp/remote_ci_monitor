@@ -7,6 +7,28 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-02
+
+A patch release that fixes two worker races which made two tests fail now and then on a loaded build machine (M5x). A worker restarted after `kill -9` now closes a job whose process group has just ended at once instead of a minute later, and a worker with many lanes spreads their first claims so they no longer go over the server's limit of concurrent requests. Both the Python and the Rust worker. No database (still v27), wire or configuration change; restart the server and the workers.
+
+### Fixed
+- **A worker with many lanes no longer sends all its first claims at the same instant.** Lane 1
+  claims at once as before; lanes 2 and up each wait a random 0 to 1 second before their first
+  claim. With 48 lanes the first claims used to arrive within about 10 ms, went over the server's
+  limit of 32 concurrent requests, and `/api/status` answered 503 at that moment. Both the Python
+  and the Rust worker do this; the jitter after an empty answer is unchanged. ([#338](https://github.com/monocsp/remote_ci_monitor/pull/338))
+- **A worker restarted after `kill -9` closes a job whose process group has just ended at once,
+  instead of leaving it `running` for about a minute (M5x).** When the group ended while the new
+  worker was checking it (the leader exited between two checks, or only an unreaped zombie leader
+  or member was left), the check read it as "unknown" and the job waited for the recheck. Both the
+  Python and the Rust worker now wait up to 2 seconds for such a group to disappear, then close the
+  job as [the restart rule](docs/configuration.md#a-lost-connection-disconnect_grace_seconds)
+  says. A group with a live member is still held and never signalled. All the checks of one start
+  share those 2 seconds, so this new wait adds at most 2 seconds to a start; stopping a group that
+  is still running (SIGTERM, then the worker's `grace_seconds`) takes its own time before
+  registering, as before. When the group cannot be signalled and does not disappear, the worker
+  logs `orphan #<N>: cannot signal process group <pgid> — not touching it`. ([#337](https://github.com/monocsp/remote_ci_monitor/pull/337))
+
 ## [0.15.0] - 2026-12-02
 
 A minor release. A new machine can wait with `rcm setup --knock` and be connected from the coordinator's new Nearby tab by typing the code it shows, with no token copied by hand. The server gains the `_rcm-knock._tcp` browse and four routes (two anonymous, rate-limited); `rcm check --config` now checks the server of the file it is given. No database change (still v27) and no configuration change; restart the server and the workers.
@@ -3019,7 +3041,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.0...v0.14.1
