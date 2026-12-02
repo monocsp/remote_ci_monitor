@@ -66,6 +66,7 @@ def test_xr2_xr4_xr9_the_rust_orphan_check_waits_for_a_group_that_just_ended(req
     (c) 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남음. 확인됨은 ESRCH 를 본 뒤에만이고 산 그룹에는
     신호가 없다. 등록 전 판정은 몫 하나(2 초)를 나눠 쓰고 재확인은 새 몫을 받는다."""
     # XR2 XR4 XR6 XR9 XR11 XR12 XR31 XR35 XR36 XR37 XR38
+    # XR30 — 접두어 잠금: 새 cargo 시험 하나가 빠지거나 이름이 바뀌면 통과 수가 모자라 빨갛다
     ran(request, {"session::tests::xr": XR_CARGO_TESTS})
 
 
