@@ -1396,8 +1396,47 @@ def try_lock(path: Path) -> int | None:
     return fd
 
 
-def judge_orphan(job_dir: Path, grace_seconds: float, log: Callable[[str], None]) -> str:
-    """죽은 세션의 잡 하나를 판정한다(§4.4 step 6). 같은 그룹일 때만 신호를 보낸다."""
+def _gone_within(pgid: int, seconds: float) -> bool:
+    """`seconds` 안에 리더 pid 와 그룹(pgid)이 둘 다 ESRCH 가 되면 참(M5x 결정 430). 첫 검사는
+    잠들기 전에 한다 — 이미 없으면 잠들지 않고 바로 참이고, `seconds` 가 0 이면 한 번만 본다
+    (§4.2). 그래서 2 초를 다 쓰는 것은 그룹이 남는 잡뿐이다."""
+    deadline = time.monotonic() + max(0.0, seconds)  # mutcheck: gone-within-sleeps-first
+    while True:
+        if not _pid_alive(pgid) and not _group_alive(pgid):
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(0.05, left))
+
+
+class _GoneBudget:
+    """등록 전 판정 한 번이 나눠 쓰는 기다림 몫(M5x 결정 446, §4.11). 「모름」 죽은 세션은 7 일까지
+    남아 시작마다 다시 판정되므로, 잡마다 2 초를 쓰면 등록이 그룹이 남는 잡 수만큼 끝없이 늦어진다.
+    `wait` 는 남은 몫만큼 `_gone_within` 을 부르고 쓴 시간을 몫에서 뺀다. 몫이 0 이면 한 번만 본다.
+    몫은 기다리는 시간만 줄인다 — 확인됨의 증거는 그대로다."""
+
+    def __init__(self, seconds: float) -> None:
+        self.left = max(0.0, float(seconds))
+
+    def wait(self, pgid: int) -> bool:
+        began = time.monotonic()
+        gone = _gone_within(pgid, self.left)
+        self.left = max(0.0, self.left - (time.monotonic() - began))
+        return gone
+
+
+def judge_orphan(
+    job_dir: Path,
+    grace_seconds: float,
+    log: Callable[[str], None],
+    budget: _GoneBudget | None = None,
+) -> str:
+    """죽은 세션의 잡 하나를 판정한다(§4.4 step 6). 같은 그룹일 때만 신호를 보낸다.
+
+    방금 끝난 그룹을 「모름」으로 읽지 않도록 세 창에서 기다린다(M5x 결정 429 · 430 · 445).
+    기다림은 `budget` 에서 쓴다. 넘기지 않으면 새 2 초 몫이다(재확인 · 시험)."""
+    budget = budget if budget is not None else _GoneBudget(2)
     try:
         text = (job_dir / "proc.json").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -1419,12 +1458,22 @@ def judge_orphan(job_dir: Path, grace_seconds: float, log: Callable[[str], None]
         return UNKNOWN  # 띄우는 순간 죽었을 수 있다
     recorded = proc.get("start")
     if not _pid_alive(pgid):
+        # 창 (c): 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남았을 수 있다 — macOS 는 좀비만 든 그룹에
+        # `killpg(pgid, 0)` 이 EPERM 이라 산 것으로 읽힌다. 몫에서 기다린 뒤 그룹으로 판정한다
+        # (M5x 결정 445). 결과는 버린다 — 증거는 아래 줄 그대로다
+        budget.wait(pgid)  # mutcheck: orphan-leaderless-group-not-waited
         if _group_alive(pgid):
             log(f"orphan #{job_dir.name}: leader gone but its group is alive — not touching it")
             return UNKNOWN  # 리더만 죽고 멤버가 산다(F59 · W13)
         return CONFIRMED
     now = process_start(pgid)
     if not (_start_valid(recorded) and _start_valid(now)):
+        # 창 (a): 신원을 읽는 사이 리더가 끝나 거둬졌으면 창 (c) 와 같이 기다린 뒤 그룹으로 판정한다
+        # (M5x 결정 429). 리더가 살아 있으면(`ps` 실패 · 시한 초과) 기다리지 않고 모름이다(RL31 (a))
+        if not _pid_alive(pgid):  # mutcheck: orphan-exited-before-ps-unknown
+            budget.wait(pgid)  # mutcheck: orphan-exited-before-ps-not-waited
+            if not _group_alive(pgid):  # mutcheck: orphan-exited-before-ps-ignores-group
+                return CONFIRMED
         log(f"orphan #{job_dir.name}: cannot verify process {pgid} — not touching it")
         return UNKNOWN
     if recorded != now:  # mutcheck: orphan-kill-no-lstart
@@ -1434,6 +1483,12 @@ def judge_orphan(job_dir: Path, grace_seconds: float, log: Callable[[str], None]
     except ProcessLookupError:
         return CONFIRMED
     except PermissionError:
+        # 창 (b): 거두지 않은 좀비 리더만 남은 그룹(macOS 의 EPERM)이거나 진짜 권한 오류다. pid 와
+        # 그룹이 몫 안에 둘 다 사라지면 확인됨, 남으면 모름이다(M5x 결정 430)
+        gone = budget.wait(pgid)  # mutcheck: orphan-zombie-leader-unknown
+        if gone:  # mutcheck: orphan-eperm-confirmed-without-gone
+            return CONFIRMED
+        log(f"orphan #{job_dir.name}: cannot signal process group {pgid} — not touching it")
         return UNKNOWN
     deadline = time.monotonic() + grace_seconds
     while _group_alive(pgid) and time.monotonic() < deadline:
@@ -2102,6 +2157,9 @@ class RemoteWorker:
         self._save_json(own / "owner.json", owner)
         self._owner_token = owner["token_name"]
         self.session_dir = own
+        # 이 시작의 판정 전체가 기다림 몫 하나를 나눠 쓴다 — 등록이 늦어지는 시간은 합쳐 2 초
+        # 이하다(M5x 결정 446)
+        budget = _GoneBudget(2)
         for entry in sorted(base.iterdir()):
             if entry == own or not entry.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", entry.name):
                 continue
@@ -2115,7 +2173,10 @@ class RemoteWorker:
             for job_dir in sorted(jobs.iterdir()) if jobs.is_dir() else ():
                 if job_dir.name.isdigit():
                     verdicts[int(job_dir.name)] = judge_orphan(
-                        job_dir, float(self.config.grace_seconds), self.log
+                        job_dir,
+                        float(self.config.grace_seconds),
+                        self.log,
+                        budget,  # mutcheck: orphan-gone-budget-per-job
                     )
             dead = DeadSession(entry.name, entry, dfd, verdicts)
             self.dead_sessions.append(dead)

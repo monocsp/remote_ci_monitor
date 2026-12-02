@@ -989,3 +989,21 @@ scenario-author 의 표에서 옮기면서 빼거나 고치거나 더한 행이�
 | B1 레인(결정 440)을 상시 위임으로 확정했다 — 스킬 글은 레인을 결정 페이지의 오너 답으로 적는다 | LOW | 완료 보고서의 결정 절에 따로 적음 |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
+
+### PR1 (#337, `fix/worker-orphan-check-confirms-ended-group`)
+
+PR1 이 명세와 다르게 한 것이다. 마지막 계획 라운드(§12 「마지막 라운드」)가 PR1 에 넘긴 A1 · A2 · A3 은 여기서 처리했다.
+
+| 무엇 | 명세 | PR1 | 이유 |
+|---|---|---|---|
+| 브랜치 이름(§5) | `fix/worker-orphan-check-confirms-a-group-that-just-ended` | `fix/worker-orphan-check-confirms-ended-group` | 이름 규칙은 2~7 낱말이다(`tools/guard_naming.py`) |
+| XR38 의 분류(A1) | §4.9 · R8 · 결정 442 의 「실제 프로세스 시험」 목록에 없다 | OS 무관 실제 프로세스 시험으로 다룬다(리더가 끝난 진짜 `sleep` 그룹) | 마지막 라운드 A1 |
+| cargo 래퍼 기대 수(§4.9 · 결정 442) | `7 + (6 if darwin)` | `9 + (6 if darwin)` | 마지막 라운드 A2 · B2 가 요구한 xr38 둘째 · 셋째 시험(몫을 다 쓴 뒤 한 번 보기, 재확인의 새 2 초)이 OS 무관으로 둘 더해졌다 |
+| §4.11 「몫이 떨어진 뒤는 오늘과 같은 판정 · 드물다」(A2) | 오늘과 같은 판정 | 창 (a) · (b) 는 몫 0 에서도 한 번 보므로 이미 사라진 그룹은 확인됨이 된다(안전한 쪽). `test_xr38_a_spent_budget_…` · `xr38_a_spent_budget_…` 로 잠근다. 확인 안 된 D 가 7 일 남는 동안 몫이 떨어지는 조건은 드물지 않다. 그룹이 남는 잡을 먼저 판정하는 순서 바꾸기는 하지 않았다(명세에 없음) | 마지막 라운드 A2 · B2 |
+| 결정 446 「judge_orphan 서명 그대로」(A3) | 서명 그대로 | Python 은 선택 매개변수 `budget` 하나가 는다(기본 `budget if budget is not None else _GoneBudget(2)`, 부르는 쪽은 그대로). Rust `judge_orphan` 은 그대로이고 `judge_orphan_with` 가 매개변수를 받는다 | 마지막 라운드 A3. §4.11 의 코드 꼴과 맞다 |
+| Rust `send_group` 의 범위 | 어느 신호가 지나는지 정하지 않음 | SIGTERM 만 `send_group` 으로 보내고 grace 뒤 SIGKILL 은 `libc::killpg` 그대로. `judge_orphan` 과 `SessionDir::prepare` 는 같은 이름의 도우미 `killpg_send` 를 쓴다 | 기존 변이 `rs-orphan-term-ignoring-group-left` 의 닻을 지킨다(F31) |
+| 기존 RL31 (b) 시험의 XR36 태그 | 태그 주석 | 붙이지 않았다. 새 `test_xr36_…` · `xr36_…` 가 맡는다 | `tests/test_worker_session_m5tb.py` 는 PR1 범위 밖이고 cargo 시험은 추적되지 않는다(F27) |
+| CHANGELOG 의 2 초 문구 | — | 「이 고침이 더하는 기다림은 시작마다 최대 2 초」로 적었다. 신원이 확인된 산 그룹의 SIGTERM → `grace_seconds` 정지는 지금처럼 따로 시간이 든다 | P3 1라운드 LOW(A) |
+| XR8 · XR9 · XR38 시험의 시간 상한 | XR8 「판정 시작 1.0 초 안」, XR38 「2.0 초 이상 4.0 초 미만」 | 시계는 준비(프로세스 띄우기 · `ps` · 잡 폴더, 창 (a) 주입의 리더 kill · wait) 뒤, 판정 호출 바로 앞에서 켠다. XR8 · XR9 는 신원 읽기가 끝난 때부터 2.0 초 미만(Python 은 잠듦 0 회 단언 그대로), 몫을 다 쓴 XR38 은 판정 호출마다 2.0 초 미만, 세 세션 XR38 은 2.0 초 이상 6.0 초 미만(잡마다 몫이면 6 초 이상; Python 은 `_gone_within` 이 잠든 합 2.1 초 미만도 단언). 하한은 그대로 | P5 경계 검토 1라운드 GAP E1(낮음): 준비 구간이 창에 들어 부하에서 규칙이 맞아도 빨강이 났다(준비에 1 초를 넣으면 옛 시험 6 개 빨강, 새 시험 초록) |
+
+시험 정직성 고침(P3 1라운드 LOW(B)): Rust `mark_after` · 실제 좀비 `Reaper` · xr12 감시자와 Python `Reaper.reap` · XR12 감시자가 표식을 쓰거나 거두기 **전에** 시각을 잡는다. 옛 순서는 그 사이에 판정이 끝나면 거짓 빨강이 났다(1 초 sleep 을 넣어 확인).
