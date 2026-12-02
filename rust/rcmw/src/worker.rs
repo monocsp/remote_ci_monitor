@@ -5496,7 +5496,10 @@ mod tests {
         // (`drain.lane_waits`). 드레인이 풀리면(서버가 지금 버전으로 돌아옴) 그때 claim 한다. claim 수는
         // 레인이 첫 claim 대기를 끝내고 드레인 갈래에 든 뒤(`drain_wait` 도달점, 시험 빌드에서만 남는다)
         // 센다 — 고정 시간을 자고 세면 부하로 대기가 덜 끝났을 때 거짓 초록이다(P3 1라운드 B1). 난수는
-        // 0.9 이상으로 둔다: 대기가 길어야 드레인이 확실히 대기 안에서 켜진다
+        // 0.9 이상으로 둔다: 대기가 길어야 드레인이 확실히 대기 안에서 켜진다.
+        // 드레인이 켜진 바로 그때 레인 2 는 아직 첫 claim 대기 안이다 — 「잡 없이 기다림」이 아니라
+        // 살아 있는 레인 2 만으로는 드레인을 마치지 않는다(P5 1라운드 E1: 대기 전에 레인을 idle 로
+        // 넣는 고침이면 드레인이 일찍 끝난다). 거짓이면 아무것도 바꾸지 않는 판정이라 뒤를 흐리지 않는다
         let srv = empty_claims();
         let data = tmp("xr25-drain");
         let (w, _) = following_worker(&srv.url(), &data, 1, Clock::default());
@@ -5505,6 +5508,7 @@ mod tests {
         let lane = std::thread::spawn(move || me.lane_loop(2));
         let waiting = wait_until(5.0, || lock(&w.reached).contains(&"first_claim_wait"));
         w.drain.from_lane(9, "9.9.9", &|_| {});
+        let drained_in_first_wait = w.drain.drained(&BTreeSet::from([2]), false);
         let held = wait_until(20.0, || lock(&w.reached).contains(&"drain_wait"));
         let while_draining = claims_of(&srv);
         w.drain.heard(Some(&Value::Str(crate::VERSION.into())), crate::VERSION, epoch_now(), &|_| {});
@@ -5512,6 +5516,7 @@ mod tests {
         w.stopping.set();
         lane.join().unwrap();
         assert!(waiting, "lane 2 never waited before its first claim");
+        assert!(!drained_in_first_wait, "the drain ended while lane 2 was still in its first claim wait");
         assert!(held, "the lane never held its claim for the drain: {:?}", lock(&w.reached));
         assert!(!w.drain.draining(), "the drain did not end");
         assert_eq!(while_draining, 0, "the lane claimed while draining");

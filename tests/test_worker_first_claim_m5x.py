@@ -183,17 +183,26 @@ def test_xr25_paused_during_the_first_claim_wait_holds_the_claim_until_resumed()
 
 def test_xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_it_ends():
     """XR25 — 첫 claim 을 기다리는 동안 드레인이 켜지면 레인은 claim 없이 「잡 없이 기다림」에 든다
-    (`_lane_waits`). 드레인이 풀리면 그때 claim 한다."""
+    (`_lane_waits`). 드레인이 풀리면 그때 claim 한다.
+
+    첫 claim 대기 안에서는 레인이 아직 「잡 없이 기다림」이 아니고 워커도 드레인을 마치지 않는다
+    (P5 1라운드 E1 — 대기 전에 레인을 idle 로 넣는 고침이면 드레인이 일찍 끝난다). 레인 고리는
+    이 스레드에서 돌므로 `_threads` 의 레인 2 는 이 스레드이고, 레인 1 은 띄우지 않은
+    스레드(죽은 레인)다.
+    대기 뒤 드레인 갈래에서는 같은 판정이 참이다 — 거짓 판정이 스레드 목록 탓이 아님을 보인다."""
     events: list[tuple[str, Any]] = []
     w = worker(0.5, events)
-    idle_while_draining: list[bool] = []
+    w._threads = [threading.Thread(target=lambda: None), threading.current_thread()]
+    in_first_wait: list[tuple[bool, bool]] = []
+    idle_while_draining: list[tuple[bool, bool]] = []
 
     def hook(timeout: float | None) -> None:
         waits = [e for e in events if e[0] == "wait"]
         if len(waits) == 1:
-            w.draining.set()
+            w.draining.set()  # 첫 claim 대기 중에 켜진다
+            in_first_wait.append((2 in w._idle_lanes, w._drained()))
         elif len(waits) == 3:
-            idle_while_draining.append(2 in w._idle_lanes)
+            idle_while_draining.append((2 in w._idle_lanes, w._drained()))
             w.draining.clear()
 
     w.stopping = RecordingStop(events, hook)
@@ -204,7 +213,8 @@ def test_xr25_a_drain_during_the_first_claim_wait_holds_the_claim_until_it_ends(
         ("wait", DRAIN_WAIT_SECONDS),
         ("claim", 2),
     ], events
-    assert idle_while_draining == [True]
+    assert in_first_wait == [(False, False)], "the lane counted as idle inside its first wait"
+    assert idle_while_draining == [(True, True)]
 
 
 def test_xr25_finishing_during_the_first_claim_wait_ends_the_lane_without_a_claim():
