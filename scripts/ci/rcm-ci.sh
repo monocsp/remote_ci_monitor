@@ -46,6 +46,9 @@ case "$DEV_FETCH_TICKS" in ""|*[!0-9]*) DEV_FETCH_TICKS=60 ;; esac
 token() { local tok; tok=$(gh auth token --user monocsp 2>/dev/null) && [ -n "$tok" ] && printf '%s' "$tok"; }
 
 post() {  # $1 state, $2 description — 토큰은 출력하지 않는다
+  # 시운전(M7 결정 530): rcm 이 같은 일을 다른 컴퓨터에서 다시 돌려 결과만 견준다. 그 판이 이 커밋의 상태를 올리면
+  # 시운전이 머지 근거를 바꾸게 된다 — 아무것도 올리지 않는다. 종료 코드는 그대로다(견줄 결과다).
+  if [ "${RCM_TRIAL:-}" = 1 ]; then echo "rcm-ci: RCM_TRIAL=1 시운전이라 상태를 올리지 않는다($1)"; return 0; fi
   local tok; tok=$(token) || { echo "rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다"; return 0; }
   GH_TOKEN="$tok" gh api -X POST "repos/$REPO_SLUG/statuses/$SHA" \
     -f state="$1" -f context="$CONTEXT" -f description="${2:0:139}" >/dev/null 2>&1 \
@@ -213,6 +216,7 @@ else:
 
 settle() {  # $1 = 올린 성공의 설명
   local round tok word
+  [ "${RCM_TRIAL:-}" = 1 ] && return 0  # 올린 것이 없으니 읽어 볼 것도 없다
   tok=$(token) || return 0
   for round in 1 2 3; do
     sleep "$SETTLE_SECONDS"

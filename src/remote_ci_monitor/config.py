@@ -45,6 +45,7 @@ from remote_ci_monitor.core.model import (
 )
 from remote_ci_monitor.core.notify import NOTIFY_ON_HOLD, NotifyRule
 from remote_ci_monitor.core.supersede import SUPERSEDE_MODES, SUPERSEDE_OFF
+from remote_ci_monitor.core.trial import MAX_TRIAL_RUNS, UNTRIALABLE_KEYS, untrialable
 
 ENV_PREFIX = "RCM"
 DEFAULT_DATA_DIR = "~/.local/share/rcm"
@@ -732,6 +733,7 @@ _PRESET_KEYS = {
     "irreversible",
     "reuse",
     "needs",
+    "trial_runs",
 }
 #: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
 _NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
@@ -1011,6 +1013,16 @@ def parse_preset(raw: Any) -> Preset:
         raise ConfigError(f"{where}: start_deadline_seconds must be a positive integer")
     retry = _parse_retry(where, raw.get("retry"), modes)
     needs = _parse_needs(where, raw.get("needs"))
+    trial_runs = raw.get("trial_runs")
+    if trial_runs is not None and (
+        isinstance(trial_runs, bool)
+        or not isinstance(trial_runs, int)
+        or not 0 <= trial_runs <= MAX_TRIAL_RUNS
+    ):
+        raise ConfigError(
+            f"{where}: trial_runs must be a whole number from 0 to {MAX_TRIAL_RUNS} "
+            "(how many equal trial runs a computer needs; 0 = trust it without proof)"
+        )
     local_only = raw.get("local_only", False)
     if not isinstance(local_only, bool):
         raise ConfigError(f"{where}: local_only must be true or false")
@@ -1071,6 +1083,7 @@ def parse_preset(raw: Any) -> Preset:
         group_synthetic=synthetic,
         reuse=reuse,
         needs=needs,
+        trial_runs=trial_runs,
     )
 
 
@@ -1696,6 +1709,27 @@ def tool_warnings(cfg: ServerConfig) -> list[str]:
     ]
 
 
+def _validate_trial_runs(presets: tuple[Preset, ...], repos: tuple[RepoConfig, ...]) -> None:
+    """`trial_runs` 를 1 이상으로 적은 프리셋이 시운전을 하지 않는 프리셋이면 거절하고 부딪친
+    키를 댄다(M7 결정 528). 사람이 원한 것을 할 수 없다는 뜻이다 — `trial_runs = 0`(증명 없이
+    믿는다)과 적지 않은 것은 오류가 아니다. `[[probes]]` 가 없는 설정도 오류가 아니다(유지
+    시운전이 맡는다)."""
+    targets = frozenset(c for p in presets for c in p.checks)
+    roles = frozenset(
+        name for repo in repos if repo.release is not None for name in repo.release.presets.values()
+    )
+    for p in presets:
+        if not p.trial_runs:
+            continue
+        why = untrialable(p, check_targets=targets, role_names=roles)
+        if why is not None:
+            raise ConfigError(
+                f"preset '{p.name}': trial_runs = {p.trial_runs} conflicts with "
+                f"{UNTRIALABLE_KEYS[why]} ({why}) — a preset like that is never run as a trial. "
+                "Remove trial_runs, or set trial_runs = 0 to trust other computers without proof"
+            )
+
+
 def _validate_checks(presets: tuple[Preset, ...]) -> tuple[Preset, ...]:
     """`checks` 의 이름이 있고 git_ref 를 받고 순환이 없는지(결정 94). `sample` 기본값을 정한다.
 
@@ -2115,6 +2149,7 @@ def _validate_server(cfg: ServerConfig, *, check_tools: bool = True) -> None:
             elif cfg.repo(p.repo) is None:
                 raise ConfigError(f"preset '{p.name}': repo '{p.repo}' is not in [[repos]]")
         resolved.append(p)
+    _validate_trial_runs(tuple(resolved), cfg.repos)
     cfg.presets = _validate_checks(tuple(resolved))
     rule_names = [r.name for r in cfg.notify]
     if len(rule_names) != len(set(rule_names)):

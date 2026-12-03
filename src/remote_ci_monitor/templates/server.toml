@@ -292,6 +292,9 @@ default = "default"
 # disk_gb = 20                     # free disk (GiB) where the job unpacks
 # memory_gb = 8                    # free memory (GiB) right now
 # gpu_max_percent = 50             # needs a GPU that is at most this busy
+# trial_runs = 10                  # optional. How many equal trial runs another computer must show before it
+#                                   # takes this any-capable preset's jobs (default 10; 0 = trust it without
+#                                   # proof). rcm runs the trials itself while that computer is idle.
 #
 # Simulator QA only where sim-check passed with the machine's current fingerprint.
 # [[presets]]

@@ -545,6 +545,9 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
     if state == "down" or code == "worker_down":
         return "down"
     if state == "eligible" or code == "ok":
+        # M7 PR3 — 증명할 수 없어 오늘처럼 받는 머신은 그 까닭을 함께 말한다
+        if d.get("unproven"):
+            return f"eligible, taken without proof ({d['unproven']})"
         return "eligible"
     tools = ", ".join(str(t) for t in (d.get("tools") or []))
     check = str(d.get("check") or "check")
@@ -598,7 +601,38 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
     if code == "facts_missing":
         facts = ", ".join(str(x) for x in (d.get("facts") or [])) or DASH
         return f"unknown: {facts}"
+    # M7 PR3 — 시운전. 횟수는 서버가 보낸 그대로이고 모르면 `—`(0 으로 짓지 않는다)
+    if code == "trial_needed":
+        done = d.get("equal") if isinstance(d.get("equal"), int) else DASH
+        need = d.get("need") if isinstance(d.get("need"), int) else DASH
+        return f"trial {done}/{need}{_trial_last_text(d.get('last'))}"
+    if code == "trial_unavailable":
+        return f"cannot be proven ({d.get('why') or DASH})"
     return str(code) if code else DASH
+
+
+def _trial_last_text(last: Any) -> str:
+    """마지막으로 달랐던 점 — ` · last: #821 succeeded, trial #904 failed at pytest`. 달랐던 적이
+    없거나 세지 않은 시운전(`void`)이면 빈 글이다."""
+    if not isinstance(last, Mapping) or last.get("result") != "different":
+        return ""
+
+    def got(side: Any) -> str:
+        side = side if isinstance(side, Mapping) else {}
+        text = str(side.get("state") or DASH)
+        if side.get("step"):
+            text += f" at {side['step']}"
+        elif side.get("exit") not in (None, 0):
+            text += f" (exit {side['exit']})"
+        return text
+
+    def number(key: str) -> str:
+        return str(last[key]) if last.get(key) is not None else DASH
+
+    return (
+        f" · last: #{number('base')} {got(last.get('base_got'))}, "
+        f"trial #{number('trial')} {got(last.get('trial_got'))}"
+    )
 
 
 def _num_unit(value: Any, unit: str = " GB") -> str:

@@ -1245,3 +1245,45 @@ def test_pk83_the_script_keeps_the_public_address_and_the_sixty_second_limit_as_
     assert '"${RCM_CI_DEV_FETCH_TICKS:-60}"' in text
     assert '"${RCM_CI_DEV_FETCH_TICK:-1}"' in text
     assert "timeout " not in text  # F71: 옛 macOS 에는 없는 명령이다
+
+
+# ── M7 PR3: 시운전은 커밋 상태를 올리지 않는다(결정 530, 「바깥에 남기지 않는다」의 2) ──────────
+
+
+@pytest.mark.parametrize("plan", ["full", "docs", "reuse"])
+def test_pk112_a_trial_run_posts_no_commit_status_and_says_so(ci: Checkout, plan):
+    """PK112 — `RCM_TRIAL=1` 로 `rcm-ci.sh` 를 돌린다(가짜 `gh` · 가짜 `rcm`). 가짜 `gh` 의 상태
+    올리기가
+    0번이고 한 줄을 남긴다. 계획이 무엇이든(전부 · 문서만 · 같은 파일) 같다."""
+    ci.say(plan)
+    ci.env["RCM_TRIAL"] = "1"
+    result = ci.run()
+    assert result.code == 0
+    assert result.posts == [], "a trial run must never post a commit status"
+    assert result.statuses == []
+    said = [x for x in result.output.split("\n") if "RCM_TRIAL=1" in x]
+    assert said, "the script must leave one line that says why nothing was posted"
+    assert TOKEN not in result.output
+
+
+def test_pk112_the_same_commit_without_rcm_trial_posts_pending_and_success(ci: Checkout):
+    """PK112(뒤) — 같은 커밋을 `RCM_TRIAL` 없이 돌리면 오늘처럼 `pending` · `success` 를 올린다.
+    값이
+    `1` 이 아니면 시운전이 아니다."""
+    ci.say("full")
+    result = ci.run()
+    assert_everything_ran(ci, result)
+    for value in ("", "0", "no"):
+        ci.say("full")
+        ci.env["RCM_TRIAL"] = value
+        again = ci.run()
+        assert again.posts == [PENDING, PASSED], value
+
+
+def test_pk112_a_failing_trial_run_still_fails_but_posts_no_failure_status(ci: Checkout):
+    """시운전이 빨갛게 끝나도 종료 코드는 그대로 1 이고(견줄 결과다) 실패 상태를 올리지 않는다."""
+    ci.say("full")
+    ci.env["RCM_TRIAL"] = "1"
+    result = ci.run(fail=SMOKE)
+    assert result.code == 1
+    assert result.posts == []

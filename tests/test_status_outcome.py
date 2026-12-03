@@ -190,6 +190,7 @@ NEW_RECENT = frozenset(
         # M7 §4.5 — 끝난 행은 놓을 레인이 없고(null) 어디로 보냈을지의 기록은 있으면 싣는다
         "expected_lane",
         "routing_choice",
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_ROW = frozenset(
@@ -220,6 +221,7 @@ NEW_ROW = frozenset(
         # M7 §4.5 — 큐 계산이 놓은 레인과 어디로 보낼지의 판단(`any-capable` 행만, 아니면 null)
         "expected_lane",
         "routing_choice",
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_HOST = frozenset({"gpu_note_code", "disk"})  # `disk` 는 M5d-2 §4.6 (가)

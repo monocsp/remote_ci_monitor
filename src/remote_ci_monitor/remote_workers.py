@@ -70,6 +70,7 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.progress import parse_marker
 from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.status import iso, source_json
+from remote_ci_monitor.core.trial import TRIAL_ENV, TRIAL_REQUESTER
 from remote_ci_monitor.materialize import MaterializeError, assemble_tar_from_manifest, blob_path
 from remote_ci_monitor.release_secrets import MASK, mask_bytes
 from remote_ci_monitor.store import (
@@ -1098,6 +1099,10 @@ class RemoteWorkersMixin:
                 "source_modes": list(preset.source_modes),
                 "repo": preset.repo or None,
             }
+            if job.requester.name == TRIAL_REQUESTER:
+                # 시운전이다(M7 결정 530) — 스크립트가 바깥(커밋 상태 · 배포)에 아무것도 올리지
+                # 않게 보는 표식. 워커는 고치지 않는다: 워커는 프리셋의 `env` 를 그대로 얹는다
+                preset_doc["env"] = {**preset_doc["env"], TRIAL_ENV: "1"}
             self._record_definition(job, preset)
         # ⚠️ **얼린 산출물 정책을 반드시 실어야 한다.** 안 실으면 워커의 `_policy_from_claim` 이
         # None 을 돌려주고 **원격 풀에서는 산출물이 하나도 안 모인다** — 잡은 성공하고 화면도

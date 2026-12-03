@@ -474,3 +474,43 @@ test("M7 3라운드 — 필요한 메모리가 컴퓨터 전체보다 큼을 글
     assert.ok(!text.includes("3.1 GB free") && !text.includes("3.1 GB 남음"), lang + ": " + text);
   });
 });
+
+test("M7 PR3 — 시운전의 글이 횟수와 까닭을 두 언어로 보이고 모르는 수를 0 으로 그리지 않는다", () => {
+  const text = (lang, state, code, detail) =>
+    rcm.placementDetailModel({ placement_detail: [
+      { worker: "w", display_name: "linux-01", state, code, detail },
+    ] }, lang, false).lines[0].text;
+  LANGS.forEach((lang) => {
+    const needed = text(lang, "unknown", "trial_needed", { equal: 4, need: 10, last: null });
+    assert.ok(needed.startsWith("linux-01: "), lang + ": " + needed);
+    assert.ok(needed.includes("4/10"), lang + ": " + needed);
+    assert.notEqual(needed, "linux-01: trial_needed", lang + " 이 코드 그대로 나온다");
+    const unknownCount = text(lang, "unknown", "trial_needed", { equal: null, need: null });
+    assert.ok(unknownCount.includes("—/—") && !unknownCount.includes("0/0"), lang + ": " + unknownCount);
+    const never = text(lang, "ineligible", "trial_unavailable", { why: "irreversible" });
+    assert.notEqual(never, "linux-01: trial_unavailable", lang);
+    const taken = text(lang, "eligible", "ok", { unproven: "irreversible" });
+    assert.notEqual(taken, "linux-01: " + I18N.t(lang, "place.eligible"), lang + ": 까닭이 안 보인다");
+    const plain = text(lang, "eligible", "ok", {});
+    assert.equal(plain, "linux-01: " + I18N.t(lang, "place.eligible"), lang);
+    ["tree_only", "no_base"].forEach((why) => {
+      const out = text(lang, "eligible", "ok", { unproven: why });
+      assert.ok(!out.includes(why), lang + "/" + why + " 이 낱말 그대로 나온다: " + out);
+    });
+    if (lang === "ko") {
+      assert.ok(!taken.includes("irreversible"), "ko: " + taken);
+    }
+    assert.ok(!/undefined|NaN|\[object/.test(needed + never + taken), lang);
+  });
+});
+
+test("M7 PR3 — 시운전 코드 둘도 머신이 많을 때 집계 한 토막씩을 가진다", () => {
+  const list = ["trial_needed", "trial_unavailable"].map((code, i) =>
+    ({ worker: "w" + i, display_name: "m" + i, state: "unknown", code, detail: {} }));
+  const more = [1, 2, 3, 4].map((i) => ({ worker: "x" + i, display_name: "x" + i, state: "ineligible", code: "disk_short", detail: {} }));
+  LANGS.forEach((lang) => {
+    const model = rcm.placementDetailModel({ placement_detail: list.concat(more) }, lang, false);
+    ["trial_needed", "trial_unavailable"].forEach((code) =>
+      assert.ok(!model.summary.includes(code), lang + ": " + model.summary + " 에 " + code + " 가 그대로 나온다"));
+  });
+});

@@ -275,6 +275,9 @@ class Preset:
     reuse: bool | None = None
     #: M7 — 이 프리셋이 머신에 요구하는 것. 적지 않으면 빈 `Needs`(요구 없음)
     needs: Needs = field(default_factory=Needs)
+    #: M7 PR3 — 시운전 횟수의 뒷길(결정 527 · 528). None = 적지 않음(기본 10번, 스스로 한다),
+    #: 1~100 = 그 횟수, 0 = 증명 없이 믿는다(명세 2판까지의 `any-capable` 동작)
+    trial_runs: int | None = None
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:

@@ -3195,7 +3195,12 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
     for name, v in presets.items():
         v = v if isinstance(v, dict) else {}
         state = str(v.get("state") or DASH)
-        detail = "" if state == "eligible" else verdict_text(v.get("code"), v.get("detail"), state)
+        unproven = isinstance(v.get("detail"), dict) and bool(v["detail"].get("unproven"))
+        detail = (
+            ""
+            if state == "eligible" and not unproven
+            else verdict_text(v.get("code"), v.get("detail"), state)
+        )
         rows.append([str(name), state, str(v.get("code") or DASH), detail])
     out.extend("  " + ln for ln in _table(rows)) if presets else out.append(f"  {DASH}")
     fp = m.get("fingerprint") if isinstance(m.get("fingerprint"), dict) else {}

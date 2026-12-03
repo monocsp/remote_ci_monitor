@@ -603,6 +603,33 @@ none or several, and that row is a FAIL. In both cases nothing waits for a termi
 longer need `--server URL` for it. The `worker state` row reads what the running worker last wrote
 ([its state file](#reading-a-paired-workers-state-file)).
 
+## Trial runs on other computers
+
+When more than one computer can take an `any-capable` preset, the server proves a computer before
+it sends real jobs there: it runs a job the server's own computer already ran, on the same commit,
+on the idle computer and compares the results
+([the rules](configuration.md#proving-another-computer-trial-runs)). What that means for the person
+who runs the build machine:
+
+- **Nothing to set.** The count is the key `trial:<worker>:<preset>` in `server_state`; a new
+  fingerprint, a replaced main or a different result sets it back to 0, and
+  `rcm machines --machine NAME` shows `trial 4/10`. A preset that cannot be proven keeps going to
+  the machine as before, and so does a preset with `trial_runs = 0`.
+- **Real work wins.** A trial runs at the lowest priority, only on a computer whose CPU is below
+  `cpu_max_percent`, at most one per computer, and the server cancels it the moment a real job
+  could use its lane or its `concurrency_group` (`cancelled_by` shows `rcm:trial`). It sends no
+  notification.
+- **To stop all trials**, `rcm pause`: nothing new is made while the server is paused (a trial that is
+  running is cancelled only by a real job). To stop them for one preset, write `trial_runs = 0`
+  on it and `rcm reload`; that also lets every other computer take its jobs without proof.
+- **What a script must know.** The environment of a trial has `RCM_TRIAL=1`. A script that publishes
+  something (a commit status, a deploy, an upload) must publish nothing then. `scripts/ci/rcm-ci.sh`
+  posts no `rcm/ci` status for such a run; the copy the build machine runs is the one you installed,
+  so install the new file (see [CONTRIBUTING.md](../CONTRIBUTING.md), the `.bak-` way back) before a
+  trial can reach it.
+- **Rolling back.** The build before this one does not know `trial_runs`: remove the key first. The
+  counts stay in the database, unread.
+
 ## Docker (Linux build machine)
 
 `Dockerfile` builds a server image (`python:3.12-slim` + git for `git_ref` presets, non-root user

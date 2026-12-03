@@ -2533,5 +2533,6 @@ def test_rl6_a_an_unbroken_remote_job_keeps_its_exit_code_and_the_wait_json_keys
         "reused_from",
         "expected_lane",
         "routing_choice",
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
     assert got["hold"] is None

@@ -1075,13 +1075,24 @@
 
   /** `12.5` → `12.5 GB`. 숫자가 아니면 `—`. */
   function gbText(v) { return isNum(v) ? v + " GB" : DASH; }
+  //: 시운전을 하지 않는 까닭 낱말(서버 `core/trial.UNTRIALABLE_WORDS` 와 `no_base`) — 모르는 낱말은 그대로
+  var TRIAL_WHY = ["tree_only", "irreversible", "local_only", "artifacts", "keep", "retry", "sample",
+    "check_target", "release_role", "no_base"];
+  function trialWhy(why, lang) {
+    if (typeof why !== "string" || !why) return DASH;
+    return TRIAL_WHY.indexOf(why) >= 0 ? T(lang, "place.why." + why) : why;
+  }
   /** 판정 하나의 짧은 사유(가정 C3). 모르는 코드는 코드 그대로 — 새 서버 + 옛 화면에서 빈칸보다 낫다. */
   function placementReason(state, code, detail, lang) {
     var d = detail && typeof detail === "object" ? detail : {};
     var tools = Array.isArray(d.tools) && d.tools.length ? d.tools.join(", ") : DASH;
     var check = typeof d.check === "string" && d.check ? d.check : DASH;
     if (state === "down" || code === "worker_down") return T(lang, "place.down");
-    if (state === "eligible" || code === "ok") return T(lang, "place.eligible");
+    // M7 PR3 — 증명할 수 없어 오늘처럼 받는 머신은 그 까닭을 함께 말한다
+    if (state === "eligible" || code === "ok") {
+      return d.unproven ? T(lang, "place.unproven", { reason: trialWhy(d.unproven, lang) })
+        : T(lang, "place.eligible");
+    }
     switch (code) {
       case "tool_missing": return T(lang, "place.tool_missing", { tool: tools });
       case "workspace_tool": return T(lang, "place.workspace_tool", { tool: tools });
@@ -1112,6 +1123,10 @@
         : T(lang, "place.gpu_busy", { pct: d.util + "%", max: d.max == null ? DASH : d.max });
       case "facts_missing": return T(lang, "place.facts_missing", {
         names: Array.isArray(d.facts) && d.facts.length ? d.facts.join(", ") : DASH });
+      // M7 PR3 — 시운전. 횟수는 서버가 보낸 그대로이고 모르면 `—`(0 으로 그리지 않는다)
+      case "trial_needed": return T(lang, "place.trial_needed", {
+        done: isNum(d.equal) ? d.equal : DASH, total: isNum(d.need) ? d.need : DASH });
+      case "trial_unavailable": return T(lang, "place.trial_unavailable", { reason: trialWhy(d.why, lang) });
       default: return code || state || DASH;
     }
   }
@@ -1136,7 +1151,7 @@
   var PLACE_GROUPS = ["tool_missing", "workspace_tool", "check_failed", "check_running", "check_needed",
     "check_recheck", "report_missing", "report_stale", "fingerprint_unknown",
     "os_mismatch", "script_missing", "repo_not_on_machine", "needs_secrets", "disk_short", "memory_short",
-    "gpu_busy", "facts_missing"];
+    "gpu_busy", "facts_missing", "trial_needed", "trial_unavailable"];
   /** 판정 하나의 묶음 열쇠 — 짧은 사유(`placementReason`)와 같은 갈래로 나눈다. */
   function placementGroupKey(n) {
     if (n.state === "down" || n.code === "worker_down") return "down";
