@@ -101,6 +101,7 @@ def windows(monkeypatch):
     monkeypatch.setattr(follow, "_os_name", lambda: "nt")
     if sys.platform != "win32":
         monkeypatch.setattr(winfiles, "private_problem", lambda target: None)
+        monkeypatch.setattr(winfiles, "replace_problem", lambda path: None, raising=False)
         monkeypatch.setattr(winfiles, "make_private_folder", lambda path: os.mkdir(path, 0o700))
 
 
@@ -263,6 +264,60 @@ def test_nw99_a_cached_version_others_can_write_is_not_started(
     assert machine.runs == []
 
 
+def test_a_cache_below_a_folder_others_can_replace_is_not_used(
+    windows, machine, serve, monkeypatch
+):
+    """뿌리가 비공개여도 부모를 바꿀 수 있으면 검사한 뒤에 통째로 바꿔칠 수 있다."""
+    parent = machine.root.parent
+    monkeypatch.setattr(
+        winfiles, "replace_problem", lambda path: "why" if Path(path) == parent else None
+    )
+    srv = serve(NEW, small_wheel(NEW))
+    state, lines = machine.follow(srv)
+    assert state.warn == "cache_unsafe"
+    assert lines == [not_following(f"{parent}: why")], "캐시를 지워도 고쳐지지 않는다"
+    assert srv.client_count == 0 and machine.runs == []
+
+
+@pytest.mark.parametrize("folder", ["rcm", "clients"])
+def test_a_cache_folder_that_is_a_link_is_not_used(windows, machine, serve, monkeypatch, folder):
+    link = machine.root if folder == "rcm" else machine.clients
+    real = winfiles.is_reparse
+    monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == link or real(path))
+    srv = serve(NEW, small_wheel(NEW))
+    state, lines = machine.follow(srv)
+    assert (state.warn, state.warn_text) == ("cache_unsafe", f"{link} is a link")
+    assert lines[1:] == [f"rcm: remove {machine.root} — rcm makes it again for this account only"]
+    assert srv.client_count == 0 and machine.runs == []
+
+
+@windows_only
+@pytest.mark.parametrize(("rights", "warn"), [("M", "cache_unsafe"), ("RX", "exec_failed")])
+def test_a_real_parent_is_judged_by_who_can_replace_the_cache(machine, serve, rights, warn):
+    machine.root.parent.mkdir()
+    subprocess.run(
+        ["icacls", str(machine.root.parent), "/grant", f"*S-1-5-32-545:(OI)(CI){rights}"],
+        check=True,
+        capture_output=True,
+    )
+    state, _ = machine.follow(serve(NEW, small_wheel(NEW)))
+    assert state.warn == warn  # 가짜 execve 는 돌아오므로 띄운 뒤에는 `exec_failed` 다
+    assert machine.went_to() == ([NEW] if warn == "exec_failed" else [])
+
+
+@windows_only
+def test_a_real_junction_in_place_of_the_versions_is_not_used(machine, serve, tmp_path):
+    import _winapi
+
+    winfiles.make_private_folder(tmp_path / "elsewhere")
+    machine.root.parent.mkdir()
+    winfiles.make_private_folder(machine.root)
+    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(machine.clients))
+    srv = serve(NEW, small_wheel(NEW))
+    assert machine.follow(srv)[0].warn_text == f"{machine.clients} is a link"
+    assert srv.client_count == 0 and list((tmp_path / "elsewhere").iterdir()) == []
+
+
 def test_a_junction_among_the_versions_is_not_one_of_them(windows, machine, serve, monkeypatch):
     srv = serve(NEW, small_wheel(NEW))
     kept = fetch(srv, machine.root).path
@@ -293,7 +348,7 @@ def test_nw99_a_real_folder_open_to_users_is_not_used(machine, serve):
 def test_the_cache_is_private_from_the_first_write(tmp_path, machine, serve):
     """첫 파일은 health 기록이다. 그때 만든 폴더도 부모의 허용을 물려받지 않는다."""
     subprocess.run(
-        ["icacls", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
+        ["icacls", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)RX"],
         check=True,
         capture_output=True,
     )

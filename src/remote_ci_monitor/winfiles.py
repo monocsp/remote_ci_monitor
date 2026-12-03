@@ -39,6 +39,8 @@ _BUSY = (winapi.ERROR_ACCESS_DENIED, winapi.ERROR_SHARING_VIOLATION)
 Clock = Callable[[], float]
 Sleep = Callable[[float], None]
 PathLike = str | os.PathLike[str]
+#: (SDDL, 내 SID) 에서 문제가 되는 주체들을 고르는 함수
+Judge = Callable[[str, str], tuple[str, ...]]
 
 # ── 바꾸기와 지우기 ───────────────────────────────────────────────────────────
 
@@ -209,14 +211,22 @@ def private_problem(target: PathLike | int) -> str | None:
 
     접근 목록을 못 읽거나 해석하지 못해도 문제다(PLAN 「fail-open 금지」). 읽을 파일이면 먼저 열고
     그 fd 로 보는 쪽이 검사한 파일과 읽은 파일이 같다."""
+    return _problem(target, _openers, "other accounts can open it or own it: ")
+
+
+def replace_problem(path: PathLike) -> str | None:
+    """남이 이 폴더나 그 안의 이름을 바꿔치울 수 있으면 그 까닭, 아니면 None. 읽기만 되는 것은
+    괜찮다. 접근 목록을 못 읽으면 문제다."""
+    return _problem(path, winrules.replacers, "other accounts can replace it: ")
+
+
+def _problem(target: PathLike | int, judge: Judge, said: str) -> str | None:
     try:
-        people = _strangers(target)
+        people = _others(target, judge)
     except (OSError, ValueError) as e:
         code = winapi.error_code(e) if isinstance(e, OSError) else 0
         return "its access list cannot be read" + (f" (WinError {code})" if code else "")
-    if people:
-        return "other accounts can open it or own it: " + ", ".join(people)
-    return None
+    return said + ", ".join(people) if people else None
 
 
 def private_fix(path: PathLike) -> str:
@@ -229,18 +239,22 @@ def private_fix(path: PathLike) -> str:
     me = "S-1-3-4"  # OWNER RIGHTS
     with contextlib.suppress(OSError, ValueError):
         me = winapi.user_sid()
-        people += [who for who in _strangers(path) if who.startswith("S-1-")]
+        people += [who for who in _others(path, _openers) if who.startswith("S-1-")]
     remove = " ".join(f'"*{who}"' for who in dict.fromkeys(people))
     grant = f'"*{me}:{rights}"'
     return f'icacls "{os.fspath(path)}" /inheritance:r /grant:r {grant} /remove:g {remove}'
 
 
-def _strangers(target: PathLike | int) -> tuple[str, ...]:
-    """있으면 안 되는 주체들의 SID. 줄임말은 풀어서 견준다 — 내 계정도 줄임말(`LA`)로 적힐 수
-    있다. 풀지 못한 줄임말은 그대로 남는다."""
+def _openers(text: str, me: str) -> tuple[str, ...]:
+    return winrules.strangers(winrules.parse_sddl(text), me)
+
+
+def _others(target: PathLike | int, judge: Judge) -> tuple[str, ...]:
+    """`judge` 가 접근 목록에서 고른 주체들의 SID. 줄임말은 풀어서 견준다 — 내 계정도
+    줄임말(`LA`)로 적힐 수 있다. 풀지 못한 줄임말은 그대로 남는다."""
     me = winapi.user_sid()
     out = []
-    for who in winrules.strangers(winrules.parse_sddl(winapi.read_sddl(target)), me):
+    for who in judge(winapi.read_sddl(target), me):
         with contextlib.suppress(OSError):
             who = winapi.full_sid(who)
         if who != me:

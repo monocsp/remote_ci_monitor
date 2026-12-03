@@ -224,6 +224,7 @@ def test_on_windows_the_same_command_goes_through_the_front(fx):
     fx.mp.setattr(follow, "_os_name", lambda: "nt")
     if sys.platform != "win32":  # 접근 목록은 Windows 에만 있다
         fx.mp.setattr(winfiles, "private_problem", lambda target: None)
+        fx.mp.setattr(winfiles, "replace_problem", lambda path: None, raising=False)
         fx.mp.setattr(winfiles, "make_private_folder", lambda path: os.mkdir(path, 0o700))
     fx.mp.setattr(winhop, "execve", fx.fake_execve)
     fx.mp.setattr(os, "execve", lambda *a: pytest.fail("os.execve loses the exit code"))

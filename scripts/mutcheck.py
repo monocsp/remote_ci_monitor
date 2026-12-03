@@ -19128,6 +19128,35 @@ MUTANTS = (
         tests=("tests/test_win_follow.py::test_nw122_an_order_the_front_does_not_know_is_not_run",),
     ),
     Mutant(
+        # 남이 바꿔칠 수 있는 폴더 아래의 캐시를 쓴다 — 검사한 뒤에 통째로 바뀔 수 있다
+        name="win-cache-parent-unchecked",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "        why = winfiles.replace_problem(parent)"
+            "  # mutcheck: win-cache-parent-unchecked\n"
+        ),
+        new="        why = None\n",
+        tests=(
+            "tests/test_win_follow.py::test_a_cache_below_a_folder_others_can_replace_is_not_used",
+        ),
+    ),
+    Mutant(
+        # 캐시 폴더 자리의 정션을 따라간다 — 가리키는 곳의 부모는 남의 것일 수 있다
+        name="win-cache-link-followed",
+        path="src/remote_ci_monitor/follow.py",
+        old="                if winfiles.is_reparse(d):  # mutcheck: win-cache-link-followed\n",
+        new="                if False:\n",
+        tests=("tests/test_win_follow.py::test_a_cache_folder_that_is_a_link_is_not_used",),
+    ),
+    Mutant(
+        # 부모를 바꿔칠 수 있는 권한을 하나도 세지 않는다
+        name="win-replace-rights-ignored",
+        path="src/remote_ci_monitor/core/winrules.py",
+        old="            harmless = not int(rights, 16) & _REPLACE_MASK\n",
+        new="            harmless = True\n",
+        tests=("tests/test_win_rules.py::test_who_can_replace_a_folder",),
+    ),
+    Mutant(
         # 앞 자식의 프로세스가 남았는데 다음 자식을 띄운다 — 워커가 한순간에 둘이다(NW92)
         name="win-next-child-beside-the-last",
         path="src/remote_ci_monitor/winhop.py",

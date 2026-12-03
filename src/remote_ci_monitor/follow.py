@@ -930,8 +930,8 @@ def check_cache_safe(root: Path) -> None:
 
     뿌리의 부모도 본다. 남이 쓸 수 있고 sticky 가 아니면 남이 뿌리를 지우고 자기 폴더로 바꿔칠 수
     있다. 그룹 쓰기는 받는다 — 사용자마다 자기 그룹을 두는 Linux(umask 002)에서 `~/.cache` 가
-    0775 다. Windows 의 모드 비트는 권한이 아니어서 부모를 보지 않는다. 뿌리의 접근 목록과 소유자를
-    보므로 남이 바꿔친 폴더는 거기서 걸린다."""
+    0775 다. Windows 는 부모의 접근 목록에서 바꿔칠 수 있는 권한만 본다. 뿌리와 `clients/` 가
+    정션이나 링크면 쓰지 않는다 — 가리키는 곳의 부모는 보지 않았다."""
     parent = Path(os.path.realpath(root)).parent
     try:
         st = os.stat(parent)
@@ -939,12 +939,21 @@ def check_cache_safe(root: Path) -> None:
         st = None
     if winapi.IS_WINDOWS:
         st = None
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise FollowError("unpack", e.strerror or str(e)) from e
+        why = winfiles.replace_problem(parent)  # mutcheck: win-cache-parent-unchecked
+        if why:
+            raise FollowError("cache_unsafe", f"{parent}: {why}")
     if st is not None and st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
         raise FollowError("cache_unsafe", f"{parent} is writable by others")
     for d in (root, root / "clients"):
         try:
             if winapi.IS_WINDOWS:
                 _make_private(d)
+                if winfiles.is_reparse(d):  # mutcheck: win-cache-link-followed
+                    raise FollowError("cache_unsafe", f"{d} is a link")
             elif not os.path.isdir(d):
                 os.makedirs(d, mode=0o700, exist_ok=True)
                 os.chmod(d, 0o700)
@@ -1630,7 +1639,7 @@ def maybe_follow(
         return state
     except FollowError as e:
         _warn(state, e.code, e.detail, out)
-        if e.code == "cache_unsafe" and winapi.IS_WINDOWS:
+        if e.code == "cache_unsafe" and winapi.IS_WINDOWS and str(root) in e.detail:
             # 남이 쓸 수 있던 폴더의 코드는 믿을 수 없다. 권한만 고치지 말고 지운다
             out.write(f"rcm: remove {root} — rcm makes it again for this account only\n")
             out.flush()
