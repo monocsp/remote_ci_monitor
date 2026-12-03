@@ -8,6 +8,9 @@
 //! - 거른 결과의 거절: `snapshot_rejected` + `kind` + `member`
 //! - 워크스페이스를 못 만듦: Python 은 그 OSError 가 올라가 안전망이 `worker error` 로 닫는다
 //!
+//! M11: 서버가 등록 응답에서 `tree_blobs: true` 라고 하고 캐시가 켜져 있으면(`tree_cache_max_bytes`,
+//! 기본 4 GiB) 먼저 `tree_cache` 의 길(manifest + 모자란 blob)로 간다. 되돌아가면 아래의 길 그대로다.
+//!
 //! git_ref 잡은 이 파일이 아니라 `git.rs` 가 이 워커의 미러에서 받는다(M5u PR5, RW17).
 
 use std::path::Path;
@@ -15,6 +18,7 @@ use std::path::Path;
 use crate::client::WorkerClient;
 use crate::outbox::json::Value;
 use crate::tar::{self, TreeError};
+use crate::tree_cache::{self, Route};
 
 /// 자재화가 실패한 까닭
 #[derive(Debug)]
@@ -31,6 +35,17 @@ pub enum Failure {
 pub fn materialize_tree(client: &WorkerClient, data_dir: &Path, job_id: u64, workspace: &Path) -> Result<(), Failure> {
     if workspace.exists() {
         let _ = std::fs::remove_dir_all(workspace);
+    }
+    // M11 — 서버가 manifest 와 모자란 blob 만 받는 길을 내고 캐시가 켜져 있으면 그 길로 먼저 간다. 캐시는
+    // 최적화일 뿐이라 잡은 캐시 때문에 실패하지 않는다: 되돌아가면 아래의 `GET …/tree` 로 전체를 받는다.
+    // 끊김(상태 0)은 되돌아가기보다 먼저 본다 — `lost`(결정 259)
+    match tree_cache::materialize_cached(client, data_dir, job_id, workspace) {
+        Route::Cached => return Ok(()),
+        Route::Unreachable(e) => return Err(Failure::Unreachable { log: format!("download failed: {}", e.message) }),
+        Route::Tar(Some(reason)) => {
+            crate::worker::log_line(&format!("#{job_id}: file cache not used ({reason}) — downloading the whole tar"));
+        }
+        Route::Tar(None) => {}
     }
     let tar_path = data_dir.join("jobs").join(job_id.to_string()).join("tree.tar.gz");
     if let Err(e) = client.download_tree(job_id, &tar_path) {
