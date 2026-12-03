@@ -24,7 +24,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
-import fcntl
 import functools
 import hashlib
 import json
@@ -44,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow
+from remote_ci_monitor import __version__, follow, winapi, winfiles, winproc
 from remote_ci_monitor.client import (
     PAIR_HELLO_BACKOFF_MAX,
     PAIR_HELLO_BACKOFF_START,
@@ -82,6 +81,11 @@ from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.materialize import MaterializeError, extract_tree, prepare_git_ref
 from remote_ci_monitor.runner import RequiredToolMissing, RunnerError, RunSpec, run_job
 from remote_ci_monitor.worker import format_limit
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m5y-workplan.md §4.3)
+    fcntl = None  # type: ignore[assignment]
 
 REGISTER_RETRY_SECONDS = 5.0
 CLAIM_MIN_INTERVAL = 1.0  # 빈 204 가 이보다 빨리 오면 이만큼 쉰다
@@ -1279,7 +1283,10 @@ def ps_start(pid: int) -> str | None:
 
 
 def process_start(pid: int) -> str | None:
-    """프로세스 신원 — 리눅스는 `/proc`, 그 밖은 `ps`. 못 읽으면 None(「모름」으로 간다)."""
+    """프로세스 신원 — 리눅스는 `/proc`, Windows 는 생성 시각, 그 밖은 `ps`. 못 읽으면 None(「모름」
+    으로 간다)."""
+    if winapi.IS_WINDOWS:
+        return winproc.process_start(pid)
     if (PROC_ROOT / "self" / "stat").exists():
         return linux_start(pid)
     return ps_start(pid)
@@ -1288,12 +1295,16 @@ def process_start(pid: int) -> str | None:
 def _start_valid(value: Any) -> bool:
     if not isinstance(value, str):
         return False
+    if winapi.IS_WINDOWS:  # `win:<생성 FILETIME>` 만. POSIX 는 지금처럼 이 꼴을 모른다
+        return value.startswith("win:") and value[4:].isdigit()
     if value.startswith("linux:"):
         return value[6:].isdigit()
     return value.startswith("ps:") and bool(LSTART_RE.match(value[3:]))
 
 
 def _pid_alive(pid: int) -> bool:
+    if winapi.IS_WINDOWS:  # mutcheck: win-writer-alive-by-kill
+        return _windows_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1304,6 +1315,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _group_alive(pgid: int) -> bool:
+    if winapi.IS_WINDOWS:  # 그룹은 Job Object 였고 리더가 남았으면 그룹도 남았다
+        return _windows_alive(pgid)
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -1311,6 +1324,35 @@ def _group_alive(pgid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _windows_alive(pid: int) -> bool:
+    """열어 보고 답한다. `os.kill(pid, 0)` 은 Windows 에서 답이 아니라 Ctrl-C 다(M1a). 알 수 없으면
+    산 것이다 — 없다고 하면 도는 잡을 확인됨으로 닫는다(§4.3)."""
+    return winproc.look_up(pid).state != winproc.GONE  # mutcheck: win-open-error-is-gone
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """`os.replace`. Windows 에서는 누가 읽는 중이면 막히므로 2 초까지 다시 한다(결정 454)."""
+    if winapi.IS_WINDOWS:
+        winfiles.replace(src, dst)  # mutcheck: win-replace-not-retried
+    else:
+        os.replace(src, dst)
+
+
+def _clear_windows(path: Path) -> None:
+    """Windows 에서 앞줄의 `rmtree` 가 남긴 것(읽기 전용 파일 · 잠깐 쥐인 파일, M3)을 마저 지운다.
+    그래도 남은 것은 시작할 때의 청소가 지운다(F28)."""
+    if winapi.IS_WINDOWS:
+        winfiles.remove_tree(path)
+
+
+def _release(fd: int) -> None:
+    """`try_lock` 의 잠금을 놓는다."""
+    if winapi.IS_WINDOWS:
+        winfiles.unlock(fd)
+    else:
+        os.close(fd)
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> OSError | None:
@@ -1325,7 +1367,7 @@ def _write_json(path: Path, data: dict[str, Any]) -> OSError | None:
             fh.write(json.dumps(data, sort_keys=True))
             fh.flush()
             os.fsync(fh.fileno())  # mutcheck: json-not-synced-before-rename
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)  # mutcheck: failed-save-leaves-temp
@@ -1340,7 +1382,7 @@ def _write_json_unsynced(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     try:
         tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
@@ -1348,7 +1390,7 @@ def _write_json_unsynced(path: Path, data: dict[str, Any]) -> None:
 
 
 def _fsync_dir(folder: Path) -> OSError | None:
-    """이름 바꾸기를 디스크에 남긴다. 폴더를 열 수 없는 파일 시스템에서는 건너뛴다 — 내용은 이미
+    """이름 바꾸기를 디스크에 남긴다. 폴더를 열 수 없는 곳(Windows 도)에서는 건너뛴다 — 내용은 이미
     fsync 했고, 이름 바꾸기는 끝났다. 연 폴더의 fsync 가 실패하면(일부 네트워크 파일 시스템) 그
     오류를 돌려준다 — 삼키지 않고 워커가 한 번 말한다(batch-5 #5)."""
     try:
@@ -1381,7 +1423,10 @@ def owner_of(config: WorkerConfig, token_name: str) -> dict[str, str]:
 
 
 def try_lock(path: Path) -> int | None:
-    """`LOCK_EX | LOCK_NB` 로 잠가 본다. 잠그면 fd, 누가 쥐고 있거나 판정할 수 없으면 None."""
+    """`LOCK_EX | LOCK_NB` 로 잠가 본다. 잠그면 fd(`_release` 로 놓는다), 누가 쥐고 있거나 판정할 수
+    없으면 None."""
+    if winapi.IS_WINDOWS:
+        return winfiles.try_lock(path)
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
@@ -1457,6 +1502,8 @@ def judge_orphan(
     if not isinstance(pgid, int) or isinstance(pgid, bool) or pgid <= 1:
         return UNKNOWN  # 띄우는 순간 죽었을 수 있다
     recorded = proc.get("start")
+    if winapi.IS_WINDOWS:
+        return _judge_windows_orphan(job_dir, pgid, recorded, log, budget)
     if not _pid_alive(pgid):
         # 창 (c): 리더는 거둬졌고 좀비 · 끝나 가는 멤버만 남았을 수 있다 — macOS 는 좀비만 든 그룹에
         # `killpg(pgid, 0)` 이 EPERM 이라 산 것으로 읽힌다. 몫에서 기다린 뒤 그룹으로 판정한다
@@ -1509,6 +1556,27 @@ def judge_orphan(
     return UNKNOWN if alive else CONFIRMED
 
 
+def _judge_windows_orphan(
+    job_dir: Path, pid: int, recorded: Any, log: Callable[[str], None], budget: _GoneBudget
+) -> str:
+    """Windows 의 판정(§4.3). **아무것도 보내지 않는다.** 잡 트리는 워커가 죽을 때 커널이 끝냈으므로
+    (결정 451) 리더가 없으면 멤버도 없다. 그래서 할 일은 그 pid 가 그때의 리더인지 보는 것뿐이다.
+
+    확인됨은 둘이다: pid 가 없거나, 생성 시각을 읽었고 적어 둔 것과 다르다(pid 재사용). 같은 리더가
+    아직 보이는 것은 커널이 끝내는 짧은 사이다. 그것과 알 수 없는 것은 몫에서 기다려 보고, 그래도
+    있으면 모름이다."""
+    if not _windows_alive(pid):  # mutcheck: win-orphan-signals-live-pid
+        return CONFIRMED
+    now = process_start(pid)
+    # mutcheck: win-unreadable-start-confirmed · win-live-same-start-confirmed
+    if _start_valid(recorded) and _start_valid(now) and recorded != now:
+        return CONFIRMED
+    if budget.wait(pid):
+        return CONFIRMED
+    log(f"orphan #{job_dir.name}: cannot verify process {pid} — not touching it")
+    return UNKNOWN
+
+
 @dataclasses.dataclass
 class DeadSession:
     """잠근 죽은 세션 D — 잡마다 판정을 담는다."""
@@ -1558,8 +1626,9 @@ def sweep_sessions(root: Path, keep_days: int = WORKSPACE_KEEP_DAYS) -> None:
             continue
         try:
             shutil.rmtree(entry, ignore_errors=True)
+            _clear_windows(entry)
         finally:
-            os.close(fd)
+            _release(fd)
 
 
 class _HeartbeatSkipped(Exception):
@@ -2201,8 +2270,9 @@ class RemoteWorker:
         self.session_dir, self._session_fd = None, None
         if own is not None:
             shutil.rmtree(own, ignore_errors=True)  # mutcheck: failed-start-keeps-its-folder
+            _clear_windows(own)
         if fd is not None:
-            os.close(fd)
+            _release(fd)
 
     def _settle_reported(self, previous: list[str]) -> None:
         """등록이 받은 죽은 세션 정리(P6 GAP1). 확인된 D 는 서버가 그 busy 잡을 닫고 홀드를 풀고
@@ -2214,8 +2284,9 @@ class RemoteWorker:
                 continue
             if dead.session_id in sent:
                 shutil.rmtree(dead.path, ignore_errors=True)  # mutcheck: reported-dead-folder-kept
+                _clear_windows(dead.path)
             if dead.fd >= 0:
-                os.close(dead.fd)
+                _release(dead.fd)
                 dead.fd = -1
 
     def schedule_rechecks(self) -> None:
@@ -2306,6 +2377,7 @@ class RemoteWorker:
         d = self._job_dir(job_id)
         if d is not None:
             shutil.rmtree(d, ignore_errors=True)
+            _clear_windows(d)
 
     # ── 자기 멈춤 (M5t-b §4.3 · 결정 320 · 335) ────────────────────────────
 
@@ -2535,7 +2607,7 @@ class RemoteWorker:
             dest.mkdir(parents=True)
             for f in (stream, outbox):
                 if f.exists():
-                    os.replace(f, dest / f.name)
+                    _replace(f, dest / f.name)
             kept = str(dest)
         except OSError as e:
             kept = f"{job_dir} (cannot move it: {type(e).__name__})"
@@ -3369,6 +3441,7 @@ class RemoteWorker:
     def _materialize(self, spec: RunSpec, job: Job) -> None:
         if spec.workspace.exists():
             shutil.rmtree(spec.workspace, ignore_errors=True)
+            _clear_windows(spec.workspace)
         if job.source.mode == MODE_GIT_REF:
             repo = self.config.repo(job.source.repo)
             if repo is None:
@@ -3790,6 +3863,7 @@ class RemoteWorker:
         keep = failed and self.config.keep_workspace_on_failure
         if not keep:
             shutil.rmtree(spec.workspace, ignore_errors=True)
+            _clear_windows(spec.workspace)
 
     def _sweep_workspaces(self) -> None:
         """시작 시 `WORKSPACE_KEEP_DAYS` 넘은 워크스페이스·잡 디렉터리를 지운다."""
@@ -3805,6 +3879,7 @@ class RemoteWorker:
                 try:
                     if entry.stat().st_mtime < cutoff:
                         shutil.rmtree(entry, ignore_errors=True)
+                        _clear_windows(entry)
                 except OSError:
                     continue
 
