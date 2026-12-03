@@ -99,6 +99,13 @@ documents that stay in the repository are written in 평어체.
    No `rcm/ci` after two minutes means the watcher did not see it (its log is
    `~/Library/Logs/rcm/ci-watch.log`): submit it by hand with
    `cd ~ && rcm run rcm-ci --source git_ref --ref <branch> --no-wait` and say so in the PR.
+   The status text says what ran: `rcm job <N> passed` is every step, `documents only since <sha> · …`
+   the short check of a change to documents only, `same files as <sha> · …` gitleaks alone. All three
+   are green for `tools/merge_pr.py`. The seven-day limit counts from the last run of every step, and
+   `tools/ci_plan.py` decides from its copy on `origin/dev`, so a pull request cannot judge itself.
+   To have every step run, add `-f plan=full` to that command. A new test that reads a document and
+   is not a `tests/test_docs_*.py` needs a line in `tests/doc_readers.txt`; without it the full run is
+   red and the message names the line (`CONTRIBUTING.md`, What `rcm/ci` runs).
    Read a failure before touching anything: `rcm logs <N>`. GitHub Actions (`ci.yml`) no longer
    runs on pull requests; it is `workflow_dispatch` only, run by hand when the owner asks because
    the build machine is down.
@@ -154,7 +161,8 @@ documents that stay in the repository are written in 평어체.
    removal and no `rm -rf`: a refusal means something is still in that worktree, so look at it first.
    Remove only the worktree this session made; one that holds QA evidence waits for B6
    (`qa-defect-loop` «Then»).
-5. Watch `rcm/ci` on the merge commit on `dev` — the watcher submits it like any push. Two PRs green
-   on their own can make `dev` red together, and a red `dev` stops the next merge until a fix PR is in
-   (`dev-batch` §5).
+5. Watch `rcm/ci` on the merge commit on `dev` — the watcher submits it like any push. It is
+   short when the merge has the same files as the tested head. When `dev` took other code under the
+   PR it runs every step, and you wait for it: two PRs green on their own can make `dev` red together,
+   and a red `dev` stops the next merge until a fix PR is in (`dev-batch` §5).
 6. Say in the chat: PR number, merge commit, what CI ran on it, and what the next branch is.

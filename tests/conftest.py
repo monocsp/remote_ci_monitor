@@ -38,6 +38,10 @@ rcm-ci 잡은 그 데이터 폴더 안(`workspaces/<id>`)에서 돌 수 있으�
 (`sys.prefix`) · 임시 폴더 · 시작 폴더 아래는 막지 않는다. 그 가운데 운영 폴더의 조상인 것(홈에서
 시작한 pytest 의 cwd)은 버린다. 자식 프로세스는 이 훅 밖이다. 가드 자신의 시험은
 `tests/test_doctor_cli.py` 의 `test_the_production_guard_*` 다.
+
+문서를 읽는 시험의 목록(2026-12-03 — 문서만 바뀐 PR 은 짧은 검사만 받는다): 레포의 문서를 읽는
+시험이 `tests/test_docs_*.py` 도 아니고 `tests/doc_readers.txt` 에도 없으면 실패한다. 아래 「문서를
+읽는 시험의 목록」 절에 있고, 가드 자신의 시험은 `tests/test_doc_readers_guard.py` 다.
 """
 
 from __future__ import annotations
@@ -371,6 +375,349 @@ def _production_guard(request):
         hits = list(_GUARD_HITS)
         del _GUARD_HITS[:]
         pytest.fail(f"the test reached production: {', '.join(hits)} (tests/conftest.py)")
+
+
+# ── 문서를 읽는 시험의 목록 (`tests/doc_readers.txt`, CQ13 ~ CQ15) ───────────────────────────
+#
+# 문서만 바뀐 PR 에서 `rcm/ci` 는 `tests/test_docs_*.py` 와 목록의 파일만 돌린다. 목록에 없는 시험이
+# 레포의 문서를 읽으면 그 시험을 깨는 문서 변경이 초록으로 지나간다. 그래서 어느 실행에서든 그런
+# 시험을 실패로 만들고, 목록에 적을 줄을 말한다. 거꾸로 목록의 줄이 문서를 하나도 안 읽었으면
+# 세션 끝에 실패(exit 1)로 만든다.
+#
+# 이 프로세스의 읽기는 감사 훅이 본다. 자식 프로세스의 읽기는 훅에 안 보이므로 명령의 말로 정한다
+# (`document_in_command`). 안 보이는 것: 인자에 문서가 없는 자식이 제 코드로 여는 문서
+# (`DOC_READING_SCRIPTS` 에 적은 스크립트는 빼고), 여는 일 없이 있는지만 보는 것
+# (`Path.exists` — 감사 사건이 없다), 레포 밖의 심볼릭 링크를 거친 읽기.
+
+#: 이 레포의 뿌리 — 그대로인 경로와 심볼릭 링크를 푼 경로
+_DOC_ROOTS = tuple(
+    {os.path.dirname(os.path.dirname(f(__file__))) for f in (os.path.abspath, os.path.realpath)}
+)
+_DOC_LIST = Path(__file__).with_name("doc_readers.txt")
+#: 문서가 든 폴더. 이 아래를 훑는 것도 읽기로 친다 — 무엇이 있는지가 판정에 들어간다
+_DOC_FOLDERS = ("docs", ".claude")
+#: 인자 없이도 뿌리의 문서를 읽는 스크립트(README 의 명령을 뽑아 맞춰 본다)
+DOC_READING_SCRIPTS = ("scripts/smoke_install.sh",)
+#: 뿌리 폴더를 인자로 주면 그 안을 통째로 읽는 명령의 말. wheel 은 README.md 와 LICENSE 를 싣는다
+_TREE_WORDS = frozenset("build clone cp ditto grep install rsync tar wheel".split())
+#: 뿌리에서 돌면 문서까지 훑는 git 명령
+_GIT_READS = frozenset("archive diff grep ls-files ls-tree show".split())
+#: 보고서에 실어 보내는 키 — xdist 에서는 워커가 읽고 컨트롤러가 판정한다
+_DOC_PROPERTY = "rcm_document_read"
+
+
+def doc_readers(path: Path = _DOC_LIST) -> frozenset[str]:
+    """목록의 줄들 — `#` 뒤는 까닭이다(`scripts/ci/rcm-ci.sh` 의 `read_doc_readers` 와 같다). 시험
+    파일(`tests/test_x.py`)이거나 느린 파일의 시험 하나(`tests/test_x.py::test_y`)다. 목록이 없으면
+    빈 목록이다 — 문서를 읽는 시험이 모두 실패한다."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return frozenset()
+    lines = (raw.partition("#")[0].strip() for raw in text.splitlines())
+    return frozenset(line for line in lines if line)
+
+
+DOC_READERS = doc_readers()
+
+
+def runs_with_documents(rel: str) -> bool:
+    """문서만 바뀌어도 늘 도는 시험 파일인가 — `tests/test_docs_*.py`."""
+    return rel.startswith("tests/test_docs_") and rel.endswith(".py") and rel.count("/") == 1
+
+
+def is_document(rel: str) -> bool:
+    """레포 뿌리에서 본 경로가 문서인가 — `tools/ci_plan.py` 의 문서 정의를 덮는다."""
+    head, _, rest = rel.partition("/")
+    if not rest:
+        return head.endswith(".md") or head == "LICENSE"
+    if head == "docs":
+        return True
+    if head == ".claude":
+        return rest.endswith(".md")
+    return runs_with_documents(rel)
+
+
+def _in_checkout(raw: object, cwd: str | None = None) -> str | None:
+    """레포 뿌리에서 본 경로(뿌리 자신은 `.`). 뿌리 밖이거나 경로가 아니면 None."""
+    if isinstance(raw, int) or not isinstance(raw, (str, bytes, os.PathLike)):
+        return None
+    path = os.fsdecode(os.fspath(raw))
+    if not path.startswith(os.sep):
+        try:
+            path = os.path.join(cwd or os.getcwd(), path)
+        except FileNotFoundError:  # 시험이 지운 폴더에 서 있다 — 레포가 아니다
+            return None
+    path = os.path.normpath(path)
+    for root in _DOC_ROOTS:
+        if path == root:
+            return "."
+        if path.startswith(root + os.sep):
+            return path[len(root) + 1 :]
+    return None
+
+
+def _words(argv: object) -> list[str]:
+    if isinstance(argv, (str, bytes, os.PathLike)):
+        argv = [argv]
+    return [os.fsdecode(os.fspath(a)) for a in argv]  # type: ignore[attr-defined]
+
+
+def document_in_command(argv: object, cwd: object = None) -> str | None:
+    """명령이 레포의 문서를 읽을 것으로 보이면 그 문서(통째로 읽으면 `.`), 아니면 None. 명령의 말만
+    본다: 문서의 경로, 문서 폴더, 문서를 읽는 스크립트, 뿌리를 통째로 받는 명령."""
+    words = _words(argv)
+    try:
+        here = os.path.abspath(os.fsdecode(os.fspath(cwd or os.getcwd())))  # type: ignore[arg-type]
+    except FileNotFoundError:
+        here = os.sep
+    git = bool(words) and os.path.basename(words[0]) == "git"
+    if git and "-C" in words[:-1]:
+        here = os.path.join(here, words[words.index("-C") + 1])
+    whole = False
+    for word in words:
+        rel = _in_checkout(re.sub(r"\[[\w,-]+\]$", "", word), here) if word else None
+        if rel in _DOC_FOLDERS:
+            return rel
+        whole = whole or rel == "."
+        for piece in {word, *re.split(r"[\s'\"`=;|&<>(){}:,]+", word)} - {""}:
+            rel = _in_checkout(piece, here)
+            if rel is None:
+                continue
+            if rel in DOC_READING_SCRIPTS or (
+                is_document(rel) and os.path.lexists(os.path.join(_DOC_ROOTS[0], rel))
+            ):
+                return rel
+    said = {os.path.basename(w) for w in words}
+    if whole and said & _TREE_WORDS:
+        return "."
+    if _in_checkout(here) == ".":
+        if git and said & _GIT_READS:
+            return "."
+        # `python -m build` 는 폴더를 안 주면 지금 폴더를 짓는다
+        if words[1:3] == ["-m", "build"] and not any(
+            os.path.isfile(os.path.join(here, w, "pyproject.toml")) for w in words[3:]
+        ):
+            return "."
+    return None
+
+
+#: 지금 도는 시험 파일(뿌리에서 본 경로) — None 이면 훅이 쉰다. pytest 와 xdist 의 읽기는 시험의
+#: 세 단계와 모듈 수집 밖에서 일어나므로 여기에 안 걸린다
+_DOC_TEST: list[str | None] = [None]
+#: 이번 시험의 첫 읽기 하나 — (문서, 읽은 자리). 첫 것이면 판정과 안내에 넉넉하다
+_DOC_HIT: list[tuple[str, str]] = []
+#: 모듈을 들여올 때 읽은 파일들 — 그 파일의 시험 모두가 읽은 것으로 친다
+_DOC_AT_IMPORT: dict[str, tuple[str, str]] = {}
+#: 문서를 읽어 만든 픽스처. 모듈 · 세션 범위의 값은 한 번만 만들어지므로 쓰는 시험 모두가 읽은
+#: 것으로 친다
+_DOC_FIXTURES: dict[object, tuple[str, str]] = {}
+
+
+def _read_at() -> str:
+    """문서를 읽은 시험 쪽 자리 — `tests/` 아래에서 가장 안쪽 줄."""
+    here = os.path.dirname(os.path.abspath(__file__)) + os.sep
+    frame = sys._getframe(2)
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name.startswith(here) and not name.endswith("conftest.py"):
+            return f"tests/{name[len(here) :]}:{frame.f_lineno}"
+        frame = frame.f_back  # type: ignore[assignment]
+    return "a thread or a library"
+
+
+def _document_audit(event: str, args: tuple) -> None:
+    if _DOC_TEST[0] is None or _DOC_HIT:
+        return
+    if event == "open":
+        found = _in_checkout(args[0])
+        if found is None or not is_document(found):
+            return
+    elif event in ("os.listdir", "os.scandir"):
+        found = _in_checkout("." if args[0] is None else args[0])
+        if found is None or found.split("/", 1)[0] not in _DOC_FOLDERS:
+            return
+    elif event == "subprocess.Popen":
+        found = document_in_command(args[1], args[2])
+    elif event == "os.system":
+        found = document_in_command(args[0])
+    elif event == "os.posix_spawn":
+        found = document_in_command(args[1])
+    else:
+        return
+    if found is not None:
+        _DOC_HIT.append((found, _read_at()))
+
+
+sys.addaudithook(_document_audit)
+
+_DOC_JUDGED = pytest.StashKey[bool]()
+
+
+def _doc_file(path: Path) -> str:
+    return _in_checkout(path) or str(path)
+
+
+def _doc_line(rel: str, name: str) -> str | None:
+    """이 시험을 덮는 목록의 줄 — 파일이나 노드(매개변수는 떼고 본다)."""
+    node = f"{rel}::{name.split('[', 1)[0]}"
+    return next((line for line in (rel, node) if line in DOC_READERS), None)
+
+
+def _document_read_by(item, rel: str) -> tuple[str, str] | None:
+    if _DOC_HIT:
+        return _DOC_HIT[0]
+    if rel in _DOC_AT_IMPORT:
+        return _DOC_AT_IMPORT[rel]
+    if not _DOC_FIXTURES:
+        return None
+    info = getattr(item, "_fixtureinfo", None)
+    used = (d for defs in getattr(info, "name2fixturedefs", {}).values() for d in defs)
+    return next((_DOC_FIXTURES[d] for d in used if d in _DOC_FIXTURES), None)
+
+
+def _judge_documents(item) -> None:
+    """이 시험(또는 그 모듈의 들여오기, 쓰는 픽스처)이 문서를 읽었으면 보고서에 싣고, 목록에 없으면
+    실패로 만든다. 한 시험에 한 번만 말한다."""
+    if item.stash.get(_DOC_JUDGED, False):
+        return
+    rel = _doc_file(item.path)
+    hit = _document_read_by(item, rel)
+    if hit is None:
+        return
+    item.stash[_DOC_JUDGED] = True
+    item.user_properties.append((_DOC_PROPERTY, hit[0]))
+    if runs_with_documents(rel) or _doc_line(rel, item.name):
+        return
+    what = "the whole checkout, documents included," if hit[0] == "." else hit[0]
+    pytest.fail(
+        f"{rel} read {what} at {hit[1]}, but it is not in tests/doc_readers.txt. A pull request "
+        "that changes only documents runs only tests/test_docs_*.py and what that list names, so "
+        f"this test would not run: add the line `{rel}` to tests/doc_readers.txt, or "
+        f"`{rel}::{item.name.split('[', 1)[0]}` when the rest of the file is slow.",
+        pytrace=False,
+    )
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_make_collect_report")
+def pytest_make_collect_report_documents(collector):
+    """모듈을 들여오는 동안의 읽기(`TEXT = (ROOT / "README.md").read_text()`)."""
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    rel = _doc_file(collector.path)
+    _DOC_HIT.clear()
+    _DOC_TEST[0] = rel
+    try:
+        return (yield)
+    finally:
+        _DOC_TEST[0] = None
+        if _DOC_HIT:
+            _DOC_AT_IMPORT[rel] = _DOC_HIT[0]
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_runtest_setup")
+def pytest_runtest_setup_documents(item):
+    _DOC_HIT.clear()
+    _DOC_TEST[0] = _doc_file(item.path)
+    try:
+        return (yield)
+    finally:
+        _DOC_TEST[0] = None
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_fixture_setup")
+def pytest_fixture_setup_documents(fixturedef, request):
+    """픽스처 하나를 만드는 동안의 읽기. 시험의 첫 읽기는 그대로 둔다."""
+    before = list(_DOC_HIT)
+    _DOC_HIT.clear()
+    try:
+        return (yield)
+    finally:
+        if _DOC_HIT:
+            _DOC_FIXTURES[fixturedef] = _DOC_HIT[0]
+        if before:
+            _DOC_HIT[:] = before
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_runtest_call")
+def pytest_runtest_call_documents(item):
+    _DOC_TEST[0] = _doc_file(item.path)
+    try:
+        result = yield
+    finally:
+        _DOC_TEST[0] = None
+    _judge_documents(item)
+    return result
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_runtest_teardown")
+def pytest_runtest_teardown_documents(item):
+    """시험이 스스로 실패했거나 setup 에서 건너뛰었거나 정리하며 읽었으면 여기서 판정한다."""
+    _DOC_TEST[0] = _doc_file(item.path)
+    try:
+        result = yield
+    finally:
+        _DOC_TEST[0] = None
+    _judge_documents(item)
+    return result
+
+
+#: 목록의 줄 가운데 돈 것 · 건너뛴 시험이 있는 것 · 문서를 읽은 것(컨트롤러가 모은다)
+_DOC_RAN: set[str] = set()
+_DOC_SKIPPED: set[str] = set()
+_DOC_READ: set[str] = set()
+_STALE_READERS = pytest.StashKey[list]()
+
+
+@pytest.hookimpl(specname="pytest_runtest_logreport")
+def pytest_runtest_logreport_documents(report):
+    rel, _, name = report.nodeid.partition("::")
+    line = _doc_line(rel, name.split("@", 1)[0])  # xdist 는 그룹 이름을 `@` 뒤에 붙이기도 한다
+    if line is None:
+        return
+    _DOC_RAN.add(line)
+    if report.skipped:
+        _DOC_SKIPPED.add(line)
+    if any(key == _DOC_PROPERTY for key, _ in report.user_properties):
+        _DOC_READ.add(line)
+
+
+def _stale_readers(config) -> list[str]:
+    """목록에 있지만 문서를 하나도 안 읽은 줄. 그 줄의 시험이 다 돈 실행만 안다 — `-k` · `-m` ·
+    `--deselect` · `--lf` 로 고른 실행과 시험을 빼는 Rust 판은 판정하지 않고, 목록에 없는 노드로
+    고른 파일의 줄은 뺀다. 건너뛴 시험이 있는 줄도 뺀다(오프라인의 wheel 빌드). 문서가 없는 변이
+    사본(`scripts/mutcheck.py`)에서는 판정하지 않는다."""
+    if any(config.getoption(name, None) for name in ("keyword", "markexpr", "deselect", "lf")):
+        return []
+    if worker_impl() != "python" or not (_DOC_LIST.parents[1] / "README.md").is_file():
+        return []
+    here = str(config.invocation_params.dir)
+    nodes = [str(a).partition("::") for a in config.args if "::" in str(a)]
+    picked = {(_in_checkout(path, here), name) for path, _, name in nodes}
+    partial = {rel for rel, name in picked if f"{rel}::{name}" not in DOC_READERS}
+    stale = _DOC_RAN - _DOC_READ - _DOC_SKIPPED
+    return sorted(line for line in stale if line.split("::", 1)[0] not in partial)
+
+
+@pytest.hookimpl(specname="pytest_sessionfinish")
+def pytest_sessionfinish_documents(session, exitstatus):
+    if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
+        return
+    if session.exitstatus == pytest.ExitCode.OK:
+        stale = _stale_readers(session.config)
+        session.config.stash[_STALE_READERS] = stale
+        if stale:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_documents(terminalreporter, exitstatus, config):
+    stale = config.stash.get(_STALE_READERS, [])
+    if not stale:
+        return
+    terminalreporter.section("stale lines in tests/doc_readers.txt", sep="=", red=True, bold=True)
+    for rel in stale:
+        terminalreporter.write_line(f"{rel} read no document of the repository — remove the line")
 
 
 # ── /tmp 밖의 시험 폴더 (`tools/live_proc.py` 시험) ───────────────────────────────────

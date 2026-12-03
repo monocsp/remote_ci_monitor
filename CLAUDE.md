@@ -34,6 +34,14 @@ PLAN.md 가 정본이다. 세션을 시작하면 먼저 끝까지 읽는다.
   `rcm/ci`)가 통과했고(`--wait` 는 기다린다. 필수가 아닌 체크는 보지 않는다) PR 댓글에 `verified: <head sha>` 표식(격리 검증을 마친 쪽이
   단다)이 있어야 머지한다. `gh pr merge` · REST `PUT …/pulls/N/merge` 는 `tools/guard_merge.py` 훅이
   막는다. 문서만 · 시험만 PR 은 `--no-verify "<이유>"`. PR 본문 파일은 `pr-body-<브랜치>.md` 로.
+- **`rcm/ci` 는 이미 검사한 파일을 다시 검사하지 않는다.** 초록이던 조상과 파일이 같으면 gitleaks 만
+  돌리고, 문서만 바뀌었으면 문서를 읽는 시험까지만 도는 짧은 검사를 한다. 그 밖의 변경이거나 하나라도
+  읽지 못했으면 모든 단계를 돌린다. 7일 제한은 모든 단계를 마지막으로 돌린 때부터 센다. 무엇을 돌릴지는
+  `origin/dev` 에 있는 `tools/ci_plan.py` 가 정하므로 PR 이 자기를 판정하지 못한다. 전부 돌리려면
+  `cd ~ && rcm run rcm-ci --source git_ref --ref <브랜치> -f plan=full --no-wait` 를 쓴다.
+- **문서를 읽는 시험은 `tests/test_docs_*.py` 에 두거나 `tests/doc_readers.txt` 에 적는다.** 짧은 검사는
+  그 둘만 돌린다. 적지 않은 시험이 문서를 읽으면 `tests/conftest.py` 가 그 시험을 실패시키고 적을 줄을
+  알려 준다. 빌드 머신에 스크립트를 설치하는 일은 오너가 한다(`CONTRIBUTING.md` 「What `rcm/ci` runs」).
 - 필수 체크는 맥미니 rcm 잡 `rcm-ci` 가 올리는 커밋 상태 `rcm/ci` 와 `main-from-dev-only`(main 만,
   pr-policy.yml 의 잡 이름)다. 그 context 나 잡 이름을 바꾸면 룰셋도 같이 바꾼다. GitHub Actions 의
   `ci.yml` 은 머지 조건이 아니다(`workflow_dispatch` 만).

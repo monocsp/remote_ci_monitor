@@ -1,0 +1,494 @@
+"""`tests/doc_readers.txt` 와 `tests/conftest.py` 의 가드 — CQ13 ~ CQ15.
+
+문서만 바뀐 PR 에서 `rcm/ci` 는 `tests/test_docs_*.py` 와 목록의 파일만 돌린다. 목록에 없는 시험이
+레포의 문서를 읽으면 그 시험을 깨는 문서 변경이 초록으로 지나가므로, 전체 실행이 그런 시험을
+실패로 만든다. 아래 시험들은 그 가드를 작은 가짜 레포에서 안쪽 pytest 로 돌려 본다.
+"""
+
+from __future__ import annotations
+
+import ast
+import functools
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST = ROOT / "tests" / "doc_readers.txt"
+
+#: 시험 파일 하나하나가 문서를 다른 길로 읽는다. 모두 목록에 없으므로 모두 빨개야 한다
+READS = {
+    "test_in_the_test.py": """
+        def test_it():
+            assert (ROOT / "README.md").read_text()
+    """,
+    "test_at_import.py": """
+        TEXT = (ROOT / "README.md").read_text()
+
+        def test_it():
+            assert TEXT
+    """,
+    "test_in_a_fixture.py": """
+        import pytest
+
+        @pytest.fixture
+        def text():
+            return (ROOT / "docs" / "guide.txt").read_text()
+
+        def test_it(text):
+            assert text
+    """,
+    "test_in_the_teardown.py": """
+        import pytest
+
+        @pytest.fixture
+        def late():
+            yield
+            (ROOT / "LICENSE").read_text()
+
+        def test_it(late):
+            pass
+    """,
+    "test_swallows_errors.py": """
+        def test_it():
+            try:
+                (ROOT / "docs" / "gone.md").read_text()
+            except Exception:
+                pass
+    """,
+    "test_os_open.py": """
+        import os
+
+        def test_it():
+            os.close(os.open(str(ROOT / ".claude" / "skills" / "a" / "SKILL.md"), os.O_RDONLY))
+    """,
+    "test_relative.py": """
+        def test_it(monkeypatch):
+            monkeypatch.chdir(ROOT / "tests")
+            assert open("../README.md").read()
+    """,
+    "test_lists_the_folder.py": """
+        def test_it():
+            assert not list((ROOT / "docs").rglob("*-findings.md"))
+    """,
+    "test_reads_a_docs_test.py": """
+        def test_it():
+            assert (ROOT / "tests" / "test_docs_guide.py").read_text()
+    """,
+    "test_skips_after_reading.py": """
+        import pytest
+
+        @pytest.fixture
+        def text():
+            if "never" not in (ROOT / "README.md").read_text():
+                pytest.skip("no such line")
+
+        def test_it(text):
+            pass
+    """,
+    "test_command_argument.py": """
+        import subprocess
+
+        def test_it():
+            subprocess.run(["cat", "README.md"], cwd=ROOT, check=True, capture_output=True)
+    """,
+    "test_command_shell.py": """
+        import subprocess
+
+        def test_it():
+            line = f"grep -c . '{ROOT}/docs/guide.txt'"
+            subprocess.run(line, shell=True, check=True, capture_output=True)
+    """,
+    "test_command_whole_tree.py": """
+        import subprocess
+
+        def test_it(tmp_path):
+            subprocess.run(["cp", "-R", str(ROOT), str(tmp_path / "x")], check=True)
+    """,
+}
+
+#: 문서를 읽지 않거나 읽어도 되는 시험. 모두 목록에 없거나(앞의 둘 밖) 예외라서 초록이어야 한다
+QUIET = {
+    "test_docs_guide.py": """
+        def test_it():
+            assert (ROOT / "README.md").read_text()
+    """,
+    "test_listed.py": """
+        def test_it():
+            assert (ROOT / "README.md").read_text()
+
+        def test_it_need_not_read_in_every_test():
+            pass
+    """,
+    "test_copy_in_a_temp_folder.py": """
+        import subprocess
+
+        def test_it(tmp_path, monkeypatch):
+            (tmp_path / "docs").mkdir()
+            for name in ("README.md", "LICENSE", "docs/guide.txt"):
+                (tmp_path / name).write_text("copy")
+                assert (tmp_path / name).read_text() == "copy"
+            assert list((tmp_path / "docs").iterdir())
+            subprocess.run(["cat", "README.md"], cwd=tmp_path, check=True, capture_output=True)
+            subprocess.run(["cp", "-R", str(tmp_path / "docs"), str(tmp_path / "d2")], check=True)
+            monkeypatch.chdir(tmp_path)
+            assert open("README.md").read() == "copy"
+    """,
+    "test_code_of_the_repository.py": """
+        import subprocess
+        import sys
+
+        def test_it():
+            assert (ROOT / "src" / "skills" / "SKILL.md").read_text()
+            assert (ROOT / "pytest.ini").read_text()
+            assert (ROOT / "tests" / "test_listed.py").read_text()
+            assert (ROOT / ".claude" / "settings.json").read_text()
+            assert (ROOT / "tests" / "notes.md").read_text()
+            assert list(ROOT.iterdir())
+            subprocess.run([sys.executable, "-c", "pass", "docs"], cwd=ROOT / "src", check=True)
+            subprocess.run(["cat", "pytest.ini"], cwd=ROOT, check=True, capture_output=True)
+    """,
+}
+
+
+@functools.cache
+def _conftest():
+    """`tests/conftest.py` 를 다른 이름으로 한 번 들여온다 — 순수 함수만 부른다. 들여올 때마다 감사
+    훅이 프로세스에 남으므로 나눠 쓴다."""
+    spec = importlib.util.spec_from_file_location(
+        "rcm_conftest_doc_readers", ROOT / "tests" / "conftest.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@functools.cache
+def _ci_plan():
+    spec = importlib.util.spec_from_file_location("rcm_ci_plan", ROOT / "tools" / "ci_plan.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _project(tmp_path: Path, files: dict[str, str], listed: str | None) -> Path:
+    """레포를 닮은 폴더 — 진짜 `conftest.py`, 문서 몇 개, 시험 파일들. `listed` 가 None 이면 목록
+    파일을 두지 않는다."""
+    repo = tmp_path / "repo"
+    for name in ("tests", "docs", "src/skills", ".claude/skills/a"):
+        (repo / name).mkdir(parents=True)
+    for name in (
+        "README.md",
+        "LICENSE",
+        "docs/guide.txt",
+        "src/skills/SKILL.md",
+        ".claude/skills/a/SKILL.md",
+        ".claude/settings.json",
+        "tests/notes.md",
+    ):
+        (repo / name).write_text("text\n")
+    (repo / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    shutil.copy(ROOT / "tests" / "conftest.py", repo / "tests" / "conftest.py")
+    if listed is not None:
+        (repo / "tests" / "doc_readers.txt").write_text(listed)
+    head = "from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n"
+    for name, body in files.items():
+        (repo / "tests" / name).write_text(head + textwrap.dedent(body))
+    return repo
+
+
+def _pytest(repo: Path, *args: str) -> tuple[int, str]:
+    env = dict(os.environ, RCM_TEST_SLOW_SECONDS="60")
+    for name in ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
+        env.pop(name, None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rfEs", *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def _red(out: str) -> set[str]:
+    """요약에 FAILED · ERROR 로 적힌 시험 파일들."""
+    return set(re.findall(r"^(?:FAILED|ERROR) tests/(\w+\.py)", out, re.M))
+
+
+# ── CQ13 ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2")], ids=["serial", "xdist"])
+def test_cq13_an_unlisted_test_that_reads_a_document_fails_and_names_the_list(tmp_path, args):
+    if args:
+        pytest.importorskip("xdist")
+    code, out = _pytest(_project(tmp_path, READS, "# 비어 있다\n"), *args)
+    assert code == 1, out
+    assert _red(out) == set(READS), out
+    for name in READS:
+        assert f"add the line `tests/{name}` to tests/doc_readers.txt" in out, (name, out)
+    # 무엇을 어디서 읽었는지도 말한다 — 고치는 사람이 그 줄부터 본다
+    assert re.search(r"read README\.md at tests/test_in_the_test\.py:\d+", out), out
+
+
+def test_cq13_a_missing_list_is_an_empty_list_not_a_free_pass(tmp_path):
+    files = {k: READS[k] for k in ("test_in_the_test.py", "test_at_import.py")}
+    code, out = _pytest(_project(tmp_path, files, None))
+    assert code == 1 and _red(out) == set(files), out
+
+
+def test_cq13_a_test_that_fails_on_its_own_still_names_the_list(tmp_path):
+    """시험이 스스로 실패해도 목록 이야기가 사라지지 않는다 — 그 실패만 고치고 지나가지 않게."""
+    body = """
+        def test_it():
+            assert (ROOT / "README.md").read_text() == "something else"
+    """
+    code, out = _pytest(_project(tmp_path, {"test_red.py": body}, ""))
+    assert code == 1 and "something else" in out, out
+    assert "add the line `tests/test_red.py` to tests/doc_readers.txt" in out, out
+
+
+#: 느린 파일에서 문서를 읽는 시험만 노드로 적은 꼴. 모듈 픽스처가 읽은 것은 그 픽스처를 쓰는 시험
+#: 모두가 읽은 것이다 — 값은 첫 시험에서 한 번만 만들어지므로 열기만 보면 둘째 시험을 놓친다
+BY_NODE = {
+    "test_slow_file.py": """
+        import pytest
+
+        @pytest.fixture(scope="module")
+        def text():
+            return (ROOT / "README.md").read_text()
+
+        @pytest.mark.parametrize("n", [1, 2])
+        def test_reads(n):
+            assert (ROOT / "README.md").read_text()
+
+        def test_first_user(text):
+            assert text
+
+        def test_second_user(text):
+            assert text
+
+        def test_quiet():
+            pass
+    """
+}
+NODES = ["tests/test_slow_file.py::" + n for n in ("test_reads", "test_first_user")]
+SECOND = "tests/test_slow_file.py::test_second_user"
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2")], ids=["serial", "xdist"])
+def test_cq13_a_node_line_covers_that_test_only(tmp_path, args):
+    if args:
+        pytest.importorskip("xdist")
+    repo = _project(tmp_path, BY_NODE, "".join(f"{n}  # README\n" for n in NODES))
+    code, out = _pytest(repo, *args)
+    assert code == 1, out
+    assert re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M) == [SECOND], out
+    assert f"or `{SECOND}`" in out, out
+    (repo / "tests" / "doc_readers.txt").write_text("\n".join([*NODES, SECOND]))
+    code, out = _pytest(repo, *args)
+    assert code == 0, out
+
+
+# ── CQ14 ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2")], ids=["serial", "xdist"])
+def test_cq14_copies_code_and_listed_files_are_left_alone(tmp_path, args):
+    if args:
+        pytest.importorskip("xdist")
+    code, out = _pytest(
+        _project(tmp_path, QUIET, "# 까닭\n\ntests/test_listed.py  # README.md\n"), *args
+    )
+    assert code == 0 and _red(out) == set(), out
+
+
+@pytest.mark.parametrize(
+    ("path", "document"),
+    [
+        ("README.md", True),
+        ("PLAN.md", True),
+        ("LICENSE", True),
+        ("docs/images/ui/home.png", True),
+        ("docs/a/b.md", True),
+        (".claude/skills/pr/SKILL.md", True),
+        ("tests/test_docs_m5.py", True),
+        (".claude/settings.json", False),
+        ("src/remote_ci_monitor/skills/a/SKILL.md", False),
+        ("tests/test_server.py", False),
+        ("tests/fixtures/test_docs_x.py", False),
+        ("tests/fixtures/a.md", False),
+        ("tools/screenshots/README.md", False),
+        ("pyproject.toml", False),
+        ("LICENSE.py", False),
+        ("docs", False),
+    ],
+)
+def test_cq14_what_counts_as_a_document(path, document):
+    """가드와 계획 도구가 같은 것을 문서로 본다 — 도구만 문서로 치는 파일이 생기면 그것을 읽는
+    시험을 가드가 놓친다."""
+    assert _conftest().is_document(path) is document
+    assert _ci_plan().is_document(path.encode()) is document
+
+
+@pytest.mark.parametrize(
+    ("argv", "cwd", "found"),
+    [
+        (["python", "-m", "pip", "wheel", ".", "-w", "/x"], ROOT, "."),
+        (["python", "-m", "build", "--wheel", "--outdir", "/x", str(ROOT)], "/", "."),
+        (["python", "-m", "build", "--wheel"], ROOT, "."),
+        (["pip", "install", "-e", ".[dev]"], ROOT, "."),
+        (["git", "clone", "-q", str(ROOT), "/x"], "/", "."),
+        (["git", "-C", str(ROOT), "grep", "word"], "/", "."),
+        (["git", "ls-files"], ROOT, "."),
+        (["bash", "scripts/smoke_install.sh"], ROOT, "scripts/smoke_install.sh"),
+        (["python", "tools/x.py", "--plan=README.md"], ROOT, "README.md"),
+        (["python", "-c", "open('README.md')"], ROOT, "README.md"),
+        ("cat README.md | wc -l", ROOT, "README.md"),
+        (["pytest", "tests/test_docs_m5.py::test_x"], ROOT, "tests/test_docs_m5.py"),
+        (["ls", "docs"], ROOT, "docs"),
+        # 문서가 아닌 것
+        (["python", "-m", "pip", "install", "/x/a.whl"], ROOT, None),
+        (["python", "-m", "build", "--wheel", str(ROOT / "src")], "/", None),
+        (["git", "-C", "/x", "add", "README.md"], ROOT, None),
+        (["git", "-C", "/x", "commit", "-m", "docs: README 를 고친다"], ROOT, None),
+        (["git", "rev-parse", "HEAD"], ROOT, None),
+        (["python", "tools/x.py", "--root", str(ROOT)], "/", None),
+        (["cat", "README.md"], "/", None),
+        (["cat", "docs/there-is-no-such-file.md"], ROOT, None),
+    ],
+)
+def test_cq13_cq14_the_static_rule_for_commands(argv, cwd, found):
+    """자식 프로세스의 읽기는 이 프로세스의 훅에 안 보인다 — 명령의 말만 보고 정한다."""
+    assert _conftest().document_in_command(argv, str(cwd)) == found
+
+
+# ── CQ15 ─────────────────────────────────────────────────────────────────────
+
+STALE = {
+    "test_listed.py": QUIET["test_listed.py"],
+    "test_no_longer_reads.py": """
+        def test_it():
+            pass
+
+        def test_other():
+            pass
+    """,
+}
+STALE_LIST = "tests/test_listed.py\ntests/test_no_longer_reads.py\n"
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2")], ids=["serial", "xdist"])
+def test_cq15_a_listed_file_that_reads_no_document_is_red(tmp_path, args):
+    if args:
+        pytest.importorskip("xdist")
+    code, out = _pytest(_project(tmp_path, STALE, STALE_LIST), *args)
+    assert code == 1, out
+    tail = out.split("stale lines in tests/doc_readers.txt")[-1]
+    assert tail != out and "tests/test_no_longer_reads.py" in tail, out
+    assert "tests/test_listed.py" not in tail, out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("tests/test_no_longer_reads.py::test_it",), ("-k", "other"), ("tests/test_listed.py",)],
+    ids=["one-node", "keyword", "another-file"],
+)
+def test_cq15_a_partial_run_does_not_judge_the_list(tmp_path, args):
+    """시험 몇 개만 고른 실행은 그 파일이 문서를 읽는지 모른다 — 판정하지 않는다."""
+    code, out = _pytest(_project(tmp_path, STALE, STALE_LIST), *args)
+    assert code == 0 and "stale lines" not in out, out
+
+
+def test_cq15_a_node_line_that_reads_no_document_is_red_in_the_short_run_too(tmp_path):
+    """`rcm/ci` 의 짧은 검사는 목록의 줄을 그대로 pytest 에 넘긴다 — 그 실행도 목록을 판정한다."""
+    quiet = "tests/test_slow_file.py::test_quiet"
+    lines = [*NODES, SECOND, quiet]
+    repo = _project(tmp_path, BY_NODE, "\n".join(lines))
+    for args in ((), lines):
+        code, out = _pytest(repo, *args)
+        assert code == 1, (args, out)
+        tail = out.split("stale lines in tests/doc_readers.txt")[-1]
+        assert tail != out and quiet in tail and SECOND not in tail, (args, out)
+
+
+def test_cq15_a_skipped_reader_is_not_called_stale(tmp_path):
+    """오프라인이라 wheel 을 못 짓는 머신처럼 건너뛴 시험이 있으면 안 읽은 까닭이 그것일 수 있다."""
+    body = """
+        import pytest
+
+        def test_it():
+            pytest.skip("offline")
+    """
+    code, out = _pytest(_project(tmp_path, {"test_wheel.py": body}, "tests/test_wheel.py\n"))
+    assert code == 0 and "stale lines" not in out, out
+
+
+def listed() -> list[str]:
+    """목록의 줄들 — `#` 뒤와 빈 줄을 뺀다."""
+    text = LIST.read_text(encoding="utf-8")
+    return [line for raw in text.splitlines() if (line := raw.partition("#")[0].strip())]
+
+
+def _top_functions(rel: str) -> dict[str, ast.FunctionDef]:
+    tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+    return {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+
+def test_cq15_every_line_names_a_test_that_exists():
+    entries = listed()
+    assert entries, "an empty list makes rcm-ci run everything (CQ12)"
+    assert len(entries) == len(set(entries)), "a line is there twice"
+    for entry in entries:
+        assert re.fullmatch(r"tests/test_\w+\.py(::test_\w+)?", entry), f"not a test: {entry!r}"
+        rel, _, name = entry.partition("::")
+        assert not rel.startswith("tests/test_docs_"), f"{entry} always runs, it needs no line"
+        assert (ROOT / rel).is_file(), f"{rel} is gone"
+        assert not name or rel not in entries, f"{rel} is listed whole, {entry} adds nothing"
+        assert not name or name in _top_functions(rel), f"{entry} is gone"
+    assert set(entries) == _conftest().DOC_READERS, "the guard and this test read different lists"
+
+
+def _docs_test_imports(source: str) -> set[str]:
+    """`test_docs_*` 모듈을 들여오는 자리 — 맨 위 함수의 이름, 함수 밖이면 빈 문자열."""
+    found: set[str] = set()
+    for top in ast.parse(source).body:
+        where = top.name if isinstance(top, ast.FunctionDef) else ""
+        for node in ast.walk(top):
+            names = []
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            if any(name.startswith("test_docs_") for name in names):
+                found.add(where)
+    return found
+
+
+def test_cq13_a_test_that_imports_a_docs_test_is_listed():
+    """`tests/test_docs_*.py` 도 문서로 친다(문서와 함께 바뀐다). 그 모듈을 들여오는 시험은 파일을
+    열지 않고도 거기에 기댄다 — 이미 들여온 모듈은 다시 열리지 않으므로 소스에서 본다."""
+    assert _docs_test_imports("def f():\n    from test_docs_m5 import read\n") == {"f"}
+    assert _docs_test_imports("import os\nimport test_docs_m5\n") == {""}
+    entries = set(listed())
+    missing = []
+    for path in sorted((ROOT / "tests").glob("*.py")):
+        rel = f"tests/{path.name}"
+        if path.name.startswith("test_docs_") or rel in entries:
+            continue
+        for name in _docs_test_imports(path.read_text(encoding="utf-8")):
+            node = f"{rel}::{name}" if name else rel
+            if node not in entries:
+                missing.append(node)
+    assert missing == [], "add these lines to tests/doc_readers.txt"
