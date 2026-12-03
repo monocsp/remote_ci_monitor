@@ -271,6 +271,7 @@ from remote_ci_monitor.store import (
     VERSION_SUBMITTED,
     ScheduleExists,
     Store,
+    StoreError,
     TargetGone,
     TokenInfo,
 )
@@ -529,6 +530,11 @@ class ApiError(Exception):
         self.message = message
         self.extra = extra
         self.headers = headers or {}  # Retry-After 같은 응답 헤더
+
+
+class JsonBodyError(ApiError):
+    """본문을 읽었으나 JSON 이 아니거나 너무 깊다 — 400. 익명 `POST /api/login` 만 이것을 같은 403
+    으로 바꾼다(길이 오류 411 · 400 과 크기 초과 413 은 그대로다)."""
 
 
 @dataclass
@@ -1291,15 +1297,18 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         폐기되면 그 토큰도 죽는다. 표는 토큰이 아니다 — 응답 말고는 어디에도 남지 않는다."""
         kind = TOKEN_ADMIN if asker.kind == TOKEN_ADMIN else TOKEN_CLIENT
         ticket = Store.new_login_ticket()
-        self.store.put_login_ticket(
-            ticket,
-            kind=kind,
-            name=f"{asker.name}-web",
-            paired_host=asker.paired_host,
-            sources=[_norm_addr(addr)],
-            parent=asker.name,
-            now=self.now_fn(),
-        )
+        try:
+            self.store.put_login_ticket(
+                ticket,
+                kind=kind,
+                name=f"{asker.name}-web",
+                paired_host=asker.paired_host,
+                sources=[_norm_addr(addr)],
+                parent=asker.name,
+                now=self.now_fn(),
+            )
+        except StoreError:  # 묻는 사이에 그 토큰이 폐기됐다
+            raise ApiError(401, "a valid bearer token is required") from None
         return {"ticket": ticket, "expires_in": LOGIN_TICKET_TTL}
 
     def login_exchange(self, body: Any, addr: str) -> dict[str, str] | None:
@@ -6135,8 +6144,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             return {}
         try:
             return json.loads(data)
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise ApiError(400, "body is not valid JSON") from e
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+            # 깊이 중첩한 본문(`RecursionError`)도 500 이 아니라 같은 400 이다
+            raise JsonBodyError(400, "body is not valid JSON") from e
 
     def _pair_body(self, message: str, code: str) -> Any:
         """pair 라우트의 본문 — 1 KiB 상한(넘으면 413), UTF-8 JSON 이 아님 · 깊이 초과는 그 라우트의
@@ -6341,7 +6351,10 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             # 익명 쓰기다 — 표가 인증을 대신한다. 거절은 어느 까닭이든 같은 403 하나이고(본문이
             # 없거나 표의 꼴이 틀려도 같다), 표를 알아맞히는 데 쓸 말은 하나도 주지 않는다
             self._only(method, "POST")
-            body = self._json_body(limit=LOGIN_BODY_MAX)
+            try:
+                body = self._json_body(limit=LOGIN_BODY_MAX)
+            except JsonBodyError:
+                body = None  # 표가 없는 본문과 같다 — 같은 403
             got = self.app.login_exchange(body, str(self.client_address[0]))
             self._send_json(200 if got is not None else 403, got or {"code": "ticket_bad"})
             return

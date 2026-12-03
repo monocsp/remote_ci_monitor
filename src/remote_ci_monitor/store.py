@@ -4490,8 +4490,22 @@ class Store:
                 return info if self._parent_alive(info.name) else None
         return None
 
+    def _token_is(self, name: str, sha256: Any) -> bool:
+        """그 이름의 행이 폐기되지 않았고 저장된 sha256 이 `sha256` 과 같은가 — 이름이 아니라 **그
+        토큰 자체**를 본다. 다시 짝짓기(`--replace`) · 브라우저 토큰 다시 내기는 같은 이름에 새
+        비밀을 넣으므로 sha256 이 바뀐다."""
+        if not isinstance(sha256, str):
+            return False
+        row = (
+            self._conn()
+            .execute("SELECT sha256 FROM tokens WHERE name=? AND revoked_at IS NULL", (name,))
+            .fetchone()
+        )
+        return row is not None and hmac.compare_digest(row["sha256"], sha256)
+
     def _parent_alive(self, name: str, depth: int = 0) -> bool:
-        """`login_parent:<name>` 행이 있으면 그 부모가(그 부모의 부모까지) 살아 있나."""
+        """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그
+        토큰으로 살아 있나. 행의 값은 `{"name", "sha256"}` 이고 읽을 수 없으면 죽은 것이다."""
         row = (
             self._conn()
             .execute("SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + name,))
@@ -4499,10 +4513,24 @@ class Store:
         )
         if row is None:
             return True
-        parent = self.token_row(row["value"])
-        if parent is None or parent.revoked_at is not None or depth >= LOGIN_PARENT_DEPTH:
+        try:
+            mark = json.loads(row["value"])
+            parent, sha256 = mark["name"], mark["sha256"]
+        except (ValueError, KeyError, TypeError):
             return False
-        return self._parent_alive(parent.name, depth + 1)
+        if depth >= LOGIN_PARENT_DEPTH or not isinstance(parent, str):
+            return False
+        if not self._token_is(parent, sha256):
+            return False
+        return self._parent_alive(parent, depth + 1)
+
+    def _current_sha(self, name: str) -> str | None:
+        row = (
+            self._conn()
+            .execute("SELECT sha256 FROM tokens WHERE name=? AND revoked_at IS NULL", (name,))
+            .fetchone()
+        )
+        return None if row is None else str(row["sha256"])
 
     def list_tokens(self) -> list[TokenInfo]:
         sql = f"SELECT {_TOKEN_COLS} FROM tokens ORDER BY created_at, name"
@@ -4654,16 +4682,26 @@ class Store:
     ) -> None:
         """표 하나를 `server_state` 에 둔다 — 키는 표의 sha256, 값은 아래 행이다(표 원문은 어디에도
         남지 않는다). 시한은 600 초다. 시한이 지난 행은 만들 때마다 지운다. 청한 토큰(`parent`)
-        하나에 살아 있는 표는 많아야 다섯이라, 여섯째를 만들면 가장 오래된 표를 지운다(IN127)."""
-        row = {
-            "kind": kind,
-            "name": name,
-            "paired_host": paired_host,
-            "from": list(sources),
-            "parent": parent,
-            "exp": now.timestamp() + LOGIN_TICKET_TTL,
-        }
+        하나에 살아 있는 표는 많아야 다섯이라, 여섯째를 만들면 가장 오래된 표를 지운다(IN127).
+
+        행에는 부모의 이름과 함께 **그 토큰의 저장된 sha256**(`parent_sha`)을 적는다. 교환할 때
+        부모가 아직 그 토큰이 아니면 표는 쓸모가 없다. 부모가 지금 살아 있지 않으면
+        `StoreError` 다(DB 밖으로는 나가지 않는 값이다)."""
         with self._write() as conn:
+            parent_sha = None
+            if parent is not None:
+                parent_sha = self._current_sha(parent)
+                if parent_sha is None:
+                    raise StoreError(f"token '{parent}' is gone")
+            row = {
+                "kind": kind,
+                "name": name,
+                "paired_host": paired_host,
+                "from": list(sources),
+                "parent": parent,
+                "parent_sha": parent_sha,
+                "exp": now.timestamp() + LOGIN_TICKET_TTL,
+            }
             self._purge_login_tickets(conn, now)
             if parent is not None:
                 mine = [k for k, v in self._login_rows(conn) if v.get("parent") == parent]
@@ -4702,9 +4740,19 @@ class Store:
                 return None
             if not any(allowed(entry, addr) for entry in sources):
                 return None
+            parent, parent_sha = row.get("parent"), row.get("parent_sha")
+            if parent is not None and not (
+                isinstance(parent, str)
+                and self._token_is(parent, parent_sha)
+                and self._parent_alive(parent, 1)
+            ):
+                # 표를 청한 토큰이 이제 그 토큰이 아니다(폐기 · 다시 짝지음 · 다시 냄) 또는 사슬이
+                # 너무 깊다 — 행을 만들지도 되살리지도 않고 표는 버린다
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+                return None
             conn.execute("DELETE FROM server_state WHERE key=?", (key,))
             return self.add_browser_token(
-                name, kind, row.get("paired_host"), row.get("parent"), now
+                name, kind, row.get("paired_host"), parent, now, parent_sha=parent_sha
             )
 
     def _is_browser_row(
@@ -4713,6 +4761,8 @@ class Store:
         """같은 이름의 행이 **이 컴퓨터의 브라우저 토큰**인가 — 이름 · kind · `paired_host` 가 같고,
         `paired_host` 가 없으면 우리가 만든 표시(`login_parent:`)도 있어야 한다. 운영자가 손으로
         만든 토큰은 절대 건드리지 않는다(IN150)."""
+        if row.pair_id is not None:  # 짝짓기로 만든 토큰은 어느 컴퓨터의 것이든 우리 행이 아니다
+            return False
         if row.kind != kind or row.paired_host != paired_host:
             return False
         if paired_host is not None:
@@ -4723,7 +4773,14 @@ class Store:
         return marked is not None
 
     def add_browser_token(
-        self, name: str, kind: str, paired_host: str | None, parent: str | None, now: datetime
+        self,
+        name: str,
+        kind: str,
+        paired_host: str | None,
+        parent: str | None,
+        now: datetime,
+        *,
+        parent_sha: str | None = None,
     ) -> tuple[str, str]:
         """이 컴퓨터의 브라우저 토큰을 만들거나 바꾼다 → `(비밀, 토큰 이름)`(M8 §4.16).
 
@@ -4731,13 +4788,18 @@ class Store:
         (폐기된 행도 자기 행이다 — 이름은 폐기된 뒤에도 못 쓴다) 한 문장으로 새 비밀을
         받고 `revoked_at` 이 지워진다. 컴퓨터마다 브라우저 하나이고 앞 브라우저의 토큰은
         401 이 된다. 다른 토큰이 쓰는 이름이면 비어 있거나 자기 행인 가장 작은
-        `<name>-<n>`(n ≥ 2)을 쓴다. `parent` 가 있으면 `login_parent:<이름>` 에 적고,
-        부모가 폐기되면 이 토큰도 죽는다(`verify_token`)."""
+        `<name>-<n>`(n ≥ 2)을 쓴다. `parent` 가 있으면 `login_parent:<이름>` 에 부모의 이름과
+        **그 토큰의 sha256**(`parent_sha`, 없으면 지금 행의 것)을 적는다. 부모가 폐기되거나 그
+        이름에 다른 비밀이 들면 이 토큰도 죽는다(`verify_token`)."""
         if kind not in (TOKEN_CLIENT, TOKEN_ADMIN):
             raise ValueError(f"a browser token is a client or admin token, not {kind!r}")
         secret = secrets.token_urlsafe(32)
         digest = hash_token(secret)
         with self._write() as conn:
+            if parent is not None:
+                parent_sha = parent_sha or self._current_sha(parent)
+                if parent_sha is None:
+                    raise StoreError(f"token '{parent}' is gone")
             for n in range(1, 1000):
                 candidate = name if n == 1 else f"{name}-{n}"
                 row = self.token_row(candidate)
@@ -4770,7 +4832,10 @@ class Store:
             else:
                 conn.execute(
                     "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
-                    (LOGIN_PARENT_PREFIX + candidate, parent),
+                    (
+                        LOGIN_PARENT_PREFIX + candidate,
+                        json.dumps({"name": parent, "sha256": parent_sha}),
+                    ),
                 )
         return secret, candidate
 

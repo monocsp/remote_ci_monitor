@@ -343,3 +343,152 @@ def test_in155_the_parent_check_follows_a_chain_of_browser_tokens(ls):
     ls.store.revoke_token("mbp-kim", ls.clock.now)
     assert whoami(ls, child["token"])[0] == 401
     assert whoami(ls, grand["token"])[0] == 401
+
+
+# ══ 격리 검토 1라운드(batch-2): 부모는 이름이 아니라 그 토큰 자체다 ═══════════════════════════
+
+
+def repair(s: WorkerServer, name: str = "mbp-kim", host: str = "new-host", *, replace: bool = True):
+    """같은 이름으로 다시 짝짓는다(`rcm pair --replace`). 새 비밀과 `pair_id` 가 같은 행에 든다."""
+    return s.store.add_paired_token(
+        name,
+        kind="client",
+        pool=None,
+        pair_id="p2-" + name,
+        paired_host=host,
+        paired_addr=None,
+        now=s.clock.now,
+        replace=replace,
+    )
+
+
+def test_in155_a_browser_token_does_not_come_back_when_its_parents_name_is_paired_again(ls):
+    # Opus #1 · Sonnet L23: 폐기 → 같은 이름 `--replace` — 새 토큰은 앞 토큰이 아니다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert whoami(ls, got["token"])[0] == 200
+    ls.store.revoke_token("mbp-kim", ls.clock.now)
+    assert whoami(ls, got["token"])[0] == 401
+    repair(ls)
+    assert whoami(ls, got["token"])[0] == 401  # 잃어버린 노트북의 브라우저 토큰이 되살아나지 않는다
+
+
+def test_in155_replacing_the_parent_kills_the_browser_token_even_without_a_revoke(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    repair(ls)
+    assert whoami(ls, got["token"])[0] == 401
+
+
+def test_in155_a_child_dies_when_its_browser_parent_is_issued_again(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    parent = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    child = exchange(ls, ask(ls, parent["token"])[1]["ticket"])[1]
+    assert whoami(ls, child["token"])[0] == 200
+    again = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]  # 같은 이름에 새 비밀
+    assert again["name"] == parent["name"] and whoami(ls, again["token"])[0] == 200
+    assert whoami(ls, parent["token"])[0] == 401
+    assert whoami(ls, child["token"])[0] == 401  # 부모 이름의 행은 살아 있지만 그 토큰이 아니다
+
+
+def test_in155_a_ticket_made_before_the_parent_was_replaced_makes_no_token(ls):
+    # Opus #8 · Sonnet L16: 옛 표는 새 행을 만들지도 되살리지도 못한다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    old = ask(ls, "mbp-kim")[1]["ticket"]
+    repair(ls)
+    assert exchange(ls, old) == BAD
+    assert ls.store.token_row("mbp-kim-web") is None
+    # 폐기한 부모의 표도 같다
+    paired_client(ls, "other-kim", "other-host")
+    late = ask(ls, "other-kim")[1]["ticket"]
+    ls.store.revoke_token("other-kim", ls.clock.now)
+    assert exchange(ls, late) == BAD
+    assert ls.store.token_row("other-kim-web") is None
+
+
+def test_in155_a_ticket_past_the_depth_limit_is_refused_not_given_dead(ls):
+    # Sonnet L28: 깊이 상한을 넘는 사슬의 표 교환은 403 이다 — 나자마자 죽은 토큰을 주지 않는다
+    current = paired_client(ls, "mbp-kim", "mbp-host")
+    accepted = 0
+    for _ in range(12):
+        status, doc = ask(ls, current)
+        assert status == 200, doc
+        status, got = exchange(ls, doc["ticket"])
+        if status != 200:
+            assert (status, got) == BAD
+            break
+        assert whoami(ls, got["token"])[0] == 200, "교환이 죽은 토큰을 돌려줬다"
+        current = got["token"]
+        accepted += 1
+    else:
+        pytest.fail("사슬이 끝없이 이어진다")
+    assert 1 <= accepted <= 9
+
+
+def test_in155_the_parents_digest_never_leaves_the_database(ls):
+    seen: list[str] = []
+    ls.app.log = seen.append  # type: ignore[method-assign]
+    paired_client(ls, "mbp-kim", "mbp-host")
+    sha = ls.store._conn().execute("SELECT sha256 FROM tokens WHERE name='mbp-kim'").fetchone()[0]
+    status, issued = ask(ls, "mbp-kim")
+    status2, got = exchange(ls, issued["ticket"])
+    assert status == status2 == 200
+    for text in (json.dumps(issued), json.dumps(got), "\n".join(seen)):
+        assert sha not in text
+    assert sha not in json.dumps(ls.req("GET", "/api/status")[1])
+
+
+def test_in150_a_paired_clients_own_token_is_never_taken_as_a_browser_row(ls):
+    # Opus #6: 같은 컴퓨터에서 짝지은 client `mini-web`(pair_id 가 있다)은 우리 행이 아니다
+    paired_client(ls, "mini", "one-host")
+    mine = paired_client(ls, "mini-web", "one-host")
+    got = exchange(ls, ask(ls, "mini")[1]["ticket"])[1]
+    assert got["name"] == "mini-web-2"
+    assert whoami(ls, mine)[0] == 200
+
+
+def test_in126_two_threads_exchanging_one_ticket_get_one_token(ls):
+    import threading
+
+    ticket = ask(ls, "alice")[1]["ticket"]
+    results: list[int] = []
+    gate = threading.Barrier(6)
+
+    def go() -> None:
+        gate.wait()
+        results.append(exchange(ls, ticket)[0])
+
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(results) == [200, 403, 403, 403, 403, 403]
+
+
+def test_in126_a_deeply_nested_body_is_the_same_403_and_leaves_no_error(ls):
+    # Opus #5 · Sonnet L13: 500 이 아니고 `last_error` 도 남지 않는다
+    nested = b"[" * 1024
+    status, _h, payload = ls.req(
+        "POST", "/api/login", body=nested, headers={"Content-Type": "application/json"}, raw=True
+    )
+    assert (status, json.loads(payload)) == BAD
+    for junk in (b"{", b"\xff\xfe", b"not json"):
+        status, _h, payload = ls.req("POST", "/api/login", body=junk, raw=True)
+        assert (status, json.loads(payload)) == BAD, junk
+    assert ls.app.last_error is None
+    # 표를 내는 두 라우트는 500 이 아니라 400 이다
+    for path, who in (("/api/login-tickets", "alice"), ("/worker/login-ticket", "build-02")):
+        status, _h, payload = ls.req(
+            "POST",
+            path,
+            token=who,
+            body=nested,
+            headers={"Content-Type": "application/json"},
+            raw=True,
+        )
+        assert status == 400, (path, status, payload)
+    assert ls.app.last_error is None
+    # 크기 초과 413 은 그대로다
+    status, _h, _p = ls.req("POST", "/api/login", body=b"[" * 1025, raw=True)
+    assert status == 413
