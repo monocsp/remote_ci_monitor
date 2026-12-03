@@ -21,6 +21,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5z PR2 — 셋: 못 센 프리셋 수를 0 으로 실음(`server.py`) · 웹이 null 과 없는 키를 0 처럼 그림 ·
+     빈 풀의 줄을 「다른 그룹에서 작업이 기다립니다」의 근거로 씀(`web/app.js`, 뒤의 것은 Chrome 이
+     있어야 돈다)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18471,6 +18474,39 @@ MUTANTS = (
             "tests/test_doc_readers_guard.py::"
             "test_cq15_a_listed_file_that_reads_no_document_is_red",
         ),
+    ),
+    # ── M5z PR2 — 작업 없는 풀의 한 줄(결정 513) ──
+    Mutant(
+        # 프리셋 수를 못 셌는데 0 을 싣는다 — 화면이 갈 프리셋이 없다고 거짓으로 말한다(DV54)
+        name="pool-presets-unknown-as-zero",
+        path="src/remote_ci_monitor/server.py",
+        old="            return None  # mutcheck: pool-presets-unknown-as-zero\n",
+        new="            return 0\n",
+        tests=(
+            "tests/test_empty_pool_m5z.py::"
+            "test_dv54_a_count_that_raises_is_null_and_the_status_still_answers",
+        ),
+    ),
+    Mutant(
+        # 웹이 못 센 수(null)와 옛 서버의 없는 키를 0 처럼 그린다(DV61)
+        name="web-empty-pool-unknown-presets",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (p.presets_count === 0) parts.push(",
+        new="      if (!p.presets_count) parts.push(",
+        tests=("tests/web/empty_pool.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 빈 풀의 줄이 있기만 해도 「다른 그룹에서 작업이 기다립니다」라고 말한다(DV64)
+        name="web-empty-pool-says-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!p.queue.length && otherPoolsHaveJobs(st)) {",
+        new="    if (!p.queue.length && (idle || otherPoolsHaveJobs(st))) {",
+        tests=(
+            "tests/test_web_browser_empty_pool.py::"
+            "test_dv64_empty_pools_do_not_say_that_jobs_wait_in_another_one",
+        ),
+        needs_chrome=True,
     ),
 )
 
