@@ -39,6 +39,17 @@ of a key bumps that number and is listed here.
   Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+- **The queue page shows a pool that has workers but no jobs.** A newly connected machine's pool used
+  to stay out of the queue until its first job. It now has one line under the queue, such as
+  `linux · build-01 idle · no jobs`. A worker that is down shows when it was last heard, and a paused
+  server says so. When the configuration sends no preset to the pool's remote workers, the line says
+  that too. A server with one pool looks the same as before, and so does a pool without a registered
+  worker. "Jobs wait in other pools" is said only when another pool really has a job, not when its
+  queue could not be read. `/api/status` has a new key, `pools[].presets_count`: how many presets the
+  configuration lets a remote worker of that pool take, or `null` when the server could not count
+  them. `local_only` presets are not counted, and whether a machine has the tools a preset `requires`
+  is not looked at. `schema_version` stays 1.
+  ([#356](https://github.com/monocsp/remote_ci_monitor/pull/356))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
