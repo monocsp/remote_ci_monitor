@@ -169,8 +169,15 @@ PROPOSAL_BLOCKED = "blocked"  # 찾기가 막혔다: 「없다」고 말할 수 
 PROPOSAL_WSL_UNKNOWN = "wsl_unknown"  # WSL 안: 없어도 「없다」고 말할 수 없다(F49)
 PROPOSAL_NONE_SEEN = "none_seen"  # 오류 없이 0대: 이 컴퓨터가 메인
 PROPOSAL_WINDOWS_NONE = "windows_none"  # 0대인데 Windows: 메인이 될 수 없다(결정 585)
+PROPOSAL_OTHER_NONE = "other_none"  # 0대인데 darwin · linux 가 아닌 곳: 저절로 메인이 되지 않는다
 PROPOSAL_ONE = "one"  # 한 대: 그 메인에 신청(M8 의 한 대 길)
 PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
+
+
+#: 묻지 않고 메인이 되는 플랫폼은 이 둘뿐이다(`sys.platform`). 그 밖은 묻는다(M9 §4.1 2)
+AUTO_MAIN_PLATFORMS = ("darwin", "linux")
+#: 윈도우 계열의 `sys.platform` — 메인이 될 수 없다고 말한다(결정 585)
+WINDOWS_LIKE = ("win32", "cygwin", "msys")
 
 
 @dataclass(frozen=True)
@@ -188,10 +195,12 @@ def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bo
     if error is not None:  # mutcheck: m9-search-error-read-as-none
         return RoleProposal(None, PROPOSAL_BLOCKED)
     if found <= 0:
-        if platform == "win32":
+        if platform in WINDOWS_LIKE or platform.startswith(("win", "cygwin", "msys")):
             return RoleProposal(None, PROPOSAL_WINDOWS_NONE)
         if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator
             return RoleProposal(None, PROPOSAL_WSL_UNKNOWN)
+        if platform not in AUTO_MAIN_PLATFORMS:  # mutcheck: m9-other-platform-becomes-main
+            return RoleProposal(None, PROPOSAL_OTHER_NONE)
         return RoleProposal(dc.ROLE_COORDINATOR_WORKER, PROPOSAL_NONE_SEEN)
     if found == 1:
         return RoleProposal(dc.ROLE_WORKER, PROPOSAL_ONE)

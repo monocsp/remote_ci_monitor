@@ -94,8 +94,7 @@ SEARCH_ATTEMPTS = 3
 NO_MAIN_LINES = (
     "no rcm coordinator answered on this network — this machine is the coordinator now",
     "a coordinator that is switched off, has advertise = false, listens only on Tailscale, is on "
-    "another subnet or behind a VPN does not answer; if one shows up later, the web page offers "
-    "to join it",
+    "another subnet or behind a VPN does not answer",
 )
 WSL_SEARCH_LINE = (
     "inside WSL the search may not reach this network (WSL 2 in NAT mode does not pass mDNS) — "
@@ -658,9 +657,11 @@ def _knock_responder(knock_id: str, **kw: Any) -> Any:
 
 
 def _in_wsl() -> bool:
+    """WSL 안인가. 커널 이름(`cli._in_wsl`)에 더해 WSL 이 자기 프로세스에 넣는 환경 변수도 본다
+    — 커널을 직접 빌드해 이름에 `microsoft` 가 없어도 WSL 이다(M9 격리 검토 Sonnet 9)."""
     from remote_ci_monitor import cli
 
-    return cli._in_wsl()
+    return bool(cli._in_wsl() or os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"))
 
 
 def _is_tty() -> bool:
@@ -1126,12 +1127,16 @@ class Chosen:
     line: str | None
 
 
-def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namespace, Chosen | None]:
+def _find_first(
+    args: argparse.Namespace, world: World, redo: _Redo | None = None
+) -> tuple[argparse.Namespace, Chosen | None]:
     """`--role` 도 `--server` 도 없는 setup 이 역할을 묻기 전에 같은 망의 코디네이터를 찾는다
     (M8 §4.3, M9 HO32). 찾으면 그 코디네이터가 `--server` 고 역할은 worker 다(M9 의 `one`).
-    `--knock` 도 `--pair` 도 없으면 신청하는 길(`--knock`)로 간다. 터미널이 없거나 `--yes` 면
-    그 길로 보낼 사람이 없으므로 한 대여도 종료 2 다(§4.3). 돌려주는 인자가 이후 모든 단계가
-    보는 인자다."""
+    `--knock` 도 `--pair` 도 없으면 신청하는 길(`--knock`)로 간다. 한 대는 터미널이 없거나 `--yes`
+    여도 그 코디네이터에 신청하고, 여러 대는 고를 사람이 없으면 종료 2 다. 아무도 없으면(오류도
+    없이) 묻지 않고 메인이 되는 인자를 돌려준다 — 이미 설정이 있는 컴퓨터와 `--knock` ·
+    `--pair` · 워커 · 클라이언트 깃발을 준 실행은 그러지 않는다. 돌려주는 인자가 이후 모든 단계가
+    보는 인자다. `redo` 는 메인이 되려던 계획을 쓰기 바로 앞의 둘째 찾기가 뒤집은 것이다."""
     if args.role is not None or args.server is not None:
         return args, None
     _check_text(args)
@@ -1157,28 +1162,87 @@ def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namesp
         or unreadable is not None
         or os.path.lexists(server_toml)
     )
-    if main_here:  # mutcheck: m8-main-computer-searches
-        return args, None
     explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
-    if explicit or roles_here:
-        # 신청하려는 사람(`--knock` · `--pair`)과 이미 워커 · 클라이언트 설정이 있는 컴퓨터는
-        # 막힘 · 없음에도 지금의 역할 질문으로 간다. 이 컴퓨터를 묻지 않고 메인으로 만들지
-        # 않는다(M9 §4.1 3)
-        search = _search_world(world)
-        if pick.classify(search) in (pick.BLOCKED, pick.NONE):
+    if main_here:  # mutcheck: m8-main-computer-searches
+        if not explicit:  # 아무 말 없이 종료 2 가 되지 않게 — 이미 메인이라고 말한다
+            _say(
+                world,
+                f"this machine already has a coordinator config ({server_toml}) — setup does "
+                "not search or change it; pass --role to set up another role",
+            )
+        return args, None
+    if redo is not None:  # 메인이 되려던 계획을 둘째 찾기가 뒤집었다 — 그 결과를 따른다
+        how, got = _outcome(world, redo.search, redo.saw, appeared=True)
+        if (
+            how == _MAIN
+        ):  # 도달하지 않는다(둘째 찾기는 아무도 없음 · 본 적 없음이면 되돌리지 않는다)
             return args, None
-    else:
-        how, got = _first_install(args, world)
-        if how == _MAIN:
-            return got, None  # 묻지 않고 메인(결정 581)
-        if how == _ASK:
-            return args, None  # 막힘 · WSL · Windows: 지금의 역할 질문(비대화형은 종료 2)
-        search = got
-    return _follow_found(args, world, search, explicit)
+        return _resolve(args, world, how, got, explicit)
+    # 신청하려는 사람(`--knock` · `--pair`), 워커 · 클라이언트만 쓰는 깃발을 준 사람, 이미 설정이
+    # 있는 컴퓨터는 막힘 · 없음에도 지금의 역할 질문으로 간다. 이 컴퓨터를 묻지 않고 메인으로
+    # 만들지 않는다(M9 §4.1 3). 막혔으면 같은 간격으로 다시 찾고 까닭을 말한다
+    if explicit or _asks_for_a_role(args, world, roles_here):
+        search, _ = _search_settled(world)
+        kind = pick.classify(search)
+        if kind == pick.BLOCKED:
+            _say_blocked(world, search)
+            return args, None
+        if kind == pick.NONE:
+            return args, None
+        return _resolve(args, world, _FOUND, search, explicit)
+    how, got = _first_install(args, world)
+    return _resolve(args, world, how, got, explicit)
 
 
 #: `_first_install` 의 갈래: 메인이 된다 · 사람에게 역할을 묻는다 · 찾은 코디네이터를 따른다
 _MAIN, _ASK, _FOUND = "main", "ask", "found"
+
+
+class _Redo(Exception):
+    """쓰기 바로 앞의 둘째 찾기가 「아무도 없음」이 아니었다 — 계획한 것을 버리고 M8 의 길로 다시
+    간다. 아직 아무것도 쓰지 않았다."""
+
+    def __init__(self, search: Any, saw: bool):
+        super().__init__("a coordinator showed up before the write")
+        self.search, self.saw = search, saw
+
+
+def _asks_for_a_role(args: argparse.Namespace, world: World, roles_here: list[str]) -> bool:
+    """이 실행이 묻지 않고 메인이 되면 안 되는가 — 이 컴퓨터가 이미 설정이 있거나 워커 ·
+    클라이언트의 깃발을 줬다. 근거마다 한 줄이다."""
+    from remote_ci_monitor.config import user_config_dir
+
+    here = user_config_dir()
+    # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크도 있는 것이다)
+    default_files = [here / n for n in ("worker.toml", "client.toml")]
+    if any(os.path.lexists(f) for f in default_files):  # mutcheck: m9-default-config-becomes-main
+        return True
+    # 역할 읽기(`scan_roles`)가 찾은 것: `RCM_TOKEN` · `RCM_SERVER` · `RCM_WORKER_TOKEN` 같은
+    # 환경 변수, `./rcm.toml`, 옛 자리 `~/.config/rcm/client.toml`
+    if roles_here:  # mutcheck: m9-worker-config-becomes-main
+        return True
+    # `--config` 가 이미 있는 파일을 가리킨다(`--force config` 가 남의 설정을 덮지 못하게)
+    target = getattr(args, "config", None)
+    named = Path(target).expanduser() if target is not None else None
+    if named is not None and os.path.lexists(named):  # mutcheck: m9-config-target-becomes-main
+        return True
+    # 이 컴퓨터에 설치된 rcm 서비스(이름표가 무엇이든). 다른 프로그램의 읽지 못한 파일은 아니다
+    installed = [svc for svc in world.services() if svc.warning is None or svc.problem]
+    if installed:  # mutcheck: m9-installed-service-becomes-main
+        return True
+    # 워커 · 클라이언트만 쓰는 깃발
+    given = [getattr(args, n, None) for n in ("pool", "lanes", "by")]
+    return any(v is not None for v in given)  # mutcheck: m9-worker-flag-becomes-main
+
+
+def _resolve(
+    args: argparse.Namespace, world: World, how: str, got: Any, explicit: bool
+) -> tuple[argparse.Namespace, Chosen | None]:
+    if how == _MAIN:
+        return got, None  # 묻지 않고 메인(결정 581)
+    if how == _ASK:
+        return args, None  # 막힘 · WSL · Windows: 지금의 역할 질문(비대화형은 종료 2)
+    return _follow_found(args, world, got, explicit)
 
 
 def _blocked_code(search: Any) -> str:
@@ -1199,21 +1263,44 @@ def _blocked_line(search: Any) -> str:
     return f"cannot search this network: {_blocked_code(search)}"
 
 
-def _search_settled(world: World) -> Any:
+def _say_blocked(world: World, search: Any) -> None:
+    """다시 찾아도 막힌 찾기의 까닭 한 줄. macOS 는 Local Network 허용 안내가 붙는다."""
+    from remote_ci_monitor import mdns
+
+    line = _blocked_line(search)
+    if world.platform == "darwin" and search.error in mdns.BLOCKED_CODES:
+        line = f"{line} — {mdns.LOCAL_NETWORK_HINT}"
+    _say(world, line)
+
+
+def _saw(search: Any) -> bool:
+    """이 시도가 메인을 하나라도 보았나 — 오류가 함께여도, 상한에 걸려 잘렸어도 본 것이다."""
+    return bool(search.found) or bool(getattr(search, "dropped", 0))
+
+
+def _retry_reason(search: Any) -> str:
+    """다시 찾기 전에 말하는 까닭. 주소를 쓸 수 없는 응답은 막힌 것이 아니라고 말한다."""
+    from remote_ci_monitor import mdns
+
+    if search.error == mdns.UNLISTABLE_ERROR:
+        return _blocked_line(search)
+    return f"the search was blocked ({_blocked_code(search)})"
+
+
+def _search_settled(world: World) -> tuple[Any, bool]:
     """찾는다. 막혔으면 `SEARCH_RETRY_SECONDS` 마다 더 찾아 모두 `SEARCH_ATTEMPTS` 번이다. 첫 송신이
-    macOS 의 Local Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다. 잠은 `World.sleep`."""
+    macOS 의 Local Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다. 잠은 `World.sleep`.
+    `(마지막 결과, 어느 시도에서든 메인을 보았나)` 를 돌려준다."""
     search = _search_world(world)
+    saw = _saw(search)
     for _ in range(SEARCH_ATTEMPTS - 1):
         if pick.classify(search) != pick.BLOCKED:  # mutcheck: m9-blocked-no-retry
             break
-        _say(
-            world,
-            f"the search was blocked ({_blocked_code(search)}) — trying again in "
-            f"{SEARCH_RETRY_SECONDS:g} seconds",
-        )
+        _say(world, f"{_retry_reason(search)} — trying again in {SEARCH_RETRY_SECONDS:g} seconds")
         world.sleep(SEARCH_RETRY_SECONDS)
         search = _search_world(world)
-    return search
+        saw = saw or _saw(search)
+    return search, saw
 
 
 def _proposal_of(search: Any, world: World) -> core.RoleProposal:
@@ -1228,7 +1315,8 @@ def _proposal_of(search: Any, world: World) -> core.RoleProposal:
 def _main_args(args: argparse.Namespace) -> argparse.Namespace:
     """묻지 않고 메인이 되는 인자 — 메인 역할에 `--bind 0.0.0.0 --advertise` 를 준 것과 같고
     나머지는 기본값이다. bind 를 LAN 주소로 박지 않는다(DHCP 가 주소를 바꾸면 서버가 못 뜬다).
-    광고는 켠다 — 다음 설치가 이 메인을 찾는다(결정 583)."""
+    광고는 켠다 — 다음 설치가 이 메인을 찾는다(결정 583). `auto_main` 이 있으면 `run` 이 쓰기
+    바로 앞에서 한 번 더 찾고, 쓴 뒤에야 메인이 되었다고 말한다."""
     return argparse.Namespace(
         **{
             **vars(args),
@@ -1236,28 +1324,33 @@ def _main_args(args: argparse.Namespace) -> argparse.Namespace:
             "bind": "0.0.0.0",  # mutcheck: m9-auto-main-bind-lan
             "advertise": True,
             "yes": True,
+            "auto_main": True,
         }
     )
 
 
-def _first_install(args: argparse.Namespace, world: World) -> tuple[str, Any]:
-    """역할 없는 setup 의 첫 판정(M9 §4.1). 같은 망을 찾고(막히면 세 번까지) 오류 없이 0대면
-    쓰기 직전에 한 번 더 찾는다 — 그 사이에 메인이 떴으면 만들지 않는다. 돌려주는 값은
-    `(_MAIN, 메인이 되는 인자)` · `(_ASK, None)` · `(_FOUND, 찾기 결과)` 다."""
-    search = _search_settled(world)
+def _default_port() -> int:
+    from remote_ci_monitor import cli
+
+    template = cli.read_template("server.toml").decode("utf-8")
+    return int(core.template_value(template, "port") or 8787)
+
+
+def _outcome(world: World, search: Any, saw: bool, *, appeared: bool) -> tuple[str, Any]:
+    """찾기 결과를 읽고 갈래를 정한다. 아무도 없음(`_MAIN`)은 오류 없이 0대이고 앞선 시도도 메인을
+    본 적이 없을 때뿐이다. `appeared` 는 계획을 세운 뒤에 나타난 메인이다."""
     proposal = _proposal_of(search, world)
-    appeared = False
-    if proposal.kind == core.PROPOSAL_NONE_SEEN:
-        search = _search_settled(world)  # mutcheck: m9-setup-second-search-skipped
-        proposal = _proposal_of(search, world)
-        # 다시 막혔으면 「없다」고 말할 수 없으므로 쓰지 않는다(HO166) — 막힘 갈래로 간다
-        appeared = proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL)
-    if proposal.kind == core.PROPOSAL_NONE_SEEN:
-        for line in NO_MAIN_LINES:  # mutcheck: m9-auto-main-needs-tty
-            world.stdout.write(f"{line}\n")
-        world.stdout.flush()
-        return _MAIN, _main_args(args)  # mutcheck: m9-auto-main-asks
-    if proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL):
+    kind = proposal.kind
+    if kind == core.PROPOSAL_NONE_SEEN:
+        if saw:  # mutcheck: m9-seen-then-nobody-becomes-main
+            _say(
+                world,
+                "a coordinator answered a moment ago but not on the last try — this machine "
+                "was not made a coordinator; choose a role yourself",
+            )
+            return _ASK, None
+        return _MAIN, None
+    if kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL):
         if appeared:
             for row in pick.rows(search.found):
                 _say(
@@ -1266,19 +1359,67 @@ def _first_install(args: argparse.Namespace, world: World) -> tuple[str, Any]:
                     "machine was not made a coordinator",
                 )
         return _FOUND, search
-    if proposal.kind == core.PROPOSAL_BLOCKED:
-        from remote_ci_monitor import mdns
-
-        line = _blocked_line(search)
-        if world.platform == "darwin" and search.error in mdns.BLOCKED_CODES:
-            line = f"{line} — {mdns.LOCAL_NETWORK_HINT}"
-        _say(world, line)
-    elif proposal.kind == core.PROPOSAL_WSL_UNKNOWN:
+    if kind == core.PROPOSAL_BLOCKED:
+        _say_blocked(world, search)
+    elif kind == core.PROPOSAL_WSL_UNKNOWN:
         _say(world, WSL_SEARCH_LINE)
+    elif kind == core.PROPOSAL_OTHER_NONE:
+        _say(
+            world,
+            "rcm makes a machine the coordinator on its own only on macOS and Linux "
+            f"(this is {world.platform}) — choose a role yourself",
+        )
     else:  # windows_none
         world.stdout.write(f"{WINDOWS_MAIN_LINE}\n")
         world.stdout.flush()
     return _ASK, None
+
+
+def _first_install(args: argparse.Namespace, world: World) -> tuple[str, Any]:
+    """역할 없는 setup 의 첫 판정(M9 §4.1). 같은 망을 찾고(막히면 세 번까지) 오류 없이 0대이고 이
+    컴퓨터의 8787 포트가 비어 있으면 메인이 되는 인자를 돌려준다. 쓰기 바로 앞의 둘째 찾기는
+    `run` 이 한다(`_recheck_before_write`). 돌려주는 값은 `(_MAIN, 인자)` · `(_ASK, None)` ·
+    `(_FOUND, 찾기 결과)` 다."""
+    search, saw = _search_settled(world)
+    how, got = _outcome(world, search, saw, appeared=False)
+    if how != _MAIN:
+        return how, got
+    port = _default_port()
+    if world.port_in_use(core.ALL_ADDRESS, port):  # mutcheck: m9-port-held-becomes-main
+        _say(
+            world,
+            f"port {port} is already in use on this machine — it was not made a coordinator "
+            "on its own; choose a role yourself",
+        )
+        return _ASK, None
+    return _MAIN, _main_args(args)
+
+
+def _recheck_before_write(world: World) -> None:
+    """메인이 되려는 실행의 쓰기 바로 앞(계획 · 서비스 조회 · 포트 조회를 마친 뒤)의 둘째 찾기.
+    아무도 없고(오류도 없이) 앞선 시도도 메인을 본 적이 없을 때만 지나간다. 아니면 쓰지 않고
+    `_Redo` 로 계획을 버린다."""
+    search, saw = _search_settled(world)  # mutcheck: m9-setup-second-search-skipped
+    proposal = _proposal_of(search, world)
+    nobody = proposal.kind == core.PROPOSAL_NONE_SEEN and not saw
+    if nobody:  # mutcheck: m9-second-search-blocked-writes
+        return
+    raise _Redo(search, saw)
+
+
+def _announce_main(world: World, plan: Plan) -> None:
+    """메인이 되었다는 말 — 설정을 다 쓴 뒤에만, 되돌리는 법 한 줄과 함께."""
+    lines = (
+        *NO_MAIN_LINES,
+        f"to undo this: delete {plan.config}, then run setup again — it joins a coordinator "
+        "that is running",
+    )
+    try:
+        for line in lines:  # mutcheck: m9-auto-main-needs-tty
+            world.stdout.write(f"{line}\n")
+        world.stdout.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def _follow_found(
@@ -2614,7 +2755,7 @@ def _one_line(e: BaseException) -> str:
     return f"{type(e).__name__}: {first}" if first else type(e).__name__
 
 
-def run(args: argparse.Namespace, world: World) -> int:
+def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> int:
     """setup 의 맨 바깥 경계. 예상 못 한 예외도 traceback 이 아니라 한 줄이고, 그 한 줄은 디스크에
     남은 것을 말한다(P3 v2-3 · v2-11).
 
@@ -2627,11 +2768,16 @@ def run(args: argparse.Namespace, world: World) -> int:
 
     `--knock`(M5w §4.5)은 ⓪ scrypt → ① 쓸 파일(있으면 종료 2) → ①′ 기기 비밀 · 코드 → ② 표시 →
     ③ 알림(LAN 모드) → ④ 신청 → ⑤ ready 검증(kind 가 다르면 ① 다시 · 풀 검사) → ⑥ claim · 응답
-    검사 → 쓰기 → 주소 확인이다. 쓰기부터는 `--pair` 와 같은 함수다."""
+    검사 → 쓰기 → 주소 확인이다. 쓰기부터는 `--pair` 와 같은 함수다.
+
+    묻지 않고 메인이 되는 실행은 계획 · 서비스 조회 · 포트 조회를 모두 마친 뒤 쓰기 바로 앞에서
+    한 번 더 찾는다(M9 §4.1 8). 그 사이에 메인이 보였으면 쓰지 않고 `_Redo` 로 M8 의 길을 다시
+    탄다 — 메인이 되었다는 말은 쓴 뒤에만 한다."""
     plan: Plan | None = None
     chosen: Chosen | None = None
+    original = args
     try:
-        args, chosen = _find_first(args, world)  # 역할도 서버도 없으면 먼저 찾는다
+        args, chosen = _find_first(args, world, _redo)  # 역할도 서버도 없으면 먼저 찾는다
     except SetupUsage as e:
         _say(world, f"rcm: {e}")
         return EXIT_USAGE
@@ -2667,9 +2813,16 @@ def run(args: argparse.Namespace, world: World) -> int:
         _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
         if knocking:
             _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
+        auto = bool(getattr(args, "auto_main", False))
+        if auto:
+            _recheck_before_write(world)  # 쓰기 바로 앞 — 메인이 보이면 `_Redo`
         _write(plan)  # ⑤
         if plan.pair is not None:
             plan.pair.written = True
+        if auto:
+            _announce_main(world, plan)  # 쓴 뒤에만 말한다
+    except _Redo as again:
+        return run(original, world, again)
     except SetupUsage as e:
         _say(world, f"rcm: {e}")
         return EXIT_USAGE

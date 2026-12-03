@@ -151,7 +151,7 @@ def test_ho21_the_first_machine_says_who_does_not_answer(cfg):
     out = fake.out.getvalue()
     assert NOTHING_ANSWERED in out
     assert NOT_ANSWERING in out
-    assert "if one shows up later, the web page offers to join it" in out
+    assert "web page" not in out  # 웹이 합치기를 권하는 것은 뒤 PR 이 들어온 뒤의 일이다
 
 
 # ── 한 대면 그 메인에 knock(터미널이 없어도) ──────────────────────────────────
@@ -443,3 +443,350 @@ def test_ho17_a_coordinator_only_flag_keeps_the_role_question(cfg):
     fake.world.search = search
     assert go(fake, "--port", "8800") == 2, fake.text
     assert search.calls == 0 and ROLE_QUESTION in fake.err.getvalue()
+
+
+# ── 2라운드: 이미 설정이 있는 컴퓨터는 메인이 되지 않는다(격리 검토 1라운드) ────────
+
+OTHER_CONFIG = "elsewhere/worker.toml"
+
+
+def service(**kw: Any) -> core.RcmService:
+    kw.setdefault("name", "ci.example.worker")
+    kw.setdefault("file", Path("/s/ci.example.worker.plist"))
+    return core.RcmService(**kw)
+
+
+def arrange(
+    ground: str, tmp_path: Path, cfg: Path, monkeypatch
+) -> tuple[dict[str, Any], list[str]]:
+    """근거마다 컴퓨터를 꾸미고 (`Fake` 에 넘길 인자, 명령줄)을 돌려준다."""
+    kw: dict[str, Any] = {}
+    argv: list[str] = []
+    elsewhere = tmp_path / OTHER_CONFIG
+    if ground == "clean":
+        return kw, argv
+    if ground in ("default-worker-toml", "default-client-toml"):
+        cfg.mkdir(parents=True)
+        name = "worker.toml" if "worker" in ground else "client.toml"
+        (cfg / name).write_text("# mine\n")
+    elif ground in ("dangling-worker-toml", "dangling-client-toml"):
+        cfg.mkdir(parents=True)
+        name = "worker.toml" if "worker" in ground else "client.toml"
+        (cfg / name).symlink_to(tmp_path / "nowhere")
+    elif ground == "env-token":
+        monkeypatch.setenv("RCM_TOKEN", "x")
+    elif ground == "env-worker-token":
+        monkeypatch.setenv("RCM_WORKER_TOKEN", "x")
+    elif ground == "legacy-home-client":  # XDG 가 다른 데를 가리켜도 `~/.config/rcm` 의 옛 자리
+        mine = tmp_path / "home" / ".config" / "rcm" / "client.toml"
+        mine.parent.mkdir(parents=True)
+        mine.write_text('server = "http://127.0.0.1:1"\ntoken = "x"\n')
+    elif ground == "cwd-rcm-toml":
+        (tmp_path / "rcm.toml").write_text('[client]\nserver = "http://127.0.0.1:1"\n')
+    elif ground == "config-target":
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.write_text("# a worker that is set up here\n")
+        argv = ["--config", str(elsewhere)]
+    elif ground == "config-target-forced":
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.write_text("# a worker that is set up here\n")
+        argv = ["--config", str(elsewhere), "--force", "config"]
+    elif ground == "service-other-label":
+        kw["services"] = lambda: [service(config=elsewhere, data_dir=tmp_path / "wd")]
+    elif ground == "service-unreadable":
+        kw["services"] = lambda: [service(problem="setup cannot read it")]
+    elif ground == "foreign-service":  # 다른 프로그램의 읽지 못한 파일 — 이 컴퓨터의 설정이 아니다
+        kw["services"] = lambda: [service(name="x", warning="cannot read another program's file")]
+    elif ground == "flag-pool":
+        argv = ["--pool", "default"]  # 코디네이터의 풀과 같다 — 따라가도 부딪치지 않는다
+    elif ground == "flag-lanes":
+        argv = ["--lanes", "2"]
+    elif ground == "flag-by":
+        argv = ["--by", "me"]
+    elif ground == "port-held":
+        kw["port_in_use"] = lambda host, port: True
+    elif ground == "platform-cygwin":
+        kw["platform"] = "cygwin"
+    elif ground == "platform-msys":
+        kw["platform"] = "msys"
+    elif ground == "platform-freebsd":
+        kw["platform"] = "freebsd14"
+    else:
+        raise AssertionError(ground)
+    return kw, argv
+
+
+MAIN, ASKS, FOLLOWS, REFUSED = "main", "asks", "follows", "refused"
+
+#: 근거마다 (찾기가 아무도 못 봄 → 결과, 한 대가 답함 → 결과). REFUSED 는 따라가려 해도 이미 있는
+#: 워커 설정이 막는 경우다(종료 2, 아무것도 보내지 않음)
+GROUNDS = [
+    ("clean", MAIN, FOLLOWS),
+    ("foreign-service", MAIN, FOLLOWS),
+    ("default-worker-toml", ASKS, REFUSED),
+    ("default-client-toml", ASKS, FOLLOWS),
+    ("dangling-worker-toml", ASKS, REFUSED),
+    ("dangling-client-toml", ASKS, FOLLOWS),
+    ("env-token", ASKS, FOLLOWS),
+    ("env-worker-token", ASKS, FOLLOWS),
+    ("legacy-home-client", ASKS, FOLLOWS),
+    ("cwd-rcm-toml", ASKS, ASKS),  # `./rcm.toml` 은 서버 설정으로도 읽혀 이미 메인이다
+    ("config-target", ASKS, REFUSED),
+    ("config-target-forced", ASKS, FOLLOWS),
+    ("service-other-label", ASKS, FOLLOWS),
+    ("service-unreadable", ASKS, REFUSED),
+    ("flag-pool", ASKS, FOLLOWS),
+    ("flag-lanes", ASKS, FOLLOWS),
+    ("flag-by", ASKS, FOLLOWS),
+    ("port-held", ASKS, FOLLOWS),
+    ("platform-cygwin", ASKS, FOLLOWS),
+    ("platform-msys", ASKS, FOLLOWS),
+    ("platform-freebsd", ASKS, FOLLOWS),
+]
+DECISIONS = [(g, "nobody", n) for g, n, _ in GROUNDS] + [(g, "one", o) for g, _, o in GROUNDS]
+
+
+@pytest.mark.parametrize(("ground", "answer", "expected"), DECISIONS)
+def test_ho17_the_decision_table_per_ground(
+    ground, answer, expected, servers, cfg, tmp_path, monkeypatch
+):
+    """근거마다 (아무도 없음 · 한 대) 의 결과: 묻지 않고 메인 · 물음 · 따라감. 설정이 이미 있는
+    컴퓨터(기본 자리 · env · cwd · `--config` 가 가리키는 파일 · 설치된 서비스)와 워커 · 클라이언트
+    깃발과 8787 이 쓰이는 컴퓨터와 darwin · linux 가 아닌 컴퓨터는 아무도 없어도 메인이 되지
+    않는다."""
+    kw, argv = arrange(ground, tmp_path, cfg, monkeypatch)
+    before = files_under(tmp_path)
+    fake = tty(stdin=Stdin(), **kw)
+    srv = servers(fake)
+    fake.world.search = Search(NOBODY if answer == "nobody" else found(srv.url))
+    code = go(fake, *argv)
+    if expected == MAIN:
+        assert code == 0, fake.text
+        assert became_main(cfg)
+    elif expected == ASKS:
+        assert code == 2, fake.text
+        assert not became_main(cfg)
+        assert ROLE_QUESTION in fake.err.getvalue() or "pass --role" in fake.err.getvalue()
+        assert files_under(tmp_path) == before  # 있던 파일도 그대로다
+    elif expected == FOLLOWS:
+        assert code == 0, fake.text
+        assert srv.knocks and not became_main(cfg)
+    else:
+        assert expected == REFUSED
+        assert code in (1, 2), fake.text  # 이미 있는 파일 · 읽지 못한 서비스가 막는다
+        assert requests_at(srv) == 0 and not became_main(cfg)
+        assert files_under(tmp_path) == before
+
+
+def test_ho17_force_config_never_replaces_another_roles_config_with_a_main(
+    tmp_path, cfg, monkeypatch
+):
+    kw, argv = arrange("config-target-forced", tmp_path, cfg, monkeypatch)
+    fake = Fake(**kw)
+    fake.world.search = Search(NOBODY)
+    assert go(fake, *argv) == 2, fake.text
+    assert (tmp_path / OTHER_CONFIG).read_text() == "# a worker that is set up here\n"
+
+
+# ── 2라운드: 말은 쓴 뒤에만 · 둘째 찾기는 쓰기 바로 앞 ─────────────────────────
+
+
+def test_ho21_the_main_is_announced_only_after_the_write_and_with_the_way_back(cfg):
+    fake = Fake()
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 0, fake.text
+    out = fake.out.getvalue()
+    assert NOTHING_ANSWERED in out
+    assert (cfg / "server.toml").exists()
+    assert f"to undo this: delete {cfg / 'server.toml'}" in out
+    assert "web page" not in out  # 웹이 합치기를 권한다는 말은 그 PR 이 들어온 뒤의 것이다
+
+
+def test_ho21_a_write_that_fails_never_claims_a_main(cfg, monkeypatch):
+    def boom(plan):
+        raise setup.SetupFailed("disk full")
+
+    monkeypatch.setattr(setup, "_write", boom)
+    fake = Fake()
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 1, fake.text
+    assert NOTHING_ANSWERED not in fake.text
+
+
+def test_ho21_a_failed_plan_never_claims_a_main(cfg):
+    fake = Fake(find_rcm=lambda: (None, False))  # 서비스 파일을 만들 실행 파일이 없다 → 종료 1
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 1, fake.text
+    assert NOTHING_ANSWERED not in fake.text
+    assert not became_main(cfg)
+
+
+def test_ho22_the_second_search_is_the_last_thing_before_the_write(cfg):
+    events: list[str] = []
+    searches = iter([NOBODY, NOBODY])
+
+    def search() -> mdns.ServerSearch:
+        events.append("search")
+        return next(searches)
+
+    def services() -> list:
+        events.append("services")
+        return []
+
+    def port_in_use(host: str, port: int) -> bool:
+        events.append("port")
+        return False
+
+    fake = Fake(services=services, port_in_use=port_in_use)
+    fake.world.search = search
+    assert go(fake) == 0, fake.text
+    assert events.count("search") == 2
+    assert events[-1] == "search"  # 계획 · 서비스 조회 · 포트 조회가 모두 그 앞이다
+
+
+def test_ho22_a_coordinator_that_appears_while_the_plan_is_made_discards_the_plan(servers, cfg):
+    fake = Fake()
+    srv = servers(fake)
+    fake.world.search = Search(NOBODY, found(srv.url))
+    assert go(fake) == 0, fake.text
+    assert srv.knocks and not became_main(cfg)
+    assert NOTHING_ANSWERED not in fake.text
+
+
+# ── 2라운드: 본 적이 있으면 뒤의 「아무도 없음」은 믿지 않는다 ───────────────────
+
+
+def test_ho83_a_coordinator_seen_with_an_error_is_not_forgotten_by_a_later_nobody(servers, cfg):
+    fake = Fake()
+    srv = servers(fake)
+    seen = mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH")
+    fake.world.search = Search(seen, NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg) and requests_at(srv) == 0
+    assert "answered a moment ago" in fake.err.getvalue()
+
+
+def test_ho83_answers_lost_to_the_cap_count_as_seen(cfg):
+    fake = Fake()
+    fake.world.search = Search(mdns.ServerSearch(found=(), error=None, dropped=2), NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg)
+
+
+def test_ho166_a_coordinator_seen_in_the_second_search_is_not_forgotten_either(servers, cfg):
+    fake = Fake()
+    srv = servers(fake)
+    seen = mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH")
+    fake.world.search = Search(NOBODY, seen, NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg) and requests_at(srv) == 0
+
+
+def test_ho166_a_coordinator_seen_in_the_first_search_is_not_forgotten_by_the_second(servers, cfg):
+    fake = Fake()
+    srv = servers(fake)
+    seen = mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH")
+    fake.world.search = Search(seen, NOBODY, NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg)
+
+
+# ── 2라운드: 플랫폼 · WSL ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("platform", "kind"),
+    [
+        ("cygwin", "windows_none"),
+        ("msys", "windows_none"),
+        ("freebsd14", "other_none"),
+        ("sunos5", "other_none"),
+    ],
+)
+def test_ho23_only_darwin_and_linux_make_a_main_on_their_own(platform, kind):
+    got = core.first_role_proposal(0, None, platform, False)
+    assert (got.kind, got.role) == (kind, None)
+
+
+@pytest.mark.parametrize("name", ["WSL_DISTRO_NAME", "WSL_INTEROP"])
+def test_ho75_a_wsl_environment_variable_means_wsl_even_without_the_kernel_word(
+    name, monkeypatch, cfg
+):
+    monkeypatch.setenv(name, "x")
+    assert setup._in_wsl() is True
+    fake = tty(stdin=Stdin(), platform="linux")
+    fake.world.in_wsl = setup._in_wsl
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg)
+
+
+def test_ho75_without_the_variables_or_the_kernel_word_it_is_not_wsl(monkeypatch):
+    for name in ("WSL_DISTRO_NAME", "WSL_INTEROP"):
+        monkeypatch.delenv(name, raising=False)
+    assert setup._in_wsl() is False
+
+
+# ── 2라운드: 신청하는 길도 막히면 다시 찾고 까닭을 말한다 ─────────────────────────
+
+
+def test_ho20_a_knock_run_retries_a_blocked_search_and_says_why(cfg):
+    fake = tty(stdin=Stdin())
+    search = Search(BLOCKED)
+    fake.world.search = search
+    assert go(fake, "--knock") == 2, fake.text
+    err = fake.err.getvalue()
+    assert search.calls == 3
+    assert fake.clock.slept == [setup.SEARCH_RETRY_SECONDS] * 2
+    assert "cannot search this network: EHOSTUNREACH" in err
+    assert not became_main(cfg)
+
+
+def test_ho20_a_machine_with_settings_retries_a_blocked_search_too(cfg):
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text("# mine\n")
+    fake = Fake()
+    search = Search(BLOCKED)
+    fake.world.search = search
+    assert go(fake) == 2, fake.text
+    assert search.calls == 3
+    assert "cannot search this network: EHOSTUNREACH" in fake.err.getvalue()
+
+
+def test_ho20_the_retry_line_of_an_unusable_address_says_so_in_plain_words():
+    unusable = mdns.ServerSearch(found=(), error=mdns.UNLISTABLE_ERROR)
+    fake = Fake()
+    fake.world.search = Search(unusable)
+    go(fake)
+    retry = [ln for ln in fake.err.getvalue().splitlines() if "trying again" in ln]
+    assert retry and all("its address cannot be used" in ln for ln in retry)
+    assert not any("was blocked" in ln for ln in retry)
+
+
+# ── 2라운드: 이미 메인인 컴퓨터에서 다시 돌리면 그렇다고 말한다 ───────────────────
+
+
+def test_ho17_running_setup_again_on_a_main_says_it_already_is_one(cfg):
+    cfg.mkdir(parents=True)
+    (cfg / "server.toml").write_text("[server]\n# mine\n")
+    fake = Fake()
+    search = Search(NOBODY)
+    fake.world.search = search
+    assert go(fake) == 2, fake.text
+    assert "already has a coordinator config" in fake.err.getvalue()
+    assert search.calls == 0
+
+
+# ── 2라운드: 변이가 잡아야 하는 시험을 더 세게 ────────────────────────────────
+
+
+def test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list(servers, cfg):
+    fake = Fake()
+    srv = servers(fake)
+    search = Search(mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EPERM"))
+    fake.world.search = search
+    assert go(fake) == 2, fake.text
+    err = fake.err.getvalue()
+    assert "cannot search this network: EPERM" in err
+    assert "coordinators answered" not in err and "coordinator answered" not in err
+    assert search.calls == 3

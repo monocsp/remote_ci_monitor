@@ -310,9 +310,12 @@ def lan_tty(*lines: str) -> Fake:
     return tty(stdin=Stdin(*lines), announcer=Announcer(), clock=Clock(interrupt_at=1.0))
 
 
-def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(servers):
+def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(servers, monkeypatch):
     """IN7: 막힘이면 M8 의 고르기 화면이 그려지지 않는다 — 지금의 역할 질문으로 간다. 찾은 것이
     있어도 막힘이 이긴다(fail-open 금지)."""
+    monkeypatch.setattr(
+        setup, "SEARCH_RETRY_SECONDS", 0.0
+    )  # 시계가 1초에 끊기므로 잠 없이 다시 찾는다
     fake = lan_tty("worker")
     srv = servers(fake)
     search = Search(mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH"))
@@ -321,7 +324,7 @@ def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(serve
         fake.text
     )  # 역할 질문 뒤 LAN 모드 기다림을 시계가 끊는다
     err = fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 3  # M9 PR1: 신청하는 길도 막히면 같은 간격으로 다시 찾는다
     assert "Which role does this machine take?" in err
     assert row_lines(err) == []
     assert "coordinator:" not in fake.out.getvalue()
@@ -343,7 +346,7 @@ def test_without_a_terminal_a_blocked_search_is_the_old_pass_role_error():
     fake.world.search = search
     assert go(fake, "--knock", "--yes") == 2
     assert "pass --role" in fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 3
 
 
 # ── 역할이 있으면 찾지 않는다 ────────────────────────────────────────────────
