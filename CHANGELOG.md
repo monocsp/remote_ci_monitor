@@ -61,7 +61,8 @@ of a key bumps that number and is listed here.
   from the file list the job runs and only such a pass can be reused, so a manifest and a tar can no
   longer both be uploaded to one job (`409` with code `manifest_sent` or `tar_sent`). Reused jobs
   stay out of the estimates and the failure history; the summary code `reused_result` is new, and
-  so are the three event kinds `definition`, `source_verified` and `reuse_eligible` (no new
+  so are the four event kinds `definition`, `source_verified`, `reuse_eligible` and
+  `env_stale` (no new
   database version). See [answering from a job that already
   passed](docs/configuration.md#answering-from-a-job-that-already-passed).
   ([#370](https://github.com/monocsp/remote_ci_monitor/pull/370))
