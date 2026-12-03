@@ -19360,6 +19360,25 @@ MUTANTS = (
             "tests/test_win_install.py::test_a_coordinator_that_was_found_is_not_used_without_a_yes",
         ),
     ),
+    # 보인 것과 다른 주소를 쓴다
+    Mutant(
+        name="win-install-odd-address-asked",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="    if address != found[0].address:  # mutcheck: win-install-odd-address-asked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_install.py::"
+            "test_an_address_that_cannot_be_shown_as_it_is_is_not_asked_about",
+        ),
+    ),
+    # 멈춘 winget 을 끝없이 기다린다
+    Mutant(
+        name="win-install-program-without-a-limit",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="            timeout=PROGRAM_SECONDS,\n",
+        new="            timeout=None,\n",
+        tests=("tests/test_win_install.py::test_a_program_that_does_not_end_is_given_up",),
+    ),
     # 망에서 찾은 주소를 관리자 토큰을 넣을 곳으로 보인다
     Mutant(
         name="win-install-found-link-shown",

@@ -408,6 +408,12 @@ def _find_server(world: World) -> str | None:
         world.info("  (or stop with Ctrl-C and give the address: -Server http://HOST:8787)")
         return None
     name, address = dc.clean_text(found[0].name, 64), dc.clean_text(found[0].address, 128)
+    if address != found[0].address:  # mutcheck: win-install-odd-address-asked
+        raise Stop(
+            "the address that answered cannot be shown as it is, so it was not used",
+            "Give your coordinator's address: -Server http://HOST:8787",
+            code=2,
+        )
     world.info("this answered, and anything on this network can answer:")
     world.info(f"  {name}   {address}")
     answer = world.ask("Is this your coordinator? [y/N] ")  # mutcheck: win-install-found-unasked

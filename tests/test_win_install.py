@@ -800,6 +800,25 @@ def test_a_coordinator_that_was_found_is_not_used_without_a_yes(pc, reply):
     assert (pc.rcm_calls, pc.elevated_calls) == ([], []) and not pc.config.exists()
 
 
+@pytest.mark.parametrize("extra", ["a" * 200, "\u202e", "\x1b[2K"], ids=["long", "bidi", "escape"])
+def test_an_address_that_cannot_be_shown_as_it_is_is_not_asked_about(pc, extra):
+    """보인 글과 쓰는 글이 다르면 사람이 다른 주소에 예라고 답한다."""
+    odd = SimpleNamespace(name="mini", address=f"http://mini{extra}:8787", version="0.15.1")
+    pc.world.discover = lambda: [odd]
+    assert pc.install() == 2
+    assert pc.asked == [] and pc.rcm_calls == [] and "-Server" in pc.said
+
+
+def test_a_program_that_does_not_end_is_given_up(monkeypatch):
+    def run(command, *, timeout=None, **_):
+        if timeout is None:
+            return subprocess.CompletedProcess(command, 0)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(worker_install.subprocess, "run", run)
+    assert worker_install._run("winget.exe", "install") is None
+
+
 def test_several_answers_are_not_chosen_from(pc):
     pc.world.discover = lambda: [FOUND, FOUND]
     assert pc.install() == 0, pc.said
