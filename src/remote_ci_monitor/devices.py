@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,6 +33,7 @@ from remote_ci_monitor.core.model import (
     Job,
 )
 from remote_ci_monitor.core.status import iso
+from remote_ci_monitor.remote_workers import database_busy
 from remote_ci_monitor.store import (
     REMOVAL_CHANGED,
     REMOVAL_DONE,
@@ -290,14 +292,20 @@ class DevicesMixin:
         """`POST /api/devices/remove` — (HTTP 상태, 본문). 관리자인지는 라우트가 먼저 봤다(§4.3)."""
         name, connected_at, shown = _removal_body(self._read_removal(read_body))
         now = self.now_fn()
-        begun = self.store.begin_device_removal(
-            name,
-            connected_at=connected_at,
-            shown=shown,
-            by=admin.name,
-            now=now,
-            grace_seconds=self.config.server.grace_seconds,
-        )
+        try:
+            begun = self.store.begin_device_removal(
+                name,
+                connected_at=connected_at,
+                shown=shown,
+                by=admin.name,
+                now=now,
+                grace_seconds=self.config.server.grace_seconds,
+            )
+        except sqlite3.OperationalError as e:
+            busy = database_busy(e)  # 바쁨만 일시 오류다. 아무것도 바뀌지 않았다
+            if busy is None:
+                raise
+            raise busy from e
         if begun.outcome == REMOVAL_GONE:
             raise _api_error(404, "no such device", code=NO_SUCH_DEVICE)
         if begun.outcome == REMOVAL_CHANGED:

@@ -135,6 +135,20 @@ def _is_busy_error(e: sqlite3.OperationalError) -> bool:
     return any(m in str(e).lower() for m in _BUSY_MARKERS)
 
 
+def database_busy(e: sqlite3.OperationalError) -> Exception | None:
+    """바쁜 DB 면 잠시 뒤에 다시 하라는 503(`database_busy`), 아니면 None — 부르는 쪽이 그대로
+    올린다. `no such table` 같은 영구 결함을 일시 오류로 말하면 끝없이 다시 시도한다."""
+    if not _is_busy_error(e):
+        return None
+    return _api_error(
+        503,
+        "database is busy",
+        headers={"Retry-After": "1"},
+        code="database_busy",
+        retry_after=1,
+    )
+
+
 #: 오프셋 헤더(M5t-b §4.5 · 결정 329) — 조각의 첫 바이트가 그 잡 스트림(가리기 전)의 몇째 바이트인가
 LOG_OFFSET_HEADER = "X-RCM-Log-Offset"
 _OFFSET_RE = re.compile(r"[0-9]{1,18}")
@@ -1115,17 +1129,10 @@ class RemoteWorkersMixin:
             # 긴 대기 중에 같은 이름의 새 프로세스가 등록했다 — 시작 때의 세션 판정과 같은 답
             raise _api_error(409, SESSION_FENCED, code="session_fenced") from e
         except sqlite3.OperationalError as e:
-            # 잠금·바쁨만 일시 오류다. `no such table` 같은 영구 결함을 「다시 해 보라」고 하면
-            # 워커가 영원히 재시도한다. 워커는 503 을 이미 일시 오류로 처리한다.
-            if not _is_busy_error(e):
+            busy = database_busy(e)  # 워커는 503 을 이미 일시 오류로 처리한다
+            if busy is None:
                 raise
-            raise _api_error(
-                503,
-                "database is busy",
-                headers={"Retry-After": "1"},
-                code="database_busy",
-                retry_after=1,
-            ) from e
+            raise busy from e
         if job is not None:
             self._publish_job(job, job.id)
             self._publish_server()

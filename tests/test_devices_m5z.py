@@ -1616,3 +1616,30 @@ def test_edge4_a_job_number_with_too_many_digits_is_400(ds):
     status, doc = ds.req("POST", "/api/devices/remove", token="admin", body=raw)
     assert (status, doc.get("code")) == (400, "bad_device_request")
     assert ds.marks() == {} and ds.revoked_at(BUILD) is None
+
+
+def broken_begin(ds: DeviceServer, monkeypatch, message: str) -> None:
+    def begin(*_a: Any, **_kw: Any) -> Any:
+        raise sqlite3.OperationalError(message)
+
+    monkeypatch.setattr(ds.store, "begin_device_removal", begin)
+
+
+def test_edge5_a_removal_on_a_busy_database_is_503_like_a_claim(ds, monkeypatch):
+    ds.registered(BUILD, pool=LINUX)
+    body = ds.body_for(ds.device())
+    broken_begin(ds, monkeypatch, "database is locked")
+    status, headers, raw = ds.req(
+        "POST", "/api/devices/remove", token="admin", json_body=body, raw=True
+    )
+    doc = json.loads(raw)
+    assert (status, doc.get("code"), doc.get("retry_after")) == (503, "database_busy", 1)
+    assert headers.get("Retry-After") == "1"
+    assert ds.app.last_error is None  # 서버 결함이 아니다
+
+
+def test_edge5_a_broken_database_is_not_called_busy(ds, monkeypatch):
+    ds.registered(BUILD, pool=LINUX)
+    body = ds.body_for(ds.device())
+    broken_begin(ds, monkeypatch, "no such table: server_state")
+    assert ds.post_remove(body)[0] == 500
