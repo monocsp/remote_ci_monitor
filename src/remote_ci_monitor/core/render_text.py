@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from datetime import datetime, tzinfo
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -605,8 +606,12 @@ def _num_unit(value: Any, unit: str = " GB") -> str:
     이름이 `_gb`(메모리 바이트 → GiB)와 겹치면 안 된다: 겹쳐서 `rcm top` 의 메모리 줄이 깨졌다."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return DASH
-    # `+ 0.0` 은 음수 0(`-0`)을 0 으로 만든다. `g` 는 1000000 을 `1e+06` 으로 쓰므로 쓰지 않는다
-    return f"{value + 0.0:.1f}".rstrip("0").rstrip(".") + unit
+    # `+ 0.0` 은 음수 0(`-0`)을 0 으로 만든다. 판정이 쓴 자릿수를 그대로 지킨다 — `.1f` 로 자르면
+    # 50.04 % 가 「50% busy (max 50%)」, 0.04 GB 가 「0 GB」가 된다. `Decimal` 은 지수 없이 쓴다
+    text = format(Decimal(repr(value + 0.0)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text + unit
 
 
 def placement_note_text(note: Mapping[str, Any]) -> str:

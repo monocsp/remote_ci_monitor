@@ -2423,8 +2423,9 @@ asked for, and a path that was added after the worker last answered counts as un
 reports again. The server looks the paths up on its own disk when it measures its own lanes (every
 `probe_interval_seconds`) and on `rcm reload`, not while it answers a request (a command that
 changed on `rcm reload` is looked up by the first request that needs it), so a hung network folder
-in a command cannot stall the queue. When the list of a command really changes, the generation
-moves so workers measure again at their next heartbeat. `[presets.needs]` takes effect on `rcm reload`. On a
+in a command cannot stall the queue. A path that newly appears in the command of an `any-capable`
+preset makes every machine measure again at its next heartbeat, at most once per
+`probe_interval_seconds`; a path that disappears changes nothing. `[presets.needs]` takes effect on `rcm reload`. On a
 worker, `rcm doctor` shows a preset whose script or repository is missing there, whose `needs.os`
 is another OS, or that is a release role (the secrets stay on the server) as "not coming".
 

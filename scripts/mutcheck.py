@@ -21521,8 +21521,19 @@ MUTANTS = (
         # 경로 목록이 바뀌어도 세대를 올리지 않는다 — 워커가 옛 목록의 답을 새 것으로 안다
         name="m7-path-list-change-keeps-the-generation",
         path="src/remote_ci_monitor/capabilities.py",
-        old="        if any(key in old and old[key] != paths for key, paths in fresh.items()):\n",
-        new="        if False:\n",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and False\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 경로가 줄기만 해도 세대를 올린다 — 모든 워커의 보고가 낡아진다
+        name="m7-removed-path-moves-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and set(fresh[key]) != set(old[key])\n",
         tests=(
             "tests/test_verdict_m7.py::"
             "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",

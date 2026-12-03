@@ -519,12 +519,20 @@ class CapabilitiesMixin:
         }
         old = self._path_cache
         self._path_cache = fresh
-        # 같은 명령의 목록이 달라졌으면(분배기에 스크립트가 생기거나 사라졌다) 세대를 올린다.
-        # 워커가 다음 heartbeat 에 다시 재고, 옛 목록의 답은 낡은 것이 된다. 처음 보는 프리셋
-        # (설정 다시 읽기가 세대를 이미 올린다)과 그대로인 목록은 올리지 않는다. 올리면 재사용과
-        # 기준값이 잠깐 모름이 된다
-        if any(key in old and old[key] != paths for key, paths in fresh.items()):
-            self.bump_generation()
+        # 경로가 **늘었으면**(분배기에 스크립트가 생겼다) 세대를 올린다. 워커가 다음 heartbeat 에
+        # 다시 재고, 옛 목록의 답은 낡은 것이 된다. 줄기만 한 목록, 그대로인 목록, 처음 보는
+        # 프리셋(설정 다시 읽기가 세대를 이미 올린다)은 올리지 않는다 — 올리면 모든 워커의 보고가
+        # 낡아 재사용과 기준값이 잠깐 모름이 된다. 판정이 경로를 쓰는 것은 any-capable 프리셋뿐이다
+        # (풀 프리셋은 경로 줄을 점검 뒤 정보로만 본다)
+        for p in self.config.presets:
+            key = (p.name, tuple(p.argv))
+            if (
+                p.placement == PLACEMENT_CAPABLE
+                and key in old
+                and not set(fresh[key]) <= set(old[key])
+            ):
+                self.bump_generation()
+                break
 
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
