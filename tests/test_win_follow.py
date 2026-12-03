@@ -734,7 +734,8 @@ def test_nw92_the_next_child_waits_for_the_end_of_the_last(empty_at, read_at, sa
 @pytest.mark.parametrize(
     ("said", "why"),
     [
-        (None, "could not see that the last process of rcm ended"),
+        (None, "could not see the last process of rcm end and read what it asked for"),
+        (order("2")[:20], "the last process of rcm ended before it said what to start"),
         (order("2", v=2), "the installed rcm does not understand the running version"),
     ],
 )

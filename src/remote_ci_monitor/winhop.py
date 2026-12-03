@@ -115,9 +115,16 @@ def _front(argv: list[str], env: dict[str, str]) -> int:
         if said == b"":
             return code
         if said is None:
-            _say("cannot restart: could not see that the last process of rcm ended")
+            _say(
+                "cannot restart: "
+                "could not see the last process of rcm end and read what it asked for"
+            )
             return code or 1
-        order = _read_order(said)
+        try:
+            order = _read_order(said)
+        except ValueError:
+            _say("cannot restart: the last process of rcm ended before it said what to start")
+            return code or 1
         if order is None:
             _say("cannot restart: the installed rcm does not understand the running version")
             return code or 1
@@ -139,11 +146,8 @@ def _say(text: str) -> None:
 
 
 def _read_order(said: bytes) -> Order | None:
-    """자식이 넘긴 것. 모르는 `v` 이거나 꼴이 다르거나 쓰다 끊겼으면 None."""
-    try:
-        doc = json.loads(said)
-    except ValueError:
-        return None
+    """자식이 넘긴 것. 모르는 `v` 이거나 꼴이 다르면 None, 쓰다 끊겼으면 `ValueError`."""
+    doc = json.loads(said)
     known = isinstance(doc, dict) and doc.get("v") == VERSION
     if not known:
         return None
