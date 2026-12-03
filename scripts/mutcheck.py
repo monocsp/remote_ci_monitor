@@ -564,8 +564,8 @@ MUTANTS = (
         # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
         name="reuse-reload-gap-open",
         path="src/remote_ci_monitor/server.py",
-        old="            self._config_settling = True\n",
-        new="            self._config_settling = False\n",
+        old="        self._config_settling = True\n",
+        new="        self._config_settling = False\n",
         tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
     ),
     Mutant(
@@ -573,17 +573,17 @@ MUTANTS = (
         name="reload-error-skips-the-bump",
         path="src/remote_ci_monitor/server.py",
         old=(
-            "                try:\n"
-            "                    self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         new=(
-            "                try:\n"
-            "                    if sys.exc_info()[0] is None:\n"
-            "                        self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                if sys.exc_info()[0] is None:\n"
+            "                    self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         tests=(
             RS + "test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once",
