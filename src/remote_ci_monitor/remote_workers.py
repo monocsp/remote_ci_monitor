@@ -71,6 +71,7 @@ from remote_ci_monitor.store import (
     RELEASE_WORKER,
     LaneBusy,
     SessionFenced,
+    TokenGone,
     TokenInfo,
     WorkerRow,
 )
@@ -555,9 +556,13 @@ class RemoteWorkersMixin:
 
     # ── 인증 ────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _token_refused() -> Exception:
+        return _api_error(401, "a valid worker token is required")
+
     def require_worker_token(self, token: TokenInfo | None) -> TokenInfo:
         if token is None:
-            raise _api_error(401, "a valid worker token is required")
+            raise self._token_refused()
         if token.kind != TOKEN_WORKER:
             raise _api_error(403, "worker token required")
         return token
@@ -724,17 +729,22 @@ class RemoteWorkersMixin:
         # 뒤, 아래의 어떤 부작용(세션 넣기 · 펜싱 · 능력 지우기 · 호스트 사실 교체 · 잡 닫기)보다도
         # 앞 ──
         self._check_pairing(token, body, session, pool)
-        return self._register_session(
-            token,
-            body,
-            session,
-            previous,
-            unverified,
-            pool=pool,
-            lanes=lanes,
-            host_name=host_name,
-            version=version,
-        )
+        try:
+            return self._register_session(
+                token,
+                body,
+                session,
+                previous,
+                unverified,
+                pool=pool,
+                lanes=lanes,
+                host_name=host_name,
+                version=version,
+            )
+        except TokenGone:
+            # 인증을 지난 뒤에 폐기됐다(기기 삭제 · `rcm token revoke` · 교체). 폐기된 토큰이 받는
+            # 그 401 이라 짝지은 워커는 거절 MAC 을 보고 스스로 멈춘다(M5z)
+            raise self._token_refused() from None
 
     def _register_session(
         self,
@@ -764,7 +774,13 @@ class RemoteWorkersMixin:
             # 같은 세션의 재등록(레인이 `not_registered` 409 를 받음, T10)은 멱등이다 — 잡을 닫지
             # 않고 능력 보고도 지우지 않는다. 같은 프로세스라 호스트 사실도 같다
             row = self.store.register_worker(  # mutcheck: reregister-closes-own-jobs
-                token.name, pool=pool, lanes=lanes, host_name=host_name, version=version, now=now
+                token.name,
+                pool=pool,
+                lanes=lanes,
+                host_name=host_name,
+                version=version,
+                now=now,
+                token_at=token.created_at,
             )
             self._hear(session)
             self.remember_host(token.name, body.get("host"), replace=True)  # type: ignore[attr-defined]
@@ -788,6 +804,7 @@ class RemoteWorkersMixin:
                 lanes=lanes,
                 host_name=host_name,
                 version=version,
+                token_at=token.created_at,
             )
         except sqlite3.IntegrityError:
             # 같은 새 세션 id 의 등록이 겹쳐 다른 요청이 먼저 세션 행을 넣었다(같은 프로세스의
@@ -826,7 +843,8 @@ class RemoteWorkersMixin:
             if self.store.has_open_hold(job_id):
                 self._hold_created(job_id)
         row = self.store.get_worker(token.name)
-        assert row is not None
+        if row is None:  # 등록을 커밋한 바로 뒤에 삭제가 끝났다(M5z)
+            raise TokenGone(f"worker {token.name} was removed")
         # 새 세션 = 새 프로세스. 옛 프로세스의 능력 보고는 이 프로세스의 것이 아니다 — 새로 잴
         # 때까지 이 워커는 「보고 없음」이고 any-capable 잡을 안 받는다(M5n 결정 91, fail-closed)
         self.forget_report(token.name)  # type: ignore[attr-defined]
@@ -1032,7 +1050,7 @@ class RemoteWorkersMixin:
             # 이제 워커 행이 사라질 수 있다(은퇴 정리) — 그 뒤에 claim 하면 아무도 못 거두는
             # 잡이 된다. 다시 등록하라고 말한다.
             raise _api_error(409, "worker is not registered", code="not_registered")
-        who = (session, claim_seq)
+        who = (session, claim_seq, token.created_at)
         job, hold = self._try_claim(token.name, row.pool, lane, now, who)
         if job is not None:
             return self._claim_payload(job)
@@ -1059,9 +1077,12 @@ class RemoteWorkersMixin:
             self._claim_slots.release()
         return None
 
-    def _try_claim(self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int]):
-        """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq)."""
-        session, claim_seq = who
+    def _try_claim(
+        self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int, datetime]
+    ):
+        """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq, 인증한 토큰의
+        `created_at`)."""
+        session, claim_seq, token_at = who
         try:
             if self.store.get_paused() is not None:
                 return None, None
@@ -1078,6 +1099,7 @@ class RemoteWorkersMixin:
                     session_id=session,
                     claim_seq=claim_seq,
                     grace_seconds=disconnect_grace(self.config.server),
+                    token_at=token_at,
                 )
 
             job, hold = self.admit(lane, name, now, claim)

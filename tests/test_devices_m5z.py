@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import secrets
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,7 +40,7 @@ from remote_ci_monitor.store import Store
 from test_cli_m5b4 import check, env, home  # noqa: F401 — 픽스처도 들여온다
 from test_cli_m5b4 import row as check_row
 from test_pairing_pool import PoolServer
-from test_pairing_server import fresh_pair_id
+from test_pairing_server import fresh_pair_id, want_reject
 from test_server import sh
 from test_worker_api import GRACE, HEARTBEAT, SAMPLE, T0, TIMEOUT
 from test_worker_lost import drain
@@ -1443,3 +1444,107 @@ def test_edge1_a_submission_that_names_a_worker_removed_meanwhile_is_400(checked
 
 def test_edge1_a_job_for_the_local_lanes_needs_no_worker_row(ds):
     assert ds.state_of(ds.put(preset="ok", pool="default", target="@local")) == QUEUED
+
+
+def once_before(monkeypatch, obj: Any, name: str, meanwhile) -> None:
+    """`obj.name` 이 처음 불릴 때 그 바로 앞에 `meanwhile` 을 끼워 넣는다."""
+    real, done = getattr(obj, name), []
+
+    def wrapped(*a: Any, **kw: Any) -> Any:
+        if not done:
+            done.append(1)
+            meanwhile()
+        return real(*a, **kw)
+
+    monkeypatch.setattr(obj, name, wrapped)
+
+
+def gone_rows(ds: DeviceServer) -> tuple[int, int]:
+    return ds.count("workers", "name", BUILD), ds.count("worker_sessions", "worker_name", BUILD)
+
+
+@pytest.mark.parametrize("step", ["open_session", "register_worker"])
+def test_edge2_a_registration_that_lands_after_the_removal_brings_nothing_back(
+    ds, monkeypatch, step
+):
+    """인증을 지난 등록이 삭제의 마무리 뒤에 DB 에 닿았다. 새 프로세스의 등록(`open_session`)과 같은
+    프로세스의 재등록(`register_worker`) 둘 다 본다."""
+    ds.registered(BUILD, pool=LINUX)
+    if step == "open_session":
+        ds.new_process(BUILD)
+    answers: list[int] = []
+    once_before(monkeypatch, ds.store, step, lambda: answers.append(ds.remove()[0]))
+    raced = ds.register(BUILD, pool=LINUX)
+    assert answers == [200]
+    assert gone_rows(ds) == (0, 0) and BUILD not in ds.devices()
+    assert raced[0] == 401
+    assert raced == ds.register(BUILD, pool=LINUX)  # 폐기된 토큰이 받는 답과 같다
+
+
+def test_edge2_a_removal_right_after_the_registration_is_a_401_and_no_server_error(ds, monkeypatch):
+    ds.registered(BUILD, pool=LINUX)
+    ds.new_process(BUILD)
+    once_before(monkeypatch, ds.app, "_hear", lambda: ds.remove())  # 세션 행을 커밋한 다음이다
+    assert ds.register(BUILD, pool=LINUX)[0] == 401
+    assert gone_rows(ds) == (0, 0) and ds.app.last_error is None
+
+
+def test_edge2_a_paired_worker_gets_the_proof_that_it_was_removed(ds, monkeypatch):
+    """짝지은 워커는 거절 MAC 이 달린 401 을 받아야 스스로 멈춘다. 겹친 등록의 401 에도 달린다."""
+    w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
+    ds.proof_registered(w, pool=LINUX)
+    session, nonce = ds.session(BUILD), secrets.token_hex(32)
+    body = ds.register_body(session, pool=LINUX, pair_proof=ds.proof(w, session))
+    once_before(monkeypatch, ds.store, "register_worker", lambda: ds.remove())
+    status, doc, sent = ds.post_register(w["token"], body, nonce)
+    assert status == 401, doc
+    want = want_reject(ds, w["pair_id"], "POST", "/worker/register", 401, "", "", nonce, sent)
+    assert doc["pair_reject_mac"] == want
+
+
+def connected_again(ds: DeviceServer) -> None:
+    """관리자가 그 기기를 지웠고 새 컴퓨터가 같은 이름으로 짝짓고 등록했다."""
+    assert ds.remove()[0] == 200
+    ds.clock.advance(1)
+    w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
+    ds.new_process(BUILD)
+    ds.proof_registered(w, pool=LINUX)
+
+
+def test_edge2_a_late_registration_does_not_fence_the_device_connected_again(ds, monkeypatch):
+    ds.registered(BUILD, pool=LINUX)
+    ds.new_process(BUILD)
+    once_before(monkeypatch, ds.store, "open_session", lambda: connected_again(ds))
+    assert ds.register(BUILD, pool=LINUX)[0] == 401
+    assert gone_rows(ds) == (1, 1)
+    assert ds.heartbeat(BUILD, jobs=[])[0] == 200  # 새 컴퓨터의 세션이 그대로 현재다
+
+
+def revoked(ds: DeviceServer) -> None:
+    assert ds.store.revoke_token(BUILD, ds.clock.now)
+
+
+@pytest.mark.parametrize("meanwhile", [revoked, connected_again])
+def test_edge2_a_claim_in_flight_gets_no_job_once_its_token_is_gone(ds, monkeypatch, meanwhile):
+    """인증을 지난 claim 이 받은 작업은 그 워커가 보고할 수 없어 `lost` 로 닫힌다."""
+    ds.registered(BUILD, pool=LINUX)
+    waiting = ds.queued_job("alice", preset="lin")
+    once_before(monkeypatch, ds.app, "admit", lambda: meanwhile(ds))
+    assert ds.claim(BUILD)[0] == 204
+    assert ds.state_of(waiting) == QUEUED
+    assert ds.claim(BUILD)[0] == {revoked: 401, connected_again: 200}[meanwhile]
+
+
+def test_edge2_a_claim_in_flight_gets_no_job_once_its_worker_row_is_gone(ds, monkeypatch):
+    """토큰은 유효한데 행만 없어진 경우(결정 505) — 오래 조용한 워커의 정리와 겹쳤다."""
+    ds.registered(BUILD, pool=LINUX)
+    waiting: list[int] = []
+
+    def forgotten() -> None:
+        assert ds.store.forget_workers(ds.clock.now + timedelta(seconds=1)) == [BUILD]
+        waiting.append(ds.put())
+
+    once_before(monkeypatch, ds.app, "admit", forgotten)
+    assert ds.claim(BUILD)[0] == 204
+    assert [ds.state_of(j) for j in waiting] == [QUEUED]
+    assert ds.claim(BUILD)[1]["code"] == "not_registered"

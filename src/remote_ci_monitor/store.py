@@ -892,6 +892,10 @@ class ScheduleExists(StoreError):
         self.job_id = job_id
 
 
+class TokenGone(StoreError):
+    """요청이 인증을 지난 뒤에 그 토큰이 폐기됐거나 같은 이름의 새 토큰으로 바뀌었다(M5z)."""
+
+
 class TargetGone(StoreError):
     """지정한 원격 워커의 `workers` 행이 없다 — 지정 잡을 만들지 않는다(M5z)."""
 
@@ -3499,6 +3503,7 @@ class Store:
         session_id: str | None = None,
         claim_seq: int | None = None,
         grace_seconds: int | None = None,
+        token_at: datetime | None = None,
     ) -> Job | None:
         """대기 잡 하나를 원자적으로 running 으로.
 
@@ -3521,6 +3526,7 @@ class Store:
 
         `worker_name` 이 있으면(원격 워커) 같은 트랜잭션에서 그 워커의 그 레인에 활성 잡이
         없는지 확인한다 — 있으면 `LaneBusy`(M5b-2, 레인 과할당 금지). 로컬 레인은 None.
+        `token_at` 은 이 요청이 인증한 토큰의 `created_at` 이다(`_claim_blocked`).
 
         서버가 정지(`/pause`) 중이면 아무것도 집지 않고 None 이다. 호출자가 앞에서 `get_paused` 를
         봤더라도 같은 트랜잭션에서 다시 본다. 그 확인과 claim 사이에는 admit(부하 판정)이 끼어
@@ -3537,7 +3543,9 @@ class Store:
             if conn.execute(_PAUSED_SQL).fetchone() is not None:
                 conn.execute("COMMIT")
                 return None
-            if worker_name is not None and self._claim_blocked(conn, worker_name, session_id):
+            if worker_name is not None and self._claim_blocked(
+                conn, worker_name, session_id, token_at
+            ):
                 conn.execute("COMMIT")
                 return None
             if session_id is not None:
@@ -3652,16 +3660,36 @@ class Store:
             e.claimed_job_id = job_id  # type: ignore[attr-defined]  # mutcheck: claim-id-lost
             raise
 
-    def _claim_blocked(
-        self, conn: sqlite3.Connection, worker_name: str, session_id: str | None
-    ) -> bool:
-        """지우는 중이거나 이미 지운 기기인가(M5z 결정 505) — claim 의 트랜잭션 안에서 본다.
+    @staticmethod
+    def _token_gone(token: TokenInfo | None, token_at: datetime | None) -> bool:
+        """그 이름의 지금 토큰 행이 `token_at` 에 만든 토큰이 아니거나 폐기됐나(M5z).
 
-        옛 토큰의 표시는 막지 않는다. 교체로 다시 짝지은 기기는 janitor 를 기다리지 않는다.
-        세션이 있는데 `workers` 행이 없으면 인증을 지난 뒤에 그 기기가 지워진 것이다."""
+        교체로 다시 짝지으면 이름은 같고 `created_at` 이 바뀐다. 옛 토큰으로 인증한 요청이 새 기기의
+        이름으로 등록하거나 일을 받으면 안 된다. `token_at` 이 없으면(토큰 없이 저장소를 바로 부른
+        자리) 폐기만 본다."""
+        if token is None:
+            return token_at is not None
+        replaced = token_at is not None and token.created_at != token_at
+        return replaced or token.revoked_at is not None
+
+    def _claim_blocked(
+        self,
+        conn: sqlite3.Connection,
+        worker_name: str,
+        session_id: str | None,
+        token_at: datetime | None,
+    ) -> bool:
+        """지우는 중이거나 이미 지운 기기인가(M5z 결정 505) — claim 의 트랜잭션 안에서 본다. 세 읽기
+        모두 기본 키로 한 행이다.
+
+        폐기된 토큰의 워커가 받은 작업은 보고할 길이 없어 `lost` 로 닫힌다. 옛 토큰의 표시는 막지
+        않는다. 교체로 다시 짝지은 기기는 janitor 를 기다리지 않는다. 세션이 있는데 `workers` 행이
+        없으면 인증을 지난 뒤에 그 기기가 지워진 것이다."""
+        token = self.token_row(worker_name)
+        if self._token_gone(token, token_at):  # mutcheck: claim-with-gone-token
+            return True
         raw = self._removal_mark(conn, worker_name)
         if raw is not None:
-            token = self.token_row(worker_name)
             created = token.created_at if token is not None else None
             blocked = device_rules.live_mark(raw, created) is not None
             if blocked:  # mutcheck: claim-ignores-removal
@@ -4845,17 +4873,31 @@ class Store:
         host_name: str | None,
         version: str | None,
         now: datetime,
+        token_at: datetime | None = None,
     ) -> WorkerRow:
-        """등록/갱신(upsert). `last_seen_at = now`. 처음 등록 시각은 유지한다."""
+        """등록/갱신(upsert). `last_seen_at = now`. 처음 등록 시각은 유지한다.
+
+        `token_at` 은 이 요청이 인증한 토큰의 `created_at` 이다. 그사이 폐기됐거나 바뀌었으면 쓰지
+        않고 `TokenGone` 이다 — 지운 기기의 행이 되살아나지 않게(M5z)."""
         ts = _ts(now)
-        self._conn().execute(
-            "INSERT INTO workers (name, pool, lanes, host_name, version, registered_at, "
-            "last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
-            "pool=excluded.pool, lanes=excluded.lanes, host_name=excluded.host_name, "
-            "version=excluded.version, last_seen_at=excluded.last_seen_at",
-            (name, pool, int(lanes), host_name, version, ts, ts),
-        )
-        row = self.get_worker(name)
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            gone = self._token_gone(self.token_row(name), token_at)
+            if gone:  # mutcheck: reregister-with-gone-token
+                raise TokenGone(f"the token of {name} is gone")
+            conn.execute(
+                "INSERT INTO workers (name, pool, lanes, host_name, version, registered_at, "
+                "last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
+                "pool=excluded.pool, lanes=excluded.lanes, host_name=excluded.host_name, "
+                "version=excluded.version, last_seen_at=excluded.last_seen_at",
+                (name, pool, int(lanes), host_name, version, ts, ts),
+            )
+            row = self.get_worker(name)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
         assert row is not None
         return row
 
@@ -5264,6 +5306,7 @@ class Store:
         lanes: int,
         host_name: str | None,
         version: str | None,
+        token_at: datetime | None = None,
     ) -> SessionOpened:
         """처음 보는 세션의 등록(§4.2 의 7) — 한 `BEGIN IMMEDIATE` 안에서 차례로 한다.
 
@@ -5277,7 +5320,10 @@ class Store:
         6. 새 세션 행 · 워커 행.
 
         다른 이름의 세션 id 는 부르는 쪽이 먼저 403 으로 거른다(T19). 여기서는 같은 이름인 것만
-        건드린다 — 남의 이름에 걸린 잡과 홀드를 풀 수 없게."""
+        건드린다 — 남의 이름에 걸린 잡과 홀드를 풀 수 없게.
+
+        `token_at` 은 이 요청이 인증한 토큰의 `created_at` 이다. 그사이 폐기됐거나 바뀌었으면 위의
+        어느 것도 하지 않고 `TokenGone` 이다(M5z)."""
         conn = self._conn()
         ts = _ts(now)
         busy = ",".join("?" * len(BUSY_STATES))
@@ -5288,6 +5334,9 @@ class Store:
         text, code, args = outcome.summary("worker_restarted_without_job", name=name)
         conn.execute("BEGIN IMMEDIATE")
         try:
+            gone = self._token_gone(self.token_row(name), token_at)
+            if gone:  # mutcheck: register-with-gone-token
+                raise TokenGone(f"the token of {name} is gone")
             mine = lambda ids: [  # noqa: E731
                 r["id"]
                 for r in conn.execute(
