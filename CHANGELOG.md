@@ -8,6 +8,16 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The Rust worker learns to prove the coordinator (M13, part 1 — nothing is wired in yet).**
+  `rcmw` gets the pieces a paired worker needs before it may send a token: the pure pairing
+  computations (`pairing.rs`: HMAC-SHA256 built on its own sha256, hello classification, the
+  reject-MAC check against the bytes actually sent, address normalisation, the log sentences),
+  the identity gate (`gate.rs`: a hello before every token request, 5 → 60 s back-off, asked again
+  after 600 s or when a name's addresses change, one hello at a time, the whole hello inside 10 s
+  and its answer read to 4096 bytes), and the writer of the pairing state file (`pair_state.rs`,
+  the same bytes `rcm worker --check` and `rcm doctor` already read). Python and Rust both pass
+  one shared vector, `tests/vectors/pairing/pairing.json`. The worker does not use any of it
+  yet, so what a worker sends and does is unchanged.
 - **The first machine on a network becomes the main without being asked.** `rcm setup` with no
   `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
   nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes
