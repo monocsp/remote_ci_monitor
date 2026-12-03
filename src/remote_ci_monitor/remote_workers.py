@@ -566,6 +566,19 @@ class RemoteWorkersMixin:
         timeout = self.config.server.worker_timeout_seconds
         return (now - row.last_seen_at).total_seconds() <= timeout
 
+    def session_heard(self, row: WorkerRow, session: str | None, now: datetime) -> bool:
+        """그 워커의 현재 세션이 들리나 — 취소가 heartbeat 의 답으로 닿는다는 뜻이다(M5z §4.2).
+
+        `mark_lost_workers` 의 취소 미확인 닫기와 같은 조건이다. 기동 뒤 아직 못 들은 세션은 들리는
+        세션이 아니다."""
+        if session is None or not self.worker_alive(row, now):
+            return False
+        with self._heard_lock:
+            if session not in self._heard:
+                return False
+        gap = self.mono_fn() - self.heard_at(session)  # type: ignore[attr-defined]
+        return gap <= self.config.server.worker_timeout_seconds
+
     def _workers(self) -> list[WorkerRow]:
         try:
             return self.store.list_workers()

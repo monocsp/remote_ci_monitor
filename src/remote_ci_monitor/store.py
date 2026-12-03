@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor.core import artifacts, outcome
+from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import shelf as shelf_rules
 from remote_ci_monitor.core.capability import CheckRecord
 from remote_ci_monitor.core.failures import FailureRow
@@ -5682,6 +5683,43 @@ class Store:
             "release_reason": row["release_reason"],
             "history": history,
         }
+
+    # ── 연결된 기기 (M5z) ────────────────────────────────────────────────────
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """이 스레드의 읽기 여럿을 한 순간의 DB 로 묶는다. 안에서 쓰지 않는다."""
+        conn = self._conn()
+        conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            conn.execute("ROLLBACK")  # 쓴 것이 없다 — 읽기 잠금만 놓는다
+
+    def waiting_by_pool(self) -> dict[str, int]:
+        """풀 → 그 풀의 워커를 기다리는 작업 수(`uploading` · `queued` · `scheduled`).
+
+        `any-capable` 작업은 다른 풀의 워커도 받고 지정 작업은 풀이 아니라 그 기기를 기다린다. 둘은
+        세지 않는다(결정 511). `pool_waiting` 과 `pools_without_workers` 가 같은 수를 쓴다."""
+        states = sorted(WAITING_STATES | SCHEDULED_STATES)
+        marks = ",".join("?" * len(states))
+        rows = self._conn().execute(
+            f"SELECT pool, count(*) AS n FROM jobs WHERE state IN ({marks}) "
+            "AND target_worker IS NULL "  # mutcheck: pool-alarm-counts-targeted
+            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable
+            "GROUP BY pool",
+            (*states, PLACEMENT_CAPABLE),
+        )
+        return {r["pool"]: int(r["n"]) for r in rows}
+
+    def removal_marks(self) -> dict[str, str]:
+        """기기 이름 → 삭제 표시의 원문. 유효한지는 `core.devices.live_mark` 가 본다."""
+        prefix = device_rules.REMOVAL_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ? ORDER BY key",
+            (len(prefix), prefix),
+        )
+        return {r["key"][len(prefix) :]: r["value"] for r in rows}
 
     # ── 서버 상태 ────────────────────────────────────────────────────────────
 

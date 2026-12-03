@@ -160,6 +160,7 @@ from remote_ci_monitor.core.status import (
     step_timeline_json,
 )
 from remote_ci_monitor.core.supersede import SUPERSEDE_OFF, successor_of, superseded_by
+from remote_ci_monitor.devices import DevicesMixin
 from remote_ci_monitor.events import (
     JOB_KINDS,
     KIND_HOST_SAMPLE,
@@ -565,7 +566,7 @@ def shown_pool(job: Job) -> str:
     return job.pool
 
 
-class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
+class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, DevicesMixin):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
 
     def __init__(
@@ -6238,6 +6239,12 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             reader = self._read_token()
             authenticated = reader is not None and reader.kind != TOKEN_WORKER
             self._send_json(200, self.app.machines_doc(authenticated=authenticated))
+            return
+        if path == "/api/devices":
+            # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 읽는다(M5z)
+            self._only(method, "GET")
+            self.app.require_admin(self._token())
+            self._send_json(200, self.app.devices_doc())
             return
         m = _RECHECK_RE.match(path)
         if m:
