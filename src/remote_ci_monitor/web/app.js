@@ -535,6 +535,58 @@
     }
     return { running: running, waiting: waiting, pools: pools.length };
   }
+  // ── 작업 없는 풀의 한 줄 (M5z §4.9 · 결정 513) ──
+  /** 기본 풀 밖의 어느 풀에 작업이 하나라도 있나. 못 읽은 풀(`queue: null`)은 「있다」가 아니다. */
+  function otherPoolsHaveJobs(status) {
+    return poolsOf(status).slice(1).some(function (p) { return !!p && Array.isArray(p.queue) && p.queue.length > 0; });
+  }
+  /** 그 풀에 등록된 원격 워커를 머신마다 하나로(`server.workers[]` 는 레인마다 한 항목이다). 일하는
+      레인이 하나라도 있으면 `busy`, 노는 레인이 하나라도 있으면 `idle` — `held` · `down` 은 모든
+      레인이 그럴 때만이다. */
+  function poolMachines(status, pool) {
+    var all = ((status || {}).server || {}).workers;
+    var byName = {}, out = [];
+    (Array.isArray(all) ? all : []).forEach(function (w) {
+      if (!w || !w.worker || w.pool !== pool) return;
+      var key = "w:" + w.worker;
+      if (!byName[key]) { byName[key] = { name: w.worker, lanes: [] }; out.push(byName[key]); }
+      byName[key].lanes.push(w);
+    });
+    return out.map(function (m) {
+      var at = function (state) { return m.lanes.filter(function (w) { return w.state === state; }); };
+      var lane = at("busy")[0] || at("idle")[0] || m.lanes[0];
+      return { name: m.name, state: lane.state, since: lane.since, jobs: at("busy").map(function (w) { return w.job_id; }).filter(isNum) };
+    });
+  }
+  /** 줄 하나에 쓰는 머신 수. 넘치면 `+N` 이고 끊긴 머신은 세지도 접지도 않는다 — `rcm top` 의 머리줄과
+      같은 규칙이다(M5b-4, `core/render_text.py` 의 `MAX_REMOTE_PILLS`). */
+  var EMPTY_POOL_MACHINES = 5;
+  /**
+   * 큐가 빈 풀마다 한 줄 — `linux · build-01 대기 · 작업 없음`. 기본 풀(`pools[0]`)과 등록된 워커가 없는
+   * 풀(작업 이력만 남은 풀)은 줄이 없고, 큐를 못 읽은 풀은 빨간 띠가 말한다(`extraPoolsQueueHtml`).
+   * 「프리셋이 없습니다」는 서버가 **센** 0 일 때만이다 — null(못 셈) · 키 없음(옛 서버)은 모르는 것이다.
+   */
+  function emptyPoolsHtml(status, tz, nowMs, lang) {
+    var paused = !!((status || {}).server || {}).paused;
+    return poolsOf(status).slice(1).map(function (p) {
+      if (!p || !Array.isArray(p.queue) || p.queue.length) return "";
+      var machines = poolMachines(status, p.name);
+      if (!machines.length) return "";
+      var parts = ["<b>" + esc(p.name) + "</b>"], live = 0, folded = [];
+      machines.forEach(function (m) {
+        var down = m.state === "down";
+        if (!down && ++live > EMPTY_POOL_MACHINES) { folded.push(m.name); return; }
+        var text = m.name + " " + workerState(m.state, lang) + m.jobs.map(function (id) { return " #" + id; }).join("")
+          + (down ? ", " + T(lang, "queue.pool_last_heard", { clock: fmtClock(m.since, tz, nowMs) }) : "");
+        parts.push('<span class="' + esc(m.state || "") + '">' + esc(text) + "</span>");
+      });
+      if (folded.length) parts.push('<span title="' + esc(folded.join(" · ")) + '">+' + folded.length + "</span>");
+      if (paused) parts.push('<span class="paused">' + esc(T(lang, "worker.paused")) + "</span>");
+      parts.push(esc(T(lang, "queue.pool_no_jobs")));
+      if (p.presets_count === 0) parts.push('<span class="no-presets">' + esc(T(lang, "queue.pool_no_presets")) + "</span>");   // mutcheck: web-empty-pool-unknown-presets
+      return '<div class="pool-empty" data-empty-pool="' + esc(p.name) + '">' + parts.join(" · ") + "</div>";
+    }).join("");
+  }
 
   /** 홀드에 막힌 대기 행이면 {group, id}(M5t-b §4.8). `action.code` 가 `irreversible_hold` 이고
       `blocked_by` 에 홀드 잡 번호와 그룹이 있을 때만 — 모르면 지어내지 않는다(오늘의 줄로). */
@@ -4109,6 +4161,7 @@
     sourceHtml: sourceHtml, priorityChip: priorityChip, cacheText: cacheText,
     jobLinkHtml: jobLinkHtml, jobLinkLabel: jobLinkLabel, keyWithLinkHtml: keyWithLinkHtml,
     poolHeader: poolHeader, poolSummary: poolSummary, poolsOf: poolsOf, recentOf: recentOf,
+    otherPoolsHaveJobs: otherPoolsHaveJobs, emptyPoolsHtml: emptyPoolsHtml,
     connection: connection, nextBackoff: nextBackoff, ACTIONABLE: ACTIONABLE, TERMINAL: TERMINAL,
     placementNoteText: placementNoteText, placementLabel: placementLabel, placementDetailLines: placementDetailLines,
     placementDetailModel: placementDetailModel, PLACE_SHOWN: PLACE_SHOWN, recentDetailModel: recentDetailModel,
@@ -4654,9 +4707,11 @@
       return;
     }
     var server = st.server || {};
-    var extra = !p.queue.length ? extraPoolsQueueHtml(st) : "";
-    if (extra) {
-      setQueueHtml(body, '<div class="empty">' + esc(tr("queue.empty_other_pools")) + "</div>" + extra + sched);
+    // 작업 없는 풀의 줄(M5z)은 작업이 있는 풀들의 표 아래, 예약 절 위다
+    var idle = emptyPoolsHtml(st, tz(), now(), L());
+    // 「다른 그룹에서 기다린다」는 다른 풀에 작업이 **정말 있을 때만** — 빈 풀의 줄이나 못 읽은 풀의 빨간 띠는 아니다
+    if (!p.queue.length && otherPoolsHaveJobs(st)) {   // mutcheck: web-empty-pool-says-waiting
+      setQueueHtml(body, '<div class="empty">' + esc(tr("queue.empty_other_pools")) + "</div>" + extraPoolsQueueHtml(st) + idle + sched);
       return;
     }
     if (!p.queue.length) {
@@ -4666,7 +4721,7 @@
       var emptyHtml = emptyKey
         ? esc(tr(emptyKey))
         : esc(tr("queue.empty")) + "<code>rcm run &lt;preset&gt;</code>" + esc(tr("queue.empty_hint"));
-      body.innerHTML = '<div class="empty">' + emptyHtml + (presets ? '<br><span class="sub">' + esc(tr("queue.presets", { names: presets })) + "</span>" : "") + "</div>" + sched;
+      body.innerHTML = '<div class="empty">' + emptyHtml + (presets ? '<br><span class="sub">' + esc(tr("queue.presets", { names: presets })) + "</span>" : "") + "</div>" + extraPoolsQueueHtml(st) + idle + sched;
       return;
     }
     expandedGc();
@@ -4697,7 +4752,7 @@
     if (hiddenCount) html += '<button type="button" class="more" data-more-queue>' + esc(tr("queue.more", { n: hiddenCount })) + " " + icon("chevronDown") + "</button>";
     // 다 편 뒤에도 되돌릴 길이 있다(Codex 가독성 검토 8번) — 200행을 편 뒤 「적게 보기」가 없으면 못 접는다
     else if (foldable) html += '<button type="button" class="more" data-more-queue>' + esc(tr("queue.show_fewer")) + " " + icon("chevronUp") + "</button>";
-    html += extraPoolsQueueHtml(st);
+    html += extraPoolsQueueHtml(st) + idle;
     setQueueHtml(body, html + sched);
   }
   /**
@@ -4743,7 +4798,7 @@
         html += '<div class="pool-h">' + esc(head) + '</div><div class="banner bad" role="alert" data-error="queue">' + esc(tr("queue.unavailable", { error: errorText(p.queue_error, p.queue_error_code) })) + "</div>";
         return;
       }
-      if (!p.queue.length) return;  // 잡 없는 풀은 자리를 차지하지 않는다
+      if (!p.queue.length) return;  // 표는 잡이 있는 풀만 — 빈 풀의 한 줄은 `emptyPoolsHtml` 이 그린다
       html += '<div class="pool-h" data-pool="' + esc(p.name || "") + '">' + esc(tr("queue.pool_jobs", { head: head, n: p.queue.length })) + "</div>";
       html += '<div class="qwrap"><table class="q">' + queueHeadHtml(tzName) + "<tbody>";
       sortQueue(p.queue).forEach(function (row) { html += queueRowHtml(row, st); });
