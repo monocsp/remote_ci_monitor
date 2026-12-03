@@ -1509,7 +1509,9 @@ def test_p5_gap3_an_ignored_sighup_stays_ignored(servers, cfg):
     assert seen == [signal.SIG_IGN]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 1)() == 0, reason="root writes into a read-only folder"
+)
 def test_p5_gap4_an_unwritable_config_folder_names_the_token_to_revoke(servers, cfg):
     """P5 1라운드 GAP 4(시험 잠금): 설정 폴더를 쓸 수 없다. claim 이 토큰을 받은 뒤 쓰기가
     실패한다 — 종료 1, 파일 0(임시 파일도), 그 토큰의 이름으로 폐기하라는 안내."""
