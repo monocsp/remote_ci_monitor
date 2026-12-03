@@ -985,8 +985,9 @@ When the build machine has remote workers, the three answers above the queue fol
 opened the page on, and you do not have to say which. The page finds it in this order: the computer
 you picked with **Change**, the computer of your token (a token paired on a computer, or a worker's
 own), the page address when it is `localhost`, and last the address your browser connects from. A
-computer found only from that connection address is marked **(guess)**. When nothing matches, the
-line says so, and the numbers are the server's own, labelled with the server's name.
+computer found only from that connection address is marked **(guess)**, and so is the computer of a
+token that the connection address does not confirm (a token pasted into a phone, say). When nothing
+matches, the line says so, and the numbers are the server's own, labelled with the server's name.
 
 1. The line at the top of the summary says whose answers these are: `This computer: build-01`, or
    `This computer: build-01 (guess)`, or `Finding this computer`, or `This computer is unknown`.

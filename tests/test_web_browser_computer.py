@@ -83,6 +83,7 @@ STUB_JS = r"""
     }
     if (path === "/api/whoami") {
       stub.calls.whoami++; stub.whoamiTokens.push(token);
+      if ((stub.whoamiThrowFor || []).includes(token)) throw new Error("fetch threw");
       if (stub.whoamiMode === "neterr" || (stub.whoamiFailFor || []).includes(token)) {
         return Promise.reject(new TypeError("network"));
       }
@@ -1120,16 +1121,16 @@ def test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once(tmp_
             storage={"rcm.token": "tok-bc"},
         )
         assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01"
-        before = c.eval("window.__stub.calls.here")
-        c.eval("window.__stub.hereMode = 'hang'")
-        # 다른 탭이 유효한 다른 토큰을 쓴다 — 확인이 끝나기 전에도 옛 토큰의 컴퓨터는 이름표에 없다
+        # 새 토큰의 확인이 늦다 — 그 사이에도 옛 토큰의 컴퓨터는 이름표에 없다(사건을 받은 그 자리에서 버린다)
+        c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiDelay['tok-alice'] = 800")
         c.eval(
             "localStorage.setItem('rcm.token', 'tok-alice');"
             "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-alice'}))"
         )
-        wait(c, f"window.__stub.calls.here > {before}")
+        assert c.eval("(window.__stub.delivered || []).includes('tok-alice')") is False
         assert text(c, "[data-here-basis]") == ASKING_KO
         assert "build-01" not in text(c, "[data-host-lab]")
+        wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
         c.eval("window.__stub.release()")
         assert c.page_errors() == []
 
@@ -1180,6 +1181,16 @@ def test_wb61_a_throwing_exchange_does_not_blank_the_page(tmp_path, srv):
         )
         assert text(c, "[data-here-basis]") == UNKNOWN_KO
         assert c.eval("localStorage.getItem('rcm.token')") == "tok-alice"
+        assert c.page_errors() == []
+        # 시작 사슬 안에서 무엇이 던져도(여기서는 새 토큰의 확인이 그 자리에서 던진다) 화면은 나온다
+        load(
+            c,
+            srv,
+            {"status": st, "whoamiThrowFor": ["tok-T"]},
+            exchange="tok-T",
+            query=f"?poll=1&lang=ko#/token/{TICKET}",
+        )
+        assert text(c, "[data-here-basis]") == UNKNOWN_KO
         assert c.page_errors() == []
 
 

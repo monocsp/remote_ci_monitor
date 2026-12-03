@@ -19690,6 +19690,93 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    Mutant(
+        # 다른 탭이 토큰을 바꿔도 옛 토큰의 컴퓨터를 확인이 끝날 때까지 이름표에 쓴다
+        name="here-token-change-keeps-old-computer",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "          if (other) dropTokenAnswer();   // mutcheck: here-"
+            "token-change-keeps-old-computer\n"
+        ),
+        new=(
+            "          if (false) dropTokenAnswer();   // mutcheck: here-"
+            "token-change-keeps-old-computer\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 시작 사슬의 한 갈래가 거절되면 화면이 영영 나오지 않는다
+        name="here-boot-rejection-blanks-page",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    first.catch(function () { /* 시작 사슬의 한 갈래가 거절"
+            "돼도 화면은 나온다 */ }).then(function () {   // mutcheck: h"
+            "ere-boot-rejection-blanks-page\n"
+        ),
+        new=("    first.then(function () {   // mutcheck: here-boot-rejection-blanks-page\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_throwing_exchange_does_not_blank_the_page",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 서버의 로컬 표본이 없을 때 워커 표본에 서버 이름을 단다
+        name="here-worker-sample-labelled-server",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (h0 && multiMachine(status) && h0.source !== "local'
+            '") {   // mutcheck: here-worker-sample-labelled-server\n'
+        ),
+        new=("      if (false) {   // mutcheck: here-worker-sample-labelled-server\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 먼저 시작한 확인의 늦은 답이 방금 받은 토큰을 지우거나 되돌린다
+        name="here-late-whoami-undoes-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var stale = function () { return seq !== state.verifySeq"
+            "; };   // mutcheck: here-late-whoami-undoes-token\n"
+        ),
+        new=(
+            "    var stale = function () { return false; };   // mutcheck"
+            ": here-late-whoami-undoes-token\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 대화상자의 화살표가 초점만 옮기지 않고 고른 것을 저장한다
+        name="here-dialog-arrow-saves",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("      all[to].focus();   // mutcheck: here-dialog-arrow-saves\n"),
+        new=("      all[to].focus(); all[to].click();   // mutcheck: here-dialog-arrow-saves\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb35_the_dialog_arrows_only_move_and_enter_saves",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 멈춘 `/api/here` 요청을 끊지 않아 다시 묻기가 막힌다
+        name="here-ask-never-abandoned",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var killer = ctrl ? setTimeout(function () { ctrl.abort("
+            "); }, limit) : null;   // mutcheck: here-ask-never-abandoned"
+            "\n"
+        ),
+        new=("    var killer = ctrl ? null : null;   // mutcheck: here-ask-never-abandoned\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure",
+        ),
+        needs_chrome=True,
+    ),
 )
 
 

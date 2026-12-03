@@ -84,6 +84,11 @@ def computer_of(
     keys = _known_keys(found, worker_hosts)
     if len(keys) > 1:  # mutcheck: here-route-ambiguous-picks-first
         return None
+    # 호스트 이름은 기기가 보낸 값이다. 아직 등록하지 않아 호스트를 모르는 워커가
+    # 알려진 컴퓨터에 섞이면 어느 컴퓨터인지 알 수 없다 — 주소 길과 같이 고르지 않는다
+    unknown = [n for n in found if worker_hosts.get(n) is None]
+    if (keys and unknown) or len(unknown) > 1:
+        return None
     local = paired == local_label or (local_host_key is not None and local_host_key in keys)
     if not found and not local:
         return {"label": paired, "local": False, "workers": []}

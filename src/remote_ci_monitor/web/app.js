@@ -731,6 +731,7 @@
     if (more > 0) tail.push(T(lang, "summary.and_more", { n: more }));
     // 예약 · 홀드를 못 읽었으면 「그 밖에 없다」고 말하지 않는다 — 모르는 것이 남아 있다
     if (nm && nm.partial) tail.push(T(lang, nm.why === "holds" ? "summary.holds_unknown" : "summary.scheduled_unknown"));
+    else if (nm && nm.others > 0) { /* 다른 컴퓨터의 줄이 접혀 있다 — 「그 밖에 없음」이라고 말하지 않는다(M12) */ }
     else if (more <= 0) tail.push(T(lang, "summary.nothing_else_stuck"));   // mutcheck: stuck-band-overflow-all-clear
     return { lines: shown, tail: tail };
   }
@@ -4329,6 +4330,8 @@
   // ═══════════════════════════════════════════════════════════════════════════
   /** 첫 `/api/here` 답을 기다리는 시한(ms). 넘으면 「모름」으로 그린다(약속 R④). */
   var HERE_WAIT_MS = 3000;
+  /** `/api/here` 요청 하나가 끝나기를 기다리는 시한(ms). 넘으면 요청을 끊고 네트워크 오류처럼 다룬다. */
+  var HERE_FETCH_MS = 10000;
   var HERE_OWNER_MAX = 24;
   var LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]", "::1"];
   function isLoopbackHost(host) { return LOOPBACK_HOSTS.indexOf(host) !== -1; }
@@ -4397,6 +4400,9 @@
       g.lanes = g.lanes.concat(r.lanes);
       byWorker[n] = g.key;
     });
+    // 이름표는 그 컴퓨터의 워커 이름을 ` · ` 로 이은 것이다. 열쇠는 이름순 첫째 워커로 그대로다
+    remotes.forEach(function (g) { g.label = g.name = g.workers.join(" · "); });
+    local.label = local.name;
     return { local: local, remotes: remotes, computers: [local].concat(remotes), byWorker: byWorker };
   }
 
@@ -4514,6 +4520,12 @@
     if (!comp) {
       if (p0 && p0.hosts === null) return { state: "unavailable", host: null, name: list.local.name, server: true, pool: p0 };
       var h0 = p0 && Array.isArray(p0.hosts) && p0.hosts.length ? p0.hosts[0] : null;
+      // 컴퓨터가 여럿이면 기본 풀 목록의 앞에는 로컬 표본이 오지만 아직 없을 때는 워커 표본이 첫째일 수 있다 —
+      // 서버의 이름을 달 수 있는 것은 로컬 표본뿐이다. 컴퓨터가 하나인 서버는 오늘처럼 첫 표본(D2)
+      if (h0 && multiMachine(status) && h0.source !== "local") {   // mutcheck: here-worker-sample-labelled-server
+        h0 = null;
+        p0.hosts.forEach(function (h) { if (h && h.source === "local" && !h0) h0 = h; });
+      }
       return h0 ? { state: "ok", host: h0, name: h0.name || list.local.name, server: true, pool: p0 }
         : { state: "none", host: null, name: list.local.name, server: true, pool: p0 };
     }
@@ -4720,7 +4732,7 @@
     // M12 — `GET /api/here` 의 답. `undefined` = 아직 안 물었다(찾는 중), `null` = 물었는데 답이 없다(모름).
     // `hereFor` 는 그 답을 받은 토큰, `hereAsk` 는 날고 있는 물음, `herePrev` 는 직전 상태 문서의 워커 집합 열쇠와
     // 직전 물음이 네트워크 오류였는지. `bootGate` 는 첫 답(또는 시한)이 올 때까지 첫 렌더를 미룬다.
-    here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false },
+    here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false }, verifySeq: 0,
     showOthers: false, bootGate: true,
     // `/api/machines` 문서(M5n). 404 인 옛 서버면 `machinesMissing` — 표와 칩을 그리지 않는다.
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
@@ -4933,10 +4945,21 @@
     if (state.hereAsk && state.hereAsk.token === tok) return state.hereAsk.promise;
     if (!force && state.here !== undefined && state.hereFor === tok) return Promise.resolve();
     var seq = ++state.hereSeq;
-    var req = fetch("/api/here", { headers: tok ? { Authorization: "Bearer " + tok } : {}, cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json().then(function (doc) { return { doc: doc }; }) : { http: r.status }; })
+    // 한 번 멈춘 요청이 다시 묻기를 영영 막지 않게 요청에도 시한을 둔다(`HERE_WAIT_MS` 는 첫 렌더만 기다리는 시간이다).
+    // 시한은 시험이 `window.rcmHereTimeoutMs` 로 줄인다
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var limit = typeof window.rcmHereTimeoutMs === "number" ? window.rcmHereTimeoutMs : HERE_FETCH_MS;
+    var killer = ctrl ? setTimeout(function () { ctrl.abort(); }, limit) : null;   // mutcheck: here-ask-never-abandoned
+    var opts = { headers: tok ? { Authorization: "Bearer " + tok } : {}, cache: "no-store" };
+    if (ctrl) opts.signal = ctrl.signal;
+    var req = fetch("/api/here", opts)
+      .then(function (r) {
+        // 200 인데 JSON 이 아니면 HTTP 실패와 같다 — 다음 상태 문서마다 다시 묻지 않는다
+        return r.ok ? r.json().then(function (doc) { return { doc: doc }; }, function () { return { http: r.status }; }) : { http: r.status };
+      })
       .catch(function () { return { net: true }; })
       .then(function (res) {
+        clearTimeout(killer);
         if (state.hereAsk && state.hereAsk.seq === seq) state.hereAsk = null;
         if ((state.token || null) !== tok) return;   // 그 사이 토큰이 바뀌었다 — 이 답은 다른 토큰의 것이다
         if (res.doc && typeof res.doc === "object") { state.here = res.doc; state.hereFor = tok; }
@@ -4972,7 +4995,7 @@
   function exchangeLoginTicket(value) {
     var api = typeof window !== "undefined" ? window.rcmLoginApi : null;
     if (api && typeof api.exchange === "function") {
-      return Promise.resolve(api.exchange(value)).then(function (t) { return typeof t === "string" && t ? t : null; }, function () { return null; });
+      return Promise.resolve().then(function () { return api.exchange(value); }).then(function (t) { return typeof t === "string" && t ? t : null; }, function () { return null; });
     }
     return Promise.resolve(null);
   }
@@ -4996,30 +5019,46 @@
   rcm.exchangeLoginTicket = exchangeLoginTicket;
 
   // ── 이 컴퓨터 고르기 대화상자 (M12 §4.1) ──
+  /** 컴퓨터의 상태 낱말 열쇠. 레인이 없으면 null(말하지 않는다) — 모두 끊김 > 도는 중 > 부하로 대기 > 대기. */
   function computerStateOf(c) {
     var lanes = c.lanes || [];
-    if (lanes.length && lanes.every(function (l) { return l.state === "down"; })) return "down";
-    return lanes.some(function (l) { return l.state === "busy"; }) ? "busy" : "idle";
+    if (!lanes.length) return null;
+    if (lanes.every(function (l) { return l.state === "down"; })) return "down";
+    if (lanes.some(function (l) { return l.state === "busy"; })) return "busy";
+    return lanes.some(function (l) { return l.state === "held"; }) ? "held" : "idle";
   }
-  /** 대화상자의 목록 · 글. 열 때 한 번 그리고, 열린 채 언어가 바뀌면 다시 쓴다(`render()` 는 건드리지 않는다). */
+  /** 사람이 고른 값(`rcm.computer`)이 가리키는 대화상자 선택지의 값. 같은 컴퓨터의 다른 워커 이름이나 바뀐
+   *  메인의 이름도 그 컴퓨터를 가리킨다. 목록에 없으면 null(「자동」이 체크된다). */
+  function pickedOptionValue(cl, picked) {
+    var pk = picked ? pickedKey(cl, picked) : null;
+    if (!pk || !pk.key) return null;
+    return pk.key === "none" ? "none" : pk.key === "local" ? "main:" + cl.local.name : pk.key;
+  }
+  /** 대화상자의 목록 · 글. 열 때 한 번 그리고, 열린 채 언어가 바뀌면 다시 쓴다(`render()` 는 건드리지 않는다).
+   *  선택지는 버튼이다 — 화살표는 초점만 옮기고 누르기 · Enter · Space 가 고른다(`wireComputer`). */
   function computerDialogTexts() {
     var box = $("[data-computer-list]");
     if (!box) return;
-    var cl = computerList(state.status), hc = currentComputer(), picked = pickedComputer();
+    var cl = computerList(state.status), hc = currentComputer();
     var auto = hereComputer(state.status, null, state.here, location.hostname, lsGet("rcm.token_via") === "link");
-    var opt = function (value, checked, main, meta) {
-      return '<label class="cd-opt"><input type="radio" name="computer" value="' + esc(value) + '"' + (checked ? " checked" : "") + '> <span class="cd-main">'
-        + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>" + (meta ? ' <span class="cd-meta">' + esc(meta) + "</span>" : "") + "</label>";
+    var chosen = pickedOptionValue(cl, pickedComputer());
+    var opt = function (value, main, meta) {
+      var on = value === (chosen === null ? "" : chosen);
+      return '<button type="button" role="radio" class="cd-opt" data-computer-value="' + esc(value) + '" aria-checked="' + (on ? "true" : "false")
+        + '" tabindex="' + (on ? "0" : "-1") + '"><span class="cd-main">' + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>"
+        + (meta ? ' <span class="cd-meta">' + esc(meta) + "</span>" : "") + "</button>";
     };
     var html = cl.computers.map(function (c) {
       var value = c.key === "local" ? "main:" + c.name : c.key;
       var role = c.key === "local" ? tr("here.role_main") : tr("here.role_workers", { n: c.workers.length });
-      return opt(value, picked === value, c.name, role + " · " + workerState(computerStateOf(c), L()));
+      var st = computerStateOf(c);
+      return opt(value, c.name, role + (st ? " · " + workerState(st, L()) : ""));
     }).join("");
-    html += opt("none", picked === "none", tr("here.all"), "");
+    html += opt("none", tr("here.all"), "");
     var how = auto.how === "token" ? (auto.tokenGuess ? "here.how_token_guess" : "here.how_token")
       : auto.how === "page" ? "here.how_page" : auto.how === "address" ? "here.how_address" : "here.how_none";
-    html += opt("", !picked, tr("here.auto"), tr(how));
+    html += opt("", tr("here.auto"), tr(how));
+    box.setAttribute("role", "radiogroup");
     box.innerHTML = html;
     var hint = $("[data-computer-hint]");
     if (hint) { hint.textContent = tr("here.guess_hint"); hint.hidden = !hc.guess; }
@@ -5030,16 +5069,31 @@
     btn.addEventListener("click", function () {
       computerDialogTexts();
       if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
-      var on = dlg.querySelector("input:checked") || dlg.querySelector("input");
+      var on = dlg.querySelector('[aria-checked="true"]') || dlg.querySelector("[data-computer-value]");
       if (on) on.focus();
     });
-    // 하나를 고르면 기억하고 닫은 뒤 다시 그린다. 「자동」은 기억을 지운다. 다른 탭은 저장소 이벤트로 따라온다
-    dlg.addEventListener("change", function (ev) {
-      var t = ev.target;
-      if (!t || t.name !== "computer") return;
-      lsSet("rcm.computer", t.value || null);
+    // 고르는 것은 누르기 · Enter · Space 뿐이다 — 기억하고 닫은 뒤 다시 그린다. 「자동」은 기억을 지운다.
+    // 다른 탭은 저장소 이벤트로 따라온다
+    dlg.addEventListener("click", function (ev) {
+      var t = ev.target.closest ? ev.target.closest("[data-computer-value]") : null;
+      if (!t) return;
+      lsSet("rcm.computer", t.getAttribute("data-computer-value") || null);
       dlg.close();
       render();
+    });
+    // 화살표는 초점만 옮긴다(저장하지 않는다). 옮긴 자리가 다음 Tab 의 자리다. Esc 는 대화상자가 닫는다
+    dlg.addEventListener("keydown", function (ev) {
+      var t = ev.target.closest ? ev.target.closest("[data-computer-value]") : null;
+      if (!t) return;
+      var all = $$("[data-computer-value]", dlg), i = all.indexOf(t), to = -1;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowRight") to = (i + 1) % all.length;
+      else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") to = (i - 1 + all.length) % all.length;
+      else if (ev.key === "Home") to = 0;
+      else if (ev.key === "End") to = all.length - 1;
+      if (to < 0) return;
+      ev.preventDefault();
+      all.forEach(function (el, k) { el.setAttribute("tabindex", k === to ? "0" : "-1"); });
+      all[to].focus();   // mutcheck: here-dialog-arrow-saves
     });
     dlg.addEventListener("close", function () { try { btn.focus({ preventScroll: true }); } catch (e) { btn.focus(); } });
     var close = $("[data-computer-close]");
@@ -5054,28 +5108,37 @@
     renderTokenButton(); render(); if (state.view === "store") renderStore();
     if (state.view === "nearby") enterNearby();
   }
+  var STALE = { stale: true };   // `verifyToken` 의 늦은 답을 가르는 표지
   function verifyToken(tok, silent) {
     var status = $("[data-tok-status]");
     if (status && !silent) status.textContent = tr("token.checking");
     var headers = tok ? { Authorization: "Bearer " + tok } : {};
+    // 확인은 겹칠 수 있다(다른 탭의 토큰 · 붙여 넣은 링크 · 늦은 응답). 더 늦게 시작한 확인이 이기고, 먼저 시작한
+    // 확인의 늦은 답은 방금 받은 토큰을 지우거나 되돌리지 못한다(M12 §4.1.4)
+    var seq = ++state.verifySeq;
+    var stale = function () { return seq !== state.verifySeq; };   // mutcheck: here-late-whoami-undoes-token
     return fetch("/api/whoami", { headers: headers, cache: "no-store" }).then(function (r) {
       if (r.status === 401 || r.status === 403) return { bad: true };
       if (!r.ok) throw new Error("http " + r.status);
       return r.json();
     }).then(function (me) {
+      if (stale()) return STALE;
       if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
     }).catch(function () {
       // 네트워크 오류 — 저장값은 지키고 검증만 못 한 것
+      if (stale()) return STALE;
       state.token = tok; state.tokenBad = false;
       if (status) status.textContent = tr("token.kept");
       return null;
     }).then(function (ok) {
-      // 검증하지 못한 토큰(거절 · 네트워크 오류)의 컴퓨터는 이름표에 쓰지 않는다 — 버리고 다시 묻는다(M12 §4.1.2 b)
-      if (ok !== true) dropTokenAnswer();
-      refreshComputer();
+      if (ok === STALE) return null;   // 더 새 확인이 이미 시작됐다 — 그 확인이 화면을 맡는다
+      // 검증하지 못한 토큰(거절 · 네트워크 오류)의 컴퓨터는 이름표에 쓰지 않는다 — 버리고 다시 묻는다(M12 §4.1.2 b).
+      // 다른 토큰으로 안 컴퓨터도 버린다(토큰 대화상자 · 다른 탭)
+      if (ok !== true || (state.here && state.here.how === "token" && state.hereFor !== state.token)) dropTokenAnswer();
+      refreshComputer(ok === null);
       renderTokenButton(); if (ok !== false) fetchStatus(); else render();   // 거절됐으면 상태를 다시 받지 않으니 지금 문서로 다시 그린다
       storeAuthChanged(); return ok;
     });
@@ -5117,8 +5180,13 @@
     window.addEventListener("storage", function (ev) {
       if (ev.key === "rcm.token") {
         state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false;
-        if (state.token) verifyToken(state.token, true);
-        else { dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged(); }
+        if (state.token) {
+          // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
+          var other = state.hereFor !== state.token && !!state.here && state.here.how === "token";
+          if (other) dropTokenAnswer();   // mutcheck: here-token-change-keeps-old-computer
+          verifyToken(state.token, true);
+          if (other) render();
+        } else { dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged(); }
       }
       if (ev.key === "rcm.computer") render();   // 다른 탭에서 컴퓨터를 바꾸면 이 탭도 따라온다
       if (ev.key === "rcm.expanded") { state.expanded = {}; loadExpanded(); renderQueue(); }
@@ -5303,7 +5371,7 @@
     else if (yj.kind === "unknown") y = '<span class="muted">' + esc(tr("summary.queue_unknown")) + "</span>";
     else if (yj.kind === "none") y = '<span class="muted">' + esc(tr("summary.no_jobs")) + "</span>";
     // 잡마다 한 줄(말줄임 · 전문은 title) — 글 길이가 요약 띠의 높이를 바꾸면 그 아래 큐가 통째로 움직인다
-    else y = yj.lines.map(function (l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + jl(l.jobId, "#" + l.jobId) + " " + esc(l.text) + (l.tagText ? ' <span class="muted">' + esc(l.tagText) + "</span>" : "") + "</span>"; }).join("") + (yj.more ? '<span class="sl muted">' + esc(tr("summary.and_more", { n: yj.more })) + "</span>" : "");
+    else y = yj.lines.map(function (l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + (l.tagText ? '<span class="row-tag" data-row-tag>' + esc(l.tagText) + "</span> " : "") + jl(l.jobId, "#" + l.jobId) + " " + esc(l.text) + "</span>"; }).join("") + (yj.more ? '<span class="sl muted">' + esc(tr("summary.and_more", { n: yj.more })) + "</span>" : "");
     // 토큰이 없어도 컴퓨터를 알면 이 컴퓨터의 일만 보인다 — 토큰을 넣으면 내가 낸 작업도 본다는 꼬리(새 버튼은 없다)
     if (yj.addToken) y += '<span class="sl muted">' + esc(tr("here.add_token")) + "</span>";
     $("[data-yours]").innerHTML = (lost ? '<span class="muted">' + esc(tr("summary.last_known")) + "</span>" : "") + y;
@@ -5323,7 +5391,7 @@
         + '<span class="sl muted">' + esc(band.tail.join(" · ")) + "</span>"
         + (nm.others ? otherComputersHtml(nm, tr("here.other", { n: nm.others })) : "");
     }
-    $("[data-stuck]").innerHTML = (lost && nm.kind === "list" ? '<span class="muted">' + esc(tr("summary.last_known")) + "</span><br>" : "") + s;
+    $("[data-stuck]").innerHTML = (lost && (nm.kind === "list" || nm.kind === "clear_here") ?'<span class="muted">' + esc(tr("summary.last_known")) + "</span><br>" : "") + s;
     // 25
     var hs = hereSample(st, multi ? hc : { key: null });
     var host = hs.host;
@@ -9675,7 +9743,7 @@
         state.token = lsGet("rcm.token");
         return Promise.all([refreshComputer(), fetchStatus()]);
       });
-    first.then(function () {
+    first.catch(function () { /* 시작 사슬의 한 갈래가 거절돼도 화면은 나온다 */ }).then(function () {   // mutcheck: here-boot-rejection-blanks-page
       state.bootGate = false;
       state.tz = state.status && state.status.display_timezone ? state.status.display_timezone : null;
       render(); startPolling();

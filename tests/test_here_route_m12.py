@@ -298,9 +298,19 @@ def test_wb15_read_auth_basic_closes_all_three_to_anonymous(tmp_path):
         srv.close()
 
 
-def test_wb30_the_old_documents_and_their_consumers_are_unchanged(tmp_path):
+def test_wb30_the_old_documents_and_their_consumers_are_unchanged(tmp_path, monkeypatch, capsys):
     srv = make(tmp_path)
     try:
+        # 소비자: `rcm top --json` 이 읽는 문서는 스키마 1 그대로다(진짜 서버 → 진짜 CLI)
+        from remote_ci_monitor.cli import main
+
+        (tmp_path / "home").mkdir()
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("RCM_SERVER", f"http://127.0.0.1:{srv.port}")
+        monkeypatch.setenv("RCM_TOKEN", srv.tokens["alice"])
+        assert main(["top", "--json"]) == 0
+        top = json.loads(capsys.readouterr().out)
+        assert top["schema_version"] == 1 and "here" not in top and "computer" not in top
         status, me = srv.req("GET", "/api/whoami", token="alice")
         assert status == 200
         assert set(me) == {"name", "admin", "kind"}, me

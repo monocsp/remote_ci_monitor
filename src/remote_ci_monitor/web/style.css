@@ -145,15 +145,26 @@ button:focus-visible, [tabindex]:focus-visible, summary:focus-visible, input:foc
 .here-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 #computer-btn, .sum .v button.other-btn { touch-action: manipulation; }
 .sum .v button.other-btn { font: 500 14px var(--sans); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-align: left; }
+/* 줄마다 다는 표지(내가 냄 · 이 컴퓨터에서 도는 중 · 이 컴퓨터를 지정)는 줄의 맨 앞에 둔다 — 줄은 한 줄 말줄임이라
+   뒤에 두면 잘린다. 표지는 자기 글이 다 보이는 칩이다 */
+.sum .v .row-tag { display: inline-block; vertical-align: middle; margin-right: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--muted); font: 500 12px/18px var(--sans); white-space: nowrap; }
+/* 이름표는 늘 두 줄 자리를 쓴다 — 표본이 오래돼 나이 글이 길어져 줄이 하나에서 둘로 접혀도 아래를 밀지 않는다.
+   주인 이름은 24 칸으로 줄여 넣으니(`nameCap`) 둘을 넘지 않는다. 전문은 `title` */
+.sum .lab[data-owner] { min-width: 0; min-height: 2lh; }
 .cd-list { display: grid; gap: 8px; }
-.dlg .cd-opt { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; overflow-wrap: anywhere; touch-action: manipulation; }
-.dlg .cd-opt input { width: auto; flex: none; margin: 0; }
+.dlg .cd-opt { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 24px; padding: 6px 10px; text-align: left; overflow-wrap: anywhere; touch-action: manipulation;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: 13px var(--sans); cursor: pointer; }
+.dlg .cd-opt::before { content: "○"; flex: none; color: var(--muted); }
+.dlg .cd-opt[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dlg .cd-opt[aria-checked="true"]::before { content: "●"; color: var(--accent); }
 .cd-meta { color: var(--muted); font-size: 12.5px; }
-/* 손가락이나 좁은 창에서는 새 조작의 표적을 44×44 로 키운다(이웃과의 간격은 8px) */
+/* 손가락이나 좁은 창에서는 새 조작의 누를 자리를 44×44 로 키운다(이웃과의 간격은 8px). 버튼의 보이는 면은 다른 작은
+   버튼과 같게 24px 로 두고 늘어난 자리는 투명하다 */
 @media (pointer: coarse), (max-width: 720px) {
-  #computer-btn, .sum .v button.other-btn { min-width: 44px; min-height: 44px; }
+  .sum .v button.other-btn { min-width: 44px; min-height: 44px; }
+  #computer-btn, #computer-dialog [data-computer-close] { position: relative; isolation: isolate; min-width: 44px; min-height: 44px; padding: 0 12px; background: none; border: 0; }
+  #computer-btn::before, #computer-dialog [data-computer-close]::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 24px; transform: translateY(-50%); border: 1px solid var(--line); border-radius: 6px; background: var(--surface); z-index: -1; }
   .dlg .cd-opt { min-height: 44px; }
-  .dlg .cd-opt input { width: 20px; height: 20px; }
 }
 .sum .v button.jlink { font-family: var(--mono); font-size: 0.9em; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; }
 

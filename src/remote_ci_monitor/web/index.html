@@ -45,14 +45,12 @@
 
   <!-- 요약 세 칸 (항목 23 · 24 · 25) — 5초 안에 답할 세 질문 -->
   <section id="summary" class="summary" aria-label="요약" data-i18n-attr="aria-label:section.summary">
+    <!-- 이 요약이 어느 컴퓨터의 것인가(M12 §4.1) — 원격 워커가 있는 서버에서만 보인다. 글 · 속성은 `renderHere` 가
+         채우고 버튼은 다시 만들지 않는다(초점이 남는다). `data-here-actions` 는 다른 묶음의 버튼 자리다 -->
     <div class="here-line" data-here-line hidden><span class="here-basis" data-here-basis></span><button id="computer-btn" class="btn" type="button" aria-haspopup="dialog" data-i18n="here.change">바꾸기</button><span class="here-actions" data-here-actions hidden></span></div>
     <div class="sum sum-yours" data-c="23"><span class="lab" data-i18n="summary.yours">내 작업</span><span class="v" data-yours>—</span></div>
     <div class="sum sum-stuck" data-c="24"><span class="lab" data-i18n="summary.stuck">확인이 필요한 작업</span><span class="v" data-stuck>—</span></div>
     <div class="sum sum-host" data-c="25"><span class="lab" data-host-lab data-i18n="summary.host">호스트 부하</span><span class="v" data-pressure>—</span></div>
-    <!-- 첫 줄 `data-here-line` 은 이 요약이 어느 컴퓨터의 것인가(M12 §4.1)를 말한다 — 원격 워커가 있는 서버에서만
-         보인다. 글 · 속성은 `renderHere` 가 채우고 버튼은 다시 만들지 않는다(초점이 남는다). `data-here-actions`
-         는 다른 묶음의 버튼 자리다. 이 설명이 줄 뒤에 있는 까닭: 줄 앞의 바이트가 늘면 첫 구문 분석이 `data-host-lab`
-         까지 못 가서 tests/test_web_browser.py 의 준비 검사가 빈 문서를 만난다 -->
   </section>
 
   <!-- 큐 (항목 5 ~ 13) -->
