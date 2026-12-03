@@ -14,6 +14,7 @@ of a key bumps that number and is listed here.
   posts no commit status, so its failure does not block a merge, and it exits 75 instead of 1 when
   the machine could not run the checks. See
   [the Linux check job](CONTRIBUTING.md#the-linux-check-job).
+  ([#344](https://github.com/monocsp/remote_ci_monitor/pull/344))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
