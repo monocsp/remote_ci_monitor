@@ -788,12 +788,14 @@ class CapabilitiesMixin:
         now: datetime,
         placement: str | None = None,
         only: frozenset[str] | None = None,
+        pool: str = DEFAULT_POOL,
     ) -> dict[str, Verdict]:
         """프리셋마다의 판정. `placement` 를 주면 프리셋의 배치가 아니라 그 배치의 차례로 본다.
-        `only` 를 주면 그 이름의 프리셋만 판정한다."""
+        `only` 를 주면 그 이름의 프리셋만 판정한다. `pool` 은 그 워커의 풀이다 — 시운전의 줄이
+        제 풀의 워커를 가린다(M7 PR3 · 결정 527)."""
         report = self.report_of(worker)
         records = self._records(worker, report)
-        view = _bare_view(worker)
+        view = _bare_view(worker, pool)
         return {
             p.name: self._verdict(p, view, report, records, now, placement)
             for p in self.config.presets
@@ -801,6 +803,30 @@ class CapabilitiesMixin:
         }
 
     def _verdict(
+        self,
+        preset: Preset,
+        view: _MachineView,
+        report: CapabilityReport | None,
+        records: list[Any],
+        now: datetime,
+        placement: str | None = None,
+    ) -> Verdict:
+        """(프리셋, 머신) 판정 — 앞의 모든 줄(`_judged`) 뒤에 마지막 줄 하나를 얹는다. 시운전이다(M7
+        PR3 · `trials.py`): 제 풀 밖의 다른 컴퓨터가 `any-capable` 프리셋을 받으려면 같은 결과가
+        증명돼 있어야 한다. 새 줄이 실패해도 문서 전체를 막지 않는다 — 그 프리셋만 모름이다."""
+        v = self._judged(preset, view, report, records, now, placement)
+        out = self._guarded(
+            f"{view.id}/{preset.name}",
+            label="trial verdict",
+            compute=lambda: self._trial_line(  # type: ignore[attr-defined]
+                preset, view, report, now, v, placement
+            ),
+        )
+        if out is None:  # 새 줄이 실패했다 — 그 프리셋만 모름이고 문서는 나간다
+            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING, {})
+        return out
+
+    def _judged(
         self,
         preset: Preset,
         view: _MachineView,
@@ -996,7 +1022,7 @@ class CapabilitiesMixin:
     def claimant_for(self, worker: str, pool: str, now: datetime) -> Claimant:
         """claim 직전의 신원과 받을 수 있는 것(§5.2). 보고가 없으면 capable 은 비어 있다."""
         report = self.report_of(worker)
-        verdicts = self.verdicts_for(worker, now)
+        verdicts = self.verdicts_for(worker, now, pool=pool)
         presets = {p.name: p for p in self.config.presets}
         # 풀로 놓인 잡의 점검 게이트는 풀의 차례로 본다. any-capable 프리셋도 `rcm run --pool` 로 낸
         # 잡은 풀의 잡이고(결정 520), 새 코드가 `checks` 앞에 걸려 게이트를 비켜 가면 안 된다
@@ -1004,7 +1030,9 @@ class CapabilitiesMixin:
             n for n, p in presets.items() if p.checks and p.placement == PLACEMENT_CAPABLE
         )
         pool_verdicts = (
-            self.verdicts_for(worker, now, PLACEMENT_POOL, capable_gates) if capable_gates else {}
+            self.verdicts_for(worker, now, PLACEMENT_POOL, capable_gates, pool)
+            if capable_gates
+            else {}
         )
         # 지금 설정의 placement 로 거르지 않는다 — 잡은 제출 때의 placement 를 지니고(SQL 이
         # `placement = 'capable'` 로 고른다), reload 로 any-capable 을 뗀 프리셋의 대기 잡도 어딘가
@@ -1635,7 +1663,7 @@ class CapabilitiesMixin:
                 continue
             wanted: list[str] = []
             presets = {p.name: p for p in self.config.presets}
-            for preset_name, v in self.verdicts_for(view.id, now).items():
+            for preset_name, v in self.verdicts_for(view.id, now, pool=view.pool).items():
                 preset = presets.get(preset_name)
                 # 그 프리셋의 잡을 **받을 수 있는** 워커에만 건다 — 못 받는 워커에서 점검을 돌리면
                 # 같은 컴퓨터의 둘째 워커가 시뮬레이터를 한 번 더 잡는다(계약 검증 N1)
@@ -1807,6 +1835,12 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                self.sweep_trials()  # type: ignore[attr-defined]
+            except Exception as e:  # noqa: BLE001 — 시운전이 멈춰도 점검은 계속 돈다
+                from remote_ci_monitor.server import _safe
+
+                self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
 
 
 def _frees_itself(note: PlacementNote) -> bool:

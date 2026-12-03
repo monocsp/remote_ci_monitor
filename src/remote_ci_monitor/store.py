@@ -34,6 +34,7 @@ from typing import Any
 from remote_ci_monitor.core import artifacts, outcome
 from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import shelf as shelf_rules
+from remote_ci_monitor.core import trial as trial_rules
 from remote_ci_monitor.core.capability import CheckRecord
 from remote_ci_monitor.core.failures import FailureRow
 from remote_ci_monitor.core.model import (
@@ -46,6 +47,7 @@ from remote_ci_monitor.core.model import (
     EXPIRED,
     FAILED,
     LOST,
+    MODE_GIT_REF,
     PHASE_MATERIALIZING,
     PLACEMENT_CAPABLE,
     PLACEMENT_POOL,
@@ -88,6 +90,7 @@ from remote_ci_monitor.core.reuse import (
 )
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
+from remote_ci_monitor.core.trial import TRIAL_REQUESTER, BaseCandidate
 
 #: 실패 대장 창(`failure_stats`)에서 빼는 요약 코드 — 프로세스가 뜨기 **전**에 서버가 닫은 잡
 #: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다. M11 의
@@ -1892,17 +1895,25 @@ class Store:
         states = (SUCCEEDED, FAILED, TIMED_OUT)
         marks = ",".join("?" * len(states))
         excluded = ",".join("?" * len(WINDOW_EXCLUDED_CODES))
-        ids = [
-            int(r[0])
-            for r in conn.execute(
-                f"SELECT id FROM jobs WHERE key=? AND state IN ({marks}) "
-                "AND finished_at IS NOT NULL "
-                f"AND (summary_code IS NULL OR summary_code NOT IN ({excluded})) "
-                "AND (finished_at < ? OR (finished_at = ? AND id <= ?)) "
-                "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (key, *states, *WINDOW_EXCLUDED_CODES, at, at, job_id, window),
-            ).fetchall()
-        ]
+        opener = conn.execute("SELECT requester_name FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if opener is not None and opener["requester_name"] == TRIAL_REQUESTER:
+            # 시운전을 연 창은 그 잡 하나다(M7 결정 530) — 진짜 잡의 역사와 섞이지 않는다. 시운전의
+            # 실패 이름은 「1 중 1」로 보인다
+            ids = [job_id]
+        else:
+            ids = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT id FROM jobs WHERE key=? AND state IN ({marks}) "
+                    "AND finished_at IS NOT NULL "
+                    f"AND (summary_code IS NULL OR summary_code NOT IN ({excluded})) "
+                    # 시운전 잡은 진짜 잡의 창에 들지 않는다 — 「n 중 m」이 시운전 전과 같아야 한다
+                    "AND requester_name != ? "  # mutcheck: m7-trial-in-failure-window
+                    "AND (finished_at < ? OR (finished_at = ? AND id <= ?)) "
+                    "ORDER BY finished_at DESC, id DESC LIMIT ?",
+                    (key, *states, *WINDOW_EXCLUDED_CODES, TRIAL_REQUESTER, at, at, job_id, window),
+                ).fetchall()
+            ]
         if not ids:
             return [], 0, 0
         id_marks = ",".join("?" * len(ids))
@@ -5668,6 +5679,122 @@ class Store:
             "submitted_at, auto) VALUES (?, ?, ?, ?, ?, ?)",
             (worker, preset, fingerprint_hash, job_id, _ts(now), 1 if auto else 0),
         )
+
+    # ── 시운전(M7 PR3) ──────────────────────────────────────────────────────
+
+    def trial_state_rows(self) -> dict[str, str]:
+        """`server_state` 의 시운전 셈 열쇠(`trial:<워커>:<프리셋>`) 전부 — 열쇠 → 원문(§4.3)."""
+        prefix = trial_rules.STATE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix),
+        )
+        return {r["key"]: r["value"] for r in rows}
+
+    def write_trial_state(self, key: str, value: str) -> None:
+        """셈 열쇠 하나를 쓴다. 한 문장이라 `pending` 을 비우는 것과 셈이 한꺼번에 바뀐다."""
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)", (key, value)
+        )
+
+    def trial_base_candidates(
+        self, preset: str, *, base_host: str, since: datetime, limit: int = 80
+    ) -> list[BaseCandidate]:
+        """분배기 컴퓨터(`base_host`)에서 `since` 뒤에 끝난 그 프리셋의 `git_ref` 잡 — 시운전의 기준
+        후보(§4.3). 늦게 끝난 것부터 `limit` 개다. 성공이거나 실패인 것만 읽고, 어느 잡이 기준이
+        되는지는 순수 규칙(`core/trial.pick_base`)이 가른다.
+
+        `later` 는 그 잡보다 **뒤에 낸** 같은 프리셋의 모든 잡(어떤 상태 · 어떤 컴퓨터든, 시운전은
+        뺀다)이다 — 「맨 끝」인지는 같은 ref(이름 ref) 또는 같은 입력(sha ref)의 더 뒤 잡이 다른 sha
+        로 있는지로 가린다. 옛 행(`host_key` NULL)은 로컬 레인 잡(`worker_name` NULL)만 분배기
+        컴퓨터의 것으로 친다."""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE preset=? AND state IN (?, ?) AND finished_at IS NOT NULL "
+            "AND finished_at >= ? AND (host_key = ? OR (host_key IS NULL AND worker_name IS NULL)) "
+            "ORDER BY finished_at DESC, id DESC LIMIT ?",
+            (preset, SUCCEEDED, FAILED, _ts(since), base_host, int(limit)),
+        ).fetchall()
+        jobs = [
+            j for j in (self._row_to_job(conn, r) for r in rows) if j.source.mode == MODE_GIT_REF
+        ]
+        if not jobs:
+            return []
+        low = min(j.id for j in jobs)
+        later: list[tuple[int, str | None, str | None, dict[str, Any]]] = []
+        for r in conn.execute(
+            "SELECT id, sha, source_json, inputs_json FROM jobs WHERE preset=? AND id > ? "
+            "AND requester_name != ? ORDER BY id",
+            (preset, low, TRIAL_REQUESTER),
+        ):
+            try:
+                ref = json.loads(r["source_json"]).get("ref")
+                inputs = json.loads(r["inputs_json"])
+            except ValueError:
+                continue
+            later.append((int(r["id"]), r["sha"], ref, inputs if isinstance(inputs, dict) else {}))
+        return [
+            BaseCandidate(
+                job_id=j.id,
+                sha=j.source.sha,
+                ref=j.source.ref,
+                inputs=dict(j.inputs),
+                state=j.state,
+                failed_step=j.failed_step,
+                requester=j.requester.name,
+                summary_code=j.summary_code,
+                finished_at=j.finished_at,
+                later=tuple(x for x in later if x[0] > j.id),
+            )
+            for j in jobs
+        ]
+
+    def active_trial_jobs(self) -> list[Job]:
+        """기다리거나 도는 시운전 잡(요청자 `rcm:trial`) — 오래된 것부터."""
+        states = sorted(ACTIVE_STATES)
+        marks = ",".join("?" * len(states))
+        return self._jobs(
+            f"SELECT * FROM jobs WHERE requester_name=? AND state IN ({marks}) ORDER BY id",
+            (TRIAL_REQUESTER, *states),
+        )
+
+    def busy_lanes(self, worker: str) -> set[int]:
+        """그 원격 워커의 레인 가운데 지금 잡이 돌고 있는 것."""
+        marks = ",".join("?" * len(BUSY_STATES))
+        rows = self._conn().execute(
+            f"SELECT lane FROM jobs WHERE worker_name=? AND state IN ({marks}) "
+            "AND lane IS NOT NULL",
+            (worker, *sorted(BUSY_STATES)),
+        )
+        return {int(r["lane"]) for r in rows}
+
+    def waiting_for_worker(self, worker: str, pool: str, capable: Sequence[str]) -> int:
+        """그 워커가 집을 수 있는 대기 잡(시운전은 뺀다)의 수 — 지정한 잡 · 그 풀의 풀 잡 · 그
+        워커가 지금 받을 수 있는 `any-capable` 프리셋의 잡(`capable`). 시운전이 이 수를 보고
+        비킨다."""
+        names = tuple(capable)
+        sql = (
+            "SELECT count(*) AS n FROM jobs WHERE state = ? AND requester_name != ? AND ("
+            "target_worker = ? OR (target_worker IS NULL AND (placement = ? AND pool = ?"
+        )
+        params: list[Any] = [QUEUED, TRIAL_REQUESTER, worker, PLACEMENT_POOL, pool]
+        if names:
+            sql += f" OR (placement = ? AND preset IN ({','.join('?' * len(names))}))"
+            params += [PLACEMENT_CAPABLE, *names]
+        sql += ")))"
+        return int(self._conn().execute(sql, params).fetchone()["n"])
+
+    def group_jobs(self, group: str, *, waiting_only: bool = False) -> int:
+        """그 `concurrency_group` 의 기다리는(`waiting_only`) 또는 기다리거나 도는 잡 수 — 시운전은
+        `waiting_only` 일 때 뺀다(진짜 잡이 시운전 때문에 막혔나)."""
+        states = sorted(WAITING_STATES if waiting_only else ACTIVE_STATES)
+        marks = ",".join("?" * len(states))
+        sql = f"SELECT count(*) AS n FROM jobs WHERE concurrency_group = ? AND state IN ({marks})"
+        params: list[Any] = [group, *states]
+        if waiting_only:
+            sql += " AND requester_name != ?"
+            params.append(TRIAL_REQUESTER)
+        return int(self._conn().execute(sql, params).fetchone()["n"])
 
     def forget_workers(self, cutoff: datetime) -> list[str]:
         """`cutoff` 이전에 마지막으로 보인 워커를 잊는다. 지운 이름을 돌려준다.

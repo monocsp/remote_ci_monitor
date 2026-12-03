@@ -41,6 +41,7 @@ ROW_KEYS = {
     # M5t-a 결정 248 f — 시작한 잡이 돈 머신(원격 `worker`, 로컬은 이 머신 이름, 모르면 null)
     "ran_on",
     "superseded_by",  # M5o — 새 잡에 밀려 취소 중이면 그 잡(키 추가만)
+    "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null(키 추가만)
     "state",
     "reason",
     "lane",
@@ -108,6 +109,7 @@ RECENT_KEYS = {
     # M5t-a 결정 248 f — 돈 머신의 이름. `worker` 의 null(로컬) 관례는 그대로(키 추가만)
     "ran_on",
     "superseded_by",  # M5o — 새 잡에 밀려 취소됐으면 그 잡(키 추가만)
+    "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null(키 추가만)
     "state",
     "exit_code",
     "job_seconds",

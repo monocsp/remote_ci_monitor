@@ -530,7 +530,14 @@ def test_a_reported_remote_machine_has_the_spec_shape(srv):
         "code": "tool_missing",
         "detail": {"tools": [FAKE_TOOL]},
     }
-    assert m["presets"]["anywhere"] == {"state": "eligible", "code": "ok", "detail": {}}
+    # M7 PR3: 사람이 `any-capable` 을 적은 `tree` 프리셋은 시운전할 수 없다(`git_ref` 가 아니다).
+    # 오늘처럼
+    # 받는다는 뜻으로 `ok` 에 까닭이 붙는다 — 증명 없이 받음(명세 §4.3 「증명할 수 없을 때」)
+    assert m["presets"]["anywhere"] == {
+        "state": "eligible",
+        "code": "ok",
+        "detail": {"unproven": "tree_only"},
+    }
     assert (m["presets"]["scenario"]["state"], m["presets"]["scenario"]["code"]) == (
         "unknown",
         "check_needed",

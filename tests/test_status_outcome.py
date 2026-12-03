@@ -187,6 +187,7 @@ NEW_RECENT = frozenset(
         "ran_on",  # M5t-a 결정 248 f — 잡이 돈 머신(계산 값, 시작 전이면 null)
         "log_complete",  # M5t-b §4.6 — 로그를 빠짐없이 받았나(참 · 거짓 · 모름)
         "reused_from",  # M11 — 재사용 잡이면 원본 `{job_id, requester, ran_on, finished_at}`
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_ROW = frozenset(
@@ -214,6 +215,7 @@ NEW_ROW = frozenset(
         "retried_as",
         "max_attempts",
         "ran_on",  # M5t-a 결정 248 f — 잡이 돈 머신(계산 값, 시작 전이면 null)
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_HOST = frozenset({"gpu_note_code", "disk"})  # `disk` 는 M5d-2 §4.6 (가)

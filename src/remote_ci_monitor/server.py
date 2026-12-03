@@ -294,6 +294,7 @@ from remote_ci_monitor.store import (
     TargetGone,
     TokenInfo,
 )
+from remote_ci_monitor.trials import TrialsMixin
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
 
 MAX_JSON_BODY = 64 * 1024
@@ -636,7 +637,9 @@ def shown_pool(job: Job) -> str:
     return job.pool
 
 
-class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, DevicesMixin):
+class App(
+    RemoteWorkersMixin, CapabilitiesMixin, TrialsMixin, ShelfAppMixin, PairingMixin, DevicesMixin
+):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
 
     def __init__(
@@ -779,6 +782,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         self._remote_init()
         self._sync_irreversible()
         self._capabilities_init()
+        self._trials_init()
         self._shelf_init()  # 보관함(M5p) — 전용 전송 슬롯 · zip hold · manifest 캐시
 
     # ── 수명 ────────────────────────────────────────────────────────────────
@@ -991,6 +995,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                 self.tick_schedule()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"schedule: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 진짜 잡이 오면 시운전이 비킨다(M7 PR3) — 5초마다 본다. 셈은 30초 고리의 일이다
+                self.tick_trials()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
 
     def tick_schedule(self, now: datetime | None = None) -> tuple[list[int], list[int]]:
         """예약의 주기 판정(M5s §4.1 · §4.7) — 5초 루프가 부른다. `(expired, promoted)`.
