@@ -1043,9 +1043,14 @@ For a tool that one fixed command can bring to the coordinator's version, say so
 `[[tools]]` entry:
 
 ```toml
+[[probes]]
+name = "flutter"
+argv = ["flutter", "--version", "--machine"]
+
 [[tools]]
-name = "fvm"
-docs = "https://example.org/fvm/install"
+name = "flutter"
+docs = "https://docs.flutter.dev/install/manual"
+install = { darwin = "brew install fvm, then fvm install <version> and fvm global <version>" }  # text, shown, never run
 install_argv = { darwin = [["brew", "install", "fvm"], ["fvm", "install", "{version}"], ["fvm", "global", "{version}"]] }
 install_admin = []                  # OS keys whose steps run as an administrator
 version_probe = "flutter"           # the [[probes]] entry whose value gives {version}; default: the tool's name
@@ -1053,21 +1058,28 @@ version_capture = '"frameworkVersion": "([0-9][0-9.]*)"'   # one group, applied 
 bin_dirs = { darwin = ["~/fvm/default/bin"] }   # put before the worker service's PATH after the steps
 ```
 
+The steps start with `brew` and `fvm`, which this config does not describe, so they are allowed.
+A step may not start with the tool's own name or a probe's program (`flutter` here).
+
 The server checks all of it at start and at `rcm reload`, and a mistake names the tool:
 
 - `install_argv` keys are `darwin`, `linux` and `any`. A value is 1 to 8 steps, a step is 1 to 32
   strings, and the steps run without a shell. Each string is one line without control characters
   (zero-width and bidirectional marks count) and the only placeholder is `{version}`.
-- `argv[0]` is a bare name or an absolute path. Its basename is not `sudo`, `su`, `doas`, `pkexec`,
-  a shell (`sh` `bash` `zsh` `dash` `ksh` `fish` `csh` `tcsh`), `env`, `osascript`, `perl`, `ruby`
-  or anything starting with `python`. It is also not a tool name or a probe's `argv[0]` of this
-  same config, so core rcm never has to name a program. `argv[1]` is not `-c`, `-e`, `-E`,
-  `--eval` or `--command`.
+- `argv[0]` is a bare name or an absolute path. Its basename, whatever its case (a Mac volume
+  usually ignores case), is not `sudo`, `su`, `doas`, `pkexec`, a shell (`sh` `bash` `zsh` `dash`
+  `ksh` `fish` `csh` `tcsh`), `env`, `osascript`, a program that starts another one (`busybox`
+  `nohup` `nice` `xargs` `time` `timeout` `stdbuf` `setsid`) or anything starting with `python`,
+  `perl` or `ruby` (so `perl5.34` is out too). It is also not a tool name or a probe's `argv[0]`
+  of this same config, so core rcm never has to name a program. `argv[1]` is not `-c`, `-e`, `-E`,
+  `--eval`, `--command` or `--eval=…` and `--command=…`.
 - `{version}` is the first group of `version_capture` (a regular expression of at most 120
   characters with exactly one group) searched in the `version_probe`'s reference. It must look
-  like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line.
+  like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line. A
+  pattern with a repeat inside a repeat, or a branch inside one (`(a+)+b`), is refused: a worker
+  would run it on text the coordinator sent.
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
-  are absolute or start with `~/`, hold no `..`, and may hold `{version}`.
+  are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
 
 A worker checks each step again after filling in `{version}`: the server's word is not enough. A
 step that fails the check is not offered. Most tools can only be matched by a person (Xcode from
@@ -1084,13 +1096,14 @@ vendor or build line that differs makes "differs"):
 | `same` | the probe applies to this machine and both values are `ok` and equal | 「일치」 / `same as coordinator` |
 | `differs` | applies, both `ok`, not equal | 「불일치」 / `differs from coordinator`, with both values in the title |
 | `missing` | applies, and the probe is missing on this machine | nothing: the existing word 「없음」 / `missing` stays |
-| `uncompared` | applies, and the coordinator has no value, or the probe failed or timed out here | 「견주지 못함」 / `not compared`, the title says why |
+| `uncompared` | applies, and the coordinator has no value (also an empty one), or the probe failed, printed nothing or timed out here (a value held over from the last good round does not count) | 「견주지 못함」 / `not compared`, the title says why; no tag when the probe is missing here |
 | `not_needed` | no preset this machine can receive requires a tool that reads this probe | nothing |
 
 "Applies" means a preset in the machine's pool (or any-capable) `requires` a tool whose
 `version_probe` (default: the tool's name) is that probe. The coordinator's own `@local` probes
 have no `coordinator_match`, and a document without it (an older server) draws no tag. While the
-coordinator has no value, an applying probe reads `uncompared` whatever its state here is.
+coordinator has no value, an applying probe reads `uncompared` whatever its state here is (the web
+page still shows only the word `missing` for a probe that is missing).
 
 A server from before this release does not know these `[[tools]]` keys and refuses to start on
 them, so remove them before rolling back.

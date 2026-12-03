@@ -206,3 +206,88 @@ def test_in94_the_only_placeholder_is_version_and_a_filled_step_passes_again():
 def test_in94_a_step_has_one_to_thirty_two_strings():
     assert tool_argv_problem(["brew", *["a"] * 31], frozenset()) is None
     assert tool_argv_problem(["brew", *["a"] * 32], frozenset())
+
+
+# ══ 격리 검토 1라운드(batch-2) ═══════════════════════════════════════════════════════════════════
+
+CONFIG_DOC = Path(__file__).resolve().parents[1] / "docs" / "configuration.md"
+
+
+def test_in94_the_example_in_the_configuration_guide_loads(tmp_path):
+    # Opus #3: 문서의 `[[tools]]` 예가 실제로 읽힌다(도구 이름 `flutter` 는 그 프로브 `flutter`)
+    text = CONFIG_DOC.read_text(encoding="utf-8")
+    start = text.index("#### Matching the coordinator's versions")
+    block = text[start:].split("```toml\n", 1)[1].split("\n```", 1)[0]
+    p = tmp_path / "server.toml"
+    p.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n\n{block}\n', encoding="utf-8")
+    cfg = load_server_config(p, environ={}, check_tools=False)
+    tool = next(t for t in cfg.tools if t.name == "flutter")
+    assert tool.install_argv["darwin"][1] == ("fvm", "install", "{version}")
+    assert tool.version_probe == "flutter" and tool.version_capture and tool.bin_dirs
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "/bin/BASH",
+        "/usr/bin/SUDO",
+        "Sudo",
+        "PERL",
+        "ſudo",  # U+017F: casefold 는 `sudo` 로 접는다
+        "Python3",
+        "ENV",
+        "perl5.34",
+        "ruby3.2",
+        "busybox",
+        "nohup",
+        "nice",
+        "xargs",
+        "time",
+        "timeout",
+        "stdbuf",
+        "setsid",
+    ],
+)
+def test_in94_the_refusal_ignores_case_and_covers_versioned_interpreters_and_wrappers(program):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem([program, "x"], frozenset()), program
+
+
+def test_in94_a_described_program_is_matched_without_case():
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem(["Node", "x.js"], frozenset({"node"}))
+    assert tool_argv_problem(["node", "x.js"], frozenset({"NODE"}))
+
+
+@pytest.mark.parametrize("flag", ["--eval=process.exit()", "--command=x", "--EVAL=x"])
+def test_in94_a_code_flag_with_an_equals_sign_is_refused(flag):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem(["brew", flag], frozenset())
+
+
+def test_in94_a_bin_dir_holds_no_path_separator(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, 'bin_dirs = { darwin = ["/opt/x:."] }')
+    assert TOOL in str(e.value) and "':'" in str(e.value)
+
+
+@pytest.mark.parametrize("pattern", ["(a+)+b", "(a*)*b", "((?:a|aa)+)b", "([0-9]+)+\\."])
+def test_in94_a_capture_that_can_backtrack_forever_is_refused(tmp_path, pattern):
+    # Sonnet T12: 되풀이 안의 되풀이 · 되풀이 안의 갈래
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value) and "backtrack" in str(e.value)
+
+
+def test_in94_the_captures_the_guide_and_the_catalog_use_still_load(tmp_path):
+    for pattern in (
+        r'"frameworkVersion": "([0-9][0-9.]*)"',
+        r"Python ([0-9]+\.[0-9]+)",
+        r"^v([0-9]+)\.",
+        r'version "([0-9]+)',
+    ):
+        cfg = load(tmp_path, f"version_capture = '{pattern}'")
+        assert cfg.tools[-1].version_capture == pattern

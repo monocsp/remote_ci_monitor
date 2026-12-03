@@ -1176,10 +1176,23 @@ STEP_REFUSED_PROGRAMS = frozenset(
         "osascript",
         "perl",
         "ruby",
+        # 다른 프로그램을 대신 띄우는 것 — 앞의 목록을 우회하는 길이다(검토 1라운드, 명세보다 넓다)
+        "busybox",
+        "nohup",
+        "nice",
+        "xargs",
+        "time",
+        "timeout",
+        "stdbuf",
+        "setsid",
     }
 )
-#: 명령줄에 준 코드를 바로 돌리는 플래그 — 설정이 기술하지 않는 해석기까지 막는다
+#: 판 번호가 붙은 해석기(`perl5.34` · `ruby3.2` · `python3.13`)를 한 번에 막는 이름의 앞부분
+STEP_REFUSED_PREFIXES = ("python", "perl", "ruby")
+#: 명령줄에 준 코드를 바로 돌리는 플래그 — 설정이 기술하지 않는 해석기까지 막는다.
+#: `--eval=…` · `--command=…` 꼴도 같다
 STEP_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "--command"})
+STEP_CODE_FLAG_PREFIXES = ("--eval=", "--command=")
 #: 도구 이름의 길이 상한 — doctor 가 서버가 준 이름을 자르는 길이와 같다
 TOOL_NAME_MAX = 64
 
@@ -1313,18 +1326,97 @@ def tool_argv_problem(argv: Any, described: frozenset[str]) -> str | None:
     name = os.path.basename(program)
     if not name:
         return f"argv[0] must name a program, got {program!r}"
-    if name in STEP_REFUSED_PROGRAMS or name.startswith("python"):
+    # 대소문자를 가리지 않는다: macOS 의 볼륨은 보통 가리지 않아 `/bin/BASH` 도 진짜 bash 를 연다.
+    # `casefold` 라서 `ſudo`(U+017F)도 `sudo` 로 접힌다
+    folded = name.casefold()
+    if folded in STEP_REFUSED_PROGRAMS or folded.startswith(STEP_REFUSED_PREFIXES):
         return (
-            f"argv[0] {name!r} is a program a step may not run (privilege, shell, env or "
-            "interpreter)"
+            f"argv[0] {name!r} is a program a step may not run (privilege, shell, env, "
+            "wrapper or interpreter)"
         )
-    if name in described:
+    if folded in {d.casefold() for d in described}:
         return (
             f"argv[0] {name!r} is a tool or probe program this config describes — a step may "
             "not run it"
         )
-    if len(argv) > 1 and argv[1] in STEP_CODE_FLAGS:
-        return f"argv[1] {argv[1]!r} runs code given on the command line"
+    if len(argv) > 1:
+        flag = argv[1].casefold()
+        if argv[1] in STEP_CODE_FLAGS or flag.startswith(STEP_CODE_FLAG_PREFIXES):
+            return f"argv[1] {argv[1]!r} runs code given on the command line"
+    return None
+
+
+def version_capture_problem(pattern: Any) -> str | None:
+    """`version_capture` 가 규칙을 어기면 그 이유 한 줄, 아니면 None. 서버가 기동할 때와 서브가 받은
+    값을 쓰기 전에 같은 함수를 부른다. 정규식 하나(120 자 이하, 컴파일, 그룹이 정확히 하나)에 더해
+    **되풀이 안의 되풀이나 갈래**를 거절한다 — 코디네이터가 보낸 글이 서브의 doctor 를 멈추게 하지
+    못한다(`(a+)+b` 가 그 예다)."""
+    if not isinstance(pattern, str) or not pattern or len(pattern) > VERSION_CAPTURE_MAX:
+        return (
+            f"version_capture must be a regular expression of 1 to {VERSION_CAPTURE_MAX} characters"
+        )
+    try:
+        compiled = re.compile(pattern)
+    except re.error as e:
+        return f"version_capture does not compile: {e}"
+    if compiled.groups != 1:
+        return f"version_capture must hold exactly one group, got {compiled.groups}"
+    from re import _constants as c
+    from re import _parser as p
+
+    repeats = (c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT)
+
+    def has_branch(tree: Any) -> bool:
+        for op, av in tree:
+            if op is c.BRANCH:
+                return True
+            if op in repeats and has_branch(av[2]):
+                return True
+            if op is c.SUBPATTERN and has_branch(av[3]):
+                return True
+        return False
+
+    def backtracks(tree: Any, inside: bool) -> bool:
+        for op, av in tree:
+            if op in repeats:
+                big = av[1] > 1
+                if big and (inside or has_branch(av[2])):
+                    return True
+                if backtracks(av[2], inside or big):
+                    return True
+            elif op is c.SUBPATTERN:
+                if backtracks(av[3], inside):
+                    return True
+            elif op is c.BRANCH:
+                if any(backtracks(b, inside) for b in av[1]):
+                    return True
+            elif op in (c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP):
+                if backtracks(av[1] if op is not c.ATOMIC_GROUP else av, inside):
+                    return True
+        return False
+
+    if backtracks(p.parse(pattern), False):
+        return "version_capture can backtrack without end (a repeat inside a repeat or branch)"
+    return None
+
+
+def bin_dir_problem(path: Any) -> str | None:
+    """`bin_dirs` 의 한 항목이 규칙을 어기면 그 이유(절대 경로 또는 `~/` 로 시작, `..` · 경로 구분자
+    `:` · `{version}` 밖의 자리표 없음). 서버와 서브가 같은 함수를 쓴다."""
+    if not isinstance(path, str):
+        return "is not a folder"
+    problem = _step_text_problem(path)
+    if problem:
+        return problem
+    if not (path.startswith("/") or path.startswith("~/")):
+        return "must be absolute or start with ~/"
+    if ".." in path.split("/"):
+        return "must not hold .."
+    if ":" in path:
+        return "must not hold ':' (it would add a second folder to PATH)"
+    rest = path.replace(VERSION_PLACEHOLDER, "")
+    if "{" in rest or "}" in rest:
+        return f"holds a placeholder other than {VERSION_PLACEHOLDER}"
     return None
 
 
@@ -1383,18 +1475,10 @@ def _parse_version_probe(where: str, raw: Any) -> str | None:
 def _parse_version_capture(where: str, raw: Any) -> str | None:
     if raw is None:
         return None
-    if not isinstance(raw, str) or not raw or len(raw) > VERSION_CAPTURE_MAX:
-        raise ConfigError(
-            f"{where}: version_capture must be a regular expression of 1 to "
-            f"{VERSION_CAPTURE_MAX} characters"
-        )
-    try:
-        groups = re.compile(raw).groups
-    except re.error as e:
-        raise ConfigError(f"{where}: version_capture does not compile: {e}") from None
-    if groups != 1:
-        raise ConfigError(f"{where}: version_capture must hold exactly one group, got {groups}")
-    return raw
+    problem = version_capture_problem(raw)
+    if problem:
+        raise ConfigError(f"{where}: {problem}")
+    return str(raw)
 
 
 def _parse_bin_dirs(where: str, raw: Any) -> dict[str, tuple[str, ...]]:
@@ -1403,14 +1487,7 @@ def _parse_bin_dirs(where: str, raw: Any) -> dict[str, tuple[str, ...]]:
         if not isinstance(dirs, list) or any(not isinstance(d, str) for d in dirs):
             raise ConfigError(f"{where}: bin_dirs.{os_key} must be a list of folders")
         for d in dirs:
-            problem = _step_text_problem(d)
-            if problem is None and not (d.startswith("/") or d.startswith("~/")):
-                problem = "must be absolute or start with ~/"
-            if problem is None and ".." in d.split("/"):
-                problem = "must not hold .."
-            rest = d.replace(VERSION_PLACEHOLDER, "")
-            if problem is None and ("{" in rest or "}" in rest):
-                problem = f"holds a placeholder other than {VERSION_PLACEHOLDER}"
+            problem = bin_dir_problem(d)
             if problem:
                 raise ConfigError(f"{where}: bin_dirs.{os_key} {d!r} {problem}")
         out[os_key] = tuple(dirs)
