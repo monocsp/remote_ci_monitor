@@ -425,6 +425,63 @@ def test_a_folder_that_stays_is_given_up_after_two_seconds(tmp_path, monkeypatch
     assert top.exists()
 
 
+def slow_first_sweep(monkeypatch, clock: Clock, *, skip: bool) -> None:
+    """첫 훑기가 5 초 걸린다. `skip` 이면 그 훑기는 아무것도 못 지운다."""
+    real, calls = winfiles.shutil.rmtree, []
+
+    def rmtree(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            clock.now += 5.0
+            if skip:
+                return
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(winfiles.shutil, "rmtree", rmtree)
+
+
+def test_a_slow_first_sweep_still_leaves_time_to_try_again(tmp_path, monkeypatch):
+    """2 초는 다시 하는 시간이다. 큰 폴더를 오래 훑었다고 잠깐 막힌 파일을 포기하지 않는다."""
+    top, clock = tmp_path / "ws", Clock()
+    top.mkdir()
+    slow_first_sweep(monkeypatch, clock, skip=True)
+    assert winfiles.remove_tree(top, clock=clock, sleep=clock.sleep) is True
+    assert not top.exists()
+
+
+def test_a_folder_that_cannot_be_looked_at_is_not_removed(tmp_path, monkeypatch):
+    """`os.path.lexists` 는 볼 수 없는 경로에도 거짓이다. 「없다」만 지워진 것이다."""
+    top, clock = tmp_path / "ws", Clock()
+    top.mkdir()
+    (top / "f").write_text("x")
+    real = os.lstat
+
+    def lstat(path, **kwargs):
+        if os.fspath(path) == os.fspath(top):
+            raise PermissionError(13, "no")
+        return real(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(winfiles.os, "lstat", lstat)
+        answer = winfiles.remove_tree(top, clock=clock, sleep=clock.sleep)
+    assert answer is False
+    assert (top / "f").exists()
+
+
+def test_the_retired_rmtree_argument_is_used_only_where_it_is_the_only_one(tmp_path, monkeypatch):
+    """`onerror` 는 3.12 부터 쓰지 말라는 인자고 `onexc` 는 3.11 에 없다."""
+    top, seen, real = tmp_path / "ws", [], winfiles.shutil.rmtree
+    top.mkdir()
+
+    def rmtree(path, **kwargs):
+        seen.extend(kwargs)
+        real(path, **kwargs)
+
+    monkeypatch.setattr(winfiles.shutil, "rmtree", rmtree)
+    assert winfiles.remove_tree(top) is True
+    assert seen == ["onexc" if sys.version_info >= (3, 12) else "onerror"]
+
+
 def test_removing_a_link_leaves_what_it_points_at(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -933,6 +990,51 @@ def test_a_file_being_read_is_replaced_once_the_reader_is_done(tmp_path):
     assert dst.read_text() == "new" and len(clock.slept) == 3
 
 
+@windows_only
+def test_a_file_held_through_a_slow_first_sweep_is_removed_once_it_is_free(tmp_path, monkeypatch):
+    top, clock = tmp_path / "ws", Clock()
+    top.mkdir()
+    (top / "held").write_text("x")
+    slow_first_sweep(monkeypatch, clock, skip=False)
+    reader = (top / "held").open()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        reader.close()
+
+    try:
+        assert winfiles.remove_tree(top, clock=clock, sleep=sleep) is True
+    finally:
+        reader.close()
+    assert not top.exists() and len(clock.slept) == 1
+
+
+@windows_only
+def test_a_real_folder_that_refuses_to_be_looked_at_is_not_removed(tmp_path):
+    """파이썬은 거절된 폴더를 부모의 목록에서 다시 찾으므로 둘 다 막는다."""
+    parent = tmp_path / "parent"
+    top = parent / "ws"
+    top.mkdir(parents=True)
+    (top / "f").write_text("x")
+    denied = {top: "(RA,RD)", parent: "(RD)"}
+    clock = Clock()
+    try:
+        for path, rights in denied.items():
+            subprocess.run(
+                ["icacls", str(path), "/deny", f"*S-1-1-0:{rights}"],
+                check=True,
+                capture_output=True,
+            )
+        with pytest.raises(PermissionError):
+            os.lstat(top)
+        answer = winfiles.remove_tree(top, clock=clock, sleep=clock.sleep)
+    finally:
+        for path in (parent, top):
+            subprocess.run(["icacls", str(path), "/remove:d", "*S-1-1-0"], capture_output=True)
+    assert answer is False
+    assert (top / "f").exists()
+
+
 def make_junction(link: Path, target: Path) -> None:
     subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
@@ -958,6 +1060,37 @@ def test_removing_a_junction_keeps_the_files_behind_it(tmp_path):
         assert not os.access(keep, os.W_OK), "바깥 파일의 읽기 전용을 풀었다"
     finally:
         keep.chmod(stat.S_IWRITE)
+
+
+@windows_only
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_a_read_only_link_is_removed_and_its_target_stays_read_only(tmp_path, kind):
+    """Windows 의 `os.chmod` 는 링크 자신을 고친다. 풀지 않으면 그 링크는 지워지지 않는다."""
+    outside, top = tmp_path / "outside", tmp_path / "ws"
+    outside.mkdir()
+    top.mkdir()
+    links = [top / "inside", tmp_path / "alone"]
+    clock = Clock()
+    outside.chmod(stat.S_IREAD)
+    try:
+        for link in links:
+            if kind == "junction":
+                make_junction(link, outside)
+            else:
+                try:
+                    link.symlink_to(outside, target_is_directory=True)
+                except OSError:
+                    pytest.skip("this account cannot create symbolic links")
+            link.chmod(stat.S_IREAD)
+            assert link.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        for path in (top, links[1]):
+            assert winfiles.remove_tree(path, clock=clock, sleep=clock.sleep) is True
+            assert not os.path.lexists(path)
+        assert outside.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    finally:
+        for path in (outside, *links):
+            if os.path.lexists(path):
+                path.chmod(stat.S_IWRITE)
 
 
 @windows_only

@@ -21,6 +21,7 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -58,38 +59,55 @@ def replace(
 def remove_tree(
     path: PathLike, *, clock: Clock = time.monotonic, sleep: Sleep = time.sleep
 ) -> bool:
-    """폴더를 지운다. 다 지워졌으면(처음부터 없었어도) 참, 남았으면 거짓이다. 예외를 내지 않는다.
+    """폴더를 지운다. 다 지워졌으면(처음부터 없었어도) 참, 남았거나 볼 수 없으면 거짓이다. 예외를
+    내지 않는다.
 
     읽기 전용은 풀고 지운다. 막히면 2 초까지 다시 하고, 2 초를 세는 것은 다시 하는 시간이다 — 큰
-    폴더의 첫 훑기는 끝까지 한다. 정션과 심링크는 링크만 지우고 가리키는 곳은 건드리지 않는다."""
-    deadline = clock() + RETRY_SECONDS
-    while True:
-        if not os.path.lexists(path):
-            return True
+    폴더의 첫 훑기는 끝까지 하고 시계는 그 뒤에 돈다. 정션과 심링크는 링크만 지우고 가리키는 곳은
+    건드리지 않는다."""
+    deadline = None
+    while not _gone(path):
         if is_reparse(path):
             _remove_link(path)
+        elif sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_remove_read_only)
         else:
             shutil.rmtree(path, onerror=_remove_read_only)
-        if not os.path.lexists(path):
-            return True
-        if clock() >= deadline:
+        if _gone(path):
+            break
+        if deadline is None:
+            deadline = clock() + RETRY_SECONDS
+        elif clock() >= deadline:
             return False
         sleep(RETRY_STEP_SECONDS)
+    return True
+
+
+def _gone(path: PathLike) -> bool:
+    """그 이름이 없는가. `os.path.lexists` 와 달리 볼 수 없는 것은 없는 것이 아니다."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, ValueError):  # ValueError 는 파일 이름이 될 수 없는 글자다
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def _remove_link(path: PathLike) -> None:
     for remove in (os.unlink, os.rmdir):  # 폴더 링크를 어느 쪽이 지우는지는 종류마다 다르다
-        with contextlib.suppress(OSError):
-            remove(path)
-            return
+        _remove_read_only(remove, path)
 
 
-def _remove_read_only(function: Callable[..., Any], path: str, _info: Any) -> None:
-    """`rmtree` 가 막힌 것 하나: 읽기 전용을 풀고 한 번 더. 남은 것은 다음 훑기가 본다."""
+def _remove_read_only(function: Callable[..., Any], path: PathLike, _info: Any = None) -> None:
+    """막힌 것 하나: 읽기 전용을 풀고 지운다. 남은 것은 다음 훑기가 본다.
+
+    Windows 의 `os.chmod` 는 정션이든 심링크든 링크 자신을 고친다(3.12 에서 잼). 읽기 전용인
+    링크도 풀어야 지워진다. POSIX 에서는 가리키는 곳을 고치므로 링크에 부르지 않는다."""
     if function not in (os.unlink, os.rmdir):
         return  # 폴더를 못 열었다 — 여기서 부르면 fd 나 빈칸을 지우려 든다
     with contextlib.suppress(OSError):
-        if not os.path.islink(path):
+        if winapi.IS_WINDOWS or not os.path.islink(path):
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
         function(path)
 
