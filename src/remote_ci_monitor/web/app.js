@@ -541,8 +541,8 @@
     return poolsOf(status).slice(1).some(function (p) { return !!p && Array.isArray(p.queue) && p.queue.length > 0; });
   }
   /** 그 풀에 등록된 원격 워커를 머신마다 하나로(`server.workers[]` 는 레인마다 한 항목이다). 일하는
-      레인이 하나라도 있으면 `busy`, 노는 레인이 하나라도 있으면 `idle` — `held` · `down` 은 모든
-      레인이 그럴 때만이다. */
+      레인이 하나라도 있으면 `busy`, 그다음으로 노는 레인이 하나라도 있으면 `idle` 이다. 둘 다 없으면
+      첫 레인의 상태를 쓴다. */
   function poolMachines(status, pool) {
     var all = ((status || {}).server || {}).workers;
     var byName = {}, out = [];

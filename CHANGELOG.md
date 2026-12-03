@@ -42,11 +42,13 @@ of a key bumps that number and is listed here.
 - **The queue page shows a pool that has workers but no jobs.** A newly connected machine's pool used
   to stay out of the queue until its first job. It now has one line under the queue, such as
   `linux · build-01 idle · no jobs`. A worker that is down shows when it was last heard, and a paused
-  server says so. When no preset can go to the pool, the line says that too. A server with one pool
-  looks the same as before, and so does a pool without a registered worker. "Jobs wait in other pools"
-  is said only when another pool really has a job, not when its queue could not be read. `/api/status`
-  has a new key, `pools[].presets_count`: how many presets a worker of that pool can be given, or
-  `null` when the server could not count them. `schema_version` stays 1.
+  server says so. When the configuration sends no preset to the pool's remote workers, the line says
+  that too. A server with one pool looks the same as before, and so does a pool without a registered
+  worker. "Jobs wait in other pools" is said only when another pool really has a job, not when its
+  queue could not be read. `/api/status` has a new key, `pools[].presets_count`: how many presets the
+  configuration lets a remote worker of that pool take, or `null` when the server could not count
+  them. `local_only` presets are not counted, and whether a machine has the tools a preset `requires`
+  is not looked at. `schema_version` stays 1.
   ([#356](https://github.com/monocsp/remote_ci_monitor/pull/356))
 
 ### Changed
