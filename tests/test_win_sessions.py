@@ -152,9 +152,17 @@ def test_nw73_the_same_process_still_alive_is_unknown(windows, tmp_path):
     unknown_after_the_wait(windows, tmp_path)
 
 
-@pytest.mark.parametrize("start", ["linux:1", None])
-def test_a_record_without_a_windows_start_proves_nothing(windows, tmp_path, start):
-    unknown_after_the_wait(windows, tmp_path, start=start)
+def test_a_record_without_a_start_does_not_name_the_live_process(windows, tmp_path):
+    unknown_after_the_wait(windows, tmp_path, start=None)
+
+
+@pytest.mark.parametrize("opened", [api_error(87), 9])
+@pytest.mark.parametrize("start", ["linux:1", "ps:Thu Dec  3 10:00:00 2026", "win:", 7])
+def test_a_record_of_another_system_says_nothing_about_a_pid_here(windows, tmp_path, start, opened):
+    """폴더를 함께 쓰는 다른 컴퓨터의 잡이다. 그 번호가 여기 없다고 그 잡이 끝난 것은 아니다."""
+    fake, clock = windows(opened)
+    assert judge(dead_job(tmp_path, pgid=PID, start=start)) == (rw.UNKNOWN, NOT_TOUCHED)
+    assert (fake.sent, clock.now) == ([], 100.0)  # 기다려도 답이 바뀌지 않는다
 
 
 @pytest.mark.parametrize("first", [9, api_error(5), api_error(8)])

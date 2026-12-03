@@ -1573,7 +1573,11 @@ def _judge_windows_orphan(
 
     확인됨은 둘이다: pid 가 없거나, 생성 시각을 읽었고 적어 둔 것과 다르다(pid 재사용). 같은 리더가
     아직 보이는 것은 커널이 끝내는 짧은 사이다. 그것과 알 수 없는 것은 몫에서 기다려 보고, 그래도
-    있으면 모름이다."""
+    있으면 모름이다. 다른 OS 가 적은 시각(`linux:` · `ps:`)이면 그 pid 는 이 컴퓨터의 번호가
+    아니므로 pid 를 보지 않고 모름이다."""
+    if recorded is not None and not _start_valid(recorded):  # mutcheck: win-foreign-record-gone
+        log(f"orphan #{job_dir.name}: cannot verify process {pid} — not touching it")
+        return UNKNOWN
     if not _windows_alive(pid):  # mutcheck: win-orphan-signals-live-pid
         return CONFIRMED
     now = process_start(pid)
