@@ -1210,45 +1210,63 @@ class _Redo(Exception):
         self.search, self.saw = search, saw
 
 
-def _why_not_main(args: argparse.Namespace, world: World, roles_here: list[str]) -> str | None:
+def _why_not_main(
+    args: argparse.Namespace, world: World, roles_here: list[str]
+) -> tuple[str, str] | None:
     """이 실행이 묻지 않고 메인이 되면 안 되는 까닭 — 이 컴퓨터가 이미 설정이 있거나 워커 ·
-    클라이언트의 깃발을 줬다. 근거마다 무엇을 찾았는지 한 줄이고, 없으면 None 이다."""
+    클라이언트의 깃발을 줬다. 근거마다 `(무엇을 찾았나, 그래도 메인이 되려면 할 단계)` 이고 없으면
+    None 이다. 단계는 따라 하면 통하는 것이다."""
     from remote_ci_monitor.config import user_config_dir
 
     here = user_config_dir()
     # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크도 있는 것이다)
     seen = [f for f in (here / n for n in ("worker.toml", "client.toml")) if os.path.lexists(f)]
     if seen:  # mutcheck: m9-default-config-becomes-main
-        return f"this machine already has a worker or client config ({seen[0]})"
+        return f"this machine already has a worker or client config ({seen[0]})", _ANYWAY
     # 역할 읽기(`scan_roles`)가 찾은 것: `RCM_TOKEN` · `RCM_SERVER` · `RCM_WORKER_TOKEN` 같은
     # 환경 변수, `./rcm.toml`, 옛 자리 `~/.config/rcm/client.toml`
     if roles_here:  # mutcheck: m9-worker-config-becomes-main
         return (
             f"this machine already has a client or worker setup ({', '.join(roles_here)}) — "
             "in the environment or a config folder"
-        )
+        ), _ANYWAY
     # `--config` 가 이미 있는 파일을 가리킨다(`--force config` 가 남의 설정을 덮지 못하게)
     target = getattr(args, "config", None)
     named = Path(target).expanduser() if target is not None else None
     if named is not None and os.path.lexists(named):  # mutcheck: m9-config-target-becomes-main
-        return f"--config names a file that already exists ({named})"
+        return (
+            f"--config names a file that already exists ({named})",
+            f"use another --config path (an existing file is not replaced without --force) with "
+            f"{HOW_MAIN}",
+        )
     # 이 컴퓨터에 설치된 rcm 서비스(이름표가 무엇이든). 다른 프로그램의 읽지 못한 파일은 아니다
     installed = [svc for svc in world.services() if svc.warning is None or svc.problem]
     if installed:  # mutcheck: m9-installed-service-becomes-main
-        return f"this machine already has an rcm service ({installed[0].file})"
+        if installed[0].problem:  # 읽지 못하는 서비스는 그대로 두면 쓰기 직전에 거절된다
+            fix = f"fix or remove that service file first, then pass {HOW_MAIN}"
+        else:
+            fix = _ANYWAY
+        return f"this machine already has an rcm service ({installed[0].file})", fix
     # 워커 · 클라이언트만 쓰는 깃발
     for name, who in (("pool", "a worker"), ("lanes", "a worker"), ("by", "a client")):
         if getattr(args, name, None) is not None:  # mutcheck: m9-worker-flag-becomes-main
-            return f"--{name} is for {who}, not for a coordinator"
+            return (
+                f"--{name} is for {who}, not for a coordinator",
+                f"to make it one anyway, drop --{name} and pass {HOW_MAIN}, or turn the main on "
+                "and run this again",
+            )
     return None
 
 
-def _stays_line(reason: str) -> str:
+#: 메인이 되는 인자(묻지 않고 메인이 될 때와 같다)
+HOW_MAIN = "--role coordinator-worker --bind 0.0.0.0 --advertise"
+_ANYWAY = f"to make it one anyway, pass {HOW_MAIN}"
+
+
+def _stays_line(why: tuple[str, str]) -> str:
     """묻지 않고 메인이 되지 않은 까닭과 그래도 되려면 무엇을 하면 되는지 한 줄."""
-    return (
-        f"{reason} — it was not made a coordinator on its own; to make it one anyway, pass "
-        "--role coordinator-worker --bind 0.0.0.0 --advertise"
-    )
+    reason, step = why
+    return f"{reason} — it was not made a coordinator on its own; {step}"
 
 
 def _main_config_seen(server_toml: Path) -> Path:
@@ -1421,9 +1439,11 @@ def _first_install(args: argparse.Namespace, world: World) -> tuple[str, Any]:
     if held is not False:  # mutcheck: m9-port-held-becomes-main
         if held:
             why = f"port {port} is already in use on this machine"
+            step = f"stop whatever holds the port, or add --port N to {HOW_MAIN}"
         else:
             why = f"could not tell whether port {port} is free"
-        _say(world, _stays_line(why))
+            step = f"check the port, or add --port N to {HOW_MAIN}"
+        _say(world, _stays_line((why, step)))
         return _ASK, None
     return _MAIN, _main_args(args)
 

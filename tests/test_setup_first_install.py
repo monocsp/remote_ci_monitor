@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -506,7 +507,9 @@ def arrange(
     elif ground == "flag-by":
         argv = ["--by", "me"]
     elif ground == "port-held":
-        kw["port_in_use"] = lambda host, port: True
+        kw["port_in_use"] = lambda host, port: port == 8787
+    elif ground == "port-unknown":
+        kw["port_in_use"] = lambda host, port: None if port == 8787 else False
     elif ground == "platform-cygwin":
         kw["platform"] = "cygwin"
     elif ground == "platform-msys":
@@ -541,6 +544,7 @@ GROUNDS = [
     ("flag-lanes", ASKS, FOLLOWS),
     ("flag-by", ASKS, FOLLOWS),
     ("port-held", ASKS, FOLLOWS),
+    ("port-unknown", ASKS, FOLLOWS),
     ("platform-cygwin", ASKS, FOLLOWS),
     ("platform-msys", ASKS, FOLLOWS),
     ("platform-freebsd", ASKS, FOLLOWS),
@@ -798,18 +802,23 @@ def test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list(
 
 
 def install_stub(tmp_path: Path) -> tuple[dict[str, str], Path]:
-    """`launchctl` 대역 — 부른 인자를 기록하기만 한다. (환경, 기록 파일)."""
+    """`launchctl` · `systemctl` 대역 — 부른 인자를 기록하기만 한다. (환경, 기록 파일). 이 시험은
+    운영 서비스가 도는 컴퓨터에서도 돈다: 어느 줄을 치기 전에 두 이름이 대역으로 풀리는지 본다."""
     bindir = tmp_path / "stub-bin"
     bindir.mkdir()
     log = tmp_path / "launchctl.log"
-    tool = bindir / "launchctl"
-    tool.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
-    tool.chmod(0o755)
+    for name in ("launchctl", "systemctl"):
+        tool = bindir / name
+        tool.write_text(f'#!/bin/sh\necho "{name} $@" >> {log}\n')
+        tool.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    for name in ("launchctl", "systemctl"):
+        assert shutil.which(name, path=env["PATH"]) == str(bindir / name), name
     return env, log
 
 
 def sh(command: str, env: dict[str, str]) -> None:
+    assert "com.remote-ci-monitor" not in command, command  # 운영 라벨은 치는 줄에 나오지 않는다
     done = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
     assert done.returncode == 0, (command, done.stdout, done.stderr)
 
@@ -831,7 +840,7 @@ def test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main(
     env, log = install_stub(tmp_path)
     fake = Fake(services=installed_services(tmp_path))
     fake.world.search = Search(NOBODY)
-    assert go(fake) == 0, fake.text
+    assert go(fake, "--label", "test.rcm.undo-main") == 0, fake.text  # 운영 라벨이 아니다
     out, err = fake.out.getvalue(), fake.err.getvalue()
     undo = printed(out, "to undo this:")
     assert len(undo) == 1 and "to remove:" in undo[0], undo  # 그 아래 줄을 가리킨다
@@ -879,6 +888,50 @@ REASONS = {
     "platform-freebsd": "only on macOS and Linux",
 }
 HOW_TO = "--role coordinator-worker --bind 0.0.0.0"
+
+
+REASONS["port-unknown"] = "could not tell whether port 8787 is free"
+#: 근거마다 조언에 있어야 하는 말 — 따라 하면 통하는 단계다
+STEPS = {
+    "port-held": ["--port N", "stop whatever holds the port"],
+    "port-unknown": ["--port N"],
+    "config-target": ["another --config path"],
+    "config-target-forced": ["another --config path"],
+    "service-unreadable": ["fix or remove that service file first"],
+    "flag-pool": ["turn the main on and run this again"],
+    "flag-lanes": ["turn the main on and run this again"],
+    "flag-by": ["turn the main on and run this again"],
+}
+
+
+def advised_run(ground: str, kw: dict[str, Any], cfg: Path, tmp_path: Path):
+    """조언대로 한 번 더 돌린다 — (Fake 인자, 명령줄, 메인이 써야 할 설정 파일)."""
+    how = ["--role", "coordinator-worker", "--bind", "0.0.0.0", "--advertise"]
+    if ground.startswith("port-"):
+        return kw, [*how, "--port", "8788"], cfg / "server.toml"
+    if ground.startswith("config-target"):
+        fresh = tmp_path / "fresh" / "server.toml"
+        return kw, [*how, "--config", str(fresh)], fresh
+    if ground == "service-unreadable":
+        return {**kw, "services": lambda: []}, how, cfg / "server.toml"
+    return kw, how, cfg / "server.toml"  # 깃발 근거는 깃발을 뺀 것이다
+
+
+@pytest.mark.parametrize("ground", sorted(g for g in REASONS if not g.startswith("platform-")))
+def test_ho17_the_advice_for_every_ground_is_a_step_that_works(ground, cfg, tmp_path, monkeypatch):
+    """조언한 단계를 그대로 하면 대역 위에서 메인이 써진다(종료 0). 포트는 `--port N`, 있는
+    `--config` 는 다른 경로, 읽지 못한 서비스는 고친 뒤, 워커 깃발은 뺀 것이다."""
+    kw, argv = arrange(ground, tmp_path, cfg, monkeypatch)
+    fake = Fake(**kw)
+    fake.world.search = Search(NOBODY)
+    assert go(fake, *argv) == 2, fake.text
+    for step in STEPS.get(ground, []):
+        assert step in fake.text, (step, fake.text)
+    kw2, argv2, written_config = advised_run(ground, kw, cfg, tmp_path)
+    again = Fake(**kw2)
+    again.world.search = Search(NOBODY)
+    assert go(again, *argv2) == 0, again.text
+    assert written_config.exists()
 
 
 @pytest.mark.parametrize("ground", sorted(REASONS))
