@@ -520,7 +520,7 @@ def show(rows: Sequence[Row]) -> None:
 
 def command_line(verb: str, work: Path) -> str:
     words = [sys.executable, str(Path(__file__).resolve()), verb, "--work", str(work)]
-    return "& " + " ".join(f'"{w}"' for w in words)
+    return "& " + " ".join(core.powershell_quote(w) for w in words)
 
 
 def prepare(args: argparse.Namespace, work: Path) -> int:

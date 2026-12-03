@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -138,7 +139,7 @@ def test_nw58_setup_writes_a_boot_task_and_registers_nothing(cfg, no_commands):
     assert text_of(task, "Principals/Principal/UserId") == SID
     staged = cfg / "service" / f"{LABEL}.xml"
     assert register_lines(windows.err.getvalue()) == [
-        f'schtasks /Create /TN "{LABEL}" /XML "{staged}"'
+        f"schtasks /Create /TN '{LABEL}' /XML '{staged}'"
     ]
     assert no_commands == []
     assert windows.queries == [(core.TASK, LABEL)]
@@ -187,10 +188,10 @@ def test_the_report_names_the_other_lines_and_no_posix_command(cfg, no_commands)
     assert windows.setup() == 0
     err = windows.err.getvalue()
     for verb in ("Query", "End", "Run", "Delete"):
-        assert f'schtasks /{verb} /TN "{LABEL}"' in err
+        assert f"schtasks /{verb} /TN '{LABEL}'" in err
     for word in ("launchctl", "systemctl", "loginctl", "cp -n", "rm -f", "chmod", "mode 600"):
         assert word not in err
-    assert '"C:\\Tools\\rcm venv\\Scripts\\rcm.exe" doctor --role worker' in err
+    assert "& 'C:\\Tools\\rcm venv\\Scripts\\rcm.exe' doctor --role worker" in err
     assert "worker.log" in err
 
 
@@ -287,6 +288,22 @@ def test_the_arguments_come_back_as_they_were_given():
 def test_task_facts_refuses_what_is_not_a_task(raw):
     with pytest.raises(ValueError):
         core.task_facts(raw)
+
+
+#: PowerShell 이 뜻을 두는 글자들. 모두 Windows 의 파일 이름에 쓸 수 있다
+ODD = "a $HOME `n $(1) it's ‘b’ ‚c‛ “d” [xy]; & 한글"
+
+
+def test_the_printed_lines_hold_paths_powershell_leaves_alone():
+    """큰따옴표 안의 `$이름` 과 역따옴표는 바뀐다. 작은따옴표 안에서는 작은따옴표만 겹쳐 쓴다 —
+    PowerShell 은 굽은 작은따옴표도 따옴표로 읽는다."""
+    quoted = "'a $HOME `n $(1) it''s ‘‘b’’ ‚‚c‛‛ “d” [xy]; & 한글'"
+    path = Path(ODD)
+    lines = core.task_lines(LABEL, path)
+    assert lines["register"] == f"schtasks /Create /TN '{LABEL}' /XML {quoted}"
+    assert core.task_remove_lines(None, None, [path]) == [f"Remove-Item -LiteralPath {quoted}"]
+    doctor = core.doctor_command("worker", rcm=path, config=path, windows=True)
+    assert doctor == f"& {quoted} doctor --role worker --config {quoted}"
 
 
 def test_the_manager_of_windows_is_the_task_scheduler():
@@ -410,6 +427,59 @@ def test_nw84_windows_accepts_the_task_without_registering_it(tmp_path):
     done = powershell(script, name, str(folder / "task.xml"))
     assert (done.returncode, done.stdout.strip()) == (0, "accepted"), done.stderr
     assert setup.service_loaded(core.TASK, name) is False
+
+
+#: 받은 인자를 옆의 파일에 한 줄로 더한다
+ECHO = """import json, os, sys
+with open(os.path.join(os.path.dirname(__file__), "said.jsonl"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
+
+
+@windows_only
+def test_powershell_runs_the_printed_lines_as_they_are_written(boot, monkeypatch, tmp_path):
+    """찍은 줄을 진짜 PowerShell 5.1 로 돌린다. `schtasks` 와 `rcm` 자리에는 받은 인자를 적는
+    Python 을 둔다."""
+    folder = tmp_path / ODD
+    folder.mkdir()
+    echo, odd, sibling = tmp_path / "echo.py", folder / "w[xy].toml", folder / "wx.toml"
+    odd_echo = folder / "echo.py"
+    for path in (echo, odd_echo):
+        path.write_text(ECHO, encoding="utf-8")
+    odd.write_text("mine")
+    sibling.write_text("not mine")
+    program = f"& '{sys.executable}' '{echo}'"
+    task = core.task_lines(LABEL, odd)
+    rcm = Path(r"C:\x\rcm.exe")
+    doctor = core.doctor_command("worker", rcm=rcm, config=odd, service_file=odd, windows=True)
+    monkeypatch.setattr(boot, "__file__", str(odd_echo))
+    lines = [
+        *(line.replace("schtasks", program, 1) for line in task.values()),
+        doctor.replace(str(rcm), program, 1),
+        boot.command_line("register", folder),
+        *core.task_remove_lines(None, None, [odd]),
+    ]
+    script = tmp_path / "printed.ps1"
+    script.write_text("\n".join(lines), encoding="utf-8-sig")
+    done = powershell(script)
+
+    def said(where: Path) -> list[list[str]]:
+        path = where / "said.jsonl"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        return [json.loads(line) for line in text.splitlines()]
+
+    assert said(tmp_path) == [
+        ["/Create", "/TN", LABEL, "/XML", str(odd)],
+        ["/Query", "/TN", LABEL, "/V", "/FO", "LIST"],
+        ["/End", "/TN", LABEL],
+        ["/Run", "/TN", LABEL],
+        ["/Delete", "/TN", LABEL],
+        ["doctor", "--role", "worker", "--config", str(odd), "--service-file", str(odd)],
+    ]
+    assert said(folder) == [["register", "--work", str(folder)]]
+    assert not odd.exists()
+    assert sibling.read_text() == "not mine"  # `[xy]` 가 와일드카드로 읽히지 않았다
+    assert (done.returncode, done.stderr) == (0, "")
 
 
 @windows_only

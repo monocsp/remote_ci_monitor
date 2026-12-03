@@ -720,11 +720,18 @@ def doctor_command(
         words += ["--config", q(str(config))]
     if service_file is not None:
         words += ["--service-file", q(str(service_file))]
-    return ("& " if windows and words[0].startswith('"') else "") + " ".join(words)
+    return ("& " if windows and words[0].startswith("'") else "") + " ".join(words)
+
+
+def powershell_quote(text: str) -> str:
+    """PowerShell 이 글자 그대로 읽는 말. 큰따옴표 안의 `$이름` 과 역따옴표는 바꿔 읽는다.
+
+    PowerShell 은 굽은 작은따옴표(U+2018 ~ U+201B)도 작은따옴표로 읽으므로 같이 겹쳐 쓴다."""
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", text) + "'"
 
 
 def _windows_quote(text: str) -> str:
-    return text if re.fullmatch(r"[\w:\\/.~-]+", text) else f'"{text}"'
+    return text if re.fullmatch(r"[\w:\\/.~-]+", text) else powershell_quote(text)
 
 
 def db_version_note(have: int | None, want: int) -> str | None:
@@ -906,11 +913,11 @@ def split_arguments(line: str) -> tuple[str, ...]:
 
 
 def task_lines(label: str, staged: Path) -> dict[str, str]:
-    """사람이 관리자 창에서 칠 `schtasks` 줄. 암호(`/RP`)도 덮어쓰기(`/F`)도 없다 — 같은 이름의
-    작업이 있으면 schtasks 가 묻는다."""
-    name = f'/TN "{label}"'
+    """사람이 관리자 PowerShell 창에서 칠 `schtasks` 줄. 암호(`/RP`)도 덮어쓰기(`/F`)도 없다 — 같은
+    이름의 작업이 있으면 schtasks 가 묻는다."""
+    name = f"/TN {powershell_quote(label)}"
     return {
-        "register": f'schtasks /Create {name} /XML "{staged}"',
+        "register": f"schtasks /Create {name} /XML {powershell_quote(str(staged))}",
         "status": f"schtasks /Query {name} /V /FO LIST",
         "end": f"schtasks /End {name}",
         "start": f"schtasks /Run {name}",
@@ -919,12 +926,13 @@ def task_lines(label: str, staged: Path) -> dict[str, str]:
 
 
 def task_remove_lines(label: str | None, staged: Path | None, files: Sequence[Path]) -> list[str]:
-    """setup 이 한 일을 되돌리는 줄 — 작업을 끝내고 지운 뒤 쓴 파일을 지운다."""
+    """setup 이 한 일을 되돌리는 PowerShell 줄 — 작업을 끝내고 지운 뒤 쓴 파일을 지운다. `del` 은
+    이름의 `[ ]` 를 와일드카드로 읽어 다른 파일을 지울 수 있다."""
     lines = []
     if label is not None and staged is not None:
         task = task_lines(label, staged)
         lines = [task["end"], task["delete"]]
-    return [*lines, *(f'del "{path}"' for path in files)]
+    return [*lines, *(f"Remove-Item -LiteralPath {powershell_quote(str(p))}" for p in files)]
 
 
 # ── 명령줄과 경로 해석 — setup 과 훅이 같이 쓴다 ─────────────────────────────
