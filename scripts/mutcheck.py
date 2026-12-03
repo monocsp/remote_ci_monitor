@@ -18871,6 +18871,8 @@ MUTANTS = (
         tests=(
             "tests/test_devices_m5z.py::"
             "test_dv112_dv114_a_removal_of_the_token_seen_before_a_replace_is_refused",
+            "tests/test_devices_m5z.py::"
+            "test_dv112_dv114_a_device_connected_again_by_a_real_exchange_is_not_removed",
         ),
     ),
     Mutant(
