@@ -18341,6 +18341,78 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # HEAD 자신을 후보에 넣는다 — dev push 에서는 merge-base(HEAD, origin/dev) 가 HEAD 라서,
+        # 전에 초록이던 커밋이 자기를 근거로 아무것도 돌리지 않는다
+        name="ci-plan-head-proves-itself",
+        path="tools/ci_plan.py",
+        old="        ordered.pop(head, None)\n",
+        new="",
+        tests=("tests/test_ci_plan.py::test_cq1_the_head_itself_is_never_its_own_proof",),
+    ),
+    Mutant(
+        # 파일 모드를 안 본다 — `docs/` 의 심볼릭 링크 · 실행 파일 · 서브모듈이 문서가 된다
+        name="ci-plan-ignores-the-file-mode",
+        path="tools/ci_plan.py",
+        old=(
+            "    if any(entry is not None and entry[0] != PLAIN_FILE "
+            "for entry in (change.old, change.new)):\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_ci_plan.py::test_cq4_a_document_that_is_not_a_plain_file_is_code",),
+    ),
+    Mutant(
+        # 7일을 마지막 전체 실행이 아니라 앞의 초록부터 잰다 — 건너뛴 초록이 다음 건너뛰기의 근거가
+        # 되어 전체 시험 없이 몇 주가 간다
+        name="ci-plan-age-from-the-last-green",
+        path="tools/ci_plan.py",
+        old="    age = (now - since).total_seconds()\n",
+        new="    age = (now - at).total_seconds()\n",
+        tests=("tests/test_ci_plan.py::test_cq5_the_age_is_counted_from_the_last_full_run",),
+    ),
+    Mutant(
+        # 누가 올린 상태인지 안 본다 — 상태를 쓸 수 있는 앱이나 사람이 올린 초록이 근거가 된다
+        name="ci-plan-ignores-the-creator",
+        path="tools/ci_plan.py",
+        old='    if not isinstance(who, dict) or who.get("login") != creator:\n',
+        new="    if False:\n",
+        tests=("tests/test_ci_plan.py::test_cq5_the_only_candidate_is_not_green",),
+    ),
+    Mutant(
+        # 최신 상태가 아니라 초록이 하나라도 있으면 그것을 쓴다 — 나중에 빨개진 커밋이 근거가 된다
+        name="ci-plan-any-green-decides",
+        path="tools/ci_plan.py",
+        old="    at, _, latest = max(mine, key=lambda entry: entry[:2])\n",
+        new=(
+            "    at, _, latest = max(\n"
+            '        mine, key=lambda entry: (entry[2].get("state") == "success", *entry[:2])\n'
+            "    )\n"
+        ),
+        tests=("tests/test_ci_plan.py::test_cq6_the_latest_status_of_the_context_decides",),
+    ),
+    Mutant(
+        # 목록에 없는 시험이 문서를 읽어도 통과한다 — 문서만 바뀐 PR 의 짧은 검사가 그 시험을
+        # 빼먹는다
+        name="doc-readers-unlisted-passes",
+        path="tests/conftest.py",
+        old="    if runs_with_documents(rel) or _doc_line(node):\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_doc_readers_guard.py::"
+            "test_cq13_an_unlisted_test_that_reads_a_document_fails_and_names_the_list",
+        ),
+    ),
+    Mutant(
+        # 문서를 안 읽게 된 줄이 목록에 남아도 초록이다
+        name="doc-readers-stale-passes",
+        path="tests/conftest.py",
+        old="    stale = _DOC_RAN - _DOC_READ - _DOC_SKIPPED\n",
+        new="    stale: set[str] = set()\n",
+        tests=(
+            "tests/test_doc_readers_guard.py::"
+            "test_cq15_a_listed_file_that_reads_no_document_is_red",
+        ),
+    ),
 )
 
 
