@@ -64,7 +64,7 @@ from remote_ci_monitor.core.model import (
     WorkerInfo,
 )
 from remote_ci_monitor.core.progress import parse_marker
-from remote_ci_monitor.core.reuse import definition_hash
+from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.status import iso, source_json
 from remote_ci_monitor.materialize import MaterializeError, assemble_tar_from_manifest
 from remote_ci_monitor.release_secrets import MASK, mask_bytes
@@ -1013,9 +1013,10 @@ class RemoteWorkersMixin:
         응답이 두 번 만들어지는 사이 reload 가 argv 를 바꾸면 사건은 충돌이 되고 그 잡은 후보가
         되지 못한다. 못 남겨도 잡은 돈다 — 정의가 없으니 재사용되지 않을 뿐이다."""
         try:
-            repo = self.config.repo(preset.repo) if preset.repo else None
+            ran = ran_preset(preset, job)  # 워커는 잡의 제출 때 시간 제한 · 저장소로 돈다
+            repo = self.config.repo(ran.repo) if ran.repo else None
             self.store.record_definition(
-                job.id, definition_hash(preset, repo.url if repo else None), self.now_fn()
+                job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()
             )
         except Exception as e:  # noqa: BLE001 — 위 docstring
             self.log(f"job {job.id}: definition not recorded: {type(e).__name__}")

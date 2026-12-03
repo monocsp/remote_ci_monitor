@@ -170,6 +170,25 @@ BASE_PRESET = Preset(
 )
 
 
+def test_ran_preset_is_the_preset_with_what_the_job_froze_at_submission():
+    """HIGH #2 — 정의는 실제로 돈 것이다: 시간 제한은 제출 때 얼린 값, git_ref 의 저장소는 그 잡이
+    체크아웃한 저장소(`source.repo`)다. tree 잡의 `source.repo` 는 표시용 글이라 쓰지 않는다."""
+    from remote_ci_monitor.core.model import Source
+    from remote_ci_monitor.core.reuse import ran_preset
+
+    preset = dataclasses.replace(BASE_PRESET, repo="app")
+    tree = make_job(1, timeout_seconds=77)
+    assert ran_preset(preset, tree).timeout_seconds == 77
+    assert ran_preset(preset, tree).repo == "app"
+    assert (
+        ran_preset(preset, dataclasses.replace(tree, timeout_seconds=None)).timeout_seconds == 600
+    )
+    git = dataclasses.replace(
+        tree, source=Source(mode="git_ref", repo="old-app", ref="main", sha="a" * 40)
+    )
+    assert ran_preset(preset, git).repo == "old-app"
+
+
 def test_sh33_the_definition_hash_sees_what_runs_and_nothing_else():
     base = definition_hash(BASE_PRESET, "git@example.com:org/app.git")
     assert len(base) == 64
@@ -341,8 +360,11 @@ def test_sh31_the_local_lane_records_the_definition_of_the_preset_it_really_runs
         cfg.presets = (changed,)  # claim 과 execute 사이의 reload
         Worker(1, store, cfg, now_fn=lambda: NOW, environ={}).execute(claimed)
         got = store.definition_of(job.id)
-        assert got == definition_hash(changed, None)
+        # 잡은 제출 때 얼린 시간 제한(60초)으로 돈다 — 그 값이 정의에 든다(프리셋의 1200초가 아니다)
+        ran = dataclasses.replace(changed, timeout_seconds=60)
+        assert got == definition_hash(ran, None)
         assert got != definition_hash(original, None)
+        assert got != definition_hash(changed, None)
     finally:
         store.close()
 

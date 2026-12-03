@@ -47,7 +47,7 @@ from remote_ci_monitor.core.model import (
     WorkerInfo,
 )
 from remote_ci_monitor.core.progress import Marker, parse_marker, progress_from_markers
-from remote_ci_monitor.core.reuse import definition_hash
+from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.supersede import successor_of
 from remote_ci_monitor.materialize import (
     MaterializeError,
@@ -670,9 +670,10 @@ class Worker(threading.Thread):
         아니라 여기서 — claim 과 이 줄 사이의 reload 가 바꾼 argv 를 그대로 본다. 못 남겨도 잡은
         돈다(정의가 없으니 그 잡은 재사용되지 않는다)."""
         try:
-            repo = self.config.repo(preset.repo) if preset.repo else None
+            ran = ran_preset(preset, job)  # 제출 때 얼린 시간 제한 · 저장소로 돈다
+            repo = self.config.repo(ran.repo) if ran.repo else None
             self.store.record_definition(
-                job.id, definition_hash(preset, repo.url if repo else None), self.now_fn()
+                job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()
             )
         except Exception:  # noqa: BLE001, S110 — 위 docstring
             pass

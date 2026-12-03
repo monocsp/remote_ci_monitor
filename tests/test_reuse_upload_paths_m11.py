@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import tarfile
 from typing import Any
 
@@ -321,3 +322,49 @@ def test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_tra
     )
     assert tuple(after) == before
     assert not started(srv, jid)
+
+
+def blob_body(srv: Any, jid: int, files: dict[str, bytes]) -> tuple[Any, bytes]:
+    """`receive_blobs` 에 줄 본문 — 그 잡의 manifest 가 말하는 `missing` 의 blob 만."""
+    from test_server_m5 import blobs_for
+
+    doc = json.loads((srv.app.job_dir(jid) / "manifest.json").read_text())
+    token = srv.store.verify_token(srv.tokens["alice"])
+    body = blobs_for(files, doc["missing"])
+    return srv.app.begin_upload(jid, token, len(body), blobs=True), body
+
+
+def test_the_blob_finish_refuses_when_the_manifest_changed_during_the_upload(srv, tmp_path):
+    """MED #3 — H 를 주장하고 H 의 manifest 를 올린 뒤 blob 을 올리는 사이 manifest X 가 오면
+    마감은 409 이고 잡은 `uploading` 그대로다. `source_verified = H` 가 X 위에 남지 않는다."""
+    snap = fresh_tree(tmp_path, "h", {"a.txt": "alpha\n", "b.txt": "beta\n"})
+    other = fresh_tree(tmp_path, "x", {"a.txt": "alpha\n", "c.txt": "gamma\n"})
+    status, resp = post_job(srv, snap)
+    jid = int(resp["job_id"])
+    assert send_manifest(srv, jid, snap)[0] == 200
+    job, body = blob_body(srv, jid, {"a.txt": b"alpha\n", "b.txt": b"beta\n"})
+    before = srv.store.get_job(jid).source.uploaded_bytes
+    real = srv.app._upload_finish_lock
+    srv.app._upload_finish_lock = HookLock(real, lambda: manifest_through_app(srv, jid, other))
+    try:
+        with pytest.raises(ApiError) as err:
+            srv.app.receive_blobs(job, io.BytesIO(body), len(body))
+    finally:
+        srv.app._upload_finish_lock = real
+    assert err.value.status == 409 and "manifest changed" in err.value.message
+    got = srv.store.get_job(jid)
+    assert got.state == "uploading" and got.source.uploaded_bytes == before
+    assert events(srv, jid, "source_verified") == []
+
+
+def test_a_lowered_snapshot_limit_does_not_break_a_blob_upload_already_under_way(srv, tmp_path):
+    """LOW #4 — manifest 뒤 reload 가 `max_snapshot_bytes` 를 줄여도 blob 마감은 500 이 아니다. 받은
+    manifest 는 이미 검증됐고 그 크기가 한도다."""
+    snap = fresh_tree(tmp_path, "h", {"a.txt": "alpha\n", "b.txt": "beta\n"})
+    status, resp = post_job(srv, snap)
+    jid = int(resp["job_id"])
+    assert send_manifest(srv, jid, snap)[0] == 200
+    job, body = blob_body(srv, jid, {"a.txt": b"alpha\n", "b.txt": b"beta\n"})
+    srv.cfg.server.max_snapshot_bytes = 1
+    out = srv.app.receive_blobs(job, io.BytesIO(body), len(body))
+    assert out["state"] == "queued"

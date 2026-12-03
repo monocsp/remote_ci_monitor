@@ -261,6 +261,24 @@ def check_state(
 # ── ④ 판정 ───────────────────────────────────────────────────────────────────
 
 
+def report_staleness(
+    report: CapabilityReport,
+    *,
+    generation: str,
+    now: datetime,
+    max_age_seconds: float,
+) -> dict[str, Any] | None:
+    """낡은 보고인가 — 세대가 지금 설정과 다르거나 잰 지 `max_age_seconds` 를 넘었으면 이유를
+    돌려주고 아니면 None. `verdict` 의 `report_stale` 과 재사용의 「지금 지문」(M11)이 같은 규칙
+    하나를 쓴다."""
+    if report.generation != generation:
+        return {"reason": "generation"}
+    age = (now - report.measured_at).total_seconds()
+    if age > max_age_seconds:
+        return {"reason": "age", "age_seconds": int(age)}
+    return None
+
+
 def verdict(
     preset: Preset,
     report: CapabilityReport | None,
@@ -277,11 +295,11 @@ def verdict(
     """
     if report is None:
         return Verdict(UNKNOWN, CODE_REPORT_MISSING)
-    if report.generation != generation:
-        return Verdict(UNKNOWN, CODE_REPORT_STALE, {"reason": "generation"})
-    age = (now - report.measured_at).total_seconds()
-    if age > max_age_seconds:
-        return Verdict(UNKNOWN, CODE_REPORT_STALE, {"reason": "age", "age_seconds": int(age)})
+    stale = report_staleness(
+        report, generation=generation, now=now, max_age_seconds=max_age_seconds
+    )
+    if stale is not None:
+        return Verdict(UNKNOWN, CODE_REPORT_STALE, stale)
     facts = report.presets.get(preset.name)
     if facts is None:
         return Verdict(UNKNOWN, CODE_REPORT_MISSING)

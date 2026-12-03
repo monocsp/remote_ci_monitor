@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -77,6 +77,22 @@ def definition_hash(preset: Preset, repo_url: str | None) -> str:
     }
     raw = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def ran_preset(preset: Preset, job: Job) -> Preset:
+    """그 잡이 **실제로 돈** 프리셋 — 정의 사건이 이것의 해시다(결정 635).
+
+    잡이 제출 때 얼려 나르는 값이 프리셋과 갈라지는 곳 둘을 맞춘다. 시간 제한은 잡의
+    `timeout_seconds` 로 돈다(대기 중 reload 가 프리셋의 값을 바꿔도). git_ref 잡은 제출 때 정한
+    저장소(`source.repo`)를 체크아웃한다. tree 잡의 `source.repo` 는 클라이언트가 보낸 표시용
+    글이라 쓰지 않는다. 나머지(argv · env · env_passthrough · requires)는 둘 다 실행 직전의
+    프리셋에서 읽으므로 같다."""
+    changes: dict[str, Any] = {}
+    if job.timeout_seconds:
+        changes["timeout_seconds"] = job.timeout_seconds
+    if job.source.mode == MODE_GIT_REF and job.source.repo:
+        changes["repo"] = job.source.repo
+    return replace(preset, **changes) if changes else preset
 
 
 def max_age_hours(retention_days_success: int) -> float:

@@ -87,6 +87,7 @@ from remote_ci_monitor.core import admission, jobenv, outcome
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core.capability import LOCAL_WORKER
+from remote_ci_monitor.core.capability import report_staleness as cap_report_staleness
 from remote_ci_monitor.core.failures import failures_json
 from remote_ci_monitor.core.gitref import validate_ref
 from remote_ci_monitor.core.inputs import InputError, duration_key, validate_inputs
@@ -4303,6 +4304,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         supersede = body.get("supersede", True)
         if not isinstance(supersede, bool):
             raise ApiError(400, "supersede must be true or false")
+        # 재사용을 끄는 키(M11) — 형이 틀린 값(`0` · `"false"` · null)을 「켬」으로 읽으면 끄려던
+        # 클라이언트가 재사용으로 답을 받는다
+        if not isinstance(body.get("reuse", True), bool):
+            raise ApiError(400, "reuse must be true or false")
         # 보관함(M5p §4.1) — 제출 때 얼린다: 프리셋 keep OR 제출 keep. 묶을 것이 없으면 거절한다
         asked = body.get("keep", False)
         if not isinstance(asked, bool):
@@ -4463,8 +4468,19 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         )
 
     def _fingerprint_of(self, worker: str) -> str | None:
+        """그 머신의 **지금** 지문. 낡은 보고(세대가 다르거나 3 × `probe_interval_seconds` 를 넘김 —
+        `report_stale` 과 같은 규칙 하나)는 모름이다 — 꺼진 워커의 옛 지문이 지금 환경으로 쳐지면
+        도구가 바뀐 머신의 옛 통과로 답한다. 살아 있는 워커는 쉬는 동안에도 주기마다 보고한다."""
         report = self.report_of(worker)
-        return report.fingerprint.hash if report is not None else None
+        if report is None:
+            return None
+        stale = cap_report_staleness(
+            report,
+            generation=self.generation,
+            now=self.now_fn(),
+            max_age_seconds=self._max_age(),
+        )
+        return None if stale is not None else report.fingerprint.hash
 
     def _reuse_origin(
         self,
@@ -4938,6 +4954,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     )
         finally:
             tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
+        if state is None:  # queued 가 됐다 — supersede · 깨우기는 잠금 밖에서 한다(잠금 안은 짧게)
+            state = self._after_upload(current)
         self._publish_job(None, job_id)
         out: dict[str, Any] = {
             "missing": missing,
@@ -4950,10 +4968,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
 
     def _finish_cached_upload(
         self, job: Job, tree: str, declared: int, now: datetime, *, reuse: bool = True
-    ) -> tuple[str, dict[str, Any] | None]:
+    ) -> tuple[str | None, dict[str, Any] | None]:
         """업로드 마감 잠금 **안에서** manifest 길(`missing` 이 빈 갈래)과 blob 길이 같이 부른다 —
-        `(상태, 재사용이면 reused_from)`. 다시 계산한 해시가 클라이언트가 주장한 해시와 같을 때만
-        `source_verified` 를 남기고 재사용을 본다. 다르면 거절하지 않고 지금처럼 돈다(로그 한 줄).
+        `(상태, 재사용이면 reused_from)`. 상태 None 은 `queued` 가 됐다는 뜻이다. 다시 계산한 해시가
+        클라이언트가 주장한 해시와 같을 때만 `source_verified` 를 남기고 재사용을 본다. 다르면
+        거절하지 않고 지금처럼 돈다(로그 한 줄).
 
         blob 길(`reuse=False`)은 재사용하지 않는다 — `missing` 이 비지 않았으니 지금처럼 올린 뒤
         돈다(재사용으로 답한 뒤에 클라이언트가 blob 을 올리면 409 로 종료 3 이 된다, F39)."""
@@ -4983,7 +5002,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             current = self.store.get_job(job.id)
             st = current.state if current else "unknown"
             raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
-        return self._after_upload(job), None
+        return None, None  # queued — 부르는 쪽이 잠금을 놓은 뒤 `_after_upload` 를 부른다
 
     def _reuse_for_upload(self, job: Job, now: datetime) -> Job | None:
         """tree 잡의 재사용 원본 — 자격 사건이 있고 지금 설정이 빼지 않고 판정이 REUSE 일 때만."""
@@ -5122,9 +5141,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             self.store.record_blobs(stored, now)
         # 잠금 밖: 시작할 때 읽은 바이트로 해시를 계산한다. 잠금 안에서는 그 바이트가 지금의
         # `manifest.json` 과 같은지만 본다 — 같은 바이트이므로 사건의 해시는 놓인 파일의 해시다
-        tree = manifest_tree_hash(
-            validate_manifest(doc, max_bytes=self.config.server.max_snapshot_bytes)
-        )
+        # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 사이 reload 가 줄인
+        # 한도로 다시 재면 이미 올린 업로드가 500 으로 죽는다
+        total = sum(int(f["size"]) for f in doc.get("files", []))
+        tree = manifest_tree_hash(validate_manifest(doc, max_bytes=total))
         declared = job.source.bytes if job.source.bytes is not None else received
         with self._upload_finish_lock:
             current = self.store.get_job(job.id)
@@ -5138,7 +5158,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     409, "manifest changed during the blob upload", **_upload_conflict(current)
                 )
             self.store.update_source_fields(job.id, uploaded_bytes=received)
-            state, _ = self._finish_cached_upload(current, tree, declared, now, reuse=False)
+            queued, _ = self._finish_cached_upload(current, tree, declared, now, reuse=False)
+        state = self._after_upload(job) if queued is None else queued  # 잠금 밖
         self._publish_job(None, job.id)
         return {"job_id": job.id, "state": state, "bytes": received, "blobs": len(stored)}
 
@@ -5221,8 +5242,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     **self._keep_fields(existing, host),
                 }
         # 재사용(M11 약속 G①) — git_ref 는 프리셋이 `reuse = true` 를 적을 때만 켜진다.
-        # 서버가 정한 sha 의 잡만 원본이 될 수 있고(만들 때 `source_verified`) 판정과 쓰기는
-        # 한 트랜잭션이다
+        # 서버가 정한 sha 의 잡만 원본이 될 수 있다(만들 때 `source_verified`). 판정은 트랜잭션
+        # 밖이고(DB 읽기 몇 번), 열린 홀드 확인과 잡 쓰기가 한 트랜잭션이다
         origin = None
         if self._reuse_eligible(
             preset, MODE_GIT_REF, body, placed, schedule, keep, via_release_route

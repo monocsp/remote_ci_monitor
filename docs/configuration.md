@@ -2646,9 +2646,18 @@ cannot:
   `description`, `expected_seconds` and the like do not count);
 - the pass ended within **7 days** (never longer than `retention_days_success`), by the server's
   clock;
-- the machine that ran it still reports the same environment fingerprint
-  ([`[[probes]]`](#environment-fingerprint-probes)) — a server without probes, or a machine that
-  has not reported since the server started, never reuses.
+- the machine that ran it has reported the same environment fingerprint
+  ([`[[probes]]`](#environment-fingerprint-probes)) under the current configuration and within
+  the last three probe intervals (`probe_interval_seconds`, 600 by default, so 30 minutes) — the
+  same rule that marks a report `report_stale`. A running worker reports again every interval,
+  also while it is idle, so this only blocks a machine that is off or cut off. A server without
+  probes, a machine that has not reported since the server started or since the last reload, and
+  a machine whose last report is older than that never reuse.
+
+The key is the preset, the inputs and the tree (path, executable bit, content, link target). The
+build machine's `RCM_BASE_SHA` and `RCM_DIRTY` are not part of it: a script that branches on
+them can give a different result for the same tree and still be answered from the earlier pass.
+Use `reuse = false` for such a preset.
 
 ```toml
 [[presets]]

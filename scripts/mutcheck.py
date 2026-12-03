@@ -449,13 +449,87 @@ MUTANTS = (
         # 모른다(거짓 초록 쪽으로 틀린다)
         name="reuse-definition-from-claim-table",
         path="src/remote_ci_monitor/worker.py",
-        old="job.id, definition_hash(preset, repo.url if repo else None), self.now_fn()",
+        old="job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()",
         new=(
-            "job.id, definition_hash(replace(preset, argv=()), repo.url if repo else None), "
+            "job.id, definition_hash(replace(ran, argv=()), repo.url if repo else None), "
             "self.now_fn()"
         ),
         tests=(
             RD + "test_sh31_the_local_lane_records_the_definition_of_the_preset_it_really_runs",
+        ),
+    ),
+    # ── M11 PR1 라운드 2 — 격리 검토 1라운드의 지적 ──
+    Mutant(
+        # 낡은 보고의 나이를 안 본다 — 꺼진 워커의 옛 지문이 지금 환경으로 쳐진다
+        name="reuse-report-age-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "    if age > max_age_seconds:\n"
+            '        return {"reason": "age", "age_seconds": int(age)}\n'
+        ),
+        new="",
+        tests=(RS + "test_sh6_a_report_older_than_three_probe_intervals_is_not_the_environment",),
+    ),
+    Mutant(
+        # 보고의 세대를 안 본다 — reload 로 프로브가 바뀐 뒤 다시 보고하기 전의 옛 지문을 쓴다
+        name="reuse-report-generation-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=('    if report.generation != generation:\n        return {"reason": "generation"}\n'),
+        new="",
+        tests=(RS + "test_sh6_a_report_of_an_older_generation_is_not_the_environment",),
+    ),
+    Mutant(
+        # 정의가 잡이 제출 때 얼린 시간 제한이 아니라 프리셋의 지금 값을 쓴다
+        name="definition-uses-preset-timeout",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if job.timeout_seconds:\n"
+            '        changes["timeout_seconds"] = job.timeout_seconds\n'
+        ),
+        new="",
+        tests=(
+            RD + "test_ran_preset_is_the_preset_with_what_the_job_froze_at_submission",
+            RS + "test_the_recorded_definition_of_a_remote_job_uses_the_timeout_it_was_frozen_with",
+        ),
+    ),
+    Mutant(
+        # git_ref 잡의 정의가 그 잡이 체크아웃한 저장소가 아니라 프리셋의 지금 저장소를 쓴다
+        name="definition-uses-preset-repo",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if job.source.mode == MODE_GIT_REF and job.source.repo:\n"
+            '        changes["repo"] = job.source.repo\n'
+        ),
+        new="",
+        tests=(RD + "test_ran_preset_is_the_preset_with_what_the_job_froze_at_submission",),
+    ),
+    Mutant(
+        # blob 마감이 올리는 사이 manifest 가 바뀐 것을 보지 않는다 — X 위에 H 의 확인이 남는다
+        name="blob-finish-ignores-manifest-change",
+        path="src/remote_ci_monitor/server.py",
+        old="            if manifest_path.read_bytes() != manifest_bytes:\n",
+        new="            if False:\n",
+        tests=(RU + "test_the_blob_finish_refuses_when_the_manifest_changed_during_the_upload",),
+    ),
+    Mutant(
+        # 형이 틀린 `reuse`(0 · "false" · null)를 「켬」으로 읽는다
+        name="reuse-key-type-unchecked",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '        if not isinstance(body.get("reuse", True), bool):\n'
+            '            raise ApiError(400, "reuse must be true or false")\n'
+        ),
+        new="",
+        tests=(RS + "test_the_reuse_key_of_a_submission_must_be_a_bool",),
+    ),
+    Mutant(
+        # blob 마감이 manifest 를 줄어든 지금 한도로 다시 잰다 — 이미 올린 업로드가 500 으로 죽는다
+        name="blob-finish-remeasures-with-the-current-limit",
+        path="src/remote_ci_monitor/server.py",
+        old="validate_manifest(doc, max_bytes=total)",
+        new="validate_manifest(doc, max_bytes=self.config.server.max_snapshot_bytes)",
+        tests=(
+            RU + "test_a_lowered_snapshot_limit_does_not_break_a_blob_upload_already_under_way",
         ),
     ),
     Mutant(

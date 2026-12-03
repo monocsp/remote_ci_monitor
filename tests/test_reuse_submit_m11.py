@@ -201,11 +201,13 @@ def tree_job(
     return jid, up
 
 
-def passed_job(srv: M5nServer, snap: Any, preset: str = "gate", **kw: Any) -> int:
-    """#A — 올리고, 원격 워커가 집어 `succeeded` 로 끝낸다."""
+def passed_job(
+    srv: M5nServer, snap: Any, preset: str = "gate", *, seconds: int = 5, **kw: Any
+) -> int:
+    """#A — 올리고, 원격 워커가 집어 `seconds` 동안 돌아 `succeeded` 로 끝낸다."""
     jid, _ = tree_job(srv, snap, preset, **kw)
     assert srv.claimed(WORKER) == jid
-    srv.clock.advance(5)
+    srv.clock.advance(seconds)
     assert srv.finish(WORKER, jid, "succeeded", exit_code=0)[0] == 200
     srv.clock.advance(5)
     return jid
@@ -324,6 +326,12 @@ def test_sh5_a_reload_that_changes_what_runs_runs_the_job_again(srv, tmp_path, w
     else:
         assert up["state"] == "queued" and reused_of(up) is None
         assert runs(srv, jid)
+
+
+def refresh_report(srv: M5nServer) -> None:
+    """워커가 지금 세대로 같은 지문을 다시 보고한다(주기 보고를 흉내 낸다)."""
+    gen = srv.heartbeat(WORKER)[1]["generation"]
+    assert srv.report(WORKER, gen, host_key=HOST_C)[0] == 200
 
 
 def reload_with(srv: M5nServer, presets: str, probes: str = PROBES) -> dict[str, Any]:
@@ -481,12 +489,15 @@ def test_sh14_the_age_runs_from_the_original_finish_and_a_reused_job_is_no_candi
     snap = snap_of(mktree(tmp_path))
     a = passed_job(srv, snap)
     srv.clock.advance(6 * day)
+    refresh_report(srv)  # 워커는 쉬는 동안에도 한도 안에 다시 보고한다 — 낡은 보고는 지문이 아니다
     b, up = tree_job(srv, snap, token="bob")
     assert reused_of(up)["job_id"] == a
     srv.clock.advance(day - 20)  # #A 뒤 7일에서 조금 모자란다 — #B 는 후보가 아니다, #A 만 본다
+    refresh_report(srv)
     c, up = tree_job(srv, snap)
     assert reused_of(up)["job_id"] == a  # (나) #B 를 가리키지 않는다
     srv.clock.advance(day)  # #A 뒤 8일
+    refresh_report(srv)
     d, up = tree_job(srv, snap)
     assert up["state"] == "queued" and reused_of(up) is None
 
@@ -542,19 +553,59 @@ def test_sh21_without_a_pass_the_second_session_joins_with_one_the_nobody_runs(s
     assert not started(srv, b1["job_id"])
 
 
-def test_sh22_fifty_reused_jobs_do_not_move_the_estimate(srv, tmp_path):
+def test_sh21_two_real_threads_with_a_pass_start_no_job(srv, tmp_path):
+    """같은 키를 두 스레드가 동시에 낸다 — 합류하든 각자 재사용되든 `running` 을 거친 잡이 없고 둘
+    끝난 잡으로 답을 받는다."""
+    import threading
+
     snap = snap_of(mktree(tmp_path))
     a = passed_job(srv, snap)
+    barrier = threading.Barrier(2)
+    got: dict[str, Any] = {}
+
+    def submit(who: str) -> None:
+        barrier.wait(timeout=10)
+        got[who] = tree_job(srv, snap, token=who)
+
+    threads = [threading.Thread(target=submit, args=(w,)) for w in ("alice", "bob")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert set(got) == {"alice", "bob"}
+    for who, (jid, resp) in got.items():
+        doc = srv.req("GET", f"/jobs/{jid}", token=who)[1]
+        assert doc["state"] == "succeeded" and doc["exit_code"] == 0, (who, resp)
+        assert not started(srv, jid)
+        assert jid != a
+
+
+def test_sh22_fifty_reused_jobs_do_not_move_the_estimate(srv, tmp_path):
+    snap = snap_of(mktree(tmp_path))
+    # 표본이 되려면 `min_job_seconds`(30) 이상 돌아야 하고 중앙값은 표본 둘부터다
+    a = passed_job(srv, snap, seconds=40)
+    a2 = passed_job(srv, snap, seconds=40, reuse=False)
     key = srv.store.get_job(a).key
     since = srv.clock() - timedelta(days=30)
     before = len(srv.store.list_sample_rows(since))
-    assert before == 1
+    assert before == 2
+    # 같은 키로 대기 중인 잡의 추정(`/api/status`)을 재사용 전후로 견준다
+    waiting, _ = tree_job(srv, snap, inputs={"scope": "fast"})
+
+    def estimate() -> tuple[Any, Any]:
+        rows = [r for p in srv.status()["pools"] for r in p["queue"] if r["id"] == waiting]
+        est = rows[0]["estimate"]
+        return est["expected_seconds"], est["sample_count"]
+
+    est_before = estimate()
+    assert est_before[1] == 2
     for _ in range(50):
         _, up = tree_job(srv, snap)
         assert reused_of(up) is not None
+    assert estimate() == est_before
     assert len(srv.store.list_sample_rows(since)) == before  # 소요 중앙값의 표본
     # 단계 중앙값의 표본도 그대로다 — 재사용 잡은 `sample = 0` 이다
-    assert srv.store.list_step_sample_ids(key, since=since, limit=100) == [a]
+    assert set(srv.store.list_step_sample_ids(key, since=since, limit=100)) == {a, a2}
 
 
 # ── SH34 ~ SH41 ──────────────────────────────────────────────────────────────
@@ -988,3 +1039,72 @@ def test_sh17_the_hook_of_a_reused_job_fires_once_with_the_reused_env(srv, tmp_p
         assert env["RCM_SUMMARY"].isascii() and env["RCM_EXIT_CODE"] == "0"
     finally:
         notifier.stop()
+
+
+# ── 격리 검토 1라운드의 지적(batch-2) ────────────────────────────────────────
+
+
+def test_sh6_a_report_older_than_three_probe_intervals_is_not_the_environment(srv, tmp_path):
+    """HIGH #1(나이) — 꺼진 워커의 낡은 보고가 지금 환경으로 쳐지면 바뀐 머신의 옛 통과로 답한다.
+    한도는 `report_stale` 이 이미 쓰는 3 × `probe_interval_seconds` 다."""
+    snap = snap_of(mktree(tmp_path))
+    a = passed_job(srv, snap)
+    limit = 3 * srv.cfg.server.probe_interval_seconds
+    srv.clock.advance(limit - 60)  # 한도 안 — 보고는 아직 지금 환경이다
+    _, up = tree_job(srv, snap, token="bob")
+    assert reused_of(up)["job_id"] == a
+    srv.clock.advance(120)  # 한도를 넘었다 — 모름이고 돌린다
+    jid, up = tree_job(srv, snap)
+    assert up["state"] == "queued" and reused_of(up) is None
+    refresh_report(srv)  # 새 보고가 오면 다시 쓸 수 있다
+    assert srv.cancel(jid)[0] == 200
+    _, again = tree_job(srv, snap)
+    assert reused_of(again)["job_id"] == a
+
+
+def test_sh6_a_report_of_an_older_generation_is_not_the_environment(srv, tmp_path):
+    """HIGH #1(세대) — reload 로 프로브가 바뀐 뒤 워커가 다시 보고하기 전의 보고는 옛 세대다."""
+    snap = snap_of(mktree(tmp_path))
+    a = passed_job(srv, snap)
+    srv.write(PROBES + PRESETS + '\n[[presets]]\nname = "late"\nargv = ["true"]\n')
+    assert srv.req("POST", "/reload", token="admin", json_body={})[0] == 200
+    jid, up = tree_job(srv, snap)
+    assert up["state"] == "queued" and reused_of(up) is None
+    refresh_report(srv)
+    assert srv.cancel(jid)[0] == 200
+    _, again = tree_job(srv, snap)
+    assert reused_of(again)["job_id"] == a
+
+
+@pytest.mark.parametrize("bad", [0, "false", None, 1.5])
+def test_the_reuse_key_of_a_submission_must_be_a_bool(srv, tmp_path, bad):
+    """LOW #5 — `{"reuse": 0}` 이 「켬」으로 읽혀 끄려던 클라이언트가 재사용으로 답을 받던 것."""
+    snap = snap_of(mktree(tmp_path))
+    passed_job(srv, snap)
+    status, resp = post_job(srv, snap, reuse=bad)
+    assert status == 400, resp
+    assert "reuse" in resp["error"]
+
+
+def test_the_recorded_definition_of_a_remote_job_uses_the_timeout_it_was_frozen_with(tmp_path):
+    """HIGH #2 — 제출 때 얼린 `timeout_seconds` 로 돈 잡의 정의는 그 값으로 남는다. 대기 중 reload
+    프리셋의 값을 바꿔도 마찬가지다."""
+    import dataclasses
+
+    from remote_ci_monitor.core.reuse import definition_hash
+
+    s = M5nServer(tmp_path, presets=PRESETS)
+    try:
+        s.reported(WORKER, pool="default", host_key=HOST_C)
+        snap = snap_of(mktree(tmp_path))
+        jid, _ = tree_job(s, snap, "gate")
+        frozen = s.store.get_job(jid).timeout_seconds
+        head = 'name = "gate"\n'
+        reload_with(s, PRESETS.replace(head, head + "timeout_seconds = 61\n", 1))
+        assert s.claimed(WORKER) == jid
+        now_preset = s.app.config.preset("gate")
+        assert now_preset.timeout_seconds == 61 and frozen != 61
+        want = definition_hash(dataclasses.replace(now_preset, timeout_seconds=frozen), None)
+        assert s.store.definition_of(jid) == want
+    finally:
+        s.close()
