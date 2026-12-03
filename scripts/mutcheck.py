@@ -19255,7 +19255,7 @@ MUTANTS = (
         name="m8-pick-takes-first-of-many",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            "    return _pick_coordinator(ask, world, table)"
+            "    return _pick_coordinator(ask, world, table, dropped)"
             "  # mutcheck: m8-pick-takes-first-of-many\n"
         ),
         new="    return Chosen(table[0].url, None)  # mutcheck: m8-pick-takes-first-of-many\n",
@@ -19336,6 +19336,57 @@ MUTANTS = (
         tests=(
             "tests/test_pick_m8.py::"
             "test_in148_a_search_without_a_stand_in_gets_enetunreach_and_opens_no_real_socket",
+        ),
+    ),
+    # ── M8 PR1 격리 검토 1라운드(batch-3) ──
+    Mutant(
+        # 찾은 뒤에도 레인 · 서비스 이름을 묻는다 — 「묻지 않고」 가 거짓이 된다(검토 Opus #1)
+        name="m8-chosen-asks-lanes-and-label",
+        path="src/remote_ci_monitor/setup.py",
+        old="    found.yes = True  # mutcheck: m8-chosen-asks-lanes-and-label\n",
+        new="    found.yes = False  # mutcheck: m8-chosen-asks-lanes-and-label\n",
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in1_after_the_pick_no_other_question_is_asked_only_the_pair_code_remains",
+        ),
+    ),
+    Mutant(
+        # 이름 · 포트가 같으면 호스트가 달라도 한 서버로 합친다 — 먼저 답한 가짜가 「그 하나뿐」
+        # 이 된다
+        name="m8-same-name-other-host-merged",
+        path="src/remote_ci_monitor/mdns.py",
+        old=(
+            "                key = (f.name, f.host, f.port)"
+            "  # mutcheck: m8-same-name-other-host-merged\n"
+        ),
+        new="                key = (f.name, f.port)  # mutcheck: m8-same-name-other-host-merged\n",
+        tests=(
+            "tests/test_pick_m8.py::"
+            "test_in4_the_same_name_and_port_from_two_hosts_are_two_servers_and_a_choice",
+        ),
+    ),
+    Mutant(
+        # 0.0.0.0 · 멀티캐스트 · 브로드캐스트와 남의 루프백을 코디네이터 주소로 받는다
+        name="m8-odd-address-accepted",
+        path="src/remote_ci_monitor/core/pick.py",
+        old="    if nobody_there:  # mutcheck: m8-odd-address-accepted\n",
+        new="    if False:  # mutcheck: m8-odd-address-accepted\n",
+        tests=(
+            "tests/test_pick_m8.py::test_in7_an_address_nobody_can_be_reached_at_is_not_accepted",
+        ),
+    ),
+    Mutant(
+        # 이미 코디네이터인 컴퓨터도 찾는다 — 자기 자신을 찾아 워커로 붙는다(검토 Sonnet 25)
+        name="m8-main-computer-searches",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    roles_here, _unread = scan_roles(os.environ)"
+            "  # mutcheck: m8-main-computer-searches\n"
+        ),
+        new="    roles_here, _unread = [], None  # mutcheck: m8-main-computer-searches\n",
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in5_a_server_toml_on_this_machine_means_no_search_and_the_role_question",
         ),
     ),
 )

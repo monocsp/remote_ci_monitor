@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import errno
 import re
 import tomllib
 from collections.abc import Callable
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from remote_ci_monitor import mdns
+from remote_ci_monitor import mdns, setup
 from remote_ci_monitor.core.mdns import Found
 from test_knock_e2e import Posts
 from test_pairing_client import Recorder
@@ -102,9 +103,13 @@ def tty(**kw: Any) -> Fake:
     return Fake(interactive=lambda: True, **kw)
 
 
+#: 역할 질문으로 떨어지는 길(찾지 못했거나 막혔을 때)이 이어서 묻는 라벨 · 레인을 미리 준다
+ANSWERED = ("--label", LABEL, "--lanes", "1")
+
+
 def knock_args(*extra: str) -> list[str]:
-    """역할도 서버도 없는 `--knock`. 라벨과 레인을 줘서 다른 질문이 stdin 을 읽지 않게 한다."""
-    return ["--knock", "--label", LABEL, "--lanes", "1", *extra]
+    """역할도 서버도 없는 `--knock`. 라벨 · 레인은 주지 않는다 — 찾은 뒤에는 다른 질문이 없다."""
+    return ["--knock", *extra]
 
 
 def requests_at(*srvs: KnockServer) -> int:
@@ -311,7 +316,9 @@ def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(serve
     srv = servers(fake)
     search = Search(mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH"))
     fake.world.search = search
-    assert go(fake, *knock_args()) == 130, fake.text  # 역할 질문 뒤 LAN 모드 기다림을 시계가 끊는다
+    assert go(fake, *knock_args(*ANSWERED)) == 130, (
+        fake.text
+    )  # 역할 질문 뒤 LAN 모드 기다림을 시계가 끊는다
     err = fake.err.getvalue()
     assert search.calls == 1
     assert "Which role does this machine take?" in err
@@ -388,15 +395,14 @@ def test_a_server_given_without_a_role_is_not_searched_for(servers):
     srv = servers(fake)
     search = Search(found("http://127.0.0.1:1"))
     fake.world.search = search
-    assert go(fake, *knock_args("--server", srv.url)) == 0, fake.text
+    assert go(fake, *knock_args("--server", srv.url, *ANSWERED)) == 0, fake.text
     assert search.calls == 0
     assert srv.knocks
 
 
 def plain_args(*extra: str) -> list[str]:
-    """`--role` 도 `--server` 도 `--knock` 도 `--pair` 도 없다(라벨과 레인만 줘 다른 질문이 stdin 을
-    읽지 않게 한다)."""
-    return ["--label", LABEL, "--lanes", "1", *extra]
+    """`--role` 도 `--server` 도 `--knock` 도 `--pair` 도 없다. 라벨 · 레인도 주지 않는다."""
+    return [*extra]
 
 
 # ── 옵션 없는 역할 없는 setup 도 찾는다(§4.3 · M9 HO32) ───────────────────────
@@ -538,7 +544,7 @@ def test_in12_a_server_picked_for_pair_that_does_not_know_the_code_writes_nothin
         # 목록의 2 번이 가짜: 그 서버의 교환 답은 다른 코드의 키로 만든 MAC 이다
         impostor.rec.routes[("POST", "/pair/exchange")] = exchange_route(impostor.coord, new_code())
         fake.world.search = Search(found(right.url, impostor.url))
-        argv = ["--pair", "--label", LABEL, "--lanes", "1"]
+        argv = ["--pair"]
         assert go(fake, *argv) == 1, fake.text
         assert len(right.seen) == 0
         assert impostor.rec.seen
@@ -613,7 +619,7 @@ def test_in1_pair_with_one_found_uses_it_and_says_which_coordinator_on_stderr(se
     srv = servers(fake)  # 이 서버의 교환 답을 코드로 만든다
     srv.rec.routes[("POST", "/pair/exchange")] = exchange_route(srv.coord, code)
     fake.world.search = Search(found(srv.url))
-    argv = ["--pair", "--label", LABEL, "--lanes", "1"]
+    argv = ["--pair"]
     assert go(fake, *argv) == 0, fake.text
     assert f"coordinator: coord-0 {srv.url} (the only one that answered)" in fake.err.getvalue()
     doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
@@ -647,3 +653,201 @@ def test_in11_e2e_a_real_server_nobody_typed_the_code_on_gets_only_proofs_and_no
     finally:
         real.close()
         other.close()
+
+
+# ── 격리 검토 1라운드(batch-3) ───────────────────────────────────────────────
+
+
+def test_in1_after_the_pick_no_other_question_is_asked_only_the_pair_code_remains(servers, cfg):
+    """검토 Opus #1(HIGH): 한 대(또는 고른 뒤)에는 라벨 · 레인 질문이 없다 — 레인은 1, 서비스 이름은
+    기본값이다. `--pair` 의 코드 입력만 남는다. 라벨 · 레인 플래그 없이 stdin 읽기 수를 본다."""
+    stdin = Stdin()
+    fake = tty(stdin=stdin)
+    srv = servers(fake)
+    fake.world.search = Search(found(srv.url))
+    assert go(fake, "--knock") == 0, fake.text
+    assert stdin.reads == 0
+    asked = fake.err.getvalue()
+    assert "lanes" not in asked and "service label" not in asked
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert doc["lanes"] == 1
+
+
+def test_in3_after_the_pick_only_the_pick_itself_reads_stdin(servers):
+    fake = tty()
+    srvs = three(fake, servers)
+    stdin = Stdin("2")
+    fake.world.stdin = stdin
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 0, fake.text
+    assert stdin.reads == 1
+
+
+def test_in3_a_lanes_flag_given_by_the_user_is_kept_after_the_pick(servers, cfg):
+    fake = tty(stdin=Stdin())
+    srv = servers(fake)
+    fake.world.search = Search(found(srv.url))
+    assert go(fake, "--knock", "--lanes", "3") == 0, fake.text
+    assert tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))["lanes"] == 3
+
+
+def test_in7_a_world_search_that_raises_an_oserror_is_blocked_not_a_crash():
+    """검토 Opus #2: 예상 밖의 `OSError` 는 막힘이다 — 역할 질문으로 떨어진다."""
+
+    def boom() -> mdns.ServerSearch:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    fake = tty(stdin=Stdin("worker"))
+    fake.world.search = boom
+    assert go(fake, "--knock") == 2, (
+        fake.text
+    )  # 역할 worker 뒤 코디네이터 주소 질문에서 답이 끝난다
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert "unexpected error" not in fake.err.getvalue()
+
+
+def test_in148_the_default_world_search_is_blocked_under_the_fixture_and_asks_the_role():
+    """`World.search` 를 갈아 끼우지 않은 setup 은 시험의 고정물 때문에 곧바로 막힘을 받는다 — 진짜
+    망에 묻지 않고 지금의 역할 질문으로 떨어진다(F123)."""
+    fake = tty(stdin=Stdin("worker"))
+    assert go(fake, "--knock") == 2, fake.text
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert "unexpected error" not in fake.err.getvalue()
+
+
+def test_in3_two_hosts_with_one_name_and_port_are_listed_and_nothing_is_sent_until_chosen(
+    servers,
+):
+    """검토 Opus #3: 같은 이름 · 포트라도 SRV 호스트가 다르면 다른 줄이다 — 사람이 고른다."""
+    fake = tty()
+    srv = servers(fake)
+    port = int(srv.url.rsplit(":", 1)[1])
+    two = (
+        Found("same", "x.local.", port, ("127.0.0.1",), "0.15.0"),
+        Found("same", "y.local.", port, ("127.0.0.1",), "0.15.0"),
+    )
+    before: list[int] = []
+    fake.world.stdin = Stdin("2", on_read=lambda n: before.append(requests_at(srv)))
+    fake.world.search = Search(mdns.ServerSearch(found=two, error=None))
+    assert go(fake, "--knock") == 0, fake.text
+    assert before == [0]
+    assert len(row_lines(fake.err.getvalue())) == 2
+
+
+def test_in5_a_server_toml_on_this_machine_means_no_search_and_the_role_question(servers, cfg):
+    """검토 Sonnet 25: 이미 코디네이터인 컴퓨터는 자기 자신을 찾아 워커로 붙으면 안 된다 — 찾지
+    않고 지금의 역할 질문으로 간다."""
+    cfg.mkdir(parents=True)
+    (cfg / "server.toml").write_text("[server]\n", encoding="utf-8")
+    fake = tty(stdin=Stdin("worker"))
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    go(fake, "--knock")
+    assert search.calls == 0
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert requests_at(srv) == 0
+
+
+@pytest.mark.parametrize(
+    "flags", [["--port", "8800"], ["--bind", "0.0.0.0"], ["--data-dir", "d"], ["--advertise"]]
+)
+def test_in10_a_coordinator_only_flag_means_no_search(servers, flags):
+    """검토 Sonnet 34: 코디네이터에만 쓰이는 깃발이 있으면 찾지 않는다 — 워커로 붙는 길이 그 깃발을
+    조용히 버린다."""
+    fake = tty(stdin=Stdin("coordinator-worker"))
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    go(fake, *flags)
+    assert search.calls == 0
+    assert requests_at(srv) == 0
+
+
+def test_in2_an_existing_config_is_refused_before_the_list_is_asked(servers, cfg):
+    """검토 Sonnet 24: 이미 있는 설정 파일은 고르라고 묻기 전에 막는다."""
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text("# mine\n", encoding="utf-8")
+    stdin = Stdin("1")
+    fake = tty(stdin=stdin)
+    srvs = three(fake, servers)
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 2, fake.text
+    assert stdin.reads == 0
+    assert "--force config" in fake.err.getvalue()
+    assert requests_at(*srvs) == 0
+    assert (cfg / "worker.toml").read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_in2_a_python_without_scrypt_is_refused_before_the_list_is_asked(servers, monkeypatch):
+    """검토 Sonnet 26: scrypt 가 없는 Python 은 고르라고 묻기 전에 멈춘다."""
+    monkeypatch.setattr(setup.cpair, "scrypt_available", lambda: False)
+    stdin = Stdin("1")
+    fake = tty(stdin=stdin)
+    srvs = three(fake, servers)
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 2, fake.text
+    assert stdin.reads == 0
+    assert "hashlib.scrypt" in fake.err.getvalue()
+    assert requests_at(*srvs) == 0
+
+
+def test_in3_servers_cut_off_by_the_cap_are_announced_after_the_list(servers):
+    """검토 Sonnet 16: 잘렸으면 한 대로 치지 않고 목록 끝에 한 줄로 알린다."""
+    fake = tty()
+    srv = servers(fake)
+    before: list[int] = []
+    fake.world.stdin = Stdin("1", on_read=lambda n: before.append(requests_at(srv)))
+    fake.world.search = Search(
+        mdns.ServerSearch(found=tuple(found_at(srv.url)), error=None, dropped=5)
+    )
+    assert go(fake, "--knock") == 0, fake.text
+    assert before == [0]
+    assert "5 more answered" in fake.err.getvalue()
+
+
+def test_in3_a_5000_digit_answer_is_asked_again(servers):
+    fake = tty()
+    srvs = three(fake, servers)
+    before: list[int] = []
+    fake.world.stdin = Stdin("9" * 5000, "1", on_read=lambda n: before.append(requests_at(*srvs)))
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 0, fake.text
+    assert before == [0, 0]
+
+
+def test_in3_a_typed_address_with_an_upper_case_scheme_is_accepted(servers):
+    fake = tty()
+    srvs = three(fake, servers)
+    typed = servers(fake)
+    fake.world.stdin = Stdin(typed.url.replace("http://", "HTTP://"))
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 0, fake.text
+    assert typed.knocks and requests_at(*srvs) == 0
+
+
+def test_in3_a_bad_typed_address_does_not_talk_about_a_flag_the_user_never_gave(servers):
+    fake = tty()
+    srvs = three(fake, servers)
+    fake.world.stdin = Stdin("http://", "1")
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 0, fake.text
+    assert "--server must" not in fake.err.getvalue()
+
+
+def test_in2_the_no_terminal_message_does_not_ask_for_a_flag_the_user_never_gave(servers):
+    """검토 Sonnet 20: `--server` 를 안 준 사람에게 「--server 를 주라」 가 아니라 할 수 있는 길
+    둘을 말한다."""
+    fake = Fake()
+    srvs = three(fake, servers)
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--knock") == 2, fake.text
+    err = fake.err.getvalue()
+    assert "pass --server URL" not in err
+    assert "--role worker --server URL" in err and "terminal" in err
+
+
+def test_the_knock_help_matches_what_it_does_now():
+    """검토 Opus 제안: `--knock` 도움말이 역할도 서버도 없을 때의 찾기를 말한다."""
+    text = setup.build_parser().format_help()
+    assert "found on this network" in text
