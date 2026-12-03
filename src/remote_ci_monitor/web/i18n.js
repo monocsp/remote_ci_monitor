@@ -458,6 +458,25 @@
     "drawer.title": "Log",
     "drawer.job": function (a) { return "#" + a.id + (a.key ? " " + a.key : "") + " · log"; },
     "drawer.close": "Close log",
+    // M11 — 재사용으로 답한 잡: 배지 · 「다시 돌리기」 · 로그 서랍의 안내(`id` 는 원본 잡 번호)
+    "reused.badge": function (a) { return "reused · #" + a.id; },
+    "reused.badge_title": function (a) {
+      return "Passed in job #" + a.id + ", so this one was not run again — go to job #" + a.id;
+    },
+    "run_again.button": "Run again",
+    "run_again.title": "Run it for real: a new job with the same inputs and the same files",
+    "run_again.started": function (a) { return "#" + a.id + " running again"; },
+    "run_again.failed": function (a) { return "run again failed: " + a.detail; },
+    "run_again.network": "run again: could not reach the server",
+    "run_again.source_gone": "The original files are no longer on the server — submit again from your work folder",
+    "drawer.reused_note": function (a) {
+      return "This job reused job #" + a.id + "'s result, so it did not run and has no log of its own.";
+    },
+    "drawer.reused_open": function (a) { return "Open job #" + a.id + "'s log"; },
+    "drawer.reused_who": function (a) {
+      return "Job #" + a.id + "'s log can be read by whoever submitted it and by admins. " +
+        "To see a log of your own, run it again.";
+    },
     "section.summary": "Summary",
     "section.queue": "Queue",
     "section.host": "Host",
@@ -1956,6 +1975,24 @@
     "drawer.title": "로그",
     "drawer.job": function (a) { return "#" + a.id + (a.key ? " " + a.key : "") + " · 로그"; },
     "drawer.close": "로그 닫기",
+    "reused.badge": function (a) { return "재사용 · #" + a.id; },
+    "reused.badge_title": function (a) {
+      return "#" + a.id + " 에서 통과한 결과를 써서 다시 돌리지 않았습니다. 누르면 #" + a.id + " 로 이동합니다";
+    },
+    "run_again.button": "다시 돌리기",
+    "run_again.title": "같은 입력, 같은 소스로 새 작업을 실제로 돌립니다",
+    "run_again.started": function (a) { return "#" + a.id + " 다시 돌리는 중"; },
+    "run_again.failed": function (a) { return "다시 돌리기 실패: " + a.detail; },
+    "run_again.network": "다시 돌리기: 서버에 닿지 못했습니다",
+    "run_again.source_gone": "원본 파일이 서버에 더 없습니다 — 작업 폴더에서 다시 내 주세요",
+    "drawer.reused_note": function (a) {
+      return "#" + a.id + " 의 결과를 썼습니다. 돌지 않았으므로 이 작업의 로그는 없습니다.";
+    },
+    "drawer.reused_open": function (a) { return "#" + a.id + " 로그 열기"; },
+    "drawer.reused_who": function (a) {
+      return "#" + a.id + " 의 로그는 그 작업을 낸 사람과 admin 만 읽을 수 있습니다. " +
+        "직접 로그를 보려면 다시 돌리세요.";
+    },
     "section.summary": "요약",
     "section.queue": "큐",
     "section.host": "호스트",

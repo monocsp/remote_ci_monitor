@@ -1832,6 +1832,55 @@
     if (src.mode === "git_ref" && src.ref) cmd += " --ref " + shellQuote(src.ref);  // git_ref 잡은 --ref 없이는 usage 오류
     return cmd;
   }
+
+  // ── 재사용으로 답한 잡(M11 §4.4 · §4.9) ──
+  // 서버가 문장을 내려보내지 않는다 — 페이지가 `summary_code` 와 `summary_args` 로 그린다(결정 37).
+  /** 재사용 잡이 가리키는 원본 잡 번호. `summary_code` 가 `reused_result` 이고 번호가 양의 정수일 때만 —
+      아니면 null 이라 배지도 버튼도 그려지지 않는다(어디로도 안 가는 링크를 만들지 않는다). */
+  function reusedOrigin(job) {
+    if (!job || job.summary_code !== "reused_result") return null;
+    var from = job.reused_from && job.reused_from.job_id;
+    var arg = job.summary_args && job.summary_args.job_id;
+    var id = Number.isInteger(from) && from > 0 ? from : (Number.isInteger(arg) && arg > 0 ? arg : null);
+    return id;
+  }
+  /** 「재사용 · #A」 — 원본으로 가는 링크(다른 잡 링크와 같은 `jlink` + `data-goto`). 재사용 잡이 아니면 "". */
+  function reusedFromHtml(job, lang) {
+    var origin = reusedOrigin(job);
+    if (origin == null) return "";
+    return '<button type="button" class="jlink reused-badge" data-reused-badge data-goto="' + origin + '" title="' +
+      esc(T(lang, "reused.badge_title", { id: origin })) + '">' + esc(T(lang, "reused.badge", { id: origin })) + "</button>";
+  }
+  /** 「다시 돌리기」를 그릴 수 있는 토큰인가 — 그 재사용 잡의 요청자이거나 admin 이고 토큰이 확인됐을 때만.
+      `ctx` 는 `{me, admin, busy, gone}`; 합류자는 요청자가 아니다. */
+  function canRunAgain(job, ctx) {
+    if (reusedOrigin(job) == null || !Number.isInteger(job.id) || !ctx || !ctx.me) return false;
+    return ctx.admin === true || (!!job.requester && job.requester.name === ctx.me);
+  }
+  /** 「다시 돌리기」 버튼. 누르면 답이 올 때까지 꺼진다(`ctx.busy`). 쓸 수 없는 토큰이면 "". */
+  function runAgainButtonHtml(job, ctx, lang) {
+    if (!canRunAgain(job, ctx)) return "";
+    return '<button type="button" class="btn reused-again" data-run-again="' + job.id + '"' + (ctx.busy ? ' disabled aria-disabled="true"' : "") +
+      ' title="' + esc(T(lang, "run_again.title")) + '">' + esc(T(lang, "run_again.button")) + "</button>";
+  }
+  /** 원본 파일이 서버에서 사라졌을 때(409 `source_gone`)의 한 줄 — 작업 폴더에서 내는 명령(`--no-reuse`)을 복사할 수 있게. */
+  function runAgainCommand(job) { return rerunCommand(job) + " --no-reuse"; }
+  function runAgainGoneHtml(job, lang) {
+    if (reusedOrigin(job) == null || !job.preset) return "";
+    var cmd = runAgainCommand(job);
+    return '<div class="reused-gone" data-run-again-gone="' + job.id + '" role="status"><span>' + esc(T(lang, "run_again.source_gone")) +
+      '</span> <button type="button" class="rerun" data-copy="' + esc(cmd) + '" title="' + esc(T(lang, "row.copy") + " · " + cmd) + '">⧉ ' + esc(cmd) + "</button></div>";
+  }
+  /** 로그 서랍의 안내 — 서버가 404 `log_reused` 로 말한 원본(`origin`)을 가리킨다. 그 로그는 원본을 낸 사람과
+      admin 만 읽는다는 사실과 할 일(직접 보려면 다시 돌린다)도 같이 말한다. 번호가 정수가 아니면 "". */
+  function reusedLogNoteHtml(origin, job, ctx, lang) {
+    if (!Number.isInteger(origin) || origin <= 0) return "";
+    var a = { id: origin };
+    var again = job ? runAgainButtonHtml(job, ctx, lang) : "";
+    var gone = ctx && ctx.gone && job ? runAgainGoneHtml(job, lang) : "";
+    return '<div class="reused-note" data-reused-note><p>' + esc(T(lang, "drawer.reused_note", a)) + "</p><p>" + esc(T(lang, "drawer.reused_who", a)) +
+      '</p><p class="acts"><button type="button" class="btn" data-log="' + origin + '">' + esc(T(lang, "drawer.reused_open", a)) + "</button>" + again + "</p>" + gone + "</div>";
+  }
   //: 상세에 그리는 이름 줄 수. 넘치면 `failures.more` 한 줄로 접는다(CLI 는 3줄이다).
   var RECENT_FAILURES_SHOWN = 8;
 
@@ -4761,6 +4810,8 @@
     stepMark: stepMark, overallProgress: overallProgress, progressBarHtml: progressBarHtml, subProgress: subProgress, unitsGridHtml: unitsGridHtml, timePct: timePct, recentLine: recentLine, supersededHtml: supersededHtml, recentDetail: recentDetail, artifactsLine: artifactsLine, shelfLine: shelfLine, shelfDeletable: shelfDeletable, shelfDeleteOutcome: shelfDeleteOutcome, navModel: navModel, SSE_REFETCH_KINDS: SSE_REFETCH_KINDS, outcomeText: outcomeText, workerState: workerState, rerunCommand: rerunCommand, shellQuote: shellQuote, transitionsLine: transitionsLine,
     sourceHtml: sourceHtml, priorityChip: priorityChip, cacheText: cacheText,
     jobLinkHtml: jobLinkHtml, jobLinkLabel: jobLinkLabel, keyWithLinkHtml: keyWithLinkHtml,
+    reusedOrigin: reusedOrigin, reusedFromHtml: reusedFromHtml, canRunAgain: canRunAgain, runAgainButtonHtml: runAgainButtonHtml,
+    runAgainGoneHtml: runAgainGoneHtml, runAgainCommand: runAgainCommand, reusedLogNoteHtml: reusedLogNoteHtml,
     poolHeader: poolHeader, poolSummary: poolSummary, poolsOf: poolsOf, recentOf: recentOf,
     otherPoolsHaveJobs: otherPoolsHaveJobs, emptyPoolsHtml: emptyPoolsHtml,
     connection: connection, nextBackoff: nextBackoff, ACTIONABLE: ACTIONABLE, TERMINAL: TERMINAL,
@@ -4804,7 +4855,9 @@
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
     machines: null, machinesMissing: false, machinesKey: null, machinesLoading: false,
     es: null, retryTimer: null, pollTimer: null, refetchTimer: null, hiddenSince: null, lostShownAt: null,
-    drawer: { jobId: null, offset: 0, timer: null, lines: 0, doc: null, log: null }, cancelTarget: null, hl: null, tz: null,
+    drawer: { jobId: null, offset: 0, timer: null, lines: 0, doc: null, log: null, reused: null }, cancelTarget: null, hl: null, tz: null,
+    // M11 「다시 돌리기」 — 답이 올 때까지 꺼 둘 잡(`busy`)과 원본 파일이 서버에서 사라졌다고 들은 잡(`gone`)
+    runAgainBusy: {}, runAgainGone: {},
     // 스토어 탭. `repos` 는 릴리스 프로파일이 있는 저장소(null = 아직 안 물어봄). 비밀 값은 여기 없다.
     view: "queue", store: { api: null, repos: null, reposStatus: null, repo: null, doc: null, secrets: null, screen: null,
       error: null, fetchError: null, fetching: false, verifying: false, loadedAt: null, timer: null, seq: 0, dialogSecret: null,
@@ -4909,6 +4962,7 @@
     if (state.drawer.jobId != null) {
       var d = $("[data-drawer-title]");
       if (d) d.textContent = d.title = tr("drawer.job", { id: state.drawer.jobId, key: state.drawer.key || "" });
+      renderReusedNote();
     }
   }
 
@@ -6279,6 +6333,13 @@
     return c ? ' <span class="chip hold" data-hold-chip="' + id + '" data-cut="chip" title="' + esc(c.title) + '">' + esc(c.text) + "</span>" : "";
   }
 
+  /** 재사용 잡 행의 배지와 「다시 돌리기」 — 재사용 잡이 아니면 빈 글(M11 §4.4). */
+  function reusedBitsHtml(job) {
+    var bits = reusedFromHtml(job, L()) + runAgainButtonHtml(job, runAgainCtx(job.id), L());
+    return bits ? '<span class="reused-bits">' + bits + "</span>" : "";
+  }
+  function runAgainCtx(id) { return { me: state.me, admin: state.admin, busy: !!state.runAgainBusy[id], gone: !!state.runAgainGone[id] }; }
+
   // ── 렌더: 최근 (항목 14 · 15 · 32) ──
   function renderRecent() {
     var p = pool0(state.status);
@@ -6309,7 +6370,9 @@
         '<span class="t">' + esc(l.when) + "</span>" +
         // 요약은 두 줄로 못 박고(전문은 title), 재실행 명령은 그 아래 한 줄이다(말줄임 · 전문은 title)
         '<span class="s sm">' + (l.summary ? '<span class="smt" data-cut="smt" title="' + esc(l.summary) + '"><b>' + supersededHtml(l.summary.split(" · ")[0], l.supersededBy) + "</b>" + esc(l.summary.indexOf(" · ") > 0 ? l.summary.slice(l.summary.indexOf(" · ")) : "") + "</span>" : "") +
+        reusedBitsHtml(job) +
         (l.rerun ? '<button type="button" class="rerun" data-copy="' + esc(l.rerun) + '" title="' + esc(tr("row.copy") + " · " + l.rerun) + '">⧉ ' + esc(l.rerun) + "</button>" : "") + "</span>";
+      if (state.runAgainGone[job.id]) html += runAgainGoneHtml(job, L());
       var art = artifactsLine(job, L(), now());
       if (art) html += '<div class="art ' + esc(art.cls) + '">' + esc(art.text) +
         (art.command ? ' <button type="button" class="rerun" data-copy="' + esc(art.command) + '" title="' + esc(tr("art.copy")) + '">⧉ ' + esc(art.command) + "</button>" : "") + "</div>";
@@ -6462,7 +6525,7 @@
     if (el.id) return "#" + el.id;
     var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
       "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel",
-      "data-device-remove", "data-other-computers"];
+      "data-device-remove", "data-other-computers", "data-run-again"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -6717,7 +6780,7 @@
   function openDrawer(id) {
     var d = $("#drawer");
     var row = findAnyJob(id);
-    state.drawer.jobId = id; state.drawer.offset = 0; state.drawer.lines = 0; state.drawer.log = null;
+    state.drawer.jobId = id; state.drawer.offset = 0; state.drawer.lines = 0; state.drawer.log = null; state.drawer.reused = null;
     state.drawer.key = row ? (row.key || "") : "";
     // 큐 · 최근 목록 밖의 잡(딥 링크 · 홀드 잡 링크)은 `log_complete` 를 잡 문서에서 읽는다 —
     // 한 번만, 늦게 온 답은 그 사이 다른 잡의 서랍에 붙이지 않는다(P6-1 G8). 끝난 잡은 두 번째
@@ -6725,6 +6788,7 @@
     state.drawer.doc = null;
     if (!row) api("/jobs/" + id).then(function (r) { return r.ok ? r.json() : null; }).then(function (job) {
       if (drawerTakeDoc(state.drawer, id, job)) renderDrawerSub();   // mutcheck: drawer-late-doc-not-redrawn
+      renderReusedNote();   // 재사용 잡의 안내는 요청자를 알아야 단추를 그린다 — 문서가 늦게 오면 다시 그린다
     }).catch(function () { /* 모르면 아무 말도 하지 않는다 — 「완전함」이라고도 하지 않는다 */ });
     $("[data-drawer-title]").textContent = tr("drawer.job", { id: id, key: state.drawer.key });
     $("[data-drawer-title]").title = tr("drawer.job", { id: id, key: state.drawer.key });
@@ -6744,11 +6808,28 @@
     if (!fromHash && /\/log$/.test(location.hash)) history.pushState(null, "", "#");
     restoreTrigger();
   }
+  /** 돌지 않은 재사용 잡의 서랍 — 「no log」 대신 원본을 가리키는 안내를 로그 칸에 그린다(M11 §4.4). */
+  function renderReusedNote() {
+    var re = state.drawer.reused;
+    if (!re || re.jobId !== state.drawer.jobId) return;
+    var pre = $("[data-drawer-log]");
+    if (pre) pre.innerHTML = reusedLogNoteHtml(re.origin, findAnyJob(re.jobId) || state.drawer.doc, runAgainCtx(re.jobId), L());
+  }
   function pollLog() {
     var id = state.drawer.jobId;
     if (id == null) return;
     api("/jobs/" + id + "/log?offset=" + state.drawer.offset).then(function (r) {
       if (r.status === 401 || r.status === 403) { state.drawer.log = null; $("[data-drawer-sub]").textContent = r.status === 401 ? tr("row.add_token_for_log") : tr("row.not_your_job"); return null; }
+      if (r.status === 404) {
+        // 재사용 잡은 돈 적이 없다 — 서버가 404 `log_reused` 로 원본을 가리킨다. 다른 404 는 오늘처럼 못 읽은 것이다
+        return r.json().then(function (b) {
+          var origin = b && b.code === "log_reused" && b.reused_from ? b.reused_from.job_id : null;
+          if (!Number.isInteger(origin) || state.drawer.jobId !== id) throw new Error("http 404");
+          state.drawer.reused = { jobId: id, origin: origin };
+          renderReusedNote();
+          return null;
+        }, function () { throw new Error("http 404"); });
+      }
       if (!r.ok) throw new Error("http " + r.status);
       var more = r.headers.get("X-RCM-More") === "1";
       var next = parseInt(r.headers.get("X-RCM-Next-Offset") || "0", 10);
@@ -6817,6 +6898,45 @@
     }).catch(function () { toast(tr("toast.cancel_network")); if (row) { row._cancelRequested = false; row._dim = false; renderQueue(); } });
   }
 
+  // 다시 돌리기 (M11 §4.9) — 재사용 잡의 요청자 · admin 이 누른다. 누르면 답이 올 때까지 버튼이 꺼져
+  // 요청은 하나만 간다. 서버는 같은 제출을 `reuse: false` 로 다시 낸다.
+  function redrawRunAgain() { withFocus(renderRecent); renderReusedNote(); }
+  function runAgain(id) {
+    if (!isFinite(id) || state.runAgainBusy[id]) return;
+    state.runAgainBusy[id] = true;
+    delete state.runAgainGone[id];
+    redrawRunAgain();
+    api("/jobs/" + id + "/run-again", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (r) {
+      return r.json().then(function (body) { return { ok: r.ok, status: r.status, body: body }; }, function () { return { ok: r.ok, status: r.status, body: null }; });
+    }).then(function (res) {
+      state.runAgainBusy[id] = false;
+      var made = res.body && res.body.job_id;
+      if (res.ok && Number.isInteger(made)) {
+        toast(tr("run_again.started", { id: made }));
+        redrawRunAgain();
+        highlightNewJob(made);
+        return;
+      }
+      if (res.status === 409 && res.body && res.body.code === "source_gone") { state.runAgainGone[id] = true; redrawRunAgain(); return; }
+      toast(tr("run_again.failed", { detail: (res.body && res.body.error) || res.status }));
+      if (res.status === 401 || res.status === 403) tokenRejected();   // 취소와 같은 절차
+      redrawRunAgain();
+    }).catch(function () {
+      state.runAgainBusy[id] = false;
+      toast(tr("run_again.network"));
+      redrawRunAgain();
+    });
+  }
+  /** 새 잡을 큐에서 강조한다 — 상태를 다시 받은 뒤 그 행으로 데려간다(`state.hl`, 2.5초 뒤 풀림). */
+  function highlightNewJob(id) {
+    state.hl = id;
+    fetchStatus().then(function () {
+      var el = $('[data-job="' + id + '"]');
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    setTimeout(function () { if (state.hl === id) { state.hl = null; renderQueue(); renderRecent(); } }, 4000);
+  }
+
   /** 서버가 준 오류 — 코드가 있으면 그 언어로, 없으면 원문 그대로(결정 37). */
   function errorText(text, code) {
     if (code && I18N.has("error." + code)) return tr("error." + code);
@@ -6852,8 +6972,9 @@
       if (rv && !rv.hidden && !rv.contains(ev.target) && !cutEl && !revBtn) closeReveal(false);
       if (cutEl) { openCutReveal(cutEl); return; }
       if (revBtn) { openReveal(revBtn, revBtn.getAttribute("data-reveal")); return; }
-      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers]");
+      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-run-again]");
       if (!t) return;
+      if (t.hasAttribute("data-run-again")) { runAgain(parseInt(t.getAttribute("data-run-again"), 10)); return; }
       if (t.hasAttribute("data-other-computers")) { state.showOthers = !state.showOthers; withFocus(renderSummary); return; }
       if (t.hasAttribute("data-shelf-delete")) { deleteShelfItem(parseInt(t.getAttribute("data-shelf-delete"), 10), t); return; }
       if (t.hasAttribute("data-place-more")) {
