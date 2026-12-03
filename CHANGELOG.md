@@ -77,6 +77,19 @@ of a key bumps that number and is listed here.
   login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
   comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
   ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+- **The queue page has a Workers section: what each worker runs and what waits for it.** On a server
+  with remote workers, a section between the summary and the queue draws one worker card per worker
+  (the main computer's lanes are one card). A card says working, idle, waiting — computer busy (with
+  the highest CPU) or disconnected, shows that computer's load, one line per lane with the running
+  job, and the jobs sent to that worker only. A line per pool counts the shared jobs, and one line
+  below the cards counts jobs for any worker, jobs no worker can run yet, jobs waiting for a worker
+  that is not in the list, and jobs running on an unknown worker. Every waiting job is counted once,
+  so the numbers add up to the queue's own count; an unreadable queue is said, not shown as zero.
+  The card of this computer is marked, and an admin token gets a link to the connected devices. At
+  720 px and narrower a card folds into two lines, with 44 px buttons. A server with no remote
+  workers looks as before; no new route, `/api/status` and the database are unchanged. See
+  [Workers](docs/usage.md#workers).
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -90,6 +103,14 @@ of a key bumps that number and is listed here.
   takes effect when the owner installs it
   ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
   ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+
+### Fixed
+- **A late 401 can no longer erase a token that another tab just stored.** The Nearby tab, deleting
+  a shelf item, rechecking a machine and the Store actions now compare the token they sent with the
+  current one before they treat a 401 as a rejection, the way the status poll already did. And when
+  another tab changes the token, the header drops the old name at once instead of keeping it until
+  the new token is checked.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 
 ## [0.16.0] - 2026-12-04
 
