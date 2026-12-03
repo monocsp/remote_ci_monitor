@@ -453,6 +453,26 @@ def test_cancel_prints_the_line_that_fixes_the_file(server, open_state, capsys):
     assert f'icacls "{open_state}"' in err
 
 
+# ── 프로브의 도구 찾기 ───────────────────────────────────────────────────────
+
+
+def test_a_probe_does_not_take_the_wsl_launcher_for_bash(on_windows, monkeypatch):
+    """잡은 `System32\\bash.exe` 를 건너뛴다. 프로브가 재면 지문이 다른 시스템의 것이 된다."""
+    launcher = "C:\\Windows\\System32\\bash.exe"
+    monkeypatch.setattr(os.path, "isfile", lambda path: path == launcher)
+    monkeypatch.setattr(runner, "_is_file", lambda path: path == launcher)
+    started = []
+
+    def spawn(argv, **kwargs):
+        started.append(argv)
+        raise FileNotFoundError(errno.ENOENT, "fake")
+
+    monkeypatch.setattr(hostsample.winproc, "spawn", spawn)
+    probe = SimpleNamespace(argv=["bash", "--version"], timeout_seconds=1)
+    hostsample._run_windows_probe(probe, {"PATH": "C:\\Windows\\System32"})
+    assert started == []
+
+
 # ── 안내 줄 ──────────────────────────────────────────────────────────────────
 
 
