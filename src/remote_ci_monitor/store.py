@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -80,14 +80,32 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.outcome import dump_args, load_args
 from remote_ci_monitor.core.progress import KIND_ACTION, Marker, action_of, chain_action
 from remote_ci_monitor.core.retention import BlobInfo, BundleInfo
+from remote_ci_monitor.core.reuse import (
+    REUSE_IGNORED_REQUESTERS,
+    REUSED_CODE,
+    VERDICT_STATES,
+    Candidate,
+)
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
 
 #: 실패 대장 창(`failure_stats`)에서 빼는 요약 코드 — 프로세스가 뜨기 **전**에 서버가 닫은 잡
-#: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다.
-WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing",)
+#: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다. M11 의
+#: `reused_result` 도 뺀다 — 돌지 않은 잡이 분모에 들면 「4 중 3」 이 거짓으로 묽어진다.
+WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing", REUSED_CODE)
 
 DB_VERSION = 27
+#: 이 컴퓨터에서 웹 열기(M8 §4.16)의 `server_state` 행 — 스키마는 그대로다. 표는 키에 sha256 만,
+#: 이 컴퓨터의 브라우저 토큰마다 그것을 청한 토큰(부모)의 이름을 `login_parent:<이름>` 에 둔다
+LOGIN_TICKET_PREFIX = "login_ticket:"
+LOGIN_PARENT_PREFIX = "login_parent:"
+LOGIN_TICKET_LEAD = "lt-"
+LOGIN_TICKET_RE = re.compile(r"^lt-[A-Za-z0-9_-]{43}$")
+LOGIN_TICKET_TTL = 600
+#: 토큰 하나가 청해 살아 있는 표는 많아야 다섯이다(IN127)
+LOGIN_TICKETS_PER_TOKEN = 5
+#: 부모의 부모를 따라가는 깊이 상한 — 순환이 있어도 끝난다
+LOGIN_PARENT_DEPTH = 8
 #: 제출 capability 의 역할(M5j G5 · 결정 87). 요청자는 잡을 취소하고, 합류자는 자기 참여만 뺀다.
 ROLE_CANCEL_JOB = "cancel_job"
 ROLE_LEAVE_SUBMISSION = "leave_submission"
@@ -138,6 +156,16 @@ EVENT_HOLD = "hold"
 #: 유예 · 취소로 닫힌 원격 잡에 같은 세션의 finish 가 늦게 왔다(M5t-b 결정 256 · 274). 잡 상태는
 #: 바꾸지 않고 이 사건 한 건만 남긴다 — events 의 스키마는 그대로다
 EVENT_LATE_RESULT = "late_result"
+#: M11 재사용 — 그 잡이 실제로 띄운 프리셋의 정의 해시 `{"hash": …}`(충돌이면 `{"hash": null,
+#: "conflict": true}`). 잡마다 하나다. events 의 스키마는 그대로다
+EVENT_DEFINITION = "definition"
+#: 서버가 직접 확인한 「그 잡이 돌린 내용」 — tree 는 `{"tree_hash": …}`(업로드가 끝나 queued 가
+#: 되는 트랜잭션에서, 그 잡이 돌 manifest 로 다시 계산한 값), git_ref 는 `{"sha": …}`(만들 때)
+EVENT_SOURCE_VERIFIED = "source_verified"
+#: 이 잡을 집을 때 그 머신의 지문이 프로브 시간 초과로 앞 값을 이어 쓴 것이었다(`stale`) `{}`
+EVENT_ENV_STALE = "env_stale"
+#: 「쓸 수 있다」는 긍정 표지 `{}` — 사건이 없으면 재사용하지 않는다(fail-closed, 결정 637)
+EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
 RELEASE_WORKER = "worker"
 RELEASE_ADMIN = "admin"
@@ -896,6 +924,11 @@ class TokenGone(StoreError):
     """요청이 인증을 지난 뒤에 그 토큰이 폐기됐거나 같은 이름의 새 토큰으로 바뀌었다(M5z)."""
 
 
+class ReuseBlocked(StoreError):
+    """재사용 잡을 쓰려는 트랜잭션이 열린 그룹 홀드를 봤다(M11 결정 648) — 쓰지 않고 지금처럼
+    새 잡을 만든다. 서버 로그의 코드는 `group_on_hold` 다."""
+
+
 class TargetGone(StoreError):
     """지정한 원격 워커의 `workers` 행이 없다 — 지정 잡을 만들지 않는다(M5z)."""
 
@@ -956,6 +989,8 @@ class Claimant:
     #: 이 워커가 **어느 갈래로도** 집지 못하는 프리셋(M5t-a 결정 254) — 서버의 후보 함수가 이
     #: 워커를 뺀 `local_only` 프리셋이다. SQL 은 Python 함수를 못 부르므로 이름으로 넘긴다
     excluded: tuple[str, ...] = ()
+    #: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다(M11). 집은 잡에 `env_stale` 을 남긴다
+    fingerprint_stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -1008,6 +1043,9 @@ class TokenInfo:
     pair_id: str | None = None  # 서버 신원 K 를 파생하는 이름 — 비밀이 아니다
     paired_host: str | None = None  # 붙은 머신의 정리한 host_name(원문이 아니다)
     paired_addr: str | None = None  # 교환 요청의 접속 주소
+    #: 인증한 순간의 저장된 sha256(M8) — 로그인 표가 「이 토큰」 에 묶이게 나른다. 이름으로 다시
+    #: 찾으면 그사이 새 비밀이 든 행을 만난다. 비교 · 출력에서는 뺀다(비밀의 해시다)
+    sha256: str | None = field(default=None, repr=False, compare=False)
 
 
 class TokenNameTaken(StoreError):
@@ -2909,8 +2947,18 @@ class Store:
         no_supersede: bool = False,
         retry: RetryPolicy | None = None,
         retry_disabled: bool = False,
+        reuse_eligible: bool = False,
+        verified: dict[str, Any] | None = None,
+        reused: dict[str, Any] | None = None,
     ) -> tuple[Job, tuple[str, str] | None]:
-        if state not in (UPLOADING, QUEUED, SCHEDULED):
+        """`reuse_eligible` 는 사건 `reuse_eligible` 을 같은 트랜잭션에 쓴다(tree 제출의 자격, 결정
+        637). `verified` 는 `source_verified` 의 payload 다(git_ref 는 만들 때 `{"sha": …}`).
+        `reused` 는 재사용 잡 — 요약 인자 `{job_id, requester, ran_on, finished_at}` 를 주면 잡 행을
+        곧바로 `succeeded` 로 넣는다(전이는 `succeeded` 하나, 홀드 확인도 이 트랜잭션 안이다)."""
+        if reused is not None:
+            if state != QUEUED:
+                raise StoreError("a reused job is created as a would-be queued job")
+        elif state not in (UPLOADING, QUEUED, SCHEDULED):
             raise StoreError(f"new job cannot start in state {state}")
         if (state == SCHEDULED or not_before is not None) and (
             not_before is None or state == QUEUED
@@ -2930,6 +2978,7 @@ class Store:
             "sha": source.sha,
         }
         ts = _ts(now)
+        row_state = SUCCEEDED if reused is not None else state
         issued: tuple[str, str] | None = None
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2938,6 +2987,10 @@ class Store:
             remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
             if remote and self.get_worker(target_worker) is None:  # mutcheck: job-for-gone-worker
                 raise TargetGone(target_worker)
+            if reused is not None and self._group_on_hold(
+                conn, concurrency_group, concurrency_scope, pool
+            ):
+                raise ReuseBlocked("group_on_hold")
             if not_before is not None and join_key is not None:
                 # 같은 합류 키의 예약이 이미 있나 — 판정과 삽입이 같은 트랜잭션이다(결정 209 ·
                 # `_join_tx` 와 같은 방식). 업로드 중인 tree 예약도 센다: 두 세션이 같은 트리를 같이
@@ -2967,9 +3020,9 @@ class Store:
                     json.dumps(src, separators=(",", ":")),
                     requester.name,
                     requester.label,
-                    state,
+                    row_state,
                     ts,
-                    ts if state == QUEUED else None,
+                    ts if row_state == QUEUED else None,
                     source.tree_hash,
                     source.sha,
                     timeout_seconds,
@@ -3008,7 +3061,18 @@ class Store:
                         job_id,
                     ),
                 )
-            self._event(conn, job_id, EVENT_STATE, {"state": state}, ts)
+            if reused is not None:
+                text, code, args = outcome.summary(REUSED_CODE, **reused)
+                conn.execute(
+                    "UPDATE jobs SET finished_at=?, exit_code=0, summary=?, summary_code=?, "
+                    "summary_args=? WHERE id=?",
+                    (ts, text, code, dump_args(args), job_id),
+                )
+            self._event(conn, job_id, EVENT_STATE, {"state": row_state}, ts)
+            if verified is not None:
+                self._event(conn, job_id, EVENT_SOURCE_VERIFIED, verified, ts)
+            if reuse_eligible:
+                self._event(conn, job_id, EVENT_REUSE_ELIGIBLE, {}, ts)
             if participant is not None:
                 issued = self._insert_submission(conn, job_id, ROLE_CANCEL_JOB, participant, now)
             conn.execute("COMMIT")
@@ -3462,9 +3526,18 @@ class Store:
             (received_bytes, _ts(now), job_id, UPLOADING),
         )
 
-    def mark_uploaded(self, job_id: int, total_bytes: int, now: datetime) -> bool:
+    def mark_uploaded(
+        self,
+        job_id: int,
+        total_bytes: int,
+        now: datetime,
+        verified_tree_hash: str | None = None,
+    ) -> bool:
         """uploading → queued. 예약 잡(`not_before` 가 있다)은 → scheduled 이고 `queued_at` 은
-        승격할 때 정한다(M5s §4.1). 이미 취소됐으면 False."""
+        승격할 때 정한다(M5s §4.1). 이미 취소됐으면 False.
+
+        `verified_tree_hash` 가 오면 같은 트랜잭션에서 사건 `source_verified` 를 쓴다(M11 결정 632)
+        — 「그 잡이 돌 manifest 로 다시 계산한 해시」다. 서버가 확인한 manifest 길만 넘긴다."""
         conn = self._conn()
         ts = _ts(now)
         conn.execute("BEGIN IMMEDIATE")
@@ -3485,6 +3558,184 @@ class Store:
                 self._set_state(conn, job_id, SCHEDULED, ts)
             else:
                 self._set_state(conn, job_id, QUEUED, ts, queued_at=ts)
+            if verified_tree_hash is not None:
+                self._event(
+                    conn, job_id, EVENT_SOURCE_VERIFIED, {"tree_hash": verified_tree_hash}, ts
+                )
+            conn.execute("COMMIT")
+            return True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    # ── 재사용(M11 §4.1 · §4.2) ─────────────────────────────────────────────
+
+    def _group_on_hold(
+        self, conn: sqlite3.Connection, group: str | None, scope: str | None, pool: str
+    ) -> bool:
+        """그 그룹을 막는 열린 홀드가 있나. `_open_hold_sql` 과 같은 넓은 조건이고 호스트는 모르는
+        것(NULL)으로 둔다 — 좁게 봐서 놓치면 확인 없이 그룹이 열린다(fail-open). 그룹이 없으면 막을
+        그룹이 없다."""
+        if not group:
+            return False
+        sql, params = _open_hold_sql(None, pool)
+        row = conn.execute(
+            f"SELECT 1 FROM (SELECT ? AS eg, ? AS es) AS c WHERE {sql}",  # noqa: S608
+            [group, scope or SCOPE_POOL, *params],
+        ).fetchone()
+        return row is None  # mutcheck: reuse-ignores-hold
+
+    def record_definition(self, job_id: int, definition: str, now: datetime) -> None:
+        """그 잡이 **실제로 띄운 프리셋**의 정의 해시를 사건으로 남긴다. 잡마다 하나다 — 이미 있는데
+        다른 값이면 `{"hash": null, "conflict": true}` 로 바꿔 쓴다(그 잡은 후보가 되지 못한다)."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT id, payload FROM events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1",
+                (job_id, EVENT_DEFINITION),
+            ).fetchone()
+            if row is None:
+                self._event(conn, job_id, EVENT_DEFINITION, {"hash": definition}, _ts(now))
+            else:
+                old = json.loads(row["payload"])
+                if old.get("conflict") or old.get("hash") != definition:
+                    conn.execute(
+                        "UPDATE events SET payload=? WHERE id=?",
+                        (
+                            json.dumps({"hash": None, "conflict": True}, separators=(",", ":")),
+                            row["id"],
+                        ),
+                    )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def definition_of(self, job_id: int) -> str | None:
+        """그 잡의 정의 해시. 사건이 없거나 충돌이면 None(재사용 후보가 되지 못한다)."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT payload FROM events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1",
+                (job_id, EVENT_DEFINITION),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        payload = json.loads(row["payload"])
+        value = payload.get("hash")
+        return value if isinstance(value, str) and not payload.get("conflict") else None
+
+    def has_event(self, job_id: int, kind: str) -> bool:
+        row = (
+            self._conn()
+            .execute("SELECT 1 FROM events WHERE job_id=? AND kind=? LIMIT 1", (job_id, kind))
+            .fetchone()
+        )
+        return row is not None
+
+    def reuse_keys(self, job_id: int) -> tuple[str | None, str] | None:
+        """`(join_key, 요청한 풀)` — 후보 질의가 쓴다. 풀은 기다리는 동안 보이는 풀
+        (`display_pool`)이 있으면 그것이다. 없는 잡이면 None."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT join_key, COALESCE(display_pool, pool) AS shown FROM jobs WHERE id=?",
+                (job_id,),
+            )
+            .fetchone()
+        )
+        return None if row is None else (row["join_key"], row["shown"])
+
+    def reuse_candidate(
+        self, join_key: str | None, pool: str, *, requester: str | None = None
+    ) -> tuple[Job, Candidate] | None:
+        """같은 합류 키 · 같은 풀로 **판정이 난** 가장 새 잡 하나와 그 후보 한 줄(§4.1).
+
+        판정이 나는 상태는 `VERDICT_STATES` 뿐이다 — 취소 · 유실 · 만료는 아무것도 증명하지 않는다.
+        재사용 잡(`reused_result`)과 점검 · 시운전 요청자의 잡은 후보도 「가장 새 판정」도 아니다.
+        `requester` 는 `snapshot_cache_scope = "token"` 서버가 그 토큰의 통과만 쓰게 한다."""
+        if join_key is None:
+            return None
+        marks = ",".join("?" * len(VERDICT_STATES))
+        skip = ",".join("?" * len(REUSE_IGNORED_REQUESTERS))
+        sql = (
+            f"SELECT id FROM jobs WHERE join_key=? AND COALESCE(display_pool, pool)=? "  # noqa: S608
+            f"AND state IN ({marks}) AND (summary_code IS NULL OR summary_code != ?) "
+            f"AND requester_name NOT IN ({skip})"
+        )
+        params: list[Any] = [
+            join_key,
+            pool,
+            *VERDICT_STATES,
+            REUSED_CODE,
+            *REUSE_IGNORED_REQUESTERS,
+        ]
+        if requester is not None:
+            sql += " AND requester_name=?"
+            params.append(requester)
+        row = self._conn().execute(sql + " ORDER BY id DESC LIMIT 1", params).fetchone()
+        if row is None:
+            return None
+        job = self.get_job(int(row["id"]))
+        if job is None:
+            return None
+        raw = (
+            self._conn()
+            .execute("SELECT irreversible, fingerprint_hash FROM jobs WHERE id=?", (job.id,))
+            .fetchone()
+        )
+        return job, Candidate(
+            state=job.state,
+            finished_at=job.finished_at,
+            source_verified=self.has_event(job.id, EVENT_SOURCE_VERIFIED),
+            irreversible=None if raw["irreversible"] is None else bool(raw["irreversible"]),
+            definition=self.definition_of(job.id),
+            fingerprint_hash=raw["fingerprint_hash"],
+            worker=job.worker_name or LOCAL_WORKER_ID,
+            environment_known=not self.has_event(job.id, EVENT_ENV_STALE),
+        )
+
+    def reuse_uploading_job(
+        self, job_id: int, now: datetime, origin: dict[str, Any], tree_hash: str
+    ) -> bool | str:
+        """tree 제출의 재사용: `uploading → succeeded` 를 **한 트랜잭션**에서(전이는 이것 하나).
+
+        열린 그룹 홀드가 있으면 쓰지 않고 `"hold"`(서버 로그 `group_on_hold`), 이미 업로드 중이
+        아니면 False(취소 · 마감 경쟁), 썼으면 True. 재사용 잡 자신에게도 `source_verified` 를
+        남긴다 — `reused_result` 라서 후보 질의에서 빠진다."""
+        conn = self._conn()
+        ts = _ts(now)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT state, concurrency_group, concurrency_scope, pool FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None or row["state"] != UPLOADING:
+                conn.execute("ROLLBACK")
+                return False
+            if self._group_on_hold(
+                conn, row["concurrency_group"], row["concurrency_scope"], row["pool"]
+            ):
+                conn.execute("ROLLBACK")
+                return "hold"
+            text, code, args = outcome.summary(REUSED_CODE, **origin)
+            self._set_state(
+                conn,
+                job_id,
+                SUCCEEDED,
+                ts,
+                finished_at=ts,
+                exit_code=0,
+                sample=0,
+                summary=text,
+                summary_code=code,
+                summary_args=dump_args(args),
+            )
+            self._event(conn, job_id, EVENT_SOURCE_VERIFIED, {"tree_hash": tree_hash}, ts)
             conn.execute("COMMIT")
             return True
         except Exception:
@@ -3646,6 +3897,10 @@ class Store:
                 conn.execute("ROLLBACK")
                 return None
             self._event(conn, job_id, EVENT_STATE, {"state": RUNNING}, ts)
+            if claimant is not None and claimant.fingerprint_stale:
+                # 집을 때 머신의 지문이 시간 초과로 앞 값을 이어 쓴 것이었다 — 이 통과는 어느
+                # 환경에서 돌았는지 모르므로 재사용의 원본이 되지 못한다(M11)
+                self._event(conn, job_id, EVENT_ENV_STALE, {}, ts)
             conn.execute("COMMIT")
         except (LaneBusy, SessionFenced):
             raise
@@ -4462,18 +4717,71 @@ class Store:
             pair_id=row["pair_id"],
             paired_host=row["paired_host"],
             paired_addr=row["paired_addr"],
+            sha256=row["sha256"],
         )
 
     def verify_token(self, secret: str | None) -> TokenInfo | None:
-        """제시된 토큰이 유효(폐기되지 않음)하면 TokenInfo. 비교는 compare_digest."""
+        """제시된 토큰이 유효(폐기되지 않음)하면 TokenInfo. 비교는 compare_digest.
+
+        이 컴퓨터의 브라우저 토큰(`add_browser_token`)은 그것을 청한 토큰(부모)이 살아 있는 동안만
+        산다(M8 §4.16 · IN155). 부모가 폐기됐거나 행이 없으면 그 행을 건드리지 않고도 None 이다."""
         if not secret:
             return None
         digest = hash_token(secret)
         sql = f"SELECT {_TOKEN_COLS} FROM tokens WHERE revoked_at IS NULL"
         for row in self._conn().execute(sql):
             if hmac.compare_digest(row["sha256"], digest):
-                return self._token_info(row)
+                info = self._token_info(row)
+                return info if self._parent_alive(info.name) else None
         return None
+
+    def _token_is(self, name: str, sha256: Any) -> bool:
+        """그 이름의 행이 폐기되지 않았고 저장된 sha256 이 `sha256` 과 같은가 — 이름이 아니라 **그
+        토큰 자체**를 본다. 다시 짝짓기(`--replace`) · 브라우저 토큰 다시 내기는 같은 이름에 새
+        비밀을 넣으므로 sha256 이 바뀐다."""
+        if not isinstance(sha256, str):
+            return False
+        row = (
+            self._conn()
+            .execute("SELECT sha256 FROM tokens WHERE name=? AND revoked_at IS NULL", (name,))
+            .fetchone()
+        )
+        return row is not None and hmac.compare_digest(row["sha256"], sha256)
+
+    def _parent_alive(self, name: str, depth: int = 0) -> bool:
+        """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그
+        토큰으로 살아 있나. 행의 값은 `{"name", "sha256"}` 이고 읽을 수 없으면 죽은 것이다."""
+        conn = self._conn()
+        row = conn.execute(
+            "SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + name,)
+        ).fetchone()
+        if row is None:
+            return True
+        # 짝짓기로 만든 토큰은 브라우저 토큰이 아니다 — 같은 이름의 브라우저 행을 `--replace` 로
+        # 넘겨받았으면 남은 옛 표시는 그 토큰에 아무 말도 하지 못한다(검토 2라운드 F2)
+        paired = conn.execute("SELECT pair_id FROM tokens WHERE name=?", (name,)).fetchone()
+        if paired is not None and paired["pair_id"] is not None:
+            return True
+        try:
+            mark = json.loads(row["value"])
+            parent, sha256 = mark["name"], mark["sha256"]
+        except (ValueError, KeyError, TypeError):
+            return False
+        if depth >= LOGIN_PARENT_DEPTH or not isinstance(parent, str):
+            return False
+        if not self._token_is(parent, sha256):
+            return False
+        return self._parent_alive(parent, depth + 1)
+
+    def dead_browser_tokens(self) -> frozenset[str]:
+        """부모가 죽은 브라우저 토큰의 이름들 — 행의 `revoked_at` 은 그대로여도 `verify_token` 이
+        401 로 답하는 것. 기기 목록이 이것을 살아 있는 기기로 보이지 않게 한다(IN155)."""
+        prefix = LOGIN_PARENT_PREFIX
+        rows = self._conn().execute(
+            "SELECT key FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+        )
+        names = [r["key"][len(prefix) :] for r in rows.fetchall()]
+        return frozenset(n for n in names if not self._parent_alive(n))
 
     def list_tokens(self) -> list[TokenInfo]:
         sql = f"SELECT {_TOKEN_COLS} FROM tokens ORDER BY created_at, name"
@@ -4559,6 +4867,230 @@ class Store:
             "UPDATE tokens SET revoked_at=? WHERE name=? AND revoked_at IS NULL", (_ts(now), name)
         )
         return cur.rowcount == 1
+
+    # ── 이 컴퓨터에서 웹 열기: 로그인 표와 브라우저 토큰(M8 §4.16) ──────────────
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """쓰기 트랜잭션 하나. 이미 열려 있으면(바깥 함수가 연 것) 그 안에서 같이 간다."""
+        conn = self._conn()
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    @staticmethod
+    def new_login_ticket() -> str:
+        """`lt-` 뒤에 무작위 32 바이트를 base64url 로 적은 43 글자, 모두 46 글자다.
+        토큰이 아니다(토큰은 43 글자)."""
+        return LOGIN_TICKET_LEAD + secrets.token_urlsafe(32)
+
+    @staticmethod
+    def _ticket_key(ticket: str) -> str:
+        return LOGIN_TICKET_PREFIX + hashlib.sha256(ticket.encode()).hexdigest()
+
+    @staticmethod
+    def _login_rows(conn: sqlite3.Connection) -> list[tuple[str, dict[str, Any]]]:
+        """살아 있든 아니든 표의 행들 — 만든 차례(오래된 것이 앞)다. 읽을 수 없는 행은 지운다.
+        시계가 같은 순간에 만든 표도 차례가 갈리도록 행 번호(`rowid`)로 센다."""
+        out: list[tuple[str, dict[str, Any]]] = []
+        prefix = LOGIN_TICKET_PREFIX
+        rows = conn.execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ? ORDER BY rowid",
+            (len(prefix), prefix),
+        ).fetchall()
+        for r in rows:
+            try:
+                value = json.loads(r["value"])
+                float(value["exp"])
+            except (ValueError, KeyError, TypeError):
+                conn.execute("DELETE FROM server_state WHERE key=?", (r["key"],))
+                continue
+            out.append((r["key"], value))
+        return out
+
+    def _purge_login_tickets(self, conn: sqlite3.Connection, now: datetime) -> None:
+        for key, value in self._login_rows(conn):
+            if float(value["exp"]) <= now.timestamp():
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+
+    def put_login_ticket(
+        self,
+        ticket: str,
+        *,
+        kind: str,
+        name: str,
+        paired_host: str | None,
+        sources: Sequence[str],
+        parent: str | None,
+        now: datetime,
+        parent_sha: str | None = None,
+    ) -> None:
+        """표 하나를 `server_state` 에 둔다 — 키는 표의 sha256, 값은 아래 행이다(표 원문은 어디에도
+        남지 않는다). 시한은 600 초다. 시한이 지난 행은 만들 때마다 지운다. 청한 토큰(`parent`)
+        하나에 살아 있는 표는 많아야 다섯이라, 여섯째를 만들면 가장 오래된 표를 지운다(IN127).
+
+        `parent` 가 있으면 `parent_sha` 는 **요청이 인증한 순간의 그 토큰의 저장된 sha256**(
+        `TokenInfo.sha256`)이어야 한다. 이름으로 지금 행을 다시 찾지 않는다: 본문을 늦게 보내는
+        사이 `--replace` · 다시 내기가 끝났으면 그 이름의 행은 새 토큰이라, 다시 찾으면 낡은 비밀이
+        새 토큰에 묶인 표를 얻는다. 쓰는 이 트랜잭션 안에서 지금 행이 그 토큰이 아니면
+        `StoreError` 다. 행에는 부모의 이름과 함께 그 sha256 을 적고(DB 밖으로는 나가지 않는다),
+        교환할 때 부모가 아직 그 토큰이 아니면 표는 쓸모가 없다."""
+        with self._write() as conn:
+            if parent is not None:
+                if not self._token_is(parent, parent_sha):
+                    raise StoreError(f"token '{parent}' is not the token that asked")
+            else:
+                parent_sha = None
+            row = {
+                "kind": kind,
+                "name": name,
+                "paired_host": paired_host,
+                "from": list(sources),
+                "parent": parent,
+                "parent_sha": parent_sha,
+                "exp": now.timestamp() + LOGIN_TICKET_TTL,
+            }
+            self._purge_login_tickets(conn, now)
+            if parent is not None:
+                mine = [k for k, v in self._login_rows(conn) if v.get("parent") == parent]
+                for key in mine[: max(0, len(mine) - (LOGIN_TICKETS_PER_TOKEN - 1))]:
+                    conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (self._ticket_key(ticket), json.dumps(row)),
+            )
+
+    def redeem_login_ticket(
+        self,
+        ticket: Any,
+        addr: str,
+        allowed: Callable[[str, str], bool],
+        now: datetime,
+    ) -> tuple[str, str] | None:
+        """표를 토큰으로 바꾼다 → `(비밀, 토큰 이름)`, 안 되면 None(까닭은 알리지 않는다).
+
+        한 트랜잭션 안에서 행을 찾고, 시한 · 출발 주소(`allowed(항목, 주소)` 가 `from` 의 어느
+        항목에든 맞아야 한다)를 보고, 행을 **지우고** 토큰을 만든다. 틀린 주소의 시도는 행을 그대로
+        두고(표를 쓴 것으로 치지 않는다), 시한이 지난 행은 만날 때 지운다."""
+        if not isinstance(ticket, str) or not LOGIN_TICKET_RE.fullmatch(ticket):
+            return None
+        key = self._ticket_key(ticket)
+        with self._write() as conn:
+            self._purge_login_tickets(conn, now)
+            found = conn.execute("SELECT value FROM server_state WHERE key=?", (key,)).fetchone()
+            if found is None:
+                return None
+            row = json.loads(found["value"])
+            sources = [s for s in row.get("from") or [] if isinstance(s, str)]
+            kind, name = row.get("kind"), row.get("name")
+            if kind not in (TOKEN_CLIENT, TOKEN_ADMIN) or not isinstance(name, str) or not name:
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+                return None
+            if not any(allowed(entry, addr) for entry in sources):
+                return None
+            parent, parent_sha = row.get("parent"), row.get("parent_sha")
+            if parent is not None and not (
+                isinstance(parent, str)
+                and self._token_is(parent, parent_sha)
+                and self._parent_alive(parent, 1)
+            ):
+                # 표를 청한 토큰이 이제 그 토큰이 아니다(폐기 · 다시 짝지음 · 다시 냄) 또는 사슬이
+                # 너무 깊다 — 행을 만들지도 되살리지도 않고 표는 버린다
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+                return None
+            conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+            return self.add_browser_token(
+                name, kind, row.get("paired_host"), parent, now, parent_sha=parent_sha
+            )
+
+    def _is_browser_row(
+        self, conn: sqlite3.Connection, row: TokenInfo, kind: str, paired_host: str | None
+    ) -> bool:
+        """같은 이름의 행이 **이 컴퓨터의 브라우저 토큰**인가 — 이름 · kind · `paired_host` 가 같고,
+        `paired_host` 가 없으면 우리가 만든 표시(`login_parent:`)도 있어야 한다. 운영자가 손으로
+        만든 토큰은 절대 건드리지 않는다(IN150)."""
+        if row.pair_id is not None:  # 짝짓기로 만든 토큰은 어느 컴퓨터의 것이든 우리 행이 아니다
+            return False
+        if row.kind != kind or row.paired_host != paired_host:
+            return False
+        if paired_host is not None:
+            return True
+        marked = conn.execute(
+            "SELECT 1 FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + row.name,)
+        ).fetchone()
+        return marked is not None
+
+    def add_browser_token(
+        self,
+        name: str,
+        kind: str,
+        paired_host: str | None,
+        parent: str | None,
+        now: datetime,
+        *,
+        parent_sha: str | None = None,
+    ) -> tuple[str, str]:
+        """이 컴퓨터의 브라우저 토큰을 만들거나 바꾼다 → `(비밀, 토큰 이름)`(M8 §4.16).
+
+        `name` 의 행이 없으면 새 행이다. 그 이름이 이 컴퓨터 자신의 브라우저 토큰이면
+        (폐기된 행도 자기 행이다 — 이름은 폐기된 뒤에도 못 쓴다) 한 문장으로 새 비밀을
+        받고 `revoked_at` 이 지워진다. 컴퓨터마다 브라우저 하나이고 앞 브라우저의 토큰은
+        401 이 된다. 다른 토큰이 쓰는 이름이면 비어 있거나 자기 행인 가장 작은
+        `<name>-<n>`(n ≥ 2)을 쓴다. `parent` 가 있으면 `login_parent:<이름>` 에 부모의 이름과
+        **그 토큰의 sha256**(`parent_sha`, 없으면 지금 행의 것)을 적는다. 부모가 폐기되거나 그
+        이름에 다른 비밀이 들면 이 토큰도 죽는다(`verify_token`)."""
+        if kind not in (TOKEN_CLIENT, TOKEN_ADMIN):
+            raise ValueError(f"a browser token is a client or admin token, not {kind!r}")
+        secret = secrets.token_urlsafe(32)
+        digest = hash_token(secret)
+        with self._write() as conn:
+            if parent is not None and not self._token_is(parent, parent_sha):
+                raise StoreError(f"token '{parent}' is not the token that asked")
+            for n in range(1, 1000):
+                candidate = name if n == 1 else f"{name}-{n}"
+                row = self.token_row(candidate)
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO tokens (name, sha256, admin, created_at, kind, paired_host) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            candidate,
+                            digest,
+                            1 if kind == TOKEN_ADMIN else 0,
+                            _ts(now),
+                            kind,
+                            paired_host,
+                        ),
+                    )
+                    break
+                if self._is_browser_row(conn, row, kind, paired_host):
+                    conn.execute(
+                        "UPDATE tokens SET sha256=?, created_at=?, revoked_at=NULL WHERE name=?",
+                        (digest, _ts(now), candidate),
+                    )
+                    break
+            else:
+                raise StoreError(f"no free browser token name after '{name}'")
+            if parent is None:
+                conn.execute(
+                    "DELETE FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + candidate,)
+                )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                    (
+                        LOGIN_PARENT_PREFIX + candidate,
+                        json.dumps({"name": parent, "sha256": parent_sha}),
+                    ),
+                )
+        return secret, candidate
 
     # ── 릴리스 드라이버 실행 대장 (스토어 탭 API 계약 v2) ──────────────────
 

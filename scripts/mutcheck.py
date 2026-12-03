@@ -404,7 +404,572 @@ class Mutant:
 #: M5r 변이가 겨누는 스킬 템플릿 폴더
 T = "src/remote_ci_monitor/skills/rcm-ci-connect/templates/"
 
+RD = "tests/test_reuse_definition_m11.py::"
+RS = "tests/test_reuse_submit_m11.py::"
+RU = "tests/test_reuse_upload_paths_m11.py::"
+
 MUTANTS = (
+    # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
+    Mutant(
+        # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
+        name="reuse-ignores-newest-failure",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if c.state != SUCCEEDED:\n"
+            '        return Verdict(False, "last_verdict_not_passed")\n'
+        ),
+        new="",
+        tests=(RD + "test_sh60_a_failing_newest_verdict_is_never_a_pass",),
+    ),
+    Mutant(
+        # 서버가 확인하지 않은 잡(`source_verified` 없음)을 원본으로 쓴다 — 주장만 한 해시의 통과
+        name="reuse-verdict-ignores-unverified",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=('    if not c.source_verified:\n        return Verdict(False, "source_unverified")\n'),
+        new="",
+        tests=(
+            RD + "test_sh61_unverified_source_and_frozen_irreversible_mark_block_the_candidate",
+        ),
+    ),
+    Mutant(
+        # 유효 기간을 안 본다 — 한 달 전 통과가 오늘의 답이 된다
+        name="reuse-age-unchecked",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if c.finished_at is None or "
+            "c.finished_at < now - timedelta(hours=max_age_hours):\n"
+            '        return Verdict(False, "too_old")\n'
+        ),
+        new="",
+        tests=(RD + "test_sh13_the_age_limit_runs_on_the_server_clock_of_the_finish",),
+    ),
+    Mutant(
+        # 정의 해시가 실제로 띄운 argv 를 보지 않는다 — claim 때 얼려 둔 값처럼 reload 가 바꾼 argv
+        # 를
+        # 모른다(거짓 초록 쪽으로 틀린다)
+        name="reuse-definition-from-claim-table",
+        path="src/remote_ci_monitor/worker.py",
+        old="job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()",
+        new=(
+            "job.id, definition_hash(replace(ran, argv=()), repo.url if repo else None), "
+            "self.now_fn()"
+        ),
+        tests=(
+            RD + "test_sh31_the_local_lane_records_the_definition_of_the_preset_it_really_runs",
+        ),
+    ),
+    # ── M11 PR1 라운드 2 — 격리 검토 1라운드의 지적 ──
+    Mutant(
+        # 낡은 보고의 나이를 안 본다 — 꺼진 워커의 옛 지문이 지금 환경으로 쳐진다
+        name="reuse-report-age-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "    if age > max_age_seconds:\n"
+            '        return {"reason": "age", "age_seconds": int(age)}\n'
+        ),
+        new="",
+        tests=(RS + "test_sh6_a_report_older_than_three_probe_intervals_is_not_the_environment",),
+    ),
+    Mutant(
+        # 보고의 세대를 안 본다 — reload 로 프로브가 바뀐 뒤 다시 보고하기 전의 옛 지문을 쓴다
+        name="reuse-report-generation-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=('    if report.generation != generation:\n        return {"reason": "generation"}\n'),
+        new="",
+        tests=(RS + "test_sh6_a_report_of_an_older_generation_is_not_the_environment",),
+    ),
+    Mutant(
+        # 정의가 잡이 제출 때 얼린 시간 제한이 아니라 프리셋의 지금 값을 쓴다
+        name="definition-uses-preset-timeout",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if job.timeout_seconds:\n"
+            '        changes["timeout_seconds"] = job.timeout_seconds\n'
+        ),
+        new="",
+        tests=(
+            RD + "test_ran_preset_is_the_preset_with_what_the_job_froze_at_submission",
+            RS + "test_the_recorded_definition_of_a_remote_job_uses_the_timeout_it_was_frozen_with",
+        ),
+    ),
+    Mutant(
+        # git_ref 잡의 정의가 그 잡이 체크아웃한 저장소가 아니라 프리셋의 지금 저장소를 쓴다
+        name="definition-uses-preset-repo",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if job.source.mode == MODE_GIT_REF and job.source.repo:\n"
+            '        changes["repo"] = job.source.repo\n'
+        ),
+        new="",
+        tests=(RD + "test_ran_preset_is_the_preset_with_what_the_job_froze_at_submission",),
+    ),
+    Mutant(
+        # blob 마감이 올리는 사이 manifest 가 바뀐 것을 보지 않는다 — X 위에 H 의 확인이 남는다
+        name="blob-finish-ignores-manifest-change",
+        path="src/remote_ci_monitor/server.py",
+        old="            if manifest_path.read_bytes() != manifest_bytes:\n",
+        new="            if False:\n",
+        tests=(RU + "test_the_blob_finish_refuses_when_the_manifest_changed_during_the_upload",),
+    ),
+    Mutant(
+        # 형이 틀린 `reuse`(0 · "false" · null)를 「켬」으로 읽는다
+        name="reuse-key-type-unchecked",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '        if not isinstance(body.get("reuse", True), bool):\n'
+            '            raise ApiError(400, "reuse must be true or false")\n'
+        ),
+        new="",
+        tests=(RS + "test_the_reuse_key_of_a_submission_must_be_a_bool",),
+    ),
+    Mutant(
+        # blob 마감이 manifest 를 줄어든 지금 한도로 다시 잰다 — 이미 올린 업로드가 500 으로 죽는다
+        name="blob-finish-remeasures-with-the-current-limit",
+        path="src/remote_ci_monitor/server.py",
+        old="validate_manifest(doc, max_bytes=total)",
+        new="validate_manifest(doc, max_bytes=self.config.server.max_snapshot_bytes)",
+        tests=(
+            RU + "test_a_lowered_snapshot_limit_does_not_break_a_blob_upload_already_under_way",
+        ),
+    ),
+    # ── M11 PR1 라운드 3 — 이어 쓴 프로브 값 · 설정을 다시 읽는 틈 ──
+    Mutant(
+        # 시간 초과로 앞 값을 이어 쓴 보고를 지금 환경으로 본다 — 해시가 그대로라 옛 통과로 답한다
+        name="reuse-report-probe-carry-used",
+        path="src/remote_ci_monitor/server.py",
+        old="        if report.fingerprint.stale:\n            return None\n",
+        new="",
+        tests=(RS + "test_sh6_a_report_that_carries_an_old_probe_value_is_not_the_environment",),
+    ),
+    Mutant(
+        # 이어 쓴 값으로 집은 통과를 원본으로 쓴다(판정 쪽)
+        name="reuse-origin-carried-env-used",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="    if c.fingerprint_hash is None or not c.environment_known:\n",
+        new="    if c.fingerprint_hash is None:\n",
+        tests=(
+            RD + "test_a_candidate_that_ran_under_a_carried_probe_value_is_never_reused",
+            RS + "test_sh6_a_pass_recorded_under_a_carried_probe_value_is_never_an_origin",
+        ),
+    ),
+    Mutant(
+        # claim 이 이어 쓴 지문으로 집었다는 사건을 남기지 않는다(기록 쪽)
+        name="claim-forgets-the-carried-fingerprint",
+        path="src/remote_ci_monitor/store.py",
+        old="            if claimant is not None and claimant.fingerprint_stale:\n",
+        new="            if False:\n",
+        tests=(RS + "test_sh6_a_pass_recorded_under_a_carried_probe_value_is_never_an_origin",),
+    ),
+    Mutant(
+        # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
+        name="reuse-reload-gap-open",
+        path="src/remote_ci_monitor/server.py",
+        old="            self._config_settling = True\n",
+        new="            self._config_settling = False\n",
+        tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
+    ),
+    Mutant(
+        # 틈에서 예외가 나면 세대를 올리지 않는다 — 새 프로브가 꽂힌 채 옛 보고가 지금 것으로 남는다
+        name="reload-error-skips-the-bump",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                try:\n"
+            "                    self.bump_generation()\n"
+            "                finally:\n"
+            "                    self._config_settling = False\n"
+        ),
+        new=(
+            "                try:\n"
+            "                    if sys.exc_info()[0] is None:\n"
+            "                        self.bump_generation()\n"
+            "                finally:\n"
+            "                    self._config_settling = False\n"
+        ),
+        tests=(
+            RS + "test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once",
+        ),
+    ),
+    Mutant(
+        # 두 reload 가 꽂는 구간에서 겹칠 수 있다
+        name="reload-swap-unlocked",
+        path="src/remote_ci_monitor/server.py",
+        old="        with self._reload_lock:\n",
+        new="        if True:\n",
+        tests=(RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",),
+    ),
+    Mutant(
+        # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다
+        name="local-measure-reads-generation-late",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "                generation=generation,\n"
+            "                host_key=self.local_host_key(),\n"
+        ),
+        new=(
+            "                generation=self.generation,\n"
+            "                host_key=self.local_host_key(),\n"
+        ),
+        tests=(
+            RS + "test_n3_a_local_measurement_that_a_reload_overtakes_keeps_the_old_generation",
+        ),
+    ),
+    Mutant(
+        # 나이가 음수인(시계가 뒤로 간) 보고를 신선하다고 본다
+        name="reuse-report-clock-skew-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if age < -CLOCK_SKEW_SECONDS:\n",
+        new="    if False:\n",
+        tests=(RD + "test_a_report_dated_in_the_future_is_stale_beyond_a_small_margin",),
+    ),
+    Mutant(
+        # 실행 비트를 해시에서 버린다 — 권한만 바뀐 트리가 같은 트리가 된다
+        name="manifest-hash-ignores-mode",
+        path="src/remote_ci_monitor/core/manifest.py",
+        old="    entries = [(f.path, _FILE_TYPE | f.mode, f.sha256) for f in manifest.files]\n",
+        new="    entries = [(f.path, _FILE_TYPE | 0o644, f.sha256) for f in manifest.files]\n",
+        tests=(RD + "test_sh3_the_server_side_hash_is_the_client_hash_and_any_change_moves_it",),
+    ),
+    Mutant(
+        # 링크를 `120000` 이 아닌 파일 모드로 센다 — 클라이언트의 해시와 어긋나 늘 「확인 못
+        # 함」이다
+        name="manifest-hash-link-mode",
+        path="src/remote_ci_monitor/core/manifest.py",
+        old="        (link.path, _LINK_MODE, hashlib.sha256(link.target.encode()).hexdigest())\n",
+        new=(
+            "        (link.path, _FILE_TYPE | 0o644, "
+            "hashlib.sha256(link.target.encode()).hexdigest())\n"
+        ),
+        tests=(RD + "test_sh3_the_server_side_hash_is_the_client_hash_and_any_change_moves_it",),
+    ),
+    Mutant(
+        # 다시 계산한 해시를 주장한 해시와 견주지 않고 주장을 믿는다 — 거짓 manifest 가 통과를
+        # 훔친다
+        name="reuse-trusts-claimed-hash",
+        path="src/remote_ci_monitor/server.py",
+        old="        verified: str | None = tree if tree == job.source.tree_hash else None\n",
+        new="        verified: str | None = job.source.tree_hash\n",
+        tests=(RS + "test_sh2_a_claimed_hash_that_the_manifest_does_not_prove_never_reuses",),
+    ),
+    Mutant(
+        # 해시가 달라도 `source_verified` 를 쓴다 — 다른 내용으로 돈 잡이 다음 정직한 제출의 원본이
+        # 된다
+        name="source-verified-without-compare",
+        path="src/remote_ci_monitor/server.py",
+        old="        verified: str | None = tree if tree == job.source.tree_hash else None\n",
+        new="        verified: str | None = tree\n",
+        tests=(
+            "tests/test_reuse_upload_paths_m11.py::"
+            "test_sh59_a_job_that_never_proved_its_hash_is_never_the_source_of_a_reuse",
+        ),
+    ),
+    Mutant(
+        # 후보 질의가 통과(`succeeded`)만 본다 — 더 새 실패를 못 보고 옛 통과로 답한다
+        name="reuse-candidates-only-succeeded",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="VERDICT_STATES: tuple[str, ...] = (SUCCEEDED, FAILED, TIMED_OUT, EXHAUSTED)\n",
+        new="VERDICT_STATES: tuple[str, ...] = (SUCCEEDED,)\n",
+        tests=(RS + "test_sh9_a_newer_failure_of_a_no_reuse_run_stops_the_reuse",),
+    ),
+    Mutant(
+        # `missing` 이 비지 않아도 재사용 판정을 한다 — 재사용으로 답한 뒤 클라이언트가 blob 을
+        # 올리면
+        # 409 로 종료 3 이 된다
+        name="reuse-with-missing-blobs",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                if not missing:\n"
+            "                    # `source.bytes` 는 세션이 선언한 트리 크기 그대로\n"
+        ),
+        new=(
+            "                if True:\n"
+            "                    # `source.bytes` 는 세션이 선언한 트리 크기 그대로\n"
+        ),
+        tests=(
+            "tests/test_reuse_upload_paths_m11.py::"
+            "test_sh62_a_pass_whose_blob_is_gone_makes_the_job_upload_and_run_with_either_request",
+        ),
+    ),
+    Mutant(
+        # 재사용 잡을 쓰는 트랜잭션이 열린 그룹 홀드를 보지 않는다 — 확인 없이 그룹이
+        # 열린다(fail-open)
+        name="reuse-ignores-hold",
+        path="src/remote_ci_monitor/store.py",
+        old="        return row is None  # mutcheck: reuse-ignores-hold\n",
+        new="        return False\n",
+        tests=(
+            RS + "test_sh63_an_open_hold_on_the_group_makes_the_reused_submission_wait_behind_it",
+        ),
+    ),
+    Mutant(
+        # 지금 머신의 지문을 견주지 않는다 — 도구가 바뀐 머신에서 거짓 초록이다
+        name="reuse-fingerprint-unchecked",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if current is None or current != c.fingerprint_hash:\n"
+            '        return Verdict(False, "environment_changed")\n'
+        ),
+        new="",
+        tests=(RS + "test_sh6_an_environment_that_cannot_be_matched_runs_the_job",),
+    ),
+    Mutant(
+        # 후보 질의가 재사용 잡을 거르지 않는다 — #B 가 후보가 되어 7일 유효 기간이 끝없이 이어진다
+        name="reuse-candidates-include-reused",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '            f"AND state IN ({marks}) AND '
+            '(summary_code IS NULL OR summary_code != ?) "\n'
+        ),
+        new='            f"AND state IN ({marks}) AND ? IS NOT NULL "\n',
+        tests=(
+            RS + "test_sh14_the_age_runs_from_the_original_finish_and_a_reused_job_is_no_candidate",
+        ),
+    ),
+    Mutant(
+        # 재사용 잡을 표본(`sample = 1`)으로 쓴다 — 돌지 않은 잡이 추정을 흔든다
+        name="reused-job-counted-as-sample",
+        path="src/remote_ci_monitor/store.py",
+        old="                exit_code=0,\n                sample=0,\n",
+        new="                exit_code=0,\n                sample=1,\n",
+        tests=(RS + "test_sh22_fifty_reused_jobs_do_not_move_the_estimate",),
+    ),
+    Mutant(
+        # 실패 창에서 `reused_result` 를 뺀 제외를 지운다 — 재사용 잡이 분모에 들어 「4 중 3」 이
+        # 묽어진다
+        name="reused-job-in-failure-window",
+        path="src/remote_ci_monitor/store.py",
+        old='WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing", REUSED_CODE)\n',
+        new='WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing",)\n',
+        tests=(RS + "test_sh41_reused_jobs_are_not_counted_in_the_failure_window",),
+    ),
+    Mutant(
+        # 재사용으로 쓰기 전에 supersede 를 부른다(`uploading` 인 새 잡은 아직 활성이라 치운다) —
+        # 큐에 들어온 적 없는 제출이 같은 브랜치의 대기 잡을 치운다. 끝난 잡은 아무것도 못 치우므로
+        # 쓴 뒤에 부르는 변이는 같은 동작이다(Store.supersede 가 막는다)
+        name="reuse-supersedes",
+        path="src/remote_ci_monitor/server.py",
+        old=("                got = self.store.reuse_uploading_job(job.id, now, args, tree)\n"),
+        new=(
+            "                self._supersede_after_queue(job.id)\n"
+            "                got = self.store.reuse_uploading_job(job.id, now, args, tree)\n"
+        ),
+        tests=(RS + "test_sh36_a_reused_submission_leaves_the_queued_job_of_its_branch_alone",),
+    ),
+    Mutant(
+        # token 범위 서버에서 요청자 조건을 뺀다 — 남의 토큰의 통과로 답한다
+        name="reuse-token-scope-ignored",
+        path="src/remote_ci_monitor/server.py",
+        old='            join_key, pool, requester=requester if scope == "token" else None\n',
+        new="            join_key, pool, requester=None\n",
+        tests=(RS + "test_sh34_a_token_scope_server_reuses_only_the_same_requesters_pass",),
+    ),
+    Mutant(
+        # 되돌릴 수 없는 프리셋을 재사용에서 빼지 않는다 — reload 로 표식을 단 프리셋이 계속
+        # 건너뛰어진다
+        name="reuse-exclusion-misses-irreversible",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old='    if preset.irreversible:\n        return "irreversible"\n',
+        new="",
+        tests=(
+            RS + "test_sh10_the_frozen_mark_of_the_candidate_is_zero_and_only_the_exclusion_blocks",
+        ),
+    ),
+    Mutant(
+        # 프로브가 0개인 서버도 재사용한다 — 모든 머신의 지문이 같은 상수라 환경을 판정할 수 없다
+        name="reuse-without-probes",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old='    if not config.probes:\n        return "probes_empty"\n',
+        new="",
+        tests=(RS + "test_sh70_a_server_that_cannot_tell_environments_runs_without_a_warning",),
+    ),
+    Mutant(
+        # git_ref 재사용 잡 행의 `source` 에서 sha 를 뺀다 — 알림 env `RCM_SOURCE_SHA` 가 비어 훅이
+        # 상태를 못 올린다
+        name="reused-git-ref-without-sha",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                    source=source,\n"
+            "                    requester=Requester(name=token.name, label=label),\n"
+            "                    timeout_seconds=preset.timeout_seconds,\n"
+            "                    join_key=jk,\n"
+            "                    now=now,\n"
+            "                    state=QUEUED,\n"
+        ),
+        new=(
+            "                    source=replace(source, sha=None),\n"
+            "                    requester=Requester(name=token.name, label=label),\n"
+            "                    timeout_seconds=preset.timeout_seconds,\n"
+            "                    join_key=jk,\n"
+            "                    now=now,\n"
+            "                    state=QUEUED,\n"
+        ),
+        tests=(
+            RS + "test_sh71_a_reused_git_ref_job_posts_its_commit_status_through_the_real_hook",
+        ),
+    ),
+    # ── M11 PR1 — 올리기 길: 한 잡에 올린 내용은 하나 · 사건은 마감 때 돌 내용으로 ──
+    Mutant(
+        # 마감 잠금 안에서 manifest 가 있는 잡의 tar 를 거절하지 않는다 — 두 내용이 한 잡 폴더에
+        # 놓인다
+        name="tar-upload-after-manifest",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            if (job_dir / "manifest.json").exists():\n'
+            "                part.unlink(missing_ok=True)\n"
+        ),
+        new="            if False:\n                part.unlink(missing_ok=True)\n",
+        tests=(
+            RU + "test_sh82_a_tar_that_meets_a_manifest_with_missing_blobs_is_refused_in_the_lock",
+        ),
+    ),
+    Mutant(
+        # `source_verified` 를 마감 트랜잭션이 아니라 manifest 를 받을 때 쓴다(3판의 자리) —
+        # 마감 때의 내용이 아닌 첫 manifest 의 해시가 사건이 된다
+        name="source-verified-before-upload-ends",
+        path="src/remote_ci_monitor/server.py",
+        old="                self.store.update_received(job_id, 0, now)  # PUT",
+        new=(
+            "                self.store._event(\n"
+            "                    self.store._conn(), job_id, 'source_verified', "
+            "{'tree_hash': tree}, 0.0\n"
+            "                )\n"
+            "                self.store.update_received(job_id, 0, now)  # PUT"
+        ),
+        tests=(RU + "test_sh81_the_last_manifest_is_the_content_and_the_event_follows_it",),
+    ),
+    Mutant(
+        # 업로드 마감을 잠금 밖에서 한다 — 같은 잡에 겹친 두 마감이 서로를 못 본다
+        name="upload-finish-unlocked",
+        path="src/remote_ci_monitor/server.py",
+        old="        self._upload_finish_lock = threading.Lock()\n",
+        new=(
+            '        self._upload_finish_lock = type("NoLock", (), {"acquire": lambda s: True, '
+            '"release": lambda s: None, "locked": lambda s: False, "__enter__": lambda s: None, '
+            '"__exit__": lambda s, *a: None})()\n'
+        ),
+        tests=(RU + "test_sh82_the_finish_steps_of_each_path_run_inside_the_lock",),
+    ),
+    Mutant(
+        # tree 판정이 자격 사건을 보지 않고 모든 tree 잡을 자격 있음으로 본다 — `--no-reuse` 가
+        # 무시된다
+        name="reuse-eligibility-lost-on-tree",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            if not self.store.has_event(job.id, EVENT_REUSE_ELIGIBLE):\n"
+            "                return None\n"
+        ),
+        new="",
+        tests=(RS + "test_sh84_the_eligibility_survives_a_restart_between_submit_and_manifest",),
+    ),
+    Mutant(
+        # git_ref 를 기본으로 재사용한다 — 표식 없는 배포를 손 없이 건너뛴다
+        name="reuse-git-ref-by-default",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if mode == MODE_GIT_REF and preset.reuse is not True:\n"
+            '        return "git_ref_unmarked"\n'
+        ),
+        new="",
+        tests=(RS + "test_sh85_an_unmarked_git_ref_preset_runs_until_it_writes_reuse_true",),
+    ),
+    Mutant(
+        # 공유 자원 그룹을 기본으로 재사용한다 — 함께 쓰는 기기의 상태는 지문 밖이다
+        name="reuse-shared-group-by-default",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if preset.concurrency_group and preset.concurrency_scope != "
+            '"host" and preset.reuse is not True:\n'
+            '        return "shared_group"\n'
+        ),
+        new="",
+        tests=(
+            RS + "test_sh86_a_shared_resource_group_reuses_only_when_it_is_host_scoped_or_marked",
+        ),
+    ),
+    Mutant(
+        # 후보 질의에서 점검 · 시운전 요청자 제외를 뺀다 — 시운전의 실패가 「가장 새 판정」이
+        # 된다(약속 G②)
+        name="reuse-candidates-include-trial",
+        path="src/remote_ci_monitor/store.py",
+        old='            f"AND requester_name NOT IN ({skip})"\n',
+        new='            f"AND (requester_name NOT IN ({skip}) OR 1)"\n',
+        tests=(
+            RS + "test_sh88_check_and_trial_jobs_are_neither_candidates_nor_the_newest_verdict",
+        ),
+    ),
+    Mutant(
+        # manifest 길의 마감이 잡 폴더에 남은 tar 를 보지 않는다 — 죽은 업로드의 tar 위에 manifest
+        # 가 놓인다
+        name="manifest-ignores-leftover-tar",
+        path="src/remote_ci_monitor/server.py",
+        old='                if (job_dir / "tree.tar.gz").exists():\n',
+        new="                if False:\n",
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
+    Mutant(
+        # 합류를 끈 서버도 재사용한다 — 운영자가 고른 「같은 제출을 합치지 않는다」를 뒤집는다
+        name="reuse-ignores-join-duplicates-off",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=('    if not server.join_duplicates:\n        return "join_duplicates_off"\n'),
+        new="",
+        tests=(
+            RS + "test_sh91_a_server_that_does_not_join_never_reuses_and_says_so_only_when_asked",
+        ),
+    ),
+    Mutant(
+        # `manifest_sent` 검사를 크기 검사 뒤에 둔다(앞의 검사를 끈다) — 큰 tar 의 413 이 manifest
+        # 를
+        # 올려 둔 잡을 취소한다
+        name="manifest-sent-after-size-check",
+        path="src/remote_ci_monitor/server.py",
+        old='        if not blobs and (self.job_dir(job_id) / "manifest.json").is_file():\n',
+        new="        if False:\n",
+        tests=(RU + "test_sh80_a_tar_after_a_manifest_is_refused_and_leaves_the_job_alone",),
+    ),
+    Mutant(
+        # 얼린 `irreversible` 의 NULL(claim 전 · 옛 잡)을 0 으로 본다 — 모르면 돌린다는 규칙이
+        # 뒤집힌다
+        name="reuse-null-irreversible-passes",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="    if c.irreversible is not False:  # 1 이거나 NULL — 모르면 돌린다(`IS NOT 0`)\n",
+        new="    if c.irreversible:  # 1 이거나 NULL — 모르면 돌린다(`IS NOT 0`)\n",
+        tests=(
+            RD + "test_sh61_unverified_source_and_frozen_irreversible_mark_block_the_candidate",
+        ),
+    ),
+    Mutant(
+        # manifest 길이 잡 행을 거절 판정 앞에서 쓴다(5판까지의 자리) — 409 로 거절된 manifest 도
+        # 버림
+        # 시계를 되감는다
+        name="manifest-refusal-after-row-writes",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")\n'
+            "            with self._upload_finish_lock:\n"
+        ),
+        new=(
+            '            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")\n'
+            "            self.store.update_source_fields(\n"
+            "                job_id, cached_bytes=cached_bytes, uploaded_bytes=0\n"
+            "            )\n"
+            "            self.store.update_received(job_id, 0, now)\n"
+            "            with self._upload_finish_lock:\n"
+        ),
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
+    Mutant(
+        # manifest 임시 파일을 지우는 `finally` 를 뺀다 — 409 뒤에 `.manifest.*.json.tmp` 가 남는다
+        name="manifest-tmp-kept-on-refusal",
+        path="src/remote_ci_monitor/server.py",
+        old="            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다",
+        new="            pass  # 성공이 아닌 모든 끝에서 지운다",
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
     # ── M5p P2 — 보관함의 서버 · HTTP · 보안 (docs/m5p-workplan.md §10) ──
     Mutant(
         # 잡이 만든 파일이 웹 UI 와 같은 출처의 진짜 문서가 된다 — `.html` 하나가 토큰을 읽는다
@@ -18634,6 +19199,17 @@ MUTANTS = (
     ),
     # ── M5z PR2 — 작업 없는 풀의 한 줄(결정 513) ──
     Mutant(
+        # 코디네이터와 맞는지 가르는 입력을 못 구한 일이 로그에도 `last_error` 에도 남지 않는다
+        name="match-input-error-swallowed",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            if fresh:  # mutcheck: match-input-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_failing_applicability_makes_only_the_match_unknown_and_is_recorded_once",
+        ),
+    ),
+    Mutant(
         # 프리셋 수를 못 셌는데 0 을 싣는다 — 화면이 갈 프리셋이 없다고 거짓으로 말한다(DV54)
         name="pool-presets-unknown-as-zero",
         path="src/remote_ci_monitor/server.py",
@@ -19240,6 +19816,26 @@ MUTANTS = (
             "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
         ),
     ),
+    # ── M7 PR1b — rcm-ci.sh 가 계획 전에 dev 를 스스로 받는다(결정 543) ──
+    Mutant(
+        # dev 를 못 받으면(실패 · 시한) 미러의 것으로 가거나 전체를 도는 대신 잡이 빨갛게 멈춘다
+        name="m7-dev-fetch-failure-not-full",
+        path="scripts/ci/rcm-ci.sh",
+        old='  fetch_dev || echo "rcm-ci: 미러에 있는 dev 를 쓴다(없으면 전체를 돈다)"\n',
+        new="  fetch_dev || fail\n",
+        tests=("tests/test_rcm_ci_script.py::test_pk84_a_fetch_that_fails_does_not_stop_the_job",),
+    ),
+    Mutant(
+        # 시한이 지나 git 만 죽이고 그 자식은 남긴다 — 잠든 받기가 시한 뒤에도 남는다
+        name="m7-dev-fetch-leaves-children",
+        path="scripts/ci/rcm-ci.sh",
+        old='    kids=$(pgrep -P "$pid" 2>/dev/null)\n',
+        new="    kids=\n",
+        tests=(
+            "tests/test_rcm_ci_script.py::"
+            "test_pk84_a_fetch_that_does_not_finish_is_killed_and_the_plan_is_full",
+        ),
+    ),
     # ── M8 PR1 — 역할 없는 setup 이 코디네이터를 찾아 고른다 (docs/m8-workplan.md §4.3 · §7.2) ──
     Mutant(
         # 코디네이터가 한 대뿐인데 답을 묻는다 — 「저절로」 가 아니라 한 번 더 누른다(원칙 3)
@@ -19450,6 +20046,1293 @@ MUTANTS = (
         ),
         new="    return True  # mutcheck: m8-loopback-from-another-computer\n",
         tests=("tests/test_pick_m8.py::test_in7_loopback_is_accepted_only_from_a_loopback_sender",),
+    ),
+    # ── M8 PR2 — 코디네이터와 도구 버전 맞추기 · 이 컴퓨터에서 웹 열기(docs/m8-workplan.md §7.2) ──
+    Mutant(
+        # 설치 단계의 맨 앞에 sudo · 셸 · 해석기를 둘 수 있다
+        name="m8-tools-argv-allows-sudo",
+        path="src/remote_ci_monitor/config.py",
+        old="        folded in STEP_REFUSED_PROGRAMS\n",
+        new="        folded in ()\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
+            "tests/test_tool_config_m8.py::"
+            "test_in94_tool_argv_problem_refuses_each_rule_and_accepts_a_plain_step",
+        ),
+    ),
+    Mutant(
+        # 설정이 이미 기술하는 도구 · 프로브 프로그램을 설치 단계가 돌릴 수 있다
+        name="m8-tools-argv-allows-described-tool",
+        path="src/remote_ci_monitor/config.py",
+        old="    if folded in {d.casefold() for d in described}:\n",
+        new="    if False and folded in {d.casefold() for d in described}:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
+            "tests/test_tool_config_m8.py::"
+            "test_in94_described_programs_are_refused_by_their_basename",
+        ),
+    ),
+    Mutant(
+        # 기준값을 코디네이터 자신이 아니라 아무 머신(마지막 보고)에서 가져온다
+        name="m8-reference-from-any-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if not self._has_local_lanes():\n"
+            "            return {}\n"
+            "        report = self.report_of(LOCAL)\n"
+        ),
+        new="        report = list(self._reports.values())[-1] if self._reports else None\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_the_reference_is_the_coordinators_own_local_value_not_a_workers",
+            "tests/test_tool_versions_m8.py::"
+            "test_in17_a_coordinator_without_local_lanes_has_no_reference",
+        ),
+    ),
+    Mutant(
+        # 기준값을 모르는데(null) 「같다」 로 낸다
+        name="m8-match-uncompared-is-same",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if not reference:\n        return MATCH_UNCOMPARED\n",
+        new="    if not reference:\n        return MATCH_SAME\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_without_local_lanes_every_applying_machine_is_uncompared",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 프로브가 오류 · 시한 초과인데 「같다」 로 낸다
+        name="m8-here-error-counts-same",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if state != PROBE_OK or not value:\n        return MATCH_UNCOMPARED\n",
+        new="    if state != PROBE_OK or not value:\n        return MATCH_SAME\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 도구를 `version_probe` 가 아니라 이름이 같은 프로브에만 잇는다
+        name="m8-tool-probe-by-name-only",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="            out.add(version_probes.get(tool, tool))\n",
+        new="            out.add(tool)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 적용 여부를 무시한다 — 모든 프로브가 적용된다
+        name="m8-not-needed-drawn-as-missing",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                                    name in applies,\n",
+        new="                                    True,\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_remote_probe_the_pool_does_not_need_is_not_needed_even_when_equal",
+        ),
+    ),
+    Mutant(
+        # doctor 가 적용 여부를 무시한다 — 이 컴퓨터가 안 받는 프리셋의 도구도 견준다
+        name="m8-doctor-applies-ignored",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        applying = capcore.applying_probes(wanted.values(), version_probe)\n",
+        new="        applying = frozenset(self.probes)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in139_a_probe_no_preset_of_this_computer_needs_does_not_apply",
+        ),
+    ),
+    Mutant(
+        # 기준값이 null 인 프로브가 「견주지 못함」 목록에서 빠진다
+        name="m8-null-reference-not-listed",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying:\n",
+        new=(
+            "            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying"
+            " and ref is not None:\n"
+        ),
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_the_unknown_list_names_a_missing_reference_and_a_probe_that_failed_here",
+        ),
+    ),
+    Mutant(
+        # 기준값을 모르면 이 컴퓨터의 값을 기준으로 삼아 「같다」 로 센다
+        name="m8-unknown-reference-counts-same",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            ref = refs.get(name) if refs else None\n",
+        new="            ref = (refs.get(name) if refs else None) or entry['value']\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in23_an_unknown_reference_is_never_listed_as_a_difference_or_as_the_same",
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_the_unknown_list_names_a_missing_reference_and_a_probe_that_failed_here",
+        ),
+    ),
+    Mutant(
+        # 「설치할 것」 이 있으면 doctor 가 종료 1 이다
+        name="m8-to-install-changes-exit",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        code = dc.decide_exit(problems, undecided)\n        # 키는 늘 있다",
+        new=(
+            "        code = 1 if self.to_install else dc.decide_exit(problems, undecided)\n"
+            "        # 키는 늘 있다"
+        ),
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in25_the_exit_code_ignores_to_install_and_versions_unknown",
+        ),
+    ),
+    Mutant(
+        # 웹이 기준값을 모르는 프로브(null)를 「일치」 로 그린다
+        name="m8-web-uncompared-drawn-as-match",
+        path="src/remote_ci_monitor/web/app.js",
+        old='uncompared: "probe.uncompared" };',
+        new='uncompared: "probe.match" };',
+        tests=(
+            "tests/test_web_browser_tool_match_m8.py::"
+            "test_in96_the_tag_words_and_the_two_values_in_the_title",
+            "tests/test_web_browser_tool_match_m8.py::"
+            "test_in96_nothing_but_same_is_drawn_as_a_match_in_either_language",
+        ),
+    ),
+    Mutant(
+        # 교환할 때 로그인 표의 행을 지우지 않는다 — 한 번 쓰는 표가 몇 번이고 쓰인다
+        name="m8-login-ticket-reusable",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '            conn.execute("DELETE FROM server_state WHERE key=?", (key,))\n'
+            "            return self.add_browser_token(\n"
+        ),
+        new="            return self.add_browser_token(\n",
+        tests=(
+            "tests/test_login_link_m8.py::test_in126_a_ticket_is_worth_one_token_and_only_once",
+        ),
+    ),
+    Mutant(
+        # `local` 항목이 어느 주소에서든 맞는다 — 이 컴퓨터가 아닌 곳에서 admin 표가 쓰인다
+        name="m8-login-admin-from-anywhere",
+        path="src/remote_ci_monitor/server.py",
+        old='    if entry == "local":\n        return _is_this_computer(addr)\n',
+        new='    if entry == "local":\n        return True\n',
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_a_local_only_ticket_is_refused_from_another_address_and_stays_valid",
+        ),
+    ),
+    Mutant(
+        # client 표의 주소 항목이 아무 주소에나 맞는다
+        name="m8-login-client-any-address",
+        path="src/remote_ci_monitor/server.py",
+        old="    return _norm_addr(entry) == _norm_addr(addr)\n",
+        new="    return True\n",
+        tests=(
+            "tests/test_login_link_m8.py::test_in126_a_client_ticket_is_for_the_address_that_asked",
+            "tests/test_login_link_m8.py::"
+            "test_in126_h_every_entry_of_from_counts_not_only_the_first",
+        ),
+    ),
+    Mutant(
+        # `from` 의 첫 항목만 본다
+        name="m8-login-from-list-first-only",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not any(allowed(entry, addr) for entry in sources):\n",
+        new="            if not (sources and allowed(sources[0], addr)):\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_h_every_entry_of_from_counts_not_only_the_first",
+        ),
+    ),
+    Mutant(
+        # `/api/login-tickets` 가 워커 토큰도 받는다
+        name="m8-login-ticket-for-worker-on-api",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            # 메서드, 인증, 본문 차례다\n"
+            '            self._only(method, "POST")\n'
+            "            t = self.app.require_client_token(self._token())\n"
+        ),
+        new=(
+            "            # 메서드, 인증, 본문 차례다\n"
+            '            self._only(method, "POST")\n'
+            "            t = self.app.require_token(self._token())\n"
+        ),
+        tests=("tests/test_login_link_m8.py::test_in127_who_may_ask_for_a_ticket",),
+    ),
+    Mutant(
+        # 토큰마다 다섯이라는 상한을 뺀다
+        name="m8-login-tickets-unbounded",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "                for key in mine[: max(0, "
+            "len(mine) - (LOGIN_TICKETS_PER_TOKEN - 1))]:\n"
+        ),
+        new="                for key in mine[:0]:\n",
+        tests=("tests/test_login_link_m8.py::test_in127_a_token_has_at_most_five_live_tickets",),
+    ),
+    Mutant(
+        # `add_browser_token` 이 늘 새 행을 넣는다 — 같은 컴퓨터에 브라우저 토큰이 쌓인다
+        name="m8-browser-token-adds-not-swaps",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.kind != kind or row.paired_host != paired_host:\n"
+            "            return False\n"
+        ),
+        new="        if True:\n            return False\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_one_browser_token_per_computer_the_second_exchange_replaces_the_first",
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_worker_without_a_paired_host_still_keeps_one_browser_token",
+        ),
+    ),
+    Mutant(
+        # kind 나 `paired_host` 가 다른 같은 이름의 행이 새 비밀을 받는다(손으로 만든 토큰이 뒤집힘)
+        name="m8-browser-token-takes-foreign-name",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.kind != kind or row.paired_host != paired_host:\n"
+            "            return False\n"
+        ),
+        new="        return True\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_hand_made_token_with_the_same_name_is_never_touched",
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_hand_made_token_of_another_kind_is_not_ours_either",
+        ),
+    ),
+    Mutant(
+        # `verify_token` 이 부모를 안 본다 — 부모가 폐기돼도 브라우저 토큰이 산다
+        name="m8-browser-token-outlives-parent",
+        path="src/remote_ci_monitor/store.py",
+        old="                return info if self._parent_alive(info.name) else None\n",
+        new="                return info\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_dies_with_the_token_that_asked",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_whose_parent_row_is_gone_is_dead",
+        ),
+    ),
+    # ── M8 PR2 격리 검토 1라운드(batch-2) ──
+    Mutant(
+        # 부모를 그 토큰이 아니라 이름으로만 본다 — 다시 짝지으면 죽은 브라우저 토큰이 되살아난다
+        name="m8-browser-token-bound-by-name-only",
+        path="src/remote_ci_monitor/store.py",
+        old='        return row is not None and hmac.compare_digest(row["sha256"], sha256)\n',
+        new="        return row is not None\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_does_not_come_back_when_its_parents_name_is_paired_again",
+            "tests/test_login_link_m8.py::"
+            "test_in155_replacing_the_parent_kills_the_browser_token_even_without_a_revoke",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_child_dies_when_its_browser_parent_is_issued_again",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_made_before_the_parent_was_replaced_makes_no_token",
+        ),
+    ),
+    Mutant(
+        # 깊이 상한이 표 교환에는 걸리지 않는다 — 나자마자 죽은 토큰을 돌려준다
+        name="m8-login-exchange-skips-chain-depth",
+        path="src/remote_ci_monitor/store.py",
+        old="                and self._parent_alive(parent, 1)\n",
+        new="",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_past_the_depth_limit_is_refused_not_given_dead",
+        ),
+    ),
+    Mutant(
+        # 이어 쓴 값(시한 초과)을 잰 값으로 센다 — 「일치」 가 나온다
+        name="m8-stale-probe-counts-as-measured",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                                    cap.PROBE_TIMEOUT if p.stale else p.state,\n",
+        new="                                    p.state,\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_timed_out_probe_carrying_its_old_value_is_not_a_match",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 자신의 이어 쓴 값이 기준값이 된다
+        name="m8-stale-local-value-is-reference",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            if p.state == cap.PROBE_OK and p.value and not p.stale\n",
+        new="            if p.state == cap.PROBE_OK and p.value\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in16_a_carried_local_value_is_not_the_reference",
+        ),
+    ),
+    Mutant(
+        # 빈 글도 값으로 센다 — 둘 다 비면 「같다」
+        name="m8-empty-output-counts-as-value",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if not reference:\n        return MATCH_UNCOMPARED\n",
+        new="    if reference is None:\n        return MATCH_UNCOMPARED\n",
+        tests=("tests/test_tool_versions_m8.py::test_in140_an_empty_probe_output_is_no_value",),
+    ),
+    Mutant(
+        # 이름의 대소문자를 가린다 — `/bin/BASH` 가 통과한다
+        name="m8-refusal-case-sensitive",
+        path="src/remote_ci_monitor/config.py",
+        old="    folded = name.casefold()\n",
+        new="    folded = name\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_the_refusal_ignores_case_and_covers_versioned_interpreters_and_wrappers",
+        ),
+    ),
+    Mutant(
+        # 되풀이 안의 되풀이를 거절하지 않는다 — 서브의 doctor 가 멈출 수 있다
+        name="m8-capture-backtrack-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="    if problems:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_that_can_backtrack_forever_is_refused",
+        ),
+    ),
+    Mutant(
+        # 짝짓기로 만든 토큰도 우리 브라우저 행으로 본다 — 교환이 덮어쓴다
+        name="m8-paired-token-taken-as-browser",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.pair_id is not None:"
+            "  # 짝짓기로 만든 토큰은 어느 컴퓨터의 것이든 우리 행이 아니다\n"
+            "            return False\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_paired_clients_own_token_is_never_taken_as_a_browser_row",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터에 없는 프로브인데 도구는 있는 경우가 두 목록에서 사라진다
+        name="m8-missing-probe-vanishes",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            if word != capcore.MATCH_MISSING or name not in applying:\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_an_applying_probe_missing_while_its_tool_is_present_is_listed",
+        ),
+    ),
+    Mutant(
+        # 메인의 기준값에는 홈 경로 가리기를 안 한다
+        name="m8-doctor-reference-unmasked",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            else {k: self.mask_ref(v) for k, v in spec.references.items()}\n",
+        new="            else dict(spec.references)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in22_the_main_value_is_masked_like_the_local_one",
+        ),
+    ),
+    Mutant(
+        # 깊이 중첩한 본문이 500 이 된다
+        name="m8-login-nested-body-is-500",
+        path="src/remote_ci_monitor/server.py",
+        old="        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:\n",
+        new="        except (UnicodeDecodeError, json.JSONDecodeError) as e:\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_a_deeply_nested_body_is_the_same_403_and_leaves_no_error",
+        ),
+    ),
+    # ── M8 PR2 격리 검토 2라운드(batch-3) ──
+    Mutant(
+        # 표를 인증한 토큰이 아니라 이름으로 다시 찾은 토큰에 묶는다
+        name="m8-ticket-binds-name-not-token",
+        path="src/remote_ci_monitor/store.py",
+        old="                if not self._token_is(parent, parent_sha):\n",
+        new=(
+            "                if not self._token_is(\n"
+            "                    parent,\n"
+            '                    (self._conn().execute("SELECT sha256 FROM tokens WHERE name=?",'
+            " (parent,)).fetchone() or [None])[0],\n"
+            "                ):\n"
+        ),
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_is_refused_when_the_asking_token_was_replaced_after_it_authenticated",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_is_refused_when_a_browser_token_was_issued_again_meanwhile",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_worker_ticket_is_refused_when_the_worker_token_was_replaced_meanwhile",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_slow_body_cannot_outlive_the_replace_over_real_http",
+        ),
+    ),
+    Mutant(
+        # 짝지은 토큰도 낡은 브라우저 부모 표시로 판정한다
+        name="m8-paired-row-judged-by-browser-mark",
+        path="src/remote_ci_monitor/store.py",
+        old='        if paired is not None and paired["pair_id"] is not None:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_pairing_over_a_browser_row_name_does_not_inherit_its_parent_mark",
+        ),
+    ),
+    Mutant(
+        # 부모가 죽은 브라우저 토큰이 기기 목록에 산 것처럼 나온다
+        name="m8-dead-browser-token-listed",
+        path="src/remote_ci_monitor/devices.py",
+        old="                revoked=token.revoked_at is not None or token.name in snap.dead,\n",
+        new="                revoked=token.revoked_at is not None,\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_with_a_dead_parent_is_not_in_the_device_list",
+        ),
+    ),
+    Mutant(
+        # 화면이 늘 이 컴퓨터를 탓한다
+        name="m8-web-blames-this-computer-for-a-stale-coordinator",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      var here = p.state !== "ok" || p.stale === true || typeof p.value !== "string"'
+            ' || p.value === "";\n'
+        ),
+        new="      var here = true;\n",
+        runner="node",
+        tests=("tests/web/tool_match_m8.test.js",),
+    ),
+    Mutant(
+        # 이어 쓴 값이라는 표시를 문서에 싣지 않는다
+        name="m8-stale-key-not-sent",
+        path="src/remote_ci_monitor/capabilities.py",
+        old='                        **({"stale": True} if p.stale else {}),\n',
+        new="",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_held_over_probe_is_marked_stale_in_the_machines_document",
+        ),
+    ),
+    Mutant(
+        # 반복 안의 바뀌는 반복(`?` 포함)을 거절하지 않는다
+        name="m8-capture-changing-repeat-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="                varying = lo != hi\n",
+        new="                varying = False\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused",
+        ),
+    ),
+    Mutant(
+        # 패턴 전체의 바뀌는 반복 수에 상한이 없다
+        name="m8-capture-changing-count-unbounded",
+        path="src/remote_ci_monitor/config.py",
+        old="    if heavy > VERSION_CAPTURE_CHANGING_MAX:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused",
+        ),
+    ),
+    Mutant(
+        # 큰 반복 횟수의 OverflowError 가 ConfigError 가 되지 못한다
+        name="m8-huge-repeat-overflows",
+        path="src/remote_ci_monitor/config.py",
+        old="    except (re.error, OverflowError, RecursionError) as e:\n",
+        new="    except re.error as e:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_huge_repeat_count_is_a_config_error_naming_the_tool",
+        ),
+    ),
+    Mutant(
+        # 거절 목록의 새 이름들이 빠진다
+        name="m8-more-launchers-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            '    "arch xcrun caffeinate script ssh ash mksh pwsh php nodejs gtimeout gnice chroot'
+            ' ionice".split()\n'
+        ),
+        new='    "".split()\n',
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_more_programs_that_start_other_programs_are_refused",
+        ),
+    ),
+    Mutant(
+        # `tar --to-command` 가 통과한다
+        name="m8-tar-program-flags-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old='    if folded == "tar" and any(',
+        new='    if False and folded == "tar" and any(',
+        tests=("tests/test_tool_config_m8.py::test_in94_tar_may_not_run_a_program",),
+    ),
+    Mutant(
+        # `ruby-build` · `perlbrew` 같은 설치 도구까지 거절한다
+        name="m8-installer-named-like-an-interpreter-refused",
+        path="src/remote_ci_monitor/config.py",
+        old='STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)[0-9.]*$")\n',
+        new='STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)")\n',
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_installers_named_like_an_interpreter_pass_again",
+        ),
+    ),
+    Mutant(
+        # 서비스 PATH 를 몰라 일찍 돌아오는 길이 메인의 홈 경로를 가리지 않는다
+        name="m8-early-return-reference-unmasked",
+        path="src/remote_ci_monitor/doctor.py",
+        old='                    "reference": self.mask_ref((spec.references or {}).get(name)),\n',
+        new='                    "reference": (spec.references or {}).get(name),\n',
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in22_the_reference_is_masked_when_the_service_path_is_unknown_too",
+        ),
+    ),
+    Mutant(
+        # 폭 없는 글자만 찍은 프로브가 값으로 읽힌다
+        name="m8-invisible-characters-count-as-value",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='\\u180e\\u200b-\\u200f"\n',
+        new='\\u180e"\n',
+        tests=("tests/test_tool_versions_m8.py::test_in140_invisible_characters_are_not_a_value",),
+    ),
+    # ── M8 PR2 격리 검토 3라운드(batch-4) ──
+    Mutant(
+        # 모르는 구문(조건 묶음 · 되돌아보기)도 통과한다
+        name="m8-capture-unknown-syntax-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="            if op not in known:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::test_in94_a_capture_uses_only_syntax_the_check_knows",
+        ),
+    ),
+    Mutant(
+        # 끝이 있는 반복의 위 값에 상한이 없다
+        name="m8-capture-huge-finite-repeat-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "                    hi > VERSION_CAPTURE_REPEAT_MAX"
+            " or inner > VERSION_CAPTURE_REPEAT_MAX\n"
+        ),
+        new="                    False\n",
+        tests=("tests/test_tool_config_m8.py::test_in94_a_finite_repeat_above_300_is_refused",),
+    ),
+    Mutant(
+        # `?` 도 많이 도는 반복으로 센다 — `v?` 가 붙은 평범한 버전이 거절된다
+        name="m8-capture-optional-counted-as-heavy",
+        path="src/remote_ci_monitor/config.py",
+        old="                if lo == 0 and hi == 1:\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_plain_semver_patterns_with_an_optional_part_load",
+        ),
+    ),
+    Mutant(
+        # `?` 의 수에 상한이 없다
+        name="m8-capture-optional-uncapped",
+        path="src/remote_ci_monitor/config.py",
+        old="    if optional > VERSION_CAPTURE_OPTIONAL_MAX:\n",
+        new="    if False:\n",
+        tests=("tests/test_tool_config_m8.py::test_in94_the_two_caps_still_hold",),
+    ),
+    Mutant(
+        # 서버가 받은 값의 앞뒤 빈칸을 안 뺀다
+        name="m8-server-keeps-padding-of-a-worker-value",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="cap.strip_control(value).strip() if value is not None else None",
+        new="cap.strip_control(value) if value is not None else None",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_value_a_worker_sends_is_trimmed_and_cleaned_again_by_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 폭 없는 글자를 남긴다
+        name="rs-invisible-format-chars-kept",
+        path="rust/rcmw/src/probe.rs",
+        old="                | '\\u{200b}'..='\\u{200f}'\n",
+        new="",
+        tests=("probe::tests::m8_invisible_format_characters_are_not_a_value_like_in_python",),
+        runner="cargo",
+    ),
+    # ── M8 PR2 격리 검토 4라운드(batch-5) ──
+    Mutant(
+        # 겹친 고정 횟수의 곱을 보지 않는다 — 낱개만 300 이하면 통과한다
+        name="m8-capture-nested-fixed-counts-not-multiplied",
+        path="src/remote_ci_monitor/config.py",
+        old="                inner = scale * hi if finite else scale\n",
+        new="                inner = hi if finite else scale\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_the_product_of_nested_fixed_counts_is_limited_to_300",
+        ),
+    ),
+    Mutant(
+        # 파서 상수가 없을 때 이 키를 거절하지 않고 설정 읽기가 터진다
+        name="m8-capture-missing-parser-constant-crashes",
+        path="src/remote_ci_monitor/config.py",
+        old="    except (ImportError, AttributeError) as e:\n",
+        new="    except ImportError as e:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_missing_parser_constant_refuses_the_key_and_names_the_tool",
+        ),
+    ),
+    Mutant(
+        # 120 자로 자른 뒤에 다듬지 않는다(Python)
+        name="m8-cut-at-120-not-trimmed",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX].strip())\n',
+        new='    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX])\n',
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_cut_at_120_characters_is_trimmed_so_the_same_output_reads_same",
+            "tests/test_tool_versions_m8.py::test_in95_normalize_trims_after_the_cut",
+        ),
+    ),
+    Mutant(
+        # 120 자로 자른 뒤에 다듬지 않는다(Rust)
+        name="rs-cut-at-120-not-trimmed",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "    ProbeResult { state: PROBE_OK,"
+            " value: Some(cut.trim_matches(char::is_whitespace).to_string()) }\n"
+        ),
+        new="    ProbeResult { state: PROBE_OK, value: Some(cut) }\n",
+        tests=("probe::tests::m8_a_cut_at_120_characters_is_trimmed_like_in_python",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 서브가 기준값 전체에서 버전을 찾는다
+        name="m8-version-searched-beyond-120-characters",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        found = re.search(capture, reference[: capcore.PROBE_VALUE_MAX])\n",
+        new="        found = re.search(capture, reference)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in91_the_version_is_searched_in_the_first_120_characters_only",
+        ),
+    ),
+    Mutant(
+        # 같은 호스트 이름을 쓰는 다른 컴퓨터 둘 가운데 하나를 고른다
+        name="here-route-ambiguous-picks-first",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if len(keys) > 1:  # mutcheck: here-route-ambiguous-picks-first\n"),
+        new=("    if False:  # mutcheck: here-route-ambiguous-picks-first\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb32_two_computers_with_one_host_name_are_not_guessed",
+        ),
+    ),
+    Mutant(
+        # 답을 만들다 난 예외가 200 null 답이 아니라 서버 오류가 된다
+        name="here-route-error-propagates",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            except Exception as e:  # noqa: BLE001\n        "
+            '        self.app.log(f"api/here: could not build the answer '
+            '({type(e).__name__})")\n'
+        ),
+        new=(
+            "            except ZeroDivisionError as e:  # noqa: BLE001\n"
+            '                self.app.log(f"api/here: could not build the'
+            ' answer ({type(e).__name__})")\n'
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_works",
+        ),
+    ),
+    Mutant(
+        # 메인에서 짝지은 토큰의 컴퓨터가 로컬이 아니라고 답한다
+        name="here-route-local-ignored",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=('        "local": local,  # mutcheck: here-route-local-ignored\n'),
+        new=('        "local": False,  # mutcheck: here-route-local-ignored\n'),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb34_a_token_paired_on_the_main_computer_is_local",
+        ),
+    ),
+    Mutant(
+        # 한 주소에 컴퓨터 둘이 걸려도 하나를 고른다
+        name="here-addr-ambiguous-picks-first",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if ambiguous:  # mutcheck: here-addr-ambiguous-picks-first\n"),
+        new=("    if False:  # mutcheck: here-addr-ambiguous-picks-first\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+        ),
+    ),
+    Mutant(
+        # 루프백 요청을 서버 자신의 주소처럼 메인 컴퓨터로 답한다
+        name="here-addr-loopback-is-main",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=(
+            "    if ipaddress.ip_address(ip).is_loopback:  # mutcheck: he"
+            "re-addr-loopback-is-main\n        return None\n"
+        ),
+        new=(
+            "    if ipaddress.ip_address(ip).is_loopback:  # mutcheck: he"
+            're-addr-loopback-is-main\n        return {"label": local_lab'
+            'el, "local": True, "workers": []}\n'
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+        ),
+    ),
+    Mutant(
+        # 고르기 줄이 추정을 보지 않고 늘 확실한 글을 쓴다
+        name="here-guess-label-dropped",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      else basis = T(lang, hc.guess ? "here.basis_guess" : "'
+            'here.basis", { name: nm(hc.name) });   // mutcheck: here-gue'
+            "ss-label-dropped\n"
+        ),
+        new=(
+            '      else basis = T(lang, "here.basis", { name: nm(hc.name)'
+            " });   // mutcheck: here-guess-label-dropped\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표본이 없는 원격 컴퓨터의 호스트 칸을 메인 숫자로 채운다
+        name="here-host-falls-back-to-main",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (best) return { state: "ok", host: best, name: best.n'
+            "ame || comp.name, server: false, pool: null };\n"
+        ),
+        new=(
+            "    if (!best && p0 && Array.isArray(p0.hosts) && p0.hosts.l"
+            'ength) best = p0.hosts[0];\n    if (best) return { state: "o'
+            'k", host: best, name: best.name || comp.name, server: false,'
+            " pool: null };\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표본 목록을 못 읽은 풀을 「아직 측정값 없음」으로 말한다
+        name="here-host-null-reads-as-no-sample",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (nullPool) return { state: "unavailable", host: null,'
+            " name: comp.name, server: false, pool: nullPool };\n"
+        ),
+        new=(
+            '    if (nullPool) return { state: "none", host: null, name: '
+            "comp.name, server: false, pool: nullPool };\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 압력 판정의 이력 열쇠가 이름뿐이라 이름이 같은 로컬 · 워커 표본이 서로의 이력을 쓴다
+        name="here-verdict-key-name-only",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("    var key = hostKey(host);   // mutcheck: here-verdict-key-name-only\n"),
+        new='    var key = host.name || "";\n',
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 이 컴퓨터가 깨끗하고 다른 컴퓨터에 일이 있어도 서버 전체의 긍정 문구를 쓴다
+        name="here-needs-look-all-clear-with-others",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (!keep.length && !nm.partial) return { kind: "clear_h'
+            'ere", lines: [], others: others.length, otherLines: others }'
+            ";\n"
+        ),
+        new=('    if (!keep.length && !nm.partial) return { kind: "ok", lines: [] };\n'),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 「내 작업」 합집합에서 같은 잡을 거르지 않는다
+        name="here-yours-counts-twice",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (tag) { rows.push(row); tags[row.id] = tag; }\n",
+        new=("      if (tag) { rows.push(row); rows.push(row); tags[row.id] = tag; }\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 사람이 고른 컴퓨터가 토큰 답에 진다
+        name="here-picked-loses-to-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("    if (pk && pk.key) {   // mutcheck: here-picked-loses-to-token\n"),
+        new=("    if (pk && pk.key && !tokenAns) {   // mutcheck: here-picked-loses-to-token\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 고른 컴퓨터가 목록에 없으면 자동으로 찾지 않고 서버 기준으로 간다
+        name="here-picked-missing-goes-server",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (pk && pk.missing) missing = pk.missing;   // mutchec"
+            "k: here-picked-missing-goes-server\n"
+        ),
+        new=(
+            "    if (pk && pk.missing) { missing = pk.missing; return out"
+            "(null, null, false, list.local.name, missing); }   // mutche"
+            "ck: here-picked-missing-goes-server\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 1초 틱이 호스트 이름표의 주인 이름을 지운다
+        name="here-host-label-tick-drops-owner",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      else if (kind === "pressure") el.textContent = hostLab'
+            'Text(fmtAgo(s, L()), el.getAttribute("data-owner"), L());   '
+            "// mutcheck: here-host-label-tick-drops-owner\n"
+        ),
+        new=(
+            '      else if (kind === "pressure") el.textContent = hostLab'
+            "Text(fmtAgo(s, L()), null, L());   // mutcheck: here-host-la"
+            "bel-tick-drops-owner\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_is_cut",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 토큰을 잊어도 그 토큰으로 알아낸 컴퓨터를 이름표에 쓴다
+        name="here-computer-kept-after-token-forget",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (state.here && state.here.how === "token") { state.he'
+            "re = undefined; state.hereFor = undefined; }   // mutcheck: "
+            "here-computer-kept-after-token-forget\n"
+        ),
+        new=(
+            "    if (false) { state.here = undefined; state.hereFor = und"
+            "efined; }   // mutcheck: here-computer-kept-after-token-forg"
+            "et\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 첫 `/api/here` 답을 기다리지 않고 첫 화면을 그린다
+        name="here-first-render-before-answer",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    showOthers: false, bootGate: true,\n",
+        new="    showOthers: false, bootGate: false,\n",
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 아직 안 물은 상태를 「모름」과 같게 본다
+        name="here-asking-reads-as-unknown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    unknown.asking = here === undefined;   // mutcheck: here-asking-reads-as-unknown\n"
+        ),
+        new=("    unknown.asking = false;   // mutcheck: here-asking-reads-as-unknown\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 긴 주인 이름을 줄이지 않고 이름표에 넣는다
+        name="here-name-not-capped",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var name = nameCap(owner, HERE_OWNER_MAX);   // mutcheck: here-name-not-capped\n"
+        ),
+        new=("    var name = owner;   // mutcheck: here-name-not-capped\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 로그인 표를 받고도 주소창에서 지우지 않는다
+        name="here-hash-token-left-in-url",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (hist && typeof hist.replaceState === "function") his'
+            't.replaceState(null, "", (loc.pathname || "/") + (loc.search'
+            ' || "") + "#/");   // mutcheck: here-hash-token-left-in-url'
+            "\n"
+        ),
+        new=(
+            '    if (false) hist.replaceState(null, "", (loc.pathname || '
+            '"/") + (loc.search || "") + "#/");   // mutcheck: here-hash-'
+            "token-left-in-url\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 토큰 답을 접속한 주소와 대조하지 않고 늘 확실로 올린다
+        name="here-token-trusted-without-address",
+        path="src/remote_ci_monitor/server.py",
+        old="            guess = not same_computer(by_token, by_addr)\n",
+        new="            guess = False\n",
+        tests=(
+            "tests/test_here_route_m12.py::test_wb57_a_token_answer_the_address_does_not_confirm_is_a_guess",
+        ),
+    ),
+    Mutant(
+        # 워커 집합 열쇠에서 살아 있음을 빼서 돌아온 워커를 모른다
+        name="here-refresh-misses-worker-return",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return names.map(function (n) { return n + ":" + (alive['
+            'n] ? 1 : 0); }).join(",");   // mutcheck: here-refresh-misse'
+            "s-worker-return\n"
+        ),
+        new=(
+            '    return names.map(function (n) { return n; }).join(","); '
+            "  // mutcheck: here-refresh-misses-worker-return\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 레인이 모두 끊긴 워커를 「끊김」이 아니라 「측정값 없음」으로 말한다
+        name="here-host-down-reads-as-no-sample",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return { state: allDown ? "down" : "none", host: null, n'
+            "ame: comp.name, server: false, pool: null };   // mutcheck: "
+            "here-host-down-reads-as-no-sample\n"
+        ),
+        new=(
+            '    return { state: "none", host: null, name: comp.name, ser'
+            "ver: false, pool: null };   // mutcheck: here-host-down-read"
+            "s-as-no-sample\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 조각의 값을 base64url 로 풀어 돌려준다(4판의 뿌리)
+        name="here-hash-value-decoded",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    return re.test(value) ? value : null;\n",
+        new=(
+            '    return re.test(value) ? atob(value.replace(/-/g, "+").re'
+            'place(/_/g, "/")) : null;\n'
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 첫 답을 기다리는 시한을 뺀다
+        name="here-wait-has-no-deadline",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      set(function () { fin({ timedOut: true }); }, ms);   /"
+            "/ mutcheck: here-wait-has-no-deadline\n"
+        ),
+        new="      void set;   // mutcheck: here-wait-has-no-deadline\n",
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 교환이 실패하면 있던 토큰을 지운다
+        name="here-ticket-failure-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (!tok) { lsSet("rcm.token_via", null); return false'
+            "; }   // 실패한 링크는 이 브라우저의 증거가 아니다\n"
+        ),
+        new=(
+            '      if (!tok) { lsSet("rcm.token_via", null); lsSet("rcm.t'
+            'oken", null); return false; }   // 실패한 링크는 이 브라우저'
+            "의 증거가 아니다\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 토큰의 이름이 바뀌어도 알림을 띄우지 않는다
+        name="here-ticket-switch-silent",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          if (old && old !== state.me) toast(tr("here.token_'
+            'switched", { who: old, name: state.me }));   // mutcheck: he'
+            "re-ticket-switch-silent\n"
+        ),
+        new=(
+            "          if (old && old !== state.me) 0;   // mutcheck: here-ticket-switch-silent\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # `/api/here` 의 본문에 요청 주소를 싣는다
+        name="here-route-body-carries-address",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                doc = self.app.here_answer(self._read_token("
+            "), str(self.client_address[0]))\n"
+        ),
+        new=(
+            "                doc = {**self.app.here_answer(self._read_tok"
+            'en(), str(self.client_address[0])), "addr": str(self.client_'
+            "address[0])}\n"
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb15_the_answers_carry_no_secrets_or_addresses",
+        ),
+    ),
+    Mutant(
+        # `read_auth = basic` 에서도 익명에게 답한다
+        name="here-route-skips-read-auth",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            self._read_only_ok()\n            try:  # mutche"
+            "ck: here-route-error-propagates\n"
+        ),
+        new=("            try:  # mutcheck: here-route-error-propagates\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb15_read_auth_basic_closes_all_three_to_anonymous",
+        ),
+    ),
+    Mutant(
+        # 고른 값 `main:<이름>` 을 이름과 무관하게 늘 로컬로 읽는다
+        name="here-main-pick-ignores-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=('      if (m[2] === list.local.name) return { key: "local" };\n'),
+        new='      if (true) return { key: "local" };\n',
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 관리자 토큰도 짝지은 호스트가 있으면 컴퓨터를 말한다
+        name="here-admin-paired-host-has-computer",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if kind == _ADMIN:  # mutcheck: here-admin-paired-host-has-computer\n"),
+        new=("    if False:  # mutcheck: here-admin-paired-host-has-computer\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb31_b_an_admin_token_is_never_this_computer_even_with_a_paired_host",
+        ),
+    ),
+    Mutant(
+        # `data-here-token-guess` 가 사람의 고름을 따라 바뀐다
+        name="here-token-guess-follows-pick",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("      var sameAsToken = tokenAns && tokenAns.key === pk.key;\n"),
+        new=(
+            "      var sameAsToken = tokenAns && tokenAns.key === pk.key;"
+            "\n      if (sameAsToken) tokenGuess = false;\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 옛 이름을 모를 때 알림을 띄우지 않는다
+        name="here-ticket-unknown-old-silent",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          else if (!old) toast(tr("here.token_switched_unkno'
+            'wn", { name: state.me }));   // mutcheck: here-ticket-unknow'
+            "n-old-silent\n"
+        ),
+        new=("          else if (!old) 0;   // mutcheck: here-ticket-unknown-old-silent\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 부팅이 옛 토큰의 확인을 기다리지 않고 바로 표를 바꾼다
+        name="here-boot-ticket-races-old-verify",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var first = (state.token ? verifyToken(state.token, true) : Promise.resolve())\n"
+        ),
+        new=(
+            "    var first = (state.token ? (verifyToken(state.token, tru"
+            "e), Promise.resolve()) : Promise.resolve())\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 다른 탭이 토큰을 바꿔도 옛 토큰의 컴퓨터를 확인이 끝날 때까지 이름표에 쓴다
+        name="here-token-change-keeps-old-computer",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "          if (other) dropTokenAnswer();   // mutcheck: here-"
+            "token-change-keeps-old-computer\n"
+        ),
+        new=(
+            "          if (false) dropTokenAnswer();   // mutcheck: here-"
+            "token-change-keeps-old-computer\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 시작 사슬의 한 갈래가 거절되면 화면이 영영 나오지 않는다
+        name="here-boot-rejection-blanks-page",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    first.catch(function () {\n",
+        new="    first.then(function () {\n",
+        tests=(
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_throwing_exchange_does_not_blank_the_page",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 서버의 로컬 표본이 없을 때 워커 표본에 서버 이름을 단다
+        name="here-worker-sample-labelled-server",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (h0 && multiMachine(status) && h0.source !== "local'
+            '") {   // mutcheck: here-worker-sample-labelled-server\n'
+        ),
+        new=("      if (false) {   // mutcheck: here-worker-sample-labelled-server\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 먼저 시작한 확인의 늦은 답이 방금 받은 토큰을 지우거나 되돌린다
+        name="here-late-whoami-undoes-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var stale = function () { return seq !== state.verifySeq"
+            "; };   // mutcheck: here-late-whoami-undoes-token\n"
+        ),
+        new=(
+            "    var stale = function () { return false; };   // mutcheck"
+            ": here-late-whoami-undoes-token\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 대화상자의 화살표가 초점만 옮기지 않고 고른 것을 저장한다
+        name="here-dialog-arrow-saves",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("      all[to].focus();   // mutcheck: here-dialog-arrow-saves\n"),
+        new=("      all[to].focus(); all[to].click();   // mutcheck: here-dialog-arrow-saves\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb35_the_dialog_arrows_only_move_and_enter_saves",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 멈춘 `/api/here` 요청을 끊지 않아 다시 묻기가 막힌다
+        name="here-ask-never-abandoned",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var killer = ctrl ? setTimeout(function () { ctrl.abort("
+            "); }, limit) : null;   // mutcheck: here-ask-never-abandoned"
+            "\n"
+        ),
+        new=("    var killer = ctrl ? null : null;   // mutcheck: here-ask-never-abandoned\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 「토큰 잊기」 뒤 늦게 온 확인이 잊은 토큰을 되돌려 쓴다
+        name="here-forget-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토"
+            "큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-"
+            "late-whoami\n"
+        ),
+        new=(
+            "         // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못"
+            "하게 한다 — mutcheck: here-forget-keeps-late-whoami\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 다른 탭이 토큰을 잊어도 이 탭의 늦은 확인이 저장소에 되돌려 쓴다
+        name="here-storage-forget-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("          state.verifySeq++;   // mutcheck: here-storage-forget-keeps-late-whoami\n"),
+        new=("             // mutcheck: here-storage-forget-keeps-late-whoami\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 머리글 뒤 본문에서 멈추거나 끊긴 응답을 「JSON 아님」으로 읽어 알던 컴퓨터를 지운다
+        name="here-stalled-body-reads-as-not-json",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          if (e && e.name === "SyntaxError") return { http: '
+            "r.status };   // mutcheck: here-stalled-body-reads-as-not-js"
+            "on\n"
+        ),
+        new=(
+            "          return { http: r.status };   // mutcheck: here-sta"
+            "lled-body-reads-as-not-json\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb60_a_stalled_body_is_a_network_error_and_keeps_the_known_computer",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 옛 토큰으로 보낸 상태 요청의 늦은 401 이 새 토큰을 지운다
+        name="here-late-status-401-cancels-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        if (state.token !== sent) return null;   // mutcheck"
+            ": here-late-status-401-cancels-new-token\n"
+        ),
+        new=("           // mutcheck: here-late-status-401-cancels-new-token\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 시작이 거절된 뒤의 복구 길이 상태를 받지 않아 열 초 폴링을 기다린다
+        name="here-boot-recovery-skips-status",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      return Promise.all([refreshComputer(), fetchStatus()])"
+            ";   // mutcheck: here-boot-recovery-skips-status\n"
+        ),
+        new=(
+            "      return Promise.all([refreshComputer()]);   // mutcheck"
+            ": here-boot-recovery-skips-status\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll",
+        ),
+        needs_chrome=True,
     ),
 )
 

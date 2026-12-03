@@ -316,7 +316,13 @@ def test_worker_spec_is_the_probes_and_the_preset_requirements(srv):
     assert spec["generation"] == gen
     assert spec["probe_interval_seconds"] == 600
     assert spec["probes"] == [
-        {"name": "xc", "argv": [PY, "-c", "print('Xc 1')"], "timeout_seconds": 10}
+        # M8 이 `reference` 를 더했다(결정 564). 이 고정물은 `@local` 을 아직 안 쟀으므로 null 이다
+        {
+            "name": "xc",
+            "argv": [PY, "-c", "print('Xc 1')"],
+            "timeout_seconds": 10,
+            "reference": None,
+        }
     ]
     # build-02 는 mac2 로 등록했다 — 기본 풀 전용(ok · simcheck)은 이름도 싣지 않는다
     names = [p["name"] for p in spec["presets"]]
@@ -498,7 +504,15 @@ def test_a_reported_remote_machine_has_the_spec_shape(srv):
         "measured_at": iso(T0),
         "stale": False,
         "changed_at": None,
-        "probes": {"xc": {"state": "ok", "value": "Xc 1", "previous": None}},
+        # M8 이 `coordinator_match` 를 더했다. 이 고정물의 어떤 프리셋도 `xc` 를 요구하지 않는다
+        "probes": {
+            "xc": {
+                "state": "ok",
+                "value": "Xc 1",
+                "previous": None,
+                "coordinator_match": "not_needed",
+            }
+        },
     }
     assert m["presets"]["capgate"] == {
         "state": "ineligible",
@@ -553,7 +567,12 @@ def test_a_changed_fingerprint_shows_the_previous_value_and_the_time(srv):
     assert srv.report("build-02", gen, probes={"xc": ok_probe("Xc 2")})[0] == 200
     fp = srv.machines()["build-02"]["fingerprint"]
     assert fp["changed_at"] == iso(T0 + timedelta(seconds=30))
-    assert fp["probes"]["xc"] == {"state": "ok", "value": "Xc 2", "previous": "Xc 1"}
+    assert fp["probes"]["xc"] == {
+        "state": "ok",
+        "value": "Xc 2",
+        "previous": "Xc 1",
+        "coordinator_match": "not_needed",
+    }
     assert fp["hash"] == expected_hash({"xc": "Xc 2"})
 
 

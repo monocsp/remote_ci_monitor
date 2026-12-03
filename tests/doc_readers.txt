@@ -41,3 +41,5 @@ tests/test_server_release_versions.py::test_the_routes_are_documented
 tests/test_skills_templates.py::test_configuration_docs_and_changelog_mention_the_new_keys
 # docs/release-contract.md 의 version 역할
 tests/test_skills_templates.py::test_contract_doc_states_the_version_role
+# docs/configuration.md 의 `[[tools]]` 예(M8 검토 1라운드)
+tests/test_tool_config_m8.py::test_in94_the_example_in_the_configuration_guide_loads

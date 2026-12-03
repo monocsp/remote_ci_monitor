@@ -43,8 +43,26 @@ pub struct ProbeResult {
     pub value: Option<String>,
 }
 
+/// Python `core/capability._CONTROL` 과 같은 글자: C0 · DEL · C1, 그리고 서식 글자(범주 Cf — 폭 없는
+/// 글자 · bidi 표시 · BOM · 소프트 하이픈). 한쪽만 빼면 서버가 다시 씻을 때 값이 갈린다
 fn control(c: char) -> bool {
-    c < '\u{20}' || ('\u{7f}'..='\u{9f}').contains(&c)
+    c < '\u{20}'
+        || ('\u{7f}'..='\u{9f}').contains(&c)
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+        )
 }
 
 /// Python `str.splitlines()` 의 줄 경계
@@ -100,7 +118,9 @@ pub fn normalize(output: Option<&[u8]>, returncode: Option<i32>, missing: bool, 
         }
     }
     let joined = lines.join(" · ");
-    ProbeResult { state: PROBE_OK, value: Some(joined.chars().take(PROBE_VALUE_MAX).collect()) }
+    // 자른 뒤에도 다듬는다(Python `[:PROBE_VALUE_MAX].strip()`) — 120 번째 글자가 빈칸이어도 같은 값이다
+    let cut: String = joined.chars().take(PROBE_VALUE_MAX).collect();
+    ProbeResult { state: PROBE_OK, value: Some(cut.trim_matches(char::is_whitespace).to_string()) }
 }
 
 /// 명세의 프로브 하나
@@ -548,6 +568,25 @@ pub(crate) mod tests {
             assert_eq!(Some(got.state), want.get("state").and_then(Value::as_str), "{c:?}");
             assert_eq!(got.value.as_deref(), want.get("value").and_then(Value::as_str), "{c:?}");
         }
+    }
+
+    #[test]
+    fn m8_invisible_format_characters_are_not_a_value_like_in_python() {
+        // Python `core/capability._CONTROL` 이 서식 글자(범주 Cf: 폭 없는 글자 · bidi 표시 · BOM ·
+        // 소프트 하이픈)도 뺀다. 그것만 찍은 프로브는 값이 없고, 섞이면 그 글자만 빠진다
+        let only = "\u{200b} \u{feff}\n".as_bytes();
+        assert_eq!(normalize(Some(only), Some(0), false, false).value.as_deref(), Some(""));
+        let mixed = "Flutter\u{200b} 3.47\u{ad}.8\u{202e}\n".as_bytes();
+        assert_eq!(normalize(Some(mixed), Some(0), false, false).value.as_deref(), Some("Flutter 3.47.8"));
+    }
+
+    #[test]
+    fn m8_a_cut_at_120_characters_is_trimmed_like_in_python() {
+        // 120 번째 글자가 빈칸이면 자른 뒤에 끝의 빈칸을 뗀다 — 같은 출력이 코디네이터와 워커에서 같은
+        // 값이다(Python `normalize_probe_output` 도 자른 뒤에 `.strip()` 한다)
+        let line = format!("{} tail\n", "a".repeat(119));
+        let got = normalize(Some(line.as_bytes()), Some(0), false, false);
+        assert_eq!(got.value.as_deref(), Some("a".repeat(119).as_str()));
     }
 
     #[test]

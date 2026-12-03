@@ -64,6 +64,7 @@ from remote_ci_monitor.core.model import (
     WorkerInfo,
 )
 from remote_ci_monitor.core.progress import parse_marker
+from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.status import iso, source_json
 from remote_ci_monitor.materialize import MaterializeError, assemble_tar_from_manifest
 from remote_ci_monitor.release_secrets import MASK, mask_bytes
@@ -449,6 +450,11 @@ class RemoteWorkersMixin:
         # M5t-c(T6): 워커 이름마다 마지막으로 등록한 주소 — 다른 주소의 재등록을 서버 로그에 남긴다.
         # 메모리에만 둔다(재시작하면 첫 등록은 비교할 것이 없다). 사전 접근은 `_remote_lock` 아래
         self._register_addrs: dict[str, str] = {}
+        # M12: 워커 이름마다 **마지막으로 소식을 들은** 주소 — 등록과 heartbeat 가 성공할 때마다
+        # 적는다. 화면의 「이 브라우저는 어느 컴퓨터인가」 추정이 읽는다(`/api/here`). 메모리에만
+        # 둔다(재시작하면 비고 다음 heartbeat 로 찬다). `_register_addrs` 와 뜻이 다르다 — 그
+        # 로그는 「다른 주소의 재등록」이라서 섞지 않는다
+        self._heard_addrs: dict[str, str] = {}
         # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
         self._pools_error: tuple[str, str] | None = None
         # 마지막으로 적은 워커 표의 읽기 실패(`_workers`)
@@ -945,6 +951,23 @@ class RemoteWorkersMixin:
                 f"{before}"
             )
 
+    def note_heard_addr(self, name: str, addr: str | None) -> None:
+        """그 워커의 소식이 이 주소에서 왔다(등록 · heartbeat 가 성공했다). 주소는 읽을 때와 같은
+        꼴(`normalize_addr`)로 바꿔 적는다 — 풀리지 않는 값은 적지 않는다. 응답 · 로그 · DB 어디에도
+        싣지 않는다(M12 결정 675)."""
+        from remote_ci_monitor.core.computer import normalize_addr
+
+        ip = normalize_addr(addr)
+        if ip is None:
+            return
+        with self._remote_lock:
+            self._heard_addrs[name] = ip
+
+    def heard_addrs(self) -> dict[str, str]:
+        """워커 이름 → 마지막으로 소식을 들은 주소의 복사본."""
+        with self._remote_lock:
+            return dict(self._heard_addrs)
+
     def _live_replaced(self, fenced: list[str], listed: set[str]) -> int | None:
         """이 등록이 펜싱한 다른 세션 가운데 살아 있던 것으로 보이는 수(P6 GAP8, 명세 §9). 워커가
         죽었다고 넘긴 세션은 빼고, 서버가 `worker_timeout_seconds` 안에 들은 세션만 센다. 펜싱된
@@ -1007,6 +1030,19 @@ class RemoteWorkersMixin:
 
     # ── claim ───────────────────────────────────────────────────────────────
 
+    def _record_definition(self, job: Job, preset: Any) -> None:
+        """워커에 **넘기는 바로 그 프리셋 객체**의 정의 해시를 사건으로 남긴다(M11 결정 635).
+        응답이 두 번 만들어지는 사이 reload 가 argv 를 바꾸면 사건은 충돌이 되고 그 잡은 후보가
+        되지 못한다. 못 남겨도 잡은 돈다 — 정의가 없으니 재사용되지 않을 뿐이다."""
+        try:
+            ran = ran_preset(preset, job)  # 워커는 잡의 제출 때 시간 제한 · 저장소로 돈다
+            repo = self.config.repo(ran.repo) if ran.repo else None
+            self.store.record_definition(
+                job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()
+            )
+        except Exception as e:  # noqa: BLE001 — 위 docstring
+            self.log(f"job {job.id}: definition not recorded: {type(e).__name__}")
+
     def _claim_payload(self, job: Job) -> dict[str, Any]:
         preset = self.config.preset(job.preset)
         preset_doc: dict[str, Any] | None = None
@@ -1022,6 +1058,7 @@ class RemoteWorkersMixin:
                 "source_modes": list(preset.source_modes),
                 "repo": preset.repo or None,
             }
+            self._record_definition(job, preset)
         # ⚠️ **얼린 산출물 정책을 반드시 실어야 한다.** 안 실으면 워커의 `_policy_from_claim` 이
         # None 을 돌려주고 **원격 풀에서는 산출물이 하나도 안 모인다** — 잡은 성공하고 화면도
         # 아무 말을 안 한다. 이 구멍이 M5e 내내 열려 있었다(M5g §13 D). 정책은 업로드 검증에

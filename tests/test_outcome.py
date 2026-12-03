@@ -87,6 +87,13 @@ PLAUSIBLE: dict[str, dict[str, Any]] = {
     "worker_replaced": {"name": "build-02"},
     "snapshot_unreachable": {},
     "orphan_unverified": {"name": "build-02", "seconds": 610},
+    # M11 — 같은 일을 이미 통과한 잡 #409 가 있어 다시 돌리지 않았다
+    "reused_result": {
+        "job_id": 409,
+        "requester": "alice@laptop",
+        "ran_on": "build-01",
+        "finished_at": "2026-12-03T10:00:00Z",
+    },
 }
 
 #: 지금 서버가 만드는 문장 전수. **여기를 고치려면 사용자에게 보이는 글자가 바뀐다는 뜻이다.**
@@ -229,6 +236,17 @@ PINNED: list[tuple[str, dict[str, Any], str]] = [
         {"name": "build-02", "seconds": 610},
         "worker build-02 unreachable for 610s; the job may still be running on that machine, "
         "check it",
+    ),
+    # M11 — 서버가 만드는 문장은 ASCII 다(긴 줄표 없음)
+    (
+        "reused_result",
+        {
+            "job_id": 409,
+            "requester": "alice@laptop",
+            "ran_on": "build-01",
+            "finished_at": "2026-12-03T10:00:00Z",
+        },
+        "passed in job #409, not run again",
     ),
 ]
 

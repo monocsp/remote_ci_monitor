@@ -47,6 +47,7 @@ from remote_ci_monitor.core.model import (
     WorkerInfo,
 )
 from remote_ci_monitor.core.progress import Marker, parse_marker, progress_from_markers
+from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.supersede import successor_of
 from remote_ci_monitor.materialize import (
     MaterializeError,
@@ -664,6 +665,19 @@ class Worker(threading.Thread):
             log=lambda line: self._append_log(log_path, line),
         )
 
+    def _record_definition(self, job: Job, preset: Any) -> None:
+        """그 잡이 실제로 띄우는 프리셋의 정의 해시를 사건으로 남긴다(M11 결정 635). claim 때가
+        아니라 여기서 — claim 과 이 줄 사이의 reload 가 바꾼 argv 를 그대로 본다. 못 남겨도 잡은
+        돈다(정의가 없으니 그 잡은 재사용되지 않는다)."""
+        try:
+            ran = ran_preset(preset, job)  # 제출 때 얼린 시간 제한 · 저장소로 돈다
+            repo = self.config.repo(ran.repo) if ran.repo else None
+            self.store.record_definition(
+                job.id, definition_hash(ran, repo.url if repo else None), self.now_fn()
+            )
+        except Exception:  # noqa: BLE001, S110 — 위 docstring
+            pass
+
     def execute(self, job: Job) -> None:
         self._launched = False
         self._result = None
@@ -680,6 +694,7 @@ class Worker(threading.Thread):
                 job, "preset_missing", hold_cause=self._hold_cause(job, gone), preset=job.preset
             )
             return
+        self._record_definition(job, preset)
         # 릴리스 프로파일이 있는 저장소의 프리셋: 비밀 폴더를 `<secrets_dir_env>` 로 넘기고(폴더가
         # 있을 때만) value 비밀은 stdout 에서 지운다(계약 §4 「Job stdout is masked」).
         extra_env, mask = job_secrets(self.config, preset)

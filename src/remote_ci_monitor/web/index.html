@@ -45,6 +45,9 @@
 
   <!-- 요약 세 칸 (항목 23 · 24 · 25) — 5초 안에 답할 세 질문 -->
   <section id="summary" class="summary" aria-label="요약" data-i18n-attr="aria-label:section.summary">
+    <!-- 이 요약이 어느 컴퓨터의 것인가(M12 §4.1) — 원격 워커가 있는 서버에서만 보인다. 글 · 속성은 `renderHere` 가
+         채우고 버튼은 다시 만들지 않는다(초점이 남는다). `data-here-actions` 는 다른 묶음의 버튼 자리다 -->
+    <div class="here-line" data-here-line hidden><span class="here-basis" data-here-basis></span><button id="computer-btn" class="btn" type="button" aria-haspopup="dialog" data-i18n="here.change">바꾸기</button><span class="here-actions" data-here-actions hidden></span></div>
     <div class="sum sum-yours" data-c="23"><span class="lab" data-i18n="summary.yours">내 작업</span><span class="v" data-yours>—</span></div>
     <div class="sum sum-stuck" data-c="24"><span class="lab" data-i18n="summary.stuck">확인이 필요한 작업</span><span class="v" data-stuck>—</span></div>
     <div class="sum sum-host" data-c="25"><span class="lab" data-host-lab data-i18n="summary.host">호스트 부하</span><span class="v" data-pressure>—</span></div>
@@ -224,6 +227,19 @@
     <div class="dlg-actions">
       <button type="button" class="btn" data-discard-cancel autofocus data-i18n="dialog.close">닫기</button>
       <button type="submit" class="btn danger" data-discard-go data-i18n="version.discard.go">버리기</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 이 컴퓨터 고르기 (M12 §4.1) — 자동으로 알아낸 것이 틀렸을 때 바로잡는 보조 길이다. 목록은 열 때 한 번
+     그린다(`computerDialogTexts`). 고르면 기억하고 닫는다. -->
+<dialog id="computer-dialog" aria-labelledby="computer-dialog-title">
+  <form method="dialog" class="dlg">
+    <h2 id="computer-dialog-title" data-i18n="here.dialog_title">이 컴퓨터 고르기</h2>
+    <p class="sub" data-computer-hint hidden></p>
+    <div class="cd-list" data-computer-list></div>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-computer-close data-i18n="dialog.close">닫기</button>
     </div>
   </form>
 </dialog>
