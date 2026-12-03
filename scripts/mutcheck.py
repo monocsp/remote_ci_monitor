@@ -19821,6 +19821,37 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    Mutant(
+        # 옛 토큰으로 보낸 상태 요청의 늦은 401 이 새 토큰을 지운다
+        name="here-late-status-401-cancels-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        if (state.token !== sent) return null;   // mutcheck"
+            ": here-late-status-401-cancels-new-token\n"
+        ),
+        new=("           // mutcheck: here-late-status-401-cancels-new-token\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 시작이 거절된 뒤의 복구 길이 상태를 받지 않아 열 초 폴링을 기다린다
+        name="here-boot-recovery-skips-status",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      return Promise.all([refreshComputer(), fetchStatus()])"
+            ";   // mutcheck: here-boot-recovery-skips-status\n"
+        ),
+        new=(
+            "      return Promise.all([refreshComputer()]);   // mutcheck"
+            ": here-boot-recovery-skips-status\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll",
+        ),
+        needs_chrome=True,
+    ),
 )
 
 

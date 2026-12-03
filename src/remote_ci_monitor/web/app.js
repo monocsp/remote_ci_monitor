@@ -4861,8 +4861,11 @@
   }
   function fetchStatus() {
     if (state.conn.mode === "paused") return Promise.resolve();
+    var sent = state.token;   // 요청에 실은 토큰 — 그 사이 토큰이 바뀌었으면 이 응답은 옛 토큰의 것이다
     return api("/api/status").then(function (r) {
       if (r.status === 401 || r.status === 403) {
+        // 옛 토큰의 늦은 401 은 새 토큰을 지우거나 그 확인을 접게 하지 않는다(다른 탭이 저장소 이벤트로 따라 지운다)
+        if (state.token !== sent) return null;   // mutcheck: here-late-status-401-cancels-new-token
         // 토큰이 있는데 거부 → Token rejected. 토큰이 없는 401 → 이 서버는 읽기에도 토큰이 필요하다(read_auth)
         if (state.token) tokenRejected(); else { state.readAuth = true; renderTokenButton(); }
         return null;
@@ -5010,7 +5013,11 @@
       var prev = state.token, hadOld = !!state.token && !state.tokenBad, old = hadOld ? state.me : null;
       lsSet("rcm.token", tok); lsSet("rcm.token_via", "link");
       // 새 토큰의 확인이 끝나기 전에 옛 토큰으로 안 컴퓨터를 이름표에 두지 않는다(「확실」로 보이는 틈)
-      if (prev !== tok && state.here && state.here.how === "token") { dropTokenAnswer(); state.token = tok; render(); }
+      if (prev !== tok) {
+        state.me = null; state.admin = false; state.token = tok;   // 옛 이름을 새 토큰 곁에 두지 않는다
+        dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
+        renderTokenButton(); render();
+      }
       return verifyToken(tok, true).then(function (ok) {
         if (ok === true && hadOld && prev !== tok) {
           if (old && old !== state.me) toast(tr("here.token_switched", { who: old, name: state.me }));   // mutcheck: here-ticket-switch-silent
@@ -5051,7 +5058,7 @@
     var opt = function (value, main, meta) {
       var on = value === (chosen === null ? "" : chosen);
       return '<button type="button" role="radio" class="cd-opt" data-computer-value="' + esc(value) + '" aria-checked="' + (on ? "true" : "false")
-        + '" title="' + esc(main) + '" tabindex="' + (on ? "0" : "-1") + '"><span class="cd-main">' + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>"
+        + '"' + (nameCap(main, HERE_OWNER_MAX) !== main ? ' title="' + esc(main) + '"' : "") + ' tabindex="' + (on ? "0" : "-1") + '"><span class="cd-main">' + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>"
         + (meta ? ' <span class="cd-meta">' + esc(meta) + "</span>" : "") + "</button>";
     };
     var html = cl.computers.map(function (c) {
@@ -5193,8 +5200,9 @@
           var other = state.hereFor !== state.token && !!state.here && state.here.how === "token";
           if (other) dropTokenAnswer();   // mutcheck: here-token-change-keeps-old-computer
           verifyToken(state.token, true);
-          // 확인(whoami)에는 시한이 없다 — 컴퓨터는 확인을 기다리지 않고 새 토큰으로 바로 묻는다
-          if (other) { refreshComputer(true); render(); }
+          // 확인(whoami)에는 시한이 없다 — 컴퓨터는 확인을 기다리지 않고 새 토큰으로 바로 묻는다. 토큰이 연달아
+          // 바뀌어 아직 답이 없을 때(`here === undefined`)도 마지막 토큰으로 묻는다
+          if (other || state.here === undefined) { refreshComputer(true); render(); }
         } else {
           state.verifySeq++;   // mutcheck: here-storage-forget-keeps-late-whoami
           dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged();
@@ -9758,7 +9766,7 @@
     first.catch(function () {
       // 시작 사슬의 한 갈래가 거절돼도 화면은 나온다 — 저장된 토큰을 다시 읽고 상태를 바로 받는다
       state.token = lsGet("rcm.token");
-      return Promise.all([refreshComputer(), fetchStatus()]);
+      return Promise.all([refreshComputer(), fetchStatus()]);   // mutcheck: here-boot-recovery-skips-status
     }).then(function () {   // mutcheck: here-boot-rejection-blanks-page
       state.bootGate = false;
       state.tz = state.status && state.status.display_timezone ? state.status.display_timezone : null;
