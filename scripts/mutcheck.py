@@ -24,6 +24,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
+  M5y PR5 — `win-load-zero` · `win-probe-timeout-kills-leader-only`: Windows 의 모르는 부하를 0 으로
+     보냄 · 시한을 넘긴 프로브의 리더만 끝냄(`hostsample.py`, `docs/m5y-workplan.md` §7.2 ·
+     NW23 NW55)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18466,6 +18469,33 @@ MUTANTS = (
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
         ),
+    ),
+    Mutant(
+        # Windows 에는 부하 평균이 없다. 0 으로 보내면 화면이 「모름」 대신 한가한 컴퓨터를 그린다
+        # (docs/m5y-workplan.md §4.7, NW23)
+        name="win-load-zero",
+        path="src/remote_ci_monitor/hostsample.py",
+        old=(
+            '            "load": None,  # 부하 평균이 없다 — 0 이 아니다'
+            "  # mutcheck: win-load-zero\n"
+        ),
+        new='            "load": (0.0, 0.0, 0.0),\n',
+        tests=(
+            "tests/test_win_host.py::"
+            "test_nw23_two_samples_read_cpu_and_memory_and_leave_load_unknown",
+            "tests/test_win_host.py::test_nw23_the_server_takes_the_sample_and_keeps_load_null",
+        ),
+    ),
+    Mutant(
+        # 시한을 넘긴 프로브의 리더만 끝낸다 — 감싸는 스크립트의 자식이 재는 주기마다 쌓인다(NW55)
+        name="win-probe-timeout-kills-leader-only",
+        path="src/remote_ci_monitor/hostsample.py",
+        old=(
+            "        if not proc.terminate():  # mutcheck: win-probe-timeout-kills-leader-only\n"
+            "            proc.close()  # 끝내지 못했다 — 핸들이 닫히면 커널이 트리를 끝낸다\n"
+        ),
+        new="        proc.proc.kill()\n",
+        tests=("tests/test_win_host.py::test_nw55_a_probe_past_its_time_ends_the_whole_tree_once",),
     ),
 )
 
