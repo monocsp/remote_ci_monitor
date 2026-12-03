@@ -1015,5 +1015,5 @@ def test_ho17_a_knock_or_pair_run_that_finds_nobody_says_what_was_asked_and_what
     assert go(fake, flag) == 2, fake.text
     err = fake.err.getvalue()
     assert f"{flag} asks to be connected to a coordinator, but none answered" in err, err
-    assert "turn the main on and run this again, or pass --server URL" in err
+    assert "turn the main on and run this again, or pass --role worker --server URL" in err
     assert not became_main(cfg)

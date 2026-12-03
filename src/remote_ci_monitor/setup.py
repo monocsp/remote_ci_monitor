@@ -1265,7 +1265,7 @@ def _nobody_to_join_line(args: argparse.Namespace) -> str:
     flag = "--pair" if getattr(args, "pair", False) else "--knock"
     return (
         f"{flag} asks to be connected to a coordinator, but none answered on this network — "
-        "turn the main on and run this again, or pass --server URL"
+        "turn the main on and run this again, or pass --role worker --server URL"
     )
 
 
