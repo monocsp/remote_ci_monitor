@@ -1,4 +1,4 @@
-"""서버 버전 따라가기의 Windows 가지 (`follow.py`, `docs/m5y-workplan.md` §4.11).
+"""서버 버전 따라가기의 Windows 가지 (`follow.py` · `winhop.py`, `docs/m5y-workplan.md` §4.11).
 
 `windows_only` 가 없는 시험은 어느 OS 에서나 돈다. `winapi.IS_WINDOWS` 를 바꿔 Windows 가지를 타고,
 Windows 가 아니면 접근 목록을 다루는 함수에 가짜를 넣는다. `windows_only` 가 붙은 시험은 진짜
@@ -9,9 +9,11 @@ Windows 에서 자기가 띄운 프로세스와 `tmp_path` 만 건드린다.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -24,7 +26,7 @@ import pytest
 
 import remote_ci_monitor
 from follow_helpers import INSTALLED, NEW, OLD, FakeServer, T, entries, leftovers
-from remote_ci_monitor import follow, winapi, winfiles
+from remote_ci_monitor import follow, winapi, winfiles, winhop
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -476,3 +478,496 @@ def test_a_good_version_is_started_without_fcntl(machine, serve):
         out, err = proc.communicate(timeout=60)
     assert (proc.returncode, out.split(), err) == (0, ["cached", NEW], "")
     assert (path / follow.LOCK).exists() and not (path / follow.BAD).exists()
+
+
+# ── 앞단과 자식: 어느 OS 에서나 ────────────────────────────────────────────────
+
+
+class Left(BaseException):
+    """`os._exit` 자리. 진짜처럼 돌아오지 않는다."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class Front:
+    """가짜 자식을 띄우는 앞단. `story` 는 자식마다의 (종료 코드, 파이프에 쓴 것)이다."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.story: list = []
+        self.started: list[tuple[list[str], dict[str, str]]] = []
+        self.alive = self.most = 0
+        front = self
+
+        class Child:
+            def __init__(self, argv, env) -> None:
+                if isinstance(front.story[0], BaseException):
+                    raise front.story.pop(0)
+                front.started.append((list(argv), dict(env)))
+                front.alive += 1
+                front.most = max(front.most, front.alive)
+
+            def finish(self):
+                front.alive -= 1
+                return front.story.pop(0)
+
+        def leave(code: int) -> None:
+            raise Left(code)
+
+        monkeypatch.setattr(winhop, "_Child", Child)
+        monkeypatch.setattr(os, "_exit", leave)
+
+    def execve(self, *argv: str, **env: str) -> int:
+        """설치본이 다시 실행한다. 돌아오지 않고 이 코드로 끝난다."""
+        with pytest.raises(Left) as left:
+            winhop.execve("python", ["python", *argv], env)
+        return left.value.code
+
+
+@pytest.fixture
+def hop(monkeypatch):
+    """이 프로세스는 아직 앞단도 자식도 아니다. 신호 처리기는 시험 뒤에 되돌린다."""
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winhop, "_child", False)
+    monkeypatch.setattr(winhop, "_pipe", None)
+    monkeypatch.delenv(winhop.ENV_HANDLE, raising=False)
+    before = {n: signal.getsignal(n) for n in winhop._console_signals()}
+    yield monkeypatch
+    for number, handler in before.items():
+        signal.signal(number, handler)
+
+
+@pytest.fixture
+def front(hop) -> Front:
+    return Front(hop)
+
+
+def order(*argv: str, v: object = 1, **env: str) -> bytes:
+    """자식이 넘기는 글. 앞단은 오래된 설치본이라 이 꼴은 얼어 있다."""
+    return json.dumps({"v": v, "argv": ["python", *argv], "env": env}).encode()
+
+
+def test_nw92_three_versions_run_one_after_another(front):
+    front.story = [(0, order("2", A="b")), (0, order("3")), (0, order("4")), (3221225477, b"")]
+    code = front.execve("1", T="t")
+    assert code & 0xFFFFFFFF == 3221225477 and code < 1 << 31, "os._exit 가 받을 수 없는 값이다"
+    assert front.started == [
+        (["python", "1"], {"T": "t"}),
+        (["python", "2"], {"A": "b"}),
+        (["python", "3"], {}),
+        (["python", "4"], {}),
+    ]
+    assert front.most == 1
+
+
+@pytest.mark.parametrize("code", [0, 1, 3, 130])
+def test_the_front_ends_with_the_code_of_its_child(front, code):
+    front.story = [(code, b"")]
+    assert front.execve("jobs") == code
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        order("2", v=2),
+        order("2", v=None),
+        order("2")[:-5],
+        b"garbage",
+        b"[1]",
+        json.dumps({"v": 1, "argv": [], "env": {}}).encode(),
+        json.dumps({"v": 1, "argv": ["python", 2], "env": {}}).encode(),
+        json.dumps({"v": 1, "argv": ["python"], "env": {"A": None}}).encode(),
+        json.dumps({"v": 1, "argv": ["python"]}).encode(),
+        None,  # 앞 자식의 트리가 남았거나 파이프를 끝까지 못 읽었다
+    ],
+)
+def test_nw122_an_order_the_front_does_not_know_is_not_run(front, capsys, said):
+    front.story = [(0, said), (0, b"")]
+    assert front.execve("1", RCM_WORKER_TOKEN="sekrit") == 1
+    assert len(front.started) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("rcm: cannot restart: ") and err.count("\n") == 1
+    assert "sekrit" not in err
+
+
+def test_a_child_that_died_while_writing_keeps_its_code(front):
+    front.story = [(9, order("2")[:20])]
+    assert front.execve("1") == 9
+
+
+def test_a_first_child_that_cannot_start_leaves_the_installed_version_running(front):
+    handlers = [signal.getsignal(n) for n in winhop._console_signals()]
+    front.story = [FileNotFoundError(2, "no python")]
+    with pytest.raises(FileNotFoundError):
+        winhop.execve("python", ["python"], {})
+    assert [signal.getsignal(n) for n in winhop._console_signals()] == handlers
+
+
+def test_a_later_child_that_cannot_start_ends_the_front(front, capsys):
+    """설치본은 이때도 워커로 이어지지 않는다. 지킴이가 다시 띄운다."""
+    front.story = [(0, order("2")), PermissionError(13, "refused")]
+    assert front.execve("1") == 1
+    assert capsys.readouterr().err == "rcm: cannot restart: refused\n"
+
+
+def test_nw94_the_front_ignores_ctrl_c_and_ctrl_break(front):
+    front.story = [(5, b"")]
+    assert front.execve("worker") == 5
+    assert {signal.getsignal(n) for n in winhop._console_signals()} == {signal.SIG_IGN}
+
+
+def become_child(monkeypatch, handle: str = "640") -> list:
+    """앞단이 띄운 프로세스가 된다. 핸들 성질을 바꾼 기록을 돌려준다."""
+    inherit: list = []
+    monkeypatch.setenv(winhop.ENV_HANDLE, handle)
+    monkeypatch.setattr(
+        os, "set_handle_inheritable", lambda *args: inherit.append(args), raising=False
+    )
+    winhop.adopt()
+    return inherit
+
+
+def test_nw103_the_child_keeps_the_pipe_to_itself(hop):
+    assert winhop.is_child() is False
+    assert become_child(hop) == [(640, False)]
+    assert winhop.ENV_HANDLE not in os.environ
+    assert winhop.is_child() is True
+
+
+def test_a_process_nobody_started_is_not_a_child(hop):
+    winhop.adopt()
+    assert winhop.is_child() is False
+
+
+def test_the_child_hands_over_and_ends(front, hop):
+    become_child(hop)
+    wrote: list = []
+    hop.setattr(winhop, "_write", lambda handle, data: wrote.append((handle, data)))
+    assert front.execve("-c", "code", "worker", TOKEN="t", BAD="\udc80") == 0
+    ((handle, data),) = wrote
+    assert handle == 640 and front.started == []
+    assert json.loads(data) == {
+        "v": 1,
+        "argv": ["python", "-c", "code", "worker"],
+        "env": {"TOKEN": "t", "BAD": "\udc80"},
+    }
+    assert winhop._read_order(data) == (
+        ["python", "-c", "code", "worker"],
+        {"TOKEN": "t", "BAD": "\udc80"},
+    )
+
+
+def test_nw137_a_child_that_cannot_write_gets_an_os_error(front, hop):
+    become_child(hop)
+
+    def broken(handle, data):
+        raise BrokenPipeError(32, "gone")
+
+    hop.setattr(winhop, "_write", broken)
+    for _ in range(2):  # 다시 불러도 닫힌 핸들 번호에 쓰지 않는다
+        with pytest.raises(OSError):
+            winhop.execve("python", ["python"], {})
+    assert front.started == []
+
+
+def test_a_child_with_an_unusable_pipe_does_not_become_a_front(front, hop):
+    """그러면 프로세스가 갈아탈 때마다 하나씩 는다."""
+    become_child(hop, "not a number")
+    assert winhop.is_child() is True and winhop.ENV_HANDLE not in os.environ
+    with pytest.raises(OSError):
+        winhop.execve("python", ["python"], {})
+    assert front.started == []
+
+
+# ── 워커의 앞단 ───────────────────────────────────────────────────────────────
+
+
+def start_worker(folder: Path, argv: list[str], **kw) -> None:
+    """`rcm worker` 의 시작 순서: 앞단이 되어 보고, 아니면 데이터 폴더를 연다."""
+    follow.become_worker_front(argv, **{"setting": FOLLOW, "environ": {}, **kw})
+    folder.mkdir()
+
+
+def test_nw91_the_front_of_a_worker_starts_one_child_and_opens_nothing(front, tmp_path):
+    front.story = [(0, b"")]
+    environ = {"RCM_WORKER_TOKEN": "t", "RCM_FOLLOWED": "1", "RCM_FOLLOWED_PATH": "x"}
+    with pytest.raises(Left) as left:
+        start_worker(tmp_path / "data", ["worker", "--config", "w.toml"], environ=environ)
+    assert left.value.code == 0
+    argv = [sys.executable, "-P", "-c", follow.RESTART, "worker", "--config", "w.toml"]
+    # 다시 실행한 시각을 남기지 않는다. 남기면 처음 300 초 동안 서버를 따라가지 않는다
+    assert front.started == [(argv, {"RCM_WORKER_TOKEN": "t"})]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("why", ["child", "installed", "posix", "booted", "no python"])
+def test_a_worker_without_a_front_does_its_own_work(front, hop, tmp_path, why):
+    setting = FOLLOW
+    if why == "child":
+        become_child(hop)
+    elif why == "installed":
+        setting = follow.Setting(follow.MODE_INSTALLED, None, "flag")
+    elif why == "posix":
+        hop.setattr(winapi, "IS_WINDOWS", False)
+    elif why == "booted":
+        hop.setattr(remote_ci_monitor, "_follow_boot", {"loaded": True}, raising=False)
+    else:
+        hop.setattr(sys, "executable", "")
+    start_worker(tmp_path / "data", ["worker"], setting=setting)
+    assert front.started == [] and (tmp_path / "data").is_dir()
+
+
+IMPORT_PROBE = """
+import ctypes, ctypes.wintypes, sys  # 이들이 스스로 여는 것은 세지 않는다
+opened = []
+sys.addaudithook(lambda event, args: opened.append(args) if event == "ctypes.dlopen" else None)
+import remote_ci_monitor.follow
+import remote_ci_monitor.winhop
+print("opened", len(opened))
+"""
+
+
+def test_importing_the_modules_opens_no_dll():
+    done = subprocess.run(
+        [sys.executable, "-c", IMPORT_PROBE], env=child_env(), capture_output=True, text=True
+    )
+    assert done.stdout.strip() == "opened 0", done.stderr
+
+
+def test_the_function_that_restarts_is_the_one_of_this_system(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    assert follow.reexec() is winhop.execve
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert follow.reexec() is os.execve
+
+
+# ── 앞단과 자식: 진짜 프로세스 ─────────────────────────────────────────────────
+
+#: 설치본을 대신하는 프로그램. `cli` 가 열리기 전이라 `winhop` 만 부른다
+INSTALLED_PROGRAM = """
+import os, sys
+from remote_ci_monitor import winhop
+winhop.adopt()
+print("front", os.getpid(), flush=True)
+winhop.execve(sys.executable, [sys.executable, *sys.argv[1:]], dict(os.environ))
+print("the installed version went on", flush=True)
+"""
+
+#: 네 번째까지 갈아타고 접근 위반 코드로 끝나는 워커. 저마다 도는 동안 잠금을 쥔다
+HOPPER = """
+import os, sys
+from remote_ci_monitor import winfiles, winhop
+winhop.adopt()
+turn = int(sys.argv[1])
+lock = winfiles.try_lock("running.lock")
+said = {"pid": os.getpid(), "turn": turn, "alone": lock is not None}
+said["big"] = len(os.environ.get("BIG", "")), os.environ.get("ODD", "").encode("utf-8").hex()
+said["env"] = winhop.ENV_HANDLE in os.environ
+print(said, flush=True)
+if turn < 4:
+    env = {**os.environ, "BIG": "x" * 20000, "ODD": "\\uac00 \\u2014"}
+    winhop.execve(sys.executable, [sys.executable, sys.argv[0], str(turn + 1)], env)
+os._exit(3221225477 - 2**32)
+"""
+
+#: 잡을 하나 돌리고 stdin 이 닫힐 때까지 도는 워커. 잡은 물려받을 수 있는 핸들을 다 물려받는다
+WORKER = """
+import os, subprocess, sys, time
+from remote_ci_monitor import winhop, winproc
+handle = os.environ[winhop.ENV_HANDLE]
+winhop.adopt()
+JOB = '''
+import msvcrt, os, sys, time
+handle = int(sys.argv[1])
+if handle not in [msvcrt.get_osfhandle(fd) for fd in range(3)]:  # 번호는 겹칠 수 있다
+    try:
+        os.write(msvcrt.open_osfhandle(handle, 1), b"evil")
+    except OSError:
+        pass
+print(os.getpid(), int("RCM_HOP_HANDLE" in os.environ), flush=True)
+time.sleep(60)
+'''
+job = winproc.spawn(
+    [sys.executable, "-c", JOB, handle], stdout=subprocess.PIPE, text=True, close_fds=False
+)
+print("worker", os.getpid(), job.proc.stdout.readline().strip(), flush=True)
+sys.stdin.read()
+job.terminate()
+os._exit(7)
+"""
+
+
+@pytest.fixture
+def program(tmp_path):
+    """설치본을 띄우는 함수. 시험이 끝나면 띄운 것을 끝낸다 — 자식은 앞단과 함께 끝난다."""
+    made: list[subprocess.Popen] = []
+
+    def start(source: str, *args: str) -> subprocess.Popen:
+        (tmp_path / "installed.py").write_text(INSTALLED_PROGRAM, encoding="utf-8")
+        (tmp_path / "child.py").write_text(source, encoding="utf-8")
+        argv = [sys.executable, "installed.py", "child.py", *args]
+        made.append(
+            subprocess.Popen(
+                argv,
+                cwd=tmp_path,
+                env=child_env(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+            )
+        )
+        return made[-1]
+
+    yield start
+    for proc in made:
+        proc.kill()
+        proc.wait(timeout=30)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
+
+
+@windows_only
+def test_nw92_a_real_worker_changes_version_three_times(program):
+    proc = program(HOPPER, "1")
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 3221225477
+    first, *turns = out.splitlines()
+    assert first.startswith("front ")
+    said = [ast.literal_eval(line) for line in turns]
+    assert [s["turn"] for s in said] == [1, 2, 3, 4]
+    assert all(s["alone"] for s in said), "자식이 한순간에 둘이었다"
+    assert not any(s["env"] for s in said)
+    assert len({s["pid"] for s in said}) == 4
+    odd = "가 —".encode().hex()
+    assert [s["big"] for s in said] == [(0, "")] + [(20000, odd)] * 3
+
+
+@windows_only
+def test_nw93_a_killed_front_takes_the_worker_and_its_job_with_it(program):
+    proc = program(WORKER)
+    front = int(proc.stdout.readline().split()[1])
+    _, worker, job, _ = proc.stdout.readline().split()
+    pids = [int(worker), int(job)]
+    handles = [winapi.open_process(pid) for pid in (front, *pids)]
+    try:
+        assert not any(winapi.process_ended(h) for h in handles)
+        os.kill(front, signal.SIGTERM)  # Windows 에서는 바로 끝내기다
+        assert wait_until(lambda: all(winapi.process_ended(h) for h in handles), 5.0)
+    finally:
+        for handle in handles:
+            winapi.close_handle(handle)
+
+
+@windows_only
+def test_nw103_a_real_job_has_neither_the_variable_nor_the_pipe(program):
+    proc = program(WORKER)
+    proc.stdout.readline()
+    *_, in_env = proc.stdout.readline().split()
+    proc.stdin.close()
+    assert in_env == "0"
+    # 잡이 앞단의 파이프에 썼다면 앞단은 그 글을 몰라서 설명 한 줄을 낸다
+    assert proc.wait(timeout=30) == 7
+    assert proc.stderr.read() == ""
+
+
+#: 자기 숨은 콘솔에서 앞단을 띄우고 콘솔 전체에 신호를 보내는 프로그램. pytest 의 콘솔에는 아무것도
+#: 보내지 않는다. Ctrl-C 를 무시하는 성질은 물려받으므로 먼저 끈다
+CONSOLE = """
+import ctypes, signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+kernel32 = ctypes.WinDLL("kernel32")
+assert kernel32.SetConsoleCtrlHandler(None, False)
+front = subprocess.Popen(
+    [sys.executable, "installed.py", "child.py"], stdout=subprocess.PIPE, text=True
+)
+front.stdout.readline()
+assert front.stdout.readline().strip() == "ready"
+assert kernel32.GenerateConsoleCtrlEvent(int(sys.argv[1]), 0)
+print("code", front.wait(timeout=30), front.stdout.read().split(), flush=True)
+"""
+
+#: Ctrl-C 는 3, Ctrl-Break 는 5 로 끝나는 프로그램. 처리기를 건 뒤에 `ready` 를 찍는다
+LISTENER = """
+import os, signal, time
+from remote_ci_monitor import winhop
+winhop.adopt()
+signal.signal(signal.SIGINT, lambda *a: os._exit(3))
+signal.signal(signal.SIGBREAK, lambda *a: os._exit(5))
+print("ready", flush=True)
+for _ in range(600):
+    time.sleep(0.1)
+"""
+
+
+@windows_only
+@pytest.mark.parametrize(("event", "code"), [(1, 5), (0, 3)], ids=["ctrl-break", "ctrl-c"])
+def test_nw94_the_front_outlives_a_signal_to_the_whole_console(tmp_path, event, code):
+    (tmp_path / "installed.py").write_text(INSTALLED_PROGRAM, encoding="utf-8")
+    (tmp_path / "child.py").write_text(LISTENER, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", CONSOLE, str(event)],
+        cwd=tmp_path,
+        env=child_env(),
+        creationflags=winapi.CREATE_NO_WINDOW,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.stdout.split() == ["code", str(code), "[]"], done.stderr
+
+
+@windows_only
+def test_nw137_a_real_pipe_nobody_reads_is_an_os_error(hop):
+    import msvcrt
+
+    reading, writing = os.pipe()
+    handle = own_handle(msvcrt.get_osfhandle(writing))
+    os.close(reading)
+    os.close(writing)
+    hop.setenv(winhop.ENV_HANDLE, str(handle))
+    winhop.adopt()
+    with pytest.raises(OSError):
+        winhop.execve("python", ["python"], {"BIG": "x" * 100_000})
+
+
+def own_handle(handle: int) -> int:
+    """fd 와 따로 사는 핸들. 자식은 fd 없이 번호만 물려받는다."""
+    import _winapi
+
+    me = _winapi.GetCurrentProcess()
+    return _winapi.DuplicateHandle(me, handle, me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+
+@windows_only
+def test_a_real_followed_version_is_started_through_the_front(machine, serve, tmp_path):
+    """받기부터 종료 코드까지: 설치본이 받아서 BOOT 로 띄우고 자식의 코드로 끝난다."""
+    srv = serve(NEW, small_wheel(NEW, cli=HOLD_CLI.replace("return 0", "return 42")))
+    program = f"""
+import sys
+from remote_ci_monitor import follow
+follow.maybe_follow(
+    sys.argv[1:], setting=follow.Setting("follow", None, "default"), server={srv.url!r},
+    token=None, discovered=False, fresh=True,
+)
+print("the installed version went on")
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", program, "jobs"],
+        env=child_env(**machine.environ),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    ) as proc:
+        assert proc.stdout.readline().split() == ["cached", NEW]
+        (entry,) = follow.scan_cache(machine.root)
+        with pytest.raises(OSError):
+            os.rename(entry.path, entry.path.with_name("moved"))  # 열린 `.lock` 이 막는다
+        out, err = proc.communicate(timeout=60)
+    assert (proc.returncode, out) == (42, "")
+    assert err.startswith(f"rcm: following server v{NEW}") and err.count("\n") == 1

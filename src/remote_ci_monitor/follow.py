@@ -1468,6 +1468,41 @@ def restart_via_installed(
     execve(exe, [exe, "-P", "-c", RESTART, *argv], env)
 
 
+def reexec() -> Callable[..., Any]:
+    """이 OS 에서 자기를 다시 실행하는 함수. 인자는 `os.execve` 의 것이고 성공하면 돌아오지 않는다.
+    Windows 의 `os.execve` 는 종료 코드를 잃으므로 앞단을 쓴다(M5y 결정 477)."""
+    if winapi.IS_WINDOWS:
+        from remote_ci_monitor import winhop
+
+        return winhop.execve
+    return os.execve
+
+
+def become_worker_front(
+    argv: Sequence[str],
+    *,
+    setting: Setting,
+    environ: Mapping[str, str],
+    execve: Callable[..., Any] | None = None,
+) -> None:
+    """따라가는 Windows 워커면 앞단이 되고 돌아오지 않는다(M5y §4.11 의 2). `rcm worker` 가 데이터
+    폴더를 열기 **전에** 부른다.
+
+    앞단은 다시 실행한 뒤에도 남는다. 워커 일을 하던 프로세스가 앞단이 되면 그 세션 잠금과 pid 가
+    계속 살아 있는 것으로 보인다. 그래서 첫 워커부터 자식으로 띄운다. 다시 실행한 것이 아니므로
+    `RCM_WORKER_RESTARTED_AT` 은 남기지 않는다. 자식을 못 띄우면 `OSError` 다."""
+    if not winapi.IS_WINDOWS or setting.mode == MODE_INSTALLED or not sys.executable:
+        return
+    from remote_ci_monitor import winhop
+
+    if winhop.is_child() or booted() is not None:
+        return
+    env = {k: v for k, v in environ.items() if k not in BOOT_ENV}
+    exe = sys.executable
+    # mutcheck: win-front-opens-data-dir
+    (reexec() if execve is None else execve)(exe, [exe, "-P", "-c", RESTART, *argv], env)
+
+
 def restarted_at(environ: Mapping[str, str], now: float) -> float | None:
     """`RCM_WORKER_RESTARTED_AT` 의 시각. 없으면 None. 숫자가 아니거나 미래면 `now` 로 본다 —
     창은 읽은 때부터 300초다(§14 B질문9)."""
@@ -1531,7 +1566,7 @@ def maybe_follow(
     """따라가야 하면 exec 하고 돌아오지 않는다. 아니면 이 프로세스의 상태를 돌려준다(설치본으로
     계속한다). 실패는 경고 한 줄과 함께 설치본이다(결정 157)."""
     env = os.environ if environ is None else environ
-    run = os.execve if execve is None else execve
+    run = reexec() if execve is None else execve
     clock = time.time if now is None else now
     out = sys.stderr if err is None else err
     mine = installed or remote_ci_monitor.__version__
