@@ -407,6 +407,8 @@ T = "src/remote_ci_monitor/skills/rcm-ci-connect/templates/"
 RD = "tests/test_reuse_definition_m11.py::"
 RS = "tests/test_reuse_submit_m11.py::"
 RU = "tests/test_reuse_upload_paths_m11.py::"
+WR = "tests/test_worker_tree_routes_m11.py::"
+TC = "tests/test_tree_cache_m11.py::"
 
 MUTANTS = (
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
@@ -968,6 +970,164 @@ MUTANTS = (
         new="            pass  # 성공이 아닌 모든 끝에서 지운다",
         tests=(
             RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
+    # ── M11 PR2 — 워커 파일 캐시 (docs/m11-workplan.md §7.2). 서버 라우트 ──
+    Mutant(
+        # `…/blobs` 가 요청한 해시가 그 잡 manifest 에 있는지 보지 않는다 — 남의 잡의 blob 이 새고,
+        # 서버에 있는 해시와 없는 해시의 답이 갈린다(존재 오라클)
+        name="blobs-route-skips-manifest-check",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        if not all(h in inside for h in asked):\n",
+        new="        if False:\n",
+        tests=(
+            WR + "test_sh26_a_hash_outside_the_jobs_manifest_is_the_same_400_"
+            "whether_the_server_has_it",
+        ),
+    ),
+    Mutant(
+        # `…/blobs` 가 한 요청 512개 한도를 보지 않는다 — 한 요청이 manifest 의 blob 을 다 읽는다
+        name="blobs-route-no-count-cap",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        if len(asked) > WORKER_BLOBS_PER_REQUEST:\n",
+        new="        if False:\n",
+        tests=(WR + "test_sh64_a_request_may_ask_for_512_blobs_and_not_513",),
+    ),
+    Mutant(
+        # token 범위 서버도 `tree_blobs: true` 를 알린다 — 워커 디스크에 여러 토큰의 내용이 남는다
+        name="tree-blobs-in-token-scope",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old='        return bool(s.snapshot_cache and s.snapshot_cache_scope == "global")\n',
+        new="        return bool(s.snapshot_cache)\n",
+        tests=(WR + "test_sh79_a_token_scope_server_does_not_offer_the_blob_routes",),
+    ),
+    Mutant(
+        # 디스패치의 `manifest` 갈래가 메서드를 보지 않는다 — 틀린 메서드(POST)가 끝의
+        # `worker_finish` 로 흘러간다(잡을 끝내는 길이 manifest 주소로 열린다)
+        name="blobs-route-falls-to-finish",
+        path="src/remote_ci_monitor/server.py",
+        old='        if what == "manifest":\n            self._only(method, "GET")\n',
+        new='        if what == "manifest" and method == "GET":\n',
+        tests=(WR + "test_sh89_a_wrong_method_is_405_and_never_reaches_finish",),
+    ),
+    # ── M11 PR2 — 워커 파일 캐시. Python 워커 ──
+    Mutant(
+        # 받은 blob 의 sha256 을 보지 않고 캐시에 넣는다 — 이름과 내용이 다른 멤버가 캐시에 앉는다
+        name="tree-cache-no-verify-on-write",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="            intact = written == size and digest.hexdigest() == sha\n",
+        new="            intact = written == size\n",
+        tests=(TC + "test_sh51_a_blob_whose_content_is_not_its_name_is_never_cached",),
+    ),
+    Mutant(
+        # 캐시에서 워크스페이스로 복사할 때 sha256 을 다시 보지 않는다 — 비트 하나 바뀐 blob 이 잡에
+        # 들어간다
+        name="tree-cache-no-verify-on-copy",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="        intact = copied == size and digest.hexdigest() == sha\n",
+        new="        intact = copied == size\n",
+        tests=(TC + "test_sh25_a_cache_blob_with_one_bit_flipped_is_downloaded_again",),
+    ),
+    Mutant(
+        # 한도를 넘으면 가장 새 것부터 지운다 — 방금 쓴 blob 이 먼저 사라진다
+        name="tree-cache-evicts-newest",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="    oldest_first = sorted(rows, key=lambda e: (e[2], e[0]))\n",
+        new="    oldest_first = sorted(rows, key=lambda e: (-e[2], e[0]))\n",
+        tests=(TC + "test_sh47_eviction_removes_the_oldest_first_down_to_ninety_percent",),
+    ),
+    Mutant(
+        # 서버가 준 manifest 를 검증하지 않고 읽는다 — `..` · 절대 경로 · `.git/` · 링크 사슬이
+        # 그대로 워크스페이스에 만들어진다
+        name="tree-cache-skips-manifest-check",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old=(
+            "    manifest = _validated(doc)\n"
+            "    if links_escape(manifest):\n"
+            '        raise CacheFallback("a link points outside the workspace")\n'
+            "    return manifest\n"
+        ),
+        new=(
+            "    from remote_ci_monitor.core.manifest import ManifestFile, ManifestLink\n"
+            "\n"
+            "    files = tuple(\n"
+            '        ManifestFile(f["path"], f["mode"], f["size"], f["sha256"])\n'
+            '        for f in doc["files"]\n'
+            "    )\n"
+            '    links = tuple(ManifestLink(x["path"], x["target"]) for x in doc["links"])\n'
+            "    return Manifest(files=files, links=links, total_bytes=0)\n"
+        ),
+        tests=(
+            TC + "test_sh66_a_bad_manifest_falls_back_and_writes_nothing_outside_the_workspace",
+        ),
+    ),
+    Mutant(
+        # 만든 링크의 실제 경로를 보지 않는다 — 글자 검사가 놓친 사슬이 워크스페이스 밖을 가리킨다
+        name="tree-cache-skips-link-realpath",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="            real = os.path.realpath(workspace / path)\n",
+        new="            real = root\n",
+        tests=(
+            TC + "test_sh66_a_link_chain_leaves_no_link_and_no_workspace_behind_"
+            "when_checked_after_the_fact",
+        ),
+    ),
+    Mutant(
+        # `.part` 이름에서 pid · 스레드를 뺀다 — 같은 blob 을 쓰는 두 레인이 한 파일을 다툰다
+        name="tree-cache-shared-part-name",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old='        part_name = f".{sha}.{os.getpid()}.{threading.get_ident()}.part"',
+        new='        part_name = f".{sha}.part"',
+        tests=(
+            TC + "test_sh67_two_lanes_writing_the_same_blob_both_succeed_with_one_file_and_no_part",
+        ),
+    ),
+    Mutant(
+        # 캐시 길의 OSError(`ENOENT` · 복사 중 ENOSPC)를 되돌아가기 대신 잡 실패로 올린다
+        name="tree-cache-copy-enoent-fails",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="            if isinstance(e, OSError):\n",
+        new="            if False:\n",
+        tests=(
+            TC + "test_sh67_a_blob_that_vanishes_before_it_is_opened_falls_back",
+            TC + "test_sh68_a_full_disk_while_copying_falls_back_and_the_whole_tar_is_used",
+        ),
+    ),
+    Mutant(
+        # 쓸 한도 계산에서 여유 바닥(10 GiB)을 뺀다 — 설정 한도만 보고 디스크를 다 쓴다
+        name="tree-cache-ignores-disk-floor",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="    raw = min(max_bytes, cache_bytes + free_bytes - TREE_CACHE_MIN_FREE_BYTES)\n",
+        new="    raw = max_bytes\n",
+        tests=(
+            TC + "test_sh78_less_than_64_mib_of_room_skips_the_cache_and_downloads_the_whole_tar",
+        ),
+    ),
+    Mutant(
+        # 모자란 blob 의 합이 쓸 한도보다 커도 받는다 — 서버가 말한 크기만큼 디스크를 쓴다
+        name="tree-cache-downloads-past-the-limit",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="        if sum(declared[sha] for sha in missing) > limit:\n",
+        new="        if False:\n",
+        tests=(TC + "test_sh78_blobs_bigger_than_the_usable_limit_are_not_downloaded",),
+    ),
+    Mutant(
+        # 캐시 폴더 · 파일을 0700 · 0600 이 아니게 만든다 — 같은 머신의 다른 사용자가 소스를 읽는다
+        name="tree-cache-world-readable",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="FILE_MODE = 0o600\nDIR_MODE = 0o700\n",
+        new="FILE_MODE = 0o666\nDIR_MODE = 0o777\n",
+        tests=(TC + "test_sh77_the_cache_is_private_to_the_worker_user",),
+    ),
+    Mutant(
+        # 7일 넘게 안 쓴 blob 을 지우지 않는다 — 소스가 서브의 디스크에 오래 남는다
+        name="tree-cache-keeps-idle-blobs",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="    idle = [(mtime, name) for name, mtime in entries if now - mtime > limit]\n",
+        new="    idle = []\n",
+        tests=(
+            TC + "test_sh77_blobs_idle_for_more_than_seven_days_are_removed_at_start",
+            TC + "test_sh77_blobs_idle_for_more_than_seven_days_are_removed_after_a_job_too",
         ),
     ),
     # ── M5p P2 — 보관함의 서버 · HTTP · 보안 (docs/m5p-workplan.md §10) ──

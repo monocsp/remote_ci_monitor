@@ -393,7 +393,7 @@ def test_sh51_a_blob_whose_content_is_not_its_name_is_never_cached(tmp_path):
     # SH51 — 멤버 이름(sha256)과 내용이 다르다
     client = FakeTreeClient()
     bad = sha(FILES["README.md"])
-    client.serve[bad] = b"corrupted on the way\n"
+    client.serve[bad] = b"c" * len(FILES["README.md"])  # 크기는 맞고 내용만 다르다
     cache = cache_for(tmp_path)
     ws = materialize(worker_with(tmp_path, client, cache=cache), tmp_path)
     assert client.kinds().count("download_tree") == 1 and tree_of(ws) == FILES
