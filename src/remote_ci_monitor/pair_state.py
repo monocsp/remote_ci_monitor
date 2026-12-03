@@ -192,7 +192,7 @@ def read_pair_state(
 def writer_alive(doc: dict[str, Any]) -> bool:
     """파일을 쓴 프로세스가 살아 있나 — `pid` 가 살아 있고 그 시작 시각이 `process_start` 와
     같다. 시작 시각을 적지 못한 파일(null)은 pid 만 본다."""
-    from remote_ci_monitor.remote_worker import _pid_alive, process_start
+    from remote_ci_monitor.remote_worker import _pid_alive, _same_start
 
     pid = doc.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -202,7 +202,7 @@ def writer_alive(doc: dict[str, Any]) -> bool:
     want = doc.get("process_start")
     if not isinstance(want, str) or not want:
         return True
-    return process_start(pid) == want
+    return _same_start(pid, want)
 
 
 @dataclass(frozen=True)

@@ -1314,6 +1314,15 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _same_start(pid: int, recorded: str) -> bool:
+    """산 pid 가 `recorded` 에 시작한 그 프로세스인가. Windows 에서 시각을 못 읽으면(다른 계정의
+    프로세스) 다르다고 하지 않는다 — 도는 워커를 죽었다고 알리게 된다."""
+    now = process_start(pid)
+    if now is None and winapi.IS_WINDOWS:  # mutcheck: win-denied-writer-is-dead
+        return _windows_alive(pid)
+    return now == recorded
+
+
 def _group_alive(pgid: int) -> bool:
     if winapi.IS_WINDOWS:  # 그룹은 Job Object 였고 리더가 남았으면 그룹도 남았다
         return _windows_alive(pgid)

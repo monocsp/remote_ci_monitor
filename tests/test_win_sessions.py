@@ -217,6 +217,23 @@ def test_nw78_the_writer_of_a_state_file_is_looked_up_without_a_signal(
     assert fake.sent == []
 
 
+@pytest.mark.parametrize("error", [5, 8])
+def test_a_writer_whose_start_cannot_be_read_is_not_called_dead(windows, pair_state, error):
+    """다른 계정의 워커는 살아 있는 것만 보인다. 죽었다고 하면 「워커가 안 돈다」고 안내한다."""
+    doc = {"pid": PID, "process_start": "win:133"}
+    windows(api_error(error))
+    assert pair_state.writer_alive(doc) is True
+    windows(api_error(error), api_error(87))  # 시각을 읽는 사이에 끝났다
+    assert pair_state.writer_alive(doc) is False
+
+
+def test_elsewhere_a_start_that_cannot_be_read_is_what_it_was(pair_state, monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    monkeypatch.setattr(rw, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(rw, "process_start", lambda pid: None)
+    assert pair_state.writer_alive({"pid": PID, "process_start": "linux:5"}) is False
+
+
 # ── JSON 바꾸기 ──────────────────────────────────────────────────────────────
 
 
@@ -382,6 +399,14 @@ def test_nw78_a_real_dead_writer_is_not_alive(pair_state, monkeypatch):
         end(writer)
     assert pair_state.writer_alive(doc) is False
     assert kills == []
+
+
+@windows_only
+def test_a_real_process_of_another_account_is_not_called_dead(pair_state):
+    system = 4
+    if winproc.process_start(system) is not None:
+        pytest.skip("this account may look at the System process")
+    assert pair_state.writer_alive({"pid": system, "process_start": "win:1"}) is True
 
 
 @windows_only
