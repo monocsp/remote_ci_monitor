@@ -831,8 +831,12 @@ def test_lin_job_runs_on_the_remote_worker_with_steps_summary_and_the_whole_log(
 # ── 2. 캐시 잡 — 서버가 조립한 tar 를 워커가 받는다 ──────────────────────────
 
 
-def test_cached_tree_job_runs_on_the_worker_from_the_server_assembled_tar(stack, tree):
-    stack.start()
+def test_cached_tree_job_runs_on_the_worker_from_the_server_assembled_tar(stack, tree, tmp_path):
+    # 이 시험의 주제는 `GET …/tree` 로 받는 길이다. 워커 캐시(M11 PR2)는 기본으로 켜져서
+    # manifest 와 blob 만 받으므로 이 워커는 캐시를 끈다. 캐시 길은 test_e2e_tree_cache_m11 몫이다
+    off = tmp_path / "worker-nocache.toml"
+    off.write_text("tree_cache_max_bytes = 0\n")
+    stack.start(worker_config=off)
     (tree / "assets").mkdir()
     (tree / "assets" / "blob.bin").write_bytes(os.urandom(1_000_000))  # 압축 안 되는 1 MB
     with StatusWatcher(stack) as watch:

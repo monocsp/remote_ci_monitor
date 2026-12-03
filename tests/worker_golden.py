@@ -949,10 +949,13 @@ class GoldenStack:
             f.write(GOLDEN_TOML.format(pid_line=PID_LINE, marks=self.grace.marks, gated=GATED))
             if repo_url is not None:
                 f.write(DEPLOY_TOML.format(url=repo_url))
-        self.worker_config: Path | None = None
+        # 골든이 녹화하는 스냅샷 받기는 `GET …/tree` 다. 워커 캐시(M11 PR2)는 기본으로 켜져서
+        # manifest 와 blob 을 부르므로 이 워커들은 캐시를 끈다. 최상위 키라서 `[[repos]]` 앞에 둔다
+        self.worker_config: Path | None = tmp / "worker.toml"
+        text = "tree_cache_max_bytes = 0\n"
         if repo_url is not None:
-            self.worker_config = tmp / "worker.toml"
-            self.worker_config.write_text(WORKER_TOML.format(url=repo_url))
+            text += WORKER_TOML.format(url=repo_url)
+        self.worker_config.write_text(text)
         self.grace.server.start()
         from request_recorder import RequestRecorder
         from tcp_relay import TcpRelay

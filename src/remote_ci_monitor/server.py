@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import fnmatch
+import gzip
 import hashlib
 import hmac
 import importlib.resources
@@ -311,6 +312,7 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9.\-_\[\]:]{1,255}$")  # Host 헤더 — URL �
 #: 「아무 주소」 Host — 링크에 넣으면 다른 기기에서 안 열린다(M5o 결정 120)
 _ANY_HOST_RE = re.compile(r"(0\.0\.0\.0|\[::\]|::)(:\d+)?")
 RESOLVE_CONCURRENCY = 2  # 동시에 원격 ls-remote 를 도는 제출 수. 핸들러 32개가 묶이지 않게
+WORKER_BLOB_SLOTS = 8  # 워커의 manifest · blob 동시 전송(요청 자리 32 의 4분의 1 — M11 검토)
 MANIFEST_CONCURRENCY = 4  # 동시에 메모리에 올리는 manifest 수(32 MB × 핸들러 32개를 막는다)
 _JOB_RE = re.compile(
     r"^/jobs/(\d+)"
@@ -323,7 +325,9 @@ _JOB_EVENTS_RE = re.compile(r"^/jobs/(\d+)/events$")
 #: `encodeURIComponent` 로 부르므로 `@` 가 `%40` 으로 온다 — 그 하나만 받아 `@local` 로 푼다
 _RECHECK_RE = re.compile(r"^/machines/((?:@|%40)local|[A-Za-z0-9][A-Za-z0-9._-]{0,63})/recheck$")
 _WORKER_RE = re.compile(r"^/worker/(register|claim|heartbeat|capabilities)$")
-_WORKER_JOB_RE = re.compile(r"^/worker/jobs/(\d+)/(tree|phase|log|finish|artifacts)$")
+_WORKER_JOB_RE = re.compile(
+    r"^/worker/jobs/(\d+)/(tree|manifest|blobs|phase|log|finish|artifacts)$"
+)
 _ID_IN_PATH = re.compile(r"/(\d+)")
 #: 스토어 탭(릴리스 프로파일) — `/api/repos/<repo>[/fetch|/secrets[/<secret>[/<file>]]|/verify]`.
 #: 이름 조각은 `/` 없는 아무 글자 — 맞는지는 설정의 이름과 **글자 그대로** 비교해 정한다.
@@ -715,6 +719,12 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         self.transfer_slots = threading.BoundedSemaphore(
             max(1, config.server.max_concurrent_artifact_transfers)
         )
+        #: 워커가 manifest · blob 을 받는 동시 전송의 수(M11 §4.6). 읽지 않는 받는 쪽이 서버의 요청
+        #: 자리(`max_concurrent_requests`)를 다 쓰지 못하게 별도로 센다. 자리가 없으면 기다리지 않고
+        #: 503 + `Retry-After` 이고 워커는 짧게 다시 물은 뒤 `GET …/tree` 로 간다
+        self.blob_slots = threading.BoundedSemaphore(WORKER_BLOB_SLOTS)
+        self._worker_manifests: dict[int, Any] = {}
+        self._worker_manifests_lock = threading.Lock()
         self.bus = EventBus()
         self.sampler: HostSampler | None = None
         self._snap: _DbSnapshot | None = None
@@ -7192,6 +7202,72 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self.app.transfer_slots.release()
             self.app.finalize_bundle_hold(jid)
 
+    def _blob_slot(self) -> None:
+        """manifest · blob 전송 자리 하나를 잡는다. 없으면 기다리지 않고 503 + `Retry-After` — 이 두
+        길의 503 은 워커가 짧게 다시 묻고 안 되면 `GET …/tree` 로 가므로 잡이 `lost` 가 되지 않는다.
+        `/tree` 는 이 자리를 쓰지 않는다(그 길의 503 은 끊김이다, 결정 259)."""
+        if not self.app.blob_slots.acquire(blocking=False):
+            raise ApiError(503, "too many concurrent blob transfers", headers={"Retry-After": "1"})
+
+    def _send_worker_manifest(self, token: Any, job_id: int, session: str | None) -> None:
+        """`GET /worker/jobs/{id}/manifest` 의 답. 큰 목록은 `/tree` · `/blobs` 처럼 업로드 시한
+        (60초)으로 보낸다(요청 시한 10초로는 느린 회선에서 반쯤 보내다 끊긴다). 워커가
+        `Accept-Encoding: gzip` 을 보냈으면 압축해서 보낸다 — 작은 파일이 많으면 목록이 tar 보다
+        크다."""
+        self._blob_slot()
+        try:
+            body = json.dumps(
+                self.app.worker_manifest(token, job_id, session), separators=(",", ":")
+            ).encode()
+            headers = {"Content-Type": "application/json; charset=utf-8"}
+            if "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+                body = gzip.compress(body, compresslevel=6, mtime=0)
+                headers["Content-Encoding"] = "gzip"
+            self.send_response(200)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.connection.settimeout(UPLOAD_TIMEOUT)
+            try:
+                self.wfile.write(body)
+            finally:
+                self.connection.settimeout(REQUEST_TIMEOUT)
+        finally:
+            self.app.blob_slots.release()
+
+    def _send_worker_blobs(self, token: Any, job_id: int, session: str | None, body: Any) -> None:
+        """`POST /worker/jobs/{id}/blobs` 의 답 — 임시 파일에 쓴 tar.gz 를 `Content-Length` 와 함께
+        64 KiB 씩 흘리고 끝나면(실패해도) 지운다. `transfer_slots`(산출물 전송)는 쓰지 않고 이 길의
+        자리(`blob_slots`)를 쓴다."""
+        self._blob_slot()
+        try:
+            self._send_worker_blobs_held(token, job_id, session, body)
+        finally:
+            self.app.blob_slots.release()
+
+    def _send_worker_blobs_held(
+        self, token: Any, job_id: int, session: str | None, body: Any
+    ) -> None:
+        part, sent, total = self.app.worker_blobs(token, job_id, session, body)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(part.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.connection.settimeout(UPLOAD_TIMEOUT)
+            try:
+                with part.open("rb") as fh:
+                    while chunk := fh.read(UPLOAD_CHUNK):
+                        self.wfile.write(chunk)
+            finally:
+                self.connection.settimeout(REQUEST_TIMEOUT)
+            self.app.log(f"worker tree #{job_id}: {sent} of {total} bytes sent")
+        finally:
+            part.unlink(missing_ok=True)
+
     def _no_worker_token(self) -> None:
         """읽기 규칙의 라우트라도 워커 토큰이 제시되면 거절한다(워커 토큰은 `/worker/*` 만)."""
         t = self._token()
@@ -7260,6 +7336,16 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
             finally:
                 self.connection.settimeout(REQUEST_TIMEOUT)
+            return
+        # M11 §4.6 — manifest 와 모자란 blob 만 받는 길. 틀린 메서드는 405 이고 끝의 `finish` 로
+        # 흘러가지 않는다(그 분기는 이 둘 뒤에 있다)
+        if what == "manifest":
+            self._only(method, "GET")
+            self._send_worker_manifest(t, job_id, session)
+            return
+        if what == "blobs":
+            self._only(method, "POST")
+            self._send_worker_blobs(t, job_id, session, self._json_body())
             return
         if what == "artifacts":
             if method == "GET":

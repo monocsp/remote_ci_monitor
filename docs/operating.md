@@ -1544,6 +1544,52 @@ Local Network and restart the worker. The prompt, the name the entry has in Syst
 the registration after you allow it need a person at the screen and have not been checked yet.
 `rcm doctor --role worker` keeps its `local network` reminder.
 
+## A worker's file cache
+
+A remote worker no longer downloads the whole tree again when it runs the same tree twice. It asks
+the server for the job's file list and downloads only the files it does not hold. Nothing needs to
+be set: the cache is on, up to 4 GiB, and the job runs the same way.
+
+| | |
+|---|---|
+| Where | `<data_dir>/tree-cache/aa/<sha256>`, one file per content, in the worker's own data folder. The folder is mode 0700 and the files 0600, so another user of that computer cannot read the sources. |
+| How much | `tree_cache_max_bytes` in `worker.toml`: 4 GiB by default, `0` turns the cache off, and any other value must be at least 64 MiB (otherwise the worker stops at start and names the key). There is no environment variable for it. |
+| What the server must offer | `snapshot_cache = true` and `snapshot_cache_scope = "global"`. A server in `token` scope does not offer it, so that worker keeps downloading the whole tar and leaves nothing of several tokens' files on its disk. A job uploaded as a tar (`rcm run --no-cache`) and a `git_ref` job have no file list and go the old way. |
+| The disk | The worker keeps 10 GiB free. Before each job it reads the free space; when what the cache may use (the setting, or cache plus free space minus 10 GiB, whichever is smaller) is under 64 MiB, it downloads the whole tar for that job and trims the cache down to that amount. When it cannot read the free space, it does the same. |
+| How long | A file nobody used for 7 days is removed when the worker starts and again after each job, also when this server does not offer the cache. When the cache grows past its limit the oldest files go first, down to 90% of it. A half-written file older than one hour is removed at start. With `tree_cache_max_bytes = 0` the worker removes the folder an earlier run left. |
+
+The worker does not trust what the server sends. It checks the file list the way the server does
+(no absolute path, no `..`, no `.git/`, no duplicate, no file that is also a folder) and refuses a
+link that leaves the workspace, also when the link goes through another link. Every file is
+checked against its SHA-256 when it arrives and again when it is copied from the cache into the
+workspace; a file that does not match is removed and downloaded once more. Something that is not a
+plain file where a cached file belongs (a folder, a link, a FIFO) is removed and the file is
+downloaded again; it never stops the worker. Whatever else goes wrong in this path, a full disk or
+a file another job just removed included, the worker deletes the workspace and downloads the whole
+tar once, as before: a job never fails because of the cache. A dropped connection is not a reason
+to retry the other way: the job ends `lost`, as it did, and so does an answer cut short.
+
+Both routes share a small number of transfer slots on the server (8), separate from the 32 request
+slots, so workers that stop reading cannot use up the server. When no slot is free the server
+answers 503 with `Retry-After`; the worker asks again after 0.5, 1 and 2 seconds and, if the slot
+is still taken, downloads the whole tar instead of failing. The file list is sent gzip-compressed
+to a worker that asks for it and uncompressed to an older one.
+
+What it costs and what it does not promise. A tree with many small files can cost more bytes on a
+cold cache than the tar (the list is JSON), up to two to four times as many, and a few hundred
+small files can take longer than one tar; the gain is on a warm cache and on large files. Changing
+one byte of a large incompressible file sends that file plus about 0.03% of framing, a little more
+than the file's size. Files in the workspace get the time of the copy, not the time of the file on
+the server; modes, empty files, names and links are the same as the tar gives. A link whose target
+is not written in its plain form (`./a/f`, `a/b/`, `a/b/../f`) makes the worker take the tar for
+that job, because the tar rewrites such a target.
+
+You can see it in two places. The worker's log says `file cache not used (<reason>) — downloading
+the whole tar` when it fell back. The server's log has one line per answer,
+`worker tree #N: X of Y bytes sent`, with the bytes of files sent and the size of the whole tree.
+Deleting `tree-cache/` is always safe; the next job fills it again. A Rust worker (see above)
+accepts `tree_cache_max_bytes` but does not use the cache yet and downloads the whole tar.
+
 ## When a worker cannot be reached
 
 A remote job keeps running while the server waits the

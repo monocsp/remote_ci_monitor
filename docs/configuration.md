@@ -1639,7 +1639,9 @@ reports its running jobs as `lost` (`worker stopped`). `worker.toml` keys: `serv
 `"auto"`), `server_name`, `token` (or the env var), `pair_secret` (written by `rcm setup --pair`),
 `pool`, `lanes`, `name`, `accept_any`,
 `data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `implementation` and `rust_binary`
-(experimental, below), `[host]` (sampler) and `[[repos]]`. See
+(experimental, below), `tree_cache_max_bytes` (the files kept to skip re-downloads: 4 GiB by
+default, `0` turns it off, otherwise at least 64 MiB; see
+[A worker's file cache](operating.md#a-workers-file-cache)), `[host]` (sampler) and `[[repos]]`. See
 `examples/worker.toml`. `rcm worker --once` runs at most one job and exits (cron, tests).
 
 **The Rust worker (experimental).** `implementation = "rust"` (or `RCM_WORKER_IMPLEMENTATION=rust`)
@@ -3085,7 +3087,8 @@ the same setting (and takes `--no-follow` too). Downloaded clients live in `$XDG
 `token` (or `RCM_WORKER_TOKEN`), `pool`, `lanes`, `name`,
 `accept_any` (take `any-capable` jobs, default `true`), `data_dir`, `grace_seconds`,
 `keep_workspace_on_failure`, `implementation` (`"python"`, the default, or `"rust"`,
-experimental) and `rust_binary` (the `rcmw` path for `"rust"`), `[host]` (the sampler) and
+experimental), `rust_binary` (the `rcmw` path for `"rust"`), `tree_cache_max_bytes` (4 GiB of
+files kept to skip re-downloads; `0` turns it off), `[host]` (the sampler) and
 `[[repos]]` (so the worker can fetch
 `git_ref` jobs itself). `rcm init worker` writes one; see `examples/worker.toml` and
 [Second build machine](#second-build-machine-remote-worker).

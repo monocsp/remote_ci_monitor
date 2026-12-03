@@ -103,6 +103,26 @@ of a key bumps that number and is listed here.
   login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
   comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
   ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+- **A remote worker downloads only the files it does not hold.** The worker asks for the job's file
+  list and fetches the missing files, up to 512 per request, into `<data_dir>/tree-cache/`; the
+  second run of the same tree costs the file list, and a tree with one changed file costs that
+  file. It is on by default with a 4 GiB limit: `tree_cache_max_bytes` in `worker.toml` (`0` turns
+  it off, any other value must be at least 64 MiB; there is no environment variable). The worker
+  keeps 10 GiB of the disk free (below that it downloads the whole tar for the job), removes a
+  file nobody used for 7 days, and creates the folder 0700 and the files 0600. It checks every
+  file's SHA-256 when it arrives and when it copies it, refuses a bad file list or a link that
+  leaves the workspace, and on anything wrong in this path deletes the workspace and downloads the
+  whole tar as before. A dropped connection still ends the job `lost`. The server offers this only
+  with `snapshot_cache_scope = "global"`: the registration answer has a new `tree_blobs` key, and
+  `GET /worker/jobs/{id}/manifest` and `POST /worker/jobs/{id}/blobs` are new (the worker protocol
+  stays 2, the database stays v27). The two routes share 8 transfer slots, apart from the request
+  slots: when none is free the answer is 503 with `Retry-After`, the worker asks again after 0.5, 1
+  and 2 seconds and then takes the whole tar, so a stalled reader cannot starve the server or make
+  another worker's job `lost`. The file list is gzip-compressed for a worker that asks for it. A
+  link target that is not in plain form (`./a/f`), or something that is not a plain file where a
+  cached file belongs, no longer makes a difference between the cache and the tar. The Rust worker
+  accepts the new key and does not use the cache yet. See
+  [A worker's file cache](docs/operating.md#a-workers-file-cache).
 - **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
   preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
   new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
