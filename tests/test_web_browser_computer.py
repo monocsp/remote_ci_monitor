@@ -70,6 +70,10 @@ STUB_JS = r"""
   const json = (obj, status) => new Response(JSON.stringify(obj), {
     status: status || 200, headers: { "Content-Type": "application/json" } });
   const real = window.fetch.bind(window);
+  stub.releaseWhoami = (tok) => {
+    const l = stub.heldWhoami || [], i = l.findIndex((h) => h.token === tok);
+    if (i >= 0) l.splice(i, 1)[0].go();
+  };
   stub.releaseStatus = () => { const f = (stub.heldStatus || []).shift(); if (f) f(); };
   stub.release = (answer) => { const f = stub.pending.shift(); if (f) f(answer); };
   window.fetch = function (input, opts) {
@@ -96,6 +100,11 @@ STUB_JS = r"""
       }
       const me = stub.tokens[token];
       const reply = me ? json(me) : json({ error: "token" }, 401);
+      if ((stub.whoamiHold || []).includes(token)) {
+        return new Promise((res) => (stub.heldWhoami = stub.heldWhoami || []).push({ token, go: () => {
+          (stub.delivered = stub.delivered || []).push(token); res(reply);
+        } }));
+      }
       const delay = stub.whoamiDelay[token];
       return delay ? new Promise((res) => setTimeout(() => { (stub.delivered = stub.delivered || []).push(token); res(reply); }, delay)) : Promise.resolve(reply);
     }
@@ -141,7 +150,6 @@ STUB_JS = r"""
     const si = window.setInterval.bind(window);
     window.setInterval = (f, ms, ...a) => (ms === 10000 ? 0 : si(f, ms, ...a));
   }
-  if (init.hashLater) setTimeout(() => { location.hash = init.hashLater.hash; }, init.hashLater.ms);
   const push = (list, text) => { if (list[list.length - 1] !== text) list.push(text); };
   document.addEventListener("DOMContentLoaded", () => {
     new MutationObserver(() => {
@@ -277,6 +285,7 @@ def load(
     freeze: int | None = None,
     host: str = PAGE_HOST,
     timeout: float = 15.0,
+    ready_js: str = READY,
     **extra: Any,
 ) -> None:
     """가짜 층을 심고 페이지를 연다. `stub` 은 `window.__stub` 의 처음 값, `storage` 는 처음 한 번
@@ -298,7 +307,7 @@ def load(
     # 같은 주소에 조각만 다르면 문서가 다시 열리지 않는다 — 빈 문서를 거쳐 새로 연다
     c.call("Page.navigate", {"url": "about:blank"})
     wait(c, "location.href === 'about:blank'")
-    c.open(f"http://{host}:{srv.port}/{query}", ready_js=READY, timeout=timeout)
+    c.open(f"http://{host}:{srv.port}/{query}", ready_js=ready_js, timeout=timeout)
     c.frames(2)
 
 
@@ -1046,8 +1055,8 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
             {"status": st, "tokens": tokens, "hereByToken": here_t},
             storage={"rcm.token": "tok-alice"},
             exchange="tok-T",
-            hashLater={"ms": 200, "hash": f"#/token/{TICKET}"},
         )
+        c.eval(f"location.hash = {json.dumps('#/token/' + TICKET)}")
         wait(c, "window.__stub.toasts.length > 0")
         assert c.eval("window.__stub.toasts") == ["alice-laptop 대신 build-01-client로 바꿨습니다"]
         assert c.eval("localStorage.getItem('rcm.token')") == "tok-T"
@@ -1066,21 +1075,28 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
 
 
 def test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one(tmp_path, srv):
-    # 이미 연 페이지에서 표를 붙여 넣는 동안 옛 토큰의 확인(거절 · 2초 늦음)이 아직 날고 있다. 늦은 401 이
-    # 방금 쓴 토큰을 지우면 안 된다
+    # 이미 연 페이지에서 표를 붙여 넣는 동안 옛 토큰의 확인(거절)이 아직 날고 있다. 늦은 401 이
+    # 방금 쓴 토큰을 지우면 안 된다. 그 확인을 시험이 붙잡았다가 풀어 순서를 시계 없이 정한다
     st = multi_doc()
     tokens = {"tok-T": {"name": "build-01-client", "admin": False, "kind": "client"}}
     with HostChrome(tmp_path / "chrome-wb61-late", window="1240,1400") as c:
         load(
             c,
             srv,
-            {"status": st, "tokens": tokens, "whoamiDelay": {"tok-alice": 700}},
+            {"status": st, "tokens": tokens, "whoamiHold": ["tok-alice"]},
             storage={"rcm.token": "tok-alice"},
             exchange="tok-T",
-            hashLater={"ms": 100, "hash": f"#/token/{TICKET}"},
+            ready_js="!!window.__stub",
         )
+        wait(
+            c, "window.__stub.calls.whoami >= 1"
+        )  # 부팅이 옛 토큰을 확인하는 중이다(이벤트 줄은 이미 달렸다)
+        c.eval(f"location.hash = {json.dumps('#/token/' + TICKET)}")
+        wait(c, "localStorage.getItem('rcm.token') === 'tok-T'")
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('build-01-client')")
+        c.eval("window.__stub.releaseWhoami('tok-alice')")  # 이제 옛 토큰의 401 이 늦게 온다
         wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
-        c.frames(3)
+        wait(c, READY)
         assert c.eval("localStorage.getItem('rcm.token')") == "tok-T"
         assert "build-01-client" in text(c, "#tok-btn")
         assert c.page_errors() == []
@@ -1150,7 +1166,7 @@ def test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once(tmp_
         assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01"
         # 새 토큰의 확인이 늦다 — 그 사이에도 옛 토큰의 컴퓨터는 이름표에 없다(사건을 받은 그 자리에서 버린다)
         before = c.eval("window.__stub.calls.here")
-        c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiDelay['tok-alice'] = 800")
+        c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiHold = ['tok-alice']")
         c.eval(
             "localStorage.setItem('rcm.token', 'tok-alice');"
             "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-alice'}))"
@@ -1161,6 +1177,7 @@ def test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once(tmp_
         assert c.eval("window.__stub.hereTokens.slice(-1)[0]") == "tok-alice"
         assert text(c, "[data-here-basis]") == ASKING_KO
         assert "build-01" not in text(c, "[data-host-lab]")
+        c.eval("window.__stub.releaseWhoami('tok-alice')")
         wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
         c.eval("window.__stub.release()")
         assert c.page_errors() == []
@@ -1410,7 +1427,7 @@ def test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token(tmp_path, srv)
     st = multi_doc()
     with HostChrome(tmp_path / "chrome-forget", window="1240,1400") as c:
         # (a) 이 탭: 토큰 대화상자로 넣은 토큰의 확인이 늦다 — 그 사이에 「토큰 잊기」
-        load(c, srv, {"status": st, "whoamiDelay": {"tok-alice": 600}})
+        load(c, srv, {"status": st, "whoamiHold": ["tok-alice"]})
         c.eval(
             "document.querySelector('#tok-btn').click();"
             "document.querySelector('#tok-input').value = 'tok-alice';"
@@ -1419,12 +1436,13 @@ def test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token(tmp_path, srv)
         c.eval(
             "document.querySelector('#tok-btn').click(); document.querySelector('[data-tok-forget]').click()"
         )
+        c.eval("window.__stub.releaseWhoami('tok-alice')")
         wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
         c.frames(3)
         assert c.eval("localStorage.getItem('rcm.token')") is None
         assert "alice" not in text(c, "#tok-btn")
         # (b) 다른 탭이 토큰을 잊었다(저장소 이벤트) — 이 탭의 늦은 확인이 저장소에 되돌려 쓰지 않는다
-        load(c, srv, {"status": st, "whoamiDelay": {"tok-alice": 600}})
+        load(c, srv, {"status": st, "whoamiHold": ["tok-alice"]})
         c.eval(
             "localStorage.setItem('rcm.token', 'tok-alice');"
             "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-alice'}))"
@@ -1433,6 +1451,7 @@ def test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token(tmp_path, srv)
             "localStorage.removeItem('rcm.token');"
             "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: null}))"
         )
+        c.eval("window.__stub.releaseWhoami('tok-alice')")
         wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
         c.frames(3)
         assert c.eval("localStorage.getItem('rcm.token')") is None
@@ -1480,7 +1499,7 @@ def test_wb61_a_ticket_drops_the_old_answer_and_asks_at_once(tmp_path, srv):
             exchange="tok-T",
         )
         assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01(추정)"
-        c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiDelay['tok-T'] = 800")
+        c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiHold = ['tok-T']")
         before = c.eval("window.__stub.calls.here")
         c.eval(f"window.rcm.applyLoginTicket({json.dumps(TICKET)})")
         assert text(c, "[data-here-basis]") == ASKING_KO
@@ -1488,6 +1507,7 @@ def test_wb61_a_ticket_drops_the_old_answer_and_asks_at_once(tmp_path, srv):
         assert c.eval("window.__stub.calls.here") == before + 1
         assert c.eval("window.__stub.hereTokens.slice(-1)[0]") == "tok-T"
         assert "alice" not in text(c, "#tok-btn")
+        c.eval("window.__stub.releaseWhoami('tok-T')")
         wait(c, "(window.__stub.delivered || []).includes('tok-T')")
         c.eval("window.__stub.release()")
         assert c.page_errors() == []
@@ -1597,8 +1617,7 @@ def test_wb46_two_token_changes_in_a_row_still_ask_for_the_last_one(tmp_path, sr
         before = c.eval("window.__stub.calls.here")
         # 확인이 둘 다 늦고 첫 물음에는 답이 안 온다 — 마지막 토큰은 그래도 물어야 한다
         c.eval(
-            "window.__stub.hereMode = 'hang';"
-            "window.__stub.whoamiDelay['tok-alice'] = 3000; window.__stub.whoamiDelay['tok-admin'] = 3000;"
+            "window.__stub.hereMode = 'hang';window.__stub.whoamiHold = ['tok-alice', 'tok-admin'];"
         )
         for tok in ("tok-alice", "tok-admin"):
             c.eval(
@@ -1607,7 +1626,10 @@ def test_wb46_two_token_changes_in_a_row_still_ask_for_the_last_one(tmp_path, sr
             )
         assert c.eval("window.__stub.calls.here") == before + 2
         assert c.eval("window.__stub.hereTokens.slice(-1)[0]") == "tok-admin"
-        c.eval("window.__stub.release(); window.__stub.release()")
+        c.eval(
+            "window.__stub.releaseWhoami('tok-alice'); window.__stub.releaseWhoami('tok-admin');"
+            "window.__stub.release(); window.__stub.release()"
+        )
         assert c.page_errors() == []
 
 
@@ -1632,12 +1654,13 @@ def test_wb61_a_ticket_clears_the_rejected_mark_while_the_new_token_is_checked(t
             unverified = c.eval("window.rcmI18n.t('ko', 'token.unverified')")
             assert rejected in text(c, "#tok-btn"), outcome
             if outcome == "401":
-                c.eval("window.__stub.whoamiDelay['tok-T'] = 400")
+                c.eval("window.__stub.whoamiHold = ['tok-T']")
             c.eval(f"window.rcm.applyLoginTicket({json.dumps(TICKET)})")
             if outcome == "401":
                 # 새 토큰을 확인하는 동안: 거절됐다고 하지 않고 「확인 전」이라 한다
                 assert rejected not in text(c, "#tok-btn")
                 assert unverified in text(c, "#tok-btn")
+                c.eval("window.__stub.releaseWhoami('tok-T')")
                 wait(c, "(window.__stub.delivered || []).includes('tok-T')")
                 c.frames(3)
                 assert rejected in text(c, "#tok-btn")  # 확인이 401 로 끝났다
