@@ -7,6 +7,19 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
+  on the network is used without a question (a plain `rcm setup` in a terminal connects like
+  `--knock`), and the device screen names it above the code
+  (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
+  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
+  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
+  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
+  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  Names and addresses that other computers send are shown with control characters removed, and
+  addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
+  ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
+
 ## [0.16.0] - 2026-12-04
 
 The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that

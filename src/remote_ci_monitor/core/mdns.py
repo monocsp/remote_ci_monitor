@@ -481,7 +481,9 @@ def found_from_records(records: list[Record]) -> list[Found]:
             k, _, v = item.partition("=")
             kv[k] = v
         lanes: int | None = None
-        if kv.get("lanes", "").isdigit():
+        # `"²".isdigit()` 은 참인데 `int("²")` 는 ValueError 다 — 응답 하나가 검색을 죽이지 않게
+        # ASCII 0-9 만 받는다(M8 PR1 검토 Opus #2)
+        if kv.get("lanes", "").isascii() and kv.get("lanes", "").isdecimal():
             lanes = int(kv["lanes"])
         label = inst[: -len(SERVICE) - 1] if inst.endswith("." + SERVICE) else inst.rstrip(".")
         out.append(
