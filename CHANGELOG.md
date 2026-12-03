@@ -100,6 +100,10 @@ of a key bumps that number and is listed here.
   in flight.** The server read the token first and the body after it, so a token revoked (or
   replaced under the same name) in between still opened a window. The check now runs where the
   window is made, against the token the request was authenticated with, and answers 401.
+- **Overlapping config reloads no longer apply a stale config.** The lock was taken after the
+  config file was read, and the SIGHUP handler ran the reload on the main thread, so a second
+  signal could finish inside the first and the first then installed the older file. The lock is
+  now taken before the read, and the handler hands the reload to a short thread.
 
 ## [0.16.0] - 2026-12-04
 

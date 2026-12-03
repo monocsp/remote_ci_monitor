@@ -21353,6 +21353,38 @@ MUTANTS = (
             "test_pair_open_revoked_a_token_replaced_while_the_body_is_held_opens_no_window",
         ),
     ),
+    Mutant(
+        # 잠금을 설정 파일을 읽은 뒤에야 쥔다 — 먼저 읽은 reload 의 옛 설정이 나중에 꽂힌다
+        name="reload-lock-after-the-read",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        with self._reload_lock:  # mutcheck: reload-lock-after-the-read\n"
+            "            return self._reload_config(dry_run=dry_run)\n"
+        ),
+        new=(
+            "        return self._reload_config(dry_run=dry_run)"
+            "  # mutcheck: reload-lock-after-the-read\n"
+        ),
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_a_second_reload_waits_for_the_first_before_it_reads_the_file",
+        ),
+    ),
+    Mutant(
+        # SIGHUP 처리기가 주 스레드에서 reload 를 바로 돈다 — 겹친 신호의 안쪽이 바깥쪽 사이에 낀다
+        name="sighup-reload-runs-inline",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        threading.Thread(\n"
+            '            target=_reload_now, args=(signum,), name="rcm-sighup-reload", daemon=True\n'
+            "        ).start()  # mutcheck: sighup-reload-runs-inline\n"
+        ),
+        new="        _reload_now(signum)  # mutcheck: sighup-reload-runs-inline\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread",
+        ),
+    ),
 )
 
 
