@@ -1004,6 +1004,8 @@ TOP_KEYS = {
     "exit",
     "irreversible_holds",  # M5t-b §4.8 — 이 머신의 그룹 홀드(PR3)
     "pairing",  # M5t-c §4.6 — 짝짓기(PR3). 짝짓지 않은 설정은 paired false · 나머지 null
+    "to_install",  # M8 §4.4 — 설치할 것(워커 역할만 채운다). 종료 코드에 안 든다
+    "versions_unknown",  # M8 §4.4 — 코디네이터와 견주지 못한 프로브
 }
 
 
@@ -1461,8 +1463,18 @@ def test_td15_worker_spec_carries_pool_pools_placement_checks_and_tools(tmp_path
         sim = dby["simcheck"]
         assert (sim.get("source_modes"), sim.get("repo")) == (["git_ref"], "app"), sim
         assert {"needtool", "scenario"}.isdisjoint(dby), sorted(dby)
+        # M8 이 도구마다 한 명령으로 맞추는 키 다섯을 더했다(결정 563). 이 도구는 아무것도 안 정했다
         assert spec.get("tools") == [
-            {"name": "rcm-m5n-faketool", "docs": "", "install": {"any": "td15-install"}}
+            {
+                "name": "rcm-m5n-faketool",
+                "docs": "",
+                "install": {"any": "td15-install"},
+                "install_argv": {},
+                "install_admin": [],
+                "version_probe": "rcm-m5n-faketool",
+                "version_capture": None,
+                "bin_dirs": {},
+            }
         ]
         cfg = WorkerConfig(server="http://x", token="t", pool="mac2", lanes=1)
         body = rw.RemoteWorker(cfg, client=None, log=lambda _m: None).measure(spec)  # type: ignore[arg-type]

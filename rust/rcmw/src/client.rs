@@ -568,6 +568,25 @@ mod tests {
     }
 
     #[test]
+    fn m8_in18_a_spec_with_the_new_reference_and_tool_keys_still_reads() {
+        // M8 이 `/worker/spec` 의 프로브에 `reference` 를, 도구에 단계 키 다섯을 더했다(더하기만). 옛 `rcmw` 는
+        // 모르는 키를 무시하고 프로브를 그대로 읽는다 — `deny_unknown_fields` 가 어디에도 없다(IN18)
+        const SPEC: &str = r#"{"generation": "1:0", "worker_protocol": 2,
+            "probes": [{"name": "xc", "argv": ["xcodebuild", "-version"], "timeout_seconds": 7, "reference": "Xcode 27.2"}],
+            "presets": [],
+            "tools": [{"name": "fvm", "docs": "", "install": {}, "install_argv": {"darwin": [["brew", "install", "fvm"]]},
+                       "install_admin": [], "version_probe": "xc", "version_capture": null, "bin_dirs": {}}]}"#;
+        let srv = start(|_, _| Some(answer(200, SPEC)));
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        let spec = c.spec().unwrap();
+        let probes = crate::probe::probes_of(&spec);
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].name, "xc");
+        assert_eq!(probes[0].argv, ["xcodebuild", "-version"]);
+        assert_eq!(probes[0].timeout_seconds, 7);
+    }
+
+    #[test]
     fn rw32_https_and_auto_are_not_clients() {
         assert!(WorkerClient::new("https://ci.example", "t").is_err());
         assert!(WorkerClient::new("auto", "t").is_err());

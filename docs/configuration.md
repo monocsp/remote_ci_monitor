@@ -1027,9 +1027,108 @@ with one `#` are config: remove the `# ` of the entries you want. Lines starting
 notes. Uncommented as a whole, the catalog passes the start checks, and every hint in it belongs to
 a probe, so none warns. None of these names is built into rcm, and the lines were tried on one
 Apple Silicon Mac only: check each on your machines. Version rules ("Xcode 27 or newer") belong in
-a [check preset](#proving-a-machine-works-checks), since rcm compares no versions. macOS's
-`/usr/bin/java` is a stub that rcm's Command Line Tools rule does not recognise, so give a Java
-preset a JDK of its own (`JAVA_HOME` and `PATH` in `[presets.env]`).
+a [check preset](#proving-a-machine-works-checks): rcm only tells whether a probe's text equals the
+coordinator's own ([below](#matching-the-coordinators-versions)), never whether it is new enough.
+macOS's `/usr/bin/java` is a stub that rcm's Command Line Tools rule does not recognise, so give a
+Java preset a JDK of its own (`JAVA_HOME` and `PATH` in `[presets.env]`).
+
+#### Matching the coordinator's versions
+
+A worker is told what the coordinator itself measured for each probe, so it can say "same" or
+"differs" without a version syntax. `GET /worker/spec` carries it as `probes[].reference`: the
+value the server's own lanes measured (`@local`), `null` when the server has no local lanes
+(`lanes = 0`) or has not measured yet. A remote worker's value is never the reference.
+
+For a tool that one fixed command can bring to the coordinator's version, say so in its
+`[[tools]]` entry:
+
+```toml
+[[probes]]
+name = "flutter"
+argv = ["flutter", "--version", "--machine"]
+
+[[tools]]
+name = "flutter"
+docs = "https://docs.flutter.dev/install/manual"
+install = { darwin = "brew install fvm, then fvm install <version> and fvm global <version>" }  # text, shown, never run
+install_argv = { darwin = [["brew", "install", "fvm"], ["fvm", "install", "{version}"], ["fvm", "global", "{version}"]] }
+install_admin = []                  # OS keys whose steps run as an administrator
+version_probe = "flutter"           # the [[probes]] entry whose value gives {version}; default: the tool's name
+version_capture = '"frameworkVersion": "([0-9][0-9.]*)"'   # one group, applied to that probe's reference
+bin_dirs = { darwin = ["~/fvm/default/bin"] }   # put before the worker service's PATH after the steps
+```
+
+The steps start with `brew` and `fvm`, which this config does not describe, so they are allowed.
+A step may not start with the tool's own name or a probe's program (`flutter` here).
+
+The server checks all of it at start and at `rcm reload`, and a mistake names the tool:
+
+- `install_argv` keys are `darwin`, `linux` and `any`. A value is 1 to 8 steps, a step is 1 to 32
+  strings, and the steps run without a shell. Each string is one line without control characters
+  (zero-width and bidirectional marks count) and the only placeholder is `{version}`.
+- `argv[0]` is a bare name or an absolute path. Its basename, whatever its case (a Mac volume
+  usually ignores case), is not `sudo`, `su`, `doas`, `pkexec`, a shell (`sh` `bash` `zsh` `dash`
+  `ksh` `ash` `mksh` `fish` `csh` `tcsh` `pwsh`), `env`, `osascript`, a program that starts
+  another one (`busybox` `nohup` `nice` `ionice` `xargs` `time` `timeout` `gtimeout` `gnice`
+  `stdbuf` `setsid` `chroot` `arch` `xcrun` `caffeinate` `script` `ssh`), `nodejs`, or an
+  interpreter: anything starting with `python` or `pypy`, and `perl` `ruby` `php` with an optional
+  version number (`perl5.34` is out, `ruby-build` and `perlbrew` are not). It is also not a tool
+  name or a probe's `argv[0]` of this same config, so core rcm never has to name a program.
+  `argv[1]` is not `-c`, `-e`, `-E`, `--eval`, `--command` or `--eval=…` and `--command=…`, and a
+  `tar` step has no `--to-command` or similar option. **A list of names cannot close every way to
+  start another program.** This config is written by whoever runs the server, who is trusted; the
+  list only stops an obvious mistake and a hostile value in a spec a worker receives, and a
+  worker offers a step only after it has asked its own administrator.
+- `{version}` is the first group of `version_capture` (a regular expression of at most 120
+  characters with exactly one group) searched in the `version_probe`'s reference. It must look
+  like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line. A
+  worker runs this pattern on text the coordinator sent, so the shape is checked, never a clock:
+  - only plain syntax is allowed (literals, character sets, groups, alternation, repeats,
+    anchors, lookarounds); anything else, such as a conditional group `(?(1)…)` or a
+    back-reference, is refused, so new syntax stays refused;
+  - a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
+    `([0-9]+(?:\.[0-9]+)*)`) is refused. Write `([0-9][0-9.]*)` instead of the nested form;
+  - at most 3 repeats that can run many times (`+` `*` `{m,n}`) and branches, and at most 3
+    optional parts (`?`), so `v?([0-9]+\.[0-9]+\.[0-9]+)` loads. A probe value has at most 120
+    characters and the worker searches only the first 120 of the coordinator's value, trying every
+    start position: three repeats cost at most about 9.4 million steps in all, and three `?` up
+    to 8 times that, about 75 million, a few seconds;
+  - a repeat count above 300 (`a{301}`) is refused, and so is a product of nested fixed counts
+    above 300 (`(?:(?:a{20}){20}){20}`).
+- `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
+  are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
+
+A worker checks each step again after filling in `{version}`: the server's word is not enough. A
+step that fails the check is not offered. Most tools can only be matched by a person (Xcode from
+the App Store, for instance); give those no `install_argv` and the text of `install` is what is
+shown. rcm does not run `install_argv` yet: this release sends the steps, `rcm doctor` lists them
+in `to_install[].method`, and nothing executes them.
+
+**What is compared.** `GET /api/machines` gives every remote machine's probe a
+`coordinator_match`, computed by the server from the strings it already holds (equal text, so a
+vendor or build line that differs makes "differs"):
+
+| word | when | the web shows |
+|---|---|---|
+| `same` | the probe applies to this machine and both values are `ok` and equal | 「일치」 / `same as coordinator` |
+| `differs` | applies, both `ok`, not equal | 「불일치」 / `differs from coordinator`, with both values in the title |
+| `missing` | applies, and the probe is missing on this machine | nothing: the existing word 「없음」 / `missing` stays |
+| `uncompared` | applies, and the coordinator has no value (also an empty one), or the probe failed, printed nothing or timed out here (a value held over from the last good round does not count) | 「견주지 못함」 / `not compared`, the title says why; no tag when the probe is missing here |
+| `not_needed` | no preset this machine can receive requires a tool that reads this probe | nothing |
+
+"Applies" means a preset in the machine's pool (or any-capable) `requires` a tool whose
+`version_probe` (default: the tool's name) is that probe. The coordinator's own `@local` probes
+have no `coordinator_match`, and a document without it (an older server) draws no tag. While the
+coordinator has no value, an applying probe reads `uncompared` whatever its state here is (the web
+page still shows only the word `missing` for a probe that is missing). A probe value held over
+from the last good round carries `"stale": true` in `/api/machines` (the key is only there then);
+the page uses it to tell "this computer could not measure it" from "the coordinator has no
+value". Invisible format characters (zero-width marks, BOM) are removed from probe values, by
+the Python and the Rust worker alike, and the server cleans and trims a value it receives once
+more, so a probe that prints only those has no value.
+
+A server from before this release does not know these `[[tools]]` keys and refuses to start on
+them, so remove them before rolling back.
 
 ### Naming what failed
 
@@ -2451,6 +2550,7 @@ pinned one `on <machine>`.
 | where | key | default |
 |---|---|---|
 | `[[probes]]` | `name` · `argv` · `timeout_seconds` | — · — · `10` |
+| `[[tools]]` | `install_argv` · `install_admin` · `version_probe` · `version_capture` · `bin_dirs` | `{}` · `[]` · the tool's name · none · `{}` |
 | `[server]` | `probe_interval_seconds` · `auto_checks` · `local_accept_any` · `check_sweep_seconds` | `600` · `true` · `true` · `30` |
 | `[[presets]]` | `placement` · `concurrency_scope` · `checks` · `check_ref` · `sample` | `"pool"` · `"pool"` · `[]` · `"HEAD"` · `true` (`false` for a check preset) |
 | `[[presets]]` | `local_only` | `false` |

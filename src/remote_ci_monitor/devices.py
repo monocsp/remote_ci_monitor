@@ -111,6 +111,8 @@ class _Snapshot:
     holds: list[dict[str, Any]]
     waiting: dict[str, int]
     marks: dict[str, str]
+    #: 부모가 죽어 `verify_token` 이 401 로 답하는 브라우저 토큰(M8). 행의 `revoked_at` 은 그대로다
+    dead: frozenset[str] = frozenset()
 
 
 class DevicesMixin:
@@ -154,7 +156,7 @@ class DevicesMixin:
             if core.is_listed(
                 token.name,
                 token.kind,
-                revoked=token.revoked_at is not None,
+                revoked=token.revoked_at is not None or token.name in snap.dead,
                 registered=token.name in snap.workers,
             ):
                 rows.append(self._device_row(token, snap, now))
@@ -173,6 +175,7 @@ class DevicesMixin:
                 holds=store.open_holds(),
                 waiting=store.waiting_by_pool(),
                 marks=store.removal_marks(),
+                dead=store.dead_browser_tokens(),
             )
 
     def _device_row(self, token: TokenInfo, snap: _Snapshot, now: datetime) -> dict[str, Any]:

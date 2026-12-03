@@ -41,6 +41,7 @@ from remote_ci_monitor.server import ApiError, App, make_server
 from remote_ci_monitor.store import Store
 from test_cli_m5b4 import check, env, home  # noqa: F401 — 픽스처도 들여온다
 from test_cli_m5b4 import row as check_row
+from test_knock_server import Device, claim, ready_window
 from test_pairing_pool import PoolServer
 from test_pairing_server import fresh_pair_id, want_reject
 from test_server import sh
@@ -1120,6 +1121,47 @@ def test_dv112_dv114_a_removal_of_the_token_seen_before_a_replace_is_refused(ds,
     assert (status, body.get("code")) == (409, "device_changed")
     assert body["device"]["connected_at"] == micros(ds.clock.now) != row["connected_at"]
     assert ds.store.verify_token(ds.tokens[name]) is not None and ds.marks() == {}
+
+
+def reconnect_by_exchange(ds: DeviceServer, route: str, kind: str, name: str) -> None:
+    """같은 이름을 교체로 다시 연결한다. 저장소를 부르지 않고 기기가 하는 HTTP 교환을 그대로 한다.
+    `code` 는 `rcm pair` 의 코드, `knock` 은 「근처 기기」 탭의 연결이다."""
+    body: dict[str, Any] = {"name": name, "replace": True}
+    if kind == "worker":
+        body["pool"] = LINUX
+    if route == "code":
+        out = ds.paired_by_exchange(kind, name, **body)
+    else:
+        dev = Device(name, role=kind)
+        ready = ready_window(ds, dev, kind, **body)
+        status, payload = claim(ds, dev.claim_body(ready["window_id"], kind))
+        assert status == 200, payload
+        out = json.loads(payload)
+    assert out["name"] == name
+    ds.tokens[name] = out["token"]
+
+
+@pytest.mark.parametrize("route", ["code", "knock"])
+@pytest.mark.parametrize(("kind", "name"), [("worker", BUILD), ("client", MBP)])
+def test_dv112_dv114_a_device_connected_again_by_a_real_exchange_is_not_removed(
+    ds, route, kind, name
+):
+    """다이얼로그가 열린 사이 진짜 교환으로 다시 연결됐다. 먼저 읽은 줄로 보낸 삭제는 거절되고 새
+    연결은 그대로다. 409 에 실려 온 줄로 다시 확인하면 지워진다."""
+    row = ds.device(name)
+    ds.clock.advance(60)
+    reconnect_by_exchange(ds, route, kind, name)
+    token = ds.tokens[name]
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed"), body
+    assert body["device"]["connected_at"] == micros(ds.clock.now) != row["connected_at"]
+    assert ds.store.verify_token(token) is not None and ds.marks() == {}
+    assert ds.device(name)["connected_at"] == body["device"]["connected_at"]
+    status, again = ds.remove(row=body["device"])
+    assert status in (200, 202), (status, again)
+    ds.tick()
+    assert ds.store.verify_token(token) is None
+    assert name not in ds.devices()
 
 
 def test_dv113_a_replace_within_the_same_second_is_another_device(ds):

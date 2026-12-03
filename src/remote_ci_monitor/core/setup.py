@@ -793,8 +793,9 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--knock",
         action="store_true",
         help="wait for the coordinator to connect this machine: show a code here, type it on the "
-        "coordinator's web page (Nearby tab); without --server, announce on this network "
-        "(worker, client)",
+        "coordinator's web page (Nearby tab); without --role and --server, use the coordinator "
+        "found on this network (one is used without asking, several are listed); with --role "
+        "and no --server, announce on this network (worker, client)",
     )
 
 

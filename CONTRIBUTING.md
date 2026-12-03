@@ -52,6 +52,13 @@ limit. The decision is made by the copy of `tools/ci_plan.py` that is on `origin
 request cannot judge itself. A docs test that `scripts/mutcheck.py` or another test file uses counts
 as code.
 
+Before it asks, the script fetches `dev` from the public repository
+(`https://github.com/monocsp/remote_ci_monitor.git`) into `refs/remotes/origin/dev`: the worker's
+own `origin` is a mirror that holds only the job's ref, so its `dev` is missing or old. The fetch
+uses no token, never prompts, and gets 60 seconds, counted by the script (no `timeout` command; old
+macOS has none). When it fails or runs out of time, the script stops it and its children and goes on
+with the mirror's `dev`; without one, every step runs. A run forced with `plan=full` does not fetch.
+
 To run every step anyway, give the preset its input:
 
 ```sh
