@@ -1263,12 +1263,18 @@ pub enum Route {
     Unreachable(ClientError),
 }
 
+/// 이 워커가 이 서버에서 캐시 길을 써도 되나 — 캐시를 켰고(`0` 은 끔) 서버가 등록 응답에서
+/// `tree_blobs: true` 라고 했다. 모르는 서버(옛 판 · token 범위)에는 `…/manifest` 를 부르지 않는다
+fn cache_offered(max_bytes: u64, tree_blobs: bool) -> bool {
+    max_bytes != 0 && tree_blobs
+}
+
 /// 캐시를 켠 워커가 `tree_blobs: true` 를 말하는 서버에서 받은 tree 잡을 캐시 길로 만든다. 쓸 한도가 64 MiB
 /// 보다 작거나 여유를 읽지 못하면 이 잡은 `Tar(None)` 이다
 pub fn materialize_cached(client: &WorkerClient, data_dir: &Path, job_id: u64, workspace: &Path) -> Route {
     let max = client.tree_cache_max_bytes;
     tidy(data_dir, max, client.tree_blobs());
-    if max == 0 || !client.tree_blobs() {
+    if !cache_offered(max, client.tree_blobs()) {
         return Route::Tar(None);
     }
     route(&shared(data_dir, max), client, data_dir, job_id, workspace)
@@ -1749,8 +1755,16 @@ mod tests {
         let mut evil = RUN.to_vec();
         evil[3] ^= 0x20;
         f.serve.lock().unwrap().insert(sha256_hex(RUN), evil);
-        let cache = cache_in(&root);
+        // 복사할 때의 sha256 확인이 한 번 더 막아 주므로, 받을 때 이름을 바꾸기 직전까지 가는지를 따로 본다
+        let reached: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let r2 = Arc::clone(&reached);
+        let cache = cache_in(&root).with_hook(move |event, sha| {
+            if event == "part_written" {
+                r2.lock().unwrap().push(sha.to_string());
+            }
+        });
         fell_back(mat(&cache, &f, 7, &root.join("ws")));
+        assert!(!reached.lock().unwrap().contains(&sha256_hex(RUN)), "{:?}", reached.lock().unwrap());
         assert!(!cache.blob_path(&sha256_hex(RUN)).exists() && part_files(&cache).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
@@ -1973,20 +1987,42 @@ mod tests {
     fn sh67_two_lanes_writing_the_same_blob_both_succeed_with_one_file_and_no_part() {
         let root = tmp("lanes");
         let f = Arc::new(fake());
-        // 두 레인 모두 「캐시에 없음」을 본 뒤에 쓰도록 맞춘다
+        // 두 레인 모두 「캐시에 없음」을 본 뒤에 쓰도록 맞추고(세 blob 마다 같은 자리에서 만난다), 먼저 다 쓴
+        // 레인은 다른 레인이 같은 blob 을 쓰기 시작할 때까지 이름 바꾸기를 미룬다 — 두 `.part` 가 겹치는
+        // 순간을 만든다. 이름이 같으면 둘째 레인의 `create_new` 가 실패해 시험이 빨개진다
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let seen = Arc::new(AtomicUsize::new(0));
-        let (b2, s2) = (Arc::clone(&barrier), Arc::clone(&seen));
+        let gate = Arc::new((Mutex::new(HashMap::<String, usize>::new()), std::sync::Condvar::new()));
+        let (b2, s2, g2) = (Arc::clone(&barrier), Arc::clone(&seen), Arc::clone(&gate));
         let stamp = epoch_now();
         let cache = Arc::new(
             TreeCache::new(&root.join("wdata"), 4 * GIB as u64)
                 .with_now(move || stamp)
                 .with_disk_free(|| Ok(PLENTY))
                 .with_wait(|_| {})
-                .with_hook(move |event, _| {
-                    if event == "missing" && s2.fetch_add(1, Ordering::SeqCst) < 6 {
-                        // 세 blob 마다 두 레인이 같은 자리에서 만난다
-                        b2.wait();
+                .with_hook(move |event, sha| {
+                    let (writes, bell) = &*g2;
+                    match event {
+                        "missing" => {
+                            if s2.fetch_add(1, Ordering::SeqCst) < 6 {
+                                b2.wait();
+                            }
+                        }
+                        "write" => {
+                            *writes.lock().unwrap().entry(sha.to_string()).or_insert(0) += 1;
+                            bell.notify_all();
+                        }
+                        "part_written" => {
+                            let mut held = writes.lock().unwrap();
+                            while held.get(sha).copied().unwrap_or(0) < 2 {
+                                let (next, waited) = bell.wait_timeout(held, Duration::from_secs(5)).unwrap();
+                                held = next;
+                                if waited.timed_out() {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }),
         );
@@ -2256,6 +2292,14 @@ mod tests {
         let r = route(&cache_in(&root), &client, &data, 7, &root.join("ws3"));
         assert!(matches!(&r, Route::Unreachable(e) if e.status == 0), "{r:?}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sh56_the_cache_path_is_offered_only_to_a_worker_with_the_cache_on_and_a_server_that_offers_blobs() {
+        assert!(cache_offered(4 * GIB as u64, true));
+        assert!(!cache_offered(4 * GIB as u64, false)); // 옛 판 · token 범위 서버
+        assert!(!cache_offered(0, true)); // 캐시를 끈 워커
+        assert!(!cache_offered(0, false));
     }
 
     #[test]
