@@ -19238,6 +19238,106 @@ MUTANTS = (
             "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
         ),
     ),
+    # ── M8 PR1 — 역할 없는 setup 이 코디네이터를 찾아 고른다 (docs/m8-workplan.md §4.3 · §7.2) ──
+    Mutant(
+        # 코디네이터가 한 대뿐인데 답을 묻는다 — 「저절로」 가 아니라 한 번 더 누른다(원칙 3)
+        name="m8-pick-asks-with-one",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if kind == pick.ONE:  # mutcheck: m8-pick-asks-with-one\n",
+        new="    if False:  # mutcheck: m8-pick-asks-with-one\n",
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in1_one_coordinator_is_used_without_asking_and_the_screen_names_it",
+        ),
+    ),
+    Mutant(
+        # 코디네이터가 여럿인데 답 없이 첫 줄을 쓴다 — 기기 비밀이 사람이 고르지 않은 서버로 간다
+        name="m8-pick-takes-first-of-many",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    return _pick_coordinator(ask, world, table)"
+            "  # mutcheck: m8-pick-takes-first-of-many\n"
+        ),
+        new="    return Chosen(table[0].url, None)  # mutcheck: m8-pick-takes-first-of-many\n",
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in2_several_coordinators_and_no_answer_is_exit_2_and_nothing_is_sent",
+        ),
+    ),
+    Mutant(
+        # 사람이 고르기 전에 목록의 서버마다 hello 를 보낸다 — 고르지 않은 서버에 먼저 말을 건다
+        name="m8-pick-hello-before-choice",
+        path="src/remote_ci_monitor/setup.py",
+        old="    show = True  # mutcheck: m8-pick-hello-before-choice\n",
+        new=(
+            "    for _row in table:  # mutcheck: m8-pick-hello-before-choice\n"
+            "        try:\n"
+            "            hello = urllib.request.Request(_row.url + '/pair/hello', data=b'{}')\n"
+            "            urllib.request.urlopen(hello, timeout=2)\n"
+            "        except Exception:\n"
+            "            pass\n"
+            "    show = True\n"
+        ),
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in3_choosing_two_knocks_only_at_the_second_row_and_nothing_goes_out_before",
+        ),
+    ),
+    Mutant(
+        # 찾기의 오류를 무시한다 — 막힌 망이 「코디네이터가 없다」 나 목록으로 보인다
+        name="m8-search-blocked-drawn-as-none",
+        path="src/remote_ci_monitor/core/pick.py",
+        old="    if search.error is not None:  # mutcheck: m8-search-blocked-drawn-as-none\n",
+        new="    if False:  # mutcheck: m8-search-blocked-drawn-as-none\n",
+        tests=(
+            "tests/test_pick_m8.py::test_in7_blocked_wins_even_when_something_was_found",
+            "tests/test_setup_pick_m8.py::"
+            "test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question",
+        ),
+    ),
+    Mutant(
+        # knock 대상을 고른 한 대가 아니라 찾은 모두로 한다(서버를 비워 LAN 모드로 보낸다)
+        name="m8-pick-knocks-every-found",
+        path="src/remote_ci_monitor/setup.py",
+        old="            args.server = chosen.url  # mutcheck: m8-pick-knocks-every-found\n",
+        new="            args.server = None  # mutcheck: m8-pick-knocks-every-found\n",
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in3_choosing_two_knocks_only_at_the_second_row_and_nothing_goes_out_before",
+            "tests/test_setup_pick_m8.py::"
+            "test_in11_a_lone_impostor_gets_the_device_secret_and_nothing_is_written",
+        ),
+    ),
+    Mutant(
+        # 서버가 보낸 이름을 정리하지 않고 목록 · 기기 화면에 찍는다 — ESC · bidi 가 터미널로 간다
+        name="m8-pick-row-not-cleaned",
+        path="src/remote_ci_monitor/core/pick.py",
+        old=(
+            '                name=clean_text(name, NAME_MAX) or "(unnamed)",'
+            "  # mutcheck: m8-pick-row-not-cleaned\n"
+        ),
+        new='                name=name or "(unnamed)",  # mutcheck: m8-pick-row-not-cleaned\n',
+        tests=(
+            "tests/test_pick_m8.py::"
+            "test_in13_a_dirty_name_is_cleaned_in_the_row_and_in_the_coordinator_line",
+            "tests/test_setup_pick_m8.py::"
+            "test_in13_a_dirty_name_is_clean_in_the_list_and_on_the_device_screen",
+        ),
+    ),
+    Mutant(
+        # 시험의 LAN 질의 고정물을 뺀다 — 대역 없는 검색이 이 컴퓨터의 진짜 망에 묻는다
+        name="m8-search-asks-the-real-lan",
+        path="tests/conftest.py",
+        old=(
+            '    monkeypatch.setattr(mdns, "_querier_socket", stub)'
+            "  # mutcheck: m8-search-asks-the-real-lan\n"
+        ),
+        new="    pass  # mutcheck: m8-search-asks-the-real-lan\n",
+        tests=(
+            "tests/test_pick_m8.py::"
+            "test_in148_a_search_without_a_stand_in_gets_enetunreach_and_opens_no_real_socket",
+        ),
+    ),
 )
 
 
