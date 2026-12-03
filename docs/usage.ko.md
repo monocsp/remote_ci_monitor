@@ -465,8 +465,8 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
    systemctl --user status rcm-worker
    ```
 
-5. **Windows 에서 WSL 을 붙잡는다.** 배포판을 깐 사용자로 Windows 의 PowerShell 에서 친다. 관리자 권한은
-   필요 없다. 스크립트는 받아 둔 저장소에서 복사하거나 아래처럼 내려받는다.
+5. **Windows 에서 WSL 을 붙잡는다.** 배포판을 깐 사용자로 Windows 의 PowerShell 에서 친다. 관리자 권한을
+   묻지 않는다. 스크립트는 받아 둔 저장소에서 복사하거나 아래처럼 내려받는다.
 
    ```powershell
    Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
@@ -504,7 +504,8 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
 배포판을 다시 띄우므로, 꺼 두려면 먼저 `unregister` 를 친다.
 
 **확인하지 못했다.** 예약 작업을 등록하고 되살리는 동작은 Windows 11 에서 가짜 `wsl.exe` 로 확인했다.
-진짜 배포판을 긴 작업 내내 붙잡는지, `wsl --shutdown` 뒤에 다시 띄우는지, WSL 안에서 linger 가 워커를
+진짜 배포판으로는 예약 작업을 등록하고 멈추고 되살렸고, 그동안 배포판은 같은 프로세스로 켜져 있었다.
+배포판을 긴 작업 내내 붙잡는지, `wsl --shutdown` 뒤에 다시 띄우는지, WSL 안에서 linger 가 워커를
 띄우는지는 아직 확인하지 못했다. Windows 를 재시작한 뒤, 화면을 잠갔을 때, 절전에서 돌아왔을 때, 배터리로
 돌 때, Administrators 그룹에 없는 계정에서 어떻게 되는지도 마찬가지다. 로그인할 때 콘솔 창이 잠깐
 보이는지도 모른다.

@@ -12,7 +12,7 @@ of a key bumps that number and is listed here.
   restart.** The worker inside WSL is the ordinary Linux one. The new script
   `examples/windows/rcm-wsl-worker.ps1` registers, shows and removes a Task Scheduler task that
   starts the distribution at sign-in and holds it open, because systemd services alone do not keep
-  WSL running. It needs no administrator rights, has no time limit, goes on while on battery, and
+  WSL running. It asks for no administrator rights, has no time limit, goes on while on battery, and
   starts the holder again when it dies. It exits 1 with one line when the distribution does not
   exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
   steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native

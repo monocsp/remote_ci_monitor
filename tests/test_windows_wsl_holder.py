@@ -87,7 +87,7 @@ def one_error_line(r: subprocess.CompletedProcess) -> str:
 # ── WH1 스크립트의 계약 ───────────────────────────────────────────────────────
 
 CONTRACT = [
-    ("three actions", r"ValidateSet\('register', 'status', 'unregister'\)"),
+    ("three actions", r"@\('register', 'status', 'unregister'\) -notcontains \$Action"),
     ("distribution parameter", r"\[string\]\$Distribution\b"),
     ("task name parameter", r"\[string\]\$TaskName\b"),
     ("logon trigger for this user", r"New-ScheduledTaskTrigger -AtLogOn -User \$"),
@@ -97,8 +97,12 @@ CONTRACT = [
     ("goes on when unplugged", r"-DontStopIfGoingOnBatteries"),
     ("no time limit", r"-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)"),
     ("one instance", r"-MultipleInstances IgnoreNew"),
-    ("holds the distribution open", r"--distribution \$\w+ --exec sleep infinity"),
+    (
+        "holds the distribution open",
+        r"--distribution \$\w+ --exec env RCM_WSL_HOLDER=\$TaskName sleep infinity",
+    ),
     ("the holder loops", r"while \(`?\$true\)"),
+    ("reads the account back", r"LogonType\)\" -ne 'Interactive'.*RunLevel\)\" -ne 'Limited'"),
     ("reads the limit back", r"ExecutionTimeLimit -ne 'PT0S'"),
     ("reads the battery settings back", r"DisallowStartIfOnBatteries.*StopIfGoingOnBatteries"),
     ("asks systemd", r"systemctl is-system-running"),
@@ -183,18 +187,41 @@ def test_wh3_no_or_unusable_distribution_name_is_usage_exit_2(args: tuple[str, .
     assert "-Distribution" in one_error_line(r)
 
 
+@needs_powershell
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [
+        (("registr", "-Distribution", "Fake-1.0"), "registr"),
+        (("status", "-Distribution", "Fake-1.0", "-TaskName", "two words"), "-TaskName"),
+    ],
+)
+def test_wh3_a_wrong_action_or_task_name_is_usage_exit_2(args: tuple[str, ...], named: str):
+    r = run_script(*args)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert named in one_error_line(r)
+
+
 #: 배포판 하나(Fake-1.0)만 아는 가짜 wsl.exe. 이름표 파일 `systemd.txt` 로 systemd 의 답을 바꾼다.
+#: `utf16.txt` 가 있으면 `WSL_UTF8` 을 모르는 옛 wsl.exe 처럼 목록을 UTF-16 으로 낸다. `none.txt` 가
+#: 있으면 배포판이 하나도 없다 — 진짜처럼 안내문을 표준 출력에 찍고 0 이 아닌 값으로 끝난다.
 FAKE_WSL = r"""
 using System; using System.IO; using System.Threading;
 static class P { static int Main(string[] a) {
   string line = string.Join(" ", a);
+  string here = AppDomain.CurrentDomain.BaseDirectory;
+  if (line.StartsWith("--list") && File.Exists(Path.Combine(here, "none.txt"))) {
+    Console.WriteLine("There are no installed distributions."); return -1; }
+  if (line.StartsWith("--list") && File.Exists(Path.Combine(here, "utf16.txt"))) {
+    byte[] b = System.Text.Encoding.Unicode.GetBytes("Fake-1.0\r\n");
+    using (Stream o = Console.OpenStandardOutput()) o.Write(b, 0, b.Length);
+    return 0; }
   if (line == "--list --quiet" || line == "--list --running --quiet") {
     Console.WriteLine("Fake-1.0"); return 0; }
   if (line == "--distribution Fake-1.0 --exec systemctl is-system-running") {
     string dir = AppDomain.CurrentDomain.BaseDirectory;
     string s = File.ReadAllText(Path.Combine(dir, "systemd.txt")).Trim();
     Console.WriteLine(s); return s == "running" ? 0 : 1; }
-  if (line == "--distribution Fake-1.0 --exec sleep infinity") {
+  if (line.StartsWith("--distribution Fake-1.0 --exec ") && line.EndsWith("sleep infinity")) {
     Thread.Sleep(Timeout.Infinite); return 0; }
   Console.Error.WriteLine("unexpected: " + line); return 64; } }
 """
@@ -221,17 +248,43 @@ def task_names() -> set[str]:
     return set(r.stdout.splitlines())
 
 
+def clean_up(name: str, fake: Path) -> None:
+    """임시 작업과 가짜 wsl.exe 를 지운다. 시험이 어디서 실패했든 남기지 않는다."""
+    run_ps(
+        "-Command",
+        f"Stop-ScheduledTask '{name}' -ErrorAction SilentlyContinue; "
+        f"Unregister-ScheduledTask '{name}' -Confirm:$false -ErrorAction SilentlyContinue; "
+        f"Get-Process wsl -ErrorAction SilentlyContinue | "
+        f"Where-Object {{ $_.Path -eq '{fake / 'wsl.exe'}' }} | Stop-Process -Force",
+    )
+    assert name not in task_names()
+
+
 @needs_windows
-def test_wh3_systemd_not_running_is_one_line_and_registers_nothing(fake_wsl: Path):
+@pytest.mark.parametrize("utf16", [False, True], ids=["utf8", "utf16"])
+def test_wh3_systemd_not_running_is_one_line_and_registers_nothing(fake_wsl: Path, utf16: bool):
     (fake_wsl / "systemd.txt").write_text("offline")
+    if utf16:
+        (fake_wsl / "utf16.txt").write_text("")
     name = f"rcm-TEMPORARY-{uuid.uuid4().hex[:8]}"
     args = ("register", "-Distribution", "Fake-1.0", "-TaskName", name)
-    r = run_script(*args, path_first=fake_wsl)
+    try:
+        r = run_script(*args, path_first=fake_wsl)
+        assert r.returncode == 1, (r.stdout, r.stderr)
+        line = one_error_line(r)
+        assert "systemd is not running in 'Fake-1.0'" in line and "offline" in line
+        assert "nothing was registered" in line
+        assert name not in task_names()
+    finally:
+        clean_up(name, fake_wsl)
+
+
+@needs_windows
+def test_wh3_the_no_distributions_notice_is_not_read_as_names(fake_wsl: Path):
+    (fake_wsl / "none.txt").write_text("")
+    r = run_script("register", "-Distribution", "Fake-1.0", path_first=fake_wsl)
     assert r.returncode == 1, (r.stdout, r.stderr)
-    line = one_error_line(r)
-    assert "systemd is not running in 'Fake-1.0'" in line and "offline" in line
-    assert "nothing was registered" in line
-    assert name not in task_names()
+    assert "does not exist (installed: none)" in one_error_line(r)
 
 
 # ── WH4 진짜 작업 스케줄러 ────────────────────────────────────────────────────
@@ -248,9 +301,12 @@ def holders(fake: Path) -> list[int]:
     return json.loads(r.stdout or "[]")
 
 
+def task_state(name: str) -> str:
+    return run_ps("-Command", f"\"$((Get-ScheduledTask '{name}').State)\"").stdout.strip()
+
+
 def wait_for_new_holder(fake: Path, old: list[int], seconds: float) -> list[int]:
-    """새로 생긴 붙잡기 프로세스를 기다린다. 작업을 멈추면 스케줄러는 powershell 만 죽이고
-    wsl.exe 는 남기므로, 옛것이 사라졌는지는 보지 않는다."""
+    """새로 생긴 붙잡기 프로세스를 기다린다."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         now = holders(fake)
@@ -296,24 +352,37 @@ def test_wh4_register_hold_restart_register_again_and_remove(fake_wsl: Path):
         run_ps("-Command", f"Stop-Process -Force -Id {first[0]}")
         second = wait_for_new_holder(fake_wsl, first, 30)
 
-        # 작업이 통째로 멈추면 1분마다 도는 방아쇠가 다시 띄운다
-        run_ps("-Command", f"Stop-ScheduledTask -TaskName '{name}'")
-        wait_for_new_holder(fake_wsl, second, 100)
+        assert len(second) == 1, second
 
+        # 작업이 통째로 멈추면 1분마다 도는 방아쇠가 다시 띄운다. 스케줄러는 powershell 만 죽이고
+        # wsl.exe 는 남긴다. 되살아난 작업은 하나를 더 띄우지 않고 남은 것을 이어받는다
+        run_ps("-Command", f"Stop-ScheduledTask -TaskName '{name}'")
+        assert task_state(name) != "Running"
+        assert holders(fake_wsl) == second
+        end = time.monotonic() + 100
+        while task_state(name) != "Running" and time.monotonic() < end:
+            time.sleep(1)
+        assert task_state(name) == "Running"
+        time.sleep(8)  # 하나 더 띄울 거라면 이미 띄웠을 시간
+        assert holders(fake_wsl) == second
+        # 이어받은 것이 죽으면 새로 띄운다
+        run_ps("-Command", f"Stop-Process -Force -Id {second[0]}")
+        assert len(wait_for_new_holder(fake_wsl, second, 30)) == 1
+
+        # 사람이 친 같은 꼴의 명령은 이 작업의 것이 아니다. 멈춘 작업도 지운다
+        by_hand = subprocess.Popen(
+            [fake_wsl / "wsl.exe", "--distribution", "Fake-1.0", "--exec", "sleep", "infinity"],
+            stdin=subprocess.DEVNULL,
+        )
+        run_ps("-Command", f"Stop-ScheduledTask -TaskName '{name}'")
         r = do("unregister")
         assert r.returncode == 0, (r.stdout, r.stderr)
-        assert name not in task_names() and holders(fake_wsl) == []
+        assert name not in task_names() and holders(fake_wsl) == [by_hand.pid]
+        assert by_hand.poll() is None
         r = do("unregister")
         assert r.returncode == 0 and "nothing to remove" in r.stdout, (r.stdout, r.stderr)
     finally:
-        run_ps(
-            "-Command",
-            f"Stop-ScheduledTask '{name}' -ErrorAction SilentlyContinue; "
-            f"Unregister-ScheduledTask '{name}' -Confirm:$false -ErrorAction SilentlyContinue; "
-            f"Get-Process wsl -ErrorAction SilentlyContinue | "
-            f"Where-Object {{ $_.Path -eq '{fake_wsl / 'wsl.exe'}' }} | Stop-Process -Force",
-        )
-        assert name not in task_names()
+        clean_up(name, fake_wsl)
 
 
 @needs_windows

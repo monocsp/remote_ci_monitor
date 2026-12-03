@@ -12,8 +12,9 @@ unregister  stops and removes the task. The distribution may then shut down, wit
 
 Exit codes: 0 everything was observed, 1 something is missing or failed, 2 usage.
 
-It needs no administrator rights, asks for no password, and never reads or stores the worker's
-token. Set the worker up inside WSL first: docs/usage.md, "Windows (WSL)".
+It asks for no administrator rights (not tried with an account outside the Administrators group)
+and no password, and never reads or stores the worker's token. Set the worker up inside WSL
+first: docs/usage.md, "Windows (WSL)".
 
 Sign-out, shutdown and restart end the task; it starts again at the next sign-in. Nothing runs
 while the computer sleeps.
@@ -25,7 +26,6 @@ powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 register -Distributi
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('register', 'status', 'unregister')]
     [string]$Action = 'status',
 
     # WSL 배포판 이름 (`wsl --list --quiet` 가 찍는 것)
@@ -89,6 +89,12 @@ function Invoke-Wsl([string]$Arguments) {
     return @{ Code = $process.ExitCode; Lines = $lines; Error = ($err.Result -replace "`0", '') }
 }
 
+function Get-Distribution([string]$Arguments) {
+    # 배포판이 하나도 없으면 wsl.exe 는 안내문을 찍고 0 이 아닌 값으로 끝난다. 이름이 아니다
+    $answer = Invoke-Wsl $Arguments
+    if ($answer.Code -eq 0) { $answer.Lines }
+}
+
 function Get-SystemdState([string]$Name) {
     # 답은 정해진 낱말이다. 그 밖의 줄(wsl.exe 의 번역된 안내)은 답으로 치지 않는다.
     $answer = Invoke-Wsl "--distribution $Name --exec systemctl is-system-running"
@@ -105,12 +111,22 @@ function Test-SystemdUp([string]$State) {
 
 # ── 작업 ─────────────────────────────────────────────────────────────────────
 
+function Get-HolderLine([string]$Name) {
+    # 이름표가 있어야 사람이 친 `sleep infinity` 나 다른 작업의 것을 자기 것으로 알지 않는다
+    return "--distribution $Name --exec env RCM_WSL_HOLDER=$TaskName sleep infinity"
+}
+
 function Get-HolderCommand([string]$Name) {
     # 붙잡는 명령은 작업 안에 통째로 적는다. 이 파일을 옮기거나 지워도 작업은 그대로 돈다.
     # `sleep` 이 도는 동안 WSL 은 배포판을 놀고 있다고 보지 않는다. 죽으면 5초 뒤 다시 띄운다.
+    # 작업만 멈추면 스케줄러는 powershell 을 죽이고 wsl.exe 는 남긴다. 되살아난 작업은 남은 것을
+    # 기다렸다가 이어받는다. 하나 더 띄우면 멈출 때마다 쌓인다.
     $exe = $script:Wsl -replace "'", "''"
+    $line = Get-HolderLine $Name
     return '-NoProfile -NonInteractive -WindowStyle Hidden -Command ' +
-        "`"while (`$true) { & '$exe' --distribution $Name --exec sleep infinity; " +
+        "`"while (`$true) { `$left = @(Get-CimInstance Win32_Process -Filter 'Name=''wsl.exe''' | " +
+        "Where-Object { `$_.CommandLine -like '*$line*' } | ForEach-Object { `$_.ProcessId }); " +
+        "if (`$left) { Wait-Process -Id `$left -ErrorAction SilentlyContinue } else { & '$exe' $line }; " +
         'Start-Sleep -Seconds 5 }"'
 }
 
@@ -155,6 +171,9 @@ function Get-TaskProblem($Task, [string]$Name) {
     # 등록한 값이 아니라 스케줄러가 돌려준 값을 본다
     $set = $Task.Settings
     if (-not $set.Enabled) { 'the task is disabled' }
+    if ("$($Task.Principal.LogonType)" -ne 'Interactive' -or "$($Task.Principal.RunLevel)" -ne 'Limited') {
+        "it runs as $($Task.Principal.LogonType), $($Task.Principal.RunLevel)"
+    }
     if ($set.ExecutionTimeLimit -ne 'PT0S') { "it has a time limit ($($set.ExecutionTimeLimit))" }
     if ($set.DisallowStartIfOnBatteries -or $set.StopIfGoingOnBatteries) { 'it stops on battery' }
     if ("$($set.MultipleInstances)" -ne 'IgnoreNew') { 'it may run twice at once' }
@@ -173,7 +192,7 @@ function Get-TaskProblem($Task, [string]$Name) {
 }
 
 function Get-HolderId([string]$Name) {
-    $line = "--distribution $Name --exec sleep infinity"
+    $line = Get-HolderLine $Name
     Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith($line, 'OrdinalIgnoreCase') } |
         ForEach-Object { [int]$_.ProcessId }
@@ -194,7 +213,7 @@ function Wait-Holder([string]$Name) {
 # ── 세 동작 ──────────────────────────────────────────────────────────────────
 
 function Invoke-Register {
-    $listed = @((Invoke-Wsl '--list --quiet').Lines)
+    $listed = @(Get-Distribution '--list --quiet')
     # 대소문자는 WSL 이 적어 둔 대로 쓴다
     $found = $listed | Where-Object { $_ -eq $Distribution } | Select-Object -First 1
     if (-not $found) {
@@ -238,7 +257,7 @@ function Invoke-Register {
 
 function Invoke-Status {
     $bad = 0
-    $listed = @((Invoke-Wsl '--list --quiet').Lines)
+    $listed = @(Get-Distribution '--list --quiet')
     $found = $listed | Where-Object { $_ -eq $Distribution } | Select-Object -First 1
     if ($found) { $Distribution = $found }
     $task = Get-Task
@@ -270,7 +289,7 @@ function Invoke-Status {
     if (-not $found) {
         Write-Line "FAIL  distribution  $Distribution does not exist"
         $bad++
-    } elseif (@((Invoke-Wsl '--list --running --quiet').Lines) -notcontains $Distribution) {
+    } elseif (@(Get-Distribution '--list --running --quiet') -notcontains $Distribution) {
         Write-Line "FAIL  distribution  $Distribution is not running"
         $bad++
     } else {
@@ -315,14 +334,17 @@ function Invoke-Unregister {
 
 # ── 시작 ─────────────────────────────────────────────────────────────────────
 
+if (@('register', 'status', 'unregister') -notcontains $Action) {
+    Stop-Script 2 "unknown action '$Action'; use register, status or unregister"
+}
 # 이름은 작업의 명령줄에 그대로 들어간다. 따옴표나 빈칸이 든 이름은 받지 않는다.
 if ($Distribution -notmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
     Stop-Script 2 ('give the distribution as -Distribution NAME (letters, digits, dot, dash, ' +
         'underscore); wsl --list --quiet prints the names')
 }
 if (-not $TaskName) { $TaskName = "rcm-wsl-worker-$Distribution" }
-if ($TaskName -notmatch '\A[A-Za-z0-9][A-Za-z0-9 ._-]*\z') {
-    Stop-Script 2 '-TaskName takes letters, digits, space, dot, dash and underscore'
+if ($TaskName -notmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+    Stop-Script 2 '-TaskName takes letters, digits, dot, dash and underscore'
 }
 
 try {

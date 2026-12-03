@@ -480,7 +480,7 @@ Scheduler task that starts the distribution when you sign in and holds it open.
    ```
 
 5. **Hold WSL open from Windows.** In PowerShell on Windows, as the user who installed the
-   distribution. It needs no administrator rights. Copy the script out of a clone, or fetch it:
+   distribution. It asks for no administrator rights. Copy the script out of a clone, or fetch it:
 
    ```powershell
    Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
@@ -514,11 +514,14 @@ minute.
 **What still stops a job.** Sleep and hibernation pause everything, and the coordinator gives a
 job up once its [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) is
 over, so set the computer not to sleep. Signing out, shutting down and restarting end the task, and
-nothing runs until you sign in again: the task runs only while you are signed in. `wsl --shutdown` and `wsl --terminate` kill the job at once; the task then starts the
-distribution again within seconds, so `unregister` first when you want it to stay down.
+nothing runs until you sign in again: the task runs only while you are signed in. `wsl --shutdown`
+and `wsl --terminate` kill the job at once; the task then starts the distribution again within
+seconds, so `unregister` first when you want it to stay down.
 
 **Not verified.** The task and its restarts were run on Windows 11 with a stand-in for `wsl.exe`.
-Not verified yet: a real distribution held open over a long job or brought back after
+With a real distribution the task was registered, stopped and started again, and the distribution
+stayed up on the same process. Not verified yet: a distribution held open over a long job or brought
+back after
 `wsl --shutdown`, linger starting the worker inside WSL, a restart of Windows, a locked screen,
 sleep, a battery, an account that is not in the Administrators group, and whether a console window
 shows for a moment at sign-in.
