@@ -12,7 +12,7 @@
 | A2 | 핵심 경로가 GitHub 을 부르지 않는다 | `grep -rniE "github|api\.github|gh " src/remote_ci_monitor/*.py src/remote_ci_monitor/core/*.py` | 0건(예시 URL `git@github.com:org/app.git` 같은 문서 문자열만 허용) |
 | A3 | 런타임 의존성 0 | `pyproject` 의 `dependencies == []`; wheel METADATA 에 `Requires-Dist` 없음; `python -X importtime -c "import remote_ci_monitor.cli"` 에서 표준 라이브러리 밖 모듈 없음 | 셋 다 |
 | A4 | Python 3.11+ · 표준 라이브러리만 | `grep -rn "^import\|^from" src/ \| grep -vE "remote_ci_monitor|__future__"` 로 모듈 목록을 만들고 전부 stdlib 인지 | 전부 stdlib |
-| A5 | macOS · Linux 지원, Windows 범위 밖 명시 | README/PLAN 에 Windows 범위 밖 문구; `hostsample.py` 가 darwin/linux 분기 | 둘 다 |
+| A5 | 코디네이터는 macOS · Linux, 워커와 클라이언트는 Windows 11 도 지원 | README/PLAN 에 그 문구; `hostsample.py` 가 darwin/linux/Windows 분기; `rcm serve` 가 Windows 에서 한 줄과 종료 2 | 셋 다 |
 | A6 | 설치 한 줄 · 서버·클라이언트 같은 패키지 | `pipx install <wheel>` 뒤 `rcm serve --help` 와 `rcm run --help` 둘 다 | 둘 다 |
 | A7 | 세션 쪽은 SSH·rsync 를 요구하지 않는다 | `grep -rniE "ssh|rsync" src/remote_ci_monitor/client.py src/remote_ci_monitor/cli.py` | 0건(gitops 의 GIT_SSH 통과는 서버 쪽) |
 | A8 | 시크릿은 env·설정으로만, 커밋 금지 | `.gitignore` 에 토큰·DB 경로; gitleaks CI 잡; `git log -p --all -S "RCM_TOKEN=" -- '*.toml' '*.sh'` 에 실제 값 없음 | 없음 |

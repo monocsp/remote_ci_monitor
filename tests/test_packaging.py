@@ -136,13 +136,15 @@ def test_project_urls_classifiers_and_keywords(pyproject):
     assert project.get("keywords"), "keywords are empty"
 
 
-def test_classifiers_do_not_claim_windows(pyproject):
-    """M5q 결정 172 · 시나리오 A69(F38): 따라가기는 POSIX 전용이고 클라이언트도 이미 그렇다 —
-    분류자가 Windows 를 약속하지 않는다."""
+def test_classifiers_name_the_systems_rcm_runs_on(pyproject):
+    """M5y 결정 447 · 448: 워커와 클라이언트가 Windows 11 에서도 돈다. 다른 Windows 는 확인하지
+    않았으므로 적지 않는다."""
     classifiers = pyproject["project"]["classifiers"]
-    assert not [c for c in classifiers if c.startswith("Operating System :: Microsoft")], (
-        classifiers
-    )
+    assert sorted(c for c in classifiers if c.startswith("Operating System :: ")) == [
+        "Operating System :: MacOS",
+        "Operating System :: Microsoft :: Windows :: Windows 11",
+        "Operating System :: POSIX :: Linux",
+    ]
 
 
 def test_console_scripts_are_unchanged(pyproject):

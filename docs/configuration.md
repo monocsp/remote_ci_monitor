@@ -1586,7 +1586,7 @@ type it. `--knock` turns that around: the new machine shows the code, and an adm
 coordinator's web page (the Nearby tab), next to that machine's row.
 
 ```sh
-# on the new machine (macOS, Linux, or WSL with --server)
+# on the new machine (macOS, Linux, Windows, or WSL with --server)
 rcm setup --role worker --knock                        # announce on this network and wait
 rcm setup --role worker --knock --server http://<coordinator>:8787   # ask that coordinator only
 rcm setup --role client --knock --server http://<coordinator>:8787   # a session machine
@@ -2115,7 +2115,8 @@ hope that it will work.
 A **worker** is a process that claims jobs; a **host** is the physical computer. Two workers on one
 Mac (`rcm serve`'s lanes and an `rcm worker` beside it) share its simulators, disk and CPU, and rcm
 knows they are one host: it keys hosts by a hash of the hardware UUID (`IOPlatformUUID` on macOS,
-`/etc/machine-id` on Linux) and never stores or shows the UUID itself.
+`/etc/machine-id` on Linux, `MachineGuid` on Windows) and never stores or shows the UUID itself. A worker
+on Windows itself and one inside WSL on the same computer have different ids, so they are two hosts.
 
 ### Environment fingerprint: `[[probes]]`
 
@@ -2137,7 +2138,7 @@ Each probe ends in one state:
 | `ok` | exit 0 | the reduced output — `Xcode 27.2 · Build version 27B52` |
 | `error` | non-zero exit | `exit N` |
 | `missing` | the program is not found | none |
-| `timeout` | still running after `timeout_seconds` | the previous value, marked stale |
+| `timeout` | still running after `timeout_seconds`, or, on a Windows worker, it could not be started this time | the previous value, marked stale |
 
 The fingerprint hash covers the `ok`, `error` and `missing` probes. A `timeout` does not change
 it: the previous value carries over, marked stale, so one slow run is not a new environment. A
@@ -2772,7 +2773,8 @@ row as FAIL. Making a script safe to run again is the script's job.
 ## Client and worker files
 
 `client.toml` (mode 600 — a file that holds a token and is readable by anyone else is
-**refused**, not warned about):
+**refused**, not warned about; on Windows its access list may name only you, SYSTEM and
+administrators, and the refusal prints the `icacls` line that repairs it):
 
 ```toml
 server = "http://macmini.local:8787"   # or "auto" with a paired client (rcm setup --role client --pair) — a token without pairing needs the URL
@@ -2798,7 +2800,7 @@ that holds a token must be paired for that (`rcm setup --role client --pair`): w
 `pair_secret` it stops with exit 2 and `server = "auto" with a token needs a paired client — …`.
 A server answers with its short host name, or with `advertise_name` in `server.toml`; `rcm setup` has no
 flag for that key. In WSL2 under the default NAT network, discovery finds nothing; see
-[Windows (WSL)](usage.md#windows-wsl).
+[Windows (WSL)](usage.md#windows-wsl). For rcm on Windows itself see [Windows](usage.md#windows).
 
 Which code a session runs is not a `client.toml` key, because an older version would refuse the
 key. A session follows the server's version unless `RCM_CLIENT_VERSION` or a one-line file says
