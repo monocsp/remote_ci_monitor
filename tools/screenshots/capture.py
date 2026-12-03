@@ -57,6 +57,16 @@ SELECTORS = [
     ".sum-host",
     "#queue",
     "#queue .queue-header",
+    # M12 PR3 — 워커 절
+    "#board",
+    ".board-card",
+    ".board-state",
+    ".board-chip",
+    "[data-board-load]",
+    "[data-board-lane]",
+    "[data-board-assigned]",
+    ".board-pool",
+    ".board-foot",
     "#queue thead",
     "tr[data-job]",
     # 진행 막대는 「진행 시간」 칸 안에 산다 — 예전의 `tr.qbar` 행은 없어졌다
@@ -466,6 +476,12 @@ class Shooter:
         return self.chrome.eval(expr)
 
     def shot(self, name: str) -> None:
+        # 워커 절(M12 PR3)은 큐를 아래로 민다. 기존 사진의 자르기 좌표가 맞도록
+        # `board` 장면 말고는 접어 둔다(다음 렌더가 오기 전의 짧은 사이에 찍는다)
+        hide = "false" if name == "board" else "true"
+        self.js(
+            f"(() => {{ const b = document.querySelector('#board'); if (b) b.hidden = {hide}; }})()"
+        )
         time.sleep(0.4)
         self.chrome.screenshot(RAW / f"{name}.png")
         rects = self.js(RECT_JS % json.dumps(SELECTORS))
@@ -544,6 +560,13 @@ def round1() -> None:
             what="the running row expanded",
         )
         sh.shot("queue")
+        # 워커 절 — 원격 워커(mac2-worker)가 있어 메인 카드와 워커 카드가 함께 보인다(M12 PR3)
+        wait_for(
+            lambda: sh.js("document.querySelectorAll('#board .board-card').length >= 2"),
+            timeout=10,
+            what="the worker board",
+        )
+        sh.shot("board")
         sh.js(f"localStorage.setItem('rcm.token', {json.dumps(st['tokens']['alice'])})")
         sh.open(
             rows_ready_js([a, b])
@@ -573,8 +596,9 @@ def round1() -> None:
             # 줄어들어서, 이걸 안 쓰면 「폰 사진」이 실은 500px 짜리다(명세 §4.7).
             # 높이는 900 이면 다섯 번째 주석(버튼 줄)이 화면 밖으로 나간다 — 폭이 레이아웃을
             # 정하고 높이는 사진에 담기는 양만 정하므로, 높이만 조금 늘린다. 요약이 카드
-            # 격자가 된 뒤로 1000 도 모자란다(버튼 줄이 y≈1070 이다).
-            {"width": 390, "height": 1120, "deviceScaleFactor": 1, "mobile": True},
+            # 격자가 된 뒤로 1000 도 모자란다(버튼 줄이 y≈1070 이다). 이 컴퓨터 고르기 줄(M12)이
+            # 더해진 뒤로는 y≈1150 이다.
+            {"width": 390, "height": 1250, "deviceScaleFactor": 1, "mobile": True},
         )
         sh.js("window.scrollTo(0,0)")
         time.sleep(0.6)

@@ -53,6 +53,14 @@
     <div class="sum sum-host" data-c="25"><span class="lab" data-host-lab data-i18n="summary.host">호스트 부하</span><span class="v" data-pressure>—</span></div>
   </section>
 
+  <!-- 워커 (M12 §4.7) — 원격 워커가 있는 서버의 큐 화면에서만 보인다. 카드 · 풀 머리 줄 · 바닥 줄은 `renderBoard` 가
+       `[data-board-body]` 에 그린다. 알림 영역은 다시 그려지지 않아야 읽어 주므로 본문 밖에 둔다 -->
+  <section id="board" class="s-section board" aria-label="워커" data-i18n-attr="aria-label:board.title" hidden>
+    <div class="s-h"><span class="t" data-i18n="board.title">워커</span><span class="n" data-board-head></span><a class="board-manage" href="#/nearby" data-board-manage data-i18n="board.manage" hidden>연결된 기기에서 관리</a></div>
+    <div class="board-live" data-board-live aria-live="polite" aria-atomic="true"></div>
+    <div data-board-body></div>
+  </section>
+
   <!-- 큐 (항목 5 ~ 13) -->
   <section id="queue" class="s-section" aria-label="큐" data-i18n-attr="aria-label:section.queue">
     <div class="s-h queue-header"><span class="t" data-i18n="section.queue">큐</span><span class="n" data-queue-header>—</span></div>
