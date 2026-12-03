@@ -810,6 +810,26 @@ def test_the_real_venv_builder_installs_a_wheel_and_reports_its_version(tmp_path
     assert need("_real_venv_version")(root / "versions" / "9.9.9" / "venv") == "9.9.9"
 
 
+def test_in167_the_exchange_deadline_is_proved_by_the_node_suite(tmp_path):
+    # IN167 — 끝나지 않는 가짜 fetch 와 손으로 미는 시계는 node 단위 시험이 본다. 여기서는 그 시험을
+    # 이름으로 골라 돌려 pytest 쪽 추적표에도 서게 한다. node 가 없으면 건너뛴다
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    suite = Path(__file__).parent / "web" / "login_exchange_m8.test.js"
+    done = subprocess.run(
+        [node, "--test", "--test-name-pattern=IN167", str(suite)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "# pass 1" in done.stdout, done.stdout
+
+
 def test_the_private_mode_of_the_marker_and_the_log(rig):
     assert rig.run() == 0, rig.text()
     for name in ("rcm-install.json", "install.log"):
