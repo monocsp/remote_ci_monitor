@@ -805,6 +805,7 @@ def test_wi4_could_not_ask_wsl_is_not_the_same_as_no_distribution(fake: Path, co
         r, calls = install(fake, coordinator, "-SignInOnly")
         assert r.returncode == 1, (r.stdout, r.stderr)
         assert re.search(r"could not ask WSL.*Fake-1\.0", flat(r.stdout)), r.stdout
+        assert "wsl --install --no-distribution" in flat(r.stdout)  # WSL 만 지워진 때
         assert not [c for c in calls if re.search(r"--(install|terminate)|bash -s", c)], calls
         assert settings(fake) == {}
     # -Uninstall 도 「없으니 할 일이 없다」고 하지 않는다
@@ -1217,6 +1218,7 @@ def test_wi5_service_is_installed_once_with_the_tool_folders(home: Path):
     assert (units / "rcm-worker.service").read_text() == unit_text(home)
     drop = (units / "rcm-worker.service.d" / "10-rcm-wsl.conf").read_text()
     assert "Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin" in drop
+    assert ":/usr/lib/wsl/lib:" in drop  # 호스트 표본이 찾는 nvidia-smi 의 자리
     assert "/mnt/" not in drop  # Windows 의 PATH 는 잡에 들어가지 않는다
     conf = home / ".config" / "rcm" / "worker.toml"
     doc = tomllib.loads(conf.read_text())
@@ -1333,6 +1335,7 @@ def test_wi5_state_names_the_coordinator_but_no_secret(home: Path):
     for server, want in [
         ("auto", "auto"),
         ("http://who:pw-SENTINEL@192.0.2.10:8787", "http://192.0.2.10:8787"),
+        ("http://who:pw@pw-SENTINEL@192.0.2.10:8787", "http://192.0.2.10:8787"),
         ("http://x\\nrcm-wsl::pool=linux", "?"),  # 값이 줄을 끊어 다른 답인 척하지 못한다
     ]:
         conf.write_text(f'server = "{server}"\ntoken = "tok-SENTINEL"\npool = "build"\n')

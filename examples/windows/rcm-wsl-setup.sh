@@ -227,7 +227,7 @@ worker_value() {  # worker_value <키> <없을 때>: 주소의 계정은 빼고,
 import re, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     value = str(tomllib.load(f).get(sys.argv[2], sys.argv[3]))
-print(re.sub("//[^/@]*@", "//", value) if value.isprintable() else "?")' \
+print(re.sub("//[^/]*@", "//", value) if value.isprintable() else "?")' \
     "$HOME/.config/rcm/worker.toml" "$1" "$2" 2>/dev/null
 }
 worker_pool() { worker_value pool default; }
@@ -371,10 +371,11 @@ cmd_service() {  # <풀> [checks]
   while IFS= read -r log; do
     mkdir -p "${log%/*}" || fail "cannot make ${log%/*}"
   done < <(sed -n 's/^Standard[A-Z][a-z]*=append://p' "$units/$UNIT")
-  # 유닛은 그대로 두고 PATH 만 덧씌운다. 잡은 이 PATH 를 물려받는다. rcm 이 깔린 폴더는 맨 뒤다
+  # 유닛은 그대로 두고 PATH 만 덧씌운다. 잡은 이 PATH 를 물려받는다. rcm 이 깔린 폴더는 맨 뒤다.
+  # /usr/lib/wsl/lib 에는 WSL 이 넣어 주는 nvidia-smi 가 있다. 없으면 웹에 GPU 가 안 나온다
   local want
   want=$(printf '%s\n' '# written by install-rcm-worker.ps1: the folders jobs find their tools in' '[Service]' \
-    'Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%h/.local/bin')
+    'Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/lib/wsl/lib:%h/.local/bin')
   if [ "$(cat "$drop" 2>/dev/null)" != "$want" ]; then
     printf '%s\n' "$want" >"$drop" || fail "cannot write $drop"
     changed=yes
@@ -431,7 +432,7 @@ cmd_verify() {  # [checks]: 실제로 본 것만 말한다
   fi
   if [ "${1:-}" = checks ]; then
     # 서비스의 PATH 로, 잡이 찾는 것처럼 찾는다
-    local path="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
+    local path="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/lib/wsl/lib:$HOME/.local/bin"
     for name in "node --version" "gitleaks version" "cargo +$RUST_TOOLCHAIN --version" "cc --version" \
       "jq --version" "git --version" "google-chrome --version"; do
       # shellcheck disable=SC2086

@@ -1251,7 +1251,6 @@ MUTANTS = (
         path="src/remote_ci_monitor/cli.py",
         old='"review": "submit", "golive": "release"}',
         new='"review": "submit"}',
-        # test_config_release_profile 은 사본에 없는 examples/ 를 읽는다 — 이 시험만 쓴다
         tests=(
             "tests/test_skills_templates.py::"
             "test_a_golive_preset_defaulting_to_release_fails_the_release_row",
@@ -1509,7 +1508,6 @@ MUTANTS = (
         path="src/remote_ci_monitor/cli.py",
         old='    if setting.source == "default" and not (',
         new="    if False and not (",
-        # test_cli_m4 는 사본에 없는 examples/ 를 읽어 대조군이 빨갛다 — 표시 시험만 쓴다
         tests=("tests/test_cli_m5q_display.py",),
     ),
     Mutant(
@@ -3008,7 +3006,7 @@ MUTANTS = (
         path="src/remote_ci_monitor/doctor.py",
         old="    for stage in (launch_agents + user_units + system_files, staged):\n",
         new="    for stage in (launch_agents + user_units, staged):\n",
-        # `examples/` 는 변이 사본에 없다 — 그 파일을 읽지 않는 LaunchDaemons 칸으로 본다
+        # LaunchDaemons 칸으로 본다
         tests=(
             "tests/test_doctor_cli.py::"
             "test_p3_the_documented_system_server_service_is_found[LaunchDaemons]",

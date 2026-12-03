@@ -427,7 +427,8 @@ function Get-Distribution {
     $known = @(Get-RegisteredDistribution)
     if ($known.Count) {
         Stop-Install ("could not ask WSL for its distributions (wsl.exe exit $($answer.Code)), but Windows has " +
-            "$($known -join ', ') registered. Nothing in them was changed. See what this says: wsl --list")
+            "$($known -join ', ') registered. Nothing in them was changed. See what this says: wsl --status. If WSL itself is gone, " +
+            "install it without a distribution, as administrator: wsl --install --no-distribution")
     }
     return @()
 }
