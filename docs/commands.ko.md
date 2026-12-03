@@ -84,6 +84,17 @@
 `rcm wait` 은 서버가 안 닿으면 60초 동안 기다렸다가(`reconnecting…`) 3 으로 나간다. `rcm eta` ·
 `rcm jobs` · `rcm top` 은 곧바로 `cannot reach <url>` 과 함께 3 이다.
 
+메인이 다른 컴퓨터로 옮겨 가면 명령이 따라간다([규칙](configuration.md#second-build-machine-remote-worker)).
+옛 메인에게서 `503 handed_over` 를 받았을 때, 또는 루프백이 아닌 고정 주소의 짝지은 클라이언트가
+신원을 증명하는 서버를 정확히 하나 찾았을 때 stderr 에 `server moved: <옛 주소> → <새 주소>` 를
+적고, 같은 요청을 새 주소로 다시 보내며, `client.toml` 옆에 `server-moved.json` 을 쓴다.
+`rcm run` 은 메인이 교체 중이면(`409 handing_over`) 2 로 끝내지 않고 기다린다. 5초마다 다시 보내고
+`the coordinator is moving to another machine — waiting (Ctrl-C to stop)` 를 처음 한 번과 그 뒤
+1분마다 적는다. Ctrl-C 는 종료 130 이다. 옮긴 뒤의 `rcm wait` 은 새 메인의 같은 번호 잡이 마지막으로
+본 프리셋 · 만든 시각과 같을 때만 기다리기를 잇는다. 다르면 `job N on <url> is not the job this
+command was waiting for` 와 함께 3 으로 끝난다. 워커가 옮긴 곳을 따라가는 동안 `rcm worker --check`
+의 `server` 행에 `using <새 주소> (moved from <옛 주소> at <시각>)` 이 붙는다.
+
 ## 클라이언트를 최신으로
 
 0.8.0 부터 설치한 `rcm` 은 서버 버전을 따라간다. 서버가 다른 버전을

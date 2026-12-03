@@ -1618,11 +1618,50 @@ worker sends no token and keeps looking. `server_name` does not choose among the
 After **5 consecutive connection failures** on register or heartbeat an `auto` worker
 looks again and moves only to a server that proves itself, so a server whose address changed
 (DHCP) is found without restarting the worker. A
-fixed `server = "http://…"` or `--server` is never looked up. `rcm worker --check` follows the same
+fixed `server = "http://…"` or `--server` is not looked up while the coordinator answers; the
+next paragraph says when it follows. `rcm worker --check` follows the same
 rules, and also prints two rows that never fail the check: `fingerprint` (what the
 [probes](#environment-fingerprint-probes) return here) and `presets` (how many presets this
 worker can run, and the top reasons for the rest), both measured on the spot in this process's
 `PATH`.
+
+**When the coordinator moves to another machine.** The old coordinator answers every request with
+`503 {"code": "handed_over", "to_url": "<new address>"}`. A worker, a client and `rcm wait` that
+get it move to the new address. A paired machine first asks the new address to prove it is the
+coordinator it paired with, and never sends its token to an address that does not; an unpaired
+machine takes the old coordinator's word. An address that is not `http(s)`, carries a user name,
+a query or a fragment, or points back at the server the machine is on is not followed, and a
+machine follows at most 3 moves in a row without one request being answered. The move is written to
+`server-moved.json` (`{"v": 1, "from", "to", "pair_id", "at"}`, mode 0600) in the worker's
+`data_dir`, or next to `client.toml` for a client; the config file is never rewritten. At the next
+start a machine whose `server` is the file's `from` starts at `to` (a paired one proves it again
+first); if `server` is something else you edited it, so the file is ignored and deleted. The
+session folders of a worker that moved keep their owner, so a job that finished before the move
+still reports its result after the worker restarts. `rcm worker --check` shows
+`using <new> (moved from <old> at <time>)` on its `server` row.
+
+A paired Python worker or client with a fixed, non-loopback address that missed the
+announcement (the old coordinator is simply gone) looks on the network after 5 consecutive
+connection failures, as an `auto` worker does, and moves only when exactly one server proves
+itself; with several it moves nowhere and says so. `rcm wait` looks inside its 60 seconds,
+once per failed poll. A loopback address (`127.0.0.0/8`, `::1`, `localhost`) is that machine's own
+server and is never looked up, and an unpaired machine never looks (it would hand its token to
+whoever answers). A fixed-address worker no longer overwrites its status file with
+`discovery_none` when nobody proves itself: `rcm worker --check` keeps showing why it could not
+reach the server. After a move `rcm wait` goes on only when the same job number on the new
+coordinator has the `preset` and `created_at` it last saw; otherwise it exits 3 with
+`job N on <url> is not the job this command was waiting for`, and with no job seen yet it does not
+move.
+
+The Rust worker (`implementation = "rust"`) cannot pair, so it takes the announcement as an
+unpaired worker does: it writes the file, drains, and starts again through `rcm worker`, which
+reads the file and hands `rcmw` the new address. While a coordinator is being replaced
+(`503 {"code": "handing_over"}`) a worker that is starting, Python or Rust, waits and asks again
+every 5 seconds instead of exiting 2, and says
+`the coordinator is being handed over — waiting` once, then once a minute. `rcm run` does the
+same on `409 handing_over` (`the coordinator is moving to another machine — waiting (Ctrl-C to
+stop)`) instead of refusing the job; Ctrl-C exits 130. Any other 5xx, 401 and 403 still end a
+starting worker with exit 2.
 
 The worker registers, measures and reports its environment, then claims queued jobs per lane,
 downloads the snapshot (or fetches the `git_ref` from its own `[[repos]]` — keep them in

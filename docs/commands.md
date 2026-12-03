@@ -85,6 +85,19 @@ ref the server cannot resolve.
 `rcm wait` gives an unreachable server 60 s to come back (printing `reconnecting…`) before
 exiting 3; `rcm eta`, `rcm jobs` and `rcm top` fail fast with `cannot reach <url>` and exit 3.
 
+When the coordinator moves to another machine, the commands follow it
+([the rules](configuration.md#second-build-machine-remote-worker)). A command that gets
+`503 handed_over` from the old coordinator, or a paired client with a fixed non-loopback address
+that finds exactly one server proving its identity, prints `server moved: <old> → <new>` on stderr,
+sends the request again to the new address and writes `server-moved.json` next to `client.toml`.
+`rcm run` waits while the coordinator is handing over (`409 handing_over`): it asks again every
+5 seconds and prints `the coordinator is moving to another machine — waiting (Ctrl-C to stop)`
+once, then once a minute, instead of exiting 2; Ctrl-C exits 130. After a move `rcm wait`
+continues only when the same job number on the new coordinator has the preset and creation time
+it last saw; otherwise it exits 3 with `job N on <url> is not the job this command was waiting for`.
+`rcm worker --check` shows `using <new> (moved from <old> at <time>)` on its `server` row while
+the worker follows a move.
+
 ## Keeping the client current
 
 From 0.8.0 the installed `rcm` follows the server: when the
