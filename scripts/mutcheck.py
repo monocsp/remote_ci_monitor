@@ -19243,8 +19243,8 @@ MUTANTS = (
         # 설치 단계의 맨 앞에 sudo · 셸 · 해석기를 둘 수 있다
         name="m8-tools-argv-allows-sudo",
         path="src/remote_ci_monitor/config.py",
-        old='    if name in STEP_REFUSED_PROGRAMS or name.startswith("python"):\n',
-        new='    if name.startswith("python-never"):\n',
+        old="    if folded in STEP_REFUSED_PROGRAMS or folded.startswith(STEP_REFUSED_PREFIXES):\n",
+        new='    if folded.startswith("python-never"):\n',
         tests=(
             "tests/test_tool_config_m8.py::"
             "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
@@ -19256,8 +19256,8 @@ MUTANTS = (
         # 설정이 이미 기술하는 도구 · 프로브 프로그램을 설치 단계가 돌릴 수 있다
         name="m8-tools-argv-allows-described-tool",
         path="src/remote_ci_monitor/config.py",
-        old="    if name in described:\n",
-        new="    if False and name in described:\n",
+        old="    if folded in {d.casefold() for d in described}:\n",
+        new="    if False and folded in {d.casefold() for d in described}:\n",
         tests=(
             "tests/test_tool_config_m8.py::"
             "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
@@ -19286,8 +19286,8 @@ MUTANTS = (
         # 기준값을 모르는데(null) 「같다」 로 낸다
         name="m8-match-uncompared-is-same",
         path="src/remote_ci_monitor/core/capability.py",
-        old="    if reference is None:\n        return MATCH_UNCOMPARED\n",
-        new="    if reference is None:\n        return MATCH_SAME\n",
+        old="    if not reference:\n        return MATCH_UNCOMPARED\n",
+        new="    if not reference:\n        return MATCH_SAME\n",
         tests=(
             "tests/test_tool_versions_m8.py::"
             "test_in95_without_local_lanes_every_applying_machine_is_uncompared",
@@ -19298,8 +19298,8 @@ MUTANTS = (
         # 이 컴퓨터의 프로브가 오류 · 시한 초과인데 「같다」 로 낸다
         name="m8-here-error-counts-same",
         path="src/remote_ci_monitor/core/capability.py",
-        old="    if state != PROBE_OK or value is None:\n        return MATCH_UNCOMPARED\n",
-        new="    if state != PROBE_OK or value is None:\n        return MATCH_SAME\n",
+        old="    if state != PROBE_OK or not value:\n        return MATCH_UNCOMPARED\n",
+        new="    if state != PROBE_OK or not value:\n        return MATCH_SAME\n",
         tests=(
             "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
             "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
@@ -19320,11 +19320,8 @@ MUTANTS = (
         # 적용 여부를 무시한다 — 모든 프로브가 적용된다
         name="m8-not-needed-drawn-as-missing",
         path="src/remote_ci_monitor/capabilities.py",
-        old=(
-            "                                    name in applies, references.get(name), "
-            "p.state, p.value\n"
-        ),
-        new="                                    True, references.get(name), p.state, p.value\n",
+        old="                                    name in applies,\n",
+        new="                                    True,\n",
         tests=(
             "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
             "tests/test_tool_versions_m8.py::"
@@ -19512,6 +19509,133 @@ MUTANTS = (
             "test_in155_a_browser_token_dies_with_the_token_that_asked",
             "tests/test_login_link_m8.py::"
             "test_in155_a_browser_token_whose_parent_row_is_gone_is_dead",
+        ),
+    ),
+    # ── M8 PR2 격리 검토 1라운드(batch-2) ──
+    Mutant(
+        # 부모를 그 토큰이 아니라 이름으로만 본다 — 다시 짝지으면 죽은 브라우저 토큰이 되살아난다
+        name="m8-browser-token-bound-by-name-only",
+        path="src/remote_ci_monitor/store.py",
+        old='        return row is not None and hmac.compare_digest(row["sha256"], sha256)\n',
+        new="        return row is not None\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_does_not_come_back_when_its_parents_name_is_paired_again",
+            "tests/test_login_link_m8.py::"
+            "test_in155_replacing_the_parent_kills_the_browser_token_even_without_a_revoke",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_child_dies_when_its_browser_parent_is_issued_again",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_made_before_the_parent_was_replaced_makes_no_token",
+        ),
+    ),
+    Mutant(
+        # 깊이 상한이 표 교환에는 걸리지 않는다 — 나자마자 죽은 토큰을 돌려준다
+        name="m8-login-exchange-skips-chain-depth",
+        path="src/remote_ci_monitor/store.py",
+        old="                and self._parent_alive(parent, 1)\n",
+        new="",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_past_the_depth_limit_is_refused_not_given_dead",
+        ),
+    ),
+    Mutant(
+        # 이어 쓴 값(시한 초과)을 잰 값으로 센다 — 「일치」 가 나온다
+        name="m8-stale-probe-counts-as-measured",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                                    cap.PROBE_TIMEOUT if p.stale else p.state,\n",
+        new="                                    p.state,\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_timed_out_probe_carrying_its_old_value_is_not_a_match",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 자신의 이어 쓴 값이 기준값이 된다
+        name="m8-stale-local-value-is-reference",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            if p.state == cap.PROBE_OK and p.value and not p.stale\n",
+        new="            if p.state == cap.PROBE_OK and p.value\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in16_a_carried_local_value_is_not_the_reference",
+        ),
+    ),
+    Mutant(
+        # 빈 글도 값으로 센다 — 둘 다 비면 「같다」
+        name="m8-empty-output-counts-as-value",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if not reference:\n        return MATCH_UNCOMPARED\n",
+        new="    if reference is None:\n        return MATCH_UNCOMPARED\n",
+        tests=("tests/test_tool_versions_m8.py::test_in140_an_empty_probe_output_is_no_value",),
+    ),
+    Mutant(
+        # 이름의 대소문자를 가린다 — `/bin/BASH` 가 통과한다
+        name="m8-refusal-case-sensitive",
+        path="src/remote_ci_monitor/config.py",
+        old="    folded = name.casefold()\n",
+        new="    folded = name\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_the_refusal_ignores_case_and_covers_versioned_interpreters_and_wrappers",
+        ),
+    ),
+    Mutant(
+        # 되풀이 안의 되풀이를 거절하지 않는다 — 서브의 doctor 가 멈출 수 있다
+        name="m8-capture-backtrack-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="    if backtracks(p.parse(pattern), False):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_that_can_backtrack_forever_is_refused",
+        ),
+    ),
+    Mutant(
+        # 짝짓기로 만든 토큰도 우리 브라우저 행으로 본다 — 교환이 덮어쓴다
+        name="m8-paired-token-taken-as-browser",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.pair_id is not None:"
+            "  # 짝짓기로 만든 토큰은 어느 컴퓨터의 것이든 우리 행이 아니다\n"
+            "            return False\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_paired_clients_own_token_is_never_taken_as_a_browser_row",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터에 없는 프로브인데 도구는 있는 경우가 두 목록에서 사라진다
+        name="m8-missing-probe-vanishes",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            if word != capcore.MATCH_MISSING or name not in applying:\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_an_applying_probe_missing_while_its_tool_is_present_is_listed",
+        ),
+    ),
+    Mutant(
+        # 메인의 기준값에는 홈 경로 가리기를 안 한다
+        name="m8-doctor-reference-unmasked",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            else {k: self.mask_ref(v) for k, v in spec.references.items()}\n",
+        new="            else dict(spec.references)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in22_the_main_value_is_masked_like_the_local_one",
+        ),
+    ),
+    Mutant(
+        # 깊이 중첩한 본문이 500 이 된다
+        name="m8-login-nested-body-is-500",
+        path="src/remote_ci_monitor/server.py",
+        old="        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:\n",
+        new="        except (UnicodeDecodeError, json.JSONDecodeError) as e:\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_a_deeply_nested_body_is_the_same_403_and_leaves_no_error",
         ),
     ),
 )

@@ -32,7 +32,7 @@ of a key bumps that number and is listed here.
   token named `<asking token>-web` without any token, and the answer to every refusal is the same
   403 `ticket_bad`. A ticket is not a token and is only ever kept as a hash. One computer has one
   browser token, a second exchange replaces the first, and the token dies with the token that
-  asked for it. A token has at most five live tickets. A hand-made token of the same name is never
+  asked for it: that very token, so pairing the same name again does not bring it back. A token has at most five live tickets. A hand-made token of the same name is never
   touched. No database change. Nothing prints a link yet; the installer and `rcm web` come with a
   later change.
 - **This repository's checks can run on a Linux worker as an extra rcm job.**

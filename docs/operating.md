@@ -507,7 +507,7 @@ ones you do not know.
 | `rcm_requirements` | rows of `name` `state` (`ok` `warn` `fail` `info` `unknown`) `detail` `needed_for` `install` |
 | `presets` | rows of `name` `applies` (`pool` `any-capable` `not_coming` `other_pool` `local_lane_only` `unknown`) `state` `missing` (`tool` `install` `docs`) `checks` `code` `tools` `warn` `note` `shell_differs` |
 | `probes` | probe name → `state` `value`, and for the worker role `reference` (what the coordinator itself measured for that probe, `null` when it did not) and `applies` (a preset this machine can receive requires a tool whose `version_probe` is this probe) |
-| `to_install` · `versions_unknown` | role `worker`; `[]` for the other roles; not part of the exit code. `to_install`: rows of `tool` `reason` (`missing`: a tool a preset of this machine requires is not here; `differs`: its probe value differs from the coordinator's) `presets` `install` (the text of `[[tools]]` for this OS, else `any`; `null` when there is none) `docs` `here` `coordinator` `method` (`{steps, admin, bin_dirs}` with `{version}` filled in and every step checked again, `null` when the config has no steps for this OS; a step that fails the check leaves `null` and a `method_refused` line). `versions_unknown`: rows of `probe` `why` for an applying probe that could not be compared: `old_server` (the spec has no `reference` at all), `no_coordinator_value` (the coordinator sent `null`: no local lanes, or not measured yet), `here_error` (the probe failed or timed out here). rcm lists the steps; nothing in this version runs them |
+| `to_install` · `versions_unknown` | role `worker`; `[]` for the other roles; not part of the exit code. `to_install`: rows of `tool` `reason` (`missing`: a tool a preset of this machine requires is not here; `differs`: its probe value differs from the coordinator's) `presets` `install` (the text of `[[tools]]` for this OS, else `any`; `null` when there is none) `docs` `here` `coordinator` `method` (`{steps, admin, bin_dirs}` with `{version}` filled in and every step checked again, `null` when the config has no steps for this OS; a step that fails the check leaves `null` and a `method_refused` line). `versions_unknown`: rows of `probe` `why` for an applying probe that could not be compared: `old_server` (the spec has no `reference` at all), `no_coordinator_value` (the coordinator sent `null`: no local lanes, or not measured yet), `here_error` (the probe failed, printed nothing, timed out, or is missing here although the tool is present). rcm lists the steps; nothing in this version runs them |
 | `remote_machines` | coordinator roles: rows of `name` `pool` `alive` `eligible` `presets`, each `null` when the server does not say; else `null` |
 | `summary` | counts of `ready` `needs_check` `missing` `unknown` among presets that come to this machine, and `applies_unknown`: presets the server does not say whether they come here |
 | `problems` · `undecided` · `warnings` | the lines behind exit 1, exit 3 and the warnings; every `unknown` preset that might come, `unknown` probe and `unknown` row of rcm's own needs has its line in `undecided` |
@@ -1965,9 +1965,15 @@ The token is named `<asking token>-web` and has the kind of the asking token (an
 ticket gives an admin token; a worker's gives a client token). A computer has **one** browser
 token: exchanging a second ticket replaces the first, which then answers 401. If a token of that
 name was made by hand (or is another kind), it is left alone and the new one is `<name>-2`. The
-browser token lives as long as the token that asked: `rcm token revoke` of the asker, or removing
-that device, ends the browser token too. A token has at most five live tickets; a sixth one
-replaces the oldest. The browser tokens show in the [list of connected
+browser token lives as long as the token that asked, that very token: `rcm token revoke` of the
+asker, or removing that device, ends it, and pairing the same name again (`--replace`) does not
+bring it back. A ticket made before that is refused too. A token has at most five live tickets; a
+sixth one replaces the oldest. A token made by pairing is never taken over by an exchange, even if
+it is named `<asker>-web`.
+
+The address check reads the connection's own source address, never a forwarded header. Behind a
+reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
+there: do not put this route behind a proxy that sits on the coordinator itself. The browser tokens show in the [list of connected
 devices](#connected-devices-list-them-and-remove-one).
 
 ## Security notes
