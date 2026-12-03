@@ -1,0 +1,711 @@
+{
+ "about": "M11 PR2 worker tree cache — the cache path, the usable limit (setting, free space and a 10 GiB floor), the 512-per-request split, eviction order, the 7-day and 1-hour sweeps and the manifests the worker refuses (every refusal is a fall back to GET /tree). Python: tests/test_tree_cache_m11.py; Rust (PR4) must give the same answers.",
+ "source": [
+  "docs/m11-workplan.md:828-889",
+  "src/remote_ci_monitor/tree_cache.py"
+ ],
+ "cases": [
+  {
+   "id": "path_two_char_shard",
+   "input": {
+    "fn": "cache_path",
+    "sha": "ab00000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expect": {
+    "path": "tree-cache/ab/ab00000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "id": "path_zero_shard",
+   "input": {
+    "fn": "cache_path",
+    "sha": "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expect": {
+    "path": "tree-cache/00/00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   }
+  },
+  {
+   "id": "limit_plenty_of_room",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 0,
+    "free_bytes": 107374182400
+   },
+   "expect": {
+    "mode": "cache",
+    "limit": 4294967296
+   }
+  },
+  {
+   "id": "limit_floor_leaves_32_mib",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 0,
+    "free_bytes": 10770972672
+   },
+   "expect": {
+    "mode": "skip",
+    "limit": 33554432
+   }
+  },
+  {
+   "id": "limit_cache_counts_as_room",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 2147483648,
+    "free_bytes": 9663676416
+   },
+   "expect": {
+    "mode": "cache",
+    "limit": 1073741824
+   }
+  },
+  {
+   "id": "limit_below_the_floor",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 0,
+    "free_bytes": 5368709120
+   },
+   "expect": {
+    "mode": "skip",
+    "limit": 0
+   }
+  },
+  {
+   "id": "limit_exactly_64_mib_is_used",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 0,
+    "free_bytes": 10804527104
+   },
+   "expect": {
+    "mode": "cache",
+    "limit": 67108864
+   }
+  },
+  {
+   "id": "limit_one_byte_short_of_64_mib_is_skipped",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 0,
+    "free_bytes": 10804527103
+   },
+   "expect": {
+    "mode": "skip",
+    "limit": 67108863
+   }
+  },
+  {
+   "id": "limit_setting_wins_when_smaller",
+   "input": {
+    "fn": "usable_limit",
+    "max_bytes": 4294967296,
+    "cache_bytes": 3221225472,
+    "free_bytes": 21474836480
+   },
+   "expect": {
+    "mode": "cache",
+    "limit": 4294967296
+   }
+  },
+  {
+   "id": "chunks_none",
+   "input": {
+    "fn": "chunks",
+    "count": 0
+   },
+   "expect": {
+    "sizes": []
+   }
+  },
+  {
+   "id": "chunks_one",
+   "input": {
+    "fn": "chunks",
+    "count": 1
+   },
+   "expect": {
+    "sizes": [
+     1
+    ]
+   }
+  },
+  {
+   "id": "chunks_exactly_512",
+   "input": {
+    "fn": "chunks",
+    "count": 512
+   },
+   "expect": {
+    "sizes": [
+     512
+    ]
+   }
+  },
+  {
+   "id": "chunks_513",
+   "input": {
+    "fn": "chunks",
+    "count": 513
+   },
+   "expect": {
+    "sizes": [
+     512,
+     1
+    ]
+   }
+  },
+  {
+   "id": "chunks_1500",
+   "input": {
+    "fn": "chunks",
+    "count": 1500
+   },
+   "expect": {
+    "sizes": [
+     512,
+     512,
+     476
+    ]
+   }
+  },
+  {
+   "id": "evict_oldest_first_down_to_90_percent",
+   "input": {
+    "fn": "evict",
+    "limit": 3000,
+    "entries": [
+     {
+      "sha": "e1",
+      "size": 1000,
+      "mtime": 10
+     },
+     {
+      "sha": "e2",
+      "size": 1000,
+      "mtime": 20
+     },
+     {
+      "sha": "e3",
+      "size": 1000,
+      "mtime": 30
+     },
+     {
+      "sha": "e4",
+      "size": 1000,
+      "mtime": 40
+     },
+     {
+      "sha": "e5",
+      "size": 1000,
+      "mtime": 50
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "e1",
+     "e2",
+     "e3"
+    ]
+   }
+  },
+  {
+   "id": "evict_nothing_when_within_the_limit",
+   "input": {
+    "fn": "evict",
+    "limit": 5000,
+    "entries": [
+     {
+      "sha": "e1",
+      "size": 1000,
+      "mtime": 10
+     },
+     {
+      "sha": "e2",
+      "size": 1000,
+      "mtime": 20
+     },
+     {
+      "sha": "e3",
+      "size": 1000,
+      "mtime": 30
+     },
+     {
+      "sha": "e4",
+      "size": 1000,
+      "mtime": 40
+     },
+     {
+      "sha": "e5",
+      "size": 1000,
+      "mtime": 50
+     }
+    ]
+   },
+   "expect": {
+    "delete": []
+   }
+  },
+  {
+   "id": "evict_everything_when_the_limit_is_zero",
+   "input": {
+    "fn": "evict",
+    "limit": 0,
+    "entries": [
+     {
+      "sha": "e5",
+      "size": 1000,
+      "mtime": 50
+     },
+     {
+      "sha": "e4",
+      "size": 1000,
+      "mtime": 40
+     },
+     {
+      "sha": "e3",
+      "size": 1000,
+      "mtime": 30
+     },
+     {
+      "sha": "e2",
+      "size": 1000,
+      "mtime": 20
+     },
+     {
+      "sha": "e1",
+      "size": 1000,
+      "mtime": 10
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "e1",
+     "e2",
+     "e3",
+     "e4",
+     "e5"
+    ]
+   }
+  },
+  {
+   "id": "evict_ties_go_by_name",
+   "input": {
+    "fn": "evict",
+    "limit": 1000,
+    "entries": [
+     {
+      "sha": "d",
+      "size": 400,
+      "mtime": 5
+     },
+     {
+      "sha": "b",
+      "size": 400,
+      "mtime": 5
+     },
+     {
+      "sha": "a",
+      "size": 400,
+      "mtime": 5
+     },
+     {
+      "sha": "c",
+      "size": 400,
+      "mtime": 5
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "a",
+     "b"
+    ]
+   }
+  },
+  {
+   "id": "evict_a_blob_bigger_than_the_limit",
+   "input": {
+    "fn": "evict",
+    "limit": 1000,
+    "entries": [
+     {
+      "sha": "big",
+      "size": 2000,
+      "mtime": 1
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "big"
+    ]
+   }
+  },
+  {
+   "id": "idle_older_than_seven_days_goes",
+   "input": {
+    "fn": "idle",
+    "now": 1800000000,
+    "entries": [
+     {
+      "sha": "old",
+      "mtime": 1799308800
+     },
+     {
+      "sha": "edge",
+      "mtime": 1799395200
+     },
+     {
+      "sha": "fresh",
+      "mtime": 1799913600
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "old"
+    ]
+   }
+  },
+  {
+   "id": "parts_older_than_an_hour_go",
+   "input": {
+    "fn": "parts",
+    "now": 1800000000,
+    "entries": [
+     {
+      "name": "a.part",
+      "mtime": 1799992800
+     },
+     {
+      "name": "b.part",
+      "mtime": 1799996400
+     },
+     {
+      "name": "c.part",
+      "mtime": 1799999990
+     }
+    ]
+   },
+   "expect": {
+    "delete": [
+     "a.part"
+    ]
+   }
+  },
+  {
+   "id": "manifest_plain_tree",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      },
+      {
+       "path": "d/b.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877"
+      }
+     ],
+     "links": [
+      {
+       "path": "l",
+       "target": "a.txt"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "ok"
+   }
+  },
+  {
+   "id": "manifest_link_to_the_root_is_inside",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [],
+     "links": [
+      {
+       "path": "d/l",
+       "target": ".."
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "ok"
+   }
+  },
+  {
+   "id": "manifest_dot_dot_component",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "../escape.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_absolute_path",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "/escape/abs.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_chain_out_of_the_workspace",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [],
+     "links": [
+      {
+       "path": "d/l",
+       "target": ".."
+      },
+      {
+       "path": "e",
+       "target": "d/l/.."
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_duplicate_path",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      },
+      {
+       "path": "a.txt",
+       "mode": 420,
+       "size": 2,
+       "sha256": "3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_file_and_directory",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      },
+      {
+       "path": "a/b",
+       "mode": 420,
+       "size": 2,
+       "sha256": "3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_dot_git",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": ".git/config",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_backslash",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a\\b",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_nul",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a\u0000b",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_empty_component",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a//b",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_bad_hash",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a",
+       "mode": 420,
+       "size": 2,
+       "sha256": "XYZ"
+      }
+     ],
+     "links": []
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_absolute_link_target",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [],
+     "links": [
+      {
+       "path": "l",
+       "target": "/etc/passwd"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_loop",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [],
+     "links": [
+      {
+       "path": "a",
+       "target": "b"
+      },
+      {
+       "path": "b",
+       "target": "a"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  }
+ ]
+}
