@@ -1303,8 +1303,8 @@ def _step_text_problem(value: str) -> str | None:
     막는다. 거절하는 이유 하나를 돌려준다."""
     from remote_ci_monitor.core.progress import clean_line
 
-    fenced = f"|{value}|"
-    if clean_line(fenced) != fenced or any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+    edged = f"|{value}|"
+    if clean_line(edged) != edged or any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
         return "has a control character (one line of text, no escapes or bidi controls)"
     if len(value) > TOOL_TEXT_MAX:
         return f"is longer than {TOOL_TEXT_MAX} characters"
