@@ -444,7 +444,7 @@ from test_server_m5n import (  # noqa: E402 — 위의 순수 시험이 먼저 �
     ok_probe,
 )
 
-NAMES = ["scripted", "needy", "gitonly", "role", "plain", "pooled"]
+NAMES = ["scripted", "needy", "gitonly", "role", "plain", "pooled", "chk", "pooledchk"]
 SERVER_SCRIPT = os.path.abspath(__file__)  # 분배기(이 서버)에 실제로 있는 절대 경로
 
 
@@ -487,6 +487,18 @@ argv = ["true"]
 [[presets]]
 name = "pooled"
 pool = "mac2"
+argv = ["/bin/sh", "{script}"]
+
+[[presets]]
+name = "chk"
+source_modes = ["git_ref"]
+repo = "app"
+argv = ["true"]
+
+[[presets]]
+name = "pooledchk"
+pool = "mac2"
+checks = ["chk"]
 argv = ["/bin/sh", "{script}"]
 """
 
@@ -746,15 +758,21 @@ def test_pk79_a_job_blocked_by_an_unfixable_reason_stays_no_capable_machine(srv)
     assert srv.row(jid)["reason"] == "no_capable_machine"
 
 
-def test_pk62_a_pool_preset_is_still_claimed_by_a_worker_the_new_lines_would_reject(srv):
-    """PK62(서버) — `pool` 프리셋은 새 판정으로는 못 도는(스크립트 없음) 워커도 오늘처럼 집는다.
-    새 이유는 정보로만 나온다."""
-    report_worker(srv, pool="mac2", presets={"pooled": {"missing_paths": [SERVER_SCRIPT]}})
-    v = verdict_of(srv, "build-02", "pooled")
-    assert (v["state"], v["code"]) == ("ineligible", "script_missing")
-    jid = srv.queued("pooled")
+def test_pk62_a_pool_preset_with_checks_is_still_claimed_by_a_worker_the_new_lines_reject(srv):
+    """PK62(서버) — `checks` 가 있는 `pool` 프리셋과, 새 판정으로는 못 도는(스크립트 없음) 워커.
+    점검은 통과했다. 그 워커가 오늘처럼 풀 잡을 집는다 — 새 이유는 정보로만 나오고 새 코드는
+    `_TOOL_CODES` 쪽 묶음이다(`m7-pool-jobs-gated-by-new-codes`)."""
+    report_worker(srv, pool="mac2", presets={"pooledchk": {"missing_paths": [SERVER_SCRIPT]}})
+    pooled = srv.queued("pooledchk")
+    assert srv.claim("build-02")[0] == 204  # 점검이 먼저다 — 오늘 `check_needed` 로 걸리는 그대로
+    assert verdict_of(srv, "build-02", "pooledchk")["code"] == "check_needed"
+    check = srv.queued("chk", machine="build-02", git=True)
+    assert srv.claimed("build-02") == check
+    assert srv.finish("build-02", check, "succeeded", exit_code=0)[0] == 200
+    v = verdict_of(srv, "build-02", "pooledchk")
+    assert (v["state"], v["code"]) == ("ineligible", "script_missing"), v
     status, body = srv.claim("build-02")
-    assert status == 200 and body["job"]["id"] == jid, body
+    assert status == 200 and body["job"]["id"] == pooled, body
 
 
 def test_pk8_one_code_names_the_reason_on_every_surface(srv):
@@ -880,3 +898,26 @@ def test_a_remote_lane_remembers_the_monotonic_time_it_last_asked(srv):
     assert srv.app.lane_asked_at("build-02", 1) == first + 7
     assert srv.app.lane_asked_at("build-02", 2) is None
     assert srv.app.lane_asked_at("mbp", 1) is None
+
+
+def test_the_cli_says_each_new_reason_with_the_numbers_the_server_sent():
+    """`rcm machines` · `rcm run` 의 한 줄(`verdict_text`)이 새 코드 여덟을 코드 그대로가 아니라
+    말로 내고, 웹의 영어 글(`place.*`)과 같은 문장이다(PK8 — 어느 표면이든 같은 이유)."""
+    from remote_ci_monitor.core.render_text import verdict_text
+
+    cases = [
+        ("os_mismatch", {"need": ["darwin"], "have": "linux"}, "needs darwin, is linux"),
+        ("script_missing", {"names": ["rcm-ci.sh"]}, "script rcm-ci.sh missing"),
+        ("repo_not_on_machine", {"repo": "app"}, "no app repo"),
+        ("needs_secrets", {}, "needs secrets (runs on the server only)"),
+        ("disk_short", {"need_gb": 20, "free_gb": 7.5}, "disk 7.5 GB free, needs 20 GB"),
+        ("memory_short", {"need_gb": 8, "free_gb": 3.1}, "memory 3.1 GB free, needs 8 GB"),
+        ("gpu_busy", {"max": 50, "util": 99}, "GPU 99% busy (max 50%)"),
+        ("gpu_busy", {"max": 50, "util": None, "note": "no_gpu"}, "no GPU"),
+        ("facts_missing", {"facts": ["disk", "memory"]}, "unknown: disk, memory"),
+    ]
+    for code, detail, want in cases:
+        assert verdict_text(code, detail, "ineligible") == want, code
+    # 모르는 값은 지어내지 않는다 — 칸이 비면 `—`
+    assert verdict_text("disk_short", {}, "ineligible") == "disk — free, needs —"
+    assert verdict_text("script_missing", {}, "ineligible") == "script — missing"

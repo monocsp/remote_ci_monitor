@@ -1070,6 +1070,8 @@
   // ── 머신 배치 (M5n §7.3 · §8.3) ──
   // 서버가 보낸 이름(머신 · 프리셋 · 도구 · 프로브 값)은 두 언어 모두 그대로다. 사유 낱말만 카탈로그에서.
 
+  /** `12.5` → `12.5 GB`. 숫자가 아니면 `—`. */
+  function gbText(v) { return isNum(v) ? v + " GB" : DASH; }
   /** 판정 하나의 짧은 사유(가정 C3). 모르는 코드는 코드 그대로 — 새 서버 + 옛 화면에서 빈칸보다 낫다. */
   function placementReason(state, code, detail, lang) {
     var d = detail && typeof detail === "object" ? detail : {};
@@ -1091,6 +1093,20 @@
       case "fingerprint_unknown": return T(lang, "place.fingerprint_unknown");
       // 분배 전용 서버(`lanes = 0`)의 `@local` — 갈 곳 잃은 잡의 이유(M5t-a 결정 243)
       case "no_local_lanes": return T(lang, "place.no_local_lanes");
+      // M7 — 돌 수 있나의 새 줄 여덟(결정 520~523). 숫자는 서버가 낸 그대로, 단위만 붙인다
+      case "os_mismatch": return T(lang, "place.os_mismatch", {
+        need: Array.isArray(d.need) && d.need.length ? d.need.join(", ") : DASH, os: d.have == null ? DASH : String(d.have) });
+      case "script_missing": return T(lang, "place.script_missing", {
+        names: Array.isArray(d.names) && d.names.length ? d.names.join(", ") : DASH });
+      case "repo_not_on_machine": return T(lang, "place.repo_not_on_machine", { repo: d.repo == null ? DASH : String(d.repo) });
+      case "needs_secrets": return T(lang, "place.needs_secrets");
+      case "disk_short": return T(lang, "place.disk_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
+      case "memory_short": return T(lang, "place.memory_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
+      case "gpu_busy": return d.note === "no_gpu" || d.util == null
+        ? T(lang, "place.no_gpu")
+        : T(lang, "place.gpu_busy", { pct: d.util + "%", max: d.max == null ? DASH : d.max });
+      case "facts_missing": return T(lang, "place.facts_missing", {
+        names: Array.isArray(d.facts) && d.facts.length ? d.facts.join(", ") : DASH });
       default: return code || state || DASH;
     }
   }
@@ -1113,7 +1129,9 @@
   //: 펼친 배치 블록이 처음 보이는 머신 수(Codex 가독성 검토 2번). 나머지는 「나머지 N대 보기」 뒤에.
   var PLACE_SHOWN = 5;
   var PLACE_GROUPS = ["tool_missing", "workspace_tool", "check_failed", "check_running", "check_needed",
-    "check_recheck", "report_missing", "report_stale", "fingerprint_unknown"];
+    "check_recheck", "report_missing", "report_stale", "fingerprint_unknown",
+    "os_mismatch", "script_missing", "repo_not_on_machine", "needs_secrets", "disk_short", "memory_short",
+    "gpu_busy", "facts_missing"];
   /** 판정 하나의 묶음 열쇠 — 짧은 사유(`placementReason`)와 같은 갈래로 나눈다. */
   function placementGroupKey(n) {
     if (n.state === "down" || n.code === "worker_down") return "down";

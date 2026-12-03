@@ -573,7 +573,35 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
         return "fingerprint unknown"
     if code == "no_local_lanes":  # 분배 전용 서버의 `@local`(M5t-a 결정 243)
         return "no local lanes (lanes = 0)"
+    # M7 — 돌 수 있나의 새 줄 여덟(결정 520~523). 숫자와 이름은 서버가 보낸 그대로, 없으면 `—`
+    if code == "os_mismatch":
+        need = ", ".join(str(x) for x in (d.get("need") or [])) or DASH
+        return f"needs {need}, is {d.get('have') or DASH}"
+    if code == "script_missing":
+        names = ", ".join(str(x) for x in (d.get("names") or [])) or DASH
+        return f"script {names} missing"
+    if code == "repo_not_on_machine":
+        return f"no {d.get('repo') or DASH} repo"
+    if code == "needs_secrets":
+        return "needs secrets (runs on the server only)"
+    if code in ("disk_short", "memory_short"):
+        label = "disk" if code == "disk_short" else "memory"
+        return f"{label} {_gb(d.get('free_gb'))} free, needs {_gb(d.get('need_gb'))}"
+    if code == "gpu_busy":
+        if d.get("note") == "no_gpu" or d.get("util") is None:
+            return "no GPU"
+        return f"GPU {_gb(d.get('util'), '%')} busy (max {_gb(d.get('max'), '%')})"
+    if code == "facts_missing":
+        facts = ", ".join(str(x) for x in (d.get("facts") or [])) or DASH
+        return f"unknown: {facts}"
     return str(code) if code else DASH
+
+
+def _gb(value: Any, unit: str = " GB") -> str:
+    """`7.5` → `7.5 GB`(`unit` 은 `%` 도 된다). 수가 아니면 `—`: 모르는 값을 0 으로 짓지 않는다."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return DASH
+    return f"{value:g}{unit}"
 
 
 def placement_note_text(note: Mapping[str, Any]) -> str:
