@@ -352,16 +352,138 @@ chmod 600 ~/.config/rcm/client.toml
 
 모든 줄이 `ok` 여야 한다. `warn` 줄은 알림이지 실패가 아니다. `rcm check` 는 그래도 0 으로 끝난다.
 
+### Windows
+
+rcm 은 Windows 11 에서 바로 돈다. 작업을 보낼 수도 있고 워커로 작업을 돌릴 수도 있다. 큐를 맡는
+코디네이터는 macOS 나 Linux 에 둔다(WSL 은 Linux 로 친다). 코디네이터의 명령을 Windows 에서 치면
+아무것도 쓰기 전에 한 줄을 찍고 종료 코드 2 로 멈춘다:
+
+```
+rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+```
+
+**Windows 에 바로 깔까, WSL 안에 깔까?** 돌릴 작업에 무엇이 필요한지 보고 고른다.
+
+| | Windows 에 바로 | [WSL 안에](#windows-wsl) |
+|---|---|---|
+| 작업 보내기 | 된다 | 된다 |
+| 돌릴 수 있는 작업 | Windows 프로그램: `.exe`, `.cmd`, PowerShell, Python | Linux 프로그램과 `sh` · `bash` 스크립트 |
+| 설치 | 아래 순서대로 한다 | 스크립트가 한다 |
+
+한 컴퓨터에 둘 다 두어도 된다. rcm 은 이 둘을 머신 둘로 본다. 그래서
+[`concurrency_scope = "host"`](configuration.md#concurrency-groups-across-machines-concurrency_scope)
+그룹의 작업도 양쪽에서 하나씩 함께 돌 수 있다.
+
+1. **Python 과 git.** PowerShell 에서 친다. Microsoft Store 에서 받은 Python 으로는 워커를 띄울 수
+   없어서 setup 이 거절한다.
+
+   ```powershell
+   winget install --id Python.Python.3.12
+   winget install --id Git.Git
+   ```
+
+2. **rcm.** Windows 에 바로 까는 워커를 한 줄로 설치하는 스크립트는 아직 없으므로 rcm 을 손으로 깐다.
+   먼저 PowerShell 창을 새로 열고, `ensurepath` 뒤에 한 번 더 새로 연다:
+
+   ```powershell
+   py -m pip install --user pipx
+   py -m pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+   Windows 에 바로 깐 rcm 에서는 서버 버전 따라가기가 아직 되지 않으므로, 서버가 쓰는 판을 깔고(위
+   주소 끝에 `@v<version>` 을 붙인다) 서버를 올릴 때마다 워커를 멈춘 뒤 다시 깐다.
+3. **작업을 보내려면.** 코디네이터에서 `rcm pair --client` 를 치면 한 번 쓰는 코드가 나온다. 그다음
+   이 컴퓨터에서 친다:
+
+   ```powershell
+   rcm setup --role client --pair --server http://192.0.2.10:8787
+   rcm check
+   ```
+
+4. **작업을 돌리려면.** 코디네이터에서 `rcm pair --worker --pool windows` 를 치고 아래 줄을 친다. 풀을
+   따로 두면 다른 머신의 풀로 가는 작업이 이 컴퓨터로 오지 않는다. `placement = "any-capable"` 프리셋은
+   필요한 도구가 여기 있으면 그래도 올 수 있다.
+
+   ```powershell
+   rcm setup --role worker --pair --lanes 1 --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   먼저 시험해 보려면 이 창에서 `rcm worker` 를 친다. Ctrl-C 로 멈춘다.
+5. **Windows 와 함께 시작하기.** setup 은 작업 스케줄러에 넣을 파일을 쓰고 아래와 같은 줄을 찍는다.
+   찍힌 줄을 관리자 PowerShell 창에 한 번 붙여 넣는다:
+
+   ```powershell
+   schtasks /Create /TN 'com.remote-ci-monitor.worker' /XML '<setup 이 쓴 파일>'
+   ```
+
+   이 예약 작업은 등록한 순간과 Windows 가 켜질 때마다 워커를 띄운다. 내 계정으로 돌고, 암호를
+   저장하지 않고, 관리자 권한도 쓰지 않는다. 상태를 보고 멈추고 시작하고 지우는 줄도 setup 이 함께
+   찍는다. 예약 작업을 멈추면 돌던 작업도 강제로 끝난다. 로그는
+   `%USERPROFILE%\.local\share\rcm-worker\worker.log` 에 있다.
+6. **첫 작업.** 코디네이터의 `server.toml` 에 프리셋을 더하고 거기서 `rcm reload` 를 친다:
+
+   ```toml
+   [[presets]]
+   name = "windows-test"
+   pool = "windows"
+   argv = ["python", "-m", "unittest"]
+   requires = ["python"]
+   timeout_seconds = 1200
+   ```
+
+   그다음 아무 컴퓨터에서나 프로젝트 폴더로 가서 `rcm run windows-test` 를 친다. 워커에서
+   `rcm doctor --role worker` 를 치면 어떤 프리셋이 이 컴퓨터로 오고 어떤 도구가 없는지 나온다.
+
+#### Windows 에서 작업이 도는 방식
+
+- **`sh` 와 `bash` 가 있어야 한다.** `sh` 나 `bash` 로 시작하는 프리셋은 워커의 `PATH` 에 그 프로그램이
+  있어야 돈다. 처음 설정에 든 `ok` 도 그렇다. WSL 을 여는 `bash.exe` 는 rcm 이 bash 로 치지 않는다.
+  Windows 는 `.sh` 파일을 스스로 띄우지도 못한다. 이런 작업은 WSL 안의 워커에 맡긴다.
+- **`.cmd` 와 `.bat` 도구는 인자를 두 번 읽는다.** `cmd.exe` 가 프리셋 `argv` 의 `& | < > ^ %` 를 다시
+  읽으므로, 프로그램이 `.cmd` 나 `.bat` 이면 이 글자를 쓰지 않는다. 작업의 입력은 환경 변수로 가므로
+  상관없다.
+- **작업은 통째로 끝난다.** 명령이 끝나면 그 명령이 띄운 것도 모두 끝나고, 빌드 데몬도 남지 않는다.
+  워커가 멈추거나 죽어도 같다. 작업을 취소하면 먼저 Ctrl-Break 를 보내고 워커의 `grace_seconds` 만큼
+  기다린 뒤 강제로 끝낸다.
+- **Windows 가 담지 못하는 이름.** `aux.txt`, `a:b`, 점으로 끝나는 이름, `Readme.md` 와 `readme.md` 가
+  함께 있는 경우다. 이런 파일이 든 작업은 명령을 돌리기 전에 실패하고 로그에 그 파일의 이름이 나온다.
+  Windows 의 긴 경로 설정이 꺼져 있는데 경로가 너무 길 때도 같다. 심링크는 계정에 만들 권한이 없으면
+  같은 식으로 실패한다(개발자 모드를 켜면 만들 수 있다).
+- **결과 파일의 모드는 0644 다.** 스크립트나 프로그램을 macOS 나 Linux 에서 받아 쓰려면 `chmod +x` 를
+  친다.
+- **줄 끝.** `git_ref` 작업은 git 에 든 그대로 받는다. `rcm run` 은 내 디스크에 있는 그대로 보내므로 git
+  이 CRLF 로 바꿔 두었으면 CRLF 로 간다. `.gitattributes` 에 `*.sh text eol=lf` 를 적으면 셸 스크립트가
+  깨지지 않는다.
+- **도구를 새로 깔면 예약 작업을 다시 시작한다.** 나중에 깐 프로그램은 멈추는 줄과 시작하는 줄을 친
+  뒤에야 찾는다.
+- **예약 작업이 띄운 워커에는 화면이 없다.** 창을 여는 시험은 거기서 실패할 수 있다. 그런 시험은 내
+  창에서 `rcm worker` 를 띄워 돌린다. 네트워크 드라이브나 Windows 가 저장해 둔 git 암호도 쓰지 못할 수
+  있다. 비공개 저장소는 `[[repos]]` 에 `token_file` 을 적는다.
+
+#### Windows 에서 다른 점
+
+- **호스트 카드** 는 부하를 `—` 로 보인다. Windows 에는 load average 가 없다. 무거운 프로세스 목록도
+  비어 있다. 워커가 뜬 뒤의 첫 표본에는 CPU 값이 없고 다음 표본부터 나온다.
+- **토큰이 든 파일** 은 나와 SYSTEM 과 관리자만 열 수 있다. 다른 계정도 열 수 있는 파일이면 rcm 은 읽지
+  않고, 고치는 `icacls` 줄을 찍는다.
+- **Windows PowerShell 5.1 에서 글자가 깨질 때.** rcm 은 파이프에 UTF-8 로 쓰는데 그 PowerShell 은 다른
+  인코딩으로 읽는다. 먼저 `[Console]::OutputEncoding = [Text.Encoding]::UTF8` 을 친다. 창에 바로 찍는
+  글자는 깨지지 않는다.
+- **`--notify`** 는 Windows 에서 알림을 띄우지 않고 경고 한 줄을 찍는다.
+
+**확인하지 못했다.** Windows 11 컴퓨터(x64) 한 대의 터미널에서 워커와 클라이언트를 띄우고 시험용
+코디네이터를 상대로 짝짓기, 작업, 결과 파일, 취소를 돌려 보았다. 예약 작업은 아직 실제로 등록해 보지
+않았다. 그래서 로그인하지 않아도 켜지는 기능은 만들어 두었지만 Windows 를 재시작해서 확인하지 않았다.
+로그아웃, 절전, 배터리도 마찬가지다. Windows 10, Windows Server, ARM 은 해 보지 않았다.
+
 ### Windows (WSL)
 
-rcm 은 Windows 자체에서는 돌지 않는다. Windows 컴퓨터의 세션은 WSL 안에서 rcm 을 돌리고,
-네트워크에 있는 빌드 머신의 클라이언트가 된다. 같은 컴퓨터가
-[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)로 작업을 돌릴 수도 있다.
-Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고 종료 코드 2 로 곧바로 멈춘다:
-
-```
-rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
-```
+[Windows 에 바로 까는 길](#windows) 말고 Windows 컴퓨터를 쓰는 다른 길이다. rcm 은 WSL 안에서 평범한
+Linux 프로그램으로 돌고, 네트워크에 있는 빌드 머신의 클라이언트가 된다. 같은 컴퓨터가
+[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)로 작업을 돌릴 수도 있다. 작업이 `sh` 나
+`bash` 스크립트이면 이쪽을 고른다.
 
 1. **Windows 11 의 WSL2 에 Ubuntu.** WSL 안에 Python 3.11.4 이상이 있어야 한다. Ubuntu 24.04 는
    Python 3.12 를 담고 있어서 된다. Ubuntu 22.04 는 Python 3.10 이라 안 된다.

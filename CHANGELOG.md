@@ -22,8 +22,7 @@ of a key bumps that number and is listed here.
   WSL running. It asks for no administrator rights, has no time limit, goes on while on battery, and
   starts the holder again when it dies. It exits 1 with one line when the distribution does not
   exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
-  steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
-  Windows is still not supported.
+  steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl).
   ([#345](https://github.com/monocsp/remote_ci_monitor/pull/345))
 - **One run turns a Windows 11 computer into a worker.** `examples/windows/install-rcm-worker.ps1`
   (or a double-click on `install-rcm-worker.cmd`) installs WSL2 and Ubuntu 24.04 when they are
@@ -39,13 +38,21 @@ of a key bumps that number and is listed here.
   Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
-- **Secret files on native Windows (M5y, groundwork).** `rcm` still refuses to run on Windows itself,
-  so nothing changes for users yet. The code that will read `client.toml` and `worker.toml` with a
-  token, save cancel tokens and keep a paired worker's state now checks the Windows access list. A
-  file that other accounts can open, or whose access list cannot be read, is refused with the
-  `icacls` line that fixes it. macOS and Linux keep the mode 600 rule.
-- **Host facts and the resource sample of a native Windows machine (M5y).** They are not in use yet:
-  `rcm` still refuses to start on Windows. `os` is `windows`, `load` is always `null` because Windows
+- **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
+  stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
+  before they write anything. `rcm setup --role worker` writes a Task Scheduler file that starts the
+  worker with Windows, and prints the line that registers it in an administrator window. Starting
+  without a sign-in has not been verified over a real restart yet. A job ends with everything it
+  started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is
+  refused, and the job's log names the file. Jobs for `sh` or `bash` still belong on macOS, Linux or a
+  worker inside WSL. See [Windows](docs/usage.md#windows).
+- **rcm on Windows itself does not follow the server's version yet.** Install the server's release there
+  by hand after each upgrade.
+- **Secret files on Windows.** `client.toml` and `worker.toml` with a token, saved cancel tokens and a
+  paired worker's state can be opened by you, SYSTEM and administrators only. A file that other accounts
+  can open, or whose access list cannot be read, is refused with the `icacls` line that fixes it. macOS
+  and Linux keep the mode 600 rule.
+- **The host sample of a Windows machine.** `os` is `windows`, `load` is always `null` because Windows
   has no load average, and `cpu` is `null` in the first sample after a start. Memory, disk and an
   NVIDIA GPU are measured; the list of top processes is empty.
 
@@ -57,8 +64,7 @@ of a key bumps that number and is listed here.
   new [command reference](docs/commands.md), in English and Korean. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - A failed job shows its whole exit code up to 4294967295. Codes above 2147483647, which is how
-  Windows reports a crash, were shown as `exit ?`. This is groundwork for a native Windows worker,
-  which rcm still refuses to start. (M5y)
+  Windows reports a crash, were shown as `exit ?`. (M5y)
 
 ### Fixed
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new

@@ -60,6 +60,12 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 | `rcm init server\|client\|worker [--path PATH] [--force]` | write a config file from the template and nothing else. `client` needs `--server URL`; `worker` takes `--server` `--pool` `--lanes` `--name`, and `--service-file` to write a service file instead |
 | `rcm skills list` · `rcm skills install --into DIR [--force]` | the Claude Code skills rcm ships for [connecting a project](usage.md#the-store-tab-connecting-a-project) |
 
+On Windows itself these belong to the coordinator and stop with one line and exit 2: `rcm serve`,
+`rcm token`, `rcm init server`, `rcm gc --dry-run --config`, `rcm check --config`, and `rcm setup` or
+`rcm doctor` with the role `coordinator` or `coordinator-worker`. So do `rcm init worker --service-file`
+(use `rcm setup --role worker`) and a worker with `implementation = "rust"`. Everything else works
+there; see [Windows](usage.md#windows).
+
 ## Exit codes
 
 | `rcm run` · `rcm wait` exit | meaning |

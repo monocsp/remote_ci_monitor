@@ -6,12 +6,14 @@ usage.ko.md)이 같은 단계를 같은 번호로 말하는지, 문서가 인용
 같은지(코드에서 읽어 견준다) 본다.
 
 - WW4 사용 안내 3절의 「Windows (WSL)」: WSL2 Ubuntu 의 Python, pipx, `rcm setup --role client`,
-  NAT 망과 mirrored 망, Tailscale, 저장소 자리와 CRLF, `--notify`, 네이티브 Windows 의 한 줄.
-- WW5 README 두 언어: Ubuntu 의 apt pipx 한 줄과 Python 이 낮은 배포판의 uv 길, 「Windows is out of
-  scope」 문장의 새 절 링크. PEP 668 이 왜 막는지는 사용 안내의 Windows 절(WW4)이 말한다.
+  NAT 망과 mirrored 망, Tailscale, 저장소 자리와 CRLF, `--notify`.
+- WW5 README 두 언어: Ubuntu 의 apt pipx 한 줄과 Python 이 낮은 배포판의 uv 길, Windows 문장의 두 절
+  링크(네이티브와 WSL). PEP 668 이 왜 막는지는 사용 안내의 Windows 절(WW4)이 말한다.
 - WW6 여러 서버: 클라이언트는 고르지 않고 멈춘다, `--server` · `client.toml` · `server_name` 으로
   하나를 적는다, `rcm setup --role client` 는 네트워크를 뒤지지 않는다, `advertise_name` 은
   server.toml 에 적는다.
+- NW67 네이티브 Windows(docs/m5y-workplan.md): 사용 안내 3절의 「Windows」, 코드의 거절 문장,
+  거절하는 명령의 목록, 「지원하지 않는다」는 옛 문장이 없는지.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from remote_ci_monitor import cli
+from remote_ci_monitor.config import load_server_config
+from remote_ci_monitor.core import winrules
 from test_docs_m5t import anchors, flat, numbered, rcm_lines, steps
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +34,11 @@ README_KO = ROOT / "README.ko.md"
 USAGE = ROOT / "docs" / "usage.md"
 USAGE_KO = ROOT / "docs" / "usage.ko.md"
 CONFIGURATION = ROOT / "docs" / "configuration.md"
+OPERATING = ROOT / "docs" / "operating.md"
+COMMANDS = ROOT / "docs" / "commands.md"
+COMMANDS_KO = ROOT / "docs" / "commands.ko.md"
+TEMPLATE = ROOT / "src" / "remote_ci_monitor" / "templates" / "worker.toml"
+EXAMPLE = ROOT / "examples" / "worker.toml"
 CLI_SRC = ROOT / "src" / "remote_ci_monitor" / "cli.py"
 SETUP_SRC = ROOT / "src" / "remote_ci_monitor" / "setup.py"
 
@@ -37,7 +46,7 @@ USAGE_GUIDES = [pytest.param(USAGE, id="en"), pytest.param(USAGE_KO, id="ko")]
 READMES = [pytest.param(README, id="en"), pytest.param(README_KO, id="ko")]
 WINDOWS = "Windows (WSL)"
 ANCHOR = "windows-wsl"
-README_LINK = {README: f"docs/usage.md#{ANCHOR}", README_KO: f"docs/usage.ko.md#{ANCHOR}"}
+README_LINK = {README: "docs/usage.md", README_KO: "docs/usage.ko.md"}
 #: 절 안에서 허용하는 바깥 링크는 Microsoft 의 WSL 네트워크 문서 하나다
 MS_NETWORKING = re.compile(r"https://learn\.microsoft\.com/[a-z-]+/windows/wsl/networking")
 #: 여러 서버가 보일 때 클라이언트가 멈추며 찍는 문장의 고정된 앞 · 뒤(`_resolve_server`)
@@ -106,12 +115,6 @@ def test_ww4_usage_mirrors_number_the_same_windows_steps():
 
 
 @pytest.mark.parametrize("path", USAGE_GUIDES)
-def test_ww4_usage_windows_section_quotes_the_native_windows_line_from_the_code(path: Path):
-    """네이티브 Windows 에서 찍는 줄이 문서에 글자 그대로 있다 — 코드의 상수에서 읽는다."""
-    assert cli.NATIVE_WINDOWS_HINT in windows_section(path), path.name
-
-
-@pytest.mark.parametrize("path", USAGE_GUIDES)
 def test_ww4_usage_windows_section_quotes_the_wsl_hint_from_the_code(path: Path):
     sec = flat(windows_section(path))
     assert cli.DISCOVER_ADDRESS_HINT in sec, path.name
@@ -134,10 +137,167 @@ def test_ww4_usage_windows_section_uses_documentation_addresses_only(path: Path)
     assert all(ip.startswith("192.0.2.") for ip in ips), ips
 
 
-def test_ww4_the_native_windows_line_names_the_section_that_exists():
-    """한 줄이 가리키는 「docs/usage.md «Windows (WSL)»」 가 실제 제목이다."""
-    assert f"docs/usage.md «{WINDOWS}»" in cli.NATIVE_WINDOWS_HINT
-    assert ANCHOR in anchors(USAGE) and ANCHOR in anchors(USAGE_KO)
+# ── NW67 네이티브 Windows 절(docs/m5y-workplan.md §1.1) ──────────────────────
+
+NATIVE = "Windows"
+NATIVE_ANCHOR = "windows"
+#: 네이티브 Windows 를 지원하지 않는다는 옛 문장들
+OLD_CLAIM = re.compile(
+    r"native Windows is (still )?not supported|Windows is (out of scope|not supported)"
+    r"|rcm does not run on Windows|Windows 는 빌드 머신으로 지원하지 않"
+    r"|Windows 자체에서는 돌지 않|네이티브 Windows 는 (지원하지 않|안 된)",
+    re.I,
+)
+#: Windows 가 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다
+REFUSED = {
+    "rcm serve": ["serve"],
+    "rcm token": ["token", "list"],
+    "rcm init server": ["init", "server"],
+    "rcm gc --dry-run --config": ["gc", "--dry-run", "--config", "s.toml"],
+    "rcm check --config": ["check", "--config", "s.toml"],
+    "rcm init worker --service-file": ["init", "worker", "--service-file", "x"],
+}
+
+
+def native_section(path: Path) -> str:
+    """3절 안의 `### Windows` — 다음 제목 직전까지(`####` 는 포함)."""
+    sec = numbered(read(path), 3)
+    m = re.search(rf"^### {NATIVE}[ \t]*$", sec, re.M)
+    assert m, f"{path.name}: no '### {NATIVE}' in section 3"
+    rest = sec[m.end() :]
+    nxt = re.search(r"^##{1,2} ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+def test_nw67_the_windows_section_quotes_the_refusal_from_the_code(path: Path):
+    """거절 문장이 문서에 글자 그대로 있다 — 코드의 함수에서 읽는다."""
+    assert f"rcm: {winrules.not_supported('rcm serve')}\n" in native_section(path), path.name
+
+
+def test_nw67_the_refusal_names_the_section_that_exists():
+    """거절이 가리키는 「docs/usage.md «Windows»」 가 두 안내에 있고 옛 앵커도 남아 있다."""
+    assert f"docs/usage.md «{NATIVE}»" in winrules.not_supported("rcm serve")
+    for path in (USAGE, USAGE_KO):
+        assert {NATIVE_ANCHOR, ANCHOR} <= anchors(path), path.name
+
+
+@pytest.mark.parametrize("path", [README, README_KO, USAGE, USAGE_KO, CONFIGURATION, OPERATING])
+def test_nw67_no_document_says_that_native_windows_is_not_supported(path: Path):
+    found = OLD_CLAIM.search(flat(read(path)))
+    assert found is None, f"{path.name}: {found and found.group()!r}"
+
+
+NATIVE_MUST = [
+    ("Windows 11", r"Windows 11"),
+    ("the coordinator stays elsewhere", r"coordinator.{0,60}(macOS|Mac)|코디네이터.{0,60}macOS"),
+    ("the other way", rf"\]\(#{ANCHOR}\)"),
+    ("sh and bash", r"`sh`.{0,60}`bash`"),
+    ("two machines on one PC", r"two machines|머신 둘"),
+    ("the Store Python is refused", r"Microsoft Store"),
+    ("the client", r"rcm setup --role client --pair --server http://192\.0\.2\.10:8787"),
+    ("the worker", r"rcm setup --role worker --pair --lanes 1 --server http://192\.0\.2\.10:8787"),
+    ("the boot task", r"schtasks /Create /TN 'com\.remote-ci-monitor\.worker' /XML"),
+    ("one administrator window", r"administrator PowerShell|관리자 PowerShell"),
+    ("the log", r"worker\.log"),
+    ("no one-line installer yet", r"one-line installer|한 줄로 설치하는"),
+    (
+        "following does not work yet",
+        r"does not (yet )?(work|follow).{0,40}Windows|따라가기.{0,60}않",
+    ),
+    ("a job ends with the worker", r"worker (stops|ends|dies)|워커가 (멈추|끝나|죽)"),
+    ("names Windows cannot hold", r"`aux\.txt`"),
+    ("the mode of artifacts", r"0644"),
+    ("cmd.exe reads them again", r"`& \| < > \^ %`"),
+    ("the access list", r"icacls"),
+    ("load is unknown", r"`—` for the load|부하를 `—`"),
+    ("the first sample has no CPU", r"first sample|첫 표본"),
+    ("a screen", r"screen|화면"),
+    ("Windows PowerShell 5.1", r"Windows PowerShell 5\.1"),
+    ("what is not verified", r"[Nn]ot verified|확인하지 못했다"),
+    ("over a restart", r"restart of Windows|Windows 를 재시작"),
+]
+
+
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+@pytest.mark.parametrize(("what", "pattern"), NATIVE_MUST, ids=[w for w, _ in NATIVE_MUST])
+def test_nw67_the_windows_section_has(path: Path, what: str, pattern: str):
+    sec = flat(native_section(path))
+    assert re.search(pattern, sec), f"{path.name} {NATIVE} lacks {what}: /{pattern}/"
+
+
+def test_nw67_both_guides_show_the_same_windows_steps_and_blocks():
+    en, ko = native_section(USAGE), native_section(USAGE_KO)
+    assert steps(en) == steps(ko) and len(steps(en)) >= 5, (steps(en), steps(ko))
+    found = [re.findall(r"```(\w+)\n(.*?)```", sec, re.S) for sec in (en, ko)]
+    blocks = [
+        [(kind, re.sub(r"<[^>]*>|\s+#.*", "", body).split()) for kind, body in one] for one in found
+    ]
+    assert blocks[0] == blocks[1]
+
+
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+def test_nw67_the_windows_section_names_no_real_address_or_account(path: Path):
+    sec = native_section(path)
+    ips = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", sec)
+    assert ips and all(ip.startswith("192.0.2.") for ip in ips), ips
+    assert not re.search(r"[A-Za-z]:\\Users\\|S-1-5-21-", sec), path.name
+
+
+@pytest.mark.parametrize("path", USAGE_GUIDES)
+def test_nw67_the_example_preset_loads_and_needs_no_unix_shell(path: Path, tmp_path: Path):
+    blocks = re.findall(r"```toml\n(.*?)```", native_section(path), re.S)
+    assert len(blocks) == 1, path.name
+    conf = tmp_path / "server.toml"
+    # 안내의 블록은 단계 목록 안이라 들여쓰기가 있다 — TOML 은 앞의 빈칸을 보지 않는다
+    conf.write_text(f'[server]\ndata_dir = "{tmp_path.as_posix()}/d"\n{blocks[0]}', "utf-8")
+    (preset,) = load_server_config(conf, check_tools=False).presets
+    assert preset.pool == "windows"
+    assert preset.argv[0] not in ("sh", "bash") and preset.argv[0] in preset.requires
+
+
+@pytest.mark.parametrize("path", [COMMANDS, COMMANDS_KO], ids=["en", "ko"])
+def test_nw67_the_command_reference_lists_what_windows_refuses(path: Path):
+    """목록의 명령을 코드가 정말 거절한다. 절 이름 없이 문단 하나를 찾는다."""
+    paras = [p for p in re.split(r"\n\s*\n", read(path)) if "`rcm gc --dry-run --config`" in p]
+    assert len(paras) == 1, f"{path.name}: {len(paras)} paragraphs"
+    para = flat(paras[0])
+    parser = cli.build_parser()
+    for name, argv in REFUSED.items():
+        assert f"`{name}`" in para, f"{path.name} lacks {name}"
+        assert (cli._refused_on_windows(parser.parse_args(argv)) or "").startswith(f"'{name}'")
+    for word in (
+        "coordinator",
+        "coordinator-worker",
+        'implementation = "rust"',
+        f"#{NATIVE_ANCHOR}",
+    ):
+        assert word in para, f"{path.name} lacks {word}"
+
+
+def test_nw67_the_probe_table_says_that_timeout_also_means_not_started():
+    row = next(
+        ln for ln in read(CONFIGURATION).splitlines() if ln.startswith("| `timeout` | still")
+    )
+    assert "could not be started" in row and "Windows" in row, row
+
+
+@pytest.mark.parametrize("path", [TEMPLATE, EXAMPLE], ids=["template", "example"])
+def test_nw67_the_worker_template_names_the_command_windows_has(path: Path):
+    """`rcm init worker --service-file` 은 Windows 가 거절한다 — 틀이 거기서 쓸 명령도 말한다."""
+    head = read(path).partition("\nserver = ")[0]
+    line = next((ln for ln in head.splitlines() if "Windows" in ln), "")
+    assert "rcm setup --role worker" in line, head
+
+
+def test_nw67_the_plan_lists_the_new_modules_and_no_longer_puts_windows_out_of_scope():
+    """PLAN E5 · E6(§5). 모듈 구조의 새 이름은 실제 파일이다."""
+    plan = read(ROOT / "PLAN.md")
+    assert "Windows 는 범위 밖" not in plan
+    tree = plan.partition("## 패키지·모듈 구조")[2].partition("## 테스트·품질")[0]
+    for name in ("winapi", "winproc", "winfiles", "core/winrules", "worker_keeper"):
+        assert re.search(rf"^ +{name.rpartition('/')[2]}\.py +#", tree, re.M), name
+        assert (ROOT / "src" / "remote_ci_monitor" / f"{name}.py").is_file(), name
 
 
 # ── WW5 README ───────────────────────────────────────────────────────────────
@@ -173,12 +333,12 @@ def test_ww5_readme_install_names_a_way_that_works_on_each_distribution(path: Pa
 
 
 @pytest.mark.parametrize("path", READMES)
-def test_ww5_readme_out_of_scope_sentence_links_the_windows_section(path: Path):
-    text = flat(read(path))
-    m = re.search(r"Windows (is out of scope|는 빌드 머신으로 지원하지 않습니다)[^.]*\.", text)
-    assert m, f"{path.name}: no 'Windows is out of scope' sentence"
-    tail = text[m.start() : m.start() + 400]
-    assert f"]({README_LINK[path]})" in tail, f"{path.name}: {tail!r}"
+def test_ww5_readme_windows_sentence_links_both_windows_sections(path: Path):
+    """첫 절이 Windows 11 컴퓨터의 두 길(Windows 자체와 WSL)을 말하고 각각의 절로 보낸다."""
+    head = flat(read(path)).partition("Status: **")[0]
+    tail = head[head.index("Windows 11") :]
+    for anchor in (NATIVE_ANCHOR, ANCHOR):
+        assert f"]({README_LINK[path]}#{anchor})" in tail, f"{path.name}: {tail!r}"
 
 
 # ── WW6 여러 서버 가운데 고르기 ───────────────────────────────────────────────

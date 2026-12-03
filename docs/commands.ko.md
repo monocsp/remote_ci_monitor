@@ -59,6 +59,12 @@
 | `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
 | `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬 |
 
+Windows 에 바로 깐 rcm 에서 다음 명령은 한 줄을 찍고 종료 코드 2 로 멈춘다. 코디네이터가 쓰는 명령이기
+때문이다: `rcm serve`, `rcm token`, `rcm init server`, `rcm gc --dry-run --config`, `rcm check --config`,
+그리고 역할이 `coordinator` 나 `coordinator-worker` 인 `rcm setup` 과 `rcm doctor`.
+`rcm init worker --service-file` 도 멈추므로 `rcm setup --role worker` 를 쓴다. `implementation = "rust"`
+인 워커도 뜨지 않는다. 나머지 명령은 쓸 수 있다([Windows](usage.ko.md#windows)).
+
 ## 종료 코드
 
 | `rcm run` · `rcm wait` 종료 코드 | 뜻 |
