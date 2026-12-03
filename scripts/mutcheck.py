@@ -21670,6 +21670,50 @@ MUTANTS = (
             "tests/test_setup_first_install.py::test_ho17_the_already_a_main_line_names_the_file_it_really_saw",
         ),
     ),
+    Mutant(
+        # 바쁜 포트의 조언에 `--port N` 도 포트를 비우라는 말도 없다
+        name="m9-port-advice-without-port",
+        path="src/remote_ci_monitor/setup.py",
+        old=('            step = f"stop whatever holds the port, or add --port N to {HOW_MAIN}"\n'),
+        new="            step = _ANYWAY\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[port-held]",
+        ),
+    ),
+    Mutant(
+        # 읽지 못하는 서비스 파일의 조언이 그 파일을 고치라는 말 없이 메인 인자만 말한다
+        name="m9-unreadable-service-advice-passes-the-main-flags",
+        path="src/remote_ci_monitor/setup.py",
+        old=('            fix = f"fix or remove that service file first, then pass {HOW_MAIN}"\n'),
+        new="            fix = _ANYWAY\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[service-unreadable]",
+        ),
+    ),
+    Mutant(
+        # 이미 있는 `--config` 대상의 조언이 다른 경로가 아니라 같은 경로로 다시 하라고 한다
+        name="m9-config-target-advice-forces",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            f"use another --config path (an existing file is not repla'
+            'ced without --force) with "\n'
+        ),
+        new='            f"use the same --config path with "\n',
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[config-target]",
+        ),
+    ),
+    Mutant(
+        # 워커 깃발 조언에 「메인을 켜고 다시 하라」 가 없다
+        name="m9-worker-flag-advice-without-turning-the-main-on",
+        path="src/remote_ci_monitor/setup.py",
+        old='or turn the main on "\n',
+        new='"\n',
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-pool]",
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-by]",
+        ),
+    ),
 )
 
 
