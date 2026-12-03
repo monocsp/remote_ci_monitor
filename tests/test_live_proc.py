@@ -60,7 +60,7 @@ OLD_START = "Thu Jan  1 00:00:00 1970\n"
 def _ps(pid: int, field: str) -> str:
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
     out = subprocess.run(
-        ["ps", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
+        ["ps", "-ww", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
     )
     return out.stdout
 

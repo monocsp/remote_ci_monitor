@@ -387,6 +387,9 @@ def test_pr4_signals_go_only_to_processes_this_harness_started(tmp_path: Path) -
         start = sh("proc_start", str(ours.pid)).stdout.strip()
         assert start, "ps gave no start time"
         assert sh("is_our_proc", str(ours.pid), base, start).returncode == 0
+        # 좁은 터미널 폭(COLUMNS)에서도 명령줄을 자르지 않는다
+        narrow = sh("is_our_proc", str(ours.pid), base, start, extra={"COLUMNS": "20"})
+        assert narrow.returncode == 0
         # 명령줄에 시험 폴더가 없다 — 운영 rcm serve 같은 것
         other_start = sh("proc_start", str(other.pid)).stdout.strip()
         assert sh("is_our_proc", str(other.pid), base, other_start).returncode == 1

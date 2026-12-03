@@ -176,7 +176,7 @@ def stack(tmp_path, bootloader):
 def command_of(pid: int) -> str:
     ps = shutil.which("ps") or "/bin/ps"
     return subprocess.run(
-        [ps, "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10
+        [ps, "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10
     ).stdout
 
 
