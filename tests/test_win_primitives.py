@@ -277,6 +277,17 @@ def test_a_closed_tree_never_uses_its_handle_again(api):
     assert len(api.calls) == done
 
 
+def test_a_handle_that_cannot_be_closed_is_not_a_tree_that_ended(api):
+    """닫지 못했으면 커널이 트리를 끝냈는지 모른다. 그 번호로 다시 부르지도 않는다."""
+    tree = winproc.spawn(["tool"])
+    api.fail["close_handle"] = api_error(6)
+    tree.close()
+    done = len(api.calls)
+    tree.close()
+    assert (tree.terminate(), tree.active()) == (False, None)
+    assert len(api.calls) == done
+
+
 def test_leaving_the_with_block_ends_the_tree(api):
     with pytest.raises(KeyboardInterrupt), winproc.spawn(["tool"]):
         raise KeyboardInterrupt
@@ -764,6 +775,28 @@ def test_a_stop_from_another_thread_never_meets_a_closed_handle():
     assert errors == []
     assert tree.proc.wait(timeout=5) is not None
     assert tree.active() is None
+
+
+@windows_only
+def test_a_real_handle_that_stays_open_is_not_called_ended(watched):
+    """닫기를 막아 둔 핸들은 `CloseHandle` 이 실패하고 트리는 살아 있다."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    tree = winproc.spawn([PYTHON, "-c", SLEEPER])
+    watched.add(tree.pid)
+    job = ctypes.c_void_p(tree._job)
+    protect = 0x2  # HANDLE_FLAG_PROTECT_FROM_CLOSE
+    assert kernel32.SetHandleInformation(job, protect, protect)
+    try:
+        tree.close()
+        assert watched.alive(tree.pid) == [tree.pid]
+        assert tree.terminate() is False
+    finally:
+        kernel32.SetHandleInformation(job, protect, 0)
+        kernel32.CloseHandle(job)
+    assert watched.left_after(5.0, tree.pid) == []
+    tree.proc.wait(timeout=5)
 
 
 @windows_only

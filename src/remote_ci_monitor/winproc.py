@@ -46,6 +46,7 @@ class Tree:
         self.proc = proc
         self.pid: int = proc.pid
         self._job: int | None = job  # 닫은 뒤에는 None — 닫은 핸들 번호는 다시 쓰인다
+        self._closed = False  # 정말 닫혔나 — 그때만 커널이 트리를 끝냈다
         self._lock = threading.Lock()
 
     def __enter__(self) -> Tree:
@@ -59,9 +60,12 @@ class Tree:
         """공손한 멈춤: 트리에 Ctrl-Break 를 보낸다. 못 보냈으면 거짓이고 부르는 쪽이 바로
         `terminate` 한다(§4.2 3번).
 
-        보내는 것은 리더가 살아 있고 이 프로세스와 같은 콘솔에 있을 때만이다. 콘솔 밖의 그룹 번호를
-        주면 API 가 성공이라고 답하면서 이 프로세스에 보내기도 한다(Windows 11 에서 잼). 콘솔에서
-        떼어 낸 자손은 받지 못하므로 유예 뒤의 `terminate` 는 늘 필요하다."""
+        리더가 살아 있고 이 프로세스와 같은 콘솔에 있는지 먼저 본다. 콘솔 밖의 그룹 번호를 주면 API
+        가 성공이라고 답하면서 이 프로세스에 보내기도 한다(Windows 11 에서 잼). **보기와 보내기는 한
+        동작이 아니다.** 그 사이에 리더가 끝나거나 콘솔을 떠나면 참이어도 받은 프로세스가 없을 수
+        있고, 이 프로세스가 받지 않는다는 보장도 없다. `Popen` 이 핸들을 쥐고 있어 그 pid 가 남의
+        것이 되지는 않는다. 콘솔에서 떼어 낸 자손도 받지 못하므로 유예 뒤의 `terminate` 는 늘
+        필요하다."""
         with self._lock:
             if self._job is None or self.proc.poll() is not None:
                 return False
@@ -74,10 +78,11 @@ class Tree:
             return True
 
     def terminate(self, code: int = 1) -> bool:
-        """트리 전체를 바로 끝낸다. 리더의 종료 코드는 `code` 가 된다. 끝내지 못했으면 거짓."""
+        """트리 전체를 바로 끝낸다. 리더의 종료 코드는 `code` 가 된다. 끝내지 못했거나 끝났는지
+        모르면 거짓."""
         with self._lock:
             if self._job is None:
-                return True  # 닫을 때 커널이 끝냈다
+                return self._closed  # 닫혔으면 커널이 끝냈다
             try:
                 winapi.terminate_job(self._job, code)
             except OSError:
@@ -110,12 +115,14 @@ class Tree:
         return True
 
     def close(self) -> None:
-        """핸들을 닫는다. **남은 프로세스는 커널이 끝낸다.** 여러 번 불러도 된다."""
+        """핸들을 닫는다. **남은 프로세스는 커널이 끝낸다.** 여러 번 불러도 된다. 닫지 못했으면 그
+        뒤의 `terminate` 가 거짓이다."""
         with self._lock:
             job, self._job = self._job, None
             if job is not None:
                 with contextlib.suppress(OSError):
                     winapi.close_handle(job)
+                    self._closed = True
 
 
 def spawn(argv: Sequence[str], *, creationflags: int = 0, **popen: Any) -> Tree:
