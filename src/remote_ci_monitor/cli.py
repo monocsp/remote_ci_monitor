@@ -600,17 +600,22 @@ def _prover(pair_secret: str) -> Any:
     return lambda to: _pair_gate_for(to, pair_secret).hello_at(to).verdict == "ok"
 
 
-def _apply_moved_client(cfg: Any) -> None:
-    """시작할 때의 규칙: 파일의 `from` 이 `server` 와 같으면 `to` 로 시작한다(HO88)."""
+def _apply_moved_client(cfg: Any, args: Any = None) -> None:
+    """시작할 때의 규칙: 파일의 `from` 이 `server` 와 같으면 `to` 로 시작한다(HO88). `--server` ·
+    `RCM_SERVER` 로 한 번 준 주소는 설정의 글이 아니다 — 파일을 지우지도 쓰지도 않는다."""
+    outside = bool(getattr(args, "server", None)) or bool(os.environ.get("RCM_SERVER"))
     apply_moved_to_config(
-        cfg, _client_moved_path(cfg), prove=_prover(getattr(cfg, "pair_secret", "") or "")
+        cfg,
+        _client_moved_path(cfg),
+        prove=_prover(getattr(cfg, "pair_secret", "") or ""),
+        skip=outside,  # mutcheck: m9-moved-flag-erases-file
     )
 
 
 def _client(args: argparse.Namespace, *, need_token: bool = True) -> Client:
     try:
         cfg0 = _client_config(args)
-        _apply_moved_client(cfg0)
+        _apply_moved_client(cfg0, args)
         cfg = _resolve_server(cfg0)
     except ConfigError as e:
         raise SystemExit(_usage(str(e))) from e
@@ -641,7 +646,9 @@ def _client_follower(cfg: Any, *, paired: bool) -> MoveFollower:
     look = paired and not found and not is_loopback_url(cfg.server)
     return MoveFollower(
         configured=getattr(cfg, "configured_server", None) or cfg.server,
-        moved_path=None if found else _client_moved_path(cfg),
+        moved_path=None
+        if found or getattr(cfg, "moved_skipped", False)
+        else _client_moved_path(cfg),
         candidates=(lambda: _paired_candidates()) if look else None,
         say=_info,
     )
@@ -5007,6 +5014,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             cfg = None
     elif cfg is not None:
         try:
+            _apply_moved_client(cfg, args)
             _resolve_server(cfg)  # 주소가 없으면 같은 네트워크에서 찾는다 — 결과는 server 행에
         except ConfigError as e:
             rows.append(("server", False, str(e)))
@@ -5376,7 +5384,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
         )
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
-    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE, prove=_prover(cfg.pair_secret))
+    if hasattr(cfg, "data_path"):  # 시험의 가짜 설정에는 없다
+        apply_moved_to_config(
+            cfg,
+            cfg.data_path / SERVER_MOVED_FILE,
+            prove=_prover(cfg.pair_secret),
+            skip=bool(getattr(args, "server", None)),
+        )
     if getattr(args, "check", False):
         # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
         # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
@@ -7354,6 +7368,7 @@ def _follow_first(execve: Any) -> int | None:
             # 주소가 없는 `check --config` 는 그 서버 설정의 서버를 점검한다 — 같은 망의 다른
             # 서버를 찾지도, 따라가지도 않는다(결정 2A, 2026-12-01). 명시한 auto 는 오늘대로 찾는다
             return None
+        _apply_moved_client(cfg, p)
         _resolve_server(cfg)
     except ConfigError:
         return None  # 명령이 오늘의 문장으로 말한다(§2.1 의 4)

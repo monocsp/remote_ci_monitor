@@ -94,7 +94,14 @@ class Served:
 
 
 class FetchError(Exception):
-    """서버의 바이너리를 쓸 수 없다 — 한 줄과 종료 2(Python 으로 물러나지 않는다)."""
+    """서버의 바이너리를 쓸 수 없다 — 한 줄과 종료 2(Python 으로 물러나지 않는다). 서버가 503 으로
+    답했으면 `status` 와 읽은 본문(`body`)이 있다 — 교체 중(`handing_over`)이거나 옮겨 갔다
+    (`handed_over` + `to_url`)는 뜻이다(M9 PR2)."""
+
+    def __init__(self, message: str, *, status: int = 0, body: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.status = status
+        self.body = body or {}
 
 
 class NoServedBinary(Exception):
@@ -397,7 +404,7 @@ def _open(url: str, token: str | None, version: str, target: str) -> Any:
     except urllib.error.HTTPError as e:
         code = e.code
         try:
-            body = e.read(ERROR_BODY_MAX) if code == 404 else b""
+            body = e.read(ERROR_BODY_MAX) if code in (404, 503) else b""
         except (OSError, http.client.HTTPException):
             body = b""
         finally:
@@ -409,6 +416,16 @@ def _open(url: str, token: str | None, version: str, target: str) -> Any:
                 doc = None
             if isinstance(doc, dict) and doc.get("code") == NO_BINARY_CODE:
                 raise NoServedBinary(version, target) from None
+        if code == 503:
+            try:
+                answer = json.loads(body) if body else None
+            except ValueError:
+                answer = None
+            raise FetchError(
+                f"the server answered HTTP 503 for {ROUTE}{target}",
+                status=503,
+                body=answer if isinstance(answer, dict) else None,
+            ) from None
         if 300 <= code < 400:
             raise FetchError(
                 f"the server answered {code} — rcm does not follow redirects; set server to the "

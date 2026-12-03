@@ -631,6 +631,19 @@ impl SessionDir {
         grace_seconds: f64,
         notes: Arc<Notes>,
     ) -> Result<SessionDir, String> {
+        Self::prepare_with(data_path, session_id, owner, &[], grace_seconds, notes)
+    }
+
+    /// `prepare` 와 같고, 이미 남은 폴더의 주인으로 `alt_owners` 도 받아들인다 — 옮긴 주소로 센 폴더(M9 PR2,
+    /// Python `owner_alternates`)
+    pub fn prepare_with(
+        data_path: &Path,
+        session_id: &str,
+        owner: Value,
+        alt_owners: &[Value],
+        grace_seconds: f64,
+        notes: Arc<Notes>,
+    ) -> Result<SessionDir, String> {
         let base = data_path.join(SESSIONS_DIR);
         let own = base.join(session_id);
         let _ = std::fs::create_dir_all(&own);
@@ -662,7 +675,7 @@ impl SessionDir {
             if entry == own || !entry.is_dir() || !is_session_name(&name_of(&entry)) {
                 continue;
             }
-            if !outbox::read_json(&entry.join("owner.json")).is_some_and(|o| o.same(&owner)) { // mutcheck: rs-adopt-foreign-session
+            if !outbox::read_json(&entry.join("owner.json")).is_some_and(|o| o.same(&owner) || alt_owners.iter().any(|a| o.same(a))) { // mutcheck: rs-adopt-foreign-session
                 continue; // 남의 폴더 · 주인 없는 폴더는 잠가 보지도 않는다(W9 · 결정 325)
             }
             let Some(dlock) = try_lock(&entry.join("lock")) else {
@@ -1231,6 +1244,25 @@ mod tests {
         }
         assert_eq!(std::fs::read(&foreign_owner).unwrap(), before);
         kill_group(pid);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn m9_a_folder_owned_by_the_moved_address_is_adopted_with_the_second_owner() {
+        // 옮긴 주소로 센 폴더도 받아들인다(Python `owner_alternates`) — 받아들이지 않으면 끝난 잡의 결과를 잃는다
+        let data = scratch("alt");
+        let moved = owner_of("http://127.0.0.1:9001", "", "build-02");
+        dead_folder(&data, &sid('f'), Some(&moved));
+        let (_, plain) = {
+            let (seen, n) = notes();
+            (seen, SessionDir::prepare(&data, &sid('a'), owner(), 1.0, n).unwrap())
+        };
+        assert!(plain.dead.iter().all(|d| d.session_id != sid('f')), "adopted a folder of another owner without being told");
+        drop(plain);
+        let (_, n) = notes();
+        let both = SessionDir::prepare_with(&data, &sid('b'), owner(), &[moved], 1.0, n).unwrap();
+        assert!(both.dead.iter().any(|d| d.session_id == sid('f')), "did not adopt the folder counted with the moved address");
+        drop(both);
         let _ = std::fs::remove_dir_all(&data);
     }
 

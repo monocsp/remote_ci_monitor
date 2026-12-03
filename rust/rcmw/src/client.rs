@@ -53,7 +53,7 @@ pub fn waits_for_handover(e: &ClientError) -> bool {
 /// 서버 주소로 쓸 수 있는 글인가 — rcmw 는 TLS 가 없으니 `http://` 만이다. 호스트 있음 · 사용자 정보 ·
 /// 질의 · 조각 없음 · 공백과 제어 문자 없음 · 포트가 읽힘(Python `client._server_url_ok` 의 짝)
 pub fn server_url_ok(url: &str) -> bool {
-    if url.is_empty() || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if url.is_empty() || url.len() > 2048 || !url.is_ascii() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     let Some(rest) = url.strip_prefix("http://") else { return false };
@@ -79,7 +79,7 @@ pub fn server_url_ok(url: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+    port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0))
 }
 
 /// 503 `handed_over` 의 `to_url`(끝의 `/` 뗀 것). 알림이 아니거나 주소를 믿을 수 없으면 None(Python
@@ -482,6 +482,28 @@ mod tests {
 
     fn obj(text: &str) -> Value {
         json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn m9_the_announced_address_is_checked() {
+        let ok = |u: &str| server_url_ok(u);
+        assert!(ok("http://192.0.2.10:8787") && ok("http://[::1]:8787/x") && ok("http://mini.local"));
+        for bad in [
+            "https://192.0.2.10:8787",
+            "http://user:pw@192.0.2.10",
+            "http://192.0.2.10:0",
+            "http://192.0.2.10:70000",
+            "http://192.0.2.10?x=1",
+            "http://192.0.2.10#f",
+            "file:///etc/passwd",
+            "http://ex\u{ff41}mple.test",
+            "http://host\u{202e}.test",
+            "http://",
+            "http://192.0.2.10 /x",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert!(same_server("http://MINI:80/", "http://mini") && !same_server("http://a:1", "http://a:2"));
     }
 
     #[test]

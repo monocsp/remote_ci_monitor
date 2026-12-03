@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import io
@@ -86,6 +87,9 @@ class ClientError(Exception):
         #: 짝지은 머신만: 이 거절(401 · 403 · 409)의 `pair_reject_mac` 이 이 요청의 nonce 와 보낸
         #: 본문으로 검증됐나(M5t-c 340 · 342). 짝짓지 않았거나 그 밖의 답이면 None
         self.reject_verified: bool | None = None
+        #: 요청이 서버에 나가지 않은 것이 확실하다(연결 거부 · 이름 풀이 실패 · 길 없음) — 쓰기도
+        #: 다시 보내도 된다. 시한이 넘었거나 연결이 끊긴 것은 서버가 받았을 수 있어 거짓이다
+        self.not_sent = False
 
 
 # ── 짝지은 머신의 관문 (M5t-c §4.2 · §4.3, PR3) ──────────────────────────────
@@ -269,6 +273,9 @@ class Hello:
     status: int
     dialed: str
     challenge: str | None = None
+    #: 은퇴한 서버가 503 `handed_over` 로 답하며 알려 준 새 주소 — 힌트일 뿐이다. 믿는 근거는 그
+    #: 주소의 hello 증명뿐이다(M9 PR2)
+    moved_to: str | None = None
 
 
 def _base_url(server: str) -> str:
@@ -337,7 +344,10 @@ def pair_hello(
             resp.close()
     verdict = cpair.classify_hello(status, doc, k, pair_id, nonce, dialed)
     challenge = doc.get("challenge") if verdict == "ok" and isinstance(doc, dict) else None
-    return Hello(verdict, status, dialed, challenge)
+    hint = None
+    if status == 503 and isinstance(doc, dict):
+        hint = moved_target(doc)  # mutcheck: m9-hello-hint-ignored
+    return Hello(verdict, status, dialed, challenge, hint)
 
 
 def hello_sentence(h: Hello) -> str:
@@ -676,6 +686,11 @@ SERVER_MOVED_FILE = "server-moved.json"
 MOVE_CHAIN_MAX = 3
 #: 알림의 `to_url` 길이 상한
 MOVED_URL_MAX = 2048
+#: `server-moved.json` 의 크기 상한 — 우리가 쓴 파일은 수백 바이트다
+MOVED_FILE_MAX_BYTES = 65536
+#: 이 시간(초)이 지나면 「성공 없이 이어 옮긴 횟수」를 잊는다 — 임시로 서로를 가리킨 서버를 영영
+#: 못 따라가게 되지 않는다
+MOVE_CHAIN_RESET_SECONDS = 600.0
 #: 다시 찾을 때 hello 를 보내는 후보의 상한(`remote_worker.PAIR_DISCOVERY_MAX` 와 같다)
 DISCOVERY_CANDIDATES_MAX = 8
 
@@ -685,12 +700,13 @@ def _server_url_ok(url: Any) -> bool:
     공백과 제어 문자 없음 · 포트가 읽힘. 알림은 믿지 못할 입력이다."""
     if not isinstance(url, str) or not url or len(url) > MOVED_URL_MAX:
         return False
-    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+    if not url.isascii() or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
         return False
     try:
         parts = urlsplit(url)
-        parts.port  # noqa: B018 — 읽히지 않는 포트는 ValueError
-    except ValueError:
+        if parts.port == 0:
+            return False
+    except ValueError:  # 읽히지 않는 포트
         return False
     return (
         parts.scheme in ("http", "https")
@@ -712,6 +728,18 @@ def moved_target(body: Any) -> str | None:
     return url.rstrip("/") if _server_url_ok(url) else None
 
 
+def announced_target(e: BaseException) -> str | None:
+    """옛 메인이 요청 하나에 알린 새 주소(힌트) — 503 `handed_over` 의 `to_url`, 또는 짝지은
+    기기의 hello 가 받은 503 `handed_over`(은퇴한 서버는 hello 도 503 이라 토큰 요청에 닿지
+    못한다). 믿는 근거는 아니다 — 짝지은 기기는 이 주소의 hello 증명을 받아야 하고 짝짓지 않은
+    기기는 알림을 믿는다."""
+    if isinstance(e, PairUnverified):
+        return e.hello.moved_to
+    if isinstance(e, ClientError) and e.status == 503:
+        return moved_target(e.body)
+    return None
+
+
 def waits_for_handover(e: BaseException) -> bool:
     """교체 중의 503 `{"code": "handing_over"}` — 기동 요청이 연결 실패처럼 기다려야 하는 답 (§4.2
     9)."""
@@ -723,14 +751,14 @@ def waits_for_handover(e: BaseException) -> bool:
     )
 
 
-def _server_key(url: str) -> tuple[str, str, int | None]:
+def _server_key(url: str) -> tuple[str, str, int | None, str]:
     parts = urlsplit(_base_url(url))
     default = 443 if parts.scheme == "https" else 80
     try:
         port = parts.port or default
     except ValueError:
         port = None
-    return parts.scheme, (parts.hostname or "").lower(), port
+    return parts.scheme, (parts.hostname or "").lower(), port, parts.path.rstrip("/")
 
 
 def same_server(a: str, b: str) -> bool:
@@ -743,19 +771,29 @@ def is_loopback_url(url: str) -> bool:
     서버라 다른 기계로 옮겨 갈 수 없다 — mDNS 로 따라가지 않는다(§4.2 3)."""
     if not url:
         return False
-    host = urlsplit(_base_url(url)).hostname or ""
-    if host == "localhost":
+    host = (urlsplit(_base_url(url)).hostname or "").rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+        return ip.is_loopback or ip.is_unspecified
     except ValueError:
+        pass
+    try:  # `127.1` · 십진 · 십육진 — 운영체제가 읽는 IPv4 꼴
+        v4 = ipaddress.IPv4Address(socket.inet_aton(host))
+    except (OSError, ValueError):
         return False
+    return v4.is_loopback or v4.is_unspecified
 
 
 def read_server_moved(path: Path) -> dict[str, Any] | None:
     """`server-moved.json` 을 읽는다 — 모양이 틀리면 None(파일을 지우지는 않는다)."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        with path.open("rb") as fh:
+            raw = fh.read(MOVED_FILE_MAX_BYTES + 1)
+        if len(raw) > MOVED_FILE_MAX_BYTES:
+            return None  # 아주 큰 파일은 우리가 쓴 것이 아니다
+        doc = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict) or doc.get("v") != 1:
@@ -774,8 +812,10 @@ def write_server_moved(path: Path, *, frm: str, to: str, pair_id: str | None, at
     `os.replace`."""
     doc = {"v": 1, "from": frm, "to": to, "pair_id": pair_id, "at": at}
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # 임시 파일 이름은 쓸 때마다 고유하다 — heartbeat · 레인 · 보내는 스레드가 함께 옮겨도 서로의
+    # 임시 파일을 밟지 않는다. mkstemp 는 0600 으로 만든다
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(doc, sort_keys=True))
@@ -823,7 +863,7 @@ def apply_server_moved(
 
 
 def apply_moved_to_config(
-    cfg: Any, path: Path, *, prove: Callable[[str], bool] | None = None
+    cfg: Any, path: Path, *, prove: Callable[[str], bool] | None = None, skip: bool = False
 ) -> dict[str, Any] | None:
     """설정 하나(워커 · 클라이언트)에 `apply_server_moved` 를 한 번 적용한다. 설정의 글은
     `cfg.configured_server` 에 남는다 — 세션 폴더의 주인(`owner_of`)과 다음 `from` 이 그 글을
@@ -834,7 +874,9 @@ def apply_moved_to_config(
     cfg.moved_applied = True
     cfg.configured_server = cfg.server
     cfg.server_moved = None
-    if cfg.server.strip().lower() in ("", "auto"):
+    # 플래그 · 환경 변수로 한 번 준 주소는 설정의 글이 아니다 — 파일을 보지도 지우지도 쓰지도 않는다
+    cfg.moved_skipped = skip
+    if skip or cfg.server.strip().lower() in ("", "auto"):
         return None
     to, doc = apply_server_moved(cfg.server, path, prove=prove)
     if doc is not None:
@@ -866,6 +908,20 @@ def _lost_contact(e: ClientError) -> bool:
     return True
 
 
+def _resendable(method: str, e: ClientError) -> bool:
+    """같은 요청을 다시 보내도 되나 — 읽기(GET), 서버가 실행하지 않았다고 답한 503, 토큰을
+    보내기도 전에 막힌 것(hello 가 증명되지 않음), 나가지 않은 것이 확실한 연결 실패(`not_sent`).
+    시한이 넘었거나 끊긴 쓰기(`POST /jobs`)는 서버가 받았을 수 있다 — 다시 보내면 잡이 둘이
+    된다."""
+    safe = (
+        method == "GET"
+        or e.status == 503
+        or isinstance(e, (PairUnverified, PairElsewhere))
+        or e.not_sent
+    )
+    return safe  # mutcheck: m9-submit-resent
+
+
 class MoveFollower:
     """`Client._request` 가 503 `handed_over` · 연결 실패를 만났을 때 부르는 따라가기(§4.2 2 · 3 ·
     5).
@@ -888,6 +944,7 @@ class MoveFollower:
         self.say = say
         self.now = now or (lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         self.moves = 0
+        self.moved_at = 0.0
 
     def settled(self) -> None:
         """요청 하나가 2xx 를 받았다 — 이어 따라가는 횟수를 센 것을 지운다."""
@@ -899,15 +956,24 @@ class MoveFollower:
             return False
         cur = client.server
         gate = client.pair
-        if e.status == 503:
-            target = moved_target(e.body)  # mutcheck: m9-wait-ignores-to-url
+        hint = announced_target(e)
+        if hint is not None:
+            target = hint  # mutcheck: m9-wait-ignores-to-url
             proved = False
         elif self.candidates is not None and gate is not None and _lost_contact(e):
+            if gate.hello_at(cur).verdict == "ok":
+                return False  # 평범한 재시작이다 — 같은 서버를 다른 꼴의 주소로 다시 찾았을 뿐이다
             target, proved = self._find(gate), True
         else:
             return False
-        if target is None or same_server(target, cur) or self.moves >= MOVE_CHAIN_MAX:
+        if target is None or same_server(target, cur):
             return False
+        if self.moves and time.monotonic() - self.moved_at > MOVE_CHAIN_RESET_SECONDS:
+            self.moves = 0
+        if self.moves >= MOVE_CHAIN_MAX:
+            return False
+        if gate is None and cur.startswith("https://") and target.startswith("http://"):
+            return False  # 증명할 수 없는 기기는 https 에서 http 로 내려가지 않는다
         if gate is not None and not proved:
             # 짝지은 기기는 알림의 주소가 같은 신원을 증명해야 옮긴다 — 증명하지 못하면 토큰은
             # 가지 않는다
@@ -918,6 +984,7 @@ class MoveFollower:
             client.pair = gate.sibling(target)
             gate.stop()
         self.moves += 1
+        self.moved_at = time.monotonic()
         self.say(f"server moved: {cur} → {target}")
         if self.moved_path is not None:
             pair_id = gate.pair_id if gate is not None else None
@@ -1612,7 +1679,11 @@ class Client:
         if self.pair is not None:
             self.pair.invalidate()  # J11 — 다시 닿으면 첫 토큰 요청 앞에 hello
         reason = getattr(e, "reason", None) or e
-        return ClientError(0, f"cannot reach {self.server}: {reason}")
+        err = ClientError(0, f"cannot reach {self.server}: {reason}")
+        err.not_sent = isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or getattr(
+            reason, "errno", None
+        ) in (errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL)
+        return err
 
     def _request(
         self,
@@ -1640,7 +1711,9 @@ class Client:
             out = self._request_once(method, path, **sent)
         except ClientError as e:
             follower = self.follower
-            if follower is None or data is not None or not follower(self, e):
+            if follower is None or data is not None or not _resendable(method, e):
+                raise
+            if not follower(self, e):
                 raise
             out = self._request_once(method, path, **sent)
         if self.follower is not None:
@@ -2197,14 +2270,14 @@ def _moves_need_a_job(client: Client, have_job: Callable[[], bool]) -> Iterator[
 
 def _other_job_after_move(
     client: Client,
-    before: str,
+    last_server: str | None,
     job: dict[str, Any],
     last: dict[str, Any] | None,
     job_id: int,
 ) -> WaitReason | None:
     """기다리는 도중 서버를 옮겼으면 옮긴 서버의 같은 번호 잡이 마지막으로 본 잡과 `preset` ·
     `created_at` 이 같을 때만 기다리기를 잇는다 — 다르면 종료 3 의 사유다."""
-    if last is None or getattr(client, "server", before) == before:
+    if last is None or last_server is None or getattr(client, "server", last_server) == last_server:
         return None
     for key in ("preset", "created_at"):
         if job.get(key) != last.get(key):  # mutcheck: m9-wait-moved-job-not-compared
@@ -2238,16 +2311,17 @@ def wait_for_job(
     """
     started = clock()
     last: dict[str, Any] | None = None
+    last_server: str | None = None  # `last` 를 읽은 서버 — 다른 서버에서 읽은 잡은 늘 견준다
 
     def check() -> tuple[int, dict[str, Any] | None, str | None] | None:
-        nonlocal last
-        before = client.server
+        nonlocal last, last_server
         with _moves_need_a_job(client, lambda: last is not None):
             job = client.job(job_id)
-        problem = _other_job_after_move(client, before, job, last, job_id)
+        problem = _other_job_after_move(client, last_server, job, last, job_id)
         if problem is not None:
             return EXIT_UNKNOWN, job, problem
         last = job
+        last_server = client.server
         if on_update:
             on_update(job)
         if job.get("state") in TERMINAL_STATES:
@@ -2315,6 +2389,7 @@ def wait_for_job(
         clock=clock,
         started=started,
         last=last,
+        last_server=last_server,
         on_info=on_info,
         stop_when=stop_when,
     )
@@ -2415,15 +2490,17 @@ def _poll_for_job(
     last: dict[str, Any] | None,
     on_info: Callable[[str], None] | None = None,
     stop_when: Callable[[dict[str, Any]], int | None] | None = None,
+    last_server: str | None = None,
 ) -> tuple[int, dict[str, Any] | None, str | None]:
     """2초 폴링. 서버 연결 실패(5xx 포함 — 바쁜 SQLite 의 500 도)가 60초 넘게 이어지면 3."""
     unreachable_since: float | None = None
+    if last is not None and last_server is None:
+        last_server = client.server
     while True:
         try:
-            before = client.server
             with _moves_need_a_job(client, lambda seen=last is not None: seen):
                 job = client.job(job_id)
-            problem = _other_job_after_move(client, before, job, last, job_id)
+            problem = _other_job_after_move(client, last_server, job, last, job_id)
             if problem is not None:
                 return EXIT_UNKNOWN, job, problem
             unreachable_since = None
@@ -2469,6 +2546,7 @@ def _poll_for_job(
             sleep(poll_seconds)
             continue
         last = job
+        last_server = client.server  # mutcheck: m9-wait-forgets-the-server-it-read-from
         if on_update:
             on_update(job)
         if job.get("state") in TERMINAL_STATES:

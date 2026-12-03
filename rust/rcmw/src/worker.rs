@@ -99,7 +99,9 @@ pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()
         ("to".into(), Value::Str(to.to_string())),
         ("v".into(), Value::Int(1)),
     ]);
-    let tmp = h.data_dir.join(format!("{MOVED_FILE}.tmp"));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+    let tmp = h.data_dir.join(format!("{MOVED_FILE}.{}.{seq}.tmp", std::process::id()));
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
     f.write_all(json::dumps_sorted(&doc).as_bytes())?;
     f.sync_all()?;
@@ -221,6 +223,15 @@ fn follow_409(h: &Handoff, e: &ClientError, version: &str, env: &mut StartEnv) -
     Exit::new(1, "")
 }
 
+/// 다시 실행한 지 300초 안인데 또 옮기라는 알림이면 5초 쉬고 간다 — 두 서버가 서로를 가리키거나 한
+/// 서버가 자기를 가리켜도 앞단과 rcmw 가 서로를 뜨겁게 다시 실행하지 않는다. 멈춤 신호면 끝낸다
+fn pace_before_restart(env: &mut StartEnv) -> Option<Exit> {
+    if restart::window_open(env.restarted_at.as_deref(), env.now) && (env.wait)(register_retry()) { // mutcheck: rs-m9-restart-without-pause
+        return Some(Exit::new(0, "stopped before registering"));
+    }
+    None
+}
+
 /// 기동 등록이 503 `handed_over` 를 받았다(M9 PR2, §4.2 8). 옮겨 간 곳을 적고 `restart` 로 exec 한다 —
 /// 앞단이 그 파일을 풀어 `server` 를 정해 넘긴다. 돌아오면 실패라 `restart failed` 와 종료 1
 fn moved_409(h: &Handoff, to: &str, env: &mut StartEnv) -> Exit {
@@ -287,6 +298,16 @@ pub fn register_with(
                     continue;
                 }
                 if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-start-moved-not-followed
+                    if client::same_server(&to, &h.server) { // mutcheck: rs-m9-self-address-followed
+                        // 자기 자신을 가리킨다 — 옮김이 아니다. 기다렸다가 다시 묻는다
+                        if (env.wait)(register_retry()) {
+                            return Err(Exit::new(0, "stopped before registering"));
+                        }
+                        continue;
+                    }
+                    if let Some(stop) = pace_before_restart(env) {
+                        return Err(stop);
+                    }
                     return Err(moved_409(h, &to, env));
                 }
                 if e.status != 0 {
@@ -2066,7 +2087,7 @@ impl Worker {
     /// 옛 메인이 새 메인으로 옮겨 갔다고 알렸다 — 처음 알림이면 옮긴 곳을 적고 드레인을 시작한다. 드레인이
     /// 끝나면(`run`) 앞단으로 다시 실행해 그 파일의 `to` 로 간다. 알림의 주소는 앞단이 다시 검사한다
     fn note_moved(&self, to: &str) {
-        if !self.drain.moved(to) {
+        if client::same_server(to, &self.h.server) || !self.drain.moved(to) {
             return;
         }
         self.log(&format!("server moved: {} → {to}", self.h.server));
@@ -2089,6 +2110,10 @@ impl Worker {
     fn restart_after_move(&self, env: &mut StartEnv) -> i32 {
         self.release_probes();
         let to = self.drain.moved_to().unwrap_or_default();
+        let recent = restart::window_open(env.restarted_at.as_deref(), env.now);
+        if recent && (env.wait)(register_retry()) {
+            return 0; // 쉬는 동안 멈춤 신호를 받았다
+        }
         self.log(&format!("drained — restarting through the installed rcm for the coordinator at {to}"));
         let stamp = self.epoch() as u64; // 다시 실행 표지 — 300초 창은 버전 따라가기가 본다
         let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
@@ -2301,8 +2326,10 @@ impl Worker {
         };
         // 주인은 설정의 글로 셈한다 — 옮긴 뒤 다시 떠도 같은 폴더를 받는다(M9 PR2)
         let owner = session::owner_of(&configured_server(&self.h), &self.h.server_name, &token_name);
+        let moved_owner = session::owner_of(&self.h.server, &self.h.server_name, &token_name);
+        let alt_owners: Vec<Value> = if moved_owner.same(&owner) { Vec::new() } else { vec![moved_owner] };
         let notes = Notes::new(self.log_fn.clone());
-        let dir = match SessionDir::prepare(self.data(), self.session_id(), owner, self.h.grace_seconds as f64, notes) {
+        let dir = match SessionDir::prepare_with(self.data(), self.session_id(), owner, &alt_owners, self.h.grace_seconds as f64, notes) {
             Ok(dir) => dir,
             Err(m) => {
                 // 시작이 멈춘다 — 이 프로세스의 세션 id 로 만든 폴더를 남기지 않는다. 감독자의 재시작
@@ -2724,6 +2751,33 @@ mod tests {
                 .collect(),
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn m9_an_announcement_that_points_at_the_server_itself_is_waited_on() {
+        use std::sync::{Arc, Mutex};
+        let me = Arc::new(Mutex::new(String::new()));
+        let cell = me.clone();
+        let srv = start(move |_, _| {
+            let to = cell.lock().unwrap().clone();
+            Some(answer(503, &format!(r#"{{"error": "moved", "code": "handed_over", "to_url": "{to}"}}"#)))
+        });
+        *me.lock().unwrap() = srv.url();
+        let got = run_start(&srv.url(), true, None, false, 2);
+        let exit = got.exit.expect_err("ended");
+        assert_eq!((exit.code, exit.message.as_str()), (0, "stopped before registering"));
+        assert!(got.execs.is_empty() && got.waits >= 1);
+    }
+
+    #[test]
+    fn m9_a_recent_restart_waits_before_it_moves_again() {
+        let srv = start(|_, _| Some(answer(503, r#"{"error": "moved", "code": "handed_over", "to_url": "http://127.0.0.1:9"}"#)));
+        // 지금은 1_000_000 이고 999_900 에 다시 실행했다 — 300초 창 안이다. 쉬는 동안 멈춤 신호를 받는다
+        let got = run_start(&srv.url(), true, Some("999900"), false, 1);
+        let exit = got.exit.expect_err("ended");
+        assert_eq!(exit.code, 0);
+        assert!(got.execs.is_empty(), "restarted without pausing");
+        assert_eq!(got.waits, 1);
     }
 
     #[test]

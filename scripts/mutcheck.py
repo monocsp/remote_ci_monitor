@@ -12322,7 +12322,8 @@ MUTANTS = (
         path="rust/rcmw/src/session.rs",
         old=(
             '            if !outbox::read_json(&entry.join("owner.json"))'
-            ".is_some_and(|o| o.same(&owner)) { // mutcheck: rs-adopt-foreign-session"
+            ".is_some_and(|o| o.same(&owner) || alt_owners.iter().any(|a| o.same(a))) {"
+            " // mutcheck: rs-adopt-foreign-session"
         ),
         new="            if false {",
         tests=(
@@ -21988,7 +21989,7 @@ MUTANTS = (
         # 503 `handed_over` 의 `to_url` 을 읽지 않는다 — 기다리는 명령이 60초를 다 기다린다
         name="m9-wait-ignores-to-url",
         path="src/remote_ci_monitor/client.py",
-        old="            target = moved_target(e.body)  # mutcheck: m9-wait-ignores-to-url\n",
+        old="            target = hint  # mutcheck: m9-wait-ignores-to-url\n",
         new="            target = None\n",
         tests=(
             "tests/test_wait_moved_coordinator.py::"
@@ -22330,6 +22331,138 @@ MUTANTS = (
             "tests/test_verdict_m7.py::"
             "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
         ),
+    ),
+    # ── M9 PR2 2라운드 — 검토의 지적(review-1-opus.md · review-1-sonnet.md) ──
+    Mutant(
+        # 은퇴한 서버가 hello 의 503 에 실은 새 주소를 버린다 — 짝지은 기기가 hello 에서 막혀
+        # 따라가지 못한다
+        name="m9-hello-hint-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old="        hint = moved_target(doc)  # mutcheck: m9-hello-hint-ignored\n",
+        new="        hint = None\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho84_c_a_retired_server_that_answers_hello_with_503_is_followed_at_the_start",
+        ),
+    ),
+    Mutant(
+        # 마지막으로 읽은 서버를 기억하지 않는다 — 옮긴 직후 다시 읽기가 실패하면 다른 잡의
+        # 결과를 낸다
+        name="m9-wait-forgets-the-server-it-read-from",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        last_server = client.server  "
+            "# mutcheck: m9-wait-forgets-the-server-it-read-from\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_wait_moved_coordinator.py::"
+            "test_ho37_d_a_failed_retry_on_b_does_not_hide_that_the_server_changed",
+        ),
+    ),
+    Mutant(
+        # 보냈는지 모르는 쓰기도 다시 보낸다 — 시한이 넘은 `POST /jobs` 가 잡을 둘 만든다
+        name="m9-submit-resent",
+        path="src/remote_ci_monitor/client.py",
+        old="    return safe  # mutcheck: m9-submit-resent\n",
+        new="    return True\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho36_b_a_submit_that_may_have_left_is_never_sent_twice",
+        ),
+    ),
+    Mutant(
+        # `--server` · `RCM_SERVER` 로 한 번 준 주소가 기억된 옮김을 지운다
+        name="m9-moved-flag-erases-file",
+        path="src/remote_ci_monitor/cli.py",
+        old="        skip=outside,  # mutcheck: m9-moved-flag-erases-file\n",
+        new="        skip=False,\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho89_b_a_one_time_server_flag_does_not_erase_the_remembered_move",
+            "tests/test_follow_moved_coordinator.py::test_ho89_c_a_client_server_flag_or_env_keeps_the_file",
+        ),
+    ),
+    Mutant(
+        # 기본 Rust 워커의 앞단이 바이너리 길의 503 에서 종료 2 로 죽는다
+        name="m9-front-end-binary-503-exits",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="        if e.status == 503:  # mutcheck: m9-front-end-binary-503-exits\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_c_the_front_end_waits_while_the_binary_route_says_handing_over",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 보고 큐가 옛 서버로 계속 보낸다 — 끝난 잡의 결과가 300초 뒤 사라진다
+        name="m9-dead-queue-stays-on-old-server",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "        if self.dead is not None and moved_away:  "
+            "# mutcheck: m9-dead-queue-stays-on-old-server\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho138_e_a_dead_sessions_report_follows_the_move",
+        ),
+    ),
+    Mutant(
+        # 잡 없는 claim 답에 쉬지 않고 다시 묻는다 — 서버를 두드린다
+        name="m9-claim-without-job-spins",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            if claimed is not None and not (  # mutcheck: m9-claim-without-job-spins\n"
+        ),
+        new="            if False and not (\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho138_f_a_claim_answer_without_a_job_is_asked_again_slowly",
+        ),
+    ),
+    Mutant(
+        # 같은 서버를 다른 꼴의 주소로 다시 찾은 것을 옮김으로 적는다
+        name="m9-restart-recorded-as-move",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            if self.pair.hello_at(cur).verdict == "ok":  '
+            "# mutcheck: m9-restart-recorded-as-move\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::test_ho30_b_a_restart_seen_at_another_spelling_of_the_same_server_is_not_a_move",
+        ),
+    ),
+    Mutant(
+        # rcmw 가 자기 자신을 가리키는 알림을 따라 앞단과 서로를 다시 실행한다
+        name="rs-m9-self-address-followed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                    if client::same_server(&to, &h.server) { "
+            "// mutcheck: rs-m9-self-address-followed\n"
+        ),
+        new="                    if false {\n",
+        tests=("worker::tests::m9_an_announcement_that_points_at_the_server_itself_is_waited_on",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 다시 실행한 직후에도 쉬지 않고 또 옮긴다 — 두 서버가 서로를 가리키면 뜨겁게 돈다
+        name="rs-m9-restart-without-pause",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "    if restart::window_open(env.restarted_at.as_deref(), env.now) "
+            "&& (env.wait)(register_retry()) { // mutcheck: rs-m9-restart-without-pause\n"
+        ),
+        new="    if false {\n",
+        tests=("worker::tests::m9_a_recent_restart_waits_before_it_moves_again",),
+        runner="cargo",
+    ),
+    Mutant(
+        # rcmw 가 옮긴 주소로 센 폴더를 받아들이지 않는다 — 끝난 잡의 결과를 잃는다
+        name="rs-m9-moved-owner-not-adopted",
+        path="rust/rcmw/src/session.rs",
+        old=" || alt_owners.iter().any(|a| o.same(a))",
+        new="",
+        tests=(
+            "session::tests::m9_a_folder_owned_by_the_moved_address_is_adopted_with_the_second_owner",
+        ),
+        runner="cargo",
     ),
 )
 

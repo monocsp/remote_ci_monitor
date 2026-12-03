@@ -47,6 +47,7 @@ from typing import Any
 from remote_ci_monitor import __version__, follow
 from remote_ci_monitor.client import (
     MOVE_CHAIN_MAX,
+    MOVE_CHAIN_RESET_SECONDS,
     PAIR_HELLO_BACKOFF_MAX,
     PAIR_HELLO_BACKOFF_START,
     SERVER_MOVED_FILE,
@@ -57,6 +58,7 @@ from remote_ci_monitor.client import (
     PairGate,
     PairUnverified,
     WorkerClient,
+    announced_target,
     hello_sentence,
     moved_target,
     redact_userinfo,
@@ -575,7 +577,21 @@ class _JobSender:
 
     @property
     def client(self) -> Any:
-        return self._client if self._client is not None else self.proc.client
+        mine = self._client
+        if mine is None:
+            return self.proc.client
+        now = self.proc.client
+        moved_away = getattr(mine, "server", None) != getattr(now, "server", None)
+        if self.dead is not None and moved_away:  # mutcheck: m9-dead-queue-stays-on-old-server
+            # 프로세스가 서버를 옮겼다 — 죽은 세션의 보고도 새 서버로 간다(세션 id 는 그 세션의 것)
+            moved = copy.copy(now)
+            try:
+                moved.session_id = self.dead.session_id
+            except AttributeError:
+                pass
+            self._client = moved
+            return moved
+        return mine
 
     def start(self) -> _JobSender:
         self.thread.start()
@@ -1031,10 +1047,9 @@ class _JobSender:
                 self.halt.set()
                 return True
             return False
-        if e.status == 503:
-            proc._follow_notice(
-                e
-            )  # 옮겼으면 같은 항목을 새 메인에 다시 보낸다(아래 5xx 길의 백오프)
+        follow = getattr(proc, "_follow_notice", None)  # 시험의 가짜 프로세스에는 없다
+        if follow is not None:
+            follow(e)  # 옮겼으면 같은 항목을 새 메인에 다시 보낸다(아래 5xx 길의 백오프)
         # 죽은 세션 D 의 큐도 같은 판정을 지난다(343) — 검증되지 않은 409 `session_fenced` 가 D 의
         # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
         if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
@@ -1682,6 +1697,8 @@ class RemoteWorker:
         # M9 PR2 — 옛 메인의 알림을 따라간 횟수(2xx 가 지운다) · 교체 중 줄을 마지막으로 쓴 때 ·
         # 봉인 뒤 알림으로 기억만 해 둔 주소
         self._moves = 0
+        self._moved_at = 0.0
+        self._claim_shape_said = False
         self._handover_said: float | None = None
         self._announced_to: str | None = None
         # 짝지은 워커의 빈 `server` 는 `auto` 와 같다(A2) — 찾기 전의 자리표시. `find_paired_server`
@@ -1893,8 +1910,8 @@ class RemoteWorker:
         self.log("the coordinator is being handed over — waiting")
 
     def _remember_move(self, cur: str, to: str) -> None:
-        if self._auto_server():
-            return  # 찾는 워커는 시작할 때마다 다시 찾는다 — 적을 `from` 이 없다
+        if self._auto_server() or getattr(self.config, "moved_skipped", False):
+            return  # 찾는 워커는 시작할 때마다 다시 찾는다 · 플래그로 준 주소는 설정의 글이 아니다
         path = self.config.data_path / SERVER_MOVED_FILE
         try:
             remember_move(
@@ -1909,18 +1926,32 @@ class RemoteWorker:
             self.log(f"cannot remember the move in {path}: {e.strerror or e}")
 
     def _follow_notice(self, e: ClientError) -> bool:
-        """어느 요청이든 503 `handed_over` 에 `to_url` 이 있으면 옮긴다(§4.2 2). 짝지은 워커는 그
-        주소가 같은 신원을 증명해야 하고(증명하지 못하면 토큰은 가지 않는다) 짝짓지 않은 워커는
-        알림을 믿는다. 자기 자신을 가리키는 주소 · 한 번의 성공 없이 이어지는 옮김(고리)은 따르지
-        않는다. 참이면 옮겼다."""
-        if e.status != 503:
-            return False
-        to = moved_target(e.body)
+        """옛 메인의 알림(503 `handed_over` 의 `to_url`, 또는 짝지은 기기의 hello 가 받은 같은
+        503)을 힌트로 옮긴다(§4.2 2). 짝지은 워커는 그 주소가 같은 신원을 증명해야 하고(증명하지
+        못하면 토큰은 가지 않는다) 짝짓지 않은 워커는 알림을 믿는다. 참이면 옮겼다."""
+        to = announced_target(e)
         if to is None:
             return False
+        return self._follow_to(to)
+
+    def _follow_hello_hint(self) -> bool:
+        """등록이 hello 에서 막혔다 — 은퇴한 서버의 503 hello 가 알린 주소가 있으면 따라간다."""
+        last = self.pair.last if self.pair is not None else None
+        return (
+            last is not None
+            and last.moved_to is not None
+            and self._follow_notice(PairUnverified(last))
+        )
+
+    def _follow_to(self, to: str) -> bool:
         cur = self.client.server.rstrip("/")
         if same_server(to, cur):
-            return False
+            return False  # 자기 자신을 가리킨다 — 옮김이 아니다
+        now = self.mono_fn()
+        if self._moves and now - self._moved_at > MOVE_CHAIN_RESET_SECONDS:
+            self._moves = (
+                0  # 오래된 사슬은 잊는다 — 임시로 서로를 가리킨 서버를 영영 못 따라가지 않게
+            )
         if self._moves >= MOVE_CHAIN_MAX:
             self._pair_warn(
                 ("moved", "chain"),
@@ -1928,6 +1959,12 @@ class RemoteWorker:
                 f" {self._moves} times without an answer",
             )
             return False
+        if self.pair is None and cur.startswith("https://") and to.startswith("http://"):
+            self._pair_warn(
+                ("moved", to),
+                f"not following the coordinator from {cur} to the plain-text {redact_userinfo(to)}",
+            )
+            return False  # 증명할 수 없는 기기는 https 에서 http 로 내려가지 않는다
         if self.pair is not None:
             if self.pair.hello_at(to).verdict != "ok":  # mutcheck: m9-move-without-proof
                 self._pair_warn(
@@ -1940,6 +1977,7 @@ class RemoteWorker:
         self._remember_move(cur, to)
         self._move_to(to)
         self._moves += 1
+        self._moved_at = now
         return True
 
     def _handover_503(self, e: ClientError) -> str | None:
@@ -1949,7 +1987,7 @@ class RemoteWorker:
         if waits_for_handover(e):
             self._say_handing_over()
             return "wait"
-        if e.status == 503 and moved_target(e.body) is not None:
+        if announced_target(e) is not None:
             return "moved" if self._follow_notice(e) else "wait"
         return None
 
@@ -2840,6 +2878,8 @@ class RemoteWorker:
                 # 등록마다 새 hello 와 그 챌린지로 증명한다(§4.3 상태 전이). J1 이 아니면 토큰 0
                 proof = self._pair_proof()
                 if proof is None:
+                    if self._follow_hello_hint():
+                        continue  # 은퇴한 서버의 503 hello 가 알린 주소로 옮겼다
                     if self._hello_wait():
                         raise WorkerExit(0, "stopped before registering")
                     continue
@@ -3238,6 +3278,8 @@ class RemoteWorker:
             if url == self.client.server.rstrip("/"):
                 return
             cur = self.client.server.rstrip("/")
+            if self.pair.hello_at(cur).verdict == "ok":  # mutcheck: m9-restart-recorded-as-move
+                return  # 같은 서버를 다른 꼴의 주소로 다시 찾았을 뿐이다 — 평범한 재시작이다
             self.log(f"server moved: {self.client.server} → {url}")
             self._remember_move(cur, url)
             self._move_to(url)
@@ -3463,6 +3505,16 @@ class RemoteWorker:
                         if isinstance(job_id, int):
                             self.running[job_id] = lane
                     self._open_claims.discard(claim_seq)
+            if claimed is not None and not (  # mutcheck: m9-claim-without-job-spins
+                isinstance(claimed, dict)
+                and isinstance(claimed.get("job"), dict)
+                and isinstance(claimed["job"].get("id"), int)
+            ):
+                if not self._claim_shape_said:
+                    self._claim_shape_said = True
+                    self.log(f"lane {lane}: claim: the server's answer has no job — asking again")
+                self.stopping.wait(self._backoff(RETRY_WAIT_SECONDS))
+                continue
             if claimed is None:
                 # 서버가 기다리지 않고 204 를 줬다(wait 0 · long-poll 슬롯 소진) — 뜨거운 루프 금지
                 if time.monotonic() - asked_at < CLAIM_MIN_INTERVAL:
