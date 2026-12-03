@@ -140,3 +140,77 @@ def test_the_docs_and_the_changelog_name_the_spec_keys_the_worker_reads():
     for text in (flat, log):
         assert "`GET /worker/spec`" in text
         assert "`paths`, `needs_os` and `role`" in text
+
+
+# ── PR3: 시운전(다른 컴퓨터가 같은 결과를 내는지 증명한다) ──────────────────────────────
+
+OPERATING = ROOT / "docs" / "operating.md"
+
+
+def trial_block(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("# trial_runs ="))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("#   "):
+            break
+        block.append(line)
+    return block
+
+
+def test_the_verdict_table_names_trial_needed_and_the_unproven_detail():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    assert re.search(r"^\| `trial_needed` \| unknown \|", text, re.M)
+    ok_row = next(line for line in text.splitlines() if line.startswith("| `ok` | eligible |"))
+    assert "unproven" in ok_row
+    order = [text.index("| `fingerprint_unknown` |"), text.index("| `trial_needed` |")]
+    assert order == sorted(order) and text.index("| `trial_needed` |") < text.index(
+        "| `ok` | eligible |"
+    )
+    assert "| `[[presets]]` | `trial_runs` |" in text
+
+
+def test_the_configuration_doc_has_the_trial_section_with_its_rules():
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "### Proving another computer: trial runs" in flat
+    for phrase in (
+        "# trial_runs = 10",
+        "The end state and the exit code, and for a failed run the step where it stopped",
+        "`RCM_TRIAL=1`",
+        "`rcm:trial`",
+        "`tree_only`",
+        "`no_base`",
+        "`rcm machines --machine NAME`",
+        "`scripts/ci/rcm-ci.sh` posts no commit status when `RCM_TRIAL=1`",
+        "tried once more every day",
+    ):
+        assert phrase in flat, phrase
+
+
+def test_the_operating_doc_tells_what_to_expect_and_how_to_stop_trials():
+    flat = " ".join(OPERATING.read_text(encoding="utf-8").split())
+    assert "## Trial runs on other computers" in flat
+    assert "`rcm pause`" in flat and "`RCM_TRIAL=1`" in flat and "`trial_runs = 0`" in flat
+    assert "#proving-another-computer-trial-runs" in flat
+
+
+def test_the_example_and_the_template_carry_the_same_trial_runs_lines():
+    assert trial_block(EXAMPLE) == trial_block(TEMPLATE)
+    assert len(trial_block(EXAMPLE)) == 3
+
+
+def test_uncommenting_the_trial_runs_line_still_loads():
+    line = trial_block(EXAMPLE)[0]
+    value = re.sub(r"^# ", "", re.sub(r"\s+#.*$", "", line))
+    data = tomllib.loads(value)
+    preset = parse_preset({"name": "p", "argv": ["true"], **data})
+    assert preset.trial_runs == 10
+
+
+def test_the_changelog_says_what_a_user_sees_of_trial_runs():
+    text = CHANGELOG.read_text(encoding="utf-8")
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    flat = " ".join(unreleased.split())
+    assert "Another computer proves itself before it takes the real jobs" in flat
+    for phrase in ("`trial_needed`", "`trial_runs`", "`RCM_TRIAL=1`", "`trial_of`", "`rcm pause`"):
+        assert phrase in flat, phrase

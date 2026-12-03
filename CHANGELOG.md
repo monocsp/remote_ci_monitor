@@ -126,6 +126,24 @@ of a key bumps that number and is listed here.
   the next steps and show nothing yet. See
   [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
   ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
+- **Another computer proves itself before it takes the real jobs of an `any-capable` preset.**
+  While a computer outside the preset's pool is idle, the server runs a job its own computer
+  already ran on the same commit there — a trial run — and compares the end state, the exit code
+  and, for a failure, the step. Ten equal results in a row make the computer eligible; until then
+  its verdict is the new `trial_needed` (`rcm machines --machine NAME` shows `trial 4/10`, and the
+  last difference). One different result, a new fingerprint or a replaced main sets the count back
+  to 0. Nothing to write: the optional preset key `trial_runs` (1–100, `0` = trust without proof)
+  only overrides the ten. A preset that cannot be proven — work-tree only, `irreversible`,
+  `local_only`, with `artifacts`, `retry` or `sample = false`, a check, a release role — or that the
+  server's own computer cannot run, is taken as before and shows `ok` with the reason
+  (`unproven`); `trial_runs` on such a preset is a configuration error. A trial is a `low`
+  priority `git_ref` job of the requester `rcm:trial` with `RCM_TRIAL=1`: it sends no
+  notification, stays out of the median times and the failure history, is never joined, and a real
+  job that needs its lane or `concurrency_group` cancels it. At most one per computer at a time and
+  ten a day; `rcm pause` stops them. `scripts/ci/rcm-ci.sh` posts no commit status when
+  `RCM_TRIAL=1`; the build machine's copy is the one you installed. Queue rows and job documents
+  gain `trial_of`. A server without `[[probes]]` repeats one trial a day on a proven computer. See
+  [Proving another computer](docs/configuration.md#proving-another-computer-trial-runs).
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

@@ -2336,7 +2336,8 @@ The verdict, worker by worker — the first row that applies is the answer:
 | `check_running` | unknown | that check is queued or running |
 | `check_needed` | unknown | no check has passed on this worker with its current fingerprint |
 | `fingerprint_unknown` | unknown | the preset has `checks` and the fingerprint is unknown |
-| `ok` | eligible | — |
+| `trial_needed` | unknown | another computer has not yet shown that it gives the same result as this server's own computer (`{"equal": 4, "need": 10, "last": …}`, see [trial runs](#proving-another-computer-trial-runs)) |
+| `ok` | eligible | — (an `any-capable` preset that cannot be proven comes with `{"unproven": "irreversible"}`: the machine takes it as before) |
 
 Two more codes come from `local_only` (below). `local_only` (ineligible) is shown first, before
 any row of this table, on a remote worker for a `local_only` preset. `check_local_only`
@@ -2433,6 +2434,69 @@ preset makes every machine measure again at its next heartbeat, at most once per
 `probe_interval_seconds`; a path that disappears changes nothing. `[presets.needs]` takes effect on `rcm reload`. On a
 worker, `rcm doctor` shows a preset whose script or repository is missing there, whose `needs.os`
 is another OS, or that is a release role (the secrets stay on the server) as "not coming".
+
+### Proving another computer: trial runs
+
+An `any-capable` preset can run on any machine that is `eligible`. A machine that has every tool
+can still give a different result — an older compiler, another library, a missing environment
+variable. So before a computer takes the real jobs of an `any-capable` preset, rcm lets it prove
+itself with **trial runs**: it runs a job that this server's own computer has already run, on the
+same commit, and compares the two. Nothing to write; the first ten trials are made by the server
+while that computer is idle. Until a computer has shown ten equal results in a row its verdict is
+`trial_needed` and it gets no real job of that preset (the server's own computer and the pool jobs
+keep running as before).
+
+```toml
+[[presets]]
+name = "rcm-ci-mutants"
+placement = "any-capable"
+# trial_runs = 10   # optional: 1–100 equal runs needed (default 10); 0 = trust other computers without proof
+```
+
+**What is equal.** The end state and the exit code, and for a failed run the step where it
+stopped. The log text, the time it took and the names of the failed tests are not compared. A
+run that was cancelled, lost, timed out or closed before it started (a missing tool, a commit it
+could not fetch) proves nothing and is not counted. Exit code 75 counts like any other code: a
+computer that cannot run the job says so and stays unproven until it is fixed. One different result
+sets the count back to 0, and so does a new fingerprint (`[[probes]]` output changed) or a new
+server computer (the main was replaced): the proof was for the old tools or the old base.
+
+**What gets no proof.** The server's own computer, workers that run on it, and workers in the
+preset's own pool (`pool` and `pools`, `default` when you wrote none) — they take its jobs today.
+Jobs you sent to a pool with `rcm run --pool` or to a machine with `--machine` are not judged
+either. Some presets are never run as a trial, because a second run would do harm or cannot be
+repeated: one that takes only a work tree (`tree_only`), is `irreversible`, `local_only`,
+produces `artifacts` or `keep`s them, has `[presets.retry]`, has `sample = false`, is named in
+another preset's `checks` (`check_target`) or is a role in a release profile (`release_role`).
+When you wrote `placement = "any-capable"` yourself, such a preset is taken as before: the verdict
+is `ok` with `unproven` and the reason. The same holds when this server's own computer cannot run
+the preset at all (`no_base`: no machine to compare with). `trial_runs` on such a preset is a
+configuration error that names the key (`trial_runs = 0` is not).
+
+**What the server does.** About every `check_sweep_seconds` it makes at most one trial per
+computer, and only when a lane of that computer is idle and asked for a job in the last 10 seconds,
+the computer's CPU is below `cpu_max_percent`, nothing waits that the worker could take, no job of
+the preset's `concurrency_group` waits or runs, no other trial is waiting or running there, fewer
+than 10 trials were made for that computer and preset in 24 hours, the server is not paused and the
+computer is not being removed. The base is the newest job of the preset that this computer ran in
+the last 7 days with a real run (not a trial, not a reused result), a `succeeded` job or a failed
+job that knows its step, on a commit that is no longer the newest one of its branch (or of its
+input, when the job was started with a sha) — so a trial can never change what the head of a
+branch has. The trial is that job again: same repository, ref, commit and inputs (the ref is not
+resolved again), requester `rcm:trial` (`rcm (trial of #812)`), priority `low`, and the environment
+variable `RCM_TRIAL=1`. It sends no notification, is not part of the median times, does not join
+the failure history of the real jobs, and is never joined or reused. A real job that needs the lane
+or the `concurrency_group` cancels it (`cancelled_by` is `rcm:trial`), in the same way a person's
+cancel does. `scripts/ci/rcm-ci.sh` posts no commit status when `RCM_TRIAL=1`; your own scripts
+should do the same for whatever they publish.
+
+A server without `[[probes]]` cannot notice a changed tool, so a proven computer is tried once more
+every day; a different result takes it back to 0.
+
+**Where to look.** `rcm machines --machine NAME` shows `trial 4/10` and, after a difference,
+`last: #821 succeeded, trial #904 failed at pytest`. A trial is a job like any other
+(`trial_of` in the job document is the number of its base). The count lives in the server's
+database (`server_state`, key `trial:<worker>:<preset>`) and survives a restart.
 
 ### Proving a machine works: `checks`
 
@@ -2634,6 +2698,7 @@ pinned one `on <machine>`.
 | `[[presets]]` | `placement` · `concurrency_scope` · `checks` · `check_ref` · `sample` | `"pool"` · `"pool"` · `[]` · `"HEAD"` · `true` (`false` for a check preset) |
 | `[[presets]]` | `local_only` | `false` |
 | `[presets.needs]` | `os` · `disk_gb` · `memory_gb` · `gpu_max_percent` | none (no requirement) |
+| `[[presets]]` | `trial_runs` | `10` (`0` = trust another computer without proof) |
 | `worker.toml` | `server = "auto"` · `server_name` · `accept_any` | — · `""` · `true` |
 
 `rcm reload` picks up `[[probes]]` and the preset keys. The `[server]` keys need a restart, like
