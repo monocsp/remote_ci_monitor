@@ -15,6 +15,9 @@ M5u PR6 · RW20 · RW21 · RL12 (b) · RL32.
   두면 둘째 버전 서버 앞에서 옛 바이너리로 종료 2 가 난다. 「진짜 Rust」 확인의 기대 파일은
   서버가 내준 캐시 파일 `$XDG_CACHE_HOME/rcm/workers/<sha256 앞 16자>/rcmw` 이고 sha256 은 서버가
   준 값이다.
+- 서버가 내주는 `rcmw` 는 `SERVED_TARGETS`(macOS Apple silicon)뿐이다. 다른 머신의 Rust 워커는
+  `rust_binary` 가 없으면 종료 2 로 멈춘다. 그래서 그 밖의 머신에서는 `stack` 을 쓰는 시험을
+  건너뛴다. 그 멈춤은 `tests/test_worker_binaries_m5u.py` 가 어느 머신에서나 본다.
 - 감독자 흉내 · 프리셋 · 대기 도우미는 m5q 의 것을 그대로 쓴다. 워커 로그에 `panicked at` 과
   `Traceback` 이 없어야 한다.
 """
@@ -280,6 +283,13 @@ def bootloader(tmp_path_factory):
 
 @pytest.fixture
 def stack(tmp_path, bootloader):
+    here = wb.host_target()
+    if here not in wb.SERVED_TARGETS:
+        pytest.skip(
+            "a Rust worker follows the server only with the rcmw the server hands out, and that is "
+            f"published for {', '.join(wb.SERVED_TARGETS)} only (docs/configuration.md); "
+            f"this machine is {here}"
+        )
     s = RustStack(tmp_path, bootloader)
     yield s
     s.close()
