@@ -1643,3 +1643,40 @@ def test_edge5_a_broken_database_is_not_called_busy(ds, monkeypatch):
     body = ds.body_for(ds.device())
     broken_begin(ds, monkeypatch, "no such table: server_state")
     assert ds.post_remove(body)[0] == 500
+
+
+def test_edge6_a_removal_that_keeps_failing_is_logged_once_per_cause(ds):
+    def said() -> list[str]:
+        return [line for line in ds.logs if "device removal" in line]
+
+    def break_with(message: str) -> None:
+        ds.store._conn().execute("DROP TRIGGER IF EXISTS boom")
+        ds.store._conn().execute(
+            "CREATE TRIGGER boom BEFORE DELETE ON workers "
+            f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
+        )
+
+    ds.registered(BUILD, pool=LINUX)
+    break_with("boom")
+    assert ds.remove()[0] == 202
+    assert len(said()) == 1 and "boom" in said()[0]
+    ds.app.record_error("something else")
+    for _ in range(3):
+        ds.tick()
+    assert len(said()) == 1  # 5초마다 같은 줄을 쌓지 않는다
+    assert ds.app.last_error == "something else"  # 다른 오류를 덮지 않는다
+    break_with("bang")  # 까닭이 바뀌면 다시 적는다
+    ds.tick()
+    ds.tick()
+    assert len(said()) == 2 and "bang" in said()[1]
+    # 성공하면 잊는다 — 같은 이름의 다음 삭제가 같은 까닭으로 실패하면 다시 적는다
+    ds.store._conn().execute("DROP TRIGGER boom")
+    ds.tick()
+    assert BUILD not in ds.devices()
+    ds.clock.advance(1)
+    w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
+    ds.new_process(BUILD)
+    ds.proof_registered(w, pool=LINUX)
+    break_with("bang")
+    assert ds.remove()[0] == 202
+    assert len(said()) == 3

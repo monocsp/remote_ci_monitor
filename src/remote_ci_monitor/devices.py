@@ -113,6 +113,8 @@ class DevicesMixin:
         store: Store
         config: ServerConfig
         wake: threading.Event
+        _lock: threading.Lock
+        _removal_errors: dict[str, tuple[str, str]]
 
         def now_fn(self) -> datetime: ...
         def mono_fn(self) -> float: ...
@@ -384,14 +386,24 @@ class DevicesMixin:
             self.wake.set()
 
     def _finish_removal(self, name: str) -> RemovalStep | None:
-        """마무리를 한 번 시도한다. 실패하면 적고 None 이다. 표시가 남아 다음 차례가 다시 한다."""
+        """마무리를 한 번 시도한다. 실패하면 적고 None 이다. 표시가 남아 다음 차례가 다시 한다.
+
+        janitor 가 5초마다 부르므로 같은 까닭은 기기마다 한 번만 적는다. 부를 때마다 적으면 로그가
+        차고 `last_error` 의 다른 오류를 덮는다. 성공하면 잊는다(`health()` 와 같은 방식)."""
         from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
 
         try:
             done = self.store.finish_device_removal(name, self.now_fn)
         except Exception as e:  # noqa: BLE001 — 한 기기의 실패가 다른 기기와 janitor 를 막지 않는다
-            self.record_error(f"device removal: {type(e).__name__}", detail=_safe(f"{name}: {e}"))
+            err = (f"device removal: {type(e).__name__}", _safe(f"{name}: {e}"))
+            with self._lock:
+                fresh = self._removal_errors.get(name) != err
+                self._removal_errors[name] = err
+            if fresh:
+                self.record_error(err[0], detail=err[1])
             return None
+        with self._lock:
+            self._removal_errors.pop(name, None)
         if done.outcome == REMOVAL_STALE:
             self.log(f"device {name}: connected again during its removal, the removal was dropped")
         if done.outcome == REMOVAL_DONE:

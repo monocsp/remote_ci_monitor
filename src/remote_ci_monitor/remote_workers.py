@@ -451,6 +451,8 @@ class RemoteWorkersMixin:
         self._register_addrs: dict[str, str] = {}
         # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
         self._pools_error: tuple[str, str] | None = None
+        # 기기 이름 → 마지막으로 적은 삭제 마무리의 실패(`devices.py`)
+        self._removal_errors: dict[str, tuple[str, str]] = {}
 
     def _sync_irreversible(self) -> None:
         """설정의 표식 프리셋 표를 저장소에 넣는다(M5t-b 결정 257 · 330). 기동과 reload 마다 부른다.
