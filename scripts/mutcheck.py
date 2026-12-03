@@ -22142,6 +22142,273 @@ MUTANTS = (
             "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
         ),
     ),
+    # ── M7 PR3 — 시운전: 다른 컴퓨터가 같은 결과를 내는지 증명한다 (docs/m7-workplan.md §7.2) ──
+    Mutant(
+        # 유실 · 취소 · 시작 전 실패를 「같다」로 센다 — 아무것도 안 돈 시운전이 증명이 된다
+        name="m7-void-trial-counts-equal",
+        path="src/remote_ci_monitor/core/trial.py",
+        old=(
+            "        return replace(cleared, last=void_result(trial, base, "
+            "trial.summary_code or trial.state))\n"
+        ),
+        new=(
+            "        return replace(cleared, equal=(*state.equal, "
+            '{"trial": trial.job_id, "base": base.job_id, "sha": base.sha}))\n'
+        ),
+        tests=("tests/test_trials_m7.py::test_pk15_a_trial_that_proves_nothing_is_not_counted",),
+    ),
+    Mutant(
+        # 다르게 끝나도 셈을 안 지운다 — 한 번 다른 컴퓨터가 증명을 그대로 지닌다
+        name="m7-different-trial-keeps-count",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="        cleared,\n        equal=(),\n        last={\n",
+        new="        cleared,\n        equal=state.equal,\n        last={\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk13_a_different_trial_zeroes_the_count_and_keeps_both_outcomes",
+        ),
+    ),
+    Mutant(
+        # 지문이 달라도 셈을 쓴다 — 도구가 바뀐 컴퓨터가 옛 증명으로 일을 받는다
+        name="m7-trial-ignores-fingerprint",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="            and self.fingerprint == fingerprint\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk61_a_new_fingerprint_takes_the_proof_away_at_the_next_claim",
+        ),
+    ),
+    Mutant(
+        # CPU 를 안 보고 시운전을 만든다 — 사람의 일이 도는 컴퓨터에 얹힌다
+        name="m7-trial-on-busy-machine",
+        path="src/remote_ci_monitor/trials.py",
+        old="            if self._computer_cpu(views, now) != CPU_OK:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk16_a_busy_stale_or_unknown_machine_or_a_waiting_job_blocks_a_trial",
+        ),
+    ),
+    Mutant(
+        # 알림에서 시운전을 안 뺀다 — 시운전이 끝나면 사람에게 알림이 간다
+        name="m7-trial-notifies",
+        path="src/remote_ci_monitor/notify.py",
+        old="        if job.requester.name == TRIAL_REQUESTER:\n            return 0\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk9_a_finished_trial_never_calls_a_notify_hook_even_after_a_restart",
+        ),
+    ),
+    Mutant(
+        # 진짜 잡이 와도 시운전을 취소하지 않는다 — 시운전이 사람의 일을 늦춘다
+        name="m7-trial-keeps-lane",
+        path="src/remote_ci_monitor/trials.py",
+        old=(
+            "            if not self._must_give_way("
+            'job, views.get(job.target_worker or ""), now):\n'
+            "                continue\n"
+        ),
+        new="            if True:\n                continue\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk68_a_trial_that_holds_a_concurrency_group_gives_way_to_a_real_job",
+            "tests/test_e2e_trials_m7.py::"
+            "test_pk17_a_real_job_for_the_only_lane_cancels_the_trial_and_never_overlaps_it",
+        ),
+    ),
+    Mutant(
+        # 진짜 잡의 실패 창에서 시운전을 빼지 않는다 — 「n 중 m」이 시운전 때문에 달라진다
+        name="m7-trial-in-failure-window",
+        path="src/remote_ci_monitor/store.py",
+        old="(key, *states, *WINDOW_EXCLUDED_CODES, TRIAL_REQUESTER, at, at, job_id, window),",
+        new='(key, *states, *WINDOW_EXCLUDED_CODES, "rcm:nobody", at, at, job_id, window),',
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk96_a_trial_never_enters_the_failure_window_of_a_real_job",
+        ),
+    ),
+    Mutant(
+        # 시운전 조건 7 을 뺀다 — 판정이 `os_mismatch` 인 컴퓨터에도 만든다(시운전은 claim 이
+        # 판정을 안 본다)
+        name="m7-trial-on-ineligible-machine",
+        path="src/remote_ci_monitor/trials.py",
+        old=(
+            "        elif verdict.code != tr.CODE_TRIAL_NEEDED or "
+            "len(today) >= tr.TRIALS_PER_DAY:\n"
+        ),
+        new="        elif len(today) >= tr.TRIALS_PER_DAY:\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk101_a_machine_that_fails_an_earlier_verdict_line_gets_no_trial",
+        ),
+    ),
+    Mutant(
+        # 잡 행의 지문을 안 보고 센다 — 도구가 바뀐 뒤 끝난 옛 시운전이 새 지문의 1 이 된다
+        name="m7-trial-counts-old-fingerprint",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="    if not trial.fingerprint_hash or trial.fingerprint_hash != state.fingerprint:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk102_a_trial_claimed_under_an_old_fingerprint_is_void_not_one",
+        ),
+    ),
+    Mutant(
+        # 멈춘 단계를 모르는 실패 잡도 기준으로 고른다 — 「같다」를 말할 수 없는 기준이다
+        name="m7-failed-base-without-step",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="            if not c.failed_step:\n                continue\n",
+        new="            if False:\n                continue\n",
+        tests=(
+            "tests/test_trials_m7.py::test_pk103_a_failed_base_without_a_step_is_never_the_base",
+        ),
+    ),
+    Mutant(
+        # 기준 잡을 고를 때 「같은 ref 에 더 새 잡」 조건을 뺀다 — 브랜치 머리를 다시 돌려 머지
+        # 근거를 바꾼다
+        name="m7-trial-base-newest-on-ref",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="        elif ref == c.ref:\n            return False\n",
+        new="        elif False:\n            return False\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk111_a_name_ref_job_at_the_tip_of_its_branch_is_never_the_base",
+        ),
+    ),
+    Mutant(
+        # `rcm-ci.sh` 의 `post` 가 `RCM_TRIAL` 을 보지 않는다 — 시운전이 이 레포의 커밋 상태를
+        # 올린다
+        name="m7-trial-posts-status",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ "${RCM_TRIAL:-}" = 1 ]; then echo "rcm-ci: RCM_TRIAL=1 ',
+        new='  if false; then echo "rcm-ci: RCM_TRIAL=1 ',
+        tests=(
+            "tests/test_rcm_ci_script.py::test_pk112_a_trial_run_posts_no_commit_status_and_says_so",
+        ),
+    ),
+    Mutant(
+        # 제 풀의 워커에도 `trial_needed` 를 준다 — 올리는 순간 오늘 받던 잡을 잃는다
+        name="m7-pool-worker-needs-proof",
+        path="src/remote_ci_monitor/trials.py",
+        old="        if view.pool in (preset.pool, *preset.pools):\n            return v\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::test_pk113_a_worker_in_the_presets_own_pool_needs_no_proof",
+        ),
+    ),
+    Mutant(
+        # 프로브가 없는 서버에서 유지 시운전을 만들지 않는다 — 도구가 바뀐 것을 영영 모른다
+        name="m7-unprobed-proof-forever",
+        path="src/remote_ci_monitor/trials.py",
+        old="            if probes or verdict.code != cap.CODE_OK:\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_trials_m7.py::test_pk114_a_server_without_probes_keeps_proving_once_a_day",
+        ),
+    ),
+    Mutant(
+        # 기준 규칙에서 sha ref 갈래(같은 입력의 더 뒤 잡)를 뺀다 — 자식 프리셋의 기준이 영영 없다
+        name="m7-pinned-base-never",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="            if dict(inputs) == dict(c.inputs):\n                return False\n",
+        new="            if False:\n                return False\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk121_a_sha_ref_base_is_found_by_its_input_and_a_different_input_does_not_hide_it",
+        ),
+    ),
+    Mutant(
+        # 시운전을 만들 때 기준의 ref 를 다시 풀어 지금 머리의 sha 를 쓴다 — 기준과 다른 커밋을
+        # 견준다
+        name="m7-trial-source-re-resolved",
+        path="src/remote_ci_monitor/trials.py",
+        old="            sha=src.sha,\n            base_sha=src.base_sha,\n",
+        new=(
+            '            sha=__import__("remote_ci_monitor.gitops", fromlist=["x"])'
+            '.resolve_ref(src.repo or "", src.ref or ""),\n'
+            "            base_sha=src.base_sha,\n"
+        ),
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk122_a_moved_branch_is_trialled_at_the_base_commit_without_asking_git",
+        ),
+    ),
+    Mutant(
+        # 시운전을 연 창에도 진짜 잡을 넣는다 — 시운전의 「1 중 1」이 진짜 잡의 역사와 섞인다
+        name="m7-trial-window-has-real-jobs",
+        path="src/remote_ci_monitor/store.py",
+        old='        if opener is not None and opener["requester_name"] == TRIAL_REQUESTER:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk96_a_trial_never_enters_the_failure_window_of_a_real_job",
+        ),
+    ),
+    Mutant(
+        # 셈을 읽을 때 `base_host` 를 보지 않는다 — 메인 교체 뒤에도 옛 분배기 컴퓨터와의 증명이
+        # 남는다
+        name="m7-coordinator-move-keeps-proof",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="            and self.base_host == base_host\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::test_pk131_a_new_coordinator_computer_starts_every_proof_again",
+        ),
+    ),
+    Mutant(
+        # 사람이 `any-capable` 을 적은 프리셋도 기준이 없으면 `trial_needed` 를 준다 — 올리는
+        # 순간 일을 잃는다
+        name="m7-no-base-blocks-explicit",
+        path="src/remote_ci_monitor/trials.py",
+        old="            if self._no_base(preset, now):\n                why = tr.WHY_NO_BASE\n",
+        new="            if False:\n                why = tr.WHY_NO_BASE\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk124_a_base_computer_that_cannot_run_the_preset_leaves_nothing_to_compare",
+        ),
+    ),
+    Mutant(
+        # 기준 고르기에서 `reused_result` · `rcm:trial` 잡을 빼지 않는다 — 돌지 않은 잡이 기준이
+        # 된다
+        name="m7-reused-job-as-base",
+        path="src/remote_ci_monitor/core/trial.py",
+        old=(
+            "        if c.requester in ignored_requesters or c.summary_code == reused_code:\n"
+            "            continue\n"
+        ),
+        new="",
+        tests=("tests/test_trials_m7.py::test_pk132_a_trial_or_a_reused_job_is_never_the_base",),
+    ),
+    Mutant(
+        # 시운전의 종료 코드 75 를 `void`(세지 않음)로 센다 — 도구가 빠진 컴퓨터가 고칠 때까지
+        # 증명되지 않는 규칙이 풀린다
+        name="m7-trial-exit-75-void",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="    if same_outcome(base.outcome(), trial.outcome()):\n",
+        new=(
+            "    if trial.exit_code == 75:\n"
+            '        return replace(cleared, last=void_result(trial, base, "exit_75"))\n'
+            "    if same_outcome(base.outcome(), trial.outcome()):\n"
+        ),
+        tests=("tests/test_trials_m7.py::test_pk133_exit_75_is_a_different_exit_code_not_a_void",),
+    ),
+    Mutant(
+        # 기준 없음(`no_base`)을 셀 때 `unknown` 워커를 건너뛴다 — 모르는 컴퓨터가 있는데 기준이
+        # 없다고 한다
+        name="m7-no-base-ignores-unknown",
+        path="src/remote_ci_monitor/trials.py",
+        old=(
+            "            if verdict.state in (cap.ELIGIBLE, cap.UNKNOWN):\n"
+            "                return False\n"
+        ),
+        new="            if verdict.state == cap.ELIGIBLE:\n                return False\n",
+        tests=(
+            "tests/test_trials_m7.py::"
+            "test_pk124_one_unknown_worker_on_the_base_computer_is_enough_to_keep_waiting",
+        ),
+    ),
 )
 
 
