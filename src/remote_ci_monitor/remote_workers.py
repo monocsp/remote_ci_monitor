@@ -434,6 +434,8 @@ class RemoteWorkersMixin:
         # M5t-c(T6): 워커 이름마다 마지막으로 등록한 주소 — 다른 주소의 재등록을 서버 로그에 남긴다.
         # 메모리에만 둔다(재시작하면 첫 등록은 비교할 것이 없다). 사전 접근은 `_remote_lock` 아래
         self._register_addrs: dict[str, str] = {}
+        # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
+        self._pools_error: tuple[str, str] | None = None
 
     def _sync_irreversible(self) -> None:
         """설정의 표식 프리셋 표를 저장소에 넣는다(M5t-b 결정 257 · 330). 기동과 reload 마다 부른다.
@@ -663,15 +665,26 @@ class RemoteWorkersMixin:
         return tuple(out)
 
     def pools_without_workers(self, now: datetime) -> list[str]:
-        """등록된 워커가 있는데 전부 down 인 풀. 기본 풀은 로컬 레인이 있을 때만 뺀다 — 그때는
-        원격 워커가 다 죽어도 로컬 레인이 받는다. 분배 전용(`lanes = 0`)이면 기본 풀도 원격
-        워커뿐이라 다른 풀처럼 센다(M5t-a §3 C12, TL13)."""
+        """받을 워커가 없는 풀. 등록된 워커가 전부 down 이거나, 기다리는 작업이 있는데 등록된 워커가
+        없다(M5z 결정 511). 그래서 마지막 워커를 지워도 경보가 꺼지지 않는다.
+
+        기본 풀은 로컬 레인이 있을 때만 뺀다. 그때는 원격 워커가 없어도 로컬 레인이 받는다. 분배
+        전용(`lanes = 0`)이면 기본 풀도 원격 워커뿐이라 다른 풀처럼 센다(M5t-a §3 C12, TL13).
+
+        워커 표나 작업 표를 읽지 못하면 예외가 그대로 나간다. `_workers()` 는 예외를 「등록된 워커
+        없음」으로 바꾸므로 쓰지 않는다(F38). `health()` 가 `null`(모름)로 싣는다."""
         local_lanes = self._has_local_lanes()
+        # 작업을 먼저 읽는다 — 그 뒤에 등록한 워커는 아래에서 보이므로 거짓 경보가 나지 않는다
+        waiting = self.store.waiting_by_pool()
         seen: dict[str, bool] = {}
-        for row in self._workers():
+        for row in self.store.list_workers():
             if row.pool == DEFAULT_POOL and local_lanes:
                 continue
             seen[row.pool] = seen.get(row.pool, False) or self.worker_alive(row, now)
+        for pool in waiting:  # mutcheck: pool-alarm-quiet-after-removal
+            # mutcheck: pool-alarm-counts-default-pool
+            if pool != DEFAULT_POOL or not local_lanes:
+                seen.setdefault(pool, False)
         return sorted(name for name, alive in seen.items() if not alive)
 
     # ── 등록 ────────────────────────────────────────────────────────────────

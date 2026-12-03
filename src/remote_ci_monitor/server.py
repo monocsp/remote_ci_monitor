@@ -5629,9 +5629,18 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                 janitor_error = "janitor stale"
         ok = db_ok and not down and janitor_error is None
         try:
-            idle_pools = self.pools_without_workers(self.now_fn())
-        except Exception:  # noqa: BLE001
-            idle_pools = []
+            idle_pools: list[str] | None = self.pools_without_workers(self.now_fn())
+        except Exception as e:  # noqa: BLE001 — 정보 칸이다. 못 읽으면 null(모름)이지 [] 가 아니다
+            # 바로 아래의 `capacity` 와 같다 — 바뀔 때만 적는다(M5z 결정 511)
+            perr = (f"pools without workers: {type(e).__name__}", _safe(str(e)))
+            with self._lock:
+                fresh, self._pools_error = perr != self._pools_error, perr
+            if fresh:
+                self.record_error(perr[0], detail=perr[1])
+            idle_pools = None  # mutcheck: pool-alarm-unknown-as-none
+        else:
+            with self._lock:
+                self._pools_error = None
         try:
             capacity: dict[str, Any] | None = self.capacity()
         except Exception as e:  # noqa: BLE001 — 정보 칸이다. 못 세면 null(모름)이지 0 이 아니다
