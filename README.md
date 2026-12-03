@@ -273,7 +273,8 @@ The page starts in Korean; press **EN** at the top for English, and the browser 
 - **Your jobs**: press **add token** and paste yours to see your logs and cancel your jobs.
 - **Needs a look**: only what someone has to act on, worst first.
 - **Host**: CPU, memory, disk and GPU of each machine.
-- **Nearby**: connects a new machine from the browser. It appears once you add an admin token.
+- **Nearby**: lists the connected machines, removes one, and connects a new one from the browser.
+  It appears once you add an admin token.
 
 If it loses the server, the page says so and marks the numbers as old. If it does not open from
 another computer, see [Troubleshooting](#troubleshooting). Each screen, explained with pictures:

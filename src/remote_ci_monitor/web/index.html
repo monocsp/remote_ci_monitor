@@ -90,6 +90,11 @@
   <!-- 근처 기기 탭 (docs/m5w-workplan.md §4.6) — `#/nearby`, admin 만. 머리(검색) · 연 창 · 목록 ·
        이 서버를 찾은 컴퓨터. 본문은 `renderNearby` 가 채운다. 큐 절들은 이때 `hidden` 이다. -->
   <section id="nearby" class="s-section last" aria-label="근처 기기" data-i18n-attr="aria-label:nav.nearby" hidden>
+    <!-- 연결된 기기 (docs/m5z-workplan.md §4.8) — admin 이 아니면 절째로 숨는다 -->
+    <div class="dv" data-devices role="region" aria-labelledby="devices-title" hidden>
+      <div class="s-h"><span class="t" id="devices-title" tabindex="-1" data-i18n="devices.title">연결된 기기</span></div>
+      <div data-devices-body></div>
+    </div>
     <div class="s-h"><span class="t" data-i18n="nearby.title">근처 기기</span></div>
     <div data-nearby-body></div>
   </section>
@@ -252,6 +257,20 @@
     <div class="dlg-actions">
       <button type="button" class="btn" data-nearby-cancel data-i18n="dialog.close">닫기</button>
       <button type="submit" class="btn primary" data-nearby-go data-i18n="nearby.dialog.go">연결</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 연결된 기기 삭제 (M5z §4.8). 열 때 목록을 새로 읽고, 읽기 전에는 확인이 꺼져 있다. 첫 초점은 닫기다. -->
+<dialog id="device-dialog" aria-labelledby="device-dialog-title">
+  <form method="dialog" class="dlg">
+    <h2 id="device-dialog-title" data-device-title data-i18n="devices.remove">삭제</h2>
+    <p class="nb-warn" data-device-changed role="alert" hidden></p>
+    <div class="dv-body" data-device-body></div>
+    <p class="dlg-status sub" data-device-status role="status"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-device-cancel autofocus data-i18n="dialog.close">닫기</button>
+      <button type="submit" class="btn danger" data-device-go disabled data-i18n="devices.remove">삭제</button>
     </div>
   </form>
 </dialog>

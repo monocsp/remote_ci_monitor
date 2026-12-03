@@ -652,6 +652,8 @@ def pool_json(
         "hosts": [host_json(h, now=now) for h in pool.hosts] if pool.hosts is not None else None,
         "hosts_error": pool.hosts_error,
         "hosts_error_code": pool.hosts_error_code,
+        # M5z — 그 풀로 갈 수 있는 프리셋 수. 못 셌으면 null 이다(0 이 아니다)
+        "presets_count": pool.presets_count,
     }
 
 
