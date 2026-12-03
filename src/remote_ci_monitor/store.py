@@ -892,6 +892,14 @@ class ScheduleExists(StoreError):
         self.job_id = job_id
 
 
+class TargetGone(StoreError):
+    """지정한 원격 워커의 `workers` 행이 없다 — 지정 잡을 만들지 않는다(M5z)."""
+
+    def __init__(self, worker: str):
+        super().__init__(f"worker {worker} is not registered")
+        self.worker = worker
+
+
 @dataclass(frozen=True)
 class SampleRow:
     """중앙값 계산에 필요한 것만 담은 가벼운 행(`Store.list_sample_rows`).
@@ -2826,6 +2834,7 @@ class Store:
     ) -> Job:
         """새 잡. tree 는 `uploading`, git_ref 는 바로 `queued`(예약이면 `scheduled`)로 만든다.
 
+        지정한 원격 워커의 행이 없으면 만들지 않고 `TargetGone` 이다.
         `keep` 은 제출 때 얼린 값이다(프리셋 keep OR 제출 keep, M5p 결정 127)."""
         job, _ = self._create_job_tx(
             preset=preset,
@@ -2920,6 +2929,11 @@ class Store:
         issued: tuple[str, str] | None = None
         conn.execute("BEGIN IMMEDIATE")
         try:
+            # 부르는 쪽이 머신 목록을 읽은 뒤 ref 를 푸는 몇 초 사이에 그 기기가 지워졌을 수 있다.
+            # 없는 기기를 지정한 잡은 아무도 집지 못하고 경보에도 안 든다(M5z). `@local` 은 뺀다
+            remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
+            if remote and self.get_worker(target_worker) is None:  # mutcheck: job-for-gone-worker
+                raise TargetGone(target_worker)
             if not_before is not None and join_key is not None:
                 # 같은 합류 키의 예약이 이미 있나 — 판정과 삽입이 같은 트랜잭션이다(결정 209 ·
                 # `_join_tx` 와 같은 방식). 업로드 중인 tree 예약도 센다: 두 세션이 같은 트리를 같이

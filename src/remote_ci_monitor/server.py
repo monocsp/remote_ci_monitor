@@ -267,6 +267,7 @@ from remote_ci_monitor.store import (
     VERSION_SUBMITTED,
     ScheduleExists,
     Store,
+    TargetGone,
     TokenInfo,
 )
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
@@ -4442,11 +4443,14 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
     def _create_with_schedule(
         self, schedule: tuple[datetime, datetime, str] | None, **kwargs: Any
     ) -> tuple[Job, str, str]:
-        """`create_job_with_submission` + 예약 열. 같은 예약이 있으면 409 `schedule_exists`."""
+        """`create_job_with_submission` + 예약 열. 같은 예약이 있으면 409 `schedule_exists`. 지정한
+        머신이 그사이 지워졌으면 모르는 머신과 같은 400 이다(M5z)."""
         if schedule is not None:
             kwargs["not_before"], kwargs["start_deadline"] = schedule[0], schedule[1]
         try:
             return self.store.create_job_with_submission(**kwargs)
+        except TargetGone as e:
+            raise ApiError(400, f"unknown machine {e.worker!r} — see rcm machines") from e
         except ScheduleExists as e:
             raise ApiError(
                 409,

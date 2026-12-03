@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from remote_ci_monitor import server as server_mod
 from remote_ci_monitor.core.admission import Hold
 from remote_ci_monitor.core.devices import DRIVER_PREFIX
 from remote_ci_monitor.core.model import (
@@ -431,6 +432,7 @@ def test_dv92_a_heard_session_with_its_own_job_has_no_closing_time(ds):
 
 
 def pool_jobs(ds: DeviceServer) -> None:
+    ds.registered(OTHER)  # 등록한 기기만 지정할 수 있다. 다른 풀이라 아래 셈에 들지 않는다
     for state in (UPLOADING, QUEUED, SCHEDULED):
         ds.put(state=state)
     ds.put(target=OTHER)
@@ -725,6 +727,7 @@ def test_dv26_a_claim_that_passed_authentication_before_the_removal_gets_nothing
 
 def test_dv27_waiting_jobs_that_name_the_device_are_closed_with_it(ds):
     ds.registered(BUILD, pool=LINUX)
+    ds.registered(OTHER)
     mine = [ds.put(target=BUILD, state=s) for s in (UPLOADING, QUEUED, SCHEDULED)]
     others = [ds.put(), ds.put(target=OTHER)]
     status, body = ds.remove()
@@ -1222,6 +1225,7 @@ def test_dv36_a_pool_nobody_waits_for_is_not_in_the_alarm(ds):
 def test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm(ds):
     ds.put(preset="anycap", placement=PLACEMENT_CAPABLE)
     assert ds.dead_pools() == []
+    ds.registered(BUILD)  # 기본 풀은 로컬 레인이 받으므로 경보와 상관없다
     ds.put(target=BUILD)  # DV100
     assert ds.dead_pools() == []
     ds.put()
@@ -1340,3 +1344,102 @@ def test_dv111_check_fails_when_the_health_request_for_the_row_fails(ds, env, ca
     assert len(calls) == 2
     status, detail = check_row(out, "pools")
     assert (code, status) == (1, "FAIL") and detail.endswith(f"— {UNKNOWN_POOLS}")
+
+
+# ── 삭제와 겹친 요청 (PR #357 의 엣지 점검) ──────────────────────────────────
+#
+# 겹치는 순서는 두 단계 사이의 함수를 감싸 그 안에서 삭제나 등록을 부른다. 잠들지 않는다.
+
+CHECK_PRESETS = [
+    *DEVICE_PRESETS,
+    sh("simcheck", "echo check", pool=LINUX, source_modes=["git_ref"], repo="app"),
+    sh("scenario", "echo qa", pool=LINUX, checks=["simcheck"]),
+]
+SOME_SHA = "0" * 40  # 감싼 `resolve_ref` 의 답 — 원격을 부르지 않는다
+
+
+@pytest.fixture
+def checked(tmp_path):
+    """점검이 필요한 워커 `build-01` 이 있는 서버 — 스위퍼는 시험이 부른다."""
+    s = DeviceServer(tmp_path, presets=CHECK_PRESETS)
+    try:
+        facts = {"missing_tools": [], "workspace_tools": [], "missing_passthrough": []}
+        report = {
+            "generation": s.registered(BUILD, pool=LINUX)["generation"],
+            "host_key": f"worker:{BUILD}",
+            "accept_any": True,
+            "fingerprint": {},
+            "presets": {"scenario": facts, "simcheck": facts},
+        }
+        status, body = s.req("POST", "/worker/capabilities", token=BUILD, json_body=report)
+        assert status == 200, body
+        yield s
+    finally:
+        s.close()
+
+
+def removed_while_the_ref_is_resolved(ds: DeviceServer, monkeypatch) -> list[int]:
+    """ref 를 푸는 몇 초 사이에 관리자가 그 기기를 지웠다."""
+    answers: list[int] = []
+
+    def resolve(*_a: Any, **_kw: Any) -> str:
+        if not answers:
+            answers.append(ds.remove()[0])
+        return SOME_SHA
+
+    monkeypatch.setattr(server_mod, "resolve_ref", resolve)
+    return answers
+
+
+def job_rows(ds: DeviceServer) -> int:
+    return ds.store._conn().execute("SELECT count(*) FROM jobs").fetchone()[0]
+
+
+def test_edge1_a_check_is_not_created_for_a_worker_removed_meanwhile(checked, monkeypatch):
+    answers = removed_while_the_ref_is_resolved(checked, monkeypatch)
+    assert checked.app.sweep_checks() == []
+    assert answers == [200] and job_rows(checked) == 0
+    # ref 는 풀렸다 — 점검 칸에 「ref 를 못 풀었다」를 남기지 않는다
+    assert checked.app._check_errors == {}
+
+
+def test_edge1_the_wrong_cause_of_an_earlier_sweep_is_dropped_too(checked, monkeypatch):
+    def no_ref(*_a: Any, **_kw: Any) -> str:
+        raise RuntimeError("no such ref")
+
+    monkeypatch.setattr(server_mod, "resolve_ref", no_ref)
+    assert checked.app.sweep_checks() == []
+    assert checked.app._check_errors == {(BUILD, "simcheck"): "ref_unresolved"}
+    removed_while_the_ref_is_resolved(checked, monkeypatch)
+    assert checked.app.sweep_checks() == []
+    assert checked.app._check_errors == {}
+
+
+def test_edge1_a_recheck_of_a_worker_removed_meanwhile_creates_nothing(checked, monkeypatch):
+    answers = removed_while_the_ref_is_resolved(checked, monkeypatch)
+    status, body = checked.req(
+        "POST", f"/machines/{BUILD}/recheck", token="admin", json_body={"checks": ["simcheck"]}
+    )
+    assert answers == [200] and job_rows(checked) == 0
+    item = {"preset": "simcheck", "job_id": None, "error_code": "not_submitted"}
+    assert (status, body) == (200, {"jobs": [item], "skipped": []})
+
+
+def test_edge1_a_submission_that_names_a_worker_removed_meanwhile_is_400(checked, monkeypatch):
+    body = {
+        "preset": "simcheck",
+        "inputs": {},
+        "source": {"mode": "git_ref", "ref": "main"},
+        "machine": BUILD,
+        "join": False,
+    }
+    answers = removed_while_the_ref_is_resolved(checked, monkeypatch)
+    raced = checked.req("POST", "/jobs", token="alice", json_body=body)
+    assert answers == [200] and job_rows(checked) == 0, raced
+    # 모르는 머신을 지정했을 때와 같은 답이다
+    assert raced == checked.req("POST", "/jobs", token="alice", json_body=body)
+    assert raced[0] == 400 and "unknown machine" in raced[1]["error"]
+
+
+def test_edge1_a_job_for_the_local_lanes_needs_no_worker_row(ds):
+    assert ds.state_of(ds.put(preset="ok", pool="default", target="@local")) == QUEUED
