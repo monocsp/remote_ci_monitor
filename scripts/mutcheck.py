@@ -404,7 +404,409 @@ class Mutant:
 #: M5r 변이가 겨누는 스킬 템플릿 폴더
 T = "src/remote_ci_monitor/skills/rcm-ci-connect/templates/"
 
+RD = "tests/test_reuse_definition_m11.py::"
+RS = "tests/test_reuse_submit_m11.py::"
+RU = "tests/test_reuse_upload_paths_m11.py::"
+
 MUTANTS = (
+    # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
+    Mutant(
+        # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
+        name="reuse-ignores-newest-failure",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if c.state != SUCCEEDED:\n"
+            '        return Verdict(False, "last_verdict_not_passed")\n'
+        ),
+        new="",
+        tests=(RD + "test_sh60_a_failing_newest_verdict_is_never_a_pass",),
+    ),
+    Mutant(
+        # 서버가 확인하지 않은 잡(`source_verified` 없음)을 원본으로 쓴다 — 주장만 한 해시의 통과
+        name="reuse-verdict-ignores-unverified",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=('    if not c.source_verified:\n        return Verdict(False, "source_unverified")\n'),
+        new="",
+        tests=(
+            RD + "test_sh61_unverified_source_and_frozen_irreversible_mark_block_the_candidate",
+        ),
+    ),
+    Mutant(
+        # 유효 기간을 안 본다 — 한 달 전 통과가 오늘의 답이 된다
+        name="reuse-age-unchecked",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if c.finished_at is None or "
+            "c.finished_at < now - timedelta(hours=max_age_hours):\n"
+            '        return Verdict(False, "too_old")\n'
+        ),
+        new="",
+        tests=(RD + "test_sh13_the_age_limit_runs_on_the_server_clock_of_the_finish",),
+    ),
+    Mutant(
+        # 정의 해시가 실제로 띄운 argv 를 보지 않는다 — claim 때 얼려 둔 값처럼 reload 가 바꾼 argv
+        # 를
+        # 모른다(거짓 초록 쪽으로 틀린다)
+        name="reuse-definition-from-claim-table",
+        path="src/remote_ci_monitor/worker.py",
+        old="job.id, definition_hash(preset, repo.url if repo else None), self.now_fn()",
+        new=(
+            "job.id, definition_hash(replace(preset, argv=()), repo.url if repo else None), "
+            "self.now_fn()"
+        ),
+        tests=(
+            RD + "test_sh31_the_local_lane_records_the_definition_of_the_preset_it_really_runs",
+        ),
+    ),
+    Mutant(
+        # 실행 비트를 해시에서 버린다 — 권한만 바뀐 트리가 같은 트리가 된다
+        name="manifest-hash-ignores-mode",
+        path="src/remote_ci_monitor/core/manifest.py",
+        old="    entries = [(f.path, _FILE_TYPE | f.mode, f.sha256) for f in manifest.files]\n",
+        new="    entries = [(f.path, _FILE_TYPE | 0o644, f.sha256) for f in manifest.files]\n",
+        tests=(RD + "test_sh3_the_server_side_hash_is_the_client_hash_and_any_change_moves_it",),
+    ),
+    Mutant(
+        # 링크를 `120000` 이 아닌 파일 모드로 센다 — 클라이언트의 해시와 어긋나 늘 「확인 못
+        # 함」이다
+        name="manifest-hash-link-mode",
+        path="src/remote_ci_monitor/core/manifest.py",
+        old="        (link.path, _LINK_MODE, hashlib.sha256(link.target.encode()).hexdigest())\n",
+        new=(
+            "        (link.path, _FILE_TYPE | 0o644, "
+            "hashlib.sha256(link.target.encode()).hexdigest())\n"
+        ),
+        tests=(RD + "test_sh3_the_server_side_hash_is_the_client_hash_and_any_change_moves_it",),
+    ),
+    Mutant(
+        # 다시 계산한 해시를 주장한 해시와 견주지 않고 주장을 믿는다 — 거짓 manifest 가 통과를
+        # 훔친다
+        name="reuse-trusts-claimed-hash",
+        path="src/remote_ci_monitor/server.py",
+        old="        verified: str | None = tree if tree == job.source.tree_hash else None\n",
+        new="        verified: str | None = job.source.tree_hash\n",
+        tests=(RS + "test_sh2_a_claimed_hash_that_the_manifest_does_not_prove_never_reuses",),
+    ),
+    Mutant(
+        # 해시가 달라도 `source_verified` 를 쓴다 — 다른 내용으로 돈 잡이 다음 정직한 제출의 원본이
+        # 된다
+        name="source-verified-without-compare",
+        path="src/remote_ci_monitor/server.py",
+        old="        verified: str | None = tree if tree == job.source.tree_hash else None\n",
+        new="        verified: str | None = tree\n",
+        tests=(
+            "tests/test_reuse_upload_paths_m11.py::"
+            "test_sh59_a_job_that_never_proved_its_hash_is_never_the_source_of_a_reuse",
+        ),
+    ),
+    Mutant(
+        # 후보 질의가 통과(`succeeded`)만 본다 — 더 새 실패를 못 보고 옛 통과로 답한다
+        name="reuse-candidates-only-succeeded",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="VERDICT_STATES: tuple[str, ...] = (SUCCEEDED, FAILED, TIMED_OUT, EXHAUSTED)\n",
+        new="VERDICT_STATES: tuple[str, ...] = (SUCCEEDED,)\n",
+        tests=(RS + "test_sh9_a_newer_failure_of_a_no_reuse_run_stops_the_reuse",),
+    ),
+    Mutant(
+        # `missing` 이 비지 않아도 재사용 판정을 한다 — 재사용으로 답한 뒤 클라이언트가 blob 을
+        # 올리면
+        # 409 로 종료 3 이 된다
+        name="reuse-with-missing-blobs",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                if not missing:\n"
+            "                    # `source.bytes` 는 세션이 선언한 트리 크기 그대로\n"
+        ),
+        new=(
+            "                if True:\n"
+            "                    # `source.bytes` 는 세션이 선언한 트리 크기 그대로\n"
+        ),
+        tests=(
+            "tests/test_reuse_upload_paths_m11.py::"
+            "test_sh62_a_pass_whose_blob_is_gone_makes_the_job_upload_and_run_with_either_request",
+        ),
+    ),
+    Mutant(
+        # 재사용 잡을 쓰는 트랜잭션이 열린 그룹 홀드를 보지 않는다 — 확인 없이 그룹이
+        # 열린다(fail-open)
+        name="reuse-ignores-hold",
+        path="src/remote_ci_monitor/store.py",
+        old="        return row is None  # mutcheck: reuse-ignores-hold\n",
+        new="        return False\n",
+        tests=(
+            RS + "test_sh63_an_open_hold_on_the_group_makes_the_reused_submission_wait_behind_it",
+        ),
+    ),
+    Mutant(
+        # 지금 머신의 지문을 견주지 않는다 — 도구가 바뀐 머신에서 거짓 초록이다
+        name="reuse-fingerprint-unchecked",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if current is None or current != c.fingerprint_hash:\n"
+            '        return Verdict(False, "environment_changed")\n'
+        ),
+        new="",
+        tests=(RS + "test_sh6_an_environment_that_cannot_be_matched_runs_the_job",),
+    ),
+    Mutant(
+        # 후보 질의가 재사용 잡을 거르지 않는다 — #B 가 후보가 되어 7일 유효 기간이 끝없이 이어진다
+        name="reuse-candidates-include-reused",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '            f"AND state IN ({marks}) AND '
+            '(summary_code IS NULL OR summary_code != ?) "\n'
+        ),
+        new='            f"AND state IN ({marks}) AND ? IS NOT NULL "\n',
+        tests=(
+            RS + "test_sh14_the_age_runs_from_the_original_finish_and_a_reused_job_is_no_candidate",
+        ),
+    ),
+    Mutant(
+        # 재사용 잡을 표본(`sample = 1`)으로 쓴다 — 돌지 않은 잡이 추정을 흔든다
+        name="reused-job-counted-as-sample",
+        path="src/remote_ci_monitor/store.py",
+        old="                exit_code=0,\n                sample=0,\n",
+        new="                exit_code=0,\n                sample=1,\n",
+        tests=(RS + "test_sh22_fifty_reused_jobs_do_not_move_the_estimate",),
+    ),
+    Mutant(
+        # 실패 창에서 `reused_result` 를 뺀 제외를 지운다 — 재사용 잡이 분모에 들어 「4 중 3」 이
+        # 묽어진다
+        name="reused-job-in-failure-window",
+        path="src/remote_ci_monitor/store.py",
+        old='WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing", REUSED_CODE)\n',
+        new='WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing",)\n',
+        tests=(RS + "test_sh41_reused_jobs_are_not_counted_in_the_failure_window",),
+    ),
+    Mutant(
+        # 재사용으로 쓰기 전에 supersede 를 부른다(`uploading` 인 새 잡은 아직 활성이라 치운다) —
+        # 큐에 들어온 적 없는 제출이 같은 브랜치의 대기 잡을 치운다. 끝난 잡은 아무것도 못 치우므로
+        # 쓴 뒤에 부르는 변이는 같은 동작이다(Store.supersede 가 막는다)
+        name="reuse-supersedes",
+        path="src/remote_ci_monitor/server.py",
+        old=("                got = self.store.reuse_uploading_job(job.id, now, args, tree)\n"),
+        new=(
+            "                self._supersede_after_queue(job.id)\n"
+            "                got = self.store.reuse_uploading_job(job.id, now, args, tree)\n"
+        ),
+        tests=(RS + "test_sh36_a_reused_submission_leaves_the_queued_job_of_its_branch_alone",),
+    ),
+    Mutant(
+        # token 범위 서버에서 요청자 조건을 뺀다 — 남의 토큰의 통과로 답한다
+        name="reuse-token-scope-ignored",
+        path="src/remote_ci_monitor/server.py",
+        old='            join_key, pool, requester=requester if scope == "token" else None\n',
+        new="            join_key, pool, requester=None\n",
+        tests=(RS + "test_sh34_a_token_scope_server_reuses_only_the_same_requesters_pass",),
+    ),
+    Mutant(
+        # 되돌릴 수 없는 프리셋을 재사용에서 빼지 않는다 — reload 로 표식을 단 프리셋이 계속
+        # 건너뛰어진다
+        name="reuse-exclusion-misses-irreversible",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old='    if preset.irreversible:\n        return "irreversible"\n',
+        new="",
+        tests=(
+            RS + "test_sh10_the_frozen_mark_of_the_candidate_is_zero_and_only_the_exclusion_blocks",
+        ),
+    ),
+    Mutant(
+        # 프로브가 0개인 서버도 재사용한다 — 모든 머신의 지문이 같은 상수라 환경을 판정할 수 없다
+        name="reuse-without-probes",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old='    if not config.probes:\n        return "probes_empty"\n',
+        new="",
+        tests=(RS + "test_sh70_a_server_that_cannot_tell_environments_runs_without_a_warning",),
+    ),
+    Mutant(
+        # git_ref 재사용 잡 행의 `source` 에서 sha 를 뺀다 — 알림 env `RCM_SOURCE_SHA` 가 비어 훅이
+        # 상태를 못 올린다
+        name="reused-git-ref-without-sha",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                    source=source,\n"
+            "                    requester=Requester(name=token.name, label=label),\n"
+            "                    timeout_seconds=preset.timeout_seconds,\n"
+            "                    join_key=jk,\n"
+            "                    now=now,\n"
+            "                    state=QUEUED,\n"
+        ),
+        new=(
+            "                    source=replace(source, sha=None),\n"
+            "                    requester=Requester(name=token.name, label=label),\n"
+            "                    timeout_seconds=preset.timeout_seconds,\n"
+            "                    join_key=jk,\n"
+            "                    now=now,\n"
+            "                    state=QUEUED,\n"
+        ),
+        tests=(
+            RS + "test_sh71_a_reused_git_ref_job_posts_its_commit_status_through_the_real_hook",
+        ),
+    ),
+    # ── M11 PR1 — 올리기 길: 한 잡에 올린 내용은 하나 · 사건은 마감 때 돌 내용으로 ──
+    Mutant(
+        # 마감 잠금 안에서 manifest 가 있는 잡의 tar 를 거절하지 않는다 — 두 내용이 한 잡 폴더에
+        # 놓인다
+        name="tar-upload-after-manifest",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            if (job_dir / "manifest.json").exists():\n'
+            "                part.unlink(missing_ok=True)\n"
+        ),
+        new="            if False:\n                part.unlink(missing_ok=True)\n",
+        tests=(
+            RU + "test_sh82_a_tar_that_meets_a_manifest_with_missing_blobs_is_refused_in_the_lock",
+        ),
+    ),
+    Mutant(
+        # `source_verified` 를 마감 트랜잭션이 아니라 manifest 를 받을 때 쓴다(3판의 자리) —
+        # 마감 때의 내용이 아닌 첫 manifest 의 해시가 사건이 된다
+        name="source-verified-before-upload-ends",
+        path="src/remote_ci_monitor/server.py",
+        old="                self.store.update_received(job_id, 0, now)  # PUT",
+        new=(
+            "                self.store._event(\n"
+            "                    self.store._conn(), job_id, 'source_verified', "
+            "{'tree_hash': tree}, 0.0\n"
+            "                )\n"
+            "                self.store.update_received(job_id, 0, now)  # PUT"
+        ),
+        tests=(RU + "test_sh81_the_last_manifest_is_the_content_and_the_event_follows_it",),
+    ),
+    Mutant(
+        # 업로드 마감을 잠금 밖에서 한다 — 같은 잡에 겹친 두 마감이 서로를 못 본다
+        name="upload-finish-unlocked",
+        path="src/remote_ci_monitor/server.py",
+        old="        self._upload_finish_lock = threading.Lock()\n",
+        new=(
+            '        self._upload_finish_lock = type("NoLock", (), {"acquire": lambda s: True, '
+            '"release": lambda s: None, "locked": lambda s: False, "__enter__": lambda s: None, '
+            '"__exit__": lambda s, *a: None})()\n'
+        ),
+        tests=(RU + "test_sh82_the_finish_steps_of_each_path_run_inside_the_lock",),
+    ),
+    Mutant(
+        # tree 판정이 자격 사건을 보지 않고 모든 tree 잡을 자격 있음으로 본다 — `--no-reuse` 가
+        # 무시된다
+        name="reuse-eligibility-lost-on-tree",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            if not self.store.has_event(job.id, EVENT_REUSE_ELIGIBLE):\n"
+            "                return None\n"
+        ),
+        new="",
+        tests=(RS + "test_sh84_the_eligibility_survives_a_restart_between_submit_and_manifest",),
+    ),
+    Mutant(
+        # git_ref 를 기본으로 재사용한다 — 표식 없는 배포를 손 없이 건너뛴다
+        name="reuse-git-ref-by-default",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if mode == MODE_GIT_REF and preset.reuse is not True:\n"
+            '        return "git_ref_unmarked"\n'
+        ),
+        new="",
+        tests=(RS + "test_sh85_an_unmarked_git_ref_preset_runs_until_it_writes_reuse_true",),
+    ),
+    Mutant(
+        # 공유 자원 그룹을 기본으로 재사용한다 — 함께 쓰는 기기의 상태는 지문 밖이다
+        name="reuse-shared-group-by-default",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=(
+            "    if preset.concurrency_group and preset.concurrency_scope != "
+            '"host" and preset.reuse is not True:\n'
+            '        return "shared_group"\n'
+        ),
+        new="",
+        tests=(
+            RS + "test_sh86_a_shared_resource_group_reuses_only_when_it_is_host_scoped_or_marked",
+        ),
+    ),
+    Mutant(
+        # 후보 질의에서 점검 · 시운전 요청자 제외를 뺀다 — 시운전의 실패가 「가장 새 판정」이
+        # 된다(약속 G②)
+        name="reuse-candidates-include-trial",
+        path="src/remote_ci_monitor/store.py",
+        old='            f"AND requester_name NOT IN ({skip})"\n',
+        new='            f"AND (requester_name NOT IN ({skip}) OR 1)"\n',
+        tests=(
+            RS + "test_sh88_check_and_trial_jobs_are_neither_candidates_nor_the_newest_verdict",
+        ),
+    ),
+    Mutant(
+        # manifest 길의 마감이 잡 폴더에 남은 tar 를 보지 않는다 — 죽은 업로드의 tar 위에 manifest
+        # 가 놓인다
+        name="manifest-ignores-leftover-tar",
+        path="src/remote_ci_monitor/server.py",
+        old='                if (job_dir / "tree.tar.gz").exists():\n',
+        new="                if False:\n",
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
+    Mutant(
+        # 합류를 끈 서버도 재사용한다 — 운영자가 고른 「같은 제출을 합치지 않는다」를 뒤집는다
+        name="reuse-ignores-join-duplicates-off",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old=('    if not server.join_duplicates:\n        return "join_duplicates_off"\n'),
+        new="",
+        tests=(
+            RS + "test_sh91_a_server_that_does_not_join_never_reuses_and_says_so_only_when_asked",
+        ),
+    ),
+    Mutant(
+        # `manifest_sent` 검사를 크기 검사 뒤에 둔다(앞의 검사를 끈다) — 큰 tar 의 413 이 manifest
+        # 를
+        # 올려 둔 잡을 취소한다
+        name="manifest-sent-after-size-check",
+        path="src/remote_ci_monitor/server.py",
+        old='        if not blobs and (self.job_dir(job_id) / "manifest.json").is_file():\n',
+        new="        if False:\n",
+        tests=(RU + "test_sh80_a_tar_after_a_manifest_is_refused_and_leaves_the_job_alone",),
+    ),
+    Mutant(
+        # 얼린 `irreversible` 의 NULL(claim 전 · 옛 잡)을 0 으로 본다 — 모르면 돌린다는 규칙이
+        # 뒤집힌다
+        name="reuse-null-irreversible-passes",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="    if c.irreversible is not False:  # 1 이거나 NULL — 모르면 돌린다(`IS NOT 0`)\n",
+        new="    if c.irreversible:  # 1 이거나 NULL — 모르면 돌린다(`IS NOT 0`)\n",
+        tests=(
+            RD + "test_sh61_unverified_source_and_frozen_irreversible_mark_block_the_candidate",
+        ),
+    ),
+    Mutant(
+        # manifest 길이 잡 행을 거절 판정 앞에서 쓴다(5판까지의 자리) — 409 로 거절된 manifest 도
+        # 버림
+        # 시계를 되감는다
+        name="manifest-refusal-after-row-writes",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")\n'
+            "            with self._upload_finish_lock:\n"
+        ),
+        new=(
+            '            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")\n'
+            "            self.store.update_source_fields(\n"
+            "                job_id, cached_bytes=cached_bytes, uploaded_bytes=0\n"
+            "            )\n"
+            "            self.store.update_received(job_id, 0, now)\n"
+            "            with self._upload_finish_lock:\n"
+        ),
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
+    Mutant(
+        # manifest 임시 파일을 지우는 `finally` 를 뺀다 — 409 뒤에 `.manifest.*.json.tmp` 가 남는다
+        name="manifest-tmp-kept-on-refusal",
+        path="src/remote_ci_monitor/server.py",
+        old="            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다",
+        new="            pass  # 성공이 아닌 모든 끝에서 지운다",
+        tests=(
+            RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
+        ),
+    ),
     # ── M5p P2 — 보관함의 서버 · HTTP · 보안 (docs/m5p-workplan.md §10) ──
     Mutant(
         # 잡이 만든 파일이 웹 UI 와 같은 출처의 진짜 문서가 된다 — `.html` 하나가 토큰을 읽는다

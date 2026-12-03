@@ -86,6 +86,12 @@ concurrency_group = "deploy"
 argv = ["sh", "-c", "echo deploy"]
 
 [[presets]]
+name = "deploy-bare"
+source_modes = ["git_ref"]
+repo = "app"
+argv = ["sh", "-c", "echo deploy"]
+
+[[presets]]
 name = "deploy-on"
 source_modes = ["git_ref"]
 repo = "app"
@@ -538,14 +544,17 @@ def test_sh21_without_a_pass_the_second_session_joins_with_one_the_nobody_runs(s
 
 def test_sh22_fifty_reused_jobs_do_not_move_the_estimate(srv, tmp_path):
     snap = snap_of(mktree(tmp_path))
-    passed_job(srv, snap)
+    a = passed_job(srv, snap)
+    key = srv.store.get_job(a).key
     since = srv.clock() - timedelta(days=30)
     before = len(srv.store.list_sample_rows(since))
     assert before == 1
     for _ in range(50):
         _, up = tree_job(srv, snap)
         assert reused_of(up) is not None
-    assert len(srv.store.list_sample_rows(since)) == before
+    assert len(srv.store.list_sample_rows(since)) == before  # 소요 중앙값의 표본
+    # 단계 중앙값의 표본도 그대로다 — 재사용 잡은 `sample = 0` 이다
+    assert srv.store.list_step_sample_ids(key, since=since, limit=100) == [a]
 
 
 # ── SH34 ~ SH41 ──────────────────────────────────────────────────────────────
@@ -596,7 +605,8 @@ def test_sh36_a_reused_submission_leaves_the_queued_job_of_its_branch_alone(srv,
     second = snap_of(mktree(tmp_path, "two", body="two\n"))
     waiting, up = tree_job(srv, second, "supp")
     assert up["state"] == "queued"
-    _, again = tree_job(srv, first, "supp", token="bob")
+    # 같은 요청자 · 같은 브랜치 · 같은 입력 — 큐에 들어오는 잡이었다면 #W 를 치웠을 제출이다
+    _, again = tree_job(srv, first, "supp")
     assert reused_of(again)["job_id"] == a
     assert srv.store.get_job(waiting).state == "queued"
 
@@ -880,6 +890,10 @@ def test_sh85_an_unmarked_git_ref_preset_runs_until_it_writes_reuse_true(gsrv):
     status, resp = git_job(gsrv, "deploy", "v1.0.0")
     assert status == 201 and resp["state"] == "queued" and reused_of(resp) is None
     assert gsrv.cancel(resp["job_id"])[0] == 200  # 합류하지 않게 치운다
+    # 그룹이 없는 배포 스크립트도 같다 — `git_ref_unmarked` 가 막고 그룹 규칙이 막는 게 아니다
+    passed_git(gsrv, "deploy-bare", "main")
+    status, resp = git_job(gsrv, "deploy-bare", "v1.0.0")
+    assert status == 201 and resp["state"] == "queued" and reused_of(resp) is None
     lines: list[str] = []
     gsrv.app.log = lines.append
     head = 'name = "deploy"\n'
