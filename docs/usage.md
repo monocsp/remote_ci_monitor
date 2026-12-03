@@ -412,7 +412,8 @@ coordinator's web page and approve one administrator prompt.
    file again. Without Git the script goes on, but a job that gets its files from git cannot run here.
 3. **Which coordinator?** It looks on this network. When one coordinator answers, it shows the name and
    the address and asks `Is this your coordinator? [y/N]`. Anything on the network can answer, so
-   compare the address before you type `y`. Any other answer stops it with exit 2. When none or several
+   compare the address before you type `y`. Any other answer stops it with exit 2 and changes no
+   connection; start it again with `-Server` as below. When none or several
    answer, this computer shows up on the Nearby page of every coordinator on the network.
 
    You can give the address instead, and on a network you do not trust you should. In PowerShell, in
@@ -425,7 +426,7 @@ coordinator's web page and approve one administrator prompt.
 4. **Connect it on the Nearby page.** The window shows a pairing code and waits for at most 60 minutes.
    In a browser, open your coordinator's page and its **Nearby** tab
    (`http://192.0.2.10:8787/#/nearby`). Press **Connect** next to this computer's name and mark. The
-   Pool box in the window that opens holds `default`: clear it and type `windows`. Then type the code.
+   Pool box in the window that opens holds `default`: clear it and type `windows` (or the pool you gave with `-Pool`). Then type the code.
    With another pool nothing is connected: press **Cancel** on the page, and use the new code that the
    script shows.
 
@@ -469,7 +470,8 @@ schtasks /Delete /TN 'com.remote-ci-monitor.worker'
 ```
 
 Then delete `%LOCALAPPDATA%\Programs\rcm` (the program), `%USERPROFILE%\.local\share\rcm-worker` (the
-log and job folders) and `worker.toml` in `%USERPROFILE%\.config\rcm`, which holds the token. Take
+log and job folders) and `worker.toml` in `%USERPROFILE%\.config\rcm`, which holds the token. `%USERPROFILE%\.cache\rcm`
+holds copies of the server's rcm and can go too, unless you still send jobs from here. Take
 `%LOCALAPPDATA%\Programs\rcm\bin` out of the account's `Path`. The token stays valid until you run
 `rcm token revoke <name>` on the coordinator. Python and Git stay.
 
