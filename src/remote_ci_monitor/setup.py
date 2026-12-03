@@ -65,6 +65,7 @@ from typing import Any, TextIO
 
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
+from remote_ci_monitor.core import pick
 from remote_ci_monitor.core import setup as core
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
@@ -611,6 +612,7 @@ class World:
     sleep: Callable[[float], None] = field(default_factory=lambda: time.sleep)
     #: `--knock` LAN 모드: 같은 망의 코디네이터 찾기(`mdns.discover`)
     discover: Callable[[], list[Any]] = field(default_factory=lambda: _discover)
+    search: Callable[[], Any] = field(default_factory=lambda: _search)
     #: `--knock` LAN 모드: 연결 대기 알림 응답기 만들기(`mdns.KnockResponder`)
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
@@ -621,6 +623,12 @@ def _discover() -> list[Any]:
     from remote_ci_monitor import mdns
 
     return mdns.discover()
+
+
+def _search() -> Any:
+    from remote_ci_monitor import mdns
+
+    return mdns.search_servers()
 
 
 def _knock_responder(knock_id: str, **kw: Any) -> Any:
@@ -875,6 +883,9 @@ class PairJob:
     problem: str | None = None
     #: `--knock`(M5w §4.5) — `url` 은 `--server` 가 없으면 claim 한 서버로 나중에 채운다
     knock: bool = False
+    #: 역할 없는 setup 이 찾아서 정한 코디네이터의 「coordinator: …」 줄(M8 §4.3). 기기
+    #: 화면(`--knock`)과 교환 앞(`--pair`)에 낸다. `--server` 를 준 길에서는 None 이다
+    coordinator: str | None = None
 
 
 @dataclass
@@ -1035,10 +1046,18 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
     asking = not args.yes and world.interactive()
     ask = _Ask(world)
     role = args.role
+    chosen: Chosen | None = None
     if role is None:
-        if not asking:
+        chosen = _find_coordinator(args, world, asking, ask)
+        if chosen is not None:
+            # 찾은(또는 고른) 코디네이터가 `--server` 다 — 서버를 알면 역할은 worker 다(M9 의 `one`)
+            args = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER})
+            args.server = chosen.url  # mutcheck: m8-pick-knocks-every-found
+            role = dc.ROLE_WORKER
+        elif not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
-        role = _ask_role(ask)
+        else:
+            role = _ask_role(ask)
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:
@@ -1080,8 +1099,83 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         plan.rcm, _ = world.find_rcm()
     plan.doctor_config = plan.config if args.config is not None else None
     plan.doctor_service = plan.service if args.service_file is not None else None
+    if chosen is not None and plan.pair is not None:
+        plan.pair.coordinator = chosen.line  # 기기 화면 · 교환 앞에 어느 코디네이터인지 말한다
     _check_production(args, plan, world)
     return plan
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """역할 없는 setup 이 찾아서 정한 코디네이터. `line` 은 「coordinator: …」 줄이다 — 사람이 친
+    주소는 `--server` 와 같아 줄이 없다."""
+
+    url: str
+    line: str | None
+
+
+def _find_coordinator(
+    args: argparse.Namespace, world: World, asking: bool, ask: _Ask
+) -> Chosen | None:
+    """`--role` 도 `--server` 도 없는 `--knock` · `--pair` 가 같은 망의 코디네이터를 찾는다
+    (M8 §4.3). 한 대면 묻지 않고 쓰고, 여러 대면 번호 목록으로 묻는다(답하기 전에는 아무
+    주소로도 보내지 않는다). 막힘 · 없음은 None 이다 — 지금의 역할 질문으로 떨어진다(다시
+    찾기는 M9 의 몫). `--knock` · `--pair` 가 없으면 찾지 않는다: 그 길은 M9 PR1 이 넓힌다."""
+    if args.server is not None or not (
+        getattr(args, "pair", False) or getattr(args, "knock", False)
+    ):
+        return None
+    search = world.search()
+    kind = pick.classify(search)
+    if kind in (pick.BLOCKED, pick.NONE):
+        return None
+    table = pick.rows(search.found)
+    if kind == pick.ONE:  # mutcheck: m8-pick-asks-with-one
+        return Chosen(table[0].url, pick.coordinator_line(table[0], only=True))
+    if not asking:
+        for n, row in enumerate(table, 1):
+            ask.say(pick.row_line(n, row))
+        raise SetupUsage(
+            f"{len(table)} coordinators answered on this network and there is no one to choose "
+            "— pass --server URL (nothing was sent)"
+        )
+    return _pick_coordinator(ask, world, table)  # mutcheck: m8-pick-takes-first-of-many
+
+
+def _pick_coordinator(ask: _Ask, world: World, table: tuple[pick.Row, ...]) -> Chosen:
+    """여러 대의 목록을 보이고 한 대를 고르게 한다. `r` 은 다시 찾고, 친 주소는 `--server`
+    처럼 쓴다. 답이 끝나면(EOF) `_Ask.line` 이 사용법 오류로 끝낸다 — 저절로 고르지 않는다."""
+    show = True  # mutcheck: m8-pick-hello-before-choice
+    while True:
+        if show:
+            for n, row in enumerate(table, 1):
+                ask.say(pick.row_line(n, row))
+            show = False
+        answer = pick.read_answer(ask.line(pick.PROMPT), len(table))
+        if answer.kind == "number":
+            assert answer.number is not None
+            row = table[answer.number - 1]
+            return Chosen(row.url, pick.coordinator_line(row, only=False))
+        if answer.kind == "address":
+            try:
+                return Chosen(_url(answer.text), None)
+            except SetupUsage as e:
+                ask.say(str(e))
+                continue
+        if answer.kind == "again":
+            again = world.search()
+            kind = pick.classify(again)
+            if kind == pick.BLOCKED:
+                ask.say(f"cannot search this network: {again.error} — the list is unchanged")
+            elif kind == pick.NONE:
+                ask.say("no coordinator answered this time — the list is unchanged")
+            else:
+                table = pick.rows(again.found)
+                show = True
+            continue
+        ask.say(
+            f"a number from 1 to {len(table)}, r, or an address starting with http:// or https://"
+        )
 
 
 def _check_production(args: argparse.Namespace, plan: Plan, world: World) -> None:
@@ -1400,6 +1494,8 @@ def _pair_exchange(plan: Plan, world: World) -> None:
 
     job = plan.pair
     assert job is not None
+    if job.coordinator is not None:  # 역할 없는 setup 이 찾아서 정했다 — 어느 코디네이터인지 먼저
+        _say(world, job.coordinator)
     for line in cli.pair_url_warnings([job.url]):  # 평문 · 이름 URL 경고(§4.4, PI6 · PI21)
         _say(world, f"warning: {line}")
     code = cpair.normalize_pair_code(_read_code(world))
@@ -1583,7 +1679,12 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
     )
     try:
         kc.show(
-            device, server=server, in_wsl=in_wsl, out=world.stdout, say=lambda s: _say(world, s)
+            device,
+            server=server,
+            in_wsl=in_wsl,
+            out=world.stdout,
+            say=lambda s: _say(world, s),
+            coordinator=job.coordinator,
         )
     except kc.CodeNotShown as e:
         # 코드를 보일 수 없으면 아무도 이 기기를 연결할 수 없다 — 기기 비밀을 보내기 전에 멈춘다
