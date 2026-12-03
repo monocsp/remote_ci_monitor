@@ -47,6 +47,7 @@ of a key bumps that number and is listed here.
   is said only when another pool really has a job, not when its queue could not be read. `/api/status`
   has a new key, `pools[].presets_count`: how many presets a worker of that pool can be given, or
   `null` when the server could not count them. `schema_version` stays 1.
+  ([#356](https://github.com/monocsp/remote_ci_monitor/pull/356))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
