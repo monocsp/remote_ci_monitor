@@ -4978,7 +4978,7 @@ MUTANTS = (
         # 읽지 못한 rcm 같은 파일을 rcm 이 아닌 것으로 본다(결정 352, 닫는 쪽)
         name="setup-scan-unreadable-rcm-skipped",
         path="src/remote_ci_monitor/setup.py",
-        old="            return core.RcmService(stem, file, (stem,), problem=reason)\n",
+        old="            return core.RcmService(stem, file, (stem,), problem=reason, entry=path)\n",
         new="            return None\n",
         tests=("tests/test_setup.py::test_b9_352_an_rcm_service_setup_cannot_read_closes",),
     ),
@@ -21479,6 +21479,87 @@ MUTANTS = (
         tests=(
             "tests/test_tool_versions_m8.py::"
             "test_in16_no_reference_while_the_new_config_is_being_settled",
+        ),
+    ),
+    # ── M8 PR3 — 서비스 함수 셋 (docs/m8-workplan.md §4.10 · §7.2) ──
+    Mutant(
+        # 올라간 같은 라벨을 먼저 내리지 않는다 — bootstrap 이 입출력 오류로 실패한다(IN137)
+        name="m8-register-skips-bootout",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '            SYSTEM.run(["launchctl", "bootout", _gui(label)])'
+            "  # 올라간 옛 일은 먼저 내린다\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in137_register_boots_out_a_loaded_label_before_bootstrap",
+        ),
+    ),
+    Mutant(
+        # 끊을 때 disable 한 라벨을 enable 하지 않고 bootstrap 한다 — 다시 올라오지 않는다(IN171)
+        name="m8-register-skips-enable",
+        path="src/remote_ci_monitor/install.py",
+        old='        SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다\n',
+        new="        pass\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in171_launchd_enables_the_label_before_bootstrap",
+        ),
+    ),
+    Mutant(
+        # restart 대신 enable --now — 도는 옛 프로세스가 새 판으로 바뀌지 않는다(IN172)
+        name="m8-register-leaves-the-old-process",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "restart", unit])'
+            "  # 도는 옛 프로세스를 바꾼다\n"
+        ),
+        new='    code, out = SYSTEM.run(["systemctl", "--user", "enable", "--now", unit])\n',
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in172_systemd_enables_then_restarts_instead_of_enable_now",
+        ),
+    ),
+    Mutant(
+        # 안에서 불러도 bootout · 정지를 한다 — 부른 프로세스가 자기 서비스에 죽는다(IN135)
+        name="m8-remove-service-stops-caller",
+        path="src/remote_ci_monitor/install.py",
+        old="    if not from_inside:  # 안에서 부르면 자기를 멈추지 않는다\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in135_removing_from_inside_never_stops_the_caller",
+        ),
+    ),
+    Mutant(
+        # 항목 대신 그 realpath 를 지운다 — dotfiles 의 원본이 사라진다(IN154)
+        name="m8-remove-service-follows-link",
+        path="src/remote_ci_monitor/install.py",
+        old="            os.unlink(entry)  # 항목만 — 링크면 링크만 없어진다\n",
+        new="            os.unlink(os.path.realpath(entry))\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in154_a_linked_service_entry_loses_only_the_link",
+        ),
+    ),
+    Mutant(
+        # 시스템 자리의 거절을 뺀다 — 남의 서비스를 지운다(IN136)
+        name="m8-remove-service-takes-system-place",
+        path="src/remote_ci_monitor/install.py",
+        old="    if system_place is not None and not mine:  # 시스템 자리는 건드리지 않는다\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in136_a_service_in_the_system_place_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 종료 0 도 다시 띄우는 서비스를 그린다 — 안에서 지운 서비스가 되살아난다(IN138)
+        name="m8-service-restarts-after-exit-0",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='        "KeepAlive": {"SuccessfulExit": False},\n',
+        new='        "KeepAlive": True,\n',
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in138_the_service_files_setup_draws_do_not_restart_after_exit_zero",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
