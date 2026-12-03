@@ -44,6 +44,10 @@ of a key bumps that number and is listed here.
   token, save cancel tokens and keep a paired worker's state now checks the Windows access list. A
   file that other accounts can open, or whose access list cannot be read, is refused with the
   `icacls` line that fixes it. macOS and Linux keep the mode 600 rule.
+- **Host facts and the resource sample of a native Windows machine (M5y).** They are not in use yet:
+  `rcm` still refuses to start on Windows. `os` is `windows`, `load` is always `null` because Windows
+  has no load average, and `cpu` is `null` in the first sample after a start. Memory, disk and an
+  NVIDIA GPU are measured; the list of top processes is empty.
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer

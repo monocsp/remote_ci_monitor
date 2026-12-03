@@ -1,4 +1,5 @@
-"""호스트 자원 파서 — macOS(vm_stat · top · ps · ioreg · sysctl) · Linux(/proc/* · ps · nvidia-smi).
+"""호스트 자원 파서 — macOS(vm_stat · top · ps · ioreg · sysctl) · Linux(/proc/* · ps · nvidia-smi)
+· Windows(`GetSystemTimes` · `GlobalMemoryStatusEx` 의 숫자).
 
 순수 함수만 있다. 명령을 부르지도, 파일을 읽지도 않는다(그건 `hostsample.py`). 값이 없으면 `None`
 (0 이 아니다). 입력이 이상해도 예외 대신 `None` 을 돌려준다 — 화면은 「모름」을 「0」과 다르게
@@ -274,6 +275,47 @@ def parse_nvidia_smi(text: str) -> dict[str, Any] | None:
         "mem_total_bytes": total * 2**20,
         "source": "nvidia-smi",
     }
+
+
+# ── Windows ──────────────────────────────────────────────────────────────────
+
+
+def windows_cpu(
+    first: tuple[int, int, int] | None, second: tuple[int, int, int] | None
+) -> dict[str, float | None] | None:
+    """`GetSystemTimes` 를 두 번 읽은 (유휴, 커널, 사용자)의 차분. 커널 시간에는 유휴가 들어 있다
+    (M5y M8). 하나라도 없거나 줄었거나 전체가 안 움직였으면 None."""
+    if first is None or second is None:
+        return None
+    idle, kernel, user = (b - a for a, b in zip(first, second, strict=True))
+    total = kernel + user
+    if min(idle, kernel, user) < 0 or total <= 0:
+        return None
+
+    def pct(v: float) -> float:
+        return round(min(100.0, max(0.0, v / total * 100)), 2)
+
+    return {
+        "user": pct(user),
+        "sys": pct(kernel - idle),
+        "idle": pct(idle),
+        "busy": round(100.0 - pct(idle), 2),
+    }
+
+
+def windows_memory(status: tuple[int, int] | None) -> dict[str, int | None]:
+    """`GlobalMemoryStatusEx` 의 (총량, 쓸 수 있는 양) 바이트. used 는 둘의 차다."""
+    total, available = status or (None, None)
+    return {
+        "total_bytes": total,
+        "used_bytes": None if total is None or available is None else total - available,
+        "compressed_bytes": None,
+    }
+
+
+def windows_arch(machine: str | None) -> str | None:
+    """`AMD64` · `ARM64` 를 macOS · Linux 가 쓰는 이름으로. 모르는 이름은 그대로 둔다."""
+    return {"AMD64": "x86_64", "ARM64": "arm64"}.get((machine or "").upper(), machine or None)
 
 
 # ── 공통 ─────────────────────────────────────────────────────────────────────
