@@ -562,3 +562,162 @@ def final_path(fd: int) -> str:
     if text.startswith("\\\\?\\UNC\\"):
         return "\\\\" + text[8:]
     return text.removeprefix("\\\\?\\")
+
+
+# ── 설치(worker_install, §4.12) ───────────────────────────────────────────────
+
+ERROR_CANCELLED = 1223
+
+
+def is_elevated() -> bool:
+    """이 프로세스가 관리자 권한으로 승격됐나."""
+    token = _token()
+    try:
+        call = _advapi32(
+            "GetTokenInformation", c_int32, c_void_p, c_int32, c_void_p, c_uint32, POINTER(c_uint32)
+        )
+        value, size = c_uint32(), c_uint32()
+        if not call(token, 20, byref(value), ctypes.sizeof(value), byref(size)):  # TokenElevation
+            raise _last_error()
+        return value.value != 0
+    finally:
+        close_handle(token)
+
+
+def account_sid(name: str) -> str:
+    """계정 이름(`PC\\이름` 이나 `이름`)의 SID. 모르는 이름이면 `OSError`."""
+    call = _advapi32("LookupAccountNameW", c_int32, c_void_p, c_wchar_p, *[c_void_p] * 5)
+    sid, size = ctypes.create_string_buffer(68), c_uint32(68)  # SECURITY_MAX_SID_SIZE
+    domain, length, use = ctypes.create_unicode_buffer(256), c_uint32(256), c_uint32()
+    if not call(None, name, sid, byref(size), domain, byref(length), byref(use)):
+        raise _last_error()
+    return _sid_text(ctypes.addressof(sid))
+
+
+def system_folder() -> str:
+    """`C:\\Windows\\System32`. 환경 변수가 아니라 Windows 에 묻는다 — 승격할 프로그램의 자리다."""
+    buffer = ctypes.create_unicode_buffer(260)
+    if not _kernel32("GetSystemDirectoryW", c_uint32, c_void_p, c_uint32)(buffer, len(buffer)):
+        raise _last_error()
+    return buffer.value
+
+
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", c_uint32),
+        ("cntUsage", c_uint32),
+        ("th32ProcessID", c_uint32),
+        ("th32DefaultHeapID", c_size_t),
+        ("th32ModuleID", c_uint32),
+        ("cntThreads", c_uint32),
+        ("th32ParentProcessID", c_uint32),
+        ("pcPriClassBase", c_int32),
+        ("dwFlags", c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def process_parents() -> dict[int, int]:
+    """지금 있는 모든 프로세스의 pid → 부모 pid. 부모는 이미 끝났고 번호가 다시 쓰였을 수 있다."""
+    snapshot = _kernel32("CreateToolhelp32Snapshot", c_void_p, c_uint32, c_uint32)(0x2, 0)
+    if snapshot == _INVALID_HANDLE:
+        raise _last_error()
+    try:
+        entry = _ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        if not _kernel32("Process32FirstW", c_int32, c_void_p, c_void_p)(snapshot, byref(entry)):
+            raise _last_error()
+        step = _kernel32("Process32NextW", c_int32, c_void_p, c_void_p)
+        found = {}
+        while True:
+            found[entry.th32ProcessID] = entry.th32ParentProcessID
+            if not step(snapshot, byref(entry)):
+                return found
+    finally:
+        close_handle(snapshot)
+
+
+def process_path(handle: int) -> str:
+    """`open_process` 로 연 프로세스의 실행 파일."""
+    buffer, size = ctypes.create_unicode_buffer(32768), c_uint32(32768)
+    call = _kernel32("QueryFullProcessImageNameW", c_int32, c_void_p, c_uint32, c_void_p, c_void_p)
+    if not call(handle, 0, buffer, byref(size)):
+        raise _last_error()
+    return buffer.value
+
+
+class _ShellExecute(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", c_uint32),
+        ("fMask", c_uint32),
+        ("hwnd", c_void_p),
+        ("lpVerb", c_wchar_p),
+        ("lpFile", c_wchar_p),
+        ("lpParameters", c_wchar_p),
+        ("lpDirectory", c_wchar_p),
+        ("nShow", c_int32),
+        ("hInstApp", c_void_p),
+        ("lpIDList", c_void_p),
+        ("lpClass", c_wchar_p),
+        ("hkeyClass", c_void_p),
+        ("dwHotKey", c_uint32),
+        ("hIcon", c_void_p),
+        ("hProcess", c_void_p),
+    ]
+
+
+def run_elevated(program: str, arguments: str, *, seconds: float = 60, verb: str = "runas") -> int:
+    """관리자 승인을 받아 프로그램 하나를 돌리고 종료 코드를 준다. 「아니요」면 winerror 1223 이다.
+
+    승인을 기다리는 시간은 세지 않는다. `seconds` 안에 끝나지 않으면 winerror 258(WAIT_TIMEOUT)."""
+    joined = _function("ole32", "CoInitializeEx", c_int32, c_void_p, c_uint32)(None, 0x2 | 0x4) >= 0
+    try:
+        info = _ShellExecute(
+            cbSize=ctypes.sizeof(_ShellExecute),
+            # NOCLOSEPROCESS | NOASYNC | FLAG_NO_UI. 마지막 것이 없으면 실패가 창으로 떠서 멈춘다
+            fMask=0x40 | 0x100 | 0x400,
+            lpVerb=verb,
+            lpFile=program,
+            lpParameters=arguments,
+            lpDirectory=system_folder(),
+            nShow=1,
+        )
+        if not _function("shell32", "ShellExecuteExW", c_int32, c_void_p)(byref(info)):
+            raise _last_error(program)
+    finally:
+        if joined:
+            _function("ole32", "CoUninitialize", None)()
+    if not info.hProcess:
+        raise _error(ERROR_NOT_FOUND, program)
+    try:
+        wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
+        result = wait(info.hProcess, int(seconds * 1000))
+        if result == 0xFFFFFFFF:
+            raise _last_error()
+        if result:
+            raise _error(result, program)
+        code = c_uint32()
+        call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
+        if not call(info.hProcess, byref(code)):
+            raise _last_error()
+        return code.value
+    finally:
+        close_handle(info.hProcess)
+
+
+def announce_environment() -> None:
+    """환경 변수가 바뀌었다고 알린다. 그 뒤에 여는 창이 새 `Path` 를 본다."""
+    call = _function(
+        "user32",
+        "SendMessageTimeoutW",
+        c_size_t,
+        c_void_p,
+        c_uint32,
+        c_size_t,
+        c_wchar_p,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+    )
+    # 모든 창에 WM_SETTINGCHANGE 를. 멈춘 창은 기다리지 않는다(SMTO_ABORTIFHUNG)
+    call(0xFFFF, 0x1A, 0, "Environment", 0x2, 1000, None)
