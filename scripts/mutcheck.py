@@ -21323,6 +21323,135 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
+    Mutant(
+        # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
+        name="m9-search-error-read-as-none",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="    if error is not None:  # mutcheck: m9-search-error-read-as-none\n",
+        new="    if False:  # mutcheck: m9-search-error-read-as-none\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho20_a_blocked_search_three_times_asks_the_role_with_no_default",
+            "tests/test_setup_first_install.py::test_ho20_an_error_with_something_found_is_blocked_not_a_main",
+        ),
+    ),
+    Mutant(
+        # 0대 길에서 역할을 묻는다 — 「설치하면 알아서 된다」 가 사람의 손이 된다
+        name="m9-auto-main-asks",
+        path="src/remote_ci_monitor/setup.py",
+        old="        return _MAIN, _main_args(args)  # mutcheck: m9-auto-main-asks\n",
+        new="        return _ASK, None  # mutcheck: m9-auto-main-asks\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho81_the_first_machine_is_never_asked_anything",
+        ),
+    ),
+    Mutant(
+        # 터미널이 없으면 메인이 되지 않는다 — 설치기(터미널 없음)가 첫 컴퓨터에서 멈춘다
+        name="m9-auto-main-needs-tty",
+        path="src/remote_ci_monitor/setup.py",
+        old="        for line in NO_MAIN_LINES:  # mutcheck: m9-auto-main-needs-tty\n",
+        new=(
+            "        if not world.interactive():\n"
+            "            return _ASK, None\n"
+            "        for line in NO_MAIN_LINES:  # mutcheck: m9-auto-main-needs-tty\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho82_without_a_terminal_the_first_machine_still_becomes_the_main",
+        ),
+    ),
+    Mutant(
+        # 막힘 뒤의 다시 찾기를 지운다 — 사람이 Local Network 창을 허용할 틈이 없다
+        name="m9-blocked-no-retry",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if pick.classify(search) != pick.BLOCKED:  # mutcheck: m9-blocked-no-retry\n",
+        new="        if True:  # mutcheck: m9-blocked-no-retry\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho83_a_block_that_clears_on_the_retry_and_stays_empty_makes_the_main",
+        ),
+    ),
+    Mutant(
+        # 쓰기 직전의 다시 찾기를 지운다 — 첫 찾기와 쓰기 사이에 뜬 메인을 못 본다
+        name="m9-setup-second-search-skipped",
+        path="src/remote_ci_monitor/setup.py",
+        old="        search = _search_settled(world)  # mutcheck: m9-setup-second-search-skipped\n",
+        new="        search = search  # mutcheck: m9-setup-second-search-skipped\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho22_the_coordinator_that_appeared_is_the_one_knocked_at",
+        ),
+    ),
+    Mutant(
+        # 자동 메인의 bind 를 LAN 주소로 박는다 — DHCP 가 주소를 바꾸면 서버가 뜨지 못한다
+        name="m9-auto-main-bind-lan",
+        path="src/remote_ci_monitor/setup.py",
+        old='            "bind": "0.0.0.0",  # mutcheck: m9-auto-main-bind-lan\n',
+        new='            "bind": "192.0.2.10",  # mutcheck: m9-auto-main-bind-lan\n',
+        tests=(
+            "tests/test_setup_first_install.py::test_ho31_the_auto_main_listens_on_every_address_and_advertises",
+        ),
+    ),
+    Mutant(
+        # WSL 안도 「없다」고 말한다 — NAT 의 WSL 2 는 mDNS 가 안 넘어가 이미 있는 메인을 못 본다
+        name="m9-wsl-becomes-coordinator",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator\n",
+        new="        if False:  # mutcheck: m9-wsl-becomes-coordinator\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho75_inside_wsl_a_search_that_finds_nobody_asks_the_role",
+            "tests/test_setup_first_install.py::test_ho17_first_role_proposal_table",
+        ),
+    ),
+    Mutant(
+        # 쓰기 직전 찾기가 막혀도 그대로 쓴다 — 막힘을 0대로 읽는 fail-open
+        name="m9-second-search-blocked-writes",
+        path="src/remote_ci_monitor/setup.py",
+        old="        appeared = proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL)\n",
+        new=(
+            "        if proposal.kind == core.PROPOSAL_BLOCKED:\n"
+            "            proposal = core.RoleProposal(\n"
+            "                dc.ROLE_COORDINATOR_WORKER, core.PROPOSAL_NONE_SEEN\n"
+            "            )\n"
+            "        appeared = proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL)\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_three_times_never_writes_the_main",
+            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_without_a_terminal_is_exit_2",
+        ),
+    ),
+    Mutant(
+        # 터미널이 없으면 한 대도 종료 2 로 끝낸다 — 설치기가 있는 메인에 붙지 못한다
+        name="m9-one-found-exits-2",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if not asking and kind == pick.SEVERAL:  # mutcheck: m9-one-found-exits-2\n",
+        new=(
+            "    if not asking and kind == pick.ONE and not explicit:\n"
+            '        raise SetupUsage("a coordinator answered, but there is no one to connect")\n'
+            "    if not asking and kind == pick.SEVERAL:  # mutcheck: m9-one-found-exits-2\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho174_without_a_terminal_one_coordinator_is_knocked_at_exactly_once",
+            "tests/test_setup_first_install.py::test_ho174_yes_in_a_terminal_also_knocks_at_the_one_found",
+        ),
+    ),
+    Mutant(
+        # 이미 워커 · 클라이언트 설정이 있는 컴퓨터가 조용히 메인이 된다
+        name="m9-worker-config-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if explicit or roles_here:\n",
+        new="    if explicit:\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_a_computer_with_a_worker_config_does_not_silently_become_a_main",
+        ),
+    ),
+    Mutant(
+        # `--knock` 만 준 사람이 묻지 않고 메인이 된다 — 연결되려는 사람의 뜻과 반대다
+        name="m9-knock-flag-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if explicit or roles_here:\n",
+        new="    if roles_here:\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_knock_without_a_role_is_never_turned_into_a_main",
+        ),
+    ),
 )
 
 
