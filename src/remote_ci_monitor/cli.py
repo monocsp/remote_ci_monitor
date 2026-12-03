@@ -4337,9 +4337,18 @@ def _held_too_long(workers: list[dict[str, Any]], now: datetime | None) -> list[
     return out
 
 
+#: `pools_without_workers` 를 서버가 세지 못했거나 health 를 읽지 못했다(M5z 결정 511)
+POOLS_UNKNOWN_TEXT = "could not tell which pools have no worker"
+
+
 def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, str]:
     """`rcm check` 의 pools 행(M5b-4): `default (1 lane) · linux (build-02/1 idle · build-03 down)`.
-    어떤 풀의 원격 워커가 전부 down 이면 FAIL(`/api/health.pools_without_workers`).
+    받을 워커가 없는 풀이 있으면 FAIL(`/api/health.pools_without_workers`). 워커 행도 없는 풀은
+    `linux (no workers)` 로 적는다(M5z 결정 511).
+
+    서버가 세지 못했거나(`null`) health 요청이 실패하면 「모름」이고 그것도 FAIL 이다. warn 은 종료
+    코드가 0 이라 스크립트에는 「경보 없음」과 같다. `server.workers[]` 로 대신 판정하지 않는다.
+    거기서는 워커 행이 없는 풀이 보이지 않는다. 키가 없으면 옛 서버이고 빈 목록으로 본다.
 
     부하로 보류된 레인은 세어서 보이되 **FAIL 이 아니다**(의도된 동작). 다만 오래 막혀 있으면
     경고한다 — 「게이트가 제 일을 하는 중」과 「누가 두 시간째 잡고 있음」은 다르다(M5f)."""
@@ -4374,11 +4383,16 @@ def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, s
                 pill += f" #{w['job_id']}"
             pills.append(pill)
         parts.append(f"{name} ({' · '.join(pills)})")
-    dead: list[str] = []
+    dead: Any = None
     try:
-        dead = list(client.health().get("pools_without_workers") or [])
-    except ClientError:
-        dead = [n for n, ws in by_pool.items() if all(w.get("state") == "down" for w in ws)]
+        dead = client.health().get("pools_without_workers", [])
+    except (ClientError, AttributeError, ValueError):
+        pass  # 모름으로 남는다
+    if not isinstance(dead, list):  # mutcheck: check-pools-null-as-ok
+        return ("pools", False, f"{' · '.join(parts)} — {POOLS_UNKNOWN_TEXT}")
+    # 기본 풀에 레인도 워커도 없다는 글은 위에서 이미 적었다
+    named = {*by_pool, "default"} if server.get("lanes") == 0 else set(by_pool)
+    parts += [f"{name} (no workers)" for name in sorted(map(str, dead)) if name not in named]
     text = " · ".join(parts)
     stuck = _held_too_long(all_workers, now)
     if dead:

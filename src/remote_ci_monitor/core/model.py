@@ -757,6 +757,8 @@ class Pool:
     scheduled: tuple[Job, ...] | None = ()
     scheduled_error: str | None = None
     scheduled_error_code: str | None = None
+    #: 그 풀로 갈 수 있는 프리셋 수(M5z 결정 513). 못 셌으면 None 이고 0 은 세어 보니 없는 것이다
+    presets_count: int | None = None
 
 
 @dataclass(frozen=True)
