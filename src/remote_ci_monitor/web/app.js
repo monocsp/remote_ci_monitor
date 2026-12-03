@@ -276,11 +276,9 @@
         parts.push(T(lang, "reason.held_by_load"));
         var why = holdWord(status, lang);
         if (why) parts.push(why);
-        else {
-          // 레인이 아니라 머신의 판정(메모리 · GPU)이 세웠으면 머신마다의 까닭을 보인다
-          var loadNotes = placementNotes(row, lang);
-          if (loadNotes.length) parts.push(loadNotes.join(" · "));
-        }
+        // 레인의 CPU 부하와 잡이 기다리는 컴퓨터의 까닭(메모리 · GPU)은 둘 다 보인다
+        var loadNotes = placementNotes(row, lang);
+        if (loadNotes.length) parts.push(loadNotes.join(" · "));
         out.text = parts.join(" · "); break;
       }
       case "blocked_by_group": {
@@ -1106,7 +1104,9 @@
       case "repo_not_on_machine": return T(lang, "place.repo_not_on_machine", { repo: d.repo == null ? DASH : String(d.repo) });
       case "needs_secrets": return T(lang, "place.needs_secrets");
       case "disk_short": return T(lang, "place.disk_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
-      case "memory_short": return T(lang, "place.memory_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
+      case "memory_short": return d.exceeds_total === true
+        ? T(lang, "place.memory_exceeds", { need: gbText(d.need_gb) })
+        : T(lang, "place.memory_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
       case "gpu_busy": return d.note === "no_gpu" || d.util == null
         ? T(lang, "place.no_gpu")
         : T(lang, "place.gpu_busy", { pct: d.util + "%", max: d.max == null ? DASH : d.max });

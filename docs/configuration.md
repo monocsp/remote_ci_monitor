@@ -2329,7 +2329,7 @@ The verdict, worker by worker — the first row that applies is the answer:
 | `needs_secrets` | ineligible | the machine is remote and the preset is a role in a repository's release profile |
 | `disk_short` | ineligible | the free disk is below `needs.disk_gb` (`{"need_gb": 20, "free_gb": 7.5}`) |
 | `memory_short` | ineligible | the free memory (total minus used) is below `needs.memory_gb` |
-| `gpu_busy` | ineligible | the machine has no GPU, or it is busier than `needs.gpu_max_percent` |
+| `gpu_busy` | ineligible | the GPU is busier than `needs.gpu_max_percent` (or a sample says plainly there is no GPU) |
 | `facts_missing` | unknown | a fact the preset needs is unknown: no recent sample, a worker too old to send the new report columns, a GPU sampler that failed (`{"facts": ["disk"]}`) |
 | `check_failed` | ineligible | a check preset failed on this worker with its current fingerprint |
 | `check_running` | unknown | that check is queued or running |
@@ -2401,9 +2401,11 @@ preset that needs that fact is affected. A number in a worker's sample that cann
 negative size, a size beyond 2^63 bytes, a utilisation above 100) counts as unknown too and never
 breaks a page. A machine that merely has too little memory right now or a busy GPU is not a lost
 cause: a waiting job blocked only for that reason shows `held by load` with each machine's reason
-and goes when the machine frees up. A machine without a GPU, or one with less memory in total than
-the job needs, never frees up: that stays `no capable machine`, and so does a job where another
-machine's failed check needs a person (`check failed` comes first).
+and goes when the machine frees up. A machine with less memory in total than the job needs never
+frees up: that stays `no capable machine`, and so does a job where another machine's failed check
+needs a person (`check failed` comes first; `rcm run` says the same). The samplers of today cannot
+say there is no GPU, only that GPU sampling is off or `nvidia-smi` is missing, so a machine without
+a GPU shows `unknown: gpu` and a job that needs a GPU waits as `no capable machine`.
 
 Paths in the verdict carry file names only (`rcm-ci.sh`, never the folder), because `/api/machines`
 can be read without a token, and anything a worker sends as text has its control characters
@@ -2411,16 +2413,20 @@ removed. A `pool` preset sees the same rows after its `checks` and is never held
 pool job is still picked up by its pool, as before. The same holds for a job of an `any-capable`
 preset that you sent to a pool with `rcm run --pool`: it is a pool job, so a failed check holds it
 and the new rows only inform. `rcm run --machine` jobs go where you pinned them and print no "no
-capable machine" line.
+capable machine" line. For the same reason the `placement.mode` of the `POST /jobs` answer is
+`pool` for such jobs (it used to follow the preset's own `placement`).
 
 The worker's report gained two optional columns, `repos` and `missing_paths` per preset, and
 `GET /worker/spec` gained `paths` per preset. Both workers (Python and Rust) send them. A worker
 that does not is treated as unknown, not as failing, and the server ignores names the spec never
 asked for, and a path that was added after the worker last answered counts as unknown until it
 reports again. The server looks the paths up on its own disk when it measures its own lanes (every
-`probe_interval_seconds`) and on `rcm reload`, never while it answers a request, so a hung network
-folder in a command cannot stall the queue. `[presets.needs]` takes effect on `rcm reload`. On a
-worker, `rcm doctor` shows a preset whose script or repository is missing there as "not coming".
+`probe_interval_seconds`) and on `rcm reload`, not while it answers a request (a command that
+changed on `rcm reload` is looked up by the first request that needs it), so a hung network folder
+in a command cannot stall the queue. When the list of a command really changes, the generation
+moves so workers measure again at their next heartbeat. `[presets.needs]` takes effect on `rcm reload`. On a
+worker, `rcm doctor` shows a preset whose script or repository is missing there, whose `needs.os`
+is another OS, or that is a release role (the secrets stay on the server) as "not coming".
 
 ### Proving a machine works: `checks`
 

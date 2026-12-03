@@ -334,7 +334,11 @@ _BYTE_KEYS = frozenset(
         "mem_total_bytes",
     }
 )
-_PERCENT_KEYS = frozenset({"util_pct", "gpu_util_pct"})
+_PERCENT_KEYS = frozenset({"util_pct", "gpu_util_pct", "user", "sys", "idle", "busy", "cpu_busy"})
+#: 부하 평균 · 표본 주기 · 코어 수의 말이 되는 위 값. 벗어나면 모름(주기는 기본 5초)이다
+_MAX_LOAD = 1e6
+_MAX_INTERVAL_SECONDS = 86400.0
+_MAX_CORES = 100_000
 _MAX_BYTES = 2**63
 
 
@@ -396,11 +400,12 @@ def sample_from_json(doc: Any, *, name: str, source: str, sampled_at: datetime) 
     if not {k for k in doc if k in _SAMPLE_KEYS}:
         raise ValueError("host_sample has no known keys")
     interval = _finite_number(doc.get("interval_seconds"))
-    if interval is None or interval <= 0:
+    if interval is None or not 0 < interval <= _MAX_INTERVAL_SECONDS:
         interval = 5.0
     cores = doc.get("cores")
     if cores is not None:
-        cores = int(_finite_number(cores) or 0)
+        count = _finite_number(cores) or 0
+        cores = int(count) if 0 <= count <= _MAX_CORES else None
     load_raw = doc.get("load")
     load: tuple[float, float, float] | None = None
     if load_raw is not None:
@@ -409,7 +414,8 @@ def sample_from_json(doc: Any, *, name: str, source: str, sampled_at: datetime) 
         nums = [_finite_number(x) for x in load_raw]
         if any(x is None for x in nums):
             raise ValueError("load must be three numbers")
-        load = (float(nums[0]), float(nums[1]), float(nums[2]))  # type: ignore[arg-type]
+        if all(0 <= x < _MAX_LOAD for x in nums):  # type: ignore[operator]
+            load = (float(nums[0]), float(nums[1]), float(nums[2]))  # type: ignore[arg-type]
     top_raw = doc.get("top") or []
     hist_raw = doc.get("history") or []
     if not isinstance(top_raw, list) or not isinstance(hist_raw, list):

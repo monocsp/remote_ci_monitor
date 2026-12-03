@@ -58,7 +58,10 @@ def _number(value: Any) -> float | None:
     """유한한 수만 통과시킨다. bool 은 수가 아니다(`True <= 80` 은 참이라 조용히 샌다)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    f = float(value)
+    try:
+        f = float(value)
+    except OverflowError:  # 아주 큰 정수 — 워커가 보낸 값이다
+        return None
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 

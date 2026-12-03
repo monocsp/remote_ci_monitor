@@ -1348,6 +1348,8 @@ _PRESET = Shape(
         "source_modes": _NAMES,
         "repo": _NAME,
         "paths": _STRS,
+        "needs_os": _STRS,
+        "role": _BOOL,
         "unreachable_checks": Shape(
             (list,), items=Shape((dict,), {"name": _req(_NAME), "code": _req(_NAME)})
         ),
@@ -1524,6 +1526,9 @@ class SpecPreset:
     repo: str | None
     #: 서버가 명세에 실은 절대 경로(M7). 없으면 옛 서버다
     paths: tuple[str, ...] | None = None
+    #: 요구하는 운영체제 · 비밀이 필요한 역할 프리셋인가(M7 3라운드). 없으면 옛 서버다
+    needs_os: tuple[str, ...] | None = None
+    role: bool | None = None
 
     def entry(self) -> dict[str, Any]:
         """`dc.classify_preset` 가 읽는 칸 — 모르는 칸은 null 그대로다."""
@@ -1537,6 +1542,8 @@ class SpecPreset:
             "source_modes": None if self.source_modes is None else list(self.source_modes),
             "repo": self.repo,
             "paths": None if self.paths is None else list(self.paths),
+            "needs_os": None if self.needs_os is None else list(self.needs_os),
+            "role": self.role,
         }
 
 
@@ -1689,6 +1696,8 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
                 source_modes=_strs(p.get("source_modes")),
                 repo=p.get("repo"),
                 paths=_strs(p.get("paths")),
+                needs_os=_strs(p.get("needs_os")),
+                role=p.get("role"),
             )
         )
     tools = answer.get("tools")

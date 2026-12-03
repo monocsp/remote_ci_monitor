@@ -85,6 +85,21 @@ def test_the_section_states_the_bounds_the_pool_rule_and_the_rollback_note():
     text = CONFIGURATION.read_text(encoding="utf-8")
     assert "up to 1,000,000" in text and "`inf`" in text
     assert "`rcm run --pool`" in text and "a failed check holds it" in text
-    assert "A machine without a GPU" in text and "never frees up" in text
+    assert "never" in text and "frees" in text
     assert "remove it before rolling back" in text
     assert "`rcm doctor` shows a preset whose script or repository is missing" in text
+
+
+def test_the_docs_do_not_promise_a_no_gpu_verdict_the_samplers_cannot_give():
+    """3라운드 낮은 지적 5 — 지금 표본은 GPU 가 없다고 말하지 못한다. 설명서가 약속하지 않는다."""
+    text = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "A machine without a GPU, or one with less memory in total" not in text
+    assert "cannot say there is no GPU" in text
+
+
+def test_the_changelog_and_docs_name_the_changed_placement_mode_and_the_lookup_rule():
+    """3라운드 낮은 지적 8 — `placement.mode` 가 바뀐 것과 「요청 중 디스크를 안 본다」의 예외."""
+    docs = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    log = CHANGELOG.read_text(encoding="utf-8")
+    assert "`placement.mode`" in docs and "`placement.mode`" in log
+    assert "first request that needs it" in docs

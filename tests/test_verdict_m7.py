@@ -1637,17 +1637,6 @@ def test_r3_4_the_error_text_of_a_failed_verdict_does_not_say_coordinator_match(
     assert "verdict" in err and "coordinator match" not in err, err
 
 
-def test_r3_4_the_docs_do_not_promise_a_no_gpu_verdict_the_samplers_cannot_give():
-    """낮은 지적 5 — 지금 표본은 GPU 가 없다고 말하지 못한다. 설명서가 그 약속을 하지 않는다."""
-    from pathlib import Path
-
-    text = (Path(__file__).resolve().parents[1] / "docs" / "configuration.md").read_text(
-        encoding="utf-8"
-    )
-    assert "A machine without a GPU, or one with less memory in total" not in text
-    assert "cannot say there is no GPU" in text
-
-
 def test_r3_4_a_lane_hold_does_not_hide_the_machines_own_reason():
     """낮은 지적 6 — 레인이 CPU 로 막혀 있어도 잡이 기다리는 컴퓨터의 까닭(메모리)을 같이 보인다."""
     from remote_ci_monitor.core.render_text import _plain_reason_text
@@ -1690,17 +1679,6 @@ def test_r3_4_rcm_run_words_a_failed_check_as_check_failed(capsys):
     assert "no capable machine" in run(
         [{"worker": "a", "code": "os_mismatch", "detail": {"need": ["darwin"], "have": "linux"}}]
     )
-
-
-def test_r3_4_the_changelog_and_docs_name_the_changed_placement_mode_and_the_lookup_rule():
-    """낮은 지적 8 — `placement.mode` 의 뜻이 바뀐 것과 「요청 중에는 디스크를 안 본다」의 예외."""
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
-    docs = (root / "docs" / "configuration.md").read_text(encoding="utf-8")
-    log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "`placement.mode`" in docs and "`placement.mode`" in log
-    assert "first request that needs it" in docs
 
 
 def test_r3_4_doctor_keeps_a_readable_name_for_a_path_that_ends_in_a_slash():

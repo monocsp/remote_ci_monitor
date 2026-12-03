@@ -1922,7 +1922,7 @@ class RemoteWorkersMixin:
         if sample is not None:
             try:
                 parsed = sample_from_json(sample, name=token.name, source="worker", sampled_at=now)
-            except ValueError:
+            except (ValueError, OverflowError):
                 parsed = None  # 표본만 버린다 — heartbeat 자체는 유효하다
             if parsed is not None:
                 with self._remote_lock:

@@ -454,15 +454,18 @@ def _placement_row(
                 INELIGIBLE, CODE_OS_MISMATCH, {"need": list(needs.os), "have": sample.os}
             )
     if inputs.paths:
+        wanted = set(inputs.paths)
         if facts.missing_paths is None or (
-            facts.asked_paths is not None and set(facts.asked_paths) != set(inputs.paths)
+            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)
         ):
-            # 옛 워커이거나 보고가 답한 목록이 지금 명세의 목록과 다르다. 묻지 않은 경로는
-            # 「있다」가 아니라 모른다
+            # 옛 워커이거나 지금 목록에 보고가 묻지 않은 경로가 있다(목록이 늘었다).
+            # 묻지 않은 경로는
+            # 「있다」가 아니라 모른다. 목록에서 빠지기만 했으면 막지 않는다
             missing.append("paths")
-        elif facts.missing_paths:
-            # 파일 이름만 — 경로는 홈 폴더 이름을 담고 이 판정은 토큰 없는 읽기에도 나간다(PK2)
-            names = list(dict.fromkeys(_file_name(m) for m in facts.missing_paths))
+        elif any(m in wanted for m in facts.missing_paths):
+            # 파일 이름만 — 경로는 홈 폴더 이름을 담고 이 판정은 토큰 없는 읽기에도 나간다(PK2).
+            # 지금 목록에서 빠진 경로의 「없음」은 쓰지 않는다
+            names = list(dict.fromkeys(_file_name(m) for m in facts.missing_paths if m in wanted))
             return Verdict(INELIGIBLE, CODE_SCRIPT_MISSING, {"names": names})
     if list(preset.source_modes) == [MODE_GIT_REF] and preset.repo:
         if report.repos is None:

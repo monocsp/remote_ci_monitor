@@ -21366,7 +21366,10 @@ MUTANTS = (
         # 판정의 `detail` 에 파일 이름 대신 전체 경로를 싣는다 — 토큰 없는 읽기에 홈 폴더가 나간다
         name="m7-script-path-public",
         path="src/remote_ci_monitor/core/capability.py",
-        old="            names = list(dict.fromkeys(_file_name(m) for m in facts.missing_paths))\n",
+        old=(
+            "            names = list(dict.fromkeys(_file_name(m) "
+            "for m in facts.missing_paths if m in wanted))\n"
+        ),
         new="            names = list(facts.missing_paths)\n",
         tests=(
             "tests/test_verdict_m7.py::test_pk4_script_missing_carries_file_names_only",
@@ -21472,8 +21475,7 @@ MUTANTS = (
         name="m7-unasked-path-reads-as-present",
         path="src/remote_ci_monitor/core/capability.py",
         old=(
-            "            facts.asked_paths is not None "
-            "and set(facts.asked_paths) != set(inputs.paths)\n"
+            "            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n"
         ),
         new="            False\n",
         tests=(
@@ -21501,6 +21503,80 @@ MUTANTS = (
         tests=(
             "tests/test_verdict_m7.py::"
             "test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths",
+        ),
+    ),
+    # M7 PR1 3라운드 — 격리 검토 2라운드의 남은 지적(batch-3-in.md §3)
+    Mutant(
+        # 판정이 실패하면 `_TOOL_CODES` 에 든 코드를 낸다 — 점검이 실패한 머신이 풀 잡을 집는다
+        name="m7-failed-verdict-opens-the-check-gate",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING)\n",
+        new='            return Verdict(cap.UNKNOWN, cap.CODE_FACTS_MISSING, {"facts": []})\n',
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_1_a_failed_verdict_does_not_open_the_check_gate_of_a_pool_preset",
+        ),
+    ),
+    Mutant(
+        # 경로 목록이 바뀌어도 세대를 올리지 않는다 — 워커가 옛 목록의 답을 새 것으로 안다
+        name="m7-path-list-change-keeps-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if any(key in old and old[key] != paths for key, paths in fresh.items()):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 목록에서 빠진 경로를 계속 막는다 — 바뀌지 않은 것을 바뀐 것으로 센다
+        name="m7-removed-path-still-blocks",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n",
+        new="            facts.asked_paths is not None and wanted != set(facts.asked_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_a_path_that_left_the_list_does_not_block_and_is_not_reported",
+        ),
+    ),
+    Mutant(
+        # 부하 평균의 범위를 안 본다 — 아주 큰 수가 float 변환에서 heartbeat 를 500 으로 만든다
+        name="m7-load-average-unbounded",
+        path="src/remote_ci_monitor/core/hostparse.py",
+        old="        if all(0 <= x < _MAX_LOAD for x in nums):  # type: ignore[operator]\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r3_3_the_sample_reader_never_raises_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 게이트의 수 읽기가 아주 큰 정수에서 예외를 낸다
+        name="m7-gate-number-overflows",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    except OverflowError:  # 아주 큰 정수 — 워커가 보낸 값이다\n        return None\n",
+        new="    except ZeroDivisionError:\n        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_3_cpu_state_and_the_gate_do_not_raise_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 제출 직후 한 줄이 점검 실패를 「갈 머신 없음」이라고 한다 — 큐와 다른 말이다
+        name="m7-run-line-ignores-failed-check",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='        return "check failed"\n',
+        new='        return "no capable machine"\n',
+        tests=("tests/test_verdict_m7.py::test_r3_4_rcm_run_words_a_failed_check_as_check_failed",),
+    ),
+    Mutant(
+        # 워커 doctor 가 서버가 거절하는 운영체제를 「준비됨」이라고 한다
+        name="m7-doctor-ignores-needs-os",
+        path="src/remote_ci_monitor/core/doctor.py",
+        old="    if needs_os and os_name not in needs_os:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
         ),
     ),
 )

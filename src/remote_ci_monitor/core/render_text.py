@@ -584,6 +584,9 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
         return f"no {d.get('repo') or DASH} repo"
     if code == "needs_secrets":
         return "needs secrets (runs on the server only)"
+    if code == "memory_short" and d.get("exceeds_total"):
+        # 기다려도 풀리지 않는다 — 남은 양이 아니라 요구가 이 컴퓨터보다 크다는 것을 말한다
+        return f"memory needs {_num_unit(d.get('need_gb'))}, more than this machine has"
     if code in ("disk_short", "memory_short"):
         label = "disk" if code == "disk_short" else "memory"
         return f"{label} {_num_unit(d.get('free_gb'))} free, needs {_num_unit(d.get('need_gb'))}"
@@ -602,7 +605,8 @@ def _num_unit(value: Any, unit: str = " GB") -> str:
     이름이 `_gb`(메모리 바이트 → GiB)와 겹치면 안 된다: 겹쳐서 `rcm top` 의 메모리 줄이 깨졌다."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return DASH
-    return f"{value + 0.0:g}{unit}"  # `+ 0.0` 은 음수 0(`-0`)을 0 으로 만든다
+    # `+ 0.0` 은 음수 0(`-0`)을 0 으로 만든다. `g` 는 1000000 을 `1e+06` 으로 쓰므로 쓰지 않는다
+    return f"{value + 0.0:.1f}".rstrip("0").rstrip(".") + unit
 
 
 def placement_note_text(note: Mapping[str, Any]) -> str:
@@ -631,6 +635,29 @@ def is_load_block(note: Mapping[str, Any]) -> bool:
     if note.get("code") == "gpu_busy":
         return d.get("note") != "no_gpu"
     return False
+
+
+def submission_reason_head(blocked: Any) -> str:
+    """제출 직후 한 줄의 머리말 — 큐의 이유(`_why_none`)와 같은 말이다(PK8). 사람이 할 일이 있는
+    점검 실패(`check_failed` · 스스로 안 다시 걸리는 `check_needed`)가 있고 그것이 전부이거나 스스로
+    풀리는 부하 이유가 함께 있으면 `check failed`, 부하 이유뿐이면 `held by load`, 아니면
+    `no capable machine`."""
+    notes = [
+        b
+        for b in (blocked if isinstance(blocked, list) else [])
+        if isinstance(b, Mapping) and b.get("code") != "worker_down"
+    ]
+
+    def failed(b: Mapping[str, Any]) -> bool:
+        d = b.get("detail")
+        return b.get("code") == "check_failed" or (
+            b.get("code") == "check_needed" and isinstance(d, Mapping) and bool(d.get("recheck"))
+        )
+
+    frees = any(is_load_block(b) for b in notes)
+    if any(failed(b) for b in notes) and (frees or all(failed(b) for b in notes)):
+        return "check failed"
+    return "held by load" if frees else "no capable machine"
 
 
 def blocked_notes_text(notes: Any) -> str:
@@ -737,11 +764,10 @@ def _plain_reason_text(row: dict[str, Any], workers: list[dict[str, Any]] | None
         return f"waiting for lane · behind #{ahead}" if ahead else "waiting for lane"
     if reason == "held_by_load":
         _n, why = held_summary(workers)
-        if why:
-            return f"held by load · {why}"
-        # 레인이 아니라 머신의 판정(메모리 · GPU)이 세웠으면 머신마다의 까닭을 보인다
+        # 레인의 CPU 부하와 그 잡이 기다리는 컴퓨터의 까닭(메모리 · GPU)은 둘 다 보인다 — 하나가
+        # 다른 하나를 가리면 다른 컴퓨터의 레인 이야기로 읽힌다
         notes = machine_reasons_text(row.get("placement_detail"))
-        return f"held by load · {notes}" if notes else "held by load"
+        return " · ".join(["held by load", *(x for x in (why, notes) if x)])
     if reason == "overdue":
         over = (est.get("elapsed_seconds") or 0) - (est.get("expected_seconds") or 0)
         return (

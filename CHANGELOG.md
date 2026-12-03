@@ -24,7 +24,9 @@ of a key bumps that number and is listed here.
   still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
   true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
   calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
-  before rolling back to an older build, which refuses the table. The server also keeps when each remote lane last
+  before rolling back to an older build, which refuses the table. The `placement.mode` of the `POST /jobs` answer is now the placement the job really got:
+  `pool` for a job sent with `--pool` or `--machine`, so `rcm run` prints no "no capable
+  machine" line for it. The server also keeps when each remote lane last
   asked for a job, and has a CPU state function with the same rules as the load gate; both are for
   the next steps and show nothing yet. See
   [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).

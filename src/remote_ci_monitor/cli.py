@@ -118,7 +118,6 @@ from remote_ci_monitor.core.render_text import (
     held_group,
     hold_check_text,
     hold_owner_line,
-    is_load_block,
     late_result_line,
     log_incomplete_line,
     lost_line,
@@ -133,6 +132,7 @@ from remote_ci_monitor.core.render_text import (
     shelf_row,
     source_ident,
     storage_row,
+    submission_reason_head,
     unknown_eta_reason,
     unreachable_cancel_text,
     unreachable_text,
@@ -3462,12 +3462,8 @@ def _no_capable_line(preset: str, resp: dict[str, Any]) -> None:
         return
     if placement.get("eligible_now"):
         return
-    blocked = [b for b in placement.get("blocked") or [] if isinstance(b, dict)]
-    # 메모리 · GPU 가 지금 모자라 선 것은 기다리면 풀린다. 「맞는 머신 없음」이 아니다(큐와 같다)
-    waits = any(is_load_block(b) for b in blocked) and not any(
-        b.get("code") == "check_failed" for b in blocked
-    )
-    head = "held by load" if waits else "no capable machine"
+    # 큐의 이유와 같은 말이다(PK8) — 점검 실패 · 기다리면 풀리는 부하 · 갈 머신 없음
+    head = submission_reason_head(placement.get("blocked"))
     _err(f"{preset}: {head} — {blocked_notes_text(placement.get('blocked'))}")
 
 

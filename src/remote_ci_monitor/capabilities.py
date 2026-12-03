@@ -470,6 +470,10 @@ class CapabilitiesMixin:
                     # M7(결정 521): 워커가 있는지 볼 절대 경로 — 명령의 `argv[0]` 과 분배기에 실제로
                     # 있는 절대 경로 인자. 워커의 답은 없는 것의 목록 `missing_paths` 다
                     "paths": list(self.preset_paths(p)),
+                    # M7 3라운드: 워커의 `rcm doctor` 가 스스로 아는 것으로 「오지 않음」을 가리게 —
+                    # 요구하는 운영체제와, 비밀이 필요한 역할 프리셋인지(원격에는 비밀이 안 간다)
+                    "needs_os": list(p.needs.os),
+                    "role": self._is_role_preset(p),
                     "unreachable_checks": [
                         {"name": c, "code": CODE_CHECK_LOCAL_ONLY}
                         for c in p.checks
@@ -513,7 +517,14 @@ class CapabilitiesMixin:
             (p.name, tuple(p.argv)): cap.script_paths(p.argv, os.path.exists)
             for p in self.config.presets
         }
+        old = self._path_cache
         self._path_cache = fresh
+        # 같은 명령의 목록이 달라졌으면(분배기에 스크립트가 생기거나 사라졌다) 세대를 올린다.
+        # 워커가 다음 heartbeat 에 다시 재고, 옛 목록의 답은 낡은 것이 된다. 처음 보는 프리셋
+        # (설정 다시 읽기가 세대를 이미 올린다)과 그대로인 목록은 올리지 않는다. 올리면 재사용과
+        # 기준값이 잠깐 모름이 된다
+        if any(key in old and old[key] != paths for key, paths in fresh.items()):
+            self.bump_generation()
 
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
@@ -530,7 +541,7 @@ class CapabilitiesMixin:
             if p.state == cap.PROBE_OK and p.value and not p.stale
         }
 
-    def _guarded(self, what: str, compute: Any) -> Any:
+    def _guarded(self, what: str, compute: Any, label: str = "coordinator match") -> Any:
         """`compute()` 의 값. 실패하면 None 이고 까닭을 한 번 남긴다 — 정보 칸 하나가
         상태 · 머신 목록 · 워커 명세 문서 전체를 막으면 안 된다. 같은 까닭은 다시 적지 않고,
         나았다가 다시 깨지면 적는다(`health()` 의 `capacity` 와 같은 방식)."""
@@ -539,7 +550,7 @@ class CapabilitiesMixin:
         except Exception as e:  # noqa: BLE001 — 값은 모름이다
             from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
 
-            err = (f"coordinator match {what}: {type(e).__name__}", _safe(str(e)))
+            err = (f"{label} {what}: {type(e).__name__}", _safe(str(e)))
             with self._cap_lock:
                 fresh = self._match_errors.get(what) != err
                 self._match_errors[what] = err
@@ -797,8 +808,9 @@ class CapabilitiesMixin:
         if placement is not None and placement != preset.placement:
             judged = replace(preset, placement=placement)
         v = self._guarded(
-            f"verdict {view.id}/{preset.name}",
-            lambda: cap.verdict(
+            f"{view.id}/{preset.name}",
+            label="verdict",
+            compute=lambda: cap.verdict(
                 judged,
                 report,
                 generation=self.generation,
@@ -809,8 +821,9 @@ class CapabilitiesMixin:
             ),
         )
         if v is None:
-            # 한 워커의 한 프리셋 판정이 실패했다 — 그 프리셋만 모름이고 문서는 나간다
-            return Verdict(cap.UNKNOWN, cap.CODE_FACTS_MISSING, {"facts": []})
+            # 한 워커의 한 프리셋 판정이 실패했다 — 그 프리셋만 모름이고 문서는 나간다. 코드는
+            # `_TOOL_CODES` 밖이어야 한다: 점검이 실패한 머신이 판정 실패로 풀 잡을 집으면 안 된다
+            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING)
         if v.code not in _CHECK_CODES_GATED or report is None:
             return v
         fp = report.fingerprint.hash

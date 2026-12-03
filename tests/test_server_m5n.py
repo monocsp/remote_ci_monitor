@@ -355,6 +355,9 @@ def test_worker_spec_is_the_probes_and_the_preset_requirements(srv):
         "repo": None,
         # M7(결정 521): 워커가 있는지 볼 절대 경로. 상대 경로 명령(`sh -c ...`)이라 빈 목록이다
         "paths": [],
+        # M7 3라운드: 워커 doctor 가 「오지 않음」을 가리는 두 칸
+        "needs_os": [],
+        "role": False,
         "unreachable_checks": [],
     }
 
