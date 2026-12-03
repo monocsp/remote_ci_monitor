@@ -356,8 +356,8 @@ chmod 600 ~/.config/rcm/client.toml
 
 rcm 은 Windows 자체에서는 돌지 않는다. Windows 컴퓨터의 세션은 WSL 안에서 rcm 을 돌리고,
 네트워크에 있는 빌드 머신의 클라이언트가 된다. 같은 컴퓨터가
-[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터)로 작업을 돌릴 수도 있다. Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고
-종료 코드 2 로 곧바로 멈춘다:
+[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)로 작업을 돌릴 수도 있다.
+Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고 종료 코드 2 로 곧바로 멈춘다:
 
 ```
 rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
@@ -414,7 +414,69 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    JSON 과 종료 코드는 바뀌지 않는다. `notify-send` 를 깔았을 때 알림이 뜨는지는 WSLg 에 달려
    있다(확인하지 못했다).
 
+#### 워커로 쓰는 Windows 컴퓨터, 한 번에 설치하기
+
+[`examples/windows/install-rcm-worker.ps1`](../examples/windows/install-rcm-worker.ps1) 은
+[다음 절](#워커로-쓰는-windows-컴퓨터)의 일을 모두 스스로 한다. WSL2 와 Ubuntu 24.04 가 없으면 깔고,
+패키지와 코디네이터와 같은 버전의 rcm 을 깔고, 코디네이터와 짝짓고, 서비스와 Windows 쪽 예약 작업을
+등록한다. 워커의 주인이 될 사용자로 PowerShell 을 열고 아래 줄을 붙여 넣는다.
+
+```powershell
+iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/install-rcm-worker.ps1 -OutFile "$env:TEMP\install-rcm-worker.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\install-rcm-worker.ps1"
+```
+
+[`install-rcm-worker.cmd`](../examples/windows/install-rcm-worker.cmd) 를 저장해서 두 번 눌러도 된다.
+코디네이터의 rcm 은 0.15.0 이상이어야 한다.
+
+1. **관리자 권한을 한 번 준다.** WSL 을 깔 때와 Windows 와 함께 시작하는 작업을 등록할 때 쓴다. WSL 이
+   없던 컴퓨터는 재시작도 해야 한다. 스크립트는 재시작하기 전에 묻고, 다시 로그인하면 이어서 진행한다.
+2. **코디네이터를 정한다.** 스크립트가 멀티캐스트가 되는 Windows 쪽에서 코디네이터를 찾는다. 하나도
+   답하지 않거나 여럿이 답하면 묻는다. `-Server http://192.0.2.10:8787` 처럼 주소를 바로 주어도 된다.
+3. **컴퓨터를 연결한다.** 스크립트가 짝짓기 코드를 보여 주고 기다린다. 코디네이터의 화면
+   `http://192.0.2.10:8787/#/nearby` 를 연다. 이 화면에는 관리자 토큰이 필요하고, 관리자 토큰은
+   코디네이터에서 `rcm token add <name> --admin` 으로 만든다. 목록에서 이 컴퓨터 옆의 **연결**을 누르고,
+   열린 창에 코드를 적는다. 코드는 토큰이 아니므로 화면의 토큰 칸에 넣으면 거절된다.
+4. **풀을 고친다.** 그 창의 풀 칸에는 `default` 가 들어 있다. 지우고 `linux` 를 적는다. 토큰은 그 칸에
+   적힌 풀에 묶인다. `default` 로 두면 다른 프로젝트의 작업이 이 컴퓨터로 올 수 있고, 배포 작업도
+   마찬가지다. 풀이 다르면 스크립트는 워커를 켜지 않고 새 코드를 보여 준다. 다른 풀을 쓰려면
+   `-Pool NAME` 을 준다.
+5. **결과를 본다.** 스크립트가 모든 것을 다시 읽고 실제로 본 것을 적어 준다. 그다음부터 `rcm machines`
+   에 이 컴퓨터가 나온다.
+
+언제든 다시 돌려도 된다. 이미 있는 것은 그대로 두고 멈춘 곳부터 이어서 한다. 있던 Ubuntu-24.04 를
+초기화하지 않고, 다른 배포판을 건드리지 않고, 도는 워커를 다시 시작하지 않는다. Windows 암호는 묻지도
+저장하지도 않는다.
+
+| 옵션 | 하는 일 |
+|---|---|
+| `-Server URL` | 코디네이터를 찾지 않고 이 주소를 쓴다 |
+| `-Pool NAME` | 워커의 풀이다. 기본은 `linux` 다 |
+| `-LinuxChecks` | 이 저장소의 Linux 검사 작업에 필요한 Node.js 22, gitleaks, Rust, Chrome, jq, C 컴파일러도 깐다 |
+| `-SignInOnly` | Windows 와 함께 시작하는 작업을 등록하지 않는다. 워커는 로그인할 때 시작한다 |
+| `-Uninstall` | 워커를 멈추고 서비스와 예약 작업을 지운다. Ubuntu 와 설정은 남는다 |
+
+**이미 쓰던 Ubuntu 에서 바뀌는 것.** 없는 패키지를 깔고, 기본 사용자에게 pipx 로 rcm 을 깔고, linger 를
+켠다. 시계는 Windows 가 이미 맞추므로 `systemd-timesyncd` 를 끈다. 다시 켜려면
+`sudo systemctl enable --now systemd-timesyncd` 를 친다.
+
+**아무도 로그인하기 전.** 둘째 예약 작업 `rcm-wsl-startup-Ubuntu-24.04` 는 Windows 가 켜질 때 배포판을
+띄운다. 내 사용자로 돌지만 암호를 저장하지 않는다. 등록할 때 배포판을 띄우지 못하면 스크립트가 이 작업을
+지우고 그렇다고 말한다. 로그인할 때 시작하는 작업은 그대로 남는다. 확인하려면 Windows 를 재시작하고
+로그인하지 않은 채 5분을 기다린 뒤 다른 컴퓨터에서 `rcm machines` 를 친다. 그 뒤 아래 명령은 작업이
+Windows 가 켜지고 얼마 만에 시작했는지 보여 준다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
+```
+
+**확인하지 못했다.** Ubuntu 안에서 하는 일과 짝짓기, 풀이 어긋나는 두 경우, `-LinuxChecks` 와
+`-Uninstall` 은 Windows 11 의 새 Ubuntu 24.04 에서 시험용 코디네이터를 상대로 돌려 보았다. WSL 이 없는
+컴퓨터에 WSL 을 까는 일, 관리자 권한을 묻는 창, 재시작한 뒤 이어서 하는 일, Windows 와 함께 시작하는
+작업은 아직 가짜로만 확인했다.
+
 #### 워커로 쓰는 Windows 컴퓨터
+
+손으로 하는 순서다. [위의 스크립트](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)는 이 일을 한 번에 한다.
 
 WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WSL 을 켜 두는 것이다. WSL 은 Windows 와
 함께 뜨지 않고, [systemd 서비스는 WSL 인스턴스를 살려 두지
@@ -438,6 +500,15 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
    ```ini
    [boot]
    systemd=true
+   ```
+
+   그다음 Ubuntu 의 시계 서비스를 끈다. WSL 의 시계는 Windows 가 이미 맞춘다. 한 컴퓨터에서 재 보니 둘이
+   함께 맞출 때는 시계가 100초 동안 세 번, 약 2.5초씩 뒤로 갔고, `systemd-timesyncd` 를 끈 뒤에는 같은
+   시간 동안 한 번도 뒤로 가지 않았다. 다시 켜려면 `sudo systemctl enable --now systemd-timesyncd` 를
+   친다.
+
+   ```sh
+   sudo systemctl disable --now systemd-timesyncd
    ```
 
 2. **WSL 안의 rcm.** 클라이언트와 같다. 깐 뒤 새 셸을 연다.
@@ -499,7 +570,8 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
 **그래도 CI 작업을 멈추는 것.** 절전과 최대 절전은 모든 것을 멈춰 세운다. 코디네이터는
 [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) 가 지나면 그 작업을
 포기하므로, 컴퓨터가 절전에 들어가지 않게 설정한다. 로그아웃하거나 끄거나 재시작하면 예약 작업이 끝나고,
-다시 로그인할 때까지 아무것도 돌지 않는다. 예약 작업은 로그인해 있는 동안에만 돌기 때문이다.
+다시 로그인할 때까지 아무것도 돌지 않는다. 예약 작업은 로그인해 있는 동안에만 돌기 때문이다. 위의
+스크립트는 [Windows 와 함께 시작하는 작업](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)도 등록할 수 있다.
 `wsl --shutdown` 과 `wsl --terminate` 는 CI 작업을 바로 죽인다. 그 뒤 예약 작업이 몇 초 안에
 배포판을 다시 띄우므로, 꺼 두려면 먼저 `unregister` 를 친다.
 

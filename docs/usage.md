@@ -370,8 +370,8 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 
 rcm does not run on Windows itself. A session on a Windows computer runs rcm inside WSL, as a
 client of a build machine on the network. The same computer can also run jobs, as
-[a worker inside WSL](#a-windows-computer-as-a-worker). Started on Windows itself, rcm stops at once with one
-line and exit 2:
+[a worker inside WSL](#a-windows-computer-as-a-worker-in-one-run). Started on Windows itself, rcm
+stops at once with one line and exit 2:
 
 ```
 rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
@@ -428,7 +428,72 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    code do not change. Whether an installed `notify-send` shows anything depends on WSLg (not
    verified).
 
+#### A Windows computer as a worker, in one run
+
+[`examples/windows/install-rcm-worker.ps1`](../examples/windows/install-rcm-worker.ps1) does
+everything in [the next part](#a-windows-computer-as-a-worker) by itself: WSL2 and Ubuntu 24.04 when
+they are missing, the packages, rcm in the coordinator's version, the pairing, the service and the
+tasks on Windows. Paste this line in PowerShell, as the user the worker should belong to:
+
+```powershell
+iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/install-rcm-worker.ps1 -OutFile "$env:TEMP\install-rcm-worker.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\install-rcm-worker.ps1"
+```
+
+Or save [`install-rcm-worker.cmd`](../examples/windows/install-rcm-worker.cmd) and double-click it.
+The coordinator must run rcm 0.15.0 or newer.
+
+1. **Administrator rights, once.** Windows asks for them to install WSL and to register the task that
+   starts with Windows. A computer without WSL also needs a restart. The script asks before it
+   restarts, and goes on by itself after you sign in again.
+2. **The coordinator.** The script looks for it on the network from Windows, where multicast works.
+   When none or several answer, it asks. You can also give the address with
+   `-Server http://192.0.2.10:8787`.
+3. **Connect the computer.** The script shows a pairing code and waits. Open the coordinator's page
+   `http://192.0.2.10:8787/#/nearby`. The page needs an admin token, which you make on the
+   coordinator with `rcm token add <name> --admin`. Press **Connect** next to this computer and type
+   the code in the window that opens. The code is not a token: the page's token box does not take it.
+4. **The pool.** The Pool box in that window holds `default`. Clear it and type `linux`. The token is
+   bound to the pool you leave there, and in `default` this computer could get the jobs of other
+   projects, deployments included. When the pool is another one, the script does not start the worker
+   and shows a new code. Choose another pool with `-Pool NAME`.
+5. **The end.** The script reads everything back and lists what it saw. Then `rcm machines` shows the
+   computer.
+
+You can run it again at any time. It keeps what is there and goes on where it stopped. It never
+resets an existing Ubuntu-24.04, never touches another distribution and never restarts a running
+worker. It neither asks for nor stores a Windows password.
+
+| option | what it does |
+|---|---|
+| `-Server URL` | the coordinator, without looking for it |
+| `-Pool NAME` | the worker's pool, `linux` by default |
+| `-LinuxChecks` | also installs what this repository's own Linux check job needs: Node.js 22, gitleaks, Rust, Chrome, jq and a C compiler |
+| `-SignInOnly` | no task that starts with Windows; the worker starts when you sign in |
+| `-Uninstall` | stops the worker and removes the service and the tasks; Ubuntu and the settings stay |
+
+**What it changes in an existing Ubuntu.** It adds missing packages, installs rcm with pipx for the
+default user, turns on linger and turns off `systemd-timesyncd`, because Windows already sets the
+clock there. Undo the last one with `sudo systemctl enable --now systemd-timesyncd`.
+
+**To start before anybody signs in.** A second task, `rcm-wsl-startup-Ubuntu-24.04`, starts the distribution
+with Windows, as your user and without a stored password. If it cannot start the distribution when
+it is registered, the script removes it and says so; the task that starts at sign-in stays. To test
+it, restart Windows, wait five minutes without signing in and run `rcm machines` on another computer.
+Afterwards this says how long after Windows it started:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
+```
+
+**Not verified.** The steps inside Ubuntu, the pairing, both ways the pool can be wrong,
+`-LinuxChecks` and `-Uninstall` were run in a fresh Ubuntu 24.04 on Windows 11 against a test
+coordinator. Run only with stand-ins so far: installing WSL on a computer without it, the
+administrator prompt, going on after the restart, and the task that starts with Windows.
+
 #### A Windows computer as a worker
+
+These are the steps by hand. [The script above](#a-windows-computer-as-a-worker-in-one-run) does them
+in one run.
 
 The worker inside WSL is the ordinary Linux one. What Windows adds is keeping WSL up: WSL does not
 start with Windows, and [systemd services do not keep a WSL instance
@@ -452,6 +517,15 @@ Scheduler task that starts the distribution when you sign in and holds it open.
    ```ini
    [boot]
    systemd=true
+   ```
+
+   Then turn off Ubuntu's own clock service. Windows already sets the clock of WSL. With both, the
+   clock stepped back about 2.5 seconds three times in 100 seconds on one computer, and without
+   `systemd-timesyncd` not once in the same time. Undo it with
+   `sudo systemctl enable --now systemd-timesyncd`.
+
+   ```sh
+   sudo systemctl disable --now systemd-timesyncd
    ```
 
 2. **rcm, inside WSL.** As for a client, then open a new shell:
@@ -514,9 +588,10 @@ minute.
 **What still stops a job.** Sleep and hibernation pause everything, and the coordinator gives a
 job up once its [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) is
 over, so set the computer not to sleep. Signing out, shutting down and restarting end the task, and
-nothing runs until you sign in again: the task runs only while you are signed in. `wsl --shutdown`
-and `wsl --terminate` kill the job at once; the task then starts the distribution again within
-seconds, so `unregister` first when you want it to stay down.
+nothing runs until you sign in again: the task runs only while you are signed in. The script above
+can also register [a task that starts with Windows](#a-windows-computer-as-a-worker-in-one-run).
+`wsl --shutdown` and `wsl --terminate` kill the job at once; the task then starts the distribution
+again within seconds, so `unregister` first when you want it to stay down.
 
 **Not verified.** The task and its restarts were run on Windows 11 with a stand-in for `wsl.exe`.
 With a real distribution the task was registered, stopped and started again, and the distribution

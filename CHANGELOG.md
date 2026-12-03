@@ -18,6 +18,16 @@ of a key bumps that number and is listed here.
   steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
   Windows is still not supported.
   ([#345](https://github.com/monocsp/remote_ci_monitor/pull/345))
+- **One run turns a Windows 11 computer into a worker.** `examples/windows/install-rcm-worker.ps1`
+  (or a double-click on `install-rcm-worker.cmd`) installs WSL2 and Ubuntu 24.04 when they are
+  missing, finds the coordinator, installs rcm in its version, shows a pairing code for the Nearby
+  page, starts the worker and reads everything back. It can be run again at any point and never
+  resets an existing distribution. The worker joins only the pool you asked for (`-Pool`, `linux` by
+  default), even when another one was left in the page's window. It turns off `systemd-timesyncd` in
+  the distribution, which made the clock step back next to Windows' own setting. A second task,
+  `rcm-wsl-worker.ps1 register -AtStartup`, is meant to start the worker before anybody signs in,
+  without a stored password; that has not been tested over a restart yet. `-Uninstall` takes the worker
+  out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
