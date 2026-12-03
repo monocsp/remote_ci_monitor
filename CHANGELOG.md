@@ -8,6 +8,33 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A worker can see whether its tools are at the coordinator's version.** The coordinator now
+  sends what it measured itself for each probe (`probes[].reference` in `GET /worker/spec`; `null`
+  when it has no local lanes or has not measured yet). `GET /api/machines` gives every remote
+  probe a `coordinator_match`: `same`, `differs`, `missing`, `uncompared` or `not_needed`
+  (`not_needed` when no preset the machine can receive requires a tool that reads that probe), and
+  the machines table of the web page draws it as a small tag: "same as coordinator", "differs from
+  coordinator" with both values in the title, or "not compared" with the reason. A missing probe
+  keeps the word it had, and an older server's document draws no tag. `rcm doctor --role worker
+  --json` has two new top-level lists, `to_install` (a tool a preset needs that is missing, or
+  whose value differs) and `versions_unknown` (a probe that could not be compared, with
+  `old_server`, `no_coordinator_value` or `here_error`), and `reference` and `applies` on each
+  probe. Neither list changes the exit code. A `[[tools]]` entry can now carry `install_argv`,
+  `install_admin`, `version_probe`, `version_capture` and `bin_dirs`: steps for a tool that one
+  fixed command can match. The server refuses a step that starts with `sudo`, a shell, `env` or an
+  interpreter, or that runs a program the same config describes, and a worker checks each step
+  again before it offers it. This release only lists the steps; nothing runs them. A server from
+  before this release refuses these keys, so remove them before rolling back. See
+  [Matching the coordinator's versions](docs/configuration.md#matching-the-coordinators-versions).
+- **Three routes for opening the coordinator's web page from this computer, already signed in.**
+  `POST /api/login-tickets` (a client or admin token) and `POST /worker/login-ticket` (a worker
+  token) hand out a one-use ticket that lives 10 minutes. `POST /api/login` swaps a ticket for a
+  token named `<asking token>-web` without any token, and the answer to every refusal is the same
+  403 `ticket_bad`. A ticket is not a token and is only ever kept as a hash. One computer has one
+  browser token, a second exchange replaces the first, and the token dies with the token that
+  asked for it. A token has at most five live tickets. A hand-made token of the same name is never
+  touched. No database change. Nothing prints a link yet; the installer and `rcm web` come with a
+  later change.
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job

@@ -1446,6 +1446,16 @@ new, and both are about a machine, not your code:
   restarted in the middle — is not run again by itself: the row says `sim-check #3621 did not
   finish — recheck` under `check failed`, and `rcm recheck` is the way out.
 
+**Is a tool at the coordinator's version?** The web page's machines table puts a small tag next to
+a tool's value when a preset that machine can take needs that tool: `same as coordinator`,
+`differs from coordinator` (hover over it for both values), or `not compared` (hover for the
+reason: the coordinator has no value of its own, or the tool failed on that machine). A tool that
+is not there keeps the word `missing` and gets no tag, and a tool no preset of that machine needs
+gets none either. On the machine itself, `rcm doctor --role worker --json` lists what differs in
+`to_install` and what could not be compared in `versions_unknown`; neither changes the exit code.
+[Matching the coordinator's versions](configuration.md#matching-the-coordinators-versions) has the
+rules.
+
 ## 12. What to do next
 
 - Write the preset your team actually needs: [Configuration](configuration.md). A project's presets

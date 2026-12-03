@@ -1366,6 +1366,14 @@ heartbeat 에서 새 버전을 알아챈다. 새 작업은 받지 않고 받아 
   `@local` 이다. `check pending`(웹: `점검 중`)은 점검이
   지금 도는 중이라는 뜻이다. 기다리면 된다.
 
+**도구가 메인의 버전과 같은가?** 웹 화면의 머신 표는 그 머신이 받을 수 있는 프리셋이 요구하는
+도구의 값 옆에 작은 태그를 붙인다. `일치`(메인과 같다), `불일치`(마우스를 올리면 두 값이 보인다),
+`견주지 못함`(올리면 까닭이 보인다: 메인에 자기 값이 없거나, 그 머신에서 도구가 실패했다) 셋이다.
+도구가 없으면 지금처럼 `없음` 만 남고 태그는 없다. 그 머신의 어느 프리셋도 요구하지 않는 도구에도
+태그가 없다. 그 머신에서 `rcm doctor --role worker --json` 을 치면 다른 것은 `to_install` 에,
+견주지 못한 것은 `versions_unknown` 에 나온다. 둘 다 종료 코드를 바꾸지 않는다. 규칙은
+[Matching the coordinator's versions](configuration.md#matching-the-coordinators-versions) 에 있다.
+
 ## 12. 그다음
 
 - 팀에 진짜 필요한 프리셋을 쓴다: [Configuration](configuration.md). 프로젝트의 프리셋은
