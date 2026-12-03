@@ -133,6 +133,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      목록을 빈 목록으로 · 「삭제 중」의 이유가 늘 취소 확인 · 그린 줄이 아니라 나중 값을 보냄 ·
      답도 목록도 잃었는데 지워졌다고 함 · 답을 잃으면 늘 「삭제 중」 (`web/app.js`,
      `docs/m5z-workplan.md` §7, Chrome 과 node)
+     + 올리기 전 넷: 줄이 모자란 것을 목록을 못 읽었다고 함 · 다시 연결돼 거절된 것을 토스트가,
+     또 열린 다이얼로그가 앞 연결의 작업 이야기 없이 말함 · 기기가 빠져도 「삭제 중」 토스트가 남음
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -17904,6 +17906,57 @@ MUTANTS = (
         new='    return "removing";   // mutcheck: web-device-lost-answer-says-removing\n',
         tests=(
             "tests/test_web_browser_devices.py::test_dv122_a_lost_answer_with_the_same_row_says_not_removed_yet_and_can_be_pressed_again",
+        ),
+        needs_chrome=True,
+    ),
+    # 목록은 읽었는데 그 기기의 줄에 키가 모자라다. 그것을 목록을 읽지 못했다고 한다.
+    Mutant(
+        name="web-device-partial-row-called-unread",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }'
+        "   // mutcheck: web-device-partial-row-called-unread\n",
+        new='    if (!deviceUsable(row)) { d.phase = "unread"; d.res = res; return; }'
+        "   // mutcheck: web-device-partial-row-called-unread\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_a_row_that_lacks_a_key_is_not_called_an_unread_list",
+        ),
+        needs_chrome=True,
+    ),
+    # 닫은 뒤의 토스트가 다시 연결돼 거절된 것을 「바뀐 것이 있어 삭제하지 않았습니다」로 끝낸다.
+    # 앞 연결의 작업은 이미 취소됐을 수 있다.
+    Mutant(
+        name="web-device-reconnected-toast-says-nothing-changed",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      say(false, !!row && reconnected(d.sent, row));"
+        "   // mutcheck: web-device-reconnected-toast-says-nothing-changed\n",
+        new="      say(false, false);"
+        "   // mutcheck: web-device-reconnected-toast-says-nothing-changed\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_closing_while_the_removal_is_sent_says_the_result_in_words_for_a_closed_dialog",
+        ),
+        needs_chrome=True,
+    ),
+    # 열린 다이얼로그가 같은 409 를 받고 앞 연결의 작업을 말하지 않는다.
+    Mutant(
+        name="web-device-409-hides-cancelled-jobs",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return d.conflict ? "reconnected" : "repaired";'
+        "   // mutcheck: web-device-409-hides-cancelled-jobs\n",
+        new='    return "repaired";   // mutcheck: web-device-409-hides-cancelled-jobs\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancelled",
+        ),
+        needs_chrome=True,
+    ),
+    # 기기가 목록에서 빠져도 「삭제 중입니다」 토스트가 그대로 떠 있다.
+    Mutant(
+        name="web-device-stale-removing-toast",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!was || deviceIn(doc, was.name)) return;"
+        "   // mutcheck: web-device-stale-removing-toast\n",
+        new="    if (true) return;   // mutcheck: web-device-stale-removing-toast\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
         ),
         needs_chrome=True,
     ),

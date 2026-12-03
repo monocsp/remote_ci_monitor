@@ -8980,7 +8980,7 @@
   /** 이 줄로 묻는다. `changed` 는 앞에 물은 줄과 달라진 것 — "repaired"(다시 연결됐다) ·
       "reconnected"(다시 연결돼 서버가 거절했다) · "jobs". */
   function askAbout(d, row, changed, res) {
-    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }
+    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }   // mutcheck: web-device-partial-row-called-unread
     d.row = row; d.changed = changed;
     d.readAt = Date.now(); d.readIso = nowIso();
     d.phase = deviceRemoving(row) ? "removing" : "ask";
@@ -9085,7 +9085,7 @@
         state.nearby.dialog = null;
         focusDevice(d.key);
       }
-      say(false, !!row && reconnected(d.sent, row));
+      say(false, !!row && reconnected(d.sent, row));   // mutcheck: web-device-reconnected-toast-says-nothing-changed
       loadDevices();
     });
   }
