@@ -16791,6 +16791,20 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 첫 Linux 전체 실행 — 골든 대조가 Linux 워커의 `platform_values` 자리를 아무 값이나 맞다고
+        # 본다. Linux 에서 보고가 바뀌어도 골든이 초록이다
+        name="linux-golden-accepts-any-form",
+        path="tests/worker_golden.py",
+        old="            if not (golden or same):  # mutcheck: linux-golden-accepts-any-form\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_another_form_from_a_linux_worker_is_still_a_difference",
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_a_linux_worker_that_sends_the_macos_forms_is_a_difference",
+        ),
+    ),
+    Mutant(
         # dev-lite DP — doctor 가 pip 트램펄린의 따옴표 경로를 다시 빈칸에서 자른다. 새 Mac 의 pipx
         # 경로(`~/Library/Application Support/…`)에서 `service python` 이 모름, 종료 3 이 된다
         name="dp-trampoline-splits-on-spaces",
