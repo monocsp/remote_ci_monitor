@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import os
@@ -52,6 +53,8 @@ from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.runner import tool_blocked
 
 COMMAND_TIMEOUT = 8.0
+#: 시한을 넘긴 Windows 프로브의 트리를 끝낸 뒤 리더를 기다리는 시간(초)
+TREE_END_SECONDS = 2.0
 PROC_STAT_DELTA_SECONDS = 1.0
 EVENT_HOST_SAMPLE = "host_sample"
 
@@ -478,7 +481,9 @@ def _wait_probe(proc: subprocess.Popen[bytes], probe: Any, tree: winproc.Tree | 
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_group(tree or proc)
-        proc.wait()
+        # 끝내기와 닫기가 둘 다 실패한 트리의 리더는 살아 있다 — 끝없이 기다리지 않는다
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=None if tree is None else TREE_END_SECONDS)
         for r in readers:
             r.join(1.0)
         return normalize_probe_output(None, None, timed_out=True)
