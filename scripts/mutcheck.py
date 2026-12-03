@@ -21443,30 +21443,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # `--knock` 만 준 사람이 묻지 않고 메인이 된다 — 연결되려는 사람의 뜻과 반대다
-        name="m9-knock-flag-becomes-main",
-        path="src/remote_ci_monitor/setup.py",
-        old="    if explicit or _asks_for_a_role(args, world, roles_here):\n",
-        new="    if _asks_for_a_role(args, world, roles_here):\n",
-        tests=(
-            "tests/test_setup_first_install.py::test_ho17_knock_without_a_role_is_never_turned_into_a_main",
-        ),
-    ),
-    Mutant(
-        # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크 포함)이 있어도 메인이 된다
-        name="m9-default-config-becomes-main",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "    if any(os.path.lexists(f) for f in default_files):  # mutcheck: m9"
-            "-default-config-becomes-main\n"
-        ),
-        new="    if False:  # mutcheck: m9-default-config-becomes-main\n",
-        tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-worker-toml-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-client-toml-nobody-asks]",
-        ),
-    ),
-    Mutant(
         # 역할 읽기가 찾은 클라이언트 설정(옛 `~/.config/rcm` 자리)이 있어도 메인이 된다
         name="m9-worker-config-becomes-main",
         path="src/remote_ci_monitor/setup.py",
@@ -21506,21 +21482,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # `--pool` · `--lanes` · `--by` 를 준 실행이 묻지 않고 메인이 된다
-        name="m9-worker-flag-becomes-main",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "    return any(v is not None for v in given)  # mutcheck: m9-worker-fl"
-            "ag-becomes-main\n"
-        ),
-        new="    return False  # mutcheck: m9-worker-flag-becomes-main\n",
-        tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-pool-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-lanes-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-by-nobody-asks]",
-        ),
-    ),
-    Mutant(
         # 첫 시도가 본 메인을 뒤의 「아무도 없음」이 지운다
         name="m9-seen-then-nobody-becomes-main",
         path="src/remote_ci_monitor/setup.py",
@@ -21529,19 +21490,6 @@ MUTANTS = (
         tests=(
             "tests/test_setup_first_install.py::test_ho83_a_coordinator_seen_with_an_error_is_not_forgotten_by_a_later_nobody",
             "tests/test_setup_first_install.py::test_ho83_answers_lost_to_the_cap_count_as_seen",
-        ),
-    ),
-    Mutant(
-        # 이 컴퓨터의 8787 을 이미 누가 쓰는데도 묻지 않고 메인이 된다
-        name="m9-port-held-becomes-main",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "    if world.port_in_use(core.ALL_ADDRESS, port):  # mutcheck: m9-port"
-            "-held-becomes-main\n"
-        ),
-        new="    if False:  # mutcheck: m9-port-held-becomes-main\n",
-        tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[port-held-nobody-asks]",
         ),
     ),
     Mutant(
@@ -21556,28 +21504,6 @@ MUTANTS = (
         tests=(
             "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[platform-freebsd-nobody-asks]",
             "tests/test_setup_first_install.py::test_ho23_only_darwin_and_linux_make_a_main_on_their_own",
-        ),
-    ),
-    Mutant(
-        # 메인이 되었다는 말을 쓰기 전에 한다 — 쓰기가 실패해도 메인이라고 말한다
-        name="m9-announce-before-write",
-        path="src/remote_ci_monitor/setup.py",
-        old=(
-            "        _write(plan)  # ⑤\n"
-            "        if plan.pair is not None:\n"
-            "            plan.pair.written = True\n"
-            "        if auto:\n"
-            "            _announce_main(world, plan)  # 쓴 뒤에만 말한다\n"
-        ),
-        new=(
-            "        if auto:\n"
-            "            _announce_main(world, plan)\n"
-            "        _write(plan)  # ⑤\n"
-            "        if plan.pair is not None:\n"
-            "            plan.pair.written = True\n"
-        ),
-        tests=(
-            "tests/test_setup_first_install.py::test_ho21_a_write_that_fails_never_claims_a_main",
         ),
     ),
     Mutant(
@@ -21602,6 +21528,146 @@ MUTANTS = (
         new="    return bool(cli._in_wsl())\n",
         tests=(
             "tests/test_setup_first_install.py::test_ho75_a_wsl_environment_variable_means_wsl_even_without_the_kernel_word",
+        ),
+    ),
+    Mutant(
+        # `--knock` 만 준 사람이 묻지 않고 메인이 된다 — 연결되려는 사람의 뜻과 반대다
+        name="m9-knock-flag-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old=("    if explicit or reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
+        new=("    if reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_knock_without_a_role_is_never_turned_into_a_main",
+        ),
+    ),
+    Mutant(
+        # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크 포함)이 있어도 메인이 된다
+        name="m9-default-config-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if seen:  # mutcheck: m9-default-config-becomes-main\n",
+        new="    if False:  # mutcheck: m9-default-config-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-worker-toml-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-client-toml-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # `--pool` · `--lanes` · `--by` 를 준 실행이 묻지 않고 메인이 된다
+        name="m9-worker-flag-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if getattr(args, name, None) is not None:  # mutcheck: m9-work"
+            "er-flag-becomes-main\n"
+        ),
+        new="        if False:  # mutcheck: m9-worker-flag-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-pool-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-lanes-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-by-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 8787 을 이미 누가 쓰는데도 묻지 않고 메인이 된다
+        name="m9-port-held-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
+        new="    if False:  # mutcheck: m9-port-held-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[port-held-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # 포트를 쓰는지 알 수 없어도(검사가 None) 묻지 않고 메인이 된다
+        name="m9-port-unknown-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
+        new="    if held:  # mutcheck: m9-port-held-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_a_port_check_that_cannot_tell_asks_instead_of_making_a_main",
+        ),
+    ),
+    Mutant(
+        # 메인이 되었다는 말을 쓰기 전에 한다 — 쓰기가 실패해도 메인이라고 말한다
+        name="m9-announce-before-write",
+        path="src/remote_ci_monitor/setup.py",
+        old='        auto = bool(getattr(args, "auto_main", False))\n',
+        new=(
+            '        auto = bool(getattr(args, "auto_main", False))\n'
+            "        if auto:\n"
+            "            _announce_main(world, plan)\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_a_write_that_fails_never_claims_a_main",
+        ),
+    ),
+    Mutant(
+        # 말을 쓰기와 같은 try 안에서 한다 — 쓴 뒤의 Ctrl-C 가 「아무것도 안 썼다」 가 된다
+        name="m9-announce-inside-write-try",
+        path="src/remote_ci_monitor/setup.py",
+        old="        _write(plan)  # ⑤\n",
+        new=(
+            "        _write(plan)  # ⑤\n        if auto:\n            _announce_main(world, plan)\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
+        ),
+    ),
+    Mutant(
+        # 메인이 되지 않는 까닭을 말하지 않는다 — 설치기는 「there is no one to ask」 만 본다
+        name="m9-reason-not-told",
+        path="src/remote_ci_monitor/setup.py",
+        old=("                _say(world, _stays_line(reason))  # mutcheck: m9-reason-not-told\n"),
+        new="                pass  # mutcheck: m9-reason-not-told\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[config-target]",
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[service-other-label]",
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[flag-pool]",
+        ),
+    ),
+    Mutant(
+        # 쓰기 바로 앞의 찾기 동안 다른 실행이 만든 설정 파일을 덮는다
+        name="m9-free-check-not-repeated-after-recheck",
+        path="src/remote_ci_monitor/setup.py",
+        old="            _check_free(args, plan)  # 그 찾기",
+        new="            pass  # 그 찾기",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho22_a_server_toml_that_appears_during_the_second_search_is_not_overwritten",
+        ),
+    ),
+    Mutant(
+        # 주소를 쓸 수 없던 응답을 본 것으로 치지 않는다 — 뒤의 「아무도 없음」이 지운다
+        name="m9-unlistable-answer-not-seen",
+        path="src/remote_ci_monitor/setup.py",
+        old="    unlistable = search.error == mdns.UNLISTABLE_ERROR  # ",
+        new="    unlistable = False  # ",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho83_an_answer_that_could_not_be_listed_counts_as_seen",
+        ),
+    ),
+    Mutant(
+        # 되돌리는 안내가 설정만 지우라고 한다 — 서비스를 켠 뒤에는 다음 setup 이 거절한다
+        name="m9-undo-deletes-only-the-config",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '        "to undo this: run the `to remove:` line setup prints at the e'
+            'nd (it stops the service "\n'
+        ),
+        new=('        "to undo this: delete the config file (it stops the service "\n'),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main",
+        ),
+    ),
+    Mutant(
+        # 이미 메인이라는 말이 실제로 본 파일이 아니라 기본 자리를 댄다
+        name="m9-main-config-wrong-file",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    return next((c for c in candidates if c is not None and os.path.le"
+            "xists(c)), server_toml)\n"
+        ),
+        new="    return server_toml\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_already_a_main_line_names_the_file_it_really_saw",
         ),
     ),
 )
