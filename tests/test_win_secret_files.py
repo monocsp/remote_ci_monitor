@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import remote_ci_monitor
-from remote_ci_monitor import config, winapi, winfiles
+from remote_ci_monitor import config, submissions, winapi, winfiles
 from remote_ci_monitor.config import ConfigError, load_client_config, load_worker_config
 from remote_ci_monitor.core import winrules
 
@@ -253,6 +254,113 @@ def test_an_open_secret_is_refused_at_once(windows, tmp_path):
     assert clock.slept == [] and "icacls" in (refused.value.strerror or "")
 
 
+# ── 취소 토큰 ───────────────────────────────────────────────────────────────
+
+SERVER = "http://192.0.2.10:8787"
+
+
+def save(path: Path, job: int, **kw) -> None:
+    submissions.remember(
+        SERVER, job, f"s{job}", f"secret-{job}", role="cancel_job", path=path, **kw
+    )
+
+
+def saved(path: Path) -> list[int]:
+    return [e["job_id"] for e in json.loads(path.read_text())]
+
+
+def test_a_cancel_token_is_saved_found_and_forgotten(windows, tmp_path):
+    path = tmp_path / "state" / "rcm" / "submissions.json"
+    save(path, 1)
+    save(path, 2)
+    assert submissions.lookup(SERVER, 1, path=path) == "secret-1"
+    assert submissions.refusal(path) is None
+    assert submissions.forget(SERVER, "s1", path=path) is True
+    assert submissions.lookup(SERVER, 1, path=path) is None and saved(path) == [2]
+    assert {p.name for p in path.parent.iterdir()} == {path.name, path.name + ".lock"}
+    assert winfiles.private_problem(path) is None
+    assert winfiles.private_problem(path.parent) is None
+
+
+def test_the_lock_is_held_from_the_read_to_the_write(windows, tmp_path, monkeypatch):
+    path = tmp_path / "submissions.json"
+    seen: list = []
+    real_lock, real_unlock = winfiles.wait_lock, winfiles.unlock
+    real_read, real_write = config.read_private, winfiles.write_private
+    for module, name, real in (
+        (winfiles, "wait_lock", real_lock),
+        (winfiles, "unlock", real_unlock),
+        (submissions, "read_private", real_read),
+        (winfiles, "write_private", real_write),
+    ):
+
+        def call(*args, _name=name, _real=real):
+            seen.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(module, name, call)
+    save(path, 1)
+    assert seen == ["wait_lock", "read_private", "write_private", "unlock"]
+    seen.clear()
+    assert submissions.forget(SERVER, "s1", path=path) is True
+    assert seen == ["wait_lock", "read_private", "write_private", "unlock"]
+
+
+def test_the_lock_is_released_when_the_write_fails(windows, tmp_path, monkeypatch):
+    path = tmp_path / "submissions.json"
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(winfiles, "write_private", full)
+        with pytest.raises(OSError, match="No space"):
+            save(path, 1)
+    save(path, 2)  # 잠금이 남았으면 여기서 멈춘다
+    assert saved(path) == [2]
+
+
+def refused_everywhere(path: Path, before: bytes) -> str:
+    """읽기도 쓰기도 거절하고 저장된 항목은 그대로다. 안내한 문구를 준다."""
+    assert submissions.lookup(SERVER, 1, path=path) is None
+    assert submissions.find(SERVER, 1, path=path) is None
+    assert submissions.forget(SERVER, "s1", path=path) is False
+    with pytest.raises(OSError) as refused:
+        save(path, 2)
+    assert path.read_bytes() == before
+    said = submissions.refusal(path)
+    # `rcm run` 의 경고는 `strerror` 를 찍는다(`cli.py` 의 `remember` 를 부르는 곳)
+    assert said is not None and said == refused.value.strerror
+    assert "icacls" in said and "secret-1" not in said
+    return said
+
+
+def test_nw43_cancel_tokens_others_can_open_are_refused_and_kept(windows, tmp_path):
+    path = tmp_path / "submissions.json"
+    save(path, 1)
+    windows.open_to_users(path)
+    assert USERS in refused_everywhere(path, path.read_bytes())
+
+
+def test_nw44_cancel_tokens_whose_access_list_cannot_be_read_are_refused(
+    windows, tmp_path, monkeypatch
+):
+    path = tmp_path / "submissions.json"
+    save(path, 1)
+    unreadable(monkeypatch)
+    assert "access list cannot be read" in refused_everywhere(path, path.read_bytes())
+
+
+def test_a_state_file_that_is_missing_or_broken_is_started_again(windows, tmp_path):
+    path = tmp_path / "submissions.json"
+    assert submissions.lookup(SERVER, 1, path=path) is None and submissions.refusal(path) is None
+    for broken in (b"{not json", b"\xff\xfe", b'{"a": 1}'):
+        path.write_bytes(broken)
+        assert submissions.lookup(SERVER, 1, path=path) is None
+        save(path, 1)
+        assert saved(path) == [1]
+
+
 # ── 여기부터 진짜 Windows ────────────────────────────────────────────────────
 
 
@@ -283,3 +391,85 @@ def test_a_link_to_an_open_config_is_refused(windows, tmp_path):
         load_client_config(link, environ={})
     run_fix(str(refused.value))
     assert load_client_config(link, environ={}).token == "a token"
+
+
+def assert_only_me_and_the_system(target: Path) -> None:
+    """나 · SYSTEM · Administrators 말고 허용 항목이 없고 물려받기가 끊겨 있다."""
+    acl = winrules.parse_sddl(winapi.read_sddl(target))
+    me = winapi.user_sid()
+    assert acl.protected and acl.owner == me
+    assert {winapi.full_sid(who) for who in acl.allowed} == {me, "S-1-5-18", "S-1-5-32-544"}
+
+
+def open_folder(path: Path) -> Path:
+    """Users 가 읽을 수 있고 안에 만드는 파일에도 물려주는 폴더."""
+    path.mkdir(parents=True)
+    grant = ["icacls", str(path), "/grant", f"*{USERS}:(OI)(CI)R"]
+    subprocess.run(grant, check=True, capture_output=True)
+    return path
+
+
+@windows_only
+def test_nw12_the_cancel_token_file_is_private_even_in_an_open_folder(tmp_path):
+    path = open_folder(tmp_path / "open") / "submissions.json"
+    save(path, 1)
+    assert_only_me_and_the_system(path)
+    save(path, 2)  # 바꾼 뒤에도
+    assert_only_me_and_the_system(path)
+    fresh = tmp_path / "state" / "rcm" / "submissions.json"
+    save(fresh, 1)
+    assert_only_me_and_the_system(fresh.parent)
+
+
+@windows_only
+def test_nw43_the_printed_line_lets_the_cancel_tokens_be_read_again(windows, tmp_path):
+    path = tmp_path / "submissions.json"
+    save(path, 1)
+    windows.open_to_users(path)
+    run_fix(refused_everywhere(path, path.read_bytes()))
+    assert submissions.lookup(SERVER, 1, path=path) == "secret-1"
+    save(path, 2)
+    assert saved(path) == [1, 2]
+
+
+SAVER = """
+import sys
+from pathlib import Path
+from remote_ci_monitor import submissions
+path, first = Path(sys.argv[1]), int(sys.argv[2])
+print("ready", flush=True)
+sys.stdin.readline()  # 둘이 함께 시작한다
+for job in range(first, first + 25):
+    submissions.remember("http://192.0.2.10:8787", job, f"s{job}", f"t{job}", role="r", path=path)
+"""
+
+
+@windows_only
+def test_nw45_two_processes_saving_at_once_keep_every_entry(tmp_path):
+    path = tmp_path / "submissions.json"
+    savers = [
+        subprocess.Popen(
+            [sys.executable, "-c", SAVER, str(path), first],
+            env={**os.environ, "PYTHONPATH": str(SRC)},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for first in ("100", "200")
+    ]
+    try:
+        for saver in savers:
+            assert saver.stdout.readline() == "ready\n"
+        for saver in savers:
+            saver.stdin.write("go\n")
+            saver.stdin.flush()
+        for saver in savers:
+            _, err = saver.communicate(timeout=60)
+            assert saver.returncode == 0, err
+    finally:
+        for saver in savers:
+            if saver.poll() is None:
+                saver.kill()
+                saver.communicate()
+    assert sorted(saved(path)) == [*range(100, 125), *range(200, 225)]
