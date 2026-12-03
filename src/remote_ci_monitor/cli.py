@@ -409,9 +409,14 @@ def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str |
             finished=finished,
         )
     except OSError as e:
+        why = e.strerror or e
+        if isinstance(e, NotPrivateError):
+            # `strerror` 에 경로와 SID 가 있고 이 줄은 CI 로그에 남기 쉽다. 고치는 줄은 `rcm cancel`
+            # 이 찍는다
+            why = "the file is not private to this account; `rcm cancel` says how to fix it"
         _err(
             f"warning: the cancel token was not saved in the rcm state file "
-            f"({e.strerror or e}) — from another shell, `rcm cancel {job_id}` needs "
+            f"({why}) — from another shell, `rcm cancel {job_id}` needs "
             "--cancel-token (the --no-wait JSON carries it)"
         )
     return tok
@@ -1863,7 +1868,8 @@ def cmd_cancel(args: argparse.Namespace) -> int:
     상태 파일에서는 **이 토큰**으로 낸 그 잡의 가장 최근 제출(`--submission-id` 로 특정)이다
     (M5l S5 — 다른 세션의 항목으로 넘어가는 폴백은 없다). 둘 다 없으면
     어느 쪽이 없는지 말하고 **그래도 보낸다**(키가 꺼진 서버·admin 토큰은 오늘처럼 받는다).
-    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다."""
+    비밀 자체는 어디에도 찍지 않는다. 상태 파일의 경로를 찍는 곳은 하나다: Windows 에서 그 파일을
+    남도 열 수 있어 읽지 않았을 때 고치는 `icacls` 줄(stderr)."""
     client = _client(args)
     cancel_token = getattr(args, "cancel_token", None) or None
     submission_id = getattr(args, "submission_id", None) or None
@@ -1897,6 +1903,9 @@ def cmd_cancel(args: argparse.Namespace) -> int:
             f"no cancel token for job #{args.job}: {which} and no --cancel-token — "
             "sending the cancel without one"
         )
+        refused = submissions.refusal()
+        if refused is not None:
+            _info(f"the rcm state file was not read: {refused}")
     try:
         resp = client.cancel(args.job, cancel_token=cancel_token)
     except ClientError as e:
@@ -3920,8 +3929,13 @@ def client_template(server: str) -> bytes:
 
 
 def write_private(path: Path, data: bytes, mode: int) -> None:
-    """임시 파일을 올바른 권한으로 만들고 `os.replace` — 잘못된 권한의 순간이 없다."""
+    """임시 파일을 올바른 권한으로 만들고 `os.replace` — 잘못된 권한의 순간이 없다.
+
+    Windows 는 모드 대신 접근 목록이다. 여기서 쓰는 파일은 모두 나 · SYSTEM · 관리자만 연다."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:  # mutcheck: win-init-writes-a-shared-file
+        winfiles.write_private(path, data)
+        return
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:

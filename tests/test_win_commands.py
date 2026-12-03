@@ -369,6 +369,90 @@ def test_nw68_other_systems_keep_these_names(monkeypatch):
     assert list(cli._shelf_entries({"files": files})) == names
 
 
+# ── NW71 · NW76 비공개 파일 ──────────────────────────────────────────────────
+
+
+def test_nw71_init_writes_through_the_private_path(on_windows, monkeypatch, tmp_path):
+    written = []
+    monkeypatch.setattr(winfiles, "write_private", lambda path, data: written.append((path, data)))
+    cli.write_private(tmp_path / "rcm" / "client.toml", b"x", 0o644)
+    assert written == [(tmp_path / "rcm" / "client.toml", b"x")]
+
+
+@pytest.fixture
+def open_folder(tmp_path) -> Path:
+    """다른 계정도 여는 폴더. 그냥 만든 파일은 이 접근 목록을 물려받는다."""
+    folder = tmp_path / "open"
+    folder.mkdir()
+    subprocess.run(
+        ["icacls", str(folder), "/grant", "*S-1-5-32-545:(OI)(CI)R"],
+        check=True,
+        capture_output=True,
+    )
+    (folder / "probe").write_bytes(b"")
+    assert winfiles.private_problem(folder / "probe") is not None
+    return folder
+
+
+@windows_only
+@pytest.mark.parametrize("kind", ["client", "worker"])
+def test_nw71_the_files_of_init_are_private(home, open_folder, capsys, kind):
+    path = open_folder / f"{kind}.toml"
+    argv = ["init", kind, "--server", "http://192.0.2.10:8790", "--path", str(path)]
+    code, _, err = run(capsys, argv)
+    assert code == 0, err
+    assert winfiles.private_problem(path) is None
+
+
+@windows_only
+def test_nw76_setup_without_pairing_writes_a_private_worker_config(home, open_folder, capsys):
+    path = open_folder / "worker.toml"
+    argv = ["setup", "--role", "worker", "--yes", "--server", "http://192.0.2.10:8790"]
+    argv += ["--lanes", "1", "--pool", "win", "--label", "com.example.rcm-worker-test"]
+    argv += ["--config", str(path)]
+    code, _, err = run(capsys, argv)
+    assert code == 0, err
+    assert winfiles.private_problem(path) is None
+
+
+# ── 취소 토큰 파일을 남이 열 수 있을 때 ──────────────────────────────────────
+
+SID = "S-1-5-21-1-2-3-1001"
+
+
+@pytest.fixture
+def open_state(monkeypatch, home) -> Path:
+    """`rcm` 이 읽지도 쓰지도 않는 상태 파일. 이유 글자에는 경로와 SID 가 있다."""
+    path = home / "state" / "submissions.json"
+    fix = f'other accounts can open it or own it: {SID} — run icacls "{path}" /inheritance:r'
+
+    def refuse(*args, **kwargs):
+        raise config_mod.NotPrivateError(errno.EACCES, fix, str(path))
+
+    monkeypatch.setattr(submissions, "remember", refuse)
+    monkeypatch.setattr(submissions, "find", lambda *a, **k: None)
+    monkeypatch.setattr(submissions, "refusal", lambda path=None: fix)
+    return path
+
+
+def test_the_warning_of_run_names_no_path_and_no_account(open_state, capsys):
+    """`rcm run` 의 stderr 는 CI 로그에 남기 쉽다."""
+    client = SimpleNamespace(server="http://192.0.2.10:8787", token="a token", label="me@pc")
+    resp = {"submission": {"id": "s1", "cancel_token": "secret", "role": "cancel_job"}}
+    assert cli._keep_submission(client, 8, resp) == "secret"
+    err = capsys.readouterr().err
+    assert "the file is not private to this account; `rcm cancel` says how to fix it" in err
+    assert SID not in err and str(open_state) not in err and "icacls" not in err
+
+
+def test_cancel_prints_the_line_that_fixes_the_file(server, open_state, capsys):
+    server.route("POST", "/jobs/8/cancel", {"job_id": 8, "state": "cancelling"})
+    code, _, err = run(capsys, ["cancel", "8"])
+    assert code == 0, err
+    assert f"the rcm state file was not read: other accounts can open it or own it: {SID}" in err
+    assert f'icacls "{open_state}"' in err
+
+
 # ── 안내 줄 ──────────────────────────────────────────────────────────────────
 
 
