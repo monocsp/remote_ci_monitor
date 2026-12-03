@@ -7,6 +7,7 @@
 
 # 파일 전체
 tests/test_acceptance_m5tb_live.py     # docs/m5tb-workplan.md 의 행 · 실측 보고서 · CHANGELOG
+tests/test_acceptance_m5y_live.py      # docs/m5y-workplan.md 의 실기 행
 tests/test_agent_skills.py             # .claude/skills/*/SKILL.md 의 머리말 · korean-writer 에이전트
 tests/test_changelog_pr_links.py       # CHANGELOG 의 PR 링크
 tests/test_ci_release_workflow.py      # CONTRIBUTING 의 릴리스 절
