@@ -19199,6 +19199,17 @@ MUTANTS = (
     ),
     # ── M5z PR2 — 작업 없는 풀의 한 줄(결정 513) ──
     Mutant(
+        # 코디네이터와 맞는지 가르는 입력을 못 구한 일이 로그에도 `last_error` 에도 남지 않는다
+        name="match-input-error-swallowed",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            if fresh:  # mutcheck: match-input-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_failing_applicability_makes_only_the_match_unknown_and_is_recorded_once",
+        ),
+    ),
+    Mutant(
         # 프리셋 수를 못 셌는데 0 을 싣는다 — 화면이 갈 프리셋이 없다고 거짓으로 말한다(DV54)
         name="pool-presets-unknown-as-zero",
         path="src/remote_ci_monitor/server.py",
