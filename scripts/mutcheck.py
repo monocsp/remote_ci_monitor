@@ -21911,6 +21911,28 @@ MUTANTS = (
         ),
         tests=("tests/test_guard_install_m8.py::test_in68_reading_the_installer_is_allowed",),
     ),
+    Mutant(
+        # 받은 wheel 의 지문을 API 의 digest 와 견주지 않는다(IN30)
+        name="m8-install-skips-digest",
+        path="examples/install/rcm-install.sh",
+        old='        if [ "$got" != "$want" ]; then\n',
+        new="        if false; then\n",
+        tests=(
+            "tests/test_install_script_m8.py::"
+            "test_in30_a_wheel_that_does_not_match_the_digest_stops_everything",
+        ),
+    ),
+    Mutant(
+        # 자산 주소의 앞부분 검사를 뺀다 — 다른 곳의 파일을 받는다(IN75)
+        name="m8-install-takes-any-asset-url",
+        path="examples/install/rcm-install.sh",
+        old='    if not url.startswith(prefix) or not digest.startswith("sha256:"):\n',
+        new='    if not digest.startswith("sha256:"):\n',
+        tests=(
+            "tests/test_install_script_m8.py::"
+            "test_in75_an_asset_from_another_address_is_never_requested",
+        ),
+    ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
     Mutant(
         # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
