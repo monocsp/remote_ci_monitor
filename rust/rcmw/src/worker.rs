@@ -2502,7 +2502,7 @@ mod tests {
                 r#""pool": "mac", "python": "3.11.15", "repos": [], "#,
                 r#""restart": {{"argv": ["/py", "-P", "-c", "boot", "worker", "--config", "w.toml"], "#,
                 r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
-                r#""server": "{}", "server_name": "", "token": "tok"}}"#
+                r#""server": "{}", "server_name": "", "token": "tok", "tree_cache_max_bytes": 4294967296}}"#
             ),
             following, server
         );
@@ -2699,7 +2699,7 @@ mod tests {
                 r#""keep_workspace_on_failure": false, "lanes": 1, "name": "build-02", "once": {}, "#,
                 r#""pool": "mac", "python": "3.11.15", "repos": [], "#,
                 r#""restart": {{"argv": ["/py"], "drop_env": [], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
-                r#""server": "{}", "server_name": "", "token": "tok"}}"#
+                r#""server": "{}", "server_name": "", "token": "tok", "tree_cache_max_bytes": 4294967296}}"#
             ),
             data.display(),
             once,

@@ -1496,6 +1496,8 @@ EXTRA_BRANCHES = [
     "/worker/jobs/1/log",
     "/worker/jobs/1/artifacts",
     "/worker/jobs/1/tree",
+    "/worker/jobs/1/manifest",  # M11
+    "/worker/jobs/1/blobs",
     "/api/repos/app/release/versions",
     "/api/repos/app/release/versions/1",
     "/api/repos/app/release/versions/1/listing",

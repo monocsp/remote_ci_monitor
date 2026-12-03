@@ -190,9 +190,17 @@ class Grace:
         self.env = self.server.client_env(self.client)
         self.relay: TcpRelay | None = None
         self.workers: list[GWorker] = []
+        #: 워커에 줄 설정 파일(없으면 기본값). `no_tree_cache()` 가 쓴다
+        self.worker_config: Path | None = None
         self.tree = tmp / "tree"
         self.tree.mkdir()
         (self.tree / "README.md").write_text("grace\n")
+
+    def no_tree_cache(self) -> None:
+        """워커 캐시(M11 PR2)를 끈다. 스냅샷 받기를 `GET …/tree` 에서 늦추는 시험이 주제로 삼는
+        길이다(캐시가 켜져 있으면 워커가 `…/manifest` 와 `…/blobs` 를 불러 그 길을 안 지난다)."""
+        self.worker_config = self.tmp / "worker-nocache.toml"
+        self.worker_config.write_text("tree_cache_max_bytes = 0\n")
 
     def start(self, *names: str, relay: bool = False) -> list[GWorker]:
         self.server.start()
@@ -203,6 +211,8 @@ class Grace:
     def spawn(self, name: str, *, direct: bool = False) -> GWorker:
         url = self.relay.url if self.relay is not None and not direct else self.server.url
         w = GWorker(self.server, name, self.tokens[name], self.tmp, url, len(self.workers))
+        if self.worker_config is not None:
+            w.argv += ["--config", str(self.worker_config)]
         self.workers.append(w)
         w.start(self.client)
         return w
@@ -582,6 +592,7 @@ def test_rl41_c_a_self_stop_while_a_slow_snapshot_downloads_starts_no_process(gr
     Popen 전에 멈춘다 — 명령 표지 파일 0개, 도구 판정 줄 0줄(M5l S4 · 결정 333). 잡은 `lost` +
     `worker_self_stopped`(종료 3, `cancelled` 2 가 아님), `failed_step` 없음. 보고가 G 안에
     닿아(finish 의 `group_gone: true`) 홀드 0 이고 같은 그룹의 다음 잡이 곧 시작한다."""
+    grace.no_tree_cache()  # 늦추는 것은 `GET …/tree` 다(M11 PR2 — 캐시 길은 이 경로를 안 지난다)
     (w,) = grace.start("build-02", relay=True)
     grace.relay.slow_next("/tree")
     x = grace.submit("shipreq")
@@ -613,6 +624,7 @@ def test_rl41_c_a_cancel_while_a_slow_snapshot_downloads_starts_no_process(grace
     text = grace.server.config.read_text()
     assert text.count("\ngrace_seconds = 2\n") == 1
     grace.server.config.write_text(text.replace("\ngrace_seconds = 2\n", "\ngrace_seconds = 20\n"))
+    grace.no_tree_cache()  # 늦추는 것은 `GET …/tree` 다(M11 PR2)
     grace.start("build-02", relay=True)
     grace.relay.slow_next("/tree")
     x = grace.submit("shipreq")
