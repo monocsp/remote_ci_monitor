@@ -102,22 +102,24 @@ def _windows_tool(name: str, env: Mapping[str, str]) -> str | None:
 
 
 def _run_windows_command(argv: list[str]) -> str | None:
+    """트리로 돌린다. `subprocess.run` 은 시한에 리더만 끝내고 파이프를 쥔 자식을 기다린다."""
     tool = _windows_tool(argv[0], os.environ)
     if tool is None:
         return None
     try:
-        proc = subprocess.run(
+        with winproc.spawn(
             [tool, *argv[1:]],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             encoding="utf-8",  # 기본은 이 컴퓨터의 코드 페이지이고 못 읽는 바이트에서 예외가 난다
             errors="replace",
-            timeout=COMMAND_TIMEOUT,
             creationflags=winapi.CREATE_NO_WINDOW,
-        )
+        ) as tree:
+            output, _ = tree.proc.communicate(timeout=COMMAND_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return proc.stdout if proc.returncode == 0 else None
+    return output if tree.proc.returncode == 0 else None
 
 
 class _MemoryStatus(ctypes.Structure):
