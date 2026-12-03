@@ -1,6 +1,6 @@
 # M13 작업 명세: Rust 워커의 짝짓기
 
-> 이 문서는 M13 의 작업 명세 3판이다. 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)과 2판(`07e0661f50941fbd779f5702d074e79da0a903ed`)을 각각 검증자 둘이 따로 읽었다. 1라운드의 지적은 HIGH 5건, MED 18건, LOW 16건이고 2라운드의 지적은 HIGH 4건, MED 5건, LOW 5건이다. 지적마다 무엇을 했는지를 §12.3(1라운드)과 §12.4(2라운드)에 한 줄씩 적었다. 3판은 「메인 주소를 여럿 기억하기」를 이 묶음에서 떼어 별도 명세로 옮겼다(결정 700). 그래서 이 명세에는 오너의 답을 기다리는 것이 없다. §11 에서 「확정」으로 적은 것은 오너의 글자가 있는 결정이다. 「추천」으로 적은 것은 이 명세가 권하는 값이고 명세가 머지되면 승인된다.
+> 이 문서는 M13 의 작업 명세 4판이다. 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)과 2판(`07e0661f50941fbd779f5702d074e79da0a903ed`)을 각각 검증자 둘이 따로 읽었다. 1라운드의 지적은 HIGH 5건, MED 18건, LOW 16건이고 2라운드의 지적은 HIGH 4건, MED 5건, LOW 5건이다. 지적마다 무엇을 했는지를 §12.3(1라운드)과 §12.4(2라운드)에 한 줄씩 적었다. 3라운드는 3판(`08ba7d1a6e77986dd80fcf92ebb5ed5791b6bab2`)에서 HIGH 1건과 LOW 2건을 지적했다. 세 라운드 연속으로 치우기에서 HIGH 가 나와서 원인을 따로 분석했다. 4판은 치우기를 다시 설계했다. 옛 데이터를 옆으로 옮기고 옮긴 것만 지운다(§4.8). 기록은 §12.5 에 있다. 3판은 「메인 주소를 여럿 기억하기」를 이 묶음에서 떼어 별도 명세로 옮겼다(결정 700). 그래서 이 명세에는 오너의 답을 기다리는 것이 없다. §11 에서 「확정」으로 적은 것은 오너의 글자가 있는 결정이다. 「추천」으로 적은 것은 이 명세가 권하는 값이고 명세가 머지되면 승인된다.
 >
 > M13 은 rcm 1.0.0 에 남은 묶음이다. 먼저 머지된 M8 · M9 · M10 · M12 명세(#360 · #363 · #361 · #362)는 Rust 워커의 제약을 「M13 이 머지될 때까지」로 적었다. 이 명세가 그 제약을 없앤다. 출처는 오너의 말이다. 글자 그대로 옮긴다.
 >
@@ -10,7 +10,7 @@
 > - 요구 9 는 서브에서도 끊을 수 있게 하는 것이다(글자는 `docs/m10-workplan.md` 머리말).
 > - 원칙: 「유저가 이해를 굳이 많이하지않고 알아서 다 할 수 있는 플러그앤플레이를 만들려고하는거야 뭐 서브에 이 명령어치고~ 이거맞추고 이게 아니야」
 >
-> 첫 결정 번호는 680 이고 마지막 번호는 700 이다. 시나리오 접두어는 `RP` 다. 떼어 낸 기능이 쓰던 번호는 비워 두고 다시 쓰지 않는다: 결정 701 ~ 704(별도 명세가 이어 쓴다), PR6 · PR7, RP166 ~ RP188 · RP211 ~ RP225, F27 ~ F31 · F38, L15, E5, R13 · R14 · R17. `tools/scenario_trace.py --prefix-usage RP` 는 2026-12-04 에 「no test uses it」으로 답했다.
+> 첫 결정 번호는 680 이고 마지막 번호는 700 이다. 시나리오 접두어는 `RP` 다. 떼어 낸 기능이 쓰던 번호는 비워 두고 다시 쓰지 않는다: 결정 701 ~ 704(별도 명세가 이어 쓴다), PR6 · PR7, RP166 ~ RP188 · RP211 ~ RP225, F27 ~ F31 · F38, L15, E5, R13 · R14 · R17, §6 의 24 ~ 26. 4판에서 M10 으로 옮긴 RP126 도 비워 둔다. `tools/scenario_trace.py --prefix-usage RP` 는 2026-12-04 에 「no test uses it」으로 답했다.
 >
 > 기준 커밋은 origin/dev 의 `2360175bde6660a38b367241b55b3ece2d0df8ac` 다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `client.py` 처럼 적는다. 형제 명세(M7 ~ M12 · M5t-c · M5u)는 줄 번호가 아니라 결정 번호 · 절 · 시나리오 ID 로 인용한다.
 
@@ -93,7 +93,7 @@
 
 ### 1.3 바꾸거나 좁히는 기존 결정
 
-아래 여덟은 앞선 명세가 정한 것과 달라지는 곳이다. 마지막 줄은 결정이 아니라 M9 가 적은 사실을 바로잡는 줄이다.
+아래 아홉은 앞선 명세가 정한 것과 달라지는 곳이다. 마지막 줄은 결정이 아니라 M9 가 적은 사실을 바로잡는 줄이다.
 
 | 지금 | 어디 | 바뀌는 것 | 결정 |
 |---|---|---|---|
@@ -104,6 +104,7 @@
 | `rcm leave` 는 Rust 서비스를 늘 다시 시작한다 | M10 627, §4.3 1번 · 4번 | M13 판의 `rcmw` 는 Python 처럼 표식을 본다. Rust 만의 두 길이 없어지고 10초 안에 박동이 없을 때의 다시 시작만 남는다 | 691 |
 | `ssh_port` · `ssh_authorized_keys` 는 Rust 관문이 거절 | M10 §5 K5 · 결정 624 | `FRONT_KEYS` 로 옮긴다. 도우미가 같은 설정 파일에서 읽는다 | 683 · 692 |
 | 세션 폴더의 주인은 `auto` 만 글 그대로 셈하고 고정 주소는 지금 붙은 주소로 셈한다 | 결정 325, `remote_worker.py:1375-1380` | 두 언어 모두 늘 설정의 글로 셈한다. 메인이 옮겨 가도 바뀌지 않는다(§4.7) | 689 |
+| 끊은 뒤의 치우기는 서비스, `worker.toml`, 데이터 차례로 제자리에서 지운다 | M10 §4.4 · 결정 608 | 데이터를 옆으로 옮기고, 옮긴 것만 지우고, 서비스와 `worker.toml` 을 마지막에 지운다. `worker.toml` 을 쓰는 쪽과 옮기는 쪽이 같은 잠금을 쥔다. 짓는 것은 M10 PR1 이고 M10 §13 의 행이 정본이다(§4.8) | 691 |
 | M9 F78 「서버는 워커의 구현을 모른다」 | M9 §3 | 사실이 다르다: 서버는 등록의 `worker_impl` 을 기억한다(F14). 그래도 대상 자격에 쓰지 않는다 — 구현이 자격을 가르지 않게 된다 | 694 |
 
 ### 1.4 이 계획이 하지 않는 것
@@ -115,7 +116,7 @@
 - Rust 를 기본 워커로 하거나 배포 target 을 늘리는 것(M5u 378 · 370).
 - 네이티브 Windows 의 `rcmw`(M5u 381, M5y).
 - 서버의 DB · `/api/status` · 워커 프로토콜을 바꾸는 것.
-- 머지된 형제 명세의 §4 ~ §7 을 고치는 것. 그 문서에는 §13 에 한 줄씩만 더한다(결정 694).
+- 머지된 형제 명세의 §4 ~ §7 을 고치는 것. 그 문서에는 §13 에만 더한다(결정 691 · 694).
 
 ### 1.5 시나리오 작성자의 질문과 답
 
@@ -134,14 +135,14 @@
 
 ## 2. 범위
 
-오너가 할 일은 운영의 일뿐이다. 이 명세에는 물을 것이 없다. M9 와 M10 의 PR 은 바꾸지 않는다. 대신 이 명세의 PR 이 그 PR 들을 기다린다.
+오너가 할 일은 운영의 일뿐이다. 이 명세에는 물을 것이 없다. 형제 명세의 얼린 본문은 고치지 않는다. 그 명세의 PR 이 다르게 지을 것은 그 명세의 §13 에 행으로 적는다. 이 명세의 PR 은 그 PR 들을 기다린다.
 
 | 누가 | 무엇 |
 |---|---|
 | rcm(이 레포) | PR1 ~ PR5 와 PR8 |
-| M9 | 이 명세는 M9 PR2(따라가기)와 PR4(러너)가 dev 에 있어야 PR3 · PR5 를 짓는다. M9 의 PR 은 바꾸지 않는다 |
-| M10 | 이 명세는 M10 PR1(끊기 · 치우기)과 PR2(SSH)가 dev 에 있어야 PR4 를 짓는다. M10 의 PR 은 바꾸지 않는다. 다만 M10 PR1 을 짓기 전에 그 명세에서 고칠 것 둘을 찾았다: 치우는 도중 죽으면 이어 갈 곳이 없는 차례(F35)와 죽은 세션의 잠금(F36). 고치는 것은 메인 세션이 M10 쪽에서 한다 |
-| M8 | 설치의 기본은 Python 워커 그대로다. PR8 이 설치 글의 Rust 문장을 지운다 |
+| M9 | 이 명세는 M9 PR2(따라가기)와 PR4(러너)가 dev 에 있어야 PR3 · PR5 를 짓는다. 옛 메인이 서브가 되며 `worker.toml` 을 쓰는 두 곳(M9 PR3 의 ⑥ · PR6 의 합치기)도 §4.8 의 잠금을 쥔다. M9 §13 에 한 행을 넣는다 |
+| M10 | 이 명세는 M10 PR1(끊기 · 치우기)과 PR2(SSH)가 dev 에 있어야 PR4 를 짓는다. 치우기의 차례와 잠금은 M10 PR1 이 새 설계로 짓는다(§4.8). 얼린 본문은 고치지 않고 M10 §13 의 행으로 적는다. 그 행은 M10 PR1 을 시작하기 전에 dev 에 있어야 한다. 메인 세션이 이 명세 PR 에서 함께 넣는다 |
+| M8 | 설치의 기본은 Python 워커 그대로다. PR8 이 설치 글의 Rust 문장을 지운다. 다시 연결할 때 서비스가 정말 다시 뜨게 하는 것(`register_service`)과 「이미 짝지은 설정」 판정은 M8 §13 의 행으로 적는다 |
 | M11 | `tree_cache_max_bytes` 넘기기 키(M11 PR2)와 `pair_secret` 키(이 명세 PR2)가 같은 목록을 고친다. 늦게 머지하는 쪽이 dev 를 받아 정렬 자리에 넣고 배열 크기를 맞춘다 |
 | M12 | 바뀌는 것 없음. 짝지은 Rust 워커는 토큰에 `paired_host` 가 있어 M12 의 토큰 길로 이 컴퓨터를 찾는다(M12 F13 이 없어지는 자리) |
 | 오너 | 운영의 서브를 짝지은 것으로 바꿀지 · 언제(H1). 릴리스와 운영 반영 |
@@ -201,19 +202,24 @@
 
 「메인 주소를 여럿 기억하기」의 사실 F27 ~ F31 이 있던 자리다. 별도 명세로 옮겼다(결정 700).
 
-### 3.5 격리 검증 1라운드 뒤에 더한 사실
+### 3.5 격리 검증 뒤에 더한 사실
 
-2판에서 고친 곳의 근거가 되는 사실이다. 모두 코드나 형제 명세를 다시 읽고 적었다.
+2판부터 고친 곳의 근거가 되는 사실이다. 모두 코드나 형제 명세를 다시 읽고 적었다.
 
 | # | 사실 | 근거 | 설계에 미치는 것 |
 |---|---|---|---|
 | F32 | `rcm setup` 과 `rcm worker` 는 명령 앞의 따라가기를 하지 않는다. `rcm worker` 는 제 따라가기를 하지만 설정 검사가 그보다 먼저다. 그래서 M13 전의 설치본은 짝지은 Rust 설정을 새 판을 받아 보기 전에 종료 2 로 거절한다 | `follow.py:83-85` · `cli.py:5052` 이 `cli.py:5259` 보다 앞 · `worker_launch.py:100-102` · M8 결정 555 · 568 | 설치본을 먼저 올리는 손을 H1 · H6 에 적는다. 새 판의 코드로는 없앨 수 없다: 거절하는 것이 이미 깔린 옛 코드다. M8 의 설치 줄이 손으로 깐 옛 워커를 넘겨받으며 판을 올린다. M8 이 깐 워커에서는 줄을 다시 실행해도 설치본이 그대로이지만 M8 과 M13 이 같은 1.0.0 이라 그 설치본은 이미 M13 을 안다 |
 | F33 | 세션 폴더의 주인은 `server` 의 글 · `server_name` · 토큰 이름으로 셈한다. 주인이 다르면 그 폴더를 잠그지도 판정하지도 않는다. Python 은 찾은 서버일 때 `auto` 로 셈하지만 옮길 때 `config.server` 를 새 주소로 바꾼다. Rust 는 넘겨받은 `server`(= 해석한 주소)로 셈한다 | `remote_worker.py:1375-1380` · `remote_worker.py:2048` · `remote_worker.py:2166` · `rust/rcmw/src/worker.rs:2137` · `rust/rcmw/src/session.rs:121-127` | 주소가 바뀐 뒤 다시 뜨면 제 폴더를 남의 것으로 본다. 끝난 잡의 결과가 가지 않고 남은 잡 프로세스를 아무도 판정하지 않는다 → 두 언어가 설정의 글로 셈한다(689) |
 | F34 | 앞단의 Rust 갈래는 신호 처리기를 달기 전에 탄다. 그때 온 SIGTERM 은 앞단을 바로 끝낸다. 짝지은 Python 워커의 첫 찾기(`find_paired_server`)도 처리기 앞이다. `rcmw` 는 시작하자마자 제 처리기를 단다 | `cli.py:5259` · `cli.py:5278` 이 `cli.py:5305-5306` 보다 앞 · `rust/rcmw/src/worker.rs:2463` | 새 시작 길에서도 처리기를 먼저 달지 않는다(682) |
-| F35 | M10 의 치우기는 서비스 등록(3번)과 `worker.toml`(4번)을 먼저 지우고 `workspaces/` · `mirrors/` · `tree-cache/` 같은 데이터(5번)를 나중에 지운다. `rcm leave` 는 설정이 없으면 종료 2 다 | M10 §4.4 · §4.2 1번 | 5번 도중에 죽으면 다시 부를 서비스도 설정도 없다. 남은 소스 파일을 아무도 지우지 않는다. 짝지은 Python 워커도 같다 → Rust 쪽에서는 치우기를 중간에 끊지 않는다(691). 컴퓨터가 꺼지는 경우는 M10 의 차례를 고쳐야 닫힌다(§4.8) |
-| F36 | `flock` 은 파일을 연 것마다 건다. 같은 프로세스가 다시 열어 잠가도 막힌다. 워커는 죽은 세션 폴더의 잠금도 쥐고 있다 | `remote_worker.py:1383-1396` · `remote_worker.py:2168` · `rust/rcmw/src/session.rs:134-143` | 죽은 세션의 잠금을 쥔 채 치우기를 부르면 M10 의 3b 가 그 폴더를 「살아 있는 워커」로 읽고 멈춘다 → 부르기 앞에 죽은 세션의 잠금을 놓는다(691). Python 의 안쪽 치우기도 같다(M10 에 알린다) |
-| F37 | 서비스를 멈추면 systemd 는 그 서비스의 모든 프로세스에 신호를 보내고 launchd 는 주 프로세스가 끝난 뒤 같은 프로세스 그룹을 끝낸다 | M9 §4.5 14(버린 안의 까닭) | 도우미를 제 프로세스 그룹으로 띄운다. 지우기를 시작한 `cleanup` 은 SIGTERM 에 멈추지 않는다(690 · 691) |
+| F35 | M10 본문의 치우기는 서비스 등록(3번)과 `worker.toml`(4번)을 먼저 지우고 `workspaces/` · `mirrors/` · `tree-cache/` 같은 데이터(5번)를 나중에 **제자리에서** 지운다. 토큰은 처음에 한 번만 견준다. `rcm leave` 는 설정이 없으면 종료 2 다 | M10 §4.4 · §4.2 1번 | 중간에 끊으면 남은 것의 주인이 없고 끊지 않으면 새 워커와 같은 이름을 두고 겹친다. 차례와 주인을 바꿔야 둘 다 없어진다(§4.8, 691) |
+| F36 | `flock` 은 파일을 연 것마다 건다. 같은 프로세스가 다시 열어 잠가도 막힌다. 워커는 죽은 세션 폴더의 잠금도 쥐고 있다. 쥔 잠금과 연 파일은 그 폴더의 이름을 바꿔도 그대로다 | `remote_worker.py:1383-1396` · `remote_worker.py:2168` · `rust/rcmw/src/session.rs:134-143` | 죽은 세션의 잠금을 쥔 채 치우기를 부르면 M10 의 3b 가 그 폴더를 「살아 있는 워커」로 읽고 멈춘다 → 부르기 앞에 놓는다(691). 자기 세션의 잠금은 쥔 채로 폴더를 옮겨도 된다 |
+| F37 | rcm 이 쓰는 워커의 systemd 유닛은 `KillMode=mixed` · `TimeoutStopSec=30` 이다. 멈출 때 SIGTERM 은 주 프로세스만 받고, 주 프로세스가 끝나거나 30초가 지나면 같은 cgroup 의 나머지가 SIGKILL 을 받는다. launchd 는 주 프로세스가 끝난 뒤 같은 프로세스 그룹을 끝낸다. 3판은 M9 §4.5 14 를 따라 `control-group` 으로 적었는데 rcm 의 유닛과 다르다 | `core/setup.py:446-447` · `cli.py:4038-4039` · `examples/systemd/rcm-worker.service:35-36`. 신호의 뜻은 systemd · launchd 의 문서이고 실기로 재지 않았다: `—` | 도우미는 systemd 에서 `rcmw` 보다 오래 살 수 없고 launchd 에서는 제 그룹이면 오래 살 수 있다. 둘이 다르므로 도우미가 오래 사는 것에 기대지 않는다. 언제 죽어도 이어지게 한다(§4.8). 제 프로세스 그룹은 도우미의 자식까지 거두려고 둔다(690) |
 | F39 | 변이 `m5u-gate-after-discovery` 는 설정 검사 줄을 서버 찾기 갈래 뒤로 옮긴다. 잡는 시험은 `test_rw32_b_auto_or_empty_server_is_refused_before_discovery` 하나다 | `scripts/mutcheck.py:12962-12992` · `tests/test_worker_launch_m5u.py:186` | 짝짓지 않은 `auto` 가 A1 문장으로 바뀌면 두 순서의 결과가 같다. 짝지은 `auto` 도 두 순서에서 같은 줄로 거절된다. 부모가 찾은 주소를 자식에 넘기는 길도 부모가 먼저 거절하므로 생기지 않는다. PR3 부터는 짝지은 `auto` 를 받아 거절 자체가 없다. 이 변이를 가를 입력이 없어지므로 PR2 가 지운다(L5) |
+| F40 | `worker.toml` 을 쓰거나 지우는 rcm 코드는 다섯이다: `rcm setup` 의 쓰기(되돌리기 포함), `rcm init worker`, 옛 메인이 서브가 되는 ⑥, 합치기, 그리고 치우기의 지우기다. 앞의 둘은 잠금 없이 `os.replace` 나 하드 링크로 쓴다 | `setup.py:1999-2029` · `setup.py:2032-2070` · `cli.py:4142` · M9 §4.6 ⑥ · §4.8 | 다섯이 모두 같은 잠금을 쥐어야 「주인이 바뀌는 순간」이 하나가 된다(§4.8 1) |
+| F41 | 설정이 있으면 `rcm setup` 은 `--force config` 없이는 쓰지 않는다 | `setup.py:1973-1981` | `worker.toml` 을 마지막에 지우면 치우는 동안 다시 짝짓기가 거절된다. 끊은 표식이 맞는 설정은 바꿔도 되는 것으로 본다(§4.8 6) |
+| F42 | hello 는 폐기된 `pair_id` 에도 통과한다. 서버는 `pair_id` 로 비밀을 늘 다시 만들고 토큰 표를 보지 않는다 | `pairing.py:451-472` | 설치 줄의 「짝지은 설정이 있고 hello 가 ok 면 건너뛴다」(M8 §4.2 9)는 끊은 토큰의 설정에도 걸린다. 표식을 함께 봐야 한다(M8 §13) |
+| F43 | `remove_service(from_inside=True)` 는 `launchctl disable` 을 부르고 `register_service` 는 `enable` 없이 `bootstrap` 한다. systemd 쪽은 `enable --now` 라 도는 유닛을 다시 띄우지 않는다 | M8 §4.10. launchd 가 꺼짐 표시를 기억해 `bootstrap` 이 실패하는지는 `—` 다(실기가 잰다) | 끊은 컴퓨터를 다시 연결하면 새 워커가 뜨지 않을 수 있다. `register_service` 가 먼저 켜고(launchd `enable`) 다시 띄운다(systemd `restart`)(M8 §13) |
+| F44 | 워커 `data_dir` 의 이름들은 모두 그 폴더의 바로 아래 항목이다. 같은 폴더 안에서 이름을 바꾸는 것은 크기와 상관없이 한 번의 호출이다. 항목이 다른 볼륨의 마운트 지점이면 `EBUSY` · `EXDEV` 로 실패한다 | M10 F68 · rename(2) | 40 GB 도 잠금을 짧게 쥐고 옮길 수 있다. 실패하는 이름만 잠금을 쥔 채 제자리에서 지운다(§4.8 4) |
 
 ## 4. 설계
 
@@ -357,7 +363,6 @@ M5t-c §4.3 의 표를 그대로 옮긴다. 「지금」 칸은 짝짓지 않은
 ```
 rcmw  → 도우미  {"v": 1, "kind": "ssh", "session_id": "…", "server": "http://…", "token_sha256": "…", "last_ok": 1764800000, "reason": null}
 도우미 → rcmw   {"v": 1, "type": "found", "urls": ["http://…"]}                     discover
-                {"v": 1, "type": "begin"}                                           cleanup
                 {"v": 1, "type": "done", "ok": true, "line": "…"}                   ssh · cleanup · retired
                 {"v": 1, "type": "progress", "handover": {"id", "phase", "done_bytes", "total_bytes"}}
                 {"v": 1, "type": "finish_jobs"}                                     handover
@@ -371,18 +376,19 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 |---|---|---|---|---|
 | `discover` | 짝지은 워커의 상태 0 이 이어서 5번(루프백 고정 주소 제외), 그 뒤 5번마다 | 15초 | `cli._paired_candidates` | 「못 찾음」 과 같다. 옮기지 않는다 |
 | `ssh` | 등록 성공 뒤 · 그 뒤 1시간마다 | 90초 | M10 PR2 의 준비 · 갱신 함수 | 로그 한 줄. 1시간 뒤 다시 |
-| `cleanup` | 검증된 401 로 끝날 때(기동 · 죽은 세션의 큐 · 끝내는 중이 끝났을 때) · 표식 `left` 를 보고 잡이 끝났을 때 | `begin` 을 말할 때까지 120초. 그 뒤에는 시한이 없다 | M10 PR1 의 치우기 함수(안에서 부르는 갈래) | 종료 0. `begin` 앞이면 아무것도 지우지 않았고 표식이 남아 다음 기동이 이어 치운다. `begin` 뒤에 컴퓨터가 꺼진 경우는 §4.8 의 끝 |
+| `cleanup` | 검증된 401 로 끝날 때(기동 · 죽은 세션의 큐 · 끝내는 중이 끝났을 때) · 표식 `left` 를 보고 잡이 끝났을 때 | 없음(옛 데이터가 수십 GB 일 수 있다) | M10 PR1 의 치우기 함수(안에서 부르는 갈래) | 종료 0. 남은 것은 표식이나 `.rcm-left-` 이름으로 다음 기동이 찾아 잇는다(§4.8) |
 | `retired` | 등록 성공 뒤 `retired-server.json` 이 있을 때 | 60초 | M9 PR4 의 `clean_retired_server` | 로그 한 줄. 다음 등록 뒤 다시 |
 | `handover` | heartbeat 답의 `handover.role == "target"` | 없음 | M9 PR4 의 `HandoverRunner` | 5 → 60초 물러서며 다시 띄운다 |
 
 - 종류마다 한 번에 하나만 띄운다. `rcmw` 는 따로 둔 스레드에서 도우미를 기다린다. 어떤 도우미도 heartbeat, 레인, 보내는 스레드를 기다리게 하지 않는다.
 - 시한을 넘기면 SIGTERM 을 보내고 5초 뒤 SIGKILL 을 보낸다.
-- **`cleanup` 은 지우기를 시작하면 끝까지 간다.** 도우미는 잠금을 쥔 뒤 **잠금 안에서** 설정 파일의 토큰을 다시 읽어 견준다. 그다음 첫 파일을 지우기 바로 앞에서 `begin` 을 말한다. 이 대조는 아래의 「모든 종류의 도우미」 항목이 말하는 대조와 별개다. 잠금을 기다리는 동안(30초까지) 그 컴퓨터가 다시 짝지어질 수 있기 때문이다. `begin` 은 치우기 함수가 잠금 안에서 부르는 콜백(`on_begin`, PR4 가 더하는 인자)이 말한다. 그때부터 도우미는 SIGTERM · SIGINT 를 받아도 멈추지 않고 부모가 죽어도 끝나지 않는다. 신호에는 아무것도 하지 않는 처리기를 단다. 처리기를 달지 않고 신호를 무시하도록 설정하면 도우미가 부르는 `launchctl` 같은 자식이 그 설정을 물려받기 때문이다. 부모가 없어서 닫힌 stdout 에 쓰다가 난 오류는 무시하고 계속 지운다. `rcmw` 는 도우미가 끝날 때까지 기다린다. 큰 워크스페이스를 지우는 데 몇 분이 걸려도 끊지 않는다. 짝지은 Python 워커의 치우기에도 시한이 없다. 기다리는 동안 `rcmw` 에는 도는 잡도 토큰 요청도 없다.
+- `cleanup` 은 보통의 도우미다. SIGTERM 을 받거나 부모가 죽으면 끝나고 `rcmw` 가 멈출 때 거둔다. 전체 시한은 없다. 이렇게 다뤄도 되는 것은 치우기를 어느 순간에 끝나도 이어 갈 수 있게 만들었기 때문이다(§4.8). 기다리는 동안 `rcmw` 에는 도는 잡도 토큰 요청도 없다.
+- `cleanup` 을 띄우기 앞에 `rcmw` 는 도는 다른 도우미를 모두 거둔다. 도는 `ssh` 가 방금 지운 `authorized_keys` 의 줄을 다시 쓰지 않게 하려는 것이다.
 - 도우미는 등록하지 않는다. 토큰 요청에는 시작 메시지의 세션 id 를 쓰고 자기 hello 를 먼저 한다(F24).
 - 모든 종류의 도우미는 설정을 다시 읽은 뒤 토큰의 sha256 을 시작 메시지의 `token_sha256` 과 견준다. 다르면 요청도 쓰기도 없이 `ok: false` 로 끝난다. 그사이 다시 짝지은 컴퓨터에서 옛 워커의 도우미가 새 신원으로 일하지 않게 하는 장치다.
-- 부모가 죽으면 도우미는 스스로 끝난다. 예외는 `begin` 을 말한 `cleanup` 하나다. stdin 이 닫히거나 `os.getppid()` 가 시작할 때와 달라지면 10초 안에 끝난다(F21). `handover` 는 단계 경계까지 기다리지 않고 곧바로 끝나도 된다. M9 의 러너가 어느 순간에 죽어도 `handover-run.json` 으로 이어 가기 때문이다.
-- `cleanup`, `retired`, `handover` 는 워커 `data_dir` 의 잠금 파일(`helper-<종류>.lock`, 0600)을 쥔 채 일한다. `handover` 의 잠금은 러너 자신이, `cleanup` 의 잠금은 치우기 함수의 안쪽 갈래 자신이 쥔다. 그래서 Python 워커 안의 러너, 앞단이 기동에서 부르는 치우기, 도우미가 같은 파일을 쥔다. 이미 쥔 쪽이 있으면 30초까지 기다리고 그래도 안 되면 `ok: false` 로 끝난다. 죽은 부모의 도우미와 새 부모의 도우미가 겹치지 않게 하는 장치다.
-- `rcmw` 가 멈출 때(신호 · 펜싱 · 드레인)는 도는 도우미에 SIGTERM 을 보내고 5초 뒤 SIGKILL 한 다음 끝난다. `begin` 을 말한 `cleanup` 에는 보내지 않고 끝날 때까지 기다린다. 둘째 신호는 지금처럼 `rcmw` 만 곧바로 종료 1 로 끝낸다. 그때도 도우미는 남은 것을 지운다.
+- 부모가 죽으면 도우미는 스스로 끝난다. stdin 이 닫히거나 `os.getppid()` 가 시작할 때와 달라지면 10초 안에 끝난다(F21). `handover` 는 단계 경계까지 기다리지 않고 곧바로 끝나도 된다. M9 의 러너가 어느 순간에 죽어도 `handover-run.json` 으로 이어 가기 때문이다.
+- `retired` 와 `handover` 는 워커 `data_dir` 의 잠금 파일(`helper-<종류>.lock`, 0600)을 쥔 채 일한다. `handover` 의 잠금은 러너 자신이 쥔다. 그래서 Python 워커 안의 러너도 같은 파일을 쥔다. 이미 쥔 쪽이 있으면 30초까지 기다리고 그래도 안 되면 `ok: false` 로 끝난다. 죽은 부모의 도우미와 새 부모의 도우미가 겹치지 않게 하는 장치다. `cleanup` 은 이런 파일을 따로 두지 않는다. 치우기 함수가 `<worker.toml>.lock` 을 짧게 쥔다(§4.8).
+- `rcmw` 가 멈출 때(신호 · 펜싱 · 드레인)는 도는 도우미에 SIGTERM 을 보내고 5초 뒤 SIGKILL 한 다음 끝난다. `cleanup` 도 같다. 둘째 신호는 지금처럼 곧바로 종료 1 이다.
 - `--once` 는 도우미를 띄우지 않는다. 예외는 검증된 401 뒤의 `cleanup` 하나다.
 
 **넘김의 상태표.** 무엇이 죽어도 잡과 세션이 어떻게 되는지를 적는다.
@@ -392,8 +398,7 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 | `discover` · `ssh` · `retired` 가 도는 동안 | 그대로 | 그대로 | 그대로(도우미는 등록하지 않음) | 도우미를 거두고 지금의 멈춤 | 도우미는 10초 안에 끝남. 새 워커가 다시 띄움 | 한 줄. 다음 때 다시 |
 | `handover` — 점검 · 복사 | 그대로 돌고 새 claim 만 멈춘다(`finish_jobs` 뒤) | 그대로 A 로 간다 | 그대로. heartbeat 는 `rcmw` 가 보낸다 | 도우미를 거두고 멈춤. M9 의 R-1 | 서비스가 다시 띄움. 앞단이 `handover-run.json` 을 보고 Python 워커로 이어 감 | 다시 띄움. 그동안 리스가 늘지 않는다 |
 | `handover` — `sealed` 뒤 | 0(A 가 봉인 전에 모두 끝냄) | 빔 | 그대로 | 같음(M9 의 R-3 ~ R-7) | 같음 | 같음 |
-| `cleanup` — `begin` 앞 | 0 | 디스크에 남김 | 이 세션의 잠금은 「자기 것」 으로 뺀다. 죽은 세션의 잠금은 부르기 앞에 놓았다 | 도우미를 거두고(SIGTERM, 5초, SIGKILL) 종료 0. 다음 기동이 치움 | 도우미는 10초 안에 끝남. 다음 기동이 치움 | 종료 0. 표식이 남음 |
-| `cleanup` — `begin` 뒤 | 0 | 치우기가 함께 지운다(M10 의 규칙) | 같음 | 도우미가 끝날 때까지 기다린 뒤 종료 0(둘째 신호는 곧바로 종료 1) | 도우미는 끝까지 지움 | 종료 0. 표식 · 설정 · 서비스가 남아 있으면 다음 기동이 이어 치움(§4.8 의 끝) |
+| `cleanup` | 0 | 치우기가 옆으로 옮겨 함께 지운다(M10 의 규칙) | 이 세션의 잠금은 「자기 것」 으로 뺀다. 죽은 세션의 잠금은 부르기 앞에 놓았다 | 도우미를 거두고(SIGTERM, 5초, SIGKILL) 종료 0. 다음 기동이 이어 치움 | 도우미는 10초 안에 끝남. 다음 기동이 이어 치움 | 종료 0. 다음 기동이 이어 치움 |
 | exec 로 알리미가 됨 | 0(먼저 멈췄다) | 디스크에 남김 | exec 앞에서 세션 잠금을 놓는다 | exec 전이면 멈춤, 뒤면 알리미의 것 | 서비스가 다시 띄우면 앞단이 표식을 보고 알리미가 됨 | — |
 | exec 로 다시 실행(되돌림 · 드레인 · 짝짓지 않은 옮김) | 0 또는 M9 §4.2 8 의 경우 | 새 이미지가 죽은 세션의 큐로 보냄 | 새 세션이 등록하며 앞 세션을 대신함 | 신호가 이기면 다시 실행하지 않음 | 같음 | — |
 
@@ -429,17 +434,43 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 - **표식이 `leaving` 일 때.** `rcmw` 는 곧바로 `left.lock` 에 박동을 시작한다(5초마다 mtime). 새 claim 을 멈추고 도는 잡을 메인이 취소할 때와 같은 길로 멈춘다. SIGTERM, `grace_seconds`, SIGKILL 순서다. 토큰 요청은 보내지 않는다. 잡이 0 이 되면 `restart` 로 exec 한다. 다시 뜬 앞단이 표식을 먼저 보고 Python 알리미가 된다(M10 §4.5 「기동」).
 - **`rcm leave`.** Rust 설정을 따로 다루지 않는다. 10초 안에 박동이 있으면 그 프로세스가 알리미다. 박동이 없으면 지금 정해진 대로 서비스를 다시 시작한다. 워커가 멈춰 있거나 표식을 모르는 옛 `rcmw` 가 도는 경우다. M10 §4.3 의 1번 길과 4번 길(「stop the rcmw you started by hand」 줄)은 없어진다.
 - **표식이 `left` 일 때.** 다른 프로세스가 메인의 확인을 받은 경우다. `rcmw` 는 토큰 요청을 막고 도는 잡이 끝나기를 기다린 뒤 도우미 `cleanup` 을 부르고 종료 0 한다.
-- **검증된 401(J6)을 받았을 때.** 어느 길로 알았든 똑같이 한다. 기동의 프로토콜 확인 · whoami · 등록에서 받은 것, 죽은 세션의 큐를 보내다 받은 것, 도는 중에 받은 것이 모두 여기에 든다(§4.4). 도는 잡이 있으면 0 이 될 때까지 기다리고 없으면 기다리지 않는다. 그 뒤 `rcmw` 가 먼저 표식 `left` 를 쓴다. 모양은 M10 §4.5 의 것이고 `proven: true` 와 이 프로세스 토큰의 sha256 을 싣는다. 그다음 도우미 `cleanup` 을 부르고 종료 0 한다. 표식을 `rcmw` 가 쓰면 도우미가 뜨지 못하거나 시한을 넘겨도 다음 기동이 이어 치운다. 이미 있는 표식은 M10 의 치우기가 그대로 둔다. `worker.toml` 에 이미 다른 토큰이 있으면 토큰 sha256 이 달라서 그 표식은 무시된다(M10 LV34). J7 과 J9 에서는 `cleanup` 을 부르지 않는다(M10 §4.10 · LV90).
-- **도우미를 부르기 앞에 `rcmw` 가 하는 일은 셋이다.** 우선 죽은 세션 폴더의 잠금을 모두 놓는다. 놓지 않으면 M10 의 3b 가 그 폴더를 살아 있는 워커로 읽고 멈춘다(F36). 다음으로 상태 파일에 `exited` 를 쓰고 그 파일을 쓰는 스레드를 멈춘다. 마지막으로 그 뒤에는 워커 `data_dir` 에 아무것도 쓰지 않는다. 쓰면 방금 지운 `pair-state/` 가 다시 생긴다. 자기 세션의 잠금은 쥔 채로 둔다.
-- `cleanup` 은 지우기를 시작하면 시한 없이 끝까지 간다(§4.6). 사용자가 큰 저장소의 워크스페이스와 미러를 수십 GB 남겼을 수 있다.
-- `cleanup` 의 시작 메시지에는 세션 id 와 까닭이 있다. 도우미는 잠금을 쥔 뒤에 토큰 sha256 을 설정 파일에서 다시 읽어 견준다(M10 의 「먼저 확인하는 것」). M10 의 함수가 이미 하는 대조를 잠금 안으로 옮기는 것이다. 부모의 세션 폴더는 「자기 세션」으로 뺀다. 나머지는 M10 의 함수가 한다. 서비스 해제(`from_inside=True`), 이름 목록, 링크 규칙, 확인할 수 없는 잡의 처리가 그렇다.
+- **검증된 401(J6)을 받았을 때.** 어느 길로 알았든 똑같이 한다. 기동의 프로토콜 확인 · whoami · 등록에서 받은 것, 죽은 세션의 큐를 보내다 받은 것, 도는 중에 받은 것이 모두 여기에 든다(§4.4). 도는 잡이 있으면 0 이 될 때까지 기다리고 없으면 기다리지 않는다. 그 뒤 `rcmw` 가 먼저 표식 `left` 를 쓴다. 모양은 M10 §4.5 의 것이고 `proven: true` 와 이 프로세스 토큰의 sha256 을 싣는다. 그다음 도우미 `cleanup` 을 부르고 종료 0 한다. 표식을 `rcmw` 가 쓰면 도우미가 뜨지 못하거나 도중에 끝나도 다음 기동이 이어 치운다. 이미 있는 표식은 M10 의 치우기가 그대로 둔다. `worker.toml` 에 이미 다른 토큰이 있으면 토큰 sha256 이 달라서 그 표식은 무시된다(M10 LV34). J7 과 J9 에서는 `cleanup` 을 부르지 않는다(M10 §4.10 · LV90).
+- **도우미를 부르기 앞에 `rcmw` 가 하는 일은 넷이다.** 우선 도는 다른 도우미를 거둔다(§4.6). 그다음 죽은 세션 폴더의 잠금을 모두 놓는다. 놓지 않으면 M10 의 3b 가 그 폴더를 살아 있는 워커로 읽고 멈춘다(F36). 셋째로 상태 파일에 `exited` 를 쓰고 그 파일을 쓰는 스레드를 멈춘다. 마지막으로 그 뒤에는 워커 `data_dir` 에 아무것도 쓰지 않는다. 쓰면 방금 옮긴 `pair-state/` 가 다시 생긴다. 자기 세션의 잠금은 쥔 채로 둔다. 폴더가 옮겨져도 그 잠금은 그대로다.
+- `cleanup` 의 시작 메시지에는 세션 id 와 까닭이 있다. 부모의 세션 폴더는 「자기 세션」으로 뺀다. 나머지는 M10 의 함수가 한다. 잠금, 토큰 대조, 옮기기, 서비스 해제(`from_inside=True`), 이름 목록, 링크 규칙, 확인할 수 없는 잡의 처리가 그렇다.
+- **표식을 쓰지 못해도(디스크가 가득 참) `rcmw` 는 도우미를 부른다.** `worker.toml` 을 마지막에 지우므로, 치우기가 도중에 끝나면 다음 기동이 다시 검증된 401 을 받아 잇는다.
 - 앞단이 바이너리를 받기 전에 J6 을 받으면(§4.2 의 5번) 앞단도 표식을 쓰고 같은 함수를 부른 뒤 끝난다. 부르는 곳은 `cmd_worker` 다(`cli.py`). 앞단의 이 길은 M10 이 `RemoteWorker.run` 끝에 둔 호출을 지나지 않는다.
 
-**M10 의 차례에 남는 틈.** 위의 장치는 `rcmw` 나 도우미 하나가 죽거나 서비스가 멈추는 경우를 막는다. 지우는 도중에 컴퓨터가 꺼지거나 도우미가 SIGKILL 을 받는 경우는 막지 못한다. systemd 는 서비스를 멈출 때 제 시한이 지나도 남은 프로세스를 끝낸다. 이때가 도우미가 SIGKILL 을 받는 경우다. M10 의 차례는 서비스 등록(3번)과 `worker.toml`(4번)을 데이터(5번)보다 먼저 지운다. 5번 도중에 꺼지면 다시 부를 서비스가 없고 `rcm leave` 도 설정이 없어 종료 2 다(F35). 끊은 컴퓨터에 메인의 소스 파일이 남고 치울 명령이 없다. 짝지은 Python 워커도 같은 함수를 쓰므로 같은 틈이 있다.
+**치우기의 규칙(M10 PR1 이 짓고 PR4 가 부른다).** 세 라운드의 HIGH 는 원인이 하나였다. 치우기가 다음 워커도 쓸 **고정된 이름**을 **제자리에서** 몇 분 동안 지우면서, 그 이름의 주인이 옛 토큰에서 새 토큰으로 바뀌는 순간을 정하지 않았다. 중간에 끊으면 남은 것의 주인이 없고 끊지 않으면 두 주인이 겹친다. 그래서 누가 주인인지와 주인이 바뀌는 순간을 정한다. 정본은 M10 §13 의 행이고 아래는 이 명세가 기대는 요지다.
 
-그래서 M10 PR1 을 짓기 전에 M10 §4.4 의 차례를 고쳐야 한다. 제안은 이렇다. 안에서 부를 때는 1 → 2 → 3b → 5 → 3 → 4 → 6 이다. 데이터를 먼저 지우고 서비스 등록, `worker.toml`, 표식을 차례로 지운다. 도중에 꺼지면 남은 서비스가 다시 뜨면서 표식 `left` 를 보고 이어 치운다. 표식이 있으면 기동이 종료 0 으로 끝나므로 재시작이 되풀이되지 않는다. 밖에서 부를 때는 3번의 「내리기」를 먼저 하되 서비스 파일을 지우는 일은 5번 뒤로 미룬다. 고치는 것은 M10 명세의 주인이 정한다. M10 의 차례가 어느 쪽이든 이 명세의 설계는 그대로다.
+1. **주인.** 워커 `data_dir` 의 이름들은 그때 `worker.toml` 에 있는 토큰의 것이다. 주인이 바뀌는 순간은 `worker.toml` 을 쓰는 순간 하나뿐이다. `worker.toml` 을 쓰거나 지우는 쪽과 그 이름들을 옮기는 쪽은 `<worker.toml>.lock` 을 쥔다(F40). 이 파일은 비어 있고 지우지 않는다. 쥔 프로세스가 죽으면 운영체제가 놓는다.
+2. **안에서의 차례.**
+   - 잠금 없이: 표식 `left` 를 쓰고, 살아 있는 워커와 남은 잡이 없는지 본다(M10 의 3b).
+   - **옮기기**(잠금을 쥐고): 설정의 토큰을 다시 읽어 견준다. 다르면 아무것도 하지 않고 끝난다. 같으면 SSH 줄을 지운다. 그다음 `<data_dir>/.rcm-left-<hex 32자>/` 를 만들어 목록의 이름을 하나씩 그 안으로 옮기고 잠금을 놓는다. 걸리는 시간은 데이터의 크기와 상관없이 짧다(F44).
+   - **지우기**(잠금 없이): `.rcm-left-<hex 32자>` 폴더만 지운다. 고정된 이름은 건드리지 않는다. 몇 분이 걸려도 새 워커를 막지 않는다.
+   - **마무리**(잠금을 쥐고): 토큰을 한 번 더 견준다. 같으면 서비스 등록, `worker.toml`, 표식을 이 차례로 지운다. 다르면 셋 다 그대로 둔다. 새로 짝지은 컴퓨터의 것이기 때문이다.
+3. **밖에서(`rcm leave`)는** 서비스를 먼저 멈추고 해제한 뒤 같은 차례를 따른다. `worker.toml` 은 여전히 마지막에 지운다. 그래서 도중에 끝나도 `rcm leave` 를 다시 치면 이어진다.
+4. **옮길 수 없는 이름**(다른 볼륨, 가득 찬 디스크)은 잠금을 쥔 채 제자리에서 지운다. 그동안 다시 짝짓기는 기다린다.
+5. **남은 조각.** 워커는 Python 이든 `rcmw` 든, 토큰이 무엇이든, 시작할 때 `.rcm-left-<hex 32자>` 와 정확히 맞는 진짜 폴더를 뒤에서 지운다. 그 안의 것은 아무도 다시 쓰지 않는다. 그래서 누가 언제 지워도 되고 두 쪽이 함께 지워도 된다.
+6. **다시 짝짓기.** 토큰이 `left` 표식과 맞는 `worker.toml` 은 이미 끊은 설정이다. `rcm setup` 과 설치 줄은 그것을 `--force` 없이 바꾸고 「이미 짝지었다」로 세지 않는다(F41 · F42). 이 길은 새 설치와 같아서 옛 파일의 `implementation` 을 옮기지 않는다. 치우기가 끝난 뒤에 다시 짝지은 것과 결과가 같아야 하기 때문이다.
 
-버린 안은 치우기도 exec 로 하는 안이다. 표식을 `left` 로 쓰고 앞단에 맡기는 방법이다. `worker.toml` 에 새 토큰이 이미 있으면 앞단이 표식을 무시하고 새 워커로 뜬다. 그러면 아무것도 지우지 않고 종료 0 하는 M10 LV99 와 달라진다. 치우기를 Rust 로 짓는 안은 §4.1 의 (가)에 있다.
+**`rcmw` 가 하는 쓸기(PR4).** 시작할 때 남은 조각을 지우는 5번의 일을 쓸기라고 부른다. Rust 쪽은 새 파일 `rust/rcmw/src/leftovers.rs` 다. 세션 폴더를 준비한 뒤 따로 둔 스레드 하나가 한다. 등록을 기다리게 하지 않는다. 이름은 `.rcm-left-` 와 소문자 hex 32자가 정확히 맞아야 하고, 심볼릭 링크가 아닌 폴더이고, 주인이 이 사용자여야 한다. 링크를 따라 들어가지 않는다. 모드 때문에 못 지우는 폴더는 소유자 권한을 켜고 다시 지운다. 그래도 남는 것은 경로와 까닭을 한 줄 적고 넘어간다. 지우는 **규칙**이 두 벌이 되지 않게, Rust 는 이미 옮겨진 폴더만 지우고 무엇을 옮길지는 정하지 않는다.
+
+**어디서 끝나도 이어지는지.** 끝날 수 있는 때마다 살펴본 결과다.
+
+| 끝난 자리(전원 · SIGKILL) | 남는 것 | 이어지는 길 |
+|---|---|---|
+| 표식을 쓴 뒤, 옮기기 앞 | 모두 | 다음 기동이 표식을 보고 처음부터 |
+| 옮기는 도중(이름 몇만 옮김) | 남은 이름, 조각 폴더, 설정, 서비스 | 다음 기동이 남은 이름을 새 조각 폴더로 옮긴다 |
+| 지우는 도중 | 조각 폴더, 설정, 서비스, 표식 | 다음 기동이 이어 지운다. 그사이 다시 짝지었으면 새 워커의 쓸기가 지운다 |
+| 마무리에서 서비스를 지운 뒤, `worker.toml` 앞 | 폐기된 토큰의 설정과 표식. 소스는 이미 없다 | 저절로 이어지지는 않는다. `rcm leave` 나 다시 짝짓기가 정리한다. `worker.toml` 을 먼저 지우지 않는 까닭은 설정 없는 서비스가 종료 2 로 끝없이 다시 뜨기 때문이다(M10 F23) |
+| 마무리에서 `worker.toml` 을 다른 이름으로 옮긴 뒤, 지우기 앞 | 폐기된 토큰이 든 0600 파일 하나와 표식 | 다음에 설정 잠금을 쥐는 쪽이 되돌려 놓고 시작한다(M10 §13) |
+| 밖에서(`rcm leave`) 서비스를 해제한 뒤 | 데이터, 설정, 표식 | 사람이 `rcm leave` 를 다시 친다. M10 H13 과 같은 손이다 |
+
+**메인이 보이는 것.** 메인은 토큰을 폐기하면 그 기기를 목록에서 뺀다. 서브의 치우기가 얼마나 남았는지는 모르고 안다고 말하지도 않는다(M10 §4.6). 그래서 치우기가 길어져도 화면은 그대로이고, 같은 이름으로 다시 짝짓는 것도 막지 않는다.
+
+**잠금을 모르는 쪽과 섞일 때.** 사람이 편집기로 고치거나 옛 판의 `rcm setup --force config` 가 잠금 없이 쓸 수 있다. WSL 설치 스크립트가 옛 설정을 옆 이름으로 옮기는 것도 잠금을 모른다. 그래서 마무리는 `worker.toml` 을 바로 지우지 않는다. 같은 폴더의 다른 이름으로 옮긴 뒤 옮긴 것의 토큰을 본다. 다르면 제자리에 돌려놓는다. 옮기기와 그 앞의 대조 사이에는 틈이 남는다. 설정을 한 번 읽고 이름을 몇 번 바꾸는 동안이다(§9 R18). 옛 판의 워커는 조각 폴더를 모르고 그냥 둔다. 다음에 새 판의 워커가 뜨면 지운다.
+
+버린 안은 다섯이다. 제자리에서 지우며 시한을 두는 안(1판)은 남은 것의 주인이 없어진다. 시작하면 끝까지 지우는 안(2판 · 3판)은 주인이 둘이 된다. 새 워커가 옛 치우기를 기다리는 안(3라운드 검증자의 제안)은 새 워커를 몇 분 멈춘다. 잠금 없이 옮기기만 하는 안은 대조와 옮기기 사이에 틈이 남는다. 다섯째는 치우기도 exec 로 하는 안이다. 표식을 `left` 로 쓰고 앞단에 맡기는 방법이다. `worker.toml` 에 새 토큰이 이미 있으면 앞단이 표식을 무시하고 새 워커로 뜬다. 그러면 아무것도 지우지 않고 종료 0 하는 M10 LV99 와 달라진다. 치우기를 Rust 로 짓는 안은 §4.1 의 (가)에 있다.
 
 ### 4.9 SSH 준비(결정 692, PR4)
 
@@ -505,7 +536,7 @@ a coordinator handover is in progress — running the Python worker until it end
 | CLI 명령 · 플래그 · 설정 키 | 새 것 없음. `implementation = "rust"` 가 짝지은 설정을 받는다 |
 | 넘기기 문서(앞단 ↔ `rcmw`) | 더하기 `pair_secret` · `helper` · `configured_server`. 앞단과 `rcmw` 는 같은 판이라 밖의 계약이 아니다. 벡터가 잠근다 |
 | 도우미의 말 | `v: 1`. 앞단과 같은 판끼리만 쓴다. 밖의 계약이 아니다 |
-| 파일 | 워커 `data_dir` 의 `helper-cleanup.lock` · `helper-retired.lock` · `helper-handover.lock`(0600, 비어 있음). M10 의 치우기 이름 목록에 이 셋을 더한다(PR4). 치우기가 쥐고 있는 `helper-cleanup.lock` 은 표식과 함께 마지막에 지운다(M10 §4.4 6번) |
+| 파일 | 워커 `data_dir` 의 `helper-retired.lock` · `helper-handover.lock`(0600, 비어 있음). 두 이름은 M10 PR1 이 처음부터 제 목록에 넣는다. `<worker.toml>.lock` 과 `.rcm-left-<hex 32자>/` 는 M10 의 것이다(M10 §13) |
 | 세션 폴더의 주인(`owner.json`) | 모양과 셈은 그대로이고 넣는 글이 설정의 글로 고정된다(§4.7). 옮긴 적 없는 고정 주소와 `auto` 에서는 값이 같다 |
 | 로그 문장 | 짝지은 길의 문장은 M5t-c 의 것 그대로(벡터). 새 문장은 둘이다: 도우미의 실패 `helper <kind>: <why>`, 교체 도중의 재시작 `a coordinator handover is in progress — running the Python worker until it ends` |
 | 크레이트 | 새 것 없음 |
@@ -522,7 +553,7 @@ PR0 은 이 명세 PR 이다. 오너의 답을 기다리는 것이 없으므로 
 | PR1 | `feat/rust-worker-proves-coordinator` | §4.3 · §4.5: 공유 벡터, `pairing.rs`(순수), `gate.rs`(관문), `pair_state.rs`(상태 파일), `http.rs` 의 전체 시한 함수, `Sha256::digest`. 아직 워커에 잇지 않는다 — 제품의 동작이 바뀌지 않는다 | PR0 머지 뒤 바로. 형제 PR 을 기다리지 않는다 | 1 | 형제의 어떤 PR 과도 | `rust/rcmw/src/lib.rs` · `http.rs` · `collect.rs` 에 더하기 → M11 PR4 와 `lib.rs` 한 줄 | **full** · 보안(신원 · MAC) |
 | PR2 | `feat/rust-worker-runs-paired` | §4.2 · §4.4: 넘기기 키 `pair_secret`, 관문과 판정 표를 워커 · 보내는 쪽에 잇기, 앞단의 짝지은 시작 길(관문 먼저 · 프로토콜 확인 · 물러서며 받기), `--check` · doctor, 짝지은 골든, 짝지은 `auto` 는 아직 거절. 문서 | PR1 머지 | 2 | — | `rust/rcmw/src/worker.rs` · `client.rs` · `sender.rs` 를 M9 PR2 · M11 PR4 · M8 PR2 와, `worker_launch.py` · `handoff.rs` · 벡터를 M11 PR2 와 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저, 다른 쪽이 dev 를 받는다 | **full** · 보안 · 워커 프로토콜 · 재시작 |
 | PR3 | `feat/rust-worker-finds-moved-coordinator` | §4.6 · §4.7: 도우미의 뼈대와 `discover`, 짝지은 `auto`, 프로세스 안에서 옮기기, 넘기기 키 `helper` · `configured_server`, 세션 폴더의 주인을 설정의 글로(Python · Rust 둘 다) | PR2 머지 · **M9 PR2 머지**(`server-moved.json` · `moved_target` · 503 규칙) | 3 | — | `cli.py` · `worker.rs` 를 M10 과 → 위와 같은 규칙 | **full** · 보안 · 동시성 |
-| PR4 | `feat/rust-worker-leaves-and-prepares-ssh` | §4.8 · §4.9: 표식 보기와 박동, 알리미로 exec, 도우미 `cleanup` · `ssh`, 모든 검증된 401 뒤의 치우기(앞단 · 기동 · 죽은 세션의 큐 · 도는 중), `rcm leave` 의 Rust 두 길 없애기, 설정 키 둘을 `FRONT_KEYS` 로, 옛 메인의 404 간격 | PR3 머지 · **M10 PR1 · PR2 머지** | 4 | — | 이 묶음 안에는 없다. `leave_cleanup.py` · `leave_cli.py` · `ssh_offer.py` 는 M10 PR1 · PR2 다음. `cli.py` 를 그때 열려 있는 형제 PR 과 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저 | **full** · 보안(파일 지우기 · `authorized_keys`) · 신호 |
+| PR4 | `feat/rust-worker-leaves-and-prepares-ssh` | §4.8 · §4.9: 표식 보기와 박동, 알리미로 exec, 도우미 `cleanup` · `ssh`, 남은 조각의 쓸기(Rust), 모든 검증된 401 뒤의 치우기(앞단 · 기동 · 죽은 세션의 큐 · 도는 중), `rcm leave` 의 Rust 두 길 없애기, 설정 키 둘을 `FRONT_KEYS` 로, 옛 메인의 404 간격 | PR3 머지 · **M10 PR1 · PR2 머지**(PR1 은 M10 §13 의 새 치우기로) | 4 | — | 이 묶음 안에는 없다. `leave_cli.py` · `ssh_offer.py` 는 M10 PR1 · PR2 다음. `cli.py` 를 그때 열려 있는 형제 PR 과 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저 | **full** · 보안(파일 지우기 · `authorized_keys`) · 신호 |
 | PR5 | `feat/rust-worker-becomes-coordinator` | §4.10 앞쪽: 도우미 `handover` · `retired`, `RunnerHost`, 교체 도중의 재시작을 Python 워커로, 거절로 끝난 러너가 제 파일을 지우기 | **PR4 머지**(M10 PR1 · PR2 가 함께 들어온다) · **M9 PR3 · PR4 머지** | 5 | — | 이 묶음 안에는 없다(PR4 뒤에 시작한다). `become.py` 는 M9 PR4 다음. `cli.py` · `remote_worker.py` 를 그때 열려 있는 형제 PR 과 → 위와 같은 규칙 | **full** · 보안 · 재시작 |
 | PR8(마지막) | `feat/rust-worker-limits-lifted` | §4.10 뒤쪽 · §4.11: 화면 문구 둘 언어, 문서의 제약 걷어내기, 다시 짝지을 때 구현 지키기, 실기 보고서. 메인 세션이 형제 명세 넷의 §13 에 한 줄씩 | PR5 머지(PR4 가 함께 들어온다) · **M9 PR5 · M10 PR3 · M8 PR3 머지** | 6 | — | `web/i18n.js` 를 M9 PR5 · M10 PR3 다음, `setup.py` 를 M8 · M9 PR1 다음 | **full** · 웹 화면 |
 | 릴리스 | — | 1.0.0 묶음. **PR2 ~ PR5 는 한 릴리스에 함께 나간다**(F26) | PR8 머지 | — | — | — | — |
@@ -540,9 +571,9 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | PR1 | `rust/rcmw/src/pairing.rs`(새) · `rust/rcmw/src/gate.rs`(새) · `rust/rcmw/src/pair_state.rs`(새) · `tests/vectors/pairing/pairing.json`(새) · `tests/pair_vectors.py`(새, 벡터를 Python 에서 다시 만드는 도구) · `tests/test_pairing_vectors_m13.py`(새) · `tests/test_rust_pairing_m13.py`(새, cargo 래퍼) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/http.rs` · `rust/rcmw/src/collect.rs` · `scripts/mutcheck.py` · `CHANGELOG.md` |
 | PR2 | `tests/golden/worker_pair/`(새 폴더) · `tests/pair_golden.py`(새) · `tests/test_worker_pair_golden_m13.py`(새) · `tests/test_e2e_pair_rust_m13.py`(새) · `tests/test_launch_paired_m13.py`(새) | `rust/rcmw/src/gate.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/client.rs` · `rust/rcmw/src/sender.rs` · `rust/rcmw/src/handoff.rs` · `src/remote_ci_monitor/worker_launch.py` · `src/remote_ci_monitor/worker_binaries.py` · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/pair_state.py`(`release`) · `src/remote_ci_monitor/templates/worker.toml` · `examples/worker.toml` · `tests/vectors/worker/handoff_keys.json` · 잠근 시험(§5.3 L1 ~ L8 · L20) · `docs/configuration.md` · `docs/operating.md` · `scripts/mutcheck.py`(변이 하나를 지우고 하나의 시험을 바꾼다, L5) · `CHANGELOG.md` |
 | PR3 | `src/remote_ci_monitor/worker_helper.py`(새) · `rust/rcmw/src/helper.rs`(새) · `tests/test_worker_helper_m13.py`(새) · `tests/test_e2e_pair_move_rust_m13.py`(새) · `tests/vectors/pairing/owner.json`(새) · `tests/test_worker_owner_m13.py`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/session.rs`(받아들이는 주인) · `rust/rcmw/src/client.rs` · `rust/rcmw/src/gate.rs` · `rust/rcmw/src/handoff.rs` · `rust/rcmw/src/runner.rs`(띄우기 잠금 한 줄) · `src/remote_ci_monitor/worker_launch.py` · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/remote_worker.py`(`owner_of`) · `tests/vectors/worker/handoff_keys.json` · 잠근 시험(§5.3 L2 · L4 · L21) · 문서 둘 · `scripts/mutcheck.py` · `CHANGELOG.md` |
-| PR4 | `rust/rcmw/src/marker.rs`(새) · `tests/test_rust_leave_m13.py`(새) · `tests/test_rust_ssh_m13.py`(새) · `tests/vectors/pairing/left_marker.json`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/session.rs`(죽은 세션의 잠금 놓기) · `rust/rcmw/src/helper.rs` · `src/remote_ci_monitor/worker_helper.py` · `src/remote_ci_monitor/cli.py`(앞단의 J6 뒤 치우기) · `src/remote_ci_monitor/ssh_offer.py`(M10 PR2 의 것, 404 의 간격) · `src/remote_ci_monitor/leave_cli.py`(M10 의 것, 두 길을 없앤다) · `src/remote_ci_monitor/leave_cleanup.py`(M10 의 것, 이름 목록 셋 더하기 · 안쪽 갈래의 잠금) · `src/remote_ci_monitor/worker_launch.py` · 잠근 시험(§5.3 L1 · L9 · L10) · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
+| PR4 | `rust/rcmw/src/marker.rs`(새) · `rust/rcmw/src/leftovers.rs`(새) · `tests/test_rust_leave_m13.py`(새) · `tests/test_rust_ssh_m13.py`(새) · `tests/vectors/pairing/left_marker.json`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/session.rs`(죽은 세션의 잠금 놓기) · `rust/rcmw/src/helper.rs` · `src/remote_ci_monitor/worker_helper.py` · `src/remote_ci_monitor/cli.py`(앞단의 J6 뒤 치우기) · `src/remote_ci_monitor/ssh_offer.py`(M10 PR2 의 것, 404 의 간격) · `src/remote_ci_monitor/leave_cli.py`(M10 의 것, 두 길을 없앤다) · `src/remote_ci_monitor/worker_launch.py` · 잠근 시험(§5.3 L1 · L9) · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
 | PR5 | `tests/test_rust_handover_m13.py`(새) | `rust/rcmw/src/worker.rs` · `rust/rcmw/src/helper.rs` · `src/remote_ci_monitor/worker_helper.py` · `src/remote_ci_monitor/become.py`(M9 의 것, `RunnerHost` · 잠금) · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/remote_worker.py`(러너를 부르는 자리) · `docs/operating.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
-| PR8 | `tests/test_docs_m13.py`(새) · `tests/test_web_browser_m13.py`(새) · `tests/test_frozen_m13.py`(새) · `docs/acceptance/reports/<날짜>-m13-acceptance.md`(새) · `scripts/acceptance/m13_live.sh`(새) | `src/remote_ci_monitor/web/i18n.js` · `src/remote_ci_monitor/setup.py` · `README.md` · `README.ko.md` · `docs/configuration.md` · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · 잠근 시험(§5.3 L11 ~ L14) · `tests/test_setup_pair.py`(경우 더하기) · `docs/m8-workplan.md` · `docs/m9-workplan.md` · `docs/m10-workplan.md` · `docs/m12-workplan.md`(§13 한 줄씩, 메인 세션) · `scripts/mutcheck.py` · `CHANGELOG.md` |
+| PR8 | `tests/test_docs_m13.py`(새) · `tests/test_web_browser_m13.py`(새) · `tests/test_frozen_m13.py`(새) · `docs/acceptance/reports/<날짜>-m13-acceptance.md`(새) · `scripts/acceptance/m13_live.sh`(새) | `src/remote_ci_monitor/web/i18n.js` · `src/remote_ci_monitor/setup.py` · `README.md` · `README.ko.md` · `docs/configuration.md` · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · `PLAN.md`(M9 · M10 줄의 「M13 이 머지될 때까지」) · 잠근 시험(§5.3 L11 ~ L14) · `tests/test_setup_pair.py`(경우 더하기) · `docs/m8-workplan.md` · `docs/m9-workplan.md` · `docs/m10-workplan.md` · `docs/m12-workplan.md`(§13 한 줄씩, 메인 세션) · `scripts/mutcheck.py` · `CHANGELOG.md` |
 
 ### 5.3 잠근 시험 대조
 
@@ -559,7 +590,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | L7 | 템플릿 주석 `experimental: "rust" runs the rcmw binary (server = URL, not https)` | 이 글 자체를 잠근 시험은 없다. 템플릿과 예시가 같은 바이트인지만 본다: `tests/test_pairing_worker_e2e.py:1391-1405` · `tests/test_packaging.py:57-63` · `tests/test_cli_init_worker.py:101-103` | 두 파일에 같은 바이트로 `(server = http URL)` | PR2 |
 | L8 | 골든은 짝짓지 않은 워커만 | `tests/test_worker_golden_m5u.py:345-358` · `tests/test_e2e_worker_impl_m5u.py:1421-1432` | 고치지 않는다. 짝지은 골든은 새 폴더와 새 목록 | PR2 |
 | L9 | `rcm leave` 의 Rust 길 | M10 의 LV101(다시 시작 1건)과 변이 `leave-rust-service-left-running`, 「stop the rcmw you started by hand」 줄의 시험(M10 PR1 이 짓는다) | LV101 의 시험을 「박동이 있으면 0건」 으로, 변이를 `m13-leave-restarts-a-live-rust-service` 로 바꾼다. 그 줄과 시험을 지운다. M10 §13 에 한 줄(메인 세션) | PR4 |
-| L10 | 워커 `data_dir` 의 이름 목록 | M10 의 LV97 · LV119(이름 열) | 잠금 파일 셋을 목록과 시험에 더한다. `helper-cleanup.lock` 은 치우기가 쥐고 있으므로 M10 §4.4 6번의 마지막 파일들과 함께 지운다. | PR4 |
+| L10 | 워커 `data_dir` 의 이름 목록 | M10 의 LV97 · LV119(이름 열) | 고치지 않는다. `helper-retired.lock` · `helper-handover.lock` 은 M10 PR1 이 처음부터 목록에 넣어 열둘로 짓는다(M10 §13). 폴더가 없으면 건너뛰므로 PR3 · PR5 보다 먼저여도 된다 | M10 PR1 |
 | L11 | 화면 문구 | M9 의 HO122 와 M10 의 LV107 이 잠글 글, `tests/web/i18n.test.js:27-32` · `:315-367`(두 언어의 같은 키 · 말투 · 장식 기호) | 두 언어를 같이 고치고 그 시험의 글을 새 글로 | PR8 |
 | L12 | 새 Chrome 시험 모듈 | `tests/test_conftest_hygiene.py` 의 정렬된 모듈 목록 | `test_web_browser_m13.py` 한 줄 | PR8 |
 | L13 | 문서의 「every Rust worker」 | 시험 없음(`docs/operating.md:1939` 하나) | 문장을 고치고 새 시험이 잠근다 | PR8 |
@@ -575,12 +606,14 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 
 ### 5.4 PLAN.md 의 줄
 
+dev 의 `PLAN.md` 에는 M7 ~ M12 의 줄이 이미 있다(#366, `eb9fe06f`). 이 명세의 기준 커밋에는 없으므로 PR0 은 최신 dev 를 합친 뒤 아래 네 곳을 고친다.
+
 | # | 어디 | 바꿀 것 | PR |
 |---|---|---|---|
-| E1 | 제목의 판 · 날짜 | 머지 순서로 다음 번호 | PR0 |
-| E2 | 머리 인용의 끝 | M13 한 줄: 명세 `docs/m13-workplan.md` · 결정 680~700 · DB v27 그대로 | PR0 |
-| E3 | 「마일스톤과 완료 기준」 의 M5z 줄 뒤. 다른 1.0.0 명세의 줄이 먼저 들어와 있으면 그 뒤(기준 커밋에는 M7 ~ M12 의 줄이 없다) | 「M13 — Rust 워커의 짝짓기(계획 2026-12-04, 명세 `docs/m13-workplan.md` · 결정 680~700)」 | PR0 |
-| E4 | 결정 번호 문단 | 「680~700 은 M13 명세 §11 에 있다.」 | PR0 |
+| E1 | 제목의 판 · 날짜 | 머지할 때의 다음 번호(지금 dev 는 v2.20 이므로 v2.21) | PR0 |
+| E2 | 머리 인용. v2.20 문단의 끝 문장과 그 뒤의 새 문단 | 「M13 의 명세는 아직 없다」를 빼고 v2.21 문단 하나를 더한다: 명세 `docs/m13-workplan.md` · 결정 680~700 · DB v27 그대로 | PR0 |
+| E3 | 「마일스톤과 완료 기준」 의 M13 줄. dev 에는 커밋 `eb9fe06f` 가 넣은 「명세 없음, 결정 680 부터」 줄이 이미 있다 | 그 줄을 명세가 있는 줄로 바꾼다 | PR0 |
+| E4 | 결정 번호 문단의 「680 부터는 M13 이 쓴다. 그 명세는 아직 없다.」 | 「680~700 은 M13 명세 `docs/m13-workplan.md` §11 에 있다.」 | PR0 |
 
 ## 6. 진행 체크리스트
 
@@ -588,7 +621,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 1 | 명세 PR 머지 · PLAN.md E1~E4 | PR0 | — | 대기 |
+| 1 | 최신 dev 를 합침 · 명세 PR 머지 · PLAN.md E1~E4 · M8 · M9 · M10 §13 의 행(§2) | PR0 | — | 대기 |
 | 2 | 공유 벡터와 Python 쪽 대조 · `pairing.rs` · `Sha256::digest` (RP1 · RP2 · RP3 · RP4 · RP5 · RP6 · RP7) | PR1 | 1 | 대기 |
 | 3 | `http.rs` 전체 시한 · `gate.rs` (RP8 · RP9 · RP10 · RP11 · RP12 · RP13 · RP14 · RP15 · RP16 · RP17 · RP18) | PR1 | 2 | 대기 |
 | 4 | `pair_state.rs` (RP19 · RP20 · RP21 · RP22 · RP23 · RP24) | PR1 | 2 | 대기 |
@@ -605,7 +638,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | 15 | 프로세스 안에서 옮기기 · `server-moved.json` · 세션 폴더의 주인 (RP100 · RP101 · RP102 · RP103 · RP104 · RP105 · RP106 · RP192 · RP193 · RP194 · RP195 · RP196) | PR3 | 13 | 대기 |
 | 16 | PR3 문서 · 잠근 시험 L2 · L4 · L21 · 변이 · CHANGELOG · 실기 (RP197) | PR3 | 14 · 15 | 대기 |
 | 17 | 표식 · 박동 · 알리미로 exec · `rcm leave` 의 두 길 없애기(L9) (RP114 · RP115 · RP116 · RP117 · RP118 · RP119 · RP120 · RP121 · RP207 · RP208) | PR4 | PR3 · M10 PR1 · PR2 머지 | 대기 |
-| 18 | 도우미 `cleanup`(L10) · 모든 J6 의 치우기 (RP122 · RP123 · RP124 · RP125 · RP126 · RP127 · RP128 · RP129 · RP130 · RP131 · RP200 · RP201 · RP202 · RP203 · RP204 · RP205 · RP206) | PR4 | 17 | 대기 |
+| 18 | 도우미 `cleanup` · 모든 J6 의 치우기 · 남은 조각의 쓸기 (RP122 · RP123 · RP124 · RP125 · RP127 · RP128 · RP129 · RP130 · RP131 · RP200 · RP201 · RP202 · RP203 · RP204 · RP205 · RP206 · RP226 · RP227 · RP228 · RP229 · RP230) | PR4 | 17 | 대기 |
 | 19 | 도우미 `ssh` · 설정 키 둘(L1) (RP132 · RP133 · RP134 · RP135 · RP136 · RP137 · RP138 · RP139 · RP140 · RP198 · RP209) | PR4 | 17 | 대기 |
 | 20 | PR4 문서 · 변이 · CHANGELOG · SSH 실기 (RP141) | PR4 | 18 · 19 | 대기 |
 | 21 | `RunnerHost` · 도우미 `handover` · heartbeat 진행 (RP142 · RP143 · RP144 · RP145 · RP146 · RP147 · RP210) | PR5 | PR4 · M9 PR3 · PR4 머지 | 대기 |
@@ -769,12 +802,11 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | RP123 | 같은 경우에 #N 이 끝난다 | 프로세스가 종료 0 이고 `worker.toml` · `workspaces/` · `pair-state/` 가 없다 | e2e(격리한 HOME · 시험 서버) | PR4 |
 | RP124 | 앞단이 바이너리를 받기 전에 검증된 401 을 받는다(주입 홈) | 종료 0 이고 `worker.toml` 이 없다 | 단위(`cli` 를 같은 프로세스에서 · M10 의 가드 · 대역 코디네이터) | PR4 |
 | RP125 | `rcmw` 가 세션 잠금을 쥔 채 도우미 `cleanup` 을 부른다 | 치우기가 「살아 있는 워커」 로 멈추지 않고 `worker.toml` 을 지운다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
-| RP126 | 검증된 401 을 받은 워커의 도우미 `cleanup` 이 첫 토큰 대조를 지난 뒤 `helper-cleanup.lock` 을 기다린다(시험이 그 잠금을 쥐고 있다). 그 사이 `worker.toml` 이 다른 토큰으로 바뀌고(다시 짝지음) 시험이 잠금을 놓는다 | `worker.toml` · 워커 `data_dir` · 서비스 파일이 모두 그대로이고 도우미가 `ok: false` 로 끝난다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
 | RP127 | 워커 `data_dir` 이 사용자 파일이 있는 다른 폴더다 | M10 의 이름 목록에 없는 파일의 바이트가 그대로다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
 | RP128 | `bad_mac` 세 번 또는 `pool_mismatch` 로 끝난 짝지은 Rust 워커(두 경우) | `worker.toml` 과 `authorized_keys` 의 바이트가 그대로다 | e2e(대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
 | RP129 | 도는 짝지은 Rust 워커의 `left.json` 이 다른 프로세스에 의해 `left` 로 바뀐다 | 그 뒤 토큰이 실린 요청이 0건이고 도는 잡이 끝난 뒤 `worker.toml` 이 없어진다 | e2e(대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
-| RP130 | 도우미 `cleanup` 이 `begin` 을 말한 뒤 300초 더 일하고 끝난다(도우미 대역 · 손으로 미는 시계) | 그 사이 도우미에 간 신호가 0 이고 `rcmw` 는 도우미가 끝난 뒤에 종료 0 이다 | 단위(cargo · pytest 래퍼) | PR4 |
-| RP131 | 치우기가 시작하지 못해 표식 `left` 와 설정이 남은 컴퓨터(RP202 의 끝)에서 같은 설정으로 `rcm worker` 를 다시 띄운다 | 요청 0건으로 남은 것을 치우고 종료 0 이다 | e2e(격리한 HOME) | PR4 |
+| RP130 | 도우미 `cleanup` 이 300초 일하고 `done` 으로 끝난다(도우미 대역 · 손으로 미는 시계) | 그 사이 도우미에 간 신호가 0 이고 `rcmw` 는 도우미가 끝난 뒤에 종료 0 이다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP131 | 도우미가 아무것도 지우지 못하고 끝나 표식 `left` 와 설정이 남은 컴퓨터(RP202 의 끝)에서 같은 설정으로 `rcm worker` 를 다시 띄운다 | 요청 0건으로 남은 것을 치우고 종료 0 이다 | e2e(격리한 HOME) | PR4 |
 | RP132 | 짝지은 Rust 워커가 등록하고 heartbeat 를 열 번 보낸다(도우미 대역) | 도우미 `ssh` 를 띄운 횟수가 1 이다 | 단위(cargo · pytest 래퍼) | PR4 |
 | RP133 | 짝지은 Rust 워커가 등록에 성공한다(PATH 앞의 가짜 `ssh` · 대역 sshd · 주입 홈) | `ssh_authorized_keys` 파일에 `rcm-managed pair:<pair_id>` 줄이 하나 생기고 나머지 바이트가 그대로다 | e2e(격리한 HOME · 시험 서버 · sshd 대역) | PR4 |
 | RP134 | 메인의 `ssh_mac` 이 틀렸다 | `ssh_authorized_keys` 의 바이트가 그대로다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
@@ -788,14 +820,19 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | RP198 | 짝지은 Rust 워커를 `--once` 로 띄워 잡 하나를 돌린다(도우미 대역) | 종료 0 이고 도우미를 띄운 횟수가 0 이다 | e2e(시험 서버 · 도우미 대역) | PR4 |
 | RP200 | `rust_binary` 가 있고 따라가기가 꺼진 짝지은 Rust 서브가 꺼진 동안 메인이 그 토큰을 폐기한다. 서브를 다시 켠다(앞단은 토큰 요청을 하지 않고 `rcmw` 가 첫 거절을 받는다) | 종료 0 이고 `worker.toml` 과 `workspaces/` 가 없다 | e2e(격리한 HOME · 시험 서버) | PR4 |
 | RP201 | 죽은 세션의 큐를 보내는 중 검증된 401 을 받는다. `worker.toml` 의 토큰은 그대로다 | 종료 0 이고 `worker.toml` 과 `worker-sessions/` 가 없다 | e2e(격리한 HOME · 대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
-| RP202 | 도우미 `cleanup` 이 `begin` 을 말하지 않고 멈춘다(도우미 대역 · 손으로 미는 시계) | 120초에 도우미가 신호를 받고 `rcmw` 가 종료 0 이며 `left.json` 이 `left` 로 남는다 | 단위(cargo · pytest 래퍼) | PR4 |
-| RP203 | 도우미 `cleanup` 이 `workspaces/` 를 지우는 중(시작 스크립트가 지우기 앞에 12초를 더한다. 멈출 때의 SIGKILL 5초와 부모 보기 10초보다 길다)에 `rcmw` 에 SIGTERM 을 한 번 보낸다 | `rcmw` 가 종료 0 일 때 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
-| RP204 | 같은 때에 `rcmw` 를 SIGKILL 한다 | 30초 안에 도우미가 스스로 끝나고 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
-| RP205 | 같은 때에 도우미 프로세스에 SIGTERM 을 보낸다 | 도우미가 종료 0 이고 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
+| RP202 | 도우미 `cleanup` 이 아무것도 지우지 않고 종료 1 로 끝난다(도우미 대역) | `rcmw` 가 종료 0 이고 `left.json` 이 `left` 로 남는다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP203 | 도우미 `cleanup` 이 옮긴 폴더를 지우는 중(시작 스크립트가 지우기 앞에 60초를 더한다)에 `rcmw` 에 SIGTERM 을 한 번 보낸다 | `rcmw` 가 종료 0 이고 도우미 프로세스가 15초 안에 없어지고 `worker.toml` 과 `left.json` 이 남아 있다. 같은 설정으로 `rcm worker` 를 다시 띄우면 M10 의 이름 목록에 있는 것도 `.rcm-left-` 폴더도 하나도 남지 않고 종료 0 이다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
+| RP204 | 같은 때에 `rcmw` 를 SIGKILL 한다 | 도우미 프로세스가 15초 안에 없어지고 `worker.toml` 과 `left.json` 이 남아 있다. 같은 설정으로 `rcm worker` 를 다시 띄우면 M10 의 이름 목록에 있는 것도 `.rcm-left-` 폴더도 하나도 남지 않고 종료 0 이다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
+| RP205 | 같은 때에 도우미 프로세스에 SIGTERM 을 보낸다 | `rcmw` 가 종료 0 이고 도우미 프로세스가 15초 안에 없어지고 `worker.toml` 과 `left.json` 이 남아 있다. 같은 설정으로 `rcm worker` 를 다시 띄우면 M10 의 이름 목록에 있는 것도 `.rcm-left-` 폴더도 하나도 남지 않고 종료 0 이다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
 | RP206 | 짝지은 Rust 워커가 검증된 401 뒤 종료 0 한다. 워커 `data_dir` 에 사용자 파일은 없다 | 그 폴더에 항목이 하나도 없다(`pair-state/` 가 다시 생기지 않는다) | e2e(격리한 HOME · 시험 서버) | PR4 |
 | RP207 | 도는 짝지은 Rust 워커의 `data_dir` 에 다른 토큰의 `left.json`(`leaving` · `left` 두 경우)이 있다 | 표식을 쓴 뒤 20초 동안 claim 이 이어지고 도는 잡이 신호를 받지 않는다 | e2e(대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
 | RP208 | 벡터 `left_marker.json` 의 표(맞음 · 다른 토큰 · JSON 아님 · 배열 · `v` 2 · 모르는 `state` · 심볼릭 링크)를 M10 의 `leave_marker` 와 `marker.rs` 에 준다 | 두 구현의 답이 벡터와 같다 | 단위(벡터 · Python 과 cargo 둘 다) | PR4 |
 | RP209 | heartbeat 하나가 2xx 를 받은 뒤 3시간 동안 hello 만 통과하고 heartbeat 는 MAC 없는 401 을 받는다(손으로 미는 시계 · 도우미 대역) | 그 뒤 뜬 도우미 `ssh` 의 시작 메시지 `last_ok` 가 그 하나의 heartbeat 를 보낸 시각이다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP226 | 도우미 `cleanup` 이 옮긴 폴더를 지우는 중(지우기 앞에 60초)에 그 컴퓨터를 다시 짝짓는다. `rcm setup` 의 쓰기로 새 토큰의 `worker.toml` 을 쓰고 같은 `data_dir` 로 새 Rust 워커를 띄워 잡 하나를 낸다. 옛 워커와 도우미는 그대로 둔다 | 새 워커가 옛 도우미가 끝나기 전에 등록하고 잡이 `succeeded` 이며, 옛 도우미가 끝난 뒤에도 새 `worker.toml` 의 바이트와 서비스 파일이 그대로다 | e2e(격리한 HOME · 시험 서버) | PR4 |
+| RP227 | 워커 `data_dir` 에 `.rcm-left-<hex 32자>` 폴더(안에 바깥을 가리키는 링크가 있다)와, 사용자 폴더 `.rcm-left-notes`, hex 31자 · 대문자 hex 인 폴더, hex 32자 이름이지만 바깥 폴더를 가리키는 링크가 있다. `worker.toml` 은 다른 토큰이다. `rcmw` 를 띄운다 | 첫 폴더만 없어지고 나머지 넷과 두 링크가 가리키는 바깥 파일의 바이트가 그대로다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP228 | 같은 폴더를 지우는 데 20초가 걸린다(지우는 함수에 넣은 쉼). 짝지은 Rust 워커를 띄운다 | 쓸기가 끝나기 전에 등록 요청이 서버에 온다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP229 | 남은 폴더 안에 모드 0500 인 폴더와 그 안의 파일이 있고, 다른 남은 폴더 하나는 지우기가 EPERM 으로 실패한다(주입) | 앞의 폴더는 없어지고 뒤의 것은 경로와 까닭이 로그 한 줄에 있으며 워커가 계속 돈다 | 단위(cargo · pytest 래퍼) | PR4 |
+| RP230 | 도우미 `ssh` 가 60초 멈춰 있는 동안 검증된 401 을 받는다(도우미 대역) | 도우미 `cleanup` 이 뜬 때에 `ssh` 프로세스가 없다 | 단위(cargo · pytest 래퍼) | PR4 |
 | RP142 | 짝지은 Rust 워커와 손으로 만든 토큰의 Rust 워커가 붙은 서버에 `GET /api/handover/targets` 를 부른다 | 앞의 것만 `eligible: true` 다 | e2e(시험 서버) | PR5 |
 | RP143 | 잡을 돌리는 짝지은 Rust 워커를 교체 대상으로 고른다 | `offered` 안에 점검 답 `ready: true` 가 오고 그 잡이 신호를 받지 않는다 | e2e(시험 서버) | PR5 |
 | RP144 | 대상의 디스크가 모자라 점검이 `target_disk_short` 로 거절한다 | 워커가 pid 를 바꾸지 않고 다음 잡을 집는다 | e2e(시험 서버) | PR5 |
@@ -926,17 +963,20 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | `rs-cleanup-never-asked` | 끝내는 중이 끝나도 치우기를 부르지 않는다 | RP123 | PR4 |
 | `m13-front-401-skips-the-cleanup` | 앞단이 검증된 401 뒤 치우지 않고 끝낸다 | RP124 | PR4 |
 | `m13-cleanup-sees-itself-as-alive` | 치우기가 부른 워커의 세션을 빼지 않는다 | RP125 | PR4 |
-| `m13-cleanup-compared-only-before-the-lock` | 치우기가 잠금 안에서 토큰 sha256 을 다시 견주지 않는다(잠금 앞의 대조만 남긴다) | RP126 | PR4 |
 | `rs-cleanup-on-bad-mac` | `bad_mac` · `pool_mismatch` 에서도 치운다 | RP128 | PR4 |
 | `rs-left-marker-keeps-the-token` | `left` 를 보고도 토큰 요청을 보낸다 | RP129 | PR4 |
 | `rs-once-starts-helpers` | `--once` 에서도 도우미 `ssh` 를 띄운다 | RP198 | PR4 |
 | `rs-start-401-skips-the-cleanup` | 등록 전에 받은 검증된 401 에서 치우지 않고 끝낸다 | RP200 · RP201 | PR4 |
 | `rs-dead-locks-kept-over-cleanup` | 죽은 세션의 잠금을 쥔 채 치우기를 부른다 | RP201 | PR4 |
-| `rs-cleanup-cut-after-begin` | `begin` 뒤에도 120초 시한을 건다 | RP130 | PR4 |
-| `rs-cleanup-never-cut-before-begin` | `begin` 앞의 시한을 뺀다 | RP202 | PR4 |
-| `rs-cleanup-killed-at-stop` | 멈출 때 지우는 중인 도우미에도 SIGTERM 과 SIGKILL 을 보낸다 | RP203 | PR4 |
-| `m13-cleanup-follows-its-parent` | 지우는 중인 도우미가 부모가 죽으면 끝난다 | RP204 | PR4 |
-| `m13-cleanup-dies-on-sigterm` | 지우는 중인 도우미가 SIGTERM 에 끝난다 | RP205 | PR4 |
+| `rs-cleanup-cut-by-a-limit` | 도우미 `cleanup` 에 120초 시한을 건다 | RP130 | PR4 |
+| `rs-cleanup-left-at-stop` | 멈출 때 도우미 `cleanup` 만 거두지 않는다 | RP203 | PR4 |
+| `rs-cleanup-beside-other-helpers` | 다른 도우미를 거두지 않고 `cleanup` 을 띄운다 | RP230 | PR4 |
+| `rs-leftovers-never-swept` | 시작할 때 남은 조각을 지우지 않는다 | RP227 | PR4 |
+| `rs-leftovers-loose-name` | `.rcm-left-` 로 시작하는 모든 폴더를 지운다 | RP227 | PR4 |
+| `rs-leftovers-follow-links` | 이름이 맞는 링크를 따라가 지운다 | RP227 | PR4 |
+| `rs-leftovers-block-the-start` | 쓸기가 끝난 뒤에 등록한다 | RP228 | PR4 |
+| `rs-leftovers-stop-at-read-only` | 모드 때문에 못 지운 폴더를 그대로 둔다 | RP229 | PR4 |
+| `rs-leftovers-failure-ends-the-worker` | 쓸기의 실패를 올려 워커를 끝낸다 | RP229 | PR4 |
 | `rs-state-written-after-cleanup` | 치우기가 끝난 뒤 상태 파일에 `exited` 를 쓴다 | RP206 · RP123 | PR4 |
 | `rs-marker-token-ignored` | 표식의 토큰 sha256 을 견주지 않는다 | RP207 · RP208 | PR4 |
 | `rs-marker-shape-loose` | `v` 나 `state` 가 다른 표식도 받는다 | RP208 | PR4 |
@@ -988,14 +1028,16 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | R3 | 앞단이 hello 앞에서 토큰을 싣는다(지금 코드의 순서) | RP35 · RP36 · RP44 와 그 변이 |
 | R4 | 위조된 거절이 워커를 영구히 멈추거나 결과를 버린다 | RP56 · RP61 · RP65 · RP67 · RP81 |
 | R5 | 도우미가 워커를 붙잡아 heartbeat 가 끊긴다 → 잡이 `lost` | 도우미를 기다리는 스레드가 따로다. 시한 · 거두기(RP108 · RP109 · RP140) |
-| R6 | 치우기가 지우면 안 되는 것을 지운다 | 지우는 코드는 M10 의 한 벌이다. 이 명세가 더하는 것은 부르는 때, 「자기 세션」, 토큰 대조뿐이고 행이 본다(RP122 · RP125 · RP126 · RP127 · RP207) |
+| R6 | 치우기가 지우면 안 되는 것을 지운다 | 무엇을 옮길지 정하는 코드는 M10 의 한 벌이다. 이 명세가 더하는 것은 부르는 때, 「자기 세션」, 이미 옮겨진 폴더의 쓸기뿐이고 행이 본다(RP122 · RP125 · RP127 · RP207 · RP227). 고정된 이름은 토큰이 같은 순간에 잠금을 쥐고 옮길 때 말고는 아무도 지우지 않는다 |
 | R7 | 도우미가 앞단과 다른 판의 코드로 돈다 | 앞단이 돈 폴더를 그대로 넘긴다. 폴더가 없으면 도우미만 실패하고 한 줄을 남긴다. 다음 재시작이 풀어 준다 |
 | R8 | 교체 도중 워커가 죽어 메인이 없는 채로 멈춘다 | 앞단이 `handover-run.json` 을 보고 Python 워커로 돈다(RP149 · RP150). M9 의 재시작 갈래 표가 그대로 맞는다 |
 | R9 | 도우미 둘이 같은 파일을 고친다 | 러너가 쥐는 잠금 파일(RP151) · 부모가 죽으면 끝나는 도우미(RP111) |
 | R10 | PR2 와 PR5 사이의 릴리스에서 화면이 거짓을 말한다 | 한 릴리스에 함께 낸다(699). 아니면 PR2 를 되돌린다(§5.1) |
 | R11 | `worker.rs` 가 커서 M9 PR2 · M11 PR4 와 자주 부딪친다 | 새 코드는 새 파일에 두고 `worker.rs` 에는 부르는 줄만 둔다. 늦게 머지하는 쪽이 dev 를 받는다 |
 | R12 | macOS Local Network 창이 두 번 뜬다 | 막을 수 없다(H2). 문서가 무엇을 누르는지 말하고 실기가 잰다 |
-| R15 | 치우는 도중 컴퓨터가 꺼져 메인의 소스 파일이 남고 치울 명령이 없다 | 프로세스가 죽거나 서비스가 멈추는 경우는 막는다(RP203 · RP204 · RP205). 꺼지는 경우는 M10 §4.4 의 차례를 고쳐야 닫힌다. M10 PR1 을 짓기 전에 메인 세션이 정한다(§4.8 의 끝) |
+| R15 | 치우는 도중 죽거나 꺼져 메인의 소스 파일이 남고 치울 명령이 없다 | 어느 자리에서 끝나도 표식이나 이름으로 다시 찾는다(§4.8 의 표, RP203 · RP204 · RP205 · RP227, M10 의 새 행) |
+| R18 | 잠금을 모르는 쪽(사람의 편집기, 옛 판의 `rcm setup --force config`)이 옮기기 바로 앞의 대조와 이름 바꾸기 사이에 새 `worker.toml` 을 쓰고 새 워커까지 띄운다 | 남는다. 설정 한 번 읽기와 이름 바꾸기 몇 번 사이다. 그 순간에 새 워커의 데이터가 생겨 있어야 잃는다. 마무리 쪽의 같은 틈은 옮긴 뒤 다시 보는 것으로 닫는다(M10 §13). 1.0.0 의 설치 줄과 `rcm setup` 은 잠금을 쥔다 |
+| R19 | 옮길 수 없는 이름(다른 볼륨)을 제자리에서 지우는 몇 분 동안 다시 짝짓기가 기다린다 | `rcm setup` 이 무엇을 기다리는지 1분마다 한 줄을 말한다. 두 주인이 겹치지는 않는다 |
 | R16 | 주소가 바뀐 뒤 다시 뜬 워커가 제 잡을 남의 것으로 보고 결과를 잃는다 | 주인을 설정의 글로 셈한다(689, RP192 ~ RP196) |
 
 ## 10. 요청서에 돌려줄 것
@@ -1018,8 +1060,8 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | 687 | 판정 표 | §4.4. 검증된 거절만 끝낸다. 검증되지 않은 펜싱은 잡을 멈추지 않는다. 여러 레인이 같이 받아도 문장 하나. 죽은 세션의 큐도 같은 판정. 검증된 401 은 어느 길로 알았든 한 자리에서 끝난다: 표식 → 치우기 → 종료 0(치우기는 PR4 부터) | 추천(M5t-c 340 · 343 의 이식) | — |
 | 688 | 상태 파일 | `pair_state.py` 와 같은 자리 · 키 · 모드 · 바이트. 앞단은 `PairStateWriter.release()` 로 놓고 `rcmw` 가 이어 쓴다 | 추천 | — |
 | 689 | 옮기기 · 세션 폴더의 주인 | 짝지은 워커는 hello 통과 뒤 프로세스 안에서 옮긴다(pid · 세션 · 도는 잡 그대로). `server-moved.json` 의 `from` 은 설정의 글. 짝짓지 않은 워커는 M9 §4.2 8 의 exec 그대로. 고정 주소의 다시 찾기도 M9 §4.2 3 과 같다. **세션 폴더의 주인은 두 언어 모두 늘 설정의 글로 셈한다**. 옮긴 주소로 셈해 남은 폴더도 제 것으로 받아들인다(§4.7 의 표). 결정 325 가 `auto` 에만 준 규칙을 고정 주소까지 넓힌다. 버린 안: 지금 붙은 주소로(잡의 결과를 잃는다, F33), `pair_id` 로(지금 남은 폴더가 모두 남의 것이 된다) | 추천 | 넓힘: 325 |
-| 690 | 도우미의 규칙 | `worker_helper.py` · 줄 JSON · 종류 다섯 · 시한 · 종류마다 하나 · 제 프로세스 그룹 · 등록하지 않음 · 토큰 sha256 이 다르면 아무것도 하지 않음 · 부모가 죽으면 10초 안에 끝남(stdin 닫힘과 부모 pid 둘 다) · 잠금 파일 · 멈출 때 거둠. 지우기를 시작한 `cleanup` 만 시한 · 부모 보기 · 거둠에서 뺀다. `--once` 는 `cleanup` 만 띄운다. 공개 명령이 아니다(CLI · 도움말에 없다). 버린 안: `rcm` 의 숨은 하위 명령(파서를 걷는 문서 시험 · 따라가기 목록 · 가드 목록이 늘고 사람이 칠 수 있다), 유닉스 소켓 | 추천 | — |
-| 691 | 끊기와 치우기 | `rcmw` 가 표식을 heartbeat 마다 본다. `leaving` 은 박동 · 잡 멈춤 · exec 로 알리미. `left` 와 모든 검증된 401(기동 · 죽은 세션의 큐 · 도는 중)은 잡이 끝난 뒤 표식과 도우미 `cleanup`(M10 의 같은 함수, 자기 세션 제외) · 종료 0. 부르기 앞에 죽은 세션의 잠금을 놓고 상태 파일을 닫는다. 지우기가 시작된 뒤에는 전체 시한이 없고 신호에도 끝까지 간다. 컴퓨터가 꺼지는 틈은 M10 의 차례를 고쳐야 닫힌다(§4.8). `rcm leave` 의 Rust 두 길을 없앤다(M10 627 을 대신). 버린 안: 치우기도 exec(LV99 와 달라진다), 치우기에 120초 시한(1판. 서비스와 설정을 지운 뒤 잘리면 이어 갈 곳이 없다) | 추천 | — |
+| 690 | 도우미의 규칙 | `worker_helper.py` · 줄 JSON · 종류 다섯 · 시한 · 종류마다 하나(치우기 앞에는 다른 것을 거둠) · 제 프로세스 그룹 · 등록하지 않음 · 토큰 sha256 이 다르면 아무것도 하지 않음 · 부모가 죽으면 10초 안에 끝남(stdin 닫힘과 부모 pid 둘 다) · 잠금 파일 · 멈출 때 거둠. `cleanup` 과 `handover` 는 전체 시한이 없다. `--once` 는 `cleanup` 만 띄운다. 공개 명령이 아니다(CLI · 도움말에 없다). 버린 안: `rcm` 의 숨은 하위 명령(파서를 걷는 문서 시험 · 따라가기 목록 · 가드 목록이 늘고 사람이 칠 수 있다), 유닉스 소켓 | 추천 | — |
+| 691 | 끊기와 치우기 | `rcmw` 가 표식을 heartbeat 마다 본다. `leaving` 은 박동 · 잡 멈춤 · exec 로 알리미. `left` 와 모든 검증된 401(기동 · 죽은 세션의 큐 · 도는 중)은 잡이 끝난 뒤 표식과 도우미 `cleanup`(M10 의 같은 함수, 자기 세션 제외) · 종료 0. 부르기 앞에 다른 도우미를 거두고 죽은 세션의 잠금을 놓고 상태 파일을 닫는다. 치우기는 옛 데이터를 옆으로 옮기고 옮긴 것만 지우고 서비스와 `worker.toml` 을 마지막에 지운다. `worker.toml` 을 쓰는 쪽과 같은 잠금을 쥔다. 언제 끝나도 이어진다. `rcmw` 도 시작할 때 남은 조각을 지운다(§4.8). M10 608 의 차례를 바꾼다(M10 §13). `rcm leave` 의 Rust 두 길을 없앤다(M10 627 을 대신). 버린 안: 치우기도 exec(LV99 와 달라진다), 치우기에 120초 시한(1판), 시작하면 끝까지 지우기(2판 · 3판. 다시 짝지은 새 워커의 데이터를 지운다), 새 워커가 기다리기(몇 분을 멈춘다) | 추천 | 바꿈: M10 608 의 차례(오너가 확정한 것은 「rcm 이 치운다」이고 차례는 추천이었다) |
 | 692 | SSH | 등록 뒤 한 번과 1시간마다 도우미 `ssh`. 판단은 모두 M10 의 함수. 마지막 연락은 메인이 받아 준 마지막 heartbeat 이고 시작 메시지로 넘긴다(hello 는 세지 않는다). 옛 메인의 404 는 1시간(Python 도 같다 — M10 이 비워 둔 값) | 추천 | — |
 | 693 | 메인 되기 | 러너는 M9 의 `HandoverRunner` 를 도우미 `handover` 로. heartbeat 는 `rcmw` 가 보내고 진행을 싣는다. 끝은 `stay` · `restart` · `placed`. `stay` 로 끝난 러너는 `handover-run.json` 을 지운다(Python 도 같다). 교체 도중 다시 뜬 워커는 `handover-run.json` 이 있는 동안 Python 워커로 돈다(365 에 갈래 하나를 더함). 버린 안: 러너를 Rust 로, 죽은 뒤에도 `rcmw` 로 이어 가기(A 가 봉인돼 `rcmw` 도 프로토콜 답도 주지 않는다) | 추천 | — |
 | 694 | 제약 걷어내기 | PR8 이 화면 문구 두 언어와 문서의 Rust 제약을 지운다. 설정 템플릿의 주석은 PR2 가 고친다(L7). 머지된 명세 넷(M8 · M9 · M10 · M12)은 §13 에 한 줄씩만(메인 세션). 대상 자격에 구현을 쓰지 않는다 | 추천 | — |
@@ -1036,7 +1078,7 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 
 ## 12. 격리 반박에서 바뀐 것
 
-1판에서 시나리오 작성자의 표와 메인 세션의 지시를 바꾼 것이 §12.1 · §12.2 이고 격리 검증이 바꾼 것이 §12.3(1라운드)과 §12.4(2라운드)다.
+1판에서 시나리오 작성자의 표와 메인 세션의 지시를 바꾼 것이 §12.1 · §12.2 이고 격리 검증이 바꾼 것이 §12.3(1라운드) · §12.4(2라운드) · §12.5(3라운드)다. 1 · 2라운드의 줄 가운데 치우기를 말하는 것(a2 · a14 · r2-b1 · r2-b2)은 그때의 기록이다. 지금의 치우기는 §12.5 와 §4.8 이다.
 
 ### 12.1 1판에서 시나리오 작성자의 표를 바꾼 것
 
@@ -1050,7 +1092,7 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | RP4 | RP56 · RP57 · RP58 · RP59 · RP61 · RP65 · RP67 · RP69 |
 | RP5 | RP83 · RP84 · RP85 · RP86 |
 | RP6 | RP134 · RP135 |
-| RP7 | RP125 · RP126 · RP127 |
+| RP7 | RP125 · RP127 · M10 LV151 |
 | RP8 | RP52 · RP53 · RP54 · RP55 · RP23 |
 | RP9 | RP74 · RP75 · RP76 |
 | RP10 | RP77 · RP57 |
@@ -1091,7 +1133,7 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | RP26 의 「심볼릭 링크 폴더 거절이 같다」 등 여러 단언 | RP19 · RP21 · RP22 로 나눴다 |
 | RP27 의 「J 표의 종료 코드」 | 벡터가 아니라 e2e 행 RP64 · RP66 · RP68 · RP62 가 본다. 종료 코드는 순수 계산에 없다 |
 | RP28 의 「새 의존성은 이유와 함께」 | 새 의존성이 없다. 기존 시험이 본다(§7.3) |
-| RP7 의 링크 · 확인할 수 없는 잡 | M10 의 LV131 · LV132 · LV139 · LV140 이 같은 함수에서 이미 본다. 여기서는 Rust 쪽이 다르게 부를 수 있는 것만 본다(RP125 · RP126 · RP127) |
+| RP7 의 링크 · 확인할 수 없는 잡 | M10 의 LV131 · LV132 · LV139 · LV140 이 같은 함수에서 이미 본다. 여기서는 Rust 쪽이 다르게 부를 수 있는 것만 본다(RP125 · RP127) |
 
 ### 12.2 1판에서 메인 세션의 지시를 바꾼 것
 
@@ -1173,10 +1215,26 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | r2-b4 | MED | 클라이언트의 한계는 막힌 사이만이 아니다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | r2-b5 | MED | 설정을 고친 뒤를 보는 행이 변이가 망가뜨리는 갈래에 닿지 않는다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | r2-b6 | LOW | PR5 의 겹침에 적힌 `worker_launch.py` 가 PR5 의 파일에 없고 PR6 과의 겹침이 빠졌다 | PR5 는 `worker_launch.py` 를 고치지 않는다. 교체 파일을 보는 자리는 `cmd_worker`(`cli.py`)다. PR6 · PR7 이 없어져 이 묶음 안의 겹침이 없다. 형제 묶음과의 겹침만 적었다 | §5.1 PR4 · PR5 |
-| r2-b7 | LOW | 떼어 낼 때 남는 참조들 | 떼어 내면서 모두 없앴다. 비운 번호를 가리키는 곳은 머리의 목록 · §3.4 · §4.12 · §5.1 의 안내와 §12 의 기록뿐이다(스크립트로 확인) | 머리의 빈 번호 목록 · §3.4 · §4.12 |
+| r2-b7 | LOW | 떼어 낼 때 남는 참조들 | 떼어 내면서 모두 없앴다. 비운 번호를 가리키는 곳은 머리의 목록 · §3.4 · §4.12 · §5.1 과 §6 의 안내 · §12 의 기록이다(스크립트로 확인) | 머리의 빈 번호 목록 · §3.4 · §4.12 |
 | r2-b8 | LOW | 주소를 말하는 서버의 `bind` 가 행에 없다 | 떼어 냈다(700). 이 명세에 남은 행에는 그런 서버가 없다 | 별도 명세의 재료 |
 | r2-b9 | LOW | 시각 칸이 없는 파일의 행이 「시각 고정」을 말한다 | 떼어 냈다(700). 남은 RP19 의 「시각 고정」은 상태 파일에 시각 칸이 있어서 맞다 | 별도 명세의 재료 |
 | r2-b 의 제안 | — | 주소 지도에 이름 풀이도 넣는다 | 떼어 냈다(700) | 별도 명세의 재료 |
+
+### 12.5 4판: 격리 검증 3라운드와 치우기의 다시 설계
+
+검증자 둘이 3판(`08ba7d1a6e77986dd80fcf92ebb5ed5791b6bab2`)을 따로 읽었다. 첫 검증자는 HIGH 1 · LOW 1, 둘째 검증자는 LOW 1 을 냈다. 치우기에서 세 라운드 연속으로 HIGH 가 나와서 새 검증자가 원인만 따로 분석했다. 그 분석은 정책 충돌이 없다고 보았다. 오너가 확정한 것은 「끊으면 설정과 서비스 등록까지 rcm 이 치운다」이고 차례와 이름 목록은 M10 의 추천이었다.
+
+| # | 등급 | 3판의 문제 | 4판 | 어디 |
+|---|---|---|---|---|
+| r3-a1 | HIGH | 지우기를 시작한 옛 도우미가 다시 짝지은 새 워커의 `workspaces/` · `worker-sessions/` 를 지운다 | 맞다. 원인은 제자리에서 고정된 이름을 지우는 것이었다. 옆으로 옮기고 옮긴 것만 지운다. 검증자가 낸 안(새 워커가 기다리고 토큰을 다시 견줌)은 새 워커를 몇 분 멈추고 대조마다 틈이 남아 쓰지 않았다 | §4.8 · 691 · RP226 · M10 §13 |
+| r3-a2 | LOW | PR0 이 넣을 `PLAN.md` 의 네 줄이 없고 dev 에는 M7 ~ M12 의 줄이 이미 있다 | dev 의 커밋 `eb9fe06f` 를 보고 네 곳을 다시 적었다. PR0 은 최신 dev 를 합친 뒤 넣는다 | §5.4 · §6 1 |
+| r3-a 의 제안 | — | 새 규칙을 M10 PR1 에 함께 준다 · L10 칸의 남는 마침표 | 둘 다 했다 | §2 · L10 |
+| r3-b1 | LOW | 빈 번호 24 ~ 26 이 머리의 목록과 r2-b7 의 줄에 없다 | 두 곳에 넣었다 | 머리 · §12.4 r2-b7 |
+| 분석 | — | 세 라운드의 HIGH 는 뿌리가 하나다: 이름의 주인이 옛 토큰에서 새 토큰으로 바뀌는 순간을 아무 규칙도 정하지 않았다 | 메인 세션이 분석의 권고를 채택했다. 코드로 확인하고 넣었다. F37 의 `KillMode` 를 바로잡았다(`mixed`) | §4.8 · F35 ~ F37 · F40 ~ F44 |
+| 분석과 다르게 한 것 1 | — | RP126 과 그 변이를 남긴다 | M10 으로 옮겼다(LV151). 지키는 코드가 M10 PR1 에 있어서 행과 변이도 그 PR 에 있어야 같은 PR 에서 빨개진다 | M10 §13.1 |
+| 분석과 다르게 한 것 2 | — | 조각 폴더가 하나도 없을 때만 마무리한다 | 한 바퀴를 끝까지 돌았으면 마무리한다. 잡이 만든 다른 사용자의 파일처럼 지울 수 없는 것이 하나 있으면 끊은 컴퓨터에 서비스와 설정이 끝없이 남기 때문이다. 남은 경로는 말하고 다음 기동이 다시 지운다 | M10 §13 |
+| 분석과 다르게 한 것 3 | — | `worker.toml` 을 쓰는 쪽은 setup 하나다 | 쓰는 쪽은 넷이다. `rcm init worker` 와 M9 의 두 곳도 잠금을 쥔다 | F40 · M9 §13 |
+| 고치며 찾은 것 | — | 도는 `ssh` 도우미가 지운 줄을 다시 쓴다 · 잠금을 모르는 쪽이 마무리 사이에 쓴다 · 설정이 링크면 잠금이 두 자리다 · 다른 조각 폴더를 지우는 쪽과 옮기는 쪽이 겹친다 · 모드 0500 인 폴더(빌드 도구의 캐시) · M10 이 「치우기 도중 전원」을 드문 일로 뺀 줄 | 여섯 다 규칙과 행에 넣었다 | §4.6 · §4.8 · RP229 · RP230 · M10 §13 |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
