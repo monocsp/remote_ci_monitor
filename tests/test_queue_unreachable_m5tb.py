@@ -417,6 +417,13 @@ def test_rl20_rcm_logs_ends_with_a_line_on_stderr_when_the_log_is_incomplete(fak
     assert err.splitlines()[-1:] == [INCOMPLETE], err
 
 
+def test_rcm_logs_ends_when_the_answers_do_not_move_on(fake, capsysbinary):
+    """이 가짜 서버는 어디부터 읽을지를 보지 않고 늘 같은 조각을 준다."""
+    fake.docs = [doc("succeeded")]
+    assert main(["logs", str(JOB)]) == 0
+    assert capsysbinary.readouterr().out == b"step 1\n"
+
+
 @pytest.mark.parametrize("value", [True, None, ...])
 def test_rl20_rcm_logs_adds_nothing_otherwise(fake, capsys, value):
     extra = {} if value is ... else {"log_complete": value}

@@ -3448,12 +3448,17 @@ def cmd_logs(args: argparse.Namespace) -> int:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
         else:
-            # 서버는 한 번에 4 MiB 까지만 준다 — 빈 조각이 올 때까지 지금 있는 로그를 다 읽는다
-            data, offset, _ = client.log(args.job, 0)
-            while data:  # mutcheck: logs-first-answer-only
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
-                data, offset, _ = client.log(args.job, offset)
+            # 서버는 한 번에 4 MiB 까지만 준다 — 빈 조각이 올 때까지 지금 있는 로그를 다 읽는다.
+            # 다음 자리가 앞으로 가지 않는 답이면 멈춘다. 같은 조각을 끝없이 찍지 않는다
+            at = 0
+            while True:
+                data, following, _ = client.log(args.job, at)
+                if data and (at == 0 or following > at):
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+                if not data or following <= at:  # mutcheck: logs-first-answer-only
+                    break
+                at = following
     except ClientError as e:
         return _client_fail(client, "logs failed", e)
     except KeyboardInterrupt:
