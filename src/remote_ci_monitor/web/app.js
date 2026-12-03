@@ -5014,7 +5014,8 @@
       lsSet("rcm.token", tok); lsSet("rcm.token_via", "link");
       // 새 토큰의 확인이 끝나기 전에 옛 토큰으로 안 컴퓨터를 이름표에 두지 않는다(「확실」로 보이는 틈)
       if (prev !== tok) {
-        state.me = null; state.admin = false; state.token = tok;   // 옛 이름을 새 토큰 곁에 두지 않는다
+        // 옛 이름 · 관리자 표시 · 거부됨 표시를 새 토큰 곁에 두지 않는다 — 새 토큰은 아직 확인 전이다
+        state.me = null; state.admin = false; state.tokenBad = false; state.token = tok;
         dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
         renderTokenButton(); render();
       }
