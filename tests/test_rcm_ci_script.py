@@ -14,8 +14,10 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -325,6 +327,8 @@ class Checkout:
             "RCM_CI_PYTHON": str(self.bin / "python3.11"),
             "RCM_CI_SMOKE_PYTHON": str(self.bin / "python3.14"),
             "RCM_CI_SETTLE_SECONDS": "0",
+            # 기본은 없는 경로 — 시험은 네트워크로 나가지 않는다(dev 받기는 실패해 미러의 것을 쓴다)
+            "RCM_CI_DEV_URL": str(work / "no-public-repo.git"),
             "STUB_BIN": str(self.bin),
             "STUB_LOG": str(log),
             "STUB_PLAN": str(plan),
@@ -1084,3 +1088,154 @@ def test_the_script_keeps_the_build_machines_interpreters_as_defaults():
     assert "${RCM_CI_SMOKE_PYTHON:-/opt/homebrew/bin/python3.14}" in text
     assert '"${RCM_CI_SETTLE_SECONDS:-5}"' in text
     assert os.access(SCRIPT, os.X_OK)
+
+
+# ── dev 를 스스로 받는다 (M7 PR1b · 결정 543 · PK83 · PK84) ──────────────────
+
+DEV_REF = "refs/remotes/origin/dev"
+DEV_REFSPEC = f"+refs/heads/dev:{DEV_REF}"
+
+
+def publish_dev(ci: Checkout, sha: str) -> Path:
+    """공개 저장소의 대역 — `dev` 가 `sha` 인 빈 저장소. 스크립트가 이 주소를 받는다."""
+    public = ci.repo.parent / "public.git"
+    git(ci.repo.parent, "init", "-q", "--bare", str(public))
+    git(ci.repo, "push", "-q", str(public), f"{sha}:refs/heads/dev")
+    ci.env["RCM_CI_DEV_URL"] = str(public)
+    return public
+
+
+def fake_git(ci: Checkout, on_fetch: str) -> None:
+    """`fetch` 만 대역이다(`on_fetch` 는 bash 한 덩이). 나머지는 진짜 git."""
+    put(
+        ci.bin / "git",
+        f'#!/bin/bash\ncase "$*" in *" fetch "*) {on_fetch} ;; esac\n'
+        f'exec {shutil.which("git")} "$@"\n',
+        executable=True,
+    )
+
+
+def gone(pid: int) -> bool:
+    """죽은 프로세스를 init 이 거두기까지 잠깐 걸린다 — 시각이 아니라 횟수로 센다."""
+    for _ in range(500):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.mark.parametrize("mirror", ["missing", "stale"])
+def test_pk83_a_dev_the_mirror_lacks_or_has_old_is_fetched_before_the_plan_is_asked(
+    ci: Checkout, mirror
+):
+    """PK83: 미러에 `dev` 가 없거나 옛것이고 저장소의 `dev` 는 받을 수 있다 → 계획이 `docs` 다."""
+    ci.say("docs")
+    if mirror == "missing":
+        git(ci.repo, "update-ref", "-d", DEV_REF)
+    else:
+        git(ci.repo, "update-ref", DEV_REF, f"{DEV_REF}~1")  # 도구가 아직 없던 커밋
+    publish_dev(ci, ci.green["docs"])
+    result = ci.run()
+    assert result.steps == DOCS
+    assert result.plan_lines == [f"== plan docs · {REASON}"]
+    assert git(ci.repo, "rev-parse", DEV_REF) == ci.green["docs"]
+    assert result.posts[0] == PENDING and result.posts[-1][0] == "success"
+    assert result.code == 0
+
+
+def test_pk83_the_fetch_asks_the_public_url_for_dev_only_and_never_prompts(ci: Checkout):
+    """PK83: 물을 주소 · 받는 ref · 묻는 창 막기. 주소를 안 정하면 공개 저장소다."""
+    ci.say("full")
+    ci.env["RCM_CI_DEV_URL"] = ""
+    fake_git(ci, 'printf "%s|%s\\n" "$GIT_TERMINAL_PROMPT" "$*" >> "$STUB_LOG.fetch"; exit 128')
+    result = ci.run()
+    asked = ci.repo.parent / "calls.fetch"
+    assert asked.exists(), "the script never ran git fetch"
+    (line,) = asked.read_text("utf-8").splitlines()
+    prompt, _, argv = line.partition("|")
+    assert prompt == "0"
+    words = argv.split()
+    assert "https://github.com/monocsp/remote_ci_monitor.git" in words
+    assert words[-1] == DEV_REFSPEC
+    assert_everything_ran(ci, result)
+
+
+def test_pk83_a_person_who_asks_for_everything_does_not_fetch(ci: Checkout):
+    """PK83: 사람이 전부 돌리라고 했으면 계획을 안 묻는다 — 받을 까닭도 없다."""
+    ci.env["RCM_CI_PLAN"] = "full"
+    fake_git(ci, 'echo asked >> "$STUB_LOG.fetch"; exit 128')
+    assert_everything_ran(ci, ci.run())
+    assert not (ci.repo.parent / "calls.fetch").exists()
+
+
+@pytest.mark.parametrize("mirror", ["missing", "present"])
+@pytest.mark.parametrize("how", ["fails", "garbage address"])
+def test_pk84_a_fetch_that_fails_does_not_stop_the_job(ci: Checkout, mirror, how):
+    """PK84: 받기가 실패해도 잡은 멈추지 않는다 — 미러가 없으면 `full`, 있으면 그것으로."""
+    ci.say("docs")
+    if mirror == "missing":
+        git(ci.repo, "update-ref", "-d", DEV_REF)
+    if how == "fails":
+        fake_git(ci, "echo 'fatal: unable to access' >&2; exit 128")
+    result = ci.run()  # 주소는 없는 경로(기본)
+    if mirror == "missing":
+        assert PLAN_CALL not in result.steps
+        assert_everything_ran(ci, result)
+    else:
+        assert result.steps == DOCS
+        assert result.code == 0
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_pk84_a_fetch_that_does_not_finish_is_killed_and_the_plan_is_full(ci: Checkout, stubborn):
+    """PK84: 시한 안에 안 끝난다 → 죽이고 `full`. 잠든 git 과 그 자식은 남지 않는다.
+
+    스크립트의 1초 눈금은 `sleep` 대역이 대신한다: 대역 git 이 자식을 띄웠다고 알린 뒤에야 눈금이
+    지나간다. 시계를 손으로 미는 셈이라 부하와 상관없이 같은 순서다."""
+    ci.say("reuse")
+    git(ci.repo, "update-ref", "-d", DEV_REF)
+    ci.env |= {"RCM_CI_DEV_FETCH_TICKS": "2", "RCM_CI_DEV_FETCH_TICK": "1"}
+    put(
+        ci.bin / "sleep",
+        '#!/bin/bash\nfor _ in $(seq 1 1000); do [ -e "$STUB_LOG.child" ] && exit 0; '
+        "/bin/sleep 0.01; done\n",
+        executable=True,
+    )
+    ignore = "trap '' TERM; " if stubborn else ""
+    fake_git(
+        ci,
+        f'{ignore}echo $$ > "$STUB_LOG.pid"; /bin/sleep 300 & echo $! > "$STUB_LOG.child"; wait',
+    )
+    result = ci.run()
+    assert PLAN_CALL not in result.steps
+    assert_everything_ran(ci, result)
+    for name in ("pid", "child"):
+        started = ci.repo.parent / f"calls.{name}"
+        assert started.exists(), "the script never ran git fetch"
+        pid = int(started.read_text().strip())
+        try:
+            assert gone(pid), f"{name} {pid} is still there"
+        finally:  # 빨개진 시험이 5분짜리 잠을 남기지 않게
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_pk84_a_fetch_that_finishes_in_time_is_not_cut_off(ci: Checkout):
+    """시한은 기다리는 상한이다 — 끝나는 받기는 죽이지 않고 그 결과를 쓴다."""
+    ci.say("docs")
+    git(ci.repo, "update-ref", "-d", DEV_REF)
+    publish_dev(ci, ci.green["docs"])
+    ci.env |= {"RCM_CI_DEV_FETCH_TICKS": "600", "RCM_CI_DEV_FETCH_TICK": "0.1"}
+    assert ci.run().steps == DOCS
+
+
+def test_pk83_the_script_keeps_the_public_address_and_the_sixty_second_limit_as_defaults():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "${RCM_CI_DEV_URL:-https://github.com/$REPO_SLUG.git}" in text
+    assert '"${RCM_CI_DEV_FETCH_TICKS:-60}"' in text
+    assert '"${RCM_CI_DEV_FETCH_TICK:-1}"' in text
+    assert "timeout " not in text  # F71: 옛 macOS 에는 없는 명령이다
