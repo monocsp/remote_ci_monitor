@@ -1155,6 +1155,9 @@ TOOL_STEP_WORDS_MAX = 32
 VERSION_CAPTURE_MAX = 120
 #: 한 패턴이 가질 수 있는 바뀌는 반복(`+` `*` `?` `{m,n}`)과 갈래의 수. 늘어서도 차수만큼 느려진다
 VERSION_CAPTURE_CHANGING_MAX = 3
+#: `?`(많아야 한 번)는 값싸서 따로 센다. 끝이 있는 반복의 위 값도 300 을 넘지 못한다
+VERSION_CAPTURE_OPTIONAL_MAX = 3
+VERSION_CAPTURE_REPEAT_MAX = 300
 #: `{version}` 자리에 들어갈 값의 꼴 — 맨 앞의 `-` 와 공백을 막는다(M8 §4.4, IN91)
 TOOL_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$")
 VERSION_PLACEHOLDER = "{version}"
@@ -1391,40 +1394,64 @@ def version_capture_problem(pattern: Any) -> str | None:
         return f"version_capture must hold exactly one group, got {compiled.groups}"
 
     repeats = (c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT)
-    changing = 0  # 패턴 전체의 「바뀌는」 반복과 갈래의 수
+    # 아는 구문만 통과한다. 조건 묶음(`(?(1)…)`) · 되돌아보기를 비롯한 나머지는 거절하므로 파이썬에
+    # 새 구문이 생겨도 막힌 채다. 버전 패턴에는 필요 없는 것들이다
+    known = (
+        c.LITERAL, c.NOT_LITERAL, c.IN, c.ANY, c.CATEGORY, c.AT, c.SUBPATTERN, c.BRANCH,
+        c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP, *repeats,
+    )  # fmt: skip
+    heavy = 0  # 바뀌는 반복(`+` `*` `{m,n}`)과 갈래 — 많이 돈다
+    optional = 0  # `?`(많아야 한 번) — 값싸다
+    problems: list[str] = []
 
-    def nested(sub: Any, inside: bool) -> bool:
-        """되풀이 안(`inside`)에 바뀌는 반복이나 갈래가 있나. 고정 횟수 반복(`{40}`)의 안도 같다."""
-        nonlocal changing
+    def walk(sub: Any, inside: bool) -> None:
+        """`inside`: 어떤 반복(`{40}` 도) 안이다. 그 안의 바뀌는 반복이나 갈래는 지수다."""
+        nonlocal heavy, optional
         for op, av in sub:
+            if op not in known:
+                problems.append(f"it uses syntax that is not allowed ({op})")
+                return
             if op in repeats:
                 lo, hi, body = av
+                if hi != c.MAXREPEAT and hi > VERSION_CAPTURE_REPEAT_MAX:
+                    problems.append(f"a repeat count above {VERSION_CAPTURE_REPEAT_MAX}")
                 varying = lo != hi
-                changing += varying
+                if lo == 0 and hi == 1:
+                    optional += 1
+                elif varying:
+                    heavy += 1
                 if inside and varying:
-                    return True
-                if nested(body, inside or hi > 1):
-                    return True
+                    problems.append("a changing repeat inside a repeat")
+                walk(body, inside or hi > 1)
             elif op is c.BRANCH:
-                changing += 1
-                if inside or any(nested(b, inside) for b in av[1]):
-                    return True
+                heavy += 1
+                if inside:
+                    problems.append("a branch inside a repeat")
+                for branch in av[1]:
+                    walk(branch, inside)
             elif op is c.SUBPATTERN:
-                if nested(av[3], inside):
-                    return True
+                walk(av[3], inside)
             elif op in (c.ASSERT, c.ASSERT_NOT):
-                if nested(av[1], inside):
-                    return True
-            elif op is c.ATOMIC_GROUP and nested(av, inside):
-                return True
-        return False
+                walk(av[1], inside)
+            elif op is c.ATOMIC_GROUP:
+                walk(av, inside)
 
-    # 되풀이 안의 바뀌는 반복(`?` 도)이나 갈래는 지수로, 늘어선 바뀌는 반복은 차수로 느려진다.
-    # 둘 다 구조로 거절한다. 시계로 재지 않는다
-    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:
+    walk(tree, False)
+    # 어림: 많이 도는 반복이 최대 3 이면 300 자에서 C(303, 3) ≈ 460 만 걸음이고, `?` 가 최대 3 이면
+    # 길이 갈래가 많아야 2^3 = 8 배라 최악이 4000 만 걸음 아래다(몇 초). 반복 안의 `?` 는 지수라
+    # 따로 거절한다. 시계로 재지 않고 구조로 본다
+    if heavy > VERSION_CAPTURE_CHANGING_MAX:
+        problems.append(f"more than {VERSION_CAPTURE_CHANGING_MAX} changing repeats and branches")
+    if optional > VERSION_CAPTURE_OPTIONAL_MAX:
+        problems.append(f"more than {VERSION_CAPTURE_OPTIONAL_MAX} optional parts (?)")
+    if problems:
+        if any("not allowed" in x for x in problems):
+            return (
+                f"version_capture is refused: {problems[0]}; "
+                "use a flat pattern such as ([0-9][0-9.]*)"
+            )
         return (
-            "version_capture can backtrack without end (a changing repeat or a branch inside a "
-            f"repeat, or more than {VERSION_CAPTURE_CHANGING_MAX} changing repeats and branches); "
+            f"version_capture can backtrack without end ({'; '.join(dict.fromkeys(problems))}); "
             "use a flat pattern such as ([0-9][0-9.]*)"
         )
     return None

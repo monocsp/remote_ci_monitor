@@ -390,3 +390,63 @@ def test_in94_a_huge_repeat_count_is_a_config_error_naming_the_tool(tmp_path):
     with pytest.raises(ConfigError) as e:
         load(tmp_path, "version_capture = '(a{99999999999999999999})'")
     assert TOOL in str(e.value) and "version_capture" in str(e.value)
+
+
+# ══ 격리 검토 3라운드(batch-4) ═══════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(x)?(?(1)(?:a+)+b|c)",  # 조건 묶음 안에 숨은 반복
+        "(x)?(?(1)d|(?:a+)+b)",
+        "(a)(?(1)b|c)",  # 평범한 조건 묶음도 버전 패턴에는 필요 없다
+        "(a)\\1",  # 되돌아보기
+    ],
+)
+def test_in94_a_capture_uses_only_syntax_the_check_knows(tmp_path, pattern):
+    # Opus G1 · Sonnet N15b: 아는 구문만 통과한다 — 모르는 구문은 거절한다
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value) and "not allowed" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "pattern", ["(a{301})", "((?:){100000})", "(a{1,301})", "([0-9]{1,300}){1}"]
+)
+def test_in94_a_finite_repeat_above_300_is_refused(tmp_path, pattern):
+    # Opus G2: 끝이 있는 반복의 위 값이 300 을 넘는다
+    if pattern.endswith("{1}"):
+        with_ok = load(tmp_path, f"version_capture = '{pattern}'")  # 300 이하는 실린다
+        assert with_ok.tools[-1].version_capture == pattern
+        return
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value) and "300" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"v?([0-9]+\.[0-9]+\.[0-9]+)",
+        r"([0-9]+\.[0-9]+(?:\.[0-9]+)?)",
+        r"v?([0-9]+)(?:\.[0-9]+)?(?:\.[0-9]+)?",
+    ],
+)
+def test_in94_plain_semver_patterns_with_an_optional_part_load(tmp_path, pattern):
+    # Sonnet N13b: `?` 는 값싼 것으로 따로 센다
+    assert load(tmp_path, f"version_capture = '{pattern}'").tools[-1].version_capture == pattern
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)",  # 많이 도는 반복 넷
+        r"v?w?x?(y?)",  # `?` 넷
+        r"(a?)+b",  # 반복 안의 `?` 는 그대로 거절이다
+    ],
+)
+def test_in94_the_two_caps_still_hold(tmp_path, pattern):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value)
