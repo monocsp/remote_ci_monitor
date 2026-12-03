@@ -582,7 +582,8 @@
       });
       if (folded.length) parts.push('<span title="' + esc(folded.join(" · ")) + '">+' + folded.length + "</span>");
       if (paused) parts.push('<span class="paused">' + esc(T(lang, "worker.paused")) + "</span>");
-      parts.push(esc(T(lang, "queue.pool_no_jobs")));
+      // 큐는 최대 0.2초 전의 것이고 워커의 상태는 지금 것이다 — 막 집은 작업이 큐에 아직 없을 수 있다
+      if (!machines.some(function (m) { return m.state === "busy"; })) parts.push(esc(T(lang, "queue.pool_no_jobs")));   // mutcheck: web-empty-pool-busy-without-jobs
       if (p.presets_count === 0) parts.push('<span class="no-presets">' + esc(T(lang, "queue.pool_no_presets")) + "</span>");   // mutcheck: web-empty-pool-unknown-presets
       return '<div class="pool-empty" data-empty-pool="' + esc(p.name) + '">' + parts.join(" · ") + "</div>";
     }).join("");
