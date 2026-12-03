@@ -1318,13 +1318,16 @@ rcm setup --role worker --knock --server http://macmini.local:8787  # 다른 망
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 과 [근처 기기 탭](#근처-기기-탭)에 있다.
 
-**역할과 서버를 빼면 기기가 코디네이터를 먼저 찾는다.** `rcm setup --knock`(또는 `--pair`)에
-`--role` 과 `--server` 가 모두 없으면, setup 은 아무것도 묻기 전에 같은 망을 찾는다.
+**역할과 서버를 빼면 기기가 코디네이터를 먼저 찾는다.** `--role` 과 `--server` 가 모두 없으면
+(`rcm setup`, `rcm setup --knock`, `--pair`), setup 은 아무것도 묻기 전에 같은 망을 찾는다.
 
 - **코디네이터 한 대가 답한다.** 묻지 않고 그 코디네이터를 쓴다. 기기 화면의 코드 위에 줄이 하나
   더 생긴다: `coordinator: <이름> <주소> (the only one that answered)`. 신청은 그 코디네이터에만
   간다. 기기는 워커가 되겠다고 청하고, 워커로 할지 클라이언트로 할지는 근처 기기 탭에서 고른다.
-  터미널이 없어도 된다. 코드는 stdout 으로 나간다.
+  터미널에서 옵션 없이 부른 `rcm setup` 도 `--knock` 과 같은 길로 간다. `--knock` 이나 `--pair`
+  없이 터미널도 없으면(또는 `--yes` 를 주면) 토큰을 건네줄 상대가 없으므로 한 대여도 setup 은
+  아무것도 보내지 않고 종료 2 로 끝난다. `--knock` 이나 `--pair` 가 있으면 터미널이 없어도 된다.
+  코드는 stdout 으로 나간다.
 - **여러 대가 답한다.** 한 줄에 한 대씩(`1) <이름>  <주소>  rcm <판>`) 목록을 보이고
   `number, r to search again, or an address` 를 묻는다. 답하기 전에는 어느 쪽으로도 아무것도 보내지
   않는다. `r` 은 다시 찾고, 친 주소는 `--server` 처럼 쓴다. 터미널이 없거나 `--yes` 를 주면 고를

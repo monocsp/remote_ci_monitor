@@ -122,11 +122,13 @@ rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --ye
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
 
-**Finding the coordinator.** `rcm setup --knock` or `--pair` with neither `--role` nor `--server`
-searches the network for a coordinator before it asks for a role (the same mDNS question as
-`rcm discover`; a failure to send is told apart from nobody answering). One answer is used without
-asking, several are listed and chosen by number, and a blocked or empty search falls back to the
-role question. With `--role` or `--server` it does not search. Setup writes nothing until the
+**Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
+for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
+to send is told apart from nobody answering). One answer is used without asking and connects the
+machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
+search falls back to the role question. Without `--knock` or `--pair`, a run with no terminal (or
+with `--yes`) stops with exit 2 even when one coordinator answers. With `--role` or `--server` it
+does not search. Setup writes nothing until the
 coordinator has proved the code. See
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 and the usage guide's

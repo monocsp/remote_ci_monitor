@@ -1392,13 +1392,16 @@ finds there, so on a network you do not trust pass `--server`. Details are in
 and [The Nearby tab](#the-nearby-tab).
 
 **Leave out the role and the server, and the machine looks for the coordinator first.** With
-`rcm setup --knock` (or `--pair`) and neither `--role` nor `--server`, setup searches the network
-before it asks anything:
+neither `--role` nor `--server` (`rcm setup`, `rcm setup --knock` or `--pair`), setup searches the
+network before it asks anything:
 
 - **One coordinator answers.** The machine uses it without asking. Its screen gets one more line
   above the code: `coordinator: <name> <address> (the only one that answered)`. The request goes to
   that coordinator and to no other. The machine asks to be a worker; the Nearby tab still lets
-  you choose worker or client. This also works without a terminal: the code goes to stdout.
+  you choose worker or client. A plain `rcm setup` in a terminal takes the same path as
+  `--knock`. Without `--knock` or `--pair` and without a terminal (or with `--yes`) there is no
+  one to hand a token to, so setup stops with exit 2 and sends nothing, even for one coordinator.
+  With `--knock` or `--pair` it also works without a terminal: the code goes to stdout.
 - **Several answer.** Setup lists them, one line each (`1) <name>  <address>  rcm <version>`), and
   asks `number, r to search again, or an address`. Nothing is sent to any of them until you answer.
   `r` searches again, and an address you type is used like `--server`. Without a terminal, or
