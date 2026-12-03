@@ -53,6 +53,8 @@ CAPABLE_PLACEMENTS = frozenset({"any-capable", "capable"})
 DEFAULT_POOL = "default"
 
 LAUNCHD, SYSTEMD = "launchd", "systemd"
+#: Windows 의 작업 스케줄러(M5y 결정 468). 워커만 쓴다 — 코디네이터는 Windows 에서 돌지 않는다
+TASK = "task-scheduler"
 #: 서비스 관리자가 프로세스에 넣는 기본 변수. 깨끗한 환경 = 이것 + 서비스 파일의 환경 변수.
 #: 셸의 `JAVA_HOME` 같은 값이 측정에 새지 않게 이 밖의 것은 넣지 않는다(명세 §4.5 「측정 환경」).
 MANAGER_DEFAULTS: dict[str, tuple[str, ...]] = {

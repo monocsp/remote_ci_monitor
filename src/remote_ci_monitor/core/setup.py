@@ -29,7 +29,7 @@ from typing import Any
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core.mdns import ipv4_rank
 
-LAUNCHD, SYSTEMD = dc.LAUNCHD, dc.SYSTEMD
+LAUNCHD, SYSTEMD, TASK = dc.LAUNCHD, dc.SYSTEMD, dc.TASK
 ROLES = dc.ROLES
 SERVER_ROLES = (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER)
 #: 표준 라벨 — `examples/` 의 서비스 파일과 `rcm init worker --service-file` 이 쓰는 이름
@@ -720,6 +720,34 @@ def db_version_note(have: int | None, want: int) -> str | None:
             "refuses to start on it"
         )
     return None
+
+
+KEEPER_MODULE = "remote_ci_monitor.worker_keeper"
+
+
+@dataclass(frozen=True)
+class TaskFacts:
+    user: str
+    logon: str
+    run_level: str
+    command: str
+    arguments: tuple[str, ...]
+
+
+def store_python(base_prefix: str) -> bool:
+    return False
+
+
+def keeper_arguments(config: str | Path) -> list[str]:
+    return []
+
+
+def task_xml(*, command: str, arguments: Sequence[str], user: str, label: str) -> bytes:
+    return b""
+
+
+def task_facts(raw: bytes | str) -> TaskFacts:
+    return TaskFacts("", "", "", "", ())
 
 
 # ── 명령줄과 경로 해석 — setup 과 훅이 같이 쓴다 ─────────────────────────────

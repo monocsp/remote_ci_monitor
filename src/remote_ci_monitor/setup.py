@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from remote_ci_monitor import winapi
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import setup as core
@@ -615,6 +616,16 @@ class World:
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
     in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+    #: 도는 Python 이 설치된 폴더 — Microsoft Store 판인지 본다(Windows, M5y 결정 486)
+    base_prefix: str = sys.base_prefix
+    #: 부팅 작업이 돌 계정의 SID(Windows, 결정 474)
+    task_user: Callable[[], str] = field(default_factory=lambda: winapi.user_sid)
+    #: 부팅 작업이 띄울 `pythonw.exe` — 없으면 None(Windows)
+    pythonw: Callable[[], str | None] = field(default_factory=lambda: find_pythonw)
+
+
+def find_pythonw() -> str | None:
+    return None
 
 
 def _discover() -> list[Any]:

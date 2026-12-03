@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, hostsample, runner
+from remote_ci_monitor import __version__, hostsample, runner, winapi, winproc  # noqa: F401
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import jobenv
 from remote_ci_monitor.core import setup as setup_core
@@ -142,6 +142,18 @@ def lookup_user(name: str) -> tuple[str, str, str] | None:
     except (KeyError, ValueError, OverflowError):
         return None
     return pw.pw_name, pw.pw_dir, pw.pw_shell
+
+
+def registry_paths() -> tuple[str | None, str | None]:
+    return None, None
+
+
+def join_paths(*paths: str, sep: str = os.pathsep) -> str:
+    return sep.join(paths)
+
+
+def os_name(platform: str) -> str:
+    return "darwin" if platform.startswith("darwin") else "linux"
 
 
 def python_version() -> tuple[int, ...]:

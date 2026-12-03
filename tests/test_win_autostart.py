@@ -1,0 +1,679 @@
+"""Windows 워커의 자동 시작: 부팅 작업 XML · `rcm setup --role worker` · 지킴이 · 측정 스크립트.
+
+`docs/m5y-workplan.md` §4.8 의 시험이다. 위쪽은 어느 OS 에서나 돈다. Windows 는 `World.platform` 과
+가짜 트리로 흉내 낸다. `windows_only` 가 붙은 시험은 진짜 Windows API 를 쓴다. 작업을 등록하는
+시험은 없다. 작업 XML 은 `TASK_VALIDATE_ONLY`(등록하지 않는 검사)에만 넣는다.
+
+`rcm setup` 전체를 도는 시험은 `cli` 를 부른다. `cli` 가 Windows 를 거절하는 동안(PR7 전)에는
+Windows 에서 건너뛴다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+
+import pytest
+
+from remote_ci_monitor import setup, winapi, winfiles, winproc, worker_keeper
+from remote_ci_monitor.core import setup as core
+from remote_ci_monitor.core import winrules
+
+try:
+    with contextlib.redirect_stderr(io.StringIO()):
+        from remote_ci_monitor import cli
+except SystemExit:  # PR7 전의 Windows: import 가 종료 2 다
+    cli = None
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
+needs_cli = pytest.mark.skipif(cli is None, reason="cli.py still refuses this system")
+
+ROOT = Path(__file__).resolve().parents[1]
+SID = "S-1-5-21-1-2-3-1001"
+LABEL = "com.example.rcm-worker-test"
+PYTHONW = r"C:\Tools\rcm venv\Scripts\pythonw.exe"
+NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+
+# ── `rcm setup --role worker` ────────────────────────────────────────────────
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch) -> Path:
+    """임시 홈과 설정 폴더. 셸의 `RCM_*` 와 `./rcm.toml` 은 보이지 않는다."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    for name in ("RCM_CONFIG", "RCM_SERVER", "RCM_TOKEN", "RCM_WORKER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path / "xdg" / "rcm"
+
+
+class Windows:
+    """Windows 인 척하는 바깥 세계. `queries` 에 서비스 조회를 모은다."""
+
+    def __init__(self, **kw) -> None:
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.queries: list[tuple[str, str]] = []
+        loaded = kw.pop("loaded", False)
+
+        def ask(manager, label):
+            self.queries.append((manager, label))
+            return loaded
+
+        fields = {
+            "platform": "win32",
+            "stdin": io.StringIO(""),
+            "stdout": self.out,
+            "stderr": self.err,
+            "interactive": lambda: False,
+            "service_loaded": ask,
+            "host_facts": lambda: {"os": "windows", "arch": "x86_64", "root": False},
+            "find_rcm": lambda: (Path(r"C:\Tools\rcm venv\Scripts\rcm.exe"), False),
+            "services": lambda: [],
+            "base_prefix": r"C:\Program Files\Python312",
+            "task_user": lambda: SID,
+            "pythonw": lambda: PYTHONW,
+        }
+        fields.update(kw)
+        self.world = setup.World(**fields)
+
+    def setup(self, *extra: str) -> int:
+        argv = ["--role", "worker", "--yes", "--server", "http://192.0.2.10:8790"]
+        argv += ["--pool", "win", "--lanes", "1", "--label", LABEL, *extra]
+        return setup.run(setup.build_parser().parse_args(argv), self.world)
+
+
+@pytest.fixture
+def no_commands(monkeypatch) -> list:
+    """setup 이 띄우려 한 프로그램. 하나도 띄우지 않는다."""
+    ran: list = []
+
+    def refuse(argv, *a, **k):
+        ran.append(argv)
+        raise AssertionError(f"setup started {argv}")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    return ran
+
+
+def written_task(cfg: Path) -> ET.Element:
+    path = cfg / "service" / f"{LABEL}.xml"
+    assert path.is_file(), "setup wrote no task"
+    raw = path.read_bytes()
+    assert raw.startswith(b"\xff\xfe")  # UTF-16 LE 와 BOM — 작업 스케줄러가 내보내는 꼴
+    return ET.fromstring(raw)
+
+
+def text_of(task: ET.Element, path: str) -> str | None:
+    return task.findtext("/".join(f"t:{part}" for part in path.split("/")), namespaces=NS)
+
+
+def register_lines(err: str) -> list[str]:
+    return [line.strip() for line in err.splitlines() if "schtasks /Create" in line]
+
+
+@needs_cli
+def test_nw58_setup_writes_a_boot_task_and_registers_nothing(cfg, no_commands):
+    windows = Windows()
+    assert windows.setup() == 0, windows.err.getvalue()
+    task = written_task(cfg)
+    triggers = {child.tag.split("}")[1] for child in task.find("t:Triggers", NS)}
+    assert triggers == {"BootTrigger", "RegistrationTrigger"}
+    assert text_of(task, "Principals/Principal/LogonType") == "S4U"
+    assert text_of(task, "Principals/Principal/RunLevel") == "LeastPrivilege"
+    assert text_of(task, "Principals/Principal/UserId") == SID
+    staged = cfg / "service" / f"{LABEL}.xml"
+    assert register_lines(windows.err.getvalue()) == [
+        f'schtasks /Create /TN "{LABEL}" /XML "{staged}"'
+    ]
+    assert no_commands == []
+    assert windows.queries == [(core.TASK, LABEL)]
+
+
+@needs_cli
+def test_nw58_the_task_starts_the_keeper_with_the_absolute_config(cfg, no_commands):
+    assert Windows().setup() == 0
+    task = written_task(cfg)
+    assert text_of(task, "Actions/Exec/Command") == PYTHONW
+    words = ["-m", "remote_ci_monitor.worker_keeper", "--config", str(cfg / "worker.toml")]
+    assert text_of(task, "Actions/Exec/Arguments") == subprocess.list2cmdline(words)
+
+
+@needs_cli
+def test_nw82_the_task_has_no_time_limit_and_normal_priority(cfg, no_commands):
+    assert Windows().setup() == 0
+    task = written_task(cfg)
+    wanted = {
+        "ExecutionTimeLimit": "PT0S",
+        "Priority": "5",
+        "DisallowStartIfOnBatteries": "false",
+        "StopIfGoingOnBatteries": "false",
+        "MultipleInstancesPolicy": "IgnoreNew",
+        "RestartOnFailure/Interval": "PT1M",
+        "RestartOnFailure/Count": "255",
+    }
+    assert {name: text_of(task, f"Settings/{name}") for name in wanted} == wanted
+
+
+@needs_cli
+def test_nw83_the_register_line_keeps_the_password_and_a_task_that_is_there(cfg, no_commands):
+    windows = Windows()
+    assert windows.setup() == 0
+    err = windows.err.getvalue()
+    (line,) = register_lines(err)
+    assert not {"/RP", "/RU", "/F"} & set(line.upper().split())
+    above = err[: err.index(line)]
+    assert "administrator" in above.splitlines()[-1]
+
+
+@needs_cli
+def test_the_report_names_the_other_lines_and_no_posix_command(cfg, no_commands):
+    """상태 · 끝내기 · 다시 시작 · 지우기 줄이 나오고 macOS · Linux 의 줄은 안 나온다(§4.8)."""
+    windows = Windows()
+    assert windows.setup() == 0
+    err = windows.err.getvalue()
+    for verb in ("Query", "End", "Run", "Delete"):
+        assert f'schtasks /{verb} /TN "{LABEL}"' in err
+    for word in ("launchctl", "systemctl", "loginctl", "cp -n", "rm -f", "chmod", "mode 600"):
+        assert word not in err
+    assert '"C:\\Tools\\rcm venv\\Scripts\\rcm.exe" doctor --role worker' in err
+    assert "worker.log" in err
+
+
+@needs_cli
+@pytest.mark.parametrize(
+    ("loaded", "said"), [(True, "already registered"), (None, "could not tell")]
+)
+def test_a_task_that_is_there_or_unknown_is_said(cfg, no_commands, loaded, said):
+    windows = Windows(loaded=loaded)
+    assert windows.setup() == 0
+    warnings = [w for w in windows.err.getvalue().splitlines() if w.startswith("warning:")]
+    assert any(said in w and LABEL in w for w in warnings), warnings
+
+
+def test_nw85_a_store_python_writes_nothing(cfg, no_commands):
+    windows = Windows(
+        base_prefix=r"C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_x64__q"
+    )
+    assert windows.setup() == 1
+    (line,) = windows.err.getvalue().splitlines()
+    assert "python.org" in line and "Python.Python.3.12" in line
+    assert windows.out.getvalue() == ""
+    assert [p for p in cfg.parent.rglob("*") if p.is_file()] == []
+
+
+def test_the_store_check_reads_a_whole_folder_name():
+    assert core.store_python(r"c:\users\me\appdata\local\microsoft\windowsapps\python.exe")
+    assert not core.store_python(r"C:\Program Files\Python312")
+    assert not core.store_python(r"C:\work\WindowsApps-old\py")
+
+
+@needs_cli
+def test_a_store_python_is_no_matter_for_a_client(cfg, no_commands):
+    windows = Windows(base_prefix=r"C:\Program Files\WindowsApps\P")
+    argv = ["--role", "client", "--yes", "--server", "http://192.0.2.10:8790"]
+    assert setup.run(setup.build_parser().parse_args(argv), windows.world) == 0
+
+
+@needs_cli
+def test_without_pythonw_there_is_nothing_to_register(cfg, no_commands):
+    windows = Windows(pythonw=lambda: None)
+    assert windows.setup() == 1
+    assert "pythonw.exe" in windows.err.getvalue()
+    assert not (cfg / "worker.toml").exists()
+
+
+@needs_cli
+def test_an_unreadable_account_writes_nothing(cfg, no_commands):
+    def unknown():
+        raise OSError(22, "fake")
+
+    windows = Windows(task_user=unknown)
+    assert windows.setup() == 1
+    assert "account" in windows.err.getvalue()
+    assert not (cfg / "worker.toml").exists()
+
+
+@needs_cli
+def test_a_config_path_the_scheduler_would_expand_is_refused(cfg, tmp_path, no_commands):
+    """작업 스케줄러는 명령 줄의 `%NAME%` 을 펼친다 — 지킴이가 다른 설정을 읽게 된다."""
+    windows = Windows()
+    assert windows.setup("--config", str(tmp_path / "a%TEMP%b" / "worker.toml")) == 2
+    assert "%TEMP%" in windows.err.getvalue()
+    assert not (tmp_path / "a%TEMP%b").exists()
+
+
+@pytest.mark.parametrize("bad", [r"C:\a%TEMP%b\w.toml", r"C:\a$(Arg0)\w.toml", "C:\\a\x01\\w.toml"])
+def test_a_task_never_holds_text_the_scheduler_changes(bad):
+    with pytest.raises(ValueError):
+        core.task_xml(command=PYTHONW, arguments=["--config", bad], user=SID, label=LABEL)
+
+
+def test_one_percent_sign_is_fine():
+    raw = core.task_xml(command=PYTHONW, arguments=["--config", r"C:\50% x"], user=SID, label=LABEL)
+    assert core.task_facts(raw).arguments == ("--config", r"C:\50% x")
+
+
+def test_task_facts_reads_back_what_setup_wrote():
+    words = ["-m", core.KEEPER_MODULE, "--config", r"C:\사용자 & 나\worker.toml"]
+    raw = core.task_xml(command=PYTHONW, arguments=words, user=SID, label=LABEL)
+    facts = core.task_facts(raw)
+    assert (facts.user, facts.logon, facts.run_level) == (SID, "S4U", "LeastPrivilege")
+    assert (facts.command, facts.arguments) == (PYTHONW, tuple(words))
+    assert facts == core.task_facts(raw.decode("utf-16"))  # 조회가 주는 글
+
+
+@pytest.mark.parametrize("raw", [b"", b"<Task>", b"<Other/>", "<Task/>"])
+def test_task_facts_refuses_what_is_not_a_task(raw):
+    with pytest.raises(ValueError):
+        core.task_facts(raw)
+
+
+def test_the_manager_of_windows_is_the_task_scheduler():
+    assert core.manager_of("win32") == core.TASK
+    assert core.service_file_name(LABEL, core.TASK) == f"{LABEL}.xml"
+    assert core.label_of_file(f"{LABEL}.xml") == (LABEL, core.TASK)
+
+
+# ── 이미 있는 작업 알아보기 ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def system_root(tmp_path, monkeypatch) -> Path:
+    tasks = tmp_path / "System32" / "Tasks"
+    tasks.mkdir(parents=True)
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    return tasks
+
+
+def test_a_task_without_a_file_is_absent(system_root, monkeypatch):
+    monkeypatch.setattr(setup, "_query", lambda argv: pytest.fail("nothing to ask"))
+    assert setup.service_loaded(core.TASK, LABEL) is False
+
+
+@pytest.mark.parametrize(("answer", "known"), [((0, ""), True), ((1, ""), None), (None, None)])
+def test_a_task_with_a_file_is_there_only_when_the_scheduler_says_so(
+    system_root, monkeypatch, answer, known
+):
+    (system_root / LABEL).write_text("x")
+    asked = []
+    monkeypatch.setattr(setup, "_query", lambda argv: asked.append(argv) or answer)
+    assert setup.service_loaded(core.TASK, LABEL) is known
+    (argv,) = asked
+    assert argv[1:] == ["/Query", "/TN", LABEL]
+    assert os.path.isabs(argv[0])
+
+
+def test_a_task_folder_nobody_can_see_is_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "_query", lambda argv: None)
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "gone"))
+    assert setup.service_loaded(core.TASK, LABEL) is None
+    monkeypatch.delenv("SystemRoot")
+    assert setup.service_loaded(core.TASK, LABEL) is None
+
+
+def test_the_scan_looks_only_at_this_accounts_home_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert setup.account_home() == tmp_path
+    assert setup.scan_homes() == [tmp_path]
+    places = [place for place, _root, _home in setup.service_places([tmp_path], {})]
+    assert places and all(place.is_relative_to(tmp_path) for place in places)
+    monkeypatch.delenv("USERPROFILE")
+    with pytest.raises(setup.SetupFailed, match="USERPROFILE"):
+        setup.scan_homes()
+
+
+# ── 쓰기: 진짜 Windows ────────────────────────────────────────────────────────
+
+
+@windows_only
+def test_nw69_the_written_worker_config_is_private(tmp_path):
+    path = tmp_path / "rcm" / "worker.toml"
+    setup.write_synced(path, b'token = "x"\n', 0o600)
+    acl = winrules.parse_sddl(winapi.read_sddl(path))
+    allowed = {winapi.full_sid(who) for who in acl.allowed}
+    assert allowed == {winapi.user_sid(), "S-1-5-18", "S-1-5-32-544"}
+    assert acl.protected  # 부모 폴더의 항목을 물려받지 않는다
+    assert path.read_bytes() == b'token = "x"\n'
+    setup.write_synced(path, b"two\n", 0o600)
+    assert path.read_bytes() == b"two\n"
+    assert winfiles.private_problem(path) is None
+    assert [p.name for p in path.parent.iterdir()] == ["worker.toml"]
+
+
+@windows_only
+def test_a_new_only_write_keeps_the_file_that_appeared(tmp_path):
+    path = tmp_path / "worker.toml"
+    setup.write_synced(path, b"one\n", 0o600, exclusive=True)
+    assert winfiles.private_problem(path) is None
+    with pytest.raises(FileExistsError):
+        setup.write_synced(path, b"two\n", 0o600, exclusive=True)
+    assert path.read_bytes() == b"one\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["worker.toml"]
+
+
+def powershell(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    exe = Path(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    argv = [str(exe), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+    argv += ["-File", str(script), *args]
+    return subprocess.run(
+        argv, capture_output=True, text=True, errors="replace", timeout=60, check=False
+    )
+
+
+#: 1 은 `TASK_VALIDATE_ONLY`, 2 는 `TASK_LOGON_S4U`. 검사만 하고 등록하지 않는다
+VALIDATE = """param($Name, $File)
+$ErrorActionPreference = 'Stop'
+$service = New-Object -ComObject Schedule.Service
+$service.Connect()
+$text = [IO.File]::ReadAllText($File)
+[void]$service.GetFolder('\\').RegisterTask($Name, $text, 1, $null, $null, 2)
+'accepted'
+"""
+
+
+@windows_only
+def test_nw84_windows_accepts_the_task_without_registering_it(tmp_path):
+    folder = tmp_path / "한글 폴더 & 나"
+    folder.mkdir()
+    name = f"rcm-validate-only-{uuid.uuid4().hex}"
+    raw = core.task_xml(
+        command=str(folder / "pythonw.exe"),
+        arguments=["-m", core.KEEPER_MODULE, "--config", str(folder / "worker.toml")],
+        user=winapi.user_sid(),
+        label=name,
+    )
+    (folder / "task.xml").write_bytes(raw)
+    script = tmp_path / "validate.ps1"
+    script.write_text(VALIDATE, encoding="utf-8-sig")
+    done = powershell(script, name, str(folder / "task.xml"))
+    assert (done.returncode, done.stdout.strip()) == (0, "accepted"), done.stderr
+    assert setup.service_loaded(core.TASK, name) is False
+
+
+@windows_only
+def test_this_python_has_a_windowless_twin():
+    found = setup.find_pythonw()
+    assert found is not None and Path(found).name.lower() == "pythonw.exe"
+
+
+# ── 지킴이 ────────────────────────────────────────────────────────────────────
+
+
+class Clock:
+    """손으로 미는 시계. `sleep` 이 시간을 민다."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class Spawner:
+    """워커를 띄우는 척한다. `runs` 는 (돈 시간, 종료 코드 또는 예외)이고 다 쓰면 종료 0 이다."""
+
+    def __init__(self, clock: Clock, runs, output: bytes = b"") -> None:
+        self.clock, self.runs, self.output = clock, list(runs), output
+        self.started: list[float] = []
+        self.ended: list[float] = []
+        self.argv: list[list[str]] = []
+        self.kwargs: list[dict] = []
+        self.closed = 0
+
+    def __call__(self, argv, **kwargs):
+        self.started.append(self.clock.now)
+        self.argv.append(list(argv))
+        self.kwargs.append(kwargs)
+        seconds, code = self.runs.pop(0) if self.runs else (0.0, 0)
+        if isinstance(code, BaseException):
+            self.ended.append(self.clock.now)
+            raise code
+
+        def wait():
+            self.clock.now += seconds
+            self.ended.append(self.clock.now)
+            return code
+
+        def close():
+            self.closed += 1
+
+        proc = SimpleNamespace(wait=wait, stdout=io.BytesIO(self.output), pid=4242)
+        return SimpleNamespace(proc=proc, terminate=lambda: True, close=close)
+
+    def waits(self) -> list[float]:
+        return [b - a for a, b in zip(self.ended, self.started[1:], strict=False)]
+
+
+def keep(tmp_path, spawner: Spawner, **kw) -> int:
+    kw.setdefault("environ", {"USERPROFILE": str(tmp_path)})
+    return worker_keeper.run(
+        r"C:\cfg\worker.toml",
+        spawn=spawner,
+        clock=spawner.clock,
+        sleep=spawner.clock.sleep,
+        **kw,
+    )
+
+
+def log_text(home: Path) -> str:
+    path = home / ".local" / "share" / "rcm-worker" / "worker.log"
+    return path.read_text(encoding="utf-8")
+
+
+def test_nw22_a_worker_that_died_is_started_again_after_ten_seconds(tmp_path):
+    spawner = Spawner(Clock(), [(0.0, 1)])
+    assert keep(tmp_path, spawner) == 0
+    (wait,) = spawner.waits()
+    assert 10.0 <= wait <= 12.0
+
+
+def test_nw56_a_worker_that_ended_with_0_stays_down(tmp_path):
+    spawner = Spawner(Clock(), [(3600.0, 0), (0.0, 0)])
+    assert keep(tmp_path, spawner) == 0
+    assert len(spawner.started) == 1
+
+
+def test_nw57_failures_that_come_quickly_wait_longer_up_to_five_minutes(tmp_path):
+    spawner = Spawner(Clock(), [(5.0, 2)] * 8)
+    assert keep(tmp_path, spawner) == 0
+    assert spawner.waits() == [10, 20, 40, 80, 160, 300, 300, 300]
+
+
+def test_a_worker_that_ran_a_minute_starts_the_waits_over(tmp_path):
+    spawner = Spawner(Clock(), [(1.0, 1), (1.0, 1), (60.0, 1), (1.0, 1), (1.0, 1)])
+    assert keep(tmp_path, spawner) == 0
+    assert spawner.waits() == [10, 20, 10, 10, 20]
+
+
+def test_a_worker_that_cannot_be_started_is_a_failure_to_try_again(tmp_path):
+    spawner = Spawner(Clock(), [(0.0, OSError(2, "gone")), (0.0, 1)])
+    assert keep(tmp_path, spawner) == 0
+    assert spawner.waits() == [10, 20]
+    assert "could not start the worker" in log_text(tmp_path)
+
+
+def test_the_worker_is_started_hidden_by_the_same_python(tmp_path):
+    spawner = Spawner(Clock(), [])
+    assert keep(tmp_path, spawner, python=r"C:\v\Scripts\python.exe") == 0
+    (argv,), (kwargs,) = spawner.argv, spawner.kwargs
+    assert argv == [
+        r"C:\v\Scripts\python.exe",
+        "-m",
+        "remote_ci_monitor.cli",
+        "worker",
+        "--config",
+        r"C:\cfg\worker.toml",
+    ]
+    assert kwargs["creationflags"] == winapi.CREATE_NO_WINDOW
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert spawner.closed == 1  # 남은 프로세스는 커널이 끝낸다
+
+
+def test_the_worker_python_is_the_console_one():
+    folder = PureWindowsPath(r"C:\v\Scripts")
+    assert worker_keeper.worker_python(str(folder / "pythonw.exe")) == str(folder / "python.exe")
+    assert worker_keeper.worker_python(str(folder / "PythonW.exe")) == str(folder / "python.exe")
+    assert worker_keeper.worker_python(str(folder / "python.exe")) == str(folder / "python.exe")
+
+
+@pytest.mark.parametrize("environ", [{}, {"USERPROFILE": ""}])
+def test_nw121_a_missing_profile_is_filled_for_the_worker(tmp_path, environ):
+    spawner = Spawner(Clock(), [])
+    assert keep(tmp_path, spawner, environ=environ, profile_dir=lambda: str(tmp_path)) == 0
+    (kwargs,) = spawner.kwargs
+    assert kwargs["env"]["USERPROFILE"] == str(tmp_path)
+    assert "worker exited with 0" in log_text(tmp_path)
+
+
+def test_the_profile_that_is_there_is_kept(tmp_path):
+    spawner = Spawner(Clock(), [])
+    environ = {"UserProfile": str(tmp_path), "PATH": "x"}
+    assert keep(tmp_path, spawner, environ=environ, profile_dir=lambda: pytest.fail("known")) == 0
+    env = spawner.kwargs[0]["env"]
+    assert (winrules.env_get(env, "USERPROFILE"), env["PATH"]) == (str(tmp_path), "x")
+    assert len([name for name in env if name.upper() == "USERPROFILE"]) == 1
+
+
+@pytest.mark.parametrize("answer", [OSError(5, "no"), ""])
+def test_nw135_without_a_profile_no_worker_is_started(tmp_path, monkeypatch, answer):
+    monkeypatch.chdir(tmp_path)
+
+    def profile_dir():
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    spawner = Spawner(Clock(), [])
+    assert keep(tmp_path, spawner, environ={}, profile_dir=profile_dir) == 1
+    assert spawner.started == []
+    assert list(tmp_path.iterdir()) == []  # 로그도 없다
+
+
+def test_the_worker_output_goes_to_the_log(tmp_path):
+    spawner = Spawner(Clock(), [], output="등록했습니다\nline two\n".encode())
+    assert keep(tmp_path, spawner) == 0
+    text = log_text(tmp_path)
+    assert text.index("등록했습니다\nline two\n") < text.index("worker exited with 0")
+
+
+def test_the_log_moves_on_at_the_limit_and_keeps_one_old_file(tmp_path):
+    log = worker_keeper.Log(tmp_path / "worker.log", limit=10)
+    for chunk in (b"a" * 8, b"b" * 8, b"c" * 8):
+        log.write(chunk)
+    log.close()
+    assert (tmp_path / "worker.log").read_bytes() == b"c" * 8
+    assert (tmp_path / "worker.log.1").read_bytes() == b"b" * 8
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_the_log_goes_on_from_the_size_it_finds(tmp_path):
+    (tmp_path / "worker.log").write_bytes(b"old" * 3)
+    log = worker_keeper.Log(tmp_path / "worker.log", limit=10)
+    log.write(b"new")
+    log.close()
+    assert (tmp_path / "worker.log").read_bytes() == b"new"
+    assert (tmp_path / "worker.log.1").read_bytes() == b"old" * 3
+
+
+def test_a_log_that_cannot_move_on_is_still_written(tmp_path, monkeypatch):
+    """누가 로그를 열고 있으면 이름을 못 바꾼다 — 워커의 출력은 그대로 이어 쓴다."""
+
+    def busy(*a, **k):
+        raise PermissionError(13, "busy")
+
+    monkeypatch.setattr(worker_keeper.os, "replace", busy)
+    log = worker_keeper.Log(tmp_path / "worker.log", limit=4)
+    log.write(b"aaaa")
+    log.write(b"bbbb")
+    log.close()
+    assert (tmp_path / "worker.log").read_bytes() == b"aaaabbbb"
+
+
+def test_a_log_nobody_can_write_does_not_stop_the_worker(tmp_path):
+    (tmp_path / ".local").write_text("a file, not a folder")
+    spawner = Spawner(Clock(), [(0.0, 1)], output=b"x" * 100_000)
+    assert keep(tmp_path, spawner) == 0
+    assert len(spawner.started) == 2
+
+
+def test_the_log_limit_is_ten_megabytes():
+    assert worker_keeper.LOG_LIMIT == 10_000_000
+
+
+def test_the_keeper_needs_the_config():
+    with pytest.raises(SystemExit) as stop:
+        worker_keeper.main([])
+    assert stop.value.code == 2
+
+
+def test_importing_the_keeper_opens_no_dll():
+    probe = (
+        "import ctypes, sys\n"
+        "opened = []\n"
+        "sys.addaudithook(lambda e, a: opened.append(a) if e == 'ctypes.dlopen' else None)\n"
+        "import remote_ci_monitor.worker_keeper\n"
+        "print(len(opened))\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    done = subprocess.run(
+        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "0"), done.stderr
+
+
+#: 진짜 지킴이 아래의 워커 자리: 첫 번은 손자를 남기고 3 으로, 다음은 0 으로 끝난다
+WORKER = """import os, subprocess, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+mark = os.path.join(here, "ran")
+if os.path.exists(mark):
+    print("second run")
+    sys.exit(0)
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(120)"],
+    creationflags=subprocess.DETACHED_PROCESS,
+)
+with open(mark, "w") as fh:
+    fh.write(str(child.pid))
+print("first run")
+sys.exit(3)
+"""
+
+
+@windows_only
+def test_a_real_keeper_restarts_a_real_worker_and_leaves_nothing(tmp_path):
+    script = tmp_path / "worker.py"
+    script.write_text(WORKER, encoding="utf-8")
+
+    def spawn(argv, **kwargs):
+        assert argv[1:3] == ["-m", "remote_ci_monitor.cli"]
+        return winproc.spawn([argv[0], str(script)], **kwargs)
+
+    environ = {**os.environ, "USERPROFILE": str(tmp_path)}
+    slept: list[float] = []
+    code = worker_keeper.run("x", environ=environ, spawn=spawn, sleep=slept.append)
+    assert (code, slept) == (0, [10.0])
+    text = log_text(tmp_path)
+    assert text.index("first run") < text.index("worker exited with 3") < text.index("second run")
+    pid = int((tmp_path / "ran").read_text())
+    deadline = time.monotonic() + 5
+    while winproc.look_up(pid).state != winproc.GONE and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert winproc.look_up(pid).state == winproc.GONE
