@@ -86,7 +86,9 @@ class FakeTreeClient:
         return self.manifest_doc
 
     @contextlib.contextmanager
-    def blobs(self, job_id: int, hashes: list[str]) -> Iterator[io.BytesIO]:
+    def blobs(
+        self, job_id: int, hashes: list[str], *, max_bytes: int | None = None
+    ) -> Iterator[io.BytesIO]:
         self.note("blobs", list(hashes))
         if self.blobs_error is not None:
             raise self.blobs_error
@@ -403,6 +405,27 @@ def test_sh51_a_blob_whose_content_is_not_its_name_is_never_cached(tmp_path):
     assert len(client.requested()) == 1
 
 
+def test_sh51_the_blob_request_carries_a_read_bound_made_from_the_manifest_sizes(tmp_path):
+    # SH51 — 서버가 말한 `Content-Length` 도 믿지 않는다: 읽을 바이트에 manifest 크기로 상한을 건다
+    class Spy(FakeTreeClient):
+        bounds: list[Any] = []
+
+        @contextlib.contextmanager
+        def blobs(
+            self, job_id: int, hashes: list[str], *, max_bytes: int | None = None
+        ) -> Iterator[io.BytesIO]:
+            self.bounds.append(max_bytes)
+            with super().blobs(job_id, hashes) as stream:
+                yield stream
+
+    client = Spy()
+    Spy.bounds = []
+    ws = materialize(worker_with(tmp_path, client, cache=cache_for(tmp_path)), tmp_path)
+    total = sum(len(d) for d in FILES.values())
+    assert tree_of(ws) == FILES and len(client.bounds) == 1
+    assert total <= client.bounds[0] <= 4 * total + 200_000
+
+
 def test_sh51_a_blob_member_bigger_than_the_manifest_says_is_refused(tmp_path):
     # SH51 — 크기도 믿지 않는다: manifest 가 말한 크기보다 큰 멤버는 끝까지 읽지 않고 되돌아간다
     client = FakeTreeClient()
@@ -426,7 +449,9 @@ def test_sh51_a_member_that_is_not_a_plain_file_is_refused(tmp_path):
     raw = buf.getvalue()
 
     @contextlib.contextmanager
-    def odd(job_id: int, hashes: list[str]) -> Iterator[io.BytesIO]:
+    def odd(
+        job_id: int, hashes: list[str], *, max_bytes: int | None = None
+    ) -> Iterator[io.BytesIO]:
         client.note("blobs", list(hashes))
         yield io.BytesIO(raw)
 

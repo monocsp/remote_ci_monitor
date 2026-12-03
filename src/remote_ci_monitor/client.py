@@ -103,6 +103,9 @@ PAIR_EXCHANGE_DEADLINE_SECONDS = 30.0
 PAIR_RESPONSE_MAX_BYTES = 4096
 #: 토큰 요청의 오류 본문을 읽는 상한(F62) — 서버의 `MAX_JSON_BODY` 와 같다
 CLIENT_ERROR_BODY_MAX = 65536
+#: 워커가 서버에서 받는 manifest 답의 상한(M11) — 서버가 manifest 를 검사하는 한도(항목 20만 개)
+#: 보다 넉넉하다. 넘으면 읽기를 멈춘다
+MAX_MANIFEST_ANSWER = 64 * 1024 * 1024
 #: 확인된 뒤에도 마지막 J1 에서 이만큼 지나면 다음 토큰 요청 앞에 hello(J14, 341)
 PAIR_REHELLO_SECONDS = 600.0
 #: 이름 URL 의 주소를 다시 푸는 간격과 한 번 푸는 시한(J14)
@@ -684,12 +687,13 @@ class _BlobStream:
     이고(tarfile 이 삼키지 못하는 예외라 그대로 올라간다), `finish()` 가 본문을 끝까지 읽어
     `Content-Length` 와 맞는지 본다."""
 
-    def __init__(self, resp: Any, inner: Client) -> None:
+    def __init__(self, resp: Any, inner: Client, max_bytes: int | None = None) -> None:
         raw = resp.headers.get("Content-Length")
         self._expected = int(raw) if raw and raw.isdigit() else None
         self._resp = resp
         self._inner = inner
         self._seen = 0
+        self._max = max_bytes
 
     def read(self, size: int = -1) -> bytes:
         try:
@@ -697,6 +701,8 @@ class _BlobStream:
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise self._inner._unreachable(e) from e
         self._seen += len(data)
+        if self._max is not None and self._seen > self._max:
+            raise ClientError(502, "the blob answer is larger than the manifest allows")
         return data
 
     def finish(self) -> None:
@@ -880,20 +886,35 @@ class WorkerClient:
     def manifest(self, job_id: int) -> Any:
         """`GET /worker/jobs/{id}/manifest` — 그 잡의 파일 목록 `{files, links}`(M11 §4.6). 세션은
         헤더로 싣는다. 본문이 JSON 이 아니면 502 `ClientError` 다."""
-        status, _, raw = self._inner._request(
-            "GET",
-            f"/worker/jobs/{job_id}/manifest",
-            timeout=max(self.timeout, 60.0),
-            extra_headers=self._session_headers(),
+        headers = {
+            "User-Agent": f"rcm/{__version__}",
+            "Accept": "application/json",
+            **(self._session_headers() or {}),
+        }
+        nonce = self._inner._auth(headers, force=True)
+        req = urllib.request.Request(
+            self.server + f"/worker/jobs/{job_id}/manifest", method="GET", headers=headers
         )
-        return _answer(status, raw)
+        try:
+            with self._inner._open(req, timeout=max(self.timeout, 60.0)) as resp:
+                raw = resp.read(MAX_MANIFEST_ANSWER + 1)  # 서버가 말한 크기를 믿지 않는다
+        except urllib.error.HTTPError as e:
+            raise self._inner._http_error(e, "GET", req, nonce, b"") from e
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            raise self._inner._unreachable(e) from e
+        if len(raw) > MAX_MANIFEST_ANSWER:
+            raise ClientError(502, "the manifest answer is too large")
+        return _answer(200, raw)
 
     @contextlib.contextmanager
-    def blobs(self, job_id: int, hashes: list[str]) -> Iterator[_BlobStream]:
+    def blobs(
+        self, job_id: int, hashes: list[str], *, max_bytes: int | None = None
+    ) -> Iterator[_BlobStream]:
         """`POST /worker/jobs/{id}/blobs` — 해시마다 내용을 멤버 이름 = 해시로 담은 tar.gz 를 흘려
         읽는 스트림(M11 §4.6). 본문은 `{"sha256": [...]}` 이고 세션은 헤더다(본문에 싣지 않는다).
         물려 받은 스트림은 `with` 안에서만 쓴다. 끊김(시간 초과 · 연결 오류 · 잘린 본문)은 상태 0
-        `ClientError` 다 — 읽는 쪽이 되돌아가기가 아니라 끊김으로 본다."""
+        `ClientError` 다 — 읽는 쪽이 되돌아가기가 아니라 끊김으로 본다. `max_bytes` 를 넘게 보내는
+        서버는 502 `ClientError` 다(서버가 말한 `Content-Length` 도 믿지 않는다)."""
         body = json.dumps({"sha256": list(hashes)}).encode()
         headers = {
             "User-Agent": f"rcm/{__version__}",
@@ -913,7 +934,7 @@ class WorkerClient:
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise self._inner._unreachable(e) from e
         with resp:
-            stream = _BlobStream(resp, self._inner)
+            stream = _BlobStream(resp, self._inner, max_bytes)
             yield stream
             stream.finish()  # 다 읽었는지 — 잘린 본문으로 캐시를 채우지 않는다
 

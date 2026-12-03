@@ -1130,6 +1130,15 @@ MUTANTS = (
             TC + "test_sh77_blobs_idle_for_more_than_seven_days_are_removed_after_a_job_too",
         ),
     ),
+    Mutant(
+        # 워커 클라이언트가 blob 답의 상한을 보지 않는다 — 서버가 말한 `Content-Length` 만 믿고
+        # 끝없이 읽는다
+        name="worker-client-ignores-the-blob-bound",
+        path="src/remote_ci_monitor/client.py",
+        old="        if self._max is not None and self._seen > self._max:\n",
+        new="        if False:\n",
+        tests=(WR + "test_sh26_the_worker_client_refuses_an_answer_bigger_than_the_bound",),
+    ),
     # ── M5p P2 — 보관함의 서버 · HTTP · 보안 (docs/m5p-workplan.md §10) ──
     Mutant(
         # 잡이 만든 파일이 웹 UI 와 같은 출처의 진짜 문서가 된다 — `.html` 하나가 토큰을 읽는다

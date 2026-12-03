@@ -358,7 +358,10 @@ class TreeCache:
         """`POST …/blobs` 한 번. 멤버는 이름이 요청한 해시이고 크기가 manifest 의 크기여야 한다."""
         want = set(hashes)
         got: set[str] = set()
-        with client.blobs(job_id, hashes) as stream:
+        # 서버가 말한 `Content-Length` 도 믿지 않는다 — manifest 가 말한 내용 크기의 두 배에
+        # 멤버마다 머리와 끝 블록의 몫을 더한 값까지만 읽는다(압축으로 줄어들 뿐 늘지 않는다)
+        bound = 2 * sum(declared[h] for h in hashes) + 2048 * len(hashes) + 65536
+        with client.blobs(job_id, hashes, max_bytes=bound) as stream:
             try:
                 with tarfile.open(fileobj=stream, mode="r|gz") as tf:
                     for member in tf:
@@ -459,7 +462,7 @@ class TreeCache:
         src = self.blob_path(sha)
         digest = hashlib.sha256()
         copied = 0
-        with src.open("rb") as fin:
+        with os.fdopen(os.open(src, os.O_RDONLY | _NOFOLLOW), "rb") as fin:
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as out:
                 while chunk := fin.read(_CHUNK):

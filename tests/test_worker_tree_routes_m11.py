@@ -335,3 +335,56 @@ def test_sh26_a_blob_prefix_that_leaves_the_blob_store_serves_nothing(srv):
     status, _headers, raw = post_blobs(srv, WORKER, jid, [h])
     assert status in (404, 409), raw
     assert b"planted" not in raw
+
+
+# ── 진짜 `WorkerClient` 로 같은 라우트를 부른다 ──────────────────────────────
+
+
+def real_client(srv: WorkerServer, who: str = WORKER):
+    """세션까지 맞춘 진짜 클라이언트 — 요청 도우미가 아니라 워커가 쓰는 코드로 부른다."""
+    from remote_ci_monitor import client as client_mod
+
+    wc = client_mod.WorkerClient(f"http://127.0.0.1:{srv.port}", srv.tokens[who])
+    wc.session_id = srv.session(who)
+    return wc
+
+
+def test_sh44_the_worker_client_reads_the_manifest_and_streams_the_blobs(srv):
+    # SH44 · SH89 — 클라이언트 쪽: 세션은 헤더로 가고(본문에 없다), 스트림은 끝까지 읽혀야 끝난다
+    jid = started(srv)
+    wc = real_client(srv)
+    doc = wc.manifest(jid)
+    assert {f["path"] for f in doc["files"]} == set(FILES) and set(doc) == {"files", "links"}
+    want = [sha(FILES["README.md"]), sha(FILES["bin/run.sh"])]
+    with wc.blobs(jid, want) as stream:
+        data = stream.read()
+    assert tar_names(data) == {sha(FILES[p]): FILES[p] for p in ("README.md", "bin/run.sh")}
+
+
+def test_sh26_the_worker_client_refuses_an_answer_bigger_than_the_bound(srv):
+    # SH26 — 서버가 말한 `Content-Length` 도 믿지 않는다: 상한을 넘게 보내면 502 `ClientError`
+    from remote_ci_monitor.client import ClientError
+
+    jid = started(srv)
+    wc = real_client(srv)
+    with pytest.raises(ClientError) as e:
+        with wc.blobs(jid, [sha(FILES["README.md"])], max_bytes=10) as stream:
+            while stream.read(4):
+                pass
+    assert e.value.status == 502
+
+
+def test_sh26_the_worker_client_turns_a_refusal_into_a_client_error_with_the_status(srv):
+    # SH26 — 4xx 는 상태 그대로 `ClientError`(워커가 되돌아가기로 읽는다), 본문 코드도 실린다
+    from remote_ci_monitor.client import ClientError
+
+    jid = started(srv)
+    wc = real_client(srv)
+    with pytest.raises(ClientError) as e:
+        with wc.blobs(jid, [sha(b"not in the manifest")]):
+            pass
+    assert e.value.status == 400 and e.value.body.get("code") == "blob_not_in_manifest"
+    srv.registered(OTHER_WORKER)
+    with pytest.raises(ClientError) as e2:
+        real_client(srv, OTHER_WORKER).manifest(jid)
+    assert e2.value.status == 403
