@@ -734,7 +734,7 @@ def test_lf33_a_refused_announce_exits_1_before_the_waiting_line(cfg):
     """LF33: `--server` 없는 기기의 첫 알림이 `EHOSTUNREACH`(macOS Local Network 거부)로 막힌다 —
     종료 1 과 Local Network 안내, 「waiting」 줄은 없고 코디네이터도 찾지 않는다."""
     assert "EHOSTUNREACH" in BLOCKED_CODES
-    announcer = Announcer(send_error=OSError(65, "No route to host"))
+    announcer = Announcer(send_error=OSError(errno.EHOSTUNREACH, "No route to host"))
     fake = Fake(announcer=announcer)
     assert go(fake, *worker()) == 1, fake.text
     err = fake.err.getvalue()

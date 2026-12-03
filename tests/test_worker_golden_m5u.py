@@ -235,6 +235,72 @@ def test_rw10_the_allowed_file_has_the_two_branches(allowed):
         assert path in typed, path
 
 
+LINUX_GPU = {
+    "util_pct": "<int>",
+    "mem_used_bytes": "<int>",
+    "mem_total_bytes": "<int>",
+    "source": "<str>",
+}
+
+
+def _linux(lines, *, host=None, memory=None, sample=None):
+    """골든(macOS) 줄을 Linux 워커가 보내는 꼴로 바꾼 사본. 인자는 그 위에 덮을 값이다."""
+    out = copy.deepcopy(lines)
+    for line in out:
+        body = line.get("body")
+        if not isinstance(body, dict):
+            continue
+        if "host" in body:
+            body["host"].update({"os_like": "<str>", "rosetta": "<null>"} | (host or {}))
+        if "host_sample" in body:
+            body["host_sample"]["memory"].update({"compressed_bytes": "<null>"} | (memory or {}))
+            body["host_sample"].update({"gpu": dict(LINUX_GPU)} | (sample or {}))
+    return out
+
+
+NO_GPU = {"gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"host": {"os_like": "<null>"}}, {"sample": NO_GPU}],
+    ids=["nvidia", "no-id-like", "no-gpu"],
+)
+def test_rw10_a_linux_worker_matches_the_golden_recorded_on_macos(success, allowed, changes):
+    # 첫 Linux 전체 실행: Linux 에 없는 값(Rosetta · 압축 메모리)과 있는 값(ID_LIKE · GPU 메모리
+    # 크기)이 macOS 골든과 달라 열한 시나리오가 빨갰다. 배포판은 ID_LIKE 가, 머신은 GPU 가 없을 수
+    # 있다
+    actual = _linux(success, **changes)
+    assert wg.compare(success, actual, allowed, platform="linux") == []
+    assert wg.compare(success, actual, allowed) != []  # macOS 의 대조는 그대로 엄격하다
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"host": {"rosetta": "<bool>"}},  # Linux 는 Rosetta 를 모른다고 보낸다
+        {"host": {"os_like": "<list>"}},
+        {"host": {"arch": "<null>"}},  # 표에 없는 칸은 골든과 그대로 견준다
+        {"memory": {"compressed_bytes": "<int>"}},
+        {"memory": {"used_bytes": "<null>"}},
+        {"sample": {"gpu": LINUX_GPU | {"mem_total_bytes": "<null>"}}},
+        {"sample": {"gpu": LINUX_GPU | {"mem_total_bytes": "<str>"}}},
+        {"sample": {"gpu": LINUX_GPU | {"name": "<str>"}}},
+        {"sample": {"gpu": dict(reversed(LINUX_GPU.items()))}},  # 안쪽 키의 순서
+        {"sample": {"gpu_note": "<str>"}},  # GPU 값이 있으면 이유가 없다
+        {"sample": NO_GPU | {"gpu_note_code": "<null>"}},  # GPU 가 없으면 이유가 있다
+    ],
+)
+def test_rw10_another_form_from_a_linux_worker_is_still_a_difference(success, allowed, changes):
+    actual = _linux(success, **changes)
+    problems = wg.compare(success, actual, allowed, platform="linux")
+    assert any("values not in the golden" in p for p in problems), problems
+
+
+def test_rw10_a_linux_worker_that_sends_the_macos_forms_is_a_difference(success, allowed):
+    assert wg.compare(success, success, allowed, platform="linux") != []
+
+
 def test_rw10_the_version_is_asserted_separately():
     # 등록 `version` 과 User-Agent 꼬리는 도는 빌드의 버전과 같아야 한다
     body = json.dumps({"version": "0.0.1"}).encode()
@@ -364,7 +430,8 @@ def test_rw10_the_python_worker_still_matches_the_golden(scenario, tmp_path, all
     assert not any("worker_impl" in json.loads(r["body"]) for r in registers), registers
     assert wg.version_problems(rec.records, __version__) == []
     assert wg.connection_problems(rec.records) == []
-    assert wg.compare(wg.read_golden(scenario), rec.lines, allowed) == []
+    golden = wg.read_golden(scenario)
+    assert wg.compare(golden, rec.lines, allowed, platform=rec.platform) == []
     # 디스크 · 횟수 · 순서까지 — `--check` 와 같은 함수다(P3 MED1 · MED2)
     assert wg.recording_problems(rec, allowed) == []
 

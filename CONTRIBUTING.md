@@ -16,7 +16,9 @@ scripts/smoke_install.sh                # the README setup on a fresh venv (buil
 The required check is the commit status `rcm/ci`, posted by the build machine's rcm job `rcm-ci`.
 A watcher on the build machine submits that job for every same-repository pull request head and
 every push to `dev` within a minute (`.rcm/ci.toml`); run `rcm run rcm-ci --source git_ref --ref
-<branch>` by hand only when no `rcm/ci` status appears. GitHub Actions (`ci.yml`: Ubuntu
+<branch>` by hand only when no `rcm/ci` status appears. A pull request that changes only documents
+gets a short check, and files that already passed are not tested again ([what `rcm/ci`
+runs](#what-rcmci-runs)). GitHub Actions (`ci.yml`: Ubuntu
 3.11 and 3.13, macOS 3.13, the install smoke and gitleaks) runs only by hand
 (`workflow_dispatch`), when the owner asks because the build machine is down.
 
@@ -31,6 +33,63 @@ tools, from the worktree's `.venv`: `./.venv/bin/python tools/scenario_trace.py 
 checks a plan's scenario IDs against the tests, and
 `./.venv/bin/python tools/redgreen.py --fix <sha> --test <node id>` proves a regression test was red
 before a fix.
+
+### What `rcm/ci` runs
+
+`rcm-ci` does not test again what is already tested. This applies once the owner has installed the
+script and the preset input described at the end of this section; until then every step runs each
+time. The job looks for an ancestor of the commit whose own latest `rcm/ci` is green and compares
+the files:
+
+| what differs from that green ancestor | what runs | the status says |
+|---|---|---|
+| nothing — a merge into `dev` with the same files as the tested head | gitleaks | `same files as <sha> · …` |
+| only documents: `*.md` in the root, `LICENSE`, `docs/`, `*.md` under `.claude/`, `tests/test_docs_*.py` | ruff, the tests that read documents, the web tests, the wheel, the install smoke, gitleaks; not `scripts/mutcheck.py` | `documents only since <sha> · …` |
+| anything else, or anything it could not read | every step | `rcm job <N> passed` |
+
+Seven days after the last run of every step, every step runs again: a short run never extends that
+limit. The decision is made by the copy of `tools/ci_plan.py` that is on `origin/dev`, so a pull
+request cannot judge itself. A docs test that `scripts/mutcheck.py` or another test file uses counts
+as code.
+
+To run every step anyway, give the preset its input:
+
+```sh
+cd ~ && rcm run rcm-ci --source git_ref --ref <branch> -f plan=full --no-wait
+```
+
+**A test that reads a document belongs in `tests/test_docs_*.py` or in `tests/doc_readers.txt`**,
+because a documents-only pull request runs nothing else. `tests/conftest.py` fails a test that reads
+one and is not in the list, and names the line to add; it also fails the run when a listed line reads
+no document any more. That second check needs a complete run of the line's tests: a run narrowed with
+`-k`, `-m`, `--deselect`, `--lf`, `--sw` or a node that is not a line of the list does not judge it,
+nor does a line with a skipped test. Name the whole file (`tests/test_x.py`), or one test
+(`tests/test_x.py::test_y`) when the rest of the file is slow and reads no document. The guard sees
+this process's own reads and judges a command by its words (a document's path, `pip wheel .`,
+`git grep` in the checkout). It does not see a document that a child process opens on its own, nor a
+bare `Path.exists()`: list such a test by hand.
+
+The build machine runs an installed copy of `scripts/ci/rcm-ci.sh`, so a change to that file does
+nothing until the owner installs it, after the merge, from any checkout of this repository:
+
+```sh
+D=~/.config/rcm/scripts && git fetch -q origin && git show origin/dev:scripts/ci/rcm-ci.sh > "$D/rcm-ci.sh.new" && bash -n "$D/rcm-ci.sh.new" && chmod 755 "$D/rcm-ci.sh.new" && cp -p "$D/rcm-ci.sh" "$D/rcm-ci.sh.bak-$(date +%Y%m%d-%H%M%S)" && mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
+```
+
+The last step is a rename: bash reads a script while it runs, and a job that is running keeps the old
+file it has open. Never copy over `rcm-ci.sh` itself. To go back, `mv` the `.bak-` file the same way.
+The `rcm-ci` preset in the server's config needs two things with it, then `rcm reload --dry-run` and
+`rcm reload`: `sample = false`, so that short runs do not pull the estimate down, and the input above.
+
+```toml
+# in the [[presets]] table named "rcm-ci"
+sample = false
+
+[[presets.inputs]]
+name = "plan"
+type = "choice"
+choices = ["auto", "full"]
+default = "auto"
 
 ## The Linux check job
 
@@ -68,6 +127,7 @@ virtual environment is made when one of them needs it):
 
 ```sh
 RCM_CI_STEPS=lint,web bash scripts/ci/linux_checks.sh
+
 ```
 
 ## House rules

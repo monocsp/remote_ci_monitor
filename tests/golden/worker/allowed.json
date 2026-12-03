@@ -1,5 +1,5 @@
 {
-  "about": "M5u §4.1 — allowed differences for the worker wire golden (tests/worker_golden.py). typed_values: paths whose value is compared by type only (key names and order are still compared). rust_only_keys: body keys only the Rust worker sends, dropped from the actual side when a Rust run is compared. nullable_values: path (no *) -> the type name there; <null> on either side reads as that type, because some machines cannot read the value (a virtual Mac's ioreg reports no GPU utilization). Any other type still differs.",
+  "about": "M5u §4.1 — allowed differences for the worker wire golden (tests/worker_golden.py). typed_values: paths whose value is compared by type only (key names and order are still compared). rust_only_keys: body keys only the Rust worker sends, dropped from the actual side when a Rust run is compared. nullable_values: path (no *) -> the type name there; <null> on either side reads as that type, because some machines cannot read the value (a virtual Mac's ioreg reports no GPU utilization). Any other type still differs. platform_values: what a platform other than the one the golden was recorded on (macOS) sends instead, keyed by sys.platform. At each object path in at, the named keys must have exactly one of the any_of forms; the macOS form is then a difference on that platform.",
   "typed_values": [
     "headers.user-agent",
     "headers.authorization",
@@ -32,5 +32,36 @@
   "nullable_values": {
     "body.host_sample.gpu.util_pct": "<int>",
     "body.host_sample.gpu.mem_used_bytes": "<int>"
+  },
+  "platform_values": {
+    "linux": [
+      {
+        "at": "body.host",
+        "any_of": [
+          {"os_like": "<str>", "rosetta": "<null>"},
+          {"os_like": "<null>", "rosetta": "<null>"}
+        ]
+      },
+      {
+        "at": "body.host_sample.memory",
+        "any_of": [{"compressed_bytes": "<null>"}]
+      },
+      {
+        "at": "body.host_sample",
+        "any_of": [
+          {
+            "gpu": {
+              "util_pct": "<int>",
+              "mem_used_bytes": "<int>",
+              "mem_total_bytes": "<int>",
+              "source": "<str>"
+            },
+            "gpu_note": "<null>",
+            "gpu_note_code": "<null>"
+          },
+          {"gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"}
+        ]
+      }
+    ]
   }
 }
