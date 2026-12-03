@@ -22142,6 +22142,246 @@ MUTANTS = (
             "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
         ),
     ),
+    # ── M7 PR2 — 어디로 보냈을지를 적는다 (docs/m7-workplan.md §7.2) ──
+    Mutant(
+        # 다른 컴퓨터에서 빌려 온 예상(`measured_other`)이나 표본 하나로도 양보한다
+        name="m7-borrowed-history-counts",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="        if each.source != SOURCE_MEASURED or each.sample_count < MIN_SAMPLES:\n",
+        new="        if each.sample_count < MIN_SAMPLES:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk27_a_borrowed_history_never_counts_as_a_reason_to_yield",
+            "tests/test_routing_m7.py::"
+            "test_pk27_a_host_without_its_own_history_is_a_borrowed_estimate_in_the_options",
+        ),
+    ),
+    Mutant(
+        # 낡은 CPU 표본의 나이를 지금과 하루 어긋나게 재서 늘 신선하다고 한다 — 낡은 표본이 `ok`
+        # 가 된다
+        name="m7-stale-cpu-counts-as-idle",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                    now=now,\n"
+            "                    cfg=self.admission_config(remote=w.worker is not None),\n"
+        ),
+        new=(
+            "                    now=now - timedelta(days=1),\n"
+            "                    cfg=self.admission_config(remote=w.worker is not None),\n"
+        ),
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk26_the_other_computers_sample_age_at_the_threshold_is_known_one_second_more_is_not",
+        ),
+    ),
+    Mutant(
+        # 예상을 넘긴 · 멈춘 · 끊긴 잡이 앞에 있는 레인이 비는 시각을 믿는다
+        name="m7-overdue-lane-trusted",
+        path="src/remote_ci_monitor/core/queue.py",
+        old="        if holder_lane is not None and (est.overdue or est.stuck or unreachable):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk76_a_lane_behind_a_job_that_ran_over_is_not_trusted_and_nobody_yields_to_it",
+        ),
+    ),
+    Mutant(
+        # 끝을 모르는 후보의 남은 초를 0 으로 적는다 — 「이미 끝났다」로 읽힌다
+        name="m7-unknown-finish-zero",
+        path="src/remote_ci_monitor/core/routing.py",
+        old=(
+            "    if opt.end is None:\n"
+            "        return None\n"
+            "    return max(0, round(_seconds(now, opt.end)))\n"
+        ),
+        new=(
+            "    if opt.end is None:\n"
+            "        return 0\n"
+            "    return max(0, round(_seconds(now, opt.end)))\n"
+        ),
+        tests=(
+            "tests/test_routing_m7.py::test_pk38_an_unknown_second_is_null_in_the_record_not_zero",
+        ),
+    ),
+    Mutant(
+        # 노는 원격 레인이 10초 넘게 묻지 않았는데도 양보의 상대로 친다
+        name="m7-silent-lane-is-a-target",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if not _lane_is_heard(target, now, lanes):  # 8\n",
+        new="    if False:  # 8\n",
+        tests=("tests/test_routing_m7.py::test_pk105_a_silent_idle_remote_lane_is_not_a_target",),
+    ),
+    Mutant(
+        # `expected_lane` 에 큐 계산이 놓은 레인이 아니라 마지막으로 훑은 레인을 싣는다
+        name="m7-expected-lane-last-seen",
+        path="src/remote_ci_monitor/core/queue.py",
+        old="                chosen=chosen,\n",
+        new="                chosen=key,\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk93_expected_lane_is_the_lane_the_queue_calculation_placed_the_job_on",
+        ),
+    ),
+    Mutant(
+        # 모르는 `cpu_pct` 를 0 으로 적는다 — 「한가하다」로 읽힌다
+        name="m7-unknown-cpu-zero",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if worst == CPU_UNKNOWN:\n        return CpuState(CPU_UNKNOWN, None)\n",
+        new="    if worst == CPU_UNKNOWN:\n        return CpuState(CPU_UNKNOWN, 0.0)\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk95_the_cpu_number_is_the_window_maximum_and_unknown_is_null_not_zero",
+        ),
+    ),
+    Mutant(
+        # 같은 `concurrency_group` 의 다른 대기 잡이 있어도 양보한다(조건 9 를 뺀다)
+        name="m7-yield-ignores-group-queue",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if group_queued:  # 9\n",
+        new="    if False:  # 9\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk98_a_job_whose_group_has_another_waiting_job_is_not_yielded",
+            "tests/test_routing_m7.py::"
+            "test_pk98_the_plan_sees_another_waiting_job_of_the_same_group",
+        ),
+    ),
+    Mutant(
+        # `error` 를 걸은 컴퓨터(`host`)가 아니라 걸은 워커의 이름으로 후보를 찾는다 — 같은
+        # 컴퓨터의 다른
+        # 워커가 집으면 후보를 못 찾아 `error` 가 비고 `net` 이 null 이 된다
+        name="m7-error-uses-best-worker",
+        path="src/remote_ci_monitor/core/routing.py",
+        old='        took = next((o for o in options if o.get("host") == took_host), None)\n',
+        new=(
+            "        took = next(\n"
+            '            (o for o in options if o.get("machine") == rec.get("took")), None\n'
+            "        )\n"
+        ),
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk100_error_is_measured_on_the_candidate_of_the_computer_that_took_the_job",
+        ),
+    ),
+    # 명세 표에 없던 것을 지키는 변이(PR2 가 구현하며 정한 동작)
+    Mutant(
+        # 득실 숫자가 문턱을 한 칸 일찍 넘긴다 — `decided` 50 · `moved` 20 이 아직 모자란 것으로
+        # 읽힌다
+        name="m7-ready-boundary-off-by-one",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if net is None or decided < READY_DECIDED or moved < READY_MOVED:\n",
+        new="    if net is None or decided <= READY_DECIDED or moved <= READY_MOVED:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk77_ready_needs_fifty_decided_and_twenty_moved_and_a_positive_net",
+        ),
+    ),
+    Mutant(
+        # `error` 를 못 쟀는데도 문턱만 넘으면 켜도 된다고 한다(`net` 이 null 인데 `yes`/`no`)
+        name="m7-ready-ignores-an-unmeasured-error",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if net is None or decided < READY_DECIDED or moved < READY_MOVED:\n",
+        new=(
+            "    if decided < READY_DECIDED or moved < READY_MOVED:\n"
+            "        return READY_NOT_ENOUGH\n"
+            "    if net is None:\n"
+            "        return READY_YES\n"
+            "    if False:\n"
+        ),
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk77_a_non_positive_net_is_no_and_an_unmeasurable_error_is_not_enough",
+        ),
+    ),
+    Mutant(
+        # 60초 이득을 「60초 넘게」로 읽는다 — 정확히 60초 일찍 끝나는 컴퓨터에는 양보하지 않는다
+        name="m7-gain-boundary-excludes-sixty",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if here.state != CPU_BUSY and gain < MIN_GAIN_SECONDS:\n",
+        new="    if here.state != CPU_BUSY and gain <= MIN_GAIN_SECONDS:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk75_the_gain_boundary_is_sixty_seconds_when_the_asker_is_idle",
+        ),
+    ),
+    Mutant(
+        # 기록 한 줄을 못 써도 claim 이 500 으로 선다
+        name="m7-record-failure-stops-the-claim",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except Exception as e:  # noqa: BLE001 — 위 docstring\n"
+            '            self.log(f"job {job.id}: routing not recorded: {type(e).__name__}")\n'
+        ),
+        new=(
+            "        except KeyError as e:  # noqa: BLE001 — 위 docstring\n"
+            '            self.log(f"job {job.id}: routing not recorded: {type(e).__name__}")\n'
+        ),
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_pk78_a_failing_write_does_not_change_the_claim_and_logs_once",
+        ),
+    ),
+    Mutant(
+        # 계획을 못 만들면 claim 이 선다
+        name="m7-plan-failure-stops-the-claim",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except Exception as e:  # noqa: BLE001 — 기록 때문에 claim 이 멈추면 안 된다\n"
+        ),
+        new="        except KeyError as e:  # noqa: BLE001 — 기록 때문에 claim 이 멈추면 안 된다\n",
+        tests=(
+            "tests/test_routing_m7.py::test_a_plan_that_cannot_be_built_does_not_stop_the_claim",
+        ),
+    ),
+    Mutant(
+        # 상태 문서의 선택을 못 만들면 문서 전체가 500 이 된다
+        name="m7-choice-failure-breaks-the-status-document",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except Exception as e:  # noqa: BLE001\n"
+            '            self._routing_failed("status", e)\n'
+        ),
+        new=(
+            "        except KeyError as e:  # noqa: BLE001\n"
+            '            self._routing_failed("status", e)\n'
+        ),
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_a_status_document_still_goes_out_when_the_choice_cannot_be_built",
+        ),
+    ),
+    Mutant(
+        # 프리셋 목록을 두 번 읽는다(두 읽기 사이에 reload 가 끼면 KeyError)
+        name="m7-refresh-paths-reads-the-presets-twice",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        for p in presets:\n            key = (p.name, tuple(p.argv))\n",
+        new="        for p in self.config.presets:\n            key = (p.name, tuple(p.argv))\n",
+        tests=("tests/test_routing_m7.py::test_refresh_preset_paths_reads_the_preset_list_once",),
+    ),
+    Mutant(
+        # 이 컴퓨터에 영영 오지 않는 프리셋의 도구도 「적용되는 프로브」로 센다
+        name="m7-applying-counts-a-preset-that-never-comes",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            if not (view is not None and self._never_comes(p, os_name))\n",
+        new="            if True\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_the_server_does_not_count_the_tools_of_a_preset_that_cannot_come_to_this_computer",
+        ),
+    ),
+    Mutant(
+        # 워커 doctor 가 오지 않는 프리셋의 도구도 「설치할 것」에 올린다
+        name="m7-doctor-installs-for-a-preset-that-never-comes",
+        path="src/remote_ci_monitor/doctor.py",
+        old=(
+            "            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, os_name):\n"
+        ),
+        new="            if row.applies != dc.APPLIES_OTHER_POOL:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_doctor_does_not_ask_to_install_what_a_preset_that_cannot_come_needs",
+        ),
+    ),
 )
 
 
