@@ -651,6 +651,8 @@ def _client_fail(client: Client, what: str, e: ClientError) -> int:
 
 
 def _print_json(obj: Any) -> None:
+    if winapi.IS_WINDOWS and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # 터미널이어도 UTF-8 이다
     print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), flush=True)
 
 
@@ -2933,7 +2935,10 @@ def cmd_top(args: argparse.Namespace) -> int:
                 text = f"━━━ rcm · {client.server} · {label}: {e.message}\n"
                 doc = None
             else:
-                text = render(doc, tz=_local_tz())
+                tz = _local_tz()
+                if winapi.IS_WINDOWS:  # 이름을 찾은 시간대만 그 이름으로 찍는다(M5y 결정 466)
+                    tz = _tz_named(doc.get("display_timezone"))
+                text = render(doc, tz=tz)
             if args.json:
                 _print_json(doc)
                 return 0
@@ -7214,9 +7219,26 @@ def _refused_on_windows(args: argparse.Namespace) -> str | None:
     return winrules.not_supported(what) if what else None
 
 
+def _windows_output() -> None:
+    """Windows 의 파이프와 파일에는 UTF-8 로 쓴다(M5y 결정 465). 기본은 그 컴퓨터의 코드 페이지라
+    `—` 하나에 명령이 예외로 끝난다. 터미널은 인코딩을 그대로 두고 못 쓰는 글자만 바꾼다."""
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue  # 창 없는 프로세스의 None 이거나 부른 프로그램이 바꿔 끼운 것
+        if not stream.isatty():
+            # mutcheck: win-pipe-keeps-the-code-page
+            stream.reconfigure(encoding="utf-8", errors="replace")
+            continue
+        stream.reconfigure(errors="replace")
+        with contextlib.suppress(OSError, ValueError):
+            winapi.enable_ansi(stream.fileno())
+
+
 def main(argv: list[str] | None = None) -> int:
     """콘솔 스크립트의 진입. 인자 목록을 넘겨 부르면(시험 · 다른 프로그램 안) 따라가지 않는다 —
     남의 프로세스를 exec 로 갈아치우면 안 된다(결정 162)."""
+    if winapi.IS_WINDOWS:
+        _windows_output()
     return _main(argv, follow_enabled=argv is None, execve=os.execve)
 
 
