@@ -7,6 +7,14 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **This repository's checks can run on a Linux worker as an extra rcm job.**
+  `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
+  a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
+  posts no commit status, so its failure does not block a merge, and it exits 75 instead of 1 when
+  the machine could not run the checks. See
+  [the Linux check job](CONTRIBUTING.md#the-linux-check-job).
+
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
   needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the
