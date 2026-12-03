@@ -366,16 +366,140 @@ Now prove the whole path before you trust it with real work:
 
 Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` still exits 0.
 
+### Windows
+
+rcm runs on Windows 11 itself: it can send jobs, and it can run them as a worker. The coordinator,
+the machine that keeps the queue, stays on macOS or Linux (WSL counts as Linux). Its commands stop
+at once on Windows, before they write anything, with one line and exit 2:
+
+```
+rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+```
+
+**On Windows itself, or inside WSL?** Decide by what the jobs need:
+
+| | on Windows itself | [inside WSL](#windows-wsl) |
+|---|---|---|
+| sending jobs | yes | yes |
+| jobs it can run | Windows programs: `.exe`, `.cmd`, PowerShell, Python | Linux programs, and scripts for `sh` or `bash` |
+| installing it | the steps below | a script does it |
+
+You can have both on one computer. rcm sees two machines then, so a
+[`concurrency_scope = "host"`](configuration.md#concurrency-groups-across-machines-concurrency_scope)
+group lets each of them run a job at the same time.
+
+1. **Python and git.** In PowerShell. The Python from the Microsoft Store does not work for a worker,
+   and setup refuses it.
+
+   ```powershell
+   winget install --id Python.Python.3.12
+   winget install --id Git.Git
+   ```
+
+2. **rcm.** There is no one-line installer for a worker on Windows itself yet, so install rcm by hand.
+   Open a new PowerShell window first, and another one after `ensurepath`:
+
+   ```powershell
+   py -m pip install --user pipx
+   py -m pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+   Following the server's version does not work on Windows itself yet, so install the release the
+   server runs (add `@v<version>` to that address) and do it again after each upgrade of the server,
+   with the worker stopped. Windows itself needs a release after v0.15.1: that one and older ones do
+   not run a worker here.
+3. **To send jobs.** Run `rcm pair --client` on the coordinator. It prints a one-time code. Then here:
+
+   ```powershell
+   rcm setup --role client --pair --server http://192.0.2.10:8787
+   rcm check
+   ```
+
+4. **To run jobs.** Run `rcm pair --worker --pool windows` on the coordinator, then the lines below.
+   A pool of its own keeps the jobs of the other machines' pools away from this computer. A preset with
+   `placement = "any-capable"` can still come when its tools are here.
+
+   ```powershell
+   rcm setup --role worker --pair --lanes 1 --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   To try it first, run `rcm worker` in this window. Ctrl-C stops it.
+5. **Start it with Windows.** setup wrote a task file and printed a line like this one. Copy the line
+   it printed into an administrator PowerShell window, once:
+
+   ```powershell
+   schtasks /Create /TN 'com.remote-ci-monitor.worker' /XML '<the file setup wrote>'
+   ```
+
+   The task is written to start the worker at once and each time Windows starts, as your account,
+   without a stored password and without administrator rights. The task has not been tried for real yet
+   (see "Not verified" below). setup also printed the lines that show, stop, start and
+   remove it. Stopping the task kills the running jobs. The log is
+   `%USERPROFILE%\.local\share\rcm-worker\worker.log`.
+6. **A first job.** Add a preset to `server.toml` on the coordinator and run `rcm reload` there:
+
+   ```toml
+   [[presets]]
+   name = "windows-test"
+   pool = "windows"
+   argv = ["python", "-m", "unittest"]
+   requires = ["python"]
+   timeout_seconds = 1200
+   ```
+
+   Then `rcm run windows-test` in your project folder, from any computer. `rcm doctor --role worker`
+   on the worker says which presets would come to it and which tools are missing.
+
+#### How jobs run on Windows
+
+- **`sh` and `bash` must exist.** A preset that starts with `sh` or `bash`, such as `ok` in the
+  starter config, needs that program on the worker's `PATH`. rcm does not take the `bash.exe` that
+  opens WSL for it. Windows cannot start a `.sh` file by itself either. Give such jobs to a worker
+  inside WSL.
+- **`.cmd` and `.bat` tools read their arguments twice.** `cmd.exe` reads `& | < > ^ %` in the
+  preset's `argv` again, so leave those characters out when the program is a `.cmd` or `.bat` file.
+  Job inputs are not affected: they arrive as environment variables.
+- **A job ends as a whole.** When its command ends, everything it started ends too, a build daemon
+  included. The same happens when the worker stops or dies. A cancelled job gets Ctrl-Break and the
+  worker's `grace_seconds` before it is killed.
+- **Names Windows cannot hold.** `aux.txt`, `a:b`, a name that ends with a dot, or `Readme.md` next to
+  `readme.md`: a job with such a file fails before its command runs, and its log names the file. The
+  same goes for a path that is too long while Windows has long paths turned off, and for a symbolic
+  link when the account may not create one (Developer Mode allows it).
+- **Artifacts have mode 0644.** A script or program you fetch on macOS or Linux needs `chmod +x`.
+- **Line ends.** A `git_ref` job gets the files as they are in git. `rcm run` sends them as they are on
+  your disk, with CRLF if your git made it so. `*.sh text eol=lf` in `.gitattributes` keeps shell
+  scripts working.
+- **A new tool needs a restart of the task.** A program you installed later is found only after the
+  stop and start lines.
+- **A worker started by the task has no screen.** A test that opens a window may fail there. Run
+  `rcm worker` in a window of your own for those. It may also be without network drives and the git
+  password Windows keeps for you; a private repository needs a `token_file` in its `[[repos]]`.
+
+#### Other differences on Windows
+
+- **The host card** shows `—` for the load, because Windows has no load average, and lists no top
+  processes. The first sample after a start has no CPU value. The next one does.
+- **Files with a token** can be opened by you, SYSTEM and administrators only. When another account can
+  open one, rcm does not read it and prints the `icacls` line that repairs it.
+- **Garbled text in Windows PowerShell 5.1.** rcm writes UTF-8 into a pipe, and that PowerShell reads it
+  in another encoding. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first. Text printed
+  straight to the window is fine.
+- **`--notify`** shows nothing on Windows. It prints one warning line.
+
+**Not verified.** A worker and a client were run from a terminal on one Windows 11 computer (x64)
+against a test coordinator: pairing, jobs, artifacts and cancelling. The task has not been registered
+for real yet, so starting without a sign-in is written but not verified over a real restart of Windows,
+and neither are sign-out, sleep and a battery. Windows 10, Windows Server and ARM were not tried.
+
 ### Windows (WSL)
 
-rcm does not run on Windows itself. A session on a Windows computer runs rcm inside WSL, as a
-client of a build machine on the network. The same computer can also run jobs, as
-[a worker inside WSL](#a-windows-computer-as-a-worker-in-one-run). Started on Windows itself, rcm
-stops at once with one line and exit 2:
-
-```
-rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
-```
+This is the other way to use a Windows computer, next to [rcm on Windows itself](#windows): rcm runs
+inside WSL as an ordinary Linux program, as a client of a build machine on the network. The same
+computer can also run jobs, as [a worker inside WSL](#a-windows-computer-as-a-worker-in-one-run).
+Choose it when your jobs are scripts for `sh` or `bash`.
 
 1. **Ubuntu in WSL2, on Windows 11.** rcm needs Python 3.11.4 or newer inside WSL. Ubuntu 24.04
    ships Python 3.12 and works. Ubuntu 22.04 ships Python 3.10 and does not.

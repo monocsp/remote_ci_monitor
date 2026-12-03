@@ -35,7 +35,7 @@
 
 - 특정 머신·계정·팀 규약·팀 명령을 코드에 박지 않는다. 금지 예: 특정 러너 이름, 시간대 KST 고정, 팀 CI 스크립트 이름, 시뮬레이터·Flutter 가정. **실행할 명령은 전부 설정의 프리셋**으로 받고, 참고 팀의 프리셋은 `examples/` 에만 둔다.
 - 핵심 경로(제출·큐·실행·진행·결과)는 GitHub 을 부르지 않는다. `git_ref` 소스 모드가 git 원격을 fetch 하는 건 git 의존이지 GitHub 의존이 아니다(어느 호스팅이든 된다).
-- macOS 와 Linux 빌드 머신을 둘 다 지원한다(호스트 자원 수집·프로세스 실행). Windows 는 범위 밖으로 명시한다.
+- macOS 와 Linux 빌드 머신을 둘 다 지원한다(호스트 자원 수집·프로세스 실행). 코디네이터는 두 OS 에서만 돌고, 워커와 클라이언트는 Windows 11 에서도 돈다(M5y 결정 447 · 448).
 - 설치가 한 줄이어야 한다: `pipx install remote-ci-monitor` / `uvx remote-ci-monitor`. 서버와 세션 클라이언트가 같은 패키지다. 런타임 의존성 0(wheel 기준 — 워커 바이너리는 PLAN 「의존성 원칙」).
 - 세션 쪽은 SSH·rsync 데몬 같은 두 번째 접속 경로를 요구하지 않는다. 코드 전달도 **같은 HTTP·같은 토큰**으로 한다.
 - 시크릿(토큰)은 환경변수·설정 파일로만 받고 절대 커밋하지 않는다. `.gitignore` 와 gitleaks 를 CI 에 건다. 잡 페이로드에 시크릿을 싣지 않는다(빌드 머신에 상주).
@@ -562,6 +562,7 @@ src/remote_ci_monitor/
     retention.py               # 보존 정리 규칙(어느 잡의 산출물을 지울 때인가) (M3)
     status.py                  # 조각들 → StatusModel → to_json() (스키마 v1)
     render_text.py             # StatusModel → 터미널 문자열
+    winrules.py                # Windows 의 이름 · 환경 · 도구 찾기 · 접근 목록 규칙 (M5y)
   store.py                     # SQLite: jobs · events · tokens · samples · 마이그레이션 · claim
   worker.py                    # 레인 스레드: 워크스페이스 · Popen · 로그 · 마커 · 신호 · 정리
   materialize.py               # tree(tar 안전 추출) · git_ref(미러 fetch · 체크아웃 — gitops.py 를 부른다)
@@ -572,6 +573,10 @@ src/remote_ci_monitor/
   hostsample.py                # 샘플러 스레드(명령 실행·파일 읽기 → hostparse)
   server.py                    # ThreadingHTTPServer · 라우트 · 인증 · SSE · hardening
   client.py                    # 세션 쪽: 스냅샷 tar 만들기 · 제출 · 업로드 · SSE/폴링 wait
+  winapi.py                    # Windows API 호출(ctypes). macOS · Linux 에서는 DLL 을 열지 않는다 (M5y)
+  winproc.py                   # Job Object 로 묶은 잡의 프로세스 트리 · 프로세스 신원 (M5y)
+  winfiles.py                  # 비공개 접근 목록 파일 · 바꾸기와 지우기 다시 하기 · 재분석 지점 (M5y)
+  worker_keeper.py             # Windows 의 부팅 작업이 띄우는 지킴이: 워커를 띄우고 죽으면 다시 (M5y)
   web/                         # index.html · app.js · style.css
 tests/  fixtures/ · test_*.py
 examples/

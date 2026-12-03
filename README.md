@@ -40,8 +40,8 @@ or just slow, did it pass? `rcm` answers that with one command and one web page.
   client. No GitHub, no Docker, no database server.
 - **Grows with you.** Add a second machine and it takes jobs from the same queue.
 
-Build machines run macOS or Linux. Windows is out of scope as a build machine; on Windows you send
-jobs from [WSL](docs/usage.md#windows-wsl), which can also run them as a Linux worker.
+The build machine runs macOS or Linux. A Windows 11 computer can send jobs, and can join as a worker
+that runs them, [on Windows itself](docs/usage.md#windows) or [inside WSL](docs/usage.md#windows-wsl).
 
 Status: **v0.15.1**. What changed is in the [changelog](CHANGELOG.md).
 
@@ -79,6 +79,8 @@ rcm version
 
 - macOS: `brew install pipx && pipx ensurepath`
 - Ubuntu 24.04 or newer, also in WSL: `sudo apt install pipx && pipx ensurepath`
+- Windows 11: follow [Windows](docs/usage.md#windows). The quick start below runs the server, so it
+  needs macOS, Linux or WSL.
 
 Then open a new shell. `rcm: command not found` right after installing has the same fix: run
 `pipx ensurepath` and open a new shell.

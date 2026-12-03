@@ -52,7 +52,12 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
   `examples/launchd/com.remote-ci-monitor.worker.plist` and `examples/systemd/rcm-worker.service`)
   and prints the command that starts it; see
   [Second build machine](configuration.md#second-build-machine-remote-worker).
-- **A worker on a Windows computer** runs inside WSL2 with that systemd user unit, and a Task
+- **A worker on Windows itself** is started by a Task Scheduler task. `rcm setup --role worker` writes
+  its file and prints the `schtasks` lines that register, show, stop, start and remove it;
+  registering takes an administrator window. The task runs a keeper that starts the worker again
+  when it dies: after 10 seconds at first, later up to 300 seconds apart. See
+  [Windows](usage.md#windows).
+- **A worker inside WSL** on a Windows computer runs with that systemd user unit, and a Task
   Scheduler task (`examples/windows/rcm-wsl-worker.ps1`) holds the distribution open from sign-in on.
   `examples/windows/install-rcm-worker.ps1` sets all of it up in one run;
   see [Windows (WSL)](usage.md#windows-wsl).
@@ -133,7 +138,8 @@ file is a usage error, and nothing is asked.
 
 **Where it writes.** Config files go to `$XDG_CONFIG_HOME/rcm` (or `~/.config/rcm`), or to
 `--config PATH`. The service file goes next to them, in `<config dir>/service/<label>.plist` on
-macOS or `<config dir>/service/<unit>` on Linux, or to `--service-file PATH`. It does not go to
+macOS, `<config dir>/service/<unit>` on Linux or `<config dir>\service\<label>.xml` on Windows,
+or to `--service-file PATH`. It does not go to
 `~/Library/LaunchAgents`: launchd would start anything there at the next login. A `--service-file`
 or `--config` inside a folder the service manager reads (`~/Library/LaunchAgents`, `/Library/LaunchAgents`,
 `/Library/LaunchDaemons`, `~/.config/systemd/user`, `/etc/systemd/user`, `/etc/systemd/system`)

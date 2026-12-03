@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import cli
+from remote_ci_monitor import cli, winapi
 from remote_ci_monitor.config import load_worker_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -329,8 +329,17 @@ def test_service_file_refuses_to_overwrite_without_force(home, monkeypatch, caps
     assert target.read_text() == "mine"
 
 
+def test_service_file_on_windows_points_at_setup(home, monkeypatch, capsys):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    target = service_file(home, "worker.xml")
+    code, _, err = run(capsys, ["init", "worker", "--service-file", str(target)])
+    assert code == 2, err
+    assert "use rcm setup --role worker" in err and "not supported on Windows" in err, err
+    assert not target.exists()
+
+
 def test_service_file_on_another_platform_is_a_usage_error(home, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "freebsd14")
     target = service_file(home, "worker.xml")
     code, _, err = run(capsys, ["init", "worker", "--service-file", str(target)])
     parsed(err)

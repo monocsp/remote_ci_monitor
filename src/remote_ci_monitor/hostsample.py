@@ -23,13 +23,12 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from remote_ci_monitor import winapi, winproc
 from remote_ci_monitor.config import HostSection
-from remote_ci_monitor.core import winrules
 from remote_ci_monitor.core.hostparse import (
     mac_memory,
     parse_ioreg_gpu,
@@ -50,7 +49,7 @@ from remote_ci_monitor.core.hostparse import (
 )
 from remote_ci_monitor.core.model import HostSample
 from remote_ci_monitor.core.status import iso
-from remote_ci_monitor.runner import tool_blocked
+from remote_ci_monitor.runner import tool_blocked, windows_tool
 
 COMMAND_TIMEOUT = 8.0
 #: 시한을 넘긴 Windows 프로브의 트리를 끝낸 뒤 리더를 기다리는 시간(초)
@@ -98,18 +97,9 @@ def _run_command(argv: list[str]) -> str | None:
 # ── Windows (M5y §4.7) ──────────────────────────────────────────────────────
 
 
-def _windows_tool(name: str, env: Mapping[str, str]) -> str | None:
-    """`env` 의 PATH 에서 찾은 절대 경로. 현재 폴더는 안 본다(결정 458). 없으면 None."""
-    if os.path.isabs(name):
-        return name if os.path.isfile(name) else None
-    path = winrules.env_get(env, "PATH") or ""
-    found = winrules.tool_candidates(name, path, winrules.env_get(env, "PATHEXT"))
-    return next((candidate for candidate in found if os.path.isfile(candidate)), None)
-
-
 def _run_windows_command(argv: list[str]) -> str | None:
     """트리로 돌린다. `subprocess.run` 은 시한에 리더만 끝내고 파이프를 쥔 자식을 기다린다."""
-    tool = _windows_tool(argv[0], os.environ)
+    tool = windows_tool(argv[0], os.environ)
     if tool is None:
         return None
     try:
@@ -434,7 +424,7 @@ def _run_windows_probe(probe: Any, env: dict[str, str]) -> Any:
     """`_run_probe` 의 Windows 쪽. 리더가 끝나면 남은 자식도 끝난다 — 잡과 같다(결정 451)."""
     from remote_ci_monitor.core.capability import normalize_probe_output
 
-    tool = _windows_tool(probe.argv[0], env)
+    tool = windows_tool(probe.argv[0], env)
     if tool is None:
         return normalize_probe_output(None, None, missing=True)
     with _LIVE_LOCK:

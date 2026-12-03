@@ -3411,6 +3411,8 @@ def run(opts: Options, ctx: Context) -> tuple[int, dict[str, Any] | None]:
                     f"this machine has several roles ({', '.join(roles)}) — pass --role ROLE"
                 )
             role = roles[0]
+        if PLATFORM == "win32" and role in (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER):
+            raise DoctorUsage(winrules.not_supported(f"rcm doctor --role {role}"))
         r = _Run(opts, ctx, role, home)
         if role == dc.ROLE_WORKER:
             r.worker()

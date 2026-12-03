@@ -7,6 +7,7 @@
 #   rcm token add <name> --worker   (RCM_WORKER_TOKEN, or token = "…" below)
 # Check:   rcm worker --check
 # Service: rcm init worker --service-file PATH   (launchd plist or systemd unit, file only)
+#          on Windows: rcm setup --role worker   (a Task Scheduler file to register)
 # Flags (--server, --pool, --lanes, --name, --data) override these values.
 
 server = "auto"                     # paired workers only (rcm setup --pair); otherwise the coordinator's URL
