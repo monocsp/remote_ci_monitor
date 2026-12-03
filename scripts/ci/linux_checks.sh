@@ -83,6 +83,10 @@ run_isolate() {
   #
   # 집은 TMPDIR 옆이다. tests/conftest.py 의 운영 가드는 레포와 임시 폴더 아래를 봐주므로 집이 그
   # 안에 있으면 가드가 꺼진다. /tmp 바로 아래인 이유는 유닉스 소켓 경로의 한도(약 100바이트)다.
+  # 워커 서비스의 umask 를 물려받지 않는다. Ubuntu 의 systemd 사용자 서비스는 0002 인데, 그러면 새 폴더를
+  # 그룹도 쓸 수 있어서 rcm 이 캐시 폴더로 받지 않는다. 그래서 시험 일곱이 실패했다(2026-12-03, 잡 #4712)
+  umask 022
+
   work=$(mktemp -d /tmp/rcmci.XXXXXX) || cannot_run "no temporary folder under /tmp"
   trap 'rm -rf "$work"' EXIT
   trap 'exit 129' HUP

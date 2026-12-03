@@ -42,6 +42,7 @@ line="$name $*"
 printf '%s\n' "$line" >>"$FAKE_LOG"
 if [ "$*" = "${FAKE_ENV_AT:-}" ]; then
   compgen -e | while read -r n; do printf '%s=%s\n' "$n" "${!n}"; done >"$FAKE_LOG.env"
+  echo "umask=$(umask)" >>"$FAKE_LOG.env"
 fi
 if [ -n "${FAKE_FAIL:-}" ]; then
   case "$line" in
@@ -125,7 +126,7 @@ class Bench:
         write(self.repo / "tests" / "web" / "a.test.js", "")
         (self.repo / "rust").mkdir()
 
-    def run(self, cwd: Path | None = None, **env: str) -> Run:
+    def run(self, cwd: Path | None = None, umask: int = -1, **env: str) -> Run:
         assert BASH is not None
         full = {
             "PATH": str(self.bin),
@@ -141,6 +142,7 @@ class Bench:
             env=full,
             capture_output=True,
             timeout=120,
+            umask=umask,
         )
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.is_file() else []
         seen = Path(f"{self.log}.env")
@@ -231,6 +233,15 @@ def test_lxc2_home_xdg_and_tmpdir_are_the_jobs_own(bench: Bench):
     assert not home.startswith(tmp + "/") and "/repo/" not in home
     # 유닉스 소켓 경로 한도(약 100바이트) 때문에 짧아야 한다
     assert tmp.startswith("/tmp/") and len(tmp) < 40
+
+
+@needs_bash
+@pytest.mark.skipif(os.name != "posix", reason="no umask to inherit")
+@pytest.mark.parametrize("inherited", [0o002, 0o077])
+def test_lxc2_the_umask_is_the_jobs_own(bench: Bench, inherited: int):
+    """Ubuntu 의 systemd 사용자 서비스는 0002 다. 그 값이면 새 폴더를 그룹도 쓸 수 있다(잡 #4712)."""
+    r = bench.run(umask=inherited, FAKE_ENV_AT=PYTEST_AT)
+    assert r.code == 0 and r.env["umask"] == "0022", r.out
 
 
 @needs_bash
