@@ -83,9 +83,28 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 ROLE_HELP = {
     dc.ROLE_CLIENT: "sends jobs and reads their results",
     dc.ROLE_COORDINATOR: "queues jobs and hands them to other machines; runs none itself",
-    dc.ROLE_WORKER: "runs the jobs a coordinator hands it",
-    dc.ROLE_COORDINATOR_WORKER: "a coordinator that also runs jobs on this machine",
+    dc.ROLE_WORKER: "a sub — runs the jobs the main hands it",
+    dc.ROLE_COORDINATOR_WORKER: "the main — hands out the work and also runs jobs on this machine",
 }
+#: 역할 없는 setup 이 막힌 찾기를 다시 찾기까지 기다리는 초(M9 §4.1 5). 첫 송신이 macOS 의 Local
+#: Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다. 모두 세 번 찾는다
+SEARCH_RETRY_SECONDS = 10.0
+SEARCH_ATTEMPTS = 3
+#: 메인이 없다고 판정해 이 컴퓨터가 메인이 될 때 stdout 에 찍는 두 줄(M9 §4.1 4)
+NO_MAIN_LINES = (
+    "no rcm coordinator answered on this network — this machine is the coordinator now",
+    "a coordinator that is switched off, has advertise = false, listens only on Tailscale, is on "
+    "another subnet or behind a VPN does not answer; if one shows up later, the web page offers "
+    "to join it",
+)
+WSL_SEARCH_LINE = (
+    "inside WSL the search may not reach this network (WSL 2 in NAT mode does not pass mDNS) — "
+    "choose a role yourself"
+)
+WINDOWS_MAIN_LINE = (
+    "this machine cannot be the coordinator on Windows — install rcm on a Mac or Linux machine "
+    "first"
+)
 
 
 class SetupUsage(Exception):
@@ -1140,16 +1159,140 @@ def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namesp
     )
     if main_here:  # mutcheck: m8-main-computer-searches
         return args, None
+    explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
+    if explicit or roles_here:
+        # 신청하려는 사람(`--knock` · `--pair`)과 이미 워커 · 클라이언트 설정이 있는 컴퓨터는
+        # 막힘 · 없음에도 지금의 역할 질문으로 간다. 이 컴퓨터를 묻지 않고 메인으로 만들지
+        # 않는다(M9 §4.1 3)
+        search = _search_world(world)
+        if pick.classify(search) in (pick.BLOCKED, pick.NONE):
+            return args, None
+    else:
+        how, got = _first_install(args, world)
+        if how == _MAIN:
+            return got, None  # 묻지 않고 메인(결정 581)
+        if how == _ASK:
+            return args, None  # 막힘 · WSL · Windows: 지금의 역할 질문(비대화형은 종료 2)
+        search = got
+    return _follow_found(args, world, search, explicit)
+
+
+#: `_first_install` 의 갈래: 메인이 된다 · 사람에게 역할을 묻는다 · 찾은 코디네이터를 따른다
+_MAIN, _ASK, _FOUND = "main", "ask", "found"
+
+
+def _blocked_code(search: Any) -> str:
+    """막힘의 이름 — 오류가 없으면 목록에 못 낸 응답이 있다는 말이다."""
+    return search.error or "some answers could not be listed"
+
+
+def _blocked_line(search: Any) -> str:
+    """막힌 찾기를 사람이 알 말로. 응답은 보았는데 주소를 못 쓴 것(`EADDRNOTAVAIL`)은 망이 막힌
+    것이 아니라 답한 서버의 주소를 쓸 수 없는 것이다."""
+    from remote_ci_monitor import mdns
+
+    if search.error == mdns.UNLISTABLE_ERROR:
+        return (
+            "a coordinator answered on this network, but its address cannot be used "
+            f"({search.error})"
+        )
+    return f"cannot search this network: {_blocked_code(search)}"
+
+
+def _search_settled(world: World) -> Any:
+    """찾는다. 막혔으면 `SEARCH_RETRY_SECONDS` 마다 더 찾아 모두 `SEARCH_ATTEMPTS` 번이다. 첫 송신이
+    macOS 의 Local Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다. 잠은 `World.sleep`."""
+    search = _search_world(world)
+    for _ in range(SEARCH_ATTEMPTS - 1):
+        if pick.classify(search) != pick.BLOCKED:  # mutcheck: m9-blocked-no-retry
+            break
+        _say(
+            world,
+            f"the search was blocked ({_blocked_code(search)}) — trying again in "
+            f"{SEARCH_RETRY_SECONDS:g} seconds",
+        )
+        world.sleep(SEARCH_RETRY_SECONDS)
+        search = _search_world(world)
+    return search
+
+
+def _proposal_of(search: Any, world: World) -> core.RoleProposal:
+    """찾기 결과 → `core.first_role_proposal`. 개수는 목록에 낼 수 있는 줄이고, 오류 없이 목록에 못
+    낸 응답만 있어도(상한에 걸려 잘림) 막힘이다(`pick.classify` 와 같다)."""
+    kind = pick.classify(search)
+    count = {pick.NONE: 0, pick.ONE: 1}.get(kind, 2)
+    error = _blocked_code(search) if kind == pick.BLOCKED else None
+    return core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()))
+
+
+def _main_args(args: argparse.Namespace) -> argparse.Namespace:
+    """묻지 않고 메인이 되는 인자 — 메인 역할에 `--bind 0.0.0.0 --advertise` 를 준 것과 같고
+    나머지는 기본값이다. bind 를 LAN 주소로 박지 않는다(DHCP 가 주소를 바꾸면 서버가 못 뜬다).
+    광고는 켠다 — 다음 설치가 이 메인을 찾는다(결정 583)."""
+    return argparse.Namespace(
+        **{
+            **vars(args),
+            "role": dc.ROLE_COORDINATOR_WORKER,
+            "bind": "0.0.0.0",  # mutcheck: m9-auto-main-bind-lan
+            "advertise": True,
+            "yes": True,
+        }
+    )
+
+
+def _first_install(args: argparse.Namespace, world: World) -> tuple[str, Any]:
+    """역할 없는 setup 의 첫 판정(M9 §4.1). 같은 망을 찾고(막히면 세 번까지) 오류 없이 0대면
+    쓰기 직전에 한 번 더 찾는다 — 그 사이에 메인이 떴으면 만들지 않는다. 돌려주는 값은
+    `(_MAIN, 메인이 되는 인자)` · `(_ASK, None)` · `(_FOUND, 찾기 결과)` 다."""
+    search = _search_settled(world)
+    proposal = _proposal_of(search, world)
+    appeared = False
+    if proposal.kind == core.PROPOSAL_NONE_SEEN:
+        search = _search_settled(world)  # mutcheck: m9-setup-second-search-skipped
+        proposal = _proposal_of(search, world)
+        # 다시 막혔으면 「없다」고 말할 수 없으므로 쓰지 않는다(HO166) — 막힘 갈래로 간다
+        appeared = proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL)
+    if proposal.kind == core.PROPOSAL_NONE_SEEN:
+        for line in NO_MAIN_LINES:  # mutcheck: m9-auto-main-needs-tty
+            world.stdout.write(f"{line}\n")
+        world.stdout.flush()
+        return _MAIN, _main_args(args)  # mutcheck: m9-auto-main-asks
+    if proposal.kind in (core.PROPOSAL_ONE, core.PROPOSAL_SEVERAL):
+        if appeared:
+            for row in pick.rows(search.found):
+                _say(
+                    world,
+                    f"a coordinator appeared on this network: {row.name} {row.url} — this "
+                    "machine was not made a coordinator",
+                )
+        return _FOUND, search
+    if proposal.kind == core.PROPOSAL_BLOCKED:
+        from remote_ci_monitor import mdns
+
+        line = _blocked_line(search)
+        if world.platform == "darwin" and search.error in mdns.BLOCKED_CODES:
+            line = f"{line} — {mdns.LOCAL_NETWORK_HINT}"
+        _say(world, line)
+    elif proposal.kind == core.PROPOSAL_WSL_UNKNOWN:
+        _say(world, WSL_SEARCH_LINE)
+    else:  # windows_none
+        world.stdout.write(f"{WINDOWS_MAIN_LINE}\n")
+        world.stdout.flush()
+    return _ASK, None
+
+
+def _follow_found(
+    args: argparse.Namespace, world: World, search: Any, explicit: bool
+) -> tuple[argparse.Namespace, Chosen]:
+    """찾은 코디네이터(한 대 · 여러 대)를 따른다(M8 §4.3). 한 대면 묻지 않고 그 코디네이터에
+    신청하고(터미널이 없어도 — M9 약속 R①), 여러 대면 번호 목록으로 묻는다. 터미널이 없거나
+    `--yes` 인데 여러 대면 고를 사람이 없어 종료 2 다."""
     asking = not args.yes and world.interactive()
     ask = _Ask(world)
-    search = _search_world(world)
     kind = pick.classify(search)
-    if kind in (pick.BLOCKED, pick.NONE):
-        return args, None  # 막힘 · 없음은 지금의 흐름이다(기다림 · 다시 찾기는 M9 의 몫)
     table = pick.rows(search.found)
-    explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
-    if not asking:  # 터미널이 없거나 `--yes` 면 고를 사람도 토큰을 건네줄 상대도 없다(§4.3)
-        _refuse_without_terminal(world, kind, table, explicit, getattr(search, "dropped", 0))
+    if not asking and kind == pick.SEVERAL:  # mutcheck: m9-one-found-exits-2
+        _refuse_without_terminal(world, table, getattr(search, "dropped", 0))
     # 한 대(또는 고른 뒤)에는 다른 질문이 없다: `yes` 로 라벨 · 레인은 기본값이다(검토 Opus #1).
     # `--pair` 의 코드 입력은 `yes` 와 무관하게 남는다. `--pair` 만 레인이 필요하다 — `--knock` 은
     # 레인을 안 주면 1 이라, 넣어 두면 근처 기기 탭이 client 를 골랐을 때 사람이 안 친 `--lanes`
@@ -1178,34 +1321,25 @@ def _search_world(world: World) -> Any:
         return mdns.ServerSearch(found=(), error=mdns.errno_name(e))
 
 
-def _refuse_without_terminal(
-    world: World, kind: str, table: tuple[pick.Row, ...], explicit: bool, dropped: int = 0
-) -> None:
-    """터미널이 없거나 `--yes` 인 역할 없는 setup: 여럿이면 고를 사람이 없고, `--knock` · `--pair`
-    없이 한 대면 토큰을 건네줄 상대가 없다 — 종료 2, 보낸 것이 없다. 문구는 이유(터미널이 없다 ·
-    `--yes`)를 맞게 말하고, 상한에 걸려 잘린 서버도 센다."""
+def _refuse_without_terminal(world: World, table: tuple[pick.Row, ...], dropped: int = 0) -> None:
+    """터미널이 없거나 `--yes` 인 역할 없는 setup 에 여러 대가 답했다: 고를 사람이 없다 — 종료 2,
+    보낸 것이 없다. 한 대는 여기 오지 않는다(그 코디네이터에 신청한다, M9 약속 R①). 문구는
+    이유(터미널이 없다 · `--yes`)를 맞게 말하고, 상한에 걸려 잘린 서버도 센다."""
     ask = _Ask(world)
     if world.interactive():  # 터미널은 있는데 `--yes` 로 묻기를 껐다
         why, way = "with --yes", "run it again without --yes"
     else:
         why, way = "with no terminal", "run it in a terminal"
-    if kind == pick.SEVERAL:
-        for n, row in enumerate(table, 1):
-            ask.say(pick.row_line(n, row))
-        if dropped:
-            ask.say(f"{dropped} more answered and are not listed")
-        total = len(table) + dropped
-        answered = "a coordinator answered" if total == 1 else f"{total} coordinators answered"
-        raise SetupUsage(
-            f"{answered} on this network, and {why} there is no one to choose — {way}, or name "
-            "one with --role worker --server URL (nothing was sent)"
-        )
-    if not explicit:
-        raise SetupUsage(
-            f"a coordinator answered at {table[0].url}, but {why} there is no one to connect "
-            f"this machine from — {way}, or pass --knock (the coordinator's web page connects "
-            "it) or --role worker --server URL (nothing was sent)"
-        )
+    for n, row in enumerate(table, 1):
+        ask.say(pick.row_line(n, row))
+    if dropped:
+        ask.say(f"{dropped} more answered and are not listed")
+    total = len(table) + dropped
+    answered = "a coordinator answered" if total == 1 else f"{total} coordinators answered"
+    raise SetupUsage(
+        f"{answered} on this network, and {why} there is no one to choose — {way}, or name "
+        "one with --role worker --server URL (nothing was sent)"
+    )
 
 
 def _check_before_asking(found: argparse.Namespace, world: World, url: str) -> None:
@@ -1263,8 +1397,7 @@ def _pick_coordinator(
             again = _search_world(world)
             kind = pick.classify(again)
             if kind == pick.BLOCKED:
-                why = again.error or "some answers could not be listed"
-                ask.say(f"cannot search this network: {why} — the list is unchanged")
+                ask.say(f"{_blocked_line(again)} — the list is unchanged")
             elif kind == pick.NONE:
                 ask.say("no coordinator answered this time — the list is unchanged")
             else:
