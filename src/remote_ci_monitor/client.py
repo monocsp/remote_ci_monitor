@@ -1272,8 +1272,9 @@ def make_snapshot(
     on_windows: dict[str, Entry] = {}
     if winapi.IS_WINDOWS:
         on_windows = _entries_on_windows(root, files, is_git=is_git, progress=progress)
-        files = list(on_windows)
-    files = [rel for rel in files if _link_stays_inside(root, rel, progress)]
+        files = list(on_windows)  # 밖을 가리키는 링크는 이미 뺐다
+    else:
+        files = [rel for rel in files if _link_stays_inside(root, rel, progress)]
     if progress:
         progress(f"snapshot: {len(files)} files")
         if not is_git and len(files) > 200:

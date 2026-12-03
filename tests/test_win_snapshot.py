@@ -277,6 +277,16 @@ def test_real_links_are_sent_with_slashes_and_those_that_leave_are_named(
         assert len([line for line in taken.said if f"skipping symlink {name} " in line]) == 1
 
 
+def test_a_link_whose_target_begins_with_two_dots_is_in_the_list_and_the_tar(windows, tmp_path):
+    root = write(tmp_path / "tree", {"..b": b"b"})
+    try:
+        os.symlink("..b", root / "link")
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+    taken = Taken(root, tmp_path)  # 둘이 같은 트리인지는 `Taken` 이 본다
+    assert taken.entries["link"].target == taken.members["link"].linkname == "..b"
+
+
 @pytest.mark.parametrize(
     "target, reason",
     [
