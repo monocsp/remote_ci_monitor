@@ -143,6 +143,11 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _geteuid() -> int:
+    """유효 uid. Windows 에는 없어 0 이고 아무도 견주지 않는다 — 접근 목록을 본다."""
+    return os.geteuid() if hasattr(os, "geteuid") else 0
+
+
 def state_path(data_path: Path, pair_id: str) -> Path:
     return Path(data_path) / PAIR_STATE_DIR / f"{pair_id}.json"
 
@@ -326,7 +331,7 @@ class PairStateWriter:
         *,
         now_fn: Callable[[], datetime] = _utcnow,
         mono_fn: Callable[[], float] = time.monotonic,
-        euid_fn: Callable[[], int] = os.geteuid,
+        euid_fn: Callable[[], int] = _geteuid,
         log: Callable[[str], None] | None = None,
         pid: int | None = None,
         process_start: str | None = None,

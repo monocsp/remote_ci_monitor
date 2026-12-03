@@ -25,13 +25,17 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # Windows 에는 없다
+    fcntl = None  # type: ignore[assignment]
 
 STATE_FILE = "submissions.json"
 ROLE_CANCEL_JOB = "cancel_job"
