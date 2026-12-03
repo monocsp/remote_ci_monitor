@@ -49,6 +49,7 @@ of a key bumps that number and is listed here.
   change. An older server does not know a started removal, so after a downgrade the worker gets jobs
   again until the new version is back. See
   [Connected devices](docs/operating.md#connected-devices-list-them-and-remove-one).
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
@@ -63,6 +64,7 @@ of a key bumps that number and is listed here.
   fails when the server could not read its workers or jobs (`pools_without_workers: null`, formerly
   an empty list) and when the health request for the row fails; it no longer guesses from
   `/api/status`. An older client reads `null` as an empty list and still says ok.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ### Fixed
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new
