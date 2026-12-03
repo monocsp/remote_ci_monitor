@@ -153,13 +153,13 @@ def test_wb7_wb8_wb43_the_page_keeps_counting_honest_when_the_documents_disagree
         for ok in (
             "큐를 읽지 못해 작업 수를 모릅니다",
             "#812",
-            "이 워커를 기다리는 작업: 큐를 읽지 못해 모름",
+            "이 워커 대기: 큐를 읽지 못해 모름",
             "큐를 읽지 못해 기다리는 작업을 셀 수 없습니다",
             "함께 기다리는 작업: 모름",
         ):
             assert ok in t, (ok, t)
         for bad_text in (
-            "이 워커만 기다리는 작업은 없습니다",
+            "이 워커만 기다리는 작업 없음",
             "함께 기다리는 작업 없음",
             "아무 워커나 맡을 작업 없음",
             "기다리는 작업 0개",
@@ -188,11 +188,7 @@ def test_wb9_a_grace_job_on_a_disconnected_worker_does_not_tick_while_a_live_one
         load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"}, freeze=GEN_MS)
         wait(c, "document.querySelectorAll('#board [data-board-card]').length === 3")
         t = board_text(c)
-        assert (
-            "연결 끊김" in t
-            and "다시 연결되면 저절로 이어집니다" in t
-            and "연결이 끊겨 기다리는 중(유예)" in t
-        ), t
+        assert "연결 끊김" in t and "다시 켜지면 저절로 이어집니다" in t and "끊겨 기다림" in t, t
         assert "업데이트 중" not in t and "재시작 중" not in t
         grace = "document.querySelector('[data-board-card=build-01] [data-board-lane=\"1\"]')"
         live = "document.querySelector('[data-board-card=linux-01] [data-board-lane=\"1\"]')"
@@ -241,7 +237,7 @@ def test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_wh
             and "바빠서 기다림" in by["linux-01"][1]
             and "92%" in by["linux-01"][1]
         )
-        assert by["down-01"][0] == "down" and "다시 연결되면 저절로 이어집니다" in by["down-01"][1]
+        assert by["down-01"][0] == "down" and "다시 켜지면 저절로 이어집니다" in by["down-01"][1]
         assert all("일시정지" in t for _, t in by.values()), "paused server marks every card"
         # WB52 — 「이 컴퓨터(추정)」 는 build-01 카드에만, 빈 자리와 동작 줄은 비어 있다
         chips = c.eval(
@@ -258,7 +254,9 @@ def test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_wh
         )
         assert acts and all(a == [True, 0, 0] for a in acts), acts
         assert c.eval("document.querySelector('[data-here-actions]').hidden") is True
-        # (b) 관리자 토큰 — 원격 워커 카드마다 링크 하나, 메인 카드에는 없다
+        # 토큰이 없으면 관리 링크는 숨어 있다
+        assert c.eval("document.querySelector('[data-board-manage]').hidden") is True
+        # (b) 관리자 토큰 — 관리 링크는 카드마다 되풀이하지 않고 절 머리에 하나다
         load(
             c,
             srv,
@@ -267,21 +265,21 @@ def test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_wh
             freeze=GEN_MS,
         )
         wait(c, "document.querySelectorAll('#board [data-board-card]').length === 4")
-        wait(c, "document.querySelectorAll('#board [data-board-actions] a').length === 3")
-        links = c.eval(
-            "[...document.querySelectorAll('#board [data-board-card]')].map((e) => [e.dataset.boardCard, [...e.querySelectorAll('[data-board-actions] a')].map((a) => [a.getAttribute('href'), a.textContent.trim()])])"
+        wait(c, "!document.querySelector('[data-board-manage]').hidden")
+        link = c.eval(
+            "((a) => [a.getAttribute('href'), a.textContent.trim(), !!a.closest('.s-h')])(document.querySelector('[data-board-manage]'))"
         )
-        want = [["main-01", []]] + [
-            [n, [["#/nearby", "연결된 기기에서 관리"]]] for n in ("build-01", "down-01", "linux-01")
-        ]
-        assert sorted(links) == sorted(want), links
+        assert link == ["#/nearby", "연결된 기기에서 관리", True], link
+        assert c.eval("document.querySelectorAll('#board [data-board-card] a').length") == 0
+        assert (
+            c.eval("document.querySelectorAll('#board [data-board-actions]:not([hidden])').length")
+            == 0
+        )
         # 영어 화면 — 같은 자리에 비지 않은 문구
         c.eval("document.querySelector('#lang-btn').click()")
         wait(c, "document.querySelector('#board').textContent.includes('disconnected')")
         t = board_text(c)
-        assert (
-            "working" in t and "waiting — computer busy" in t and "Manage in connected devices" in t
-        ), t
+        assert "working" in t and "waiting (busy)" in t and "Manage in connected devices" in t, t
         assert c.page_errors() == []
 
 
@@ -395,9 +393,10 @@ def test_wb23_a_narrow_card_opens_remembers_and_hides_nothing_when_wide(tmp_path
         assert c.eval(
             f"[{card}.querySelectorAll('[data-board-goto]').length, {card}.querySelectorAll('[data-board-actions]').length, {card}.querySelectorAll('[data-board-expect]').length]"
         ) == [0, 0, 0]
-        assert "작업 중 1개 · 이 워커 대기 1개" in c.eval(
-            f"{card}.textContent.replace(/\\s+/g, ' ')"
+        folded = c.eval(
+            f"{card}.querySelector('[data-board-folded]').textContent.replace(/\\s+/g, ' ')"
         )
+        assert "gate" in folded and "대기 1개" in folded and "작업 중 1개" not in folded, folded
         c.eval(
             f"(() => {{ const b = {card}.querySelector('[data-board-toggle]'); b.focus(); b.click(); }})()"
         )
@@ -432,7 +431,16 @@ def test_the_board_hides_nothing_in_the_summary_and_shares_the_pressure_memory(t
         )
         wait(c, "!!document.querySelector('#board [data-board-card=build-01] [data-board-load]')")
         board_load = text(c, "#board [data-board-card=build-01] [data-board-load]")
-        assert "부하" in board_load and "CPU 90%" in board_load and "바쁨" in board_load, board_load
+        assert "부하" in board_load and "CPU 90%" in board_load, board_load
+        assert (
+            c.eval(
+                "document.querySelector('#board [data-board-card=build-01] [data-board-load]').dataset.verdict"
+            )
+            == "busy"
+        )
+        assert c.eval(
+            "!!document.querySelector('#board [data-board-card=build-01] [data-board-load] b.warn')"
+        )
         assert "CPU 10%" not in board_load
         assert "CPU 90%" in text(c, "[data-pressure]")
         # 로컬 카드는 로컬 표본
@@ -606,4 +614,103 @@ def test_wb18_wb21_waiting_jobs_nobody_owns_stay_off_the_cards_and_a_deleted_wor
         wait(c, "document.querySelectorAll('#board [data-board-card]').length === 2")
         t = board_text(c)
         assert "build-01" not in t and "삭제 중" not in t and "deleting" not in t.lower(), t
+        assert c.page_errors() == []
+
+
+def test_wb24_a_late_401_from_cancelling_a_job_does_not_erase_the_token_another_tab_just_stored(
+    tmp_path, srv
+):
+    st = multi_doc(
+        queue=[running_row(812, ran_on="build-01", lane=1, requester={"name": "alice-laptop"})]
+    )
+    st["server"]["workers"][0].update(state="busy", job_id=812)
+    with HostChrome(tmp_path / "chrome-late-cancel", window="1240,1400") as c:
+        load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('alice-laptop')")
+        wait(c, "!!document.querySelector('[data-cancel=\"812\"]')")
+        c.eval(
+            "(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).includes('/cancel') && o && o.method === 'POST')"
+            " ? new Promise((res) => { window.__heldCancel = () => res(new Response('{}', { status: 401 })); }) : f(u, o); })()"
+        )
+        c.eval("document.querySelector('[data-cancel=\"812\"]').click()")
+        wait(c, "document.querySelector('#cancel-dialog').open")
+        c.eval("document.querySelector('[data-cancel-go]').click()")
+        wait(c, "!!window.__heldCancel")
+        c.eval(OTHER_TAB)
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('build-01-client')")
+        c.eval("window.__heldCancel()")
+        c.frames(3)
+        tok, label = token_state(c)
+        assert tok == "tok-bc" and "build-01-client" in label, (tok, label)
+        assert c.page_errors() == []
+
+
+NEARBY_SEARCH_JS = r"""
+(() => {
+  const ok = (body) => Promise.resolve({ ok: true, status: 200, body });
+  window.__held = [];
+  window.rcmNearbyApi = {
+    nearby: () => ok({ devices: [], search: null, advertise: { on: true } }),
+    windows: () => ok({ windows: [] }), devices: () => ok({ devices: [] }),
+    search: () => new Promise((res) => window.__held.push(res)),
+    open: () => ok({}), cancel: () => ok({}), removeDevice: () => ok({}),
+  };
+})();
+"""
+
+
+def test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck(tmp_path, srv):
+    tokens = {
+        "tok-admin": {"name": "macmini-admin", "admin": True, "kind": "admin"},
+        "tok-bc": {"name": "other-admin", "admin": True, "kind": "admin"},
+    }
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-late-search", window="1240,1000") as c:
+        c.call("Page.addScriptToEvaluateOnNewDocument", {"source": NEARBY_SEARCH_JS})
+        load(c, srv, {"status": st, "tokens": tokens}, storage={"rcm.token": "tok-admin"})
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('macmini-admin')")
+        c.eval("location.hash = '#/nearby'")
+        wait(
+            c,
+            "!!document.querySelector('[data-nearby-search]') && !document.querySelector('[data-nearby-search]').disabled",
+        )
+        c.eval("document.querySelector('[data-nearby-search]').click()")
+        wait(
+            c,
+            "window.__held.length === 1 && document.querySelector('[data-nearby-search]').disabled",
+        )
+        c.eval(OTHER_TAB)
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('other-admin')")
+        c.eval(
+            "window.__held.splice(0).forEach((res) => res({ ok: false, status: 401, body: null }))"
+        )
+        wait(
+            c,
+            "!!document.querySelector('[data-nearby-search]') && !document.querySelector('[data-nearby-search]').disabled",
+        )
+        tok, label = token_state(c)
+        assert tok == "tok-bc" and "other-admin" in label, (tok, label)
+        assert c.page_errors() == []
+
+
+def test_wb52_the_manage_link_is_one_link_in_the_head_and_a_gone_worker_loses_its_fold(
+    tmp_path, srv
+):
+    st = doc_with(
+        [lane(None, 1, "idle"), lane("build-01", 1, "idle"), lane("linux-01", 1, "idle", "linux")]
+    )
+    gone = doc_with([lane(None, 1, "idle"), lane("linux-01", 1, "idle", "linux")])
+    with HostChrome(tmp_path / "chrome-prune", window="500,1200") as c:
+        c.viewport(390, 844, mobile=True)
+        storage = {
+            "rcm.token": "tok-admin",
+            "rcm.board": json.dumps({"build-01": True, "linux-01": True}),
+        }
+        load(c, srv, {"status": st}, storage=storage)
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 3")
+        assert c.eval("document.querySelectorAll('[data-board-manage]').length") == 1
+        refetch(c, gone)
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 2")
+        wait(c, "!JSON.parse(localStorage.getItem('rcm.board') || '{}')['build-01']")
+        assert json.loads(c.eval("localStorage.getItem('rcm.board')")) == {"linux-01": True}
         assert c.page_errors() == []

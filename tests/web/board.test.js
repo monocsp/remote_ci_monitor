@@ -90,7 +90,7 @@ test("WB7 a running job that no worker lane owns lands in the unknown-worker flo
   assert.ok(h.includes('data-board-goto="810"'));
   // (a') 로컬 이름과 같은 이름의 원격 워커가 있으면 로컬 카드로 붙이지 않는다 — 모르는 작업
   const st2 = status({ queue: [running(77, "main-01", 1)], lanes: [lane(null, 1, "idle"), lane("main-01", 1, "idle")] });
-  assert.deepEqual(model(st2).floor.unknownRunning.ids, [], "원격 main-01 이 하나 있으면 ran_on 은 그 워커로 붙는다");
+  assert.deepEqual(model(st2).floor.unknownRunning.ids, [77], "로컬 이름과 원격 워커 이름이 같으면 어느 쪽인지 모른다(§4.8 규칙 4)");
   // (b) 레인은 busy · job_id 813 인데 큐에 813 이 없다
   const st3 = status({ queue: [], lanes: [lane(null, 1, "idle"), lane("build-01", 1, "busy", { job_id: 813 })] });
   const h3 = html(model(st3));
@@ -123,8 +123,11 @@ test("WB9 a disconnected worker shows its age and the grace job on its lane, wit
   assert.deepEqual(c.running, [812]);
   const h = html(m);
   const t = plain(h);
-  assert.ok(t.includes("연결 끊김") && t.includes("3m 전") && t.includes("다시 연결되면 저절로 이어집니다"), t);
-  assert.ok(t.includes("#812") && t.includes("연결이 끊겨 기다리는 중(유예)"), t);
+  assert.ok(t.includes("연결 끊김") && t.includes("3m 전") && t.includes("다시 켜지면 저절로 이어집니다"), t);
+  assert.ok(t.includes("#812") && t.includes("끊겨 기다림"), t);
+  // 꼬리표는 작업 줄의 앞에 온다 — 줄이 잘려도 꼬리표가 남는다
+  const graceLine = h.split("data-board-lane").filter((x) => x.includes("#812"))[0];
+  assert.ok(graceLine.indexOf("board-tag") < graceLine.indexOf("data-board-goto"), graceLine);
   const laneHtml = h.split("data-board-lane").filter((s) => s.includes("#812"))[0];
   assert.ok(laneHtml && !laneHtml.includes("data-tick"), "유예 줄에는 1초 틱이 없다");
   assert.ok(!/업데이트 중|재시작 중/.test(t));
@@ -151,7 +154,7 @@ test("WB16 one card per remote worker and one line per lane, with plain words fo
     const h = html(m);
     q.forEach((r) => assert.equal(h.split('data-board-goto="' + r.id + '"').length - 1, 1, "#" + r.id + " 은 레인 줄에 한 번"));
     const t = plain(h);
-    if (busyCount < workers * lanesPer) assert.ok(t.includes("쉬는 중 — 작업이 오면 바로 시작합니다"));
+    if (busyCount < workers * lanesPer) assert.ok(t.includes("쉬는 중 — 작업이 오면 시작"));
     assert.equal(m.head.n, workers + 1, "작업을 돌리는 카드 수(레인이 있는 메인 포함)");
     if (lanesPer === 1) assert.ok(!t.includes("레인"), "레인 1 인 카드에는 「레인」 글이 없다");
     else for (let l = 1; l <= lanesPer; l++) assert.ok(t.includes("레인 " + l));
@@ -182,7 +185,7 @@ test("WB17 a job assigned to a worker is listed on that worker's card only, in p
   assert.deepEqual(card(m, "linux-01").assigned.ids, [31]);
   assert.equal(card(m, "main-01").assigned.ids.length, 0);
   const h = html(m);
-  assert.ok(plain(h).includes("이 워커를 기다리는 작업 2개"));
+  assert.ok(plain(h).includes("이 워커 대기 2개"));
   // 카드 하나 안에서만 나온다
   const cards = h.split("<article").slice(1);
   const holders = cards.filter((c) => c.includes('data-board-goto="31"'));
@@ -337,10 +340,10 @@ test("WB43 an unreadable queue keeps the cards, names the lane job number only, 
   const t = plain(h);
   assert.ok(t.includes("#812"));
   assert.equal(h.split("<article").length - 1, 3);
-  assert.ok(t.includes("이 워커를 기다리는 작업: 큐를 읽지 못해 모름"));
+  assert.ok(t.includes("이 워커 대기: 큐를 읽지 못해 모름"));
   assert.ok(t.includes("함께 기다리는 작업: 모름"));
   assert.ok(t.includes("큐를 읽지 못해 기다리는 작업을 셀 수 없습니다"));
-  for (const bad of ["이 워커만 기다리는 작업은 없습니다", "함께 기다리는 작업 없음", "아무 워커나 맡을 작업 없음", "기다리는 작업 0개"]) assert.ok(!t.includes(bad), bad);
+  for (const bad of ["이 워커만 기다리는 작업 없음", "함께 기다리는 작업 없음", "아무 워커나 맡을 작업 없음", "기다리는 작업 0개"]) assert.ok(!t.includes(bad), bad);
   assert.ok(m.head.text === undefined || true);
   assert.ok(plain(fn("boardHead")(m, "ko")).includes("큐를 읽지 못해 작업 수를 모릅니다"));
   assert.ok(!/gate|경과/.test(t.split("#812")[1].split("<")[0] || ""), "프리셋과 경과는 적지 않는다");
@@ -368,15 +371,15 @@ test("WB51 the four card kinds say what happens next in plain words, in both lan
   const m = model(st);
   const h = html(m);
   const art = (n) => plain(h.split("<article").slice(1).find((x) => x.includes('data-board-card="' + n + '"')));
-  for (const s of ["쉬는 중 — 작업이 오면 바로 시작합니다", "아직 측정값이 없습니다 — 워커가 다음 소식을 보내면 채워집니다", "이 워커만 기다리는 작업은 없습니다 — 비면 함께 기다리는 작업을 가져갑니다"]) assert.ok(art("w-idle").includes(s), s);
+  for (const s of ["쉬는 중 — 작업이 오면 시작", "아직 측정 전", "이 워커만 기다리는 작업 없음"]) assert.ok(art("w-idle").includes(s), s);
   for (const s of ["작업 중", "레인 1", "레인 2"]) assert.ok(art("w-busy").includes(s), s);
-  for (const s of ["바빠서 기다림", "92%", "부하가 내려가면 다시 받습니다"]) assert.ok(art("w-held").includes(s), s);
-  assert.ok(art("w-down").includes("연결 끊김 · 3m 전 — 다시 연결되면 저절로 이어집니다"));
+  for (const s of ["바빠서 기다림", "92%", "바쁨 — 부하가 내리면 이어집니다"]) assert.ok(art("w-held").includes(s), s);
+  assert.ok(art("w-down").includes("연결 끊김 · 3m 전") && art("w-down").includes("다시 켜지면 저절로 이어집니다"));
   assert.equal(plain(fn("boardHead")(m, "ko")).trim(), "워커 5대 · 작업 중 1개 · 기다리는 작업 0개");
   const en = fn("boardHtml")(m, { lang: "en", nowMs: NOW, narrow: false, open: {}, admin: false, memo: {} });
   const enText = plain(en);
-  assert.ok(enText.includes("idle — starts as soon as a job arrives") && enText.includes("Not measured yet") && enText.includes("takes shared jobs when free"));
-  assert.ok(enText.includes("waiting — takes jobs again when the load drops") && enText.includes("disconnected · 3m ago"));
+  assert.ok(enText.includes("idle — starts on next job") && enText.includes("Not measured yet") && enText.includes("Nothing assigned here"));
+  assert.ok(enText.includes("busy — resumes at lower load") && enText.includes("disconnected · 3m ago") && enText.includes("resumes by itself when it is back"));
   // 부하 줄은 앞에 「부하」 · 단위와 `—`
   assert.ok(art("w-busy").includes("부하") && /CPU 20%/.test(art("w-busy")) && /GPU —/.test(art("w-busy")));
 });
@@ -399,13 +402,10 @@ test("WB52 the this-computer chip, the empty expect slot and the admin-only mana
     assert.match(x, /<div class="board-expect" data-board-expect hidden><\/div>/);
     assert.match(x, /<div class="board-actions" data-board-actions hidden><\/div>/);
   });
-  // (b) 관리자
+  // (b) 관리자 — 관리 링크는 카드마다 되풀이하지 않고 절 머리에 하나 있다. 카드의 동작 줄은 비어 있다
   const b = mk(here, true);
-  const remote = arts(b.h).filter((x) => !x.includes('data-board-card="main-01"'));
-  remote.forEach((x) => assert.match(x, /<div class="board-actions" data-board-actions><a href="#\/nearby">연결된 기기에서 관리<\/a><\/div>/));
-  const main = arts(b.h).find((x) => x.includes('data-board-card="main-01"'));
-  assert.ok(!main.includes("#/nearby"));
-  assert.ok(arts(b.h).every((x) => /data-board-expect hidden><\/div>/.test(x)));
+  assert.ok(!b.h.includes("#/nearby"), "카드 안에는 관리 링크가 없다");
+  assert.ok(arts(b.h).every((x) => /data-board-expect hidden><\/div>/.test(x) && /data-board-actions hidden><\/div>/.test(x)));
   // 카드 순서는 어느 조건에서도 같다
   const names = (m) => m.cards.map((c) => c.name);
   assert.deepEqual(names(a.m), names(b.m));
@@ -421,7 +421,12 @@ test("WB22 WB23 a narrow card is two lines and keeps the id button, the actions 
   const arts = folded.split("<article").slice(1);
   const b = arts.find((x) => x.includes('data-board-card="build-01"'));
   assert.ok(b.includes('data-board-toggle="build-01"') && b.includes('aria-expanded="false"'));
-  assert.ok(plain(b).includes("작업 중 1개 · 이 워커 대기 2개"));
+  const foldedText = plain(b.split("data-board-folded")[1]);
+  assert.ok(foldedText.includes("gate") && foldedText.includes("1m 05s") && foldedText.includes("대기 2개"), foldedText);
+  assert.ok(!foldedText.includes("작업 중 1개"), "숫자만 있는 줄은 쓰지 않는다");
+  // 폰에서 접힌 카드는 구조 칩(메인 · 같은 컴퓨터)을 접어 둔다
+  const mainCard = arts.find((x) => x.includes('data-board-card="main-01"'));
+  assert.ok(!mainCard.includes('data-chip="main"'));
   for (const gone of ["data-board-goto", "data-board-actions", "data-board-expect"]) assert.ok(!b.includes(gone), gone);
   const open = html(m, { narrow: true, admin: true, open: { "build-01": true } });
   const ob = open.split("<article").slice(1).find((x) => x.includes('data-board-card="build-01"'));
@@ -441,4 +446,111 @@ test("WB24 the id buttons use their own hook so a refresh does not move focus to
   const h = html(m);
   assert.match(h, /<button type="button" class="jlink" data-board-goto="812">#812<\/button>/);
   assert.ok(!/data-goto=/.test(h));
+});
+
+test("WB22 a folded card says what it is doing in one line, whatever its state", () => {
+  const lanes = [
+    lane(null, 1, "idle"),
+    lane("w-held", 1, "held", { hold_code: "cpu_busy", hold_detail: { cpu_busy: 92 } }),
+    lane("w-down", 1, "down", { since: AGO3M }),
+    lane("w-idle", 1, "idle"),
+    lane("w-down2", 1, "down", { since: AGO3M }),
+  ];
+  const q = [running(812, "w-down", 1, { reason: "worker_unreachable_grace" }), row(5, { target_worker: "w-held", position: 1 })];
+  const m = model(status({ lanes: lanes, queue: q }));
+  const folded = (name) => plain(html(m, { narrow: true }).split("<article").slice(1).find((x) => x.includes('data-board-card="' + name + '"')).split("data-board-folded")[1]);
+  // 끊긴 카드는 「작업 중」과 같이 나오지 않는다
+  assert.ok(folded("w-down").includes("끊기기 전 작업 1개 · 기다리는 중"), folded("w-down"));
+  assert.ok(!folded("w-down").includes("작업 중"));
+  // 일이 없는 끊긴 카드는 머리의 「연결 끊김」을 되풀이하지 않고 저절로 이어진다고 말한다
+  assert.ok(folded("w-down2").includes("다시 켜지면 저절로 이어집니다") && !folded("w-down2").includes("연결 끊김"), folded("w-down2"));
+  assert.ok(folded("w-held").includes("대기 1개") && !folded("w-held").includes("92"), "숫자는 펼친 곳에 있다");
+  assert.ok(folded("w-idle").includes("대기 작업 없음"));
+  // 머리의 상태 낱말은 낱말뿐이다
+  const heads = html(m, { narrow: true }).split("<article").slice(1).map((x) => plain(x.split("</div>")[0]));
+  heads.forEach((t) => assert.ok(!/CPU|%/.test(t), t));
+  // 영어
+  const en = fn("boardHtml")(m, { lang: "en", nowMs: NOW, narrow: true, open: {}, memo: {} });
+  const enDown = plain(en.split("<article").slice(1).find((x) => x.includes('data-board-card="w-down"')));
+  assert.ok(enDown.includes("1 job before the drop · waiting"), enDown);
+});
+
+test("WB18 a pool with waiting jobs and no worker says so instead of promising a worker will take them", () => {
+  const st = status({ queue: [row(70, { placement: "pool" })] });
+  st.pools.push({ name: "ios", lanes: 1, queue: [row(71, { position: 1 }), row(72, { position: 2 })], hosts: [] });
+  const m = model(st);
+  const ios = m.pools.find((p) => p.name === "ios");
+  assert.equal(ios.cards.length, 0);
+  assert.deepEqual(ios.shared.ids, [71, 72]);
+  const t = plain(html(m));
+  assert.ok(t.includes("ios 풀 · 작업 2개가 기다립니다") && t.includes("이 풀에 연결된 워커가 없습니다"), t);
+  assert.ok(t.includes("default 풀 · 함께 기다리는 작업 1개") && t.includes("먼저 비는 워커가 가져갑니다"));
+  assert.equal(waitingTotal(m) + 0, 3);
+});
+
+test("WB19 the people-must-look lines of the foot list up to three ids and every id still appears once", () => {
+  const q = [];
+  for (let i = 0; i < 5; i++) q.push(row(200 + i, { placement: "capable", reason: "no_capable_machine", position: i + 1 }));
+  for (let i = 0; i < 2; i++) q.push(row(300 + i, { target_worker: "gone-01", position: 9 + i }));
+  q.push(running(400, null, null));
+  const h = html(model(status({ queue: q })));
+  const foot = h.split("data-board-foot")[1];
+  assert.equal((foot.match(/data-board-goto/g) || []).length, 3 + 2, "할 수 있는 워커 없음은 셋까지, 목록에 없는 워커는 둘");
+  assert.ok(/board-foot-line[^>]*>(?:(?!board-foot-line).)*할 수 있는 워커가 없는 작업 5개/s.test(foot));
+  assert.ok(foot.includes("+2"));
+  // 어느 워커에서 도는지 모르는 작업은 번호를 나열하지 않는다
+  assert.ok(!foot.includes('data-board-goto="400"'));
+  // 한 줄씩이다
+  assert.equal((foot.match(/class="board-foot-line/g) || []).length, 4);
+});
+
+test("WB16 WB43 the card says why there is no sample, and unreadable is not 'not measured yet'", () => {
+  const unreadable = status({ lanes: [lane(null, 1, "idle"), lane("w-a", 1, "idle")] });
+  unreadable.pools[0].hosts = null;
+  const t = plain(html(model(unreadable)));
+  assert.ok(t.includes("측정값을 읽지 못함") && !t.includes("아직 측정 전"), t);
+  const none = status({ lanes: [lane(null, 1, "idle"), lane("w-a", 1, "idle")], remoteHosts: false });
+  const t2 = plain(html(model(none)));
+  assert.ok(t2.includes("아직 측정 전"));
+});
+
+test("WB7 a running row without a free lane prints no 'lane null', and a single-lane card prints no lane label", () => {
+  const lanes = [lane(null, 1, "idle"), lane("w-a", 1, "busy", { job_id: 5 })];
+  const q = [running(5, "w-a", 1), running(6, "w-a", null)];
+  const h = html(model(status({ lanes: lanes, queue: q })));
+  const t = plain(h);
+  assert.ok(!/lane null|레인 null|null/.test(t), t);
+  assert.ok(!t.includes("레인"), "레인이 하나인 카드에는 레인 글이 없다");
+  assert.ok(h.includes('data-board-goto="6"'));
+});
+
+test("WB16 a worker named like an object property does not break the board", () => {
+  const lanes = [lane(null, 1, "idle"), lane("constructor", 1, "idle"), lane("__proto__x", 1, "idle", { pool: "toString" })];
+  const m = model(status({ lanes: lanes, queue: [row(1, { target_worker: "constructor" })] }));
+  assert.deepEqual(card(m, "constructor").assigned.ids, [1]);
+  assert.ok(html(m).includes("constructor"));
+});
+
+test("WB28 every new guidance sentence is short enough for a phone card in both languages", () => {
+  // 폭 244px 카드 안(레인 꼬리표 「레인 3 · 」까지 더해)에 한 줄로 들어가야 한다. 글자 수로 먼저 거른다 —
+  // 상자로 재는 것은 tests/test_web_layout_board.py 다
+  const keys = ["board.idle_line", "board.held_line", "board.no_sample", "board.no_sample_read", "board.assigned_none", "board.down_hint", "board.folded_empty", "board.folded_unknown"];
+  keys.forEach((k) => {
+    const ko = I18N.t("ko", k, {});
+    const en = I18N.t("en", k, {});
+    assert.ok(Array.from(ko).length <= 20, k + " ko: " + ko);
+    assert.ok(en.length <= 36, k + " en: " + en);
+  });
+  assert.ok(I18N.t("ko", "board.idle_line").length < 22);
+});
+
+test("WB52 the manage link is not on the cards, and pruning drops the folds of workers that are gone", () => {
+  const st = status();
+  const m = model(st, null);
+  assert.ok(!html(m, { admin: true }).includes("#/nearby"));
+  const keep = fn("boardOpenPrune")({ "build-01": true, "gone-01": true, "@main": true }, m);
+  assert.deepEqual(keep, { "build-01": true, "@main": true });
+  // 워커 목록을 읽지 못했을 때는 지우지 않는다
+  const bad = status({ workers: null });
+  assert.deepEqual(fn("boardOpenPrune")({ "x": true }, model(bad)), { "x": true });
 });

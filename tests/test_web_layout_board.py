@@ -70,6 +70,12 @@ def big_doc() -> dict[str, Any]:
         queue.append(running_row(801 + i, ran_on=w, lane=1))
     lanes.append(lane(LONG, 1, "idle"))
     lanes.append(lane("w-down", 1, "down", since="2026-09-04T00:49:12Z"))
+    # 레인 셋에 하나가 바빠서 기다린다 — 레인 꼬리표가 붙은 안내 줄과 「바빠서 기다림」 머리를 함께 잰다
+    lanes += [
+        lane("w-held", 1, "idle"),
+        lane("w-held", 2, "held", hold_code="cpu_busy", hold_detail={"cpu_busy": 93}),
+        lane("w-held", 3, "idle"),
+    ]
     detail = [{"worker": "w-0", "state": "eligible", "code": "ok"}]
     for i in range(50):
         if i < 30:
@@ -114,9 +120,18 @@ MEASURE = """(() => {
     if (w > 1 && h > 1) overlaps.push([i, j]);
   }
   const folded = [...document.querySelectorAll('#board [data-board-folded]')].map((e) => [e.scrollWidth, e.clientWidth, e.textContent.replace(/\\s+/g, ' ').trim()]);
+  const cy = (x) => { const b = r(x); return b.top + b.height / 2; };
+  const headRows = cards.filter((e) => e.querySelector('[data-board-toggle]')).map((e) => {
+    const ys = [cy(e.querySelector('.board-name')), cy(e.querySelector('.board-state')), cy(e.querySelector('[data-board-toggle]'))];
+    return [Math.max(...ys) - Math.min(...ys), e.dataset.state, e.querySelector('.board-name').title];
+  });
+  const notes = [...document.querySelectorAll('#board .board-note')].filter((e) => r(e).width > 0).map((e) => {
+    const line = e.closest('.board-line') || e;
+    return [e.scrollWidth, e.clientWidth, e.textContent.replace(/\\s+/g, ' ').trim(), r(e).right - r(line).right];
+  });
   const names = cards.map((e) => { const n = e.querySelector('.board-name'); const h = n.querySelector('.mx-h'), t = n.querySelector('.mx-t'); return { name: n.title, headCut: h ? h.scrollWidth > h.clientWidth + 1 : null, tailCut: t ? t.scrollWidth > t.clientWidth + 1 : null, tail: t ? t.textContent : null, wide: n.scrollWidth > n.clientWidth + 1 && !h }; });
   return {
-    cards: cards.length, overlaps, folded, names,
+    cards: cards.length, overlaps, folded, names, headRows, notes,
     expanded: cards.filter((e) => e.querySelector('[data-board-lane]')).length,
     toggles: document.querySelectorAll('#board [data-board-toggle]').length,
     sums: [...document.querySelectorAll('.sum')].map((e) => r(e).height),
@@ -147,10 +162,22 @@ def problems(m: dict[str, Any], width: int, lang: str, label: str) -> list[str]:
         for sw, cw, t in m["folded"]:
             if sw > cw:
                 out.append(f"{label} {lang}@{width}: folded line is cut {sw}>{cw}: {t}")
+        # 접힌 카드의 첫 줄은 상태가 무엇이든 한 줄이다 — 이름 · 상태 · 단추가 같은 줄에 있다
+        for dy, st, nm in m["headRows"]:
+            if dy > 6:
+                out.append(
+                    f"{label} {lang}@{width}: head of {nm} ({st}) wraps, centres differ by {dy:.0f}px"
+                )
     elif m["toggles"] or m["expanded"] != m["cards"]:
         out.append(
             f"{label} {lang}@{width}: cards must be open without toggles: {m['expanded']}/{m['toggles']}/{m['cards']}"
         )
+    # 안내 문장은 어느 폭에서도 뜻이 잘리지 않는다 — 말줄임도, 칸 밖으로 나감도 없다
+    if not m["notes"]:
+        out.append(f"{label} {lang}@{width}: no guidance sentence was measured")
+    for sw, cw, t, over in m["notes"]:
+        if sw > cw or over > 0.5:
+            out.append(f"{label} {lang}@{width}: guidance is cut {sw}>{cw} (+{over:.1f}px): {t}")
     return out
 
 
@@ -196,9 +223,9 @@ def test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages(t
         c.viewport(320, 640, mobile=True)
         big = "document.querySelector('#board [data-board-card=w-big] [data-board-folded]')"
         wait(c, f"{big} !== null")
-        assert "작업 중 12개 · 이 워커 대기 34개" in c.eval(f"{big}.textContent")
+        assert "대기 34개" in c.eval(f"{big}.textContent") and "+11" in c.eval(f"{big}.textContent")
         c.eval("document.querySelector('#lang-btn').click()")
-        wait(c, f"{big}.textContent.includes('12 running · 34 queued here')")
+        wait(c, f"{big}.textContent.includes('34 queued')")
         assert c.page_errors() == []
     assert not bad, "\n".join(bad)
 
@@ -259,7 +286,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
             {"status": doc},
             storage={"rcm.token": "tok-admin", "rcm.board": json.dumps({"w-0": True, LONG: True})},
         )
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
         folded = c.eval(
             "(() => { const cards = [...document.querySelectorAll('#board [data-board-card]')].filter((e) => e.querySelector('[data-board-toggle]').getAttribute('aria-expanded') === 'false'); return cards.map((e) => [e.querySelectorAll('[data-board-goto]').length, e.querySelectorAll('[data-board-actions]').length, e.querySelectorAll('[data-board-expect]').length]); })()"
         )
@@ -277,7 +304,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
             "touch did not turn pointer: coarse on"
         )
         load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
         ts = c.eval(targets)
         assert {t["kind"] for t in ts} >= {"id", "manage"}, ts
         for t in ts:
@@ -286,7 +313,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
         c.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         # (c) 1280 마우스 — 24×24 이상, 접힌 카드가 없다
         load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
         assert c.eval("matchMedia('(pointer: fine)').matches") is True
         ts = c.eval(targets)
         assert ts and all(t["w"] >= 23.9 and t["h"] >= 23.9 for t in ts), ts
@@ -347,7 +374,7 @@ def test_wb25_contrast_touch_action_spacing_weights_and_borders_in_both_colour_s
                 storage={"rcm.token": "tok-admin", "rcm.board": None},
                 freeze=GEN_MS,
             )
-            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
             got = c.eval(LUM)
             assert got["scheme"] == scheme, got["scheme"]
             low = [t for t in got["texts"] if t[1] < 4.5]
@@ -382,7 +409,7 @@ def test_wb26_nothing_in_the_board_moves_and_reduced_motion_stops_everything(tmp
         for mode in ("reduce", "no-preference"):
             c.emulate_media({"prefers-reduced-motion": mode})
             load(c, srv, {"status": doc}, storage={"rcm.token": "tok-alice"})
-            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
             got = c.eval(probe)
             assert got["reduce"] is (mode == "reduce")
             assert got["anim"] == 0, got
@@ -405,7 +432,9 @@ SHIFT_JS = """(() => {
 
 
 def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
-    def doc(busy: bool, cpu: float, long_text: bool) -> dict[str, Any]:
+    def doc(
+        busy: bool, cpu: float, long_text: bool, assigned: int = 3, shared: int = 0
+    ) -> dict[str, Any]:
         lanes = [
             lane(None, 1, "idle"),
             lane("build-01", 1, "busy" if busy else "idle", job_id=812 if busy else None),
@@ -419,7 +448,12 @@ def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
                 position=i + 1,
                 preset="p" * (60 if long_text else 3),
             )
-            for i in range(3)
+            for i in range(assigned)
+        ]
+        # 기다리는 작업의 합은 늘 같다(큐 표의 높이가 그대로여야 아래 절이 움직이지 않는다) — 나뉨만 바뀐다
+        queue += [
+            waiting_row(900 + i, position=50 + i, preset="p" * (60 if long_text else 3))
+            for i in range(shared)
         ]
         if busy:
             queue.insert(
@@ -436,11 +470,11 @@ def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
         return st
 
     states = [
-        doc(True, 20, False),
-        doc(False, 92, False),
-        doc(True, 40, True),
-        doc(False, 10, True),
-        doc(True, 20, False),
+        doc(True, 20, False, 12, 0),
+        doc(False, 92, False, 0, 12),
+        doc(True, 40, True, 6, 6),
+        doc(False, 10, True, 1, 11),
+        doc(True, 20, False, 12, 0),
     ]
     with HostChrome(tmp_path / "chrome-wb27", window="1300,1100") as c:
         load(
@@ -508,3 +542,128 @@ def test_wb28_names_and_ids_survive_a_language_switch_and_no_forbidden_phrase_sh
         upper = c.eval("document.body.innerText").upper()
         assert "NO HOST SAMPLE" not in upper and "NO WORKERS" not in upper
         assert c.page_errors() == []
+
+
+def test_wb22_ten_workers_fit_a_phone_in_about_one_screen_and_one_worker_pools_sit_side_by_side(
+    tmp_path, srv
+):
+    def ten() -> dict[str, Any]:
+        lanes = [lane(None, 1, "idle")]
+        queue: list[dict] = []
+        for i in range(10):
+            busy = i % 2 == 0
+            name = f"build-{i:02d}"
+            lanes.append(
+                lane(name, 1, "busy" if busy else "idle", job_id=500 + i if busy else None)
+            )
+            if busy:
+                queue.append(running_row(500 + i, ran_on=name, lane=1))
+        queue.append(waiting_row(600, target_worker="build-00", position=1))
+        return multi_doc(lanes=lanes, queue=queue)
+
+    def three_pools() -> dict[str, Any]:
+        lanes = [
+            lane(None, 1, "idle"),
+            lane("mac-a", 1, "idle", "mac"),
+            lane("lin-a", 1, "idle", "linux"),
+        ]
+        st = multi_doc(lanes=lanes, queue=[])
+        st["pools"][1]["name"] = "linux"
+        st["pools"].append({**st["pools"][1], "name": "mac", "hosts": []})
+        return st
+
+    with HostChrome(tmp_path / "chrome-height", window="1300,1000") as c:
+        c.viewport(390, 844, mobile=True)
+        load(c, srv, {"status": ten()}, storage={"rcm.token": "tok-alice"})
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 11")
+        h = c.eval("document.querySelector('#board').getBoundingClientRect().height")
+        assert h <= 844 * 1.3, f"11 folded cards take {h / 844:.2f} screens"
+        shot(c, "board-w10-390-height")
+        c.viewport(1280, 900)
+        load(c, srv, {"status": three_pools()}, storage={"rcm.token": "tok-alice"})
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 3")
+        tops = c.eval(
+            "[...document.querySelectorAll('#board .board-group')].map((e) => Math.round(e.getBoundingClientRect().top))"
+        )
+        assert len(tops) == 3 and max(tops) - min(tops) <= 1, (
+            f"one-worker pools should share a row: {tops}"
+        )
+        assert c.page_errors() == []
+
+
+def test_wb43_wb22_guidance_is_whole_when_the_queue_is_unreadable_and_a_pool_has_no_worker(
+    tmp_path, srv
+):
+    bad: list[str] = []
+    unreadable = big_doc()
+    for p in unreadable["pools"]:
+        p["queue"] = None
+        p["queue_error"] = "boom"
+    noworker = big_doc()
+    # 세 자리 숫자와 가득 찬 값도 한 줄에 든다 — 부하 줄은 판정 낱말 없이 숫자 셋이다
+    for h in noworker["pools"][0]["hosts"]:
+        h["cpu"]["busy"] = 100
+        h["memory"]["used_bytes"] = h["memory"]["total_bytes"]
+        h["gpu"] = {"util_pct": 100}
+    # 띄어쓰기 없는 긴 풀 이름도 풀 머리 줄 안에서 줄어든다(폰 폭을 밀지 않는다)
+    noworker["pools"].append(
+        {
+            "name": "pool-" + "p" * 60,
+            "lanes": 1,
+            "queue": [waiting_row(2003, position=1)],
+            "queue_error": None,
+            "recent": [],
+            "recent_count": 0,
+            "recent_error": None,
+            "medians": {},
+            "medians_error": None,
+            "hosts": [],
+            "hosts_error": None,
+        }
+    )
+    noworker["pools"].append(
+        {
+            "name": "ios",
+            "lanes": 1,
+            "queue": [waiting_row(2001, position=1), waiting_row(2002, position=2)],
+            "queue_error": None,
+            "recent": [],
+            "recent_count": 0,
+            "recent_error": None,
+            "medians": {},
+            "medians_error": None,
+            "hosts": [],
+            "hosts_error": None,
+        }
+    )
+    with HostChrome(tmp_path / "chrome-notes", window="1300,1000") as c:
+        for label, doc in (("unreadable", unreadable), ("noworker", noworker)):
+            load(c, srv, {"status": doc}, storage={"rcm.token": "tok-alice"})
+            wait(c, "document.querySelectorAll('#board .board-card').length >= 2")
+            for lang in ("ko", "en"):
+                if c.eval("document.documentElement.lang") != lang:
+                    c.eval("document.querySelector('#lang-btn').click()")
+                for width, height in WIDTHS:
+                    c.viewport(width, height, mobile=width <= 500)
+                    c.frames(2)
+                    wait(c, f"document.documentElement.clientWidth === {width}")
+                    # 펼친 카드의 안내를 재려고 모두 펼친다(폰 폭에서도)
+                    c.eval(
+                        "document.querySelectorAll('#board [data-board-toggle][aria-expanded=false]').forEach((b) => b.click())"
+                    )
+                    c.frames(2)
+                    m = c.eval(MEASURE)
+                    m["page"] = c.eval(OVERFLOW_JS)
+                    assert m["notes"], (label, lang, width)
+                    for sw, cw, t, over in m["notes"]:
+                        if sw > cw or over > 0.5:
+                            bad.append(f"{label} {lang}@{width}: cut {sw}>{cw}: {t}")
+                    page = m["page"]
+                    if page["scrollWidth"] > page["clientWidth"] + 1 or page["wide"]:
+                        bad.append(
+                            f"{label} {lang}@{width}: page overflows {page['scrollWidth']}>{page['clientWidth']}"
+                        )
+            if label == "noworker":
+                assert "ios" in c.eval("document.querySelector('#board').textContent")
+        assert c.page_errors() == []
+    assert not bad, "\n".join(bad)

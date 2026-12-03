@@ -136,3 +136,48 @@ def test_wb16_wb17_wb19_a_real_status_document_becomes_one_card_per_worker_and_c
         assert f'data-board-goto="{targeted}"' in got["html"]
     finally:
         srv.close()
+
+
+# ── 진짜 워커를 kill -9 로 죽인다(WB9 · WB16 의 e2e) ──────────────────────────────
+
+import os  # noqa: E402
+import signal  # noqa: E402
+
+from test_e2e_worker import (  # noqa: E402, F401  (픽스처를 들여온다)
+    kill_group,
+    make_stack,
+    remote_lanes,
+    stack,
+    tree,
+    wait_until,
+)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_wb9_wb16_a_killed_real_worker_is_a_disconnected_card_with_its_grace_job(stack, tree):  # noqa: F811
+    worker = stack.start()
+    jid = stack.submit(tree, "longl")
+    stack.wait_state(jid, ("running",), 15)
+    pid = stack.wait_pid(jid)
+    try:
+        os.kill(worker.proc.pid, signal.SIGKILL)  # 워커만 — 잡은 고아로 남는다(진짜 크래시처럼)
+        assert worker.wait_exit(5) == -signal.SIGKILL
+        wait_until(
+            lambda: [w["state"] for w in remote_lanes(stack.status())] == ["down"],
+            40,
+            "the killed worker's lane to go down",
+        )
+        doc = stack.status()
+        row = next(r for p in doc["pools"] for r in p["queue"] if r["id"] == jid)
+        got = board_of(doc)
+        card = next(c for c in got["model"]["cards"] if not c["local"])
+        assert card["state"] == "down" and len(card["lanes"]) == 1
+        if row["reason"] == "worker_unreachable_grace":  # 유예 안이면 그 줄이 끊긴 레인에 붙는다
+            assert card["lanes"][0]["row"]["id"] == jid and card["lanes"][0]["grace"] is True
+            assert "끊겨 기다림" in got["html"]
+        assert "다시 켜지면 저절로 이어집니다" in got["html"] and "연결 끊김" in got["html"]
+        line = got["html"].split("data-board-lane")[1].split("</div>")[0]
+        assert "data-tick" not in line  # 유예 줄은 스스로 세지 않는다
+    finally:
+        kill_group(pid)
