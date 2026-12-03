@@ -2096,7 +2096,8 @@ M13 명세(`docs/m13-workplan.md` §4.8 · 결정 691)가 끊은 뒤의 치우�
 |---|---|---|---|---|---|
 | M13-1 | 명세와 다름 | `register_service` 의 launchd 쪽(§4.10) | 올라가 있으면 `bootout`, 그다음 `bootstrap` | `bootout`(올라가 있을 때) → **`launchctl enable gui/<uid>/<label>`** → `bootstrap`. PR3 이 짓는다 | 끊을 때 `remove_service(from_inside=True)` 가 `launchctl disable` 을 부른다. launchd 는 그 꺼짐을 서비스 파일과 따로 기억한다. 켜지 않으면 다시 연결할 때 `bootstrap` 이 실패할 수 있다(실기로 잰 값은 `—`, IN173 이 잰다) |
 | M13-2 | 명세와 다름 | `register_service` 의 systemd 쪽(§4.10) | `daemon-reload`, `enable --now` | `daemon-reload`, `enable`, **`restart`**. PR3 이 짓는다 | 끊은 워커가 아직 치우는 중이면 유닛이 돌고 있다. `enable --now` 는 도는 유닛을 다시 띄우지 않으므로 옛 프로세스가 종료 0 으로 끝난 뒤 새 워커가 없다. 멈춘 유닛에서 `restart` 는 시작과 같다 |
-| M13-3 | 명세와 다름 | 설치 단계 8 · 9 의 「이미 됐다」 판정(§4.2) | 서비스가 있으면 그대로 두고, 짝지은 설정이 있고 hello 가 ok 면 건너뛴다 | 토큰이 끊은 표식(`left.json`, `state: "left"`)과 맞는 `worker.toml` 은 「설치됨」으로도 「짝지었음」으로도 세지 않는다. 짝짓기와 등록을 한다. **M10 PR1 이 짓는다**(M10 §13 16, LV165). IN33 과 IN45 의 결과는 그대로다(표식이 없는 컴퓨터) | M10 의 치우기가 `worker.toml` 을 마지막에 지우게 되어 치우는 동안 옛 설정이 남는다. hello 는 폐기된 `pair_id` 에도 통과한다 |
+| M13-3 | 명세와 다름 | 설치 단계 5 · 8 · 9 의 「이미 됐다」 판정과 12 의 등록(§4.2) | 서비스가 있으면 그대로 두고, 짝지은 설정이 있고 hello 가 ok 면 건너뛴다. 넘겨받는 서비스는 짝짓지 않고 다시 등록한다 | 토큰이 끊은 표식(`left.json`, `state: "left"`)과 맞는 `worker.toml` 은 「설치됨」으로도 「짝지었음」으로도 세지 않는다. 짝짓기를 하고, 등록 바로 앞에 옛 서비스를 치우고, 등록한다. editable 서비스와 서버 서비스의 거절(555 · 567)은 이 판정보다 먼저이고 그대로다. **M10 PR1 이 짓는다**(M10 §13 16, LV165). IN33 과 IN45 의 결과는 그대로다(표식이 없는 컴퓨터) | M10 의 치우기가 `worker.toml` 을 마지막에 지우게 되어 치우는 동안 옛 설정이 남는다. hello 는 폐기된 `pair_id` 에도 통과한다. `register_service` 의 복사(`cp -n` 과 `cmp`)는 이미 있는 서비스 파일을 바꾸지 않는다 |
+| M13-4 | 명세에 없음 | 등록된 워커 서비스 파일과 준비된 사본의 바이트(§4.2 의 14 · §4.10 의 넘겨받기) | `bin_dirs` 를 넣을 때 자기 워커 서비스 파일을 다시 쓴다고만 적었다. 준비된 사본은 정의 없음 | 설치가 등록하거나 다시 쓰는 워커 서비스 파일은 늘 설정 폴더의 `service/<라벨 파일>`(`core.setup.staged_service_dir`)에 먼저 쓰고 같은 바이트를 서비스 자리에 둔다. 넘겨받은 서비스를 등록할 때는 PR3 이, `bin_dirs` 를 PATH 에 넣을 때는 PR4 가 그렇게 짓는다 | 끊은 뒤 치우는 동안 다시 연결하는 예외(M13 결정 706, M10 §13 24)는 바이트가 setup 의 것인 서비스에만 든다. 서비스 자리의 파일만 고치면 도구를 설치한 컴퓨터만 다시 연결이 거절된다 |
 
 ### 13.2 더하는 행
 
@@ -2108,6 +2109,8 @@ M13 명세(`docs/m13-workplan.md` §4.8 · 결정 691)가 끊은 뒤의 치우�
 | IN171 | [꺼 둔 라벨을 다시 등록] 가짜 launchd 에서 라벨이 `disable` 된 상태다(`bootstrap` 은 꺼진 라벨에 실패한다) | `register_service` 가 `enable` 을 `bootstrap` 보다 먼저 부르고 로드된 잡이 하나다 | 단위(가짜 서비스 관리자) | PR3 |
 | IN172 | [도는 유닛을 다시 등록] 가짜 systemd 에서 같은 유닛이 옛 프로세스로 돌고 있다 | `register_service` 뒤 옛 프로세스가 멈춤을 받고 새 프로세스가 하나 돈다 | 단위(가짜 서비스 관리자) | PR3 |
 | IN173 | [끊고 바로 다시 연결 · 실기] 시험용 Mac 의 서브를 메인 화면에서 끊고 치우기가 끝나기 앞과 뒤에 한 번씩 설치 줄을 다시 실행한다 | 두 번 모두 새 서비스가 로드되고 `rcm machines` 에 그 컴퓨터가 보인다 (live) | 실기(시험용 Mac) | PR5 또는 M10 PR1 가운데 늦은 쪽 |
+| IN174 | [도구 폴더와 준비된 사본] 설치가 `bin_dirs` 를 워커 서비스의 PATH 에 넣는다 | 설정 폴더의 준비된 파일과 서비스 자리의 파일이 바이트까지 같고 PATH 맨 앞에 그 폴더가 있다 | 단위(임시 HOME · 가짜 서비스 관리자) | PR4 |
+| IN175 | [넘겨받은 서비스와 준비된 사본] 표지가 없고 표준 라벨의 pipx 워커 서비스 하나가 있으며 설정 폴더에 `service/` 가 없다. 설치가 그것을 넘겨받는다 | 설정 폴더의 `service/<라벨 파일>` 이 있고 서비스 자리의 파일과 바이트가 같다 | 단위(임시 HOME · 가짜 서비스 관리자) | PR3 |
 
 ### 13.3 변이
 
@@ -2117,3 +2120,5 @@ M13 명세(`docs/m13-workplan.md` §4.8 · 결정 691)가 끊은 뒤의 치우�
 |---|---|---|---|
 | `m8-register-skips-enable` | `launchctl enable` 을 뺀다 | IN171 | PR3 |
 | `m8-register-leaves-the-old-process` | systemd 에서 `restart` 대신 `enable --now` 를 쓴다 | IN172 | PR3 |
+| `m8-tools-path-only-in-the-installed-file` | `bin_dirs` 를 서비스 자리의 파일에만 넣는다 | IN174 | PR4 |
+| `m8-adopted-service-without-a-prepared-copy` | 넘겨받은 서비스의 파일을 준비된 사본 없이 서비스 자리에 바로 쓴다 | IN175 | PR3 |
