@@ -4678,6 +4678,352 @@
     return out;
   }
 
+  // ── 워커 절 (M12 PR3 §4.7 ~ §4.9) ──
+  /** 카드의 지정 대기 줄과 풀 머리 줄이 `#id` 를 늘어놓는 수. 나머지는 「+n」. */
+  var BOARD_IDS_SHOWN = 3;
+  var BOARD_OPEN_KEY = "rcm.board";
+  /** 폰 폭(720 이하)에서 카드가 두 줄로 접힌다. 시험 · 화면 둘 다 이 식을 쓴다. */
+  var BOARD_NARROW_QUERY = "(max-width: 720px)";
+  function boardEmptyFloor() {
+    return { any: { ids: [], count: 0, plus: false }, noMachine: { ids: [] }, targetAbsent: { ids: [] }, unknownRunning: { ids: [] } };
+  }
+  function boardEmpty(kind) {
+    return { kind: kind, queueKnown: true, queueError: null, queueCode: null, head: { n: 0, running: 0, waiting: 0 },
+      pools: [], cards: [], floor: boardEmptyFloor() };
+  }
+  /** 워커 절이 보이는가 — 큐 화면이고, 원격 워커가 있거나 워커 목록을 읽지 못했을 때(읽지 못한 것을 숨기지 않는다). */
+  function boardShown(status, view) {
+    return view === "queue" && (multiMachine(status) || serverWorkers(status) === null);   // mutcheck: board-visible-on-other-views
+  }
+  function boardOpenParse(text) {
+    var out = {};
+    try {
+      var o = JSON.parse(text || "{}");
+      if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(function (k) { if (o[k] === true) out[k] = true; });
+    } catch (e) { /* 깨진 기억은 비운 것과 같다 */ }
+    return out;
+  }
+  function boardPosKey(r) { return isNum(r.position) ? r.position : 1e9; }
+  function boardWorkerLane(w) {
+    return { lane: w.lane, state: w.state || "idle", jobId: isNum(w.job_id) ? w.job_id : null, row: null, grace: false, since: w.since || null,
+      holdCpu: w.hold_code === "cpu_busy" && w.hold_detail && isNum(w.hold_detail.cpu_busy) ? w.hold_detail.cpu_busy : null, holdCode: w.hold_code || null };
+  }
+  /** 카드 한 장의 상태 낱말(내부 값): 모든 레인이 down 이면 down, 하나라도 busy 면 busy, 남은 레인이 모두 held 면 held. */
+  function boardCardState(lanes) {
+    if (!lanes.length) return "none";
+    if (lanes.every(function (l) { return l.state === "down"; })) return "down";
+    if (lanes.some(function (l) { return l.state === "busy"; })) return "busy";
+    var alive = lanes.filter(function (l) { return l.state !== "down"; });
+    if (alive.length && alive.every(function (l) { return l.state === "held"; })) return "held";
+    return "idle";
+  }
+  /** 그 워커(또는 로컬)의 표본: 로컬은 기본 풀의 로컬 표본, 원격은 그 이름의 워커 표본 가운데 가장 새 것. */
+  function boardSample(status, worker) {
+    var best = null;
+    if (!worker) {
+      var p0 = pool0(status);
+      ((p0 && Array.isArray(p0.hosts)) ? p0.hosts : []).forEach(function (h) { if (h && h.source === "local" && !best) best = h; });
+      return best;
+    }
+    poolsOf(status).forEach(function (p) {
+      ((p && Array.isArray(p.hosts)) ? p.hosts : []).forEach(function (h) {
+        if (!h || h.source !== "worker" || h.name !== worker) return;
+        var at = parseIso(h.sampled_at) || 0, bat = best ? parseIso(best.sampled_at) || 0 : -1;
+        if (!best || at > bat) best = h;
+      });
+    });
+    return best;
+  }
+  /**
+   * 워커 절의 모형. 돌려주는 값의 `kind`: `hidden`(원격 워커 없음 — 아무것도 그리지 않는다) · `no_workers`(워커
+   * 목록을 읽지 못함 — 알림 띠) · `ok`. 카드는 워커 하나(로컬 레인은 카드 하나)이고 풀별로 묶는다. 도는 잡은
+   * 레인의 `job_id` → `ran_on` → 로컬 이름 차례로 붙이고(§4.8), 기다리는 잡은 표(§4.9)의 첫 줄에만 센다. 큐를
+   * 못 읽으면(`queueKnown` 거짓) 카드만 그리고 아무것도 세지 않는다 — 0 을 지어내지 않는다.
+   */
+  function boardModel(status, lang, hc) {
+    if (!status) return boardEmpty("hidden");
+    var ws = serverWorkers(status);
+    if (ws === null) return boardEmpty("no_workers");
+    if (!multiMachine(status)) return boardEmpty("hidden");
+    var list = computerList(status);
+    var pools = poolsOf(status);
+    var defName = pools.length ? pools[0].name : "default";
+    var paused = !!(status.server && status.server.paused);
+    var byKey = {}, order = [];
+    var cardFor = function (worker, pool) {
+      var key = worker || "@main";
+      if (!byKey[key]) {
+        byKey[key] = {
+          key: key, name: worker || list.local.name, worker: worker || null, local: !worker, pool: pool || defName, lanes: [], extraRows: [],
+          running: [], assigned: { ids: [], known: true }, paused: paused, sameAs: null, here: "", sample: null, noLanes: false
+        };
+        order.push(key);
+      }
+      return byKey[key];
+    };
+    var localCard = cardFor(null, null);
+    ws.forEach(function (w) {
+      if (!w) return;
+      var c = isRemoteLane(w) ? cardFor(w.worker, w.pool) : localCard;
+      if (!c.lanes.length && w.pool) c.pool = w.pool;
+      c.lanes.push(boardWorkerLane(w));
+    });
+    var cards = order.map(function (k) { return byKey[k]; });
+    cards.forEach(function (c) {
+      c.lanes.sort(function (a, b) { return (a.lane || 0) - (b.lane || 0); });
+      c.state = boardCardState(c.lanes);
+      c.noLanes = c.lanes.length === 0;
+      c.sample = boardSample(status, c.worker);
+      c.hold = null;
+      var cpus = c.lanes.filter(function (l) { return l.state === "held" && isNum(l.holdCpu); }).map(function (l) { return l.holdCpu; });
+      if (c.state === "held" && cpus.length) c.hold = { cpu: Math.round(Math.max.apply(null, cpus)) };
+      var downs = c.lanes.filter(function (l) { return l.state === "down" && l.since; }).map(function (l) { return l.since; }).sort();
+      c.downSince = downs.length ? downs[0] : null;
+      if (c.worker && list.byWorker[c.worker] === "local") c.sameAs = list.local.name;
+      if (hc && hc.key && knownComputer(hc)) {
+        var mine = c.local ? hc.key === "local" : list.byWorker[c.worker] === hc.key;
+        if (mine) c.here = hc.guess ? "guess" : "yes";
+      }
+    });
+    var q = queueOf(status);
+    var known = Array.isArray(q);
+    var floor = boardEmptyFloor();
+    var poolShared = {};
+    var totals = { running: 0, waiting: 0 };
+    var remoteNames = {};
+    cards.forEach(function (c) { if (c.worker) remoteNames[c.worker] = c; });
+    var attachRunning = function (r) {
+      totals.running++;
+      var target = null, laneNo = r.lane, i, c;
+      for (i = 0; i < cards.length && !target; i++) {
+        c = cards[i];
+        for (var j = 0; j < c.lanes.length; j++) {
+          if (c.lanes[j].state === "busy" && c.lanes[j].jobId === r.id && !c.lanes[j].row) { target = c; laneNo = c.lanes[j].lane; break; }
+        }
+      }
+      if (!target && r.ran_on && remoteNames[r.ran_on]) target = remoteNames[r.ran_on];
+      if (!target && r.ran_on && r.ran_on === list.local.name && !remoteNames[r.ran_on]) target = localCard;
+      if (!target || target.noLanes) { floor.unknownRunning.ids.push(r.id); return; }
+      target.running.push(r.id);
+      var slot = null;
+      target.lanes.forEach(function (l) { if (!slot && l.lane === laneNo && !l.row) slot = l; });
+      var grace = r.reason === "worker_unreachable_grace";
+      if (slot) { slot.row = r; slot.grace = grace; }
+      else target.extraRows.push({ row: r, grace: grace });
+    };
+    var anyNames = {};
+    var attachWaiting = function (r, poolName) {
+      totals.waiting++;
+      if (r.target_worker) {
+        var c = remoteNames[r.target_worker];
+        if (c) c.assigned.ids.push(r.id); else floor.targetAbsent.ids.push(r.id);
+        return;
+      }
+      if (r.placement === "capable") {
+        if (r.reason === "no_capable_machine") { floor.noMachine.ids.push(r.id); return; }
+        floor.any.ids.push(r.id);
+        var det = Array.isArray(r.placement_detail) ? r.placement_detail : [];
+        if (det.length >= 8) floor.any.plus = true;
+        det.forEach(function (n) { if (n && n.state === "eligible") anyNames[n.worker || n.display_name || n.machine || ""] = true; });
+        return;
+      }
+      (poolShared[poolName] = poolShared[poolName] || []).push(r.id);
+    };
+    var rowOf = {};
+    if (known) {
+      pools.forEach(function (p) {
+        (p.queue || []).forEach(function (r) {
+          if (!r) return;
+          rowOf[r.id] = r;
+          if (isRunningRow(r)) attachRunning(r); else attachWaiting(r, p.name);
+        });
+      });
+    }
+    floor.any.count = Object.keys(anyNames).filter(function (n) { return n; }).length;
+    cards.forEach(function (c) {
+      c.assigned.known = known;
+      var rows = c.assigned.ids.map(function (id) { return rowOf[id]; });
+      rows.sort(function (a, b) { return boardPosKey(a) - boardPosKey(b) || a.id - b.id; });
+      c.assigned.ids = rows.map(function (r) { return r.id; });
+      // 레인 줄은 큐가 읽힐 때만 행을 붙인다 — 못 읽으면 `job_id` 만 말한다
+      if (!known) c.lanes.forEach(function (l) { l.row = null; });
+    });
+    var poolNames = {};
+    pools.forEach(function (p) { if (p && p.name) poolNames[p.name] = true; });
+    cards.forEach(function (c) { poolNames[c.pool] = true; });
+    Object.keys(poolShared).forEach(function (n) { poolNames[n] = true; });
+    var names = Object.keys(poolNames).sort();
+    names = [defName].concat(names.filter(function (n) { return n !== defName; }));
+    var rank = function (c) { return c.local ? 0 : 1; };
+    var outPools = [];
+    names.forEach(function (n) {
+      if (!poolNames[n]) return;
+      var pc = cards.filter(function (c) { return c.pool === n; });
+      pc.sort(function (a, b) { return rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+      var shared = known ? { ids: (poolShared[n] || []).slice() } : null;
+      if (!pc.length && !(shared && shared.ids.length)) return;
+      outPools.push({ name: n, cards: pc, shared: shared });
+    });
+    var flat = [];
+    outPools.forEach(function (p) { flat = flat.concat(p.cards); });
+    var queueError = null, queueCode = null;
+    if (!known) pools.forEach(function (p) { if (p && !queueError && !Array.isArray(p.queue)) { queueError = p.queue_error || null; queueCode = p.queue_error_code || null; } });
+    return {
+      kind: "ok", queueKnown: known, queueError: queueError, queueCode: queueCode,
+      head: { n: flat.filter(function (c) { return !c.noLanes; }).length, running: totals.running, waiting: totals.waiting },
+      pools: outPools, cards: flat, floor: floor
+    };
+  }
+  function boardHead(m, lang) {
+    if (!m || m.kind !== "ok") return "";
+    if (!m.queueKnown) return T(lang, "board.head_unknown", { n: m.head.n });
+    return T(lang, "board.head", { n: m.head.n, running: m.head.running, waiting: m.head.waiting });
+  }
+  function boardJobBtn(id) { return '<button type="button" class="jlink" data-board-goto="' + id + '">#' + id + "</button>"; }
+  /** `#a #b +n` — 앞 몇 개만 단추로, 나머지는 수로. */
+  function boardIdsHtml(ids, lang) {
+    if (!ids.length) return "";
+    var shown = ids.slice(0, BOARD_IDS_SHOWN).map(boardJobBtn).join("");
+    var more = ids.length - BOARD_IDS_SHOWN;
+    return shown + (more > 0 ? '<span class="board-more">' + esc(T(lang, "board.more", { n: more })) + "</span>" : "");
+  }
+  /** 글 한 토막과 그 뒤의 `#id` 단추들 — 단추가 칸 밖으로 잘리지 않게 좁으면 단추들이 다음 줄로 내려간다. */
+  function boardTextHtml(text, idsHtml) {
+    return '<span class="board-t">' + esc(text) + "</span>" + (idsHtml ? '<span class="board-ids">' + idsHtml + "</span>" : "");
+  }
+  function boardErrTail(lang, text, code) {
+    if (code && I18N.has("error." + code)) return T(lang, "error." + code);
+    return text || "";
+  }
+  function boardLaneHtml(l, card, known, o, lang) {
+    var prefix = card.lanes.length > 1 ? esc(T(lang, "board.lane", { lane: l.lane })) + " · " : "";
+    var body, plain;
+    var w = function (key, args) { plain = T(lang, key, args); return esc(plain); };
+    var jobText = function (id, row, grace) {
+      var s = boardJobBtn(id);
+      var t = "#" + id;
+      if (row && known) {
+        var est = row.estimate || {};
+        if (row.preset) { s += " " + esc(row.preset); t += " " + row.preset; }
+        if (isNum(est.elapsed_seconds) || row.started_at) {
+          var dur = fmtDuration(est.elapsed_seconds);
+          s += " · " + (!grace && row.started_at ? '<span data-tick="elapsed" data-from="' + esc(row.started_at) + '">' + esc(dur) + "</span>" : esc(dur));
+          t += " · " + dur;
+        }
+      }
+      if (grace) { var g = T(lang, "board.grace"); s += " · " + esc(g); t += " · " + g; }
+      plain = t;
+      return s;
+    };
+    if (l.row || (l.state === "busy" && l.jobId != null)) {
+      body = jobText(l.row ? l.row.id : l.jobId, l.row, l.grace);
+    } else if (l.state === "down") {
+      body = w("board.state_down");   // 나이와 「저절로 이어집니다」는 카드의 첫 줄이 한 번만 말한다
+    } else if (l.state === "held") body = w("board.held_line");
+    else if (l.state === "busy") body = w("board.state_busy");
+    else body = w("board.idle_line");
+    return '<div class="board-line board-lane" data-board-lane="' + l.lane + '" title="' + esc((card.lanes.length > 1 ? T(lang, "board.lane", { lane: l.lane }) + " · " : "") + plain) + '">' + prefix + body + "</div>";
+  }
+  function boardLoadHtml(c, o, lang) {
+    var t, cls = "board-line board-load";
+    if (c.state === "down") {
+      t = esc(T(lang, "board.down_since", { age: fmtAgo(secondsSince(c.downSince, o.nowMs), lang) }));
+      return '<div class="' + cls + ' board-down" data-board-load>' + t + "</div>";
+    }
+    var host = c.sample;
+    var hp = pressureMemo(o.memo || {}, host);
+    if (!host || hp.verdict === "no_sample") return '<div class="' + cls + ' muted" data-board-load>' + esc(T(lang, "board.no_sample")) + "</div>";
+    var vcls = hp.verdict === "fine" ? "ok" : hp.verdict === "busy" ? "warn" : "muted";
+    var vkey = "summary.verdict_" + (hp.verdict === "fine" || hp.verdict === "busy" || hp.verdict === "partial" ? hp.verdict : "unknown");
+    var age = secondsSince(host.sampled_at, o.nowMs);
+    var stale = host.stale || (isNum(age) && isNum(host.interval_seconds) && age > 3 * host.interval_seconds);
+    var vals = T(lang, "board.load_values", { cpu: fmtPct(hp.cpu), mem: fmtPct(hp.mem), gpu: fmtPct(hp.gpu) });
+    var full = T(lang, "board.load") + " " + vals;
+    return '<div class="' + cls + '" data-board-load title="' + esc(full) + '"><span class="board-k">' + esc(T(lang, "board.load")) + "</span> " + esc(vals)
+      + ' <span class="' + vcls + '">· ' + esc(T(lang, vkey)) + "</span>"
+      + (stale ? ' <span class="stale-badge">' + esc(T(lang, "host.stale", { dur: fmtDuration(age) })) + "</span>" : "") + "</div>";
+  }
+  function boardStateWord(c, lang) {
+    if (c.state === "none") return T(lang, "board.no_lanes");
+    var word = T(lang, "board.state_" + c.state);
+    if (c.state === "held" && c.hold) word += " · " + T(lang, "hold.cpu_busy", { cpu: c.hold.cpu });
+    return word;
+  }
+  function boardCardHtml(c, m, o, lang) {
+    var open = !o.narrow || !!(o.open && o.open[c.key]);
+    var runCount = c.running.length;
+    c.lanes.forEach(function (l) { if (l.state === "busy" && l.jobId != null && !l.row && c.running.indexOf(l.jobId) === -1) runCount++; });
+    var word = boardStateWord(c, lang);
+    var chips = [];
+    if (c.local) chips.push(["main", T(lang, "board.main")]);
+    if (c.paused) chips.push(["paused", T(lang, "worker.paused")]);
+    if (c.sameAs) chips.push(["same", T(lang, "board.same_computer", { name: c.sameAs })]);
+    if (c.here) chips.push(["here", T(lang, c.here === "guess" ? "board.this_computer_guess" : "board.this_computer")]);
+    var label = T(lang, "board.card_label", { name: c.name, state: c.state === "none" ? T(lang, "board.no_lanes") : T(lang, "board.state_" + c.state), running: runCount });
+    var h = '<article class="board-card" data-board-card="' + esc(c.name) + '" data-state="' + c.state + '"' + (c.here ? ' data-here="' + (c.here === "guess" ? "guess" : "true") + '"' : "")
+      + ' aria-label="' + esc(label) + '">';
+    h += '<div class="board-head"><span class="board-name" title="' + esc(c.name) + '">' + midHtml(c.name) + "</span>";
+    if (c.state !== "none") h += '<span class="board-state"><span class="board-glyph" aria-hidden="true"></span><span class="board-word">' + esc(word) + "</span></span>";
+    if (o.narrow && c.state !== "none") {
+      h += '<button type="button" class="board-toggle" data-board-toggle="' + esc(c.key) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-label="'
+        + esc(T(lang, open ? "board.collapse" : "board.expand", { name: c.name })) + '"><span class="board-chev" aria-hidden="true"></span></button>';
+    }
+    h += '<span class="board-chips">' + chips.map(function (x) { return '<span class="board-chip" data-chip="' + x[0] + '">' + esc(x[1]) + "</span>"; }).join("") + "</span>";
+    h += "</div>";
+    if (c.state === "none") return h + '<div class="board-line board-nolanes">' + esc(T(lang, "board.no_lanes")) + "</div></article>";
+    if (!open) {
+      var folded = c.assigned.known ? T(lang, "board.folded", { running: runCount, n: c.assigned.ids.length }) : T(lang, "board.assigned_unknown");
+      return h + '<div class="board-line board-folded" data-board-folded>' + esc(folded) + "</div></article>";
+    }
+    h += '<div class="board-body">' + boardLoadHtml(c, o, lang);
+    c.lanes.forEach(function (l) { h += boardLaneHtml(l, c, m.queueKnown, o, lang); });
+    c.extraRows.forEach(function (x) { h += boardLaneHtml({ lane: x.row.lane, state: "busy", jobId: x.row.id, row: x.row, grace: x.grace }, { lanes: [0, 1] }, m.queueKnown, o, lang); });
+    var a, aText;
+    if (!c.assigned.known) { aText = T(lang, "board.assigned_unknown"); a = boardTextHtml(aText, ""); }
+    else if (c.assigned.ids.length) { aText = T(lang, "board.assigned", { n: c.assigned.ids.length }); a = boardTextHtml(aText, boardIdsHtml(c.assigned.ids, lang)); }
+    else { aText = T(lang, "board.assigned_none"); a = boardTextHtml(aText, ""); }
+    h += '<div class="board-line board-assigned" data-board-assigned title="' + esc(aText) + '">' + a + "</div>";
+    h += '<div class="board-expect" data-board-expect hidden></div>';
+    h += c.worker && o.admin ? '<div class="board-actions" data-board-actions><a href="#/nearby">' + esc(T(lang, "board.manage")) + "</a></div>"
+      : '<div class="board-actions" data-board-actions hidden></div>';
+    return h + "</div></article>";
+  }
+  function boardPoolHtml(p, m, single, lang) {
+    if (!p.shared) return m.queueKnown ? "" : '<div class="board-pool" data-board-pool-head>' + esc(T(lang, "board.pool_shared_unknown", { pool: p.name })) + "</div>";
+    var n = p.shared.ids.length, t;
+    if (!n) t = boardTextHtml(T(lang, single ? "board.shared_none" : "board.pool_shared_none", { pool: p.name }), "");
+    else t = boardTextHtml(T(lang, single ? "board.shared" : "board.pool_shared", { pool: p.name, n: n }), boardIdsHtml(p.shared.ids, lang));
+    return '<div class="board-pool" data-board-pool-head>' + t + "</div>";
+  }
+  function boardFootText(m, lang) {
+    if (!m.queueKnown) {
+      var tail = boardErrTail(lang, m.queueError, m.queueCode);
+      return T(lang, "board.queue_unknown") + (tail ? " · " + tail : "");
+    }
+    var f = m.floor, parts = [], n = f.any.ids.length;
+    if (!n) parts.push(T(lang, "board.any_none"));
+    else if (!f.any.count) parts.push(T(lang, "board.any_bare", { n: n }));
+    else parts.push(T(lang, f.any.plus ? "board.any_plus" : "board.any", { n: n, count: f.any.count }));
+    if (f.noMachine.ids.length) parts.push(T(lang, "board.no_machine", { n: f.noMachine.ids.length }));
+    if (f.targetAbsent.ids.length) parts.push(T(lang, "board.target_absent", { n: f.targetAbsent.ids.length }));
+    if (f.unknownRunning.ids.length) parts.push(T(lang, "board.unknown_worker", { n: f.unknownRunning.ids.length }));
+    return parts.join(" · ");
+  }
+  /** 모형 → 절 본문. `o`: `{lang, nowMs, narrow, open, admin, memo}`. 순수 함수라 노드에서도 돈다. */
+  function boardHtml(m, o) {
+    o = o || {};
+    var lang = o.lang || EN;
+    if (!m || m.kind === "hidden") return "";
+    if (m.kind === "no_workers") return '<div class="board-alert" role="alert" data-error="board">' + esc(T(lang, "board.workers_unknown")) + "</div>";
+    var single = m.pools.length === 1;
+    var h = "";
+    m.pools.forEach(function (p) {
+      h += '<div class="board-group" data-board-pool="' + esc(p.name) + '">' + boardPoolHtml(p, m, single, lang)
+        + '<div class="board-cards">' + p.cards.map(function (c) { return boardCardHtml(c, m, o, lang); }).join("") + "</div></div>";
+    });
+    return h + '<div class="board-foot" data-board-foot>' + esc(boardFootText(m, lang)) + "</div>";
+  }
+
   /** 설치 링크 · 교체의 URL 조각을 받아 주소창에서 지우고 값을 그대로 돌려준다(형식이 맞을 때만, 아니면 null).
    *  `rcm.token` 에는 쓰지 않는다 — 값은 로그인 표(`lt-`)나 교체의 토큰이고 쓰는 쪽은 따로다(M12 §4.1.4). */
   var HASH_VALUE_RE = { "#/token/": /^lt-[A-Za-z0-9_-]{43}$/, "#/moved/": /^[A-Za-z0-9_-]{43}$/ };
@@ -4725,6 +5071,7 @@
     HERE_WAIT_MS: HERE_WAIT_MS, multiMachine: multiMachine, computerList: computerList, hereComputer: hereComputer,
     hereLine: hereLine, hereSample: hereSample, hostOwnerText: hostOwnerText, hostLabText: hostLabText, nameCap: nameCap,
     hostKey: hostKey, pressureMemo: pressureMemo, hereYours: hereYours, hereNeedsLook: hereNeedsLook,
+    boardModel: boardModel, boardShown: boardShown, boardHtml: boardHtml, boardHead: boardHead, boardOpenParse: boardOpenParse,
     adoptHashToken: adoptHashToken, raceDeadline: raceDeadline, hereRefreshPlan: hereRefreshPlan, hereWorkerSig: hereWorkerSig,
     DASH: DASH, esc: esc, fmtDuration: fmtDuration, fmtClock: fmtClock, fmtClockSeconds: fmtClockSeconds, fmtAgo: fmtAgo,
     fmtCoarse: fmtCoarse, fmtCountdown: fmtCountdown, fmtBytes: fmtBytes, fmtBytesPair: fmtBytesPair, fmtMemory: fmtMemory, fmtDisk: fmtDisk, fmtMb: fmtMb, fmtPct: fmtPct,
@@ -4777,6 +5124,8 @@
     // 직전 물음이 네트워크 오류였는지. `bootGate` 는 첫 답(또는 시한)이 올 때까지 첫 렌더를 미룬다.
     here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false }, verifySeq: 0,
     showOthers: false, bootGate: true,
+    // 워커 절(M12 PR3): 펼친 카드(이름별, `rcm.board`) · 폰 폭인가 · 직전 그림 · 직전 끊김 집합(알림은 전이만)
+    boardOpen: {}, boardNarrow: false, boardHtml: null, boardDown: null,
     // `/api/machines` 문서(M5n). 404 인 옛 서버면 `machinesMissing` — 표와 칩을 그리지 않는다.
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
     machines: null, machinesMissing: false, machinesKey: null, machinesLoading: false,
@@ -4836,6 +5185,8 @@
   // 사람이 편 행만 그 브라우저에 남는다. 옛 키(`rcm.collapsed`)는 읽지 않는다 — 뜻이 뒤집혔다.
   function loadExpanded() { try { (JSON.parse(lsGet("rcm.expanded") || "[]") || []).forEach(function (id) { state.expanded[id] = true; }); } catch (e) { state.expanded = {}; } }
   function saveExpanded() { lsSet("rcm.expanded", JSON.stringify(Object.keys(state.expanded).map(Number))); }
+  function loadBoardOpen() { state.boardOpen = boardOpenParse(lsGet(BOARD_OPEN_KEY)); }
+  function saveBoardOpen() { lsSet(BOARD_OPEN_KEY, Object.keys(state.boardOpen).length ? JSON.stringify(state.boardOpen) : null); }
   function loadPlaceAll() { try { (JSON.parse(lsGet("rcm.place_all") || "[]") || []).forEach(function (id) { state.placeAll[id] = true; }); } catch (e) { state.placeAll = {}; } }
   function savePlaceAll() { lsSet("rcm.place_all", JSON.stringify(Object.keys(state.placeAll).map(Number))); }
 
@@ -5166,6 +5517,32 @@
     renderTokenButton(); render(); if (state.view === "store") renderStore();
     if (state.view === "nearby") enterNearby();
   }
+  /**
+   * 요청을 보낸 때의 토큰(`res.sentToken`)과 지금 토큰이 다르면 그 401 · 403 은 옛 토큰의 것이다 — 다른 탭이 방금
+   * 넣은 토큰을 지우지 않는다(`fetchStatus` 가 이미 하는 방식, M12 PR3). 표지가 없으면(시험의 대역) 그대로 거절로 본다.
+   */
+  function tokenRejectedFor(res) {
+    if (res && res.sentToken !== undefined && res.sentToken !== state.token) return;   // mutcheck: late-401-erases-new-token
+    tokenRejected();
+  }
+  /** 서버 호출 묶음의 함수마다 부른 때의 토큰을 답에 단다(열거되지 않는 속성이라 답의 모양 비교에 끼지 않는다). */
+  function stampSentToken(apiObj) {
+    var out = {};
+    Object.keys(apiObj).forEach(function (k) {
+      var f = apiObj[k];
+      if (typeof f !== "function") { out[k] = f; return; }
+      out[k] = function () {
+        var sent = state.token;
+        var r = f.apply(apiObj, arguments);
+        if (!r || typeof r.then !== "function") return r;
+        return r.then(function (res) {
+          if (res && typeof res === "object") { try { Object.defineProperty(res, "sentToken", { value: sent }); } catch (e) { /* 얼린 답 */ } }
+          return res;
+        });
+      };
+    });
+    return out;
+  }
   var STALE = { stale: true };   // `verifyToken` 의 늦은 답을 가르는 표지
   function verifyToken(tok, silent) {
     var status = $("[data-tok-status]");
@@ -5239,6 +5616,7 @@
     window.addEventListener("storage", function (ev) {
       if (ev.key === "rcm.token") {
         state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false;
+        renderTokenButton();   // 확인이 끝나기 전에도 머리에 옛 이름이 남지 않는다(M12 PR3) — mutcheck: storage-token-change-keeps-old-name
         if (state.token) {
           // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
           var other = state.hereFor !== state.token && !!state.here && state.here.how === "token";
@@ -5253,6 +5631,7 @@
         }
       }
       if (ev.key === "rcm.computer") render();   // 다른 탭에서 컴퓨터를 바꾸면 이 탭도 따라온다
+      if (ev.key === "rcm.board") { loadBoardOpen(); withFocus(renderBoard); }
       if (ev.key === "rcm.expanded") { state.expanded = {}; loadExpanded(); renderQueue(); }
       if (ev.key === "rcm.place_all") { state.placeAll = {}; loadPlaceAll(); renderQueue(); }
       // 다른 탭에서 언어를 바꾸면 이 탭도 따라온다
@@ -5420,6 +5799,55 @@
     line.setAttribute("data-here-how", m.how);
     line.setAttribute("data-here-guess", m.guess);
     line.setAttribute("data-here-token-guess", m.tokenGuess);
+  }
+  // ── 렌더: 워커 절 (M12 PR3 §4.7) ──
+  function renderBoardVisibility() {
+    var sec = $("#board");
+    if (!sec) return;
+    sec.hidden = !boardShown(state.status, state.view);
+  }
+  /** 워커가 끊기거나 돌아온 전이만 알린다 — 1초마다 바뀌는 글에는 `aria-live` 를 달지 않는다. */
+  function announceBoard(m) {
+    var cur = {};
+    m.cards.forEach(function (c) { if (c.state !== "none") cur[c.name] = c.state === "down"; });
+    var live = $("[data-board-live]");
+    if (live && state.boardDown) {
+      var said = [];
+      Object.keys(cur).forEach(function (n) {
+        if (state.boardDown[n] === undefined || state.boardDown[n] === cur[n]) return;
+        said.push(tr(cur[n] ? "board.live_down" : "board.live_back", { name: n }));
+      });
+      if (said.length) live.textContent = said.join(" · ");
+    }
+    state.boardDown = cur;
+  }
+  function renderBoard() {
+    renderBoardVisibility();
+    var sec = $("#board");
+    if (!sec || !state.status || state.bootGate) return;
+    var head = $("[data-board-head]"), body = $("[data-board-body]");
+    if (!head || !body) return;
+    var m = boardModel(state.status, L(), currentComputer());
+    if (m.kind === "hidden") {   // 원격 워커가 없다 — 문구를 DOM 에 두지 않는다
+      if (state.boardHtml !== "") { body.innerHTML = ""; head.textContent = ""; state.boardHtml = ""; }
+      state.boardDown = null;
+      return;
+    }
+    if (sec.hidden) return;   // 다른 탭이다 — 돌아오면 `showView` 가 다시 그린다
+    var htext = boardHead(m, L());
+    if (head.textContent !== htext) head.textContent = htext;
+    var admin = !!state.token && !state.tokenBad && state.admin === true;
+    var out = boardHtml(m, { lang: L(), nowMs: now(), narrow: state.boardNarrow, open: state.boardOpen, admin: admin, memo: state.hostVerdicts });
+    if (out !== state.boardHtml) { body.innerHTML = out; state.boardHtml = out; }
+    announceBoard(m);
+  }
+  function wireBoard() {
+    if (typeof matchMedia !== "function") return;
+    var mq = matchMedia(BOARD_NARROW_QUERY);
+    state.boardNarrow = mq.matches;
+    var on = function () { state.boardNarrow = mq.matches; withFocus(renderBoard); };
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", on);
+    else if (typeof mq.addListener === "function") mq.addListener(on);
   }
   function renderSummary() {
     var st = state.status;
@@ -6154,12 +6582,13 @@
   function recheckMachine(id, btn) {
     if (!state.admin) return;  // 버튼은 admin 일 때만 그려진다 — 여기는 지운 토큰과 경주하는 자리
     if (btn) btn.disabled = true;
+    var sentTok = state.token;
     api("/machines/" + encodeURIComponent(id) + "/recheck", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
     }).then(function (res) {
       if (!res.ok) {
         toast(tr("machines.recheck_failed", { detail: (res.body && res.body.error) || res.status }));
-        if (res.status === 401 || res.status === 403) tokenRejected();
+        if ((res.status === 401 || res.status === 403) && state.token === sentTok) tokenRejected();
         return;
       }
       var jobs = res.body && Array.isArray(res.body.jobs) ? res.body.jobs : [];
@@ -6179,10 +6608,11 @@
     if (!state.token || !isNum(id)) return;
     if (typeof confirm === "function" && !confirm(tr("shelf.delete.confirm", { id: id }))) return;
     if (btn) btn.disabled = true;
+    var sent = state.token;   // 보낸 때의 토큰 — 늦은 401 이 다른 탭이 방금 넣은 토큰을 지우지 못한다(M12 PR3)
     api("/shelf/" + id, { method: "DELETE" }).then(function (r) {
       var o = shelfDeleteOutcome(r.status, id, L());
       if (o.text) toast(o.text);
-      if (r.status === 401) tokenRejected();
+      if (r.status === 401 && state.token === sent) tokenRejected();
       if (o.reload) scheduleRefetch();
     }).catch(function () { toast(tr("shelf.delete.failed", { status: "—" })); })
       .then(function () { if (btn && document.contains(btn)) btn.disabled = false; });
@@ -6439,7 +6869,7 @@
     if (el.id) return "#" + el.id;
     var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
       "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel",
-      "data-device-remove", "data-other-computers"];
+      "data-device-remove", "data-other-computers", "data-board-goto", "data-board-toggle"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -6468,7 +6898,7 @@
   function render() {
     if (!state.status) { renderHeaderConn(); return; }
     if (state.bootGate) return;   // 첫 `/api/here` 답(또는 시한)이 오기 전에는 그리지 않는다 — 「모름」이 먼저 보였다 바뀌지 않게(M12 §4.1.2)
-    withFocus(function () { renderHeader(); renderHere(); renderSummary(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
+    withFocus(function () { renderHeader(); renderHere(); renderSummary(); renderBoard(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
     renderNav();  // 보관함 링크는 상태의 `shelf_storage` 를 따른다(M5p)
   }
 
@@ -6786,7 +7216,7 @@
     api("/jobs/" + id + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (r) {
       return r.json().then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
     }).then(function (res) {
-      if (!res.ok) { toast(tr("toast.cancel_failed", { detail: (res.body && res.body.error) || res.status })); if (row) { row._cancelRequested = false; row._dim = false; } if (res.status === 401 || res.status === 403) tokenRejected(); fetchStatus(); return; }
+      if (!res.ok) { toast(tr("toast.cancel_failed", { detail: (res.body && res.body.error) || res.status })); if (row) { row._cancelRequested = false; row._dim = false; } if (res.status === 401 || res.status === 403) tokenRejectedFor(res); fetchStatus(); return; }
       if (res.body && res.body.left) toast(tr("toast.left_join", { id: id }));
       else toast("#" + id + " " + (res.body && res.body.state ? stateWord(res.body.state, L()) : tr("toast.cancel_requested")));
       setTimeout(function () { fetchStatus(); }, 5000);
@@ -6829,8 +7259,14 @@
       if (rv && !rv.hidden && !rv.contains(ev.target) && !cutEl && !revBtn) closeReveal(false);
       if (cutEl) { openCutReveal(cutEl); return; }
       if (revBtn) { openReveal(revBtn, revBtn.getAttribute("data-reveal")); return; }
-      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers]");
+      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-board-goto],[data-board-toggle]");
       if (!t) return;
+      if (t.hasAttribute("data-board-goto")) { gotoJob(parseInt(t.getAttribute("data-board-goto"), 10)); return; }
+      if (t.hasAttribute("data-board-toggle")) {
+        var bk = t.getAttribute("data-board-toggle");
+        if (state.boardOpen[bk]) delete state.boardOpen[bk]; else state.boardOpen[bk] = true;
+        saveBoardOpen(); withFocus(renderBoard); return;
+      }
       if (t.hasAttribute("data-other-computers")) { state.showOthers = !state.showOthers; withFocus(renderSummary); return; }
       if (t.hasAttribute("data-shelf-delete")) { deleteShelfItem(parseInt(t.getAttribute("data-shelf-delete"), 10), t); return; }
       if (t.hasAttribute("data-place-more")) {
@@ -6914,8 +7350,8 @@
   // 시험은 `window.rcmStoreApi` 로 서버 호출을 통째로 바꿔 끼운다(tests/test_web_browser.py) —
   // 그것 말고는 진짜 fetch 다. 게으르게 고르는 이유: 시험의 스텁은 페이지 스크립트보다 먼저 심긴다.
   function storeApi() {
-    if (root && root.rcmStoreApi) return root.rcmStoreApi;
-    if (!state.store.api) state.store.api = makeStoreApi(function (p, o) { return fetch(p, o); }, function () { return state.token; });
+    if (root && root.rcmStoreApi) return stampSentToken(root.rcmStoreApi);
+    if (!state.store.api) state.store.api = stampSentToken(makeStoreApi(function (p, o) { return fetch(p, o); }, function () { return state.token; }));
     return state.store.api;
   }
   function storeErrorDetail(res) {
@@ -6935,6 +7371,8 @@
     state.view = view;
     ["#summary", "#queue", "#host", "#recent"].forEach(function (sel) { var el = $(sel); if (el) el.hidden = view !== "queue"; });
     renderMachinesVisibility();
+    renderBoardVisibility();
+    if (view === "queue") renderBoard();
     var st = $("#store");
     if (st) st.hidden = view !== "store";
     var nb = $("#nearby");
@@ -7381,7 +7819,7 @@
     renderStore();
     api.golive(state.store.repo, m.body).then(function (res) {
       form.sending = false;
-      if (!res.ok) { toast(storeErrorDetail(res)); if (res.status === 401 || res.status === 403) tokenRejected(); return loadVersion().then(function () { renderStore(); }); }
+      if (!res.ok) { toast(storeErrorDetail(res)); if (res.status === 401 || res.status === 403) tokenRejectedFor(res); return loadVersion().then(function () { renderStore(); }); }
       toast(tr("golive.sent", { id: res.body.job_id, state: stateWord(res.body.state, L()) }));
       form.typed = ""; form.open = false;
       return loadVersion().then(function () { renderStore(); });
@@ -7588,7 +8026,7 @@
         Object.keys(ve.sending).forEach(function (k) { ve.dirty[k] = true; });
         ve.sending = {};
         ve.save = { state: "failed", at: null, detail: refusalText(res, L()) };
-        if (res.status === 401 || res.status === 403) tokenRejected();
+        if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       }
       renderVersionEditState();
       if (Object.keys(ve.dirty).length && res.ok) scheduleListingSave();
@@ -8436,7 +8874,7 @@
     storeApi().verify(repo, []).then(function (res) {
       state.store.verifying = false;
       if (res.ok) toast(tr("secrets.verify_done"));
-      else { toast(tr("secrets.verify_call_failed", { detail: storeErrorDetail(res) })); if (res.status === 401 || res.status === 403) tokenRejected(); }
+      else { toast(tr("secrets.verify_call_failed", { detail: storeErrorDetail(res) })); if (res.status === 401 || res.status === 403) tokenRejectedFor(res); }
       return loadStore();
     }).catch(function () { state.store.verifying = false; toast(tr("secrets.verify_call_failed", { detail: "network" })); renderStore(); });
   }
@@ -8452,7 +8890,7 @@
         toast(tr("source.fetch_done"));
       } else {
         state.store.fetchError = storeErrorDetail(res);
-        if (res.status === 401 || res.status === 403) tokenRejected();
+        if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       }
       return loadStore();
     }).catch(function () { state.store.fetching = false; state.store.fetchError = "network"; renderStore(); });
@@ -8467,7 +8905,7 @@
       return storeApi().putSecret(repo, secret, buf, "application/octet-stream", fileName);
     }).then(function (res) {
       if (res.ok) toast(tr("secrets.saved", { name: label }));
-      else { toast(tr("secrets.save_failed", { name: label, detail: storeErrorDetail(res) })); if (res.status === 401 || res.status === 403) tokenRejected(); }
+      else { toast(tr("secrets.save_failed", { name: label, detail: storeErrorDetail(res) })); if (res.status === 401 || res.status === 403) tokenRejectedFor(res); }
       return loadStore();
     }).catch(function () { toast(tr("secrets.save_failed", { name: label, detail: "network" })); });
   }
@@ -8491,7 +8929,7 @@
     storeApi().putSecret(state.store.repo, name, value, "text/plain; charset=utf-8").then(function (res) {
       input.value = "";
       if (res.ok) { dlg.close(); toast(tr("secrets.saved", { name: name })); }
-      else { status.textContent = tr("secrets.save_failed", { name: name, detail: storeErrorDetail(res) }); if (res.status === 401 || res.status === 403) tokenRejected(); }
+      else { status.textContent = tr("secrets.save_failed", { name: name, detail: storeErrorDetail(res) }); if (res.status === 401 || res.status === 403) tokenRejectedFor(res); }
       return loadStore();
     }).catch(function () { input.value = ""; status.textContent = tr("secrets.save_failed", { name: name, detail: "network" }); });
   }
@@ -8512,7 +8950,7 @@
           var b = res.body && typeof res.body === "object" ? res.body : {};
           state.store.reviewCode = b.code || b.error_code || null;
         }
-        if (res.status === 401 || res.status === 403) tokenRejected();
+        if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       }
       return loadStore({ listing: kind === "validate" });
     }).catch(function () { state.store.busy = null; state.store.reviewError = "network"; state.store.reviewCode = null; renderStore(); });
@@ -8658,7 +9096,7 @@
         loadStore();
         return;
       }
-      if (res.status === 401 || res.status === 403) tokenRejected();
+      if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       var b = res.body && typeof res.body === "object" ? res.body : {};
       var code = b.error_code || b.code || null;
       // 같은 이름의 드래프트가 이미 있으면(E3) 서버가 그 번호를 준다 — 새로 만들지 말고 열게 한다
@@ -8702,7 +9140,7 @@
         loadStore();
         return;
       }
-      if (res.status === 401 || res.status === 403) tokenRejected();
+      if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       if (st) { st.textContent = tr("version.discard.failed", { detail: refusalText(res, L()) }); st.className = "dlg-status sub bad"; }
     }).catch(function () {
       state.store.discarding = false;
@@ -8767,7 +9205,7 @@
         // 409 는 서버의 규칙이다 — 코드를 그대로 쓰고, 돌아가지 않는다
         state.store.driverError = refusalText(res, L());
         if (onFail) onFail(res);
-        if (res.status === 401 || res.status === 403) tokenRejected();
+        if (res.status === 401 || res.status === 403) tokenRejectedFor(res);
       }
       return loadStore();
     }).catch(function () { state.store.busy = null; state.store.driverError = "network"; renderStore(); renderConfirmNState(); });
@@ -9071,8 +9509,10 @@
       만」 이유 화면, 근처 기기 타이머 · 대화상자를 모두 닫는다) null 을 준다 — 부른 쪽은 null 이면
       아무것도 하지 않는다(P5 GAP 1). 망 오류는 그대로 던진다. */
   function nearbyCall(name, a, b) {
+    var sent = state.token;   // 부른 때의 토큰 — 늦은 401 은 다른 탭이 방금 넣은 토큰을 지우지 못한다(M12 PR3)
     return nearbyApi()[name](a, b).then(function (res) {
       if (!nearbyTokenLost(res)) return res;
+      if (state.token !== sent) return null;   // mutcheck: late-401-nearby-erases-new-token
       nearbyLostToken();
       return null;
     });
@@ -9802,11 +10242,12 @@
     applyStatic();
     loadExpanded();
     loadPlaceAll();
+    loadBoardOpen();
     lsSet("rcm.collapsed", null);   // 뜻이 뒤집힌 옛 키 — 남겨 두면 영영 남는다
     // 설치 링크의 조각은 받자마자 주소창에서 지운다 — 값은 로그인 표이고 토큰이 아니다(M12 §4.1.4)
     var linkValue = adoptHashToken("#/token/");
     state.token = lsGet("rcm.token");
-    wireTokenDialog(); wireComputer(); wireClicks(); wireLang(); wireHostDetails(); wireMachines(); wireStore(); wireNearby(); wireBand(); renderTokenButton();
+    wireTokenDialog(); wireComputer(); wireClicks(); wireLang(); wireHostDetails(); wireMachines(); wireBoard(); wireStore(); wireNearby(); wireBand(); renderTokenButton();
     // 차례(§4.1.2): ① 저장된 토큰으로 컴퓨터를 묻는다 ② 옛 토큰을 확인한다(옛 이름을 알아야 알림을 띄울 수 있다)
     // ③ 「값 → 토큰」 갈래를 기다린다 ④ 저장된 토큰을 다시 읽어 그 토큰의 답을 기다린다(시한 `HERE_WAIT_MS`)
     // ⑤ 상태를 받고 첫 렌더. `bootGate` 가 첫 렌더 전의 그림을 막는다 — 「모름」이 먼저 보였다 바뀌지 않게
