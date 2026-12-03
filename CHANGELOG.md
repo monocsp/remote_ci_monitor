@@ -8,6 +8,13 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **This repository's checks can run on a Linux worker as an extra rcm job.**
+  `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
+  a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
+  posts no commit status, so its failure does not block a merge, and it exits 75 instead of 1 when
+  the machine could not run the checks. See
+  [the Linux check job](CONTRIBUTING.md#the-linux-check-job).
+  ([#344](https://github.com/monocsp/remote_ci_monitor/pull/344))
 - **A Windows computer can be a worker through WSL2 and come back when you sign in after a
   restart.** The worker inside WSL is the ordinary Linux one. The new script
   `examples/windows/rcm-wsl-worker.ps1` registers, shows and removes a Task Scheduler task that

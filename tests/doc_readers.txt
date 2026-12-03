@@ -31,6 +31,8 @@ tests/test_client_wheel.py::test_the_wheel_matches_the_release_build_file_for_fi
 tests/test_conftest_hygiene.py::test_the_chrome_files_are_the_ones_that_bring_in_the_harness
 # PLAN 「서버 API」 표의 경로
 tests/test_pairing_server.py::test_pi20_the_anonymous_writes_are_exactly_the_spec_table
+# CONTRIBUTING 의 「The Linux check job」 절
+tests/test_linux_checks_job.py::test_lxc7_the_docs_say_what_has_to_happen_first_and_what_a_failure_means
 # docs/m5u-workplan.md §7.4 의 RL 표
 tests/test_rust_worker_m5u.py::test_rw27_every_pr4_cargo_rl_row_has_a_cargo_test_named_after_it
 # docs/configuration.md · CHANGELOG 의 라우트
