@@ -451,6 +451,8 @@ class RemoteWorkersMixin:
         self._register_addrs: dict[str, str] = {}
         # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
         self._pools_error: tuple[str, str] | None = None
+        # 마지막으로 적은 워커 표의 읽기 실패(`_workers`)
+        self._workers_error: tuple[str, str] | None = None
         # 기기 이름 → 마지막으로 적은 삭제 마무리의 실패(`devices.py`)
         self._removal_errors: dict[str, tuple[str, str]] = {}
 
@@ -603,10 +605,25 @@ class RemoteWorkersMixin:
         return gap <= self.config.server.worker_timeout_seconds
 
     def _workers(self) -> list[WorkerRow]:
+        """등록된 원격 워커. 표를 읽지 못하면 원격 워커는 없는 셈이고 까닭을 오류로 남긴다.
+
+        상태 문서 하나에 여러 번 불린다. 같은 까닭은 한 번만 적고 다시 읽히면 잊는다(`health()` 와
+        같은 방식)."""
         try:
-            return self.store.list_workers()
-        except Exception:  # noqa: BLE001 — 표가 없거나 DB 오류면 원격 워커는 없는 셈
+            rows = self.store.list_workers()
+        except Exception as e:  # noqa: BLE001 — 값은 빈 목록이다(`/api/status` 는 얼린 계약)
+            from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
+
+            err = (f"worker table: {type(e).__name__}", _safe(str(e)))
+            with self._lock:  # type: ignore[attr-defined]
+                fresh, self._workers_error = err != self._workers_error, err
+            if fresh:  # mutcheck: worker-table-error-swallowed
+                self.record_error(err[0], detail=err[1])  # type: ignore[attr-defined]
             return []
+        if self._workers_error is not None:  # 성공하는 읽기는 잠그지 않는다
+            with self._lock:  # type: ignore[attr-defined]
+                self._workers_error = None
+        return rows
 
     def remote_worker_infos(self, pool: str | None, now: datetime) -> list[WorkerInfo]:
         """그 풀(None 이면 전부)의 원격 레인. busy 는 DB 의 running·cancelling 잡, 나머지 idle,
