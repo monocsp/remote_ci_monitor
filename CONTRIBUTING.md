@@ -90,6 +90,7 @@ name = "plan"
 type = "choice"
 choices = ["auto", "full"]
 default = "auto"
+```
 
 ## The Linux check job
 
@@ -127,7 +128,6 @@ virtual environment is made when one of them needs it):
 
 ```sh
 RCM_CI_STEPS=lint,web bash scripts/ci/linux_checks.sh
-
 ```
 
 ## House rules
