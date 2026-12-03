@@ -1859,6 +1859,86 @@ pair: worker 'mac-mini' paired from 192.0.2.10 (host mac-mini, pool default) —
 pair: worker window for mac-mini (001122) closed — the machine reported a different code
 ```
 
+### Connected devices: list them and remove one
+
+An admin can ask the coordinator which machines are connected and take one away. Both routes need
+an admin token sent as `Authorization: Bearer`; a Basic login under `read_auth = "basic"` is not
+enough.
+
+| route | what it does |
+|---|---|
+| `GET /api/devices` | lists every worker and client token that is not revoked, and revoked workers whose registration is still there |
+| `POST /api/devices/remove` | removes one device. The body is `{"name", "connected_at", "jobs"}`, all three required |
+
+Admin tokens are not in the list and cannot be removed here. End one with `rcm token revoke` on the
+server.
+
+```sh
+curl -s -H "Authorization: Bearer $RCM_TOKEN" http://build-01:8787/api/devices
+curl -s -H "Authorization: Bearer $RCM_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "build-02", "connected_at": "2026-12-01T09:00:00.123456Z", "jobs": [812]}' \
+  http://build-01:8787/api/devices/remove
+```
+
+Each worker has one `state`, the first of these that fits. A client has `null`.
+
+| `state` | meaning |
+|---|---|
+| `removing` | a removal was started and waits for the device's jobs to close |
+| `revoked` | the token is revoked but the registration is still there |
+| `unregistered` | no registration of this token now |
+| `down` | registered, but not heard from within `worker_timeout_seconds` |
+| `busy` | has at least one job |
+| `held` | has no job, and load holds back every lane |
+| `idle` | ready for a job |
+
+`unregistered` means that the server has no registration of this token now. It does not mean that
+the service was never started: a worker that was quiet for more than 7 days and one whose
+registration the server refused look the same. Look on the machine with
+`rcm doctor --role worker`.
+
+**What a removal does to a worker.** From the request on, the device gets no new job. Waiting jobs
+that name this device (`--machine`) are cancelled, and its running jobs are asked to stop. Other
+jobs of its pool keep waiting for another worker. The token is revoked and the registration deleted
+only after the last running job has closed, because a worker without a valid token could not hear
+the cancel. An idle device is gone in the same request (200 `removed`). Otherwise the answer is 202
+`removing` and the server finishes by itself, also after a restart:
+
+- A worker that is heard stops its jobs, and the removal ends within seconds of the last one.
+- A worker that is not heard is waited for until the
+  [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) ends (10 minutes
+  by default). Then its jobs are closed as `lost`. `closes_in_seconds` in the list says how long
+  that takes at most.
+
+**What a removal does to a client.** Its token is revoked at once. Jobs it submitted keep running.
+
+A removal that has started cannot be taken back. To keep the machine, pair it again under the same
+name with `--replace`; that also works during a removal, and the new token is not touched. Cancelled
+jobs do not come back. The name stays taken after a removal, so a window with that name needs
+`--replace` then too. An open [group hold](#when-a-group-is-held-rcm-release-hold) stays open and
+only `rcm release-hold` ends it.
+
+`connected_at` and `jobs` say what you saw when you decided. Copy `connected_at` as the list gives
+it, with all six digits, and put the numbers of `jobs` and `targeted` of that device in `jobs`.
+
+| answer | when |
+|---|---|
+| 400 `bad_device_request` | a key is missing or unknown, or a value has another form |
+| 404 `no_such_device` | no such name, an admin token, or a device already removed |
+| 409 `device_changed` | the name was paired again, or it has a job you did not list. Nothing was changed; `device` in the answer is the device as it is now |
+
+**Removing a device or revoking its token?** `rcm token revoke` ends the token at once and does
+nothing else. The worker can no longer hear a cancel, so its running jobs go on. The server closes
+them as `lost` after the disconnect grace, and the device stays in the list as `revoked` until it is
+removed or has been quiet for 7 days. Use it when a token leaked and must stop working now. Remove
+the device when you retire the machine.
+
+**After you remove a worker.** A paired worker that hears the coordinator prove the revocation
+[stops for good](#a-paired-worker-that-stopped-for-good). A worker with a token from
+`rcm token add --worker`, and every Rust worker, does not stop: it keeps asking and gets a 401 each
+time. It does not come back into the list, but stop the service on that machine too, with
+`launchctl bootout gui/<uid>/<label>` or `systemctl --user disable --now <unit>`.
+
 ## Security notes
 
 - The client wheel (`/client/…whl`) is the server's own installed code, served under the read

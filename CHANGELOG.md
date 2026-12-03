@@ -39,6 +39,16 @@ of a key bumps that number and is listed here.
   Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+- **An admin can list the connected devices and remove one (M5z).** `GET /api/devices` lists workers
+  and clients with their state, jobs and holds. `POST /api/devices/remove` takes a device away: it
+  gets no new job, its running jobs are cancelled first, and its token is revoked only when they have
+  closed. A worker that is not heard is waited for until the disconnect grace ends, also across a
+  server restart. A client's token is revoked at once and its jobs keep running. The request carries
+  `connected_at` and the job numbers from the list. When the device was paired again or got another
+  job since, the server answers 409 and changes nothing. Both routes need an admin token. No database
+  change. An older server does not know a started removal, so after a downgrade the worker gets jobs
+  again until the new version is back. See
+  [Connected devices](docs/operating.md#connected-devices-list-them-and-remove-one).
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
@@ -47,6 +57,12 @@ of a key bumps that number and is listed here.
   half the size it was. Every command with all its options and the exact exit code rules moved to the
   new [command reference](docs/commands.md), in English and Korean. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- **`rcm check` fails in more cases on its `pools` row, with exit 1.** A pool where jobs wait and no
+  worker is registered is now in `pools_without_workers` of `/api/health`, and the row writes it as
+  `linux (no workers)`. Those jobs could not start before either, but the row said ok. The row also
+  fails when the server could not read its workers or jobs (`pools_without_workers: null`, formerly
+  an empty list) and when the health request for the row fails; it no longer guesses from
+  `/api/status`. An older client reads `null` as an empty list and still says ok.
 
 ### Fixed
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new
