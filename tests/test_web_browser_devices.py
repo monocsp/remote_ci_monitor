@@ -1258,6 +1258,7 @@ def test_a_machine_that_comes_back_connected_again_is_asked_about_as_the_new_one
         _js_wait(c, f"{DLG_TEXT}.includes('그사이 이 이름으로 다시 연결됐습니다')")
         again = c.eval(CHANGED + ".innerText")
         assert re.search(r"\d{2}:20:30\b", again) and "build-02" in again, again
+        assert "취소됐을 수" not in again, again  # 요청을 보내지 않았다
         assert "#820" in c.eval(DLG_TEXT) and "#812" not in c.eval(DLG_TEXT)
         assert c.eval(GO + ".disabled") is False
         assert _removals(c) == []
@@ -1368,4 +1369,56 @@ def test_twelve_machines_with_long_names_stay_inside_390_px(srv, tmp_path):
         _escape(c)
         _js_wait(c, f"!{OPEN}")
         _js_wait(c, f"document.activeElement.getAttribute('data-device-remove') === '{names[-1]}'")
+        assert c.page_errors() == []
+
+
+#: 열린 다이얼로그에서 확인한 뒤 다시 연결된 것을 알았다: 이름 → (서버에서 바뀐 것, 앞 연결의 작업을
+#: 말하는가). 서버가 409 로 거절했을 때만 말한다
+CONNECTED_AGAIN: dict[str, tuple[dict[str, Any], bool]] = {
+    "409": ({}, True),
+    "409 without the row": ({"remove": 409}, True),
+    "lost": ({"remove": 503}, False),
+}
+
+
+@needs_chrome
+@pytest.mark.parametrize("lang", ["ko", "en"])
+def test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancelled(
+    srv, tmp_path, lang
+):
+    ko = lang == "ko"
+    again = "다시 연결됐습니다" if ko else "connected again under this name"
+    jobs = (
+        "지금 연결은 삭제되지 않았고 앞 연결의 작업은 이미 취소됐을 수 있습니다"
+        if ko
+        else "The jobs of the earlier connection may already be cancelled"
+    )
+    new = _worker(connected_at=RECONNECTED, paired_host="build-02")
+    with Chrome(tmp_path / f"chrome-dv-again-{lang}", window="1200,900") as c:
+        _open(c, srv, [_BUSY], lang=lang, code="device_changed")
+        _rows(c, 1)
+        for name, (patch, says) in CONNECTED_AGAIN.items():
+            _fake(c, devices=[_BUSY], remove="ok")
+            _tick(c)
+            _ask(c)
+            _fake(c, devices=[new], **patch)
+            _confirm(c)
+            _js_wait(c, f"!{CHANGED}.hidden")
+            said = c.eval(CHANGED + ".innerText")
+            assert again in said, (name, said)
+            assert (jobs in said) is says, (name, said)
+            # 새 연결의 때와 기기 이름은 어느 경우에나 있다
+            assert re.search(r"\d{2}:20:30\b", said) and "build-02" in said, (name, said)
+            assert c.eval(GO + ".disabled") is False, name
+            _escape(c)
+            _js_wait(c, f"!{OPEN}")
+        # 작업만 늘어 거절됐으면 취소된 것이 없다
+        _fake(c, devices=[_BUSY], remove="ok")
+        _tick(c)
+        _ask(c)
+        _fake(c, devices=[_worker(state="busy", jobs=[_job(812), _job(820)])])
+        _confirm(c)
+        _js_wait(c, f"!{CHANGED}.hidden")
+        said = c.eval(CHANGED + ".innerText")
+        assert again not in said and jobs not in said, said
         assert c.page_errors() == []

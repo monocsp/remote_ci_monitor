@@ -1286,9 +1286,11 @@ before each next read, up to a minute for a list and 30 seconds for a window.
 
   To connect a machine under the same name again, turn on *Replace the token with this name* in
   the connect dialog. If the machine was connected again or got another job while the dialog was
-  open, nothing is removed: the dialog shows what is there now and asks again. When the answer is
-  lost, the page reads the list and says what it sees there (removed, removing, not removed yet)
-  or, when it cannot read that either, that it does not know.
+  open, the machine that is there now is not removed: the dialog shows it and asks again. If it
+  was connected again after the removal had begun, the jobs of the earlier connection may already
+  be cancelled, and the dialog says so. When the answer is lost, the page reads the list and says
+  what it sees there (removed, removing, not removed yet) or, when it cannot read that either,
+  that it does not know.
 - **Search** asks the network for about three seconds. While it runs the button is disabled and the
   status reads *Searching…*; then it shows how many machines are listed. A search that could not
   send (for example macOS refused Local Network access) says *Search failed* with the reason and a

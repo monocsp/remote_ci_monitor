@@ -8947,7 +8947,7 @@
     // phase: loading · unread(목록을 못 읽었다) · partial(그 기기의 줄이 모자라다) · ask · sending ·
     // checking(답을 잃어 목록을 다시 읽는다) · refused · gone(목록에서 빠졌다) · missing(서버가 없다고
     // 했다) · removing · removed · notyet · unknown
-    var d = state.nearby.dialog = { key: key, name: dev.name, phase: "loading", row: null, changed: null, sent: null, res: null };
+    var d = state.nearby.dialog = { key: key, name: dev.name, phase: "loading", row: null, changed: null, sent: null, res: null, conflict: false };
     renderDeviceDialog();
     dlg.showModal();
     $("[data-device-cancel]").focus();   // 첫 초점은 닫기 — Enter 한 번에 지워지지 않는다
@@ -8958,16 +8958,22 @@
     if (dlg && dlg.open) dlg.close();
   }
   function reconnected(was, row) { return row.connected_at !== was.connected_at; }
-  function changedSince(sent, row) { return reconnected(sent, row) ? "repaired" : "jobs"; }
+  /** 보낸 값과 이 줄이 무엇이 다른가. 서버가 409 로 거절했는데(`conflict`) 다시 연결된 것이면 앞 연결의
+      작업은 이미 취소됐을 수 있다. 409 를 받지 않고 목록에서 안 것이면 그 말을 하지 않는다. */
+  function changedSince(d, row) {
+    if (!reconnected(d.sent, row)) return "jobs";
+    return d.conflict ? "reconnected" : "repaired";   // mutcheck: web-device-409-hides-cancelled-jobs
+  }
   /** 읽은 목록에서 그 기기의 줄을 다이얼로그에 그린다 — 처음 열 때와, 못 읽다가 읽혔을 때. */
   function readIntoDialog(d, r) {
     var row = r.doc && deviceIn(r.doc, d.name);
     if (!r.doc) { d.phase = "unread"; d.res = r.res; }
     else if (!row) d.phase = "gone";
-    else askAbout(d, row, d.sent ? changedSince(d.sent, row) : d.row && reconnected(d.row, row) ? "repaired" : null, r.res);
+    else askAbout(d, row, d.sent ? changedSince(d, row) : d.row && reconnected(d.row, row) ? "repaired" : null, r.res);
     renderDeviceDialog();
   }
-  /** 이 줄로 묻는다. `changed` 는 앞에 물은 줄과 달라진 것 — "repaired"(다시 연결됐다) · "jobs". */
+  /** 이 줄로 묻는다. `changed` 는 앞에 물은 줄과 달라진 것 — "repaired"(다시 연결됐다) ·
+      "reconnected"(다시 연결돼 서버가 거절했다) · "jobs". */
   function askAbout(d, row, changed, res) {
     if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }
     d.row = row; d.changed = changed;
@@ -9006,7 +9012,7 @@
     var changed = $("[data-device-changed]");
     changed.hidden = !(asking && d.changed);
     changed.innerHTML = changed.hidden ? "" : esc(tr("devices.changed." + d.changed, { clock: deviceClockSeconds(d.row.connected_at, tz(), now()) }))
-      + (d.changed === "repaired" && d.row.paired_host ? " · <bdi>" + esc(d.row.paired_host) + "</bdi>" : "");
+      + (d.changed !== "jobs" && d.row.paired_host ? " · <bdi>" + esc(d.row.paired_host) + "</bdi>" : "");
     $("[data-device-body]").innerHTML = asking ? deviceDialogHtml(d.row, L()) : "";
     $("[data-device-status]").textContent = deviceStatusText(d.phase, d.res, L());
     var go = $("[data-device-go]");
@@ -9030,7 +9036,7 @@
     nearbyCall("removeDevice", d.sent).catch(function () { return { ok: false, status: 0, body: null }; }).then(function (res) {
       if (!res) return;   // 토큰 거절 — 다이얼로그는 이미 닫혔다
       var out = deviceRemoveAnswer(res);
-      d.res = res;
+      d.res = res; d.conflict = out === "changed";
       if (out === "lost") {
         // 지워졌는지 모른다 — 성공이나 실패로 단정하지 않고 목록을 다시 읽어 본 대로 말한다
         d.phase = "checking";
@@ -9043,7 +9049,7 @@
         return;
       }
       var row = out === "changed" ? deviceIn({ devices: [res.body.device] }, d.name) : null;
-      if (row) askAbout(d, row, changedSince(d.sent, row), res);
+      if (row) askAbout(d, row, changedSince(d, row), res);
       else d.phase = out === "changed" ? "partial" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
       if ((out === "removed" || out === "removing") && state.nearby.dialog === d) {
         closeDeviceDialog();
