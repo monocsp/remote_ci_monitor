@@ -222,12 +222,15 @@ print(value if isinstance(value, str) else "")' "$1"
 
 # worker.toml 에는 token 과 pair_secret 이 들어 있다. 이 스크립트는 필요한 값 하나만 읽고,
 # 파일이나 그 줄을 화면에 내보내지 않는다. 파서의 오류 글도 줄을 실을 수 있어 버린다
-worker_pool() {
+worker_value() {  # worker_value <키> <없을 때>: 주소의 계정은 빼고, 줄을 끊는 값은 ? 로 바꾼다
   python3 -c '
-import sys, tomllib
+import re, sys, tomllib
 with open(sys.argv[1], "rb") as f:
-    print(tomllib.load(f).get("pool", "default"))' "$HOME/.config/rcm/worker.toml" 2>/dev/null
+    value = str(tomllib.load(f).get(sys.argv[2], sys.argv[3]))
+print(re.sub("//[^/@]*@", "//", value) if value.isprintable() else "?")' \
+    "$HOME/.config/rcm/worker.toml" "$1" "$2" 2>/dev/null
 }
+worker_pool() { worker_value pool default; }
 
 cmd_state() {
   local i state=""
@@ -242,12 +245,31 @@ cmd_state() {
   if [ -f "$HOME/.config/rcm/worker.toml" ]; then
     put paired yes
     put pool "$(worker_pool)"
+    put server "$(worker_value server "")"
   else
     put paired no
   fi
   put rcm "$(rcm_field installed)"
   # 사람이 먼저 띄워 둔 연결 대기. 둘을 같이 띄우면 코드가 둘이 된다
   put knock "$(pgrep -u "$(id -u)" -f 'setup --role worker --knock' | sed -n 1p)"
+}
+
+cmd_same() {  # <주소>: 그 서버가 이 워커와 짝지은 코디네이터인가. yes · no · unknown
+  local py answer=""
+  # rcm 이 깔린 파이썬으로 워커가 하는 것과 같은 hello 를 보낸다. 토큰은 보내지 않는다. 손으로 만든
+  # 토큰에는 짝지은 비밀이 없고, 다른 판의 rcm 이면 이 함수가 없을 수 있다. 그러면 모르는 것이다
+  py=$(sed -n '1s/^#!//p' "$(command -v rcm)" 2>/dev/null)
+  case "$py" in
+    */python*) answer=$("$py" -I -c '
+import sys, tomllib
+from remote_ci_monitor import client
+from remote_ci_monitor.core import pairing
+with open(sys.argv[1], "rb") as f:
+    pair_id, k = pairing.parse_pair_secret(tomllib.load(f).get("pair_secret"))
+verdict = client.pair_hello(sys.argv[2], pair_id, k).verdict
+print({"ok": "yes", "mismatch": "no"}.get(verdict, ""))' "$HOME/.config/rcm/worker.toml" "$1" 2>/dev/null) ;;
+  esac
+  put same "${answer:-unknown}"
 }
 
 cmd_rcm() {  # <판>: 코디네이터가 도는 판의 릴리스 태그
@@ -443,7 +465,7 @@ main() {
   exec 2>&1  # 한 줄기로 보낸다. 오류가 앞뒤 줄 사이에 제자리로 보인다
   clean_path
   case "$command" in
-    state|rcm|reach|knock|aside|rust|service|verify|remove|packages|linger|clock) "cmd_$command" "$@" ;;
+    state|same|rcm|reach|knock|aside|rust|service|verify|remove|packages|linger|clock) "cmd_$command" "$@" ;;
     new-user) cmd_new_user "$@" ;;
     wsl-conf) cmd_wsl_conf "$@" ;;
     *) fail "no such command: $command" ;;

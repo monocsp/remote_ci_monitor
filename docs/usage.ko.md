@@ -439,13 +439,23 @@ iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor
 4. **풀을 고친다.** 그 창의 풀 칸에는 `default` 가 들어 있다. 지우고 `linux` 를 적는다. 토큰은 그 칸에
    적힌 풀에 묶인다. `default` 로 두면 다른 프로젝트의 작업이 이 컴퓨터로 올 수 있고, 배포 작업도
    마찬가지다. 풀이 다르면 스크립트는 워커를 켜지 않고 새 코드를 보여 준다. 다른 풀을 쓰려면
-   `-Pool NAME` 을 준다.
+   `-Pool NAME` 을 준다. 다른 풀로 이미 나간 토큰은 그 창에서 바꾸거나 코디네이터에서
+   `rcm token revoke <name>` 을 칠 때까지 쓸 수 있는 채로 남는다.
 5. **결과를 본다.** 스크립트가 모든 것을 다시 읽고 실제로 본 것을 적어 준다. 그다음부터 `rcm machines`
    에 이 컴퓨터가 나온다.
 
 언제든 다시 돌려도 된다. 이미 있는 것은 그대로 두고 멈춘 곳부터 이어서 한다. 있던 Ubuntu-24.04 를
 초기화하지 않고, 다른 배포판을 건드리지 않고, 도는 워커를 다시 시작하지 않는다. Windows 암호는 묻지도
-저장하지도 않는다.
+저장하지도 않는다. 워커가 이미 다른 코디네이터와 짝지어 있으면 아무것도 바꾸지 않고 멈춘 뒤, 그대로 쓰는
+방법과 바꾸는 방법을 알려 준다. 두 주소가 같은 코디네이터인지 알 수 없으면 그렇다고 말하고 계속한다.
+
+**준 답을 기억한다.** `-Server`, `-Pool`, `-LinuxChecks`, `-SignInOnly` 는 다음에 돌릴 때도 그대로 쓰이고,
+돌릴 때마다 기억한 것을 화면에 보여 준다. 풀이나 주소는 `-Pool NAME` 이나 `-Server URL` 을 다시 주면
+바뀐다. 스위치를 끄려면 PowerShell 에서 이렇게 친다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command '& (Join-Path $env:LOCALAPPDATA rcm-wsl-worker\install-rcm-worker.ps1) -SignInOnly:$false'
+```
 
 | 옵션 | 하는 일 |
 |---|---|
@@ -460,19 +470,23 @@ iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor
 `sudo systemctl enable --now systemd-timesyncd` 를 친다.
 
 **아무도 로그인하기 전.** 둘째 예약 작업 `rcm-wsl-startup-Ubuntu-24.04` 는 Windows 가 켜질 때 배포판을
-띄운다. 내 사용자로 돌지만 암호를 저장하지 않는다. 등록할 때 배포판을 띄우지 못하면 스크립트가 이 작업을
-지우고 그렇다고 말한다. 로그인할 때 시작하는 작업은 그대로 남는다. 확인하려면 Windows 를 재시작하고
-로그인하지 않은 채 5분을 기다린 뒤 다른 컴퓨터에서 `rcm machines` 를 친다. 그 뒤 아래 명령은 작업이
-Windows 가 켜지고 얼마 만에 시작했는지 보여 준다.
+띄운다. 내 사용자로 돌지만 암호를 저장하지 않는다. Ubuntu 가 이미 있으면 스크립트는 새 작업이 Ubuntu 를
+띄우는지 확인한다. 띄우지 못하면 작업을 지우고 그렇다고 말하며, 로그인할 때 시작하는 작업은 그대로
+남는다. Ubuntu 가 아직 없는 컴퓨터에서는 등록할 때 확인할 것이 없으므로 작업이 남는다. 마지막 단계에서
+한 번 더 보고 무엇을 보았는지 말한다. 어느 쪽이든 그때는 사람이 로그인해 있으므로, 아무도 로그인하지
+않았을 때 시작한다는 증거는 아니다. 그것을 확인하려면 Windows 를 재시작하고 로그인하지 않은 채 5분을
+기다린 뒤 다른 컴퓨터에서 `rcm machines` 를 친다. 그 뒤 아래 명령은 작업이 Windows 가 켜지고 얼마 만에
+시작했는지 보여 준다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
 ```
 
 **확인하지 못했다.** Ubuntu 안에서 하는 일과 짝짓기, 풀이 어긋나는 두 경우, `-LinuxChecks` 와
-`-Uninstall` 은 Windows 11 의 새 Ubuntu 24.04 에서 시험용 코디네이터를 상대로 돌려 보았다. WSL 이 없는
-컴퓨터에 WSL 을 까는 일, 관리자 권한을 묻는 창, 재시작한 뒤 이어서 하는 일, Windows 와 함께 시작하는
-작업은 아직 가짜로만 확인했다.
+`-Uninstall` 은 Windows 11 의 새 Ubuntu 24.04 에서 시험용 코디네이터를 상대로 돌려 보았다. 짝짓기를
+기다리다가 Ctrl-C 를 누르는 일은 가짜 `wsl.exe` 로 해 보았다. WSL 이 없는 컴퓨터에 WSL 을 까는 일,
+관리자 권한을 묻는 창, 재시작한 뒤 이어서 하는 일, Windows 와 함께 시작하는 작업은 아직 가짜로만
+확인했다.
 
 #### 워커로 쓰는 Windows 컴퓨터
 

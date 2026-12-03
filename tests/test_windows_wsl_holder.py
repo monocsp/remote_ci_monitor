@@ -55,8 +55,13 @@ def code() -> str:
     return re.sub(r"(?m)^\s*#.*$", "", text)
 
 
-def run_ps(*args: str, path_first: Path | None = None, timeout: float = 90):
-    env = dict(os.environ)
+def run_ps(
+    *args: str,
+    path_first: Path | None = None,
+    timeout: float = 90,
+    more: dict[str, str] | None = None,
+):
+    env = {**os.environ, **(more or {})}
     if path_first is not None:
         env["PATH"] = f"{path_first}{os.pathsep}{env['PATH']}"
     return subprocess.run(

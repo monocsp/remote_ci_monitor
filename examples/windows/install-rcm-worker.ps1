@@ -65,6 +65,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Source = 'https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows'
+# WSL 이 이 사용자의 배포판을 적어 두는 자리(배포판마다 하나, 이름은 DistributionName.
+# 2026-12-03 Windows 11 에서 읽어 확인했다)
+$LxssKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $Files = 'install-rcm-worker.ps1', 'rcm-wsl-worker.ps1', 'rcm-wsl-setup.sh'
 
 # ── 화면 ─────────────────────────────────────────────────────────────────────
@@ -120,6 +123,22 @@ function Read-Settings {
 
 function Save-Settings {
     [IO.File]::WriteAllText((Get-SettingsPath), ($script:Settings | ConvertTo-Json))
+}
+
+function Show-Remembered($Given) {
+    # 전에 준 답이 말없이 이기지 않게, 이번에 주지 않은 것을 보여 준다
+    $old = @()
+    if ($script:Settings.Server -and -not $Given.ContainsKey('Server')) { $old += "-Server $($script:Settings.Server)" }
+    if ($script:Settings.Pool -ne 'linux' -and -not $Given.ContainsKey('Pool')) { $old += "-Pool $($script:Settings.Pool)" }
+    foreach ($name in 'LinuxChecks', 'SignInOnly') {
+        if ($script:Settings[$name] -and -not $Given.ContainsKey($name)) { $old += "-$name" }
+    }
+    if (-not $old) { return }
+    Write-Info "remembered from the last run: $($old -join ' ')"
+    Write-Info '  To change one, give it again, as -Pool NAME. To turn a switch off, run this in PowerShell:'
+    # 5.1 은 `-File` 로 받은 `-스위치:$false` 를 글자로 보고 거절한다. `-Command` 로는 된다
+    Write-Info ('  powershell -ExecutionPolicy Bypass -Command ''& (Join-Path $env:LOCALAPPDATA ' +
+        "rcm-wsl-worker\install-rcm-worker.ps1) -Distribution $script:Distribution -SignInOnly:`$false'")
 }
 
 function Copy-Files([string]$From) {
@@ -344,8 +363,9 @@ function Get-CoordinatorVersion([string]$Url) {
         Stop-Install "no rcm coordinator answers at $Url ($($_.Exception.Message)); give its address with -Server"
     }
     $version = "$($health.version)"
-    # 이 글자가 pipx 의 명령줄에 들어간다
-    if ($version -notmatch '\A([0-9]+\.[0-9]+\.[0-9]+)([.+-]?[0-9A-Za-z]+)*\z') {
+    # 이 글자가 pipx 의 명령줄에 들어간다. 답하는 쪽은 아직 믿을 수 없으므로 길이를 묶고, 겹친 반복을
+    # 쓰지 않는다(되돌아가며 끝없이 맞춰 보게 만들 수 있다)
+    if ($version -notmatch '\A([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})([0-9A-Za-z.+-]{0,63}[0-9A-Za-z])?\z') {
         Stop-Install "$Url does not answer like an rcm coordinator"
     }
     if ([version]$Matches[1] -lt [version]'0.15.0') {
@@ -392,10 +412,24 @@ function Invoke-WslHere([string]$Arguments) {
     return $process.ExitCode
 }
 
+function Get-RegisteredDistribution {
+    # 설치 · 변환 중이라 `--list` 에 안 나오는 것도 여기에는 있다
+    if (-not (Test-Path $script:LxssKey)) { return }
+    Get-ChildItem $script:LxssKey | ForEach-Object { $_.GetValue('DistributionName') } | Where-Object { $_ }
+}
+
 function Get-Distribution {
+    # 「하나도 없다」와 「못 물었다」를 가린다. 못 물은 것을 없는 것으로 읽으면 쓰던 배포판을 새것으로
+    # 안다. 새 WSL 은 하나도 없으면 빈 목록과 0 을 주고(WslClient.cpp 의 ListDistributions), 옛 WSL 과
+    # WSL 이 안 깔린 Windows 는 그 나라 말의 안내문과 0 이 아닌 값을 준다. 글은 읽지 않고 등록된 것을 본다
     $answer = Invoke-Wsl '--list --quiet'
-    if ($answer.Code -ne 0) { return @() }
-    return @($answer.Lines)
+    if ($answer.Code -eq 0) { return @($answer.Lines) }
+    $known = @(Get-RegisteredDistribution)
+    if ($known.Count) {
+        Stop-Install ("could not ask WSL for its distributions (wsl.exe exit $($answer.Code)), but Windows has " +
+            "$($known -join ', ') registered. Nothing in them was changed. See what this says: wsl --list")
+    }
+    return @()
 }
 
 function Get-WslState {
@@ -427,14 +461,22 @@ function Assert-Windows {
 
 function Get-BootTime { return (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('s') }
 
+function Get-SystemProgram([string]$Name) {
+    # PATH 는 사용자가 바꿀 수 있다. 관리자 권한으로 돌 것은 Windows 폴더에서 바로 집는다
+    $path = Join-Path "$env:SystemRoot\System32" $Name
+    if (-not (Test-Path -LiteralPath $path)) { Stop-Install "$path was not found" }
+    return $path
+}
+
 function Invoke-Elevated([string[]]$Steps) {
     # 권한을 올린 쪽은 다른 관리자 계정일 수 있다. 작업의 주인은 SID 로 건넨다
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $script = Join-Path $script:HomeFolder 'install-rcm-worker.ps1'
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Distribution $script:Distribution " +
         "-ElevatedSteps $($Steps -join ',') -ElevatedUser $me"
+    $shell = Get-SystemProgram 'WindowsPowerShell\v1.0\powershell.exe'
     try {
-        $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+        $process = Start-Process $shell -Verb RunAs -ArgumentList $arguments -Wait -PassThru
     } catch { return -1 }
     return $process.ExitCode
 }
@@ -559,12 +601,19 @@ function Initialize-Distribution {
         if (-not $script:Settings.NewDistribution) { Write-Info "$name is there; it is used as it is, with its own user" }
         return
     }
+    if (@(Get-RegisteredDistribution) -contains $script:Distribution) {
+        Stop-Install ("$script:Distribution is registered, but WSL does not list it; it may be busy (being installed, " +
+            'converted or exported). Nothing in it was changed. See what this says: wsl --list --all --verbose')
+    }
     # 먼저 적는다. 깔다가 끊겨도 이 배포판이 우리가 만든 것임을 안다
     $script:Settings.NewDistribution = $true
     Save-Settings
     Write-Info "installing $script:Distribution (a few hundred MB to download)"
     $code = Invoke-WslHere "--install --distribution $script:Distribution --no-launch"
     if (@(Get-Distribution) -notcontains $script:Distribution) {
+        # 못 깔았다. 나중에 사람이 손으로 깐 같은 이름의 배포판을 우리 것으로 알지 않는다
+        $script:Settings.NewDistribution = $false
+        Save-Settings
         Stop-Install ("$script:Distribution could not be installed (wsl.exe exit $code). Try by hand: " +
             "wsl --install --web-download --no-launch -d $script:Distribution")
     }
@@ -604,6 +653,34 @@ function Get-LinuxState {
             "it with: wsl -d $script:Distribution -- kill $($state.knock)")
     }
     return $state
+}
+
+function Assert-SameCoordinator($State) {
+    # 다른 코디네이터와 짝지은 설정을 이 코디네이터의 것으로 알고 지나치지 않는다. 같은 코디네이터를
+    # 이름 · IP · auto 로 적을 수 있으므로 글자가 다르면 그 서버가 짝지을 때 나눈 비밀을 아는지 묻는다
+    $script:OtherAddress = ''
+    $theirs = "$($State.server)"
+    $mine = $script:Settings.Server
+    if ($State.paired -ne 'yes' -or -not $theirs -or $theirs.TrimEnd('/') -eq $mine) { return }
+    $same = (Invoke-LinuxStep "same $mine").Values.same
+    if ($same -eq 'yes') { return }
+    if ($same -ne 'no') {
+        $script:OtherAddress = $theirs
+        return
+    }
+    $folder = '~/.config/rcm'
+    Write-Info "this computer is paired with the coordinator at $theirs."
+    Write-Info "The one at $mine is another coordinator, or one whose pairing key was made anew. To go on, either"
+    if ($theirs -match '://') {
+        Write-Info "  - keep the old one:    $(Get-InstallCommand) -Server $theirs"
+    }
+    Write-Info "  - or change to $mine. Take the worker out, move its settings aside and install again:"
+    Write-Info "      $(Get-InstallCommand) -Uninstall"
+    Write-Info ("      wsl -d $script:Distribution --exec sh -c 'cd $folder && mv worker.toml worker.toml.old && " +
+        "mv -f service/rcm-worker.service service/rcm-worker.service.old'")
+    Write-Info "      $(Get-InstallCommand) -Server $mine"
+    Write-Info '    The old token stays valid on the old coordinator until you revoke it there: rcm token revoke <name>'
+    Stop-Install "this worker belongs to $theirs, not to $mine; nothing was changed"
 }
 
 # ── 짝짓기 ───────────────────────────────────────────────────────────────────
@@ -704,6 +781,8 @@ function Initialize-Pairing($State) {
                     '-Uninstall first and then run this again')
             }
             Write-Color '  The worker was NOT started.' 'Yellow'
+            Write-Info 'The old token still exists on the coordinator. Replace it in step 4 below, or revoke it there:'
+            Write-Info '  rcm token list, then rcm token revoke <name>'
             # 짝짓고도 또 다른 풀이면 같은 말을 되풀이하지 않는다
             if ($try -ge 3) { break }
             $replace = $true
@@ -728,9 +807,24 @@ function Initialize-Pairing($State) {
 
 function Invoke-Holder([string]$Arguments) {
     $script = Join-Path $script:HomeFolder 'rcm-wsl-worker.ps1'
-    $process = Start-Process powershell.exe -NoNewWindow -Wait -PassThru -ArgumentList (
+    $shell = Get-SystemProgram 'WindowsPowerShell\v1.0\powershell.exe'
+    $process = Start-Process $shell -NoNewWindow -Wait -PassThru -ArgumentList (
         "-NoProfile -ExecutionPolicy Bypass -File `"$script`" $Arguments -Distribution $script:Distribution")
     return $process.ExitCode
+}
+
+function Get-StartupRow {
+    # 등록할 때는 배포판이 아직 없어서 아무것도 못 봤을 수 있다. 여기서 한 번 더 본다
+    if (-not $script:Settings.StartupTask) {
+        return 'note', 'no task starts with Windows; the worker starts when you sign in'
+    }
+    if ((Invoke-Holder 'status -AtStartup') -eq 0) {
+        return 'ok', ('startup task|holds WSL open now, while you are signed in; not observed: a start of Windows ' +
+            'with nobody signed in')
+    }
+    return 'note', ('the task that starts with Windows is registered but holds nothing open now; the sign-in task ' +
+        "does. To remove it, in an administrator's PowerShell: powershell -ExecutionPolicy Bypass -File " +
+        "`"$(Join-Path "$script:HomeFolder" 'rcm-wsl-worker.ps1')`" unregister -AtStartup -Distribution $script:Distribution")
 }
 
 # ── 처음부터 끝까지 ──────────────────────────────────────────────────────────
@@ -738,18 +832,30 @@ function Invoke-Holder([string]$Arguments) {
 function Invoke-Install {
     Write-Step 'This computer'
     Assert-Windows
+    $names = @(Get-Distribution)  # 못 물으면 여기서 멈춘다. 아직 아무것도 하지 않았다
 
     Write-Step 'The coordinator'
     $script:Settings.Server = Select-Coordinator $script:Settings.Server
     $version = Get-CoordinatorVersion $script:Settings.Server
     Write-Info "$($script:Settings.Server) runs rcm $version"
-    Save-Settings
 
     Write-Step 'WSL'
+    $state = $null
+    if ($names -contains $script:Distribution -and -not $script:Settings.NewDistribution -and
+        (Get-WslState) -eq 'ready') {
+        # 쓰던 배포판은 먼저 읽기만 한다. 쓸 수 없는 것이면 권한을 묻거나 답을 저장하기 전에 멈춘다
+        Initialize-Distribution
+        $state = Get-LinuxState
+        Assert-SameCoordinator $state
+    }
+    Save-Settings
     Initialize-Wsl
     Unregister-Resume
-    Initialize-Distribution
-    $state = Get-LinuxState
+    if (-not $state) {
+        Initialize-Distribution
+        $state = Get-LinuxState
+        Assert-SameCoordinator $state
+    }
     Write-Info "the worker will run as the Linux user $($state.user)"
     $checks = if ($script:Settings.LinuxChecks) { ' checks' } else { '' }
 
@@ -776,13 +882,11 @@ function Invoke-Install {
     $rows = @($service.Rows) + @($verify.Rows)
     if ((Invoke-Holder 'status') -eq 0) { $rows += , @('ok', 'from sign-in on|a task holds WSL open') }
     else { $rows += , @('fail', 'from sign-in on|the task does not hold WSL open') }
-    if ($script:Settings.StartupTask) {
-        if ((Invoke-Holder 'status -AtStartup') -eq 0) {
-            $rows += , @('ok', 'without a sign-in session|a second task holds WSL open')
-        } else {
-            $rows += , @('note', 'the task that starts with Windows does not hold WSL open; the sign-in task does')
-        }
-    } else { $rows += , @('note', 'no task starts with Windows; the worker starts when you sign in') }
+    $rows += , @(Get-StartupRow)
+    if ($script:OtherAddress) {
+        $rows += , @('note', ("the worker is paired with $($script:OtherAddress); this installation could not tell " +
+                "whether $($script:Settings.Server) is the same coordinator"))
+    }
     Show-Summary $rows $verify.Code
 }
 
@@ -889,15 +993,16 @@ $HomeFolder = Join-Path $env:LOCALAPPDATA 'rcm-wsl-worker'
 $ProgressPreference = 'SilentlyContinue'  # 5.1 의 진행 막대는 내려받기를 느리게 한다
 
 try {
-    $found = Get-Command wsl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) { Stop-Install 'wsl.exe was not found; this Windows cannot run WSL' }
-    $Wsl = $found.Source
     if ($ElevatedSteps) {
+        $Wsl = Get-SystemProgram 'wsl.exe'
         # 권한을 올린 쪽의 LOCALAPPDATA 는 다른 계정의 것일 수 있다. 부른 쪽의 사본 옆에서 찾는다
         $HomeFolder = $PSScriptRoot
         if ($ElevatedUser -notmatch '\AS-1-[0-9-]+\z') { Stop-Usage '-ElevatedUser takes a SID' }
         Invoke-ElevatedStep ($ElevatedSteps -split ',')
     }
+    $found = Get-Command wsl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $found) { Stop-Install 'wsl.exe was not found; this Windows cannot run WSL' }
+    $Wsl = $found.Source
     Copy-Files $PSScriptRoot
     $Settings = Read-Settings
     foreach ($name in 'Server', 'Pool', 'LinuxChecks', 'SignInOnly') {
@@ -906,7 +1011,10 @@ try {
             $Settings[$name] = if ($value -is [string]) { $value } else { [bool]$value }
         }
     }
-    if ($Uninstall) { Invoke-Uninstall } else { Invoke-Install }
+    if ($Uninstall) { Invoke-Uninstall } else {
+        Show-Remembered $PSBoundParameters
+        Invoke-Install
+    }
 } catch {
     Stop-Install $_.Exception.Message
 }

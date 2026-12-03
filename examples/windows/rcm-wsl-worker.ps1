@@ -336,7 +336,7 @@ function Invoke-StartupRegister {
             "$Distribution within 60 seconds (last result $last); WSL does not start this way " +
             'here. The sign-in task is not affected')
     }
-    Write-Line "observed: the task, without a sign-in session, runs process $($holder.Id) in $Distribution"
+    Write-Line "observed: the startup task runs process $($holder.Id) in $Distribution, while you are signed in"
     Write-Line 'not observed: a start of Windows with nobody signed in'
 }
 
@@ -477,6 +477,10 @@ try {
         Select-Object -First 1
     if (-not $found) { Stop-Script 1 'wsl.exe was not found; run this on Windows with WSL installed' }
     $Wsl = $found.Source
+    if ($AtStartup) {
+        # 관리자 권한으로 돌고 작업에도 적힌다. 사용자가 바꿀 수 있는 PATH 에서 찾지 않는다
+        $Wsl = "$env:SystemRoot\System32\wsl.exe"
+    }
     $Me = [Security.Principal.WindowsIdentity]::GetCurrent()
     $Description = "remote_ci_monitor: holds the WSL distribution $Distribution open for rcm worker"
     $Owner = $Me.User

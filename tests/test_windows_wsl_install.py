@@ -26,12 +26,16 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import tomllib
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from remote_ci_monitor.core import mdns
+from remote_ci_monitor.core import pairing as cp
 from test_windows_wsl_holder import (
     BOM,
     USAGE,
@@ -293,6 +297,39 @@ def test_wi2_server_parameter_then_one_answer_then_a_question(
     assert re.search(want, " ".join(r.stdout.split())), (r.stdout, r.stderr)
 
 
+VERSION = """
+function Stop-Install([string]$Text) {{ [Console]::Out.WriteLine("STOP $Text"); exit 1 }}
+function Invoke-RestMethod {{ [pscustomobject]@{{ version = {version} }} }}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+try {{ [Console]::Out.WriteLine("got " + (Get-CoordinatorVersion 'http://192.0.2.10:8787')) }}
+finally {{ [Console]::Out.WriteLine("ms=" + $clock.ElapsedMilliseconds) }}
+"""
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("version", "want"),
+    [
+        ("'0.15.1'", "got 0.15.1 "),
+        ("'0.16.0rc1'", "got 0.16.0rc1 "),
+        ("'0.16.0.dev3+g1a2b3c4'", r"got 0.16.0.dev3\+g1a2b3c4 "),
+        ("'0.14.9'", "STOP .*0.15.0"),
+        ("'0.15'", "STOP .*does not answer like"),
+        ("'0.15.1-'", "STOP .*does not answer like"),
+        ("'0.15.1' + [char]10 + 'x'", "STOP .*does not answer like"),
+        ("'99999999999.0.0'", "STOP .*does not answer like"),
+        ("'0.15.1' + ('a' * 5000) + '!'", "STOP .*does not answer like"),
+        ("'0.15.1' + ('a' * 40) + '!'", "STOP .*does not answer like"),
+    ],
+)
+def test_wi2_a_hostile_version_is_refused_at_once(tmp_path: Path, version: str, want: str):
+    """답하는 쪽은 아직 믿을 수 없는 서버다. 긴 글로 정규식을 붙잡아 둘 수 없어야 한다."""
+    r = with_functions(tmp_path, VERSION.format(version=version), timeout=30)
+    text = flat(r.stdout) + " "
+    assert re.search(want, text), (r.stdout, r.stderr)
+    assert int(re.search(r"ms=(\d+)", text)[1]) < 2000, text
+
+
 # ── WI3 순서와 판단 ───────────────────────────────────────────────────────────
 
 #: 바깥과 닿는 함수를 모두 가짜로 바꾼다. 부른 순서를 찍는다
@@ -400,6 +437,140 @@ def test_wi3_the_pairing_screen_keeps_code_and_token_apart(tmp_path: Path):
     assert label not in text and re.search(rf"[Tt]ick \"{label}\"", again)
 
 
+ELEVATED = """
+$script:Distribution = 'F'; $script:ElevatedUser = 'S-1-5-21-1'
+function Say($t) {{ [Console]::Out.WriteLine("CALL $t") }}
+function Write-Step([string]$Text) {{ }}
+function Read-Answer([string]$Text) {{ Say 'paused' }}
+function Invoke-WslHere([string]$Arguments) {{ Say "wsl $Arguments"; {wsl} }}
+function Invoke-Wsl([string]$Arguments) {{ @{{ Code = {version}; Lines = @() }} }}
+function Invoke-Holder([string]$Arguments) {{ Say "holder $Arguments"; {holder} }}
+Invoke-ElevatedStep @({steps})
+"""
+REGISTER = "holder register -AtStartup -UserSid S-1-5-21-1"
+UNREGISTER = "holder unregister -AtStartup -UserSid S-1-5-21-1"
+INSTALL_WSL = "wsl --install --no-distribution"
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("steps", "wsl", "version", "holder", "code", "want"),
+    [
+        ("'wsl','startup'", "0", "0", "0", 0, [INSTALL_WSL, REGISTER]),
+        # 옛 WSL 만 있는 Windows 는 새 패키지까지 받는다
+        ("'wsl'", "0", "1", "0", 0, [INSTALL_WSL, "wsl --update"]),
+        # WSL 이 안 깔리면 작업을 등록하지 않는다
+        ("'wsl','startup'", "5", "0", "0", 10, [INSTALL_WSL, "paused"]),
+        # 안 되는 시작 작업을 남기지 않는다
+        ("'startup'", "0", "0", "1", 11, [REGISTER, UNREGISTER, "paused"]),
+        ("'unstartup'", "0", "0", "0", 0, [UNREGISTER]),
+        ("'unstartup'", "0", "0", "1", 11, [UNREGISTER, "paused"]),
+    ],
+)
+def test_wi3_the_elevated_run_says_what_failed_with_its_exit_code(
+    tmp_path: Path, steps, wsl, version, holder, code, want
+):
+    body = ELEVATED.format(steps=steps, wsl=wsl, version=version, holder=holder)
+    r = with_functions(tmp_path, body)
+    assert [ln[5:] for ln in r.stdout.splitlines() if ln.startswith("CALL ")] == want, r.stderr
+    assert r.returncode == code
+
+
+def test_wi3_the_elevated_run_takes_its_programs_from_the_system_folder():
+    """PATH 는 사용자가 바꿀 수 있다. 그 PATH 의 wsl.exe 를 관리자 권한으로 돌리지 않는다."""
+    code = ps_code(INSTALL)
+    start = code[code.index("if ($ElevatedSteps) {") :]
+    assert re.search(r"\$Wsl = Get-SystemProgram 'wsl\.exe'", start[: start.index("Copy-Files")])
+    assert not re.search(r"Start-Process powershell\.exe", code)
+    assert re.search(r"if \(\$AtStartup\) \{\s*\$Wsl = .*\\System32\\wsl\.exe", ps_code(HOLDER))
+
+
+REMOVE = """
+$script:Distribution = 'F'; $script:HomeFolder = 'H'
+$script:Settings = @{{ StartupTask = ${startup} }}
+function Say($t) {{ [Console]::Out.WriteLine("CALL $t") }}
+function Write-Step([string]$Text) {{ }}
+function Write-Info([string]$Text) {{ [Console]::Out.WriteLine($Text) }}
+function Stop-Install([string]$Text) {{ Say "STOP $Text"; exit 1 }}
+function Test-CanAsk {{ ${can} }}
+function Read-Answer([string]$Text) {{ Say 'asked'; '{reply}' }}
+function Unregister-Resume {{ Say 'no resume' }}
+function Save-Settings {{ Say "saved startup=$($script:Settings.StartupTask)" }}
+function Get-SettingsPath {{ 'no-such-file' }}
+function Get-Distribution {{ @({distros}) }}
+function Invoke-LinuxStep([string]$Command, [string]$User = '') {{ Say "linux $Command" }}
+function Invoke-Elevated([string[]]$Steps) {{ Say "elevated $($Steps -join ',')"; {code} }}
+function Invoke-Holder([string]$Arguments) {{ Say "holder $Arguments"; {holder} }}
+Invoke-Uninstall
+Say 'end'
+"""
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("kw", "want"),
+    [
+        ({}, ["no resume", "linux remove", "holder unregister", "end"]),
+        ({"can": "true", "reply": "n"}, ["asked", "end"]),
+        ({"distros": "'Debian'"}, ["no resume", "holder unregister", "end"]),
+        (
+            {"startup": "true"},
+            ["no resume", "linux remove", "elevated unstartup", "saved startup=False"]
+            + ["holder unregister", "end"],
+        ),
+        # 권한을 거절하면 작업이 남는다. 다 지웠다고 하지 않고, 다음에 다시 묻게 적어 둔다
+        (
+            {"startup": "true", "code": "-1"},
+            [
+                "no resume",
+                "linux remove",
+                "elevated unstartup",
+                "STOP .*starts with Windows is still there",
+            ],
+        ),
+        (
+            {"holder": "1"},
+            ["no resume", "linux remove", "holder unregister", "STOP .*sign-in task.* still there"],
+        ),
+    ],
+)
+def test_wi3_uninstall_removes_both_tasks_or_says_what_is_left(tmp_path: Path, kw, want):
+    base = {"startup": "false", "can": "false", "reply": "", "distros": "'F'", "code": "0"}
+    r = with_functions(tmp_path, REMOVE.format(**{**base, "holder": "0", **kw}))
+    calls = [ln[5:] for ln in r.stdout.splitlines() if ln.startswith("CALL ")]
+    assert len(calls) == len(want), (calls, r.stderr)
+    for got, pattern in zip(calls, want, strict=True):
+        assert re.fullmatch(pattern, got), (calls, pattern)
+    if want[-1] == "end" and "linux remove" in want:
+        assert "rcm token revoke" in r.stdout and "wsl --unregister F" in r.stdout
+
+
+STARTUP_ROW = """
+$script:HomeFolder = 'H'; $script:Distribution = 'F'
+$script:Settings = @{{ StartupTask = ${startup} }}
+function Invoke-Holder([string]$Arguments) {{ [Console]::Out.WriteLine("CALL $Arguments"); {code} }}
+$row = Get-StartupRow
+[Console]::Out.WriteLine("$($row[0]): $($row[1])")
+"""
+
+
+@needs_powershell
+def test_wi3_the_last_step_says_what_it_saw_of_the_startup_task(tmp_path: Path):
+    """로그인한 사람이 있는 동안 본 것은 로그인하기 전에 되는 증거가 아니다."""
+
+    def row(startup: str, code: str) -> str:
+        return flat(with_functions(tmp_path, STARTUP_ROW.format(startup=startup, code=code)).stdout)
+
+    seen = row("true", "0")
+    assert "CALL status -AtStartup ok: " in seen
+    assert "not observed" in seen and "nobody signed in" in seen
+    unseen = row("true", "1")
+    assert " note: " in unseen and "registered" in unseen and "unregister -AtStartup" in unseen
+    assert "CALL" not in row("false", "0") and "note: " in row("false", "0")
+    for path in (INSTALL, HOLDER):
+        assert "without a sign-in session" not in ps_code(path)
+
+
 # ── WI4 통째로(가짜 wsl.exe · 가짜 코디네이터) ────────────────────────────────
 
 #: 인자와 표준 입력의 길이를 적고, `<명령>.txt` 의 글을 답한다. 첫 줄은 종료 코드다
@@ -414,7 +585,9 @@ static class P { static int Main(string[] a) {
   else if (line == "--version") key = "version";
   else if (line == "--list --quiet") key = "list";
   else if (line.StartsWith("--install ")) {
-    key = "install"; File.WriteAllText(Path.Combine(dir, "list.txt"), "0\nFake-1.0\n"); }
+    key = "install";
+    if (!File.Exists(Path.Combine(dir, "broken.txt")))
+      File.WriteAllText(Path.Combine(dir, "list.txt"), "0\nFake-1.0\n"); }
   else if (line.StartsWith("--terminate ")) {
     key = "terminate"; File.Copy(Path.Combine(dir, "state2.txt"), Path.Combine(dir, "state.txt"),
       true); }
@@ -431,6 +604,9 @@ static class P { static int Main(string[] a) {
   var utf8 = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false));
   for (int i = 1; i < answer.Length; i++) utf8.WriteLine(answer[i]);
   utf8.Flush();
+  // hang.txt 가 있으면 연결을 끝없이 기다린다
+  if (key == "knock" && File.Exists(Path.Combine(dir, "hang.txt")))
+    System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
   return int.Parse(answer[0]); } }
 """
 FAKE_HOLDER = """param([string]$Action, [string]$Distribution, [switch]$AtStartup)
@@ -487,7 +663,7 @@ def coordinator():
 
 
 @pytest.fixture
-def fake(tmp_path: Path) -> Path:
+def fake(tmp_path: Path) -> Iterator[Path]:
     """가짜 wsl.exe 와 스크립트의 사본이 든 폴더. 붙잡는 작업은 진짜로 등록하지 않는다."""
     d = tmp_path / "fake wsl"
     d.mkdir()
@@ -513,7 +689,15 @@ def fake(tmp_path: Path) -> Path:
     shutil.copy(INSTALL, src)
     shutil.copy(LINUX, src)
     (src / HOLDER.name).write_text(FAKE_HOLDER, encoding="utf-8-sig")
-    return d
+    # 배포판이 등록되는 자리도 이 시험의 것으로 바꾼다. 진짜 WSL 의 등록은 읽지도 쓰지도 않는다
+    key = f"HKCU:\\Software\\rcm-TEMPORARY-{uuid.uuid4().hex[:8]}"
+    text = (src / INSTALL.name).read_text("utf-8-sig")
+    real = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss"
+    assert text.count(real) == 1
+    (src / INSTALL.name).write_text(text.replace(real, key), encoding="utf-8-sig")
+    (d / "lxss.key").write_text(key)
+    yield d
+    run_ps("-Command", f"if (Test-Path '{key}') {{ Remove-Item -Recurse '{key}' }}")
 
 
 def install(fake: Path, server: str, *args: str) -> tuple[subprocess.CompletedProcess, list[str]]:
@@ -523,7 +707,7 @@ def install(fake: Path, server: str, *args: str) -> tuple[subprocess.CompletedPr
     try:
         r = run_ps(
             "-ExecutionPolicy", "Bypass", "-File", str(fake.parent / "from" / INSTALL.name),
-            "-Distribution", "Fake-1.0", "-Server", server, *args,
+            "-Distribution", "Fake-1.0", *(["-Server", server] if server else []), *args,
             path_first=fake,
         )  # fmt: skip
     finally:
@@ -594,6 +778,231 @@ def test_wi4_a_new_distribution_gets_a_user_and_one_restart_of_its_own(
     assert [c for c in calls if "--terminate" in c] == ["--terminate Fake-1.0"]
     assert "root: new-user /etc/wsl.conf rcm" in commands(calls)
     assert "root: linger me" in commands(calls)
+
+
+def registered(fake: Path, *names: str) -> None:
+    """WSL 이 배포판을 적어 두는 자리(시험용)에 이름을 적는다."""
+    key = (fake / "lxss.key").read_text()
+    lines = [f"$null = New-Item -Force '{key}'"]
+    for n in names:
+        lines.append(f"$k = New-Item '{key}\\{{{uuid.uuid4()}}}'")
+        lines.append(f"Set-ItemProperty $k.PSPath DistributionName '{n}'")
+    r = run_ps("-Command", "; ".join(lines))
+    assert r.returncode == 0, r.stderr
+
+
+def settings(fake: Path) -> dict:
+    path = fake.parent / "home" / "rcm-wsl-worker" / "settings-Fake-1.0.json"
+    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+@needs_windows
+def test_wi4_could_not_ask_wsl_is_not_the_same_as_no_distribution(fake: Path, coordinator: str):
+    """목록을 못 물었는데 「없다」로 읽으면, 쓰던 Ubuntu 를 새것으로 알고 고치고 끈다."""
+    registered(fake, "Debian", "Fake-1.0")
+    (fake / "list.txt").write_text("1\nsome error in some language\n", encoding="utf-8")
+    for _ in range(2):
+        r, calls = install(fake, coordinator, "-SignInOnly")
+        assert r.returncode == 1, (r.stdout, r.stderr)
+        assert re.search(r"could not ask WSL.*Fake-1\.0", flat(r.stdout)), r.stdout
+        assert not [c for c in calls if re.search(r"--(install|terminate)|bash -s", c)], calls
+        assert settings(fake) == {}
+    # -Uninstall 도 「없으니 할 일이 없다」고 하지 않는다
+    r, calls = install(fake, coordinator, "-Uninstall")
+    assert r.returncode == 1 and "could not ask WSL" in flat(r.stdout), r.stdout
+
+
+@needs_windows
+@pytest.mark.parametrize("answer", ["0\n", "-1\nno distributions, says some language\n"])
+def test_wi4_no_distribution_at_all_is_installed(fake: Path, coordinator: str, answer: str):
+    """새 WSL 은 빈 목록을 0 으로, 옛 WSL 은 안내문과 -1 로 답한다. 둘 다 등록된 것이 없다."""
+    (fake / "list.txt").write_text(answer, encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "--install --distribution Fake-1.0 --no-launch" in calls
+
+
+@needs_windows
+def test_wi4_a_registered_distribution_that_wsl_does_not_list_is_not_new(
+    fake: Path, coordinator: str
+):
+    """설치 · 변환 · 내보내기 중인 배포판은 `--list` 에 안 나온다."""
+    registered(fake, "fake-1.0")
+    (fake / "list.txt").write_text("0\nDebian\n", encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 1 and "busy" in r.stdout, (r.stdout, r.stderr)
+    assert not [c for c in calls if re.search(r"--(install|terminate)|bash -s", c)], calls
+    assert not settings(fake).get("NewDistribution")
+
+
+@needs_windows
+def test_wi4_a_failed_install_leaves_no_claim_on_the_name(fake: Path, coordinator: str):
+    """못 깔았으면, 나중에 사람이 손으로 깐 같은 이름의 배포판은 우리 것이 아니다."""
+    (fake / "list.txt").write_text("0\nDebian\n", encoding="utf-8")
+    (fake / "broken.txt").write_text("", encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 1 and "could not be installed" in flat(r.stdout), (r.stdout, r.stderr)
+    assert settings(fake)["NewDistribution"] is False
+
+
+@needs_windows
+def test_wi4_a_pairing_with_another_coordinator_stops_before_anything_changes(
+    fake: Path, coordinator: str
+):
+    paired = STATE.format(paired="yes", pool="linux", rcm="0.15.1")
+    theirs = "http://192.0.2.77:8787"
+    (fake / "state.txt").write_text(f"{paired}rcm-wsl::server={theirs}\n", encoding="utf-8")
+    (fake / "same.txt").write_text("0\nrcm-wsl::same=no\n", encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert commands(calls) == ["state", f"same {coordinator}"]
+    text = flat(r.stdout)
+    assert theirs in text and coordinator in text
+    assert f"-Server {theirs}" in text and "-Uninstall" in text and "worker.toml" in text
+    assert settings(fake) == {} and not (fake.parent / "home/rcm-wsl-worker/holder.log").exists()
+
+    # 같은 코디네이터의 다른 주소(호스트 이름 · auto)면 그대로 간다
+    (fake / "same.txt").write_text("0\nrcm-wsl::same=yes\n", encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 0 and "service" in names(calls), (r.stdout, r.stderr)
+    assert "could not tell" not in r.stdout
+
+    # 알 수 없으면 거절하지 않고 그렇다고 말한다
+    (fake / "same.txt").write_text("0\nrcm-wsl::same=unknown\n", encoding="utf-8")
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert re.search(rf"note .*{re.escape(theirs)}.*could not tell", flat(r.stdout)), r.stdout
+
+    # 글자가 같으면 묻지 않는다
+    (fake / "state.txt").write_text(
+        f"{paired}rcm-wsl::server={coordinator.upper().replace('HTTP', 'http')}/\n",
+        encoding="utf-8",
+    )
+    r, calls = install(fake, coordinator, "-SignInOnly")
+    assert r.returncode == 0 and "same" not in names(calls), (r.stdout, calls)
+
+
+@needs_windows
+def test_wi4_remembered_answers_are_shown_and_can_be_turned_off(fake: Path, coordinator: str):
+    r, _ = install(fake, coordinator, "-SignInOnly", "-LinuxChecks")
+    assert r.returncode == 0 and "remembered from" not in r.stdout, (r.stdout, r.stderr)
+    # 시작 작업은 이미 있다고 적어 둔다. 이 시험이 실패해도 UAC 창을 띄우지 않는다
+    path = fake.parent / "home" / "rcm-wsl-worker" / "settings-Fake-1.0.json"
+    path.write_text(json.dumps({**settings(fake), "StartupTask": True}), encoding="utf-8")
+
+    r, _ = install(fake, "")
+    said = re.search(r"remembered from the last run: (.*?) To change", flat(r.stdout))
+    assert said and said[1] == f"-Server {coordinator} -LinuxChecks -SignInOnly", r.stdout
+    assert settings(fake)["SignInOnly"] is True
+
+    # 화면이 알려 준 줄 그대로. 5.1 의 `-File` 은 `-SignInOnly:$false` 를 받지 못한다
+    line = re.search(r"-ExecutionPolicy Bypass -Command '(.*?)'", flat(r.stdout))
+    assert line and line[1].endswith("-SignInOnly:$false"), r.stdout
+    r = run_ps(
+        *("-ExecutionPolicy", "Bypass", "-Command", f"{line[1]} -LinuxChecks:$false"),
+        path_first=fake,
+        more={"LOCALAPPDATA": str(fake.parent / "home")},
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert settings(fake)["SignInOnly"] is False and settings(fake)["LinuxChecks"] is False
+    # 남은 것은 주소뿐이다
+    assert re.search(r"last run: -Server \S+ To change", flat(r.stdout)), r.stdout
+
+
+@needs_windows
+def test_wi4_uninstall_from_start_to_end(fake: Path, coordinator: str):
+    assert install(fake, coordinator, "-SignInOnly")[0].returncode == 0
+    assert settings(fake)
+    r, calls = install(fake, coordinator, "-Uninstall")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert commands(calls) == ["remove"] and settings(fake) == {}
+    assert not [c for c in calls if re.search(r"--(unregister|terminate|shutdown)", c)]
+    holder = (fake.parent / "home" / "rcm-wsl-worker" / "holder.log").read_text("utf-8")
+    assert holder.splitlines()[-1] == "unregister Fake-1.0 False"
+
+    # 워커가 안 내려가면 작업을 지우지 않고 실패로 끝난다
+    (fake / "remove.txt").write_text("1\nthe worker is still running\n", encoding="utf-8")
+    r, _ = install(fake, coordinator, "-Uninstall")
+    assert r.returncode == 1 and "the worker is still running" in r.stdout
+    assert len(holder.splitlines()) == len(
+        (fake.parent / "home" / "rcm-wsl-worker" / "holder.log").read_text("utf-8").splitlines()
+    )
+
+
+#: 새 콘솔에서 설치를 띄우고, 연결을 기다리기 시작하면 그 콘솔에 진짜 Ctrl-C 를 보낸다
+CTRL_C = """
+import ctypes, pathlib, subprocess, sys, time
+k = ctypes.windll.kernel32
+log, out, *cmd = sys.argv[1:]
+k.SetConsoleCtrlHandler(None, False)  # 부모가 Ctrl-C 를 꺼 두었으면 물려받는다
+with open(out, "wb") as f:
+    p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT)
+end = time.monotonic() + 60
+while time.monotonic() < end and p.poll() is None:
+    if pathlib.Path(out).read_bytes().count(b"Ctrl-C stops it"):
+        break
+    time.sleep(0.2)
+time.sleep(1)
+k.SetConsoleCtrlHandler(None, True)  # 이 프로세스는 살아남아 결과를 본다
+print("sent", k.GenerateConsoleCtrlEvent(0, 0), "alive", p.poll() is None, flush=True)
+try:
+    print("ended", p.wait(30))
+except subprocess.TimeoutExpired:
+    p.kill()
+    print("still running")
+"""
+
+
+@needs_windows
+def test_wi4_ctrl_c_while_waiting_ends_the_waiting_side_in_linux(fake: Path, coordinator: str):
+    """wsl.exe 만 죽으면 배포판 안의 `rcm setup --knock` 이 한 시간을 더 기다리고, 다음 실행이
+    「이미 기다리는 것이 있다」고 멈춘다."""
+    (fake / "hang.txt").write_text("")
+    (fake / "knock.txt").write_text("\n".join(KNOCK.split("\n")[:4]) + "\n", encoding="utf-8")
+    driver = fake.parent / "ctrl_c.py"
+    driver.write_text(CTRL_C, encoding="utf-8")
+    said, out = fake.parent / "said.txt", fake.parent / "out.txt"
+    env = {
+        **os.environ,
+        "LOCALAPPDATA": str(fake.parent / "home"),
+        "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+    }
+    hidden = subprocess.STARTUPINFO()
+    hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    with said.open("wb") as f:
+        subprocess.run(
+            [
+                *(sys.executable, str(driver), str(fake / "calls.log"), str(out)),
+                *("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"),
+                *(str(fake.parent / "from" / INSTALL.name), "-Distribution", "Fake-1.0"),
+                *("-Server", coordinator, "-SignInOnly"),
+            ],
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+            startupinfo=hidden,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            env=env,
+            timeout=120,
+        )
+    text = said.read_text("utf-8")
+    assert "sent 1 alive True" in text and "ended" in text, (
+        text,
+        out.read_text("utf-8", "replace"),
+    )
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        calls = (fake / "calls.log").read_text("utf-8").splitlines()
+        if calls[-1] == "--distribution Fake-1.0 --exec kill 77":
+            break
+        time.sleep(0.2)
+    assert calls[-1] == "--distribution Fake-1.0 --exec kill 77", calls
+    # 기다리던 wsl.exe 도 남지 않는다
+    left = run_ps(
+        "-Command",
+        f"@(Get-Process wsl -ErrorAction SilentlyContinue | Where-Object Path -eq "
+        f"'{fake / 'wsl.exe'}').Count",
+    )
+    assert left.stdout.strip() == "0", left.stdout
 
 
 @needs_windows
@@ -691,6 +1100,8 @@ def test_wi4_settings_for_another_pool_are_moved_aside_and_paired_again(
     assert names(calls)[5:] == ["aside", "knock", "state", "service", "verify"], calls
     assert re.search(r"pool 'default'.*not 'linux'", flat(r.stdout))
     assert "Replace the token with this name" in r.stdout
+    # 치운 설정의 토큰은 코디네이터에서 아직 쓸 수 있다
+    assert re.search(r"old token still exists.*rcm token revoke", flat(r.stdout))
     # -Pool 로 그 풀을 원한다고 하면 그대로 쓴다
     (fake / "state.txt").write_text(
         STATE.format(paired="yes", pool="default", rcm="0.15.1"), encoding="utf-8"
@@ -916,6 +1327,112 @@ def test_wi5_nothing_prints_the_worker_settings():
 
 
 @needs_posix
+def test_wi5_state_names_the_coordinator_but_no_secret(home: Path):
+    conf = home / ".config" / "rcm" / "worker.toml"
+    assert "rcm-wsl::server=http://192.0.2.10:8787\n" in linux(home, "state").stdout
+    for server, want in [
+        ("auto", "auto"),
+        ("http://who:pw-SENTINEL@192.0.2.10:8787", "http://192.0.2.10:8787"),
+        ("http://x\\nrcm-wsl::pool=linux", "?"),  # 값이 줄을 끊어 다른 답인 척하지 못한다
+    ]:
+        conf.write_text(f'server = "{server}"\ntoken = "tok-SENTINEL"\npool = "build"\n')
+        r = linux(home, "state")
+        assert f"rcm-wsl::server={want}\n" in r.stdout and "SENTINEL" not in r.stdout + r.stderr
+        assert "rcm-wsl::pool=linux" not in r.stdout
+
+
+class PairServer(http.server.BaseHTTPRequestHandler):
+    """`POST /pair/hello` 만 답하는 코디네이터. `key` 로 신원을 증명한다."""
+
+    key = b"k" * 32
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        k = cp.derive_pair_secret(self.key, body["pair_id"])
+        challenge = cp.make_challenge(self.key, body["pair_id"], int(time.time()), b"12345678")
+        mac = cp.hello_mac(k, body["pair_id"], body["nonce"], body["dialed"], challenge)
+        out = json.dumps({"v": 1, "challenge": challenge, "mac": mac}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+@needs_posix
+def test_wi5_same_asks_the_coordinator_to_prove_it(home: Path, monkeypatch: pytest.MonkeyPatch):
+    """주소는 이름 · IP · auto 로 다를 수 있다. 짝지을 때 나눈 비밀을 아는 서버가 그 서버다."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PairServer)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    rcm = home / ".local" / "bin" / "rcm"
+    rcm.write_text(f"#!{sys.executable}\n")
+    rcm.chmod(0o755)
+    conf = home / ".config" / "rcm" / "worker.toml"
+    secret = cp.format_pair_secret("a" * 32, cp.derive_pair_secret(PairServer.key, "a" * 32))
+    paired = f'server = "auto"\ntoken = "tok-SENTINEL"\npair_secret = "{secret}"\n'
+    conf.write_text(paired)
+    try:
+        said = []
+
+        def same(to: str = url) -> str:
+            r = linux(home, "same", to)
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            said.append(r.stdout + r.stderr)
+            return r.stdout.strip().removeprefix("rcm-wsl::same=")
+
+        assert same() == "yes"
+        monkeypatch.setattr(PairServer, "key", b"x" * 32)
+        assert same() == "no"
+        assert same("http://127.0.0.1:1") == "unknown"  # 답이 없다
+        conf.write_text('server = "auto"\ntoken = "tok-SENTINEL"\n')  # 손으로 만든 토큰
+        assert same() == "unknown"
+        conf.write_text(paired)
+        tool(home, "rcm", "")  # rcm 의 파이썬을 못 찾는다
+        assert same() == "unknown"
+        assert "SENTINEL" not in "".join(said) and secret[33:] not in "".join(said)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@needs_posix
+def test_wi5_remove_takes_the_service_out_and_keeps_the_settings(home: Path):
+    units = home / ".config" / "systemd" / "user"
+    conf = home / ".config" / "rcm" / "worker.toml"
+    assert linux(home, "service", "linux").returncode == 0
+    drop = units / "rcm-worker.service.d" / "10-rcm-wsl.conf"
+    assert drop.is_file()
+    # 안 멈추면 아무것도 지우지 않는다
+    r = linux(home, "remove")
+    assert r.returncode == 1 and "still running" in r.stdout, (r.stdout, r.stderr)
+    assert drop.is_file() and (units / "rcm-worker.service").is_file()
+
+    (home / "active").unlink()
+    r = linux(home, "remove")
+    assert r.returncode == 0 and "stopped and removed" in r.stdout, (r.stdout, r.stderr)
+    assert "systemctl --user disable --now rcm-worker.service" in called(home)
+    assert "daemon-reload" in called(home).splitlines()[-1]
+    assert not drop.parent.exists() and not (units / "rcm-worker.service").exists()
+    assert conf.read_text() == PAIRED
+    assert linux(home, "remove").returncode == 0  # 두 번 해도 된다
+
+
+@needs_posix
+def test_wi5_remove_keeps_a_unit_and_a_drop_in_that_somebody_wrote(home: Path):
+    units = home / ".config" / "systemd" / "user"
+    (units / "rcm-worker.service.d").mkdir(parents=True)
+    (units / "rcm-worker.service").write_text("[Service]\n# mine\n")
+    (units / "rcm-worker.service.d" / "mine.conf").write_text("[Service]\n")
+    r = linux(home, "remove")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "# mine" in (units / "rcm-worker.service").read_text()
+    assert (units / "rcm-worker.service.d" / "mine.conf").is_file()
+
+
+@needs_posix
 def test_wi5_the_clock_has_one_master(home: Path):
     """WSL 은 시계를 Windows 에 맞춘다. timesyncd 도 맞추면 시계가 약 2.5초씩 뒤로 뛰었다
     (2026-12-03, WSL2 커널 6.18.58.1)."""
@@ -1071,6 +1588,9 @@ DOC_MUST = [
     ("what decides it", r"status -AtStartup -Distribution Ubuntu-24\.04"),
     ("the clock", r"sudo systemctl disable --now systemd-timesyncd"),
     ("how to undo the clock", r"sudo systemctl enable --now systemd-timesyncd"),
+    ("remembered answers", r"-SignInOnly:\$false"),
+    ("the task is not seen on a fresh computer", r"(does not exist yet|아직 없)"),
+    ("another coordinator", r"(another coordinator|다른 코디네이터)"),
     ("the pool", r"(Clear|지우고).{0,80}`linux`"),
     ("no Windows password", r"Windows password|Windows 암호"),
 ]

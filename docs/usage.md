@@ -455,13 +455,25 @@ The coordinator must run rcm 0.15.0 or newer.
 4. **The pool.** The Pool box in that window holds `default`. Clear it and type `linux`. The token is
    bound to the pool you leave there, and in `default` this computer could get the jobs of other
    projects, deployments included. When the pool is another one, the script does not start the worker
-   and shows a new code. Choose another pool with `-Pool NAME`.
+   and shows a new code. Choose another pool with `-Pool NAME`. A token that was already given for the
+   other pool stays valid until you replace it in that window or run `rcm token revoke <name>` on the
+   coordinator.
 5. **The end.** The script reads everything back and lists what it saw. Then `rcm machines` shows the
    computer.
 
 You can run it again at any time. It keeps what is there and goes on where it stopped. It never
 resets an existing Ubuntu-24.04, never touches another distribution and never restarts a running
-worker. It neither asks for nor stores a Windows password.
+worker. It neither asks for nor stores a Windows password. When the worker is already paired with
+another coordinator, the script stops, changes nothing and says how to keep it or change it. When it
+cannot tell whether two addresses are the same coordinator, it goes on and says so.
+
+**It remembers your answers.** `-Server`, `-Pool`, `-LinuxChecks` and `-SignInOnly` stay in force on
+later runs, and each run prints the ones it remembers. Give `-Pool NAME` or `-Server URL` again to
+change them. Turn a switch off in PowerShell like this:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command '& (Join-Path $env:LOCALAPPDATA rcm-wsl-worker\install-rcm-worker.ps1) -SignInOnly:$false'
+```
 
 | option | what it does |
 |---|---|
@@ -476,10 +488,13 @@ default user, turns on linger and turns off `systemd-timesyncd`, because Windows
 clock there. Undo the last one with `sudo systemctl enable --now systemd-timesyncd`.
 
 **To start before anybody signs in.** A second task, `rcm-wsl-startup-Ubuntu-24.04`, starts the
-distribution with Windows, as your user and without a stored password. If it cannot start the
-distribution when it is registered, the script removes it and says so; the task that starts at
-sign-in stays. To test it, restart Windows, wait five minutes without signing in and run `rcm
-machines` on another computer. Afterwards this says how long after Windows it started:
+distribution with Windows, as your user and without a stored password. When Ubuntu is already there,
+the script checks that the new task can start it; if not, it removes the task and says so, and the
+task that starts at sign-in stays. On a computer where Ubuntu does not exist yet, there is nothing to
+check at that moment, so the task stays. The last step looks again and says what it saw. Either way
+you are signed in then, so it does not show a start with nobody signed in. To test that, restart
+Windows, wait five minutes without signing in and run `rcm machines` on another computer. Afterwards
+this says how long after Windows it started:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
@@ -487,8 +502,9 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-w
 
 **Not verified.** The steps inside Ubuntu, the pairing, both ways the pool can be wrong,
 `-LinuxChecks` and `-Uninstall` were run in a fresh Ubuntu 24.04 on Windows 11 against a test
-coordinator. Run only with stand-ins so far: installing WSL on a computer without it, the
-administrator prompt, going on after the restart, and the task that starts with Windows.
+coordinator. Ctrl-C during the pairing was tried with a stand-in for `wsl.exe`. Run only with
+stand-ins so far: installing WSL on a computer without it, the administrator prompt, going on after
+the restart, and the task that starts with Windows.
 
 #### A Windows computer as a worker
 
