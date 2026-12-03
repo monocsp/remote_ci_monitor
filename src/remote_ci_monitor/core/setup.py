@@ -774,6 +774,13 @@ def store_python(base_prefix: str) -> bool:
     return any(p.casefold() == "windowsapps" for p in parts)  # mutcheck: win-store-python-accepted
 
 
+def console_python(executable: str) -> str:
+    """작업이 띄우는 `pythonw.exe` 옆의 `python.exe` — 지킴이는 워커를 이것으로 띄운다. 워커에게는
+    콘솔이 있어야 잡에 Ctrl-Break 를 보낼 수 있다."""
+    path = PureWindowsPath(executable)
+    return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
+
+
 def keeper_arguments(config: str | Path) -> list[str]:
     """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다."""
     return ["-m", KEEPER_MODULE, "--config", str(config)]

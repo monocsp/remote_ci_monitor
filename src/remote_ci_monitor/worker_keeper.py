@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path
 from typing import IO, Any
 
 from . import winapi, winproc
@@ -88,12 +88,6 @@ class Log:
             with contextlib.suppress(OSError):
                 self._file.close()
             self._file = None
-
-
-def worker_python(executable: str) -> str:
-    """지킴이를 띄운 `pythonw.exe` 옆의 `python.exe`. 워커에게는 콘솔이 있어야 한다."""
-    path: PurePath = PureWindowsPath(executable)
-    return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
 
 
 def _worker_env(
@@ -160,7 +154,7 @@ def run(
     except OSError:
         return 1  # 로그를 쓸 곳을 모른다
     log = Log(core.keeper_log(Path(profile)))
-    argv = [python or worker_python(sys.executable), "-m", "remote_ci_monitor.cli"]
+    argv = [python or core.console_python(sys.executable), "-m", "remote_ci_monitor.cli"]
     argv += ["worker", "--config", config]
     wait = FIRST_WAIT
     try:

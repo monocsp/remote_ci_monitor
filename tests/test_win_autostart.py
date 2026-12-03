@@ -535,9 +535,9 @@ def test_the_worker_is_started_hidden_by_the_same_python(tmp_path):
 
 def test_the_worker_python_is_the_console_one():
     folder = PureWindowsPath(r"C:\v\Scripts")
-    assert worker_keeper.worker_python(str(folder / "pythonw.exe")) == str(folder / "python.exe")
-    assert worker_keeper.worker_python(str(folder / "PythonW.exe")) == str(folder / "python.exe")
-    assert worker_keeper.worker_python(str(folder / "python.exe")) == str(folder / "python.exe")
+    assert core.console_python(str(folder / "pythonw.exe")) == str(folder / "python.exe")
+    assert core.console_python(str(folder / "PythonW.exe")) == str(folder / "python.exe")
+    assert core.console_python(str(folder / "python.exe")) == str(folder / "python.exe")
 
 
 @pytest.mark.parametrize("environ", [{}, {"USERPROFILE": ""}])

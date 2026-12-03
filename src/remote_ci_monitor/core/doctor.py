@@ -151,8 +151,24 @@ def preset_env_digest(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+_WINDOWS_HOME = re.compile(r"[A-Za-z]:[\\/]|\\\\")
+
+
+def _windows_home(home: str) -> str | None:
+    """Windows 꼴의 홈(`C:\\…` · `\\\\서버\\…`)을 찾는 식. 대소문자와 두 구분자를 가리지
+    않는다. 그 꼴이 아니면 None — 플랫폼이 아니라 글자로 가르므로 POSIX 의 규칙은 그대로다."""
+    if not _WINDOWS_HOME.match(home):
+        return None
+    parts = re.split(r"[\\/]+", home.rstrip("\\/"))
+    return "(?i:" + r"[\\/]+".join(re.escape(p) for p in parts) + ")"
+
+
 def mask_home(text: str, home: str) -> str:
-    """`:` 로 나눈 항목마다 홈 폴더를 `~` 로 가린다(PATH 든 경로 하나든)."""
+    """`:` 로 나눈 항목마다 홈 폴더를 `~` 로 가린다(PATH 든 경로 하나든). Windows 의 홈이면 `;` 로
+    나눈다."""
+    windows = _windows_home(home)
+    if windows is not None:
+        return re.sub(rf"(?:(?<=;)|^){windows}(?=[\\/;]|$)", "~", text)
     home = home.rstrip("/")
     if not home:
         return text
@@ -170,6 +186,9 @@ def mask_home(text: str, home: str) -> str:
 def hide_home(text: str, home: str) -> str:
     """문장 안 어디에 있든 홈 폴더 경로를 `~` 로 가린다(사용법 오류 · 예외 문장). 경로 하나나
     PATH 처럼 `:` 로 나뉜 값은 `mask_home` 이다."""
+    windows = _windows_home(home)
+    if windows is not None:
+        return re.sub(windows + r"(?![\w.-])", "~", text)
     home = home.rstrip("/")
     if not home:
         return text
