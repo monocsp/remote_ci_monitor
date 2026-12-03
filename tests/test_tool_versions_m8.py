@@ -10,6 +10,7 @@ TOML 로 읽는다. 뒤쪽은 `rcm doctor --role worker`: `test_doctor_cli` 의 
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -578,3 +579,164 @@ def test_in19_a_filled_step_is_checked_again_and_a_refused_one_is_named(sub, cap
     _code, doc = sub.run(capsys)
     got = item(doc, LACK)
     assert got["method"] is None and "version" in got["method_refused"]
+
+
+# ══ 격리 검토 1라운드(batch-2): 이어 쓴 값 · 빈 출력 · 없는 프로브 · 홈 가리기 ══════════════════
+
+
+def stale_timeout(s: M5nServer, who: str) -> None:
+    """측정은 성공했는데 다음 측정이 시한을 넘겼다 — 서버는 앞 값을 `stale` 로 이어 쓴다."""
+    gen = s.generation(who, pool="mac2")
+    status, doc = s.report(who, gen, probes={PROBE: {"state": "timeout", "value": None}})
+    assert status == 200, doc
+
+
+def test_in140_a_timed_out_probe_carrying_its_old_value_is_not_a_match(coord):
+    # Opus #2 · Sonnet T2: 앞 값을 이어 쓴 것은 이번에 잰 값이 아니다 — `same` 이 아니다
+    report(coord, "build-02", "mac2", REF)
+    assert machine(coord, "build-02")["fingerprint"]["probes"][PROBE]["coordinator_match"] == "same"
+    stale_timeout(coord, "build-02")
+    got = machine(coord, "build-02")["fingerprint"]
+    assert got["stale"] is True  # 실제 경로: 이어 쓴 값이다
+    assert got["probes"][PROBE]["value"] == REF
+    assert got["probes"][PROBE]["coordinator_match"] == "uncompared"
+
+
+def test_in16_a_carried_local_value_is_not_the_reference(coord):
+    # `@local` 의 이어 쓴 값도 기준이 아니다
+    from remote_ci_monitor.core.capability import (
+        CapabilityReport,
+        ProbeResult,
+        settle_fingerprint,
+    )
+
+    app = coord.app
+    before = app.report_of(LOCAL)
+    assert before is not None and app.local_references() == {PROBE: REF}
+    held = settle_fingerprint(
+        {PROBE: ProbeResult(cap.PROBE_TIMEOUT, None)}, before.fingerprint.probes
+    )
+    assert held.probes[PROBE].stale is True
+    app._accept_report(
+        LOCAL,
+        lambda previous: CapabilityReport(
+            worker=LOCAL,
+            generation=app.generation,
+            host_key=before.host_key,
+            accept_any=before.accept_any,
+            fingerprint=held,
+            presets=before.presets,
+            measured_at=before.measured_at,
+        ),
+        display_name="local",
+    )
+    assert app.local_references() == {}
+    report(coord, "build-02", "mac2", REF)
+    assert coord.spec("build-02")[1]["probes"][0]["reference"] is None
+    assert machine(coord, "build-02")["fingerprint"]["probes"][PROBE]["coordinator_match"] == (
+        "uncompared"
+    )
+
+
+def test_in140_an_empty_probe_output_is_no_value(tmp_path):
+    # Sonnet T3: 아무것도 안 찍은 프로브는 값이 없다 — 기준값도 이 컴퓨터의 값도 아니다
+    probes = f'[[probes]]\nname = "{PROBE}"\nargv = ["{PY}", "-c", "pass"]\n'
+    s = M5nServer(tmp_path, probes=probes, presets=PRESETS)
+    try:
+        s.app.measure_capabilities()
+        assert machine(s, "@local")["fingerprint"]["probes"][PROBE]["value"] == ""
+        report(s, "build-02", "mac2", REF)
+        report(s, "mac2-worker", "mac2", "")
+        assert s.spec("build-02")[1]["probes"][0]["reference"] is None
+        got = {
+            n: machine(s, n)["fingerprint"]["probes"][PROBE] for n in ("build-02", "mac2-worker")
+        }
+        assert got["build-02"]["coordinator_match"] == "uncompared"
+        assert got["mac2-worker"]["coordinator_match"] == "uncompared"
+    finally:
+        s.close()
+    m = cap.probe_match
+    assert m(True, "", cap.PROBE_OK, "x") == "uncompared"
+    assert m(True, "x", cap.PROBE_OK, "") == "uncompared"
+    assert m(True, "", cap.PROBE_OK, "") == "uncompared"
+
+
+def test_in140_a_probe_empty_on_the_sub_or_the_coordinator_is_listed_as_unknown(sub, capsys):
+    sub.tool("rcm-m8-tool")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[probe("ver", script(sub.svcbin / "rcm-m8-quiet", "exit 0"), reference="td 1.0")],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    _code, doc = sub.run(capsys)
+    assert versions(doc) == {"ver": "here_error"} and doc["to_install"] == []
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[probe("ver", sub.tool("rcm-m8-ver", "td 1.0"), reference="")],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    _code, doc = sub.run(capsys)
+    assert versions(doc) == {"ver": "no_coordinator_value"}
+    assert doc["probes"]["ver"]["reference"] is None
+
+
+def test_in63_an_applying_probe_missing_while_its_tool_is_present_is_listed(sub, capsys):
+    # Opus #7: 두 목록이 함께 비어 「설치할 것 없음」 으로 읽히는 일이 없다
+    sub.tool("rcm-m8-tool")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[probe("ver", sub.svcbin / "rcm-m8-no-such-probe", reference="td 1.0")],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    _code, doc = sub.run(capsys)
+    assert doc["probes"]["ver"]["state"] == "missing"
+    assert versions(doc) == {"ver": "here_error"}
+    assert doc["to_install"] == []
+
+
+def test_in22_the_main_value_is_masked_like_the_local_one(sub, capsys, monkeypatch):
+    # Opus #9: 같은 사용자 이름이면 홈 경로가 든 값이 서버와 doctor 에서 같은 낱말이다.
+    # 프로브 값은 120 자에서 잘리므로 홈 경로가 짧아야 한다(임시 폴더 이름이 길면 잘린다)
+    import shutil
+    import tempfile
+
+    home = tempfile.mkdtemp(prefix="h", dir="/tmp")
+    try:
+        monkeypatch.setenv("HOME", home)
+        _masked_main_value(sub, capsys, home)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _masked_main_value(sub, capsys, home: str) -> None:
+    text = f"td {home}/bin 1.0"
+    sub.tool("rcm-m8-tool")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[
+            probe(
+                "ver",
+                script(sub.svcbin / "rcm-m8-home", 'echo "td $HOME/bin 1.0"'),
+                reference=text,
+            )
+        ],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    _code, doc = sub.run(capsys)
+    assert doc["to_install"] == [] and doc["versions_unknown"] == []
+    assert doc["probes"]["ver"]["value"] == "td ~/bin 1.0"
+    assert doc["probes"]["ver"]["reference"] == "td ~/bin 1.0"  # 메인의 홈 경로가 출력에 없다
+    assert home not in json.dumps(doc["probes"])
+
+
+def test_in94_a_pathological_capture_does_not_stop_the_sub(sub, capsys):
+    # Sonnet T12: 되풀이 안의 되풀이는 서브에서도 실행하지 않는다
+    steps = {"darwin": [["brew", "install", "lack@{version}"]]}
+    sub.spec(
+        preset("lint", requires=(LACK,)),
+        probes=[probe("lack", sub.svcbin / "rcm-m8-no-lack", reference="a" * 60)],
+        tools=[tool(LACK, install_argv=steps, version_probe="lack", version_capture="(a+)+b")],
+    )
+    _code, doc = sub.run(capsys)
+    got = item(doc, LACK)
+    assert got["method"] is None and "version_capture" in got["method_refused"]

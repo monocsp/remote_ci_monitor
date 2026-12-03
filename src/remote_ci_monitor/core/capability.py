@@ -332,11 +332,12 @@ def probe_match(applies: bool, reference: str | None, state: str | None, value: 
     세지 않는다."""
     if not applies:
         return MATCH_NOT_NEEDED
-    if reference is None:
+    # 아무것도 안 찍은 프로브(빈 글)는 값이 없는 것이다 — 둘 다 비었다고 「같다」 가 되지 않는다
+    if not reference:
         return MATCH_UNCOMPARED
     if state == PROBE_MISSING:
         return MATCH_MISSING
-    if state != PROBE_OK or value is None:
+    if state != PROBE_OK or not value:
         return MATCH_UNCOMPARED
     return MATCH_SAME if value == reference else MATCH_DIFFERS
 

@@ -456,7 +456,8 @@ class CapabilitiesMixin:
         return {
             name: p.value
             for name, p in report.fingerprint.probes.items()
-            if p.state == cap.PROBE_OK and p.value is not None
+            # 이어 쓴 값(`stale`: 이번 측정이 시한을 넘겨 앞 값을 잇는 것)과 빈 글은 잰 값이 아니다
+            if p.state == cap.PROBE_OK and p.value and not p.stale
         }
 
     def _applying_probes(self, pool: str) -> frozenset[str]:
@@ -970,7 +971,11 @@ class CapabilitiesMixin:
                         **(
                             {
                                 "coordinator_match": cap.probe_match(
-                                    name in applies, references.get(name), p.state, p.value
+                                    name in applies,
+                                    references.get(name),
+                                    # 이어 쓴 값은 이번에 못 잰 것이다 — 시한 초과로 센다
+                                    cap.PROBE_TIMEOUT if p.stale else p.state,
+                                    p.value,
                                 )
                             }
                             if remote

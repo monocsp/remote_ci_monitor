@@ -1690,7 +1690,9 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
     if raw_probes is not None and (not raw_probes or any("reference" in p for p in raw_probes)):
         references = {
             dc.clean_text(p["name"], 64): (
-                dc.clean_text(p["reference"]) if isinstance(p.get("reference"), str) else None
+                (dc.clean_text(p["reference"]) or None)
+                if isinstance(p.get("reference"), str)
+                else None
             )
             for p in raw_probes
         }
@@ -1745,8 +1747,9 @@ def plan_method(
         TOOL_STEPS_MAX,
         TOOL_VERSION_RE,
         VERSION_PLACEHOLDER,
-        _step_text_problem,
+        bin_dir_problem,
         tool_argv_problem,
+        version_capture_problem,
     )
 
     if info is None:
@@ -1769,10 +1772,10 @@ def plan_method(
             return None, "the steps need a version but the tool has no version_capture"
         if reference is None:
             return None, "the steps need a version but the coordinator sent no value to read"
-        try:
-            found = re.search(capture, reference)
-        except re.error:
-            return None, "version_capture does not compile"
+        bad = version_capture_problem(capture)
+        if bad:  # 서버의 말만 믿지 않는다 — 서브가 받은 값도 같은 함수로 본다
+            return None, bad
+        found = re.search(capture, reference)
         version = found.group(1) if found is not None and found.re.groups == 1 else None
         if version is None or not TOOL_VERSION_RE.match(version):
             return None, "the version read from the coordinator's value is not a plain version"
@@ -1789,13 +1792,7 @@ def plan_method(
     bins = []
     for d in dirs:
         d = fill(d) if isinstance(d, str) else d
-        problem = (
-            "is not a folder"
-            if not isinstance(d, str)
-            else _step_text_problem(d)
-            or (None if d.startswith(("/", "~/")) else "must be absolute or start with ~/")
-            or ("must not hold .." if ".." in d.split("/") else None)
-        )
+        problem = bin_dir_problem(d)
         if problem:
             return None, f"bin_dirs.{dirs_key} {d!r} {problem}"
         bins.append(d)
@@ -2889,6 +2886,10 @@ class _Run:
         self.unknown += unsure
         self.unsure_git = bool(unsure) or any(r.applies == dc.APPLIES_UNKNOWN for r in self.rows)
 
+    def mask_ref(self, value: str | None) -> str | None:
+        """메인이 보낸 기준값 — 이 컴퓨터의 값처럼 홈 경로를 가린다. 빈 글은 값이 없다."""
+        return dc.hide_home(value, self.home) if value else None
+
     def version_facts(self, spec: Spec, coming: list[tuple[SpecPreset, dc.PresetRow]]) -> None:
         """코디네이터와 버전을 견주고 「설치할 것」 · 「견주지 못함」 을 채운다(M8 §4.4).
 
@@ -2897,7 +2898,13 @@ class _Run:
         `/api/machines` 와 같은 함수). 두 목록은 종료 코드에 안 든다 — 판정은 프리셋 행의 몫이다."""
         from remote_ci_monitor.config import described_programs
 
-        refs = spec.references
+        # 메인의 값도 이 컴퓨터의 값처럼 홈 경로를 가린다. 같은 사용자 이름이면 서버와 같은
+        # 낱말이고 메인의 홈 경로가 출력에 나오지 않는다
+        refs = (
+            None
+            if spec.references is None
+            else {k: self.mask_ref(v) for k, v in spec.references.items()}
+        )
         version_probe = {tool: info["version_probe"] for tool, info in spec.methods.items()}
         wanted = {p.name: dc._names(p.requires) for p, _row in coming}
         applying = capcore.applying_probes(wanted.values(), version_probe)
@@ -2933,6 +2940,16 @@ class _Run:
                     matches.get(version_probe.get(tool, tool)) == capcore.MATCH_DIFFERS
                 ):
                     found.setdefault((tool, "differs"), []).append(p.name)
+        # 이 컴퓨터에 없는 프로브인데 그 도구는 있다(프로브는 서비스 환경으로, 도구는 프리셋의
+        # 환경으로 잰다). 견주지 못했으니 두 목록이 함께 비어 「설치할 것 없음」 으로 읽히면 안 된다
+        for name, word in matches.items():
+            if word != capcore.MATCH_MISSING or name not in applying:
+                continue
+            tools = [
+                t for names in wanted.values() for t in names if version_probe.get(t, t) == name
+            ]
+            if not any(t in gone for t in tools):
+                self.versions_unknown.append({"probe": name, "why": "here_error"})
         for (tool, reason), presets in found.items():
             probe = version_probe.get(tool, tool)
             reference = refs.get(probe) if refs else None
