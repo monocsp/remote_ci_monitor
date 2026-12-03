@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -98,14 +100,91 @@ def test_reload_overlap_a_second_reload_waits_for_the_first_before_it_reads_the_
     assert len(results) == 2
 
 
+# ── 진짜 `serve()` 에 SIGHUP 을 보낸다 ───────────────────────────────────────────
+
+
+class Served:
+    """`serve()` 한 번의 결과 — 반환 코드, 밖으로 새어 나온 예외, 찍힌 줄."""
+
+    def __init__(self) -> None:
+        self.rc: int | None = None
+        self.exc: BaseException | None = None
+        self.logs: list[str] = []
+
+
+def run_serve(tmp_path, monkeypatch, drive) -> Served:
+    """진짜 `serve()` 를 주 스레드에서 돌리고(신호 처리기는 주 스레드에만 걸린다) 도우미 스레드가
+    `drive(app)` 로 신호를 보낸다. 끝은 신호가 아니라 `httpd.shutdown()` 이다 — 시험이 끝난 뒤에
+    도우미가 xdist 일꾼에게 신호를 보내는 일이 없다."""
+    path = tmp_path / "rcm.toml"
+    # 설정 파일이 곧 실행 중인 설정이어야 reload 가 `[server]` 가 달라졌다고 거절하지 않는다
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    head = (
+        f'[server]\nbind = "127.0.0.1"\nport = {port}\nadvertise = false\ndata_dir = "{tmp_path}"\n'
+    )
+    path.write_text(head + ONE, encoding="utf-8")
+    cfg = config.load_server_config(path)
+    out = Served()
+    ready, done = threading.Event(), threading.Event()
+    seen: dict[str, Any] = {}
+    real_start, real_forever = server.App.start, server.RcmHTTPServer.serve_forever
+
+    def start(self, *a, **k):
+        seen["app"] = self
+        return real_start(self, *a, **k)
+
+    def forever(self, *a, **k):
+        seen["httpd"] = self
+        ready.set()  # 신호 처리기는 이 직전에 다 걸렸다
+        return real_forever(self, *a, **k)
+
+    monkeypatch.setattr(server.App, "start", start)
+    monkeypatch.setattr(server.RcmHTTPServer, "serve_forever", forever)
+    monkeypatch.setattr(server, "log_line", out.logs.append)
+    old = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+    def driver() -> None:
+        try:
+            ready.wait(60)
+            if not done.is_set():  # 기동이 실패했으면 보낼 곳이 없다
+                drive(seen["app"])
+        finally:
+            if "httpd" in seen:
+                seen["httpd"].shutdown()  # 이미 끝났으면 바로 돌아온다
+
+    t = threading.Thread(target=driver, daemon=True)
+    t.start()
+    try:
+        out.rc = server.serve(cfg)
+    except BaseException as e:  # noqa: BLE001 — 시험이 새어 나온 것을 본다
+        out.exc = e
+    finally:
+        done.set()
+        ready.set()  # 기동이 실패했으면 도우미를 깨운다
+        t.join(30)
+        for s, h in old.items():
+            signal.signal(s, h)
+    return out
+
+
+def hup_and_wait(app, reloaded: threading.Event) -> None:
+    reloaded.clear()
+    os.kill(os.getpid(), signal.SIGHUP)
+    assert reloaded.wait(30), "the SIGHUP never reached reload_config"
+
+
+def join_background(names: tuple[str, ...]) -> None:
+    for t in threading.enumerate():
+        if t.name in names:
+            t.join(30)
+
+
 def test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread(
     tmp_path, monkeypatch
 ):
     # 처리기는 주 스레드를 가로채 돈다. 거기서 reload 를 바로 돌면 겹친 신호의 안쪽이 끼어든다
-    path = tmp_path / "rcm.toml"
-    path.write_text(f'[server]\ndata_dir = "{tmp_path}"\n' + ONE, encoding="utf-8")
-    cfg = config.load_server_config(path)
-    cfg.server.bind, cfg.server.port, cfg.server.advertise = "127.0.0.1", 0, False
     ran_on: list[threading.Thread] = []
     reloaded = threading.Event()
 
@@ -114,33 +193,66 @@ def test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread(
         reloaded.set()
         return {}
 
-    ready = threading.Event()
-    real_forever = server.RcmHTTPServer.serve_forever
-
-    def forever(self, *a, **k):
-        ready.set()  # 신호 처리기는 이 직전에 다 걸렸다
-        return real_forever(self, *a, **k)
-
     monkeypatch.setattr(server.App, "reload_config", fake_reload)
-    monkeypatch.setattr(server.RcmHTTPServer, "serve_forever", forever)
-    monkeypatch.setattr(server, "log_line", lambda *a, **k: None)
-    old = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-
-    def driver() -> None:
-        try:
-            if ready.wait(60):
-                os.kill(os.getpid(), signal.SIGHUP)
-                reloaded.wait(60)
-        finally:
-            os.kill(os.getpid(), signal.SIGTERM)
-
-    t = threading.Thread(target=driver, daemon=True)
-    t.start()
-    try:
-        assert server.serve(cfg) == 0
-    finally:
-        t.join(30)
-        for s, h in old.items():
-            signal.signal(s, h)
+    out = run_serve(tmp_path, monkeypatch, lambda app: hup_and_wait(app, reloaded))
+    assert (out.exc, out.rc) == (None, 0)
     assert ran_on, "the SIGHUP never reached reload_config"
     assert ran_on[0] is not threading.main_thread()
+
+
+def test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open(
+    tmp_path, monkeypatch
+):
+    # 신호마다 새 스레드가 reload 하고, 그 스레드가 연 연결은 스스로 닫히지 않는다 — 닫지 않으면
+    # 신호마다 파일 핸들이 하나씩 쌓인다(Store.close 의 설명). 한 번은 데워서 늦게 열리는 것을 뺀다
+    reloaded = threading.Event()
+    real_reload = server.App.reload_config
+    counts: dict[str, int] = {}
+
+    def reload_then_signal(self, *, dry_run=False):
+        try:
+            return real_reload(self, dry_run=dry_run)
+        finally:
+            reloaded.set()
+
+    def drive(app) -> None:
+        names = ("rcm-sighup-reload", "rcm-measure")
+        hup_and_wait(app, reloaded)  # 데우기
+        join_background(names)
+        counts["before"] = app.store.open_connections
+        for _ in range(3):
+            hup_and_wait(app, reloaded)
+            join_background(names)
+        counts["after"] = app.store.open_connections
+
+    monkeypatch.setattr(server.App, "reload_config", reload_then_signal)
+    out = run_serve(tmp_path, monkeypatch, drive)
+    assert (out.exc, out.rc) == (None, 0)
+    assert counts["after"] == counts["before"], counts
+
+
+def test_reload_overlap_a_failed_thread_start_in_the_sighup_handler_does_not_stop_the_server(
+    tmp_path, monkeypatch
+):
+    # 스레드를 못 만들어도(`RuntimeError`) 처리기가 그 오류를 주 스레드 밖으로 내보내면
+    # `serve_forever` 가 끝난다 — 거절도 사고도 서버를 멈추지 않는다는 처리기의 약속이다
+    attempted = threading.Event()
+    armed = threading.Event()
+    real_start = threading.Thread.start
+
+    def start(self):
+        if armed.is_set() and self.name == "rcm-sighup-reload":
+            attempted.set()
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    def drive(app) -> None:
+        armed.set()
+        os.kill(os.getpid(), signal.SIGHUP)
+        assert attempted.wait(30), "the SIGHUP never reached the handler"
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    out = run_serve(tmp_path, monkeypatch, drive)
+    assert out.exc is None, repr(out.exc)
+    assert out.rc == 0
+    assert any("reload not started" in line for line in out.logs), out.logs

@@ -482,9 +482,10 @@ class CapabilitiesMixin:
         return self._local_host_key
 
     def measure_capabilities_later(self) -> None:
-        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 연결을 받는
-        루프)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
-        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91)."""
+        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 짧은
+        스레드)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
+        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91). 이 스레드가 연 DB 연결은
+        끝나면 닫는다 — 스레드가 죽어도 연결은 스스로 닫히지 않는다(`Store.close`)."""
 
         def run() -> None:
             try:
@@ -493,6 +494,8 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            finally:
+                self.store.close()  # mutcheck: measure-thread-keeps-connection
 
         threading.Thread(target=run, name="rcm-measure", daemon=True).start()
 
