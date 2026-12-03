@@ -21418,15 +21418,6 @@ MUTANTS = (
         runner="node",
     ),
     Mutant(
-        # 관리 링크의 관리자 검사를 없앤다
-        name="board-manage-link-for-everyone",
-        path="src/remote_ci_monitor/web/app.js",
-        old="h += c.worker && o.admin ?",
-        new="h += c.worker ?",
-        tests=("tests/web/board.test.js",),
-        runner="node",
-    ),
-    Mutant(
         # 목록에 없는 워커를 지정한 대기를 도는 작업에 센다
         name="board-absent-target-counted-as-running",
         path="src/remote_ci_monitor/web/app.js",
@@ -21443,20 +21434,6 @@ MUTANTS = (
         new="if (false) return;",
         tests=(
             "tests/test_web_browser_board.py::test_a_late_401_from_a_store_action_does_not_erase_the_token_another_tab_just_stored",
-        ),
-        needs_chrome=True,
-    ),
-    Mutant(
-        # 근처 기기 호출의 늦은 401 이 지금 토큰을 지운다
-        name="late-401-nearby-erases-new-token",
-        path="src/remote_ci_monitor/web/app.js",
-        old=(
-            "      if (state.token !== sent) return null;  "
-            " // mutcheck: late-401-nearby-erases-new-token"
-        ),
-        new="      if (false) return null;   // mutcheck: late-401-nearby-erases-new-token",
-        tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_from_the_nearby_tab_does_not_erase_the_token_another_tab_just_stored",
         ),
         needs_chrome=True,
     ),
@@ -21481,6 +21458,111 @@ MUTANTS = (
             "tests/test_web_browser_board.py::test_the_header_drops_the_old_name_the_moment_another_tab_changes_the_token",
         ),
         needs_chrome=True,
+    ),
+    # ── M12 PR3 2라운드 — 취소 · 근처 기기 · 접힌 카드 · 풀 · 바닥 ──
+    Mutant(
+        # 근처 기기 호출의 늦은 401 이 지금 토큰을 지운다
+        name="late-401-nearby-erases-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      if (state.token !== sent) { nearbyLostToken(true); return"
+            " null; }   // mutcheck: late-401-nearby-erases-new-token"
+        ),
+        new=(
+            "      if (false) { nearbyLostToken(true); return null;"
+            " }   // mutcheck: late-401-nearby-erases-new-token"
+        ),
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_from_the_nearby_tab_does_not_erase_the_token_another_tab_just_stored",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 근처 기기의 늦은 401 뒤에 찾기 단추 · 창 · 타이머를 풀지 않아 멈춰 있다
+        name="late-401-nearby-stuck",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (stale) { if (state.view === "nearby") enterNearby();'
+            " }   // mutcheck: late-401-nearby-stuck"
+        ),
+        new="    if (stale) { /* 풀지 않는다 */ }   // mutcheck: late-401-nearby-stuck",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 작업 취소의 늦은 401 이 보낸 토큰과 견주지 않고 지금 토큰을 지운다
+        name="late-401-cancel-erases-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "if ((res.status === 401 || res.status === 403) &&"
+            " state.token === sentCancel) tokenRejected();"
+        ),
+        new="if ((res.status === 401 || res.status === 403)) tokenRejected();",
+        tests=(
+            "tests/test_web_browser_board.py::test_wb24_a_late_401_from_cancelling_a_job_does_not_erase_the_token_another_tab_just_stored",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 관리 링크의 관리자 검사를 없앤다
+        name="board-manage-link-for-everyone",
+        path="src/remote_ci_monitor/web/app.js",
+        old='manage.hidden = !(admin && m.kind === "ok"',
+        new='manage.hidden = !(m.kind === "ok"',
+        tests=(
+            "tests/test_web_browser_board.py::test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_who_is_looking",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 로컬 이름과 같은 이름의 원격 워커가 있어도 도는 작업을 한쪽에 붙인다
+        name="board-same-name-worker-is-local",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      var ambiguous = !!r.ran_on && r.ran_on ==="
+            " list.local.name && !!remoteNames[r.ran_on];"
+        ),
+        new="      var ambiguous = false;",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 워커가 없는 풀에도 「먼저 비는 워커가 가져갑니다」라고 말한다
+        name="board-pool-without-worker-promises-one",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    else if (!p.cards.length) {   // 이 풀에 연결된 워커가 없다",
+        new="    else if (false) {   // 이 풀에 연결된 워커가 없다",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 없어진 워커의 접힘 기억을 지우지 않는다
+        name="board-prune-keeps-gone-worker",
+        path="src/remote_ci_monitor/web/app.js",
+        old="if (!keep || keep[k]) out[k] = open[k];",
+        new="out[k] = open[k];",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 할 수 있는 워커가 없는 작업에 #id 를 붙이지 않는다
+        name="board-foot-ids-dropped",
+        path="src/remote_ci_monitor/web/app.js",
+        old="boardIdsHtml(f.noMachine.ids, lang, BOARD_FOOT_IDS)",
+        new='""',
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 끊긴 접힌 카드가 끊기기 전 작업을 「도는 작업」처럼 보인다
+        name="board-folded-says-running-when-down",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      if (runCount) main = T(lang, "board.folded_down", { n: runCount });',
+        new='      if (false) main = T(lang, "board.folded_down", { n: runCount });',
+        tests=("tests/web/board.test.js",),
+        runner="node",
     ),
 )
 
