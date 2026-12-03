@@ -79,6 +79,12 @@ STUB_JS = r"""
     if (path === "/api/status") {
       stub.calls.status++;
       if (stub.statusMode === "neterr") return Promise.reject(new TypeError("network"));
+      if (stub.statusRejectFor && token === stub.statusRejectFor) {
+        return new Promise((res) => setTimeout(() => {
+          stub.statusRejected = (stub.statusRejected || 0) + 1;
+          res(json({ error: "token" }, 401));
+        }, stub.statusRejectDelay || 0));
+      }
       return Promise.resolve(json(stub.status));
     }
     if (path === "/api/whoami") {
@@ -129,6 +135,11 @@ STUB_JS = r"""
     stub.exchange = init.exchange;
   }
   if (init.hereTimeoutMs) window.rcmHereTimeoutMs = init.hereTimeoutMs;
+  if (init.noPoll) {
+    // 10 초 폴링을 삼킨다 — 시계에 기대지 않고 「폴링 없이도 상태를 받는다」를 증명한다(`?poll=1` 은 SSE 도 끈다)
+    const si = window.setInterval.bind(window);
+    window.setInterval = (f, ms, ...a) => (ms === 10000 ? 0 : si(f, ms, ...a));
+  }
   if (init.hashLater) setTimeout(() => { location.hash = init.hashLater.hash; }, init.hashLater.ms);
   const push = (list, text) => { if (list[list.length - 1] !== text) list.push(text); };
   document.addEventListener("DOMContentLoaded", () => {
@@ -1450,7 +1461,7 @@ def test_wb60_a_stalled_body_is_a_network_error_and_keeps_the_known_computer(tmp
         assert c.page_errors() == []
 
 
-def test_wb61_a_ticket_drops_the_old_answer_and_a_rejected_start_still_gets_status(tmp_path, srv):
+def test_wb61_a_ticket_drops_the_old_answer_and_asks_at_once(tmp_path, srv):
     st = multi_doc()
     tokens = {**TOKENS, "tok-T": {"name": "build-01-client", "admin": False, "kind": "client"}}
     with HostChrome(tmp_path / "chrome-ticket-gap", window="1240,1400") as c:
@@ -1469,11 +1480,22 @@ def test_wb61_a_ticket_drops_the_old_answer_and_a_rejected_start_still_gets_stat
         )
         assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01(추정)"
         c.eval("window.__stub.hereMode = 'hang'; window.__stub.whoamiDelay['tok-T'] = 800")
+        before = c.eval("window.__stub.calls.here")
         c.eval(f"window.rcm.applyLoginTicket({json.dumps(TICKET)})")
         assert text(c, "[data-here-basis]") == ASKING_KO
+        # 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다. 옛 이름도 머리에 남지 않는다
+        assert c.eval("window.__stub.calls.here") == before + 1
+        assert c.eval("window.__stub.hereTokens.slice(-1)[0]") == "tok-T"
+        assert "alice" not in text(c, "#tok-btn")
         wait(c, "(window.__stub.delivered || []).includes('tok-T')")
         c.eval("window.__stub.release()")
-        # 시작이 거절돼도 곧바로 상태를 받는다 — 열 초 폴링을 기다리지 않는다
+        assert c.page_errors() == []
+
+
+def test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll(tmp_path, srv):
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-start-reject", window="1240,1400") as c:
+        # 10 초 폴링을 삼킨 페이지: 시작 사슬이 거절돼도 복구 길이 직접 상태를 받아야 화면이 나온다
         load(
             c,
             srv,
@@ -1481,7 +1503,7 @@ def test_wb61_a_ticket_drops_the_old_answer_and_a_rejected_start_still_gets_stat
             storage={"rcm.token": None},
             exchange="tok-T",
             query=f"?poll=1&lang=ko#/token/{TICKET}",
-            timeout=7.0,
+            noPoll=True,
         )
         assert text(c, "[data-here-basis]") == UNKNOWN_KO
         assert c.page_errors() == []
@@ -1529,3 +1551,66 @@ def test_wb35_space_picks_and_the_options_have_a_group_name_and_full_titles(tmp_
         wait(c, "!document.querySelector('#computer-dialog').open")
         assert c.eval("localStorage.getItem('rcm.computer')") == want
         assert c.page_errors() == []
+
+
+def test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one(tmp_path, srv):
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-late-401", window="1240,1400") as c:
+        load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
+        # 옛 토큰으로 보낸 상태 요청이 날고 있다(거절될 것이다). 그 사이 다른 탭이 새 토큰을 쓴다.
+        # 이 탭이 토큰을 지우면(`removeItem`) 새 토큰을 쓴 탭이 저장소 이벤트로 그 확인을 접는다 — 지우면 안 된다
+        c.eval(
+            "window.__removed = []; const rm = Storage.prototype.removeItem;"
+            "Storage.prototype.removeItem = function (k) {"
+            " if (k === 'rcm.token') window.__removed.push(k); return rm.call(this, k); };"
+        )
+        c.eval(
+            "window.__stub.statusRejectFor = 'tok-alice'; window.__stub.statusRejectDelay = 500;"
+            "window.__stub.whoamiDelay['tok-bc'] = 900;"
+            "(() => { const b = document.querySelector('#live-btn'); b.click(); b.click(); })()"
+        )
+        c.eval(
+            "localStorage.setItem('rcm.token', 'tok-bc');"
+            "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-bc'}))"
+        )
+        wait(c, "(window.__stub.statusRejected || 0) >= 1")
+        wait(c, "(window.__stub.delivered || []).includes('tok-bc')")
+        c.frames(3)
+        assert c.eval("window.__removed") == []
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-bc"
+        assert "build-01-client" in text(c, "#tok-btn")
+        assert c.page_errors() == []
+
+
+def test_wb46_two_token_changes_in_a_row_still_ask_for_the_last_one(tmp_path, srv):
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-two-changes", window="1240,1400") as c:
+        load(
+            c,
+            srv,
+            {"status": st, "hereByToken": {"tok-bc": token_answer(["build-01"])}},
+            storage={"rcm.token": "tok-bc"},
+        )
+        before = c.eval("window.__stub.calls.here")
+        # 확인이 둘 다 늦고 첫 물음에는 답이 안 온다 — 마지막 토큰은 그래도 물어야 한다
+        c.eval(
+            "window.__stub.hereMode = 'hang';"
+            "window.__stub.whoamiDelay['tok-alice'] = 3000; window.__stub.whoamiDelay['tok-admin'] = 3000;"
+        )
+        for tok in ("tok-alice", "tok-admin"):
+            c.eval(
+                f"localStorage.setItem('rcm.token', '{tok}');"
+                f"window.dispatchEvent(new StorageEvent('storage', {{key: 'rcm.token', newValue: '{tok}'}}))"
+            )
+        assert c.eval("window.__stub.calls.here") == before + 2
+        assert c.eval("window.__stub.hereTokens.slice(-1)[0]") == "tok-admin"
+        c.eval("window.__stub.release(); window.__stub.release()")
+        assert c.page_errors() == []
+
+
+def test_wb35_the_marks_have_a_fallback_for_browsers_without_alt_text_content():
+    css = (ROOT.parent / "src" / "remote_ci_monitor" / "web" / "style.css").read_text(
+        encoding="utf-8"
+    )
+    assert 'content: "○"; content: "○" / "";' in css
+    assert 'content: "●"; content: "●" / "";' in css
