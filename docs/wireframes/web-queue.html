@@ -212,6 +212,36 @@ details.est summary { cursor: pointer; }
 details.est b { color: var(--ink); font-weight: 500; }
 details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6px 18px; }
 
+/* ── 컴퓨터 고르기 줄 · 워커 절 (M12) ── */
+.here-line { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; }
+.here-line ~ .sum .lab { text-transform: none; }
+.board-pool, .board-card > div:not(.bh) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jlink { border: 0; background: none; padding: 0; font: 500 12px var(--mono); color: var(--accent); cursor: pointer; }
+.board-pool { margin: 12px 0 6px; font-size: 12.5px; color: var(--muted); }
+.board-pool b { color: var(--ink); font-weight: 600; }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.board-card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.board-card .bh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.board-card .bh .nm { font: 600 13px var(--mono); }
+.board-card .bh .spacer { min-width: 4px; }
+.bst { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; color: var(--muted); }
+.bst.busy { color: var(--accent); }
+.bst.down { color: var(--bad); }
+.bchip { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; font-size: 11.5px; color: var(--muted); }
+.bchip.here { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.board-card .warn, .board-card .bl .warn { color: var(--warn); }
+.board-card .bl { color: var(--muted); }
+.board-card .bl b { color: var(--ink); font-weight: 500; }
+.bslot { border: 1px dashed var(--callout); border-radius: 4px; padding: 0 6px; color: var(--callout); font: 11px var(--mono); }
+.board-foot { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line-2); font-size: 12.5px; color: var(--muted); }
+.phone { width: 390px; max-width: 100%; }
+.phone .summary { grid-template-columns: 1fr; }
+.phone .s-top { gap: 8px; }
+.phone .bexp, .phone .tall { min-width: 44px; min-height: 44px; }
+.bexp { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.pick { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 8px; display: grid; gap: 6px; max-width: 420px; }
+.pick label { display: flex; align-items: baseline; gap: 8px; }
+
 /* ── 변형 패널 ── */
 .variants { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-width: 0; }
 .variant { min-width: 0; overflow-wrap: anywhere; }
@@ -264,11 +294,12 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
   <div class="eyebrow">remote_ci_monitor · docs/wireframes · 2026-09-04 · PLAN.md v2 「웹 UI (M2)」 · v1.3</div>
   <h1>웹 큐 화면</h1>
   <p class="lede">빌드 머신 한 대의 큐·진행·자원·최근 결과를 한 화면에 보여주는 첫 화면이다. 목업은 <code>/api/status</code> 스키마 v1 의 실제 필드 값으로 그렸고, 오른쪽 번호는 그 요소의 기획 항목 번호다. 번호나 항목에 마우스를 올리면 서로 강조되고, 번호를 누르면 항목으로 이동한다.</p>
-  <div class="legend"><span><span class="b">1</span> 기획 항목 번호</span><span><span class="ln"></span> 요소를 가리키는 선</span><span>UI 문자열은 영어(제품 규칙), 설명은 한국어</span><span>레인 2 로 그렸다 — 그룹 대기를 보이기 위해</span></div>
+  <div class="legend"><span><span class="b">1</span> 기획 항목 번호</span><span><span class="ln"></span> 요소를 가리키는 선</span><span>UI 문자열은 영어(제품 규칙), 설명은 한국어. 1-b 와 2절의 M12 변형 여섯은 한국어 화면으로 그렸다</span><span>레인 2 로 그렸다 — 그룹 대기를 보이기 위해</span></div>
   <p class="rev"><b>v1.3</b> — 리뷰 세 건을 반영했다: Codex 디자인 리뷰(<code>docs/reviews/2026-09-04-codex-web-queue.md</code>), 기획 누락 리뷰(<code>…subagent-spec-gaps.md</code>), 제품 비교 리서치(<code>…subagent-reference-comparison.md</code>). 바뀐 것: <code>#</code> 는 잡 id 전용이고 순번은 <code>2nd in line</code> 으로 따로(1·6·23) · 합류자 <code>+1</code>(9·23) · Reason 에 근거 숫자(<code>2/2 busy · frees in 2m 40s</code>)와 <code>likely stuck</code> 분리(11·34) · 정지·다운이면 ETA <code>—</code>(28·27) · 소요는 <code>5m 10s</code>, 시각은 <code>09:57</code> 로 통일(4절) · cancelled 는 회색, timed out 은 빨강 점선(14) · 큐 헤더에 <code>oldest waiting</code>(5) · live 토글(2) · 호스트 막대 구간·sparkline(16) · 실패 행 재실행 명령(14) · 변형 4개 추가(32~35). 항목 35개.</p>
 
   <p class="rev"><b>v1.4</b> (2026-09-14) — 화면이 읽는 사람 발밑을 빼지 않는다. 호스트 절(16)은 <b>부하로는 저절로 펼쳐지지 않고</b>(펼치는 것은 stale · 조회 실패 · 디스크 바닥뿐) <b>저절로 닫히지도 않는다</b>, 그리고 호스트 압력(25)의 <code>busy</code> 판정에 <b>이력</b>이 붙었다(85 켜짐 / 80 꺼짐). 근거는 운영 인스턴스 실측 — 기본 브라우저 2분에 세 번 여닫히며 페이지 높이가 1183 ↔ 868px, CLS 0.245 였고, 사람이 「열림」을 고른 대조군은 0번이었다.</p>
   <p class="rev"><b>v1.5</b> (2026-12-03) — 작업이 없는 풀도 큐 화면에 한 줄로 보인다(36). 앞 판은 작업이 있는 풀만 그려서 새로 연결한 기기의 풀이 보이지 않았다. 근거는 <code>docs/m5z-workplan.md</code> §4.9 · 결정 513.</p>
+  <p class="rev"><b>v1.6</b> (2026-12-04) — 원격 워커가 있는 서버의 화면을 더했다. 요약 세 칸(23 · 24 · 25)이 화면을 켠 컴퓨터를 따르고(37) 요약 아래에 「워커」 절(38 · 39)이 생긴다. 1-b 와 2절의 변형 여섯이 그 화면이다. M12 의 PR2 와 PR3 이 구현한다. 원격 워커가 없는 서버는 1절 그대로다. 근거는 <code>docs/m12-workplan.md</code> §4. 영어 글은 그 명세 §4.14 의 표에 있다.</p>
 
   <h2>1. 기본 화면 — 잡 두 개 실행 중, 세 개 대기 (토큰 있음: alice-laptop)</h2>
   <div class="annot-wrap"><div class="annot" id="main">
@@ -395,6 +426,109 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
     <svg class="lines" aria-hidden="true"></svg>
   </div></div>
 
+  <h2>1-b. 원격 워커 둘 — 서브 컴퓨터(build-01)에서 연 화면</h2>
+  <p class="note">메인 <code>main-01</code> 의 화면을 <code>build-01</code> 의 브라우저로 열었다. 토큰은 없고 접속한 주소로 컴퓨터를 추정했다. 분홍 점선은 아직 비어 있는 자리를 이 목업에서만 표시한 것이다. 실제 화면에서는 비어 있는 동안 높이가 0 이다. 큐 표와 그 아래는 1절과 같아서 줄였다.</p>
+  <p class="note"><b>폭 1280</b></p>
+  <div class="annot-wrap"><div class="annot" id="multi">
+    <div class="screen">
+      <div class="s-top">
+        <span class="workers"><span class="wordmark">rcm</span><span class="host">main-01</span><span class="wk busy"><i></i>#815</span><span class="wk busy"><i></i>#816</span><span class="wk busy"><i></i>build-01 · #812</span><span class="wk"><i></i>linux-01</span></span>
+        <span class="spacer"></span>
+        <button class="livebtn" type="button"><span class="live"></span>실시간 · 3초 전 갱신</button>
+        <button class="tokbtn" type="button">토큰 넣기</button>
+      </div>
+
+      <div class="summary">
+        <div class="here-line" data-c="37"><span>이 컴퓨터: build-01(추정)</span><button class="btn" type="button" aria-haspopup="dialog">바꾸기</button></div>
+        <div class="sum" data-c="23"><span class="lab">내 작업</span><span class="v"><b>#812</b> 진행 중 · 완료 예상 09:57 <span class="bchip">이 컴퓨터에서 도는 중</span><br><b>#818</b> 대기열 2번째 · 완료 예상 10:03 <span class="bchip">이 컴퓨터를 지정</span><br><span class="muted">위 「토큰 넣기」로 내가 낸 작업도 볼 수 있습니다</span></span></div>
+        <div class="sum" data-c="24"><span class="lab">확인이 필요한 작업</span><span class="v">이 컴퓨터는 확인할 작업이 없습니다 · <button class="jlink" type="button">다른 컴퓨터 1건</button></span></div>
+        <div class="sum" data-c="25"><span class="lab">호스트 부하 · build-01 · 3초 전 측정</span><span class="v">CPU <b class="warn">90%</b> · 메모리 <b>40%</b> · 디스크 <b>61%</b> · GPU <b>12%</b><br>시스템 부하 9.1 / 10 <span class="warn">· 바쁨</span></span></div>
+      </div>
+
+      <div class="s-section">
+        <div class="s-h"><span class="t">워커</span><span class="n">워커 3대 · 작업 중 3개 · 기다리는 작업 4개</span></div>
+        <div class="board-pool" data-c="39"><b>default 풀</b> · 함께 기다리는 작업 2개 · <button class="jlink" type="button">#819</button> <button class="jlink" type="button">#820</button> — 먼저 비는 워커가 가져갑니다</div>
+        <div class="board-grid">
+            <article class="board-card">
+              <div class="bh"><span class="nm">main-01</span><span class="sub">· 메인</span><span class="bst busy"><span aria-hidden="true">▶</span> 작업 중</span></div>
+              <div class="bl">부하 CPU <b>21%</b> · 메모리 <b>58%</b> · GPU <b>13%</b> · 여유</div>
+              <div>레인 1 · <button class="jlink" type="button">#815</button> gate:fast · 40s</div>
+              <div>레인 2 · <button class="jlink" type="button">#816</button> qa:smoke · 12m 05s</div>
+              <div class="bl">이 워커만 기다리는 작업은 없습니다 — 비면 함께 기다리는 작업을 가져갑니다</div>
+              <div class="bslot">예상 자리(비어 있음)</div>
+              <div class="bslot">동작 줄 자리(비어 있음)</div>
+            </article>
+            <article class="board-card" data-c="38">
+              <div class="bh"><span class="nm">build-01</span><span class="bst busy"><span aria-hidden="true">▶</span> 작업 중</span><span class="bchip here">이 컴퓨터(추정)</span></div>
+              <div class="bl">부하 CPU <b class="warn">90%</b> · 메모리 <b>40%</b> · GPU <b>12%</b> · <span class="warn">바쁨</span></div>
+              <div><button class="jlink" type="button">#812</button> gate:full · 2m 10s</div>
+              <div>이 워커를 기다리는 작업 1개 · <button class="jlink" type="button">#818</button></div>
+              <div class="bslot">예상 자리(비어 있음)</div>
+              <div class="bslot">동작 줄 자리(비어 있음)</div>
+            </article>
+        </div>
+        <div class="board-pool"><b>linux 풀</b> · 함께 기다리는 작업 없음</div>
+        <div class="board-grid">
+            <article class="board-card">
+              <div class="bh"><span class="nm">linux-01</span><span class="bst"><span aria-hidden="true">·</span> 쉬는 중</span></div>
+              <div class="bl">부하 CPU <b>4%</b> · 메모리 <b>22%</b> · GPU <b>0%</b> · 여유</div>
+              <div class="bl">쉬는 중 — 작업이 오면 바로 시작합니다</div>
+              <div class="bl">이 워커만 기다리는 작업은 없습니다 — 비면 함께 기다리는 작업을 가져갑니다</div>
+              <div class="bslot">예상 자리(비어 있음)</div>
+              <div class="bslot">동작 줄 자리(비어 있음)</div>
+            </article>
+        </div>
+        <div class="board-foot">아무 워커나 맡을 작업 1개 · 할 수 있는 워커 2대</div>
+      </div>
+
+      <div class="s-section" style="border-bottom:0">
+        <div class="s-h"><span class="t">큐</span><span class="n">작업 7개 · 진행 중 3 · 대기 4</span></div>
+        <div class="sub">(큐 표 · 호스트 · 최근 완료 — 1절과 같다)</div>
+      </div>
+    </div>
+    <div class="gutter"></div>
+    <svg class="lines" aria-hidden="true"></svg>
+  </div></div>
+
+  <p class="note"><b>폭 390</b> — 폭이 720 이하면 카드가 두 줄로 접힌다.</p>
+  <div class="annot-wrap"><div class="annot" id="multi-phone" style="grid-template-columns: 390px 76px; min-width: 466px; max-width: 466px">
+    <div class="screen phone">
+      <div class="s-top"><span class="wordmark">rcm</span><span class="host">main-01</span><span class="spacer"></span><button class="tokbtn" type="button">토큰 넣기</button></div>
+
+      <div class="summary">
+        <div class="here-line" data-c="37"><span>이 컴퓨터: build-01(추정)</span><button class="btn tall" type="button" aria-haspopup="dialog">바꾸기</button></div>
+        <div class="sum" data-c="23"><span class="lab">내 작업</span><span class="v"><b>#812</b> 진행 중 · 완료 예상 09:57 <span class="bchip">이 컴퓨터에서 도는 중</span><br><b>#818</b> 대기열 2번째 · 완료 예상 10:03 <span class="bchip">이 컴퓨터를 지정</span><br><span class="muted">위 「토큰 넣기」로 내가 낸 작업도 볼 수 있습니다</span></span></div>
+        <div class="sum" data-c="24"><span class="lab">확인이 필요한 작업</span><span class="v">이 컴퓨터는 확인할 작업이 없습니다 · <button class="jlink tall" type="button">다른 컴퓨터 1건</button></span></div>
+        <div class="sum" data-c="25"><span class="lab">호스트 부하 · build-01 · 3초 전 측정</span><span class="v">CPU <b class="warn">90%</b> · 메모리 <b>40%</b> · 디스크 <b>61%</b> · GPU <b>12%</b><br>시스템 부하 9.1 / 10 <span class="warn">· 바쁨</span></span></div>
+      </div>
+
+      <div class="s-section" style="border-bottom:0">
+        <div class="s-h"><span class="t">워커</span><span class="n">워커 3대 · 작업 중 3개 · 기다리는 작업 4개</span></div>
+        <div class="board-pool" data-c="39"><b>default 풀</b> · 함께 기다리는 작업 2개 · <button class="jlink" type="button">#819</button> <button class="jlink" type="button">#820</button> — 먼저 비는 워커가 가져갑니다</div>
+        <div class="board-grid">
+            <article class="board-card">
+              <div class="bh"><span class="nm">main-01</span><span class="sub">· 메인</span><span class="bst busy"><span aria-hidden="true">▶</span> 작업 중</span><span class="spacer"></span><button class="bexp" type="button" aria-expanded="false" aria-label="main-01 펼치기"><span aria-hidden="true">▸</span></button></div>
+              <div>작업 중 2개 · 이 워커 대기 0개</div>
+            </article>
+            <article class="board-card" data-c="38">
+              <div class="bh"><span class="nm">build-01</span><span class="bst busy"><span aria-hidden="true">▶</span> 작업 중</span><span class="spacer"></span><button class="bexp" type="button" aria-expanded="false" aria-label="build-01 펼치기"><span aria-hidden="true">▸</span></button></div>
+              <div>작업 중 1개 · 이 워커 대기 1개</div>
+            </article>
+        </div>
+        <div class="board-pool"><b>linux 풀</b> · 함께 기다리는 작업 없음</div>
+        <div class="board-grid">
+            <article class="board-card">
+              <div class="bh"><span class="nm">linux-01</span><span class="bst"><span aria-hidden="true">·</span> 쉬는 중</span><span class="spacer"></span><button class="bexp" type="button" aria-expanded="false" aria-label="linux-01 펼치기"><span aria-hidden="true">▸</span></button></div>
+              <div>작업 중 0개 · 이 워커 대기 0개</div>
+            </article>
+        </div>
+        <div class="board-foot">아무 워커나 맡을 작업 1개 · 할 수 있는 워커 2대</div>
+      </div>
+    </div>
+    <div class="gutter"></div>
+    <svg class="lines" aria-hidden="true"></svg>
+  </div></div>
+
   <h2>2. 변형 상태 — 같은 화면이 다르게 보여야 하는 경우</h2>
   <div class="annot-wrap"><div class="annot" id="vars">
     <div class="variants">
@@ -482,6 +616,61 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
           <div class="sub" style="margin-top:8px"><b>windows</b> · build-03 idle · no jobs · <span style="color:var(--warn)">no preset goes to this pool</span></div>
         </div>
       </div>
+      <div class="variant"><div class="vt">고른 컴퓨터가 목록에 없음 — 자동으로 찾음</div>
+        <div data-c="37">
+          <div class="here-line"><span>고른 컴퓨터(old-01)가 지금 목록에 없어 자동으로 찾은 컴퓨터로 보입니다</span><button class="btn" type="button">바꾸기</button></div>
+          <div class="sum" style="margin-top:8px"><span class="lab">호스트 부하 · linux-01 · 3초 전 측정</span><span class="v">CPU <b>4%</b> · 메모리 <b>22%</b> · 디스크 <b>35%</b> · GPU <b>0%</b> <span class="ok">· 여유</span></span></div>
+          <div class="sub" style="margin-top:8px">고른 값은 지우지 않는다. old-01 이 목록에 돌아오면 다시 old-01 기준이다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">접속한 주소로 추정</div>
+        <div data-c="37">
+          <div class="here-line"><span>이 컴퓨터: build-01(추정)</span><button class="btn" type="button">바꾸기</button></div>
+          <div class="pick"><b>이 컴퓨터 고르기</b>
+            <span class="sub">추정이 틀렸으면 맞는 컴퓨터를 고르세요</span>
+            <label><input type="radio" name="pick-address" checked> <span>자동(추천)<br><span class="sub">접속한 주소로 추정</span></span></label>
+            <label><input type="radio" name="pick-address"> <span>main-01 <span class="sub">· 메인 · 작업 중</span></span></label>
+            <label><input type="radio" name="pick-address"> <span>build-01 <span class="sub">· 워커 1대 · 작업 중</span></span></label>
+            <label><input type="radio" name="pick-address"> <span>linux-01 <span class="sub">· 워커 1대 · 쉬는 중</span></span></label>
+            <label><input type="radio" name="pick-address"> <span>전체 보기(서버 기준)</span></label>
+          </div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">토큰으로 찾았지만 주소가 확인하지 않음</div>
+        <div data-c="37">
+          <div class="here-line"><span>이 컴퓨터: build-01(추정)</span><button class="btn" type="button">바꾸기</button></div>
+          <div class="pick"><b>이 컴퓨터 고르기</b>
+            <span class="sub">추정이 틀렸으면 맞는 컴퓨터를 고르세요</span>
+            <label><input type="radio" name="pick-token" checked> <span>자동(추천)<br><span class="sub">토큰으로 찾음 — 접속한 주소로는 확인되지 않음</span></span></label>
+          </div>
+          <div class="sub" style="margin-top:8px">build-01 의 토큰을 휴대폰에 붙여 넣은 경우다. 나머지 선택지는 앞 변형과 같다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">워커 끊김 카드</div>
+        <article class="board-card" data-c="38">
+          <div class="bh"><span class="nm">build-01</span><span class="bst down"><span aria-hidden="true">■</span> 연결 끊김 · 3분 전 — 다시 연결되면 저절로 이어집니다</span></div>
+          <div class="bl">아직 측정값이 없습니다 — 워커가 다음 소식을 보내면 채워집니다</div>
+          <div><button class="jlink" type="button">#812</button> · 연결이 끊겨 기다리는 중(유예)</div>
+          <div class="bl">이 워커만 기다리는 작업은 없습니다 — 비면 함께 기다리는 작업을 가져갑니다</div>
+        </article>
+      </div>
+      <div class="variant"><div class="vt">어느 워커인지 모르는 작업 · 목록에 없는 워커를 기다리는 작업</div>
+        <div class="board-foot" data-c="39" style="margin-top:0">아무 워커나 맡을 작업 없음 · 목록에 없는 워커를 기다리는 작업 1개 — 그 워커가 연결되어야 시작합니다 · 어느 워커에서 도는지 모르는 작업 1개</div>
+        <div class="sub" style="margin-top:8px">앞의 둘은 대기, 마지막은 실행이다. 바닥 줄은 작업 번호를 적지 않는다(큐 표에 그 행이 있다)</div>
+      </div>
+      <div class="variant"><div class="vt">워커 절에서 큐를 읽지 못함</div>
+        <div data-c="39">
+          <div class="s-h"><span class="t">워커</span><span class="n">워커 3대 · 큐를 읽지 못해 작업 수를 모릅니다</span></div>
+          <div class="board-pool"><b>default 풀</b> · 함께 기다리는 작업: 모름</div>
+          <article class="board-card">
+            <div class="bh"><span class="nm">build-01</span><span class="bst busy"><span aria-hidden="true">▶</span> 작업 중</span></div>
+            <div><button class="jlink" type="button">#812</button></div>
+            <div class="bl">이 워커를 기다리는 작업: 큐를 읽지 못해 모름</div>
+          </article>
+          <div class="board-foot">큐를 읽지 못해 기다리는 작업을 셀 수 없습니다</div>
+          <div class="sub" style="margin-top:8px">0 이나 「없음」으로 그리지 않는다</div>
+        </div>
+      </div>
     </div>
     <div class="gutter"></div>
     <svg class="lines" aria-hidden="true"></svg>
@@ -511,7 +700,7 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
 
     <article class="spec" id="c4" data-for="4"><div class="num">4</div><div><div class="area">header · auth</div><h3>토큰 버튼 <span class="tag">v1.3</span></h3>
       <dl><dt>보여주는 것</dt><dd><code>🔑 add token</code> / <code>🔑 alice-laptop</code> / 빨간 <code>🔑 Token rejected</code>(29). 누르면 <code>&lt;dialog&gt;</code>: 붙여넣기, Enter 제출, Escape 닫기, <code>checking…</code>.</dd>
-      <dt>데이터</dt><dd><code>GET /api/whoami</code> → <code>{name, admin}</code>. 저장은 <code>localStorage</code> 의 <code>rcm.token</code> 뿐, URL 금지. 여러 탭은 <code>storage</code> 이벤트로 동기화 <span class="src">gap</span>.</dd>
+      <dt>데이터</dt><dd><code>GET /api/whoami</code> → <code>{name, admin}</code>. 저장은 <code>localStorage</code> 의 <code>rcm.token</code> 뿐, URL 금지(예외는 조각 <code>#/token/…</code> 과 <code>#/moved/…</code> 둘이다. PLAN.md 「웹 UI」의 권한 줄, M12 결정 674). 여러 탭은 <code>storage</code> 이벤트로 동기화 <span class="src">gap</span>.</dd>
       <dt>규칙</dt><dd>401/403 만 저장값을 지운다. 네트워크 오류는 <code>couldn't verify — kept</code>. 토큰이 없어도 화면 전체가 읽힌다. 토큰이 있을 때만 23·13 이 켜진다.</dd></dl></div></article>
   </div>
 
@@ -519,19 +708,19 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
   <div class="specs">
     <article class="spec" id="c23" data-for="23"><div class="num">23</div><div><div class="area">summary</div><h3>내 잡 <span class="tag">v1.3</span></h3>
       <dl><dt>보여주는 것</dt><dd>내 토큰 이름이 <code>requester.name</code> 이거나 <code>joiners[].name</code> 인 활성 잡: <code>#412 running · ETA 09:57 · in 5m 10s · +1 joined</code>, <code>#414 2nd in line · ETA 09:58 · waiting for lane</code>. 순번은 대기 잡에만 <span class="src">gap</span>.</dd>
-      <dt>데이터</dt><dd><code>queue[]</code> 필터 · <code>position</code>(대기 잡만, 실행 중은 null) · <code>estimate.finish_at</code> · <code>reason</code> · <code>joiners[]</code>.</dd>
+      <dt>데이터</dt><dd><code>queue[]</code> 필터 · <code>position</code>(대기 잡만, 실행 중은 null) · <code>estimate.finish_at</code> · <code>reason</code> · <code>joiners[]</code>. 원격 워커가 있으면 M12 §4.3~§4.5(<code>docs/m12-workplan.md</code>).</dd>
       <dt>상태</dt><dd>토큰 없음 → <code>Add a token to highlight your jobs</code>. 내 잡 없음 → <code>No jobs of yours in the queue</code>. <code>queue_error</code> → <code>unknown — queue unavailable</code>. 셋 이상이면 두 개 + <code>and 2 more</code>.</dd>
       <dt>규칙</dt><dd>이 줄이 이 화면의 첫 번째 답이다. 잡 id 는 버튼이고 누르면 행으로.</dd></dl></div></article>
 
     <article class="spec" id="c24" data-for="24"><div class="num">24</div><div><div class="area">summary</div><h3>안 움직이는 것 <span class="tag">v1.3</span></h3>
       <dl><dt>보여주는 것</dt><dd>행동할 수 있는 원인만, 「행동 가능」 순으로: 워커 다운 → likely stuck → 업로드 멈춤 → 스케줄 안 됨 → 그룹 대기 → 초과 실행 → 정지 <span class="src">ref</span>. 각 줄에 근거 숫자(<code>frees in 2m 40s</code>, <code>over by 3m 31s</code>).</dd>
-      <dt>데이터</dt><dd><code>queue[].reason ∈ {blocked_by_group, upload_stalled, overdue, paused, not_scheduled, worker_down}</code> · <code>estimate.stuck</code> · <code>blocked_by.remaining_seconds</code> · <code>server.workers[].state</code>.</dd>
+      <dt>데이터</dt><dd><code>queue[].reason ∈ {blocked_by_group, upload_stalled, overdue, paused, not_scheduled, worker_down}</code> · <code>estimate.stuck</code> · <code>blocked_by.remaining_seconds</code> · <code>server.workers[].state</code>. 원격 워커가 있으면 M12 §4.3~§4.5(<code>docs/m12-workplan.md</code>).</dd>
       <dt>상태</dt><dd>없으면 초록 <code>Nothing needs a look</code>(한국어 <code>확인이 필요한 작업이 없습니다</code>). 하나라도 있으면 그 아래 회색 <code>nothing else needs a look</code>(<code>그 밖에 확인할 작업은 없습니다</code>). <code>queue_error</code> → 회색 <code>unknown — queue unavailable</code>. 연결 끊김(18) → 회색 <code>last known:</code> + dim. <code>reason</code> 필드가 없는 옛 서버 → <code>unknown</code> <span class="src">gap</span>.</dd>
       <dt>규칙</dt><dd>긍정 문구는 조회가 성공했고 값이 전부 있을 때만. 정상 대기(<code>waiting for lane</code>)와 스텝이 실패했지만 계속 도는 잡은 여기 안 올린다.</dd></dl></div></article>
 
     <article class="spec" id="c25" data-for="25"><div class="num">25</div><div><div class="area">summary</div><h3>호스트 압력 한 줄 <span class="tag">v1.3</span></h3>
       <dl><dt>보여주는 것</dt><dd><code>CPU 21% · Mem 58% · GPU 13% · load 3.5 / 10 · fine</code> 와 <code>sampled 4s ago</code>.</dd>
-      <dt>데이터</dt><dd><code>hosts[0].{cpu.busy, memory, gpu.util_pct, load, cores, age_seconds, stale, interval_seconds}</code>.</dd>
+      <dt>데이터</dt><dd><code>hosts[0].{cpu.busy, memory, gpu.util_pct, load, cores, age_seconds, stale, interval_seconds}</code>. 원격 워커가 있으면 M12 §4.3~§4.5(<code>docs/m12-workplan.md</code>).</dd>
       <dt>상태</dt><dd>어느 값이든 85% 이상 → 그 숫자 황토 + <code>· busy</code>. 값 하나라도 null → <code>· partial</code>, 전부 null → <code>· unknown</code>(fine 으로 접지 않는다 <span class="src">gap</span>). <code>hosts: []</code> → 회색 <code>host: no sample yet</code>. <code>hosts_error</code> → 빨강 <code>host: unavailable</code>. stale → <code>stale 3m</code> 빗금 배지(19).</dd>
       <dt>규칙</dt><dd><b><code>busy</code> 판정에는 이력이 있다</b>: 85% 에서 켜지고 <b>전부 80% 아래로 내려와야</b> 꺼진다. 한 경계뿐이면 빌드 머신의 CPU 가 그 위아래를 오갈 때마다 <code>busy ↔ fine</code> 이 표본마다 뒤집힌다. 푸는 값 80 은 새 숫자가 아니다 — 부하 게이트의 <code>cpu_max_percent</code> 기본값과 같은 「이 아래면 여유」다. <b>숫자의 황토는 그대로 85% 기준</b>이다 — 판정은 머신의 상태고 색은 그 값 하나의 사실이라, GPU 가 바쁜 탓에 CPU 숫자까지 물들지 않는다.</dd>
       <dt>상호작용</dt><dd>누르면 16 번 호스트 카드로.</dd></dl></div></article>
@@ -657,6 +846,30 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
       <dt>데이터</dt><dd><code>pools[1..].queue</code>(빈 배열) · <code>server.workers[].{worker, pool, state, job_id, since}</code> · <code>server.paused</code> · <code>pools[].presets_count</code>(키만 더했으므로 <code>schema_version</code> 은 1 그대로).</dd>
       <dt>상태</dt><dd><code>queue: null</code> 이면 줄이 아니라 빨간 띠(22)다. 등록된 워커가 없는 풀은 줄이 없다. 풀이 하나면 화면은 17 그대로다.</dd>
       <dt>규칙</dt><dd>프리셋이 없다는 말은 <code>presets_count</code> 가 0 일 때만 한다. <code>null</code>(서버가 세지 못함)과 키 없음(옛 서버)은 모르는 값이다. 워커가 다섯을 넘으면 나머지를 <code>+N</code> 으로 접고 끊긴 워커는 접지 않는다. <code>Queue is empty here — jobs wait in other pools.</code> 는 다른 풀에 작업이 실제로 있을 때만 쓴다. 빈 풀의 줄이나 못 읽은 풀은 그 근거가 아니다.</dd></dl></div></article>
+  </div>
+
+  <div class="group">컴퓨터와 워커 — 원격 워커가 있는 서버</div>
+  <div class="specs">
+    <article class="spec" id="c37" data-for="37"><div class="num">37</div><div><div class="area">summary</div><h3>이 컴퓨터 고르기 <span class="tag">v1.6</span></h3>
+      <dl><dt>보여주는 것</dt><dd>요약 절의 첫 줄. 이 브라우저가 어느 컴퓨터인지(<code>이 컴퓨터: build-01</code>)와 <code>바꾸기</code> 버튼, 그 옆의 동작 자리다. 동작 자리는 비워 두고 M10 이 <code>이 컴퓨터 끊기</code>를 그린다. 요약 세 칸은 이 컴퓨터 기준으로 그린다.</dd>
+      <dt>데이터</dt><dd><code>GET /api/here</code> 의 <code>{computer, how, guess}</code> · 화면 주소 · <code>server.workers[].{worker, host_key, state}</code> · 사람이 고른 값(<code>localStorage</code> 의 <code>rcm.computer</code>).</dd>
+      <dt>상태</dt><dd>사람이 고른 것 → 토큰 → 화면 주소 → 접속한 주소 순으로 보고 먼저 맞는 것을 쓴다. 접속한 주소로 찾았거나 토큰 답을 주소가 확인하지 않으면 이름 뒤에 <code>(추정)</code>을 붙인다. 묻는 중이면 <code>이 컴퓨터를 찾는 중 — 서버 main-01 기준으로 보입니다</code>, 모르면 <code>이 컴퓨터를 모릅니다 — 서버 main-01 기준으로 보입니다</code>다. 둘을 섞지 않는다. 고른 워커가 목록에 없으면 자동으로 찾은 컴퓨터로 보이고 그렇게 적는다.</dd>
+      <dt>규칙</dt><dd>사람이 아무것도 하지 않아도 맞게 뜨는 것이 기준이고 고르기는 틀린 추정을 바로잡는 길이다. 「골라 주세요」라고 청하지 않는다. 호스트 부하의 이름표에 늘 숫자의 주인을 적는다. 원격 워커가 없으면 이 줄은 없다.</dd>
+      <dt>상호작용</dt><dd><code>바꾸기</code>를 누르면 대화상자가 열린다. 선택지는 컴퓨터마다 하나, <code>전체 보기(서버 기준)</code>, <code>자동(추천)</code>이다. <code>자동(추천)</code> 아래에는 지금 어떻게 찾았는지를 적는다. 고르면 이 브라우저가 기억한다. Esc 는 아무것도 바꾸지 않고 초점을 버튼으로 돌린다.</dd></dl></div></article>
+
+    <article class="spec" id="c38" data-for="38"><div class="num">38</div><div><div class="area">workers · card</div><h3>워커 카드 <span class="tag">v1.6</span></h3>
+      <dl><dt>보여주는 것</dt><dd>워커마다 카드 하나. 차례로 머리(이름 · 상태 · 칩), 부하 한 줄, 레인마다 한 줄, 이 워커를 기다리는 작업, 예상 자리, 동작 줄이다. 메인의 로컬 레인은 카드 하나(<code>main-01 · 메인</code>)다. 칩은 <code>이 컴퓨터</code>(추정이면 <code>이 컴퓨터(추정)</code>) · <code>같은 컴퓨터: main-01</code> · <code>일시정지</code>다.</dd>
+      <dt>데이터</dt><dd><code>server.workers[].{worker, pool, lane, state, job_id, since, host_key}</code> · <code>queue[].{state, ran_on, lane, target_worker, position}</code> · <code>hosts[]</code> · <code>server.paused</code>.</dd>
+      <dt>상태</dt><dd><code>작업 중</code> · <code>쉬는 중</code> · <code>바빠서 기다림</code>(CPU 최댓값 %를 붙인다) · <code>연결 끊김</code>. 색과 함께 글리프와 낱말을 적는다. 큐를 읽지 못하면 레인 상태와 도는 작업 번호만 적고 기다리는 작업은 <code>모름</code>이다. 로컬 레인이 0 인 메인은 <code>작업을 돌리지 않는 컴퓨터 — 다른 워커가 작업을 맡습니다</code> 한 줄이다. <code>server.workers</code> 를 읽지 못하면 카드 대신 띠(<code>role="alert"</code>)다.</dd>
+      <dt>규칙</dt><dd>처음 보는 사람이 설명 없이 읽는 말로 쓴다. <code>idle</code> · <code>held</code> · <code>down</code> 은 화면에 쓰지 않는다. 숫자에는 단위와 주인을 달고 빈 상태는 다음에 일어날 일을 말한다. 「레인 N」은 레인이 둘 이상인 워커에만 적는다. 끊김 유예 중인 작업의 경과는 스스로 세지 않는다. 카드의 순서와 줄 수는 값이 바뀌어도 그대로다. 예상 자리는 M7 이 채우고 동작 줄에는 관리자에게만 <code>연결된 기기에서 관리</code> 링크가 있다. 두 자리는 비면 높이가 0 이다.</dd>
+      <dt>상호작용</dt><dd>작업 번호는 버튼이고 누르면 큐 행으로 간다. 폭이 720 이하면 카드가 두 줄로 접힌다. 첫 줄은 이름 · 상태 · 펼침 버튼이고 둘째 줄은 <code>작업 중 1개 · 이 워커 대기 1개</code>다. 펼친 카드는 워커 이름별로 기억한다. 새 조작의 표적은 터치 기기와 720 이하에서 44px, 그 밖에서는 24px 이상이다.</dd></dl></div></article>
+
+    <article class="spec" id="c39" data-for="39"><div class="num">39</div><div><div class="area">workers</div><h3>풀 머리 줄 · 바닥 줄 <span class="tag">v1.6</span></h3>
+      <dl><dt>보여주는 것</dt><dd>절 머리는 <code>워커 3대 · 작업 중 3개 · 기다리는 작업 4개</code>다. 풀 머리 줄은 그 풀의 워커가 함께 기다리는 작업을 번호와 함께 적는다. 바닥 줄은 <code>아무 워커나 맡을 작업</code> · <code>할 수 있는 워커가 없는 작업</code> · <code>목록에 없는 워커를 기다리는 작업</code> · <code>어느 워커에서 도는지 모르는 작업</code>을 센다. 앞의 셋은 대기이고 마지막은 실행이다.</dd>
+      <dt>데이터</dt><dd><code>queue[].{target_worker, placement, placement_detail, reason, pool, display_pool}</code> · <code>server.workers[]</code>.</dd>
+      <dt>상태</dt><dd>값이 0 이면 <code>함께 기다리는 작업 없음</code> · <code>아무 워커나 맡을 작업 없음</code>이다. 바닥 줄의 나머지 셋은 0 보다 클 때만 잇는다. 큐를 읽지 못하면 머리는 <code>큐를 읽지 못해 작업 수를 모릅니다</code>, 바닥 줄은 <code>큐를 읽지 못해 기다리는 작업을 셀 수 없습니다</code>다. 이때 0 이나 「없음」으로 그리지 않는다.</dd>
+      <dt>규칙</dt><dd>대기 작업은 모두 정확히 한 곳에 한 번 센다. 카드의 지정 대기, 풀 머리 줄, 바닥 줄의 대기 셋을 더하면 큐 머리(5)의 대기 수다. 카드에서 도는 작업과 「어느 워커에서 도는지 모르는 작업」을 더하면 실행 수다. 풀 머리 줄은 워커 카드가 있거나 함께 기다리는 작업이 있는 풀마다 있다. 기본 풀이 먼저이고 그다음은 이름순이다. 풀이 하나면 풀 이름을 적지 않는다. 바닥 줄은 작업 번호를 적지 않는다.</dd>
+      <dt>상호작용</dt><dd>풀 머리 줄의 작업 번호는 버튼이고 누르면 큐 행으로 간다.</dd></dl></div></article>
   </div>
 
   <h2>4. 이 화면이 정한 규칙</h2>

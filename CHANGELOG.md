@@ -7,6 +7,13 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-04
+
+The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
+has workers but no jobs (M5z). A Windows 11 computer can become a worker through WSL2 in one run.
+`rcm check` now fails for a pool where jobs wait and no worker is registered. The database does not
+change.
+
 ### Added
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
@@ -3139,7 +3146,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2
