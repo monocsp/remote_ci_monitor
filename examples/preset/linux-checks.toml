@@ -1,0 +1,38 @@
+# remote_ci_monitor's own checks on a Linux worker (CONTRIBUTING.md, "The Linux check job").
+#
+# This goes on the COORDINATOR, the machine that runs `rcm serve`. No job arrives at the worker
+# before it is there. Either paste the [[presets]] part into server.toml, or save this file as
+# ~/.config/rcm/presets.linux-checks.toml (chmod go-w) and list it at the top of server.toml:
+#   include = ["presets.linux-checks.toml"]
+# Then: rcm reload --dry-run, rcm reload.
+#
+# The repository entry is not a preset, so an included file cannot hold it. Put the same entry in
+# the coordinator's server.toml (skip it when [[repos]] already has this repository; then use that
+# name in `repo` below) and in the worker's worker.toml:
+#
+# [[repos]]
+# name = "rcm"
+# url = "https://github.com/monocsp/remote_ci_monitor.git"
+#
+# The worker also needs its pool, at the top of worker.toml (or `rcm pair --worker --pool linux`):
+#   pool = "linux"
+
+[[presets]]
+name = "linux-checks"
+description = "remote_ci_monitor checks on Linux: ruff, pytest, node, mutcheck, smoke, gitleaks"
+source_modes = ["git_ref"]
+repo = "rcm"                            # the [[repos]] name, the same on both machines
+pool = "linux"                          # a pool of its own: no other machine takes this job
+concurrency_group = "linux-checks"
+supersede = "all"                       # a newer commit on the branch cancels the older job
+timeout_seconds = 7200                  # not measured on Linux yet; lower it after a few runs
+# Looked up in the job's PATH on the worker before it starts (a missing one ends `tool_missing`).
+# The job inherits PATH from the worker's service: put cargo's folder there.
+requires = [
+  "/usr/bin/nice", "python3", "git", "node", "gitleaks", "cargo", "cc", "curl", "jq",
+]
+argv = ["/usr/bin/nice", "-n", "10", "/bin/bash", "scripts/ci/linux_checks.sh"]
+
+# [presets.env]
+# RCM_CI_PYTHON = "python3.12"          # the Python to test with (default python3, 3.11.4 or newer)
+# RCM_CHROME = "google-chrome"          # makes the browser tests required instead of skipped
