@@ -1,111 +1,519 @@
-"""Windows API 의 얇은 층 (docs/m5y-workplan.md §4.1) — 서명만 있는 뼈대."""
+"""Windows API 의 얇은 층 (docs/m5y-workplan.md §4.1 · 결정 449 · 450).
+
+ctypes 를 부르는 곳은 이 모듈뿐이다. 함수 하나가 API 하나(또는 떼어 쓸 수 없는 묶음)이고, 실패는
+모두 `OSError` 다 — 번호는 `error_code` 로 읽는다. 규칙은 여기 두지 않는다: 프로세스 트리는
+`winproc`, 파일은 `winfiles`, 순수한 판단은 `core/winrules` 다.
+
+macOS 와 Linux 에서도 들여올 수 있다. DLL 은 함수를 부를 때 `open_dll` 이 연다(NW33). 시험은 부르는
+모듈의 `winapi` 이름이나 이 모듈의 함수를 가짜로 바꾸고, Windows 가지를 타려면 `IS_WINDOWS` 를
+바꾼다. `os.name` 은 바꾸지 않는다(`pathlib` 이 깨진다).
+"""
 
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import sys
+from ctypes import POINTER, byref, c_int32, c_size_t, c_uint32, c_uint64, c_void_p, c_wchar_p
 from typing import Any
 
 IS_WINDOWS = sys.platform == "win32"
 
-CREATE_SUSPENDED = 0x4
-CREATE_NEW_PROCESS_GROUP = 0x200
+# `subprocess` 는 이 이름들을 Windows 에서만 준다(`CREATE_SUSPENDED` 는 어디에도 없다)
+CREATE_SUSPENDED = 0x00000004
+CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
+
 ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_PARAMETER = 87
+ERROR_NOT_FOUND = 1168
+
+_INVALID_HANDLE = c_void_p(-1).value
+_SUCCESS = 0
+
+# ── DLL 과 오류 ──────────────────────────────────────────────────────────────
 
 
 def error_code(error: OSError) -> int:
+    """Windows 오류 번호. 번호가 없는 오류(POSIX 의 것)는 0."""
     return getattr(error, "winerror", None) or 0
 
 
 def open_dll(name: str) -> Any:
-    return ctypes.WinDLL(name) if IS_WINDOWS else ctypes.CDLL(None)
+    """시스템 폴더의 DLL 을 연다. 이 모듈에서 DLL 을 여는 곳은 여기 하나다(NW29 가 센다).
+
+    System32 만 찾는다 — 실행 파일 곁에 놓인 같은 이름의 DLL 을 읽지 않는다."""
+    if sys.platform != "win32":
+        raise OSError(f"{name} is only on Windows")
+    return ctypes.WinDLL(name, use_last_error=True, winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
 
 
-_KERNEL32 = open_dll("kernel32")
+@functools.cache
+def _function(dll: str, name: str, restype: Any, *argtypes: Any) -> Any:
+    function = getattr(open_dll(dll), name)
+    function.restype, function.argtypes = restype, argtypes
+    return function
 
 
-def create_job() -> int:
-    return 0
+def _error(code: int, path: Any = None) -> OSError:
+    """`FileNotFoundError` 처럼 갈래가 맞는 `OSError`. 다섯째 값(winerror)이 갈래를 정한다."""
+    text = ctypes.FormatError(code).strip()  # type: ignore[attr-defined]
+    return OSError(0, text, None if path is None else os.fspath(path), code)
 
 
-def set_kill_on_close(job: int) -> None:
-    pass
+def _last_error(path: Any = None) -> OSError:
+    return _error(ctypes.get_last_error(), path)  # type: ignore[attr-defined]
 
 
-def assign_process(job: int, pid: int) -> None:
-    pass
+def _kernel32(name: str, restype: Any, *argtypes: Any) -> Any:
+    return _function("kernel32", name, restype, *argtypes)
 
 
-def resume_process(pid: int) -> None:
-    pass
-
-
-def terminate_job(job: int, code: int) -> None:
-    pass
-
-
-def job_active(job: int) -> int:
-    return -1
+def _advapi32(name: str, restype: Any, *argtypes: Any) -> Any:
+    return _function("advapi32", name, restype, *argtypes)
 
 
 def close_handle(handle: int) -> None:
-    pass
+    """핸들을 닫는다. 같은 핸들을 두 번 닫으면 안 된다 — 번호가 다시 쓰인다."""
+    if not _kernel32("CloseHandle", c_int32, c_void_p)(handle):
+        raise _last_error()
+
+
+# ── Job Object ───────────────────────────────────────────────────────────────
+
+_JOB_BASIC_ACCOUNTING = 1
+_JOB_EXTENDED_LIMIT = 9
+_JOB_LIMIT_KILL_ON_CLOSE = 0x2000
+
+
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", c_uint32),
+        ("MinimumWorkingSetSize", c_size_t),
+        ("MaximumWorkingSetSize", c_size_t),
+        ("ActiveProcessLimit", c_uint32),
+        ("Affinity", c_size_t),
+        ("PriorityClass", c_uint32),
+        ("SchedulingClass", c_uint32),
+    ]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _BasicLimits),
+        ("IoInfo", c_uint64 * 6),
+        ("ProcessMemoryLimit", c_size_t),
+        ("JobMemoryLimit", c_size_t),
+        ("PeakProcessMemoryUsed", c_size_t),
+        ("PeakJobMemoryUsed", c_size_t),
+    ]
+
+
+class _BasicAccounting(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", c_uint32),
+        ("TotalProcesses", c_uint32),
+        ("ActiveProcesses", c_uint32),
+        ("TotalTerminatedProcesses", c_uint32),
+    ]
+
+
+def create_job() -> int:
+    """이름 없고 자식이 물려받지 않는 Job Object 의 핸들."""
+    job = _kernel32("CreateJobObjectW", c_void_p, c_void_p, c_wchar_p)(None, None)
+    if not job:
+        raise _last_error()
+    return job
+
+
+def set_kill_on_close(job: int) -> None:
+    """마지막 핸들이 닫히면(쥔 프로세스가 죽어도) 커널이 안의 프로세스를 모두 끝내게 한다."""
+    limits = _ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = _JOB_LIMIT_KILL_ON_CLOSE
+    call = _kernel32("SetInformationJobObject", c_int32, c_void_p, c_int32, c_void_p, c_uint32)
+    if not call(job, _JOB_EXTENDED_LIMIT, byref(limits), ctypes.sizeof(limits)):
+        raise _last_error()
+
+
+def assign_process(job: int, pid: int) -> None:
+    """프로세스를 Job Object 에 넣는다. 그 뒤에 그 프로세스가 띄우는 것도 모두 들어간다."""
+    # SET_QUOTA | TERMINATE, 그리고 `_open_process` 가 pid 를 확인하는 데 드는 조회 권한
+    process = _open_process(pid, 0x0100 | 0x0001 | 0x1000)
+    try:
+        if not _kernel32("AssignProcessToJobObject", c_int32, c_void_p, c_void_p)(job, process):
+            raise _last_error()
+    finally:
+        close_handle(process)
+
+
+def terminate_job(job: int, code: int) -> None:
+    """Job Object 안의 모든 프로세스를 종료 코드 `code` 로 끝낸다."""
+    if not _kernel32("TerminateJobObject", c_int32, c_void_p, c_uint32)(job, code):
+        raise _last_error()
+
+
+def job_active(job: int) -> int:
+    """Job Object 안에 살아 있는 프로세스 수."""
+    info = _BasicAccounting()
+    call = _kernel32(
+        "QueryInformationJobObject", c_int32, c_void_p, c_int32, c_void_p, c_uint32, c_void_p
+    )
+    if not call(job, _JOB_BASIC_ACCOUNTING, byref(info), ctypes.sizeof(info), None):
+        raise _last_error()
+    return info.ActiveProcesses
+
+
+# ── 프로세스 ─────────────────────────────────────────────────────────────────
+
+
+class _ThreadEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", c_uint32),
+        ("cntUsage", c_uint32),
+        ("th32ThreadID", c_uint32),
+        ("th32OwnerProcessID", c_uint32),
+        ("tpBasePri", c_int32),
+        ("tpDeltaPri", c_int32),
+        ("dwFlags", c_uint32),
+    ]
+
+
+def resume_process(pid: int) -> None:
+    """`CREATE_SUSPENDED` 로 만든 프로세스를 재개한다. 멈춘 스레드를 못 찾으면 오류다.
+
+    `subprocess` 는 첫 스레드의 핸들을 바로 닫으므로 스레드 목록에서 그 프로세스의 것을 찾는다."""
+    resumed = False
+    for thread_id in _threads_of(pid):
+        thread = _kernel32("OpenThread", c_void_p, c_uint32, c_int32, c_uint32)(0x2, 0, thread_id)
+        if not thread:
+            raise _last_error()
+        try:
+            before = _kernel32("ResumeThread", c_uint32, c_void_p)(thread)
+            if before == 0xFFFFFFFF:
+                raise _last_error()
+            resumed = resumed or before > 0
+        finally:
+            close_handle(thread)
+    if not resumed:
+        raise _error(ERROR_NOT_FOUND)
+
+
+def _threads_of(pid: int) -> list[int]:
+    snapshot = _kernel32("CreateToolhelp32Snapshot", c_void_p, c_uint32, c_uint32)(0x4, 0)
+    if snapshot == _INVALID_HANDLE:
+        raise _last_error()
+    try:
+        entry = _ThreadEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        found = []
+        more = _kernel32("Thread32First", c_int32, c_void_p, c_void_p)(snapshot, byref(entry))
+        step = _kernel32("Thread32Next", c_int32, c_void_p, c_void_p)
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                found.append(entry.th32ThreadID)
+            more = step(snapshot, byref(entry))
+        return found
+    finally:
+        close_handle(snapshot)
 
 
 def console_pids() -> list[int]:
-    return []
+    """이 프로세스의 콘솔에 붙은 프로세스들. 콘솔이 없으면 `OSError`(winerror 6)."""
+    call = _kernel32("GetConsoleProcessList", c_uint32, c_void_p, c_uint32)
+    size = 64
+    while True:
+        buffer = (c_uint32 * size)()
+        count = call(buffer, size)
+        if not count:
+            raise _last_error()
+        if count <= size:
+            return list(buffer[:count])
+        size = count + 64
 
 
 def send_ctrl_break(pid: int) -> None:
-    pass
+    """프로세스 그룹 `pid` 에 Ctrl-Break 를 보낸다. `winproc.Tree.ask_to_stop` 을 거쳐 부른다.
+
+    그 그룹이 이 콘솔에 있는지 먼저 봐야 한다. 다른 콘솔의 그룹 번호를 주면 API 는 성공이라고
+    답하고 **이 프로세스**가 Ctrl-Break 를 받기도 한다(Windows 11 에서 잼). 0 은 콘솔 전체라
+    거절한다."""
+    if pid <= 0:
+        raise _error(ERROR_INVALID_PARAMETER)
+    if not _kernel32("GenerateConsoleCtrlEvent", c_int32, c_uint32, c_uint32)(1, pid):
+        raise _last_error()
+
+
+def _open_process(pid: int, access: int) -> int:
+    handle = _kernel32("OpenProcess", c_void_p, c_uint32, c_int32, c_uint32)(access, 0, pid)
+    if not handle:
+        raise _last_error()
+    # OpenProcess 는 pid 의 아래 두 비트를 버린다: 1235 를 물으면 1232 를 연다
+    if _kernel32("GetProcessId", c_uint32, c_void_p)(handle) != pid:
+        close_handle(handle)
+        raise _error(ERROR_INVALID_PARAMETER)
+    return handle
 
 
 def open_process(pid: int) -> int:
-    return 0
+    """끝났는지와 생성 시각을 볼 핸들. 없는 pid 는 winerror 87, 접근 거부는 5 다."""
+    return _open_process(pid, 0x00100000 | 0x1000)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
 
 
 def process_ended(handle: int) -> bool:
-    return False
+    """끝난 프로세스인가. 누가 핸들을 쥐고 있으면 끝난 pid 도 열린다(M2d)."""
+    result = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)(handle, 0)
+    if result == 0xFFFFFFFF:
+        raise _last_error()
+    return result == 0
 
 
 def process_created(handle: int) -> int:
-    return 0
+    """생성 시각(FILETIME, 1601 년부터 100 ns 단위). 같은 프로세스에서 늘 같다."""
+    times = (c_uint64 * 4)()  # 생성 · 종료 · 커널 · 사용자
+    size = ctypes.sizeof(c_uint64)
+    call = _kernel32("GetProcessTimes", c_int32, c_void_p, *[c_void_p] * 4)
+    if not call(handle, *(ctypes.addressof(times) + size * i for i in range(4))):
+        raise _last_error()
+    return times[0]
+
+
+# ── 계정 ────────────────────────────────────────────────────────────────────
+
+
+def _token() -> int:
+    me = _kernel32("GetCurrentProcess", c_void_p)()
+    token = c_void_p()
+    call = _advapi32("OpenProcessToken", c_int32, c_void_p, c_uint32, c_void_p)
+    if not call(me, 0x8, byref(token)):  # TOKEN_QUERY
+        raise _last_error()
+    return token.value or 0
+
+
+def _local_free(pointer: Any) -> None:
+    _kernel32("LocalFree", c_void_p, c_void_p)(pointer)
+
+
+def _sid_text(sid: int) -> str:
+    text = c_wchar_p()
+    if not _advapi32("ConvertSidToStringSidW", c_int32, c_void_p, c_void_p)(sid, byref(text)):
+        raise _last_error()
+    try:
+        return text.value or ""
+    finally:
+        _local_free(text)
 
 
 def user_sid() -> str:
-    return ""
+    """이 프로세스 계정의 SID(`S-1-5-…`)."""
+    token = _token()
+    try:
+        call = _advapi32(
+            "GetTokenInformation", c_int32, c_void_p, c_int32, c_void_p, c_uint32, POINTER(c_uint32)
+        )
+        size = c_uint32()
+        call(token, 1, None, 0, byref(size))  # TokenUser — 필요한 크기를 묻는다
+        buffer = ctypes.create_string_buffer(size.value)
+        if not call(token, 1, buffer, size, byref(size)):
+            raise _last_error()
+        # TOKEN_USER 의 첫 칸이 SID 를 가리킨다
+        return _sid_text(c_void_p.from_buffer(buffer).value or 0)
+    finally:
+        close_handle(token)
 
 
 def full_sid(text: str) -> str:
-    return text
+    """SDDL 의 줄임말(`BU`)이나 SID 글자를 `S-1-…` 로. 모르는 글자면 `OSError`."""
+    sid = c_void_p()
+    if not _advapi32("ConvertStringSidToSidW", c_int32, c_wchar_p, c_void_p)(text, byref(sid)):
+        raise _last_error()
+    try:
+        return _sid_text(sid.value or 0)
+    finally:
+        _local_free(sid)
 
 
 def user_profile_dir() -> str:
-    return os.getcwd()
+    """이 프로세스 계정의 프로필 폴더. 환경 변수가 아니라 토큰에서 얻는다(§4.8)."""
+    token = _token()
+    try:
+        call = _function(
+            "userenv", "GetUserProfileDirectoryW", c_int32, c_void_p, c_void_p, POINTER(c_uint32)
+        )
+        size = c_uint32()
+        call(token, None, byref(size))  # 필요한 크기를 묻는다
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not call(token, buffer, byref(size)):
+            raise _last_error()
+        return buffer.value
+    finally:
+        close_handle(token)
 
 
 def long_paths_enabled() -> bool:
-    return False
+    """이 컴퓨터가 260 자 이상인 경로를 받는가. 못 읽으면 거짓이다(Windows 의 기본값)."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem"
+        ) as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
 
 
-def read_sddl(target: Any) -> str:
-    return ""
+# ── 파일과 접근 목록 ──────────────────────────────────────────────────────────
+
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_SHARE_ALL = 0x1 | 0x2 | 0x4  # 읽기 · 쓰기 · 삭제
+_CREATE_NEW = 1
+_OPEN_ALWAYS = 4
+_OWNER_AND_DACL = 0x1 | 0x4
+_FILE_OBJECT = 1
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [
+        ("nLength", c_uint32),
+        ("lpSecurityDescriptor", c_void_p),
+        ("bInheritHandle", c_int32),
+    ]
+
+
+def _descriptor(sddl: str) -> c_void_p:
+    """SDDL 로 만든 보안 설명자. 다 쓰면 `_local_free` 한다."""
+    found = c_void_p()
+    call = _advapi32(
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+        c_int32,
+        c_wchar_p,
+        c_uint32,
+        c_void_p,
+        c_void_p,
+    )
+    if not call(sddl, 1, byref(found), None):
+        raise _last_error()
+    return found
+
+
+def _attributes(descriptor: c_void_p) -> _SecurityAttributes:
+    return _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, 0)
+
+
+def _create_file(path: Any, disposition: int, share: int, attributes: Any) -> int:
+    """`CreateFileW` 로 열어 파이썬의 fd 로. 줄 끝을 바꾸지 않고 자식이 물려받지 않는다."""
+    import msvcrt
+
+    call = _kernel32(
+        "CreateFileW",
+        c_void_p,
+        c_wchar_p,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+    )
+    access = _GENERIC_READ | _GENERIC_WRITE
+    handle = call(os.fspath(path), access, share, attributes, disposition, 0x80, None)
+    if handle == _INVALID_HANDLE:
+        raise _last_error(path)
+    try:
+        return msvcrt.open_osfhandle(  # type: ignore[attr-defined]
+            handle,
+            os.O_RDWR | os.O_BINARY | os.O_NOINHERIT,  # type: ignore[attr-defined]
+        )
+    except BaseException:
+        close_handle(handle)
+        raise
 
 
 def create_file(path: Any, sddl: str) -> int:
-    return -1
+    """처음부터 접근 목록 `sddl` 을 가진 새 파일의 fd. 이미 있으면 `FileExistsError`."""
+    descriptor = _descriptor(sddl)
+    try:
+        return _create_file(path, _CREATE_NEW, 0x1 | 0x2, byref(_attributes(descriptor)))
+    finally:
+        _local_free(descriptor)
 
 
 def open_shared(path: Any) -> int:
-    return -1
+    """공유 삭제로 연 fd. 없으면 만든다. 열려 있어도 그 파일과 폴더를 지울 수 있다(M3a)."""
+    return _create_file(path, _OPEN_ALWAYS, _SHARE_ALL, None)
 
 
 def make_folder(path: Any, sddl: str) -> None:
-    pass
+    """처음부터 접근 목록 `sddl` 을 가진 새 폴더. 이미 있으면 `FileExistsError`."""
+    descriptor = _descriptor(sddl)
+    try:
+        call = _kernel32("CreateDirectoryW", c_int32, c_wchar_p, c_void_p)
+        if not call(os.fspath(path), byref(_attributes(descriptor))):
+            raise _last_error(path)
+    finally:
+        _local_free(descriptor)
+
+
+def read_sddl(target: Any) -> str:
+    """파일이나 폴더의 소유자와 DACL 을 SDDL 글자로. `target` 은 경로이거나 열린 fd 다."""
+    descriptor = c_void_p()
+    rest = (c_uint32, c_uint32, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p)
+    if isinstance(target, int):
+        import msvcrt
+
+        call = _advapi32("GetSecurityInfo", c_uint32, c_void_p, *rest)
+        what: Any = msvcrt.get_osfhandle(target)  # type: ignore[attr-defined]
+    else:
+        call = _advapi32("GetNamedSecurityInfoW", c_uint32, c_wchar_p, *rest)
+        what = os.fspath(target)
+    code = call(what, _FILE_OBJECT, _OWNER_AND_DACL, None, None, None, None, byref(descriptor))
+    if code != _SUCCESS:
+        raise _error(code, None if isinstance(target, int) else target)
+    text = c_wchar_p()
+    try:
+        convert = _advapi32(
+            "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+            c_int32,
+            c_void_p,
+            c_uint32,
+            c_uint32,
+            c_void_p,
+            c_void_p,
+        )
+        if not convert(descriptor, 1, _OWNER_AND_DACL, byref(text), None):
+            raise _last_error()
+        return text.value or ""
+    finally:
+        _local_free(text)
+        _local_free(descriptor)
 
 
 def final_path(fd: int) -> str:
-    return ""
+    """열린 파일의 진짜 경로(정션과 심링크를 다 푼 뒤). `\\\\?\\` 접두사는 뗀다."""
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+    call = _kernel32("GetFinalPathNameByHandleW", c_uint32, c_void_p, c_void_p, c_uint32, c_uint32)
+    size = 512
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        needed = call(handle, buffer, size, 0)
+        if not needed:
+            raise _last_error()
+        if needed < size:
+            break
+        size = needed + 1
+    text = buffer.value
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    return text.removeprefix("\\\\?\\")

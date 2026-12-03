@@ -620,6 +620,8 @@ def test_nw79_an_inner_tree_dies_alone_inside_an_outer_job(watched):
         assert tree.active() == 5
         watched.kill(holder)
         assert watched.left_after(5.0, leader, kid) == []
+        # 쥔 프로세스는 자기 핸들을 닫는 중에 안쪽을 끝낸다 — 그것까지 사라진 뒤에 수를 센다
+        assert watched.left_after(5.0, holder) == []
         assert watched.alive(outer, other) == [outer, other]
         assert tree.active() == 2
         assert tree.terminate() is True
@@ -651,7 +653,7 @@ def test_a_real_process_the_job_refuses_never_runs(tmp_path, monkeypatch):
 
 @windows_only
 def test_a_command_keeps_its_exit_code_and_its_leftovers_end(watched):
-    code = LEADER.replace("time.sleep(60)\n", "os._exit(0xC0000005)\n")
+    code = LEADER.replace("time.sleep(60)\n", "os._exit(0xC0000005 - 2**32)\n")
     with winproc.spawn([PYTHON, "-c", code], stdout=subprocess.PIPE, text=True) as tree:
         with tree.proc.stdout:
             _, kid = pids_of(tree.proc.stdout)
@@ -699,7 +701,7 @@ def test_a_real_ctrl_break_reaches_only_the_tree_of_this_console():
         env=child_env(),
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=15,
     )
     assert done.stdout.splitlines() == [
         "sent True 5",
