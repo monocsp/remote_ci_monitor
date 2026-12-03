@@ -179,7 +179,8 @@ def test_lxc1_a_full_run_runs_every_check_in_order_and_passes(bench: Bench):
         r"^python scripts/mutcheck\.py",
         r"^python -m build --wheel ",
         r"^smoke_install\.sh .+/remote_ci_monitor-0-py3-none-any\.whl$",
-        r"^gitleaks git .*--redact",
+        # 3 이 빠지면 유출이 gitleaks 자신의 오류와 같은 1 로 와서 75(머신 문제)로 끝난다
+        r"^gitleaks git .*--redact .*--exit-code 3 ",
     ):
         assert r.called(pattern), f"{pattern} was not called: {r.calls}"
     assert "passed" in r.summary
@@ -216,8 +217,10 @@ def test_lxc2_home_xdg_and_tmpdir_are_the_jobs_own(bench: Bench):
         "XDG_RUNTIME_DIR": "/worker/run",
         "TMPDIR": "/worker/tmp",
     }
-    r = bench.run(FAKE_ENV_AT=PYTEST_AT, **given)
+    bus = "unix:path=/worker/run/bus"
+    r = bench.run(FAKE_ENV_AT=PYTEST_AT, DBUS_SESSION_BUS_ADDRESS=bus, **given)
     assert r.code == 0 and r.env, r.out
+    assert "DBUS_SESSION_BUS_ADDRESS" not in r.env
     home, tmp = r.env["HOME"], r.env["TMPDIR"]
     assert "worker-home" not in home
     for name, value in given.items():

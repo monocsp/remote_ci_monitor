@@ -47,7 +47,7 @@ and `gitleaks` over the whole history. It is for a Linux worker, WSL2 included.
   `worker.toml`. Nothing submits the job by itself either, because the watcher submits only
   `rcm-ci`. Run it with `rcm run linux-checks --ref <branch>`.
 - **What the worker needs** on the `PATH` its service has: Python 3.11.4 or newer with `venv`,
-  `git`, `node`, `cargo` (the toolchain in `rust/rust-toolchain.toml`), `cc`, `curl`, `jq` and
+  `git`, `node` 22, `cargo` (the toolchain in `rust/rust-toolchain.toml`), `cc`, `curl`, `jq` and
   gitleaks 8.19 or newer (older ones have no `gitleaks git`). Set `RCM_CHROME` in the preset when
   the worker has Chrome; without it the browser tests may be skipped, and the summary says so.
 
@@ -55,13 +55,16 @@ and `gitleaks` over the whole history. It is for a Linux worker, WSL2 included.
 |---|---|
 | 0 | every selected stage passed |
 | 1 | a check failed; the job stops there, names the stage, and lists the checks that did not run |
-| 75 | the machine could not run the checks: a missing tool, a failed `venv`, `pip` or crate download, a killed process. It says nothing about the code |
+| 75 | the machine could not run the checks: a missing tool, a failed `venv`, `pip` or crate download, a check killed with SIGKILL. It says nothing about the code |
 
 The job runs as the worker's user, so the script gives it a `HOME`, XDG folders and `TMPDIR` of its
 own under `/tmp`, removes them at the end, and drops every `RCM_*` variable except `RCM_CI_STEPS`,
-`RCM_CI_PYTHON` and `RCM_CHROME`. This prevents accidents; it is not a sandbox. By hand, pick stages
-with `RCM_CI_STEPS` (`lint`, `test`, `web`, `mutcheck`, `smoke`, `secrets`; the virtual environment
-is made when one of them needs it):
+`RCM_CI_PYTHON` and `RCM_CHROME`. This prevents accidents; it is not a sandbox: a few tests make and
+remove a folder under the account's real home, and the Rust toolchain stays in the account's
+`~/.rustup`. A job killed before it can clean up leaves its `/tmp/rcmci.*` folder behind.
+
+By hand, pick stages with `RCM_CI_STEPS` (`lint`, `test`, `web`, `mutcheck`, `smoke`, `secrets`; the
+virtual environment is made when one of them needs it):
 
 ```sh
 RCM_CI_STEPS=lint,web bash scripts/ci/linux_checks.sh
