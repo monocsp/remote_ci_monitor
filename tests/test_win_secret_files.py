@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ import remote_ci_monitor
 from remote_ci_monitor import config, submissions, winapi, winfiles
 from remote_ci_monitor.config import ConfigError, load_client_config, load_worker_config
 from remote_ci_monitor.core import winrules
+from remote_ci_monitor.pair_state import PairStateWriter, read_pair_state
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -361,6 +363,121 @@ def test_a_state_file_that_is_missing_or_broken_is_started_again(windows, tmp_pa
         assert saved(path) == [1]
 
 
+# ── 짝짓기 상태 ─────────────────────────────────────────────────────────────
+
+
+def state_writer(data: Path, **kw) -> tuple[PairStateWriter, list[str]]:
+    logs: list[str] = []
+    return PairStateWriter(data, PAIR_ID, log=logs.append, pid=4242, **kw), logs
+
+
+def state_file(data: Path) -> Path:
+    return data / "pair-state" / f"{PAIR_ID}.json"
+
+
+def test_nw46_the_pair_state_is_read_back_as_it_was_written(windows, tmp_path):
+    data = tmp_path / "data"
+    writer, logs = state_writer(data, process_start="win:133")
+    writer.start(thread=False)
+    writer.update(dialed="192.0.2.10:8787", registration="retrying", reason="hello_no_answer")
+    writer.terminal("token_rejected")
+    path = state_file(data)
+    assert read_pair_state(data, PAIR_ID) == ("ok", writer.snapshot())
+    assert b"\r" not in path.read_bytes() and logs == []
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+    # 다음 프로세스가 앞 프로세스의 종료 증거를 이어받는다
+    after, logs = state_writer(data)
+    after.start(thread=False)
+    assert after.snapshot()["last_terminal"]["reason"] == "token_rejected" and logs == []
+
+
+def test_nw46_line_ends_are_written_as_they_are(windows, tmp_path):
+    """`O_BINARY` 없이 쓰면 Windows 가 줄 끝을 바꾼다(F10). 지금의 문서는 한 줄이라 따로 본다."""
+    writer, _ = state_writer(tmp_path)
+    writer._write_atomic(b"one\ntwo\n")
+    assert state_file(tmp_path).read_bytes() == b"one\ntwo\n"
+
+
+def test_nw12_the_pair_state_is_made_private(windows, tmp_path):
+    writer, _ = state_writer(tmp_path)
+    writer.write()
+    for target in (state_file(tmp_path), state_file(tmp_path).parent):
+        assert winapi.read_sddl(target).startswith(f"O:{winapi.user_sid()}D:P")
+        assert winfiles.private_problem(target) is None
+
+
+def test_a_pair_state_that_was_never_written_is_missing(windows, tmp_path):
+    assert read_pair_state(tmp_path / "data", PAIR_ID) == ("missing", None)
+    winfiles.make_private_folder(tmp_path / "pair-state")
+    assert read_pair_state(tmp_path, PAIR_ID) == ("missing", None)
+
+
+@pytest.mark.parametrize("which", ["file", "folder"])
+def test_nw43_a_pair_state_others_can_open_is_not_read(windows, tmp_path, which):
+    writer, logs = state_writer(tmp_path)
+    writer.start(thread=False)
+    assert read_pair_state(tmp_path, PAIR_ID)[0] == "ok"
+    path = state_file(tmp_path)
+    windows.open_to_users(path if which == "file" else path.parent)
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+
+
+def test_nw44_a_pair_state_whose_access_list_cannot_be_read_is_not_read(
+    windows, tmp_path, monkeypatch
+):
+    writer, logs = state_writer(tmp_path)
+    writer.start(thread=False)
+    before = state_file(tmp_path).read_bytes()
+    unreadable(monkeypatch)
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+    writer.write()
+    assert state_file(tmp_path).read_bytes() == before
+    assert len(logs) == 1 and "access list cannot be read (WinError 5)" in logs[0]
+
+
+def test_an_open_state_folder_is_not_written_to_and_the_log_says_how_to_fix_it(windows, tmp_path):
+    folder = tmp_path / "pair-state"
+    winfiles.make_private_folder(folder)
+    windows.open_to_users(folder)
+    writer, logs = state_writer(tmp_path)
+    writer.write()
+    assert list(folder.iterdir()) == []
+    assert len(logs) == 1 and USERS in logs[0] and f'icacls "{folder}"' in logs[0]
+
+
+@pytest.mark.parametrize(
+    "content", [b"{not json", b"[]", b'{"v": 1, "pair_id": "x"}', b" " * 65537]
+)
+def test_a_private_file_that_is_not_a_pair_state_is_not_read(windows, tmp_path, content):
+    winfiles.make_private_folder(tmp_path / "pair-state")
+    winfiles.write_private(state_file(tmp_path), content)
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+
+
+def test_a_folder_in_the_place_of_the_pair_state_is_not_read(windows, tmp_path):
+    winfiles.make_private_folder(tmp_path / "pair-state")
+    winfiles.make_private_folder(state_file(tmp_path))
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+
+
+@pytest.mark.parametrize("which", ["file", "folder"])
+def test_a_pair_state_behind_a_link_is_neither_read_nor_written(
+    windows, tmp_path, monkeypatch, which
+):
+    """정션은 `stat` 으로 보면 폴더라 `is_reparse` 에 묻는다. 진짜 정션은 아래에서 본다."""
+    writer, logs = state_writer(tmp_path)
+    writer.start(thread=False)
+    path = state_file(tmp_path)
+    link = path if which == "file" else path.parent
+    real = winfiles.is_reparse
+    monkeypatch.setattr(winfiles, "is_reparse", lambda p: Path(p) == link or real(p))
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+    if which == "folder":
+        before = path.read_bytes()
+        writer.write()
+        assert path.read_bytes() == before and "a link or not a folder" in logs[0]
+
+
 # ── 여기부터 진짜 Windows ────────────────────────────────────────────────────
 
 
@@ -473,3 +590,70 @@ def test_nw45_two_processes_saving_at_once_keep_every_entry(tmp_path):
                 saver.kill()
                 saver.communicate()
     assert sorted(saved(path)) == [*range(100, 125), *range(200, 225)]
+
+
+@windows_only
+def test_nw12_the_pair_state_lets_only_me_and_the_system_in(tmp_path):
+    data = open_folder(tmp_path / "open")
+    writer, logs = state_writer(data)
+    writer.start(thread=False)
+    writer.write()
+    assert_only_me_and_the_system(state_file(data))
+    assert_only_me_and_the_system(state_file(data).parent)
+    assert logs == []
+
+
+@windows_only
+def test_nw43_the_icacls_line_lets_the_pair_state_be_read_again(windows, tmp_path):
+    writer, logs = state_writer(tmp_path)
+    writer.start(thread=False)
+    path = state_file(tmp_path)
+    windows.open_to_users(path)
+    assert read_pair_state(tmp_path, PAIR_ID) == ("unreadable", None)
+    run_fix(winfiles.private_fix(path))
+    assert read_pair_state(tmp_path, PAIR_ID)[0] == "ok"
+    windows.open_to_users(path.parent)
+    writer.write()
+    run_fix(logs[0])  # 워커의 로그가 안내한 줄
+    assert read_pair_state(tmp_path, PAIR_ID)[0] == "ok"
+
+
+@windows_only
+def test_a_state_folder_that_is_a_junction_is_neither_read_nor_written(tmp_path):
+    elsewhere, data = tmp_path / "elsewhere", tmp_path / "data"
+    writer, _ = state_writer(elsewhere)
+    writer.start(thread=False)
+    before = state_file(elsewhere).read_bytes()
+    data.mkdir()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(data / "pair-state"), str(elsewhere / "pair-state")],
+        check=True,
+        capture_output=True,
+    )
+    assert read_pair_state(data, PAIR_ID) == ("unreadable", None)
+    writer, logs = state_writer(data)
+    writer.write()
+    assert state_file(elsewhere).read_bytes() == before and "a link" in logs[0]
+
+
+@windows_only
+def test_a_reader_always_sees_a_whole_pair_state(tmp_path):
+    """바꾸는 순간에는 열기가 막힌다. 그것을 「못 읽음」으로 답하면 멀쩡한 워커가 이상해 보인다."""
+    writer, logs = state_writer(tmp_path)
+    writer.start(thread=False)
+    done = threading.Event()
+
+    def write() -> None:
+        try:
+            for _ in range(100):
+                writer.write()
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    seen: set[str] = set()
+    while not done.is_set():
+        seen.add(read_pair_state(tmp_path, PAIR_ID)[0])
+    thread.join()
+    assert seen == {"ok"} and logs == []

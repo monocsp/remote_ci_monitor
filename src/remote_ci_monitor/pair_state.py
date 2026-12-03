@@ -10,6 +10,8 @@
 
 비밀은 싣지 않는다 — 토큰 · `pair_secret` · K · 코드 · 세션 id · nonce · `pair_reject_mac` 값은
 없다. 세션은 sha256 앞 12자(`session_tag`)만 싣는다. `pair_id` 는 hello 가 평문으로 보내는 값이다.
+
+Windows 에는 uid 와 0600 이 없어 접근 목록을 본다(`winfiles`, docs/m5y-workplan.md §4.6).
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor.config import read_private
 
 PAIR_STATE_DIR = "pair-state"
 #: 판정이 바뀌지 않아도 다시 쓰는 간격 — 끝내는 중에도 돈다
@@ -155,12 +160,34 @@ def state_path(data_path: Path, pair_id: str) -> Path:
 # ── 읽기 ────────────────────────────────────────────────────────────────────
 
 
+def _read_windows(folder: Path, pair_id: str) -> tuple[str, dict[str, Any] | None]:
+    """Windows 의 `read_pair_state`. uid 와 0600 대신 폴더와 파일의 접근 목록을 본다."""
+    path = folder / f"{pair_id}.json"
+    try:
+        for target, is_kind in ((folder, stat.S_ISDIR), (path, stat.S_ISREG)):
+            if not is_kind(os.lstat(target).st_mode) or winfiles.is_reparse(target):
+                return "unreadable", None
+        if winfiles.private_problem(folder) is not None:
+            return "unreadable", None
+        raw = read_private(path, PAIR_STATE_MAX_BYTES + 1)
+        doc = json.loads(raw.decode("utf-8")) if len(raw) <= PAIR_STATE_MAX_BYTES else None
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError, RecursionError):
+        return "unreadable", None
+    if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("pair_id") != pair_id:
+        return "unreadable", None
+    return "ok", doc
+
+
 def read_pair_state(
     data_path: Path, pair_id: str, *, euid: int | None = None
 ) -> tuple[str, dict[str, Any] | None]:
     """(`missing` · `unreadable` · `ok`, 문서). 링크 · 보통 파일 아님 · 0600 아님 · 소유 uid 가 읽는
     사람의 유효 uid 가 아님(폴더도) · JSON 아님 · `v` ≠ 1 · `pair_id` 가 다름은 모두 `unreadable`
     이다(읽는 표 2번 행). `euid` 는 시험이 다른 소유자를 흉내 낼 때 준다."""
+    if winapi.IS_WINDOWS:
+        return _read_windows(Path(data_path) / PAIR_STATE_DIR, pair_id)
     me = os.geteuid() if euid is None else euid
     folder = Path(data_path) / PAIR_STATE_DIR
     path = folder / f"{pair_id}.json"
@@ -496,6 +523,18 @@ class PairStateWriter:
     def _write_atomic(self, data: bytes) -> None:
         folder = self.folder
         self.data_path.mkdir(parents=True, exist_ok=True)
+        if winapi.IS_WINDOWS:
+            with contextlib.suppress(FileExistsError):
+                winfiles.make_private_folder(folder)
+            if winfiles.is_reparse(folder) or not folder.is_dir():
+                raise _NotOurs("the folder is a link or not a folder")
+            problem = winfiles.private_problem(folder)
+            if problem is not None:
+                raise _NotOurs(
+                    f"the folder is not private: {problem} — run {winfiles.private_fix(folder)}"
+                )
+            winfiles.write_private(folder / f"{self.pair_id}.json", data)
+            return
         with contextlib.suppress(FileExistsError):
             os.mkdir(folder, 0o700)
         st = os.lstat(folder)
