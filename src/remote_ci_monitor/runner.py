@@ -259,15 +259,16 @@ def windows_tool(
     """Windows 에서 `name` 이 뜰 파일의 절대 경로, 없으면 None(결정 458). 검사와 실행이 같이 쓴다.
 
     도구 이름은 잡의 PATH 에 적힌 절대 폴더에서만, PATHEXT 순서로 찾는다. 현재 폴더와 PATH 의 상대
-    칸은 안 본다 — `shutil.which` 와 `CreateProcess` 는 둘 다 다르게 찾는다(M4). 폴더가 든
-    이름(`tools\\build.cmd`)은 `cwd`(잡의 워크스페이스) 기준이다. 그 이름 그대로인 파일은 확장자가
-    PATHEXT 에 없어도 준다 — 띄울 수 없는 파일(`.sh`)이라는 말은 Windows 가 한다."""
+    칸은 안 본다 — `shutil.which` 와 `CreateProcess` 는 둘 다 다르게 찾는다(M4). 이름만 같은
+    파일(`_is_stand_in`)도 건너뛰고 다음 폴더를 본다. 폴더가 든 이름(`tools\\build.cmd`)은
+    `cwd`(잡의 워크스페이스) 기준이다. 그 이름 그대로인 파일은 확장자가 PATHEXT 에 없어도 준다
+    — 띄울 수 없는 파일(`.sh`)이라는 말은 Windows 가 한다."""
     pathext = winrules.env_get(env, "PATHEXT")
     if not any(c in name for c in "\\/:"):
         folders = winrules.env_get(env, "PATH") or ""
         # mutcheck: win-tool-found-in-cwd
         candidates = winrules.tool_candidates(name, folders, pathext)
-        return next((path for path in candidates if _is_file(path)), None)
+        return next((p for p in candidates if _is_file(p) and not _is_stand_in(p)), None)
     full = name if cwd is None else ntpath.normpath(ntpath.join(os.fspath(cwd), name))
     drive, rest = ntpath.splitdrive(full)
     if not drive or rest[:1] not in ("\\", "/"):
@@ -276,6 +277,32 @@ def windows_tool(
     names = [full + extension for extension in extensions]
     names.insert(0 if full.lower().endswith(extensions) else len(names), full)
     return next((path for path in names if _is_file(path)), None)
+
+
+#: 도구 이름으로 놓이지만 그 도구가 아닌 앱 별칭의 패키지(소문자)
+_WSL_PACKAGE = "microsoftcorporationii.windowssubsystemforlinux_8wekyb3d8bbwe"
+_STORE_STUB_PACKAGE = "microsoft.desktopappinstaller_8wekyb3d8bbwe"
+
+
+def _is_stand_in(path: str) -> bool:
+    """PATH 에서 찾은 파일이 이름만 같고 그 도구가 아닌 것으로 **알려진** 파일인가(Windows 11).
+
+    `bash`: WSL 을 여는 `System32\\bash.exe` 와 앱 별칭. 잡을 다른 파일 시스템에서 `RCM_*` 없이
+    돌린다. `python`: 스토어를 광고하고 9009 로 끝나는 앱 별칭. 스토어에서 깐 진짜 파이썬도 같은
+    자리의 별칭이라 자리가 아니라 패키지로 가린다. 읽지 못하면 그 도구로 친다."""
+    folder, name = ntpath.split(ntpath.normpath(path).lower())
+    if name.startswith("bash."):
+        package = _WSL_PACKAGE
+        if ntpath.basename(folder) == "system32":  # mutcheck: win-wsl-launcher-is-bash
+            return True
+    elif name.startswith("python"):
+        package = _STORE_STUB_PACKAGE
+    else:
+        return False
+    try:
+        return winapi.app_alias_package(path).lower() == package
+    except OSError:
+        return False
 
 
 def missing_note(name: str, env: Mapping[str, str]) -> str | None:

@@ -566,6 +566,59 @@ def test_the_commands_of_rcm_find_git_the_same_way(on_windows, monkeypatch):
     assert runner.find_tool("git", "C:\\git;.") == "C:\\git\\git.exe"
 
 
+APPS = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps"
+WSL = "MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe"
+APP_INSTALLER = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe"
+STORE_PYTHON = "PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0"
+
+
+def aliases(monkeypatch, **packages: str) -> None:
+    """`WindowsApps` 의 앱 별칭과 그 별칭이 여는 패키지. 나머지 파일은 별칭이 아니다."""
+    known = {f"{APPS}\\{name}.exe": package for name, package in packages.items()}
+
+    def package(path):
+        if path not in known:
+            raise api_error(4390)
+        return known[path]
+
+    monkeypatch.setattr(winapi, "app_alias_package", package, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("folder", "launcher"),
+    [
+        ("C:\\Windows\\System32", "C:\\Windows\\System32\\bash.exe"),
+        ("c:/WINDOWS/system32/", "c:/WINDOWS/system32/bash.exe"),
+        (APPS, f"{APPS}\\bash.exe"),
+    ],
+)
+def test_the_wsl_launcher_is_not_the_bash_a_job_needs(on_windows, monkeypatch, folder, launcher):
+    """그 `bash` 는 잡을 다른 파일 시스템에서 `RCM_*` 없이 돌린다(결정 448 · 458)."""
+    aliases(monkeypatch, bash=WSL)
+    files(monkeypatch, launcher, "C:\\git\\bin\\bash.exe")
+    assert runner.measure_tools(("bash",), {"PATH": folder}) == (["bash"], [])
+    assert runner.missing_tools(("bash.exe",), {"PATH": folder}) == ["bash.exe"]
+    found = runner.windows_tool("bash", {"PATH": f"{folder};C:\\git\\bin"})
+    assert found == "C:\\git\\bin\\bash.exe"
+
+
+def test_the_python_that_only_opens_the_store_is_not_a_python(on_windows, monkeypatch):
+    aliases(monkeypatch, python=APP_INSTALLER, python3=APP_INSTALLER, winget=APP_INSTALLER)
+    files(monkeypatch, *(f"{APPS}\\{n}.exe" for n in ("python", "python3", "winget")))
+    asked = ("python", "python3", "winget")  # `winget` 은 같은 패키지의 진짜 도구다
+    assert runner.measure_tools(asked, {"PATH": APPS}) == (["python", "python3"], [])
+    files(monkeypatch, f"{APPS}\\python3.exe", "C:\\py\\python3.exe")
+    assert runner.find_tool("python3", f"{APPS};C:\\py") == "C:\\py\\python3.exe"
+
+
+def test_a_python_installed_from_the_store_is_a_python(on_windows, monkeypatch):
+    """같은 자리의 같은 꼴이지만 진짜다. 무엇인지 읽지 못한 파일도 있는 도구로 친다."""
+    aliases(monkeypatch, python=STORE_PYTHON)
+    files(monkeypatch, f"{APPS}\\python.exe", f"{APPS}\\python3.exe")
+    for name in ("python", "python3"):
+        assert runner.windows_tool(name, {"PATH": APPS}) == f"{APPS}\\{name}.exe"
+
+
 # ── 공개 문구의 경로 ─────────────────────────────────────────────────────────
 
 
@@ -818,6 +871,43 @@ def test_nw41_a_real_cmd_is_started_from_the_path_of_the_job(tmp_path, monkeypat
     result, text = real(tmp_path, ["mytool", "a b"], env=path, requires=("mytool",))
     assert result.rc == 3
     assert f"{tools / 'mytool.cmd'};a b;" in text
+
+
+def make_alias(path: Path, package: str) -> None:
+    """Windows 가 만드는 것과 같은 앱 별칭(빈 파일 + 재분석 정보)."""
+    import ctypes
+    import msvcrt
+
+    path.write_bytes(b"")
+    text = "\0".join([package, f"{package}!App", "C:\\nowhere\\app.exe", "0", ""])
+    body = (3).to_bytes(4, "little") + text.encode("utf-16-le")
+    data = (0x8000001B).to_bytes(4, "little") + len(body).to_bytes(4, "little") + body
+    fd = os.open(path, os.O_RDWR)
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+        done = ctypes.byref(ctypes.c_uint32())
+        control = ctypes.WinDLL("kernel32").DeviceIoControl
+        assert control(handle, 0x900A4, data, len(data), None, 0, done, None)
+    finally:
+        os.close(fd)
+
+
+@windows_only
+def test_a_real_alias_tells_which_package_it_opens(tmp_path):
+    apps, tools = tmp_path / "apps", tmp_path / "tools"
+    for folder in (apps, tools):
+        folder.mkdir()
+    for name, package in [("bash", WSL), ("python3", APP_INSTALLER), ("python", STORE_PYTHON)]:
+        make_alias(apps / f"{name}.exe", package)
+        (tools / f"{name}.exe").write_bytes(b"")
+    names = ("bash", "python3", "python")
+    assert runner.measure_tools(names, {"PATH": str(apps)}) == (["bash", "python3"], [])
+    found = [runner.windows_tool(name, {"PATH": f"{apps};{tools}"}) for name in names]
+    assert found == [
+        str(tools / "bash.exe"),
+        str(tools / "python3.exe"),
+        str(apps / "python.exe"),
+    ]
 
 
 @windows_only
