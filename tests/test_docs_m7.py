@@ -78,3 +78,13 @@ def test_the_changelog_says_what_a_user_sees():
     unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
     assert "A job is no longer sent to a machine that cannot run it" in unreleased
     assert "`[presets.needs]`" in unreleased
+
+
+def test_the_section_states_the_bounds_the_pool_rule_and_the_rollback_note():
+    """2라운드 — 위 값 · 풀로 낸 잡의 차례 · `held by load` 의 범위 · 되돌리기 전에 지울 것."""
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    assert "up to 1,000,000" in text and "`inf`" in text
+    assert "`rcm run --pool`" in text and "a failed check holds it" in text
+    assert "A machine without a GPU" in text and "never frees up" in text
+    assert "remove it before rolling back" in text
+    assert "`rcm doctor` shows a preset whose script or repository is missing" in text

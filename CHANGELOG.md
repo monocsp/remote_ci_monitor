@@ -20,7 +20,11 @@ of a key bumps that number and is listed here.
   most that busy). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
   capable machine`. A `pool` preset is not held back by any of these. Workers report a new
   top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
-  `GET /worker/spec` lists `paths` per preset. The server also keeps when each remote lane last
+  `GET /worker/spec` lists `paths` per preset. A job you send to a pool with `rcm run --pool` is
+  still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
+  true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
+  calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
+  before rolling back to an older build, which refuses the table. The server also keeps when each remote lane last
   asked for a job, and has a CPU state function with the same rules as the load gate; both are for
   the next steps and show nothing yet. See
   [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
