@@ -24,6 +24,7 @@ from remote_ci_monitor.config import parse_preset
 from remote_ci_monitor.core.admission import Hold
 from remote_ci_monitor.core.model import SUCCEEDED
 from test_server import PRESETS, Server, sh
+from test_server_m5n import M5nServer
 from test_status_schema import POOL_KEYS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -246,3 +247,25 @@ def test_dv63_a_pool_known_only_from_its_history_has_no_line(srv):
     assert lines(doc) == {}
     register(srv, "build-01")  # 워커가 생기면 그때부터 줄이 있다
     assert lines(status_doc(srv)) == {"linux": "linux · build-01 대기 · 작업 없음"}
+
+
+def test_a_running_any_capable_job_is_in_the_pool_that_took_it_and_the_line_is_gone(tmp_path):
+    """기본 풀에서 기다리던 any-capable 작업을 linux 워커가 집으면 그 작업은 `linux` 의 큐에 있다.
+    일하는 워커의 풀을 「작업 없음」이라고 말하지 않는다."""
+    s = M5nServer(tmp_path)
+    try:
+        s.reported("build-02", pool="linux")  # 도구 보고까지 해야 any-capable 작업을 받는다
+        job = s.queued("anywhere")
+
+        def queues(doc: dict[str, Any]) -> dict[str, list[tuple[int, str]]]:
+            return {p["name"]: [(r["id"], r["state"]) for r in p["queue"]] for p in doc["pools"]}
+
+        doc = status_doc(s)
+        assert queues(doc) == {"default": [(job, "queued")], "linux": []}
+        assert lines(doc) == {"linux": "linux · build-02 대기 · 작업 없음"}
+        assert s.claimed("build-02") == job
+        doc = status_doc(s)
+        assert queues(doc) == {"default": [], "linux": [(job, "running")]}
+        assert lines(doc) == {}
+    finally:
+        s.close()

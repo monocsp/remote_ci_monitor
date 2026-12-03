@@ -111,6 +111,23 @@ def test_the_line_sits_under_the_pools_with_jobs_and_above_the_schedule(srv, tmp
         assert got["order"] == ["qwrap", "pool-h", "qwrap", "pool-empty", "sched"]
 
 
+def test_a_pool_with_only_a_scheduled_job_has_its_line_and_the_schedule_is_below(srv, tmp_path):
+    """예약된 작업은 `queue` 가 아니라 `scheduled` 에 있다. 그래서 줄이 나오고(§4.9 는 `queue` 만
+    본다) 그 작업은 바로 아래 예약 절에 보인다."""
+    register(srv, "build-01")
+    job = _submit_tree(srv, "alice", "cd" * 32, preset="lin", start_in_seconds=3600)
+    (linux,) = [p for p in status_doc(srv)["pools"] if p["name"] == "linux"]
+    assert linux["queue"] == [] and [j["id"] for j in linux["scheduled"]] == [job]
+    with Chrome(tmp_path / "chrome", window="1240,900") as c:
+        got = queue_area(c, srv)
+        assert [(x["pool"], x["text"]) for x in got["lines"]] == [
+            ("linux", "linux · build-01 대기 · 작업 없음")
+        ]
+        assert got["order"] == ["empty", "pool-empty", "sched"]
+        rows = "[...document.querySelectorAll('[data-queue-body] > .sched [data-scheduled]')]"
+        assert c.eval(f"{rows}.map((e) => e.dataset.scheduled)") == [str(job)]
+
+
 def test_dv65_a_pool_whose_queue_was_not_read_is_a_red_band_not_no_jobs(srv, tmp_path, monkeypatch):
     register(srv, "build-01")
     real = srv.app.status
