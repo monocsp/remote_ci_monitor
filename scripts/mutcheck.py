@@ -1037,7 +1037,6 @@ MUTANTS = (
             "    manifest = _validated(doc)\n"
             "    if links_escape(manifest):\n"
             '        raise CacheFallback("a link points outside the workspace")\n'
-            "    return manifest\n"
         ),
         new=(
             "    from remote_ci_monitor.core.manifest import ManifestFile, ManifestLink\n"
@@ -1047,7 +1046,7 @@ MUTANTS = (
             '        for f in doc["files"]\n'
             "    )\n"
             '    links = tuple(ManifestLink(x["path"], x["target"]) for x in doc["links"])\n'
-            "    return Manifest(files=files, links=links, total_bytes=0)\n"
+            "    manifest = Manifest(files=files, links=links, total_bytes=0)\n"
         ),
         tests=(
             TC + "test_sh66_a_bad_manifest_falls_back_and_writes_nothing_outside_the_workspace",
@@ -1130,6 +1129,106 @@ MUTANTS = (
         old="        if self._max is not None and self._seen > self._max:\n",
         new="        if False:\n",
         tests=(WR + "test_sh26_the_worker_client_refuses_an_answer_bigger_than_the_bound",),
+    ),
+    # ── M11 PR2 검토 1라운드 ──
+    Mutant(
+        # manifest · blob 전송이 자리를 잡지 않는다 — 읽지 않는 받는 쪽이 서버의 요청 자리를 다 쓴다
+        name="blob-transfer-slots-skipped",
+        path="src/remote_ci_monitor/server.py",
+        old="        if not self.app.blob_slots.acquire(blocking=False):\n",
+        new="        if False:\n",
+        tests=(WR + "test_sh89_manifest_and_blob_answers_take_a_limited_transfer_slot",),
+    ),
+    Mutant(
+        # 목록 답을 10초 요청 시한으로 보낸다 — 느린 회선에서 반쯤 보내다 끊겨 매 잡이 tar 로 간다
+        name="manifest-sent-under-request-timeout",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            self.connection.settimeout(UPLOAD_TIMEOUT)\n"
+            "            try:\n"
+            "                self.wfile.write(body)\n"
+        ),
+        new="            try:\n                self.wfile.write(body)\n",
+        tests=(WR + "test_sh89_the_manifest_answer_is_sent_under_the_upload_timeout",),
+    ),
+    Mutant(
+        # 읽은 manifest 를 잡마다 들어 두지 않는다 — 요청마다 20만 항목을 다시 읽는다
+        name="manifest-parse-not-kept",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        if kept is not None and kept[0] == stamp:\n",
+        new="        if False:\n",
+        tests=(WR + "test_sh64_the_parsed_manifest_is_kept_for_a_moment_per_job",),
+    ),
+    Mutant(
+        # 정리되지 않은 링크도 캐시 길로 받는다 — 같은 잡이 길에 따라 다른 링크를 본다
+        name="cache-takes-unnormalized-links",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="        if posixpath.normpath(link.target) != link.target:\n",
+        new="        if False:\n",
+        tests=(TC + "test_sh66_a_link_target_not_in_normal_form_uses_the_tar_path",),
+    ),
+    Mutant(
+        # 캐시 자리의 보통 파일이 아닌 것(폴더)을 치우지 않는다 — 그 blob 이 영영 tar 로 간다
+        name="cache-leaves-odd-blob-slot",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="        self._clear(path)\n        return False\n",
+        new="        return False\n",
+        tests=(TC + "test_sh25_a_blob_place_taken_by_something_else_is_cleared_and_fetched_again",),
+    ),
+    Mutant(
+        # 503 에 다시 묻지 않는다 — 전송 자리가 잠깐 찬 것만으로 캐시 길을 버린다
+        name="cache-busy-not-retried",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old="                if e.status != 503 or delay is None:\n",
+        new="                if True:\n",
+        tests=(TC + "test_sh51_a_busy_server_is_asked_again_shortly_and_the_cache_path_goes_on",),
+    ),
+    Mutant(
+        # 끝내 안 풀리는 503 을 끊김으로 올린다 — 다른 워커의 전송 때문에 이 잡이 lost 가 된다
+        name="cache-busy-is-unreachable",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old=(
+            "                if e.status == 0:  # 끊김은 되돌아가기보다 먼저 본다(lost, 결정 259)\n"
+        ),
+        new="                if e.status in (0, 503):\n",
+        tests=(TC + "test_sh51_a_server_that_stays_busy_ends_in_the_whole_tar_not_in_lost",),
+    ),
+    Mutant(
+        # 잘린 목록 본문을 끊김으로 올리지 않는다
+        name="manifest-cutoff-not-a-drop",
+        path="src/remote_ci_monitor/client.py",
+        old="        if said and said.isdigit() and len(raw) < int(said):\n",
+        new="        if False:\n",
+        tests=(WR + "test_sh64_a_cut_off_manifest_body_is_a_dropped_connection",),
+    ),
+    Mutant(
+        # 압축을 푼 목록의 크기를 보지 않는다 — 작은 gzip 이 메모리를 채운다
+        name="manifest-gzip-bomb-unbounded",
+        path="src/remote_ci_monitor/client.py",
+        old="            if len(raw) > MAX_MANIFEST_ANSWER or inflate.unconsumed_tail:\n",
+        new="            if False:\n",
+        tests=(
+            WR + "test_sh44_an_older_server_answers_a_plain_manifest_and_a_gzip_bomb_is_refused",
+        ),
+    ),
+    Mutant(
+        # 등록할 때 캐시 폴더를 정리하지 않는다
+        name="cache-tidy-skipped-at-register",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            self._tree_cache_tidy()  # 캐시 폴더의 낡은 것 · ",
+        new="            pass  # ",
+        tests=(TC + "test_registering_tidies_the_cache_folder",),
+    ),
+    Mutant(
+        # 캐시를 끄고도 남은 폴더(소스 조각)를 치우지 않는다
+        name="cache-off-keeps-the-folder",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                elif root.is_dir():\n"
+            "                    shutil.rmtree(root, ignore_errors=True)\n"
+        ),
+        new="                elif root.is_dir():\n                    pass\n",
+        tests=(TC + "test_turning_the_cache_off_removes_the_folder_it_left_behind",),
     ),
     # ── M5p P2 — 보관함의 서버 · HTTP · 보안 (docs/m5p-workplan.md §10) ──
     Mutant(
