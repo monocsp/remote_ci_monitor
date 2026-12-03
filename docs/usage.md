@@ -39,8 +39,8 @@ from the config files that exist, and writes no role anywhere.
 ### On one machine
 
 1. **Write the config.** In a terminal on a machine with no rcm config yet, `rcm` with no
-   arguments asks `No rcm config on this machine yet. Set it up now? (y/n) [y]` and walks you
-   through `rcm setup`. Or give every answer at once:
+   arguments asks `No rcm config on this machine yet. Set it up now? (y/n) [y]` and runs
+   `rcm setup` (which searches the network first, see below). Or give every answer at once:
 
    ```sh
    rcm setup --role coordinator-worker --bind 127.0.0.1 --yes

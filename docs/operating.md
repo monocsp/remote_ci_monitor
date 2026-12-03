@@ -133,11 +133,17 @@ sends nothing), and nobody answering makes **this machine the main**: no questio
 setup writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` would write
 (`lanes = 1`, the default data_dir). Once the files are written it says on stdout that no
 coordinator answered, that a coordinator which is switched off, has `advertise = false`, listens
-only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it
-(delete the config file and run setup again). Just before the write, after the plan, the service
+only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it:
+run the `to remove:` line that setup prints at the end — it stops the service if you started it
+and deletes the config file and the service files, also after you ran the `next —` lines — and
+then run setup again while the other coordinator is on, and it joins that coordinator. Deleting
+only `server.toml` is not enough: an installed service would still refuse the next run. When a
+machine is not made the main on its own, setup says why in one line (what it found, and the flags
+that make it one anyway). Just before the write, after the plan, the service
 scan and the port check, setup searches once more; a coordinator that has appeared since is used
 as above and nothing is written. A search that saw a coordinator in any earlier try is not read
-as "nobody" by a later empty one either. A search
+as "nobody" by a later empty one either, and neither is an answer whose address could not
+be used. A port that cannot be checked counts as a reason to ask. A search
 that is blocked (a send failed, for example `EHOSTUNREACH`, which macOS gives while the Local
 Network permission is not granted) is never read as "nobody": setup searches again after 10
 seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks

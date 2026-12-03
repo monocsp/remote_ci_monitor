@@ -37,8 +37,8 @@ rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 �
 ### 한 머신에서
 
 1. **설정을 쓴다.** rcm 설정이 아직 없는 머신의 터미널에서 인자 없이 `rcm` 을 치면
-   `No rcm config on this machine yet. Set it up now? (y/n) [y]` 라고 묻고 `rcm setup` 으로
-   안내한다. 답을 한 번에 줄 수도 있다.
+   `No rcm config on this machine yet. Set it up now? (y/n) [y]` 라고 묻고 `rcm setup` 을
+   돌린다(그 명령은 먼저 같은 망을 찾는다. 아래 설명). 답을 한 번에 줄 수도 있다.
 
    ```sh
    rcm setup --role coordinator-worker --bind 127.0.0.1 --yes
@@ -1363,7 +1363,7 @@ rcm setup --role worker --knock --server http://macmini.local:8787  # 다른 망
 - **아무도 답하지 않는다.** 찾기가 막힘 없이 끝났는데 아무도 답하지 않으면 이 컴퓨터가 묻지 않고
   메인이 된다. 터미널이 없어도 같다. setup 은 `--role coordinator-worker --bind 0.0.0.0 --advertise`
   가 쓰는 것을 쓰고, 파일을 다 쓴 뒤에 꺼져 있거나 `advertise = false` 이거나 Tailscale 에서만
-  듣거나 다른 서브넷 · VPN 뒤에 있는 코디네이터는 답하지 않는다는 말과 되돌리는 법을 알려 준다.
+  듣거나 다른 서브넷 · VPN 뒤에 있는 코디네이터는 답하지 않는다는 말과 되돌리는 법(setup 이 끝에 찍는 `to remove:` 줄을 그대로 치면 서비스를 켰어도 설정과 서비스 파일이 지워진다)을 알려 준다.
   쓰기 바로 앞에 한 번 더 찾고, 그 사이에 코디네이터가 나타났으면 그 코디네이터를 따르며 아무것도
   쓰지 않는다.
 - **찾기가 막혔다**(macOS 에서 Local Network 허용이 없을 때, 또는 앞서 답하던 코디네이터가 이번엔

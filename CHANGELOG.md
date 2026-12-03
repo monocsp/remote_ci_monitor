@@ -14,7 +14,9 @@ of a key bumps that number and is listed here.
   (`lanes = 1`, the default data_dir) and asks nothing, in a terminal or not. Once the files are
   written it says on stdout that a coordinator which is switched off, has `advertise = false`,
   listens only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to
-  undo it. Right before the write it searches once more, and a coordinator that appeared
+  undo it (run the `to remove:` line setup prints at the end, then run setup again while
+  the other coordinator is on). When a machine is not made the main on its own, setup
+  says why in one line. Right before the write it searches once more, and a coordinator that appeared
   meanwhile is used instead. A blocked search (a send that
   failed, such as `EHOSTUNREACH` while macOS has not granted Local Network) is never read as
   "nobody": setup waits 10 seconds and searches again, twice, then says
