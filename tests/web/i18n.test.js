@@ -81,7 +81,9 @@ test("모든 키가 두 언어에서 비어 있지 않은 문자열을 만든다
     // 버전 목록 · 새 버전 대화상자 · 요약 띠 — 두 스토어 이름은 늘 따로 간다(§11)
     ios: "1.1.0", android: "1.0.0",
     // 바텀시트 — 접힌 머리의 첫 항목 · 상한을 넘긴 칸 이름 · 스크린샷을 말하는 스토어(§4)
-    first: "빌드 없음", field: "키워드", store: "App Store", what: "#643 scenario-qa"
+    first: "빌드 없음", field: "키워드", store: "App Store", what: "#643 scenario-qa",
+    // M7 — 돌 수 있나의 새 판정 글(`place.os_mismatch` · `place.disk_short` …)
+    need: "20 GB", os: "linux"
   };
   LANGS.forEach((lang) => {
     Object.keys(I18N.MESSAGES[lang]).forEach((k) => {
@@ -395,5 +397,80 @@ test("reason.step_over 가 두 인자를 실제로 쓴다 (C-37)", () => {
     const out = I18N.t(lang, "reason.step_over", { step: "build web", n: 3 });
     assert.ok(out.includes("build web"), `${lang}: ${out}`);
     assert.ok(out.includes("3"), `${lang}: ${out}`);
+  });
+});
+
+test("M7 — 돌 수 있나의 새 줄 여덟이 두 언어로 숫자와 이름을 그대로 보인다 (결정 520~523)", () => {
+  const note = (code, detail) => ({ worker: "w", display_name: "linux-01", state: "ineligible", code, detail });
+  const text = (lang, code, detail) =>
+    rcm.placementDetailModel({ placement_detail: [note(code, detail)] }, lang, false).lines[0].text;
+  const cases = [
+    ["os_mismatch", { need: ["darwin"], have: "linux" }, ["darwin", "linux"]],
+    ["script_missing", { names: ["rcm-ci.sh"] }, ["rcm-ci.sh"]],
+    ["repo_not_on_machine", { repo: "app" }, ["app"]],
+    ["needs_secrets", {}, []],
+    ["disk_short", { need_gb: 20, free_gb: 7.5 }, ["7.5 GB", "20 GB"]],
+    ["memory_short", { need_gb: 8, free_gb: 3.1 }, ["3.1 GB", "8 GB"]],
+    ["gpu_busy", { max: 50, util: 99 }, ["99%", "50"]],
+    ["gpu_busy", { max: 50, util: null, note: "no_gpu" }, []],
+    ["facts_missing", { facts: ["disk", "memory"] }, ["disk, memory"]],
+  ];
+  cases.forEach(([code, detail, parts]) => {
+    LANGS.forEach((lang) => {
+      const out = text(lang, code, detail);
+      assert.ok(out.startsWith("linux-01: "), lang + "/" + code + ": " + out);
+      assert.notEqual(out, "linux-01: " + code, lang + "/" + code + " 이 코드 그대로 나온다");
+      parts.forEach((p) => assert.ok(out.includes(p), lang + "/" + code + ": " + out + " 에 " + p + " 가 없다"));
+      assert.ok(!/undefined|NaN|\[object/.test(out), lang + "/" + code + ": " + out);
+    });
+  });
+});
+
+test("M7 — 새 코드 여덟은 머신이 많을 때 집계 한 토막씩을 가진다", () => {
+  const codes = ["os_mismatch", "script_missing", "repo_not_on_machine", "needs_secrets",
+    "disk_short", "memory_short", "gpu_busy", "facts_missing"];
+  const list = codes.map((code, i) => ({ worker: "w" + i, display_name: "m" + i, state: "ineligible", code, detail: {} }));
+  LANGS.forEach((lang) => {
+    const model = rcm.placementDetailModel({ placement_detail: list }, lang, false);
+    assert.equal(model.total, 8);
+    codes.forEach((code) => assert.ok(!model.summary.includes(code), lang + ": " + model.summary + " 에 " + code + " 가 그대로 나온다"));
+    assert.equal(model.summary.split(" · ").length, 8, lang + ": " + model.summary);
+  });
+});
+
+test("M7 2라운드 — held_by_load 줄이 컴퓨터마다의 까닭을 보인다 (검토 2)", () => {
+  const detail = [{ worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 8, free_gb: 3.1 } }];
+  const row = { reason: "held_by_load", placement_detail: detail, estimate: {} };
+  LANGS.forEach((lang) => {
+    const r = rcm.reasonText(row, null, 0, lang);
+    assert.ok(r.text.includes("linux-01: "), lang + ": " + r.text);
+    assert.ok(r.text.includes("3.1 GB"), lang + ": " + r.text);
+  });
+  // 컴퓨터의 까닭이 없는 옛 행(부하 게이트가 레인을 막은 것)은 그대로다
+  LANGS.forEach((lang) => {
+    const plain = rcm.reasonText({ reason: "held_by_load", estimate: {} }, null, 0, lang);
+    assert.ok(!plain.text.includes("linux-01"), lang + ": " + plain.text);
+  });
+});
+
+test("M7 3라운드 — 레인이 막혀 있어도 컴퓨터의 까닭을 같이 보인다 (낮은 지적 6)", () => {
+  const detail = [{ worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 8, free_gb: 3.1 } }];
+  const row = { reason: "held_by_load", placement_detail: detail, estimate: {} };
+  const status = { server: { workers: [{ state: "held", hold_code: "cpu_busy", hold_detail: { cpu_busy: 91 } }] } };
+  LANGS.forEach((lang) => {
+    const r = rcm.reasonText(row, status, 0, lang);
+    assert.ok(r.text.includes("91"), lang + ": " + r.text);
+    assert.ok(r.text.includes("linux-01: "), lang + ": " + r.text);
+  });
+});
+
+test("M7 3라운드 — 필요한 메모리가 컴퓨터 전체보다 큼을 글로 말한다 (Sonnet NS2)", () => {
+  const out = (lang) => rcm.placementDetailModel({ placement_detail: [
+    { worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 100, free_gb: 3.1, exceeds_total: true } },
+  ] }, lang, false).lines[0].text;
+  LANGS.forEach((lang) => {
+    const text = out(lang);
+    assert.ok(text.includes("100 GB"), lang + ": " + text);
+    assert.ok(!text.includes("3.1 GB free") && !text.includes("3.1 GB 남음"), lang + ": " + text);
   });
 });

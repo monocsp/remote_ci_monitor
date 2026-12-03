@@ -310,9 +310,12 @@ def lan_tty(*lines: str) -> Fake:
     return tty(stdin=Stdin(*lines), announcer=Announcer(), clock=Clock(interrupt_at=1.0))
 
 
-def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(servers):
+def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(servers, monkeypatch):
     """IN7: 막힘이면 M8 의 고르기 화면이 그려지지 않는다 — 지금의 역할 질문으로 간다. 찾은 것이
     있어도 막힘이 이긴다(fail-open 금지)."""
+    monkeypatch.setattr(
+        setup, "SEARCH_RETRY_SECONDS", 0.0
+    )  # 시계가 1초에 끊기므로 잠 없이 다시 찾는다
     fake = lan_tty("worker")
     srv = servers(fake)
     search = Search(mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH"))
@@ -321,7 +324,7 @@ def test_in7_a_blocked_search_draws_no_list_and_falls_to_the_role_question(serve
         fake.text
     )  # 역할 질문 뒤 LAN 모드 기다림을 시계가 끊는다
     err = fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 3  # M9 PR1: 신청하는 길도 막히면 같은 간격으로 다시 찾는다
     assert "Which role does this machine take?" in err
     assert row_lines(err) == []
     assert "coordinator:" not in fake.out.getvalue()
@@ -343,7 +346,7 @@ def test_without_a_terminal_a_blocked_search_is_the_old_pass_role_error():
     fake.world.search = search
     assert go(fake, "--knock", "--yes") == 2
     assert "pass --role" in fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 3
 
 
 # ── 역할이 있으면 찾지 않는다 ────────────────────────────────────────────────
@@ -446,26 +449,29 @@ def test_in3_a_plain_setup_in_a_terminal_with_several_asks_and_then_knocks_at_th
     assert doc["server"] == srvs[2].url
 
 
-def test_in1_a_plain_setup_without_a_terminal_is_exit_2_even_with_one_coordinator(servers, cfg):
-    """IN1(§4.3 의 글머리, F103): `--knock` 도 `--pair` 도 없고 터미널도 없으면 한 대여도 종료 2 다.
-    토큰을 건네줄 상대가 없다. 보낸 것도 쓴 것도 없다."""
+def test_in1_a_plain_setup_without_a_terminal_knocks_at_the_one_coordinator(servers, cfg):
+    """IN1 → M9 HO174(약속 R①): `--knock` 도 `--pair` 도 없고 터미널도 없어도 한 대면 그
+    코디네이터에 신청한다. 코드는 stdout 에 보이고 읽는 것이 없다. M8 PR1 은 여기서 종료 2 였다."""
     stdin = Stdin("1")
     fake = Fake(stdin=stdin)
     srv = servers(fake)
     search = Search(found(srv.url))
     fake.world.search = search
-    assert go(fake, "--label", LABEL, "--lanes", "1") == 2, fake.text
+    assert go(fake, "--label", LABEL, "--lanes", "1") == 0, fake.text
     assert search.calls == 1 and stdin.reads == 0
-    assert requests_at(srv) == 0 and files_under(cfg.parent) == []
-    assert "--knock" in fake.err.getvalue()
+    assert srv.knocks and fake.code() is not None
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert doc["server"] == srv.url
 
 
-def test_in1_a_plain_setup_with_yes_is_exit_2_even_in_a_terminal(servers, cfg):
+def test_in1_a_plain_setup_with_yes_knocks_at_the_one_coordinator_even_in_a_terminal(servers, cfg):
+    """IN1 → M9 HO174: `--yes` 도 한 대면 같은 길이다 — 묻는 것이 없으니 거절할 까닭이 없다."""
     fake = tty(stdin=Stdin())
     srv = servers(fake)
     fake.world.search = Search(found(srv.url))
-    assert go(fake, *plain_args("--yes")) == 2, fake.text
-    assert requests_at(srv) == 0 and files_under(cfg.parent) == []
+    assert go(fake, *plain_args("--yes")) == 0, fake.text
+    assert srv.knocks
+    assert (cfg / "worker.toml").exists()
 
 
 def test_in7_a_plain_setup_in_a_terminal_with_a_blocked_search_asks_the_role(servers):
@@ -476,30 +482,35 @@ def test_in7_a_plain_setup_in_a_terminal_with_a_blocked_search_asks_the_role(ser
     fake.world.search = search
     assert go(fake, *plain_args()) == 2, fake.text
     err = fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 3  # M9 PR1: 막힘이면 10초 간격으로 2번 더 찾는다(시계 대역이 민다)
     assert "Which role does this machine take?" in err and row_lines(err) == []
     assert "coordinator URL" in err and "coordinator:" not in fake.out.getvalue()
     assert requests_at(srv) == 0
 
 
-def test_in5_a_plain_setup_in_a_terminal_that_finds_nobody_asks_the_role():
-    """IN5: 옵션 없는 TTY setup 에 아무도 답하지 않는다 — 지금의 역할 질문이다(M9 PR1 이 바꾼다)."""
-    fake = tty(stdin=Stdin("worker"))
+def test_in5_a_plain_setup_in_a_terminal_that_finds_nobody_becomes_the_main_without_asking(cfg):
+    """IN5 → M9 HO17 · HO81: 옵션 없는 TTY setup 에 아무도 답하지 않는다 — 오류가 없으니 묻지 않고
+    이 컴퓨터가 메인이 된다. M8 PR1 은 여기서 역할을 물었다."""
+    stdin = Stdin()
+    fake = tty(stdin=stdin)
     search = Search(mdns.ServerSearch(found=(), error=None))
     fake.world.search = search
-    assert go(fake, *plain_args()) == 2, fake.text
-    assert search.calls == 1
-    assert "Which role does this machine take?" in fake.err.getvalue()
-    assert "coordinator URL" in fake.err.getvalue()
+    assert go(fake, *plain_args()) == 0, fake.text
+    assert search.calls == 2  # 첫 찾기 · 쓰기 직전 찾기
+    assert stdin.reads == 0
+    assert "Which role does this machine take?" not in fake.err.getvalue()
+    assert (cfg / "server.toml").exists()
 
 
-def test_in7_a_plain_setup_without_a_terminal_and_nobody_is_the_old_pass_role_error():
+def test_in7_a_plain_setup_without_a_terminal_and_a_block_after_nobody_is_the_old_pass_role_error():
+    """첫 찾기는 0대, 쓰기 직전 찾기가 막혔다 — 「없다」고 말할 수 없으니 메인이 되지 않고 종료 2 다
+    (M9 HO166). 막힘은 세 번 찾는다."""
     fake = Fake()
     search = Search(mdns.ServerSearch(found=(), error=None), mdns.ServerSearch((), "EPERM"))
     fake.world.search = search
     assert go(fake, *plain_args()) == 2
     assert "pass --role" in fake.err.getvalue()
-    assert search.calls == 1
+    assert search.calls == 4
 
 
 def test_in10_a_plain_setup_with_a_role_or_a_server_never_searches(servers):
@@ -890,7 +901,12 @@ def test_in6_r_over_unlistable_answers_names_the_error_and_never_says_none(serve
     fake.world.search = Search(found(*(s.url for s in srvs)), unlistable)
     assert go(fake, "--knock") == 0, fake.text
     err = fake.err.getvalue()
-    assert "cannot search this network: EADDRNOTAVAIL — the list is unchanged" in err
+    # M9 PR1: 사람이 알 말로 — 망이 막힌 것이 아니라 답한 서버의 주소를 쓸 수 없다
+    assert (
+        "a coordinator answered on this network, but its address cannot be used (EADDRNOTAVAIL)"
+        " — the list is unchanged" in err
+    )
+    assert "cannot search this network" not in err
     assert "None" not in err
 
 
@@ -938,11 +954,6 @@ def test_in2_with_yes_the_refusal_names_yes_not_a_missing_terminal(servers):
     assert go(fake, "--yes") == 2, fake.text
     err = fake.err.getvalue()
     assert "--yes" in err and "no terminal" not in err
-    one = tty(stdin=Stdin())
-    srv = servers(one)
-    one.world.search = Search(found(srv.url))
-    assert go(one, "--yes") == 2, one.text
-    assert "--yes" in one.err.getvalue() and "no terminal" not in one.err.getvalue()
 
 
 def test_in2_the_refusal_counts_the_servers_that_were_cut_off_and_says_so(servers):

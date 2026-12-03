@@ -132,6 +132,7 @@ from remote_ci_monitor.core.render_text import (
     shelf_row,
     source_ident,
     storage_row,
+    submission_reason_head,
     unknown_eta_reason,
     unreachable_cancel_text,
     unreachable_text,
@@ -3461,7 +3462,9 @@ def _no_capable_line(preset: str, resp: dict[str, Any]) -> None:
         return
     if placement.get("eligible_now"):
         return
-    _err(f"{preset}: no capable machine — {blocked_notes_text(placement.get('blocked'))}")
+    # 큐의 이유와 같은 말이다(PK8) — 점검 실패 · 기다리면 풀리는 부하 · 갈 머신 없음
+    head = submission_reason_head(placement.get("blocked"))
+    _err(f"{preset}: {head} — {blocked_notes_text(placement.get('blocked'))}")
 
 
 def _jobs_placement_text(row: dict[str, Any]) -> str:
@@ -5795,8 +5798,12 @@ def cmd_token(args: argparse.Namespace) -> int:
             print(
                 f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} paired from"
             )
+            # 부모가 죽은 브라우저 토큰은 행이 폐기되지 않았어도 이미 401 이다
+            dead = store.dead_browser_tokens()
             for t in store.list_tokens():
                 revoked = f"{t.revoked_at:%Y-%m-%d}" if t.revoked_at else "—"
+                if t.revoked_at is None and t.name in dead:
+                    revoked = "parent-gone"  # mutcheck: token-list-dead-browser-live
                 pool = _pair_text(t.pool, 64) or "—"
                 print(
                     f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked:<11} {pool:<16} "

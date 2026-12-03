@@ -566,8 +566,8 @@ MUTANTS = (
         # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
         name="reuse-reload-gap-open",
         path="src/remote_ci_monitor/server.py",
-        old="            self._config_settling = True\n",
-        new="            self._config_settling = False\n",
+        old="        self._config_settling = True\n",
+        new="        self._config_settling = False\n",
         tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
     ),
     Mutant(
@@ -575,29 +575,21 @@ MUTANTS = (
         name="reload-error-skips-the-bump",
         path="src/remote_ci_monitor/server.py",
         old=(
-            "                try:\n"
-            "                    self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         new=(
-            "                try:\n"
-            "                    if sys.exc_info()[0] is None:\n"
-            "                        self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                if sys.exc_info()[0] is None:\n"
+            "                    self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         tests=(
             RS + "test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once",
         ),
-    ),
-    Mutant(
-        # 두 reload 가 꽂는 구간에서 겹칠 수 있다
-        name="reload-swap-unlocked",
-        path="src/remote_ci_monitor/server.py",
-        old="        with self._reload_lock:\n",
-        new="        if True:\n",
-        tests=(RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",),
     ),
     Mutant(
         # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다
@@ -21502,6 +21494,822 @@ MUTANTS = (
             "tests/test_web_browser_computer.py::test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll",
         ),
         needs_chrome=True,
+    ),
+    Mutant(
+        # 멈춘 뒤에도 켜진 `stopping.wait` 로 쉰다 — 감시 고리가 레인이 끝날 때까지 CPU 를 다 쓴다
+        name="stop-loop-spins-after-stopping",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    self._idle_wait(0.2)  # mutcheck: stop-loop-spins-after-stopping\n"
+        ),
+        new="                    self.stopping.wait(0.2)\n",
+        tests=(
+            "tests/test_worker_stop_spin.py::"
+            "test_stop_spin_the_supervision_loop_rests_while_a_lane_finishes_its_job",
+        ),
+    ),
+    Mutant(
+        # 창을 만드는 자리가 인증한 토큰이 아직 살아 있는지 다시 보지 않는다 — 본문을 붙잡은 사이
+        # 폐기된 관리자 토큰으로도 짝짓기 창이 열린다
+        name="pair-open-skips-opener-recheck",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            if not self.store.token_is_current(opened_by, opener_sha):\n"
+            "                # mutcheck: pair-open-skips-opener-recheck\n"
+        ),
+        new=("            if False:\n                # mutcheck: pair-open-skips-opener-recheck\n"),
+        tests=(
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_token_revoked_while_the_body_is_held_opens_no_window",
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_token_replaced_while_the_body_is_held_opens_no_window",
+        ),
+    ),
+    Mutant(
+        # 잠금을 설정 파일을 읽은 뒤에야 쥔다 — 먼저 읽은 reload 의 옛 설정이 나중에 꽂힌다
+        name="reload-lock-after-the-read",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        with self._reload_lock:  # mutcheck: reload-lock-after-the-read\n"
+            "            return self._reload_config(dry_run=dry_run)\n"
+        ),
+        new=(
+            "        return self._reload_config(dry_run=dry_run)"
+            "  # mutcheck: reload-lock-after-the-read\n"
+        ),
+        # 이 잠금이 꽂는 구간도 지킨다 — 두 reload 가 거기서 겹치지 못한다(M11 의 옛
+        # `reload-swap-unlocked` 가 지키던 규칙, 안쪽 잠금을 없애고 이 변이가 맡는다)
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_a_second_reload_waits_for_the_first_before_it_reads_the_file",
+            RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",
+        ),
+    ),
+    Mutant(
+        # SIGHUP 처리기가 주 스레드에서 reload 를 바로 돈다 — 겹친 신호의 안쪽이 바깥쪽 사이에 낀다
+        name="sighup-reload-runs-inline",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            threading.Thread(\n"
+            "                target=_reload_now, args=(signum,),"
+            ' name="rcm-sighup-reload", daemon=True\n'
+            "            ).start()  # mutcheck: sighup-reload-runs-inline\n"
+        ),
+        new="            _reload_now(signum)  # mutcheck: sighup-reload-runs-inline\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread",
+        ),
+    ),
+    Mutant(
+        # 세대가 지난 `@local` 보고의 값도 기준으로 내준다 — 설정을 바꾼 직후 옛 값이 기준이 된다
+        name="local-ref-ignores-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if report.generation != self.generation:"
+            "  # mutcheck: local-ref-ignores-generation\n"
+        ),
+        new="        if False:  # mutcheck: local-ref-ignores-generation\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_a_local_report_of_an_older_generation_gives_no_reference",
+        ),
+    ),
+    Mutant(
+        # 목록이 부모가 죽은 브라우저 토큰을 표시하지 않는다 — 이미 401 인 토큰이 살아 있어 보인다
+        name="token-list-dead-browser-live",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '                    revoked = "parent-gone"'
+            "  # mutcheck: token-list-dead-browser-live\n"
+        ),
+        new="                    pass  # mutcheck: token-list-dead-browser-live\n",
+        tests=(
+            "tests/test_token_list_dead_browser.py::"
+            "test_token_list_dead_browser_a_browser_token_with_a_revoked_parent_is_marked",
+        ),
+    ),
+    Mutant(
+        # 브라우저 토큰의 부모가 죽었는지 보지 않는다 — 부모가 폐기돼도 창이 열린다
+        name="token-current-ignores-parent",
+        path="src/remote_ci_monitor/store.py",
+        old="        return self._parent_alive(name)  # mutcheck: token-current-ignores-parent\n",
+        new="        return True  # mutcheck: token-current-ignores-parent\n",
+        tests=(
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_browser_token_whose_parent_is_revoked_opens_no_window",
+        ),
+    ),
+    Mutant(
+        # SIGHUP 스레드가 연 DB 연결을 닫지 않는다 — 신호마다 연결이 하나씩 쌓인다
+        name="sighup-thread-keeps-connection",
+        path="src/remote_ci_monitor/server.py",
+        old="            store.close()  # mutcheck: sighup-thread-keeps-connection\n",
+        new="            pass  # mutcheck: sighup-thread-keeps-connection\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open",
+        ),
+    ),
+    Mutant(
+        # reload 뒤 다시 재는 스레드가 연 DB 연결을 닫지 않는다
+        name="measure-thread-keeps-connection",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                self.store.close()  # mutcheck: measure-thread-keeps-connection\n",
+        new="                pass  # mutcheck: measure-thread-keeps-connection\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open",
+        ),
+    ),
+    Mutant(
+        # 스레드를 못 만든 오류가 처리기 밖(주 스레드)으로 나가 서버가 선다
+        name="sighup-start-failure-escapes",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except Exception as e:  # noqa: BLE001"
+            "  # mutcheck: sighup-start-failure-escapes\n"
+        ),
+        new=(
+            "        except KeyError as e:  # noqa: BLE001"
+            "  # mutcheck: sighup-start-failure-escapes\n"
+        ),
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_a_failed_thread_start_in_the_sighup_handler_does_not_stop_the_server",
+        ),
+    ),
+    Mutant(
+        # 설정을 꽂는 틈에도 옛 설정으로 잰 `@local` 값을 기준으로 내준다
+        name="local-ref-ignores-settling",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if self._config_settling:  # mutcheck: local-ref-ignores-settling\n",
+        new="        if False:  # mutcheck: local-ref-ignores-settling\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_no_reference_while_the_new_config_is_being_settled",
+        ),
+    ),
+    # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
+    Mutant(
+        # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
+        name="m9-search-error-read-as-none",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("    if error is not None:  # mutcheck: m9-search-error-read-as-none\n"),
+        new="    if False:  # mutcheck: m9-search-error-read-as-none\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho20_a_blocked_search_three_times_asks_the_role_with_no_default",
+            "tests/test_setup_first_install.py::test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list",
+        ),
+    ),
+    Mutant(
+        # 0대 길에서 역할을 묻는다 — 「설치하면 알아서 된다」 가 사람의 손이 된다
+        name="m9-auto-main-asks",
+        path="src/remote_ci_monitor/setup.py",
+        old="    return _MAIN, _main_args(args)\n",
+        new="    return _ASK, None\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho81_the_first_machine_is_never_asked_anything",
+        ),
+    ),
+    Mutant(
+        # 터미널이 없으면 메인이 되지 않는다 — 설치기(터미널 없음)가 첫 컴퓨터에서 멈춘다
+        name="m9-auto-main-needs-tty",
+        path="src/remote_ci_monitor/setup.py",
+        old="    port = _default_port()\n",
+        new=(
+            "    if not world.interactive():\n"
+            "        return _ASK, None\n"
+            "    port = _default_port()\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho82_without_a_terminal_the_first_machine_still_becomes_the_main",
+        ),
+    ),
+    Mutant(
+        # 막힘 뒤의 다시 찾기를 지운다 — 사람이 Local Network 창을 허용할 틈이 없다
+        name="m9-blocked-no-retry",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if pick.classify(search) != pick.BLOCKED:  # mutcheck: m9-blocked-no-retry\n"
+        ),
+        new="        if True:  # mutcheck: m9-blocked-no-retry\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho83_a_block_that_clears_on_the_retry_and_stays_empty_makes_the_main",
+        ),
+    ),
+    Mutant(
+        # 쓰기 바로 앞의 다시 찾기를 지운다 — 계획하는 동안 뜬 메인을 못 본다
+        name="m9-setup-second-search-skipped",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    search, saw = _search_settled(world)  # mutcheck: m9-setup-second-search-skipped\n"
+        ),
+        new=(
+            "    from remote_ci_monitor import mdns as _m\n"
+            "\n"
+            "    search, saw = _m.ServerSearch(found=(), error=None), False\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho22_the_coordinator_that_appeared_is_the_one_knocked_at",
+            "tests/test_setup_first_install.py::test_ho22_the_second_search_is_the_last_thing_before_the_write",
+        ),
+    ),
+    Mutant(
+        # 자동 메인의 bind 를 LAN 주소로 박는다 — DHCP 가 주소를 바꾸면 서버가 뜨지 못한다
+        name="m9-auto-main-bind-lan",
+        path="src/remote_ci_monitor/setup.py",
+        old='            "bind": "0.0.0.0",  # mutcheck: m9-auto-main-bind-lan\n',
+        new=('            "bind": "192.0.2.10",  # mutcheck: m9-auto-main-bind-lan\n'),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho31_the_auto_main_listens_on_every_address_and_advertises",
+        ),
+    ),
+    Mutant(
+        # WSL 안도 「없다」고 말한다 — NAT 의 WSL 2 는 mDNS 가 안 넘어가 이미 있는 메인을 못 본다
+        name="m9-wsl-becomes-coordinator",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator\n",
+        new="        if False:  # mutcheck: m9-wsl-becomes-coordinator\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho75_inside_wsl_a_search_that_finds_nobody_asks_the_role",
+            "tests/test_setup_first_install.py::test_ho17_first_role_proposal_table",
+        ),
+    ),
+    Mutant(
+        # 쓰기 바로 앞의 찾기가 막혀도 그대로 쓴다 — 막힘을 0대로 읽는 fail-open
+        name="m9-second-search-blocked-writes",
+        path="src/remote_ci_monitor/setup.py",
+        old="    nobody = proposal.kind == core.PROPOSAL_NONE_SEEN and not saw\n",
+        new=(
+            "    nobody = (\n"
+            "        proposal.kind in (core.PROPOSAL_NONE_SEEN, core.PROPOSAL_BLOCK"
+            "ED) and not saw\n"
+            "    )\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_three_times_never_writes_the_main",
+            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_without_a_terminal_is_exit_2",
+        ),
+    ),
+    Mutant(
+        # 터미널이 없으면 한 대도 종료 2 로 끝낸다 — 설치기가 있는 메인에 붙지 못한다
+        name="m9-one-found-exits-2",
+        path="src/remote_ci_monitor/setup.py",
+        old=("    if not asking and kind == pick.SEVERAL:  # mutcheck: m9-one-found-exits-2\n"),
+        new=(
+            "    if not asking and kind == pick.ONE and not explicit:\n"
+            '        raise SetupUsage("a coordinator answered, but there is no one '
+            'to connect")\n'
+            "    if not asking and kind == pick.SEVERAL:  # mutcheck: m9-one-found-"
+            "exits-2\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho174_without_a_terminal_one_coordinator_is_knocked_at_exactly_once",
+            "tests/test_setup_first_install.py::test_ho174_yes_in_a_terminal_also_knocks_at_the_one_found",
+        ),
+    ),
+    Mutant(
+        # 역할 읽기가 찾은 클라이언트 설정(옛 `~/.config/rcm` 자리)이 있어도 메인이 된다
+        name="m9-worker-config-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if roles_here:  # mutcheck: m9-worker-config-becomes-main\n",
+        new="    if False:  # mutcheck: m9-worker-config-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[legacy-home-client-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[env-token-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[env-worker-token-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_a_computer_with_a_worker_config_does_not_silently_become_a_main",
+        ),
+    ),
+    Mutant(
+        # `--config` 가 이미 있는 파일을 가리켜도 메인이 된다 — `--force` 로 남의 설정을 덮는다
+        name="m9-config-target-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if named is not None and os.path.lexists(named):  # mutcheck: m9-c"
+            "onfig-target-becomes-main\n"
+        ),
+        new="    if False:  # mutcheck: m9-config-target-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[config-target-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[config-target-forced-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_force_config_never_replaces_another_roles_config_with_a_main",
+        ),
+    ),
+    Mutant(
+        # 설치된 워커 서비스가 이름표만 달라도 메인이 된다
+        name="m9-installed-service-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if installed:  # mutcheck: m9-installed-service-becomes-main\n",
+        new="    if False:  # mutcheck: m9-installed-service-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[service-other-label-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[service-unreadable-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # 첫 시도가 본 메인을 뒤의 「아무도 없음」이 지운다
+        name="m9-seen-then-nobody-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if saw:  # mutcheck: m9-seen-then-nobody-becomes-main\n",
+        new="        if False:  # mutcheck: m9-seen-then-nobody-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho83_a_coordinator_seen_with_an_error_is_not_forgotten_by_a_later_nobody",
+            "tests/test_setup_first_install.py::test_ho83_answers_lost_to_the_cap_count_as_seen",
+        ),
+    ),
+    Mutant(
+        # darwin · linux 가 아닌 플랫폼(freebsd · sunos)도 묻지 않고 메인이 된다
+        name="m9-other-platform-becomes-main",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "        if platform not in AUTO_MAIN_PLATFORMS:  # mutcheck: m9-other-"
+            "platform-becomes-main\n"
+        ),
+        new="        if False:  # mutcheck: m9-other-platform-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[platform-freebsd-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho23_only_darwin_and_linux_make_a_main_on_their_own",
+        ),
+    ),
+    Mutant(
+        # `--knock` · `--pair` 의 찾기가 막혀도 다시 찾지 않고 까닭도 말하지 않는다
+        name="m9-knock-run-searches-once",
+        path="src/remote_ci_monitor/setup.py",
+        old=("        search, _ = _search_settled(world)\n        kind = pick.classify(search)\n"),
+        new=("        search = _search_world(world)\n        kind = pick.classify(search)\n"),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho20_a_knock_run_retries_a_blocked_search_and_says_why",
+            "tests/test_setup_first_install.py::test_ho20_a_machine_with_settings_retries_a_blocked_search_too",
+        ),
+    ),
+    Mutant(
+        # WSL 환경 변수를 보지 않는다 — 커널 이름에 microsoft 가 없으면 WSL 이 아니다
+        name="m9-wsl-variables-ignored",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    return bool(cli._in_wsl() or os.environ.get("WSL_DISTRO_NAME") or '
+            'os.environ.get("WSL_INTEROP"))\n'
+        ),
+        new="    return bool(cli._in_wsl())\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho75_a_wsl_environment_variable_means_wsl_even_without_the_kernel_word",
+        ),
+    ),
+    Mutant(
+        # `--knock` 만 준 사람이 묻지 않고 메인이 된다 — 연결되려는 사람의 뜻과 반대다
+        name="m9-knock-flag-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old=("    if explicit or reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
+        new=("    if reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_knock_without_a_role_is_never_turned_into_a_main",
+        ),
+    ),
+    Mutant(
+        # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크 포함)이 있어도 메인이 된다
+        name="m9-default-config-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if seen:  # mutcheck: m9-default-config-becomes-main\n",
+        new="    if False:  # mutcheck: m9-default-config-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-worker-toml-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-client-toml-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # `--pool` · `--lanes` · `--by` 를 준 실행이 묻지 않고 메인이 된다
+        name="m9-worker-flag-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "        if getattr(args, name, None) is not None:  # mutcheck: m9-work"
+            "er-flag-becomes-main\n"
+        ),
+        new="        if False:  # mutcheck: m9-worker-flag-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-pool-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-lanes-nobody-asks]",
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-by-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 8787 을 이미 누가 쓰는데도 묻지 않고 메인이 된다
+        name="m9-port-held-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
+        new="    if False:  # mutcheck: m9-port-held-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[port-held-nobody-asks]",
+        ),
+    ),
+    Mutant(
+        # 포트를 쓰는지 알 수 없어도(검사가 None) 묻지 않고 메인이 된다
+        name="m9-port-unknown-becomes-main",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
+        new="    if held:  # mutcheck: m9-port-held-becomes-main\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_a_port_check_that_cannot_tell_asks_instead_of_making_a_main",
+        ),
+    ),
+    Mutant(
+        # 메인이 되었다는 말을 쓰기 전에 한다 — 쓰기가 실패해도 메인이라고 말한다
+        name="m9-announce-before-write",
+        path="src/remote_ci_monitor/setup.py",
+        old='        auto = bool(getattr(args, "auto_main", False))\n',
+        new=(
+            '        auto = bool(getattr(args, "auto_main", False))\n'
+            "        if auto:\n"
+            "            _announce_main(world, plan)\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_a_write_that_fails_never_claims_a_main",
+        ),
+    ),
+    Mutant(
+        # 말을 쓰기와 같은 try 안에서 한다 — 쓴 뒤의 Ctrl-C 가 「아무것도 안 썼다」 가 된다
+        name="m9-announce-inside-write-try",
+        path="src/remote_ci_monitor/setup.py",
+        old="        _write(plan)  # ⑤\n",
+        new=(
+            "        _write(plan)  # ⑤\n        if auto:\n            _announce_main(world, plan)\n"
+        ),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
+        ),
+    ),
+    Mutant(
+        # 메인이 되지 않는 까닭을 말하지 않는다 — 설치기는 「there is no one to ask」 만 본다
+        name="m9-reason-not-told",
+        path="src/remote_ci_monitor/setup.py",
+        old=("                _say(world, _stays_line(reason))  # mutcheck: m9-reason-not-told\n"),
+        new="                pass  # mutcheck: m9-reason-not-told\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[config-target]",
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[service-other-label]",
+            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[flag-pool]",
+        ),
+    ),
+    Mutant(
+        # 쓰기 바로 앞의 찾기 동안 다른 실행이 만든 설정 파일을 덮는다
+        name="m9-free-check-not-repeated-after-recheck",
+        path="src/remote_ci_monitor/setup.py",
+        old="            _check_free(args, plan)  # 그 찾기",
+        new="            pass  # 그 찾기",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho22_a_server_toml_that_appears_during_the_second_search_is_not_overwritten",
+        ),
+    ),
+    Mutant(
+        # 주소를 쓸 수 없던 응답을 본 것으로 치지 않는다 — 뒤의 「아무도 없음」이 지운다
+        name="m9-unlistable-answer-not-seen",
+        path="src/remote_ci_monitor/setup.py",
+        old="    unlistable = search.error == mdns.UNLISTABLE_ERROR  # ",
+        new="    unlistable = False  # ",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho83_an_answer_that_could_not_be_listed_counts_as_seen",
+        ),
+    ),
+    Mutant(
+        # 되돌리는 안내가 설정만 지우라고 한다 — 서비스를 켠 뒤에는 다음 setup 이 거절한다
+        name="m9-undo-deletes-only-the-config",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '        "to undo this: run the `to remove:` line setup prints at the e'
+            'nd (it stops the service "\n'
+        ),
+        new=('        "to undo this: delete the config file (it stops the service "\n'),
+        tests=(
+            "tests/test_setup_first_install.py::test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main",
+        ),
+    ),
+    Mutant(
+        # 이미 메인이라는 말이 실제로 본 파일이 아니라 기본 자리를 댄다
+        name="m9-main-config-wrong-file",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    return next((c for c in candidates if c is not None and os.path.le"
+            "xists(c)), server_toml)\n"
+        ),
+        new="    return server_toml\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_already_a_main_line_names_the_file_it_really_saw",
+        ),
+    ),
+    Mutant(
+        # 바쁜 포트의 조언에 `--port N` 도 포트를 비우라는 말도 없다
+        name="m9-port-advice-without-port",
+        path="src/remote_ci_monitor/setup.py",
+        old=('            step = f"stop whatever holds the port, or add --port N to {HOW_MAIN}"\n'),
+        new="            step = _ANYWAY\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[port-held]",
+        ),
+    ),
+    Mutant(
+        # 읽지 못하는 서비스 파일의 조언이 그 파일을 고치라는 말 없이 메인 인자만 말한다
+        name="m9-unreadable-service-advice-passes-the-main-flags",
+        path="src/remote_ci_monitor/setup.py",
+        old=('            fix = f"fix or remove that service file first, then pass {HOW_MAIN}"\n'),
+        new="            fix = _ANYWAY\n",
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[service-unreadable]",
+        ),
+    ),
+    Mutant(
+        # 이미 있는 `--config` 대상의 조언이 다른 경로가 아니라 같은 경로로 다시 하라고 한다
+        name="m9-config-target-advice-forces",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '            f"use another --config path (an existing file is not repla'
+            'ced without --force) with "\n'
+        ),
+        new='            f"use the same --config path with "\n',
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[config-target]",
+        ),
+    ),
+    Mutant(
+        # 워커 깃발 조언에 「메인을 켜고 다시 하라」 가 없다
+        name="m9-worker-flag-advice-without-turning-the-main-on",
+        path="src/remote_ci_monitor/setup.py",
+        old='or turn the main on "\n',
+        new='"\n',
+        tests=(
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-pool]",
+            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-by]",
+        ),
+    ),
+    Mutant(
+        # `--knock` · `--pair` 인데 아무도 답하지 않아도 아무 말이 없다
+        name="m9-knock-nobody-silent",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "                _say(world, _nobody_to_join_line(args))  "
+            "# mutcheck: m9-knock-nobody-silent\n"
+        ),
+        new="                pass  # mutcheck: m9-knock-nobody-silent\n",
+        tests=(
+            "tests/test_setup_first_install.py::"
+            "test_ho17_a_knock_or_pair_run_that_finds_nobody_says_what_was_asked_and_what_to_do",
+        ),
+    ),
+    # ── M7 PR1 — 돌 수 있나의 판정: OS · 스크립트 · 저장소 · 디스크 (docs/m7-workplan.md §7.2) ──
+    Mutant(
+        # 새 코드를 `_TOOL_CODES` 쪽 묶음에서 뺀다 — `checks` 가 있는 pool 프리셋이 새 이유로 막힌다
+        name="m7-pool-jobs-gated-by-new-codes",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL, "
+            "*cap.PLACEMENT_CODES})\n"
+        ),
+        new="_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL})\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk62_a_pool_preset_with_checks_is_still_claimed_by_a_worker_the_new_lines_reject",
+        ),
+    ),
+    Mutant(
+        # 사실을 모를 때 모른다고 하지 않고 갈 수 있다고 한다 — 옛 워커가 못 하는 일을 받는다
+        name="m7-missing-facts-eligible",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='        return Verdict(UNKNOWN, CODE_FACTS_MISSING, {"facts": missing})\n',
+        new="        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk57_an_old_worker_without_the_new_columns_is_unknown_for_what_it_needs",
+            "tests/test_verdict_m7.py::"
+            "test_pk82_no_sample_or_a_stale_one_with_disk_gb_is_unknown_facts_missing",
+        ),
+    ),
+    Mutant(
+        # 판정의 `detail` 에 파일 이름 대신 전체 경로를 싣는다 — 토큰 없는 읽기에 홈 폴더가 나간다
+        name="m7-script-path-public",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "            names = list(dict.fromkeys(_file_name(m) "
+            "for m in facts.missing_paths if m in wanted))\n"
+        ),
+        new="            names = list(facts.missing_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_pk4_script_missing_carries_file_names_only",
+            "tests/test_verdict_m7.py::test_pk2_public_reads_never_show_paths_urls_or_user_names",
+        ),
+    ),
+    Mutant(
+        # 분배기에도 없는 절대 경로(결과를 쓸 자리)까지 워커에 묻는다 — 거짓 「스크립트 없음」
+        name="m7-output-path-required",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="        if index > 0 and not exists(arg):\n            continue\n",
+        new="        if False:\n            continue\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk81_script_paths_take_argv0_and_only_existing_absolute_arguments",
+        ),
+    ),
+    Mutant(
+        # 표본이 설정의 개수보다 적은데 한가하다고 한다 — 막 켠 머신이 「빈 컴퓨터」로 뽑힌다
+        name="m7-short-cpu-window-is-ok",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    if len(history) < cfg.samples:\n        return CpuState(CPU_UNKNOWN)\n",
+        new="    if len(history) < cfg.samples:\n        return CpuState(CPU_OK)\n",
+        tests=(
+            "tests/test_cpu_state_m7.py::"
+            "test_pk97_cpu_state_answers_like_the_gate_for_every_sample_shape",
+        ),
+    ),
+    # 명세 표에 없던 것을 지키는 변이 둘(PR1 이 더한 입력)
+    Mutant(
+        # 레인이 물은 시각을 적지 않는다 — PR2 · PR3 이 읽을 값이 없다
+        name="m7-lane-asked-not-recorded",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        self._lane_asked[(name, lane)] = self.mono_fn()"
+            "  # type: ignore[attr-defined]\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::test_a_remote_lane_remembers_the_monotonic_time_it_last_asked",
+        ),
+    ),
+    Mutant(
+        # 메모리 · GPU 때문에만 선 잡을 `held_by_load` 가 아니라 「갈 머신 없음」으로 보인다
+        name="m7-load-reasons-read-as-no-capable-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if frees:\n            return REASON_HELD_BY_LOAD\n",
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load",
+        ),
+    ),
+    # M7 PR1 2라운드 — 격리 검토 1라운드의 지적(batch-2-in.md §3)
+    Mutant(
+        # 풀로 낸 any-capable 잡의 점검 게이트를 프리셋의 차례로 본다 — 새 코드가 점검을 비켜 간다
+        name="m7-pool-placed-job-judged-in-capable-order",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            for name, v in ((n, pool_verdicts.get(n, v0)) "
+            "for n, v0 in verdicts.items())\n"
+        ),
+        new="            for name, v in verdicts.items()\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_1_an_any_capable_job_placed_by_pool_is_judged_in_pool_order_checks_first",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 바이트 수의 범위를 보지 않는다 — 아주 큰 수가 판정의 계산에 들어간다
+        name="m7-sample-bytes-unbounded",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    return value if 0 <= value < _MAX_BYTES else None\n",
+        new="    return value\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_sample_facts_drops_a_number_that_makes_no_sense_instead_of_raising",
+        ),
+    ),
+    Mutant(
+        # 판정이 예외를 내도 잡지 않는다 — 한 프리셋이 문서 전체를 500 으로 만든다
+        name="m7-verdict-failure-kills-document",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if v is None:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        new="        if False:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_a_verdict_that_fails_makes_only_that_preset_unknown_and_the_document_goes_out",
+        ),
+    ),
+    Mutant(
+        # GPU 가 없음도 저절로 풀리는 부하로 센다 — 영영 못 도는 잡이 「바빠서 대기」로 보인다
+        name="m7-no-gpu-reads-as-load",
+        path="src/remote_ci_monitor/capabilities.py",
+        old='        return note.detail.get("note") != "no_gpu"\n',
+        new="        return True\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load",
+        ),
+    ),
+    Mutant(
+        # 보고가 답하지 않은 경로를 있는 것으로 친다
+        name="m7-unasked-path-reads-as-present",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n"
+        ),
+        new="            False\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_8_a_path_the_report_never_answered_is_unknown_not_present",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 `os` 의 제어 글자를 안 뺀다 — 터미널 조작이 `detail.have` 로 나간다
+        name="m7-os-control-characters-kept",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            '    os_name = strip_control(sample.os).strip() if isinstance(sample.os, str) else ""\n'
+        ),
+        new='    os_name = sample.os if isinstance(sample.os, str) else ""\n',
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters",
+        ),
+    ),
+    Mutant(
+        # 경로 목록을 쓸 때마다 파일 시스템으로 잰다 — 멈춘 네트워크 폴더가 claim · 상태를 막는다
+        name="m7-paths-looked-up-on-every-request",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        got = self._path_cache.get(key)\n",
+        new="        got = None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths",
+        ),
+    ),
+    # M7 PR1 3라운드 — 격리 검토 2라운드의 남은 지적(batch-3-in.md §3)
+    Mutant(
+        # 판정이 실패하면 `_TOOL_CODES` 에 든 코드를 낸다 — 점검이 실패한 머신이 풀 잡을 집는다
+        name="m7-failed-verdict-opens-the-check-gate",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING)\n",
+        new='            return Verdict(cap.UNKNOWN, cap.CODE_FACTS_MISSING, {"facts": []})\n',
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_1_a_failed_verdict_does_not_open_the_check_gate_of_a_pool_preset",
+        ),
+    ),
+    Mutant(
+        # 경로 목록이 바뀌어도 세대를 올리지 않는다 — 워커가 옛 목록의 답을 새 것으로 안다
+        name="m7-path-list-change-keeps-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and False\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 경로가 줄기만 해도 세대를 올린다 — 모든 워커의 보고가 낡아진다
+        name="m7-removed-path-moves-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and set(fresh[key]) != set(old[key])\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 목록에서 빠진 경로를 계속 막는다 — 바뀌지 않은 것을 바뀐 것으로 센다
+        name="m7-removed-path-still-blocks",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n",
+        new="            facts.asked_paths is not None and wanted != set(facts.asked_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_a_path_that_left_the_list_does_not_block_and_is_not_reported",
+        ),
+    ),
+    Mutant(
+        # 부하 평균의 범위를 안 본다 — 아주 큰 수가 float 변환에서 heartbeat 를 500 으로 만든다
+        name="m7-load-average-unbounded",
+        path="src/remote_ci_monitor/core/hostparse.py",
+        old="        if all(0 <= x < _MAX_LOAD for x in nums):  # type: ignore[operator]\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r3_3_the_sample_reader_never_raises_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 게이트의 수 읽기가 아주 큰 정수에서 예외를 낸다
+        name="m7-gate-number-overflows",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    except OverflowError:  # 아주 큰 정수 — 워커가 보낸 값이다\n        return None\n",
+        new="    except ZeroDivisionError:\n        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_3_cpu_state_and_the_gate_do_not_raise_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 제출 직후 한 줄이 점검 실패를 「갈 머신 없음」이라고 한다 — 큐와 다른 말이다
+        name="m7-run-line-ignores-failed-check",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='        return "check failed"\n',
+        new='        return "no capable machine"\n',
+        tests=("tests/test_verdict_m7.py::test_r3_4_rcm_run_words_a_failed_check_as_check_failed",),
+    ),
+    Mutant(
+        # 워커 doctor 가 서버가 거절하는 운영체제를 「준비됨」이라고 한다
+        name="m7-doctor-ignores-needs-os",
+        path="src/remote_ci_monitor/core/doctor.py",
+        old="    if needs_os and os_name not in needs_os:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
+        ),
     ),
 )
 

@@ -1,0 +1,142 @@
+"""M7 — 문서가 코드와 같은 말을 한다(PR1: 돌 수 있나의 판정과 `[presets.needs]`).
+
+`docs/configuration.md` 의 판정표가 새 코드 여덟을 모두 적고, 키 표에 `[presets.needs]` 가 있고,
+`examples/server.toml` 과 `templates/server.toml` 이 같은 주석 블록을 갖고 그 블록을 풀면 실제로
+읽힌다. 문서를 읽는 시험은 `tests/test_docs_*.py` 에 둔다(`tests/conftest.py`).
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+from remote_ci_monitor.config import parse_preset
+from remote_ci_monitor.core import capability as cap
+from remote_ci_monitor.core.model import Needs
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGURATION = ROOT / "docs" / "configuration.md"
+EXAMPLE = ROOT / "examples" / "server.toml"
+TEMPLATE = ROOT / "src" / "remote_ci_monitor" / "templates" / "server.toml"
+CHANGELOG = ROOT / "CHANGELOG.md"
+
+
+def needs_block(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("# [presets.needs]"))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("#"):
+            break
+        block.append(line)
+        if line.startswith("# gpu_max_percent"):
+            break
+    return block
+
+
+def test_the_verdict_table_names_all_eight_new_codes():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    for code in sorted(cap.PLACEMENT_CODES):
+        assert re.search(rf"^\| `{code}` \| (ineligible|unknown) \|", text, re.M), code
+
+
+def test_the_new_rows_come_after_workspace_tool_and_before_check_failed():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    order = [
+        text.index("| `workspace_tool` |"),
+        text.index("| `os_mismatch` |"),
+        text.index("| `facts_missing` |"),
+        text.index("| `check_failed` |"),
+    ]
+    assert order == sorted(order)
+
+
+def test_the_keys_table_and_the_section_name_every_needs_key():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    assert "| `[presets.needs]` |" in text
+    for key in ("os", "disk_gb", "memory_gb", "gpu_max_percent"):
+        assert f"`{key}`" in text or f"{key} =" in text, key
+    assert "### What a machine must have: scripts, repos, disk, memory, GPU" in text
+
+
+def test_the_example_and_the_template_carry_the_same_needs_block():
+    assert needs_block(EXAMPLE) == needs_block(TEMPLATE)
+    assert len(needs_block(EXAMPLE)) == 7
+
+
+def test_uncommenting_the_needs_block_still_loads():
+    lines = [re.sub(r"^# ?", "", line) for line in needs_block(EXAMPLE)]
+    body = "\n".join(re.sub(r"\s+#.*$", "", line) for line in lines if not line.startswith(" "))
+    data = tomllib.loads(body)
+    preset = parse_preset({"name": "p", "argv": ["true"], "needs": data["presets"]["needs"]})
+    assert preset.needs == Needs(os=("darwin",), disk_gb=20, memory_gb=8, gpu_max_percent=50)
+
+
+def test_the_changelog_says_what_a_user_sees():
+    text = CHANGELOG.read_text(encoding="utf-8")
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    assert "A job is no longer sent to a machine that cannot run it" in unreleased
+    assert "`[presets.needs]`" in unreleased
+
+
+def test_the_section_states_the_bounds_the_pool_rule_and_the_rollback_note():
+    """2라운드 — 위 값 · 풀로 낸 잡의 차례 · `held by load` 의 범위 · 되돌리기 전에 지울 것."""
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    assert "up to 1,000,000" in text and "`inf`" in text
+    assert "`rcm run --pool`" in text and "a failed check holds it" in text
+    flat = " ".join(text.split())
+    assert "A machine with less memory in total than the job needs never frees up" in flat
+    assert "remove it before rolling back" in text
+    assert "`rcm doctor` shows a preset whose script or repository is missing" in text
+
+
+def test_the_docs_do_not_promise_a_no_gpu_verdict_the_samplers_cannot_give():
+    """3라운드 낮은 지적 5 — 지금 표본은 GPU 가 없다고 말하지 못한다. 설명서가 약속하지 않는다."""
+    text = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "A machine without a GPU, or one with less memory in total" not in text
+    assert "cannot say there is no GPU" in text
+
+
+def test_the_changelog_and_docs_name_the_changed_placement_mode_and_the_lookup_rule():
+    """3라운드 낮은 지적 8 — `placement.mode` 가 바뀐 것과 「요청 중 디스크를 안 본다」의 예외."""
+    docs = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    log = CHANGELOG.read_text(encoding="utf-8")
+    assert "`placement.mode`" in docs and "`placement.mode`" in log
+    assert "first request that needs it" in docs
+
+
+def test_the_docs_say_when_a_new_path_makes_every_machine_measure_again():
+    """4라운드 — 명령에 나타난 경로 하나가 모든 컴퓨터를 다시 재게 한다: 늘 때만, 판정이 경로를 쓰는
+    any-capable 프리셋에서만, `probe_interval_seconds` 에 한 번까지."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert (
+        "A path that newly appears in the command of an `any-capable` preset makes every machine "
+        "measure again at its next heartbeat, at most once per `probe_interval_seconds`; a path "
+        "that disappears changes nothing."
+    ) in flat
+
+
+def test_the_docs_say_which_checks_need_no_line_and_which_need_one():
+    """4라운드 추가 (a) — 스크립트 · 저장소 · 비밀은 아무것도 안 써도 보고, 운영체제 · 디스크 ·
+    메모리 · GPU 는 `[presets.needs]` 에 쓴 프리셋만 본다(결정 522). 예시 · 설명서 · CHANGELOG 가
+    같은 말이다."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "Scripts, repositories and secrets need no setting" in flat
+    assert "only for a preset that writes them in `[presets.needs]`" in flat
+    assert "Nothing here needs a key" not in flat
+    block = " ".join(" ".join(needs_block(EXAMPLE)).replace("#", " ").split())
+    assert "no line needed" in block and "checked only when you write them here" in block
+    assert needs_block(EXAMPLE) == needs_block(TEMPLATE)
+    log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    assert "Nothing has to be written for it" not in log
+    assert "Scripts, repositories and secrets need no setting" in log
+
+
+def test_the_docs_and_the_changelog_name_the_spec_keys_the_worker_reads():
+    """4라운드 추가 (b) — `GET /worker/spec` 의 프리셋 항목: `paths` · `needs_os` · `role`."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    for text in (flat, log):
+        assert "`GET /worker/spec`" in text
+        assert "`paths`, `needs_os` and `role`" in text

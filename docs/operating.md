@@ -99,14 +99,16 @@ templates `rcm init` uses:
 | role | what the machine does | what setup writes |
 |---|---|---|
 | `client` | sends jobs and reads their results | `client.toml` (mode 600) |
-| `worker` | runs the jobs a coordinator hands it | `worker.toml` (mode 600) and a worker service file |
+| `worker` | a sub — runs the jobs the main hands it | `worker.toml` (mode 600) and a worker service file |
 | `coordinator` | queues jobs and hands them to other machines; runs none itself | `server.toml` with [`lanes = 0`](configuration.md#a-server-that-only-hands-out-jobs-lanes--0) and a server service file |
-| `coordinator-worker` | a coordinator that also runs jobs here (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
+| `coordinator-worker` | the main — hands out the work and also runs jobs on this machine (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
 
 The role is not stored anywhere: rcm reads it back from the config files that exist, the same way
-`rcm doctor` does. In a terminal `rcm setup` asks for the role and for each value, with the
-template's defaults. `rcm setup --role ROLE --yes` asks nothing, and neither does a run without a
-terminal. Then these flags must be given, or it stops with exit 2 before writing anything
+`rcm doctor` does. In a terminal `rcm setup --role ROLE` asks for each value, with the
+template's defaults; a plain `rcm setup` first searches the network (see *Finding the
+coordinator* below) and asks for the role only when it cannot tell. `rcm setup --role ROLE --yes`
+asks nothing, and neither does a run without a terminal. Then these flags must be given, or it
+stops with exit 2 before writing anything
 (options are taken by their whole name only: `--data-dir`, never `--data`; an empty or blank
 `--config`, `--service-file`, `--data-dir` or `--label` is a usage error too):
 
@@ -117,7 +119,7 @@ terminal. Then these flags must be given, or it stops with exit 2 before writing
 | `coordinator`, `coordinator-worker` | `--bind ADDRESS` | `--port`, `--data-dir`, `--label`, `--advertise` / `--no-advertise`, `--service-file`, `--config` |
 
 ```sh
-rcm setup                                                   # asks
+rcm setup                                                   # finds the main, or becomes it
 rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --yes
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
@@ -125,14 +127,43 @@ rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale addres
 **Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
 for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
 to send is told apart from nobody answering). One answer is used without asking and connects the
-machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
-search falls back to the role question. Once a coordinator is chosen there are no other questions
-(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
-`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
-answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
-shown. It does not search when a `server.toml` already exists in the default config folder
+machine the way `--knock` does, with or without a terminal (the code is shown on stdout), several
+are listed and chosen by number (with no terminal, or with `--yes`, setup stops with exit 2 and
+sends nothing), and nobody answering makes **this machine the main**: no question is asked, and
+setup writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` would write
+(`lanes = 1`, the default data_dir). Once the files are written it says on stdout that no
+coordinator answered, that a coordinator which is switched off, has `advertise = false`, listens
+only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it:
+run the `to remove:` line that setup prints at the end — it stops the service if you started it
+and deletes the config file and the service files, also after you ran the `next —` lines — and
+then run setup again while the other coordinator is on, and it joins that coordinator. Deleting
+only `server.toml` is not enough: an installed service would still refuse the next run. When a
+machine is not made the main on its own, setup says why in one line (what it found, and the flags
+that make it one anyway). Just before the write, after the plan, the service
+scan and the port check, setup searches once more; a coordinator that has appeared since is used
+as above and nothing is written. A search that saw a coordinator in any earlier try is not read
+as "nobody" by a later empty one either, and neither is an answer whose address could not
+be used. A port that cannot be checked counts as a reason to ask. A search
+that is blocked (a send failed, for example `EHOSTUNREACH`, which macOS gives while the Local
+Network permission is not granted) is never read as "nobody": setup searches again after 10
+seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
+for the role with no default answer (with no terminal it stops with exit 2). The same goes for
+a search that comes back empty inside WSL, where WSL 2 in NAT mode does not pass mDNS, so setup
+cannot say that nobody is there, and for Windows, which cannot be the main. Once a coordinator is
+chosen there are no other questions (one lane unless `--lanes` says otherwise, the default
+service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
+is shown. It does not search when a `server.toml` already exists in the default config folder
 (readable or not; `--config` does not change which folder this looks at), when a coordinator-only
-flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`;
+running it again on a machine that already is a main says so. A machine that already has a worker
+or client config (in the default folder, a broken link there, the file `--config` names,
+`./rcm.toml`, or `RCM_TOKEN`, `RCM_SERVER` and `RCM_WORKER_TOKEN` in the environment), an rcm
+service installed under any label, port 8787 in use, a system other than macOS or Linux (Cygwin
+and MSYS count as Windows), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
+never becomes the main on its own: a blocked or empty search falls back to the role question.
+`--knock` and `--pair` runs search as often as the plain run does (three times, 10 seconds
+apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL_DISTRO_NAME` or
+`WSL_INTEROP`.
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
@@ -2047,7 +2078,7 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   Tokens have a kind: `client` (sessions), `admin` (cancel any job, pause, bump) and `worker`
   (remote workers — `/worker/*` only). A worker can report only on jobs it claimed itself; the
   log bytes and host samples it sends are treated as data, never parsed as commands.
-- Two writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
+- A few writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
   paired machine. `POST /pair/exchange` turns a one-time code into a token, and only inside a
   pairing window an admin opened with `rcm pair` (at most 60 minutes, five wrong codes close it).
   The new machine never sends the code, only a proof made from it; the token and `pair_secret` in
@@ -2056,6 +2087,11 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   `rcm pair` warns when that is plain text.
   Opening, listing and closing windows (`POST /pair`, `GET /pair`, `POST /pair/cancel`) need an
   admin token. See [pairing and the server's identity](#pairing-and-the-servers-identity).
+- `POST /pair/knock` and `POST /pair/knock/claim` take no token either: a nearby machine asks the
+  coordinator directly. They are limited per source address and in total before the body is read,
+  and a claim only reaches a window an admin opened for that machine's own secret, with a proof
+  made from the code the admin typed; five wrong proofs close the window. See
+  [nearby machines](#nearby-machines-the-nearby-tab-and-knock-windows).
 - `POST /api/login` takes no token either: a one-use [login ticket](#opening-the-web-page-already-signed-in-login-tickets)
   from the machine it was made for is the proof. The ticket is never a token, is stored only as a
   hash, and every refusal reads the same.

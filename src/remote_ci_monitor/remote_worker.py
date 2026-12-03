@@ -1672,6 +1672,9 @@ class RemoteWorker:
         self._host: dict[str, Any] | None = None  # 호스트 사실 — 처음 쓸 때 한 번 잰다
         self.once = once
         self.stopping = threading.Event()
+        # 멈춘 뒤 레인이 잡을 마무리하는 동안 감시 고리가 쉬는 자리 — 켜지지 않는 사건이라 정해진
+        # 시간을 다 기다린다. `stopping.wait` 는 켜진 뒤 바로 돌아와 고리가 CPU 를 다 썼다
+        self._idle_wait: Callable[[float], bool] = threading.Event().wait
         self.paused = False
         self.cancel_requested: set[int] = set()
         self.running: dict[int, int] = {}  # job_id → lane
@@ -3158,6 +3161,13 @@ class RemoteWorker:
                 "missing_passthrough": list(
                     jobenv.missing_passthrough(passthrough, env, preset_env=fixed)
                 ),
+                # M7(결정 521): 서버가 명세에 실은 절대 경로 가운데 이 컴퓨터에 없는 것. 있는지만
+                # 보고 실행 권한은 보지 않는다(`/bin/bash 스크립트` 꼴은 권한이 없어도 된다)
+                "missing_paths": [
+                    x
+                    for x in (p.get("paths") if isinstance(p.get("paths"), list) else [])
+                    if isinstance(x, str) and not os.path.exists(x)
+                ],
             }
         return {
             "generation": spec.get("generation"),
@@ -3165,6 +3175,8 @@ class RemoteWorker:
             "accept_any": bool(getattr(self.config, "accept_any", True)),
             "fingerprint": fingerprint,
             "presets": presets,
+            # M7: 이 워커 설정의 `[[repos]]` 이름들. URL · 토큰은 선을 타지 않고 옛 서버는 무시한다
+            "repos": [str(r.name) for r in getattr(self.config, "repos", ())],
             # 서버 재시작 뒤에도 다음 보고가 호스트 사실을 다시 채운다(TD42). 옛 서버는 무시한다
             "host": self.host_facts(),
         }
@@ -3947,7 +3959,10 @@ class RemoteWorker:
                     break
                 if self.finishing is not None:
                     self._say_finishing()
-                self.stopping.wait(0.2)
+                if self.stopping.is_set():
+                    self._idle_wait(0.2)  # mutcheck: stop-loop-spins-after-stopping
+                else:
+                    self.stopping.wait(0.2)
         finally:
             # 드레인이 끝났으면 여기서 처음 켠다 — 레인은 이미 잡 없이 기다리고 있다(§3.3 의 4)
             self.stopping.set()
