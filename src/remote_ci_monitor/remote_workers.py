@@ -1411,7 +1411,10 @@ class RemoteWorkersMixin:
         """`POST /worker/jobs/{id}/blobs` — 요청한 blob 을 멤버 이름 = 해시인 tar.gz 로 잡 폴더의
         임시 파일에 쓴다. (임시 파일, 내용 바이트 합, manifest 합)을 돌려주고 보낸 뒤 지우는 것은
         부르는 쪽이다(메모리에 올리지 않는다). 서버에 그 파일이 없으면 409 `blob_missing`."""
-        job, manifest, prefix, asked = self._blob_job(token, job_id, session, body)
+        # JSON `null` 도 「목록이 아니다」다 — `None` 은 `_blob_job` 에서 「본문을 묻지 않음」이다
+        job, manifest, prefix, asked = self._blob_job(
+            token, job_id, session, body if body is not None else {}
+        )
         inside = manifest.unique_hashes
         if not all(h in inside for h in asked):
             raise _api_error(
@@ -1699,6 +1702,8 @@ class RemoteWorkersMixin:
             return self._worker_finish(token, job_id, body)
         finally:
             self._finish_body.value = None
+            with self._worker_manifests_lock:  # 끝난 잡의 manifest 를 메모리에 두지 않는다
+                self._worker_manifests.pop(job_id, None)
 
     def _worker_finish(self, token: TokenInfo, job_id: int, body: Any) -> dict[str, Any]:
         from remote_ci_monitor.worker import outcome_for
