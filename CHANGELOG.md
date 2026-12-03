@@ -77,6 +77,20 @@ of a key bumps that number and is listed here.
   login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
   comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
   ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+- **A remote worker downloads only the files it does not hold.** The worker asks for the job's file
+  list and fetches the missing files, up to 512 per request, into `<data_dir>/tree-cache/`; the
+  second run of the same tree costs the file list, and a tree with one changed file costs that
+  file. It is on by default with a 4 GiB limit: `tree_cache_max_bytes` in `worker.toml` (`0` turns
+  it off, any other value must be at least 64 MiB; there is no environment variable). The worker
+  keeps 10 GiB of the disk free (below that it downloads the whole tar for the job), removes a
+  file nobody used for 7 days, and creates the folder 0700 and the files 0600. It checks every
+  file's SHA-256 when it arrives and when it copies it, refuses a bad file list or a link that
+  leaves the workspace, and on anything wrong in this path deletes the workspace and downloads the
+  whole tar as before. A dropped connection still ends the job `lost`. The server offers this only
+  with `snapshot_cache_scope = "global"`: the registration answer has a new `tree_blobs` key, and
+  `GET /worker/jobs/{id}/manifest` and `POST /worker/jobs/{id}/blobs` are new (the worker protocol
+  stays 2, the database stays v27). The Rust worker accepts the new key and does not use the cache
+  yet. See [A worker's file cache](docs/operating.md#a-workers-file-cache).
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
