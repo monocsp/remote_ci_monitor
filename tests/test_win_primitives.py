@@ -723,8 +723,12 @@ def test_nw79_an_inner_tree_dies_alone_inside_an_outer_job(watched):
         assert watched.left_after(5.0, leader, kid) == []
         # 쥔 프로세스는 자기 핸들을 닫는 중에 안쪽을 끝낸다 — 그것까지 사라진 뒤에 수를 센다
         assert watched.left_after(5.0, holder) == []
-        assert watched.alive(outer, other) == [outer, other]
+        # 다른 검사가 도는 컴퓨터에서 이 수가 한 번 3 이었다. 한 번만 읽지 않고 2 가 되는지 본다
+        until = time.monotonic() + 5.0
+        while tree.active() != 2 and time.monotonic() < until:
+            time.sleep(0.01)
         assert tree.active() == 2
+        assert watched.alive(outer, other) == [outer, other]
         assert tree.terminate() is True
         assert tree.wait_empty(5.0) is True
         assert watched.left_after(5.0, outer, other) == []
