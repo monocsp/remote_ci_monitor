@@ -260,6 +260,11 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
     # 제출 비밀 파일(`rcm run` 의 `submissions.json`). 시험끼리 나눠 쓰면 항목이 상한(200)을 넘은
     # 뒤부터 모든 `rcm run` 이 끝난 잡을 가리려고 서버에 조회를 더 보낸다
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
+    if sys.platform == "win32":
+        # Windows 의 홈은 `HOME` 이 아니라 `USERPROFILE` 이다. `HOME` 만 바꾸는 시험이 진짜 홈에
+        # `worker.toml` 을 남겼다(2026-12-03). 비공개 파일은 ctypes 로 열어 아래 감사 훅에 안 걸린다
+        (base / "home").mkdir()
+        monkeypatch.setenv("USERPROFILE", str(base / "home"))
     for name in FOLLOW_ENV:
         monkeypatch.delenv(name, raising=False)
     if hasattr(remote_ci_monitor, "_follow_boot"):

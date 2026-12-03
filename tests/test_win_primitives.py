@@ -24,6 +24,8 @@ from remote_ci_monitor import winapi, winfiles, winproc
 from remote_ci_monitor.core import winrules
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
+#: `conftest` 가 시험마다 홈을 바꾸기 전의 값
+REAL_PROFILE = os.environ.get("USERPROFILE", "")
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
 
 
@@ -897,7 +899,7 @@ def test_a_real_handle_that_stays_open_is_not_called_ended(watched):
 def test_this_account_has_a_sid_and_a_profile_folder():
     assert winapi.user_sid().startswith("S-1-5-")
     assert winapi.full_sid("BU") == "S-1-5-32-545"
-    assert os.path.samefile(winapi.user_profile_dir(), os.environ["USERPROFILE"])
+    assert os.path.samefile(winapi.user_profile_dir(), REAL_PROFILE)
     assert winapi.long_paths_enabled() in (True, False)
 
 
