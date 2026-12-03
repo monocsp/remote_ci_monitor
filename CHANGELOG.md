@@ -7,6 +7,32 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
+  on the network is used without a question (a plain `rcm setup` in a terminal connects like
+  `--knock`), and the device screen names it above the code
+  (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
+  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
+  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
+  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
+  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  Names and addresses that other computers send are shown with control characters removed, and
+  addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
+  ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
+
+### Changed
+- **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
+  holds only the one ref of the job, so `origin/dev` was missing or old there and the run fell back
+  to every step. The script now fetches `dev` from the public repository into
+  `refs/remotes/origin/dev`, without a token and without a prompt (`GIT_TERMINAL_PROMPT=0`). It waits
+  at most 60 seconds, counted by the script itself (no `timeout` command, which old macOS lacks),
+  then stops the fetch and its children. A failed or late fetch never stops the job: the mirror's
+  `dev` is used, and without one every step runs, as before. A run forced with
+  `RCM_CI_PLAN`/`RCM_INPUT_PLAN` does not fetch. The build machine runs an installed copy, so this
+  takes effect when the owner installs it
+  ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
+  ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+
 ## [0.16.0] - 2026-12-04
 
 The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
@@ -91,16 +117,6 @@ change.
   an empty list) and when the health request for the row fails; it no longer guesses from
   `/api/status`. An older client reads `null` as an empty list and still says ok.
   ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
-- **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
-  holds only the one ref of the job, so `origin/dev` was missing or old there and the run fell back
-  to every step. The script now fetches `dev` from the public repository into
-  `refs/remotes/origin/dev`, without a token and without a prompt (`GIT_TERMINAL_PROMPT=0`). It waits
-  at most 60 seconds, counted by the script itself (no `timeout` command, which old macOS lacks),
-  then stops the fetch and its children. A failed or late fetch never stops the job: the mirror's
-  `dev` is used, and without one every step runs, as before. A run forced with
-  `RCM_CI_PLAN`/`RCM_INPUT_PLAN` does not fetch. The build machine runs an installed copy, so this
-  takes effect when the owner installs it
-  ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
 
 ### Fixed
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new
