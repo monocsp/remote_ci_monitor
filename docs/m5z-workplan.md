@@ -1,6 +1,6 @@
 # M5z 작업 명세: 연결된 기기 목록 · 기기 삭제 · 빈 풀 표시
 
-> 이 문서는 M5z 의 작업 명세 4판이다. 격리 반박을 세 라운드 거쳤고 라운드마다 검증자가 둘이었다. 이 판은 3라운드의 지적까지 반영했다(§12). 아직 명세의 머지 승인은 받지 않았다. 오너에게 물은 넷(Q1~Q4)은 2026-12-03 에 모두 추천대로 확정됐다(§1.3). 같은 날 하나를 더 물었다. 오너는 보여 주지 않아도 될 것 같다고 하면서 의견을 물었고, 그 뒤의 답은 없다(Q5, §1.4). 그래서 결정 517 은 확정이 아니라 추천이다. §11 에서 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다.
+> 이 문서는 M5z 의 작업 명세 4판이다. 격리 반박을 네 라운드 거쳤다. 1~3라운드는 라운드마다 검증자 둘이 전체를 보았고 4라운드는 검증자 하나가 3판과 4판의 차이를 보았다. 이 판은 4라운드의 지적까지 반영했다(§12). 아직 명세의 머지 승인은 받지 않았다. 오너에게 물은 넷(Q1~Q4)은 2026-12-03 에 모두 추천대로 확정됐다(§1.3). 같은 날 하나를 더 물었다. 오너는 보여 주지 않아도 될 것 같다고 하면서 의견을 물었고, 그 뒤의 답은 없다(Q5, §1.4). 그래서 결정 517 은 확정이 아니라 추천이다. §11 에서 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다.
 >
 > 출처는 2026-12-03 에 오너가 한 말 다섯이다. 말한 순서대로 그대로 옮긴다. 본문과 표에서 「말 1」, 「오너 말 3」처럼 적은 번호는 이 목록의 번호다.
 >
@@ -229,7 +229,7 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 | `bound_pool` | 토큰에 묶인 풀, 없으면 `null`. `pool` 과 다르면 화면이 둘 다 말한다. 키 이름은 `409 pool_mismatch` 응답이 이미 쓰는 이름이다(`remote_workers.py:852`) |
 | `paired` | 토큰에 `pair_id` 가 있으면 `true`, `rcm token add` 로 만들었으면 `false`. 모든 줄에 있다 |
 | `paired_host` | `tokens.paired_host`. 짝짓지 않았거나, 짝지을 때 쓸 수 있는 기기 이름이 없었으면 `null` |
-| `connected_at` | `tokens.created_at`. 다시 짝지으면 새 시각. UTC 이고 소수 여섯 자리를 늘 적는다(`YYYY-MM-DDTHH:MM:SS.ffffffZ`). 이 응답의 다른 시각은 지금처럼 초까지다. 삭제 요청이 이 글을 그대로 돌려보내 「그때 본 토큰」을 가리킨다(§4.3). 초까지만 적으면 같은 초에 다시 연결한 기기와 같아 보인다(F41). 정각 초에도 소수를 빼지 않는다. 파이썬의 `isoformat()` 은 마이크로초가 0 이면 소수를 빼므로 `timespec="microseconds"` 를 준다. 글을 만드는 함수는 하나이고 `core/` 에 둔다. 목록과 `store.py` 의 비교가 같은 함수를 쓴다 |
+| `connected_at` | `tokens.created_at`. 다시 짝지으면 새 시각. UTC 이고 소수 여섯 자리를 늘 적는다(`YYYY-MM-DDTHH:MM:SS.ffffffZ`). 이 응답의 다른 시각은 지금처럼 초까지다. 삭제 요청이 이 글을 그대로 돌려보내 「그때 본 토큰」을 가리킨다(§4.3). 초까지만 적으면 같은 초에 다시 연결한 기기와 같아 보인다(F41). 정각 초에도 소수를 빼지 않는다. 파이썬의 `isoformat()` 은 마이크로초가 0 이면 소수를 빼므로 `timespec="microseconds"` 를 준다. 글을 만드는 함수는 하나이고 PR1 의 새 파일 `core/devices.py` 에 둔다. 목록과 `store.py` 의 비교가 같은 함수를 쓴다 |
 | `last_seen_at` | `workers.last_seen_at`. 행이 없거나(`unregistered`) client 면 `null` → 화면 `—`. 7일 넘게 조용해서 행이 지워진 워커도 `null` 이다 |
 | `lanes` | `workers.lanes`(등록한 레인 수). `down` 이어도 그 값이다. `workers` 행이 없거나(`unregistered`) client 면 `null` 이다. 0 을 쓰지 않는다 |
 | `jobs` | 그 이름으로 잡혀 `running` · `cancelling` 인 작업 전부(옛 세션 것도). 응답이 없는 기기여도 싣는다 |
@@ -457,7 +457,7 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 - 답을 못 받으면(시간 초과 · 망 오류 · 5xx) 성공이나 실패로 단정하지 않는다. 목록을 다시 읽고 아래처럼 말한다.
   - 그 줄이 없으면 지워졌다고 말한다.
   - 그 줄이 「삭제 중」이면 삭제 중이라고 말한다.
-  - 그 줄이 같은 `connected_at` 으로 그대로 있으면 「아직 삭제되지 않았습니다」라고 말하고 확인 단추를 다시 켠다.
+  - 그 줄이 같은 `connected_at` 으로 그대로 있으면 「아직 삭제되지 않았습니다」라고 말하고 확인 단추를 다시 켠다. 늦은 요청이 그 뒤에 닿을 수도 있으므로 실패했다고는 말하지 않고 목록을 계속 5초마다 읽는다. 다시 눌러도 안전하다. 같은 토큰의 삭제가 이미 시작됐으면 202 이고, 끝났으면 404 다(§4.3).
   - `connected_at` 이 달라졌으면 409 `device_changed` 와 같이 다시 묻는다.
   - 목록도 못 읽으면 「삭제됐는지 알 수 없습니다」라고 말한다. 지워졌다거나 삭제 중이라고 말하지 않는다.
 
@@ -503,7 +503,7 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 
 ## 5. 작업 분할과 병렬
 
-PR0 은 이 명세 PR 이다. PR0 은 마지막 커밋에서 `PLAN.md` 의 아래 줄을 고친다.
+PR0 은 이 명세 PR 이다. PR0 은 3판과 같은 커밋에서 `PLAN.md` 의 아래 줄을 고쳤다.
 
 | # | 파일:줄 | 지금 | 바꿀 것 |
 |---|---|---|---|
@@ -518,7 +518,7 @@ PR0 은 이 명세 PR 이다. PR0 은 마지막 커밋에서 `PLAN.md` 의 아�
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 함께 도는 PR | owns | shared | 머지 순서 | lane(확정 2026-12-03 · 이유) |
 |---|---|---|---|---|---|---|---|---|---|
 | PR0 | `docs/m5z-connected-devices-workplan`(이 PR) | 이 명세 + E1~E3 | — | 0 | — | `docs/m5z-workplan.md` | `PLAN.md` | 1 | — (명세 PR) |
-| PR1 | `feat/devices-list-and-remove-routes` | 기기 목록 · 삭제 라우트, 삭제 표시 · claim 막기 · 마무리, janitor 차례, `pools_without_workers` 넓히기와 못 읽었을 때의 `null`, `rcm check` pools 행, 운영 문서(`docs/operating.md` 는 기기 삭제와 토큰 폐기의 차이와 `unregistered` 의 뜻, 짝짓지 않은 워커를 지운 뒤 그 머신에서 서비스를 멈추라는 안내, `docs/configuration.md` 는 `pools_without_workers` 설명)와 그 문서를 잠그는 시험 | PR0 머지 | 1 | PR2 · PR3 | `src/remote_ci_monitor/devices.py`(새), `store.py`, `remote_workers.py`, `cli.py`, `tests/test_devices_m5z.py`(새), `tests/test_e2e_devices_m5z.py`(새), `tests/test_docs_m5z.py`(새), `docs/operating.md`, `docs/configuration.md` | `server.py`(라우트 둘 · `App` 의 부모 하나 · `_janitor_loop` 한 블록 · `health()` 의 `pools_without_workers` 블록), `PLAN.md`(API 표 두 행), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 동시성 · 재시작(claim · janitor · `lost`)과 보안(토큰) 조건 |
+| PR1 | `feat/devices-list-and-remove-routes` | 기기 목록 · 삭제 라우트, 삭제 표시 · claim 막기 · 마무리, janitor 차례, `pools_without_workers` 넓히기와 못 읽었을 때의 `null`, `rcm check` pools 행, 운영 문서(`docs/operating.md` 는 기기 삭제와 토큰 폐기의 차이와 `unregistered` 의 뜻, 짝짓지 않은 워커를 지운 뒤 그 머신에서 서비스를 멈추라는 안내, `docs/configuration.md` 는 `pools_without_workers` 설명)와 그 문서를 잠그는 시험 | PR0 머지 | 1 | PR2 · PR3 | `src/remote_ci_monitor/devices.py`(새), `src/remote_ci_monitor/core/devices.py`(새. `connected_at` 의 글을 만드는 순수 함수), `store.py`, `remote_workers.py`, `cli.py`, `tests/test_devices_m5z.py`(새), `tests/test_e2e_devices_m5z.py`(새), `tests/test_docs_m5z.py`(새), `docs/operating.md`, `docs/configuration.md` | `server.py`(라우트 둘 · `App` 의 부모 하나 · `_janitor_loop` 한 블록 · `health()` 의 `pools_without_workers` 블록), `PLAN.md`(API 표 두 행), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 동시성 · 재시작(claim · janitor · `lost`)과 보안(토큰) 조건 |
 | PR2 | `feat/web-empty-pool-line` | `pools[].presets_count`, 큐 화면의 빈 풀 한 줄 | PR0 머지 | 1 | PR1 · PR3 | `core/model.py`, `core/status.py`, `docs/wireframes/web-queue.html`(큐 화면의 정본. 빈 풀 한 줄과 문구), `tests/test_status_schema.py`(`POOL_KEYS`), `tests/test_status_outcome.py`(`NEW_POOL`), `tests/test_empty_pool_m5z.py`(새), `tests/web/empty_pool.test.js`(새), `tests/test_web_browser_empty_pool.py`(새) | `server.py`(`status()` 의 `Pool(...)` 한 줄), `web/app.js`(큐 부분), `web/i18n.js`, `web/style.css`, `PLAN.md`(상태 JSON 예의 키 하나), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 전송 형식(`/api/status`)과 웹 화면 조건 |
 | PR3 | `feat/web-connected-devices` | 근처 기기 탭의 연결된 기기 절과 삭제 다이얼로그, 사용 문서 | PR0 머지(대체 서버로 짓는다). 머지는 PR1 뒤 | 1 | PR1 · PR2 | `web/index.html`, `tests/web/devices.test.js`(새), `tests/test_web_browser_devices.py`(새), `tests/test_web_browser_nearby.py`(대역에 `devices()` 하나만), `README.md`, `README.ko.md`, `docs/usage.ko.md`, `docs/usage.md` | `web/app.js`(근처 기기 부분), `web/i18n.js`, `web/style.css`, `CHANGELOG.md`, `scripts/mutcheck.py` | 3 | full — 웹 화면 조건과 되돌릴 수 없는 관리자 동작 |
 | 릴리스 | — | 버전은 메인 세션 → dev → main(§8) → 태그. 운영 반영은 오너 | PR1~PR3 머지 | — | — | — | — | 4 | — |
@@ -560,7 +560,7 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 | 0 | 명세 1판 · `tools/scenario_trace.py docs/m5z-workplan.md` | PR0 | — | [x] |
 | 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [ ] |
 | 2 | Q1~Q4 의 답을 §11 에 · 채팅에서 답을 받음 2026-12-03 | PR0 | — | [x] |
-| 3 | PLAN.md E1~E3(3판과 같은 커밋에서 고침) · 마지막 라운드 · 머지 | PR0 | 1 · 2 · 14 | [ ] |
+| 3 | 마지막 라운드 · 머지(PLAN.md E1~E3 은 3판과 같은 커밋에서 고쳤다) | PR0 | 1 · 2 · 14 | [ ] |
 | 4 | PR1 시험 먼저: 목록 · 인증 · 비밀(DV1~DV15 · DV88 · DV89 · DV92 · DV102~DV107 · DV117 · DV118) | PR1 | 3 | [ ] |
 | 5 | PR1 시험 먼저: 삭제 순서 · claim · 재시작 · 경보(DV16~DV47 · DV90 · DV91 · DV93~DV101 · DV111~DV116 · DV119 · DV124) | PR1 | 3 | [ ] |
 | 6 | PR1 구현 · 변이(§7.2) · 운영 문서와 잠금 시험(DV108) · PLAN API 행 · CHANGELOG | PR1 | 4 · 5 | [ ] |
@@ -772,6 +772,9 @@ Live lane cut (limit): 없음. 세 조건을 모두 만족하는 엣지 행은 D
 | `device-unknown-lanes-zero` | `workers` 행이 없는 줄의 `lanes` 를 0 으로 싣는다 | DV117 | PR1 |
 | `device-removal-client-marked` | client 도 폐기하지 않고 삭제 표시를 쓴다(결정 512) | DV119 | PR1 |
 | `web-device-confirm-latest-row` | 확인이 다이얼로그가 그린 줄이 아니라 마지막으로 읽은 목록의 값을 보낸다 | DV121 | PR3 |
+| `web-device-lost-answer-says-removed` | 확인의 답도 목록도 못 받았을 때 지워졌다고 말한다 | DV123 | PR3 |
+| `web-device-lost-answer-says-removing` | 확인의 답을 못 받으면 줄의 `removing` 을 보지 않고 「삭제 중」이라고 말한다 | DV122 | PR3 |
+| `device-connected-at-drops-zero-fraction` | `connected_at` 을 만들 때 `timespec` 을 빼서 정각 초에 소수가 없다 | DV124 | PR1 |
 
 DV90 의 닫기 규칙은 새 코드가 아니다. 기존 변이 `cancel-unconfirmed-any-session` 이 이미 지킨다.
 
@@ -884,7 +887,7 @@ Rust 워커를 짓는 시험, 실기 시험, 브라우저 시험은 돌리지 �
 
 ## 11. 결정 표
 
-「오너 확인」 칸의 「확정」은 오너의 말에 근거가 있는 결정이다. 「추천」은 이 명세가 머지되면 확정되는 결정이다. 오너의 답이 있어야 머지할 수 있던 결정은 512 · 515 · 516 이었고 2026-12-03 에 Q1~Q4 의 답으로 모두 확정됐다. 517 은 오너가 의견을 물은 말만 있어서 추천이다.
+「오너 확인」 칸의 「확정」은 오너의 말에 근거가 있는 결정이다. 「추천」은 이 명세가 머지되면 확정되는 결정이다. 오너의 답이 있어야 머지할 수 있던 결정은 512 · 515 · 516 이었고 2026-12-03 에 Q1~Q4 의 답으로 모두 확정됐다. 517 은 오너가 의견을 물은 말만 있어서 추천이다. 명세가 머지되면 이대로 만들지만, 오너가 그렇게 정했다는 뜻은 아니다.
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
@@ -901,7 +904,7 @@ Rust 워커를 짓는 시험, 실기 시험, 브라우저 시험은 돌리지 �
 | 510 | 열린 홀드 | 풀지도 지우지도 않고 삭제를 막지도 않는다. 다이얼로그가 알린다 | 추천 | 요청에 정의 없음 |
 | 511 | 풀의 마지막 워커 | 지울 수 있고 대기 작업은 취소하지 않는다. `pools_without_workers` 는 기다리는 작업이 있는데 워커 행이 없는 풀도 센다(`any-capable` · 지정 작업 제외, 기본 풀은 로컬 레인이 없을 때만). 못 읽으면 `null` 이고 `rcm check` 는 FAIL 이다. health 요청이 실패했을 때 `server.workers[]` 로 대신 판정하던 길은 없앤다. `rcm check` 가 그 풀을 `(no workers)` 로 적는다. 버린 안: 삭제 거절 · 새 키 · 못 읽었을 때 가짜 풀 이름 | 추천 | 요청에 없는 경보 변경이다. 삭제가 경보를 끄지 않게 하려고 넣었다 |
 | 512 | 닿지 않는 기기 · client 의 작업 | 닿지 않으면 유예가 끝날 때까지 「삭제 중」. client 를 지워도 그 작업은 그대로 | 확정 2026-12-03(Q2 · Q3, 말 4) | 말 3 의 「취소하라는 내용 보낸 다음 삭제」가 닿지 않는 기기에서는 유예 뒤의 삭제가 된다 |
-| 513 | 작업 없는 풀의 한 줄 | 등록된 워커가 있고 큐가 빈 풀마다 한 줄. 새 키 `pools[].presets_count`(모르면 null). 0 일 때만 「이 풀로 갈 프리셋이 없습니다」. 풀 하나면 그대로. 버린 안: 브라우저에서 세기 | 확정(한 줄과 프리셋 없음 알림, 2026-12-03 「진행하도록 해」) · 추천(키) · 등록된 워커가 없는 풀은 517 에서 정했다 | `docs/m5b4-workplan.md:16` 「잡이 있는 풀만」을 뒤집는다 |
+| 513 | 작업 없는 풀의 한 줄 | 등록된 워커가 있고 큐가 빈 풀마다 한 줄. 새 키 `pools[].presets_count`(모르면 null). 0 일 때만 「이 풀로 갈 프리셋이 없습니다」. 풀 하나면 그대로. 버린 안: 브라우저에서 세기 | 확정(한 줄과 프리셋 없음 알림, 2026-12-03 「진행하도록 해」) · 추천(키) · 등록된 워커가 없는 풀은 517 의 추천을 따른다 | `docs/m5b4-workplan.md:16` 「잡이 있는 풀만」을 뒤집는다 |
 | 514 | 확인 창 | 페이지 안 `<dialog>`. 열 때 새로 읽고 못 읽으면 확인 불가. 첫 초점은 닫기. 브라우저 `confirm()` 안 씀 | 확정(다이얼로그, 말 3) · 추천(나머지) | — |
 | 515 | 관리자 토큰 | 목록에도 삭제에도 없다. 폐기는 `rcm token revoke` | 확정 2026-12-03(Q1, 말 4) | 오너가 추천을 물었고(말 3) 추천대로 정했다(말 4) |
 | 516 | PR 분할 · 레인 | PR1 서버 · PR2 큐 줄 · PR3 기기 화면을 물결 1 에서 함께 짓는다. 셋 다 full | 확정 2026-12-03(Q4, 말 4) | — |
@@ -909,7 +912,7 @@ Rust 워커를 짓는 시험, 실기 시험, 브라우저 시험은 돌리지 �
 
 ## 12. 격리 반박에서 바뀐 것
 
-라운드마다 아래 표에 행을 더한다. 1라운드는 검증자 둘이 `ae642dc8` 을 보았다. `a` 는 첫째 검증자의 행 번호이고 `b` 는 둘째 검증자의 행 번호다. 「HIGH(올림)」은 검증자가 MED 나 LOW 로 매긴 것을 메인 세션이 HIGH 로 올렸다는 뜻이다. 2라운드는 검증자 둘이 `0758beed` 를 보았다. 둘 다 HIGH 는 없다고 했고 메인 세션이 b2 하나를 HIGH 로 올렸다. 2라운드의 행은 앞에 「2-」를 붙인다. 3라운드는 검증자 둘이 `16b9a086` 을 보았고 둘 다 HIGH 는 없다고 했다. 3라운드의 행은 앞에 「3-」을 붙인다.
+라운드마다 아래 표에 행을 더한다. 1라운드는 검증자 둘이 `ae642dc8` 을 보았다. `a` 는 첫째 검증자의 행 번호이고 `b` 는 둘째 검증자의 행 번호다. 「HIGH(올림)」은 검증자가 MED 나 LOW 로 매긴 것을 메인 세션이 HIGH 로 올렸다는 뜻이다. 2라운드는 검증자 둘이 `0758beed` 를 보았다. 둘 다 HIGH 는 없다고 했고 메인 세션이 b2 하나를 HIGH 로 올렸다. 2라운드의 행은 앞에 「2-」를 붙인다. 3라운드는 검증자 둘이 `16b9a086` 을 보았고 둘 다 HIGH 는 없다고 했다. 3라운드의 행은 앞에 「3-」을 붙인다. 4라운드는 검증자 하나가 `16b9a086` 과 `c447994b` 의 차이를 보았고 HIGH 와 모름이 없었다. 4라운드의 행은 앞에 「4-」를 붙인다. 그 지적을 반영한 마지막 커밋은 문서만 고쳤다.
 
 | 지적 | 등급 | 앞 판 | 이 판 | 결정 |
 |---|---|---|---|---|
@@ -952,6 +955,11 @@ Rust 워커를 짓는 시험, 실기 시험, 브라우저 시험은 돌리지 �
 | 3-b5 DV116 의 `wake` 를 로컬 레인이 내릴 수 있다 | LOW | 조건 없음 | 맞다. `lanes = 0` 으로 정했다 | 503 |
 | 3-a 제안: 정각 초의 `connected_at` | 제안 | 없음 | 맞다. 글 만드는 함수를 정하고 DV124 를 더했다(§4.2) | 502 |
 | 3-b unknown #347 이 쓰는 결정 번호 | unknown | — | 메인 세션이 #347 의 diff 에서 447~487 을 확인했다(§5) | — |
+| 4-1 `connected_at` 의 글을 만드는 파일의 주인이 없다 | MED | 「`core/` 에 둔다」 | 맞다. PR1 의 새 파일 `core/devices.py` 로 정했다(§4.2 · §5) | 502 |
+| 4-2 「아직 삭제되지 않았습니다」 뒤에 늦은 요청이 닿을 수 있다 | LOW | 없음 | 맞다. 실패라고 말하지 않고 계속 읽으며 다시 눌러도 안전하다고 적었다(§4.8) | 514 |
+| 4-3 줄이 사라진 경우와 다시 연결된 경우의 행이 따로 없다 | LOW | DV122 · DV123 만 | 두지 않았다. 줄을 읽어 말하는 길은 DV78 이, 다시 연결된 기기를 다시 묻는 길은 DV120 이 본다 | 514 |
+| 4-4 새 규칙의 변이가 없다 | LOW | 없음 | 맞다. 셋을 더했다(§7.2) | 502 · 514 |
+| 4-5 · 4-6 끝난 일을 할 일로, 추천을 정한 일로 읽히는 문장 | LOW | §5 · §6 · §11 | 맞다. 고쳤다 | 517 |
 
 아래 표는 시나리오 저자의 표에서 무엇이 왔는지를 적었다. 「저자 행」은 저자가 매긴 번호이고 「이 표의 행」은 §7.1 의 번호다.
 
