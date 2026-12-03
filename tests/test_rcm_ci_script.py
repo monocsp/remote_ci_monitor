@@ -1,0 +1,1086 @@
+"""`scripts/ci/rcm-ci.sh` — 맥미니가 PR head 와 `dev` push 마다 도는 CI 스크립트 (CQ7 · CQ9~CQ12).
+
+스크립트를 통째로 `/bin/bash` 로 돌린다. 체크아웃은 시험이 만든 작은 git 레포고, `gh` · `node` ·
+`gitleaks` · 파이썬 · 그 venv 안의 명령은 부른 줄만 적는 대역이다. `git` 만 진짜다. 그래서 어느
+계획에서 무슨 단계가 어떤 순서로 돌았고 GitHub 에 무엇이 올라갔는지를 한 목록으로 비교한다.
+`origin/dev` 의 `tools/ci_plan.py` 는 시험이 정한 바이트를 그대로 찍는 대역이다 — 진짜 도구의
+시험은 `tests/test_ci_plan.py` 에 있다. `gh` 대역은 올라온 상태를 쌓아 두었다가 읽어 주고, 그 사이에
+감시(watcher)나 다른 잡이 올린 상태를 끼워 넣을 수 있다.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ci" / "rcm-ci.sh"
+REAL_TOOL = Path(__file__).resolve().parent.parent / "tools" / "ci_plan.py"
+TOKEN = "gho_stubTokenThatMustNeverBePrinted"
+REASON = "문서만 바뀌었다"
+SINCE = "2026-12-01T03:04:05Z"
+
+pytestmark = pytest.mark.skipif(
+    not Path("/bin/bash").exists() or shutil.which("git") is None, reason="needs /bin/bash and git"
+)
+
+# ── 대역 ──────────────────────────────────────────────────────────────
+
+#: 모든 대역의 머리. 부른 이름과 인자를 한 줄로 적고, 그 줄이 `STUB_FAIL` 과 같으면 1 로 끝낸다.
+#: `STUB_TERM` 과 같으면 부모(스크립트)에게 SIGTERM 을 보낸다(잡 취소).
+STUB_HEAD = """#!/bin/bash
+name="${0#"$STUB_BIN/"}"
+line="$name $*"
+[ "$name" = scripts/smoke_install.sh ] && line="PYTHON=${PYTHON##*/} $line"
+line="${line//$TMPDIR/TMP}"
+line="${line//$PWD/REPO}"
+printf '%s\\n' "$line" >> "$STUB_LOG"
+printf '%s\\n' "$TMPDIR" >> "$STUB_LOG.tmpdir"
+printf '%s|%s\\n' "$line" "${RCM_REQUIRE_RUST:-}" >> "$STUB_LOG.rust"
+[ -z "${GH_TOKEN:-}" ] || printf '%s\\n' "$line" >> "$STUB_LOG.token"
+case "$name" in */pytest) printf '%s\\n' "$@" > "$STUB_LOG.pytest" ;; esac
+if [ -n "$STUB_TERM" ] && [ "$line" = "$STUB_TERM" ]; then kill -TERM "$PPID"; sleep 0.3; fi
+if [ -n "$STUB_FAIL" ] && [ "$line" = "$STUB_FAIL" ]; then echo "stub: red"; exit 1; fi
+"""
+
+GH = """#!/bin/bash
+exec "$STUB_REAL_PYTHON" -I -S "$STUB_BIN/gh.py" "$@"
+"""
+
+#: `gh auth token` · 상태 올리기 · 상태 읽기. 받은 토큰을 stdout · stderr 에 일부러 찍는다 —
+#: 스크립트가 가려야 한다. 올라온 상태는 모두 같은 초에 만들어진 것으로 쌓고 오래된 것부터 준다 —
+#: 목록의 차례가 아니라 id 로 최신을 골라야 한다. `monocsp` 의 토큰이 없는 읽기는 거절한다. HEAD 가
+#: 아닌 커밋의 상태는 시험이 `Checkout.others` 에 적어 둔 것이다.
+GH_PY = """import json, os, sys
+args, mode, token = sys.argv[1:], os.environ["STUB_GH"], os.environ["STUB_TOKEN"]
+log = os.environ["STUB_LOG"]
+store, between = log + ".statuses", log + ".between"
+
+def out(text):
+    sys.stdout.buffer.write(text.encode()), sys.stdout.flush()
+
+def add(state, description, context="rcm/ci"):
+    rows = json.load(open(store))
+    rows.append({"id": 100 + len(rows), "created_at": "2026-12-03T00:00:00Z", "state": state,
+                 "context": context, "description": description,
+                 "creator": {"login": "monocsp"}})
+    json.dump(rows, open(store, "w"))
+
+def note(line):
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(line + "\\n")
+
+if args == ["auth", "token", "--user", "monocsp"]:
+    if mode == "no-token" or mode == "token-gone-after-success" and (
+            " success | " in open(log, encoding="utf-8").read()):
+        sys.exit("no token for " + token)
+    out("\\n" if mode == "empty-token" else token + "\\n")
+    sys.exit(0)
+who = "monocsp" if os.environ.get("GH_TOKEN") == token else "somebody-else"
+if "POST" in args:
+    sent = dict(a.split("=", 1) for a in args if "=" in a)
+    note("POST {} {} {context} {state} | {description}".format(who, args[3], **sent))
+    out("posted with " + token)
+    print("posted with " + token, file=sys.stderr)
+    lost = mode == "post-fails" or mode == "first-success-lost" and sent["state"] == "success" and (
+        sum(" success | " in x for x in open(log, encoding="utf-8")) == 1)
+    if lost:
+        sys.exit(1)
+    add(sent["state"], sent["description"], sent["context"])
+elif who != "monocsp":
+    sys.exit("gh: Requires authentication (HTTP 401)")
+elif args == ["api", "rate_limit"]:
+    pass
+elif args[1].split("/")[4] in (others := json.load(open(log + ".others"))):
+    out(json.dumps(others[args[1].split("/")[4]]))
+else:
+    note("READ " + " ".join([who, *args]))
+    todo = json.load(open(between))
+    now = todo.pop(0) if todo else []
+    json.dump(todo, open(between, "w"))
+    if now == "fails":
+        out(json.dumps(json.load(open(store))))
+        sys.exit(token)
+    if now == "garbage":
+        out("<html>" + token)
+        sys.exit(0)
+    for status in now:
+        add(*status)
+    out(json.dumps(json.load(open(store))))
+"""
+
+#: 빌드 머신의 파이썬. `-m venv .venv` 는 venv 대신 대역들을 놓고, 계획 도구와 상태 읽기(`-c`)는
+#: 진짜 파이썬으로 돌린다. 상태 읽기는 단계가 아니라서 적지 않는다.
+PYTHON = (
+    """#!/bin/bash
+case "$*" in *" -c "*) exec "$STUB_REAL_PYTHON" "$@" ;; esac
+"""
+    + STUB_HEAD
+    + """
+case "$*" in
+  *ci_plan.py*) exec "$STUB_REAL_PYTHON" "$@" ;;
+  "-m venv "*) mkdir -p "$3/bin" && cp "$STUB_BIN/venv/"* "$3/bin/" ;;
+esac
+"""
+)
+
+#: `.venv/bin/python` — 휠 빌드는 빈 파일 하나를 놓는다. PR 이 깐 venv 라서 계획 도구나 상태 읽기를
+#: 여기서 돌리면 아무 일도 안 한다(단계 목록에 나타나 시험이 빨갛다).
+VENV_PYTHON = (
+    STUB_HEAD
+    + """
+case "$*" in
+  "-m build "*) mkdir -p dist && : > dist/new.whl ;;
+esac
+exit 0
+"""
+)
+
+#: 커밋해 두는 계획 도구의 대역 — GitHub 을 읽을 수 있으면 시험이 적어 둔 바이트와 종료 코드를
+#: 그대로 낸다. 못 읽으면 진짜 도구처럼 full 이다.
+PLAN_TOOL = """import os, subprocess, sys
+if subprocess.run(["gh", "api", "rate_limit"]).returncode != 0:
+    print("plan=full\\ngreen=\\nreason=HTTP 401\\nsince=")
+    sys.exit(0)
+sys.stdout.buffer.write(open(os.environ["STUB_PLAN"], "rb").read())
+sys.stdout.flush()
+sys.stderr.write("ci_plan: stub\\n")
+sys.exit(int(os.environ["STUB_PLAN_EXIT"]))
+"""
+
+# ── 단계 목록(오늘의 스크립트가 하던 그대로) ─────────────────────────────
+
+PREPARE = [
+    "python3.11 -m venv .venv",
+    ".venv/bin/python -m pip install -q --upgrade pip",
+    ".venv/bin/python -m pip install -q -e .[dev] pytest-xdist build",
+]
+PLAN_CALL = "python3.11 -I TMP/plan/ci_plan.py --repo REPO"
+RUFF = ".venv/bin/ruff check ."
+FORMAT = ".venv/bin/ruff format --check ."
+PYTEST = ".venv/bin/pytest -q -p no:cacheprovider -n 6"
+DOC_PYTEST = (
+    f"{PYTEST} tests/test_docs_links.py tests/test_docs_usage.py"
+    " tests/test_reads_readme.py tests/test_smoke_readme.py"
+)
+NODE = "node --test tests/web/a.test.js tests/web/b.test.js"
+MUTCHECK = ".venv/bin/python scripts/mutcheck.py -j 0"
+WHEEL = ".venv/bin/python -m build --wheel -q"
+SMOKE = "PYTHON=python3.14 scripts/smoke_install.sh dist/new.whl"
+SECRETS = "gitleaks git . --no-banner --redact"
+
+FULL = [*PREPARE, RUFF, FORMAT, PYTEST, NODE, MUTCHECK, WHEEL, SMOKE, SECRETS]
+DOCS = [*PREPARE, PLAN_CALL, RUFF, FORMAT, DOC_PYTEST, NODE, WHEEL, SMOKE, SECRETS]
+REUSE = [*PREPARE, PLAN_CALL, SECRETS]
+
+
+#: `docs` 라는 말이 맞으려면 같아야 하는 자리마다 파일 하나
+CODE_FILES = [
+    "src/pkg/README.md",
+    "rust/Cargo.toml",
+    "tools/other.py",
+    "scripts/mutcheck.py",
+    "examples/rcm.toml",
+    ".github/workflows/ci.yml",
+    "pyproject.toml",
+    "tests/doc_readers.txt",
+    "tests/conftest.py",
+]
+
+
+# ── 체크아웃과 실행 ────────────────────────────────────────────────────
+
+
+def git(repo: Path, *args: str) -> str:
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(repo),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        **{
+            f"GIT_{who}_{what}": value
+            for who in ("AUTHOR", "COMMITTER")
+            for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))
+        },
+    }
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
+    )
+    return proc.stdout.strip()
+
+
+def put(path: Path, text: str, *, executable: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if executable:
+        path.chmod(0o755)
+
+
+@dataclass
+class Result:
+    code: int
+    output: str
+    #: 부른 줄 전부(상태 올리기는 `POST …`)를 시간순으로
+    log: list[str]
+    sha: str
+    tmpdirs: set[str]
+    rust: dict[str, str]
+    #: pytest 가 받은 인자 하나하나
+    pytest_argv: list[str]
+    #: 올라가 쌓인 상태 — GitHub 이 줄 모양 그대로
+    statuses: list[dict]
+
+    @property
+    def steps(self) -> list[str]:
+        return [line for line in self.log if not line.startswith(("POST ", "READ "))]
+
+    @property
+    def reads(self) -> int:
+        path = f"repos/monocsp/remote_ci_monitor/commits/{self.sha}/statuses?per_page=100"
+        found = [line for line in self.log if line.startswith("READ ")]
+        assert set(found) <= {f"READ monocsp api {path}"}, found
+        return len(found)
+
+    @property
+    def steps_without_the_plan(self) -> list[str]:
+        return [line for line in self.steps if line != PLAN_CALL]
+
+    @property
+    def posts(self) -> list[tuple[str, str]]:
+        """(상태, 설명). 누구로 · 어느 커밋에 · 어느 context 로 올렸는지도 여기서 본다."""
+        head = f"POST monocsp repos/monocsp/remote_ci_monitor/statuses/{self.sha} rcm/ci "
+        found = []
+        for line in self.log:
+            if line.startswith("POST "):
+                assert line.startswith(head), line
+                state, _, description = line.removeprefix(head).partition(" | ")
+                found.append((state, description))
+        return found
+
+    @property
+    def summaries(self) -> list[str]:
+        mark = "::rcm::summary::"
+        return [x.removeprefix(mark) for x in self.output.split("\n") if x.startswith(mark)]
+
+    @property
+    def plan_lines(self) -> list[str]:
+        return [x for x in self.output.split("\n") if x.startswith("== plan ")]
+
+
+@dataclass
+class Checkout:
+    repo: Path
+    bin: Path
+    #: 계획 대역이 말하는 「초록이던 조상」 — docs 는 origin/dev 의 커밋(README 만 다르다), reuse 는
+    #: HEAD 의 부모(파일이 같다)
+    green: dict[str, str]
+    sha: str
+    plan: bytes = b""
+    plan_exit: int = 0
+    env: dict[str, str] = field(default_factory=dict)
+
+    #: 상태를 읽을 때마다 그 앞에 끼어드는 것 — (상태, 설명[, context]) 들이나 "fails" · "garbage"
+    between: list = field(default_factory=list)
+    #: HEAD 가 아닌 커밋 → 그 커밋의 상태 목록
+    others: dict[str, list[dict]] = field(default_factory=dict)
+
+    def say(
+        self, plan: str, green: str | None = None, reason: str = REASON, since: str | None = None
+    ) -> None:
+        green = self.green[plan] if green is None else green
+        since = (SINCE if plan != "full" else "") if since is None else since
+        self.plan = f"plan={plan}\ngreen={green}\nreason={reason}\nsince={since}\n".encode()
+
+    def commit(self) -> None:
+        """작업 폴더 그대로를 새 HEAD 로."""
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "more")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+
+    def run(self, *, fail: str = "", term: str = "", gh: str = "", script: Path = SCRIPT) -> Result:
+        work = self.repo.parent
+        log, plan = work / "calls", work / "plan"
+        for name in (log, *(work / f"calls.{x}" for x in ("tmpdir", "rust", "pytest", "token"))):
+            name.write_text("")
+        (work / "calls.statuses").write_text("[]")
+        (work / "calls.between").write_text(json.dumps(self.between))
+        (work / "calls.others").write_text(json.dumps(self.others))
+        plan.write_bytes(self.plan)
+        home = work / "home"
+        home.mkdir(exist_ok=True)
+        env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(home),
+            "LANG": "en_US.UTF-8",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "RCM_JOB_ID": "77",
+            "RCM_CI_PYTHON": str(self.bin / "python3.11"),
+            "RCM_CI_SMOKE_PYTHON": str(self.bin / "python3.14"),
+            "RCM_CI_SETTLE_SECONDS": "0",
+            "STUB_BIN": str(self.bin),
+            "STUB_LOG": str(log),
+            "STUB_PLAN": str(plan),
+            "STUB_PLAN_EXIT": str(self.plan_exit),
+            "STUB_REAL_PYTHON": sys.executable,
+            "STUB_TOKEN": TOKEN,
+            "STUB_FAIL": fail,
+            "STUB_TERM": term,
+            "STUB_GH": gh,
+            **self.env,
+        }
+        proc = subprocess.run(
+            ["/bin/bash", str(script)],
+            cwd=self.repo,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+        rust = dict(x.rsplit("|", 1) for x in (work / "calls.rust").read_text("utf-8").splitlines())
+        result = Result(
+            code=proc.returncode,
+            output=proc.stdout.decode("utf-8", "replace"),
+            log=log.read_text(encoding="utf-8").splitlines(),
+            sha=self.sha,
+            tmpdirs=set((work / "calls.tmpdir").read_text().splitlines()),
+            rust=rust,
+            pytest_argv=(work / "calls.pytest").read_text("utf-8").splitlines(),
+            statuses=json.loads((work / "calls.statuses").read_text()),
+        )
+        # 어느 길로 끝나도: 토큰은 안 찍히고, 잡의 임시 폴더는 남지 않고, 아무것도 주입되지 않는다
+        (tmpdir,) = result.tmpdirs
+        assert tmpdir.startswith("/tmp/rcmci.")
+        left = Path(tmpdir).exists()
+        shutil.rmtree(tmpdir, ignore_errors=True)  # 빨개진 시험이 /tmp 에 남기지 않게
+        assert not left, f"{tmpdir} was left behind"
+        assert TOKEN not in result.output
+        # 토큰을 환경으로 받는 것은 계획 도구뿐이다 — PR 의 코드가 도는 단계에는 없다
+        assert set((work / "calls.token").read_text("utf-8").splitlines()) <= {PLAN_CALL}
+        assert not list(self.repo.rglob("PWNED*"))
+        return result
+
+
+@pytest.fixture(scope="module")
+def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
+    """도구가 없는 첫 커밋 → origin/dev → README 만 고친 커밋 → 파일이 같은 HEAD, 그리고 대역들."""
+    root = tmp_path_factory.mktemp("rcm-ci")
+    repo, bindir = root / "repo", root / "bin"
+    put(repo / ".gitignore", ".venv/\ndist/\n")
+    put(repo / "README.md", "one\n")
+    put(repo / "pyproject.toml", 'dev = ["pytest-xdist>=3.6"]\n')
+    put(repo / "scripts/mutcheck.py", '"--jobs"\n')
+    put(repo / "scripts/smoke_install.sh", STUB_HEAD, executable=True)
+    put(
+        repo / "tests/doc_readers.txt",
+        "# 문서 시험\n\ntests/test_reads_readme.py\n  tests/test_smoke_readme.py  # 자식이\n",
+    )
+    for name in ("docs_links", "docs_usage", "reads_readme", "smoke_readme", "store"):
+        put(repo / f"tests/test_{name}.py", "")
+    for name in ("a", "b"):
+        put(repo / f"tests/web/{name}.test.js", "")
+    for name in CODE_FILES:
+        if not (repo / name).exists():
+            put(repo / name, "one\n")
+    git(repo, "init", "-q", "-b", "work")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "before the tool")
+    put(repo / "tools/ci_plan.py", PLAN_TOOL)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    green = {"full": "", "docs": git(repo, "rev-parse", "HEAD")}
+    put(repo / "README.md", "two\n")
+    git(repo, "commit", "-q", "-am", "docs")
+    green["reuse"] = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "merge")
+    git(repo, "checkout", "-q", "--detach")
+    for name in ("python3.11", "python3.14"):
+        put(bindir / name, PYTHON, executable=True)
+    put(bindir / "gh", GH, executable=True)
+    put(bindir / "gh.py", GH_PY)
+    for name in ("node", "gitleaks", "venv/ruff", "venv/pytest"):
+        put(bindir / name, STUB_HEAD, executable=True)
+    put(bindir / "venv/python", VENV_PYTHON, executable=True)
+    return root, green, git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def ci(template, tmp_path: Path) -> Checkout:
+    root, green, sha = template
+    work = tmp_path / "w"
+    shutil.copytree(root, work)
+    put(work / "repo/dist/stale.whl", "")  # 지난 빌드의 휠은 smoke 로 가지 않는다
+    return Checkout(repo=work / "repo", bin=work / "bin", green=dict(green), sha=sha)
+
+
+PENDING = ("pending", "rcm job 77 running")
+PASSED = ("success", "rcm job 77 passed")
+
+
+def assert_everything_ran(ci: Checkout, result: Result) -> None:
+    """오늘의 스크립트와 같은 단계 · 같은 상태 · 같은 끝 줄."""
+    assert result.steps_without_the_plan == FULL
+    assert result.posts == [PENDING, PASSED]
+    assert result.log[0].startswith("POST ") and result.log[-1].startswith("POST ")
+    assert result.summaries == [f"ALL GREEN {git(ci.repo, 'rev-parse', '--short', 'HEAD')}"]
+    (line,) = result.plan_lines
+    assert line.startswith("== plan full · ") and len(line) > len("== plan full · "), line
+    assert result.reads == 0
+    assert result.code == 0
+
+
+# ── full: 오늘과 같다 (CQ7 · CQ11) ─────────────────────────────────────
+
+
+def test_cq11_a_full_plan_runs_every_step_in_todays_order(ci: Checkout):
+    ci.say("full", reason="코드가 바뀌었다: src/x.py")
+    result = ci.run()
+    assert_everything_ran(ci, result)
+    assert result.plan_lines == ["== plan full · 코드가 바뀌었다: src/x.py"]
+    # 계획은 deps 뒤, 첫 검사 앞에서 한 번 묻는다
+    assert result.steps.index(PLAN_CALL) == len(PREPARE)
+
+
+def test_cq11_without_the_tool_on_origin_dev_everything_runs(ci: Checkout):
+    """체크아웃에 도구가 있어도 묻지 않는다 — 도구를 처음 들이는 PR 이 이 경우다."""
+    ci.say("reuse")
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "refs/remotes/origin/dev~1")
+    result = ci.run()
+    assert PLAN_CALL not in result.steps
+    assert_everything_ran(ci, result)
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_cq11_the_tool_comes_from_origin_dev_and_not_from_the_checkout(ci: Checkout, plan):
+    """작업 폴더의 도구는 지웠거나 다른 말을 해도 상관없다."""
+    ci.say(plan)
+    put(ci.repo / "tools/ci_plan.py", 'open("PWNED", "w")\n')
+    assert ci.run().steps == (REUSE if plan == "reuse" else DOCS)
+    (ci.repo / "tools/ci_plan.py").unlink()
+    assert ci.run().steps == (REUSE if plan == "reuse" else DOCS)
+
+
+@pytest.mark.parametrize("name", ["RCM_CI_PLAN", "RCM_INPUT_PLAN"])
+@pytest.mark.parametrize("value", ["full", "reuse", "docs", "FULL", "Auto", " ", "$(touch PWNED)"])
+def test_cq11_a_person_can_only_ever_ask_for_everything(ci: Checkout, name, value):
+    ci.say("reuse")
+    ci.env |= {"RCM_CI_PLAN": "auto", "RCM_INPUT_PLAN": "auto", name: value}
+    result = ci.run()
+    assert PLAN_CALL not in result.steps
+    assert_everything_ran(ci, result)
+
+
+@pytest.mark.parametrize("value", ["", "auto"])
+def test_cq11_empty_and_auto_leave_the_plan_to_the_tool(ci: Checkout, value):
+    ci.say("reuse")
+    ci.env |= {"RCM_CI_PLAN": value, "RCM_INPUT_PLAN": value}
+    assert ci.run().steps == REUSE
+
+
+#: 표의 `@40@` 은 시험할 때 그 계획의 진짜 초록 커밋이 된다 — 나머지가 다 맞아야 그 한 가지를 본다.
+#: `@39@` 는 거기서 마지막 글자를 뺀 것이다(git 은 이것도 그 커밋으로 읽는다).
+TAIL = f"reason=ok\nsince={SINCE}\n"
+OK = f"plan=reuse\ngreen=@40@\n{TAIL}"
+GARBAGE = {
+    "nothing": "",
+    "a traceback": "Traceback (most recent call last):\n  boom\nValueError: x\nmore\n",
+    "unknown plan": OK.replace("reuse", "skip"),
+    "upper case plan": OK.replace("reuse", "REUSE"),
+    "empty plan": OK.replace("reuse", ""),
+    "plan with extra text": OK.replace("plan=reuse", "plan=reuse docs"),
+    "plan with a trailing space": OK.replace("plan=reuse", "plan=reuse "),
+    "carriage returns": OK.replace("\n", "\r\n"),
+    "plan with a NUL": OK.replace("plan=reuse", "plan=reuse\0"),
+    "a space before plan": " " + OK,
+    "two plan lines": "plan=full\n" + OK,
+    "two plan lines, four in all": f"plan=reuse\nplan=docs\ngreen=@40@\nsince={SINCE}\n",
+    "another order": f"green=@40@\nplan=reuse\n{TAIL}",
+    "a line before": "warning: x\n" + OK,
+    "a line after": OK + "plan=reuse\n",
+    "an empty line after": OK + "\n",
+    "text after without a newline": OK + "x",
+    "no newline at the end": OK.rstrip("\n"),
+    "no reason line": f"plan=reuse\ngreen=@40@\nsince={SINCE}\n",
+    "empty reason": OK.replace("reason=ok", "reason="),
+    "a control character in the reason": OK.replace("=ok", "=a\r::rcm::summary::x"),
+    "empty green": OK.replace("@40@", ""),
+    "39 characters": OK.replace("@40@", "@39@"),
+    "41 characters": OK.replace("@40@", "@40@0"),
+    "not hexadecimal": OK.replace("@40@", "@39@g"),
+    "green is a command": OK.replace("@40@", "$(touch PWNED)@40@"),
+    "green is a ref": OK.replace("@40@", "HEAD~1"),
+    "green is an option": OK.replace("@40@", "--all"),
+    "the three lines of before": "plan=reuse\ngreen=@40@\nreason=ok\n",
+    "empty since": OK.replace(SINCE, ""),
+    "since is a day": OK.replace(SINCE, "2026-12-01"),
+    "since without T": OK.replace(SINCE, "2026-12-01 03:04:05Z"),
+    "since in another zone": OK.replace(SINCE, "2026-12-01T03:04:05+09:00"),
+    "since with a fraction": OK.replace(SINCE, "2026-12-01T03:04:05.1Z"),
+    "since with text before": OK.replace(SINCE, "x" + SINCE),
+    "since with text after": OK.replace(SINCE, SINCE + " $(touch PWNED)"),
+}
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+@pytest.mark.parametrize("name", list(GARBAGE))
+def test_cq7_cq11_an_answer_that_is_not_exactly_the_four_lines_runs_everything(
+    ci: Checkout, name, plan
+):
+    green = ci.green[plan]
+    text = GARBAGE[name].replace("plan=reuse", f"plan={plan}", 1)
+    ci.plan = text.replace("@40@", green).replace("@39@", green[:-1]).encode()
+    result = ci.run()
+    assert PLAN_CALL in result.steps
+    assert_everything_ran(ci, result)
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_the_garbage_table_starts_from_an_answer_that_is_accepted(ci: Checkout, plan):
+    """위 표의 바탕이 원래 받아들여지는 답이어야 표가 뜻을 가진다."""
+    ci.plan = OK.replace("reuse", plan).replace("@40@", ci.green[plan]).encode()
+    assert ci.run().steps == (REUSE if plan == "reuse" else DOCS)
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_cq7_a_tool_that_fails_after_a_good_answer_runs_everything(ci: Checkout, plan):
+    ci.say(plan)
+    ci.plan_exit = 1
+    assert_everything_ran(ci, ci.run())
+
+
+def test_cq7_without_origin_dev_everything_runs(ci: Checkout):
+    ci.say("reuse")
+    git(ci.repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    result = ci.run()
+    assert PLAN_CALL not in result.steps
+    assert_everything_ran(ci, result)
+
+
+# ── 도구의 말을 git 으로 다시 본다 ──────────────────────────────────────
+
+
+def assert_refused(ci: Checkout, result: Result, plan: str) -> None:
+    assert PLAN_CALL in result.steps
+    assert_everything_ran(ci, result)
+    assert "계획 도구의 말이 git 과 맞지 않는다" in result.plan_lines[0]
+    assert f"({plan} · " in result.plan_lines[0]
+
+
+def test_a_tool_from_origin_dev_that_says_reuse_while_the_trees_differ_is_refused(ci: Checkout):
+    ci.say("reuse", green=ci.green["docs"])
+    assert_refused(ci, ci.run(), "reuse")
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+@pytest.mark.parametrize("what", ["head", "not an ancestor", "no such commit", "a tree", "a tag"])
+def test_a_green_that_is_not_an_earlier_commit_of_this_history_is_refused(ci: Checkout, plan, what):
+    """파일은 모두 같다 — 조상인지만 다르다."""
+    green = {
+        "head": lambda: ci.sha,
+        "not an ancestor": lambda: git(ci.repo, "commit-tree", "HEAD^{tree}", "-m", "x"),
+        "no such commit": lambda: "0123456789abcdef0123456789abcdef01234567",
+        "a tree": lambda: git(ci.repo, "rev-parse", "HEAD^{tree}"),
+        "a tag": lambda: (
+            git(ci.repo, "tag", "-a", "t", "-m", "x"),
+            git(ci.repo, "rev-parse", "refs/tags/t"),
+        )[1],
+    }[what]()
+    ci.say(plan, green=green)
+    assert_refused(ci, ci.run(), plan)
+
+
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        (name, change)
+        for name in CODE_FILES
+        for change in ("edited", "deleted", "executable")
+        # 이 둘은 full 의 단계가 읽는다 — 지우면 단계의 인자가 달라진다
+        if (name, change) not in (("pyproject.toml", "deleted"), ("scripts/mutcheck.py", "deleted"))
+    ],
+)
+def test_a_docs_claim_over_a_code_change_is_refused(ci: Checkout, name, change):
+    path = ci.repo / name
+    if change == "edited":
+        path.write_text(path.read_text() + "# 더\n")
+    elif change == "executable":
+        path.chmod(0o755)
+    else:
+        path.unlink()
+    ci.commit()
+    ci.say("docs")
+    assert_refused(ci, ci.run(), "docs")
+
+
+def test_a_docs_claim_over_documents_and_document_tests_holds(ci: Checkout):
+    put(ci.repo / "docs/new.md", "x\n")
+    put(ci.repo / "tests/test_docs_links.py", "x = 1\n")
+    ci.commit()
+    ci.say("docs")
+    assert ci.run().steps == DOCS
+
+
+@pytest.mark.parametrize(
+    ("plan", "broken"),
+    [
+        ("reuse", "show *"),
+        ("reuse", "merge-base *"),
+        ("reuse", "rev-parse *{commit}*"),
+        ("reuse", "rev-parse *{tree}*"),
+        ("docs", "show *"),
+        ("docs", "merge-base *"),
+        ("docs", "rev-parse *{commit}*"),
+        ("docs", "ls-tree *"),
+    ],
+)
+def test_cq7_a_git_that_fails_one_question_runs_everything(ci: Checkout, plan, broken):
+    """실패한 git 이 낸 빈 답 둘이 「같다」가 되면 안 된다."""
+    ci.say(plan)
+    pattern = broken.replace(" ", "\\ ").replace("{", "\\{").replace("}", "\\}")
+    put(
+        ci.bin / "git",
+        f'#!/bin/bash\ncase "$*" in {pattern}) exit 128 ;; esac\nexec {shutil.which("git")} "$@"\n',
+        executable=True,
+    )
+    assert_everything_ran(ci, ci.run())
+
+
+def test_cq11_an_older_checkout_runs_serial_pytest_and_mutcheck_as_today(ci: Checkout):
+    put(ci.repo / "pyproject.toml", "")
+    put(ci.repo / "scripts/mutcheck.py", "")
+    ci.say("full")
+    serial = {PYTEST: PYTEST.removesuffix(" -n 6"), MUTCHECK: MUTCHECK.removesuffix("-j 0")}
+    result = ci.run()
+    assert [s.rstrip() for s in result.steps_without_the_plan] == [
+        serial.get(s, s).rstrip() for s in FULL
+    ]
+    assert result.posts == [PENDING, PASSED]
+
+
+# ── reuse (CQ9) ───────────────────────────────────────────────────────
+
+
+def test_cq9_reuse_runs_only_the_secret_scan_and_names_the_green_commit(ci: Checkout):
+    ci.say("reuse", reason="PR head 와 파일이 같다")
+    result = ci.run()
+    assert result.steps == REUSE
+    short = ci.green["reuse"][:8]
+    said = ("success", f"same files as {short} · full {SINCE} · rcm job 77")
+    assert result.posts == [PENDING, said]
+    assert result.log[-3] == SECRETS  # 성공은 검사 뒤에 올리고 한 번 읽어 본다
+    assert result.reads == 1
+    assert result.plan_lines == ["== plan reuse · PR head 와 파일이 같다"]
+    assert result.summaries == [f"SAME FILES AS {short}"]
+    assert result.code == 0
+
+
+# ── docs (CQ10 · CQ12) ────────────────────────────────────────────────
+
+
+def test_cq10_docs_runs_the_named_steps_and_not_mutcheck(ci: Checkout):
+    ci.say("docs")
+    result = ci.run()
+    assert result.steps == DOCS
+    assert result.posts == [
+        PENDING,
+        ("success", f"documents only since {ci.green['docs'][:8]} · full {SINCE} · rcm job 77"),
+    ]
+    assert result.log[-3] == SECRETS
+    assert result.reads == 1
+    assert result.plan_lines == [f"== plan docs · {REASON}"]
+    assert result.summaries == [f"DOCS ONLY GREEN {git(ci.repo, 'rev-parse', '--short', 'HEAD')}"]
+    assert result.code == 0
+
+
+def list_on_both_sides(ci: Checkout, content: bytes | None) -> None:
+    """초록이던 커밋과 HEAD 에 같은 목록을 둔다 — 목록이 다르면 그것만으로 `full` 이다."""
+    path = ci.repo / "tests/doc_readers.txt"
+    path.unlink() if content is None else path.write_bytes(content)
+    ci.commit()
+    ci.green["docs"] = ci.sha
+    put(ci.repo / "README.md", "three\n")
+    ci.commit()
+
+
+@pytest.mark.parametrize("text", [None, "", "\n\n", "# 주석만\n   # 또 주석\n"])
+def test_cq12_a_missing_or_empty_list_of_document_tests_runs_everything(ci: Checkout, text):
+    list_on_both_sides(ci, None if text is None else text.encode())
+    ci.say("docs")
+    result = ci.run()
+    assert_everything_ran(ci, result)
+    assert "tests/doc_readers.txt" in result.plan_lines[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tests/test_gone.py",
+        "tests/test_gone.py::test_one",
+        "tests/test_store.py::",
+        "tests/test_store.py::test_one tests/test_gone.py",
+        "tests/test_store.py::test_one[a b]",
+        "tests/test_store.py::test_one\r",
+        "tests/test_store.py:test_one",
+        "tests/../tests/test_store.py::test_one",
+        "tests/web/test_deep.py::test_one",
+        "tests/test_link.py::test_one",
+        "/tests/test_store.py",
+        "::test_one",
+        "-ktests/test_store.py",
+        "--deselect=tests/test_store.py::test_one",
+        "tests/test_folder.py",
+        "tests/test_reads_readme.py tests/test_store.py",
+        "tests/test_reads_readme.py\r",
+        "tests/test_*.py",
+        "tests",
+        "README.md",
+        "--collect-only",
+        "$(touch PWNED)",
+        "`touch PWNED`",
+        "tests/x.py; touch PWNED",
+    ],
+)
+def test_cq12_a_listed_test_that_is_not_there_is_red_and_never_a_green_docs_run(ci: Checkout, line):
+    put(ci.repo / "tests/web/test_deep.py", "")
+    put(ci.repo / "tests/test_folder.py/x", "")
+    (ci.repo / "tests/test_link.py").symlink_to("test_store.py")
+    # 마지막 줄에 줄바꿈이 없어도 읽는다
+    list_on_both_sides(ci, f"tests/test_store.py\n{line}".encode())
+    ci.say("docs")
+    result = ci.run()
+    assert result.code == 1
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+    assert result.steps == DOCS[: DOCS.index(DOC_PYTEST)]
+    assert "tests/doc_readers.txt" in result.output
+
+
+NODES = [
+    "tests/test_store.py::test_one",
+    "tests/test_store.py::TestIt::test_two",
+    "tests/test_store.py::test_three[ab]",
+    "tests/test_store.py::test_four[$(touch",  # `#` 뒤는 주석이고 나머지는 글자일 뿐이다
+    "tests/test_reads_readme.py",
+]
+DOC_FILES = ["tests/test_docs_links.py", "tests/test_docs_usage.py"]
+PYTEST_FLAGS = ["-q", "-p", "no:cacheprovider", "-n", "6"]
+
+
+def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
+    # `test_three[ab]` 는 셸에게 파일 이름 무늬다 — 맞는 파일이 있어도 펼치지 않는다
+    put(ci.repo / "tests/test_store.py::test_threea", "")
+    list_on_both_sides(ci, "".join(f"{node}  # 까닭\n" for node in NODES).encode())
+    ci.say("docs")
+    result = ci.run()
+    assert result.pytest_argv == [*PYTEST_FLAGS, *DOC_FILES, *NODES]
+    assert result.summaries[0].startswith("DOCS ONLY GREEN ")
+    assert result.code == 0
+
+
+def test_cq12_a_node_that_is_gone_is_red_because_pytest_is(ci: Checkout):
+    """파일은 있고 그 안의 시험이 없는 줄은 pytest 가 0 이 아닌 값으로 끝낸다."""
+    node = "tests/test_store.py::test_gone"
+    list_on_both_sides(ci, f"{node}\n".encode())
+    ci.say("docs")
+    line = " ".join([PYTEST, *DOC_FILES, node])
+    result = ci.run(fail=line)
+    assert result.steps[-1] == line
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+    assert result.code == 1
+
+
+def test_cq12_the_list_of_this_repository_is_accepted_line_by_line(ci: Checkout):
+    """진짜 `tests/doc_readers.txt` 로 한 판 — 진짜 시험 파일들과 같은 이름의 빈 파일 위에서."""
+    real = Path(__file__).resolve().parent
+    names = sorted(f"tests/{path.name}" for path in real.glob("test_*.py"))
+    for path in (ci.repo / "tests").glob("test_*.py"):
+        path.unlink()
+    for name in names:
+        put(ci.repo / name, "")
+    text = (real / "doc_readers.txt").read_text(encoding="utf-8")
+    lines = [x for x in (raw.partition("#")[0].strip() for raw in text.splitlines()) if x]
+    assert lines
+    list_on_both_sides(ci, text.encode())
+    ci.say("docs")
+    result = ci.run()
+    documents = [name for name in names if name.startswith("tests/test_docs_")]
+    got = result.pytest_argv
+    assert got[:5] == PYTEST_FLAGS
+    assert sorted(got[5 : 5 + len(documents)]) == documents
+    assert got[5 + len(documents) :] == lines
+    assert result.code == 0
+
+
+# ── 빨간 단계 ─────────────────────────────────────────────────────────
+
+STEP_NAMES = {
+    PREPARE[0]: "venv",
+    PREPARE[1]: "deps",
+    PREPARE[2]: "deps",
+    RUFF: "ruff",
+    FORMAT: "format",
+    PYTEST: "pytest",
+    DOC_PYTEST: "pytest",
+    NODE: "node",
+    MUTCHECK: "mutcheck",
+    WHEEL: "wheel",
+    SMOKE: "smoke",
+    SECRETS: "secrets",
+}
+
+
+@pytest.mark.parametrize(
+    ("plan", "red"),
+    [
+        pytest.param(plan, red, id=f"{plan}-{i}-{STEP_NAMES[red]}")
+        for plan, steps in (("reuse", REUSE), ("docs", DOCS), ("full", FULL))
+        for i, red in enumerate(steps)
+        if red != PLAN_CALL
+    ],
+)
+def test_cq9_cq10_cq11_a_red_step_stops_the_run_and_posts_failure(ci: Checkout, plan, red):
+    """계획마다 단계 하나씩을 빨갛게 — `reuse` 의 secrets 가 CQ9, `docs` 의 전부가 CQ10 이다."""
+    ci.say(plan)
+    steps = {"reuse": REUSE, "docs": DOCS, "full": [*PREPARE, PLAN_CALL, *FULL[3:]]}[plan]
+    result = ci.run(fail=red)
+    name = STEP_NAMES[red]
+    assert result.code == 1
+    assert result.steps == steps[: steps.index(red) + 1]  # 그 뒤로는 아무것도 안 돈다
+    assert result.posts == [PENDING, ("failure", f"rcm job 77 failed at {name}")]
+    assert result.summaries == [f"FAIL at {name}"]
+
+
+# ── 이유 줄은 글자일 뿐이다 ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "$(touch PWNED) `touch PWNED2` ${IFS}",
+        '"; touch PWNED; echo "',
+        "' && touch PWNED && '",
+        "x | touch PWNED & > PWNED",
+        "* ? [a-z] ~ \\n \\c %s %n",
+        "-n plan=reuse",
+        "::rcm::summary::ALL GREEN",
+    ],
+)
+def test_a_reason_with_shell_characters_is_printed_and_nothing_else(ci: Checkout, reason):
+    ci.say("docs", reason=reason)
+    result = ci.run()
+    assert result.steps == DOCS
+    assert result.plan_lines == [f"== plan docs · {reason}"]
+    assert len(result.summaries) == 1 and result.summaries[0].startswith("DOCS ONLY GREEN ")
+    assert all(reason not in description for _, description in result.posts)
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_a_korean_reason_is_read_without_a_utf8_locale(ci: Checkout, plan):
+    """launchd 아래의 잡에는 LANG 이 없을 수 있다 — 한글 이유를 못 읽으면 늘 full 이 된다."""
+    ci.say(plan)
+    ci.env |= {"LANG": "", "LC_ALL": "C"}
+    result = ci.run()
+    assert result.steps == (REUSE if plan == "reuse" else DOCS)
+    assert result.plan_lines == [f"== plan {plan} · {REASON}"]
+
+
+# ── gh · 토큰 · 임시 폴더 ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs", "full"])
+@pytest.mark.parametrize("gh", ["post-fails", "no-token", "empty-token"])
+@pytest.mark.parametrize("red", [False, True])
+def test_a_gh_that_cannot_post_does_not_change_the_exit_code(ci: Checkout, plan, gh, red):
+    ci.say(plan)
+    result = ci.run(gh=gh, fail=SECRETS if red else "")
+    assert result.code == (1 if red else 0)
+    assert result.steps[-1] == SECRETS
+    last = "failure" if red else "success"
+    if gh == "post-fails":
+        again = 3 if plan != "full" and not red else 0  # 짧은 판의 성공만 다시 올려 본다
+        assert [state for state, _ in result.posts] == ["pending", last, *[last] * again]
+        assert f"rcm-ci: 상태 올리기 실패({last})" in result.output
+    else:
+        # 빈 토큰으로 올리면 gh 가 다른 로그인으로 올린다 — 올리지 않는다
+        assert result.posts == [] and result.reads == 0
+        # 그 토큰 없이는 어느 조상이 초록인지도 묻지 않는다
+        assert PLAN_CALL not in result.steps
+        assert result.steps == FULL
+        assert "monocsp" in result.plan_lines[0]
+        assert result.output.count("rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다") == 2
+
+
+def test_the_plan_tool_reads_github_with_the_token_the_script_posts_with(ci: Checkout):
+    """`gh` 대역은 그 토큰이 없는 읽기를 거절한다 — 지금 켜진 로그인에 기대면 full 이 된다."""
+    ci.say("docs")
+    ci.env["GH_TOKEN"] = ""
+    result = ci.run()
+    assert result.steps == DOCS
+    assert (ci.repo.parent / "calls.token").read_text("utf-8").splitlines() == [PLAN_CALL]
+
+
+def test_a_token_that_is_gone_after_the_success_ends_the_run_green(ci: Checkout):
+    ci.say("reuse")
+    result = ci.run(gh="token-gone-after-success")
+    assert [state for state, _ in result.posts] == ["pending", "success"]
+    assert result.reads == 0 and result.code == 0
+
+
+# ── tools/ci_plan.py 와의 약속 ──────────────────────────────────────────
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("ci_plan_for_the_script", REAL_TOOL)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs", "full"])
+def test_the_tool_reads_what_the_script_really_posted(ci: Checkout, plan):
+    """스크립트가 올린 상태를 도구의 기본값(context · 올린 사람)과 판정에 그대로 넣는다. 어느 한쪽의
+    글자가 달라지면 도구가 그 초록을 못 알아보고 늘 full 이 된다."""
+    ci.say(plan)
+    result = ci.run()
+    tool = load_tool()
+    args = tool.parse([])
+    posted = datetime.fromisoformat(result.statuses[-1]["created_at"])
+    verdict = tool.verdict(
+        result.statuses,
+        context=args.context,
+        creator=args.creator,
+        now=posted + timedelta(minutes=1),
+        max_age_days=args.max_age_days,
+    )
+    assert verdict.since == (posted if plan == "full" else datetime.fromisoformat(SINCE)), verdict
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_the_script_accepts_what_the_real_tool_prints(ci: Checkout, plan):
+    """진짜 도구를 `origin/dev` 에 두고 한 판 — 조상에 전체 실행의 초록 하나가 있다."""
+    shutil.copyfile(REAL_TOOL, ci.repo / "tools/ci_plan.py")
+    ci.commit()
+    green = ci.sha
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    if plan == "docs":
+        put(ci.repo / "README.md", "three\n")
+    ci.commit()
+    ran = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    status = {"id": 1, "created_at": ran, "state": "success", "context": "rcm/ci"}
+    ci.others[green] = [
+        status | {"description": "rcm job 5 passed", "creator": {"login": "monocsp"}}
+    ]
+    result = ci.run()
+    assert result.steps == (REUSE if plan == "reuse" else DOCS), result.plan_lines
+    words = "same files as" if plan == "reuse" else "documents only since"
+    assert result.posts == [PENDING, ("success", f"{words} {green[:8]} · full {ran} · rcm job 77")]
+
+
+# ── 성공 위에 늦게 올라온 감시의 pending ─────────────────────────────────
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+@pytest.mark.parametrize(
+    ("between", "again", "reads"),
+    [
+        pytest.param([], 0, 1, id="nobody came between"),
+        pytest.param([[("pending", "running · #77")]], 1, 2, id="running"),
+        pytest.param([[("pending", "queued · #77 · position 1")]], 1, 2, id="queued"),
+        pytest.param([[("pending", "queued · retrying submit (1/3)")]], 1, 2, id="no number yet"),
+        pytest.param(
+            [[("pending", "queued · #77")], [("pending", "running · #77")]], 2, 3, id="one by one"
+        ),
+        pytest.param([[("pending", "running · #77")]] * 9, 3, 3, id="three times at most"),
+        pytest.param([[("pending", "running · #77", "other/ci")]], 0, 1, id="another context"),
+        pytest.param(["fails", "garbage", "fails"], 0, 3, id="unreadable"),
+        pytest.param(["garbage", [("pending", "running · #77")]], 1, 3, id="unreadable at first"),
+    ],
+)
+def test_a_late_pending_of_the_watcher_is_covered_by_the_success_again(
+    ci: Checkout, plan, between, again, reads
+):
+    ci.say(plan)
+    ci.between = between
+    result = ci.run()
+    assert result.code == 0
+    assert result.steps == (REUSE if plan == "reuse" else DOCS)
+    pending, *rest = result.posts
+    assert pending == PENDING
+    assert rest[0][0] == "success" and rest == [rest[0]] * (1 + again)
+    assert result.reads == reads
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ("failure", "rcm job 78 failed at pytest"),
+        ("error", "unavailable · rcm is not answering"),
+        ("success", "rcm job 78 passed"),
+        ("pending", "rcm job 78 running"),
+        ("pending", "running · #78"),
+        ("pending", "queued · #770"),
+        ("pending", "taken-over · GitHub runs it"),
+    ],
+)
+def test_what_another_run_says_about_the_commit_is_never_covered(ci: Checkout, status):
+    """같은 커밋을 `full` 로 다시 돌린 잡이 실패했으면 짧은 판의 성공이 그 위를 덮으면 안 된다."""
+    ci.say("reuse")
+    ci.between = [[status]]
+    result = ci.run()
+    assert [state for state, _ in result.posts] == ["pending", "success"]
+    assert result.code == 0
+
+
+def test_a_success_that_got_lost_is_posted_again(ci: Checkout):
+    ci.say("reuse")
+    result = ci.run(gh="first-success-lost")
+    assert [state for state, _ in result.posts] == ["pending", "success", "success"]
+    assert result.code == 0
+
+
+def test_a_red_short_run_is_not_settled(ci: Checkout):
+    ci.say("reuse")
+    ci.between = [[("pending", "running · #77")]]
+    result = ci.run(fail=SECRETS)
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at secrets")]
+    assert result.reads == 0 and result.code == 1
+
+
+def test_a_cancelled_job_removes_its_temp_folder_and_posts_no_verdict(ci: Checkout):
+    """SIGTERM 을 받은 판. 임시 폴더는 다른 모든 시험처럼 `Checkout.run` 이 본다."""
+    ci.say("docs")
+    result = ci.run(term=DOC_PYTEST)
+    assert result.code != 0
+    assert result.steps[-1] == DOC_PYTEST
+    assert result.posts == [PENDING]
+
+
+@pytest.mark.parametrize("cargo", [True, False])
+@pytest.mark.parametrize("plan", ["docs", "full"])
+def test_rust_is_required_even_where_cargo_is_gone(ci: Checkout, plan, cargo):
+    """cargo 가 사라진 머신에서 Rust 시험이 건너뛰고 초록이 되면 안 된다. 이 값이 있을 때 cargo 가
+    없으면 수집 오류라는 것은 `tests/test_rust_build_m5u.py` 가 본다."""
+    ci.say(plan)
+    if cargo:
+        put(ci.repo.parent / "home/.cargo/bin/cargo", "#!/bin/bash\n", executable=True)
+    ci.env["RCM_REQUIRE_RUST"] = "0"
+    result = ci.run()
+    assert result.rust[DOC_PYTEST if plan == "docs" else PYTEST] == "1"
+    assert plan == "docs" or result.rust[MUTCHECK] == "1"
+
+
+def test_the_script_keeps_the_build_machines_interpreters_as_defaults():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "${RCM_CI_PYTHON:-/opt/homebrew/bin/python3.11}" in text
+    assert "${RCM_CI_SMOKE_PYTHON:-/opt/homebrew/bin/python3.14}" in text
+    assert '"${RCM_CI_SETTLE_SECONDS:-5}"' in text
+    assert os.access(SCRIPT, os.X_OK)
