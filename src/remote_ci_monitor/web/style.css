@@ -1228,3 +1228,16 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
   /* iOS 는 16px 밑의 칸에 포커스하면 화면을 확대한다 */
   #nearby-dialog input[type="text"], #nearby-dialog select { font-size: 16px; }
 }
+/* 연결된 기기 절과 삭제 다이얼로그(M5z §4.8) — 줄은 근처 기기의 카드(`.nb-row`)를 그대로 쓴다. 다이얼로그의
+   본문은 안에서 구른다: 작업이 많아도 닫기 · 확인 단추가 화면 안에 있다 */
+.dv { margin-bottom: 18px; }
+.dv-wait { margin: 6px 0 0; overflow-wrap: anywhere; }
+.dv-state { color: var(--ink); }
+.dv-state[data-device-state="down"], .dv-state[data-device-state="revoked"], .dv-state[data-device-state="removing"] {
+  border-color: var(--warn); color: var(--warn); }
+.dv-body { display: grid; gap: 8px; min-width: 0; max-height: 50vh; overflow-y: auto; }
+.dv-body:empty { display: none; }
+.dv-body > *, .dv-jobs li { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dv-jobs { padding: 0; list-style: none; display: grid; gap: 4px; }
+.dv-warn { color: var(--warn); font-weight: 600; }
+#device-dialog h2, #device-dialog [data-device-status] { overflow-wrap: anywhere; min-width: 0; }
