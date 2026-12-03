@@ -259,7 +259,7 @@ curl http://<빌드머신>:8787/api/health
 - **토큰 없이 되는 것.** `read_auth` 가 `"none"` 이면 큐와 보관함을 읽을 수 있다. 토큰 없이 받는
   쓰기도 몇 가지 있다. 예를 들어 `POST /pair/hello` 에서는 서버가 자기가 누구인지 증명하고 아무것도
   바꾸지 않는다. `POST /pair/exchange` 는 한 번 쓰는 코드를 토큰으로 바꾸고, 관리자가 `rcm pair` 로 연
-  창 안에서만 된다. 전체 목록은 [보안 문서](operating.md#security-notes)에 있다.
+  창 안에서만 된다. 나머지는 [보안 문서](operating.md#security-notes)에 있다.
 
 ## 3. 내 컴퓨터
 

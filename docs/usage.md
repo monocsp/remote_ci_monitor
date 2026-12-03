@@ -269,7 +269,7 @@ curl http://<build-machine>:8787/api/health
 - **What works without a token.** Reading the queue and the shelf, while `read_auth` is `"none"`.
   A few writes take no token either, for example `POST /pair/hello`, where the server proves who it
   is and changes nothing, and `POST /pair/exchange`, which turns a one-time code into a token only
-  inside a window an admin opened with `rcm pair`. The full list is in the
+  inside a window an admin opened with `rcm pair`. More of them are in the
   [security notes](operating.md#security-notes).
 
 ## 3. Your machine
