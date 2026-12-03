@@ -267,6 +267,13 @@ def judge_read(status: str, doc: dict[str, Any] | None, now: datetime, *, alive:
     return judge_pair_state(doc, now, alive=alive)
 
 
+def judge_now(data_path: Path, pair_id: str) -> Judgement:
+    """도는 워커가 남긴 파일을 지금 읽은 판정. `worker --check` · doctor · 설치가 같이 쓴다."""
+    status, doc = read_pair_state(data_path, pair_id)
+    alive = writer_alive(doc) if doc is not None else False
+    return judge_read(status, doc, _utcnow(), alive=alive)
+
+
 def _now_phrase(doc: dict[str, Any]) -> str:
     """4번 행의 「지금 판정의 문장」."""
     if doc.get("registration") == "registered":
@@ -579,6 +586,7 @@ __all__ = [
     "TERMINAL_REASONS",
     "Judgement",
     "PairStateWriter",
+    "judge_now",
     "judge_pair_state",
     "judge_read",
     "read_pair_state",

@@ -36,6 +36,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      제한 · 암호 없이 못 뜸 · 관리자로 돎 · 스케줄러가 바꿔 읽을 경로를 받음 · Store 판 Python ·
      리눅스 안내 · 터미널 PATH · 프로브의 손자를 남김(`worker_keeper.py` · `core/setup.py` ·
      `doctor.py`, §7.2)
+  M5y PR9 — `win-install-*` 열셋: 한 번에 깔리는 설치의 순서와 거절을 하나씩 깬다(등록을 못 보고
+     끝냄 · 또 짝지음 · 체크섬 · 도는 venv · 승격하는 프로그램 · 작업 되읽기 · 토큰.
+     `worker_install.py` · `rcm-native-worker.ps1`, §7.2 · NW111 ~ NW131)
+     그 1라운드의 고침 열셋: 바뀌거나 남은 XML 을 등록함 · 망에서 찾은 서버를 믿음 · 표지 없는
+     폴더 · 명령 줄의 낱말 · TLS · 따라간 버전 · 두 번 누르는 파일
   M5y PR4 — 열다섯: Windows 의 풀기 · 수집 · 스냅샷 · git 의 검사를 하나씩 깬다(`materialize.py` ·
      `collect.py` · `gitops.py` · `client.py` · `apply.py`, `docs/m5y-workplan.md` §7.2 와
      `win-checkout-links-as-text` · `win-client-git-enters-junction` ·
@@ -19226,6 +19231,137 @@ MUTANTS = (
         new="            pass\n",
         tests=("tests/test_win_follow.py::test_nw103_rcm_takes_the_pipe_before_anything_else",),
     ),
+    # 등록을 못 봤는데 설치가 됐다고 한다(NW119)
+    Mutant(
+        name="win-install-unregistered-is-ready",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="            # mutcheck: win-install-unregistered-is-ready\n",
+        new="            return\n",
+        tests=(
+            "tests/test_win_install.py::test_nw119_a_worker_that_does_not_register_is_not_done",
+        ),
+    ),
+    # 사용자 Path 의 %USERPROFILE% 을 풀어서 다시 쓴다(NW114)
+    Mutant(
+        name="win-install-path-expanded",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=(
+            "        # mutcheck: win-install-path-expanded\n"
+            '        reg.SetValueEx(key, "Path", 0, reg.REG_EXPAND_SZ, joined)\n'
+        ),
+        new=(
+            "        joined = reg.ExpandEnvironmentStrings(joined)\n"
+            '        reg.SetValueEx(key, "Path", 0, reg.REG_EXPAND_SZ, joined)\n'
+        ),
+        tests=("tests/test_win_install.py::test_nw114_the_path_of_the_account_keeps_its_words",),
+    ),
+    # 짝지은 컴퓨터에서 다시 짝짓는다(NW113)
+    Mutant(
+        name="win-install-pairs-again",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=("    # mutcheck: win-install-pairs-again\n    if os.path.lexists(config):\n"),
+        new="    if False:\n",
+        tests=("tests/test_win_install.py::test_nw113_the_next_run_goes_on_at_the_registration",),
+    ),
+    # 릴리스의 체크섬과 다른 wheel 을 깐다(NW127)
+    Mutant(
+        name="win-install-digest-unchecked",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="    if ($have -ne $digest) {\n",
+        new="    if ($false) {\n",
+        tests=(
+            "tests/test_win_install.py::test_nw127_the_checksum_is_compared_before_the_wheel_is_installed",
+        ),
+    ),
+    # 맞는 작업이 있어도 또 등록한다(NW111)
+    Mutant(
+        name="win-install-registers-again",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=("    # mutcheck: win-install-registers-again\n    if there is False:\n"),
+        new="    if True:\n",
+        tests=(
+            "tests/test_win_install.py::test_nw111_a_second_run_pairs_registers_and_elevates_nothing",
+        ),
+    ),
+    # 토큰을 화면에 찍는다(NW116)
+    Mutant(
+        name="win-install-prints-token",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=('    cfg = load(config)\n    world.step("The rcm command")\n'),
+        new=(
+            "    cfg = load(config)\n"
+            '    world.info(f"token {cfg.token}")\n'
+            '    world.step("The rcm command")\n'
+        ),
+        tests=(
+            "tests/test_win_install.py::test_nw116_no_secret_is_shown_or_put_on_a_command_line",
+        ),
+    ),
+    # schtasks 대신 사용자가 쓸 수 있는 Python 을 승격한다(NW118)
+    Mutant(
+        name="win-install-elevates-python",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=('    program = str(Path(world.system_folder()) / "schtasks.exe")\n    try:\n'),
+        new=("    program = world.python\n    try:\n"),
+        tests=("tests/test_win_install.py::test_nw118_only_schtasks_is_elevated_and_once",),
+    ),
+    # 등록한 작업을 견주지 않는다(NW128)
+    Mutant(
+        name="win-install-task-not-read-back",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=(
+            "    words = difference(found, wanted, world)  # mutcheck: "
+            "win-install-task-not-read-back\n"
+        ),
+        new="    words = [] if there is False else difference(found, wanted, world)\n",
+        tests=("tests/test_win_install.py::test_nw128_nw129_another_task_is_refused",),
+    ),
+    # 프로세스 조회가 실패하면 안 도는 것으로 친다(NW131)
+    Mutant(
+        name="win-install-failed-query-is-idle",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="catch { return @{ Known = $false; Rows = @() } }",
+        new="catch { return @{ Known = $true; Rows = @() } }",
+        tests=(
+            "tests/test_win_install.py::test_nw131_what_runs_is_looked_at_before_the_folder_changes",
+        ),
+    ),
+    # 도는 venv 를 지우거나 덮어쓴다(NW131)
+    Mutant(
+        name="win-install-running-branch-dropped",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="        if (-not $busy.Known -or $busy.Rows.Count) {\n",
+        new="        if ($false) {\n",
+        tests=(
+            "tests/test_win_install.py::test_nw131_what_runs_is_looked_at_before_the_folder_changes",
+        ),
+    ),
+    # 자기 경로도 못 읽는데 안 도는 것으로 친다(NW130)
+    Mutant(
+        name="win-install-unknown-is-idle",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="        return None  # mutcheck: win-install-unknown-is-idle\n",
+        new="        return []\n",
+        tests=("tests/test_win_install.py::test_nw130_an_unknown_answer_counts_as_running",),
+    ),
+    # Python 을 깐 뒤에야 승격된 창인지 본다(NW126)
+    Mutant(
+        name="win-install-elevation-check-late",
+        path="examples/windows/rcm-native-worker.ps1",
+        old=("    Assert-Computer\n    Write-Step 'Python'\n    $script:Python = Get-Python\n"),
+        new=("    Write-Step 'Python'\n    $script:Python = Get-Python\n    Assert-Computer\n"),
+        tests=(
+            "tests/test_win_install.py::test_nw126_the_elevation_check_comes_before_anything_is_made",
+        ),
+    ),
+    # 이름이 같은 남의 작업을 내 것으로 여긴다(NW129)
+    Mutant(
+        name="win-install-existing-task-trusted",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="    if words:\n",
+        new="    if words and there is False:\n",
+        tests=("tests/test_win_install.py::test_nw128_nw129_another_task_is_refused",),
+    ),
     Mutant(
         # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
         # 만든다(NW30)
@@ -19360,6 +19496,151 @@ MUTANTS = (
         new="    if False:\n",
         tests=(
             "tests/test_win_output.py::test_nw26_an_unknown_zone_is_the_local_time_and_says_so",
+        ),
+    ),
+    # 승인 창 전에 바뀐 XML 을 등록한다
+    Mutant(
+        name="win-install-xml-unchecked",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="            if found != data:  # mutcheck: win-install-xml-unchecked\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_win_install.py::test_a_task_file_changed_before_the_prompt_is_never_registered",
+        ),
+    ),
+    # 승인 창이 떠 있는 동안 XML 을 쥐지 않는다
+    Mutant(
+        name="win-install-xml-not-held",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="        with world.hold(staged) as (found, place):\n",
+        new=(
+            "        with contextlib.nullcontext((staged.read_bytes(), "
+            "str(staged))) as (found, place):\n"
+        ),
+        tests=("tests/test_win_install.py::test_nw118_only_schtasks_is_elevated_and_once",),
+    ),
+    # 세 값만 같은 남은 XML 을 그대로 등록한다
+    Mutant(
+        name="win-install-left-xml-trusted",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=("        if staged.read_bytes() == data:\n            return data\n"),
+        new=(
+            "        if not difference(core.task_facts(staged.read_bytes()), "
+            "wanted, world):\n"
+            "            return staged.read_bytes()\n"
+        ),
+        tests=("tests/test_win_install.py::test_a_left_task_file_is_compared_to_the_letter",),
+    ),
+    # 망에서 답한 서버를 묻지 않고 쓴다
+    Mutant(
+        name="win-install-found-unasked",
+        path="src/remote_ci_monitor/worker_install.py",
+        old=(
+            '    answer = world.ask("Is this your coordinator? [y/N] ")  # '
+            "mutcheck: win-install-found-unasked\n"
+        ),
+        new='    answer = "y"\n',
+        tests=(
+            "tests/test_win_install.py::test_a_coordinator_that_was_found_is_not_used_without_a_yes",
+        ),
+    ),
+    # 보인 것과 다른 주소를 쓴다
+    Mutant(
+        name="win-install-odd-address-asked",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="    if address != found[0].address:  # mutcheck: win-install-odd-address-asked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_install.py::"
+            "test_an_address_that_cannot_be_shown_as_it_is_is_not_asked_about",
+        ),
+    ),
+    # 멈춘 winget 을 끝없이 기다린다
+    Mutant(
+        name="win-install-program-without-a-limit",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="            timeout=PROGRAM_SECONDS,\n",
+        new="            timeout=None,\n",
+        tests=("tests/test_win_install.py::test_a_program_that_does_not_end_is_given_up",),
+    ),
+    # 망에서 찾은 주소를 관리자 토큰을 넣을 곳으로 보인다
+    Mutant(
+        name="win-install-found-link-shown",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="show_pairing(world, args.server, pool,",
+        new="show_pairing(world, server, pool,",
+        tests=("tests/test_win_install.py::test_a_coordinator_that_was_found_is_used_after_a_yes",),
+    ),
+    # 이 설치가 만들지 않은 폴더를 비운다(NW133)
+    Mutant(
+        name="win-install-unmarked-folder-emptied",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="        if (-not $marked -and ",
+        new="        if ($false -and ",
+        tests=(
+            "tests/test_win_install.py::test_nw133_the_marker_is_looked_at_before_the_folder_is_emptied",
+        ),
+    ),
+    # -Server 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
+    Mutant(
+        name="win-install-server-word-open",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="(:[0-9]{1,5})?\\z'",
+        new="(:[0-9]{1,5})?'",
+        tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
+    ),
+    # -Pool 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
+    Mutant(
+        name="win-install-pool-word-open",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="[A-Za-z0-9._-]{0,63}\\z'",
+        new="[A-Za-z0-9._-]{0,63}'",
+        tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
+    ),
+    # PowerShell 5.1 이 옛 TLS 로 받으려 한다
+    Mutant(
+        name="win-install-old-tls",
+        path="examples/windows/rcm-native-worker.ps1",
+        old=" -bor [Net.SecurityProtocolType]::Tls12",
+        new="",
+        tests=("tests/test_win_install.py::test_tls_is_raised_before_anything_is_downloaded",),
+    ),
+    # 따라간 버전을 설치된 버전으로 읽는다
+    Mutant(
+        name="win-install-followed-version-answers",
+        path="examples/windows/rcm-native-worker.ps1",
+        old="remote_ci_monitor.cli --no-follow version --json",
+        new="remote_ci_monitor.cli version --json",
+        tests=("tests/test_win_install.py::test_nw108_the_script_calls_rcm_commands_that_exist",),
+    ),
+    # 두 번 누르는 파일이 실패를 성공으로 끝낸다
+    Mutant(
+        name="win-install-cmd-exit-lost",
+        path="examples/windows/rcm-native-worker.cmd",
+        old="exit /b %code%",
+        new="exit /b 0",
+        tests=(
+            "tests/test_win_install.py::test_the_file_to_double_click_runs_only_its_own_download",
+        ),
+    ),
+    # 받지 못하면 TEMP 에 있던 파일을 돌린다
+    Mutant(
+        name="win-install-cmd-planted-file-runs",
+        path="examples/windows/rcm-native-worker.cmd",
+        old="\\rcm-native-worker-%RANDOM%%RANDOM%%RANDOM%",
+        new="",
+        tests=(
+            "tests/test_win_install.py::test_the_file_to_double_click_runs_only_its_own_download",
+        ),
+    ),
+    # 끊긴 다운로드를 다 받은 것으로 알고 돌린다
+    Mutant(
+        name="win-install-cmd-half-file-runs",
+        path="examples/windows/rcm-native-worker.cmd",
+        old=" { throw 'the download is not whole' }",
+        new=" { }",
+        tests=(
+            "tests/test_win_install.py::test_the_file_to_double_click_runs_only_its_own_download",
         ),
     ),
 )

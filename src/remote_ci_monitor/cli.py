@@ -5484,9 +5484,7 @@ def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     """`worker state` 행 — 도는 워커가 남긴 상태 파일을 읽는 표(§4.3)로 본다."""
     from remote_ci_monitor import pair_state
 
-    status, doc = pair_state.read_pair_state(cfg.data_path, cfg.pair_id)
-    alive = pair_state.writer_alive(doc) if doc is not None else False
-    j = pair_state.judge_read(status, doc, datetime.now(UTC), alive=alive)
+    j = pair_state.judge_now(cfg.data_path, cfg.pair_id)
     return ("worker state", {"ok": True, "fail": False}.get(j.state), j.text)
 
 
