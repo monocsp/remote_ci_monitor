@@ -21375,12 +21375,12 @@ MUTANTS = (
         name="sighup-reload-runs-inline",
         path="src/remote_ci_monitor/server.py",
         old=(
-            "        threading.Thread(\n"
-            "            target=_reload_now, args=(signum,),"
+            "            threading.Thread(\n"
+            "                target=_reload_now, args=(signum,),"
             ' name="rcm-sighup-reload", daemon=True\n'
-            "        ).start()  # mutcheck: sighup-reload-runs-inline\n"
+            "            ).start()  # mutcheck: sighup-reload-runs-inline\n"
         ),
-        new="        _reload_now(signum)  # mutcheck: sighup-reload-runs-inline\n",
+        new="            _reload_now(signum)  # mutcheck: sighup-reload-runs-inline\n",
         tests=(
             "tests/test_reload_overlap.py::"
             "test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread",
@@ -21412,6 +21412,67 @@ MUTANTS = (
         tests=(
             "tests/test_token_list_dead_browser.py::"
             "test_token_list_dead_browser_a_browser_token_with_a_revoked_parent_is_marked",
+        ),
+    ),
+    Mutant(
+        # 브라우저 토큰의 부모가 죽었는지 보지 않는다 — 부모가 폐기돼도 창이 열린다
+        name="token-current-ignores-parent",
+        path="src/remote_ci_monitor/store.py",
+        old="        return self._parent_alive(name)  # mutcheck: token-current-ignores-parent\n",
+        new="        return True  # mutcheck: token-current-ignores-parent\n",
+        tests=(
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_browser_token_whose_parent_is_revoked_opens_no_window",
+        ),
+    ),
+    Mutant(
+        # SIGHUP 스레드가 연 DB 연결을 닫지 않는다 — 신호마다 연결이 하나씩 쌓인다
+        name="sighup-thread-keeps-connection",
+        path="src/remote_ci_monitor/server.py",
+        old="            store.close()  # mutcheck: sighup-thread-keeps-connection\n",
+        new="            pass  # mutcheck: sighup-thread-keeps-connection\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open",
+        ),
+    ),
+    Mutant(
+        # reload 뒤 다시 재는 스레드가 연 DB 연결을 닫지 않는다
+        name="measure-thread-keeps-connection",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                self.store.close()  # mutcheck: measure-thread-keeps-connection\n",
+        new="                pass  # mutcheck: measure-thread-keeps-connection\n",
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open",
+        ),
+    ),
+    Mutant(
+        # 스레드를 못 만든 오류가 처리기 밖(주 스레드)으로 나가 서버가 선다
+        name="sighup-start-failure-escapes",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except Exception as e:  # noqa: BLE001"
+            "  # mutcheck: sighup-start-failure-escapes\n"
+        ),
+        new=(
+            "        except KeyError as e:  # noqa: BLE001"
+            "  # mutcheck: sighup-start-failure-escapes\n"
+        ),
+        tests=(
+            "tests/test_reload_overlap.py::"
+            "test_reload_overlap_a_failed_thread_start_in_the_sighup_handler_does_not_stop_the_server",
+        ),
+    ),
+    Mutant(
+        # 설정을 꽂는 틈에도 옛 설정으로 잰 `@local` 값을 기준으로 내준다
+        name="local-ref-ignores-settling",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if self._config_settling:  # mutcheck: local-ref-ignores-settling\n",
+        new="        if False:  # mutcheck: local-ref-ignores-settling\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_no_reference_while_the_new_config_is_being_settled",
         ),
     ),
 )
