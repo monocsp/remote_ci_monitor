@@ -1492,6 +1492,7 @@ EXTRA_BRANCHES = [
     "/jobs/1/priority",
     "/jobs/1/artifacts/archive",
     "/jobs/1/tree/manifest",
+    "/jobs/1/run-again",  # M11 PR3 — 익명 POST 는 401 이어야 한다
     "/worker/jobs/1/log",
     "/worker/jobs/1/artifacts",
     "/worker/jobs/1/tree",
