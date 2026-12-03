@@ -71,6 +71,7 @@ from remote_ci_monitor.store import (
     RELEASE_WORKER,
     LaneBusy,
     SessionFenced,
+    TokenGone,
     TokenInfo,
     WorkerRow,
 )
@@ -132,6 +133,20 @@ _BUSY_MARKERS = ("locked", "busy")
 
 def _is_busy_error(e: sqlite3.OperationalError) -> bool:
     return any(m in str(e).lower() for m in _BUSY_MARKERS)
+
+
+def database_busy(e: sqlite3.OperationalError) -> Exception | None:
+    """바쁜 DB 면 잠시 뒤에 다시 하라는 503(`database_busy`), 아니면 None — 부르는 쪽이 그대로
+    올린다. `no such table` 같은 영구 결함을 일시 오류로 말하면 끝없이 다시 시도한다."""
+    if not _is_busy_error(e):
+        return None
+    return _api_error(
+        503,
+        "database is busy",
+        headers={"Retry-After": "1"},
+        code="database_busy",
+        retry_after=1,
+    )
 
 
 #: 오프셋 헤더(M5t-b §4.5 · 결정 329) — 조각의 첫 바이트가 그 잡 스트림(가리기 전)의 몇째 바이트인가
@@ -434,6 +449,10 @@ class RemoteWorkersMixin:
         # M5t-c(T6): 워커 이름마다 마지막으로 등록한 주소 — 다른 주소의 재등록을 서버 로그에 남긴다.
         # 메모리에만 둔다(재시작하면 첫 등록은 비교할 것이 없다). 사전 접근은 `_remote_lock` 아래
         self._register_addrs: dict[str, str] = {}
+        # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
+        self._pools_error: tuple[str, str] | None = None
+        # 기기 이름 → 마지막으로 적은 삭제 마무리의 실패(`devices.py`)
+        self._removal_errors: dict[str, tuple[str, str]] = {}
 
     def _sync_irreversible(self) -> None:
         """설정의 표식 프리셋 표를 저장소에 넣는다(M5t-b 결정 257 · 330). 기동과 reload 마다 부른다.
@@ -553,9 +572,13 @@ class RemoteWorkersMixin:
 
     # ── 인증 ────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _token_refused() -> Exception:
+        return _api_error(401, "a valid worker token is required")
+
     def require_worker_token(self, token: TokenInfo | None) -> TokenInfo:
         if token is None:
-            raise _api_error(401, "a valid worker token is required")
+            raise self._token_refused()
         if token.kind != TOKEN_WORKER:
             raise _api_error(403, "worker token required")
         return token
@@ -565,6 +588,19 @@ class RemoteWorkersMixin:
     def worker_alive(self, row: WorkerRow, now: datetime) -> bool:
         timeout = self.config.server.worker_timeout_seconds
         return (now - row.last_seen_at).total_seconds() <= timeout
+
+    def session_heard(self, row: WorkerRow, session: str | None, now: datetime) -> bool:
+        """그 워커의 현재 세션이 들리나 — 취소가 heartbeat 의 답으로 닿는다는 뜻이다(M5z §4.2).
+
+        `mark_lost_workers` 의 취소 미확인 닫기와 같은 조건이다. 기동 뒤 아직 못 들은 세션은 들리는
+        세션이 아니다."""
+        if session is None or not self.worker_alive(row, now):
+            return False
+        with self._heard_lock:
+            if session not in self._heard:
+                return False
+        gap = self.mono_fn() - self.heard_at(session)  # type: ignore[attr-defined]
+        return gap <= self.config.server.worker_timeout_seconds
 
     def _workers(self) -> list[WorkerRow]:
         try:
@@ -650,15 +686,26 @@ class RemoteWorkersMixin:
         return tuple(out)
 
     def pools_without_workers(self, now: datetime) -> list[str]:
-        """등록된 워커가 있는데 전부 down 인 풀. 기본 풀은 로컬 레인이 있을 때만 뺀다 — 그때는
-        원격 워커가 다 죽어도 로컬 레인이 받는다. 분배 전용(`lanes = 0`)이면 기본 풀도 원격
-        워커뿐이라 다른 풀처럼 센다(M5t-a §3 C12, TL13)."""
+        """받을 워커가 없는 풀. 등록된 워커가 전부 down 이거나, 기다리는 작업이 있는데 등록된 워커가
+        없다(M5z 결정 511). 그래서 마지막 워커를 지워도 경보가 꺼지지 않는다.
+
+        기본 풀은 로컬 레인이 있을 때만 뺀다. 그때는 원격 워커가 없어도 로컬 레인이 받는다. 분배
+        전용(`lanes = 0`)이면 기본 풀도 원격 워커뿐이라 다른 풀처럼 센다(M5t-a §3 C12, TL13).
+
+        워커 표나 작업 표를 읽지 못하면 예외가 그대로 나간다. `_workers()` 는 예외를 「등록된 워커
+        없음」으로 바꾸므로 쓰지 않는다(F38). `health()` 가 `null`(모름)로 싣는다."""
         local_lanes = self._has_local_lanes()
+        # 작업을 먼저 읽는다 — 그 뒤에 등록한 워커는 아래에서 보이므로 거짓 경보가 나지 않는다
+        waiting = self.store.waiting_by_pool()
         seen: dict[str, bool] = {}
-        for row in self._workers():
+        for row in self.store.list_workers():
             if row.pool == DEFAULT_POOL and local_lanes:
                 continue
             seen[row.pool] = seen.get(row.pool, False) or self.worker_alive(row, now)
+        for pool in waiting:  # mutcheck: pool-alarm-quiet-after-removal
+            # mutcheck: pool-alarm-counts-default-pool
+            if pool != DEFAULT_POOL or not local_lanes:
+                seen.setdefault(pool, False)
         return sorted(name for name, alive in seen.items() if not alive)
 
     # ── 등록 ────────────────────────────────────────────────────────────────
@@ -698,17 +745,22 @@ class RemoteWorkersMixin:
         # 뒤, 아래의 어떤 부작용(세션 넣기 · 펜싱 · 능력 지우기 · 호스트 사실 교체 · 잡 닫기)보다도
         # 앞 ──
         self._check_pairing(token, body, session, pool)
-        return self._register_session(
-            token,
-            body,
-            session,
-            previous,
-            unverified,
-            pool=pool,
-            lanes=lanes,
-            host_name=host_name,
-            version=version,
-        )
+        try:
+            return self._register_session(
+                token,
+                body,
+                session,
+                previous,
+                unverified,
+                pool=pool,
+                lanes=lanes,
+                host_name=host_name,
+                version=version,
+            )
+        except TokenGone:
+            # 인증을 지난 뒤에 폐기됐다(기기 삭제 · `rcm token revoke` · 교체). 폐기된 토큰이 받는
+            # 그 401 이라 짝지은 워커는 거절 MAC 을 보고 스스로 멈춘다(M5z)
+            raise self._token_refused() from None
 
     def _register_session(
         self,
@@ -738,7 +790,13 @@ class RemoteWorkersMixin:
             # 같은 세션의 재등록(레인이 `not_registered` 409 를 받음, T10)은 멱등이다 — 잡을 닫지
             # 않고 능력 보고도 지우지 않는다. 같은 프로세스라 호스트 사실도 같다
             row = self.store.register_worker(  # mutcheck: reregister-closes-own-jobs
-                token.name, pool=pool, lanes=lanes, host_name=host_name, version=version, now=now
+                token.name,
+                pool=pool,
+                lanes=lanes,
+                host_name=host_name,
+                version=version,
+                now=now,
+                token_at=token.created_at,
             )
             self._hear(session)
             self.remember_host(token.name, body.get("host"), replace=True)  # type: ignore[attr-defined]
@@ -762,6 +820,7 @@ class RemoteWorkersMixin:
                 lanes=lanes,
                 host_name=host_name,
                 version=version,
+                token_at=token.created_at,
             )
         except sqlite3.IntegrityError:
             # 같은 새 세션 id 의 등록이 겹쳐 다른 요청이 먼저 세션 행을 넣었다(같은 프로세스의
@@ -800,7 +859,8 @@ class RemoteWorkersMixin:
             if self.store.has_open_hold(job_id):
                 self._hold_created(job_id)
         row = self.store.get_worker(token.name)
-        assert row is not None
+        if row is None:  # 등록을 커밋한 바로 뒤에 삭제가 끝났다(M5z)
+            raise TokenGone(f"worker {token.name} was removed")
         # 새 세션 = 새 프로세스. 옛 프로세스의 능력 보고는 이 프로세스의 것이 아니다 — 새로 잴
         # 때까지 이 워커는 「보고 없음」이고 any-capable 잡을 안 받는다(M5n 결정 91, fail-closed)
         self.forget_report(token.name)  # type: ignore[attr-defined]
@@ -1006,7 +1066,7 @@ class RemoteWorkersMixin:
             # 이제 워커 행이 사라질 수 있다(은퇴 정리) — 그 뒤에 claim 하면 아무도 못 거두는
             # 잡이 된다. 다시 등록하라고 말한다.
             raise _api_error(409, "worker is not registered", code="not_registered")
-        who = (session, claim_seq)
+        who = (session, claim_seq, token.created_at)
         job, hold = self._try_claim(token.name, row.pool, lane, now, who)
         if job is not None:
             return self._claim_payload(job)
@@ -1033,9 +1093,12 @@ class RemoteWorkersMixin:
             self._claim_slots.release()
         return None
 
-    def _try_claim(self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int]):
-        """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq)."""
-        session, claim_seq = who
+    def _try_claim(
+        self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int, datetime]
+    ):
+        """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq, 인증한 토큰의
+        `created_at`)."""
+        session, claim_seq, token_at = who
         try:
             if self.store.get_paused() is not None:
                 return None, None
@@ -1052,6 +1115,7 @@ class RemoteWorkersMixin:
                     session_id=session,
                     claim_seq=claim_seq,
                     grace_seconds=disconnect_grace(self.config.server),
+                    token_at=token_at,
                 )
 
             job, hold = self.admit(lane, name, now, claim)
@@ -1067,17 +1131,10 @@ class RemoteWorkersMixin:
             # 긴 대기 중에 같은 이름의 새 프로세스가 등록했다 — 시작 때의 세션 판정과 같은 답
             raise _api_error(409, SESSION_FENCED, code="session_fenced") from e
         except sqlite3.OperationalError as e:
-            # 잠금·바쁨만 일시 오류다. `no such table` 같은 영구 결함을 「다시 해 보라」고 하면
-            # 워커가 영원히 재시도한다. 워커는 503 을 이미 일시 오류로 처리한다.
-            if not _is_busy_error(e):
+            busy = database_busy(e)  # 워커는 503 을 이미 일시 오류로 처리한다
+            if busy is None:
                 raise
-            raise _api_error(
-                503,
-                "database is busy",
-                headers={"Retry-After": "1"},
-                code="database_busy",
-                retry_after=1,
-            ) from e
+            raise busy from e
         if job is not None:
             self._publish_job(job, job.id)
             self._publish_server()
