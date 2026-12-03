@@ -166,6 +166,10 @@ timezone = ""               # IANA zone, e.g. "Asia/Seoul". Empty = server local
 #   (check presets that must pass on a machine first) · check_ref · sample (false: not in medians)
 #   · supersede ("off" | "waiting" | "all" — clear older jobs of the same branch when a new one
 #   queues; default "off"). See docs/configuration.md, "Superseding older jobs of the same branch".
+#   · reuse (true | false — a tree upload that already passed for the same tree, inputs and
+#   definition within 7 days is answered from that pass instead of run again; on by default for
+#   tree presets, false turns it off, true turns it on for git_ref and shared-resource presets).
+#   See docs/configuration.md, "Answering from a job that already passed".
 #   Machines and placement: docs/configuration.md, "Which machine runs a job".
 # Input keys: name · type = "choice" | "string" | "int" | "bool" · choices (choice) · pattern (string)
 #   · default · description.
@@ -189,6 +193,7 @@ priority = "normal"         # "low" | "normal" | "high" — default for this pre
 pool = "default"            # worker pool for this preset's jobs
 # pools = ["linux"]         # extra pools a session may pick with --pool (remote workers, M5b)
 # local_only = true         # only the server's own lanes run it, never a remote worker (0.11.0+)
+# reuse = false          # M11 — tree uploads reuse a recent pass by default; git_ref · shared-resource groups only when true
 expected_seconds = 480
 duration_key_inputs = ["scope"]
 # artifacts = ["test/**/goldens/*.png"]   # files this job produces that a session may fetch back
@@ -231,8 +236,8 @@ default = "default"
 # ── Notifications ──────────────────────────────────────────────────────────
 # Run a command (no shell) or POST JSON to a URL when jobs finish. Env for argv: RCM_JOB_ID RCM_STATE
 # RCM_PRESET RCM_KEY RCM_REQUESTER RCM_SUMMARY RCM_FAILED_STEP RCM_EXIT_CODE RCM_JOB_SECONDS RCM_URL
-# RCM_NOTIFY RCM_MACHINE (where the job ran). Exactly one of argv / url. `on` defaults to every
-# terminal state.
+# RCM_NOTIFY RCM_MACHINE (where the job ran) RCM_REUSED_FROM (the job whose pass answered this
+# one, empty if it ran). Exactly one of argv / url. `on` defaults to every terminal state.
 # [[notify]]
 # name = "on-failure"
 # on = ["failed", "timed_out", "lost"]

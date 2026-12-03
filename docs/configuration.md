@@ -1276,6 +1276,9 @@ Git mirrors are never pruned.
   `RCM_MACHINE` (where the job ran: the remote worker's name as it claimed the job, or this
   server's current host name for a local lane; empty for a job that never started or for a local
   lane when this server does not know its own name — the job's `ran_on`),
+  `RCM_REUSED_FROM` (the number of the passed job a [reused](#answering-from-a-job-that-already-passed)
+  job copied, empty for a job that ran; the reused job's `RCM_STATE` is `succeeded`, `RCM_EXIT_CODE`
+  `0` and `RCM_MACHINE` empty),
   `RCM_EVENT` (`job_finished`), and `RCM_HOLD`, `RCM_HOLD_GROUP` and `RCM_HOLD_NOTE` (`1`, the
   group and `group held — run rcm release-hold <job>` when the job's close
   [held its group](#jobs-that-must-not-run-twice-irreversible); `0` and empty otherwise);
@@ -2622,6 +2625,68 @@ instead.
 **Opting out for one submission.** `rcm run gate --no-supersede` (API: `"supersede": false` in the
 `POST /jobs` body) clears nothing — for running a flaky test twice side by side. There is no way to
 turn it on from the submitting side: a preset set to `off` stays off.
+
+## Answering from a job that already passed
+
+When the same preset, the same inputs and the same tree already passed, running it again tells
+nobody anything new. The server answers a tree upload from that pass instead: the new job ends
+`succeeded` (exit code `0`) at once, never starts, and points at the job it copied. Nothing to
+turn on — a preset without a `reuse` key is answered from a pass for tree uploads.
+
+The server only does this when it can prove the pass counts, and it runs the job whenever it
+cannot:
+
+- the passed job's tree was **recomputed by the server** from the file list it ran, not taken from
+  the client's claim (a tar upload, a `--no-cache` run or an upload whose files do not add up to
+  the claimed hash is never the source of a reuse);
+- the newest finished verdict for the same key is that pass — a later `failed`, `timed_out` or
+  `exhausted` run stops the reuse (a later cancel or lost job does not, it says nothing);
+- the preset's command line, `env`, `env_passthrough`, `requires`, timeout and repo are the same
+  as what the passed job really ran (a reload that changes one of them runs the job again;
+  `description`, `expected_seconds` and the like do not count);
+- the pass ended within **7 days** (never longer than `retention_days_success`), by the server's
+  clock;
+- the machine that ran it still reports the same environment fingerprint
+  ([`[[probes]]`](#environment-fingerprint-probes)) — a server without probes, or a machine that
+  has not reported since the server started, never reuses.
+
+```toml
+[[presets]]
+name = "gate"
+argv = ["bash", "scripts/gate.sh"]
+# reuse = false     # run it every time
+```
+
+| `reuse` | tree upload | `git_ref` submission, or a group that is not `host` scoped |
+|---|---|---|
+| not written | answered from a recent pass | always runs |
+| `true` | answered from a recent pass | answered from a recent pass |
+| `false` | always runs | always runs |
+
+A `git_ref` preset (deploys, releases) and a preset in a `concurrency_group` that is shared with
+other machines (`concurrency_scope` `"pool"` or `"global"` — a device farm, a staging database)
+run every time unless you write `reuse = true`: what they do outside the job is not part of the
+fingerprint. A `host` scoped group is a resource inside one machine and the fingerprint names that
+machine, so it reuses.
+
+The server never reuses, whatever the preset says, for: `irreversible`, `local_only`, `keep`,
+artifacts collected on success (`artifacts_on = "always"`), a preset that another preset lists in
+`checks`, a release role preset, a server with no `[[probes]]` (`probes_empty`), `retention_days_success =
+0`, and a server that does not join identical submissions (`join_duplicates = false`, the word is
+`join_duplicates_off`) — joining an active job and answering from a finished one are the same
+choice. These are not errors; the server starts and reloads as usual. If you wrote `reuse = true`
+on a preset the server never reuses, it prints one warning line per preset at start and reload:
+`preset 'gate': reuse = true has no effect (join_duplicates_off)`. The words in the log
+(`git_ref_unmarked`, `shared_group`, `last_verdict_not_passed`, `definition_changed`, `too_old`,
+`environment_changed`, …) say why a particular submission ran.
+
+A submission can still opt out: `rcm run --no-reuse` runs the job even when a pass exists, and a
+`--machine`, `--at`, `--keep`, `--no-join` or release-route submission is never answered from a
+pass. A reused job shows up everywhere as an ordinary `succeeded` job with a `reused_from`
+`{job_id, requester, ran_on, finished_at}` key (`rcm run` and `rcm wait` print one line on stderr,
+`RCM_REUSED_FROM` carries the number to a [notification](#priority-snapshot-cache-and-notifications)
+hook, `rcm jobs` shows `reused #A`) and it has no log of its own — `rcm logs` points at the log of
+the job it copied. Reused jobs are left out of the estimates and of a failure's recent history.
 
 ## Running a job later: `--at` and `--in`
 

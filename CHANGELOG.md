@@ -8,6 +8,22 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A tree that already passed is not run again.** When the same preset, inputs and tree passed
+  within 7 days on a machine that still reports the same environment, a new upload of it ends
+  `succeeded` (exit 0) at once and points at the job it copied: `reused_from`
+  `{job_id, requester, ran_on, finished_at}` on the job, `reused job #N: passed on … not run again`
+  on stderr of `rcm run` and `rcm wait`, `RCM_REUSED_FROM` in notification hooks and `reused #N`
+  in `rcm jobs`. It is on for tree uploads without any setting. A `git_ref` preset and a preset in
+  a shared `concurrency_group` reuse only when they write `reuse = true`; `irreversible`,
+  `local_only`, `keep`, artifacts collected on success, check targets, release roles, a server
+  with no `[[probes]]` and a server with `join_duplicates = false` never do, without an error.
+  `reuse = false` or `rcm run --no-reuse` runs the job anyway. The server recomputes the tree hash
+  from the file list the job runs and only such a pass can be reused, so a manifest and a tar can no
+  longer both be uploaded to one job (`409` with code `manifest_sent` or `tar_sent`). Reused jobs
+  stay out of the estimates and the failure history; the summary code `reused_result` is new, and
+  so are the three event kinds `definition`, `source_verified` and `reuse_eligible` (no new
+  database version). See [answering from a job that already
+  passed](docs/configuration.md#answering-from-a-job-that-already-passed).
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
