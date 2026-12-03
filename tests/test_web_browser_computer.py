@@ -70,6 +70,7 @@ STUB_JS = r"""
   const json = (obj, status) => new Response(JSON.stringify(obj), {
     status: status || 200, headers: { "Content-Type": "application/json" } });
   const real = window.fetch.bind(window);
+  stub.releaseStatus = () => { const f = (stub.heldStatus || []).shift(); if (f) f(); };
   stub.release = (answer) => { const f = stub.pending.shift(); if (f) f(answer); };
   window.fetch = function (input, opts) {
     const url = typeof input === "string" ? input : input.url;
@@ -80,10 +81,10 @@ STUB_JS = r"""
       stub.calls.status++;
       if (stub.statusMode === "neterr") return Promise.reject(new TypeError("network"));
       if (stub.statusRejectFor && token === stub.statusRejectFor) {
-        return new Promise((res) => setTimeout(() => {
+        return new Promise((res) => (stub.heldStatus = stub.heldStatus || []).push(() => {
           stub.statusRejected = (stub.statusRejected || 0) + 1;
           res(json({ error: "token" }, 401));
-        }, stub.statusRejectDelay || 0));
+        }));
       }
       return Promise.resolve(json(stub.status));
     }
@@ -1565,16 +1566,18 @@ def test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one(tmp_
             " if (k === 'rcm.token') window.__removed.push(k); return rm.call(this, k); };"
         )
         c.eval(
-            "window.__stub.statusRejectFor = 'tok-alice'; window.__stub.statusRejectDelay = 500;"
-            "window.__stub.whoamiDelay['tok-bc'] = 900;"
+            "window.__stub.statusRejectFor = 'tok-alice';"
             "(() => { const b = document.querySelector('#live-btn'); b.click(); b.click(); })()"
         )
         c.eval(
             "localStorage.setItem('rcm.token', 'tok-bc');"
             "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-bc'}))"
         )
+        wait(c, "(window.__stub.heldStatus || []).length >= 1")
+        # 거절을 시험이 풀어 준다 — 새 토큰이 이미 들어온 뒤의 옛 토큰의 401
+        c.eval("window.__stub.releaseStatus()")
         wait(c, "(window.__stub.statusRejected || 0) >= 1")
-        wait(c, "(window.__stub.delivered || []).includes('tok-bc')")
+        wait(c, "window.__stub.whoamiTokens.includes('tok-bc')")
         c.frames(3)
         assert c.eval("window.__removed") == []
         assert c.eval("localStorage.getItem('rcm.token')") == "tok-bc"
@@ -1614,3 +1617,36 @@ def test_wb35_the_marks_have_a_fallback_for_browsers_without_alt_text_content():
     )
     assert 'content: "○"; content: "○" / "";' in css
     assert 'content: "●"; content: "●" / "";' in css
+
+
+def test_wb61_a_ticket_clears_the_rejected_mark_while_the_new_token_is_checked(tmp_path, srv):
+    st = multi_doc()
+    tokens = {k: v for k, v in TOKENS.items() if k != "tok-alice"}  # 옛 토큰은 거절된다
+    with HostChrome(tmp_path / "chrome-bad-mark", window="1240,1400") as c:
+        for outcome in ("401", "network"):
+            stub = {"status": st, "tokens": tokens, "whoamiDelay": {}}
+            if outcome == "network":
+                stub["whoamiFailFor"] = ["tok-T"]
+            load(c, srv, stub, storage={"rcm.token": "tok-alice"}, exchange="tok-T")
+            rejected = c.eval("window.rcmI18n.t('ko', 'token.bad_button')")
+            unverified = c.eval("window.rcmI18n.t('ko', 'token.unverified')")
+            assert rejected in text(c, "#tok-btn"), outcome
+            if outcome == "401":
+                c.eval("window.__stub.whoamiDelay['tok-T'] = 400")
+            c.eval(f"window.rcm.applyLoginTicket({json.dumps(TICKET)})")
+            if outcome == "401":
+                # 새 토큰을 확인하는 동안: 거절됐다고 하지 않고 「확인 전」이라 한다
+                assert rejected not in text(c, "#tok-btn")
+                assert unverified in text(c, "#tok-btn")
+                wait(c, "(window.__stub.delivered || []).includes('tok-T')")
+                c.frames(3)
+                assert rejected in text(c, "#tok-btn")  # 확인이 401 로 끝났다
+                assert c.eval("localStorage.getItem('rcm.token')") is None
+            else:
+                wait(c, "window.__stub.whoamiTokens.includes('tok-T')")
+                c.frames(3)
+                # 네트워크로 끝난 확인: 토큰은 남고 「확인 전」이다
+                assert unverified in text(c, "#tok-btn")
+                assert rejected not in text(c, "#tok-btn")
+                assert c.eval("localStorage.getItem('rcm.token')") == "tok-T"
+        assert c.page_errors() == []
