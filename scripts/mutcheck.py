@@ -19807,8 +19807,11 @@ MUTANTS = (
         # 끝이 있는 반복의 위 값에 상한이 없다
         name="m8-capture-huge-finite-repeat-allowed",
         path="src/remote_ci_monitor/config.py",
-        old="                if hi != c.MAXREPEAT and hi > VERSION_CAPTURE_REPEAT_MAX:\n",
-        new="                if False:\n",
+        old=(
+            "                    hi > VERSION_CAPTURE_REPEAT_MAX"
+            " or inner > VERSION_CAPTURE_REPEAT_MAX\n"
+        ),
+        new="                    False\n",
         tests=("tests/test_tool_config_m8.py::test_in94_a_finite_repeat_above_300_is_refused",),
     ),
     Mutant(
@@ -19849,6 +19852,64 @@ MUTANTS = (
         new="",
         tests=("probe::tests::m8_invisible_format_characters_are_not_a_value_like_in_python",),
         runner="cargo",
+    ),
+    # ── M8 PR2 격리 검토 4라운드(batch-5) ──
+    Mutant(
+        # 겹친 고정 횟수의 곱을 보지 않는다 — 낱개만 300 이하면 통과한다
+        name="m8-capture-nested-fixed-counts-not-multiplied",
+        path="src/remote_ci_monitor/config.py",
+        old="                inner = scale * hi if finite else scale\n",
+        new="                inner = hi if finite else scale\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_the_product_of_nested_fixed_counts_is_limited_to_300",
+        ),
+    ),
+    Mutant(
+        # 파서 상수가 없을 때 이 키를 거절하지 않고 설정 읽기가 터진다
+        name="m8-capture-missing-parser-constant-crashes",
+        path="src/remote_ci_monitor/config.py",
+        old="    except (ImportError, AttributeError) as e:\n",
+        new="    except ImportError as e:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_missing_parser_constant_refuses_the_key_and_names_the_tool",
+        ),
+    ),
+    Mutant(
+        # 120 자로 자른 뒤에 다듬지 않는다(Python)
+        name="m8-cut-at-120-not-trimmed",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX].strip())\n',
+        new='    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX])\n',
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_cut_at_120_characters_is_trimmed_so_the_same_output_reads_same",
+            "tests/test_tool_versions_m8.py::test_in95_normalize_trims_after_the_cut",
+        ),
+    ),
+    Mutant(
+        # 120 자로 자른 뒤에 다듬지 않는다(Rust)
+        name="rs-cut-at-120-not-trimmed",
+        path="rust/rcmw/src/probe.rs",
+        old=(
+            "    ProbeResult { state: PROBE_OK,"
+            " value: Some(cut.trim_matches(char::is_whitespace).to_string()) }\n"
+        ),
+        new="    ProbeResult { state: PROBE_OK, value: Some(cut) }\n",
+        tests=("probe::tests::m8_a_cut_at_120_characters_is_trimmed_like_in_python",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 서브가 기준값 전체에서 버전을 찾는다
+        name="m8-version-searched-beyond-120-characters",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        found = re.search(capture, reference[: capcore.PROBE_VALUE_MAX])\n",
+        new="        found = re.search(capture, reference)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in91_the_version_is_searched_in_the_first_120_characters_only",
+        ),
     ),
 )
 

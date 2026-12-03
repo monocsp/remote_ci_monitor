@@ -1089,9 +1089,12 @@ The server checks all of it at start and at `rcm reload`, and a mistake names th
   - a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
     `([0-9]+(?:\.[0-9]+)*)`) is refused. Write `([0-9][0-9.]*)` instead of the nested form;
   - at most 3 repeats that can run many times (`+` `*` `{m,n}`) and branches, and at most 3
-    optional parts (`?`), so `v?([0-9]+\.[0-9]+\.[0-9]+)` loads. On 300 characters that is at most
-    about 4.6 million steps for the first and 8 times that for the second, a few seconds;
-  - a repeat count above 300 (`a{301}`) is refused.
+    optional parts (`?`), so `v?([0-9]+\.[0-9]+\.[0-9]+)` loads. A probe value has at most 120
+    characters and the worker searches only the first 120 of the coordinator's value, trying every
+    start position: three repeats cost at most about 9.4 million steps in all, and three `?` up
+    to 8 times that, about 75 million, a few seconds;
+  - a repeat count above 300 (`a{301}`) is refused, and so is a product of nested fixed counts
+    above 300 (`(?:(?:a{20}){20}){20}`).
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
   are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
 
