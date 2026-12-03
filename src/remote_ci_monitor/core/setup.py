@@ -20,11 +20,14 @@ import os
 import plistlib
 import re
 import shlex
+import subprocess
 import unicodedata
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+from xml.sax.saxutils import escape
 
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core.mdns import ipv4_rank
@@ -133,6 +136,8 @@ def unit_name(label: str) -> str:
 
 
 def service_file_name(label: str, manager: str) -> str:
+    if manager == TASK:
+        return f"{label}.xml"
     return unit_name(label) if manager == SYSTEMD else f"{label}.plist"
 
 
@@ -489,14 +494,17 @@ def folds_case(platform: str) -> bool:
     HFS+)은 가리지 않는다 — `~/library/launchagents` 가 `~/Library/LaunchAgents` 다. 볼륨마다
     재는 길(pathconf `_PC_CASE_SENSITIVE`)은 파이썬이 내주지 않으므로 darwin 이면 늘 접는다(막는
     쪽). 플랫폼은 호출자가 준다(`sys.platform` 을 여기서 읽지 않는다 — P3 3라운드 v1-5). 훅
-    (`tools/guard_production.py`)의 `FOLD_CASE` 와 같은 규칙이다."""
-    return platform.startswith("darwin")
+    (`tools/guard_production.py`)의 `FOLD_CASE` 와 같은 규칙이다. Windows 의 NTFS 도 가리지
+    않는다."""
+    return platform.startswith("darwin") or platform == "win32"
 
 
 def place_key(path: str | Path, *, fold_case: bool) -> str:
     """경로를 견줄 때 쓰는 글자 — `normpath` 하고, 대소문자를 가리지 않는 디스크면 접는다
     (유니코드 정규화도 같이 한다. macOS 는 정규화 형태도 가리지 않는다)."""
     text = os.path.normpath(str(path))
+    if os.sep == "\\":  # Windows: 폴더 안인지는 `/` 로 본다(`same_or_inside`)
+        text = text.replace("\\", "/")
     if fold_case:
         text = unicodedata.normalize("NFC", text).casefold()
     return text
@@ -541,6 +549,8 @@ def label_of_file(name: str) -> tuple[str, str] | None:
     이름(`rcm-server.service`)은 표준 라벨로 돌린다. 서비스 파일 이름이 아니면 None."""
     if name.endswith(".plist"):
         return name.removesuffix(".plist"), LAUNCHD
+    if name.endswith(".xml"):
+        return name.removesuffix(".xml"), TASK
     if name.endswith(".service"):
         base = name.removesuffix(".service")
         standard = {unit: label for label, unit in _STANDARD_UNITS.items()}
@@ -551,7 +561,14 @@ def label_of_file(name: str) -> tuple[str, str] | None:
 def log_dir(manager: str, home: Path) -> Path:
     if manager == LAUNCHD:
         return home / "Library" / "Logs" / "rcm"
+    if manager == TASK:  # 지킴이가 쓴다. 워커의 기본 data_dir 이고 라벨과 상관없이 하나다
+        return home / ".local" / "share" / "rcm-worker"
     return home / ".local" / "state" / "rcm"
+
+
+def keeper_log(home: Path) -> Path:
+    """지킴이의 로그 — 워커의 출력과 지킴이의 줄(§4.8)."""
+    return log_dir(TASK, home) / "worker.log"
 
 
 def gui_domain(uid: int | None = None) -> str:
@@ -691,17 +708,23 @@ def doctor_command(
     rcm: Path | None = None,
     config: Path | None = None,
     service_file: Path | None = None,
+    windows: bool = False,
 ) -> str:
     """마지막에 칠 `rcm doctor` — setup 이 쓴 rcm 의 절대 경로로, 사용자가 준 `--config` ·
     `--service-file` 을 그대로 붙인다(P5 B-E7). 그래야 PATH 의 다른 빌드나 기본 자리의 다른
-    설정을 보지 않는다."""
-    q = shlex.quote
+    설정을 보지 않는다. Windows 면 PowerShell 에 칠 꼴이다(따옴표로 시작하는 명령은 `&` 로
+    띄운다)."""
+    q = _windows_quote if windows else shlex.quote
     words = [q(str(rcm)) if rcm is not None else "rcm", "doctor", "--role", role]
     if config is not None:
         words += ["--config", q(str(config))]
     if service_file is not None:
         words += ["--service-file", q(str(service_file))]
-    return " ".join(words)
+    return ("& " if windows and words[0].startswith('"') else "") + " ".join(words)
+
+
+def _windows_quote(text: str) -> str:
+    return text if re.fullmatch(r"[\w:\\/.~-]+", text) else f'"{text}"'
 
 
 def db_version_note(have: int | None, want: int) -> str | None:
@@ -722,11 +745,21 @@ def db_version_note(have: int | None, want: int) -> str | None:
     return None
 
 
+# ── Windows 의 부팅 작업(docs/m5y-workplan.md §4.8, 결정 468 · 474 · 476) ────
+
+#: 작업이 `pythonw -m` 으로 띄우는 지킴이. 워커를 띄우고 죽으면 다시 띄운다
 KEEPER_MODULE = "remote_ci_monitor.worker_keeper"
+TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+#: 작업 스케줄러가 명령 줄에서 바꿔 읽는 글자: 환경 변수 `%NAME%` 과 실행 인자 `$(Arg0)`
+_TASK_EXPANDS = re.compile(r"%[^%]+%|\$\(")
+#: XML 1.0 에 실을 수 없는 글자
+_NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 @dataclass(frozen=True)
 class TaskFacts:
+    """작업 XML 에서 읽은 것. setup 이 쓴 파일, `schtasks /Query /XML` 의 답 어느 쪽이든 같다."""
+
     user: str
     logon: str
     run_level: str
@@ -735,19 +768,156 @@ class TaskFacts:
 
 
 def store_python(base_prefix: str) -> bool:
-    return False
+    """Microsoft Store 판 Python 인가(결정 486). 그 판은 파일 쓰기를 앱마다 다른 자리로 돌려
+    부팅 작업이 설정을 찾지 못할 수 있다."""
+    parts = PureWindowsPath(base_prefix).parts
+    return any(p.casefold() == "windowsapps" for p in parts)  # mutcheck: win-store-python-accepted
 
 
 def keeper_arguments(config: str | Path) -> list[str]:
-    return []
+    """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다."""
+    return ["-m", KEEPER_MODULE, "--config", str(config)]
+
+
+def _task_text(value: str) -> str:
+    """작업 XML 에 실을 글자. 스케줄러가 바꿔 읽을 글자나 XML 에 없는 글자면 `ValueError`."""
+    if _NOT_XML.search(value) or "\n" in value or "\r" in value:
+        raise ValueError(f"{value!r} has a control character")
+    found = _TASK_EXPANDS.search(value)
+    if found:
+        raise ValueError(
+            f"{value!r} holds {found.group()!r}, which Task Scheduler replaces — use another path"
+        )
+    return escape(value)
 
 
 def task_xml(*, command: str, arguments: Sequence[str], user: str, label: str) -> bytes:
-    return b""
+    """부팅 작업 XML(§4.8 의 표). 암호 없이(`S4U`) 관리자 권한 없이(`LeastPrivilege`) 돈다.
+
+    `WorkingDirectory` 는 쓰지 않는다. `python -m` 은 작업 폴더에서 먼저 모듈을 찾으므로, 일반
+    사용자가 쓸 수 없는 기본 폴더(`System32`)에 둔다."""
+    exe = _task_text(command)
+    line = _task_text(subprocess.list2cmdline(list(arguments)))
+    text = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="{TASK_NS}">
+  <RegistrationInfo>
+    <Description>remote_ci_monitor worker ({_task_text(label)}), written by rcm setup</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+    </BootTrigger>
+    <RegistrationTrigger>
+      <Enabled>true</Enabled>
+    </RegistrationTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{_task_text(user)}</UserId>
+      <LogonType>S4U</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>255</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{line}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+    return b"\xff\xfe" + text.encode("utf-16-le")
 
 
 def task_facts(raw: bytes | str) -> TaskFacts:
-    return TaskFacts("", "", "", "", ())
+    """작업 XML 을 읽는다. 작업이 아니거나 명령이 없으면 `ValueError`."""
+    if isinstance(raw, bytes):
+        try:
+            utf16 = raw[:2] in (b"\xff\xfe", b"\xfe\xff")
+            raw = raw.decode("utf-16" if utf16 else "utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise ValueError("the task file is not UTF-16 or UTF-8 text") from e
+    # 이미 글자로 풀었다 — 선언의 encoding 을 두면 파서가 그것으로 다시 풀려 한다
+    body = re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", raw)
+    if "<!DOCTYPE" in body:
+        raise ValueError("the task file has a DOCTYPE")
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise ValueError(f"the task file is not XML ({e})") from e
+
+    def text(path: str) -> str:
+        found = root.findtext("/".join(f"{{{TASK_NS}}}{part}" for part in path.split("/")))
+        return (found or "").strip()
+
+    command = text("Actions/Exec/Command")
+    if root.tag != f"{{{TASK_NS}}}Task" or not command:
+        raise ValueError("the task file starts no program")
+    principal = "Principals/Principal/"
+    return TaskFacts(
+        user=text(principal + "UserId"),
+        logon=text(principal + "LogonType"),
+        run_level=text(principal + "RunLevel"),
+        command=command,
+        arguments=split_arguments(text("Actions/Exec/Arguments")),
+    )
+
+
+def split_arguments(line: str) -> tuple[str, ...]:
+    """Windows 명령 줄을 인자로 나눈다(`subprocess.list2cmdline` 을 거꾸로 푼다).
+
+    따옴표 앞의 역슬래시 둘은 하나이고, 홀수로 남은 하나는 그 따옴표를 글자로 만든다."""
+    out: list[str] = []
+    word: str | None = None
+    quoted = False
+    for piece in re.findall(r'\\*"|\\+|[ \t]+|[^\\" \t]+', line):
+        if piece.endswith('"'):
+            slashes = len(piece) - 1
+            word = (word or "") + "\\" * (slashes // 2)
+            if slashes % 2:
+                word += '"'
+            else:
+                quoted = not quoted
+        elif piece[0] in " \t" and not quoted:
+            if word is not None:
+                out.append(word)
+            word = None
+        else:
+            word = (word or "") + piece
+    return (*out, word) if word is not None else tuple(out)
+
+
+def task_lines(label: str, staged: Path) -> dict[str, str]:
+    """사람이 관리자 창에서 칠 `schtasks` 줄. 암호(`/RP`)도 덮어쓰기(`/F`)도 없다 — 같은 이름의
+    작업이 있으면 schtasks 가 묻는다."""
+    name = f'/TN "{label}"'
+    return {
+        "register": f'schtasks /Create {name} /XML "{staged}"',
+        "status": f"schtasks /Query {name} /V /FO LIST",
+        "end": f"schtasks /End {name}",
+        "start": f"schtasks /Run {name}",
+        "delete": f"schtasks /Delete {name}",
+    }
+
+
+def task_remove_lines(label: str | None, staged: Path | None, files: Sequence[Path]) -> list[str]:
+    """setup 이 한 일을 되돌리는 줄 — 작업을 끝내고 지운 뒤 쓴 파일을 지운다."""
+    lines = []
+    if label is not None and staged is not None:
+        task = task_lines(label, staged)
+        lines = [task["end"], task["delete"]]
+    return [*lines, *(f'del "{path}"' for path in files)]
 
 
 # ── 명령줄과 경로 해석 — setup 과 훅이 같이 쓴다 ─────────────────────────────
@@ -852,11 +1022,14 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def manager_of(platform: str) -> str | None:
-    """그 플랫폼의 서비스 관리자 — launchd(macOS) · systemd(Linux) · 없음."""
+    """그 플랫폼의 서비스 관리자 — launchd(macOS) · systemd(Linux) · 작업 스케줄러(Windows) ·
+    없음."""
     if platform.startswith("darwin"):
         return LAUNCHD
     if platform.startswith("linux"):
         return SYSTEMD
+    if platform == "win32":
+        return TASK
     return None
 
 

@@ -175,8 +175,8 @@ def test_nw83_the_register_line_keeps_the_password_and_a_task_that_is_there(cfg,
     err = windows.err.getvalue()
     (line,) = register_lines(err)
     assert not {"/RP", "/RU", "/F"} & set(line.upper().split())
-    above = err[: err.index(line)]
-    assert "administrator" in above.splitlines()[-1]
+    above = err[: err.index(line)].rstrip().splitlines()[-1]
+    assert "administrator" in above
 
 
 @needs_cli
@@ -274,6 +274,12 @@ def test_task_facts_reads_back_what_setup_wrote():
     assert (facts.user, facts.logon, facts.run_level) == (SID, "S4U", "LeastPrivilege")
     assert (facts.command, facts.arguments) == (PYTHONW, tuple(words))
     assert facts == core.task_facts(raw.decode("utf-16"))  # 조회가 주는 글
+
+
+def test_the_arguments_come_back_as_they_were_given():
+    words = ["C:\\a b\\", "x", "", 'say "hi"', "C:\\c\\", "tail\\\\", 'q\\"', "한글 폴더"]
+    assert core.split_arguments(subprocess.list2cmdline(words)) == tuple(words)
+    assert core.split_arguments("  ") == ()
 
 
 @pytest.mark.parametrize("raw", [b"", b"<Task>", b"<Other/>", "<Task/>"])
