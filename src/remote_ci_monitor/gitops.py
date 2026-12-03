@@ -14,23 +14,33 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import shlex
 import shutil
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import runner
+from remote_ci_monitor import runner, winapi, winproc
+from remote_ci_monitor.core import winrules
 from remote_ci_monitor.core.gitref import is_full_sha, pick_sha, short_sha
 
 LogFn = Callable[[str], None]
 RunFn = Callable[..., "subprocess.CompletedProcess[str]"]
 STDERR_TAIL_LINES = 20
 _PASSTHROUGH_ENV = ("PATH", "HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "XDG_CONFIG_HOME", "TMPDIR")
+#: Windows 의 clone 에만 주는 설정(결정 460 · 462). Git for Windows 는 설치할 때 전역으로 줄 끝을
+#: CRLF 로 바꾸고 심링크를 글 파일로 두게 한다 — 그대로면 커밋과 다른 트리에서 명령이 돈다. 새 clone
+#: 의 설정 파일에 적히므로 뒤의 checkout 과 잡이 부르는 git 도 따른다.
+_WINDOWS_CLONE = ("-c", "core.autocrlf=false", "-c", "core.symlinks=true")
+#: Windows 에서 한 번에 기다리는 시간(초). 기다리는 동안은 Ctrl-C 를 받지 못해 나눠 기다린다
+_WINDOWS_WAIT_SECONDS = 0.2
 _mirror_locks: dict[str, threading.Lock] = {}
 _mirror_locks_guard = threading.Lock()
 
@@ -112,6 +122,9 @@ def git_env(
     """
     src = os.environ if base is None else base
     env = {k: src[k] for k in _PASSTHROUGH_ENV if k in src}
+    if winapi.IS_WINDOWS:  # 이름의 대소문자가 다를 수 있고, 없으면 소켓을 못 여는 이름이 있다(M4)
+        passed = ((k, winrules.env_get(src, k)) for k in _PASSTHROUGH_ENV)
+        env = {**winrules.base_env(src), **{k: v for k, v in passed if v is not None}}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C"
     if credential is not None:
@@ -123,11 +136,25 @@ def git_env(
     return env
 
 
+def git_command(env: Mapping[str, str]) -> str:
+    """Windows 에서 띄울 git 의 절대 경로 — `env` 의 PATH 폴더에서만 찾는다(결정 458).
+
+    이름만 주면 Windows 는 현재 폴더를 PATH 보다 먼저 본다. 거기 든 `git.exe` 가 돌면 안 된다.
+    `.cmd` 는 인자를 셸이 다시 읽으므로 찾지 않는다."""
+    path = winrules.env_get(env, "PATH") or ""
+    for candidate in winrules.tool_candidates("git", path, ".com;.exe"):
+        if os.path.isfile(candidate):
+            return candidate
+    raise FileNotFoundError(errno.ENOENT, "git is not on PATH")
+
+
 def git_blocked(env: Mapping[str, str]) -> bool:
     """`env` 의 PATH 가 부를 git 이 CLT 없는 Mac 의 `/usr/bin/git` shim 인가 — 실행하면 설치
     대화상자가 뜬다. 헤드리스 서비스에서는 git_ref 잡마다 그 창이 다시 뜬다. 판별은
     `runner.find_tool` 의 shim 규칙 하나다(M5t-a 결정 246, P6 GAP R2). PATH 에 git 이 아예 없는
     것은 여기서 보지 않는다 — 실행이 FileNotFoundError 로 알려 준다."""
+    if winapi.IS_WINDOWS:
+        return False  # CLT shim 은 Mac 에만 있다
     path = env.get("PATH", "")
     return shutil.which("git", path=path) is not None and runner.find_tool("git", path) is None
 
@@ -157,6 +184,8 @@ def _run_process(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[
     timeout = kwargs.pop("timeout", None)
     if kwargs.pop("capture_output", False):
         kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if winapi.IS_WINDOWS:
+        return _run_in_tree(argv, timeout, **kwargs)
     own_group = bool(kwargs.get("start_new_session")) and hasattr(os, "killpg")
     with subprocess.Popen(argv, **kwargs) as proc:
         try:
@@ -172,6 +201,38 @@ def _run_process(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[
             proc.wait()
             raise
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _run_in_tree(
+    argv: list[str],
+    timeout: float | None,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    **kwargs: Any,
+) -> subprocess.CompletedProcess[str]:
+    """`_run_process` 의 Windows 가지. git 을 Job Object 안에서 띄우고, 시한 · Ctrl-C · 그 밖의
+    예외면 ssh 와 자격 헬퍼까지 트리째 끝낸 뒤 같은 예외를 다시 던진다(§4.5, F33)."""
+    if argv[0] == "git":
+        argv = [git_command(kwargs.get("env") or os.environ), *argv[1:]]
+    tree = winproc.spawn(argv, **kwargs)
+    try:
+        deadline = None if timeout is None else clock() + timeout
+        while True:
+            try:
+                out, err = tree.proc.communicate(timeout=_WINDOWS_WAIT_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                if deadline is not None and clock() >= deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout or 0) from None
+    except BaseException:  # mutcheck: win-git-interrupt-leaves-tree
+        if not tree.terminate():  # mutcheck: win-git-timeout-kills-git-only
+            tree.close()  # 커널이 끝낸다
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            tree.proc.communicate(timeout=winproc.DISCARD_SECONDS)  # 파이프를 비우고 거둔다
+        raise
+    finally:
+        tree.close()
+    return subprocess.CompletedProcess(argv, tree.proc.returncode, out, err)
 
 
 def _run_git(
@@ -210,6 +271,8 @@ def _run_git(
         "timeout": timeout,
         "start_new_session": True,
     }
+    if winapi.IS_WINDOWS:  # 기본 인코딩이 UTF-8 이 아니다(M1)
+        kwargs.update(encoding="utf-8", errors="replace")
     try:
         proc = run(["git", *argv], **kwargs)
     except subprocess.TimeoutExpired as e:
@@ -478,6 +541,13 @@ def has_commit(mirror: Path, sha: str) -> bool:
     """미러에 그 커밋이 있는가. sha 는 40 hex 여야 한다."""
     if not is_full_sha(sha) or not (mirror / "HEAD").is_file() or git_blocked(git_env()):
         return False
+    if winapi.IS_WINDOWS:
+        ask = ["--git-dir", str(mirror), "cat-file", "-e", f"{sha.lower()}^{{commit}}"]
+        try:
+            _run_git(ask, what="git cat-file", timeout=30)
+        except GitError:
+            return False
+        return True
     try:
         subprocess.run(
             ["git", "--git-dir", str(mirror), "cat-file", "-e", f"{sha.lower()}^{{commit}}"],
@@ -492,6 +562,24 @@ def has_commit(mirror: Path, sha: str) -> bool:
     return True
 
 
+def committed_names(
+    mirror: Path, sha: str, *, timeout: float, log: LogFn | None = None
+) -> list[str]:
+    """그 커밋의 파일 · 링크 · 서브모듈의 경로 모두. UTF-8 이 아닌 글자는 U+FFFD 가 된다."""
+    argv = ["--git-dir", ".", "ls-tree", "-r", "-z", "--name-only", sha.lower()]
+    return _names(_run_git(argv, what="git ls-tree", timeout=timeout, cwd=mirror, log=log))
+
+
+def missing_names(workspace: Path, *, timeout: float, log: LogFn | None = None) -> list[str]:
+    """체크아웃이 만들었어야 하는데 폴더에 없는 경로."""
+    argv = ["ls-files", "--deleted", "-z"]
+    return _names(_run_git(argv, what="git ls-files", timeout=timeout, cwd=workspace, log=log))
+
+
+def _names(done: subprocess.CompletedProcess[str]) -> list[str]:
+    return [name for name in done.stdout.split("\0") if name]
+
+
 def checkout(
     mirror: Path, workspace: Path, sha: str, *, timeout: float, log: LogFn | None = None
 ) -> None:
@@ -502,8 +590,9 @@ def checkout(
     if not has_commit(mirror, sha):
         raise GitError(f"commit {short_sha(sha)} is not in the mirror")
     workspace.parent.mkdir(parents=True, exist_ok=True)
+    config = _WINDOWS_CLONE if winapi.IS_WINDOWS else ()
     _run_git(
-        ["clone", "-q", "--no-checkout", "--", str(mirror), str(workspace)],
+        ["clone", "-q", "--no-checkout", *config, "--", str(mirror), str(workspace)],
         what="git clone",
         timeout=timeout,
         log=log,
