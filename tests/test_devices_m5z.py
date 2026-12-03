@@ -1603,3 +1603,16 @@ def test_edge3_a_failed_finish_of_a_device_already_gone_answers_removed(ds, monk
     monkeypatch.setattr(ds.store, "finish_device_removal", finish)
     status, body = ds.remove()
     assert (status, body.get("state")) == (200, "removed")
+
+
+# 본문과 저장소의 오류
+
+
+def test_edge4_a_job_number_with_too_many_digits_is_400(ds):
+    """파이썬은 4300자리가 넘는 정수를 `JSONDecodeError` 가 아닌 `ValueError` 로 거절한다."""
+    ds.registered(BUILD, pool=LINUX)
+    head = json.dumps(ds.body_for(ds.device())).removesuffix("[]}")
+    raw = f"{head}[{'1' * 5000}]}}".encode()
+    status, doc = ds.req("POST", "/api/devices/remove", token="admin", body=raw)
+    assert (status, doc.get("code")) == (400, "bad_device_request")
+    assert ds.marks() == {} and ds.revoked_at(BUILD) is None

@@ -328,12 +328,13 @@ class DevicesMixin:
 
     @staticmethod
     def _read_removal(read_body: Callable[[], Any]) -> Any:
-        """본문을 읽는다. JSON 이 아닌 글과 너무 깊은 글도 「본문이 이 모양이 아니다」다(400)."""
+        """본문을 읽는다. JSON 이 아닌 글, 너무 깊은 글, 파이썬이 읽지 않는 자릿수의 정수도 「본문이
+        이 모양이 아니다」다(400)."""
         from remote_ci_monitor.server import ApiError  # 순환 import 를 피한다
 
         try:
             return read_body()
-        except RecursionError:
+        except (RecursionError, ValueError):
             raise _api_error(400, "body is not valid JSON", code=BAD_REQUEST) from None
         except ApiError as e:
             if e.status != 400:
