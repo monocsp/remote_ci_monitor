@@ -46,8 +46,21 @@ of a key bumps that number and is listed here.
   started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is
   refused, and the job's log names the file. Jobs for `sh` or `bash` still belong on macOS, Linux or a
   worker inside WSL. See [Windows](docs/usage.md#windows).
-- **rcm on Windows itself does not follow the server's version yet.** Install the server's release there
-  by hand after each upgrade.
+- **One run turns a Windows 11 computer into a worker without WSL.** A double-click on
+  `examples/windows/rcm-native-worker.cmd` installs Python, rcm and Git for your account when they are
+  missing, finds the coordinator and asks whether it is yours, shows a pairing code for the Nearby page,
+  registers the task that starts the worker with Windows and waits until it sees the worker registered.
+  Windows asks for administrator rights once, for that task only. The worker joins the pool `windows`
+  unless you give another one. It can be run again at any time and never ends a running worker. Run it
+  in an ordinary window: as administrator, and with an account that always has administrator rights, it
+  stops with exit 2. The administrator prompt, the registered task, starting with Windows and a real
+  winget have never been run yet, only stand-ins for them. The coordinator must run this release or a
+  newer one first. See [Windows](docs/usage.md#make-it-a-worker-in-one-run).
+- **rcm on Windows itself follows the server's version**, as a worker and as a client, like on macOS and
+  Linux. A worker finishes its jobs first. It is two processes there: the installed rcm stays and waits
+  for the version it started. A server of v0.15.1 or older is not followed on Windows, and a cache
+  folder that other accounts can change, or that is a link, is not used. See
+  [Following on Windows](docs/operating.md#following-on-windows).
 - **Secret files on Windows.** `client.toml` and `worker.toml` with a token, saved cancel tokens and a
   paired worker's state can be opened by you, SYSTEM and administrators only. A file that other accounts
   can open, or whose access list cannot be read, is refused with the `icacls` line that fixes it. macOS

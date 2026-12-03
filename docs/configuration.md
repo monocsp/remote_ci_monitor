@@ -1754,7 +1754,8 @@ fails it stops with exit 2 and says why. A running worker that sees another vers
 heartbeat finishes its jobs and restarts the same way, without losing one. `RCM_CLIENT_VERSION`, the `client-version` file and
 `rcm worker --no-follow` pin the version or turn this off, and an editable install does not follow.
 `rcm worker --check` never follows. Details, including what a service manager sees, are in
-[remote workers](operating.md#remote-workers).
+[remote workers](operating.md#remote-workers). A worker on Windows itself follows too, as a second
+process next to the installed rcm ([Following on Windows](operating.md#following-on-windows)).
 
 **One process per worker token.** Each `rcm worker` process opens its own session when it
 registers. When a second process starts with the same token, it becomes the worker: the first
@@ -2809,7 +2810,7 @@ otherwise: `follow`, `installed` (run this install) or a version such as `0.8.0`
 after `#` are ignored. `--no-follow` beats `RCM_CLIENT_VERSION`, which beats `client-version`.
 With none of them a wheel install follows and an editable install does not. `rcm worker` reads
 the same setting (and takes `--no-follow` too). Downloaded clients live in `$XDG_CACHE_HOME/rcm`
-(`~/.cache/rcm`). See
+(`~/.cache/rcm`, on Windows `%USERPROFILE%\.cache\rcm`). See
 [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version).
 
 `worker.toml` keys: `server` (a URL, or `"auto"` to find it over mDNS, for a paired worker),

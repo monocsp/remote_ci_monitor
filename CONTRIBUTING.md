@@ -186,9 +186,13 @@ Releases come from `main`, and `main` only takes pull requests from `dev`:
 
 1. Bump `__version__` in `src/remote_ci_monitor/__init__.py`, `version` in `rust/rcmw/Cargo.toml`
    and the `rcmw` entry's `version` in `rust/Cargo.lock` — all three, or
-   `tests/test_rcmw_version_lock_m5u.py` fails and every `--locked` cargo command refuses to run —
-   and turn the changelog's `[Unreleased]` section into `## [x.y.z] - YYYY-MM-DD` with a compare
-   link at the bottom (feature branch → pull request to `dev`).
+   `tests/test_rcmw_version_lock_m5u.py` fails and every `--locked` cargo command refuses to run.
+   Raise the version in the two files of the Windows installer in the same commit: `$Version` in
+   `examples/windows/rcm-native-worker.ps1` and the tag in the `url` line of
+   `examples/windows/rcm-native-worker.cmd`. `tests/test_win_install.py` fails when one of them is
+   not `__version__`, and the installer would fetch the wrong release. Then turn the
+   changelog's `[Unreleased]` section into `## [x.y.z] - YYYY-MM-DD` with a compare link at the bottom
+   (feature branch → pull request to `dev`).
 2. `gh pr create --base main --head dev`, run `rcm-ci` on `dev`, then
    `python3 tools/merge_pr.py <N> --wait`: it waits for `rcm/ci` and `main-from-dev-only` on the
    head and merges that sha.
