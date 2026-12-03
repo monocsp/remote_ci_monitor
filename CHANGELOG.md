@@ -8,6 +8,19 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The server records where an `any-capable` job would have gone.** When a worker takes one, the
+  server writes which machine took it, every machine that could have run it with its expected
+  time and CPU, and whether a rule that sends a job to the machine finishing first would have
+  waited for another computer, with the reason when it would not (`one_machine`, `no_history`,
+  `cpu_unknown`, `target_busy`, `target_unsure`, `target_late`, `best_here`, `small_gain`,
+  `group_queued`). Nothing is moved: the lane that asks first still takes the job, and a failure
+  to compute or write the record changes neither the claim nor any status document.
+  `GET /api/routing?days=N` and `rcm machines --decisions [--days N]` count the records per preset
+  (`decided`, `moved`, `error`, `saved`, `net`, and `ready` once there are 50 runs and 20 moves
+  with a positive net). `/api/status`, `GET /jobs/<id>`, `rcm top --json` and `rcm jobs --json`
+  gain `expected_lane` (the lane the queue calculation put a waiting job on) and `routing_choice`;
+  `rcm top` and `rcm jobs` say `would go to linux-01 (not applied)` for a waiting job. Unknown
+  seconds are `null`, never `0`; `schema_version` stays 1, the database stays at version 27.
 - **The first machine on a network becomes the main without being asked.** `rcm setup` with no
   `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
   nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes

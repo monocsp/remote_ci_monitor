@@ -638,6 +638,36 @@ class Estimate:
     step_expected_seconds: float | None = None
 
 
+#: 로컬 레인의 화면 이름. 원격 워커는 토큰 이름이다
+LOCAL_MACHINE_NAME = "@local"
+
+
+def lane_computer(host_key: str | None, worker: str | None) -> str:
+    """레인이 사는 컴퓨터. 모르는 워커는 그 워커 혼자 쓰는 컴퓨터로 쳐서 `worker:<이름>` 이다."""
+    return host_key or f"worker:{worker or LOCAL_MACHINE_NAME}"
+
+
+@dataclass(frozen=True)
+class RouteOption:
+    """대기 잡 하나를 **한 컴퓨터**가 가장 일찍 끝낼 수 있는 레인(M7 §4.2).
+
+    컴퓨터(`host`)마다 하나다. `host` 는 `host_key` 이고, 모르는 워커는 그 워커 혼자 쓰는 컴퓨터로
+    쳐서 `worker:<이름>`(로컬은 `worker:@local`)이다. `worker` 는 그 레인의 워커 id(로컬은
+    None). 레인이 막혀 끝을 모르면 `start` · `end` 가 None 이다(0 이 아니다). `trusted` 는 그 레인이
+    비는 시각을 믿을 수 있나다 — 앞에 예상을 넘긴 · 멈춘 · 연락이 끊긴 잡이 있으면 거짓이다.
+    """
+
+    host: str
+    worker: str | None
+    lane: int
+    start: datetime | None
+    end: datetime | None
+    expected_seconds: float | None
+    source: str
+    sample_count: int
+    trusted: bool = True
+
+
 @dataclass(frozen=True)
 class QueueRow:
     """큐 표의 한 행 = 잡 + 서버가 계산한 순번·이유·추정."""
@@ -654,6 +684,10 @@ class QueueRow:
     placement_detail: tuple[PlacementNote, ...] = ()
     #: 이 행의 「사람이 할 일」 표식(M5s). 도는 행은 그 잡의 마지막 표식이다
     action: Action | None = None
+    #: 대기 잡이 들어갈 수 있는 컴퓨터마다 가장 일찍 끝낼 레인(M7 §4.2). 가장 이른 순. 못 놓으면 빔
+    options: tuple[RouteOption, ...] = ()
+    #: 큐 계산이 이 대기 잡을 놓은 레인 `(워커 id | None, 레인 번호)`. 못 놓았으면 None(M7 §4.5)
+    chosen: tuple[str | None, int] | None = None
 
 
 @dataclass(frozen=True)

@@ -86,6 +86,7 @@ from remote_ci_monitor.core.reuse import (
     VERDICT_STATES,
     Candidate,
 )
+from remote_ci_monitor.core.routing import RoutedJob
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
 
@@ -166,6 +167,9 @@ EVENT_SOURCE_VERIFIED = "source_verified"
 EVENT_ENV_STALE = "env_stale"
 #: 「쓸 수 있다」는 긍정 표지 `{}` — 사건이 없으면 재사용하지 않는다(fail-closed, 결정 637)
 EVENT_REUSE_ELIGIBLE = "reuse_eligible"
+#: M7 — `any-capable` 잡이 집힐 때 「어디로 보냈을지」의 판단과 후보 `{v, mode, took, code, best,
+#: options[]}`. 잡마다 하나다. 새 표도 새 열도 없다 — 잡을 지울 때 함께 지워진다
+EVENT_ROUTING = "routing"
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
 RELEASE_WORKER = "worker"
 RELEASE_ADMIN = "admin"
@@ -3635,6 +3639,71 @@ class Store:
             .fetchone()
         )
         return row is not None
+
+    def record_routing(self, job_id: int, record: dict[str, Any], at: datetime) -> None:
+        """집힌 `any-capable` 잡의 판단 한 줄을 사건으로 남긴다(M7 §4.2). claim 이 커밋된 **뒤**에
+        따로 된 트랜잭션으로 쓴다 — 실패해도 claim 은 그대로이고 그 잡의 기록만 없다."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._event(conn, job_id, EVENT_ROUTING, record, _ts(at))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def routing_records(self, job_ids: Iterable[int]) -> dict[int, tuple[datetime, dict[str, Any]]]:
+        """잡마다 가장 늦은 `routing` 기록 `(적은 시각, 기록)`. 기록이 없는 잡은 결과에 없다."""
+        ids = tuple(job_ids)
+        out: dict[int, tuple[datetime, dict[str, Any]]] = {}
+        for start in range(0, len(ids), 500):  # SQLite 의 변수 수 상한 아래로 나눠 읽는다
+            chunk = ids[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for e in self._conn().execute(
+                f"SELECT job_id, at, payload FROM events WHERE kind=? AND job_id IN ({marks}) "
+                "ORDER BY id",
+                (EVENT_ROUTING, *chunk),
+            ):
+                try:
+                    payload = json.loads(e["payload"])
+                except (TypeError, ValueError):
+                    continue  # 깨진 줄 하나가 상태 문서를 막으면 안 된다
+                if isinstance(payload, dict):
+                    out[e["job_id"]] = (_dt(e["at"]), payload)
+        return out
+
+    def routing_rows(self, since: datetime) -> list[RoutedJob]:
+        """득실 숫자가 읽는 줄들(M7 §4.2). `finished_at` 이 `since` 이후인 잡을
+        색인(`jobs_finished`)
+        으로 먼저 고르고, 그 잡들의 `routing` 사건을 `job_id` 로 읽는다. 새 색인 · 표는 없다."""
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT j.id, j.preset, j.state, j.finished_at, e.at AS rec_at, e.payload "
+                "FROM jobs j JOIN events e ON e.job_id = j.id AND e.kind = ? "
+                "WHERE j.finished_at >= ? ORDER BY j.id, e.id",
+                (EVENT_ROUTING, _ts(since)),
+            )
+            .fetchall()
+        )
+        out: list[RoutedJob] = []
+        for r in rows:
+            try:
+                payload = json.loads(r["payload"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                out.append(
+                    RoutedJob(
+                        job_id=r["id"],
+                        preset=r["preset"],
+                        state=r["state"],
+                        finished_at=_dt(r["finished_at"]),
+                        recorded_at=_dt(r["rec_at"]),
+                        record=payload,
+                    )
+                )
+        return out
 
     def reuse_keys(self, job_id: int) -> tuple[str | None, str] | None:
         """`(join_key, 요청한 풀)` — 후보 질의가 쓴다. 풀은 기다리는 동안 보이는 풀

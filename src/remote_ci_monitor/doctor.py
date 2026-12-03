@@ -2873,6 +2873,13 @@ class _Run:
                 self.probe_why[name] = "timed out" if r.state == "timeout" else "no answer"
         os_name = "darwin" if PLATFORM.startswith("darwin") else "linux"
         coming: list[tuple[SpecPreset, dc.PresetRow]] = []
+
+        def never_comes(p: SpecPreset, os_name: str) -> bool:
+            """이 컴퓨터에 영영 오지 않는 프리셋 — `needs.os` 가 다르거나 비밀이 필요한 역할이다.
+            그 도구를 설치해도 오지 않으므로 「설치할 것」에 들지 않는다(도구가 없어서 못 오는
+            것과 다르다)."""
+            return bool(p.needs_os and os_name not in p.needs_os) or p.role is True
+
         for p in spec.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = runner.measure_tools(p.requires, job_env)
@@ -2915,7 +2922,7 @@ class _Run:
                     workspace,
                 )
             self.rows.append(row)
-            if row.applies != dc.APPLIES_OTHER_POOL:
+            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, os_name):
                 coming.append((p, row))
         self.judged = True
         self.version_facts(spec, coming)

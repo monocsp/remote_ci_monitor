@@ -16,6 +16,7 @@ from remote_ci_monitor.core import artifacts as _art
 from remote_ci_monitor.core import shelf as _shelf
 from remote_ci_monitor.core.hostparse import stale as _stale
 from remote_ci_monitor.core.model import (
+    LOCAL_MACHINE_NAME,
     REASON_BLOCKED_BY_GROUP,
     Action,
     Estimate,
@@ -298,6 +299,16 @@ def ran_on(job: Job, local: LocalMachine | None) -> str | None:
     return local.name
 
 
+def expected_lane_json(row: QueueRow) -> dict[str, Any] | None:
+    """큐 계산이 그 대기 잡에 놓은 레인 `{worker, lane}`(M7 §4.5). 로컬 레인의 워커는 `@local` 이다.
+    놓지 못했거나(정지 · 레인 없음 · 부하 · 그룹의 끝을 모름 · 홀드) 도는 행이면 None 이다.
+    예상 시각과 `ahead_job_id` 가 이미 이 레인으로 계산된 값이라 새 계산이 아니다."""
+    if row.chosen is None:
+        return None
+    worker, lane = row.chosen
+    return {"worker": worker or LOCAL_MACHINE_NAME, "lane": lane}
+
+
 def queue_row_json(
     row: QueueRow,
     *,
@@ -371,6 +382,11 @@ def queue_row_json(
         "start_deadline": iso(job.start_deadline),
         # M5s — 반복 사슬(결정 211). 키 추가만
         **chain_json(job),
+        # M7 §4.5 — 큐 계산이 놓은 레인(모든 대기 행)과 어디로 보낼지의 판단(`any-capable` 행).
+        # 판단은 DB 와 시계를 보는 서버가 채운다 — 순수 층은 모른다. 키 추가만(schema_version
+        # 그대로)
+        "expected_lane": expected_lane_json(row),
+        "routing_choice": None,
     }
 
 
@@ -451,6 +467,9 @@ def recent_json(
         # M11 — 통과한 잡의 결과로 답한 재사용 잡이면 그 원본 `{job_id, requester, ran_on,
         # finished_at}`, 아니면 null. 요약 인자에서 읽으므로 원본 행이 지워져도 남는다. 키 추가만
         "reused_from": reused_from(job),
+        # M7 §4.5 — 끝난 행은 놓을 레인이 없다(null). 어디로 보냈을지의 기록은 서버가 채운다
+        "expected_lane": None,
+        "routing_choice": None,
     }
 
 

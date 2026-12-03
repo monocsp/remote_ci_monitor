@@ -140,3 +140,66 @@ def test_the_docs_and_the_changelog_name_the_spec_keys_the_worker_reads():
     for text in (flat, log):
         assert "`GET /worker/spec`" in text
         assert "`paths`, `needs_os` and `role`" in text
+
+
+# ── PR2: 어디로 보냈을지를 적는다(명세 §4.2 · §4.4 · §4.5) ─────────────────────────
+
+
+def routing_section() -> str:
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    start = text.index("### Where a job would go: recorded, not applied")
+    return text[start : text.index("\n### ", start + 5)]
+
+
+def test_the_routing_section_names_every_code_the_rule_can_write():
+    """기록의 코드는 코드의 상수와 같은 낱말이다 — 설명서 표가 하나도 빠지지 않는다."""
+    from remote_ci_monitor.core import routing
+
+    section = routing_section()
+    codes = [
+        routing.CODE_WOULD_YIELD,
+        routing.CODE_ONE_MACHINE,
+        routing.CODE_NO_HISTORY,
+        routing.CODE_CPU_UNKNOWN,
+        routing.CODE_TARGET_BUSY,
+        routing.CODE_TARGET_UNSURE,
+        routing.CODE_TARGET_LATE,
+        routing.CODE_BEST_HERE,
+        routing.CODE_SMALL_GAIN,
+        routing.CODE_GROUP_QUEUED,
+        routing.CODE_NOT_PLANNED,
+    ]
+    for code in codes:
+        assert re.search(rf"^\| `{code}` \|", section, re.M), code
+
+
+def test_the_routing_section_says_it_only_records_and_names_the_route_and_the_keys():
+    flat = " ".join(routing_section().split())
+    assert "This version only writes the record" in flat
+    assert "Nothing is moved" in flat
+    for name in (
+        "`GET /api/routing?days=N`",
+        "`rcm machines --decisions [--days N] [--json]`",
+        "`expected_lane`",
+        "`routing_choice`",
+        "`schema_version` stays 1",
+        "never `0`",
+    ):
+        assert name in flat, name
+    assert "50" in flat and "20" in flat and "`not enough runs`" in flat
+
+
+def test_the_changelog_and_the_plan_name_the_routing_route_and_the_new_keys():
+    log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    unreleased = log[log.index("## [Unreleased]") :].split(" ## [", 1)[0]
+    for name in ("`GET /api/routing?days=N`", "`rcm machines --decisions", "`expected_lane`"):
+        assert name in unreleased, name
+    plan = (ROOT / "PLAN.md").read_text(encoding="utf-8")
+    assert "| `GET /api/routing[?days=N]` | `read_auth` |" in plan
+
+
+def test_the_workers_send_the_reports_columns_and_the_server_sends_the_specs():
+    """앞 검토 — 「Both workers … send them」는 스펙의 열까지 워커가 보낸다는 말로 읽혔다."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "Both workers (Python and Rust) send them." not in flat
+    assert "The server sends the spec's columns" in flat

@@ -69,9 +69,11 @@ from remote_ci_monitor.core.model import (
     Progress,
     QueueRow,
     Requester,
+    RouteOption,
     Source,
     Step,
     WorkerInfo,
+    lane_computer,
 )
 
 SOURCE_MEASURED = "measured"
@@ -517,6 +519,8 @@ def compute_queue(
     lane_free: dict[_LaneKey, datetime] = {k: now for k in live_lanes}
     lane_last_job: dict[_LaneKey, int | None] = {k: None for k in live_lanes}
     idle_since: dict[_LaneKey, datetime] = {}
+    # 앞에 예상을 넘긴 · 멈춘 · 연락이 끊긴 잡이 있는 레인(M7 §4.4 조건 5) — 비는 시각을 믿지 않는다
+    lane_untrusted: set[_LaneKey] = set()
     for w in live:
         if w.state == WORKER_IDLE and w.job_id is None:
             idle_since[(w.worker, w.lane)] = w.since or now
@@ -561,6 +565,8 @@ def compute_queue(
             est = replace(est, quiet=False)  # mutcheck: unreachable-quiet-kept
         # 끊긴 잡의 끝은 모른다 — 그 그룹 뒤의 대기 잡도 그 끝에서 숫자를 지어내지 않는다
         free_at = None if unreachable else now + timedelta(seconds=est.remaining_seconds or 0)
+        if holder_lane is not None and (est.overdue or est.stuck or unreachable):
+            lane_untrusted.add(holder_lane)  # mutcheck: m7-overdue-lane-trusted
         if free_at is not None and holder_lane is not None and holder_lane in lane_free:
             lane_free[holder_lane] = max(lane_free[holder_lane], free_at)
             lane_last_job[holder_lane] = job.id
@@ -651,19 +657,35 @@ def compute_queue(
         source = SOURCE_DEFAULT
         n = 0
         best: tuple[Any, ...] | None = None
+        # 컴퓨터마다 가장 일찍 끝낼 레인 하나(M7 §4.2). 같은 컴퓨터의 두 워커는 후보 하나다
+        per_host: dict[str, tuple[tuple[Any, ...], RouteOption]] = {}
+        blind_hosts: dict[str, RouteOption] = {}
         if not paused and open_cands and held_by is None:
             for key in open_cands:
                 start = lane_free[key]
                 knows, gf = group_free_at(key)
-                if not knows:
-                    continue  # mutcheck: group-waiter-takes-a-lane
-                if gf is not None:
-                    start = max(start, gf)
+                host = lane_computer(lane_host(key), key[0])
                 e, src, cnt = expected_on(
                     job.key, preset, lane_host(key), medians, host_medians, cfg
                 )
+                if not knows:
+                    # 이 레인은 끝을 모른다 — 시각을 지어내지 않는다(0 이 아니다). 그 컴퓨터에 다른
+                    # 레인이 있으면 그쪽이 후보다
+                    blind_hosts.setdefault(
+                        host, RouteOption(host, key[0], key[1], None, None, e, src, cnt, False)
+                    )
+                    continue  # mutcheck: group-waiter-takes-a-lane
+                if gf is not None:
+                    start = max(start, gf)
                 end = start + timedelta(seconds=e)
                 rank = (end, lane_free[key], key[0] or "", key[1])
+                if host not in per_host or rank < per_host[host][0]:
+                    per_host[host] = (
+                        rank,
+                        RouteOption(
+                            host, key[0], key[1], start, end, e, src, cnt, key not in lane_untrusted
+                        ),
+                    )
                 if best is None or rank < best[0]:
                     best = (rank, key, start, end, e, src, cnt)
         if best is not None:
@@ -739,6 +761,14 @@ def compute_queue(
                 reason = REASON_HELD_BY_LOAD
                 held_lanes.remove(held_mine[-1])
         shown = job.display_pool or job.pool
+        # 후보: 가장 일찍 끝나는 컴퓨터부터. 끝을 모르는 컴퓨터는 맨 뒤다
+        options = tuple(
+            sorted(
+                [o for _rank, o in per_host.values()]
+                + [o for h, o in blind_hosts.items() if h not in per_host],
+                key=lambda o: (o.end is None, o.end or now, o.host),
+            )
+        )
         positions[shown] = positions.get(shown, 0) + 1
         est = Estimate(
             expected_seconds=expected,
@@ -764,6 +794,8 @@ def compute_queue(
                 progress=None,
                 placement_detail=tuple(place.notes[:PLACEMENT_DETAIL_MAX]) if place else (),
                 action=action,
+                options=options,
+                chosen=chosen,
             )
         )
     return rows

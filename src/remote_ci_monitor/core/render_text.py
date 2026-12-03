@@ -739,6 +739,52 @@ def placement_reason_text(row: Mapping[str, Any]) -> str | None:
     return f"{head} — {blocked_notes_text(row.get('placement_detail'))}"
 
 
+def _approx(seconds: Any) -> str:
+    """`~45s` · `~8m` · `~1h 05m` — 예상이라 초를 다듬는다. 모름은 `—`."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return DASH
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"~{s}s"
+    m = int(round(s / 60))
+    if m < 60:
+        return f"~{m}m"
+    return f"~{m // 60}h {m % 60:02d}m"
+
+
+def routing_choice_text(choice: Any) -> str | None:
+    """대기 행의 `routing_choice`(M7 §4.5) → 한 줄. 말할 것이 없으면 None.
+
+    `first-free` 는 적용하지 않은 예상이라 「going to」라고 말하지 않는다(`would go to … (not
+    applied)`). 근거가 없으면 먼저 비는 머신이 맡는다고 말한다. 서버는 코드와 숫자만 보내고 글은
+    여기서
+    짓는다(결정 37)."""
+    if not isinstance(choice, Mapping):
+        return None
+    code, machine = choice.get("code"), choice.get("machine")
+    options = [o for o in choice.get("options") or [] if isinstance(o, Mapping)]
+    if code in ("would_yield", "yielded") and isinstance(machine, str):
+        target = next((o for o in options if o.get("machine") == machine), None)
+        rest = [
+            f"{o.get('machine')} {_approx(o.get('finish_in_seconds'))}"
+            for o in options
+            if o is not target and o.get("finish_in_seconds") is not None
+        ]
+        first = _approx(target.get("finish_in_seconds")) if target is not None else DASH
+        if code == "yielded":
+            head, lead = f"going to {machine}", f"done in {first}"
+        else:
+            head, lead = f"would go to {machine} (not applied)", first
+        return f"{head} — " + ", ".join([lead, *rest])
+    if code == "no_history":
+        lacking = [
+            str(o.get("machine")) for o in options if o.get("source") not in (None, "measured")
+        ]
+        names = ", ".join(lacking) if lacking else (machine if isinstance(machine, str) else "?")
+        return f"first free machine — no history on {names}"
+    return None
+
+
 def placement_suffix(row: Mapping[str, Any]) -> str:
     """대기 행 이유 뒤에 붙는 꼬리: 지정 잡은 ` · on <워커>`, any-capable 은 ` · any machine`."""
     if row.get("state") not in (QUEUED, UPLOADING) or row.get("reason") in _PLACEMENT_REASON_HEAD:
@@ -1324,6 +1370,10 @@ def render_queue_row(
         f"{row.get('key', '?'):<16} {src:<28} ← {req:<18} {timing:<24} {eta}  ({conf_text})",
         f"        {_reason_text(row, workers)}",
     ]
+    if state in (QUEUED, UPLOADING):
+        said = routing_choice_text(row.get("routing_choice"))
+        if said:  # M7 — 어디로 갈 것으로 보이나(적용하지 않은 예상이면 그렇게 말한다)
+            lines.append(f"        {said}")
     prog = row.get("progress")
     if prog and prog.get("phase") == "executing":
         total = prog.get("steps_total")
@@ -1614,4 +1664,44 @@ def render_pool(
                         f"{t.get('comm')} {_pct(t.get('cpu'))} {t.get('rss_mb')}MB" for t in top
                     )
                 )
+    return out
+
+
+def _signed_duration(seconds: Any) -> str:
+    """`5m 10s` · `-5m 00s`. 모름은 `—`(0 이 아니다)."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return DASH
+    return ("-" if seconds < 0 else "") + fmt_duration(abs(seconds))
+
+
+def decisions_lines(doc: Any, *, days: int) -> list[str]:
+    """`GET /api/routing` → `rcm machines --decisions` 의 표(M7 §4.2). 프리셋 · 모드마다 한 줄.
+
+    `net` 은 예상으로 한 셈이다 — 옮긴 잡이 그 컴퓨터에서 정말 얼마나 걸렸을지는 돌려 보기 전에는
+    모른다. 그 말을 표 아래에 한 줄로 적는다."""
+    items = doc.get("presets") if isinstance(doc, Mapping) else None
+    rows = [x for x in items or [] if isinstance(x, Mapping)]
+    if not rows:
+        return [f"no routing records in the last {days} days"]
+    head = ["preset", "mode", "decided", "moved", "error", "saved", "net", "ready"]
+    table = [head]
+    for x in rows:
+        table.append(
+            [
+                str(x.get("preset") or "?"),
+                str(x.get("mode") or "?"),
+                str(x.get("decided", DASH)),
+                str(x.get("moved", DASH)),
+                _signed_duration(x.get("error")),
+                _signed_duration(x.get("saved")),
+                _signed_duration(x.get("net")),
+                str(x.get("ready") or DASH),
+            ]
+        )
+    widths = [max(len(r[i]) for r in table) for i in range(len(head))]
+    out = ["  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip() for r in table]
+    out.append(
+        "net is an estimate: how long a moved job would really take on the other machine "
+        "is unknown until it runs there"
+    )
     return out

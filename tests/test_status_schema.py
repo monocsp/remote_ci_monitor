@@ -69,6 +69,10 @@ ROW_KEYS = {
     "retry_of",
     "retried_as",
     "max_attempts",
+    # M7 §4.5 — 큐 계산이 놓은 레인 `{worker, lane}`(놓지 못했으면 null)과 어디로 보낼지의 판단
+    # (`any-capable` 행만, 아니면 null). 키 추가만 — schema_version 은 1 그대로
+    "expected_lane",
+    "routing_choice",
 }
 ESTIMATE_KEYS = {
     "confidence",
@@ -145,6 +149,9 @@ RECENT_KEYS = {
     "log_complete",
     # M11 — 다시 돌리지 않고 통과한 잡의 결과로 답한 잡이면 그 원본 `{job_id, …}`, 아니면 null
     "reused_from",
+    # M7 §4.5 — 끝난 행은 놓을 레인이 없다(null). 어디로 보냈을지의 기록은 있으면 싣는다
+    "expected_lane",
+    "routing_choice",
 }
 POOL_KEYS = {
     "name",
