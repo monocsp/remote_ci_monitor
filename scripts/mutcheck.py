@@ -19390,6 +19390,27 @@ MUTANTS = (
             "test_in5_a_server_toml_that_cannot_be_read_still_means_no_search",
         ),
     ),
+    # ── M8 PR1 격리 검토 3라운드(batch-5) ──
+    Mutant(
+        # `--config` 가 가리키는 파일을 서버 설정으로 본다 — 이미 있는 워커 설정을 갈아 쓰는 서브가
+        # 메인으로 읽혀 찾지 않는다(3라운드 Opus #2)
+        name="m8-config-flag-is-not-server-toml",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            '    server_toml = user_config_dir() / "server.toml"'
+            "  # mutcheck: m8-config-flag-is-not-server-toml\n"
+        ),
+        new=(
+            "    server_toml = _where(args, world, dc.ROLE_COORDINATOR_WORKER).config"
+            "  # mutcheck: m8-config-flag-is-not-server-toml\n"
+        ),
+        tests=(
+            "tests/test_setup_pick_m8.py::"
+            "test_in5_a_worker_config_named_with_config_does_not_make_a_sub_a_main",
+            "tests/test_setup_pick_m8.py::"
+            "test_in5_a_broken_default_server_toml_still_stops_the_search_when_config_points_elsewhere",
+        ),
+    ),
     # ── M8 PR1 격리 검토 2라운드(batch-4) ──
     Mutant(
         # 목록에 낼 수 없는 응답(포트 0 …)이 64대 상한을 차지한다 — 진짜 서버가 잘려 「없음」이 된다
@@ -19405,17 +19426,18 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 응답을 보았는데 하나도 목록에 못 냈을 때 「아무도 없다」 로 읽는다 — M9 는 그때
-        # 메인이 된다
-        name="m8-dropped-is-none",
-        path="src/remote_ci_monitor/core/pick.py",
+        # rcm 응답을 보았는데 하나도 목록에 못 냈을 때 오류를 싣지 않는다 — 「오류 없고 0대」 는
+        # 「아무도 없다」 이고 M9 는 그때 묻지 않고 메인이 된다(진짜 검색이 내는 상태다)
+        name="m8-unlisted-answers-read-as-nobody",
+        path="src/remote_ci_monitor/mdns.py",
         old=(
-            '        return BLOCKED if getattr(search, "dropped", 0) else NONE'
-            "  # mutcheck: m8-dropped-is-none\n"
+            "    if error is None and not found and unlisted:"
+            "  # mutcheck: m8-unlisted-answers-read-as-nobody\n"
         ),
-        new="        return NONE  # mutcheck: m8-dropped-is-none\n",
+        new="    if False:  # mutcheck: m8-unlisted-answers-read-as-nobody\n",
         tests=(
-            "tests/test_pick_m8.py::test_in7_something_answered_but_nothing_is_listed_is_never_none",
+            "tests/test_pick_m8.py::"
+            "test_in7_answers_seen_but_none_listable_end_in_an_error_never_in_nobody",
         ),
     ),
     Mutant(

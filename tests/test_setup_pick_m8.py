@@ -25,6 +25,7 @@ from remote_ci_monitor.core.mdns import Found
 from test_knock_e2e import Posts
 from test_pairing_client import Recorder
 from test_pairing_server import PairServer
+from test_pick_m8 import answer, run_search
 from test_setup_knock import (  # noqa: F401 — `home` 는 격리 픽스처(autouse)
     LABEL,
     Announcer,
@@ -806,18 +807,26 @@ def test_in3_servers_cut_off_by_the_cap_are_announced_after_the_list(servers):
     assert "5 more answered" in fake.err.getvalue()
 
 
-@pytest.mark.parametrize("kind", ["garbage", "directory", "dangling-link"])
-def test_in5_a_server_toml_that_cannot_be_read_still_means_no_search(servers, cfg, kind):
-    """2라운드 검토 Opus #2 · Sonnet N2 · N3: 읽히지 않아도 있으면(깨진 TOML · 폴더 · 끊어진
-    링크) 이 컴퓨터는 코디네이터일 수 있다 — 찾지 않고 역할 질문으로 간다."""
-    cfg.mkdir(parents=True)
+def broken_server_toml(cfg: Path, kind: str) -> None:
+    """기본 자리의 `server.toml` 을 읽지 못하게 만든다."""
+    cfg.mkdir(parents=True, exist_ok=True)
     path = cfg / "server.toml"
     if kind == "garbage":
         path.write_text("[server\n", encoding="utf-8")
     elif kind == "directory":
         path.mkdir()
+    elif kind == "unreadable":
+        path.write_text("[server]\n", encoding="utf-8")
+        path.chmod(0)
     else:
         path.symlink_to(cfg / "nowhere.toml")
+
+
+@pytest.mark.parametrize("kind", ["garbage", "directory", "dangling-link", "unreadable"])
+def test_in5_a_server_toml_that_cannot_be_read_still_means_no_search(servers, cfg, kind):
+    """2라운드 검토 Opus #2 · Sonnet N2 · N3: 읽히지 않아도 있으면(깨진 TOML · 폴더 · 끊어진
+    링크 · 권한 없음) 이 컴퓨터는 코디네이터일 수 있다 — 찾지 않고 역할 질문으로 간다."""
+    broken_server_toml(cfg, kind)
     fake = tty(stdin=Stdin("worker"))
     srv = servers(fake)
     search = Search(found(srv.url))
@@ -826,6 +835,75 @@ def test_in5_a_server_toml_that_cannot_be_read_still_means_no_search(servers, cf
     assert search.calls == 0
     assert "Which role does this machine take?" in fake.err.getvalue()
     assert requests_at(srv) == 0
+
+
+def test_in5_a_worker_config_named_with_config_does_not_make_a_sub_a_main(servers, tmp_path):
+    """3라운드 검토 Opus #2: `--config` 가 이미 있는 워커 설정을 가리켜도 그 파일이 `server.toml` 인
+    것은 아니다 — 기본 자리에 서버 설정이 없으면 찾는다."""
+    mine = tmp_path / "elsewhere" / "worker.toml"
+    mine.parent.mkdir()
+    mine.write_text("# old\n", encoding="utf-8")
+    fake = Fake()
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    argv = ["--knock", "--yes", "--config", str(mine), "--force", "config"]
+    assert go(fake, *argv) == 0, fake.text
+    assert search.calls == 1 and srv.knocks
+    assert mine.read_text(encoding="utf-8") != "# old\n"
+
+
+@pytest.mark.parametrize("kind", ["garbage", "directory", "dangling-link"])
+def test_in5_a_broken_default_server_toml_still_stops_the_search_when_config_points_elsewhere(
+    servers, cfg, tmp_path, kind
+):
+    broken_server_toml(cfg, kind)
+    mine = tmp_path / "elsewhere" / "worker.toml"
+    mine.parent.mkdir()
+    fake = tty(stdin=Stdin("worker"))
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    go(fake, "--knock", "--config", str(mine))
+    assert search.calls == 0
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert requests_at(srv) == 0
+
+
+def test_in7_the_role_less_flow_reads_unlistable_answers_from_a_real_search_as_blocked(servers):
+    """3라운드 검토 Opus #1: 진짜 `search_servers` 가 낸 「보았지만 목록에 못 냈다」 를 setup 이
+    「아무도 없다」 로 읽지 않는다 — 역할 질문으로 가고 아무것도 보내지 않는다."""
+    fake = tty(stdin=Stdin("worker"))
+    srv = servers(fake)
+    fake.world.search = lambda: run_search([answer("real", port=0)])[0]
+    go(fake, "--knock")
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert requests_at(srv) == 0
+
+
+def test_in6_r_over_unlistable_answers_names_the_error_and_never_says_none(servers):
+    """3라운드 검토 Opus #3: 다시 찾기가 막힘이면 문구에 오류 이름이 있고 None 이 찍히지 않는다."""
+    fake = tty()
+    srvs = three(fake, servers)
+    fake.world.stdin = Stdin("r", "1")
+    unlistable = run_search([answer("real", port=0)])[0]
+    fake.world.search = Search(found(*(s.url for s in srvs)), unlistable)
+    assert go(fake, "--knock") == 0, fake.text
+    err = fake.err.getvalue()
+    assert "cannot search this network: EADDRNOTAVAIL — the list is unchanged" in err
+    assert "None" not in err
+
+
+def test_in6_r_blocked_by_cut_off_answers_alone_does_not_print_none(servers):
+    fake = tty()
+    srvs = three(fake, servers)
+    fake.world.stdin = Stdin("r", "1")
+    fake.world.search = Search(
+        found(*(s.url for s in srvs)), mdns.ServerSearch(found=(), error=None, dropped=2)
+    )
+    assert go(fake, "--knock") == 0, fake.text
+    assert "None" not in fake.err.getvalue()
+    assert "list is unchanged" in fake.err.getvalue()
 
 
 def test_in10_by_is_not_a_coordinator_flag_and_does_not_stop_the_search(servers):

@@ -556,6 +556,8 @@ class ServerSearch:
 #: 검색 한 번에서 남기는 서버 수의 상한 — 같은 망의 누군가가 이름을 바꿔 가며 답해도 목록이 끝없이
 #: 길어지지 않게 한다(고르기 화면의 줄 수)
 SEARCH_SERVERS_MAX = 64
+#: rcm 서버의 응답을 보았는데 하나도 목록에 못 냈을 때 `ServerSearch.error` 에 싣는 이름
+UNLISTABLE_ERROR = "EADDRNOTAVAIL"
 
 
 def search_servers(
@@ -576,6 +578,7 @@ def search_servers(
         return ServerSearch(found=(), error=errno_name(e))
     found: dict[tuple[str, str, int], Found] = {}
     overflow: set[tuple[str, str, int]] = set()  # 상한 때문에 못 담은 서버
+    unlisted = False  # rcm 응답을 보았지만 목록에 못 낸 것이 있다
     error: str | None = None
     query = encode_query([(SERVICE, TYPE_PTR)])
     deadline = clock() + timeout
@@ -628,12 +631,16 @@ def search_servers(
                         ip for ip in f.ips if pick.usable_ip(ip, from_loopback=from_loopback)
                     )
                     if not usable:
-                        continue  # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
+                        # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
+                        unlisted = True
+                        continue
                     f = replace(f, ips=usable[:KNOCK_SEARCH_ADDRS_MAX])
                 elif not pick.usable_host(f.host, from_loopback=from_loopback):
+                    unlisted = True
                     continue
                 # 목록에 낼 수 없는 응답(포트 0 · 긴 호스트 …)은 64대 상한을 차지하지 않는다
                 if not pick.rows([f]):  # mutcheck: m8-unlistable-answer-takes-a-slot
+                    unlisted = True
                     continue
                 # 같은 이름 · 포트라도 SRV 호스트가 다르면 다른 서버다(한 서버의 두 인터페이스만
                 # 합친다)
@@ -663,6 +670,11 @@ def search_servers(
     # 서버는 찾았어도 같은 망에는 묻지 못했다. 찾은 것은 두고 그 errno 를 싣는다(결정 406 과 같다)
     if error is None and not lan_ok and lan_error is not None:
         error = errno_name(lan_error)
+    # rcm 서버의 응답을 보았는데 하나도 목록에 못 냈다: 「아무도 없다」(오류 없고 0대)가 아니다.
+    # M9 는 그때 묻지 않고 메인이 되므로 오류로 알린다(3라운드 검토 Opus #1). rcm 응답이 아닌 보통
+    # 패킷은 `found_from_records` 가 아무것도 내지 않아 세지 않는다
+    if error is None and not found and unlisted:  # mutcheck: m8-unlisted-answers-read-as-nobody
+        error = UNLISTABLE_ERROR
     ordered = sorted(found.values(), key=lambda f: (f.name, f.host, f.port))
     return ServerSearch(found=tuple(ordered), error=error, dropped=len(overflow))
 

@@ -15,7 +15,14 @@ import pytest
 
 from remote_ci_monitor import mdns
 from remote_ci_monitor.core import pick
-from remote_ci_monitor.core.mdns import Found, encode_response, instance_name
+from remote_ci_monitor.core.mdns import (
+    TYPE_PTR,
+    Found,
+    encode_goodbye,
+    encode_query,
+    encode_response,
+    instance_name,
+)
 
 IPS_A = "192.0.2.10"  # TEST-NET-1 — 실제 망에 없는 주소
 IPS_B = "198.51.100.7"  # TEST-NET-2
@@ -406,7 +413,7 @@ def test_in7_an_srv_host_that_is_an_unreachable_address_or_looks_like_one_is_dro
     assert result.found == ()
 
 
-def test_in7_an_ip_literal_srv_host_is_kept_only_for_a_loopback_sender():
+def test_in7_a_loopback_literal_srv_host_is_kept_only_for_a_loopback_sender():
     from_lan, _ = run_search([answer(ips=(), host="192.0.2.5.")])
     assert [f.host for f in from_lan.found] == ["192.0.2.5."]
     loopback, _ = run_search([answer(ips=(), host="127.0.0.1.")])
@@ -430,6 +437,44 @@ def test_in7_something_answered_but_nothing_is_listed_is_never_none():
     않고 메인이 된다."""
     assert pick.classify(mdns.ServerSearch((), None, dropped=3)) == "blocked"
     assert pick.classify(mdns.ServerSearch((), None)) == "none"
+
+
+UNLISTABLE_ANSWERS = {
+    "port-0": lambda: answer("real", port=0),
+    "address-nobody-is-at": lambda: answer(ips=("0.0.0.0",)),
+    "host-with-an-underscore": lambda: answer(ips=(), host="build_01.local."),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNLISTABLE_ANSWERS))
+def test_in7_answers_seen_but_none_listable_end_in_an_error_never_in_nobody(case: str):
+    """3라운드 검토 Opus #1: 응답을 보았는데 하나도 목록에 못 냈으면 `error` 가 비지 않는다 — 진짜
+    검색이 낸 결과를 `classify` 도, 「오류 없고 0대」 로 메인이 되는 M9 의 규칙도 「아무도 없다」 로
+    읽지 못한다."""
+    result, _ = run_search([UNLISTABLE_ANSWERS[case]()])
+    assert result.found == ()
+    assert result.error is not None
+    assert pick.classify(result) == "blocked"
+
+
+def test_in7_a_packet_that_is_not_an_rcm_answer_does_not_count_as_seen():
+    """같은 망의 보통 패킷(다른 서비스의 질의 · goodbye · 쓰레기)은 본 것으로 세지 않는다 — 아무도
+    없으면 그대로 「없음」(`error` 도 비어 있다)이다."""
+    goodbye = encode_goodbye(instance_name("gone"), "gone.local.", 8787)
+    result, _ = run_search(
+        [goodbye, encode_query([("_other._tcp.local.", TYPE_PTR)]), b"\x00" * 12]
+    )
+    assert (result.found, result.error, result.dropped) == ((), None, 0)
+    assert pick.classify(result) == "none"
+
+
+def test_in7_one_real_server_next_to_unlistable_answers_is_still_the_one():
+    result, _ = run_search(
+        [answer("junk", port=0), answer(ips=("0.0.0.0",), name="junk2"), answer("real")]
+    )
+    assert result.error is None
+    assert [f.name for f in result.found] == ["real"]
+    assert pick.classify(result) == "one"
 
 
 def test_in7_a_plain_srv_host_without_a_record_is_kept():

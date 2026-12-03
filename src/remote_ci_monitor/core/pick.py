@@ -158,7 +158,7 @@ def classify(search: Any) -> str:
     count = len(rows(search.found))
     if count == 0:
         # 응답을 보았는데 하나도 목록에 못 냈으면 「아무도 없다」 가 아니다
-        return BLOCKED if getattr(search, "dropped", 0) else NONE  # mutcheck: m8-dropped-is-none
+        return BLOCKED if getattr(search, "dropped", 0) else NONE
     # 상한에 걸려 잘린 응답이 있으면 한 줄이어도 「그 하나뿐」 이 아니다
     return ONE if count == 1 and not getattr(search, "dropped", 0) else SEVERAL
 

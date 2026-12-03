@@ -1126,9 +1126,13 @@ def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namesp
     if core.unused_flags(dc.ROLE_WORKER, flags):
         return args, None
     # 이미 코디네이터인 컴퓨터는 자기 자신을 찾아 워커로 붙으면 안 된다(검토 Sonnet 25). 서버
-    # 설정이 읽히지 않아도(깨진 TOML · 권한 · 폴더 · 끊어진 링크) 있으면 그렇다(2라운드 Opus #2)
+    # 설정이 읽히지 않아도(깨진 TOML · 권한 · 폴더 · 끊어진 링크) 있으면 그렇다(2라운드 Opus #2).
+    # 보는 자리는 기본의 `server.toml` 이다. `--config` 는 쓸 설정(워커 · 클라이언트)의 자리라
+    # 이미 있는 워커 설정을 가리켜도 서버 설정이 있는 것이 아니다(3라운드 Opus #2)
+    from remote_ci_monitor.config import user_config_dir
+
     roles_here, unreadable = scan_roles(os.environ)
-    server_toml = _where(args, world, dc.ROLE_COORDINATOR_WORKER).config
+    server_toml = user_config_dir() / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
     main_here = (
         bool(set(roles_here) & set(core.SERVER_ROLES))
         or unreadable is not None
@@ -1259,7 +1263,8 @@ def _pick_coordinator(
             again = _search_world(world)
             kind = pick.classify(again)
             if kind == pick.BLOCKED:
-                ask.say(f"cannot search this network: {again.error} — the list is unchanged")
+                why = again.error or "some answers could not be listed"
+                ask.say(f"cannot search this network: {why} — the list is unchanged")
             elif kind == pick.NONE:
                 ask.say("no coordinator answered this time — the list is unchanged")
             else:
