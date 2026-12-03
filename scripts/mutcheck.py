@@ -19042,6 +19042,190 @@ MUTANTS = (
             "tests/test_win_sessions.py::test_a_writer_whose_start_cannot_be_read_is_not_called_dead",
         ),
     ),
+    # ── M5y PR8 — Windows 워커와 클라이언트가 서버 버전을 따라간다 (docs/m5y-workplan.md §4.11) ──
+    Mutant(
+        # 앞단이 되지 않고 워커 일을 한다 — 갈아탄 뒤에도 세션 잠금과 pid 가 산 것으로 보인다(NW91)
+        name="win-front-opens-data-dir",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "    (reexec() if execve is None else execve)"
+            '(exe, [exe, "-P", "-c", RESTART, *argv], env)\n'
+        ),
+        new="    del exe, env\n",
+        tests=(
+            "tests/test_win_follow.py::test_nw91_the_front_of_a_worker_starts_one_child_and_opens_nothing",
+        ),
+    ),
+    Mutant(
+        # 자식이 다음 자식을 스스로 띄운다 — 서버를 올릴 때마다 프로세스가 하나씩 는다(결정 477)
+        name="win-child-becomes-a-front",
+        path="src/remote_ci_monitor/winhop.py",
+        old="    if _child:\n        _hand_over(argv, env)\n",
+        new="    if False:\n        _hand_over(argv, env)\n",
+        tests=("tests/test_win_follow.py::test_the_child_hands_over_and_ends",),
+    ),
+    Mutant(
+        # Windows 를 모르는 버전으로 갈아탄다 — 그 버전은 종료 2 로 거절한다(NW96)
+        name="win-follows-tree-without-hop",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "    if winapi.IS_WINDOWS and not hop.is_file():"
+            "  # mutcheck: win-follows-tree-without-hop\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_win_follow.py::test_nw96_a_version_without_winhop_is_not_started",),
+    ),
+    Mutant(
+        # 남이 쓸 수 있는 캐시 폴더의 코드를 실행한다(NW99)
+        name="win-cache-acl-unchecked",
+        path="src/remote_ci_monitor/follow.py",
+        old="        why = winfiles.private_problem(real)  # mutcheck: win-cache-acl-unchecked\n",
+        new="        why = None\n",
+        tests=("tests/test_win_follow.py::test_nw99_a_cache_others_can_write_is_not_used",),
+    ),
+    Mutant(
+        # 백신이 잠깐 잡은 폴더를 한 번만 옮겨 보고 포기한다(NW100)
+        name="win-follow-rename-once",
+        path="src/remote_ci_monitor/winfiles.py",
+        old="                or clock() >= deadline  # mutcheck: win-follow-rename-once\n",
+        new="                or True\n",
+        tests=(
+            "tests/test_win_follow.py::test_nw100_a_move_that_is_refused_for_a_moment_is_tried_again",
+        ),
+    ),
+    Mutant(
+        # wheel 의 `C:evil.py` 를 그대로 푼다 — 캐시 밖에 쓴다(NW102)
+        name="win-wheel-name-unchecked",
+        path="src/remote_ci_monitor/follow.py",
+        old='        if winrules.path_problem("/".join(parts)) is not None:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_win_follow.py::test_nw102_a_wheel_name_windows_reads_differently_is_refused",
+        ),
+    ),
+    Mutant(
+        # BOOT 가 `fcntl` 이 없는 파이썬에서 트레이스백으로 죽는다(F37 · NW97)
+        name="win-boot-import-error-uncaught",
+        path="src/remote_ci_monitor/follow.py",
+        old="    except (ImportError, OSError):\n",
+        new="    except OSError:\n",
+        tests=("tests/test_win_follow.py::test_nw97_a_broken_version_falls_back_without_fcntl",),
+    ),
+    Mutant(
+        # 자식이 파이프의 번호를 환경에 남긴다 — 잡이 그 번호를 본다(NW103)
+        name="win-hop-handle-left-in-env",
+        path="src/remote_ci_monitor/winhop.py",
+        old="    text = os.environ.pop(ENV_HANDLE, None)  # mutcheck: win-hop-handle-left-in-env\n",
+        new="    text = os.environ.get(ENV_HANDLE)\n",
+        tests=("tests/test_win_follow.py::test_nw103_the_child_keeps_the_pipe_to_itself",),
+    ),
+    Mutant(
+        # 앞단이 모르는 꼴의 글을 띄운다(NW122)
+        name="win-unknown-hop-version-run",
+        path="src/remote_ci_monitor/winhop.py",
+        old='    known = isinstance(doc, dict) and doc.get("v") == VERSION\n',
+        new="    known = isinstance(doc, dict)\n",
+        tests=("tests/test_win_follow.py::test_nw122_an_order_the_front_does_not_know_is_not_run",),
+    ),
+    Mutant(
+        # 앞단이 Ctrl-C 와 Ctrl-Break 를 무시하지 않는다 — 먼저 끝나 종료 코드를 잃는다(NW94)
+        name="win-front-dies-of-ctrl-c",
+        path="src/remote_ci_monitor/winhop.py",
+        old="    before = {n: signal.signal(n, signal.SIG_IGN) for n in _console_signals()}\n",
+        new="    before = {n: signal.getsignal(n) for n in _console_signals()}\n",
+        tests=("tests/test_win_follow.py::test_nw94_the_front_ignores_ctrl_c_and_ctrl_break",),
+    ),
+    Mutant(
+        # 청소가 쓰는 중인지 보지 않고 지운다 — 도는 워커의 파일이 사라진다(NW98)
+        name="win-prune-does-not-try-the-name",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "            # 열면 우리가 막으므로 열지 않는다\n"
+            '            trash = clients / f".trash-{secrets.token_hex(6)}"\n'
+            "            try:\n"
+            "                os.rename(path, trash)\n"
+        ),
+        new=("            trash = path\n            try:\n                pass\n"),
+        tests=("tests/test_win_follow.py::test_nw98_a_folder_that_cannot_be_renamed_is_in_use",),
+    ),
+    Mutant(
+        # 버전 자리의 정션을 완성된 버전으로 고른다 — 캐시 밖의 코드를 실행한다
+        name="win-cached-junction-followed",
+        path="src/remote_ci_monitor/follow.py",
+        old="        if winfiles.is_reparse(path) or winfiles.private_problem(path) is not None:\n",
+        new="        if winfiles.private_problem(path) is not None:\n",
+        tests=("tests/test_win_follow.py::test_a_junction_among_the_versions_is_not_one_of_them",),
+    ),
+    Mutant(
+        # 남이 바꿔칠 수 있는 폴더 아래의 캐시를 쓴다 — 검사한 뒤에 통째로 바뀔 수 있다
+        name="win-cache-parent-unchecked",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "        why = winfiles.replace_problem(parent)"
+            "  # mutcheck: win-cache-parent-unchecked\n"
+        ),
+        new="        why = None\n",
+        tests=(
+            "tests/test_win_follow.py::test_a_cache_below_a_folder_others_can_replace_is_not_used",
+        ),
+    ),
+    Mutant(
+        # 캐시 폴더 자리의 정션을 따라간다 — 가리키는 곳의 부모는 남의 것일 수 있다
+        name="win-cache-link-followed",
+        path="src/remote_ci_monitor/follow.py",
+        old="                if winfiles.is_reparse(d):  # mutcheck: win-cache-link-followed\n",
+        new="                if False:\n",
+        tests=("tests/test_win_follow.py::test_a_cache_folder_that_is_a_link_is_not_used",),
+    ),
+    Mutant(
+        # 부모를 바꿔칠 수 있는 권한을 하나도 세지 않는다
+        name="win-replace-rights-ignored",
+        path="src/remote_ci_monitor/core/winrules.py",
+        old="            harmless = not int(rights, 16) & _REPLACE_MASK\n",
+        new="            harmless = True\n",
+        tests=("tests/test_win_rules.py::test_who_can_replace_a_folder",),
+    ),
+    Mutant(
+        # 앞 자식의 프로세스가 남았는데 다음 자식을 띄운다 — 워커가 한순간에 둘이다(NW92)
+        name="win-next-child-beside-the-last",
+        path="src/remote_ci_monitor/winhop.py",
+        old='        seen = empty or said == b""  # mutcheck: win-next-child-beside-the-last\n',
+        new="        seen = True\n",
+        tests=("tests/test_win_follow.py::test_nw92_the_next_child_waits_for_the_end_of_the_last",),
+    ),
+    Mutant(
+        # Windows 워커가 드레인하지 않는다 — 서버를 올려도 옛 버전으로 남는다(NW95)
+        name="win-worker-does-not-drain",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        return follow._os_name() in follow.FOLLOWING_OS, None"
+            "  # mutcheck: win-worker-does-not-drain\n"
+        ),
+        new='        return follow._os_name() == "posix", None\n',
+        tests=(
+            "tests/test_win_follow.py::test_nw95_a_windows_worker_finishes_its_job_before_it_changes_version",
+        ),
+    ),
+    Mutant(
+        # `rcm worker` 가 앞단 없이 워커 일을 한다 — 갈아탄 뒤 옛 프로세스가 워커로 남는다(NW91)
+        name="win-worker-without-a-front",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if not winapi.IS_WINDOWS:\n        return\n    setting, _ = follow.setting_for(\n"
+        ),
+        new="    if True:\n        return\n    setting, _ = follow.setting_for(\n",
+        tests=(
+            "tests/test_win_follow.py::test_nw91_rcm_worker_becomes_the_front_before_it_asks_or_opens_anything",
+        ),
+    ),
+    Mutant(
+        # `rcm` 이 앞단의 파이프를 챙기지 않는다 — 잡이 그것을 물려받고, 갈아탈 때 앞단이 또 생긴다
+        name="win-cli-leaves-the-pipe",
+        path="src/remote_ci_monitor/cli.py",
+        old="            winhop.adopt()  # mutcheck: win-cli-leaves-the-pipe\n",
+        new="            pass\n",
+        tests=("tests/test_win_follow.py::test_nw103_rcm_takes_the_pipe_before_anything_else",),
+    ),
     Mutant(
         # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
         # 만든다(NW30)

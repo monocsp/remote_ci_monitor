@@ -48,6 +48,7 @@ from remote_ci_monitor import (
     submissions,
     winapi,
     winfiles,
+    winhop,
     worker_launch,
 )
 from remote_ci_monitor import apply as apply_mod
@@ -5151,6 +5152,21 @@ def _worker_follow_setting(args: argparse.Namespace) -> tuple[Any, str]:
     return setting, kind
 
 
+def _worker_front(args: argparse.Namespace) -> None:
+    """따라가는 Windows 워커면 앞단이 되고 돌아오지 않는다(M5y §4.11 의 2).
+    설정의 경고는 여기서 내지 않는다 — 워커 일을 하는 자식이 `_worker_follow_start` 에서 낸다."""
+    if not winapi.IS_WINDOWS:
+        return
+    setting, _ = follow.setting_for(
+        no_follow=bool(getattr(args, "no_follow", False)),
+        environ=os.environ,
+        kind=follow.install_kind(),
+    )
+    follow.become_worker_front(
+        args.follow_argv, setting=setting, environ=os.environ, execve=args.follow_execve
+    )
+
+
 def _worker_follow_start(args: argparse.Namespace, cfg: Any) -> Any:
     """기동 ①(M5q §3.2) — 등록 **전에** health 를 새로(10분 기록 없이) 읽고 CLI 와 같은 흐름으로
     따라간다. exec 하면 돌아오지 않는다. 실패는 경고 한 줄과 함께 설치본으로 등록을 이어 간다.
@@ -5284,6 +5300,14 @@ def cmd_worker(args: argparse.Namespace) -> int:
         if code is not None:
             return code
     following = bool(getattr(args, "follow_enabled", False))
+    if following:
+        try:
+            _worker_front(args)
+        except ConfigError as e:
+            return _usage(str(e))
+        except OSError as e:  # 앞단이 되지 못한 채 워커로 이어 가지 않는다
+            _err(f"cannot start the worker: {e.strerror or type(e).__name__}")
+            return 1
     worker = RemoteWorker(
         cfg,
         client=None if cfg.wants_discovery else _worker_client(cfg),
@@ -5354,12 +5378,12 @@ def _worker_client(cfg: Any) -> Any:
 def _worker_follow_policy(state: Any) -> tuple[bool, str | None]:
     """(드레인하나, 따라가지 않는 이유). 설정이 `follow` 면 ③ · ④ 에서 드레인한다. 고정 ·
     installed · editable 은 드레인하지 않고, ③ 의 로그와 ④ 의 종료 문장에 붙일 꼬리를 받는다
-    (§14 B질문19). 따라가지 않는 호출(`main(argv)`)은 둘 다 없다. 다시 실행은 POSIX 의 exec
-    이므로 다른 OS 는 드레인하지 않는다(결정 172)."""
+    (§14 B질문19). 따라가지 않는 호출(`main(argv)`)은 둘 다 없다. 따라가지 않는 OS 는 드레인하지
+    않는다(결정 172 · 477)."""
     if state is None:
         return False, None
     if state.setting.mode == follow.MODE_FOLLOW:
-        return os.name == "posix", None
+        return follow._os_name() in follow.FOLLOWING_OS, None  # mutcheck: win-worker-does-not-drain
     tail, _ = _follow_tail(dataclasses.replace(state, followed=False, warn=None, warn_text=None))
     return False, tail
 
@@ -5644,7 +5668,7 @@ def _worker_version_row(health: dict[str, Any] | None) -> tuple[str, bool | None
         setting, _warning = follow.setting_for(no_follow=False, environ=os.environ, kind=kind)
     except ConfigError as e:
         return ("version", False, f"{head} and cannot follow it ({e}) — install the same release")
-    if setting.mode == follow.MODE_FOLLOW and os.name == "posix":
+    if setting.mode == follow.MODE_FOLLOW and follow._os_name() in follow.FOLLOWING_OS:
         return ("version", None, f"{head} — registering follows the server version")
     why = "pinned" if setting.mode == follow.MODE_PIN else f"{kind} install"
     return ("version", False, f"{head} and cannot follow it ({why}) — install the same release")
@@ -7268,8 +7292,10 @@ def main(argv: list[str] | None = None) -> int:
     """콘솔 스크립트의 진입. 인자 목록을 넘겨 부르면(시험 · 다른 프로그램 안) 따라가지 않는다 —
     남의 프로세스를 exec 로 갈아치우면 안 된다(결정 162)."""
     if winapi.IS_WINDOWS:
+        if argv is None:
+            winhop.adopt()  # mutcheck: win-cli-leaves-the-pipe
         _windows_output()
-    return _main(argv, follow_enabled=argv is None, execve=os.execve)
+    return _main(argv, follow_enabled=argv is None, execve=follow.reexec())
 
 
 def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.execve) -> int:

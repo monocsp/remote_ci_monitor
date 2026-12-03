@@ -855,9 +855,18 @@ def test_plan_ignores_a_dashed_version_for_a_pin():  # A123
     assert (p.action, p.warn) == ("stay", "pinned_unavailable")
 
 
-def test_plan_platform():  # A69 · 결정 172
-    p = plan(FOLLOW, info(NEW), [entry(NEW, SHA_A, T)], os_name="nt")
+def test_plan_platform():  # A69 · 결정 172 를 M5y 결정 477 이 좁혔다
+    p = plan(FOLLOW, info(NEW), [entry(NEW, SHA_A, T)], os_name="java")
     assert (p.action, p.warn) == ("stay", "platform")
+
+
+@pytest.mark.parametrize("os_name", ["posix", "nt"])
+def test_plan_follows_on_windows_by_the_same_rules(os_name):  # M5y 결정 477
+    kept = entry(NEW, SHA_A, T)
+    p = plan(FOLLOW, info(NEW, SHA_A), [kept], os_name=os_name)
+    assert (p.action, p.entry, p.warn) == ("exec_cached", kept, None)
+    p = plan(FOLLOW, info(NEW, SHA_A), [], os_name=os_name)
+    assert (p.action, p.target, p.warn) == ("fetch", NEW, None)
 
 
 def test_plan_is_pure(monkeypatch):  # §5.1 — 시계 · 파일 · 네트워크를 안 본다

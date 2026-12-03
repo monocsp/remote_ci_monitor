@@ -209,6 +209,35 @@ def test_a_foreign_or_missing_owner_is_a_stranger():
         winrules.parse_sddl(f"D:P(A;;FA;;;{ME})")
 
 
+@pytest.mark.parametrize(
+    ("entry", "found"),
+    [
+        ("(A;;FA;;;BU)", ("BU",)),
+        ("(A;OICI;0x1301bf;;;BU)", ("BU",)),  # icacls 의 M
+        ("(A;CIOI;SD;;;BU)", ("BU",)),
+        ("(A;;CCDT;;;BU)", ("BU",)),  # 안의 이름을 지우는 권한
+        ("(A;;WO;;;BU)", ("BU",)),
+        ("(A;;??;;;BU)", ("BU",)),  # 모르는 권한은 바꿀 수 있는 것으로 센다
+        ("(A;;0x1200a9;;;BU)", ()),  # RX
+        ("(A;;FRFX;;;BU)", ()),
+        ("(A;;0x100020;;;S-1-15-3-65536-1)", ()),  # 프로필 폴더에 있는 지나가기 권한
+        ("(A;OICIIO;FA;;;BU)", ()),  # 안에 만드는 것에만 걸린다
+        ("(D;;FA;;;BU)", ()),
+        ("(A;;FA;;;SY)(A;;FA;;;BA)", ()),
+    ],
+)
+def test_who_can_replace_a_folder(entry, found):
+    assert winrules.replacers(f"O:{ME}D:AI(A;OICI;FA;;;{ME}){entry}", ME) == found
+
+
+def test_a_foreign_owner_and_a_null_dacl_can_replace_a_folder():
+    other = "S-1-5-21-1-2-3-1002"
+    assert winrules.replacers(f"O:{other}D:(A;;FA;;;{ME})", ME) == (other,)
+    assert winrules.replacers(f"O:{ME}D:NO_ACCESS_CONTROL", ME) == ("WD",)
+    with pytest.raises(ValueError):
+        winrules.replacers(f"O:{ME}", ME)
+
+
 def test_a_null_dacl_lets_everyone_in():
     assert strangers(f"O:{ME}D:NO_ACCESS_CONTROL") == ("WD",)
 

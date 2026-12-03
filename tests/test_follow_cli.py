@@ -216,6 +216,27 @@ def test_first_fetch_execs_into_the_cache(fx):
     assert r.out == ""
 
 
+def test_on_windows_the_same_command_goes_through_the_front(fx):
+    """M5y 결정 477 · 480: 같은 규칙으로 따라가고, 다시 실행하는 함수만 다르다."""
+    from remote_ci_monitor import winapi, winfiles, winhop
+
+    fx.mp.setattr(winapi, "IS_WINDOWS", True)
+    fx.mp.setattr(follow, "_os_name", lambda: "nt")
+    if sys.platform != "win32":  # 접근 목록은 Windows 에만 있다
+        fx.mp.setattr(winfiles, "private_problem", lambda target: None)
+        fx.mp.setattr(winfiles, "replace_problem", lambda path: None, raising=False)
+        fx.mp.setattr(winfiles, "make_private_folder", lambda path: os.mkdir(path, 0o700))
+    fx.mp.setattr(winhop, "execve", fx.fake_execve)
+    fx.mp.setattr(os, "execve", lambda *a: pytest.fail("os.execve loses the exit code"))
+    srv = fx.serve(NEW)
+    fx.use(srv)
+    fx.mp.setattr(sys, "argv", ["rcm", "jobs", "--json"])
+    with pytest.raises(Exec):
+        cli.main()
+    assert fx.execs[-1][1] == [sys.executable, "-P", "-c", follow.BOOT, "jobs", "--json"]
+    assert fx.last_env["RCM_FOLLOWED"] == NEW
+
+
 def test_next_run_execs_from_the_cache_silently(fx):
     # A3 (F3): 10분 안의 둘째 실행은 요청 0 · 같은 폴더 · stderr 빔
     srv = fx.serve(NEW)
@@ -958,7 +979,7 @@ def _unsafe(fx):
 
 def _platform(fx):
     # 서버에 묻기 전에 멈춘다 — 서버 버전을 모르니 주소 꼴이다(§5.5)
-    fx.mp.setattr(follow, "_os_name", lambda: "nt")
+    fx.mp.setattr(follow, "_os_name", lambda: "java")
     return fx.serve(NEW), None, "not supported on this platform"
 
 

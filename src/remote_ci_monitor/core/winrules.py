@@ -217,6 +217,41 @@ def parse_sddl(text: str) -> Acl:
     return Acl(owner, "P" in flags, tuple(allowed))
 
 
+#: 폴더나 그 안의 이름을 바꿔치울 수 있는 권한: DELETE · WRITE_DAC · WRITE_OWNER ·
+#: 안의 것을 지우기 · 모두(GENERIC_ALL). SDDL 은 같은 권한을 두 글자로도 16진수로도 적는다.
+_REPLACE_MASK = 0x10000 | 0x40000 | 0x80000 | 0x40 | 0x10000000
+_HARMLESS_RIGHTS = frozenset(
+    {"FR", "FW", "FX", "GR", "GW", "GX", "RC", "CC", "DC", "LC", "SW", "RP", "WP", "LO", "CR"}
+)
+
+
+def replacers(text: str, me: str) -> tuple[str, ...]:
+    """그 접근 목록의 폴더를 다른 것으로 바꿔치울 수 있는 남들. 읽기나 지나가기만 되는 주체는 세지
+    않는다 — 보통의 프로필 폴더에도 그런 항목이 있다. 모르는 권한은 바꿀 수 있는 것으로 센다. 모르는
+    꼴이면 `parse_sddl` 처럼 `ValueError` 다."""
+    acl = parse_sddl(text)
+    head = _HEAD.match(text)
+    assert head is not None
+    if head.group(2) == "NO_ACCESS_CONTROL":
+        return strangers(acl, me)
+    allowed = []
+    for entry in _entries(text[head.end() :]):
+        kind, flags, rights, _, _, who = entry.split(";", 6)[:6]
+        if kind not in _ALLOW or "IO" in _pairs(flags):  # IO: 안에 만드는 것에만 걸린다
+            continue
+        if rights.startswith("0x"):
+            harmless = not int(rights, 16) & _REPLACE_MASK
+        else:
+            harmless = _HARMLESS_RIGHTS.issuperset(_pairs(rights))
+        if not harmless:
+            allowed.append(who)
+    return strangers(Acl(acl.owner, acl.protected, tuple(allowed)), me)
+
+
+def _pairs(text: str) -> list[str]:
+    return [text[at : at + 2] for at in range(0, len(text), 2)]
+
+
 def _entries(text: str) -> list[str]:
     """`(…)(…)` 를 나눈다. 조건부 항목은 괄호와 따옴표를 품으므로 깊이를 센다."""
     out, depth, start, quoted = [], 0, 0, False
