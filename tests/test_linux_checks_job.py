@@ -483,6 +483,8 @@ def test_lxc7_the_docs_say_what_has_to_happen_first_and_what_a_failure_means():
     text = CONTRIBUTING.read_text(encoding="utf-8")
     m = re.search(r"^## The Linux check job$(.+?)^## ", text, re.M | re.S)
     assert m, "CONTRIBUTING.md has no «The Linux check job» section"
+    prose = re.sub(r"^```.*?^```$", "", text, flags=re.M | re.S)
+    assert "## The Linux check job" in prose.splitlines(), "the heading is inside a code block"
     sec = " ".join(m.group(1).split())
     assert "scripts/ci/linux_checks.sh" in sec and "examples/preset/linux-checks.toml" in sec
     assert "No job arrives before the preset is on the coordinator" in sec
