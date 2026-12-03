@@ -1339,7 +1339,8 @@ rcm setup --role worker --knock --server http://macmini.local:8787  # 다른 망
   묻는다.
 
 이미 있는 설정 파일이나 `hashlib.scrypt` 가 없는 Python 은 고르라고 묻기 전에 setup 을 멈춘다.
-이 컴퓨터가 이미 코디네이터이거나(`server.toml` 이 있다. 읽을 수 없는 파일이어도 같다) 코디네이터만
+이 컴퓨터가 이미 코디네이터이거나(기본 설정 폴더에 `server.toml` 이 있다. 읽을 수 없는 파일이어도 같고
+`--config` 는 이 폴더를 바꾸지 않는다) 코디네이터만
 쓰는 깃발(`--port`, `--bind`, `--data-dir`, `--advertise`)을 주면 setup 은 찾지 않는다. 망의 다른
 컴퓨터가 보낸 이름과 주소는 제어 글자와 보이지 않는 글자를 지우고 보인다. 아무도 닿을 수 없는
 주소(`0.0.0.0`, 멀티캐스트 · 브로드캐스트, `localhost`, 다른 컴퓨터가 보낸 루프백)는 주소 레코드로

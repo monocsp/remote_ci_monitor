@@ -130,14 +130,16 @@ search falls back to the role question. Once a coordinator is chosen there are n
 (one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
 `--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
 answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
-shown. It does not search when `server.toml` already exists on this machine (readable or not),
-when a coordinator-only flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with
-`--role` or `--server`. The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost`
-and loopback addresses sent from another computer (also when they arrive as the server's host
-name), keeps at most 64 servers (answers that cannot be listed do not count) and 4 addresses per
-server, and tells two servers with the same name and port apart by their host name. If answers
-were seen but none could be listed, the result is blocked, never "nobody". Setup writes nothing
-until the coordinator has proved the code. See
+shown. It does not search when a `server.toml` already exists in the default config folder
+(readable or not; `--config` does not change which folder this looks at), when a coordinator-only
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
+addresses sent from another computer (also when they arrive as the server's host name), keeps at
+most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
+tells two servers with the same name and port apart by their host name. If rcm servers answered
+but none of the answers could be listed, the search ends with the error `EADDRNOTAVAIL`, so it
+reads as blocked, never as "nobody" (a packet that is not an rcm answer does not count). Setup
+writes nothing until the coordinator has proved the code. See
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 and the usage guide's
 [second machine](usage.md#11-a-second-machine).
