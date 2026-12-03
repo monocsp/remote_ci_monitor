@@ -4057,6 +4057,7 @@
   // ── 연결된 기기(docs/m5z-workplan.md §4.2 · §4.3 · §4.8) — 순수 함수. 서버 계약은 admin 라우트
   // `GET /api/devices` 와 `POST /api/devices/remove` 다. 근처 기기 탭의 맨 위 절과 삭제 다이얼로그가 쓴다.
   var DEVICE_JOBS_SHOWN = 5;           // 줄에 적는 작업 번호의 수 — 나머지는 `+N`, 다이얼로그는 다 적는다
+  var DEVICE_OLD_MS = 60000;           // 그린 지 이만큼 지난 다이얼로그는 언제 읽은 것인지 적는다
   var DEVICE_OWN_STATES = ["removing", "revoked", "unregistered"];   // 이 목록에만 있는 상태. 나머지는 레인의 낱말
 
   /** 기기 이름을 `data-device-remove` 값으로 — 초점을 되돌리는 선택자에 그대로 들어간다. 이름에는 따옴표나
@@ -8933,6 +8934,7 @@
     state.nearby.devicesTimer = setTimeout(function () {
       state.nearby.devicesTimer = null;
       if (state.view !== "nearby" || !nearbyAdmin()) return;
+      if (state.nearby.dialog) renderDeviceStatus(state.nearby.dialog);   // 읽지 못하거나 쉬는 차례에도
       if (nearbyResting()) scheduleDevices(); else loadDevices();
     }, nearbyBackoffMs(NEARBY_REFRESH_MS, state.nearby.devicesFailures, NEARBY_REFRESH_MAX_MS));
   }
@@ -8977,6 +8979,7 @@
   function askAbout(d, row, changed, res) {
     if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }
     d.row = row; d.changed = changed;
+    d.readAt = Date.now(); d.readIso = nowIso();
     d.phase = deviceRemoving(row) ? "removing" : "ask";
   }
   /** 답을 잃은 뒤의 목록을 보고 말을 정한다. */
@@ -9003,6 +9006,14 @@
     else return;
     renderDeviceDialog();
   }
+  /** 상태 줄. 물은 줄은 다시 읽어도 바꾸지 않으므로(DV121) 노트북이 잠들었다 깨면 지난 작업이 지금 것처럼
+      보인다. 그린 지 오래면 언제 읽은 것인지 적는다. 지난 시간은 이 브라우저의 시계로만 잰다. */
+  function renderDeviceStatus(d) {
+    var el = $("[data-device-status]");
+    var old = d.phase === "ask" && Date.now() - d.readAt > DEVICE_OLD_MS;
+    var text = old ? tr("devices.status.old", { clock: deviceClockSeconds(d.readIso, tz(), now()) }) : deviceStatusText(d.phase, d.res, L());
+    if (el.textContent !== text) el.textContent = text;   // 같은 글을 5초마다 다시 읽어 주지 않게
+  }
   function renderDeviceDialog() {
     var d = state.nearby.dialog;
     if (!d) return;
@@ -9014,7 +9025,7 @@
     changed.innerHTML = changed.hidden ? "" : esc(tr("devices.changed." + d.changed, { clock: deviceClockSeconds(d.row.connected_at, tz(), now()) }))
       + (d.changed !== "jobs" && d.row.paired_host ? " · <bdi>" + esc(d.row.paired_host) + "</bdi>" : "");
     $("[data-device-body]").innerHTML = asking ? deviceDialogHtml(d.row, L()) : "";
-    $("[data-device-status]").textContent = deviceStatusText(d.phase, d.res, L());
+    renderDeviceStatus(d);
     var go = $("[data-device-go]");
     var off = !deviceCanConfirm(d.phase);
     if (off && document.activeElement === go) $("[data-device-cancel]").focus();   // 꺼지는 단추가 초점을 잃기 전에

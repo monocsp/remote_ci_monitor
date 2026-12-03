@@ -1422,3 +1422,54 @@ def test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancel
         said = c.eval(CHANGED + ".innerText")
         assert again not in said and jobs not in said, said
         assert c.page_errors() == []
+
+
+def _later(c: Chrome, ms: int) -> None:
+    """페이지의 시계를 앞으로 민다."""
+    c.eval(
+        "(() => { const was = Date.now.bind(Date);"
+        f" Date.now = () => was() + {ms}; return true; }})()"
+    )
+
+
+@needs_chrome
+@pytest.mark.parametrize(("turn", "lang"), [("read", "ko"), ("failed", "en"), ("rest", "ko")])
+def test_a_dialog_drawn_over_a_minute_ago_says_when_it_was_read_and_still_sends_that_row(
+    srv, tmp_path, turn, lang
+):
+    """노트북이 잠들었다 깼다. 물은 줄은 그대로 두고(DV121) 언제 읽은 것인지 적는다. 5초 차례에
+    목록을 읽었든, 읽지 못했든, 쉬었든 같다."""
+    said = (
+        r"^이 내용은 (\d\d):(\d\d):(\d\d) 에 읽은 것입니다\. 닫고 다시 열면 지금 상태를 보여"
+        if lang == "ko"
+        else r"^This was read at (\d\d):(\d\d):(\d\d)\. Close it and open it again to see"
+    )
+    with Chrome(tmp_path / f"chrome-dv-old-{turn}", window="1200,900") as c:
+        _open(c, srv, [_BUSY], lang=lang)
+        _rows(c, 1)
+        t0 = c.eval("Date.now()")
+        _ask(c)
+        t1 = c.eval("Date.now()")
+        _tick(c)
+        assert c.eval(STATUS) == ""
+        _later(c, 61_000)
+        _fake(c, devices=[_worker(state="down")], list=500 if turn == "failed" else "ok")
+        if turn == "rest":
+            c.eval("Object.defineProperty(document, 'hidden', { get: () => true }) && true")
+        before = _lists(c)
+        _tick(c)
+        assert _lists(c) == before + (turn != "rest")
+        m = re.search(said, c.eval(STATUS))
+        assert m, c.eval(STATUS)
+        # 적은 때는 지금이 아니라 그 줄을 읽은 때다. 시간대는 페이지의 것이라 분과 초만 본다
+        at = int(m[2]) * 60 + int(m[3])
+        assert (at - int(t0 / 1000) + 2) % 3600 <= (t1 - t0) / 1000 + 4, (at, t0, t1)
+        # 묻는 것과 보내는 것은 그대로다
+        assert "#812" in c.eval(DLG_TEXT)
+        assert c.eval(GO + ".disabled") is False
+        _fake(c, devices=[_worker(connected_at=RECONNECTED)], list="ok")
+        _confirm(c)
+        _js_wait(c, f"!{CHANGED}.hidden")
+        assert _removals(c) == [{"name": "build-01", "connected_at": CONNECTED, "jobs": [812]}]
+        assert c.eval(STATUS) == ""  # 방금 온 줄로 다시 묻는다
+        assert c.page_errors() == []
