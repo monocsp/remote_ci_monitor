@@ -200,3 +200,25 @@ def test_a_second_press_after_the_first_joins_the_running_job(srv, tmp_path, tok
     first = run_again(srv, b, token)[1]
     second = run_again(srv, b, token)[1]
     assert second["job_id"] == first["job_id"] and second["joined"] is True
+
+
+def test_sh87_an_admin_press_checks_the_blobs_under_the_originals_prefix(tmp_path):
+    """token 범위 서버의 blob 은 올린 토큰의 접두어 아래에 있다. admin 이 누르면 admin 의
+    접두어가 아니라 #B 의 manifest 에 적힌 접두어로 확인해야 한다 — 아니면 blob 이 멀쩡한데
+    `source_gone` 이 된다."""
+    from test_server_m5n import M5nServer
+
+    s = M5nServer(tmp_path, presets=PRESETS, extra='snapshot_cache_scope = "token"')
+    try:
+        s.reported(WORKER, pool="default", host_key=HOST_C)
+        snap = snap_of(mktree(tmp_path))
+        a = base.passed_job(s, snap)  # alice 의 통과
+        b, resp = tree_job(s, snap)  # 같은 토큰이 다시 낸다 — token 범위에서도 재사용된다
+        assert reused_of(resp)["job_id"] == a, resp
+        prefix = json.loads((s.app.job_dir(b) / "manifest.json").read_text())["blob_prefix"]
+        assert prefix == "alice-laptop/"
+        status, got = run_again(s, b, "admin")
+        assert status == 200, got
+        assert s.claimed(WORKER) == got["job_id"] and started(s, got["job_id"])
+    finally:
+        s.close()

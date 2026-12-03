@@ -5780,8 +5780,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         path = self.job_dir(job.id) / "manifest.json"
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-            total = sum(int(f["size"]) for f in doc.get("files", []))
-            manifest = validate_manifest(doc, max_bytes=total)
+            # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 뒤 줄어든 서버 한도로
+            # 다시 재면 멀쩡한 원본이 거절된다
+            own_size = sum(int(f["size"]) for f in doc.get("files", []))
+            manifest = validate_manifest(doc, max_bytes=own_size)
             prefix = doc.get("blob_prefix") or ""
         except (OSError, ValueError, KeyError, TypeError, ManifestError):
             raise gone from None
