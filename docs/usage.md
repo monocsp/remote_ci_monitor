@@ -1250,13 +1250,44 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
 no shelf. It finds machines on the same network that wait to be connected — a new machine where
 someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
-browser. Without an admin token the tab says why and shows the token button; it asks the server
+browser. Above that it lists the machines that are already connected, and removes one when you ask.
+Without an admin token the tab says why and shows the token button; it asks the server
 nothing. If the server refuses the token on any of the tab's calls (401 or 403), the page drops it
 as the other tabs do: the tab goes back to that reason, an open dialog closes and the tab stops
 asking. A call that gets no answer ends after 10 seconds (list and window reads) or 30 seconds
-(search, connect, cancel); after three failed reads in a row the page waits twice as long before
-each next read, up to a minute for the list and 30 seconds for a window.
+(search, connect, cancel, remove); after three failed reads in a row the page waits twice as long
+before each next read, up to a minute for a list and 30 seconds for a window.
 
+- **Connected machines** is the first part of the tab: every worker and client that has a token,
+  paired or made with `rcm token add`, read again every five seconds. A row has the name, the role,
+  the pool (and the pool its token is for, when that is another one), the state, the numbers of
+  the jobs it runs, when it was connected and when the server last heard from it. The states are
+  the words of the queue page (idle, busy, down, held) and three more. *no registered service*
+  means the server has no worker from this machine now: its service was never started, or it has
+  been silent for more than seven days. *token revoked* and *removing* say what they are. The
+  server keeps no state and no last contact of a client, so those are `—`, and its row shows the
+  jobs it asked for. Admin tokens are not in the list; revoke one on the server with
+  `rcm token revoke <name>`. When the list cannot be read there is one line that says so, with no
+  old rows and no buttons; the search below goes on.
+- **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.
+  It shows every job that would be cancelled — the ones the machine runs and the waiting ones that
+  only this machine may run — and **Cancel them all and remove** cancels them, waits until they
+  have closed, then revokes the token. The row says *removing* and what it waits for; the machine
+  gets no new job meanwhile, and it cannot be undone. The dialog also says when
+    - a job is out of reach of the cancel (the machine is silent, its token is already revoked, or
+      an earlier process of that machine holds the job): the job closes as *lost* when its grace
+      period ends, ten minutes unless the server is set otherwise, and only then the machine goes.
+      A process may be left on that machine;
+    - a group hold of that machine stays: check the machine, then `rcm release-hold <job>`;
+    - it is the last worker of its pool: the jobs waiting there are not cancelled and wait until the
+      pool has a worker again;
+    - it is a client with unfinished jobs: they go on.
+
+  To connect a machine under the same name again, turn on *Replace the token with this name* in
+  the connect dialog. If the machine was connected again or got another job while the dialog was
+  open, nothing is removed: the dialog shows what is there now and asks again. When the answer is
+  lost, the page reads the list and says what it sees there (removed, removing, not removed yet)
+  or, when it cannot read that either, that it does not know.
 - **Search** asks the network for about three seconds. While it runs the button is disabled and the
   status reads *Searching…*; then it shows how many machines are listed. A search that could not
   send (for example macOS refused Local Network access) says *Search failed* with the reason and a

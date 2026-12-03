@@ -39,6 +39,12 @@ of a key bumps that number and is listed here.
   Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+- **The Nearby tab lists the connected machines and can remove one.** An admin sees every worker
+  and client with its role, pool, state, jobs, when it was connected and when it was last heard,
+  and a machine without a registered service too. **Remove** shows the jobs that would be
+  cancelled and asks first; the machine leaves the list once they have closed. When the answer is
+  lost the page reads the list again instead of guessing. See
+  [The Nearby tab](docs/usage.md#the-nearby-tab).
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
