@@ -1924,8 +1924,9 @@ it, with all six digits, and put the numbers of `jobs` and `targeted` of that de
 | answer | when |
 |---|---|
 | 400 `bad_device_request` | a key is missing or unknown, or a value has another form |
-| 404 `no_such_device` | no such name, an admin token, or a device already removed |
+| 404 `no_such_device` | no such name, an admin token, a store driver's token, or a device already removed |
 | 409 `device_changed` | the name was paired again, or it has a job you did not list. Nothing was changed; `device` in the answer is the device as it is now |
+| 503 `database_busy` | the server could not write just then. Nothing was changed; send the request again |
 
 **Removing a device or revoking its token?** `rcm token revoke` ends the token at once and does
 nothing else. The worker can no longer hear a cancel, so its running jobs go on. The server closes

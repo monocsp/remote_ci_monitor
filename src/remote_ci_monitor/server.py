@@ -5675,7 +5675,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             "lanes": self.config.server.lanes,
             "version": self.version,
             "storage": self._health_storage(),  # 부피 회계(M5g, 정보 — 503 조건은 아니다)
-            "pools_without_workers": idle_pools,  # 등록된 원격 워커가 전부 down 인 풀(정보)
+            # 등록된 원격 워커가 전부 down 이거나, 기다리는 작업이 있는데 등록된 워커가 없는
+            # 풀(M5z 결정 511, 정보 — 503 조건은 아니다). 못 읽었으면 null(모름)
+            "pools_without_workers": idle_pools,
             # 갈 수 있는 머신이 있는 프리셋 수 / 전체 프리셋 수(M5t-a 결정 243, 정보 — 503 조건은
             # 아니다, ⛔ Q5). `rcm check` 가 0 이면 FAIL, 일부면 warn 으로 그린다
             "capacity": capacity,

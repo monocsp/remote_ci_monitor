@@ -57,6 +57,15 @@ def test_dv108_operating_names_the_routes_the_states_and_the_answers():
         assert f"`{word}`" in body, word
 
 
+def test_dv108_operating_says_which_tokens_are_404_and_when_to_try_again():
+    """관리자와 스토어 드라이버의 토큰은 지울 수 없다(§4.3). 바쁜 DB 는 다시 하면 된다."""
+    body = section(OPERATING, HEADING)
+    gone = re.search(rf"^\| 404 `{devices.NO_SUCH_DEVICE}` \|.*$", body, re.M)
+    assert gone and "an admin token" in gone.group(0)
+    assert "a store driver's token" in gone.group(0)
+    assert re.search(r"^\| 503 `database_busy` \|.*Nothing was changed", body, re.M)
+
+
 def test_dv108_operating_says_what_unregistered_means_and_what_it_does_not():
     """`unregistered` 는 「켠 적 없다」가 아니다(§4.2, F35)."""
     body = flat(section(OPERATING, HEADING))

@@ -76,6 +76,10 @@ of a key bumps that number and is listed here.
 - The documentation says that `rcm pair` needs `--server` on a build machine without a
   `client.toml`, that the web page starts in Korean, and that a token lets its holder run code on the
   build machine. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- A worker whose token was just revoked gets no job from a request it had already sent. Before, a
+  claim that was waiting when you ran `rcm token revoke` could still be given a job, which the worker
+  could not report on, so it was closed as `lost` after the disconnect grace.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ## [0.15.1] - 2026-12-02
 
