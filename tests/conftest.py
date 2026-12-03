@@ -399,7 +399,7 @@ _DOC_FOLDERS = ("docs", ".claude")
 #: 인자 없이도 뿌리의 문서를 읽는 스크립트(README 의 명령을 뽑아 맞춰 본다)
 DOC_READING_SCRIPTS = ("scripts/smoke_install.sh",)
 #: 뿌리 폴더를 인자로 주면 그 안을 통째로 읽는 명령의 말. wheel 은 README.md 와 LICENSE 를 싣는다
-_TREE_WORDS = frozenset("build clone cp ditto grep install rsync tar wheel".split())
+_TREE_WORDS = frozenset("build clone cp ditto grep install rsync tar bsdtar gtar wheel".split())
 #: 뿌리에서 돌면 문서까지 훑는 git 명령
 _GIT_READS = frozenset("archive diff grep ls-files ls-tree show".split())
 #: 보고서에 실어 보내는 키 — xdist 에서는 워커가 읽고 컨트롤러가 판정한다
@@ -464,6 +464,87 @@ def _words(argv: object) -> list[str]:
     return [os.fsdecode(os.fspath(a)) for a in argv]  # type: ignore[attr-defined]
 
 
+#: 값을 받는 tar 의 짧은 옵션 — 묶음(`-czf`)에서 어느 글자가 다음 말을 가져가는지 안다
+_TAR_VALUES = frozenset("bCfFgIKNsTVX")
+
+
+def _is_directory_option(word: str) -> bool:
+    """`--directory` · 그 줄임(`--dir`) · bsdtar 의 `--cd`."""
+    return word == "--cd" or (len(word) >= 5 and "--directory".startswith(word))
+
+
+def _tar_words(words: list[str], here: str) -> list[tuple[str, str]]:
+    """tar 의 말과 그 말을 보는 폴더. `-C` 는 뒤에 오는 이름에만 걸리고 여럿이면 앞의 것에서
+    이어진다. 옵션의 값(`-f`)은 처음 폴더에서 본다. `--` 뒤의 `-C` 는 이름으로 본다."""
+    out: list[tuple[str, str]] = []
+    base, rest = here, words[1:]
+
+    def change(folder: str) -> None:
+        nonlocal base
+        out.append((folder, base))
+        base = os.path.join(base, folder)
+
+    # 줄표 없는 옛 꼴(`tar cCf <폴더> <파일> .`) — 글자들이 뒤의 말을 차례로 가져간다
+    bundle = bool(rest) and not rest[0].startswith("-")
+    while rest:
+        word = rest.pop(0)
+        name, eq, value = word.partition("=")
+        if word == "--":
+            out += [(w, base) for w in rest]
+            break
+        if word.startswith("--"):
+            if _is_directory_option(name) and (eq or rest):
+                change(value if eq else rest.pop(0))
+            else:
+                out.append((word, here))
+        elif bundle or (word.startswith("-") and word != "-"):
+            letters = word if bundle else word[1:]
+            for at, letter in enumerate(letters, 1):
+                if letter not in _TAR_VALUES:
+                    continue
+                attached = "" if bundle else letters[at:]
+                if not attached and not rest:
+                    break
+                value = attached or rest.pop(0)
+                if letter == "C":
+                    change(value)
+                else:
+                    out.append((value, here))
+                if not bundle:
+                    break
+            bundle = False
+        else:
+            out.append((word, base))
+    return out
+
+
+def _words_and_folders(words: list[str], here: str) -> tuple[list[tuple[str, str]], str]:
+    """명령의 말과 그 말을 보는 폴더, 그리고 명령이 서는 폴더. 스스로 폴더를 바꾸는 명령(tar · git ·
+    make · ninja)의 상대 경로는 cwd 가 아니라 그 `-C` 에서 본다."""
+    tool = os.path.basename(words[0]) if words else ""
+    if tool in ("tar", "bsdtar", "gtar"):
+        return _tar_words(words, here), here
+    folders: list[str] = []
+    if tool == "git":  # 하위 명령 앞의 것만 — `git grep -C 3` 의 `-C` 는 문맥 줄 수다
+        at = 1
+        while at + 1 < len(words) and words[at].startswith("-"):
+            if words[at] == "-C":
+                folders.append(words[at + 1])
+            at += 2 if words[at] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    elif tool in ("make", "ninja"):
+        for at, word in enumerate(words[1:], 1):
+            name, eq, value = word.partition("=")
+            if word == "-C" or (_is_directory_option(name) and not eq):
+                folders += words[at + 1 : at + 2]
+            elif _is_directory_option(name):
+                folders.append(value)
+            elif word.startswith("-C"):
+                folders.append(word[2:])
+    for folder in folders:
+        here = os.path.join(here, folder)
+    return [(word, here) for word in words], here
+
+
 def document_in_command(argv: object, cwd: object = None) -> str | None:
     """명령이 레포의 문서를 읽을 것으로 보이면 그 문서(통째로 읽으면 `.`), 아니면 None. 명령의 말만
     본다: 문서의 경로, 문서 폴더, 문서를 읽는 스크립트, 뿌리를 통째로 받는 명령."""
@@ -473,16 +554,15 @@ def document_in_command(argv: object, cwd: object = None) -> str | None:
     except FileNotFoundError:
         here = os.sep
     git = bool(words) and os.path.basename(words[0]) == "git"
-    if git and "-C" in words[:-1]:
-        here = os.path.join(here, words[words.index("-C") + 1])
+    pairs, here = _words_and_folders(words, here)
     whole = False
-    for word in words:
-        rel = _in_checkout(re.sub(r"\[[\w,-]+\]$", "", word), here) if word else None
+    for word, base in pairs:
+        rel = _in_checkout(re.sub(r"\[[\w,-]+\]$", "", word), base) if word else None
         if rel in _DOC_FOLDERS:
             return rel
-        whole = whole or rel == "."
+        whole = whole or rel in (".", "tests")  # tests/ 에는 `test_docs_*.py` 가 있다
         for piece in {word, *re.split(r"[\s'\"`=;|&<>(){}:,]+", word)} - {""}:
-            rel = _in_checkout(piece, here)
+            rel = _in_checkout(piece, base)
             if rel is None:
                 continue
             if rel in DOC_READING_SCRIPTS or (
@@ -492,9 +572,10 @@ def document_in_command(argv: object, cwd: object = None) -> str | None:
     said = {os.path.basename(w) for w in words}
     if whole and said & _TREE_WORDS:
         return "."
-    if _in_checkout(here) == ".":
-        if git and said & _GIT_READS:
-            return "."
+    place = _in_checkout(here)
+    if git and place in (".", *_DOC_FOLDERS) and said & _GIT_READS:
+        return place
+    if place == ".":
         # `python -m build` 는 폴더를 안 주면 지금 폴더를 짓는다
         if words[1:3] == ["-m", "build"] and not any(
             os.path.isfile(os.path.join(here, w, "pyproject.toml")) for w in words[3:]

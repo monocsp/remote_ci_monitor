@@ -121,6 +121,13 @@ READS = {
             _, status = os.waitpid(os.posix_spawn("/bin/cat", argv, dict(os.environ)), 0)
             assert status == 0
     """,
+    "test_command_tar.py": """
+        import subprocess
+
+        def test_it(tmp_path):
+            tar = ["tar", "-cf", str(tmp_path / "o.tar"), "-C", str(ROOT), "."]
+            subprocess.run(tar, cwd=tmp_path, check=True)
+    """,
     "test_command_whole_tree.py": """
         import subprocess
 
@@ -153,6 +160,9 @@ QUIET = {
             assert list((tmp_path / "docs").iterdir())
             subprocess.run(["cat", "README.md"], cwd=tmp_path, check=True, capture_output=True)
             subprocess.run(["cp", "-R", str(tmp_path / "docs"), str(tmp_path / "d2")], check=True)
+            # cwd 는 레포지만 묶는 것은 임시 폴더다
+            tar = ["tar", "-cf", str(tmp_path.parent / "o.tar"), "-C", str(tmp_path), "."]
+            subprocess.run(tar, cwd=ROOT, check=True)
             monkeypatch.chdir(tmp_path)
             assert open("README.md").read() == "copy"
     """,
@@ -423,6 +433,17 @@ def test_cq14_what_counts_as_a_document(path, document):
         (["git", "-C", "/x", "add", "README.md"], ROOT, None),
         (["git", "-C", "/x", "commit", "-m", "docs: README 를 고친다"], ROOT, None),
         (["git", "rev-parse", "HEAD"], ROOT, None),
+        # 이 시험 묶음과 제품이 부르는 꼴 — 낱말이 레포 안의 이름과 같아도 다른 폴더의 것이다
+        (["git", "add", "-A", "README.md"], "/x", None),
+        (["git", "init", "-q", "/x/repo"], ROOT, None),
+        (["git", "--git-dir", "/x/m", "cat-file", "-e", "0a1b"], ROOT, None),
+        (["git", "--git-dir", "/x/m", "fetch", "-q", "origin"], ROOT, None),
+        (["bash", "-c", 'source "$1" && shift && "$@"', "bash", str(ROOT / "a.sh")], ROOT, None),
+        (["cp", "-R", "/x/docs", "/x/d2"], ROOT, None),
+        (["cp", "-R", "docs", "/x/d2"], "/x", None),
+        (["cp", "-R", ".", "/x/d2"], ROOT, "."),
+        (["rsync", "-a", "./", "/x/d2"], ROOT, "."),
+        (["find", "docs", "-name", "*.md"], ROOT, "docs"),
         (["python", "tools/x.py", "--root", str(ROOT)], "/", None),
         (["cat", "README.md"], "/", None),
         (["cat", "docs/there-is-no-such-file.md"], ROOT, None),
@@ -431,6 +452,83 @@ def test_cq14_what_counts_as_a_document(path, document):
 def test_cq13_cq14_the_static_rule_for_commands(argv, cwd, found):
     """자식 프로세스의 읽기는 이 프로세스의 훅에 안 보인다 — 명령의 말만 보고 정한다."""
     assert _conftest().document_in_command(argv, str(cwd)) == found
+
+
+R = str(ROOT)
+#: 폴더를 스스로 바꾸는 명령 — 상대 경로는 그 명령의 `-C` 에서 본다(2026-12-03 첫 전체 실행에서
+#: `tar -C <임시 폴더> .` 가 레포를 통째로 읽은 것으로 걸렸다). 모두 cwd 는 레포 뿌리다
+OWN_FOLDER_ELSEWHERE = [
+    "tar -czf /x/o.tgz -C /x/src .",
+    "/usr/bin/tar -czf /x/o.tgz -C/x/src .",
+    "tar -czf /x/o.tgz --directory /x/src .",
+    "tar -czf /x/o.tgz --directory=/x/src .",
+    "tar --cd /x/src -cf /x/o.tar .",
+    "tar -cC /x/src -f /x/o.tar .",
+    "tar -cC/x/src -f/x/o.tar .",
+    "tar cCf /x/src /x/o.tar .",
+    "tar czf /x/o.tgz -C /x/src README.md docs",
+    "tar -cf /x/o.tar -C /x/a . -C /x/b .",
+    "tar -cf /x/o.tar -C /x/a . -C ../b docs",
+    "tar -cf /x/o.tar -C src .",
+    "tar -cf /x/o.tar -C src . -C /x/a ../README.md",
+    "bsdtar -cf /x/o.tar -C /x/src .",
+    "git -C /x add .",
+    "git -C /x grep -C 3 word",
+    "git -c a.b=c -C /x add README.md docs",
+    "git -C /x -C y ls-files",
+    "make -C /x README.md",
+    "make README.md -C/x",
+    "make --directory=/x README.md",
+    "ninja -C /x README.md",
+]
+OWN_FOLDER_CHECKOUT = {
+    "tar -czf /x/o.tgz .": ".",
+    "tar czf /x/o.tgz .": ".",
+    f"tar -czf /x/o.tgz -C {R} .": ".",
+    f"tar -czf /x/o.tgz -C{R} .": ".",
+    f"tar -czf /x/o.tgz --directory {R} .": ".",
+    f"tar -czf /x/o.tgz --directory={R} .": ".",
+    f"bsdtar -cf /x/o.tar -C {R} .": ".",
+    f"tar cCf {R} /x/o.tar .": ".",
+    f"tar -cf /x/o.tar -C {R}/docs .": "docs",
+    f"tar -cf /x/o.tar -C{R}/docs .": "docs",
+    f"tar -cf /x/o.tar --directory={R}/docs .": "docs",
+    "tar -cf /x/o.tar -C docs .": "docs",
+    f"tar -cf /x/o.tar -C {R}/src -C .. .": ".",
+    "tar -cf /x/o.tar -C tests .": ".",
+    "tar -cf /x/o.tar -C src ../README.md": "README.md",
+    "tar -cf /x/o.tar -C src . -C remote_ci_monitor ../../README.md": "README.md",
+    "tar -xf /x/o.tar -C docs": "docs",
+    # 앞의 폴더에서 본 것 · 바꾸기 전에 적은 것 · 절대 경로
+    f"tar -cf /x/o.tar -C /x/a . -C {R} .": ".",
+    "tar -cf /x/o.tar README.md -C /x/a .": "README.md",
+    f"tar -cf /x/o.tar -C /x/a {R}/README.md": "README.md",
+    # `-C` 로 보이지만 아닌 것: `-f` 의 값 · `--` 뒤 · git 하위 명령의 문맥 줄 수
+    "tar -cf -C /x .": ".",
+    "tar -cf /x/o.tar -- -C /x .": ".",
+    "git grep -C 3 word": ".",
+    "git -C docs grep word": "docs",
+    f"git -C {R} grep word": ".",
+    f"git -c a.b=c -C {R} grep -C 3 word": ".",
+    f"git -C /x -C {R} ls-files": ".",
+    f"git -C {R}/docs grep word": "docs",
+    f"make -C {R} README.md": "README.md",
+}
+
+
+def _line_id(line: str) -> str:
+    return line.replace(R, "<checkout>")
+
+
+@pytest.mark.parametrize("line", OWN_FOLDER_ELSEWHERE, ids=_line_id)
+def test_cq14_a_relative_path_belongs_to_the_folder_the_command_changes_to(line):
+    assert _conftest().document_in_command(line.split(), R) is None
+
+
+@pytest.mark.parametrize("line", OWN_FOLDER_CHECKOUT, ids=_line_id)
+def test_cq13_a_command_that_changes_to_the_checkout_is_still_caught(line):
+    for cwd in (R, "/") if R in line else (R,):
+        assert _conftest().document_in_command(line.split(), cwd) == OWN_FOLDER_CHECKOUT[line], cwd
 
 
 # ── CQ15 ─────────────────────────────────────────────────────────────────────
