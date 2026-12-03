@@ -18512,8 +18512,8 @@ MUTANTS = (
         # `rcm logs` 가 서버의 첫 조각(4 MiB)만 찍고 종료 0 으로 끝난다
         name="logs-first-answer-only",
         path="src/remote_ci_monitor/cli.py",
-        old="            while data:  # mutcheck: logs-first-answer-only\n",
-        new="            if data:\n",
+        old="                if not data or following <= at:  # mutcheck: logs-first-answer-only\n",
+        new="                if True:\n",
         tests=("tests/test_cli_m1.py::test_logs_prints_a_log_that_needs_several_answers",),
     ),
 )
