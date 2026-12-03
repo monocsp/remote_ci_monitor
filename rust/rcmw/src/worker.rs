@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::client::{ClientError, WorkerClient};
+use crate::client::{self, ClientError, WorkerClient};
 use crate::collect;
 use crate::drain::{self, Drain};
 use crate::git;
@@ -42,6 +42,70 @@ pub const EXIT_LANE_PANIC: i32 = 1;
 pub const REGISTER_RETRY: Duration = Duration::from_secs(5);
 /// 버전 글의 상한(Python `follow.VERSION_MAX`)
 pub const VERSION_MAX: usize = 64;
+/// 기동 요청이 끝나지 않고 「옮겨 갔다」로 돌아왔다는 표지(실제 종료 코드가 아니다 — `run` 이 풀어 쓴다)
+pub const EXIT_MOVED: i32 = -77;
+/// 옛 메인이 옮겨 간 곳을 적는 파일(`<data_dir>/server-moved.json`, Python `client.SERVER_MOVED_FILE`)
+pub const MOVED_FILE: &str = "server-moved.json";
+/// 교체 중(503 `handing_over`)에 기동 요청이 기다리며 남기는 줄 — 프로세스에 처음 한 번, 그 뒤 1분마다
+pub const HANDOVER_WAIT_LINE: &str = "the coordinator is being handed over — waiting";
+
+/// 기동 요청이 교체 중에 기다리는 간격. 릴리스는 `REGISTER_RETRY`(5초)이고 `test-knobs` 빌드만 env
+/// `RCMW_TEST_REGISTER_RETRY_MS` 로 줄인다 — e2e 가 진짜 5초를 자지 않게
+pub fn register_retry() -> Duration {
+    #[cfg(feature = "test-knobs")]
+    if let Some(ms) = std::env::var("RCMW_TEST_REGISTER_RETRY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        return Duration::from_millis(ms);
+    }
+    REGISTER_RETRY
+}
+
+/// 교체 중 줄을 쓸 차례인가 — 프로세스에 처음 한 번, 그 뒤 1분마다(Python `_say_handing_over`)
+fn handover_line_due() -> bool {
+    static SAID: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut said = lock(&SAID);
+    let now = std::time::Instant::now();
+    match *said {
+        Some(at) if now.duration_since(at) < Duration::from_secs(60) => false,
+        _ => {
+            *said = Some(now);
+            true
+        }
+    }
+}
+
+/// 설정에 적힌 서버의 글 — 이 프로세스의 `server` 가 `server-moved.json` 의 `to` 면 그 파일의 `from` 이다.
+/// 세션 폴더의 주인이 옮겨 가도 그대로라 옮긴 뒤 다시 뜬 워커가 끝난 잡의 결과를 잃지 않는다(M13 F33)
+pub fn configured_server(h: &Handoff) -> String {
+    let doc = std::fs::read_to_string(h.data_dir.join(MOVED_FILE)).ok().and_then(|t| json::parse(&t));
+    if let Some(doc) = doc {
+        if let (Some(from), Some(to)) = (doc.get("from").and_then(Value::as_str), doc.get("to").and_then(Value::as_str)) {
+            if client::same_server(to, &h.server) {
+                return from.to_string();
+            }
+        }
+    }
+    h.server.clone()
+}
+
+/// `server-moved.json` 을 쓴다 — 0600, 임시 파일 → `fsync` → 이름 바꾸기(Python `write_server_moved`).
+/// `from` 은 설정의 글이다
+pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(&h.data_dir)?;
+    let doc = Value::Object(vec![
+        ("at".into(), Value::Str(iso_z(now))),
+        ("from".into(), Value::Str(configured_server(h))),
+        ("pair_id".into(), Value::Null),
+        ("to".into(), Value::Str(to.to_string())),
+        ("v".into(), Value::Int(1)),
+    ]);
+    let tmp = h.data_dir.join(format!("{MOVED_FILE}.tmp"));
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(json::dumps_sorted(&doc).as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, h.data_dir.join(MOVED_FILE))
+}
 
 /// 끝내는 이유 — 메시지(있으면 `rcm: ` 를 붙여 stderr)와 종료 코드
 #[derive(Debug, Clone, PartialEq)]
@@ -157,6 +221,18 @@ fn follow_409(h: &Handoff, e: &ClientError, version: &str, env: &mut StartEnv) -
     Exit::new(1, "")
 }
 
+/// 기동 등록이 503 `handed_over` 를 받았다(M9 PR2, §4.2 8). 옮겨 간 곳을 적고 `restart` 로 exec 한다 —
+/// 앞단이 그 파일을 풀어 `server` 를 정해 넘긴다. 돌아오면 실패라 `restart failed` 와 종료 1
+fn moved_409(h: &Handoff, to: &str, env: &mut StartEnv) -> Exit {
+    (env.log)(&format!("server moved: {} → {to}", h.server));
+    if let Err(e) = write_server_moved(h, to, env.now) {
+        (env.log)(&format!("cannot remember the move in {}: {}", h.data_dir.join(MOVED_FILE).display(), strerror(&e)));
+    }
+    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);
+    (env.log)(&format!("restart failed: {}", strerror(&err)));
+    Exit::new(1, "")
+}
+
 /// Python `OSError.strerror` 꼴(`No such file or directory`)
 fn strerror(e: &std::io::Error) -> String {
     crate::outbox::strerror(e).unwrap_or_else(|| e.to_string())
@@ -200,12 +276,25 @@ pub fn register_with(
                         return Err(follow_409(h, &e, &version, env));
                     }
                 }
+                if client::waits_for_handover(&e) { // mutcheck: rs-m9-register-503-exits
+                    // 교체 중이다 — 연결 실패처럼 5초마다 다시(M9 PR2). 줄은 처음 한 번과 1분마다
+                    if handover_line_due() {
+                        (env.log)(HANDOVER_WAIT_LINE);
+                    }
+                    if (env.wait)(register_retry()) {
+                        return Err(Exit::new(0, "stopped before registering"));
+                    }
+                    continue;
+                }
+                if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-start-moved-not-followed
+                    return Err(moved_409(h, &to, env));
+                }
                 if e.status != 0 {
                     // 3xx 도 여기 — 따르지 않고(Q11 (a)) 그 상태의 거절로 끝난다(Python 의 5xx 와 같은 자리)
                     return Err(Exit::new(2, e.message));
                 }
                 (env.log)(&format!("register: {} — retrying in {}s", e.message, REGISTER_RETRY.as_secs()));
-                if (env.wait)(REGISTER_RETRY) {
+                if (env.wait)(register_retry()) {
                     return Err(Exit::new(0, "stopped before registering"));
                 }
             }
@@ -926,6 +1015,19 @@ impl Worker {
                     return Ok(());
                 }
                 Err(e) => {
+                    if client::waits_for_handover(&e) {
+                        if handover_line_due() {
+                            self.log(HANDOVER_WAIT_LINE);
+                        }
+                        if self.stopping.wait(register_retry().as_secs_f64()) {
+                            return Err((Exit::new(0, "stopped before registering"), None));
+                        }
+                        continue;
+                    }
+                    if let Some(to) = client::moved_target(&e) {
+                        self.note_moved(&to);
+                        return Ok(()); // 레인은 드레인 중이라 다시 claim 하지 않고 멈춰 선다
+                    }
                     if e.status == 409 && e.code() == Some("session_fenced") {
                         return Err((Exit::new(0, FENCED), None));
                     }
@@ -952,7 +1054,7 @@ impl Worker {
                         return Err((Exit::new(2, e.message), None));
                     }
                     self.log(&format!("register: {} — retrying in {}s", e.message, REGISTER_RETRY.as_secs()));
-                    if self.stopping.wait(REGISTER_RETRY.as_secs_f64()) {
+                    if self.stopping.wait(register_retry().as_secs_f64()) {
                         return Err((Exit::new(0, "stopped before registering"), None));
                     }
                 }
@@ -1026,6 +1128,10 @@ impl Worker {
             Ok(out) => out,
             Err(None) => return false,
             Err(Some(e)) => {
+                if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-retired-not-followed
+                    self.note_moved(&to); // 드레인을 시작한다 — 도는 잡을 끝낸 뒤 앞단이 새 메인으로 다시 시작한다
+                    return false;
+                }
                 if e.status == 409 && e.code() == Some("session_fenced") {
                     self.on_fenced("heartbeat");
                     return false;
@@ -1282,6 +1388,10 @@ impl Worker {
                     c
                 }
                 Err(e) => {
+                    if let Some(to) = client::moved_target(&e) {
+                        self.note_moved(&to);
+                        continue;
+                    }
                     if e.status == 409 && e.code() == Some("session_fenced") {
                         self.on_fenced(&format!("lane {lane}"));
                         break;
@@ -1920,6 +2030,20 @@ impl Worker {
 
     /// 기동의 GET 이 거절됐다 — 401 · 403 · 그 밖의 상태는 종료 2, 닿지 않으면 5초 뒤 다시
     fn start_refusal(&self, e: ClientError, what: &str) -> Result<(), Exit> {
+        if client::waits_for_handover(&e) {
+            // 교체 중이다 — 연결 실패처럼 5초마다 다시(M9 PR2, F51). 줄은 처음 한 번과 1분마다
+            if handover_line_due() {
+                self.log(HANDOVER_WAIT_LINE);
+            }
+            if self.stopping.wait(register_retry().as_secs_f64()) {
+                return Err(Exit::new(0, "stopped before registering"));
+            }
+            return Ok(());
+        }
+        if let Some(to) = client::moved_target(&e) {
+            self.note_moved(&to);
+            return Err(Exit::new(EXIT_MOVED, ""));
+        }
         if e.status == 403 {
             return Err(Exit::new(2, format!("{} (rcm token add NAME --worker on the server)", e.message)));
         }
@@ -1930,10 +2054,43 @@ impl Worker {
             return Err(Exit::new(2, e.message));
         }
         self.log(&format!("{what}: {} — retrying in {}s", e.message, REGISTER_RETRY.as_secs()));
-        if self.stopping.wait(REGISTER_RETRY.as_secs_f64()) {
+        if self.stopping.wait(register_retry().as_secs_f64()) {
             return Err(Exit::new(0, "stopped before registering"));
         }
         Ok(())
+    }
+
+    /// 옛 메인이 새 메인으로 옮겨 갔다고 알렸다 — 처음 알림이면 옮긴 곳을 적고 드레인을 시작한다. 드레인이
+    /// 끝나면(`run`) 앞단으로 다시 실행해 그 파일의 `to` 로 간다. 알림의 주소는 앞단이 다시 검사한다
+    fn note_moved(&self, to: &str) {
+        if !self.drain.moved(to) {
+            return;
+        }
+        self.log(&format!("server moved: {} → {to}", self.h.server));
+        if let Err(e) = write_server_moved(&self.h, to, self.epoch()) {
+            self.log(&format!("cannot remember the move in {}: {}", self.h.data_dir.join(MOVED_FILE).display(), strerror(&e)));
+        }
+        self.log(&format!("server moved to {to} — {}", drain::DRAINING));
+    }
+
+    /// 기동의 거절이 「옮겨 갔다」였다 — 처음에는 다시 실행하고, 그 밖의 거절은 그대로 돌려준다
+    fn start_ended(&self, x: Exit, env: &mut StartEnv) -> Result<i32, Exit> {
+        if x.code == EXIT_MOVED {
+            return Ok(self.restart_after_move(env));
+        }
+        Err(x)
+    }
+
+    /// 새 메인으로 간다 — 잡은 다 보고했다(또는 기동이라 잡이 없다). 넘기기 문서의 `restart` 로 같은 PID 에서
+    /// 앞단을 다시 실행한다. 돌아오면 실패라 로그 한 줄과 종료 1 — 감독자가 다시 띄우면 앞단이 ① 부터 한다
+    fn restart_after_move(&self, env: &mut StartEnv) -> i32 {
+        self.release_probes();
+        let to = self.drain.moved_to().unwrap_or_default();
+        self.log(&format!("drained — restarting through the installed rcm for the coordinator at {to}"));
+        let stamp = self.epoch() as u64; // 다시 실행 표지 — 300초 창은 버전 따라가기가 본다
+        let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
+        self.log(&format!("restart failed: {}", strerror(&err)));
+        1
     }
 
     /// `GET /api/whoami` 의 `name`(F64). 401 · 403 은 「— set RCM_WORKER_TOKEN」
@@ -2132,9 +2289,15 @@ impl Worker {
         session::sweep_sessions(self.data(), WORKSPACE_KEEP_DAYS, self.epoch())
             .map_err(|e| Exit::new(1, format!("cannot read the worker session folder ({})", runner::error_class(e.raw_os_error()))))?;
         // 등록 전에 프로토콜을 본다 — 세션 폴더는 그 뒤에 만든다(재시작 루프가 빈 폴더를 쌓지 않게)
-        self.check_protocol()?;
-        let token_name = self.token_name()?;
-        let owner = session::owner_of(&self.h.server, &self.h.server_name, &token_name);
+        if let Err(x) = self.check_protocol() {
+            return self.start_ended(x, env);
+        }
+        let token_name = match self.token_name() {
+            Ok(name) => name,
+            Err(x) => return self.start_ended(x, env),
+        };
+        // 주인은 설정의 글로 셈한다 — 옮긴 뒤 다시 떠도 같은 폴더를 받는다(M9 PR2)
+        let owner = session::owner_of(&configured_server(&self.h), &self.h.server_name, &token_name);
         let notes = Notes::new(self.log_fn.clone());
         let dir = match SessionDir::prepare(self.data(), self.session_id(), owner, self.h.grace_seconds as f64, notes) {
             Ok(dir) => dir,
@@ -2250,13 +2413,17 @@ impl Worker {
             }
         }
         let restart_for = self.drain.restart_for();
-        if restart_for.is_none() {
+        let moved = self.drain.moved_to();
+        if restart_for.is_none() && moved.is_none() {
             self.log("stopped"); // 드레인 끝이면 다시 실행 줄을 쓴다
         }
         if self.fenced.load(Ordering::SeqCst) {
             return Ok(0); // 펜싱 — 감독자가 되살리지 않는다(결정 258)
         }
         let code = self.exit_code.load(Ordering::SeqCst);
+        if moved.is_some() && !self.signalled.load(Ordering::SeqCst) {
+            return Ok(self.restart_after_move(env)); // 새 메인으로 — 앞단이 `server-moved.json` 을 푼다
+        }
         match restart_for {
             Some(version) if !self.signalled.load(Ordering::SeqCst) && self.h.following => {
                 Ok(self.restart_after_drain(&version, env))

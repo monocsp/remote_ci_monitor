@@ -44,6 +44,69 @@ pub fn redirect_line(status: u16) -> String {
     format!("server answered {status} — rcmw does not follow redirects; set server to the final URL")
 }
 
+/// 교체 중의 503 `{"code": "handing_over"}` — 기동 요청이 연결 실패처럼 기다려야 하는 답(M9 PR2,
+/// Python `client.waits_for_handover`). 그 밖의 상태는 지금처럼 종료 2 다
+pub fn waits_for_handover(e: &ClientError) -> bool {
+    e.status == 503 && e.code() == Some("handing_over")
+}
+
+/// 서버 주소로 쓸 수 있는 글인가 — rcmw 는 TLS 가 없으니 `http://` 만이다. 호스트 있음 · 사용자 정보 ·
+/// 질의 · 조각 없음 · 공백과 제어 문자 없음 · 포트가 읽힘(Python `client._server_url_ok` 의 짝)
+pub fn server_url_ok(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    if rest.contains(['?', '#']) {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((host, after)) = v6.split_once(']') else { return false };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return false;
+    }
+    port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+}
+
+/// 503 `handed_over` 의 `to_url`(끝의 `/` 뗀 것). 알림이 아니거나 주소를 믿을 수 없으면 None(Python
+/// `client.moved_target`). rcmw 는 짝짓기를 하지 않아 알림을 믿는다 — 그래서 주소 검사가 더 중요하다
+pub fn moved_target(e: &ClientError) -> Option<String> {
+    if e.status != 503 || e.code() != Some("handed_over") {
+        return None;
+    }
+    let url = e.body.get("to_url").and_then(Value::as_str)?;
+    server_url_ok(url).then(|| url.trim_end_matches('/').to_string()) // mutcheck: rs-m9-moved-url-unchecked
+}
+
+/// 같은 서버 주소인가 — 끝의 `/` · 대소문자 · 기본 포트를 무시한다(Python `client.same_server`)
+pub fn same_server(a: &str, b: &str) -> bool {
+    fn key(u: &str) -> String {
+        let u = u.trim().trim_end_matches('/').to_ascii_lowercase();
+        let rest = u.strip_prefix("http://").unwrap_or(&u).to_string();
+        let (authority, path) = match rest.split_once('/') {
+            Some((a, p)) => (a.to_string(), format!("/{p}")),
+            None => (rest, String::new()),
+        };
+        let has_port = authority.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if has_port { format!("{authority}{path}") } else { format!("{authority}:80{path}") }
+    }
+    key(a) == key(b)
+}
+
 /// Python `json.dumps(value)` 와 같은 글(넣은 순서 그대로)
 pub fn dumps(value: &Value) -> String {
     let mut out = String::new();
