@@ -68,6 +68,7 @@ from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import setup as core
+from remote_ci_monitor.core import winrules
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -1115,6 +1116,8 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
         role = _ask_role(ask)
+    if world.platform == "win32" and role in core.SERVER_ROLES:  # 물어서 고른 역할도 본다
+        raise SetupUsage(winrules.not_supported(f"rcm setup --role {role}"))
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:

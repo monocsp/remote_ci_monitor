@@ -1,9 +1,9 @@
 """Windows · WSL 에서 처음 막히는 두 자리의 안내 (dev-lite 카드 WW, 2026-11-26 격리 검사).
 
 - WW1 네이티브 Windows: `submissions.py` 맨 위의 `import fcntl` 때문에 `rcm version` 부터
-  모든 명령이 `ModuleNotFoundError` traceback 으로 죽었다. 네이티브 지원은 범위 밖이다
-  (PLAN.md 「범위 밖」, README 「Windows is out of scope」). 대신 traceback 없이 WSL 로 가라는
-  한 줄과 종료 2(사용 오류)를 낸다.
+  모든 명령이 `ModuleNotFoundError` traceback 으로 죽었다. 이제 클라이언트와 워커는 돌고,
+  코디네이터 명령만 한 줄과 종료 2(사용 오류)로 거절한다(M5y §4.10). 거절의 전체 목록은
+  `tests/test_win_commands.py` 가 본다.
 - WW2 서버를 못 찾았을 때: 안내가 「같은 Wi-Fi?」 만 말했다. 주소를 `--server` 로 주는 길을 같이
   말한다(`rcm discover` · 클라이언트 명령 · 워커 셋 다).
 - WW3 WSL 안에서 못 찾았을 때: WSL2 의 기본 NAT 망은 멀티캐스트를 넘기지 않는다. `/proc/version` 에
@@ -34,8 +34,8 @@ WSL_HINT = (
     "or WSL's mirrored networking"
 )
 NATIVE_WINDOWS_LINE = (
-    "rcm: native Windows is not supported — install and run rcm inside WSL "
-    "(see docs/usage.md «Windows (WSL)»)"
+    "rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL "
+    "(see docs/usage.md «Windows»)"
 )
 
 LINUX_PROC_VERSION = "Linux version 6.8.0-49-generic (buildd@lcy02-amd64-103) #49-Ubuntu SMP\n"
@@ -90,42 +90,47 @@ def run(capsys, argv: list[str]) -> tuple[int, str, str]:
 # ── WW1 네이티브 Windows ──────────────────────────────────────────────────────
 
 
-def test_ww1_native_windows_says_one_line_and_exits_2_without_a_traceback():
+PRETEND_WINDOWS = """
+import email, http.server, mimetypes, shutil, socket, ssl, subprocess
+import sysconfig, tempfile, urllib.request, zoneinfo
+import sys
+sys.platform = 'win32'
+sys.modules['fcntl'] = None
+ssl.enum_certificates = lambda store: []
+from remote_ci_monitor.cli import main
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("argv", "code", "err"),
+    [
+        (["version", "--json"], 0, ""),
+        (["serve"], 2, NATIVE_WINDOWS_LINE + "\n"),
+        (["token", "list"], 2, NATIVE_WINDOWS_LINE.replace("serve", "token") + "\n"),
+    ],
+    ids=["client command", "serve", "token"],
+)
+def test_ww1_native_windows_refuses_per_command_without_a_traceback(argv, code, err, home):
     """`sys.platform` 을 win32 로 두고 `fcntl` 을 막은 채 콘솔 스크립트가 하는 import 를 한다.
     변이를 넣은 사본에서도 같은 코드가 돌게 `PYTHONPATH` 로 이 트리의 `src` 를 앞에 둔다.
 
     표준 모듈 몇은 플랫폼을 바꾸기 **전에** 들인다 — 바꾼 뒤에 들이면 macOS 의 표준 모듈이 win32 용
-    내부 모듈을 찾다 먼저 죽는다(`zoneinfo` → `sysconfig`). 그래야 고치기 전의 실패가 Windows 에서
-    본 것과 같은 `import fcntl` 의 `ModuleNotFoundError` 다."""
-    prog = (
-        "import email, http.server, mimetypes, shutil, socket, ssl, subprocess\n"
-        "import sysconfig, tempfile, urllib.request, zoneinfo\n"
-        "import sys\n"
-        "sys.platform = 'win32'\n"
-        "sys.modules['fcntl'] = None\n"
-        "from remote_ci_monitor.cli import main\n"
-        "sys.exit(main(['version']))\n"
-    )
+    내부 모듈을 찾다 먼저 죽는다(`zoneinfo` → `sysconfig`). `ssl` 이 찾는 인증서 목록은 비운다."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("RCM_")}
     env["PYTHONPATH"] = str(ROOT / "src")
     env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run(
-        [sys.executable, "-c", prog],
+        [sys.executable, "-c", PRETEND_WINDOWS, *argv],
         capture_output=True,
         text=True,
         encoding="utf-8",
         env=env,
         timeout=30,
     )
-    assert r.returncode == 2, (r.returncode, r.stderr)
-    assert r.stderr == NATIVE_WINDOWS_LINE + "\n", r.stderr
-    assert "Traceback" not in r.stderr
-    assert r.stdout == "", r.stdout
-
-
-def test_ww1_the_refusal_line_is_the_code_constant():
-    """문서 잠금(`tests/test_docs_windows_wsl.py`)이 읽는 상수와 실제로 찍히는 줄이 같다."""
-    assert getattr(cli, "NATIVE_WINDOWS_HINT", None) == NATIVE_WINDOWS_LINE
+    assert (r.returncode, r.stderr) == (code, err)
+    assert bool(r.stdout) is (code == 0), r.stdout
+    assert list(home.iterdir()) == []
 
 
 # ── WW2 주소를 주는 길 ────────────────────────────────────────────────────────

@@ -35,8 +35,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow, worker_binaries
+from remote_ci_monitor import __version__, follow, winapi, worker_binaries
 from remote_ci_monitor.config import ConfigError, WorkerConfig
+from remote_ci_monitor.core import winrules
 
 #: 풀린 설정 가운데 Rust 에 넘기는 필드(F62). 토큰 · `server_name` 포함
 HANDOFF_KEYS = frozenset(
@@ -94,6 +95,10 @@ def refuse_unsupported(cfg: WorkerConfig) -> None:
     찾기 갈래보다 앞이라 mDNS 질의 · 부모가 넘긴 `RCM_SERVER` 읽기 · 요청이 0건이다."""
     if getattr(cfg, "implementation", "python") != "rust":  # mutcheck: m5u-paired-config-runs-rust
         return
+    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused
+        raise ConfigError(
+            winrules.not_supported('implementation = "rust"', 'use implementation = "python"')
+        )
     if cfg.wants_discovery:
         raise ConfigError(f'server = "{cfg.server}" {REFUSED_TAIL}')
     defaults = WorkerConfig()

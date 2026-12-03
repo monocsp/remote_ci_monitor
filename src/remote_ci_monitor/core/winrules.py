@@ -14,6 +14,12 @@ from dataclasses import dataclass
 
 from .artifacts import collision_key
 
+
+def not_supported(what: str, instead: str = "run it on macOS or Linux, or inside WSL") -> str:
+    """Windows 에서 안 하는 일을 거절하는 문장(§4.10). 부르는 쪽이 앞에 `rcm: ` 을 붙인다."""
+    return f"'{what}' is not supported on Windows — {instead} (see docs/usage.md «Windows»)"
+
+
 # ── 이름 ────────────────────────────────────────────────────────────────────
 
 #: Windows 가 파일 이름에 받지 않는 글자. `:` 은 다른 드라이브나 파일 안의 다른 스트림이 된다.
