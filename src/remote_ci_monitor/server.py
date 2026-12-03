@@ -446,6 +446,9 @@ _STATIC_FILES = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 SNAPSHOT_MAX_AGE_SECONDS = 0.2
+#: claim 앞의 계획이 잠금을 기다리는 시한(초, M7 검증 2). 못 얻으면 계획 없이 간다 — 계산이 claim 을
+#: 붙잡지 않는다
+ROUTING_LOCK_SECONDS = 0.05
 #: 중앙값은 잡이 끝날 때만 다시 재지만, 잡이 하나도 안 끝나는 동안에도 45일 창은 흘러간다 —
 #: 그래서 시간으로도 상한을 둔다. 무효화 경로를 하나 놓쳐도 이 안에 스스로 낫는다.
 MEDIANS_MAX_AGE_SECONDS = 300.0
@@ -757,7 +760,6 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # `_snap_lock`.
         # 계획은 `_admit_lock` 밖에서 만든다. 캐시는 (스냅샷, 만든 단조 시각, 계획)이다
         self._plan_lock = threading.Lock()
-        self._plan_cache: tuple[Any, float, dict[int, routing.PlanEntry]] | None = None
         self._routing_warned: set[str] = set()
         # 머신 = 워커 등록 단위. 로컬은 None, 원격은 워커 이름. 한 머신에서 serve 와 worker 를
         # 같이 돌리면 게이트 없는 레인이 둘이 된다 — 자동 병합은 안 한다(결정 46).
@@ -1118,14 +1120,14 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
     def admit(self, lane: int, worker: str | None, now: datetime, claim):
         """게이트를 지나 claim 한다. 레인 1 은 락을 안 기다리고, 판정도 안 지난다.
 
-        claim 앞에서 계획을 얻고(락 밖, 실패해도 claim 은 그대로) claim 뒤에 `any-capable`
-        잡이면 어디로
-        보냈을지의 판단을 한 줄 적는다(M7 §4.2). 적기만 한다 — 누가 집는지는 바뀌지 않는다.
+        claim 이 `any-capable` 잡을 집었으면 그 뒤에 어디로 보냈을지의 판단을 한 줄 적는다(M7 §4.2).
+        적기만 한다 — 누가 집는지는 바뀌지 않는다. 계획은 claim **뒤**에, 집은 잡이 있을 때만
+        만든다:
+        물음마다(로컬 레인은 0.5초마다) 큐를 계산하지 않는다(검증 2).
         """
-        plan = self.routing_plan(now)
         job, hold = self._admit_claim(lane, worker, now, claim)
         if job is not None:
-            self.record_routing(job, worker, now, plan)
+            self.record_routing(job, worker, now)
         return job, hold
 
     def _admit_claim(self, lane: int, worker: str | None, now: datetime, claim):
@@ -1186,15 +1188,22 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         """원격 레인마다 「물은 시각」(PR1)을 지금으로부터 몇 초 전인가로 바꾼다. 로컬 레인은 서버
         안의 스레드라 없다. 한 번도 안 물었으면 None 이다(서버가 다시 뜬 직후도 그렇다)."""
         mono = self.mono_fn()
+        # 「방금 비었다」는 마지막 잡이 끝난 시각으로 본다. 노는 원격 레인의 `since` 는 등록
+        # 시각이다
+        finished = self.store.recent_worker_finishes(
+            now - timedelta(seconds=routing.ASK_FRESH_SECONDS)
+        )
+        removing = self.store.removing_workers()
         out: dict[tuple[str | None, int], routing.LaneFacts] = {}
         for w in self.all_worker_infos(now):
             if w.worker is None:
                 continue
             asked = self.lane_asked_at(w.worker, w.lane)
-            idle = w.since if w.state == WORKER_IDLE else None
+            done = finished.get(w.worker) if w.state == WORKER_IDLE else None
             out[(w.worker, w.lane)] = routing.LaneFacts(
                 asked_age=None if asked is None else max(0.0, mono - asked),
-                idle_age=None if idle is None else max(0.0, (now - idle).total_seconds()),
+                idle_age=None if done is None else max(0.0, (now - done).total_seconds()),
+                removing=w.worker in removing,
             )
         return out
 
@@ -1212,46 +1221,81 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             lanes=self.routing_lanes(now),
         )
 
-    def routing_plan(self, now: datetime) -> dict[int, routing.PlanEntry]:
-        """claim 앞의 계획 — 지금의 큐 계산 결과를 규칙에 넣은 것(`_queue_rows` 그대로). 스냅샷과
-        같은 나이(0.2초)까지만 같이 쓴다. **어떤 예외도 밖으로 내보내지 않는다**: 계획을 못 만들면
-        로그에 한 번 남기고 빈 계획이고, 그러면 그 잡은 `not_planned` 로 적히며 claim 은
-        그대로다."""
+    def routing_plan(self, job: Job, now: datetime) -> dict[int, routing.PlanEntry]:
+        """방금 집힌 `any-capable` 잡의 계획 — 집기 **전**의 큐를 다시 세워 규칙에 넣은 것이다.
+
+        지금의 스냅샷에서 그 잡을 대기로 되돌리고(상태 · 레인 · 워커를 지운다) `_queue_rows` 그대로
+        계산한다. 다른 잡이 집은 상태는 스냅샷이 이미 담고 있다. **어떤 예외도 밖으로 내보내지
+        않는다**:
+        계획을 못 만들면 로그에 한 번 남기고 빈 계획이고, 그러면 그 잡은 `not_planned` 로 적히며
+        claim 은
+        이미 끝났다. 풀 잡 · 지정 잡에는 아무것도 읽지 않는다. 잠금은 `ROUTING_LOCK_SECONDS` 안에
+        얻어야 하고 못 얻으면 계획 없이 간다 — 계산이 다음 claim 을 붙잡지 않는다."""
+        if job.placement != PLACEMENT_CAPABLE or job.target_worker:
+            return {}
         try:
-            snap = self._snapshot()
-            if not any(
-                j.is_waiting and j.placement == PLACEMENT_CAPABLE and not j.target_worker
-                for j in snap.jobs
-            ):
-                return {}
-            with self._plan_lock:
-                mono = self.mono_fn()
-                cached = self._plan_cache
-                if (
-                    cached is not None
-                    and cached[0] is snap
-                    and mono - cached[1] < SNAPSHOT_MAX_AGE_SECONDS
-                ):
-                    return cached[2]
-                plan = self.plan_from_rows(self._queue_rows(now, snap), now)
-                self._plan_cache = (snap, mono, plan)
-                return plan
+            if not self._plan_lock.acquire(timeout=ROUTING_LOCK_SECONDS):
+                return {}  # 다른 claim 이 계산 중이다 — 기다리지 않는다
+            try:
+                snap = self._snapshot(lock_timeout=ROUTING_LOCK_SECONDS)
+                if snap.queue_error is not None:
+                    # 큐를 못 읽으면 `snap.jobs` 가 비어 있다 — 소리 없이 비지 않게 한 번 남긴다
+                    self._routing_failed("plan", RuntimeError(snap.queue_error))
+                    return {}
+                before = replace(
+                    job, state=QUEUED, lane=None, worker_name=None, started_at=None, phase=None
+                )
+                jobs = self._jobs_ahead_of(before, [j for j in snap.jobs if j.id != job.id])
+                jobs.append(before)
+                rows = self._queue_rows(now, replace(snap, jobs=jobs))
+                entry = self.plan_from_rows(rows, now).get(job.id)
+                return {} if entry is None else {job.id: entry}
+            finally:
+                self._plan_lock.release()
+        except TimeoutError:
+            return {}  # 스냅샷을 다른 요청이 읽는 중이다 — 계획 없이 간다
         except Exception as e:  # noqa: BLE001 — 기록 때문에 claim 이 멈추면 안 된다
             self._routing_failed("plan", e)
             return {}
 
-    def record_routing(
-        self, job: Job, worker: str | None, now: datetime, plan: dict[int, routing.PlanEntry]
-    ) -> None:
+    def _jobs_ahead_of(self, job: Job, others: list[Job]) -> list[Job]:
+        """그 잡의 계획에 필요한 잡만 — 도는 잡 전부와 그 잡보다 **앞선** 대기 잡.
+
+        큐 계산은 대기 잡을 차례대로 레인에 놓으므로 뒤의 잡은 앞 잡의 자리에 영향이 없다. 단 같은
+        그룹의 뒤 잡은 조건 9(같은 그룹의 다른 대기 잡)가 보므로 남긴다. 대기 잡 수백 개의 큐를 잡
+        하나 때문에 다 계산하지 않는다."""
+        presets = {p.name: p for p in self.config.presets}
+
+        def group_of(j: Job) -> str | None:
+            # 표식을 달기 전에 제출된 잡은 프리셋의 지금 그룹이다(`routing._group_of` 와 같다)
+            preset = presets.get(j.preset)
+            if j.concurrency_group:
+                return j.concurrency_group
+            return preset.concurrency_group if preset is not None and preset.irreversible else None
+
+        key = (-job.priority, job.id)
+        group = group_of(job)
+        return [
+            j
+            for j in others
+            if not j.is_waiting
+            or (-j.priority, j.id) < key
+            or (group is not None and group_of(j) == group)
+        ]
+
+    def record_routing(self, job: Job, worker: str | None, now: datetime) -> None:
         """집힌 `any-capable` 잡의 판단 한 줄(claim 이 커밋된 뒤, 응답 앞, 따로 된 트랜잭션). 풀
-        잡 ·
-        지정 잡에는 남기지 않는다. 쓰기가 실패하면 그 잡의 기록만 없고 로그에 한 번 남는다."""
+        잡 · 지정 잡에는 남기지 않는다. 쓰기가 실패하면 그 잡의 기록만 없고 로그에 한 번 남는다."""
         if job.placement != PLACEMENT_CAPABLE or job.target_worker:
             return
         try:
             host = lane_computer(self.host_of(worker or LOCAL_WORKER), worker)
+            entry = self.routing_plan(job, now).get(job.id)
+            if entry is not None and job.lane is not None:
+                # 집은 레인으로 다시 판정한다(검증 1) — 계획의 그 컴퓨터 후보는 다른 레인일 수 있다
+                entry = routing.taken_by(entry, host=host, worker=worker, lane=job.lane, now=now)
             record = routing.routing_record(
-                plan.get(job.id), now=now, took=routing.machine_name(worker), took_host=host
+                entry, now=now, took=routing.machine_name(worker), took_host=host
             )
             self.store.record_routing(job.id, record, now)
         except Exception as e:  # noqa: BLE001 — 위 docstring
@@ -4068,9 +4112,14 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             self._step_medians_at[key] = time.monotonic()
         self._step_medians_view_keys = frozenset()  # 다음 호출이 view 를 새로 만든다
 
-    def _snapshot(self) -> _DbSnapshot:
-        """dirty 이거나 TTL 이 지났으면 다시 읽고, 아니면 캐시. status 는 이걸로 순수 계산만."""
-        with self._snap_lock:
+    def _snapshot(self, *, lock_timeout: float | None = None) -> _DbSnapshot:
+        """dirty 이거나 TTL 이 지났으면 다시 읽고, 아니면 캐시. status 는 이걸로 순수 계산만.
+
+        `lock_timeout` 을 주면 그 시간 안에 잠금을 못 얻을 때 `TimeoutError` 다(claim 앞의 계획이
+        쓴다 — 다른 요청이 스냅샷을 읽는 동안 기다리지 않는다)."""
+        if not self._snap_lock.acquire(timeout=-1 if lock_timeout is None else lock_timeout):
+            raise TimeoutError("the status snapshot is busy")
+        try:
             snap = self._snap
             fresh = (
                 snap is not None
@@ -4083,6 +4132,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             self._snap = snap
             self._dirty = False
             return snap
+        finally:
+            self._snap_lock.release()
 
     def _queue_rows(
         self, now: datetime, snap: _DbSnapshot, pool: str | None = None

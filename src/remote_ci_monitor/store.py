@@ -170,6 +170,14 @@ EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 #: M7 — `any-capable` 잡이 집힐 때 「어디로 보냈을지」의 판단과 후보 `{v, mode, took, code, best,
 #: options[]}`. 잡마다 하나다. 새 표도 새 열도 없다 — 잡을 지울 때 함께 지워진다
 EVENT_ROUTING = "routing"
+#: `routing_rows` 의 질의. `CROSS JOIN` 은 SQLite 에 표의 차례를 고정한다 — 기간 안의 잡을
+#: `jobs_finished` 색인으로 먼저 찾고 그 잡마다 `events_job` 으로 사건을 찾는다. 그냥 `JOIN` 이면
+#: 계획이 `events` 전체를 훑는다(검증 1라운드 3). `tests/test_routing_m7.py` 가 계획을 잠근다
+ROUTING_ROWS_SQL = (
+    "SELECT j.id, j.preset, j.state, j.finished_at, e.at AS rec_at, e.id AS event_id, e.payload "
+    "FROM jobs j CROSS JOIN events e ON e.job_id = j.id AND e.kind = ? "
+    "WHERE j.finished_at >= ?"
+)
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
 RELEASE_WORKER = "worker"
 RELEASE_ADMIN = "admin"
@@ -3672,20 +3680,37 @@ class Store:
                     out[e["job_id"]] = (_dt(e["at"]), payload)
         return out
 
+    def removing_workers(self) -> set[str]:
+        """지금 삭제 중인 워커(M5z) — 표시가 **지금 토큰의 것**인 이름들. 표시 읽기만 한다."""
+        out: set[str] = set()
+        for name, raw in self.removal_marks().items():
+            token = self.token_row(name)
+            if token is not None and device_rules.live_mark(raw, token.created_at) is not None:
+                out.add(name)
+        return out
+
+    def recent_worker_finishes(self, since: datetime) -> dict[str, datetime]:
+        """`since` 이후에 원격 워커가 마지막으로 잡을 끝낸 시각. 「방금 비었다」를 등록 시각이
+        아니라
+        이것으로 본다(M7 검증 4). 잡이 끝나면 `lane` 이 지워지므로 레인이 아니라 워커마다다 —
+        레인이 여럿이면 한 레인의 끝으로 다른 노는 레인도 방금 빈 것으로 본다. `jobs_finished`
+        색인으로
+        최근 몇 줄만 읽는다."""
+        rows = self._conn().execute(
+            "SELECT worker_name, MAX(finished_at) AS at FROM jobs "
+            "WHERE finished_at >= ? AND worker_name IS NOT NULL GROUP BY worker_name",
+            (_ts(since),),
+        )
+        return {r["worker_name"]: _dt(r["at"]) for r in rows}
+
     def routing_rows(self, since: datetime) -> list[RoutedJob]:
         """득실 숫자가 읽는 줄들(M7 §4.2). `finished_at` 이 `since` 이후인 잡을
         색인(`jobs_finished`)
         으로 먼저 고르고, 그 잡들의 `routing` 사건을 `job_id` 로 읽는다. 새 색인 · 표는 없다."""
-        rows = (
-            self._conn()
-            .execute(
-                "SELECT j.id, j.preset, j.state, j.finished_at, e.at AS rec_at, e.payload "
-                "FROM jobs j JOIN events e ON e.job_id = j.id AND e.kind = ? "
-                "WHERE j.finished_at >= ? ORDER BY j.id, e.id",
-                (EVENT_ROUTING, _ts(since)),
-            )
-            .fetchall()
-        )
+        # ORDER BY 를 질의에 두면 SQLite 가 정렬을 피하려고 `jobs` 를 id 순으로 훑는다 — 차례는
+        # 여기서
+        found = self._conn().execute(ROUTING_ROWS_SQL, (EVENT_ROUTING, _ts(since))).fetchall()
+        rows = sorted(found, key=lambda r: (r["id"], r["event_id"]))
         out: list[RoutedJob] = []
         for r in rows:
             try:
