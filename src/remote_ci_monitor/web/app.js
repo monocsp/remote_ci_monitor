@@ -1199,7 +1199,10 @@
         expected: typeof expected === "string" && expected ? expected : DASH
       });
     } else if (kind === "uncompared") {
-      title = T(lang, p.state === "ok" ? "probe.uncompared_none" : "probe.uncompared_here");
+      // 메인에 값이 있는데 견주지 못했다면 이 컴퓨터가 이번에 못 쟀다(오류 · 빈 출력 · 시한 초과로 앞 값을
+      // 이어 쓴 `ok` 도 그렇다). 메인에 값이 없을 때만 「메인에 기준값이 없다」이다
+      var here = p.state !== "ok" || (typeof expected === "string" && expected !== "");
+      title = T(lang, here ? "probe.uncompared_here" : "probe.uncompared_none");
     }
     return { kind: kind, text: T(lang, MATCH_WORDS[kind]), title: title };
   }

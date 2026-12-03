@@ -70,9 +70,22 @@ describe("IN96 — the tag by coordinator_match", () => {
     const none = machine("f-noref", "remote", { xc: probe("ok", "Flutter 3.41.9", "uncompared") });
     const d = doc(true);
     d.machines.push(none);
-    const r = rows(d, "ko");
+    // 아직 기준값이 없는 서버: 메인(@local)에 이 프로브의 값이 없다
+    const noMain = structuredClone(d);
+    noMain.machines[0].fingerprint.probes = {};
+    const r = rows(noMain, "ko");
     assert.equal(r["f-noref"].fingerprintParts[0].tag.title.includes("메인에 기준값이 없습니다"), true);
     assert.equal(r["c-error"].fingerprintParts[0].tag.title.includes("이 컴퓨터에서 재지 못했습니다"), true);
+  });
+
+  test("an ok value that is only carried over from before is a here-failure when the coordinator has one", () => {
+    // 이번 측정이 시한을 넘기면 서버가 앞 값을 `ok` 로 이어 쓰고 `uncompared` 를 낸다 — 메인에 값이 있으니
+    // 까닭은 「메인에 값이 없다」가 아니라 「이 컴퓨터에서 재지 못했다」이다
+    const d = doc(true);
+    d.machines.push(machine("g-held", "remote", { xc: probe("ok", REF, "uncompared") }));
+    const r = rows(d, "ko");
+    assert.equal(r["g-held"].fingerprintParts[0].tag.title, "이 컴퓨터에서 재지 못했습니다.");
+    assert.equal(rows(d, "en")["g-held"].fingerprintParts[0].tag.title, "This computer could not measure it.");
   });
 
   test("a missing probe keeps the old word 없음 and no tag; not_needed has no tag", () => {
