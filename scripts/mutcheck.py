@@ -313,8 +313,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5x PR2 — 여섯: 레인 2..N 의 첫 claim 을 흩지 않음 · 흩기 대기가 정지로 끊기지 않음 · 레인 1 도
      기다림, 셋 다 Python 과 Rust 짝(`remote_worker.py` · `rust/rcmw/src/worker.rs`,
      `tests/test_worker_first_claim_m5x.py` · cargo `worker::tests::xr`)
-  M5z PR1 — 서른여섯: 기기 목록(열넷) · 삭제 요청(여덟) · 삭제 중 claim(셋) · 마무리(넷) · 워커 없는
-     풀의 경보와 `rcm check`(일곱). `devices.py` · `core/devices.py` · `store.py` ·
+  M5z PR1 — 마흔넷: 기기 목록(열넷) · 삭제 요청(여덟) · 삭제 중 claim(셋) · 마무리(넷) · 워커 없는
+     풀의 경보와 `rcm check`(일곱) · 삭제와 겹친 제출 · 점검 · 등록 · claim · 응답(여덟,
+     `capabilities.py` 도). `devices.py` · `core/devices.py` · `store.py` ·
      `remote_workers.py` · `server.py` · `cli.py`, `tests/test_devices_m5z.py`
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
@@ -18754,7 +18755,7 @@ MUTANTS = (
         new="        return False\n",
         tests=(
             "tests/test_devices_m5z.py::"
-            "test_dv26_a_claim_that_passed_authentication_before_the_removal_gets_nothing",
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_worker_row_is_gone",
         ),
     ),
     Mutant(
@@ -18895,6 +18896,111 @@ MUTANTS = (
         tests=(
             "tests/test_devices_m5z.py::"
             "test_dv101_the_default_pool_is_in_the_alarm_only_without_local_lanes",
+        ),
+    ),
+    # 삭제와 겹친 요청(PR #357 의 엣지 점검)
+    Mutant(
+        # 삭제가 끝난 기기를 지정한 작업을 만든다
+        name="job-for-gone-worker",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            if remote and self.get_worker(target_worker) is None:"
+            "  # mutcheck: job-for-gone-worker\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_check_is_not_created_for_a_worker_removed_meanwhile",
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_submission_that_names_a_worker_removed_meanwhile_is_400",
+        ),
+    ),
+    Mutant(
+        # 지워진 기기의 점검 칸에 「ref 를 못 풀었다」를 남긴다
+        name="gone-worker-blames-ref",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            self._check_errors.pop((view.id, name), None)"
+            "  # mutcheck: gone-worker-blames-ref\n"
+        ),
+        new='            self._check_errors[(view.id, name)] = "ref_unresolved"\n',
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_check_is_not_created_for_a_worker_removed_meanwhile",
+            "tests/test_devices_m5z.py::"
+            "test_edge1_the_wrong_cause_of_an_earlier_sweep_is_dropped_too",
+        ),
+    ),
+    Mutant(
+        # 인증을 지난 새 세션의 등록이 폐기된 토큰의 행을 되살린다
+        name="register-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="            if gone:  # mutcheck: register-with-gone-token\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_registration_that_lands_after_the_removal_brings_nothing_back",
+        ),
+    ),
+    Mutant(
+        # 같은 세션의 재등록이 폐기된 토큰의 행을 되살린다
+        name="reregister-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="            if gone:  # mutcheck: reregister-with-gone-token\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_registration_that_lands_after_the_removal_brings_nothing_back",
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_paired_worker_gets_the_proof_that_it_was_removed",
+        ),
+    ),
+    Mutant(
+        # 폐기 전에 인증한 claim 이 작업을 받는다
+        name="claim-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="        if self._token_gone(token, token_at):  # mutcheck: claim-with-gone-token\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_token_is_gone",
+        ),
+    ),
+    Mutant(
+        # 이름만 본다 — 옛 토큰의 요청이 같은 이름으로 다시 연결한 기기의 것이 된다
+        name="gone-token-by-name-only",
+        path="src/remote_ci_monitor/store.py",
+        old="        replaced = token_at is not None and token.created_at != token_at\n",
+        new="        replaced = False\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_late_registration_does_not_fence_the_device_connected_again",
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_token_is_gone",
+        ),
+    ),
+    Mutant(
+        # 다시 연결돼 버려진 삭제를 「지웠다」나 「지우는 중」으로 답한다
+        name="device-removal-false-202",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if replaced:  # mutcheck: device-removal-false-202\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_overtaken_by_a_new_pairing_answers_with_the_new_device",
+        ),
+    ),
+    Mutant(
+        # janitor 가 먼저 끝낸 삭제를 「지우는 중」으로 답한다
+        name="device-removal-done-as-202",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if name not in marks:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_the_janitor_finished_first_answers_removed",
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_failed_finish_of_a_device_already_gone_answers_removed",
         ),
     ),
 )
