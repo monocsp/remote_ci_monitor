@@ -512,11 +512,13 @@ class CapabilitiesMixin:
         return got
 
     def refresh_preset_paths(self) -> None:
-        """모든 프리셋의 경로 목록을 분배기의 파일 시스템으로 다시 잰다(재는 루프가 부른다)."""
-        fresh = {
-            (p.name, tuple(p.argv)): cap.script_paths(p.argv, os.path.exists)
-            for p in self.config.presets
-        }
+        """모든 프리셋의 경로 목록을 분배기의 파일 시스템으로 다시 잰다(재는 루프가 부른다).
+
+        프리셋 목록은 **한 번만** 읽는다. 두 번 읽으면 그 사이에 reload 가 설정을 갈아 끼워 두
+        읽기가
+        다른 목록이 되고, 아래의 `fresh[key]` 가 KeyError 로 선다."""
+        presets = self.config.presets
+        fresh = {(p.name, tuple(p.argv)): cap.script_paths(p.argv, os.path.exists) for p in presets}
         old = self._path_cache
         self._path_cache = fresh
         # 경로가 **늘었으면**(분배기에 스크립트가 생겼다) 세대를 올린다. 워커가 다음 heartbeat 에
@@ -524,7 +526,7 @@ class CapabilitiesMixin:
         # 프리셋(설정 다시 읽기가 세대를 이미 올린다)은 올리지 않는다 — 올리면 모든 워커의 보고가
         # 낡아 재사용과 기준값이 잠깐 모름이 된다. 판정이 경로를 쓰는 것은 any-capable 프리셋뿐이다
         # (풀 프리셋은 경로 줄을 점검 뒤 정보로만 본다)
-        for p in self.config.presets:
+        for p in presets:
             key = (p.name, tuple(p.argv))
             if (
                 p.placement == PLACEMENT_CAPABLE
@@ -578,12 +580,35 @@ class CapabilitiesMixin:
                 self._match_errors.pop(what, None)
         return value
 
-    def _applying_probes(self, pool: str) -> frozenset[str]:
-        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`)."""
+    def _applying_probes(
+        self, pool: str, view: _MachineView | None = None, now: datetime | None = None
+    ) -> frozenset[str]:
+        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`).
+
+        이 컴퓨터에 올 수 없는 프리셋의 도구는 세지 않는다. 그 도구를 설치해도 그 프리셋은 오지
+        않기 때문이다: 비밀이 필요한 역할 프리셋(`any-capable` 이고 원격에는 비밀 폴더가 안 간다)과
+        `needs.os` 가 이 컴퓨터의 운영체제와 다른 프리셋. 컴퓨터를 주지 않았거나 운영체제를 모르면
+        오늘처럼 센다(모르는 것은 막지 않는다)."""
+        os_name: str | None = None
+        if view is not None and now is not None:
+            facts = self._sample_facts(view, now)
+            os_name = facts.os if facts is not None else None
+        presets = [
+            p
+            for p in self.spec_presets_for_pool(pool)
+            if not (view is not None and self._never_comes(p, os_name))
+        ]
         return cap.applying_probes(
-            [p.requires for p in self.spec_presets_for_pool(pool)],
-            {t.name: t.probe_name for t in self.config.tools},
+            [p.requires for p in presets], {t.name: t.probe_name for t in self.config.tools}
         )
+
+    def _never_comes(self, preset: Preset, os_name: str | None) -> bool:
+        """원격 컴퓨터에 영영 오지 않는 프리셋인가 — 비밀이 필요한 역할 프리셋 · `needs.os` 가
+        다르다."""
+        if preset.placement == PLACEMENT_CAPABLE and self._is_role_preset(preset):
+            return True
+        needs = preset.needs.os
+        return bool(needs) and os_name is not None and os_name not in needs
 
     # ── 보고 ────────────────────────────────────────────────────────────────
 
@@ -1158,7 +1183,9 @@ class CapabilitiesMixin:
         inputs: tuple[dict[str, str], frozenset[str]] | None = None
         if remote:
             refs = self._guarded("references", self.local_references)
-            applying = self._guarded("applicability", lambda: self._applying_probes(view.pool))
+            applying = self._guarded(
+                "applicability", lambda: self._applying_probes(view.pool, view, now)
+            )
             if refs is not None and applying is not None:
                 inputs = (refs, applying)
         references, applies = inputs if inputs is not None else ({}, frozenset())
