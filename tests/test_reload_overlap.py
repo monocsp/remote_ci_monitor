@@ -8,6 +8,7 @@ reload 가 끼지 못한다. 시계는 쓰지 않는다: 첫 reload 를 파일�
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import socket
@@ -116,28 +117,18 @@ def run_serve(tmp_path, monkeypatch, drive) -> Served:
     """진짜 `serve()` 를 주 스레드에서 돌리고(신호 처리기는 주 스레드에만 걸린다) 도우미 스레드가
     `drive(app)` 로 신호를 보낸다. 끝은 신호가 아니라 `httpd.shutdown()` 이다 — 시험이 끝난 뒤에
     도우미가 xdist 일꾼에게 신호를 보내는 일이 없다."""
-    path = tmp_path / "rcm.toml"
-    # 설정 파일이 곧 실행 중인 설정이어야 reload 가 `[server]` 가 달라졌다고 거절하지 않는다
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    head = (
-        f'[server]\nbind = "127.0.0.1"\nport = {port}\nadvertise = false\ndata_dir = "{tmp_path}"\n'
-    )
-    path.write_text(head + ONE, encoding="utf-8")
-    cfg = config.load_server_config(path)
     out = Served()
-    ready, done = threading.Event(), threading.Event()
-    seen: dict[str, Any] = {}
+    path = tmp_path / "rcm.toml"
+    cur: dict[str, Any] = {}  # 지금 시도의 상태 — 고친 대역이 이것을 본다
     real_start, real_forever = server.App.start, server.RcmHTTPServer.serve_forever
 
     def start(self, *a, **k):
-        seen["app"] = self
+        cur["app"] = self
         return real_start(self, *a, **k)
 
     def forever(self, *a, **k):
-        seen["httpd"] = self
-        ready.set()  # 신호 처리기는 이 직전에 다 걸렸다
+        cur["httpd"] = self
+        cur["ready"].set()  # 신호 처리기는 이 직전에 다 걸렸다
         return real_forever(self, *a, **k)
 
     monkeypatch.setattr(server.App, "start", start)
@@ -145,25 +136,47 @@ def run_serve(tmp_path, monkeypatch, drive) -> Served:
     monkeypatch.setattr(server, "log_line", out.logs.append)
     old = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
 
-    def driver() -> None:
+    def driver(ready: threading.Event, done: threading.Event) -> None:
         try:
             ready.wait(60)
             if not done.is_set():  # 기동이 실패했으면 보낼 곳이 없다
-                drive(seen["app"])
+                drive(cur["app"])
         finally:
-            if "httpd" in seen:
-                seen["httpd"].shutdown()  # 이미 끝났으면 바로 돌아온다
+            if "httpd" in cur:
+                cur["httpd"].shutdown()  # 이미 끝났으면 바로 돌아온다
 
-    t = threading.Thread(target=driver, daemon=True)
-    t.start()
     try:
-        out.rc = server.serve(cfg)
-    except BaseException as e:  # noqa: BLE001 — 시험이 새어 나온 것을 본다
-        out.exc = e
+        for attempt in (1, 2):
+            # 고른 포트를 서버가 잡기 전에 남이 잡을 수 있다 — 한 번은 다른 포트로 다시 시도한다.
+            # 포트는 DB 를 열기 전에 잡으므로 다시 해도 남는 것이 없다
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            # 설정 파일이 곧 실행 중인 설정이어야 reload 가 `[server]` 가 달라졌다고 거절하지 않는다
+            head = (
+                f'[server]\nbind = "127.0.0.1"\nport = {port}\nadvertise = false\n'
+                f'data_dir = "{tmp_path}"\n'
+            )
+            path.write_text(head + ONE, encoding="utf-8")
+            cfg = config.load_server_config(path)
+            cur.clear()
+            ready, done = threading.Event(), threading.Event()
+            cur["ready"] = ready
+            out.rc, out.exc = None, None
+            t = threading.Thread(target=driver, args=(ready, done), daemon=True)
+            t.start()
+            try:
+                out.rc = server.serve(cfg)
+            except BaseException as e:  # noqa: BLE001 — 시험이 새어 나온 것을 본다
+                out.exc = e
+            finally:
+                done.set()
+                ready.set()  # 기동이 실패했으면 도우미를 깨운다
+                t.join(30)
+            taken = isinstance(out.exc, OSError) and out.exc.errno == errno.EADDRINUSE
+            if not (taken and "httpd" not in cur and attempt == 1):
+                break
     finally:
-        done.set()
-        ready.set()  # 기동이 실패했으면 도우미를 깨운다
-        t.join(30)
         for s, h in old.items():
             signal.signal(s, h)
     return out
@@ -204,10 +217,30 @@ def test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open(
     tmp_path, monkeypatch
 ):
     # 신호마다 새 스레드가 reload 하고, 그 스레드가 연 연결은 스스로 닫히지 않는다 — 닫지 않으면
-    # 신호마다 파일 핸들이 하나씩 쌓인다(Store.close 의 설명). 한 번은 데워서 늦게 열리는 것을 뺀다
+    # 신호마다 파일 핸들이 하나씩 쌓인다(Store.close 의 설명). 서버 전체의 연결 수는 보지 않는다:
+    # 청소기 · 점검 스레드가 그 사이에 첫 연결을 열 수 있다. 두 스레드가 연 것과 닫은 것만 센다
+    names = ("rcm-sighup-reload", "rcm-measure")
+    opened: dict[str, int] = dict.fromkeys(names, 0)
+    closed: dict[str, int] = dict.fromkeys(names, 0)
+    real_conn, real_close = store.Store._conn, store.Store.close
+
+    def conn(self):
+        fresh = getattr(self._local, "conn", None) is None
+        got = real_conn(self)
+        name = threading.current_thread().name
+        if fresh and name in opened:
+            opened[name] += 1
+        return got
+
+    def close(self):
+        had = getattr(self._local, "conn", None) is not None
+        real_close(self)
+        name = threading.current_thread().name
+        if had and name in closed:
+            closed[name] += 1
+
     reloaded = threading.Event()
     real_reload = server.App.reload_config
-    counts: dict[str, int] = {}
 
     def reload_then_signal(self, *, dry_run=False):
         try:
@@ -216,19 +249,35 @@ def test_reload_overlap_sighup_reloads_do_not_leave_database_connections_open(
             reloaded.set()
 
     def drive(app) -> None:
-        names = ("rcm-sighup-reload", "rcm-measure")
-        hup_and_wait(app, reloaded)  # 데우기
-        join_background(names)
-        counts["before"] = app.store.open_connections
         for _ in range(3):
             hup_and_wait(app, reloaded)
             join_background(names)
-        counts["after"] = app.store.open_connections
 
+    monkeypatch.setattr(store.Store, "_conn", conn)
+    monkeypatch.setattr(store.Store, "close", close)
     monkeypatch.setattr(server.App, "reload_config", reload_then_signal)
     out = run_serve(tmp_path, monkeypatch, drive)
     assert (out.exc, out.rc) == (None, 0)
-    assert counts["after"] == counts["before"], counts
+    # 둘 다 실제로 연결을 열었어야 시험이 뜻이 있다
+    assert all(opened[n] >= 1 for n in names), opened
+    assert opened == closed, {"opened": opened, "closed": closed}
+
+
+def test_reload_overlap_run_serve_retries_once_when_the_port_was_taken(tmp_path, monkeypatch):
+    # 고른 포트를 서버가 잡기 전에 남이 잡은 경우 — 시험이 이 이유로 빨개지지 않게 한 번 더 한다
+    real_init = server.RcmHTTPServer.__init__
+    calls: list[int] = []
+
+    def init(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+        return real_init(self, *a, **k)
+
+    monkeypatch.setattr(server.RcmHTTPServer, "__init__", init)
+    out = run_serve(tmp_path, monkeypatch, lambda app: None)
+    assert (out.exc, out.rc) == (None, 0)
+    assert len(calls) == 2
 
 
 def test_reload_overlap_a_failed_thread_start_in_the_sighup_handler_does_not_stop_the_server(
