@@ -8821,6 +8821,14 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 좁은 화면에서 ps 가 명령줄을 자른다 — 자기 서버를 남의 프로세스로 읽고 신호를 안 보낸다
+        name="live-proc-command-line-cut",
+        path="tools/live_proc.py",
+        old='[PS_COMMAND, "-ww", "-p", str(pid)',
+        new='[PS_COMMAND, "-p", str(pid)',
+        tests=("tests/test_live_proc.py::test_ps_is_asked_for_the_whole_command_line",),
+    ),
+    Mutant(
         # 빈 start 파일을 「지금 도는 것」으로 채운다 — 기록 없는 신원을 믿는다
         name="live-proc-empty-start-accepted",
         path="tools/live_proc.py",
