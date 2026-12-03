@@ -19128,6 +19128,52 @@ MUTANTS = (
             "test_edge3_a_failed_finish_of_a_device_already_gone_answers_removed",
         ),
     ),
+    # ── M5z PR3 — 서로 어긋난 줄과 말없이 삼킨 실패(PR2 의 엣지 점검) ──
+    Mutant(
+        # 워커가 작업을 막 집었는데 같은 줄이 「작업 없음」이라고 한다
+        name="web-empty-pool-busy-without-jobs",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      if (!machines.some(function (m) { return m.state === "busy"; })) parts.push(',
+        new="      if (true) parts.push(",
+        tests=("tests/web/empty_pool.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 워커 표를 못 읽은 일이 로그에도 `last_error` 에도 남지 않는다
+        name="worker-table-error-swallowed",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="            if fresh:  # mutcheck: worker-table-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_status_read_errors.py::"
+            "test_gap_worker_table_that_cannot_be_read_is_recorded_once_per_cause",
+        ),
+    ),
+    Mutant(
+        # 일시정지 여부를 못 읽은 일이 로그에도 `last_error` 에도 남지 않는다
+        name="pause-state-error-swallowed",
+        path="src/remote_ci_monitor/server.py",
+        old="            if fresh:  # mutcheck: pause-state-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_status_read_errors.py::"
+            "test_gap_pause_state_that_cannot_be_read_is_recorded_once_per_cause",
+        ),
+    ),
+    Mutant(
+        # 앞 연결의 작업을 취소해 놓고 「아무것도 바뀌지 않았다」고 답한다
+        name="device-removal-overtaken-says-nothing",
+        path="src/remote_ci_monitor/devices.py",
+        old=(
+            "            # mutcheck: device-removal-overtaken-says-nothing\n"
+            "            raise self._device_changed(name, now, OVERTAKEN)\n"
+        ),
+        new="            raise self._device_changed(name, now)\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
+        ),
+    ),
 )
 
 
