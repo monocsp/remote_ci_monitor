@@ -43,8 +43,26 @@ pub struct ProbeResult {
     pub value: Option<String>,
 }
 
+/// Python `core/capability._CONTROL` 과 같은 글자: C0 · DEL · C1, 그리고 서식 글자(범주 Cf — 폭 없는
+/// 글자 · bidi 표시 · BOM · 소프트 하이픈). 한쪽만 빼면 서버가 다시 씻을 때 값이 갈린다
 fn control(c: char) -> bool {
-    c < '\u{20}' || ('\u{7f}'..='\u{9f}').contains(&c)
+    c < '\u{20}'
+        || ('\u{7f}'..='\u{9f}').contains(&c)
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+        )
 }
 
 /// Python `str.splitlines()` 의 줄 경계
@@ -548,6 +566,16 @@ pub(crate) mod tests {
             assert_eq!(Some(got.state), want.get("state").and_then(Value::as_str), "{c:?}");
             assert_eq!(got.value.as_deref(), want.get("value").and_then(Value::as_str), "{c:?}");
         }
+    }
+
+    #[test]
+    fn m8_invisible_format_characters_are_not_a_value_like_in_python() {
+        // Python `core/capability._CONTROL` 이 서식 글자(범주 Cf: 폭 없는 글자 · bidi 표시 · BOM ·
+        // 소프트 하이픈)도 뺀다. 그것만 찍은 프로브는 값이 없고, 섞이면 그 글자만 빠진다
+        let only = "\u{200b} \u{feff}\n".as_bytes();
+        assert_eq!(normalize(Some(only), Some(0), false, false).value.as_deref(), Some(""));
+        let mixed = "Flutter\u{200b} 3.47\u{ad}.8\u{202e}\n".as_bytes();
+        assert_eq!(normalize(Some(mixed), Some(0), false, false).value.as_deref(), Some("Flutter 3.47.8"));
     }
 
     #[test]

@@ -797,3 +797,12 @@ def test_in22_the_reference_is_masked_when_the_service_path_is_unknown_too():
     )
     run.measure(spec, {}, pool="default", accept_any=True)
     assert run.probes["ver"]["reference"] == "td ~/bin 1.0"
+
+
+def test_in140_a_value_a_worker_sends_is_trimmed_and_cleaned_again_by_the_server():
+    # Opus G3: 워커(특히 Rust)가 앞뒤 빈칸이나 보이지 않는 글자를 남겨도 서버가 같게 다듬는다
+    from remote_ci_monitor.capabilities import _probe_from_json
+
+    got = _probe_from_json("xc", {"state": "ok", "value": " ​ Flutter 3.47.8 ﻿ "})
+    assert got.value == "Flutter 3.47.8"
+    assert _probe_from_json("xc", {"state": "ok", "value": "​ ﻿"}).value == ""

@@ -199,7 +199,8 @@ def _probe_from_json(name: str, raw: Any) -> ProbeResult:
         )
     # 워커가 정규화했어도 서버가 다시 씻는다 — 값은 서버 로그 줄(「environment changed」),
     # `rcm machines` 의 터미널, 웹에 그대로 나간다. 줄바꿈이면 로그 줄 위조, ESC 면 터미널 조작이다.
-    return ProbeResult(state, cap.strip_control(value) if value is not None else None)
+    # 앞뒤 빈칸도 뺀다. 글자를 빼기 전에 다듬어 보낸 워커의 값과 서버의 값이 같아진다
+    return ProbeResult(state, cap.strip_control(value).strip() if value is not None else None)
 
 
 def probes_json(probes: Mapping[str, ProbeResult]) -> str:
