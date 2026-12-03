@@ -305,7 +305,7 @@ FAKE_SERVER_JS = r"""
     }
     if (method === "GET" && p === "/pair/nearby") {
       return mode(F.nearby, () => answer(200, { v: 1, search: null, devices_truncated: 0,
-        advertise: { on: true, name: "macmini", error: null },
+        advertise: { on: true, name: "build-02", error: null },
         devices: [{ id: "a".repeat(32), short: "aaaaaa", name: "new-box", os: null, version: null,
           role: "worker", addrs: ["192.0.2.20"], via: ["direct"], first_seen: iso(),
           last_seen: iso(), stale: false, name_taken: false, changed_since_first: [],
