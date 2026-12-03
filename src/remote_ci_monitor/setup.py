@@ -36,6 +36,7 @@ cli 는 `register(subparsers)` 로 `rcm setup` 을 달고, 인자 없는 `rcm` �
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import getpass
 import http.client
@@ -63,6 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import setup as core
@@ -98,10 +100,28 @@ class SetupFailed(Exception):
 # ── 바깥 세계 ────────────────────────────────────────────────────────────────
 
 
+def _windows_rcm() -> tuple[Path | None, bool]:
+    """Windows 의 `find_rcm` — 이 Python 옆의 `rcm.exe`(venv), 그 아래 `Scripts`, 마지막이 PATH."""
+    folder = Path(sys.executable).parent
+    for path in (folder / "rcm.exe", folder / "Scripts" / "rcm.exe"):
+        if path.is_file():
+            return path, False
+    found = shutil.which("rcm")
+    return (Path(found), True) if found else (None, False)
+
+
+def find_pythonw() -> str | None:
+    """부팅 작업이 띄울 `pythonw.exe`(창 없는 Python) — 이 Python 과 같은 폴더의 것이다."""
+    path = Path(sys.executable).with_name("pythonw.exe")
+    return str(path) if path.is_file() else None
+
+
 def find_rcm() -> tuple[Path | None, bool]:
     """(서비스가 띄울 `rcm`, PATH 에서 찾았나). `cli._this_rcm()` 을 그대로 부른다 — 지금 도는
     실행 파일, 그다음 이 Python 옆의 `rcm`, 마지막이 PATH 다. 마지막으로 떨어졌으면 setup 을 돌린
     빌드가 아닐 수 있어 그렇다고 알린다(6-B-V6)."""
+    if winapi.IS_WINDOWS:
+        return _windows_rcm()
     from remote_ci_monitor import cli
 
     found = cli._this_rcm()
@@ -180,10 +200,36 @@ SYSTEMD_ABSENT_STATES = frozenset({"inactive", "unknown"})
 SYSTEMD_FAILED = "failed"
 
 
+def _task_folder() -> Path | None:
+    """작업 스케줄러가 등록한 작업을 두는 폴더. `%SystemRoot%` 를 모르면 None."""
+    root = os.environ.get("SystemRoot")
+    return Path(root, "System32", "Tasks") if root and os.path.isabs(root) else None
+
+
+def _task_registered(label: str) -> bool | None:
+    """같은 이름의 작업이 있나(§4.8, M18).
+
+    파일이 없다는 오류만 「없음」이고 schtasks 가 종료 0 으로 답해야 「있음」이다. 그 밖은 모른다.
+    schtasks 는 없는 작업과 볼 수 없는 작업에 같은 종료 코드를 낸다."""
+    folder = _task_folder()
+    if folder is None or not folder.is_dir():
+        return None
+    try:
+        os.stat(folder / label)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass  # 볼 권한이 없다 — schtasks 에 묻는다
+    answer = _query([str(folder.parent / "schtasks.exe"), "/Query", "/TN", label])
+    return True if answer is not None and answer[0] == 0 else None
+
+
 def service_loaded(manager: str, label: str) -> bool | None:
     """같은 라벨이 이미 로드돼 있나 — 읽기 전용 조회만 한다(TR36). 0 아닌 종료가 모두
     「없음」은 아니다(P5 A-E2): 서비스 관리자가 「그런 서비스는 없다」고 답한 것만 False 이고,
     도메인 · 버스에 닿지 못한 것은 모른다(None)."""
+    if manager == core.TASK:
+        return _task_registered(label)
     if manager == core.LAUNCHD:
         exe = shutil.which("launchctl")
         if exe is None:
@@ -245,7 +291,10 @@ _DATA_DIRS = {
 
 def account_home() -> Path | None:
     """이 사용자의 passwd 홈 — `$HOME` 이 다른 곳을 가리켜도 그 계정의 서비스가 있는 자리다
-    (batch 10 H3). passwd 를 읽지 못하면 None. 시험이 바꿔 끼운다."""
+    (batch 10 H3). passwd 를 읽지 못하면 None. 시험이 바꿔 끼운다. Windows 는 `USERPROFILE` 이다."""
+    if winapi.IS_WINDOWS:
+        profile = os.environ.get("USERPROFILE")
+        return Path(profile) if profile else None
     try:
         import pwd
 
@@ -270,6 +319,13 @@ def scan_homes() -> list[Path]:
     10 H3). passwd 에서 그 홈을 찾지 못하면 `$HOME` 만 믿지 않고 거절한다(batch 11 L3) — 그 홈
     아래의 운영 서비스를 볼 수 없다."""
     account = account_home()
+    if winapi.IS_WINDOWS:
+        if account is None:
+            raise SetupFailed(
+                "cannot find this account's home — refusing (nothing was written); USERPROFILE is "
+                "not set, so setup cannot look for the rcm services under it"
+            )
+        return [account]
     if account is None:
         raise SetupFailed(
             f"cannot find this account's home — refusing (nothing was written); uid {os.getuid()} "
@@ -284,7 +340,10 @@ def service_places(
     """(자리, root 자리인가, 그 자리의 홈). 홈마다 사용자 자리(`~/Library/LaunchAgents`,
     `~/.config/systemd/user`, `~/.local/share/systemd/user` — 실제 홈 아래의 기본 XDG 자리),
     `$XDG_CONFIG_HOME/systemd/user`, `$XDG_DATA_HOME/systemd/user`, 시스템 자리
-    (`SYSTEM_SERVICE_PLACES`)다. 심볼릭 링크를 푼 자리가 같으면 한 번만 본다."""
+    (`SYSTEM_SERVICE_PLACES`)다. 심볼릭 링크를 푼 자리가 같으면 한 번만 본다. Windows 는 홈만 본다
+    — launchd · systemd 의 시스템 자리가 없고 등록된 작업의 폴더는 일반 계정이 나열할 수 없다."""
+    if winapi.IS_WINDOWS:
+        return [(core.install_dir(core.SYSTEMD, home), False, home) for home in homes]
     first = homes[0]
     found: list[tuple[Path, bool, Path]] = []
     for home in homes:
@@ -615,6 +674,12 @@ class World:
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
     in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+    #: 도는 Python 이 설치된 폴더 — Microsoft Store 판인지 본다(Windows, M5y 결정 486)
+    base_prefix: str = sys.base_prefix
+    #: 부팅 작업이 돌 계정의 SID(Windows, 결정 474)
+    task_user: Callable[[], str] = field(default_factory=lambda: winapi.user_sid)
+    #: 부팅 작업이 띄울 `pythonw.exe` — 없으면 None(Windows)
+    pythonw: Callable[[], str | None] = field(default_factory=lambda: find_pythonw)
 
 
 def _discover() -> list[Any]:
@@ -970,7 +1035,10 @@ def _where(args: argparse.Namespace, world: World, role: str, **given: Any) -> c
 def _install_place(path: Path, world: World) -> Path | None:
     """`path` 가 서비스 관리자가 읽는 자리 안이면 그 자리 — `$HOME` 과 passwd 의 홈(`scan_homes`)
     둘 다의 사용자 자리, `$XDG_CONFIG_HOME/systemd/user`, 시스템 자리다. 심볼릭 링크를 풀어서도
-    견준다(batch 10 H2)."""
+    견준다(batch 10 H2). Windows 는 등록된 작업의 폴더도 본다."""
+    tasks = _task_folder() if world.platform == "win32" else None
+    if tasks is not None and core.same_or_inside(real_path(path), tasks, fold_case=True):
+        return tasks
     fold = core.folds_case(world.platform)
     xdg = core.xdg_config_home(os.environ)
     for home in scan_homes():
@@ -1026,6 +1094,14 @@ _FLAG_NAMES = (
 )
 
 
+#: Microsoft Store 판 Python 으로는 워커를 세우지 않는다(M5y 결정 486)
+STORE_PYTHON = (
+    "this Python is from the Microsoft Store, which keeps files apart for each app, so a task at "
+    "boot may not see the config — use Python from python.org or winget install "
+    "--id Python.Python.3.12 (nothing was written)"
+)
+
+
 def _plan(args: argparse.Namespace, world: World) -> Plan:
     _check_text(args)
     blank = core.blank_flags(vars(args))
@@ -1062,6 +1138,9 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         raise SetupUsage(f"--lanes must be 1-64 (got {args.lanes})")
     if args.label is not None and (problem := core.label_problem(args.label)):
         raise SetupUsage(problem)
+    if role == dc.ROLE_WORKER and world.platform == "win32":
+        if core.store_python(world.base_prefix):
+            raise SetupFailed(STORE_PYTHON)
     if role == dc.ROLE_CLIENT:
         plan = _client(args, ask if asking else None, world)
     elif role == dc.ROLE_WORKER:
@@ -1185,9 +1264,12 @@ def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
     path = _where(args, world, dc.ROLE_WORKER).config
     plan = Plan(role=dc.ROLE_WORKER, config=path)
     plan.files.append(Planned(path, cli.worker_template(url, pool, lanes, None), 0o600, "config"))
+    private = " (mode 600)"
+    if world.platform == "win32":
+        private = " (only this account, SYSTEM and administrators can open it)"
     plan.tokens = [
         "on the coordinator, make a worker token: rcm token add WORKER_NAME --worker",
-        f'put it in {path} as token = "…" (mode 600) — the service does not see '
+        f'put it in {path} as token = "…"{private} — the service does not see '
         "RCM_WORKER_TOKEN from your shell",
     ]
     return plan
@@ -1894,13 +1976,56 @@ def _render_service(
     )
 
 
+def _boot_task(args: argparse.Namespace, world: World, plan: Plan, staged: Path) -> None:
+    """Windows 의 부팅 작업 XML 을 계획에 더한다(§4.8). 등록은 사람이 관리자 창에서 한다 — 여기서는
+    파일을 만들고 같은 이름의 작업이 있는지만 본다."""
+    label = plan.label or ""
+    pythonw = world.pythonw()
+    if pythonw is None:
+        raise SetupFailed(
+            "there is no pythonw.exe next to this Python, and the boot task starts the worker "
+            "with it — run rcm from a Python that has one (nothing was written)"
+        )
+    try:
+        user = world.task_user()
+    except OSError as e:
+        raise SetupFailed(
+            f"cannot tell which account the boot task would run as ({_one_line(e)}) — nothing "
+            "was written"
+        ) from e
+    words = core.keeper_arguments(plan.config)
+    try:
+        data = core.task_xml(command=pythonw, arguments=words, user=user, label=label)
+    except ValueError as e:
+        raise SetupUsage(f"cannot write the boot task: {e}") from None
+    plan.files.append(Planned(staged, data, 0o644, "service"))
+    plan.manager, plan.service = core.TASK, staged
+    plan.log = core.keeper_log(Path.home())
+    loaded = world.service_loaded(core.TASK, label)
+    plan.preloaded = bool(loaded)
+    forced = set(args.force or ()) & {"service", "all"}
+    plan.replacing = loaded is True or (bool(forced) and staged.exists())
+    if loaded:
+        plan.warnings.append(
+            f"a task named {label} is already registered — setup leaves it alone; the register "
+            "line asks before it replaces that task (the lines under 'to replace' do it in order, "
+            "or pass --label to set up another one)"
+        )
+    elif loaded is None:
+        plan.warnings.append(
+            f"could not tell whether a task named {label} is already registered — Task Scheduler "
+            "did not answer for this account; if schtasks asks to replace a task, answer N unless "
+            "you mean to"
+        )
+
+
 def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Plan) -> None:
     """서비스 파일 하나를 계획에 더한다 — 설정 폴더 아래 `service/` 에, 등록하지 않는다."""
 
     if plan.label is None:
         plan.label = _label(args, ask, plan.role)
     manager = core.manager_of(world.platform)
-    if manager is None:
+    if manager is None or (manager == core.TASK and plan.role in core.SERVER_ROLES):
         # 서비스 파일은 없어도 토큰 명령(TR21 · TR27)은 찍는다 — 서버를 띄우는 빌드로(P5 A-E3)
         rcm, _ = world.find_rcm()
         plan.rcm = rcm
@@ -1927,6 +2052,9 @@ def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Pla
             "reads — setup does not install; let it write the file elsewhere and copy it with "
             "the printed command"
         )
+    if manager == core.TASK:
+        _boot_task(args, world, plan, staged)
+        return
     rcm, via_path = world.find_rcm()
     if rcm is None:
         raise SetupFailed(
@@ -1996,18 +2124,27 @@ def _refuse_symlinked_pair_config(plan: Plan) -> None:
             )
 
 
+def _plain_write() -> Callable[[Path, bytes, int], None]:
+    """짝짓기가 아닌 파일을 쓰는 함수. Windows 의 `os.open` 은 모드를 보지 않고 폴더의 접근 목록을
+    물려주므로, 사람이 곧 토큰을 넣을 `worker.toml` 도 비공개 길로 쓴다."""
+    if winapi.IS_WINDOWS:
+        return write_synced
+    from remote_ci_monitor import cli
+
+    return cli.write_private
+
+
 def _write(plan: Plan) -> None:
     """모두 쓰거나 아무것도 쓰지 않는다. 중간에 실패하면 이미 쓴 파일을 되돌린다 — 새로 만든
     파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7)."""
-    from remote_ci_monitor import cli
-
+    plain = _plain_write()
     done: list[tuple[Planned, bytes | None, int]] = []
     current: Planned | None = None
     try:
         for current in plan.files:
             old = current.path.read_bytes() if current.path.is_file() else None
             mode = current.path.stat().st_mode & 0o777 if old is not None else current.mode
-            write = write_synced if current.synced else cli.write_private
+            write = write_synced if current.synced else plain
             if current.synced and current.exclusive:
                 write = _write_synced_new
             write(current.path, current.data, current.mode)
@@ -2020,13 +2157,27 @@ def _write(plan: Plan) -> None:
                 if old is None:
                     written.path.unlink(missing_ok=True)
                 else:
-                    cli.write_private(written.path, old, mode)
+                    plain(written.path, old, mode)
             except OSError:
                 plan.unrestored.append(written.path)
         if not isinstance(e, OSError):
             raise
         where = current.path if current is not None else "?"
         raise SetupFailed(f"cannot write {where}: {e.strerror or e} — {_left(plan)}") from e
+
+
+def _write_synced_windows(path: Path, data: bytes, *, exclusive: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not exclusive:
+        winfiles.write_private(path, data)
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.new")
+    winfiles.write_private(tmp, data)
+    try:
+        _link_new(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):  # 비공개 임시 이름 하나가 남을 뿐이다
+            tmp.unlink()
 
 
 def write_synced(path: Path, data: bytes, mode: int, *, exclusive: bool = False) -> None:
@@ -2037,7 +2188,12 @@ def write_synced(path: Path, data: bytes, mode: int, *, exclusive: bool = False)
     `exclusive` 면(`--knock`, `--force config` 없음) 이름 바꾸기 대신 하드 링크를 만든다. 링크는
     그 자리에 무엇이든(링크 포함) 있으면 `EEXIST` 로 실패하는 원자적 「없을 때만 만들기」다 —
     검사와 쓰기 사이에 생긴 파일을 덮지 않는다(P5 1라운드 GAP 1). 하드 링크를 못 만드는 파일
-    시스템이면 있는지 보고 바꾼다(그때만 좁은 틈이 남는다)."""
+    시스템이면 있는지 보고 바꾼다(그때만 좁은 틈이 남는다).
+
+    Windows 에서는 `mode` 대신 비공개 ACL 이다(`winfiles`) — 소유자 · SYSTEM · 관리자만 읽는다."""
+    if winapi.IS_WINDOWS:
+        _write_synced_windows(path, data, exclusive=exclusive)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
@@ -2156,6 +2312,34 @@ def advice(plan: Plan, world: World) -> list[str]:
     return lines
 
 
+def _task_report(plan: Plan, err: TextIO) -> None:
+    """부팅 작업을 등록하고 다루는 줄 — 사람이 친다(setup 은 아무것도 등록하지 않는다)."""
+    assert plan.service is not None
+    task = core.task_lines(plan.label or "", plan.service)
+    err.write("next — register the boot task yourself (setup registers nothing).\n")
+    err.write("type this line in an administrator PowerShell window:\n")
+    err.write(f"  {task['register']}\n")
+    err.write(
+        "  (check that file first: UserId is your SID (whoami /user), S4U, LeastPrivilege, Command "
+        "is the pythonw.exe next to this Python — whoever can write the file, this Python or its "
+        "checkout decides what is registered and run)\n"
+    )
+    err.write(
+        "  (the worker starts at once and at every boot, as this account, with no password and "
+        "no administrator rights)\n"
+    )
+    err.write("later, in the same kind of window:\n")
+    err.write(f"  status:  {task['status']}\n")
+    err.write(f"  stop:    {task['end']}   (running jobs are killed)\n")
+    err.write(f"  start:   {task['start']}\n")
+    err.write("  restart: the stop line, then the start line\n")
+    err.write(f"  log:     {plan.log}\n")
+    if plan.replacing:
+        err.write("to replace the task already registered, in this order:\n")
+        for name in ("end", "delete", "register"):
+            err.write(f"  {task[name]}\n")
+
+
 def _report(plan: Plan, world: World) -> None:
     out, err = world.stdout, world.stderr
     for f in plan.files:
@@ -2202,6 +2386,8 @@ def _report(plan: Plan, world: World) -> None:
                 plan.manager, staged=plan.service, installed=plan.installed, label=plan.label or ""
             ):
                 err.write(f"  {line}\n")
+    if plan.service is not None and plan.manager == core.TASK:
+        _task_report(plan, err)
     if plan.tokens and not token_first:
         _tokens(plan, err)
     err.write("advice — checks that need no server (they do not change the exit code):\n")
@@ -2215,20 +2401,29 @@ def _report(plan: Plan, world: World) -> None:
         staged=plan.service,
         preloaded=plan.preloaded,
     )
+    windows = world.platform == "win32"
+    if windows:
+        lines = core.task_remove_lines(plan.label, plan.service, [f.path for f in plan.files])
+        removal = "\n  ".join(["to remove, in this order:", *lines])
     if plan.manager is not None and plan.installed is not None and plan.service is not None:
         err.write(f"{core.REMOVE_NOTE}\n")
     err.write(f"{removal}\n")
     doctor = core.doctor_command(
-        plan.role, rcm=plan.rcm, config=plan.doctor_config, service_file=plan.doctor_service
+        plan.role,
+        rcm=plan.rcm,
+        config=plan.doctor_config,
+        service_file=plan.doctor_service,
+        windows=windows,
     )
+    start = "register the task" if plan.manager == core.TASK else "start the service"
     if job is not None and plan.role == dc.ROLE_CLIENT:
         err.write(f"then: run `{doctor}`\n")  # 토큰은 이미 파일에 있다
     elif job is not None:
-        err.write(f"then: start the service, then run `{doctor}`\n")  # TR13 개정(R13)
+        err.write(f"then: {start}, then run `{doctor}`\n")  # TR13 개정(R13)
     elif plan.role == dc.ROLE_CLIENT:
         err.write(f"then: add your token and run `{doctor}`\n")
     elif token_first:
-        err.write(f"then: put the worker token in, start the service, and run `{doctor}`\n")
+        err.write(f"then: put the worker token in, {start}, and run `{doctor}`\n")
     else:
         err.write(f"then: start the service, add a token, and run `{doctor}`\n")
     err.flush()

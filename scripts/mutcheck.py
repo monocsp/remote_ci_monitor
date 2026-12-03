@@ -31,6 +31,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR5 — `win-load-zero` · `win-probe-timeout-kills-leader-only`: Windows 의 모르는 부하를 0 으로
      보냄 · 시한을 넘긴 프로브의 리더만 끝냄(`hostsample.py`, `docs/m5y-workplan.md` §7.2 ·
      NW23 NW55)
+  M5y PR6 — `win-keeper-*` 셋 · `win-task-*` 다섯 · `win-store-python-accepted` · `win-doctor-*` 셋:
+     멈춘 워커를 다시 띄움 · 빈 프로필을 안 채움 · 기다림이 안 늘어남 · 로그인해야 뜸 · 72 시간
+     제한 · 암호 없이 못 뜸 · 관리자로 돎 · 스케줄러가 바꿔 읽을 경로를 받음 · Store 판 Python ·
+     리눅스 안내 · 터미널 PATH · 프로브의 손자를 남김(`worker_keeper.py` · `core/setup.py` ·
+     `doctor.py`, §7.2)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18577,6 +18582,126 @@ MUTANTS = (
         ),
         new="        proc.proc.kill()\n",
         tests=("tests/test_win_host.py::test_nw55_a_probe_past_its_time_ends_the_whole_tree_once",),
+    ),
+    Mutant(
+        # 종료 0 도 다시 띄운다 — 사람이 멈춘 워커가 10 초 뒤 살아난다(NW56)
+        name="win-keeper-restarts-exit-0",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=("            if code == 0:  # mutcheck: win-keeper-restarts-exit-0\n"),
+        new=("            if code is None and code == 0:\n"),
+        tests=("tests/test_win_autostart.py::test_nw56_a_worker_that_ended_with_0_stays_down",),
+    ),
+    Mutant(
+        # Windows 를 리눅스로 본다 — apt-get 안내가 나온다(NW59)
+        name="win-doctor-linux-hint",
+        path="src/remote_ci_monitor/doctor.py",
+        old=('        return "windows"  # mutcheck: win-doctor-linux-hint\n'),
+        new=('        return "linux"\n'),
+        tests=("tests/test_win_doctor.py::test_nw59_the_hints_of_other_systems_are_not_shown",),
+    ),
+    Mutant(
+        # 부팅이 아니라 로그인할 때 뜬다(NW58)
+        name="win-task-logon-trigger",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n"),
+        new=("    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # 우선순위와 시간 제한을 적지 않는다 — 72 시간 뒤 워커가 끝난다(NW82)
+        name="win-task-default-limits",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <Priority>5</Priority>\n"),
+        new="",
+        tests=(
+            "tests/test_win_autostart.py::test_nw82_the_task_has_no_time_limit_and_normal_priority",
+        ),
+    ),
+    Mutant(
+        # Microsoft Store 판 Python 을 받는다(NW85)
+        name="win-store-python-accepted",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            '    return any(p.casefold() == "windowsapps" for p in parts)'
+            "  # mutcheck: win-store-python-accepted\n"
+        ),
+        new=('    return any(p == "" for p in parts)\n'),
+        tests=("tests/test_win_autostart.py::test_nw85_a_store_python_writes_nothing",),
+    ),
+    Mutant(
+        # 터미널의 PATH 로 잰다 — 작업이 못 보는 도구를 있다고 한다(NW86)
+        name="win-doctor-shell-path",
+        path="src/remote_ci_monitor/doctor.py",
+        old=(
+            '            env["PATH"] = join_paths(system, user)'
+            "  # mutcheck: win-doctor-shell-path\n"
+        ),
+        new=('            env["PATH"] = winrules.env_get(self.ctx.environ, "PATH") or ""\n'),
+        tests=("tests/test_win_doctor.py::test_nw86_a_tool_only_the_terminal_finds_is_missing",),
+    ),
+    Mutant(
+        # 시한을 넘긴 프로브의 리더만 끝낸다(NW81)
+        name="win-doctor-probe-timeout-kills-leader-only",
+        path="src/remote_ci_monitor/doctor.py",
+        old=("        tree.terminate()  # mutcheck: win-doctor-probe-timeout-kills-leader-only\n"),
+        new=("        tree.proc.kill()\n"),
+        tests=(
+            "tests/test_win_doctor.py::test_nw81_a_probe_over_its_time_ends_the_whole_tree_once",
+        ),
+    ),
+    Mutant(
+        # 빈 `USERPROFILE` 을 채우지 않는다 — 워커가 홈을 모른다(NW121)
+        name="win-keeper-home-not-filled",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=('        env["USERPROFILE"] = profile  # mutcheck: win-keeper-home-not-filled\n'),
+        new="",
+        tests=(
+            "tests/test_win_autostart.py::test_nw121_a_missing_profile_is_filled_for_the_worker",
+        ),
+    ),
+    Mutant(
+        # 로그인한 세션이 있어야 도는 작업 — 부팅 때 뜨지 않는다(NW58)
+        name="win-task-needs-a-session",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("      <LogonType>S4U</LogonType>\n"),
+        new=("      <LogonType>InteractiveToken</LogonType>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # 워커와 잡이 관리자 권한으로 돈다(NW58)
+        name="win-task-runs-elevated",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("      <RunLevel>LeastPrivilege</RunLevel>\n"),
+        new=("      <RunLevel>HighestAvailable</RunLevel>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # `%이름%` 과 `$(` 가 든 경로를 받는다 — 지킴이가 다른 설정을 읽는다
+        name="win-task-expanded-path-accepted",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=('_TASK_EXPANDS = re.compile(r"%[^%]+%|\\$\\(")\n'),
+        new=('_TASK_EXPANDS = re.compile(r"(?!)")\n'),
+        tests=(
+            "tests/test_win_autostart.py::test_a_task_never_holds_text_the_scheduler_changes",
+            "tests/test_win_autostart.py::test_a_config_path_the_scheduler_would_expand_is_refused",
+        ),
+    ),
+    Mutant(
+        # 되풀이되는 실패에도 늘 10 초 뒤 다시 띄운다(NW57)
+        name="win-keeper-backoff-does-not-grow",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=("                wait = min(wait * 2, LONGEST_WAIT)\n"),
+        new=("                wait = min(wait, LONGEST_WAIT)\n"),
+        tests=(
+            "tests/test_win_autostart.py::"
+            "test_nw57_failures_that_come_quickly_wait_longer_up_to_five_minutes",
+        ),
     ),
 )
 

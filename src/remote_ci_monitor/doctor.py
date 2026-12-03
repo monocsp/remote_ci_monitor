@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import math
@@ -25,6 +26,7 @@ import plistlib
 import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import xml.parsers.expat
@@ -33,9 +35,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, hostsample, runner
+from remote_ci_monitor import __version__, hostsample, runner, winapi, winproc
 from remote_ci_monitor.core import doctor as dc
-from remote_ci_monitor.core import jobenv
+from remote_ci_monitor.core import jobenv, winrules
 from remote_ci_monitor.core import setup as setup_core
 
 #: 플랫폼 — 시험이 바꿔 끼운다(Local Network 안내 · 설치 문구 · 서비스 관리자)
@@ -44,6 +46,8 @@ MIN_PYTHON = (3, 11, 4)
 MIN_GIT_TOKEN_FILE = (2, 31)
 #: `git --version` 의 시한(초) — 시험이 줄인다
 GIT_VERSION_TIMEOUT = 10.0
+#: 시한을 넘긴 프로브의 트리를 끝낸 뒤 거두기를 기다리는 초(Windows)
+REAP_TIMEOUT = 3.0
 MIN_SQLITE = (3, 24, 0)
 FD_WANTED = 4096
 #: 표준 라벨의 설치 자리(launchd · systemd 사용자 유닛)
@@ -89,6 +93,17 @@ INSTALL: dict[str, dict[str, str]] = {
         "any": "install git with the system's package manager",
     },
 }
+
+
+#: Windows 의 같은 안내. `[[tools]]` 의 OS 이름에는 windows 가 없고(결정 470) `INSTALL` 의 키는
+#: 설치 관리자 목록과 같아야 하므로 따로 둔다
+WINDOWS_INSTALL = {
+    "python": "winget install --id Python.Python.3.12",
+    "git": "winget install --id Git.Git",
+}
+#: 레지스트리에서 PATH 를 읽는 두 자리 — 로그인 없이 뜬 작업이 받는 값이다(§4.8)
+_SYSTEM_ENVIRONMENT = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+_USER_ENVIRONMENT = "Environment"
 
 
 class DoctorUsage(Exception):
@@ -144,6 +159,50 @@ def lookup_user(name: str) -> tuple[str, str, str] | None:
     return pw.pw_name, pw.pw_dir, pw.pw_shell
 
 
+def registry_paths() -> tuple[str | None, str | None]:
+    """레지스트리의 (시스템 `Path`, 사용자 `Path`). 못 읽은 것은 None 이다. 사용자 `Path` 는 없는
+    계정이 있으므로 값이 없으면 빈 글자다. 시험이 바꿔 끼운다."""
+    if sys.platform != "win32":
+        return None, None
+    import winreg
+
+    def read(root: int, key: str, absent: str | None) -> str | None:
+        try:
+            with winreg.OpenKey(root, key) as handle:
+                value, kind = winreg.QueryValueEx(handle, "Path")
+        except FileNotFoundError:
+            return absent
+        except OSError:
+            return None
+        if not isinstance(value, str):
+            return None
+        if kind != winreg.REG_EXPAND_SZ:
+            return value
+        try:
+            return winreg.ExpandEnvironmentStrings(value)
+        except OSError:
+            return None
+
+    return (
+        read(winreg.HKEY_LOCAL_MACHINE, _SYSTEM_ENVIRONMENT, None),
+        read(winreg.HKEY_CURRENT_USER, _USER_ENVIRONMENT, ""),
+    )
+
+
+def join_paths(*paths: str, sep: str = os.pathsep) -> str:
+    """PATH 여럿을 잇는다. 빈 항목은 「현재 폴더」로 읽히므로 버리고 항목을 감싼 따옴표는 뗀다."""
+    parts = (part.strip().strip('"') for path in paths for part in path.split(sep))
+    return sep.join(part for part in parts if part)
+
+
+def os_name(platform: str) -> str:
+    """`[[tools]] install` 의 OS 키로 찾을 이름. 그 설정에 `windows` 키는 없으므로 Windows 는 `any`
+    만 보게 된다(결정 470)."""
+    if platform == "win32":
+        return "windows"  # mutcheck: win-doctor-linux-hint
+    return "darwin" if platform.startswith("darwin") else "linux"
+
+
 def python_version() -> tuple[int, ...]:
     return tuple(sys.version_info[:3])
 
@@ -153,6 +212,8 @@ def python_version() -> tuple[int, ...]:
 
 def install_hint(what: str, *, platform: str, package_manager: str | None, root: bool) -> str:
     """rcm 자신의 의존성 설치 문구. root 면 sudo 를 뺀다(컨테이너, TD7)."""
+    if platform == "win32":
+        return WINDOWS_INSTALL[what]
     table = INSTALL[what]
     if platform.startswith("darwin"):
         text = table["darwin"]
@@ -275,22 +336,56 @@ def service_interpreter(program: str | None, path: str | None) -> str | None:
     return shutil.which(candidate, path=path) if path is not None else None
 
 
-def measure_python(python: str, env: Mapping[str, str]) -> tuple[tuple[int, ...], bool] | None:
-    """그 Python 의 (버전, data filter 유무). 실행하지 못하거나 답을 못 읽으면 None(모름)."""
-    import subprocess
+def _run_in_tree(
+    argv: list[str], *, env: Mapping[str, str], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """Windows 에서 `gitops._run_process` 의 자리 — 시한을 넘기면 손자까지 트리를 끝낸다(§4.2)."""
+    tree = winproc.spawn(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=dict(env),
+        creationflags=winapi.CREATE_NO_WINDOW,
+    )
+    try:
+        out, err = tree.proc.communicate(timeout=timeout)
+    except BaseException:
+        tree.terminate()  # mutcheck: win-doctor-probe-timeout-kills-leader-only
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            tree.proc.communicate(timeout=REAP_TIMEOUT)
+        raise
+    finally:
+        tree.close()
+    return subprocess.CompletedProcess(argv, tree.proc.returncode, out, err)
 
+
+def _run_probe(
+    argv: list[str], *, env: Mapping[str, str], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """명령 하나를 자기 그룹(Windows 는 트리)에서 돌린다. 시한을 넘기면 손자까지 거둔다."""
+    if winapi.IS_WINDOWS:
+        return _run_in_tree(argv, env=env, timeout=timeout)
     from remote_ci_monitor.gitops import _run_process
 
+    return _run_process(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+        env=dict(env),
+        start_new_session=True,
+    )
+
+
+def measure_python(python: str, env: Mapping[str, str]) -> tuple[tuple[int, ...], bool] | None:
+    """그 Python 의 (버전, data filter 유무). 실행하지 못하거나 답을 못 읽으면 None(모름)."""
     try:
-        proc = _run_process(
-            [python, "-c", _PYTHON_PROBE],
-            capture_output=True,
-            text=True,
-            timeout=SERVICE_PYTHON_TIMEOUT,
-            stdin=subprocess.DEVNULL,
-            env=dict(env),
-            start_new_session=True,
-        )
+        proc = _run_probe([python, "-c", _PYTHON_PROBE], env=env, timeout=SERVICE_PYTHON_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     parts = (proc.stdout or "").split()
@@ -303,20 +398,8 @@ def _git_version(git: str, env: Mapping[str, str]) -> tuple[int, int] | None:
     """서비스 환경으로 돈다 — 셸의 환경(`GIT_EXEC_PATH` 같은 것)이 다른 답을 주지 않게. 자기
     프로세스 그룹에서 돌고 시한을 넘기면 그룹째 거둔다 — 감싼 git 의 손자가 doctor 뒤에 남지
     않게(P6 GAP E2)."""
-    import subprocess
-
-    from remote_ci_monitor.gitops import _run_process
-
     try:
-        proc = _run_process(
-            [git, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=GIT_VERSION_TIMEOUT,
-            stdin=subprocess.DEVNULL,
-            env=dict(env),
-            start_new_session=True,
-        )
+        proc = _run_probe([git, "--version"], env=env, timeout=GIT_VERSION_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     m = re.search(r"(\d+)\.(\d+)", proc.stdout or "")
@@ -353,6 +436,9 @@ def git_requirement(
 
 def sampler_requirement(env: Mapping[str, str], platform: str) -> dict[str, Any]:
     """호스트 샘플러가 부르는 명령(`hostsample` 의 상수). 없으면 부하 표본과 게이트가 null 이다."""
+    if platform == "win32":  # 명령이 아니라 Windows API 로 잰다(§4.7)
+        detail = "uses the Windows API, no commands"
+        return requirement("host sampler", "ok", detail, "host load and admission")
     if platform.startswith("darwin"):
         names = [
             hostsample.MAC_VM_STAT[0],
@@ -866,6 +952,31 @@ def has_exec_variable(word: str) -> bool:
     return False
 
 
+def _read_task(p: Path) -> ServiceFile:
+    """setup 이 쓴 작업 스케줄러 XML(Windows, §4.8). 작업이 띄우는 것은 지킴이이고, 지킴이는 옆의
+    `python.exe` 로 `rcm worker` 를 띄운다. 그 명령으로 읽는다. 환경 변수는 실리지 않는다."""
+    try:
+        facts = setup_core.task_facts(p.read_bytes())
+    except OSError as e:
+        raise ServiceFileUnreadable(p, type(e).__name__) from e
+    except ValueError as e:
+        raise ServiceFileUnreadable(p, "not a task Task Scheduler can start") from e
+    program, launch = facts.command, None
+    if facts.arguments[:2] == ("-m", setup_core.KEEPER_MODULE):
+        program = setup_core.console_python(facts.command)
+        worker = ["-m", "remote_ci_monitor.cli", "worker", *facts.arguments[2:]]
+        launch = rcm_launch("python.exe", ["python.exe", *worker])
+    return ServiceFile(
+        p,
+        dc.TASK,
+        None if launch is None else launch["command"],
+        program=program,
+        launch=launch,
+        label=p.stem,
+        argv=[facts.command, *facts.arguments],
+    )
+
+
 def unit_lines(text: str) -> list[tuple[int, str]]:
     """systemd 유닛의 논리 줄 — (첫 줄 번호, 앞뒤 빈칸을 뗀 줄). systemd 처럼 읽는다
     (systemd.syntax(7)): 주석 줄(`#` · `;`)은 줄 잇기보다 먼저 버리고, 홀수 개의 역슬래시로 끝나는
@@ -913,6 +1024,8 @@ def read_service_file(
     p = Path(path)
     if p.suffix == ".plist":
         return replace(_read_plist(p), system=system)
+    if p.suffix == ".xml":
+        return _read_task(p)
     home = None if system else (user_home or None)
     try:
         text = p.read_text(encoding="utf-8")
@@ -1133,6 +1246,39 @@ def _own_service_file(
     return found[0]
 
 
+def _pick_task_file(
+    explicit: str | None,
+    role: str,
+    *,
+    home: Path,
+    config_dir: Path,
+    unreadable: list[ServiceFileUnreadable],
+    config_file: Path | None,
+) -> ServiceFile | None:
+    """Windows 의 `pick_service_file` — setup 이 쓴 XML 만 본다. 등록된 작업의 폴더는 일반 계정이
+    나열할 수 없다. 준 `--config` 옆의 `service/` 가 먼저이고 다음이 기본 설정 폴더의 것이다."""
+    if explicit:
+        given = Path(explicit).expanduser()
+        if not given.is_file():
+            raise DoctorUsage(f"service file not found: {given.name}")
+        return read_service_file(given)
+    configs = [config_dir / "worker.toml"]
+    if config_file is not None:
+        configs.insert(0, config_file)
+    for folder in dict.fromkeys(setup_core.staged_service_dir(c) for c in configs):
+        before = len(unreadable)
+        tasks = sorted(p for p in folder.glob("*.xml") if p.is_file())
+        candidates = _matching(tasks, role, unreadable)
+        if len(unreadable) > before:
+            return None  # 못 읽은 파일이 이 역할의 것일 수 있다
+        if len(candidates) == 1:
+            return candidates[0]
+        if candidates:
+            names = ", ".join(dc.mask_home(str(sf.path), str(home)) for sf in candidates)
+            raise DoctorUsage(f"several service files match: {names} — pass --service-file PATH")
+    return None
+
+
 def pick_service_file(
     explicit: str | None,
     role: str,
@@ -1161,6 +1307,15 @@ def pick_service_file(
     3라운드 HIGH). `--service-file` 로 준 파일이면 `ServiceFileUnreadable` 를 그대로 던진다.
     """
     skipped: list[ServiceFileUnreadable] = [] if unreadable is None else unreadable
+    if PLATFORM == "win32":
+        return _pick_task_file(
+            explicit,
+            role,
+            home=home,
+            config_dir=config_dir,
+            unreadable=skipped,
+            config_file=config_file,
+        )
     user_dir = home / ".config" / "systemd" / "user"
     staged_dir = config_dir / "service"
     # 사용자 유닛인 것을 아는 자리 — 그 유닛의 `%h` 는 이 홈이다. setup 의 자리도 사용자 유닛을 쓴다
@@ -2087,7 +2242,67 @@ class _Run:
 
     # ── 서비스 환경 ──
 
+    def windows_service_env(self) -> dict[str, str]:
+        """부팅 작업이 받을 환경(§4.8) — 레지스트리의 시스템 PATH 와 사용자 PATH, Windows 가 늘 주는
+        변수. 터미널의 PATH 로는 재지 않는다. 그 창에만 있는 값이 섞인다.
+
+        작업 파일은 환경을 싣지 않으므로 파일을 못 읽어도 PATH 는 안다."""
+        from remote_ci_monitor.config import user_config_dir
+
+        skipped: list[ServiceFileUnreadable] = []
+        sf = None
+        config = Path(self.opts.config).expanduser().absolute() if self.opts.config else None
+        try:
+            sf = pick_service_file(
+                self.opts.service_file,
+                self.role,
+                home=Path(self.home),
+                config_dir=user_config_dir(),
+                unreadable=skipped,
+                config_file=config,
+            )
+        except ServiceFileUnreadable as e:
+            skipped.append(e)
+        for e in skipped:
+            where = self.mask(str(e.path))
+            self.undecided.append(
+                f"cannot read the service file {where}: {e.reason} — write it again with rcm setup "
+                "or pass --service-file PATH"
+            )
+        if sf is not None and sf.launch is None:
+            self.undecided.append(
+                f"cannot tell which rcm command the service file {self.mask(str(sf.path))} "
+                "starts, so its config is unknown — use a task rcm setup wrote"
+            )
+        env = winrules.base_env(self.ctx.environ)
+        system, user = registry_paths()
+        if system is None or user is None:
+            lost = " and the ".join(
+                name for name, path in (("system", system), ("user", user)) if path is None
+            )
+            self.undecided.append(
+                f"the service PATH is unknown — rcm cannot read the {lost} Path in the registry"
+            )
+        else:
+            env["PATH"] = join_paths(system, user)  # mutcheck: win-doctor-shell-path
+        self.path_known = "PATH" in env
+        self.service_unread = bool(skipped)
+        shown = sf.path if sf is not None else (skipped[0].path if skipped else None)
+        self.service = {
+            "file": self.mask(str(shown)) if shown else None,
+            "manager": dc.TASK,
+            "path": self.mask(env["PATH"]) if self.path_known else None,
+            "env_names": [],
+        }
+        self._service_file = sf
+        if self.opts.shell_path:
+            path = winrules.env_get(self.ctx.environ, "PATH") or ""
+            self.shell = {"path": self.mask(path)}
+        return env
+
     def service_env(self) -> dict[str, str]:
+        if PLATFORM == "win32":
+            return self.windows_service_env()
         from remote_ci_monitor.config import user_config_dir
 
         skipped: list[ServiceFileUnreadable] = []
@@ -2738,7 +2953,6 @@ class _Run:
             self.probes[name] = {"state": state, "value": value}
             if state == dc.TOOL_UNKNOWN:
                 self.probe_why[name] = "timed out" if r.state == "timeout" else "no answer"
-        os_name = "darwin" if PLATFORM.startswith("darwin") else "linux"
         for p in spec.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = runner.measure_tools(p.requires, job_env)
@@ -2756,7 +2970,7 @@ class _Run:
                 pool=pool,
                 accept_any=accept_any,
                 hints=spec.hints,
-                os_name=os_name,
+                os_name=os_name(PLATFORM),
                 unreachable=p.unreachable,
             )
             for m in row.missing:
@@ -2963,7 +3177,6 @@ class _Run:
             self.measured_in = "server_service_env"
         # 서버의 판정 코드는 표시만 한다 — 없으면 doctor 가 정한 코드를 둔다
         verdicts = {} if local is None or local.presets is None else local.presets
-        os_name = "darwin" if PLATFORM.startswith("darwin") else "linux"
         # 로컬 레인 행도 워커와 같은 `[[tools]]` 안내를 쓴다(위임 결정 E3)
         hints = dc.tool_hints(
             [{"name": t.name, "docs": t.docs, "install": dict(t.install)} for t in cfg.tools]
@@ -2990,7 +3203,7 @@ class _Run:
                 pool=dc.DEFAULT_POOL,
                 accept_any=bool(cfg.server.local_accept_any),
                 hints=hints,
-                os_name=os_name,
+                os_name=os_name(PLATFORM),
                 unreachable={},  # 서버의 로컬 레인은 모든 점검을 돌린다(local_only 도)
             )
             verdict = verdicts.get(p.name)
@@ -3096,8 +3309,9 @@ def _reached(result: str | None) -> tuple[str | None, str | None]:
 
 def known_home(environ: Mapping[str, str]) -> str | None:
     """홈 폴더. HOME 이 없고 이 uid 에 passwd 항목도 없으면 None — `Path.home()` 의
-    `RuntimeError` 가 경계 밖에서 traceback 이 되지 않게(P3 4라운드 MED)."""
-    home = environ.get("HOME")
+    `RuntimeError` 가 경계 밖에서 traceback 이 되지 않게(P3 4라운드 MED). Windows 는 워커가 쓰는
+    `USERPROFILE` 이다 — Git Bash 가 넣는 `HOME` 은 다른 폴더일 수 있다."""
+    home = environ.get("USERPROFILE" if PLATFORM == "win32" else "HOME")
     if home:
         return home
     try:
