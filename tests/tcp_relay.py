@@ -215,10 +215,7 @@ class TcpRelay:
 
     def _close(self, *socks: socket.socket) -> None:
         for s in socks:
-            try:
-                s.close()
-            except OSError:
-                pass
+            _cut(s)
             with self._lock:
                 if s in self._conns:
                     self._conns.remove(s)
@@ -235,12 +232,9 @@ class TcpRelay:
             listener, self._listener = self._listener, None
             conns, self._conns = list(self._conns), []
         if listener is not None:
-            listener.close()
+            _cut(listener)
         for s in conns:
-            try:
-                s.close()
-            except OSError:
-                pass
+            _cut(s)
 
     def resume(self) -> None:
         """분단이나 거부를 푼다. 거부였으면 같은 포트로 다시 듣는다."""
@@ -293,6 +287,21 @@ class TcpRelay:
         self._held.set()
         self._fast.set()
         self.stop()
+
+
+def _cut(s: socket.socket) -> None:
+    """소켓을 지금 끊는다. Linux 에서 `close()` 는 다른 스레드의 `accept()` · `recv()` 를 깨우지
+    않고, 그 호출이 돌아올 때까지 소켓이 살아 있다. 그래서 닫은 뒤에도 연결을 하나 더 받고 포트를
+    쥐고 있었다. `shutdown()` 이 그 호출을 깨운다. macOS 의 듣는 소켓은 `ENOTCONN` 을 내는데
+    거기서는 `close()` 만으로 깨어난다."""
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        s.close()
+    except OSError:
+        pass
 
 
 def _wait(pred: Callable[[], bool], timeout: float) -> bool:

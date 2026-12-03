@@ -1,0 +1,40 @@
+# 레포의 문서를 읽는 시험 — `tests/test_docs_*.py` 는 늘 도므로 적지 않는다.
+#
+# 문서만 바뀐 PR 에서 `rcm/ci` 는 `tests/test_docs_*.py` 와 이 목록만 돌린다(`scripts/ci/rcm-ci.sh` 가
+# 줄을 그대로 pytest 에 넘긴다). 목록에 없는 시험이 문서를 읽으면 그 시험이 실패하고, 목록의 줄이
+# 문서를 하나도 안 읽으면 그 실행이 실패한다(`tests/conftest.py`). `#` 뒤는 무엇을 읽는지다.
+# 이 파일을 고친 PR 은 코드를 고친 PR 이다 — 모든 단계가 돈다.
+
+# 파일 전체
+tests/test_acceptance_m5tb_live.py     # docs/m5tb-workplan.md 의 행 · 실측 보고서 · CHANGELOG
+tests/test_agent_skills.py             # .claude/skills/*/SKILL.md 의 머리말 · korean-writer 에이전트
+tests/test_changelog_pr_links.py       # CHANGELOG 의 PR 링크
+tests/test_ci_release_workflow.py      # CONTRIBUTING 의 릴리스 절
+tests/test_examples.py                 # docs/operating.md · docs/configuration.md 의 예시
+tests/test_local_only.py               # docs/configuration.md · docs/commands*.md · CHANGELOG · PLAN
+tests/test_nowait_e2e.py               # docs/usage*.md · docs/commands*.md · CHANGELOG 의 출력 예시
+tests/test_onboarding_findings.py      # docs/usage*.md · docs/operating.md (test_docs_m5t 의 도우미)
+tests/test_packaging.py                # LICENSE · CHANGELOG · README 를 싣는 `pip wheel .`
+tests/test_release_files.py            # README · CHANGELOG · CONTRIBUTING · LICENSE · docs/operating.md
+tests/test_rust_deps_m5u.py            # PLAN · AGENTS · CONTRIBUTING 의 의존성 문장
+tests/test_scenario_trace.py           # docs/ 의 명세 전부(시나리오 표식)
+tests/test_skill_links.py              # .claude/ · AGENTS · CONTRIBUTING · docs/ 의 링크와 명령
+tests/test_web.py                      # README 와 LICENSE 를 싣는 `pip wheel .`
+tests/test_windows_wsl_holder.py       # docs/usage*.md · docs/operating.md · CHANGELOG
+tests/test_worker_binaries_m5u.py      # docs/configuration.md · PLAN · CHANGELOG
+
+# 파일의 나머지가 느리고 문서를 안 읽는 것 — 읽는 시험만
+# `python -m build` 가 README 와 LICENSE 를 wheel 에 싣는다
+tests/test_client_wheel.py::test_the_wheel_matches_the_release_build_file_for_file
+# 모든 시험 파일(test_docs_*.py 포함)의 import 를 훑는다
+tests/test_conftest_hygiene.py::test_the_chrome_files_are_the_ones_that_bring_in_the_harness
+# PLAN 「서버 API」 표의 경로
+tests/test_pairing_server.py::test_pi20_the_anonymous_writes_are_exactly_the_spec_table
+# docs/m5u-workplan.md §7.4 의 RL 표
+tests/test_rust_worker_m5u.py::test_rw27_every_pr4_cargo_rl_row_has_a_cargo_test_named_after_it
+# docs/configuration.md · CHANGELOG 의 라우트
+tests/test_server_release_versions.py::test_the_routes_are_documented
+# docs/configuration.md · CHANGELOG 의 새 키
+tests/test_skills_templates.py::test_configuration_docs_and_changelog_mention_the_new_keys
+# docs/release-contract.md 의 version 역할
+tests/test_skills_templates.py::test_contract_doc_states_the_version_role

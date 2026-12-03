@@ -387,6 +387,9 @@ def test_pr4_signals_go_only_to_processes_this_harness_started(tmp_path: Path) -
         start = sh("proc_start", str(ours.pid)).stdout.strip()
         assert start, "ps gave no start time"
         assert sh("is_our_proc", str(ours.pid), base, start).returncode == 0
+        # 좁은 터미널 폭(COLUMNS)에서도 명령줄을 자르지 않는다
+        narrow = sh("is_our_proc", str(ours.pid), base, start, extra={"COLUMNS": "20"})
+        assert narrow.returncode == 0
         # 명령줄에 시험 폴더가 없다 — 운영 rcm serve 같은 것
         other_start = sh("proc_start", str(other.pid)).stdout.strip()
         assert sh("is_our_proc", str(other.pid), base, other_start).returncode == 1
@@ -1853,7 +1856,15 @@ def test_pr4_a_busy_port_is_found_without_lsof(tmp_path: Path) -> None:
     # main 은 `lsof` 로만 「포트 사용 중」을 봤다 — lsof 가 없으면 조용히 통과했다
     import socket
 
-    path = "/bin:/usr/bin"
+    # PATH 에는 하네스를 source 할 때 쓰는 도구만 둔다. 배포판은 lsof 를 /usr/bin 에 두므로
+    # 시스템 폴더를 그대로 주면 lsof 가 보인다
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("bash", "sh", "dirname"):
+        real = shutil.which(name, path="/bin:/usr/bin")
+        assert real is not None, name
+        (tools / name).symlink_to(real)
+    path = str(tools)
     assert subprocess.run(["sh", "-c", "command -v lsof"], env={"PATH": path},
                           capture_output=True, check=False).returncode != 0  # fmt: skip
     busy = socket.socket()

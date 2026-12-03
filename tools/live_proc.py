@@ -412,11 +412,12 @@ class Unreadable(Exception):
 
 
 def _ps(pid: int, column: str) -> str:
-    """`LC_ALL=C TZ=UTC ps -p <pid> -o <column>=` 의 출력 그대로. 없는 프로세스면 빈 글
-    (`ps` 는 그때 아무것도 찍지 않고 1 로 끝난다). 못 돌렸으면 `PsFailed`."""
+    """`LC_ALL=C TZ=UTC ps -ww -p <pid> -o <column>=` 의 출력 그대로. 없는 프로세스면 빈 글
+    (`ps` 는 그때 아무것도 찍지 않고 1 로 끝난다). 못 돌렸으면 `PsFailed`. `-ww` 가 없으면 `ps` 는
+    환경의 `COLUMNS` 폭에서 명령줄을 자르고, 잘린 `--config` 는 남의 프로세스로 읽힌다."""
     try:
         out = subprocess.run(
-            [PS_COMMAND, "-p", str(pid), "-o", f"{column}="],
+            [PS_COMMAND, "-ww", "-p", str(pid), "-o", f"{column}="],
             env={**os.environ, **PS_ENV},
             capture_output=True,
             text=True,
