@@ -595,9 +595,9 @@ again within seconds, so `unregister` first when you want it to stay down.
 
 **Not verified.** The task and its restarts were run on Windows 11 with a stand-in for `wsl.exe`.
 With a real distribution the task was registered, stopped and started again, and the distribution
-stayed up on the same process. Not verified yet: a distribution held open over a long job or brought
-back after `wsl --shutdown`, linger starting the worker inside WSL, a restart of Windows, a locked
-screen, sleep, a battery, an account that is not in the Administrators group, and whether a console
+stayed up on the same process. After `wsl --terminate` of a test distribution the task started it
+again in 6 seconds, and linger started the worker. Not verified yet: a distribution held open over a
+long job or brought back after `wsl --shutdown`, a restart of Windows, a locked screen, sleep, a battery, an account that is not in the Administrators group, and whether a console
 window shows for a moment at sign-in.
 
 ## 4. Your first job
