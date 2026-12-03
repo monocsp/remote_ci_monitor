@@ -3651,7 +3651,7 @@
   var NEARBY_REFRESH_MAX_MS = 60000;
   var NEARBY_WINDOW_POLL_MAX_MS = 30000;
   var NEARBY_BACKOFF_FREE = 2;
-  // 답이 오지 않는 요청을 끝내는 시간 — 읽기(목록 · 창)는 짧게, 쓰기(검색 · 연결 · 취소)는 넉넉히.
+  // 답이 오지 않는 요청을 끝내는 시간 — 읽기(목록 · 창)는 짧게, 쓰기(검색 · 연결 · 취소 · 삭제)는 넉넉히.
   // 연결은 서버가 코드 키를 만드느라(scrypt) 읽기보다 오래 걸릴 수 있다
   var NEARBY_READ_TIMEOUT_MS = 10000;
   var NEARBY_WRITE_TIMEOUT_MS = 30000;
@@ -4151,6 +4151,19 @@
     if (d.connected_at !== sent.connected_at) return "changed";
     return deviceRemoving(d) ? "removing" : "notyet";   // mutcheck: web-device-lost-answer-says-removing
   }
+  /** 다이얼로그의 상태 줄. 물을 줄을 그린 때(ask)는 본문이 말하므로 비운다. */
+  function deviceStatusText(phase, res, lang) {
+    if (phase === "ask") return "";
+    return T(lang, "devices.status." + (phase === "missing" ? "gone" : phase), { detail: res ? nearbyErrorText(res, lang) : DASH });
+  }
+  /** 보내는 중에 다이얼로그를 닫은 뒤의 토스트. 그 다이얼로그의 단추나 읽기를 말하지 않는다. `lost` 는 삭제
+      요청의 답을 잃었는가다. 다시 물을 줄이 생겼을 때 서버가 거절한 것인지(아무것도 지우지 않았다) 답을
+      모르는 것인지를 가른다. */
+  function deviceToastText(phase, lost, res, lang) {
+    var key = phase === "ask" || phase === "partial" ? (lost ? "repaired" : "changed") : phase;
+    if (["changed", "repaired", "notyet", "unknown"].indexOf(key) < 0) return deviceStatusText(phase, res, lang);
+    return T(lang, "devices.toast." + key, { detail: res ? nearbyErrorText(res, lang) : DASH });
+  }
   /** 근처 기기 탭의 서버 호출 층 — `makeStoreApi` 와 같은 꼴(`{ok, status, body}`). 시험은
       `window.rcmNearbyApi` 로 통째로 바꿔 끼운다(F43). 답이 오지 않으면 읽기는 10초, 쓰기는 30초 뒤에
       요청을 끊고 `{ok: false, status: 0, timeout: ms}` 로 끝낸다. `clock` 은 시험이 넣는 가짜 시계
@@ -4210,6 +4223,7 @@
     deviceKey: deviceKey, deviceRowHtml: deviceRowHtml, devicesHtml: devicesHtml, deviceUsable: deviceUsable,
     deviceDialogHtml: deviceDialogHtml, deviceGoText: deviceGoText, deviceRemoveBody: deviceRemoveBody,
     deviceCanConfirm: deviceCanConfirm, deviceRemoveAnswer: deviceRemoveAnswer, deviceLostOutcome: deviceLostOutcome,
+    deviceToastText: deviceToastText,
     NEARBY_REFRESH_MAX_MS: NEARBY_REFRESH_MAX_MS, NEARBY_WINDOW_POLL_MAX_MS: NEARBY_WINDOW_POLL_MAX_MS
   };
 
@@ -8873,8 +8887,9 @@
       return !!d && typeof d.name === "string" && deviceKey(d.name) === key;
     })[0];
     if (!dlg || dlg.open || !dev) return;
-    // phase: loading · unread · ask · sending · checking(답을 잃어 목록을 다시 읽는다) · refused ·
-    // gone(목록에서 빠졌다) · missing(서버가 없다고 했다) · removing · removed · notyet · unknown
+    // phase: loading · unread(목록을 못 읽었다) · partial(그 기기의 줄이 모자라다) · ask · sending ·
+    // checking(답을 잃어 목록을 다시 읽는다) · refused · gone(목록에서 빠졌다) · missing(서버가 없다고
+    // 했다) · removing · removed · notyet · unknown
     var d = state.nearby.dialog = { key: key, name: dev.name, phase: "loading", row: null, changed: null, sent: null, res: null };
     renderDeviceDialog();
     dlg.showModal();
@@ -8885,17 +8900,19 @@
     var dlg = $("#device-dialog");
     if (dlg && dlg.open) dlg.close();
   }
-  function changedSince(sent, row) { return row.connected_at !== sent.connected_at ? "repaired" : "jobs"; }
+  function reconnected(was, row) { return row.connected_at !== was.connected_at; }
+  function changedSince(sent, row) { return reconnected(sent, row) ? "repaired" : "jobs"; }
   /** 읽은 목록에서 그 기기의 줄을 다이얼로그에 그린다 — 처음 열 때와, 못 읽다가 읽혔을 때. */
   function readIntoDialog(d, r) {
     var row = r.doc && deviceIn(r.doc, d.name);
-    if (r.doc && !row) d.phase = "gone";
-    else askAbout(d, row, d.sent && row ? changedSince(d.sent, row) : null, r.res);
+    if (!r.doc) { d.phase = "unread"; d.res = r.res; }
+    else if (!row) d.phase = "gone";
+    else askAbout(d, row, d.sent ? changedSince(d.sent, row) : d.row && reconnected(d.row, row) ? "repaired" : null, r.res);
     renderDeviceDialog();
   }
   /** 이 줄로 묻는다. `changed` 는 앞에 물은 줄과 달라진 것 — "repaired"(다시 연결됐다) · "jobs". */
   function askAbout(d, row, changed, res) {
-    if (!deviceUsable(row)) { d.phase = "unread"; d.res = res; return; }
+    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }
     d.row = row; d.changed = changed;
     d.phase = deviceRemoving(row) ? "removing" : "ask";
   }
@@ -8911,18 +8928,17 @@
     var d = state.nearby.dialog;
     var doc = state.nearby.devices;
     if (!d || !doc) return;
-    var here = !!deviceIn(doc, d.name);
-    if (d.phase === "unread" || (d.phase === "gone" && here && !d.row)) { readIntoDialog(d, { doc: doc, res: null }); return; }
+    var row = deviceIn(doc, d.name);
+    var here = !!row;
+    if (d.phase === "unread" || d.phase === "partial" || (d.phase === "gone" && here && !d.row)) { readIntoDialog(d, { doc: doc, res: null }); return; }
     if (d.phase === "ask" || d.phase === "refused") { if (here) return; d.phase = "gone"; }
-    else if (d.phase === "gone") { if (!here) return; d.phase = "ask"; }
-    else if (d.phase === "removing" || d.phase === "notyet" || d.phase === "unknown") settleLost(d, doc);
+    else if (d.phase === "gone") {
+      if (!here) return;
+      // 빠졌다가 돌아왔다. 다시 연결한 것이면 앞의 줄로 묻지 않는다 — 그 작업은 지금 기기의 것이 아니다
+      if (reconnected(d.row, row)) askAbout(d, row, "repaired", null); else d.phase = "ask";
+    } else if (d.phase === "removing" || d.phase === "notyet" || d.phase === "unknown") settleLost(d, doc);
     else return;
     renderDeviceDialog();
-  }
-  function deviceStatusText(d) {
-    if (d.phase === "ask") return "";
-    var key = d.phase === "missing" ? "gone" : d.phase;
-    return tr("devices.status." + key, { detail: d.res ? nearbyErrorText(d.res, L()) : DASH });
   }
   function renderDeviceDialog() {
     var d = state.nearby.dialog;
@@ -8935,7 +8951,7 @@
     changed.innerHTML = changed.hidden ? "" : esc(tr("devices.changed." + d.changed, { clock: deviceClockSeconds(d.row.connected_at, tz(), now()) }))
       + (d.changed === "repaired" && d.row.paired_host ? " · <bdi>" + esc(d.row.paired_host) + "</bdi>" : "");
     $("[data-device-body]").innerHTML = asking ? deviceDialogHtml(d.row, L()) : "";
-    $("[data-device-status]").textContent = deviceStatusText(d);
+    $("[data-device-status]").textContent = deviceStatusText(d.phase, d.res, L());
     var go = $("[data-device-go]");
     var off = !deviceCanConfirm(d.phase);
     if (off && document.activeElement === go) $("[data-device-cancel]").focus();   // 꺼지는 단추가 초점을 잃기 전에
@@ -8949,9 +8965,10 @@
     d.phase = "sending"; d.changed = null; d.res = null;
     renderDeviceDialog();
     // 그 사이 닫았으면 다이얼로그 대신 토스트로 말한다 — 이름에서 방향 바꿈 문자는 뺀다(한 줄 글이라 <bdi> 가 없다)
-    function say() {
-      if (state.nearby.dialog === d) renderDeviceDialog();
-      else toast(d.name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + (d.phase === "ask" ? tr("devices.status.reask") : deviceStatusText(d)));
+    // `close` 이벤트는 닫은 뒤 한 박자 늦게 나므로 열려 있는지도 본다
+    function say(lost) {
+      if (state.nearby.dialog === d && $("#device-dialog").open) renderDeviceDialog();
+      else toast(d.name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + deviceToastText(d.phase, lost, d.res, L()));
     }
     nearbyCall("removeDevice", d.sent).catch(function () { return { ok: false, status: 0, body: null }; }).then(function (res) {
       if (!res) return;   // 토큰 거절 — 다이얼로그는 이미 닫혔다
@@ -8962,21 +8979,21 @@
         d.phase = "checking";
         if (state.nearby.dialog === d) renderDeviceDialog();
         loadDevices().then(function (r) {
-          if (!r) return;
-          settleLost(d, r.doc);
-          say();
+          // 토큰이 관리자 것이 아니게 돼 목록도 못 읽는다 — 지워졌는지 모른다고 말하고 끝낸다
+          if (r) settleLost(d, r.doc); else { d.phase = "unknown"; closeDeviceDialog(); }
+          say(true);
         });
         return;
       }
       if (out === "changed" && deviceIn({ devices: [res.body.device] }, d.name)) {
         askAbout(d, res.body.device, changedSince(d.sent, res.body.device), res);
-      } else d.phase = out === "changed" ? "unread" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
+      } else d.phase = out === "changed" ? "partial" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
       if ((out === "removed" || out === "removing") && state.nearby.dialog === d) {
         closeDeviceDialog();
         state.nearby.dialog = null;
         focusDevice(d.key);
       }
-      say();
+      say(false);
       loadDevices();
     });
   }
