@@ -369,7 +369,8 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 ### Windows (WSL)
 
 rcm does not run on Windows itself. A session on a Windows computer runs rcm inside WSL, as a
-client of a build machine on the network. Started on Windows itself, rcm stops at once with one
+client of a build machine on the network. The same computer can also run jobs, as
+[a worker inside WSL](#a-windows-computer-as-a-worker). Started on Windows itself, rcm stops at once with one
 line and exit 2:
 
 ```
@@ -426,6 +427,101 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    installed, and then `rcm wait --notify` prints one warning line instead. The JSON and the exit
    code do not change. Whether an installed `notify-send` shows anything depends on WSLg (not
    verified).
+
+#### A Windows computer as a worker
+
+The worker inside WSL is the ordinary Linux one. What Windows adds is keeping WSL up: WSL does not
+start with Windows, and [systemd services do not keep a WSL instance
+alive](https://learn.microsoft.com/en-us/windows/wsl/systemd). By default an idle distribution is
+shut down after 15 seconds ([`instanceIdleTimeout`](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)),
+and a running job would go with it. The script
+[`examples/windows/rcm-wsl-worker.ps1`](../examples/windows/rcm-wsl-worker.ps1) registers a Task
+Scheduler task that starts the distribution when you sign in and holds it open.
+
+1. **Ubuntu 24.04 with systemd.** In PowerShell on Windows (installing WSL itself needs an
+   administrator's PowerShell and a restart):
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+   Inside it, `systemctl is-system-running` should say `running` or `degraded`. If it says
+   `offline`, put these lines in `/etc/wsl.conf` and run `wsl --shutdown` on Windows once. That
+   stops every distribution.
+
+   ```ini
+   [boot]
+   systemd=true
+   ```
+
+2. **rcm, inside WSL.** As for a client, then open a new shell:
+
+   ```sh
+   sudo apt update && sudo apt install pipx && pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+3. **Pair it, with `--server`.** The default NAT network passes no multicast, so the worker cannot
+   find the coordinator by itself. Run `rcm pair --worker --pool linux` on the build machine, as in
+   [A second machine](#11-a-second-machine), then inside WSL:
+
+   ```sh
+   rcm setup --role worker --pair --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   The token goes into `worker.toml` inside WSL and nowhere on Windows.
+4. **Start the service.** Run the lines setup printed. One of them is linger, which starts your
+   services when the distribution starts, with nobody logged in to it:
+
+   ```sh
+   sudo loginctl enable-linger $USER
+   systemctl --user status rcm-worker
+   ```
+
+5. **Hold WSL open from Windows.** In PowerShell on Windows, as the user who installed the
+   distribution. It needs no administrator rights. Copy the script out of a clone, or fetch it:
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 register -Distribution Ubuntu-24.04
+   ```
+
+   It checks that the distribution exists and runs systemd, registers the task, reads it back and
+   looks for the process that holds the distribution. When something is missing it says so in one
+   line and exits 1. Running it again updates the task and does not disturb a running job. You can
+   delete the file afterwards; the task does not need it.
+6. **Check it.** On Windows, now and again after a restart and sign-in:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 status -Distribution Ubuntu-24.04
+   wsl -d Ubuntu-24.04 -- systemctl --user status rcm-worker
+   ```
+
+   `status` exits 0 only when the task runs, the distribution is held open and systemd runs in it.
+   It does not look at the worker; the second line does, and so does `rcm machines` on any session.
+7. **Remove it.** This lets WSL shut down, so wait until the worker has no job:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 unregister -Distribution Ubuntu-24.04
+   ```
+
+**What the task survives.** It has no time limit (Task Scheduler stops a task after 72 hours by
+default) and it starts and goes on while a laptop is on battery. When the process that holds the
+distribution dies, it is started again after 5 seconds; when the whole task stops, within about a
+minute.
+
+**What still stops a job.** Sleep and hibernation pause everything, and the coordinator gives a
+job up once its [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) is
+over, so set the computer not to sleep. Signing out, shutting down and restarting end the task, and
+nothing runs until you sign in again: the task runs only while you are signed in. `wsl --shutdown` and `wsl --terminate` kill the job at once; the task then starts the
+distribution again within seconds, so `unregister` first when you want it to stay down.
+
+**Not verified.** The task and its restarts were run on Windows 11 with a stand-in for `wsl.exe`.
+Not verified yet: a real distribution held open over a long job or brought back after
+`wsl --shutdown`, linger starting the worker inside WSL, a restart of Windows, a locked screen,
+sleep, a battery, an account that is not in the Administrators group, and whether a console window
+shows for a moment at sign-in.
 
 ## 4. Your first job
 

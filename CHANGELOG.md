@@ -7,6 +7,17 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **A Windows computer can be a worker through WSL2 and come back when you sign in after a
+  restart.** The worker inside WSL is the ordinary Linux one. The new script
+  `examples/windows/rcm-wsl-worker.ps1` registers, shows and removes a Task Scheduler task that
+  starts the distribution at sign-in and holds it open, because systemd services alone do not keep
+  WSL running. It needs no administrator rights, has no time limit, goes on while on battery, and
+  starts the holder again when it dies. It exits 1 with one line when the distribution does not
+  exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
+  steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
+  Windows is still not supported.
+
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
   needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the

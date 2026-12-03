@@ -355,7 +355,8 @@ chmod 600 ~/.config/rcm/client.toml
 ### Windows (WSL)
 
 rcm 은 Windows 자체에서는 돌지 않는다. Windows 컴퓨터의 세션은 WSL 안에서 rcm 을 돌리고,
-네트워크에 있는 빌드 머신의 클라이언트가 된다. Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고
+네트워크에 있는 빌드 머신의 클라이언트가 된다. 같은 컴퓨터가
+[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터)로 작업을 돌릴 수도 있다. Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고
 종료 코드 2 로 곧바로 멈춘다:
 
 ```
@@ -412,6 +413,101 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    WSL 에는 보통 이것이 깔려 있지 않고, 그러면 `rcm wait --notify` 는 대신 경고 한 줄을 찍는다.
    JSON 과 종료 코드는 바뀌지 않는다. `notify-send` 를 깔았을 때 알림이 뜨는지는 WSLg 에 달려
    있다(확인하지 못했다).
+
+#### 워커로 쓰는 Windows 컴퓨터
+
+WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WSL 을 켜 두는 것이다. WSL 은 Windows 와
+함께 뜨지 않고, [systemd 서비스는 WSL 인스턴스를 살려 두지
+않는다](https://learn.microsoft.com/en-us/windows/wsl/systemd). 놀고 있는 배포판은 기본으로 15초 뒤에
+꺼지고([`instanceIdleTimeout`](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)), 돌던 작업도
+같이 죽는다. 스크립트
+[`examples/windows/rcm-wsl-worker.ps1`](../examples/windows/rcm-wsl-worker.ps1) 은 Windows 에 로그인할 때
+배포판을 띄우고 계속 붙잡아 두는 작업을 작업 스케줄러에 등록한다.
+
+1. **systemd 가 도는 Ubuntu 24.04.** Windows 의 PowerShell 에서 친다. WSL 자체를 처음 깔 때는 관리자
+   PowerShell 과 재시작이 필요하다.
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+   그 안에서 `systemctl is-system-running` 이 `running` 이나 `degraded` 라고 답하면 된다. `offline`
+   이면 `/etc/wsl.conf` 에 아래 줄을 적고 Windows 에서 `wsl --shutdown` 을 한 번 친다. 이 명령은 모든
+   배포판을 멈춘다.
+
+   ```ini
+   [boot]
+   systemd=true
+   ```
+
+2. **WSL 안의 rcm.** 클라이언트와 같다. 깐 뒤 새 셸을 연다.
+
+   ```sh
+   sudo apt update && sudo apt install pipx && pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+3. **`--server` 를 주고 짝짓는다.** 기본 NAT 네트워크는 멀티캐스트를 넘기지 않아서 워커가 코디네이터를
+   스스로 찾지 못한다. [두 번째 컴퓨터](#11-두-번째-컴퓨터)처럼 빌드 머신에서
+   `rcm pair --worker --pool linux` 를 치고, WSL 안에서 아래를 친다.
+
+   ```sh
+   rcm setup --role worker --pair --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   토큰은 WSL 안의 `worker.toml` 에만 들어가고 Windows 쪽에는 남지 않는다.
+4. **서비스를 띄운다.** setup 이 찍은 줄을 그대로 친다. 그 가운데 linger 는 배포판에 아무도 로그인하지
+   않아도 배포판이 뜰 때 내 서비스를 같이 띄운다.
+
+   ```sh
+   sudo loginctl enable-linger $USER
+   systemctl --user status rcm-worker
+   ```
+
+5. **Windows 에서 WSL 을 붙잡는다.** 배포판을 깐 사용자로 Windows 의 PowerShell 에서 친다. 관리자 권한은
+   필요 없다. 스크립트는 받아 둔 저장소에서 복사하거나 아래처럼 내려받는다.
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 register -Distribution Ubuntu-24.04
+   ```
+
+   스크립트는 배포판이 있고 그 안에서 systemd 가 도는지 본 뒤 작업을 등록한다. 그다음 등록한 작업을
+   다시 읽고, 배포판을 붙잡은 프로세스가 있는지 찾는다. 빠진 것이 있으면 한 줄로 말하고 종료 코드 1 로
+   끝난다. 다시 치면 작업을 새로 고치고, 돌던 CI 작업은 건드리지 않는다. 등록한 뒤에는 파일을 지워도
+   된다.
+6. **확인한다.** Windows 에서 지금 한 번, 재시작하고 로그인한 뒤 또 한 번 친다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 status -Distribution Ubuntu-24.04
+   wsl -d Ubuntu-24.04 -- systemctl --user status rcm-worker
+   ```
+
+   `status` 는 작업이 돌고, 배포판이 붙잡혀 있고, 그 안에서 systemd 가 돌 때만 0 으로 끝난다. 워커는
+   보지 않는다. 워커는 둘째 줄이나 아무 세션의 `rcm machines` 로 본다.
+7. **지운다.** 지우면 WSL 이 꺼질 수 있으니 워커에 도는 작업이 없을 때 친다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 unregister -Distribution Ubuntu-24.04
+   ```
+
+**예약 작업이 버티는 것.** 작업 스케줄러는 기본으로 72시간 뒤에 작업을 멈추지만 이 작업에는 시간 제한이
+없다. 노트북이 배터리로 돌 때도 시작하고, 도중에 전원을 뽑아도 멈추지 않는다. 배포판을 붙잡은 프로세스가
+죽으면 5초 뒤에 다시 띄우고, 예약 작업이 통째로 멈추면 1분쯤 안에 다시 띄운다.
+
+**그래도 CI 작업을 멈추는 것.** 절전과 최대 절전은 모든 것을 멈춰 세운다. 코디네이터는
+[disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) 가 지나면 그 작업을
+포기하므로, 컴퓨터가 절전에 들어가지 않게 설정한다. 로그아웃하거나 끄거나 재시작하면 예약 작업이 끝나고,
+다시 로그인할 때까지 아무것도 돌지 않는다. 예약 작업은 로그인해 있는 동안에만 돌기 때문이다.
+`wsl --shutdown` 과 `wsl --terminate` 는 CI 작업을 바로 죽인다. 그 뒤 예약 작업이 몇 초 안에
+배포판을 다시 띄우므로, 꺼 두려면 먼저 `unregister` 를 친다.
+
+**확인하지 못했다.** 예약 작업을 등록하고 되살리는 동작은 Windows 11 에서 가짜 `wsl.exe` 로 확인했다.
+진짜 배포판을 긴 작업 내내 붙잡는지, `wsl --shutdown` 뒤에 다시 띄우는지, WSL 안에서 linger 가 워커를
+띄우는지는 아직 확인하지 못했다. Windows 를 재시작한 뒤, 화면을 잠갔을 때, 절전에서 돌아왔을 때, 배터리로
+돌 때, Administrators 그룹에 없는 계정에서 어떻게 되는지도 마찬가지다. 로그인할 때 콘솔 창이 잠깐
+보이는지도 모른다.
 
 ## 4. 첫 작업
 
