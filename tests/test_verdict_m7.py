@@ -1514,15 +1514,21 @@ def test_r3_1_a_failed_verdict_does_not_open_the_check_gate_of_a_pool_preset(tmp
 
 
 def test_r3_2_the_generation_moves_only_when_the_path_list_really_changed(srv, tmp_path):
-    """검토 2(MED) — 경로 목록이 정말 바뀌었을 때만 세대를 올려 워커가 다음 heartbeat 에 다시 재게
-    한다. 바뀌지 않은 채 다시 재면(되풀이해서 재도) 올리지 않는다 — 올리면 재사용과 기준값이 잠깐
-    모름이 된다. 늘거나 줄면 한 번씩 올린다."""
+    """검토 2(MED) · 4라운드 1 — 경로가 **늘었을 때만**, 그리고 판정이 경로를 쓰는
+    any-capable 프리셋에서만 세대를 올려 워커가 다음 heartbeat 에 다시 재게 한다. 바뀌지 않은 채
+    다시 재거나 경로가 줄기만 하면 올리지 않는다 — 올리면 모든 워커의 보고가 낡아 재사용과
+    기준값이 잠깐 모름이 된다. 풀 프리셋의 경로는 판정이 안 쓰니 늘어도 올리지 않는다."""
     later = tmp_path / "later.sh"
+    pooled = tmp_path / "pooled.sh"
     toml = f"""
 [[presets]]
 name = "late"
 placement = "any-capable"
 argv = ["/bin/sh", "{SERVER_SCRIPT}", "{later}"]
+
+[[presets]]
+name = "poolp"
+argv = ["/bin/sh", "{SERVER_SCRIPT}", "{pooled}"]
 """
     srv.write(toml)
     assert srv.req("POST", "/reload", token="admin")[0] == 200
@@ -1540,10 +1546,10 @@ argv = ["/bin/sh", "{SERVER_SCRIPT}", "{later}"]
     assert app.generation == g1
     later.unlink()
     app.refresh_preset_paths()
-    g2 = app.generation
-    assert g2 != g1
+    assert app.generation == g1, "a path that only left the list moved the generation"
+    pooled.write_text("x")
     app.refresh_preset_paths()
-    assert app.generation == g2
+    assert app.generation == g1, "a pool preset's new path moved the generation"
 
 
 def test_r3_2_a_path_that_left_the_list_does_not_block_and_is_not_reported():
@@ -1719,3 +1725,20 @@ def test_r3_4_the_spec_tells_the_worker_the_os_and_the_role(srv):
     by_name = {p["name"]: p for p in spec["presets"]}
     assert by_name["needy"]["needs_os"] == ["darwin"] and by_name["needy"]["role"] is False
     assert by_name["plain"]["needs_os"] == [] and by_name["plain"]["role"] is False
+
+
+def test_r4_2_numbers_keep_the_digits_the_verdict_used():
+    """4라운드 2 — 글이 판정과 모순되지 않는다: 50.04 % 가 한도 50 을 넘어 「50% busy (max 50%)」로,
+    0.04 GB 가 「0 GB」로 찍히지 않는다. 지수 없이 쓰고 정수는 소수점이 없다."""
+    from remote_ci_monitor.core.render_text import verdict_text
+
+    gpu = verdict_text("gpu_busy", {"max": 50, "util": 50.04}, "ineligible")
+    assert gpu == "GPU 50.04% busy (max 50%)", gpu
+    tiny = verdict_text("disk_short", {"need_gb": 0.04, "free_gb": 0.0}, "ineligible")
+    assert tiny == "disk 0 GB free, needs 0.04 GB", tiny
+    assert verdict_text("disk_short", {"need_gb": 1e-7, "free_gb": 0}, "ineligible").endswith(
+        "needs 0.0000001 GB"
+    )
+    assert verdict_text("disk_short", {"need_gb": 1_000_000, "free_gb": 19.9}, "ineligible") == (
+        "disk 19.9 GB free, needs 1000000 GB"
+    )

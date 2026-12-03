@@ -85,7 +85,8 @@ def test_the_section_states_the_bounds_the_pool_rule_and_the_rollback_note():
     text = CONFIGURATION.read_text(encoding="utf-8")
     assert "up to 1,000,000" in text and "`inf`" in text
     assert "`rcm run --pool`" in text and "a failed check holds it" in text
-    assert "never" in text and "frees" in text
+    flat = " ".join(text.split())
+    assert "A machine with less memory in total than the job needs never frees up" in flat
     assert "remove it before rolling back" in text
     assert "`rcm doctor` shows a preset whose script or repository is missing" in text
 
@@ -103,3 +104,14 @@ def test_the_changelog_and_docs_name_the_changed_placement_mode_and_the_lookup_r
     log = CHANGELOG.read_text(encoding="utf-8")
     assert "`placement.mode`" in docs and "`placement.mode`" in log
     assert "first request that needs it" in docs
+
+
+def test_the_docs_say_when_a_new_path_makes_every_machine_measure_again():
+    """4라운드 — 명령에 나타난 경로 하나가 모든 컴퓨터를 다시 재게 한다: 늘 때만, 판정이 경로를 쓰는
+    any-capable 프리셋에서만, `probe_interval_seconds` 에 한 번까지."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert (
+        "A path that newly appears in the command of an `any-capable` preset makes every machine "
+        "measure again at its next heartbeat, at most once per `probe_interval_seconds`; a path "
+        "that disappears changes nothing."
+    ) in flat
