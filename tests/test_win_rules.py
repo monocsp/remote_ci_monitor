@@ -86,7 +86,7 @@ def test_the_first_folded_pair_names_both_paths():
     # 디렉터리 접두 — 파일 `A` 와 폴더 `a` 는 같은 이름이다
     assert winrules.first_collision(["a/b.png", "A"]) == ("A", "a/b.png")
     # NFC 와 NFD 로 적은 같은 글자
-    assert winrules.first_collision(["\u00e9", "e\u0301"]) == ("\u00e9", "e\u0301")
+    assert winrules.first_collision(["\u00e9", "e\u0301"]) == ("e\u0301", "\u00e9")
     assert winrules.first_collision(["a/b", "a/c", "ab"]) is None
 
 
@@ -94,7 +94,7 @@ def test_the_folded_pair_rule_is_the_artifact_rule():
     """`core/artifacts.py` 의 `collisions` 와 답이 갈리면 한쪽만 거절하는 트리가 생긴다."""
     pool = ["A", "a", "a/b", "A/B", "a/b/c", "ab", "B", "a/B/d", "\u00e9", "e\u0301/x"]
     for size in (1, 2, 3):
-        for paths in itertools.combinations(pool, size):
+        for paths in itertools.permutations(pool, size):
             pairs = artifacts.collisions(paths)
             first = winrules.first_collision(paths)
             assert (first is None) == (pairs == []), paths
