@@ -1280,34 +1280,45 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 #device-dialog h2, #device-dialog [data-device-status] { overflow-wrap: anywhere; min-width: 0; }
 
 /* ── 워커 절 (M12 PR3 §4.7 · §4.10) ──
-   U1 좁은 폭부터(720 이하에서 카드는 두 줄로 접힌다) · U6/U7 표적 44×44(폰 · 터치) · 24×24(그 밖) · touch-action ·
+   U1 좁은 폭부터(720 이하에서 카드는 접힌다: 머리 한 줄 + 한 줄) · U6/U7 표적 44×44(폰 · 터치) · 24×24(그 밖) · touch-action ·
    U8 간격은 4 단위 · U9 굵기 600(이름) / 500(라벨) / 400(메타) · U10 숫자는 tabular-nums · U11 긴 이름은 가운데 말줄임 ·
    U12 카드 테두리는 --line · U13 글리프는 CSS 로 그리고(모양 + 색) 낱말이 따로 있다 · U17 움직임 없음.
+   안내 문장(.board-note)은 잘리지 않게 짧게 쓰고, 상자를 재는 시험이 폭마다 그것을 본다. 줄 높이는 값이 바뀌어도 그대로다 —
+   `#id` 단추는 한 줄에 둘까지, 끊긴 카드의 안내는 두 줄을 미리 잡는다.
    새 클래스는 모두 board- 로 시작한다 — 기존 .pool-h · .hostcard · .wk 는 쓰지 않는다. */
 .board { padding: 12px 16px 16px; }
 .board .s-h { gap: 8px; }
+.board-manage { margin-left: auto; display: inline-flex; align-items: center; min-width: 24px; min-height: 24px; font: 500 12.5px var(--sans); touch-action: manipulation; }
 .board-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .board-alert { padding: 8px 12px; border-radius: 6px; background: var(--bad-soft); color: var(--bad); font-weight: 500; overflow-wrap: anywhere; }
-.board-group { display: grid; gap: 8px; margin-bottom: 12px; min-width: 0; }
-.board-pool, .board-foot { margin: 0; font: 500 12.5px/1.5 var(--sans); color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* 풀마다 한 덩어리 — 워커가 풀마다 한 대면 덩어리가 옆으로 놓여 세로를 아낀다(--n 은 카드 수) */
+.board-groups { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 8px; min-width: 0; }
+.board-group { flex: 1 1 calc(var(--n, 1) * 288px - 8px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; max-width: 100%; }
+.board-pool, .board-foot { margin: 0; font: 500 12.5px/1.5 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
 .board-foot { padding-top: 4px; }
-/* 글 뒤에 `#id` 단추가 오는 줄(풀 머리 · 지정 대기)은 단추를 다음 줄로 내려 보낸다 — 단추가 잘리면 눌리지 않는다. 줄 높이는 단추가 있든 없든 같다 */
-.board-pool, .board-assigned { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 24px; white-space: normal; overflow: visible; }
-.board-t { min-width: 0; max-width: 100%; }
-.board-assigned .board-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-ids { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.board-pool-main, .board-assigned { display: flex; flex-wrap: nowrap; align-items: center; gap: 0 8px; min-height: 24px; overflow: visible; white-space: nowrap; }
+.board-pool-hint { min-height: 18px; font: 400 12px/18px var(--sans); color: var(--muted); }
+.board-pool-bad .board-pool-hint { color: var(--bad); font-weight: 500; }
+/* 글은 모자라면 줄고, `#id` 단추는 줄지 않는다(잘리면 눌리지 않는다). 둘까지라 한 줄이다 */
+.board-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-ids { flex: none; display: inline-flex; align-items: center; gap: 0 8px; }
 .board-more { color: var(--muted); font: 500 12.5px var(--sans); }
+/* 바닥은 종류마다 한 줄. 문장이 길어도 줄을 바꿔 다 보인다 — 줄이 생기고 사라지는 것은 그 종류가 생기고 사라질 때뿐이다 */
+.board-foot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 24px; }
+.board-foot-line .board-t { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.board-foot-bad { color: var(--warn); }
 .board-cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); min-width: 0; }
 .board-card { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-.board-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-.board-name { flex: 1 1 8ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.4 var(--mono); }
+.board-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 24px; min-width: 0; }
+.board-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.4 var(--mono); }
 .board-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font: 500 13px/1.4 var(--sans); white-space: nowrap; }
 .board-word { min-width: 0; }
-.board-chips { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.board-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .board-chips:empty { display: none; }
 .board-chip { display: inline-block; max-width: 100%; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--muted); font: 500 12px/20px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .board-chip[data-chip="here"] { border-color: var(--accent); color: var(--accent); }
 .board-chip[data-chip="paused"] { border-color: var(--warn); color: var(--warn); }
+.board-tag { display: inline-block; vertical-align: middle; margin-right: 4px; padding: 0 8px; border: 1px solid var(--warn); border-radius: 4px; color: var(--warn); font: 500 12px/18px var(--sans); white-space: nowrap; }
 /* 상태 글리프: 모양(채움 · 고리 · 네모 · 마름모)과 색이 둘 다 말한다. 낱말이 옆에 있어 색에만 기대지 않는다 */
 .board-glyph { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: currentColor; color: var(--queued); }
 .board-card[data-state="busy"] .board-glyph { color: var(--accent); }
@@ -1323,7 +1334,10 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .board-line .warn { color: var(--warn); }
 .board-down { color: var(--bad); }
 .board-k { font-weight: 500; color: var(--muted); }
-.board-folded { overflow: visible; text-overflow: clip; color: var(--muted); }
+/* 접힌 카드의 둘째 줄: 도는 작업 하나(모자라면 이름이 줄고) · +N · 기다리는 수(줄지 않는다) */
+.board-folded { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.board-ft { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-fq { flex: none; white-space: nowrap; }
 .board-lane { line-height: 24px; }
 .board .jlink, .board-actions a { touch-action: manipulation; }
 .board .jlink { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; font: 600 12.5px var(--mono); color: var(--accent); background: none; border: 0; cursor: pointer; text-decoration: underline dotted; }
@@ -1333,15 +1347,21 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .board-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; background: none; border: 0; color: var(--muted); cursor: pointer; touch-action: manipulation; }
 .board-chev { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); }
 .board-toggle[aria-expanded="true"] .board-chev { transform: translateY(2px) rotate(-135deg); }
-@media (hover: hover) { .board .jlink:hover, .board-actions a:hover, .board-toggle:hover { text-decoration: underline; } }
-@media (max-width: 720px) { .board-cards { grid-template-columns: minmax(0, 1fr); } }
+@media (hover: hover) { .board .jlink:hover, .board-actions a:hover, .board-manage:hover, .board-toggle:hover { text-decoration: underline; } }
+@media (max-width: 720px) {
+  .board { padding: 12px 12px 16px; }
+  .board-groups { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .board-cards { grid-template-columns: minmax(0, 1fr); }
+  /* 접힌 카드는 낮다: 누를 자리 44px 는 머리 줄 밖으로 넘치게 두어(음수 여백) 줄 높이를 24px 로 지킨다 */
+  .board-card { padding: 8px 12px; }
+}
 /* 손가락이나 좁은 창에서는 누를 자리를 44×44 로 키운다. 이웃과의 간격은 8px 이상 — 좌우 4px 씩 */
 @media (pointer: coarse), (max-width: 720px) {
   .board .jlink { min-width: 44px; min-height: 44px; margin: 0 4px; }
   .board-ids { gap: 0; }
-  .board-pool, .board-assigned { min-height: 44px; gap: 0 8px; }
+  .board-pool-main, .board-assigned { min-height: 44px; gap: 0 8px; }
   .board-lane { line-height: 44px; }
   .board-body { gap: 8px; }
-  .board-actions a { min-width: 44px; min-height: 44px; padding: 0 8px; }
-  .board-toggle { min-width: 44px; min-height: 44px; }
+  .board-actions a, .board-manage { min-width: 44px; min-height: 44px; padding: 0 8px; }
+  .board-toggle { min-width: 44px; min-height: 44px; margin: -10px -10px -10px 0; }
 }
