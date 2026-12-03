@@ -212,6 +212,11 @@ Releases come from `main`, and `main` only takes pull requests from `dev`:
    (a hand-pushed tag starts `Release` through `on: push: tags`). `git push origin v0.1.0` alone
    is a no-op once the tag exists — it prints `Everything up-to-date` and starts nothing.
 
+   The one-line installer `examples/install/rcm-install.sh` is pinned to one release: the release
+   commit replaces `@RCM_VERSION@` in it with `x.y.z`, so the line in the README downloads that
+   release's wheel and no other. `tests/test_docs_m8_install_version.py` fails when the stamp and
+   `__version__` differ, and accepts the unstamped placeholder on `dev`.
+
 The `Release` workflow checks that the tag is on `main` and equals `__version__`, builds the
 sdist and wheel, runs the install smoke on Ubuntu and macOS, and creates the GitHub Release with
 the files and the changelog section as its body. PyPI publishing (trusted publishing, no API

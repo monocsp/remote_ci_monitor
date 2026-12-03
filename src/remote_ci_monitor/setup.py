@@ -449,11 +449,12 @@ def _unread(path: Path, reason: str) -> core.RcmService:
     """읽지 못한 서비스 파일 하나 — 이름이 rcm 같으면 닫는 쪽(`problem`), 분명히 다른 프로그램이면
     경고만(batch 11 MED: rcm 과 무관한 파일 하나가 setup 전체를 막았다)."""
     if unread_may_be_rcm(path):
-        return core.RcmService(path.stem, real_path(path), problem=reason)
+        return core.RcmService(path.stem, real_path(path), problem=reason, entry=path)
     return core.RcmService(
         path.stem,
         real_path(path),
         warning=f"could not read {path} — skipped; if it runs rcm, setup cannot protect it",
+        entry=path,
     )
 
 
@@ -476,13 +477,13 @@ def _rcm_service(path: Path, *, home: Path, root: bool) -> core.RcmService | Non
         named = doctor.looks_like_rcm(doctor.ServiceFile(path=path, label=stem))
         if named or (data is not None and _RCM_BYTES.search(data)):
             reason = f"setup cannot read it ({e.reason})"
-            return core.RcmService(stem, file, (stem,), problem=reason)
+            return core.RcmService(stem, file, (stem,), problem=reason, entry=path)
         return None
     name = sf.label if path.suffix == ".plist" and sf.label else stem
     names = tuple(dict.fromkeys(n for n in (sf.label, stem) if n))
 
     def problem(why: str) -> core.RcmService:
-        return core.RcmService(name, file, names, data=data, problem=why)
+        return core.RcmService(name, file, names, data=data, problem=why, entry=path)
 
     launch = _launch(sf)
     if sum(_runs_rcm(argv, sf.env) for argv in sf.exec_argvs) > 1:
@@ -555,7 +556,7 @@ def _rcm_service(path: Path, *, home: Path, root: bool) -> core.RcmService | Non
             dirs.append(resolved)
         data_dir, others = dirs[0], tuple(dirs[1:])
     return core.RcmService(
-        name, file, names, config, data_dir, venv, checkout, data, data_dirs=others
+        name, file, names, config, data_dir, venv, checkout, data, data_dirs=others, entry=path
     )
 
 
@@ -587,7 +588,9 @@ def scan_services(
                 if isinstance(e, PermissionError):  # 이름으로 가린다(batch 11 MED)
                     out.append(_unread(path, reason))
                 else:
-                    out.append(core.RcmService(path.stem, real_path(path), problem=reason))
+                    out.append(
+                        core.RcmService(path.stem, real_path(path), problem=reason, entry=path)
+                    )
                 continue
             if not regular:
                 continue
@@ -636,6 +639,12 @@ class World:
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
     in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+    #: 설정을 다 쓴 바로 뒤에 계획을 받는 자리 — 한 줄 설치가 무엇을 골랐는지(역할 · 설정 · 라벨 ·
+    #: 서비스 파일) 안다(M8 §4.2 9). 기본은 없다
+    on_written: Callable[[Plan], None] | None = None
+    #: 끝의 보고(파일 목록 · 서비스를 올리는 명령 · 제거 줄)를 찍나 — 등록을 직접 하는 설치
+    #: 프로그램은 끈다. 경고와 짝지은 줄은 끄더라도 나온다
+    report: bool = True
 
 
 def _discover() -> list[Any]:
@@ -2697,6 +2706,13 @@ def advice(plan: Plan, world: World) -> list[str]:
 
 def _report(plan: Plan, world: World) -> None:
     out, err = world.stdout, world.stderr
+    if not world.report:  # 설치 프로그램이 등록 · 안내를 맡는다 — 경고와 짝지은 줄만 남긴다
+        for w in plan.warnings:
+            err.write(f"warning: {w}\n")
+        if plan.pair is not None:
+            err.write(f"{plan.pair.problem or _paired_line(plan.pair)}\n")
+        err.flush()
+        return
     for f in plan.files:
         out.write(f"{f.path}\n")
     out.flush()
@@ -2886,6 +2902,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
         _write(plan)  # ⑤
         if plan.pair is not None:
             plan.pair.written = True
+        if world.on_written is not None:
+            world.on_written(plan)
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:

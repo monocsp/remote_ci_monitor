@@ -2250,14 +2250,8 @@ MUTANTS = (
         # `rcm serve` 가 따라간다 — 서버가 정본이다(§2.3)
         name="m5q-follow-serve-follows",
         path="src/remote_ci_monitor/follow.py",
-        old=(
-            '    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", '
-            '"setup", "pair"}'
-        ),
-        new=(
-            '    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup", '
-            '"pair"}'
-        ),
+        old='        "serve",\n        "worker",\n        "token",\n',
+        new='        "worker",\n        "token",\n',
         tests=("tests/test_follow_rules.py",),
     ),
     Mutant(
@@ -5246,7 +5240,7 @@ MUTANTS = (
         # 읽지 못한 rcm 같은 파일을 rcm 이 아닌 것으로 본다(결정 352, 닫는 쪽)
         name="setup-scan-unreadable-rcm-skipped",
         path="src/remote_ci_monitor/setup.py",
-        old="            return core.RcmService(stem, file, (stem,), problem=reason)\n",
+        old="            return core.RcmService(stem, file, (stem,), problem=reason, entry=path)\n",
         new="            return None\n",
         tests=("tests/test_setup.py::test_b9_352_an_rcm_service_setup_cannot_read_closes",),
     ),
@@ -21747,6 +21741,464 @@ MUTANTS = (
         tests=(
             "tests/test_tool_versions_m8.py::"
             "test_in16_no_reference_while_the_new_config_is_being_settled",
+        ),
+    ),
+    # ── M8 PR3 — 서비스 함수 셋 (docs/m8-workplan.md §4.10 · §7.2) ──
+    Mutant(
+        # 올라간 같은 라벨을 먼저 내리지 않는다 — bootstrap 이 입출력 오류로 실패한다(IN137)
+        name="m8-register-skips-bootout",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '            SYSTEM.run(["launchctl", "bootout", _gui(label)])'
+            "  # 올라간 옛 일은 먼저 내린다\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in137_register_boots_out_a_loaded_label_before_bootstrap",
+        ),
+    ),
+    Mutant(
+        # 끊을 때 disable 한 라벨을 enable 하지 않고 bootstrap 한다 — 다시 올라오지 않는다(IN171)
+        name="m8-register-skips-enable",
+        path="src/remote_ci_monitor/install.py",
+        old='        SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다\n',
+        new="        pass\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in171_launchd_enables_the_label_before_bootstrap",
+        ),
+    ),
+    Mutant(
+        # restart 대신 enable --now — 도는 옛 프로세스가 새 판으로 바뀌지 않는다(IN172)
+        name="m8-register-leaves-the-old-process",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "restart", unit])'
+            "  # 도는 옛 프로세스를 바꾼다\n"
+        ),
+        new='    code, out = SYSTEM.run(["systemctl", "--user", "enable", "--now", unit])\n',
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in172_systemd_enables_then_restarts_instead_of_enable_now",
+        ),
+    ),
+    Mutant(
+        # 안에서 불러도 bootout · 정지를 한다 — 부른 프로세스가 자기 서비스에 죽는다(IN135)
+        name="m8-remove-service-stops-caller",
+        path="src/remote_ci_monitor/install.py",
+        old="    if not from_inside:  # 안에서 부르면 자기를 멈추지 않는다\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in135_removing_from_inside_never_stops_the_caller",
+        ),
+    ),
+    Mutant(
+        # 항목 대신 그 realpath 를 지운다 — dotfiles 의 원본이 사라진다(IN154)
+        name="m8-remove-service-follows-link",
+        path="src/remote_ci_monitor/install.py",
+        old="            os.unlink(entry)  # 항목만 — 링크면 링크만 없어진다\n",
+        new="            os.unlink(os.path.realpath(entry))\n",
+        tests=(
+            "tests/test_install_service_m8.py::test_in154_a_linked_service_entry_loses_only_the_link",
+        ),
+    ),
+    Mutant(
+        # 시스템 자리의 거절을 뺀다 — 남의 서비스를 지운다(IN136)
+        name="m8-remove-service-takes-system-place",
+        path="src/remote_ci_monitor/install.py",
+        old="    if system_place is not None and not mine:  # 시스템 자리는 건드리지 않는다\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in136_a_service_in_the_system_place_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 종료 0 도 다시 띄우는 서비스를 그린다 — 안에서 지운 서비스가 되살아난다(IN138)
+        name="m8-service-restarts-after-exit-0",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='        "KeepAlive": {"SuccessfulExit": False},\n',
+        new='        "KeepAlive": True,\n',
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in138_the_service_files_setup_draws_do_not_restart_after_exit_zero",
+        ),
+    ),
+    Mutant(
+        # 교환의 본체를 M12 의 빈 구현(늘 null)으로 되돌린다 — 링크를 열어도 토큰이 안 생긴다(IN128)
+        name="m8-ticket-kept-as-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (typeof value !== "string" || !LOGIN_TICKET_RE.test(value)) '
+            "return Promise.resolve(null);\n"
+        ),
+        new="      return Promise.resolve(null);\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 교환이 거절되면 저장된 토큰을 지운다 — 링크 하나 잘못 열면 로그인이 풀린다(IN156)
+        name="m8-exchange-failure-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="          if (tok === null) onFail();\n",
+        new='          if (tok === null) { lsSet("rcm.token", null); onFail(); }\n',
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 시험이 끼운 `window.rcmLoginApi` 를 무시한다 — 시험이 늘 진짜 요청을 보낸다(IN156)
+        name="m8-exchange-ignores-test-hook",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (api && typeof api.exchange === "function") {'
+            "   // 시험이 끼운 자리가 먼저다 — 요청을 보내지 않는다\n"
+        ),
+        new="      if (false) {\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 시한 타이머를 뺀다 — 코디네이터가 답하지 않으면 페이지가 영영 기다린다(IN167)
+        name="m8-exchange-no-deadline",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        timer = timers.set(function () { if (ctl) ctl.abort(); finish(null); }, "
+            "LOGIN_EXCHANGE_MS);\n"
+        ),
+        new="        timer = { disabled: true };\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    # ── M8 PR3 — 설치 프로그램의 흐름 (docs/m8-workplan.md §4.1 · §4.2 · §7.2) ──
+    Mutant(
+        # 「됐다」를 기다리지 않고 0 으로 끝낸다(IN27)
+        name="m8-install-exit-0-before-registered",
+        path="src/remote_ci_monitor/install.py",
+        old="        if not _wait_registered(env, config, log_path, label):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_m8.py::test_in27_the_worker_must_register_within_sixty_seconds",
+        ),
+    ),
+    Mutant(
+        # `--code` 를 받는다 — 코드가 프로세스 목록에 남는다(IN29)
+        name="m8-install-takes-a-code-flag",
+        path="src/remote_ci_monitor/install.py",
+        old='    p.add_argument("--remove", action="store_true")\n',
+        new='    p.add_argument("--remove", action="store_true")\n    p.add_argument("--code")\n',
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in29_a_code_or_password_flag_is_a_usage_error_that_writes_nothing",
+        ),
+    ),
+    Mutant(
+        # 다른 rcm 서비스를 보고 거절하는 판정을 뺀다(IN31 · IN98)
+        name="m8-install-over-another-service",
+        path="src/remote_ci_monitor/install.py",
+        old='    if verdict.kind == "refuse":\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_m8.py::test_in31_another_coordinator_service_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 거절하기 전에 설치 자리를 만든다(IN31)
+        name="m8-install-writes-before-refusal",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    state = root_state(env.root)\n"
+            '    verdict = ci.judge_services(env.scan(), marked=state == "marked")\n'
+        ),
+        new=(
+            "    state = root_state(env.root)\n"
+            "    env.root.mkdir(parents=True, exist_ok=True)\n"
+            '    verdict = ci.judge_services(env.scan(), marked=state == "marked")\n'
+        ),
+        tests=(
+            "tests/test_install_m8.py::test_in31_another_coordinator_service_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 표지가 없는데 비어 있지 않은 설치 자리를 그대로 쓴다(IN70)
+        name="m8-install-adopts-unmarked-root",
+        path="src/remote_ci_monitor/install.py",
+        old='            if state == "unmarked":\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in70_a_folder_without_a_marker_is_not_ours_and_stays_as_it_was",
+        ),
+    ),
+    Mutant(
+        # 서버 서비스를 워커로 읽어 넘겨받는다(IN98)
+        name="m8-adopt-coordinator",
+        path="src/remote_ci_monitor/core/install.py",
+        old="    serve, worker = bool(_SERVE_RE.search(data)), bool(_WORKER_RE.search(data))\n",
+        new="    serve, worker = False, True\n",
+        tests=("tests/test_install_m8.py::test_in98_a_standard_label_coordinator_is_not_adopted",),
+    ),
+    Mutant(
+        # 옛 서비스 파일을 옮기지 않고 지운다(IN71)
+        name="m8-adopt-loses-old-service-file",
+        path="src/remote_ci_monitor/install.py",
+        old="    kept.write_bytes(Path(old.file).read_bytes())\n",
+        new="    pass\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in71_an_old_standard_worker_service_is_adopted_without_pairing",
+        ),
+    ),
+    Mutant(
+        # 넘겨받은 서비스를 준비된 사본 없이 서비스 자리에 바로 쓴다(IN175)
+        name="m8-adopted-service-without-a-prepared-copy",
+        path="src/remote_ci_monitor/install.py",
+        old="    staged = _stage(config, label, manager, data)\n",
+        new=(
+            "    staged = core_setup.install_path(label, manager, env.home)\n"
+            "    staged.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    staged.write_bytes(data)\n"
+        ),
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in71_an_old_standard_worker_service_is_adopted_without_pairing",
+        ),
+    ),
+    Mutant(
+        # 워커 서비스가 이미 있는데 `current` 와 서비스를 바꾼다(IN45)
+        name="m8-install-swaps-a-running-worker",
+        path="src/remote_ci_monitor/install.py",
+        old='    if marker.role == "worker" and have_service:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in45_a_newer_line_on_an_installed_worker_leaves_current_and_the_service",
+        ),
+    ),
+    Mutant(
+        # kickstart 반복을 뺀다 — 허용한 뒤에도 워커가 다시 뜨지 않는다(IN105)
+        name="m8-local-network-no-restart",
+        path="src/remote_ci_monitor/install.py",
+        old="            if now >= next_restart:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in105_a_blocked_worker_is_restarted_until_the_allow_arrives",
+        ),
+    ),
+    Mutant(
+        # `--remove` 의 표지 검사를 뺀다(IN100)
+        name="m8-remove-without-marker",
+        path="src/remote_ci_monitor/install.py",
+        old='    marker = read_marker(env.root) if root_state(env.root) == "marked" else None\n',
+        new="    marker = read_marker(env.root) or ci.Marker(root=str(env.root))\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in100_remove_without_a_marker_does_nothing_and_exits_two",
+            "tests/test_install_m8.py::"
+            "test_in100_remove_run_from_the_venv_without_a_marker_does_nothing_either",
+        ),
+    ),
+    Mutant(
+        # setup 이 막힘으로 끝난 뒤 설치 프로그램이 코디네이터 역할로 다시 돌린다(IN81)
+        name="m8-blocked-becomes-main",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        code = env.setup_run(_setup_namespace(args), world)\n"
+            "        if code != 0:\n"
+            "            return code\n"
+        ),
+        new=(
+            "        code = env.setup_run(_setup_namespace(args), world)\n"
+            "        if code != 0 and not args.role:\n"
+            '            args.role = "coordinator-worker"\n'
+            "            code = env.setup_run(_setup_namespace(args), world)\n"
+            "        if code != 0:\n"
+            "            return code\n"
+        ),
+        tests=(
+            "tests/test_install_m8.py::test_in80_in81_the_role_is_never_passed_by_the_installer",
+        ),
+    ),
+    Mutant(
+        # 잠금 파일을 설치 자리 안에 둔다(IN118)
+        name="m8-install-lock-inside-root",
+        path="src/remote_ci_monitor/install.py",
+        old='        return self.home / ".local" / "share" / ci.LOCK_NAME\n',
+        new="        return self.root / ci.LOCK_NAME\n",
+        tests=(
+            "tests/test_install_m8.py::test_in118_the_lock_lives_next_to_the_root_not_inside_it",
+        ),
+    ),
+    Mutant(
+        # `flock` 을 뺀다 — 둘이 동시에 돈다(IN78)
+        name="m8-install-no-lock",
+        path="src/remote_ci_monitor/install.py",
+        old="            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in78_a_second_install_while_one_holds_the_lock_stops_and_writes_nothing",
+        ),
+    ),
+    Mutant(
+        # 설치 자리의 심링크 검사를 뺀다(IN119)
+        name="m8-install-follows-root-symlink",
+        path="src/remote_ci_monitor/install.py",
+        old='            if state == "link":\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_install_m8.py::test_in119_a_root_that_is_a_symlink_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # `current` 를 지운 뒤 새로 만든다 — 없는 순간이 있다(IN120)
+        name="m8-install-current-not-atomic",
+        path="src/remote_ci_monitor/install.py",
+        old='    os.replace(tmp, root / "current")\n',
+        new=(
+            '    (root / "current").unlink(missing_ok=True)\n'
+            '    os.replace(tmp, root / "current")\n'
+        ),
+        tests=("tests/test_install_m8.py::test_in120_current_is_swapped_atomically",),
+    ),
+    Mutant(
+        # 심링크인 옛 판의 realpath 를 지운다(IN121)
+        name="m8-prune-follows-link",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if entry.is_symlink():\n"
+            "            entry.unlink()\n"
+            "        elif entry.is_dir() and _inside(entry, root):\n"
+        ),
+        new=(
+            "        if False:\n"
+            "            entry.unlink()\n"
+            "        elif entry.is_dir():\n"
+            "            shutil.rmtree(os.path.realpath(entry))\n"
+            "        elif False:\n"
+        ),
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in121_pruning_only_unlinks_a_version_that_is_a_link_to_outside",
+        ),
+    ),
+    Mutant(
+        # `.rcm-install-ok` 가 없어도 있는 판 폴더를 믿는다(IN69)
+        name="m8-install-trusts-half-built",
+        path="src/remote_ci_monitor/install.py",
+        old="    if not (vdir / ci.OK_NAME).exists():\n",
+        new="    if not vdir.exists():\n",
+        tests=("tests/test_install_m8.py::test_in69_a_half_built_version_is_rebuilt",),
+    ),
+    Mutant(
+        # `~/.local/bin/rcm` 이 무엇이든 바꾼다(IN72)
+        name="m8-install-replaces-foreign-rcm-link",
+        path="src/remote_ci_monitor/install.py",
+        old="        if not ours:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in72_a_foreign_rcm_link_is_left_alone_and_both_paths_are_named",
+        ),
+    ),
+    Mutant(
+        # PATH 줄을 워커에는 쓰지 않는다(IN131)
+        name="m8-path-line-skips-worker",
+        path="src/remote_ci_monitor/install.py",
+        old="    wrote = _path_line(env, marker)  # 모든 역할에 넣는다",
+        new=(
+            '    wrote = _path_line(env, marker) if marker.role != "worker" else False'
+            "  # 모든 역할에 넣는다"
+        ),
+        tests=(
+            "tests/test_install_m8.py::test_in131_a_worker_on_linux_with_bash_gets_the_same_line",
+        ),
+    ),
+    Mutant(
+        # 표시한 줄이 이미 있는지 보지 않는다(IN131)
+        name="m8-path-line-twice",
+        path="src/remote_ci_monitor/install.py",
+        old="    if ci.PATH_MARK in existing:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_m8.py::"
+            "test_in131_the_path_line_is_written_once_and_removed_with_the_rest_untouched",
+        ),
+    ),
+    Mutant(
+        # 새 서브를 Rust 워커로 짝짓는 것으로 본다(IN143)
+        name="m8-install-default-rust",
+        path="src/remote_ci_monitor/core/install.py",
+        old='WORKER_IMPLEMENTATION = "python"\n',
+        new='WORKER_IMPLEMENTATION = "rust"\n',
+        tests=("tests/test_install_m8.py::test_in143_a_new_worker_is_a_python_worker",),
+    ),
+    Mutant(
+        # 서브의 링크가 로그인 표 대신 토큰을 싣는다(IN129)
+        name="m8-link-carries-the-token",
+        path="src/remote_ci_monitor/install.py",
+        old="    return f\"{cfg.server.rstrip('/')}/#/token/{ticket}\"\n",
+        new="    return f\"{cfg.server.rstrip('/')}/#/token/{cfg.token}\"\n",
+        tests=(
+            "tests/test_install_m8.py::test_in129_a_worker_gets_a_client_token_named_after_itself",
+        ),
+    ),
+    Mutant(
+        # 도는 잡이 있는 코디네이터도 지운다(IN149)
+        name="m8-remove-with-running-jobs",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if marker.role in SERVER_ROLES and config is not None and "
+            "env.jobs_running(config):\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_install_m8.py::test_in149_a_coordinator_with_running_jobs_is_not_removed",
+        ),
+    ),
+    Mutant(
+        # 가드의 설치 프로그램 규칙을 뺀다 — 에이전트가 운영 컴퓨터에서 설치 줄을 돌린다(IN43)
+        name="m8-guard-lets-the-installer-run",
+        path="tools/guard_production.py",
+        old="    if prod.known:\n        installer = _installer_verdict(command)\n",
+        new="    if False:\n        installer = _installer_verdict(command)\n",
+        tests=(
+            "tests/test_guard_install_m8.py::"
+            "test_in43_running_the_installer_is_refused_where_production_is_installed",
+        ),
+    ),
+    Mutant(
+        # `rcm-install.sh` 의 이름을 댄 명령이면 모두 막는다 — 읽기도 막힌다(IN68)
+        name="m8-guard-blocks-reading",
+        path="tools/guard_production.py",
+        old="        head, words = _name(argv[0]), argv[1:]\n",
+        new=(
+            "        head, words = _name(argv[0]), argv[1:]\n"
+            "        if any(INSTALL_SCRIPT in w for w in argv):\n"
+            '            return _installer_deny("names the installer script")\n'
+        ),
+        tests=("tests/test_guard_install_m8.py::test_in68_reading_the_installer_is_allowed",),
+    ),
+    Mutant(
+        # 받은 wheel 의 지문을 API 의 digest 와 견주지 않는다(IN30)
+        name="m8-install-skips-digest",
+        path="examples/install/rcm-install.sh",
+        old='        if [ "$got" != "$want" ]; then\n',
+        new="        if false; then\n",
+        tests=(
+            "tests/test_install_script_m8.py::"
+            "test_in30_a_wheel_that_does_not_match_the_digest_stops_everything",
+        ),
+    ),
+    Mutant(
+        # 자산 주소의 앞부분 검사를 뺀다 — 다른 곳의 파일을 받는다(IN75)
+        name="m8-install-takes-any-asset-url",
+        path="examples/install/rcm-install.sh",
+        old='    if not url.startswith(prefix) or not digest.startswith("sha256:"):\n',
+        new='    if not digest.startswith("sha256:"):\n',
+        tests=(
+            "tests/test_install_script_m8.py::"
+            "test_in75_an_asset_from_another_address_is_never_requested",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──

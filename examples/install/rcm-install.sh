@@ -1,0 +1,181 @@
+#!/bin/sh
+# rcm-install.sh — 한 줄로 rcm 을 이 컴퓨터에 깐다 (M8, docs/m8-workplan.md §4.1 · §4.2).
+#
+#   curl --proto '=https' --tlsv1.2 -fsSL <이 릴리스의 주소>/rcm-install.sh | sh
+#
+# 이 스크립트가 하는 일은 받아서 확인하고 넘기는 데까지다. 설정 · 서비스 · 관리자 권한은 받은 wheel 안의
+# Python 코드(`remote_ci_monitor.install`)가 맡는다. 순서:
+#   1. root 가 아니어야 한다.  2. WSL 안이면 Windows 설치 줄을 가리킨다.
+#   3. 임시 폴더(0700)를 만들고 어떻게 끝나든 지운다.  4. Python 3.11.4 이상을 찾는다.
+#   5. 이 릴리스의 wheel 을 받아 GitHub 가 알려 주는 지문과 견준다.
+#   6. 그 wheel 위에서 도는 Python 에 자식 프로세스로 넘기고 그 종료 코드로 끝난다.
+#
+# 본문 전체가 함수이고 마지막 줄만 `main "$@"` 다 — 파이프로 받다가 끊겨도 아무 명령도 돌지 않는다.
+# 받은 것을 `exec` 로 바꾸지 않는다: 그래야 trap 이 늘 임시 폴더를 지운다.
+# 출력은 영어다. 릴리스 커밋이 아래 RCM_VERSION 의 값을 찍는다(결정 575).
+
+RCM_VERSION="@RCM_VERSION@"
+RCM_REPO="monocsp/remote_ci_monitor"
+RCM_API="https://api.github.com/repos/${RCM_REPO}/releases/tags"
+RCM_DOWNLOAD="https://github.com/${RCM_REPO}/releases/download"
+RCM_TMP=""
+
+say() { printf '%s\n' "$*" >&2; }
+
+die() {
+    code="$1"
+    shift
+    say "rcm-install: $*"
+    exit "$code"
+}
+
+cleanup() {
+    if [ -n "$RCM_TMP" ] && [ -d "$RCM_TMP" ]; then
+        rm -rf "$RCM_TMP"
+    fi
+}
+
+# 1 단계 — root 로는 깔지 않는다. 사용자의 서비스 · 홈에 깔기 때문이다.
+check_not_root() {
+    if [ "$(id -u)" = "0" ]; then
+        die 2 "rcm-install must not run as root — run it as the user who will use rcm"
+    fi
+}
+
+# 2 단계 — WSL 안이면 Windows 쪽 설치 줄이 맞다. `--server` 를 준 한 번 실행은 통과한다.
+check_not_wsl() {
+    proc="${RCM_INSTALL_PROC_VERSION:-/proc/version}"
+    if [ -r "$proc" ] && grep -qi microsoft "$proc" 2>/dev/null; then
+        for word in "$@"; do
+            if [ "$word" = "--server" ]; then
+                return 0
+            fi
+        done
+        say "rcm-install: this is WSL — install the worker from Windows with install-rcm-worker.ps1"
+        say "(see docs/windows.md); or pass --server <url> to install inside WSL"
+        exit 2
+    fi
+}
+
+# 4 단계 — hashlib.scrypt · venv · ensurepip 가 있는 Python 3.11.4 이상.
+python_ok() {
+    "$1" -I -c 'import sys, hashlib, venv, ensurepip
+hashlib.scrypt
+sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)' >/dev/null 2>&1
+}
+
+find_python() {
+    for name in python3.13 python3.12 python3.11 python3; do
+        path=$(command -v "$name" 2>/dev/null) || continue
+        # macOS 의 /usr/bin/python3 는 Command Line Tools 의 shim 이다 — 절대 실행하지 않는다
+        if [ "$(uname -s)" = "Darwin" ] && [ "$path" = "/usr/bin/python3" ]; then
+            continue
+        fi
+        if python_ok "$path"; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 5 단계 — 릴리스 JSON 에서 wheel 의 주소와 지문을 읽는다. 이름은 정확히 맞아야 하고 주소는 이
+# 릴리스의 내려받기 폴더로 시작해야 한다. 출력: "<주소> <sha256>"
+read_release() {
+    "$1" -I -c '
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+name, prefix = sys.argv[2], sys.argv[3]
+for a in doc.get("assets") or []:
+    if a.get("name") != name:
+        continue
+    url, digest = a.get("browser_download_url") or "", a.get("digest") or ""
+    if not url.startswith(prefix) or not digest.startswith("sha256:"):
+        sys.exit(3)
+    print(url, digest[len("sha256:"):])
+    sys.exit(0)
+sys.exit(4)
+' "$2" "$3" "$4"
+}
+
+sha256_of() {
+    "$1" -I -c '
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+' "$2"
+}
+
+fetch() {
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$2" "$1"
+}
+
+main() {
+    wheel=""
+    pass=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wheel)
+                [ $# -ge 2 ] || die 2 "--wheel needs a file"
+                wheel="$2"
+                shift 2
+                ;;
+            *)
+                pass="$pass $(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")"
+                shift
+                ;;
+        esac
+    done
+    # 위 반복이 인자를 따옴표로 싸 모았다 — 다시 풀어 `set --` 로 되돌린다
+    eval "set -- $pass"
+
+    check_not_root
+    check_not_wsl "$@"
+
+    case "$RCM_VERSION" in
+        "" | "@"*)
+            die 1 "this copy was not stamped by a release — use the script from a release page"
+            ;;
+    esac
+
+    RCM_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rcm-install.XXXXXX") || die 1 "cannot make a temporary folder"
+    chmod 700 "$RCM_TMP"
+    trap cleanup EXIT INT TERM HUP
+
+    py=$(find_python) || die 1 "no Python 3.11.4 or newer with scrypt and venv was found — install one and run this line again"
+
+    if [ -n "$wheel" ]; then
+        [ -f "$wheel" ] || die 1 "no such wheel: $wheel"
+        say "test wheel $wheel: digest not checked"
+    else
+        tag="v${RCM_VERSION}"
+        name="remote_ci_monitor-${RCM_VERSION}-py3-none-any.whl"
+        fetch "${RCM_API}/${tag}" "$RCM_TMP/release.json" || die 1 "cannot download the release information for ${tag}"
+        found=$(read_release "$py" "$RCM_TMP/release.json" "$name" "${RCM_DOWNLOAD}/${tag}/") \
+            || die 1 "the release ${tag} has no ${name} from ${RCM_DOWNLOAD}/${tag}/ — nothing was installed"
+        url=${found%% *}
+        want=${found##* }
+        wheel="$RCM_TMP/$name"
+        fetch "$url" "$wheel" || die 1 "cannot download ${name}"
+        got=$(sha256_of "$py" "$wheel") || die 1 "cannot read the downloaded wheel"
+        if [ "$got" != "$want" ]; then
+            die 1 "the downloaded wheel does not match this release's checksum — nothing was installed"
+        fi
+    fi
+
+    # 터미널이 있으면 거기서 읽는다. 없으면 /dev/null — `curl … | sh` 의 stdin 은 이 스크립트 자신이다
+    if (: </dev/tty) 2>/dev/null; then
+        input=/dev/tty
+    else
+        input=/dev/null
+    fi
+    "$py" -I -c '
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from remote_ci_monitor import install
+sys.exit(install.bootstrap(sys.argv[2:], wheel=pathlib.Path(sys.argv[1])))
+' "$wheel" "$@" <"$input"
+    code=$?
+    exit "$code"
+}
+
+main "$@"

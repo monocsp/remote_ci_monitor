@@ -190,6 +190,27 @@ of a key bumps that number and is listed here.
   `RCM_TRIAL=1`; the build machine's copy is the one you installed. Queue rows and job documents
   gain `trial_of`. A server without `[[probes]]` repeats one trial a day on a proven computer. See
   [Proving another computer](docs/configuration.md#proving-another-computer-trial-runs).
+- **One-line install for macOS and Linux (`examples/install/rcm-install.sh`), and `rcm web`.** The
+  script is pinned to one release: it refuses root and WSL (without `--server`), finds Python
+  3.11.4 or newer, downloads that release's wheel only from the release's own download address,
+  checks its SHA-256 against the digest GitHub reports, and hands it to the Python code inside as a
+  child process (never `exec`, so its temporary folder is always removed). The Python side
+  (`remote_ci_monitor.install`) keeps its files in `~/.local/share/rcm-install/` behind a marker
+  file and a lock that lives next to that folder, builds a virtual environment per version, swaps
+  `current` atomically, runs `rcm setup` without a role (so the coordinator search and the
+  first-machine rule decide), registers the service, waits 60 seconds for the worker to register
+  (macOS: up to 5 minutes while Local Network is not allowed, restarting the worker every 30
+  seconds), prints a one-time sign-in link and puts `~/.local/bin` on PATH with one marked line.
+  It refuses services it did not install (a coordinator, a source checkout, several) before it
+  writes anything, takes over one `pipx` worker service under the standard label (keeping the old
+  file), and `--remove` undoes it (configs and data stay; a coordinator with running jobs
+  refuses). `rcm web [--config PATH]` prints a new sign-in link for this computer. The page now
+  swaps the link's ticket for a token itself (8-second limit; a link that cannot be used opens the
+  token box and says so). `install.register_service`, `restart_service` and `remove_service` are
+  the service functions other features call: launchd re-enables a label before it is loaded again,
+  systemd restarts instead of `enable --now`, and a service entry that is a link loses only the
+  link. The release guard refuses running the installer on a machine that runs production (reading
+  it is fine).
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

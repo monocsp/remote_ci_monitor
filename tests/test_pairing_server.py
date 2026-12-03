@@ -133,7 +133,7 @@ def test_pi28_an_older_build_refuses_a_newer_database_and_does_not_change_it(tmp
 
 def test_pi28_the_guard_still_opens_the_database_only_for_rcm_token():
     text = (ROOT / "tools" / "guard_production.py").read_text()
-    assert 'DB_OPENING = frozenset({"token"})' in text
+    assert 'DB_OPENING = frozenset({"token", "web"})' in text
 
 
 # ── 토큰 칸 · token_pair_id(F2 · F65) ──────────────────────────────────────

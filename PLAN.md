@@ -487,6 +487,7 @@ label = ""                          # 비면 "<토큰 이름>@<호스트명>"
 | `rcm jobs [--mine] [--state S] [--ref REF]` · `rcm logs ID [--follow]` · `rcm cancel ID` · `rcm presets` | 큐·로그·취소·프리셋. 한 줄에 `<ref\|branch> @<짧은 sha>` 를 싣고 `--ref` 는 그 값이 들어간 잡만 남긴다(M5h). `--mine` 은 요청자와 합류자 둘 다. 합류자의 `cancel` 은 자기 대기만 뺀다 |
 | `rcm pause` · `rcm resume` | 큐 정지·재개(admin 토큰). `POST /pause`·`/resume` |
 | `rcm serve [--config] [--bind] [--port] [--data-dir]` · `rcm check` · `rcm token add\|list\|revoke` · `rcm version` | 서버·셋업·토큰 |
+| `rcm web [--config]` | 이 컴퓨터로 로그인되는 웹 링크 하나를 찍는다(한 번 쓰는 표, 토큰 아님 · M8) |
 
 **`rcm run` 흐름**: ① 프리셋·입력을 서버 스키마로 검증(`GET /api/status.presets`, 실패면 서버에 안 보내고 종료 2) ② `tree` 면 스냅샷 규칙으로 파일 목록·`tree_hash` 계산 ③ `POST /jobs` → 합류면 업로드 생략 ④ `PUT …/tree` 업로드(진행률 stderr) ⑤ `rcm wait`. `--no-wait` 면 ③/④ 뒤 **순번·ETA 를 한 번 조회해**(`GET /jobs/{id}`) stderr 한 줄(`submitted job #155 queued · 3rd in line · wait 4m 12s · eta 16:02 · <url>`)과 stdout JSON(`state`·`position`·`reason`·`ahead_job_id`·`blocked_by`·`estimate`)을 찍고 0 으로 끝난다(제출 성공 ≠ 잡 성공 — JSON 의 `state` 를 보라). 그 조회가 실패해도 **0** 이다 — 「제출됐다」는뜻이지 「조회됐다」가 아니다. 명세 `docs/nowait-workplan.md`.
 
@@ -584,11 +585,13 @@ src/remote_ci_monitor/
   hostsample.py                # 샘플러 스레드(명령 실행·파일 읽기 → hostparse)
   server.py                    # ThreadingHTTPServer · 라우트 · 인증 · SSE · hardening
   client.py                    # 세션 쪽: 스냅샷 tar 만들기 · 제출 · 업로드 · SSE/폴링 wait
+  install.py                   # 한 줄 설치의 Python 쪽: 표지 · 잠금 · 넘겨받기 · 서비스 함수 셋 · `rcm web` 링크 (M8)
+  core/install.py             # 그 순수 규칙: 표지 모양 · 서비스 판정 · 줄 글 · PATH 줄 (M8)
   web/                         # index.html · app.js · style.css
 tests/  fixtures/ · test_*.py
 examples/
   server.toml                  # 프리셋 예시(ok / gate / gate-fast / qa-smoke · 주석으로 [[repos]]·deploy). 참고 팀 전용 예시 파일은 두지 않는다(이식성)
-  client.toml · session/ci-gate.sh · launchd/ · systemd/
+  client.toml · session/ci-gate.sh · launchd/ · systemd/ · install/rcm-install.sh(한 줄 설치, M8)
 scripts/mutcheck.py · scripts/smoke_install.sh · Dockerfile · CHANGELOG.md · LICENSE
 docs/reviews/
 ```

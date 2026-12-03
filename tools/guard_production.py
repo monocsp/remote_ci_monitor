@@ -168,11 +168,11 @@ SERVICE_WORDS = ("com.remote-ci-monitor", "rcm-server", "rcm-worker")
 DOCS = "docs/operating.md (Upgrade → From a git checkout)"
 #: 운영 데이터 디렉터리 안의 DB 를 **여는** rcm 하위 명령(M5i 결정 75). `token` 은 `list` 도
 #: Store 를 열어 마이그레이션하므로 전부 쓰기다. `gc --dry-run --config` 는 사본 위에서 돌아 허용.
-DB_OPENING = frozenset({"token"})
+DB_OPENING = frozenset({"token", "web"})
 #: 열면서 옛 DB 를 마이그레이션하는 하위 명령(사건 6f). `gc` 는 넣지 않는다 — `gc --dry-run
 #: --config` 는 임시 사본 위에서 돌고(결정 73), 나머지 `gc` 는 서버에 HTTP 로 부탁할 뿐 DB 를
 #: 열지 않는다(`cli.cmd_gc`).
-MIGRATING = frozenset({"serve", "worker", "token"})
+MIGRATING = frozenset({"serve", "worker", "token", "web"})
 #: 명령 앞에 붙이면 마이그레이션이 의도라는 뜻이다.
 ALLOW_MIGRATE = "RCM_ALLOW_MIGRATE"
 DB_FILE = "rcm.sqlite3"
@@ -1088,6 +1088,10 @@ def _bash_verdict(
     쓴다. 아니면 「cannot judge」 로 막고, 조각 판정도 막는 글이면 그 까닭을 덧붙인다. 조각
     판정은 그물 안이든 밖이든 모든 조각을 본다 — here-document 몸의 줄도 건너뛰지 않는다(P3
     5라운드)."""
+    if prod.known:
+        installer = _installer_verdict(command)
+        if installer is not None:
+            return installer
     net = prod.known and _rcmw_net(command)
     gate = _rcmw_plain(command) if net else None  # mutcheck: m5u-guard-rcmw-not-simple
     if prod.known and _setup_net(command):
@@ -1099,6 +1103,53 @@ def _bash_verdict(
     if gate is not None:
         return _rcmw_cannot_judge(gate, prod, verdict)
     return verdict
+
+
+#: 한 줄 설치 프로그램(M8 §4.12) — 운영 설치가 있는 컴퓨터에서 실행하는 명령을 막는다
+INSTALL_SCRIPT = "rcm-install.sh"
+INSTALL_MODULE = "remote_ci_monitor.install"
+INSTALL_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+INSTALL_FETCHERS = frozenset({"curl", "wget"})
+
+
+def _installer_verdict(command: str) -> Verdict | None:
+    """설치 프로그램을 **실행하는** 명령 넷: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
+    검사라 통과) · 그 경로가 명령 낱말 · `curl`/`wget` 으로 받아 셸에 넘김 · `python -m
+    remote_ci_monitor.install`(`--remove` 포함). 이름을 대거나 읽기만 하는 명령은 통과한다. 허용하는
+    길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
+    fetched = shell_waits = False
+    for segment in _split_segments(command):
+        argv = _argv(segment)
+        if not argv:
+            continue
+        head, words = _name(argv[0]), argv[1:]
+        if head.endswith(INSTALL_SCRIPT):
+            return _installer_deny("runs the installer script")
+        if head in INSTALL_SHELLS:
+            names = [w for w in words if INSTALL_SCRIPT in w]
+            options = [w for w in words if w.startswith("-") and INSTALL_SCRIPT not in w]
+            if names and options != ["-n"]:
+                return _installer_deny("hands the installer script to a shell")
+            if not names:
+                shell_waits = True
+        if head in INSTALL_FETCHERS and any(INSTALL_SCRIPT in w for w in words):
+            fetched = True
+        if head.startswith("python") and "-m" in words:
+            at = words.index("-m")
+            if at + 1 < len(words) and words[at + 1] == INSTALL_MODULE:
+                return _installer_deny("runs the installer module")
+    if fetched and shell_waits:
+        return _installer_deny("pipes the installer script into a shell")
+    return None
+
+
+def _installer_deny(what: str) -> Verdict:
+    return Verdict(
+        "deny",
+        f"This {what}: the installer registers an rcm service and changes this computer's rcm "
+        "install, and this machine is the build machine that runs production. Agents never run "
+        f"the installer here (reading it is fine: cat, sh -n, shellcheck, git diff). See {DOCS}.",
+    )
 
 
 def _segments_verdict(

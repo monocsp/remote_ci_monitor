@@ -191,6 +191,41 @@ setup 은 마지막 줄 바로 앞에 자기 경로가 든 `to remove: …` 줄�
 하나는 `rcm token revoke NAME` 으로 폐기한다. rcm 자체는 `pipx uninstall remote-ci-monitor` 로
 지운다.
 
+## 한 줄 설치 (macOS · Linux)
+
+`examples/install/rcm-install.sh` 는 한 사용자의 rcm 설치와 설정을 한 번에 한다. 릴리스 하나에 고정돼
+있다. 그 릴리스의 wheel 을 받아 GitHub 가 알려 주는 지문(digest)과 견준 뒤에야 안의 Python 코드에
+넘긴다. root 로는 돌지 않고 스스로 암호를 묻지 않는다(암호가 필요한 단계는 뒤에 오고 한 번만 묻는다).
+rcm 을 쓸 사용자로 실행한다.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL <그 릴리스의 rcm-install.sh 주소> | sh
+```
+
+차례는 이렇다. Python 3.11.4 이상을 찾는다(macOS 의 Command Line Tools 껍데기는 실행하지 않는다).
+wheel 을 받아 확인한다. `~/.local/share/rcm-install/` 아래에 가상 환경을 만든다. 역할 없이 `rcm setup`
+을 돌린다(같은 망의 코디네이터를 찾고, 아무도 답하지 않으면 이 컴퓨터가 메인이 된다). 서비스를 등록하고
+워커가 등록될 때까지 기다린다. 로그인 링크를 찍고 셸의 시작 파일에 `~/.local/bin` 을 PATH 에 넣는 한
+줄(`# added by rcm-install` 표시)을 더한다.
+
+- 이 설치가 깔지 않은 서비스는 가져가지 않는다. 코디네이터 서비스, 소스 체크아웃에서 도는 서비스,
+  서비스가 여럿인 컴퓨터는 아무것도 쓰기 전에 멈춘다(종료 1 또는 2). `pipx` 로 깐 표준 라벨의 워커
+  서비스 하나는 넘겨받는다. 그 파일은 `~/.local/share/rcm-install/adopted-services/` 에 남고 설정은
+  그대로 쓴다.
+- 같은 줄을 다시 실행해도 안전하다. 멈춘 데서 이어 가고, 이미 깔린 워커에서는 서비스를 건드리지
+  않는다(워커는 코디네이터의 버전을 스스로 따라간다). 설치는 한 번에 하나만 돌고 잠금은
+  `~/.local/share/rcm-install.lock` 이다.
+- 플래그는 `--role`, `--server`, `--pair`, `--pool`, `--lanes`, `--bind`, `--remove` 다. 스크립트는
+  시험과 오프라인용으로 `--wheel FILE` 도 받는다(지문 확인을 건너뛰고 그렇다고 말한다). 코드 · 암호 ·
+  토큰을 받는 플래그는 없다.
+- `--remove` 는 서비스, `~/.local/bin/rcm` 링크, PATH 줄, 설치 폴더를 지운다. 설정과 데이터는 남는다.
+  도는 잡이 있는 코디네이터는 거절한다. 먼저 멈춘다.
+
+로그인 링크는 `http://<코디네이터>:<포트>/#/token/lt-…` 꼴이다. 토큰이 아니라 10분 동안 이 컴퓨터에서만
+한 번 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 `rcm web` 을 실행하면 새 링크를 찍는다.
+워커나 클라이언트에서는 `<이 컴퓨터>-web` 이라는 client 토큰이 들어가고, 이 컴퓨터 자신의 토큰이
+폐기되면 같이 쓸 수 없게 된다.
+
 ## 1. 준비물
 
 - 켜 둔 채로 두는 **빌드 머신** 한 대. Mac 이나 Linux, Python 3.11.4 이상.
