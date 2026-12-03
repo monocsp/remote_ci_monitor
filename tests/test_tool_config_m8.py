@@ -291,3 +291,102 @@ def test_in94_the_captures_the_guide_and_the_catalog_use_still_load(tmp_path):
     ):
         cfg = load(tmp_path, f"version_capture = '{pattern}'")
         assert cfg.tools[-1].version_capture == pattern
+
+
+# ══ 격리 검토 2라운드(batch-3) ═══════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "arch",
+        "xcrun",
+        "caffeinate",
+        "script",
+        "ssh",
+        "ash",
+        "mksh",
+        "pwsh",
+        "pypy3",
+        "pypy",
+        "php",
+        "php8.2",
+        "nodejs",
+        "gtimeout",
+        "gnice",
+        "chroot",
+        "ionice",
+        "/usr/bin/ARCH",
+    ],
+)
+def test_in94_more_programs_that_start_other_programs_are_refused(program):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem([program, "x"], frozenset()), program
+
+
+@pytest.mark.parametrize("flag", ["--to-command=sh", "--TO-COMMAND=x", "--use-compress-program=x"])
+def test_in94_tar_may_not_run_a_program(flag):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem(["tar", "-xf", "a.tar", flag], frozenset())
+    assert tool_argv_problem(["tar", "-xf", "a.tar"], frozenset()) is None
+
+
+@pytest.mark.parametrize("program", ["ruby-build", "ruby-install", "perlbrew", "rubygems"])
+def test_in94_installers_named_like_an_interpreter_pass_again(program):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem([program, "install", "x"], frozenset()) is None
+
+
+@pytest.mark.parametrize("program", ["perl", "perl5", "perl5.34", "ruby", "ruby3.2", "Ruby3.2"])
+def test_in94_the_interpreter_name_alone_or_with_a_version_is_still_refused(program):
+    from remote_ci_monitor.config import tool_argv_problem
+
+    assert tool_argv_problem([program, "x"], frozenset()), program
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(aa?)+b",  # 반복 안의 `?`
+        "(?:a?){40}(a{40})c",  # 고정 반복 안의 `?`
+        "(a)a*a*a*a*b",  # 바뀌는 반복이 너무 많다
+        "(.*).*.*.*.*x",
+        "([0-9]+(?:\\.[0-9]+)*)",  # 평범하지만 반복 안의 반복이다
+    ],
+)
+def test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused(
+    tmp_path, pattern
+):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value) and "backtrack" in str(e.value)
+    assert "([0-9][0-9.]*)" in str(e.value)  # 대신 쓸 꼴을 알려 준다
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r'"frameworkVersion": "([0-9][0-9.]*)"',
+        r"Python ([0-9]+\.[0-9]+)",
+        r"^v([0-9]+)\.",
+        r'version "([0-9]+)',
+        r"(\d+\.\d+\.\d+)",
+        r"Xcode ([0-9.]+)",
+        r"Docker version ([0-9]+\.[0-9]+\.[0-9]+)",
+        r"^.*?([0-9]+\.[0-9]+)",
+        r"(?i)java ([0-9]+)",
+    ],
+)
+def test_in94_the_ordinary_version_patterns_still_load(tmp_path, pattern):
+    cfg = load(tmp_path, f"version_capture = '{pattern}'")
+    assert cfg.tools[-1].version_capture == pattern
+
+
+def test_in94_a_huge_repeat_count_is_a_config_error_naming_the_tool(tmp_path):
+    # Opus F6: `OverflowError` 가 아니라 도구 이름을 댄 `ConfigError`
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, "version_capture = '(a{99999999999999999999})'")
+    assert TOOL in str(e.value) and "version_capture" in str(e.value)

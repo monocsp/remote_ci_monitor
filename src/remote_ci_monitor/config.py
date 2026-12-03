@@ -1153,6 +1153,8 @@ TOOL_TEXT_MAX = 300
 TOOL_STEPS_MAX = 8
 TOOL_STEP_WORDS_MAX = 32
 VERSION_CAPTURE_MAX = 120
+#: 한 패턴이 가질 수 있는 바뀌는 반복(`+` `*` `?` `{m,n}`)과 갈래의 수. 늘어서도 차수만큼 느려진다
+VERSION_CAPTURE_CHANGING_MAX = 3
 #: `{version}` 자리에 들어갈 값의 꼴 — 맨 앞의 `-` 와 공백을 막는다(M8 §4.4, IN91)
 TOOL_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$")
 VERSION_PLACEHOLDER = "{version}"
@@ -1186,9 +1188,24 @@ STEP_REFUSED_PROGRAMS = frozenset(
         "stdbuf",
         "setsid",
     }
+) | frozenset(
+    # 검토 2라운드(N12): 다른 프로그램을 띄우는 것 · 셸 · 해석기가 더 있다. 이름 목록으로 다 막지는
+    # 못한다 — 이 설정은 서버 주인이 쓰는 것이고 그 신뢰가 바탕이다(docs/configuration.md)
+    "arch xcrun caffeinate script ssh ash mksh pwsh php nodejs gtimeout gnice chroot ionice".split()
 )
-#: 판 번호가 붙은 해석기(`perl5.34` · `ruby3.2` · `python3.13`)를 한 번에 막는 이름의 앞부분
-STEP_REFUSED_PREFIXES = ("python", "perl", "ruby")
+#: 판 번호가 붙은 `python*` · `pypy*` 는 앞부분만 보고 막는다
+STEP_REFUSED_PREFIXES = ("python", "pypy")
+#: `perl5.34` · `ruby3.2` · `php8.2` 는 이름과 숫자 판만 막는다(`ruby-build` · `perlbrew` 는 통과)
+STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)[0-9.]*$")
+#: `tar` 가 다른 프로그램을 돌리게 하는 옵션
+STEP_TAR_PROGRAM_FLAGS = (
+    "--to-command",
+    "--use-compress-program",
+    "--checkpoint-action",
+    "--rsh-command",
+    "--info-script",
+    "--new-volume-script",
+)
 #: 명령줄에 준 코드를 바로 돌리는 플래그 — 설정이 기술하지 않는 해석기까지 막는다.
 #: `--eval=…` · `--command=…` 꼴도 같다
 STEP_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "--command"})
@@ -1329,7 +1346,11 @@ def tool_argv_problem(argv: Any, described: frozenset[str]) -> str | None:
     # 대소문자를 가리지 않는다: macOS 의 볼륨은 보통 가리지 않아 `/bin/BASH` 도 진짜 bash 를 연다.
     # `casefold` 라서 `ſudo`(U+017F)도 `sudo` 로 접힌다
     folded = name.casefold()
-    if folded in STEP_REFUSED_PROGRAMS or folded.startswith(STEP_REFUSED_PREFIXES):
+    if (
+        folded in STEP_REFUSED_PROGRAMS
+        or folded.startswith(STEP_REFUSED_PREFIXES)
+        or STEP_VERSIONED_INTERPRETERS.match(folded)
+    ):
         return (
             f"argv[0] {name!r} is a program a step may not run (privilege, shell, env, "
             "wrapper or interpreter)"
@@ -1339,6 +1360,8 @@ def tool_argv_problem(argv: Any, described: frozenset[str]) -> str | None:
             f"argv[0] {name!r} is a tool or probe program this config describes — a step may "
             "not run it"
         )
+    if folded == "tar" and any(w.casefold().startswith(STEP_TAR_PROGRAM_FLAGS) for w in argv[1:]):
+        return "a tar step may not run a program (--to-command and the like)"
     if len(argv) > 1:
         flag = argv[1].casefold()
         if argv[1] in STEP_CODE_FLAGS or flag.startswith(STEP_CODE_FLAG_PREFIXES):
@@ -1355,48 +1378,55 @@ def version_capture_problem(pattern: Any) -> str | None:
         return (
             f"version_capture must be a regular expression of 1 to {VERSION_CAPTURE_MAX} characters"
         )
-    try:
-        compiled = re.compile(pattern)
-    except re.error as e:
-        return f"version_capture does not compile: {e}"
-    if compiled.groups != 1:
-        return f"version_capture must hold exactly one group, got {compiled.groups}"
     from re import _constants as c
     from re import _parser as p
 
+    try:
+        compiled = re.compile(pattern)
+        tree = p.parse(pattern)
+    except (re.error, OverflowError, RecursionError) as e:
+        # 너무 큰 반복 횟수는 `re.error` 가 아니라 `OverflowError` 로 온다
+        return f"version_capture does not compile: {e}"
+    if compiled.groups != 1:
+        return f"version_capture must hold exactly one group, got {compiled.groups}"
+
     repeats = (c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT)
+    changing = 0  # 패턴 전체의 「바뀌는」 반복과 갈래의 수
 
-    def has_branch(tree: Any) -> bool:
-        for op, av in tree:
-            if op is c.BRANCH:
-                return True
-            if op in repeats and has_branch(av[2]):
-                return True
-            if op is c.SUBPATTERN and has_branch(av[3]):
-                return True
-        return False
-
-    def backtracks(tree: Any, inside: bool) -> bool:
-        for op, av in tree:
+    def nested(sub: Any, inside: bool) -> bool:
+        """되풀이 안(`inside`)에 바뀌는 반복이나 갈래가 있나. 고정 횟수 반복(`{40}`)의 안도 같다."""
+        nonlocal changing
+        for op, av in sub:
             if op in repeats:
-                big = av[1] > 1
-                if big and (inside or has_branch(av[2])):
+                lo, hi, body = av
+                varying = lo != hi
+                changing += varying
+                if inside and varying:
                     return True
-                if backtracks(av[2], inside or big):
-                    return True
-            elif op is c.SUBPATTERN:
-                if backtracks(av[3], inside):
+                if nested(body, inside or hi > 1):
                     return True
             elif op is c.BRANCH:
-                if any(backtracks(b, inside) for b in av[1]):
+                changing += 1
+                if inside or any(nested(b, inside) for b in av[1]):
                     return True
-            elif op in (c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP):
-                if backtracks(av[1] if op is not c.ATOMIC_GROUP else av, inside):
+            elif op is c.SUBPATTERN:
+                if nested(av[3], inside):
                     return True
+            elif op in (c.ASSERT, c.ASSERT_NOT):
+                if nested(av[1], inside):
+                    return True
+            elif op is c.ATOMIC_GROUP and nested(av, inside):
+                return True
         return False
 
-    if backtracks(p.parse(pattern), False):
-        return "version_capture can backtrack without end (a repeat inside a repeat or branch)"
+    # 되풀이 안의 바뀌는 반복(`?` 도)이나 갈래는 지수로, 늘어선 바뀌는 반복은 차수로 느려진다.
+    # 둘 다 구조로 거절한다. 시계로 재지 않는다
+    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:
+        return (
+            "version_capture can backtrack without end (a changing repeat or a branch inside a "
+            f"repeat, or more than {VERSION_CAPTURE_CHANGING_MAX} changing repeats and branches); "
+            "use a flat pattern such as ([0-9][0-9.]*)"
+        )
     return None
 
 
