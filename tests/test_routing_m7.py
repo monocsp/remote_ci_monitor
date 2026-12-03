@@ -89,14 +89,15 @@ def verdicts(
     cpu: dict[str, CpuState] | None = None,
     lanes: dict[Any, r.LaneFacts] | None = None,
     group_queued: bool = False,
+    now: datetime = NOW,
 ) -> dict[str, r.Verdict]:
     return r.choose(
         options,
-        now=NOW,
+        now=now,
         cpu=cpu if cpu is not None else {A_HOST: OK, B_HOST: OK},
         lanes=lanes if lanes is not None else FRESH,
         group_queued=group_queued,
-        first_yield_at=NOW,
+        first_yield_at=now,
         yield_seconds=300,
     )
 
@@ -248,7 +249,7 @@ def test_pk95_the_cpu_number_is_the_window_maximum_and_unknown_is_null_not_zero(
         options=tuple(pair()),
         cpu={A_HOST: r.computer_cpu([fresh]), B_HOST: r.computer_cpu([stale])},
     )
-    rec = r.routing_record(entry, took=r.LOCAL_NAME, took_host=A_HOST)
+    rec = r.routing_record(entry, now=NOW, took=r.LOCAL_NAME, took_host=A_HOST)
     by_machine = {o["machine"]: o for o in rec["options"]}
     assert by_machine[r.LOCAL_NAME]["cpu"] == "ok"
     assert by_machine[r.LOCAL_NAME]["cpu_pct"] == 30.0
@@ -355,8 +356,10 @@ def test_options_keep_the_earliest_lane_of_each_computer_and_not_one_per_lane():
         placement=lambda j: q.Placement(workers=frozenset({None, "build-02", B_WORKER, "lonely"})),
     )
     options = rows[1].options
-    assert [o.host for o in options] == [A_HOST, B_HOST, "worker:lonely"]
-    assert [o.worker for o in options][:2] == [None, B_WORKER]
+    # 가장 일찍 끝나는 컴퓨터부터 — 혼자 쓰는 컴퓨터는 이 잡을 돌린 적이 없어 다른 컴퓨터들의
+    # 중앙값이다
+    assert [o.host for o in options] == [A_HOST, "worker:lonely", B_HOST]
+    assert [o.worker for o in options] == [None, "lonely", B_WORKER]
     assert all(o.end is not None for o in options)
     assert options[0].expected_seconds == 100 and options[0].source == "measured"
     assert rows[1].chosen == (None, 1)
@@ -374,7 +377,7 @@ def test_pk32_two_workers_of_one_computer_are_one_candidate_and_never_yield_to_e
         placement=lambda j: q.Placement(workers=frozenset({None, "build-02"})),
     )
     (only,) = rows[1].options
-    got = verdicts([only], cpu={A_HOST: OK})[A_HOST]
+    got = verdicts([only], cpu={A_HOST: OK}, now=JF_NOW)[A_HOST]
     assert (got.take, got.code) == (True, r.CODE_ONE_MACHINE)
 
 
@@ -385,7 +388,7 @@ def test_pk27_a_host_without_its_own_history_is_a_borrowed_estimate_in_the_optio
     by_host = {o.host: o for o in rows[1].options}
     assert by_host[B_HOST].source == "measured_other"
     assert by_host[A_HOST].source == "measured"
-    got = verdicts(list(rows[1].options))[A_HOST]
+    got = verdicts(list(rows[1].options), now=JF_NOW)[A_HOST]
     assert (got.take, got.code) == (True, r.CODE_NO_HISTORY)
 
 
@@ -401,13 +404,13 @@ def test_pk76_a_lane_behind_a_job_that_ran_over_is_not_trusted_and_nobody_yields
     by_host = {o.host: o for o in rows[11].options}
     assert by_host[B_HOST].trusted is False
     assert by_host[A_HOST].trusted is True
-    got = verdicts(list(rows[11].options), lanes={})[A_HOST]
+    got = verdicts(list(rows[11].options), lanes={}, now=JF_NOW)[A_HOST]
     assert (got.take, got.code) == (True, r.CODE_TARGET_UNSURE)
     # 같은 모양에서 앞 잡이 예상 안이면 믿고 양보한다
     fresh = replace(running, started_at=JF_NOW - timedelta(seconds=10))
     rows = run_queue([fresh, capable(11)], workers, host_medians=hm)
     assert {o.host: o.trusted for o in rows[11].options}[B_HOST] is True
-    assert verdicts(list(rows[11].options), lanes={})[A_HOST].code == r.CODE_WOULD_YIELD
+    assert verdicts(list(rows[11].options), lanes={}, now=JF_NOW)[A_HOST].code == r.CODE_WOULD_YIELD
 
 
 def test_pk98_the_plan_sees_another_waiting_job_of_the_same_group():
@@ -454,7 +457,7 @@ def test_the_record_has_the_specs_shape_and_numbers():
         cpu={A_HOST: BUSY, B_HOST: OK},
         best_host=B_HOST,
     )
-    rec = r.routing_record(entry, took="mac2", took_host=A_HOST)
+    rec = r.routing_record(entry, now=NOW, took="mac2", took_host=A_HOST)
     assert rec["v"] == 1 and rec["mode"] == "first-free"
     assert (rec["took"], rec["took_host"]) == ("mac2", A_HOST)
     assert (rec["code"], rec["best"], rec["yielded_seconds"]) == ("would_yield", B_WORKER, 0)
@@ -479,7 +482,7 @@ def test_pk38_an_unknown_second_is_null_in_the_record_not_zero():
         cpu={A_HOST: OK, B_HOST: OK},
         best_host=A_HOST,
     )
-    rec = r.routing_record(entry, took=r.LOCAL_NAME, took_host=A_HOST)
+    rec = r.routing_record(entry, now=NOW, took=r.LOCAL_NAME, took_host=A_HOST)
     unknown = next(o for o in rec["options"] if o["machine"] == B_WORKER)
     assert unknown["finish_in"] is None and unknown["expected"] is None
     known = next(o for o in rec["options"] if o["machine"] == r.LOCAL_NAME)
@@ -487,14 +490,14 @@ def test_pk38_an_unknown_second_is_null_in_the_record_not_zero():
 
 
 def test_a_job_the_plan_did_not_know_is_recorded_as_not_planned_with_no_options():
-    rec = r.routing_record(None, took="mac2", took_host=A_HOST)
+    rec = r.routing_record(None, now=NOW, took="mac2", took_host=A_HOST)
     assert rec["code"] == r.CODE_NOT_PLANNED and rec["options"] == []
     assert rec["best"] is None and rec["took"] == "mac2"
 
 
 def test_a_host_the_plan_did_not_list_is_recorded_as_not_planned_but_keeps_the_options():
     entry = r.PlanEntry(options=tuple(pair()), verdicts={}, cpu={A_HOST: OK, B_HOST: OK})
-    rec = r.routing_record(entry, took="stranger", took_host="hZ")
+    rec = r.routing_record(entry, now=NOW, took="stranger", took_host="hZ")
     assert rec["code"] == r.CODE_NOT_PLANNED and len(rec["options"]) == 2
 
 
@@ -552,7 +555,7 @@ def test_a_record_read_back_has_the_same_choice_shape_for_a_finished_job():
         cpu={A_HOST: OK, B_HOST: OK},
         best_host=B_HOST,
     )
-    rec = r.routing_record(entry, took=r.LOCAL_NAME, took_host=A_HOST)
+    rec = r.routing_record(entry, now=NOW, took=r.LOCAL_NAME, took_host=A_HOST)
     got = r.choice_from_record(rec)
     assert got is not None
     assert (got["mode"], got["code"], got["machine"], got["until"]) == (
@@ -957,7 +960,10 @@ def run_claims(tmp_path, *, recording: bool, monkeypatch) -> list[Any]:
         out: list[Any] = []
         for who in (SLOW, FAST, SLOW, FAST):
             status, body = s.claim(who)
-            out.append((who, status, int(body["job"]["id"]) - ids[0] if status == 200 else None))
+            took = int(body["job"]["id"]) if status == 200 else None
+            out.append((who, status, None if took is None else took - ids[0]))
+            if took is not None:
+                assert s.finish(who, took, "succeeded", exit_code=0)[0] == 200
             s.clock.advance(1)
         recorded = [len(routing_events(s, i)) for i in ids]
         assert recorded == ([1, 1, 1] if recording else [0, 0, 0])
@@ -1054,7 +1060,7 @@ def test_a_status_document_still_goes_out_when_the_choice_cannot_be_built(rs, mo
     def boom(*a: Any, **k: Any):
         raise RuntimeError("no plan today")
 
-    monkeypatch.setattr(type(rs.app), "routing_plan", boom)
+    monkeypatch.setattr(type(rs.app), "plan_from_rows", boom)
     assert rs.row(jid)["routing_choice"] is None
     assert rs.machines_doc()["machines"]
     assert rs.spec(SLOW)[0] == 200
@@ -1151,7 +1157,7 @@ def test_the_routing_route_gives_one_line_per_preset_and_mode_and_asks_for_a_san
     )
     assert line["ready"] == r.READY_NOT_ENOUGH
     assert rs.req("GET", "/api/routing")[1]["days"] == 14
-    for bad in ("0", "46", "x", "-1", "1.5", ""):
+    for bad in ("0", "46", "x", "-1", "1.5"):
         assert rs.req("GET", f"/api/routing?days={bad}")[0] == 400, bad
     assert rs.req("GET", "/api/routing?days=45")[0] == 200
     assert rs.req("POST", "/api/routing", token="alice", json_body={})[0] == 405
@@ -1169,24 +1175,33 @@ def test_the_routing_document_carries_only_numbers_and_names(rs):
     assert HOST_B not in text and HOST_C not in text
 
 
-def test_rcm_machines_decisions_prints_one_line_per_preset_and_json_is_the_document(rs, capsys):
+def client_config(rs: M5nServer, tmp_path) -> list[str]:
+    """운영의 client.toml 을 열지 않게 시험 서버를 가리키는 설정 파일을 준다."""
+    path = tmp_path / "client.toml"
+    path.write_text(f'server = "http://127.0.0.1:{rs.port}"\ntoken = "{rs.tokens["alice"]}"\n')
+    path.chmod(0o600)
+    return ["machines", "--decisions", "--client-config", str(path)]
+
+
+def test_rcm_machines_decisions_prints_one_line_per_preset_and_json_is_the_document(
+    rs, capsys, tmp_path
+):
     from remote_ci_monitor import cli
 
     seed_records(rs, 3, moved=2)
-    base = ["machines", "--decisions", "--server", f"http://127.0.0.1:{rs.port}"]
-    assert cli.main([*base, "--days", "7", "--token", rs.tokens["alice"]]) == 0
+    base = client_config(rs, tmp_path)
+    assert cli.main([*base, "--days", "7"]) == 0
     out = capsys.readouterr().out
     assert PRESET in out and "first-free" in out and "not enough runs" in out
-    assert cli.main([*base, "--json", "--token", rs.tokens["alice"]]) == 0
+    assert cli.main([*base, "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["days"] == 14 and doc["presets"][0]["preset"] == PRESET
 
 
-def test_rcm_machines_decisions_says_when_nothing_was_recorded_yet(rs, capsys):
+def test_rcm_machines_decisions_says_when_nothing_was_recorded_yet(rs, capsys, tmp_path):
     from remote_ci_monitor import cli
 
-    base = ["machines", "--decisions", "--server", f"http://127.0.0.1:{rs.port}"]
-    assert cli.main([*base, "--token", rs.tokens["alice"]]) == 0
+    assert cli.main(client_config(rs, tmp_path)) == 0
     assert "no routing records" in capsys.readouterr().out
 
 

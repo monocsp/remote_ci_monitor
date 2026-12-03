@@ -638,6 +638,15 @@ class Estimate:
     step_expected_seconds: float | None = None
 
 
+#: 로컬 레인의 화면 이름. 원격 워커는 토큰 이름이다
+LOCAL_MACHINE_NAME = "@local"
+
+
+def lane_computer(host_key: str | None, worker: str | None) -> str:
+    """레인이 사는 컴퓨터. 모르는 워커는 그 워커 혼자 쓰는 컴퓨터로 쳐서 `worker:<이름>` 이다."""
+    return host_key or f"worker:{worker or LOCAL_MACHINE_NAME}"
+
+
 @dataclass(frozen=True)
 class RouteOption:
     """대기 잡 하나를 **한 컴퓨터**가 가장 일찍 끝낼 수 있는 레인(M7 §4.2).

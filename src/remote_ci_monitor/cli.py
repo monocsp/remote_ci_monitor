@@ -111,6 +111,7 @@ from remote_ci_monitor.core.render_text import (
     RUNS_NO_JOBS,
     artifact_notice,
     blocked_notes_text,
+    decisions_lines,
     failure_lines,
     fingerprint_summary,
     fmt_clock,
@@ -127,6 +128,7 @@ from remote_ci_monitor.core.render_text import (
     probe_token,
     ref_ident,
     render_gc,
+    routing_choice_text,
     shelf_line,
     shelf_none_text,
     shelf_row,
@@ -3232,9 +3234,30 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
     return out
 
 
+def _machines_decisions(client: Client, args: argparse.Namespace) -> int:
+    """`rcm machines --decisions` — `GET /api/routing` 을 읽어 프리셋마다 한 줄(M7 §4.2). 뒷길이다.
+    본선은 웹의 머신 절이다. 기록만 하므로 아무것도 바꾸지 않는다."""
+    days = args.days
+    try:
+        doc = client.get_json(f"/api/routing?days={days}")
+    except ClientError as e:
+        if e.status == 404:
+            return _usage(
+                f"machines: {client.server} has no /api/routing (older rcm) — upgrade the server"
+            )
+        return _client_fail(client, "machines", e)
+    if args.json:
+        _print_json(doc)
+        return 0
+    print("\n".join(decisions_lines(doc, days=days)))
+    return 0
+
+
 def cmd_machines(args: argparse.Namespace) -> int:
     """`rcm machines` — 워커마다 호스트 · 풀 · 레인 · 지문 · 프리셋 가능 수(§8.2). 읽기 전용."""
     client = _client(args, need_token=False)
+    if getattr(args, "decisions", False):
+        return _machines_decisions(client, args)
     try:
         doc = _machines_doc(client)
     except ClientError as e:
@@ -3470,9 +3493,12 @@ def _no_capable_line(preset: str, resp: dict[str, Any]) -> None:
 def _jobs_placement_text(row: dict[str, Any]) -> str:
     """`rcm jobs` 행 끝의 배치 글자 — `rcm top` 의 이유 줄과 같은 글자(가정 C6)."""
     placed = placement_reason_text(row)
-    if placed is not None:
-        return placed
-    return placement_suffix(row).removeprefix(" · ")
+    text = placed if placed is not None else placement_suffix(row).removeprefix(" · ")
+    if row.get("state") in ("queued", "uploading"):
+        said = routing_choice_text(row.get("routing_choice"))  # M7 — 어디로 갈 것으로 보이나
+        if said:
+            return f"{text} · {said}" if text else said
+    return text
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -6932,6 +6958,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     machines.add_argument(
         "--machine", metavar="ID", help="every preset verdict of one machine (id or name)"
+    )
+    machines.add_argument(
+        "--decisions",
+        action="store_true",
+        help="where jobs would have gone: one line per preset, recorded only (nothing is moved)",
+    )
+    machines.add_argument(
+        "--days",
+        type=int,
+        default=14,
+        metavar="N",
+        help="with --decisions: how many days back, 1 to 45 (default 14)",
     )
     machines.add_argument("--json", action="store_true", help="the server's document as is")
     client_opts(machines)

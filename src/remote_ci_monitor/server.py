@@ -38,7 +38,7 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -84,7 +84,7 @@ from remote_ci_monitor.config import (
     supersede_warnings,
     tool_warnings,
 )
-from remote_ci_monitor.core import admission, jobenv, outcome
+from remote_ci_monitor.core import admission, jobenv, outcome, routing
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core.capability import LOCAL_WORKER
@@ -122,6 +122,7 @@ from remote_ci_monitor.core.model import (
     TOKEN_CLIENT,
     TOKEN_WORKER,
     UPLOADING,
+    WORKER_IDLE,
     Action,
     HostSample,
     Job,
@@ -138,6 +139,7 @@ from remote_ci_monitor.core.model import (
     StatusModel,
     Step,
     WorkerInfo,
+    lane_computer,
 )
 from remote_ci_monitor.core.progress import Marker, progress_for_job, progress_from_markers
 from remote_ci_monitor.core.queue import (
@@ -741,6 +743,12 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 재 보니 머신별로 쪼개면 burst 에서 22배 느리다. 전역 락이 BEGIN IMMEDIATE 를 줄
         # 세우는 유일한 장치라, 없애면 스레드들이 SQLite writer 락의 거친 백오프에 걸린다.
         self._admit_lock = threading.Lock()
+        # 「어디로 보냈을지」의 계획(M7 §4.2) — 잠금 순서는 `_admit_lock`, `_plan_lock`,
+        # `_snap_lock`.
+        # 계획은 `_admit_lock` 밖에서 만든다. 캐시는 (스냅샷, 만든 단조 시각, 계획)이다
+        self._plan_lock = threading.Lock()
+        self._plan_cache: tuple[Any, float, dict[int, routing.PlanEntry]] | None = None
+        self._routing_warned: set[str] = set()
         # 머신 = 워커 등록 단위. 로컬은 None, 원격은 워커 이름. 한 머신에서 serve 와 worker 를
         # 같이 돌리면 게이트 없는 레인이 둘이 된다 — 자동 병합은 안 한다(결정 46).
         self._last_admit: dict[str | None, datetime] = {}
@@ -1100,6 +1108,19 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
     def admit(self, lane: int, worker: str | None, now: datetime, claim):
         """게이트를 지나 claim 한다. 레인 1 은 락을 안 기다리고, 판정도 안 지난다.
 
+        claim 앞에서 계획을 얻고(락 밖, 실패해도 claim 은 그대로) claim 뒤에 `any-capable`
+        잡이면 어디로
+        보냈을지의 판단을 한 줄 적는다(M7 §4.2). 적기만 한다 — 누가 집는지는 바뀌지 않는다.
+        """
+        plan = self.routing_plan(now)
+        job, hold = self._admit_claim(lane, worker, now, claim)
+        if job is not None:
+            self.record_routing(job, worker, now, plan)
+        return job, hold
+
+    def _admit_claim(self, lane: int, worker: str | None, now: datetime, claim):
+        """게이트 + claim. 레인 1 은 락을 안 기다리고, 판정도 안 지난다.
+
         게이트를 지나는 레인은 `판정 → claim → 쿨다운 기록` 을 **락 안에서** 한다. 안 그러면
         레인 넷이 같은 순간에 깨어 전부 통과한다(실측: 락 없이 20회 중 20회).
         """
@@ -1120,6 +1141,163 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
     def _admit_local(self, lane: int, now: datetime, claim):
         """로컬 레인 스레드가 부르는 게이트. 머신 키는 None(서버 자신)이다."""
         return self.admit(lane, None, now, claim)
+
+    # ── 어디로 보냈을지의 기록(M7 §4.2 · §4.5) ──────────────────────────────
+
+    def _routing_failed(self, what: str, e: BaseException) -> None:
+        """계획 · 상태 문서의 판단이 실패했다 — 문서와 claim 은 그대로 나가고 로그에 한 번 남긴다.
+        같은 종류의 실패는 반복해서 적지 않는다(상태는 1초마다 읽힌다)."""
+        key = f"{what}:{type(e).__name__}"
+        if key in self._routing_warned:
+            return
+        self._routing_warned.add(key)
+        self.log(f"routing {what} failed: {type(e).__name__}: {_safe(str(e))}")
+
+    def routing_cpu(self, now: datetime) -> dict[str, admission.CpuState]:
+        """컴퓨터마다 CPU 상태(M7 결정 534) — 그 컴퓨터 워커들의 `cpu_state` 가운데 가장 나쁜 것.
+        낡은 표본의 기준은 부하 게이트의 것 그대로다(로컬은 `3 × interval`, 원격은 heartbeat 도
+        본다)."""
+        by_host: dict[str, list[admission.CpuState]] = {}
+        seen: set[str | None] = set()
+        for w in self.all_worker_infos(now):
+            if w.worker in seen:
+                continue  # 한 워커의 레인 여럿은 같은 표본이다
+            seen.add(w.worker)
+            by_host.setdefault(lane_computer(w.host_key, w.worker), []).append(
+                admission.cpu_state(
+                    sample=self._machine_sample(w.worker),
+                    now=now,
+                    cfg=self.admission_config(remote=w.worker is not None),
+                )
+            )
+        return {host: routing.computer_cpu(states) for host, states in by_host.items()}
+
+    def routing_lanes(self, now: datetime) -> dict[tuple[str | None, int], routing.LaneFacts]:
+        """원격 레인마다 「물은 시각」(PR1)을 지금으로부터 몇 초 전인가로 바꾼다. 로컬 레인은 서버
+        안의 스레드라 없다. 한 번도 안 물었으면 None 이다(서버가 다시 뜬 직후도 그렇다)."""
+        mono = self.mono_fn()
+        out: dict[tuple[str | None, int], routing.LaneFacts] = {}
+        for w in self.all_worker_infos(now):
+            if w.worker is None:
+                continue
+            asked = self.lane_asked_at(w.worker, w.lane)
+            idle = w.since if w.state == WORKER_IDLE else None
+            out[(w.worker, w.lane)] = routing.LaneFacts(
+                asked_age=None if asked is None else max(0.0, mono - asked),
+                idle_age=None if idle is None else max(0.0, (now - idle).total_seconds()),
+            )
+        return out
+
+    def plan_from_rows(
+        self, rows: Sequence[QueueRow], now: datetime
+    ) -> dict[int, routing.PlanEntry]:
+        """큐 행들의 계획. 기다리는 `any-capable` 잡이 없으면 CPU · 레인을 재지 않는다."""
+        if not any(r.job.is_waiting and r.job.placement == PLACEMENT_CAPABLE for r in rows):
+            return {}
+        return routing.make_plan(
+            rows,
+            presets={p.name: p for p in self.config.presets},
+            now=now,
+            cpu=self.routing_cpu(now),
+            lanes=self.routing_lanes(now),
+        )
+
+    def routing_plan(self, now: datetime) -> dict[int, routing.PlanEntry]:
+        """claim 앞의 계획 — 지금의 큐 계산 결과를 규칙에 넣은 것(`_queue_rows` 그대로). 스냅샷과
+        같은 나이(0.2초)까지만 같이 쓴다. **어떤 예외도 밖으로 내보내지 않는다**: 계획을 못 만들면
+        로그에 한 번 남기고 빈 계획이고, 그러면 그 잡은 `not_planned` 로 적히며 claim 은
+        그대로다."""
+        try:
+            snap = self._snapshot()
+            if not any(
+                j.is_waiting and j.placement == PLACEMENT_CAPABLE and not j.target_worker
+                for j in snap.jobs
+            ):
+                return {}
+            with self._plan_lock:
+                mono = self.mono_fn()
+                cached = self._plan_cache
+                if (
+                    cached is not None
+                    and cached[0] is snap
+                    and mono - cached[1] < SNAPSHOT_MAX_AGE_SECONDS
+                ):
+                    return cached[2]
+                plan = self.plan_from_rows(self._queue_rows(now, snap), now)
+                self._plan_cache = (snap, mono, plan)
+                return plan
+        except Exception as e:  # noqa: BLE001 — 기록 때문에 claim 이 멈추면 안 된다
+            self._routing_failed("plan", e)
+            return {}
+
+    def record_routing(
+        self, job: Job, worker: str | None, now: datetime, plan: dict[int, routing.PlanEntry]
+    ) -> None:
+        """집힌 `any-capable` 잡의 판단 한 줄(claim 이 커밋된 뒤, 응답 앞, 따로 된 트랜잭션). 풀
+        잡 ·
+        지정 잡에는 남기지 않는다. 쓰기가 실패하면 그 잡의 기록만 없고 로그에 한 번 남는다."""
+        if job.placement != PLACEMENT_CAPABLE or job.target_worker:
+            return
+        try:
+            host = lane_computer(self.host_of(worker or LOCAL_WORKER), worker)
+            record = routing.routing_record(
+                plan.get(job.id), now=now, took=routing.machine_name(worker), took_host=host
+            )
+            self.store.record_routing(job.id, record, now)
+        except Exception as e:  # noqa: BLE001 — 위 docstring
+            self.log(f"job {job.id}: routing not recorded: {type(e).__name__}")
+
+    def routing_doc(self, days: int) -> dict[str, Any]:
+        """`GET /api/routing` 의 본문 — 프리셋 · 모드마다 득실 한 줄(M7 §4.2). 이름과 숫자뿐이다."""
+        now = self.now_fn()
+        since = now - timedelta(days=days)
+        lines = routing.routing_stats(self.store.routing_rows(since), since=since)
+        return {"days": days, "since": iso(since), "presets": [x.as_json() for x in lines]}
+
+    def _set_choice(
+        self,
+        row: dict[str, Any],
+        plan: dict[int, routing.PlanEntry],
+        recorded: dict[int, tuple[datetime, dict[str, Any]]],
+        now: datetime,
+    ) -> None:
+        jid = int(row["id"])
+        if jid in plan:
+            row["routing_choice"] = routing.choice_json(plan[jid], now=now)
+        elif jid in recorded:
+            row["routing_choice"] = routing.choice_from_record(recorded[jid][1])
+
+    def _inject_routing(
+        self, doc: dict[str, Any], queue: list[QueueRow] | None, now: datetime
+    ) -> None:
+        """상태 문서의 `routing_choice` 를 채운다 — 대기 행은 지금의 계획, 도는 행과 끝난 행은 남긴
+        기록이다. 순수 층은 DB 를 모른다. 실패하면 키는 null 로 두고 문서는 그대로 나간다."""
+        try:
+            rows = queue or []
+            plan = self.plan_from_rows(rows, now)
+            ids = [r.job.id for r in rows if r.job.state in BUSY_STATES]
+            ids += [
+                int(row["id"]) for pool in doc.get("pools", []) for row in pool.get("recent") or []
+            ]
+            recorded = self.store.routing_records(ids) if ids else {}
+            for pool in doc.get("pools", []):
+                for kind in ("queue", "recent"):
+                    for row in pool.get(kind) or []:
+                        self._set_choice(row, plan, recorded, now)
+        except Exception as e:  # noqa: BLE001
+            self._routing_failed("status", e)
+
+    def _inject_job_routing(
+        self, doc: dict[str, Any], job: Job, rows: Sequence[QueueRow] | None, now: datetime
+    ) -> dict[str, Any]:
+        """`GET /jobs/<번호>` 의 `routing_choice` — 대기면 지금의 계획, 아니면 남긴 기록."""
+        try:
+            plan = self.plan_from_rows(rows, now) if rows is not None and job.is_waiting else {}
+            recorded = {} if plan else self.store.routing_records((job.id,))
+            self._set_choice(doc, plan, recorded, now)
+        except Exception as e:  # noqa: BLE001
+            self._routing_failed("job", e)
+        return doc
 
     def worker_infos(self) -> list[WorkerInfo]:
         """로컬 레인(같은 프로세스). 호스트는 이 컴퓨터다(M5n §3)."""
@@ -4121,6 +4299,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     tails[job_id] = t
         doc = status_json(model, log_tails=tails)
         self._inject_artifacts(doc, model)
+        self._inject_routing(doc, queue, now)
         recent_ids = [
             int(row["id"]) for pool in doc.get("pools", []) for row in pool.get("recent") or []
         ]
@@ -4189,6 +4368,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         doc = queue_row_json(
             row, base_url=self.base_url(host), log_tail=log_tail, local=self.local_machine()
         )
+        self._inject_job_routing(doc, row.job, rows, now)
         return self._with_hold(self._with_artifacts(doc, row.job, host), job_id)
 
     def _with_hold(self, doc: dict[str, Any], job_id: int) -> dict[str, Any]:
@@ -4207,6 +4387,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         )
         # 유예 · 취소로 닫힌 원격 잡에 같은 세션의 결과가 늦게 왔으면 그 내용(M5t-b §4.6). 키 추가만
         doc["late_result"] = self.store.late_result_of(job.id)
+        self._inject_job_routing(doc, job, None, self.now_fn())  # M7 — 어디로 보냈을지의 기록
         step_names = self._with_step_timeline(self._with_artifacts(doc, job, host), job)
         return self._with_failures(doc, job, step_names=step_names)
 
@@ -5786,8 +5967,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
 
         reload 끼리는 겹치지 않는다 — 잠금을 **파일을 읽기 앞에서** 쥔다. 읽은 뒤에 쥐면 먼저 읽은
         reload 가 다른 reload 가 꽂고 간 뒤에 자기 옛 설정을 꽂고, 안쪽이 `_config_settling` 을
-        먼저 풀어 바깥쪽이 꽂는 사이의 틈이 열린다. 재진입 잠금이라 같은 스레드의 안쪽 호출
-        (꽂는 구간)은 기다리지 않고 지나간다.
+        먼저 풀어 바깥쪽이 꽂는 사이의 틈이 열린다. 꽂는 구간은 같은 잠금 안의
+        본문이다(`_reload_config`
+        가 안쪽에서 잠금을 다시 쥐지 않는다). 그래서 두 reload 가 꽂는 구간에서 겹치지 못한다.
         """
         with self._reload_lock:  # mutcheck: reload-lock-after-the-read
             return self._reload_config(dry_run=dry_run)
@@ -6816,6 +6998,13 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             reader = self._read_token()
             authenticated = reader is not None and reader.kind != TOKEN_WORKER
             self._send_json(200, self.app.machines_doc(authenticated=authenticated))
+            return
+        if path == "/api/routing":
+            # M7 §4.2 — 프리셋마다 「어디로 보냈을지」의 득실. 읽기 인증은 `/api/machines` 와 같다
+            self._only(method, "GET")
+            self._read_only_ok()
+            self._no_worker_token()
+            self._send_json(200, self.app.routing_doc(_int_param(query, "days", 14, 1, 45)))
             return
         if path in ("/api/devices", "/api/devices/remove"):
             # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 받는다(M5z).
