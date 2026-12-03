@@ -1191,6 +1191,8 @@ def _find_first(
         if kind == pick.NONE:
             if reason is not None:  # 아무도 없는데 왜 메인이 되지 않는지 늘 말한다
                 _say(world, _stays_line(reason))  # mutcheck: m9-reason-not-told
+            else:  # `--knock` · `--pair`: 연결되려던 것이다 — 아무도 없었다고 말한다
+                _say(world, _nobody_to_join_line(args))  # mutcheck: m9-knock-nobody-silent
             return args, None
         return _resolve(args, world, _FOUND, search, explicit)
     how, got = _first_install(args, world)
@@ -1256,6 +1258,15 @@ def _why_not_main(
                 "and run this again",
             )
     return None
+
+
+def _nobody_to_join_line(args: argparse.Namespace) -> str:
+    """`--knock` · `--pair` 인데 아무도 답하지 않았다 — 무엇을 청했고 무엇을 하면 되는지."""
+    flag = "--pair" if getattr(args, "pair", False) else "--knock"
+    return (
+        f"{flag} asks to be connected to a coordinator, but none answered on this network — "
+        "turn the main on and run this again, or pass --server URL"
+    )
 
 
 #: 메인이 되는 인자(묻지 않고 메인이 될 때와 같다)

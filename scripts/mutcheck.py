@@ -21714,6 +21714,20 @@ MUTANTS = (
             "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-by]",
         ),
     ),
+    Mutant(
+        # `--knock` · `--pair` 인데 아무도 답하지 않아도 아무 말이 없다
+        name="m9-knock-nobody-silent",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "                _say(world, _nobody_to_join_line(args))  "
+            "# mutcheck: m9-knock-nobody-silent\n"
+        ),
+        new="                pass  # mutcheck: m9-knock-nobody-silent\n",
+        tests=(
+            "tests/test_setup_first_install.py::"
+            "test_ho17_a_knock_or_pair_run_that_finds_nobody_says_what_was_asked_and_what_to_do",
+        ),
+    ),
 )
 
 

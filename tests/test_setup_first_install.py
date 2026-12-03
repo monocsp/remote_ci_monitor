@@ -1004,3 +1004,16 @@ def test_ho83_an_answer_that_could_not_be_listed_counts_as_seen(cfg):
     assert go(fake) == 2, fake.text
     assert not became_main(cfg)
     assert "answered a moment ago" in fake.err.getvalue()
+
+
+@pytest.mark.parametrize("flag", ["--knock", "--pair"])
+def test_ho17_a_knock_or_pair_run_that_finds_nobody_says_what_was_asked_and_what_to_do(flag, cfg):
+    """`--knock` · `--pair` 는 메인이 되지 않는다. 아무도 답하지 않으면 무엇을 청했고 아무도 답하지
+    않았고 무엇을 하면 되는지 한 줄을 말한다(다른 근거의 까닭 줄과 같다)."""
+    fake = Fake()
+    fake.world.search = Search(NOBODY)
+    assert go(fake, flag) == 2, fake.text
+    err = fake.err.getvalue()
+    assert f"{flag} asks to be connected to a coordinator, but none answered" in err, err
+    assert "turn the main on and run this again, or pass --server URL" in err
+    assert not became_main(cfg)
