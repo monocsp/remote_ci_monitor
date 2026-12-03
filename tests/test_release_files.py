@@ -352,28 +352,28 @@ def test_dockerignore_excludes(entry: str):
 
 # ── README (§6) ──────────────────────────────────────────────────────────────
 
-README_ORDER = ["Install", "Build machine", "Session machine"]
+README_ORDER = ["Install", "Quick start", "Set it up for your team"]
 #: 절이 어느 파일에 사는지 — README 는 앞문이고 깊은 내용은 docs/ 와 CONTRIBUTING.md 에 있다.
 SECTION_FILE = {
     "Install": README,
-    "Build machine": README,
-    "Session machine": README,
+    "Quick start": README,
+    "Set it up for your team": README,
     "Docker": OPERATING,
     "Verify on the real build machine": OPERATING,
     "Releasing": CONTRIBUTING,
     "Development": CONTRIBUTING,
 }
 README_MENTIONS = [
-    ("Install", r"pipx install remote-ci-monitor"),
-    ("Install", r"\buvx\b"),
-    ("Install", r"git\+https://github\.com/monocsp/remote_ci_monitor"),
-    ("Build machine", r"rcm init server"),
-    ("Build machine", r"rcm token add"),
-    ("Build machine", r"rcm serve"),
-    ("Session machine", r"rcm init client --server"),
-    ("Session machine", r"RCM_TOKEN"),
-    ("Session machine", r"rcm check"),
-    ("Session machine", r"rcm run"),
+    # PyPI 의 이름으로 깔라는 줄은 없다 — test_docs_front_door.py 가 문서 전체에서 막는다
+    ("Install", r"^pipx install git\+https://github\.com/monocsp/remote_ci_monitor$"),
+    ("Install", r"uv tool install [^\n]*git\+https://github\.com/monocsp/remote_ci_monitor"),
+    ("Quick start", r"rcm init server"),
+    ("Quick start", r"rcm token add"),
+    ("Quick start", r"rcm serve"),
+    ("Quick start", r"rcm init client --server"),
+    ("Quick start", r"RCM_TOKEN"),
+    ("Quick start", r"rcm check"),
+    ("Quick start", r"rcm run"),
     ("Docker", r"docker (build|run)"),
     ("Docker", r"127\.0\.0\.1:8787:8787|[Tt]ailscale"),  # 호스트 포트 매핑을 좁히라는 안내
     # dev → main 경로: 화살표 · `--base main --head dev` · "PRs from `dev`" 어느 표현이든
@@ -387,11 +387,13 @@ README_MENTIONS = [
 ]
 
 
-def test_readme_status_line_says_m4():
-    """Status 줄은 M4 이후(v0.1.0 · M5/v0.2.0 …)를 말한다 — M1 시절 문구가 남으면 안 된다."""
-    text = read(README)
-    assert has(text, r"^[*_ ]*Status[*_]*:[^\n]*(M[4-9]|v0\.[1-9]\.0)"), "Status line is stale"
-    assert "Status: **M1**" not in text
+def test_readme_status_line_names_a_version():
+    """Status 줄은 마일스톤이 아니라 판 번호를 말한다(M1 시절 문구가 남았던 줄이다). 그 번호가 지금
+    판인지는 `test_docs_m5t.py` 의 `test_readme_status_line_names_the_current_minor_release` 가
+    본다."""
+    lines = [ln for ln in read(README).splitlines() if ln.startswith("Status:")]
+    assert len(lines) == 1, lines
+    assert re.match(r"Status: \*\*v\d+\.\d+\.\d+\*\*\.", lines[0]), lines[0]
 
 
 def test_readme_sections_exist_in_order():

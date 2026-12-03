@@ -8,8 +8,9 @@ deeper files) and the changelog follows [Keep a Changelog](https://keepachangelo
 
 | file | audience | rule |
 |---|---|---|
-| `README.md` | someone deciding whether to use this | the front door: what it is, install, the shortest first run, where to go next. The step-by-step first setup lives in `docs/usage.md` «Getting started», not here |
-| `README.ko.md` | the same, in Korean | a **mirror** of `README.md`: same sections, same order, same headings |
+| `README.md` | someone deciding whether to use this, then using it for the first time | the front door: what it is, how it works, install, the shortest first run, the daily commands, where to go next. The step-by-step first setup lives in `docs/usage.md` «Getting started», not here |
+| `README.ko.md` | the same, in Korean | a **mirror** of `README.md`: same sections in the same order, with the headings in Korean |
+| `docs/commands.md` · `docs/commands.ko.md` | someone looking up a command, an option or an exit code | every command with all its options, and the exact exit code rules. The README keeps only the short tables |
 | `docs/usage.md` · `docs/usage.ko.md` | a new user doing it for the first time | «Getting started» first (pick a role, set up one machine, add machines, a test install next to one that runs, undo), then the numbered walkthrough with annotated screenshots |
 | `docs/configuration.md` | someone writing `server.toml` | every key and preset feature, with examples |
 | `docs/operating.md` | whoever runs the build machine | service files, Docker, upgrades, security, the manual check |
@@ -17,8 +18,8 @@ deeper files) and the changelog follows [Keep a Changelog](https://keepachangelo
 | `CONTRIBUTING.md` | someone sending a patch | development, house rules, branches, releasing |
 | `PLAN.md` (Korean) | the maintainers | scope and decisions. Not a user document |
 
-English is canonical. Korean exists for `README.ko.md` and `docs/usage.ko.md` only, and both are
-updated **in the same pull request** as their English original — a stale translation is worse than
+English is canonical. Korean exists for `README.ko.md`, `docs/usage.ko.md` and
+`docs/commands.ko.md` only, and they are updated **in the same pull request** as their English original — a stale translation is worse than
 none. Everything else stays English, per the house rule in `CONTRIBUTING.md`.
 
 ## README
@@ -26,13 +27,21 @@ none. Everything else stays English, per the house rule in `CONTRIBUTING.md`.
 - Header first: name, one-line claim, badges, a nav line, the language switcher, then one
   screenshot. Somebody who reads only the first screen should know what this is and whether it
   fits.
-- Install and the first commands come before any explanation of how it works.
+- One picture and four steps say how it works; install and the first commands follow at once. Every
+  longer explanation is a link.
 - The blocks between `<!-- smoke:begin -->` and `<!-- smoke:end -->` are executed by
   `scripts/smoke_install.sh` in CI. Change a command there and change the script with it.
 - Link to the deeper document instead of inlining it. If a section grows past a screen, it belongs
   in `docs/`.
-- The first-run section keeps the role table, the shortest path and the links to the usage guide's
-  «Getting started» and its test install. The steps themselves live there, in both languages.
+- It is written for someone who has never seen rcm, in the order they need it: why, how it works,
+  install, «Quick start» on one computer, «Set it up for your team», the everyday commands, a first
+  preset. No milestone codes, no option lists, no rules about rare cases.
+- «Quick start» warns a machine that already runs rcm as a service before its first command and
+  links the test install. «Set it up for your team» keeps the role table, the shortest path and the
+  link to the usage guide's «Getting started». The steps themselves live there, in both languages.
+- Example output is copied from a real run, never made up.
+- Keep it under 400 lines. The 30 widely used projects surveyed in December 2026 had a median of
+  225 lines.
 - Images live in `docs/images/ui/` and are referenced from the READMEs by their full
   `raw.githubusercontent.com` URL, so they also render on PyPI. Documents under `docs/` use
   relative paths. Every image gets alt text that says what it shows.

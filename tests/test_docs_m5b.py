@@ -1,5 +1,6 @@
-"""문서 문면 잠금(M5b-1) — README 「Session commands」 표의 `--pool`(run · eta · jobs), 「Presets」
-절의 `pool =` / `pools =`(기본 `"default"`), `examples/server.toml` 의 `pool` 예시(주석 허용),
+"""문서 문면 잠금(M5b-1) — docs/commands.md 명령 표의 `--pool`(run · eta · jobs),
+docs/configuration.md 「Presets and step markers」 의 `pool =` / `pools =`(기본 `"default"`),
+`examples/server.toml` 의 `pool` 예시(주석 허용),
 CHANGELOG `[Unreleased]` 의 pools. 명세는 docs/m5-workplan.md 「M5b. 원격 워커」 「모델」.
 
 test_docs_m5 처럼 정규식과 절 스캔만 한다. 구현보다 먼저 썼다(test-first) — 문서가 없으면 빨갛다.
@@ -12,7 +13,17 @@ from pathlib import Path
 
 import pytest
 
-from test_docs_m5 import CHANGELOG, README, SERVER_TOML, has, read, unreleased
+from test_docs_m5 import (
+    CHANGELOG,
+    COMMAND_TABLE,
+    COMMANDS,
+    CONFIGURATION,
+    SERVER_TOML,
+    commands_section,
+    has,
+    read,
+    unreleased,
+)
 
 
 def section(text: str, heading: str) -> str:
@@ -31,27 +42,29 @@ def table_row(text: str, command: str) -> str:
     return rows[0]
 
 
-# ── README ───────────────────────────────────────────────────────────────────
+# ── 명령 안내 · 설정 문서 ───────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("command", ["run", "eta", "jobs"])
-def test_readme_session_commands_table_mentions_pool(command: str):
-    row = table_row(section(read(README), "Session commands"), command)
+def test_commands_table_mentions_pool(command: str):
+    row = table_row(commands_section(COMMANDS, COMMAND_TABLE), command)
     assert "--pool" in row, row
 
 
-def test_readme_presets_section_shows_pool_and_pools_keys():
-    sec = section(read(README), "Presets and step markers")
+def test_configuration_presets_section_shows_pool_and_pools_keys():
+    sec = section(read(CONFIGURATION), "Presets and step markers")
     assert has(sec, r"\bpool\s*="), "no `pool =` in the Presets section"
     assert has(sec, r"\bpools\s*=\s*\["), "no `pools = [...]` in the Presets section"
     assert has(sec, r'"default"'), "the default pool name is not stated"
 
 
-def test_readme_explains_that_a_session_picks_a_pool_the_preset_allows():
-    """`--pool` 은 프리셋의 `pools` 안에서만 — 그 관계를 한 문단에서 말한다."""
-    ps = [p for p in re.split(r"\n[ \t]*\n", read(README)) if "--pool" in p]
-    assert ps, "no paragraph mentions --pool"
-    assert any(has(p, r"\bpools\b") and has(p, r"\bpreset", re.I) for p in ps), ps
+def test_configuration_explains_that_a_session_picks_a_pool_the_preset_allows():
+    """`--pool` 은 프리셋의 `pools` 안에서만 — 「Pools」 항목이 그 관계를 말한다."""
+    m = re.search(r"^- \*\*Pools\*\* — .*?(?=^- \*\*)", read(CONFIGURATION), re.M | re.S)
+    assert m, "docs/configuration.md has no Pools item"
+    item = " ".join(m.group(0).split())
+    assert has(item, r"preset can declare .*`pools = \[.*extra pools a session may pick"), item
+    assert "`--pool`" in item, item
 
 
 # ── examples/server.toml ─────────────────────────────────────────────────────
@@ -82,5 +95,5 @@ def test_changelog_says_pool_keys_are_additive_to_the_status_document():
 
 
 def test_docs_paths_exist():
-    for p in (README, CHANGELOG, SERVER_TOML):
+    for p in (COMMANDS, CONFIGURATION, CHANGELOG, SERVER_TOML):
         assert Path(p).is_file(), p

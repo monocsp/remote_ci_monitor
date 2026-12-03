@@ -90,7 +90,7 @@ from the config files that exist, and writes no role anywhere.
    declares artifacts, and a warning line when collecting them failed; `rcm run` does not print
    that line. The JSON carries the same machine as `ran_on`. The exit code is the job's: 0
    succeeded, 1 failed, 2 cancelled or timed out, 3 unknown, which is never a failure
-   ([Exit codes](../README.md#exit-codes)). `--notify` prints nothing when it works: only the OS
+   ([Exit codes](commands.md#exit-codes)). `--notify` prints nothing when it works: only the OS
    notification appears, and when it cannot send one it prints one warning line. The `ok` job ends
    within a second, so to see the notification, wait for a job that starts later:
    `rcm run ok --in 30s --no-wait`, then `rcm wait --job N --notify`.
@@ -245,6 +245,31 @@ that install and start that service and make the tokens; it runs none of them it
 service runs and this machine has a client token, `rcm doctor --role coordinator-worker` says
 what the machine can build and test, and what to install first.
 [Getting started](#getting-started-pick-a-role-and-set-it-up) walks through it.
+
+### Opening it to other computers
+
+A new server listens on `127.0.0.1`, so only this machine can use it. To let others in, set `bind`
+in `server.toml` to this machine's Tailscale or LAN address, or to `0.0.0.0` for every address it
+has, and start the server again. On macOS, allow Python through the firewall prompt. Then, from the
+other computer:
+
+```sh
+curl http://<build-machine>:8787/api/health
+```
+
+- **Finding it.** A server bound off loopback also advertises itself on the network (`_rcm._tcp`,
+  mDNS/DNS-SD). `advertise = false` turns that off and `advertise_name` renames it. The answer
+  carries only the server's name, port, version, lane count and LAN addresses: no token, preset or
+  path.
+- **Links.** Set `public_url` when you bind to `0.0.0.0`, so the job URLs that `rcm run` prints
+  open from other computers.
+- **Port.** `rcm serve --port 8790`, or `port = …` in the config.
+- **Admin token.** `rcm token add ops --admin` makes a token that can pause and resume the queue,
+  cancel any job, read any log and open a pairing window.
+- **What works without a token.** Reading the queue and the shelf, while `read_auth` is `"none"`.
+  Two writes take no token either: `POST /pair/hello`, where the server proves who it is and changes
+  nothing, and `POST /pair/exchange`, which turns a one-time code into a token only inside a window
+  an admin opened with `rcm pair`. More in the [security notes](operating.md#security-notes).
 
 ## 3. Your machine
 
@@ -442,7 +467,7 @@ terminal, a CI wrapper or an agent session.
    shows (default `user@host`). A gate that needs git history runs from a pushed ref instead:
    `rcm run gate --source git_ref --ref my-branch` uploads nothing, so push first.
 4. **Branch on the exit code.** 0 succeeded · 1 failed · 2 cancelled or timed out · 3 unknown,
-   which is never a failure ([Exit codes](../README.md#exit-codes)). The JSON carries `job_id`,
+   which is never a failure ([Exit codes](commands.md#exit-codes)). The JSON carries `job_id`,
    `url`, `state`, `exit_code`, `summary`, `failed_step` (only when the script declared it),
    `last_step`, `failures` (each name the script reported, with how often it was red in the recent
    runs of this preset) and `step_timeline`. `examples/session/ci-gate.sh` is a complete wrapper
@@ -760,6 +785,10 @@ Open `http://<build-machine>:8787/` — nothing to install, and it works on a ph
    with the age of the last successful update.
 4. The **key button** takes your token. It is kept in this browser only, never in the URL.
 
+Updates arrive over the event stream. If it drops, the page polls every 10 s, and after 30 s
+without a successful response a **Lost connection** banner appears while the ages keep counting:
+the page never pretends to be current. `#/jobs/N` links straight to one job.
+
 ### The queue
 
 ![the queue: the three-answer summary, the running job with its progress bar and steps, the waiting job with an ETA, and the other pool](images/ui/web-queue.png)
@@ -971,10 +1000,30 @@ button runs the upload preset in rehearsal mode (the real upload is the driver's
 no upload button), and the Source row shows the mirror's last five commits, its tags and
 «PR list: next».
 
+### The Store tab: connecting a project
+
+Beyond the queue, a repository can get a **Store tab**: fetch, store snapshot, gate, QA, upload,
+submit for review, each a button over the project's *own* release scripts. rcm draws the JSON
+those scripts write and runs the presets they declare; it never computes a build number or judges
+QA. What a project must provide is written down in
+[docs/release-contract.md](release-contract.md); the fastest way to provide it is the skills
+rcm ships for a Claude Code session in that project:
+
+```sh
+rcm skills list                                   # the skills packaged with this rcm
+rcm skills install --into ~/src/app               # copies them to ~/src/app/.claude/skills/
+# in that project, in Claude Code:
+/rcm-connect                                      # asks project · repo name · platforms · optional tiers
+```
+
+The skills write only into the project and never touch the live server file, secrets or the
+stores. The same install brings **`rcm-ci-connect`**, which runs a repository's CI on the build
+machine and posts a `rcm/ci` commit status ([Configuration](configuration.md#release-profile)).
+
 ### The Store tab: review state and going live
 
-How a project connects to the Store tab is in the
-[README](../README.md#store-tab--connecting-a-projects-release-flow) and the
+How a project connects to the Store tab is in
+[connecting a project](#the-store-tab-connecting-a-project) above and in the
 [release contract](release-contract.md). Two places in it matter once a build is in review.
 The pictures below are drawn from sample data (an app called `app`, version 1.0.x).
 
@@ -1089,6 +1138,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # on the new ma
 rcm worker --check               # server identity · server · token · how many presets it can run
 ```
 
+`rcm pair` finds the server through this machine's `client.toml`. If the build machine has none, it
+stops with exit 2; add `--server http://127.0.0.1:8787`.
+
 setup writes `worker.toml` (mode 600) with the token, a pairing secret and the window's pool, and
 a service file next to it, then prints the lines that install and start the service. Both sides
 say when it worked: `rcm pair` prints who paired from where, and setup prints
@@ -1146,6 +1198,10 @@ keeps the installed version
 session, `rcm machines` shows every machine, the tool versions it found and how many presets it
 can run — and for the rest, why not (`18 fvm missing`).
 
+A worker can also run on `rcmw`, an experimental worker written in Rust
+(`implementation = "rust"` in `worker.toml`):
+[the Rust worker](operating.md#the-rust-worker-experimental).
+
 Which jobs it takes depends on the preset. A preset tied to a pool runs only there; a preset with
 `placement = "any-capable"` runs on any machine that has its tools
 ([Which machine runs a job](configuration.md#which-machine-runs-a-job)). Two waiting reasons are
@@ -1177,7 +1233,9 @@ new, and both are about a machine, not your code:
 - Run two jobs at once. Set `[server] lanes = 2` — lane 2 only picks up work while the machine has
   CPU to spare, so it is safe to try. If the queue says `held by load`, that is the machine telling
   you it is full: [Parallel lanes](configuration.md#parallel-lanes-without-overloading-the-machine).
-- Make your script print step markers, so the queue shows progress instead of a spinner.
+- Make your script print step markers, so the queue shows progress instead of a spinner. Inside a
+  long step, `::rcm::progress::<done>/<total>::<unit>::<state>` draws a bar
+  ([progress inside a step](configuration.md#progress-inside-a-step)).
 - Wrap `rcm run` in your CI script and branch on the exit code. `examples/session/ci-gate.sh` is a
   working example.
 - Keep the server alive across reboots, and read the security notes before you open it to a

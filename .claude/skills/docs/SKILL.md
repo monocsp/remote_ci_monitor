@@ -13,13 +13,14 @@ checklist.
 | subject | file |
 |---|---|
 | what it is, install, first commands, links | `README.md` + mirror in `README.ko.md` |
+| a command, an option, an exit code | `docs/commands.md` + `docs/commands.ko.md` |
 | doing it for the first time, with screenshots | `docs/usage.md` + `docs/usage.ko.md` |
 | a `server.toml` key, a preset feature | `docs/configuration.md` |
 | services, Docker, upgrades, security, checks | `docs/operating.md` |
 | what changed for a user | `CHANGELOG.md`, under `[Unreleased]` |
 | how to develop, branch, release | `CONTRIBUTING.md` |
 
-English is canonical. `README.ko.md` and `docs/usage.ko.md` are mirrors and change in the same
+English is canonical. `README.ko.md`, `docs/usage.ko.md` and `docs/commands.ko.md` are mirrors and change in the same
 pull request as their original.
 
 ## Checklist for a user-visible change

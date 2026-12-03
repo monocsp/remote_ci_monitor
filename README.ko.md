@@ -1,395 +1,362 @@
 <h1 align="center">remote_ci_monitor</h1>
 
 <p align="center">
-  <b>이미 있는 빌드 머신 한 대를 CI 큐로 만든다.</b><br>
-  어느 컴퓨터에서든 프리셋을 제출하고, 큐를 보고, 종료 코드로 결과를 받는다.
+  <b>팀에 이미 있는 빌드 머신을 CI 큐로 만듭니다.</b><br>
+  노트북에서 작업 트리를 보내고 큐를 지켜보다가 종료 코드로 결과를 받습니다.
 </p>
 
 <p align="center">
-  <a href="https://github.com/monocsp/remote_ci_monitor/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/monocsp/remote_ci_monitor/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/monocsp/remote_ci_monitor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/monocsp/remote_ci_monitor?sort=semver"></a>
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue">
-  <img alt="Runtime dependencies: none" src="https://img.shields.io/badge/runtime%20deps-0-success">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/monocsp/remote_ci_monitor"></a>
+  <a href="https://github.com/monocsp/remote_ci_monitor/releases/latest"><img alt="최신 릴리스" src="https://img.shields.io/github/v/release/monocsp/remote_ci_monitor?sort=semver"></a>
+  <img alt="Python 3.11.4+" src="https://img.shields.io/badge/python-3.11.4%2B-blue">
+  <img alt="런타임 의존성 없음" src="https://img.shields.io/badge/runtime%20deps-0-success">
+  <a href="LICENSE"><img alt="MIT 라이선스" src="https://img.shields.io/github/license/monocsp/remote_ci_monitor"></a>
 </p>
 
 <p align="center">
-  <a href="#install">설치</a> ·
-  <a href="#first-run-pick-a-role-and-set-it-up">처음 설정</a> ·
-  <a href="docs/usage.ko.md#도는-설치-옆의-시험-설치">시험 설치</a> ·
-  <a href="#build-machine-3-commands">빠른 시작</a> ·
-  <a href="docs/usage.ko.md">사용법</a> ·
-  <a href="docs/configuration.md">설정</a> ·
-  <a href="CHANGELOG.md">변경 이력</a><br>
+  <a href="#설치">설치</a> ·
+  <a href="#5분-만에-써-보기">5분 만에 써 보기</a> ·
+  <a href="#팀에서-쓰도록-설정하기">팀 설정</a> ·
+  <a href="#자주-쓰는-명령">명령</a> ·
+  <a href="#문제-해결">문제 해결</a> ·
+  <a href="#문서">문서</a><br>
   <a href="README.md">English</a> · <b>한국어</b>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/ui/hero-queue.png" alt="웹 큐 화면 — 단계까지 보이는 실행 중 작업, ETA 가 붙은 대기 작업, 그 아래 빌드 머신의 CPU · 메모리 · 디스크 · GPU" width="820">
+  <img src="https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/ui/hero-queue.png" alt="웹 큐 화면. 도는 작업 하나와 그 단계, 예상 종료 시각이 붙은 대기 작업 하나, 그 위에 빌드 머신의 부하가 나옵니다" width="820">
 </p>
 
-빌드 머신 **한 대**를 팀이 나눠 쓰면 결국 손으로 줄을 선다. 지금 누가 뭘 돌리는지, 앞 작업이 걸린
-건지 느린 건지, 머신이 버거운지, 통과했는지. rcm 은 그걸 한 화면과 종료 코드 하나로 답한다.
+## 왜 rcm 인가
 
-- **따로 띄울 게 없다.** 패키지 하나, 런타임 의존성 0, Python 3.11+ 표준 라이브러리만. 서버와
-  클라이언트가 같은 패키지다. GitHub 도, 브로커도, 별도 DB 서버도 없다.
-- **마지막 push 가 아니라 지금 트리를 검사한다.** `rcm run` 은 작업 디렉터리를 있는 그대로(미커밋
-  변경 포함) 올린다. 초록이면 *이* 트리가 통과한 것이다. 배포용 프리셋은 반대로 푸시된 ref 를 돈다.
-- **모르면 모른다고 한다.** 종료 코드 3 은 *모름*(서버 재시작 · 안 닿음 · 시간 초과)이고 절대
-  실패로 포장하지 않는다. ETA 에는 confidence 가 붙고, 모르는 값은 `0` 이 아니라 `—` 로 찍힌다.
-- **파일이 돌아온다.** 프리셋이 무엇을 만드는지 적어 두면
-  (`artifacts = ["test/**/goldens/*.png"]`) `rcm run --fetch-artifacts` 가 그 파일을 내 트리의
-  같은 경로로 가져온다. 기다리는 동안 내가 고친 파일은 절대 덮어쓰지 않는다.
-- **같은 내부망이면 스스로 찾는다.** 세션은 주소를 몰라도 된다. 서버가 `_rcm._tcp` 를 mDNS/DNS-SD
-  로 알린다. 밖에서는 어떤 경로든(Tailscale, 터널) 쓰면 된다.
-- **보는 사람을 위한 웹 화면.** 정적 파일 셋, 빌드 단계 없음, 외부 자산 없음, 폰에서도 읽힌다.
+여러 사람이 빌드 머신 한 대를 나눠 쓰면 사람이 직접 순서를 맞추게 됩니다. 지금 누가 무엇을
+돌리는지, 멈춘 것인지 그저 느린 것인지, 통과했는지를 그때마다 알아봐야 합니다. `rcm` 은 명령
+하나와 웹 화면 하나로 여기에 답합니다.
 
-빌드 머신은 macOS(Apple Silicon · Intel)와 Linux. Windows 는 범위 밖이고, Windows 의 세션은 WSL
-로 제출한다([Windows (WSL)](docs/usage.ko.md#windows-wsl)).
+- **지금 디스크에 있는 파일을 시험합니다.** `rcm run` 은 커밋하지 않은 변경까지 포함해 작업 트리를
+  보냅니다. 커밋도 push 도 필요 없습니다.
+- **결과는 종료 코드 하나로 나옵니다.** 스크립트는 통과하면 0, 실패하면 1 을 받습니다. rcm 이 결과를
+  알 수 없을 때는 추측하지 않고 *모름*(3)이라고 답합니다.
+- **큐에 끝나는 시각이 나옵니다.** 무엇이 돌고 무엇이 기다리는지, 언제 끝날 예정인지 모두가 볼 수
+  있습니다.
+- **따로 띄울 것이 없습니다.** 의존성이 없는 Python 패키지 하나가 서버이자 클라이언트입니다. GitHub,
+  Docker, 데이터베이스 서버가 없어도 됩니다.
+- **필요할 때 머신을 늘립니다.** 두 번째 머신을 붙이면 같은 큐에서 작업을 가져갑니다.
 
-Status: **v0.15.1, M5x 출시(워커 경합 두 가지 고침)**. GitHub 백엔드는 없고 계획도 없다. 계획서는 `PLAN.md`, 변경
-이력은 `CHANGELOG.md`.
+빌드 머신으로는 macOS 와 Linux 를 씁니다. Windows 는 빌드 머신으로 지원하지 않습니다. Windows
+에서는 [WSL](docs/usage.ko.md#windows-wsl)로 작업을 보냅니다.
 
-## Install
+Status: **v0.15.1**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
 
-두 머신 모두 Python **3.11.4+**(안전한 `tarfile` 필터)가 필요하다. 패키지 하나, 런타임 의존성 없음:
+## 동작 방식
 
-```sh
-pipx install git+https://github.com/monocsp/remote_ci_monitor   # git(main) 에서. dev 브랜치는 @dev
-pipx install remote-ci-monitor                      # PyPI (아직 공개 전 — CONTRIBUTING.md 참고)
-uvx --from remote-ci-monitor rcm version            # 설치 없이 uv 로 실행
+```mermaid
+flowchart LR
+  subgraph M["빌드 머신: rcm serve"]
+    Q["큐"] --> L["레인: 프리셋을 실행"]
+  end
+  A["내 노트북: rcm run test"] -- 작업 트리 --> Q
+  B["팀 동료: rcm run test"] -- 작업 트리 --> Q
+  P["브라우저"] -. 지켜봄 .-> Q
+  W["추가 머신: rcm worker"] -- 작업을 가져감 --> Q
 ```
 
-`pipx` 가 없으면 `python3 -m pip install --user pipx && python3 -m pipx ensurepath` 뒤 새 셸을 연다.
-PEP 668 을 따르는 배포판(Ubuntu 23.04+, Debian 12+, WSL 의 Ubuntu)은 그 `pip` 줄을 거부한다.
-거기서는 `sudo apt install pipx && pipx ensurepath` 를 쓴다.
-설치 직후 `rcm` 이 "command not found" 면 `~/.local/bin` 이 아직 `PATH` 에 없는 것이다.
-`pipx ensurepath` 뒤 새 셸을 열면 된다. GitHub Releases 의 wheel 도 `pipx install <wheel-url>` 로
-설치된다.
+1. 빌드 머신에서 `rcm serve` 를 실행합니다. 설정 파일에는 서버가 실행해도 되는 명령이 이름과 함께
+   적혀 있습니다. 이런 명령을 **프리셋**이라고 부릅니다.
+2. 프로젝트 폴더에서 `rcm run <프리셋>` 을 실행합니다. rcm 은 서버에 아직 없는 파일만 올리고 큐에
+   **작업**을 하나 넣습니다.
+3. 비어 있는 **레인**이 올라온 파일로 프리셋을 실행합니다. 레인 하나는 한 번에 작업 하나만 돌립니다.
+   폴더는 작업마다 따로 씁니다.
+4. 진행 단계가 그때그때 보입니다. 작업이 끝나면 결과를 종료 코드로 받습니다.
 
-## First run: pick a role and set it up
+## 설치
 
-rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 하나에 필요한 파일을 쓴다.
-
-| 역할 | 그 머신이 하는 일 | `rcm setup` 이 쓰는 것 |
-|---|---|---|
-| `client` | 작업을 보내고 결과를 읽는다. 내 노트북이 여기에 든다 | `client.toml` |
-| `worker` | 코디네이터가 나눠 준 작업을 돌린다 | `worker.toml` 과 워커 서비스 파일 |
-| `coordinator` | 큐를 맡고 작업을 워커에 나눠 준다. 자기는 돌리지 않는다(`lanes = 0`) | `server.toml` 과 서버 서비스 파일 |
-| `coordinator-worker` | 큐를 맡으면서 작업도 돌린다. 머신 한 대가 전부 한다 | `server.toml`(`lanes = 1`)과 서버 서비스 파일 |
-
-**이 머신에서 rcm 이 이미 서비스로 도는가?** 그렇다면 먼저
-[도는 설치 옆의 시험 설치](docs/usage.ko.md#도는-설치-옆의-시험-설치)를 읽는다. `rcm setup` 은
-도는 설치의 파일에 쓰기를 거절하고, 시험 설치는 포트 · 라벨 · 설정 · 데이터 폴더를 따로 쓴다.
-
-새 머신에서는 가장 짧은 길로 그 머신을 `coordinator-worker` 이자 `client` 로 만든다. setup 은
-서비스를 등록하지도 띄우지도 않는다. setup 이 `next —` 아래에 찍은 줄이 서비스를 설치하고 띄우며,
-`tokens —` 아래의 첫 줄이 토큰을 만든다.
+빌드 머신과 작업을 보낼 모든 컴퓨터에 같은 패키지를 설치합니다. Python **3.11.4 이상**과 git 이
+필요합니다.
 
 ```sh
-rcm setup --role coordinator-worker --bind 127.0.0.1 --yes   # server.toml 과 서비스 파일
-# 위 setup 이 `next —` 아래에 찍은 줄(서비스)을 돌리고, `tokens —` 아래의 첫 줄(토큰)을 돌린다
-rcm setup --role client --server http://127.0.0.1:8787 --yes
-export RCM_TOKEN=<그 토큰>                                   # tokens 줄이 찍은 토큰
-rcm doctor --role coordinator-worker && rcm check
-rcm run ok                                                   # 종료 0 과 JSON 한 줄
+pipx install git+https://github.com/monocsp/remote_ci_monitor
+rcm version
 ```
 
-단계마다의 설명, 워커와 클라이언트 붙이기, 아무것도 돌리지 않는 코디네이터, `local_only`,
-되돌리기와 제거는 사용법 가이드의 [처음 설정](docs/usage.ko.md#처음-설정-역할을-고르고-설정한다)에
-있다.
+<details>
+<summary><code>pipx</code> 가 없거나 <code>rcm: command not found</code> 가 나올 때</summary>
 
-두 번째 머신은 토큰을 손으로 옮기지 않고 코디네이터가 연결해 주기를 기다릴 수도 있다. 그 머신에서
-`rcm setup --role worker --knock` 을 실행하고(WSL2 에서는 `--server <URL>` 을 더한다), 웹 화면의
-**근처 기기** 탭에서 그 머신이 보여 주는 코드로 연결한다. 자세한 건
-[두 번째 컴퓨터](docs/usage.ko.md#11-두-번째-컴퓨터)에 있다.
+- macOS: `brew install pipx && pipx ensurepath`
+- Ubuntu 24.04 이상(WSL 포함): `sudo apt install pipx && pipx ensurepath`
 
-## Build machine (3 commands)
+그다음 새 셸을 여십시오. 설치한 직후에 `rcm: command not found` 가 나올 때도 해결 방법은 같습니다.
+`pipx ensurepath` 를 실행하고 새 셸을 여십시오.
 
-**이 머신에서 rcm 이 이미 서비스로 돈다면 이 명령을 돌리지 않는다.** 이 명령은 기본
-`~/.config/rcm/server.toml` 과 기본 데이터 폴더를 쓰고, 서비스가 아닌 rcm 은 여는 DB 를 자기
-판으로 마이그레이션한다. 대신
-[도는 설치 옆의 시험 설치](docs/usage.ko.md#도는-설치-옆의-시험-설치)를 따른다.
+시스템의 Python 이 3.11.4 보다 낮으면(Debian 12, Ubuntu 22.04) [uv](https://docs.astral.sh/uv/)를
+설치하십시오. uv 는 Python 을 직접 받아 옵니다.
+`uv tool install --python 3.12 git+https://github.com/monocsp/remote_ci_monitor` 를 실행하면 됩니다.
 
-`rcm setup` 도 서비스도 없이 터미널 하나에서 하는 길이다.
+</details>
+
+## 5분 만에 써 보기
+
+먼저 컴퓨터 한 대에서 써 보십시오. 터미널 두 개로 5분이면 됩니다. Ctrl-C 를 누르고 나면 계속 도는
+프로그램이 남지 않습니다.
+
+> [!WARNING]
+> **이 컴퓨터에서 rcm 이 이미 서비스로 돌고 있다면 아래 명령을 실행하지 마십시오.**
+> 아래 명령은 그 서비스와 같은 설정 파일과 데이터베이스를 씁니다. 대신
+> [도는 설치 옆의 시험 설치](docs/usage.ko.md#도는-설치-옆의-시험-설치)를 따르십시오.
+
+**터미널 1: 서버**
 
 ```sh
-rcm init server            # ~/.config/rcm/server.toml 을 쓴다 — 프리셋과 bind 주소를 고친다
-rcm token add laptop       # 토큰을 한 번만 보여 준다. 그 세션 머신에 넘긴다
-rcm serve                  # http://127.0.0.1:8787 · Ctrl-C 나 SIGTERM 으로 깨끗이 멈춘다
+rcm init server            # ~/.config/rcm/server.toml 을 씁니다
+rcm token add laptop       # 토큰을 한 번만 보여 줍니다. 복사해 두십시오
+rcm serve                  # http://127.0.0.1:8787 · Ctrl-C 로 멈춥니다
 ```
 
-생성된 설정에는 무해한 `ok` 프리셋이 들어 있다. 내 프리셋을 쓰기 전에 경로부터 끝까지 증명해 볼 수
-있다. 다른 컴퓨터의 세션을 받으려면 `bind` 를 그 머신의 LAN·Tailscale 주소(또는 `0.0.0.0`)로 두고,
-macOS 면 방화벽 허용 창에서 Python 을 허용한다. 다른 컴퓨터에서
-`curl http://<빌드머신>:8787/api/health` 로 확인한다. 루프백이 아닌 주소로 열린 서버는 자기를
-**광고**한다(`_rcm._tcp`, mDNS/DNS-SD — `advertise = false` 로 끄고 `advertise_name` 으로 이름을
-바꾼다). 그래서 같은 네트워크의 세션은 주소가 아예 필요 없다.
-
-토큰: `rcm token add ops --admin` 은 관리자 토큰(pause·resume·남의 작업 취소·아무 로그 읽기).
-`rcm token list` 는 비밀을 보여 주지 않는다. `rcm token revoke NAME`. 포트를 바꾸려면
-`rcm serve --port 8790`(또는 설정의 `port`). `0.0.0.0` 으로 열 때는 `public_url` 을 적어야
-`rcm run` 이 찍는 작업 URL 이 다른 컴퓨터에서 열린다.
-
-로그인·재부팅을 넘겨 계속 돌리는 방법은
-[빌드 머신 운영](docs/operating.md#run-as-a-service)의 launchd·systemd 예시에 있다.
-
-**두 번째 컴퓨터**는 같은 큐에서 작업을 받아 가는 워커로 붙이고, 짝지어 붙이므로 토큰을 손으로
-옮기지 않는다. 코디네이터에서 `rcm pair` 를 치면 한 번 쓰는 코드와 쓸 URL 을 찍는다. 이때
-`RCM_TOKEN` 에 관리자 토큰이 있어야 하고, 그 토큰은 `rcm token add ops --admin` 으로 만든다. 새
-머신에서 `rcm setup --pair` 를 치면 그 코드를 묻고 토큰이 든 `worker.toml` 을 쓴다.
+**터미널 2: 작업 보내기**
 
 ```sh
-rcm pair --worker                                                # 코디네이터에서
-rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 머신에서. 코드를 묻는다
+mkdir -p ~/rcm-try && cd ~/rcm-try                # rcm run 은 지금 있는 폴더를 올립니다
+rcm init client --server http://127.0.0.1:8787    # ~/.config/rcm/client.toml 을 씁니다
+export RCM_TOKEN=<터미널 1 에서 받은 토큰>
+rcm check                                         # FAIL 이 없으면 됩니다
+rcm run ok                                        # 첫 작업
+rcm top                                           # 터미널에서 보는 큐
 ```
 
-`rcm init worker` 도 여전히 `worker.toml` 을 쓰지만 미완성 틀이다. 짝짓거나, 코디네이터 URL 과
-`rcm token add <name> --worker` 로 받은 토큰을 그 파일에 넣는다. 더 자세한 것은
-[머신 더 붙이기](docs/usage.ko.md#머신-더-붙이기),
-[Second build machine](docs/configuration.md#second-build-machine-remote-worker),
-[Which machine runs a job](docs/configuration.md#which-machine-runs-a-job)을 본다. 워커는
-실험 단계인 Rust 워커 `rcmw` 로도 돌릴 수 있다(`worker.toml` 에 `implementation = "rust"`).
-[Rust 워커](docs/operating.md#the-rust-worker-experimental)를 본다.
+`ok` 는 설정 파일에 처음부터 들어 있는 무해한 프리셋입니다. `rcm run` 은 진행 상황과 결과를
+차례로 보여 주고 종료 코드 0 으로 끝납니다.
 
-## Session machine (3 commands)
+```text
+submitted job #1 · http://127.0.0.1:8787/#/jobs/1
+#1 succeeded
+```
 
-세션에 필요한 건 두 가지다. 서버가 **어디** 있는지, 그리고 **내가 누구**인지. 자동이 되는 건
-앞의 하나뿐이다.
+그 뒤에는 스크립트에서 쓸 수 있도록 결과 전체를 JSON 한 줄로 출력합니다. 이제
+<http://127.0.0.1:8787> 을 열면 브라우저에서도 같은 작업이 보입니다. 화면은 기본이 한국어이고 위쪽의
+**EN** 을 누르면 영어로 바뀝니다. 다음에는 [내 프리셋을 만들거나](#내-프리셋-만들기)
+[팀에서 쓰도록 설정](#팀에서-쓰도록-설정하기)해 보십시오.
 
-토큰을 받는 길은 둘이다. 짧은 길은 **짝짓기**다. 빌드 머신에서 `rcm pair --client` 를 치고, 이
-머신에서 `rcm setup --role client --pair --server <그 명령이 찍은 URL>` 을 친 뒤 보인 코드를
-넣는다. 그러면 서버 주소와 클라이언트 토큰과 짝짓기 비밀이 든 `client.toml`(모드 600)이 생긴다.
-그 뒤로 이 머신은 토큰을 보내기 전에 서버가 짝지은 코디네이터인지 확인한다. **손으로** 옮기는
-길도 있다. 빌드 머신의 `rcm token add` 가 토큰을 한 번 찍고, 그 토큰을 여기로 옮긴다(아래 블록).
+## 팀에서 쓰도록 설정하기
 
-서버 찾기는 일부 클라이언트에서만 자동이다. 빌드 머신과 **같은 Wi-Fi·LAN** 에서 짝지은
-클라이언트나 토큰 없이 읽기만 하는 클라이언트는 `server` 를 비워 둘 수 있다(또는
-`server = "auto"`). 그러면 rcm 이 서버를 찾고, `rcm discover` 로 무엇이 보이는지 확인할 수 있다.
-짝짓지 않은 채 토큰을 든 클라이언트는 `client.toml` 에 서버 URL 이 있어야 한다. `server` 가
-비었거나 `"auto"` 면 아무것도 보내기 전에 종료 2 로 멈춘다. 같은 네트워크의 다른 머신이 먼저
-답해서 토큰을 받아 가지 못하게 하려는 것이다. 발견을 쓰려면 **양쪽 다 rcm 0.2.2 이상**이어야
-한다. 그 아래 클라이언트에는 발견 기능이 없어서 `no server configured` 로 멈춘다. 다른
-네트워크에서는 Tailscale 이나 터널 같은 경로를 직접 마련하고, 그 주소를 `client.toml` 에 적는다.
+`rcm setup` 은 머신의 역할에 맞는 설정 파일을 씁니다. `client` 가 아닌 역할이면 서비스 파일도 씁니다.
+스스로 띄우는 것은 없습니다. 직접 실행할 명령을 출력해 줍니다.
 
-그래서 서버는 찾았지만 아직 토큰이 없는 머신에서 `rcm check` 의 **server** 는 초록인데
-**token** 만 빨간 건 고장이 아니다. 짝짓기나 토큰 옮기기가 남은 유일한 단계다.
+> [!NOTE]
+> 「5분 만에 써 보기」를 해 본 컴퓨터라면 그때 띄운 `rcm serve` 를 멈추고 새 터미널을 연 다음,
+> `rcm setup` 줄에 `--force config` 를 덧붙이십시오. 이 옵션은 써 볼 때 만든 설정 파일을
+> 덮어쓰므로 직접 만든 프리셋은 먼저 복사해 두십시오. 빌드 머신에서는 `--reuse-data-dir` 도 덧붙입니다.
+
+**1. 빌드 머신.** 큐를 맡고 작업을 돌립니다.
 
 ```sh
-rcm init client --server http://<빌드머신>:8787   # ~/.config/rcm/client.toml (모드 600)
-export RCM_TOKEN=<rcm token add 로 받은 토큰>      # 또는 그 파일에 token = "…" 로 적는다
-rcm check                  # python · server · token · presets · timezone 이 전부 ok 여야 한다
-cd ~/src/app               # 아무 프로젝트 디렉터리 — rcm run 은 *현재 디렉터리*를 올린다
-rcm run ok                 # 첫 작업: 종료 0 과 JSON 한 줄이면 전부 통한 것이다
-rcm top                    # 큐 · ETA · 최근 결과 · 호스트 부하
+rcm setup --role coordinator-worker --bind 0.0.0.0 --yes
 ```
 
-`rcm run` 은 **현재 디렉터리**를 스냅샷한다(git 추적 파일 + 무시되지 않은 미추적 파일, `.rcmignore`
-패턴 제외). 서버에 없는 파일만 올리고, 기다리고, stdout 에 JSON 한 줄을 찍는다. 진행 표시는
-stderr 로 간다. Ctrl-C 는 떼어 놓기다. 작업은 계속 돈다. `rcm wait --job N` 으로 다시 붙고
-`rcm cancel N` 으로 멈춘다. 빌드 머신의 작업 공간에는 **`.git` 이 없다**. git 이력이 필요한
-스크립트는 `git_ref` 프리셋으로 돌린다.
+`next —` 아래에 출력된 줄을 실행하십시오. 그 줄이 서비스를 설치하고 띄웁니다. `--bind 0.0.0.0` 을
+주면 다른 컴퓨터가 접속할 수 있습니다. 그 네트워크에 있는 사람은 누구나 큐를 읽을 수도 있게 됩니다.
+Tailscale 을 쓴다면 그 대신 이 머신의 Tailscale 주소를 주십시오. 아래 명령의 `127.0.0.1` 도 그 주소로
+바꿉니다.
 
-**처음이라면 [사용법 가이드](docs/usage.ko.md)를 보자.** 주석을 단 화면으로 첫 작업까지 따라간다.
-
-## Running a gate from a session
-
-**게이트**는 머지 전에 빌드 머신이 돌리는 프리셋이다 — 분석 · 테스트 · 린트를 스크립트 하나로,
-보통 전체와 빠른 통과를 고르는 `scope` 입력과 함께. 저장소 루트에서 이렇게 친다.
+**2. 각자의 노트북.** `rcm pair` 로 연결하면 토큰이 함께 넘어가므로 아무도 토큰을 복사하지 않습니다.
 
 ```sh
-rcm check                    # 한 번: 행이 모두 ok 이고 프리셋에 gate 가 있다
-rcm eta gate -f scope=full   # 순번 · 대기 · 소요 · confidence. 아무것도 제출하지 않는다
-rcm run gate -f scope=full   # 스냅샷 · 합류나 제출 · 업로드 · 대기. stdout 에 JSON 한 줄
+# 빌드 머신에서: 관리자 토큰을 만든 다음 한 번만 쓰는 코드를 받습니다
+export RCM_TOKEN=$(rcm token add ops --admin)
+rcm pair --client --server http://127.0.0.1:8787
+
+# 노트북에서: 위 명령이 출력한 줄을 실행하고 코드를 물으면 입력합니다
+rcm setup --role client --pair --server <출력된 URL>
+rcm check
 ```
 
-종료 코드로 분기한다. 0 성공 · 1 실패 · 2 취소나 시간 초과 · 3 모름이고, 3 은 실패가 아니다
-([Exit codes](#exit-codes)). 빨간 이유는 `rcm logs N` 과 `rcm artifacts N --fetch` 가 보여 주고,
-`examples/session/ci-gate.sh` 가 완성된 래퍼다(`jq` 필요). 떼어 놓기 · 취소 · 합류 · 빠른 scope 까지
-한 단계씩 짚는 전체 흐름은 사용법 가이드의 [게이트 한 바퀴](docs/usage.ko.md#게이트-한-바퀴)에 있다.
+**3. 한 대로 부족할 때 더하는 빌드 머신.** 같은 큐에 붙습니다.
 
-**클라이언트를 맞춘다.** 0.8.0 부터 설치한 `rcm` 은 서버 버전을 따라간다. 서버가 다른 버전을
-돌리면 다음 명령이 서버의 클라이언트를 받아 sha256 을 확인하고 그 코드로 돈다.
-`RCM_CLIENT_VERSION=installed` 를 두면 따라가지 않는다. 처음 설치할 때와 설치한 `rcm` 자체를
-올릴 때는 `examples/session/update-client.sh` 를 쓴다
-([keeping clients on the server's version](docs/operating.md#keeping-clients-on-the-servers-version)).
+```sh
+# 빌드 머신에서: 관리자 토큰이 있는 그 터미널에서 실행합니다
+rcm pair --worker --server http://127.0.0.1:8787
 
-## Session commands
+# 새 머신에서: 코드를 입력한 다음 `next —` 아래의 줄을 실행합니다
+rcm setup --role worker --pair --lanes 1 --server <출력된 URL>
+```
 
-| 명령 | 무엇을 보여 주나 |
+| 역할 | 그 머신이 하는 일 |
 |---|---|
-| `rcm run PRESET [-f k=v] [--ref REF] [--priority P] [--pool NAME] [--machine ID] [--no-cache] [--by LABEL] [--link URL [--link-label TEXT]] [--no-join] [--no-supersede] [--keep] [--at TIME \| --in DURATION] [--no-wait] [--exclude PATTERN] [--dir DIR] [--timeout S] [--poll]` | 스냅샷 → 제출(같은 작업이 이미 돌면 합류) → 업로드(캐시가 켜져 있으면 바뀐 파일만) → 대기. `--ref` 는 `git_ref` 프리셋용이다. 스냅샷 없이 서버가 ref 를 받아 온다. `--priority low\|normal\|high`, `--no-cache` 는 전체 tarball, `--link` 는 웹 화면의 작업 이름 옆에 http(s) 페이지(예: 그 PR) 링크를 단다([작업 링크](docs/configuration.md#linking-a-job-to-a-page)), `--no-join` 은 절대 합류하지 않기, `--no-supersede` 는 프리셋이 치우는 같은 브랜치의 내 옛 작업을 이번엔 남겨 두기([옛 작업 치우기](docs/configuration.md#superseding-older-jobs-of-the-same-branch)), `--keep` 은 작업의 결과 파일을 [보관함](docs/configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 같은 네트워크의 브라우저가 여는 링크를 찍기, `--at 15:00` · `--in 90m` 은 지금 대신 시각을 서버에 넘기고 작업은 `scheduled` 로 기다리기([나중에 돌리기](docs/configuration.md#running-a-job-later---at-and---in)), `--no-wait` 는 큐에 들어가자마자 순번과 ETA 를 찍고 돌아오기, `--exclude` 는 `.rcmignore` 패턴 하나 추가, `--dir` 은 다른 디렉터리 스냅샷, `--machine ID` 는 잡을 한 머신에 고정(점검 프리셋은 아무 토큰, 그 밖은 관리자) |
-| `rcm wait --job N [--timeout S] [--poll]` | 이벤트 스트림으로 따라간다. 스트림이 막히면 2초 폴링 |
-| `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | 대기 순번 · 앞 작업 수 · 대기 시간 · 예상 소요 · 끝나는 시각 · 그 추정의 confidence. 이미 도는 작업은 대기 대신 상태와 경과 |
-| `rcm top [--watch N] [--json]` | 한 화면: 이유와 ETA 가 붙은 큐 · 최근 결과 · 중앙값 · 호스트 부하(CPU · 메모리 · 디스크 · GPU · top 프로세스) |
-| `rcm jobs [--mine] [--state S] [--pool NAME] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다 |
-| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업) |
-| `rcm artifacts N [--fetch --output DIR] [--force] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
-| `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](docs/configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
-| `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | 보관함 목록과 각 항목이 정리 대기로 넘어가는 날. `get` 은 보관한 파일을 어느 컴퓨터에서든 토큰 없이 다시 받는다(`--latest PRESET`, `--file PATH`). `rm` 은 그 자리에서 지운다(관리자) |
-| `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
-| `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
-| `rcm machines [--json] [--machine ID]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](docs/configuration.md#which-machine-runs-a-job)) |
-| `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
-| `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자) |
-| `rcm reload [--dry-run]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |
-| `rcm bump N [--priority high]` | 대기 중인 작업의 우선순위 변경(관리자) |
-| `rcm release-hold N [--reason TEXT] [--json]` | 그 머신을 확인한 뒤 `irreversible` 작업이 동시성 그룹에 남긴 홀드를 푼다(관리자). `--reason` 은 감사 기록에 남는다. 그 작업에 열린 홀드가 없으면 종료 코드 1 ([그룹이 잡혔을 때](docs/operating.md#when-a-group-is-held-rcm-release-hold)) |
-| `rcm release new [--repo R] [--ios X] [--android Y] [--yes]` · `list` · `delete N` · `open N` | 스토어 버전 드래프트(관리자). 버전 인자가 없으면 `new` 는 **이름만** 묻고 서버의 힌트를 기본값으로 준다 — 엔터는 힌트, `-` 는 그 스토어를 건너뛴다, `--yes` 는 둘 다 힌트로. `open` 은 버전 페이지의 주소를 찍는다 |
-| `rcm release status [REPO] [--build-name X]` | 두 스토어의 심사 상태. 저장소의 `status` 역할을 돌리고 기다린 뒤 스토어마다 버전 · 빌드 · 상태 · 스토어의 원래 낱말을 찍는다(클라이언트 토큰) |
-| `rcm release golive [REPO] --build-name X --platform ios\|android\|both --plan` · `… --confirm-build-number N [--at TIME \| --in DURATION]` | 승인된 빌드의 출시([출시하기](docs/configuration.md#going-live-golive)). `--plan` 은 승인 여부와 승인된 빌드를 읽고 기다린다. 없으면 직접 친 승인 빌드 번호로 지금이나 정한 시각에 출시를 요청한다(관리자). 승인됐다고 저절로 출시되지 않는다 |
+| `client` | 작업을 보내고 결과를 읽습니다 |
+| `worker` | 다른 머신의 큐에서 작업을 받아 돌립니다 |
+| `coordinator-worker` | 큐를 맡고 작업도 돌립니다 |
+| `coordinator` | 큐만 맡고 직접 돌리는 작업은 없습니다 |
 
-모든 추정에는 `confidence` 가 붙는다. `high`(실제 5회 이상의 중앙값) · `med`(그보다 적음) ·
-`low`(프리셋이나 기본 추측) · `group wait`(동시성 그룹에 막힘) · `overdue`. 모르는 값은 `0` 이
-아니라 `—` 로 찍힌다.
+각 단계의 설명과 되돌리는 방법은
+[처음 설정](docs/usage.ko.md#처음-설정-역할을-고르고-설정한다)에 있습니다. `rcm doctor` 는 그 머신이
+무엇을 빌드할 수 있고 무엇이 빠져 있는지 알려 줍니다.
 
-## Presets and step markers
+## 자주 쓰는 명령
 
-서버는 설정에 적힌 **프리셋**만 돌린다. 세션은 프리셋 이름과 입력을 보내고, 입력은
-`RCM_INPUT_<NAME>` 환경 변수로 들어간다. 명령줄에 끼워 넣지 않는다.
+프로젝트 폴더에서 실행하십시오. `test` 자리에는 프리셋 이름을, `12` 자리에는 작업 번호를 넣습니다.
+
+| 하려는 일 | 명령 |
+|---|---|
+| 실행할 수 있는 프리셋 보기 | `rcm presets` |
+| 보내지 않고 얼마나 걸릴지 알아보기 | `rcm eta test` |
+| 실행하고 결과를 기다리기 | `rcm run test` |
+| 입력값 주기 | `rcm run test -f scope=fast` |
+| 보내 놓고 기다리지 않기 | `rcm run test --no-wait` |
+| 보내 놓은 작업을 다시 기다리기 | `rcm wait --job 12` |
+| 큐 전체를 지켜보기 | `rcm top --watch 5` |
+| 내 작업 목록 보기 | `rcm jobs --mine` |
+| 로그 읽기 | `rcm logs 12`(도는 중이면 `--follow`) |
+| 작업 멈추기 | `rcm cancel 12` |
+| 작업이 만든 파일 받기 | `rcm run test --fetch-artifacts`(프리셋의 [`artifacts`](docs/configuration.md#getting-files-back-out-of-a-job)에 그 파일이 적혀 있어야 합니다) |
+| 오늘 나중에 실행하기 | `rcm run test --at 23:00` 또는 `--in 90m` |
+
+- **Ctrl-C 를 눌러도 작업은 멈추지 않습니다.** 기다리는 것만 그만둡니다. `rcm wait --job 12` 로 다시
+  이어서 기다릴 수 있습니다.
+- **올라가는 파일**은 git 이 추적하는 파일과, 새로 만든 파일 가운데 무시 대상이 아닌 것입니다. 더
+  빼고 싶으면 `.rcmignore` 에 패턴을 추가하십시오. 빌드 머신에 생기는 사본에는 `.git` 이 없습니다.
+- **두 사람이 같은 파일을 같은 프리셋과 입력으로 보내면** 작업을 두 번 돌리지 않습니다. 첫 작업이
+  기다리거나 도는 동안에는 두 번째 사람이 그 작업에 합류합니다.
+
+모든 명령과 옵션은 [명령 안내](docs/commands.ko.md)에 있습니다.
+
+## 내 프리셋 만들기
+
+프리셋은 서버가 실행해도 되는 명령입니다. 빌드 머신의 `~/.config/rcm/server.toml` 에 하나
+추가하십시오.
 
 ```toml
 [[presets]]
-name = "gate"
-argv = ["bash", "scripts/gate.sh"]      # 올라온 작업 공간 루트에서 돈다
-pool = "default"                        # 이 프리셋의 작업이 도는 워커 풀(기본 "default")
-pools = []                              # 세션이 --pool 로 고를 수 있는 추가 풀
-timeout_seconds = 1200
-expected_seconds = 480                  # 실제 표본이 쌓이기 전까지 쓰는 값
-[[presets.inputs]]
+name = "test"
+argv = ["bash", "scripts/ci.sh"]   # 올라온 폴더의 맨 위에서 실행됩니다
+timeout_seconds = 1200             # 20분이 지나면 멈춥니다
+expected_seconds = 300             # 첫 예상 시간. 실제로 돌고 나면 그 기록으로 바뀝니다
+
+[[presets.inputs]]                 # 선택 사항: rcm run test -f scope=fast
 name = "scope"
 type = "choice"
-choices = ["full", "commit", "fast"]
+choices = ["full", "fast"]
 default = "full"
 ```
 
-스크립트는 줄 머리에 마커를 찍어 진행을 알린다:
+그다음 `rcm serve` 를 멈추고 다시 시작하십시오. 도는 작업이 있으면 다시 시작하지 말고 `rcm reload` 를
+실행하십시오. 다시 시작하면 그 머신에서 돌던 작업을 잃기 때문입니다. `rcm reload` 에는 관리자 토큰이
+필요합니다. 관리자 토큰은 빌드 머신에서 `rcm token add ops --admin` 으로 만듭니다.
 
-```
-::rcm::steps::3            # 선택: 전체 단계 수
-::rcm::step::analyze       # 새 단계 시작(앞 단계는 끝난다)
-::rcm::step-end::ok        # 선택: "ok" 또는 "fail"
-::rcm::summary::all green  # 선택: 큐에 보이는 한 줄 결과
-::rcm::progress::41/68::inquiry_photo/android::run   # 선택: 지금 단계 안의 세부 진행
-::rcm::action::login::Sign in on the build machine   # 선택: 사람이 손대야 한다
-```
-
-`::rcm::progress::<done>/<total>::<unit>::<state>[::<note>]` 는 긴 단계 안에 막대를 그린다.
-분모는 스크립트가 아는 값만 찍는다([단계 안의 진행](docs/configuration.md#progress-inside-a-step)).
-`::rcm::action::<code>::<note>` 는 사람이 손대지 않으면 잡이 더 나아가지 못한다는 표식이다.
-로그인이 풀린 때가 그런 경우다. 도는 행의 이유가 `needs_action` 이 되고, `rcm wait` 는 표식을
-stderr 에 찍고, `rcm wait --return-on-action` 은 종료코드 4 로 돌아오며 잡은 계속 돈다
-([사람이 할 일](docs/configuration.md#when-a-person-has-to-act)).
-
-세션은 `--pool` 로 다른 풀에 보낼 수 있지만, 프리셋의 `pools` 에 적힌 풀만 고를 수 있다. 설정으로
-할 수 있는 나머지는 — 푸시된 ref 를 받는 배포 프리셋 · 우선순위 · 스냅샷 캐시 · 원격 워커 · 알림 ·
-보존 — [설정 문서](docs/configuration.md)에 있다.
-
-## Web UI
-
-`http://<빌드머신>:8787/` 을 브라우저로 연다(폰 포함). `rcm serve` 가 내주는 정적 파일 셋이고,
-빌드 단계도 외부 자산도 없다. 첫 화면이 세 가지를 한눈에 답한다. **내 작업**(열쇠 버튼으로 토큰을
-넣는다), **확인이 필요한 작업**(손쓸 수 있는 원인만, 나쁜 것부터), **호스트 부하**. 그 아래에
-상태와 ETA confidence 가 붙은 큐, 나중에 돌 예약, 호스트 카드, 최근 결과, 추정 근거가 있다. 사람이
-손대야 한다고 알린 작업(`사람이 할 일 · login · …`)은 **확인이 필요한 작업**의 맨 앞에 서고, 알림
-훅이 실패하면 머리에 그 수가 보인다. 출력만 조용해진 작업은
-「확인이 필요한 작업」에 오르지 않는다 — 판정 규칙은
-[설정 문서](docs/configuration.md#estimates-and-when-a-job-is-called-not-responding)에 있다.
-
-갱신은 이벤트 스트림으로 온다. 끊기면 10초마다 폴링하고, 30초 동안 응답이 없으면 **Lost
-connection** 띠가 뜨고 나이만 계속 센다. 화면은 최신인 척하지 않는다. `#/jobs/N` 은 작업 하나로
-바로 간다.
-
-admin 토큰이 있으면 머리에 **근처 기기**(`#/nearby`)도 생긴다. 이 탭은 같은 망에서 연결을
-기다리는 머신(`rcm setup --knock`)을 보여 주고, 그 머신 화면의 코드를 받아 연결한다. 자세한 건
-[근처 기기 탭](docs/usage.ko.md#근처-기기-탭)에 있다.
-
-`server.toml` 의 저장소에 `[repos.<name>.release]` 프로파일이 있으면 머리에 **Queue | Store**
-전환이 생기고 `#/store/<name>` 이 스토어 탭을 연다. 비밀이 검증되기 전에는 설정 관문이고, 지나면
-버전 목록과 심사 패널이 든 상태 화면, 두 스토어의 문안을 고치는 드래프트 페이지, 하나뿐인 **심사
-제출** 버튼을 든 바텀시트가 있다. `status` 프리셋이 있으면 패널에 두 스토어의 심사 상태도 나온다. **새로 조회**는 그 프리셋을
-한 번 더 돌린다. 승인됐다고 저절로 출시되지 않는다. 화면마다의 설명은
-[사용법 가이드](docs/usage.ko.md#스토어-탭-비밀-설정-버전-드래프트)에 있다.
-
-### 스토어 탭 — 프로젝트의 릴리스 흐름 연결
-
-큐 화면 옆에 저장소별 **스토어 탭**이 붙는다: fetch · 스토어 현황 · 게이트 · QA · 업로드 · 심사
-제출 — 전부 프로젝트 *자신의* 릴리스 스크립트 위에 얹힌 버튼이다. rcm 은 그 스크립트가 쓴 JSON 을
-그리고 선언된 프리셋을 돌릴 뿐, 빌드번호를 계산하거나 QA 를 판정하지 않는다. 프로젝트가 줘야 하는
-것은 [docs/release-contract.md](docs/release-contract.md)에 있고, 가장 빠른 길은 rcm 이 같이 싣는
-Claude Code 스킬이다:
+스크립트는 프로젝트 안에 저장하십시오. 이 예에서는 `scripts/ci.sh` 입니다. 평소에 쓰는 것과 같은
+스크립트이고 입력값은 환경 변수로 읽습니다. 스크립트가 `::rcm::` 으로 시작하는 줄(마커)을 출력하면
+지켜보는 사람에게 진행 단계가 보입니다.
 
 ```sh
-rcm skills list                                   # 이 rcm 에 실린 스킬
-rcm skills install --into ~/src/app               # ~/src/app/.claude/skills/ 로 복사
-# 그 프로젝트에서, Claude Code 안에서:
-/rcm-connect                                      # 프로젝트 · 저장소 이름 · 플랫폼 · 선택 계층을 묻는다
+#!/usr/bin/env bash
+set -e
+echo "::rcm::steps::2"             # 전체 단계 수
+echo "::rcm::step::lint"           # 단계 하나를 시작합니다
+make lint
+echo "::rcm::step::unit tests"
+make test SCOPE="$RCM_INPUT_SCOPE" # 이름이 scope 인 입력값
+echo "::rcm::summary::all green"   # 결과 옆에 보이는 한 줄
 ```
 
-스킬은 프로젝트 안에만 쓰고 라이브 서버 파일 · 비밀 · 스토어는 건드리지 않는다. 같은 설치로
-**`rcm-ci-connect`** 도 들어온다. 이 스킬은 저장소의 CI 를 빌드 머신에서 돌리고 `rcm/ci` 커밋
-상태를 올린다([Configuration](docs/configuration.md#release-profile)).
+작업이 도는 동안 `rcm run test` 에 그 단계가 나옵니다.
 
-## Exit codes
+```text
+#2 running · step 2/2 unit tests · elapsed 2s · eta 07:42
+#2 succeeded · all green
+```
 
-| `rcm wait` 종료 코드 | 뜻 |
+push 한 브랜치로 배포하기, 돌려받을 파일, 우선순위, 알림을 비롯해 프리셋으로 할 수 있는 나머지 일은
+모두 [설정 문서](docs/configuration.md)에 있습니다.
+
+## 웹 화면
+
+브라우저에서 `http://<빌드머신>:8787` 을 여십시오. 휴대폰에서도 열립니다. 설치할 것은 없습니다. 화면은
+기본이 한국어이고 위쪽의 **EN** 을 누르면 영어로 바뀝니다. 고른 언어는 브라우저가 기억합니다.
+
+- **큐**: 도는 작업과 기다리는 작업, 그 단계와 끝나는 시각, 작업이 나아가지 않는 이유가 나옵니다.
+- **내 작업**: **토큰 넣기**를 눌러 자기 토큰을 붙여 넣으면 자기 작업의 로그를 보고 작업을 취소할 수
+  있습니다.
+- **확인이 필요한 작업**: 누군가 조치해야 하는 것만 심각한 순서로 나옵니다.
+- **호스트**: 머신마다 CPU, 메모리, 디스크, GPU 상태를 보여 줍니다.
+- **근처 기기**: 브라우저에서 새 머신을 연결합니다. 관리자 토큰을 넣으면 나타납니다.
+
+서버와 연결이 끊기면 화면은 그 사실을 알리고 숫자가 지난 값이라고 표시합니다. 다른 컴퓨터에서 화면이
+열리지 않으면 [문제 해결](#문제-해결)을 보십시오. 화면마다 그림과 함께 설명한 글은
+[웹 화면](docs/usage.ko.md#10-웹-화면)에 있습니다. 프로젝트의 앱 스토어 출시 작업도
+[스토어 탭](docs/usage.ko.md#스토어-탭-프로젝트-연결)에서 할 수 있습니다.
+
+## 종료 코드
+
+`rcm run` 과 `rcm wait` 은 작업의 결과를 종료 코드로 내므로 스크립트가 그 값에 따라 분기할 수
+있습니다.
+
+| 코드 | 뜻 | 할 일 |
+|---|---|---|
+| 0 | 통과 | — |
+| 1 | 실패 | `rcm logs 12` |
+| 2 | 취소됨, 제한 시간을 넘김, 또는 처음부터 받아들여지지 않음 | 메시지를 읽습니다 |
+| 3 | **모름**: rcm 이 연결을 잃었거나 기다리기를 그만둠 | 실패가 아닙니다. `rcm jobs` 로 확인합니다 |
+
+```sh
+rcm run test
+case $? in
+  0) echo "safe to merge" ;;
+  1) echo "tests failed"; exit 1 ;;
+  *) echo "no verdict — look before you retry"; exit 1 ;;
+esac
+```
+
+따로 요청할 때만 나오는 코드가 둘 더 있습니다. `rcm run --fetch-artifacts` 는 작업이 통과했는데 파일이
+다 도착하지 않았을 때 5 로 끝납니다. `rcm wait --return-on-action` 은 작업에 사람의 손이 필요할 때 4 로
+끝납니다. 정확한 규칙은 [종료 코드](docs/commands.ko.md#종료-코드)에 있습니다.
+[`ci-gate.sh`](examples/session/ci-gate.sh)는 완성된 래퍼 스크립트입니다.
+
+## 문제 해결
+
+`rcm check` 부터 실행하십시오. 연결을 하나씩 차례로 시험하고 어디가 끊겼는지 알려 줍니다.
+
+| 보이는 것 | 이유와 할 일 |
 |---|---|
-| 0 | 성공 |
-| 1 | 실패(JSON 의 `summary`, 그리고 스크립트가 선언했으면 `failed_step` · 아니면 `last_step`). [반복](docs/configuration.md#trying-again-later-presetsretry)하는 프리셋이 마지막 시도에서도 「아직」이라고 답한 경우(`exhausted`)도 1 이다 |
-| 2 | 취소되었거나 시간 초과, 또는 예약이 시작하지 못함(`expired`) |
-| 3 | **모름**: 서버 재시작으로 작업을 잃음 · 서버에 못 닿음 · `--timeout` 경과. 절대 실패로 치지 않는다 |
-| 4 | `--return-on-action` 을 줄 때만: 잡이 사람에게 할 일을 알렸다(`::rcm::action::`). 잡은 **계속 돈다**. 다시 기다리려면 `rcm wait --job N` |
+| `rcm check` 의 `FAIL  token` | 이 컴퓨터에 유효한 토큰이 없습니다. `rcm pair` 로 연결하거나([2단계](#팀에서-쓰도록-설정하기)) `RCM_TOKEN` 을 설정하십시오. |
+| `cannot reach http://…` | 서버가 꺼져 있거나 자기 머신 안에서만 접속을 받습니다. `server.toml` 에 `bind = "0.0.0.0"` 을 설정하고 서버를 다시 시작하십시오. macOS 에서는 방화벽에서 Python 을 허용하십시오. |
+| `rcm pair` 의 `this server listens on 127.0.0.1 only` | 원인은 바로 위와 같습니다. 다른 컴퓨터가 아직 서버에 접속할 수 없습니다. `bind` 를 먼저 설정하십시오. |
+| `rcm check` 의 `FAIL  storage` | 빌드 머신의 디스크 공간이 모자라고, rcm 이 스스로 충분히 비우지 못합니다. 이유는 그 행에 나옵니다. |
+| `several rcm servers on this network` | 서버 하나를 골라 그 주소를 `~/.config/rcm/client.toml` 에 `server = "http://…"` 로 적으십시오. |
+| 작업이 `no capable machine` 으로 기다림 | 그 프리셋을 돌릴 수 있는 머신이 없습니다. 도구가 없거나 점검에 실패한 것입니다. 어느 쪽인지는 `rcm machines` 가 알려 줍니다. |
+| rcm 이 스크립트를 실행할 때만 도구를 못 찾음 | 서비스는 짧은 `PATH` 로 시작합니다. 프리셋의 [`[presets.env]`](docs/configuration.md#required-tools)에 `PATH` 를 설정하십시오. |
+| 종료 코드 3 | rcm 이 연결을 잃었습니다. 작업은 아직 돌고 있을 수도 있습니다. `rcm jobs` 로 확인한 다음 `rcm wait --job 12` 를 실행하십시오. |
 
-`retried` 로 끝난 시도에서는 기다림이 끝나지 않는다. `rcm wait` 은 `retried_as` 가 가리키는 다음
-시도를 따라가고 마지막 시도의 종료 코드로 끝난다([나중에 다시 돌리기](docs/configuration.md#trying-again-later-presetsretry)).
+## 보안
 
-서버까지 가지도 못한 사용법 오류·검증 실패도 2 다(제출 전에 서버에 못 닿은 `rcm run` 포함).
-서버가 작업을 만들지 않았다고 확실히 말한 제출 거절도 2 다. 400 · 401 · 403 · 413 과, 코드가
-`schedule_exists` · `release_route_required` 인 409 와,
-[`local_only`](docs/configuration.md#keeping-a-preset-on-the-server-local_only) 프리셋을
-서버 레인이 받을 수 없을 때의 409 `no_capable_machine` · `tool_missing` 이 그렇다.
-그 밖의 409 는 작업이 생겼는지 알 수 없으므로 3 이다.
-`rcm wait` 은 서버가 안 닿으면 60초 동안 기다렸다가(`reconnecting…`) 3 으로 나간다. `rcm eta` ·
-`rcm jobs` · `rcm top` 은 곧바로 `cannot reach <url>` 과 함께 3 이다.
+- **토큰은 빌드 머신의 로그인 정보처럼 다루십시오.** 서버는 등록된 프리셋만 실행하지만 프리셋은 대개
+  보낸 폴더에 든 스크립트를 실행합니다. 그래서 토큰이 있는 사람은 누구든 빌드 머신에서 코드를 실행할
+  수 있습니다. 그 머신을 맡길 만큼 믿는 사람에게만 토큰을 주십시오. rcm 은 sudo 권한이 없는 별도의 OS
+  사용자로 실행하십시오.
+- **토큰을 폐기하려면** 빌드 머신에서 `rcm token revoke laptop` 을 실행하십시오. 서버는 토큰의 해시만
+  저장합니다.
+- **읽기는 기본으로 열려 있습니다.** 포트에 접속할 수 있는 사람은 누구나 큐(이름, 브랜치, 입력값,
+  한 줄 요약)와 `--keep` 으로 보낸 작업의 파일을 볼 수 있습니다. 작업의 로그를 보려면 그 작업을
+  보냈거나 그 작업에 합류한 사람의 토큰, 또는 관리자 토큰이 필요합니다.
+- **TLS 는 없습니다.** 서버는 설정을 바꾸기 전까지 `127.0.0.1` 에서만 접속을 받습니다. 머신 사이에는
+  Tailscale 이나 TLS 프록시를 쓰고 공개 인터넷에는 열지 마십시오. TLS 뒤에 둔 서버에서
+  `read_auth = "basic"` 을 설정하면 읽을 때도 토큰이 필요합니다.
+- **비밀 값은 빌드 머신의 파일에 두십시오.** 보내는 폴더에는 절대 넣지 마십시오.
 
-## Security notes
+전체 목록은 [보안 문서](docs/operating.md#security-notes)에 있습니다.
 
-- 쓰기(제출 · 업로드 · 취소)에는 전부 토큰이 필요하다. 서버는 SHA-256 해시만 저장한다. 토큰에는
-  종류가 있다. `client` · `admin`(남의 작업 취소 · pause · bump) · `worker`(`/worker/*` 전용).
-  토큰 없이 받는 쓰기는 둘이다. `POST /pair/hello` 는 서버가 짝지은 머신에 자기가 누구인지
-  증명하는 요청이고 아무것도 바꾸지 않는다. `POST /pair/exchange` 는 한 번 쓰는 코드를 토큰으로
-  바꾸는데, 관리자가 `rcm pair` 로 연 짝짓기 창 안에서만 된다.
-- 설정된 프리셋만 돈다. 셸 보간은 없다. 업로드는 Python `tarfile` data 필터로 푼다(절대 경로 · `..`
-  · 작업 공간 밖 링크 금지).
-- 발견 응답에는 서버 이름 · 포트 · 버전 · lane 수 · LAN 주소만 들어간다. 토큰 · 프리셋 · 경로는
-  없다. 같은 LAN 의 누구나 「빌드 서버가 있다」는 사실은 알 수 있다.
-- 서버는 따로 정하지 않으면 `127.0.0.1` 에만 열리고 **TLS 는 하지 않는다**. Tailscale 이나 TLS
-  프록시 뒤에 둔다. 읽기는 그 네트워크에 기본으로 열려 있고(`read_auth = "basic"` 으로 잠근다),
-  작업 로그는 언제나 그 작업의 토큰이나 관리자 토큰이 필요하다.
-- sudo 없는 전용 OS 사용자로 돌린다. 빌드 비밀은 빌드 머신의 파일에 두고 프리셋이 읽게 한다.
-  작업으로 보내지 않는다.
+## 문서
 
-웹 UI 가 `localStorage` 에 무엇을 두는지까지 전부는
-[빌드 머신 운영](docs/operating.md#security-notes)에 있다.
-
-## Documentation
-
-| 문서 | 내용 |
+| 하려는 일 | 읽을 문서 |
 |---|---|
-| [사용법 가이드](docs/usage.ko.md) · [English](docs/usage.md) | 첫 작업까지 한 단계씩, 주석 단 화면과 함께 |
-| [Release contract](docs/release-contract.md) | 스토어 탭을 위해 프로젝트가 주는 것: 프로파일 · 역할별 프리셋 · 산출물 파일 · 마커 · 비밀 · 드라이버 · 그것을 만들어 주는 스킬 |
-| [Configuration](docs/configuration.md) | 프리셋 · 입력 · 마커 · 배포 프리셋 · 우선순위 · 스냅샷 캐시 · 풀과 원격 워커 · 잡을 어느 머신이 돌리나(프로브 · 배치 · 점검) · 알림 · 클라이언트와 워커 파일 |
-| [Operating the build machine](docs/operating.md) | 서비스로 돌리기 · Docker · 업그레이드 · 보안 · 숫자가 틀릴 수 있는 이유 · 실제 머신에서의 수동 점검 |
-| [CHANGELOG.md](CHANGELOG.md) | 사용자에게 보이는 모든 변경, 최신순 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 개발 · 규칙 · 브랜치 · 릴리스 |
-| `PLAN.md` | 계획서 정본: 범위 · 결정 · 마일스톤 |
+| 화면 그림을 보며 한 단계씩 따라 하기 | [사용법 가이드](docs/usage.ko.md) |
+| 명령, 옵션, 종료 코드 찾아보기 | [명령 안내](docs/commands.ko.md) |
+| 프리셋을 쓰고 설정 바꾸기 | [설정 문서](docs/configuration.md) |
+| 서비스로 돌리기, 업그레이드, 백업, Docker 사용 | [빌드 머신 운영](docs/operating.md) |
+| 앱의 스토어 출시 연결하기 | [릴리스 계약](docs/release-contract.md) |
+| 바뀐 내용 보기 | [변경 이력](CHANGELOG.md) |
 
-## Contributing
+## 기여하기
 
-이슈와 PR 을 환영한다. `main` 과 `dev` 는 보호되어 있다. `dev` 에서 브랜치를 파고 `dev` 로 PR 을
-보낸다. push 전에 `ruff check . && pytest` 를 돌리고, 런타임 의존성은 0 을 지키고, 문서는 같은 PR
-에서 함께 고친다. 자세한 건 [CONTRIBUTING.md](CONTRIBUTING.md).
+버그 제보와 PR 을 환영합니다. `dev` 에서 브랜치를 만들고 `dev` 로 PR 을 보내십시오. 돌려야 할 검사와
+프로젝트 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다.
 
-## License
+## 라이선스
 
-[MIT](LICENSE).
+[MIT](LICENSE)

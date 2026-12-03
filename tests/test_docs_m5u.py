@@ -17,8 +17,6 @@ from remote_ci_monitor.capabilities import WORKER_IMPLS
 ROOT = Path(__file__).resolve().parents[1]
 OPERATING = (ROOT / "docs" / "operating.md").read_text()
 CONFIGURATION = (ROOT / "docs" / "configuration.md").read_text()
-README = (ROOT / "README.md").read_text()
-README_KO = (ROOT / "README.ko.md").read_text()
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text()
 REFUSED_VECTOR = ROOT / "tests" / "vectors" / "worker" / "refused.json"
 WORKER_RS = (ROOT / "rust" / "rcmw" / "src" / "worker.rs").read_text()
@@ -48,20 +46,27 @@ def slug(heading: str) -> str:
 RUST = section(OPERATING, "The Rust worker (experimental)")
 
 
-def test_the_operating_section_has_the_anchor_readme_and_configuration_point_at():
+def test_the_operating_section_has_the_anchor_configuration_points_at():
     assert slug("The Rust worker (experimental)") == ANCHOR
-    for text in (README, README_KO):
-        assert f"(docs/operating.md#{ANCHOR})" in text
     assert f"(operating.md#{ANCHOR})" in CONFIGURATION
 
 
-def test_f70_both_readmes_name_the_rust_worker_in_the_worker_paragraph():
-    # README · README.ko 의 워커 절(두 번째 머신) 한 줄 — 같은 PR 에서 두 판을 함께(F70)
-    for text, head in ((README, "**A second machine**"), (README_KO, "**두 번째 컴퓨터**")):
-        start = text.index(head)
-        para = text[start : text.index("\n## ", start)]
-        assert 'implementation = "rust"' in para and "rcmw" in para, para
-        assert f"operating.md#{ANCHOR}" in para
+def test_f70_the_worker_chapter_names_the_rust_worker():
+    # 설정 문서의 워커 절(두 번째 머신)이 Rust 워커를 말하고 운영 절로 보낸다(F70)
+    body = section(CONFIGURATION, "Second build machine (remote worker)")
+    start = body.index("**The Rust worker (experimental).**")
+    para = body[start : body.index("\n\n", start)]
+    assert 'implementation = "rust"' in para and "`rcmw`" in para, para
+    assert f"](operating.md#{ANCHOR})" in para
+
+
+def test_f70_a_korean_document_names_the_rust_worker():
+    # 한국어 문서 어딘가가 Rust 워커를 켜는 키와 이름을 말하고 운영 절로 보낸다(F70)
+    from test_docs_m5 import korean_docs
+
+    ko = korean_docs()
+    for word in ('implementation = "rust"', "rcmw", f"operating.md#{ANCHOR}"):
+        assert word in ko, f"no Korean document has {word!r} (the Rust worker)"
 
 
 def test_rw24_the_switch_steps_name_the_rows_and_lines_the_code_prints():

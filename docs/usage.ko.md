@@ -86,7 +86,7 @@ rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 �
    `#1 succeeded on macmini · 1s` 로 끝나고 머신 이름은 내 머신의 것이다. 이 줄은 `rcm run` 이
    찍지 않는다. 산출물을 선언한 프리셋이면 그 상태가 붙고, 산출물 수집이 실패했으면 경고 줄이
    붙는다. JSON 에는 같은 머신이 `ran_on` 으로 실린다. 종료 코드는 작업의 것이다. 0 성공, 1 실패,
-   2 취소나 시간 초과, 3 모름이고 3 은 실패가 아니다([Exit codes](../README.ko.md#exit-codes)).
+   2 취소나 시간 초과, 3 모름이고 3 은 실패가 아니다([종료 코드](commands.ko.md#종료-코드)).
    `--notify` 는 알림을 보내는 데 성공하면 아무것도 찍지 않고 OS 알림만 띄운다. 보내지 못하면
    경고 한 줄을 찍는다. `ok` 작업은 1초 안에 끝나므로 알림을 보려면 늦게 시작하는 작업을
    기다려 본다. `rcm run ok --in 30s --no-wait` 로 보낸 뒤 `rcm wait --job N --notify` 를 친다.
@@ -236,6 +236,30 @@ rcm serve      # http://127.0.0.1:8787 · Ctrl-C 로 깨끗이 멈춘다
 머신에 클라이언트 토큰이 있으면 `rcm doctor --role coordinator-worker` 가 이 머신이 무엇을 빌드하고
 시험할 수 있는지, 먼저 무엇을 깔아야 하는지 알려 준다. 차례는
 [처음 설정](#처음-설정-역할을-고르고-설정한다)에 있다.
+
+### 다른 컴퓨터에 열기
+
+새 서버는 `127.0.0.1` 에서만 접속을 받으므로 이 머신에서만 쓸 수 있다. 다른 컴퓨터도 쓰게 하려면
+`server.toml` 의 `bind` 에 이 머신의 Tailscale 주소나 LAN 주소를 적는다. 이 머신의 모든 주소로
+받으려면 `0.0.0.0` 을 적는다. 그다음 서버를 다시 띄운다. macOS 에서는 방화벽 창이 뜨면 Python 을
+허용한다. 그러고 나서 다른 컴퓨터에서 확인한다.
+
+```sh
+curl http://<빌드머신>:8787/api/health
+```
+
+- **서버 찾기.** 루프백이 아닌 주소로 연 서버는 네트워크에 자기를 알리기도 한다(`_rcm._tcp`,
+  mDNS/DNS-SD). `advertise = false` 로 끄고 `advertise_name` 으로 이름을 바꾼다. 이때 나가는 것은
+  서버 이름 · 포트 · 버전 · 레인 수 · LAN 주소뿐이고 토큰 · 프리셋 · 경로는 나가지 않는다.
+- **링크.** `0.0.0.0` 으로 열 때는 `public_url` 을 적는다. 그래야 `rcm run` 이 찍는 작업 URL 이 다른
+  컴퓨터에서 열린다.
+- **포트.** `rcm serve --port 8790` 을 치거나 설정에 `port = …` 를 적는다.
+- **관리자 토큰.** `rcm token add ops --admin` 이 만든다. 이 토큰으로 큐를 일시정지하고 재개하고,
+  아무 작업이나 취소하고, 아무 로그나 읽고, 짝짓기 창을 열 수 있다.
+- **토큰 없이 되는 것.** `read_auth` 가 `"none"` 이면 큐와 보관함을 읽을 수 있다. 토큰 없이 받는
+  쓰기도 둘 있다. `POST /pair/hello` 에서는 서버가 자기가 누구인지 증명하고 아무것도 바꾸지 않는다.
+  `POST /pair/exchange` 는 한 번 쓰는 코드를 토큰으로 바꾸고, 관리자가 `rcm pair` 로 연 창 안에서만
+  된다. 자세한 것은 [보안 문서](operating.md#security-notes)에 있다.
 
 ## 3. 내 컴퓨터
 
@@ -425,7 +449,7 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    큐에 보이는 이름(기본 `user@host`). git 이력이 필요한 게이트는 푸시된 ref 로 돈다 —
    `rcm run gate --source git_ref --ref my-branch` 는 아무것도 올리지 않으니 먼저 푸시한다.
 4. **종료 코드로 분기.** 0 성공 · 1 실패 · 2 취소나 시간 초과 · 3 모름 — 3 은 실패가 아니다
-   ([Exit codes](../README.ko.md#exit-codes)). JSON 에는 `job_id` · `url` · `state` · `exit_code` ·
+   ([종료 코드](commands.ko.md#종료-코드)). JSON 에는 `job_id` · `url` · `state` · `exit_code` ·
    `summary` · `failed_step`(스크립트가 선언했을 때만) · `last_step` · `failures`(스크립트가 보고한
    이름마다 이 프리셋의 최근 실행에서 몇 번 빨갰는지) · `step_timeline` 이 실린다.
    `examples/session/ci-gate.sh` 가 완성된 래퍼다(`jq` 필요).
@@ -726,6 +750,10 @@ curl "http://macmini.local:8787/api/shelf/latest/app-map-shots?branch=dev"   # �
    성공 갱신이 얼마나 됐는지 함께 보여 준다.
 4. **열쇠 버튼**에 토큰을 넣는다. 이 브라우저에만 남고 URL 에는 절대 들어가지 않는다.
 
+갱신은 이벤트 스트림으로 온다. 스트림이 끊기면 화면은 10초마다 폴링한다. 30초 동안 성공한 응답이
+없으면 **연결 끊김** 띠가 뜨고 마지막 갱신 뒤 지난 시간은 계속 늘어난다. 화면은 최신인 척하지 않는다. `#/jobs/N` 은 작업
+하나로 바로 간다.
+
 ### 큐
 
 ![큐 화면 — 세 가지 답 요약 · 진행 막대와 단계까지 보이는 실행 중 작업 · ETA 가 붙은 대기 작업 · 다른 풀](images/ui/web-queue.png)
@@ -765,8 +793,8 @@ curl "http://macmini.local:8787/api/shelf/latest/app-map-shots?branch=dev"   # �
    실패한 횟수다. 이 수는 서버 메모리에 있어서 재시작하면 0 이 된다. 실패 하나하나는 서버 로그에
    남는다.
 2. **확인 필요** 카드는 사람이 손대야 한다고 스스로 알린 작업을 짚는다.
-   `needs action · login · Sign in on the build machine` 처럼 읽힌다. rcm 이 추론한 다른 이유보다
-   앞에 선다([자세히](configuration.md#when-a-person-has-to-act)).
+   `needs action · login · Sign in on the build machine` 처럼 읽힌다(한국어 화면에서는
+   `사람이 할 일 · login · …`). rcm 이 추론한 다른 이유보다 앞에 선다([자세히](configuration.md#when-a-person-has-to-act)).
 3. **예약 (N)**: `rcm run --at` 이나 `--in` 으로 낸 작업이 큐 아래에 시각순으로 선다. 서버가 예약을
    읽지 못했으면 이 절은 빈 목록이 아니라 빨간 띠로 그려진다.
 4. 차례를 기다리는 **반복 시도**다. `attempt 2/12` 와 함께, 앞 시도가 찍은 사람이 할 일을 그대로
@@ -924,10 +952,28 @@ QA · 10단계 중 7번째 · 66% · 경과 38m · 예상 21:40», «제출 준�
 버튼은 업로드 프리셋을 예행으로만 돌린다 — 진짜 업로드는 드라이버의 S7 이고 업로드 버튼은 없다.
 Source 행에는 미러의 최근 커밋 다섯 · 태그 · «PR list: next» 가 있다.
 
+### 스토어 탭: 프로젝트 연결
+
+큐 화면 옆에 저장소별 **스토어 탭**이 붙는다: fetch · 스토어 현황 · 게이트 · QA · 업로드 · 심사
+제출 — 전부 프로젝트 *자신의* 릴리스 스크립트 위에 얹힌 버튼이다. rcm 은 그 스크립트가 쓴 JSON 을
+그리고 선언된 프리셋을 돌릴 뿐, 빌드번호를 계산하거나 QA 를 판정하지 않는다. 프로젝트가 줘야 하는
+것은 [docs/release-contract.md](release-contract.md)에 있고, 가장 빠른 길은 rcm 이 같이 싣는
+Claude Code 스킬이다:
+
+```sh
+rcm skills list                                   # 이 rcm 에 실린 스킬
+rcm skills install --into ~/src/app               # ~/src/app/.claude/skills/ 로 복사
+# 그 프로젝트에서, Claude Code 안에서:
+/rcm-connect                                      # 프로젝트 · 저장소 이름 · 플랫폼 · 선택 계층을 묻는다
+```
+
+스킬은 프로젝트 안에만 쓰고 라이브 서버 파일 · 비밀 · 스토어는 건드리지 않는다. 같은 설치로
+**`rcm-ci-connect`** 도 들어온다. 이 스킬은 저장소의 CI 를 빌드 머신에서 돌리고 `rcm/ci` 커밋
+상태를 올린다([Configuration](configuration.md#release-profile)).
+
 ### 스토어 탭: 심사 상태와 출시
 
-프로젝트를 스토어 탭에 어떻게 잇는지는
-[README](../README.ko.md#스토어-탭--프로젝트의-릴리스-흐름-연결)와
+프로젝트를 스토어 탭에 어떻게 잇는지는 위의 [프로젝트 연결](#스토어-탭-프로젝트-연결)과
 [릴리스 계약](release-contract.md)에 있다. 빌드가 심사에 들어간 뒤에는 두 곳을 보면 된다. 아래
 그림은 예시 데이터(앱 이름 `app`, 버전 1.0.x)로 그렸다.
 
@@ -1030,6 +1076,9 @@ rcm setup --role worker --pair --server <URL rcm pair printed>   # 새 컴퓨터
 rcm worker --check               # 서버 신원 · 서버 · 토큰 · 돌릴 수 있는 프리셋 수
 ```
 
+`rcm pair` 는 이 머신의 `client.toml` 로 서버를 찾는다. 빌드 머신에 그 파일이 없으면 종료 2 로
+멈춘다. 그때는 `--server http://127.0.0.1:8787` 을 붙인다.
+
 setup 은 토큰과 짝짓기 비밀과 창의 풀을 `worker.toml`(모드 600)에 쓰고, 그 옆에 서비스 파일을 쓴
 뒤 서비스를 설치하고 띄우는 줄을 찍는다. 짝짓기가 끝나면 양쪽이 한 줄씩 말한다. `rcm pair` 는 누가
 어디서 붙었는지 찍고, setup 은
@@ -1082,6 +1131,9 @@ heartbeat 에서 새 버전을 알아챈다. 새 작업은 받지 않고 받아 
 띄운다([remote workers](operating.md#remote-workers)). 아무 세션에서 `rcm machines` 를 치면
 머신마다 찾은 도구 버전과 돌릴 수 있는 프리셋 수, 나머지는 왜 안 되는지(`18 fvm missing`)가 나온다.
 
+워커는 Rust 로 만든 실험 단계의 워커 `rcmw` 로도 돌릴 수 있다(`worker.toml` 에
+`implementation = "rust"`): [Rust 워커](operating.md#the-rust-worker-experimental).
+
 어떤 작업을 가져가는지는 프리셋이 정한다. 풀에 묶인 프리셋은 그 풀에서만 돌고,
 `placement = "any-capable"` 인 프리셋은 도구를 갖춘 아무 머신에서 돈다
 ([Which machine runs a job](configuration.md#which-machine-runs-a-job)). 대기 이유 두 가지가
@@ -1110,7 +1162,9 @@ heartbeat 에서 새 버전을 알아챈다. 새 작업은 받지 않고 받아 
 - 작업을 둘씩 돌린다. `[server] lanes = 2` 로 두면 레인 2 는 머신에 CPU 여유가 있을 때만 작업으므로
   올려 봐도 안전하다. 큐가 `부하로 대기` 라고 하면 머신이 꽉 찼다는 뜻이다:
   [Parallel lanes](configuration.md#parallel-lanes-without-overloading-the-machine).
-- 스크립트가 단계 마커를 찍게 한다. 그래야 큐가 「도는 중」 대신 진행을 보여 준다.
+- 스크립트가 단계 마커를 찍게 한다. 그래야 큐가 「도는 중」 대신 진행을 보여 준다. 긴 단계
+  안에서는 `::rcm::progress::<done>/<total>::<unit>::<state>` 가 막대를 그린다
+  ([단계 안의 진행](configuration.md#progress-inside-a-step)).
 - CI 스크립트에서 `rcm run` 을 감싸고 종료 코드로 분기한다. `examples/session/ci-gate.sh` 가
   동작하는 예시다.
 - 재부팅을 넘겨 서버를 살려 두고, 네트워크에 열기 전에 보안 항목을 읽는다:

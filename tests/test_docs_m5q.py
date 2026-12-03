@@ -13,15 +13,21 @@ from pathlib import Path
 
 import pytest
 
-from test_docs_m5 import paragraphs, read, unreleased
+from test_docs_m5 import (
+    CLIENT_CURRENT,
+    COMMANDS,
+    COMMANDS_KO,
+    commands_section,
+    paragraphs,
+    read,
+    unreleased,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OPERATING = ROOT / "docs" / "operating.md"
 CONFIGURATION = ROOT / "docs" / "configuration.md"
 USAGE = ROOT / "docs" / "usage.md"
 USAGE_KO = ROOT / "docs" / "usage.ko.md"
-README = ROOT / "README.md"
-README_KO = ROOT / "README.ko.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 MUTCHECK = ROOT / "scripts" / "mutcheck.py"
 FOLLOW_HEADING = "Keeping clients on the server's version"
@@ -181,22 +187,19 @@ def test_usage_guides_mention_following(path):
     )
 
 
-# ── README 두 언어 ──
+# ── 명령 안내 두 언어 ──
 
 
-def test_readme_keep_the_client_current_says_it_follows():
-    text = read(README)
-    m = re.search(r"\*\*Keep the client current\.\*\*(.+?)(?:\n\d+\.|\n\n)", text, re.S)
-    assert m, "README.md: no 'Keep the client current' step"
-    step = flat(m.group(1))
+def test_commands_keeping_the_client_current_says_it_follows():
+    step = flat(commands_section(COMMANDS, CLIENT_CURRENT))
     assert "follows the server" in step and "RCM_CLIENT_VERSION" in step, step
     assert "update-client.sh" in step, step
 
 
-def test_readme_ko_keep_the_client_current_says_it_follows():
-    text = flat(read(README_KO))
-    assert "서버 버전을 따라" in text, "README.ko.md: missing '서버 버전을 따라'"
-    assert "RCM_CLIENT_VERSION" in text, "README.ko.md: missing RCM_CLIENT_VERSION"
+def test_commands_ko_keeping_the_client_current_says_it_follows():
+    step = flat(commands_section(COMMANDS_KO, CLIENT_CURRENT))
+    for word in ("서버 버전을 따라", "RCM_CLIENT_VERSION", "update-client.sh"):
+        assert word in step, f"commands.ko.md: missing {word!r}"
 
 
 # ── CHANGELOG ──
