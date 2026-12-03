@@ -137,6 +137,24 @@ def decide(
     return None
 
 
+CPU_OK = "ok"
+CPU_BUSY = "busy"
+CPU_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class CpuState:
+    """컴퓨터 하나의 CPU 상태(M7 결정 534). `highest` 는 창의 최댓값이고 모르면 None."""
+
+    state: str
+    highest: float | None = None
+
+
+def cpu_state(*, sample: HostSample | None, now: datetime, cfg: AdmissionConfig) -> CpuState:
+    """뼈대(시험을 먼저 빨갛게 보려는 자리) — 구현은 다음 커밋이다."""
+    return CpuState(CPU_UNKNOWN)
+
+
 __all__ = [
     "STALE_MULTIPLIER",
     "AdmissionConfig",

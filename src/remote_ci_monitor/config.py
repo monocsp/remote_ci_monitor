@@ -39,6 +39,7 @@ from remote_ci_monitor.core.model import (
     SOURCE_MODES,
     TERMINAL_STATES,
     InputSpec,
+    Needs,
     Preset,
     RetryPolicy,
 )
@@ -727,7 +728,12 @@ _PRESET_KEYS = {
     "local_only",
     "irreversible",
     "reuse",
+    "needs",
 }
+#: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
+_NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
+#: `needs.os` 가 가질 수 있는 값 — 호스트 표본의 `os`(`darwin` · `linux`, M5y 가 들어오면 `windows`)
+_NEEDS_OS_VALUES = ("darwin", "linux", "windows")
 #: `[presets.retry]` 의 키(M5s 결정 210). 값을 안 적으면 요청서의 기본값이다(75 · 600 · 12)
 _RETRY_KEYS = {"on_exit", "interval_seconds", "max_attempts"}
 #: 시도 수 상한 — 실수로 큰 수를 적으면 사슬이 며칠을 돈다
@@ -997,6 +1003,7 @@ def parse_preset(raw: Any) -> Preset:
     ):
         raise ConfigError(f"{where}: start_deadline_seconds must be a positive integer")
     retry = _parse_retry(where, raw.get("retry"), modes)
+    needs = _parse_needs(where, raw.get("needs"))
     local_only = raw.get("local_only", False)
     if not isinstance(local_only, bool):
         raise ConfigError(f"{where}: local_only must be true or false")
@@ -1056,6 +1063,51 @@ def parse_preset(raw: Any) -> Preset:
         irreversible=irreversible,
         group_synthetic=synthetic,
         reuse=reuse,
+        needs=needs,
+    )
+
+
+def _parse_needs(where: str, raw: Any) -> Needs:
+    """`[presets.needs]` → `Needs`(M7 결정 520~523). 표가 없으면 빈 `Needs`(요구 없음). 적은 키는
+    모양을 엄격히 본다 — 문자열 `"50"` · 불리언 · 0 이하는 오타이고 조용히 「요구 없음」이 되면 거짓
+    통과다."""
+    if raw is None:
+        return Needs()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: needs must be a table ([presets.needs])")
+    unknown = sorted(set(raw) - _NEEDS_KEYS)
+    if unknown:
+        raise ConfigError(f"{where}: needs: unknown key(s): {', '.join(unknown)}")
+    os_names: tuple[str, ...] = ()
+    if "os" in raw:
+        listed = raw["os"]
+        if (
+            not isinstance(listed, list)
+            or not listed
+            or not all(isinstance(v, str) and v in _NEEDS_OS_VALUES for v in listed)
+        ):
+            raise ConfigError(
+                f"{where}: needs.os must be a non-empty list from {', '.join(_NEEDS_OS_VALUES)}"
+            )
+        os_names = tuple(dict.fromkeys(listed))
+
+    def number(key: str, low: float, high: float | None, *, open_low: bool) -> float | None:
+        if key not in raw:
+            return None
+        value = raw[key]
+        ok = isinstance(value, int | float) and not isinstance(value, bool) and value == value
+        ok = ok and (value > low if open_low else value >= low)
+        ok = ok and (high is None or value <= high)
+        if not ok:
+            span = f"a number above {low:g}" if open_low else f"a number from {low:g} to {high:g}"
+            raise ConfigError(f"{where}: needs.{key} must be {span}")
+        return value  # type: ignore[no-any-return]
+
+    return Needs(
+        os=os_names,
+        disk_gb=number("disk_gb", 0, None, open_low=True),
+        memory_gb=number("memory_gb", 0, None, open_low=True),
+        gpu_max_percent=number("gpu_max_percent", 0, 100, open_low=False),
     )
 
 

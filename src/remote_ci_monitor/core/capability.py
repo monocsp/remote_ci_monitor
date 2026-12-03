@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -53,6 +53,28 @@ CODE_CHECK_RUNNING = "check_running"
 CODE_CHECK_NEEDED = "check_needed"
 CODE_FINGERPRINT_UNKNOWN = "fingerprint_unknown"
 CODE_OK = "ok"
+# M7 PR1 — 돌 수 있나의 새 줄 여덟(결정 520~523). 판정표에서 `workspace_tool` 다음 · `checks` 앞
+CODE_OS_MISMATCH = "os_mismatch"
+CODE_SCRIPT_MISSING = "script_missing"
+CODE_REPO_NOT_ON_MACHINE = "repo_not_on_machine"
+CODE_NEEDS_SECRETS = "needs_secrets"
+CODE_DISK_SHORT = "disk_short"
+CODE_MEMORY_SHORT = "memory_short"
+CODE_GPU_BUSY = "gpu_busy"
+CODE_FACTS_MISSING = "facts_missing"
+#: 새 줄 여덟 — `_TOOL_CODES` 와 같은 대접을 받아 풀 잡을 막지 않는다(결정 520, F21)
+PLACEMENT_CODES = frozenset(
+    {
+        CODE_OS_MISMATCH,
+        CODE_SCRIPT_MISSING,
+        CODE_REPO_NOT_ON_MACHINE,
+        CODE_NEEDS_SECRETS,
+        CODE_DISK_SHORT,
+        CODE_MEMORY_SHORT,
+        CODE_GPU_BUSY,
+        CODE_FACTS_MISSING,
+    }
+)
 
 #: 정규화한 값의 상한(§4.1). 화면 한 줄에 들어가야 하고, 출력이 길수록 매번 흔들린다.
 PROBE_VALUE_MAX = 120
@@ -98,6 +120,9 @@ class PresetFacts:
     #: PATH 의 상대 항목에만 있을 수 있는 도구 — 작업 공간이 와야 안다(결정 93)
     workspace_tools: tuple[str, ...] = ()
     missing_passthrough: tuple[str, ...] = ()
+    #: M7 — 워커가 없다고 보고한 절대 경로(명세의 `paths` 가운데). None = 워커가 그 칸을 안 보냈다
+    #: (옛 워커) — 「없음」이 아니라 「모름」이다
+    missing_paths: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +134,37 @@ class CapabilityReport:
     fingerprint: Fingerprint
     presets: Mapping[str, PresetFacts]
     measured_at: datetime
+    #: M7 — 그 워커의 `[[repos]]` 이름들(URL · 토큰 없음). None = 워커가 그 칸을 안 보냈다(옛 워커)
+    repos: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class SampleFacts:
+    """판정이 호스트 표본에서 읽는 것(M7 결정 522). 표본이 없거나 낡았으면 이 값 자체가 없다
+    (`VerdictInputs.sample = None`). 칸 하나를 모르면 그 칸만 None 이다."""
+
+    os: str | None = None
+    disk_free_bytes: int | None = None
+    memory_total_bytes: int | None = None
+    memory_used_bytes: int | None = None
+    gpu_util_pct: float | None = None
+    #: 표본의 `gpu_note_code`(`no_gpu` · `no_sampler` · `sampler_failed`). GPU 가 있으면 None
+    gpu_note_code: str | None = None
+
+
+@dataclass(frozen=True)
+class VerdictInputs:
+    """`verdict` 가 새 줄에 쓰는 바깥 사실 넷(M7 §4.1 「자리」). 서버의 `_verdict` 한 곳이 넘긴다.
+    이것을 주지 않으면(None) 새 줄은 건너뛴다 — 다른 호출자와 기존 시험의 답은 그대로다."""
+
+    #: 그 워커의 호스트 표본에서 읽은 것. None = 표본이 없거나 낡았다
+    sample: SampleFacts | None = None
+    #: 원격 머신인가(`@local` 은 거짓)
+    remote: bool = False
+    #: 그 프리셋이 저장소 릴리스 프로파일의 역할에 적혀 있나(비밀이 필요한 프리셋)
+    role_preset: bool = False
+    #: 서버가 명세에 실은 절대 경로(`script_paths`) — 이 프리셋이 스크립트를 요구하는지 안다
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +350,16 @@ def report_staleness(
     return None
 
 
+def script_paths(argv: Sequence[str], exists: Callable[[str], bool]) -> tuple[str, ...]:
+    """뼈대(시험을 먼저 빨갛게 보려는 자리) — 구현은 다음 커밋이다."""
+    return ()
+
+
+def sample_facts(sample: Any) -> SampleFacts:
+    """뼈대 — 구현은 다음 커밋이다."""
+    return SampleFacts()
+
+
 def verdict(
     preset: Preset,
     report: CapabilityReport | None,
@@ -302,6 +368,7 @@ def verdict(
     now: datetime,
     max_age_seconds: float,
     check_records: Sequence[CheckRecord] = (),
+    inputs: VerdictInputs | None = None,
 ) -> Verdict:
     """(프리셋, 그 워커의 최신 보고) → 판정. §4.3 의 표를 위에서부터, 첫 번째로 걸리는 것.
 
