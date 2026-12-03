@@ -160,7 +160,10 @@ def cpu_state(*, sample: HostSample | None, now: datetime, cfg: AdmissionConfig)
     다. 쿨다운은 이 함수의 일이 아니다(레인 2 · 정책 `load` · 쿨다운 없음의 `decide` 와 같다).
     최댓값은 `ok` · `busy` 일 때만 싣는다.
     """
-    if sample is None or (now - sample.sampled_at).total_seconds() > cfg.stale_seconds:
+    if sample is None:
+        return CpuState(CPU_UNKNOWN)
+    age = (now - sample.sampled_at).total_seconds()
+    if age > cfg.stale_seconds:  # `decide` 와 같다 — 낡은 표본은 상한을 넘었어도 모른다
         return CpuState(CPU_UNKNOWN)
     if not isinstance(sample.cpu, Mapping) or _number(sample.cpu.get("busy")) is None:
         return CpuState(CPU_UNKNOWN)
@@ -171,7 +174,7 @@ def cpu_state(*, sample: HostSample | None, now: datetime, cfg: AdmissionConfig)
     values = [
         _number(item.get("cpu_busy")) if isinstance(item, Mapping) else None for item in window
     ]
-    if any(v is None for v in values):
+    if None in values:  # 수집이 실패한 항목이 하나라도 있는 창은 못 믿는다
         return CpuState(CPU_UNKNOWN)
     if cfg.samples > 1 and _window_is_broken(window, sample.interval_seconds):
         return CpuState(CPU_UNKNOWN)

@@ -21323,6 +21323,98 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    # ── M7 PR1 — 돌 수 있나의 판정: OS · 스크립트 · 저장소 · 디스크 (docs/m7-workplan.md §7.2) ──
+    Mutant(
+        # 새 코드를 `_TOOL_CODES` 쪽 묶음에서 뺀다 — `checks` 가 있는 pool 프리셋이 새 이유로 막힌다
+        name="m7-pool-jobs-gated-by-new-codes",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL, "
+            "*cap.PLACEMENT_CODES})\n"
+        ),
+        new="_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL})\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk62_a_pool_preset_with_checks_is_still_claimed_by_a_worker_the_new_lines_reject",
+        ),
+    ),
+    Mutant(
+        # 사실을 모를 때 모른다고 하지 않고 갈 수 있다고 한다 — 옛 워커가 못 하는 일을 받는다
+        name="m7-missing-facts-eligible",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='        return Verdict(UNKNOWN, CODE_FACTS_MISSING, {"facts": missing})\n',
+        new="        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk57_an_old_worker_without_the_new_columns_is_unknown_for_what_it_needs",
+            "tests/test_verdict_m7.py::"
+            "test_pk82_no_sample_or_a_stale_one_with_disk_gb_is_unknown_facts_missing",
+        ),
+    ),
+    Mutant(
+        # 판정의 `detail` 에 파일 이름 대신 전체 경로를 싣는다 — 토큰 없는 읽기에 홈 폴더가 나간다
+        name="m7-script-path-public",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            '            names = list(dict.fromkeys(m.rsplit("/", 1)[-1] '
+            "for m in facts.missing_paths))\n"
+        ),
+        new="            names = list(facts.missing_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_pk4_script_missing_carries_file_names_only",
+            "tests/test_verdict_m7.py::test_pk2_public_reads_never_show_paths_urls_or_user_names",
+        ),
+    ),
+    Mutant(
+        # 분배기에도 없는 절대 경로(결과를 쓸 자리)까지 워커에 묻는다 — 거짓 「스크립트 없음」
+        name="m7-output-path-required",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="        if index > 0 and not exists(arg):\n            continue\n",
+        new="        if False:\n            continue\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk81_script_paths_take_argv0_and_only_existing_absolute_arguments",
+        ),
+    ),
+    Mutant(
+        # 표본이 설정의 개수보다 적은데 한가하다고 한다 — 막 켠 머신이 「빈 컴퓨터」로 뽑힌다
+        name="m7-short-cpu-window-is-ok",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    if len(history) < cfg.samples:\n        return CpuState(CPU_UNKNOWN)\n",
+        new="    if len(history) < cfg.samples:\n        return CpuState(CPU_OK)\n",
+        tests=(
+            "tests/test_cpu_state_m7.py::"
+            "test_pk97_cpu_state_answers_like_the_gate_for_every_sample_shape",
+        ),
+    ),
+    # 명세 표에 없던 것을 지키는 변이 둘(PR1 이 더한 입력)
+    Mutant(
+        # 레인이 물은 시각을 적지 않는다 — PR2 · PR3 이 읽을 값이 없다
+        name="m7-lane-asked-not-recorded",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        self._lane_asked[(name, lane)] = self.mono_fn()"
+            "  # type: ignore[attr-defined]\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::test_a_remote_lane_remembers_the_monotonic_time_it_last_asked",
+        ),
+    ),
+    Mutant(
+        # 메모리 · GPU 때문에만 선 잡을 `held_by_load` 가 아니라 「갈 머신 없음」으로 보인다
+        name="m7-load-reasons-read-as-no-capable-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if any(n.code in _LOAD_CODES for n in live):\n"
+            "            return REASON_HELD_BY_LOAD\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load",
+        ),
+    ),
 )
 
 
