@@ -1037,7 +1037,7 @@ _FLAG_NAMES = (
 )
 
 
-def _plan(args: argparse.Namespace, world: World) -> Plan:
+def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) -> Plan:
     _check_text(args)
     blank = core.blank_flags(vars(args))
     if blank:  # 빈 `--config` 는 기본 자리로 떨어졌다 — 묻기 전에 멈춘다(P3 2라운드 v2-1)
@@ -1046,18 +1046,10 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
     asking = not args.yes and world.interactive()
     ask = _Ask(world)
     role = args.role
-    chosen: Chosen | None = None
     if role is None:
-        chosen = _find_coordinator(args, world, asking, ask)
-        if chosen is not None:
-            # 찾은(또는 고른) 코디네이터가 `--server` 다 — 서버를 알면 역할은 worker 다(M9 의 `one`)
-            args = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER})
-            args.server = chosen.url  # mutcheck: m8-pick-knocks-every-found
-            role = dc.ROLE_WORKER
-        elif not asking:
+        if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
-        else:
-            role = _ask_role(ask)
+        role = _ask_role(ask)
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:
@@ -1114,17 +1106,39 @@ class Chosen:
     line: str | None
 
 
-def _find_coordinator(
-    args: argparse.Namespace, world: World, asking: bool, ask: _Ask
-) -> Chosen | None:
-    """`--role` 도 `--server` 도 없는 `--knock` · `--pair` 가 같은 망의 코디네이터를 찾는다
-    (M8 §4.3). 한 대면 묻지 않고 쓰고, 여러 대면 번호 목록으로 묻는다(답하기 전에는 아무
-    주소로도 보내지 않는다). 막힘 · 없음은 None 이다 — 지금의 역할 질문으로 떨어진다(다시
-    찾기는 M9 의 몫). `--knock` · `--pair` 가 없으면 찾지 않는다: 그 길은 M9 PR1 이 넓힌다."""
-    if args.server is not None or not (
-        getattr(args, "pair", False) or getattr(args, "knock", False)
-    ):
-        return None
+def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namespace, Chosen | None]:
+    """`--role` 도 `--server` 도 없는 setup 이 역할을 묻기 전에 같은 망의 코디네이터를 찾는다
+    (M8 §4.3, M9 HO32). 찾으면 그 코디네이터가 `--server` 고 역할은 worker 다(M9 의 `one`).
+    `--knock` 도 `--pair` 도 없으면 신청하는 길(`--knock`)로 간다. 터미널이 없거나 `--yes` 면
+    그 길로 보낼 사람이 없으므로 한 대여도 종료 2 다(§4.3). 돌려주는 인자가 이후 모든 단계가
+    보는 인자다."""
+    if args.role is not None or args.server is not None:
+        return args, None
+    _check_text(args)
+    blank = core.blank_flags(vars(args))
+    if blank:  # `_plan` 과 같은 검사 — 묻기 전에 멈춘다
+        raise SetupUsage(f"{' '.join(blank)} must not be empty")
+    asking = not args.yes and world.interactive()
+    chosen = _find_coordinator(world, asking, _Ask(world))
+    if chosen is None:
+        return args, None
+    found = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER})
+    found.server = chosen.url  # mutcheck: m8-pick-knocks-every-found
+    if not (getattr(args, "pair", False) or getattr(args, "knock", False)):
+        if not asking:
+            raise SetupUsage(
+                f"a coordinator answered at {chosen.url}, but there is no terminal to connect "
+                "this machine from — pass --knock (the coordinator's web page connects it) or "
+                "--role worker --server URL (nothing was sent)"
+            )
+        found.knock = True
+    return found, chosen
+
+
+def _find_coordinator(world: World, asking: bool, ask: _Ask) -> Chosen | None:
+    """같은 망의 코디네이터를 찾는다(M8 §4.3). 한 대면 묻지 않고 쓰고, 여러 대면 번호 목록으로
+    묻는다(답하기 전에는 아무 주소로도 보내지 않는다). 막힘 · 없음은 None 이다 — 지금의 역할
+    질문으로 떨어진다(기다림 · 다시 찾기는 M9 의 몫)."""
     search = world.search()
     kind = pick.classify(search)
     if kind in (pick.BLOCKED, pick.NONE):
@@ -2397,6 +2411,21 @@ def run(args: argparse.Namespace, world: World) -> int:
     ③ 알림(LAN 모드) → ④ 신청 → ⑤ ready 검증(kind 가 다르면 ① 다시 · 풀 검사) → ⑥ claim · 응답
     검사 → 쓰기 → 주소 확인이다. 쓰기부터는 `--pair` 와 같은 함수다."""
     plan: Plan | None = None
+    chosen: Chosen | None = None
+    try:
+        args, chosen = _find_first(args, world)  # 역할도 서버도 없으면 먼저 찾는다
+    except SetupUsage as e:
+        _say(world, f"rcm: {e}")
+        return EXIT_USAGE
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — nothing was written")
+        return EXIT_INTERRUPTED
+    except Exception as e:  # noqa: BLE001 — 찾기 · 고르기에서 난 예상 못 한 예외(쓴 것이 없다)
+        _say(
+            world,
+            f"rcm: setup stopped on an unexpected error ({_one_line(e)}) — nothing was written",
+        )
+        return EXIT_FAILED
     knocking = bool(getattr(args, "knock", False))
     # ⓪ 맨 앞: 코드를 묻기(`--knock` 이면 만들기) 전에, 파일 검사보다도 먼저(F69 · M5w LF82)
     pairing = bool(getattr(args, "pair", False)) or knocking
@@ -2404,7 +2433,7 @@ def run(args: argparse.Namespace, world: World) -> int:
         _say(world, f"rcm: {PAIR_NO_SCRYPT}")
         return EXIT_USAGE
     try:
-        plan = _plan(args, world)
+        plan = _plan(args, world, chosen)
         _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
         if knocking:
             _knock_check_free(args, plan)  # ① 알리기 · 신청 전에(LF81, 종료 2)

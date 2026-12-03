@@ -19299,8 +19299,8 @@ MUTANTS = (
         # knock 대상을 고른 한 대가 아니라 찾은 모두로 한다(서버를 비워 LAN 모드로 보낸다)
         name="m8-pick-knocks-every-found",
         path="src/remote_ci_monitor/setup.py",
-        old="            args.server = chosen.url  # mutcheck: m8-pick-knocks-every-found\n",
-        new="            args.server = None  # mutcheck: m8-pick-knocks-every-found\n",
+        old="    found.server = chosen.url  # mutcheck: m8-pick-knocks-every-found\n",
+        new="    found.server = None  # mutcheck: m8-pick-knocks-every-found\n",
         tests=(
             "tests/test_setup_pick_m8.py::"
             "test_in3_choosing_two_knocks_only_at_the_second_row_and_nothing_goes_out_before",

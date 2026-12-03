@@ -21,7 +21,9 @@ import pytest
 
 from remote_ci_monitor import mdns
 from remote_ci_monitor.core.mdns import Found
+from test_knock_e2e import Posts
 from test_pairing_client import Recorder
+from test_pairing_server import PairServer
 from test_setup_knock import (  # noqa: F401 — `home` 는 격리 픽스처(autouse)
     LABEL,
     Announcer,
@@ -391,15 +393,116 @@ def test_a_server_given_without_a_role_is_not_searched_for(servers):
     assert srv.knocks
 
 
-def test_a_plain_setup_without_knock_or_pair_does_not_search_yet():
-    """not in spec: M9 PR1 이 `--knock`/`--pair` 없는 역할 없는 setup 의 찾기를 넓힌다. PR1 은 그
-    길을 그대로 둔다."""
-    fake = tty(stdin=Stdin("1"))
+def plain_args(*extra: str) -> list[str]:
+    """`--role` 도 `--server` 도 `--knock` 도 `--pair` 도 없다(라벨과 레인만 줘 다른 질문이 stdin 을
+    읽지 않게 한다)."""
+    return ["--label", LABEL, "--lanes", "1", *extra]
+
+
+# ── 옵션 없는 역할 없는 setup 도 찾는다(§4.3 · M9 HO32) ───────────────────────
+
+
+def test_in1_a_plain_setup_in_a_terminal_knocks_at_the_one_coordinator_without_asking(servers, cfg):
+    """IN1: 옵션 없는 TTY setup 에 코디네이터 한 대가 답한다 — `--knock` 을 준 것과 같은 길이다.
+    stdin 읽기 0 번, 신청은 그 한 대뿐, 기기 화면에 코디네이터 줄이 있다."""
+    stdin = Stdin()
+    fake = tty(stdin=stdin)
+    srv = servers(fake)
+    elsewhere = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    assert go(fake, *plain_args()) == 0, fake.text
+    assert stdin.reads == 0 and search.calls == 1
+    assert srv.knocks and len(srv.proof_claims()) == 1 and requests_at(elsewhere) == 0
+    lines = fake.out.getvalue().splitlines()
+    assert lines[1] == f"coordinator: coord-0 {srv.url} (the only one that answered)"
+    assert "Which role does this machine take?" not in fake.err.getvalue()
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert doc["server"] == srv.url
+
+
+def test_in3_a_plain_setup_in_a_terminal_with_several_asks_and_then_knocks_at_the_chosen(
+    servers, cfg
+):
+    """IN3: 옵션 없는 TTY setup 에 여러 대가 답한다 — 목록 · 고르기 · 같은 knock 길. 답하기 전에는
+    요청이 0 건이고 신청은 고른 줄 하나뿐이다."""
+    fake = tty()
+    srvs = three(fake, servers)
+    before: list[int] = []
+    fake.world.stdin = Stdin("3", on_read=lambda n: before.append(requests_at(*srvs)))
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, *plain_args()) == 0, fake.text
+    assert before == [0]
+    assert len(row_lines(fake.err.getvalue())) == 3
+    assert srvs[2].knocks and requests_at(srvs[0], srvs[1]) == 0
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert doc["server"] == srvs[2].url
+
+
+def test_in1_a_plain_setup_without_a_terminal_is_exit_2_even_with_one_coordinator(servers, cfg):
+    """IN1(§4.3 의 글머리, F103): `--knock` 도 `--pair` 도 없고 터미널도 없으면 한 대여도 종료 2 다.
+    토큰을 건네줄 상대가 없다. 보낸 것도 쓴 것도 없다."""
+    stdin = Stdin("1")
+    fake = Fake(stdin=stdin)
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    assert go(fake, "--label", LABEL, "--lanes", "1") == 2, fake.text
+    assert search.calls == 1 and stdin.reads == 0
+    assert requests_at(srv) == 0 and files_under(cfg.parent) == []
+    assert "--knock" in fake.err.getvalue()
+
+
+def test_in1_a_plain_setup_with_yes_is_exit_2_even_in_a_terminal(servers, cfg):
+    fake = tty(stdin=Stdin())
+    srv = servers(fake)
+    fake.world.search = Search(found(srv.url))
+    assert go(fake, *plain_args("--yes")) == 2, fake.text
+    assert requests_at(srv) == 0 and files_under(cfg.parent) == []
+
+
+def test_in7_a_plain_setup_in_a_terminal_with_a_blocked_search_asks_the_role(servers):
+    """IN7: 옵션 없는 TTY setup 에서 찾기가 막혔다 — 목록 없이 지금의 역할 질문이다."""
+    fake = tty(stdin=Stdin("worker"))  # 역할 worker 뒤 코디네이터 주소를 묻는 데서 답이 끝난다
+    srv = servers(fake)
+    search = Search(mdns.ServerSearch(found=tuple(found_at(srv.url)), error="EHOSTUNREACH"))
+    fake.world.search = search
+    assert go(fake, *plain_args()) == 2, fake.text
+    err = fake.err.getvalue()
+    assert search.calls == 1
+    assert "Which role does this machine take?" in err and row_lines(err) == []
+    assert "coordinator URL" in err and "coordinator:" not in fake.out.getvalue()
+    assert requests_at(srv) == 0
+
+
+def test_in5_a_plain_setup_in_a_terminal_that_finds_nobody_asks_the_role():
+    """IN5: 옵션 없는 TTY setup 에 아무도 답하지 않는다 — 지금의 역할 질문이다(M9 PR1 이 바꾼다)."""
+    fake = tty(stdin=Stdin("worker"))
+    search = Search(mdns.ServerSearch(found=(), error=None))
+    fake.world.search = search
+    assert go(fake, *plain_args()) == 2, fake.text
+    assert search.calls == 1
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert "coordinator URL" in fake.err.getvalue()
+
+
+def test_in7_a_plain_setup_without_a_terminal_and_nobody_is_the_old_pass_role_error():
+    fake = Fake()
+    search = Search(mdns.ServerSearch(found=(), error=None), mdns.ServerSearch((), "EPERM"))
+    fake.world.search = search
+    assert go(fake, *plain_args()) == 2
+    assert "pass --role" in fake.err.getvalue()
+    assert search.calls == 1
+
+
+def test_in10_a_plain_setup_with_a_role_or_a_server_never_searches(servers):
+    fake = tty(stdin=Stdin("worker"))
+    srv = servers(fake)
     search = Search(found("http://127.0.0.1:1"))
     fake.world.search = search
-    go(fake, "--label", LABEL)
+    assert go(fake, "--role", "client", "--server", srv.url, "--yes") == 0, fake.text
+    assert go(fake, "--server", srv.url, "--yes") == 2  # 서버를 줘도 역할이 없으면 지금처럼
     assert search.calls == 0
-    assert "Which role does this machine take?" in fake.err.getvalue()
 
 
 # ── 가짜 코디네이터 ──────────────────────────────────────────────────────────
@@ -516,3 +619,31 @@ def test_in1_pair_with_one_found_uses_it_and_says_which_coordinator_on_stderr(se
     doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
     assert doc["server"] == srv.url
     assert stdin.reads == 0
+
+
+# ── IN11 e2e: 진짜 서버 ──────────────────────────────────────────────────────
+
+
+def test_in11_e2e_a_real_server_nobody_typed_the_code_on_gets_only_proofs_and_nothing_is_saved(
+    tmp_path, monkeypatch, cfg
+):
+    """IN11(e2e): 하나뿐인 응답기가 진짜 rcm 서버(in-process)인데 아무도 거기서 이 기기의 코드를
+    치지 않았다 — 코드를 모르는 서버다. 신청은 그 서버 하나에만 가고 claim 증명은 가지 않으며 설정은
+    쓰이지 않는다. 찾지 못한 다른 진짜 서버에는 요청이 가지 않는다."""
+    (tmp_path / "found").mkdir()
+    (tmp_path / "other").mkdir()
+    fake = tty(clock=Clock(interrupt_at=10.0))
+    posts = Posts(fake.clock)
+    posts.install(monkeypatch)
+    real, other = PairServer(tmp_path / "found"), PairServer(tmp_path / "other")
+    try:
+        fake.world.search = Search(found(real.dialed))
+        assert go(fake, *knock_args()) == 130, fake.text
+        assert posts.knocks(real.dialed), "the device never knocked at the found server"
+        assert {p["url"] for p in posts.log} == {real.dialed}
+        assert posts.claims() == []
+        assert files_under(cfg.parent) == []
+        assert f"coordinator: coord-0 {real.dialed}" in fake.out.getvalue()
+    finally:
+        real.close()
+        other.close()
