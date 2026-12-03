@@ -110,6 +110,10 @@ of a key bumps that number and is listed here.
 - **`rcm token list` no longer shows a browser token whose parent was revoked as alive.** Such a
   token already answers 401, but its own row has no revoked date. The `revoked` column now says
   `parent-gone` for it, the same rule the device list already used.
+- **Two docs no longer promise what does not exist.** The usage guide (and its Korean mirror) said
+  the installer prints the `#/token/…` login link, but nothing prints one yet. The operating guide
+  no longer counts the writes that take no token as two: the login-ticket exchange and the
+  nearby-machine knock are more.
 
 ## [0.16.0] - 2026-12-04
 

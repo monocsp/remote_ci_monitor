@@ -2018,7 +2018,7 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   Tokens have a kind: `client` (sessions), `admin` (cancel any job, pause, bump) and `worker`
   (remote workers — `/worker/*` only). A worker can report only on jobs it claimed itself; the
   log bytes and host samples it sends are treated as data, never parsed as commands.
-- Two writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
+- A few writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
   paired machine. `POST /pair/exchange` turns a one-time code into a token, and only inside a
   pairing window an admin opened with `rcm pair` (at most 60 minutes, five wrong codes close it).
   The new machine never sends the code, only a proof made from it; the token and `pair_secret` in

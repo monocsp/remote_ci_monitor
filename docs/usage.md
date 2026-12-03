@@ -997,9 +997,9 @@ matches, the line says so, and the numbers are the server's own, labelled with t
    lists what runs on that computer, and a line says that a token adds the jobs you submitted.
 4. **Host pressure** always names its owner (`Host pressure · build-01 · sampled 3s ago`). A computer
    with no sample yet, or one that is disconnected, says so; it never borrows the server's numbers.
-5. A `#/token/…` login link (the one the installer prints for opening the page on this computer) is
+5. A `#/token/…` login link (a link for opening the page on this computer; nothing prints one yet) is
    wiped from the address bar the moment the page opens. The page is ready to swap its one-use ticket
-   for this computer's token; the installer's link will use that.
+   for this computer's token; a link printed later will use that.
 
 A server with no remote workers looks exactly as before.
 
