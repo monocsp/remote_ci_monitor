@@ -4704,6 +4704,9 @@
   /** 설치 링크 · 교체의 URL 조각을 받아 주소창에서 지우고 값을 그대로 돌려준다(형식이 맞을 때만, 아니면 null).
    *  `rcm.token` 에는 쓰지 않는다 — 값은 로그인 표(`lt-`)나 교체의 토큰이고 쓰는 쪽은 따로다(M12 §4.1.4). */
   var HASH_VALUE_RE = { "#/token/": /^lt-[A-Za-z0-9_-]{43}$/, "#/moved/": /^[A-Za-z0-9_-]{43}$/ };
+  /** 로그인 표 교환의 시한(M8 §4.16, 약속 S). 넘으면 요청을 끊고 실패 갈래로 간다. */
+  var LOGIN_EXCHANGE_MS = 8000;
+  var LOGIN_TICKET_RE = /^lt-[A-Za-z0-9_-]{43}$/;
   function adoptHashToken(prefix, loc, hist) {
     loc = loc || (typeof location !== "undefined" ? location : null);
     hist = hist || (typeof history !== "undefined" ? history : null);
@@ -4748,7 +4751,8 @@
     HERE_WAIT_MS: HERE_WAIT_MS, multiMachine: multiMachine, computerList: computerList, hereComputer: hereComputer,
     hereLine: hereLine, hereSample: hereSample, hostOwnerText: hostOwnerText, hostLabText: hostLabText, nameCap: nameCap,
     hostKey: hostKey, pressureMemo: pressureMemo, hereYours: hereYours, hereNeedsLook: hereNeedsLook,
-    adoptHashToken: adoptHashToken, raceDeadline: raceDeadline, hereRefreshPlan: hereRefreshPlan, hereWorkerSig: hereWorkerSig,
+    adoptHashToken: adoptHashToken, makeLoginExchange: makeLoginExchange, LOGIN_EXCHANGE_MS: LOGIN_EXCHANGE_MS,
+    raceDeadline: raceDeadline, hereRefreshPlan: hereRefreshPlan, hereWorkerSig: hereWorkerSig,
     DASH: DASH, esc: esc, fmtDuration: fmtDuration, fmtClock: fmtClock, fmtClockSeconds: fmtClockSeconds, fmtAgo: fmtAgo,
     fmtCoarse: fmtCoarse, fmtCountdown: fmtCountdown, fmtBytes: fmtBytes, fmtBytesPair: fmtBytesPair, fmtMemory: fmtMemory, fmtDisk: fmtDisk, fmtMb: fmtMb, fmtPct: fmtPct,
     ordinal: ordinal, truncate: truncate, stateWord: stateWord, stateGlyph: stateGlyph, personLabel: personLabel,
@@ -5063,15 +5067,53 @@
   }
 
   // ── 설치 링크의 로그인 표 (M12 §4.1.4) ──
-  /** 표를 토큰과 바꾼다. 본체는 M8 PR3 이 채운다 — 여기는 시험이 끼운 `window.rcmLoginApi` 가 있을 때만 일하고
-   *  없으면 늘 null 이다. 교환은 실패해도 있던 토큰을 건드리지 않는다. */
-  function exchangeLoginTicket(value) {
-    var api = typeof window !== "undefined" ? window.rcmLoginApi : null;
-    if (api && typeof api.exchange === "function") {
-      return Promise.resolve().then(function () { return api.exchange(value); }).then(function (t) { return typeof t === "string" && t ? t : null; }, function () { return null; });
-    }
-    return Promise.resolve(null);
+  /** 실패 갈래 — 토큰 칸을 열고 `login.used` 글을 보인다. 저장된 토큰은 건드리지 않는다(약속 M ④). */
+  function loginUsedNotice() {
+    if (typeof document === "undefined") return;
+    var dlg = $("#tok-dialog");
+    if (!dlg) return;
+    var status = $("[data-tok-status]"), input = $("#tok-input");
+    if (status) status.textContent = tr("login.used");
+    if (input) input.value = "";
+    if (typeof dlg.showModal === "function") { if (!dlg.open) dlg.showModal(); } else dlg.setAttribute("open", "");
   }
+  /** 표를 토큰과 바꾸는 함수를 만든다. `fetchFn` · `clock`(`set(fn, ms)` · `clear(handle)`)은 시험이 끼우는 자리다.
+   *  본체는 토큰만 돌려준다 — whoami 를 더 부르지 않고 「바꿨다」 알림도 띄우지 않는다(약속 S, 그 알림은
+   *  `applyLoginTicket` 하나). 있던 토큰은 어느 경우에도 건드리지 않는다(약속 M ④). */
+  function makeLoginExchange(fetchFn, clock, fail) {
+    var timers = clock || {
+      set: function (fn, ms) { return setTimeout(fn, ms); },
+      clear: function (h) { clearTimeout(h); }
+    };
+    var onFail = fail || loginUsedNotice;
+    return function (value) {
+      var api = typeof window !== "undefined" ? window.rcmLoginApi : null;
+      if (api && typeof api.exchange === "function") {   // 시험이 끼운 자리가 먼저다 — 요청을 보내지 않는다
+        return Promise.resolve().then(function () { return api.exchange(value); }).then(function (t) { return typeof t === "string" && t ? t : null; }, function () { return null; });
+      }
+      if (typeof value !== "string" || !LOGIN_TICKET_RE.test(value)) return Promise.resolve(null);
+      return new Promise(function (resolve) {
+        var settled = false, timer = null;
+        var ctl = typeof AbortController === "function" ? new AbortController() : null;
+        function finish(tok) {
+          if (settled) return;
+          settled = true;
+          timers.clear(timer);
+          if (tok === null) onFail();
+          resolve(tok);
+        }
+        timer = timers.set(function () { if (ctl) ctl.abort(); finish(null); }, LOGIN_EXCHANGE_MS);
+        var opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket: value }), cache: "no-store" };
+        if (ctl) opts.signal = ctl.signal;
+        Promise.resolve().then(function () { return fetchFn("/api/login", opts); })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (d) { finish(d && typeof d.token === "string" && d.token ? d.token : null); },
+                function () { finish(null); });
+      });
+    };
+  }
+  /** 표를 토큰과 바꾼다(`Promise<token|null>`). 끼움 자리 `window.rcmLoginApi` 가 먼저, 아니면 `POST /api/login`. */
+  var exchangeLoginTicket = makeLoginExchange(function (p, o) { return fetch(p, o); });
   /** 값 → 토큰 갈래. 교환이 토큰을 줬으면 쓰고 확인이 끝난 뒤 `true`, 아니면 `false`. 이름이 바뀌었으면 알림을 한 번 띄운다. */
   function applyLoginTicket(value) {
     return exchangeLoginTicket(value).then(function (tok) {

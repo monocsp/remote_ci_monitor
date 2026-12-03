@@ -21562,6 +21562,51 @@ MUTANTS = (
             "test_in138_the_service_files_setup_draws_do_not_restart_after_exit_zero",
         ),
     ),
+    Mutant(
+        # 교환의 본체를 M12 의 빈 구현(늘 null)으로 되돌린다 — 링크를 열어도 토큰이 안 생긴다(IN128)
+        name="m8-ticket-kept-as-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (typeof value !== "string" || !LOGIN_TICKET_RE.test(value)) '
+            "return Promise.resolve(null);\n"
+        ),
+        new="      return Promise.resolve(null);\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 교환이 거절되면 저장된 토큰을 지운다 — 링크 하나 잘못 열면 로그인이 풀린다(IN156)
+        name="m8-exchange-failure-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="          if (tok === null) onFail();\n",
+        new='          if (tok === null) { lsSet("rcm.token", null); onFail(); }\n',
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 시험이 끼운 `window.rcmLoginApi` 를 무시한다 — 시험이 늘 진짜 요청을 보낸다(IN156)
+        name="m8-exchange-ignores-test-hook",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (api && typeof api.exchange === "function") {'
+            "   // 시험이 끼운 자리가 먼저다 — 요청을 보내지 않는다\n"
+        ),
+        new="      if (false) {\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 시한 타이머를 뺀다 — 코디네이터가 답하지 않으면 페이지가 영영 기다린다(IN167)
+        name="m8-exchange-no-deadline",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        timer = timers.set(function () { if (ctl) ctl.abort(); finish(null); }, "
+            "LOGIN_EXCHANGE_MS);\n"
+        ),
+        new="        timer = { disabled: true };\n",
+        tests=("tests/web/login_exchange_m8.test.js",),
+        runner="node",
+    ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
     Mutant(
         # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
