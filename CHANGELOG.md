@@ -125,6 +125,7 @@ of a key bumps that number and is listed here.
   asked for a job, and has a CPU state function with the same rules as the load gate; both are for
   the next steps and show nothing yet. See
   [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
