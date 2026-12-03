@@ -2221,7 +2221,7 @@ The verdict, worker by worker — the first row that applies is the answer:
 | code | state | meaning |
 |---|---|---|
 | `report_missing` | unknown | the worker has not reported yet |
-| `report_stale` | unknown | the report predates the last server start or `rcm reload`, or is older than 3 × `probe_interval_seconds` |
+| `report_stale` | unknown | the report predates the last server start or `rcm reload`, is older than 3 × `probe_interval_seconds`, or is dated more than a minute in the future (the server clock went back) |
 | `tool_missing` | ineligible | a `requires` tool is not found |
 | `workspace_tool` | unknown | the tool could only come from a relative `PATH` entry, which exists once a workspace does |
 | `check_failed` | ineligible | a check preset failed on this worker with its current fingerprint |
@@ -2663,7 +2663,8 @@ the same tree and still be answered from the earlier pass. Use `reuse = false` f
 A fingerprint whose probe timed out and kept its previous value (see
 [`[[probes]]`](#environment-fingerprint-probes)) does not count as the machine's environment: a
 job picked up under it never becomes the source of a reuse, and a report in that state does not
-answer a new submission. The next good measurement lifts both.
+answer a new submission. The next good measurement lets new submissions reuse again; that job
+itself stays excluded.
 
 ```toml
 [[presets]]

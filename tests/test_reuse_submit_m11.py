@@ -1137,6 +1137,52 @@ def test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused(srv, tmp_pa
     assert status == 200 and up["state"] == "queued" and reused_of(up) is None
 
 
+def test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once(srv):
+    """R2 — 틈에서 예외가 나도 세대는 한 번 올라가고 표지가 풀린다. 새 프로브 목록이 꽂힌 채
+    옛 보고가 지금 것으로 남지 않는다."""
+    epoch, n = srv.app.generation.split(":")
+    real = srv.app.measure_preset_env
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("boom")
+
+    srv.app.measure_preset_env = boom  # type: ignore[method-assign]
+    try:
+        with pytest.raises(RuntimeError):
+            srv.app.reload_config()
+    finally:
+        srv.app.measure_preset_env = real  # type: ignore[method-assign]
+    assert srv.app.generation == f"{epoch}:{int(n) + 1}"
+    assert srv.app._config_settling is False
+
+
+def test_r2_two_reloads_cannot_overlap_in_the_swap(srv):
+    """제안 — 한 reload 가 설정을 꽂고 세대를 올리는 동안 다른 스레드는 그 구간에 못 들어온다."""
+    import threading
+
+    real = srv.app.measure_preset_env
+    got: list[bool] = []
+
+    def other_thread() -> None:
+        ok = srv.app._reload_lock.acquire(blocking=False)
+        got.append(ok)
+        if ok:
+            srv.app._reload_lock.release()
+
+    def in_the_swap(*a: Any, **k: Any) -> None:
+        t = threading.Thread(target=other_thread)
+        t.start()
+        t.join(timeout=10)
+        return real(*a, **k)
+
+    srv.app.measure_preset_env = in_the_swap  # type: ignore[method-assign]
+    try:
+        srv.app.reload_config()
+    finally:
+        srv.app.measure_preset_env = real  # type: ignore[method-assign]
+    assert got == [False]
+
+
 def test_n3_a_local_measurement_that_a_reload_overtakes_keeps_the_old_generation(srv):
     """N3 — 재기 시작할 때 세대를 잡는다. 도는 사이 reload 가 세대를 올리면 그 보고는 옛 세대(낡은
     것)다 — 끝에서 세대를 읽으면 옛 프로브의 값이 새 세대로 둔갑한다."""

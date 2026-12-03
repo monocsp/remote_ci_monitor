@@ -564,9 +564,38 @@ MUTANTS = (
         # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
         name="reuse-reload-gap-open",
         path="src/remote_ci_monitor/server.py",
-        old="        self._config_settling = True\n        try:\n",
-        new="        self._config_settling = False\n        try:\n",
+        old="            self._config_settling = True\n",
+        new="            self._config_settling = False\n",
         tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
+    ),
+    Mutant(
+        # 틈에서 예외가 나면 세대를 올리지 않는다 — 새 프로브가 꽂힌 채 옛 보고가 지금 것으로 남는다
+        name="reload-error-skips-the-bump",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                try:\n"
+            "                    self.bump_generation()\n"
+            "                finally:\n"
+            "                    self._config_settling = False\n"
+        ),
+        new=(
+            "                try:\n"
+            "                    if sys.exc_info()[0] is None:\n"
+            "                        self.bump_generation()\n"
+            "                finally:\n"
+            "                    self._config_settling = False\n"
+        ),
+        tests=(
+            RS + "test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once",
+        ),
+    ),
+    Mutant(
+        # 두 reload 가 꽂는 구간에서 겹칠 수 있다
+        name="reload-swap-unlocked",
+        path="src/remote_ci_monitor/server.py",
+        old="        with self._reload_lock:\n",
+        new="        if True:\n",
+        tests=(RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",),
     ),
     Mutant(
         # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다

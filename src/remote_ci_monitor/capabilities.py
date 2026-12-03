@@ -465,7 +465,10 @@ class CapabilitiesMixin:
         env = dict(os.environ if environ is None else environ)
         # 설정과 세대는 재기 시작할 때 한 쌍으로 잡는다 — 도는 사이 reload 가 지나가면 이 보고는 옛
         # 세대로 남아 낡은 것이 된다. 끝에서 세대를 읽으면 옛 프로브의 값이 새 세대로 둔갑한다(M11)
-        config, generation = self.config, self.generation
+        # 세대를 먼저 읽는다 — 두 읽기 사이에 reload 가 통째로 지나가도 (옛 세대, 새 설정)이지
+        # (옛 설정, 새 세대)가 아니다. 앞의 것은 낡은 것이 될 뿐이다
+        generation = self.generation
+        config = self.config
         current = run_probes(config.probes, env)
         facts: dict[str, PresetFacts] = {}
         from remote_ci_monitor.core import jobenv

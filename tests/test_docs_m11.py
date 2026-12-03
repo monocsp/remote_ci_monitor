@@ -34,6 +34,16 @@ def test_the_configuration_guide_explains_the_reuse_key_and_the_notify_env():
     assert "7 days" in text  # 유효 기간(상한 168시간)
 
 
+def test_the_configuration_guide_states_what_a_carried_value_blocks_and_what_report_stale_covers():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    # R1 — 이어 쓴 값으로 집은 잡은 영영 원본이 못 된다. 풀리는 것은 새 제출의 재사용뿐이다
+    assert "lifts both" not in text
+    assert "that job itself stays excluded" in " ".join(text.split())  # 줄바꿈을 접는다
+    # R3 — `report_stale` 의 세 번째 까닭
+    row = next(ln for ln in text.splitlines() if ln.startswith("| `report_stale`"))
+    assert "in the future" in row
+
+
 @pytest.mark.parametrize("path", COMMANDS, ids=lambda p: p.name)
 def test_both_command_guides_name_the_no_reuse_option(path: Path):
     assert "--no-reuse" in path.read_text(encoding="utf-8")
