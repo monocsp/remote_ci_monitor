@@ -235,7 +235,7 @@ def test_dv110_a_machine_that_answers_can_still_hold_a_job_the_cancel_does_not_r
 #: - `remove`: "ok" · HTTP 상태 · "net" · "hang"(답이 오지 않는다). `applies` 가 true 면 답을 잃은
 #:   요청도 서버에서는 처리된다.
 #: - `hold`: true 면 삭제 요청을 붙들어 둔다. `rcmRelease()` 를 부르면 그때의 상태로 답한다.
-#: - `calls`: 받은 요청 `[메서드, 경로, 본문]`. 토큰이 관리자 것이 아니면 401 이다.
+#: - `calls`: 받은 요청 `[메서드, 경로, 본문]`. 토큰이 없으면 401, 관리자 것이 아니면 403 이다.
 FAKE_SERVER_JS = r"""
 (() => {
   const F = window.rcmFake = Object.assign({ devices: [], list: "ok", nearby: "ok", remove: "ok",
@@ -297,7 +297,9 @@ FAKE_SERVER_JS = r"""
     if (!ours) return real(path, opts);
     const body = o.body ? JSON.parse(o.body) : null;
     F.calls.push([method, p, body]);
-    if ((o.headers || {}).Authorization !== admin) return answer(401, { error: "no token" });
+    const auth = (o.headers || {}).Authorization;
+    if (!auth) return answer(401, { error: "no token" });
+    if (auth !== admin) return answer(403, { error: "not an admin token" });
     if (method === "GET" && p === "/api/devices") {
       return mode(F.list, () => answer(200, { v: 1, generated_at: iso(), devices: F.devices }));
     }
@@ -421,6 +423,8 @@ def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
         both("POST", remove, s.body_for(s.device(MBP)))
         s.registered("build-02", pool=LINUX)
         both("POST", remove, s.body_for(s.device("build-02")))
+        both("GET", "/api/devices", token="alice")
+        both("POST", remove, good, token="alice")
     finally:
         s.close()
     source = FAKE_SERVER_JS.replace("__CONFIG__", "{}").replace(
@@ -436,7 +440,7 @@ def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
     assert out.returncode == 0, out.stderr[-800:]
     fake = json.loads(out.stdout)
     assert [status for status, _ in real] == [
-        *(200, 401, 401, 400, 404, 409, 409, 202, 200, 202, 200, 200)
+        *(200, 401, 401, 400, 404, 409, 409, 202, 200, 202, 200, 200, 403, 403)
     ]
     # 대체 서버는 지운 기기의 줄만 바꾼다(맡긴 사람의 줄은 그대로 둔다) — 그 줄만 견준다
     for answers in (real, fake):
