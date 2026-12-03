@@ -21,6 +21,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
+     넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
+     `docs/m5y-workplan.md` §7.2 · NW31 NW32)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18433,6 +18436,35 @@ MUTANTS = (
         tests=(
             "tests/test_doc_readers_guard.py::"
             "test_cq15_a_listed_file_that_reads_no_document_is_red",
+        ),
+    ),
+    Mutant(
+        # Job Object 에 못 넣은 명령을 그대로 재개한다 — 취소와 워커의 죽음이 닿지 않는 명령이 돈다
+        # (docs/m5y-workplan.md §4.2, NW31)
+        name="win-unassigned-process-resumed",
+        path="src/remote_ci_monitor/winproc.py",
+        old=(
+            "            winapi.assign_process(job, proc.pid)"
+            "  # mutcheck: win-unassigned-process-resumed\n"
+        ),
+        new=(
+            "            with contextlib.suppress(OSError):\n"
+            "                winapi.assign_process(job, proc.pid)\n"
+        ),
+        tests=(
+            "tests/test_win_primitives.py::"
+            "test_nw31_a_process_the_job_refuses_is_ended_and_never_resumed",
+        ),
+    ),
+    Mutant(
+        # `KILL_ON_JOB_CLOSE` 를 안 켠다 — 워커가 강제로 끝나면 잡 트리가 감시 없이 남는다(NW32)
+        name="win-job-without-kill-on-close",
+        path="src/remote_ci_monitor/winproc.py",
+        old=("        winapi.set_kill_on_close(job)  # mutcheck: win-job-without-kill-on-close\n"),
+        new="",
+        tests=(
+            "tests/test_win_primitives.py::"
+            "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
         ),
     ),
 )
