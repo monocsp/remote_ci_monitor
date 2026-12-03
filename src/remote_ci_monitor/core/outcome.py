@@ -408,7 +408,8 @@ def _clean_text(v: Any, pattern: re.Pattern[str], what: str) -> str:
 def _clean_int(v: Any) -> int:
     if isinstance(v, bool) or not isinstance(v, int):
         raise OutcomeError(f"not an integer: {v!r}")
-    if not -1 << 31 < v < 1 << 31:
+    # 위쪽은 부호 없는 32 비트다 — Windows 의 종료 코드(0xC0000005 …)를 그대로 싣는다(결정 455)
+    if not -1 << 31 < v < 1 << 32:  # mutcheck: win-exit-code-31-bits
         raise OutcomeError("integer out of range")
     return v
 

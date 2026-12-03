@@ -14,6 +14,9 @@ of a key bumps that number and is listed here.
   half the size it was. Every command with all its options and the exact exit code rules moved to the
   new [command reference](docs/commands.md), in English and Korean. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- A failed job shows its whole exit code up to 4294967295. Codes above 2147483647, which is how
+  Windows reports a crash, were shown as `exit ?`. This is groundwork for a native Windows worker,
+  which rcm still refuses to start. (M5y)
 
 ### Fixed
 - The install instructions no longer name a PyPI package. rcm is not published there, so
