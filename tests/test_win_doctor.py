@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -308,7 +309,8 @@ class FakeTree:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
-        self.proc = SimpleNamespace(communicate=self.communicate, returncode=None, kill=None)
+        kill = partial(self.calls.append, "leader only")
+        self.proc = SimpleNamespace(communicate=self.communicate, returncode=None, kill=kill)
 
     def communicate(self, timeout=None):
         if "terminate" in self.calls:

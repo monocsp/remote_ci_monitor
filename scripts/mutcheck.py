@@ -24,6 +24,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
+  M5y PR6 — `win-keeper-*` 둘 · `win-task-*` 둘 · `win-store-python-accepted` · `win-doctor-*` 셋:
+     멈춘 워커를 다시 띄움 · 빈 프로필을 안 채움 · 로그인해야 뜸 · 72 시간 제한 · Store 판 Python ·
+     리눅스 안내 · 터미널 PATH · 프로브의 손자를 남김(`worker_keeper.py` · `core/setup.py` ·
+     `doctor.py`, §7.2)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18465,6 +18469,84 @@ MUTANTS = (
         tests=(
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
+        ),
+    ),
+    Mutant(
+        # 종료 0 도 다시 띄운다 — 사람이 멈춘 워커가 10 초 뒤 살아난다(NW56)
+        name="win-keeper-restarts-exit-0",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=("            if code == 0:  # mutcheck: win-keeper-restarts-exit-0\n"),
+        new=("            if code is None and code == 0:\n"),
+        tests=("tests/test_win_autostart.py::test_nw56_a_worker_that_ended_with_0_stays_down",),
+    ),
+    Mutant(
+        # Windows 를 리눅스로 본다 — apt-get 안내가 나온다(NW59)
+        name="win-doctor-linux-hint",
+        path="src/remote_ci_monitor/doctor.py",
+        old=('        return "windows"  # mutcheck: win-doctor-linux-hint\n'),
+        new=('        return "linux"\n'),
+        tests=("tests/test_win_doctor.py::test_nw59_the_hints_of_other_systems_are_not_shown",),
+    ),
+    Mutant(
+        # 부팅이 아니라 로그인할 때 뜬다(NW58)
+        name="win-task-logon-trigger",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n"),
+        new=("    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # 우선순위와 시간 제한을 적지 않는다 — 72 시간 뒤 워커가 끝난다(NW82)
+        name="win-task-default-limits",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <Priority>5</Priority>\n"),
+        new="",
+        tests=(
+            "tests/test_win_autostart.py::test_nw82_the_task_has_no_time_limit_and_normal_priority",
+        ),
+    ),
+    Mutant(
+        # Microsoft Store 판 Python 을 받는다(NW85)
+        name="win-store-python-accepted",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            '    return any(p.casefold() == "windowsapps" for p in parts)'
+            "  # mutcheck: win-store-python-accepted\n"
+        ),
+        new=('    return any(p == "" for p in parts)\n'),
+        tests=("tests/test_win_autostart.py::test_nw85_a_store_python_writes_nothing",),
+    ),
+    Mutant(
+        # 터미널의 PATH 로 잰다 — 작업이 못 보는 도구를 있다고 한다(NW86)
+        name="win-doctor-shell-path",
+        path="src/remote_ci_monitor/doctor.py",
+        old=(
+            '            env["PATH"] = join_paths(system, user)'
+            "  # mutcheck: win-doctor-shell-path\n"
+        ),
+        new=('            env["PATH"] = winrules.env_get(self.ctx.environ, "PATH") or ""\n'),
+        tests=("tests/test_win_doctor.py::test_nw86_a_tool_only_the_terminal_finds_is_missing",),
+    ),
+    Mutant(
+        # 시한을 넘긴 프로브의 리더만 끝낸다(NW81)
+        name="win-doctor-probe-timeout-kills-leader-only",
+        path="src/remote_ci_monitor/doctor.py",
+        old=("        tree.terminate()  # mutcheck: win-doctor-probe-timeout-kills-leader-only\n"),
+        new=("        tree.proc.kill()\n"),
+        tests=(
+            "tests/test_win_doctor.py::test_nw81_a_probe_over_its_time_ends_the_whole_tree_once",
+        ),
+    ),
+    Mutant(
+        # 빈 `USERPROFILE` 을 채우지 않는다 — 워커가 홈을 모른다(NW121)
+        name="win-keeper-home-not-filled",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=('        env["USERPROFILE"] = profile  # mutcheck: win-keeper-home-not-filled\n'),
+        new="",
+        tests=(
+            "tests/test_win_autostart.py::test_nw121_a_missing_profile_is_filled_for_the_worker",
         ),
     ),
 )

@@ -445,6 +445,7 @@ class Spawner:
         self.closed = 0
 
     def __call__(self, argv, **kwargs):
+        assert len(self.started) < 20, "the keeper does not stop"
         self.started.append(self.clock.now)
         self.argv.append(list(argv))
         self.kwargs.append(kwargs)
