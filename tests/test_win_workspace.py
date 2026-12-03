@@ -616,6 +616,31 @@ def test_ordinary_names_are_checked_out(windows, tmp_path):
 
 
 @needs_git
+def test_a_commit_with_a_submodule_and_attributes_is_checked_out(windows, tmp_path):
+    """서브모듈은 빈 폴더로 남고 설정이 없는 필터(LFS)는 저장된 그대로다. 잃은 것이 아니다."""
+    repo, first = commit_of(tmp_path, "app.bin", "a.txt")
+    git("reset", "-q", "--hard", first, cwd=repo)
+    (repo / ".gitattributes").write_bytes(b"*.bin filter=lfs -text\n*.txt text eol=crlf\n")
+    git("add", ".gitattributes", cwd=repo)
+    git("update-index", "--add", "--cacheinfo", f"160000,{first},vendor/lib", cwd=repo)
+    git("commit", "-q", "-m", "second", cwd=repo)
+    ws = check_out(tmp_path, repo, git("rev-parse", "HEAD", cwd=repo))
+    assert (ws / "app.bin").read_bytes() == b"app.bin"
+    assert (ws / "a.txt").exists()
+    assert (ws / "vendor" / "lib").is_dir()
+
+
+@needs_git
+def test_a_commit_without_files_is_checked_out(windows, tmp_path):
+    repo, first = commit_of(tmp_path, "a.txt")
+    git("reset", "-q", "--hard", first, cwd=repo)
+    git("rm", "-q", "a.txt", cwd=repo)
+    git("commit", "-q", "-m", "empty", cwd=repo)
+    ws = check_out(tmp_path, repo, git("rev-parse", "HEAD", cwd=repo))
+    assert [p.name for p in ws.iterdir()] == [".git"]
+
+
+@needs_git
 def test_a_file_git_did_not_write_fails_the_checkout(windows, tmp_path, monkeypatch):
     """git 은 만들지 못한 파일이나 링크를 stderr 로만 말하고 0 으로 끝난다."""
     repo, sha = commit_of(tmp_path, "good.txt", "sub/lost.txt")
