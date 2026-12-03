@@ -30,6 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from remote_ci_monitor.core import pick
 from remote_ci_monitor.core.knock import knock_instance_label, knock_txt
 from remote_ci_monitor.core.mdns import (
     KNOCK_SERVICE,
@@ -538,14 +539,18 @@ def search_knocks(
 
 @dataclass(frozen=True)
 class ServerSearch:
-    """`search_servers` 의 결과(M8 §4.3 · 결정 557). `found` 는 `(이름, 포트)` 마다 하나이고 이름 ·
-    포트 순이다(같은 서버가 여러 인터페이스로 답하면 `ips` 를 합친다). `error` 는 소켓을 못 열었거나
-    질의를 하나도 못 보냈거나 받다가 소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는
-    한 번도 못 나갔을 때의 errno 이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open
-    금지): 없음은 `error is None` 이고 `found` 가 빈 것이다."""
+    """`search_servers` 의 결과(M8 §4.3 · 결정 557). `found` 는 `(이름, SRV 호스트, 포트)` 마다
+    하나이고 이름 · 호스트 · 포트 순이다(같은 서버가 여러 인터페이스로 답하면 `ips` 를
+    `KNOCK_SEARCH_ADDRS_MAX` 개까지 합친다). `error` 는 소켓을 못 열었거나 질의를 하나도 못
+    보냈거나 받다가 소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는 한 번도 못
+    나갔을 때의 errno 이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open 금지):
+    없음은 `error is None` 이고 `found` 가 빈 것이다. `dropped` 는 `SEARCH_SERVERS_MAX` 에
+    걸려 담지 못한 서버 수다. 0 이 아니면 `found` 가 전부가 아니다. 기본값이 있어
+    `ServerSearch(found, error)` 로 만들어도 된다(M9 이 그렇게 쓴다)."""
 
     found: tuple[Found, ...]
     error: str | None
+    dropped: int = 0
 
 
 #: 검색 한 번에서 남기는 서버 수의 상한 — 같은 망의 누군가가 이름을 바꿔 가며 답해도 목록이 끝없이
@@ -568,7 +573,8 @@ def search_servers(
         sock = sock_factory() if sock_factory else _querier_socket()
     except OSError as e:
         return ServerSearch(found=(), error=errno_name(e))
-    found: dict[tuple[str, int], Found] = {}
+    found: dict[tuple[str, str, int], Found] = {}
+    overflow: set[tuple[str, str, int]] = set()  # 상한 때문에 못 담은 서버
     error: str | None = None
     query = encode_query([(SERVICE, TYPE_PTR)])
     deadline = clock() + timeout
@@ -598,7 +604,7 @@ def search_servers(
                 break
             try:
                 sock.settimeout(min(0.2, remaining))
-                packet, _addr = sock.recvfrom(RECV_SIZE)
+                packet, addr = sock.recvfrom(RECV_SIZE)
             except TimeoutError:
                 continue
             except OSError as e:
@@ -610,14 +616,33 @@ def search_servers(
                 _, records = decode(packet)
             except (MdnsError, struct.error, IndexError):
                 continue
-            for f in found_from_records(records):
-                key = (f.name, f.port)
+            try:
+                answered = found_from_records(records)
+            except (ValueError, IndexError, KeyError, TypeError, struct.error, MdnsError):
+                continue  # 이상한 응답 한 묶음은 버리고 나머지를 본다
+            from_loopback = str(addr[0]).startswith("127.") if addr else False
+            for f in answered:
+                if f.ips:
+                    usable = tuple(
+                        ip for ip in f.ips if pick.usable_ip(ip, from_loopback=from_loopback)
+                    )
+                    if not usable:
+                        continue  # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
+                    f = replace(f, ips=usable[:KNOCK_SEARCH_ADDRS_MAX])
+                elif not pick.usable_host(f.host):
+                    continue
+                # 같은 이름 · 포트라도 SRV 호스트가 다르면 다른 서버다(한 서버의 두 인터페이스만
+                # 합친다)
+                key = (f.name, f.host, f.port)  # mutcheck: m8-same-name-other-host-merged
                 prev = found.get(key)
                 if prev is None:
                     if len(found) < SEARCH_SERVERS_MAX:
                         found[key] = f
+                    else:
+                        overflow.add(key)
                     continue
-                ips = (*prev.ips, *(ip for ip in f.ips if ip not in prev.ips))
+                new_ips = (ip for ip in f.ips if ip not in prev.ips)
+                ips = (*prev.ips, *new_ips)[:KNOCK_SEARCH_ADDRS_MAX]
                 found[key] = replace(
                     prev,
                     ips=ips,
@@ -634,8 +659,8 @@ def search_servers(
     # 서버는 찾았어도 같은 망에는 묻지 못했다. 찾은 것은 두고 그 errno 를 싣는다(결정 406 과 같다)
     if error is None and not lan_ok and lan_error is not None:
         error = errno_name(lan_error)
-    ordered = sorted(found.values(), key=lambda f: (f.name, f.port))
-    return ServerSearch(found=tuple(ordered), error=error)
+    ordered = sorted(found.values(), key=lambda f: (f.name, f.host, f.port))
+    return ServerSearch(found=tuple(ordered), error=error, dropped=len(overflow))
 
 
 def discover(

@@ -65,7 +65,10 @@ class FakeSock:
             raise self.recv_error
         if self.packets:
             self.clock.t += 0.1
-            return self.packets.pop(0), ("192.0.2.10", 5353)
+            item = self.packets.pop(0)
+            if isinstance(item, tuple):  # (패킷, 보낸 주소) — 주소를 안 주면 LAN 의 한 컴퓨터
+                return item[0], (item[1], 5353)
+            return item, ("192.0.2.10", 5353)
         self.clock.t += 10.0
         raise TimeoutError("timed out")
 
@@ -78,21 +81,26 @@ def answer(
     port: int = 8787,
     ips: tuple[str, ...] = (IPS_A,),
     version: str = "0.15.0",
+    *,
+    host: str | None = None,
+    lanes: str = "2",
 ) -> bytes:
-    """서버 하나가 보내는 mDNS 응답 패킷(PTR · SRV · TXT · A)."""
+    """서버 하나가 보내는 mDNS 응답 패킷(PTR · SRV · TXT · A). `host` 는 SRV 대상 이름이다."""
     return encode_response(
         instance_name(name),
-        f"{name}.local.",
+        host or f"{name}.local.",
         port,
         list(ips),
-        {"name": name, "v": version, "lanes": "2"},
+        {"name": name, "v": version, "lanes": lanes},
     )
 
 
-def run_search(packets: list[bytes], **kw: Any) -> tuple[mdns.ServerSearch, FakeSock]:
+def run_search(
+    packets: list[Any], *, timeout: float = 1.5, **kw: Any
+) -> tuple[mdns.ServerSearch, FakeSock]:
     clock = Clock()
     sock = FakeSock(packets, clock, **kw)
-    result = mdns.search_servers(timeout=1.5, sock_factory=lambda: sock, clock=clock)
+    result = mdns.search_servers(timeout=timeout, sock_factory=lambda: sock, clock=clock)
     return result, sock
 
 
@@ -189,7 +197,7 @@ def test_classify_counts_the_rows_not_the_raw_answers():
 
 def test_in4_rows_merge_the_same_name_and_port_into_one_line_with_both_addresses():
     a = Found("build-01", "x.local.", 8787, (IPS_A,), "0.15.0")
-    b = Found("build-01", "y.local.", 8787, (IPS_B,), "0.15.0")
+    b = Found("build-01", "x.local.", 8787, (IPS_B,), "0.15.0")
     (row,) = pick.rows([a, b])
     line = pick.row_line(1, row)
     assert line == f"1) build-01  http://{IPS_A}:8787, http://{IPS_B}:8787  rcm 0.15.0"
@@ -218,12 +226,11 @@ def test_in13_a_dirty_name_is_cleaned_in_the_row_and_in_the_coordinator_line():
         assert "build-01!" in text
 
 
-def test_in13_a_dirty_host_name_is_cleaned_too():
-    """주소 칸의 글(호스트 이름만 있는 답)도 같은 규칙으로 정리한다."""
+def test_in13_a_dirty_host_name_never_reaches_a_row():
+    """주소 칸의 글(호스트 이름만 있는 답): 제어 글자가 든 이름은 정리해 쓰는 대신 그 줄을 버린다.
+    정리하면 다른 호스트가 되기 때문이다."""
     f = Found("a", "ho\x1bst\n.local.", 8787, (), "0.15.0")
-    (row,) = pick.rows([f])
-    assert "\x1b" not in row.url and "\n" not in row.url
-    assert "\x1b" not in pick.row_line(1, row)
+    assert pick.rows([f]) == ()
 
 
 def test_coordinator_line_says_the_only_one_that_answered_only_for_one():
@@ -304,3 +311,116 @@ def test_in148_a_test_marked_allow_lan_query_gets_the_real_querier_socket():
     assert mdns._querier_socket.__name__ == "_querier_socket"
     assert mdns._querier_socket.__module__ == "remote_ci_monitor.mdns"
     assert getattr(mdns._querier_socket, "_rcm_test_stub", False) is False
+
+
+# ── 격리 검토 1라운드(batch-3) ───────────────────────────────────────────────
+
+
+def test_in7_a_txt_lanes_value_that_is_not_ascii_digits_does_not_kill_the_search():
+    """검토 Opus #2: `lanes=²` 는 `isdigit()` 이 참이고 `int()` 가 죽는다 — 한 응답이 검색 전체를
+    죽이면 안 된다. 좋은 서버는 그대로 찾는다."""
+    result, _ = run_search([answer("odd", lanes="²"), answer("good")])
+    assert result.error is None
+    assert {f.name: f.lanes for f in result.found} == {"good": 2, "odd": None}
+
+
+def test_in7_one_packet_that_breaks_the_reader_is_dropped_and_the_rest_is_read(monkeypatch):
+    real = mdns.found_from_records
+    calls: list[int] = []
+
+    def flaky(records: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("a record the reader cannot digest")
+        return real(records)
+
+    monkeypatch.setattr(mdns, "found_from_records", flaky)
+    result, _ = run_search([answer("first"), answer("second")])
+    assert result.error is None
+    assert [f.name for f in result.found] == ["second"]
+
+
+def test_in4_the_same_name_and_port_from_two_hosts_are_two_servers_and_a_choice():
+    """검토 Opus #3: 이름 · 포트가 같아도 SRV 호스트가 다르면 다른 서버다 — 「여럿」이라 사람이
+    고른다. 같은 호스트의 두 주소는 한 줄이다(IN4)."""
+    result, _ = run_search(
+        [
+            answer(ips=(IPS_A,), host="x.local."),
+            answer(ips=(IPS_B,), host="y.local."),
+            answer(ips=("198.51.100.9",), host="y.local."),
+        ]
+    )
+    assert [(f.host, f.ips) for f in result.found] == [
+        ("x.local.", (IPS_A,)),
+        ("y.local.", (IPS_B, "198.51.100.9")),
+    ]
+    assert pick.classify(result) == "several"
+
+
+def test_in4_pick_rows_keep_two_hosts_with_the_same_name_apart():
+    a = Found("build-01", "x.local.", 8787, (IPS_A,), "0.15.0")
+    b = Found("build-01", "y.local.", 8787, (IPS_B,), "0.15.0")
+    assert len(pick.rows([a, b])) == 2
+
+
+@pytest.mark.parametrize("ip", ["0.0.0.0", "224.0.0.251", "255.255.255.255"])
+def test_in7_an_address_nobody_can_be_reached_at_is_not_accepted(ip: str):
+    """검토 Sonnet 18: 0.0.0.0 · 멀티캐스트 · 브로드캐스트는 코디네이터 주소가 아니다."""
+    result, _ = run_search([answer(ips=(ip,))])
+    assert result.found == ()
+    assert pick.rows([Found("a", "a.local.", 8787, (ip,), "0.15.0")]) == ()
+
+
+def test_in7_loopback_is_accepted_only_from_a_loopback_sender():
+    from_lan, _ = run_search([answer(ips=("127.0.0.1",))])
+    assert from_lan.found == ()
+    from_here, _ = run_search([(answer(ips=("127.0.0.1",)), "127.0.0.1")])
+    assert [f.ips for f in from_here.found] == [("127.0.0.1",)]
+
+
+@pytest.mark.parametrize("host", ["evil host.local.", "a/b.local.", 'ev"il.local.', "u@h.local."])
+def test_in7_an_srv_host_that_is_not_a_plain_host_name_drops_the_server(host: str):
+    """검토 Sonnet 20 · Opus #5: A 레코드가 없으면 SRV 이름이 주소가 된다 — 글자가
+    `[A-Za-z0-9.-]` 로 된 호스트일 때만 쓴다."""
+    result, _ = run_search([answer(ips=(), host=host)])
+    assert result.found == ()
+
+
+def test_in7_a_plain_srv_host_without_a_record_is_kept():
+    result, _ = run_search([answer(ips=(), host="ok-host.local.")])
+    (f,) = result.found
+    (row,) = pick.rows([f])
+    assert row.url == "http://ok-host.local:8787"
+
+
+def test_in13_an_address_that_would_be_cut_is_dropped_not_truncated():
+    """검토 Sonnet 19: 너무 긴 주소는 자르면 다른 곳을 가리킨다 — 그 줄을 버린다."""
+    long_host = "c" * 191 + ".local."
+    assert pick.rows([Found("a", long_host, 8787, (), "0.15.0")]) == ()
+
+
+def test_in4_addresses_per_server_are_capped():
+    """검토 Opus #4 · Sonnet 17: 한 서버의 주소 수에 상한이 있다(`KNOCK_SEARCH_ADDRS_MAX`)."""
+    packets = [answer(ips=(f"192.0.2.{i}",)) for i in range(10, 20)]
+    result, _ = run_search(packets, timeout=100.0)
+    (f,) = result.found
+    assert len(f.ips) == mdns.KNOCK_SEARCH_ADDRS_MAX
+    (row,) = pick.rows(
+        [Found("a", "a.local.", 8787, tuple(f"192.0.2.{i}" for i in range(10, 30)), "")]
+    )
+    assert len(row.addresses) == mdns.KNOCK_SEARCH_ADDRS_MAX
+
+
+def test_in7_servers_over_the_cap_are_counted_and_a_single_row_is_then_not_the_only_one():
+    """검토 Sonnet 16: 64대를 넘겨 자른 것은 `dropped` 에 센다. 잘렸으면 한 대로 치지 않는다."""
+    result, _ = run_search([answer(f"s{i:03d}") for i in range(70)], timeout=100.0)
+    assert len(result.found) == mdns.SEARCH_SERVERS_MAX
+    assert result.dropped == 70 - mdns.SEARCH_SERVERS_MAX
+    one = Found("a", "a.local.", 8787, (IPS_A,), "0.15.0")
+    assert pick.classify(mdns.ServerSearch((one,), None)) == "one"
+    assert pick.classify(mdns.ServerSearch((one,), None, dropped=2)) == "several"
+
+
+def test_read_answer_a_5000_digit_number_is_out_of_range_not_a_crash():
+    """검토 Sonnet 11: `int()` 가 4300자리를 넘으면 ValueError 다 — 다시 묻는다."""
+    assert pick.read_answer("9" * 5000, 3).kind == "range"
