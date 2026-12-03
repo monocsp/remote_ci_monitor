@@ -2320,6 +2320,11 @@ def _task_report(plan: Plan, err: TextIO) -> None:
     err.write("type this line in an administrator PowerShell window:\n")
     err.write(f"  {task['register']}\n")
     err.write(
+        "  (check that file first: UserId is your SID (whoami /user), S4U, LeastPrivilege, Command "
+        "is the pythonw.exe next to this Python — whoever can write the file, this Python or its "
+        "checkout decides what is registered and run)\n"
+    )
+    err.write(
         "  (the worker starts at once and at every boot, as this account, with no password and "
         "no administrator rights)\n"
     )

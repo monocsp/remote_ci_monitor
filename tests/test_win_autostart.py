@@ -179,6 +179,9 @@ def test_nw83_the_register_line_keeps_the_password_and_a_task_that_is_there(cfg,
     assert not {"/RP", "/RU", "/F"} & set(line.upper().split())
     above = err[: err.index(line)].rstrip().splitlines()[-1]
     assert "administrator" in above
+    below = err[err.index(line) :].splitlines()[1]  # 승인하는 사람이 볼 것(다른 관리자일 수 있다)
+    for word in ("check that file first", "UserId", "Command", "S4U", "LeastPrivilege"):
+        assert word in below
 
 
 @needs_cli
@@ -929,6 +932,105 @@ def test_registering_and_cleaning_need_the_prepared_folder(
     monkeypatch.setattr(boot, "is_admin", lambda: True)
     assert boot.main(["register", "--work", str(tmp_path)]) == 2  # 파일이 없다
     assert boot.main(["register"]) == boot.main(["cleanup"]) == 2
+
+
+@pytest.fixture
+def no_task(boot, no_schtasks, monkeypatch, tmp_path):
+    """시험 작업이 등록돼 있지 않은 컴퓨터."""
+    tasks = tmp_path / "System32"
+    (tasks / "Tasks").mkdir(parents=True)
+    monkeypatch.setattr(boot, "system_tool", lambda name: str(tasks / name))
+    monkeypatch.setattr(boot.time, "sleep", lambda seconds: None)
+
+
+def test_cleanup_leaves_a_folder_it_did_not_make(boot, no_task, tmp_path, capsys):
+    """`--work` 에 진짜 설정 폴더를 준 실수. 토큰이 든 `worker.toml` 을 지우면 안 된다."""
+    folder = tmp_path / "rcm"
+    folder.mkdir()
+    (folder / "worker.toml").write_text('token = "mine"\n')
+    (folder / "facts.json").write_text("{}")
+    assert boot.cleanup(folder) == 2
+    assert sorted(p.name for p in folder.iterdir()) == ["facts.json", "worker.toml"]
+    assert (folder / "worker.toml").read_text() == 'token = "mine"\n'
+    assert "nothing was deleted" in capsys.readouterr().err
+    assert boot.cleanup(tmp_path / "missing") == 2
+    assert not (tmp_path / "missing").exists()
+
+
+def test_cleanup_keeps_files_it_did_not_make(boot, no_task, tmp_path, capsys):
+    folder = tmp_path / "work"
+    folder.mkdir()
+    (folder / boot.MARKER).write_bytes(boot.MARK)
+    (folder / "worker.toml").write_text("ours")
+    (folder / "notes.txt").write_text("not ours")
+    assert boot.cleanup(folder) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "other files" in line
+    assert sorted(p.name for p in folder.iterdir()) == sorted([boot.MARKER, "notes.txt"])
+    (folder / "notes.txt").unlink()
+    assert boot.cleanup(folder) == 0  # 표식이 남아 있어 다시 할 수 있다
+    assert not folder.exists()
+
+
+@windows_only
+def test_what_prepare_made_is_cleaned(boot, no_task, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(boot, "is_admin", lambda: False)
+    work = tmp_path / "work"
+    assert boot.main(["prepare", "--work", str(work)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    (number,) = [n for n, line in enumerate(lines) if "'register'" in line]
+    assert "check task.xml first" in lines[number + 1]
+    assert boot.main(["cleanup", "--work", str(work)]) == 0
+    assert not work.exists()
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<LogonType>S4U<", "<LogonType>InteractiveToken<"),
+        ("LeastPrivilege", "HighestAvailable"),
+        ("<UserId>{me}<", "<UserId>S-1-5-18<"),
+        ("<Arguments>", "<Arguments>-c x "),
+        ("</Exec>", "</Exec><Exec><Command>other</Command></Exec>"),
+    ],
+)
+def test_register_refuses_a_task_file_that_was_changed(
+    boot, no_schtasks, monkeypatch, tmp_path, capsys, old, new
+):
+    monkeypatch.setattr(boot, "is_admin", lambda: False)
+    work = tmp_path / "work"
+    assert boot.main(["prepare", "--work", str(work)]) == 0
+    monkeypatch.setattr(boot, "is_admin", lambda: True)
+    text = (work / "task.xml").read_bytes().decode("utf-16")
+    old = old.format(me=winapi.user_sid())
+    assert old in text
+    changed = b"\xff\xfe" + text.replace(old, new, 1).encode("utf-16-le")
+    (work / "task.xml").write_bytes(changed)
+    assert boot.main(["register", "--work", str(work)]) == 2
+    assert "nothing was registered" in capsys.readouterr().err
+
+
+@windows_only
+def test_register_hands_over_the_task_file_prepare_wrote(boot, monkeypatch, tmp_path):
+    """다른 관리자가 승인해도 계정은 시험 폴더의 주인이다(B14)."""
+    monkeypatch.setattr(boot, "is_admin", lambda: False)
+    work = tmp_path / "work"
+    assert boot.main(["prepare", "--work", str(work)]) == 0
+    monkeypatch.setattr(boot, "is_admin", lambda: True)
+    monkeypatch.setattr(winapi, "user_sid", lambda: SID)  # 창은 다른 계정의 것이다
+    calls = []
+    monkeypatch.setattr(boot, "schtasks", lambda *args: calls.append(args) or (0, b""))
+    assert boot.main(["register", "--work", str(work)]) == 0
+    assert calls == [("/Create", "/TN", boot.TASK, "/XML", str(work / "task.xml"))] * 2
+
+
+def test_register_wants_the_folder_prepare_made(boot, no_schtasks, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(boot, "is_admin", lambda: True)
+    (tmp_path / "task.xml").write_bytes(b"x")
+    assert boot.register(tmp_path) == 2
+    assert "prepare" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["task.xml"]
 
 
 @windows_only

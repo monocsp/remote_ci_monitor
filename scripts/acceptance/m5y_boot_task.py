@@ -20,7 +20,10 @@
   - 손대는 작업은 `TASK` 하나다. 운영 워커의 작업 · 설정 · 8787 은 읽지도 쓰지도 않는다.
   - 프로세스는 작업이 적어 둔 pid 와 시작 시각이 지금도 같을 때만 끝낸다.
   - 측정 줄에는 예 · 아니오와 수만 나온다. 계정 이름 · SID · 경로 · 주소 · git 의 출력은 없다.
-  - 시험 폴더는 비공개이고 새로 만든 것만 쓴다. 지울 때는 이 스크립트가 만든 파일만 지운다.
+  - 시험 폴더는 비공개이고 새로 만든 것만 쓴다. `prepare` 가 표식을 두고, 표식이 없는 폴더에서는
+    `register` 와 `cleanup` 이 아무것도 하지 않는다. 지울 때는 이 스크립트가 만든 파일만 지운다.
+  - `register` 는 XML 이 이 스크립트가 만드는 것과 같을 때만 등록한다. 그래도 XML · venv ·
+    체크아웃에 쓸 수 있는 사람이 관리자 창에서 도는 것을 정하므로, 승인하는 관리자가 먼저 본다.
 """
 
 from __future__ import annotations
@@ -44,12 +47,17 @@ from typing import Any
 
 from remote_ci_monitor import doctor, winapi, winfiles, winproc
 from remote_ci_monitor.core import setup as core
+from remote_ci_monitor.core import winrules
 
 TASK = "rcm-m5y-measure"
 UNKNOWN = "—"
 PRODUCTION_PORT = 8787
-#: 이 스크립트가 시험 폴더에 만드는 파일 전부 — `cleanup` 은 이것만 지운다
+#: `prepare` 가 만든 폴더라는 표식. 시험 폴더에는 `worker.toml` 처럼 진짜 설정과 같은 이름이 있다
+MARKER = "m5y-measure.marker"
+MARK = b"made by m5y_boot_task.py prepare\n"
+#: 이 스크립트가 시험 폴더에 만드는 파일 전부 — `cleanup` 은 이것만, 표식은 마지막에 지운다
 FILES = (
+    MARKER,
     "options.json",
     "worker.toml",
     "secret.bin",
@@ -523,6 +531,30 @@ def command_line(verb: str, work: Path) -> str:
     return "& " + " ".join(core.powershell_quote(w) for w in words)
 
 
+def made_by_prepare(work: Path) -> bool:
+    try:
+        return (work / MARKER).read_bytes() == MARK
+    except OSError:
+        return False
+
+
+def staged_task(work: Path, sid: str) -> bytes:
+    """시험 작업의 XML — `prepare` 가 쓰고 `register` 가 견준다."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    words = [str(Path(__file__).resolve()), "in-task", "--work", str(work)]
+    return core.task_xml(command=str(pythonw), arguments=words, user=sid, label=TASK)
+
+
+def task_is_ours(work: Path) -> bool:
+    """XML 이 `prepare` 가 쓴 그대로인가. 계정은 시험 폴더의 주인이다 — 폴더에 쓸 수 있는 사람도
+    주인을 남의 계정으로 바꾸지는 못한다."""
+    try:
+        owner = winapi.full_sid(winrules.parse_sddl(winapi.read_sddl(work)).owner)
+        return (work / "task.xml").read_bytes() == staged_task(work, owner)
+    except (OSError, ValueError):
+        return False
+
+
 def prepare(args: argparse.Namespace, work: Path) -> int:
     if args.server and (problem := server_problem(args.server)):
         print(f"--server: {problem}", file=sys.stderr)
@@ -543,9 +575,9 @@ def prepare(args: argparse.Namespace, work: Path) -> int:
     except FileExistsError:
         print("the test folder is already there — run cleanup first", file=sys.stderr)
         return 1
+    winfiles.write_private(work / MARKER, MARK)
     sid = winapi.user_sid()
-    words = [str(Path(__file__).resolve()), "in-task", "--work", str(work)]
-    task = core.task_xml(command=str(pythonw), arguments=words, user=sid, label=TASK)
+    task = staged_task(work, sid)
     token_file = str(Path(args.token_file).resolve()) if args.token_file else None
     write_json(
         work / "options.json",
@@ -562,6 +594,11 @@ def prepare(args: argparse.Namespace, work: Path) -> int:
     winfiles.write_private(work / "task.xml", task)
     print("type this line in an administrator PowerShell window:")
     print(f"  {command_line('register', work)}")
+    print(
+        "  (check task.xml first: UserId is your SID (whoami /user), S4U, LeastPrivilege, Command "
+        "is the pythonw.exe next to this Python — whoever can write the file, this Python or its "
+        "checkout decides what is registered and run)"
+    )
     print("then, in this window:")
     print(f"  {command_line('measure', work)}")
     return 0
@@ -572,9 +609,16 @@ def register(work: Path) -> int:
     if not is_admin():
         print("register needs an administrator window", file=sys.stderr)
         return 2
+    if not made_by_prepare(work):
+        print("prepare did not make this folder — nothing was registered", file=sys.stderr)
+        return 2
     staged = work / "task.xml"
-    if not staged.is_file():
-        print("run prepare first", file=sys.stderr)
+    if not task_is_ours(work):
+        print(
+            "task.xml is not the task prepare writes (the account that owns the folder, S4U, "
+            "LeastPrivilege, this script) — nothing was registered",
+            file=sys.stderr,
+        )
         return 2
     create = ("/Create", "/TN", TASK, "/XML", str(staged))
     first, _out = schtasks(*create)
@@ -721,6 +765,13 @@ def measure_power(work: Path, number: str) -> int:
 
 def cleanup(work: Path) -> int:
     """시험 작업과 시험 폴더를 지운다. 작업을 지우려면 관리자 창이어야 한다."""
+    if not made_by_prepare(work):
+        print(
+            "prepare did not make this folder — nothing was deleted (a test task left without its "
+            f"folder: schtasks /Delete /TN {TASK})",
+            file=sys.stderr,
+        )
+        return 2
     folder = Path(system_tool("Tasks"))
     with contextlib.suppress(OSError):
         (work / "stop").touch()
@@ -739,10 +790,23 @@ def cleanup(work: Path) -> int:
             return 1
     time.sleep(1.0)
     for name in FILES:
-        with contextlib.suppress(FileNotFoundError):
-            (work / name).unlink()
-    with contextlib.suppress(FileNotFoundError):
-        work.rmdir()
+        if name != MARKER:
+            with contextlib.suppress(OSError):  # 못 지운 것은 아래에서 남은 파일로 보인다
+                (work / name).unlink()
+    try:
+        left = [p.name for p in work.iterdir() if p.name != MARKER]
+        if not left:
+            (work / MARKER).unlink()
+            work.rmdir()
+    except OSError:
+        left = [MARKER]
+    if left:
+        print(
+            "the test task is gone, but its folder still holds other files or files in use — "
+            "they were kept",
+            file=sys.stderr,
+        )
+        return 1
     print("the test task and its folder are gone")
     return 0
 
