@@ -4750,8 +4750,12 @@ class Store:
 
     def token_is_current(self, name: str, sha256: Any) -> bool:
         """요청이 인증한 그 토큰이 지금도 살아 있는가 — 본문을 읽는 사이 폐기되거나 같은 이름에 새
-        비밀이 들었으면 거짓이다. `TokenInfo.sha256` 을 넘긴다."""
-        return self._token_is(name, sha256)
+        비밀이 들었으면 거짓이다. 브라우저 토큰이면 그 부모도 아직 살아 있어야 한다 —
+        `verify_token` 과 같은 규칙이다(부모가 폐기돼도 브라우저 토큰의 행과 sha256 은 그대로다).
+        `TokenInfo.sha256` 을 넘긴다."""
+        if not self._token_is(name, sha256):
+            return False
+        return self._parent_alive(name)  # mutcheck: token-current-ignores-parent
 
     def _parent_alive(self, name: str, depth: int = 0) -> bool:
         """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그

@@ -25,7 +25,7 @@ def ps(tmp_path):
     s.close()
 
 
-def held_open(ps: PairServer, change) -> tuple[int, bytes]:
+def held_open(ps: PairServer, change, secret: str | None = None) -> tuple[int, bytes]:
     """헤더만 보내 서버가 admin 을 인증하게 한 뒤, `change()` 를 하고 본문을 보낸다."""
     authed = threading.Event()
     real = ps.app.require_admin
@@ -39,7 +39,7 @@ def held_open(ps: PairServer, change) -> tuple[int, bytes]:
     body = json.dumps({"kind": "worker"}).encode()
     conn = http.client.HTTPConnection("127.0.0.1", ps.port, timeout=15)
     conn.putrequest("POST", "/pair")
-    conn.putheader("Authorization", f"Bearer {ps.tokens['admin']}")
+    conn.putheader("Authorization", f"Bearer {secret or ps.tokens['admin']}")
     conn.putheader("Content-Type", "application/json")
     conn.putheader("Content-Length", str(len(body)))
     conn.endheaders()
@@ -76,3 +76,38 @@ def test_pair_open_revoked_a_live_token_still_opens_the_window(ps):
     status, payload = held_open(ps, lambda: None)
     assert status == 201, payload
     assert len(ps.app._pair_windows.windows) == 1
+
+
+def browser_admin_token(ps: PairServer) -> str:
+    """관리자 토큰 `macmini-admin` 의 브라우저 토큰 `macmini-admin-web` 의 비밀(로그인 표 교환)."""
+    asker = ps.store.verify_token(ps.tokens["admin"])
+    assert asker is not None
+    ticket = ps.store.new_login_ticket()
+    ps.store.put_login_ticket(
+        ticket,
+        kind="admin",
+        name="macmini-admin-web",
+        paired_host=None,
+        sources=["local"],
+        parent="macmini-admin",
+        parent_sha=asker.sha256,
+        now=T0,
+    )
+    got = ps.store.redeem_login_ticket(ticket, "127.0.0.1", lambda entry, addr: True, T0)
+    assert got is not None
+    return got[0]
+
+
+def test_pair_open_revoked_a_browser_token_whose_parent_is_revoked_opens_no_window(ps):
+    # 브라우저 토큰의 행은 그대로(폐기 아님 · 같은 sha256)여도 부모가 폐기되면 이미 401 이다
+    secret = browser_admin_token(ps)
+    status, payload = held_open(
+        ps, lambda: ps.store.revoke_token("macmini-admin", T0), secret=secret
+    )
+    assert status == 401, payload
+    assert ps.app._pair_windows.windows == []
+
+
+def test_pair_open_revoked_a_browser_token_with_a_live_parent_still_opens_the_window(ps):
+    status, payload = held_open(ps, lambda: None, secret=browser_admin_token(ps))
+    assert status == 201, payload
