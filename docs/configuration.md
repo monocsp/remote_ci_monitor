@@ -1068,16 +1068,24 @@ The server checks all of it at start and at `rcm reload`, and a mistake names th
   (zero-width and bidirectional marks count) and the only placeholder is `{version}`.
 - `argv[0]` is a bare name or an absolute path. Its basename, whatever its case (a Mac volume
   usually ignores case), is not `sudo`, `su`, `doas`, `pkexec`, a shell (`sh` `bash` `zsh` `dash`
-  `ksh` `fish` `csh` `tcsh`), `env`, `osascript`, a program that starts another one (`busybox`
-  `nohup` `nice` `xargs` `time` `timeout` `stdbuf` `setsid`) or anything starting with `python`,
-  `perl` or `ruby` (so `perl5.34` is out too). It is also not a tool name or a probe's `argv[0]`
-  of this same config, so core rcm never has to name a program. `argv[1]` is not `-c`, `-e`, `-E`,
-  `--eval`, `--command` or `--eval=…` and `--command=…`.
+  `ksh` `ash` `mksh` `fish` `csh` `tcsh` `pwsh`), `env`, `osascript`, a program that starts
+  another one (`busybox` `nohup` `nice` `ionice` `xargs` `time` `timeout` `gtimeout` `gnice`
+  `stdbuf` `setsid` `chroot` `arch` `xcrun` `caffeinate` `script` `ssh`), `nodejs`, or an
+  interpreter: anything starting with `python` or `pypy`, and `perl` `ruby` `php` with an optional
+  version number (`perl5.34` is out, `ruby-build` and `perlbrew` are not). It is also not a tool
+  name or a probe's `argv[0]` of this same config, so core rcm never has to name a program.
+  `argv[1]` is not `-c`, `-e`, `-E`, `--eval`, `--command` or `--eval=…` and `--command=…`, and a
+  `tar` step has no `--to-command` or similar option. **A list of names cannot close every way to
+  start another program.** This config is written by whoever runs the server, who is trusted; the
+  list only stops an obvious mistake and a hostile value in a spec a worker receives, and a
+  worker offers a step only after it has asked its own administrator.
 - `{version}` is the first group of `version_capture` (a regular expression of at most 120
   characters with exactly one group) searched in the `version_probe`'s reference. It must look
   like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line. A
-  pattern with a repeat inside a repeat, or a branch inside one (`(a+)+b`), is refused: a worker
-  would run it on text the coordinator sent.
+  worker runs this pattern on text the coordinator sent, so the shape is checked, never a clock:
+  a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
+  `([0-9]+(?:\.[0-9]+)*)`) is refused, and so is a pattern with more than 3 changing repeats and
+  branches in all. Write `([0-9][0-9.]*)` instead of the nested form.
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
   are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
 
@@ -1103,7 +1111,11 @@ vendor or build line that differs makes "differs"):
 `version_probe` (default: the tool's name) is that probe. The coordinator's own `@local` probes
 have no `coordinator_match`, and a document without it (an older server) draws no tag. While the
 coordinator has no value, an applying probe reads `uncompared` whatever its state here is (the web
-page still shows only the word `missing` for a probe that is missing).
+page still shows only the word `missing` for a probe that is missing). A probe value held over
+from the last good round carries `"stale": true` in `/api/machines` (the key is only there then);
+the page uses it to tell "this computer could not measure it" from "the coordinator has no
+value". Invisible format characters (zero-width marks, BOM) are removed from probe values, so a
+probe that prints only those has no value.
 
 A server from before this release does not know these `[[tools]]` keys and refuses to start on
 them, so remove them before rolling back.

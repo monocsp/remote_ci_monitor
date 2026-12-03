@@ -1968,13 +1968,17 @@ name was made by hand (or is another kind), it is left alone and the new one is 
 browser token lives as long as the token that asked, that very token: `rcm token revoke` of the
 asker, or removing that device, ends it, and pairing the same name again (`--replace`) does not
 bring it back. A ticket made before that is refused too. A token has at most five live tickets; a
-sixth one replaces the oldest. A token made by pairing is never taken over by an exchange, even if
-it is named `<asker>-web`.
+sixth one replaces the oldest. A ticket is tied to the very token that authenticated the request
+that asked for it, read at that moment: a request that was authenticated with a token which is
+replaced (`--replace`, a browser token issued again) before the ticket is written gets 401 and
+no ticket. A token made by pairing is never taken over by an exchange, even if it is named
+`<asker>-web`. The browser tokens show in the [list of connected
+devices](#connected-devices-list-them-and-remove-one), except one whose parent has died: it
+answers 401, so it is not listed, and its own row is left as it was.
 
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
-there: do not put this route behind a proxy that sits on the coordinator itself. The browser tokens show in the [list of connected
-devices](#connected-devices-list-them-and-remove-one).
+there: do not put this route behind a proxy that sits on the coordinator itself.
 
 ## Security notes
 

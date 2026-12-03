@@ -19243,8 +19243,8 @@ MUTANTS = (
         # 설치 단계의 맨 앞에 sudo · 셸 · 해석기를 둘 수 있다
         name="m8-tools-argv-allows-sudo",
         path="src/remote_ci_monitor/config.py",
-        old="    if folded in STEP_REFUSED_PROGRAMS or folded.startswith(STEP_REFUSED_PREFIXES):\n",
-        new='    if folded.startswith("python-never"):\n',
+        old="        folded in STEP_REFUSED_PROGRAMS\n",
+        new="        folded in ()\n",
         tests=(
             "tests/test_tool_config_m8.py::"
             "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
@@ -19584,7 +19584,7 @@ MUTANTS = (
         # 되풀이 안의 되풀이를 거절하지 않는다 — 서브의 doctor 가 멈출 수 있다
         name="m8-capture-backtrack-allowed",
         path="src/remote_ci_monitor/config.py",
-        old="    if backtracks(p.parse(pattern), False):\n",
+        old="    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:\n",
         new="    if False:\n",
         tests=(
             "tests/test_tool_config_m8.py::"
@@ -19637,6 +19637,160 @@ MUTANTS = (
             "tests/test_login_link_m8.py::"
             "test_in126_a_deeply_nested_body_is_the_same_403_and_leaves_no_error",
         ),
+    ),
+    # ── M8 PR2 격리 검토 2라운드(batch-3) ──
+    Mutant(
+        # 표를 인증한 토큰이 아니라 이름으로 다시 찾은 토큰에 묶는다
+        name="m8-ticket-binds-name-not-token",
+        path="src/remote_ci_monitor/store.py",
+        old="                if not self._token_is(parent, parent_sha):\n",
+        new=(
+            "                if not self._token_is(\n"
+            "                    parent,\n"
+            '                    (self._conn().execute("SELECT sha256 FROM tokens WHERE name=?",'
+            " (parent,)).fetchone() or [None])[0],\n"
+            "                ):\n"
+        ),
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_is_refused_when_the_asking_token_was_replaced_after_it_authenticated",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_ticket_is_refused_when_a_browser_token_was_issued_again_meanwhile",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_worker_ticket_is_refused_when_the_worker_token_was_replaced_meanwhile",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_slow_body_cannot_outlive_the_replace_over_real_http",
+        ),
+    ),
+    Mutant(
+        # 짝지은 토큰도 낡은 브라우저 부모 표시로 판정한다
+        name="m8-paired-row-judged-by-browser-mark",
+        path="src/remote_ci_monitor/store.py",
+        old='        if paired is not None and paired["pair_id"] is not None:\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_pairing_over_a_browser_row_name_does_not_inherit_its_parent_mark",
+        ),
+    ),
+    Mutant(
+        # 부모가 죽은 브라우저 토큰이 기기 목록에 산 것처럼 나온다
+        name="m8-dead-browser-token-listed",
+        path="src/remote_ci_monitor/devices.py",
+        old="                revoked=token.revoked_at is not None or token.name in snap.dead,\n",
+        new="                revoked=token.revoked_at is not None,\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_with_a_dead_parent_is_not_in_the_device_list",
+        ),
+    ),
+    Mutant(
+        # 화면이 늘 이 컴퓨터를 탓한다
+        name="m8-web-blames-this-computer-for-a-stale-coordinator",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      var here = p.state !== "ok" || p.stale === true || typeof p.value !== "string"'
+            ' || p.value === "";\n'
+        ),
+        new="      var here = true;\n",
+        runner="node",
+        tests=("tests/web/tool_match_m8.test.js",),
+    ),
+    Mutant(
+        # 이어 쓴 값이라는 표시를 문서에 싣지 않는다
+        name="m8-stale-key-not-sent",
+        path="src/remote_ci_monitor/capabilities.py",
+        old='                        **({"stale": True} if p.stale else {}),\n',
+        new="",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_held_over_probe_is_marked_stale_in_the_machines_document",
+        ),
+    ),
+    Mutant(
+        # 반복 안의 바뀌는 반복(`?` 포함)을 거절하지 않는다
+        name="m8-capture-changing-repeat-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="                varying = lo != hi\n",
+        new="                varying = False\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused",
+        ),
+    ),
+    Mutant(
+        # 패턴 전체의 바뀌는 반복 수에 상한이 없다
+        name="m8-capture-changing-count-unbounded",
+        path="src/remote_ci_monitor/config.py",
+        old="    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:\n",
+        new="    if nested(tree, False):\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused",
+        ),
+    ),
+    Mutant(
+        # 큰 반복 횟수의 OverflowError 가 ConfigError 가 되지 못한다
+        name="m8-huge-repeat-overflows",
+        path="src/remote_ci_monitor/config.py",
+        old="    except (re.error, OverflowError, RecursionError) as e:\n",
+        new="    except re.error as e:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_huge_repeat_count_is_a_config_error_naming_the_tool",
+        ),
+    ),
+    Mutant(
+        # 거절 목록의 새 이름들이 빠진다
+        name="m8-more-launchers-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            '    "arch xcrun caffeinate script ssh ash mksh pwsh php nodejs gtimeout gnice chroot'
+            ' ionice".split()\n'
+        ),
+        new='    "".split()\n',
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_more_programs_that_start_other_programs_are_refused",
+        ),
+    ),
+    Mutant(
+        # `tar --to-command` 가 통과한다
+        name="m8-tar-program-flags-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old='    if folded == "tar" and any(',
+        new='    if False and folded == "tar" and any(',
+        tests=("tests/test_tool_config_m8.py::test_in94_tar_may_not_run_a_program",),
+    ),
+    Mutant(
+        # `ruby-build` · `perlbrew` 같은 설치 도구까지 거절한다
+        name="m8-installer-named-like-an-interpreter-refused",
+        path="src/remote_ci_monitor/config.py",
+        old='STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)[0-9.]*$")\n',
+        new='STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)")\n',
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_installers_named_like_an_interpreter_pass_again",
+        ),
+    ),
+    Mutant(
+        # 서비스 PATH 를 몰라 일찍 돌아오는 길이 메인의 홈 경로를 가리지 않는다
+        name="m8-early-return-reference-unmasked",
+        path="src/remote_ci_monitor/doctor.py",
+        old='                    "reference": self.mask_ref((spec.references or {}).get(name)),\n',
+        new='                    "reference": (spec.references or {}).get(name),\n',
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in22_the_reference_is_masked_when_the_service_path_is_unknown_too",
+        ),
+    ),
+    Mutant(
+        # 폭 없는 글자만 찍은 프로브가 값으로 읽힌다
+        name="m8-invisible-characters-count-as-value",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='\\u180e\\u200b-\\u200f"\n',
+        new='\\u180e"\n',
+        tests=("tests/test_tool_versions_m8.py::test_in140_invisible_characters_are_not_a_value",),
     ),
 )
 
