@@ -2323,6 +2323,14 @@ The verdict, worker by worker — the first row that applies is the answer:
 | `report_stale` | unknown | the report predates the last server start or `rcm reload`, is older than 3 × `probe_interval_seconds`, or is dated more than a minute in the future (the server clock went back) |
 | `tool_missing` | ineligible | a `requires` tool is not found |
 | `workspace_tool` | unknown | the tool could only come from a relative `PATH` entry, which exists once a workspace does |
+| `os_mismatch` | ineligible | `needs.os` does not list the machine's OS (`{"need": ["darwin"], "have": "linux"}`) |
+| `script_missing` | ineligible | an absolute path in the command is not on that machine (`{"names": ["rcm-ci.sh"]}`, file names only) |
+| `repo_not_on_machine` | ineligible | a preset that only takes `git_ref` names a repository the worker's `worker.toml` does not have |
+| `needs_secrets` | ineligible | the machine is remote and the preset is a role in a repository's release profile |
+| `disk_short` | ineligible | the free disk is below `needs.disk_gb` (`{"need_gb": 20, "free_gb": 7.5}`) |
+| `memory_short` | ineligible | the free memory (total minus used) is below `needs.memory_gb` |
+| `gpu_busy` | ineligible | the machine has no GPU, or it is busier than `needs.gpu_max_percent` |
+| `facts_missing` | unknown | a fact the preset needs is unknown: no recent sample, a worker too old to send the new report columns, a GPU sampler that failed (`{"facts": ["disk"]}`) |
 | `check_failed` | ineligible | a check preset failed on this worker with its current fingerprint |
 | `check_running` | unknown | that check is queued or running |
 | `check_needed` | unknown | no check has passed on this worker with its current fingerprint |
@@ -2354,6 +2362,47 @@ waits as usual and nothing is printed. While no worker can take it, the waiting 
 `no capable machine` with each worker's reason, its ETA is `—`, and the web page lists it under
 the jobs that need attention. The `POST /jobs` answer carries
 `placement: {mode, eligible_now, blocked}` for wrappers.
+
+### What a machine must have: scripts, repos, disk, memory, GPU
+
+Nothing here needs a key. rcm reads the rows below from what the preset already says, so a job
+that cannot run on a machine is not sent there — it used to be picked up and fail at once.
+
+| what rcm looks at | where it comes from | code |
+|---|---|---|
+| the OS | `needs.os` and the OS in the machine's host sample | `os_mismatch` |
+| absolute paths in the command | the command's first word, and every later absolute path that exists on the server; the worker answers which of them are missing | `script_missing` |
+| the repository of a `git_ref`-only preset | the names in the worker's `[[repos]]`, which the worker reports (no URL, no token) | `repo_not_on_machine` |
+| secrets | the preset is a role in a `[repos.release]` profile and the machine is remote (the secrets folder never leaves the server) | `needs_secrets` |
+| free disk, free memory, GPU | `needs.disk_gb` · `needs.memory_gb` · `needs.gpu_max_percent` against the machine's host sample | `disk_short` · `memory_short` · `gpu_busy` |
+
+```toml
+[[presets]]
+name = "ios-build"
+placement = "any-capable"
+argv = ["/bin/bash", "/Users/me/.config/rcm/scripts/ios-build.sh"]
+[presets.needs]                  # optional — an advanced choice, every key may be left out
+os = ["darwin"]                  # "darwin" | "linux"
+disk_gb = 20                     # free GiB on the file system where jobs unpack
+memory_gb = 8                    # free GiB right now (total minus used)
+gpu_max_percent = 50             # needs a GPU that is at most this busy
+```
+
+Only the first row of the verdict table that applies is shown, and a row that is certain wins
+over `facts_missing`. A fact is "missing" when the host sample is absent or older than the
+usual 3 × its interval, when an old worker does not send `repos` or `missing_paths`, or when the
+GPU sampler failed; only a preset that needs that fact is affected. A machine that merely has too
+little memory or a busy GPU is not a lost cause: a waiting job blocked only for that reason
+shows `held by load`, not `no capable machine`, and goes when the machine frees up.
+
+Paths in the verdict carry file names only (`rcm-ci.sh`, never the folder), because `/api/machines`
+can be read without a token. A `pool` preset sees the same rows after its `checks` and is never
+held back by them: a pool job is still picked up by its pool, as before.
+
+The worker's report gained two optional columns, `repos` and `missing_paths` per preset, and
+`GET /worker/spec` gained `paths` per preset. Both workers (Python and Rust) send them. A worker
+that does not is treated as unknown, not as failing, and the server ignores names the spec never
+asked for. `[presets.needs]` takes effect on `rcm reload`.
 
 ### Proving a machine works: `checks`
 
@@ -2554,6 +2603,7 @@ pinned one `on <machine>`.
 | `[server]` | `probe_interval_seconds` · `auto_checks` · `local_accept_any` · `check_sweep_seconds` | `600` · `true` · `true` · `30` |
 | `[[presets]]` | `placement` · `concurrency_scope` · `checks` · `check_ref` · `sample` | `"pool"` · `"pool"` · `[]` · `"HEAD"` · `true` (`false` for a check preset) |
 | `[[presets]]` | `local_only` | `false` |
+| `[presets.needs]` | `os` · `disk_gb` · `memory_gb` · `gpu_max_percent` | none (no requirement) |
 | `worker.toml` | `server = "auto"` · `server_name` · `accept_any` | — · `""` · `true` |
 
 `rcm reload` picks up `[[probes]]` and the preset keys. The `[server]` keys need a restart, like

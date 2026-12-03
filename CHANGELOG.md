@@ -8,6 +8,22 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
+  preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
+  new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
+  submit answer — `os_mismatch`, `script_missing` (file names only, never a folder),
+  `repo_not_on_machine`, `needs_secrets` (a role preset of a release profile is not sent to a remote
+  machine), `disk_short`, `memory_short`, `gpu_busy` and `facts_missing` (a fact is unknown, which
+  is not a refusal: an old worker that does not send the new columns only loses the jobs that need
+  them). Nothing has to be written for it. An optional `[presets.needs]` table with `os`,
+  `disk_gb`, `memory_gb` and `gpu_max_percent` adds hard numbers (free disk and memory, a GPU at
+  most that busy). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
+  capable machine`. A `pool` preset is not held back by any of these. Workers report a new
+  top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
+  `GET /worker/spec` lists `paths` per preset. The server also keeps when each remote lane last
+  asked for a job, and has a CPU state function with the same rules as the load gate; both are for
+  the next steps and show nothing yet. See
+  [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
 - **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
   `--knock`), and the device screen names it above the code

@@ -285,6 +285,12 @@ default = "default"
 # concurrency_group = "flutter-gate"
 # concurrency_scope = "host"        # one at a time per computer, in parallel across computers
 # timeout_seconds = 3600
+# [presets.needs]                  # optional (M7): rcm already checks the OS, the scripts in argv, the
+#                                   # repo and the tools on its own — this only adds hard numbers
+# os = ["darwin"]                  # only machines whose OS is listed ("darwin" | "linux")
+# disk_gb = 20                     # free disk (GiB) where the job unpacks
+# memory_gb = 8                    # free memory (GiB) right now
+# gpu_max_percent = 50             # needs a GPU that is at most this busy
 #
 # Simulator QA only where sim-check passed with the machine's current fingerprint.
 # [[presets]]

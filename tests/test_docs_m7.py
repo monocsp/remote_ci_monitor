@@ -1,0 +1,80 @@
+"""M7 — 문서가 코드와 같은 말을 한다(PR1: 돌 수 있나의 판정과 `[presets.needs]`).
+
+`docs/configuration.md` 의 판정표가 새 코드 여덟을 모두 적고, 키 표에 `[presets.needs]` 가 있고,
+`examples/server.toml` 과 `templates/server.toml` 이 같은 주석 블록을 갖고 그 블록을 풀면 실제로
+읽힌다. 문서를 읽는 시험은 `tests/test_docs_*.py` 에 둔다(`tests/conftest.py`).
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+from remote_ci_monitor.config import parse_preset
+from remote_ci_monitor.core import capability as cap
+from remote_ci_monitor.core.model import Needs
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGURATION = ROOT / "docs" / "configuration.md"
+EXAMPLE = ROOT / "examples" / "server.toml"
+TEMPLATE = ROOT / "src" / "remote_ci_monitor" / "templates" / "server.toml"
+CHANGELOG = ROOT / "CHANGELOG.md"
+
+
+def needs_block(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("# [presets.needs]"))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("#"):
+            break
+        block.append(line)
+        if line.startswith("# gpu_max_percent"):
+            break
+    return block
+
+
+def test_the_verdict_table_names_all_eight_new_codes():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    for code in sorted(cap.PLACEMENT_CODES):
+        assert re.search(rf"^\| `{code}` \| (ineligible|unknown) \|", text, re.M), code
+
+
+def test_the_new_rows_come_after_workspace_tool_and_before_check_failed():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    order = [
+        text.index("| `workspace_tool` |"),
+        text.index("| `os_mismatch` |"),
+        text.index("| `facts_missing` |"),
+        text.index("| `check_failed` |"),
+    ]
+    assert order == sorted(order)
+
+
+def test_the_keys_table_and_the_section_name_every_needs_key():
+    text = CONFIGURATION.read_text(encoding="utf-8")
+    assert "| `[presets.needs]` |" in text
+    for key in ("os", "disk_gb", "memory_gb", "gpu_max_percent"):
+        assert f"`{key}`" in text or f"{key} =" in text, key
+    assert "### What a machine must have: scripts, repos, disk, memory, GPU" in text
+
+
+def test_the_example_and_the_template_carry_the_same_needs_block():
+    assert needs_block(EXAMPLE) == needs_block(TEMPLATE)
+    assert len(needs_block(EXAMPLE)) == 6
+
+
+def test_uncommenting_the_needs_block_still_loads():
+    lines = [re.sub(r"^# ?", "", line) for line in needs_block(EXAMPLE)]
+    body = "\n".join(re.sub(r"\s+#.*$", "", line) for line in lines if not line.startswith(" "))
+    data = tomllib.loads(body)
+    preset = parse_preset({"name": "p", "argv": ["true"], "needs": data["presets"]["needs"]})
+    assert preset.needs == Needs(os=("darwin",), disk_gb=20, memory_gb=8, gpu_max_percent=50)
+
+
+def test_the_changelog_says_what_a_user_sees():
+    text = CHANGELOG.read_text(encoding="utf-8")
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    assert "A job is no longer sent to a machine that cannot run it" in unreleased
+    assert "`[presets.needs]`" in unreleased
