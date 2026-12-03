@@ -3301,6 +3301,13 @@ class RemoteWorker:
                 "missing_passthrough": list(
                     jobenv.missing_passthrough(passthrough, env, preset_env=fixed)
                 ),
+                # M7(결정 521): 서버가 명세에 실은 절대 경로 가운데 이 컴퓨터에 없는 것. 있는지만
+                # 보고 실행 권한은 보지 않는다(`/bin/bash 스크립트` 꼴은 권한이 없어도 된다)
+                "missing_paths": [
+                    x
+                    for x in (p.get("paths") if isinstance(p.get("paths"), list) else [])
+                    if isinstance(x, str) and not os.path.exists(x)
+                ],
             }
         return {
             "generation": spec.get("generation"),
@@ -3308,6 +3315,8 @@ class RemoteWorker:
             "accept_any": bool(getattr(self.config, "accept_any", True)),
             "fingerprint": fingerprint,
             "presets": presets,
+            # M7: 이 워커 설정의 `[[repos]]` 이름들. URL · 토큰은 선을 타지 않고 옛 서버는 무시한다
+            "repos": [str(r.name) for r in getattr(self.config, "repos", ())],
             # 서버 재시작 뒤에도 다음 보고가 호스트 사실을 다시 채운다(TD42). 옛 서버는 무시한다
             "host": self.host_facts(),
         }

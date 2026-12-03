@@ -5876,31 +5876,31 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 걸쳐 읽어도 같은 값을 본다. 다른 구역까지 갈아 끼우려면 이 보장이 먼저 필요하다.
         # 새 설정을 꽂고 세대를 올리기 전의 틈에는 재사용이 어느 보고가 지금 설정의 것인지 모른다
         # (`_fingerprint_of` 가 모름으로 답한다). 중간에 예외가 나도 풀린다
-        # 꽂는 구간은 reload 끼리 겹치지 않게 잠근다 — 한쪽이 표지를 풀 때 다른 쪽이 꽂는 중이면
-        # 틈이 열린다. 바깥(`reload_config`)이 이미 쥐고 있어 여기서는 같은 스레드의 재진입이다
-        with self._reload_lock:
-            self._config_settling = True
+        # 꽂는 구간은 reload 끼리 겹치지 않는다 — 한쪽이 표지를 풀 때 다른 쪽이 꽂는 중이면 틈이
+        # 열리는데, 바깥(`reload_config`)이 파일을 읽기 앞에서부터 잠금을 쥐고 있어 여기서 또
+        # 잠그지 않는다
+        self._config_settling = True
+        try:
+            self.config = fresh
+            # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
+            self._sync_irreversible()
+            for worker in self.workers:
+                worker.config = fresh
+            if self.retention is not None:
+                self.retention.config = fresh
+            # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을
+            # 그대로 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해
+            # 옛 답을 말한다 — 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
+            self.measure_preset_env()
+        finally:
+            # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로
+            # 만든다. 중간에 예외가 나도 새 설정은 이미 꽂혀 있으므로 정확히 한 번 올린다.
+            # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게).
+            # 원격 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
             try:
-                self.config = fresh
-                # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
-                self._sync_irreversible()
-                for worker in self.workers:
-                    worker.config = fresh
-                if self.retention is not None:
-                    self.retention.config = fresh
-                # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을
-                # 그대로 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해
-                # 옛 답을 말한다 — 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
-                self.measure_preset_env()
+                self.bump_generation()
             finally:
-                # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로
-                # 만든다. 중간에 예외가 나도 새 설정은 이미 꽂혀 있으므로 정확히 한 번 올린다.
-                # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게).
-                # 원격 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
-                try:
-                    self.bump_generation()
-                finally:
-                    self._config_settling = False
+                self._config_settling = False
         self.measure_capabilities_later()
         self._mark_dirty()
         self._publish_server()

@@ -118,6 +118,29 @@ of a key bumps that number and is listed here.
   login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
   comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
   ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+- **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
+  preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
+  new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
+  submit answer — `os_mismatch`, `script_missing` (file names only, never a folder),
+  `repo_not_on_machine`, `needs_secrets` (a role preset of a release profile is not sent to a remote
+  machine), `disk_short`, `memory_short`, `gpu_busy` and `facts_missing` (a fact is unknown, which
+  is not a refusal: an old worker that does not send the new columns only loses the jobs that need
+  them). Scripts, repositories and secrets need no setting: rcm reads them from the preset. The
+  operating system, free disk, free memory and the GPU are checked only for a preset that writes
+  them in the optional `[presets.needs]` table (`os`, `disk_gb`, `memory_gb`, `gpu_max_percent`). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
+  capable machine`. A `pool` preset is not held back by any of these. Workers report a new
+  top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
+  `GET /worker/spec` lists `paths`, `needs_os` and `role` per preset. A job you send to a pool with `rcm run --pool` is
+  still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
+  true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
+  calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
+  before rolling back to an older build, which refuses the table. The `placement.mode` of the `POST /jobs` answer is now the placement the job really got:
+  `pool` for a job sent with `--pool` or `--machine`, so `rcm run` prints no "no capable
+  machine" line for it. The server also keeps when each remote lane last
+  asked for a job, and has a CPU state function with the same rules as the load gate; both are for
+  the next steps and show nothing yet. See
+  [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Changed
 - **A restarted worker and `rcm run` wait while the coordinator is being replaced.** The

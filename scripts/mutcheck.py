@@ -564,8 +564,8 @@ MUTANTS = (
         # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
         name="reuse-reload-gap-open",
         path="src/remote_ci_monitor/server.py",
-        old="            self._config_settling = True\n",
-        new="            self._config_settling = False\n",
+        old="        self._config_settling = True\n",
+        new="        self._config_settling = False\n",
         tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
     ),
     Mutant(
@@ -573,29 +573,21 @@ MUTANTS = (
         name="reload-error-skips-the-bump",
         path="src/remote_ci_monitor/server.py",
         old=(
-            "                try:\n"
-            "                    self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         new=(
-            "                try:\n"
-            "                    if sys.exc_info()[0] is None:\n"
-            "                        self.bump_generation()\n"
-            "                finally:\n"
-            "                    self._config_settling = False\n"
+            "            try:\n"
+            "                if sys.exc_info()[0] is None:\n"
+            "                    self.bump_generation()\n"
+            "            finally:\n"
+            "                self._config_settling = False\n"
         ),
         tests=(
             RS + "test_r2_a_reload_that_fails_in_the_gap_still_moves_the_generation_exactly_once",
         ),
-    ),
-    Mutant(
-        # 두 reload 가 꽂는 구간에서 겹칠 수 있다
-        name="reload-swap-unlocked",
-        path="src/remote_ci_monitor/server.py",
-        old="        with self._reload_lock:\n",
-        new="        if True:\n",
-        tests=(RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",),
     ),
     Mutant(
         # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다
@@ -21376,9 +21368,12 @@ MUTANTS = (
             "        return self._reload_config(dry_run=dry_run)"
             "  # mutcheck: reload-lock-after-the-read\n"
         ),
+        # 이 잠금이 꽂는 구간도 지킨다 — 두 reload 가 거기서 겹치지 못한다(M11 의 옛
+        # `reload-swap-unlocked` 가 지키던 규칙, 안쪽 잠금을 없애고 이 변이가 맡는다)
         tests=(
             "tests/test_reload_overlap.py::"
             "test_reload_overlap_a_second_reload_waits_for_the_first_before_it_reads_the_file",
+            RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",
         ),
     ),
     Mutant(
@@ -22078,6 +22073,262 @@ MUTANTS = (
         tests=(
             "tests/test_e2e_rust_waits_handover.py::"
             "test_ho139_rcmw_waits_through_three_503_handing_over_on_each_start_request",
+        ),
+    ),
+    # ── M7 PR1 — 돌 수 있나의 판정: OS · 스크립트 · 저장소 · 디스크 (docs/m7-workplan.md §7.2) ──
+    Mutant(
+        # 새 코드를 `_TOOL_CODES` 쪽 묶음에서 뺀다 — `checks` 가 있는 pool 프리셋이 새 이유로 막힌다
+        name="m7-pool-jobs-gated-by-new-codes",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL, "
+            "*cap.PLACEMENT_CODES})\n"
+        ),
+        new="_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL})\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk62_a_pool_preset_with_checks_is_still_claimed_by_a_worker_the_new_lines_reject",
+        ),
+    ),
+    Mutant(
+        # 사실을 모를 때 모른다고 하지 않고 갈 수 있다고 한다 — 옛 워커가 못 하는 일을 받는다
+        name="m7-missing-facts-eligible",
+        path="src/remote_ci_monitor/core/capability.py",
+        old='        return Verdict(UNKNOWN, CODE_FACTS_MISSING, {"facts": missing})\n',
+        new="        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk57_an_old_worker_without_the_new_columns_is_unknown_for_what_it_needs",
+            "tests/test_verdict_m7.py::"
+            "test_pk82_no_sample_or_a_stale_one_with_disk_gb_is_unknown_facts_missing",
+        ),
+    ),
+    Mutant(
+        # 판정의 `detail` 에 파일 이름 대신 전체 경로를 싣는다 — 토큰 없는 읽기에 홈 폴더가 나간다
+        name="m7-script-path-public",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "            names = list(dict.fromkeys(_file_name(m) "
+            "for m in facts.missing_paths if m in wanted))\n"
+        ),
+        new="            names = list(facts.missing_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_pk4_script_missing_carries_file_names_only",
+            "tests/test_verdict_m7.py::test_pk2_public_reads_never_show_paths_urls_or_user_names",
+        ),
+    ),
+    Mutant(
+        # 분배기에도 없는 절대 경로(결과를 쓸 자리)까지 워커에 묻는다 — 거짓 「스크립트 없음」
+        name="m7-output-path-required",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="        if index > 0 and not exists(arg):\n            continue\n",
+        new="        if False:\n            continue\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk81_script_paths_take_argv0_and_only_existing_absolute_arguments",
+        ),
+    ),
+    Mutant(
+        # 표본이 설정의 개수보다 적은데 한가하다고 한다 — 막 켠 머신이 「빈 컴퓨터」로 뽑힌다
+        name="m7-short-cpu-window-is-ok",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    if len(history) < cfg.samples:\n        return CpuState(CPU_UNKNOWN)\n",
+        new="    if len(history) < cfg.samples:\n        return CpuState(CPU_OK)\n",
+        tests=(
+            "tests/test_cpu_state_m7.py::"
+            "test_pk97_cpu_state_answers_like_the_gate_for_every_sample_shape",
+        ),
+    ),
+    # 명세 표에 없던 것을 지키는 변이 둘(PR1 이 더한 입력)
+    Mutant(
+        # 레인이 물은 시각을 적지 않는다 — PR2 · PR3 이 읽을 값이 없다
+        name="m7-lane-asked-not-recorded",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        self._lane_asked[(name, lane)] = self.mono_fn()"
+            "  # type: ignore[attr-defined]\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::test_a_remote_lane_remembers_the_monotonic_time_it_last_asked",
+        ),
+    ),
+    Mutant(
+        # 메모리 · GPU 때문에만 선 잡을 `held_by_load` 가 아니라 「갈 머신 없음」으로 보인다
+        name="m7-load-reasons-read-as-no-capable-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if frees:\n            return REASON_HELD_BY_LOAD\n",
+        new="",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load",
+        ),
+    ),
+    # M7 PR1 2라운드 — 격리 검토 1라운드의 지적(batch-2-in.md §3)
+    Mutant(
+        # 풀로 낸 any-capable 잡의 점검 게이트를 프리셋의 차례로 본다 — 새 코드가 점검을 비켜 간다
+        name="m7-pool-placed-job-judged-in-capable-order",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            for name, v in ((n, pool_verdicts.get(n, v0)) "
+            "for n, v0 in verdicts.items())\n"
+        ),
+        new="            for name, v in verdicts.items()\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_1_an_any_capable_job_placed_by_pool_is_judged_in_pool_order_checks_first",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 바이트 수의 범위를 보지 않는다 — 아주 큰 수가 판정의 계산에 들어간다
+        name="m7-sample-bytes-unbounded",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    return value if 0 <= value < _MAX_BYTES else None\n",
+        new="    return value\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_sample_facts_drops_a_number_that_makes_no_sense_instead_of_raising",
+        ),
+    ),
+    Mutant(
+        # 판정이 예외를 내도 잡지 않는다 — 한 프리셋이 문서 전체를 500 으로 만든다
+        name="m7-verdict-failure-kills-document",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if v is None:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        new="        if False:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_a_verdict_that_fails_makes_only_that_preset_unknown_and_the_document_goes_out",
+        ),
+    ),
+    Mutant(
+        # GPU 가 없음도 저절로 풀리는 부하로 센다 — 영영 못 도는 잡이 「바빠서 대기」로 보인다
+        name="m7-no-gpu-reads-as-load",
+        path="src/remote_ci_monitor/capabilities.py",
+        old='        return note.detail.get("note") != "no_gpu"\n',
+        new="        return True\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load",
+        ),
+    ),
+    Mutant(
+        # 보고가 답하지 않은 경로를 있는 것으로 친다
+        name="m7-unasked-path-reads-as-present",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n"
+        ),
+        new="            False\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_8_a_path_the_report_never_answered_is_unknown_not_present",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 `os` 의 제어 글자를 안 뺀다 — 터미널 조작이 `detail.have` 로 나간다
+        name="m7-os-control-characters-kept",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            '    os_name = strip_control(sample.os).strip() if isinstance(sample.os, str) else ""\n'
+        ),
+        new='    os_name = sample.os if isinstance(sample.os, str) else ""\n',
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters",
+        ),
+    ),
+    Mutant(
+        # 경로 목록을 쓸 때마다 파일 시스템으로 잰다 — 멈춘 네트워크 폴더가 claim · 상태를 막는다
+        name="m7-paths-looked-up-on-every-request",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        got = self._path_cache.get(key)\n",
+        new="        got = None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths",
+        ),
+    ),
+    # M7 PR1 3라운드 — 격리 검토 2라운드의 남은 지적(batch-3-in.md §3)
+    Mutant(
+        # 판정이 실패하면 `_TOOL_CODES` 에 든 코드를 낸다 — 점검이 실패한 머신이 풀 잡을 집는다
+        name="m7-failed-verdict-opens-the-check-gate",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING)\n",
+        new='            return Verdict(cap.UNKNOWN, cap.CODE_FACTS_MISSING, {"facts": []})\n',
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_1_a_failed_verdict_does_not_open_the_check_gate_of_a_pool_preset",
+        ),
+    ),
+    Mutant(
+        # 경로 목록이 바뀌어도 세대를 올리지 않는다 — 워커가 옛 목록의 답을 새 것으로 안다
+        name="m7-path-list-change-keeps-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and False\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 경로가 줄기만 해도 세대를 올린다 — 모든 워커의 보고가 낡아진다
+        name="m7-removed-path-moves-the-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="                and not set(fresh[key]) <= set(old[key])\n",
+        new="                and set(fresh[key]) != set(old[key])\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_the_generation_moves_only_when_the_path_list_really_changed",
+        ),
+    ),
+    Mutant(
+        # 목록에서 빠진 경로를 계속 막는다 — 바뀌지 않은 것을 바뀐 것으로 센다
+        name="m7-removed-path-still-blocks",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="            facts.asked_paths is not None and not wanted <= set(facts.asked_paths)\n",
+        new="            facts.asked_paths is not None and wanted != set(facts.asked_paths)\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_2_a_path_that_left_the_list_does_not_block_and_is_not_reported",
+        ),
+    ),
+    Mutant(
+        # 부하 평균의 범위를 안 본다 — 아주 큰 수가 float 변환에서 heartbeat 를 500 으로 만든다
+        name="m7-load-average-unbounded",
+        path="src/remote_ci_monitor/core/hostparse.py",
+        old="        if all(0 <= x < _MAX_LOAD for x in nums):  # type: ignore[operator]\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r3_3_the_sample_reader_never_raises_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 게이트의 수 읽기가 아주 큰 정수에서 예외를 낸다
+        name="m7-gate-number-overflows",
+        path="src/remote_ci_monitor/core/admission.py",
+        old="    except OverflowError:  # 아주 큰 정수 — 워커가 보낸 값이다\n        return None\n",
+        new="    except ZeroDivisionError:\n        return None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_3_cpu_state_and_the_gate_do_not_raise_on_a_huge_number",
+        ),
+    ),
+    Mutant(
+        # 제출 직후 한 줄이 점검 실패를 「갈 머신 없음」이라고 한다 — 큐와 다른 말이다
+        name="m7-run-line-ignores-failed-check",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='        return "check failed"\n',
+        new='        return "no capable machine"\n',
+        tests=("tests/test_verdict_m7.py::test_r3_4_rcm_run_words_a_failed_check_as_check_failed",),
+    ),
+    Mutant(
+        # 워커 doctor 가 서버가 거절하는 운영체제를 「준비됨」이라고 한다
+        name="m7-doctor-ignores-needs-os",
+        path="src/remote_ci_monitor/core/doctor.py",
+        old="    if needs_os and os_name not in needs_os:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse",
         ),
     ),
 )

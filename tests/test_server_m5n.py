@@ -187,6 +187,9 @@ class M5nServer(WorkerServer):
             "accept_any": accept_any,
             "fingerprint": probes if probes is not None else {"xc": ok_probe("Xc 1")},
             "presets": facts(**(presets or {})),
+            # M7(결정 521): 지금의 워커는 자기 `[[repos]]` 이름을 보고한다. 이 고정물의 워커는
+            # 저장소 `app` 을 가졌다 — 안 보내는 옛 워커는 `extra={"repos": None}` 로 흉내 낸다
+            "repos": ["app"],
             **(extra or {}),
         }
         return self.req("POST", "/worker/capabilities", token=worker, json_body=body)
@@ -222,6 +225,7 @@ class M5nServer(WorkerServer):
         machine: Any = None,
         git: bool | None = None,
         ref: str = GIT_SHA,
+        pool: str | None = None,
     ):
         """제출 한 번. git_ref 프리셋(simcheck)은 40 hex ref 로 — 원격을 안 부른다."""
         git = preset == "simcheck" if git is None else git
@@ -246,6 +250,8 @@ class M5nServer(WorkerServer):
         }
         if machine is not None:
             body["machine"] = machine
+        if pool is not None:  # `rcm run --pool` — any-capable 프리셋도 이 풀의 잡이 된다
+            body["pool"] = pool
         return self.req("POST", "/jobs", token=token, json_body=body)
 
     def queued(self, preset: str, **kw: Any) -> int:
@@ -347,6 +353,11 @@ def test_worker_spec_is_the_probes_and_the_preset_requirements(srv):
         "checks": [],
         "source_modes": ["tree"],
         "repo": None,
+        # M7(결정 521): 워커가 있는지 볼 절대 경로. 상대 경로 명령(`sh -c ...`)이라 빈 목록이다
+        "paths": [],
+        # M7 3라운드: 워커 doctor 가 「오지 않음」을 가리는 두 칸
+        "needs_os": [],
+        "role": False,
         "unreachable_checks": [],
     }
 

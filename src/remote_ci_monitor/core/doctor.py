@@ -318,7 +318,8 @@ class PresetRow:
 
 def _names(items: Any) -> list[str]:
     """도구 이름들 — 경로면 끝 이름만, 제어문자는 지운다(서버가 보낸 이름이라 그대로 찍힌다)."""
-    return [clean_text(os.path.basename(str(x)), 64) for x in items or ()]
+    # 끝의 `/` 는 뗀다 — `/opt/data/` 의 이름은 `data` 다(비어 있으면 안 된다)
+    return [clean_text(os.path.basename(str(x).rstrip("/")) or "/", 64) for x in items or ()]
 
 
 def classify_preset(
@@ -458,6 +459,54 @@ def classify_preset(
             "workspace, so the server cannot judge it"
         )
         return row(APPLIES_NOT_COMING, UNKNOWN, "workspace_tool", warn=warn)
+    # M7: 서버가 이 머신에 보내지 않을 다른 이유 — 명령의 절대 경로가 여기 없다, `git_ref` 만 받는
+    # 프리셋의 저장소가 이 워커의 `[[repos]]` 에 없다. 칸을 안 준 호출자(옛 판)는 모름이라
+    # 막지 않는다
+    needs_os = entry.get("needs_os")
+    if needs_os and os_name not in needs_os:
+        return row(
+            APPLIES_NOT_COMING,
+            MISSING,
+            "os_mismatch",
+            warn=(
+                "not coming to this machine: needs "
+                f"{', '.join(clean_text(o, 16) for o in needs_os)}, this is {os_name}"
+            ),
+        )
+    if entry.get("role") is True:
+        return row(
+            APPLIES_NOT_COMING,
+            MISSING,
+            "needs_secrets",
+            warn="not coming to this machine: a release role needs the server's secrets",
+        )
+    absent = _names(facts.get("missing_paths"))
+    if absent:
+        return row(
+            APPLIES_NOT_COMING,
+            MISSING,
+            "script_missing",
+            warn=f"not coming to this machine: script {', '.join(absent)} missing",
+        )
+    repos = facts.get("repos")
+    modes = entry.get("source_modes")
+    wanted = entry.get("repo")
+    if (
+        repos is not None
+        and wanted
+        and isinstance(modes, Sequence)
+        and list(modes) == ["git_ref"]
+        and wanted not in repos
+    ):
+        return row(
+            APPLIES_NOT_COMING,
+            MISSING,
+            "repo_not_on_machine",
+            warn=(
+                f"not coming to this machine: repository {clean_text(wanted, 64)} "
+                "is not in this worker's [[repos]]"
+            ),
+        )
     if checks:
         return row(APPLIES_CAPABLE, NEEDS_CHECK, "check_needed")
     return row(APPLIES_CAPABLE, READY, "ok")
