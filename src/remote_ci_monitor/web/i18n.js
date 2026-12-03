@@ -840,6 +840,10 @@
       return "worker " + a.name + " unreachable for " + a.seconds +
         "s; the job may still be running on that machine, check it";
     },
+    // M11 — 서버 문장(core/outcome `reused_result`)과 글자까지 같다
+    "outcome.reused_result": function (a) {
+      return "passed in job #" + a.job_id + ", not run again";
+    },
 
     // ── 오류 종류(결정 37) ──────────────────────────────────────────────────
     "error.internal_error": "internal error",
@@ -2252,6 +2256,9 @@
     "outcome.orphan_unverified": function (a) {
       return "워커 " + withJosa(a.name, "이/가") + " " + a.seconds +
         "초 동안 응답 없음 — 같은 작업이 그 머신에서 아직 돌 수 있으니 확인하세요";
+    },
+    "outcome.reused_result": function (a) {
+      return "#" + a.job_id + " 에서 통과한 결과라 다시 돌리지 않았습니다";
     },
 
     "error.internal_error": "내부 오류",

@@ -707,6 +707,7 @@ _PRESET_KEYS = {
     "retry",
     "local_only",
     "irreversible",
+    "reuse",
 }
 #: `[presets.retry]` 의 키(M5s 결정 210). 값을 안 적으면 요청서의 기본값이다(75 · 600 · 12)
 _RETRY_KEYS = {"on_exit", "interval_seconds", "max_attempts"}
@@ -987,6 +988,9 @@ def parse_preset(raw: Any) -> Preset:
             f'{where}: local_only needs pool = "{DEFAULT_POOL}" — the server\'s local lanes take '
             f"only the {DEFAULT_POOL} pool, not {pool!r}"
         )
+    reuse = raw.get("reuse")
+    if reuse is not None and not isinstance(reuse, bool):
+        raise ConfigError(f"{where}: reuse must be true or false")
     irreversible = raw.get("irreversible", False)
     if not isinstance(irreversible, bool):
         raise ConfigError(f"{where}: irreversible must be true or false")
@@ -1032,6 +1036,7 @@ def parse_preset(raw: Any) -> Preset:
         local_only=local_only,
         irreversible=irreversible,
         group_synthetic=synthetic,
+        reuse=reuse,
     )
 
 
@@ -1189,6 +1194,24 @@ def parse_tools(raw: Any, origin: str = "config") -> tuple[ToolHint, ...]:
     if dupes:
         raise ConfigError(f"[[tools]]: {', '.join(dupes)} named twice")
     return tuple(out)
+
+
+def reuse_warnings(cfg: ServerConfig) -> list[str]:
+    """`reuse = true` 를 적었는데 재사용에서 늘 빠지는 프리셋(M11 결정 631) — 기동 · reload 경고 줄.
+
+    적지 않은 프리셋에는 경고가 없다(빼기는 규칙이지 오타를 덮는 기본값이 아니다). `reuse = true`
+    가 「기본으로 빠짐」(git_ref · 공유 자원 그룹)을 켠 경우도 경고가 아니다 — 뜻대로 먹은 것이다.
+    """
+    from remote_ci_monitor.core.reuse import reuse_exclusion
+
+    out: list[str] = []
+    for p in cfg.presets:
+        if p.reuse is not True:
+            continue
+        word = reuse_exclusion(p, cfg, p.source_modes[0])
+        if word is not None:
+            out.append(f"preset '{p.name}': reuse = true has no effect ({word})")
+    return out
 
 
 def tool_warnings(cfg: ServerConfig) -> list[str]:

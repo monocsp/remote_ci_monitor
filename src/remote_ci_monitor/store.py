@@ -80,12 +80,19 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.outcome import dump_args, load_args
 from remote_ci_monitor.core.progress import KIND_ACTION, Marker, action_of, chain_action
 from remote_ci_monitor.core.retention import BlobInfo, BundleInfo
+from remote_ci_monitor.core.reuse import (
+    REUSE_IGNORED_REQUESTERS,
+    REUSED_CODE,
+    VERDICT_STATES,
+    Candidate,
+)
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
 
 #: 실패 대장 창(`failure_stats`)에서 빼는 요약 코드 — 프로세스가 뜨기 **전**에 서버가 닫은 잡
-#: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다.
-WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing",)
+#: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다. M11 의
+#: `reused_result` 도 뺀다 — 돌지 않은 잡이 분모에 들면 「4 중 3」 이 거짓으로 묽어진다.
+WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing", REUSED_CODE)
 
 DB_VERSION = 27
 #: 제출 capability 의 역할(M5j G5 · 결정 87). 요청자는 잡을 취소하고, 합류자는 자기 참여만 뺀다.
@@ -138,6 +145,14 @@ EVENT_HOLD = "hold"
 #: 유예 · 취소로 닫힌 원격 잡에 같은 세션의 finish 가 늦게 왔다(M5t-b 결정 256 · 274). 잡 상태는
 #: 바꾸지 않고 이 사건 한 건만 남긴다 — events 의 스키마는 그대로다
 EVENT_LATE_RESULT = "late_result"
+#: M11 재사용 — 그 잡이 실제로 띄운 프리셋의 정의 해시 `{"hash": …}`(충돌이면 `{"hash": null,
+#: "conflict": true}`). 잡마다 하나다. events 의 스키마는 그대로다
+EVENT_DEFINITION = "definition"
+#: 서버가 직접 확인한 「그 잡이 돌린 내용」 — tree 는 `{"tree_hash": …}`(업로드가 끝나 queued 가
+#: 되는 트랜잭션에서, 그 잡이 돌 manifest 로 다시 계산한 값), git_ref 는 `{"sha": …}`(만들 때)
+EVENT_SOURCE_VERIFIED = "source_verified"
+#: 「쓸 수 있다」는 긍정 표지 `{}` — 사건이 없으면 재사용하지 않는다(fail-closed, 결정 637)
+EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
 RELEASE_WORKER = "worker"
 RELEASE_ADMIN = "admin"
@@ -894,6 +909,11 @@ class ScheduleExists(StoreError):
 
 class TokenGone(StoreError):
     """요청이 인증을 지난 뒤에 그 토큰이 폐기됐거나 같은 이름의 새 토큰으로 바뀌었다(M5z)."""
+
+
+class ReuseBlocked(StoreError):
+    """재사용 잡을 쓰려는 트랜잭션이 열린 그룹 홀드를 봤다(M11 결정 648) — 쓰지 않고 지금처럼
+    새 잡을 만든다. 서버 로그의 코드는 `group_on_hold` 다."""
 
 
 class TargetGone(StoreError):
@@ -2909,8 +2929,18 @@ class Store:
         no_supersede: bool = False,
         retry: RetryPolicy | None = None,
         retry_disabled: bool = False,
+        reuse_eligible: bool = False,
+        verified: dict[str, Any] | None = None,
+        reused: dict[str, Any] | None = None,
     ) -> tuple[Job, tuple[str, str] | None]:
-        if state not in (UPLOADING, QUEUED, SCHEDULED):
+        """`reuse_eligible` 는 사건 `reuse_eligible` 을 같은 트랜잭션에 쓴다(tree 제출의 자격, 결정
+        637). `verified` 는 `source_verified` 의 payload 다(git_ref 는 만들 때 `{"sha": …}`).
+        `reused` 는 재사용 잡 — 요약 인자 `{job_id, requester, ran_on, finished_at}` 를 주면 잡 행을
+        곧바로 `succeeded` 로 넣는다(전이는 `succeeded` 하나, 홀드 확인도 이 트랜잭션 안이다)."""
+        if reused is not None:
+            if state != QUEUED:
+                raise StoreError("a reused job is created as a would-be queued job")
+        elif state not in (UPLOADING, QUEUED, SCHEDULED):
             raise StoreError(f"new job cannot start in state {state}")
         if (state == SCHEDULED or not_before is not None) and (
             not_before is None or state == QUEUED
@@ -2930,6 +2960,7 @@ class Store:
             "sha": source.sha,
         }
         ts = _ts(now)
+        row_state = SUCCEEDED if reused is not None else state
         issued: tuple[str, str] | None = None
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2938,6 +2969,10 @@ class Store:
             remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
             if remote and self.get_worker(target_worker) is None:  # mutcheck: job-for-gone-worker
                 raise TargetGone(target_worker)
+            if reused is not None and self._group_on_hold(
+                conn, concurrency_group, concurrency_scope, pool
+            ):
+                raise ReuseBlocked("group_on_hold")
             if not_before is not None and join_key is not None:
                 # 같은 합류 키의 예약이 이미 있나 — 판정과 삽입이 같은 트랜잭션이다(결정 209 ·
                 # `_join_tx` 와 같은 방식). 업로드 중인 tree 예약도 센다: 두 세션이 같은 트리를 같이
@@ -2967,9 +3002,9 @@ class Store:
                     json.dumps(src, separators=(",", ":")),
                     requester.name,
                     requester.label,
-                    state,
+                    row_state,
                     ts,
-                    ts if state == QUEUED else None,
+                    ts if row_state == QUEUED else None,
                     source.tree_hash,
                     source.sha,
                     timeout_seconds,
@@ -3008,7 +3043,18 @@ class Store:
                         job_id,
                     ),
                 )
-            self._event(conn, job_id, EVENT_STATE, {"state": state}, ts)
+            if reused is not None:
+                text, code, args = outcome.summary(REUSED_CODE, **reused)
+                conn.execute(
+                    "UPDATE jobs SET finished_at=?, exit_code=0, summary=?, summary_code=?, "
+                    "summary_args=? WHERE id=?",
+                    (ts, text, code, dump_args(args), job_id),
+                )
+            self._event(conn, job_id, EVENT_STATE, {"state": row_state}, ts)
+            if verified is not None:
+                self._event(conn, job_id, EVENT_SOURCE_VERIFIED, verified, ts)
+            if reuse_eligible:
+                self._event(conn, job_id, EVENT_REUSE_ELIGIBLE, {}, ts)
             if participant is not None:
                 issued = self._insert_submission(conn, job_id, ROLE_CANCEL_JOB, participant, now)
             conn.execute("COMMIT")
@@ -3462,9 +3508,18 @@ class Store:
             (received_bytes, _ts(now), job_id, UPLOADING),
         )
 
-    def mark_uploaded(self, job_id: int, total_bytes: int, now: datetime) -> bool:
+    def mark_uploaded(
+        self,
+        job_id: int,
+        total_bytes: int,
+        now: datetime,
+        verified_tree_hash: str | None = None,
+    ) -> bool:
         """uploading → queued. 예약 잡(`not_before` 가 있다)은 → scheduled 이고 `queued_at` 은
-        승격할 때 정한다(M5s §4.1). 이미 취소됐으면 False."""
+        승격할 때 정한다(M5s §4.1). 이미 취소됐으면 False.
+
+        `verified_tree_hash` 가 오면 같은 트랜잭션에서 사건 `source_verified` 를 쓴다(M11 결정 632)
+        — 「그 잡이 돌 manifest 로 다시 계산한 해시」다. 서버가 확인한 manifest 길만 넘긴다."""
         conn = self._conn()
         ts = _ts(now)
         conn.execute("BEGIN IMMEDIATE")
@@ -3485,6 +3540,183 @@ class Store:
                 self._set_state(conn, job_id, SCHEDULED, ts)
             else:
                 self._set_state(conn, job_id, QUEUED, ts, queued_at=ts)
+            if verified_tree_hash is not None:
+                self._event(
+                    conn, job_id, EVENT_SOURCE_VERIFIED, {"tree_hash": verified_tree_hash}, ts
+                )
+            conn.execute("COMMIT")
+            return True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    # ── 재사용(M11 §4.1 · §4.2) ─────────────────────────────────────────────
+
+    def _group_on_hold(
+        self, conn: sqlite3.Connection, group: str | None, scope: str | None, pool: str
+    ) -> bool:
+        """그 그룹을 막는 열린 홀드가 있나. `_open_hold_sql` 과 같은 넓은 조건이고 호스트는 모르는
+        것(NULL)으로 둔다 — 좁게 봐서 놓치면 확인 없이 그룹이 열린다(fail-open). 그룹이 없으면 막을
+        그룹이 없다."""
+        if not group:
+            return False
+        sql, params = _open_hold_sql(None, pool)
+        row = conn.execute(
+            f"SELECT 1 FROM (SELECT ? AS eg, ? AS es) AS c WHERE {sql}",  # noqa: S608
+            [group, scope or SCOPE_POOL, *params],
+        ).fetchone()
+        return row is None  # mutcheck: reuse-ignores-hold
+
+    def record_definition(self, job_id: int, definition: str, now: datetime) -> None:
+        """그 잡이 **실제로 띄운 프리셋**의 정의 해시를 사건으로 남긴다. 잡마다 하나다 — 이미 있는데
+        다른 값이면 `{"hash": null, "conflict": true}` 로 바꿔 쓴다(그 잡은 후보가 되지 못한다)."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT id, payload FROM events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1",
+                (job_id, EVENT_DEFINITION),
+            ).fetchone()
+            if row is None:
+                self._event(conn, job_id, EVENT_DEFINITION, {"hash": definition}, _ts(now))
+            else:
+                old = json.loads(row["payload"])
+                if old.get("conflict") or old.get("hash") != definition:
+                    conn.execute(
+                        "UPDATE events SET payload=? WHERE id=?",
+                        (
+                            json.dumps({"hash": None, "conflict": True}, separators=(",", ":")),
+                            row["id"],
+                        ),
+                    )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def definition_of(self, job_id: int) -> str | None:
+        """그 잡의 정의 해시. 사건이 없거나 충돌이면 None(재사용 후보가 되지 못한다)."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT payload FROM events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1",
+                (job_id, EVENT_DEFINITION),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        payload = json.loads(row["payload"])
+        value = payload.get("hash")
+        return value if isinstance(value, str) and not payload.get("conflict") else None
+
+    def has_event(self, job_id: int, kind: str) -> bool:
+        row = (
+            self._conn()
+            .execute("SELECT 1 FROM events WHERE job_id=? AND kind=? LIMIT 1", (job_id, kind))
+            .fetchone()
+        )
+        return row is not None
+
+    def reuse_keys(self, job_id: int) -> tuple[str | None, str] | None:
+        """`(join_key, 요청한 풀)` — 후보 질의가 쓴다. 풀은 기다리는 동안 보이는 풀
+        (`display_pool`)이 있으면 그것이다. 없는 잡이면 None."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT join_key, COALESCE(display_pool, pool) AS shown FROM jobs WHERE id=?",
+                (job_id,),
+            )
+            .fetchone()
+        )
+        return None if row is None else (row["join_key"], row["shown"])
+
+    def reuse_candidate(
+        self, join_key: str | None, pool: str, *, requester: str | None = None
+    ) -> tuple[Job, Candidate] | None:
+        """같은 합류 키 · 같은 풀로 **판정이 난** 가장 새 잡 하나와 그 후보 한 줄(§4.1).
+
+        판정이 나는 상태는 `VERDICT_STATES` 뿐이다 — 취소 · 유실 · 만료는 아무것도 증명하지 않는다.
+        재사용 잡(`reused_result`)과 점검 · 시운전 요청자의 잡은 후보도 「가장 새 판정」도 아니다.
+        `requester` 는 `snapshot_cache_scope = "token"` 서버가 그 토큰의 통과만 쓰게 한다."""
+        if join_key is None:
+            return None
+        marks = ",".join("?" * len(VERDICT_STATES))
+        skip = ",".join("?" * len(REUSE_IGNORED_REQUESTERS))
+        sql = (
+            f"SELECT id FROM jobs WHERE join_key=? AND COALESCE(display_pool, pool)=? "  # noqa: S608
+            f"AND state IN ({marks}) AND (summary_code IS NULL OR summary_code != ?) "
+            f"AND requester_name NOT IN ({skip})"
+        )
+        params: list[Any] = [
+            join_key,
+            pool,
+            *VERDICT_STATES,
+            REUSED_CODE,
+            *REUSE_IGNORED_REQUESTERS,
+        ]
+        if requester is not None:
+            sql += " AND requester_name=?"
+            params.append(requester)
+        row = self._conn().execute(sql + " ORDER BY id DESC LIMIT 1", params).fetchone()
+        if row is None:
+            return None
+        job = self.get_job(int(row["id"]))
+        if job is None:
+            return None
+        raw = (
+            self._conn()
+            .execute("SELECT irreversible, fingerprint_hash FROM jobs WHERE id=?", (job.id,))
+            .fetchone()
+        )
+        return job, Candidate(
+            state=job.state,
+            finished_at=job.finished_at,
+            source_verified=self.has_event(job.id, EVENT_SOURCE_VERIFIED),
+            irreversible=None if raw["irreversible"] is None else bool(raw["irreversible"]),
+            definition=self.definition_of(job.id),
+            fingerprint_hash=raw["fingerprint_hash"],
+            worker=job.worker_name or LOCAL_WORKER_ID,
+        )
+
+    def reuse_uploading_job(
+        self, job_id: int, now: datetime, origin: dict[str, Any], tree_hash: str
+    ) -> bool | str:
+        """tree 제출의 재사용: `uploading → succeeded` 를 **한 트랜잭션**에서(전이는 이것 하나).
+
+        열린 그룹 홀드가 있으면 쓰지 않고 `"hold"`(서버 로그 `group_on_hold`), 이미 업로드 중이
+        아니면 False(취소 · 마감 경쟁), 썼으면 True. 재사용 잡 자신에게도 `source_verified` 를
+        남긴다 — `reused_result` 라서 후보 질의에서 빠진다."""
+        conn = self._conn()
+        ts = _ts(now)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT state, concurrency_group, concurrency_scope, pool FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None or row["state"] != UPLOADING:
+                conn.execute("ROLLBACK")
+                return False
+            if self._group_on_hold(
+                conn, row["concurrency_group"], row["concurrency_scope"], row["pool"]
+            ):
+                conn.execute("ROLLBACK")
+                return "hold"
+            text, code, args = outcome.summary(REUSED_CODE, **origin)
+            self._set_state(
+                conn,
+                job_id,
+                SUCCEEDED,
+                ts,
+                finished_at=ts,
+                exit_code=0,
+                sample=0,
+                summary=text,
+                summary_code=code,
+                summary_args=dump_args(args),
+            )
+            self._event(conn, job_id, EVENT_SOURCE_VERIFIED, {"tree_hash": tree_hash}, ts)
             conn.execute("COMMIT")
             return True
         except Exception:
