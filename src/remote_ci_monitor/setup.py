@@ -1264,7 +1264,9 @@ def _worker(args: argparse.Namespace, ask: _Ask | None, world: World) -> Plan:
     path = _where(args, world, dc.ROLE_WORKER).config
     plan = Plan(role=dc.ROLE_WORKER, config=path)
     plan.files.append(Planned(path, cli.worker_template(url, pool, lanes, None), 0o600, "config"))
-    private = "" if world.platform == "win32" else " (mode 600)"
+    private = " (mode 600)"
+    if world.platform == "win32":
+        private = " (only this account, SYSTEM and administrators can open it)"
     plan.tokens = [
         "on the coordinator, make a worker token: rcm token add WORKER_NAME --worker",
         f'put it in {path} as token = "…"{private} — the service does not see '
@@ -2122,18 +2124,27 @@ def _refuse_symlinked_pair_config(plan: Plan) -> None:
             )
 
 
+def _plain_write() -> Callable[[Path, bytes, int], None]:
+    """짝짓기가 아닌 파일을 쓰는 함수. Windows 의 `os.open` 은 모드를 보지 않고 폴더의 접근 목록을
+    물려주므로, 사람이 곧 토큰을 넣을 `worker.toml` 도 비공개 길로 쓴다."""
+    if winapi.IS_WINDOWS:
+        return write_synced
+    from remote_ci_monitor import cli
+
+    return cli.write_private
+
+
 def _write(plan: Plan) -> None:
     """모두 쓰거나 아무것도 쓰지 않는다. 중간에 실패하면 이미 쓴 파일을 되돌린다 — 새로 만든
     파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7)."""
-    from remote_ci_monitor import cli
-
+    plain = _plain_write()
     done: list[tuple[Planned, bytes | None, int]] = []
     current: Planned | None = None
     try:
         for current in plan.files:
             old = current.path.read_bytes() if current.path.is_file() else None
             mode = current.path.stat().st_mode & 0o777 if old is not None else current.mode
-            write = write_synced if current.synced else cli.write_private
+            write = write_synced if current.synced else plain
             if current.synced and current.exclusive:
                 write = _write_synced_new
             write(current.path, current.data, current.mode)
@@ -2146,7 +2157,7 @@ def _write(plan: Plan) -> None:
                 if old is None:
                     written.path.unlink(missing_ok=True)
                 else:
-                    cli.write_private(written.path, old, mode)
+                    plain(written.path, old, mode)
             except OSError:
                 plan.unrestored.append(written.path)
         if not isinstance(e, OSError):

@@ -379,6 +379,76 @@ def test_nw69_the_written_worker_config_is_private(tmp_path):
     assert [p.name for p in path.parent.iterdir()] == ["worker.toml"]
 
 
+@pytest.fixture
+def plain_cli(monkeypatch):
+    """`cli.write_private` 가 폴더의 접근 목록을 물려받는 파일을 쓰는 지금의 Windows."""
+
+    def write(path, data, mode):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    fake = SimpleNamespace(write_private=write)
+    monkeypatch.setitem(sys.modules, "remote_ci_monitor.cli", fake)
+    monkeypatch.setattr(sys.modules["remote_ci_monitor"], "cli", fake, raising=False)
+
+
+def worker_plan(folder: Path) -> setup.Plan:
+    files = [
+        setup.Planned(folder / "worker.toml", b"new\n", 0o600, "config"),
+        setup.Planned(folder / "service" / "x.xml", b"task", 0o644, "service"),
+    ]
+    return setup.Plan(role="worker", config=files[0].path, files=files)
+
+
+def test_setup_without_pairing_writes_through_the_private_path_on_windows(
+    plain_cli, monkeypatch, tmp_path
+):
+    """사람이 나중에 토큰을 넣을 파일이다. `cli.write_private` 의 모드로는 비공개가 안 된다."""
+    private = []
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winfiles, "write_private", lambda path, data: private.append((path, data)))
+    plan = worker_plan(tmp_path)
+    setup._write(plan)
+    assert private == [(f.path, f.data) for f in plan.files]
+
+
+@pytest.fixture
+def open_folder(tmp_path) -> Path:
+    """안에 만드는 파일을 이 컴퓨터의 모든 사용자가 읽는 폴더."""
+    grant = ["icacls", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)R"]
+    subprocess.run(grant, capture_output=True, timeout=30, check=True)
+    (tmp_path / "probe").write_text("x")
+    assert winfiles.private_problem(tmp_path / "probe") is not None
+    return tmp_path
+
+
+@windows_only
+def test_the_worker_config_is_private_without_pairing_too(plain_cli, open_folder):
+    plan = worker_plan(open_folder / "rcm")
+    setup._write(plan)
+    for planned in plan.files:
+        assert winfiles.private_problem(planned.path) is None
+        assert planned.path.read_bytes() == planned.data
+
+
+@windows_only
+def test_a_config_put_back_after_a_failed_write_is_private(plain_cli, open_folder):
+    (open_folder / "worker.toml").write_bytes(b"old\n")
+    (open_folder / "service").write_text("a file, not a folder")
+    with pytest.raises(setup.SetupFailed):
+        setup._write(worker_plan(open_folder))
+    assert (open_folder / "worker.toml").read_bytes() == b"old\n"
+    assert winfiles.private_problem(open_folder / "worker.toml") is None
+
+
+@needs_cli
+def test_the_token_line_says_who_can_open_the_file(cfg, no_commands):
+    windows = Windows()
+    assert windows.setup() == 0
+    (line,) = [x for x in windows.err.getvalue().splitlines() if "put it in" in x]
+    assert "(only this account, SYSTEM and administrators can open it)" in line
+
+
 @windows_only
 def test_a_new_only_write_keeps_the_file_that_appeared(tmp_path):
     path = tmp_path / "worker.toml"
