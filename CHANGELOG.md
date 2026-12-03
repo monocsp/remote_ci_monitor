@@ -8,6 +8,17 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The web summary follows the computer you opened the page on.** On a server with remote workers
+  the three answers above the queue (your jobs, what needs a look, host pressure) are drawn for this
+  browser's computer: the page finds it by itself from the token, a `localhost` address, or the
+  address the browser connects from (marked guess), and **Change** only corrects a wrong guess. Host
+  pressure always names its owner, and a computer without a sample never borrows the server's
+  numbers. A server with no remote workers looks as before. New read route `GET /api/here`
+  (`{computer, how, guess}`, same read rule as `/api/status`; it carries no address); `/api/status`,
+  `/api/whoami`, the database (v27), the CLI and the worker protocol are unchanged. A `#/token/…`
+  login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
+  comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
+  ([#364](https://github.com/monocsp/remote_ci_monitor/pull/364))
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job

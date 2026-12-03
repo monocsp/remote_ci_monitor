@@ -19238,6 +19238,458 @@ MUTANTS = (
             "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
         ),
     ),
+    Mutant(
+        # 같은 호스트 이름을 쓰는 다른 컴퓨터 둘 가운데 하나를 고른다
+        name="here-route-ambiguous-picks-first",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if len(keys) > 1:  # mutcheck: here-route-ambiguous-picks-first\n"),
+        new=("    if False:  # mutcheck: here-route-ambiguous-picks-first\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb32_two_computers_with_one_host_name_are_not_guessed",
+        ),
+    ),
+    Mutant(
+        # 답을 만들다 난 예외가 200 null 답이 아니라 서버 오류가 된다
+        name="here-route-error-propagates",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            except Exception as e:  # noqa: BLE001\n        "
+            '        self.app.log(f"api/here: could not build the answer '
+            '({type(e).__name__})")\n'
+        ),
+        new=(
+            "            except ZeroDivisionError as e:  # noqa: BLE001\n"
+            '                self.app.log(f"api/here: could not build the'
+            ' answer ({type(e).__name__})")\n'
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_works",
+        ),
+    ),
+    Mutant(
+        # 메인에서 짝지은 토큰의 컴퓨터가 로컬이 아니라고 답한다
+        name="here-route-local-ignored",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=('        "local": local,  # mutcheck: here-route-local-ignored\n'),
+        new=('        "local": False,  # mutcheck: here-route-local-ignored\n'),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb34_a_token_paired_on_the_main_computer_is_local",
+        ),
+    ),
+    Mutant(
+        # 한 주소에 컴퓨터 둘이 걸려도 하나를 고른다
+        name="here-addr-ambiguous-picks-first",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if ambiguous:  # mutcheck: here-addr-ambiguous-picks-first\n"),
+        new=("    if False:  # mutcheck: here-addr-ambiguous-picks-first\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+        ),
+    ),
+    Mutant(
+        # 루프백 요청을 서버 자신의 주소처럼 메인 컴퓨터로 답한다
+        name="here-addr-loopback-is-main",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=(
+            "    if ipaddress.ip_address(ip).is_loopback:  # mutcheck: he"
+            "re-addr-loopback-is-main\n        return None\n"
+        ),
+        new=(
+            "    if ipaddress.ip_address(ip).is_loopback:  # mutcheck: he"
+            're-addr-loopback-is-main\n        return {"label": local_lab'
+            'el, "local": True, "workers": []}\n'
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+        ),
+    ),
+    Mutant(
+        # 고르기 줄이 추정을 보지 않고 늘 확실한 글을 쓴다
+        name="here-guess-label-dropped",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      else basis = T(lang, hc.guess ? "here.basis_guess" : "'
+            'here.basis", { name: nm(hc.name) });   // mutcheck: here-gue'
+            "ss-label-dropped\n"
+        ),
+        new=(
+            '      else basis = T(lang, "here.basis", { name: nm(hc.name)'
+            " });   // mutcheck: here-guess-label-dropped\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표본이 없는 원격 컴퓨터의 호스트 칸을 메인 숫자로 채운다
+        name="here-host-falls-back-to-main",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (best) return { state: "ok", host: best, name: best.n'
+            "ame || comp.name, server: false, pool: null };\n"
+        ),
+        new=(
+            "    if (!best && p0 && Array.isArray(p0.hosts) && p0.hosts.l"
+            'ength) best = p0.hosts[0];\n    if (best) return { state: "o'
+            'k", host: best, name: best.name || comp.name, server: false,'
+            " pool: null };\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표본 목록을 못 읽은 풀을 「아직 측정값 없음」으로 말한다
+        name="here-host-null-reads-as-no-sample",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (nullPool) return { state: "unavailable", host: null,'
+            " name: comp.name, server: false, pool: nullPool };\n"
+        ),
+        new=(
+            '    if (nullPool) return { state: "none", host: null, name: '
+            "comp.name, server: false, pool: nullPool };\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 압력 판정의 이력 열쇠가 이름뿐이라 이름이 같은 로컬 · 워커 표본이 서로의 이력을 쓴다
+        name="here-verdict-key-name-only",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("    var key = hostKey(host);   // mutcheck: here-verdict-key-name-only\n"),
+        new='    var key = host.name || "";\n',
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 이 컴퓨터가 깨끗하고 다른 컴퓨터에 일이 있어도 서버 전체의 긍정 문구를 쓴다
+        name="here-needs-look-all-clear-with-others",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (!keep.length && !nm.partial) return { kind: "clear_h'
+            'ere", lines: [], others: others.length, otherLines: others }'
+            ";\n"
+        ),
+        new=('    if (!keep.length && !nm.partial) return { kind: "ok", lines: [] };\n'),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 「내 작업」 합집합에서 같은 잡을 거르지 않는다
+        name="here-yours-counts-twice",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (tag) { rows.push(row); tags[row.id] = tag; }\n",
+        new=("      if (tag) { rows.push(row); rows.push(row); tags[row.id] = tag; }\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 사람이 고른 컴퓨터가 토큰 답에 진다
+        name="here-picked-loses-to-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("    if (pk && pk.key) {   // mutcheck: here-picked-loses-to-token\n"),
+        new=("    if (pk && pk.key && !tokenAns) {   // mutcheck: here-picked-loses-to-token\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 고른 컴퓨터가 목록에 없으면 자동으로 찾지 않고 서버 기준으로 간다
+        name="here-picked-missing-goes-server",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (pk && pk.missing) missing = pk.missing;   // mutchec"
+            "k: here-picked-missing-goes-server\n"
+        ),
+        new=(
+            "    if (pk && pk.missing) { missing = pk.missing; return out"
+            "(null, null, false, list.local.name, missing); }   // mutche"
+            "ck: here-picked-missing-goes-server\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 1초 틱이 호스트 이름표의 주인 이름을 지운다
+        name="here-host-label-tick-drops-owner",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      else if (kind === "pressure") el.textContent = hostLab'
+            'Text(fmtAgo(s, L()), el.getAttribute("data-owner"), L());   '
+            "// mutcheck: here-host-label-tick-drops-owner\n"
+        ),
+        new=(
+            '      else if (kind === "pressure") el.textContent = hostLab'
+            "Text(fmtAgo(s, L()), null, L());   // mutcheck: here-host-la"
+            "bel-tick-drops-owner\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_is_cut",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 토큰을 잊어도 그 토큰으로 알아낸 컴퓨터를 이름표에 쓴다
+        name="here-computer-kept-after-token-forget",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (state.here && state.here.how === "token") { state.he'
+            "re = undefined; state.hereFor = undefined; }   // mutcheck: "
+            "here-computer-kept-after-token-forget\n"
+        ),
+        new=(
+            "    if (false) { state.here = undefined; state.hereFor = und"
+            "efined; }   // mutcheck: here-computer-kept-after-token-forg"
+            "et\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 첫 `/api/here` 답을 기다리지 않고 첫 화면을 그린다
+        name="here-first-render-before-answer",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    showOthers: false, bootGate: true,\n",
+        new="    showOthers: false, bootGate: false,\n",
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 아직 안 물은 상태를 「모름」과 같게 본다
+        name="here-asking-reads-as-unknown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    unknown.asking = here === undefined;   // mutcheck: here-asking-reads-as-unknown\n"
+        ),
+        new=("    unknown.asking = false;   // mutcheck: here-asking-reads-as-unknown\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 긴 주인 이름을 줄이지 않고 이름표에 넣는다
+        name="here-name-not-capped",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var name = nameCap(owner, HERE_OWNER_MAX);   // mutcheck: here-name-not-capped\n"
+        ),
+        new=("    var name = owner;   // mutcheck: here-name-not-capped\n"),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 로그인 표를 받고도 주소창에서 지우지 않는다
+        name="here-hash-token-left-in-url",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (hist && typeof hist.replaceState === "function") his'
+            't.replaceState(null, "", (loc.pathname || "/") + (loc.search'
+            ' || "") + "#/");   // mutcheck: here-hash-token-left-in-url'
+            "\n"
+        ),
+        new=(
+            '    if (false) hist.replaceState(null, "", (loc.pathname || '
+            '"/") + (loc.search || "") + "#/");   // mutcheck: here-hash-'
+            "token-left-in-url\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 토큰 답을 접속한 주소와 대조하지 않고 늘 확실로 올린다
+        name="here-token-trusted-without-address",
+        path="src/remote_ci_monitor/server.py",
+        old="            guess = not same_computer(by_token, by_addr)\n",
+        new="            guess = False\n",
+        tests=(
+            "tests/test_here_route_m12.py::test_wb57_a_token_answer_the_address_does_not_confirm_is_a_guess",
+        ),
+    ),
+    Mutant(
+        # 워커 집합 열쇠에서 살아 있음을 빼서 돌아온 워커를 모른다
+        name="here-refresh-misses-worker-return",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return names.map(function (n) { return n + ":" + (alive['
+            'n] ? 1 : 0); }).join(",");   // mutcheck: here-refresh-misse'
+            "s-worker-return\n"
+        ),
+        new=(
+            '    return names.map(function (n) { return n; }).join(","); '
+            "  // mutcheck: here-refresh-misses-worker-return\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 레인이 모두 끊긴 워커를 「끊김」이 아니라 「측정값 없음」으로 말한다
+        name="here-host-down-reads-as-no-sample",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    return { state: allDown ? "down" : "none", host: null, n'
+            "ame: comp.name, server: false, pool: null };   // mutcheck: "
+            "here-host-down-reads-as-no-sample\n"
+        ),
+        new=(
+            '    return { state: "none", host: null, name: comp.name, ser'
+            "ver: false, pool: null };   // mutcheck: here-host-down-read"
+            "s-as-no-sample\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 조각의 값을 base64url 로 풀어 돌려준다(4판의 뿌리)
+        name="here-hash-value-decoded",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    return re.test(value) ? value : null;\n",
+        new=(
+            '    return re.test(value) ? atob(value.replace(/-/g, "+").re'
+            'place(/_/g, "/")) : null;\n'
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 첫 답을 기다리는 시한을 뺀다
+        name="here-wait-has-no-deadline",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      set(function () { fin({ timedOut: true }); }, ms);   /"
+            "/ mutcheck: here-wait-has-no-deadline\n"
+        ),
+        new="      void set;   // mutcheck: here-wait-has-no-deadline\n",
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 교환이 실패하면 있던 토큰을 지운다
+        name="here-ticket-failure-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (!tok) { lsSet("rcm.token_via", null); return false'
+            "; }   // 실패한 링크는 이 브라우저의 증거가 아니다\n"
+        ),
+        new=(
+            '      if (!tok) { lsSet("rcm.token_via", null); lsSet("rcm.t'
+            'oken", null); return false; }   // 실패한 링크는 이 브라우저'
+            "의 증거가 아니다\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 토큰의 이름이 바뀌어도 알림을 띄우지 않는다
+        name="here-ticket-switch-silent",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          if (old && old !== state.me) toast(tr("here.token_'
+            'switched", { who: old, name: state.me }));   // mutcheck: he'
+            "re-ticket-switch-silent\n"
+        ),
+        new=(
+            "          if (old && old !== state.me) 0;   // mutcheck: here-ticket-switch-silent\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # `/api/here` 의 본문에 요청 주소를 싣는다
+        name="here-route-body-carries-address",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                doc = self.app.here_answer(self._read_token("
+            "), str(self.client_address[0]))\n"
+        ),
+        new=(
+            "                doc = {**self.app.here_answer(self._read_tok"
+            'en(), str(self.client_address[0])), "addr": str(self.client_'
+            "address[0])}\n"
+        ),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb15_the_answers_carry_no_secrets_or_addresses",
+        ),
+    ),
+    Mutant(
+        # `read_auth = basic` 에서도 익명에게 답한다
+        name="here-route-skips-read-auth",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            self._read_only_ok()\n            try:  # mutche"
+            "ck: here-route-error-propagates\n"
+        ),
+        new=("            try:  # mutcheck: here-route-error-propagates\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb15_read_auth_basic_closes_all_three_to_anonymous",
+        ),
+    ),
+    Mutant(
+        # 고른 값 `main:<이름>` 을 이름과 무관하게 늘 로컬로 읽는다
+        name="here-main-pick-ignores-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=('      if (m[2] === list.local.name) return { key: "local" };\n'),
+        new='      if (true) return { key: "local" };\n',
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 관리자 토큰도 짝지은 호스트가 있으면 컴퓨터를 말한다
+        name="here-admin-paired-host-has-computer",
+        path="src/remote_ci_monitor/core/computer.py",
+        old=("    if kind == _ADMIN:  # mutcheck: here-admin-paired-host-has-computer\n"),
+        new=("    if False:  # mutcheck: here-admin-paired-host-has-computer\n"),
+        tests=(
+            "tests/test_here_route_m12.py::test_wb31_b_an_admin_token_is_never_this_computer_even_with_a_paired_host",
+        ),
+    ),
+    Mutant(
+        # `data-here-token-guess` 가 사람의 고름을 따라 바뀐다
+        name="here-token-guess-follows-pick",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("      var sameAsToken = tokenAns && tokenAns.key === pk.key;\n"),
+        new=(
+            "      var sameAsToken = tokenAns && tokenAns.key === pk.key;"
+            "\n      if (sameAsToken) tokenGuess = false;\n"
+        ),
+        tests=("tests/web/computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 옛 이름을 모를 때 알림을 띄우지 않는다
+        name="here-ticket-unknown-old-silent",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          else if (!old) toast(tr("here.token_switched_unkno'
+            'wn", { name: state.me }));   // mutcheck: here-ticket-unknow'
+            "n-old-silent\n"
+        ),
+        new=("          else if (!old) 0;   // mutcheck: here-ticket-unknown-old-silent\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 부팅이 옛 토큰의 확인을 기다리지 않고 바로 표를 바꾼다
+        name="here-boot-ticket-races-old-verify",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var first = (state.token ? verifyToken(state.token, true) : Promise.resolve())\n"
+        ),
+        new=(
+            "    var first = (state.token ? (verifyToken(state.token, tru"
+            "e), Promise.resolve()) : Promise.resolve())\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+        ),
+        needs_chrome=True,
+    ),
 )
 
 

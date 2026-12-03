@@ -979,6 +979,29 @@ Updates arrive over the event stream. If it drops, the page polls every 10 s, an
 without a successful response a **Lost connection** banner appears while the ages keep counting:
 the page never pretends to be current. `#/jobs/N` links straight to one job.
 
+### Which computer is this?
+
+When the build machine has remote workers, the three answers above the queue follow the computer you
+opened the page on, and you do not have to say which. The page finds it in this order: the computer
+you picked with **Change**, the computer of your token (a token paired on a computer, or a worker's
+own), the page address when it is `localhost`, and last the address your browser connects from. A
+computer found only from that connection address is marked **(guess)**. When nothing matches, the
+line says so, and the numbers are the server's own, labelled with the server's name.
+
+1. The line at the top of the summary says whose answers these are: `This computer: build-01`, or
+   `This computer: build-01 (guess)`, or `Finding this computer`, or `This computer is unknown`.
+2. **Change** lists the computers, **Whole server** and **Automatic (recommended)**. The choice stays
+   in this browser only, never in the address. Pick **Automatic** to go back to what the page finds.
+3. With no token the page still finds the computer from the connection address. **Your jobs** then
+   lists what runs on that computer, and a line says that a token adds the jobs you submitted.
+4. **Host pressure** always names its owner (`Host pressure · build-01 · sampled 3s ago`). A computer
+   with no sample yet, or one that is disconnected, says so; it never borrows the server's numbers.
+5. A `#/token/…` login link (the one the installer prints for opening the page on this computer) is
+   wiped from the address bar the moment the page opens. The page is ready to swap its one-use ticket
+   for this computer's token; the installer's link will use that.
+
+A server with no remote workers looks exactly as before.
+
 ### The queue
 
 ![the queue: the three-answer summary, the running job with its progress bar and steps, the waiting job with an ETA, and the other pool](images/ui/web-queue.png)
@@ -1041,7 +1064,9 @@ to close it. It needs no hover, so it works on a phone too.
 ![after pasting a token: the token button shows your name, your jobs are marked, the log tail and buttons appear](images/ui/web-your-jobs.png)
 
 1. Paste the token behind the **key button**. The button then shows the token's name.
-2. **Your jobs** in the summary counts what you asked for, including jobs you joined.
+2. **Your jobs** in the summary counts what you asked for, including jobs you joined. When the
+   server has remote workers it also lists the jobs running on or assigned to this computer, each
+   with a tag (`yours`, `joined`, `running here`, `assigned here`).
 3. Your rows are marked **you**.
 4. The last lines of the log appear under your running job, updating as it goes.
 5. **Log** opens the whole thing; **Cancel** stops the job. You only ever see these on your own
