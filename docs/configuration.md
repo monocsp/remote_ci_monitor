@@ -1629,13 +1629,22 @@ worker can run, and the top reasons for the rest), both measured on the spot in 
 `503 {"code": "handed_over", "to_url": "<new address>"}`. A worker, a client and `rcm wait` that
 get it move to the new address. A paired machine first asks the new address to prove it is the
 coordinator it paired with, and never sends its token to an address that does not; an unpaired
-machine takes the old coordinator's word. An address that is not `http(s)`, carries a user name,
-a query or a fragment, or points back at the server the machine is on is not followed, and a
-machine follows at most 3 moves in a row without one request being answered. The move is written to
+machine takes the old coordinator's word. A retired coordinator also answers a paired machine's
+identity check (`POST /pair/hello`) with this 503, so a paired machine that starts, or whose last
+check is older than 10 minutes, takes the address as a hint and still asks it to prove itself.
+An address that is not `http(s)` (or not plain ASCII), carries a user name, a port 0, a query or a
+fragment, or points back at the server the machine is on is not followed, nor is an `http` address
+from a machine that cannot prove it and is on `https`. A machine follows at most 3 moves in a row
+without one request being answered, and forgets that count after 10 minutes. A request that may
+have left the machine and not been answered (a `POST /jobs` that timed out) is never sent again to
+the new address; reads and requests that never left are. The move is written to
 `server-moved.json` (`{"v": 1, "from", "to", "pair_id", "at"}`, mode 0600) in the worker's
 `data_dir`, or next to `client.toml` for a client; the config file is never rewritten. At the next
 start a machine whose `server` is the file's `from` starts at `to` (a paired one proves it again
-first); if `server` is something else you edited it, so the file is ignored and deleted. The
+first); if `server` is something else you edited it, so the file is ignored and deleted. A
+`--server` flag or `RCM_SERVER` given for one run is not an edit: that run uses it and the file is
+neither read, deleted nor written. `rcm check` and the automatic client update read the file
+too. The
 session folders of a worker that moved keep their owner, so a job that finished before the move
 still reports its result after the worker restarts. `rcm worker --check` shows
 `using <new> (moved from <old> at <time>)` on its `server` row.
@@ -1655,7 +1664,11 @@ move.
 
 The Rust worker (`implementation = "rust"`) cannot pair, so it takes the announcement as an
 unpaired worker does: it writes the file, drains, and starts again through `rcm worker`, which
-reads the file and hands `rcmw` the new address. While a coordinator is being replaced
+reads the file and hands `rcmw` the new address; the front end that downloads `rcmw` from the
+coordinator waits and follows in the same way when that route answers 503. A move to the server
+the worker is already on is waited on, not followed, and a restart that follows another move
+within 5 minutes pauses 5 seconds first, so two servers pointing at each other do not make a hot
+loop. While a coordinator is being replaced
 (`503 {"code": "handing_over"}`) a worker that is starting, Python or Rust, waits and asks again
 every 5 seconds instead of exiting 2, and says
 `the coordinator is being handed over — waiting` once, then once a minute. `rcm run` does the

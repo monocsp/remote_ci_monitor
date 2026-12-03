@@ -20,8 +20,14 @@ of a key bumps that number and is listed here.
   only when exactly one server proves itself (loopback servers and unpaired machines never look).
   `rcm worker --check` shows `using <new> (moved from <old> at <time>)`; `rcm wait` goes on after
   a move only when the same job number there is the job it was waiting for, else exit 3; the
-  Rust worker (`rcmw`) writes the same file and restarts through `rcm worker`. A worker's session
-  folders keep their owner across a move, so a result that was finished before it is still reported.
+  Rust worker (`rcmw`) writes the same file and restarts through `rcm worker`, and so does the
+  front end that downloads `rcmw`. A retired coordinator answers a paired machine's identity check
+  with the same 503; the machine takes the address as a hint and still has it prove itself. A
+  worker's session folders keep their owner across a move (both spellings are accepted, in Python
+  and Rust), so a result that was finished before it is still reported, and a dead session's report
+  goes to the new server. A request that may already have reached the old server (a timed-out
+  `POST /jobs`) is not sent again. `--server` or `RCM_SERVER` for one run leaves the remembered
+  move alone.
   ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 - **The first machine on a network becomes the main without being asked.** `rcm setup` with no
   `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
