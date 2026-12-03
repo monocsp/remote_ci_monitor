@@ -151,8 +151,32 @@ class CpuState:
 
 
 def cpu_state(*, sample: HostSample | None, now: datetime, cfg: AdmissionConfig) -> CpuState:
-    """뼈대(시험을 먼저 빨갛게 보려는 자리) — 구현은 다음 커밋이다."""
-    return CpuState(CPU_UNKNOWN)
+    """그 컴퓨터의 CPU 가 지금 비었나 — `ok` · `busy` · `unknown`(M7 §4.1 끝, 결정 536).
+
+    `decide` 의 표본 검사와 같은 순서 · 같은 도우미(`_number` · `_window_is_broken`)로 같은
+    답을 낸다. `decide` 는 고치지 않는다(그 안의 순서가 규범이다). 표본이 없거나 낡았거나, CPU
+    칸이 없거나, 창의 항목이 `samples` 보다 적거나, 값이 빈 것이 하나라도 있거나, 창이 시간으로
+    끊겼으면 `unknown` 이다. 창의 최댓값이 `cpu_max_percent` 를 **넘으면** `busy`, 아니면 `ok`
+    다. 쿨다운은 이 함수의 일이 아니다(레인 2 · 정책 `load` · 쿨다운 없음의 `decide` 와 같다).
+    최댓값은 `ok` · `busy` 일 때만 싣는다.
+    """
+    if sample is None or (now - sample.sampled_at).total_seconds() > cfg.stale_seconds:
+        return CpuState(CPU_UNKNOWN)
+    if not isinstance(sample.cpu, Mapping) or _number(sample.cpu.get("busy")) is None:
+        return CpuState(CPU_UNKNOWN)
+    history = sample.history or ()
+    if len(history) < cfg.samples:
+        return CpuState(CPU_UNKNOWN)
+    window = tuple(history[-cfg.samples :])
+    values = [
+        _number(item.get("cpu_busy")) if isinstance(item, Mapping) else None for item in window
+    ]
+    if any(v is None for v in values):
+        return CpuState(CPU_UNKNOWN)
+    if cfg.samples > 1 and _window_is_broken(window, sample.interval_seconds):
+        return CpuState(CPU_UNKNOWN)
+    highest = max(values)  # type: ignore[type-var]
+    return CpuState(CPU_BUSY if highest > cfg.cpu_max_percent else CPU_OK, float(highest))
 
 
 __all__ = [

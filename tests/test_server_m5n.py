@@ -187,6 +187,9 @@ class M5nServer(WorkerServer):
             "accept_any": accept_any,
             "fingerprint": probes if probes is not None else {"xc": ok_probe("Xc 1")},
             "presets": facts(**(presets or {})),
+            # M7(결정 521): 지금의 워커는 자기 `[[repos]]` 이름을 보고한다. 이 고정물의 워커는
+            # 저장소 `app` 을 가졌다 — 안 보내는 옛 워커는 `extra={"repos": None}` 로 흉내 낸다
+            "repos": ["app"],
             **(extra or {}),
         }
         return self.req("POST", "/worker/capabilities", token=worker, json_body=body)
@@ -347,6 +350,8 @@ def test_worker_spec_is_the_probes_and_the_preset_requirements(srv):
         "checks": [],
         "source_modes": ["tree"],
         "repo": None,
+        # M7(결정 521): 워커가 있는지 볼 절대 경로. 상대 경로 명령(`sh -c ...`)이라 빈 목록이다
+        "paths": [],
         "unreachable_checks": [],
     }
 

@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from remote_ci_monitor.core.model import MODE_GIT_REF, PLACEMENT_CAPABLE
+
 if TYPE_CHECKING:
     from remote_ci_monitor.core.model import Preset
 
@@ -62,6 +64,8 @@ CODE_DISK_SHORT = "disk_short"
 CODE_MEMORY_SHORT = "memory_short"
 CODE_GPU_BUSY = "gpu_busy"
 CODE_FACTS_MISSING = "facts_missing"
+#: 표본이 「GPU 가 없다」고 말하는 `gpu_note_code`. `sampler_failed` 는 없다가 아니라 모른다
+_NO_GPU_NOTES = frozenset({"no_gpu", "no_sampler"})
 #: 새 줄 여덟 — `_TOOL_CODES` 와 같은 대접을 받아 풀 잡을 막지 않는다(결정 520, F21)
 PLACEMENT_CODES = frozenset(
     {
@@ -350,14 +354,122 @@ def report_staleness(
     return None
 
 
+#: 명세의 `paths` 에 싣는 절대 경로의 상한 — 프리셋 하나의 명령이 만드는 목록이 선 위로 새지 않게
+MAX_SCRIPT_PATHS = 16
+_GIB = 1024**3
+
+
 def script_paths(argv: Sequence[str], exists: Callable[[str], bool]) -> tuple[str, ...]:
-    """뼈대(시험을 먼저 빨갛게 보려는 자리) — 구현은 다음 커밋이다."""
-    return ()
+    """프리셋 명령에서 워커가 있는지 볼 절대 경로를 고른다(M7 결정 521).
+
+    `argv[0]` 이 절대 경로면 싣는다 — 분배기에 없어도 싣는다(그 컴퓨터에 없으면 `script_missing`).
+    뒤 인자 가운데서는 절대 경로이면서 분배기에 **실제로 있는** 것만 싣는다. 결과를 쓸 위치처럼
+    분배기에도 없는 경로를 묻지 않는다. 같은 경로는 한 번, 차례는 선언 순서, 상한은
+    `MAX_SCRIPT_PATHS` 다. `exists` 는 분배기의 파일 시스템을 보는 함수다(시험이 바꾼다)."""
+    out: list[str] = []
+    for index, arg in enumerate(argv):
+        if not isinstance(arg, str) or not arg.startswith("/") or "\x00" in arg:
+            continue
+        if index > 0 and not exists(arg):
+            continue
+        if arg not in out:
+            out.append(arg)
+        if len(out) >= MAX_SCRIPT_PATHS:
+            break
+    return tuple(out)
+
+
+def _whole(value: Any) -> int | None:
+    """bool 이 아닌 정수만(표본 칸의 바이트 수)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _real(value: Any) -> float | None:
+    """bool 이 아닌 유한한 수만(사용률)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    f = float(value)
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
 def sample_facts(sample: Any) -> SampleFacts:
-    """뼈대 — 구현은 다음 커밋이다."""
-    return SampleFacts()
+    """호스트 표본(`HostSample`) → 판정이 읽는 것. 못 읽은 칸은 None(그 칸만 모른다)."""
+    memory = sample.memory if isinstance(sample.memory, Mapping) else {}
+    disk = sample.disk if isinstance(sample.disk, Mapping) else {}
+    gpu = sample.gpu if isinstance(sample.gpu, Mapping) else {}
+    os_name = sample.os if isinstance(sample.os, str) and sample.os else None
+    note = sample.gpu_note_code if isinstance(sample.gpu_note_code, str) else None
+    return SampleFacts(
+        os=os_name,
+        disk_free_bytes=_whole(disk.get("free_bytes")),
+        memory_total_bytes=_whole(memory.get("total_bytes")),
+        memory_used_bytes=_whole(memory.get("used_bytes")),
+        gpu_util_pct=_real(gpu.get("util_pct")),
+        gpu_note_code=note,
+    )
+
+
+def _placement_row(
+    preset: Preset, facts: PresetFacts, report: CapabilityReport, inputs: VerdictInputs
+) -> Verdict | None:
+    """새 줄 여덟(M7 §4.1) — 표의 차례대로 먼저 걸리는 것. 아무것도 안 걸리면 None.
+
+    요구가 있는 줄만 그 사실을 본다. 사실을 모르는 줄은 `missing` 에 모아 두고, 어느 줄도
+    「안 된다」로 걸리지 않았을 때만 `facts_missing`(모름) 이다 — 확실히 안 되는 것이 모르는 것보다
+    앞이다."""
+    needs = preset.needs
+    sample = inputs.sample
+    missing: list[str] = []
+    if needs.os:
+        if sample is None or sample.os is None:
+            missing.append("os")
+        elif sample.os not in needs.os:
+            return Verdict(
+                INELIGIBLE, CODE_OS_MISMATCH, {"need": list(needs.os), "have": sample.os}
+            )
+    if inputs.paths:
+        if facts.missing_paths is None:
+            missing.append("paths")
+        elif facts.missing_paths:
+            # 파일 이름만 — 경로는 홈 폴더 이름을 담고 이 판정은 토큰 없는 읽기에도 나간다(PK2)
+            names = list(dict.fromkeys(m.rsplit("/", 1)[-1] for m in facts.missing_paths))
+            return Verdict(INELIGIBLE, CODE_SCRIPT_MISSING, {"names": names})
+    if list(preset.source_modes) == [MODE_GIT_REF] and preset.repo:
+        if report.repos is None:
+            missing.append("repos")
+        elif preset.repo not in report.repos:
+            return Verdict(INELIGIBLE, CODE_REPO_NOT_ON_MACHINE, {"repo": preset.repo})
+    if inputs.remote and inputs.role_preset and preset.placement == PLACEMENT_CAPABLE:
+        return Verdict(INELIGIBLE, CODE_NEEDS_SECRETS)
+    if needs.disk_gb is not None:
+        if sample is None or sample.disk_free_bytes is None:
+            missing.append("disk")
+        elif sample.disk_free_bytes < needs.disk_gb * _GIB:
+            free = round(sample.disk_free_bytes / _GIB, 1)
+            return Verdict(INELIGIBLE, CODE_DISK_SHORT, {"need_gb": needs.disk_gb, "free_gb": free})
+    if needs.memory_gb is not None:
+        if sample is None or sample.memory_total_bytes is None or sample.memory_used_bytes is None:
+            missing.append("memory")
+        else:
+            left = max(0, sample.memory_total_bytes - sample.memory_used_bytes)
+            if left < needs.memory_gb * _GIB:
+                detail = {"need_gb": needs.memory_gb, "free_gb": round(left / _GIB, 1)}
+                return Verdict(INELIGIBLE, CODE_MEMORY_SHORT, detail)
+    if needs.gpu_max_percent is not None:
+        if sample is None:
+            missing.append("gpu")
+        elif sample.gpu_util_pct is not None:
+            if sample.gpu_util_pct > needs.gpu_max_percent:
+                detail = {"max": needs.gpu_max_percent, "util": sample.gpu_util_pct}
+                return Verdict(INELIGIBLE, CODE_GPU_BUSY, detail)
+        elif sample.gpu_note_code in _NO_GPU_NOTES:
+            detail = {"max": needs.gpu_max_percent, "util": None, "note": "no_gpu"}
+            return Verdict(INELIGIBLE, CODE_GPU_BUSY, detail)
+        else:
+            missing.append("gpu")  # 샘플러가 실패했거나 표본에 GPU 칸이 없다 — 모른다
+    if missing:
+        return Verdict(UNKNOWN, CODE_FACTS_MISSING, {"facts": missing})
+    return None
 
 
 def verdict(
@@ -389,6 +501,26 @@ def verdict(
         return Verdict(INELIGIBLE, CODE_TOOL_MISSING, {"tools": list(facts.missing_tools)})
     if facts.workspace_tools:
         return Verdict(UNKNOWN, CODE_WORKSPACE_TOOL, {"tools": list(facts.workspace_tools)})
+    # any-capable 은 새 줄을 `checks` 앞에서, pool 은 뒤에서 본다(결정 520). pool 잡은 새 이유로
+    # 막히지 않는다. 오늘 `check_needed` 로 걸리던 프리셋은 그대로 걸리고, 새 이유는 「할 수
+    # 있다」던 곳에만 정보로 나온다
+    capable = preset.placement == PLACEMENT_CAPABLE
+    if inputs is not None and capable:
+        row = _placement_row(preset, facts, report, inputs)
+        if row is not None:
+            return row
+    gated = _checks_verdict(preset, report, check_records)
+    if inputs is not None and not capable and gated.code == CODE_OK:
+        row = _placement_row(preset, facts, report, inputs)
+        if row is not None:
+            return row
+    return gated
+
+
+def _checks_verdict(
+    preset: Preset, report: CapabilityReport, check_records: Sequence[CheckRecord]
+) -> Verdict:
+    """`checks` 줄 — 현재 지문으로 통과해야 하는 점검들(M5n §4.3)."""
     checks = tuple(preset.checks)
     if not checks:
         return Verdict(ELIGIBLE, CODE_OK)
@@ -489,6 +621,9 @@ __all__ = [
     "PROBE_OK",
     "PROBE_TIMEOUT",
     "UNKNOWN",
+    "PLACEMENT_CODES",
+    "SampleFacts",
+    "VerdictInputs",
     "CapabilityReport",
     "CheckRecord",
     "Fingerprint",
@@ -502,6 +637,8 @@ __all__ = [
     "host_key_from",
     "normalize_probe_output",
     "probe_match",
+    "sample_facts",
+    "script_paths",
     "settle_fingerprint",
     "strip_control",
     "verdict",

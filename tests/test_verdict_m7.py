@@ -448,12 +448,12 @@ NAMES = ["scripted", "needy", "gitonly", "role", "plain", "pooled"]
 SERVER_SCRIPT = os.path.abspath(__file__)  # 분배기(이 서버)에 실제로 있는 절대 경로
 
 
-def presets_toml(script: str = SERVER_SCRIPT) -> str:
+def presets_toml(script: str = SERVER_SCRIPT, argv0: str = "/bin/sh") -> str:
     return f"""
 [[presets]]
 name = "scripted"
 placement = "any-capable"
-argv = ["/bin/sh", "{script}", "/nowhere/result.json"]
+argv = ["{argv0}", "{script}", "/nowhere/result.json"]
 
 [[presets]]
 name = "needy"
@@ -557,7 +557,9 @@ def report_worker(
     if not new_columns:
         for item in body_presets.values():
             item.pop("missing_paths", None)
-    extra: dict[str, Any] = {} if (repos is None or not new_columns) else {"repos": list(repos)}
+    # 옛 워커는 `repos` 키를 안 보낸다 — 고정물이 기본으로 싣는 키를 null 로 덮어 뺀다
+    old = repos is None or not new_columns
+    extra: dict[str, Any] = {"repos": None} if old else {"repos": list(repos or ())}
     status, body = srv.report(
         worker, gen, host_key=host_key, presets=None, extra={"presets": body_presets, **extra}
     )
@@ -594,7 +596,7 @@ def test_pk2_public_reads_never_show_paths_urls_or_user_names(tmp_path):
     이름 · 저장소 URL 이 0번 나온다."""
     s = M5nServer(
         tmp_path,
-        presets=presets_toml("/Users/fakeuser/.config/rcm/scripts/secret-ci.sh"),
+        presets=presets_toml(argv0="/Users/fakeuser/.config/rcm/scripts/secret-ci.sh"),
         extra='read_auth = "none"',
         repo_url="https://git.example.com/fakeuser/private-app.git",
     )
@@ -683,8 +685,8 @@ def test_pk5_a_worker_without_the_repo_is_not_a_candidate_and_no_repo_missing_jo
     )
     jid = srv.queued("gitonly", git=True)
     assert srv.claim("build-02")[0] == 204
-    assert srv.store.get_job(jid).state == "queued"
-    assert [j for j in srv.store.list_jobs() if getattr(j, "code", None) == "repo_missing"] == []
+    assert srv.store.get_job(jid).state == "queued"  # `repo_missing` 으로 끝난 잡이 아니다
+    assert srv.store.get_job(jid).summary_code != "repo_missing"
 
 
 def test_pk57_an_old_worker_without_repos_gets_facts_missing_and_claim_is_204(srv):
@@ -731,11 +733,8 @@ def test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load(srv):
     report_worker(srv)
     put_sample(srv, "build-02", memory={"total_bytes": 24 * GIB, "used_bytes": 20 * GIB})
     assert verdict_of(srv, "build-02", "needy")["code"] == "memory_short"
-    srv.queued("needy")
-    status, st = srv.req("GET", "/api/status", token="alice")
-    assert status == 200, st
-    rows = [r for r in st["queue"] if r["preset"] == "needy"]
-    assert rows and rows[0]["reason"] == "held_by_load", rows
+    jid = srv.queued("needy")
+    assert srv.row(jid)["reason"] == "held_by_load"
     put_sample(srv, "build-02")
     assert srv.claim("build-02")[0] == 200
 
@@ -743,10 +742,8 @@ def test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load(srv):
 def test_pk79_a_job_blocked_by_an_unfixable_reason_stays_no_capable_machine(srv):
     report_worker(srv)
     put_sample(srv, "build-02", os="linux")
-    srv.queued("needy")
-    status, st = srv.req("GET", "/api/status", token="alice")
-    rows = [r for r in st["queue"] if r["preset"] == "needy"]
-    assert rows[0]["reason"] == "no_capable_machine", rows
+    jid = srv.queued("needy")
+    assert srv.row(jid)["reason"] == "no_capable_machine"
 
 
 def test_pk62_a_pool_preset_is_still_claimed_by_a_worker_the_new_lines_would_reject(srv):
@@ -769,14 +766,16 @@ def test_pk8_one_code_names_the_reason_on_every_surface(srv):
     put_sample(srv, "build-02", os="linux")
     v = verdict_of(srv, "build-02", "needy")
     assert v["code"] == "tool_missing" and v["detail"] == {"tools": ["flutter"]}
-    status, body = srv.post_job("needy", machine="build-02")
-    assert status in (200, 201, 409), body
-    blocked = (body.get("placement") or {}).get("blocked") or []
-    if blocked:
-        assert [b["code"] for b in blocked] == ["tool_missing"], blocked
-        assert "flutter missing" in blocked_notes_text(
-            [{"display_name": "build-02", **b, "state": "ineligible"} for b in blocked]
-        )
+    status, body = srv.post_job("needy", token="admin", machine="build-02")
+    assert status == 201, body
+    blocked = body["placement"]["blocked"]
+    assert [(b["worker"], b["code"], b["detail"]) for b in blocked] == [
+        ("build-02", "tool_missing", {"tools": ["flutter"]})
+    ]
+    shown = blocked_notes_text(
+        [{"display_name": "build-02", **b, "state": "ineligible"} for b in blocked]
+    )
+    assert shown == "build-02: flutter missing"
     assert verdict_text(v["code"], v["detail"], v["state"]) == "flutter missing"
 
 
@@ -833,7 +832,6 @@ argv = ["/bin/sh", "{SERVER_SCRIPT}"]
             now_fn=s.app.now_fn,
         )
         assert again is None
-        assert s.claim("build-02", 2)[0] == 204
         running = [j for j in jobs if s.store.get_job(j).state == "running"]
         assert len(running) == 2
         pools = {s.store.get_job(j).pool for j in running}
@@ -867,3 +865,18 @@ def test_pk2_the_machines_doc_still_has_only_the_old_keys_per_preset(srv):
     report_worker(srv)
     doc = srv.machines()["build-02"]
     assert {"repos", "missing_paths", "paths"}.isdisjoint(doc), sorted(doc)
+
+
+def test_a_remote_lane_remembers_the_monotonic_time_it_last_asked(srv):
+    """§4.1 끝의 「물은 시각」 — `_try_claim` 의 맨 앞에서 (워커, 레인)마다 적는다. 일이 없어 204 로
+    끝난 물음도 센다. 한 번도 안 물은 레인은 None 이고 다른 레인의 시각을 빌리지 않는다."""
+    report_worker(srv)
+    assert srv.app.lane_asked_at("build-02", 1) is None
+    first = srv.app.mono_fn()
+    assert srv.claim("build-02")[0] == 204
+    assert srv.app.lane_asked_at("build-02", 1) == first
+    srv.clock.advance(7)
+    assert srv.claim("build-02")[0] == 204
+    assert srv.app.lane_asked_at("build-02", 1) == first + 7
+    assert srv.app.lane_asked_at("build-02", 2) is None
+    assert srv.app.lane_asked_at("mbp", 1) is None

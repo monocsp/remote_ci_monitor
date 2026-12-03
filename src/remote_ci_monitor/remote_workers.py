@@ -428,6 +428,10 @@ class RemoteWorkersMixin:
     def _remote_init(self) -> None:
         self._claim_slots = threading.BoundedSemaphore(CLAIM_WAIT_SLOTS)
         self._worker_samples: dict[str, HostSample] = {}
+        # M7(§4.1 끝의 「물은 시각」): 원격 레인마다, 곧 (워커, 레인)마다 마지막으로 물은 단조
+        # 시각. 메모리에만 두고 서버가 다시 뜨면 비어 있다. 한 칸을 쓰는 스레드는 그 레인의
+        # claim 하나뿐이고 읽는 쪽은 `get` 으로 한 칸을 읽으므로(GIL 아래 원자적) 잠그지 않는다
+        self._lane_asked: dict[tuple[str, int], float] = {}
         self._log_partial: dict[int, bytes] = {}
         self._remote_lock = threading.Lock()
         # M5t-b(결정 328 · 339-a · 339-g): 세션마다 서버가 마지막으로 들은 단조 시각 `heard` 와
@@ -1147,12 +1151,19 @@ class RemoteWorkersMixin:
             self._claim_slots.release()
         return None
 
+    def lane_asked_at(self, worker: str, lane: int) -> float | None:
+        """그 원격 레인이 마지막으로 잡을 달라고 물은 단조 시각(`mono_fn` 의 시계). 한 번도 안
+        물었거나 서버가 다시 뜬 뒤 아직 안 물었으면 None 이다. PR2 · PR3 이 「묻지 않는 레인」을
+        양보의 상대나 시운전 대상으로 치지 않으려고 읽는다."""
+        return self._lane_asked.get((worker, lane))
+
     def _try_claim(
         self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int, datetime]
     ):
         """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq, 인증한 토큰의
         `created_at`)."""
         session, claim_seq, token_at = who
+        self._lane_asked[(name, lane)] = self.mono_fn()  # type: ignore[attr-defined]
         try:
             if self.store.get_paused() is not None:
                 return None, None
