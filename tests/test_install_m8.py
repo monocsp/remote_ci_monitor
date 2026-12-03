@@ -523,6 +523,81 @@ def test_in80_in81_the_role_is_never_passed_by_the_installer(rig):
     assert len(captured) == 1
 
 
+def test_in80_a_blocked_search_that_clears_knocks_the_one_coordinator_without_reading_stdin(
+    rig, monkeypatch, tmp_path
+):
+    # IN80 — 설치 프로그램이 부른 진짜 setup 이 M9 의 판정을 그대로 돈다
+    from test_setup_first_install import BLOCKED
+    from test_setup_knock import Fake as WorldFake
+    from test_setup_knock import KnockServer
+    from test_setup_pick_m8 import Search, Stdin, found, tty
+
+    monkeypatch.setenv("HOME", str(rig.home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.setattr(rcm_setup, "account_home", lambda: rig.home)
+    stdin = Stdin()
+    fake = tty(stdin=stdin)
+    assert isinstance(fake, WorldFake)
+    server = KnockServer(fake)
+    try:
+        fake.world.search = Search(BLOCKED, BLOCKED, found(server.url))
+        rig.env.world = lambda: fake.world
+        rig.env.setup_run = rcm_setup.run
+        rig.role = "worker"
+        assert rig.run() == 0, rig.text() + fake.text
+        assert stdin.reads == 0
+        assert server.knocks
+        assert not (tmp_path / "xdg-config" / "rcm" / "server.toml").exists()
+    finally:
+        server.close()
+
+
+def test_in81_a_search_that_stays_blocked_with_no_terminal_is_exit_two_and_never_a_coordinator(
+    rig, monkeypatch, tmp_path
+):
+    # IN81
+    from test_setup_first_install import BLOCKED
+    from test_setup_knock import Fake as WorldFake
+    from test_setup_pick_m8 import Search
+
+    monkeypatch.setenv("HOME", str(rig.home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.setattr(rcm_setup, "account_home", lambda: rig.home)
+    fake = WorldFake()
+    fake.world.search = Search(BLOCKED)
+    calls: list[Any] = []
+
+    def run(args, world):
+        calls.append(args)
+        return rcm_setup.run(args, world)
+
+    rig.env.world = lambda: fake.world
+    rig.env.setup_run = run
+    assert rig.run() == 2, rig.text() + fake.text
+    assert len(calls) == 1 and calls[0].role is None
+    assert not (tmp_path / "xdg-config" / "rcm" / "server.toml").exists()
+    assert not core.install_path(LABEL, core.LAUNCHD, rig.home).exists()
+
+
+def test_in36_a_launchd_that_cannot_load_the_service_ends_with_one_and_keeps_the_files(rig):
+    # IN36
+    rig.manager.fail["launchctl bootstrap gui/501"] = (5, "Bootstrap failed: 5")
+    assert rig.run() == 1
+    assert "log in on this Mac's screen and run this line again" in rig.text()
+    assert (rig.cfg / "worker.toml").exists()
+    assert core.install_path(LABEL, core.LAUNCHD, rig.home).exists()
+
+
+def test_in35_a_setup_that_issued_a_token_but_could_not_save_it_ends_with_one(rig):
+    # IN35 — setup 자신의 문구와 종료 코드가 그대로 나간다. 설치 프로그램은 서비스를 올리지 않는다
+    rig.setup_code = 1
+    assert rig.run() == 1
+    assert not rig.manager.calls
+    assert not (rig.cfg / "worker.toml").exists()
+
+
 def test_a_given_role_and_server_are_passed_through_to_setup(rig):
     captured: list[Any] = []
     rig.env.setup_run = lambda args, world: captured.append(args) or 2
@@ -707,6 +782,32 @@ def test_rcm_web_without_any_config_says_why_and_exits_one(tmp_path, capsys, mon
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty" / "xdg"))
     assert cli.main(["web"]) == 1
     assert "could not make the sign-in link" in capsys.readouterr().err
+
+
+def test_the_real_venv_builder_installs_a_wheel_and_reports_its_version(tmp_path):
+    # IN69 의 진짜 몫 — 가짜가 아닌 `python -m venv` 와 `pip install --no-index` 가 한 번 돈다
+    import sys
+    import zipfile
+
+    wheel = tmp_path / "remote_ci_monitor-9.9.9-py3-none-any.whl"
+    dist = "remote_ci_monitor-9.9.9.dist-info"
+    with zipfile.ZipFile(wheel, "w") as z:
+        z.writestr("remote_ci_monitor/__init__.py", '__version__ = "9.9.9"\n')
+        z.writestr(
+            f"{dist}/METADATA", "Metadata-Version: 2.1\nName: remote-ci-monitor\nVersion: 9.9.9\n"
+        )
+        z.writestr(
+            f"{dist}/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        z.writestr(
+            f"{dist}/RECORD",
+            f"remote_ci_monitor/__init__.py,,\n{dist}/METADATA,,\n{dist}/WHEEL,,\n{dist}/RECORD,,\n",
+        )
+    root = tmp_path / "root"
+    (root / "versions" / "9.9.9").mkdir(parents=True)
+    need("_real_build_venv")(root, "9.9.9", wheel, sys.executable)
+    assert need("_real_venv_version")(root / "versions" / "9.9.9" / "venv") == "9.9.9"
 
 
 def test_the_private_mode_of_the_marker_and_the_log(rig):

@@ -227,11 +227,6 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return p.parse_args(list(argv))
 
 
-def _run_json(argv: Sequence[str]) -> str | None:
-    code, out = _run_real(argv)
-    return out if code == 0 else None
-
-
 def _real_venv_version(venv: Path) -> str | None:
     code, out = _run_real(
         [
@@ -317,8 +312,10 @@ def _real_hello(config: Path) -> bool:
         )
         if not cfg.pair_secret:
             return True  # 짝지은 설정이 아니면 서버 확인이 없다 — 토큰이 그대로 쓰인다
-        pair_id, _, secret = cfg.pair_secret.partition(":")
-        key = cpair.derive_k(cfg.pair_secret) if hasattr(cpair, "derive_k") else secret.encode()
+        parsed = cpair.parse_pair_secret(cfg.pair_secret)
+        if parsed is None:
+            return False
+        pair_id, key = parsed
         return rcm_client.pair_hello(cfg.server, pair_id, key).verdict == "ok"
     except Exception:  # noqa: BLE001
         return False
@@ -782,7 +779,8 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         config = _config_of(marker)
         label = marker.label
         return _ready_and_finish(env, marker, config, label, None, previous)
-    if config is None or not config.exists() or not env.hello(config):
+    paired = marker.role in SERVER_ROLES or (config is not None and env.hello(config))
+    if config is None or not config.exists() or not paired:
         plan_box: list[Any] = []
         world = env.world()
         world.on_written = plan_box.append
