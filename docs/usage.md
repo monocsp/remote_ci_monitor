@@ -198,6 +198,43 @@ setup wrote), then deletes the config and service files setup wrote. The `data_d
 database, job logs and workspaces stays until you delete it. `rcm token revoke NAME` ends one token.
 `pipx uninstall remote-ci-monitor` removes rcm itself.
 
+## One-line install (macOS and Linux)
+
+`examples/install/rcm-install.sh` installs rcm for one user and sets it up in one go. It is pinned to
+one release: it downloads that release's wheel, checks it against the digest GitHub reports for the
+asset, and only then hands it to the Python code inside. It never runs as root and never asks for a
+password itself (steps that need one come later and are asked once). Run it as the user who will use
+rcm:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL <the release's rcm-install.sh> | sh
+```
+
+What it does, in order: finds Python 3.11.4 or newer (the macOS Command Line Tools stub is never
+run), downloads and checks the wheel, builds a virtual environment under
+`~/.local/share/rcm-install/`, runs `rcm setup` with no role (so a coordinator on the network is
+found, and when nobody answers this computer becomes the main), registers the service,
+waits until the worker has registered, prints a sign-in link and puts `~/.local/bin` on your PATH in
+your shell's startup file (one line marked `# added by rcm-install`).
+
+- It does not take over a service it did not install: a coordinator service, a service that runs
+  from a source checkout, or several services stop it (exit 1 or 2) before anything is written. One
+  worker service installed with `pipx` under the standard label is taken over; its file is kept in
+  `~/.local/share/rcm-install/adopted-services/` and its config is reused as it is.
+- Running the line again is safe: it continues what stopped, and on a worker that is already
+  installed it leaves the service alone (the worker follows the coordinator's version by itself).
+  Only one install runs at a time; the lock is `~/.local/share/rcm-install.lock`.
+- The flags are `--role`, `--server`, `--pair`, `--pool`, `--lanes`, `--bind` and `--remove`;
+  the script itself also takes `--wheel FILE` for tests and offline installs (it skips the digest
+  check and says so). There is no flag for a code, a password or a token.
+- `--remove` stops and deletes the service, the `~/.local/bin/rcm` link, the PATH line and the
+  install folder. Configs and data stay. A coordinator with running jobs refuses; pause it first.
+
+The sign-in link looks like `http://<coordinator>:<port>/#/token/lt-…`. It carries a one-time ticket
+that works for 10 minutes from this computer only, never a token. Run `rcm web` on the computer
+whose browser you want signed in to print a new one. On a worker or client the browser gets a client
+token named `<this computer>-web`; it stops working when this computer's own token is revoked.
+
 ## 1. What you need
 
 - A **build machine** that stays on: a Mac or a Linux box, with Python 3.11.4 or newer.

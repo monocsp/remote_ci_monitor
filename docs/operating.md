@@ -1998,8 +1998,8 @@ time. It does not come back into the list, but stop the service on that machine 
 
 A link that opens the coordinator's page in a browser without typing a token needs something the
 URL can carry that is not a token. That is a **login ticket**: `lt-` and 43 characters, one use,
-10 minutes. These three routes make and swap it. Nothing in this release prints a link yet; the
-installer and `rcm web` will.
+10 minutes. These three routes make and swap it. `rcm web` prints a link that carries one, and the
+[one-line install](usage.md#one-line-install-macos-and-linux) ends by printing the same link.
 
 | route | token | what it does |
 |---|---|---|
@@ -2028,6 +2028,15 @@ no ticket. A token made by pairing is never taken over by an exchange, even if i
 `<asker>-web`. The browser tokens show in the [list of connected
 devices](#connected-devices-list-them-and-remove-one), except one whose parent has died: it
 answers 401, so it is not listed, and its own row is left as it was.
+
+`rcm web [--config PATH]` makes one on demand. With a `server.toml` it writes the ticket into that
+coordinator's database itself (an admin ticket for this computer, link on `127.0.0.1` unless
+`bind` names one address), so like `rcm token` it opens the database; on a worker or client it asks
+the coordinator with the config's token (`POST /worker/login-ticket` for a worker,
+`POST /api/login-tickets` otherwise). It prints one line,
+`open this computer's web page (one use, 10 minutes): <link>`, and never prints a token. A page
+that cannot use a link (used, older than 10 minutes, opened from another address, or no answer
+within 8 seconds) opens the token box and says to run `rcm web` again.
 
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
