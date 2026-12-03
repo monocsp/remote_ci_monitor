@@ -1,6 +1,6 @@
 # M5y 작업 명세: 네이티브 Windows 워커와 클라이언트
 
-> 이 문서는 M5y 의 작업 명세 1판이다. M5y 는 rcm 의 워커와 클라이언트를 WSL(Windows 안에서 리눅스를 돌리는 기능) 없이
+> 이 문서는 M5y 의 작업 명세 2판이다. 1판은 커밋 `03842d96ff2f0dd4f173bafd83c26e79a7485b70` 이고 2판은 1라운드 격리 반박의 지적을 반영했다(§12). M5y 는 rcm 의 워커와 클라이언트를 WSL(Windows 안에서 리눅스를 돌리는 기능) 없이
 > Windows 에서 바로 돌게 하는 마일스톤이다.
 >
 > 출처는 2026-12-03 오너의 말이다. 원문을 그대로 옮긴다. 본문에서는 아래 번호를 써서 「말 1」, 「답 2」처럼 부른다.
@@ -13,8 +13,8 @@
 > 같은 요청의 다른 절반인 WSL2 워커와 리눅스 검사는 이 명세에 들어 있지 않다. 다른 브랜치에서 진행한다.
 >
 > 설계에 관한 오너의 답은 아직 하나도 없다. 확정된 것은 결정 447 의 방향뿐이다. §4 의 설계는 §11 에 적은
-> 추천과 질문의 기본값을 전제로 쓴 것이고 오너가 아직 확인하지 않았다. 오너에게 물을 다섯 가지는 §11 의 ⛔ 행에 있다. 본문의 「질문 1」부터 「질문 5」까지는 그
-> 다섯 가지를 가리킨다.
+> 추천과 질문의 기본값을 전제로 쓴 것이고 오너가 아직 확인하지 않았다. 오너에게 물을 여섯 가지는 §11 의 ⛔ 행에 있다. 본문의 「질문 1」부터 「질문 6」까지는 그
+> 여섯 가지를 가리킨다.
 >
 > 결정 번호는 447 부터 473 까지 쓴다. 시나리오 접두어는 `NW` 다.
 >
@@ -81,7 +81,7 @@ rcm 이 하지 않는 일은 다음과 같다.
 - ARM64 Windows, Windows 10, Windows Server 에서는 확인하지 않는다. 값은 `—` 이고 그 기기에서 §7.4 를 돌려야 알 수 있다.
 - `rcm-ci` 프리셋을 Windows 에서 돌게 만들지 않는다. 프리셋이 `sh` 나 `bash` 를 요구하면 그 도구가 있는 Windows 만 그 잡을 할 수 있다.
 
-오너가 할 일은 둘이다. §11 의 ⛔ 다섯 질문에 답한다. 서버를 올린 뒤에는 자기 Windows 컴퓨터에서 설치, 짝짓기, 자동 시작
+오너가 할 일은 둘이다. §11 의 ⛔ 여섯 질문에 답한다. 서버를 올린 뒤에는 자기 Windows 컴퓨터에서 설치, 짝짓기, 자동 시작
 등록 줄을 실행한다.
 
 하위 프로젝트가 할 일은 없다.
@@ -95,7 +95,7 @@ rcm 이 하지 않는 일은 다음과 같다.
 | `/api/status` · 잡 JSON | 키는 그대로. 값이 넓어진다: 호스트 `os = "windows"`, 호스트 `load = null`, `exit_code` 가 2147483648 ~ 4294967295 일 수 있다 |
 | 종료 코드 | 없음. Windows 에서 지원하지 않는 명령은 지금처럼 2 |
 | CLI 명령 · 플래그 | 새 것 없음 |
-| 설정 키 | 서버 `[[tools]]` 의 `install` 에 `windows` 키 하나(결정 470) |
+| 설정 키 | 없음 |
 | `proc.json`(워커 로컬) | `start` 값의 새 꼴 `win:<숫자>` |
 
 ## 3. 실측과 코드 제약
@@ -127,7 +127,7 @@ rcm 이 하지 않는 일은 다음과 같다.
 | F6 | 폴더 fsync 는 폴더를 열어야 한다(`remote_worker.py:1350`, `pair_state.py:522`). Windows 는 `PermissionError`(M3) | Windows 는 하지 않고 오류로 세지 않는다 |
 | F7 | 등록은 워커 버전이 서버와 글자까지 같아야 한다(`remote_workers.py:685`, 아니면 409). 따라가지 않는 워커는 서버를 올릴 때마다 종료 2 로 멈춘다. 버전이 섞일 수 있는 것은 클라이언트뿐이다 | 질문 3, NW27 · NW28 |
 | F8 | 종료 코드 요약은 절댓값 2^31 미만만 읽는다(`core/outcome.py:408-413`). 3221225477 을 넣으면 `exit ?` 가 나온다(잼). 서버는 정수면 받는다(`remote_workers.py:1452-1454`) | 결정 455 |
-| F9 | 비밀 파일 검사는 POSIX 모드 비트다(`config.py:1735-1739`, 부르는 곳 `:1719, :1765, :2075`). Windows 의 모드는 늘 `0o100666` 이라 **늘 거절**한다. 쓰는 곳: `cli.py:3917-3929`, `setup.py:2032-2060`, `submissions.py:84-98`, `pair_state.py:491-526` | §4.6 |
+| F9 | 비밀 파일 검사는 POSIX 모드 비트다(`config.py:1735-1739`, 부르는 곳 `:1719, :1765, :2075`). Windows 의 모드는 늘 `0o100666` 이라 **늘 거절**한다. 쓰는 곳: `cli.py:3917-3929`, `setup.py:2032-2060`, `submissions.py:84-98`, `pair_state.py:491-526`. 짝짓기 상태 파일은 읽을 때도 uid 와 0600 을 본다(`pair_state.py:153-189`) | §4.6 |
 | F10 | `pair_state.py:506-511` 은 `O_BINARY` 없이 연 fd 에 `os.write` 한다. Windows 는 `\n` 을 `\r\n` 로 바꾼다(M3). `fdopen(fd, "wb")` 길은 안 바꾼다 | PR3 이 플래그를 더한다 |
 | F11 | `hostsample.py:206` `os.geteuid()` 때문에 호스트 사실이 `AttributeError` 로 죽는다(잼). `hardware_id` 는 None(잼). `sample_once` 는 `unsupported platform`. 서버는 `os` 로 64 자 이하 아무 글이나 받는다(`capabilities.py:102-131`). 레인 2 이상은 표본이 없으면 `no_sample` 로 붙들린다(fail-closed, `core/admission.py`). load 는 없어도 된다 | §4.7 |
 | F12 | 프로브도 `start_new_session` · `killpg` 다(`hostsample.py:256-283, 353-360`) | PR5 가 §4.2 의 도우미를 쓴다 |
@@ -143,7 +143,7 @@ rcm 이 하지 않는 일은 다음과 같다.
 | F22 | `core/render_text.py:478-488` 은 모르는 시간대면 UTC 로 떨어지는데 `:1337` 은 서버 시간대 이름을 그대로 찍는다. 이름이 틀린 시각이다. `cli.py:924-933` 은 로컬로 떨어진다 | 결정 466 |
 | F23 | 워커의 멈춤 신호는 SIGINT · SIGTERM 만이다(`cli.py:5278-5298`) | SIGBREAK 을 더한다 |
 | F24 | `setup.py:246-254` 는 `pwd`, `:267-278` 은 `os.getuid()`. `core/setup.py:826` `manager_of` 는 Windows 에서 None. 서비스 계약: 비정상 종료는 10 초(launchd) · 5 초(systemd) 뒤 다시 띄우고 종료 0 은 내려둔다(`cli.py:3994-4047`). setup 은 줄을 찍기만 하고 등록하지 않는다 | §4.8 |
-| F25 | doctor 는 darwin 이 아니면 linux 안내를 준다(`doctor.py:2741, 2966`). `[[tools]]` 의 `install` 키는 `darwin` · `linux` · `any` 만(`config.py:1119`) | 결정 470 |
+| F25 | doctor 는 darwin 이 아니면 linux 안내를 준다(`doctor.py:2741, 2966`). `[[tools]]` 의 `install` 키는 `darwin` · `linux` · `any` 만(`config.py:1119`). `windows` 키를 거절하는 시험이 있다(`tests/test_doctor.py:417`) | 키를 더하지 않는다(결정 470) |
 | F26 | 패키지에 `__main__.py` 가 없다. `cli.py` 끝에 `__main__` 줄이 있어 `python -m remote_ci_monitor.cli` 로 띄운다 | §4.8 |
 | F27 | 일반 잡을 워커가 죽은 뒤 이어받는 길은 POSIX 에도 없다. m5tb W7(`docs/m5tb-workplan.md:606`): 고아로 돌다가 다음 프로세스가 멈추고 `lost`(`worker_restarted_without_job`)로 끝난다. 결정 253(`docs/m5t-workplan.md:1042`)은 워커가 죽을 때가 아니라 **연결이 끊길 때**의 규칙이다 | NW4 를 고쳤다(§12). 결정 451 |
 | F28 | 워크스페이스는 잡 번호마다 따로다(`remote_worker.py:3348`). 못 지운 폴더는 시작할 때 `_sweep_workspaces`(`remote_worker.py:3794`)가 나이로 지운다 | NW17 을 고쳤다 |
@@ -151,6 +151,7 @@ rcm 이 하지 않는 일은 다음과 같다.
 | F30 | `rcm/ci` 는 macOS 맥미니에서만 돈다. `.github/workflows/ci.yml` 은 `workflow_dispatch` 만이고 ubuntu · macOS 뿐이다 | §7.3 |
 | F31 | `tools/live_proc.py` 는 `ps` 와 POSIX 신호로 동작한다 | Windows 실기에는 다른 수단(§7.4) |
 | F32 | 추적 도구는 조건이 상수가 아닌 `skipif` 를 「건너뜀」으로 세지 않는다(`tools/scenario_trace.py:240-261`). Windows 전용 시험의 태그는 `rcm/ci` 에서 추적을 통과하지만 **돌지는 않는다** | §7.3 에 따로 적는다 |
+| F33 | git 의 시한 · Ctrl-C 처리는 `os.killpg` 가 있을 때만 그룹을 끝낸다(`gitops.py:146-174`). Windows 에서는 git 만 끝나고 ssh · credential helper 가 남는다. doctor 의 프로브도 `start_new_session` 에 기댄다(`doctor.py:292, 318`) | PR4 와 PR6 이 §4.2 의 도우미를 쓴다 |
 
 ### 3.2 측정
 
@@ -200,8 +201,8 @@ rcm 이 하지 않는 일은 다음과 같다.
 POSIX 에서 도는 줄과 `# mutcheck:` 앵커는 위치와 글자를 그대로 둔다. `# mutcheck:` 앵커는 변이 시험이 바꿀 줄을 찾는
 주석이다. Windows 가지는 함수 맨 위에 따로 넣는다.
 
-예외는 하나다. `signal.SIGKILL` 을 쓰는 네 곳(F2)은 모듈 상수로 바꾼다. 그 글자를 쓰는 변이 `runner-abandon-leaves-group`
-의 앵커는 같은 PR 에서 맞춘다.
+예외는 하나다. `runner.py` 에서 `signal.SIGKILL` 을 쓰는 네 곳(F2)은 모듈 상수로 바꾼다. `scripts/mutcheck.py` 에 이 네 줄을
+닻으로 쓰는 변이는 없으므로 기존 변이는 고치지 않는다.
 
 `IS_WINDOWS` 는 `sys.platform == "win32"` 를 담은 모듈 값이고 시험은 이 값을 바꾼다. `os.name` 을 바꾸면 `pathlib` 이
 깨지므로 그 방법은 쓰지 않는다.
@@ -235,14 +236,15 @@ POSIX 에서 도는 줄과 `# mutcheck:` 앵커는 위치와 글자를 그대로
 프로세스 신원의 `start` 값은 `win:<생성 FILETIME>` 이다. `_start_valid`(`remote_worker.py:1288`)가 이 꼴을 받는다.
 
 프로세스가 살아 있는지는 `OpenProcess` 로 열고 0 초 동안 기다려 본다. 오류 87 이면 없는 것이고 접근 거부면 있는 것이다.
-열렸더라도 이미 끝난 프로세스면 없는 것이다. `os.kill` 은 쓰지 않는다.
+그 밖의 오류는 「알 수 없음」이다. 열렸더라도 이미 끝난 프로세스면 없는 것이다. `os.kill` 은 쓰지 않는다.
 
 고아 판정은 Windows 에서 **아무것도 보내지 않는다**. 본 것에 따라 판정은 아래와 같다.
 
 | 본 것 | 판정 |
 |---|---|
 | `proc.json` 없음 | 확인됨(오늘과 같다) |
-| pid 없음 | 확인됨 |
+| pid 없음 | 확인됨. 워커가 죽으면 커널이 잡 트리를 함께 끝내므로(M2) 리더만 사라지고 멤버가 남는 경우를 따로 보지 않는다 |
+| 있는지 알 수 없음(그 밖의 오류) | 몫 안에 없음으로 바뀌면 확인됨, 아니면 모름 + 오늘의 경고 로그 |
 | 생성 시각이 다름 | 확인됨(오늘과 같다, pid 재사용) |
 | 생성 시각을 못 읽음 | 몫(2 초, 결정 446) 안에 사라지면 확인됨, 아니면 모름 + 오늘의 경고 로그 |
 | 생성 시각이 같고 살아 있음 | 위와 같다. 커널이 트리를 끝내는 짧은 사이에만 생긴다 |
@@ -295,10 +297,12 @@ JSON 파일 바꾸기가 `PermissionError` 로 막히면 20 ms 간격으로 2 �
 PR4 가 고치고 `rcm shelf get` 은 PR7 이 고친다. 공용 검사 `check_path` 는 바꾸지 않으므로 macOS 동작이 유지된다.
 
 **클라이언트가 보낼 때.** 경로는 늘 `/` 로 적는다. git 폴더면 실행 비트와 링크 여부를 `git ls-files -s` 에서 읽는다. git 이
-모르는 파일은 100644 다. 심링크 대상도 `/` 로 적는다.
+모르는 파일은 100644 다. 심링크 대상도 `/` 로 적는다. 폴더를 직접 훑을 때(`client.py:1025-1032`)는 정션 안으로 들어가지 않고
+건너뛴 이름을 알린다. `os.walk` 가 정션을 따라가 트리 밖의 파일을 보낼 수 있기 때문이다(M5b).
 
 **워커가 `git_ref` 를 체크아웃할 때.** 그 clone 에만 `-c core.autocrlf=false` 를 준다. 저장소의 `.gitattributes` 는 git 이
-그대로 따른다. git 출력은 UTF-8 로 읽고 git 환경에도 §4.4 의 목록을 넣는다.
+그대로 따른다. git 출력은 UTF-8 로 읽고 git 환경에도 §4.4 의 목록을 넣는다. git 호출은 §4.2 의 Job Object 안에서 돌린다.
+시한을 넘기거나 Ctrl-C 가 오면 트리 전체를 끝낸다(F33).
 
 사용자 작업 폴더의 줄 끝은 바꾸지 않는다. CRLF 로 받은 체크아웃을 보내면 CRLF 로 간다. 문서에 `.gitattributes` 안내를
 적는다.
@@ -311,6 +315,7 @@ PR4 가 고치고 `rcm shelf get` 은 PR7 이 고친다. 공용 검사 `check_pa
 
 읽을 때는 나, SYSTEM, Administrators, 소유자 권한 말고 다른 주체에게 허용 항목이 있으면 거절하고 `icacls` 한 줄을 안내한다.
 POSIX 의 `chmod 600` 안내에 해당한다. DACL 을 못 읽거나 해석하지 못해도 거절한다(PLAN 「fail-open 금지」).
+`read_pair_state`(`pair_state.py:153-189`)의 uid · 0600 검사도 Windows 에서는 이 검사로 바꾼다.
 
 파일 위치는 지금 문서와 같은 `~/.config/rcm` 과 `~/.local/share/rcm-worker` 다. 둘 다 사용자 프로필 아래에 있다.
 
@@ -358,8 +363,12 @@ XML 이 띄우는 명령은 `pythonw -m remote_ci_monitor.worker_keeper` 이고 
 
 `account_home` 은 `USERPROFILE` 이고 서비스 훑기는 그 홈만 본다.
 
-doctor 는 OS 이름을 `windows` 로 넘긴다. `[[tools]]` 의 `install` 에는 `windows` 키를 받는다(PR3). 그 키가 없으면 `any` 를
-쓰고 그것도 없으면 안내를 비운다. macOS 와 Linux 전용 명령은 나오지 않는다.
+doctor 는 OS 이름을 `windows` 로 넘긴다. 설정 키는 더하지 않는다. `[[tools]]` 의 `install` 에서 `any` 만 쓰고 없으면 안내를
+비운다. macOS 와 Linux 전용 명령은 나오지 않는다.
+
+`doctor.py` 에는 darwin 이 아니면 리눅스로 보는 곳이 더 있다(`:78-85, 157, 356, 396, 2140`). PR6 은 이 가지를 모두 보고 Windows
+에서 launchd · systemd · 리눅스 명령이 나오지 않게 한다. 도구와 git 을 재는 프로브(`:292, 318`)는 시한을 넘기면 §4.2 의 도우미로
+트리를 끝낸다.
 
 ### 4.9 클라이언트 출력과 시각 (결정 465 · 466)
 
@@ -409,8 +418,8 @@ PR2 부터 PR6 까지의 `src/` 파일은 서로 겹치지 않는다. 폴더를 
 |---|---|---|---|---|---|---|---|---|
 | PR0 | `docs/m5y-native-windows-worker-workplan` | 이 명세 + PLAN E1 ~ E4 | — | 0 | — | `docs/m5y-workplan.md` · `PLAN.md` | — | — |
 | PR1 | `feat/windows-process-tree-primitives` | 새 모듈 넷(§4.1). 부르는 곳 없음 | PR0 머지 | 1 | — | `core/winrules.py` · `winapi.py` · `winproc.py` · `winfiles.py` · `tests/test_win_rules.py` · `tests/test_win_primitives.py` | `scripts/mutcheck.py` 더하기만 | short — 부르는 코드가 없어 사용자도 wire 도 닿지 않는다. 동시성 · 보안 조건은 부르는 PR(모두 full)이 다시 본다 |
-| PR2 | `feat/windows-job-process-tree` | 잡 트리 · 환경 · 도구 · 세션 · 고아 · 종료 코드 · 경로 지우기(§4.2 ~ §4.4) | PR1 머지 | 2 | PR3 PR4 PR5 PR6 | `runner.py` · `remote_worker.py` · `core/jobenv.py` · `core/outcome.py` · `tests/test_win_jobs.py` · `tests/test_win_sessions.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기와 기존 변이 `runner-abandon-leaves-group` 의 앵커 고침(§4.1), 순서 없음 | full — 동시성 · 재시작 · 신호 |
-| PR3 | `feat/windows-private-state-files` | 비밀 파일 · 상태 파일(§4.6) · `[[tools]]` 의 `windows` 키(결정 470) | PR1 머지 | 2 | PR2 PR4 PR5 PR6 | `config.py` · `submissions.py` · `pair_state.py` · `tests/test_win_secret_files.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — 보안: 토큰 파일 |
+| PR2 | `feat/windows-job-process-tree` | 잡 트리 · 환경 · 도구 · 세션 · 고아 · 종료 코드 · 경로 지우기(§4.2 ~ §4.4) | PR1 머지 | 2 | PR3 PR4 PR5 PR6 | `runner.py` · `remote_worker.py` · `core/jobenv.py` · `core/outcome.py` · `tests/test_win_jobs.py` · `tests/test_win_sessions.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — 동시성 · 재시작 · 신호 |
+| PR3 | `feat/windows-private-state-files` | 비밀 파일 · 상태 파일(§4.6) | PR1 머지 | 2 | PR2 PR4 PR5 PR6 | `config.py` · `submissions.py` · `pair_state.py` · `tests/test_win_secret_files.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — 보안: 토큰 파일 |
 | PR4 | `feat/windows-fail-closed-workspace` | 풀기 · 수집 · 스냅샷 · git(§4.5) | PR1 머지 | 2 | PR2 PR3 PR5 PR6 | `materialize.py` · `collect.py` · `gitops.py` · `client.py` · `apply.py` · `core/snapshot.py` · `tests/test_win_workspace.py` · `tests/test_win_snapshot.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — 보안: tar · 경로 |
 | PR5 | `feat/windows-host-sampling` | 호스트 사실 · 표본 · 프로브(§4.7) | PR1 머지 | 2 | PR2 PR3 PR4 PR6 | `hostsample.py` · `core/hostparse.py` · `tests/test_win_host.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — wire: 호스트 키에 새 값(`os`, null load) |
 | PR6 | `feat/windows-worker-autostart` | setup · 지킴이 · doctor(§4.8) | PR1 머지 | 2 | PR2 PR3 PR4 PR5 | `setup.py` · `core/setup.py` · `doctor.py` · `core/doctor.py` · `worker_keeper.py` · `tests/test_win_autostart.py` · `tests/test_win_doctor.py` | `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만, 순서 없음 | full — 재시작 규칙, 비밀이 든 설정 쓰기 |
@@ -423,7 +432,7 @@ PR2 부터 PR6 까지의 `src/` 파일은 서로 겹치지 않는다. 폴더를 
 
 PR 하나만 머지돼도 되는 까닭은 이렇다. PR1 부터 PR6 까지 Windows 에서 `rcm` 은 한 줄을 찍고 종료 2 로 끝난다. macOS 와
 Linux 에서는 Windows 가지에 들어가지 않는다. 모든 OS 에서 바뀌는 것은 둘이다. 하나는 종료 코드 요약의 범위이고 POSIX 는 그
-값을 낼 수 없다. 다른 하나는 `[[tools]]` 의 `windows` 키를 받는 것이다.
+값을 낼 수 없다. 다른 하나는 공개 오류 문구의 경로 지우기다(F15). 드라이브 경로와 UNC 경로는 모든 OS 에서 지운다.
 
 레인이 full 인 PR2 ~ PR6 의 실기에서는 macOS 시험 서버로 비회귀만 본다. Windows 에서는 아직 `rcm` 을 띄울 수 없기 때문이다.
 Windows 실기 행은 모두 PR7 에 있다.
@@ -453,12 +462,12 @@ PR 마다 새 브랜치와 새 워크트리를 만들고 그 안에 자기 `.ven
 |---|---|---|---|---|
 | 0 | 명세 1판 · `tools/scenario_trace.py docs/m5y-workplan.md` | PR0 | — | [ ] |
 | 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 | PR0 | 0 | [ ] |
-| 2 | 결정 페이지: 질문 1 ~ 5(레인 포함) · 답을 §11 에 | — | 1 | [ ] |
+| 2 | 결정 페이지: 질문 1 ~ 6(레인 포함) · 답을 §11 에 | — | 1 | [ ] |
 | 3 | PLAN E1 ~ E4 · 마지막 라운드 · PR0 머지 | PR0 | 2 | [ ] |
 | 4 | 새 모듈 넷 + 순수 · 가짜 api 시험 + Windows 전용 시험 | PR1 | 3 | [ ] |
 | 5 | 잡 트리 · 멈춤 · 남은 멤버 · 표식 잡 · 종료 코드 | PR2 | 4 | [ ] |
 | 6 | 환경 · 도구 · 경로 지우기 · 세션 잠금 · 고아 판정 | PR2 | 4 | [ ] |
-| 7 | 비밀 파일 쓰기 · 검사 · 상태 파일 · 취소 토큰 잠금 · `windows` 키 | PR3 | 4 | [ ] |
+| 7 | 비밀 파일 쓰기 · 검사 · 상태 파일 · 취소 토큰 잠금 | PR3 | 4 | [ ] |
 | 8 | 이름 검사 · 심링크 · 수집 · 받는 쪽 · 스냅샷 · git | PR4 | 4 | [ ] |
 | 9 | 사실 · 표본 · 프로브 | PR5 | 4 | [ ] |
 | 10 | setup · 지킴이 · XML · doctor + 작업 스케줄러 실측(§3.3) | PR6 | 4 | [ ] |
@@ -498,7 +507,7 @@ PR 마다 새 브랜치와 새 워크트리를 만들고 그 안에 자기 `.ven
 | NW9 | 자식과 손자가 있는 잡을 취소한다(하나는 Ctrl-Break 를 무시, 하나는 콘솔에서 떼어 냄) | Ctrl-Break 가 먼저 가고, `grace_seconds` 전에는 끝내기를 안 부르고, `grace_seconds` + 5 초 안에 트리가 0 | 단위 · 단위(win) `tests/test_win_jobs.py` | PR2 |
 | NW10 | 명령이 `7` 로 끝난다 | 결과의 종료 코드 7 | 단위(win) `tests/test_win_jobs.py` | PR2 |
 | NW11 | Windows 콘솔의 `rcm run` 에 Ctrl-C | `detached from job #N` 과 종료 3 이고, 잡은 이어져 `succeeded` | 실기 (live) | PR7 |
-| NW12 | 취소 토큰 파일 · 짝짓기 상태 파일 | 만든 순간부터 나 · SYSTEM · Administrators 말고는 허용 항목이 없다 | 단위(win) `tests/test_win_secret_files.py` | PR3 |
+| NW12 | 취소 토큰 파일 · 짝짓기 상태 파일 | 나 · SYSTEM · Administrators 말고는 허용 항목이 없고 상속이 끊겨 있다 | 단위(win) `tests/test_win_secret_files.py` | PR3 |
 | NW13 | `rcm setup --role worker --pair`: 코드를 프롬프트에 친다 | 코드 · 토큰 · `pair_secret` 이 stdout · stderr · 로그 · 상태 파일 어디에도 없다 | 실기 (live) | PR7 |
 | NW14 | 워커 환경에 비밀 이름(`RCM_TOKEN`, 가짜 비밀)이 있다 | 잡 환경에 그 이름이 없다 | 단위 `tests/test_win_jobs.py` | PR2 |
 | NW15 | 스냅샷에 쓸 수 없는 이름이 하나 있다(`C:evil.txt`, `..\..\outside.txt`, `CON`, `NUL.txt`, `a.txt:stream`, 끝의 점, 끝의 빈칸 — 하나씩) | `snapshot_rejected` 이고 워크스페이스 안팎에 생긴 파일이 0 | 단위 `tests/test_win_workspace.py` | PR4 |
@@ -515,7 +524,7 @@ PR 마다 새 브랜치와 새 워크트리를 만들고 그 안에 자기 `.ven
 | NW26 | 시간대 이름을 못 찾는 클라이언트의 `rcm top` | 시각이 이 컴퓨터 로컬이고, 옆에 서버의 시간대 이름이 안 붙는다 | 단위 `tests/test_win_output.py` | PR7 |
 | NW27 | 서버가 다른 버전이라 Windows 워커의 등록을 거절한다 | 종료 2 이고 내려받은 클라이언트 폴더가 안 생긴다 | 단위 `tests/test_win_commands.py` | PR7 |
 | NW28 | 이 빌드의 Windows 클라이언트가 v0.15.1 서버에 잡을 내고 기다린다 | `rcm run` 이 잡의 결과로 끝난다(종료 0) | 실기 (live) | PR7 |
-| NW29 | macOS 에서 워커가 잡 하나를 돌린다 | Windows 가지가 한 번도 안 불린다(`winapi` 의 DLL 열기 0 회) | 단위 `tests/test_win_commands.py` | PR7 |
+| NW29 | macOS 에서 워커가 잡 하나를 돌린다 | Windows 가지가 한 번도 안 불린다(`winapi` 의 DLL 열기 0 회) | 단위 `tests/test_win_jobs.py` | PR2 |
 | NW30 | Windows 에서 §4.10 의 거절 목록을 하나씩 | stderr 한 줄 · 종료 2 이고 대상 `data_dir` 에 생긴 파일이 0 | 단위 `tests/test_win_commands.py` | PR7 |
 | NW31 | 트리를 만들 때 잡 배정이 실패한다 | 멈춘 프로세스가 끝나고 재개 호출이 0 회 | 단위 `tests/test_win_primitives.py` | PR1 |
 | NW32 | 트리를 쥔 프로세스가 강제로 끝난다 | 떼어 낸 손자까지 5 초 안에 0 | 단위(win) `tests/test_win_primitives.py` | PR1 |
@@ -545,7 +554,7 @@ PR 마다 새 브랜치와 새 워크트리를 만들고 그 안에 자기 `.ven
 | NW56 | 지킴이: 워커가 종료 0 으로 끝난다 | 지킴이도 끝나고 워커를 다시 안 띄운다 | 단위 `tests/test_win_autostart.py` | PR6 |
 | NW57 | 지킴이: 60 초를 못 채운 실패가 이어진다 | 기다림이 10 · 20 · 40 초로 늘고 300 초를 안 넘는다 | 단위 `tests/test_win_autostart.py` | PR6 |
 | NW58 | Windows 의 `rcm setup --role worker` | 로그온 때 · 승격 없음인 XML 과 등록 · 지우기 줄이 나오고 `schtasks` 를 부르지 않는다 | 단위 `tests/test_win_autostart.py` | PR6 |
-| NW59 | Windows 의 doctor 가 빠진 도구를 안내한다(`darwin` · `linux` 안내만 있음) | 그 두 명령이 안 나온다 | 단위 `tests/test_win_doctor.py` | PR6 |
+| NW59 | Windows 의 doctor 가 빠진 도구를 안내한다(`darwin` · `linux` 안내만 있음) | 안내가 비어 있고 `darwin` · `linux` 의 설치 명령이 안 나온다 | 단위 `tests/test_win_doctor.py` | PR6 |
 | NW60 | 표식 잡의 워커를 강제로 끝낸 뒤 같은 그룹의 다음 잡 | 홀드를 풀기 전에는 `queued`, `rcm release-hold` 뒤 시작 | 실기 (live) | PR7 |
 | NW61 | 서버가 꺼진 동안 잡이 끝나고 서버를 켠다 | `rcm logs N` 의 sha256 이 잡이 쓴 것과 같고 끝이 한 번만 기록된다 | 실기 (live) | PR7 |
 | NW62 | 50 MB 와 UTF-8 이 아닌 바이트를 찍는 잡 | 잡이 `succeeded` 이고 로그의 마지막 줄까지 순서대로 있다 | 실기 (live) | PR7 |
@@ -555,12 +564,14 @@ PR 마다 새 브랜치와 새 워크트리를 만들고 그 안에 자기 `.ven
 | NW66 | 사람 출력에 cp949 로 못 쓰는 글자가 있다 | 종료 코드가 명령의 것이고 `UnicodeEncodeError` 가 없다 | 단위 `tests/test_win_output.py` | PR7 |
 | NW67 | 새 문서의 Windows 절과 코드의 거절 문장 | 글자 그대로 같고, 두 README 와 두 usage 에 「네이티브 Windows 는 지원하지 않는다」는 문장이 없다 | 단위 `tests/test_docs_windows_wsl.py` | PR7 |
 | NW68 | Windows 클라이언트의 `rcm shelf get` 이 받은 zip 에 `C:evil.txt` 가 있다 | 쓴 파일이 0 이고 종료 3 | 단위 `tests/test_win_commands.py` | PR7 |
-| NW69 | `rcm setup` 의 쓰기 함수 `setup.write_synced` 를 직접 불러 쓴 `worker.toml` | 만든 순간부터 나 · SYSTEM · Administrators 말고는 허용 항목이 없다 | 단위(win) `tests/test_win_autostart.py` | PR6 |
-| NW70 | 서버 설정 `[[tools]]` 의 `install` 에 `windows` 안내가 있고 doctor 가 Windows 다 | 그 글이 나온다 | 단위 `tests/test_win_doctor.py` | PR6 |
-| NW71 | Windows 의 `rcm init` 이 쓴 설정(`cli.py` 의 `write_private`) | 만든 순간부터 나 · SYSTEM · Administrators 말고는 허용 항목이 없다 | 단위(win) `tests/test_win_commands.py` | PR7 |
-
-NW70 은 PR3 이 받는 키를 doctor 가 쓰는지 본다. PR6 이 PR3 보다 먼저 머지되면 그 시험은 설정 파일 대신 안내 사전을 직접
-넣는다(`core/doctor.py:202` `tool_hints`). 그래서 두 PR 은 서로를 기다리지 않는다.
+| NW69 | `rcm setup` 의 쓰기 함수 `setup.write_synced` 를 직접 불러 쓴 `worker.toml` | 나 · SYSTEM · Administrators 말고는 허용 항목이 없고 상속이 끊겨 있다 | 단위(win) `tests/test_win_autostart.py` | PR6 |
+| NW70 | 서버 설정 `[[tools]]` 의 `install` 에 `any` 와 `linux` 안내가 있고 doctor 가 Windows 다 | `any` 의 글이 나오고 `linux` 의 글은 안 나온다 | 단위 `tests/test_win_doctor.py` | PR6 |
+| NW71 | Windows 의 `rcm init` 이 쓴 설정(`cli.py` 의 `write_private`) | 나 · SYSTEM · Administrators 말고는 허용 항목이 없고 상속이 끊겨 있다 | 단위(win) `tests/test_win_commands.py` | PR7 |
+| NW72 | 고아 판정: `OpenProcess` 가 87 도 접근 거부도 아닌 오류를 낸다 | 모름이고 끝내기 호출이 0 회 | 단위 `tests/test_win_sessions.py` | PR2 |
+| NW73 | 고아 판정: 생성 시각이 같은 프로세스가 2 초 넘게 살아 있다 | 모름이고 끝내기 호출이 0 회 | 단위 `tests/test_win_sessions.py` | PR2 |
+| NW74 | 워커의 git 호출이 시한을 넘긴다(git 이 손자를 띄움) | 시한 오류가 나고 5 초 안에 트리가 0 | 단위(win) `tests/test_win_workspace.py` | PR4 |
+| NW75 | Windows 클라이언트가 보낼 폴더 안에 밖을 가리키는 정션이 있다(git 이 아닌 폴더) | 그 아래 파일이 목록에 없고 건너뛴 이름을 한 줄로 알린다 | 단위 · 단위(win) `tests/test_win_snapshot.py` | PR4 |
+| NW76 | 짝짓기 없는 `rcm setup --role worker` 가 쓴 `worker.toml`(`setup._write` 가 `cli.write_private` 를 부른다) | 나 · SYSTEM · Administrators 말고는 허용 항목이 없고 상속이 끊겨 있다 | 단위(win) `tests/test_win_commands.py` | PR7 |
 
 드물고 되돌릴 수 있는 극단 사례는 표에서 뺐다. 번호는 `.claude/skills/_shared/edge-scope.md` 의 조건 번호다. ① 은 서로 무관한
 두 조건이 한꺼번에 맞아야 하는 경우이고 ② 는 사람도 rcm 도 만들지 않는 타이밍이다. 이력은 `CHANGELOG.md`,
@@ -584,6 +595,7 @@ P5 엣지 감사의 Live lane 표시는 단 행이 없다. `edge-scope.md` 의 �
 | PR1 | `win-unassigned-process-resumed` | 배정 실패를 무시하고 재개 | NW31 |
 | PR2 | `win-orphan-signals-live-pid` | 고아 판정이 산 pid 를 끝냄 | NW1 |
 | PR2 | `win-unreadable-start-confirmed` | 생성 시각을 못 읽으면 확인됨 | NW34 |
+| PR2 | `win-open-error-is-gone` | 그 밖의 오류를 없음으로 | NW72 |
 | PR2 | `win-group-gone-unknown-is-true` | 활성 수를 못 읽으면 사라짐 | NW8 |
 | PR2 | `win-terminate-before-grace` | 유예 없이 끝냄 | NW9 |
 | PR2 | `win-exit-code-31-bits` | 종료 코드 범위를 되돌림 | NW36 |
@@ -597,11 +609,14 @@ P5 엣지 감사의 Live lane 표시는 단 행이 없다. `edge-scope.md` 의 �
 | PR4 | `win-symlink-copy-accepted` | 만든 뒤 링크인지 안 봄 | NW47 |
 | PR4 | `win-autocrlf-kept` | `core.autocrlf=false` 를 뺌 | NW18 |
 | PR4 | `win-exec-bit-from-stat` | 모드를 `st_mode` 에서 | NW51 |
+| PR4 | `win-applied-name-unchecked` | 받은 산출물의 이름 검사를 건너뜀 | NW50 |
+| PR4 | `win-client-enters-junction` | 정션 안으로 들어감 | NW75 |
 | PR5 | `win-load-zero` | load 를 0 으로 | NW23 |
 | PR6 | `win-keeper-restarts-exit-0` | 종료 0 도 다시 띄움 | NW56 |
 | PR6 | `win-doctor-linux-hint` | OS 이름을 linux 로 | NW59 |
 | PR7 | `win-server-command-not-refused` | `serve` 거절을 뺌(`ww1-native-windows-not-refused` 를 대신) | NW30 |
 | PR7 | `win-zone-label-of-server` | 로컬 시각에 서버 시간대 이름 | NW26 |
+| PR7 | `win-shelf-name-unchecked` | 받은 zip 의 이름 검사를 건너뜀 | NW68 |
 
 ### 7.3 Windows 전용 시험을 돌리는 법, `rcm/ci` 가 증명하지 못하는 것
 
@@ -662,13 +677,13 @@ dev 에서 main 으로 가는 PR 을 내기 전의 점검은 메인 세션의 �
 | R2 | 고아 판정이 남의 프로세스를 끝낸다 | Windows 판정은 아무것도 보내지 않는다(결정 454). NW1 · NW34 |
 | R3 | `rcm/ci` 가 Windows 를 안 봐서 나중에 말없이 깨진다 | 가짜 api 단위 시험과 변이가 규칙은 지킨다. 진짜 API 는 못 지킨다. 남는 위험이고 질문 4 의 b 가 줄인다 |
 | R4 | macOS · Linux 동작이 바뀐다 | POSIX 줄을 안 옮긴다(§4.1). 기존 시험 단언 그대로(§6 16). NW29 |
-| R5 | 서버를 올릴 때마다 Windows 워커가 멈춘다(F7) | 문서에 올리는 순서와 줄. 지킴이의 기다림 상한 300 초. 근본은 질문 3 |
+| R5 | 서버를 올리면 Windows 워커가 손으로 올릴 때까지 잡을 받지 않는다(F7) | 문서에 올리는 순서와 줄. 그동안 지킴이가 최대 300 초 간격으로 다시 띄워 본다. 근본은 질문 3 |
 | R6 | 로그오프 · `schtasks /End` · 콘솔 닫기가 도는 잡을 끝낸다 | 설계한 결과는 `lost`(종료 3)이고 표식 잡은 홀드다. 로그오프와 `schtasks /End` 는 아직 재지 않았다(§3.3). 잰 대로 문서에 적는다. 질문 1 · 2 |
 | R7 | 빌드 데몬이 잡마다 꺼져 다음 잡이 느려진다 | 질문 2 에 결과로 적는다. 느려지는 양은 `—`(§3.3) |
 | R8 | 그 PC 의 관리자가 비밀 파일을 읽는다 | 허용한다(POSIX 의 root 와 같다). 문서 |
 | R9 | 산출물 수집에서 검사와 열기 사이에 정션으로 바꿔치기 | 연 뒤 최종 경로를 다시 본다(§4.5). 명령은 어차피 워커와 같은 사용자로 돈다 |
 | R10 | 백신이 새 파일을 잡아 바꾸기 · 지우기가 늦다 | 2 초까지 다시 한다. 넘으면 지금의 실패 길. 백신이 켜진 기기의 값은 `—` |
-| R11 | 물결 2 의 다섯 PR 이 `scripts/mutcheck.py` · `CHANGELOG.md` 에서 부딪힌다 | 더하기만 하고 예외는 PR2 의 앵커 한 곳이다. 뒤에 머지하는 쪽이 dev 를 먼저 받는다 |
+| R11 | 물결 2 의 다섯 PR 이 `scripts/mutcheck.py` · `CHANGELOG.md` 에서 부딪힌다 | 더하기만 한다. 뒤에 머지하는 쪽이 dev 를 먼저 받는다 |
 | R12 | WSL 형제 작업과 문서가 어긋난다 | PR7 이 그 머지 뒤의 dev 에서 쓴다. NW67 |
 
 ## 10. 요청자 문서에 돌려줄 것
@@ -683,7 +698,7 @@ dev 에서 main 으로 가는 PR 을 내기 전의 점검은 메인 세션의 �
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
 | 447 | 네이티브 Windows | 워커와 클라이언트를 지원한다. `PLAN.md:36` 과 결정 381 을 뒤집고 결정 396 의 네이티브 부분을 좁힌다. 버린 안: WSL 만 | 확정(방향, 2026-12-03 「둘 다, WSL2 먼저」) | — |
-| 448 | Windows 에서 안 되는 것 | 코디네이터 명령 전부와 Rust 워커. 아무것도 만들기 전에 한 줄 · 종료 2. 버린 안: 서버까지 이식(DB · 잠금 · 서비스가 따로 큰 일이고 요청의 「역할받아서 돌릴」 쪽이 아니다) | 추천 | 「windows에도 맞게」를 워커 · 클라이언트로 좁혔다 |
+| 448 | Windows 에서 안 되는 것(질문 6) | 코디네이터 명령 전부와 Rust 워커. 아무것도 만들기 전에 한 줄 · 종료 2. 버린 안: 서버까지 이식(DB · 잠금 · 서비스가 따로 큰 일이고 요청의 「역할받아서 돌릴」 쪽이 아니다) | ⛔ | 「windows에도 맞게」를 Windows 11 x64 의 워커 · 클라이언트로 좁혔다. 「rcm ci게이트」 잡은 `sh` · `bash` 를 쓰므로 네이티브 Windows 에서 돌게 만들지 않는다. 그 잡은 WSL2 워커가 받는다 |
 | 449 | 여는 순서 | PR7 전까지 지금의 거절. 넘는 환경 변수 없음. 버린 안: 실험 플래그로 먼저 열기(반쯤 된 이식이 사용자에게 닿는다) | 추천 | — |
 | 450 | 잡 트리 | 이름 없는 Job Object 에 멈춘 채 넣고 재개. 사라짐 = 활성 수 0. 버린 안: `taskkill /T`(부모가 끝난 손자를 놓친다), 이름 있는 잡 | 추천 | — |
 | 451 | 잡의 수명(질문 2) | 워커가 죽거나 콘솔이 닫히면 잡 트리도 끝난다. 명령이 끝나면 남은 자식도 끝낸다. 요청자가 보는 결과는 POSIX 와 같다(`lost`). 버린 안: 잡마다 도우미 프로세스를 두어 워커보다 오래 살게 | ⛔ | POSIX 와 다르다: 남은 데몬이 꺼진다 |
@@ -705,12 +720,12 @@ dev 에서 main 으로 가는 PR 을 내기 전의 점검은 메인 세션의 �
 | 467 | 호스트 | `os = "windows"`, id 는 `MachineGuid` 의 해시, load null. 버린 안: `win32` 그대로 | 추천 | — |
 | 468 | 자동 시작(질문 1) | 작업 스케줄러, 로그온할 때, 관리자 권한 없이. 지킴이가 10 초 뒤 다시 띄우고 종료 0 은 내려둔다. 등록은 사람이. 버린 안: Windows 서비스, 시작 폴더(다시 안 띄움), 없음 | ⛔ | — |
 | 469 | 같은 PC 의 WSL 워커와 네이티브 워커 | 머신 둘. 문서에 적는다. 버린 안: 하나로 합치기(두 쪽이 같은 id 를 알 길이 따로 필요하다) | 추천 | — |
-| 470 | 설치 안내 | 서버 설정 `[[tools]]` 의 `install` 에 `windows` 키. 없으면 `any`. 버린 안: `any` 만(OS 마다 다른 안내를 못 준다) | 추천 | 요청에 없는 설정 키 하나 |
+| 470 | 설치 안내 | 새 설정 키 없음. Windows 는 `[[tools]]` 의 `install` 에서 `any` 만 쓴다. 버린 안: `windows` 키(요청에 없는 키이고 그 키를 거절하는 기존 시험과 부딪힌다) | 추천 | — |
 | 471 | 버전 따라가기(질문 3) | M5y 에 없음. 서버를 올리면 Windows 워커는 종료 2 로 멈추고 손으로 올린다. 결정 172 유지. 버린 안: 이 마일스톤에서 구현 | ⛔ | 서버를 올릴 때마다 손이 간다 |
 | 472 | Windows 시험 기기(질문 4) | 오너의 Windows PC 에서 워크트리 · 자기 데이터 폴더 · 시험 서버로. 출력은 PR 본문에 | ⛔ | — |
 | 473 | 레인(질문 5) | PR1 short, PR2 ~ PR7 full(이유는 §5) | ⛔ | — |
 
-결정 페이지에서 오너에게 물을 질문은 다섯이다. 질문마다 첫째 답(a)이 기본값이고 이 계획의 추천이다.
+결정 페이지에서 오너에게 물을 질문은 여섯이다. 질문마다 첫째 답(a)이 기본값이고 이 계획의 추천이다.
 
 | 질문 | 답 | 그러면 생기는 일 |
 |---|---|---|
@@ -727,8 +742,35 @@ dev 에서 main 으로 가는 PR 을 내기 전의 점검은 메인 세션의 �
 | 4 | c. rcm 이 없는 가상 머신 | 쓰는 PC 와 섞이지 않는다. 가상 머신 준비가 필요하다 |
 | 5. 레인(473) | a. PR1 만 short, 나머지 full | §5 의 이유대로 |
 | 5 | b. 전부 full | PR1 에도 실기 · 엣지 감사가 붙는다. 부르는 코드가 없어 돌릴 것이 적다 |
+| 6. Windows 에서 어디까지(448) | a. Windows 11 의 워커와 클라이언트만 | 맥미니 역할은 계속 macOS · Linux 가 한다. `rcm-ci` 같은 셸 스크립트 검사는 WSL2 워커가 받는다 |
+| 6 | b. 코디네이터까지 | DB · 잠금 · 서비스를 따로 설계해야 한다. 새 명세가 필요하다 |
 
 ## 12. 격리 반박에서 바뀐 것
+
+### 1라운드 표
+
+검증자 A 와 B 가 1판을 따로 읽었다. A 는 HIGH 0 · MED 5 · LOW 5, B 는 HIGH 1 · MED 4 · LOW 4 를 냈다.
+
+| 지적 | 등급 | 1판 | 2판 |
+|---|---|---|---|
+| B1 · B2 | HIGH · MED | `[[tools]]` 에 `windows` 키를 더한다. 그 키를 거절하는 시험이 있고 문서와 예시를 맡은 PR 이 없다 | 키를 더하지 않는다. `any` 만 쓴다(결정 470 · NW70) |
+| A1 · B3 | MED | `runner-abandon-leaves-group` 의 앵커를 고쳐야 한다 | 그 앵커는 SIGTERM 이라 고칠 것이 없다(§4.1 · §5 · R11) |
+| A2 | MED | git 과 doctor 프로브의 시한 처리가 빠졌다 | F33 · §4.5 · §4.8 · NW74 |
+| A3 | MED | 클라이언트가 정션을 따라 밖의 파일을 보낼 수 있다 | §4.5 · NW75 · 변이 하나 |
+| A4 · B5 | MED | 요청보다 좁힌 범위가 추천으로만 있거나 §11 에 없다 | 결정 448 을 ⛔ 로 올리고 질문 6 을 더했다 |
+| A5 | MED | 짝짓기 없는 `rcm setup` 이 쓴 설정을 보는 행이 없다 | NW76(PR7) |
+| B4 | MED | `OpenProcess` 의 다른 오류를 정하지 않았다 | 모름으로 정했다(§4.3 · NW72 · NW73 · 변이 하나) |
+| A6 | LOW | 짝짓기 상태 파일의 읽는 쪽이 빠졌다 | F9 · §4.6 |
+| A7 · B7 | LOW | NW29 가 PR7 에 있다 | PR2 로 옮겼다 |
+| A8 | LOW | 관찰하기 어려운 문구 | NW12 · NW59 · NW69 · NW71 을 고쳤다. NW8 은 그대로 둔다. 거짓과 모름을 둘 다 「안 사라짐」으로 다루기 때문이다. NW9 는 멈춤 순서 하나를 보는 행이라 나누지 않았다 |
+| A9 | LOW | doctor 의 다른 리눅스 가지 | §4.8 |
+| A10 | LOW | R5 와 §4.8 의 말이 다르다 | R5 를 맞췄다 |
+| B6 | LOW | 모든 OS 에서 바뀌는 경로 지우기가 §5 에 없다 | §5 에 적었다 |
+| B8 | LOW | 변이가 없는 규칙 | NW50 · NW68 의 변이를 더했다. `단위(win)` 행은 macOS 변이가 잡지 못해 더하지 않았다(§7.2) |
+| B9 | LOW | PR1 의 short 추천이 레인 조건의 글자와 다르다 | 바꾸지 않았다. 질문 5 로 오너가 정한다 |
+
+A 의 「모름」 둘 가운데 형제 PR 은 메인 세션이 있는 것을 확인했고 §1.1 의 줄 범위는 B 가 확인했다. B 의 「모름」(F1)은 이
+sha 의 패키지 모듈을 Windows 의 Python 3.12 로 하나씩 import 해서 확인했다. 실패한 모듈은 F1 의 넷뿐이었다.
 
 ### 1판 표 (scenario-author 의 표에서 바뀐 것)
 
