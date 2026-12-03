@@ -9,21 +9,6 @@ Ctrl-C 는 detach — 잡은 계속 돌고 `rcm wait --job ID` / `rcm cancel ID`
 
 from __future__ import annotations
 
-import sys
-
-# 네이티브 Windows 는 범위 밖이다(PLAN.md 「범위 밖」, README 「Windows is out of scope」). 아래
-# import 가 `submissions` 의 `fcntl` 에서 traceback 으로 죽기 전에 WSL 로 가라는 한 줄과 사용
-# 오류(2)로 멈춘다(WW1, 2026-11-26 격리 검사). 콘솔 스크립트는 이 모듈을 import 하며 시작한다.
-# 문장은 `if` 안에 둔다: 대입문이 import 앞에 있으면 E402 다. 같은 글이 아래 `NATIVE_WINDOWS_HINT`
-# 이고, tests/test_windows_wsl_hints.py 가 둘이 같은지 본다.
-if sys.platform == "win32":
-    sys.stderr.write(
-        "rcm: native Windows is not supported — install and run rcm inside WSL "
-        "(see docs/usage.md «Windows (WSL)»)\n"
-    )
-    sys.stderr.flush()
-    raise SystemExit(2)
-
 import argparse
 import contextlib
 import dataclasses
@@ -56,7 +41,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
+from remote_ci_monitor import (
+    SCHEMA_VERSION,
+    __version__,
+    follow,
+    submissions,
+    winapi,
+    winfiles,
+    worker_launch,
+)
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
@@ -75,6 +68,7 @@ from remote_ci_monitor.config import (
     RELEASE_REQUIRED_ROLES,
     RELEASE_ROLES,
     ConfigError,
+    NotPrivateError,
     ReleaseProfile,
     ServerConfig,
     load_client_config,
@@ -86,6 +80,7 @@ from remote_ci_monitor.core import artifacts as art_core
 from remote_ci_monitor.core import doctor as doctor_core
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import shelf as shelf_rules
+from remote_ci_monitor.core import winrules
 from remote_ci_monitor.core.artifacts import BundleFile
 from remote_ci_monitor.core.gitref import validate_ref
 from remote_ci_monitor.core.inputs import InputError, parse_kv, validate_inputs
@@ -145,12 +140,6 @@ from remote_ci_monitor.mdns import discover
 from remote_ci_monitor.release_secrets import secrets_dir
 
 USAGE_EXIT = 2
-#: 네이티브 Windows 에서 맨 위의 `if` 가 찍는 줄과 같은 글 — 문서 잠금
-#: (tests/test_docs_windows_wsl.py)이 읽는다
-NATIVE_WINDOWS_HINT = (
-    "rcm: native Windows is not supported — install and run rcm inside WSL "
-    "(see docs/usage.md «Windows (WSL)»)"
-)
 #: 「사람이 할 일」 표식에서 돌아왔다 — 잡은 계속 돈다(M5s 결정 234). `rcm wait
 #: --return-on-action` 을 줄 때만 나온다. 실패도 「모른다」도 아니다.
 EXIT_ACTION = 4
@@ -420,9 +409,14 @@ def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str |
             finished=finished,
         )
     except OSError as e:
+        why = e.strerror or e
+        if isinstance(e, NotPrivateError):
+            # `strerror` 에 경로와 SID 가 있고 이 줄은 CI 로그에 남기 쉽다. 고치는 줄은 `rcm cancel`
+            # 이 찍는다
+            why = "the file is not private to this account; `rcm cancel` says how to fix it"
         _err(
             f"warning: the cancel token was not saved in the rcm state file "
-            f"({e.strerror or e}) — from another shell, `rcm cancel {job_id}` needs "
+            f"({why}) — from another shell, `rcm cancel {job_id}` needs "
             "--cancel-token (the --no-wait JSON carries it)"
         )
     return tok
@@ -661,7 +655,14 @@ def _client_fail(client: Client, what: str, e: ClientError) -> int:
     return EXIT_UNKNOWN
 
 
+def _json_is_utf8() -> None:
+    """JSON 은 터미널이어도 UTF-8 이다(결정 465)."""
+    if winapi.IS_WINDOWS and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
 def _print_json(obj: Any) -> None:
+    _json_is_utf8()
     print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), flush=True)
 
 
@@ -1872,7 +1873,8 @@ def cmd_cancel(args: argparse.Namespace) -> int:
     상태 파일에서는 **이 토큰**으로 낸 그 잡의 가장 최근 제출(`--submission-id` 로 특정)이다
     (M5l S5 — 다른 세션의 항목으로 넘어가는 폴백은 없다). 둘 다 없으면
     어느 쪽이 없는지 말하고 **그래도 보낸다**(키가 꺼진 서버·admin 토큰은 오늘처럼 받는다).
-    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다."""
+    비밀 자체는 어디에도 찍지 않는다. 상태 파일의 경로를 찍는 곳은 하나다: Windows 에서 그 파일을
+    남도 열 수 있어 읽지 않았을 때 고치는 `icacls` 줄(stderr)."""
     client = _client(args)
     cancel_token = getattr(args, "cancel_token", None) or None
     submission_id = getattr(args, "submission_id", None) or None
@@ -1906,6 +1908,9 @@ def cmd_cancel(args: argparse.Namespace) -> int:
             f"no cancel token for job #{args.job}: {which} and no --cancel-token — "
             "sending the cancel without one"
         )
+        refused = submissions.refusal()
+        if refused is not None:
+            _info(f"the rcm state file was not read: {refused}")
     try:
         resp = client.cancel(args.job, cancel_token=cancel_token)
     except ClientError as e:
@@ -2307,7 +2312,18 @@ def _shelf_entries(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
             raise _ShelfGetError(
                 EXIT_UNKNOWN, f"the shelf lists an unsafe path {path!r} — nothing was written"
             )
+        # mutcheck: win-shelf-name-unchecked
+        if winapi.IS_WINDOWS and (problem := winrules.path_problem(path)):
+            raise _ShelfGetError(
+                EXIT_UNKNOWN,
+                f"Windows cannot hold {path!r} from the shelf: {problem} — nothing was written",
+            )
         out[path] = f
+    if winapi.IS_WINDOWS and (pair := winrules.first_collision(out)):
+        raise _ShelfGetError(
+            EXIT_UNKNOWN,
+            f"{pair[0]!r} and {pair[1]!r} are one file on Windows — nothing was written",
+        )
     return out
 
 
@@ -2534,7 +2550,7 @@ def _shelf_get_into(
         for path in sorted(wanted):
             dest = out_root / path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(files / path, dest)
+            (winfiles.replace if winapi.IS_WINDOWS else os.replace)(files / path, dest)
         return len(wanted)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -2944,7 +2960,10 @@ def cmd_top(args: argparse.Namespace) -> int:
                 text = f"━━━ rcm · {client.server} · {label}: {e.message}\n"
                 doc = None
             else:
-                text = render(doc, tz=_local_tz())
+                tz = _local_tz()
+                if winapi.IS_WINDOWS:  # 이름을 찾은 시간대만 그 이름으로 찍는다(M5y 결정 466)
+                    tz = _tz_named(doc.get("display_timezone"))
+                text = render(doc, tz=tz)
             if args.json:
                 _print_json(doc)
                 return 0
@@ -3915,8 +3934,13 @@ def client_template(server: str) -> bytes:
 
 
 def write_private(path: Path, data: bytes, mode: int) -> None:
-    """임시 파일을 올바른 권한으로 만들고 `os.replace` — 잘못된 권한의 순간이 없다."""
+    """임시 파일을 올바른 권한으로 만들고 `os.replace` — 잘못된 권한의 순간이 없다.
+
+    Windows 는 모드 대신 접근 목록이다. 여기서 쓰는 파일은 모두 나 · SYSTEM · 관리자만 연다."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:  # mutcheck: win-init-writes-a-shared-file
+        winfiles.write_private(path, data)
+        return
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
@@ -4147,7 +4171,10 @@ def cmd_init_worker(args: argparse.Namespace) -> int:
     _info(INIT_WORKER_PAIR_FIRST)
     _info(INIT_WORKER_WITHOUT_PAIRING)
     _info(f'pool = "{pool}" — presets with that pool, and any-capable presets, can run here')
-    _info("then: `rcm init worker --service-file <path>` writes a service file that runs it")
+    if winapi.IS_WINDOWS:
+        _info("`rcm setup --role worker` also writes the task file that starts it at boot")
+    else:
+        _info("then: `rcm init worker --service-file <path>` writes a service file that runs it")
     return 0
 
 
@@ -4178,6 +4205,11 @@ def cmd_init(args: argparse.Namespace) -> int:
         _info(
             "next: edit the [[presets]] in that file, then `rcm token add <client-name>` "
             "and `rcm serve`"
+        )
+    elif winapi.IS_WINDOWS:
+        _info(
+            'next: put token = "<token from rcm token add>" in that file, or set RCM_TOKEN, '
+            "then `rcm check`"
         )
     else:
         _info("next: `export RCM_TOKEN=<token from rcm token add>` then `rcm check`")
@@ -5290,6 +5322,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
+    if hasattr(signal, "SIGBREAK"):  # Windows 의 Ctrl-Break — SIGTERM 과 같은 멈춤이다
+        signal.signal(signal.SIGBREAK, _stop)  # mutcheck: win-ctrl-break-kills-the-worker
     try:
         code = worker.run()
     except WorkerFollow as e:
@@ -7136,6 +7170,8 @@ def _follow_first(execve: Any) -> int | None:
     p = follow.prescan(argv, options=_parser_options(build_parser()))
     if not follow.follows(p):
         return None
+    if winapi.IS_WINDOWS and p.command == "check" and p.check_config:
+        return None  # 아래 `_refused_on_windows` 가 거절한다 — 그 전에 서버를 찾지 않는다
     kind = follow.install_kind()
     try:
         setting, warning = follow.setting_for(no_follow=p.no_follow, environ=os.environ, kind=kind)
@@ -7191,9 +7227,48 @@ def _follow_first(execve: Any) -> int | None:
     return None
 
 
+def _refused_on_windows(args: argparse.Namespace) -> str | None:
+    """Windows 에서 안 하는 명령이면 그 문장(M5y §4.10). 코디네이터는 macOS 와 Linux 의 것이다.
+    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""
+    what = None
+    if args.command in ("serve", "token"):  # mutcheck: win-server-command-not-refused
+        what = f"rcm {args.command}"
+    elif args.command == "gc" and args.dry_run and args.config:
+        what = "rcm gc --dry-run --config"
+    elif args.command == "check" and args.config:
+        what = "rcm check --config"
+    elif args.command in ("doctor", "setup") and args.role in setup_cmd.core.SERVER_ROLES:
+        what = f"rcm {args.command} --role {args.role}"
+    elif args.command == "init" and args.init_kind == "server":
+        what = "rcm init server"
+    elif args.command == "init" and args.init_kind == "worker" and args.service_file:
+        return winrules.not_supported(
+            "rcm init worker --service-file",
+            "use rcm setup --role worker, which writes the task that starts the worker at boot",
+        )
+    return winrules.not_supported(what) if what else None
+
+
+def _windows_output() -> None:
+    """Windows 의 파이프와 파일에는 UTF-8 로 쓴다(M5y 결정 465). 기본은 그 컴퓨터의 코드 페이지라
+    `—` 하나에 명령이 예외로 끝난다. 터미널은 인코딩을 그대로 두고 못 쓰는 글자만 바꾼다."""
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue  # 창 없는 프로세스의 None 이거나 부른 프로그램이 바꿔 끼운 것
+        if not stream.isatty():
+            # mutcheck: win-pipe-keeps-the-code-page
+            stream.reconfigure(encoding="utf-8", errors="replace")
+            continue
+        stream.reconfigure(errors="replace")
+        with contextlib.suppress(OSError, ValueError):
+            winapi.enable_ansi(stream.fileno())
+
+
 def main(argv: list[str] | None = None) -> int:
     """콘솔 스크립트의 진입. 인자 목록을 넘겨 부르면(시험 · 다른 프로그램 안) 따라가지 않는다 —
     남의 프로세스를 exec 로 갈아치우면 안 된다(결정 162)."""
+    if winapi.IS_WINDOWS:
+        _windows_output()
     return _main(argv, follow_enabled=argv is None, execve=os.execve)
 
 
@@ -7219,6 +7294,10 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
             return code
     parser = build_parser()
     args = parser.parse_args(argv)
+    if winapi.IS_WINDOWS and (refused := _refused_on_windows(args)):
+        return _usage(refused)
+    if getattr(args, "json", False):
+        _json_is_utf8()  # doctor 처럼 `_print_json` 을 거치지 않는 명령도 있다
     # `rcm worker` 는 argparse 뒤에 따라간다(M5q B1) — 그때 쓸 것을 넘긴다. 인자 목록으로 부른
     # `main(argv)` 는 따라가지 않는다(결정 162)
     args.follow_enabled = follow_enabled

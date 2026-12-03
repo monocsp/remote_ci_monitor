@@ -136,6 +136,9 @@ READS = {
     """,
 }
 
+if not hasattr(os, "posix_spawn"):  # Windows
+    del READS["test_command_posix_spawn.py"]
+
 #: 문서를 읽지 않거나 읽어도 되는 시험. 모두 목록에 없거나(앞의 둘 밖) 예외라서 초록이어야 한다
 QUIET = {
     "test_docs_guide.py": """
@@ -224,15 +227,15 @@ def _project(tmp_path: Path, files: dict[str, str], listed: str | None) -> Path:
     (repo / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
     shutil.copy(ROOT / "tests" / "conftest.py", repo / "tests" / "conftest.py")
     if listed is not None:
-        (repo / "tests" / "doc_readers.txt").write_text(listed)
+        (repo / "tests" / "doc_readers.txt").write_text(listed, encoding="utf-8")
     head = "from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n"
     for name, body in files.items():
-        (repo / "tests" / name).write_text(head + textwrap.dedent(body))
+        (repo / "tests" / name).write_text(head + textwrap.dedent(body), encoding="utf-8")
     return repo
 
 
 def _pytest(repo: Path, *args: str) -> tuple[int, str]:
-    env = dict(os.environ, RCM_TEST_SLOW_SECONDS="60")
+    env = dict(os.environ, RCM_TEST_SLOW_SECONDS="60", PYTHONIOENCODING="utf-8")
     for name in ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
         env.pop(name, None)
     proc = subprocess.run(
@@ -240,7 +243,7 @@ def _pytest(repo: Path, *args: str) -> tuple[int, str]:
         cwd=repo,
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
     return proc.returncode, proc.stdout + proc.stderr

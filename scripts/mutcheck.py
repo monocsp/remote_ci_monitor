@@ -50,6 +50,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR2 확인 뒤 — `win-*` 다섯: WSL 을 여는 `bash.exe` 를 bash 로 셈 · 안 닫히는 파이프를
      레인이 기다림(`runner.py`) · `win:` 시각을 모든 OS 에서 받음 · 다른 OS 의 기록을 확인됨으로
      읽음 · 시각을 못 읽는 워커를 죽었다고 함(`remote_worker.py`)
+  M5y PR7 — `win-*` 열다섯: Windows 에서 안 하는 명령을 받음 다섯(`cli.py` · `setup.py` ·
+     `doctor.py` · `worker_launch.py`) · Ctrl-Break 를 안 받음 · 보관함의 이름을 안 봄 둘 ·
+     비밀 파일과 안내 줄 셋 · 프로브의 도구 이름(`hostsample.py`, `tests/test_win_commands.py`) ·
+     출력 인코딩 둘과 시간대 이름(`core/render_text.py`, `tests/test_win_output.py`)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -96,9 +100,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5t-c PR4 — `rcm pair` 넷(`cli.py`, `tests/test_cli_pair.py`)과 `rcm setup --pair` 여섯:
      응답 MAC 을 안 봄 · 코드를 보냄 · 형식 검사 없음 · 409 에 씀 · 옛 서버 404 를 틀린 코드로 ·
      scrypt 검사 없음(`setup.py`, §7 「변이」 · `tests/test_setup_pair.py`)
-  WW (Windows · WSL 안내) — `ww1-native-windows-not-refused`: 네이티브 Windows 에서 traceback
-     으로 죽음 · `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때 `--server` 길을
-     말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
+  WW (Windows · WSL 안내) — `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때
+     `--server` 길을 말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
      (`cli.py`, `tests/test_windows_wsl_hints.py`)
   WI (Windows 워커 설치) — `wi-service-ignores-the-pool`: 다른 풀로 짝지은 워커를 켬 ·
      `wi-aside-under-a-running-worker`: 도는 워커의 설정을 치움
@@ -5021,18 +5024,6 @@ MUTANTS = (
             "tests/test_onboarding_findings.py::"
             "test_ob3_setup_prints_the_numeric_uid_not_a_command_substitution",
             "tests/test_onboarding_findings.py::test_ob3_core_commands_take_the_uid_they_are_given",
-        ),
-    ),
-    Mutant(
-        # 네이티브 Windows 를 알아보지 못한다 — `rcm version` 부터 `submissions` 의 `import fcntl`
-        # 에서 traceback 으로 죽는다(WW1, 2026-11-26 격리 검사)
-        name="ww1-native-windows-not-refused",
-        path="src/remote_ci_monitor/cli.py",
-        old='if sys.platform == "win32":\n    sys.stderr.write(\n',
-        new='if sys.platform == "win32-never":\n    sys.stderr.write(\n',
-        tests=(
-            "tests/test_windows_wsl_hints.py::"
-            "test_ww1_native_windows_says_one_line_and_exits_2_without_a_traceback",
         ),
     ),
     Mutant(
@@ -19049,6 +19040,142 @@ MUTANTS = (
         new="",
         tests=(
             "tests/test_win_sessions.py::test_a_writer_whose_start_cannot_be_read_is_not_called_dead",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
+        # 만든다(NW30)
+        name="win-server-command-not-refused",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if args.command in ("serve", "token"):',
+        new="    if args.command in ():",
+        tests=(
+            "tests/test_win_commands.py::test_nw30_a_coordinator_command_is_refused_before_it_makes_a_file",
+        ),
+    ),
+    Mutant(
+        # 물어서 고른 코디네이터 역할을 거절하지 않는다 — 설치가 서버를 세우려 한다(§4.10)
+        name="win-chosen-server-role-not-refused",
+        path="src/remote_ci_monitor/setup.py",
+        old='    if world.platform == "win32" and role in core.SERVER_ROLES:',
+        new="    if False and role in core.SERVER_ROLES:",
+        tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
+    ),
+    Mutant(
+        # `rcm doctor` 가 스스로 찾은 코디네이터 역할을 거절하지 않는다(§4.10)
+        name="win-found-server-role-not-refused",
+        path="src/remote_ci_monitor/doctor.py",
+        old='        if PLATFORM == "win32" and role in (dc.ROLE_COORDINATOR,',
+        new="        if False and role in (dc.ROLE_COORDINATOR,",
+        tests=(
+            "tests/test_win_commands.py::test_nw30_a_role_doctor_finds_by_itself_is_refused_too",
+        ),
+    ),
+    Mutant(
+        # `implementation = "rust"` 를 거절하지 않는다 — Windows 용이 없는 바이너리를
+        # 찾는다(§4.10)
+        name="win-rust-worker-not-refused",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused\n",
+        new="    if False:\n",
+        tests=("tests/test_win_commands.py::test_nw30_the_rust_worker_is_refused",),
+    ),
+    Mutant(
+        # 거절할 `rcm check --config` 가 먼저 따라갈 서버를 찾는다
+        name="win-refused-check-asks-a-server",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if winapi.IS_WINDOWS and p.command == "check" and p.check_config:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_commands.py::test_nw30_check_config_asks_no_server_before_it_refuses",
+        ),
+    ),
+    Mutant(
+        # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
+        name="win-ctrl-break-kills-the-worker",
+        path="src/remote_ci_monitor/cli.py",
+        old="        signal.signal(signal.SIGBREAK, _stop)",
+        new="        pass",
+        tests=("tests/test_win_commands.py::test_ctrl_break_stops_a_worker_like_sigterm",),
+    ),
+    Mutant(
+        # 보관함의 이름을 안 본다 — `C:evil.txt` 가 받는 폴더 밖에 쓰인다(NW68)
+        name="win-shelf-name-unchecked",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if winapi.IS_WINDOWS and (problem := winrules.path_problem(path)):\n",
+        new="        if problem := None:\n",
+        tests=(
+            "tests/test_win_commands.py::test_nw68_a_name_windows_takes_for_something_else_is_refused",
+        ),
+    ),
+    Mutant(
+        # 대소문자만 다른 두 파일을 받는다 — 하나가 다른 하나를 말없이 덮는다
+        name="win-shelf-collision-unchecked",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if winapi.IS_WINDOWS and (pair := winrules.first_collision(out)):\n",
+        new="    if pair := None:\n",
+        tests=("tests/test_win_commands.py::test_nw68_two_names_of_one_windows_file_are_refused",),
+    ),
+    Mutant(
+        # `rcm init` 이 폴더의 접근 목록을 물려받은 파일을 쓴다 — 토큰을 남이 읽는다(NW71)
+        name="win-init-writes-a-shared-file",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if winapi.IS_WINDOWS:  # mutcheck: win-init-writes-a-shared-file\n",
+        new="    if False:\n",
+        tests=("tests/test_win_commands.py::test_nw71_init_writes_through_the_private_path",),
+    ),
+    Mutant(
+        # `rcm run` 의 경고에 상태 파일의 경로와 SID 가 들어간다 — CI 로그에 남는다
+        name="win-run-warning-names-the-account",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if isinstance(e, NotPrivateError):\n            # `strerror`",
+        new="        if False:\n            # `strerror`",
+        tests=("tests/test_win_commands.py::test_the_warning_of_run_names_no_path_and_no_account",),
+    ),
+    Mutant(
+        # `rcm cancel` 이 상태 파일을 고치는 `icacls` 줄을 말하지 않는다
+        name="win-cancel-hides-the-fix",
+        path="src/remote_ci_monitor/cli.py",
+        old='        if refused is not None:\n            _info(f"the rcm state',
+        new='        if False:\n            _info(f"the rcm state',
+        tests=("tests/test_win_commands.py::test_cancel_prints_the_line_that_fixes_the_file",),
+    ),
+    Mutant(
+        # 프로브의 도구 이름을 그대로 띄운다 — `bash` 가 WSL 을 여는 파일이 된다
+        name="win-probe-name-not-looked-up",
+        path="src/remote_ci_monitor/hostsample.py",
+        old="    tool = windows_tool(probe.argv[0], env)\n",
+        new="    tool = probe.argv[0]\n",
+        tests=("tests/test_win_commands.py::test_a_probe_does_not_take_the_wsl_launcher_for_bash",),
+    ),
+    Mutant(
+        # 파이프가 코드 페이지로 나간다 — 한국어 Windows 에서 못 쓰는 글자가 `?` 가 된다(NW66,
+        # 결정 465)
+        name="win-pipe-keeps-the-code-page",
+        path="src/remote_ci_monitor/cli.py",
+        old='            stream.reconfigure(encoding="utf-8", errors="replace")',
+        new='            stream.reconfigure(errors="replace")',
+        tests=("tests/test_win_output.py::test_nw66_a_pipe_gets_every_character",),
+    ),
+    Mutant(
+        # 터미널의 `--json` 이 코드 페이지로 나간다(결정 465)
+        name="win-json-keeps-the-code-page",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if winapi.IS_WINDOWS and hasattr(sys.stdout, "reconfigure"):\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_output.py::test_nw24_json_on_a_terminal_is_utf_8_too",
+            "tests/test_win_output.py::test_the_json_of_doctor_on_a_terminal_is_utf_8_too",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 시각에 서버의 시간대 이름을 붙인다(NW26, 결정 466)
+        name="win-zone-label-of-server",
+        path="src/remote_ci_monitor/core/render_text.py",
+        old='    if winapi.IS_WINDOWS and getattr(tz, "key", None) != tzname:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_output.py::test_nw26_an_unknown_zone_is_the_local_time_and_says_so",
         ),
     ),
 )

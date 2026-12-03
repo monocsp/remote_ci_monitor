@@ -12,6 +12,7 @@ from datetime import datetime, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from remote_ci_monitor import winapi
 from remote_ci_monitor.core import artifacts as _art
 from remote_ci_monitor.core.model import (
     ACTION_IRREVERSIBLE_HOLD,
@@ -484,6 +485,8 @@ def _tz_from(status: dict[str, Any], tz: tzinfo | None) -> tzinfo | None:
         try:
             return ZoneInfo(name)
         except Exception:  # noqa: BLE001 — 이름이 틀려도 렌더는 멈추지 않는다(UTC 로)
+            if winapi.IS_WINDOWS:  # 시간대 목록이 없는 OS 다 — 이 컴퓨터의 시각으로(M5y 결정 466)
+                return datetime.now().astimezone().tzinfo
             return None
     return None
 
@@ -1335,6 +1338,9 @@ def render(
         wtxt += f" · pools {len(pools)} · {running} running · {waiting} waiting"
     clock = fmt_clock(status.get("generated_at"), tz)
     tzname = status.get("display_timezone") or "local"
+    # mutcheck: win-zone-label-of-server
+    if winapi.IS_WINDOWS and getattr(tz, "key", None) != tzname:
+        tzname = "local"
     out = [f"━━━ rcm · {name} · {clock} {tzname} · {wtxt}"]
     if server.get("notify_failures"):
         out.append(f"  notify failures {server['notify_failures']} · see the server log")

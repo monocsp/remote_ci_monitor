@@ -448,21 +448,27 @@ def _in_checkout(raw: object, cwd: str | None = None) -> str | None:
     if isinstance(raw, int) or not isinstance(raw, (str, bytes, os.PathLike)):
         return None
     path = os.fsdecode(os.fspath(raw))
-    if not path.startswith(os.sep):
+    if os.name == "nt" or not os.path.isabs(path):  # Windows 의 `\x` 에는 드라이브가 없다
         try:
             path = os.path.join(cwd or os.getcwd(), path)
         except FileNotFoundError:  # 시험이 지운 폴더에 서 있다 — 레포가 아니다
             return None
     path = os.path.normpath(path)
-    for root in _DOC_ROOTS:
-        if path == root:
+    # 목록과 문서의 정의는 `/` 로 적는다. Windows 는 `\` 로 잇고 대소문자를 가리지 않는다.
+    # macOS 와 Linux 에서는 `normcase` 도 `replace` 도 글자를 바꾸지 않는다
+    folded = os.path.normcase(path)
+    for root in map(os.path.normcase, _DOC_ROOTS):
+        if folded == root:
             return "."
-        if path.startswith(root + os.sep):
-            return path[len(root) + 1 :]
+        if folded.startswith(root + os.sep):
+            return path[len(root) + 1 :].replace(os.sep, "/")
     return None
 
 
 def _words(argv: object) -> list[str]:
+    if os.name == "nt" and isinstance(argv, str):
+        # Windows 의 `subprocess` 는 말들을 한 줄로 이어 알려 준다
+        return [word.strip('"') for word in re.findall(r'"[^"]*"|\S+', argv)]
     if isinstance(argv, (str, bytes, os.PathLike)):
         argv = [argv]
     return [os.fsdecode(os.fspath(a)) for a in argv]  # type: ignore[attr-defined]
