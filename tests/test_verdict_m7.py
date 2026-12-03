@@ -921,3 +921,562 @@ def test_the_cli_says_each_new_reason_with_the_numbers_the_server_sent():
     # 모르는 값은 지어내지 않는다 — 칸이 비면 `—`
     assert verdict_text("disk_short", {}, "ineligible") == "disk — free, needs —"
     assert verdict_text("script_missing", {}, "ineligible") == "script — missing"
+
+
+# ══ 2라운드 — 격리 검토 1라운드의 지적(`batch-2-in.md` §3) ═══════════════════════════════════
+# 지적 번호는 그 파일의 번호다. 시계는 주입한 것을 손으로 민다.
+
+GIB2 = 1024**3
+ALL_CODES = sorted(cap.PLACEMENT_CODES)
+
+POOLED_CASES = {
+    # 코드: (프리셋 줄, 보고의 저장소, 보고의 없는 경로, 표본을 줄까, 표본 덮어쓰기)
+    "os_mismatch": ('[presets.needs]\nos = ["linux"]\n', ["app"], [], True, {}),
+    "script_missing": ("", ["app"], [SERVER_SCRIPT], True, {}),
+    "repo_not_on_machine": ("", [], [], True, {}),
+    "needs_secrets": ("", ["app"], [], True, {}),
+    "disk_short": ("[presets.needs]\ndisk_gb = 500\n", ["app"], [], True, {}),
+    "memory_short": ("[presets.needs]\nmemory_gb = 100\n", ["app"], [], True, {}),
+    "gpu_busy": ("[presets.needs]\ngpu_max_percent = 5\n", ["app"], [], True, {}),
+    "facts_missing": ("[presets.needs]\ndisk_gb = 1\n", ["app"], [], False, {}),
+}
+
+
+def pooled_toml(code: str, extra: str) -> str:
+    argv = f'["/bin/sh", "{SERVER_SCRIPT}"]' if code == "script_missing" else '["true"]'
+    role = '\n[repos.release.presets]\nupload = "pp"\n' if code == "needs_secrets" else ""
+    return f"""
+[[presets]]
+name = "chk"
+source_modes = ["git_ref"]
+repo = "app"
+argv = ["true"]
+
+[[presets]]
+name = "pp"
+placement = "any-capable"
+source_modes = ["git_ref"]
+repo = "app"
+checks = ["chk"]
+argv = {argv}
+{extra}{role}"""
+
+
+@pytest.mark.parametrize("code", ALL_CODES)
+def test_r2_1_an_any_capable_job_placed_by_pool_is_judged_in_pool_order_checks_first(
+    tmp_path, code
+):
+    """검토 1(HIGH) — `rcm run --pool` 으로 낸 any-capable 프리셋의 잡은 풀의 잡이다. 풀의 차례로
+    판정한다: `checks` 가 먼저다. 점검이 실패한 머신은 새 코드 여덟 어느 것이 앞에 걸려도 그 잡을
+    집지 않는다(결정 520 — 풀 잡은 점검으로만 막는다). `gated` · 큐의 이유 · 제출 응답 모두."""
+    extra, repos, missing, with_sample, _ = POOLED_CASES[code]
+    s = M5nServer(tmp_path, presets=pooled_toml(code, extra), repo_url=str(tmp_path / "x.git"))
+    try:
+        gen = s.generation("build-02", pool="default")
+        facts = {"missing_tools": [], "workspace_tools": [], "missing_passthrough": []}
+        body = {
+            "chk": {**facts, "missing_paths": []},
+            "pp": {**facts, "missing_paths": list(missing)},
+        }
+        assert (
+            s.report("build-02", gen, host_key=HOST_B, extra={"presets": body, "repos": repos})[0]
+            == 200
+        )
+        if with_sample:
+            put_sample(s, "build-02")
+        # 점검이 앞서지 않는 any-capable 의 차례에서는 새 코드가 먼저 보인다
+        assert verdict_of(s, "build-02", "pp")["code"] == code
+        check = s.queued("chk", machine="build-02", git=True)
+        assert s.claimed("build-02") == check
+        assert s.finish("build-02", check, "failed", exit_code=1)[0] == 200
+        jid = s.queued("pp", git=True, pool="default")
+        status, got = s.claim("build-02")
+        assert status == 204, (code, got)  # 점검이 실패했다 — 그 워커는 풀 잡도 집지 않는다
+        assert s.store.get_job(jid).state == "queued"
+        assert s.row(jid)["reason"] == "check_failed", code
+        status, resp = s.post_job("pp", git=True, pool="default")
+        assert status == 201, resp
+        placement = resp["placement"]
+        assert placement["mode"] == "pool", placement
+        assert [b["code"] for b in placement["blocked"]] == ["check_failed"], placement
+    finally:
+        s.close()
+
+
+# ── 검토 2(HIGH, Sonnet F1) — 워커가 보낸 수 ─────────────────────────────────────────────
+
+HOSTILE = [10**400, -(10**400), -1, True, "7", float("inf"), float("nan"), 2**63, 1e308, 101]
+FIELDS = {
+    "memory.total_bytes": "memory_total_bytes",
+    "memory.used_bytes": "memory_used_bytes",
+    "disk.free_bytes": "disk_free_bytes",
+    "gpu.util_pct": "gpu_util_pct",
+}
+
+
+@pytest.mark.parametrize("bad", HOSTILE, ids=[repr(b)[:14] for b in HOSTILE])
+@pytest.mark.parametrize("field", sorted(FIELDS))
+def test_r2_2_sample_facts_drops_a_number_that_makes_no_sense_instead_of_raising(field, bad):
+    """검토 2 — 들어온 표본의 칸이 상식 밖이면(아주 큰 수 · 음수 · 불리언 · 글 · 무한 · 100 넘는
+    사용률) 그 칸만 모름(None)이다. 예외가 나서 상태 문서가 죽으면 안 된다."""
+    if bad == 101 and field != "gpu.util_pct":
+        pytest.skip("101 is a sensible byte count; only a utilisation is capped at 100")
+    group, key = field.split(".")
+    sample = HostSample(
+        name="w",
+        source="worker",
+        sampled_at=NOW,
+        interval_seconds=5.0,
+        os="darwin",
+        memory={"total_bytes": 24 * GIB2, "used_bytes": 8 * GIB2},
+        disk={"free_bytes": 100 * GIB2},
+        gpu={"util_pct": 10.0},
+    )
+    doc = {
+        "memory": dict(sample.memory or {}),
+        "disk": dict(sample.disk or {}),
+        "gpu": dict(sample.gpu or {}),
+    }
+    doc[group][key] = bad
+    hostile = replace(sample, memory=doc["memory"], disk=doc["disk"], gpu=doc["gpu"])
+    facts = cap.sample_facts(hostile)
+    assert getattr(facts, FIELDS[field]) is None, (field, bad)
+    # 다른 칸은 그대로다
+    others = {k: v for k, v in FIELDS.items() if k != field}
+    assert all(getattr(facts, a) is not None for a in others.values())
+
+
+@pytest.mark.parametrize("bad", [5, True, ["x"], None])
+def test_r2_2_a_non_text_os_is_unknown(bad):
+    sample = HostSample(name="w", source="worker", sampled_at=NOW, interval_seconds=5.0, os=bad)
+    assert cap.sample_facts(sample).os is None
+
+
+def test_r2_2_the_sample_reader_discards_an_absurd_number_as_unknown():
+    """들어오는 자리(`hostparse.sample_from_json`) — 말이 되는 범위 밖의 바이트 수 · 사용률은 모름
+    (None)으로 버린다. 표본 전체를 버리지 않고, 수가 아닌 값(NaN · 불리언)은 전부터 거절이다."""
+    from datetime import timedelta  # noqa: F401  (표본 시각은 서버가 정한다)
+
+    from remote_ci_monitor.core.hostparse import sample_from_json
+
+    doc = {
+        "interval_seconds": 5,
+        "os": "darwin",
+        "memory": {"total_bytes": 10**400, "used_bytes": -5},
+        "disk": {"free_bytes": 2**64},
+        "gpu": {"util_pct": 1000},
+        "cpu": {"busy": 12.5},
+    }
+    got = sample_from_json(doc, name="w", source="worker", sampled_at=NOW)
+    assert got.memory == {"total_bytes": None, "used_bytes": None}
+    assert got.disk == {"free_bytes": None}
+    assert got.gpu == {"util_pct": None}
+    assert got.cpu == {"busy": 12.5}
+    with pytest.raises(ValueError):
+        sample_from_json(
+            {"memory": {"total_bytes": float("nan")}}, name="w", source="worker", sampled_at=NOW
+        )
+
+
+def hostile_heartbeat(srv: M5nServer, **sample: Any):
+    doc = {"interval_seconds": 5, "os": "darwin"}
+    doc.update(sample)
+    return srv.heartbeat("build-02", host_sample=doc)
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        {"gpu": {"util_pct": 10**400}},
+        {"disk": {"free_bytes": -(10**400)}},
+        {"memory": {"total_bytes": 10**400, "used_bytes": 10**400}},
+        {"gpu": {"util_pct": 10**308}, "disk": {"free_bytes": 10**308}},
+    ],
+)
+def test_r2_2_a_huge_number_in_a_heartbeat_sample_does_not_break_the_status_documents(srv, sample):
+    """검토 2 · Sonnet F1(HIGH) — 아주 큰 수가 든 표본이 와도 `/api/machines` · `/api/status` 는 200
+    이다(500 이면 `rcm run` · `rcm top` 이 서버를 못 읽는다). 그 값이 필요한 프리셋만 모름이다."""
+    report_worker(srv)
+    assert hostile_heartbeat(srv, **sample)[0] == 200
+    for path in ("/api/machines", "/api/status"):
+        status, doc = srv.req("GET", path, token="alice")
+        assert status == 200, (path, doc)
+    v = verdict_of(srv, "build-02", "needy")
+    assert v["code"] == "facts_missing", v
+    assert verdict_of(srv, "build-02", "plain")["state"] == "eligible"
+
+
+def test_r2_2_a_verdict_that_fails_makes_only_that_preset_unknown_and_the_document_goes_out(
+    srv, monkeypatch
+):
+    """검토 2 — 한 워커의 한 프리셋 판정이 예외를 내면 그 프리셋만 모름이다. 머신 목록 · 상태 문서는
+    나가고 나머지 프리셋의 판정은 그대로다(`capabilities._guarded` 와 같은 방식)."""
+    report_worker(srv)
+    real = cap.verdict
+
+    def broken(preset, *args, **kw):
+        if preset.name == "needy":
+            raise OverflowError("boom")
+        return real(preset, *args, **kw)
+
+    monkeypatch.setattr(cap, "verdict", broken)
+    for path in ("/api/machines", "/api/status"):
+        assert srv.req("GET", path, token="alice")[0] == 200, path
+    assert verdict_of(srv, "build-02", "needy")["state"] == "unknown"
+    assert verdict_of(srv, "build-02", "plain")["state"] == "eligible"
+    assert srv.claim("build-02")[0] == 204  # 일이 없다 — 예외 없이 끝난다
+
+
+# ── 검토 3 — `[presets.needs]` 의 위 값 ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "needs, key",
+    [
+        ({"disk_gb": float("inf")}, "disk_gb"),
+        ({"memory_gb": float("inf")}, "memory_gb"),
+        ({"disk_gb": 1e400}, "disk_gb"),
+        ({"disk_gb": 1_000_001}, "disk_gb"),
+        ({"memory_gb": 1_000_001}, "memory_gb"),
+        ({"gpu_max_percent": float("inf")}, "gpu_max_percent"),
+    ],
+)
+def test_r2_3_needs_numbers_have_an_upper_bound_and_must_be_finite(needs, key):
+    """검토 3 — 유한하고 말이 되는 위 값이 있다(디스크 · 메모리는 1,000,000 GiB, 한 컴퓨터가 가질 수
+    없는 크기다). 어기면 프리셋과 열쇠를 댄 `ConfigError` — `Infinity` 가 JSON 에 실리지 않는다."""
+    with pytest.raises(ConfigError) as e:
+        parse_preset({"name": "p", "argv": ["true"], "needs": needs})
+    assert "preset 'p'" in str(e.value) and key in str(e.value)
+
+
+def test_r2_3_the_upper_bound_itself_is_accepted():
+    p = parse_preset(
+        {"name": "p", "argv": ["true"], "needs": {"disk_gb": 1_000_000, "memory_gb": 1_000_000}}
+    )
+    assert p.needs.disk_gb == 1_000_000
+
+
+# ── 검토 4 — 워커가 보낸 글의 제어 글자 ──────────────────────────────────────────────────
+
+
+def test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters():
+    dirty = "darwin\x1b]0;PWNED\x07"
+    sample = HostSample(name="w", source="worker", sampled_at=NOW, interval_seconds=5.0, os=dirty)
+    facts = cap.sample_facts(sample)
+    assert facts.os is not None and "\x1b" not in facts.os and "\x07" not in facts.os
+    p = preset(needs=Needs(os=("linux",)))
+    v = judge(p, inputs=with_inputs(sample=facts))
+    assert v.code == "os_mismatch" and "\x1b" not in json.dumps(v.detail, ensure_ascii=False)
+    assert all(ord(ch) >= 32 for ch in v.detail["have"])
+
+
+def test_r2_4_no_control_character_reaches_the_machines_document(srv):
+    report_worker(srv)
+    assert hostile_heartbeat(srv, os="darwin\x1b]0;PWNED\x07")[0] == 200
+    text = json.dumps(srv.machines_doc(), ensure_ascii=False)
+    assert "\\u001b" not in text and "\\u0007" not in text and "\x1b" not in text
+
+
+# ── 검토 5 — `render_text` 의 겹친 정의 ──────────────────────────────────────────────────
+
+
+def test_r2_5_render_text_defines_no_function_twice():
+    """새 함수가 옛 함수의 이름을 가려 `rcm top` 의 메모리 줄이 `2.1e+10 GB` 가 됐다. 같은 파일에
+    같은 이름의 `def` 가 둘 있으면 빨갛다."""
+    import ast
+    from pathlib import Path
+
+    import remote_ci_monitor.core.render_text as rt
+
+    tree = ast.parse(Path(rt.__file__).read_text(encoding="utf-8"))
+    names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+    assert sorted({n for n in names if names.count(n) > 1}) == []
+
+
+# ── 검토 6 — `held_by_load` 는 저절로 풀리는 이유만 ────────────────────────────────────────
+
+
+def note(code: str, **detail: Any):
+    from remote_ci_monitor.core.model import PlacementNote
+
+    state = "unknown" if code == "report_missing" else "ineligible"
+    return PlacementNote("w" + code, "n" + code, state, code, detail)
+
+
+def test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load():
+    from remote_ci_monitor.capabilities import CapabilitiesMixin
+
+    why = CapabilitiesMixin._why_none
+    assert why([note("memory_short", need_gb=8, free_gb=3.1)]) == "held_by_load"
+    assert why([note("gpu_busy", max=50, util=99)]) == "held_by_load"
+    # GPU 가 없음 · 필요한 메모리가 그 컴퓨터의 전체보다 큼은 저절로 풀리지 않는다
+    assert why([note("gpu_busy", max=50, util=None, note="no_gpu")]) == "no_capable_machine"
+    assert (
+        why([note("memory_short", need_gb=500, free_gb=3.1, exceeds_total=True)])
+        == "no_capable_machine"
+    )
+    # 사람이 할 일이 있는 다른 컴퓨터의 `check_failed` 가 앞선다
+    mixed = [
+        note("memory_short", need_gb=8, free_gb=3.1),
+        note("check_failed", check="c", job_id=3),
+    ]
+    assert why(mixed) == "check_failed"
+
+
+def test_r2_6_a_memory_need_above_the_machines_total_says_so_in_the_detail(srv):
+    report_worker(srv)
+    put_sample(srv, "build-02", memory={"total_bytes": 4 * GIB2, "used_bytes": 1 * GIB2})
+    v = verdict_of(srv, "build-02", "needy")
+    assert v["code"] == "memory_short" and v["detail"].get("exceeds_total") is True
+    jid = srv.queued("needy")
+    assert srv.row(jid)["reason"] == "no_capable_machine"
+    # 전체는 충분한데 지금만 모자라면 이 키가 없다 — 스스로 풀린다
+    put_sample(srv, "build-02", memory={"total_bytes": 24 * GIB2, "used_bytes": 20 * GIB2})
+    v = verdict_of(srv, "build-02", "needy")
+    assert v["code"] == "memory_short" and "exceeds_total" not in v["detail"]
+
+
+def test_r2_6_the_no_gpu_job_stays_no_capable_machine(srv):
+    report_worker(srv)
+    put_sample(srv, "build-02", gpu=None, gpu_note_code="no_gpu", gpu_note="none")
+    jid = srv.queued("needy")
+    assert srv.row(jid)["reason"] == "no_capable_machine"
+
+
+def test_r2_6_a_held_by_load_row_names_the_machines_reason_in_the_cli():
+    from remote_ci_monitor.core.render_text import _plain_reason_text
+
+    row = {
+        "reason": "held_by_load",
+        "state": "queued",
+        "placement_detail": [
+            {
+                "worker": "w",
+                "display_name": "linux-01",
+                "state": "ineligible",
+                "code": "memory_short",
+                "detail": {"need_gb": 8, "free_gb": 3.1},
+            }
+        ],
+    }
+    out = _plain_reason_text(row)
+    assert out.startswith("held by load") and "linux-01: memory 3.1 GB free, needs 8 GB" in out, out
+
+
+def test_r2_6_rcm_run_says_held_by_load_not_no_capable_machine(capsys):
+    from remote_ci_monitor import cli
+
+    resp = {
+        "placement": {
+            "mode": "any-capable",
+            "eligible_now": [],
+            "blocked": [
+                {"worker": "w", "code": "memory_short", "detail": {"need_gb": 8, "free_gb": 3.1}}
+            ],
+        }
+    }
+    cli._no_capable_line("gate", resp)
+    err = capsys.readouterr().err
+    assert "held by load" in err and "no capable machine" not in err, err
+    hard = {
+        "placement": {
+            "mode": "any-capable",
+            "eligible_now": [],
+            "blocked": [
+                {
+                    "worker": "w",
+                    "code": "os_mismatch",
+                    "detail": {"need": ["darwin"], "have": "linux"},
+                }
+            ],
+        }
+    }
+    cli._no_capable_line("gate", hard)
+    assert "no capable machine" in capsys.readouterr().err
+
+
+def test_r2_8_a_job_pinned_with_machine_gets_no_capable_machine_warning(srv):
+    """제출 응답의 `placement.mode` 는 그 잡이 실제로 놓이는 배치다 — `--machine` 으로 낸 잡은 풀의
+    잡이라 `pool` 이고, CLI 는 그것에 「돌 수 있는 머신 없음」을 붙이지 않는다."""
+    report_worker(srv)
+    put_sample(srv, "build-02", os="linux")
+    status, resp = srv.post_job("needy", token="admin", machine="build-02")
+    assert status == 201 and resp["placement"]["mode"] == "pool", resp
+    status, resp = srv.post_job("needy")
+    assert resp["placement"]["mode"] == "any-capable", resp
+
+
+# ── 검토 7 — 워커의 `rcm doctor` ─────────────────────────────────────────────────────────
+
+
+def doctor_row(entry_extra: dict[str, Any], facts_extra: dict[str, Any]):
+    from remote_ci_monitor.core import doctor as dc
+
+    entry = {
+        "name": "gate",
+        "requires": [],
+        "placement": "any-capable",
+        "pool": "default",
+        "pools": [],
+        "checks": [],
+        **entry_extra,
+    }
+    facts = {"missing_tools": [], "workspace_tools": [], **facts_extra}
+    return dc.classify_preset(
+        entry, facts, pool="default", accept_any=True, hints={}, os_name="linux", unreachable={}
+    )
+
+
+def test_r2_7_doctor_does_not_call_a_preset_ready_when_a_script_is_missing_here():
+    from remote_ci_monitor.core import doctor as dc
+
+    row = doctor_row({"paths": ["/Users/me/x.sh"]}, {"missing_paths": ["/Users/me/x.sh"]})
+    assert row.applies == dc.APPLIES_NOT_COMING and row.code == "script_missing", row
+    assert "x.sh" in (row.warn or "") and "/Users/me" not in (row.warn or "")
+    ready = doctor_row({"paths": ["/bin/sh"]}, {"missing_paths": []})
+    assert ready.applies == dc.APPLIES_CAPABLE and ready.state == dc.READY
+
+
+def test_r2_7_doctor_does_not_call_a_git_ref_preset_ready_without_its_repo():
+    from remote_ci_monitor.core import doctor as dc
+
+    entry = {"source_modes": ["git_ref"], "repo": "rcm"}
+    row = doctor_row(entry, {"repos": ["app"]})
+    assert row.applies == dc.APPLIES_NOT_COMING and row.code == "repo_not_on_machine", row
+    assert doctor_row(entry, {"repos": ["app", "rcm"]}).state == dc.READY
+    # 서버나 이 판이 말하지 않은 칸은 준비됨을 막지 않는다(모름은 거절이 아니다)
+    assert doctor_row(entry, {}).state == dc.READY
+    assert (
+        doctor_row({"source_modes": ["tree", "git_ref"], "repo": "rcm"}, {"repos": []}).state
+        == dc.READY
+    )
+
+
+def test_r2_7_the_worker_doctor_reads_paths_and_the_repos_it_has():
+    """`rcm doctor` 의 명세 읽기가 `paths` · `source_modes` · `repo` 를 판정 쪽으로 넘긴다."""
+    from remote_ci_monitor import doctor as wd
+
+    spec = {
+        "generation": "g1",
+        "presets": [
+            {
+                "name": "gate",
+                "requires": [],
+                "env_passthrough": [],
+                "env": {},
+                "placement": "any-capable",
+                "pool": "default",
+                "pools": [],
+                "checks": [],
+                "source_modes": ["git_ref"],
+                "repo": "rcm",
+                "paths": ["/bin/sh"],
+                "unreachable_checks": [],
+            }
+        ],
+    }
+    parsed = wd.parse_spec(spec)
+    entry = parsed.presets[0].entry()
+    assert entry["paths"] == ["/bin/sh"]
+    assert entry["source_modes"] == ["git_ref"] and entry["repo"] == "rcm"
+
+
+# ── 낮은 지적(`batch-2-in.md` §3 의 8) ───────────────────────────────────────────────────
+
+
+def test_r2_8_a_disabled_or_missing_gpu_sampler_is_unknown_not_no_gpu():
+    """검토 4(LOW) — `[host] gpu = "off"`(note `disabled`) 와 nvidia-smi 가 없는 Linux(`no_sampler`)
+    는 GPU 가 없다는 뜻이 아니다. 그 표본은 `gpu_busy` 가 아니라 `facts_missing` 이다."""
+    p = preset(needs=Needs(gpu_max_percent=50))
+    off = HostSample(
+        name="w",
+        source="worker",
+        sampled_at=NOW,
+        interval_seconds=5.0,
+        gpu_note="disabled",
+        gpu_note_code="no_gpu",
+    )
+    v = judge(p, inputs=with_inputs(sample=cap.sample_facts(off)))
+    assert (v.code, v.detail) == ("facts_missing", {"facts": ["gpu"]})
+    nosmi = replace(off, gpu_note="nvidia-smi not found", gpu_note_code="no_sampler")
+    assert judge(p, inputs=with_inputs(sample=cap.sample_facts(nosmi))).code == "facts_missing"
+    none = replace(off, gpu_note="no GPU", gpu_note_code="no_gpu")
+    assert judge(p, inputs=with_inputs(sample=cap.sample_facts(none))).code == "gpu_busy"
+
+
+def test_r2_8_a_worker_with_many_repos_is_not_cut_at_64():
+    from remote_ci_monitor.capabilities import report_from_json
+
+    names = [f"repo{i}" for i in range(100)]
+    body = {"generation": GEN, "host_key": "a1f3c9d2e4b5a6f7", "repos": names, "presets": {}}
+    rep = report_from_json(
+        "w", body, generation=GEN, preset_names=set(), probe_names=set(), previous=None, now=NOW
+    )
+    assert rep.repos == tuple(names)
+
+
+def test_r2_8_a_path_the_report_never_answered_is_unknown_not_present():
+    """검토 6(LOW) — 보고가 답한 경로 목록(`asked_paths`)과 지금 명세의 목록이 다르면 새로 늘어난
+    경로는 「없다고 답하지 않음」이 아니라 모름이다."""
+    p = preset(argv=(SCRIPT, "/opt/b.sh"))
+    facts = cap.PresetFacts(missing_paths=(), asked_paths=(SCRIPT,))
+    v = judge(p, report(facts), inputs=with_inputs(paths=(SCRIPT, "/opt/b.sh")))
+    assert (v.state, v.code, v.detail) == (cap.UNKNOWN, "facts_missing", {"facts": ["paths"]})
+    same = cap.PresetFacts(missing_paths=(), asked_paths=(SCRIPT, "/opt/b.sh"))
+    assert judge(p, report(same), inputs=with_inputs(paths=(SCRIPT, "/opt/b.sh"))).code == "ok"
+
+
+def test_r2_8_a_trailing_slash_path_keeps_a_readable_name():
+    p = preset(argv=("/opt/data/",))
+    facts = cap.PresetFacts(missing_paths=("/opt/data/",))
+    v = judge(p, report(facts), inputs=with_inputs(paths=("/opt/data/",)))
+    assert v.detail == {"names": ["data"]}
+
+
+def test_r2_8_one_byte_short_is_shown_rounded_down():
+    p = preset(needs=Needs(disk_gb=20, memory_gb=8))
+    v = judge(p, inputs=with_inputs(sample=sample(disk_free_bytes=20 * GIB - 1)))
+    assert v.detail["free_gb"] == 19.9, v.detail
+    v = judge(
+        p,
+        inputs=with_inputs(
+            sample=sample(memory_total_bytes=24 * GIB, memory_used_bytes=24 * GIB - 8 * GIB + 1)
+        ),
+    )
+    assert v.code == "memory_short" and v.detail["free_gb"] == 7.9, v.detail
+
+
+def test_r2_8_a_negative_zero_never_prints():
+    from remote_ci_monitor.core.render_text import verdict_text
+
+    assert (
+        verdict_text("disk_short", {"need_gb": 20, "free_gb": -0.0}, "ineligible")
+        == "disk 0 GB free, needs 20 GB"
+    )
+
+
+# ── 제안 9 — 상태를 읽거나 claim 할 때마다 파일 시스템을 보지 않는다 ─────────────────────────
+
+
+def test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths(srv, monkeypatch):
+    """경로의 있음은 재는 루프(`measure_capabilities`)와 설정 다시 읽기에서만 본다 — 멈춘 네트워크
+    폴더가 claim · 상태를 막지 않게."""
+    srv.app.measure_capabilities()
+    report_worker(srv)
+    seen: list[str] = []
+    real = os.path.exists
+
+    def watch(path):
+        if str(path) == SERVER_SCRIPT:
+            seen.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(os.path, "exists", watch)
+    srv.queued("scripted")
+    srv.claim("build-02")
+    srv.machines_doc()
+    srv.req("GET", "/api/status", token="alice")
+    srv.spec("build-02")
+    assert seen == [], "the path was looked up while serving a request"
+    srv.app.measure_capabilities()
+    assert seen, "the measuring loop must look the paths up"

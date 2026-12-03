@@ -225,6 +225,7 @@ class M5nServer(WorkerServer):
         machine: Any = None,
         git: bool | None = None,
         ref: str = GIT_SHA,
+        pool: str | None = None,
     ):
         """제출 한 번. git_ref 프리셋(simcheck)은 40 hex ref 로 — 원격을 안 부른다."""
         git = preset == "simcheck" if git is None else git
@@ -249,6 +250,8 @@ class M5nServer(WorkerServer):
         }
         if machine is not None:
             body["machine"] = machine
+        if pool is not None:  # `rcm run --pool` — any-capable 프리셋도 이 풀의 잡이 된다
+            body["pool"] = pool
         return self.req("POST", "/jobs", token=token, json_body=body)
 
     def queued(self, preset: str, **kw: Any) -> int:

@@ -127,6 +127,9 @@ class PresetFacts:
     #: M7 — 워커가 없다고 보고한 절대 경로(명세의 `paths` 가운데). None = 워커가 그 칸을 안 보냈다
     #: (옛 워커) — 「없음」이 아니라 「모름」이다
     missing_paths: tuple[str, ...] | None = None
+    #: M7 — 그 보고가 답한 경로 목록(서버가 받을 때 명세의 `paths` 로 적는다). None = 모른다(옛 값).
+    #: 지금 명세의 목록과 다르면 늘어난 경로는 「없다고 답하지 않음」이 아니라 모름이다
+    asked_paths: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
