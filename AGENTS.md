@@ -63,14 +63,16 @@ status `rcm/ci`, which the build machine's rcm job `rcm-ci` posts. The build mac
 same-repository pull request or to `dev` and posts `queued`; merge (with `tools/merge_pr.py`) only
 when `rcm/ci` is green. If no `rcm/ci` status shows up on the head after two minutes, submit it by
 hand — `rcm run rcm-ci --source git_ref --ref <branch> --no-wait` (a second submission of the same
-commit joins the first) — and say so in the PR. The job compares the commit with its latest green
-ancestor: the same files run gitleaks only, a change to documents only runs a short check, and
-anything else or any doubt runs every step (so does `-f plan=full` on that command). Seven days after
-the last run of every step, every step runs again; and the tool that decides, `tools/ci_plan.py`, is
-taken from `origin/dev`, so a pull request cannot judge itself. **A test that reads a document goes in
-`tests/test_docs_*.py` or gets a line in `tests/doc_readers.txt`**, or the short check would miss it;
-`tests/conftest.py` fails one that has neither. The table, what the guard cannot see and the owner's
-install command are in `CONTRIBUTING.md` (What `rcm/ci` runs). `main` also requires `main-from-dev-only` (`pr-policy.yml`); renaming
+commit joins the first) — and say so in the PR. Once the owner has installed the script and the
+preset input (`CONTRIBUTING.md`, What `rcm/ci` runs; until then every step runs each time and
+`-f plan=full` is refused), the job compares the commit with its latest green ancestor: the same
+files run gitleaks only, a change to documents only runs a short check, and anything else or any
+doubt runs every step (so does `-f plan=full` on that command). Seven days after the last run of
+every step, every step runs again; and the tool that decides, `tools/ci_plan.py`, is taken from
+`origin/dev`, so a pull request cannot judge itself. **A test that reads a document goes in
+`tests/test_docs_*.py` or gets a line in `tests/doc_readers.txt`**, or the short check would miss
+it; `tests/conftest.py` fails one that has neither. The table, what the guard cannot see and the
+owner's install command are in `CONTRIBUTING.md` (What `rcm/ci` runs). `main` also requires `main-from-dev-only` (`pr-policy.yml`); renaming
 that job means changing the ruleset too. GitHub Actions' `ci.yml` no longer runs on pull requests
 or pushes: it is `workflow_dispatch` only, run by hand when the owner asks because the build
 machine is down.

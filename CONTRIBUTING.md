@@ -36,8 +36,10 @@ before a fix.
 
 ### What `rcm/ci` runs
 
-`rcm-ci` does not test again what is already tested. It looks for an ancestor of the commit whose own
-latest `rcm/ci` is green and compares the files:
+`rcm-ci` does not test again what is already tested. This applies once the owner has installed the
+script and the preset input described at the end of this section; until then every step runs each
+time. The job looks for an ancestor of the commit whose own latest `rcm/ci` is green and compares
+the files:
 
 | what differs from that green ancestor | what runs | the status says |
 |---|---|---|
@@ -59,7 +61,9 @@ cd ~ && rcm run rcm-ci --source git_ref --ref <branch> -f plan=full --no-wait
 **A test that reads a document belongs in `tests/test_docs_*.py` or in `tests/doc_readers.txt`**,
 because a documents-only pull request runs nothing else. `tests/conftest.py` fails a test that reads
 one and is not in the list, and names the line to add; it also fails the run when a listed line reads
-no document any more. Name the whole file (`tests/test_x.py`), or one test
+no document any more. That second check needs a complete run of the line's tests: a run narrowed with
+`-k`, `-m`, `--deselect`, `--lf`, `--sw` or a node that is not a line of the list does not judge it,
+nor does a line with a skipped test. Name the whole file (`tests/test_x.py`), or one test
 (`tests/test_x.py::test_y`) when the rest of the file is slow and reads no document. The guard sees
 this process's own reads and judges a command by its words (a document's path, `pip wheel .`,
 `git grep` in the checkout). It does not see a document that a child process opens on its own, nor a

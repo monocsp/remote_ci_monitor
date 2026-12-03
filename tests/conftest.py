@@ -408,8 +408,9 @@ _DOC_PROPERTY = "rcm_document_read"
 
 def doc_readers(path: Path = _DOC_LIST) -> frozenset[str]:
     """목록의 줄들 — `#` 뒤는 까닭이다(`scripts/ci/rcm-ci.sh` 의 `read_doc_readers` 와 같다). 시험
-    파일(`tests/test_x.py`)이거나 느린 파일의 시험 하나(`tests/test_x.py::test_y`)다. 목록이 없으면
-    빈 목록이다 — 문서를 읽는 시험이 모두 실패한다."""
+    파일(`tests/test_x.py`)이거나 느린 파일의 시험 하나(`tests/test_x.py::test_y`, 클래스 안이면
+    `tests/test_x.py::TestC::test_y`)다. 목록이 없으면 빈 목록이다 — 문서를 읽는 시험이 모두
+    실패한다."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -558,10 +559,18 @@ def _doc_file(path: Path) -> str:
     return _in_checkout(path) or str(path)
 
 
-def _doc_line(rel: str, name: str) -> str | None:
-    """이 시험을 덮는 목록의 줄 — 파일이나 노드(매개변수는 떼고 본다)."""
-    node = f"{rel}::{name.split('[', 1)[0]}"
-    return next((line for line in (rel, node) if line in DOC_READERS), None)
+def _doc_node(nodeid: str) -> str:
+    """목록에 적는 꼴의 노드 — `파일::시험` 이나 `파일::클래스::시험`. 매개변수와, xdist 가 `@` 뒤에
+    붙이기도 하는 그룹 이름을 뗀다."""
+    rel, _, name = nodeid.partition("::")
+    return f"{rel}::{name.split('[', 1)[0].split('@', 1)[0]}"
+
+
+def _doc_line(node: str) -> str | None:
+    """이 시험을 덮는 목록의 줄 — 파일, 클래스, 시험 가운데 먼저 있는 것."""
+    parts = node.split("::")
+    lines = ("::".join(parts[:n]) for n in range(1, len(parts) + 1))
+    return next((line for line in lines if line in DOC_READERS), None)
 
 
 def _document_read_by(item, rel: str) -> tuple[str, str] | None:
@@ -571,9 +580,12 @@ def _document_read_by(item, rel: str) -> tuple[str, str] | None:
         return _DOC_AT_IMPORT[rel]
     if not _DOC_FIXTURES:
         return None
+    # 시험이 실제로 쓴 픽스처 — `request.getfixturevalue` 로 얻은 것도 여기에 있다. 인자로 받은 것은
+    # 시험의 픽스처 정보에도 있다(앞의 것은 pytest 의 안쪽 이름이라 없어질 수 있다)
+    used = set(getattr(getattr(item, "_request", None), "_fixture_defs", {}).values())
     info = getattr(item, "_fixtureinfo", None)
-    used = (d for defs in getattr(info, "name2fixturedefs", {}).values() for d in defs)
-    return next((_DOC_FIXTURES[d] for d in used if d in _DOC_FIXTURES), None)
+    used.update(d for defs in getattr(info, "name2fixturedefs", {}).values() for d in defs)
+    return next((hit for d, hit in _DOC_FIXTURES.items() if d in used), None)
 
 
 def _judge_documents(item) -> None:
@@ -587,14 +599,15 @@ def _judge_documents(item) -> None:
         return
     item.stash[_DOC_JUDGED] = True
     item.user_properties.append((_DOC_PROPERTY, hit[0]))
-    if runs_with_documents(rel) or _doc_line(rel, item.name):
+    node = _doc_node(f"{rel}::{item.nodeid.partition('::')[2]}")
+    if runs_with_documents(rel) or _doc_line(node):
         return
     what = "the whole checkout, documents included," if hit[0] == "." else hit[0]
     pytest.fail(
         f"{rel} read {what} at {hit[1]}, but it is not in tests/doc_readers.txt. A pull request "
         "that changes only documents runs only tests/test_docs_*.py and what that list names, so "
         f"this test would not run: add the line `{rel}` to tests/doc_readers.txt, or "
-        f"`{rel}::{item.name.split('[', 1)[0]}` when the rest of the file is slow.",
+        f"`{node}` when the rest of the file is slow.",
         pytrace=False,
     )
 
@@ -671,8 +684,7 @@ _STALE_READERS = pytest.StashKey[list]()
 
 @pytest.hookimpl(specname="pytest_runtest_logreport")
 def pytest_runtest_logreport_documents(report):
-    rel, _, name = report.nodeid.partition("::")
-    line = _doc_line(rel, name.split("@", 1)[0])  # xdist 는 그룹 이름을 `@` 뒤에 붙이기도 한다
+    line = _doc_line(_doc_node(report.nodeid))
     if line is None:
         return
     _DOC_RAN.add(line)
@@ -684,10 +696,11 @@ def pytest_runtest_logreport_documents(report):
 
 def _stale_readers(config) -> list[str]:
     """목록에 있지만 문서를 하나도 안 읽은 줄. 그 줄의 시험이 다 돈 실행만 안다 — `-k` · `-m` ·
-    `--deselect` · `--lf` 로 고른 실행과 시험을 빼는 Rust 판은 판정하지 않고, 목록에 없는 노드로
-    고른 파일의 줄은 뺀다. 건너뛴 시험이 있는 줄도 뺀다(오프라인의 wheel 빌드). 문서가 없는 변이
-    사본(`scripts/mutcheck.py`)에서는 판정하지 않는다."""
-    if any(config.getoption(name, None) for name in ("keyword", "markexpr", "deselect", "lf")):
+    `--deselect` · `--lf` · `--sw` 로 고른 실행과 시험을 빼는 Rust 판은 판정하지 않고, 목록에 없는
+    노드로 고른 파일의 줄은 뺀다. 건너뛴 시험이 있는 줄도 뺀다(오프라인의 wheel 빌드). 문서가 없는
+    변이 사본(`scripts/mutcheck.py`)에서는 판정하지 않는다."""
+    chosen = ("keyword", "markexpr", "deselect", "lf", "stepwise")
+    if any(config.getoption(name, None) for name in chosen):
         return []
     if worker_impl() != "python" or not (_DOC_LIST.parents[1] / "README.md").is_file():
         return []

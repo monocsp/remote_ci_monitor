@@ -10,17 +10,20 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ci" / "rcm-ci.sh"
+REAL_TOOL = Path(__file__).resolve().parent.parent / "tools" / "ci_plan.py"
 TOKEN = "gho_stubTokenThatMustNeverBePrinted"
 REASON = "문서만 바뀌었다"
 SINCE = "2026-12-01T03:04:05Z"
@@ -42,6 +45,7 @@ line="${line//$PWD/REPO}"
 printf '%s\\n' "$line" >> "$STUB_LOG"
 printf '%s\\n' "$TMPDIR" >> "$STUB_LOG.tmpdir"
 printf '%s|%s\\n' "$line" "${RCM_REQUIRE_RUST:-}" >> "$STUB_LOG.rust"
+[ -z "${GH_TOKEN:-}" ] || printf '%s\\n' "$line" >> "$STUB_LOG.token"
 case "$name" in */pytest) printf '%s\\n' "$@" > "$STUB_LOG.pytest" ;; esac
 if [ -n "$STUB_TERM" ] && [ "$line" = "$STUB_TERM" ]; then kill -TERM "$PPID"; sleep 0.3; fi
 if [ -n "$STUB_FAIL" ] && [ "$line" = "$STUB_FAIL" ]; then echo "stub: red"; exit 1; fi
@@ -53,7 +57,8 @@ exec "$STUB_REAL_PYTHON" -I -S "$STUB_BIN/gh.py" "$@"
 
 #: `gh auth token` · 상태 올리기 · 상태 읽기. 받은 토큰을 stdout · stderr 에 일부러 찍는다 —
 #: 스크립트가 가려야 한다. 올라온 상태는 모두 같은 초에 만들어진 것으로 쌓고 오래된 것부터 준다 —
-#: 목록의 차례가 아니라 id 로 최신을 골라야 한다.
+#: 목록의 차례가 아니라 id 로 최신을 골라야 한다. `monocsp` 의 토큰이 없는 읽기는 거절한다. HEAD 가
+#: 아닌 커밋의 상태는 시험이 `Checkout.others` 에 적어 둔 것이다.
 GH_PY = """import json, os, sys
 args, mode, token = sys.argv[1:], os.environ["STUB_GH"], os.environ["STUB_TOKEN"]
 log = os.environ["STUB_LOG"]
@@ -65,7 +70,8 @@ def out(text):
 def add(state, description, context="rcm/ci"):
     rows = json.load(open(store))
     rows.append({"id": 100 + len(rows), "created_at": "2026-12-03T00:00:00Z", "state": state,
-                 "context": context, "description": description})
+                 "context": context, "description": description,
+                 "creator": {"login": "monocsp"}})
     json.dump(rows, open(store, "w"))
 
 def note(line):
@@ -73,7 +79,8 @@ def note(line):
         f.write(line + "\\n")
 
 if args == ["auth", "token", "--user", "monocsp"]:
-    if mode == "no-token":
+    if mode == "no-token" or mode == "token-gone-after-success" and (
+            " success | " in open(log, encoding="utf-8").read()):
         sys.exit("no token for " + token)
     out("\\n" if mode == "empty-token" else token + "\\n")
     sys.exit(0)
@@ -88,6 +95,12 @@ if "POST" in args:
     if lost:
         sys.exit(1)
     add(sent["state"], sent["description"], sent["context"])
+elif who != "monocsp":
+    sys.exit("gh: Requires authentication (HTTP 401)")
+elif args == ["api", "rate_limit"]:
+    pass
+elif args[1].split("/")[4] in (others := json.load(open(log + ".others"))):
+    out(json.dumps(others[args[1].split("/")[4]]))
 else:
     note("READ " + " ".join([who, *args]))
     todo = json.load(open(between))
@@ -104,19 +117,9 @@ else:
     out(json.dumps(json.load(open(store))))
 """
 
-#: `python3.11 -m venv .venv` — venv 대신 대역들을 놓는다.
+#: 빌드 머신의 파이썬. `-m venv .venv` 는 venv 대신 대역들을 놓고, 계획 도구와 상태 읽기(`-c`)는
+#: 진짜 파이썬으로 돌린다. 상태 읽기는 단계가 아니라서 적지 않는다.
 PYTHON = (
-    STUB_HEAD
-    + """
-if [ "$1 $2" = "-m venv" ]; then
-  mkdir -p "$3/bin" && cp "$STUB_BIN/venv/"* "$3/bin/"
-fi
-"""
-)
-
-#: `.venv/bin/python` — 계획 도구와 상태 읽기(`-c`)는 진짜 파이썬으로 돌리고, 휠 빌드는 빈 파일
-#: 하나를 놓는다. 상태 읽기는 단계가 아니라서 적지 않는다.
-VENV_PYTHON = (
     """#!/bin/bash
 case "$*" in *" -c "*) exec "$STUB_REAL_PYTHON" "$@" ;; esac
 """
@@ -124,14 +127,29 @@ case "$*" in *" -c "*) exec "$STUB_REAL_PYTHON" "$@" ;; esac
     + """
 case "$*" in
   *ci_plan.py*) exec "$STUB_REAL_PYTHON" "$@" ;;
+  "-m venv "*) mkdir -p "$3/bin" && cp "$STUB_BIN/venv/"* "$3/bin/" ;;
+esac
+"""
+)
+
+#: `.venv/bin/python` — 휠 빌드는 빈 파일 하나를 놓는다. PR 이 깐 venv 라서 계획 도구나 상태 읽기를
+#: 여기서 돌리면 아무 일도 안 한다(단계 목록에 나타나 시험이 빨갛다).
+VENV_PYTHON = (
+    STUB_HEAD
+    + """
+case "$*" in
   "-m build "*) mkdir -p dist && : > dist/new.whl ;;
 esac
 exit 0
 """
 )
 
-#: 커밋해 두는 계획 도구의 대역 — 시험이 적어 둔 바이트와 종료 코드를 그대로 낸다.
-PLAN_TOOL = """import os, sys
+#: 커밋해 두는 계획 도구의 대역 — GitHub 을 읽을 수 있으면 시험이 적어 둔 바이트와 종료 코드를
+#: 그대로 낸다. 못 읽으면 진짜 도구처럼 full 이다.
+PLAN_TOOL = """import os, subprocess, sys
+if subprocess.run(["gh", "api", "rate_limit"]).returncode != 0:
+    print("plan=full\\ngreen=\\nreason=HTTP 401\\nsince=")
+    sys.exit(0)
 sys.stdout.buffer.write(open(os.environ["STUB_PLAN"], "rb").read())
 sys.stdout.flush()
 sys.stderr.write("ci_plan: stub\\n")
@@ -145,7 +163,7 @@ PREPARE = [
     ".venv/bin/python -m pip install -q --upgrade pip",
     ".venv/bin/python -m pip install -q -e .[dev] pytest-xdist build",
 ]
-PLAN_CALL = ".venv/bin/python -I TMP/plan/ci_plan.py --repo REPO"
+PLAN_CALL = "python3.11 -I TMP/plan/ci_plan.py --repo REPO"
 RUFF = ".venv/bin/ruff check ."
 FORMAT = ".venv/bin/ruff format --check ."
 PYTEST = ".venv/bin/pytest -q -p no:cacheprovider -n 6"
@@ -217,6 +235,8 @@ class Result:
     rust: dict[str, str]
     #: pytest 가 받은 인자 하나하나
     pytest_argv: list[str]
+    #: 올라가 쌓인 상태 — GitHub 이 줄 모양 그대로
+    statuses: list[dict]
 
     @property
     def steps(self) -> list[str]:
@@ -269,6 +289,8 @@ class Checkout:
 
     #: 상태를 읽을 때마다 그 앞에 끼어드는 것 — (상태, 설명[, context]) 들이나 "fails" · "garbage"
     between: list = field(default_factory=list)
+    #: HEAD 가 아닌 커밋 → 그 커밋의 상태 목록
+    others: dict[str, list[dict]] = field(default_factory=dict)
 
     def say(
         self, plan: str, green: str | None = None, reason: str = REASON, since: str | None = None
@@ -286,10 +308,11 @@ class Checkout:
     def run(self, *, fail: str = "", term: str = "", gh: str = "", script: Path = SCRIPT) -> Result:
         work = self.repo.parent
         log, plan = work / "calls", work / "plan"
-        for name in (log, *(work / f"calls.{x}" for x in ("tmpdir", "rust", "pytest"))):
+        for name in (log, *(work / f"calls.{x}" for x in ("tmpdir", "rust", "pytest", "token"))):
             name.write_text("")
         (work / "calls.statuses").write_text("[]")
         (work / "calls.between").write_text(json.dumps(self.between))
+        (work / "calls.others").write_text(json.dumps(self.others))
         plan.write_bytes(self.plan)
         home = work / "home"
         home.mkdir(exist_ok=True)
@@ -330,6 +353,7 @@ class Checkout:
             tmpdirs=set((work / "calls.tmpdir").read_text().splitlines()),
             rust=rust,
             pytest_argv=(work / "calls.pytest").read_text("utf-8").splitlines(),
+            statuses=json.loads((work / "calls.statuses").read_text()),
         )
         # 어느 길로 끝나도: 토큰은 안 찍히고, 잡의 임시 폴더는 남지 않고, 아무것도 주입되지 않는다
         (tmpdir,) = result.tmpdirs
@@ -338,6 +362,8 @@ class Checkout:
         shutil.rmtree(tmpdir, ignore_errors=True)  # 빨개진 시험이 /tmp 에 남기지 않게
         assert not left, f"{tmpdir} was left behind"
         assert TOKEN not in result.output
+        # 토큰을 환경으로 받는 것은 계획 도구뿐이다 — PR 의 코드가 도는 단계에는 없다
+        assert set((work / "calls.token").read_text("utf-8").splitlines()) <= {PLAN_CALL}
         assert not list(self.repo.rglob("PWNED*"))
         return result
 
@@ -884,7 +910,79 @@ def test_a_gh_that_cannot_post_does_not_change_the_exit_code(ci: Checkout, plan,
     else:
         # 빈 토큰으로 올리면 gh 가 다른 로그인으로 올린다 — 올리지 않는다
         assert result.posts == [] and result.reads == 0
+        # 그 토큰 없이는 어느 조상이 초록인지도 묻지 않는다
+        assert PLAN_CALL not in result.steps
+        assert result.steps == FULL
+        assert "monocsp" in result.plan_lines[0]
         assert result.output.count("rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다") == 2
+
+
+def test_the_plan_tool_reads_github_with_the_token_the_script_posts_with(ci: Checkout):
+    """`gh` 대역은 그 토큰이 없는 읽기를 거절한다 — 지금 켜진 로그인에 기대면 full 이 된다."""
+    ci.say("docs")
+    ci.env["GH_TOKEN"] = ""
+    result = ci.run()
+    assert result.steps == DOCS
+    assert (ci.repo.parent / "calls.token").read_text("utf-8").splitlines() == [PLAN_CALL]
+
+
+def test_a_token_that_is_gone_after_the_success_ends_the_run_green(ci: Checkout):
+    ci.say("reuse")
+    result = ci.run(gh="token-gone-after-success")
+    assert [state for state, _ in result.posts] == ["pending", "success"]
+    assert result.reads == 0 and result.code == 0
+
+
+# ── tools/ci_plan.py 와의 약속 ──────────────────────────────────────────
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("ci_plan_for_the_script", REAL_TOOL)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs", "full"])
+def test_the_tool_reads_what_the_script_really_posted(ci: Checkout, plan):
+    """스크립트가 올린 상태를 도구의 기본값(context · 올린 사람)과 판정에 그대로 넣는다. 어느 한쪽의
+    글자가 달라지면 도구가 그 초록을 못 알아보고 늘 full 이 된다."""
+    ci.say(plan)
+    result = ci.run()
+    tool = load_tool()
+    args = tool.parse([])
+    posted = datetime.fromisoformat(result.statuses[-1]["created_at"])
+    verdict = tool.verdict(
+        result.statuses,
+        context=args.context,
+        creator=args.creator,
+        now=posted + timedelta(minutes=1),
+        max_age_days=args.max_age_days,
+    )
+    assert verdict.since == (posted if plan == "full" else datetime.fromisoformat(SINCE)), verdict
+
+
+@pytest.mark.parametrize("plan", ["reuse", "docs"])
+def test_the_script_accepts_what_the_real_tool_prints(ci: Checkout, plan):
+    """진짜 도구를 `origin/dev` 에 두고 한 판 — 조상에 전체 실행의 초록 하나가 있다."""
+    shutil.copyfile(REAL_TOOL, ci.repo / "tools/ci_plan.py")
+    ci.commit()
+    green = ci.sha
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    if plan == "docs":
+        put(ci.repo / "README.md", "three\n")
+    ci.commit()
+    ran = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    status = {"id": 1, "created_at": ran, "state": "success", "context": "rcm/ci"}
+    ci.others[green] = [
+        status | {"description": "rcm job 5 passed", "creator": {"login": "monocsp"}}
+    ]
+    result = ci.run()
+    assert result.steps == (REUSE if plan == "reuse" else DOCS), result.plan_lines
+    words = "same files as" if plan == "reuse" else "documents only since"
+    assert result.posts == [PENDING, ("success", f"{words} {green[:8]} · full {ran} · rcm job 77")]
 
 
 # ── 성공 위에 늦게 올라온 감시의 pending ─────────────────────────────────

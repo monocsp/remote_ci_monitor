@@ -61,7 +61,7 @@ DOC_READERS=()
 CODE_PATHS=(src rust tools scripts examples .github pyproject.toml tests/doc_readers.txt tests/conftest.py)
 
 ask_plan() {
-  local dir="$TMPDIR/plan" forced first second third fourth plan green
+  local dir="$TMPDIR/plan" forced first second third fourth plan green tok
   for forced in "${RCM_CI_PLAN:-}" "${RCM_INPUT_PLAN:-}"; do
     case "$forced" in ""|auto) ;; *) REASON="사람이 전부 돌리라고 했다(RCM_CI_PLAN · RCM_INPUT_PLAN)"; return ;; esac
   done
@@ -71,7 +71,12 @@ ask_plan() {
   if ! git show refs/remotes/origin/dev:tools/ci_plan.py >"$dir/ci_plan.py" 2>/dev/null; then
     REASON="origin/dev 에서 tools/ci_plan.py 를 꺼내지 못했다"; return
   fi
-  if ! .venv/bin/python -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"; then
+  # 상태를 읽는 것도 올리는 토큰으로 — 지금 켜진 gh 로그인에 기대지 않는다. 토큰은 이 명령의 환경에만 둔다.
+  if ! tok=$(token); then
+    REASON="monocsp 의 gh 토큰을 못 읽어 어느 조상이 초록인지 물을 수 없다"; return
+  fi
+  # venv 가 아니라 빌드 머신의 파이썬이다 — venv 에는 PR 이 깐 .pth 가 있고 인터프리터가 뜰 때 돈다
+  if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"; then
     REASON="계획 도구가 실패했다"; return
   fi
   REASON="계획 도구의 답을 읽을 수 없다"
@@ -175,11 +180,11 @@ settle() {  # $1 = 올린 성공의 설명
   for round in 1 2 3; do
     sleep "$SETTLE_SECONDS"
     word=$(GH_TOKEN="$tok" gh api "repos/$REPO_SLUG/commits/$SHA/statuses?per_page=100" 2>/dev/null \
-      | .venv/bin/python -I -X utf8 -c "$LATEST_STATUS" "$CONTEXT" "$1" "${RCM_JOB_ID:-?}" 2>/dev/null) || word=unreadable
+      | "$PY" -I -X utf8 -c "$LATEST_STATUS" "$CONTEXT" "$1" "${RCM_JOB_ID:-?}" 2>/dev/null) || word=unreadable
     case "$word" in
       covered) echo "rcm-ci: 성공이 pending 에 가려 다시 올린다($round/3)"; post success "$1" ;;
-      unreadable) echo "rcm-ci: 올린 상태를 읽지 못했다($round/3)" ;;
-      *) return 0 ;;
+      ours|other) return 0 ;;
+      *) echo "rcm-ci: 올린 상태를 읽지 못했다($round/3)" ;;
     esac
   done
   return 0

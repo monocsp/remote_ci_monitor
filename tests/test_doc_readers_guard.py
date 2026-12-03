@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,20 @@ READS = {
         def test_it():
             line = f"grep -c . '{ROOT}/docs/guide.txt'"
             subprocess.run(line, shell=True, check=True, capture_output=True)
+    """,
+    "test_command_os_system.py": """
+        import os
+
+        def test_it():
+            assert os.system(f"grep -c . '{ROOT}/docs/guide.txt'") == 0
+    """,
+    "test_command_posix_spawn.py": """
+        import os
+
+        def test_it():
+            argv = ["cat", str(ROOT / "README.md")]
+            _, status = os.waitpid(os.posix_spawn("/bin/cat", argv, dict(os.environ)), 0)
+            assert status == 0
     """,
     "test_command_whole_tree.py": """
         import subprocess
@@ -226,6 +241,10 @@ def _red(out: str) -> set[str]:
     return set(re.findall(r"^(?:FAILED|ERROR) tests/(\w+\.py)", out, re.M))
 
 
+def _red_nodes(out: str) -> set[str]:
+    return set(re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M))
+
+
 # ── CQ13 ─────────────────────────────────────────────────────────────────────
 
 
@@ -279,12 +298,16 @@ BY_NODE = {
         def test_second_user(text):
             assert text
 
+        def test_asks_late(request):
+            assert request.getfixturevalue("text")
+
         def test_quiet():
             pass
     """
 }
 NODES = ["tests/test_slow_file.py::" + n for n in ("test_reads", "test_first_user")]
 SECOND = "tests/test_slow_file.py::test_second_user"
+LATE = "tests/test_slow_file.py::test_asks_late"
 
 
 @pytest.mark.parametrize("args", [(), ("-n", "2")], ids=["serial", "xdist"])
@@ -294,11 +317,47 @@ def test_cq13_a_node_line_covers_that_test_only(tmp_path, args):
     repo = _project(tmp_path, BY_NODE, "".join(f"{n}  # README\n" for n in NODES))
     code, out = _pytest(repo, *args)
     assert code == 1, out
-    assert re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M) == [SECOND], out
-    assert f"or `{SECOND}`" in out, out
-    (repo / "tests" / "doc_readers.txt").write_text("\n".join([*NODES, SECOND]))
+    assert _red_nodes(out) == {SECOND, LATE}, out
+    assert f"or `{SECOND}`" in out and f"or `{LATE}`" in out, out
+    (repo / "tests" / "doc_readers.txt").write_text("\n".join([*NODES, SECOND, LATE]))
     code, out = _pytest(repo, *args)
     assert code == 0, out
+
+
+#: 시험 클래스 — `scripts/ci/rcm-ci.sh` 는 `파일::클래스::시험` 과 `파일::클래스` 줄도 받는다
+BY_CLASS = {
+    "test_classes.py": """
+        import pytest
+
+        class TestDocs:
+            @pytest.mark.parametrize("n", ["a::b", "c"])
+            def test_reads(self, n):
+                assert (ROOT / "README.md").read_text()
+
+            def test_reads_too(self):
+                assert (ROOT / "README.md").read_text()
+
+        def test_reads():
+            assert (ROOT / "README.md").read_text()
+    """
+}
+
+
+def test_cq13_a_node_line_may_name_a_class(tmp_path):
+    f = "tests/test_classes.py"
+    repo = _project(tmp_path, BY_CLASS, f"{f}::TestDocs::test_reads\n")
+    code, out = _pytest(repo)
+    # 이름이 같은 맨 위의 시험은 다른 시험이다
+    assert code == 1 and _red_nodes(out) == {f"{f}::TestDocs::test_reads_too", f"{f}::test_reads"}
+    assert f"or `{f}::TestDocs::test_reads_too`" in out, out
+    for lines in (
+        [f"{f}::TestDocs", f"{f}::test_reads"],
+        [f"{f}::TestDocs::test_reads", f"{f}::TestDocs::test_reads_too", f"{f}::test_reads"],
+    ):
+        (repo / "tests" / "doc_readers.txt").write_text("\n".join(lines))
+        for args in ((), lines):  # 전체 실행과, 줄을 그대로 넘기는 짧은 검사
+            code, out = _pytest(repo, *args)
+            assert code == 0, (lines, args, out)
 
 
 # ── CQ14 ─────────────────────────────────────────────────────────────────────
@@ -402,8 +461,18 @@ def test_cq15_a_listed_file_that_reads_no_document_is_red(tmp_path, args):
 
 @pytest.mark.parametrize(
     "args",
-    [("tests/test_no_longer_reads.py::test_it",), ("-k", "other"), ("tests/test_listed.py",)],
-    ids=["one-node", "keyword", "another-file"],
+    [
+        ("tests/test_no_longer_reads.py::test_it",),
+        ("-k", "other"),
+        ("-m", "not slow"),
+        ("--deselect", "tests/test_no_longer_reads.py::test_it"),
+        # 앞 실행의 기억으로 고르는 둘은 pytest.ini 가 끈 cacheprovider 가 있어야 한다
+        ("-o", "addopts=", "--lf"),
+        ("-o", "addopts=", "--stepwise"),
+        ("-o", "addopts=", "--sw"),
+        ("tests/test_listed.py",),
+    ],
+    ids=["one-node", "keyword", "marker", "deselect", "lf", "stepwise", "sw", "another-file"],
 )
 def test_cq15_a_partial_run_does_not_judge_the_list(tmp_path, args):
     """시험 몇 개만 고른 실행은 그 파일이 문서를 읽는지 모른다 — 판정하지 않는다."""
@@ -411,10 +480,21 @@ def test_cq15_a_partial_run_does_not_judge_the_list(tmp_path, args):
     assert code == 0 and "stale lines" not in out, out
 
 
+def test_cq15_a_copy_without_the_documents_does_not_judge_the_list(tmp_path):
+    """`scripts/mutcheck.py` 의 사본에는 문서가 없다. 거기서 세션이 실패하면 변이를 잡은 것으로
+    잘못 읽힌다. 같은 폴더에 README.md 가 있으면 빨갛다."""
+    name = "test_no_longer_reads.py"
+    repo = _project(tmp_path, {name: STALE[name]}, f"tests/{name}\n")
+    assert _pytest(repo)[0] == 1
+    (repo / "README.md").unlink()
+    code, out = _pytest(repo)
+    assert code == 0 and "stale lines" not in out, out
+
+
 def test_cq15_a_node_line_that_reads_no_document_is_red_in_the_short_run_too(tmp_path):
     """`rcm/ci` 의 짧은 검사는 목록의 줄을 그대로 pytest 에 넘긴다 — 그 실행도 목록을 판정한다."""
     quiet = "tests/test_slow_file.py::test_quiet"
-    lines = [*NODES, SECOND, quiet]
+    lines = [*NODES, SECOND, LATE, quiet]
     repo = _project(tmp_path, BY_NODE, "\n".join(lines))
     for args in ((), lines):
         code, out = _pytest(repo, *args)
@@ -441,9 +521,21 @@ def listed() -> list[str]:
     return [line for raw in text.splitlines() if (line := raw.partition("#")[0].strip())]
 
 
-def _top_functions(rel: str) -> dict[str, ast.FunctionDef]:
-    tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
-    return {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+def _parts(tree: ast.Module) -> Iterator[tuple[str, ast.stmt]]:
+    """모듈의 조각과 이름 — 맨 위 함수 `f`, 클래스의 함수 `C::f`, 클래스의 나머지 `C`, 그 밖은 빈
+    문자열."""
+    for top in tree.body:
+        if isinstance(top, ast.ClassDef):
+            for inner in top.body:
+                named = isinstance(inner, ast.FunctionDef)
+                yield (f"{top.name}::{inner.name}" if named else top.name), inner
+        else:
+            yield (top.name if isinstance(top, ast.FunctionDef) else ""), top
+
+
+def _test_names(rel: str) -> set[str]:
+    names = {name for name, _ in _parts(ast.parse((ROOT / rel).read_text(encoding="utf-8")))}
+    return names | {name.split("::", 1)[0] for name in names}
 
 
 def test_cq15_every_line_names_a_test_that_exists():
@@ -451,21 +543,20 @@ def test_cq15_every_line_names_a_test_that_exists():
     assert entries, "an empty list makes rcm-ci run everything (CQ12)"
     assert len(entries) == len(set(entries)), "a line is there twice"
     for entry in entries:
-        assert re.fullmatch(r"tests/test_\w+\.py(::test_\w+)?", entry), f"not a test: {entry!r}"
+        assert re.fullmatch(r"tests/test_\w+\.py(::\w+){0,2}", entry), f"not a test: {entry!r}"
         rel, _, name = entry.partition("::")
         assert not rel.startswith("tests/test_docs_"), f"{entry} always runs, it needs no line"
         assert (ROOT / rel).is_file(), f"{rel} is gone"
         assert not name or rel not in entries, f"{rel} is listed whole, {entry} adds nothing"
-        assert not name or name in _top_functions(rel), f"{entry} is gone"
+        assert not name or name in _test_names(rel), f"{entry} is gone"
     assert set(entries) == _conftest().DOC_READERS, "the guard and this test read different lists"
 
 
 def _docs_test_imports(source: str) -> set[str]:
-    """`test_docs_*` 모듈을 들여오는 자리 — 맨 위 함수의 이름, 함수 밖이면 빈 문자열."""
+    """`test_docs_*` 모듈을 들여오는 자리 — `_parts` 의 이름, 함수와 클래스 밖이면 빈 문자열."""
     found: set[str] = set()
-    for top in ast.parse(source).body:
-        where = top.name if isinstance(top, ast.FunctionDef) else ""
-        for node in ast.walk(top):
+    for where, part in _parts(ast.parse(source)):
+        for node in ast.walk(part):
             names = []
             if isinstance(node, ast.ImportFrom):
                 names = [node.module or ""]
@@ -481,6 +572,8 @@ def test_cq13_a_test_that_imports_a_docs_test_is_listed():
     열지 않고도 거기에 기댄다 — 이미 들여온 모듈은 다시 열리지 않으므로 소스에서 본다."""
     assert _docs_test_imports("def f():\n    from test_docs_m5 import read\n") == {"f"}
     assert _docs_test_imports("import os\nimport test_docs_m5\n") == {""}
+    in_class = "class C:\n    def f(self):\n        import test_docs_m5\n"
+    assert _docs_test_imports(in_class) == {"C::f"}
     entries = set(listed())
     missing = []
     for path in sorted((ROOT / "tests").glob("*.py")):
@@ -489,6 +582,6 @@ def test_cq13_a_test_that_imports_a_docs_test_is_listed():
             continue
         for name in _docs_test_imports(path.read_text(encoding="utf-8")):
             node = f"{rel}::{name}" if name else rel
-            if node not in entries:
+            if node not in entries and node.rpartition("::")[0] not in entries:
                 missing.append(node)
     assert missing == [], "add these lines to tests/doc_readers.txt"
