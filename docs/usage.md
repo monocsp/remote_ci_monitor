@@ -1398,19 +1398,29 @@ network before it asks anything:
 - **One coordinator answers.** The machine uses it without asking. Its screen gets one more line
   above the code: `coordinator: <name> <address> (the only one that answered)`. The request goes to
   that coordinator and to no other. The machine asks to be a worker; the Nearby tab still lets
-  you choose worker or client. A plain `rcm setup` in a terminal takes the same path as
-  `--knock`. Without `--knock` or `--pair` and without a terminal (or with `--yes`) there is no
-  one to hand a token to, so setup stops with exit 2 and sends nothing, even for one coordinator.
-  With `--knock` or `--pair` it also works without a terminal: the code goes to stdout.
+  you choose worker or client. There are no other questions: the machine asks for one lane
+  (`--lanes` still works) and the service gets its default name. A plain `rcm setup` in a
+  terminal takes the same path as `--knock`. Without `--knock` or `--pair` and without a terminal
+  (or with `--yes`) there is no one to hand a token to, so setup stops with exit 2 and sends
+  nothing, even for one coordinator. With `--knock` it also works without a terminal: the code
+  goes to stdout. `--pair` has no code to show, so without a terminal it reads the code the
+  coordinator printed (`rcm pair`) from stdin.
 - **Several answer.** Setup lists them, one line each (`1) <name>  <address>  rcm <version>`), and
   asks `number, r to search again, or an address`. Nothing is sent to any of them until you answer.
-  `r` searches again, and an address you type is used like `--server`. Without a terminal, or
-  with `--yes`, there is no one to choose, so setup stops with exit 2 and sends nothing.
+  Two machines that share a name and port but not a host name are two lines. `r` searches again,
+  and an address you type is used like `--server`. If more than 64 answered, a last line says how
+  many are not listed. Without a terminal, or with `--yes`, there is no one to choose, so setup
+  stops with exit 2 and sends nothing.
 - **Nobody answers, or the search is blocked** (on macOS, Local Network permission is missing).
   Setup asks for the role, as it did before.
 
-A name or address that a computer on the network sends is shown with control and invisible
-characters removed. With `--role` or `--server`, setup does not search.
+A config file that is already there, or a Python without `hashlib.scrypt`, stops setup before it
+asks you to choose. Setup does not search at all when this machine is already a coordinator (a
+`server.toml` is there) or when you gave a flag only a coordinator uses (`--port`, `--bind`,
+`--data-dir`, `--advertise`). A name or address that a computer on the network sends is shown
+with control and invisible characters removed; an address that nobody can be reached at (`0.0.0.0`,
+a multicast or broadcast address, a loopback address from another computer) is ignored. With
+`--role` or `--server`, setup does not search.
 
 Without pairing, make a worker token on the build machine. It is printed once, followed by the line
 to type on the new machine:

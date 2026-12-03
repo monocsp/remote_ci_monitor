@@ -126,9 +126,15 @@ rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale addres
 for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
 to send is told apart from nobody answering). One answer is used without asking and connects the
 machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
-search falls back to the role question. Without `--knock` or `--pair`, a run with no terminal (or
-with `--yes`) stops with exit 2 even when one coordinator answers. With `--role` or `--server` it
-does not search. Setup writes nothing until the
+search falls back to the role question. Once a coordinator is chosen there are no other questions
+(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
+`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
+answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
+shown. It does not search when `server.toml` already exists on this machine, when a
+coordinator-only flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role`
+or `--server`. The search ignores `0.0.0.0`, multicast and broadcast addresses and loopback
+addresses sent from another computer, keeps at most 64 servers and 4 addresses per server, and
+tells two servers with the same name and port apart by their host name. Setup writes nothing until the
 coordinator has proved the code. See
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 and the usage guide's
