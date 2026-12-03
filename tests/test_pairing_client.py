@@ -601,6 +601,17 @@ def test_pi48_a_broken_body_is_a_shape_error_not_an_exception(raw):
     assert ei.value.why == "shape"
 
 
+def test_pi48_a_body_too_deep_for_any_python_is_a_shape_error():
+    """3.12 의 C 재귀 한도는 만 단계쯤이라 상한(4 KiB) 안의 본문은 깊이 초과에 닿지 않는다. 상한을
+    늘려 어느 판에서나 `RecursionError` 가 나는 깊이를 준다."""
+    raw = b"[" * 200_000
+    with pytest.raises(RecursionError):  # 이 판에서도 깊이 초과다
+        json.loads(raw)
+    with pytest.raises(rc.BoundedRead) as ei:
+        rc.read_bounded_json(CountingRead(raw), len(raw), float("inf"))
+    assert ei.value.why == "shape"
+
+
 HELLO_TABLE = [
     ("big_200", lambda r, s: jbody(200, {"pad": "x" * (1 << 20)}), "other"),
     ("deep_200", lambda r, s: (200, {"Content-Type": "application/json"}, b"[" * 5000), "other"),

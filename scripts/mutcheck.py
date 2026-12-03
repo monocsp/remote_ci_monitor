@@ -9689,6 +9689,8 @@ MUTANTS = (
         new="    except ValueError:\n",
         tests=(
             "tests/test_pairing_client.py::test_pi48_a_broken_body_is_a_shape_error_not_an_exception",
+            "tests/test_pairing_client.py::"
+            "test_pi48_a_body_too_deep_for_any_python_is_a_shape_error",
         ),
     ),
     Mutant(
