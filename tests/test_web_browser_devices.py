@@ -235,12 +235,14 @@ def test_dv110_a_machine_that_answers_can_still_hold_a_job_the_cancel_does_not_r
 #: - `remove`: "ok" · HTTP 상태 · "net" · "hang"(답이 오지 않는다). `applies` 가 true 면 답을 잃은
 #:   요청도 서버에서는 처리된다.
 #: - `hold`: true 면 삭제 요청을 붙들어 둔다. `rcmRelease()` 를 부르면 그때의 상태로 답한다.
-#: - `calls`: 받은 요청 `[메서드, 경로, 본문]`. 토큰이 없으면 401, 관리자 것이 아니면 403 이다.
+#: - `calls`: 받은 요청 `[메서드, 경로, 본문]`. 관리자가 아닌 토큰은 403,
+#:   토큰이 없거나 모르는 것이면 401 이다.
 FAKE_SERVER_JS = r"""
 (() => {
   const F = window.rcmFake = Object.assign({ devices: [], list: "ok", nearby: "ok", remove: "ok",
     applies: false, hold: false, calls: [] }, __CONFIG__);
   const admin = "Bearer " + __ADMIN__;
+  const alice = "Bearer " + __ALICE__;
   // 긴 타이머는 잡아 둔다 — rcmTick(ms) 가 그 길이로 건 것을 한 번 돌린다
   const later = window.setTimeout.bind(window), drop = window.clearTimeout.bind(window);
   const held = new Map();
@@ -298,8 +300,8 @@ FAKE_SERVER_JS = r"""
     const body = o.body ? JSON.parse(o.body) : null;
     F.calls.push([method, p, body]);
     const auth = (o.headers || {}).Authorization;
-    if (!auth) return answer(401, { error: "no token" });
-    if (auth !== admin) return answer(403, { error: "not an admin token" });
+    if (auth === alice) return answer(403, { error: "not an admin token" });
+    if (auth !== admin) return answer(401, { error: "no token" });
     if (method === "GET" && p === "/api/devices") {
       return mode(F.list, () => answer(200, { v: 1, generated_at: iso(), devices: F.devices }));
     }
@@ -328,6 +330,15 @@ FAKE_SERVER_JS = r"""
   };
 })();
 """
+
+
+def _fake_source(config: str, tokens: dict[str, str]) -> str:
+    return (
+        FAKE_SERVER_JS.replace("__CONFIG__", config)
+        .replace("__ADMIN__", json.dumps(tokens["admin"]))
+        .replace("__ALICE__", json.dumps(tokens["alice"]))
+    )
+
 
 #: 대체 서버를 node 에서 띄워 요청들을 차례로 넣는다. 입력은 `[줄들, 메서드, 경로, 본문, 토큰]` 이고
 #: 출력은 `[상태, 본문]` 이다. 줄들이 null 이면 앞 요청이 남긴 것을 그대로 쓴다.
@@ -389,7 +400,7 @@ def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
             """진짜 서버의 지금 줄들을 대체 서버에 주고 같은 요청을 두 쪽에 보낸다. `carry` 면 대체
             서버가 앞 요청에서 스스로 바꾼 줄을 견준다."""
             mine = None if carry else rows()
-            steps.append([mine, method, path, body, token and s.tokens[token]])
+            steps.append([mine, method, path, body, token and s.tokens.get(token, token)])
             real.append(s.req(method, path, token=token, json_body=body))
 
         # 줄의 모든 목록이 차 있는 순간 — 시험이 손으로 만드는 줄을 진짜 줄에 견준다
@@ -425,11 +436,11 @@ def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
         both("POST", remove, s.body_for(s.device("build-02")))
         both("GET", "/api/devices", token="alice")
         both("POST", remove, good, token="alice")
+        both("GET", "/api/devices", token="unknown")  # 서버에 없는 토큰
+        both("POST", remove, good, token="unknown")
     finally:
         s.close()
-    source = FAKE_SERVER_JS.replace("__CONFIG__", "{}").replace(
-        "__ADMIN__", json.dumps(s.tokens["admin"])
-    )
+    source = _fake_source("{}", s.tokens)
     out = subprocess.run(
         [node, "-e", _FAKE_IN_NODE, source],
         input=json.dumps(steps),
@@ -440,7 +451,7 @@ def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
     assert out.returncode == 0, out.stderr[-800:]
     fake = json.loads(out.stdout)
     assert [status for status, _ in real] == [
-        *(200, 401, 401, 400, 404, 409, 409, 202, 200, 202, 200, 200, 403, 403)
+        *(200, 401, 401, 400, 404, 409, 409, 202, 200, 202, 200, 200, 403, 403, 401, 401)
     ]
     # 대체 서버는 지운 기기의 줄만 바꾼다(맡긴 사람의 줄은 그대로 둔다) — 그 줄만 견준다
     for answers in (real, fake):
@@ -490,9 +501,7 @@ def _open(
     ready: str | None = None,
     **config: Any,
 ) -> str:
-    source = FAKE_SERVER_JS.replace(
-        "__CONFIG__", json.dumps({"devices": devices, **config})
-    ).replace("__ADMIN__", json.dumps(srv.tokens["admin"]))
+    source = _fake_source(json.dumps({"devices": devices, **config}), srv.tokens)
     c.call("Page.addScriptToEvaluateOnNewDocument", {"source": source})
     if token is not None:
         tok = json.dumps(srv.tokens[token])
