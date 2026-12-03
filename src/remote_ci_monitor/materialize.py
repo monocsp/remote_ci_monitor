@@ -159,7 +159,7 @@ def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> t
 # 낸 트리와 다른 트리에서 명령이 돌지 않게, 첫 바이트를 쓰기 전에 모든 이름을 보고 거절한다.
 
 
-class WindowsPathError(tarfile.FilterError):
+class WindowsPathError(tarfile.TarError):
     """Windows 가 그대로 만들 수 없는 항목. 요약의 갈래는 `unreadable`, 까닭은 잡 로그에만."""
 
     def __init__(self, tarinfo: tarfile.TarInfo, problem: str) -> None:

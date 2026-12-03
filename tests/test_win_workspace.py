@@ -280,6 +280,21 @@ def test_a_workspace_that_cannot_be_cleared_is_not_reused(windows, tmp_path, mon
     assert list(ws.iterdir()) == []
 
 
+def test_a_python_without_tar_filters_can_still_import_the_module():
+    """3.11.4 보다 앞선 파이썬에는 `tarfile.FilterError` 가 없다. `rcm check` 와 `rcm doctor` 가
+    그 파이썬을 말해 주려면 import 에서 죽으면 안 된다."""
+    probe = "import tarfile; del tarfile.FilterError; import remote_ci_monitor.materialize"
+    src = Path(materialize.__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        env={**os.environ, "PYTHONPATH": str(src)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_a_damaged_archive_is_rejected(windows, tmp_path):
     tar = snapshot(tmp_path, entry("a", os.urandom(200_000)))
     whole = tar.read_bytes()
