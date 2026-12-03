@@ -152,7 +152,7 @@ describe("what the confirm sends", () => {
   });
   test("the confirm is on only while there is something drawn to confirm", () => {
     const can = N("deviceCanConfirm");
-    const on = ["ask", "notyet", "refused"], off = ["loading", "unread", "sending", "checking", "gone", "missing", "removing", "removed", "unknown"];
+    const on = ["ask", "notyet", "refused"], off = ["loading", "unread", "partial", "sending", "checking", "gone", "missing", "removing", "removed", "unknown"];
     on.forEach((p) => assert.equal(can(p), true, p));
     off.forEach((p) => assert.equal(can(p), false, p));
   });
@@ -180,6 +180,31 @@ describe("the answer of the removal", () => {
     assert.equal(after(doc(dev()), sent), "notyet");
     assert.equal(after(doc(dev({ connected_at: LATER })), sent), "changed");
     assert.equal(after(doc(dev({ connected_at: null })), sent), "unknown");
+  });
+});
+
+describe("the line after the dialog was closed", () => {
+  const FAIL = { ok: false, status: 503, body: { error: "busy" } };
+  const say = (phase, lost, lang) => N("deviceToastText")(phase, lost, FAIL, lang || "ko");
+  test("each result has its own sentence, in both languages", () => {
+    const all = [["ask", false], ["partial", false], ["ask", true], ["partial", true], ["removing", true], ["removed", true],
+      ["missing", false], ["refused", false], ["notyet", true], ["unknown", true]];
+    all.forEach((a) => ["ko", "en"].forEach((lang) => {
+      const t = say(a[0], a[1], lang);
+      assert.ok(t.length > 10 && !/devices\.|undefined|null/.test(t), a + " " + lang + ": " + t);
+      assert.equal(/[가-힣]/.test(t), lang === "ko", t);
+      // 닫힌 다이얼로그의 단추나 그 다이얼로그가 하던 읽기를 말하지 않는다
+      assert.doesNotMatch(t, /다시 눌러|읽는 중|다시 읽습니다|계속 읽습니다|press again|Reading/);
+    }));
+  });
+  test("a refused change says nothing was removed; a lost answer does not claim that", () => {
+    ["ask", "partial"].forEach((p) => {
+      assert.match(say(p, false), /그사이 바뀐 것이 있어 삭제하지 않았습니다/);
+      assert.doesNotMatch(say(p, true), /그사이 바뀐 것이 있어/);
+      assert.match(say(p, true), /답을 받지 못했습니다\(busy\).*다시 연결됐/);
+    });
+    assert.match(say("unknown", true), /답을 받지 못했습니다\(busy\).*삭제됐는지 알 수 없습니다/);
+    assert.match(say("notyet", true), /답을 받지 못했습니다\(busy\).*아직 삭제되지 않았습니다/);
   });
 });
 

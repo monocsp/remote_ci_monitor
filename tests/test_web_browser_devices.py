@@ -229,11 +229,12 @@ def test_dv110_a_machine_that_answers_can_still_hold_a_job_the_cancel_does_not_r
 #: - `list`: "ok" 거나 HTTP 상태(숫자)거나 "net"(망 오류). `nearby` 도 같다.
 #: - `remove`: "ok" · HTTP 상태 · "net" · "hang"(답이 오지 않는다). `applies` 가 true 면 답을 잃은
 #:   요청도 서버에서는 처리된다.
+#: - `hold`: true 면 삭제 요청을 붙들어 둔다. `rcmRelease()` 를 부르면 그때의 상태로 답한다.
 #: - `calls`: 받은 요청 `[메서드, 경로, 본문]`. 토큰이 관리자 것이 아니면 401 이다.
 FAKE_SERVER_JS = r"""
 (() => {
   const F = window.rcmFake = Object.assign({ devices: [], list: "ok", nearby: "ok", remove: "ok",
-    applies: false, calls: [] }, __CONFIG__);
+    applies: false, hold: false, calls: [] }, __CONFIG__);
   const admin = "Bearer " + __ADMIN__;
   // 긴 타이머는 잡아 둔다 — rcmTick(ms) 가 그 길이로 건 것을 한 번 돌린다
   const later = window.setTimeout.bind(window), drop = window.clearTimeout.bind(window);
@@ -296,12 +297,16 @@ FAKE_SERVER_JS = r"""
       return mode(F.list, () => answer(200, { v: 1, generated_at: iso(), devices: F.devices }));
     }
     if (method === "POST" && p === "/api/devices/remove") {
-      if (F.remove === "ok" || F.applies) {
-        const r = remove(body);
-        if (F.remove === "ok") return answer(r[0], r[1]);
-      }
-      if (F.remove === "hang") return new Promise(() => {});
-      return mode(F.remove, null);
+      const reply = () => {
+        if (F.remove === "ok" || F.applies) {
+          const r = remove(body);
+          if (F.remove === "ok") return answer(r[0], r[1]);
+        }
+        if (F.remove === "hang") return new Promise(() => {});
+        return mode(F.remove, null);
+      };
+      if (!F.hold) return reply();
+      return new Promise((resolve) => { window.rcmRelease = resolve; }).then(reply);
     }
     if (method === "GET" && p === "/pair/nearby") {
       return mode(F.nearby, () => answer(200, { v: 1, search: null, devices_truncated: 0,
@@ -325,6 +330,9 @@ DLG_TEXT = f"{DLG}.innerText"
 LIST_TEXT = _q("#nearby [data-devices]", ".innerText")
 REMOVE_BUTTONS = "document.querySelectorAll('#nearby [data-device-remove]').length"
 ROWS = "document.querySelectorAll('#nearby [data-device]').length"
+CHANGED = _q("#device-dialog [data-device-changed]")
+#: 보이는 토스트의 글. 없으면 빈 글
+TOAST = "(((t) => t.hidden ? '' : t.textContent)(document.getElementById('toast')))"
 FAILED = _q("#nearby [data-devices-failed]") + " !== null"
 #: 「지우는 중」의 글 — 답을 잃은 시험이 이 말이 없는지 본다
 REMOVING_WORDS = "삭제 중"
@@ -943,4 +951,283 @@ def test_a_stand_in_without_the_devices_call_is_an_unread_list_not_a_crash(srv, 
         _js_wait(c, FAILED)
         assert c.eval(ROWS) == 0
         assert c.eval(_q("#nearby [data-devices-empty]")) is None
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_changing_the_language_redraws_the_open_dialog_and_keeps_what_it_asks(srv, tmp_path):
+    """다이얼로그를 연 채 언어를 바꾼다. 글만 바뀌고 물은 줄은 그대로다."""
+    with Chrome(tmp_path / "chrome-dv-lang", window="1200,900") as c:
+        _open(c, srv, [_worker(state="busy", jobs=[_job(812)])])
+        _rows(c, 1)
+        _ask(c)
+        again = _worker(state="busy", jobs=[_job(820)], connected_at=RECONNECTED)
+        _fake(c, devices=[again])
+        _confirm(c)
+        _js_wait(c, f"{DLG_TEXT}.includes('다시 연결됐습니다')")
+        c.eval(_q("#lang-btn", ".click()"))
+        _js_wait(c, "document.documentElement.lang === 'en'")
+        said = c.eval(DLG_TEXT)
+        for words in (
+            "Remove build-01",
+            "connected again under this name",
+            "Its 1 job is cancelled first",
+            "Cancel them all and remove",
+        ):
+            assert words in said, said
+        left = c.eval(DLG_TEXT) + c.eval(LIST_TEXT)
+        assert not re.search(r"[가-힣]", left), re.findall(r".{0,20}[가-힣].{0,20}", left)
+        assert c.eval(GO + ".disabled") is False
+        _confirm(c)
+        _js_wait(c, f"!{OPEN}")
+        assert [(b["connected_at"], b["jobs"]) for b in _removals(c)] == [
+            (CONNECTED, [812]),
+            (RECONNECTED, [820]),
+        ]
+        assert c.page_errors() == []
+
+
+_BUSY = _worker(state="busy", jobs=[_job(812)])
+#: 보내는 중에 닫은 뒤의 토스트: 이름 → (답하기 전에 서버에서 바뀐 것, 한국어, 영어)
+AFTER_CLOSING: dict[str, tuple[dict[str, Any], str, str]] = {
+    "removing": ({}, "이 기기는 삭제 중입니다", "This machine is being removed"),
+    "removed": ({"devices": [_worker()]}, "이 기기는 지워졌습니다", "This machine was removed"),
+    "a new job": (
+        {"devices": [_worker(state="busy", jobs=[_job(812), _job(820)])]},
+        "그사이 바뀐 것이 있어 삭제하지 않았습니다",
+        "It changed meanwhile, so nothing was removed",
+    ),
+    "a 409 without the row": (
+        {"remove": 409},
+        "그사이 바뀐 것이 있어 삭제하지 않았습니다",
+        "It changed meanwhile, so nothing was removed",
+    ),
+    "lost, still there": (
+        {"remove": 503},
+        "아직 삭제되지 않았습니다",
+        "It has not been removed yet",
+    ),
+    "lost, connected again": (
+        {"remove": 503, "devices": [_worker(connected_at=RECONNECTED)]},
+        "지금 연결은 삭제되지 않았습니다",
+        "that one was not removed",
+    ),
+    "lost, no list": (
+        {"remove": 503, "list": 500},
+        "삭제됐는지 알 수 없습니다",
+        "Whether it was removed is not known",
+    ),
+}
+#: 닫힌 다이얼로그의 단추를 누르라거나 그 다이얼로그가 목록을 읽는 중이라는 말
+ONLY_IN_THE_DIALOG = r"다시 눌러|읽는 중|다시 읽습니다|계속 읽습니다|press again|Reading"
+
+
+@needs_chrome
+@pytest.mark.parametrize("lang", ["ko", "en"])
+def test_closing_while_the_removal_is_sent_says_the_result_in_words_for_a_closed_dialog(
+    srv, tmp_path, lang
+):
+    """ko 는 닫은 바로 그때 답이 온다. `close` 이벤트는 아직 나지 않았다. en 은 닫고 나서 온다."""
+    with Chrome(tmp_path / f"chrome-dv-toast-{lang}", window="1200,900") as c:
+        _open(c, srv, [_BUSY], lang=lang, hold=True, code="device_changed")
+        _rows(c, 1)
+        for name, (patch, ko, en) in AFTER_CLOSING.items():
+            _fake(c, devices=[_BUSY], list="ok", remove="ok")
+            _tick(c)
+            _js_wait(c, f"{REMOVE_BUTTONS} === 1")
+            c.eval("document.getElementById('toast').hidden = true")
+            _ask(c)
+            _confirm(c)
+            _fake(c, **patch)
+            close = _q("#device-dialog [data-device-cancel]", ".click()")
+            if lang == "ko":
+                c.eval(f"(() => {{ {close}; window.rcmRelease(); return true; }})()")
+            else:
+                c.eval(close)
+                _settle(c)
+                assert c.eval(TOAST) == "", name
+                c.eval("window.rcmRelease()")
+            _js_wait(c, f"{TOAST} !== ''")
+            said = c.eval(TOAST)
+            assert said.startswith("build-01 · "), (name, said)
+            assert (ko if lang == "ko" else en) in said, (name, said)
+            assert not re.search(ONLY_IN_THE_DIALOG, said), (name, said)
+            assert c.eval(OPEN) is False, name
+            _settle(c)
+        assert len(_removals(c)) == len(AFTER_CLOSING)
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_the_focus_goes_to_the_section_title_when_its_row_leaves_the_list(srv, tmp_path):
+    running = _worker("build-02", state="busy", jobs=[_job(812)])
+    with Chrome(tmp_path / "chrome-dv-focus", window="1200,900") as c:
+        _open(c, srv, [_worker(), running])
+        _rows(c, 2)
+        # 줄이 사라진다
+        c.eval(_q('#nearby [data-device-remove="build-01"]', ".focus()"))
+        _fake(c, devices=[running])
+        _tick(c)
+        _rows(c, 1)
+        assert c.eval("document.activeElement.id") == "devices-title"
+        # 줄은 있는데 단추가 사라진다. 다른 관리자가 지우기 시작했다
+        c.eval(_q('#nearby [data-device-remove="build-02"]', ".focus()"))
+        _fake(c, devices=[{**running, "state": "removing", "removing": {"by": "a", "at": _ago(1)}}])
+        _tick(c)
+        _js_wait(c, f"{REMOVE_BUTTONS} === 0")
+        assert c.eval("document.activeElement.id") == "devices-title"
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_a_401_for_the_list_under_the_open_dialog_closes_it_and_sends_nothing(srv, tmp_path):
+    with Chrome(tmp_path / "chrome-dv-401", window="1200,900") as c:
+        _open(c, srv, [_worker()])
+        _rows(c, 1)
+        _ask(c)
+        _fake(c, list=401)
+        _tick(c)
+        _js_wait(c, _q("#nearby [data-nearby-admin-only]") + " !== null")
+        _js_wait(c, f"!{OPEN}")
+        assert c.eval(ROWS) == 0 and c.eval(REMOVE_BUTTONS) == 0
+        before = _lists(c)
+        c.eval("window.rcmTick(5000)")
+        c.eval(_q("#device-dialog form", ".requestSubmit()"))
+        _settle(c)
+        assert _lists(c) == before
+        assert _removals(c) == []
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_a_machine_that_comes_back_connected_again_is_asked_about_as_the_new_one(srv, tmp_path):
+    """「이미 목록에 없습니다」 뒤에 같은 이름이 다른 `connected_at` 으로 돌아온다."""
+    back = _worker(state="busy", jobs=[_job(820)], connected_at=RECONNECTED, paired_host="build-02")
+    with Chrome(tmp_path / "chrome-dv-back", window="1200,900") as c:
+        _open(c, srv, [_worker(state="busy", jobs=[_job(812)])])
+        _rows(c, 1)
+        _ask(c)
+        _fake(c, devices=[])
+        _tick(c)
+        _js_wait(c, f"{STATUS}.includes('이미 목록에 없습니다')")
+        # 돌아온 줄이 모자라면 아직 묻지 않는다
+        _fake(c, devices=[{**back, "holds": None}])
+        _tick(c)
+        _rows(c, 1)
+        assert c.eval(GO + ".disabled") is True, c.eval(DLG_TEXT)
+        _fake(c, devices=[back])
+        _tick(c)
+        _js_wait(c, f"{DLG_TEXT}.includes('그사이 이 이름으로 다시 연결됐습니다')")
+        again = c.eval(CHANGED + ".innerText")
+        assert re.search(r"\d{2}:20:30\b", again) and "build-02" in again, again
+        assert "#820" in c.eval(DLG_TEXT) and "#812" not in c.eval(DLG_TEXT)
+        assert c.eval(GO + ".disabled") is False
+        assert _removals(c) == []
+        _confirm(c)
+        _js_wait(c, f"!{OPEN}")
+        assert _removals(c) == [{"name": "build-01", "connected_at": RECONNECTED, "jobs": [820]}]
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_a_machine_that_comes_back_unchanged_is_asked_about_as_before(srv, tmp_path):
+    dev = _worker(state="busy", jobs=[_job(812)])
+    with Chrome(tmp_path / "chrome-dv-same", window="1200,900") as c:
+        _open(c, srv, [dev])
+        _rows(c, 1)
+        _ask(c)
+        _fake(c, devices=[])
+        _tick(c)
+        _js_wait(c, f"{STATUS}.includes('이미 목록에 없습니다')")
+        _fake(c, devices=[dev])
+        _tick(c)
+        _js_wait(c, GO + ".disabled === false")
+        assert c.eval(CHANGED + ".hidden") is True
+        assert c.eval(STATUS) == "" and "#812" in c.eval(DLG_TEXT)
+        _confirm(c)
+        _js_wait(c, f"!{OPEN}")
+        assert _removals(c) == [{"name": "build-01", "connected_at": CONNECTED, "jobs": [812]}]
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_a_row_that_lacks_a_key_is_not_called_an_unread_list(srv, tmp_path):
+    with Chrome(tmp_path / "chrome-dv-partial", window="1200,900") as c:
+        _open(c, srv, [_worker(holds=None)])
+        _rows(c, 1)
+        _press(c)
+        _js_wait(c, f"!/^$|읽는 중/.test({STATUS})")
+        assert "이 기기의 정보를 다 받지 못했습니다" in c.eval(STATUS)
+        assert "목록을 읽지 못했습니다" not in c.eval(DLG_TEXT)
+        assert c.eval(GO + ".disabled") is True
+        # 다음 읽기에 줄이 다 오면 그때 묻는다
+        _fake(c, devices=[_worker()])
+        _tick(c)
+        _js_wait(c, GO + ".disabled === false")
+        assert c.eval(STATUS) == "" and c.eval(CHANGED + ".hidden") is True
+        assert c.page_errors() == []
+
+
+@needs_chrome
+@pytest.mark.parametrize("how", ["list", "other-tab"])
+def test_a_lost_answer_after_the_admin_token_is_gone_still_says_it_does_not_know(
+    srv, tmp_path, how
+):
+    """답을 잃었는데 토큰이 관리자 것이 아니게 돼 목록도 다시 읽을 수 없다."""
+    with Chrome(tmp_path / f"chrome-dv-lost-{how}", window="1200,900") as c:
+        _open(c, srv, [_worker()], hold=True)
+        _rows(c, 1)
+        _ask(c)
+        _confirm(c)
+        _js_wait(c, "typeof window.rcmRelease === 'function'")
+        if how == "list":
+            _fake(c, remove=503, list=401)
+        else:
+            _fake(c, remove=503)
+            tok = json.dumps(srv.tokens["alice"])
+            c.eval(
+                f"(() => {{ localStorage.setItem('rcm.token', {tok});"
+                " window.dispatchEvent(new StorageEvent('storage',"
+                f" {{ key: 'rcm.token', newValue: {tok} }})); return true; }})()"
+            )
+            _js_wait(c, f"!{OPEN}")
+        c.eval("window.rcmRelease()")
+        _js_wait(c, _q("#nearby [data-nearby-admin-only]") + " !== null")
+        _js_wait(c, f"{TOAST}.includes('삭제됐는지 알 수 없습니다')")
+        assert c.eval(TOAST).startswith("build-01 · ")
+        assert c.eval(OPEN) is False
+        assert len(_removals(c)) == 1
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_twelve_machines_with_long_names_stay_inside_390_px(srv, tmp_path):
+    names = [f"{i:02d}" + "W" * 62 for i in range(12)]
+    devs = [
+        _worker(n, state="busy", pool="P" * 64, bound_pool="V" * 64, jobs=[_job(812 + i)])
+        for i, n in enumerate(names)
+    ]
+    with Chrome(tmp_path / "chrome-dv-12", window="900,844") as c:
+        c.viewport(390, 844, mobile=True)
+        _open(c, srv, devs)
+        _rows(c, 12)
+        assert c.eval("window.innerWidth") == 390
+        assert c.eval("document.documentElement.scrollWidth") <= 390
+        out = c.eval(
+            "[...document.querySelectorAll('#nearby [data-device], #nearby [data-device] .nb-name,"
+            " #nearby [data-device] .nb-chip, #nearby [data-device] .nb-fact,"
+            " #nearby [data-device-remove]')].filter((el) => {"
+            " const r = el.getBoundingClientRect();"
+            " return !r.width || r.left < 0 || r.right > 390; }).map((el) => el.outerHTML)"
+        )
+        assert out == []
+        # 마지막 줄의 단추로도 열린다. 다이얼로그는 화면 안에 있고 닫으면 그 줄로 돌아온다
+        _ask(c, names[-1])
+        box = c.eval(
+            "((r) => [r.left, r.right, r.top, r.bottom])" + f"({DLG}.getBoundingClientRect())"
+        )
+        assert 0 <= box[0] and box[1] <= 390 and 0 <= box[2] and box[3] <= 844, box
+        _escape(c)
+        _js_wait(c, f"!{OPEN}")
+        _js_wait(c, f"document.activeElement.getAttribute('data-device-remove') === '{names[-1]}'")
         assert c.page_errors() == []
