@@ -323,6 +323,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
     (`CHROME_SLOW_SECONDS`)을 받는다 — 찬 Chrome 기동이 부하 속에서 20초를 넘는다(rcm-ci 잡 4541).
   - 고정 포트: `tests/test_mdns_loopback.py` 는 15353 을 나눠 듣는다. 그 파일을 쓰는 변이는 두지
     않는다(`tests/test_mutcheck_parallel.py` 가 지킨다).
+한 OS 에서만 잡을 수 있는 변이(`only_on`)와 Chrome 이 없을 때의 `needs_chrome` 변이는 돌리지 않고
+`[SKIP]` 줄에 까닭을 찍는다. 마지막 줄은 건너뛴 수를 따로 세고 잡힌 수에 넣지 않는다.
 결과는 끝난 순서가 아니라 `MUTANTS` 순서로 찍는다 — 직렬과 같은 출력이고 종료 코드 규칙도 같다.
 부하가 시간 문턱 시험을 밀 수 있으니 `-j` 를 CPU 수보다 크게 주지 않는다.
 """
@@ -383,6 +385,10 @@ class Mutant:
     runner: str = "pytest"  # "pytest" | "node" (tests 는 node --test 에 넘길 경로) | "cargo"
     # ("cargo" 면 tests 는 `cargo test --locked -- <필터…>` 의 필터, M5u 결정 372)
     needs_chrome: bool = False  # True 면 Chrome 이 없을 때 실패가 아니라 SKIP
+    # `sys.platform` 값. 바꾸는 줄이 그 OS 에서만 컴파일되거나 돌아서 다른 OS 의 시험이 잡을 수 없을
+    # 때만 준다(다른 OS 에서는 SKIP). 시험을 고쳐 잡을 수 있으면 시험을 고친다. 까닭은 변이의 주석에
+    # 적는다
+    only_on: str = ""
 
 
 #: M5r 변이가 겨누는 스킬 템플릿 폴더
@@ -9689,6 +9695,8 @@ MUTANTS = (
         new="    except ValueError:\n",
         tests=(
             "tests/test_pairing_client.py::test_pi48_a_broken_body_is_a_shape_error_not_an_exception",
+            "tests/test_pairing_client.py::"
+            "test_pi48_a_body_too_deep_for_any_python_is_a_shape_error",
         ),
     ),
     Mutant(
@@ -10924,7 +10932,8 @@ MUTANTS = (
     ),
     Mutant(
         # P3 LOW — macOS 에서 잠든 동안에도 가는 CLOCK_MONOTONIC 으로 grace 를 잰다: Python 감독자의
-        # time.monotonic()(CLOCK_UPTIME_RAW)과 다르게 끝난다
+        # time.monotonic()(CLOCK_UPTIME_RAW)과 다르게 끝난다. macOS 에서만 잡는다: 바꾸는 줄은
+        # `#[cfg(target_os = "macos")]` 아래라 다른 OS 의 빌드에는 들어가지 않는다
         name="rs-supervisor-clock-not-pythons",
         path="rust/rcmw/src/supervise.rs",
         old=(
@@ -10934,6 +10943,7 @@ MUTANTS = (
         new="const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;",
         tests=("supervise::tests::rw6_clock_",),
         runner="cargo",
+        only_on="darwin",
     ),
     Mutant(
         # P3 v2 — cargo 에 펼친 대상 폴더를 넘기지 않는다: `~` · 상대 경로의 CARGO_TARGET_DIR
@@ -14136,6 +14146,8 @@ MUTANTS = (
         tests=(
             "tests/test_e2e_worker_impl_m5u.py::"
             "test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers",
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_c_the_lsof_answer_is_read_by_inode_on_every_platform",
         ),
     ),
     Mutant(
@@ -15643,6 +15655,23 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 한 OS 에서만 잡는 변이를 그 OS 에서도 건너뛴다 — 필수 체크가 도는 macOS 에서 감시가
+        # 풀린다(PS2)
+        name="mc-only-on-everywhere",
+        path="scripts/mutcheck.py",
+        old='    return m.only_on not in ("", sys.platform)  # mutcheck: mc-only-on-everywhere\n',
+        new='    return m.only_on != ""\n',
+        tests=("tests/test_mutcheck_platform.py",),
+    ),
+    Mutant(
+        # 건너뛴 변이를 마지막 줄에서 잡힌 것으로 센다(PS1)
+        name="mc-skip-counted-as-caught",
+        path="scripts/mutcheck.py",
+        old="    ran = len(mutants) - len(skipped)  # mutcheck: mc-skip-counted-as-caught\n",
+        new="    ran = len(mutants)\n",
+        tests=("tests/test_mutcheck_platform.py",),
+    ),
+    Mutant(
         # 돌려받은 폴더를 두 번 줄 세운다 — 두 변이가 한 대상 폴더를 동시에 쓴다(CS1)
         name="mc-slot-shared-at-once",
         path="scripts/mutcheck.py",
@@ -15787,6 +15816,8 @@ MUTANTS = (
         tests=(
             "tests/test_worker_impl_marker_m5u.py::"
             "test_rw24_check_names_the_quarantine_attribute_and_how_to_clear_it",
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw24_check_warns_when_the_reader_finds_the_quarantine_attribute",
         ),
     ),
     Mutant(
@@ -18513,12 +18544,31 @@ def list_mutants() -> int:
     return 0
 
 
+def other_platform(m: Mutant) -> bool:
+    """이 OS 에서는 잡을 수 없다고 적힌 변이인가(`Mutant.only_on`)."""
+    return m.only_on not in ("", sys.platform)  # mutcheck: mc-only-on-everywhere
+
+
+def skip_note(skipped: list[Mutant]) -> str:
+    """마지막 줄에 붙는 건너뛴 수와 까닭. 없으면 빈 글이다."""
+    if not skipped:
+        return ""
+    why = [f"only on {m.only_on}" if other_platform(m) else "no Chrome" for m in skipped]
+    parts = ", ".join(f"{why.count(reason)} {reason}" for reason in sorted(set(why)))
+    return f" ({len(skipped)} skipped: {parts})"
+
+
 def run_mutant(m: Mutant, keep: bool, cargo_target: Path | None = None) -> tuple[bool | None, str]:
     """복사본에 변이를 넣고 pytest 를 돌린다. (감지됨? — None 은 SKIP, 설명).
 
     `cargo_target` 은 이 변이의 자리 폴더(`CargoSlots`)다. 없으면 사본 안의 `rust/target` 이다.
     아무것도 직접 찍지 않는다. 병렬로 돌 때 줄이 섞이지 않게 `--keep` 의 사본 경로도 설명에
     싣는다."""
+    if other_platform(m):
+        return None, (
+            f"skipped: only {m.only_on} compiles or runs the changed line, so no test can catch it "
+            f"on {sys.platform}"
+        )
     if m.needs_chrome and not chrome_available():
         return None, "skipped: no Chrome binary found (set RCM_CHROME) — its tests would skip"
     tmp = Path(tempfile.mkdtemp(prefix=f"mutcheck-{m.name}-"))
@@ -18828,12 +18878,14 @@ def main(argv: list[str] | None = None) -> int:
 
     outcomes = run_all(mutants, jobs, args.keep, report)
     failures = sum(1 for ok in outcomes if ok is False)
-    skipped = sum(1 for ok in outcomes if ok is None)
+    skipped = [m for m, ok in zip(mutants, outcomes, strict=True) if ok is None]
+    ran = len(mutants) - len(skipped)  # mutcheck: mc-skip-counted-as-caught
+    note = skip_note(skipped)
     if failures:
-        print(f"mutcheck: {failures} of {len(mutants)} mutants NOT caught", file=sys.stderr)
+        print(f"mutcheck: {failures} of {ran} mutants NOT caught{note}", file=sys.stderr)
         return 1
-    note = f" ({skipped} skipped: no Chrome)" if skipped else ""
-    print(f"mutcheck: all {len(mutants) - skipped} mutants caught{note}")
+    done = f"all {ran} mutants caught" if ran else "no mutant was run"
+    print(f"mutcheck: {done}{note}")
     return 0
 
 
