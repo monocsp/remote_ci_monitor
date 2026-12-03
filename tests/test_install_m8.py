@@ -457,8 +457,10 @@ def test_in31_another_coordinator_service_is_refused_untouched(rig):
     assert not rig.root.exists()
 
 
-def test_in98_a_standard_label_coordinator_is_not_adopted(rig):
-    label = core.STANDARD_LABELS["server"]
+@pytest.mark.parametrize("which", ["server", "worker"])
+def test_in98_a_standard_label_coordinator_is_not_adopted(rig, which):
+    # 서버 서비스는 어느 표준 라벨을 달았든 워커로 읽히지 않는다
+    label = core.STANDARD_LABELS[which]
     rig.home.joinpath("Library", "LaunchAgents").mkdir(parents=True)
     config = rig.cfg / "server.toml"
     config.parent.mkdir(parents=True)
@@ -549,6 +551,15 @@ def test_in100_remove_without_a_marker_does_nothing_and_exits_two(rig):
     rig.root.mkdir(parents=True)
     (rig.root / "mine").write_text("x")
     assert rig.run("--remove") == 2
+    assert rig.files(rig.root) == ["mine"]
+    assert not rig.manager.calls
+
+
+def test_in100_remove_run_from_the_venv_without_a_marker_does_nothing_either(rig):
+    # IN100 — `python -m remote_ci_monitor.install --remove` 로 곧바로 부른 길도 표지를 본다
+    rig.root.mkdir(parents=True)
+    (rig.root / "mine").write_text("x")
+    assert need("main")(["--remove"], env=rig.env) == 2
     assert rig.files(rig.root) == ["mine"]
     assert not rig.manager.calls
 
