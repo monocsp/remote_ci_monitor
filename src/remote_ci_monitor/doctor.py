@@ -1347,6 +1347,7 @@ _PRESET = Shape(
         "checks": _NAMES,
         "source_modes": _NAMES,
         "repo": _NAME,
+        "paths": _STRS,
         "unreachable_checks": Shape(
             (list,), items=Shape((dict,), {"name": _req(_NAME), "code": _req(_NAME)})
         ),
@@ -1521,6 +1522,8 @@ class SpecPreset:
     unreachable: dict[str, str] | None
     source_modes: tuple[str, ...] | None
     repo: str | None
+    #: 서버가 명세에 실은 절대 경로(M7). 없으면 옛 서버다
+    paths: tuple[str, ...] | None = None
 
     def entry(self) -> dict[str, Any]:
         """`dc.classify_preset` 가 읽는 칸 — 모르는 칸은 null 그대로다."""
@@ -1531,6 +1534,9 @@ class SpecPreset:
             "pool": self.pool,
             "pools": None if self.pools is None else list(self.pools),
             "checks": None if self.checks is None else list(self.checks),
+            "source_modes": None if self.source_modes is None else list(self.source_modes),
+            "repo": self.repo,
+            "paths": None if self.paths is None else list(self.paths),
         }
 
 
@@ -1682,6 +1688,7 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
                 else {dc.clean_text(c["name"], 64): dc.clean_text(c["code"], 64) for c in far},
                 source_modes=_strs(p.get("source_modes")),
                 repo=p.get("repo"),
+                paths=_strs(p.get("paths")),
             )
         )
     tools = answer.get("tools")
@@ -2672,7 +2679,13 @@ class _Run:
         if not ok:
             return
         self.server["generation"] = spec.generation
-        self.measure(spec, env, pool=cfg.pool, accept_any=bool(cfg.accept_any))
+        self.measure(
+            spec,
+            env,
+            pool=cfg.pool,
+            accept_any=bool(cfg.accept_any),
+            repos=[r.name for r in cfg.repos],
+        )
 
     def git_requirements(self, cfg: Any, env: Mapping[str, str]) -> None:
         """git 은 이 머신에 오는 git_ref 프리셋이 있으면 잰다(위임 결정 6). 명세가 `source_modes`
@@ -2813,7 +2826,15 @@ class _Run:
             self.ctx.ls_remote(repo.url, git, gitops.git_env(env, credential=credential))
         )
 
-    def measure(self, spec: Spec, env: dict[str, str], *, pool: str, accept_any: bool) -> None:
+    def measure(
+        self,
+        spec: Spec,
+        env: dict[str, str],
+        *,
+        pool: str,
+        accept_any: bool,
+        repos: list[str] | None = None,
+    ) -> None:
         """명세대로 깨끗한 환경에서 잰다 — 잰 것을 서버에 보내지 않는다(TD12)."""
         if not self.path_known:
             # 서비스 PATH 를 모르면 프로브도 돌리지 않는다 — 빈 PATH 로 돌리면 「missing」을
@@ -2856,7 +2877,13 @@ class _Run:
             # 않는다(TD5)
             row = dc.classify_preset(
                 p.entry(),
-                {"missing_tools": missing, "workspace_tools": workspace},
+                {
+                    "missing_tools": missing,
+                    "workspace_tools": workspace,
+                    # M7: 서버가 물은 절대 경로 가운데 이 머신에 없는 것 · 이 워커의 저장소 이름들
+                    "missing_paths": [x for x in (p.paths or ()) if not os.path.exists(x)],
+                    "repos": None if repos is None else list(repos),
+                },
                 pool=pool,
                 accept_any=accept_any,
                 hints=spec.hints,

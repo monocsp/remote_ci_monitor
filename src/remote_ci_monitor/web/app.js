@@ -276,6 +276,11 @@
         parts.push(T(lang, "reason.held_by_load"));
         var why = holdWord(status, lang);
         if (why) parts.push(why);
+        else {
+          // 레인이 아니라 머신의 판정(메모리 · GPU)이 세웠으면 머신마다의 까닭을 보인다
+          var loadNotes = placementNotes(row, lang);
+          if (loadNotes.length) parts.push(loadNotes.join(" · "));
+        }
         out.text = parts.join(" · "); break;
       }
       case "blocked_by_group": {

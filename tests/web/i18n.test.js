@@ -437,3 +437,18 @@ test("M7 — 새 코드 여덟은 머신이 많을 때 집계 한 토막씩을 �
     assert.equal(model.summary.split(" · ").length, 8, lang + ": " + model.summary);
   });
 });
+
+test("M7 2라운드 — held_by_load 줄이 컴퓨터마다의 까닭을 보인다 (검토 2)", () => {
+  const detail = [{ worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 8, free_gb: 3.1 } }];
+  const row = { reason: "held_by_load", placement_detail: detail, estimate: {} };
+  LANGS.forEach((lang) => {
+    const r = rcm.reasonText(row, null, 0, lang);
+    assert.ok(r.text.includes("linux-01: "), lang + ": " + r.text);
+    assert.ok(r.text.includes("3.1 GB"), lang + ": " + r.text);
+  });
+  // 컴퓨터의 까닭이 없는 옛 행(부하 게이트가 레인을 막은 것)은 그대로다
+  LANGS.forEach((lang) => {
+    const plain = rcm.reasonText({ reason: "held_by_load", estimate: {} }, null, 0, lang);
+    assert.ok(!plain.text.includes("linux-01"), lang + ": " + plain.text);
+  });
+});

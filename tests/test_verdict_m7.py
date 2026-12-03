@@ -784,9 +784,9 @@ def test_pk8_one_code_names_the_reason_on_every_surface(srv):
     put_sample(srv, "build-02", os="linux")
     v = verdict_of(srv, "build-02", "needy")
     assert v["code"] == "tool_missing" and v["detail"] == {"tools": ["flutter"]}
-    status, body = srv.post_job("needy", token="admin", machine="build-02")
+    status, body = srv.post_job("needy")
     assert status == 201, body
-    blocked = body["placement"]["blocked"]
+    blocked = [b for b in body["placement"]["blocked"] if b["worker"] == "build-02"]
     assert [(b["worker"], b["code"], b["detail"]) for b in blocked] == [
         ("build-02", "tool_missing", {"tools": ["flutter"]})
     ]
@@ -993,12 +993,14 @@ def test_r2_1_an_any_capable_job_placed_by_pool_is_judged_in_pool_order_checks_f
         status, got = s.claim("build-02")
         assert status == 204, (code, got)  # 점검이 실패했다 — 그 워커는 풀 잡도 집지 않는다
         assert s.store.get_job(jid).state == "queued"
-        assert s.row(jid)["reason"] == "check_failed", code
+        notes = {n["worker"]: n["code"] for n in s.row(jid)["placement_detail"]}
+        assert notes["build-02"] == "check_failed", (code, notes)  # 풀의 차례의 이유가 큐에 나온다
         status, resp = s.post_job("pp", git=True, pool="default")
         assert status == 201, resp
         placement = resp["placement"]
         assert placement["mode"] == "pool", placement
-        assert [b["code"] for b in placement["blocked"]] == ["check_failed"], placement
+        mine = [b["code"] for b in placement["blocked"] if b["worker"] == "build-02"]
+        assert mine == ["check_failed"], placement
     finally:
         s.close()
 

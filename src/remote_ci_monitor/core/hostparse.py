@@ -321,6 +321,32 @@ _NESTED_KEYS: dict[str, frozenset[str]] = {
     "history": frozenset({"at", "cpu_busy", "mem_used_bytes", "gpu_util_pct"}),
 }
 _NESTED_STR_KEYS = frozenset({"source", "name", "model", "comm", "at", "path"})
+#: 말이 되는 범위(M7 2라운드: 아주 큰 수 · 음수가 판정의 계산을 터뜨리지 않게). 바이트 수는
+#: 한 컴퓨터의 것이라 2**63 미만이고 사용률은 0~100 이다. 벗어난 칸만 모름(None)이고 표본
+#: 전체를 버리지 않는다
+_BYTE_KEYS = frozenset(
+    {
+        "total_bytes",
+        "used_bytes",
+        "compressed_bytes",
+        "free_bytes",
+        "mem_used_bytes",
+        "mem_total_bytes",
+    }
+)
+_PERCENT_KEYS = frozenset({"util_pct", "gpu_util_pct"})
+_MAX_BYTES = 2**63
+
+
+def _sensible(key: str, value: float | None) -> float | None:
+    """`value` 가 그 칸에서 말이 되면 그대로, 아니면 None(모름)."""
+    if value is None:
+        return None
+    if key in _BYTE_KEYS and not 0 <= value < _MAX_BYTES:
+        return None
+    if key in _PERCENT_KEYS and not 0 <= value <= 100:
+        return None
+    return value
 
 
 def _finite_number(v: Any) -> float | None:
@@ -353,7 +379,9 @@ def _known_dict(v: Any, what: str) -> dict[str, Any] | None:
     for key, val in v.items():
         if not isinstance(key, str) or key not in allowed:
             raise ValueError(f"unknown {what} key")
-        out[key] = _opt_text(val) if key in _NESTED_STR_KEYS else _finite_number(val)
+        out[key] = (
+            _opt_text(val) if key in _NESTED_STR_KEYS else _sensible(key, _finite_number(val))
+        )
     return out
 
 

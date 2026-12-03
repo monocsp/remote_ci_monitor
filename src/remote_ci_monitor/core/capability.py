@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -64,8 +65,9 @@ CODE_DISK_SHORT = "disk_short"
 CODE_MEMORY_SHORT = "memory_short"
 CODE_GPU_BUSY = "gpu_busy"
 CODE_FACTS_MISSING = "facts_missing"
-#: 표본이 「GPU 가 없다」고 말하는 `gpu_note_code`. `sampler_failed` 는 없다가 아니라 모른다
-_NO_GPU_NOTES = frozenset({"no_gpu", "no_sampler"})
+#: 표본이 「GPU 가 없다」고 말하는 `gpu_note_code`. `no_sampler`(nvidia-smi 가 없는 Linux) ·
+#: `sampler_failed` · 꺼 둔 표본(`[host] gpu = "off"`, note `disabled`)은 없다가 아니라 모른다
+_NO_GPU_NOTES = frozenset({"no_gpu"})
 #: 새 줄 여덟 — `_TOOL_CODES` 와 같은 대접을 받아 풀 잡을 막지 않는다(결정 520, F21)
 PLACEMENT_CODES = frozenset(
     {
@@ -360,6 +362,7 @@ def report_staleness(
 #: 명세의 `paths` 에 싣는 절대 경로의 상한 — 프리셋 하나의 명령이 만드는 목록이 선 위로 새지 않게
 MAX_SCRIPT_PATHS = 16
 _GIB = 1024**3
+_MAX_BYTES = 2**63
 
 
 def script_paths(argv: Sequence[str], exists: Callable[[str], bool]) -> tuple[str, ...]:
@@ -383,33 +386,53 @@ def script_paths(argv: Sequence[str], exists: Callable[[str], bool]) -> tuple[st
 
 
 def _whole(value: Any) -> int | None:
-    """bool 이 아닌 정수만(표본 칸의 바이트 수)."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    """bool 이 아닌 정수이고 한 컴퓨터의 바이트 수로 말이 되는 것만(0 이상 2**63 미만)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value < _MAX_BYTES else None
 
 
-def _real(value: Any) -> float | None:
-    """bool 이 아닌 유한한 수만(사용률)."""
+def _percent(value: Any) -> float | None:
+    """bool 이 아닌 유한한 수이고 사용률로 말이 되는 것만(0~100). 아주 큰 수도 예외 없이 거른다."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    f = float(value)
-    return f if f == f and f not in (float("inf"), float("-inf")) else None
+    try:
+        f = float(value)
+    except OverflowError:
+        return None
+    return f if f == f and 0.0 <= f <= 100.0 else None
 
 
 def sample_facts(sample: Any) -> SampleFacts:
-    """호스트 표본(`HostSample`) → 판정이 읽는 것. 못 읽은 칸은 None(그 칸만 모른다)."""
+    """호스트 표본(`HostSample`) → 판정이 읽는 것. 못 읽었거나 말이 안 되는 칸은 None(그 칸만
+    모른다). 워커가 보낸 값이라 아주 큰 수 · 음수 · 글자를 믿지 않고, `os` 의 제어 글자는 뺀다 —
+    이 글은 `detail.have` 로 화면과 터미널에 나간다."""
     memory = sample.memory if isinstance(sample.memory, Mapping) else {}
     disk = sample.disk if isinstance(sample.disk, Mapping) else {}
     gpu = sample.gpu if isinstance(sample.gpu, Mapping) else {}
-    os_name = sample.os if isinstance(sample.os, str) and sample.os else None
+    os_name = strip_control(sample.os).strip() if isinstance(sample.os, str) else ""
     note = sample.gpu_note_code if isinstance(sample.gpu_note_code, str) else None
+    if sample.gpu_note == "disabled":
+        note = "sampler_off"  # 꺼 둔 것이지 GPU 가 없는 것이 아니다
     return SampleFacts(
-        os=os_name,
+        os=os_name or None,
         disk_free_bytes=_whole(disk.get("free_bytes")),
         memory_total_bytes=_whole(memory.get("total_bytes")),
         memory_used_bytes=_whole(memory.get("used_bytes")),
-        gpu_util_pct=_real(gpu.get("util_pct")),
+        gpu_util_pct=_percent(gpu.get("util_pct")),
         gpu_note_code=note,
     )
+
+
+def _file_name(path: str) -> str:
+    """경로의 파일 이름(끝의 `/` 는 뗀다 — `/opt/data/` 는 `data`). 이름이 없으면 `/`."""
+    return path.rstrip("/").rsplit("/", 1)[-1] or "/"
+
+
+def _gib_down(size: int) -> float:
+    """바이트 → GiB, 소수 첫째 자리에서 **내린다** — 1바이트 모자란 20 GiB 가 「20.0 GB 남음, 20 GB
+    필요」로 읽히지 않게."""
+    return math.floor(size / _GIB * 10) / 10
 
 
 def _placement_row(
@@ -431,11 +454,15 @@ def _placement_row(
                 INELIGIBLE, CODE_OS_MISMATCH, {"need": list(needs.os), "have": sample.os}
             )
     if inputs.paths:
-        if facts.missing_paths is None:
+        if facts.missing_paths is None or (
+            facts.asked_paths is not None and set(facts.asked_paths) != set(inputs.paths)
+        ):
+            # 옛 워커이거나 보고가 답한 목록이 지금 명세의 목록과 다르다. 묻지 않은 경로는
+            # 「있다」가 아니라 모른다
             missing.append("paths")
         elif facts.missing_paths:
             # 파일 이름만 — 경로는 홈 폴더 이름을 담고 이 판정은 토큰 없는 읽기에도 나간다(PK2)
-            names = list(dict.fromkeys(m.rsplit("/", 1)[-1] for m in facts.missing_paths))
+            names = list(dict.fromkeys(_file_name(m) for m in facts.missing_paths))
             return Verdict(INELIGIBLE, CODE_SCRIPT_MISSING, {"names": names})
     if list(preset.source_modes) == [MODE_GIT_REF] and preset.repo:
         if report.repos is None:
@@ -448,7 +475,7 @@ def _placement_row(
         if sample is None or sample.disk_free_bytes is None:
             missing.append("disk")
         elif sample.disk_free_bytes < needs.disk_gb * _GIB:
-            free = round(sample.disk_free_bytes / _GIB, 1)
+            free = _gib_down(sample.disk_free_bytes)
             return Verdict(INELIGIBLE, CODE_DISK_SHORT, {"need_gb": needs.disk_gb, "free_gb": free})
     if needs.memory_gb is not None:
         if sample is None or sample.memory_total_bytes is None or sample.memory_used_bytes is None:
@@ -456,7 +483,10 @@ def _placement_row(
         else:
             left = max(0, sample.memory_total_bytes - sample.memory_used_bytes)
             if left < needs.memory_gb * _GIB:
-                detail = {"need_gb": needs.memory_gb, "free_gb": round(left / _GIB, 1)}
+                detail: dict[str, Any] = {"need_gb": needs.memory_gb, "free_gb": _gib_down(left)}
+                if needs.memory_gb * _GIB > sample.memory_total_bytes:
+                    # 그 컴퓨터의 전체보다 많이 필요하다: 기다려도 안 풀린다(`held_by_load` 아님)
+                    detail["exceeds_total"] = True
                 return Verdict(INELIGIBLE, CODE_MEMORY_SHORT, detail)
     if needs.gpu_max_percent is not None:
         if sample is None:

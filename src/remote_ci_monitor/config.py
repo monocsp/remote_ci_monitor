@@ -732,6 +732,10 @@ _PRESET_KEYS = {
 }
 #: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
 _NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
+#: `needs.disk_gb` · `needs.memory_gb` 의 위 값(GiB), 약 1 PiB. 한 컴퓨터가 가질 수 없는 크기라
+#: 오타이고, 판정의 `need_gb` 와 화면 글이 터무니없이 길어지지 않는다. TOML 의 `inf` · `1e400` 도
+#: 이 위 값에 걸린다(`Infinity` 는 JSON 이 아니다)
+NEEDS_MAX_GIB = 1_000_000
 #: `needs.os` 가 가질 수 있는 값 — 호스트 표본의 `os`(`darwin` · `linux`, M5y 가 들어오면 `windows`)
 _NEEDS_OS_VALUES = ("darwin", "linux", "windows")
 #: `[presets.retry]` 의 키(M5s 결정 210). 값을 안 적으면 요청서의 기본값이다(75 · 600 · 12)
@@ -1099,14 +1103,18 @@ def _parse_needs(where: str, raw: Any) -> Needs:
         ok = ok and (value > low if open_low else value >= low)
         ok = ok and (high is None or value <= high)
         if not ok:
-            span = f"a number above {low:g}" if open_low else f"a number from {low:g} to {high:g}"
+            span = (
+                f"a number above {low:g}"
+                if open_low and high is None
+                else f"a number from {low:g} to {high:g}"
+            )
             raise ConfigError(f"{where}: needs.{key} must be {span}")
         return value  # type: ignore[no-any-return]
 
     return Needs(
         os=os_names,
-        disk_gb=number("disk_gb", 0, None, open_low=True),
-        memory_gb=number("memory_gb", 0, None, open_low=True),
+        disk_gb=number("disk_gb", 0, NEEDS_MAX_GIB, open_low=True),
+        memory_gb=number("memory_gb", 0, NEEDS_MAX_GIB, open_low=True),
         gpu_max_percent=number("gpu_max_percent", 0, 100, open_low=False),
     )
 
