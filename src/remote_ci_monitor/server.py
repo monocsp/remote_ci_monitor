@@ -617,6 +617,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         self._last_error: str | None = None
         #: `/api/health` 의 capacity 예외 중 마지막으로 남긴 것 — 같은 예외는 다시 안 남긴다
         self._capacity_error: tuple[str, str] | None = None
+        #: 마지막으로 남긴 일시정지 여부의 읽기 실패(`_load_snapshot`)
+        self._paused_error: tuple[str, str] | None = None
         self._lock = threading.Lock()
         self._janitor: threading.Thread | None = None
         self.retention: Janitor | None = None
@@ -3562,8 +3564,18 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             recent_error_code = _error_code(e)
         try:
             paused = self.store.get_paused()
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — 값은 null 이다(얼린 계약). 까닭을 오류로 남긴다
+            # `health()` 와 같다 — 바뀔 때만 적는다
+            err = (f"pause state: {type(e).__name__}", _safe(str(e)))
+            with self._lock:
+                fresh, self._paused_error = err != self._paused_error, err
+            if fresh:  # mutcheck: pause-state-error-swallowed
+                self.record_error(err[0], detail=err[1])
             paused = None
+        else:
+            if self._paused_error is not None:
+                with self._lock:
+                    self._paused_error = None
         scheduled: list[Job] | None
         scheduled_error = scheduled_error_code = None
         try:

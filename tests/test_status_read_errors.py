@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 import pytest
@@ -62,3 +63,34 @@ def test_gap_worker_table_that_cannot_be_read_is_recorded_once_per_cause(ds):
     status(ds)
     status(ds)
     assert len(said(ds, "worker table")) == 2
+
+
+def test_gap_pause_state_that_cannot_be_read_is_recorded_once_per_cause(ds, monkeypatch):
+    def break_with(message: str) -> None:
+        def boom() -> Any:
+            raise sqlite3.OperationalError(message)
+
+        monkeypatch.setattr(ds.store, "get_paused", boom)
+
+    assert ds.req("POST", "/pause", token="admin", json_body={})[0] == 200
+    healthy = status(ds)
+    assert healthy["server"]["paused"] is not None
+    break_with("database is locked")
+    broken = status(ds)
+    assert set(broken["server"]) == set(healthy["server"])
+    assert broken["server"]["paused"] is None  # 값은 그대로 둔다
+    lines = said(ds, "pause state")
+    assert len(lines) == 1 and "OperationalError: database is locked" in lines[0], ds.logs
+    assert broken["server"]["last_error"] == "pause state: OperationalError"
+    ds.app.record_error("something else")
+    assert status(ds)["server"]["last_error"] == "something else"
+    assert len(said(ds, "pause state")) == 1
+    break_with("disk I/O error")  # 까닭이 바뀌면 다시 적는다
+    status(ds)
+    status(ds)
+    assert len(said(ds, "pause state")) == 2
+    monkeypatch.undo()  # 다시 읽히면 잊는다
+    assert status(ds)["server"]["paused"] is not None
+    break_with("disk I/O error")
+    status(ds)
+    assert len(said(ds, "pause state")) == 3

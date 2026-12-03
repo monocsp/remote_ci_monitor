@@ -97,6 +97,10 @@ of a key bumps that number and is listed here.
   claim that was waiting when you ran `rcm token revoke` could still be given a job, which the worker
   could not report on, so it was closed as `lost` after the disconnect grace.
   ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
+- When the server cannot read its worker table or whether it is paused, the server log says so and
+  `/api/status` has the cause in `server.last_error`. Before, the remote workers with their pools, or
+  the pause, were missing from the answer and nothing said why. The other values of the answer are as
+  before. The same cause is written once until the read works again.
 
 ## [0.15.1] - 2026-12-02
 
