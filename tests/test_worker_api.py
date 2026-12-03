@@ -592,6 +592,7 @@ WORKER_ROUTES = [
     ("POST", "/worker/jobs/1/phase"),
     ("POST", "/worker/jobs/1/log"),
     ("POST", "/worker/jobs/1/finish"),
+    ("POST", "/worker/login-ticket"),  # M8 — 서브가 이 컴퓨터에서 웹을 여는 표를 청한다
 ]
 
 
@@ -628,6 +629,7 @@ CLIENT_ROUTES = [
     ("POST", "/pause", {}),
     ("POST", "/resume", {}),
     ("POST", "/api/eta", {"preset": "ok"}),
+    ("POST", "/api/login-tickets", {}),  # M8 — client · admin 토큰이 로그인 표를 청한다
 ]
 
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -60,7 +60,13 @@ PROBE_VALUE_MAX = 120
 PROBE_LINES = 2
 
 # C0 제어문자(탭·줄바꿈 포함) · DEL · C1. ANSI 색의 ESC 도 여기서 빠진다.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+#
+# 서식 글자(유니코드 범주 Cf: 폭 없는 글자 · bidi 표시 · BOM · 소프트 하이픈)도 뺀다 — 그것만 찍은
+# 프로브가 값이 있는 것으로 읽히지 않게 한다(M8 검토 2라운드 N10)
+_CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u180e\u200b-\u200f"
+    r"\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]"
+)
 
 #: 「점검 중」으로 세는 잡 상태. 예약한 점검(M5s `scheduled`)도 센다 — 아니면 그 시각을 기다리는
 #: 동안 자동 점검이 하나 더 걸린다
@@ -151,7 +157,9 @@ def normalize_probe_output(
             lines.append(line)
         if len(lines) >= PROBE_LINES:
             break
-    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX])
+    # 자른 뒤에도 다듬는다: 120 번째 글자가 빈칸이면 같은 출력이 코디네이터와 워커에서 끝의 빈칸
+    # 하나로 갈려 `differs` 가 된다(서버는 워커의 값을 다시 다듬는다)
+    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX].strip())
 
 
 def strip_control(text: str) -> str:
@@ -261,6 +269,31 @@ def check_state(
 # ── ④ 판정 ───────────────────────────────────────────────────────────────────
 
 
+#: 보고 시각이 지금보다 이만큼(초)까지 앞서도 낡은 것으로 치지 않는다 — 시계의 작은 어긋남
+CLOCK_SKEW_SECONDS = 60
+
+
+def report_staleness(
+    report: CapabilityReport,
+    *,
+    generation: str,
+    now: datetime,
+    max_age_seconds: float,
+) -> dict[str, Any] | None:
+    """낡은 보고인가 — 세대가 지금 설정과 다르거나 잰 지 `max_age_seconds` 를 넘었으면 이유를
+    돌려주고 아니면 None. `verdict` 의 `report_stale` 과 재사용의 「지금 지문」(M11)이 같은 규칙
+    하나를 쓴다."""
+    if report.generation != generation:
+        return {"reason": "generation"}
+    age = (now - report.measured_at).total_seconds()
+    if age > max_age_seconds:
+        return {"reason": "age", "age_seconds": int(age)}
+    if age < -CLOCK_SKEW_SECONDS:
+        # 서버 시계가 뒤로 갔다 — 나이가 음수인 보고가 오래도록 신선해 보이지 않게 한다
+        return {"reason": "clock", "age_seconds": int(age)}
+    return None
+
+
 def verdict(
     preset: Preset,
     report: CapabilityReport | None,
@@ -277,11 +310,11 @@ def verdict(
     """
     if report is None:
         return Verdict(UNKNOWN, CODE_REPORT_MISSING)
-    if report.generation != generation:
-        return Verdict(UNKNOWN, CODE_REPORT_STALE, {"reason": "generation"})
-    age = (now - report.measured_at).total_seconds()
-    if age > max_age_seconds:
-        return Verdict(UNKNOWN, CODE_REPORT_STALE, {"reason": "age", "age_seconds": int(age)})
+    stale = report_staleness(
+        report, generation=generation, now=now, max_age_seconds=max_age_seconds
+    )
+    if stale is not None:
+        return Verdict(UNKNOWN, CODE_REPORT_STALE, stale)
     facts = report.presets.get(preset.name)
     if facts is None:
         return Verdict(UNKNOWN, CODE_REPORT_MISSING)
@@ -313,6 +346,50 @@ def verdict(
     return Verdict(ELIGIBLE, CODE_OK)
 
 
+# ── ⑤ 코디네이터와 견주기(M8 §4.4) ────────────────────────────────────────────
+
+MATCH_SAME = "same"
+MATCH_DIFFERS = "differs"
+MATCH_MISSING = "missing"
+MATCH_UNCOMPARED = "uncompared"
+MATCH_NOT_NEEDED = "not_needed"
+
+
+def probe_match(applies: bool, reference: str | None, state: str | None, value: str | None) -> str:
+    """이 컴퓨터의 프로브 하나가 코디네이터의 기준값과 맞는가 — 낱말 하나(MATCH_*).
+
+    서버의 `/api/machines` 와 서브의 doctor 가 이 함수 하나를 쓴다. 비교는 정규화한 값이 글자
+    그대로 같은지다(오너의 답 M8-3 (a)). 순서가 규칙이다: 적용되지 않으면 「해당 없음」, 기준값을
+    모르면(레인 0 · 아직 안 잼 · 옛 서버) 무엇이든 「견주지 못함」, 이 컴퓨터에 없으면 「없음」, 이
+    컴퓨터의 프로브가 값을 못 냈으면(오류 · 시한 초과) 「견주지 못함」이다. 모르는 것을 「같다」로
+    세지 않는다."""
+    if not applies:
+        return MATCH_NOT_NEEDED
+    # 아무것도 안 찍은 프로브(빈 글)는 값이 없는 것이다 — 둘 다 비었다고 「같다」 가 되지 않는다
+    if not reference:
+        return MATCH_UNCOMPARED
+    if state == PROBE_MISSING:
+        return MATCH_MISSING
+    if state != PROBE_OK or not value:
+        return MATCH_UNCOMPARED
+    return MATCH_SAME if value == reference else MATCH_DIFFERS
+
+
+def applying_probes(
+    requires: Iterable[Iterable[str]], version_probes: Mapping[str, str]
+) -> frozenset[str]:
+    """어느 컴퓨터에 **적용되는** 프로브의 이름들 — 그 컴퓨터가 받을 수 있는 프리셋 가운데 하나가
+    `requires` 로 도구를 요구하고, 그 도구의 `version_probe`(없으면 도구 이름)가 그 프로브다.
+    `requires` 는 프리셋마다의 `requires` 목록이고(경로면 끝 이름만 본다), `version_probes` 는 도구
+    이름 → 프로브 이름이다. 적용되지 않는 프로브는 설치 목록에도 「견주지 못함」에도 들지 않는다."""
+    out: set[str] = set()
+    for one in requires:
+        for item in one:
+            tool = item.rsplit("/", 1)[-1]
+            out.add(version_probes.get(tool, tool))
+    return frozenset(out)
+
+
 # ── 호스트 ───────────────────────────────────────────────────────────────────
 
 
@@ -335,6 +412,11 @@ __all__ = [
     "ELIGIBLE",
     "INELIGIBLE",
     "LOCAL_WORKER",
+    "MATCH_DIFFERS",
+    "MATCH_MISSING",
+    "MATCH_NOT_NEEDED",
+    "MATCH_SAME",
+    "MATCH_UNCOMPARED",
     "PROBE_ERROR",
     "PROBE_MISSING",
     "PROBE_OK",
@@ -346,11 +428,13 @@ __all__ = [
     "PresetFacts",
     "ProbeResult",
     "Verdict",
+    "applying_probes",
     "changed_probes",
     "check_state",
     "fingerprint_hash",
     "host_key_from",
     "normalize_probe_output",
+    "probe_match",
     "settle_fingerprint",
     "strip_control",
     "verdict",

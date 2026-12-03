@@ -583,6 +583,14 @@
     "placement.any": "any machine",
     "placement.on": function (a) { return "on " + a.name; },
     "probe.missing": "missing",
+    // 코디네이터와 맞는가(M8 §4.4) — 기계 절의 프로브 태그와 그 제목
+    "probe.match": "same as coordinator",
+    "probe.mismatch": "differs from coordinator",
+    "probe.uncompared": "not compared",
+    "probe.mismatch_title": function (a) { return "here " + a.value + ", coordinator " + a.expected; },
+    "probe.uncompared_old": "The coordinator is older and sends no value to compare with.",
+    "probe.uncompared_none": "The coordinator has no value to compare with: it has no local lanes or has not measured it yet.",
+    "probe.uncompared_here": "This computer could not measure it.",
     "machine.env_changed": "env changed",
     "machine.check_passed": function (a) { return a.preset + " passed"; },
     // 점검 칸 첫 줄의 결론 낱말(Codex 가독성 검토 9번) — `실패 · <점검> · #<잡>`
@@ -873,6 +881,10 @@
     "outcome.orphan_unverified": function (a) {
       return "worker " + a.name + " unreachable for " + a.seconds +
         "s; the job may still be running on that machine, check it";
+    },
+    // M11 — 서버 문장(core/outcome `reused_result`)과 글자까지 같다
+    "outcome.reused_result": function (a) {
+      return "passed in job #" + a.job_id + ", not run again";
     },
 
     // ── 오류 종류(결정 37) ──────────────────────────────────────────────────
@@ -2046,6 +2058,13 @@
     "placement.any": "어느 머신이든",
     "placement.on": function (a) { return a.name + " 지정"; },
     "probe.missing": "없음",
+    "probe.match": "일치",
+    "probe.mismatch": "불일치",
+    "probe.uncompared": "견주지 못함",
+    "probe.mismatch_title": function (a) { return "이 컴퓨터 " + a.value + ", 메인 " + a.expected; },
+    "probe.uncompared_old": "메인이 더 옛 버전이라 견줄 값을 보내지 않았습니다.",
+    "probe.uncompared_none": "메인에 기준값이 없습니다. 메인에 로컬 레인이 없거나 아직 재지 않았습니다.",
+    "probe.uncompared_here": "이 컴퓨터에서 재지 못했습니다.",
     "machine.env_changed": "환경 바뀜",
     "machine.check_passed": function (a) { return a.preset + " 통과"; },
     "machine.check_word.failed": "실패",
@@ -2320,6 +2339,9 @@
     "outcome.orphan_unverified": function (a) {
       return "워커 " + withJosa(a.name, "이/가") + " " + a.seconds +
         "초 동안 응답 없음 — 같은 작업이 그 머신에서 아직 돌 수 있으니 확인하세요";
+    },
+    "outcome.reused_result": function (a) {
+      return "#" + a.job_id + " 에서 통과한 결과라 다시 돌리지 않았습니다";
     },
 
     "error.internal_error": "내부 오류",

@@ -1417,6 +1417,39 @@ finds there, so on a network you do not trust pass `--server`. Details are in
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 and [The Nearby tab](#the-nearby-tab).
 
+**Leave out the role and the server, and the machine looks for the coordinator first.** With
+neither `--role` nor `--server` (`rcm setup`, `rcm setup --knock` or `--pair`), setup searches the
+network before it asks anything:
+
+- **One coordinator answers.** The machine uses it without asking. Its screen gets one more line
+  above the code: `coordinator: <name> <address> (the only one that answered)`. The request goes to
+  that coordinator and to no other. The machine asks to be a worker; the Nearby tab still lets
+  you choose worker or client. There are no other questions: the machine asks for one lane
+  (`--lanes` still works) and the service gets its default name. A plain `rcm setup` in a
+  terminal takes the same path as `--knock`. Without `--knock` or `--pair` and without a terminal
+  (or with `--yes`) there is no one to hand a token to, so setup stops with exit 2 and sends
+  nothing, even for one coordinator. With `--knock` it also works without a terminal: the code
+  goes to stdout. `--pair` has no code to show, so without a terminal it reads the code the
+  coordinator printed (`rcm pair`) from stdin.
+- **Several answer.** Setup lists them, one line each (`1) <name>  <address>  rcm <version>`), and
+  asks `number, r to search again, or an address`. Nothing is sent to any of them until you answer.
+  Two machines that share a name and port but not a host name are two lines. `r` searches again,
+  and an address you type is used like `--server`. If more than 64 answered, a last line says how
+  many are not listed. Without a terminal, or with `--yes`, there is no one to choose, so setup
+  stops with exit 2 and sends nothing.
+- **Nobody answers, or the search is blocked** (on macOS, Local Network permission is missing).
+  Setup asks for the role, as it did before.
+
+A config file that is already there, or a Python without `hashlib.scrypt`, stops setup before it
+asks you to choose. Setup does not search at all when this machine is already a coordinator (a
+`server.toml` is in the default config folder, even one that cannot be read; `--config` does not
+change that) or when you gave a flag only a coordinator
+uses (`--port`, `--bind`, `--data-dir`, `--advertise`). A name or address that a computer on the
+network sends is shown with control and invisible characters removed. An address that nobody can
+be reached at (`0.0.0.0`, a multicast or broadcast address, `localhost`, a loopback address from
+another computer) is ignored, whether it comes as an address record or as the server's host name.
+With `--role` or `--server`, setup does not search.
+
 Without pairing, make a worker token on the build machine. It is printed once, followed by the line
 to type on the new machine:
 
@@ -1471,6 +1504,16 @@ new, and both are about a machine, not your code:
   is running right now, or about to; wait for it. A check that was cut off — the worker
   restarted in the middle — is not run again by itself: the row says `sim-check #3621 did not
   finish — recheck` under `check failed`, and `rcm recheck` is the way out.
+
+**Is a tool at the coordinator's version?** The web page's machines table puts a small tag next to
+a tool's value when a preset that machine can take needs that tool: `same as coordinator`,
+`differs from coordinator` (hover over it for both values), or `not compared` (hover for the
+reason: the coordinator has no value of its own, or the tool failed on that machine). A tool that
+is not there keeps the word `missing` and gets no tag, and a tool no preset of that machine needs
+gets none either. On the machine itself, `rcm doctor --role worker --json` lists what differs in
+`to_install` and what could not be compared in `versions_unknown`; neither changes the exit code.
+[Matching the coordinator's versions](configuration.md#matching-the-coordinators-versions) has the
+rules.
 
 ## 12. What to do next
 

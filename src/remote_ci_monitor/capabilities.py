@@ -199,7 +199,8 @@ def _probe_from_json(name: str, raw: Any) -> ProbeResult:
         )
     # 워커가 정규화했어도 서버가 다시 씻는다 — 값은 서버 로그 줄(「environment changed」),
     # `rcm machines` 의 터미널, 웹에 그대로 나간다. 줄바꿈이면 로그 줄 위조, ESC 면 터미널 조작이다.
-    return ProbeResult(state, cap.strip_control(value) if value is not None else None)
+    # 앞뒤 빈칸도 뺀다. 글자를 빼기 전에 다듬어 보낸 워커의 값과 서버의 값이 같아진다
+    return ProbeResult(state, cap.strip_control(value).strip() if value is not None else None)
 
 
 def probes_json(probes: Mapping[str, ProbeResult]) -> str:
@@ -389,13 +390,21 @@ class CapabilitiesMixin:
         부르는 쪽(`worker_spec_for`)이 토큰에서 정한다. 원격 후보에서 빠지는 프리셋(`local_only`)은
         env 와 함께 싣지 않는다(결정 254)."""
         remote = _bare_view("")
+        references = self.local_references()
         return {
             # 워커 프로토콜 판(M5t-b 결정 270) — 새 워커가 등록 **전에** 본다. 없으면 옛 서버다
             "worker_protocol": 2,
             "generation": self.generation,
             "probe_interval_seconds": self.config.server.probe_interval_seconds,
             "probes": [
-                {"name": p.name, "argv": list(p.argv), "timeout_seconds": p.timeout_seconds}
+                {
+                    "name": p.name,
+                    "argv": list(p.argv),
+                    "timeout_seconds": p.timeout_seconds,
+                    # M8(결정 564): 코디네이터 자신(`@local`)이 잰 값. 레인 0 이거나 아직 못 잰
+                    # 프로브는 null 이다. 원격 워커의 값은 기준이 아니다(IN16)
+                    "reference": references.get(p.name),
+                }
                 for p in self.config.probes
             ],
             "presets": [
@@ -419,10 +428,45 @@ class CapabilitiesMixin:
                 for p in self.spec_presets_for_pool(pool)
             ],
             "tools": [
-                {"name": t.name, "docs": t.docs, "install": dict(t.install)}
+                {
+                    "name": t.name,
+                    "docs": t.docs,
+                    "install": dict(t.install),
+                    # M8(결정 563): 한 명령으로 버전을 맞추는 단계 — 서버는 싣기만 하고 돌리는 것은
+                    # 서브의 관리자가 허락한 서브 자신이다. 더하기만 한 키라 옛 워커는 무시한다
+                    "install_argv": {
+                        k: [list(s) for s in steps] for k, steps in t.install_argv.items()
+                    },
+                    "install_admin": list(t.install_admin),
+                    "version_probe": t.probe_name,
+                    "version_capture": t.version_capture,
+                    "bin_dirs": {k: list(v) for k, v in t.bin_dirs.items()},
+                }
                 for t in self.config.tools
             ],
         }
+
+    def local_references(self) -> dict[str, str]:
+        """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        if not self._has_local_lanes():
+            return {}
+        report = self.report_of(LOCAL)
+        if report is None:
+            return {}
+        return {
+            name: p.value
+            for name, p in report.fingerprint.probes.items()
+            # 이어 쓴 값(`stale`: 이번 측정이 시한을 넘겨 앞 값을 잇는 것)과 빈 글은 잰 값이 아니다
+            if p.state == cap.PROBE_OK and p.value and not p.stale
+        }
+
+    def _applying_probes(self, pool: str) -> frozenset[str]:
+        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`)."""
+        return cap.applying_probes(
+            [p.requires for p in self.spec_presets_for_pool(pool)],
+            {t.name: t.probe_name for t in self.config.tools},
+        )
 
     # ── 보고 ────────────────────────────────────────────────────────────────
 
@@ -463,11 +507,17 @@ class CapabilitiesMixin:
         from remote_ci_monitor.runner import measure_tools
 
         env = dict(os.environ if environ is None else environ)
-        current = run_probes(self.config.probes, env)
+        # 설정과 세대는 재기 시작할 때 한 쌍으로 잡는다 — 도는 사이 reload 가 지나가면 이 보고는 옛
+        # 세대로 남아 낡은 것이 된다. 끝에서 세대를 읽으면 옛 프로브의 값이 새 세대로 둔갑한다(M11)
+        # 세대를 먼저 읽는다 — 두 읽기 사이에 reload 가 통째로 지나가도 (옛 세대, 새 설정)이지
+        # (옛 설정, 새 세대)가 아니다. 앞의 것은 낡은 것이 될 뿐이다
+        generation = self.generation
+        config = self.config
+        current = run_probes(config.probes, env)
         facts: dict[str, PresetFacts] = {}
         from remote_ci_monitor.core import jobenv
 
-        for p in self.config.presets:
+        for p in config.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = measure_tools(tuple(p.requires), job_env)
             facts[p.name] = PresetFacts(
@@ -481,9 +531,9 @@ class CapabilitiesMixin:
             LOCAL,
             lambda previous: CapabilityReport(
                 worker=LOCAL,
-                generation=self.generation,
+                generation=generation,
                 host_key=self.local_host_key(),
-                accept_any=bool(self.config.server.local_accept_any),
+                accept_any=bool(config.server.local_accept_any),
                 fingerprint=cap.settle_fingerprint(current, previous),
                 presets=facts,
                 measured_at=self.now_fn(),
@@ -775,6 +825,7 @@ class CapabilitiesMixin:
             pool=pool,
             host_key=self.host_of(worker, report),
             fingerprint_hash=report.fingerprint.hash if report else None,
+            fingerprint_stale=bool(report and report.fingerprint.stale),
             capable=capable,
             gated=gated,
             accept_any=report.accept_any if report else False,
@@ -897,6 +948,11 @@ class CapabilitiesMixin:
         report = view.report
         row = view.row
         previous = probes_from_json(row.previous_json) if row else None
+        # M8(결정 564): 원격 컴퓨터의 프로브마다 코디네이터와 맞는지 한 낱말. `@local` 자신에게는
+        # 키가 없다. 키가 없는 컴퓨터는 더 옛 서버가 준 문서이고 웹은 태그를 그리지 않는다(IN97)
+        remote = view.kind != "local"
+        references = self.local_references() if remote else {}
+        applies = self._applying_probes(view.pool) if remote else frozenset()
         fp: dict[str, Any]
         if report is None:
             fp = {
@@ -920,6 +976,22 @@ class CapabilitiesMixin:
                         # 마지막으로 **바뀐** 프로브만 앞 값을 싣는다(§8.1). 안 바뀐 것까지 실으면
                         # 화면이 「바뀜」을 지어낸다
                         "previous": _previous_value(previous, name, p),
+                        # 이번 측정이 시한을 넘겨 앞 값을 이어 쓴 것만 표시한다(더하기만 한 키) —
+                        # 화면이 「이 컴퓨터가 못 쟀다」와 「메인에 값이 없다」를 가른다
+                        **({"stale": True} if p.stale else {}),
+                        **(
+                            {
+                                "coordinator_match": cap.probe_match(
+                                    name in applies,
+                                    references.get(name),
+                                    # 이어 쓴 값은 이번에 못 잰 것이다 — 시한 초과로 센다
+                                    cap.PROBE_TIMEOUT if p.stale else p.state,
+                                    p.value,
+                                )
+                            }
+                            if remote
+                            else {}
+                        ),
                     }
                     for name, p in f.probes.items()
                 },
