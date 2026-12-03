@@ -39,7 +39,6 @@ from remote_ci_monitor.store import (
     REMOVAL_REVOKED,
     REMOVAL_RUNNING,
     REMOVAL_STALE,
-    REMOVAL_WAITING,
     RemovalStep,
     TokenInfo,
     WorkerRow,
@@ -313,9 +312,18 @@ class DevicesMixin:
         jobs = ", ".join(f"#{i}" for i in begun.busy) or "none"
         self.log(f"device {name}: removal started by {admin.name}, running jobs: {jobs}")
         done = self._finish_removal(name)
-        if done is not None and self._is_removed(name, connected_at, done):
+        if done is not None and done.outcome == REMOVAL_DONE:
             return 200, self._removed(name, (*begun.cancelled, *done.cancelled))
-        # 못 끝냈거나(janitor 가 다시 한다) 기다리는 작업이 있다
+        # 요청과 마무리 사이에 janitor 가 먼저 끝냈거나 같은 이름이 다시 연결됐을 수 있다. 지금의
+        # 토큰과 표시로 답한다 — 지우고 있지 않은 기기를 202 로 답하지 않는다
+        with self.store.read_snapshot():
+            token, marks = self.store.token_row(name), self.store.removal_marks()
+        replaced = token is not None and core.connected_at_text(token.created_at) != connected_at
+        if replaced:  # mutcheck: device-removal-false-202
+            raise self._device_changed(name, now)
+        if name not in marks:
+            return 200, self._removed(name, begun.cancelled)
+        # 기다리는 작업이 있거나 마무리가 실패했다(janitor 가 다시 한다)
         return 202, self._removing(name, begun.busy, begun.cancelled)
 
     @staticmethod
@@ -358,16 +366,6 @@ class DevicesMixin:
             "cancelling": sorted(busy),
             "cancelled": sorted(cancelled),
         }
-
-    def _is_removed(self, name: str, connected_at: str, done: RemovalStep) -> bool:
-        """이 요청의 토큰이 폐기됐나. 요청과 마무리 사이에 janitor 가 먼저 끝냈을 수 있다."""
-        if done.outcome in (REMOVAL_DONE, REMOVAL_WAITING):
-            return done.outcome == REMOVAL_DONE
-        token = self.store.token_row(name)
-        if token is None:
-            return True
-        same = core.connected_at_text(token.created_at) == connected_at
-        return same and token.revoked_at is not None
 
     def _publish_removal(self, job_ids: Iterable[int]) -> None:
         changed = list(job_ids)

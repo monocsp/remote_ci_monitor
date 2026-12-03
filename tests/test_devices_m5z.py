@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import sqlite3
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1548,3 +1549,57 @@ def test_edge2_a_claim_in_flight_gets_no_job_once_its_worker_row_is_gone(ds, mon
     assert ds.claim(BUILD)[0] == 204
     assert [ds.state_of(j) for j in waiting] == [QUEUED]
     assert ds.claim(BUILD)[1]["code"] == "not_registered"
+
+
+# 요청의 시작과 그 요청 안의 마무리 사이에 끼어든 일
+
+
+def janitor_first(ds: DeviceServer) -> None:
+    ds.app.tick_device_removals()
+
+
+def paired_first(ds: DeviceServer) -> None:
+    ds.clock.advance(1)
+    ds.replaced(BUILD)
+
+
+def janitor_then_paired(ds: DeviceServer) -> None:
+    janitor_first(ds)
+    paired_first(ds)
+
+
+@pytest.mark.parametrize("meanwhile", [paired_first, janitor_then_paired])
+def test_edge3_a_removal_overtaken_by_a_new_pairing_answers_with_the_new_device(
+    ds, monkeypatch, meanwhile
+):
+    """아무것도 지워지고 있지 않은데 202 「지우는 중」을 답하지 않는다(§4.3 의 409)."""
+    ds.registered(BUILD, pool=LINUX)
+    row = ds.device()
+    once_before(monkeypatch, ds.store, "finish_device_removal", lambda: meanwhile(ds))
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed"), body
+    assert body["device"] == ds.device()
+    assert body["device"]["connected_at"] == micros(ds.clock.now) != row["connected_at"]
+    assert ds.marks() == {} and ds.revoked_at(BUILD) is None
+
+
+def test_edge3_a_removal_the_janitor_finished_first_answers_removed(ds, monkeypatch):
+    ds.registered(BUILD, pool=LINUX)
+    once_before(monkeypatch, ds.store, "finish_device_removal", lambda: janitor_first(ds))
+    status, body = ds.remove()
+    assert (status, body.get("state")) == (200, "removed")
+    assert BUILD not in ds.devices()
+
+
+def test_edge3_a_failed_finish_of_a_device_already_gone_answers_removed(ds, monkeypatch):
+    """janitor 가 먼저 끝냈고 이 요청의 마무리는 DB 오류로 실패했다."""
+    ds.registered(BUILD, pool=LINUX)
+    real = ds.store.finish_device_removal
+
+    def finish(name: str, now_fn: Any) -> Any:
+        real(name, now_fn)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ds.store, "finish_device_removal", finish)
+    status, body = ds.remove()
+    assert (status, body.get("state")) == (200, "removed")
