@@ -475,11 +475,11 @@ worker. It neither asks for nor stores a Windows password.
 default user, turns on linger and turns off `systemd-timesyncd`, because Windows already sets the
 clock there. Undo the last one with `sudo systemctl enable --now systemd-timesyncd`.
 
-**To start before anybody signs in.** A second task, `rcm-wsl-startup-Ubuntu-24.04`, starts the distribution
-with Windows, as your user and without a stored password. If it cannot start the distribution when
-it is registered, the script removes it and says so; the task that starts at sign-in stays. To test
-it, restart Windows, wait five minutes without signing in and run `rcm machines` on another computer.
-Afterwards this says how long after Windows it started:
+**To start before anybody signs in.** A second task, `rcm-wsl-startup-Ubuntu-24.04`, starts the
+distribution with Windows, as your user and without a stored password. If it cannot start the
+distribution when it is registered, the script removes it and says so; the task that starts at
+sign-in stays. To test it, restart Windows, wait five minutes without signing in and run `rcm
+machines` on another computer. Afterwards this says how long after Windows it started:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
@@ -597,8 +597,9 @@ again within seconds, so `unregister` first when you want it to stay down.
 With a real distribution the task was registered, stopped and started again, and the distribution
 stayed up on the same process. After `wsl --terminate` of a test distribution the task started it
 again in 6 seconds, and linger started the worker. Not verified yet: a distribution held open over a
-long job or brought back after `wsl --shutdown`, a restart of Windows, a locked screen, sleep, a battery, an account that is not in the Administrators group, and whether a console
-window shows for a moment at sign-in.
+long job or brought back after `wsl --shutdown`, a restart of Windows, a locked screen, sleep, a
+battery, an account that is not in the Administrators group, and whether a console window shows for
+a moment at sign-in.
 
 ## 4. Your first job
 

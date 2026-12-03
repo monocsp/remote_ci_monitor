@@ -28,6 +28,7 @@ of a key bumps that number and is listed here.
   `rcm-wsl-worker.ps1 register -AtStartup`, is meant to start the worker before anybody signs in,
   without a stored password; that has not been tested over a restart yet. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
+  ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
