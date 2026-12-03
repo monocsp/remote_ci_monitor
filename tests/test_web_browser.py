@@ -1285,6 +1285,29 @@ def test_a_stale_sample_opens_the_host_panel_once_and_nothing_closes_it_again(tm
     assert again["open"] is True, again  # 그리고 저절로 닫지 않는다
 
 
+def test_the_host_summary_counts_the_age_of_its_sample_every_second(tmp_path):
+    """위쪽 요약의 「호스트 부하 · 2s 전 측정」은 초마다 센다. 새 문서가 올 때만 다시 쓰면 표본은
+    늘 갓 온 나이로 그려져서, 값이 새로 와도 멈춘 것처럼 보인다(오너가 본 것, 2026-12-03)."""
+    srv = Server(tmp_path, workers=True)
+    label = "document.querySelector('[data-host-lab]').textContent"
+    try:
+        srv.app.sampler = LoadSampler(age_seconds=2.0)
+        status_until(srv, lambda d: bool(d["pools"][0]["hosts"]), timeout=5.0)
+        with Chrome(tmp_path / "chrome-host-age", window="1240,1400") as c:
+            c.open(
+                f"http://127.0.0.1:{srv.port}/?poll=1&lang=en",
+                ready_js=rf"/sampled \d+s ago/.test({label})",
+            )
+            c.eval("document.querySelector('#live-btn').click()")  # 멈춘다 — 새 문서가 없다
+            first = c.eval(label)
+            age = int(re.search(r"sampled (\d+)s ago", first)[1])
+            _wait(c, rf"parseInt({label}.match(/(\d+)s ago/)[1], 10) >= {age + 2}")
+            errors = c.page_errors()
+    finally:
+        srv.close()
+    assert errors == [], errors
+
+
 # ── 스토어 탭 (docs/wireframes/web-store.html · 항목 1 · 29~35) ─────────────────
 #
 # 이 빌드의 서버에는 `/api/repos` 가 없다(프로파일 PR 이 따로다). 그래서 서버 호출 층
