@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -313,6 +313,49 @@ def verdict(
     return Verdict(ELIGIBLE, CODE_OK)
 
 
+# ── ⑤ 코디네이터와 견주기(M8 §4.4) ────────────────────────────────────────────
+
+MATCH_SAME = "same"
+MATCH_DIFFERS = "differs"
+MATCH_MISSING = "missing"
+MATCH_UNCOMPARED = "uncompared"
+MATCH_NOT_NEEDED = "not_needed"
+
+
+def probe_match(applies: bool, reference: str | None, state: str | None, value: str | None) -> str:
+    """이 컴퓨터의 프로브 하나가 코디네이터의 기준값과 맞는가 — 낱말 하나(MATCH_*).
+
+    서버의 `/api/machines` 와 서브의 doctor 가 이 함수 하나를 쓴다. 비교는 정규화한 값이 글자
+    그대로 같은지다(오너의 답 M8-3 (a)). 순서가 규칙이다: 적용되지 않으면 「해당 없음」, 기준값을
+    모르면(레인 0 · 아직 안 잼 · 옛 서버) 무엇이든 「견주지 못함」, 이 컴퓨터에 없으면 「없음」, 이
+    컴퓨터의 프로브가 값을 못 냈으면(오류 · 시한 초과) 「견주지 못함」이다. 모르는 것을 「같다」로
+    세지 않는다."""
+    if not applies:
+        return MATCH_NOT_NEEDED
+    if reference is None:
+        return MATCH_UNCOMPARED
+    if state == PROBE_MISSING:
+        return MATCH_MISSING
+    if state != PROBE_OK or value is None:
+        return MATCH_UNCOMPARED
+    return MATCH_SAME if value == reference else MATCH_DIFFERS
+
+
+def applying_probes(
+    requires: Iterable[Iterable[str]], version_probes: Mapping[str, str]
+) -> frozenset[str]:
+    """어느 컴퓨터에 **적용되는** 프로브의 이름들 — 그 컴퓨터가 받을 수 있는 프리셋 가운데 하나가
+    `requires` 로 도구를 요구하고, 그 도구의 `version_probe`(없으면 도구 이름)가 그 프로브다.
+    `requires` 는 프리셋마다의 `requires` 목록이고(경로면 끝 이름만 본다), `version_probes` 는 도구
+    이름 → 프로브 이름이다. 적용되지 않는 프로브는 설치 목록에도 「견주지 못함」에도 들지 않는다."""
+    out: set[str] = set()
+    for one in requires:
+        for item in one:
+            tool = item.rsplit("/", 1)[-1]
+            out.add(version_probes.get(tool, tool))
+    return frozenset(out)
+
+
 # ── 호스트 ───────────────────────────────────────────────────────────────────
 
 
@@ -335,6 +378,11 @@ __all__ = [
     "ELIGIBLE",
     "INELIGIBLE",
     "LOCAL_WORKER",
+    "MATCH_DIFFERS",
+    "MATCH_MISSING",
+    "MATCH_NOT_NEEDED",
+    "MATCH_SAME",
+    "MATCH_UNCOMPARED",
     "PROBE_ERROR",
     "PROBE_MISSING",
     "PROBE_OK",
@@ -346,11 +394,13 @@ __all__ = [
     "PresetFacts",
     "ProbeResult",
     "Verdict",
+    "applying_probes",
     "changed_probes",
     "check_state",
     "fingerprint_hash",
     "host_key_from",
     "normalize_probe_output",
+    "probe_match",
     "settle_fingerprint",
     "strip_control",
     "verdict",

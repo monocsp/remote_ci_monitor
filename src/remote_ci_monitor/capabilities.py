@@ -389,13 +389,21 @@ class CapabilitiesMixin:
         부르는 쪽(`worker_spec_for`)이 토큰에서 정한다. 원격 후보에서 빠지는 프리셋(`local_only`)은
         env 와 함께 싣지 않는다(결정 254)."""
         remote = _bare_view("")
+        references = self.local_references()
         return {
             # 워커 프로토콜 판(M5t-b 결정 270) — 새 워커가 등록 **전에** 본다. 없으면 옛 서버다
             "worker_protocol": 2,
             "generation": self.generation,
             "probe_interval_seconds": self.config.server.probe_interval_seconds,
             "probes": [
-                {"name": p.name, "argv": list(p.argv), "timeout_seconds": p.timeout_seconds}
+                {
+                    "name": p.name,
+                    "argv": list(p.argv),
+                    "timeout_seconds": p.timeout_seconds,
+                    # M8(결정 564): 코디네이터 자신(`@local`)이 잰 값. 레인 0 이거나 아직 못 잰
+                    # 프로브는 null 이다. 원격 워커의 값은 기준이 아니다(IN16)
+                    "reference": references.get(p.name),
+                }
                 for p in self.config.probes
             ],
             "presets": [
@@ -419,10 +427,44 @@ class CapabilitiesMixin:
                 for p in self.spec_presets_for_pool(pool)
             ],
             "tools": [
-                {"name": t.name, "docs": t.docs, "install": dict(t.install)}
+                {
+                    "name": t.name,
+                    "docs": t.docs,
+                    "install": dict(t.install),
+                    # M8(결정 563): 한 명령으로 버전을 맞추는 단계 — 서버는 싣기만 하고 돌리는 것은
+                    # 서브의 관리자가 허락한 서브 자신이다. 더하기만 한 키라 옛 워커는 무시한다
+                    "install_argv": {
+                        k: [list(s) for s in steps] for k, steps in t.install_argv.items()
+                    },
+                    "install_admin": list(t.install_admin),
+                    "version_probe": t.probe_name,
+                    "version_capture": t.version_capture,
+                    "bin_dirs": {k: list(v) for k, v in t.bin_dirs.items()},
+                }
                 for t in self.config.tools
             ],
         }
+
+    def local_references(self) -> dict[str, str]:
+        """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        if not self._has_local_lanes():
+            return {}
+        report = self.report_of(LOCAL)
+        if report is None:
+            return {}
+        return {
+            name: p.value
+            for name, p in report.fingerprint.probes.items()
+            if p.state == cap.PROBE_OK and p.value is not None
+        }
+
+    def _applying_probes(self, pool: str) -> frozenset[str]:
+        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`)."""
+        return cap.applying_probes(
+            [p.requires for p in self.spec_presets_for_pool(pool)],
+            {t.name: t.probe_name for t in self.config.tools},
+        )
 
     # ── 보고 ────────────────────────────────────────────────────────────────
 
@@ -897,6 +939,11 @@ class CapabilitiesMixin:
         report = view.report
         row = view.row
         previous = probes_from_json(row.previous_json) if row else None
+        # M8(결정 564): 원격 컴퓨터의 프로브마다 코디네이터와 맞는지 한 낱말. `@local` 자신에게는
+        # 키가 없다. 키가 없는 컴퓨터는 더 옛 서버가 준 문서이고 웹은 태그를 그리지 않는다(IN97)
+        remote = view.kind != "local"
+        references = self.local_references() if remote else {}
+        applies = self._applying_probes(view.pool) if remote else frozenset()
         fp: dict[str, Any]
         if report is None:
             fp = {
@@ -920,6 +967,15 @@ class CapabilitiesMixin:
                         # 마지막으로 **바뀐** 프로브만 앞 값을 싣는다(§8.1). 안 바뀐 것까지 실으면
                         # 화면이 「바뀜」을 지어낸다
                         "previous": _previous_value(previous, name, p),
+                        **(
+                            {
+                                "coordinator_match": cap.probe_match(
+                                    name in applies, references.get(name), p.state, p.value
+                                )
+                            }
+                            if remote
+                            else {}
+                        ),
                     }
                     for name, p in f.probes.items()
                 },

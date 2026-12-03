@@ -19265,6 +19265,72 @@ MUTANTS = (
             "test_in94_described_programs_are_refused_by_their_basename",
         ),
     ),
+    Mutant(
+        # 기준값을 코디네이터 자신이 아니라 아무 머신(마지막 보고)에서 가져온다
+        name="m8-reference-from-any-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if not self._has_local_lanes():\n"
+            "            return {}\n"
+            "        report = self.report_of(LOCAL)\n"
+        ),
+        new="        report = list(self._reports.values())[-1] if self._reports else None\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_the_reference_is_the_coordinators_own_local_value_not_a_workers",
+            "tests/test_tool_versions_m8.py::"
+            "test_in17_a_coordinator_without_local_lanes_has_no_reference",
+        ),
+    ),
+    Mutant(
+        # 기준값을 모르는데(null) 「같다」 로 낸다
+        name="m8-match-uncompared-is-same",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if reference is None:\n        return MATCH_UNCOMPARED\n",
+        new="    if reference is None:\n        return MATCH_SAME\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_without_local_lanes_every_applying_machine_is_uncompared",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 프로브가 오류 · 시한 초과인데 「같다」 로 낸다
+        name="m8-here-error-counts-same",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if state != PROBE_OK or value is None:\n        return MATCH_UNCOMPARED\n",
+        new="    if state != PROBE_OK or value is None:\n        return MATCH_SAME\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 도구를 `version_probe` 가 아니라 이름이 같은 프로브에만 잇는다
+        name="m8-tool-probe-by-name-only",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="            out.add(version_probes.get(tool, tool))\n",
+        new="            out.add(tool)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::test_in95_the_match_is_the_pure_function_of_the_core",
+        ),
+    ),
+    Mutant(
+        # 적용 여부를 무시한다 — 모든 프로브가 적용된다
+        name="m8-not-needed-drawn-as-missing",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "                                    name in applies, references.get(name), "
+            "p.state, p.value\n"
+        ),
+        new="                                    True, references.get(name), p.state, p.value\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in95_each_machine_gets_one_of_five_words",
+            "tests/test_tool_versions_m8.py::"
+            "test_in95_a_remote_probe_the_pool_does_not_need_is_not_needed_even_when_equal",
+        ),
+    ),
 )
 
 
