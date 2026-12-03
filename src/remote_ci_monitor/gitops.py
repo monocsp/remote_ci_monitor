@@ -566,8 +566,8 @@ def committed_names(
     mirror: Path, sha: str, *, timeout: float, log: LogFn | None = None
 ) -> list[str]:
     """그 커밋의 파일 · 링크 · 서브모듈의 경로 모두. UTF-8 이 아닌 글자는 U+FFFD 가 된다."""
-    argv = ["--git-dir", str(mirror), "ls-tree", "-r", "-z", "--name-only", sha.lower()]
-    return _names(_run_git(argv, what="git ls-tree", timeout=timeout, log=log))
+    argv = ["--git-dir", ".", "ls-tree", "-r", "-z", "--name-only", sha.lower()]
+    return _names(_run_git(argv, what="git ls-tree", timeout=timeout, cwd=mirror, log=log))
 
 
 def missing_names(workspace: Path, *, timeout: float, log: LogFn | None = None) -> list[str]:
