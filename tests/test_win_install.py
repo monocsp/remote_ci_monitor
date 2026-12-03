@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from remote_ci_monitor import __version__, setup, winapi, winfiles, worker_install
+from remote_ci_monitor import __version__, cli, setup, winapi, winfiles, worker_install
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.pair_state import PairStateWriter
 from remote_ci_monitor.worker_install import LABEL, Process, World
@@ -35,14 +35,7 @@ from test_pairing_client import Coordinator, Recorder, jbody
 from test_windows_wsl_holder import needs_powershell, run_ps
 from test_windows_wsl_install import with_functions
 
-try:
-    with contextlib.redirect_stderr(io.StringIO()):
-        from remote_ci_monitor import cli
-except SystemExit:  # PR7 전의 Windows: import 가 종료 2 다
-    cli = None
-
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
-needs_cli = pytest.mark.skipif(cli is None, reason="cli.py still refuses this system")
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "examples" / "windows" / "rcm-native-worker.ps1"
@@ -89,10 +82,9 @@ def test_nw108_the_script_is_ascii_and_says_how_it_ends():
     assert "Exit codes: 0" in raw.decode()
 
 
-@needs_cli
 def test_nw108_the_script_calls_rcm_commands_that_exist():
-    calls = re.findall(r"remote_ci_monitor\.cli ([a-z-]+(?: --[a-z-]+)*)", script())
-    assert calls == ["version --json"]
+    calls = re.findall(r"remote_ci_monitor\.cli ((?:--)?[a-z-]+(?: (?:--)?[a-z-]+)*)", script())
+    assert calls == ["--no-follow version --json"]
     for call in calls:
         cli.build_parser().parse_args(call.split())
 
@@ -159,6 +151,65 @@ def test_nw134_the_script_installs_the_version_of_this_tree():
     # 두 번 누르는 파일은 브랜치가 아니라 그 릴리스 태그의 스크립트를 받는다
     url = re.search(r'set "url=(.*)"', LAUNCH.read_text("ascii"))
     assert url and f"/v{__version__}/examples/windows/{SCRIPT.name}" in url[1]
+
+
+def accepts(name: str, text: str) -> bool:
+    """`-Server` 나 `-Pool` 이 지나는 정규식. ps1 에서 꺼낸다."""
+    found = re.search(rf"\${name} -notmatch '(\\A.*?\\z)'", script())
+    assert found, name
+    return re.search(found[1].replace("\\z", "\\Z"), text) is not None
+
+
+def test_what_goes_into_a_command_line_is_a_plain_word():
+    """두 값은 Python 을 부르는 명령 줄에 따옴표 없이 들어간다."""
+    assert accepts("Server", SERVER) and accepts("Server", "https://build-01.lan")
+    assert accepts("Pool", "windows") and accepts("Pool", "win-11_x.2")
+    for end in (" --pair", '"', "&calc", "\n", "/x", "#", "@evil", "%20", "`", "$x", ";"):
+        assert not accepts("Server", SERVER + end), end
+        assert not accepts("Pool", "windows" + end), end
+    for text in ("", "ftp://host", "x http://host", "http://", "http://host:", "http://u:p@host"):
+        assert not accepts("Server", text), text
+    for text in ("", "--pair", "-x", "a" * 65):
+        assert not accepts("Pool", text), text
+
+
+def test_tls_is_raised_before_anything_is_downloaded():
+    code = script()
+    line = r"(?m)^\[Net\.ServicePointManager\]::SecurityProtocol = .* -bor \[Net\..*\]::Tls12$"
+    assert first(code, line) < first(code, r"(?m)^try \{ Invoke-Install \}")
+
+
+def test_nw133_the_marker_is_looked_at_before_the_folder_is_emptied():
+    install = body("Install-Rcm")
+    look = first(install, r"\$marked = Test-Path -LiteralPath \(Join-Path \$Venv \$Marker\)")
+    refuse = first(
+        install, r"if \(-not \$marked -and @\(Get-ChildItem .*\)\.Count\) \{\s+Stop-Install"
+    )
+    assert look < refuse < first(install, r"Remove-Item|New-Item|-m venv|-m pip ")
+    # 비우는 동안에도 표지는 남고, 새로 만들 때는 표지가 먼저다. 어디서 끊겨도 다음 실행이 알아본다
+    assert re.search(r"Where-Object \{ \$_\.Name -ne \$Marker \} \| Remove-Item", install)
+    assert "Remove-Item -LiteralPath $Venv" not in install
+    assert first(install, "WriteAllText") < first(install, "-m venv")
+
+
+def test_the_file_to_double_click_runs_only_its_own_download():
+    lines = LAUNCH.read_text("ascii").splitlines()
+    code = "\n".join(line for line in lines if not line.startswith("rem "))
+    # 받은 글은 새로 만든 폴더에 있고, 다 받은 뒤에야 그 이름이 된다
+    assert (
+        "%TEMP%\\rcm-native-worker-%RANDOM%" in code and "%TEMP%\\rcm-native-worker.ps1" not in code
+    )
+    assert re.search(r'mkdir "%folder%" \|\| \(set "folder=" & set "script="\)', code)
+    # PowerShell 5.1 은 끊긴 다운로드를 다 받은 것으로 안다. 마지막 줄로 안다
+    end = SCRIPT.read_text("ascii").splitlines()[-1]
+    assert end == f"# end of {SCRIPT.name}"
+    got = first(code, re.escape("-OutFile ($env:script + '.part'); if ("))
+    assert got < first(code, re.escape(f"-ne '{end}') {{ throw ")) < first(code, "Move-Item")
+    assert "$ErrorActionPreference = 'Stop'" in code
+    # 마지막 말은 설치의 종료 코드다. `pause` 는 물어볼 사람이 있을 때만 온다
+    run = first(code, r'(?m)^if exist "%script%" powershell .* %\*$')
+    assert run < first(code, 'set "code=%ERRORLEVEL%"') < first(code, "&& pause")
+    assert lines[-1] == "exit /b %code%" and code.count("pause") == 1
 
 
 def test_the_script_names_the_task_of_the_worker():
@@ -240,6 +291,10 @@ class Computer:
         self.registry = Registry(r"%USERPROFILE%\bin")
         self.verdicts: dict[str, str] = {}
         self.rejected = False
+        self.reply: str | None = "y"
+        self.asked: list[str] = []
+        self.held = False
+        self.before_hold = lambda: None  # 쓴 뒤 쥐기 전에 끼어드는 다른 프로그램
         self.world = World(
             windows=True,
             environ={"LOCALAPPDATA": str(self.local)},
@@ -257,11 +312,13 @@ class Computer:
             run=self.run,
             rcm=self.rcm,
             ask_code=lambda: "ABCDE-FGHJK\n",
+            ask=self.ask,
             discover=lambda: [],
             registry=lambda: self.registry,
             announce=lambda: None,
             task_there=lambda label: (self.task is not None) if self.task_known else None,
             task_xml=self.task_xml,
+            hold=self.hold,
             worker_state=self.worker_state,
             hello=lambda server, cfg: self.verdicts.get(server, "ok"),
             token_rejected=lambda cfg: self.rejected,
@@ -301,8 +358,21 @@ class Computer:
             self.started = self.now
         return self.run_code
 
+    def ask(self, question: str) -> str | None:
+        self.asked.append(question)
+        return self.reply
+
+    @contextlib.contextmanager
+    def hold(self, path: Path):
+        self.before_hold()
+        data = path.read_bytes()
+        self.held = True
+        yield data, str(path)
+        self.held = False
+
     def run_elevated(self, program: str, arguments: str) -> int:
         self.elevated_calls.append((program, arguments))
+        assert self.held or "/Create" not in arguments
         if self.elevated_error:
             raise self.elevated_error
         words = core.split_arguments(arguments)
@@ -487,12 +557,11 @@ def test_nw125_pair_without_a_server_makes_nothing(pc, tmp_path):
 def test_nw116_no_secret_is_shown_or_put_on_a_command_line(pc):
     assert pc.install("--server", SERVER) == 0
     assert pc.config.is_file()
-    assert TOKEN in pc.config.read_text() and PAIR_SECRET in pc.config.read_text()
+    assert TOKEN in pc.config.read_text("utf-8") and PAIR_SECRET in pc.config.read_text("utf-8")
     for text in (pc.said, repr(pc.elevated_calls), repr(pc.rcm_calls), repr(pc.ran)):
         assert TOKEN not in text and PAIR_SECRET not in text
 
 
-@needs_cli
 def test_nw116_with_the_real_setup_and_a_coordinator(pc, monkeypatch):
     """진짜 `rcm setup --knock` 이 가짜 코디네이터와 짝짓고, 그 줄을 설치가 읽는다."""
     import test_setup_knock as knock
@@ -521,7 +590,7 @@ def test_nw116_with_the_real_setup_and_a_coordinator(pc, monkeypatch):
         assert code == 0, pc.said
     finally:
         server.close()
-    assert all(secret in pc.config.read_text() for secret in made)
+    assert all(secret in pc.config.read_text("utf-8") for secret in made)
     for text in (pc.said, repr(pc.elevated_calls)):
         assert not any(secret in text for secret in made)
     assert "1. Open this page:" in pc.said and fake.code() in pc.said
@@ -677,13 +746,13 @@ def test_nw132_other_lanes_are_said_and_not_written(pc):
 
 def test_the_given_lanes_go_to_a_new_worker(pc):
     assert pc.install("--server", SERVER, "--lanes", "3") == 0
-    assert "lanes = 3" in pc.config.read_text()
+    assert "lanes = 3" in pc.config.read_text("utf-8")
 
 
 def test_another_pool_on_the_page_gives_a_new_code(pc):
     pc.pool_on_page = ["default", "default", "windows"]
     assert pc.install("--server", SERVER) == 0, pc.said
-    assert len(pc.rcm_calls) == 3 and 'pool = "windows"' in pc.config.read_text()
+    assert len(pc.rcm_calls) == 3 and 'pool = "windows"' in pc.config.read_text("utf-8")
 
 
 def test_a_pool_that_stays_wrong_never_starts_a_worker(pc):
@@ -706,16 +775,52 @@ def test_a_typed_code_goes_through_standard_input_only(pc):
     assert "ABCDE" not in repr(pc.rcm_calls) and "--pool" not in pc.rcm_calls[0]
 
 
-def test_one_coordinator_on_the_network_is_used_and_several_are_not(pc):
-    one = SimpleNamespace(name="mini", address=SERVER, version="0.15.1")
-    pc.world.discover = lambda: [one, one]
+FOUND = SimpleNamespace(name="mini", address="http://192.0.2.66:8787", version="0.15.1")
+
+
+def test_a_coordinator_that_was_found_is_used_after_a_yes(pc):
+    """망의 답은 누구나 낼 수 있다. 이름과 주소를 보이고 한 번 묻고, 관리자 토큰을 넣을 곳으로는
+    그 주소를 보이지 않는다."""
+    pc.world.discover = lambda: [FOUND]
+    assert pc.install() == 0, pc.said
+    assert len(pc.asked) == 1 and pc.rcm_calls[0][-2:] == ["--server", FOUND.address]
+    before, _, screen = pc.said.partition("CONNECT THIS COMPUTER")
+    assert f"mini   {FOUND.address}" in before
+    screen = screen.partition("Waiting for the connection")[0]
+    assert "rcm page you already use" in screen and "Nearby" in screen
+    assert "192.0.2.66" not in screen and "http" not in screen and "mini" not in screen
+
+
+@pytest.mark.parametrize("reply", ["", "n", "no", "maybe", None])
+def test_a_coordinator_that_was_found_is_not_used_without_a_yes(pc, reply):
+    pc.world.discover = lambda: [FOUND]
+    pc.reply = reply
+    assert pc.install() == 2
+    assert "-Server" in pc.said and "CONNECT THIS COMPUTER" not in pc.said
+    assert (pc.rcm_calls, pc.elevated_calls) == ([], []) and not pc.config.exists()
+
+
+def test_several_answers_are_not_chosen_from(pc):
+    pc.world.discover = lambda: [FOUND, FOUND]
     assert pc.install() == 0, pc.said
     assert "--server" not in pc.rcm_calls[0] and "several coordinators" in pc.said
-    pc.config.unlink()
-    pc.task = pc.started = None
-    pc.world.discover = lambda: [one]
+    assert pc.asked == [] and "192.0.2.66" not in pc.said
+
+
+def test_what_answers_on_the_network_never_replaces_a_pairing(pc):
+    """짝지은 컴퓨터는 망에 묻지 않는다. 주소를 줘도 다른 서버면 파일이 그대로다."""
+    pc.done()
+    before = pc.config.read_bytes()
+    pc.world.discover = lambda: pytest.fail("looked on the network")
     assert pc.install() == 0, pc.said
-    assert pc.rcm_calls[1][-4:] == ["--server", SERVER, "--force", "service"]
+    pc.verdicts[FOUND.address] = "mismatch"
+    assert pc.install("--server", FOUND.address) == 1
+    assert pc.config.read_bytes() == before and pc.rcm_calls == []
+
+
+def test_a_question_without_a_terminal_has_no_answer(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    assert World().ask("? ") is None
 
 
 @pytest.mark.parametrize(
@@ -770,6 +875,38 @@ def test_the_task_file_of_an_older_python_is_moved_aside(pc, tmp_path):
     assert pc.install("--server", SERVER) == 0, pc.said
     assert pc.staged.with_name(f"{LABEL}.xml.old").read_bytes() == old
     assert core.task_facts(pc.task).command == str(pc.python.with_name("pythonw.exe"))
+
+
+def test_a_left_task_file_is_compared_to_the_letter(pc):
+    """견주는 세 값은 같고 명령이 하나 더 든 파일. 그대로 등록하면 그 명령도 돈다."""
+    pc.write_config()
+    text = pc.write_task().decode("utf-16")
+    extra = text.replace("</Actions>", "<Exec><Command>other.exe</Command></Exec></Actions>")
+    assert extra != text
+    assert core.task_facts(extra) == core.task_facts(text)
+    pc.staged.write_bytes(extra.encode("utf-16"))
+    assert pc.install("--server", SERVER) == 0, pc.said
+    assert pc.task == text and "other.exe" not in pc.staged.read_bytes().decode("utf-16")
+
+
+@pytest.mark.parametrize("how", ["changed", "gone"])
+def test_a_task_file_changed_before_the_prompt_is_never_registered(pc, how):
+    """다른 프로그램이 이 설치가 쓴 XML 을 승인 창 전에 바꾼다."""
+
+    def other_program() -> None:
+        if how == "gone":
+            pc.staged.unlink()
+        else:
+            text = pc.staged.read_bytes().decode("utf-16")
+            changed = text.replace("LeastPrivilege", "HighestAvailable")
+            pc.staged.write_bytes(changed.encode("utf-16"))
+
+    pc.before_hold = other_program
+    assert pc.install("--server", SERVER) == 1
+    assert pc.elevated_calls == [] and pc.task is None
+    assert "no administrator rights were asked for" in pc.said
+    # 바뀐 파일을 손으로 등록하라고 하지 않는다
+    assert "/Create" not in pc.said and "This computer is a worker" not in pc.said
 
 
 def test_the_task_file_is_written_again_when_it_is_gone(pc):
@@ -898,6 +1035,91 @@ def test_the_shell_gives_the_exit_code_of_the_program():
     assert winapi.error_code(e.value) == 2
 
 
+#: 다른 프로세스가 해 보는 일. 되면 0, 막히면 winerror 로 끝난다
+ATTEMPTS = {
+    "write": "open(p, 'r+b')",
+    "truncate": "open(p, 'wb')",
+    "delete": "os.unlink(p)",
+    "rename": "os.rename(p, p + '.x')",
+    "replace": "open(p + '.n', 'wb').close(); os.replace(p + '.n', p)",
+    "rename the folder": "os.rename(d, d + '.x')",
+    "rename the folder above": "os.rename(os.path.dirname(d), os.path.dirname(d) + '.x')",
+}
+
+
+@windows_only
+def test_a_held_file_cannot_be_changed_by_another_process(tmp_path):
+    path = tmp_path / "config" / "service" / "task.xml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"the task")
+
+    def other(what: str) -> int:
+        code = "import os, sys; p = sys.argv[1]; d = os.path.dirname(p)\n"
+        code += f"try:\n    {ATTEMPTS[what]}\nexcept OSError as e:\n    sys.exit(e.winerror or 1)"
+        return subprocess.run([sys.executable, "-c", code, str(path)], check=False).returncode
+
+    with World().hold(path) as (data, place):
+        assert data == b"the task"
+        assert os.path.samefile(place, path)
+        got = {what: other(what) for what in ATTEMPTS}
+        assert all(got.values()), got
+        assert path.read_bytes() == b"the task"  # 여느 프로그램처럼 읽는 것은 된다
+    assert other("rename the folder above") == 0  # 놓으면 된다. 막은 것이 쥔 손이다
+
+
+@windows_only
+def test_a_file_somebody_can_write_is_not_held(tmp_path):
+    path = tmp_path / "task.xml"
+    path.write_bytes(b"the task")
+    with open(path, "r+b"), pytest.raises(OSError) as e, World().hold(path):
+        pytest.fail("held")
+    assert winapi.error_code(e.value) == 32
+
+
+@windows_only
+def test_the_held_path_goes_through_no_junction(tmp_path):
+    """정션은 파일을 쥔 채로도 다른 폴더로 돌릴 수 있다."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "task.xml").write_bytes(b"x")
+    link = tmp_path / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", link, real], capture_output=True, check=True)
+    try:
+        with World().hold(link / "task.xml") as (_, place):
+            assert Path(place).parent.name == "real"
+    finally:
+        os.rmdir(link)
+
+
+@windows_only
+def test_schtasks_reads_a_held_file(tmp_path):
+    """진짜 `schtasks.exe` 가 쥔 파일을 열어 읽는다. 작업이 아닌 XML 이라 등록될 것이 없다. 아무와도
+    나누지 않고 연 파일에는 다른 말을 한다."""
+    path = tmp_path / "nothing.xml"
+    path.write_bytes("\ufeff<Nothing/>".encode("utf-16-le"))
+    program = os.path.join(winapi.system_folder(), "schtasks.exe")
+
+    def ask() -> bytes:
+        done = subprocess.run(
+            [program, "/Create", "/TN", "no-such-task-of-rcm-tests", "/XML", str(path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+        assert done.returncode != 0
+        return done.stdout + done.stderr
+
+    free = ask()
+    assert b"Nothing" in free
+    with World().hold(path):
+        assert ask() == free
+    fd = winapi._create_file(path, 3, 0, None)
+    try:
+        assert b"Nothing" not in ask()
+    finally:
+        os.close(fd)
+
+
 @windows_only
 def test_the_xml_of_a_real_task_is_read_without_changing_it():
     """읽기만 한다. 명령이 있는 Windows 자신의 작업이다."""
@@ -976,9 +1198,12 @@ def test_nw125_wrong_use_ends_with_2_and_makes_no_file(tmp_path, argv, said):
 STUB_CLI = """\
 import json, sys
 from . import __version__
-if sys.argv[1:] != ["version", "--json"]:
+if sys.argv[1:] == ["--no-follow", "version", "--json"]:
+    print(json.dumps({"version": __version__, "follow": {"installed": __version__}}))
+elif sys.argv[1:] == ["version", "--json"]:  # 따라간 버전이 대신 답한다
+    print(json.dumps({"version": "98.0.0", "follow": {"installed": "98.0.0"}}))
+else:
     sys.exit(9)
-print(json.dumps({"version": __version__}))
 """
 STUB_INSTALL = """\
 import pathlib, sys
@@ -1056,6 +1281,7 @@ def drive(tmp_path: Path, github, more: str = "", **given: object):
         "Download": f"{github.url}/files",
         "TaskName": "no-such-task-of-rcm-tests",
         "Marker": "made-by-rcm-native-worker.txt",
+        "WingetSeconds": 60,
         "Server": "",
         "Pool": "",
         "Wheel": "",
@@ -1144,12 +1370,31 @@ def test_nw109_the_empty_python_of_the_store_is_no_python(tmp_path, github):
 
 
 @windows_only
+def test_a_winget_that_does_not_end_is_given_up(tmp_path, github):
+    apps = tmp_path / "apps"
+    apps.mkdir()
+    (apps / "winget.cmd").write_text("@ping -n 9 127.0.0.1 >nul\r\n")
+    system = os.path.join(os.environ["SystemRoot"], "System32")
+    more = f"function Get-RegisteredPython {{ }}\n$env:PATH = {quote(f'{apps};{system}')}"
+    r = drive(tmp_path, github, more, WingetSeconds=1)
+    assert r.returncode == 1 and "did not end within 1 seconds" in r.stdout, (r.stdout, r.stderr)
+
+
+@windows_only
 def test_without_winget_the_address_is_given(tmp_path, github):
     system = os.path.join(os.environ["SystemRoot"], "System32")
     more = f"function Get-RegisteredPython {{ }}\n$env:PATH = {quote(system)}"
     r = drive(tmp_path, github, more)
     assert r.returncode == 1 and "https://www.python.org/downloads/windows/" in r.stdout
     assert not (tmp_path / "local").exists()
+
+
+@windows_only
+@pytest.mark.slow  # venv 를 정말 만든다
+def test_a_run_cut_off_before_the_marker_goes_on(tmp_path, github):
+    venv_of(tmp_path).mkdir(parents=True)
+    r = drive(tmp_path, github)
+    assert r.returncode == 0 and f"rcm {__version__} is installed" in r.stdout, (r.stdout, r.stderr)
 
 
 @windows_only
@@ -1173,6 +1418,7 @@ def test_nw131_a_running_install_is_not_changed(tmp_path, github, how):
         assert f"rcm {__version__} stays as it is" in r.stdout and "run this again" in r.stdout
         if child:
             assert f"process {child.pid}  python.exe" in r.stdout and "Ctrl-C" in r.stdout
+            assert "schtasks /End /TN" in r.stdout  # 보통 창은 그 작업을 못 볼 수 있다
         # 망가진 설치본도 도는 중이면 지우지 않는다
         (venv / "Lib" / "site-packages" / "remote_ci_monitor" / "cli.py").write_text("broken(")
         before = files(venv)
@@ -1194,6 +1440,13 @@ def test_an_idle_install_is_brought_to_the_given_version_and_a_broken_one_is_mad
     r = drive(tmp_path, github, Wheel=newer)
     assert r.returncode == 0 and "rcm 99.0.0 is installed" in r.stdout, (r.stdout, r.stderr)
     assert "checksum is not compared" in r.stdout
+    # 이 스크립트보다 새것이 있으면 내리지 않는다
+    r = drive(tmp_path, github)
+    assert r.returncode == 0 and "rcm 99.0.0 is there; it is newer" in r.stdout, (
+        r.stdout,
+        r.stderr,
+    )
+    assert any("99.0.0" in name for name in packages(tmp_path))
     venv = venv_of(tmp_path)
     (venv / "Lib" / "site-packages" / "remote_ci_monitor" / "cli.py").write_text("broken(")
     (venv / "left-over.txt").write_text("x")
@@ -1217,3 +1470,93 @@ def test_nw126_nw136_a_computer_that_cannot_gets_no_file(tmp_path, github, chang
     r = drive(tmp_path, github, change)
     assert r.returncode == 2, (r.stdout, r.stderr)
     assert not (tmp_path / "local").exists()
+
+
+# ── 두 번 누르는 파일 ────────────────────────────────────────────────────────
+
+
+def double_click(tmp_path: Path, url: str = "", script: str = "", argv: tuple[str, ...] = ()):
+    """`.cmd` 를 임시 폴더에서 돌린다. 표준 입력은 열려 있고 아무 글자도 오지 않는 파이프다."""
+    folder, temp = tmp_path / "a folder", tmp_path / "temp"
+    folder.mkdir()
+    temp.mkdir(exist_ok=True)
+    text = LAUNCH.read_text("ascii")
+    if url:
+        text = re.sub(r'(?m)^set "url=.*"$', lambda m: f'set "url={url}"', text)
+    (folder / LAUNCH.name).write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+    if script:
+        (folder / SCRIPT.name).write_text(script, "ascii")
+    child = subprocess.Popen(
+        ["cmd", "/d", "/c", str(folder / LAUNCH.name), *argv],
+        env={**os.environ, "TEMP": str(temp), "TMP": str(temp)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    out: list[bytes] = []
+    reader = threading.Thread(target=lambda: out.append(child.stdout.read()))
+    reader.start()
+    try:
+        code = child.wait(timeout=60)
+    finally:
+        child.stdin.close()
+        child.kill()
+        reader.join(timeout=20)
+        child.stdout.close()
+    return code, out[0].decode("ascii", "replace")
+
+
+@windows_only
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_the_file_to_double_click_keeps_the_exit_code(tmp_path, code):
+    script = f"param([string]$Server, [switch]$Pair) 'got ' + $Server + $Pair; exit {code}\n"
+    got, out = double_click(tmp_path, script=script, argv=("-Server", SERVER, "-Pair"))
+    assert got == code, out
+    assert f"got {SERVER}True" in out
+
+
+@pytest.fixture
+def web():
+    """경로 하나에 답 하나. 없는 경로는 404, `cut` 은 중간에 끊긴다."""
+    pages: dict[str, bytes] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 — http.server 의 이름
+            page = pages.get(self.path)
+            self.send_response(404 if page is None else 200)
+            longer = 1000 if self.path == "/cut" else 0
+            self.send_header("Content-Length", str(len(page or b"") + longer))
+            self.end_headers()
+            self.wfile.write(page or b"")
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield SimpleNamespace(pages=pages, url=f"http://127.0.0.1:{server.server_port}")
+    server.shutdown()
+    server.server_close()
+
+
+@windows_only
+def test_the_file_to_double_click_downloads_the_script_when_it_is_alone(tmp_path, web):
+    web.pages["/script"] = b"'downloaded runs'; exit 7\n# end of rcm-native-worker.ps1\n"
+    code, out = double_click(tmp_path, web.url + "/script")
+    assert code == 7 and "downloaded runs" in out
+    assert list((tmp_path / "temp").iterdir()) == []
+
+
+@windows_only
+@pytest.mark.parametrize("path", ["/none", "/cut"])
+def test_a_failed_download_runs_nothing(tmp_path, web, path):
+    """`%TEMP%` 에는 누가 둔 같은 이름의 파일이 있다."""
+    mark = tmp_path / "ran.txt"
+    planted = f"'x' | Set-Content -LiteralPath {quote(mark)}\n"
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "temp" / SCRIPT.name).write_text(planted, "ascii")
+    web.pages["/cut"] = planted.encode()
+    code, out = double_click(tmp_path, web.url + path)
+    assert code == 1 and "could not be downloaded" in out
+    assert not mark.exists()
+    assert [p.name for p in (tmp_path / "temp").iterdir()] == [SCRIPT.name]

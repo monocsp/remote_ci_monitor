@@ -29,9 +29,8 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -49,6 +48,8 @@ PAIR_TRIES = 5
 REGISTERED_SECONDS = 60.0
 REGISTERED_STEP = 2.0
 LOG_LINES = 10
+#: winget 이 이보다 오래 걸리면 멈춘 것으로 본다
+PROGRAM_SECONDS = 1800
 WINGET_GIT = (
     "install --id Git.Git --exact --scope user --source winget --silent --disable-interactivity "
     "--accept-package-agreements --accept-source-agreements"
@@ -113,14 +114,15 @@ def _service_path() -> str:
 
 
 def _run(program: str, arguments: str) -> int | None:
-    """프로그램을 이 창에서 돌린다. 띄우지 못하면 None."""
+    """프로그램을 이 창에서 돌린다. 띄우지 못하거나 끝나지 않으면 None."""
     try:
         return subprocess.run(
             f"{subprocess.list2cmdline([program])} {arguments}",
             stdin=subprocess.DEVNULL,
+            timeout=PROGRAM_SECONDS,
             check=False,
         ).returncode
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return None
 
 
@@ -191,13 +193,34 @@ def _ask_code() -> str:
     return sys.stdin.readline() if sys.stdin is not None else ""
 
 
+def _ask(question: str) -> str | None:
+    """사람에게 묻는다. 물을 터미널이 없으면 None."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return None
+    try:
+        return input(f"  {question}")
+    except EOFError:
+        return ""
+
+
+@contextlib.contextmanager
+def _hold(path: Path) -> Iterator[tuple[bytes, str]]:
+    """파일을 못 바꾸게 쥐고 (내용, 진짜 경로)를 준다. 경로에 정션이 있으면 그것은 쥔 채로도
+    돌려놓을 수 있으므로, 쓸 쪽에는 정션을 푼 경로를 준다."""
+    fd = winapi.open_held(path)
+    try:
+        with open(fd, "rb", closefd=False) as fh:
+            data = fh.read(1 << 20)
+        yield data, winapi.final_path(fd)
+    finally:
+        os.close(fd)
+
+
 def _worker_state(cfg: WorkerConfig) -> Any:
     """`rcm worker --check` 의 `worker state` 행과 같은 판정."""
     from . import pair_state
 
-    status, doc = pair_state.read_pair_state(cfg.data_path, cfg.pair_id or "")
-    alive = pair_state.writer_alive(doc) if doc is not None else False
-    return pair_state.judge_read(status, doc, datetime.now(UTC), alive=alive)
+    return pair_state.judge_now(cfg.data_path, cfg.pair_id or "")
 
 
 def _hello(server: str, cfg: WorkerConfig) -> str:
@@ -242,11 +265,13 @@ class World:
     run: Callable[[str, str], int | None] = _run
     rcm: Callable[..., int] = _rcm
     ask_code: Callable[[], str] = _ask_code
+    ask: Callable[[str], str | None] = _ask
     discover: Callable[[], list[Any]] = setup._discover
     registry: Callable[[], Any] = _registry
     announce: Callable[[], None] = winapi.announce_environment
     task_there: Callable[[str], bool | None] = setup._task_registered
     task_xml: Callable[[str], str | None] = _task_xml
+    hold: Callable[[Path], contextlib.AbstractContextManager[tuple[bytes, str]]] = _hold
     worker_state: Callable[[WorkerConfig], Any] = _worker_state
     hello: Callable[[str, WorkerConfig], str] = _hello
     token_rejected: Callable[[WorkerConfig], bool] = _token_rejected
@@ -325,17 +350,23 @@ def find_git(world: World) -> None:
 
 
 def show_pairing(world: World, server: str | None, pool: str, code: str, name: str, mark: str):
+    """`server` 는 사람이 준 주소다. 망에서 찾은 주소를 관리자 토큰을 넣을 곳으로 보이지 않는다.
+    누구나 답할 수 있는 이름풀이에서 왔다."""
     line = "=" * 74
-    page = f"{server}/#/nearby" if server else "the web page of the coordinator, tab Nearby"
+    if server:
+        page = ("  1. Open this page:", "", f"         {server}/#/nearby")
+    else:
+        page = (
+            "  1. Open the rcm page you already use, from your bookmark or by its usual",
+            "     address, and choose the tab Nearby.",
+        )
     for text in (
         "",
         line,
         "  CONNECT THIS COMPUTER. Do this in a browser, best on the coordinator.",
         line,
         "",
-        "  1. Open this page:",
-        "",
-        f"         {page}",
+        *page,
         "",
         "  2. The page wants an ADMIN TOKEN, unless this browser already has one.",
         "     It is NOT on this screen. It is made on the coordinator, the computer",
@@ -367,7 +398,8 @@ def show_pairing(world: World, server: str | None, pool: str, code: str, name: s
 
 
 def _find_server(world: World) -> str | None:
-    """같은 망에서 하나만 답하면 그 주소. 아니면 None 이고 `--knock` 이 망에 알린다."""
+    """같은 망에서 하나만 답하고 사람이 맞다고 하면 그 주소. 답이 하나가 아니면 None 이고
+    `--knock` 이 망에 알린다."""
     world.info("looking for a coordinator on this network")
     found = world.discover()
     if len(found) != 1:
@@ -375,9 +407,17 @@ def _find_server(world: World) -> str | None:
         world.info(f"{what}; this computer will show up on the page of every coordinator here")
         world.info("  (or stop with Ctrl-C and give the address: -Server http://HOST:8787)")
         return None
-    name = dc.clean_text(found[0].name, 64)
-    world.info(f"found {name}, {found[0].address}, rcm {dc.clean_text(found[0].version, 32)}")
-    return found[0].address
+    name, address = dc.clean_text(found[0].name, 64), dc.clean_text(found[0].address, 128)
+    world.info("this answered, and anything on this network can answer:")
+    world.info(f"  {name}   {address}")
+    answer = world.ask("Is this your coordinator? [y/N] ")  # mutcheck: win-install-found-unasked
+    if answer is None:
+        why = "nobody can be asked here whether that is your coordinator"
+    elif answer.strip().casefold() in ("y", "yes"):
+        return found[0].address
+    else:
+        why = "that is not your coordinator, so this computer was not connected"
+    raise Stop(why, "Give its address: -Server http://HOST:8787", code=2)
 
 
 def connect(args: argparse.Namespace, world: World, config: Path, staged: Path) -> None:
@@ -403,7 +443,7 @@ def connect(args: argparse.Namespace, world: World, config: Path, staged: Path) 
             nonlocal saved
             code = CODE_LINE.match(line)
             if code:
-                show_pairing(world, server, pool, code[1], code[2], code[3])
+                show_pairing(world, args.server, pool, code[1], code[2], code[3])
             elif line and not saved and not line.startswith(("this machine:", "waiting for a ")):
                 saved = SAVED_LINE.match(line) is not None
                 seen.append(line)
@@ -570,21 +610,38 @@ def _facts(xml: bytes | str | None) -> core.TaskFacts | None:
         return None
 
 
-def write_task(world: World, wanted: core.TaskFacts, staged: Path) -> None:
-    """등록할 XML 을 둔다. `rcm setup` 이 쓴 것이 이 설치를 띄우면 그대로 쓴다. 다른 Python 을
-    띄우는 옛 파일은 치운다."""
-    old = _facts(staged.read_bytes()) if staged.exists() else None
-    if old is not None and not difference(old, wanted, world):
-        return
+def write_task(world: World, wanted: core.TaskFacts, staged: Path) -> bytes:
+    """등록할 XML 을 두고 그 글을 준다. 있는 파일은 글자까지 같을 때만 쓰고 다르면 치운다. 몇
+    값만 견주면 명령이나 트리거가 하나 더 든 파일이 통과한다."""
     data = core.task_xml(
         command=wanted.command, arguments=wanted.arguments, user=wanted.user, label=LABEL
     )
     staged.parent.mkdir(parents=True, exist_ok=True)
     if staged.exists():
+        if staged.read_bytes() == data:
+            return data
         aside = staged.with_name(f"{staged.name}.old")
         winfiles.replace(staged, aside)
-        world.info(f"{staged.name} was for another installation; it is now {aside}")
+        world.info(f"{staged.name} was not what this installation writes; it is now {aside}")
     staged.write_bytes(data)
+    return data
+
+
+def register(world: World, staged: Path, data: bytes, by_hand: str) -> None:
+    """관리자 승인을 받아 작업을 등록한다. 승인 창이 떠 있는 사이에 같은 계정의 프로그램이 XML 을
+    바꾸면 승인한 사람이 관리자 작업을 등록하게 된다. 그래서 파일을 쥐고, 쥔 것을 읽어 이 설치가
+    쓴 글과 견준 뒤, 승격된 프로그램이 끝날 때까지 놓지 않는다."""
+    changed = "so nothing was registered and no administrator rights were asked for"
+    try:
+        with world.hold(staged) as (found, place):
+            if found != data:  # mutcheck: win-install-xml-unchecked
+                raise Stop(f"{staged} was changed by another program, {changed}")
+            world.info("Windows now asks for administrator rights, once. They only register the")
+            world.info("  task that starts the worker with Windows. The worker runs without them.")
+            create = ("/Create", "/TN", LABEL, "/XML", place)
+            _elevate(world, create, "the task is not registered", by_hand)
+    except OSError as e:
+        raise Stop(f"{staged} cannot be held ({e.strerror or e}), {changed}") from None
 
 
 def _elevate(world: World, arguments: Sequence[str], what: str, by_hand: str) -> None:
@@ -641,13 +698,10 @@ def keep_running(world: World, cfg: WorkerConfig, config: Path, staged: Path, ve
                 "End it with Ctrl-C in its terminal, then run the installation again.",
             )
         try:
-            write_task(world, wanted, staged)
+            data = write_task(world, wanted, staged)
         except ValueError as e:
             raise Stop(f"the task that starts with Windows cannot be written: {e}") from None
-        world.info("Windows now asks for administrator rights, once. They only register the task")
-        world.info("  that starts the worker with Windows. The worker runs without them.")
-        create = ("/Create", "/TN", LABEL, "/XML", str(staged))
-        _elevate(world, create, "the task is not registered", f"  {task['register']}")
+        register(world, staged, data, f"  {task['register']}")
     found = _facts(world.task_xml(LABEL))
     if found is None:
         raise Stop(

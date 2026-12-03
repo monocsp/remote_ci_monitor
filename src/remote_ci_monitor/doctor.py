@@ -2095,13 +2095,9 @@ class _Run:
     def worker_state(self, cfg: Any) -> None:
         """짝지은 워커가 남긴 상태 파일(§4.3 읽는 표) → `pairing.worker_state` 와 그 행의 자리
         (`warnings` · `undecided` · `problems`)."""
-        from datetime import UTC, datetime
-
         from remote_ci_monitor import pair_state
 
-        status, doc = pair_state.read_pair_state(cfg.data_path, cfg.pair_id)
-        alive = pair_state.writer_alive(doc) if doc is not None else False
-        j = pair_state.judge_read(status, doc, datetime.now(UTC), alive=alive)
+        j = pair_state.judge_now(cfg.data_path, cfg.pair_id)
         self.pairing["worker_state"] = {
             "state": j.json_state,
             "text": j.text,

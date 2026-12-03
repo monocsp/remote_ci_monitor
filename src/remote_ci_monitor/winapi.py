@@ -426,7 +426,13 @@ def _attributes(descriptor: c_void_p) -> _SecurityAttributes:
     return _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, 0)
 
 
-def _create_file(path: Any, disposition: int, share: int, attributes: Any) -> int:
+def _create_file(
+    path: Any,
+    disposition: int,
+    share: int,
+    attributes: Any,
+    access: int = _GENERIC_READ | _GENERIC_WRITE,
+) -> int:
     """`CreateFileW` 로 열어 파이썬의 fd 로. 줄 끝을 바꾸지 않고 자식이 물려받지 않는다."""
     import msvcrt
 
@@ -441,14 +447,15 @@ def _create_file(path: Any, disposition: int, share: int, attributes: Any) -> in
         c_uint32,
         c_void_p,
     )
-    access = _GENERIC_READ | _GENERIC_WRITE
     handle = call(os.fspath(path), access, share, attributes, disposition, 0x80, None)
     if handle == _INVALID_HANDLE:
         raise _last_error(path)
     try:
         return msvcrt.open_osfhandle(  # type: ignore[attr-defined]
             handle,
-            os.O_RDWR | os.O_BINARY | os.O_NOINHERIT,  # type: ignore[attr-defined]
+            (os.O_RDWR if access & _GENERIC_WRITE else os.O_RDONLY)
+            | os.O_BINARY  # type: ignore[attr-defined]
+            | os.O_NOINHERIT,  # type: ignore[attr-defined]
         )
     except BaseException:
         close_handle(handle)
@@ -467,6 +474,12 @@ def create_file(path: Any, sddl: str) -> int:
 def open_shared(path: Any) -> int:
     """공유 삭제로 연 fd. 없으면 만든다. 열려 있어도 그 파일과 폴더를 지울 수 있다(M3a)."""
     return _create_file(path, _OPEN_ALWAYS, _SHARE_ALL, None)
+
+
+def open_held(path: Any) -> int:
+    """읽기만 나누어 연 fd. 닫을 때까지 아무도 그 파일을 쓰거나 지우거나 옮기지 못하고, 그 위의
+    폴더도 옮기지 못한다. 누가 이미 쓰려고 열었으면 winerror 32 다."""
+    return _create_file(path, 3, 0x1, None, _GENERIC_READ)  # OPEN_EXISTING, FILE_SHARE_READ
 
 
 def make_folder(path: Any, sddl: str) -> None:
@@ -680,10 +693,11 @@ class _ShellExecute(ctypes.Structure):
     ]
 
 
-def run_elevated(program: str, arguments: str, *, seconds: float = 60, verb: str = "runas") -> int:
+def run_elevated(program: str, arguments: str, *, verb: str = "runas") -> int:
     """관리자 승인을 받아 프로그램 하나를 돌리고 종료 코드를 준다. 「아니요」면 winerror 1223 이다.
 
-    승인을 기다리는 시간은 세지 않는다. `seconds` 안에 끝나지 않으면 winerror 258(WAIT_TIMEOUT)."""
+    끝날 때까지 기다린다. 먼저 돌아오면 부른 쪽이 쥔 파일을 놓아, 그 프로그램이 아직 안 읽은
+    파일이 바뀔 수 있다. 조금씩 기다리므로 Ctrl-C 는 듣는다."""
     joined = _function("ole32", "CoInitializeEx", c_int32, c_void_p, c_uint32)(None, 0x2 | 0x4) >= 0
     try:
         info = _ShellExecute(
@@ -705,11 +719,10 @@ def run_elevated(program: str, arguments: str, *, seconds: float = 60, verb: str
         raise _error(ERROR_NOT_FOUND, program)
     try:
         wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
-        result = wait(info.hProcess, int(seconds * 1000))
-        if result == 0xFFFFFFFF:
-            raise _last_error()
+        while (result := wait(info.hProcess, 200)) == 258:  # WAIT_TIMEOUT
+            pass
         if result:
-            raise _error(result, program)
+            raise _last_error()
         code = c_uint32()
         call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
         if not call(info.hProcess, byref(code)):
