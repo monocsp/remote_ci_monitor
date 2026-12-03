@@ -1012,27 +1012,32 @@ server with no remote workers does not show it.
 ![the Workers section: a card for the main computer and one for a remote worker, the jobs waiting for that worker, and the line that counts the jobs no worker is assigned to](images/ui/web-board.png)
 
 1. There is one card per worker. The main computer's own lanes are one card, marked **main**. A
-   card names its state in words: **working**, **idle**, **waiting — computer busy** (the machine
-   is too loaded to take a job; the card shows the highest CPU) or **disconnected** (with how long
-   ago). Chips mark the card of **this computer** (with **(guess)** when it was found only from the
-   address you connect from), a worker that runs on the same computer as the main one
-   (`same computer: main-01`), and a **paused** server.
-2. The state word is the first thing to read. A disconnected worker says that it picks up again by
-   itself when it reconnects; nothing needs doing.
-3. Under it, a **load** line (`CPU 90% · Mem 40% · GPU —`) for that worker's own computer, then one
-   line per lane: the job running there (`#812 gate · 1m 05s`, the number opens the job in the queue)
-   or what the lane does next (`idle — starts as soon as a job arrives`). A worker with several lanes
-   labels them `lane 1`, `lane 2`.
-4. **N waiting for this worker** lists the jobs that were sent to that worker only. When none were,
-   the line says the worker takes shared jobs when it is free.
+   card names its state in words: **working**, **idle**, **waiting (busy)** (the machine is too
+   loaded to take a job) or **disconnected** (with how long ago). Chips mark the card of
+   **this computer** (with **(guess)** when it was found only from the address you connect from),
+   a worker that runs on the same computer as the main one (`same computer: main-01`), and a
+   **paused** server.
+2. The state word is the first thing to read. A disconnected card says that the worker resumes by
+   itself when it is back; nothing needs doing. A waiting (busy) card shows the peak CPU that holds
+   it back.
+3. Under it, a **load** line (`CPU 90% · Mem 40% · GPU —`) for that worker's own computer, or the
+   reason it has none (`Not measured yet`, `Measurement unreadable`), then one line per lane: the job
+   running there (`#812 gate · 1m 05s`, the number opens the job in the queue) or what the lane does
+   next (`idle — starts on next job`). A job whose worker dropped carries an `offline, waiting`
+   tag in front. A worker with several lanes labels them `lane 1`, `lane 2`.
+4. **N queued here** lists the jobs that were sent to that worker only, with the first two numbers.
+   When none were, the line says nothing is assigned here.
 5. Above the cards, a line per pool counts the **shared** jobs, the ones the first free worker takes.
-   Below them, one line counts what no card owns: jobs **for any worker** (with how many workers can
-   run them), jobs no worker can run yet, jobs waiting for a worker that is not in the list, and jobs
-   **running on an unknown worker**. Every waiting job is counted exactly once, so the numbers add up
-   to the queue's own count.
+   A pool with waiting jobs and no worker says that no worker is connected to it and that they
+   start once one connects.
+6. Below the cards, one line per kind counts what no card owns. The line for jobs **for any worker**
+   says how many workers can run them. The lines for jobs that no worker can run yet, and for jobs
+   waiting for a worker that is not in the list, add up to three job numbers, because someone has
+   to look. Jobs **running on an unknown worker** are only counted. Every waiting job is counted
+   exactly once, so the numbers add up to the queue's own count.
 
 When the queue cannot be read, the cards stay and say that the counts are unknown; nothing is shown as
-zero. With an admin token, each remote worker's card has a **Manage in connected devices** link to the
+zero. With an admin token, one **Manage in connected devices** link in the section head opens the
 Nearby tab. On a phone the cards fold; see [On a phone](#on-a-phone).
 
 ### The queue
@@ -1178,9 +1183,11 @@ What every screen shows, and why a job ends `lost`, is in
 1. Workers, 2. the summary, 3. a job as a card, 4. its steps and 5. the buttons — one column, same
    information, no horizontal scrolling.
 
-At 720 px and narrower, each worker card in the Workers section folds into two lines: the name with
-its state and a button, then `1 running · 5 queued here`. The button unfolds the card, and the cards
-you unfolded stay unfolded in this browser. Buttons and links are at least 44 px high on a phone.
+At 720 px and narrower, each worker card in the Workers section folds into two lines (a third only
+when a chip such as this computer applies): the name with its state and a button, then the job it
+is running with how many wait for it (`gate · 1m 05s · 5 queued`). The button unfolds the card, and
+the cards you unfolded stay unfolded in this browser. Buttons and links are at least 44 px high on a
+phone.
 
 ### The Store tab: secrets, versions and drafts
 
