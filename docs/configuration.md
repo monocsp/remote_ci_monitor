@@ -2422,7 +2422,8 @@ capable machine" line. For the same reason the `placement.mode` of the `POST /jo
 The worker's report gained two optional columns, `repos` and `missing_paths` per preset, and
 `GET /worker/spec` gained `paths`, `needs_os` and `role` per preset (`needs_os` is the list of
 `needs.os`, empty when there is none; `role` is true for a role of a release profile; a worker's
-`rcm doctor` reads them). Both workers (Python and Rust) send them. A worker
+`rcm doctor` reads them). The server sends the spec's columns; both workers (Python and Rust)
+send the report's two (`repos` and `missing_paths`). A worker
 that does not is treated as unknown, not as failing, and the server ignores names the spec never
 asked for, and a path that was added after the worker last answered counts as unknown until it
 reports again. The server looks the paths up on its own disk when it measures its own lanes (every
@@ -2590,6 +2591,66 @@ machine is not called stuck. The queue ETA picks, for each waiting job, the open
 `sample = false` keeps a preset's jobs out of every median. Check presets default to `false` (a
 check that also warms caches is not a fair sample); everything else defaults to `true`.
 
+### Where a job would go: recorded, not applied
+
+When a worker takes an `any-capable` job, the server writes one record for it (an `events` row of
+kind `routing`, no new table): which machine took it, every machine that could have run it with
+how long each expected to need, the CPU it saw on each, and what a rule that sends a job to the
+machine that finishes first would have done. **This version only writes the record.** Nothing is
+moved: the lane that asks first still takes the job, as before. If the record cannot be computed or
+written, the claim and every status document come out unchanged and the server logs it once.
+Pool jobs, jobs pinned with `--machine` and jobs a pool submitted are not recorded.
+
+The rule would let a job wait for another computer only when all nine of these hold. The record
+carries the code of the first one that does not (two workers on one computer are one candidate, and
+the rule never yields between them):
+
+| code | what it says |
+|---|---|
+| `would_yield` | all nine hold: the rule would have waited for `best` |
+| `one_machine` | no other computer could take the job |
+| `no_history` | an estimate is not measured on its own computer from at least two runs (`measured_other` never counts) |
+| `cpu_unknown` | a CPU sample is missing, older than three sampling intervals, shorter than the window, blank or has a gap |
+| `target_busy` | the other computer's CPU is above `cpu_max_percent` |
+| `target_unsure` | the time its lane frees up cannot be trusted: a job ahead ran over, stalled or lost contact, or an idle remote lane has not asked for work in the last 10 seconds |
+| `target_late` | it would start more than 300 seconds from now |
+| `best_here` | the other computer would finish later |
+| `small_gain` | it would finish earlier, but by less than 60 seconds (any gain counts when the asking computer is busy) |
+| `group_queued` | another waiting job is in the same `concurrency_group` |
+| `not_planned` | the job was not in the plan: it arrived between the plan and the claim, or the plan could not be built |
+
+Unknown seconds are `null` in the record and in the documents, never `0`. `/api/status`, `GET /jobs/<id>`,
+`rcm top --json` and `rcm jobs --json` gain two keys (`schema_version` stays 1):
+
+- `expected_lane`: `{worker, lane}`, the lane the queue calculation put a waiting job on (`@local`
+  for the server's own lanes), or `null` when it could place none (paused, no lane, load, a group
+  whose end is unknown, a hold) and for rows that are running or finished.
+- `routing_choice`: only for `any-capable` jobs, otherwise `null`. A waiting row carries the
+  calculation as of now, a running or finished row the record it left. It holds `mode`
+  (`first-free`), `code`, `machine` (the worker the rule picked; it can differ from
+  `expected_lane.worker`), `until` and one entry per computer with `finish_in_seconds`, `source`,
+  `cpu` and `cpu_pct`.
+
+`rcm top` and `rcm jobs` add a line to such a waiting job: `would go to linux-01 (not applied) —
+~8m, build-01 ~41m` when the rule would yield, or `first free machine — no history on linux-01`.
+It never says `going to`, because nothing is applied.
+
+`GET /api/routing?days=N` (1 to 45, default 14; readable like `/api/machines`, a worker token gets
+403) and `rcm machines --decisions [--days N] [--json]` count the records per preset and mode:
+
+| column | meaning |
+|---|---|
+| `decided` | jobs with a record that ended `succeeded` or `failed`; cancelled, lost and timed-out jobs are counted apart (`other`) |
+| `moved` | jobs the rule would have waited for another computer for (`would_yield`) |
+| `error` | the median of how far off the estimate was: the actual end minus the end expected on the computer that took the job |
+| `saved` | for the moved jobs, the actual end minus the end expected on the best computer, summed |
+| `net` | `saved - moved × error`: the number that says whether moving helps; `null` when `error` could not be measured |
+| `ready` | `yes` when `decided` is at least 50, `moved` at least 20 and `net` above 0; `not enough runs` when short or `net` is `null`; otherwise `no` |
+
+`net` is computed from estimates: how long a moved job would really take on the other computer is
+unknown until it runs there. The count only fills once jobs placed with `placement = "any-capable"`
+run.
+
 ### Seeing it: `rcm machines`, `rcm check`, `rcm recheck`
 
 ```
@@ -2606,7 +2667,8 @@ shows the display name with the ID in brackets when they differ. `--machine`, `r
 and `rcm recheck` take either — the ID first, then the display name; a name that fits several
 machines is refused with their IDs. `--machine ID` prints that worker's
 verdict for every preset, each probe with its previous value, and its checks. `--json` is the
-`GET /api/machines` document as the server sends it.
+`GET /api/machines` document as the server sends it. `--decisions` prints the table of
+[where a job would go](#where-a-job-would-go-recorded-not-applied) instead.
 
 `rcm check` adds two rows. `machines`: how many machines, which changed environment in the last 24
 hours and which check failed — `3 machines · 1 environment changed (Mac mini: xcode 26.5 → 27.2) ·
