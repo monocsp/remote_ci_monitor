@@ -30,6 +30,26 @@ GIB = 2**30
 GUID = "00000000-1111-2222-3333-444444444444"
 
 
+IMPORT_PROBE = """
+import ctypes, sys  # 스스로 여는 것은 세지 않는다
+opened = []
+sys.addaudithook(lambda event, args: opened.append(args) if event == "ctypes.dlopen" else None)
+import remote_ci_monitor.hostsample
+print("opened", len(opened))
+"""
+
+
+def test_importing_the_sampler_opens_no_dll():
+    done = subprocess.run(
+        [sys.executable, "-c", IMPORT_PROBE],
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "opened 0"), done.stderr
+
+
 # ── 표본: 가짜 api ───────────────────────────────────────────────────────────
 
 

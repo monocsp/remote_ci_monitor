@@ -4,12 +4,15 @@
   `ps -Aro %cpu=,rss=,comm=` · `ioreg -r -d 1 -w 0 -c IOAccelerator`(gpu = auto 일 때만).
 - Linux: `/proc/loadavg` · `/proc/meminfo` · `/proc/stat` 두 번(1초 차분) ·
   `ps -eo %cpu=,rss=,comm= --sort=-%cpu` · `nvidia-smi …`(있을 때만).
+- Windows: `GetSystemTimes`(앞 표본과의 차분이라 첫 표본은 cpu 가 None) · `GlobalMemoryStatusEx` ·
+  `nvidia-smi …`. 부하 평균은 없어 load 는 늘 None 이고 상위 프로세스는 비어 있다(M5y §4.7).
 - 부분 실패는 그 칸만 None. cpu·memory·load 가 전부 None 이면 표본을 만들지 않고 `hosts_error`.
 - 마지막 표본 하나 + `history`(deque, `history_samples`) 를 메모리에 둔다. 재시작하면 비운다.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import signal
@@ -18,11 +21,13 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from remote_ci_monitor import winapi, winproc
 from remote_ci_monitor.config import HostSection
+from remote_ci_monitor.core import winrules
 from remote_ci_monitor.core.hostparse import (
     mac_memory,
     parse_ioreg_gpu,
@@ -37,6 +42,9 @@ from remote_ci_monitor.core.hostparse import (
     parse_top_load,
     parse_vm_stat,
     real_arch,
+    windows_arch,
+    windows_cpu,
+    windows_memory,
 )
 from remote_ci_monitor.core.model import HostSample
 from remote_ci_monitor.core.status import iso
@@ -70,6 +78,8 @@ def _utcnow() -> datetime:
 
 def _run_command(argv: list[str]) -> str | None:
     """명령의 stdout. 없거나 실패하면 None(호출자가 그 칸을 None 으로 둔다)."""
+    if winapi.IS_WINDOWS:
+        return _run_windows_command(argv)
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
@@ -79,6 +89,118 @@ def _run_command(argv: list[str]) -> str | None:
     return proc.stdout
 
 
+# ── Windows (M5y §4.7) ──────────────────────────────────────────────────────
+
+
+def _windows_tool(name: str, env: Mapping[str, str]) -> str | None:
+    """`env` 의 PATH 에서 찾은 절대 경로. 현재 폴더는 안 본다(결정 458). 없으면 None."""
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
+    path = winrules.env_get(env, "PATH") or ""
+    found = winrules.tool_candidates(name, path, winrules.env_get(env, "PATHEXT"))
+    return next((candidate for candidate in found if os.path.isfile(candidate)), None)
+
+
+def _run_windows_command(argv: list[str]) -> str | None:
+    tool = _windows_tool(argv[0], os.environ)
+    if tool is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [tool, *argv[1:]],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            encoding="utf-8",  # 기본은 이 컴퓨터의 코드 페이지이고 못 읽는 바이트에서 예외가 난다
+            errors="replace",
+            timeout=COMMAND_TIMEOUT,
+            creationflags=winapi.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_uint32),
+        ("dwMemoryLoad", ctypes.c_uint32),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("rest", ctypes.c_uint64 * 5),
+    ]
+
+
+def _system_times() -> tuple[int, int, int] | None:
+    """부팅 뒤 쌓인 (유휴, 커널, 사용자) 시간. 커널에 유휴가 들어 있다. 못 읽으면 None."""
+    idle, kernel, user = ctypes.c_uint64(), ctypes.c_uint64(), ctypes.c_uint64()
+    try:
+        call = winapi.open_dll("kernel32").GetSystemTimes
+    except OSError:
+        return None
+    if not call(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return idle.value, kernel.value, user.value
+
+
+def _memory_status() -> tuple[int, int] | None:
+    """물리 메모리의 (총량, 쓸 수 있는 양) 바이트. 못 읽으면 None."""
+    status = _MemoryStatus(dwLength=ctypes.sizeof(_MemoryStatus))
+    try:
+        call = winapi.open_dll("kernel32").GlobalMemoryStatusEx
+    except OSError:
+        return None
+    return (status.ullTotalPhys, status.ullAvailPhys) if call(ctypes.byref(status)) else None
+
+
+def _elevated() -> bool | None:
+    """이 프로세스가 관리자 권한으로 도는가. 못 읽으면 None."""
+    value, size = ctypes.c_uint32(), ctypes.c_uint32()
+    try:
+        call = winapi.open_dll("advapi32").GetTokenInformation
+    except OSError:
+        return None
+    me, elevation = ctypes.c_void_p(-4), 20  # GetCurrentProcessToken() · TokenElevation
+    if not call(me, elevation, ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(size)):
+        return None
+    return value.value != 0
+
+
+def _machine_guid() -> str | None:
+    """Windows 가 설치할 때 만든 id 원문. 못 읽으면 None."""
+    import winreg
+
+    try:
+        # 32 비트 Python 이 보는 쪽에는 이 값이 없다 — 64 비트 쪽을 연다
+        with winreg.OpenKey(  # type: ignore[attr-defined]
+            winreg.HKEY_LOCAL_MACHINE,  # type: ignore[attr-defined]
+            r"SOFTWARE\Microsoft\Cryptography",
+            access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY,  # type: ignore[attr-defined]
+        ) as key:
+            value = winreg.QueryValueEx(key, "MachineGuid")[0]  # type: ignore[attr-defined]
+    except OSError:
+        return None
+    return str(value).strip() or None
+
+
+def _windows_facts(python: str | None) -> dict[str, Any]:
+    """`host_facts` 의 Windows 쪽. 명령을 부르지 않는다."""
+    import platform as platform_mod
+
+    machine = platform_mod.machine() or None
+    return {
+        "os": "windows",
+        "os_release": platform_mod.release() or None,
+        "os_like": None,
+        "arch": windows_arch(machine),
+        "machine": machine,
+        "rosetta": None,
+        "container": None,
+        "root": _elevated(),
+        "package_manager": None,
+        "python": python or platform_mod.python_version(),
+    }
+
+
 # ── 머신의 신원 · 지문 (M5n §3 · §4.1) ──────────────────────────────────────
 
 MAC_PLATFORM = ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
@@ -86,7 +208,8 @@ LINUX_MACHINE_ID = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 
 
 def hardware_id() -> str | None:
-    """이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id`). 못 읽으면 None.
+    """이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id` · Windows
+    `MachineGuid`). 못 읽으면 None.
 
     원문은 이 프로세스 밖으로 나가지 않는다 — 호출자가 `capability.host_key_from` 으로 해시한다.
     """
@@ -97,6 +220,8 @@ def hardware_id() -> str | None:
                 value = line.split("=", 1)[1].strip().strip('"')
                 return value or None
         return None
+    if sys.platform == "win32":
+        return _machine_guid()
     for path in LINUX_MACHINE_ID:
         text = _read_file(path)
         if text and text.strip():
@@ -161,7 +286,10 @@ def host_facts(
 
     명령은 `LANG=C` 로 돈다 — 로케일에 따라 바뀌는 출력을 읽지 않게. 실패한 칸은 None 이다.
     Rosetta 와 컨테이너도 답을 못 얻으면 거짓이 아니라 None(모름)이다.
+    Windows 의 `root` 는 관리자 권한으로 도는가이고 `rosetta` 와 `container` 는 None 이다.
     """
+    if platform == "win32":
+        return _windows_facts(python)
     import platform as platform_mod
 
     env = {"PATH": path or FACT_PATH, **HOST_FACT_ENV}
@@ -235,7 +363,8 @@ def run_probes(probes: Any, env: dict[str, str]) -> dict[str, Any]:
 
 
 #: 지금 도는 프로브 프로세스 — 워커가 exec 로 다시 실행하기 직전에 끝낸다(M5q §14 B질문13)
-_LIVE_PROBES: set[subprocess.Popen[bytes]] = set()
+#: Windows 에서는 프로세스가 아니라 트리(`winproc.Tree`)가 들어 있다
+_LIVE_PROBES: set[Any] = set()
 _LIVE_LOCK = threading.Lock()
 #: 참이면 새 프로브를 띄우지 않는다 — `kill_probes` 뒤에는 곧 exec 한다
 _PROBES_CLOSED = False
@@ -256,6 +385,8 @@ def kill_probes() -> int:
 def _run_probe(probe: Any, env: dict[str, str]) -> Any:
     from remote_ci_monitor.core.capability import normalize_probe_output
 
+    if winapi.IS_WINDOWS:
+        return _run_windows_probe(probe, env)
     path = env.get("PATH", "")
     argv = list(probe.argv)
     exe = argv[0]
@@ -291,7 +422,38 @@ def _run_probe(probe: Any, env: dict[str, str]) -> Any:
             _LIVE_PROBES.discard(proc)
 
 
-def _wait_probe(proc: subprocess.Popen[bytes], probe: Any) -> Any:
+def _run_windows_probe(probe: Any, env: dict[str, str]) -> Any:
+    """`_run_probe` 의 Windows 쪽. 리더가 끝나면 남은 자식도 끝난다 — 잡과 같다(결정 451)."""
+    from remote_ci_monitor.core.capability import normalize_probe_output
+
+    tool = _windows_tool(probe.argv[0], env)
+    if tool is None:
+        return normalize_probe_output(None, None, missing=True)
+    with _LIVE_LOCK:
+        if _PROBES_CLOSED:
+            return normalize_probe_output(None, None, timed_out=True)
+        try:
+            tree = winproc.spawn(
+                [tool, *probe.argv[1:]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=env,
+                # 자기 콘솔을 준다 — 프로브가 코드 페이지를 바꿔도 워커의 콘솔은 그대로다
+                creationflags=winapi.CREATE_NO_WINDOW,
+            )
+        except OSError:
+            return normalize_probe_output(None, None, missing=True)
+        _LIVE_PROBES.add(tree)
+    try:
+        return _wait_probe(tree.proc, probe, tree)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE_PROBES.discard(tree)
+        tree.close()
+
+
+def _wait_probe(proc: subprocess.Popen[bytes], probe: Any, tree: winproc.Tree | None = None) -> Any:
     from remote_ci_monitor.core.capability import normalize_probe_output
 
     # 출력은 **앞부분만** 지닌다 — 지문에 드는 것은 앞 두 줄 · 120자다. communicate 로 다 담으면
@@ -309,7 +471,7 @@ def _wait_probe(proc: subprocess.Popen[bytes], probe: Any) -> Any:
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _kill_group(proc)
+        _kill_group(tree or proc)
         proc.wait()
         for r in readers:
             r.join(1.0)
@@ -318,7 +480,7 @@ def _wait_probe(proc: subprocess.Popen[bytes], probe: Any) -> Any:
     for r in readers:
         r.join(max(0.0, deadline - time.monotonic()))
     if any(r.is_alive() for r in readers):
-        _kill_group(proc)
+        _kill_group(tree or proc)
         for r in readers:
             r.join(1.0)
         return normalize_probe_output(None, None, timed_out=True)
@@ -350,7 +512,11 @@ def _drain(stream: Any, keep: bytearray) -> None:
             pass
 
 
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+def _kill_group(proc: Any) -> None:
+    if winapi.IS_WINDOWS:
+        if not proc.terminate():  # mutcheck: win-probe-timeout-kills-leader-only
+            proc.close()  # 끝내지 못했다 — 핸들이 닫히면 커널이 트리를 끝낸다
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -436,6 +602,7 @@ class HostSampler(threading.Thread):
         self._latest: HostSample | None = None
         self._history: deque[dict[str, Any]] = deque(maxlen=max(1, config.history_samples))
         self.error: str | None = None
+        self._cpu_times: tuple[int, int, int] | None = None  # 앞 표본의 값(Windows)
 
     # ── 조회 ────────────────────────────────────────────────────────────────
 
@@ -451,7 +618,7 @@ class HostSampler(threading.Thread):
             return "darwin"
         if self.platform.startswith("linux"):
             return "linux"
-        return self.platform
+        return "windows" if self.platform == "win32" else self.platform
 
     # ── 수집 ────────────────────────────────────────────────────────────────
 
@@ -513,6 +680,31 @@ class HostSampler(threading.Thread):
             "gpu_note_code": code,
         }
 
+    def _collect_windows(self) -> dict[str, Any]:
+        before, self._cpu_times = self._cpu_times, _system_times()
+        gpu: dict[str, Any] | None = None
+        note: str | None = None
+        code: str | None = None
+        if self.config.gpu == "off":
+            note, code = "disabled", GPU_NO_GPU
+        else:
+            out = self.runner(LINUX_NVIDIA)
+            if out is None:
+                note, code = "nvidia-smi not found", GPU_NO_SAMPLER
+            else:
+                gpu = parse_nvidia_smi(out)
+                if gpu is None:
+                    note, code = "nvidia-smi returned no usable data", GPU_SAMPLER_FAILED
+        return {
+            "cpu": windows_cpu(before, self._cpu_times),
+            "memory": windows_memory(_memory_status()),
+            "load": None,  # 부하 평균이 없다 — 0 이 아니다  # mutcheck: win-load-zero
+            "top": [],
+            "gpu": gpu,
+            "gpu_note": note,
+            "gpu_note_code": code,
+        }
+
     def sample_once(self) -> HostSample | None:
         """한 번 수집해 latest 와 history 를 갱신한다. 전부 실패면 None + `self.error`."""
         try:
@@ -520,6 +712,8 @@ class HostSampler(threading.Thread):
                 raw = self._collect_mac()
             elif self.os_name == "linux":
                 raw = self._collect_linux()
+            elif self.os_name == "windows":
+                raw = self._collect_windows()
             else:
                 self._set_error(f"sampler: unsupported platform {self.platform}")
                 return None
