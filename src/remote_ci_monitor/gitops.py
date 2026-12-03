@@ -562,6 +562,24 @@ def has_commit(mirror: Path, sha: str) -> bool:
     return True
 
 
+def committed_names(
+    mirror: Path, sha: str, *, timeout: float, log: LogFn | None = None
+) -> list[str]:
+    """그 커밋의 파일 · 링크 · 서브모듈의 경로 모두. UTF-8 이 아닌 글자는 U+FFFD 가 된다."""
+    argv = ["--git-dir", str(mirror), "ls-tree", "-r", "-z", "--name-only", sha.lower()]
+    return _names(_run_git(argv, what="git ls-tree", timeout=timeout, log=log))
+
+
+def missing_names(workspace: Path, *, timeout: float, log: LogFn | None = None) -> list[str]:
+    """체크아웃이 만들었어야 하는데 폴더에 없는 경로."""
+    argv = ["ls-files", "--deleted", "-z"]
+    return _names(_run_git(argv, what="git ls-files", timeout=timeout, cwd=workspace, log=log))
+
+
+def _names(done: subprocess.CompletedProcess[str]) -> list[str]:
+    return [name for name in done.stdout.split("\0") if name]
+
+
 def checkout(
     mirror: Path, workspace: Path, sha: str, *, timeout: float, log: LogFn | None = None
 ) -> None:

@@ -522,6 +522,129 @@ def test_a_checkout_replaces_the_previous_one(windows, tmp_path):
     assert (ws / "run.sh").exists() and not (ws / "left.txt").exists()
 
 
+def commit_of(tmp_path: Path, *paths: str) -> tuple[Path, str]:
+    """그 이름들만 든 커밋. `git add` 는 나쁜 이름을 거절하므로 트리를 바로 적는다. 파일의 내용은
+    자기 경로다."""
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+
+    def ask(*args: str, data: bytes) -> bytes:
+        done = subprocess.run(["git", *args], cwd=repo, input=data, capture_output=True, check=True)
+        return done.stdout.strip()
+
+    def tree(files: dict[bytes, bytes]) -> bytes:
+        folders: dict[bytes, dict[bytes, bytes]] = {}
+        lines = []
+        for path, blob in files.items():
+            head, slash, rest = path.partition(b"/")
+            if slash:
+                folders.setdefault(head, {})[rest] = blob
+            else:
+                lines.append(b"100644 blob " + blob + b"\t" + head)
+        lines += [b"040000 tree " + tree(sub) + b"\t" + name for name, sub in folders.items()]
+        return ask("mktree", "-z", data=b"".join(line + b"\0" for line in lines))
+
+    names = [path.encode("utf-8") for path in paths]
+    blobs = {name: ask("hash-object", "-w", "--stdin", data=name) for name in names}
+    sha = git("commit-tree", tree(blobs).decode(), "-m", "first", cwd=repo)
+    git("update-ref", "refs/heads/main", sha, cwd=repo)
+    return repo, sha
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "bad, named",
+    [
+        (["Readme.md", "readme.md"], "Readme.md"),
+        (["Docs/a.md", "docs/a.md"], "a.md"),
+        (["Docs/a.md", "docs"], "a.md"),
+        (["trail."], "trail."),
+        (["sub/trail /f"], "f"),
+        (["a:b"], "a:b"),
+        (["aux.c"], "aux.c"),
+        (["sub/nul"], "nul"),
+        (["q?", "zz."], "q?"),  # 첫 이름을 말한다
+    ],
+)
+def test_nw16_a_commit_windows_cannot_hold_fails_before_the_checkout(
+    windows, tmp_path, monkeypatch, bad, named
+):
+    """git 은 `Readme.md` 와 `readme.md` 를 한 파일로 두고 0 으로 끝난다. `core.protectNTFS` 가 꺼진
+    기기에서는 `trail.` 도 `trail` 로 둔다(Windows 11, git 2.53 에서 잼)."""
+    (windows / ".gitconfig").write_text("[core]\n\tprotectNTFS = false\n", encoding="utf-8")
+    repo, sha = commit_of(tmp_path, "good.txt", *bad)
+    checked_out = []
+    monkeypatch.setattr(materialize, "checkout", lambda *a, **kw: checked_out.append(a))
+    with pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "snapshot_rejected"
+    assert caught.value.args_public["kind"] == "unreadable"
+    assert caught.value.args_public["member"].endswith(named)
+    assert checked_out == [] and not (tmp_path / "ws").exists()
+
+
+@needs_git
+def test_a_committed_name_that_is_not_utf8_is_rejected(windows, tmp_path, monkeypatch):
+    """git 은 Latin-1 의 `\\xe9.txt` 를 `é.txt` 로 두고 0 으로 끝난다."""
+    monkeypatch.setattr(materialize, "checkout", lambda *a, **kw: None)
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+    blob = git("hash-object", "-w", "--stdin", cwd=repo)
+    made = subprocess.run(
+        ["git", "mktree", "-z"],
+        cwd=repo,
+        input=b"100644 blob " + blob.encode() + b"\t\xe9.txt\0",
+        capture_output=True,
+        check=True,
+    )
+    sha = git("commit-tree", made.stdout.decode().strip(), "-m", "first", cwd=repo)
+    git("update-ref", "refs/heads/main", sha, cwd=repo)
+    with pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "snapshot_rejected" and "UTF-8" in caught.value.log
+
+
+@needs_git
+def test_ordinary_names_are_checked_out(windows, tmp_path):
+    """`Docs` 와 `docs` 는 안의 이름이 다르면 한 폴더에 모이고 잃는 파일이 없다."""
+    names = ["Docs/a.md", "docs/b.md", "src/aux_.c", "한글 이름.txt", ".github/x.yml"]
+    repo, sha = commit_of(tmp_path, *names)
+    ws = check_out(tmp_path, repo, sha)
+    assert {n: (ws / n).read_bytes().decode() for n in names} == {n: n for n in names}
+
+
+@needs_git
+def test_a_file_git_did_not_write_fails_the_checkout(windows, tmp_path, monkeypatch):
+    """git 은 만들지 못한 파일이나 링크를 stderr 로만 말하고 0 으로 끝난다."""
+    repo, sha = commit_of(tmp_path, "good.txt", "sub/lost.txt")
+    real = materialize.checkout
+
+    def checkout(mirror, workspace, *args, **kwargs):
+        real(mirror, workspace, *args, **kwargs)
+        (workspace / "sub" / "lost.txt").unlink()
+
+    monkeypatch.setattr(materialize, "checkout", checkout)
+    with pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "snapshot_rejected"
+    assert caught.value.args_public == {"kind": "unreadable", "member": "sub/lost.txt"}
+    assert not (tmp_path / "ws").exists()
+
+
+@windows_only
+@needs_git
+def test_a_committed_path_too_long_for_git_fails_the_checkout(windows, tmp_path):
+    (windows / ".gitconfig").write_text("[core]\n\tlongpaths = false\n", encoding="utf-8")
+    name = path_of_length(tmp_path / "ws", 280, name="f" * 60)
+    repo, sha = commit_of(tmp_path, "good.txt", name)
+    with pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "snapshot_rejected"
+    assert caught.value.args_public["member"] == name
+
+
 @needs_git
 def test_a_checkout_does_not_reuse_a_workspace_that_cannot_be_cleared(
     windows, tmp_path, monkeypatch

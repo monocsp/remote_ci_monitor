@@ -28,7 +28,15 @@ from remote_ci_monitor.core.manifest import (
     validate_manifest,
 )
 from remote_ci_monitor.core.model import Job
-from remote_ci_monitor.gitops import GitError, checkout, ensure_mirror, fetch_ref, has_commit
+from remote_ci_monitor.gitops import (
+    GitError,
+    checkout,
+    committed_names,
+    ensure_mirror,
+    fetch_ref,
+    has_commit,
+    missing_names,
+)
 
 
 class MaterializeError(Exception):
@@ -201,10 +209,7 @@ def _check_windows_tree(members: Iterable[tarfile.TarInfo], workspace: Path) -> 
             folders[collision_key(path)] = path + "/"
         elif path:
             files.append(path)
-    pair = winrules.first_collision([*files, *folders.values()])
-    if pair is not None:
-        name, other = (path.rstrip("/") for path in pair)
-        raise WindowsPathError(tarfile.TarInfo(name), f"the same name as {other!r} on Windows")
+    _check_windows_pairs([*files, *folders.values()])
     if winapi.long_paths_enabled():
         return
     root = os.path.abspath(workspace)
@@ -213,6 +218,25 @@ def _check_windows_tree(members: Iterable[tarfile.TarInfo], workspace: Path) -> 
     parents = {posixpath.dirname(path) for path in files} - {""}
     for path in sorted(parents | {path.rstrip("/") for path in folders.values()}):
         _check_windows_length(root, path, folder=True)
+
+
+def _check_windows_pairs(paths: Iterable[str]) -> None:
+    pair = winrules.first_collision(paths)
+    if pair is not None:
+        name, other = (path.rstrip("/") for path in pair)
+        raise WindowsPathError(tarfile.TarInfo(name), f"the same name as {other!r} on Windows")
+
+
+def _check_windows_commit(names: list[str]) -> None:
+    """커밋의 이름을 `extract_tree` 와 같은 규칙으로 본다. git 은 접으면 같은 두 이름을 한 파일로
+    두고 0 으로 끝난다. 큰 저장소에서도 싸게, 같은 조각은 한 번만 본다."""
+    parts = {part for name in names for part in name.split("/")}
+    bad = {part for part in parts if winrules.name_problem(part) or "\ufffd" in part}
+    for name in names if bad else ():
+        if not bad.isdisjoint(name.split("/")):
+            problem = winrules.path_problem(name) or "the name is not UTF-8"
+            raise WindowsPathError(tarfile.TarInfo(name), problem)
+    _check_windows_pairs(names)
 
 
 def _check_windows_length(root: str, path: str, *, folder: bool) -> None:
@@ -484,7 +508,16 @@ def prepare_git_ref(
             )
         if not has_commit(mirror, sha):
             raise MaterializeError("commit_missing", sha=short_sha(sha))
+        if winapi.IS_WINDOWS:
+            _check_windows_commit(committed_names(mirror, sha, timeout=timeout, log=log))
         checkout(mirror, workspace, sha, timeout=timeout, log=log)
+        # 만들지 못한 파일이 있어도(너무 긴 경로 · 권한이 없는 링크) git 은 0 으로 끝난다
+        missing = missing_names(workspace, timeout=timeout) if winapi.IS_WINDOWS else []
+        if missing:
+            raise WindowsPathError(tarfile.TarInfo(missing[0]), "git could not create it")
+    except WindowsPathError as e:
+        winfiles.remove_tree(workspace)
+        raise _rejected(e) from e
     except GitError as e:
         if winapi.IS_WINDOWS:
             winfiles.remove_tree(workspace)
