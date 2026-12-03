@@ -1,0 +1,510 @@
+# ruff: noqa: E501 — 페이지 안에서 도는 JS 조각이 문자열로 길게 들어 있다(한 줄이 한 식이다)
+"""M12 PR3 — 워커 절을 글이 아니라 **상자로 잰다**(docs/m12-workplan.md §4.6 · §4.10 · §4.11).
+
+폭 · 색 · 움직임 · 표적 크기 · 흔들림을 진짜 Chrome 의 계산된 스타일과 `getBoundingClientRect` 로 본다.
+잘림 · 겹침 · 부푼 단추는 글에 나타나지 않는다. 가짜 서버 층은 `tests/test_web_browser_computer.py` 의 것이다.
+화면 사진은 `RCM_UI_SHOTS=<폴더>` 를 주면 장면마다 남긴다(판정에는 영향이 없다).
+Chrome 이 없으면 skip, `RCM_CHROME` 이 있으면 실패다.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from test_server import Server
+from test_web_browser import Chrome, pytestmark  # noqa: F401  (Chrome 묶음에 들어간다)
+from test_web_browser_board import running_row, waiting_row
+from test_web_browser_computer import (
+    GEN_MS,
+    HostChrome,
+    address_answer,
+    lane,
+    load,
+    multi_doc,
+    refetch,
+    wait,
+)
+from test_web_layout import OVERFLOW_JS
+
+LONG = "build-farm-mac-studio-rack-04-slot-alpha-long-prefix-xxxxxxxx-07"
+LONG2 = LONG.replace("07", "08")
+KO_LONG = "한글워커-일번-이번-삼번-사번-오번-육번-칠번-팔번"
+HUGE = "very-long-worker-name-" + "x" * 150 + "-tail-0195"  # 195 자
+WIDTHS = (
+    (320, 640),
+    (390, 844),
+    (720, 900),
+    (721, 900),
+    (960, 900),
+    (1280, 900),
+    (1920, 1000),
+    (844, 390),
+    (640, 900),
+)
+SHOTS = os.environ.get("RCM_UI_SHOTS")
+
+
+@pytest.fixture
+def srv(tmp_path):
+    s = Server(tmp_path, workers=False)
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+def big_doc() -> dict[str, Any]:
+    """워커 8대 · 도는 잡 6 · 대기 50 · 긴 이름 · 끊긴 워커 1."""
+    workers = [f"w-{i}" for i in range(6)]
+    lanes = [lane(None, 1, "idle")]
+    queue: list[dict] = []
+    for i, w in enumerate(workers):
+        lanes.append(lane(w, 1, "busy", job_id=801 + i))
+        queue.append(running_row(801 + i, ran_on=w, lane=1))
+    lanes.append(lane(LONG, 1, "idle"))
+    lanes.append(lane("w-down", 1, "down", since="2026-09-04T00:49:12Z"))
+    detail = [{"worker": "w-0", "state": "eligible", "code": "ok"}]
+    for i in range(50):
+        if i < 30:
+            queue.append(waiting_row(1000 + i, target_worker=workers[i % 6], position=i + 1))
+        elif i < 40:
+            queue.append(waiting_row(1000 + i, position=i + 1))
+        elif i < 45:
+            queue.append(
+                waiting_row(1000 + i, position=i + 1, placement="capable", placement_detail=detail)
+            )
+        else:
+            queue.append(waiting_row(1000 + i, position=i + 1, target_worker=LONG))
+    return multi_doc(lanes=lanes, queue=queue)
+
+
+def twelve_lanes_doc() -> dict[str, Any]:
+    """레인 12 인 워커 하나가 모두 바쁘고 그 워커를 지정한 대기 34."""
+    lanes = [lane(None, 1, "idle")] + [
+        lane("w-big", n, "busy", job_id=700 + n) for n in range(1, 13)
+    ]
+    queue = [running_row(700 + n, ran_on="w-big", lane=n) for n in range(1, 13)]
+    queue += [waiting_row(1000 + i, target_worker="w-big", position=i + 1) for i in range(34)]
+    return multi_doc(lanes=lanes, queue=queue)
+
+
+def shot(c: HostChrome, name: str) -> None:
+    if not SHOTS:
+        return
+    Path(SHOTS).mkdir(parents=True, exist_ok=True)
+    got = c.call("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": True})
+    (Path(SHOTS) / f"{name}.png").write_bytes(base64.b64decode(got["data"]))
+
+
+MEASURE = """(() => {
+  const r = (e) => e.getBoundingClientRect();
+  const cards = [...document.querySelectorAll('#board .board-card')];
+  const rects = cards.map((e) => { const b = r(e); return [b.left, b.top, b.right, b.bottom]; });
+  const overlaps = [];
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const a = rects[i], b = rects[j];
+    const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    if (w > 1 && h > 1) overlaps.push([i, j]);
+  }
+  const folded = [...document.querySelectorAll('#board [data-board-folded]')].map((e) => [e.scrollWidth, e.clientWidth, e.textContent.replace(/\\s+/g, ' ').trim()]);
+  const names = cards.map((e) => { const n = e.querySelector('.board-name'); const h = n.querySelector('.mx-h'), t = n.querySelector('.mx-t'); return { name: n.title, headCut: h ? h.scrollWidth > h.clientWidth + 1 : null, tailCut: t ? t.scrollWidth > t.clientWidth + 1 : null, tail: t ? t.textContent : null, wide: n.scrollWidth > n.clientWidth + 1 && !h }; });
+  return {
+    cards: cards.length, overlaps, folded, names,
+    expanded: cards.filter((e) => e.querySelector('[data-board-lane]')).length,
+    toggles: document.querySelectorAll('#board [data-board-toggle]').length,
+    sums: [...document.querySelectorAll('.sum')].map((e) => r(e).height),
+    boardHeight: r(document.querySelector('#board')).height,
+  };
+})()"""
+
+
+def problems(m: dict[str, Any], width: int, lang: str, label: str) -> list[str]:
+    out: list[str] = []
+    page = m["page"]
+    if page["scrollWidth"] > page["clientWidth"] + 1:
+        out.append(
+            f"{label} {lang}@{width}: page scrolls sideways {page['scrollWidth']}>{page['clientWidth']}"
+        )
+    if page["wide"]:
+        out.append(f"{label} {lang}@{width}: wide {page['wide']}")
+    if m["overlaps"]:
+        out.append(f"{label} {lang}@{width}: cards overlap {m['overlaps']}")
+    if not all(h > 0 for h in m["sums"]):
+        out.append(f"{label} {lang}@{width}: a summary cell has no height {m['sums']}")
+    narrow = width <= 720
+    if narrow:
+        if m["expanded"] or m["toggles"] != m["cards"]:
+            out.append(
+                f"{label} {lang}@{width}: cards must be folded with one toggle each: {m['expanded']}/{m['toggles']}/{m['cards']}"
+            )
+        for sw, cw, t in m["folded"]:
+            if sw > cw:
+                out.append(f"{label} {lang}@{width}: folded line is cut {sw}>{cw}: {t}")
+    elif m["toggles"] or m["expanded"] != m["cards"]:
+        out.append(
+            f"{label} {lang}@{width}: cards must be open without toggles: {m['expanded']}/{m['toggles']}/{m['cards']}"
+        )
+    return out
+
+
+def test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages(tmp_path, srv):
+    bad: list[str] = []
+    with HostChrome(tmp_path / "chrome-wb22", window="1300,1000") as c:
+        for label, doc in (("big", big_doc()), ("lanes12", twelve_lanes_doc())):
+            load(
+                c, srv, {"status": doc}, storage={"rcm.token": "tok-alice"}, query="?poll=1&lang=ko"
+            )
+            wait(c, "document.querySelectorAll('#board .board-card').length >= 2")
+            for lang in ("ko", "en"):
+                if c.eval("document.documentElement.lang") != lang:
+                    c.eval("document.querySelector('#lang-btn').click()")
+                for width, height in WIDTHS:
+                    c.viewport(width, height, mobile=width <= 500)
+                    c.frames(2)
+                    wait(c, f"document.documentElement.clientWidth === {width}")
+                    wait(
+                        c,
+                        f"document.querySelectorAll('#board [data-board-toggle]').length {'>' if width <= 720 else '=='} 0",
+                    )
+                    m = c.eval(MEASURE)
+                    m["page"] = c.eval(OVERFLOW_JS)
+                    bad += problems(m, width, lang, label)
+                    if width == 390 and label == "big":
+                        # 긴 이름은 첫 줄에서 가운데가 줄어 있다 — 앞 토막은 말줄임, 뒤 토막은 온전하다
+                        long = [n for n in m["names"] if n["name"] == LONG]
+                        assert (
+                            long and long[0]["headCut"] is True and long[0]["tailCut"] is False
+                        ), long
+                        assert long[0]["tail"].endswith("07"), long
+                    if width == 390:
+                        shot(c, f"board-{label}-390-{lang}")
+        # 레인 12 변형의 접힌 줄 글 — 잘리지 않는다
+        load(
+            c,
+            srv,
+            {"status": twelve_lanes_doc()},
+            storage={"rcm.token": "tok-alice"},
+            query="?poll=1&lang=ko",
+        )
+        c.viewport(320, 640, mobile=True)
+        big = "document.querySelector('#board [data-board-card=w-big] [data-board-folded]')"
+        wait(c, f"{big} !== null")
+        assert "작업 중 12개 · 이 워커 대기 34개" in c.eval(f"{big}.textContent")
+        c.eval("document.querySelector('#lang-btn').click()")
+        wait(c, f"{big}.textContent.includes('12 running · 34 queued here')")
+        assert c.page_errors() == []
+    assert not bad, "\n".join(bad)
+
+
+def test_wb22_the_one_hundred_ninety_five_character_name_and_one_two_ten_workers_do_not_break_the_board(
+    tmp_path, srv
+):
+    def doc(n: int, name_of: Any) -> dict[str, Any]:
+        lanes = [lane(None, 1, "idle")] + [lane(name_of(i), 1, "idle") for i in range(n)]
+        return multi_doc(lanes=lanes, queue=[])
+
+    bad: list[str] = []
+    with HostChrome(tmp_path / "chrome-huge", window="1300,1000") as c:
+        for count in (1, 2, 10):
+            for width, height in ((320, 640), (390, 844), (1280, 900)):
+                c.viewport(width, height, mobile=width <= 500)
+                load(
+                    c,
+                    srv,
+                    {"status": doc(count, lambda i: HUGE if i == 0 else f"w-{i}")},
+                    storage={"rcm.token": "tok-alice"},
+                )
+                wait(c, f"document.querySelectorAll('#board .board-card').length === {count + 1}")
+                m = c.eval(MEASURE)
+                m["page"] = c.eval(OVERFLOW_JS)
+                bad += problems(m, width, "ko", f"huge-{count}")
+                head = [n for n in m["names"] if n["name"] == HUGE]
+                assert head and head[0]["tail"] and head[0]["tail"].endswith("0195"), head
+                shot(c, f"board-workers{count}-{width}-ko")
+    assert not bad, "\n".join(bad)
+
+
+def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_path, srv):
+    doc = big_doc()
+    targets = """(() => {
+      const out = [];
+      document.querySelectorAll('#board button, #board a').forEach((e) => {
+        const b = e.getBoundingClientRect();
+        if (b.width > 0) out.push({ kind: e.matches('[data-board-toggle]') ? 'toggle' : e.matches('a') ? 'manage' : 'id', w: b.width, h: b.height, l: b.left, t: b.top, r: b.right, b: b.bottom, touch: getComputedStyle(e).touchAction });
+      });
+      return out; })()"""
+
+    def gap(a: dict, b: dict) -> float:
+        dx = max(0.0, a["l"] - b["r"], b["l"] - a["r"])
+        dy = max(0.0, a["t"] - b["b"], b["t"] - a["b"])
+        overlap = (a["l"] < b["r"] and b["l"] < a["r"]) and (a["t"] < b["b"] and b["t"] < a["b"])
+        return -1.0 if overlap else max(dx, dy)
+
+    def separation(ts: list[dict]) -> float:
+        return min((gap(a, b) for i, a in enumerate(ts) for b in ts[i + 1 :]), default=99.0)
+
+    with HostChrome(tmp_path / "chrome-wb23", window="1300,1000") as c:
+        # (a) 390 폰
+        c.viewport(390, 844, mobile=True)
+        load(
+            c,
+            srv,
+            {"status": doc},
+            storage={"rcm.token": "tok-admin", "rcm.board": json.dumps({"w-0": True, LONG: True})},
+        )
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        folded = c.eval(
+            "(() => { const cards = [...document.querySelectorAll('#board [data-board-card]')].filter((e) => e.querySelector('[data-board-toggle]').getAttribute('aria-expanded') === 'false'); return cards.map((e) => [e.querySelectorAll('[data-board-goto]').length, e.querySelectorAll('[data-board-actions]').length, e.querySelectorAll('[data-board-expect]').length]); })()"
+        )
+        assert folded and all(x == [0, 0, 0] for x in folded), folded
+        ts = c.eval(targets)
+        assert {t["kind"] for t in ts} >= {"toggle", "id", "manage"}, ts
+        for t in ts:
+            assert t["w"] >= 43.9 and t["h"] >= 43.9, ("phone", t)
+            assert t["touch"] == "manipulation", t
+        assert separation(ts) >= 7.9, ("phone", separation(ts))
+        # (b) 1280 + 터치 — 먼저 coarse 가 켜졌는지
+        c.viewport(1280, 900)
+        c.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 1})
+        assert c.eval("matchMedia('(pointer: coarse)').matches") is True, (
+            "touch did not turn pointer: coarse on"
+        )
+        load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        ts = c.eval(targets)
+        assert {t["kind"] for t in ts} >= {"id", "manage"}, ts
+        for t in ts:
+            assert t["w"] >= 43.9 and t["h"] >= 43.9, ("touch", t)
+        assert separation(ts) >= 7.9, ("touch", separation(ts))
+        c.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
+        # (c) 1280 마우스 — 24×24 이상, 접힌 카드가 없다
+        load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+        assert c.eval("matchMedia('(pointer: fine)').matches") is True
+        ts = c.eval(targets)
+        assert ts and all(t["w"] >= 23.9 and t["h"] >= 23.9 for t in ts), ts
+        # hover 로만 되는 기능이 없다 — hover 안의 규칙은 밑줄뿐이다
+        only = c.eval("""(() => { const out = []; for (const sh of document.styleSheets) for (const r of sh.cssRules) {
+          if (r.media && /hover:\\s*hover/.test(r.media.mediaText)) for (const x of r.cssRules) if (/board/.test(x.selectorText)) out.push([x.selectorText, [...x.style].join(',')]); }
+          return out; })()""")
+        assert only and all(
+            props
+            == "text-decoration-line,text-decoration-thickness,text-decoration-style,text-decoration-color,text-decoration-skip-ink"
+            or props.startswith("text-decoration")
+            for _, props in only
+        ), only
+        assert c.page_errors() == []
+
+
+LUM = """(() => {
+  const lum = (c) => { const v = c.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+  const rgb = (s) => { const m = s.match(/rgba?\\(([^)]+)\\)/); const p = m[1].split(',').map((x) => parseFloat(x)); return { c: p.slice(0, 3), a: p.length > 3 ? p[3] : 1 }; };
+  const bgOf = (e) => { for (let p = e; p; p = p.parentElement) { const b = rgb(getComputedStyle(p).backgroundColor); if (b.a > 0.99) return b.c; } return [255, 255, 255]; };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const texts = [], glyphs = [], weights = {}, multiples = [], touch = [], borders = [];
+  const probe = document.createElement('i'); probe.style.borderColor = 'var(--line)'; probe.style.borderStyle = 'solid'; document.body.appendChild(probe);
+  const line = getComputedStyle(probe).borderTopColor; probe.remove();
+  const scope = [...document.querySelectorAll('#board, #board *, .here-line, .here-line *')];
+  scope.forEach((e) => {
+    const cs = getComputedStyle(e);
+    const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    if (own && e.getBoundingClientRect().width > 0) texts.push([e.className || e.tagName, ratio(rgb(cs.color).c, bgOf(e))]);
+    if (e.matches('.board-glyph')) glyphs.push([e.closest('[data-board-card]').dataset.state, ratio(rgb(cs.color).c, bgOf(e.parentElement))]);
+    if (e.closest('#board')) {
+      ['gap', 'rowGap', 'columnGap', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].forEach((k) => {
+        const v = cs[k]; if (v && v !== 'normal') { const n = parseFloat(v); if (n % 4 !== 0) multiples.push([e.className || e.tagName, k, v]); }
+      });
+      if (e.matches('button, a')) touch.push([e.tagName, cs.touchAction]);
+    }
+    if (e.matches('.board-name')) (weights.name = weights.name || new Set()).add(cs.fontWeight);
+    if (e.matches('.board-k')) (weights.label = weights.label || new Set()).add(cs.fontWeight);
+    if (e.matches('.board-line')) (weights.meta = weights.meta || new Set()).add(cs.fontWeight);
+    if (e.matches('.board-card')) borders.push([cs.borderTopColor, line]);
+  });
+  return { scheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', texts, glyphs, multiples, touch,
+    weights: Object.fromEntries(Object.entries(weights).map(([k, v]) => [k, [...v]])), borders };
+})()"""
+
+
+def test_wb25_contrast_touch_action_spacing_weights_and_borders_in_both_colour_schemes(
+    tmp_path, srv
+):
+    doc = big_doc()
+    with HostChrome(tmp_path / "chrome-wb25", window="1300,1200") as c:
+        for scheme in ("light", "dark"):
+            c.emulate_media({"prefers-color-scheme": scheme})
+            load(
+                c,
+                srv,
+                {"status": doc, "here": address_answer(["w-0"])},
+                storage={"rcm.token": "tok-admin", "rcm.board": None},
+                freeze=GEN_MS,
+            )
+            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+            got = c.eval(LUM)
+            assert got["scheme"] == scheme, got["scheme"]
+            low = [t for t in got["texts"] if t[1] < 4.5]
+            assert not low, (scheme, low[:6])
+            assert got["glyphs"] and all(g[1] >= 3.0 for g in got["glyphs"]), (
+                scheme,
+                got["glyphs"],
+            )
+            assert {g[0] for g in got["glyphs"]} >= {"busy", "idle", "down"}
+            assert all(t[1] == "manipulation" for t in got["touch"]) and got["touch"], got["touch"]
+            assert not got["multiples"], (scheme, got["multiples"][:8])
+            assert got["weights"] == {"name": ["600"], "label": ["500"], "meta": ["400"]}, got[
+                "weights"
+            ]
+            assert got["borders"] and all(b[0] == b[1] for b in got["borders"]), got["borders"][:2]
+            shot(c, f"board-big-1300-ko-{scheme}")
+        assert c.page_errors() == []
+
+
+def test_wb26_nothing_in_the_board_moves_and_reduced_motion_stops_everything(tmp_path, srv):
+    doc = big_doc()
+    probe = """(() => {
+      const anim = document.getAnimations().filter((a) => a.effect && a.effect.target && a.effect.target.closest && a.effect.target.closest('#board, #summary')).length;
+      const trans = [...document.querySelectorAll('#board, #board *, #summary, #summary *')].map((e) => {
+        const cs = getComputedStyle(e);
+        const durs = cs.transitionDuration.split(',').map((x) => parseFloat(x) * (x.includes('ms') ? 0.001 : 1));
+        const props = cs.transitionProperty.split(',').map((x) => x.trim());
+        return props.map((p, i) => [p, durs[i % durs.length]]);
+      }).flat().filter((x) => x[1] > 0);
+      return { reduce: matchMedia('(prefers-reduced-motion: reduce)').matches, anim, trans }; })()"""
+    with HostChrome(tmp_path / "chrome-wb26", window="1300,1000") as c:
+        for mode in ("reduce", "no-preference"):
+            c.emulate_media({"prefers-reduced-motion": mode})
+            load(c, srv, {"status": doc}, storage={"rcm.token": "tok-alice"})
+            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 9")
+            got = c.eval(probe)
+            assert got["reduce"] is (mode == "reduce")
+            assert got["anim"] == 0, got
+            if mode == "reduce":
+                assert got["trans"] == [], got["trans"]
+            else:
+                # 움직이는 것이 있다면 transform · opacity 만, 150ms 이하, `all` 은 없다
+                assert all(p in ("transform", "opacity") and d <= 0.15 for p, d in got["trans"]), (
+                    got["trans"]
+                )
+        assert c.page_errors() == []
+
+
+SHIFT_JS = """(() => {
+  window.__shift = 0;
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__shift += e.value; }).observe({ type: 'layout-shift', buffered: false });
+  const box = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.top * 10) / 10, Math.round(b.height * 10) / 10]; };
+  window.__boxes = () => ({ sums: [...document.querySelectorAll('.sum')].map(box), cards: [...document.querySelectorAll('#board .board-card')].map(box), head: box(document.querySelector('[data-queue-header]')), queue: box(document.querySelector('#queue')) });
+})()"""
+
+
+def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
+    def doc(busy: bool, cpu: float, long_text: bool) -> dict[str, Any]:
+        lanes = [
+            lane(None, 1, "idle"),
+            lane("build-01", 1, "busy" if busy else "idle", job_id=812 if busy else None),
+            lane("build-01", 2, "idle"),
+            lane("linux-01", 1, "idle", "linux"),
+        ]
+        queue = [
+            waiting_row(
+                31 + i,
+                target_worker="build-01",
+                position=i + 1,
+                preset="p" * (60 if long_text else 3),
+            )
+            for i in range(3)
+        ]
+        if busy:
+            queue.insert(
+                0,
+                running_row(
+                    812,
+                    ran_on="build-01",
+                    lane=1,
+                    preset="gate-full" + ("-x" * 30 if long_text else ""),
+                ),
+            )
+        st = multi_doc(lanes=lanes, queue=queue)
+        st["pools"][0]["hosts"][1]["cpu"]["busy"] = cpu
+        return st
+
+    states = [
+        doc(True, 20, False),
+        doc(False, 92, False),
+        doc(True, 40, True),
+        doc(False, 10, True),
+        doc(True, 20, False),
+    ]
+    with HostChrome(tmp_path / "chrome-wb27", window="1300,1100") as c:
+        load(
+            c,
+            srv,
+            {"status": states[0]},
+            storage={"rcm.token": "tok-alice", "rcm.computer": "main:main-01"},
+            freeze=GEN_MS,
+        )
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 3")
+        c.eval(SHIFT_JS)
+        base = c.eval("window.__boxes()")
+        for st in states[1:] + states[:1]:
+            refetch(c, st)
+            c.eval("window.__stub.clock += 2000")
+            c.frames(3)
+            now = c.eval("window.__boxes()")
+            for key in ("sums", "cards"):
+                for a, b in zip(base[key], now[key], strict=True):
+                    assert abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1, (
+                        key,
+                        base[key],
+                        now[key],
+                    )
+            assert (
+                abs(base["head"][0] - now["head"][0]) <= 1
+                and abs(base["queue"][0] - now["queue"][0]) <= 1
+            ), (base, now)
+        assert c.eval("window.__shift") <= 0.001, c.eval("window.__shift")
+        assert c.page_errors() == []
+
+
+def test_wb28_names_and_ids_survive_a_language_switch_and_no_forbidden_phrase_shows(tmp_path, srv):
+    lanes = [
+        lane(None, 1, "idle"),
+        lane(LONG, 1, "idle"),
+        lane(LONG2, 1, "busy", job_id=812),
+        lane(KO_LONG, 1, "idle"),
+    ]
+    st = multi_doc(
+        lanes=lanes,
+        queue=[
+            running_row(812, ran_on=LONG2, lane=1, requester={"name": "r" * 45, "label": "r" * 45})
+        ],
+    )
+    grab = "[...document.querySelectorAll('#board [data-board-card]')].map((e) => [e.querySelector('.board-name').title, e.querySelector('.board-name').textContent])"
+    with HostChrome(tmp_path / "chrome-wb28", window="1300,1000") as c:
+        load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
+        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 4")
+        ko = c.eval(grab)
+        assert {t for t, _ in ko} == {"main-01", LONG, LONG2, KO_LONG}
+        tails = {n for t, n in ko if t in (LONG, LONG2)}
+        assert len(tails) == 2, tails  # 두 이름의 끝 토막이 달라 둘이 구별된다
+        c.eval("document.querySelector('#lang-btn').click()")
+        wait(c, "document.querySelector('#board').textContent.includes('working')")
+        assert c.eval(grab) == ko
+        assert (
+            c.eval("document.querySelector('#board [data-board-goto=\"812\"]').textContent")
+            == "#812"
+        )
+        stripped = c.eval(
+            "(() => { const e = document.querySelector('#board').cloneNode(true); e.querySelectorAll('.board-name').forEach((n) => n.remove()); return e.textContent; })()"
+        )
+        assert not re.search(r"[가-힣]", stripped), stripped
+        upper = c.eval("document.body.innerText").upper()
+        assert "NO HOST SAMPLE" not in upper and "NO WORKERS" not in upper
+        assert c.page_errors() == []
