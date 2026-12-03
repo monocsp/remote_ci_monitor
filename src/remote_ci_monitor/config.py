@@ -7,16 +7,19 @@ choices 없는 choice 입력은 프리셋 이름과 키 이름을 찍고 실패�
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
+import time
 import tomllib
 import zoneinfo
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.core.artifacts import (
     COLLECT_ALWAYS,
     COLLECT_ON,
@@ -1732,8 +1735,51 @@ def find_client_config(explicit: str | os.PathLike[str] | None) -> Path | None:
     return None
 
 
+class NotPrivateError(PermissionError):
+    """Windows: 비밀 파일을 남도 열 수 있거나 그런지 알 수 없다. `strerror` 가 까닭과 고치는 줄이다.
+
+    그 줄에는 내 계정의 SID 와 경로가 있다. 로컬 stderr 에만 쓰고 서버로 보내지 않는다."""
+
+
+def read_private(
+    path: Path,
+    limit: int = -1,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bytes:
+    """Windows 의 비밀 파일을 읽는다(`limit` 바이트까지). 비공개가 아니면 `NotPrivateError`.
+
+    연 파일의 접근 목록을 본다. 경로로 물으면 심링크는 가리키는 파일이 아니라 링크의 목록을 답한다.
+    다른 프로세스가 파일을 바꾸는 순간에는 열기가 막히므로 `winfiles.replace` 처럼 2 초까지 다시
+    한다. 파이썬의 `open` 은 WinError 를 남기지 않아 막힌 까닭은 가릴 수 없다."""
+    deadline = clock() + winfiles.RETRY_SECONDS
+    while True:
+        try:
+            with open(path, "rb") as fh:
+                problem = winfiles.private_problem(fh.fileno())
+                if problem is None:
+                    return fh.read(limit)
+            fix = winfiles.private_fix(os.path.realpath(path))
+            raise NotPrivateError(errno.EACCES, f"{problem} — run {fix}")
+        except NotPrivateError:
+            raise
+        except PermissionError:
+            if os.path.isdir(path) or clock() >= deadline:
+                raise
+        sleep(winfiles.RETRY_STEP_SECONDS)
+
+
 def _check_private(path: Path) -> None:
-    """토큰을 직접 담은 파일은 소유자만 읽을 수 있어야 한다(600)."""
+    """토큰을 직접 담은 파일은 소유자만 읽을 수 있어야 한다(600). Windows 는 접근 목록을 본다."""
+    if winapi.IS_WINDOWS:
+        try:
+            read_private(path, 0)
+        except NotPrivateError as e:
+            raise ConfigError(f"{path}: contains a token but {e.strerror}") from e
+        except OSError as e:
+            raise ConfigError(f"{path}: cannot read: {e.strerror}") from e
+        return
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise ConfigError(f"{path}: contains a token but is readable by others — chmod 600 {path}")
