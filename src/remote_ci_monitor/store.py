@@ -5744,7 +5744,7 @@ class Store:
 
         `any-capable` 작업은 다른 풀의 워커도 받고 지정 작업은 풀이 아니라 그 기기를 기다린다. 둘은
         세지 않는다(결정 511). `pool_waiting` 과 `pools_without_workers` 가 같은 수를 쓴다."""
-        states = sorted(WAITING_STATES | SCHEDULED_STATES)
+        states = sorted(WAITING_STATES | SCHEDULED_STATES)  # mutcheck: pool-alarm-forgets-scheduled
         marks = ",".join("?" * len(states))
         rows = self._conn().execute(
             f"SELECT pool, count(*) AS n FROM jobs WHERE state IN ({marks}) "
