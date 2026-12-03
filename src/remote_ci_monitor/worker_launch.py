@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import __version__, follow, worker_binaries
+from remote_ci_monitor.client import SERVER_MOVED_FILE, apply_moved_to_config
 from remote_ci_monitor.config import ConfigError, WorkerConfig
 
 #: 풀린 설정 가운데 Rust 에 넘기는 필드(F62). 토큰 · `server_name` 포함
@@ -332,6 +333,10 @@ def handoff(
     바뀌면 드레인하고 다시 실행하나」(`_worker_follow_policy` 의 첫 값)이고 `follow_tail` 은
     따라가지 않는 이유 꼬리다. `restart` 는 다시 실행할 방법이다(결정 393) — Rust 는 인터프리터
     경로도 `RESTART` 도 모르므로 앞단이 실어 준다."""
+    # 메인이 옮겨 갔으면 파일의 `to` 로 시작한다(M9 PR2, §4.2 8) — rcmw 는 그 파일로 `server` 를
+    # 정하지 않고 짝짓기도 하지 않으므로 앞단이 시작할 때의 규칙을 적용해 `server` 를 정해 넘긴다.
+    # `cmd_worker` 가 이미 적용했으면 같은 결과를 돌려주고 아무것도 다시 하지 않는다
+    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
     doc: dict[str, Any] = {}
     for name in sorted(HANDOFF_KEYS - {"host", "repos", "data_dir"}):
         doc[name] = getattr(cfg, name)

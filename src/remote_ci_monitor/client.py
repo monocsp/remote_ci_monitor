@@ -474,6 +474,7 @@ class PairGate:
         if parsed is None:
             raise ValueError("pair_secret is malformed")
         self.pair_id, self._k = parsed
+        self._pair_secret = pair_secret
         self.server = _base_url(server)
         self.clock = clock
         self._hello_fn = hello_fn or pair_hello
@@ -569,6 +570,18 @@ class PairGate:
         않는다 — 옮길지는 부르는 쪽이 J1 의 수로 정한다."""
         return self._hello_fn(_base_url(server), self.pair_id, self._k)
 
+    def sibling(self, server: str) -> PairGate:
+        """같은 비밀 · 시계 · 주입으로 다른 서버를 보는 새 관문(서버를 옮긴 뒤). 확인됨의 기록은
+        가져가지 않는다 — 새 서버의 첫 토큰 요청 앞에 hello 가 있다."""
+        return PairGate(
+            server,
+            self._pair_secret,
+            clock=self.clock,
+            hello_fn=self._hello_fn,
+            resolve=self._resolve,
+            recheck_wait=self._recheck_wait,
+        )
+
     def serves(self, url: str) -> bool:
         """`url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만(308)."""
         base = _base_url(url)
@@ -645,6 +658,295 @@ class PairGate:
         """등록 본문의 `pair_proof`(§4.2 「등록 증명」)."""
         mac = cpair.register_proof_mac(self._k, self.pair_id, challenge, worker_session_id)
         return {"challenge": challenge, "mac": mac}
+
+
+# ── 메인이 옮겨 간 것을 따라간다 (M9 PR2, docs/m9-workplan.md §4.2 · 결정 596 · 597) ──────────────
+#
+# 옛 메인 A 의 알림(503 `handed_over` + `to_url`)이 본선이다. 짝지은 기기는 `to_url` 이 같은
+# 신원을 증명해야 옮기고(hello, 결정 310) 짝짓지 않은 기기는 A 의 알림을 믿는다(§9 의 위험).
+# 알림을 놓친 짝지은 기기는 mDNS 로 다시 찾는다 — 증명하는 서버가 정확히 하나일 때만. 옮기면
+# `server-moved.json` 을 쓰고 설정 파일은 고치지 않는다. 토큰은 증명받지 못한 서버로 가지 않는다.
+
+#: 옛 메인이 은퇴하며 주는 503 의 코드(`to_url` 이 따른다)와 교체 중의 코드(기다린다)
+HANDED_OVER = "handed_over"
+HANDING_OVER = "handing_over"
+SERVER_MOVED_FILE = "server-moved.json"
+#: 한 번의 성공(2xx) 없이 이어서 따라가는 횟수의 끝 — 알림이 서로를 가리키는 고리(A → B → A)를
+#: 막는다
+MOVE_CHAIN_MAX = 3
+#: 알림의 `to_url` 길이 상한
+MOVED_URL_MAX = 2048
+#: 다시 찾을 때 hello 를 보내는 후보의 상한(`remote_worker.PAIR_DISCOVERY_MAX` 와 같다)
+DISCOVERY_CANDIDATES_MAX = 8
+
+
+def _server_url_ok(url: Any) -> bool:
+    """서버 주소로 쓸 수 있는 글인가 — http(s) · 호스트 있음 · 사용자 정보 · 질의 · 조각 없음 ·
+    공백과 제어 문자 없음 · 포트가 읽힘. 알림은 믿지 못할 입력이다."""
+    if not isinstance(url, str) or not url or len(url) > MOVED_URL_MAX:
+        return False
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 — 읽히지 않는 포트는 ValueError
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and not parts.username
+        and not parts.password
+        and not parts.query
+        and not parts.fragment
+    )
+
+
+def moved_target(body: Any) -> str | None:
+    """503 `handed_over` 본문의 `to_url`(끝의 `/` 뗀 것). 알림이 아니거나 주소를 믿을 수 없으면
+    None — http(s) 가 아니거나 사용자 정보 · 질의 · 조각 · 제어 문자가 있으면 믿지 않는다(§4.2
+    2)."""
+    if not isinstance(body, dict) or body.get("code") != HANDED_OVER:
+        return None
+    url = body.get("to_url")
+    return url.rstrip("/") if _server_url_ok(url) else None
+
+
+def waits_for_handover(e: BaseException) -> bool:
+    """교체 중의 503 `{"code": "handing_over"}` — 기동 요청이 연결 실패처럼 기다려야 하는 답 (§4.2
+    9)."""
+    return (
+        isinstance(e, ClientError)
+        and e.status == 503
+        and isinstance(e.body, dict)
+        and e.body.get("code") == HANDING_OVER
+    )
+
+
+def _server_key(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(_base_url(url))
+    default = 443 if parts.scheme == "https" else 80
+    try:
+        port = parts.port or default
+    except ValueError:
+        port = None
+    return parts.scheme, (parts.hostname or "").lower(), port
+
+
+def same_server(a: str, b: str) -> bool:
+    """같은 서버 주소인가 — 끝의 `/` · 대소문자 · 기본 포트를 무시한다."""
+    return _server_key(a) == _server_key(b)
+
+
+def is_loopback_url(url: str) -> bool:
+    """호스트가 루프백(`127.0.0.0/8` · `::1` · `localhost`)인가. 루프백 주소의 서버는 이 기계의
+    서버라 다른 기계로 옮겨 갈 수 없다 — mDNS 로 따라가지 않는다(§4.2 3)."""
+    if not url:
+        return False
+    host = urlsplit(_base_url(url)).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def read_server_moved(path: Path) -> dict[str, Any] | None:
+    """`server-moved.json` 을 읽는다 — 모양이 틀리면 None(파일을 지우지는 않는다)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != 1:
+        return None
+    if not isinstance(doc.get("from"), str) or not doc["from"] or not _server_url_ok(doc.get("to")):
+        return None
+    if doc.get("pair_id") is not None and not isinstance(doc.get("pair_id"), str):
+        return None
+    if not isinstance(doc.get("at"), str):
+        return None
+    return doc
+
+
+def write_server_moved(path: Path, *, frm: str, to: str, pair_id: str | None, at: str) -> None:
+    """`{v: 1, from, to, pair_id | null, at}` 를 0600 으로 쓴다 — 임시 파일 → `fsync` →
+    `os.replace`."""
+    doc = {"v": 1, "from": frm, "to": to, "pair_id": pair_id, "at": at}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, sort_keys=True))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def forget_server_moved(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def remember_move(
+    path: Path, *, configured: str, current: str, to: str, pair_id: str | None, at: str
+) -> None:
+    """옮긴 것을 적는다. `from` 은 설정의 글이다 — 앞서 옮긴 파일이 지금 서버를 `to` 로 가리키면
+    그 파일의 `from` 을 이어 가서(A → B → C 의 `from` 은 A) 시작할 때 설정의 `server` 와 맞는다.
+    쓰지 못해도 옮김은 이미 됐다 — 부르는 쪽이 오류를 받아 로그로 남긴다."""
+    prev = read_server_moved(path)
+    frm = prev["from"] if prev is not None and same_server(prev["to"], current) else configured
+    write_server_moved(path, frm=frm, to=to, pair_id=pair_id, at=at)
+
+
+def apply_server_moved(
+    configured: str, path: Path, *, prove: Callable[[str], bool] | None = None
+) -> tuple[str, dict[str, Any] | None]:
+    """시작할 때의 규칙(§4.2 2): 파일의 `from` 이 설정의 `server` 와 같으면 `to` 를 쓴다. 다르면
+    사람이 `server` 를 바꾼 것이다 — 파일을 무시하고 지운다. 짝지은 기기는 `to` 를 쓰기 전에 hello
+    로 다시 증명받는다(`prove`) — 증명하지 못하면 설정의 주소로 시작한다(파일은 그대로). (쓸 주소,
+    문서)."""
+    doc = read_server_moved(path)
+    if doc is None:
+        return configured, None
+    if not same_server(doc["from"], configured):  # mutcheck: m9-moved-file-ignores-from
+        forget_server_moved(path)
+        return configured, None
+    if prove is not None and not prove(doc["to"]):
+        return configured, None
+    return doc["to"], doc
+
+
+def apply_moved_to_config(
+    cfg: Any, path: Path, *, prove: Callable[[str], bool] | None = None
+) -> dict[str, Any] | None:
+    """설정 하나(워커 · 클라이언트)에 `apply_server_moved` 를 한 번 적용한다. 설정의 글은
+    `cfg.configured_server` 에 남는다 — 세션 폴더의 주인(`owner_of`)과 다음 `from` 이 그 글을
+    본다. 두 번째 부름(앞단 `handoff` 가 `cmd_worker` 뒤에 또 부른다)은 같은 결과를 돌려주고
+    아무것도 다시 안 한다. 서버가 비었거나 `auto` 면 쓸 것이 없다."""
+    if getattr(cfg, "moved_applied", False):
+        return getattr(cfg, "server_moved", None)
+    cfg.moved_applied = True
+    cfg.configured_server = cfg.server
+    cfg.server_moved = None
+    if cfg.server.strip().lower() in ("", "auto"):
+        return None
+    to, doc = apply_server_moved(cfg.server, path, prove=prove)
+    if doc is not None:
+        cfg.server = to
+        cfg.server_moved = doc
+    return doc
+
+
+def pick_proving(gate: PairGate, urls: Iterable[str]) -> tuple[str | None, str]:
+    """후보 최대 `DISCOVERY_CANDIDATES_MAX` 개에 hello — J1 이 정확히 하나면 (그 URL, "one"),
+    아니면 (None, "none" · "ambiguous")(결정 310). 토큰은 hello 를 통과한 서버에만 간다."""
+    cands = list(dict.fromkeys(str(u).rstrip("/") for u in urls if u))[:DISCOVERY_CANDIDATES_MAX]
+    proved = []
+    for u in cands:
+        if gate.hello_at(u).verdict == "ok":  # mutcheck: m9-fixed-url-moves-without-proof
+            proved.append(u)
+    if len(proved) == 1:
+        return proved[0], "one"
+    return None, "ambiguous" if proved else "none"
+
+
+def _lost_contact(e: ClientError) -> bool:
+    """서버에 닿지 못했다(상태 0). 짝지은 기기의 hello 가 답을 받지 못한 것(J4)도 닿지 못한 것이다
+    — 다른 신원이 답한 것(J2 · J3)과 끝내는 중 · 다른 서버로 가는 요청은 아니다."""
+    if e.status != 0 or isinstance(e, (PairClosed, PairElsewhere)):
+        return False
+    if isinstance(e, PairUnverified):
+        return e.hello.verdict == "unavailable" and e.hello.status == 0
+    return True
+
+
+class MoveFollower:
+    """`Client._request` 가 503 `handed_over` · 연결 실패를 만났을 때 부르는 따라가기(§4.2 2 · 3 ·
+    5).
+
+    `__call__` 이 참이면 클라이언트의 서버(와 관문)를 바꿨다 — 부르는 쪽이 같은 요청을 한 번 다시
+    보낸다. 짝짓지 않은 기기는 알림만 믿고 mDNS 를 쓰지 않는다(`candidates` 가 없다)."""
+
+    def __init__(
+        self,
+        *,
+        configured: str,
+        moved_path: Path | None,
+        candidates: Callable[[], Iterable[str]] | None,
+        say: Callable[[str], None],
+        now: Callable[[], str] | None = None,
+    ):
+        self.configured = configured
+        self.moved_path = moved_path
+        self.candidates = candidates
+        self.say = say
+        self.now = now or (lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        self.moves = 0
+
+    def settled(self) -> None:
+        """요청 하나가 2xx 를 받았다 — 이어 따라가는 횟수를 센 것을 지운다."""
+        self.moves = 0
+
+    def __call__(self, client: Client, e: ClientError) -> bool:
+        guard = getattr(client, "move_guard", None)
+        if guard is not None and not guard():
+            return False
+        cur = client.server
+        gate = client.pair
+        if e.status == 503:
+            target = moved_target(e.body)  # mutcheck: m9-wait-ignores-to-url
+            proved = False
+        elif self.candidates is not None and gate is not None and _lost_contact(e):
+            target, proved = self._find(gate), True
+        else:
+            return False
+        if target is None or same_server(target, cur) or self.moves >= MOVE_CHAIN_MAX:
+            return False
+        if gate is not None and not proved:
+            # 짝지은 기기는 알림의 주소가 같은 신원을 증명해야 옮긴다 — 증명하지 못하면 토큰은
+            # 가지 않는다
+            if gate.hello_at(target).verdict != "ok":  # mutcheck: m9-client-moves-without-proof
+                return False
+        client.server = target
+        if gate is not None:
+            client.pair = gate.sibling(target)
+            gate.stop()
+        self.moves += 1
+        self.say(f"server moved: {cur} → {target}")
+        if self.moved_path is not None:
+            pair_id = gate.pair_id if gate is not None else None
+            try:
+                remember_move(
+                    self.moved_path,
+                    configured=self.configured,
+                    current=cur,
+                    to=target,
+                    pair_id=pair_id,
+                    at=self.now(),
+                )
+            except OSError as err:
+                self.say(f"cannot remember the move in {self.moved_path}: {err.strerror or err}")
+        return True
+
+    def _find(self, gate: PairGate) -> str | None:
+        assert self.candidates is not None
+        try:
+            urls = list(self.candidates())
+        except Exception:  # noqa: BLE001 — 찾기가 실패하면 「못 찾음」이다
+            return None
+        url, how = pick_proving(gate, urls)
+        if how == "ambiguous":
+            self.say(
+                "several servers prove this machine's identity — a copied data_dir is not"
+                " supported (decision 289)"
+            )
+        return url
 
 
 class _Hashing:
@@ -1220,6 +1522,11 @@ class Client:
         #: 짝지은 클라이언트의 401 칸(§4.3 V1-4)을 여기서 판정하나. 워커는 자기 판정 표(J6 ·
         #: J6′)가 있으므로 끈다(`WorkerClient`)
         self.judge_401 = judge_401
+        #: 메인이 옮겨 간 것을 따라가는 곳(M9 PR2, `MoveFollower`). 없으면 오늘 그대로다
+        self.follower: MoveFollower | None = None
+        #: 기다리는 명령이 「마지막으로 본 잡이 있을 때만 옮긴다」를 걸 때 쓴다. 거짓이면 옮기지
+        #: 않는다
+        self.move_guard: Callable[[], bool] | None = None
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
         # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
@@ -1308,6 +1615,39 @@ class Client:
         return ClientError(0, f"cannot reach {self.server}: {reason}")
 
     def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        data: Any = None,
+        content_length: int | None = None,
+        timeout: float | None = None,
+        content_type: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        """요청 하나. 메인이 옮겨 갔으면(503 `handed_over` · 닿지 않음) 따라간 뒤 같은 요청을 한
+        번 다시 보낸다 — 흘려 올리는 본문(`data`)은 다시 보낼 수 없어 따라가지 않는다."""
+        sent = {
+            "json_body": json_body,
+            "data": data,
+            "content_length": content_length,
+            "timeout": timeout,
+            "content_type": content_type,
+            "extra_headers": extra_headers,
+        }
+        try:
+            out = self._request_once(method, path, **sent)
+        except ClientError as e:
+            follower = self.follower
+            if follower is None or data is not None or not follower(self, e):
+                raise
+            out = self._request_once(method, path, **sent)
+        if self.follower is not None:
+            self.follower.settled()
+        return out
+
+    def _request_once(
         self,
         method: str,
         path: str,
@@ -1839,6 +2179,42 @@ class WaitReason(str):
         return obj
 
 
+@contextlib.contextmanager
+def _moves_need_a_job(client: Client, have_job: Callable[[], bool]) -> Iterator[None]:
+    """기다리는 동안 「마지막으로 본 잡이 있을 때만」 서버를 옮긴다(§4.2 7) — 비교할 잡이 없으면
+    옮긴 서버의 같은 번호가 같은 잡인지 알 수 없다."""
+    try:
+        prev = getattr(client, "move_guard", None)
+        client.move_guard = have_job
+    except AttributeError:  # 시험의 가짜 클라이언트(slots 등)
+        yield
+        return
+    try:
+        yield
+    finally:
+        client.move_guard = prev
+
+
+def _other_job_after_move(
+    client: Client,
+    before: str,
+    job: dict[str, Any],
+    last: dict[str, Any] | None,
+    job_id: int,
+) -> WaitReason | None:
+    """기다리는 도중 서버를 옮겼으면 옮긴 서버의 같은 번호 잡이 마지막으로 본 잡과 `preset` ·
+    `created_at` 이 같을 때만 기다리기를 잇는다 — 다르면 종료 3 의 사유다."""
+    if last is None or getattr(client, "server", before) == before:
+        return None
+    for key in ("preset", "created_at"):
+        if job.get(key) != last.get(key):  # mutcheck: m9-wait-moved-job-not-compared
+            return WaitReason(
+                CAUSE_SERVER_ERROR,
+                f"job {job_id} on {client.server} is not the job this command was waiting for",
+            )
+    return None
+
+
 def wait_for_job(
     client: Client,
     job_id: int,
@@ -1865,7 +2241,12 @@ def wait_for_job(
 
     def check() -> tuple[int, dict[str, Any] | None, str | None] | None:
         nonlocal last
-        job = client.job(job_id)
+        before = client.server
+        with _moves_need_a_job(client, lambda: last is not None):
+            job = client.job(job_id)
+        problem = _other_job_after_move(client, before, job, last, job_id)
+        if problem is not None:
+            return EXIT_UNKNOWN, job, problem
         last = job
         if on_update:
             on_update(job)
@@ -2039,7 +2420,12 @@ def _poll_for_job(
     unreachable_since: float | None = None
     while True:
         try:
-            job = client.job(job_id)
+            before = client.server
+            with _moves_need_a_job(client, lambda seen=last is not None: seen):
+                job = client.job(job_id)
+            problem = _other_job_after_move(client, before, job, last, job_id)
+            if problem is not None:
+                return EXIT_UNKNOWN, job, problem
             unreachable_since = None
         except ClientError as e:
             paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects

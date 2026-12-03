@@ -5892,7 +5892,7 @@ MUTANTS = (
         name="adopt-foreign-session",
         path="src/remote_ci_monitor/remote_worker.py",
         old=(
-            '            if _read_json(entry / "owner.json") != owner:  #'
+            '            if _read_json(entry / "owner.json") not in owners:  #'
             " mutcheck: adopt-foreign-session\n"
             "                continue"
         ),
@@ -21889,6 +21889,195 @@ MUTANTS = (
         tests=(
             "tests/test_setup_first_install.py::"
             "test_ho17_a_knock_or_pair_run_that_finds_nobody_says_what_was_asked_and_what_to_do",
+        ),
+    ),
+    # ── M9 PR2 — 모든 기기가 옮겨 간 메인을 따라간다 (docs/m9-workplan.md §7.2) ──
+    Mutant(
+        # 짝지은 워커가 알림의 주소를 증명받지 않고 옮긴다 — 토큰이 다른 서버로 간다
+        name="m9-move-without-proof",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '            if self.pair.hello_at(to).verdict != "ok":  '
+            "# mutcheck: m9-move-without-proof\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho86_a_server_that_does_not_prove_itself_never_gets_the_token",
+        ),
+    ),
+    Mutant(
+        # 짝지은 클라이언트가 알림의 주소를 증명받지 않고 옮긴다
+        name="m9-client-moves-without-proof",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '            if gate.hello_at(target).verdict != "ok":  '
+            "# mutcheck: m9-client-moves-without-proof\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho90_c_a_proof_that_fails_keeps_the_client_where_it_is",
+        ),
+    ),
+    Mutant(
+        # 시작 때 파일의 `from` 과 설정의 `server` 를 비교하지 않는다 — 사람이 고친 설정이
+        # 옛 알림에 진다
+        name="m9-moved-file-ignores-from",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '    if not same_server(doc["from"], configured):  '
+            "# mutcheck: m9-moved-file-ignores-from\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho89_a_moved_file_from_another_server_is_ignored_and_removed",
+        ),
+    ),
+    Mutant(
+        # mDNS 로 찾은 후보를 hello 확인 없이 옮긴다 — 고정 주소 클라이언트가 아무 응답자에게
+        # 토큰을 준다
+        name="m9-fixed-url-moves-without-proof",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '        if gate.hello_at(u).verdict == "ok":  '
+            "# mutcheck: m9-fixed-url-moves-without-proof\n"
+        ),
+        new="        if True:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho33_b_a_fixed_url_client_never_gives_its_token_to_another_identity",
+        ),
+    ),
+    Mutant(
+        # 고정 주소 워커의 「증명하는 서버 없음」이 상태 파일의 hello 사유를 덮는다
+        name="m9-fixed-url-overwrites-state",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            '                if how != "none" or self._auto_server():  '
+            "# mutcheck: m9-fixed-url-overwrites-state\n"
+        ),
+        new="                if True:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho34_a_fixed_url_worker_keeps_its_hello_state_when_nobody_proves",
+        ),
+    ),
+    Mutant(
+        # 루프백 고정 주소의 워커도 mDNS 로 찾는다 — 시험 서버(루프백)가 진짜 LAN 에 묻는다
+        name="m9-loopback-url-follows",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if discovered or not is_loopback_url(cfg.server):  "
+            "# mutcheck: m9-loopback-url-follows\n"
+        ),
+        new="    if True:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho35_only_a_paired_worker_with_a_fixed_non_loopback_address_looks_around",
+        ),
+    ),
+    Mutant(
+        # `rcm run` 이 교체 중의 409 `handing_over` 를 거절(2)로 끝낸다 — 기다리지 않는다
+        name="m9-run-handing-over-refused",
+        path="src/remote_ci_monitor/cli.py",
+        old="            if not _is_handing_over(e):  # mutcheck: m9-run-handing-over-refused\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho39_run_waits_out_a_handing_over_coordinator_instead_of_refusing",
+        ),
+    ),
+    Mutant(
+        # 503 `handed_over` 의 `to_url` 을 읽지 않는다 — 기다리는 명령이 60초를 다 기다린다
+        name="m9-wait-ignores-to-url",
+        path="src/remote_ci_monitor/client.py",
+        old="            target = moved_target(e.body)  # mutcheck: m9-wait-ignores-to-url\n",
+        new="            target = None\n",
+        tests=(
+            "tests/test_wait_moved_coordinator.py::"
+            "test_ho91_a_503_handed_over_sends_the_next_poll_to_b_without_the_sixty_second_wait",
+        ),
+    ),
+    Mutant(
+        # 옮긴 서버의 같은 번호 잡이 마지막으로 본 잡인지 비교하지 않는다 — 남의 잡의 결과를 낸다
+        name="m9-wait-moved-job-not-compared",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            "        if job.get(key) != last.get(key):  "
+            "# mutcheck: m9-wait-moved-job-not-compared\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_wait_moved_coordinator.py::"
+            "test_ho37_a_job_with_the_same_number_but_another_creation_time_is_not_the_one_we_waited_for",
+        ),
+    ),
+    Mutant(
+        # Python 워커의 기동 등록이 교체 중의 503 `handing_over` 에서 종료 2 로 죽는다
+        name="m9-register-503-exits",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="                if self._handover_at_start(e):  # mutcheck: m9-register-503-exits\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho138_a_restarted_worker_waits_through_three_503_handing_over_on_each_start_request",
+        ),
+    ),
+    Mutant(
+        # rcmw 가 heartbeat 의 503 `handed_over` 를 읽지 않는다 — 옛 메인에 영영 붙어 있다
+        name="rs-m9-retired-not-followed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if let Some(to) = client::moved_target(&e) { "
+            "// mutcheck: rs-m9-retired-not-followed\n"
+        ),
+        new="                if let Some(to) = None::<String> {\n",
+        tests=(
+            "tests/test_e2e_rust_follow_moved.py::"
+            "test_ho92_rcmw_writes_the_move_and_restarts_through_the_front_end_on_a_503_handed_over",
+        ),
+    ),
+    Mutant(
+        # rcmw 의 기동 등록이 503 `handed_over` 를 읽지 않는다 — 종료 2 로 죽는다
+        name="rs-m9-start-moved-not-followed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if let Some(to) = client::moved_target(&e) { "
+            "// mutcheck: rs-m9-start-moved-not-followed\n"
+        ),
+        new="                if let Some(to) = None::<String> {\n",
+        tests=(
+            "tests/test_e2e_rust_follow_moved.py::"
+            "test_ho92_c_a_503_handed_over_at_the_start_restarts_without_registering",
+        ),
+    ),
+    Mutant(
+        # rcmw 가 알림의 주소를 검사하지 않는다 — `file://` 도 옮겨 간다
+        name="rs-m9-moved-url-unchecked",
+        path="rust/rcmw/src/client.rs",
+        old=(
+            "    server_url_ok(url).then(|| url.trim_end_matches('/').to_string()) "
+            "// mutcheck: rs-m9-moved-url-unchecked\n"
+        ),
+        new="    Some(url.trim_end_matches('/').to_string())\n",
+        tests=(
+            "tests/test_e2e_rust_follow_moved.py::test_ho92_b_a_503_with_a_bad_to_url_moves_nothing",
+        ),
+    ),
+    Mutant(
+        # rcmw 의 기동 요청이 교체 중의 503 `handing_over` 에서 종료 2 로 죽는다
+        name="rs-m9-register-503-exits",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if client::waits_for_handover(&e) { "
+            "// mutcheck: rs-m9-register-503-exits\n"
+        ),
+        new="                if false {\n",
+        tests=(
+            "tests/test_e2e_rust_waits_handover.py::"
+            "test_ho139_rcmw_waits_through_three_503_handing_over_on_each_start_request",
         ),
     ),
 )
