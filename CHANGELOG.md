@@ -60,6 +60,9 @@ of a key bumps that number and is listed here.
 - The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 
 ### Fixed
+- **The bars on the host cards fill up again.** The page's own content security policy dropped their
+  widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
+  The upload bar in the queue had the same fault.
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new
   status arrived, so it kept saying "1s ago" and looked stuck while the numbers were fresh.
   ([#351](https://github.com/monocsp/remote_ci_monitor/pull/351))
