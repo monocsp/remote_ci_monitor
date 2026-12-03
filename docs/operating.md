@@ -104,9 +104,11 @@ templates `rcm init` uses:
 | `coordinator-worker` | the main — hands out the work and also runs jobs on this machine (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
 
 The role is not stored anywhere: rcm reads it back from the config files that exist, the same way
-`rcm doctor` does. In a terminal `rcm setup` asks for the role and for each value, with the
-template's defaults. `rcm setup --role ROLE --yes` asks nothing, and neither does a run without a
-terminal. Then these flags must be given, or it stops with exit 2 before writing anything
+`rcm doctor` does. In a terminal `rcm setup --role ROLE` asks for each value, with the
+template's defaults; a plain `rcm setup` first searches the network (see *Finding the
+coordinator* below) and asks for the role only when it cannot tell. `rcm setup --role ROLE --yes`
+asks nothing, and neither does a run without a terminal. Then these flags must be given, or it
+stops with exit 2 before writing anything
 (options are taken by their whole name only: `--data-dir`, never `--data`; an empty or blank
 `--config`, `--service-file`, `--data-dir` or `--label` is a usage error too):
 
@@ -117,7 +119,7 @@ terminal. Then these flags must be given, or it stops with exit 2 before writing
 | `coordinator`, `coordinator-worker` | `--bind ADDRESS` | `--port`, `--data-dir`, `--label`, `--advertise` / `--no-advertise`, `--service-file`, `--config` |
 
 ```sh
-rcm setup                                                   # asks
+rcm setup                                                   # finds the main, or becomes it
 rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --yes
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
@@ -129,10 +131,13 @@ machine the way `--knock` does, with or without a terminal (the code is shown on
 are listed and chosen by number (with no terminal, or with `--yes`, setup stops with exit 2 and
 sends nothing), and nobody answering makes **this machine the main**: no question is asked, and
 setup writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` would write
-(`lanes = 1`, the default data_dir) and says on stdout that no coordinator answered and that a
-coordinator which is switched off, has `advertise = false`, listens only on Tailscale, is on
-another subnet or is behind a VPN does not answer. Just before it writes, setup searches once
-more; a coordinator that has appeared since is used as above and nothing is written. A search
+(`lanes = 1`, the default data_dir). Once the files are written it says on stdout that no
+coordinator answered, that a coordinator which is switched off, has `advertise = false`, listens
+only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it
+(delete the config file and run setup again). Just before the write, after the plan, the service
+scan and the port check, setup searches once more; a coordinator that has appeared since is used
+as above and nothing is written. A search that saw a coordinator in any earlier try is not read
+as "nobody" by a later empty one either. A search
 that is blocked (a send failed, for example `EHOSTUNREACH`, which macOS gives while the Local
 Network permission is not granted) is never read as "nobody": setup searches again after 10
 seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
@@ -143,10 +148,16 @@ chosen there are no other questions (one lane unless `--lanes` says otherwise, t
 service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
 is shown. It does not search when a `server.toml` already exists in the default config folder
 (readable or not; `--config` does not change which folder this looks at), when a coordinator-only
-flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
-A machine that already has a worker or client config (or `RCM_TOKEN` and the like in the
-environment), and a run with `--knock` or `--pair`, never becomes the main on its own: a blocked or
-empty search falls back to the role question.
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`;
+running it again on a machine that already is a main says so. A machine that already has a worker
+or client config (in the default folder, a broken link there, the file `--config` names,
+`./rcm.toml`, or `RCM_TOKEN`, `RCM_SERVER` and `RCM_WORKER_TOKEN` in the environment), an rcm
+service installed under any label, port 8787 in use, a system other than macOS or Linux (Cygwin
+and MSYS count as Windows), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
+never becomes the main on its own: a blocked or empty search falls back to the role question.
+`--knock` and `--pair` runs search as often as the plain run does (three times, 10 seconds
+apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL_DISTRO_NAME` or
+`WSL_INTEROP`.
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and

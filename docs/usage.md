@@ -1428,25 +1428,38 @@ network before it asks anything:
   that coordinator and to no other. The machine asks to be a worker; the Nearby tab still lets
   you choose worker or client. There are no other questions: the machine asks for one lane
   (`--lanes` still works) and the service gets its default name. A plain `rcm setup` in a
-  terminal takes the same path as `--knock`. Without `--knock` or `--pair` and without a terminal
-  (or with `--yes`) there is no one to hand a token to, so setup stops with exit 2 and sends
-  nothing, even for one coordinator. With `--knock` it also works without a terminal: the code
-  goes to stdout. `--pair` has no code to show, so without a terminal it reads the code the
-  coordinator printed (`rcm pair`) from stdin.
+  terminal takes the same path as `--knock`. Without a terminal (or with `--yes`) it takes that
+  path too: the code goes to stdout and the coordinator's web page connects the machine.
+  `--pair` has no code to show, so without a terminal it reads the code the coordinator printed
+  (`rcm pair`) from stdin.
 - **Several answer.** Setup lists them, one line each (`1) <name>  <address>  rcm <version>`), and
   asks `number, r to search again, or an address`. Nothing is sent to any of them until you answer.
   Two machines that share a name and port but not a host name are two lines. `r` searches again,
   and an address you type is used like `--server`. If more than 64 answered, a last line says how
   many are not listed. Without a terminal, or with `--yes`, there is no one to choose, so setup
   stops with exit 2 and sends nothing.
-- **Nobody answers, or the search is blocked** (on macOS, Local Network permission is missing).
-  Setup asks for the role, as it did before.
+- **Nobody answers.** When the search ran cleanly and nobody answered, this machine becomes the
+  main without a question, with or without a terminal. Setup writes what
+  `--role coordinator-worker --bind 0.0.0.0 --advertise` writes and says, once the files are
+  written, that a coordinator which is switched off, has `advertise = false`, listens only on
+  Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it. Setup
+  searches once more right before it writes; a coordinator that has shown up by then is used
+  instead and nothing is written.
+- **The search is blocked** (on macOS, Local Network permission is missing, or a coordinator
+  answered earlier and then did not). That is never read as nobody. Setup waits 10 seconds and
+  searches again, twice; if it is still blocked it says why and asks for the role, with no
+  default answer (with no terminal it stops with exit 2). A machine that already has settings,
+  inside WSL, on Windows and on any system but macOS and Linux also asks. A run with `--knock`
+  or `--pair` searches the same way but never becomes the main.
 
 A config file that is already there, or a Python without `hashlib.scrypt`, stops setup before it
 asks you to choose. Setup does not search at all when this machine is already a coordinator (a
 `server.toml` is in the default config folder, even one that cannot be read; `--config` does not
 change that) or when you gave a flag only a coordinator
-uses (`--port`, `--bind`, `--data-dir`, `--advertise`). A name or address that a computer on the
+uses (`--port`, `--bind`, `--data-dir`, `--advertise`). It never makes a machine the main on its
+own when the machine already has a worker or client config (also one that `--config` names, a
+broken link, or `RCM_TOKEN` and the like), has an rcm service installed, has port 8787 in use, or
+when you gave `--pool`, `--lanes` or `--by`. A name or address that a computer on the
 network sends is shown with control and invisible characters removed. An address that nobody can
 be reached at (`0.0.0.0`, a multicast or broadcast address, `localhost`, a loopback address from
 another computer) is ignored, whether it comes as an address record or as the server's host name.

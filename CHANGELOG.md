@@ -11,16 +11,20 @@ of a key bumps that number and is listed here.
 - **The first machine on a network becomes the main without being asked.** `rcm setup` with no
   `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
   nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes
-  (`lanes = 1`, the default data_dir) and asks nothing, in a terminal or not. It says on stdout
-  that a coordinator which is switched off, has `advertise = false`, listens only on Tailscale, is
-  on another subnet or is behind a VPN does not answer. Just before the write it searches once
-  more, and a coordinator that appeared meanwhile is used instead. A blocked search (a send that
+  (`lanes = 1`, the default data_dir) and asks nothing, in a terminal or not. Once the files are
+  written it says on stdout that a coordinator which is switched off, has `advertise = false`,
+  listens only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to
+  undo it. Right before the write it searches once more, and a coordinator that appeared
+  meanwhile is used instead. A blocked search (a send that
   failed, such as `EHOSTUNREACH` while macOS has not granted Local Network) is never read as
   "nobody": setup waits 10 seconds and searches again, twice, then says
   `cannot search this network: <error>` and asks for the role with no default (exit 2 without a
   terminal). The same question comes inside WSL, where the search cannot say nobody is there, and
-  Windows says it cannot be the main. A machine that already has a worker or client config, and a
-  run with `--knock` or `--pair`, does not become the main on its own.
+  Windows says it cannot be the main. A machine that already has settings (a worker or client
+  config in any place setup can see, the file `--config` names, an installed rcm service),
+  one whose port 8787 is in use, a system other than macOS and Linux, and a run with `--knock`,
+  `--pair`, `--pool`, `--lanes` or `--by` do not become the main on their own. A coordinator seen
+  in one try is not forgotten by a later empty one.
   Changed with it: when one coordinator answers and there is no terminal (or `--yes` is given),
   setup now connects to it the way `--knock` does and shows the code on stdout, where it used to
   stop with exit 2 (several answers still stop with exit 2); the role list calls
@@ -30,10 +34,11 @@ of a key bumps that number and is listed here.
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
   `--knock`), and the device screen names it above the code
   (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
-  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
-  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
-  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
-  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  nothing is sent until you choose; without a terminal, or with `--yes`, that is exit 2. Once a
+  coordinator is chosen there are no other questions. What happens when one answers without a
+  terminal, when nobody answers and when the search is blocked is in the entry above. A machine
+  that is already a coordinator, or a run with a coordinator-only flag such as `--port`, does
+  not search and gets the role question.
   Names and addresses that other computers send are shown with control characters removed, and
   addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
   ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
