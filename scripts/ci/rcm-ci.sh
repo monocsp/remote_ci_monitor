@@ -71,7 +71,9 @@ CODE_PATHS=(src rust tools scripts examples .github pyproject.toml tests/doc_rea
 # git 을 백그라운드로 띄우고 눈금마다 살았는지 보다가, 시한이 지나도 살아 있으면 자식까지 죽인다.
 fetch_dev() {
   local pid kids i
-  GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags \
+  # credential.helper= 는 저장된 자격 증명을 아예 쓰지 않게 한다 — 공개 저장소를 익명으로 받는다
+  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false \
+    fetch -q --no-tags \
     "$DEV_URL" "+refs/heads/dev:refs/remotes/origin/dev" >/dev/null 2>&1 </dev/null &
   pid=$!
   for ((i = 0; i < DEV_FETCH_TICKS; i++)); do

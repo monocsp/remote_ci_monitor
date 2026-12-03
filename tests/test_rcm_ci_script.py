@@ -329,6 +329,10 @@ class Checkout:
             "RCM_CI_SETTLE_SECONDS": "0",
             # 기본은 없는 경로 — 시험은 네트워크로 나가지 않는다(dev 받기는 실패해 미러의 것을 쓴다)
             "RCM_CI_DEV_URL": str(work / "no-public-repo.git"),
+            # 눈금을 짧게 — 기본 1초면 받기가 끝나기를 기다리는 시험마다 1초씩 더 걸린다.
+            # 한도는 눈금 수를 늘려 그대로 60초(1200 × 0.05)로 둔다: 부하에서 느린 받기를 안 자르게
+            "RCM_CI_DEV_FETCH_TICK": "0.05",
+            "RCM_CI_DEV_FETCH_TICKS": "1200",
             "STUB_BIN": str(self.bin),
             "STUB_LOG": str(log),
             "STUB_PLAN": str(plan),
@@ -1159,6 +1163,8 @@ def test_pk83_the_fetch_asks_the_public_url_for_dev_only_and_never_prompts(ci: C
     words = argv.split()
     assert "https://github.com/monocsp/remote_ci_monitor.git" in words
     assert words[-1] == DEV_REFSPEC
+    # 저장된 자격 증명은 아예 쓰지 않는다 — 빈 값이 앞의 도우미를 모두 지운다
+    assert ["-c", "credential.helper="] == words[words.index("credential.helper=") - 1 :][:2]
     assert_everything_ran(ci, result)
 
 
