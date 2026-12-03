@@ -655,9 +655,14 @@ def _client_fail(client: Client, what: str, e: ClientError) -> int:
     return EXIT_UNKNOWN
 
 
-def _print_json(obj: Any) -> None:
+def _json_is_utf8() -> None:
+    """JSON 은 터미널이어도 UTF-8 이다(결정 465)."""
     if winapi.IS_WINDOWS and hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # 터미널이어도 UTF-8 이다
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _print_json(obj: Any) -> None:
+    _json_is_utf8()
     print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), flush=True)
 
 
@@ -7291,6 +7296,8 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
     args = parser.parse_args(argv)
     if winapi.IS_WINDOWS and (refused := _refused_on_windows(args)):
         return _usage(refused)
+    if getattr(args, "json", False):
+        _json_is_utf8()  # doctor 처럼 `_print_json` 을 거치지 않는 명령도 있다
     # `rcm worker` 는 argparse 뒤에 따라간다(M5q B1) — 그때 쓸 것을 넘긴다. 인자 목록으로 부른
     # `main(argv)` 는 따라가지 않는다(결정 162)
     args.follow_enabled = follow_enabled

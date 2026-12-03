@@ -98,6 +98,21 @@ def test_nw24_json_on_a_terminal_is_utf_8_too(server, monkeypatch, ansi):
     assert json.loads(out.written().decode("utf-8")) == STATUS
 
 
+def test_the_json_of_doctor_on_a_terminal_is_utf_8_too(server, monkeypatch, ansi):
+    """doctor 는 자기 문서를 스스로 찍는다. 코드 페이지로 나가면 `—` 가 말없이 `?` 가 된다."""
+    from remote_ci_monitor import doctor
+
+    out, _ = streams(monkeypatch, tty=True)
+
+    def run(opts, ctx):
+        doctor._emit(opts, ctx, {"detail": NAME})
+        return 0, None
+
+    monkeypatch.setattr(doctor, "run", run)
+    cli.main(["doctor", "--role", "client", "--json"])
+    assert json.loads(out.written().decode("utf-8")) == {"detail": NAME}
+
+
 def test_nw66_a_pipe_gets_every_character(server, monkeypatch, ansi):
     out, err = streams(monkeypatch, tty=False)
     assert cli.main(["top"]) == 0

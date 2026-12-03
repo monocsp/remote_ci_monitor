@@ -19163,7 +19163,10 @@ MUTANTS = (
         path="src/remote_ci_monitor/cli.py",
         old='    if winapi.IS_WINDOWS and hasattr(sys.stdout, "reconfigure"):\n',
         new="    if False:\n",
-        tests=("tests/test_win_output.py::test_nw24_json_on_a_terminal_is_utf_8_too",),
+        tests=(
+            "tests/test_win_output.py::test_nw24_json_on_a_terminal_is_utf_8_too",
+            "tests/test_win_output.py::test_the_json_of_doctor_on_a_terminal_is_utf_8_too",
+        ),
     ),
     Mutant(
         # 이 컴퓨터의 시각에 서버의 시간대 이름을 붙인다(NW26, 결정 466)
