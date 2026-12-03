@@ -490,6 +490,10 @@ def test_rl52_b_a_non_executable_command_under_the_supervisor_has_the_same_code(
     assert getattr(wrapped.value, "group_gone", None) is True
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows runs no supervisor (docs/m5y-workplan.md decision 453)",
+)
 def test_rl52_a_missing_supervisor_file_is_a_broken_install(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "SUPERVISOR_PATH", tmp_path / "gone.py")
     with pytest.raises(RunnerError) as e:
