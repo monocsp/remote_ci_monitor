@@ -91,6 +91,12 @@ of a key bumps that number and is listed here.
   ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
   ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
 
+### Fixed
+- **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop
+  was requested, the supervising loop waited on the already-set stop event, which returns at once,
+  so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves
+  that loop at the stop and was not affected.
+
 ## [0.16.0] - 2026-12-04
 
 The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that

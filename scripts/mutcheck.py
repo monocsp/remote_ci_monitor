@@ -21323,6 +21323,19 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    Mutant(
+        # 멈춘 뒤에도 켜진 `stopping.wait` 로 쉰다 — 감시 고리가 레인이 끝날 때까지 CPU 를 다 쓴다
+        name="stop-loop-spins-after-stopping",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    self._idle_wait(0.2)  # mutcheck: stop-loop-spins-after-stopping\n"
+        ),
+        new="                    self.stopping.wait(0.2)\n",
+        tests=(
+            "tests/test_worker_stop_spin.py::"
+            "test_stop_spin_the_supervision_loop_rests_while_a_lane_finishes_its_job",
+        ),
+    ),
 )
 
 
