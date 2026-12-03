@@ -12,6 +12,8 @@ HO22 · HO23 · HO32 · HO166 · HO174 · HO177).
 from __future__ import annotations
 
 import errno
+import os
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -598,7 +600,7 @@ def test_ho21_the_main_is_announced_only_after_the_write_and_with_the_way_back(c
     out = fake.out.getvalue()
     assert NOTHING_ANSWERED in out
     assert (cfg / "server.toml").exists()
-    assert f"to undo this: delete {cfg / 'server.toml'}" in out
+    assert "to undo this: run the `to remove:` line" in out
     assert "web page" not in out  # 웹이 합치기를 권한다는 말은 그 PR 이 들어온 뒤의 것이다
 
 
@@ -790,3 +792,162 @@ def test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list(
     assert "cannot search this network: EPERM" in err
     assert "coordinators answered" not in err and "coordinator answered" not in err
     assert search.calls == 3
+
+
+# ── 3라운드: 되돌리는 안내를 그대로 따라 하면 된다 · 까닭을 말한다 ─────────────────────
+
+
+def install_stub(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """`launchctl` 대역 — 부른 인자를 기록하기만 한다. (환경, 기록 파일)."""
+    bindir = tmp_path / "stub-bin"
+    bindir.mkdir()
+    log = tmp_path / "launchctl.log"
+    tool = bindir / "launchctl"
+    tool.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+    tool.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    return env, log
+
+
+def sh(command: str, env: dict[str, str]) -> None:
+    done = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, (command, done.stdout, done.stderr)
+
+
+def printed(err: str, start: str) -> list[str]:
+    return [ln.strip() for ln in err.splitlines() if ln.strip().startswith(start)]
+
+
+def installed_services(tmp_path: Path):
+    return lambda: setup.scan_services([tmp_path / "home"], os.environ)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main(
+    started, servers, cfg, tmp_path
+):
+    """안내의 글자를 그대로 대역으로 실행한다: 서비스를 켠 뒤에도 켜기 전에도 `to remove:` 줄이
+    설정 · 준비된 서비스 파일 · 켜진 서비스를 치우고, 다시 돌린 setup 이 켜진 메인에 붙는다."""
+    env, log = install_stub(tmp_path)
+    fake = Fake(services=installed_services(tmp_path))
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 0, fake.text
+    out, err = fake.out.getvalue(), fake.err.getvalue()
+    undo = printed(out, "to undo this:")
+    assert len(undo) == 1 and "to remove:" in undo[0], undo  # 그 아래 줄을 가리킨다
+    if started:  # 안내의 `next —` 줄을 그대로 친다(mkdir · cp -n · 켜기)
+        for line in printed(err, "mkdir -p") + printed(err, "cp -n") + printed(err, "cmp -s"):
+            sh(line, env)
+        assert "bootstrap" in log.read_text()
+        assert any(p.name.endswith(".plist") for p in (tmp_path / "home").rglob("LaunchAgents/*"))
+    (removal,) = printed(err, "to remove:")
+    sh(removal.removeprefix("to remove:"), env)
+    assert not any(name.endswith(("server.toml", ".plist")) for name in written(tmp_path))
+    if started:
+        assert "bootout" in log.read_text()
+    # 다른 메인이 켜졌다 — 다시 돌린 setup 이 거절하지 않고 거기에 붙는다
+    again = Fake(services=installed_services(tmp_path))
+    srv = servers(again)
+    again.world.search = Search(found(srv.url))
+    assert go(again) == 0, again.text
+    assert srv.knocks and (cfg / "worker.toml").exists() and not became_main(cfg)
+
+
+def test_ho21_the_undo_line_names_the_removal_line_in_the_docs():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "operating.md").read_text("utf-8")
+    assert "run the `to remove:` line that setup prints at the end" in text
+
+
+REASONS = {
+    "default-worker-toml": "already has a worker or client config",
+    "default-client-toml": "already has a worker or client config",
+    "dangling-worker-toml": "already has a worker or client config",
+    "dangling-client-toml": "already has a worker or client config",
+    "env-token": "client or worker setup",
+    "env-worker-token": "client or worker setup",
+    "legacy-home-client": "client or worker setup",
+    "config-target": "--config names a file that already exists",
+    "config-target-forced": "--config names a file that already exists",
+    "service-other-label": "already has an rcm service",
+    "service-unreadable": "already has an rcm service",
+    "flag-pool": "--pool is for a worker",
+    "flag-lanes": "--lanes is for a worker",
+    "flag-by": "--by is for a client",
+    "port-held": "port 8787 is already in use",
+    "platform-cygwin": "cannot be the coordinator on Windows",
+    "platform-msys": "cannot be the coordinator on Windows",
+    "platform-freebsd": "only on macOS and Linux",
+}
+HOW_TO = "--role coordinator-worker --bind 0.0.0.0"
+
+
+@pytest.mark.parametrize("ground", sorted(REASONS))
+def test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how(
+    ground, cfg, tmp_path, monkeypatch
+):
+    kw, argv = arrange(ground, tmp_path, cfg, monkeypatch)
+    fake = Fake(**kw)  # 터미널 없음 — 설치기와 같다
+    fake.world.search = Search(NOBODY)
+    assert go(fake, *argv) == 2, fake.text
+    text = fake.text  # Windows 줄은 stdout 이다
+    assert REASONS[ground] in text, text
+    if not ground.startswith("platform-"):  # 그 플랫폼의 사람에게 이 명령은 답이 아니다
+        assert "it was not made a coordinator on its own" in text and HOW_TO in text
+
+
+def test_ho17_the_already_a_main_line_names_the_file_it_really_saw(cfg, tmp_path, monkeypatch):
+    kw, argv = arrange("cwd-rcm-toml", tmp_path, cfg, monkeypatch)
+    fake = Fake(**kw)
+    fake.world.search = Search(NOBODY)
+    assert go(fake, *argv) == 2, fake.text
+    assert f"coordinator config ({tmp_path / 'rcm.toml'})" in fake.err.getvalue()
+
+
+# ── 3라운드: 쓴 뒤의 Ctrl-C · 쓰기 바로 앞의 빈자리 · 알 수 없는 포트 · 본 것 ─────────
+
+
+def test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written(cfg, monkeypatch):
+    def interrupted(world, plan):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(setup, "_announce_main", interrupted)
+    fake = Fake()
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 0, fake.text  # 파일은 이미 썼다 — 설정을 썼으면 0
+    assert became_main(cfg)
+    assert "files written" in fake.err.getvalue()
+    assert "nothing was written" not in fake.err.getvalue()
+
+
+def test_ho22_a_server_toml_that_appears_during_the_second_search_is_not_overwritten(cfg):
+    fake = Fake()
+    calls = []
+
+    def search() -> mdns.ServerSearch:
+        calls.append(1)
+        if len(calls) == 2:  # 쓰기 바로 앞의 찾기가 도는 동안 다른 실행이 파일을 만들었다
+            cfg.mkdir(parents=True, exist_ok=True)
+            (cfg / "server.toml").write_text("# theirs\n")
+        return NOBODY
+
+    fake.world.search = search
+    assert go(fake) == 1, fake.text
+    assert (cfg / "server.toml").read_text() == "# theirs\n"
+    assert "--force" in fake.err.getvalue()
+
+
+def test_ho17_a_port_check_that_cannot_tell_asks_instead_of_making_a_main(cfg):
+    fake = Fake(port_in_use=lambda host, port: None)
+    fake.world.search = Search(NOBODY)
+    assert go(fake) == 2, fake.text
+    assert "could not tell whether port 8787 is free" in fake.err.getvalue()
+    assert not became_main(cfg)
+
+
+def test_ho83_an_answer_that_could_not_be_listed_counts_as_seen(cfg):
+    unlistable = mdns.ServerSearch(found=(), error=mdns.UNLISTABLE_ERROR)
+    fake = Fake()
+    fake.world.search = Search(unlistable, NOBODY)
+    assert go(fake) == 2, fake.text
+    assert not became_main(cfg)
+    assert "answered a moment ago" in fake.err.getvalue()
