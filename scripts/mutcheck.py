@@ -2228,6 +2228,18 @@ MUTANTS = (
         needs_chrome=True,
     ),
     Mutant(
+        # 위쪽 요약의 표본 나이를 초마다 세지 않는다 — 값이 새로 와도 「1s 전」에 멈춘 듯 보인다
+        name="web-host-summary-age-frozen",
+        path="src/remote_ci_monitor/web/app.js",
+        old='lab.setAttribute("data-tick", "pressure");',
+        new="",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_the_host_summary_counts_the_age_of_its_sample_every_second",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
         # #254 검증 P3 — 예약된 status 조회를 「가장 새 조회」로 친다: 앞선 실패 줄이 사라진다
         name="m5s-web-store-check-scheduled-hides-failure",
         path="src/remote_ci_monitor/web/app.js",
