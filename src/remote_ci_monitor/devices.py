@@ -57,6 +57,13 @@ REMOVAL_KEYS = frozenset({"name", "connected_at", "jobs"})
 BAD_REQUEST = "bad_device_request"
 NO_SUCH_DEVICE = "no_such_device"
 DEVICE_CHANGED = "device_changed"
+#: 409 의 글 둘. 첫 단계에서 막히면 아무것도 바뀌지 않았다. 첫 단계가 앞 연결의 작업을 취소한 뒤에
+#: 같은 이름이 다시 연결됐으면 그렇게 말할 수 없다
+UNCHANGED = "the device changed since it was shown, nothing was removed"
+OVERTAKEN = (
+    "the device was connected again while it was being removed. The new connection was not removed,"
+    " but jobs of the earlier one may already be cancelled"
+)
 
 #: 응답 `v` — 두 라우트가 함께 쓴다
 DEVICES_VERSION = 1
@@ -330,7 +337,8 @@ class DevicesMixin:
             token, marks = self.store.token_row(name), self.store.removal_marks()
         replaced = token is not None and core.connected_at_text(token.created_at) != connected_at
         if replaced:  # mutcheck: device-removal-false-202
-            raise self._device_changed(name, now)
+            # mutcheck: device-removal-overtaken-says-nothing
+            raise self._device_changed(name, now, OVERTAKEN)
         if name not in marks:
             return 200, self._removed(name, begun.cancelled)
         # 기다리는 작업이 있거나 마무리가 실패했다(janitor 가 다시 한다)
@@ -351,12 +359,11 @@ class DevicesMixin:
                 raise
             raise _api_error(400, e.message, code=BAD_REQUEST) from None
 
-    def _device_changed(self, name: str, now: datetime) -> Exception:
+    def _device_changed(self, name: str, now: datetime, message: str = UNCHANGED) -> Exception:
         """409 — 화면이 새 줄로 다시 묻게 지금 값을 싣는다. 그사이 줄이 없어졌으면 404 다."""
         row = next((r for r in self._device_rows(now) if r["name"] == name), None)
         if row is None:
             return _api_error(404, "no such device", code=NO_SUCH_DEVICE)
-        message = "the device changed since it was shown, nothing was removed"
         return _api_error(409, message, code=DEVICE_CHANGED, device=row)
 
     @staticmethod

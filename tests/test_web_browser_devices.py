@@ -997,6 +997,11 @@ AFTER_CLOSING: dict[str, tuple[dict[str, Any], str, str]] = {
         "그사이 바뀐 것이 있어 삭제하지 않았습니다",
         "It changed meanwhile, so nothing was removed",
     ),
+    "connected again": (
+        {"devices": [_worker(connected_at=RECONNECTED)]},
+        "앞 연결의 작업은 이미 취소됐을 수 있습니다",
+        "jobs of the earlier connection may already be cancelled",
+    ),
     "a 409 without the row": (
         {"remove": 409},
         "그사이 바뀐 것이 있어 삭제하지 않았습니다",

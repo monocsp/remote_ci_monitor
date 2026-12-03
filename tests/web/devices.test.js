@@ -203,6 +203,13 @@ describe("the line after the dialog was closed", () => {
       assert.doesNotMatch(say(p, true), /그사이 바뀐 것이 있어/);
       assert.match(say(p, true), /답을 받지 못했습니다\(busy\).*다시 연결됐/);
     });
+    // 다시 연결돼 거절됐으면 앞 연결의 작업까지 그대로라고 하지 않는다 — 이미 취소됐을 수 있다
+    ["ask", "partial"].forEach((p) => {
+      const ko = N("deviceToastText")(p, false, FAIL, "ko", true), en = N("deviceToastText")(p, false, FAIL, "en", true);
+      assert.match(ko, /다시 연결됐.*지금 연결은 삭제되지 않았고.*이미 취소됐을 수 있습니다/);
+      assert.match(en, /connected again.*was not removed.*may already be cancelled/);
+      assert.doesNotMatch(en, /nothing/);
+    });
     assert.match(say("unknown", true), /답을 받지 못했습니다\(busy\).*삭제됐는지 알 수 없습니다/);
     assert.match(say("notyet", true), /답을 받지 못했습니다\(busy\).*아직 삭제되지 않았습니다/);
   });

@@ -1014,6 +1014,7 @@
     "devices.status.unknown": function (a) { return "No clear answer (" + a.detail + "), and the list could not confirm it either. Whether it was removed is not known. Reading the list again."; },
     // 보내는 중에 다이얼로그를 닫은 뒤의 토스트
     "devices.toast.changed": "It changed meanwhile, so nothing was removed. Check it in the list of connected machines.",
+    "devices.toast.reconnected": "A machine was connected again under this name meanwhile, and that one was not removed. The jobs of the earlier connection may already be cancelled. Check the list of connected machines.",
     "devices.toast.repaired": function (a) { return "No clear answer (" + a.detail + "). A machine was connected again under this name meanwhile, and that one was not removed."; },
     "devices.toast.notyet": function (a) { return "No clear answer (" + a.detail + "). It has not been removed yet. You can remove it again in the list of connected machines."; },
     "devices.toast.unknown": function (a) { return "No clear answer (" + a.detail + "). Whether it was removed is not known. Check the list of connected machines."; },
@@ -2414,6 +2415,7 @@
     "devices.status.unknown": function (a) { return "답을 받지 못했고(" + a.detail + ") 목록에서도 확인하지 못했습니다. 삭제됐는지 알 수 없습니다. 목록을 계속 읽습니다."; },
     // 보내는 중에 다이얼로그를 닫은 뒤의 토스트
     "devices.toast.changed": "그사이 바뀐 것이 있어 삭제하지 않았습니다. 「연결된 기기」 목록에서 확인합니다.",
+    "devices.toast.reconnected": "그사이 이 이름으로 다시 연결됐습니다. 지금 연결은 삭제되지 않았고 앞 연결의 작업은 이미 취소됐을 수 있습니다. 「연결된 기기」 목록에서 확인합니다.",
     "devices.toast.repaired": function (a) { return "답을 받지 못했습니다(" + a.detail + "). 그사이 이 이름으로 다시 연결됐고 지금 연결은 삭제되지 않았습니다."; },
     "devices.toast.notyet": function (a) { return "답을 받지 못했습니다(" + a.detail + "). 아직 삭제되지 않았습니다. 「연결된 기기」 목록에서 다시 삭제할 수 있습니다."; },
     "devices.toast.unknown": function (a) { return "답을 받지 못했습니다(" + a.detail + "). 삭제됐는지 알 수 없습니다. 「연결된 기기」 목록에서 확인합니다."; },

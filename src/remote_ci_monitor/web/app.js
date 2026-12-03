@@ -4211,10 +4211,11 @@
   }
   /** 보내는 중에 다이얼로그를 닫은 뒤의 토스트. 그 다이얼로그의 단추나 읽기를 말하지 않는다. `lost` 는 삭제
       요청의 답을 잃었는가다. 다시 물을 줄이 생겼을 때 서버가 거절한 것인지(아무것도 지우지 않았다) 답을
-      모르는 것인지를 가른다. */
-  function deviceToastText(phase, lost, res, lang) {
-    var key = phase === "ask" || phase === "partial" ? (lost ? "repaired" : "changed") : phase;
-    if (["changed", "repaired", "notyet", "unknown"].indexOf(key) < 0) return deviceStatusText(phase, res, lang);
+      모르는 것인지를 가른다. `again` 은 거절의 까닭이 다시 연결된 것인가다. 그때는 서버가 앞 연결의
+      작업을 먼저 취소했을 수 있어 「삭제하지 않았다」로 끝내지 않는다. */
+  function deviceToastText(phase, lost, res, lang, again) {
+    var key = phase === "ask" || phase === "partial" ? (lost ? "repaired" : again ? "reconnected" : "changed") : phase;
+    if (["changed", "reconnected", "repaired", "notyet", "unknown"].indexOf(key) < 0) return deviceStatusText(phase, res, lang);
     return T(lang, "devices.toast." + key, { detail: res ? nearbyErrorText(res, lang) : DASH });
   }
   /** 근처 기기 탭의 서버 호출 층 — `makeStoreApi` 와 같은 꼴(`{ok, status, body}`). 시험은
@@ -9022,9 +9023,9 @@
     renderDeviceDialog();
     // 그 사이 닫았으면 다이얼로그 대신 토스트로 말한다 — 이름에서 방향 바꿈 문자는 뺀다(한 줄 글이라 <bdi> 가 없다)
     // `close` 이벤트는 닫은 뒤 한 박자 늦게 나므로 열려 있는지도 본다
-    function say(lost) {
+    function say(lost, again) {
       if (state.nearby.dialog === d && $("#device-dialog").open) renderDeviceDialog();
-      else toast(d.name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + deviceToastText(d.phase, lost, d.res, L()));
+      else toast(d.name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + deviceToastText(d.phase, lost, d.res, L(), again));
     }
     nearbyCall("removeDevice", d.sent).catch(function () { return { ok: false, status: 0, body: null }; }).then(function (res) {
       if (!res) return;   // 토큰 거절 — 다이얼로그는 이미 닫혔다
@@ -9041,15 +9042,15 @@
         });
         return;
       }
-      if (out === "changed" && deviceIn({ devices: [res.body.device] }, d.name)) {
-        askAbout(d, res.body.device, changedSince(d.sent, res.body.device), res);
-      } else d.phase = out === "changed" ? "partial" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
+      var row = out === "changed" ? deviceIn({ devices: [res.body.device] }, d.name) : null;
+      if (row) askAbout(d, row, changedSince(d.sent, row), res);
+      else d.phase = out === "changed" ? "partial" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
       if ((out === "removed" || out === "removing") && state.nearby.dialog === d) {
         closeDeviceDialog();
         state.nearby.dialog = null;
         focusDevice(d.key);
       }
-      say(false);
+      say(false, !!row && reconnected(d.sent, row));
       loadDevices();
     });
   }

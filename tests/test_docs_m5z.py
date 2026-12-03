@@ -66,6 +66,16 @@ def test_dv108_operating_says_which_tokens_are_404_and_when_to_try_again():
     assert re.search(r"^\| 503 `database_busy` \|.*Nothing was changed", body, re.M)
 
 
+def test_dv108_operating_says_what_a_409_after_the_jobs_were_cancelled_means():
+    """409 는 보통 아무것도 바꾸지 않았다는 뜻이다. 삭제가 시작된 뒤에 같은 이름이 다시 연결된
+    경우만 다르다. 그때는 앞 연결의 작업이 이미 취소됐을 수 있다."""
+    body = section(OPERATING, HEADING)
+    row = re.search(rf"^\| 409 `{devices.DEVICE_CHANGED}` \|.*$", body, re.M)
+    assert row and "Nothing was changed" in row.group(0)
+    assert "the new connection is not removed" in row.group(0)
+    assert "jobs of the earlier one may already be cancelled" in row.group(0)
+
+
 def test_dv108_operating_says_what_unregistered_means_and_what_it_does_not():
     """`unregistered` 는 「켠 적 없다」가 아니다(§4.2, F35)."""
     body = flat(section(OPERATING, HEADING))

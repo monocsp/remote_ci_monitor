@@ -1587,6 +1587,33 @@ def test_edge3_a_removal_overtaken_by_a_new_pairing_answers_with_the_new_device(
     assert ds.marks() == {} and ds.revoked_at(BUILD) is None
 
 
+@pytest.mark.parametrize("meanwhile", [paired_first, janitor_then_paired])
+def test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed(
+    ds, monkeypatch, meanwhile
+):
+    """첫 단계가 앞 연결의 작업을 취소한 다음 같은 이름이 다시 연결됐다. 새 연결은 그대로이고 앞
+    연결의 작업은 취소됐다. 글이 그 둘을 말한다. 첫 단계 전에 막힌 409 의 글은 그대로다."""
+    ds.registered(BUILD, pool=LINUX)
+    running, waiting = ds.running_on(BUILD), ds.put(target=BUILD)
+    row = ds.device()
+    once_before(monkeypatch, ds.store, "finish_device_removal", lambda: meanwhile(ds))
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed"), body
+    assert set(body) == {"error", "code", "device"}
+    assert (ds.state_of(running), ds.state_of(waiting)) == (CANCELLING, CANCELLED)
+    assert ds.marks() == {} and ds.revoked_at(BUILD) is None
+    assert body["device"]["connected_at"] != row["connected_at"]
+    assert "nothing" not in body["error"]
+    assert "connected again" in body["error"] and "was not removed" in body["error"]
+    assert "may already be cancelled" in body["error"]
+    # 같은 본문을 다시 보내면 첫 단계에서 막힌다 — 이때는 정말 아무것도 바뀌지 않는다
+    before = ds.store.get_job(running), ds.store.get_job(waiting), ds.device()
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed"), body
+    assert body["error"] == "the device changed since it was shown, nothing was removed"
+    assert (ds.store.get_job(running), ds.store.get_job(waiting), ds.device()) == before
+
+
 def test_edge3_a_removal_the_janitor_finished_first_answers_removed(ds, monkeypatch):
     ds.registered(BUILD, pool=LINUX)
     once_before(monkeypatch, ds.store, "finish_device_removal", lambda: janitor_first(ds))
