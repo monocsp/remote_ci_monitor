@@ -1117,6 +1117,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return _usage(f"snapshot failed: {e.strerror or e}")
     job_id: int | None = None
     joined = False
+    reused_resp: dict[str, Any] | None = None  # 서버가 재사용으로 답하면 그 원본(M11)
     try:
         source = {
             "mode": "tree",
@@ -1142,6 +1143,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 machine=getattr(args, "machine", None),
                 supersede=not getattr(args, "no_supersede", False),
                 keep=keep,
+                reuse=not getattr(args, "no_reuse", False),
                 **schedule,
             )
         except ClientError as e:
@@ -1201,7 +1203,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                 return EXIT_UNKNOWN
             line.done()
             state = up.get("state") or state  # 트리를 다 받았다 — 이제 queued 다
-            if not args.no_wait:
+            got = up.get("reused_from")
+            reused_resp = got if isinstance(got, dict) else None
+            if not args.no_wait and reused_resp is None:  # 재사용이면 `_wait` 가 한 줄로 말한다
                 _info(f"submitted job #{job_id} · {resp.get('url', '')}")
     finally:
         try:
@@ -1214,9 +1218,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         state = (view or {}).get("state") or state
         url = resp.get("url")
         detail = "same preset, inputs and tree" if joined else ""
-        _info(_submitted_line(job_id, view, joined=joined, state=state, url=url, detail=detail))
-        _info(f"fetch its artifacts later with `rcm artifacts {job_id} --fetch --output DIR`")
+        if reused_resp is not None:
+            # 재사용이면 한 줄이 「냈다 · 산출물은 나중에」 두 줄을 대신한다 — 산출물이 없다
+            said = reused_line(reused_resp)
+            if said:
+                _info(said)
+        else:
+            _info(_submitted_line(job_id, view, joined=joined, state=state, url=url, detail=detail))
+            _info(f"fetch its artifacts later with `rcm artifacts {job_id} --fetch --output DIR`")
         shelf_extra = _no_wait_shelf(resp)
+        if reused_resp is not None:
+            shelf_extra = {**shelf_extra, "reused_from": reused_resp}
         _print_json(
             _no_wait_json(
                 job_id,
@@ -1306,6 +1318,7 @@ def _run_git_ref(
             machine=getattr(args, "machine", None),
             supersede=not getattr(args, "no_supersede", False),
             keep=bool(getattr(args, "keep", False)),
+            reuse=not getattr(args, "no_reuse", False),
             **(schedule or {}),
         )
     except ClientError as e:
@@ -1325,6 +1338,8 @@ def _run_git_ref(
     short = str(sha)[:7] if sha else "—"
     state = resp.get("state")
     url = resp.get("url")
+    got = resp.get("reused_from")
+    reused_resp = got if isinstance(got, dict) else None  # 서버가 재사용으로 답했다(M11)
     if args.no_wait:
         # 제출 응답의 state 는 「방금 만들었다」는 뜻이다 — 순번과 함께 지금 상태를 다시 본다
         view = _job_view(client, job_id)
@@ -1334,7 +1349,14 @@ def _run_git_ref(
             if joined
             else f"({preset.name} · {ref_ident(ref, sha)})"  # `·` 를 품는다 — 목록 항목과 안 섞이게
         )
-        _info(_submitted_line(job_id, view, joined=joined, state=state, url=url, detail=detail))
+        said = reused_line(reused_resp)
+        if said:
+            _info(said)  # 재사용이면 이 한 줄이 「냈다」 줄을 대신한다
+        else:
+            _info(_submitted_line(job_id, view, joined=joined, state=state, url=url, detail=detail))
+        extra = {"ref": ref, "sha": sha, **_no_wait_shelf(resp)}
+        if reused_resp is not None:
+            extra["reused_from"] = reused_resp
         _print_json(
             _no_wait_json(
                 job_id,
@@ -1342,13 +1364,15 @@ def _run_git_ref(
                 joined=joined,
                 state=state,
                 url=url,
-                extra={"ref": ref, "sha": sha, **_no_wait_shelf(resp)},
+                extra=extra,
                 submission=resp.get("submission"),
             )
         )
         return 0
     if joined:
         _info(f"joined job #{job_id} ({state}) — same preset, inputs, commit {short}")
+    elif reused_resp is not None:
+        pass  # `_wait` 가 재사용 한 줄로 말한다
     else:
         # ref 가 곧 sha 면 한 번만 — 목록 칸과 같은 규칙(M5i I2)
         _info(f"submitted job #{job_id} ({preset.name} · {ref_ident(ref, sha)}) · {url or ''}")
@@ -1618,6 +1642,11 @@ def _wait(
     note = superseded_line(job or {}, job_id)
     if note:
         _err(note)
+    # 통과한 잡의 결과로 답한 재사용 잡이면 한 줄(M11). 기다리는 `rcm run` 도 `rcm wait` 도 낸다 —
+    # `reused_from` 이 없는 문서(보통 잡 · 옛 서버)에는 아무 줄도 없어 골든 출력이 그대로다
+    said_reused = reused_line((job or {}).get("reused_from")) if isinstance(job, dict) else None
+    if said_reused:
+        _info(said_reused)
     end = wait_end_line(job, job_id=job_id) if end_summary and isinstance(job, dict) else None
     if end:
         _info(end)
@@ -1842,6 +1871,26 @@ def superseded_line(job: dict[str, Any], job_id: int) -> str | None:
     if job.get("state") != CANCELLED or not isinstance(by, int) or isinstance(by, bool):
         return None
     return f"#{job_id} superseded by #{by} — rcm wait --job {by}"
+
+
+def reused_line(reused: Any) -> str | None:
+    """`reused job #A: passed on <ran_on> at HH:MM, requested by <label>, not run again (--no-reuse
+    runs it)` — 통과한 잡의 결과로 답한 재사용 잡의 안내 한 줄(M11 결정 634). 영어이고 ASCII 다
+    (값 자리 `<ran_on>` · `<label>` 만 이름 그대로). 서버 문서에 번호가 없으면 아무 말도 안 한다."""
+    if not isinstance(reused, dict):
+        return None
+    origin = reused.get("job_id")
+    if not isinstance(origin, int) or isinstance(origin, bool):
+        return None
+    when = reused.get("finished_at")
+    parsed = parse_iso(when) if isinstance(when, str) else None
+    clock = parsed.astimezone().strftime("%H:%M") if parsed is not None else "an unknown time"
+    ran_on = clean_line(str(reused.get("ran_on") or "")) or "an unknown machine"
+    label = clean_line(str(reused.get("requester") or "")) or "someone"
+    return (
+        f"reused job #{origin}: passed on {ran_on} at {clock}, requested by {label}, "
+        "not run again (--no-reuse runs it)"
+    )
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
@@ -3042,6 +3091,9 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         pos = f"{_ordinal(r['position'])} in line · " if r.get("position") else ""
         label = (r.get("requester") or {}).get("label") or "?"
         summary = r.get("summary") or ""
+        reused = r.get("reused_from")
+        if isinstance(reused, dict) and isinstance(reused.get("job_id"), int):
+            summary = f"reused #{reused['job_id']}"  # 돌지 않았다(M11) — 결과는 원본 잡의 것
         placed = _jobs_placement_text(r)
         if placed:
             summary = f"{summary}  {placed}" if summary else placed
@@ -3432,6 +3484,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
             sys.stdout.buffer.write(data)
             sys.stdout.buffer.flush()
     except ClientError as e:
+        origin = e.body.get("reused_from") if e.body.get("code") == "log_reused" else None
+        if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
+            # 돌지 않은 재사용 잡 — 로그는 원본 잡의 것이다(M11 결정 634). 종료 코드는 「로그 없음」
+            was = origin["job_id"]
+            _err(f"job #{args.job} reused #{was}'s result; its log is job #{was}'s")
+            return USAGE_EXIT
         return _client_fail(client, "logs failed", e)
     except KeyboardInterrupt:
         return 130
@@ -6635,6 +6693,12 @@ def build_parser() -> argparse.ArgumentParser:
         "build machine); check presets need a token, any other preset an admin token",
     )
     run.add_argument("--no-join", action="store_true", help="never join an identical active job")
+    run.add_argument(
+        "--no-reuse",
+        action="store_true",
+        help="run the job even if an identical one passed recently (the default answers from "
+        "that pass)",
+    )
     run.add_argument(
         "--no-supersede",
         action="store_true",
