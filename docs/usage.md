@@ -1416,11 +1416,12 @@ network before it asks anything:
 
 A config file that is already there, or a Python without `hashlib.scrypt`, stops setup before it
 asks you to choose. Setup does not search at all when this machine is already a coordinator (a
-`server.toml` is there) or when you gave a flag only a coordinator uses (`--port`, `--bind`,
-`--data-dir`, `--advertise`). A name or address that a computer on the network sends is shown
-with control and invisible characters removed; an address that nobody can be reached at (`0.0.0.0`,
-a multicast or broadcast address, a loopback address from another computer) is ignored. With
-`--role` or `--server`, setup does not search.
+`server.toml` is there, even one that cannot be read) or when you gave a flag only a coordinator
+uses (`--port`, `--bind`, `--data-dir`, `--advertise`). A name or address that a computer on the
+network sends is shown with control and invisible characters removed. An address that nobody can
+be reached at (`0.0.0.0`, a multicast or broadcast address, `localhost`, a loopback address from
+another computer) is ignored, whether it comes as an address record or as the server's host name.
+With `--role` or `--server`, setup does not search.
 
 Without pairing, make a worker token on the build machine. It is printed once, followed by the line
 to type on the new machine:
