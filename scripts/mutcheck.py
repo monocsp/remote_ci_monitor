@@ -19711,14 +19711,11 @@ MUTANTS = (
         # 시작 사슬의 한 갈래가 거절되면 화면이 영영 나오지 않는다
         name="here-boot-rejection-blanks-page",
         path="src/remote_ci_monitor/web/app.js",
-        old=(
-            "    first.catch(function () { /* 시작 사슬의 한 갈래가 거절"
-            "돼도 화면은 나온다 */ }).then(function () {   // mutcheck: h"
-            "ere-boot-rejection-blanks-page\n"
-        ),
-        new=("    first.then(function () {   // mutcheck: here-boot-rejection-blanks-page\n"),
+        old="    first.catch(function () {\n",
+        new="    first.then(function () {\n",
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_throwing_exchange_does_not_blank_the_page",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_throwing_exchange_does_not_blank_the_page",
         ),
         needs_chrome=True,
     ),
@@ -19774,6 +19771,53 @@ MUTANTS = (
         new=("    var killer = ctrl ? null : null;   // mutcheck: here-ask-never-abandoned\n"),
         tests=(
             "tests/test_web_browser_computer.py::test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 「토큰 잊기」 뒤 늦게 온 확인이 잊은 토큰을 되돌려 쓴다
+        name="here-forget-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토"
+            "큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-"
+            "late-whoami\n"
+        ),
+        new=(
+            "         // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못"
+            "하게 한다 — mutcheck: here-forget-keeps-late-whoami\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 다른 탭이 토큰을 잊어도 이 탭의 늦은 확인이 저장소에 되돌려 쓴다
+        name="here-storage-forget-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=("          state.verifySeq++;   // mutcheck: here-storage-forget-keeps-late-whoami\n"),
+        new=("             // mutcheck: here-storage-forget-keeps-late-whoami\n"),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 머리글 뒤 본문에서 멈추거나 끊긴 응답을 「JSON 아님」으로 읽어 알던 컴퓨터를 지운다
+        name="here-stalled-body-reads-as-not-json",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '          if (e && e.name === "SyntaxError") return { http: '
+            "r.status };   // mutcheck: here-stalled-body-reads-as-not-js"
+            "on\n"
+        ),
+        new=(
+            "          return { http: r.status };   // mutcheck: here-sta"
+            "lled-body-reads-as-not-json\n"
+        ),
+        tests=(
+            "tests/test_web_browser_computer.py::test_wb60_a_stalled_body_is_a_network_error_and_keeps_the_known_computer",
         ),
         needs_chrome=True,
     ),

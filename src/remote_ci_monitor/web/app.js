@@ -4955,7 +4955,11 @@
     var req = fetch("/api/here", opts)
       .then(function (r) {
         // 200 인데 JSON 이 아니면 HTTP 실패와 같다 — 다음 상태 문서마다 다시 묻지 않는다
-        return r.ok ? r.json().then(function (doc) { return { doc: doc }; }, function () { return { http: r.status }; }) : { http: r.status };
+        return r.ok ? r.json().then(function (doc) { return { doc: doc }; }, function (e) {
+          // 본문이 JSON 이 아니면 HTTP 실패 — 본문을 읽다 끊기거나 시한에 끊긴 것은 네트워크 오류다(알던 값을 지우지 않고 다시 묻는다)
+          if (e && e.name === "SyntaxError") return { http: r.status };   // mutcheck: here-stalled-body-reads-as-not-json
+          throw e;
+        }) : { http: r.status };
       })
       .catch(function () { return { net: true }; })
       .then(function (res) {
@@ -5005,6 +5009,8 @@
       if (!tok) { lsSet("rcm.token_via", null); return false; }   // 실패한 링크는 이 브라우저의 증거가 아니다
       var prev = state.token, hadOld = !!state.token && !state.tokenBad, old = hadOld ? state.me : null;
       lsSet("rcm.token", tok); lsSet("rcm.token_via", "link");
+      // 새 토큰의 확인이 끝나기 전에 옛 토큰으로 안 컴퓨터를 이름표에 두지 않는다(「확실」로 보이는 틈)
+      if (prev !== tok && state.here && state.here.how === "token") { dropTokenAnswer(); state.token = tok; render(); }
       return verifyToken(tok, true).then(function (ok) {
         if (ok === true && hadOld && prev !== tok) {
           if (old && old !== state.me) toast(tr("here.token_switched", { who: old, name: state.me }));   // mutcheck: here-ticket-switch-silent
@@ -5045,7 +5051,7 @@
     var opt = function (value, main, meta) {
       var on = value === (chosen === null ? "" : chosen);
       return '<button type="button" role="radio" class="cd-opt" data-computer-value="' + esc(value) + '" aria-checked="' + (on ? "true" : "false")
-        + '" tabindex="' + (on ? "0" : "-1") + '"><span class="cd-main">' + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>"
+        + '" title="' + esc(main) + '" tabindex="' + (on ? "0" : "-1") + '"><span class="cd-main">' + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>"
         + (meta ? ' <span class="cd-meta">' + esc(meta) + "</span>" : "") + "</button>";
     };
     var html = cl.computers.map(function (c) {
@@ -5059,6 +5065,7 @@
       : auto.how === "page" ? "here.how_page" : auto.how === "address" ? "here.how_address" : "here.how_none";
     html += opt("", tr("here.auto"), tr(how));
     box.setAttribute("role", "radiogroup");
+    box.setAttribute("aria-labelledby", "computer-dialog-title");
     box.innerHTML = html;
     var hint = $("[data-computer-hint]");
     if (hint) { hint.textContent = tr("here.guess_hint"); hint.hidden = !hc.guess; }
@@ -5167,6 +5174,7 @@
     $("[data-tok-cancel]").addEventListener("click", function () { dlg.close(); });
     $("[data-tok-forget]").addEventListener("click", function () {
       state.token = null; state.me = null; state.admin = false; state.tokenBad = false; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+      state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-late-whoami
       dropTokenAnswer(); refreshComputer(true);
       renderTokenButton(); render(); storeAuthChanged(); dlg.close();
     });
@@ -5185,8 +5193,12 @@
           var other = state.hereFor !== state.token && !!state.here && state.here.how === "token";
           if (other) dropTokenAnswer();   // mutcheck: here-token-change-keeps-old-computer
           verifyToken(state.token, true);
-          if (other) render();
-        } else { dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged(); }
+          // 확인(whoami)에는 시한이 없다 — 컴퓨터는 확인을 기다리지 않고 새 토큰으로 바로 묻는다
+          if (other) { refreshComputer(true); render(); }
+        } else {
+          state.verifySeq++;   // mutcheck: here-storage-forget-keeps-late-whoami
+          dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged();
+        }
       }
       if (ev.key === "rcm.computer") render();   // 다른 탭에서 컴퓨터를 바꾸면 이 탭도 따라온다
       if (ev.key === "rcm.expanded") { state.expanded = {}; loadExpanded(); renderQueue(); }
@@ -9743,7 +9755,11 @@
         state.token = lsGet("rcm.token");
         return Promise.all([refreshComputer(), fetchStatus()]);
       });
-    first.catch(function () { /* 시작 사슬의 한 갈래가 거절돼도 화면은 나온다 */ }).then(function () {   // mutcheck: here-boot-rejection-blanks-page
+    first.catch(function () {
+      // 시작 사슬의 한 갈래가 거절돼도 화면은 나온다 — 저장된 토큰을 다시 읽고 상태를 바로 받는다
+      state.token = lsGet("rcm.token");
+      return Promise.all([refreshComputer(), fetchStatus()]);
+    }).then(function () {   // mutcheck: here-boot-rejection-blanks-page
       state.bootGate = false;
       state.tz = state.status && state.status.display_timezone ? state.status.display_timezone : null;
       render(); startPolling();

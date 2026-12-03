@@ -1478,6 +1478,7 @@ def test_wb61_a_ticket_drops_the_old_answer_and_a_rejected_start_still_gets_stat
             c,
             srv,
             {"status": st, "whoamiThrowFor": ["tok-T"]},
+            storage={"rcm.token": None},
             exchange="tok-T",
             query=f"?poll=1&lang=ko#/token/{TICKET}",
             timeout=7.0,
