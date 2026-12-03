@@ -9,15 +9,24 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import shutil
 import tarfile
-from collections.abc import Callable, Iterable
+import zlib
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor.core import outcome
+from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor.core import outcome, winrules
+from remote_ci_monitor.core.artifacts import collision_key
 from remote_ci_monitor.core.gitref import is_full_sha, short_sha
-from remote_ci_monitor.core.manifest import ManifestError, assemble_plan, validate_manifest
+from remote_ci_monitor.core.manifest import (
+    Manifest,
+    ManifestError,
+    assemble_plan,
+    validate_manifest,
+)
 from remote_ci_monitor.core.model import Job
 from remote_ci_monitor.gitops import GitError, checkout, ensure_mirror, fetch_ref, has_commit
 
@@ -120,6 +129,10 @@ def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> t
     폴더에서 푼 realpath 가 대상 안이어야 한다.
     자기 경로가 대상 폴더 그 자체인 링크도 3.14 처럼 거절한다(`_reject_link_at_destination`).
     """
+    if winapi.IS_WINDOWS:
+        _check_windows_name(member)
+        if member.issym():  # `/` 로 적힌 대상은 Windows 가 따라가지 못한다
+            member = member.replace(linkname=os.path.normpath(member.linkname), deep=False)
     dest = os.path.realpath(dest_path, strict=_ALLOW_MISSING)
     if member.islnk() or member.issym():
         _reject_link_at_destination(member, dest)
@@ -139,8 +152,132 @@ def data_filter(member: tarfile.TarInfo, dest_path: str | os.PathLike[str]) -> t
     return filtered
 
 
+# ── Windows 의 풀기 (docs/m5y-workplan.md §4.5) ─────────────────────────────
+#
+# Windows 는 담을 수 없는 이름을 오류 없이 다른 것으로 바꾸기도 한다: `a:b` 는 `a` 안의 스트림,
+# `trail.` 은 `trail`, `Readme.md` 와 `readme.md` 는 한 파일, 권한이 없는 심링크는 복사본이 된다.
+# 낸 트리와 다른 트리에서 명령이 돌지 않게, 첫 바이트를 쓰기 전에 모든 이름을 보고 거절한다.
+
+
+class WindowsPathError(tarfile.FilterError):
+    """Windows 가 그대로 만들 수 없는 항목. 요약의 갈래는 `unreadable`, 까닭은 잡 로그에만."""
+
+    def __init__(self, tarinfo: tarfile.TarInfo, problem: str) -> None:
+        self.tarinfo = tarinfo
+        super().__init__(f"{tarinfo.name!r}: {problem}")
+
+
+def _parts(name: str) -> list[str]:
+    """`tarfile` 이 만드는 경로의 조각. 앞의 `/` 와 `./` 는 거기서도 사라진다."""
+    return [part for part in name.split("/") if part not in ("", ".")]
+
+
+def _check_windows_name(member: tarfile.TarInfo) -> None:
+    """이름과 링크 대상을 Windows 가 글자 그대로 읽는가. 밖으로 나가는 것은 다른 OS 와 같은 예외로
+    거절한다. 대상을 여는 일은 없다 — `//host/share` 를 열면 그 컴퓨터에 접속한다."""
+    parts = _parts(member.name)
+    if posixpath.normpath("/".join(parts)).split("/")[0] == "..":
+        raise tarfile.OutsideDestinationError(member, member.name)
+    problem = winrules.path_problem("/".join(parts)) if parts else None
+    if member.islnk() or member.issym():
+        if member.linkname.startswith("/"):
+            raise tarfile.AbsoluteLinkError(member)
+        target = [part for part in _parts(member.linkname) if part != ".."]
+        if problem is None and target:
+            problem = winrules.path_problem("/".join(target))
+    if problem is not None:
+        raise WindowsPathError(member, problem)
+
+
+def _check_windows_tree(members: Iterable[tarfile.TarInfo], workspace: Path) -> None:
+    """모든 항목의 이름과, 접으면 같아지는 짝과, 풀었을 때의 길이. 아무것도 쓰지 않는다."""
+    files: list[str] = []
+    folders: dict[str, str] = {}
+    for member in members:
+        _check_windows_name(member)
+        path = "/".join(_parts(member.name))
+        if path and member.isdir():
+            # 끝의 `/` 때문에 안의 파일과는 겹치지 않고 같은 이름의 파일과만 겹친다
+            folders[collision_key(path)] = path + "/"
+        elif path:
+            files.append(path)
+    pair = winrules.first_collision([*files, *folders.values()])
+    if pair is not None:
+        name, other = (path.rstrip("/") for path in pair)
+        raise WindowsPathError(tarfile.TarInfo(name), f"the same name as {other!r} on Windows")
+    if winapi.long_paths_enabled():
+        return
+    root = os.path.abspath(workspace)
+    for path in files:
+        _check_windows_length(root, path, folder=False)
+    parents = {posixpath.dirname(path) for path in files} - {""}
+    for path in sorted(parents | {path.rstrip("/") for path in folders.values()}):
+        _check_windows_length(root, path, folder=True)
+
+
+def _check_windows_length(root: str, path: str, *, folder: bool) -> None:
+    full = os.path.join(root, *path.split("/"))
+    if winrules.too_long(full, folder=folder):
+        raise WindowsPathError(
+            tarfile.TarInfo(path),
+            f"the path is too long ({len(full)} characters); this computer has long paths off",
+        )
+
+
+def _extract_on_windows(tar_path: Path, workspace: Path) -> int:
+    """`extract_tree` 의 Windows 가지. 목록을 먼저 끝까지 읽어 검사하고, 심링크는 맨 뒤에 만든다."""
+    if not winfiles.remove_tree(workspace):
+        raise MaterializeError(
+            "workspace_failed", error="PermissionError", log="the old workspace cannot be removed"
+        )
+    workspace.mkdir(parents=True)
+    try:
+        with tarfile.open(tar_path, "r:gz") as tf:
+            members = tf.getmembers()
+            _check_windows_tree(members, workspace)
+            for member in members:
+                if not member.issym():
+                    _extract_one_on_windows(tf, member, workspace)
+            for member in _targets_first([m for m in members if m.issym()], workspace):
+                _extract_one_on_windows(tf, member, workspace)
+    except (tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as e:
+        winfiles.remove_tree(workspace)
+        raise _rejected(e) from e
+    return len(members)
+
+
+def _extract_one_on_windows(tf: tarfile.TarFile, member: tarfile.TarInfo, workspace: Path) -> None:
+    """하나를 풀고 그 종류로 생겼는지 본다. 링크를 못 만들면 `tarfile` 은 오류 없이 복사본을
+    만들거나 아무것도 만들지 않는다(M5a)."""
+    try:
+        tf.extract(member, path=workspace, filter=data_filter)
+    except KeyError as e:
+        raise LinkTargetMissingError(member) from e
+    made = os.path.join(workspace, *_parts(member.name))
+    if member.issym() and not os.path.islink(made):
+        raise WindowsPathError(member, "this account cannot create symbolic links on Windows")
+    if not os.path.lexists(made):
+        raise WindowsPathError(member, "it was not created")
+
+
+def _targets_first(links: list[tarfile.TarInfo], workspace: Path) -> Iterator[tarfile.TarInfo]:
+    """대상이 이미 있는 링크부터. 파일용과 폴더용 심링크가 따로라서 대상이 없을 때 만든 링크로는
+    폴더에 들어갈 수 없다. 대상이 끝내 없는 링크는 남은 순서대로 준다."""
+    while links:
+        ready = [
+            link
+            for link in links
+            if os.path.exists(os.path.join(workspace, posixpath.dirname(link.name), link.linkname))
+        ]
+        yield from ready or links
+        given = {id(link) for link in ready or links}
+        links = [link for link in links if id(link) not in given]
+
+
 def extract_tree(tar_path: Path, workspace: Path) -> int:
     """tar.gz 를 워크스페이스에 안전하게 푼다. 멤버 수를 돌려준다."""
+    if winapi.IS_WINDOWS:
+        return _extract_on_windows(tar_path, workspace)
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir(parents=True)
@@ -186,6 +323,20 @@ def _copy_blob(src: Path, dst: Path) -> None:
     shutil.copyfile(src, dst)
 
 
+def _check_manifest_on_windows(manifest: Manifest, workspace: Path) -> None:
+    """`extract_tree` 와 같은 검사를 목록에."""
+    members = [tarfile.TarInfo(f.path) for f in manifest.files]
+    for link in manifest.links:
+        member = tarfile.TarInfo(link.path)
+        member.type, member.linkname = tarfile.SYMTYPE, link.target
+        members.append(member)
+    try:
+        _check_windows_tree(members, workspace)
+    except tarfile.TarError as e:
+        winfiles.remove_tree(workspace)
+        raise _rejected(e) from e
+
+
 def assemble_from_manifest(manifest_path: Path, blobs_dir: Path, workspace: Path) -> int:
     """`jobs/<id>/manifest.json` 과 blob 저장소로 워크스페이스를 만든다. 만든 항목 수.
 
@@ -205,6 +356,8 @@ def assemble_from_manifest(manifest_path: Path, blobs_dir: Path, workspace: Path
         raise MaterializeError(
             "workspace_failed", error=type(e).__name__, log=f"manifest unreadable: {e}"
         ) from e
+    if winapi.IS_WINDOWS:
+        _check_manifest_on_windows(manifest, workspace)
     prefix = doc.get("blob_prefix") or ""
     count = 0
     try:
@@ -305,6 +458,8 @@ def prepare_git_ref(
     ref = job.source.ref or ""
     if not sha or not is_full_sha(sha):
         raise MaterializeError("workspace_failed", error="NoCommitSha")
+    if winapi.IS_WINDOWS:
+        winfiles.remove_tree(workspace)  # git 의 객체 파일은 읽기 전용이라 rmtree 로 안 지워진다
     if workspace.exists():
         shutil.rmtree(workspace)
     log(f"[rcm] fetching {ref or short_sha(sha)} from {repo_name}")
@@ -324,6 +479,8 @@ def prepare_git_ref(
             raise MaterializeError("commit_missing", sha=short_sha(sha))
         checkout(mirror, workspace, sha, timeout=timeout, log=log)
     except GitError as e:
+        if winapi.IS_WINDOWS:
+            winfiles.remove_tree(workspace)
         shutil.rmtree(workspace, ignore_errors=True)
         # git 의 stderr 에는 URL·자격 증명·경로가 들어간다 — 구조만 요약으로, 원문은 잡 로그로.
         raise MaterializeError(

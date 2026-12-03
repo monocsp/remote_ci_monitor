@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.core.artifacts import (
     DROPPED,
     EMPTY,
@@ -62,6 +63,34 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _open_on_windows(root: Path, relpath: str) -> int:
+    """`open_anchored` 의 Windows 가지. `dir_fd` 가 없어 조각마다 링크인지 보고 연 다음, 연 파일의
+    진짜 경로가 `root` 안인지 다시 본다. 그 사이에 폴더가 정션으로 바뀌어도 밖의 것을 안 읽는다."""
+    parts = relpath.split("/")
+    if any(":" in part or part.endswith((".", " ")) for part in parts):
+        # `a:b` 는 `a` 의 스트림이고 끝의 점과 빈칸은 Windows 가 잘라 읽는다 — 다른 파일이 열린다
+        raise ArtifactError("cannot open artifact (not a file name on Windows)")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    path = os.path.abspath(root)
+    try:
+        for step in (path, *parts):
+            path = os.path.join(path, step)
+            mode = os.lstat(path).st_mode  # 없는 파일도 `is_reparse` 는 참이라 여기서 먼저 가른다
+            if winfiles.is_reparse(path):
+                raise ArtifactError("cannot open artifact (a path component is a link)")
+        if not stat.S_ISREG(mode):
+            raise ArtifactError("artifact is not a regular file")
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except OSError as e:  # 경로는 싣지 않는다
+        raise ArtifactError(f"cannot open artifact ({os.strerror(e.errno or 0)})") from e
+    if stat.S_ISREG(os.fstat(fd).st_mode) and winfiles.opened_inside(fd, root):
+        return fd
+    os.close(fd)
+    raise ArtifactError("cannot open artifact (it is outside the workspace)")
+
+
 def open_anchored(root: Path, relpath: str) -> int:
     """워크스페이스 안의 일반 파일 하나를 **링크를 따르지 않고** 연다. 파일 서술자를 돌려준다.
 
@@ -71,6 +100,8 @@ def open_anchored(root: Path, relpath: str) -> int:
     마지막은 `O_NONBLOCK` 으로 연다. 없으면 FIFO 를 열 때 쓰는 쪽이 열릴 때까지 워커가 선다.
     """
     check_path(relpath)  # `..` 은 O_NOFOLLOW 로도 그냥 열린다 — 경로 규칙이 먼저 막는다
+    if winapi.IS_WINDOWS:
+        return _open_on_windows(root, relpath)
     parts = relpath.split("/")
     flags = getattr(os, "O_CLOEXEC", 0)
     fds: list[int] = []
@@ -244,6 +275,8 @@ def _budgeted_candidates(
     skipped = 0
     for dirpath, dirnames, filenames in os.walk(workspace, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        if winapi.IS_WINDOWS:  # `os.walk` 는 정션을 링크로 안 보고 들어간다(M5b)
+            dirnames[:] = [d for d in dirnames if not winfiles.is_reparse(os.path.join(dirpath, d))]
         rel_dir = os.path.relpath(dirpath, workspace)
         prefix = "" if rel_dir == "." else rel_dir.replace(os.sep, "/") + "/"
         for name in sorted(filenames):
