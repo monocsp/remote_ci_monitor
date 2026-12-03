@@ -35,6 +35,8 @@ from remote_ci_monitor.events import KIND_JOB_CHANGED, KIND_JOB_FINISHED
 from remote_ci_monitor.release_driver import TOKEN_PREFIX
 from remote_ci_monitor.server import App, make_server
 from remote_ci_monitor.store import Store
+from test_cli_m5b4 import check, env, home  # noqa: F401 — 픽스처도 들여온다
+from test_cli_m5b4 import row as check_row
 from test_pairing_pool import PoolServer
 from test_pairing_server import fresh_pair_id
 from test_server import sh
@@ -1185,3 +1187,156 @@ def test_dv30_the_janitor_loop_judges_lost_jobs_first_and_survives_a_failure(ds,
         ds.app._janitor_loop()
     assert turns == ["schedule"]
     assert "device removals" in (ds.app.last_error or "")
+
+
+# ── 풀의 마지막 워커 · 경보 (§4.7 · 결정 511) ─────────────────────────────────
+
+
+def test_dv34_removing_the_last_worker_of_a_pool_keeps_its_jobs_and_raises_the_alarm(ds):
+    ds.registered(BUILD, pool=LINUX)
+    waiting = ds.queued_job("alice", preset="lin")
+    assert ds.dead_pools() == []
+    assert ds.remove()[0] == 200
+    assert ds.state_of(waiting) == QUEUED
+    assert ds.dead_pools() == [LINUX]
+    ds.registered(OTHER, pool=LINUX)
+    assert ds.dead_pools() == []
+
+
+@pytest.mark.parametrize("state", [SCHEDULED, UPLOADING])
+def test_dv35_a_scheduled_or_uploading_job_is_enough_for_the_alarm(ds, state):
+    ds.registered(BUILD, pool=LINUX)
+    assert ds.remove()[0] == 200
+    ds.put(state=state)
+    assert ds.dead_pools() == [LINUX]
+
+
+def test_dv36_a_pool_nobody_waits_for_is_not_in_the_alarm(ds):
+    ds.registered(BUILD, pool=LINUX)
+    done = ds.running_on(BUILD)
+    assert ds.finish(BUILD, done, "succeeded", exit_code=0)[0] == 200
+    assert ds.remove()[0] == 200
+    assert ds.dead_pools() == []
+
+
+def test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm(ds):
+    ds.put(preset="anycap", placement=PLACEMENT_CAPABLE)
+    assert ds.dead_pools() == []
+    ds.put(target=BUILD)  # DV100
+    assert ds.dead_pools() == []
+    ds.put()
+    assert ds.dead_pools() == [LINUX]
+
+
+def test_dv101_the_default_pool_is_in_the_alarm_only_without_local_lanes(tmp_path):
+    for lanes, want in ((1, []), (0, ["default"])):
+        s = DeviceServer(tmp_path / str(lanes), lanes=lanes)
+        try:
+            s.put(preset="ok", pool="default")
+            assert s.dead_pools() == want, lanes
+        finally:
+            s.close()
+
+
+@pytest.mark.parametrize(
+    "broken, fixed",
+    [
+        (
+            "ALTER TABLE workers RENAME TO workers_away",
+            "ALTER TABLE workers_away RENAME TO workers",
+        ),
+        (
+            "ALTER TABLE jobs RENAME COLUMN target_worker TO target_away",
+            "ALTER TABLE jobs RENAME COLUMN target_away TO target_worker",
+        ),
+    ],
+    ids=["workers", "jobs"],
+)
+def test_dv96_an_unreadable_table_is_null_and_not_an_empty_list(ds, broken, fixed):
+    ds.put()
+    assert ds.dead_pools() == [LINUX]
+    ds.store._conn().execute(broken)
+    assert ds.dead_pools() is None  # `dead_pools` 가 HTTP 200 · `ok` 가 그대로인지도 본다
+    assert ds.dead_pools() is None
+    said = [ln for ln in ds.logs if "pools without workers" in ln]
+    assert len(said) == 1 and "OperationalError" in said[0], ds.logs  # 같은 까닭은 한 번만
+    ds.store._conn().execute(fixed)
+    assert ds.dead_pools() == [LINUX]
+
+
+# ── `rcm check` 의 pools 행 (§4.7) ───────────────────────────────────────────
+
+UNKNOWN_POOLS = "could not tell which pools have no worker"
+
+
+def test_dv37_check_fails_and_names_the_pool_without_workers(ds, env, capsys):  # noqa: F811
+    env(ds)
+    ds.registered(BUILD, pool=LINUX)
+    ds.queued_job("alice", preset="lin")
+    assert ds.remove()[0] == 200
+    code, out = check(capsys)
+    assert (code, check_row(out, "pools")) == (1, ("FAIL", "default (1 lane) · linux (no workers)"))
+
+
+def test_dv37_check_does_not_name_the_default_pool_twice(tmp_path, env, capsys):  # noqa: F811
+    s = DeviceServer(tmp_path, lanes=0)
+    try:
+        env(s)
+        s.put(preset="ok", pool="default")
+        assert s.dead_pools() == ["default"]
+        code, out = check(capsys)
+        assert (code, check_row(out, "pools")) == (
+            1,
+            ("FAIL", "default (no local lanes, no workers)"),
+        )
+    finally:
+        s.close()
+
+
+def health_with(ds: DeviceServer, monkeypatch, change) -> None:
+    """진짜 health 본문에서 `pools_without_workers` 만 바꾼다."""
+    real = ds.app.health
+
+    def changed():
+        status, body = real()
+        change(body)
+        return status, body
+
+    monkeypatch.setattr(ds.app, "health", changed)
+
+
+@pytest.mark.parametrize("value", [None, "linux", {"linux": 1}, 0])
+def test_dv97_check_fails_when_the_server_could_not_tell(ds, env, capsys, monkeypatch, value):  # noqa: F811
+    env(ds)
+    ds.registered(BUILD, pool=LINUX)
+    health_with(ds, monkeypatch, lambda body: body.update(pools_without_workers=value))
+    code, out = check(capsys)
+    detail = f"default (1 lane) · linux ({BUILD}/1 idle) — {UNKNOWN_POOLS}"
+    assert (code, check_row(out, "pools")) == (1, ("FAIL", detail))
+
+
+def test_dv98_check_takes_a_missing_key_of_an_old_server_as_no_alarm(ds, env, capsys, monkeypatch):  # noqa: F811
+    env(ds)
+    ds.registered(BUILD, pool=LINUX)
+    health_with(ds, monkeypatch, lambda body: body.pop("pools_without_workers"))
+    _code, out = check(capsys)
+    assert check_row(out, "pools") == ("ok", f"default (1 lane) · linux ({BUILD}/1 idle)")
+
+
+def test_dv111_check_fails_when_the_health_request_for_the_row_fails(ds, env, capsys, monkeypatch):  # noqa: F811
+    """`server.workers[]` 로 대신 판정하지 않는다 — 거기서는 워커 행이 없는 풀이 보이지 않는다."""
+    env(ds)
+    ds.registered(BUILD, pool=LINUX)
+    real, calls = ds.app.health, []
+
+    def second_fails():
+        calls.append(1)
+        if len(calls) > 1:  # 첫 요청은 `server` 행의 것이다
+            raise RuntimeError("boom")
+        return real()
+
+    monkeypatch.setattr(ds.app, "health", second_fails)
+    code, out = check(capsys)
+    assert len(calls) == 2
+    status, detail = check_row(out, "pools")
+    assert (code, status) == (1, "FAIL") and detail.endswith(f"— {UNKNOWN_POOLS}")
