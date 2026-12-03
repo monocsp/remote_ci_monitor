@@ -45,6 +45,7 @@ of a key bumps that number and is listed here.
   cancelled and asks first; the machine leaves the list once they have closed. When the answer is
   lost the page reads the list again instead of guessing. See
   [The Nearby tab](docs/usage.md#the-nearby-tab).
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 - **The queue page shows a pool that has workers but no jobs.** A newly connected machine's pool used
   to stay out of the queue until its first job. It now has one line under the queue, such as
   `linux · build-01 idle · no jobs`. A worker that is down shows when it was last heard, and a paused
@@ -62,8 +63,9 @@ of a key bumps that number and is listed here.
   closed. A worker that is not heard is waited for until the disconnect grace ends, also across a
   server restart. A client's token is revoked at once and its jobs keep running. The request carries
   `connected_at` and the job numbers from the list. When the device was paired again or got another
-  job since, the server answers 409 and changes nothing. Both routes need an admin token. No database
-  change. An older server does not know a started removal, so after a downgrade the worker gets jobs
+  job since, the server answers 409 and changes nothing. If it is paired again after the removal has
+  begun, the answer is 409 too: the new connection stays, but jobs of the earlier one may already be
+  cancelled. Both routes need an admin token. No database change. An older server does not know a started removal, so after a downgrade the worker gets jobs
   again until the new version is back. See
   [Connected devices](docs/operating.md#connected-devices-list-them-and-remove-one).
   ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
@@ -101,6 +103,7 @@ of a key bumps that number and is listed here.
   `/api/status` has the cause in `server.last_error`. Before, the remote workers with their pools, or
   the pause, were missing from the answer and nothing said why. The other values of the answer are as
   before. The same cause is written once until the read works again.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ## [0.15.1] - 2026-12-02
 
