@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import struct
 from typing import Any
@@ -260,7 +261,7 @@ def test_knock_responder_start_sends_the_first_announce_then_a_goodbye_on_stop()
     """`start()` 가 첫 announce 를 바로 보내고(`first_send_error` None), `stop()` 이 goodbye 를
     보낸다. 받는 소켓이 닫히면 스레드는 끝난다."""
     clock = FakeClock()
-    sock = FakeSock([], clock, recv_error=OSError(9, "Bad file descriptor"))
+    sock = FakeSock([], clock, recv_error=OSError(errno.EBADF, "Bad file descriptor"))
     logs: list[str] = []
     r = knock_responder(clock=clock, sock_factory=lambda: sock, log=logs.append)
     assert r.start() is True
@@ -277,8 +278,8 @@ def test_knock_responder_reports_a_refused_first_send_by_errno_name():
     sock = FakeSock(
         [],
         clock,
-        send_error=OSError(65, "No route to host"),
-        recv_error=OSError(9, "Bad file descriptor"),
+        send_error=OSError(errno.EHOSTUNREACH, "No route to host"),
+        recv_error=OSError(errno.EBADF, "Bad file descriptor"),
     )
     r = knock_responder(clock=clock, sock_factory=lambda: sock)
     assert r.start() is True
@@ -286,7 +287,7 @@ def test_knock_responder_reports_a_refused_first_send_by_errno_name():
     r.stop()
 
     def no_socket() -> Any:
-        raise OSError(48, "Address already in use")
+        raise OSError(errno.EADDRINUSE, "Address already in use")
 
     r = knock_responder(sock_factory=no_socket)
     assert r.start() is False and r.error and "Address already in use" in r.error
@@ -369,11 +370,11 @@ def test_search_failure_is_an_errno_never_an_empty_success():
     assert search_knocks(3.0, 128, sock_factory=no_socket, clock=FakeClock()) == KnockSearch(
         found=(), error="EPERM", dropped=0
     )
-    result, sock = run_search([], send_error=OSError(65, "No route to host"))
+    result, sock = run_search([], send_error=OSError(errno.EHOSTUNREACH, "No route to host"))
     assert result.error == "EHOSTUNREACH" and result.found == () and sock.closed
     result, _ = run_search(
         [(knock_responder().response(), ("192.0.2.70", MDNS_PORT))],
-        recv_error=OSError(54, "Connection reset by peer"),
+        recv_error=OSError(errno.ECONNRESET, "Connection reset by peer"),
     )
     assert result.error == "ECONNRESET"
     assert [k.knock_id for k in result.found] == [KID]
@@ -425,7 +426,7 @@ def test_search_reports_a_refused_same_network_send_even_when_loopback_went_out(
     두고 `error` 에 그 errno 이름을 싣는다(「0대」 와 「못 물었다」 를 가른다). 같은 망 송신이
     나갔거나 소켓이 처음부터 루프백이면 `error` 는 없다(변이 `knock-search-hides-a-refused-lan-send`
     가 여기서 빨개진다)."""
-    result, sock = run_two_leg_search(lan_error=OSError(65, "No route to host"))
+    result, sock = run_two_leg_search(lan_error=OSError(errno.EHOSTUNREACH, "No route to host"))
     assert sock.legs == ["loopback", "loopback"]
     assert result.error == "EHOSTUNREACH"
     assert [k.knock_id for k in result.found] == [KID]
@@ -435,7 +436,7 @@ def test_search_reports_a_refused_same_network_send_even_when_loopback_went_out(
     assert result.error is None and [k.knock_id for k in result.found] == [KID]
 
     result, sock = run_two_leg_search(
-        lan_error=OSError(65, "No route to host"), start_if=LOOPBACK_IF
+        lan_error=OSError(errno.EHOSTUNREACH, "No route to host"), start_if=LOOPBACK_IF
     )
     assert sock.legs == ["loopback", "loopback"]
     assert result.error is None and [k.knock_id for k in result.found] == [KID]

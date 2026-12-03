@@ -10,7 +10,7 @@
 `body_sha256` 만 싣는다. 같은 줄은 처음 나온 한 번만 남는다(heartbeat 처럼 되풀이되는 요청이
 시간에 따라 몇 번 오든 같은 골든이 되게).
 
-**허용 차이**는 `tests/golden/worker/allowed.json` 의 세 갈래다.
+**허용 차이**는 `tests/golden/worker/allowed.json` 의 네 갈래다.
 
 - `typed_values` — 값을 보지 않고 타입만 보는 자리의 경로 목록. 경로는 줄 문서 안의 점 경로이고
   (`body.host.os`, `headers.user-agent`) `*` 는 그 층의 아무 키 · 아무 목록 칸이다. 그 자리의 값은
@@ -22,6 +22,12 @@
   이면 그 타입 이름으로 읽는다. 기계에 따라 못 읽는 값이다: 가상 머신의 `ioreg` 에는
   `Device Utilization %` 가 없어 `host_sample.gpu.util_pct` 가 null 이다(v0.14.0 릴리스 스모크,
   dev-lite SG). 다른 꼴(`<str>` · `<float>`)은 그대로 다르다.
+- `platform_values` — 골든은 macOS 에서 녹화한다. 다른 플랫폼이 그 자리에 무엇을 보내는지를
+  `sys.platform` 이름마다 적는다. Linux 에는 Rosetta 와 압축 메모리가 없고(`<null>`), 배포판은
+  `ID_LIKE` 를 내며, `nvidia-smi` 는 GPU 메모리의 전체 크기도 낸다. 항목마다 객체의 경로(`at`)와 그
+  객체가 가질 수 있는 꼴(`any_of`)이 있고, 한 꼴의 키는 함께 맞아야 한다(GPU 가 없으면 이유 두 칸이
+  있다). 그 플랫폼에서는 이 꼴만 맞다 — macOS 의 꼴을 보내면 다르다. macOS 의 대조는 이 표를 보지
+  않는다. 골든을 Linux 에서 다시 녹화하지 않는다.
 
 **대조**(`compare`)는 셋을 본다. (1) 라우트(`method path`) 집합이 같다. (2) 라우트마다 키 모양
 (`header_names` · `body_keys`)의 집합이 같다. (3) 라우트마다 값 — 두 줄에 함께 있는 키의 정규화한
@@ -98,6 +104,8 @@ SCENARIOS = (
     "git_ref",
     "irreversible",  # 표식 잡 — finish 의 `group_gone`(RW10, P3 LOW)
 )
+#: 골든을 녹화한 머신의 `sys.platform`
+RECORDED_ON = "darwin"
 SEQUENCE_PATH = GOLDEN_DIR / "sequence.json"
 #: 디스크 골든의 상태 — 폴더 이름 → 그 상태를 떠 오는 시나리오
 DISK_STATES = {"running": "dead_session_queue", "finish_queued": "dead_session_queue"}
@@ -332,14 +340,46 @@ def _fold_nullable(line: dict[str, Any], allowed: dict[str, Any]) -> dict[str, A
     return line
 
 
+def _at(line: dict[str, Any], rest: list[str], change: Callable[[dict], dict]) -> dict[str, Any]:
+    """`rest` 경로의 객체를 `change` 로 바꾼 사본. 그 경로가 없거나 객체가 아니면 그대로다."""
+    if not rest:
+        return change(line)
+    inner = line.get(rest[0])
+    if not isinstance(inner, dict):
+        return line
+    return {**line, rest[0]: _at(inner, rest[1:], change)}
+
+
+def _for_platform(
+    line: dict[str, Any], allowed: dict[str, Any], platform: str, *, golden: bool
+) -> dict[str, Any]:
+    """`platform_values` 의 자리를 `<플랫폼>` 으로 바꾼 사본. 골든은 늘 바꾸고, 실제 줄은 값이 그
+    플랫폼의 꼴일 때만 바꾼다 — 다른 꼴은 그대로 남아 골든과 다르다."""
+    for entry in allowed.get("platform_values", {}).get(platform, []):
+        forms = entry["any_of"]
+
+        def mark(obj: dict[str, Any], forms: list[dict[str, Any]] = forms) -> dict[str, Any]:
+            got = {k: obj.get(k) for k in forms[0]}
+            same = any(json.dumps(got) == json.dumps(form) for form in forms)
+            if not (golden or same):  # mutcheck: linux-golden-accepts-any-form
+                return obj
+            return {k: (f"<{platform}>" if k in got else v) for k, v in obj.items()}
+
+        line = _at(line, entry["at"].split("."), mark)
+    return line
+
+
 def compare(
     golden: list[dict[str, Any]],
     actual: list[dict[str, Any]],
     allowed: dict[str, Any],
     *,
     impl: str = "python",
+    platform: str = RECORDED_ON,
 ) -> list[str]:
-    """골든과 실제 줄의 차이(빈 목록이면 같다)."""
+    """골든과 실제 줄의 차이(빈 목록이면 같다). `platform` 은 실제 줄을 낸 머신의 `sys.platform`."""
+    golden = [_for_platform(line, allowed, platform, golden=True) for line in golden]
+    actual = [_for_platform(line, allowed, platform, golden=False) for line in actual]
     if impl == "rust":
         actual = [_drop_rust_only(line, allowed) for line in actual]
     golden = [_fold_nullable(line, allowed) for line in golden]
@@ -779,7 +819,9 @@ def recording_problems(
     `--check` 와 slow 시험이 같은 이 함수를 쓴다."""
     problems = version_problems(rec.records, version or rec.version)
     problems += connection_problems(rec.records)
-    problems += compare(read_golden(rec.scenario), rec.lines, allowed, impl=impl)
+    problems += compare(
+        read_golden(rec.scenario), rec.lines, allowed, impl=impl, platform=rec.platform
+    )
     problems += rule_problems(rec.records)
     problems += sequence_problems(read_sequence(rec.scenario), sequence_of(rec.records))
     problems += disk_problems(rec.scenario, rec.disk)
@@ -870,6 +912,7 @@ class Recording:
     lines: list[dict[str, Any]]
     disk: dict[str, dict[str, bytes]] = field(default_factory=dict)
     version: str = ""
+    platform: str = RECORDED_ON  # 워커가 돈 머신의 `sys.platform`
 
 
 def _wait(pred: Callable[[], Any], timeout: float, what: str) -> Any:
@@ -1195,7 +1238,8 @@ def run_scenario(scenario: str, tmp: Path) -> Recording:
     finally:
         st.close()
     allowed = load_allowed()
-    return Recording(scenario, records, normalize(records, allowed), disk, __version__)
+    lines = normalize(records, allowed)
+    return Recording(scenario, records, lines, disk, __version__, sys.platform)
 
 
 def write_recording(rec: Recording) -> list[Path]:

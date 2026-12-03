@@ -284,7 +284,7 @@ is_our_proc() { # is_our_proc <pid> <base> <recorded start>
   [ "$pid" -gt 1 ] || return 1
   [ "$pid" != "$$" ] || return 1
   [ -n "$base" ] && [ -n "$rec" ] || return 1
-  cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+  cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null || true)
   case "$cmd" in *"$base"*) ;; *) return 1 ;; esac
   [ "$(proc_start "$pid")" = "$rec" ]
 }
