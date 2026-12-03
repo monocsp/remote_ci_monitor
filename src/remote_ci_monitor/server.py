@@ -5725,17 +5725,43 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                 code="job_not_reused",
                 state=job.state,
             )
-        shown = self.store.reuse_keys(job_id)
+        keys = self.store.reuse_keys(job_id)
+        preset = self.config.preset(job.preset)
+        priority = job.priority
+        if preset is not None and not token.admin and priority > preset.priority:
+            # 지금 프리셋의 기본값을 넘는 우선순위는 admin 만 건다 — 프리셋이 그 사이 낮아졌으면
+            # 이어받은 값 때문에 누를 때마다 403 이 나지 않게 낮춘다
+            priority = preset.priority
         body: dict[str, Any] = {
             "preset": job.preset,
             "inputs": dict(job.inputs),
-            "priority": job.priority,
-            "pool": shown[1] if shown is not None else job.pool,
-            "supersede": not job.no_supersede,
+            "priority": priority,
+            # 같은 브랜치의 더 새 작업을 치우지 않는다 — 옛 결과를 다시 도는 일이 새 커밋의 대기
+            # 잡을 취소하면 안 된다(재시도 길이 옛 sha 로 그 무리를 비우지 않는 것과 같다)
+            "supersede": False,
             "reuse": False,  # 같은 제출이 다시 재사용으로 답하면 「다시 돌리기」가 아니다
         }
+        if job.placement != PLACEMENT_CAPABLE:
+            # any-capable 잡은 풀에 묶지 않는다 — 풀로 묶으면 원본을 통과시킨 머신이 못 집는다
+            body["pool"] = keys[1] if keys is not None else job.pool
+        if job.retry_disabled:
+            body["retry"] = False
+        if job.requester.name == token.name:
+            body["requester_label"] = job.requester.label  # 이름표를 잇는다(admin 이 누르면 아니다)
         if job.link is not None:
             body["link"] = {"url": job.link.url, "label": job.link.label}
+        if keys is not None and keys[0] is not None and preset is not None:
+            # 업로드 중이라 곧 재사용으로 끝날 수 있는 같은 키의 잡에는 붙지 않는다 — 붙으면
+            # 「다시 돌리는 중」인데 아무것도 돌지 않는다
+            joinable = self.store.find_joinable(
+                keys[0], retry=preset.retry, retry_disabled=job.retry_disabled
+            )
+            if (
+                joinable is not None
+                and joinable.state == UPLOADING
+                and self.store.has_event(joinable.id, EVENT_REUSE_ELIGIBLE)
+            ):
+                body["join"] = False
         src = job.source
         if src.mode == MODE_GIT_REF:
             if not src.ref or not src.sha:
@@ -5743,7 +5769,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             body["source"] = {"mode": MODE_GIT_REF, "ref": src.ref}
             _status, resp = self.submit(body, token, host, rerun_sha=src.sha)
             return 200, resp
-        tree = self._run_again_manifest(job)  # 잡을 만들기 전에 — 없으면 409 source_gone
+        # 잡을 만들기 전에 — 없거나 깨졌으면 409 source_gone. 검사한 바이트를 새 잡에 그대로 쓴다
+        tree, raw = self._run_again_manifest(job)
         body["source"] = {
             "mode": MODE_TREE,
             "repo": src.repo,
@@ -5758,7 +5785,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             return 200, resp  # 같은 키의 활성 실제 실행에 붙었다(지금 규칙) — 올릴 것이 없다
         new_id = int(resp["job_id"])
         try:
-            state = self._run_again_finish(new_id, job_id, tree)
+            state = self._run_again_finish(new_id, raw, tree)
         except ApiError:
             raise
         except Exception as e:  # noqa: BLE001 — 복사 · 마감 중 어떤 오류든 올리다 만 잡을 남기지 않는다
@@ -5776,9 +5803,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         out["state"] = state
         return 200, out
 
-    def _run_again_manifest(self, job: Job) -> Any:
-        """#B 의 `manifest.json` 을 읽고 그 blob 이 모두 서버에 있는지 본다 — 검증된 manifest 를
-        돌려준다. 없거나 읽지 못하거나 blob 이 하나라도 없으면 409 `source_gone`(잡은 만들지
+    def _run_again_manifest(self, job: Job) -> tuple[Any, bytes]:
+        """#B 의 `manifest.json` 을 읽고 그 blob 이 모두 서버에 있는지 본다 — `(검증된 manifest,
+        읽은 바이트)` 를 돌려준다. 새 잡은 그 바이트를 쓴다(원본 폴더를 다시 읽지 않는다).
+        없거나 읽지 못하거나 객체가 아니거나 blob 이 하나라도 없으면 409 `source_gone`(잡은 만들지
         않는다). blob 키의 접두어는 #B 의 manifest 가 적은 `blob_prefix` 다(#B 를 올린 토큰의
         것이다 — 누른 토큰의 것이 아니다)."""
         gone = ApiError(
@@ -5789,13 +5817,14 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         )
         path = self.job_dir(job.id) / "manifest.json"
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
             # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 뒤 줄어든 서버 한도로
             # 다시 재면 멀쩡한 원본이 거절된다
             own_size = sum(int(f["size"]) for f in doc.get("files", []))
             manifest = validate_manifest(doc, max_bytes=own_size)
             prefix = doc.get("blob_prefix") or ""
-        except (OSError, ValueError, KeyError, TypeError, ManifestError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ManifestError):
             raise gone from None
         keys = {prefix + h for h in manifest.unique_hashes}
         have = self.store.have_blobs(keys)
@@ -5807,15 +5836,15 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         if set(keys) - set(have):
             raise gone
         self.store.touch_blobs(have, self.now_fn())  # 이어지는 마감 전에 정리가 지우지 않게
-        return manifest
+        return manifest, raw
 
-    def _run_again_finish(self, new_id: int, origin_id: int, manifest: Any) -> str:
-        """새 잡의 폴더에 #B 의 manifest 를 놓고 업로드를 마감한다 — `receive_manifest` 의 마감과
-        같은 잠금 · 같은 함수다. 반환은 잡의 상태(`queued` · `scheduled`)."""
+    def _run_again_finish(self, new_id: int, raw: bytes, manifest: Any) -> str:
+        """새 잡의 폴더에 #B 의 manifest(검사한 바이트)를 놓고 업로드를 마감한다 —
+        `receive_manifest` 의 마감과 같은 잠금 · 같은 함수다. 반환은 잡의 상태."""
         job_dir = self.job_dir(new_id)
         job_dir.mkdir(parents=True, exist_ok=True)
         tmp = job_dir / f".manifest.{threading.get_ident()}.json.tmp"
-        shutil.copyfile(self.job_dir(origin_id) / "manifest.json", tmp)
+        tmp.write_bytes(raw)
         now = self.now_fn()
         tree = manifest_tree_hash(manifest)
         cached = sum(f.size for f in manifest.files)

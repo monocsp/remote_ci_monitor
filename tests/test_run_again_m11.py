@@ -36,7 +36,7 @@ from test_reuse_submit_m11 import (
     transitions,
     tree_job,
 )
-from test_server_m5n import HOST_C
+from test_server_m5n import HOST_C, M5nServer
 
 srv = base.srv  # 같은 서버 픽스처
 gsrv = base.gsrv  # 진짜 bare 레포를 원격으로 둔 서버
@@ -222,3 +222,185 @@ def test_sh87_an_admin_press_checks_the_blobs_under_the_originals_prefix(tmp_pat
         assert s.claimed(WORKER) == got["job_id"] and started(s, got["job_id"])
     finally:
         s.close()
+
+
+# ── 2라운드 검증의 지적(review-1.md) — 한 지적에 시험 하나 ──────────────────────────────
+
+EXTRA_PRESETS = """
+[[presets]]
+name = "gate-hi"
+priority = "high"
+argv = ["sh", "-c", "echo hi"]
+"""
+
+
+@pytest.fixture
+def srv_x(tmp_path):
+    s = M5nServer(tmp_path, presets=PRESETS + EXTRA_PRESETS)
+    s.reported(WORKER, pool="default", host_key=HOST_C)
+    yield s
+    s.close()
+
+
+def reused_of_preset(srv: Any, tmp_path: Any, preset: str, **kw: Any) -> tuple[Any, int, int]:
+    """`(snap, 원본 A, 재사용 잡 B)` — 기본 풀 워커가 A 를 통과시키고 bob 이 B 로 재사용한다."""
+    snap = snap_of(mktree(tmp_path))
+    a = base.passed_job(srv, snap, preset)
+    b, resp = tree_job(srv, snap, preset, token="bob", label="bob@desk", **kw)
+    assert reused_of(resp)["job_id"] == a, resp
+    return snap, a, b
+
+
+def test_f1_run_again_does_not_cancel_a_newer_queued_job_of_the_same_branch(srv, tmp_path):
+    # MED 1 — 옛 결과를 다시 도는 일이 같은 브랜치의 더 새 대기 잡을 `supersede` 로 치우면 안 된다
+    _snap, _a, b = reused_of_preset(srv, tmp_path, "supp")
+    newer = snap_of(mktree(tmp_path, "newer", "beta\n"))
+    n, _ = tree_job(srv, newer, "supp", token="bob", label="bob@desk")
+    assert srv.store.get_job(n).state == "queued"
+    status, resp = run_again(srv, b, "bob")
+    assert status == 200, resp
+    assert resp["job_id"] != n
+    assert srv.store.get_job(n).state == "queued", "the newer job of the branch was superseded"
+    assert srv.store.get_job(resp["job_id"]).state == "queued"
+
+
+def test_f2_run_again_of_an_any_capable_job_is_not_pinned_to_the_display_pool(srv, tmp_path):
+    # MED 2 — `placement = "any-capable"` 인 잡은 풀에 묶지 않는다: 원본을 통과시킨 다른 풀의
+    # 머신이 집는다
+    linux_worker(srv)
+    snap = snap_of(mktree(tmp_path))
+    a = passed_on(srv, snap, "anywhere", LINUX_WORKER)
+    b, resp = tree_job(srv, snap, "anywhere", token="bob", label="bob@desk")
+    assert reused_of(resp)["job_id"] == a, resp
+    status, got = run_again(srv, b, "bob")
+    assert status == 200, got
+    c = srv.store.get_job(got["job_id"])
+    assert c.placement == "capable", (c.placement, c.pool)
+    assert srv.claimed(LINUX_WORKER) == c.id  # 원본을 통과시킨 그 머신이 다시 집는다
+
+
+def test_f2_a_pool_job_keeps_its_original_pool(srv, tmp_path):
+    _snap, _a, b = reused_tree(srv, tmp_path)
+    got = run_again(srv, b, "bob")[1]
+    assert srv.store.get_job(got["job_id"]).placement == "pool"
+    assert srv.store.get_job(got["job_id"]).pool == "linux"
+
+
+def test_f4_a_priority_above_the_current_default_is_lowered_for_a_non_admin(srv_x, tmp_path):
+    # MED 4 — 프리셋의 기본 우선순위가 그 뒤 낮아졌으면 이어받은 값 때문에 403 이 나면 안 된다
+    _snap, _a, b = reused_of_preset(srv_x, tmp_path, "gate-hi")
+    assert srv_x.store.get_job(b).priority == 1
+    lowered = (PRESETS + EXTRA_PRESETS).replace('priority = "high"\n', "", 1)
+    reload_with(srv_x, lowered)
+    status, got = run_again(srv_x, b, "bob")
+    assert status == 200, got
+    assert srv_x.store.get_job(got["job_id"]).priority == 0
+
+
+def test_f6_run_again_does_not_join_an_uploading_job_that_may_end_as_a_reuse(srv, tmp_path):
+    # LOW 6 — 업로드 중이라 곧 재사용으로 끝날 수 있는 같은 키의 잡에 붙으면 아무것도 돌지 않는다
+    snap, _a, b = reused_tree(srv, tmp_path)
+    status, up = post_job(srv, snap, "gate-pools", token="alice", pool="linux")
+    assert status == 201, up
+    uploading = up["job_id"]
+    got = run_again(srv, b, "bob")[1]
+    assert got["job_id"] != uploading and got.get("joined") is False, got
+    assert srv.store.get_job(got["job_id"]).state == "queued"
+
+
+def test_f8_the_requesters_label_is_carried_over_but_not_to_an_admins_press(srv, tmp_path):
+    # LOW 8 — 요청자 본인이 누르면 이름표(`bob@desk`)를 잇는다
+    _snap, _a, b = reused_tree(srv, tmp_path)
+    got = run_again(srv, b, "bob")[1]
+    new = srv.store.get_job(got["job_id"])
+    assert new.requester.label == "bob@desk"
+    # admin 이 누르면 이름표는 admin 토큰의 이름이다 — 남의 이름표를 달지 않는다
+    srv.store._conn().execute("UPDATE jobs SET state='cancelled' WHERE id=?", (new.id,))
+    got = run_again(srv, b, "admin")[1]
+    assert srv.store.get_job(got["job_id"]).requester.label == "macmini-admin"
+
+
+RETRY_PRESET = """
+[[presets]]
+name = "deploy-retry"
+source_modes = ["git_ref"]
+repo = "app"
+concurrency_group = "deploy"
+reuse = true
+argv = ["sh", "-c", "echo d"]
+[presets.retry]
+on_exit = 75
+"""
+
+
+def test_f7_run_again_keeps_a_retry_false_submission(tmp_path, monkeypatch):
+    # LOW 7 — `retry: false` 로 낸 재사용 잡을 다시 돌려도 반복하지 않는다
+    from gitrepo import build_remote, isolate_git_env
+
+    isolate_git_env(tmp_path, monkeypatch)
+    root = tmp_path / "remote"
+    root.mkdir()
+    remote = build_remote(root)
+    work = tmp_path / "server"
+    work.mkdir()
+    s = M5nServer(work, presets=PRESETS + RETRY_PRESET, repo_url=remote.url)
+    try:
+        s.reported(WORKER, pool="default", host_key=HOST_C)
+        a = passed_git(s, "deploy-retry", "main")
+        status, resp = git_job(s, "deploy-retry", "main", token="bob", retry=False)
+        assert status == 201 and reused_of(resp)["job_id"] == a, resp
+        assert s.store.get_job(resp["job_id"]).retry_disabled is True
+        got = run_again(s, resp["job_id"], "bob")[1]
+        assert s.store.get_job(got["job_id"]).retry_disabled is True
+    finally:
+        s.close()
+
+
+def test_f10_a_manifest_that_is_not_an_object_is_source_gone_and_leaves_no_job(srv, tmp_path):
+    # LOW 10 — 유효한 JSON 이지만 객체가 아닌 manifest 는 500 이 아니라 `source_gone`
+    _snap, _a, b = reused_tree(srv, tmp_path)
+    (srv.app.job_dir(b) / "manifest.json").write_text("[]")
+    jobs = job_count(srv)
+    status, err = run_again(srv, b, "bob")
+    assert status == 409 and err["code"] == "source_gone", err
+    assert job_count(srv) == jobs
+
+
+def test_f5_the_checked_manifest_is_what_the_new_job_gets(srv, tmp_path):
+    # LOW 5 — 검사한 뒤 원본 폴더가 사라져도 새 잡은 검사한 manifest 로 만들어진다
+    # (500 도 취소된 잡도 없다)
+    _snap, _a, b = reused_tree(srv, tmp_path)
+    original = srv.store.touch_blobs
+    gone = srv.app.job_dir(b) / "manifest.json"
+
+    def touch_then_remove(*args: Any, **kw: Any) -> Any:
+        out = original(*args, **kw)
+        gone.unlink()
+        return out
+
+    srv.store.touch_blobs = touch_then_remove  # type: ignore[method-assign]
+    status, resp = run_again(srv, b, "bob")
+    assert status == 200, resp
+    assert srv.store.get_job(resp["job_id"]).state == "queued"
+    assert srv.claimed(LINUX_WORKER) == resp["job_id"]
+
+
+def test_f12_rcm_logs_of_a_reused_job_says_who_may_read_the_original_and_what_to_do(
+    srv, tmp_path, monkeypatch, capsys
+):
+    # 검증 밖의 할 일 — `rcm logs` 가 원본 로그를 읽을 수 있는 사람과 할 일(`--no-reuse`)을 말한다
+    from test_cli_m1 import run
+
+    _snap, a, b = reused_tree(srv, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("RCM_SERVER", f"http://127.0.0.1:{srv.port}")
+    monkeypatch.setenv("RCM_TOKEN", srv.tokens["bob"])
+    for var in ("XDG_CONFIG_HOME", "RCM_LABEL", "RCM_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    code, _out, err = run(capsys, ["logs", str(b)])
+    assert code != 0
+    assert f"#{a}" in err and "admin" in err and "--no-reuse" in err, err
+    # 안내가 끝줄(기존 시험이 잠근 한 줄) 앞에 온다
+    assert err.strip().endswith(f"job #{b} reused #{a}'s result; its log is job #{a}'s")

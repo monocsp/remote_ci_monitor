@@ -3491,6 +3491,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
         if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
             # 돌지 않은 재사용 잡 — 로그는 원본 잡의 것이다(M11 결정 634). 종료 코드는 「로그 없음」
             was = origin["job_id"]
+            # 원본 로그는 그 잡을 낸 사람과 admin 만 읽는다 — 직접 로그를 보려면 다시 돌린다
+            _err(
+                f"job #{was}'s log can be read by whoever submitted #{was} and by admins; "
+                "to get a log of your own, run it again with --no-reuse "
+                "(or press Run again on the web page)"
+            )
             _err(f"job #{args.job} reused #{was}'s result; its log is job #{was}'s")
             return USAGE_EXIT
         return _client_fail(client, "logs failed", e)
