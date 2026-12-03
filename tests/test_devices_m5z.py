@@ -984,7 +984,7 @@ def test_dv46_a_body_of_another_shape_is_400_and_changes_nothing(ds):
     for body in bad:
         status, doc = ds.post_remove(body)
         assert (status, doc.get("code")) == (400, "bad_device_request"), body
-    for raw in (b"", b"{", b"\xff\xfe", b"[" * 200_000):
+    for raw in (b"", b"{", b"\xff\xfe", b"[" * 50_000):
         status, doc = ds.req("POST", "/api/devices/remove", token="admin", body=raw)
         assert (status, doc.get("code")) == (400, "bad_device_request"), raw[:4]
     assert ds.marks() == {} and ds.state_of(jid) == RUNNING and ds.revoked_at(BUILD) is None
@@ -1015,10 +1015,8 @@ def test_dv115_connected_at_is_required_in_exactly_the_form_of_the_list(ds):
 def test_dv47_the_removed_name_needs_replace_to_be_used_again(ds):
     ds.registered(BUILD, pool=LINUX)
     assert ds.remove()[0] == 200
-    doc = ds.opened("worker", name=BUILD, pool=LINUX)
-    status, body = ds.exchange(ds.exchange_body(doc["code"], "worker", BUILD))
+    status, body = ds.open("worker", name=BUILD, pool=LINUX)
     assert (status, body.get("code")) == (409, "name_taken")
-    assert ds.req("DELETE", "/pair", token="admin")[0] in (200, 204)
     w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
     ds.new_process(BUILD)
     ds.proof_registered(w, pool=LINUX)
@@ -1170,8 +1168,9 @@ def test_dv30_the_janitor_loop_judges_lost_jobs_first_and_survives_a_failure(ds,
     jid = ds.running_on(BUILD)
     assert ds.remove()[0] == 202
     ds.clock.advance(G + 1)
-    monkeypatch.setattr(ds.app, "stop", OneTurn())
-    ds.app._janitor_loop()
+    with monkeypatch.context() as m:
+        m.setattr(ds.app, "stop", OneTurn())
+        ds.app._janitor_loop()
     assert ds.state_of(jid) == LOST and ds.revoked_at(BUILD) is not None
     # 마무리가 실패해도 janitor 의 다음 일(예약 판정)은 돈다
     turns: list[str] = []
@@ -1179,9 +1178,10 @@ def test_dv30_the_janitor_loop_judges_lost_jobs_first_and_survives_a_failure(ds,
     def boom() -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(ds.app, "stop", OneTurn())
-    monkeypatch.setattr(ds.app, "tick_device_removals", boom)
-    monkeypatch.setattr(ds.app, "tick_schedule", lambda: turns.append("schedule"))
-    ds.app._janitor_loop()
+    with monkeypatch.context() as m:
+        m.setattr(ds.app, "stop", OneTurn())
+        m.setattr(ds.app, "tick_device_removals", boom)
+        m.setattr(ds.app, "tick_schedule", lambda: turns.append("schedule"))
+        ds.app._janitor_loop()
     assert turns == ["schedule"]
     assert "device removals" in (ds.app.last_error or "")

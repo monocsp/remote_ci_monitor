@@ -1,7 +1,12 @@
-"""연결된 기기의 목록(`GET /api/devices`) — docs/m5z-workplan.md §4.1 · §4.2.
+"""연결된 기기의 목록과 삭제 — `GET /api/devices` · `POST /api/devices/remove`
+(docs/m5z-workplan.md §4.1~§4.7).
 
 `App` 이 이 믹스인을 상속한다. 줄 하나는 토큰 하나다. 토큰 표와 `workers` 표를 합치고 그 기기에 맡긴
-작업과 열린 홀드를 붙인다. 관리자만 읽는다(라우트가 본다).
+작업과 열린 홀드를 붙인다. 두 라우트 모두 관리자만 쓴다(라우트가 본다).
+
+삭제는 두 걸음이다. 요청이 삭제 표시를 쓰고 작업을 취소하면, 작업이 모두 닫힌 뒤에 마무리가 토큰을
+폐기하고 행을 지운다. 마무리는 요청 안에서 한 번 하고 그 뒤로는 janitor 가 5초마다 한다. 표시가 DB
+에 있으므로 서버가 다시 떠도 이어진다.
 
 읽다가 난 오류는 삼키지 않는다. 빈 목록은 「연결된 기기가 없다」는 뜻이라 모르는 것을 그렇게 적으면
 안 된다(PLAN.md 「fail-open 금지」). 라우트가 5xx 를 낸다.
@@ -10,7 +15,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -27,16 +32,64 @@ from remote_ci_monitor.core.model import (
     Job,
 )
 from remote_ci_monitor.core.status import iso
-from remote_ci_monitor.store import TokenInfo, WorkerRow
+from remote_ci_monitor.store import (
+    REMOVAL_CHANGED,
+    REMOVAL_DONE,
+    REMOVAL_GONE,
+    REMOVAL_REVOKED,
+    REMOVAL_RUNNING,
+    REMOVAL_STALE,
+    REMOVAL_WAITING,
+    RemovalStep,
+    TokenInfo,
+    WorkerRow,
+)
 
 if TYPE_CHECKING:
+    import threading
+
     from remote_ci_monitor.config import ServerConfig
     from remote_ci_monitor.store import Store
+
+#: 삭제 본문의 키 — 셋 모두 있어야 하고 다른 키는 받지 않는다
+REMOVAL_KEYS = frozenset({"name", "connected_at", "jobs"})
+BAD_REQUEST = "bad_device_request"
+NO_SUCH_DEVICE = "no_such_device"
+DEVICE_CHANGED = "device_changed"
 
 #: 응답 `v` — 두 라우트가 함께 쓴다
 DEVICES_VERSION = 1
 #: 아직 끝나지 않은 작업. 예약(`scheduled`)은 활성 집합 밖이라 따로 더한다
 UNFINISHED_STATES = BUSY_STATES | WAITING_STATES | SCHEDULED_STATES
+
+
+def _api_error(status: int, message: str, **extra: Any) -> Exception:
+    from remote_ci_monitor.server import ApiError  # 순환 import 를 피한다
+
+    return ApiError(status, message, **extra)
+
+
+def _removal_body(body: Any) -> tuple[str, str, list[int]]:
+    """삭제 본문 → (이름, connected_at, 작업 번호들). 다른 모양이면 400(§4.3)."""
+    bad = _api_error(
+        400,
+        "the body must be {name, connected_at, jobs} as the device list shows them",
+        code=BAD_REQUEST,
+    )
+    if not isinstance(body, dict) or set(body) != REMOVAL_KEYS:
+        raise bad
+    name, connected_at, jobs = body["name"], body["connected_at"], body["jobs"]
+    if not isinstance(name, str) or not name:
+        raise bad
+    try:
+        name.encode("utf-8")  # 짝 없는 서로게이트는 DB 에 물을 수 없다
+    except UnicodeEncodeError:
+        raise bad from None
+    if not core.is_connected_at(connected_at):  # mutcheck: device-removal-token-optional
+        raise bad
+    if not isinstance(jobs, list) or any(type(j) is not int for j in jobs):
+        raise bad
+    return name, connected_at, jobs
 
 
 @dataclass(frozen=True)
@@ -58,6 +111,7 @@ class DevicesMixin:
     if TYPE_CHECKING:
         store: Store
         config: ServerConfig
+        wake: threading.Event
 
         def now_fn(self) -> datetime: ...
         def mono_fn(self) -> float: ...
@@ -66,6 +120,11 @@ class DevicesMixin:
         def session_heard(self, row: WorkerRow, session: str | None, now: datetime) -> bool: ...
         def hold_of(self, lane: int, worker: str | None, now: datetime) -> Any: ...
         def _has_local_lanes(self) -> bool: ...
+        def forget_report(self, worker: str) -> None: ...
+        def log(self, msg: str) -> None: ...
+        def record_error(self, msg: str, *, detail: str | None = None) -> None: ...
+        def _publish_job(self, job: Job | None, job_id: int) -> None: ...
+        def _publish_server(self) -> None: ...
 
     # ── 목록 ────────────────────────────────────────────────────────────────
 
@@ -223,6 +282,142 @@ class DevicesMixin:
             return None
         # 올림 — 화면이 말한 초보다 늦게 닫히지 않는다. 부동소수 찌꺼기는 먼저 깎는다
         return max(0, math.ceil(round(max(left), 3)))
+
+    # ── 삭제 ────────────────────────────────────────────────────────────────
+
+    def remove_device(
+        self, read_body: Callable[[], Any], admin: TokenInfo
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /api/devices/remove` — (HTTP 상태, 본문). 관리자인지는 라우트가 먼저 봤다(§4.3)."""
+        name, connected_at, shown = _removal_body(self._read_removal(read_body))
+        now = self.now_fn()
+        begun = self.store.begin_device_removal(
+            name,
+            connected_at=connected_at,
+            shown=shown,
+            by=admin.name,
+            now=now,
+            grace_seconds=self.config.server.grace_seconds,
+        )
+        if begun.outcome == REMOVAL_GONE:
+            raise _api_error(404, "no such device", code=NO_SUCH_DEVICE)
+        if begun.outcome == REMOVAL_CHANGED:
+            raise self._device_changed(name, now)
+        if begun.outcome == REMOVAL_RUNNING:
+            return 202, self._removing(name, begun.busy, ())
+        # 보통의 취소가 하는 발행이다(F42). 마무리를 기다리지 않는다
+        self._publish_removal((*begun.cancelled, *begun.stopping))
+        if begun.outcome == REMOVAL_REVOKED:
+            self.log(f"device {name}: removed by {admin.name} (client token revoked)")
+            return 200, self._removed(name, ())
+        jobs = ", ".join(f"#{i}" for i in begun.busy) or "none"
+        self.log(f"device {name}: removal started by {admin.name}, running jobs: {jobs}")
+        done = self._finish_removal(name)
+        if done is not None and self._is_removed(name, connected_at, done):
+            return 200, self._removed(name, (*begun.cancelled, *done.cancelled))
+        # 못 끝냈거나(janitor 가 다시 한다) 기다리는 작업이 있다
+        return 202, self._removing(name, begun.busy, begun.cancelled)
+
+    @staticmethod
+    def _read_removal(read_body: Callable[[], Any]) -> Any:
+        """본문을 읽는다. JSON 이 아닌 글과 너무 깊은 글도 「본문이 이 모양이 아니다」다(400)."""
+        from remote_ci_monitor.server import ApiError  # 순환 import 를 피한다
+
+        try:
+            return read_body()
+        except RecursionError:
+            raise _api_error(400, "body is not valid JSON", code=BAD_REQUEST) from None
+        except ApiError as e:
+            if e.status != 400:
+                raise
+            raise _api_error(400, e.message, code=BAD_REQUEST) from None
+
+    def _device_changed(self, name: str, now: datetime) -> Exception:
+        """409 — 화면이 새 줄로 다시 묻게 지금 값을 싣는다. 그사이 줄이 없어졌으면 404 다."""
+        row = next((r for r in self._device_rows(now) if r["name"] == name), None)
+        if row is None:
+            return _api_error(404, "no such device", code=NO_SUCH_DEVICE)
+        message = "the device changed since it was shown, nothing was removed"
+        return _api_error(409, message, code=DEVICE_CHANGED, device=row)
+
+    @staticmethod
+    def _removed(name: str, cancelled: Iterable[int]) -> dict[str, Any]:
+        return {
+            "v": DEVICES_VERSION,
+            "name": name,
+            "state": "removed",
+            "cancelled": sorted(cancelled),
+        }
+
+    @staticmethod
+    def _removing(name: str, busy: Iterable[int], cancelled: Iterable[int]) -> dict[str, Any]:
+        return {
+            "v": DEVICES_VERSION,
+            "name": name,
+            "state": "removing",
+            "cancelling": sorted(busy),
+            "cancelled": sorted(cancelled),
+        }
+
+    def _is_removed(self, name: str, connected_at: str, done: RemovalStep) -> bool:
+        """이 요청의 토큰이 폐기됐나. 요청과 마무리 사이에 janitor 가 먼저 끝냈을 수 있다."""
+        if done.outcome in (REMOVAL_DONE, REMOVAL_WAITING):
+            return done.outcome == REMOVAL_DONE
+        token = self.store.token_row(name)
+        if token is None:
+            return True
+        same = core.connected_at_text(token.created_at) == connected_at
+        return same and token.revoked_at is not None
+
+    def _publish_removal(self, job_ids: Iterable[int]) -> None:
+        changed = list(job_ids)
+        for job_id in changed:
+            self._publish_job(None, job_id)  # mutcheck: device-removal-not-published
+        if changed:
+            self.wake.set()
+
+    def _finish_removal(self, name: str) -> RemovalStep | None:
+        """마무리를 한 번 시도한다. 실패하면 적고 None 이다. 표시가 남아 다음 차례가 다시 한다."""
+        from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
+
+        try:
+            done = self.store.finish_device_removal(name, self.now_fn)
+        except Exception as e:  # noqa: BLE001 — 한 기기의 실패가 다른 기기와 janitor 를 막지 않는다
+            self.record_error(f"device removal: {type(e).__name__}", detail=_safe(f"{name}: {e}"))
+            return None
+        if done.outcome == REMOVAL_STALE:
+            self.log(f"device {name}: connected again during its removal, the removal was dropped")
+        if done.outcome == REMOVAL_DONE:
+            self._forget_device_memory(name)
+            self._publish_removal(done.cancelled)
+            self._publish_server()
+            self.log(f"device {name}: removed")
+        return done
+
+    def _forget_device_memory(self, name: str) -> None:
+        """지운 기기가 메모리에 남긴 것 — 같은 이름의 다음 기기가 이어받지 않게 치운다(§4.6).
+
+        마무리와 이 줄 사이에 같은 이름이 다시 등록했으면 남은 것은 새 기기의 것이다."""
+        if self.store.get_worker(name) is not None:
+            return
+        self.forget_report(name)
+        with self._cap_lock:  # type: ignore[attr-defined]
+            self._host_facts.pop(name, None)  # type: ignore[attr-defined]
+            self._worker_impls.pop(name, None)  # type: ignore[attr-defined]
+        with self._remote_lock:  # type: ignore[attr-defined]
+            self._worker_samples.pop(name, None)  # type: ignore[attr-defined]
+            self._register_addrs.pop(name, None)  # type: ignore[attr-defined]
+
+    def tick_device_removals(self) -> list[str]:
+        """janitor(5초) — 남은 삭제를 하나씩 마무리해 본다. 끝낸 이름을 돌려준다.
+
+        `mark_lost_workers` 다음에 돈다. 그래야 유예가 끝난 작업이 닫힌 그 차례에 삭제도 끝난다."""
+        gone = []
+        for name in self.store.removal_marks():
+            done = self._finish_removal(name)
+            if done is not None and done.outcome == REMOVAL_DONE:
+                gone.append(name)
+        return gone
 
 
 __all__ = ["DEVICES_VERSION", "DevicesMixin"]

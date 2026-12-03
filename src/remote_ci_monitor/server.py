@@ -898,6 +898,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"worker janitor: {type(e).__name__}: {_safe(str(e))}")
             try:
+                # 유예 판정 다음이다 — 방금 닫힌 작업의 기기가 같은 차례에 지워진다(M5z §4.6)
+                self.tick_device_removals()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"device removals: {type(e).__name__}: {_safe(str(e))}")
+            try:
                 self.tick_schedule()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"schedule: {type(e).__name__}: {_safe(str(e))}")
@@ -6240,11 +6245,15 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             authenticated = reader is not None and reader.kind != TOKEN_WORKER
             self._send_json(200, self.app.machines_doc(authenticated=authenticated))
             return
-        if path == "/api/devices":
-            # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 읽는다(M5z)
-            self._only(method, "GET")
-            self.app.require_admin(self._token())
-            self._send_json(200, self.app.devices_doc())
+        if path in ("/api/devices", "/api/devices/remove"):
+            # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 받는다(M5z).
+            # 메서드 → 관리자 → 본문 순서다
+            self._only(method, "GET" if path == "/api/devices" else "POST")
+            t = self.app.require_admin(self._token())  # mutcheck: devices-route-without-admin
+            if path == "/api/devices":
+                self._send_json(200, self.app.devices_doc())
+            else:
+                self._send_json(*self.app.remove_device(self._json_body, t))
             return
         m = _RECHECK_RE.match(path)
         if m:

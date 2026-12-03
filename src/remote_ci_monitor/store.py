@@ -80,6 +80,7 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.outcome import dump_args, load_args
 from remote_ci_monitor.core.progress import KIND_ACTION, Marker, action_of, chain_action
 from remote_ci_monitor.core.retention import BlobInfo, BundleInfo
+from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
 
 #: 실패 대장 창(`failure_stats`)에서 빼는 요약 코드 — 프로세스가 뜨기 **전**에 서버가 닫은 잡
@@ -1034,6 +1035,28 @@ class SessionOpened:
     legacy: list[int]
     released: list[int]
     fenced: list[str]
+
+
+#: 기기 삭제 요청 · 마무리의 결과(M5z §4.3 · §4.6)
+REMOVAL_GONE = "gone"  # 지울 수 있는 기기가 아니다(없음 · 관리자 · 드라이버 · 이미 지움)
+REMOVAL_CHANGED = "changed"  # 관리자가 본 것과 다르다 — 아무것도 바꾸지 않았다
+REMOVAL_REVOKED = "revoked"  # client 를 폐기했다
+REMOVAL_STARTED = "started"  # 삭제 표시를 썼다
+REMOVAL_RUNNING = "running"  # 같은 토큰의 삭제가 이미 돌고 있다
+REMOVAL_NONE = "none"  # 표시가 없다
+REMOVAL_STALE = "stale"  # 옛 토큰의 표시였다 — 표시만 지웠다
+REMOVAL_WAITING = "waiting"  # 도는 작업이 남았다
+REMOVAL_DONE = "done"  # 토큰을 폐기하고 행을 지웠다
+
+
+@dataclass(frozen=True)
+class RemovalStep:
+    """삭제 요청이나 마무리의 트랜잭션 하나가 한 일. 번호는 모두 오름차순이다."""
+
+    outcome: str
+    cancelled: tuple[int, ...] = ()  # 이 트랜잭션이 닫은 지정 대기 작업
+    stopping: tuple[int, ...] = ()  # 이 트랜잭션이 `cancelling` 으로 바꾼 작업
+    busy: tuple[int, ...] = ()  # 아직 닫히지 않은 그 기기의 작업
 
 
 def _ts(dt: datetime | None) -> float | None:
@@ -3500,6 +3523,9 @@ class Store:
             if conn.execute(_PAUSED_SQL).fetchone() is not None:
                 conn.execute("COMMIT")
                 return None
+            if worker_name is not None and self._claim_blocked(conn, worker_name, session_id):
+                conn.execute("COMMIT")
+                return None
             if session_id is not None:
                 # 같은 트랜잭션에서 세션을 다시 본다 — 펜싱된 세션이 집은 잡은 받을 사람이 없다
                 fenced = conn.execute(
@@ -3611,6 +3637,23 @@ class Store:
             # `running` 으로 남고 재시작이 표식 잡의 그룹을 거짓으로 홀드한다(P3 3라운드 LOW)
             e.claimed_job_id = job_id  # type: ignore[attr-defined]  # mutcheck: claim-id-lost
             raise
+
+    def _claim_blocked(
+        self, conn: sqlite3.Connection, worker_name: str, session_id: str | None
+    ) -> bool:
+        """지우는 중이거나 이미 지운 기기인가(M5z 결정 505) — claim 의 트랜잭션 안에서 본다.
+
+        옛 토큰의 표시는 막지 않는다. 교체로 다시 짝지은 기기는 janitor 를 기다리지 않는다.
+        세션이 있는데 `workers` 행이 없으면 인증을 지난 뒤에 그 기기가 지워진 것이다."""
+        raw = self._removal_mark(conn, worker_name)
+        if raw is not None:
+            token = self.token_row(worker_name)
+            created = token.created_at if token is not None else None
+            blocked = device_rules.live_mark(raw, created) is not None
+            if blocked:  # mutcheck: claim-ignores-removal
+                return True
+        # mutcheck: claim-without-worker-row
+        return session_id is not None and self.get_worker(worker_name) is None
 
     def _effective_jobs_sql(self) -> tuple[str, list[Any]]:
         """잡 표에 유효 그룹 `eg` · 범위 `es` 를 붙인 파생 표(M5t-b 결정 330 · RL48).
@@ -5720,6 +5763,157 @@ class Store:
             (len(prefix), prefix),
         )
         return {r["key"][len(prefix) :]: r["value"] for r in rows}
+
+    @staticmethod
+    def _removal_mark(conn: sqlite3.Connection, name: str) -> str | None:
+        row = conn.execute(
+            "SELECT value FROM server_state WHERE key=?", (device_rules.removal_key(name),)
+        ).fetchone()
+        return row["value"] if row is not None else None
+
+    @staticmethod
+    def _device_jobs(
+        conn: sqlite3.Connection, name: str
+    ) -> tuple[list[tuple[int, str]], list[int]]:
+        """그 기기가 쥔 작업(번호, 상태)과 그 기기를 지정한 대기 작업의 번호."""
+        busy = sorted(BUSY_STATES)
+        held = conn.execute(
+            f"SELECT id, state FROM jobs WHERE worker_name=? "
+            f"AND state IN ({','.join('?' * len(busy))}) ORDER BY id",
+            (name, *busy),
+        ).fetchall()
+        pending = sorted(WAITING_STATES | SCHEDULED_STATES)
+        named = conn.execute(
+            f"SELECT id FROM jobs WHERE target_worker=? "
+            f"AND state IN ({','.join('?' * len(pending))}) ORDER BY id",
+            (name, *pending),
+        ).fetchall()
+        return [(int(r["id"]), r["state"]) for r in held], [int(r["id"]) for r in named]
+
+    def _cancel_targeted_tx(
+        self, conn: sqlite3.Connection, job_ids: Iterable[int], by: str | None, ts: float
+    ) -> None:
+        """지정 대기 작업을 닫는다 — `request_cancel` 이 대기 작업에 쓰는 칸과 같다."""
+        for job_id in job_ids:
+            self._set_state(
+                conn,
+                job_id,
+                CANCELLED,
+                ts,
+                finished_at=ts,
+                cancelled_by=by,
+                **_outcome("cancelled_before_start"),
+            )
+
+    def begin_device_removal(
+        self,
+        name: str,
+        *,
+        connected_at: str,
+        shown: Iterable[int],
+        by: str,
+        now: datetime,
+        grace_seconds: float,
+    ) -> RemovalStep:
+        """기기 삭제의 시작 — **한 트랜잭션**(M5z §4.3 · 결정 503 · 504 · 512).
+
+        `connected_at` 과 `shown` 은 관리자가 다이얼로그에서 본 것이다. 그사이 다시 연결했거나 보여
+        주지 않은 작업이 생겼으면 아무것도 바꾸지 않는다. client 는 여기서 폐기하고 끝난다. 워커는
+        삭제 표시를 쓰고 작업을 취소한다. 토큰은 작업이 닫힌 뒤 `finish_device_removal` 이 폐기한다.
+        먼저 폐기하면 워커의 heartbeat 가 401 이라 취소를 듣지 못한다."""
+        conn = self._conn()
+        ts = _ts(now)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            token = self.token_row(name)
+            if token is None or not device_rules.is_listed(
+                name,
+                token.kind,
+                revoked=token.revoked_at is not None,
+                registered=self.get_worker(name) is not None,
+            ):
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_GONE)
+            # 표시보다 먼저 견준다. 이 글이 다르면 관리자가 본 기기가 아니다(F41)
+            seen = device_rules.connected_at_text(token.created_at)
+            if connected_at != seen:  # mutcheck: device-removal-ignores-token
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_CHANGED)
+            held, named = self._device_jobs(conn, name)
+            busy = tuple(job_id for job_id, _state in held)
+            raw = self._removal_mark(conn, name)
+            running = device_rules.live_mark(raw, token.created_at) is not None
+            if running:  # mutcheck: device-removal-keeps-stale-mark
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_RUNNING, busy=busy)
+            unseen = {*busy, *named} - set(shown)
+            if unseen:  # mutcheck: device-removal-ignores-new-job
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_CHANGED)
+            if token.kind == TOKEN_CLIENT:  # mutcheck: device-removal-client-marked
+                self.revoke_token(name, now)
+                conn.execute("COMMIT")
+                return RemovalStep(REMOVAL_REVOKED)
+            mark = {"by": by, "at": iso(now), "created_at": seen}
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (device_rules.removal_key(name), json.dumps(mark)),
+            )
+            self._cancel_targeted_tx(conn, named, by, ts)
+            stopping = tuple(job_id for job_id, state in held if state == RUNNING)
+            for job_id in stopping:
+                self._set_state(
+                    conn,
+                    job_id,
+                    CANCELLING,
+                    ts,
+                    cancel_requested_at=ts,
+                    cancel_by=by,
+                    cancel_kill_at=ts + grace_seconds,
+                )
+            conn.execute("COMMIT")
+            return RemovalStep(REMOVAL_STARTED, tuple(named), stopping, busy)
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def finish_device_removal(self, name: str, now_fn: Callable[[], datetime]) -> RemovalStep:
+        """기기 삭제의 마무리 — **한 트랜잭션**(M5z §4.6 · 결정 506 · 507).
+
+        그 기기의 작업이 모두 닫혔을 때만 토큰을 폐기하고 `workers` · `worker_sessions` 행을 지운다.
+        중간에 실패하면 통째로 되돌아가고 표시가 남아 다음 차례가 다시 한다. 시각은 트랜잭션
+        안에서 읽는다. 밖에서 읽으면 폐기한 때가 작업이 끝난 때보다 이를 수 있다."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            raw = self._removal_mark(conn, name)
+            if raw is None:
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_NONE)
+            key = device_rules.removal_key(name)
+            token = self.token_row(name)
+            created = token.created_at if token is not None else None
+            mark = device_rules.live_mark(raw, created)  # mutcheck: device-removal-kills-new-token
+            if mark is None:
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+                conn.execute("COMMIT")
+                return RemovalStep(REMOVAL_STALE)
+            held, named = self._device_jobs(conn, name)
+            if held:  # mutcheck: device-removal-before-jobs-end
+                conn.execute("ROLLBACK")
+                return RemovalStep(REMOVAL_WAITING, busy=tuple(job_id for job_id, _s in held))
+            now = now_fn()
+            # mutcheck: device-removal-targeted-left
+            self._cancel_targeted_tx(conn, named, mark.get("by"), _ts(now))
+            self.revoke_token(name, now)  # 이미 폐기됐으면 첫 시각을 지킨다
+            conn.execute("DELETE FROM workers WHERE name=?", (name,))
+            conn.execute("DELETE FROM worker_sessions WHERE worker_name=?", (name,))
+            conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+            conn.execute("COMMIT")
+            return RemovalStep(REMOVAL_DONE, cancelled=tuple(named))
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     # ── 서버 상태 ────────────────────────────────────────────────────────────
 
