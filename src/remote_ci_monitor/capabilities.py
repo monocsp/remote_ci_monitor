@@ -456,6 +456,10 @@ class CapabilitiesMixin:
         report = self.report_of(LOCAL)
         if report is None:
             return {}
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 보고의 세대가 아직 같다 — 프로브는 이미 새 설정의
+        # 것이라 옛 값을 기준으로 내줄 수 없다(`_fingerprint_of` 와 같은 규칙)
+        if self._config_settling:  # mutcheck: local-ref-ignores-settling
+            return {}
         if report.generation != self.generation:  # mutcheck: local-ref-ignores-generation
             return {}
         return {

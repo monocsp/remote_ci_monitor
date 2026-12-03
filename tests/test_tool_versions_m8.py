@@ -130,6 +130,18 @@ def test_in16_a_local_report_of_an_older_generation_gives_no_reference(coord):
     assert coord.app.local_references() == {PROBE: REF}
 
 
+def test_in16_no_reference_while_the_new_config_is_being_settled(coord):
+    # IN16 — 새 설정을 꽂고 세대를 올리기 전의 틈: 보고의 세대는 아직 같지만 프로브는 이미 새
+    # 설정의 것이다. 옛 설정의 값을 새 프로브의 기준으로 내주지 않는다(`_fingerprint_of` 와 같다)
+    assert coord.app.local_references() == {PROBE: REF}
+    coord.app._config_settling = True
+    try:
+        assert coord.app.local_references() == {}
+    finally:
+        coord.app._config_settling = False
+    assert coord.app.local_references() == {PROBE: REF}
+
+
 def test_in17_a_coordinator_without_local_lanes_has_no_reference(tmp_path, monkeypatch):
     # IN17 — 레인 0: 서버가 스스로 재지 않으므로 모든 프로브의 reference 는 null 이다
     monkeypatch.setattr(m5n, "HEAD", m5n.HEAD.replace("lanes = 1", "lanes = 0"))
