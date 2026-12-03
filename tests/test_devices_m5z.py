@@ -32,11 +32,12 @@ from remote_ci_monitor.core.model import (
     SUCCEEDED,
     UPLOADING,
     Requester,
+    RetryPolicy,
     Source,
 )
 from remote_ci_monitor.events import KIND_JOB_CHANGED, KIND_JOB_FINISHED
 from remote_ci_monitor.release_driver import TOKEN_PREFIX
-from remote_ci_monitor.server import App, make_server
+from remote_ci_monitor.server import ApiError, App, make_server
 from remote_ci_monitor.store import Store
 from test_cli_m5b4 import check, env, home  # noqa: F401 — 픽스처도 들여온다
 from test_cli_m5b4 import row as check_row
@@ -45,6 +46,7 @@ from test_pairing_server import fresh_pair_id, want_reject
 from test_server import sh
 from test_worker_api import GRACE, HEARTBEAT, SAMPLE, T0, TIMEOUT
 from test_worker_lost import drain
+from test_worker_selfstop_m5tb import _reload_with
 
 G = 600  # 설정이 없을 때의 끊김 유예(초)
 BUILD = "build-01"
@@ -126,6 +128,7 @@ class DeviceServer(PoolServer):
         target: str | None = None,
         placement: str = PLACEMENT_POOL,
         by: str = "alice-laptop",
+        retry: RetryPolicy | None = None,
     ) -> int:
         """저장소에 바로 넣는 대기 잡 — 지정 · any-capable · 예약처럼 제출 길이 긴 모양을 만든다."""
         job = self.store.create_job(
@@ -143,6 +146,7 @@ class DeviceServer(PoolServer):
             placement=placement,
             target_worker=target,
             not_before=self.clock.now + timedelta(days=2) if state == SCHEDULED else None,
+            retry=retry,
         )
         return job.id
 
@@ -1680,3 +1684,113 @@ def test_edge6_a_removal_that_keeps_failing_is_logged_once_per_cause(ds):
     break_with("bang")
     assert ds.remove()[0] == 202
     assert len(said()) == 3
+
+
+# ── 처음부터 맞던 동작을 잠근다 (PR #357 의 엣지 점검) ───────────────────────
+
+
+def test_edge8_a_worker_that_never_returns_after_a_restart_is_removed_when_its_grace_ends(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    ds.clock.advance(100)
+    ds.reboot()
+    ds.clock.advance(G)  # 유예는 기동한 때부터 다시 센다(결정 266)
+    ds.tick()
+    assert ds.device()["state"] == "removing" and ds.state_of(jid) == CANCELLING
+    ds.clock.advance(1)
+    ds.tick()
+    job = ds.store.get_job(jid)
+    assert (job.state, job.summary_code) == (LOST, "worker_unreachable")
+    assert ds.revoked_at(BUILD) == ds.clock.now and BUILD not in ds.devices()
+
+
+def test_edge8_a_job_that_succeeds_after_the_cancel_went_out_keeps_its_result(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    assert ds.heartbeat(BUILD, jobs=[jid])[1]["cancel"] == [jid]
+    assert ds.finish(BUILD, jid, "succeeded", exit_code=0)[0] == 200
+    ds.tick()
+    assert ds.state_of(jid) == SUCCEEDED
+    assert ds.revoked_at(BUILD) is not None and BUILD not in ds.devices()
+
+
+def test_edge8_a_job_with_a_retry_policy_gets_no_next_attempt_on_the_device(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.put(target=BUILD, retry=RetryPolicy(75, 60, 3))
+    assert ds.claimed(BUILD) == jid
+    assert ds.remove()[0] == 202
+    assert ds.finish(BUILD, jid, "failed", exit_code=75)[0] == 200
+    assert ds.state_of(jid) == CANCELLED
+    ds.tick()
+    assert BUILD not in ds.devices()
+    assert job_rows(ds) == 1  # 다음 시도를 만들지 않았다
+
+
+def test_edge8_a_next_attempt_that_already_waits_for_the_device_is_closed_with_it(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.put(target=BUILD, retry=RetryPolicy(75, 60, 3))
+    assert ds.claimed(BUILD) == jid
+    assert ds.finish(BUILD, jid, "failed", exit_code=75)[0] == 200
+    (nxt,) = [j["id"] for j in ds.device()["targeted"]]
+    status, body = ds.remove()
+    assert (status, body["cancelled"]) == (200, [nxt])
+    assert ds.state_of(nxt) == CANCELLED and job_rows(ds) == 2
+
+
+def test_edge8_a_removal_goes_through_while_the_server_is_paused(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    waiting = ds.put()
+    assert ds.req("POST", "/pause", token="admin", json_body={})[0] == 200
+    assert ds.remove()[0] == 202
+    assert ds.heartbeat(BUILD, jobs=[jid])[1]["cancel"] == [jid]
+    assert ds.finish(BUILD, jid, "cancelled")[0] == 200
+    ds.tick()
+    assert ds.state_of(jid) == CANCELLED and BUILD not in ds.devices()
+    assert ds.store.get_paused() is not None and ds.state_of(waiting) == QUEUED
+
+
+def test_edge8_a_revoked_worker_with_a_running_job_is_removed_when_the_grace_ends(ds):
+    """토큰이 먼저 폐기돼 취소가 닿지 않는다. 폐기 시각은 처음 것을 지킨다."""
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.store.revoke_token(BUILD, ds.clock.now)
+    ds.clock.advance(30)
+    assert ds.device()["closes_in_seconds"] == G - 30
+    status, body = ds.remove()
+    assert (status, body["cancelling"]) == (202, [jid])
+    assert ds.device()["state"] == "removing"
+    ds.clock.advance(G - 30)
+    ds.tick()
+    assert ds.state_of(jid) == CANCELLING and BUILD in ds.devices()
+    ds.clock.advance(1)
+    ds.tick()
+    assert ds.state_of(jid) == LOST and BUILD not in ds.devices()
+    assert ds.revoked_at(BUILD) == T0
+
+
+def test_edge8_a_reload_that_only_changes_the_grace_is_refused_and_keeps_the_promise(
+    ds, monkeypatch
+):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    ds.clock.advance(TIMEOUT + 1)
+    assert ds.remove()[0] == 202
+    promised = ds.device()["closes_in_seconds"]
+    assert promised == G - (TIMEOUT + 1)
+
+    def edit(fresh: Any) -> None:
+        fresh.server.disconnect_grace_seconds = 300
+
+    with pytest.raises(ApiError) as e:
+        _reload_with(ds, monkeypatch, edit)
+    assert e.value.status == 409
+    assert ds.device()["closes_in_seconds"] == promised
+    ds.clock.advance(promised)
+    ds.tick()
+    assert ds.state_of(jid) == CANCELLING
+    ds.clock.advance(1)
+    ds.tick()
+    assert ds.state_of(jid) == LOST and BUILD not in ds.devices()
