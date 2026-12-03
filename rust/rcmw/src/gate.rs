@@ -288,7 +288,9 @@ impl Gate {
             return Err("pair_secret is malformed".to_string());
         };
         let server = base_url(server);
-        let base = Base::parse(&server)?;
+        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
+        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
+        let base = Base::parse(&server).map_err(|e| e.replace(&server, &pairing::redact_userinfo(&server)))?;
         let resolve: Resolver = opts.resolve.unwrap_or_else(|| Arc::new(resolve_addresses));
         Ok(Arc::new(Gate {
             pair_id,
@@ -845,6 +847,19 @@ mod tests {
         assert!(matches!(err, GateError::Closed(_)), "{err:?}");
         assert!(err.to_string().starts_with("stopping: "), "{err}");
         assert_eq!(kinds(&r.server), ["hello", "token"]);
+    }
+
+    #[test]
+    fn rp8_d_a_refused_gate_never_echoes_a_password_or_the_secret() {
+        let secret = pair_secret();
+        let opts = || GateOptions { clock: ManualClock::new(1.0).clock(), resolve: None, recheck_wait: None };
+        let err = Gate::new("http://someone:hunter2@192.0.2.10:8787", &secret, Link::product(), opts()).err().expect("userinfo is refused");
+        assert!(!err.contains("hunter2") && err.contains("***@"), "{err}");
+        let err = Gate::new("http://192.0.2.10:8787", &secret[..40], Link::product(), opts()).err().expect("a short secret is refused");
+        assert_eq!(err, "pair_secret is malformed");
+        let gate = Gate::new("http://192.0.2.10:8787", &secret, Link::product(), opts()).unwrap();
+        let shown = format!("{gate:?}");
+        assert!(shown.contains(PAIR_ID) && !shown.contains(&secret[33..]), "{shown}");
     }
 
     #[test]

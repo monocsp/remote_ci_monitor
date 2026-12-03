@@ -61,7 +61,7 @@ def test_rp7_constants_match_the_vector(request):
 
 
 def test_rp8_a_gate_in_front_of_a_wrong_mac_server_sends_no_token(request):
-    ran(request, "gate::tests::rp8_", 3)
+    ran(request, "gate::tests::rp8_", 4)
 
 
 def test_rp9_two_hellos_carry_different_nonces(request):
