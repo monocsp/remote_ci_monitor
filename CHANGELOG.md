@@ -123,6 +123,17 @@ of a key bumps that number and is listed here.
   cached file belongs, no longer makes a difference between the cache and the tar. The Rust worker
   accepts the new key and does not use the cache yet. See
   [A worker's file cache](docs/operating.md#a-workers-file-cache).
+- **The Rust worker (`rcmw`) also downloads only the files it does not hold.** It keeps the same
+  cache as the Python worker, in the same `<data_dir>/tree-cache/`, with the same checks (a bad
+  file list, a link that leaves the workspace, a file whose SHA-256 does not match, or any OS error
+  sends the job back to the whole tar), the same 0700 and 0600 modes, the same 10 GiB free-space
+  floor and the same wait of 0.5, 1 and 2 seconds when the server's transfer slots are taken. So a
+  machine that changes `implementation` between `"python"` and `"rust"` keeps its files. The Rust
+  worker asks for the file list uncompressed, takes the whole tar for a file over 8 GiB, and does
+  not read `tree_cache_max_bytes` yet (it uses the default 4 GiB). The Python worker also stops
+  following a link in `tree-cache/aa`, the server drops a finished job's file list from memory
+  at once, and a `POST …/blobs` body of JSON `null` is answered 400. See
+  [A worker's file cache](docs/operating.md#a-workers-file-cache).
 - **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
   preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
   new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
