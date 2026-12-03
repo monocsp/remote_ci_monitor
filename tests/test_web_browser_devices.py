@@ -1494,3 +1494,50 @@ def test_a_toast_with_a_64_character_name_stays_inside_its_box_at_390_px(srv, tm
         assert c.eval("window.innerWidth") == 390
         assert box["left"] >= 0 and box["right"] <= 390 and box["over"] <= 0, box
         assert c.page_errors() == []
+
+
+@needs_chrome
+def test_the_removing_toast_follows_the_machine_out_of_the_list(srv, tmp_path):
+    removing = "build-01 · 이 기기는 삭제 중입니다. 끝나면 목록에서 빠집니다."
+
+    def start(c: Chrome) -> None:
+        c.eval("window.rcmTick(4000)")  # 앞 토스트를 거둔다
+        _fake(c, devices=[_BUSY, _client()])
+        _tick(c)
+        _rows(c, 2)
+        _ask(c)
+        _confirm(c)
+        _js_wait(c, f"{TOAST} === {json.dumps(removing)}")
+
+    with Chrome(tmp_path / "chrome-dv-toast-gone", window="1200,900") as c:
+        _open(c, srv, [_BUSY, _client()])
+        _rows(c, 2)
+        # 줄이 아직 있거나 목록을 읽지 못한 동안은 그대로다
+        start(c)
+        _tick(c)
+        assert c.eval(TOAST) == removing
+        _fake(c, list=500)
+        _tick(c)
+        assert c.eval(TOAST) == removing
+        _fake(c, devices=[_client()], list="ok")
+        _tick(c)
+        assert c.eval(TOAST) == "build-01 · 이 기기는 지워졌습니다."
+        # 그사이 다른 토스트로 바뀌었으면 건드리지 않는다
+        start(c)
+        _ask(c, "mbp")
+        _confirm(c)
+        _js_wait(c, f"{TOAST}.startsWith('mbp')")
+        other = c.eval(TOAST)
+        _fake(c, devices=[])
+        _tick(c)
+        _rows(c, 0)
+        assert c.eval(TOAST) == other
+        # 이미 거둔 토스트를 다시 띄우지 않는다
+        start(c)
+        c.eval("window.rcmTick(4000)")
+        assert c.eval(TOAST) == ""
+        _fake(c, devices=[_client()])
+        _tick(c)
+        _rows(c, 1)
+        assert c.eval(TOAST) == ""
+        assert c.page_errors() == []

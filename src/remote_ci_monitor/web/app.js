@@ -4404,12 +4404,14 @@
     // `sendSeq` 는 연결 보내기의 순서 번호 — 늦게 온 답이 그 뒤의 보내기 상태를 건드리지 않게 한다.
     // `notice` 는 대화상자를 닫은 뒤 결과를 모르는 채 끝난 연결 하나(`{label, kind, res}`) — 창 영역의 한 줄.
     // `devices*` 는 연결된 기기 목록(M5z §4.8) — 응답 · 못 읽은 답 · 이어서 실패한 수 · 읽기의 순서 번호 ·
-    // 다음 차례. `dialog` 는 열린 삭제 다이얼로그의 상태다(`openDeviceDialog`).
+    // 다음 차례. `dialog` 는 열린 삭제 다이얼로그의 상태다(`openDeviceDialog`). `removingToast` 는 마지막으로 띄운
+    // 「삭제 중」 토스트의 `{name, text}` 다(`followRemovingToast`).
     nearby: { api: null, doc: null, error: null, searching: false, searchError: null, timer: null,
       searchTimer: null, windowTimer: null, windows: [], dialogId: null, sending: false,
       hidden: null, seq: 0, searchPosting: false, dialogDev: null, dialogStatus: null, dialogGone: false,
       failures: 0, windowFailures: 0, windowSeq: 0, windowInflight: 0, sendSeq: 0, notice: null,
-      devices: null, devicesError: null, devicesFailures: 0, devicesSeq: 0, devicesTimer: null, dialog: null }
+      devices: null, devicesError: null, devicesFailures: 0, devicesSeq: 0, devicesTimer: null, dialog: null,
+      removingToast: null }
   };
   function now() { return state.skewUnknown ? NaN : Date.now() + state.skewMs; }
   /** 지금을 ISO 로 — 시계 차이를 모르면 null(나이를 지어내지 않는다). */
@@ -8923,6 +8925,7 @@
         state.nearby.devicesFailures = doc ? 0 : state.nearby.devicesFailures + 1;
         renderDevices();
         followDeviceDialog();
+        if (doc) followRemovingToast(doc);
         scheduleDevices();
       }
       return { doc: doc, res: res };
@@ -9032,17 +9035,32 @@
     go.disabled = off;
     go.textContent = asking ? deviceGoText(d.row, L()) : tr("devices.remove");
   }
+  /** 기기 이름으로 시작하는 토스트. 한 줄 글이라 <bdi> 가 없어 이름에서 방향 바꿈 문자를 뺀다. */
+  function deviceToast(name, phase, text) {
+    var line = name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + text;
+    toast(line);
+    state.nearby.removingToast = phase === "removing" ? { name: name, text: line } : null;
+  }
+  /** 「삭제 중」 토스트가 떠 있는데 그 기기가 목록에서 빠졌으면 지워졌다고 바꾼다. 이미 거뒀거나 그사이 다른
+      토스트로 바뀌었으면 건드리지 않는다. */
+  function followRemovingToast(doc) {
+    var was = state.nearby.removingToast;
+    var t = $("#toast");
+    if (!was || deviceIn(doc, was.name)) return;   // mutcheck: web-device-stale-removing-toast
+    state.nearby.removingToast = null;
+    if (!t.hidden && t.textContent === was.text) deviceToast(was.name, "removed", deviceStatusText("removed", null, L()));
+  }
   function submitDeviceDialog() {
     var d = state.nearby.dialog;
     if (!d || !deviceCanConfirm(d.phase)) return;   // mutcheck: web-device-remove-twice
     d.sent = deviceRemoveBody(d.row);   // mutcheck: web-device-confirm-latest-row
     d.phase = "sending"; d.changed = null; d.res = null;
     renderDeviceDialog();
-    // 그 사이 닫았으면 다이얼로그 대신 토스트로 말한다 — 이름에서 방향 바꿈 문자는 뺀다(한 줄 글이라 <bdi> 가 없다)
+    // 그 사이 닫았으면 다이얼로그 대신 토스트로 말한다
     // `close` 이벤트는 닫은 뒤 한 박자 늦게 나므로 열려 있는지도 본다
     function say(lost, again) {
       if (state.nearby.dialog === d && $("#device-dialog").open) renderDeviceDialog();
-      else toast(d.name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + deviceToastText(d.phase, lost, d.res, L(), again));
+      else deviceToast(d.name, d.phase, deviceToastText(d.phase, lost, d.res, L(), again));
     }
     nearbyCall("removeDevice", d.sent).catch(function () { return { ok: false, status: 0, body: null }; }).then(function (res) {
       if (!res) return;   // 토큰 거절 — 다이얼로그는 이미 닫혔다
