@@ -11,11 +11,16 @@
 - 출력은 줄 단위로 `log_path` 에 flush 하고 같은 바이트를 관찰자 `output` 에 준다. 개행 없는
   긴 줄은 `MAX_LINE_BYTES` 에서 잘라 흘린다. EOF 뒤 남은 조각도 준다.
 - 종료 코드로 예외를 내지 않는다. 시작 실패는 `RunnerError` — 문구가 아니라 코드다.
+
+Windows 워커(docs/m5y-workplan.md §4.2 · §4.4)는 같은 펌프를 쓰고 수단만 다르다. 명령은
+`winproc.Tree`(Job Object) 안에서 돌고, SIGTERM 자리는 Ctrl-Break, SIGKILL 자리는 트리 끝내기다.
+명령이 끝나면 남은 자식도 끝낸다(결정 451). 감독자는 쓰지 않는다(결정 453).
 """
 
 from __future__ import annotations
 
 import errno
+import ntpath
 import os
 import queue
 import re
@@ -31,7 +36,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from remote_ci_monitor.core import outcome
+from remote_ci_monitor import winapi, winproc
+from remote_ci_monitor.core import jobenv, outcome, winrules
 from remote_ci_monitor.core.inputs import env_for_inputs
 from remote_ci_monitor.core.model import PHASE_EXECUTING, Source
 
@@ -39,6 +45,20 @@ READ_CHUNK = 65536
 POLL_SECONDS = 1.0
 MAX_LINE_BYTES = 64 * 1024
 _PATH_RE = re.compile(r"/[^\s'\"]+")
+#: Windows 워커의 문구(결정 484). 따옴표 없는 드라이브 · UNC 경로는 따옴표나 줄 끝까지 지운다 —
+#: 빈칸이 든 사용자 폴더 이름의 뒤쪽이 남지 않게. 앞 글자 검사가 `https://` 를 드라이브로 안 읽는다
+_WINDOWS_PATH_RE = re.compile(
+    r"""(?<![A-Za-z0-9])[A-Za-z]:[\\/][^'"\r\n]*|\\\\[^'"\r\n]+|/[^\s'"]+"""
+)
+#: Windows 의 `signal` 에는 SIGKILL 이 없다. 거기서는 「트리를 끝낸다」는 표시로만 쓴다
+_SIGKILL = getattr(signal, "SIGKILL", 9)
+#: Ctrl-Break 를 처리하지 않은 프로세스의 종료 코드(STATUS_CONTROL_C_EXIT)
+CONSOLE_BREAK_EXIT = 0xC000013A
+#: 러너가 멈추지 않았는데 그 코드로 끝났을 때 워커도 멈추는지 기다리는 시간(결정 456)
+CONSOLE_BREAK_WAIT_SECONDS = 1.0
+#: Windows 가지가 쓰는 것 — 시험이 바꾼다
+_sleep = time.sleep
+_is_file = os.path.isfile
 
 
 def _utcnow() -> datetime:
@@ -48,7 +68,8 @@ def _utcnow() -> datetime:
 def safe_error(e: BaseException) -> str:
     """오류 문구에서 절대 경로를 지운다(상태 JSON 에 실린다)."""
     text = getattr(e, "strerror", None) or str(e)
-    text = _PATH_RE.sub("<path>", text)[:160]
+    path_re = _WINDOWS_PATH_RE if winapi.IS_WINDOWS else _PATH_RE  # mutcheck: win-mask-on-every-os
+    text = path_re.sub("<path>", text)[:160]
     return f"{type(e).__name__}: {text}" if text else type(e).__name__
 
 
@@ -80,9 +101,23 @@ def _launch_error(e: OSError, argv0: str) -> RunnerError:
     log = f"cannot start {argv0!r}: {safe_error(e)}"
     if e.errno == errno.ENOENT:
         return RunnerError("launch_executable_missing", log=log)
-    if e.errno in (errno.EACCES, errno.EPERM):
+    if e.errno in (errno.EACCES, errno.EPERM) and not _refused_by_tree(e):
         return RunnerError("launch_permission_denied", log=log)
     return RunnerError("launch_failed", error=type(e).__name__, log=log)
+
+
+def _refused_by_tree(e: OSError) -> bool:
+    """Windows: 명령이 아니라 Job Object 가 거절했나(§4.2 2번 — 그때는 `launch_failed` 다).
+
+    번호는 둘 다 WinError 5 라서 오류가 `subprocess` 안에서 났는지로 가린다."""
+    if not winapi.IS_WINDOWS:
+        return False
+    at = e.__traceback__
+    while at is not None:
+        if at.tb_frame.f_globals.get("__name__") == subprocess.__name__:
+            return False
+        at = at.tb_next
+    return True
 
 
 class RequiredToolMissing(Exception):
@@ -208,11 +243,66 @@ def tool_blocked(path: str) -> bool:
 
 
 def find_tool(name: str, path: str) -> str | None:
-    """`shutil.which` 에 shim 규칙을 더한 것 — 막힌 shim 이면 None."""
+    """`shutil.which` 에 shim 규칙을 더한 것 — 막힌 shim 이면 None. Windows 는 `windows_tool` 이다
+    (PATHEXT 는 이 프로세스의 것)."""
+    if winapi.IS_WINDOWS:
+        return windows_tool(name, {"PATH": path, "PATHEXT": os.environ.get("PATHEXT", "")})
     found = shutil.which(name, path=path)
     if found is None or tool_blocked(found):
         return None
     return found
+
+
+def windows_tool(
+    name: str, env: Mapping[str, str], cwd: str | os.PathLike[str] | None = None
+) -> str | None:
+    """Windows 에서 `name` 이 뜰 파일의 절대 경로, 없으면 None(결정 458). 검사와 실행이 같이 쓴다.
+
+    도구 이름은 잡의 PATH 에 적힌 절대 폴더에서만, PATHEXT 순서로 찾는다. 현재 폴더와 PATH 의 상대
+    칸은 안 본다 — `shutil.which` 와 `CreateProcess` 는 둘 다 다르게 찾는다(M4). 이름만 같은
+    파일(`_is_stand_in`)도 건너뛰고 다음 폴더를 본다. 폴더가 든 이름(`tools\\build.cmd`)은
+    `cwd`(잡의 워크스페이스) 기준이다. 그 이름 그대로인 파일은 확장자가 PATHEXT 에 없어도 준다
+    — 띄울 수 없는 파일(`.sh`)이라는 말은 Windows 가 한다."""
+    pathext = winrules.env_get(env, "PATHEXT")
+    if not any(c in name for c in "\\/:"):
+        folders = winrules.env_get(env, "PATH") or ""
+        # mutcheck: win-tool-found-in-cwd
+        candidates = winrules.tool_candidates(name, folders, pathext)
+        return next((p for p in candidates if _is_file(p) and not _is_stand_in(p)), None)
+    full = name if cwd is None else ntpath.normpath(ntpath.join(os.fspath(cwd), name))
+    drive, rest = ntpath.splitdrive(full)
+    if not drive or rest[:1] not in ("\\", "/"):
+        return None  # 이 프로세스의 현재 폴더나 드라이브에 기대는 이름
+    extensions = winrules.pathext_order(pathext)
+    names = [full + extension for extension in extensions]
+    names.insert(0 if full.lower().endswith(extensions) else len(names), full)
+    return next((path for path in names if _is_file(path)), None)
+
+
+#: 도구 이름으로 놓이지만 그 도구가 아닌 앱 별칭의 패키지(소문자)
+_WSL_PACKAGE = "microsoftcorporationii.windowssubsystemforlinux_8wekyb3d8bbwe"
+_STORE_STUB_PACKAGE = "microsoft.desktopappinstaller_8wekyb3d8bbwe"
+
+
+def _is_stand_in(path: str) -> bool:
+    """PATH 에서 찾은 파일이 이름만 같고 그 도구가 아닌 것으로 **알려진** 파일인가(Windows 11).
+
+    `bash`: WSL 을 여는 `System32\\bash.exe` 와 앱 별칭. 잡을 다른 파일 시스템에서 `RCM_*` 없이
+    돌린다. `python`: 스토어를 광고하고 9009 로 끝나는 앱 별칭. 스토어에서 깐 진짜 파이썬도 같은
+    자리의 별칭이라 자리가 아니라 패키지로 가린다. 읽지 못하면 그 도구로 친다."""
+    folder, name = ntpath.split(ntpath.normpath(path).lower())
+    if name.startswith("bash."):
+        package = _WSL_PACKAGE
+        if ntpath.basename(folder) == "system32":  # mutcheck: win-wsl-launcher-is-bash
+            return True
+    elif name.startswith("python"):
+        package = _STORE_STUB_PACKAGE
+    else:
+        return False
+    try:
+        return winapi.app_alias_package(path).lower() == package
+    except OSError:
+        return False
 
 
 def missing_note(name: str, env: Mapping[str, str]) -> str | None:
@@ -237,7 +327,10 @@ def missing_tools(
     프로세스는 `cwd=spec.workspace` 로 뜨므로 그 셸이 보는 곳이 거기다. 검사 프로세스의 cwd 로
     보면 서버 폴더에만 있는 도구로 통과하고(fail-open), 워크스페이스 안의 도구는 못 찾는다
     (M5l S1 · PR #109 리뷰 B). `cwd` 가 None 이면 이 프로세스의 cwd — `rcm check` 의 셸 검사.
+    Windows 는 상대 항목을 아예 안 본다(결정 458).
     """
+    if winapi.IS_WINDOWS:
+        return [name for name in requires if windows_tool(name, env, cwd) is None]
     base = os.fspath(cwd) if cwd is not None else os.getcwd()
     raw = env.get("PATH", "")
     entries = [os.path.join(base, entry) for entry in raw.split(os.pathsep)] if raw else []
@@ -253,7 +346,10 @@ def measure_tools(requires: tuple[str, ...], env: Mapping[str, str]) -> tuple[li
     PATH 에 상대 항목이 있으면 「없다」가 아니라 「작업 공간에 있을지 모른다」(결정 93).
     측정 프로세스의 cwd 로 풀지 않는다(그건 서버 폴더에만 있는 도구로 통과하는 fail-open 이다).
     PATH 가 없으면 빈 PATH 다 — 이 프로세스의 PATH 로 물러나지 않는다(`missing_tools` 와 같다).
+    Windows 는 상대 항목을 잡에서도 안 보므로 「작업 공간에 있을지 모른다」가 없다.
     """
+    if winapi.IS_WINDOWS:
+        return missing_tools(requires, env), []
     raw = env.get("PATH", "")
     entries = raw.split(os.pathsep) if raw else []
     absolute = [e for e in entries if e and os.path.isabs(e)]
@@ -309,12 +405,15 @@ class RunResult:
 
 
 def build_env(spec: RunSpec, environ: Mapping[str, str]) -> dict[str, str]:
-    """프리셋 env_passthrough → preset.env → RCM_* → 입력(`RCM_INPUT_*`) 순으로 덮어쓴다."""
+    """프리셋 env_passthrough → preset.env → RCM_* → 입력(`RCM_INPUT_*`) 순으로 덮어쓴다. Windows 는
+    그 밑에 기본 이름을 깐다(결정 457)."""
     env: dict[str, str] = {}
     for key in spec.env_passthrough:
         if key in environ:
             env[key] = environ[key]
     env.update(spec.env)
+    if winapi.IS_WINDOWS:
+        env = jobenv.windows_job_env(spec.env_passthrough, spec.env, environ)
     env.update(
         {
             "RCM_JOB_ID": str(spec.job_id),
@@ -329,11 +428,19 @@ def build_env(spec: RunSpec, environ: Mapping[str, str]) -> dict[str, str]:
         }
     )
     env.update(env_for_inputs(dict(spec.inputs)))
+    if winapi.IS_WINDOWS:  # 환경 이름은 대소문자를 안 가린다 — 프리셋의 `rcm_job_id` 가 이기지 않게
+        env = {k: v for k, v in env.items() if k == k.upper() or k.upper() not in env}
     return env
 
 
 def signal_group(proc: subprocess.Popen, sig: int) -> None:
-    """프로세스 그룹 전체에(손자까지). 그룹이 없으면 프로세스에만."""
+    """프로세스 그룹 전체에(손자까지). 그룹이 없으면 프로세스에만. Windows 의 잡은 SIGKILL 이면
+    트리를 끝내고, 그 밖은 Ctrl-Break 다 — 못 보내면 바로 끝낸다(§4.2 3번)."""
+    tree = _tree_of(proc)
+    if tree is not None:
+        if sig == _SIGKILL or not tree.ask_to_stop():  # mutcheck: win-terminate-before-grace
+            _end_tree(tree)
+        return
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
@@ -343,6 +450,32 @@ def signal_group(proc: subprocess.Popen, sig: int) -> None:
             proc.send_signal(sig)
         except ProcessLookupError:
             pass
+
+
+def _tree_of(proc: subprocess.Popen) -> winproc.Tree | None:
+    """Windows 에서 띄운 잡의 트리(`_popen` 이 단다). POSIX 에서는 늘 None."""
+    tree = getattr(proc, "rcm_tree", None)
+    return tree if isinstance(tree, winproc.Tree) else None
+
+
+def _end_tree(tree: winproc.Tree) -> None:
+    """트리를 끝낸다. 못 끝내면 핸들을 닫아 커널이 끝내게 한다 — 그 뒤로는 남은 수를 못 읽으니
+    그룹이 사라졌다고 하지 않는다."""
+    if not tree.terminate():
+        tree.close()
+
+
+def _popen(argv: list[str], *, start_new_session: bool, **popen: Any) -> subprocess.Popen:
+    """잡의 명령을 띄운다. Windows 는 새 세션 대신 Job Object 안에서 띄우고, `argv[0]` 은 검사와
+    같은 함수가 찾은 절대 경로다 — 이름만 주면 Windows 는 이 프로세스의 PATH 로 찾는다(M4)."""
+    if not winapi.IS_WINDOWS:
+        return subprocess.Popen(argv, start_new_session=start_new_session, **popen)
+    exe = windows_tool(argv[0], popen["env"], popen["cwd"])
+    if exe is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+    tree = winproc.spawn([exe, *argv[1:]], **popen)
+    tree.proc.rcm_tree = tree  # type: ignore[attr-defined]
+    return tree.proc
 
 
 #: 감독자 파일(M5t-b §4.13). `-m` 이 아니라 파일 경로로 띄운다 — `-I` 가 `PYTHONPATH` 를 버리기 때문
@@ -355,7 +488,10 @@ GROUP_GONE_WAIT_SECONDS = 2.0
 
 
 def supervised_argv(spec: RunSpec) -> list[str]:
-    """표식 잡의 argv — 감독자로 감싼다(결정 331 · 339-c (4)). 파일이 없으면 깨진 설치다."""
+    """표식 잡의 argv — 감독자로 감싼다(결정 331 · 339-c (4)). 파일이 없으면 깨진 설치다. Windows 는
+    감싸지 않는다 — 워커가 죽으면 커널이 트리를 끝낸다(결정 453)."""
+    if winapi.IS_WINDOWS:
+        return list(spec.argv)
     if not SUPERVISOR_PATH.is_file():
         raise RunnerError(
             "launch_failed", error="SupervisorMissing", log=f"missing {SUPERVISOR_PATH.name}"
@@ -463,7 +599,7 @@ def run_job(
                 failure.group_gone = True  # type: ignore[attr-defined]
                 raise failure from e
         try:
-            proc = subprocess.Popen(
+            proc = _popen(
                 argv,
                 cwd=str(spec.workspace),
                 env=env,
@@ -503,7 +639,11 @@ def run_job(
             # 보낸다. 그룹이 사라졌는지는 여기서 확인한 대로다
             e.group_gone = _abandon(proc, spec)  # type: ignore[attr-defined]
             raise
-    if spec.irreversible:
+        finally:
+            tree = _tree_of(proc)
+            if tree is not None:
+                tree.close()  # 무엇이 남았든 여기서 커널이 끝낸다
+    if spec.irreversible and not winapi.IS_WINDOWS:
         failure = _not_started(result, head)
         if failure is not None:
             failure.group_gone = result.group_gone  # type: ignore[attr-defined]
@@ -537,6 +677,7 @@ def _pump(
     값은 파이프의 첫 바이트들이다(감독자 표지를 읽는다)."""
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
+    tree = _tree_of(proc)
     chunks: queue.Queue[bytes | None] = queue.Queue()
 
     def reader() -> None:
@@ -579,8 +720,10 @@ def _pump(
         if spec.irreversible and not term_mono and proc.poll() is not None:
             # S7: 리더(감독자)가 끝났는데 파이프를 쥔 멤버가 남았다 — 지금 SIGTERM
             term(now)
+        if tree is not None and not term_mono and proc.poll() is not None and tree.active() != 0:
+            term(now)  # Windows 는 표식이 없어도 남은 자식을 끝낸다(결정 451). 받을 리더가 없다
         if term_mono and not result.kill_sent and mono_fn() - term_mono[0] >= grace:
-            signal_group(proc, signal.SIGKILL)
+            signal_group(proc, _SIGKILL)
             result.kill_sent = True
 
     check(now_fn())  # 첫 점검은 곧바로(결정 333 — 1초 기다리지 않는다)
@@ -612,6 +755,8 @@ def _pump(
         if mono_fn() - last_check >= POLL_SECONDS or eof:
             last_check = mono_fn()
             check(now)
+        if tree is not None and data:
+            continue  # 끝낸 트리가 남긴 출력을 다 읽는다 — 성공한 명령의 꼬리일 수 있다(결정 451)
         if not eof and result.kill_sent and proc.poll() is not None:
             break  # 손자가 파이프를 잡고 있어도 더 기다리지 않는다
     if buf:
@@ -624,17 +769,52 @@ def _pump(
     try:
         proc.wait(timeout=spec.grace_seconds + 5)
     except subprocess.TimeoutExpired:
-        signal_group(proc, signal.SIGKILL)
+        signal_group(proc, _SIGKILL)
         proc.wait()
-    try:
-        proc.stdout.close()
-    except OSError:
-        pass
+    _close_stdout(proc)
     result.rc = proc.returncode
     if spec.irreversible:
         result.group_gone = _reap_group(proc, result, term_mono, grace, mono_fn)
+    elif tree is not None:
+        _reap_tree(tree, result, term_mono, grace, mono_fn)
+    if tree is not None and _stopped_with_the_console(result, observer, mono_fn):
+        result.lost = True
     result.finished = now_fn()
     return result, head
+
+
+def _close_stdout(proc: subprocess.Popen) -> None:
+    """잡의 출력 파이프를 닫는다. Windows 에서 다른 스레드가 읽는 중인 파이프를 닫으면 그 읽기가
+    끝날 때까지 멈춘다. 트리 밖의 프로세스가 파이프를 쥐고 있어도 레인이 멈추지 않게 따로 닫는다."""
+
+    def close() -> None:
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except OSError:
+            pass
+
+    if _tree_of(proc) is None:
+        close()
+        return
+    closer = threading.Thread(target=close, name="rcm-pipe-close", daemon=True)
+    closer.start()
+    closer.join(1.0)
+
+
+def _stopped_with_the_console(
+    result: RunResult, observer: RunObserver, mono_fn: Callable[[], float]
+) -> bool:
+    """콘솔 전체의 Ctrl-Break 로 워커와 잡이 같이 멈추는 중인가(결정 456 · M2c). 잡이 먼저 끝날 수
+    있어 1 초까지 `should_stop` 을 다시 본다. 러너가 멈춘 잡이면 이미 답이 있다."""
+    if result.rc != CONSOLE_BREAK_EXIT or result.lost or result.cancelled or result.timed_out:
+        return False
+    until = mono_fn() + CONSOLE_BREAK_WAIT_SECONDS
+    while not observer.should_stop():
+        if mono_fn() >= until:
+            return False
+        _sleep(0.05)
+    return True
 
 
 def _abandon(proc: subprocess.Popen, spec: RunSpec) -> bool:
@@ -646,16 +826,15 @@ def _abandon(proc: subprocess.Popen, spec: RunSpec) -> bool:
     kill_at = time.monotonic() + float(spec.grace_seconds)  # 주입 시계가 멈춰 있어도 끝난다
     while proc.poll() is None and time.monotonic() < kill_at:
         time.sleep(0.05)
-    signal_group(proc, signal.SIGKILL)
+    signal_group(proc, _SIGKILL)
     try:
         proc.wait(timeout=GROUP_GONE_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
         pass
-    try:
-        if proc.stdout is not None:
-            proc.stdout.close()
-    except OSError:
-        pass
+    _close_stdout(proc)
+    tree = _tree_of(proc)
+    if tree is not None:
+        return tree.wait_empty(GROUP_GONE_WAIT_SECONDS) and proc.poll() is not None
     gone_by = time.monotonic() + GROUP_GONE_WAIT_SECONDS
     while _group_alive(proc.pid) and time.monotonic() < gone_by:
         time.sleep(0.05)
@@ -682,6 +861,9 @@ def _reap_group(
     """S7(결정 339-c (2)): 리더가 끝난 뒤 남은 그룹 멤버를 거둔다. 러너가 이미 SIGTERM 을 보냈으면
     다시 보내지 않고 **그 첫 SIGTERM** + grace 에 SIGKILL, 안 보냈으면 지금 SIGTERM. 그 뒤 2초 안에
     ESRCH 면 그룹이 사라졌다(참). 리더는 이미 거뒀다 — 좀비 리더는 그룹에 남기 때문이다."""
+    tree = _tree_of(proc)
+    if tree is not None:
+        return _reap_tree(tree, result, term_mono, grace, mono_fn)
     pgid = proc.pid
     leader_end = mono_fn()
     if not _group_alive(pgid):
@@ -694,11 +876,35 @@ def _reap_group(
     del leader_end  # 위 변이가 쓰는 이름 — 시한의 기준이 아니다
     while _group_alive(pgid):
         if not result.kill_sent and mono_fn() >= kill_at:
-            signal_group(proc, signal.SIGKILL)
+            signal_group(proc, _SIGKILL)
             result.kill_sent = True
         if result.kill_sent and mono_fn() >= kill_at + GROUP_GONE_WAIT_SECONDS:
             return False
         time.sleep(0.05)
+    return True
+
+
+def _reap_tree(
+    tree: winproc.Tree,
+    result: RunResult,
+    term_mono: list[float],
+    grace: float,
+    mono_fn: Callable[[], float],
+) -> bool:
+    """Windows 의 S7: 리더가 끝난 뒤 남은 자손을 끝낸다. 멈추는 중이면 첫 멈춤 + grace 까지
+    기다리고(정리하는 자손이 있다), 아니면 바로 끝낸다(결정 451). 참은 **활성 수 0 을 읽었을 때**뿐
+    이다 — 못 읽으면 끝낸 뒤 2 초까지 다시 읽고 거짓이다(결정 450)."""
+    kill_at = term_mono[0] + grace if term_mono else mono_fn()
+    gone_by: float | None = None
+    while tree.active() != 0:  # mutcheck: win-group-gone-unknown-is-true
+        now = mono_fn()
+        if gone_by is None and (result.kill_sent or now >= kill_at):
+            _end_tree(tree)
+            result.kill_sent = True
+            gone_by = now + GROUP_GONE_WAIT_SECONDS
+        elif gone_by is not None and now >= gone_by:
+            return False
+        _sleep(winproc.POLL_SECONDS)
     return True
 
 

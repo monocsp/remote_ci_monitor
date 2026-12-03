@@ -29,6 +29,7 @@ ERROR_ACCESS_DENIED = 5
 ERROR_SHARING_VIOLATION = 32
 ERROR_INVALID_PARAMETER = 87
 ERROR_NOT_FOUND = 1168
+ERROR_NOT_A_REPARSE_POINT = 4390
 
 _INVALID_HANDLE = c_void_p(-1).value
 _SUCCESS = 0
@@ -497,6 +498,49 @@ def read_sddl(target: Any) -> str:
     finally:
         _local_free(text)
         _local_free(descriptor)
+
+
+def app_alias_package(path: Any) -> str:
+    """앱 실행 별칭(`WindowsApps` 의 빈 `.exe`)이 여는 패키지의 이름(`…_<게시자>`). 띄우지 않고
+    재분석 정보만 읽는다. 별칭이 아니면 winerror 4390 이다."""
+    call = _kernel32(
+        "CreateFileW",
+        c_void_p,
+        c_wchar_p,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+    )
+    # 속성만, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    handle = call(os.fspath(path), 0, _SHARE_ALL, None, 3, 0x02200000, None)
+    if handle == _INVALID_HANDLE:
+        raise _last_error(path)
+    try:
+        control = _kernel32(
+            "DeviceIoControl",
+            c_int32,
+            c_void_p,
+            c_uint32,
+            c_void_p,
+            c_uint32,
+            c_void_p,
+            c_uint32,
+            c_void_p,
+            c_void_p,
+        )
+        buffer, size = ctypes.create_string_buffer(16384), c_uint32()
+        if not control(handle, 0x900A8, None, 0, buffer, len(buffer), byref(size), None):
+            raise _last_error(path)
+    finally:
+        close_handle(handle)
+    data = buffer.raw[: size.value]
+    if int.from_bytes(data[:4], "little") != 0x8000001B:  # IO_REPARSE_TAG_APPEXECLINK
+        raise _error(ERROR_NOT_A_REPARSE_POINT, path)
+    # 앞 8 바이트 · 판 번호 4 바이트 뒤에 NUL 로 나눈 UTF-16 글자들이 온다. 첫째가 패키지다
+    return data[12:].decode("utf-16-le", "replace").split("\0")[0]
 
 
 def final_path(fd: int) -> str:

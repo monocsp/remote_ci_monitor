@@ -17,6 +17,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+# 플랫폼은 여기서 읽지 않는다. 값은 `winapi.IS_WINDOWS` 하나이고 부를 때 본다(§4.1)
+from .. import winapi
+from . import winrules
+
 
 def missing_passthrough(
     env_passthrough: Sequence[str], environ: Mapping[str, str], *, preset_env: Mapping[str, str]
@@ -30,8 +34,12 @@ def missing_passthrough(
     같은 거짓 FAIL 이 다시 나기 때문이다.
 
     빈 문자열은 「있다」로 본다. 유닛이 일부러 빈 값을 주는 일이 있고, 그건 설정한 사람의
-    뜻이지 빠진 게 아니다. 판정은 **키의 유무**다.
+    뜻이지 빠진 게 아니다. 판정은 **키의 유무**다. Windows 는 이름의 대소문자를 가리지 않고,
+    `HOME` 은 `USERPROFILE` 이 있으면 받는다(결정 457).
     """
+    if winapi.IS_WINDOWS:
+        got = {name.upper() for name in windows_job_env(env_passthrough, preset_env, environ)}
+        return tuple(name for name in env_passthrough if name.upper() not in got)
     return tuple(name for name in env_passthrough if name not in environ and name not in preset_env)
 
 
@@ -43,6 +51,31 @@ def job_env(
     `RCM_*` 와 입력(`RCM_INPUT_*`)은 잡마다 달라서 여기서 만들지 않는다 — 도구를 찾는 데 쓰는
     것은 PATH 이고, PATH 를 정하는 것은 이 두 단계다.
     """
+    if winapi.IS_WINDOWS:
+        return windows_job_env(env_passthrough, preset_env, environ)
     env = {key: environ[key] for key in env_passthrough if key in environ}
     env.update(preset_env)
     return env
+
+
+def windows_job_env(
+    env_passthrough: Sequence[str], preset_env: Mapping[str, str], environ: Mapping[str, str]
+) -> dict[str, str]:
+    """Windows 의 `job_env`(결정 457): 늘 주는 기본 이름 → `env_passthrough` → 프리셋 env.
+
+    기본 이름이 없으면 자식이 소켓도 못 연다(M4). Windows 에는 `HOME` 이 없는 것이 보통이라 달라고
+    했으면 `USERPROFILE` 값을 준다. 이름은 대소문자를 가리지 않으므로 뒤 단계가 앞 단계의 `Path` 를
+    `PATH` 로도 덮는다 — 결과에 겹치는 이름이 없고, 이름의 글자는 마지막에 적은 대로다.
+    """
+    passed = {}
+    for name in env_passthrough:
+        value = winrules.env_get(environ, name)
+        if value is None and name.upper() == "HOME":
+            value = winrules.env_get(environ, "USERPROFILE")
+        if value is not None:
+            passed[name] = value
+    chosen: dict[str, tuple[str, str]] = {}
+    for layer in (winrules.base_env(environ), passed, preset_env):
+        for name, value in layer.items():
+            chosen[name.upper()] = (name, value)
+    return dict(chosen.values())

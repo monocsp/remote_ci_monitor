@@ -11,6 +11,7 @@
 import hashlib
 import os
 import stat
+import sys
 from dataclasses import FrozenInstanceError, replace
 from datetime import timedelta
 from pathlib import Path
@@ -618,6 +619,13 @@ def test_measure_tools_absent_with_only_absolute_entries_is_missing(tmp_path):
     assert runner.measure_tools(("fvm",), _path(bin_dir)) == (["fvm"], [])
 
 
+posix_relative_path = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows never looks in relative PATH entries (docs/m5y-workplan.md decision 458)",
+)
+
+
+@posix_relative_path
 @pytest.mark.parametrize("relative", ["tools", ".", "", "./node_modules/.bin"])
 def test_measure_tools_absent_with_a_relative_entry_is_workspace_only(tmp_path, relative):
     bin_dir = tmp_path / "bin"
@@ -626,6 +634,7 @@ def test_measure_tools_absent_with_a_relative_entry_is_workspace_only(tmp_path, 
     assert runner.measure_tools(("gradlew",), env) == ([], ["gradlew"])
 
 
+@posix_relative_path
 def test_measure_tools_does_not_resolve_relative_entries_against_its_own_cwd(tmp_path, monkeypatch):
     """fail-open 금지 — 측정 프로세스의 cwd 에 `tools/fvm` 이 있어도 잡의 워크스페이스는 다르다."""
     _tool(tmp_path / "tools", "fvm")
