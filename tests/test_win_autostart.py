@@ -11,6 +11,7 @@ Windows 에서 건너뛴다.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import os
 import subprocess
@@ -684,3 +685,141 @@ def test_a_real_keeper_restarts_a_real_worker_and_leaves_nothing(tmp_path):
     while winproc.look_up(pid).state != winproc.GONE and time.monotonic() < deadline:
         time.sleep(0.05)
     assert winproc.look_up(pid).state == winproc.GONE
+
+
+# ── 측정 스크립트 (등록하지 않는다) ─────────────────────────────────────────────
+
+MEASURE = ROOT / "scripts" / "acceptance" / "m5y_boot_task.py"
+
+
+@pytest.fixture(scope="module")
+def boot():
+    assert MEASURE.is_file(), "there is no measuring script"
+    found = importlib.util.spec_from_file_location("m5y_boot_task", MEASURE)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def no_schtasks(boot, monkeypatch):
+    """작업 스케줄러를 부르면 실패한다 — 시험은 아무것도 등록하지 않는다."""
+    monkeypatch.setattr(boot, "schtasks", lambda *args: pytest.fail(f"schtasks {args}"))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8790",
+        "http://localhost:8790",
+        "http://[::1]:8790",
+        "http://192.0.2.10:8787",
+        "http://192.0.2.10",
+        "http://me:pw@192.0.2.10:8790",
+        "ftp://192.0.2.10:8790",
+        "http://192.0.2.10:99999",
+    ],
+)
+def test_the_measured_server_is_a_test_server_elsewhere(boot, url):
+    assert boot.server_problem(url)
+    assert boot.server_problem("http://192.0.2.10:8790") is None
+
+
+def test_the_identity_is_read_without_the_words(boot):
+    """`whoami` 의 문구는 Windows 의 언어를 따른다."""
+    text = f"사용자 {SID}\n그룹 S-1-5-32-545\n레이블 S-1-16-8192\n"
+    assert boot.identity(text, SID) == {"same_account": True, "elevated": False}
+    assert boot.identity(text, SID[:-1])["same_account"] is False
+    assert boot.identity(text.replace("8192", "12288"), SID)["elevated"] is True
+    assert boot.identity("", SID) == {"same_account": False, "elevated": None}
+
+
+def test_the_task_path_is_compared_without_showing_it(boot):
+    same = boot.path_difference(r"C:\A;;c:\b" + "\\", (r"c:\a", r"C:\B"))
+    assert same == {"same": True, "only_task": 0, "only_registry": 0}
+    other = boot.path_difference(r"C:\a", (r"C:\a", r"C:\b;C:\c"))
+    assert other == {"same": False, "only_task": 0, "only_registry": 2}
+    assert boot.path_difference("x", (None, "y"))["same"] is None
+
+
+def test_the_silence_is_counted_to_both_ends(boot):
+    assert boot.longest_gap([1, 2, 3, 9, 10], 1, 10) == 6
+    assert boot.longest_gap([1, 2], 1, 30) == 28
+    assert boot.longest_gap([1, 2], 5, 30) is None
+
+
+def test_a_task_after_power_off_continued_or_started_again_or_is_gone(boot):
+    beats = [100.0, 101.0, 500.0, 501.0]
+    assert boot.after_power(beats, [50.0], 99.0, 502.0) == ("continued", 500.0)
+    assert boot.after_power(beats, [50.0, 499.0], 99.0, 502.0) == ("started again", 500.0)
+    assert boot.after_power(beats, [50.0], 99.0, 900.0) == ("not running", None)
+    assert boot.after_power([100.0, 101.0], [50.0], 99.0, 102.0) == ("no stop was seen", None)
+
+
+def test_the_registered_task_is_the_same_when_the_account_became_a_name(boot):
+    raw = core.task_xml(command=PYTHONW, arguments=["a"], user=SID, label=LABEL)
+    staged = core.task_facts(raw)
+    named = core.task_facts(raw.decode("utf-16").replace(SID, r"BOX\me"))
+    assert boot.same_task(staged, named, r"box\ME", SID)
+    assert not boot.same_task(staged, named, r"box\you", SID)
+    asked_more = raw.decode("utf-16").replace("LeastPrivilege", "HighestAvailable")
+    assert not boot.same_task(staged, core.task_facts(asked_more), r"box\me", SID)
+
+
+def test_what_was_not_measured_is_a_dash(boot):
+    rows = boot.facts_rows({"server": {"error": "server: URLError"}})
+    assert {value for number, _what, value in rows if number != "!"} == {"—"}
+    assert ("!", "a probe failed", "server: URLError") in rows
+    numbers = {number for number, *_ in [*rows, *boot.register_rows({})]}
+    assert numbers == {"!", "B1", "B2", "B3", "B4", "B5", "B10", "B13", "B16"}
+
+
+def test_the_measuring_script_wants_windows(boot, monkeypatch, capsys):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert boot.main(["measure"]) == 2
+    assert "Windows" in capsys.readouterr().err
+
+
+@windows_only
+def test_registering_and_cleaning_need_the_prepared_folder(
+    boot, no_schtasks, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(boot, "is_admin", lambda: False)
+    assert boot.main(["register", "--work", str(tmp_path)]) == 2
+    monkeypatch.setattr(boot, "is_admin", lambda: True)
+    assert boot.main(["register", "--work", str(tmp_path)]) == 2  # 파일이 없다
+    assert boot.main(["register"]) == boot.main(["cleanup"]) == 2
+
+
+@windows_only
+def test_the_measured_login_is_this_session(boot):
+    logon = boot.logon_time()
+    assert logon is None or 0 < time.time() - logon < 400 * 86400
+
+
+@windows_only
+def test_the_probes_run_outside_a_task_too(boot, no_schtasks, monkeypatch, tmp_path, capsys):
+    """작업 안에서 돌 것을 여기서 그대로 돌린다. 작업만 빼고 모두 진짜다."""
+    monkeypatch.setattr(boot, "is_admin", lambda: False)
+    work = tmp_path / "한글 work"
+    assert boot.main(["prepare", "--work", str(work)]) == 0
+    assert "register" in capsys.readouterr().out
+    facts = core.task_facts((work / "task.xml").read_bytes())
+    assert facts.arguments == (str(MEASURE), "in-task", "--work", str(work))
+    assert boot.main(["prepare", "--work", str(work)]) == 1  # 있는 폴더는 쓰지 않는다
+
+    assert boot.in_task(work, beat=lambda seconds: (work / "stop").touch()) == 0
+    found = boot.read_json(work / "facts.json")
+    assert [name for name, value in found.items() if "error" in value] == []
+    assert found["identity"]["same_account"] is True
+    assert found["config"] == {"read": True}
+    assert found["console"] == {"sent": True, "exit": 5, "left": 0}
+    assert found["credentials"] == {"unprotect": True}
+    assert found["server"] == {}
+    assert len(boot.read_beats(work)) == 1
+    (start,) = boot.read_starts(work)
+    assert len(start["processes"]) == 2
+    assert boot.alive({"processes": start["processes"][1:]}) == []  # 자손이 남지 않았다
+    shown = str(boot.facts_rows(found))
+    assert winapi.user_sid() not in shown and str(tmp_path) not in shown
+    assert {p.name for p in work.iterdir()} <= set(boot.FILES)
