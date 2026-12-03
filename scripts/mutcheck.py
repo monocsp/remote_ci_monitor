@@ -24,9 +24,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
-  M5y PR4 — 열둘: Windows 의 풀기 · 수집 · 스냅샷 · git 의 검사를 하나씩 깬다(`materialize.py` ·
+  M5y PR4 — 열다섯: Windows 의 풀기 · 수집 · 스냅샷 · git 의 검사를 하나씩 깬다(`materialize.py` ·
      `collect.py` · `gitops.py` · `client.py` · `apply.py`, `docs/m5y-workplan.md` §7.2 와
-     `win-checkout-links-as-text` · `win-client-git-enters-junction`)
+     `win-checkout-links-as-text` · `win-client-git-enters-junction` ·
+     `win-unreadable-git-sent-whole` · `win-commit-names-unchecked` ·
+     `win-checkout-missing-file-accepted`)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18583,6 +18585,34 @@ MUTANTS = (
         tests=(
             "tests/test_win_snapshot.py::test_nw50_a_bundle_with_a_name_windows_cannot_hold_writes_nothing",
         ),
+    ),
+    Mutant(
+        # git 이 못 읽은 저장소를 보통 폴더로 친다 — `.gitignore` 가 막던 `.env` 까지 보낸다
+        name="win-unreadable-git-sent-whole",
+        path="src/remote_ci_monitor/client.py",
+        old="        if dot_git is None:\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_win_snapshot.py::test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder",
+        ),
+    ),
+    Mutant(
+        # 커밋의 이름을 안 보고 체크아웃한다 — `Readme.md` 와 `readme.md` 가 말없이 한 파일이 된다
+        name="win-commit-names-unchecked",
+        path="src/remote_ci_monitor/materialize.py",
+        old="            _check_windows_commit(committed_names(",
+        new="            list(committed_names(",
+        tests=(
+            "tests/test_win_workspace.py::test_nw16_a_commit_windows_cannot_hold_fails_before_the_checkout",
+        ),
+    ),
+    Mutant(
+        # git 이 만들지 못한 파일을 안 본다 — 파일이 빠진 트리에서 명령이 돈다
+        name="win-checkout-missing-file-accepted",
+        path="src/remote_ci_monitor/materialize.py",
+        old="        if missing:\n",
+        new="        if False:\n",
+        tests=("tests/test_win_workspace.py::test_a_file_git_did_not_write_fails_the_checkout",),
     ),
 )
 
