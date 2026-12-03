@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -231,8 +232,16 @@ def test_nw54_the_host_id_is_stable_and_leaves_as_a_hash(monkeypatch):
 class FakeTree:
     """`winproc.Tree` 자리. 리더는 `ends` 면 바로 끝나고 아니면 끝내야 끝난다."""
 
-    def __init__(self, calls: list, *, ends: bool, output: bytes = b"", terminates: bool = True):
-        self.calls, self.terminates = calls, terminates
+    def __init__(
+        self,
+        calls: list,
+        *,
+        ends: bool,
+        output: bytes = b"",
+        terminates: bool = True,
+        closes: bool = True,
+    ):
+        self.calls, self.terminates, self.closes = calls, terminates, closes
         self.proc = SimpleNamespace(
             stdout=io.BytesIO(output),
             stderr=io.BytesIO(),
@@ -259,7 +268,17 @@ class FakeTree:
         return self.terminates
 
     def close(self) -> None:
-        self.end("close")  # 핸들이 닫히면 커널이 트리를 끝낸다
+        if self.closes:
+            self.end("close")  # 핸들이 닫히면 커널이 트리를 끝낸다
+        else:
+            self.calls.append("close")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.terminate()
+        self.close()
 
 
 @pytest.fixture
@@ -310,6 +329,22 @@ def test_nw55_a_tree_that_cannot_be_ended_is_closed_before_waiting(tools, spawne
     assert calls[:2] == ["terminate", "close"]
 
 
+def test_a_probe_nothing_can_end_is_not_waited_for_without_a_limit(tools, spawned):
+    """끝내기와 닫기가 둘 다 실패하면 리더는 살아 있다. `run_probes` 가 거기서 멈추면 안 된다."""
+    tree = spawned.tree = FakeTree([], ends=False, terminates=False, closes=False)
+    waits: list[float | None] = []
+
+    def wait(timeout=None):
+        waits.append(timeout)
+        if timeout is None:
+            return 1  # 진짜라면 돌아오지 않는다
+        raise subprocess.TimeoutExpired("probe", timeout)
+
+    tree.proc.wait = wait
+    assert run_probe("tool", env=tools.env) == ("timeout", None)
+    assert len(waits) == 2 and None not in waits
+
+
 def test_a_probe_runs_the_found_file_in_a_tree_and_its_leftovers_end(tools, spawned):
     calls: list[str] = []
     spawned.tree = FakeTree(calls, ends=True, output=b"tool 1.2\r\n")
@@ -334,6 +369,36 @@ def test_a_tool_outside_the_path_is_missing_and_nothing_starts(tools, spawned, t
 def test_a_file_windows_cannot_start_is_missing(tools, spawned):
     spawned.tree = OSError(8, "not a Windows program")
     assert run_probe("tool", env=tools.env) == ("missing", None)
+
+
+def test_a_file_gone_before_it_starts_is_missing(tools, spawned):
+    spawned.tree = FileNotFoundError(2, "no such file")
+    assert run_probe("tool", env=tools.env) == ("missing", None)
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EINVAL, errno.ENOMEM])
+def test_a_tool_that_is_there_but_did_not_start_is_not_missing(tools, spawned, code):
+    """`timeout` 은 「이번에 못 쟀다」이다: 앞 값을 잇고 지문을 바꾸지 않는다(결정 90)."""
+    spawned.tree = OSError(code, "the tree could not be made")
+    assert run_probe("tool", env=tools.env) == ("timeout", None)
+
+
+def test_a_sampler_command_past_its_time_ends_as_a_tree(tools, spawned, monkeypatch):
+    monkeypatch.setenv("PATH", tools.env["Path"])
+    monkeypatch.setenv("PATHEXT", tools.env["PATHEXT"])
+    calls: list[str] = []
+    tree = spawned.tree = FakeTree(calls, ends=False)
+    waits: list[float | None] = []
+
+    def communicate(timeout=None):
+        waits.append(timeout)
+        raise subprocess.TimeoutExpired("tool", timeout)
+
+    tree.proc.communicate = communicate
+    assert hostsample._run_command(["tool", "-q"]) is None
+    assert calls == ["terminate", "close"]
+    assert waits == [hostsample.COMMAND_TIMEOUT]
+    assert spawned.asked[0][0] == [tools.tool, "-q"]
 
 
 def test_ending_the_probes_ends_their_trees_and_starts_no_more(tools, spawned):
@@ -478,6 +543,61 @@ def test_a_real_cmd_probe_keeps_its_output_and_exit_code(tmp_path):
     env = {**os.environ, "PATH": str(tmp_path)}
     assert run_probe("good", "x", env=env, seconds=15) == ("ok", "good x")
     assert run_probe("bad", env=env, seconds=15) == ("error", "exit 7")
+
+
+@windows_only
+@pytest.mark.parametrize("step", ["assign_process", "resume_process"])
+@pytest.mark.parametrize("code", [5, 87, 1168])  # 접근 거부 · 잘못된 인자 · 찾지 못함
+def test_a_real_probe_that_cannot_be_tracked_is_not_missing(monkeypatch, step, code):
+    def fail(*args):
+        raise winapi._error(code)
+
+    monkeypatch.setattr(winapi, step, fail)
+    got = run_probe(sys.executable, "--version", env=child_env(), seconds=15)
+    assert got == ("timeout", None)
+
+
+@windows_only
+def test_a_real_file_that_is_no_program_is_missing(tmp_path):
+    (tmp_path / "text.exe").write_text("not a program")
+    env = {**os.environ, "PATH": str(tmp_path)}
+    assert run_probe("text", env=env, seconds=15) == ("missing", None)
+
+
+#: 자기 pid 를 파일에 적고 물려받은 출력 파이프를 쥔 채 잔다
+PIPE_HOLDER = """
+import os, time
+open("pid.tmp", "w").write(str(os.getpid()))
+os.rename("pid.tmp", "pid")
+time.sleep(60)
+"""
+
+
+@windows_only
+def test_a_real_sampler_command_past_its_time_takes_its_child_with_it(
+    tmp_path, monkeypatch, watched
+):
+    """`.cmd` 의 자식이 출력 파이프를 쥔다 — `cmd` 만 끝내면 표본 스레드가 자식을 기다린다."""
+    (tmp_path / "kid.py").write_text(PIPE_HOLDER)
+    (tmp_path / "meter.cmd").write_text(f'@"{sys.executable}" kid.py')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(hostsample, "COMMAND_TIMEOUT", 5.0)
+    got: list = []
+    runner = threading.Thread(target=lambda: got.append(hostsample._run_command(["meter"])))
+    runner.start()
+    while runner.is_alive() and not (tmp_path / "pid").exists():
+        time.sleep(0.01)
+    kid = int((tmp_path / "pid").read_text())
+    watched.add(kid)
+    runner.join(15)
+    came_back = not runner.is_alive()
+    left = watched.left_after(5.0, kid)
+    if left:
+        watched.kill(kid)  # 시험이 실패해도 스레드를 남기지 않는다
+        runner.join(10)
+    assert came_back, "the sampler waited for the child"
+    assert (got, left) == ([None], [])
 
 
 @windows_only
