@@ -582,7 +582,8 @@
       });
       if (folded.length) parts.push('<span title="' + esc(folded.join(" · ")) + '">+' + folded.length + "</span>");
       if (paused) parts.push('<span class="paused">' + esc(T(lang, "worker.paused")) + "</span>");
-      parts.push(esc(T(lang, "queue.pool_no_jobs")));
+      // 큐는 최대 0.2초 전의 것이고 워커의 상태는 지금 것이다 — 막 집은 작업이 큐에 아직 없을 수 있다
+      if (!machines.some(function (m) { return m.state === "busy"; })) parts.push(esc(T(lang, "queue.pool_no_jobs")));   // mutcheck: web-empty-pool-busy-without-jobs
       if (p.presets_count === 0) parts.push('<span class="no-presets">' + esc(T(lang, "queue.pool_no_presets")) + "</span>");   // mutcheck: web-empty-pool-unknown-presets
       return '<div class="pool-empty" data-empty-pool="' + esc(p.name) + '">' + parts.join(" · ") + "</div>";
     }).join("");
@@ -3703,7 +3704,7 @@
   var NEARBY_REFRESH_MAX_MS = 60000;
   var NEARBY_WINDOW_POLL_MAX_MS = 30000;
   var NEARBY_BACKOFF_FREE = 2;
-  // 답이 오지 않는 요청을 끝내는 시간 — 읽기(목록 · 창)는 짧게, 쓰기(검색 · 연결 · 취소)는 넉넉히.
+  // 답이 오지 않는 요청을 끝내는 시간 — 읽기(목록 · 창)는 짧게, 쓰기(검색 · 연결 · 취소 · 삭제)는 넉넉히.
   // 연결은 서버가 코드 키를 만드느라(scrypt) 읽기보다 오래 걸릴 수 있다
   var NEARBY_READ_TIMEOUT_MS = 10000;
   var NEARBY_WRITE_TIMEOUT_MS = 30000;
@@ -4053,6 +4054,171 @@
     var n = isNum(failures) && failures > NEARBY_BACKOFF_FREE ? Math.min(failures - NEARBY_BACKOFF_FREE, 16) : 0;
     return Math.min(capMs, baseMs * Math.pow(2, n));
   }
+  // ── 연결된 기기(docs/m5z-workplan.md §4.2 · §4.3 · §4.8) — 순수 함수. 서버 계약은 admin 라우트
+  // `GET /api/devices` 와 `POST /api/devices/remove` 다. 근처 기기 탭의 맨 위 절과 삭제 다이얼로그가 쓴다.
+  var DEVICE_JOBS_SHOWN = 5;           // 줄에 적는 작업 번호의 수 — 나머지는 `+N`, 다이얼로그는 다 적는다
+  var DEVICE_OLD_MS = 60000;           // 그린 지 이만큼 지난 다이얼로그는 언제 읽은 것인지 적는다
+  var DEVICE_OWN_STATES = ["removing", "revoked", "unregistered"];   // 이 목록에만 있는 상태. 나머지는 레인의 낱말
+
+  /** 기기 이름을 `data-device-remove` 값으로 — 초점을 되돌리는 선택자에 그대로 들어간다. 이름에는 따옴표나
+      역슬래시도 들 수 있다. 다른 이름은 다른 값이 된다. */
+  function deviceKey(name) {
+    return String(name).replace(/[^A-Za-z0-9._-]/g, function (c) {
+      return "%" + ("000" + c.charCodeAt(0).toString(16)).slice(-4);
+    });
+  }
+  function deviceRemoving(d) { return d.state === "removing" || !!d.removing; }
+  function deviceStateWord(st, lang) {
+    if (st == null || st === "") return DASH;
+    return DEVICE_OWN_STATES.indexOf(st) >= 0 ? T(lang, "devices.state." + st) : stateWord(st, lang);
+  }
+  /** 시계 — 지금을 모르면(NaN) 날짜를 늘 적는다. 몇 주 전에 연결한 기기가 오늘로 보이지 않게. */
+  function deviceClock(iso, tzName, nowMs) { return fmtClock(iso, tzName, isNum(nowMs) ? nowMs : 0); }
+  /** 다시 연결한 때는 초까지 — 같은 분에 다시 연결해도 앞의 시각과 다르게 보인다. */
+  function deviceClockSeconds(iso, tzName, nowMs) {
+    return parseIso(iso) == null ? DASH : deviceClock(iso, tzName, nowMs).slice(0, -5) + fmtClockSeconds(iso, tzName);
+  }
+  function deviceJobNumbers(jobs, lang) {
+    if (!Array.isArray(jobs)) return DASH;
+    if (!jobs.length) return T(lang, "devices.jobs_none");
+    var more = jobs.length - DEVICE_JOBS_SHOWN;
+    return jobs.slice(0, DEVICE_JOBS_SHOWN).map(function (j) { return "#" + nbCell(j && j.id); }).join(" · ") + (more > 0 ? " +" + more : "");
+  }
+  /** 「삭제 중」인 줄이 무엇을 기다리는지. 기준은 `closes_in_seconds` 하나다(§4.8) — 기기가 응답해도 앞
+      프로세스의 작업에는 취소가 닿지 않을 수 있다. */
+  function deviceWaitText(d, lang) {
+    if (isNum(d.closes_in_seconds)) {   // mutcheck: web-device-removing-wrong-reason
+      return T(lang, "devices.wait.unreachable", { dur: fmtDuration(d.closes_in_seconds) });
+    }
+    return T(lang, "devices.wait.cancel");
+  }
+  /** 목록의 한 줄. 값은 모두 `esc` 를 지나고, 이름은 `<bdi>` 안이다 — 방향 바꿈 문자가 옆 글을 뒤집지 않는다. */
+  function deviceRowHtml(dev, lang, tzName, nowMs) {
+    var d = dev || {};
+    var last = parseIso(d.last_seen_at);
+    var client = d.kind === "client";
+    var pool = nbCell(d.pool);
+    if (d.bound_pool && d.bound_pool !== d.pool) pool = T(lang, "devices.pool_bound", { pool: pool, value: d.bound_pool });
+    var facts = [
+      ["role", nbRole(d.kind, lang)],
+      ["pool", pool],
+      ["jobs", deviceJobNumbers(client ? d.requested : d.jobs, lang)],
+      ["connected", deviceClock(d.connected_at, tzName, nowMs)],
+      ["last", last != null && isNum(nowMs) ? fmtAgo((nowMs - last) / 1000, lang) : DASH]
+    ].map(function (f) {
+      var label = T(lang, "devices.col." + (f[0] === "jobs" && client ? "requested" : f[0]));
+      return '<span class="nb-fact" data-fact="' + f[0] + '"><span class="lab">' + esc(label) + "</span> <bdi>" + esc(f[1]) + "</bdi></span>";
+    }).join("");
+    var named = typeof d.name === "string" && d.name !== "";
+    var key = named ? deviceKey(d.name) : "";
+    var act = "";
+    if (deviceRemoving(d)) act = '<p class="sub dv-wait" data-device-wait>' + esc(deviceWaitText(d, lang)) + "</p>";
+    else if (named) {
+      act = '<div class="nb-act"><button type="button" class="btn danger" data-device-remove="' + esc(key) + '" aria-label="'
+        + esc(T(lang, "devices.dialog.title", { name: d.name })) + '">' + esc(T(lang, "devices.remove")) + "</button></div>";
+    }
+    var st = deviceRemoving(d) ? "removing" : d.state;
+    return '<div class="nb-row" data-device="' + esc(key) + '">'
+      + '<div class="nb-top"><span class="nb-name" data-cut="nb-name" title="' + esc(named ? d.name : "") + '"><bdi>' + esc(nbCell(d.name)) + "</bdi></span>"
+      + '<span class="nb-chip dv-state" data-device-state="' + esc(st) + '">' + esc(deviceStateWord(st, lang)) + "</span></div>"
+      + '<div class="nb-facts sub">' + facts + "</div>" + act + "</div>";
+  }
+  /** 절의 본문. `doc` 은 읽은 응답, `err` 은 못 읽은 답이다. 못 읽은 것은 실패 줄 하나이고 「없습니다」가
+      아니다(PLAN fail-open). 이 화면의 시계를 모르면 나이를 응답의 `generated_at` 에서 센다. */
+  function devicesHtml(doc, err, lang, tzName, nowMs) {
+    if (err) return '<p class="empty" data-devices-failed>' + esc(T(lang, "devices.load_failed", { detail: nearbyErrorText(err, lang) })) + "</p>";
+    if (!doc) return '<p class="sub" data-devices-loading>' + esc(T(lang, "devices.loading")) + "</p>";
+    if (!doc.devices.length) return '<p class="empty" data-devices-empty>' + esc(T(lang, "devices.empty")) + "</p>";
+    var at = isNum(nowMs) ? nowMs : parseIso(doc.generated_at);
+    return '<div class="nb-list" data-devices-list>' + doc.devices.map(function (d) { return deviceRowHtml(d, lang, tzName, at); }).join("") + "</div>";
+  }
+  /** 다이얼로그가 물을 수 있는 줄인가 — 지울 작업을 다 보였는지 모르면 묻지 않는다. 배열이 빠진 줄을 빈
+      목록으로 읽으면 「맡긴 작업이 없습니다」라고 거짓을 말한다. */
+  function deviceUsable(d) {
+    if (!d || typeof d !== "object" || typeof d.name !== "string" || typeof d.connected_at !== "string") return false;
+    return ["jobs", "targeted", "requested", "holds"].every(function (k) { return Array.isArray(d[k]); })
+      && d.jobs.concat(d.targeted).every(function (j) { return !!j && isNum(j.id); });
+  }
+  /** 지우면 취소되는 작업 — 맡은 작업과 이 기기를 지정한 대기 작업. 한 번씩만. */
+  function deviceCancels(d) {
+    var seen = {};
+    return d.jobs.concat(d.targeted).filter(function (j) {
+      if (seen[j.id]) return false;
+      seen[j.id] = true;
+      return true;
+    });
+  }
+  /** `POST /api/devices/remove` 의 본문(§4.3) — 그린 줄의 값 그대로. */
+  function deviceRemoveBody(d) {
+    return { name: d.name, connected_at: d.connected_at, jobs: deviceCancels(d).map(function (j) { return j.id; }) };
+  }
+  function deviceGoText(d, lang) { return T(lang, deviceCancels(d).length ? "devices.remove_all" : "devices.remove"); }
+  function deviceJobsHtml(jobs, lang, mark) {
+    return '<ul class="dv-jobs">' + jobs.map(function (job) {
+      var j = job || {};
+      return "<li " + mark + '="' + esc(j.id) + '"><span class="mono">#' + esc(nbCell(j.id)) + "</span> <bdi>" + esc(nbCell(j.preset)) + "</bdi> · "
+        + esc(stateWord(j.state, lang)) + " · <bdi>" + esc(nbCell(j.requester)) + "</bdi> · "
+        + esc(T(lang, "devices.joiners", { n: isNum(j.joiners) ? j.joiners : null }))
+        + (j.irreversible === true ? ' · <span class="dv-warn">' + esc(T(lang, "devices.irreversible")) + "</span>" : "") + "</li>";
+    }).join("") + "</ul>";
+  }
+  /** 다이얼로그의 본문(§4.8 표). `d` 는 `deviceUsable` 인 줄이다. */
+  function deviceDialogHtml(d, lang) {
+    function p(key, args, cls) { return '<p class="' + (cls || "sub") + '">' + esc(T(lang, key, args)) + "</p>"; }
+    var cancels = deviceCancels(d);
+    var h = "";
+    if (cancels.length) h += p("devices.dialog.ask", { n: cancels.length }, "dv-ask") + deviceJobsHtml(cancels, lang, "data-device-job");
+    else if (!d.requested.length) h += p("devices.dialog.none", null, "dv-ask");
+    if (d.requested.length) h += p("devices.dialog.requested", { n: d.requested.length }, "dv-ask") + deviceJobsHtml(d.requested, lang, "data-device-requested");
+    if (isNum(d.closes_in_seconds)) h += p("devices.dialog.unreachable", { dur: fmtDuration(d.closes_in_seconds) }, "nb-warn");
+    if (d.holds.length) {
+      h += p("devices.dialog.holds") + '<ul class="dv-jobs">' + d.holds.map(function (x) {
+        return "<li><code>rcm release-hold " + esc(nbCell(x && x.job_id)) + "</code> · <bdi>" + esc(nbCell(x && x.group)) + "</bdi></li>";
+      }).join("") + "</ul>";
+    }
+    if (isNum(d.pool_waiting) && d.pool_waiting > 0) h += p("devices.dialog.last_worker", { n: d.pool_waiting }, "nb-warn");
+    return h + p("devices.dialog.again", { value: T(lang, "nearby.dialog.replace") });
+  }
+  /** 확인을 누를 수 있는 때인가. 못 읽었거나 보내는 중이면 아니다. */
+  function deviceCanConfirm(phase) {
+    return phase === "ask" || phase === "notyet" || phase === "refused";   // mutcheck: web-device-dialog-blind-confirm
+  }
+  /** 삭제 요청의 답(§4.3). 시간 초과 · 망 오류 · 5xx 와 서버의 것이 아닌 2xx 는 결과를 모르는 것(lost)이다 —
+      서버는 이미 지우기 시작했을 수 있다. */
+  function deviceRemoveAnswer(res) {
+    var b = res && res.body && typeof res.body === "object" ? res.body : {};
+    if (res && res.ok) return b.state === "removed" || b.state === "removing" ? b.state : "lost";
+    if (!res || !res.status || res.status >= 500) return "lost";
+    if (res.status === 409 && b.code === "device_changed") return "changed";
+    if (res.status === 404 && b.code === "no_such_device") return "missing";
+    return "refused";
+  }
+  function deviceIn(doc, name) {
+    return doc.devices.filter(function (d) { return !!d && d.name === name; })[0] || null;
+  }
+  /** 답을 잃은 뒤 다시 읽은 목록에서 본 것. `sent` 는 보낸 본문이다. 목록도 못 읽었으면 모른다. */
+  function deviceLostOutcome(doc, sent) {
+    if (!doc) return "unknown";   // mutcheck: web-device-lost-answer-says-removed
+    var d = deviceIn(doc, sent.name);
+    if (!d) return "removed";
+    if (typeof d.connected_at !== "string") return "unknown";
+    if (d.connected_at !== sent.connected_at) return "changed";
+    return deviceRemoving(d) ? "removing" : "notyet";   // mutcheck: web-device-lost-answer-says-removing
+  }
+  /** 다이얼로그의 상태 줄. 물을 줄을 그린 때(ask)는 본문이 말하므로 비운다. */
+  function deviceStatusText(phase, res, lang) {
+    if (phase === "ask") return "";
+    return T(lang, "devices.status." + (phase === "missing" ? "gone" : phase), { detail: res ? nearbyErrorText(res, lang) : DASH });
+  }
+  /** 보내는 중에 다이얼로그를 닫은 뒤의 토스트. 그 다이얼로그의 단추나 읽기를 말하지 않는다. `lost` 는 삭제
+      요청의 답을 잃었는가다. 다시 물을 줄이 생겼을 때 서버가 거절한 것인지(아무것도 지우지 않았다) 답을
+      모르는 것인지를 가른다. `again` 은 거절의 까닭이 다시 연결된 것인가다. 그때는 서버가 앞 연결의
+      작업을 먼저 취소했을 수 있어 「삭제하지 않았다」로 끝내지 않는다. */
+  function deviceToastText(phase, lost, res, lang, again) {
+    var key = phase === "ask" || phase === "partial" ? (lost ? "repaired" : again ? "reconnected" : "changed") : phase;
+    if (["changed", "reconnected", "repaired", "notyet", "unknown"].indexOf(key) < 0) return deviceStatusText(phase, res, lang);
+    return T(lang, "devices.toast." + key, { detail: res ? nearbyErrorText(res, lang) : DASH });
+  }
   /** 근처 기기 탭의 서버 호출 층 — `makeStoreApi` 와 같은 꼴(`{ok, status, body}`). 시험은
       `window.rcmNearbyApi` 로 통째로 바꿔 끼운다(F43). 답이 오지 않으면 읽기는 10초, 쓰기는 30초 뒤에
       요청을 끊고 `{ok: false, status: 0, timeout: ms}` 로 끝낸다. `clock` 은 시험이 넣는 가짜 시계
@@ -4093,7 +4259,9 @@
       search: function () { return call("POST", "/pair/nearby/search", "{}", W); },
       open: function (body) { return call("POST", "/pair", JSON.stringify(body), W); },
       windows: function () { return call("GET", "/pair", null, R); },
-      cancel: function (kind, id) { return call("POST", "/pair/cancel", JSON.stringify({ kind: kind, id: id }), W); }
+      cancel: function (kind, id) { return call("POST", "/pair/cancel", JSON.stringify({ kind: kind, id: id }), W); },
+      devices: function () { return call("GET", "/api/devices", null, R); },
+      removeDevice: function (body) { return call("POST", "/api/devices/remove", JSON.stringify(body), W); }
     };
   }
   var nearbyPure = {
@@ -4107,6 +4275,10 @@
     windowNext: nearbyWindowNext, emptyBlock: nearbyEmptyBlock, truncatedText: nearbyTruncatedText,
     errorDetail: nearbyErrorText, tokenLost: nearbyTokenLost, backoffMs: nearbyBackoffMs,
     openUnsure: nearbyOpenUnsure, openFound: nearbyOpenFound, openOutcomeText: nearbyOpenOutcomeText,
+    deviceKey: deviceKey, deviceRowHtml: deviceRowHtml, devicesHtml: devicesHtml, deviceUsable: deviceUsable,
+    deviceDialogHtml: deviceDialogHtml, deviceGoText: deviceGoText, deviceRemoveBody: deviceRemoveBody,
+    deviceCanConfirm: deviceCanConfirm, deviceRemoveAnswer: deviceRemoveAnswer, deviceLostOutcome: deviceLostOutcome,
+    deviceToastText: deviceToastText,
     NEARBY_REFRESH_MAX_MS: NEARBY_REFRESH_MAX_MS, NEARBY_WINDOW_POLL_MAX_MS: NEARBY_WINDOW_POLL_MAX_MS
   };
 
@@ -4231,10 +4403,15 @@
     // `windowSeq` · `windowInflight` 는 창 읽기의 순서 번호와 날고 있는 읽기의 번호(0 이면 없음).
     // `sendSeq` 는 연결 보내기의 순서 번호 — 늦게 온 답이 그 뒤의 보내기 상태를 건드리지 않게 한다.
     // `notice` 는 대화상자를 닫은 뒤 결과를 모르는 채 끝난 연결 하나(`{label, kind, res}`) — 창 영역의 한 줄.
+    // `devices*` 는 연결된 기기 목록(M5z §4.8) — 응답 · 못 읽은 답 · 이어서 실패한 수 · 읽기의 순서 번호 ·
+    // 다음 차례. `dialog` 는 열린 삭제 다이얼로그의 상태다(`openDeviceDialog`). `removingToast` 는 마지막으로 띄운
+    // 「삭제 중」 토스트의 `{name, text}` 다(`followRemovingToast`).
     nearby: { api: null, doc: null, error: null, searching: false, searchError: null, timer: null,
       searchTimer: null, windowTimer: null, windows: [], dialogId: null, sending: false,
       hidden: null, seq: 0, searchPosting: false, dialogDev: null, dialogStatus: null, dialogGone: false,
-      failures: 0, windowFailures: 0, windowSeq: 0, windowInflight: 0, sendSeq: 0, notice: null }
+      failures: 0, windowFailures: 0, windowSeq: 0, windowInflight: 0, sendSeq: 0, notice: null,
+      devices: null, devicesError: null, devicesFailures: 0, devicesSeq: 0, devicesTimer: null, dialog: null,
+      removingToast: null }
   };
   function now() { return state.skewUnknown ? NaN : Date.now() + state.skewMs; }
   /** 지금을 ISO 로 — 시계 차이를 모르면 null(나이를 지어내지 않는다). */
@@ -4291,6 +4468,7 @@
     renderNav(); renderStore(); renderNearby();
     var nbd = $("#nearby-dialog");
     if (nbd && nbd.open) nearbyDialogTexts();
+    renderDevices(); renderDeviceDialog();
     if (state.cancelTarget) openCancel(state.cancelTarget);
     if (state.drawer.jobId != null) {
       var d = $("[data-drawer-title]");
@@ -5587,7 +5765,8 @@
     if (!el || el === document.body) return null;
     if (el.id) return "#" + el.id;
     var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
-      "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel"];
+      "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel",
+      "data-device-remove"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -6090,7 +6269,7 @@
       clearInterval(state.store.timer); state.store.timer = null;
       stopVersionPoll();
     }
-    if (view !== "nearby") { stopNearby(); closeNearbyDialog(); }   // 떠나면 코드가 든 대화상자도 닫는다
+    if (view !== "nearby") { stopNearby(); closeNearbyDialog(); closeDeviceDialog(); }   // 떠나면 코드가 든 대화상자도 닫는다
   }
   /** 머리의 `Queue | Store | 보관함` — 모양은 `navModel` 이 정한다(저장소 · 보관함 둘 다 없으면 숨는다).
       저장소가 여럿이면 고르는 칸. 상태가 올 때마다 불리므로 모형이 같으면 다시 그리지 않는다(고르는 칸의
@@ -8226,7 +8405,7 @@
   function nearbyLostToken() {
     stopNearby();
     state.nearby.searching = false; state.nearby.searchPosting = false; state.nearby.sending = false;
-    closeNearbyDialog();
+    closeNearbyDialog(); closeDeviceDialog();
     if (state.token) tokenRejected();
     else if (state.view === "nearby") enterNearby();
   }
@@ -8235,15 +8414,17 @@
   function enterNearby() {
     showView("nearby");
     stopNearby();
-    renderNearby();
-    if (!nearbyAdmin()) { closeNearbyDialog(); forgetNearbyWindows(); return; }   // 서버 호출 0 — 단추도 없다(LF29)
+    renderNearby(); renderDevices();
+    if (!nearbyAdmin()) { closeNearbyDialog(); closeDeviceDialog(); forgetNearbyWindows(); return; }   // 서버 호출 0 — 단추도 없다(LF29)
     loadNearby().then(scheduleNearbyRefresh);
+    loadDevices();   // 근처 기기와 따로 읽고 따로 실패한다 — 다음 차례는 스스로 잡는다
     loadNearbyWindow();   // 이 페이지가 연 창이 아직 살아 있으면 다시 읽는다
   }
   function stopNearby() {
     clearTimeout(state.nearby.timer); state.nearby.timer = null;
     clearTimeout(state.nearby.searchTimer); state.nearby.searchTimer = null;
     stopNearbyWindowPoll();
+    forgetDevices();
   }
   /** 목록 다시 읽기 — 늘 앞 타이머를 지우고 걸어서 한 벌만 돈다. 쉬는 동안에는 읽지 않고 다음 차례만
       잡는다. 읽기가 연달아 실패하면 간격이 늘어난다(P5 GAP 8). */
@@ -8683,7 +8864,9 @@
       } else if (t.hasAttribute("data-nearby-unhide")) { saveNearbyHidden([]); renderNearby(); }
       else if (t.hasAttribute("data-nearby-window-cancel")) cancelNearbyWindow(t.getAttribute("data-nearby-window-cancel"));
       else if (t.hasAttribute("data-nearby-token")) { var b = $("#tok-btn"); if (b) b.click(); }
+      else if (t.hasAttribute("data-device-remove")) openDeviceDialog(t.getAttribute("data-device-remove"));
     });
+    wireDevices();
     var dlg = $("#nearby-dialog");
     if (!dlg) return;
     dlg.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitNearbyDialog(); });
@@ -8695,6 +8878,227 @@
       $("#nearby-code").value = ""; state.nearby.dialogId = null; state.nearby.dialogDev = null; state.nearby.dialogStatus = null;
       state.nearby.dialogGone = false;
       restoreTrigger();
+    });
+  }
+
+  // ── 연결된 기기 절과 삭제 다이얼로그(docs/m5z-workplan.md §4.8) — DOM. 목록은 근처 기기와 따로 읽고 따로
+  // 실패한다. 다이얼로그의 상태는 `state.nearby.dialog` 하나이고, 닫았다 다시 열면 새 객체라 늦게 온 답이
+  // 뒤의 다이얼로그를 건드리지 않는다.
+  function renderDevices() {
+    var was = document.activeElement;
+    var onRow = !!was && !!was.hasAttribute && was.hasAttribute("data-device-remove");
+    withFocus(drawDevices);
+    // 초점이 있던 단추의 줄이 사라졌다(지워졌거나 「삭제 중」) — 초점을 잃지 않게 절 제목으로
+    if (onRow && document.activeElement === document.body) focusDevice(null);
+  }
+  function drawDevices() {
+    var wrap = $("[data-devices]");
+    var body = $("[data-devices-body]");
+    if (!wrap || !body || state.view !== "nearby") return;
+    wrap.hidden = !nearbyAdmin();
+    body.innerHTML = wrap.hidden ? "" : devicesHtml(state.nearby.devices, state.nearby.devicesError, L(), tz(), now());
+    markCut(body);
+  }
+  function focusDevice(key) {
+    var el = (key && $('[data-device-remove="' + key + '"]')) || $("#devices-title");
+    if (el) el.focus({ preventScroll: true });
+  }
+  function forgetDevices() {
+    clearTimeout(state.nearby.devicesTimer); state.nearby.devicesTimer = null;
+    state.nearby.devicesSeq += 1;   // 날고 있는 읽기의 답은 그리지 않는다
+    state.nearby.devices = null; state.nearby.devicesError = null; state.nearby.devicesFailures = 0;
+  }
+  /** 목록 읽기 하나와 그다음 5초 차례. 나중에 나간 읽기가 있으면 그리지 않는다. 이 읽기의 결과를
+      `{doc, res}` 로 준다(못 읽었으면 doc 은 null, 토큰을 잃었으면 결과가 null). */
+  function loadDevices() {
+    if (!nearbyAdmin()) return Promise.resolve(null);
+    clearTimeout(state.nearby.devicesTimer); state.nearby.devicesTimer = null;
+    var seq = (state.nearby.devicesSeq += 1);
+    return Promise.resolve().then(function () { return nearbyCall("devices"); }).catch(function () {
+      return { ok: false, status: 0, body: null };
+    }).then(function (res) {
+      if (!res) return null;
+      var doc = res.ok && res.body && typeof res.body === "object" && Array.isArray(res.body.devices) ? res.body : null;
+      if (seq === state.nearby.devicesSeq) {
+        // 못 읽었으면 지난 목록도 그리지 않는다 — 거기에는 삭제 단추가 있다
+        state.nearby.devices = doc; state.nearby.devicesError = doc ? null : res;   // mutcheck: web-devices-failure-as-empty
+        state.nearby.devicesFailures = doc ? 0 : state.nearby.devicesFailures + 1;
+        renderDevices();
+        followDeviceDialog();
+        if (doc) followRemovingToast(doc);
+        scheduleDevices();
+      }
+      return { doc: doc, res: res };
+    });
+  }
+  function scheduleDevices() {
+    clearTimeout(state.nearby.devicesTimer); state.nearby.devicesTimer = null;
+    if (state.view !== "nearby" || !nearbyAdmin()) return;
+    state.nearby.devicesTimer = setTimeout(function () {
+      state.nearby.devicesTimer = null;
+      if (state.view !== "nearby" || !nearbyAdmin()) return;
+      if (state.nearby.dialog) renderDeviceStatus(state.nearby.dialog);   // 읽지 못하거나 쉬는 차례에도
+      if (nearbyResting()) scheduleDevices(); else loadDevices();
+    }, nearbyBackoffMs(NEARBY_REFRESH_MS, state.nearby.devicesFailures, NEARBY_REFRESH_MAX_MS));
+  }
+
+  /** 삭제 다이얼로그를 열고 목록을 새로 읽는다. 읽기 전에는 물을 것이 없고 확인도 꺼져 있다. */
+  function openDeviceDialog(key) {
+    var dlg = $("#device-dialog");
+    var dev = state.nearby.devices && state.nearby.devices.devices.filter(function (d) {
+      return !!d && typeof d.name === "string" && deviceKey(d.name) === key;
+    })[0];
+    if (!dlg || dlg.open || !dev) return;
+    // phase: loading · unread(목록을 못 읽었다) · partial(그 기기의 줄이 모자라다) · ask · sending ·
+    // checking(답을 잃어 목록을 다시 읽는다) · refused · gone(목록에서 빠졌다) · missing(서버가 없다고
+    // 했다) · removing · removed · notyet · unknown
+    var d = state.nearby.dialog = { key: key, name: dev.name, phase: "loading", row: null, changed: null, sent: null, res: null, conflict: false };
+    renderDeviceDialog();
+    dlg.showModal();
+    $("[data-device-cancel]").focus();   // 첫 초점은 닫기 — Enter 한 번에 지워지지 않는다
+    loadDevices().then(function (r) { if (r && state.nearby.dialog === d && d.phase === "loading") readIntoDialog(d, r); });
+  }
+  function closeDeviceDialog() {
+    var dlg = $("#device-dialog");
+    if (dlg && dlg.open) dlg.close();
+  }
+  function reconnected(was, row) { return row.connected_at !== was.connected_at; }
+  /** 보낸 값과 이 줄이 무엇이 다른가. 서버가 409 로 거절했는데(`conflict`) 다시 연결된 것이면 앞 연결의
+      작업은 이미 취소됐을 수 있다. 409 를 받지 않고 목록에서 안 것이면 그 말을 하지 않는다. */
+  function changedSince(d, row) {
+    if (!reconnected(d.sent, row)) return "jobs";
+    return d.conflict ? "reconnected" : "repaired";   // mutcheck: web-device-409-hides-cancelled-jobs
+  }
+  /** 읽은 목록에서 그 기기의 줄을 다이얼로그에 그린다 — 처음 열 때와, 못 읽다가 읽혔을 때. */
+  function readIntoDialog(d, r) {
+    var row = r.doc && deviceIn(r.doc, d.name);
+    if (!r.doc) { d.phase = "unread"; d.res = r.res; }
+    else if (!row) d.phase = "gone";
+    else askAbout(d, row, d.sent ? changedSince(d, row) : d.row && reconnected(d.row, row) ? "repaired" : null, r.res);
+    renderDeviceDialog();
+  }
+  /** 이 줄로 묻는다. `changed` 는 앞에 물은 줄과 달라진 것 — "repaired"(다시 연결됐다) ·
+      "reconnected"(다시 연결돼 서버가 거절했다) · "jobs". */
+  function askAbout(d, row, changed, res) {
+    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }   // mutcheck: web-device-partial-row-called-unread
+    d.row = row; d.changed = changed;
+    d.readAt = Date.now(); d.readIso = nowIso();
+    d.phase = deviceRemoving(row) ? "removing" : "ask";
+  }
+  /** 답을 잃은 뒤의 목록을 보고 말을 정한다. */
+  function settleLost(d, doc) {
+    var out = deviceLostOutcome(doc, d.sent || deviceRemoveBody(d.row));
+    if (out === "changed") askAbout(d, deviceIn(doc, d.name), "repaired", d.res);
+    else d.phase = out;
+  }
+  /** 다이얼로그가 열린 동안 목록이 새로 읽혔다. 물은 줄(`d.row`)은 바꾸지 않는다 — 바꾸면 관리자가 보지
+      않은 기기를 지운다. 목록에서 빠졌는지와, 답을 잃은 요청이 그 뒤에 어떻게 됐는지만 따라간다. */
+  function followDeviceDialog() {
+    var d = state.nearby.dialog;
+    var doc = state.nearby.devices;
+    if (!d || !doc) return;
+    var row = deviceIn(doc, d.name);
+    var here = !!row;
+    if (d.phase === "unread" || d.phase === "partial" || (d.phase === "gone" && here && !d.row)) { readIntoDialog(d, { doc: doc, res: null }); return; }
+    if (d.phase === "ask" || d.phase === "refused") { if (here) return; d.phase = "gone"; }
+    else if (d.phase === "gone") {
+      if (!here) return;
+      // 빠졌다가 돌아왔다. 다시 연결한 것이면 앞의 줄로 묻지 않는다 — 그 작업은 지금 기기의 것이 아니다
+      if (reconnected(d.row, row)) askAbout(d, row, "repaired", null); else d.phase = "ask";
+    } else if (d.phase === "removing" || d.phase === "notyet" || d.phase === "unknown") settleLost(d, doc);
+    else return;
+    renderDeviceDialog();
+  }
+  /** 상태 줄. 물은 줄은 다시 읽어도 바꾸지 않으므로(DV121) 노트북이 잠들었다 깨면 지난 작업이 지금 것처럼
+      보인다. 그린 지 오래면 언제 읽은 것인지 적는다. 지난 시간은 이 브라우저의 시계로만 잰다. */
+  function renderDeviceStatus(d) {
+    var el = $("[data-device-status]");
+    var old = d.phase === "ask" && Date.now() - d.readAt > DEVICE_OLD_MS;
+    var text = old ? tr("devices.status.old", { clock: deviceClockSeconds(d.readIso, tz(), now()) }) : deviceStatusText(d.phase, d.res, L());
+    if (el.textContent !== text) el.textContent = text;   // 같은 글을 5초마다 다시 읽어 주지 않게
+  }
+  function renderDeviceDialog() {
+    var d = state.nearby.dialog;
+    if (!d) return;
+    $("[data-device-title]").innerHTML = nearbyIsolatedHtml("devices.dialog.title", { name: d.name }, ["name"]);
+    // 끝났거나 물을 줄이 없으면 본문을 비운다 — 「삭제 중」 위에 「삭제할까요」가 남지 않게
+    var asking = !!d.row && ["ask", "sending", "checking", "refused", "notyet", "unknown"].indexOf(d.phase) >= 0;
+    var changed = $("[data-device-changed]");
+    changed.hidden = !(asking && d.changed);
+    changed.innerHTML = changed.hidden ? "" : esc(tr("devices.changed." + d.changed, { clock: deviceClockSeconds(d.row.connected_at, tz(), now()) }))
+      + (d.changed !== "jobs" && d.row.paired_host ? " · <bdi>" + esc(d.row.paired_host) + "</bdi>" : "");
+    $("[data-device-body]").innerHTML = asking ? deviceDialogHtml(d.row, L()) : "";
+    renderDeviceStatus(d);
+    var go = $("[data-device-go]");
+    var off = !deviceCanConfirm(d.phase);
+    if (off && document.activeElement === go) $("[data-device-cancel]").focus();   // 꺼지는 단추가 초점을 잃기 전에
+    go.disabled = off;
+    go.textContent = asking ? deviceGoText(d.row, L()) : tr("devices.remove");
+  }
+  /** 기기 이름으로 시작하는 토스트. 한 줄 글이라 <bdi> 가 없어 이름에서 방향 바꿈 문자를 뺀다. */
+  function deviceToast(name, phase, text) {
+    var line = name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") + " · " + text;
+    toast(line);
+    state.nearby.removingToast = phase === "removing" ? { name: name, text: line } : null;
+  }
+  /** 「삭제 중」 토스트가 떠 있는데 그 기기가 목록에서 빠졌으면 지워졌다고 바꾼다. 이미 거뒀거나 그사이 다른
+      토스트로 바뀌었으면 건드리지 않는다. */
+  function followRemovingToast(doc) {
+    var was = state.nearby.removingToast;
+    var t = $("#toast");
+    if (!was || deviceIn(doc, was.name)) return;   // mutcheck: web-device-stale-removing-toast
+    state.nearby.removingToast = null;
+    if (!t.hidden && t.textContent === was.text) deviceToast(was.name, "removed", deviceStatusText("removed", null, L()));
+  }
+  function submitDeviceDialog() {
+    var d = state.nearby.dialog;
+    if (!d || !deviceCanConfirm(d.phase)) return;   // mutcheck: web-device-remove-twice
+    d.sent = deviceRemoveBody(d.row);   // mutcheck: web-device-confirm-latest-row
+    d.phase = "sending"; d.changed = null; d.res = null;
+    renderDeviceDialog();
+    // 그 사이 닫았으면 다이얼로그 대신 토스트로 말한다
+    // `close` 이벤트는 닫은 뒤 한 박자 늦게 나므로 열려 있는지도 본다
+    function say(lost, again) {
+      if (state.nearby.dialog === d && $("#device-dialog").open) renderDeviceDialog();
+      else deviceToast(d.name, d.phase, deviceToastText(d.phase, lost, d.res, L(), again));
+    }
+    nearbyCall("removeDevice", d.sent).catch(function () { return { ok: false, status: 0, body: null }; }).then(function (res) {
+      if (!res) return;   // 토큰 거절 — 다이얼로그는 이미 닫혔다
+      var out = deviceRemoveAnswer(res);
+      d.res = res; d.conflict = out === "changed";
+      if (out === "lost") {
+        // 지워졌는지 모른다 — 성공이나 실패로 단정하지 않고 목록을 다시 읽어 본 대로 말한다
+        d.phase = "checking";
+        if (state.nearby.dialog === d) renderDeviceDialog();
+        loadDevices().then(function (r) {
+          // 토큰이 관리자 것이 아니게 돼 목록도 못 읽는다 — 지워졌는지 모른다고 말하고 끝낸다
+          if (r) settleLost(d, r.doc); else { d.phase = "unknown"; closeDeviceDialog(); }
+          say(true);
+        });
+        return;
+      }
+      var row = out === "changed" ? deviceIn({ devices: [res.body.device] }, d.name) : null;
+      if (row) askAbout(d, row, changedSince(d, row), res);
+      else d.phase = out === "changed" ? "partial" : out;   // 새 줄이 없는 409 — 아래 목록 읽기가 그린다
+      if ((out === "removed" || out === "removing") && state.nearby.dialog === d) {
+        closeDeviceDialog();
+        state.nearby.dialog = null;
+        focusDevice(d.key);
+      }
+      say(false, !!row && reconnected(d.sent, row));   // mutcheck: web-device-reconnected-toast-says-nothing-changed
+      loadDevices();
+    });
+  }
+  function wireDevices() {
+    var dlg = $("#device-dialog");
+    if (!dlg) return;
+    dlg.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitDeviceDialog(); });
+    $("[data-device-cancel]").addEventListener("click", function () { dlg.close(); });
+    dlg.addEventListener("close", function () {
+      var d = state.nearby.dialog;
+      if (!d || dlg.open) return;
+      state.nearby.dialog = null;
+      if (state.view === "nearby" && nearbyAdmin()) focusDevice(d.key);   // 눌렀던 단추는 다시 그려져 문서에 없을 수 있다
     });
   }
 

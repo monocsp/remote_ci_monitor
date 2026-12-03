@@ -129,6 +129,12 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      + 3라운드 둘: 401 · 403 을 토큰 거절로 안 봄 · 끝난 창을 늦은 「열림」 이 되돌림 (P5 MED)
      + 4라운드 하나: 답 없는 연결을 창 목록을 읽지 않고 실패로 단정함 (P6 MED)
      + 5라운드 하나: 답 없는 연결 뒤 같은 기기의 옛 창을 방금 연 창으로 읽음 (라운드 4 확인 MED)
+  M5z PR3 — `web-device*` 일곱: 목록을 못 읽어도 삭제 확인이 켜짐 · 두 번 눌러 두 번 보냄 · 못 읽은
+     목록을 빈 목록으로 · 「삭제 중」의 이유가 늘 취소 확인 · 그린 줄이 아니라 나중 값을 보냄 ·
+     답도 목록도 잃었는데 지워졌다고 함 · 답을 잃으면 늘 「삭제 중」 (`web/app.js`,
+     `docs/m5z-workplan.md` §7, Chrome 과 node)
+     + 올리기 전 넷: 줄이 모자란 것을 목록을 못 읽었다고 함 · 다시 연결돼 거절된 것을 토스트가,
+     또 열린 다이얼로그가 앞 연결의 작업 이야기 없이 말함 · 기기가 빠져도 「삭제 중」 토스트가 남음
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -316,6 +322,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5x PR2 — 여섯: 레인 2..N 의 첫 claim 을 흩지 않음 · 흩기 대기가 정지로 끊기지 않음 · 레인 1 도
      기다림, 셋 다 Python 과 Rust 짝(`remote_worker.py` · `rust/rcmw/src/worker.rs`,
      `tests/test_worker_first_claim_m5x.py` · cargo `worker::tests::xr`)
+  M5z PR1 — 마흔넷: 기기 목록(열넷) · 삭제 요청(여덟) · 삭제 중 claim(셋) · 마무리(넷) · 워커 없는
+     풀의 경보와 `rcm check`(일곱) · 삭제와 겹친 제출 · 점검 · 등록 · claim · 응답(여덟,
+     `capabilities.py` 도). `devices.py` · `core/devices.py` · `store.py` ·
+     `remote_workers.py` · `server.py` · `cli.py`, `tests/test_devices_m5z.py`
 
 사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
 
@@ -17814,6 +17824,153 @@ MUTANTS = (
         tests=("tests/web/nearby.test.js",),
         runner="node",
     ),
+    # ── M5z PR3 — 연결된 기기 절과 삭제 다이얼로그(m5z §4.8 · §7 「변이」) ──
+    # DV74: 무엇이 취소될지 못 읽었는데 확인이 켜진다.
+    Mutant(
+        name="web-device-dialog-blind-confirm",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return phase === "ask" || phase === "notyet" || phase === "refused";'
+        "   // mutcheck: web-device-dialog-blind-confirm\n",
+        new='    return phase === "ask" || phase === "notyet" || phase === "refused"'
+        ' || phase === "unread";   // mutcheck: web-device-dialog-blind-confirm\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv74_when_the_list_cannot_be_read_on_open_the_confirm_stays_off",
+        ),
+        needs_chrome=True,
+    ),
+    # DV75: 보내는 중인지 보지 않아 두 번째 확인도 나간다.
+    Mutant(
+        name="web-device-remove-twice",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!d || !deviceCanConfirm(d.phase)) return;"
+        "   // mutcheck: web-device-remove-twice\n",
+        new="    if (!d || !d.row) return;   // mutcheck: web-device-remove-twice\n",
+        tests=("tests/test_web_browser_devices.py::test_dv75_two_fast_confirms_send_one_removal",),
+        needs_chrome=True,
+    ),
+    # DV69: 못 읽은 목록을 「연결된 기기가 없습니다」로 그린다.
+    Mutant(
+        name="web-devices-failure-as-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old="        state.nearby.devices = doc; state.nearby.devicesError = doc ? null : res;"
+        "   // mutcheck: web-devices-failure-as-empty\n",
+        new="        state.nearby.devices = doc || { devices: [] };"
+        " state.nearby.devicesError = null;"
+        "   // mutcheck: web-devices-failure-as-empty\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv69_an_unread_list_is_one_failure_line_without_rows_or_an_empty_list",
+        ),
+        needs_chrome=True,
+    ),
+    # DV109: 취소가 닿지 않는 작업을 기다리는데도 취소 확인을 기다린다고 한다.
+    Mutant(
+        name="web-device-removing-wrong-reason",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (isNum(d.closes_in_seconds)) {"
+        "   // mutcheck: web-device-removing-wrong-reason\n",
+        new="    if (false) {   // mutcheck: web-device-removing-wrong-reason\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv109_a_removing_row_that_waits_for_the_grace_says_that_and_the_time_left",
+        ),
+    ),
+    # DV121: 관리자가 본 줄이 아니라 그 뒤에 읽은 줄의 값을 보낸다 — 새로 연결한 기기가 지워진다.
+    Mutant(
+        name="web-device-confirm-latest-row",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    d.sent = deviceRemoveBody(d.row);   // mutcheck: web-device-confirm-latest-row\n",
+        new="    d.sent = deviceRemoveBody((state.nearby.devices"
+        " && deviceIn(state.nearby.devices, d.name)) || d.row);"
+        "   // mutcheck: web-device-confirm-latest-row\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv121_the_confirm_sends_the_row_it_drew_and_not_the_one_read_later",
+        ),
+        needs_chrome=True,
+    ),
+    # DV123: 답도 목록도 잃었는데 지워졌다고 한다.
+    Mutant(
+        name="web-device-lost-answer-says-removed",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!doc) return "unknown";   // mutcheck: web-device-lost-answer-says-removed\n',
+        new='    if (!doc) return "removed";   // mutcheck: web-device-lost-answer-says-removed\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv123_when_the_answer_and_the_list_are_both_lost_the_page_says_it_does_not_know",
+        ),
+        needs_chrome=True,
+    ),
+    # DV122: 서버가 지우기 시작하지 않았는데 「삭제 중」이라고 하고 확인을 끈다.
+    Mutant(
+        name="web-device-lost-answer-says-removing",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return deviceRemoving(d) ? "removing" : "notyet";'
+        "   // mutcheck: web-device-lost-answer-says-removing\n",
+        new='    return "removing";   // mutcheck: web-device-lost-answer-says-removing\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv122_a_lost_answer_with_the_same_row_says_not_removed_yet_and_can_be_pressed_again",
+        ),
+        needs_chrome=True,
+    ),
+    # 목록은 읽었는데 그 기기의 줄에 키가 모자라다. 그것을 목록을 읽지 못했다고 한다.
+    Mutant(
+        name="web-device-partial-row-called-unread",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!deviceUsable(row)) { d.phase = "partial"; d.res = res; return; }'
+        "   // mutcheck: web-device-partial-row-called-unread\n",
+        new='    if (!deviceUsable(row)) { d.phase = "unread"; d.res = res; return; }'
+        "   // mutcheck: web-device-partial-row-called-unread\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_a_row_that_lacks_a_key_is_not_called_an_unread_list",
+        ),
+        needs_chrome=True,
+    ),
+    # 닫은 뒤의 토스트가 다시 연결돼 거절된 것을 「바뀐 것이 있어 삭제하지 않았습니다」로 끝낸다.
+    # 앞 연결의 작업은 이미 취소됐을 수 있다.
+    Mutant(
+        name="web-device-reconnected-toast-says-nothing-changed",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      say(false, !!row && reconnected(d.sent, row));"
+        "   // mutcheck: web-device-reconnected-toast-says-nothing-changed\n",
+        new="      say(false, false);"
+        "   // mutcheck: web-device-reconnected-toast-says-nothing-changed\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_closing_while_the_removal_is_sent_says_the_result_in_words_for_a_closed_dialog",
+        ),
+        needs_chrome=True,
+    ),
+    # 열린 다이얼로그가 같은 409 를 받고 앞 연결의 작업을 말하지 않는다.
+    Mutant(
+        name="web-device-409-hides-cancelled-jobs",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return d.conflict ? "reconnected" : "repaired";'
+        "   // mutcheck: web-device-409-hides-cancelled-jobs\n",
+        new='    return "repaired";   // mutcheck: web-device-409-hides-cancelled-jobs\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancelled",
+        ),
+        needs_chrome=True,
+    ),
+    # 기기가 목록에서 빠져도 「삭제 중입니다」 토스트가 그대로 떠 있다.
+    Mutant(
+        name="web-device-stale-removing-toast",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!was || deviceIn(doc, was.name)) return;"
+        "   // mutcheck: web-device-stale-removing-toast\n",
+        new="    if (true) return;   // mutcheck: web-device-stale-removing-toast\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
+        ),
+        needs_chrome=True,
+    ),
+    # 「삭제 중」 토스트 자리에 다른 화면의 토스트가 떠 있어도 덮어쓴다.
+    Mutant(
+        name="web-device-removed-toast-over-another",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!t.hidden && t.textContent === was.text) deviceToast(",
+        new="    if (!t.hidden) deviceToast(",
+        tests=(
+            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
+        ),
+        needs_chrome=True,
+    ),
     # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
     Mutant(
         # ready 증명을 보지 않고 claim 한다 — 위장 `_rcm._tcp` 서버가 기기의 코드 증명을 모은다
@@ -18507,6 +18664,579 @@ MUTANTS = (
             "test_dv64_empty_pools_do_not_say_that_jobs_wait_in_another_one",
         ),
         needs_chrome=True,
+    ),
+    # ── M5z PR1 — 연결된 기기 목록 · 삭제 · 워커 없는 풀의 경보(docs/m5z-workplan.md §7.2) ──
+    Mutant(
+        # 두 라우트가 관리자인지 보지 않는다
+        name="devices-route-without-admin",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            t = self.app.require_admin(self._token())"
+            "  # mutcheck: devices-route-without-admin\n"
+        ),
+        new="            t = self._token()\n",
+        tests=(
+            "tests/test_devices_m5z.py::test_dv13_the_list_needs_an_admin_bearer_token",
+            "tests/test_devices_m5z.py::test_dv13_dv14_only_an_admin_bearer_token_removes_a_device",
+        ),
+    ),
+    Mutant(
+        # 관리자 토큰도 기기로 보인다
+        name="devices-list-admin-tokens",
+        path="src/remote_ci_monitor/devices.py",
+        old="            if core.is_listed(\n",
+        new="            if token.admin or core.is_listed(\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv1_workers_and_clients_are_listed_once_and_admin_tokens_are_not",
+        ),
+    ),
+    Mutant(
+        # 워커 표를 못 읽으면 「등록된 워커 없음」으로 그린다
+        name="devices-read-failure-empty",
+        path="src/remote_ci_monitor/devices.py",
+        old="            rows = store.list_workers()  # mutcheck: devices-read-failure-empty\n",
+        new="            rows = self._workers()\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv12_a_failed_read_of_the_worker_table_is_a_5xx_without_devices",
+        ),
+    ),
+    Mutant(
+        # 등록하지 않은 워커가 목록에서 빠진다
+        name="device-unregistered-dropped",
+        path="src/remote_ci_monitor/core/devices.py",
+        old="    return not revoked or (kind == TOKEN_WORKER and registered)\n",
+        new="    return registered or (kind == TOKEN_CLIENT and not revoked)\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv3_dv4_a_worker_without_a_registration_is_unregistered_then_idle",
+            "tests/test_devices_m5z.py::"
+            "test_dv88_a_worker_forgotten_after_a_week_stays_in_the_list",
+        ),
+    ),
+    Mutant(
+        # 기기가 들리기만 하면 앞 세션의 작업에도 취소가 닿는다고 본다
+        name="device-old-session-grace-hidden",
+        path="src/remote_ci_monitor/devices.py",
+        old="            if reached is not None and job.worker_session_id == reached:\n",
+        new="            if reached is not None:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv89_a_heard_device_counts_the_grace_of_the_earlier_session",
+        ),
+    ),
+    Mutant(
+        # 옛 토큰의 삭제 표시로 다시 연결한 기기를 「삭제 중」이라고 한다
+        name="device-list-honours-stale-removal",
+        path="src/remote_ci_monitor/devices.py",
+        old=(
+            "        mark = core.live_mark(snap.marks.get(name),"
+            " token.created_at) if is_worker else None\n"
+        ),
+        new='        mark = {"by": None, "at": None} if name in snap.marks else None\n',
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv94_the_list_does_not_call_a_replaced_device_removing",
+        ),
+    ),
+    Mutant(
+        # 끝난 작업도 그 client 가 맡긴 작업으로 보인다
+        name="device-requested-finished",
+        path="src/remote_ci_monitor/devices.py",
+        old="UNFINISHED_STATES = BUSY_STATES | WAITING_STATES | SCHEDULED_STATES\n",
+        new=(
+            'UNFINISHED_STATES = BUSY_STATES | WAITING_STATES | SCHEDULED_STATES | {"succeeded"}\n'
+        ),
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv105_requested_lists_the_unfinished_jobs_of_that_client_only",
+        ),
+    ),
+    Mutant(
+        # 다른 기기를 지정한 작업도 이 기기에 싣는다
+        name="device-targeted-any-worker",
+        path="src/remote_ci_monitor/devices.py",
+        old="            and j.target_worker == name  # mutcheck: device-targeted-any-worker\n",
+        new="            and j.target_worker is not None\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv106_targeted_lists_the_waiting_jobs_that_name_that_device",
+        ),
+    ),
+    Mutant(
+        # 풀린 홀드도 열린 홀드로 싣는다
+        name="device-holds-released",
+        path="src/remote_ci_monitor/store.py",
+        old='            "WHERE h.released_at IS NULL ORDER BY h.created_at, h.job_id"\n',
+        new='            "WHERE 1 ORDER BY h.created_at, h.job_id"\n',
+        tests=(
+            "tests/test_devices_m5z.py::test_dv107_holds_lists_the_open_holds_that_device_left",
+        ),
+    ),
+    Mutant(
+        # 모르는 레인 수를 0 으로 적는다
+        name="device-unknown-lanes-zero",
+        path="src/remote_ci_monitor/devices.py",
+        old='            "lanes": worker.lanes if worker is not None else None,\n',
+        new='            "lanes": worker.lanes if worker is not None else 0,\n',
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv117_lanes_is_null_without_a_registration_and_for_a_client",
+        ),
+    ),
+    Mutant(
+        # 정각 초에 만든 토큰의 글에 소수가 없다
+        name="device-connected-at-drops-zero-fraction",
+        path="src/remote_ci_monitor/core/devices.py",
+        old='    return utc.isoformat(timespec="microseconds") + "Z"\n',
+        new='    return utc.isoformat() + "Z"\n',
+        tests=(
+            "tests/test_devices_m5z.py::test_dv124_connected_at_keeps_six_digits_on_a_whole_second",
+            "tests/test_devices_m5z.py::"
+            "test_dv124_a_device_connected_on_a_whole_second_can_be_removed",
+        ),
+    ),
+    Mutant(
+        # 다른 풀도 받을 수 있는 작업을 이 풀이 잃는 작업으로 센다
+        name="device-pool-waiting-any-capable",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
+        new="            \"AND ? != '' \"\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
+        ),
+    ),
+    Mutant(
+        # 같은 풀에 다른 워커가 있어도 작업이 남겨진다고 한다
+        name="device-pool-waiting-not-last",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if sum(1 for w in workers if w.pool == worker.pool) != 1:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
+        ),
+    ),
+    Mutant(
+        # 로컬 레인이 받을 기본 풀의 작업도 남겨진다고 한다
+        name="device-pool-waiting-default-pool",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if worker.pool == DEFAULT_POOL and self._has_local_lanes():\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv104_pool_waiting_of_the_default_pool_needs_a_server_without_local_lanes",
+        ),
+    ),
+    Mutant(
+        # 관리자 토큰을 기기로 지울 수 있다
+        name="device-removal-admin-name",
+        path="src/remote_ci_monitor/store.py",
+        old="            if token is None or not device_rules.is_listed(\n",
+        new="            if token is None or not token.admin and not device_rules.is_listed(\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv42_admin_and_release_driver_tokens_cannot_be_removed",
+        ),
+    ),
+    Mutant(
+        # 다이얼로그가 보여 주지 않은 작업도 조용히 취소한다
+        name="device-removal-ignores-new-job",
+        path="src/remote_ci_monitor/store.py",
+        old="            if unseen:  # mutcheck: device-removal-ignores-new-job\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::test_dv23_a_job_the_dialog_did_not_show_stops_the_removal",
+        ),
+    ),
+    Mutant(
+        # 옛 토큰의 표시를 이미 도는 삭제로 본다 — 새 기기는 지워지지 않는다
+        name="device-removal-keeps-stale-mark",
+        path="src/remote_ci_monitor/store.py",
+        old="            if running:  # mutcheck: device-removal-keeps-stale-mark\n",
+        new="            if raw is not None:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv95_a_removal_of_the_new_token_overwrites_the_old_mark",
+        ),
+    ),
+    Mutant(
+        # 관리자가 본 토큰인지 견주지 않는다 — 방금 다시 연결한 기기를 지운다
+        name="device-removal-ignores-token",
+        path="src/remote_ci_monitor/store.py",
+        old="            if connected_at != seen:  # mutcheck: device-removal-ignores-token\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv112_dv114_a_removal_of_the_token_seen_before_a_replace_is_refused",
+        ),
+    ),
+    Mutant(
+        # 연결한 때를 초까지만 견준다
+        name="device-removal-token-seconds",
+        path="src/remote_ci_monitor/store.py",
+        old="            if connected_at != seen:  # mutcheck: device-removal-ignores-token\n",
+        new="            if connected_at[:19] != seen[:19]:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv113_a_replace_within_the_same_second_is_another_device",
+        ),
+    ),
+    Mutant(
+        # `connected_at` 이 비어도 본문을 받는다
+        name="device-removal-token-optional",
+        path="src/remote_ci_monitor/devices.py",
+        old=(
+            "    if not core.is_connected_at(connected_at):"
+            "  # mutcheck: device-removal-token-optional\n"
+        ),
+        new="    if connected_at is not None and not core.is_connected_at(connected_at):\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv115_connected_at_is_required_in_exactly_the_form_of_the_list",
+        ),
+    ),
+    Mutant(
+        # 취소한 작업을 알리지 않는다 — 화면은 다음 읽기까지 「진행 중」이다
+        name="device-removal-not-published",
+        path="src/remote_ci_monitor/devices.py",
+        old=(
+            "            self._publish_job(None, job_id)"
+            "  # mutcheck: device-removal-not-published\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv116_the_answer_comes_after_the_changed_jobs_were_published",
+        ),
+    ),
+    Mutant(
+        # client 도 폐기하지 않고 삭제 표시를 쓴다(결정 512)
+        name="device-removal-client-marked",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            if token.kind == TOKEN_CLIENT:  # mutcheck: device-removal-client-marked\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv119_a_client_is_revoked_in_the_request_and_never_marked",
+        ),
+    ),
+    Mutant(
+        # 지우는 중인 기기가 새 작업을 받는다
+        name="claim-ignores-removal",
+        path="src/remote_ci_monitor/store.py",
+        old="            if blocked:  # mutcheck: claim-ignores-removal\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv24_dv25_a_device_being_removed_gets_no_new_job_and_another_one_does",
+        ),
+    ),
+    Mutant(
+        # 인증을 지난 뒤에 지워진 기기가 작업을 받는다
+        name="claim-without-worker-row",
+        path="src/remote_ci_monitor/store.py",
+        old="        return session_id is not None and self.get_worker(worker_name) is None\n",
+        new="        return False\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_worker_row_is_gone",
+        ),
+    ),
+    Mutant(
+        # 옛 토큰의 표시가 다시 연결한 기기의 claim 을 막는다
+        name="claim-honours-stale-removal",
+        path="src/remote_ci_monitor/store.py",
+        old="            if blocked:  # mutcheck: claim-ignores-removal\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv93_a_replaced_device_gets_jobs_before_the_next_janitor_turn",
+        ),
+    ),
+    Mutant(
+        # 작업이 닫히기 전에 토큰을 폐기한다 — 워커가 취소를 못 듣는다
+        name="device-removal-before-jobs-end",
+        path="src/remote_ci_monitor/store.py",
+        old="            if held:  # mutcheck: device-removal-before-jobs-end\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv19_dv20_a_running_job_is_cancelled_by_the_worker_before_the_token_is_revoked",
+            "tests/test_devices_m5z.py::"
+            "test_dv29_dv30_a_quiet_worker_is_removed_when_the_disconnect_grace_ends",
+        ),
+    ),
+    Mutant(
+        # 삭제 중에 들어온 지정 작업이 없는 기기를 영원히 기다린다
+        name="device-removal-targeted-left",
+        path="src/remote_ci_monitor/store.py",
+        old='            self._cancel_targeted_tx(conn, named, mark.get("by"), _ts(now))\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv28_jobs_that_name_the_device_during_the_removal_are_closed_at_the_end",
+        ),
+    ),
+    Mutant(
+        # 옛 토큰의 표시가 다시 연결한 기기를 지운다
+        name="device-removal-kills-new-token",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            mark = device_rules.live_mark(raw, created)"
+            "  # mutcheck: device-removal-kills-new-token\n"
+        ),
+        new="            mark = json.loads(raw)\n",
+        tests=(
+            "tests/test_devices_m5z.py::test_dv43_pairing_again_during_the_removal_voids_the_mark",
+        ),
+    ),
+    Mutant(
+        # 토큰 폐기와 행 삭제를 따로 커밋한다
+        name="device-removal-two-transactions",
+        path="src/remote_ci_monitor/store.py",
+        old="            self.revoke_token(name, now)  # 이미 폐기됐으면 첫 시각을 지킨다\n",
+        new=(
+            "            self.revoke_token(name, now)\n"
+            '            conn.execute("COMMIT")\n'
+            '            conn.execute("BEGIN IMMEDIATE")\n'
+        ),
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv39_a_database_error_in_the_middle_of_the_finish_undoes_all_of_it",
+        ),
+    ),
+    Mutant(
+        # 마지막 워커를 지우면 작업이 기다려도 경보가 꺼진다
+        name="pool-alarm-quiet-after-removal",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="        for pool in waiting:  # mutcheck: pool-alarm-quiet-after-removal\n",
+        new="        for pool in ():\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv34_removing_the_last_worker_of_a_pool_keeps_its_jobs_and_raises_the_alarm",
+        ),
+    ),
+    Mutant(
+        # 예약 작업만 남은 풀이 경보에서 빠진다
+        name="pool-alarm-forgets-scheduled",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        states = sorted(WAITING_STATES | SCHEDULED_STATES)"
+            "  # mutcheck: pool-alarm-forgets-scheduled\n"
+        ),
+        new="        states = sorted(WAITING_STATES)\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv35_a_scheduled_or_uploading_job_is_enough_for_the_alarm",
+        ),
+    ),
+    Mutant(
+        # 못 읽은 경보를 「없음」으로 싣는다
+        name="pool-alarm-unknown-as-none",
+        path="src/remote_ci_monitor/server.py",
+        old="            idle_pools = None  # mutcheck: pool-alarm-unknown-as-none\n",
+        new="            idle_pools = []\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv96_an_unreadable_table_is_null_and_not_an_empty_list",
+        ),
+    ),
+    Mutant(
+        # `rcm check` 가 서버의 「모름」을 ok 로 그린다
+        name="check-pools-null-as-ok",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not isinstance(dead, list):  # mutcheck: check-pools-null-as-ok\n",
+        new=("    dead = dead or []\n    if not isinstance(dead, list):\n"),
+        tests=("tests/test_devices_m5z.py::test_dv97_check_fails_when_the_server_could_not_tell",),
+    ),
+    Mutant(
+        # 다른 풀의 워커도 받을 수 있는 작업으로 경보가 울린다
+        name="pool-alarm-counts-any-capable",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
+        new="            \"AND ? != '' \"\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm",
+        ),
+    ),
+    Mutant(
+        # 풀이 아니라 한 기기를 기다리는 작업으로 경보가 울린다
+        name="pool-alarm-counts-targeted",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND target_worker IS NULL "  # mutcheck: pool-alarm-counts-targeted\n',
+        new='            "AND 1 "\n',
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm",
+        ),
+    ),
+    Mutant(
+        # 로컬 레인이 받을 기본 풀로 경보가 울린다
+        name="pool-alarm-counts-default-pool",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="            if pool != DEFAULT_POOL or not local_lanes:\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_dv101_the_default_pool_is_in_the_alarm_only_without_local_lanes",
+        ),
+    ),
+    # 삭제와 겹친 요청(PR #357 의 엣지 점검)
+    Mutant(
+        # 삭제가 끝난 기기를 지정한 작업을 만든다
+        name="job-for-gone-worker",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            if remote and self.get_worker(target_worker) is None:"
+            "  # mutcheck: job-for-gone-worker\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_check_is_not_created_for_a_worker_removed_meanwhile",
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_submission_that_names_a_worker_removed_meanwhile_is_400",
+        ),
+    ),
+    Mutant(
+        # 지워진 기기의 점검 칸에 「ref 를 못 풀었다」를 남긴다
+        name="gone-worker-blames-ref",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            self._check_errors.pop((view.id, name), None)"
+            "  # mutcheck: gone-worker-blames-ref\n"
+        ),
+        new='            self._check_errors[(view.id, name)] = "ref_unresolved"\n',
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge1_a_check_is_not_created_for_a_worker_removed_meanwhile",
+            "tests/test_devices_m5z.py::"
+            "test_edge1_the_wrong_cause_of_an_earlier_sweep_is_dropped_too",
+        ),
+    ),
+    Mutant(
+        # 인증을 지난 새 세션의 등록이 폐기된 토큰의 행을 되살린다
+        name="register-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="            if gone:  # mutcheck: register-with-gone-token\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_registration_that_lands_after_the_removal_brings_nothing_back",
+        ),
+    ),
+    Mutant(
+        # 같은 세션의 재등록이 폐기된 토큰의 행을 되살린다
+        name="reregister-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="            if gone:  # mutcheck: reregister-with-gone-token\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_registration_that_lands_after_the_removal_brings_nothing_back",
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_paired_worker_gets_the_proof_that_it_was_removed",
+        ),
+    ),
+    Mutant(
+        # 폐기 전에 인증한 claim 이 작업을 받는다
+        name="claim-with-gone-token",
+        path="src/remote_ci_monitor/store.py",
+        old="        if self._token_gone(token, token_at):  # mutcheck: claim-with-gone-token\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_token_is_gone",
+        ),
+    ),
+    Mutant(
+        # 이름만 본다 — 옛 토큰의 요청이 같은 이름으로 다시 연결한 기기의 것이 된다
+        name="gone-token-by-name-only",
+        path="src/remote_ci_monitor/store.py",
+        old="        replaced = token_at is not None and token.created_at != token_at\n",
+        new="        replaced = False\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_late_registration_does_not_fence_the_device_connected_again",
+            "tests/test_devices_m5z.py::"
+            "test_edge2_a_claim_in_flight_gets_no_job_once_its_token_is_gone",
+        ),
+    ),
+    Mutant(
+        # 다시 연결돼 버려진 삭제를 「지웠다」나 「지우는 중」으로 답한다
+        name="device-removal-false-202",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if replaced:  # mutcheck: device-removal-false-202\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_overtaken_by_a_new_pairing_answers_with_the_new_device",
+        ),
+    ),
+    Mutant(
+        # janitor 가 먼저 끝낸 삭제를 「지우는 중」으로 답한다
+        name="device-removal-done-as-202",
+        path="src/remote_ci_monitor/devices.py",
+        old="        if name not in marks:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_the_janitor_finished_first_answers_removed",
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_failed_finish_of_a_device_already_gone_answers_removed",
+        ),
+    ),
+    # ── M5z PR3 — 서로 어긋난 줄과 말없이 삼킨 실패(PR2 의 엣지 점검) ──
+    Mutant(
+        # 워커가 작업을 막 집었는데 같은 줄이 「작업 없음」이라고 한다
+        name="web-empty-pool-busy-without-jobs",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      if (!machines.some(function (m) { return m.state === "busy"; })) parts.push(',
+        new="      if (true) parts.push(",
+        tests=("tests/web/empty_pool.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 워커 표를 못 읽은 일이 로그에도 `last_error` 에도 남지 않는다
+        name="worker-table-error-swallowed",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old="            if fresh:  # mutcheck: worker-table-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_status_read_errors.py::"
+            "test_gap_worker_table_that_cannot_be_read_is_recorded_once_per_cause",
+        ),
+    ),
+    Mutant(
+        # 일시정지 여부를 못 읽은 일이 로그에도 `last_error` 에도 남지 않는다
+        name="pause-state-error-swallowed",
+        path="src/remote_ci_monitor/server.py",
+        old="            if fresh:  # mutcheck: pause-state-error-swallowed\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_status_read_errors.py::"
+            "test_gap_pause_state_that_cannot_be_read_is_recorded_once_per_cause",
+        ),
+    ),
+    Mutant(
+        # 앞 연결의 작업을 취소해 놓고 「아무것도 바뀌지 않았다」고 답한다
+        name="device-removal-overtaken-says-nothing",
+        path="src/remote_ci_monitor/devices.py",
+        old=(
+            "            # mutcheck: device-removal-overtaken-says-nothing\n"
+            "            raise self._device_changed(name, now, OVERTAKEN)\n"
+        ),
+        new="            raise self._device_changed(name, now)\n",
+        tests=(
+            "tests/test_devices_m5z.py::"
+            "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
+        ),
     ),
 )
 

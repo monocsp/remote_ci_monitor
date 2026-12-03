@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -126,6 +127,26 @@ def test_a_pool_with_only_a_scheduled_job_has_its_line_and_the_schedule_is_below
         assert got["order"] == ["empty", "pool-empty", "sched"]
         rows = "[...document.querySelectorAll('[data-queue-body] > .sched [data-scheduled]')]"
         assert c.eval(f"{rows}.map((e) => e.dataset.scheduled)") == [str(job)]
+
+
+def test_a_worker_that_just_took_a_job_is_not_beside_no_jobs(srv, tmp_path, monkeypatch):
+    """`/api/status` 의 큐는 최대 0.2초 전의 것이고 워커의 상태는 지금 것이다. 그 사이에 워커가
+    작업을 집으면 큐는 비어 있고 워커에는 번호가 있다. 줄은 보이되 「작업 없음」은 쓰지 않는다."""
+    register(srv, "build-01")
+    before = srv.app._snapshot()
+    job = _submit_tree(srv, "alice", "cd" * 32, preset="lin")
+    claimed = srv.store.claim(1, datetime.now(UTC), pool="linux", worker_name="build-01")
+    assert claimed is not None and claimed.id == job
+    monkeypatch.setattr(srv.app, "_snapshot", lambda: before)
+    doc = status_doc(srv)
+    assert [p["queue"] for p in doc["pools"] if p["name"] == "linux"] == [[]]
+    assert [w["job_id"] for w in doc["server"]["workers"] if w["worker"] == "build-01"] == [job]
+    with Chrome(tmp_path / "chrome", window="1240,900") as c:
+        got = queue_area(c, srv)
+    assert [(x["pool"], x["text"]) for x in got["lines"]] == [
+        ("linux", f"linux · build-01 진행 중 #{job}")
+    ]
+    assert got["lines"][0]["height"] > 0
 
 
 def test_dv65_a_pool_whose_queue_was_not_read_is_a_red_band_not_no_jobs(srv, tmp_path, monkeypatch):
