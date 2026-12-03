@@ -441,3 +441,35 @@ test("WB60 the wait for the first answer ends at the deadline, whichever comes f
   timers[1].cb();
   assert.equal((await second).timedOut, true);
 });
+
+test("WB13 the all-clear tail is not said beside the other computers' lines", () => {
+  const ok = "그 밖에 확인할 작업은 없습니다";
+  const line = { jobId: 823, reason: "check_failed", text: "x" };
+  assert.ok(!rcm.stuckBand({ kind: "list", lines: [line], others: 2 }, "ko").tail.includes(ok));
+  assert.ok(rcm.stuckBand({ kind: "list", lines: [line] }, "ko").tail.includes(ok), "alone it is still said");
+});
+
+test("WB3 a worker's sample is never labelled as the server's", () => {
+  // 서버의 로컬 표본이 아직 없고 기본 풀 목록에 워커 표본만 있다. 컴퓨터를 모른다
+  const st = status({ defHosts: [sample("build-01", "worker", 90)] });
+  const s = fn("hereSample")(st, here(st, null, null));
+  assert.equal(s.state, "none");
+  assert.equal(s.host, null);
+  assert.equal(s.server, true);
+  // 컴퓨터가 하나인 서버는 오늘 그대로 첫 표본이다(D2)
+  const one = status({ lanes: [lane(null, 1, "idle")], defHosts: [sample("build-01", "worker", 90)] });
+  assert.equal(fn("hereSample")(one, { key: null }).state, "ok");
+});
+
+test("WB10 a computer with several workers is named by all of them", () => {
+  const lanes = [lane(null, 1, "idle"), lane("build-01", 1, "idle", { host_key: "hk-x" }), lane("build-02", 1, "idle", { host_key: "hk-x" })];
+  const st = status({ lanes: lanes, remoteHosts: false });
+  const list = fn("computerList")(st);
+  assert.equal(list.remotes.length, 1);
+  assert.equal(list.remotes[0].key, "worker:build-01");
+  assert.equal(list.remotes[0].label, "build-01 · build-02");
+  const hc = here(st, "worker:build-02", undefined);
+  assert.equal(hc.key, "worker:build-01");
+  assert.equal(fn("hereLine")(st, hc, "ko").basis, "이 컴퓨터: build-01 · build-02");
+  assert.equal(fn("hereSample")(st, hc).name, "build-01 · build-02");
+});

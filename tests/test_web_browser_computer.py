@@ -76,7 +76,11 @@ STUB_JS = r"""
     const path = url.split("?")[0].replace(/^https?:\/\/[^/]+/, "");
     const auth = (opts && opts.headers && opts.headers.Authorization) || "";
     const token = auth.replace(/^Bearer /, "");
-    if (path === "/api/status") { stub.calls.status++; return Promise.resolve(json(stub.status)); }
+    if (path === "/api/status") {
+      stub.calls.status++;
+      if (stub.statusMode === "neterr") return Promise.reject(new TypeError("network"));
+      return Promise.resolve(json(stub.status));
+    }
     if (path === "/api/whoami") {
       stub.calls.whoami++; stub.whoamiTokens.push(token);
       if (stub.whoamiMode === "neterr" || (stub.whoamiFailFor || []).includes(token)) {
@@ -85,7 +89,7 @@ STUB_JS = r"""
       const me = stub.tokens[token];
       const reply = me ? json(me) : json({ error: "token" }, 401);
       const delay = stub.whoamiDelay[token];
-      return delay ? new Promise((res) => setTimeout(() => res(reply), delay)) : Promise.resolve(reply);
+      return delay ? new Promise((res) => setTimeout(() => { (stub.delivered = stub.delivered || []).push(token); res(reply); }, delay)) : Promise.resolve(reply);
     }
     if (path === "/api/here") {
       stub.calls.here++; stub.hereTokens.push(token);
@@ -95,8 +99,13 @@ STUB_JS = r"""
       };
       if (stub.hereMode === "neterr") return Promise.reject(new TypeError("network"));
       if (stub.hereMode === "http500") return Promise.resolve(json({}, 500));
+      if (stub.hereMode === "badjson") return Promise.resolve(new Response("not json", { status: 200 }));
       if (stub.hereMode === "hang") {
-        return new Promise((res) => stub.pending.push((answer) => res(json(answer === undefined ? mk() : (answer || { computer: null, how: null, guess: false })))));
+        return new Promise((res, rej) => {
+          const sig = opts && opts.signal;
+          if (sig) sig.addEventListener("abort", () => { stub.aborted = (stub.aborted || 0) + 1; rej(new DOMException("aborted", "AbortError")); });
+          stub.pending.push((answer) => res(json(answer === undefined ? mk() : (answer || { computer: null, how: null, guess: false }))));
+        });
       }
       if (stub.hereDelay) return new Promise((res) => setTimeout(() => res(json(mk())), stub.hereDelay));
       return Promise.resolve(json(mk()));
@@ -104,9 +113,15 @@ STUB_JS = r"""
     return real(input, opts);
   };
   if (init.exchange !== undefined) {
-    window.rcmLoginApi = { exchange: (v) => { stub.exchanged = (stub.exchanged || []).concat([v]); return Promise.resolve(stub.exchange); } };
+    window.rcmLoginApi = { exchange: (v) => {
+      stub.exchanged = (stub.exchanged || []).concat([v]);
+      if (stub.exchange === "throw") throw new Error("exchange failed");
+      return Promise.resolve(stub.exchange);
+    } };
     stub.exchange = init.exchange;
   }
+  if (init.hereTimeoutMs) window.rcmHereTimeoutMs = init.hereTimeoutMs;
+  if (init.hashLater) setTimeout(() => { location.hash = init.hashLater.hash; }, init.hashLater.ms);
   const push = (list, text) => { if (list[list.length - 1] !== text) list.push(text); };
   document.addEventListener("DOMContentLoaded", () => {
     new MutationObserver(() => {
@@ -285,6 +300,15 @@ def wait(c: Chrome, expr: str, *, timeout: float = 15.0) -> None:
             return
         time.sleep(0.05)
     raise AssertionError(f"not true within {timeout}s: {expr} → {last!r}")
+
+
+def aeval(c: Chrome, expr: str) -> Any:
+    """약속(Promise)을 기다린 값."""
+    r = c.call(
+        "Runtime.evaluate", {"expression": expr, "awaitPromise": True, "returnByValue": True}
+    )
+    assert "exceptionDetails" not in r, r
+    return r["result"].get("value")
 
 
 def refetch(c: Chrome, doc: dict[str, Any]) -> None:
@@ -470,24 +494,24 @@ def test_wb35_wb41_the_dialog_picks_clears_and_follows_language_and_other_tabs(t
         c.eval("document.querySelector('#computer-btn').click()")
         assert c.eval("document.querySelector('#computer-dialog').open") is True
         radios = c.eval(
-            "[...document.querySelectorAll('#computer-dialog input[type=radio]')].map(r => r.value)"
+            "[...document.querySelectorAll('#computer-dialog [data-computer-value]')].map(r => r.dataset.computerValue)"
         )
         assert "worker:build-01" in radios and "none" in radios
         # 사람이 build-01 을 고른다 → 기억 · 새로 고친 뒤에도
         c.eval(
-            "document.querySelector('#computer-dialog input[value=\"worker:build-01\"]').click()"
+            "document.querySelector('#computer-dialog [data-computer-value=\"worker:build-01\"]').click()"
         )
         assert c.eval("localStorage.getItem('rcm.computer')") == "worker:build-01"
         load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
         assert "build-01" in text(c, "[data-host-lab]")
         # 「전체 보기」
         c.eval("document.querySelector('#computer-btn').click()")
-        c.eval("document.querySelector('#computer-dialog input[value=\"none\"]').click()")
+        c.eval("document.querySelector('#computer-dialog [data-computer-value=\"none\"]').click()")
         assert c.eval("localStorage.getItem('rcm.computer')") == "none"
         assert text(c, "[data-here-basis]") == "전체 보기 — 서버 main-01 기준"
         # 「자동」 — 기억을 지운다
         c.eval("document.querySelector('#computer-btn').click()")
-        c.eval("document.querySelector('#computer-dialog input[value=\"\"]').click()")
+        c.eval("document.querySelector('#computer-dialog [data-computer-value=\"\"]').click()")
         assert c.eval("localStorage.getItem('rcm.computer')") is None
         assert text(c, "[data-here-basis]") == UNKNOWN_KO
         # 대화상자를 연 채 언어를 바꾼다 — 목록 · 「자동」 · 길 글이 새 언어
@@ -519,7 +543,7 @@ def test_wb38_nothing_secret_reaches_the_address_bar_or_the_page(tmp_path, srv):
         )
         c.eval("document.querySelector('#computer-btn').click()")
         c.eval(
-            "document.querySelector('#computer-dialog input[value=\"worker:build-01\"]').click()"
+            "document.querySelector('#computer-dialog [data-computer-value=\"worker:build-01\"]').click()"
         )
         got = c.eval("""({
           computer: localStorage.getItem('rcm.computer'), href: location.href,
@@ -551,10 +575,12 @@ def test_wb39_the_new_controls_are_big_enough_on_a_phone_and_with_touch(tmp_path
       const out = {};
       const btn = document.querySelector('#computer-btn');
       out.btn = box(btn); out.touch = getComputedStyle(btn).touchAction;
+      out.face = parseFloat(getComputedStyle(btn, '::before').height);
+      out.close = box(document.querySelector('[data-computer-close]'));
       const other = document.querySelector('[data-other-computers]');
       out.other = other ? box(other) : null;
       out.otherTouch = other ? getComputedStyle(other).touchAction : null;
-      out.opts = [...document.querySelectorAll('#computer-dialog label')].map(box);
+      out.opts = [...document.querySelectorAll('#computer-dialog [data-computer-value]')].map(box);
       return out; })()"""
     with HostChrome(tmp_path / "chrome-wb39", window="500,900") as c:
         for mode in ("phone", "touch"):
@@ -569,9 +595,11 @@ def test_wb39_the_new_controls_are_big_enough_on_a_phone_and_with_touch(tmp_path
             load(c, srv, {"status": st}, storage={"rcm.computer": "worker:build-01"})
             c.eval("document.querySelector('#computer-btn').click()")
             got = c.eval(sizes)
-            for name in ("btn", "other"):
+            for name in ("btn", "other", "close"):
                 w, h = got[name][0], got[name][1]
                 assert w >= 44 and h >= 44, (mode, name, got[name])
+            # 누를 자리는 44px 이상이지만 모양은 다른 작은 버튼과 같다 — 보이는 면은 부풀지 않는다
+            assert 20 <= got["face"] <= 32, (mode, got["face"])
             assert got["touch"] == "manipulation" and got["otherTouch"] == "manipulation", got
             assert got["opts"] and all(o[1] >= 44 for o in got["opts"]), got["opts"]
             ops = sorted(got["opts"], key=lambda o: o[3])
@@ -913,7 +941,11 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
     here_t = {"tok-T": token_answer(["build-01"])}
 
     def case(c, **kw):
-        stub = {"status": st, "tokens": tokens, "hereByToken": here_t}
+        stub = {
+            "status": st,
+            "tokens": {k: v for k, v in tokens.items() if k not in kw.get("without", ())},
+            "hereByToken": here_t,
+        }
         if kw.get("whoami_delay"):
             stub["whoamiDelay"] = kw["whoami_delay"]
         if kw.get("whoami_fail"):
@@ -974,9 +1006,356 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
         ):
             got = case(c, stored="tok-alice", exchange="tok-T", whoami_fail=True, lang=lang)
             assert got["token"] == "tok-T" and got["toasts"] == [want], got
-        # (g) 옛 토큰의 401 이 늦게 온다 — 방금 쓴 토큰을 지우지 못한다
-        got = case(c, stored="tok-alice", exchange="tok-T", whoami_delay={"tok-alice": 300})
+        # (g) 옛 토큰이 거절되고 그 401 이 늦게 온다 — 방금 쓴 토큰을 지우지 못하고 알림도 없다(옛 토큰은 거절됐다)
+        got = case(
+            c,
+            stored="tok-alice",
+            exchange="tok-T",
+            whoami_delay={"tok-alice": 300},
+            without=["tok-alice"],
+        )
         assert got["token"] == "tok-T" and "build-01-client" in got["btn"], got
+        assert got["toasts"] == [], got["toasts"]
         for tok in ("tok-T",):
             assert tok not in got["html"] and TICKET not in got["html"]
+        # (h) 이미 연 페이지의 해시를 바꿔 붙여 넣는다 — 같은 알림 한 번
+        load(
+            c,
+            srv,
+            {"status": st, "tokens": tokens, "hereByToken": here_t},
+            storage={"rcm.token": "tok-alice"},
+            exchange="tok-T",
+            hashLater={"ms": 200, "hash": f"#/token/{TICKET}"},
+        )
+        wait(c, "window.__stub.toasts.length > 0")
+        assert c.eval("window.__stub.toasts") == ["alice-laptop 대신 build-01-client로 바꿨습니다"]
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-T"
+        assert TICKET not in c.eval("location.href")
+        # (i) `applyLoginTicket` 이 돌려주는 값: 토큰을 주면 true, 못 주면 false
+        for exchange, want in (("tok-T", True), (None, False)):
+            load(
+                c,
+                srv,
+                {"status": st, "tokens": tokens, "hereByToken": here_t},
+                storage={"rcm.token": "tok-alice"},
+                exchange=exchange,
+            )
+            assert aeval(c, f"window.rcm.applyLoginTicket({json.dumps(TICKET)})") is want
+        assert c.page_errors() == []
+
+
+def test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one(tmp_path, srv):
+    # 이미 연 페이지에서 표를 붙여 넣는 동안 옛 토큰의 확인(거절 · 2초 늦음)이 아직 날고 있다. 늦은 401 이
+    # 방금 쓴 토큰을 지우면 안 된다
+    st = multi_doc()
+    tokens = {"tok-T": {"name": "build-01-client", "admin": False, "kind": "client"}}
+    with HostChrome(tmp_path / "chrome-wb61-late", window="1240,1400") as c:
+        load(
+            c,
+            srv,
+            {"status": st, "tokens": tokens, "whoamiDelay": {"tok-alice": 700}},
+            storage={"rcm.token": "tok-alice"},
+            exchange="tok-T",
+            hashLater={"ms": 100, "hash": f"#/token/{TICKET}"},
+        )
+        wait(c, "(window.__stub.delivered || []).includes('tok-alice')")
+        c.frames(3)
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-T"
+        assert "build-01-client" in text(c, "#tok-btn")
+        assert c.page_errors() == []
+
+
+# ── 격리 검토 1라운드의 지적(batch-2) ─────────────────────────────────────────────
+
+
+def tag_doc() -> dict[str, Any]:
+    mine = {"name": "alice-laptop", "label": "alice@laptop"}
+    bob = {"name": "bob-desk", "label": "bob"}
+    q = [
+        row_like(830, state="running", reason="running", ran_on="build-01", lane=1, requester=bob),
+        row_like(831, state="running", reason="running", ran_on="linux-01", lane=2, requester=mine),
+        row_like(832, reason="waiting_for_lane", target_worker="build-01", requester=bob),
+    ]
+    st = multi_doc(queue=q)
+    st["server"]["workers"][-3] = lane("build-01", 1, "busy", job_id=830)
+    return st
+
+
+def test_wb14_wb37_the_row_tag_is_visible_at_every_width(tmp_path, srv):
+    # 표지(내가 냄 · 이 컴퓨터에서 도는 중 · 이 컴퓨터를 지정)가 한 줄 말줄임에 잘려 안 보이던 것
+    st = tag_doc()
+    probe = """(() => [...document.querySelectorAll('[data-yours] [data-row-tag]')].map((t) => {
+      const r = t.getBoundingClientRect(), l = t.closest('.sl').getBoundingClientRect();
+      return {text: t.textContent.trim(), inside: r.left >= l.left - 0.5 && r.right <= l.right + 0.5,
+              clipped: t.scrollWidth > t.clientWidth + 1, h: r.height};
+    }))()"""
+    with HostChrome(tmp_path / "chrome-tags", window="500,900") as c:
+        for width in (320, 390, 800, 1280):
+            c.viewport(width, 900, mobile=width < 500)
+            for storage in ({"rcm.token": "tok-alice"}, {}):
+                load(c, srv, {"status": st}, storage={"rcm.computer": "worker:build-01", **storage})
+                tags = c.eval(probe)
+                want = {"tok-alice" in storage.get("rcm.token", ""): None}  # noqa: F841
+                assert tags, (width, storage)
+                assert all(
+                    t["text"] and t["inside"] and not t["clipped"] and t["h"] > 0 for t in tags
+                ), (
+                    width,
+                    tags,
+                )
+        # 컴퓨터가 하나인 서버의 DOM 에는 표지가 없다
+        load(c, srv, {"status": multi_doc(remote=False)}, storage={"rcm.token": "tok-alice"})
+        assert c.eval("document.querySelectorAll('[data-row-tag]').length") == 0
+        assert c.page_errors() == []
+
+
+def test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once(tmp_path, srv):
+    st = multi_doc()
+    tokens = {**TOKENS}
+    with HostChrome(tmp_path / "chrome-tabtoken", window="1240,1400") as c:
+        load(
+            c,
+            srv,
+            {"status": st, "tokens": tokens, "hereByToken": {"tok-bc": token_answer(["build-01"])}},
+            storage={"rcm.token": "tok-bc"},
+        )
+        assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01"
+        before = c.eval("window.__stub.calls.here")
+        c.eval("window.__stub.hereMode = 'hang'")
+        # 다른 탭이 유효한 다른 토큰을 쓴다 — 확인이 끝나기 전에도 옛 토큰의 컴퓨터는 이름표에 없다
+        c.eval(
+            "localStorage.setItem('rcm.token', 'tok-alice');"
+            "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-alice'}))"
+        )
+        wait(c, f"window.__stub.calls.here > {before}")
+        assert text(c, "[data-here-basis]") == ASKING_KO
+        assert "build-01" not in text(c, "[data-host-lab]")
+        c.eval("window.__stub.release()")
+        assert c.page_errors() == []
+
+
+def test_wb46_a_whoami_network_error_asks_again_for_every_kind_of_answer(tmp_path, srv):
+    st = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")])
+    with HostChrome(tmp_path / "chrome-whoami-net", window="1240,1400") as c:
+        # (d) 토큰 답: 버리고 「찾는 중」
+        load(
+            c,
+            srv,
+            {"status": st, "hereByToken": {"tok-bc": token_answer(["build-01"])}},
+            storage={"rcm.token": "tok-bc"},
+        )
+        before = c.eval("window.__stub.calls.here")
+        c.eval("window.__stub.whoamiMode = 'neterr'; window.__stub.hereMode = 'hang'")
+        c.eval(
+            "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-bc'}))"
+        )
+        wait(c, f"window.__stub.calls.here > {before}")
+        assert text(c, "[data-here-basis]") == ASKING_KO
+        # 주소 답이어도 같은 토큰으로 다시 묻는다
+        load(
+            c,
+            srv,
+            {"status": st, "here": address_answer(["build-01"])},
+            storage={"rcm.token": "tok-alice"},
+        )
+        before = c.eval("window.__stub.calls.here")
+        c.eval("window.__stub.whoamiMode = 'neterr'")
+        c.eval(
+            "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-alice'}))"
+        )
+        wait(c, f"window.__stub.calls.here > {before}")
+        assert c.page_errors() == []
+
+
+def test_wb61_a_throwing_exchange_does_not_blank_the_page(tmp_path, srv):
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-throw", window="1240,1400") as c:
+        load(
+            c,
+            srv,
+            {"status": st},
+            storage={"rcm.token": "tok-alice"},
+            exchange="throw",
+            query=f"?poll=1&lang=ko#/token/{TICKET}",
+        )
+        assert text(c, "[data-here-basis]") == UNKNOWN_KO
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-alice"
+        assert c.page_errors() == []
+
+
+def test_wb13_the_all_clear_is_marked_last_known_after_the_connection_is_lost(tmp_path, srv):
+    other = [
+        row_like(
+            822,
+            reason="check_failed",
+            target_worker="linux-01",
+            placement="capable",
+            requester={"name": "bob-desk", "label": "bob"},
+        )
+    ]
+    st = multi_doc(queue=other)
+    with HostChrome(tmp_path / "chrome-lost", window="1240,1400") as c:
+        load(c, srv, {"status": st}, storage={"rcm.computer": "worker:build-01"}, freeze=GEN_MS)
+        assert "이 컴퓨터는 확인할 작업이 없습니다" in text(c, "[data-stuck]")
+        assert "마지막으로 알던 값" not in text(c, "[data-stuck]")
+        c.eval("window.__stub.statusMode = 'neterr'; window.__stub.clock += 31000")
+        c.eval("(() => { const b = document.querySelector('#live-btn'); b.click(); b.click(); })()")
+        wait(
+            c,
+            "document.querySelector('#banner-lost') && !document.querySelector('#banner-lost').hidden",
+        )
+        stuck = text(c, "[data-stuck]")
+        assert "마지막으로 알던 값" in stuck and "이 컴퓨터는 확인할 작업이 없습니다" in stuck, (
+            stuck
+        )
+        assert c.page_errors() == []
+
+
+def test_wb35_the_dialog_arrows_only_move_and_enter_saves(tmp_path, srv):
+    st = multi_doc()
+    key = lambda c, name, code, vk, text="": c.call(  # noqa: E731
+        "Input.dispatchKeyEvent",
+        {"type": "keyDown", "key": name, "code": code, "windowsVirtualKeyCode": vk, "text": text},
+    )
+    with HostChrome(tmp_path / "chrome-keys", window="1240,1400") as c:
+        load(
+            c,
+            srv,
+            {"status": st},
+            storage={"rcm.token": "tok-alice", "rcm.computer": "main:main-01"},
+        )
+        c.eval("document.querySelector('#computer-btn').click()")
+        assert c.eval("document.activeElement.dataset.computerValue") == "main:main-01"
+        key(c, "ArrowDown", "ArrowDown", 40)
+        key(c, "ArrowDown", "ArrowDown", 40)
+        # 화살표는 초점만 옮긴다 — 저장도 닫기도 하지 않는다
+        assert c.eval("localStorage.getItem('rcm.computer')") == "main:main-01"
+        assert c.eval("document.querySelector('#computer-dialog').open") is True
+        moved = c.eval("document.activeElement.dataset.computerValue")
+        assert moved not in (None, "main:main-01"), moved
+        # Esc 는 아무것도 바꾸지 않는다
+        key(c, "Escape", "Escape", 27)
+        wait(c, "!document.querySelector('#computer-dialog').open")
+        assert c.eval("localStorage.getItem('rcm.computer')") == "main:main-01"
+        # Enter 가 저장한다
+        c.eval("document.querySelector('#computer-btn').click()")
+        key(c, "ArrowDown", "ArrowDown", 40)
+        want = c.eval("document.activeElement.dataset.computerValue")
+        key(c, "Enter", "Enter", 13, "\r")
+        wait(c, "!document.querySelector('#computer-dialog').open")
+        assert c.eval("localStorage.getItem('rcm.computer')") == (want or None)
+        assert c.page_errors() == []
+
+
+def test_wb36_the_dialog_checks_the_chosen_computer_and_names_all_its_workers(tmp_path, srv):
+    lanes = [
+        lane(None, 1, "idle"),
+        lane("build-01", 1, "held", host_key="hk-x"),
+        lane("build-02", 1, "idle", host_key="hk-x"),
+    ]
+    st = multi_doc(lanes=lanes, hosts=[sample("main-01", "local", 10)])
+    probe = """(() => ({
+      checked: [...document.querySelectorAll('#computer-dialog [aria-checked="true"]')].map((e) => e.dataset.computerValue),
+      text: document.querySelector('#computer-dialog').textContent.replace(/\\s+/g, ' ')}))()"""
+    with HostChrome(tmp_path / "chrome-dialog", window="1240,1400") as c:
+        # 같은 컴퓨터의 둘째 워커를 골랐다 — 그 컴퓨터가 체크된다. 레인이 보류면 「부하로 대기」
+        load(c, srv, {"status": st}, storage={"rcm.computer": "worker:build-02"})
+        assert text(c, "[data-here-basis]") == "이 컴퓨터: build-01 · build-02"
+        c.eval("document.querySelector('#computer-btn').click()")
+        got = c.eval(probe)
+        assert got["checked"] == ["worker:build-01"], got
+        assert "부하로 대기" in got["text"], got
+        # 목록에 없는 것을 골랐다 — 「자동」이 체크된다
+        load(c, srv, {"status": st}, storage={"rcm.computer": "worker:ghost"})
+        c.eval("document.querySelector('#computer-btn').click()")
+        assert c.eval(probe)["checked"] == [""]
+        assert c.page_errors() == []
+
+
+def test_wb5_wb6_the_host_cell_says_why_a_computer_has_no_numbers(tmp_path, srv):
+    local = [sample("main-01", "local", 10)]
+    down = multi_doc(
+        lanes=[lane(None, 1, "idle"), lane("build-01", 1, "down")], hosts=copy.deepcopy(local)
+    )
+    nosample = multi_doc(
+        lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")], hosts=copy.deepcopy(local)
+    )
+    stale = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")])
+    stale["pools"][0]["hosts"][1]["stale"] = True
+    unreadable = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")])
+    unreadable["pools"][0]["hosts"] = None
+    unreadable["pools"][0]["hosts_error"] = "sampler: boom"
+    with HostChrome(tmp_path / "chrome-wb5", window="1240,1400") as c:
+        seen = {}
+        for name, doc in (
+            ("down", down),
+            ("nosample", nosample),
+            ("stale", stale),
+            ("unreadable", unreadable),
+        ):
+            load(c, srv, {"status": doc}, storage={"rcm.computer": "worker:build-01"})
+            seen[name] = (
+                text(c, "[data-pressure]"),
+                text(c, "[data-host-lab]"),
+                c.eval("!!document.querySelector('[data-pressure] .stale-badge')"),
+            )
+        assert "연결 끊김 — 다시 연결되면 채워집니다" in seen["down"][0]
+        assert seen["down"][1] == "호스트 부하 · build-01"
+        assert (
+            "호스트: 아직 측정값이 없습니다" in seen["nosample"][0]
+            and "CPU" not in seen["nosample"][0]
+        )
+        assert seen["stale"][2] is True and "CPU 90%" in seen["stale"][0]
+        assert "호스트: 읽지 못함" in seen["unreadable"][0]
+        assert all("CPU 10%" not in v[0] for v in seen.values()), seen
+        assert c.page_errors() == []
+
+
+def test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure(tmp_path, srv):
+    st = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")])
+    with HostChrome(tmp_path / "chrome-abort", window="1240,1400") as c:
+        # 멈춘 요청은 시한 뒤에 끊긴다 — 그 뒤의 다시 묻기가 막히지 않는다
+        load(c, srv, {"status": st, "hereMode": "hang"}, hereTimeoutMs=400)
+        wait(c, "(window.__stub.aborted || 0) >= 1")
+        c.eval(
+            f"window.__stub.hereMode = 'ok'; window.__stub.here = {json.dumps(address_answer(['build-01']))}"
+        )
+        refetch(c, st)
+        wait(
+            c,
+            "document.querySelector('[data-here-basis]').textContent === '이 컴퓨터: build-01(추정)'",
+        )
+        # 200 인데 JSON 이 아니면 HTTP 실패와 같다 — 다음 문서마다 다시 묻지 않는다
+        load(c, srv, {"status": st, "hereMode": "badjson"})
+        assert text(c, "[data-here-basis]") == UNKNOWN_KO
+        calls = c.eval("window.__stub.calls.here")
+        refetch(c, st)
+        refetch(c, st)
+        assert c.eval("window.__stub.calls.here") == calls
+        assert c.page_errors() == []
+
+
+def test_wb55_the_host_label_keeps_one_line_as_the_sample_ages(tmp_path, srv):
+    st = multi_doc()
+    with HostChrome(tmp_path / "chrome-age", window="500,900") as c:
+        for width in (320, 360):
+            c.viewport(width, 900, mobile=True)
+            # 모름: 주인은 「main-01(서버)」 — 영어가 더 길다
+            load(c, srv, {"status": st}, freeze=GEN_MS, query="?poll=1&lang=en")
+            c.eval("document.querySelector('#live-btn').click()")
+            heights = []
+            for secs in (30, 700, 3700, 90000):
+                before = text(c, "[data-host-lab]")
+                c.eval(f"window.__stub.clock = {GEN_MS} + {secs} * 1000")
+                wait(
+                    c,
+                    "document.querySelector('[data-host-lab]').textContent"
+                    f".replace(/\\s+/g, ' ').trim() !== {json.dumps(before)}",
+                )
+                heights.append(
+                    c.eval(
+                        "document.querySelector('[data-host-lab]').getBoundingClientRect().height"
+                    )
+                )
+            assert max(heights) - min(heights) <= 1, (width, heights)
         assert c.page_errors() == []

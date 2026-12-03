@@ -30,9 +30,18 @@ def test_the_usage_guide_explains_which_computer_the_summary_follows():
     en = section(read("docs/usage.md"), "### Which computer is this?")
     for word in ("Change", "(guess)", "no token", "login link", "Whole server", "Automatic"):
         assert word in en, word
+    assert "does not confirm" in en  # 접속한 주소가 받치지 않는 토큰 답도 (guess) 다
     assert "never in the address" not in en or "login link" in en
     ko = section(read("docs/usage.ko.md"), "### 어느 컴퓨터인가")
-    for word in ("바꾸기", "(추정)", "토큰 없이", "로그인 링크", "전체 보기", "자동"):
+    for word in (
+        "바꾸기",
+        "(추정)",
+        "토큰 없이",
+        "로그인 링크",
+        "전체 보기",
+        "자동",
+        "받치지 않는",
+    ):
         assert word in ko, word
 
 

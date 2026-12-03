@@ -144,6 +144,22 @@ def test_wb32_two_computers_with_one_host_name_are_not_guessed(tmp_path):
         srv.close()
 
 
+def test_wb32_a_worker_token_of_an_unknown_host_is_not_merged_into_a_known_computer(tmp_path):
+    # 호스트 이름은 기기가 보낸 값이다 — 아직 등록하지 않은 같은 이름의 워커 토큰이
+    # 한 컴퓨터의 답을 바꾸면 안 된다
+    srv = make(tmp_path)
+    try:
+        paired(srv, "mac-client", "mac")
+        paired(srv, "mac-a", "mac", kind="worker")
+        paired(srv, "mac-x", "mac", kind="worker")  # 등록하지 않았다: 호스트 열쇠를 모른다
+        srv.registered("mac-a")
+        status, body = here(srv, "mac-client", PHONE_IP)
+        assert status == 200, body
+        assert body == NULL_ANSWER
+    finally:
+        srv.close()
+
+
 def test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_works(tmp_path):
     srv = make(tmp_path)
     try:
