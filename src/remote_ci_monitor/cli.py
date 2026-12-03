@@ -6304,6 +6304,13 @@ def _pair_cancel_only(client: Client, kind: str) -> int:
     return 0
 
 
+def cmd_web_link(args: argparse.Namespace) -> int:
+    """`rcm web` — 이 컴퓨터로 로그인되는 웹 링크 하나(M8 §4.16). 종료 0 · 1."""
+    from remote_ci_monitor import install
+
+    return install.cmd_web_link(getattr(args, "config", None))
+
+
 def cmd_pair(args: argparse.Namespace) -> int:
     """`rcm pair --worker|--client` — 짝짓기 창을 열고 기다린다(§4.6 `rcm pair`).
 
@@ -7055,6 +7062,22 @@ def build_parser() -> argparse.ArgumentParser:
     revoke = tsub.add_parser("revoke", help="revoke a token")
     revoke.add_argument("name")
     token.set_defaults(func=cmd_token)
+
+    web = sub.add_parser(
+        "web",
+        help="print this computer's sign-in link for the coordinator's web page",
+        description=(
+            "Print a link that opens the coordinator's web page signed in as this computer. "
+            "The link carries a one-time ticket (10 minutes), never a token. Run it on the "
+            "computer whose browser you want signed in."
+        ),
+    )
+    web.add_argument(
+        "--config",
+        metavar="PATH",
+        help="the server.toml, worker.toml or client.toml to use (default: the one here)",
+    )
+    web.set_defaults(func=cmd_web_link)
 
     pair_cmd = sub.add_parser(
         "pair",

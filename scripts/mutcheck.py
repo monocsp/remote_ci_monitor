@@ -1982,14 +1982,8 @@ MUTANTS = (
         # `rcm serve` 가 따라간다 — 서버가 정본이다(§2.3)
         name="m5q-follow-serve-follows",
         path="src/remote_ci_monitor/follow.py",
-        old=(
-            '    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", '
-            '"setup", "pair"}'
-        ),
-        new=(
-            '    {"worker", "token", "init", "discover", "version", "skills", "doctor", "setup", '
-            '"pair"}'
-        ),
+        old='        "serve",\n        "worker",\n        "token",\n',
+        new='        "worker",\n        "token",\n',
         tests=("tests/test_follow_rules.py",),
     ),
     Mutant(
@@ -21893,6 +21887,29 @@ MUTANTS = (
         tests=(
             "tests/test_install_m8.py::test_in149_a_coordinator_with_running_jobs_is_not_removed",
         ),
+    ),
+    Mutant(
+        # 가드의 설치 프로그램 규칙을 뺀다 — 에이전트가 운영 컴퓨터에서 설치 줄을 돌린다(IN43)
+        name="m8-guard-lets-the-installer-run",
+        path="tools/guard_production.py",
+        old="    if prod.known:\n        installer = _installer_verdict(command)\n",
+        new="    if False:\n        installer = _installer_verdict(command)\n",
+        tests=(
+            "tests/test_guard_install_m8.py::"
+            "test_in43_running_the_installer_is_refused_where_production_is_installed",
+        ),
+    ),
+    Mutant(
+        # `rcm-install.sh` 의 이름을 댄 명령이면 모두 막는다 — 읽기도 막힌다(IN68)
+        name="m8-guard-blocks-reading",
+        path="tools/guard_production.py",
+        old="        head, words = _name(argv[0]), argv[1:]\n",
+        new=(
+            "        head, words = _name(argv[0]), argv[1:]\n"
+            "        if any(INSTALL_SCRIPT in w for w in argv):\n"
+            '            return _installer_deny("names the installer script")\n'
+        ),
+        tests=("tests/test_guard_install_m8.py::test_in68_reading_the_installer_is_allowed",),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
     Mutant(

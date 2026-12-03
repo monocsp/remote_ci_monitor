@@ -53,6 +53,7 @@
 | `rcm setup --role ROLE [--yes\|-y]` | 설정 파일을 쓰고, `client` 가 아닌 역할이면 서비스 파일도 쓴 뒤 실행할 줄을 찍는다. 옵션은 모두 [머신 설정하기](operating.md#set-a-machine-up-rcm-setup)에 있다: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise`(코디네이터 역할), `--server` `--pair` `--knock`(워커와 클라이언트), `--pool` `--lanes`(워커), `--by`(클라이언트), `--label` `--service-file`(`client` 가 아닌 역할), `--config` `--force`(모든 역할) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
+| `rcm web [--config PATH]` | 코디네이터의 웹 화면을 이 컴퓨터로 로그인한 채 여는 링크를 찍는다. 링크에는 토큰이 아니라 10분 동안 한 번만 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 실행한다 |
 | `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다 |
 | `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다 |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |

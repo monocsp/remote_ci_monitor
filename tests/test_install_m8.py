@@ -690,6 +690,25 @@ def test_a_config_that_does_not_exist_is_a_link_error(tmp_path):
         need("make_link")(tmp_path / "nope.toml", environ={})
 
 
+def test_rcm_web_prints_the_link_and_exits_zero(server, tmp_path, capsys):
+    from remote_ci_monitor import cli
+
+    config = worker_config(server, tmp_path)
+    assert cli.main(["web", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("open this computer's web page (one use, 10 minutes): http://127.0.0.1:")
+    assert "/#/token/lt-" in out and server.tokens["build-02"] not in out
+
+
+def test_rcm_web_without_any_config_says_why_and_exits_one(tmp_path, capsys, monkeypatch):
+    from remote_ci_monitor import cli
+
+    monkeypatch.setenv("HOME", str(tmp_path / "empty"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty" / "xdg"))
+    assert cli.main(["web"]) == 1
+    assert "could not make the sign-in link" in capsys.readouterr().err
+
+
 def test_the_private_mode_of_the_marker_and_the_log(rig):
     assert rig.run() == 0, rig.text()
     for name in ("rcm-install.json", "install.log"):

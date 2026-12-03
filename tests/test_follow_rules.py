@@ -206,6 +206,7 @@ def test_no_follow_commands_constant():  # §5.1 · M5t-a TR17 이 doctor 를, T
             "doctor",
             "setup",
             "pair",
+            "web",
         }
     )
 
