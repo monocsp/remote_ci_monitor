@@ -1305,6 +1305,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                 paired_host=asker.paired_host,
                 sources=[_norm_addr(addr)],
                 parent=asker.name,
+                # 요청이 인증한 그 토큰이다. 이름으로 다시 찾지 않는다(본문을 기다리는 사이 바뀐다)
+                parent_sha=asker.sha256,
                 now=self.now_fn(),
             )
         except StoreError:  # 묻는 사이에 그 토큰이 폐기됐다

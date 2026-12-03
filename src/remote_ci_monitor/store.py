@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1019,6 +1019,9 @@ class TokenInfo:
     pair_id: str | None = None  # 서버 신원 K 를 파생하는 이름 — 비밀이 아니다
     paired_host: str | None = None  # 붙은 머신의 정리한 host_name(원문이 아니다)
     paired_addr: str | None = None  # 교환 요청의 접속 주소
+    #: 인증한 순간의 저장된 sha256(M8) — 로그인 표가 「이 토큰」 에 묶이게 나른다. 이름으로 다시
+    #: 찾으면 그사이 새 비밀이 든 행을 만난다. 비교 · 출력에서는 뺀다(비밀의 해시다)
+    sha256: str | None = field(default=None, repr=False, compare=False)
 
 
 class TokenNameTaken(StoreError):
@@ -4473,6 +4476,7 @@ class Store:
             pair_id=row["pair_id"],
             paired_host=row["paired_host"],
             paired_addr=row["paired_addr"],
+            sha256=row["sha256"],
         )
 
     def verify_token(self, secret: str | None) -> TokenInfo | None:
@@ -4506,12 +4510,16 @@ class Store:
     def _parent_alive(self, name: str, depth: int = 0) -> bool:
         """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그
         토큰으로 살아 있나. 행의 값은 `{"name", "sha256"}` 이고 읽을 수 없으면 죽은 것이다."""
-        row = (
-            self._conn()
-            .execute("SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + name,))
-            .fetchone()
-        )
+        conn = self._conn()
+        row = conn.execute(
+            "SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + name,)
+        ).fetchone()
         if row is None:
+            return True
+        # 짝짓기로 만든 토큰은 브라우저 토큰이 아니다 — 같은 이름의 브라우저 행을 `--replace` 로
+        # 넘겨받았으면 남은 옛 표시는 그 토큰에 아무 말도 하지 못한다(검토 2라운드 F2)
+        paired = conn.execute("SELECT pair_id FROM tokens WHERE name=?", (name,)).fetchone()
+        if paired is not None and paired["pair_id"] is not None:
             return True
         try:
             mark = json.loads(row["value"])
@@ -4524,13 +4532,15 @@ class Store:
             return False
         return self._parent_alive(parent, depth + 1)
 
-    def _current_sha(self, name: str) -> str | None:
-        row = (
-            self._conn()
-            .execute("SELECT sha256 FROM tokens WHERE name=? AND revoked_at IS NULL", (name,))
-            .fetchone()
+    def dead_browser_tokens(self) -> frozenset[str]:
+        """부모가 죽은 브라우저 토큰의 이름들 — 행의 `revoked_at` 은 그대로여도 `verify_token` 이
+        401 로 답하는 것. 기기 목록이 이것을 살아 있는 기기로 보이지 않게 한다(IN155)."""
+        prefix = LOGIN_PARENT_PREFIX
+        rows = self._conn().execute(
+            "SELECT key FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
         )
-        return None if row is None else str(row["sha256"])
+        names = [r["key"][len(prefix) :] for r in rows.fetchall()]
+        return frozenset(n for n in names if not self._parent_alive(n))
 
     def list_tokens(self) -> list[TokenInfo]:
         sql = f"SELECT {_TOKEN_COLS} FROM tokens ORDER BY created_at, name"
@@ -4679,20 +4689,24 @@ class Store:
         sources: Sequence[str],
         parent: str | None,
         now: datetime,
+        parent_sha: str | None = None,
     ) -> None:
         """표 하나를 `server_state` 에 둔다 — 키는 표의 sha256, 값은 아래 행이다(표 원문은 어디에도
         남지 않는다). 시한은 600 초다. 시한이 지난 행은 만들 때마다 지운다. 청한 토큰(`parent`)
         하나에 살아 있는 표는 많아야 다섯이라, 여섯째를 만들면 가장 오래된 표를 지운다(IN127).
 
-        행에는 부모의 이름과 함께 **그 토큰의 저장된 sha256**(`parent_sha`)을 적는다. 교환할 때
-        부모가 아직 그 토큰이 아니면 표는 쓸모가 없다. 부모가 지금 살아 있지 않으면
-        `StoreError` 다(DB 밖으로는 나가지 않는 값이다)."""
+        `parent` 가 있으면 `parent_sha` 는 **요청이 인증한 순간의 그 토큰의 저장된 sha256**(
+        `TokenInfo.sha256`)이어야 한다. 이름으로 지금 행을 다시 찾지 않는다: 본문을 늦게 보내는
+        사이 `--replace` · 다시 내기가 끝났으면 그 이름의 행은 새 토큰이라, 다시 찾으면 낡은 비밀이
+        새 토큰에 묶인 표를 얻는다. 쓰는 이 트랜잭션 안에서 지금 행이 그 토큰이 아니면
+        `StoreError` 다. 행에는 부모의 이름과 함께 그 sha256 을 적고(DB 밖으로는 나가지 않는다),
+        교환할 때 부모가 아직 그 토큰이 아니면 표는 쓸모가 없다."""
         with self._write() as conn:
-            parent_sha = None
             if parent is not None:
-                parent_sha = self._current_sha(parent)
-                if parent_sha is None:
-                    raise StoreError(f"token '{parent}' is gone")
+                if not self._token_is(parent, parent_sha):
+                    raise StoreError(f"token '{parent}' is not the token that asked")
+            else:
+                parent_sha = None
             row = {
                 "kind": kind,
                 "name": name,
@@ -4796,10 +4810,8 @@ class Store:
         secret = secrets.token_urlsafe(32)
         digest = hash_token(secret)
         with self._write() as conn:
-            if parent is not None:
-                parent_sha = parent_sha or self._current_sha(parent)
-                if parent_sha is None:
-                    raise StoreError(f"token '{parent}' is gone")
+            if parent is not None and not self._token_is(parent, parent_sha):
+                raise StoreError(f"token '{parent}' is not the token that asked")
             for n in range(1, 1000):
                 candidate = name if n == 1 else f"{name}-{n}"
                 row = self.token_row(candidate)

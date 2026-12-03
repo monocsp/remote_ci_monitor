@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from remote_ci_monitor.server import ApiError
 from test_worker_api import T0, WorkerServer
 
 OTHER = "192.0.2.50"  # 이 컴퓨터가 아닌 주소
@@ -492,3 +493,149 @@ def test_in126_a_deeply_nested_body_is_the_same_403_and_leaves_no_error(ls):
     # 크기 초과 413 은 그대로다
     status, _h, _p = ls.req("POST", "/api/login", body=b"[" * 1025, raw=True)
     assert status == 413
+
+
+# ══ 격리 검토 2라운드(batch-3): 인증한 토큰과 이름으로 다시 찾은 토큰은 다를 수 있다 ══
+
+
+def authenticated(s: WorkerServer, secret: str):
+    """요청이 인증한 순간의 토큰 행 — 라우트가 `TokenInfo` 로 들고 있는 그것."""
+    info = s.store.verify_token(secret)
+    assert info is not None
+    return info
+
+
+def no_ticket_row(s: WorkerServer) -> None:
+    assert ticket_rows(s) == {}
+
+
+def test_in155_a_ticket_is_refused_when_the_asking_token_was_replaced_after_it_authenticated(ls):
+    # Opus F1 · Sonnet N3: 인증한 낡은 비밀로 본문을 늦게 보내는 사이 `--replace` 가 끝났다
+    secret = paired_client(ls, "mbp-kim", "mbp-host")
+    old = authenticated(ls, secret)
+    repair(ls)
+    with pytest.raises(ApiError) as e:
+        ls.app.login_ticket_issue(old, "127.0.0.1")
+    assert e.value.status == 401
+    no_ticket_row(ls)
+
+
+def test_in155_a_ticket_is_refused_when_a_browser_token_was_issued_again_meanwhile(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    browser = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    old = authenticated(ls, browser["token"])
+    exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])  # 같은 이름에 새 비밀
+    with pytest.raises(ApiError) as e:
+        ls.app.login_ticket_issue(old, "127.0.0.1")
+    assert e.value.status == 401
+    assert [r["parent"] for r in ticket_rows(ls).values()] == []
+
+
+def test_in155_a_worker_ticket_is_refused_when_the_worker_token_was_replaced_meanwhile(ls):
+    paired = ls.store.add_paired_token(
+        "mac-w",
+        kind="worker",
+        pool=None,
+        pair_id="p-w1",
+        paired_host="mac-w-host",
+        paired_addr=None,
+        now=T0,
+    )
+    ls.tokens["mac-w"] = paired
+    old = authenticated(ls, paired)
+    ls.store.add_paired_token(
+        "mac-w",
+        kind="worker",
+        pool=None,
+        pair_id="p-w2",
+        paired_host="mac-w-host",
+        paired_addr=None,
+        now=ls.clock.now,
+        replace=True,
+    )
+    with pytest.raises(ApiError) as e:
+        ls.app.login_ticket_issue(old, "127.0.0.1")
+    assert e.value.status == 401
+    no_ticket_row(ls)
+
+
+def test_in155_a_ticket_is_refused_when_the_asking_token_was_revoked_meanwhile(ls):
+    secret = paired_client(ls, "mbp-kim", "mbp-host")
+    old = authenticated(ls, secret)
+    ls.store.revoke_token("mbp-kim", ls.clock.now)
+    with pytest.raises(ApiError) as e:
+        ls.app.login_ticket_issue(old, "127.0.0.1")
+    assert e.value.status == 401
+    no_ticket_row(ls)
+
+
+def test_in155_a_slow_body_cannot_outlive_the_replace_over_real_http(ls):
+    # 같은 일을 진짜 HTTP 로: 헤더를 보낸 뒤 본문을 늦게 보내는 사이에 `--replace`
+    import http.client
+    import threading
+
+    secret = paired_client(ls, "mbp-kim", "mbp-host")
+    authed = threading.Event()
+    real = ls.app.require_client_token
+
+    def signalling(token):
+        got = real(token)
+        authed.set()  # 서버가 이 토큰을 인증했다 — 이제 본문을 기다린다
+        return got
+
+    ls.app.require_client_token = signalling  # type: ignore[method-assign]
+    conn = http.client.HTTPConnection("127.0.0.1", ls.port, timeout=15)
+    conn.putrequest("POST", "/api/login-tickets")
+    conn.putheader("Authorization", f"Bearer {secret}")
+    conn.putheader("Content-Type", "application/json")
+    conn.putheader("Content-Length", "2")
+    conn.endheaders()
+    assert authed.wait(10), "the server never authenticated the request"
+    repair(ls)  # 인증은 끝났고 본문은 아직이다 — 그 사이 낡은 토큰이 바뀐다
+    conn.send(b"{}")
+    resp = conn.getresponse()
+    payload = resp.read()
+    conn.close()
+    assert resp.status == 401, payload
+    no_ticket_row(ls)
+
+
+def test_in155_the_ticket_row_binds_the_authenticated_hash_not_whatever_the_name_holds_now(ls):
+    secret = paired_client(ls, "mbp-kim", "mbp-host")
+    info = authenticated(ls, secret)
+    status, doc = ask(ls, "mbp-kim")
+    assert status == 200
+    ((_, row),) = ticket_rows(ls).items()
+    assert row["parent_sha"] == info.sha256
+
+
+def test_in150_pairing_over_a_browser_row_name_does_not_inherit_its_parent_mark(ls):
+    # Opus F2 · Sonnet N4: 짝지은 토큰이 브라우저 행의 이름을 넘겨받으면 옛 표시가 사라진다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert got["name"] == "mbp-kim-web"
+    ls.store.revoke_token("mbp-kim", ls.clock.now)
+    new = ls.store.add_paired_token(
+        "mbp-kim-web",
+        kind="client",
+        pool=None,
+        pair_id="p-other",
+        paired_host="other-host",
+        paired_addr=None,
+        now=ls.clock.now,
+        replace=True,
+    )
+    assert whoami(ls, new)[0] == 200  # 낡은 `login_parent:` 때문에 나자마자 죽지 않는다
+    assert whoami(ls, got["token"])[0] == 401
+
+
+def test_in155_a_browser_token_with_a_dead_parent_is_not_in_the_device_list(ls):
+    # Opus 1라운드 #10: 부모가 죽은 브라우저 토큰은 목록에 살아 있는 것처럼 나오지 않는다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    names = lambda: [d["name"] for d in ls.req("GET", "/api/devices", token="admin")[1]["devices"]]  # noqa: E731
+    assert "mbp-kim-web" in names()
+    ls.store.revoke_token("mbp-kim", ls.clock.now)
+    assert whoami(ls, got["token"])[0] == 401
+    assert "mbp-kim-web" not in names()
+    assert ls.store.token_row("mbp-kim-web").revoked_at is None  # 행은 건드리지 않았다(IN155)
