@@ -1184,7 +1184,7 @@ dev 에서 main 으로 가는 PR 을 내기 전의 점검은 메인 세션의 �
 | R14 | 화면이 필요한 시험이 부팅 워커에서 실패한다 | 질문 1 의 답이 받아들인 것. 문서에 적고, 그 잡은 터미널에서 띄운 워커나 다른 풀로 보낸다 |
 | R15 | 부팅 워커가 Windows 에 저장된 git 자격 증명을 못 쓴다 | `[[repos]]` 의 `token_file`. `rcm doctor` 는 로그인한 사람의 자격으로 재므로 초록이어도 작업에서 못 쓸 수 있다. 문서와 B10. `token_file` 로도 안 되면 헬퍼를 고치는 PR 을 PR7 앞에 둔다 |
 | R16 | 앞단(설치본)과 나중 버전의 넘기기 꼴이 어긋난다 | `v` 를 얼린다. 모르는 값이면 갈아타지 않고 종료 1, 지킴이가 다시 |
-| R17 | 승인 창이 떠 있는 사이 같은 계정의 다른 프로그램이 XML 을 바꿔 관리자 작업을 등록하게 한다 | 그 계정에서 이미 코드를 돌리는 쪽이다. 승인한 사람이 다른 관리자면(B14) 이 말은 맞지 않는다. 승격하는 것을 `schtasks.exe` 한 번으로 줄일 뿐(NW118) 이 바꿔치기는 막지 못한다. 등록한 뒤 작업의 XML 을 다시 읽어 `UserId` · `RunLevel` · 실행 명령이 쓴 것과 다르면 종료 1 과 지우는 줄을 찍는다(§4.12). 같은 이름의 작업이 이미 있을 때도 같은 세 값을 견준다(NW128 · NW129). 그 사이에 작업이 이미 떴을 수 있어 막는 것이 아니라 알아채는 것이다. 남는 위험이다 |
+| R17 | 승인 창이 떠 있는 사이 같은 계정의 다른 프로그램이 XML 을 바꿔 관리자 작업을 등록하게 한다 | 설치는 작업 XML 을 쓰기와 지우기를 막아 열고, 연 것이 자기가 쓴 글과 같은지 본 뒤, 승격된 `schtasks.exe` 가 끝날 때까지 놓지 않는다. 그래서 다른 프로세스는 승인 창이 떠 있는 동안 그 파일과 그 위의 폴더를 바꾸지 못한다(Windows 에서 시험했다. 진짜 승인 창과 승격된 `schtasks.exe` 로는 해 보지 않았다). 남는 위험은 둘이다. 같은 계정의 프로그램이 설치 프로세스 자체를 바꾸거나(메모리 쓰기, 끝내기) 설치된 rcm 파일을 바꾸면 막지 못한다. 승인을 거절한 사람이 안내된 줄을 나중에 관리자 PowerShell 에 손으로 치면 그때의 파일은 아무도 쥐고 있지 않다. 등록한 뒤 되읽는 확인(NW128 · NW129)은 그대로다. 4판의 글과 다른 점은 §13 PR9 에 있다 |
 | R18 | 설치 스크립트가 인터넷에서 받은 것을 실행한다 | HTTPS 와 릴리스 digest. 그 digest 도 같은 GitHub 에서 오므로 전송 중 깨짐을 잡을 뿐 위조를 막지 않는다(M5q §4 와 같은 선). 스크립트의 주소는 릴리스 태그를 가리킨다. 스크립트 자신의 지문은 확인하지 않는다 |
 | R19 | 코디네이터보다 새 판을 먼저 깔아 등록이 안 된다 | 설치가 실패로 말한다(NW119). 순서는 §6 23 다음 24 |
 
@@ -1422,3 +1422,61 @@ scenario-author 가 남긴 물음 Q1 ~ Q16 은 아래 결정과 질문으로 갔
 scenario-author 의 표에 없던 새 물음은 레인 하나이고 질문 5(473)로 갔다.
 
 ## 13. 구현하며 바뀐 것
+
+PR 마다 구현 라운드의 `workplan_diff` 를 옮겼다. 오너는 이 행들을 아직 하나씩 확인하지 않았다. PR1 부터
+PR6 까지의 행은 여기에 없다.
+
+### PR7 명령 열기 · 출력 · 문서 (`feat/windows-native-run-enable`, `docs/windows-native-worker-guide`)
+
+| 표시 | 무엇 | 명세 | 구현 | 까닭 | 정한 곳 |
+|---|---|---|---|---|---|
+| not in spec | `rcm shelf get` 의 대소문자만 다른 두 이름 | no definition | 하나도 쓰지 않고 종료 3 | 하나가 다른 하나를 말없이 덮는다 | implementation call (P2), owner not yet confirmed |
+| not in spec | Windows 터미널의 ANSI | no definition | 명령이 시작할 때 켠다 | 옛 콘솔 창은 화면을 지우는 글자를 그대로 찍는다 | implementation call (P2), owner not yet confirmed |
+| not in spec | `implementation = "rust"` 거절 문장의 뒷부분 | no definition | `use implementation = "python"` | WSL 로 가라는 말보다 바로 쓸 수 있는 답이다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 역할을 안 적은 `rcm setup` 과 `rcm doctor` | no definition | 물어서 고르거나 스스로 찾은 코디네이터 역할도 같은 문장으로 거절한다 | 적은 역할만 보면 빠져나간다 | implementation call (P2), owner not yet confirmed |
+| not in spec | `rcm init client` 와 `rcm init worker` 의 다음 할 일 줄 | no definition | Windows 에서는 `export` 와 `--service-file` 대신 설정 파일의 token 과 `rcm setup --role worker` 를 말한다 | Windows 에 없는 명령이었다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 상태 파일을 남이 열 수 있을 때의 `rcm run` 경고 | no definition | 경로와 SID 없이 `rcm cancel` 이 고치는 법을 말한다고만 쓴다 | CI 로그에 남기 쉽다 | in file of P2-1, scope 4 |
+| not in spec | 프로브가 찾는 `bash` 와 `python` | no definition | WSL 을 여는 파일과 스토어 별칭을 건너뛴다 | 잡과 같은 도구를 재야 한다 | in file of P2-1, scope 5 |
+| not in spec | 패키지 분류의 Windows 줄 | no definition | `Windows :: Windows 11` 하나만 | 다른 Windows 는 돌려 보지 않았다(§2) | implementation call (P2), owner not yet confirmed |
+| not in spec | CHANGELOG 의 앞 PR 항목(PR2 · PR3 · PR5 · #345) | no definition | 「rcm 은 아직 Windows 를 거절한다」는 말을 뺐다 | 같은 릴리스에서 사실이 아니게 된다 | implementation call (P2), owner not yet confirmed |
+
+### PR8 서버 버전 따라가기 (`feat/windows-worker-follows-server-version`)
+
+| 표시 | 무엇 | 명세 | 구현 | 까닭 | 정한 곳 |
+|---|---|---|---|---|---|
+| differs from spec | §4.11 1 · NW94 의 자식 띄우기 | `winproc.spawn` 과 같은 방법으로 읽힌다 | `winhop._spawn` 이 새 프로세스 그룹 없이 띄운다 | 새 그룹의 프로세스는 Ctrl-C 를 받지 못한다. 진짜 콘솔 신호 시험으로 확인했다 | implementation call (P2), owner not yet confirmed |
+| not in spec | §4.11 1 의 쓰다 끊긴 글 | no definition | 갈아타지 않는다. 자식의 종료 코드가 0 이 아니면 그 코드로, 0 이면 1 로 끝난다 | 자식이 쓰는 중에 강제로 끝난 경우의 코드를 잃지 않는다 | implementation call (P2), owner not yet confirmed |
+| not in spec | §4.11 1 의 자식이 끝난 뒤 남은 자손 | no definition | 앞단이 트리를 끝내고 비었는지 본 다음에만 다음 자식을 띄운다. 5 초 안에 안 비면 갈아타지 않는다 | 자식이 한순간에 둘이 되지 않게 한다(NW92) | implementation call (P2), owner not yet confirmed |
+| differs from spec | §4.11 2 의 첫 자식 | `RESTART` 코드로 띄운다 | 같은 코드를 `restart_via_installed` 가 아니라 `become_worker_front` 가 띄운다 | `restart_via_installed` 는 다시 실행한 시각을 남겨 처음 300 초 동안 서버를 따라가지 않게 만든다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | 권한이 넓은 캐시 폴더(§4.11 3 · §4.6) | 이유 한 줄 | 이유 한 줄 다음에 폴더를 지우라는 줄을 하나 더 낸다. `icacls` 줄은 내지 않는다 | 남이 쓸 수 있던 폴더의 코드는 권한을 고쳐도 믿을 수 없고 캐시는 지우면 다시 만든다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | §4.11 3 의 캐시 폴더 검사 | 캐시 뿌리와 `clients` 의 접근 목록을 본다 | 둘 중 하나가 정션이나 링크여도, 뿌리의 부모를 남이 바꿀 수 있어도 `cache_unsafe` 다 | 검사한 뒤에 바꿔칠 수 있었다. 진짜 정션으로 확인했다 | review round 1, finding 3 |
+| not in spec | §4.11 2 의 자식을 못 띄운 `rcm worker` | no definition | `rcm: cannot start the worker: <이유>` 한 줄과 종료 1 | 앞단이 되지 못한 프로세스가 워커로 이어지면 안 된다 | implementation call (P2), owner not yet confirmed |
+| not in spec | §4.11 1 의 갈아타지 못한 앞단의 문구 | no definition | 모르는 꼴, 쓰다 끊긴 글, 끝난 것을 못 보거나 못 읽은 것을 세 문장으로 따로 말한다 | 원인을 모르는데 버전 탓이라고 말했다 | review rounds 1 and 2 |
+| differs from spec | `rcm worker --check` 의 `version` 행 | §1.1 에 고칠 곳으로만 있다 | Windows 에서도 「registering follows the server version」 이라고 말한다 | `os.name` 을 보던 자리다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | §7.1 의 버전 확인(NW104 · NW105) | `rcm machines` 의 워커 버전으로 판정한다 | 서버 DB 의 `workers` 표를 읽기 전용으로 본다 | `rcm machines` 와 어떤 API 도 워커의 버전을 보이지 않는다. 사람이 볼 곳은 워커 로그뿐이다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | 되돌린 서버를 따라가는 때(NW105) | 이어서 되돌리면 워커의 버전이 앞 버전이다 | 되돌린 지 약 5 분 뒤에 바뀐다(실측 294 ~ 296 초). 그동안 옛 버전으로 잡을 돈다 | M5q 의 300 초 고리 막기를 그대로 쓴다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | 드레인 중의 claim(NW95) | 새 claim 이 0 이다 | 드레인을 시작할 때 이미 열려 있던 long poll 이 돌려준 잡은 받아서 돈다. 그 뒤의 claim 은 0 이다 | M5q §3.3 의 2 가 정한 것이다. 실기에서 봤다 | `docs/m5q-workplan.md` §3.3 |
+| differs from spec | §7.2 의 PR8 변이 | 아홉 | 열아홉 | `cli` 의 두 자리와 검증 1라운드의 몫을 더했다 | review round 1, finding 4 |
+| differs from spec | NW104 ~ NW106 · NW123 의 실기 수단(§7.3) | `m5y_live.py` 가 돈다 | 인계 폴더의 `live_follow.py` 로 돌았다 | 그 파일은 다른 리드가 만드는 중이었다 | implementation call (P2), owner not yet confirmed |
+
+### PR9 한 번 실행하는 설치 (`feat/windows-worker-one-command-install`)
+
+| 표시 | 무엇 | 명세 | 구현 | 까닭 | 정한 곳 |
+|---|---|---|---|---|---|
+| not in spec | `-Pool` 옵션 | no definition | 기본 `windows`. 페이지에서 다른 풀을 고르면 거절하고 새 코드로 다섯 번까지 한다 | 페이지의 풀 칸이 `default` 로 열려 남의 잡이 올 수 있다 | implementation call (P2), owner not yet confirmed |
+| not in spec | `rcm-native-worker.cmd` | no definition | 두 번 눌러 실행하는 파일. 릴리스 태그의 스크립트를 받는다 | 터미널에 치지 않게 한다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | `-Server` 없이 실행 | `--knock` 의 LAN 모드 | 먼저 망에서 찾는다. 하나만 답하면 이름과 주소를 보이고 한 번 묻는다. 예가 아니거나 터미널이 없으면 종료 2 다. 답이 없거나 여럿이면 LAN 모드다 | 망의 답은 누구나 낼 수 있다 | review round 1, finding 2 |
+| not in spec | 화면에 그대로 보일 수 없는 주소가 답함 | no definition | 묻지 않고 종료 2 로 끝내고 `-Server` 로 달라고 한다 | 사람이 보지 못한 주소에 예라고 답하게 된다 | review round 2 |
+| not in spec | 찾은 주소로 짝지을 때의 안내 | no definition | 링크 없이 늘 쓰던 rcm 페이지를 열라고 한다 | 그 링크에 관리자 토큰을 넣게 된다 | review round 1, finding 2 |
+| differs from spec | 승인 창 사이의 XML 바꿔치기(§9 R17, §4.12) | 막지 못하고 알아채기만 한다 | 파일을 쥐고 글자까지 견준 뒤 승격하고 끝날 때까지 놓지 않는다. 다르거나 못 열면 승인을 묻지 않고 종료 1 | 승인한 사람이 관리자 작업을 등록할 수 있었다 | review round 1, finding 1 |
+| differs from spec | 등록 확인 | `rcm worker --check` 실행 | 그 명령의 `worker state` 판정 함수를 직접 부른다 | 같은 판정이고 출력을 해석하지 않는다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 맞는 작업이 있는데 워커가 안 돎 | no definition | `schtasks /Run` 으로 시작하고 보통 권한으로 안 될 때만 승격한다 | 멈춘 뒤 다시 실행하라는 안내가 끝까지 되게 한다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 작업은 없고 터미널에서 워커가 돎 | no definition | 종료 1 로 끝내고 워커를 끝내는 법을 안내한다 | 둘째 워커가 첫째의 잡을 끊는다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 등록되지 않은 옛 작업 XML 이 다른 설치를 가리킴 | no definition | `.old` 로 옮기고 새로 쓴다 | 그대로 등록하면 없는 Python 을 띄운다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | ps1 의 도는 프로세스 조회 | 설치 자신과 그 조상을 뺀다 | 자기 조상을 빼지 않는다 | 설치 venv 안에서 부른 스크립트는 도는 것으로 치는 쪽이 안전하다 | implementation call (P2), owner not yet confirmed |
+| differs from spec | 도는 워커를 끝내는 줄 | 작업이 도는 중이면 작업을 끝내는 줄, 아니면 Ctrl-C | 늘 둘 다 찍는다 | 보통 창이 그 작업을 못 볼 수 있다 | implementation call (P2), owner not yet confirmed |
+| not in spec | `-Lanes` 안내 | no definition | 사람이 `-Lanes` 를 줬고 값이 다를 때만 적용하지 않았다고 한다 | 기본값 1 은 사람이 고른 값이 아니다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 새로 짝짓는 안내 줄 | no definition | `--force config` 를 쓰고 작업 XML 이 있으면 `--force service` 도 쓴다 | 하나만 쓰면 setup 이 거절한다 | implementation call (P2), owner not yet confirmed |
+| not in spec | 설치된 rcm 이 스크립트보다 새것 | no definition | 그대로 둔다. `-Wheel` 을 준 때만 내린다 | 앞선 버전을 되돌리지 않는다 | review round 1, finding 7 |
+| not in spec | winget 의 시간 제한 | no definition | 30 분 | 멈춘 설치를 끝없이 기다린다 | review round 1, finding 9 |
+| differs from spec | 표지 없는 venv 폴더(NW133) | 건드리지 않고 종료 1 | 비어 있으면 이어서 쓴다 | 표지를 쓰기 전에 끊긴 실행이다 | review round 1, finding 6 |
