@@ -639,6 +639,12 @@ class World:
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
     in_wsl: Callable[[], bool] = field(default_factory=lambda: _in_wsl)
+    #: 설정을 다 쓴 바로 뒤에 계획을 받는 자리 — 한 줄 설치가 무엇을 골랐는지(역할 · 설정 · 라벨 ·
+    #: 서비스 파일) 안다(M8 §4.2 9). 기본은 없다
+    on_written: Callable[[Plan], None] | None = None
+    #: 끝의 보고(파일 목록 · 서비스를 올리는 명령 · 제거 줄)를 찍나 — 등록을 직접 하는 설치
+    #: 프로그램은 끈다. 경고와 짝지은 줄은 끄더라도 나온다
+    report: bool = True
 
 
 def _discover() -> list[Any]:
@@ -2700,6 +2706,13 @@ def advice(plan: Plan, world: World) -> list[str]:
 
 def _report(plan: Plan, world: World) -> None:
     out, err = world.stdout, world.stderr
+    if not world.report:  # 설치 프로그램이 등록 · 안내를 맡는다 — 경고와 짝지은 줄만 남긴다
+        for w in plan.warnings:
+            err.write(f"warning: {w}\n")
+        if plan.pair is not None:
+            err.write(f"{plan.pair.problem or _paired_line(plan.pair)}\n")
+        err.flush()
+        return
     for f in plan.files:
         out.write(f"{f.path}\n")
     out.flush()
@@ -2889,6 +2902,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
         _write(plan)  # ⑤
         if plan.pair is not None:
             plan.pair.written = True
+        if world.on_written is not None:
+            world.on_written(plan)
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:
