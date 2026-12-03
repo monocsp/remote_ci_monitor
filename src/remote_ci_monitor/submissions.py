@@ -20,18 +20,28 @@
 접미사 + `os.replace` 다(M5l S7 — 동시 `rcm run` 둘이 같은 `.tmp` 를 덮어 항목을 잃었다).
 상한(`MAX_ENTRIES`)은 **끝난 잡**의 항목만 버린다 — 서버에 물어 모르면 남긴다(M5l S9: 도는 잡의
 유일한 취소 권한을 버리지 않는다). 표준 라이브러리만 쓴다.
+
+Windows 에는 `flock` 도 0600 도 없다. `winfiles` 의 잠금과 접근 목록을 쓰고, 남도 열 수 있는 파일은
+읽지도 쓰지도 않는다(docs/m5y-workplan.md §4.6). 그 까닭과 고치는 줄은 `refusal` 이 준다.
 """
 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+
+from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor.config import NotPrivateError, read_private
+
+try:
+    import fcntl
+except ImportError:  # Windows 에는 없다
+    fcntl = None  # type: ignore[assignment]
 
 STATE_FILE = "submissions.json"
 ROLE_CANCEL_JOB = "cancel_job"
@@ -58,7 +68,39 @@ def fingerprint(token: str | None) -> str:
     return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
 
 
+def _load_windows(path: Path) -> list[dict[str, Any]]:
+    """없거나 깨진 파일은 빈 목록이다. 못 읽은 파일과 비공개가 아닌 파일은 `OSError` 다.
+    빈 목록으로 읽고 다시 쓰면 도는 잡의 취소 권한이 사라진다."""
+    try:
+        data = json.loads(read_private(path))
+    except (FileNotFoundError, ValueError):
+        return []
+    return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+
+
+def _load_to_change(path: Path) -> list[dict[str, Any]]:
+    """락 안에서 다시 쓰려고 읽는다."""
+    return _load_windows(path) if winapi.IS_WINDOWS else _load(path)
+
+
+def refusal(path: Path | None = None) -> str | None:
+    """Windows 에서 저장한 취소 토큰을 읽지 않는 까닭과 고치는 `icacls` 줄. 읽을 수 있으면 None."""
+    if winapi.IS_WINDOWS:
+        try:
+            read_private(path or state_path(), 0)
+        except NotPrivateError as e:
+            return e.strerror
+        except OSError:
+            pass
+    return None
+
+
 def _load(path: Path) -> list[dict[str, Any]]:
+    if winapi.IS_WINDOWS:
+        try:
+            return _load_windows(path)
+        except OSError:
+            return []
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -73,6 +115,13 @@ def _locked(path: Path) -> Iterator[None]:
     """`<file>.lock` 에 `flock(LOCK_EX)` — 다른 프로세스의 read-modify-write 가 끝날 때까지
     기다린다. 락 파일은 남는다(지우면 다음 프로세스가 다른 inode 를 잠근다)."""
     lock = path.with_name(path.name + ".lock")
+    if winapi.IS_WINDOWS:
+        fd = winfiles.wait_lock(lock)
+        try:
+            yield
+        finally:
+            winfiles.unlock(fd)
+        return
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -83,6 +132,9 @@ def _locked(path: Path) -> Iterator[None]:
 
 def _write(path: Path, entries: list[dict[str, Any]]) -> None:
     """임시 파일(`<file>.<pid>.tmp`, 0600) 에 쓰고 `os.replace` — 락 안에서 부른다."""
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, (json.dumps(entries, indent=1) + "\n").encode())
+        return
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -135,12 +187,16 @@ def remember(
     실패는 `OSError` 로 올린다 — 부르는 쪽이 경고 한 줄로 바꾼다(잡은 이미 큐에 있다).
     """
     path = path or state_path()
+    if winapi.IS_WINDOWS:
+        path.parent.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            winfiles.make_private_folder(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     server = _normalize_server(server)
     with _locked(path):
         entries = [
             e
-            for e in _load(path)
+            for e in _load_to_change(path)
             if not (e.get("server") == server and e.get("submission_id") == submission_id)
         ]
         entries.append(
@@ -162,7 +218,7 @@ def forget(server: str, submission_id: str, *, path: Path | None = None) -> bool
     server = _normalize_server(server)
     try:
         with _locked(path):
-            entries = _load(path)
+            entries = _load_to_change(path)
             kept = [
                 e
                 for e in entries

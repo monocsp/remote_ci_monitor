@@ -39,6 +39,11 @@ of a key bumps that number and is listed here.
   Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
   out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+- **Secret files on native Windows (M5y, groundwork).** `rcm` still refuses to run on Windows itself,
+  so nothing changes for users yet. The code that will read `client.toml` and `worker.toml` with a
+  token, save cancel tokens and keep a paired worker's state now checks the Windows access list. A
+  file that other accounts can open, or whose access list cannot be read, is refused with the
+  `icacls` line that fixes it. macOS and Linux keep the mode 600 rule.
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer

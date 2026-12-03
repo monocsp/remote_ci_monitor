@@ -24,6 +24,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
+  M5y PR3 — `win-unreadable-acl-accepted` · `win-refused-cancel-tokens-overwritten` ·
+     `win-pair-state-folder-unchecked`: 접근 목록을 못 읽은 비밀 파일을 씀 · 거절한 취소 토큰
+     파일을 빈 파일로 여기고 다시 씀 · 짝짓기 상태 폴더의 접근 목록을 안 봄(`winfiles.py` ·
+     `submissions.py` · `pair_state.py`, `docs/m5y-workplan.md` §7.2 · NW43 NW44)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18502,6 +18506,46 @@ MUTANTS = (
         tests=(
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
+        ),
+    ),
+    Mutant(
+        # 접근 목록을 못 읽은 비밀 파일을 비공개로 센다 — 남이 읽는 토큰을 그대로 쓴다
+        # (docs/m5y-workplan.md §4.6, NW44)
+        name="win-unreadable-acl-accepted",
+        path="src/remote_ci_monitor/winfiles.py",
+        old=(
+            '        return "its access list cannot be read"'
+            ' + (f" (WinError {code})" if code else "")\n'
+        ),
+        new="        return None\n",
+        tests=(
+            "tests/test_win_secret_files.py::"
+            "test_nw44_a_config_whose_access_list_cannot_be_read_is_refused",
+            "tests/test_win_secret_files.py::"
+            "test_nw44_cancel_tokens_whose_access_list_cannot_be_read_are_refused",
+            "tests/test_win_secret_files.py::"
+            "test_nw44_a_pair_state_whose_access_list_cannot_be_read_is_not_read",
+        ),
+    ),
+    Mutant(
+        # 거절한 취소 토큰 파일을 빈 파일로 여기고 다시 쓴다 — 도는 잡의 취소 권한이 사라진다(NW43)
+        name="win-refused-cancel-tokens-overwritten",
+        path="src/remote_ci_monitor/submissions.py",
+        old="    return _load_windows(path) if winapi.IS_WINDOWS else _load(path)\n",
+        new="    return _load(path)\n",
+        tests=(
+            "tests/test_win_secret_files.py::"
+            "test_nw43_cancel_tokens_others_can_open_are_refused_and_kept",
+        ),
+    ),
+    Mutant(
+        # 짝짓기 상태 폴더의 접근 목록을 안 보고 읽는다 — 남이 바꿔 넣은 상태를 믿는다(NW43)
+        name="win-pair-state-folder-unchecked",
+        path="src/remote_ci_monitor/pair_state.py",
+        old="        if winfiles.private_problem(folder) is not None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_win_secret_files.py::test_nw43_a_pair_state_others_can_open_is_not_read",
         ),
     ),
 )
