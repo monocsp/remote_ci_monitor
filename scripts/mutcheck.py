@@ -126,6 +126,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      + 3라운드 둘: 401 · 403 을 토큰 거절로 안 봄 · 끝난 창을 늦은 「열림」 이 되돌림 (P5 MED)
      + 4라운드 하나: 답 없는 연결을 창 목록을 읽지 않고 실패로 단정함 (P6 MED)
      + 5라운드 하나: 답 없는 연결 뒤 같은 기기의 옛 창을 방금 연 창으로 읽음 (라운드 4 확인 MED)
+  M5z PR3 — `web-device*` 일곱: 목록을 못 읽어도 삭제 확인이 켜짐 · 두 번 눌러 두 번 보냄 · 못 읽은
+     목록을 빈 목록으로 · 「삭제 중」의 이유가 늘 취소 확인 · 그린 줄이 아니라 나중 값을 보냄 ·
+     답도 목록도 잃었는데 지워졌다고 함 · 답을 잃으면 늘 「삭제 중」 (`web/app.js`,
+     `docs/m5z-workplan.md` §7, Chrome 과 node)
   M5s A — `m5s-*` 넷: 승격이 `not_before` 를 무시함 · 만료가 시작 마감을 무시함 · 합류 쿼리가
      예약에서 온 잡을 거르지 않음(즉시 실행이 예약에 합류함) · 시각을 준 제출이 합류함
      (`docs/m5s-workplan.md` §4.1 · §7)
@@ -17810,6 +17814,91 @@ MUTANTS = (
         new="      else fresh.push({ row: x, at: at });\n",
         tests=("tests/web/nearby.test.js",),
         runner="node",
+    ),
+    # ── M5z PR3 — 연결된 기기 절과 삭제 다이얼로그(m5z §4.8 · §7 「변이」) ──
+    # DV74: 무엇이 취소될지 못 읽었는데 확인이 켜진다.
+    Mutant(
+        name="web-device-dialog-blind-confirm",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return phase === "ask" || phase === "notyet" || phase === "refused";'
+        "   // mutcheck: web-device-dialog-blind-confirm\n",
+        new='    return phase === "ask" || phase === "notyet" || phase === "refused"'
+        ' || phase === "unread";   // mutcheck: web-device-dialog-blind-confirm\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv74_when_the_list_cannot_be_read_on_open_the_confirm_stays_off",
+        ),
+        needs_chrome=True,
+    ),
+    # DV75: 보내는 중인지 보지 않아 두 번째 확인도 나간다.
+    Mutant(
+        name="web-device-remove-twice",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!d || !deviceCanConfirm(d.phase)) return;"
+        "   // mutcheck: web-device-remove-twice\n",
+        new="    if (!d || !d.row) return;   // mutcheck: web-device-remove-twice\n",
+        tests=("tests/test_web_browser_devices.py::test_dv75_two_fast_confirms_send_one_removal",),
+        needs_chrome=True,
+    ),
+    # DV69: 못 읽은 목록을 「연결된 기기가 없습니다」로 그린다.
+    Mutant(
+        name="web-devices-failure-as-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old="        state.nearby.devices = doc; state.nearby.devicesError = doc ? null : res;"
+        "   // mutcheck: web-devices-failure-as-empty\n",
+        new="        state.nearby.devices = doc || { devices: [] };"
+        " state.nearby.devicesError = null;"
+        "   // mutcheck: web-devices-failure-as-empty\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv69_an_unread_list_is_one_failure_line_without_rows_or_an_empty_list",
+        ),
+        needs_chrome=True,
+    ),
+    # DV109: 취소가 닿지 않는 작업을 기다리는데도 취소 확인을 기다린다고 한다.
+    Mutant(
+        name="web-device-removing-wrong-reason",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (isNum(d.closes_in_seconds)) {"
+        "   // mutcheck: web-device-removing-wrong-reason\n",
+        new="    if (false) {   // mutcheck: web-device-removing-wrong-reason\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv109_a_removing_row_that_waits_for_the_grace_says_that_and_the_time_left",
+        ),
+    ),
+    # DV121: 관리자가 본 줄이 아니라 그 뒤에 읽은 줄의 값을 보낸다 — 새로 연결한 기기가 지워진다.
+    Mutant(
+        name="web-device-confirm-latest-row",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    d.sent = deviceRemoveBody(d.row);   // mutcheck: web-device-confirm-latest-row\n",
+        new="    d.sent = deviceRemoveBody((state.nearby.devices"
+        " && deviceIn(state.nearby.devices, d.name)) || d.row);"
+        "   // mutcheck: web-device-confirm-latest-row\n",
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv121_the_confirm_sends_the_row_it_drew_and_not_the_one_read_later",
+        ),
+        needs_chrome=True,
+    ),
+    # DV123: 답도 목록도 잃었는데 지워졌다고 한다.
+    Mutant(
+        name="web-device-lost-answer-says-removed",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!doc) return "unknown";   // mutcheck: web-device-lost-answer-says-removed\n',
+        new='    if (!doc) return "removed";   // mutcheck: web-device-lost-answer-says-removed\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv123_when_the_answer_and_the_list_are_both_lost_the_page_says_it_does_not_know",
+        ),
+        needs_chrome=True,
+    ),
+    # DV122: 서버가 지우기 시작하지 않았는데 「삭제 중」이라고 하고 확인을 끈다.
+    Mutant(
+        name="web-device-lost-answer-says-removing",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return deviceRemoving(d) ? "removing" : "notyet";'
+        "   // mutcheck: web-device-lost-answer-says-removing\n",
+        new='    return "removing";   // mutcheck: web-device-lost-answer-says-removing\n',
+        tests=(
+            "tests/test_web_browser_devices.py::test_dv122_a_lost_answer_with_the_same_row_says_not_removed_yet_and_can_be_pressed_again",
+        ),
+        needs_chrome=True,
     ),
     # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
     Mutant(
