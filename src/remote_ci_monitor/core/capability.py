@@ -60,7 +60,13 @@ PROBE_VALUE_MAX = 120
 PROBE_LINES = 2
 
 # C0 제어문자(탭·줄바꿈 포함) · DEL · C1. ANSI 색의 ESC 도 여기서 빠진다.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+#
+# 서식 글자(유니코드 범주 Cf: 폭 없는 글자 · bidi 표시 · BOM · 소프트 하이픈)도 뺀다 — 그것만 찍은
+# 프로브가 값이 있는 것으로 읽히지 않게 한다(M8 검토 2라운드 N10)
+_CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u180e\u200b-\u200f"
+    r"\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]"
+)
 
 #: 「점검 중」으로 세는 잡 상태. 예약한 점검(M5s `scheduled`)도 센다 — 아니면 그 시각을 기다리는
 #: 동안 자동 점검이 하나 더 걸린다

@@ -740,3 +740,60 @@ def test_in94_a_pathological_capture_does_not_stop_the_sub(sub, capsys):
     _code, doc = sub.run(capsys)
     got = item(doc, LACK)
     assert got["method"] is None and "version_capture" in got["method_refused"]
+
+
+# ══ 격리 검토 2라운드(batch-3) ═══════════════════════════════════════════════════════════════════
+
+
+def test_in140_a_held_over_probe_is_marked_stale_in_the_machines_document(coord):
+    # Opus F3 · Sonnet N8: 화면이 이 컴퓨터를 탓할지 가르려면 프로브마다 이어 쓴 값인지 알아야 한다
+    report(coord, "build-02", "mac2", REF)
+    assert "stale" not in machine(coord, "build-02")["fingerprint"]["probes"][PROBE]
+    stale_timeout(coord, "build-02")
+    got = machine(coord, "build-02")["fingerprint"]["probes"][PROBE]
+    assert got["stale"] is True and got["coordinator_match"] == "uncompared"
+
+
+def test_in140_invisible_characters_are_not_a_value(tmp_path):
+    # Sonnet N10: 폭 없는 글자만 찍은 프로브는 빈 출력이다
+    script_text = 'import sys; sys.stdout.write("\\u200b \\ufeff\\n")'
+    probes = f'[[probes]]\nname = "{PROBE}"\nargv = ["{PY}", "-c", \'{script_text}\']\n'
+    s = M5nServer(tmp_path, probes=probes, presets=PRESETS)
+    try:
+        s.app.measure_capabilities()
+        assert machine(s, "@local")["fingerprint"]["probes"][PROBE]["value"] == ""
+        report(s, "build-02", "mac2", "​")
+        assert machine(s, "build-02")["fingerprint"]["probes"][PROBE]["value"] == ""
+        assert s.spec("build-02")[1]["probes"][0]["reference"] is None
+    finally:
+        s.close()
+
+
+def test_in22_the_reference_is_masked_when_the_service_path_is_unknown_too():
+    # Opus F5: 서비스 PATH 를 몰라 일찍 돌아오는 길도 메인의 홈 경로를 가린다
+    home = "/Users/someone"
+    ctx = doctor.Context(
+        environ={"HOME": home},
+        discover=lambda _t: [],
+        ls_remote=lambda *_a: None,
+        worker_service_path="",
+    )
+    run = doctor._Run(doctor.Options(role="worker"), ctx, "worker", home)
+    run.path_known = False
+    spec = doctor.parse_spec(
+        {
+            "generation": "1:0",
+            "probes": [
+                {
+                    "name": "ver",
+                    "argv": ["x"],
+                    "timeout_seconds": 5,
+                    "reference": f"td {home}/bin 1.0",
+                }
+            ],
+            "presets": [],
+            "tools": [],
+        }
+    )
+    run.measure(spec, {}, pool="default", accept_any=True)
+    assert run.probes["ver"]["reference"] == "td ~/bin 1.0"

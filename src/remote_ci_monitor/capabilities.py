@@ -968,6 +968,9 @@ class CapabilitiesMixin:
                         # 마지막으로 **바뀐** 프로브만 앞 값을 싣는다(§8.1). 안 바뀐 것까지 실으면
                         # 화면이 「바뀜」을 지어낸다
                         "previous": _previous_value(previous, name, p),
+                        # 이번 측정이 시한을 넘겨 앞 값을 이어 쓴 것만 표시한다(더하기만 한 키) —
+                        # 화면이 「이 컴퓨터가 못 쟀다」와 「메인에 값이 없다」를 가른다
+                        **({"stale": True} if p.stale else {}),
                         **(
                             {
                                 "coordinator_match": cap.probe_match(

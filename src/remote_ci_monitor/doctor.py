@@ -2822,7 +2822,7 @@ class _Run:
                 self.probes[name] = {
                     "state": dc.TOOL_UNKNOWN,
                     "value": None,
-                    "reference": (spec.references or {}).get(name),
+                    "reference": self.mask_ref((spec.references or {}).get(name)),
                     "applies": None,  # 프리셋도 재지 않았으니 적용 여부를 모른다
                 }
                 self.probe_why[name] = "not run — the service PATH is unknown"

@@ -78,12 +78,36 @@ describe("IN96 — the tag by coordinator_match", () => {
     assert.equal(r["c-error"].fingerprintParts[0].tag.title.includes("이 컴퓨터에서 재지 못했습니다"), true);
   });
 
+  test("a coordinator whose own value is carried over is not blamed on this computer", () => {
+    // 메인의 프로브가 시한을 넘겨 앞 값을 이어 쓴다 — 서버는 기준값이 없다고(`uncompared`) 하고 이 컴퓨터는
+    // 멀쩡하다. 제목은 「메인에 기준값이 없습니다」다(F3)
+    const d = doc(true);
+    d.machines[0].fingerprint.probes.xc.stale = true;
+    d.machines.push(machine("h-fine", "remote", { xc: probe("ok", REF, "uncompared") }));
+    const r = rows(d, "ko");
+    assert.equal(r["h-fine"].fingerprintParts[0].tag.title.includes("메인에 기준값이 없습니다"), true);
+    // 이 컴퓨터의 프로브가 이어 쓴 값이면(`stale`) 이 컴퓨터가 못 쟀다
+    const held = doc(true);
+    const mine = probe("ok", REF, "uncompared");
+    mine.stale = true;
+    held.machines.push(machine("i-held", "remote", { xc: mine }));
+    assert.equal(
+      rows(held, "ko")["i-held"].fingerprintParts[0].tag.title,
+      "이 컴퓨터에서 재지 못했습니다."
+    );
+  });
+
   test("an ok value that is only carried over from before is a here-failure when the coordinator has one", () => {
     // 이번 측정이 시한을 넘기면 서버가 앞 값을 `ok` 로 이어 쓰고 `uncompared` 를 낸다 — 메인에 값이 있으니
     // 까닭은 「메인에 값이 없다」가 아니라 「이 컴퓨터에서 재지 못했다」이다
     const d = doc(true);
-    d.machines.push(machine("g-held", "remote", { xc: probe("ok", REF, "uncompared") }));
+    const held = probe("ok", REF, "uncompared");
+    held.stale = true;  // 서버가 이어 쓴 값에 붙이는 표시
+    d.machines.push(machine("g-held", "remote", { xc: held }));
+    // 값이 비어 있는 `ok` 도 이 컴퓨터가 못 잰 것이다
+    d.machines.push(machine("j-empty", "remote", { xc: probe("ok", "", "uncompared") }));
     const r = rows(d, "ko");
+    assert.equal(r["j-empty"].fingerprintParts[0].tag.title, "이 컴퓨터에서 재지 못했습니다.");
     assert.equal(r["g-held"].fingerprintParts[0].tag.title, "이 컴퓨터에서 재지 못했습니다.");
     assert.equal(rows(d, "en")["g-held"].fingerprintParts[0].tag.title, "This computer could not measure it.");
   });
