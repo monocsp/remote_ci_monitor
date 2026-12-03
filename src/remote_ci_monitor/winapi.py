@@ -252,6 +252,20 @@ def send_ctrl_break(pid: int) -> None:
         raise _last_error()
 
 
+def enable_ansi(fd: int) -> None:
+    """콘솔인 `fd` 가 ANSI 이스케이프(줄 지우기 · 화면 지우기)를 따르게 한다. 안 켜면 옛 콘솔 창은
+    그 글자를 그대로 찍는다."""
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+    mode = c_uint32()
+    if not _kernel32("GetConsoleMode", c_int32, c_void_p, POINTER(c_uint32))(handle, byref(mode)):
+        raise _last_error()
+    wanted = mode.value | 0x0004  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    if not _kernel32("SetConsoleMode", c_int32, c_void_p, c_uint32)(handle, wanted):
+        raise _last_error()
+
+
 def _open_process(pid: int, access: int) -> int:
     handle = _kernel32("OpenProcess", c_void_p, c_uint32, c_int32, c_uint32)(access, 0, pid)
     if not handle:
