@@ -239,7 +239,7 @@ def test_lxc2_home_xdg_and_tmpdir_are_the_jobs_own(bench: Bench):
 @pytest.mark.skipif(os.name != "posix", reason="no umask to inherit")
 @pytest.mark.parametrize("inherited", [0o002, 0o077])
 def test_lxc2_the_umask_is_the_jobs_own(bench: Bench, inherited: int):
-    """Ubuntu 의 systemd 사용자 서비스는 0002 다. 그 값이면 새 폴더를 그룹도 쓸 수 있다(잡 #4712)."""
+    """Ubuntu 의 systemd 사용자 서비스는 0002 다. 새 폴더를 그룹도 쓸 수 있다(잡 #4712)."""
     r = bench.run(umask=inherited, FAKE_ENV_AT=PYTEST_AT)
     assert r.code == 0 and r.env["umask"] == "0022", r.out
 
