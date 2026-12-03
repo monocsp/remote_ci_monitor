@@ -996,8 +996,12 @@ class Snapshot:
 
 
 def _git_on_windows(root: Path, *args: str) -> bytes | None:
-    """git 의 출력을 바이트로, 실패면 None. 보내는 폴더에 든 `git.exe` 가 돌지 않게 PATH 에서 찾은
-    경로로 띄운다(`gitops.git_command`)."""
+    return _ask_git_on_windows(root, *args)[0]
+
+
+def _ask_git_on_windows(root: Path, *args: str) -> tuple[bytes | None, str]:
+    """git 의 출력을 바이트로, 실패면 None 과 까닭 한 줄. 보내는 폴더에 든 `git.exe` 가 돌지 않게
+    PATH 에서 찾은 경로로 띄운다(`gitops.git_command`)."""
     from remote_ci_monitor import gitops
 
     try:
@@ -1006,10 +1010,16 @@ def _git_on_windows(root: Path, *args: str) -> bytes | None:
             capture_output=True,
             timeout=120,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return out.stdout if out.returncode == 0 else None
+    except subprocess.TimeoutExpired as e:
+        return None, f"git did not answer in {e.timeout:g} seconds"
+    except OSError as e:
+        return None, e.strerror or type(e).__name__
+    if out.returncode == 0:
+        return out.stdout, ""
+    said = out.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    return None, said[0] if said else f"git exited with {out.returncode}"
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -1033,10 +1043,10 @@ def _git(root: Path, *args: str) -> str | None:
 
 def _git_candidates(root: Path) -> list[str] | None:
     """git 체크아웃이면 추적 + 무시되지 않은 미추적 파일 목록. 아니면 None."""
-    if _git(root, "rev-parse", "--is-inside-work-tree") is None:
-        return None
     if winapi.IS_WINDOWS:
         return _git_candidates_on_windows(root)
+    if _git(root, "rev-parse", "--is-inside-work-tree") is None:
+        return None
     raw = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         capture_output=True,
@@ -1048,13 +1058,33 @@ def _git_candidates(root: Path) -> list[str] | None:
     return [p.decode("utf-8", errors="surrogateescape") for p in raw.stdout.split(b"\0") if p]
 
 
-def _git_candidates_on_windows(root: Path) -> list[str]:
-    """git 폴더인데 목록을 못 읽으면 `OSError` 다. None 을 주면 git 폴더가 아닌 것이 되어 무시한
-    파일까지 모두 보낸다."""
+def _git_candidates_on_windows(root: Path) -> list[str] | None:
+    """git 폴더인데 git 이 못 읽으면 `OSError` 다. None 을 주면 git 폴더가 아닌 것이 되어 무시한
+    파일까지 모두 보낸다. git 폴더인지는 git 의 문구가 아니라 `.git` 이 있는가로 가른다 — 소유자가
+    다르거나 git 이 없거나 답이 늦어도 있다."""
+    inside, reason = _ask_git_on_windows(root, "rev-parse", "--is-inside-work-tree")
+    if inside is None:
+        dot_git = _git_above(root)
+        if dot_git is None:
+            return None
+        raise OSError(f"git cannot read {dot_git} ({reason}), so the ignored files are not known")
     raw = _git_on_windows(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if raw is None:
         raise OSError("git ls-files failed")
     return [p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p]
+
+
+def _git_above(root: Path) -> Path | None:
+    """`root` 나 그 위 폴더의 첫 `.git`(폴더나 파일). 있는지 알 수 없으면 있는 것으로 친다."""
+    for folder in (root, *root.parents):
+        try:
+            os.lstat(folder / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            pass
+        return folder / ".git"
+    return None
 
 
 def _walk_on_windows(

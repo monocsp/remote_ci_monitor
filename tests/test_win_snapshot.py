@@ -120,6 +120,58 @@ def test_a_mode_list_that_cannot_be_read_is_not_a_tree_without_modes(
         make_snapshot(root, tar_dir=tmp_path)
 
 
+@needs_git
+@pytest.mark.parametrize("folder", ["", "app"])
+@pytest.mark.parametrize("why", ["owner", "timeout", "no git", "broken worktree"])
+def test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder(
+    windows, tmp_path, monkeypatch, why, folder
+):
+    """보통 폴더로 치면 `.gitignore` 가 막던 `.env` 까지 보낸다."""
+    root = repository(tmp_path, {".gitignore": b".env\n", "app/a": b"a", "app/.env": b"secret"})
+    (root / ".env").write_bytes(b"secret")
+    if why == "owner":
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")  # git 자신의 시험이 쓰는 이름
+    elif why == "timeout":
+
+        def run(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(client_mod.subprocess, "run", run)
+    elif why == "no git":
+
+        def missing(env):
+            raise FileNotFoundError(2, "git is not on PATH")
+
+        monkeypatch.setattr(gitops, "git_command", missing)
+    else:
+        shutil.move(root / ".git", tmp_path / "moved")
+        (root / ".git").write_text("gitdir: ../nowhere\n", encoding="utf-8")
+    tars = tmp_path / "tars"
+    tars.mkdir()
+    with pytest.raises(OSError) as caught:
+        make_snapshot(root / folder, tar_dir=tars)
+    line = str(caught.value)
+    assert str(root / ".git") in line and "\n" not in line
+    said = {
+        "owner": "dubious ownership",
+        "timeout": "did not answer",
+        "no git": "git is not on PATH",
+        "broken worktree": "not a git repository",
+    }
+    assert said[why] in line
+    assert list(tars.iterdir()) == []
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_a_folder_that_is_no_repository_is_sent_with_or_without_git(
+    windows, tmp_path, monkeypatch, installed
+):
+    if not installed:
+        monkeypatch.setattr(gitops, "git_command", lambda env: str(tmp_path / "no-such-git"))
+    root = write(tmp_path / "tree", {"a": b"a", ".env": b"e"})
+    assert Taken(root, tmp_path).snap.files == (".env", "a")
+
+
 def test_nw52_a_plain_folder_gives_the_same_slash_paths_twice(windows, tmp_path):
     root = write(tmp_path / "tree", {"a.txt": b"a", "sub/deep/b.txt": b"b\r\n\x1a", "sub/c": b""})
     first, second = Taken(root, tmp_path), Taken(root, tmp_path)
