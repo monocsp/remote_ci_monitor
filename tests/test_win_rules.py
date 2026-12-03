@@ -45,6 +45,11 @@ ME = "S-1-5-21-1-2-3-1001"
         "lpt1",
         "LPT9",
         "nul .txt",
+        "COM\u00b9",
+        "com\u00b2.txt",
+        "LPT\u00b3",
+        "conin$",
+        "CONOUT$",
     ],
 )
 def test_a_name_windows_cannot_keep_is_refused(name):

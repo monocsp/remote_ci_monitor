@@ -18,9 +18,10 @@ from .artifacts import collision_key
 
 #: Windows 가 파일 이름에 받지 않는 글자. `:` 은 다른 드라이브나 파일 안의 다른 스트림이 된다.
 BAD_CHARACTERS = frozenset('<>:"|?*\\/')
+#: 위 첨자 ¹ ² ³ 도 장치 번호로 읽힌다(Windows 의 「Naming Files」 문서).
 RESERVED_NAMES = frozenset(
-    ["CON", "PRN", "AUX", "NUL"]
-    + [f"{port}{digit}" for port in ("COM", "LPT") for digit in range(1, 10)]
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    + [f"{port}{digit}" for port in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"]
 )
 #: `LongPathsEnabled` 가 꺼진 Windows 에서 파일은 260 자, 폴더는 248 자부터 만들 수 없다(Windows 11
 #: 에서 잼, WinError 206).
