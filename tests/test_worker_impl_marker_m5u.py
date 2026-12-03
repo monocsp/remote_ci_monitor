@@ -408,6 +408,19 @@ def test_rw24_check_names_the_quarantine_attribute_and_how_to_clear_it(
     assert code == 0, out  # warn 은 종료 코드를 바꾸지 않는다
 
 
+def test_rw24_check_warns_when_the_reader_finds_the_quarantine_attribute(
+    tmp_path, check_server, capsys, monkeypatch, version_ok
+):
+    # 위 시험은 진짜 확장 속성을 붙여 macOS 에서만 돈다. 행이 그 사실을 읽는지는 OS 와 상관없다
+    binary = fake_binary(tmp_path)
+    monkeypatch.setattr(doctor, "quarantined", lambda path: True)
+    code, out, rows = check(capsys, rust_toml(tmp_path, check_server, binary))
+    mark, detail = rows.get(ROW, ("", ""))
+    assert mark == "warn", out
+    assert f"xattr -d {QUARANTINE} {binary}" in detail, out
+    assert code == 0, out
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
 def test_rw24_a_quarantined_binary_that_will_not_run_is_explained_by_the_attribute(
     tmp_path, check_server, capsys, monkeypatch
@@ -866,9 +879,22 @@ def _fake_libc(monkeypatch, err: int) -> None:
     monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: libc)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
+@pytest.fixture
+def macos_branch(monkeypatch):
+    """`doctor.quarantined` 의 macOS 갈래. libc 는 시험이 가짜로 주므로 macOS 밖에서도 돈다.
+    거기서는 OS 이름과 `errno.ENOATTR`(macOS 값 93, Linux 에는 없다)만 채운다. macOS 에서는
+    아무것도 바꾸지 않는다."""
+    import errno
+
+    if sys.platform != "darwin":
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(errno, "ENOATTR", 93, raising=False)
+
+
 @pytest.mark.parametrize("err", ["no_libc", "EPERM", "ENOTSUP", "EACCES"])
-def test_rw24_p6_g5_an_attribute_that_cannot_be_read_is_unknown(tmp_path, monkeypatch, err):
+def test_rw24_p6_g5_an_attribute_that_cannot_be_read_is_unknown(
+    tmp_path, monkeypatch, macos_branch, err
+):
     import errno
 
     binary = fake_binary(tmp_path)
@@ -883,8 +909,7 @@ def test_rw24_p6_g5_an_attribute_that_cannot_be_read_is_unknown(tmp_path, monkey
     assert doctor.quarantined(binary) is None
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="com.apple.quarantine is macOS only")
-def test_rw24_p6_g5_no_attribute_is_still_not_quarantined(tmp_path, monkeypatch):
+def test_rw24_p6_g5_no_attribute_is_still_not_quarantined(tmp_path, monkeypatch, macos_branch):
     import errno
 
     _fake_libc(monkeypatch, errno.ENOATTR)

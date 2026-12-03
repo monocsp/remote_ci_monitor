@@ -14138,6 +14138,8 @@ MUTANTS = (
         tests=(
             "tests/test_e2e_worker_impl_m5u.py::"
             "test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers",
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw26_c_the_lsof_answer_is_read_by_inode_on_every_platform",
         ),
     ),
     Mutant(
@@ -15789,6 +15791,8 @@ MUTANTS = (
         tests=(
             "tests/test_worker_impl_marker_m5u.py::"
             "test_rw24_check_names_the_quarantine_attribute_and_how_to_clear_it",
+            "tests/test_worker_impl_marker_m5u.py::"
+            "test_rw24_check_warns_when_the_reader_finds_the_quarantine_attribute",
         ),
     ),
     Mutant(
