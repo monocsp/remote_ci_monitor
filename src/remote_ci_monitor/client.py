@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -703,6 +704,11 @@ class _BlobStream:
         self._seen += len(data)
         if self._max is not None and self._seen > self._max:
             raise ClientError(502, "the blob answer is larger than the manifest allows")
+        if not data and size != 0 and self._expected is not None and self._seen < self._expected:
+            # 본문이 잘렸다 — tarfile 이 「읽을 수 없는 묶음」으로 먼저 보지 않게 끊김으로 올린다
+            raise ClientError(
+                0, f"blob download incomplete: {self._seen} of {self._expected} bytes"
+            )
         return data
 
     def finish(self) -> None:
@@ -889,6 +895,7 @@ class WorkerClient:
         headers = {
             "User-Agent": f"rcm/{__version__}",
             "Accept": "application/json",
+            "Accept-Encoding": "gzip",  # 목록이 tar 보다 클 때가 있다. 옛 서버는 무시한다
             **(self._session_headers() or {}),
         }
         nonce = self._inner._auth(headers, force=True)
@@ -898,12 +905,25 @@ class WorkerClient:
         try:
             with self._inner._open(req, timeout=max(self.timeout, 60.0)) as resp:
                 raw = resp.read(MAX_MANIFEST_ANSWER + 1)  # 서버가 말한 크기를 믿지 않는다
+                packed = (resp.headers.get("Content-Encoding") or "").lower() == "gzip"
+                said = resp.headers.get("Content-Length")
         except urllib.error.HTTPError as e:
             raise self._inner._http_error(e, "GET", req, nonce, b"") from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise self._inner._unreachable(e) from e
         if len(raw) > MAX_MANIFEST_ANSWER:
             raise ClientError(502, "the manifest answer is too large")
+        if said and said.isdigit() and len(raw) < int(said):
+            # 연결이 닫히며 본문이 잘리면 끊김이다(상태 0) — 「알아볼 수 없는 답」이 아니다
+            raise ClientError(0, f"manifest download incomplete: {len(raw)} of {said} bytes")
+        if packed:
+            inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                raw = inflate.decompress(raw, MAX_MANIFEST_ANSWER + 1)
+            except zlib.error as e:
+                raise ClientError(502, "the manifest answer is not valid gzip") from e
+            if len(raw) > MAX_MANIFEST_ANSWER or inflate.unconsumed_tail:
+                raise ClientError(502, "the manifest answer is too large")
         return _answer(200, raw)
 
     @contextlib.contextmanager

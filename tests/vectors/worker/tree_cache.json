@@ -686,6 +686,131 @@
    }
   },
   {
+   "id": "manifest_link_target_dot_slash",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a/f",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": [
+      {
+       "path": "lk",
+       "target": "./a/f"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_target_trailing_slash",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a/f",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": [
+      {
+       "path": "lk",
+       "target": "a/b/"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_target_dot_dot_inside",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a/f",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": [
+      {
+       "path": "lk",
+       "target": "a/b/../f"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_target_double_slash",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a/f",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": [
+      {
+       "path": "lk",
+       "target": "a//f"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "fallback"
+   }
+  },
+  {
+   "id": "manifest_link_target_normal_form",
+   "input": {
+    "fn": "manifest",
+    "manifest": {
+     "files": [
+      {
+       "path": "a/f",
+       "mode": 420,
+       "size": 2,
+       "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+      }
+     ],
+     "links": [
+      {
+       "path": "lk",
+       "target": "a/f"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "ok"
+   }
+  },
+  {
    "id": "manifest_link_loop",
    "input": {
     "fn": "manifest",

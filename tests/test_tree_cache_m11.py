@@ -23,6 +23,7 @@ import stat
 import tarfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,9 @@ class FakeTreeClient:
         self.serve: dict[str, bytes] = {}  # 이 해시를 일부러 다른 내용으로 내보낸다
         self.calls: list[tuple[Any, ...]] = []
         self.blobs_error: ClientError | None = None
+        #: 앞의 이만큼의 요청에는 503(서버의 전송 자리가 찼다)으로 답한다
+        self.manifest_busy = 0
+        self.blobs_busy = 0
         self.tar = make_tar(self.files)
         self._lock = threading.Lock()
 
@@ -83,6 +87,9 @@ class FakeTreeClient:
 
     def manifest(self, job_id: int) -> Any:
         self.note("manifest", job_id)
+        if self.manifest_busy > 0:
+            self.manifest_busy -= 1
+            raise ClientError(503, "too many concurrent blob transfers")
         return self.manifest_doc
 
     @contextlib.contextmanager
@@ -90,6 +97,9 @@ class FakeTreeClient:
         self, job_id: int, hashes: list[str], *, max_bytes: int | None = None
     ) -> Iterator[io.BytesIO]:
         self.note("blobs", list(hashes))
+        if self.blobs_busy > 0:
+            self.blobs_busy -= 1
+            raise ClientError(503, "too many concurrent blob transfers")
         if self.blobs_error is not None:
             raise self.blobs_error
         members = {h: self.serve.get(h, self.by_sha.get(h, b"")) for h in hashes}
@@ -109,12 +119,20 @@ def cache_for(
     free: int = PLENTY,
     hook: Callable[[str, str], None] | None = None,
     now: float | None = None,
+    waits: list[float] | None = None,
 ) -> tc.TreeCache:
     """디스크 여유를 주입한다 — 이 기계의 실제 여유에 시험이 기대지 않게. 시계는 만든 때의 시각에
-    세워 둔다(방금 쓴 blob 이 「오래 안 쓴 것」으로 지워지지 않게)."""
+    세워 둔다(방금 쓴 blob 이 「오래 안 쓴 것」으로 지워지지 않게). 503 뒤의 기다림은 진짜로
+    자지 않고 `waits` 에 적는다."""
     stamp = time.time() if now is None else now
+    record = waits if waits is not None else []
     return tc.TreeCache(
-        tmp_path / "wdata", max_bytes, now=lambda: stamp, disk_free=lambda: free, hook=hook
+        tmp_path / "wdata",
+        max_bytes,
+        now=lambda: stamp,
+        disk_free=lambda: free,
+        hook=hook,
+        wait=record.append,
     )
 
 
@@ -471,17 +489,62 @@ def test_sh51_a_refused_or_failed_blob_request_falls_back(tmp_path, status):
     assert client.kinds().count("download_tree") == 1 and tree_of(ws) == FILES
 
 
-@pytest.mark.parametrize("status", [0, 503])
-def test_sh51_a_dropped_connection_is_not_a_fallback_it_is_unreachable(tmp_path, status):
-    # SH51 — 끊김(상태 0 · 503)은 되돌아가기보다 먼저 본다: 지금처럼 `snapshot_download_failed`
+def test_sh51_a_dropped_connection_is_not_a_fallback_it_is_unreachable(tmp_path):
+    # SH51 — 끊김(상태 0)은 되돌아가기보다 먼저 본다: 지금처럼 `snapshot_download_failed`
     # + `status 0`(lost 로 가는 길, 결정 259)
     client = FakeTreeClient()
-    client.blobs_error = ClientError(status, "no route")
+    client.blobs_error = ClientError(0, "no route")
     worker = worker_with(tmp_path, client, cache=cache_for(tmp_path))
     with pytest.raises(MaterializeError) as e:
         materialize(worker, tmp_path)
     assert e.value.code == "snapshot_download_failed"
     assert "download_tree" not in client.kinds()
+
+
+def test_sh51_a_busy_server_is_asked_again_shortly_and_the_cache_path_goes_on(tmp_path):
+    # SH51 — 서버의 전송 자리가 차서 503 이면 짧게 다시 묻는다(다른 워커의 잡이 lost 가 되지 않게
+    # 503 을 끊김으로 보지 않는다). 목록 둘 · blob 하나가 바쁘고 그 뒤 풀린다
+    client = FakeTreeClient()
+    client.manifest_busy, client.blobs_busy = 2, 1
+    waits: list[float] = []
+    ws = materialize(
+        worker_with(tmp_path, client, cache=cache_for(tmp_path, waits=waits)), tmp_path
+    )
+    assert "download_tree" not in client.kinds() and tree_of(ws) == FILES
+    assert client.kinds().count("manifest") == 3 and len(client.requested()) == 2
+    assert len(waits) == 3 and all(0 < w <= 4 for w in waits) and sum(waits) <= 10
+
+
+@pytest.mark.parametrize("busy", ["manifest", "blobs"])
+def test_sh51_a_server_that_stays_busy_ends_in_the_whole_tar_not_in_lost(tmp_path, busy):
+    # SH51 — 끝내 안 풀리면 지금의 `GET …/tree` 로 간다. 503 이 이 잡을 lost 로 만들지 않는다
+    client = FakeTreeClient()
+    setattr(client, f"{busy}_busy", 99)
+    waits: list[float] = []
+    ws = materialize(
+        worker_with(tmp_path, client, cache=cache_for(tmp_path, waits=waits)), tmp_path
+    )
+    assert client.kinds().count("download_tree") == 1 and tree_of(ws) == FILES
+    assert 1 <= len(waits) <= 4 and sum(waits) <= 10
+
+
+def test_sh51_a_blob_body_cut_off_by_the_server_is_a_dropped_connection(tmp_path):
+    # SH51 — 서버가 `Content-Length` 보다 적게 보내고 닫으면 tarfile 이 「읽을 수 없는 묶음」으로
+    # 먼저 보지 않고 끊김이다: 되돌아가지 않고 lost 로 가는 길(`snapshot_download_failed`, 결정 259)
+    from test_worker_tree_routes_m11 import Canned, head
+
+    full = blob_tar({sha(d): d for d in FILES.values()})
+    fake = Canned(head(len(full), "Content-Type: application/gzip\r\n") + full[: len(full) // 2])
+    try:
+        client = FakeTreeClient()
+        client.blobs = fake.client().blobs  # type: ignore[method-assign]
+        worker = worker_with(tmp_path, client, cache=cache_for(tmp_path))
+        with pytest.raises(MaterializeError) as e:
+            materialize(worker, tmp_path)
+        assert e.value.code == "snapshot_download_failed"
+        assert "download_tree" not in client.kinds()
+    finally:
+        fake.close()
 
 
 def test_sh51_a_missing_manifest_falls_back(tmp_path):
@@ -774,3 +837,198 @@ def test_the_two_worker_templates_show_the_default_with_the_same_comment_line():
     packaged = (ROOT / "src/remote_ci_monitor/templates/worker.toml").read_text(encoding="utf-8")
     assert example == packaged
     assert example.count(line) == 1
+
+
+# ── 검토 1라운드 ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("target", ["./a/f", "a/b/", "a/b/../f", "a//f"])
+def test_sh66_a_link_target_not_in_normal_form_uses_the_tar_path(tmp_path, target):
+    # SH66 — tar 길(`tarfile` 데이터 필터)은 `./a/f` 를 `a/f` 로 고쳐 쓴다. 캐시 길이 글자를 두면
+    # 같은 잡이 길에 따라 다른 나무를 본다. 그래서 정리되지 않은 링크가 하나라도 있으면 tar 로 간다
+    client = FakeTreeClient({"a/f": b"x\n", "a/b/g": b"y\n"}, {"lk": target})
+    ws = materialize(worker_with(tmp_path, client, cache=cache_for(tmp_path)), tmp_path)
+    assert client.kinds().count("download_tree") == 1 and client.requested() == []
+    assert tree_of(ws) == {"a/f": b"x\n", "a/b/g": b"y\n"}
+
+
+def test_sh66_links_in_normal_form_keep_the_cache_path(tmp_path):
+    client = FakeTreeClient({"a/f": b"x\n", "a/b/g": b"y\n"}, {"lk": "a/f", "a/up": "../a/f"})
+    materialize(worker_with(tmp_path, client, cache=cache_for(tmp_path)), tmp_path)
+    assert "download_tree" not in client.kinds()
+
+
+def snapshot(ws: Path) -> dict[str, tuple]:
+    """모든 항목: 종류 · 권한 · 내용(링크는 대상). 수정 시각은 두 길이 다르다(tar 는 blob
+    의 시각, 캐시 길은 복사한 때)."""
+    out: dict[str, tuple] = {}
+    for root, dirs, files in os.walk(ws, followlinks=False):
+        for name in dirs + files:
+            p = Path(root) / name
+            rel = str(p.relative_to(ws))
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ("link", os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ("dir", stat.S_IMODE(st.st_mode))
+            else:
+                out[rel] = ("file", stat.S_IMODE(st.st_mode), p.read_bytes())
+    return out
+
+
+def server_tar(tmp: Path, client: FakeTreeClient) -> bytes:
+    """서버가 워커에게 주는 tar 를 진짜 서버 코드로 만든다(`assemble_tar_from_manifest`)."""
+    from remote_ci_monitor.materialize import assemble_tar_from_manifest, blob_path
+
+    blobs = tmp / "server-blobs"
+    for data in client.by_sha.values():
+        p = blob_path(blobs, sha(data))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    manifest = tmp / "manifest.json"
+    manifest.write_text(json.dumps({**client.manifest_doc, "blob_prefix": ""}))
+    out = tmp / "server.tar.gz"
+    assemble_tar_from_manifest(manifest, blobs, out)
+    return out.read_bytes()
+
+
+PLAIN_TREE = {
+    "empty.txt": b"",
+    "with space.txt": b"s\n",
+    "quo'te\"d.txt": b"q\n",
+    "line\nbreak.txt": b"n\n",
+    "-rf": b"dash\n",
+    ".hidden/.x": b"h\n",
+    "bin/run.sh": b"#!/bin/sh\n",
+    "bin/second.sh": b"#!/bin/sh\necho 2\n",
+    "deep/a/b/c/d.txt": b"d\n",
+    "README.md": b"a\n",
+}
+COLLIDING_TREE = {
+    "Readme.md": b"upper\n",
+    "readme.md": b"lower\n",
+    unicodedata.normalize("NFC", "ünï") + "/f.txt": b"nfc\n",
+    unicodedata.normalize("NFD", "ünï") + "/g.txt": b"nfd\n",
+}
+
+
+@pytest.mark.parametrize("name", ["plain", "colliding"])
+def test_sh24_the_cache_path_and_the_tar_path_build_the_same_workspace(tmp_path, name):
+    # SH24 — 두 길의 결과를 견준다: 권한 · 빈 파일 · 이상한 이름 · 대소문자 · NFC 와 NFD · 링크.
+    # 이 볼륨이 이름을 합치면(대소문자 · 정규화) 캐시 길은 tar 로 되돌아가고 결과는 그대로 같다
+    files = PLAIN_TREE if name == "plain" else COLLIDING_TREE
+    links = {"latest": "README.md" if name == "plain" else "Readme.md", "ghost": "no/where"}
+    exec_paths = ("bin/run.sh", "bin/second.sh")
+    on_dir, off_dir = tmp_path / "on", tmp_path / "off"
+    on_dir.mkdir()
+    off_dir.mkdir()
+    clients = []
+    for _ in range(2):
+        client = FakeTreeClient(files, links)
+        client.manifest_doc = manifest_of(files, links, exec_paths=exec_paths)
+        client.tar = server_tar(tmp_path, client)
+        clients.append(client)
+    ws_on = materialize(worker_with(on_dir, clients[0], cache=cache_for(on_dir)), on_dir)
+    ws_off = materialize(worker_with(off_dir, clients[1], max_bytes=0), off_dir)
+    assert snapshot(ws_on) == snapshot(ws_off)
+    assert (ws_on / "latest").is_symlink()
+    if name == "plain":
+        assert "download_tree" not in clients[0].kinds()  # 실제로 캐시 길이었다
+        assert snapshot(ws_on)["bin/run.sh"][1] == 0o755
+        assert snapshot(ws_on)["empty.txt"] == ("file", 0o644, b"")
+
+
+@pytest.mark.parametrize("kind", ["fifo", "dir", "symlink"])
+def test_sh25_a_blob_place_taken_by_something_else_is_cleared_and_fetched_again(tmp_path, kind):
+    # SH25 — 캐시 자리에 보통 파일이 아닌 것(FIFO · 폴더 · 링크)이 있어도 치우고 새로 받는다.
+    # FIFO 를 열면 읽는 쪽이 오기 전까지 막혀 레인이 영영 멈춘다
+    client = FakeTreeClient()
+    cache = cache_for(tmp_path)
+    cache.materialize(client, 7, tmp_path / "ws1", cache.plan())
+    victim = cache.blob_path(sha(FILES["README.md"]))
+    other = cache.blob_path(sha(FILES["bin/run.sh"]))
+    victim.unlink()
+    if kind == "fifo":
+        os.mkfifo(victim)
+    elif kind == "dir":
+        victim.mkdir()
+        (victim / "inside").write_bytes(b"junk")
+    else:
+        victim.symlink_to(other)
+    client.calls.clear()
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            cache.materialize(client, 8, tmp_path / "ws2", cache.plan())
+        except BaseException as e:  # noqa: BLE001 — 시험이 결과로 본다
+            errors.append(e)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), "the lane is stuck on a non-regular cache entry"
+    assert errors == [] and tree_of(tmp_path / "ws2") == FILES
+    assert (
+        victim.is_file()
+        and not victim.is_symlink()
+        and sha(victim.read_bytes()) == sha(FILES["README.md"])
+    )
+    assert "download_tree" not in client.kinds()
+
+
+def test_turning_the_cache_off_removes_the_folder_it_left_behind(tmp_path):
+    # 캐시를 끄면 남은 폴더(소스 조각이 든다)를 치운다. 심볼릭 링크면 링크만 지우고 따라가지 않는다
+    cache = cache_for(tmp_path)
+    cache.materialize(FakeTreeClient(), 7, tmp_path / "ws", cache.plan())
+    assert blob_files(cache)
+    worker_with(tmp_path, FakeTreeClient(), max_bytes=0)._tree_cache_tidy()
+    assert not cache.root.exists()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("keep")
+    cache.root.symlink_to(elsewhere)
+    worker_with(tmp_path, FakeTreeClient(), max_bytes=0)._tree_cache_tidy()
+    assert not cache.root.exists() and (elsewhere / "keep.txt").read_text() == "keep"
+
+
+def test_sh77_a_cache_folder_that_is_a_link_is_not_followed_or_changed(tmp_path):
+    # SH77 — `tree-cache` 가 다른 폴더로 가는 링크면 따라가서 그 폴더를 0700 으로 바꾸지 않는다.
+    # 캐시를 안 쓰고 `GET …/tree` 로 받는다
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    elsewhere.chmod(0o755)
+    (tmp_path / "wdata").mkdir()
+    (tmp_path / "wdata" / "tree-cache").symlink_to(elsewhere)
+    client = FakeTreeClient()
+    ws = materialize(worker_with(tmp_path, client, cache=cache_for(tmp_path)), tmp_path)
+    assert client.kinds().count("download_tree") == 1 and tree_of(ws) == FILES
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755 and list(elsewhere.iterdir()) == []
+
+
+def test_a_server_that_does_not_offer_blobs_still_gets_the_idle_sweep(tmp_path):
+    # 서버를 token 범위로 바꾸면 캐시를 안 쓰지만 7일 넘은 blob 은 그래도 치운다
+    cache = cache_for(tmp_path)
+    keep, drop = b"fresh\n", b"stale\n"
+    for data, ago in ((keep, 1 * DAY), (drop, 8 * DAY)):
+        p = cache.blob_path(sha(data))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        set_mtime(p, ago)
+    worker_with(tmp_path, FakeTreeClient(), tree_blobs=False)._tree_cache_tidy()
+    assert cache.blob_path(sha(keep)).exists() and not cache.blob_path(sha(drop)).exists()
+
+
+def test_registering_tidies_the_cache_folder(tmp_path):
+    # 등록 응답을 읽을 때 `tree_blobs` 를 다시 읽고 캐시 폴더를 정리한다
+    cache = cache_for(tmp_path)
+    cache.materialize(FakeTreeClient(), 7, tmp_path / "ws", cache.plan())
+    client = FakeTreeClient()
+
+    def register(**_kw: Any) -> dict[str, Any]:
+        return {"name": "build-02", "tree_blobs": False}
+
+    client.register = register  # type: ignore[attr-defined]
+    worker = worker_with(tmp_path, client, max_bytes=0)
+    worker.register()
+    assert not cache.root.exists() and worker.tree_blobs is False

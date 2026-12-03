@@ -18,11 +18,14 @@ sha256 을 다시 본다. 어긋나면 `CacheFallback` 이고 워커는 워크�
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import os
+import posixpath
 import re
 import shutil
+import stat
 import tarfile
 import threading
 import time
@@ -54,6 +57,8 @@ FILE_MODE = 0o600
 DIR_MODE = 0o700
 #: 링크 사슬을 따라가는 횟수의 상한 — 넘으면 고리나 밖으로 나가는 사슬로 본다
 MAX_LINK_STEPS = 40
+#: 서버의 전송 자리가 차서 503 일 때 같은 요청을 다시 하기까지 기다리는 초(다 합쳐 3.5초)
+BUSY_RETRY_SECONDS = (0.5, 1.0, 2.0)
 _CHUNK = 65536
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -159,6 +164,12 @@ def checked_manifest(doc: Any) -> Manifest:
     manifest = _validated(doc)
     if links_escape(manifest):
         raise CacheFallback("a link points outside the workspace")
+    for link in manifest.links:
+        # tar 길(`tarfile` 데이터 필터)은 `./a/f` · `a/b/` · `a/b/../f` 를 정리해서 쓴다. 캐시 길이
+        # 글자를 그대로 두면 같은 잡이 길에 따라 다른 나무를 보므로, 정리되지 않은 링크가 하나라도
+        # 있으면 지금까지 하던 대로 tar 로 간다
+        if posixpath.normpath(link.target) != link.target:
+            raise CacheFallback("a link target is not in normal form")
     return manifest
 
 
@@ -202,7 +213,9 @@ class TreeCache:
         now: Callable[[], float] = time.time,
         disk_free: Callable[[], int] | None = None,
         hook: Callable[[str, str], None] | None = None,
+        wait: Callable[[float], None] = time.sleep,
     ) -> None:
+        self._wait = wait
         self.data_dir = Path(data_dir)
         self.root = self.data_dir / TREE_CACHE_DIR
         self.max_bytes = int(max_bytes)
@@ -227,6 +240,9 @@ class TreeCache:
 
     def _private_dir(self, path: Path) -> None:
         """0700 인 폴더를 만든다(이미 있으면 모드만 맞춘다). 파일이 있으면 OSError."""
+        if path.is_symlink():
+            # 링크를 따라가 다른 폴더의 권한을 바꾸지 않는다(캐시는 이 폴더 자신이어야 한다)
+            raise CacheFallback("the cache folder is a link")
         try:
             path.mkdir(mode=DIR_MODE)
         except FileExistsError:
@@ -264,7 +280,39 @@ class TreeCache:
         return blobs, parts
 
     def _unlink_blob(self, sha: str) -> None:
-        self.blob_path(sha).unlink(missing_ok=True)
+        self._clear(self.blob_path(sha))
+
+    @staticmethod
+    def _clear(path: Path) -> None:
+        """그 자리에 있는 것을 치운다 — 폴더면 통째로(링크는 따라가지 않는다). 없으면 그대로."""
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+
+    def _present(self, sha: str) -> bool:
+        """그 blob 이 보통 파일로 있나. 있는 것이 FIFO · 링크 · 폴더 · 장치면 치우고 없다고 답한다 —
+        캐시 폴더에 쓸 수 있는 누구(잡 자신 포함)든 자리를 막아 레인을 세울 수 없게."""
+        path = self.blob_path(sha)
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return False
+        if stat.S_ISREG(mode):
+            return True
+        self._clear(path)
+        return False
+
+    def _retry_busy(self, call: Callable[[], Any]) -> Any:
+        """503(서버의 전송 자리가 찼다)이면 짧게 기다렸다 같은 요청을 다시 한다. 끝내 안 되면 그
+        503 을 올리고, 부르는 쪽이 `GET …/tree` 로 간다."""
+        for delay in (*BUSY_RETRY_SECONDS, None):
+            try:
+                return call()
+            except ClientError as e:
+                if e.status != 503 or delay is None:
+                    raise
+                self._wait(delay)
 
     # ── 시작 · 한도 ──
 
@@ -324,8 +372,9 @@ class TreeCache:
             if isinstance(e, CacheFallback):
                 raise
             if isinstance(e, ClientError):
-                if e.status in (0, 503):
+                if e.status == 0:  # 끊김은 되돌아가기보다 먼저 본다(lost, 결정 259)
                     raise
+                # 503 은 이 두 길의 전송 자리가 찼다는 뜻이다 — 짧게 다시 물은 뒤에도 안 풀리면 tar
                 raise CacheFallback(f"the server answered {e.status}") from None
             if isinstance(e, OSError):
                 name = errno.errorcode.get(e.errno or 0, type(e).__name__)
@@ -335,7 +384,7 @@ class TreeCache:
             self.settle(limit)
 
     def _materialize(self, client: Any, job_id: int, workspace: Path, limit: int) -> None:
-        manifest = checked_manifest(client.manifest(job_id))
+        manifest = checked_manifest(self._retry_busy(lambda: client.manifest(job_id)))
         declared: dict[str, int] = {}
         for f in manifest.files:
             if declared.setdefault(f.sha256, f.size) != f.size:
@@ -344,7 +393,7 @@ class TreeCache:
         self._private_dir(self.root)
         missing = []
         for sha in sorted(declared):
-            if not self.blob_path(sha).is_file():
+            if not self._present(sha):
                 self._note("missing", sha)
                 missing.append(sha)
         if sum(declared[sha] for sha in missing) > limit:
@@ -361,7 +410,10 @@ class TreeCache:
         # 서버가 말한 `Content-Length` 도 믿지 않는다 — manifest 가 말한 내용 크기의 두 배에
         # 멤버마다 머리와 끝 블록의 몫을 더한 값까지만 읽는다(압축으로 줄어들 뿐 늘지 않는다)
         bound = 2 * sum(declared[h] for h in hashes) + 2048 * len(hashes) + 65536
-        with client.blobs(job_id, hashes, max_bytes=bound) as stream:
+        with contextlib.ExitStack() as stack:
+            stream = self._retry_busy(
+                lambda: stack.enter_context(client.blobs(job_id, hashes, max_bytes=bound))
+            )
             try:
                 with tarfile.open(fileobj=stream, mode="r|gz") as tf:
                     for member in tf:
@@ -406,10 +458,10 @@ class TreeCache:
                 raise CacheFallback("a blob's content is not its hash")
             self._note("part_written", sha)
             with self._lock:
-                if dest.exists():
+                if self._present(sha):
                     part.unlink(missing_ok=True)  # 다른 레인이 먼저 놓았다 — 내용은 같다
                 else:
-                    os.replace(part, dest)
+                    os.replace(part, dest)  # 보통 파일이 아닌 것이 있었다면 `_present` 가 치웠다
         except BaseException:
             part.unlink(missing_ok=True)
             raise
@@ -462,7 +514,11 @@ class TreeCache:
         src = self.blob_path(sha)
         digest = hashlib.sha256()
         copied = 0
-        with os.fdopen(os.open(src, os.O_RDONLY | _NOFOLLOW), "rb") as fin:
+        # O_NONBLOCK: 그 자리가 FIFO 로 바뀌었어도 열기에서 막히지 않는다. 보통 파일이 아니면 지우고
+        # 한 번 다시 받는다
+        with os.fdopen(os.open(src, os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW), "rb") as fin:
+            if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):
+                return False
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as out:
                 while chunk := fin.read(_CHUNK):

@@ -81,7 +81,7 @@ from remote_ci_monitor.core.outcome import summary as outcome_summary
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.materialize import MaterializeError, extract_tree, prepare_git_ref
 from remote_ci_monitor.runner import RequiredToolMissing, RunnerError, RunSpec, run_job
-from remote_ci_monitor.tree_cache import CacheFallback, TreeCache
+from remote_ci_monitor.tree_cache import TREE_CACHE_DIR, CacheFallback, TreeCache
 from remote_ci_monitor.worker import format_limit
 
 REGISTER_RETRY_SECONDS = 5.0
@@ -2775,7 +2775,7 @@ class RemoteWorker:
             self.claim_wait_seconds = int(out.get("claim_wait_seconds") or 20)
             self.timeout_seconds = int(out.get("worker_timeout_seconds") or 60)
             self.tree_blobs = out.get("tree_blobs") is True  # M11 — 재등록마다 다시 읽는다
-            self._tree_cache_get()  # 켜져 있으면 캐시 폴더의 낡은 것을 치운다(시작할 때 한 번)
+            self._tree_cache_tidy()  # 캐시 폴더의 낡은 것 · 끈 캐시가 남긴 것을 치운다
             self.name = str(out.get("name") or self.name)
             replaced = out.get("fenced_sessions")
             if "fenced_sessions" in out and replaced is None:
@@ -3386,6 +3386,25 @@ class RemoteWorker:
             lane=lane,
         )
         return spec, model
+
+    def _tree_cache_tidy(self) -> None:
+        """등록할 때: 캐시를 끈 워커(`tree_cache_max_bytes = 0`)는 앞에 쓰던 캐시 폴더를 치운다(소스
+        조각이 남지 않게 — 심볼릭 링크면 링크만 지운다). 서버가 `tree_blobs` 를 알리지 않아 캐시를
+        안 쓰는 워커는 7일 넘게 안 쓴 blob 만 치운다. 켜서 쓰는 워커는 처음 한 번 만들며 치운다."""
+        root = self.config.data_path / TREE_CACHE_DIR
+        try:
+            if self.config.tree_cache_max_bytes <= 0:
+                if root.is_symlink():
+                    root.unlink()
+                elif root.is_dir():
+                    shutil.rmtree(root, ignore_errors=True)
+            elif not self.tree_blobs:
+                if root.is_dir() and not root.is_symlink():
+                    TreeCache(self.config.data_path, self.config.tree_cache_max_bytes).startup()
+            else:
+                self._tree_cache_get()
+        except OSError:
+            return  # 치우지 못해도 워커는 뜬다
 
     def _tree_cache_get(self) -> TreeCache | None:
         """이 워커의 파일 캐시. 서버가 `tree_blobs` 를 알리지 않았거나 설정이 0(끔)이면 None."""

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tarfile
 from typing import Any
@@ -388,3 +389,247 @@ def test_sh26_the_worker_client_turns_a_refusal_into_a_client_error_with_the_sta
     with pytest.raises(ClientError) as e2:
         real_client(srv, OTHER_WORKER).manifest(jid)
     assert e2.value.status == 403
+
+
+# ── 검토 1라운드: 전송 자리 · 시한 · 싼 검사 먼저 · 목록 한 번 읽기 · gzip · 잘린 본문 ──────
+
+
+def test_sh89_manifest_and_blob_answers_take_a_limited_transfer_slot(srv):
+    # SH89 — 읽지 않는 받는 쪽이 서버의 요청 자리를 다 쓰지 못하게 두 길도 전송 자리로 센다.
+    # 자리가 없으면 503 + `Retry-After`(워커는 짧게 다시 묻고 그래도 안 되면 tar 로 간다)
+    jid = started(srv)
+    held = 0
+    while srv.app.blob_slots.acquire(blocking=False):
+        held += 1
+    try:
+        assert held >= 1
+        for status, headers, _raw in (
+            get_manifest(srv, WORKER, jid),
+            post_blobs(srv, WORKER, jid, [sha(FILES["README.md"])]),
+        ):
+            assert status == 503 and headers.get("Retry-After")
+        assert srv.store.get_job(jid).state == RUNNING
+    finally:
+        for _ in range(held):
+            srv.app.blob_slots.release()
+    assert get_manifest(srv, WORKER, jid)[0] == 200
+    assert post_blobs(srv, WORKER, jid, [sha(FILES["README.md"])])[0] == 200
+
+
+def test_sh89_workers_that_never_read_their_blobs_do_not_starve_the_server(tmp_path):
+    # SH89 — 한 워커 토큰으로 큰 blob 을 40번 묻고 읽지 않아도 다른 요청은 계속 200 이다
+    import socket
+
+    s = WorkerServer(tmp_path, max_snapshot_bytes=64_000_000)
+    big = os.urandom(8_000_000)  # 압축되지 않는 8 MB — 소켓 버퍼에 다 들어가지 않는다
+    socks: list[socket.socket] = []
+    try:
+        jid = started(s, {"big.bin": big}, {})
+        body = json.dumps({"sha256": [sha(big)]}).encode()
+        request = (
+            f"POST /worker/jobs/{jid}/blobs HTTP/1.1\r\nHost: x\r\n"
+            f"Authorization: Bearer {s.tokens[WORKER]}\r\n"
+            f"X-RCM-Worker-Session: {s.session(WORKER)}\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+        ).encode() + body
+        for _ in range(40):
+            sock = socket.create_connection(("127.0.0.1", s.port), timeout=15)
+            sock.sendall(request)
+            socks.append(sock)
+        for sock in socks:
+            assert sock.recv(
+                16
+            )  # 머리가 오면 서버가 그 요청을 잡았거나 거절했다 — 본문은 안 읽는다
+        status, _body = s.req("GET", "/api/status")
+        assert status == 200
+        status, _headers, _raw = get_manifest(s, WORKER, jid)
+        assert status in (200, 503)  # 전송 자리가 찼어도 다른 길은 막히지 않는다
+    finally:
+        for sock in socks:
+            sock.close()
+        s.close()
+
+
+def test_sh89_the_manifest_answer_is_sent_under_the_upload_timeout(srv, monkeypatch):
+    # SH89 — 목록 응답도 `/tree` · `/blobs` 처럼 10초 요청 시한이 아닌 업로드 시한(60초)으로 보낸다
+    import socket
+
+    from remote_ci_monitor import server as server_mod
+
+    jid = started(srv)
+    seen: list[Any] = []
+    original = socket.socket.settimeout
+
+    def spy(self, value):
+        seen.append(value)
+        return original(self, value)
+
+    monkeypatch.setattr(socket.socket, "settimeout", spy)
+    assert get_manifest(srv, WORKER, jid)[0] == 200
+    assert server_mod.UPLOAD_TIMEOUT in seen
+    after = seen[seen.index(server_mod.UPLOAD_TIMEOUT) + 1 :]
+    assert server_mod.REQUEST_TIMEOUT in after  # 보낸 뒤 원래 시한으로 돌아간다
+
+
+def count_parses(monkeypatch) -> list[int]:
+    from remote_ci_monitor import remote_workers
+
+    calls: list[int] = []
+    real = remote_workers.validate_manifest
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(remote_workers, "validate_manifest", spy)
+    return calls
+
+
+def test_sh64_a_bad_request_is_refused_before_the_manifest_is_read(srv, monkeypatch):
+    # SH64 — 개수 · 모양은 싼 검사라서 manifest 를 읽고 검증하기 전에 본다
+    jid = started(srv)
+    calls = count_parses(monkeypatch)
+    many = [f"{n:064x}" for n in range(513)]
+    for bad in ([], ["nope"], many, [1]):
+        assert post_blobs(srv, WORKER, jid, bad)[0] == 400
+    assert calls == []
+
+
+def test_sh64_the_parsed_manifest_is_kept_for_a_moment_per_job(srv, monkeypatch):
+    # SH64 — 한 잡에 묻는 요청이 수십 번이어도 manifest 는 한 번 읽는다. 파일이 바뀌면 다시 읽는다
+    jid = started(srv)
+    calls = count_parses(monkeypatch)
+    assert get_manifest(srv, WORKER, jid)[0] == 200
+    for _ in range(3):
+        assert post_blobs(srv, WORKER, jid, [sha(FILES["README.md"])])[0] == 200
+    assert len(calls) == 1
+    path = srv.app.job_dir(jid) / "manifest.json"
+    doc = json.loads(path.read_text())
+    doc["files"] = doc["files"][:-1]
+    path.write_text(json.dumps(doc))
+    _status, _headers, raw = get_manifest(srv, WORKER, jid)
+    assert len(calls) == 2 and len(json.loads(raw)["files"]) == len(FILES) - 1
+
+
+def test_sh44_the_manifest_is_gzipped_only_when_the_worker_accepts_it(srv):
+    # SH44 — 작은 파일이 많으면 목록이 tar 보다 크다. gzip 을 청한 워커에게만 압축해 보낸다
+    import gzip
+
+    jid = started(srv)
+    status, headers, plain = get_manifest(srv, WORKER, jid)
+    assert status == 200 and "Content-Encoding" not in headers
+    status, headers, packed = srv.req(
+        "GET",
+        f"/worker/jobs/{jid}/manifest",
+        token=WORKER,
+        headers={"Accept-Encoding": "gzip"},
+        raw=True,
+    )
+    assert status == 200 and headers.get("Content-Encoding") == "gzip"
+    assert int(headers["Content-Length"]) == len(packed)
+    assert json.loads(gzip.decompress(packed)) == json.loads(plain)
+    assert headers["Content-Type"].startswith("application/json")
+
+
+def test_sh44_the_worker_client_reads_a_gzipped_and_a_plain_manifest(srv):
+    # SH44 — 진짜 클라이언트는 gzip 을 청하고 압축된 답과 그냥 답을 모두 읽는다
+    jid = started(srv)
+    assert {f["path"] for f in real_client(srv).manifest(jid)["files"]} == set(FILES)
+
+
+class Canned:
+    """연결마다 요청 머리를 읽고 정해 둔 바이트를 보낸 뒤 닫는 가짜 서버."""
+
+    def __init__(self, response: bytes):
+        import socket
+        import threading
+
+        self.response = response
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    more = conn.recv(65536)
+                    if not more:
+                        break
+                    data += more
+                conn.sendall(self.response)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def client(self):
+        from remote_ci_monitor import client as client_mod
+
+        return client_mod.WorkerClient(f"http://127.0.0.1:{self.port}", "tok")
+
+    def close(self) -> None:
+        self.listener.close()
+
+
+def head(length: int, extra: str = "") -> bytes:
+    return (
+        f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n{extra}\r\n"
+    ).encode()
+
+
+def test_sh64_a_cut_off_blob_body_is_a_dropped_connection_not_a_bad_archive():
+    # SH64 — 서버가 `Content-Length` 보다 적게 보내고 닫으면 상태 0(끊김, 결정 259)이다
+    from remote_ci_monitor.client import ClientError
+
+    fake = Canned(head(1000, "Content-Type: application/gzip\r\n") + b"x" * 400)
+    try:
+        with pytest.raises(ClientError) as e:
+            with fake.client().blobs(1, [sha(b"a")]) as stream:
+                while stream.read(64):
+                    pass
+        assert e.value.status == 0
+    finally:
+        fake.close()
+
+
+def test_sh64_a_cut_off_manifest_body_is_a_dropped_connection():
+    # SH64 — 목록도 같다
+    from remote_ci_monitor.client import ClientError
+
+    fake = Canned(head(1000, "Content-Type: application/json\r\n") + b'{"files": [')
+    try:
+        with pytest.raises(ClientError) as e:
+            fake.client().manifest(1)
+        assert e.value.status == 0
+    finally:
+        fake.close()
+
+
+def test_sh44_an_older_server_answers_a_plain_manifest_and_a_gzip_bomb_is_refused():
+    # SH44 — 옛 서버는 `Accept-Encoding` 을 모르고 그냥 답한다. 서버가 말한 압축 크기도 믿지 않는다
+    import gzip
+
+    from remote_ci_monitor.client import MAX_MANIFEST_ANSWER, ClientError
+
+    doc = b'{"files": [], "links": []}'
+    fake = Canned(head(len(doc), "Content-Type: application/json\r\n") + doc)
+    try:
+        assert fake.client().manifest(1) == {"files": [], "links": []}
+    finally:
+        fake.close()
+    bomb = gzip.compress(b"0" * (MAX_MANIFEST_ANSWER + 1000), 9)
+    fake = Canned(head(len(bomb), "Content-Encoding: gzip\r\n") + bomb)
+    try:
+        with pytest.raises(ClientError) as e:
+            fake.client().manifest(1)
+        assert e.value.status == 502 and "too large" in e.value.message
+    finally:
+        fake.close()

@@ -137,6 +137,8 @@ _BLOB_SHA_RE = re.compile(r"[0-9a-f]{64}")
 #: manifest.json 의 blob 접두어 — 토큰 이름 + `/` 이거나 빈 값. 저장소 밖(`..` · 절대 경로)은
 #: 못 가리킨다
 _BLOB_PREFIX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/")
+#: 읽어 둔 manifest 를 잠깐 들고 있는 잡의 수(큰 manifest 는 수십 MB 다)
+WORKER_MANIFESTS_KEPT = 4
 
 
 def _add_blob(tar: tarfile.TarFile, src: Path, name: str) -> int:
@@ -1328,17 +1330,33 @@ class RemoteWorkersMixin:
     # 것은 403), 해시의 모양 · 개수(512), 그 잡 manifest 에 있는 해시인지(서버에 그 파일이 있는지와
     # 상관없이 같은 400 — 존재 오라클이 없다), manifest.json 의 blob 접두어와 blob 파일의 종류.
 
-    def _blob_job(self, token: TokenInfo, job_id: int, session: str | None) -> tuple[Job, Any, str]:
-        """manifest 를 낼 수 있는 자기 활성 tree 잡과 그 manifest · blob 접두어. 낼 수 없으면 404
-        `no_manifest`(tar 로 올린 잡 · `tree_blobs` 를 알리지 않는 서버). git_ref 잡의 404 는 지금의
-        `GET …/tree` 와 같은 문장이다."""
+    def _blob_job(
+        self, token: TokenInfo, job_id: int, session: str | None, body: Any = None
+    ) -> tuple[Job, Any, str, list[str]]:
+        """manifest 를 낼 수 있는 자기 활성 tree 잡과 그 manifest · blob 접두어 · 요청한 해시(`body`
+        를 줬을 때). 낼 수 없으면 404 `no_manifest`(tar 로 올린 잡 · `tree_blobs` 를 알리지 않는
+        서버). git_ref 잡의 404 는 지금의 `GET …/tree` 와 같은 문장이다. 요청의 개수 · 모양은 싼
+        검사라서 manifest 를 읽고 검증하기 전에 본다. 읽은 manifest 는 잡마다 잠깐 둔다(한 잡에
+        요청이 수십 번 온다)."""
         job = self._owned_active(token, job_id, session)
         if job.source.mode == MODE_GIT_REF:
             raise _api_error(404, "git_ref jobs are fetched by the worker")
         no_manifest = _api_error(404, "no manifest for this job", code="no_manifest")
         if not self._tree_blobs_offered():
             raise no_manifest
+        asked = self._blobs_asked(body) if body is not None else []
         path = self.job_dir(job.id) / "manifest.json"
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            raise no_manifest from None
+        except OSError:
+            raise _api_error(409, "manifest unreadable") from None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        with self._worker_manifests_lock:
+            kept = self._worker_manifests.get(job.id)
+        if kept is not None and kept[0] == stamp:
+            return job, kept[1], kept[2], asked
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -1352,12 +1370,17 @@ class RemoteWorkersMixin:
         prefix = doc.get("blob_prefix") or ""
         if not isinstance(prefix, str) or (prefix and not _BLOB_PREFIX_RE.fullmatch(prefix)):
             raise no_manifest  # 저장소 밖을 가리킬 수 있는 접두어는 믿지 않는다
-        return job, manifest, prefix
+        with self._worker_manifests_lock:
+            self._worker_manifests.pop(job.id, None)
+            self._worker_manifests[job.id] = (stamp, manifest, prefix)
+            while len(self._worker_manifests) > WORKER_MANIFESTS_KEPT:
+                self._worker_manifests.pop(next(iter(self._worker_manifests)))
+        return job, manifest, prefix, asked
 
     def worker_manifest(self, token: TokenInfo, job_id: int, session: str | None) -> dict[str, Any]:
         """`GET /worker/jobs/{id}/manifest` — `{files, links}`. 서버 안의 값(`missing` ·
         `blob_prefix`)은 싣지 않는다."""
-        _job, manifest, _prefix = self._blob_job(token, job_id, session)
+        _job, manifest, _prefix, _asked = self._blob_job(token, job_id, session)
         return {
             "files": [
                 {"path": f.path, "mode": f.mode, "size": f.size, "sha256": f.sha256}
@@ -1388,8 +1411,7 @@ class RemoteWorkersMixin:
         """`POST /worker/jobs/{id}/blobs` — 요청한 blob 을 멤버 이름 = 해시인 tar.gz 로 잡 폴더의
         임시 파일에 쓴다. (임시 파일, 내용 바이트 합, manifest 합)을 돌려주고 보낸 뒤 지우는 것은
         부르는 쪽이다(메모리에 올리지 않는다). 서버에 그 파일이 없으면 409 `blob_missing`."""
-        job, manifest, prefix = self._blob_job(token, job_id, session)
-        asked = self._blobs_asked(body)
+        job, manifest, prefix, asked = self._blob_job(token, job_id, session, body)
         inside = manifest.unique_hashes
         if not all(h in inside for h in asked):
             raise _api_error(

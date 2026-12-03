@@ -364,7 +364,9 @@ def test_sh24_sh25_the_second_job_downloads_a_manifest_and_a_flipped_blob_is_fet
     lab_factory,
 ):
     # SH24 — 같은 트리의 둘째 잡은 manifest + 1 KiB 이하, 파일 하나만 바뀐 잡은 그 파일 크기를
-    # 더한 값 이하이고 워크스페이스의 모든 파일의 sha256 이 같다
+    # 더한 값 이하이고 워크스페이스의 모든 파일의 sha256 이 같다. 한계: 이 상한(+1 KiB)은 여기 쓰는
+    # 300 바이트 파일에서 지킨다. 압축 안 되는 큰 파일을 바꾸면 그 파일에 약 0.03% 의 gzip · tar
+    # 머리가 더 붙는다(300 MB 에서 95 KB, 검토 1라운드 F5). 수정 시각은 비교하지 않는다
     lab = lab_factory()
     big = populate(lab)
     first = lab.run()
