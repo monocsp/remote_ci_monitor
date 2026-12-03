@@ -29,8 +29,7 @@ from remote_ci_monitor.remote_worker import process_start
 from test_pairing_client import Coordinator, Recorder, Seen, impostor_hello, jbody
 from test_pairing_worker_e2e import Harness, ok_register
 
-# ════════════════════════════════════════════════════════════════════════════ 도우미
-# ════════════════════════════════════════════════════════════════════════════
+# ── 도우미 ──
 
 
 def handed_over(to_url: str):
@@ -95,8 +94,7 @@ def unpaired_worker(tmp_path, server: str, logs: list[str]) -> rw.RemoteWorker:
     return rw.RemoteWorker(cfg, log=logs.append, wait_fn=lambda s: False)
 
 
-# ════════════════════════════════════════════════════════════════════════════ 알림 받기 — HO84 ·
-# HO85 · HO86 · HO87 ════════════════════════════════════════════════════════════════════════════
+# ── 알림 받기 — HO84 · HO85 · HO86 · HO87 ──
 
 
 def test_ho84_a_proved_move_in_a_heartbeat_sends_the_next_registration_to_b(
@@ -188,8 +186,7 @@ def test_ho87_an_unpaired_worker_trusts_as_announcement_without_any_hello(tmp_pa
     assert moved_file(tmp_path / "data")["pair_id"] is None
 
 
-# ════════════════════════════════════════════════════════════════════════════ 시작할 때의 파일 —
-# HO88 · HO89 · HO93 ════════════════════════════════════════════════════════════════════════════
+# ── 시작할 때의 파일 — HO88 · HO89 · HO93 ──
 
 
 class FakeWorker:
@@ -347,9 +344,7 @@ def test_ho93_a_rust_worker_is_handed_the_moved_server(tmp_path):
     assert not (data / "server-moved.json").exists()
 
 
-# ════════════════════════════════════════════════════════════════════════════ mDNS 대비 — HO26 ·
-# HO25 · HO33 · HO34 · HO35 · HO2 · HO30
-# ════════════════════════════════════════════════════════════════════════════
+# ── mDNS 대비 — HO26 · HO25 · HO33 · HO34 · HO35 · HO2 · HO30 ──
 
 
 def test_ho26_five_failures_find_b_by_its_proof_and_remember_the_move(tmp_path, rec, coord, others):
@@ -522,8 +517,7 @@ def test_ho15_a_worker_paired_after_the_backup_is_told_the_coordinator_does_not_
     assert m.group(1).endswith("(not proved by the coordinator)"), m.group(1)
 
 
-# ════════════════════════════════════════════════════════════════════════════ 클라이언트 — HO36 ·
-# HO90 · HO39 ════════════════════════════════════════════════════════════════════════════
+# ── 클라이언트 — HO36 · HO90 · HO39 ──
 
 
 def client_toml(home: Path, server: str, coord: Coordinator, paired: bool = True) -> Path:
@@ -674,3 +668,383 @@ def test_ho88_c_a_client_starts_at_the_moved_server_too(home, rec, coord, others
     code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg)])
     assert code == 0, err
     assert "POST /jobs" in b.paths()
+
+
+# ── 2라운드: 검토의 지적(review-1-opus.md · review-1-sonnet.md) ──
+
+
+def hello_503(to_url: str):
+    """은퇴한 A 가 `/pair/hello` 에도 503 `handed_over` 로 답한다(§4.3 7 의 관문 표)."""
+    return lambda r, s: jbody(503, {"error": "moved", "code": "handed_over", "to_url": to_url})
+
+
+def spec_answer(r: Recorder, s: Seen):
+    return jbody(200, {"worker_protocol": 2, "presets": [], "probes": []})
+
+
+def test_ho84_c_a_retired_server_that_answers_hello_with_503_is_followed_at_the_start(
+    tmp_path, rec, coord, others
+):
+    """Opus 1 · F1: 은퇴한 A 는 hello 도 503 `handed_over` 로 답한다. 새로 뜬 짝지은 워커는 토큰
+    요청에 닿기 전에 막힌다 — hello 의 힌트로 옮기되 믿는 근거는 B 의 증명뿐이다."""
+    b = others()
+    real(b, coord)
+    b.routes[("GET", "/worker/spec")] = spec_answer
+    rec.routes[("POST", "/pair/hello")] = hello_503(b.url)
+    h = Harness(tmp_path, rec, coord)
+    h.w.check_protocol()
+    assert h.w.client.server == b.url
+    assert rec.with_authorization() == []
+    assert "GET /worker/spec" in b.paths()
+
+
+def test_ho84_d_a_stale_gate_follows_a_503_hello_in_the_heartbeat(tmp_path, rec, coord, others):
+    """Opus 1: 확인이 오래돼(600초) 다시 hello 해야 하는 도는 워커의 heartbeat 도 따라간다."""
+    b = others()
+    real(b, coord)
+    h = registered(tmp_path, rec, coord)
+    h.w.pair.invalidate()
+    rec.routes[("POST", "/pair/hello")] = hello_503(b.url)
+    h.w.heartbeat_once()
+    assert h.w.client.server == b.url
+    assert rec.with_authorization() == [] or all(
+        s.path == "/worker/register" for s in rec.with_authorization()
+    )
+
+
+def test_ho84_e_a_503_hello_is_followed_by_the_registration_too(tmp_path, rec, coord, others):
+    """Opus 1: 등록이 hello 에서 막혀 증명이 없을 때(`proof is None`)도 힌트를 따른다."""
+    b = others()
+    real(b, coord)
+    b.routes[("POST", "/worker/register")] = ok_register
+    rec.routes[("POST", "/pair/hello")] = hello_503(b.url)
+    h = Harness(tmp_path, rec, coord)
+    h.w.register()
+    assert b.paths().count("POST /worker/register") == 1
+    assert rec.with_authorization() == []
+
+
+def test_ho84_f_a_503_hello_that_points_at_an_impostor_sends_it_only_a_hello(
+    tmp_path, rec, coord, others
+):
+    """Opus 1: 가짜 A 가 준 주소에는 hello 말고 아무것도 가지 않는다 — A 의 답은 힌트일 뿐이다."""
+    fake = others()
+    fake.routes[("POST", "/pair/hello")] = impostor_hello
+    rec.routes[("POST", "/pair/hello")] = hello_503(fake.url)
+    h = Harness(tmp_path, rec, coord, max_waits=3)
+    with pytest.raises(rw.WorkerExit):
+        h.w.check_protocol()
+    assert fake.with_authorization() == []
+    assert set(fake.paths()) == {"POST /pair/hello"}
+    assert not (tmp_path / "data" / "server-moved.json").exists()
+
+
+def test_ho90_d_a_new_rcm_run_follows_a_503_hello(home, rec, coord, others, capsys):
+    """Opus 1: 새 `rcm run` 프로세스는 hello 부터 시작한다 — 은퇴한 A 의 503 hello 도 따라간다."""
+    b = others()
+    real(b, coord)
+    serve_a_submit(b)
+    rec.routes[("POST", "/pair/hello")] = hello_503(b.url)
+    cfg = client_toml(home, rec.url, coord)
+    code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg)])
+    assert code == 0, err
+    assert "POST /jobs" in b.paths()
+    assert rec.with_authorization() == []
+
+
+def test_ho36_b_a_submit_that_may_have_left_is_never_sent_twice(
+    home, rec, coord, others, capsys, monkeypatch
+):
+    """Opus 3: 보냈는지 모르는 `POST /jobs`(연결이 끊김)는 다시 보내지 않는다 — 다른 서버로도."""
+    b = others()
+    real(b, coord)
+    serve_a_submit(b)
+    serve_a_submit(rec)
+    hello = coord.hello_route()
+    cut = {"on": False}
+
+    def submit(r, s):
+        cut["on"] = True
+        return "drop"
+
+    rec.routes[("POST", "/jobs")] = submit
+    rec.routes[("POST", "/pair/hello")] = lambda r, s: "drop" if cut["on"] else hello(r, s)
+    monkeypatch.setattr(cli, "is_loopback_url", lambda url: False)
+    monkeypatch.setattr(cli, "_paired_candidates", lambda *a, **k: [b.url])
+    cfg = client_toml(home, rec.url, coord)
+    code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg)])
+    assert "POST /jobs" not in b.paths(), err
+    assert code != 0
+
+
+def test_ho36_c_a_read_that_never_left_is_sent_again(home, rec, coord, others, capsys, monkeypatch):
+    """Opus 3: 읽기(GET)는 다시 보내도 된다 — 앞의 HO36 이 그 길이다. 여기서는 연결 거부가 쓰기도
+    막지 않는다는 것(보내지 않은 것이 확실하다)을 본다."""
+    b = others()
+    real(b, coord)
+    serve_a_submit(b)
+    dead = Recorder()
+    dead_url = dead.url
+    dead.close()  # 아무도 듣지 않는 주소 — 연결 거부
+    monkeypatch.setattr(cli, "is_loopback_url", lambda url: False)
+    monkeypatch.setattr(cli, "_paired_candidates", lambda *a, **k: [b.url])
+    cfg = client_toml(home, dead_url, coord)
+    code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg)])
+    assert code == 0, err
+    assert "POST /jobs" in b.paths()
+
+
+def test_ho89_b_a_one_time_server_flag_does_not_erase_the_remembered_move(
+    home, fake_worker, capsys
+):
+    """Opus 6: `--server` 한 번이 기억을 지우지 않는다 — 파일은 그대로, 그 실행은 준 주소로 간다."""
+    a, b, other = "http://192.0.2.10:8787", "http://192.0.2.20:8787", "http://192.0.2.30:8787"
+    cfg = worker_toml(home, a)
+    path = write_moved(home / "wd", a, b)
+    code, _, err = cli_run(capsys, ["worker", "--config", str(cfg), "--server", other])
+    assert code == 0, err
+    assert fake_worker.made[-1].client.server == other
+    assert path.exists()
+    cli_run(capsys, ["worker", "--config", str(cfg)])
+    assert fake_worker.made[-1].client.server == b
+
+
+def test_ho89_c_a_client_server_flag_or_env_keeps_the_file(
+    home, rec, coord, others, capsys, monkeypatch
+):
+    """Opus 6: 클라이언트도 `--server` · `RCM_SERVER` 로 한 번 준 주소가 파일을 지우지 않는다."""
+    b = others()
+    serve_a_submit(b)
+    a = "http://192.0.2.10:8787"
+    cfg = client_toml(home, a, coord, paired=False)
+    path = write_moved(home, a, "http://192.0.2.99:8787")
+    code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg), "--server", b.url])
+    assert code == 0, err
+    assert path.exists()
+    monkeypatch.setenv("RCM_SERVER", b.url)
+    code, out, err = cli_run(capsys, [*RUN, "--client-config", str(cfg)])
+    assert code == 0, err
+    assert path.exists()
+
+
+def test_ho88_e_rcm_check_uses_the_moved_server(home, rec, coord, others, capsys):
+    """Opus 8: `rcm check` 도 시작할 때의 규칙을 탄다 — 옮긴 서버를 점검한다."""
+    b = others()
+    b.routes[("GET", "/api/health")] = lambda r, s: jbody(200, {"ok": True, "version": "0"})
+    a = "http://192.0.2.10:8787"
+    cfg = client_toml(home, a, coord, paired=False)
+    write_moved(home, a, b.url)
+    code, out, err = cli_run(capsys, ["check", "--client-config", str(cfg)])
+    row = re.search(r"^(?:ok |FAIL|warn)  server {7} (.*)$", out, re.M)
+    assert row is not None, out
+    assert b.url in row.group(1) and "192.0.2.10" not in row.group(1), row.group(1)
+
+
+def test_ho30_b_a_restart_seen_at_another_spelling_of_the_same_server_is_not_a_move(
+    tmp_path, rec, coord
+):
+    """Opus 9: 호스트 이름 주소의 서버를 IP 로 다시 찾았을 뿐이면(A 가 다시 증명한다) 옮김이
+    아니다."""
+    real(rec, coord)
+    other_spelling = rec.url.replace("127.0.0.1", "localhost")
+    h = Harness(tmp_path, rec, coord, discover=lambda: [other_spelling])
+    for _ in range(rw.REDISCOVER_AFTER_FAILURES):
+        h.w._connection_failed()
+    assert h.count("server moved") == 0
+    assert h.w.client.server == rec.url
+    assert not (tmp_path / "data" / "server-moved.json").exists()
+
+
+def test_ho86_c_the_chain_limit_has_an_end_in_time(tmp_path, others):
+    """Opus 10: 한 번의 성공 없이 세 번 옮긴 뒤에는 따라가지 않지만, 시간이 지나면 다시 따라간다."""
+    servers = [others() for _ in range(6)]
+    for i, s in enumerate(servers[:-1]):
+        s.routes[("POST", "/worker/heartbeat")] = handed_over(servers[i + 1].url)
+    now = {"t": 1000.0}
+    cfg = WorkerConfig(server=servers[0].url, token="tok", data_dir=str(tmp_path / "data"))
+    w = rw.RemoteWorker(cfg, log=lambda m: None, mono_fn=lambda: now["t"], wait_fn=lambda s: False)
+    for _ in range(5):
+        w.heartbeat_once()
+    assert w.client.server == servers[3].url  # 셋까지
+    now["t"] += 1000.0
+    w.heartbeat_once()
+    assert w.client.server == servers[4].url
+
+
+@pytest.mark.parametrize(
+    "to_url",
+    [
+        "http://user:pw@127.0.0.1:8787",
+        "file:///etc/passwd",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8787?x=1",
+        "http://127.0.0.1:8787#frag",
+        "http://exａmple.test:8787",
+        "http://host‮.test:8787",
+        "ftp://127.0.0.1:8787",
+        "http://",
+        "http://127.0.0.1:8787/" + "a" * 3000,
+        "http://127.0.0.1:8787 /x",
+    ],
+)
+def test_ho86_d_an_odd_announced_address_is_never_followed(to_url):
+    """F3 · 사용자 정보 · 파일 URL · 포트 0 · 질의 · 조각 · 비 ASCII · 긴 주소는 따르지 않는다."""
+    assert rc.moved_target({"code": "handed_over", "to_url": to_url}) is None
+
+
+def test_ho86_e_a_3xx_from_the_announced_address_is_not_a_proof(tmp_path, rec, coord, others):
+    """되돌림(3xx): 알린 주소의 hello 가 리디렉트면 증명이 아니다 — 옮기지 않고 토큰도 안 간다."""
+    b = others()
+    b.routes[("POST", "/pair/hello")] = lambda r, s: jbody(
+        302, {"error": "redirect"}, {"Location": rec.url + "/pair/hello"}
+    )
+    h = registered(tmp_path, rec, coord)
+    rec.routes[("POST", "/worker/heartbeat")] = handed_over(b.url)
+    h.w.heartbeat_once()
+    assert h.w.client.server == rec.url
+    assert b.with_authorization() == []
+
+
+@pytest.mark.parametrize(
+    "url, loopback",
+    [
+        ("http://localhost.:8787", True),
+        ("http://127.1", True),
+        ("http://0.0.0.0:8787", True),
+        ("http://foo.localhost:8787", True),
+        ("http://2130706433", True),
+        ("http://0x7f000001", True),
+        ("http://[::]:8787", True),
+        ("http://192.0.2.10", False),
+        ("http://10", False),
+    ],
+)
+def test_ho35_d_other_spellings_of_loopback_are_loopback(url, loopback):
+    """F2: 마지막 점 · `127.1` · `0.0.0.0` · `*.localhost` · 십진 · 십육진도 이 기계의 서버다."""
+    assert rc.is_loopback_url(url) is loopback
+
+
+def test_ho85_b_a_damaged_moved_file_is_ignored(tmp_path):
+    """깨짐 · 반쪽 · 아주 큼 · 폴더 · 모르는 판은 옮김이 아니다 — 설정의 주소로 시작한다."""
+    path = tmp_path / "server-moved.json"
+    good = json.dumps(
+        {"v": 1, "from": "http://a:1", "to": "http://b:1", "pair_id": None, "at": "t"}
+    )
+    cases = [
+        "not json",
+        good[: len(good) // 2],
+        good + " " * 200_000,
+        json.dumps({"v": 2, "from": "http://a:1", "to": "http://b:1", "pair_id": None, "at": "t"}),
+        json.dumps({"v": 1, "from": "http://a:1", "to": "file:///x", "pair_id": None, "at": "t"}),
+    ]
+    for text in cases:
+        path.write_text(text)
+        assert rc.read_server_moved(path) is None
+        assert rc.apply_server_moved("http://a:1", path) == ("http://a:1", None)
+    path.unlink()
+    path.mkdir()
+    assert rc.read_server_moved(path) is None
+
+
+def test_ho85_c_two_writers_at_once_leave_one_whole_file(tmp_path):
+    """워커 둘 · 스레드 여럿이 함께 써도 한 번도 실패하지 않고 파일은 늘 온전하다(임시 이름이
+    고유하다)."""
+    import threading
+
+    path = tmp_path / "server-moved.json"
+    errors: list[BaseException] = []
+
+    def write(i: int) -> None:
+        try:
+            for n in range(30):
+                rc.write_server_moved(
+                    path, frm="http://a:1", to=f"http://b{i}:{n}", pair_id=None, at="t"
+                )
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert rc.read_server_moved(path) is not None
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["server-moved.json"]
+
+
+def test_ho85_d_an_unwritable_data_dir_still_moves_and_says_so(tmp_path, rec, others):
+    """쓸 수 없는 폴더: 옮김은 되고 「cannot remember the move」 한 줄이다."""
+    b = others()
+    b.routes[("POST", "/worker/register")] = ok_register
+    rec.routes[("POST", "/worker/register")] = handed_over(b.url)
+    logs: list[str] = []
+    w = unpaired_worker(tmp_path, rec.url, logs)
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o500)
+    try:
+        w.register()
+    finally:
+        data.chmod(0o700)
+    assert w.client.server == b.url
+    assert any("cannot remember the move" in line for line in logs), logs
+
+
+def test_ho138_e_a_dead_sessions_report_follows_the_move(tmp_path, others):
+    """Opus 7: 죽은 세션의 보고 큐가 가진 클라이언트도 옮긴 서버로 간다 — 세션 id 는 그 큐의
+    것이다."""
+    a, b = others(), others()
+    cfg = WorkerConfig(server=a.url, token="tok", data_dir=str(tmp_path / "data"))
+    w = rw.RemoteWorker(cfg, log=lambda m: None, wait_fn=lambda s: False)
+    old = rc.WorkerClient(a.url, "tok")
+    old.session_id = "d" * 32
+    w.client = rc.WorkerClient(b.url, "tok")
+    holder = SimpleNamespace(
+        _client=old,
+        dead=SimpleNamespace(session_id="d" * 32),
+        proc=SimpleNamespace(client=w.client),
+    )
+    got = rw._JobSender.client.fget(holder)
+    assert got.server == b.url and got.session_id == "d" * 32
+
+
+def test_ho138_f_a_claim_answer_without_a_job_is_asked_again_slowly(tmp_path, rec, coord):
+    """F4: 옮긴 서버가 빈 `{}` 를 claim 답으로 주면 뜨겁게 돌지 않고 물러서며 다시 묻는다."""
+    holder: list[rw.RemoteWorker] = []
+
+    def claim(r, s):
+        if len(r.seen) >= 60:  # 뜨겁게 도는 구현이 시험을 붙잡지 못하게 — 60번째에서 멈춘다
+            holder[0].stopping.set()
+        return jbody(200, {})
+
+    rec.routes[("POST", "/worker/claim")] = claim
+    logs: list[str] = []
+    cfg = WorkerConfig(server=rec.url, token="tok", data_dir=str(tmp_path / "data"))
+    waits: list[float] = []
+    w = rw.RemoteWorker(cfg, log=logs.append, wait_fn=lambda s: False)
+    holder.append(w)
+
+    def stop_after(seconds: float) -> bool:
+        waits.append(seconds)
+        if len(waits) >= 3:
+            w.stopping.set()
+        return w.stopping.is_set()
+
+    w.stopping.wait = stop_after  # type: ignore[method-assign]
+    w._lane_loop(1)
+    assert len(waits) >= 3 and all(x >= rw.RETRY_WAIT_SECONDS for x in waits), waits
+    assert rec.paths().count("POST /worker/claim") <= 4
+    assert not any("KeyError" in line for line in logs), logs
+
+
+def test_ho86_f_an_unpaired_worker_does_not_step_down_from_https_to_http(tmp_path, others):
+    """제안: https 에서 http 로 내려가는 알림은 따르지 않는다 — 토큰이 평문으로 간다."""
+    b = others()
+    cfg = WorkerConfig(server="https://127.0.0.1:1", token="tok", data_dir=str(tmp_path / "data"))
+    logs: list[str] = []
+    w = rw.RemoteWorker(cfg, log=logs.append, wait_fn=lambda s: False)
+    err = rc.ClientError(503, "moved", {"code": "handed_over", "to_url": b.url})
+    assert w._follow_notice(err) is False
+    assert w.client.server == "https://127.0.0.1:1"

@@ -263,3 +263,33 @@ def test_ho38_a_wait_that_nobody_answers_ends_with_3_after_sixty_seconds(
     assert "lost contact with the server" in err
     assert clock.t - 1000.0 >= rc.CONNECTION_GRACE_SECONDS
     assert asked, "the wait never looked for B inside its window"
+
+
+def test_ho37_d_a_failed_retry_on_b_does_not_hide_that_the_server_changed(
+    home, rec, coord, others, clock, capsys
+):
+    """Opus 2: 옮긴 직후 B 에서의 다시 읽기가 실패해도 그다음 폴링은 마지막으로 읽은 서버(A)와
+    다른 서버에서 읽은 잡이므로 `preset` · `created_at` 을 견준다 — 다른 잡의 결과를 내지
+    않는다."""
+    b = others()
+    polls_a: list[int] = []
+    polls_b: list[int] = []
+
+    def a_poll(r: Recorder, s: Seen):
+        polls_a.append(1)
+        if len(polls_a) == 1:
+            return jbody(200, job_doc("running"))
+        return jbody(503, {"error": "moved", "code": "handed_over", "to_url": b.url})
+
+    def b_poll(r: Recorder, s: Seen):
+        polls_b.append(1)
+        if len(polls_b) == 1:
+            return "drop"
+        return jbody(200, job_doc("succeeded", created=OTHER_CREATED))
+
+    rec.routes[("GET", "/jobs/5")] = a_poll
+    b.routes[("GET", "/jobs/5")] = b_poll
+    cfg = client_cfg(home, rec.url, coord, paired=False)
+    code, out, err = cli_run(capsys, [*WAIT, "--client-config", str(cfg)])
+    assert code == 3, err
+    assert "is not the job this command was waiting for" in err

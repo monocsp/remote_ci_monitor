@@ -36,6 +36,7 @@ def busy_then(good, times: int):
     return route
 
 
+@pytest.mark.slow
 def test_ho139_rcmw_waits_through_three_503_handing_over_on_each_start_request(tmp_path):
     """HO139: rcmw 를 기동 요청에 503 `{"code": "handing_over"}` 를 세 번 주는 대역 서버에 띄운다.
     rcmw 프로세스가 살아 있고 대역 서버 기록에 네 번째 등록 요청이 있다."""
@@ -72,6 +73,7 @@ def test_ho139_rcmw_waits_through_three_503_handing_over_on_each_start_request(t
         srv.close()
 
 
+@pytest.mark.slow
 def test_ho139_b_other_refusals_still_end_rcmw_with_2(tmp_path):
     """401 · 403 · 코드 없는 5xx 는 그대로 종료 2 다 — 503 `handing_over` 만 기다린다."""
     binary = conftest.rust_knob_binary()

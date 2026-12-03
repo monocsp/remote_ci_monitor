@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import remote_ci_monitor.remote_worker as rw
+from remote_ci_monitor import worker_launch
 from remote_ci_monitor.config import WorkerConfig
 from test_pairing_client import Coordinator, Recorder, Seen, jbody
 from test_pairing_worker_e2e import Harness, ok_register, spec_ok
@@ -106,3 +109,101 @@ def test_ho138_d_a_stop_signal_while_waiting_ends_with_0(tmp_path, rec, coord):
         h.w.register()
     assert ei.value.code == 0
     assert len(h.waits) == 4
+
+
+# ── 2라운드: 기본 Rust 워커의 앞단(Opus 4) ──
+
+
+class _Args:
+    follow_enabled = False
+    once = False
+    follow_argv = ["worker"]
+
+    def __init__(self, execs: list):
+        def fake_execve(path, argv, env):
+            execs.append(path)
+
+        self.follow_execve = fake_execve
+
+
+def _launch(monkeypatch, tmp_path, answers, server="http://127.0.0.1:1"):
+    """`run_rust` 를 서버가 내주는 바이너리 길의 답 순서(`answers`)로 돌린다. 답이 `Exception`
+    이면 던지고 아니면 바이너리 경로로 쓴다."""
+    from remote_ci_monitor import worker_binaries
+
+    cfg = WorkerConfig(
+        server=server, token="tok", data_dir=str(tmp_path / "wd"), implementation="rust"
+    )
+    seen: list[str] = []
+    sleeps: list[float] = []
+    errs: list[str] = []
+    execs: list = []
+    binary = tmp_path / "rcmw"
+    binary.write_text("x")
+
+    def fetch(srv, token, target, *, root, version):
+        seen.append(srv)
+        nxt = answers.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return binary
+
+    monkeypatch.setattr(worker_binaries, "fetch", fetch)
+    monkeypatch.setattr(worker_launch, "served_target", lambda: "t")
+    monkeypatch.setattr(worker_launch, "check_file", lambda path, name, machine=None: binary)
+    monkeypatch.setattr(worker_launch, "_launch_sleep", sleeps.append, raising=False)
+    code = worker_launch.run_rust(
+        _Args(execs),
+        cfg,
+        follow_start=lambda a, c: None,
+        follow_policy=lambda s: (False, None),
+        err=errs.append,
+    )
+    return code, cfg, seen, sleeps, errs, execs
+
+
+def test_ho139_c_the_front_end_waits_while_the_binary_route_says_handing_over(
+    monkeypatch, tmp_path
+):
+    """Opus 4: 서버가 바이너리 길에서 503 `handing_over` 면 앞단이 종료 2 가 아니라 기다렸다가
+    다시 받는다 — rcmw 가 뜨지도 못하고 죽지 않게."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    busy = wb.FetchError("busy", status=503, body={"code": "handing_over"})
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path, [busy, busy, None])
+    assert code == 0, errs
+    assert len(seen) == 3 and sleeps == [worker_launch.HANDOVER_WAIT_SECONDS] * 2
+    assert len(execs) == 1
+
+
+def test_ho139_d_the_front_end_follows_a_retired_server_for_the_binary(monkeypatch, tmp_path):
+    """Opus 4: 503 `handed_over` 면 옮긴 곳을 적고(server-moved.json) 새 주소에서 다시 받는다."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    new = "http://127.0.0.1:2"
+    moved = wb.FetchError("moved", status=503, body={"code": "handed_over", "to_url": new})
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path, [moved, None])
+    assert code == 0, errs
+    assert seen == ["http://127.0.0.1:1", new] and cfg.server == new
+    doc = json.loads((tmp_path / "wd" / "server-moved.json").read_text())
+    assert (doc["from"], doc["to"]) == ("http://127.0.0.1:1", new)
+
+
+def test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever(monkeypatch, tmp_path):
+    """Opus 4 · 5: 자기 자신을 가리키는 알림은 따르지 않고(기다린다), 끝없이 옮겨 다니면 사슬에서
+    끝낸다."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    me = "http://127.0.0.1:1"
+    selfie = wb.FetchError("moved", status=503, body={"code": "handed_over", "to_url": me})
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path, [selfie, None])
+    assert code == 0 and cfg.server == me and sleeps == [worker_launch.HANDOVER_WAIT_SECONDS]
+    hops = [
+        wb.FetchError(
+            "m", status=503, body={"code": "handed_over", "to_url": f"http://127.0.0.1:{n}"}
+        )
+        for n in range(2, 12)
+    ]
+    (tmp_path / "again").mkdir()
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path / "again", hops)
+    assert code == 2 and execs == []
