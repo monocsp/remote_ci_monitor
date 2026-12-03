@@ -443,13 +443,13 @@ def in_worker(work: Path) -> int:
 
 
 def probe_credentials(work: Path, options: Mapping[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    try:
-        out["unprotect"] = (
-            _crypt("CryptUnprotectData", (work / "secret.bin").read_bytes()) == SECRET
-        )
-    except OSError:
-        out["unprotect"] = False
+    out: dict[str, Any] = {"unprotect": None}
+    with contextlib.suppress(OSError):  # 파일을 못 읽으면 DPAPI 에 묻지 못했다 — 모른다
+        wrapped = (work / "secret.bin").read_bytes()
+        try:
+            out["unprotect"] = _crypt("CryptUnprotectData", wrapped) == SECRET
+        except OSError:
+            out["unprotect"] = False
     quiet = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
     def ls_remote(url: str, env: Mapping[str, str]) -> int | None:
@@ -623,11 +623,17 @@ def register(work: Path) -> int:
     create = ("/Create", "/TN", TASK, "/XML", str(staged))
     first, _out = schtasks(*create)
     second, out = schtasks(*create)
-    asked = re.search(r"\(Y/N\)|\[Y/N\]", console_text(out), re.IGNORECASE)
-    doc = {"first": first, "second": second, "asked": bool(asked), "sid": winapi.user_sid()}
+    asked = asks(console_text(out))
+    doc = {"first": first, "second": second, "asked": asked, "sid": winapi.user_sid()}
     (work / "register.json").write_text(json.dumps(doc), encoding="utf-8")
     show(register_rows(doc))
     return 0 if first == 0 else 1
+
+
+def asks(text: str) -> bool | None:
+    """schtasks 가 물었나. 글은 Windows 의 언어를 따르므로 두 글자를 고르게 하는 꼴(`(Y/N)` 이나
+    `(J/N)`)만 본다. 그 꼴이 없으면 안 물은 것인지 다르게 물은 것인지 모른다."""
+    return True if re.search(r"[(\[]\s*\w\s*/\s*\w\s*[)\]]", text) else None
 
 
 def register_rows(doc: Mapping[str, Any]) -> list[Row]:

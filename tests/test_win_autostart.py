@@ -917,6 +917,40 @@ def test_what_was_not_measured_is_a_dash(boot):
     assert numbers == {"!", "B1", "B2", "B3", "B4", "B5", "B10", "B13", "B16"}
 
 
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("WARNING: it already exists. Do you want to replace it (Y/N)? ", "yes"),
+        ("경고: 이미 있습니다. 바꾸시겠습니까(Y/N)? ", "yes"),
+        ("Die Aufgabe ist vorhanden. Ersetzen (J/N)? ", "yes"),
+        ("그 이름의 작업이 있습니다.", "—"),
+        ("ERROR: Access is denied.", "—"),
+        ("", "—"),
+    ],
+)
+def test_b13_is_a_dash_when_the_words_do_not_tell(boot, text, shown):
+    """schtasks 의 글은 Windows 의 언어를 따른다. 묻는 꼴이 안 보인다고 안 물은 것은 아니다."""
+    rows = boot.register_rows({"first": 0, "second": 1, "asked": boot.asks(text)})
+    assert ("B13", "it asks before it replaces", shown) in rows
+
+
+def test_b10_tells_a_missing_file_from_a_value_that_cannot_be_read(boot, monkeypatch, tmp_path):
+    def shown() -> str:
+        facts = {"credentials": boot.probe_credentials(tmp_path, {})}
+        (value,) = [v for _n, what, v in boot.facts_rows(facts) if "protected at logon" in what]
+        return value
+
+    def refuse(name, data):
+        raise OSError(5, "no")
+
+    monkeypatch.setattr(boot, "_crypt", lambda name, data: boot.SECRET)
+    assert shown() == "—"  # 파일이 없다 — DPAPI 에 묻지도 못했다
+    (tmp_path / "secret.bin").write_bytes(b"x")
+    assert shown() == "yes"
+    monkeypatch.setattr(boot, "_crypt", refuse)
+    assert shown() == "no"
+
+
 def test_the_measuring_script_wants_windows(boot, monkeypatch, capsys):
     monkeypatch.setattr(winapi, "IS_WINDOWS", False)
     assert boot.main(["measure"]) == 2
