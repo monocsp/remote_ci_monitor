@@ -2049,7 +2049,7 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   Tokens have a kind: `client` (sessions), `admin` (cancel any job, pause, bump) and `worker`
   (remote workers — `/worker/*` only). A worker can report only on jobs it claimed itself; the
   log bytes and host samples it sends are treated as data, never parsed as commands.
-- Two writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
+- A few writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
   paired machine. `POST /pair/exchange` turns a one-time code into a token, and only inside a
   pairing window an admin opened with `rcm pair` (at most 60 minutes, five wrong codes close it).
   The new machine never sends the code, only a proof made from it; the token and `pair_secret` in
@@ -2058,6 +2058,11 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   `rcm pair` warns when that is plain text.
   Opening, listing and closing windows (`POST /pair`, `GET /pair`, `POST /pair/cancel`) need an
   admin token. See [pairing and the server's identity](#pairing-and-the-servers-identity).
+- `POST /pair/knock` and `POST /pair/knock/claim` take no token either: a nearby machine asks the
+  coordinator directly. They are limited per source address and in total before the body is read,
+  and a claim only reaches a window an admin opened for that machine's own secret, with a proof
+  made from the code the admin typed; five wrong proofs close the window. See
+  [nearby machines](#nearby-machines-the-nearby-tab-and-knock-windows).
 - `POST /api/login` takes no token either: a one-use [login ticket](#opening-the-web-page-already-signed-in-login-tickets)
   from the machine it was made for is the proof. The ticket is never a token, is stored only as a
   hash, and every refusal reads the same.

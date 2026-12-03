@@ -118,6 +118,30 @@ def test_in16_a_local_probe_that_did_not_answer_gives_no_reference(tmp_path):
         s.close()
 
 
+def test_in16_a_local_report_of_an_older_generation_gives_no_reference(coord):
+    # IN16 — 설정을 바꾼 직후(세대가 올랐고 새 `@local` 보고는 아직 없다): 옛 프로브로 잰 값은
+    # 새 설정의 기준이 아니다. 화면은 잠깐 「비교하지 못함」이고 다시 재면 돌아온다
+    assert coord.app.local_references() == {PROBE: REF}
+    coord.app.bump_generation()
+    assert coord.app.local_references() == {}
+    report(coord, "build-02", "mac2", "Flutter 3.41.9")
+    assert [p["reference"] for p in coord.spec("build-02")[1]["probes"]] == [None]
+    coord.app.measure_capabilities()
+    assert coord.app.local_references() == {PROBE: REF}
+
+
+def test_in16_no_reference_while_the_new_config_is_being_settled(coord):
+    # IN16 — 새 설정을 꽂고 세대를 올리기 전의 틈: 보고의 세대는 아직 같지만 프로브는 이미 새
+    # 설정의 것이다. 옛 설정의 값을 새 프로브의 기준으로 내주지 않는다(`_fingerprint_of` 와 같다)
+    assert coord.app.local_references() == {PROBE: REF}
+    coord.app._config_settling = True
+    try:
+        assert coord.app.local_references() == {}
+    finally:
+        coord.app._config_settling = False
+    assert coord.app.local_references() == {PROBE: REF}
+
+
 def test_in17_a_coordinator_without_local_lanes_has_no_reference(tmp_path, monkeypatch):
     # IN17 — 레인 0: 서버가 스스로 재지 않으므로 모든 프로브의 reference 는 null 이다
     monkeypatch.setattr(m5n, "HEAD", m5n.HEAD.replace("lanes = 1", "lanes = 0"))
@@ -853,3 +877,70 @@ def test_in91_the_version_is_searched_in_the_first_120_characters_only(sub):
     assert near is not None and near["steps"] == [["brew", "install", "x@4.5.6"]], why
     far, why = doctor.plan_method(info, "x" * 125 + "Lack 4.5.6", "darwin", described)
     assert far is None and "version" in why
+
+
+# ── 한 칸을 못 구해도 문서 전체는 나간다 ─────────────────────────────────────────
+
+
+def _boom(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("presets unreadable")
+
+
+def _record_errors(app: Any, monkeypatch) -> list[tuple[str, str | None]]:
+    seen: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        app, "record_error", lambda msg, *, detail=None: seen.append((msg, detail)), raising=False
+    )
+    return seen
+
+
+def _matches(s: M5nServer) -> dict[str, str]:
+    return {
+        n: m["fingerprint"]["probes"][PROBE]["coordinator_match"]
+        for n, m in s.machines().items()
+        if n != LOCAL
+    }
+
+
+def test_in95_a_failing_applicability_makes_only_the_match_unknown_and_is_recorded_once(
+    coord, monkeypatch
+):
+    # 프리셋을 읽지 못하면 그 값만 모름이고 `/api/machines` 는 200 이다. 까닭은 한 번만 남는다
+    five_machines(coord)
+    seen = _record_errors(coord.app, monkeypatch)
+    monkeypatch.setattr(coord.app, "spec_presets_for_pool", _boom)
+    for _ in range(2):
+        got = _matches(coord)
+        assert got and set(got.values()) == {"uncompared"}
+        assert machine(coord, "mac2-worker")["fingerprint"]["probes"][PROBE]["value"] == (
+            "Flutter 3.41.9"
+        )
+    assert len(seen) == 1 and "RuntimeError" in seen[0][0], seen
+
+
+def test_in95_a_failing_reference_read_makes_the_match_unknown_and_the_spec_reference_null(
+    coord, monkeypatch
+):
+    five_machines(coord)
+    seen = _record_errors(coord.app, monkeypatch)
+    monkeypatch.setattr(coord.app, "local_references", _boom)
+    got = _matches(coord)
+    assert got and set(got.values()) == {"uncompared"}
+    status, spec = coord.spec("build-02")
+    assert status == 200, spec
+    assert [(p["name"], p["reference"]) for p in spec["probes"]] == [(PROBE, None)]
+    assert spec["presets"] and spec["tools"]  # 나머지 칸은 그대로다
+    assert seen and all("RuntimeError" in m for m, _ in seen), seen
+
+
+def test_in95_a_cause_that_went_away_is_recorded_again_when_it_comes_back(coord, monkeypatch):
+    five_machines(coord)
+    seen = _record_errors(coord.app, monkeypatch)
+    real = coord.app.spec_presets_for_pool
+    monkeypatch.setattr(coord.app, "spec_presets_for_pool", _boom)
+    coord.machines()
+    monkeypatch.setattr(coord.app, "spec_presets_for_pool", real)
+    assert machine(coord, "build-02")["fingerprint"]["probes"][PROBE]["coordinator_match"] == "same"
+    monkeypatch.setattr(coord.app, "spec_presets_for_pool", _boom)
+    coord.machines()
+    assert len(seen) == 2, seen

@@ -501,8 +501,14 @@ class PairingMixin:
         """그 풀로 갈 프리셋 수 — `/worker/spec` 과 같은 거르기 함수 하나(§4.5 「한 함수」)."""
         return len(self.spec_presets_for_pool(pool))  # type: ignore[attr-defined]
 
-    def pair_open(self, body: Any, opened_by: str, port: int) -> dict[str, Any]:
+    def pair_open(
+        self, body: Any, opened_by: str, port: int, *, opener_sha: str | None
+    ) -> dict[str, Any]:
         """`POST /pair`(admin) — 창을 열고 코드를 한 번 돌려준다(§4.4 「관리 라우트」).
+
+        `opener_sha` 는 요청이 인증한 순간의 그 토큰의 저장된 sha256 이다. 토큰을 본 뒤 본문을 읽는
+        사이 그 토큰이 폐기되거나 같은 이름에 새 비밀이 들었으면, 창을 만드는 잠금 안에서 알아채
+        401 로 거절한다(로그인 표와 같은 방식).
 
         본문에 `knock_id` 와 `code` 가 함께 있으면 m5w knock 창이다. 코드는 관리자가 기기 화면에서
         옮겨 친 값이고 서버가 만들지 않으므로 201 의 `code` 는 null 이다(m5w §4.3)."""
@@ -574,6 +580,9 @@ class PairingMixin:
         windows = self._pair_windows
         with windows.lock:
             now = self.now_fn()
+            if not self.store.token_is_current(opened_by, opener_sha):
+                # mutcheck: pair-open-skips-opener-recheck
+                raise PairRefusal(401, "a valid bearer token is required")
             windows.expire(now)
             current = windows.open_of(kind)
             if current is not None:

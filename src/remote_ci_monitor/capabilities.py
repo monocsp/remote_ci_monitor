@@ -324,6 +324,9 @@ class CapabilitiesMixin:
         # 읽는다 — 상태 요청마다 워커 수만큼 질의하지 않게)
         self._known_hosts: dict[str, str] | None = None
         self._check_errors: dict[tuple[str, str], str] = {}
+        # 코디네이터와 맞는지 가르는 두 입력(기준값 · 적용되는 프로브)을 못 구한 마지막 까닭 — 같은
+        # 까닭을 요청마다 적지 않는다. 입력 이름 → (짧은 까닭, 자세한 까닭)
+        self._match_errors: dict[str, tuple[str, str]] = {}
         # 워커 → 등록 · 능력 보고가 보낸 호스트 사실(M5t-a §4.5). 메모리에만 — 재시작하면 다음
         # 보고가 다시 채운다(TD42)
         self._host_facts: dict[str, dict[str, Any]] = {}
@@ -390,7 +393,8 @@ class CapabilitiesMixin:
         부르는 쪽(`worker_spec_for`)이 토큰에서 정한다. 원격 후보에서 빠지는 프리셋(`local_only`)은
         env 와 함께 싣지 않는다(결정 254)."""
         remote = _bare_view("")
-        references = self.local_references()
+        # 기준값을 못 읽으면 그 칸만 null(모름)이다 — 서브는 null 을 「견주지 못함」으로 읽는다
+        references = self._guarded("references", self.local_references) or {}
         return {
             # 워커 프로토콜 판(M5t-b 결정 270) — 새 워커가 등록 **전에** 본다. 없으면 옛 서버다
             "worker_protocol": 2,
@@ -448,11 +452,19 @@ class CapabilitiesMixin:
 
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
-        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다. 세대가
+        지난 보고도 비운다 — 설정을 바꾼 직후 옛 프로브로 잰 값은 새 설정의 기준이 아니다(화면은
+        다시 잴 때까지 잠깐 「비교하지 못함」이다)."""
         if not self._has_local_lanes():
             return {}
         report = self.report_of(LOCAL)
         if report is None:
+            return {}
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 보고의 세대가 아직 같다 — 프로브는 이미 새 설정의
+        # 것이라 옛 값을 기준으로 내줄 수 없다(`_fingerprint_of` 와 같은 규칙)
+        if self._config_settling:  # mutcheck: local-ref-ignores-settling
+            return {}
+        if report.generation != self.generation:  # mutcheck: local-ref-ignores-generation
             return {}
         return {
             name: p.value
@@ -460,6 +472,27 @@ class CapabilitiesMixin:
             # 이어 쓴 값(`stale`: 이번 측정이 시한을 넘겨 앞 값을 잇는 것)과 빈 글은 잰 값이 아니다
             if p.state == cap.PROBE_OK and p.value and not p.stale
         }
+
+    def _guarded(self, what: str, compute: Any) -> Any:
+        """`compute()` 의 값. 실패하면 None 이고 까닭을 한 번 남긴다 — 정보 칸 하나가
+        상태 · 머신 목록 · 워커 명세 문서 전체를 막으면 안 된다. 같은 까닭은 다시 적지 않고,
+        나았다가 다시 깨지면 적는다(`health()` 의 `capacity` 와 같은 방식)."""
+        try:
+            value = compute()
+        except Exception as e:  # noqa: BLE001 — 값은 모름이다
+            from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
+
+            err = (f"coordinator match {what}: {type(e).__name__}", _safe(str(e)))
+            with self._cap_lock:
+                fresh = self._match_errors.get(what) != err
+                self._match_errors[what] = err
+            if fresh:  # mutcheck: match-input-error-swallowed
+                self.record_error(err[0], detail=err[1])  # type: ignore[attr-defined]
+            return None
+        if what in self._match_errors:  # 성공하는 읽기는 잠그지 않는다
+            with self._cap_lock:
+                self._match_errors.pop(what, None)
+        return value
 
     def _applying_probes(self, pool: str) -> frozenset[str]:
         """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`)."""
@@ -478,9 +511,10 @@ class CapabilitiesMixin:
         return self._local_host_key
 
     def measure_capabilities_later(self) -> None:
-        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 연결을 받는
-        루프)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
-        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91)."""
+        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 짧은
+        스레드)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
+        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91). 이 스레드가 연 DB 연결은
+        끝나면 닫는다 — 스레드가 죽어도 연결은 스스로 닫히지 않는다(`Store.close`)."""
 
         def run() -> None:
             try:
@@ -489,6 +523,8 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            finally:
+                self.store.close()  # mutcheck: measure-thread-keeps-connection
 
         threading.Thread(target=run, name="rcm-measure", daemon=True).start()
 
@@ -951,8 +987,14 @@ class CapabilitiesMixin:
         # M8(결정 564): 원격 컴퓨터의 프로브마다 코디네이터와 맞는지 한 낱말. `@local` 자신에게는
         # 키가 없다. 키가 없는 컴퓨터는 더 옛 서버가 준 문서이고 웹은 태그를 그리지 않는다(IN97)
         remote = view.kind != "local"
-        references = self.local_references() if remote else {}
-        applies = self._applying_probes(view.pool) if remote else frozenset()
+        # 두 입력 가운데 하나라도 못 구하면 이 문서의 모든 판정이 모름이다 — 문서는 나간다
+        inputs: tuple[dict[str, str], frozenset[str]] | None = None
+        if remote:
+            refs = self._guarded("references", self.local_references)
+            applying = self._guarded("applicability", lambda: self._applying_probes(view.pool))
+            if refs is not None and applying is not None:
+                inputs = (refs, applying)
+        references, applies = inputs if inputs is not None else ({}, frozenset())
         fp: dict[str, Any]
         if report is None:
             fp = {
@@ -988,6 +1030,8 @@ class CapabilitiesMixin:
                                     cap.PROBE_TIMEOUT if p.stale else p.state,
                                     p.value,
                                 )
+                                if inputs is not None
+                                else cap.MATCH_UNCOMPARED
                             }
                             if remote
                             else {}
