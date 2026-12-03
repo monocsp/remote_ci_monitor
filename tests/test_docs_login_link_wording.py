@@ -22,6 +22,16 @@ def test_login_link_wording_usage_does_not_say_the_installer_prints_the_link():
     assert "아직 이것을 찍어 주는 곳은 없다" in ko
 
 
+def test_login_link_wording_usage_does_not_count_the_writes_without_a_token():
+    # 운영 문서가 수를 지웠으니 사용 안내 둘도 같은 말을 한다
+    en = " ".join((DOCS / "usage.md").read_text(encoding="utf-8").split())
+    ko = " ".join((DOCS / "usage.ko.md").read_text(encoding="utf-8").split())
+    assert "Two writes take no token" not in en
+    assert "A few writes take no token" in en
+    assert "토큰 없이 받는 쓰기도 둘 있다" not in ko
+    assert "토큰 없이 받는 쓰기도 몇 가지 있다" in ko
+
+
 def test_login_link_wording_operating_does_not_count_the_writes_without_a_token():
     text = " ".join((DOCS / "operating.md").read_text(encoding="utf-8").split())
     assert "Two writes take no token" not in text

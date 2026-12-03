@@ -99,21 +99,25 @@ of a key bumps that number and is listed here.
 - **`POST /pair` no longer opens a window for an admin token revoked while the request body was
   in flight.** The server read the token first and the body after it, so a token revoked (or
   replaced under the same name) in between still opened a window. The check now runs where the
-  window is made, against the token the request was authenticated with, and answers 401.
+  window is made, against the token the request was authenticated with (and, for a browser token,
+  its parent), and answers 401.
 - **Overlapping config reloads no longer apply a stale config.** The lock was taken after the
   config file was read, and the SIGHUP handler ran the reload on the main thread, so a second
   signal could finish inside the first and the first then installed the older file. The lock is
-  now taken before the read, and the handler hands the reload to a short thread.
+  now taken before the read, and the handler hands the reload to a short thread. That thread
+  closes its database connection when it ends, and a thread that cannot start is logged instead
+  of stopping the server.
 - **Right after a config change the coordinator no longer hands out a tool version measured under
-  the old config as the reference.** The `@local` report of an older generation is now ignored, so
-  workers see "cannot compare" until the coordinator has measured again.
+  the old config as the reference.** The `@local` report of an older generation, or one read while
+  the new config is being put in place, is now ignored, so workers see "cannot compare" until the
+  coordinator has measured again.
 - **`rcm token list` no longer shows a browser token whose parent was revoked as alive.** Such a
   token already answers 401, but its own row has no revoked date. The `revoked` column now says
   `parent-gone` for it, the same rule the device list already used.
-- **Two docs no longer promise what does not exist.** The usage guide (and its Korean mirror) said
-  the installer prints the `#/token/…` login link, but nothing prints one yet. The operating guide
-  no longer counts the writes that take no token as two: the login-ticket exchange and the
-  nearby-machine knock are more.
+- **The guides no longer promise what does not exist.** The usage guide (and its Korean mirror)
+  said the installer prints the `#/token/…` login link, but nothing prints one yet. The usage
+  guides and the operating guide no longer count the writes that take no token as two: the
+  login-ticket exchange and the nearby-machine knock are more.
 
 ## [0.16.0] - 2026-12-04
 

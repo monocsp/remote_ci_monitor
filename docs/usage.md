@@ -267,9 +267,10 @@ curl http://<build-machine>:8787/api/health
 - **Admin token.** `rcm token add ops --admin` makes a token that can pause and resume the queue,
   cancel any job, read any log and open a pairing window.
 - **What works without a token.** Reading the queue and the shelf, while `read_auth` is `"none"`.
-  Two writes take no token either: `POST /pair/hello`, where the server proves who it is and changes
-  nothing, and `POST /pair/exchange`, which turns a one-time code into a token only inside a window
-  an admin opened with `rcm pair`. More in the [security notes](operating.md#security-notes).
+  A few writes take no token either, for example `POST /pair/hello`, where the server proves who it
+  is and changes nothing, and `POST /pair/exchange`, which turns a one-time code into a token only
+  inside a window an admin opened with `rcm pair`. The full list is in the
+  [security notes](operating.md#security-notes).
 
 ## 3. Your machine
 
