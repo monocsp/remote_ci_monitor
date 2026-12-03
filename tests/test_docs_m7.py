@@ -62,7 +62,7 @@ def test_the_keys_table_and_the_section_name_every_needs_key():
 
 def test_the_example_and_the_template_carry_the_same_needs_block():
     assert needs_block(EXAMPLE) == needs_block(TEMPLATE)
-    assert len(needs_block(EXAMPLE)) == 6
+    assert len(needs_block(EXAMPLE)) == 7
 
 
 def test_uncommenting_the_needs_block_still_loads():
@@ -115,3 +115,28 @@ def test_the_docs_say_when_a_new_path_makes_every_machine_measure_again():
         "measure again at its next heartbeat, at most once per `probe_interval_seconds`; a path "
         "that disappears changes nothing."
     ) in flat
+
+
+def test_the_docs_say_which_checks_need_no_line_and_which_need_one():
+    """4라운드 추가 (a) — 스크립트 · 저장소 · 비밀은 아무것도 안 써도 보고, 운영체제 · 디스크 ·
+    메모리 · GPU 는 `[presets.needs]` 에 쓴 프리셋만 본다(결정 522). 예시 · 설명서 · CHANGELOG 가
+    같은 말이다."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "Scripts, repositories and secrets need no setting" in flat
+    assert "only for a preset that writes them in `[presets.needs]`" in flat
+    assert "Nothing here needs a key" not in flat
+    block = " ".join(" ".join(needs_block(EXAMPLE)).replace("#", " ").split())
+    assert "no line needed" in block and "checked only when you write them here" in block
+    assert needs_block(EXAMPLE) == needs_block(TEMPLATE)
+    log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    assert "Nothing has to be written for it" not in log
+    assert "Scripts, repositories and secrets need no setting" in log
+
+
+def test_the_docs_and_the_changelog_name_the_spec_keys_the_worker_reads():
+    """4라운드 추가 (b) — `GET /worker/spec` 의 프리셋 항목: `paths` · `needs_os` · `role`."""
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    for text in (flat, log):
+        assert "`GET /worker/spec`" in text
+        assert "`paths`, `needs_os` and `role`" in text
