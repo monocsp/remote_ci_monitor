@@ -19331,6 +19331,57 @@ MUTANTS = (
             "test_in95_a_remote_probe_the_pool_does_not_need_is_not_needed_even_when_equal",
         ),
     ),
+    Mutant(
+        # doctor 가 적용 여부를 무시한다 — 이 컴퓨터가 안 받는 프리셋의 도구도 견준다
+        name="m8-doctor-applies-ignored",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        applying = capcore.applying_probes(wanted.values(), version_probe)\n",
+        new="        applying = frozenset(self.probes)\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in139_a_probe_no_preset_of_this_computer_needs_does_not_apply",
+        ),
+    ),
+    Mutant(
+        # 기준값이 null 인 프로브가 「견주지 못함」 목록에서 빠진다
+        name="m8-null-reference-not-listed",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying:\n",
+        new=(
+            "            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying"
+            " and ref is not None:\n"
+        ),
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_the_unknown_list_names_a_missing_reference_and_a_probe_that_failed_here",
+        ),
+    ),
+    Mutant(
+        # 기준값을 모르면 이 컴퓨터의 값을 기준으로 삼아 「같다」 로 센다
+        name="m8-unknown-reference-counts-same",
+        path="src/remote_ci_monitor/doctor.py",
+        old="            ref = refs.get(name) if refs else None\n",
+        new="            ref = (refs.get(name) if refs else None) or entry['value']\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in23_an_unknown_reference_is_never_listed_as_a_difference_or_as_the_same",
+            "tests/test_tool_versions_m8.py::"
+            "test_in63_the_unknown_list_names_a_missing_reference_and_a_probe_that_failed_here",
+        ),
+    ),
+    Mutant(
+        # 「설치할 것」 이 있으면 doctor 가 종료 1 이다
+        name="m8-to-install-changes-exit",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        code = dc.decide_exit(problems, undecided)\n        # 키는 늘 있다",
+        new=(
+            "        code = 1 if self.to_install else dc.decide_exit(problems, undecided)\n"
+            "        # 키는 늘 있다"
+        ),
+        tests=(
+            "tests/test_tool_versions_m8.py::test_in25_the_exit_code_ignores_to_install_and_versions_unknown",
+        ),
+    ),
 )
 
 

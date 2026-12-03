@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import __version__, hostsample, runner
+from remote_ci_monitor.core import capability as capcore
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import jobenv
 from remote_ci_monitor.core import setup as setup_core
@@ -1539,6 +1540,11 @@ class Spec:
     probes: tuple[Any, ...]  # config.Probe
     presets: tuple[SpecPreset, ...]
     hints: dict[str, dict[str, Any]]
+    #: 프로브 이름 → 코디네이터의 기준값(M8). None 은 이 서버가 `reference` 를 아예 싣지 않는다 —
+    #: 옛 서버다. 키는 있는데 값이 null 이면 그 프로브의 기준값만 모르는 것이다
+    references: dict[str, str | None] | None = None
+    #: 도구 이름 → 한 명령으로 맞추는 방법(`dc.tool_methods`)
+    methods: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1679,12 +1685,23 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
             )
         )
     tools = answer.get("tools")
+    # 코디네이터의 기준값(M8) — 어느 프로브도 `reference` 키가 없으면 옛 서버다
+    references: dict[str, str | None] | None = None
+    if raw_probes is not None and (not raw_probes or any("reference" in p for p in raw_probes)):
+        references = {
+            dc.clean_text(p["name"], 64): (
+                dc.clean_text(p["reference"]) if isinstance(p.get("reference"), str) else None
+            )
+            for p in raw_probes
+        }
     return Spec(
         generation=_generation(answer.get("generation")),
         probes=tuple(probes),
         presets=tuple(presets),
         # 설치 안내는 표시만 한다 — 칸이 없으면 안내가 없을 뿐이다
         hints=dc.tool_hints([] if tools is None else tools),
+        references=references,
+        methods=dc.tool_methods([] if tools is None else tools),
     )
 
 
@@ -1709,6 +1726,81 @@ def parse_machines(answer: dict[str, Any]) -> Machines:
             )
         )
     return Machines(_generation(answer.get("generation")), tuple(out))
+
+
+def plan_method(
+    info: Mapping[str, Any] | None,
+    reference: str | None,
+    platform: str,
+    described: frozenset[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """도구 하나를 한 명령으로 맞추는 방법 — `(method, 거절한 까닭)`(M8 §4.4).
+
+    방법이 없으면(`[[tools]]` 에 없음 · 이 OS 의 단계가 없음) `(None, None)` 이다 — 지어내지 않는다.
+    있으면 `{version}` 을 코디네이터의 기준값에서 `version_capture` 로 뽑아 채운다(값은 꼴에 맞아야
+    한다). 채운 단계마다 `config.tool_argv_problem` 으로 **다시 검사한다** — 서버가 거절했어야 할
+    단계가 와도 실행 후보가 되지 않는다. 어긋나면 `(None, 까닭 한 줄)` 이다. 이 함수는 싣기만
+    한다. 돌리는 것은 서브의 관리자가 허락한 뒤의 설치 프로그램이다."""
+    from remote_ci_monitor.config import (
+        TOOL_STEPS_MAX,
+        TOOL_VERSION_RE,
+        VERSION_PLACEHOLDER,
+        _step_text_problem,
+        tool_argv_problem,
+    )
+
+    if info is None:
+        return None, None
+    keys = dc.os_keys(platform)
+    used = next((k for k in keys if info["install_argv"].get(k)), None)
+    if used is None:
+        return None, None
+    steps = info["install_argv"][used]
+    if not 1 <= len(steps) <= TOOL_STEPS_MAX:
+        return None, f"install_argv.{used} must be 1 to {TOOL_STEPS_MAX} steps"
+    dirs_key = next((k for k in keys if info["bin_dirs"].get(k)), None)
+    dirs = info["bin_dirs"][dirs_key] if dirs_key else []
+    texts = [w for s in steps if isinstance(s, list) for w in s if isinstance(w, str)]
+    texts += [d for d in dirs if isinstance(d, str)]
+    version = None
+    if any(VERSION_PLACEHOLDER in t for t in texts):
+        capture = info["version_capture"]
+        if capture is None:
+            return None, "the steps need a version but the tool has no version_capture"
+        if reference is None:
+            return None, "the steps need a version but the coordinator sent no value to read"
+        try:
+            found = re.search(capture, reference)
+        except re.error:
+            return None, "version_capture does not compile"
+        version = found.group(1) if found is not None and found.re.groups == 1 else None
+        if version is None or not TOOL_VERSION_RE.match(version):
+            return None, "the version read from the coordinator's value is not a plain version"
+    fill = (lambda t: t.replace(VERSION_PLACEHOLDER, version)) if version else (lambda t: t)
+    filled = []
+    for n, step in enumerate(steps, 1):
+        if not isinstance(step, list):
+            return None, f"install_argv.{used} step {n} is not a list"
+        step = [fill(w) if isinstance(w, str) else w for w in step]
+        problem = tool_argv_problem(step, described)
+        if problem:
+            return None, f"install_argv.{used} step {n}: {problem}"
+        filled.append(step)
+    bins = []
+    for d in dirs:
+        d = fill(d) if isinstance(d, str) else d
+        problem = (
+            "is not a folder"
+            if not isinstance(d, str)
+            else _step_text_problem(d)
+            or (None if d.startswith(("/", "~/")) else "must be absolute or start with ~/")
+            or ("must not hold .." if ".." in d.split("/") else None)
+        )
+        if problem:
+            return None, f"bin_dirs.{dirs_key} {d!r} {problem}"
+        bins.append(d)
+    admin = used in info["install_admin"]
+    return {"steps": filled, "admin": admin, "bin_dirs": bins}, None
 
 
 #: 라우트 → 모양이 맞은 답을 사실로 바꾸는 함수
@@ -1779,6 +1871,10 @@ class _Run:
         self.unknown: list[str] = []
         #: 모름(unknown)인 프로브 → 그 이유
         self.probe_why: dict[str, str] = {}
+        #: 「설치할 것」 — 이 컴퓨터에 없거나 코디네이터와 버전이 다른 도구(M8). 종료 코드에 안 든다
+        self.to_install: list[dict[str, Any]] = []
+        #: 코디네이터와 견주지 못한 프로브(M8). 종료 코드에 들지 않는다
+        self.versions_unknown: list[dict[str, str]] = []
         #: 어느 프리셋이 git_ref 인지 서버가 다 말하지 않았다(옛 서버 · 모르는 배치)
         self.unsure_git = False
         #: 시스템 서비스의 `User=` 를 이 머신이 모른다 — 그 이유 줄(모르면 None)
@@ -2082,6 +2178,10 @@ class _Run:
             "irreversible_holds": self.holds,
             # 짝짓기(M5t-c §4.6). 키만 더했다(doctor_version 1)
             "pairing": self.pairing,
+            # 한 명령으로 맞추기(M8 §4.4). 종료 코드에 들지 않는 두 목록이고 워커 역할만 채운다.
+            # 키만 더했다(doctor_version 1)
+            "to_install": self.to_install,
+            "versions_unknown": self.versions_unknown,
         }
         return doc
 
@@ -2722,7 +2822,12 @@ class _Run:
             # 지어낸다. 프리셋도 재지 않는다. 판정 못 함은 service_env 가 이미 적었다
             for probe in spec.probes:
                 name = dc.clean_text(probe.name, 64)
-                self.probes[name] = {"state": dc.TOOL_UNKNOWN, "value": None}
+                self.probes[name] = {
+                    "state": dc.TOOL_UNKNOWN,
+                    "value": None,
+                    "reference": (spec.references or {}).get(name),
+                    "applies": None,  # 프리셋도 재지 않았으니 적용 여부를 모른다
+                }
                 self.probe_why[name] = "not run — the service PATH is unknown"
             return
         for raw_name, r in hostsample.run_probes(list(spec.probes), env).items():
@@ -2739,6 +2844,7 @@ class _Run:
             if state == dc.TOOL_UNKNOWN:
                 self.probe_why[name] = "timed out" if r.state == "timeout" else "no answer"
         os_name = "darwin" if PLATFORM.startswith("darwin") else "linux"
+        coming: list[tuple[SpecPreset, dc.PresetRow]] = []
         for p in spec.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = runner.measure_tools(p.requires, job_env)
@@ -2775,10 +2881,75 @@ class _Run:
                     workspace,
                 )
             self.rows.append(row)
+            if row.applies != dc.APPLIES_OTHER_POOL:
+                coming.append((p, row))
         self.judged = True
+        self.version_facts(spec, coming)
         self.git_presets, unsure = git_ref_presets(spec.presets, self.rows)
         self.unknown += unsure
         self.unsure_git = bool(unsure) or any(r.applies == dc.APPLIES_UNKNOWN for r in self.rows)
+
+    def version_facts(self, spec: Spec, coming: list[tuple[SpecPreset, dc.PresetRow]]) -> None:
+        """코디네이터와 버전을 견주고 「설치할 것」 · 「견주지 못함」 을 채운다(M8 §4.4).
+
+        프로브마다 `reference`(코디네이터의 기준값) · `applies`(이 컴퓨터가 받을 프리셋이 그 도구를
+        요구하는가)를 문서에 적고, 낱말 하나는 `core/capability.probe_match` 가 낸다(서버의
+        `/api/machines` 와 같은 함수). 두 목록은 종료 코드에 안 든다 — 판정은 프리셋 행의 몫이다."""
+        from remote_ci_monitor.config import described_programs
+
+        refs = spec.references
+        version_probe = {tool: info["version_probe"] for tool, info in spec.methods.items()}
+        wanted = {p.name: dc._names(p.requires) for p, _row in coming}
+        applying = capcore.applying_probes(wanted.values(), version_probe)
+        states = {
+            dc.TOOL_OK: capcore.PROBE_OK,
+            dc.TOOL_MISSING: capcore.PROBE_MISSING,
+            dc.TOOL_BROKEN: capcore.PROBE_ERROR,
+            dc.TOOL_UNKNOWN: capcore.PROBE_TIMEOUT,
+        }
+        matches: dict[str, str] = {}
+        for name, entry in self.probes.items():
+            ref = refs.get(name) if refs else None
+            entry["reference"], entry["applies"] = ref, name in applying
+            matches[name] = capcore.probe_match(
+                name in applying, ref, states[entry["state"]], entry["value"]
+            )
+            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying:
+                why = "old_server" if refs is None else "no_coordinator_value"
+                if refs is not None and ref is not None:
+                    why = "here_error"
+                self.versions_unknown.append({"probe": name, "why": why})
+        described = described_programs(
+            list(spec.methods), [p.argv[0] for p in spec.probes if p.argv]
+        )
+        found: dict[tuple[str, str], list[str]] = {}
+        for p, row in coming:
+            for m in row.missing:
+                found.setdefault((m["tool"], "missing"), []).append(p.name)
+        gone = {tool for tool, _reason in found}  # 없는 도구는 「다르다」 로 또 올리지 않는다
+        for p, _row in coming:
+            for tool in wanted[p.name]:
+                if tool not in gone and (
+                    matches.get(version_probe.get(tool, tool)) == capcore.MATCH_DIFFERS
+                ):
+                    found.setdefault((tool, "differs"), []).append(p.name)
+        for (tool, reason), presets in found.items():
+            probe = version_probe.get(tool, tool)
+            reference = refs.get(probe) if refs else None
+            method, refused = plan_method(spec.methods.get(tool), reference, PLATFORM, described)
+            got: dict[str, Any] = {
+                "tool": tool,
+                "reason": reason,
+                "presets": [dc.clean_text(n, 64) for n in dict.fromkeys(presets)],
+                "install": dc.install_text(tool, spec.hints, PLATFORM),
+                "docs": (spec.hints.get(tool) or {}).get("docs") or "",
+                "here": self.probes[probe]["value"] if reason == "differs" else None,
+                "coordinator": reference,
+                "method": method,
+            }
+            if refused:
+                got["method_refused"] = refused
+            self.to_install.append(got)
 
     # ── 역할: coordinator · coordinator-worker ──
 

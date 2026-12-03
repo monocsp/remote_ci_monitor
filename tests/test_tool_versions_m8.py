@@ -11,6 +11,7 @@ TOML 로 읽는다. 뒤쪽은 `rcm doctor --role worker`: `test_doctor_cli` 의 
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 import test_server_m5n as m5n
 from remote_ci_monitor import doctor
 from remote_ci_monitor.core import capability as cap
+from test_doctor_cli import LACK, env, preset, script, spec_doc, srv, svcbin, worker  # noqa: F401
 from test_server_m5n import FAKE_TOOL, M5nServer, ok_probe
 
 PY = sys.executable
@@ -66,18 +68,18 @@ def _own_presets(monkeypatch):
 
 
 @pytest.fixture
-def srv(tmp_path):
+def coord(tmp_path):
     s = M5nServer(tmp_path, probes=probes_of(), presets=PRESETS)
     s.app.measure_capabilities()  # `@local` 이 `Flutter 3.47.8` 을 잰다
     yield s
     s.close()
 
 
-def report(s: M5nServer, worker: str, pool: str, value: Any = None, **probe: Any) -> None:
-    """서브 하나가 등록하고 `xc` 를 보고한다. `probe` 로 상태를 통째로 준다."""
-    body = probe or ok_probe(value)
-    gen = s.generation(worker, pool=pool)
-    status, doc = s.report(worker, gen, probes={PROBE: body})
+def report(s: M5nServer, who: str, pool: str, value: Any = None, **state: Any) -> None:
+    """서브 하나가 등록하고 `xc` 를 보고한다. `state` 로 상태를 통째로 준다."""
+    body = state or ok_probe(value)
+    gen = s.generation(who, pool=pool)
+    status, doc = s.report(who, gen, probes={PROBE: body})
     assert status == 200, doc
 
 
@@ -88,10 +90,10 @@ def machine(s: M5nServer, name: str) -> dict[str, Any]:
 # ── IN16 · IN17 · 명세의 새 키 ────────────────────────────────────────────────
 
 
-def test_in16_the_reference_is_the_coordinators_own_local_value_not_a_workers(srv):
+def test_in16_the_reference_is_the_coordinators_own_local_value_not_a_workers(coord):
     # IN16 — 원격 W 가 3.41.9 를 보고해도 기준값은 `@local` 의 3.47.8 이다
-    report(srv, "build-02", "mac2", "Flutter 3.41.9")
-    status, spec = srv.spec("build-02")
+    report(coord, "build-02", "mac2", "Flutter 3.41.9")
+    status, spec = coord.spec("build-02")
     assert status == 200, spec
     assert spec["probes"] == [
         {
@@ -128,9 +130,9 @@ def test_in17_a_coordinator_without_local_lanes_has_no_reference(tmp_path, monke
         s.close()
 
 
-def test_in16_the_spec_tools_carry_the_new_keys_and_the_top_level_stays(srv):
-    srv.generation("build-02", pool="mac2")
-    spec = srv.spec("build-02")[1]
+def test_in16_the_spec_tools_carry_the_new_keys_and_the_top_level_stays(coord):
+    coord.generation("build-02", pool="mac2")
+    spec = coord.spec("build-02")[1]
     assert set(spec) == {
         "generation",
         "probe_interval_seconds",
@@ -168,9 +170,9 @@ def test_in16_the_spec_tools_carry_the_new_keys_and_the_top_level_stays(srv):
 # ── IN18 · 옛 doctor 파서가 새 명세를 읽는다 ─────────────────────────────────
 
 
-def test_in18_the_doctor_reads_a_spec_with_the_new_keys_without_complaint(srv):
-    report(srv, "build-02", "mac2", REF)
-    spec = srv.spec("build-02")[1]
+def test_in18_the_doctor_reads_a_spec_with_the_new_keys_without_complaint(coord):
+    report(coord, "build-02", "mac2", REF)
+    spec = coord.spec("build-02")[1]
     assert spec["probes"][0]["reference"] == REF and spec["tools"][0]["install_argv"]
     assert doctor.shape_problem(spec, doctor.ANSWER_SHAPES["/worker/spec"]) is None
     parsed = doctor.parse_spec(spec)
@@ -198,9 +200,9 @@ def five_machines(s: M5nServer) -> None:
     report(s, "mbp", "default", "Flutter 3.41.9")  # E 이 풀에는 `xc` 가 필요 없다
 
 
-def test_in95_each_machine_gets_one_of_five_words(srv):
-    five_machines(srv)
-    got = {n: machine(srv, n)["fingerprint"]["probes"][PROBE] for n in srv.machines()}
+def test_in95_each_machine_gets_one_of_five_words(coord):
+    five_machines(coord)
+    got = {n: machine(coord, n)["fingerprint"]["probes"][PROBE] for n in coord.machines()}
     assert LOCAL in got and "coordinator_match" not in got[LOCAL]  # `@local` 자신은 키가 없다
     assert {n: p["coordinator_match"] for n, p in got.items() if n != LOCAL} == {
         "build-02": "same",
@@ -260,12 +262,319 @@ def test_in95_the_match_is_the_pure_function_of_the_core():
 # ── 막은 시험의 짝: 서버를 한 번 더 부르는 곳 ─────────────────────────────────
 
 
-def test_in95_a_remote_probe_the_pool_does_not_need_is_not_needed_even_when_equal(srv):
-    report(srv, "mbp", "default", REF)
-    assert machine(srv, "mbp")["fingerprint"]["probes"][PROBE]["coordinator_match"] == "not_needed"
+def test_in95_a_remote_probe_the_pool_does_not_need_is_not_needed_even_when_equal(coord):
+    report(coord, "mbp", "default", REF)
+    assert (
+        machine(coord, "mbp")["fingerprint"]["probes"][PROBE]["coordinator_match"] == "not_needed"
+    )
 
 
-def test_in95_the_machine_row_keys_are_the_same_with_the_new_word(srv):
-    report(srv, "build-02", "mac2", REF)
-    row = machine(srv, "build-02")
+def test_in95_the_machine_row_keys_are_the_same_with_the_new_word(coord):
+    report(coord, "build-02", "mac2", REF)
+    row = machine(coord, "build-02")
     assert set(row["fingerprint"]) == {"hash", "measured_at", "stale", "changed_at", "probes"}
+
+
+# ══ 서브: `rcm doctor --role worker` 의 새 칸 ═══════════════════════════════════
+#
+# 가짜 서버(`FakeRcm`)가 손으로 쓴 명세를 준다. 서비스 PATH 의 폴더(`svcbin`)에 도구와 프로브의
+# 프로그램을 두고 `PLATFORM` 을 바꿔 OS 갈래를 본다. 도구를 실제로 설치하지 않는다 — doctor 는
+# 방법을 **싣기만** 한다(실행은 PR4).
+
+LACK2 = "rcm-m8-lack2"
+
+
+def tool(name: str, **kw: Any) -> dict[str, Any]:
+    """`/worker/spec` 의 `tools[]` 한 칸 — 새 키가 모두 있는 꼴(`capabilities.worker_spec`)."""
+    return {
+        "name": name,
+        "docs": kw.pop("docs", ""),
+        "install": kw.pop("install", {}),
+        "install_argv": kw.pop("install_argv", {}),
+        "install_admin": kw.pop("install_admin", []),
+        "version_probe": kw.pop("version_probe", name),
+        "version_capture": kw.pop("version_capture", None),
+        "bin_dirs": kw.pop("bin_dirs", {}),
+        **kw,
+    }
+
+
+def probe(name: str, program: Path, reference: Any = "absent") -> dict[str, Any]:
+    out: dict[str, Any] = {"name": name, "argv": [str(program)], "timeout_seconds": 5}
+    if reference != "absent":
+        out["reference"] = reference
+    return out
+
+
+def item(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(i for i in doc["to_install"] if i["tool"] == name)
+
+
+def versions(doc: dict[str, Any]) -> dict[str, str]:
+    return {u["probe"]: u["why"] for u in doc["versions_unknown"]}
+
+
+class Sub:
+    """서브 하나 — 명세를 정하고 진단을 돈다."""
+
+    def __init__(self, runner: Any, fake: Any, bins: Path):
+        self.worker, self.fake, self.svcbin = runner, fake, bins
+
+    def spec(self, *presets: dict[str, Any], probes=(), tools=()) -> None:
+        self.fake.route(
+            "GET", "/worker/spec", spec_doc(*presets, probes=list(probes), tools=list(tools))
+        )
+
+    def tool(self, name: str, output: str | None = "td 1.0") -> Path:
+        """서비스 PATH 에 있는 프로그램 — `output` 이 None 이면 exit 1 이다."""
+        body = f"echo '{output}'" if output is not None else "exit 1"
+        return script(self.svcbin / name, body)
+
+    def run(self, capsys):
+        return self.worker(capsys)
+
+
+@pytest.fixture
+def sub(request, monkeypatch):
+    """`test_doctor_cli` 의 고정물(`worker` · `srv` · `svcbin`)을 이름으로 불러 쓴다."""
+    monkeypatch.setattr(doctor, "PLATFORM", "darwin")
+    get = request.getfixturevalue
+    return Sub(get("worker"), get("srv"), get("svcbin"))
+
+
+def test_in19_missing_tools_are_listed_with_the_text_and_the_steps_of_the_config(sub, capsys):
+    steps = {"darwin": [["brew", "install", "lack"], ["lack", "use", "{version}"]]}
+    sub.spec(
+        preset("lint", requires=(LACK, LACK2)),
+        # 도구가 없으니 그 프로브도 이 컴퓨터에 없다
+        probes=[probe("lack", sub.svcbin / "rcm-m8-no-lack", reference="Lack 4.5.6")],
+        tools=[
+            tool(
+                LACK,
+                docs="https://example.invalid/lack",
+                install={"darwin": "brew install lack, then lack use <version>"},
+                install_argv=steps,
+                version_probe="lack",
+                version_capture="Lack ([0-9.]+)",
+                bin_dirs={"darwin": ["~/lack/{version}/bin"]},
+            ),
+            tool(
+                LACK2,
+                install={"darwin": "brew install lack2"},
+                install_argv={"darwin": [["brew", "install", "lack2"]]},
+            ),
+        ],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 1, doc  # 빠진 도구가 있는 풀 프리셋은 지금처럼 종료 1 이다
+    assert [(i["tool"], i["reason"]) for i in doc["to_install"]] == [
+        (LACK, "missing"),
+        (LACK2, "missing"),
+    ]
+    first = item(doc, LACK)
+    assert first["presets"] == ["lint"]
+    assert first["install"] == "brew install lack, then lack use <version>"
+    assert first["docs"] == "https://example.invalid/lack"
+    assert first["coordinator"] == "Lack 4.5.6" and first["here"] is None
+    assert first["method"] == {
+        "steps": [["brew", "install", "lack"], ["lack", "use", "4.5.6"]],
+        "admin": False,
+        "bin_dirs": ["~/lack/4.5.6/bin"],
+    }
+    assert item(doc, LACK2)["method"]["steps"] == [["brew", "install", "lack2"]]
+
+
+def test_in20_a_tool_without_a_way_for_this_os_is_listed_without_inventing_one(sub, capsys):
+    sub.spec(
+        preset("lint", requires=(LACK, LACK2)),
+        tools=[tool(LACK, install_argv={"linux": [["apt-get", "install", "lack"]]})],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 1, doc
+    # LACK: 다른 OS 의 단계뿐이다 · LACK2: `[[tools]]` 에 없다 — 둘 다 방법이 null 이다
+    for name in (LACK, LACK2):
+        got = item(doc, name)
+        assert got["reason"] == "missing" and got["method"] is None and got["install"] is None
+        assert "method_refused" not in got
+
+
+def test_in21_a_windows_worker_takes_only_the_any_key(sub, monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "PLATFORM", "win32")
+    sub.spec(
+        preset("lint", requires=(LACK, LACK2)),
+        tools=[
+            tool(
+                LACK,
+                install={"darwin": "brew install lack"},
+                install_argv={"darwin": [["brew", "install", "lack"]]},
+            ),
+            tool(
+                LACK2,
+                install={"any": "see the docs"},
+                install_argv={"any": [["lack2-setup", "--yes"]]},
+            ),
+        ],
+    )
+    code, doc = sub.run(capsys)
+    assert doc["to_install"], (code, doc)
+    got = item(doc, LACK)
+    assert got["install"] is None and got["method"] is None
+    other = item(doc, LACK2)
+    assert other["install"] == "see the docs"
+    assert other["method"] == {"steps": [["lack2-setup", "--yes"]], "admin": False, "bin_dirs": []}
+
+
+def test_in22_a_differing_version_is_listed_with_both_values_by_version_probe(sub, capsys):
+    # 도구 `rcm-m8-xcodebuild` 와 프로브 `xcode` 는 이름이 다르다 — `version_probe` 가 잇는다
+    sub.tool("rcm-m8-xcodebuild")
+    sub.spec(
+        preset("build", requires=("rcm-m8-xcodebuild",)),
+        probes=[probe("xcode", sub.tool("rcm-m8-xc-probe", "Xcode 26.5"), reference="Xcode 27.2")],
+        tools=[tool("rcm-m8-xcodebuild", version_probe="xcode")],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 0, doc
+    (got,) = doc["to_install"]
+    assert (got["tool"], got["reason"], got["presets"]) == (
+        "rcm-m8-xcodebuild",
+        "differs",
+        ["build"],
+    )
+    assert (got["here"], got["coordinator"]) == ("Xcode 26.5", "Xcode 27.2")
+    assert got["method"] is None  # 한 명령으로 맞출 수 없는 도구다 — 사람이 맞춘다
+    assert doc["probes"]["xcode"]["reference"] == "Xcode 27.2"
+    assert doc["probes"]["xcode"]["applies"] is True
+
+
+def test_in23_an_unknown_reference_is_never_listed_as_a_difference_or_as_the_same(sub, capsys):
+    sub.tool("rcm-m8-tool")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[probe("ver", sub.tool("rcm-m8-ver"), reference=None)],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 0, doc
+    assert doc["to_install"] == []
+    assert versions(doc) == {"ver": "no_coordinator_value"}
+    assert doc["probes"]["ver"]["reference"] is None
+
+
+def test_in24_a_spec_without_references_is_an_older_server(sub, capsys):
+    sub.tool("rcm-m8-tool")
+    sub.tool("rcm-m8-tool2")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool", "rcm-m8-tool2")),
+        probes=[
+            probe("one", sub.tool("rcm-m8-one")),  # `reference` 키가 아예 없다
+            probe("two", sub.tool("rcm-m8-two")),
+        ],
+        tools=[tool("rcm-m8-tool", version_probe="one"), tool("rcm-m8-tool2", version_probe="two")],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 0, doc
+    assert versions(doc) == {"one": "old_server", "two": "old_server"}
+    assert doc["to_install"] == []
+
+
+def test_in25_the_exit_code_ignores_to_install_and_versions_unknown(sub, capsys):
+    sub.tool("rcm-m8-tool")
+
+    def run(reference: Any):
+        sub.spec(
+            preset("build", requires=("rcm-m8-tool",)),
+            probes=[probe("ver", sub.tool("rcm-m8-ver", "td 1.0"), reference=reference)],
+            tools=[tool("rcm-m8-tool", version_probe="ver")],
+        )
+        return sub.run(capsys)
+
+    same = run("td 1.0")
+    assert same[1]["to_install"] == [] and same[1]["versions_unknown"] == []
+    differs = run("td 2.0")
+    assert [i["reason"] for i in differs[1]["to_install"]] == ["differs"]
+    unknown = run(None)
+    assert [u["why"] for u in unknown[1]["versions_unknown"]] == ["no_coordinator_value"]
+    assert same[0] == differs[0] == unknown[0] == 0
+    assert same[1]["summary"] == differs[1]["summary"] == unknown[1]["summary"]
+    assert same[1]["problems"] == differs[1]["problems"] == unknown[1]["problems"] == []
+    assert same[1]["undecided"] == differs[1]["undecided"] == unknown[1]["undecided"] == []
+
+
+def test_in63_the_unknown_list_names_a_missing_reference_and_a_probe_that_failed_here(sub, capsys):
+    for n in ("a", "b", "c"):
+        sub.tool(f"rcm-m8-t{n}")
+    sub.spec(
+        preset("build", requires=("rcm-m8-ta", "rcm-m8-tb", "rcm-m8-tc")),
+        probes=[
+            probe("pa", sub.tool("rcm-m8-pa", "td 1.0"), reference=None),
+            probe("pb", sub.tool("rcm-m8-pb", None), reference="td 1.0"),
+            probe("pc", sub.tool("rcm-m8-pc", "td 1.0"), reference="td 1.0"),
+        ],
+        tools=[
+            tool("rcm-m8-ta", version_probe="pa"),
+            tool("rcm-m8-tb", version_probe="pb"),
+            tool("rcm-m8-tc", version_probe="pc"),
+        ],
+    )
+    _code, doc = sub.run(capsys)
+    assert versions(doc) == {"pa": "no_coordinator_value", "pb": "here_error"}
+    assert doc["to_install"] == []  # 같은 것 · 못 견준 것은 설치 목록이 아니다
+
+
+def test_in139_a_probe_no_preset_of_this_computer_needs_does_not_apply(sub, monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "PLATFORM", "linux")
+    sub.tool("rcm-m8-java")
+    sub.spec(
+        preset("build", requires=("rcm-m8-java",)),  # 이 서브의 풀은 java 만 요구한다
+        probes=[
+            probe("xcode", sub.svcbin / "rcm-m8-no-xcode", reference="Xcode 27.2"),
+            probe("cocoapods", sub.svcbin / "rcm-m8-no-pod", reference="1.16.2"),
+            probe("java", sub.tool("rcm-m8-jp", "openjdk 17"), reference="openjdk 17"),
+        ],
+        tools=[
+            tool("rcm-m8-xcodebuild", version_probe="xcode"),
+            tool("rcm-m8-pod", version_probe="cocoapods"),
+            tool("rcm-m8-java", version_probe="java"),
+        ],
+    )
+    code, doc = sub.run(capsys)
+    assert code == 0, doc
+    assert {n: p["applies"] for n, p in doc["probes"].items()} == {
+        "xcode": False,
+        "cocoapods": False,
+        "java": True,
+    }
+    assert doc["to_install"] == [] and doc["versions_unknown"] == []
+
+
+def test_in140_a_probe_that_fails_on_this_computer_is_a_here_error_not_a_match(sub, capsys):
+    sub.tool("rcm-m8-tool")
+    sub.spec(
+        preset("build", requires=("rcm-m8-tool",)),
+        probes=[probe("ver", sub.tool("rcm-m8-ver", None), reference="td 1.0")],
+        tools=[tool("rcm-m8-tool", version_probe="ver")],
+    )
+    _code, doc = sub.run(capsys)
+    assert versions(doc) == {"ver": "here_error"}
+    assert doc["to_install"] == []
+    assert doc["probes"]["ver"]["state"] == "broken"
+
+
+def test_in19_a_filled_step_is_checked_again_and_a_refused_one_is_named(sub, capsys):
+    # 서브는 받은 단계를 `{version}` 을 채운 뒤 다시 검사한다(약속 E · IN114) — 서버가 거절했어야 할
+    # 단계가 와도 실행 후보가 되지 않는다
+    steps = {"darwin": [["sudo", "brew", "install", "lack"]]}
+    sub.spec(preset("lint", requires=(LACK,)), tools=[tool(LACK, install_argv=steps)])
+    _code, doc = sub.run(capsys)
+    got = item(doc, LACK)
+    assert got["method"] is None and "sudo" in got["method_refused"]
+    # 채운 값이 꼴에 안 맞으면(맨 앞의 `-`) 실행하지 않고 까닭을 댄다
+    steps = {"darwin": [["brew", "install", "lack@{version}"]]}
+    sub.spec(
+        preset("lint", requires=(LACK,)),
+        probes=[probe("lack", sub.tool("rcm-m8-probe"), reference="Lack -rf")],
+        tools=[tool(LACK, install_argv=steps, version_probe="lack", version_capture="Lack (.+)")],
+    )
+    _code, doc = sub.run(capsys)
+    got = item(doc, LACK)
+    assert got["method"] is None and "version" in got["method_refused"]

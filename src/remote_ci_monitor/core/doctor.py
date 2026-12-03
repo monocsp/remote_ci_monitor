@@ -222,6 +222,62 @@ def hint_for(tool: str, hints: Mapping[str, Any], os_name: str) -> tuple[str, st
     return str(install.get(os_name) or install.get("any") or ""), str(item.get("docs") or "")
 
 
+def install_os_key(platform: str) -> str | None:
+    """이 컴퓨터가 `[[tools]]` 의 어느 OS 키를 읽나. macOS 는 `darwin`, Linux 는 `linux`, 그 밖
+    (Windows)은 없다 — `any` 만 받는다(M5y 결정 470). 「설치할 것」 목록이 쓴다."""
+    if platform.startswith("darwin"):
+        return "darwin"
+    if platform.startswith("linux"):
+        return "linux"
+    return None
+
+
+def os_keys(platform: str) -> list[str]:
+    """OS 키를 찾는 차례 — 이 OS 의 키, 그다음 `any`."""
+    key = install_os_key(platform)
+    return [*([key] if key else []), "any"]
+
+
+def install_text(tool: str, hints: Mapping[str, Any], platform: str) -> str | None:
+    """「설치할 것」에 싣는 사람용 문구 — 이 OS 의 것, 없으면 `any`. 없으면 None(지어내지 않음)."""
+    install = (hints.get(tool) or {}).get("install") or {}
+    for key in os_keys(platform):
+        if install.get(key):
+            return str(install[key])
+    return None
+
+
+def tool_methods(raw: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """`/worker/spec` 의 `tools` 에서 M8 이 더한 키만 — 이름 → 한 명령으로 맞추는 방법. 칸이 없거나
+    모양이 틀리면 그 칸은 비어 있다(옛 서버 · 틀린 문서는 방법이 없을 뿐이다). 단계의 내용은
+    여기서 보지 않는다 — 쓰기 전에 `config.tool_argv_problem` 이 다시 본다."""
+    out: dict[str, dict[str, Any]] = {}
+    for item in raw:
+        name = clean_text(item["name"], 64)
+        argv, admin, bins = (
+            item.get("install_argv"),
+            item.get("install_admin"),
+            item.get("bin_dirs"),
+        )
+        probe, capture = item.get("version_probe"), item.get("version_capture")
+        out[name] = {
+            "install_argv": (
+                {str(k): v for k, v in argv.items() if isinstance(v, list)}
+                if isinstance(argv, Mapping)
+                else {}
+            ),
+            "install_admin": [str(k) for k in admin] if isinstance(admin, list) else [],
+            "version_probe": clean_text(probe, 64) if isinstance(probe, str) and probe else name,
+            "version_capture": capture if isinstance(capture, str) and capture else None,
+            "bin_dirs": (
+                {str(k): v for k, v in bins.items() if isinstance(v, list)}
+                if isinstance(bins, Mapping)
+                else {}
+            ),
+        }
+    return out
+
+
 @dataclass
 class PresetRow:
     name: str
