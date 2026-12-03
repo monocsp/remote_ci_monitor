@@ -1666,6 +1666,9 @@ class RemoteWorker:
         self._host: dict[str, Any] | None = None  # 호스트 사실 — 처음 쓸 때 한 번 잰다
         self.once = once
         self.stopping = threading.Event()
+        # 멈춘 뒤 레인이 잡을 마무리하는 동안 감시 고리가 쉬는 자리 — 켜지지 않는 사건이라 정해진
+        # 시간을 다 기다린다. `stopping.wait` 는 켜진 뒤 바로 돌아와 고리가 CPU 를 다 썼다
+        self._idle_wait: Callable[[float], bool] = threading.Event().wait
         self.paused = False
         self.cancel_requested: set[int] = set()
         self.running: dict[int, int] = {}  # job_id → lane
@@ -3915,7 +3918,10 @@ class RemoteWorker:
                     break
                 if self.finishing is not None:
                     self._say_finishing()
-                self.stopping.wait(0.2)
+                if self.stopping.is_set():
+                    self._idle_wait(0.2)  # mutcheck: stop-loop-spins-after-stopping
+                else:
+                    self.stopping.wait(0.2)
         finally:
             # 드레인이 끝났으면 여기서 처음 켠다 — 레인은 이미 잡 없이 기다리고 있다(§3.3 의 4)
             self.stopping.set()

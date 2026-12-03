@@ -5784,6 +5784,17 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
     def reload_config(self, *, dry_run: bool = False) -> dict[str, Any]:
         """설정 파일을 다시 읽어 **프리셋과 저장소만** 갈아 끼운다(M5m). 재시작이 아니다.
 
+        reload 끼리는 겹치지 않는다 — 잠금을 **파일을 읽기 앞에서** 쥔다. 읽은 뒤에 쥐면 먼저 읽은
+        reload 가 다른 reload 가 꽂고 간 뒤에 자기 옛 설정을 꽂고, 안쪽이 `_config_settling` 을
+        먼저 풀어 바깥쪽이 꽂는 사이의 틈이 열린다. 재진입 잠금이라 같은 스레드의 안쪽 호출
+        (꽂는 구간)은 기다리지 않고 지나간다.
+        """
+        with self._reload_lock:  # mutcheck: reload-lock-after-the-read
+            return self._reload_config(dry_run=dry_run)
+
+    def _reload_config(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """`reload_config` 의 본체.
+
         `dry_run=True`(M5o 결정 124)는 같은 로드 · 같은 거절을 돌리고 **대입만 하지 않는다** —
         무엇이 바뀔지(바뀐 프리셋마다 키 **이름**)를 돌려주고 끝난다. 세대도 안 올리고 다시 재지도
         않는다. `include` 로 들인 파일도 같이 다시 읽는다(결정 121).
@@ -5866,7 +5877,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 새 설정을 꽂고 세대를 올리기 전의 틈에는 재사용이 어느 보고가 지금 설정의 것인지 모른다
         # (`_fingerprint_of` 가 모름으로 답한다). 중간에 예외가 나도 풀린다
         # 꽂는 구간은 reload 끼리 겹치지 않게 잠근다 — 한쪽이 표지를 풀 때 다른 쪽이 꽂는 중이면
-        # 틈이 열린다. 재진입 잠금이라 SIGHUP 처리기가 같은 스레드에서 겹쳐 들어와도 서지 않는다
+        # 틈이 열린다. 바깥(`reload_config`)이 이미 쥐고 있어 여기서는 같은 스레드의 재진입이다
         with self._reload_lock:
             self._config_settling = True
             try:
@@ -6624,7 +6635,7 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                     self._send_json(200, self.app.pair_list())
                     return
                 body = self._pair_body("the pairing request is not JSON", "bad_pair_admin_request")
-                self._send_json(201, self.app.pair_open(body, t.name, port))
+                self._send_json(201, self.app.pair_open(body, t.name, port, opener_sha=t.sha256))
                 return
             if path == "/pair/cancel":
                 self._only(method, "POST")
@@ -7581,12 +7592,9 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
         app.log(f"signal {signum}: shutting down")
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
-    def _reload(signum: int, _frame: Any) -> None:
-        """SIGHUP — 같은 머신에서 `kill -HUP` 또는 `launchctl kill -HUP` 으로.
-
-        거절도 사고도 서버를 멈추지 않는다. 신호로 들어온 길에는 돌려줄 상대가 없으니
-        로그가 답이다 — 그래서 거절 사유도 그대로 찍는다.
-        """
+    def _reload_now(signum: int) -> None:
+        """거절도 사고도 서버를 멈추지 않는다. 신호로 들어온 길에는 돌려줄 상대가 없으니
+        로그가 답이다 — 그래서 거절 사유도 그대로 찍는다."""
         try:
             app.log(f"signal {signum}: reloading the config")
             app.reload_config()
@@ -7594,6 +7602,25 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
             app.log(f"reload refused: {e.message}")
         except Exception as e:  # noqa: BLE001 — 다시 읽기 실패가 서버를 내려서는 안 된다
             app.log(f"reload failed: {_safe(_error_text(e))}")
+        finally:
+            # 이 스레드가 연 DB 연결은 스레드가 죽어도 스스로 닫히지 않는다 — 신호마다 하나씩 쌓인다
+            store.close()  # mutcheck: sighup-thread-keeps-connection
+
+    def _reload(signum: int, _frame: Any) -> None:
+        """SIGHUP — 같은 머신에서 `kill -HUP` 또는 `launchctl kill -HUP` 으로.
+
+        처리기는 주 스레드에서 도는 중에 또 신호를 받을 수 있다. 거기서 reload 를 바로 돌면 안쪽이
+        바깥쪽의 설정 읽기 · 꽂기 사이에 끼므로, 짧은 스레드에 맡기고 곧 돌아온다. 스레드끼리는
+        `reload_config` 의 잠금이 차례를 세운다.
+        """
+        try:
+            threading.Thread(
+                target=_reload_now, args=(signum,), name="rcm-sighup-reload", daemon=True
+            ).start()  # mutcheck: sighup-reload-runs-inline
+        except Exception as e:  # noqa: BLE001  # mutcheck: sighup-start-failure-escapes
+            # 스레드를 못 만들어도(자원 부족) 처리기는 주 스레드 밖으로 오류를 내보내지 않는다 —
+            # 내보내면 `serve_forever` 가 끝난다. 이 신호의 reload 는 하지 못한 채 로그만 남긴다
+            app.log(f"reload not started: {_safe(_error_text(e))}")
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)

@@ -267,9 +267,10 @@ curl http://<build-machine>:8787/api/health
 - **Admin token.** `rcm token add ops --admin` makes a token that can pause and resume the queue,
   cancel any job, read any log and open a pairing window.
 - **What works without a token.** Reading the queue and the shelf, while `read_auth` is `"none"`.
-  Two writes take no token either: `POST /pair/hello`, where the server proves who it is and changes
-  nothing, and `POST /pair/exchange`, which turns a one-time code into a token only inside a window
-  an admin opened with `rcm pair`. More in the [security notes](operating.md#security-notes).
+  A few writes take no token either, for example `POST /pair/hello`, where the server proves who it
+  is and changes nothing, and `POST /pair/exchange`, which turns a one-time code into a token only
+  inside a window an admin opened with `rcm pair`. More of them are in the
+  [security notes](operating.md#security-notes).
 
 ## 3. Your machine
 
@@ -997,9 +998,9 @@ matches, the line says so, and the numbers are the server's own, labelled with t
    lists what runs on that computer, and a line says that a token adds the jobs you submitted.
 4. **Host pressure** always names its owner (`Host pressure · build-01 · sampled 3s ago`). A computer
    with no sample yet, or one that is disconnected, says so; it never borrows the server's numbers.
-5. A `#/token/…` login link (the one the installer prints for opening the page on this computer) is
+5. A `#/token/…` login link (a link for opening the page on this computer; nothing prints one yet) is
    wiped from the address bar the moment the page opens. The page is ready to swap its one-use ticket
-   for this computer's token; the installer's link will use that.
+   for this computer's token; a link printed later will use that.
 
 A server with no remote workers looks exactly as before.
 

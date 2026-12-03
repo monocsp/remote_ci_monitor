@@ -452,11 +452,19 @@ class CapabilitiesMixin:
 
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
-        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다. 세대가
+        지난 보고도 비운다 — 설정을 바꾼 직후 옛 프로브로 잰 값은 새 설정의 기준이 아니다(화면은
+        다시 잴 때까지 잠깐 「비교하지 못함」이다)."""
         if not self._has_local_lanes():
             return {}
         report = self.report_of(LOCAL)
         if report is None:
+            return {}
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 보고의 세대가 아직 같다 — 프로브는 이미 새 설정의
+        # 것이라 옛 값을 기준으로 내줄 수 없다(`_fingerprint_of` 와 같은 규칙)
+        if self._config_settling:  # mutcheck: local-ref-ignores-settling
+            return {}
+        if report.generation != self.generation:  # mutcheck: local-ref-ignores-generation
             return {}
         return {
             name: p.value
@@ -503,9 +511,10 @@ class CapabilitiesMixin:
         return self._local_host_key
 
     def measure_capabilities_later(self) -> None:
-        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 연결을 받는
-        루프)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
-        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91)."""
+        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 짧은
+        스레드)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
+        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91). 이 스레드가 연 DB 연결은
+        끝나면 닫는다 — 스레드가 죽어도 연결은 스스로 닫히지 않는다(`Store.close`)."""
 
         def run() -> None:
             try:
@@ -514,6 +523,8 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            finally:
+                self.store.close()  # mutcheck: measure-thread-keeps-connection
 
         threading.Thread(target=run, name="rcm-measure", daemon=True).start()
 
