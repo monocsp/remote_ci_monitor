@@ -1775,7 +1775,8 @@ def plan_method(
         bad = version_capture_problem(capture)
         if bad:  # 서버의 말만 믿지 않는다 — 서브가 받은 값도 같은 함수로 본다
             return None, bad
-        found = re.search(capture, reference)
+        # 프로브 값은 최대 120 자다 — 앞 120 자만 훑어 검색 비용에 상한을 둔다
+        found = re.search(capture, reference[: capcore.PROBE_VALUE_MAX])
         version = found.group(1) if found is not None and found.re.groups == 1 else None
         if version is None or not TOOL_VERSION_RE.match(version):
             return None, "the version read from the coordinator's value is not a plain version"

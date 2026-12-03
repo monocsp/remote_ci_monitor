@@ -157,7 +157,9 @@ def normalize_probe_output(
             lines.append(line)
         if len(lines) >= PROBE_LINES:
             break
-    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX])
+    # 자른 뒤에도 다듬는다: 120 번째 글자가 빈칸이면 같은 출력이 코디네이터와 워커에서 끝의 빈칸
+    # 하나로 갈려 `differs` 가 된다(서버는 워커의 값을 다시 다듬는다)
+    return ProbeResult(PROBE_OK, " · ".join(lines)[:PROBE_VALUE_MAX].strip())
 
 
 def strip_control(text: str) -> str:

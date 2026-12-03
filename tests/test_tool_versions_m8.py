@@ -806,3 +806,50 @@ def test_in140_a_value_a_worker_sends_is_trimmed_and_cleaned_again_by_the_server
     got = _probe_from_json("xc", {"state": "ok", "value": " ​ Flutter 3.47.8 ﻿ "})
     assert got.value == "Flutter 3.47.8"
     assert _probe_from_json("xc", {"state": "ok", "value": "​ ﻿"}).value == ""
+
+
+# ══ 격리 검토 4라운드(batch-5) ═══════════════════════════════════════════════════════════════════
+
+
+def test_in95_a_cut_at_120_characters_is_trimmed_so_the_same_output_reads_same(tmp_path):
+    # Opus H1: 120 번째 글자가 빈칸이면 코디네이터는 끝의 빈칸을 남기고 워커는 서버가 다듬어
+    # 같은 출력이 `differs` 였다. 자른 뒤에도 다듬는다
+    text = "a" * 119 + " tail"  # 한 줄 124 자 — 120 자에서 자르면 119 자 뒤의 빈칸에서 끝난다
+    probes = f'[[probes]]\nname = "{PROBE}"\nargv = ["{PY}", "-c", "print({text!r})"]\n'
+    s = M5nServer(tmp_path, probes=probes, presets=PRESETS)
+    try:
+        s.app.measure_capabilities()
+        local = machine(s, "@local")["fingerprint"]["probes"][PROBE]["value"]
+        assert local == "a" * 119
+        # 같은 출력을 워커가 정규화해 보낸다(같은 함수, 같은 규칙)
+        sent = cap.normalize_probe_output(text + "\n", 0).value
+        assert sent == local
+        report(s, "build-02", "mac2", sent)
+        assert machine(s, "build-02")["fingerprint"]["probes"][PROBE]["coordinator_match"] == "same"
+    finally:
+        s.close()
+
+
+def test_in95_normalize_trims_after_the_cut():
+    got = cap.normalize_probe_output("a" * 119 + " tail\n", 0)
+    assert got.value == "a" * 119
+    two = cap.normalize_probe_output("b" * 60 + "\n" + "c" * 80 + "\n", 0)
+    assert two.value is not None and len(two.value) <= 120 and not two.value.endswith(" ")
+
+
+def test_in91_the_version_is_searched_in_the_first_120_characters_only(sub):
+    # Opus H3: 값은 최대 120 자다 — 서브는 기준값의 앞 120 자만 훑는다(검색 비용의 상한)
+    from remote_ci_monitor.config import described_programs
+
+    info = {
+        "install_argv": {"darwin": [["brew", "install", "x@{version}"]]},
+        "install_admin": [],
+        "version_probe": "lack",
+        "version_capture": r"Lack ([0-9.]+)",
+        "bin_dirs": {},
+    }
+    described = described_programs([], [])
+    near, why = doctor.plan_method(info, "Lack 4.5.6", "darwin", described)
+    assert near is not None and near["steps"] == [["brew", "install", "x@4.5.6"]], why
+    far, why = doctor.plan_method(info, "x" * 125 + "Lack 4.5.6", "darwin", described)
+    assert far is None and "version" in why
