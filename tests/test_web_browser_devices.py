@@ -3,8 +3,9 @@
 앞쪽 시험(웹 단위 행)은 node 로 app.js 의 순수 함수를 불러 그려진 HTML 을 본다.
 `tests/web/devices.test.js` 가 같은 함수를 더 넓게 본다. 뒤쪽 시험(브라우저 행)은 진짜 Chrome 이다.
 
-서버 라우트(`GET /api/devices` · `POST /api/devices/remove`)는 PR1 이 만든다. 그래서 여기서는 명세
-§4.2 · §4.3 이 얼린 모양으로 답하는 대체 서버를 페이지에 심는다. `window.rcmNearbyApi` 를 바꿔
+화면 시험은 서버 라우트(`GET /api/devices` · `POST /api/devices/remove`) 대신 명세 §4.2 · §4.3 이
+얼린 모양으로 답하는 대체 서버를 페이지에 심는다. 대체 서버가 진짜 라우트와 같은 키로 답하는지는
+`test_the_fake_server_answers_like_the_real_one` 이 본다. `window.rcmNearbyApi` 를 바꿔
 끼우지 않고 `fetch` 를 가로채므로 경로 · 메서드 · 토큰 · 본문 · 시간 제한이 app.js 의 진짜 배선을
 지난다. 나머지 요청은 시험이 띄운 임시 서버로 간다(127.0.0.1 · 임의 포트 · 임시 data_dir).
 
@@ -16,12 +17,16 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from html import unescape
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from test_devices_m5z import BUILD, LINUX, MBP, DeviceServer
 from test_server import Server
 from test_web_browser import Chrome
 from test_web_browser_nearby import DASH, _js_wait, _q, needs_chrome, node_eval, value
@@ -321,6 +326,134 @@ FAKE_SERVER_JS = r"""
   };
 })();
 """
+
+#: 대체 서버를 node 에서 띄워 요청들을 차례로 넣는다. 입력은 `[줄들, 메서드, 경로, 본문, 토큰]` 이고
+#: 출력은 `[상태, 본문]` 이다. 줄들이 null 이면 앞 요청이 남긴 것을 그대로 쓴다.
+_FAKE_IN_NODE = """
+const steps = JSON.parse(require("fs").readFileSync(0, "utf8"));
+global.window = { fetch: () => Promise.reject(new Error("not ours")), setTimeout, clearTimeout };
+eval(process.argv[1]);
+(async () => {
+  const out = [];
+  for (const [devices, method, path, body, token] of steps) {
+    if (devices) window.rcmFake.devices = devices;
+    const headers = token ? { Authorization: "Bearer " + token } : {};
+    const r = await window.fetch(path, { method, headers, body: body && JSON.stringify(body) });
+    out.push([r.status, await r.json()]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _same_shape(real: Any, fake: Any, at: str) -> None:
+    """키와 JSON 형이 같은가. 한쪽이 null 이면 형은 견주지 않는다."""
+    if real is None or fake is None:
+        return
+    assert type(real) is type(fake), (at, real, fake)
+    if isinstance(real, dict):
+        assert set(real) == set(fake), (at, sorted(set(real) ^ set(fake)))
+        for key in real:
+            _same_shape(real[key], fake[key], f"{at}.{key}")
+    elif isinstance(real, list):
+        assert len(real) == len(fake), (at, real, fake)
+        for n, (a, b) in enumerate(zip(real, fake, strict=True)):
+            _same_shape(a, b, f"{at}[{n}]")
+
+
+def test_the_fake_server_answers_like_the_real_one(tmp_path: Path):
+    """대체 서버와 진짜 서버는 따로 만들었다. 같은 요청에 같은 상태 · 같은 키 · 같은 코드로 답하는지
+    진짜 라우트에 견준다. 이 시험이 빨가면 아래 화면 시험들은 없는 서버를 보고 있는 것이다."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    remove = "/api/devices/remove"
+    steps: list[list[Any]] = []
+    real: list[tuple[int, Any]] = []
+    s = DeviceServer(tmp_path)
+    try:
+
+        def rows() -> list[dict[str, Any]]:
+            return list(s.devices().values())
+
+        def both(
+            method: str,
+            path: str,
+            body: Any = None,
+            *,
+            token: str | None = "admin",
+            carry: bool = False,
+        ) -> None:
+            """진짜 서버의 지금 줄들을 대체 서버에 주고 같은 요청을 두 쪽에 보낸다. `carry` 면 대체
+            서버가 앞 요청에서 스스로 바꾼 줄을 견준다."""
+            mine = None if carry else rows()
+            steps.append([mine, method, path, body, token and s.tokens[token]])
+            real.append(s.req(method, path, token=token, json_body=body))
+
+        # 줄의 모든 목록이 차 있는 순간 — 시험이 손으로 만드는 줄을 진짜 줄에 견준다
+        s.registered(BUILD, pool=LINUX, lanes=2)
+        s.held_job(BUILD, "ship")
+        s.running_on(BUILD)
+        s.put(target=BUILD)
+        s.put(by=MBP)
+        by_hand = [
+            _worker(
+                state="busy",
+                jobs=[_job(812)],
+                targeted=[_job(813, state="queued")],
+                holds=[{"job_id": 790, "group": "devices"}],
+            ),
+            _client(requested=[_job(814, state="queued")]),
+        ]
+        for hand in by_hand:
+            _same_shape(s.device(hand["name"]), hand, f"the row of {hand['name']} made by hand")
+        both("GET", "/api/devices")
+        both("GET", "/api/devices", token=None)
+        good = s.body_for(s.device())
+        both("POST", remove, good, token=None)
+        both("POST", remove, {"name": BUILD})
+        both("POST", remove, {**good, "name": "no-such"})
+        both("POST", remove, {**good, "jobs": []})
+        both("POST", remove, {**good, "connected_at": CONNECTED})
+        both("POST", remove, good)
+        both("GET", "/api/devices", carry=True)  # 이제 삭제 중인 줄이다
+        both("POST", remove, good)
+        both("POST", remove, s.body_for(s.device(MBP)))
+        s.registered("build-02", pool=LINUX)
+        both("POST", remove, s.body_for(s.device("build-02")))
+    finally:
+        s.close()
+    source = FAKE_SERVER_JS.replace("__CONFIG__", "{}").replace(
+        "__ADMIN__", json.dumps(s.tokens["admin"])
+    )
+    out = subprocess.run(
+        [node, "-e", _FAKE_IN_NODE, source],
+        input=json.dumps(steps),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert out.returncode == 0, out.stderr[-800:]
+    fake = json.loads(out.stdout)
+    assert [status for status, _ in real] == [
+        *(200, 401, 401, 400, 404, 409, 409, 202, 200, 202, 200, 200)
+    ]
+    # 대체 서버는 지운 기기의 줄만 바꾼다(맡긴 사람의 줄은 그대로 둔다) — 그 줄만 견준다
+    for answers in (real, fake):
+        doc = answers[8][1]
+        doc["devices"] = [d for d in doc["devices"] if d["name"] == BUILD]
+    listed = [answers[8][1]["devices"][0] for answers in (real, fake)]
+    for key in ("state", "targeted"):
+        assert listed[0][key] == listed[1][key], key
+    assert all(d["state"] == "removing" and d["removing"] for d in listed)
+    assert [[j["state"] for j in d["jobs"]] for d in listed] == [["cancelling"]] * 2
+    for (status, body), (fake_status, fake_body), step in zip(real, fake, steps, strict=True):
+        at = f"{step[1]} {step[2]} {step[3]}"
+        assert status == fake_status, (at, body, fake_body)
+        _same_shape(body, fake_body, at)
+        for key in ("v", "code", "name", "state", "cancelling", "cancelled"):
+            assert body.get(key) == fake_body.get(key), (at, key, body, fake_body)
+
 
 DLG = "document.getElementById('device-dialog')"
 OPEN = f"({DLG} !== null && {DLG}.open)"
