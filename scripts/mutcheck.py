@@ -30,6 +30,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      유예 없이 끝냄 · 31 비트 종료 코드 · 콘솔의 Ctrl-Break 를 실패로 적음 · 현재 폴더의 도구 ·
      드라이브 경로를 안 지움 · 그 식을 모든 OS 에서 씀(`runner.py` · `core/outcome.py`,
      `tests/test_win_jobs.py`, `docs/m5y-workplan.md` §7.2)
+  M5y PR2 확인 뒤 — `win-*` 다섯: WSL 을 여는 `bash.exe` 를 bash 로 셈 · 안 닫히는 파이프를
+     레인이 기다림(`runner.py`) · `win:` 시각을 모든 OS 에서 받음 · 다른 OS 의 기록을 확인됨으로
+     읽음 · 시각을 못 읽는 워커를 죽었다고 함(`remote_worker.py`)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18608,6 +18611,62 @@ MUTANTS = (
         ),
         new=("    path_re = _WINDOWS_PATH_RE\n"),
         tests=("tests/test_win_jobs.py::test_nw77_elsewhere_the_text_is_what_it_was",),
+    ),
+    Mutant(
+        # WSL 만 깔린 PC 가 `bash` 를 요구하는 잡을 받는다 — 다른 파일 시스템에서 돈다(결정 448)
+        name="win-wsl-launcher-is-bash",
+        path="src/remote_ci_monitor/runner.py",
+        old=(
+            '        if ntpath.basename(folder) == "system32":  # mutcheck: '
+            "win-wsl-launcher-is-bash\n"
+        ),
+        new=("        if False:\n"),
+        tests=("tests/test_win_jobs.py::test_the_wsl_launcher_is_not_the_bash_a_job_needs",),
+    ),
+    Mutant(
+        # 트리 밖의 프로세스가 쥔 출력 파이프를 레인이 직접 닫는다 — 닫기가 멈추면 레인도 멈춘다
+        name="win-pipe-closed-by-the-lane",
+        path="src/remote_ci_monitor/runner.py",
+        old=("    if _tree_of(proc) is None:\n        close()\n        return\n"),
+        new=("    if True:\n        close()\n        return\n"),
+        tests=("tests/test_win_jobs.py::test_a_pipe_that_does_not_close_does_not_hold_the_lane",),
+    ),
+    Mutant(
+        # macOS 와 Linux 도 `win:` 시각을 신원으로 받는다 — 남의 기록으로 확인됨을 낸다(§4.3)
+        name="win-start-valid-on-every-os",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "    if winapi.IS_WINDOWS:  # `win:<생성 FILETIME>` 만. "
+            "POSIX 는 지금처럼 이 꼴을 모른다\n"
+        ),
+        new=('    if winapi.IS_WINDOWS or value.startswith("win:"):\n'),
+        tests=("tests/test_win_sessions.py::test_elsewhere_a_windows_start_is_not_an_identity",),
+    ),
+    Mutant(
+        # 다른 컴퓨터가 적은 잡을 여기에 그 pid 가 없다고 확인됨으로 닫는다(§4.3)
+        name="win-foreign-record-gone",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "    if recorded is not None and not _start_valid(recorded):  # mutcheck: "
+            "win-foreign-record-gone\n"
+        ),
+        new=("    if False:\n"),
+        tests=(
+            "tests/test_win_sessions.py::test_a_record_of_another_system_says_nothing_about_a_pid_here",
+        ),
+    ),
+    Mutant(
+        # 시각을 못 읽는 산 워커를 죽었다고 알린다(F40 · NW78)
+        name="win-denied-writer-is-dead",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "    if now is None and winapi.IS_WINDOWS:  # mutcheck: win-denied-writer-is-dead\n"
+            "        return _windows_alive(pid)\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_win_sessions.py::test_a_writer_whose_start_cannot_be_read_is_not_called_dead",
+        ),
     ),
 )
 
