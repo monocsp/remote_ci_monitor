@@ -1441,7 +1441,7 @@ stop_chrome() {
   pid=$(tr -d ' \n' <"$RUN/web/chrome.pid" 2>/dev/null || true)
   case "$pid" in "" | *[!0-9]*) return 0 ;; esac
   proc_gone "$pid" && return 0
-  cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+  cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null || true)
   case "$cmd" in *"--user-data-dir=$RUN/web/chrome"*) ;; *) return 0 ;; esac
   printf '%s\t%s\t%s\n' chrome "$pid" "$(proc_start "$pid")" >>"$RUN/procs.tsv"
   log "the web helper left Chrome pid $pid running — stopping it"

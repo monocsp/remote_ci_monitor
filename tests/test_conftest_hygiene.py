@@ -48,6 +48,26 @@ def test_the_marker_gives_the_real_lookups_back(monkeypatch):
     assert calls == ["192.0.2.1", "192.0.2.1"]
 
 
+# ── 제출 비밀 파일 ───────────────────────────────────────────────────────────
+
+
+def _state_file() -> Path:
+    from remote_ci_monitor import submissions
+
+    return submissions.state_path()
+
+
+@pytest.mark.parametrize("turn", [1, 2])
+def test_each_test_has_its_own_submissions_file(turn, tmp_path_factory):
+    """`rcm run` 이 쓰는 `submissions.json` 은 시험마다 새 자리다. 한 파일을 나눠 쓰면 앞 시험들의
+    항목이 상한을 넘긴 뒤의 시험은 조회를 더 보내고, 순서에 따라 빨개진다(첫 Linux 전체 실행)."""
+    path = _state_file()
+    assert path.is_relative_to(tmp_path_factory.getbasetemp()), path
+    assert not path.exists(), turn
+    path.parent.mkdir(parents=True)
+    path.write_text("[]")
+
+
 # ── 20초 상한 (시험 안의 시험) ───────────────────────────────────────────────
 
 SAMPLE = """
@@ -280,6 +300,8 @@ def test_the_chrome_files_are_the_ones_that_bring_in_the_harness():
     found = sorted(p.name for p in (ROOT / "tests").glob("test_*.py") if uses_chrome(str(p)))
     assert found == [
         "test_web_browser.py",
+        "test_web_browser_devices.py",
+        "test_web_browser_empty_pool.py",
         "test_web_browser_nearby.py",
         "test_web_browser_shelf.py",
         "test_web_layout.py",

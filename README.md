@@ -41,9 +41,9 @@ or just slow, did it pass? `rcm` answers that with one command and one web page.
 - **Grows with you.** Add a second machine and it takes jobs from the same queue.
 
 Build machines run macOS or Linux. Windows is out of scope as a build machine; on Windows you send
-jobs from [WSL](docs/usage.md#windows-wsl).
+jobs from [WSL](docs/usage.md#windows-wsl), which can also run them as a Linux worker.
 
-Status: **v0.15.1**. What changed is in the [changelog](CHANGELOG.md).
+Status: **v0.16.0**. What changed is in the [changelog](CHANGELOG.md).
 
 ## How it works
 
@@ -273,7 +273,8 @@ The page starts in Korean; press **EN** at the top for English, and the browser 
 - **Your jobs**: press **add token** and paste yours to see your logs and cancel your jobs.
 - **Needs a look**: only what someone has to act on, worst first.
 - **Host**: CPU, memory, disk and GPU of each machine.
-- **Nearby**: connects a new machine from the browser. It appears once you add an admin token.
+- **Nearby**: lists the connected machines, removes one, and connects a new one from the browser.
+  It appears once you add an admin token.
 
 If it loses the server, the page says so and marks the numbers as old. If it does not open from
 another computer, see [Troubleshooting](#troubleshooting). Each screen, explained with pictures:

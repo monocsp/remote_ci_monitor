@@ -1267,6 +1267,16 @@ pub(crate) mod tests {
         assert!(!s.query_first());
     }
 
+    /// `end` 는 `join` 을 먼저 깨우고 `when_ended` 의 것을 나중에 부른다 — `join` 뒤에 바로 세면
+    /// 아직 안 불렸을 수 있다. `want` 가 될 때까지 많아야 10초 기다리고 지금 값을 낸다
+    fn called(n: &AtomicU64, want: u64) -> u64 {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while n.load(Ordering::SeqCst) < want && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        n.load(Ordering::SeqCst)
+    }
+
     #[test]
     fn rw11_the_sender_thread_sends_and_ends_once() {
         let srv = start(|_, _| Some(answer(200, "{}")));
@@ -1280,6 +1290,7 @@ pub(crate) mod tests {
             c2.fetch_add(1, Ordering::SeqCst);
         }));
         assert!(s.join(10.0));
+        assert_eq!(called(&calls, 1), 1);
         assert!(s.ob.state().done);
         // 이미 끝났으면 when_ended 는 바로 부른다
         let c3 = calls.clone();
@@ -1314,7 +1325,7 @@ pub(crate) mod tests {
         assert!(s.join(10.0), "the sender thread never ended after its panic — the lane waits on it forever");
         assert!(!s.alive());
         assert!(s.gave_up());
-        assert_eq!(ends.load(Ordering::SeqCst), 1);
+        assert_eq!(called(&ends, 1), 1);
         assert!(!s.ob.state().done);
         let disk = std::fs::read_to_string(dir.join(crate::outbox::OUTBOX_FILE)).unwrap();
         assert!(disk.contains(r#""outcome": "succeeded""#), "{disk}");

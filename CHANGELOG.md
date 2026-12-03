@@ -7,6 +7,76 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-04
+
+The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
+has workers but no jobs (M5z). A Windows 11 computer can become a worker through WSL2 in one run.
+`rcm check` now fails for a pool where jobs wait and no worker is registered. The database does not
+change.
+
+### Added
+- **This repository's checks can run on a Linux worker as an extra rcm job.**
+  `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
+  a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
+  posts no commit status, so its failure does not block a merge, and it exits 75 instead of 1 when
+  the machine could not run the checks. See
+  [the Linux check job](CONTRIBUTING.md#the-linux-check-job).
+  ([#344](https://github.com/monocsp/remote_ci_monitor/pull/344))
+- **A Windows computer can be a worker through WSL2 and come back when you sign in after a
+  restart.** The worker inside WSL is the ordinary Linux one. The new script
+  `examples/windows/rcm-wsl-worker.ps1` registers, shows and removes a Task Scheduler task that
+  starts the distribution at sign-in and holds it open, because systemd services alone do not keep
+  WSL running. It asks for no administrator rights, has no time limit, goes on while on battery, and
+  starts the holder again when it dies. It exits 1 with one line when the distribution does not
+  exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
+  steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
+  Windows is still not supported.
+  ([#345](https://github.com/monocsp/remote_ci_monitor/pull/345))
+- **One run turns a Windows 11 computer into a worker.** `examples/windows/install-rcm-worker.ps1`
+  (or a double-click on `install-rcm-worker.cmd`) installs WSL2 and Ubuntu 24.04 when they are
+  missing, finds the coordinator, installs rcm in its version, shows a pairing code for the Nearby
+  page, starts the worker and reads everything back. It can be run again at any point and never
+  resets an existing distribution. The worker joins only the pool you asked for (`-Pool`, `linux` by
+  default), even when another one was left in the page's window. A worker that is already paired with
+  another coordinator is left as it is. Answers are remembered for later runs and printed. It turns
+  off `systemd-timesyncd` in the distribution, which made the clock step back next to Windows' own
+  setting. A second task,
+  `rcm-wsl-worker.ps1 register -AtStartup`, is meant to start the worker before anybody signs in,
+  without a stored password; that has not been tested over a restart yet, and on a computer where
+  Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
+  out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
+  ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+- **The Nearby tab lists the connected machines and can remove one.** An admin sees every worker
+  and client with its role, pool, state, jobs, when it was connected and when it was last heard,
+  and a machine without a registered service too. **Remove** shows the jobs that would be
+  cancelled and asks first; the machine leaves the list once they have closed. When the answer is
+  lost the page reads the list again instead of guessing. See
+  [The Nearby tab](docs/usage.md#the-nearby-tab).
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
+- **The queue page shows a pool that has workers but no jobs.** A newly connected machine's pool used
+  to stay out of the queue until its first job. It now has one line under the queue, such as
+  `linux · build-01 idle · no jobs`. A worker that is down shows when it was last heard, and a paused
+  server says so. When the configuration sends no preset to the pool's remote workers, the line says
+  that too. A server with one pool looks the same as before, and so does a pool without a registered
+  worker. "Jobs wait in other pools" is said only when another pool really has a job, not when its
+  queue could not be read. `/api/status` has a new key, `pools[].presets_count`: how many presets the
+  configuration lets a remote worker of that pool take, or `null` when the server could not count
+  them. `local_only` presets are not counted, and whether a machine has the tools a preset `requires`
+  is not looked at. `schema_version` stays 1.
+  ([#356](https://github.com/monocsp/remote_ci_monitor/pull/356))
+- **An admin can list the connected devices and remove one (M5z).** `GET /api/devices` lists workers
+  and clients with their state, jobs and holds. `POST /api/devices/remove` takes a device away: it
+  gets no new job, its running jobs are cancelled first, and its token is revoked only when they have
+  closed. A worker that is not heard is waited for until the disconnect grace ends, also across a
+  server restart. A client's token is revoked at once and its jobs keep running. The request carries
+  `connected_at` and the job numbers from the list. When the device was paired again or got another
+  job since, the server answers 409 and changes nothing. If it is paired again after the removal has
+  begun, the answer is 409 too: the new connection stays, but jobs of the earlier one may already be
+  cancelled. Both routes need an admin token. No database change. An older server does not know a started removal, so after a downgrade the worker gets jobs
+  again until the new version is back. See
+  [Connected devices](docs/operating.md#connected-devices-list-them-and-remove-one).
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
+
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
   needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the
@@ -14,14 +84,33 @@ of a key bumps that number and is listed here.
   half the size it was. Every command with all its options and the exact exit code rules moved to the
   new [command reference](docs/commands.md), in English and Korean. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - The Korean README has Korean headings, so links to its old English anchors no longer work. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- **`rcm check` fails in more cases on its `pools` row, with exit 1.** A pool where jobs wait and no
+  worker is registered is now in `pools_without_workers` of `/api/health`, and the row writes it as
+  `linux (no workers)`. Those jobs could not start before either, but the row said ok. The row also
+  fails when the server could not read its workers or jobs (`pools_without_workers: null`, formerly
+  an empty list) and when the health request for the row fails; it no longer guesses from
+  `/api/status`. An older client reads `null` as an empty list and still says ok.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ### Fixed
+- The web page's host summary counts the age of its sample every second. It was redrawn only when a new
+  status arrived, so it kept saying "1s ago" and looked stuck while the numbers were fresh.
+  ([#351](https://github.com/monocsp/remote_ci_monitor/pull/351))
 - The install instructions no longer name a PyPI package. rcm is not published there, so
   `pipx install remote-ci-monitor` and `uvx --from remote-ci-monitor` could not work. The apt line no
   longer covers Debian 12, whose Python 3.11.2 is too old for rcm. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
 - The documentation says that `rcm pair` needs `--server` on a build machine without a
   `client.toml`, that the web page starts in Korean, and that a token lets its holder run code on the
   build machine. ([#342](https://github.com/monocsp/remote_ci_monitor/pull/342))
+- A worker whose token was just revoked gets no job from a request it had already sent. Before, a
+  claim that was waiting when you ran `rcm token revoke` could still be given a job, which the worker
+  could not report on, so it was closed as `lost` after the disconnect grace.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
+- When the server cannot read its worker table or whether it is paused, the server log says so and
+  `/api/status` has the cause in `server.last_error`. Before, the remote workers with their pools, or
+  the pause, were missing from the answer and nothing said why. The other values of the answer are as
+  before. The same cause is written once until the read works again.
+  ([#357](https://github.com/monocsp/remote_ci_monitor/pull/357))
 
 ## [0.15.1] - 2026-12-02
 
@@ -3057,7 +3146,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2

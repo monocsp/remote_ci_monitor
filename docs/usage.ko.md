@@ -355,8 +355,9 @@ chmod 600 ~/.config/rcm/client.toml
 ### Windows (WSL)
 
 rcm 은 Windows 자체에서는 돌지 않는다. Windows 컴퓨터의 세션은 WSL 안에서 rcm 을 돌리고,
-네트워크에 있는 빌드 머신의 클라이언트가 된다. Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고
-종료 코드 2 로 곧바로 멈춘다:
+네트워크에 있는 빌드 머신의 클라이언트가 된다. 같은 컴퓨터가
+[WSL 안의 워커](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)로 작업을 돌릴 수도 있다.
+Windows 에서 바로 띄우면 rcm 은 한 줄을 찍고 종료 코드 2 로 곧바로 멈춘다:
 
 ```
 rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
@@ -412,6 +413,188 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    WSL 에는 보통 이것이 깔려 있지 않고, 그러면 `rcm wait --notify` 는 대신 경고 한 줄을 찍는다.
    JSON 과 종료 코드는 바뀌지 않는다. `notify-send` 를 깔았을 때 알림이 뜨는지는 WSLg 에 달려
    있다(확인하지 못했다).
+
+#### 워커로 쓰는 Windows 컴퓨터, 한 번에 설치하기
+
+[`examples/windows/install-rcm-worker.ps1`](../examples/windows/install-rcm-worker.ps1) 은
+[다음 절](#워커로-쓰는-windows-컴퓨터)의 일을 모두 스스로 한다. WSL2 와 Ubuntu 24.04 가 없으면 깔고,
+패키지와 코디네이터와 같은 버전의 rcm 을 깔고, 코디네이터와 짝짓고, 서비스와 Windows 쪽 예약 작업을
+등록한다. 워커의 주인이 될 사용자로 PowerShell 을 열고 아래 줄을 붙여 넣는다.
+
+```powershell
+iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/install-rcm-worker.ps1 -OutFile "$env:TEMP\install-rcm-worker.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\install-rcm-worker.ps1"
+```
+
+[`install-rcm-worker.cmd`](../examples/windows/install-rcm-worker.cmd) 를 저장해서 두 번 눌러도 된다.
+코디네이터의 rcm 은 0.15.0 이상이어야 한다.
+
+1. **관리자 권한을 한 번 준다.** WSL 을 깔 때와 Windows 와 함께 시작하는 작업을 등록할 때 쓴다. WSL 이
+   없던 컴퓨터는 재시작도 해야 한다. 스크립트는 재시작하기 전에 묻고, 다시 로그인하면 이어서 진행한다.
+2. **코디네이터를 정한다.** 스크립트가 멀티캐스트가 되는 Windows 쪽에서 코디네이터를 찾는다. 하나도
+   답하지 않거나 여럿이 답하면 묻는다. `-Server http://192.0.2.10:8787` 처럼 주소를 바로 주어도 된다.
+3. **컴퓨터를 연결한다.** 스크립트가 짝짓기 코드를 보여 주고 기다린다. 코디네이터의 화면
+   `http://192.0.2.10:8787/#/nearby` 를 연다. 이 화면에는 관리자 토큰이 필요하고, 관리자 토큰은
+   코디네이터에서 `rcm token add <name> --admin` 으로 만든다. 목록에서 이 컴퓨터 옆의 **연결**을 누르고,
+   열린 창에 코드를 적는다. 코드는 토큰이 아니므로 화면의 토큰 칸에 넣으면 거절된다.
+4. **풀을 고친다.** 그 창의 풀 칸에는 `default` 가 들어 있다. 지우고 `linux` 를 적는다. 토큰은 그 칸에
+   적힌 풀에 묶인다. `default` 로 두면 다른 프로젝트의 작업이 이 컴퓨터로 올 수 있고, 배포 작업도
+   마찬가지다. 풀이 다르면 스크립트는 워커를 켜지 않고 새 코드를 보여 준다. 다른 풀을 쓰려면
+   `-Pool NAME` 을 준다. 다른 풀로 이미 나간 토큰은 그 창에서 바꾸거나 코디네이터에서
+   `rcm token revoke <name>` 을 칠 때까지 쓸 수 있는 채로 남는다.
+5. **결과를 본다.** 스크립트가 모든 것을 다시 읽고 실제로 본 것을 적어 준다. 그다음부터 `rcm machines`
+   에 이 컴퓨터가 나온다.
+
+언제든 다시 돌려도 된다. 이미 있는 것은 그대로 두고 멈춘 곳부터 이어서 한다. 있던 Ubuntu-24.04 를
+초기화하지 않고, 다른 배포판을 건드리지 않고, 도는 워커를 다시 시작하지 않는다. Windows 암호는 묻지도
+저장하지도 않는다. 워커가 이미 다른 코디네이터와 짝지어 있으면 아무것도 바꾸지 않고 멈춘 뒤, 그대로 쓰는
+방법과 바꾸는 방법을 알려 준다. 두 주소가 같은 코디네이터인지 알 수 없으면 그렇다고 말하고 계속한다.
+
+**준 답을 기억한다.** `-Server`, `-Pool`, `-LinuxChecks`, `-SignInOnly` 는 다음에 돌릴 때도 그대로 쓰이고,
+돌릴 때마다 기억한 것을 화면에 보여 준다. 풀이나 주소는 `-Pool NAME` 이나 `-Server URL` 을 다시 주면
+바뀐다. 스위치를 끄려면 PowerShell 에서 이렇게 친다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command '& (Join-Path $env:LOCALAPPDATA rcm-wsl-worker\install-rcm-worker.ps1) -SignInOnly:$false'
+```
+
+| 옵션 | 하는 일 |
+|---|---|
+| `-Server URL` | 코디네이터를 찾지 않고 이 주소를 쓴다 |
+| `-Pool NAME` | 워커의 풀이다. 기본은 `linux` 다 |
+| `-LinuxChecks` | 이 저장소의 Linux 검사 작업에 필요한 Node.js 22, gitleaks, Rust, Chrome, jq, C 컴파일러도 깐다 |
+| `-SignInOnly` | Windows 와 함께 시작하는 작업을 등록하지 않는다. 워커는 로그인할 때 시작한다 |
+| `-Uninstall` | 워커를 멈추고 서비스와 예약 작업을 지운다. Ubuntu 와 설정은 남는다 |
+
+**이미 쓰던 Ubuntu 에서 바뀌는 것.** 없는 패키지를 깔고, 기본 사용자에게 pipx 로 rcm 을 깔고, linger 를
+켠다. 시계는 Windows 가 이미 맞추므로 `systemd-timesyncd` 를 끈다. 다시 켜려면
+`sudo systemctl enable --now systemd-timesyncd` 를 친다.
+
+**아무도 로그인하기 전.** 둘째 예약 작업 `rcm-wsl-startup-Ubuntu-24.04` 는 Windows 가 켜질 때 배포판을
+띄운다. 내 사용자로 돌지만 암호를 저장하지 않는다. Ubuntu 가 이미 있으면 스크립트는 새 작업이 Ubuntu 를
+띄우는지 확인한다. 띄우지 못하면 작업을 지우고 그렇다고 말하며, 로그인할 때 시작하는 작업은 그대로
+남는다. Ubuntu 가 아직 없는 컴퓨터에서는 등록할 때 확인할 것이 없으므로 작업이 남는다. 마지막 단계에서
+한 번 더 보고 무엇을 보았는지 말한다. 어느 쪽이든 그때는 사람이 로그인해 있으므로, 아무도 로그인하지
+않았을 때 시작한다는 증거는 아니다. 그것을 확인하려면 Windows 를 재시작하고 로그인하지 않은 채 5분을
+기다린 뒤 다른 컴퓨터에서 `rcm machines` 를 친다. 그 뒤 아래 명령은 작업이 Windows 가 켜지고 얼마 만에
+시작했는지 보여 준다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
+```
+
+**확인하지 못했다.** Ubuntu 안에서 하는 일과 짝짓기, 풀이 어긋나는 두 경우, `-LinuxChecks` 와
+`-Uninstall` 은 Windows 11 의 새 Ubuntu 24.04 에서 시험용 코디네이터를 상대로 돌려 보았다. 짝짓기를
+기다리다가 Ctrl-C 를 누르는 일은 가짜 `wsl.exe` 로 해 보았다. WSL 이 없는 컴퓨터에 WSL 을 까는 일,
+관리자 권한을 묻는 창, 재시작한 뒤 이어서 하는 일, Windows 와 함께 시작하는 작업은 아직 가짜로만
+확인했다.
+
+#### 워커로 쓰는 Windows 컴퓨터
+
+손으로 하는 순서다. [위의 스크립트](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)는 이 일을 한 번에 한다.
+
+WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WSL 을 켜 두는 것이다. WSL 은 Windows 와
+함께 뜨지 않고, [systemd 서비스는 WSL 인스턴스를 살려 두지
+않는다](https://learn.microsoft.com/en-us/windows/wsl/systemd). 놀고 있는 배포판은 기본으로 15초 뒤에
+꺼지고([`instanceIdleTimeout`](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)), 돌던 작업도
+같이 죽는다. 스크립트
+[`examples/windows/rcm-wsl-worker.ps1`](../examples/windows/rcm-wsl-worker.ps1) 은 Windows 에 로그인할 때
+배포판을 띄우고 계속 붙잡아 두는 작업을 작업 스케줄러에 등록한다.
+
+1. **systemd 가 도는 Ubuntu 24.04.** Windows 의 PowerShell 에서 친다. WSL 자체를 처음 깔 때는 관리자
+   PowerShell 과 재시작이 필요하다.
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+   그 안에서 `systemctl is-system-running` 이 `running` 이나 `degraded` 라고 답하면 된다. `offline`
+   이면 `/etc/wsl.conf` 에 아래 줄을 적고 Windows 에서 `wsl --shutdown` 을 한 번 친다. 이 명령은 모든
+   배포판을 멈춘다.
+
+   ```ini
+   [boot]
+   systemd=true
+   ```
+
+   그다음 Ubuntu 의 시계 서비스를 끈다. WSL 의 시계는 Windows 가 이미 맞춘다. 한 컴퓨터에서 재 보니 둘이
+   함께 맞출 때는 시계가 100초 동안 세 번, 약 2.5초씩 뒤로 갔고, `systemd-timesyncd` 를 끈 뒤에는 같은
+   시간 동안 한 번도 뒤로 가지 않았다. 다시 켜려면 `sudo systemctl enable --now systemd-timesyncd` 를
+   친다.
+
+   ```sh
+   sudo systemctl disable --now systemd-timesyncd
+   ```
+
+2. **WSL 안의 rcm.** 클라이언트와 같다. 깐 뒤 새 셸을 연다.
+
+   ```sh
+   sudo apt update && sudo apt install pipx && pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+3. **`--server` 를 주고 짝짓는다.** 기본 NAT 네트워크는 멀티캐스트를 넘기지 않아서 워커가 코디네이터를
+   스스로 찾지 못한다. [두 번째 컴퓨터](#11-두-번째-컴퓨터)처럼 빌드 머신에서
+   `rcm pair --worker --pool linux` 를 치고, WSL 안에서 아래를 친다.
+
+   ```sh
+   rcm setup --role worker --pair --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   토큰은 WSL 안의 `worker.toml` 에만 들어가고 Windows 쪽에는 남지 않는다.
+4. **서비스를 띄운다.** setup 이 찍은 줄을 그대로 친다. 그 가운데 linger 는 배포판에 아무도 로그인하지
+   않아도 배포판이 뜰 때 내 서비스를 같이 띄운다.
+
+   ```sh
+   sudo loginctl enable-linger $USER
+   systemctl --user status rcm-worker
+   ```
+
+5. **Windows 에서 WSL 을 붙잡는다.** 배포판을 깐 사용자로 Windows 의 PowerShell 에서 친다. 관리자 권한을
+   묻지 않는다. 스크립트는 받아 둔 저장소에서 복사하거나 아래처럼 내려받는다.
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 register -Distribution Ubuntu-24.04
+   ```
+
+   스크립트는 배포판이 있고 그 안에서 systemd 가 도는지 본 뒤 작업을 등록한다. 그다음 등록한 작업을
+   다시 읽고, 배포판을 붙잡은 프로세스가 있는지 찾는다. 빠진 것이 있으면 한 줄로 말하고 종료 코드 1 로
+   끝난다. 다시 치면 작업을 새로 고치고, 돌던 CI 작업은 건드리지 않는다. 등록한 뒤에는 파일을 지워도
+   된다.
+6. **확인한다.** Windows 에서 지금 한 번, 재시작하고 로그인한 뒤 또 한 번 친다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 status -Distribution Ubuntu-24.04
+   wsl -d Ubuntu-24.04 -- systemctl --user status rcm-worker
+   ```
+
+   `status` 는 작업이 돌고, 배포판이 붙잡혀 있고, 그 안에서 systemd 가 돌 때만 0 으로 끝난다. 워커는
+   보지 않는다. 워커는 둘째 줄이나 아무 세션의 `rcm machines` 로 본다.
+7. **지운다.** 지우면 WSL 이 꺼질 수 있으니 워커에 도는 작업이 없을 때 친다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 unregister -Distribution Ubuntu-24.04
+   ```
+
+**예약 작업이 버티는 것.** 작업 스케줄러는 기본으로 72시간 뒤에 작업을 멈추지만 이 작업에는 시간 제한이
+없다. 노트북이 배터리로 돌 때도 시작하고, 도중에 전원을 뽑아도 멈추지 않는다. 배포판을 붙잡은 프로세스가
+죽으면 5초 뒤에 다시 띄우고, 예약 작업이 통째로 멈추면 1분쯤 안에 다시 띄운다.
+
+**그래도 CI 작업을 멈추는 것.** 절전과 최대 절전은 모든 것을 멈춰 세운다. 코디네이터는
+[disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) 가 지나면 그 작업을
+포기하므로, 컴퓨터가 절전에 들어가지 않게 설정한다. 로그아웃하거나 끄거나 재시작하면 예약 작업이 끝나고,
+다시 로그인할 때까지 아무것도 돌지 않는다. 예약 작업은 로그인해 있는 동안에만 돌기 때문이다. 위의
+스크립트는 [Windows 와 함께 시작하는 작업](#워커로-쓰는-windows-컴퓨터-한-번에-설치하기)도 등록할 수 있다.
+`wsl --shutdown` 과 `wsl --terminate` 는 CI 작업을 바로 죽인다. 그 뒤 예약 작업이 몇 초 안에
+배포판을 다시 띄우므로, 꺼 두려면 먼저 `unregister` 를 친다.
+
+**확인하지 못했다.** 예약 작업을 등록하고 되살리는 동작은 Windows 11 에서 가짜 `wsl.exe` 로 확인했다.
+진짜 배포판으로는 예약 작업을 등록하고 멈추고 되살렸고, 그동안 배포판은 같은 프로세스로 켜져 있었다.
+시험용 배포판을 `wsl --terminate` 로 끄자 예약 작업이 6초 만에 다시 띄웠고, linger 가 워커를 띄웠다.
+배포판을 긴 작업 내내 붙잡는지, `wsl --shutdown` 뒤에 다시 띄우는지는 아직 확인하지 못했다. Windows 를 재시작한 뒤, 화면을 잠갔을 때, 절전에서 돌아왔을 때, 배터리로
+돌 때, Administrators 그룹에 없는 계정에서 어떻게 되는지도 마찬가지다. 로그인할 때 콘솔 창이 잠깐
+보이는지도 모른다.
 
 ## 4. 첫 작업
 
@@ -1008,12 +1191,44 @@ rcm skills install --into ~/src/app               # ~/src/app/.claude/skills/ �
 admin 토큰이 있으면 머리에 **근처 기기**(`#/nearby`)가 생긴다. 스토어도 보관함도 없는 서버에서도
 생긴다. 이 탭은 같은 망에서 연결을 기다리는 기기를 찾고 그 기기를 브라우저에서 연결한다. 연결을
 기다리는 기기는 누군가 `rcm setup --role worker --knock`(또는 `--role client`)을 실행해 둔 새
-기기다. admin 토큰이 없으면 탭은 이유와 토큰 단추만 보이고 서버에 아무것도 묻지 않는다. 탭이 서버에
+기기다. 그 위에는 이미 연결된 기기의 목록이 있고 거기서 기기를 삭제한다. admin 토큰이 없으면 탭은
+이유와 토큰 단추만 보이고 서버에 아무것도 묻지 않는다. 탭이 서버에
 보낸 요청 가운데 하나라도 서버가 토큰을 거절하면(401 또는 403) 화면은 다른 탭처럼 그 토큰을 버린다.
 탭은 그 이유 화면으로 돌아가고, 열린 대화상자는 닫히며, 더는 묻지 않는다. 답이 없는 요청은 목록과
-창 읽기면 10초, 검색 · 연결 · 취소면 30초 뒤에 끝낸다. 읽기가 세 번 이어서 실패하면 다음 읽기까지
+창 읽기면 10초, 검색 · 연결 · 취소 · 삭제면 30초 뒤에 끝낸다. 읽기가 세 번 이어서 실패하면 다음 읽기까지
 기다리는 시간을 두 배씩 늘린다. 상한은 목록이 1분, 창이 30초다.
 
+- **연결된 기기**는 탭의 맨 위에 있다. 토큰이 있는 워커와 client 가 모두 나온다. 짝지은 기기도,
+  `rcm token add` 로 만든 기기도 나온다. 화면은 목록을 5초마다 다시 읽는다. 줄에는 이름, 역할,
+  풀, 상태, 돌리는 작업의 번호, 연결한 때, 마지막 소식이 있다. 토큰이 다른 풀에 묶였으면 그 풀도
+  함께 적는다. 상태는 큐 화면의 낱말(대기, 진행 중, 끊김, 부하로 대기)에 셋이 더 있다. 「등록된
+  서비스 없음」은 지금 서버에 이 기기의 워커가 없다는 말이다. 서비스를 켠 적이 없거나, 7일 넘게
+  소식이 없거나, 서비스는 돌지만 서버가 등록을 거절했으면 이렇게 나온다. 서버는 이 셋을 가리지
+  못하므로 그 기기에서 서비스를 확인한다. 나머지 둘은 「토큰 폐기됨」과 「삭제 중」이다. 서버는
+  client 의 상태와 마지막 소식을 저장하지 않으므로 그 칸은 `—` 이고, client 줄에는 그 client 가
+  맡긴 작업이 나온다. 관리자 토큰은 이 목록에 없다. 관리자 토큰은 서버에서 `rcm token revoke <이름>`
+  으로 폐기한다. 목록을 읽지 못하면 그렇다는 줄 하나만 나오고 지난 목록과 단추는 사라진다. 아래의 검색은
+  그대로 쓸 수 있다.
+- **삭제**를 누르면 다이얼로그가 열리고 목록을 먼저 새로 읽는다. 읽기 전에는 확인할 수 없다.
+  다이얼로그는 취소될 작업을 모두 보인다. 그 기기가 돌리는 작업과, 그 기기만 돌릴 수 있어 기다리는
+  작업이다. **모두 취소하고 삭제**를 누르면 서버가 그 작업을 취소하고, 모두 닫힐 때까지 기다린 다음
+  토큰을 폐기한다. 그동안 줄에는 「삭제 중」과 무엇을 기다리는지가 나오고 그 기기에는 새 작업이 가지
+  않는다. 시작한 삭제는 되돌릴 수 없다. 다이얼로그는 아래 경우도 알린다.
+    - 취소를 전할 수 없는 작업이 있다. 기기가 응답하지 않거나, 토큰이 이미 폐기됐거나, 그 기기의 앞
+      프로세스가 맡은 작업이다. 그 작업은 유예가 끝나면 「결과를 잃음」으로 닫히고 그때 기기가
+      삭제된다. 유예는 서버 설정을 바꾸지 않았으면 10분이다. 그 머신에 프로세스가 남을 수 있다.
+    - 그 기기가 남긴 그룹 홀드는 풀리지 않는다. 머신을 확인한 뒤 `rcm release-hold <작업 번호>` 로
+      푼다.
+    - 그 풀의 마지막 워커다. 그 풀에서 기다리는 작업은 취소하지 않고 워커가 다시 생길 때까지
+      기다린다.
+    - 끝나지 않은 작업을 맡긴 client 다. 그 작업은 그대로 돈다.
+
+  같은 이름으로 다시 연결하려면 연결 대화상자에서 「같은 이름의 토큰을 바꿉니다」를 켠다. 다이얼로그가
+  열린 사이에 그 이름으로 다시 연결됐거나 작업이 더 생겼으면 지금 있는 기기를 지우지 않는다.
+  다이얼로그가 지금 값을 보이고 다시 묻는다. 삭제가 시작된 뒤에 다시 연결됐으면 앞 연결의 작업은
+  이미 취소됐을 수 있고 다이얼로그가 그렇게 적는다. 삭제 요청의 답을 받지 못하면 화면은 목록을 다시
+  읽고 거기서 본 대로 적는다. 지워졌거나, 삭제 중이거나, 아직 삭제되지 않은 것이다. 목록도 읽지 못하면
+  모른다고 적는다.
 - **검색**은 3초쯤 망에 묻는다. 도는 동안 단추가 잠기고 상태는 「검색 중…」이다. 끝나면 목록에 있는
   기기 수를 보인다. 검색 질의를 보내지 못했으면(예: macOS 가 Local Network 접근을 막음) 「검색 실패」와
   이유, 힌트를 보인다. 이때 0대로 그리지 않고, 목록이 비어 있어도 「기기 없음」 문장과 빈 목록 안내를

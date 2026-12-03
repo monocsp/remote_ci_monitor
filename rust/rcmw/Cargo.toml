@@ -2,7 +2,7 @@
 name = "rcmw"
 # __version__ (src/remote_ci_monitor/__init__.py) 과 rust/Cargo.lock 의 rcmw 항목과 늘 같다 —
 # tests/test_rcmw_version_lock_m5u.py 가 셋을 대조한다(CONTRIBUTING 「Releasing」 1단계)
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 publish = false
 description = "The rcm remote worker binary (M5u): rcmw supervise, rcmw --version"

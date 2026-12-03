@@ -369,8 +369,9 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 ### Windows (WSL)
 
 rcm does not run on Windows itself. A session on a Windows computer runs rcm inside WSL, as a
-client of a build machine on the network. Started on Windows itself, rcm stops at once with one
-line and exit 2:
+client of a build machine on the network. The same computer can also run jobs, as
+[a worker inside WSL](#a-windows-computer-as-a-worker-in-one-run). Started on Windows itself, rcm
+stops at once with one line and exit 2:
 
 ```
 rcm: native Windows is not supported — install and run rcm inside WSL (see docs/usage.md «Windows (WSL)»)
@@ -426,6 +427,195 @@ rcm: native Windows is not supported — install and run rcm inside WSL (see doc
    installed, and then `rcm wait --notify` prints one warning line instead. The JSON and the exit
    code do not change. Whether an installed `notify-send` shows anything depends on WSLg (not
    verified).
+
+#### A Windows computer as a worker, in one run
+
+[`examples/windows/install-rcm-worker.ps1`](../examples/windows/install-rcm-worker.ps1) does
+everything in [the next part](#a-windows-computer-as-a-worker) by itself: WSL2 and Ubuntu 24.04 when
+they are missing, the packages, rcm in the coordinator's version, the pairing, the service and the
+tasks on Windows. Paste this line in PowerShell, as the user the worker should belong to:
+
+```powershell
+iwr -UseBasicParsing https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/install-rcm-worker.ps1 -OutFile "$env:TEMP\install-rcm-worker.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\install-rcm-worker.ps1"
+```
+
+Or save [`install-rcm-worker.cmd`](../examples/windows/install-rcm-worker.cmd) and double-click it.
+The coordinator must run rcm 0.15.0 or newer.
+
+1. **Administrator rights, once.** Windows asks for them to install WSL and to register the task that
+   starts with Windows. A computer without WSL also needs a restart. The script asks before it
+   restarts, and goes on by itself after you sign in again.
+2. **The coordinator.** The script looks for it on the network from Windows, where multicast works.
+   When none or several answer, it asks. You can also give the address with
+   `-Server http://192.0.2.10:8787`.
+3. **Connect the computer.** The script shows a pairing code and waits. Open the coordinator's page
+   `http://192.0.2.10:8787/#/nearby`. The page needs an admin token, which you make on the
+   coordinator with `rcm token add <name> --admin`. Press **Connect** next to this computer and type
+   the code in the window that opens. The code is not a token: the page's token box does not take it.
+4. **The pool.** The Pool box in that window holds `default`. Clear it and type `linux`. The token is
+   bound to the pool you leave there, and in `default` this computer could get the jobs of other
+   projects, deployments included. When the pool is another one, the script does not start the worker
+   and shows a new code. Choose another pool with `-Pool NAME`. A token that was already given for the
+   other pool stays valid until you replace it in that window or run `rcm token revoke <name>` on the
+   coordinator.
+5. **The end.** The script reads everything back and lists what it saw. Then `rcm machines` shows the
+   computer.
+
+You can run it again at any time. It keeps what is there and goes on where it stopped. It never
+resets an existing Ubuntu-24.04, never touches another distribution and never restarts a running
+worker. It neither asks for nor stores a Windows password. When the worker is already paired with
+another coordinator, the script stops, changes nothing and says how to keep it or change it. When it
+cannot tell whether two addresses are the same coordinator, it goes on and says so.
+
+**It remembers your answers.** `-Server`, `-Pool`, `-LinuxChecks` and `-SignInOnly` stay in force on
+later runs, and each run prints the ones it remembers. Give `-Pool NAME` or `-Server URL` again to
+change them. Turn a switch off in PowerShell like this:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command '& (Join-Path $env:LOCALAPPDATA rcm-wsl-worker\install-rcm-worker.ps1) -SignInOnly:$false'
+```
+
+| option | what it does |
+|---|---|
+| `-Server URL` | the coordinator, without looking for it |
+| `-Pool NAME` | the worker's pool, `linux` by default |
+| `-LinuxChecks` | also installs what this repository's own Linux check job needs: Node.js 22, gitleaks, Rust, Chrome, jq and a C compiler |
+| `-SignInOnly` | no task that starts with Windows; the worker starts when you sign in |
+| `-Uninstall` | stops the worker and removes the service and the tasks; Ubuntu and the settings stay |
+
+**What it changes in an existing Ubuntu.** It adds missing packages, installs rcm with pipx for the
+default user, turns on linger and turns off `systemd-timesyncd`, because Windows already sets the
+clock there. Undo the last one with `sudo systemctl enable --now systemd-timesyncd`.
+
+**To start before anybody signs in.** A second task, `rcm-wsl-startup-Ubuntu-24.04`, starts the
+distribution with Windows, as your user and without a stored password. When Ubuntu is already there,
+the script checks that the new task can start it; if not, it removes the task and says so, and the
+task that starts at sign-in stays. On a computer where Ubuntu does not exist yet, there is nothing to
+check at that moment, so the task stays. The last step looks again and says what it saw. Either way
+you are signed in then, so it does not show a start with nobody signed in. To test that, restart
+Windows, wait five minutes without signing in and run `rcm machines` on another computer. Afterwards
+this says how long after Windows it started:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\rcm-wsl-worker\rcm-wsl-worker.ps1" status -AtStartup -Distribution Ubuntu-24.04
+```
+
+**Not verified.** The steps inside Ubuntu, the pairing, both ways the pool can be wrong,
+`-LinuxChecks` and `-Uninstall` were run in a fresh Ubuntu 24.04 on Windows 11 against a test
+coordinator. Ctrl-C during the pairing was tried with a stand-in for `wsl.exe`. Run only with
+stand-ins so far: installing WSL on a computer without it, the administrator prompt, going on after
+the restart, and the task that starts with Windows.
+
+#### A Windows computer as a worker
+
+These are the steps by hand. [The script above](#a-windows-computer-as-a-worker-in-one-run) does them
+in one run.
+
+The worker inside WSL is the ordinary Linux one. What Windows adds is keeping WSL up: WSL does not
+start with Windows, and [systemd services do not keep a WSL instance
+alive](https://learn.microsoft.com/en-us/windows/wsl/systemd). By default an idle distribution is
+shut down after 15 seconds ([`instanceIdleTimeout`](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)),
+and a running job would go with it. The script
+[`examples/windows/rcm-wsl-worker.ps1`](../examples/windows/rcm-wsl-worker.ps1) registers a Task
+Scheduler task that starts the distribution when you sign in and holds it open.
+
+1. **Ubuntu 24.04 with systemd.** In PowerShell on Windows (installing WSL itself needs an
+   administrator's PowerShell and a restart):
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+   Inside it, `systemctl is-system-running` should say `running` or `degraded`. If it says
+   `offline`, put these lines in `/etc/wsl.conf` and run `wsl --shutdown` on Windows once. That
+   stops every distribution.
+
+   ```ini
+   [boot]
+   systemd=true
+   ```
+
+   Then turn off Ubuntu's own clock service. Windows already sets the clock of WSL. With both, the
+   clock stepped back about 2.5 seconds three times in 100 seconds on one computer, and without
+   `systemd-timesyncd` not once in the same time. Undo it with
+   `sudo systemctl enable --now systemd-timesyncd`.
+
+   ```sh
+   sudo systemctl disable --now systemd-timesyncd
+   ```
+
+2. **rcm, inside WSL.** As for a client, then open a new shell:
+
+   ```sh
+   sudo apt update && sudo apt install pipx && pipx ensurepath
+   pipx install git+https://github.com/monocsp/remote_ci_monitor
+   ```
+
+3. **Pair it, with `--server`.** The default NAT network passes no multicast, so the worker cannot
+   find the coordinator by itself. Run `rcm pair --worker --pool linux` on the build machine, as in
+   [A second machine](#11-a-second-machine), then inside WSL:
+
+   ```sh
+   rcm setup --role worker --pair --server http://192.0.2.10:8787
+   rcm worker --check
+   ```
+
+   The token goes into `worker.toml` inside WSL and nowhere on Windows.
+4. **Start the service.** Run the lines setup printed. One of them is linger, which starts your
+   services when the distribution starts, with nobody logged in to it:
+
+   ```sh
+   sudo loginctl enable-linger $USER
+   systemctl --user status rcm-worker
+   ```
+
+5. **Hold WSL open from Windows.** In PowerShell on Windows, as the user who installed the
+   distribution. It asks for no administrator rights. Copy the script out of a clone, or fetch it:
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/examples/windows/rcm-wsl-worker.ps1 -OutFile rcm-wsl-worker.ps1
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 register -Distribution Ubuntu-24.04
+   ```
+
+   It checks that the distribution exists and runs systemd, registers the task, reads it back and
+   looks for the process that holds the distribution. When something is missing it says so in one
+   line and exits 1. Running it again updates the task and does not disturb a running job. You can
+   delete the file afterwards; the task does not need it.
+6. **Check it.** On Windows, now and again after a restart and sign-in:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 status -Distribution Ubuntu-24.04
+   wsl -d Ubuntu-24.04 -- systemctl --user status rcm-worker
+   ```
+
+   `status` exits 0 only when the task runs, the distribution is held open and systemd runs in it.
+   It does not look at the worker; the second line does, and so does `rcm machines` on any session.
+7. **Remove it.** This lets WSL shut down, so wait until the worker has no job:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File rcm-wsl-worker.ps1 unregister -Distribution Ubuntu-24.04
+   ```
+
+**What the task survives.** It has no time limit (Task Scheduler stops a task after 72 hours by
+default) and it starts and goes on while a laptop is on battery. When the process that holds the
+distribution dies, it is started again after 5 seconds; when the whole task stops, within about a
+minute.
+
+**What still stops a job.** Sleep and hibernation pause everything, and the coordinator gives a
+job up once its [disconnect grace](configuration.md#a-lost-connection-disconnect_grace_seconds) is
+over, so set the computer not to sleep. Signing out, shutting down and restarting end the task, and
+nothing runs until you sign in again: the task runs only while you are signed in. The script above
+can also register [a task that starts with Windows](#a-windows-computer-as-a-worker-in-one-run).
+`wsl --shutdown` and `wsl --terminate` kill the job at once; the task then starts the distribution
+again within seconds, so `unregister` first when you want it to stay down.
+
+**Not verified.** The task and its restarts were run on Windows 11 with a stand-in for `wsl.exe`.
+With a real distribution the task was registered, stopped and started again, and the distribution
+stayed up on the same process. After `wsl --terminate` of a test distribution the task started it
+again in 6 seconds, and linger started the worker. Not verified yet: a distribution held open over a
+long job or brought back after `wsl --shutdown`, a restart of Windows, a locked screen, sleep, a
+battery, an account that is not in the Administrators group, and whether a console window shows for
+a moment at sign-in.
 
 ## 4. Your first job
 
@@ -1060,13 +1250,47 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
 no shelf. It finds machines on the same network that wait to be connected — a new machine where
 someone ran `rcm setup --role worker --knock` (or `--role client`) — and connects one from the
-browser. Without an admin token the tab says why and shows the token button; it asks the server
+browser. Above that it lists the machines that are already connected, and removes one when you ask.
+Without an admin token the tab says why and shows the token button; it asks the server
 nothing. If the server refuses the token on any of the tab's calls (401 or 403), the page drops it
 as the other tabs do: the tab goes back to that reason, an open dialog closes and the tab stops
 asking. A call that gets no answer ends after 10 seconds (list and window reads) or 30 seconds
-(search, connect, cancel); after three failed reads in a row the page waits twice as long before
-each next read, up to a minute for the list and 30 seconds for a window.
+(search, connect, cancel, remove); after three failed reads in a row the page waits twice as long
+before each next read, up to a minute for a list and 30 seconds for a window.
 
+- **Connected machines** is the first part of the tab: every worker and client that has a token,
+  paired or made with `rcm token add`, read again every five seconds. A row has the name, the role,
+  the pool (and the pool its token is for, when that is another one), the state, the numbers of
+  the jobs it runs, when it was connected and when the server last heard from it. The states are
+  the words of the queue page (idle, busy, down, held) and three more. *no registered service*
+  means the server has no worker from this machine now: its service was never started, it has been
+  silent for more than seven days, or it runs and the server refused to register it. The server
+  cannot tell the three apart, so look at the service on that machine. *token revoked* and
+  *removing* say what they are. The server keeps no state and no last contact of a client, so those
+  are `—`, and its row shows the jobs it asked for. Admin tokens are not in the list; revoke one on
+  the server with `rcm token revoke <name>`. When the list cannot be read there is one line that
+  says so, with no old rows and no buttons; the search below goes on.
+- **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.
+  It shows every job that would be cancelled — the ones the machine runs and the waiting ones that
+  only this machine may run — and **Cancel them all and remove** cancels them, waits until they
+  have closed, then revokes the token. The row says *removing* and what it waits for; the machine
+  gets no new job meanwhile, and it cannot be undone. The dialog also says when
+    - a job is out of reach of the cancel (the machine is silent, its token is already revoked, or
+      an earlier process of that machine holds the job): the job closes as *lost* when its grace
+      period ends, ten minutes unless the server is set otherwise, and only then the machine goes.
+      A process may be left on that machine;
+    - a group hold of that machine stays: check the machine, then `rcm release-hold <job>`;
+    - it is the last worker of its pool: the jobs waiting there are not cancelled and wait until the
+      pool has a worker again;
+    - it is a client with unfinished jobs: they go on.
+
+  To connect a machine under the same name again, turn on *Replace the token with this name* in
+  the connect dialog. If the machine was connected again or got another job while the dialog was
+  open, the machine that is there now is not removed: the dialog shows it and asks again. If it
+  was connected again after the removal had begun, the jobs of the earlier connection may already
+  be cancelled, and the dialog says so. When the answer is lost, the page reads the list and says
+  what it sees there (removed, removing, not removed yet) or, when it cannot read that either,
+  that it does not know.
 - **Search** asks the network for about three seconds. While it runs the button is disabled and the
   status reads *Searching…*; then it shows how many machines are listed. A search that could not
   send (for example macOS refused Local Network access) says *Search failed* with the reason and a

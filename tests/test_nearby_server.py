@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import errno
 import json
 import sys
 import threading
@@ -228,7 +229,7 @@ def test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps(ps
 
 def test_lf12_a_refused_search_is_a_failure_never_zero_machines(ps, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
-    doc = search(ps, [], send_error=OSError(65, "No route to host"))
+    doc = search(ps, [], send_error=OSError(errno.EHOSTUNREACH, "No route to host"))
     s = doc["search"]
     assert (s["ok"], s["error"], s["found"], s["running"]) == (False, "EHOSTUNREACH", None, False)
     assert s["hint"] == LOCAL_NETWORK_HINT
@@ -261,7 +262,9 @@ def test_lf12_b_a_search_that_fails_after_answers_keeps_their_rows_and_reports_f
 
     def failed_while_receiving() -> Any:
         clock = FakeClock()
-        sock = FakeSock(list(packets), clock, recv_error=OSError(65, "No route to host"))
+        sock = FakeSock(
+            list(packets), clock, recv_error=OSError(errno.EHOSTUNREACH, "No route to host")
+        )
         return search_knocks(3.0, 128, sock_factory=lambda: sock, clock=clock)
 
     ps.app.nearby_search_fn = failed_while_receiving

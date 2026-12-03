@@ -436,6 +436,8 @@ def test_s9_blobs_of_a_scheduled_tree_job_survive_the_sweep(tmp_path):
 
 def test_the_same_schedule_on_another_machine_or_pool_is_not_a_duplicate(store):
     """`--machine A` 와 `--machine B` 에 같은 sha 의 야간 gate 를 걸면 둘 다 선다. 풀도 같다."""
+    for name in ("build-02", "build-03"):  # 등록한 워커만 지정할 수 있다(M5z)
+        store.register_worker(name, pool="linux", lanes=1, host_name=None, version="x", now=UTC_T)
     a = store.create_job(
         preset="gate",
         inputs={"scope": "full"},
