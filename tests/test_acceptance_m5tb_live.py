@@ -1853,7 +1853,15 @@ def test_pr4_a_busy_port_is_found_without_lsof(tmp_path: Path) -> None:
     # main 은 `lsof` 로만 「포트 사용 중」을 봤다 — lsof 가 없으면 조용히 통과했다
     import socket
 
-    path = "/bin:/usr/bin"
+    # PATH 에는 하네스를 source 할 때 쓰는 도구만 둔다. 배포판은 lsof 를 /usr/bin 에 두므로
+    # 시스템 폴더를 그대로 주면 lsof 가 보인다
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("bash", "sh", "dirname"):
+        real = shutil.which(name, path="/bin:/usr/bin")
+        assert real is not None, name
+        (tools / name).symlink_to(real)
+    path = str(tools)
     assert subprocess.run(["sh", "-c", "command -v lsof"], env={"PATH": path},
                           capture_output=True, check=False).returncode != 0  # fmt: skip
     busy = socket.socket()
