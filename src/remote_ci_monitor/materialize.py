@@ -224,12 +224,19 @@ def _check_windows_length(root: str, path: str, *, folder: bool) -> None:
         )
 
 
-def _extract_on_windows(tar_path: Path, workspace: Path) -> int:
-    """`extract_tree` 의 Windows 가지. 목록을 먼저 끝까지 읽어 검사하고, 심링크는 맨 뒤에 만든다."""
+def _clear_on_windows(workspace: Path) -> None:
+    """앞 잡의 워크스페이스를 지운다. git 의 객체 파일은 읽기 전용이라 `rmtree` 로는 안 지워진다."""
     if not winfiles.remove_tree(workspace):
         raise MaterializeError(
             "workspace_failed", error="PermissionError", log="the old workspace cannot be removed"
         )
+
+
+def _extract_on_windows(tar_path: Path, workspace: Path) -> int:
+    """`extract_tree` 의 Windows 가지. 목록을 먼저 끝까지 읽어 검사하고, 심링크는 맨 뒤에 만든다."""
+    if not hasattr(tarfile, "data_filter"):  # 3.11.4 미만
+        raise MaterializeError("workspace_failed", error="NoTarfileDataFilter")
+    _clear_on_windows(workspace)
     workspace.mkdir(parents=True)
     try:
         with tarfile.open(tar_path, "r:gz") as tf:
@@ -459,8 +466,8 @@ def prepare_git_ref(
     if not sha or not is_full_sha(sha):
         raise MaterializeError("workspace_failed", error="NoCommitSha")
     if winapi.IS_WINDOWS:
-        winfiles.remove_tree(workspace)  # git 의 객체 파일은 읽기 전용이라 rmtree 로 안 지워진다
-    if workspace.exists():
+        _clear_on_windows(workspace)
+    elif workspace.exists():
         shutil.rmtree(workspace)
     log(f"[rcm] fetching {ref or short_sha(sha)} from {repo_name}")
     try:

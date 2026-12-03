@@ -280,6 +280,14 @@ def test_a_workspace_that_cannot_be_cleared_is_not_reused(windows, tmp_path, mon
     assert list(ws.iterdir()) == []
 
 
+def test_a_python_without_the_data_filter_is_named_on_windows_too(windows, tmp_path, monkeypatch):
+    monkeypatch.delattr(tarfile, "data_filter")
+    with pytest.raises(MaterializeError) as caught:
+        extract_tree(snapshot(tmp_path, entry("a")), tmp_path / "ws")
+    assert caught.value.code == "workspace_failed"
+    assert caught.value.args_public == {"error": "NoTarfileDataFilter"}
+
+
 def test_a_python_without_tar_filters_can_still_import_the_module():
     """3.11.4 보다 앞선 파이썬에는 `tarfile.FilterError` 가 없다. `rcm check` 와 `rcm doctor` 가
     그 파이썬을 말해 주려면 import 에서 죽으면 안 된다."""
@@ -512,6 +520,31 @@ def test_a_checkout_replaces_the_previous_one(windows, tmp_path):
     (ws / "left.txt").write_text("left")
     assert check_out(tmp_path, repo, sha) == ws
     assert (ws / "run.sh").exists() and not (ws / "left.txt").exists()
+
+
+@needs_git
+def test_a_checkout_does_not_reuse_a_workspace_that_cannot_be_cleared(
+    windows, tmp_path, monkeypatch
+):
+    """맨 `PermissionError` 는 로컬 워커의 레인을 멈춘다."""
+    repo, sha, _ = repository(tmp_path)
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "held").write_bytes(b"held")
+    monkeypatch.setattr(winfiles, "remove_tree", lambda path: False)
+    with pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "workspace_failed"
+    assert files_under(tmp_path / "ws") == {"held"}
+
+
+@windows_only
+@needs_git
+def test_a_file_someone_holds_open_fails_the_checkout_and_not_the_worker(windows, tmp_path):
+    repo, sha, _ = repository(tmp_path)
+    (tmp_path / "ws").mkdir()
+    with open(tmp_path / "ws" / "held", "wb"), pytest.raises(MaterializeError) as caught:
+        check_out(tmp_path, repo, sha)
+    assert caught.value.code == "workspace_failed"
 
 
 def test_git_gets_the_names_windows_programs_need(windows):
