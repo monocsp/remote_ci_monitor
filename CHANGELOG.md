@@ -40,7 +40,7 @@ of a key bumps that number and is listed here.
   ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
   stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
-  before they write anything. `rcm setup --role worker` writes a Task Scheduler file that starts the
+  before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
   worker with Windows, and prints the line that registers it in an administrator window. Starting
   without a sign-in has not been verified over a real restart yet. A job ends with everything it
   started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is

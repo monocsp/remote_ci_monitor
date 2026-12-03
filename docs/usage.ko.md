@@ -392,7 +392,8 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
    ```
 
    Windows 에 바로 깐 rcm 에서는 서버 버전 따라가기가 아직 되지 않으므로, 서버가 쓰는 판을 깔고(위
-   주소 끝에 `@v<version>` 을 붙인다) 서버를 올릴 때마다 워커를 멈춘 뒤 다시 깐다.
+   주소 끝에 `@v<version>` 을 붙인다) 서버를 올릴 때마다 워커를 멈춘 뒤 다시 깐다. Windows 에 바로
+   깔려면 v0.15.1 다음 판이 필요하다. v0.15.1 까지의 판은 Windows 에서 워커를 돌리지 못한다.
 3. **작업을 보내려면.** 코디네이터에서 `rcm pair --client` 를 치면 한 번 쓰는 코드가 나온다. 그다음
    이 컴퓨터에서 친다:
 
@@ -418,8 +419,9 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
    schtasks /Create /TN 'com.remote-ci-monitor.worker' /XML '<setup 이 쓴 파일>'
    ```
 
-   이 예약 작업은 등록한 순간과 Windows 가 켜질 때마다 워커를 띄운다. 내 계정으로 돌고, 암호를
-   저장하지 않고, 관리자 권한도 쓰지 않는다. 상태를 보고 멈추고 시작하고 지우는 줄도 setup 이 함께
+   이 예약 작업은 등록한 순간과 Windows 가 켜질 때마다 워커를 띄우도록 적혀 있다. 내 계정으로 돌고,
+   암호를 저장하지 않고, 관리자 권한도 쓰지 않는 설정이다. 예약 작업은 아직 시험하지 못했다(아래
+   「확인하지 못했다」). 상태를 보고 멈추고 시작하고 지우는 줄도 setup 이 함께
    찍는다. 예약 작업을 멈추면 돌던 작업도 강제로 끝난다. 로그는
    `%USERPROFILE%\.local\share\rcm-worker\worker.log` 에 있다.
 6. **첫 작업.** 코디네이터의 `server.toml` 에 프리셋을 더하고 거기서 `rcm reload` 를 친다:

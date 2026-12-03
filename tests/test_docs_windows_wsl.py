@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import cli
+from remote_ci_monitor import cli, worker_keeper
 from remote_ci_monitor.config import load_server_config
 from remote_ci_monitor.core import winrules
 from test_docs_m5t import anchors, flat, numbered, rcm_lines, steps
@@ -205,6 +205,8 @@ NATIVE_MUST = [
         "following does not work yet",
         r"does not (yet )?(work|follow).{0,40}Windows|따라가기.{0,60}않",
     ),
+    ("the first release that runs here", r"after v0\.15\.1|v0\.15\.1 다음 판"),
+    ("the task itself was not tried", r"task has not been tried|예약 작업은 아직 시험하지 못했다"),
     ("a job ends with the worker", r"worker (stops|ends|dies)|워커가 (멈추|끝나|죽)"),
     ("names Windows cannot hold", r"`aux\.txt`"),
     ("the mode of artifacts", r"0644"),
@@ -224,6 +226,12 @@ NATIVE_MUST = [
 def test_nw67_the_windows_section_has(path: Path, what: str, pattern: str):
     sec = flat(native_section(path))
     assert re.search(pattern, sec), f"{path.name} {NATIVE} lacks {what}: /{pattern}/"
+
+
+def test_the_operating_guide_has_the_waits_of_the_keeper():
+    text = flat(read(OPERATING))
+    first, longest = int(worker_keeper.FIRST_WAIT), int(worker_keeper.LONGEST_WAIT)
+    assert f"after {first} seconds at first, later up to {longest} seconds apart" in text
 
 
 def test_nw67_both_guides_show_the_same_windows_steps_and_blocks():

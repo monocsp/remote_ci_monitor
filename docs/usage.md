@@ -407,7 +407,8 @@ group lets each of them run a job at the same time.
 
    Following the server's version does not work on Windows itself yet, so install the release the
    server runs (add `@v<version>` to that address) and do it again after each upgrade of the server,
-   with the worker stopped.
+   with the worker stopped. Windows itself needs a release after v0.15.1: that one and older ones do
+   not run a worker here.
 3. **To send jobs.** Run `rcm pair --client` on the coordinator. It prints a one-time code. Then here:
 
    ```powershell
@@ -432,8 +433,9 @@ group lets each of them run a job at the same time.
    schtasks /Create /TN 'com.remote-ci-monitor.worker' /XML '<the file setup wrote>'
    ```
 
-   The task starts the worker at once and each time Windows starts, as your account, without a stored
-   password and without administrator rights. setup also printed the lines that show, stop, start and
+   The task is written to start the worker at once and each time Windows starts, as your account,
+   without a stored password and without administrator rights. The task has not been tried for real yet
+   (see "Not verified" below). setup also printed the lines that show, stop, start and
    remove it. Stopping the task kills the running jobs. The log is
    `%USERPROFILE%\.local\share\rcm-worker\worker.log`.
 6. **A first job.** Add a preset to `server.toml` on the coordinator and run `rcm reload` there:
