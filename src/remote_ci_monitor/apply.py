@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor.core import winrules
 from remote_ci_monitor.core.artifacts import PolicyError, check_path, classify, collisions
 
 CHUNK = 64 * 1024
@@ -82,6 +84,33 @@ def _sha_of(path: Path) -> str | None:
         return None
 
 
+def _unsafe_on_windows(root: Path, rel: str) -> str | None:
+    """Windows 만의 이유(docs/m5y-workplan.md §4.5): 담을 수 없는 이름, 너무 긴 경로, 정션."""
+    problem = winrules.path_problem(rel)
+    if problem is not None:
+        return f"Windows cannot hold this path: {problem}"
+    parts = rel.split("/")
+    here = os.path.abspath(root)
+    for part in parts[:-1]:
+        here = os.path.join(here, part)
+        if os.path.lexists(here) and winfiles.is_reparse(here):
+            return "a parent component is a junction or a symlink"
+    if not winapi.long_paths_enabled():
+        # 파일 곁에 먼저 만드는 임시 파일(`_install`)의 이름이 더 길다
+        temporary = os.path.join(here, f".{parts[-1]}.12345678.part")
+        if winrules.too_long(temporary) or winrules.too_long(here, folder=True):
+            return "Windows cannot hold this path: it is too long and long paths are off"
+    return None
+
+
+def _replace(src: str, dst: Path) -> None:
+    """`os.replace`. Windows 에서는 누가 잠깐 쥔 파일이면 2 초까지 다시 한다."""
+    if winapi.IS_WINDOWS:
+        winfiles.replace(src, dst)
+    else:
+        os.replace(src, dst)
+
+
 def _unsafe_reason(root: Path, rel: str) -> str | None:
     """목적지가 안전하지 않은 이유. 안전하면 None.
 
@@ -92,6 +121,10 @@ def _unsafe_reason(root: Path, rel: str) -> str | None:
         check_path(rel)
     except PolicyError as e:
         return str(e)
+    if winapi.IS_WINDOWS:
+        problem = _unsafe_on_windows(root, rel)
+        if problem is not None:
+            return problem
     here = root
     parts = rel.split("/")
     for part in parts[:-1]:
@@ -151,7 +184,7 @@ def write_journal(path: Path, doc: dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=False, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -169,7 +202,7 @@ def _install(staging: Path, root: Path, rel: str) -> None:
                 if not chunk:
                     break
                 out.write(chunk)
-        os.replace(tmp, dest)
+        _replace(tmp, dest)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

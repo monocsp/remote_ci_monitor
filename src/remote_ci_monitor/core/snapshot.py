@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import hashlib
+import ntpath
+import posixpath
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -164,3 +166,26 @@ def normalize_mode(st_mode: int, *, is_symlink: bool) -> int:
     if is_symlink:
         return 0o120000
     return 0o100755 if st_mode & 0o111 else 0o100644
+
+
+# ── Windows 의 클라이언트 (docs/m5y-workplan.md §4.5) ────────────────────────
+
+
+def index_modes(raw: bytes) -> dict[str, int]:
+    """`git ls-files -s -z` 의 출력(`<모드> <sha> <단>`, 탭, `<경로>`) → 경로별 모드(`0o100755`).
+
+    Windows 의 `st_mode` 에는 실행 비트가 없어 git 이 아는 모드를 쓴다(결정 461)."""
+    out: dict[str, int] = {}
+    for record in raw.split(b"\0"):
+        head, tab, path = record.partition(b"\t")
+        if tab:
+            out[path.decode("utf-8", errors="surrogateescape")] = int(head.split(b" ")[0], 8)
+    return out
+
+
+def link_problem(path: str, target: str) -> str | None:
+    """`/` 로 적은 링크 대상이 트리 밖이면 까닭, 안이면 None. 드라이브가 있으면 `D:x` 도 밖이다."""
+    if target.startswith("/") or ntpath.splitdrive(target)[0]:
+        return "absolute target"
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    return "points outside the tree" if joined.split("/")[0] == ".." else None

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from remote_ci_monitor import __version__
+from remote_ci_monitor import __version__, winapi, winfiles
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core.model import (
     EXIT_CODE_BY_STATE,
@@ -49,6 +49,10 @@ from remote_ci_monitor.core.render_text import (
     CAUSE_UNREACHABLE,
 )
 from remote_ci_monitor.core.snapshot import (
+    IgnoreRule,
+    index_modes,
+    is_ignored,
+    link_problem,
     normalize_mode,
     parse_ignore,
     parse_ignore_pattern,
@@ -991,7 +995,27 @@ class Snapshot:
         }
 
 
+def _git_on_windows(root: Path, *args: str) -> bytes | None:
+    """git 의 출력을 바이트로, 실패면 None. 보내는 폴더에 든 `git.exe` 가 돌지 않게 PATH 에서 찾은
+    경로로 띄운다(`gitops.git_command`)."""
+    from remote_ci_monitor import gitops
+
+    try:
+        out = subprocess.run(
+            [gitops.git_command(os.environ), "-C", str(root), *args],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
 def _git(root: Path, *args: str) -> str | None:
+    if winapi.IS_WINDOWS:  # 기본 인코딩이 UTF-8 이 아니다(M1)
+        raw = _git_on_windows(root, *args)
+        return None if raw is None else raw.decode("utf-8", errors="replace")
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
@@ -1011,6 +1035,8 @@ def _git_candidates(root: Path) -> list[str] | None:
     """git 체크아웃이면 추적 + 무시되지 않은 미추적 파일 목록. 아니면 None."""
     if _git(root, "rev-parse", "--is-inside-work-tree") is None:
         return None
+    if winapi.IS_WINDOWS:
+        return _git_candidates_on_windows(root)
     raw = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         capture_output=True,
@@ -1020,6 +1046,116 @@ def _git_candidates(root: Path) -> list[str] | None:
     if raw.returncode != 0:
         return None
     return [p.decode("utf-8", errors="surrogateescape") for p in raw.stdout.split(b"\0") if p]
+
+
+def _git_candidates_on_windows(root: Path) -> list[str]:
+    """git 폴더인데 목록을 못 읽으면 `OSError` 다. None 을 주면 git 폴더가 아닌 것이 되어 무시한
+    파일까지 모두 보낸다."""
+    raw = _git_on_windows(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if raw is None:
+        raise OSError("git ls-files failed")
+    return [p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p]
+
+
+def _walk_on_windows(
+    root: Path, rules: list[IgnoreRule], progress: Callable[[str], None] | None
+) -> list[str]:
+    """git 이 아닌 폴더의 파일. 정션은 트리 밖으로 이어지므로 들어가지 않고 이름을 알린다(M5b).
+    `rules` 가 빼는 폴더의 이름은 말하지 않는다."""
+    out: list[str] = []
+    skipped: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = Path(dirpath).relative_to(root).as_posix()
+        prefix = "" if rel == "." else rel + "/"
+        links = {d for d in dirnames if winfiles.is_reparse(os.path.join(dirpath, d))}
+        dirnames[:] = [d for d in dirnames if d != ".git" and d not in links]
+        skipped += [prefix + d for d in links if not is_ignored(prefix + d, rules, is_dir=True)]
+        out += [prefix + name for name in filenames]
+    _say_skipped_folders(skipped, progress)
+    return out
+
+
+def _say_skipped_folders(folders: list[str], progress: Callable[[str], None] | None) -> None:
+    """한 줄로. pnpm 의 `node_modules` 처럼 정션이 수천 개인 폴더가 있다."""
+    if not folders or not progress:
+        return
+    names = ", ".join(sorted(folders)[:5]) + (", …" if len(folders) > 5 else "")
+    progress(
+        f"snapshot: skipping {len(folders)} linked folder(s), "
+        f"the files behind a junction are not sent: {names}"
+    )
+
+
+def _entries_on_windows(
+    root: Path, files: list[str], *, is_git: bool, progress: Callable[[str], None] | None
+) -> dict[str, Entry]:
+    """보낼 파일 · 링크를 경로별로. 실행 비트와 링크는 git 목록에서 오고 git 이 모르는 파일은 100644
+    다(결정 461). 정션 너머의 파일(`git ls-files` 는 그것도 준다)과 밖을 가리키는 링크는 빼고 이름을
+    말한다."""
+    modes: dict[str, int] = {}
+    if is_git:
+        raw = _git_on_windows(root, "ls-files", "-s", "-z")
+        if raw is None:  # 빈 목록으로 치면 실행 비트가 모두 사라진 트리를 보낸다
+            raise OSError("git ls-files failed")
+        modes = index_modes(raw)
+        files = _outside_junctions(root, files, progress)
+    text_links: bool | None = None  # git 이 링크를 글 파일로 두는 저장소인가
+    out: dict[str, Entry] = {}
+    for rel in files:
+        path = root / rel
+        mode = modes.get(rel, 0o100644)
+        target = None
+        if os.path.islink(path):
+            target = os.readlink(path).replace("\\", "/")
+        elif mode == 0o120000:
+            if text_links is None:
+                answer = _git(root, "config", "--type=bool", "core.symlinks")
+                text_links = answer is not None and answer.strip() == "false"
+            if text_links:
+                target = path.read_bytes().decode("utf-8", errors="surrogateescape")
+        if target is None:
+            digest = _digest(path)[1]
+            exact = normalize_mode(0o644 if mode == 0o120000 else mode, is_symlink=False)
+            out[rel] = Entry(rel, exact, os.path.getsize(path), digest, "file")
+            continue
+        reason = link_problem(rel, target)
+        if reason is None:
+            digest = hashlib.sha256(target.encode("utf-8", errors="surrogateescape")).hexdigest()
+            out[rel] = Entry(rel, 0o120000, 0, digest, "link", target)
+        elif progress:
+            progress(f"snapshot: skipping symlink {rel} -> {target} ({reason})")
+    return out
+
+
+def _outside_junctions(
+    root: Path, files: list[str], progress: Callable[[str], None] | None
+) -> list[str]:
+    """정션인 폴더 아래의 파일을 뺀 목록."""
+    behind: dict[str, str] = {"": ""}  # 폴더 → 그 위(자신 포함)의 첫 정션, 없으면 빈 글자
+
+    def junction_above(folder: str) -> str:
+        if folder not in behind:
+            above = junction_above(folder.rpartition("/")[0])
+            behind[folder] = above or (folder if winfiles.is_reparse(root / folder) else "")
+        return behind[folder]
+
+    kept = [rel for rel in files if not junction_above(rel.rpartition("/")[0])]
+    _say_skipped_folders(sorted({name for name in behind.values() if name}), progress)
+    return kept
+
+
+def _add_on_windows(tar: tarfile.TarFile, root: Path, entry: Entry) -> None:
+    """디스크의 모드와 종류가 아니라 `entry` 의 것으로 담는다 — 목록과 tar 가 같은 트리를 말한다."""
+    info = tarfile.TarInfo(entry.path)
+    if entry.target is not None:
+        info.type, info.linkname = tarfile.SYMTYPE, entry.target
+        tar.addfile(info)
+        return
+    info.mode = entry.mode & 0o777
+    with (root / entry.path).open("rb") as fh:
+        st = os.fstat(fh.fileno())
+        info.size, info.mtime = st.st_size, int(st.st_mtime)
+        tar.addfile(info, fh)
 
 
 def _walk_candidates(root: Path) -> list[str]:
@@ -1090,6 +1226,8 @@ def make_snapshot(
             rules.append(rule)
     candidates = _git_candidates(root)
     is_git = candidates is not None
+    if candidates is None and winapi.IS_WINDOWS:
+        candidates = _walk_on_windows(root, rules, progress)
     if candidates is None:
         candidates = _walk_candidates(root)
     # `git ls-files --others` 는 안에 자기 `.git` 이 있는 디렉터리(중첩 checkout · worktree)를
@@ -1101,6 +1239,10 @@ def make_snapshot(
         for rel in nested[:5]:
             progress(f"snapshot: skipping nested checkout {rel}/ (its own .git)")
     files = select_files(candidates, rules=rules, present=lambda p: os.path.lexists(root / p))
+    on_windows: dict[str, Entry] = {}
+    if winapi.IS_WINDOWS:
+        on_windows = _entries_on_windows(root, files, is_git=is_git, progress=progress)
+        files = list(on_windows)
     files = [rel for rel in files if _link_stays_inside(root, rel, progress)]
     if progress:
         progress(f"snapshot: {len(files)} files")
@@ -1112,6 +1254,10 @@ def make_snapshot(
     entries: list[tuple[str, int, str]] = []
     full: list[Entry] = []
     for rel in files:
+        if rel in on_windows:
+            full.append(on_windows[rel])
+            entries.append((rel, on_windows[rel].mode, on_windows[rel].sha256))
+            continue
         mode, digest = _digest(root / rel)
         entries.append((rel, mode, digest))
         path = root / rel
@@ -1137,7 +1283,9 @@ def make_snapshot(
     os.close(fd)
     tar_path = Path(tmp_name)
     with tarfile.open(tar_path, "w:gz", compresslevel=6) as tf:
-        for rel in files:
+        for entry in on_windows.values():
+            _add_on_windows(tf, root, entry)
+        for rel in files if not on_windows else ():
             tf.add(root / rel, arcname=rel, recursive=False, filter=_tar_filter)
     size = tar_path.stat().st_size
     if progress:
