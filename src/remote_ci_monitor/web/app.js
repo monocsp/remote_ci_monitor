@@ -4663,6 +4663,7 @@
    * 파싱 시점의 퍼센트 폭이 「폭을 모름 → auto(=100%)」로 굳어 다시 계산되지 않는다(Chrome 실측:
    * 616px 막대 안의 `width:25%` 가 616px 로 그려졌다 — 25% 라고 적힌 막대가 가득 차 보인다).
    * 넣은 뒤에 주면 그때는 칸 폭이 정해져 있어 제대로 풀린다. HTML 에는 값만 `data-fill` 로 싣는다.
+   * HTML 의 `style=` 속성은 서버의 CSP(`style-src 'self'`)가 버린다 — 막대가 늘 비어 보인다.
    */
   function applyBarFills(root) {
     $$("[data-fill]", root).forEach(function (el) { el.style.width = el.getAttribute("data-fill") + "%"; });
@@ -4835,7 +4836,7 @@
     if (row.state === "uploading") {
       var src = row.source || {};
       var pct = isNum(src.received_bytes) && isNum(src.bytes) && src.bytes > 0 ? Math.min(100, Math.round(src.received_bytes / src.bytes * 100)) : 0;
-      pill = '<span class="pill uploading"><span class="g" aria-hidden="true">↑</span> ' + esc(stateWord("uploading", L())) + ' <span class="ub"><i style="width:' + pct + '%"></i></span></span>';
+      pill = '<span class="pill uploading"><span class="g" aria-hidden="true">↑</span> ' + esc(stateWord("uploading", L())) + ' <span class="ub"><i data-fill="' + pct + '"></i></span></span>';
     } else if (row.state === "cancelling") pill = '<span class="pill cancelling"><span class="g" aria-hidden="true">■</span> ' + esc(stateWord("cancelling", L())) + "</span>";
     else pill = '<span class="pill ' + esc(row.state) + '"><span class="g" aria-hidden="true">' + stateGlyph(row.state) + "</span> " + esc(stateWord(row.state, L())) + "</span>";
     var opened = expanded || placeOpen;
@@ -5037,7 +5038,7 @@
     var mine = isMine(row, state.me);
     var h = "";
     if (Array.isArray(row.log_tail) && row.log_tail.length) h += '<div class="tail">' + esc(row.log_tail.slice(-5).join("\n")) + "</div>";
-    else if (!state.token) h += '<div class="sub" style="margin-top:8px">' + esc(tr("row.add_token_for_log")) + "</div>";
+    else if (!state.token) h += '<div class="sub gap">' + esc(tr("row.add_token_for_log")) + "</div>";
     var canAct = !!state.token && !state.tokenBad && (mine || state.me === null);
     // 취소만 잠긴다(M5j G5) — 로그는 그 잡의 토큰으로 오늘처럼 읽는다
     var locked = cancelLocked(state.status && state.status.server, state.me ? { name: state.me, admin: state.admin } : null);
@@ -5165,6 +5166,7 @@
     var cards = hostCards(state.status, L());
     if (!cards.length) { body.innerHTML = '<div class="empty">' + esc(tr("host.no_sample")) + "</div>"; return; }
     body.innerHTML = cards.map(function (c) { return hostCardHtml(c.host, c.title); }).join("");
+    applyBarFills(body);
   }
 
   // ── 머신 (M5n §8.3) ──
@@ -5360,7 +5362,7 @@
       var known = isNum(pct);
       return '<div class="meter' + (warn ? " warn" : "") + (stale ? " stale" : "") + '" data-metric="' + metric + '"><div class="lab" data-cut="lab" title="' + esc(right ? label + " · " + right : label) + '"><span>' + esc(label) + "</span><span>" + esc(right) + "</span></div>" +
         '<meter min="0" max="100" value="' + (known ? Math.round(pct) : 0) + '" aria-label="' + esc(label) + '"></meter>' +
-        '<div class="bar"><i style="width:' + (known ? Math.max(0, Math.min(100, pct - (pct2 || 0))) : 0) + '%"></i>' + (pct2 ? '<i class="b" style="width:' + Math.min(100, pct2) + '%"></i>' : "") + "</div>" +
+        '<div class="bar"><i data-fill="' + (known ? Math.max(0, Math.min(100, pct - (pct2 || 0))) : 0) + '"></i>' + (pct2 ? '<i class="b" data-fill="' + Math.min(100, pct2) + '"></i>' : "") + "</div>" +
         (spark ? '<div class="spark">' + spark + "<span>" + esc(tr("host.window")) + "</span></div>" : "") + "</div>";
     };
     var name = title || h.name || DASH;
@@ -7237,7 +7239,7 @@
       var basis = p ? p.basis : "none", cond = p ? p.condition : "normal";
       h += '<div class="longbar" role="group" aria-label="' + esc(tr("build.layers_aria")) + '">'
         + '<div class="lb-head"><b>' + esc(layers.bar.preset) + "</b> · " + esc(layers.bar.head) + '<span class="spacer"></span><span class="sub">' + esc(layers.bar.basis) + (layers.bar.finishes ? " · " + esc(layers.bar.finishes) : "") + "</span></div>"
-        + '<div class="pbar wide" data-basis="' + esc(basis) + '" data-cond="' + esc(cond) + '" role="progressbar" aria-valuemin="0" aria-valuemax="100"' + (pct != null ? ' aria-valuenow="' + pct + '"' : "") + ' aria-valuetext="' + esc(layers.bar.head + " · " + layers.bar.basis) + '"><i data-fill="' + (pct != null ? pct : 0) + '" style="width:' + (pct != null ? pct : 0) + '%"></i></div>'
+        + '<div class="pbar wide" data-basis="' + esc(basis) + '" data-cond="' + esc(cond) + '" role="progressbar" aria-valuemin="0" aria-valuemax="100"' + (pct != null ? ' aria-valuenow="' + pct + '"' : "") + ' aria-valuetext="' + esc(layers.bar.head + " · " + layers.bar.basis) + '"><i data-fill="' + (pct != null ? pct : 0) + '"></i></div>'
         + "</div>";
     }
     if (layers.now) h += '<p class="now-line"><span class="g" aria-hidden="true">▶</span>' + esc(layers.now) + "</p>";

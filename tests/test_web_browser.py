@@ -37,6 +37,7 @@ from typing import Any
 
 import pytest
 
+import remote_ci_monitor
 from remote_ci_monitor.config import parse_preset
 from test_server import PRESETS, TAR, Server, sh
 from test_server_m1 import StubSampler, host_sample, status_until
@@ -774,6 +775,14 @@ def test_local_host_card_draws_the_disk_and_the_rcm_data_line_without_page_error
         assert "undefined" not in got["body"] and "NaN" not in got["body"], got["body"][:600]
 
 
+def test_the_page_has_no_inline_style_its_csp_refuses():
+    """`style-src 'self'` 는 HTML 의 `style=` 속성을 말없이 버린다 — 막대가 늘 비어 보였다."""
+    web = Path(remote_ci_monitor.__file__).parent / "web"
+    for name in ("app.js", "index.html"):
+        found = re.findall(r".{0,40}\sstyle=.{0,40}", (web / name).read_text("utf-8"))
+        assert not found, (name, found)
+
+
 def test_remote_worker_sample_is_a_host_card_and_recent_has_no_pool_host_header(tmp_path):
     """M5b-4 §2: 원격 워커의 호스트 표본은 **Host 절**의 카드(제목 `build-02 · pool linux`)로
     보이고, Recent 절 밑에 붙던 풀별 host 블록(`POOL LINUX[ · NO WORKERS][ · NO HOST SAMPLE]`
@@ -844,6 +853,13 @@ def test_remote_worker_sample_is_a_host_card_and_recent_has_no_pool_host_header(
             disk_meters = c.eval(
                 "document.querySelectorAll('#host .hostcard .meter[data-metric=\"disk\"]').length"
             )
+            # 막대의 폭 — CSP 가 `style=` 속성을 막으므로 화면 층이 넣은 뒤에 줘야 한다
+            bars = c.eval(
+                "[...document.querySelectorAll('#host .hostcard .meter .bar')].map(b => "
+                "[+b.parentNode.querySelector('meter').value, "
+                "[...b.querySelectorAll('i')]"
+                ".reduce((n, i) => n + (parseFloat(i.style.width) || 0), 0)])"
+            )
             # 「rcm data …」 줄이 어느 카드에 있나 — 카드 제목(`.hn` 의 첫 글자 마디)으로 답한다
             substat_cards = c.eval(
                 "[...document.querySelectorAll('#host .hostcard')]"
@@ -870,6 +886,8 @@ def test_remote_worker_sample_is_a_host_card_and_recent_has_no_pool_host_header(
         srv.close()
 
     # Host 절: 로컬 카드는 오늘 그대로, 원격 표본은 `build-02 · pool linux` 카드로
+    assert len(bars) >= 6 and any(value > 0 for value, _ in bars), bars
+    assert all(abs(value - width) <= 1 for value, width in bars), bars  # 막대가 숫자만큼 찬다
     assert "macmini" in card_titles, card_titles
     assert "build-02 · pool linux" in card_titles, card_titles
     assert card_titles.index("macmini") < card_titles.index("build-02 · pool linux"), card_titles
