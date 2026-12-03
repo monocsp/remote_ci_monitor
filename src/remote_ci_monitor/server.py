@@ -23,8 +23,10 @@ import fnmatch
 import hashlib
 import hmac
 import importlib.resources
+import ipaddress
 import json
 import mimetypes
+import os
 import re
 import shutil
 import signal
@@ -76,6 +78,7 @@ from remote_ci_monitor.config import (
     advertise_warning,
     load_server_config,
     retention_warning,
+    reuse_warnings,
     server_base_url,
     supersede_skipped_presets,
     supersede_warnings,
@@ -85,11 +88,18 @@ from remote_ci_monitor.core import admission, jobenv, outcome
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core.capability import LOCAL_WORKER
+from remote_ci_monitor.core.capability import report_staleness as cap_report_staleness
+from remote_ci_monitor.core.computer import computer_by_addr, computer_of, same_computer
 from remote_ci_monitor.core.failures import failures_json
 from remote_ci_monitor.core.gitref import validate_ref
 from remote_ci_monitor.core.inputs import InputError, duration_key, validate_inputs
 from remote_ci_monitor.core.joblink import LinkError, parse_link
-from remote_ci_monitor.core.manifest import ManifestError, missing_hashes, validate_manifest
+from remote_ci_monitor.core.manifest import (
+    ManifestError,
+    manifest_tree_hash,
+    missing_hashes,
+    validate_manifest,
+)
 from remote_ci_monitor.core.mdns import instance_name
 from remote_ci_monitor.core.model import (
     BUSY_STATES,
@@ -108,6 +118,8 @@ from remote_ci_monitor.core.model import (
     SCHEDULED,
     SUCCEEDED,
     TIMED_OUT,
+    TOKEN_ADMIN,
+    TOKEN_CLIENT,
     TOKEN_WORKER,
     UPLOADING,
     Action,
@@ -140,6 +152,13 @@ from remote_ci_monitor.core.queue import (
     step_medians_from,
 )
 from remote_ci_monitor.core.reload import changed_keys, reload_summary
+from remote_ci_monitor.core.reuse import (
+    definition_hash,
+    max_age_hours,
+    reuse_exclusion,
+    reuse_verdict,
+    reused_from,
+)
 from remote_ci_monitor.core.schedule import (
     ScheduleError,
     effective_deadline_seconds,
@@ -154,6 +173,7 @@ from remote_ci_monitor.core.status import (
     hold_item_json,
     iso,
     queue_row_json,
+    ran_on,
     recent_json,
     scheduled_json,
     status_json,
@@ -256,6 +276,8 @@ from remote_ci_monitor.shelf_copier import ShelfCopier
 from remote_ci_monitor.shelf_server import ShelfAppMixin, ShelfHandlerMixin, is_shelf_path
 from remote_ci_monitor.store import (
     DB_VERSION,
+    EVENT_REUSE_ELIGIBLE,
+    LOGIN_TICKET_TTL,
     ROLE_CANCEL_JOB,
     ROLE_LEAVE_SUBMISSION,
     VERSION_CLOSED_STATES,
@@ -265,19 +287,23 @@ from remote_ci_monitor.store import (
     VERSION_FAILED,
     VERSION_RUNNING,
     VERSION_SUBMITTED,
+    ReuseBlocked,
     ScheduleExists,
     Store,
+    StoreError,
     TargetGone,
     TokenInfo,
 )
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
 
 MAX_JSON_BODY = 64 * 1024
+LOGIN_BODY_MAX = 1024  # 로그인 표 라우트 셋의 본문 상한 — `{"ticket": …}` 하나가 든다
 MAX_MANIFEST_BODY = 32 * 1024 * 1024  # 팀 트리(수만 파일)의 manifest 는 64 KB 를 훌쩍 넘는다
 MAX_DRAIN_BODY = 1024 * 1024  # 답하기 전에 삼켜 줄 요청 본문의 상한 — 넘으면 연결을 닫는다
 UPLOAD_CHUNK = 64 * 1024
 REQUEST_TIMEOUT = 10
 UPLOAD_TIMEOUT = 60
+HERE_OWN_IPS_SECONDS = 60  # `/api/here` 가 서버 자신의 주소를 다시 읽는 간격(M12)
 DEFAULT_TAIL = 5
 MAX_TAIL = 50
 JANITOR_SECONDS = 5.0
@@ -475,6 +501,44 @@ def _mb(n: int) -> str:
     return f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{n / 1e3:.0f} KB"
 
 
+def _norm_addr(addr: str) -> str:
+    """주소의 하나뿐인 글자 — IPv4 를 IPv6 로 감싼 `::ffff:a.b.c.d` 를 IPv4 로 푼다. 주소가 아니면
+    그대로 둔다(견줄 때 맞지 않을 뿐이다)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def _is_this_computer(addr: str) -> bool:
+    """이 컴퓨터의 주소인가 — 루프백이거나 이 컴퓨터의 인터페이스에 묶인다. 묶어 볼 뿐 연결하지
+    않는다(`setup.is_local_address` 와 같은 방법이다)."""
+    try:
+        ip = ipaddress.ip_address(_norm_addr(addr))
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((str(ip), 0))
+    except OSError:
+        return False
+    return True
+
+
+def _login_source_matches(entry: str, addr: str) -> bool:
+    """로그인 표의 `from` 항목 하나가 이 출발 주소에 맞나. `local` 은 이 컴퓨터(루프백이거나 이
+    컴퓨터의 주소)이고, 그 밖의 항목은 적어 둔 주소와 정확히 같아야 한다(M8 §4.16)."""
+    if entry == "local":
+        return _is_this_computer(addr)
+    return _norm_addr(entry) == _norm_addr(addr)
+
+
 class ApiError(Exception):
     challenge = "bearer"  # 401 의 WWW-Authenticate 종류. 읽기 라우트는 basic 모드에서 "basic"
 
@@ -486,6 +550,11 @@ class ApiError(Exception):
         self.message = message
         self.extra = extra
         self.headers = headers or {}  # Retry-After 같은 응답 헤더
+
+
+class JsonBodyError(ApiError):
+    """본문을 읽었으나 JSON 이 아니거나 너무 깊다 — 400. 익명 `POST /api/login` 만 이것을 같은 403
+    으로 바꾼다(길이 오류 411 · 400 과 크기 초과 413 은 그대로다)."""
 
 
 @dataclass
@@ -591,6 +660,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         self._pair_windows = PairWindows()
         self._pair_challenges = ChallengeLedger()
         self.pair_ips_fn: Callable[[], list[str]] = local_ipv4s  # 화면 URL 후보(시험이 바꾼다)
+        # M12: `/api/here` 가 읽는 서버 자신의 주소 — 요청마다 이름을 풀지 않고 60초 캐시한다
+        # (`ViewerLog._own` 과 같은 규칙). (읽은 단조 시각, 주소 목록)
+        self._here_ips: tuple[float, list[str]] | None = None
+        self._here_ips_lock = threading.Lock()
         # 근처 기기(M5w §4.4) — 목록 · 조회자 · knock 속도 상한 · 검색은 메모리에만 둔다(결정 410).
         # 검색 함수는 시험이 가짜 소켓으로 바꾼다(진짜 망에 `_rcm-knock._tcp` 를 묻지 않게)
         self.nearby = NearbyList()
@@ -628,6 +701,13 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         #: 프로세스 안에만 둔다: 재시작은 업로드 중인 잡을 어차피 `cancelled` 로 닫는다.
         self._no_supersede: set[int] = set()
         self._no_supersede_lock = threading.Lock()
+        # 업로드 마감 잠금(M11 결정 632) — manifest · blob · tar 세 길이 「상태 확인 → 반대쪽
+        # 내용 확인 → 내용 파일 놓기 → 잡 행 쓰기 → 판정 · 전이」를 이 잠금 하나 안에서 한다.
+        # 잠금 안은 짧다(본문 받기 · manifest 검증 · 해시 계산은 밖에서 한다)
+        self._upload_finish_lock = threading.Lock()
+        self._reload_lock = threading.RLock()  # 설정을 꽂고 세대를 올리는 구간(reload_config)
+        # reload 가 설정을 꽂고 세대를 올리기 전의 틈 — 재사용의 「지금 지문」은 모른다고 답한다
+        self._config_settling = False
         # golive 출시의 「살아 있는 사슬 확인 → 제출」을 한 줄로 세운다(409 `golive_running`,
         # M5s 결정 232). 둘이 동시에 확인을 지나 같은 build 를 두 번 거는 일을 막는다.
         self._golive_lock = threading.Lock()
@@ -831,6 +911,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         for warning in admission_warnings(s, self.config.host):
             self.log(warning)
         for warning in supersede_warnings(self.config):
+            self.log(warning)
+        for warning in reuse_warnings(self.config):  # `reuse = true` 가 아무 일도 못 하는 프리셋
             self.log(warning)
         for warning in tool_warnings(self.config):  # 아무 데도 안 나올 `[[tools]]` 안내(TD9)
             self.log(warning)
@@ -1239,6 +1321,41 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         if not t.admin:
             raise ApiError(403, "admin token required")
         return t
+
+    # ── 이 컴퓨터에서 웹 열기: 로그인 표(M8 §4.16) ──────────────────────────────
+
+    def login_ticket_issue(self, asker: TokenInfo, addr: str) -> dict[str, Any]:
+        """표 하나를 만든다. 청한 토큰이 admin 이면 admin 표이고 client 나 worker 면 client 표다.
+        표는 청한 주소에서만 쓰이고(10 분, 한 번), 토큰은 `<청한 토큰 이름>-web` 이 된다. 부모가
+        폐기되면 그 토큰도 죽는다. 표는 토큰이 아니다 — 응답 말고는 어디에도 남지 않는다."""
+        kind = TOKEN_ADMIN if asker.kind == TOKEN_ADMIN else TOKEN_CLIENT
+        ticket = Store.new_login_ticket()
+        try:
+            self.store.put_login_ticket(
+                ticket,
+                kind=kind,
+                name=f"{asker.name}-web",
+                paired_host=asker.paired_host,
+                sources=[_norm_addr(addr)],
+                parent=asker.name,
+                # 요청이 인증한 그 토큰이다. 이름으로 다시 찾지 않는다(본문을 기다리는 사이 바뀐다)
+                parent_sha=asker.sha256,
+                now=self.now_fn(),
+            )
+        except StoreError:  # 묻는 사이에 그 토큰이 폐기됐다
+            raise ApiError(401, "a valid bearer token is required") from None
+        return {"ticket": ticket, "expires_in": LOGIN_TICKET_TTL}
+
+    def login_exchange(self, body: Any, addr: str) -> dict[str, str] | None:
+        """`POST /api/login` — 표를 토큰으로 바꾼다. 안 되면 None 이고 까닭은 하나도 알리지 않는다
+        (없는 표 · 쓴 표 · 시한 · 틀린 주소 · 꼴이 틀린 본문이 모두 같은 거절이다)."""
+        ticket = body.get("ticket") if isinstance(body, dict) else None
+        got = self.store.redeem_login_ticket(ticket, addr, _login_source_matches, self.now_fn())
+        if got is None:
+            return None
+        secret, name = got
+        self.log(f"login: browser token {name} issued to {_norm_addr(addr)}")  # 비밀 없이
+        return {"token": secret, "name": name}
 
     def release_hold(self, job_id: int, t: TokenInfo, body: Any) -> dict[str, Any]:
         """admin 이 그룹 홀드를 푼다(M5t-b §4.12 · 결정 330). 행 갱신과 사건은 한 트랜잭션이다.
@@ -3849,6 +3966,52 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             return None, error
         return tuple(hosts), None
 
+    def _own_ips(self) -> list[str]:
+        """서버 자신의 비루프백 주소들 — 60초마다 다시 읽는다(요청마다 이름을 풀지 않는다)."""
+        mono = self.mono_fn()
+        with self._here_ips_lock:
+            cached = self._here_ips
+        if cached is not None and mono - cached[0] < HERE_OWN_IPS_SECONDS:
+            return cached[1]
+        try:
+            ips = [str(x) for x in self.pair_ips_fn()]
+        except Exception:  # noqa: BLE001 — 자기 주소를 못 읽어도 답은 이어 간다(주소 길만 빈다)
+            ips = cached[1] if cached is not None else []
+        with self._here_ips_lock:
+            self._here_ips = (mono, ips)
+        return ips
+
+    def here_answer(self, token: TokenInfo | None, addr: str) -> dict[str, Any]:
+        """`GET /api/here` 의 본문(M12 §4.1.1) — 이 브라우저는 어느 컴퓨터인가.
+
+        토큰 길이 답하면 `how: "token"` 이다. 이때 요청 주소 길도 같은 컴퓨터를 가리켜야 `guess`
+        가 거짓이다(휴대폰에 붙여 넣은 토큰이 「확실」로 보이지 않게). 토큰 길이 답하지 못하면
+        주소 길이다 — 늘 추정이다. 둘 다 없으면 null 답. 요청 주소 · 워커 주소 · 다른 토큰의
+        정보는 싣지 않는다."""
+        now = self.now_fn()
+        rows = self._workers()
+        worker_hosts = {w.name: self.host_of(w.name) for w in rows}
+        alive = {w.name for w in rows if self.worker_alive(w, now)}
+        local_key = self.local_host_key()
+        local_label = pair_core.clean_pair_label(
+            socket.gethostname().split(".", 1)[0][: pair_core.PAIR_HOST_NAME_MAX]
+        )
+        by_addr = computer_by_addr(
+            addr, self.heard_addrs(), self._own_ips(), worker_hosts, local_key, local_label, alive
+        )
+        by_token = (
+            computer_of(token, self.store.list_tokens(), worker_hosts, local_label, local_key)
+            if token is not None
+            else None
+        )
+        if by_token is not None:
+            # mutcheck: here-token-trusted-without-address
+            guess = not same_computer(by_token, by_addr)
+            return {"computer": by_token, "how": "token", "guess": guess}
+        if by_addr is not None:
+            return {"computer": by_addr, "how": "address", "guess": True}
+        return {"computer": None, "how": None, "guess": False}
+
     def status(self, token: TokenInfo | None, host: str | None = None) -> dict[str, Any]:
         now = self.now_fn()
         snap = self._snapshot()
@@ -4280,6 +4443,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         supersede = body.get("supersede", True)
         if not isinstance(supersede, bool):
             raise ApiError(400, "supersede must be true or false")
+        # 재사용을 끄는 키(M11) — 형이 틀린 값(`0` · `"false"` · null)을 「켬」으로 읽으면 끄려던
+        # 클라이언트가 재사용으로 답을 받는다
+        if not isinstance(body.get("reuse", True), bool):
+            raise ApiError(400, "reuse must be true or false")
         # 보관함(M5p §4.1) — 제출 때 얼린다: 프리셋 keep OR 제출 keep. 묶을 것이 없으면 거절한다
         asked = body.get("keep", False)
         if not isinstance(asked, bool):
@@ -4317,6 +4484,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                 keep=keep,
                 schedule=schedule,
                 retry=retry,
+                via_release_route=via_release_route,
             )
         if mode != MODE_TREE:
             raise ApiError(400, f"unknown source mode {mode!r}")
@@ -4366,6 +4534,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     "placement": self.submission_placement(preset, existing),
                     **self._keep_fields(existing, host),
                 }
+        # 재사용 자격(M11 결정 637) — 제출 쪽 사실은 여기서만 안다. 사건으로 잡 행과 같은 트랜잭션에
+        # 남겨 manifest 때(재시작 뒤여도) 읽는다. 사건이 없으면 재사용하지 않는다(fail-closed)
+        eligible = self._reuse_eligible(
+            preset, MODE_TREE, body, placed, schedule, keep, via_release_route
+        )
         job, sid, cancel_token = self._create_with_schedule(
             schedule,
             participant=token.name,
@@ -4384,6 +4557,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             link=link,
             keep=keep,
             no_supersede=not supersede,
+            reuse_eligible=eligible,
             **retry,
             **placed,
         )
@@ -4406,6 +4580,94 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             "submission": {"id": sid, "cancel_token": cancel_token},
             "placement": self.submission_placement(preset, job),
             **self._keep_fields(job, host),
+        }
+
+    # ── 통과한 일의 재사용(M11 §4.1) ─────────────────────────────────────────
+
+    def _reuse_eligible(
+        self,
+        preset: Preset,
+        mode: str,
+        body: dict[str, Any],
+        placed: dict[str, Any],
+        schedule: tuple[datetime, datetime, str] | None,
+        keep: bool,
+        via_release_route: bool,
+    ) -> bool:
+        """재사용 자격 — 제출 쪽 사실 일곱이 모두 참일 때만 참(§4.1). 열린 홀드는 재사용 잡을 쓰는
+        트랜잭션이 따로 본다. 하나라도 거짓이면 판정하지 않고 돌린다."""
+        return (
+            reuse_exclusion(preset, self.config, mode) is None
+            and body.get("reuse") is not False
+            and body.get("join") is not False
+            and placed.get("target_worker") is None
+            and schedule is None
+            and not keep
+            and not via_release_route
+        )
+
+    def _fingerprint_of(self, worker: str) -> str | None:
+        """그 머신의 **지금** 지문. 낡은 보고(세대가 다르거나 3 × `probe_interval_seconds` 를 넘김 —
+        `report_stale` 과 같은 규칙 하나)는 모름이다 — 꺼진 워커의 옛 지문이 지금 환경으로 쳐지면
+        도구가 바뀐 머신의 옛 통과로 답한다. 살아 있는 워커는 쉬는 동안에도 주기마다 보고한다."""
+        report = self.report_of(worker)
+        # reload 가 새 설정을 꽂고 세대를 올리기 전의 틈에는 어느 보고가 지금 설정의 것인지 모른다
+        if report is None or self._config_settling:
+            return None
+        # 프로브가 시간 초과라 앞 값을 이어 쓴 지문(해시는 그대로다)은 지금 환경을 모르는 것이다
+        if report.fingerprint.stale:
+            return None
+        stale = cap_report_staleness(
+            report,
+            generation=self.generation,
+            now=self.now_fn(),
+            max_age_seconds=self._max_age(),
+        )
+        return None if stale is not None else report.fingerprint.hash
+
+    def _reuse_origin(
+        self,
+        preset: Preset,
+        mode: str,
+        *,
+        join_key: str | None,
+        pool: str,
+        requester: str,
+        now: datetime,
+        job_id: int | None,
+    ) -> Job | None:
+        """같은 키로 판정이 난 가장 새 통과 잡(원본). 판정이 REUSE 가 아니면 None(돌린다).
+        판정 코드는 서버 로그에만 남는다 — 사용자에게 보이는 곳에 새 키를 늘리지 않는다."""
+        where = f"job {job_id}" if job_id is not None else "submission"
+        word = reuse_exclusion(preset, self.config, mode)
+        if word is not None:
+            self.log(f"reuse: {where} runs ({word})")
+            return None
+        scope = self.config.server.snapshot_cache_scope
+        found = self.store.reuse_candidate(
+            join_key, pool, requester=requester if scope == "token" else None
+        )
+        repo = self.config.repo(preset.repo) if preset.repo else None
+        verdict = reuse_verdict(
+            found[1] if found is not None else None,
+            definition=definition_hash(preset, repo.url if repo else None),
+            now=now,
+            max_age_hours=max_age_hours(self.config.server.retention_days_success),
+            fingerprint_of=self._fingerprint_of,
+        )
+        if not verdict.reuse:
+            if verdict.code != "no_pass":
+                self.log(f"reuse: {where} runs ({verdict.code})")
+            return None
+        return found[0] if found is not None else None
+
+    def _reused_args(self, origin: Job) -> dict[str, Any]:
+        """재사용 잡의 요약 인자 — 원본에서 복사한다(원본 행이 지워져도 남는다)."""
+        return {
+            "job_id": origin.id,
+            "requester": origin.requester.label,
+            "ran_on": ran_on(origin, self.local_machine()),
+            "finished_at": iso(origin.finished_at),
         }
 
     def _refuse_golive_release(self, preset: Preset, inputs: dict[str, Any]) -> None:
@@ -4800,25 +5062,112 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         }
         job_dir = self.job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
-        tmp = job_dir / ".manifest.json.tmp"
-        tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
-        tmp.replace(job_dir / "manifest.json")
-        self.store.update_source_fields(job_id, cached_bytes=cached_bytes, uploaded_bytes=0)
-        self.store.update_received(job_id, 0, now)  # PUT 이 안 오면 abandon 경로가 덮는다
-        state = UPLOADING
-        if not missing:
-            declared = job.source.bytes or 0  # source.bytes 는 세션이 선언한 트리 크기 그대로
-            if not self.store.mark_uploaded(job_id, declared, now):
+        # 잠금 밖: 해시 계산(항목 20만 개까지)과 임시 파일 쓰기. 임시 파일 이름은 쓰는 쪽마다
+        # 달라서 같은 잡에 manifest 둘이 겹쳐 와도 서로 덮지 않는다. 놓는 것은 잠금 안의
+        # `os.replace` 하나다
+        tree = manifest_tree_hash(manifest)
+        tmp = job_dir / f".manifest.{threading.get_ident()}.json.tmp"
+        reused: dict[str, Any] | None = None
+        try:
+            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
+            with self._upload_finish_lock:
+                # 거절(상태 · 반대쪽 내용)은 잡 행 · 잡 폴더에 쓰는 어떤 일보다 먼저다 —
+                # 거절된 요청은 잡을 건드리지 않는다(M11 약속 X④)
                 current = self.store.get_job(job_id)
-                st = current.state if current else "unknown"
-                raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
-            state = self._after_upload(job)
+                if current is None or current.state != UPLOADING:
+                    st = current.state if current else "unknown"
+                    raise ApiError(
+                        409, f"job was {st} during upload", **_upload_conflict(current, st)
+                    )
+                if (job_dir / "tree.tar.gz").exists():
+                    raise ApiError(
+                        409,
+                        "job already holds a tar upload — it takes no manifest",
+                        code="tar_sent",
+                        **_upload_conflict(current),
+                    )
+                os.replace(tmp, job_dir / "manifest.json")
+                self.store.update_source_fields(job_id, cached_bytes=cached_bytes, uploaded_bytes=0)
+                self.store.update_received(job_id, 0, now)  # PUT 이 안 오면 abandon 경로가 덮는다
+                state = UPLOADING
+                if not missing:
+                    # `source.bytes` 는 세션이 선언한 트리 크기 그대로
+                    state, reused = self._finish_cached_upload(
+                        current, tree, current.source.bytes or 0, now
+                    )
+        finally:
+            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
+        if state is None:  # queued 가 됐다 — supersede · 깨우기는 잠금 밖에서 한다(잠금 안은 짧게)
+            state = self._after_upload(current)
         self._publish_job(None, job_id)
-        return {
+        out: dict[str, Any] = {
             "missing": missing,
             "missing_bytes": sum(sizes.get(h, 0) for h in missing),
             "state": state,
         }
+        if reused is not None:
+            out["reused_from"] = reused
+        return out
+
+    def _finish_cached_upload(
+        self, job: Job, tree: str, declared: int, now: datetime, *, reuse: bool = True
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """업로드 마감 잠금 **안에서** manifest 길(`missing` 이 빈 갈래)과 blob 길이 같이 부른다 —
+        `(상태, 재사용이면 reused_from)`. 상태 None 은 `queued` 가 됐다는 뜻이다. 다시 계산한 해시가
+        클라이언트가 주장한 해시와 같을 때만 `source_verified` 를 남기고 재사용을 본다. 다르면
+        거절하지 않고 지금처럼 돈다(로그 한 줄).
+
+        blob 길(`reuse=False`)은 재사용하지 않는다 — `missing` 이 비지 않았으니 지금처럼 올린 뒤
+        돈다(재사용으로 답한 뒤에 클라이언트가 blob 을 올리면 409 로 종료 3 이 된다, F39)."""
+        verified: str | None = tree if tree == job.source.tree_hash else None
+        if verified is None:
+            self.log(
+                f"snapshot: job {job.id} claimed tree {str(job.source.tree_hash)[:12]} but its "
+                f"manifest hashes to {tree[:12]} — it runs, and is never a reuse source"
+            )
+        else:
+            origin = self._reuse_for_upload(job, now) if reuse else None
+            if origin is not None:
+                args = self._reused_args(origin)
+                got = self.store.reuse_uploading_job(job.id, now, args, tree)
+                if got is True:
+                    self.log(f"job {job.id}: reused the result of job {origin.id}")
+                    return SUCCEEDED, args
+                if got == "hold":
+                    self.log(f"reuse: job {job.id} runs (group_on_hold)")
+                else:
+                    current = self.store.get_job(job.id)
+                    st = current.state if current else "unknown"
+                    raise ApiError(
+                        409, f"job was {st} during upload", **_upload_conflict(current, st)
+                    )
+        if not self.store.mark_uploaded(job.id, declared, now, verified_tree_hash=verified):
+            current = self.store.get_job(job.id)
+            st = current.state if current else "unknown"
+            raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
+        return None, None  # queued — 부르는 쪽이 잠금을 놓은 뒤 `_after_upload` 를 부른다
+
+    def _reuse_for_upload(self, job: Job, now: datetime) -> Job | None:
+        """tree 잡의 재사용 원본 — 자격 사건이 있고 지금 설정이 빼지 않고 판정이 REUSE 일 때만."""
+        try:
+            if not self.store.has_event(job.id, EVENT_REUSE_ELIGIBLE):
+                return None
+            preset = self.config.preset(job.preset)
+            keys = self.store.reuse_keys(job.id)
+            if preset is None or keys is None:
+                return None
+            return self._reuse_origin(
+                preset,
+                MODE_TREE,
+                join_key=keys[0],
+                pool=keys[1],
+                requester=job.requester.name,
+                now=now,
+                job_id=job.id,
+            )
+        except Exception as e:  # noqa: BLE001 — 판정하다 예외가 나면 돌린다(fail-closed)
+            self.log(f"reuse: job {job.id} runs (verdict failed: {type(e).__name__})")
+            return None
 
     def receive_blobs(self, job: Job, reader: Any, length: int) -> dict[str, Any]:
         """`PUT …/tree` + `X-RCM-Tree: blobs`: 멤버 이름이 sha256 인 tar.gz → blob 저장소."""
@@ -4826,7 +5175,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         manifest_path = job_dir / "manifest.json"
         if not manifest_path.is_file():
             raise ApiError(409, "send the manifest before the blobs", state=job.state)
-        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        # 시작할 때 읽은 바이트를 기억한다 — 마감 잠금 안에서 다시 읽어 같아야 한다(M11 결정 632)
+        manifest_bytes = manifest_path.read_bytes()
+        doc = json.loads(manifest_bytes.decode("utf-8"))
         expected: dict[str, int] = {}
         for f in doc.get("files", []):
             expected.setdefault(f["sha256"], int(f["size"]))
@@ -4931,15 +5282,27 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         now = self.now_fn()
         if stored:
             self.store.record_blobs(stored, now)
-        self.store.update_source_fields(job.id, uploaded_bytes=received)
+        # 잠금 밖: 시작할 때 읽은 바이트로 해시를 계산한다. 잠금 안에서는 그 바이트가 지금의
+        # `manifest.json` 과 같은지만 본다 — 같은 바이트이므로 사건의 해시는 놓인 파일의 해시다
+        # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 사이 reload 가 줄인
+        # 한도로 다시 재면 이미 올린 업로드가 500 으로 죽는다
+        total = sum(int(f["size"]) for f in doc.get("files", []))
+        tree = manifest_tree_hash(validate_manifest(doc, max_bytes=total))
         declared = job.source.bytes if job.source.bytes is not None else received
-        if not self.store.mark_uploaded(job.id, declared, now):
+        with self._upload_finish_lock:
             current = self.store.get_job(job.id)
-            state = current.state if current else "unknown"
-            raise ApiError(
-                409, f"job was {state} during upload", **_upload_conflict(current, state)
-            )
-        state = self._after_upload(job)
+            if current is None or current.state != UPLOADING:
+                st = current.state if current else "unknown"
+                raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
+            if manifest_path.read_bytes() != manifest_bytes:
+                # 그 사이 두 번째 manifest 가 왔다 — 클라이언트는 새 manifest 의 `missing` 으로 다시
+                # 올린다. 잡은 `uploading` 그대로다
+                raise ApiError(
+                    409, "manifest changed during the blob upload", **_upload_conflict(current)
+                )
+            self.store.update_source_fields(job.id, uploaded_bytes=received)
+            queued, _ = self._finish_cached_upload(current, tree, declared, now, reuse=False)
+        state = self._after_upload(job) if queued is None else queued  # 잠금 밖
         self._publish_job(None, job.id)
         return {"job_id": job.id, "state": state, "bytes": received, "blobs": len(stored)}
 
@@ -4961,8 +5324,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         keep: bool = False,
         schedule: tuple[datetime, datetime, str] | None = None,
         retry: dict[str, Any] | None = None,
+        via_release_route: bool = False,
     ) -> tuple[int, dict[str, Any]]:
-        """git_ref 제출: ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → 바로 queued.
+        """git_ref 제출: ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
 
         예약이면(M5s) sha 는 지금 정하고(제출 규칙 그대로) 잡은 `scheduled` 로 선다. 합류하지 않고
         supersede 는 승격할 때 부른다."""
@@ -5020,6 +5384,69 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
                     "submission": {"id": sid, "cancel_token": cancel_token},
                     **self._keep_fields(existing, host),
                 }
+        # 재사용(M11 약속 G①) — git_ref 는 프리셋이 `reuse = true` 를 적을 때만 켜진다.
+        # 서버가 정한 sha 의 잡만 원본이 될 수 있다(만들 때 `source_verified`). 판정은 트랜잭션
+        # 밖이고(DB 읽기 몇 번), 열린 홀드 확인과 잡 쓰기가 한 트랜잭션이다
+        origin = None
+        if self._reuse_eligible(
+            preset, MODE_GIT_REF, body, placed, schedule, keep, via_release_route
+        ):
+            try:
+                origin = self._reuse_origin(
+                    preset,
+                    MODE_GIT_REF,
+                    join_key=jk,
+                    pool=pool,
+                    requester=token.name,
+                    now=now,
+                    job_id=None,
+                )
+            except Exception as e:  # noqa: BLE001 — 판정하다 예외가 나면 돌린다(fail-closed)
+                self.log(f"reuse: submission runs (verdict failed: {type(e).__name__})")
+        if origin is not None:
+            args = self._reused_args(origin)
+            try:
+                job, sid, cancel_token = self._create_with_schedule(
+                    None,
+                    participant=token.name,
+                    preset=preset.name,
+                    inputs=inputs,
+                    key=key,
+                    concurrency_group=preset.concurrency_group,
+                    source=source,
+                    requester=Requester(name=token.name, label=label),
+                    timeout_seconds=preset.timeout_seconds,
+                    join_key=jk,
+                    now=now,
+                    state=QUEUED,
+                    priority=priority,
+                    pool=pool,
+                    link=link,
+                    keep=keep,
+                    no_supersede=not supersede,
+                    verified={"sha": sha},
+                    reused=args,
+                    **retry,
+                    **{**placed, "sample": False},
+                )
+            except ReuseBlocked:
+                self.log("reuse: submission runs (group_on_hold)")
+            else:
+                self.log(f"job {job.id}: reused the result of job {origin.id}")
+                self._publish_job(job, job.id)
+                return 201, {
+                    "job_id": job.id,
+                    "joined": False,
+                    "state": job.state,
+                    "priority": job.priority,
+                    "pool": job.pool,
+                    "placement": self.submission_placement(preset, job),
+                    "sha": sha,
+                    "url": f"{self.base_url(host)}/#/jobs/{job.id}",
+                    "submission": {"id": sid, "cancel_token": cancel_token},
+                    "reused_from": args,
+                    **self._keep_fields(job, host),
+                }
         job, sid, cancel_token = self._create_with_schedule(
             schedule,
             participant=token.name,
@@ -5038,6 +5465,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             link=link,
             keep=keep,
             no_supersede=not supersede,
+            verified={"sha": sha},
             **retry,
             **placed,
         )
@@ -5120,7 +5548,13 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
 
     # ── 업로드 ──────────────────────────────────────────────────────────────
 
-    def begin_upload(self, job_id: int, token: TokenInfo, length: int) -> Job:
+    def begin_upload(
+        self, job_id: int, token: TokenInfo, length: int, *, blobs: bool = False
+    ) -> Job:
+        """`PUT …/tree` 의 첫 검사. `blobs` 는 `X-RCM-Tree: blobs` 헤더다 — 디스패치가 본문을 읽기
+        전에 헤더를 먼저 읽어 넘긴다(M11 결정 632). manifest 를 받은 잡에 헤더 없이 온 tar 는 크기
+        검사보다 **먼저** 409 `manifest_sent` 다 — 크기 검사의 413 은 잡을 취소하므로 순서가 바뀌면
+        큰 tar 한 번이 manifest 를 올려 둔 잡을 죽인다."""
         job = self.store.get_job(job_id)
         if job is None:
             raise ApiError(404, "no such job")
@@ -5130,6 +5564,13 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             raise ApiError(409, "job takes no tree upload (git_ref source)", state=job.state)
         if job.state != UPLOADING:
             raise ApiError(409, f"job is {job.state}, not uploading", **_upload_conflict(job))
+        if not blobs and (self.job_dir(job_id) / "manifest.json").is_file():
+            raise ApiError(
+                409,
+                "job already holds a manifest — send its blobs with X-RCM-Tree: blobs",
+                code="manifest_sent",
+                **_upload_conflict(job),
+            )
         limit = self.config.server.max_snapshot_bytes
         if length > limit:
             summary, code, args = outcome.summary("snapshot_too_big", bytes=length, limit=limit)
@@ -5172,15 +5613,32 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         if received < length:
             self._interrupted(job, received, part)
             raise ApiError(400, f"upload interrupted after {_mb(received)}")
-        part.replace(final)
-        self.store.update_source_fields(job.id, uploaded_bytes=received, cached_bytes=0)
-        if not self.store.mark_uploaded(job.id, received, self.now_fn()):
-            final.unlink(missing_ok=True)
+        # 마감은 잠금 하나 안에서 한다(M11 결정 632) — 상태 · 반대쪽 내용을 먼저 보고(거절은
+        # 잡 행 · 잡 폴더에 쓰기 전이다), 그 뒤에 내용 파일을 놓고 잡 행을 쓴다. tar 길은 사건을
+        # 남기지 않는다(내용을 풀지 않고는 해시를 낼 수 없다) — 원본도 재사용 답도 되지 못한다
+        with self._upload_finish_lock:
             current = self.store.get_job(job.id)
-            state = current.state if current else "unknown"
-            raise ApiError(
-                409, f"job was {state} during upload", **_upload_conflict(current, state)
-            )
+            if current is None or current.state != UPLOADING:
+                part.unlink(missing_ok=True)
+                st = current.state if current else "unknown"
+                raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
+            if (job_dir / "manifest.json").exists():
+                part.unlink(missing_ok=True)
+                raise ApiError(
+                    409,
+                    "job already holds a manifest — send its blobs with X-RCM-Tree: blobs",
+                    code="manifest_sent",
+                    **_upload_conflict(current),
+                )
+            part.replace(final)
+            self.store.update_source_fields(job.id, uploaded_bytes=received, cached_bytes=0)
+            if not self.store.mark_uploaded(job.id, received, self.now_fn()):
+                final.unlink(missing_ok=True)
+                current = self.store.get_job(job.id)
+                state = current.state if current else "unknown"
+                raise ApiError(
+                    409, f"job was {state} during upload", **_upload_conflict(current, state)
+                )
         state = self._after_upload(job)
         self._publish_job(None, job.id)
         return {"job_id": job.id, "state": state, "bytes": received}
@@ -5405,26 +5863,40 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 도는 중에 바꿔도 되는 이유는 **거절 규칙 덕분**이다. `[server]` 가 달라지면 아예
         # 거절하므로 `data_dir` 도 바이트 상한도 옛 객체와 새 객체가 같다 — 잡 하나가 두 객체에
         # 걸쳐 읽어도 같은 값을 본다. 다른 구역까지 갈아 끼우려면 이 보장이 먼저 필요하다.
-        self.config = fresh
-        # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
-        self._sync_irreversible()
-        for worker in self.workers:
-            worker.config = fresh
-        if self.retention is not None:
-            self.retention.config = fresh
-        # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을 그대로
-        # 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해 옛 답을 말한다 —
-        # 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
-        self.measure_preset_env()
-        # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로 만들고
-        # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게). 원격
-        # 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
-        self.bump_generation()
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 재사용이 어느 보고가 지금 설정의 것인지 모른다
+        # (`_fingerprint_of` 가 모름으로 답한다). 중간에 예외가 나도 풀린다
+        # 꽂는 구간은 reload 끼리 겹치지 않게 잠근다 — 한쪽이 표지를 풀 때 다른 쪽이 꽂는 중이면
+        # 틈이 열린다. 재진입 잠금이라 SIGHUP 처리기가 같은 스레드에서 겹쳐 들어와도 서지 않는다
+        with self._reload_lock:
+            self._config_settling = True
+            try:
+                self.config = fresh
+                # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
+                self._sync_irreversible()
+                for worker in self.workers:
+                    worker.config = fresh
+                if self.retention is not None:
+                    self.retention.config = fresh
+                # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을
+                # 그대로 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해
+                # 옛 답을 말한다 — 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
+                self.measure_preset_env()
+            finally:
+                # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로
+                # 만든다. 중간에 예외가 나도 새 설정은 이미 꽂혀 있으므로 정확히 한 번 올린다.
+                # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게).
+                # 원격 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
+                try:
+                    self.bump_generation()
+                finally:
+                    self._config_settling = False
         self.measure_capabilities_later()
         self._mark_dirty()
         self._publish_server()
         self.log(f"reload: {reload_summary(changed)} · from {fresh.path}")
         for warning in supersede_warnings(fresh):
+            self.log(warning)
+        for warning in reuse_warnings(fresh):
             self.log(warning)
         for warning in tool_warnings(fresh):
             self.log(warning)
@@ -5467,6 +5939,17 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         except FileNotFoundError:
             if not job.is_terminal:
                 return b"", 0, True  # 아직 시작 전 — 빈 본문, 계속 따라가라
+            origin = reused_from(job)
+            if origin is not None:
+                # 돌지 않은 잡이다 — 그 결과는 원본 잡이 낸 것이다(M11 결정 634). 웹의 로그 서랍과
+                # `rcm logs` 가 이 본문으로 「#A 의 로그」를 가리킨다
+                raise ApiError(
+                    404,
+                    f"no log — job #{job.id} reused job #{origin['job_id']}'s result; "
+                    f"its log is job #{origin['job_id']}'s",
+                    code="log_reused",
+                    reused_from=origin,
+                ) from None
             if job.artifacts_purged_at is not None:
                 raise ApiError(404, "log expired — retention removed it") from None
             # 대기 중 취소 · 프리셋 소멸 · 스냅샷 거부 — 프로세스가 뜨기 전에 끝나 로그가 없던 잡
@@ -6062,8 +6545,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             return {}
         try:
             return json.loads(data)
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise ApiError(400, "body is not valid JSON") from e
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+            # 깊이 중첩한 본문(`RecursionError`)도 500 이 아니라 같은 400 이다
+            raise JsonBodyError(400, "body is not valid JSON") from e
 
     def _pair_body(self, message: str, code: str) -> Any:
         """pair 라우트의 본문 — 1 KiB 상한(넘으면 413), UTF-8 JSON 이 아님 · 깊이 초과는 그 라우트의
@@ -6209,6 +6693,19 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             t = self._require_read_token()
             self._send_json(200, {"name": t.name, "admin": t.admin, "kind": t.kind})
             return
+        if path == "/api/here":
+            # M12 — 이 브라우저는 어느 컴퓨터인가. 읽기 규칙은 `/api/status` 와 같고 워커 토큰도
+            # 받는다(whoami 처럼). 실패해도 200 + null 답이다 — 화면만 부르고, 화면은 「모름」으로
+            # 그린다. 로그에는 경로 · 토큰 · 주소를 적지 않는다
+            self._only(method, "GET")
+            self._read_only_ok()
+            try:  # mutcheck: here-route-error-propagates
+                doc = self.app.here_answer(self._read_token(), str(self.client_address[0]))
+            except Exception as e:  # noqa: BLE001
+                self.app.log(f"api/here: could not build the answer ({type(e).__name__})")
+                doc = {"computer": None, "how": None, "guess": False}
+            self._send_json(200, doc)
+            return
         if path == "/api/status":
             self._only(method, "GET")
             self._read_only_ok()
@@ -6247,6 +6744,33 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self._only(method, "GET")
             t = self.app.require_worker_token(self._token())
             self._send_json(200, self.app.worker_spec_for(t, (query.get("pool") or [None])[0]))
+            return
+        if path == "/worker/login-ticket":
+            # M8 §4.16 — 서브가 자기 코디네이터의 웹을 이 컴퓨터에서 여는 표. 워커 토큰만 청한다.
+            # 본문은 쓰지 않지만 읽어서 연결을 깨끗이 둔다
+            self._only(method, "POST")
+            t = self.app.require_worker_token(self._token())
+            self._json_body(limit=LOGIN_BODY_MAX)
+            self._send_json(200, self.app.login_ticket_issue(t, str(self.client_address[0])))
+            return
+        if path == "/api/login-tickets":
+            # 표를 청하는 쪽은 client 나 admin 토큰이다(워커 토큰은 `/worker/login-ticket`).
+            # 메서드, 인증, 본문 차례다
+            self._only(method, "POST")
+            t = self.app.require_client_token(self._token())
+            self._json_body(limit=LOGIN_BODY_MAX)
+            self._send_json(200, self.app.login_ticket_issue(t, str(self.client_address[0])))
+            return
+        if path == "/api/login":
+            # 익명 쓰기다 — 표가 인증을 대신한다. 거절은 어느 까닭이든 같은 403 하나이고(본문이
+            # 없거나 표의 꼴이 틀려도 같다), 표를 알아맞히는 데 쓸 말은 하나도 주지 않는다
+            self._only(method, "POST")
+            try:
+                body = self._json_body(limit=LOGIN_BODY_MAX)
+            except JsonBodyError:
+                body = None  # 표가 없는 본문과 같다 — 같은 403
+            got = self.app.login_exchange(body, str(self.client_address[0]))
+            self._send_json(200 if got is not None else 403, got or {"code": "ticket_bad"})
             return
         if path.startswith("/worker/binary/"):
             # M5u 결정 364 · 365 — 이 서버 버전의 Rust 워커 바이너리. 없으면 404 `no_worker_binary`
@@ -6374,8 +6898,8 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 self._only(method, "PUT")
                 t = self.app.require_client_token(self._token())
                 length = self._content_length()
-                job = self.app.begin_upload(job_id, t, length)
                 blobs = self.headers.get("X-RCM-Tree", "").strip().lower() == "blobs"
+                job = self.app.begin_upload(job_id, t, length, blobs=blobs)
                 self.connection.settimeout(UPLOAD_TIMEOUT)
                 try:
                     if blobs:
@@ -6675,6 +7199,7 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 answer = self.app.worker_register(t, body)
                 # 다른 주소의 재등록을 서버 로그에(M5t-c T6) — 성공한 등록만
                 self.app.note_register_addr(t.name, str(self.client_address[0]))
+                self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
                 self._send_json(200, answer)
             elif what == "capabilities":
                 self._send_json(200, self.app.worker_capabilities(t, body))
@@ -6692,7 +7217,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 else:
                     self._send_json(200, out)
             else:
-                self._send_json(200, self.app.worker_heartbeat(t, body))
+                answer = self.app.worker_heartbeat(t, body)
+                self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
+                self._send_json(200, answer)
             return
         m = _WORKER_JOB_RE.match(path)
         if not m:

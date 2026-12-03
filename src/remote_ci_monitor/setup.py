@@ -65,6 +65,7 @@ from typing import Any, TextIO
 
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
+from remote_ci_monitor.core import pick
 from remote_ci_monitor.core import setup as core
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
@@ -611,6 +612,8 @@ class World:
     sleep: Callable[[float], None] = field(default_factory=lambda: time.sleep)
     #: `--knock` LAN 모드: 같은 망의 코디네이터 찾기(`mdns.discover`)
     discover: Callable[[], list[Any]] = field(default_factory=lambda: _discover)
+    #: 역할 없는 setup 의 코디네이터 찾기(`mdns.search_servers`, M8 §4.3) — 시험은 결과를 정해 준다
+    search: Callable[[], Any] = field(default_factory=lambda: _search)
     #: `--knock` LAN 모드: 연결 대기 알림 응답기 만들기(`mdns.KnockResponder`)
     knock_responder: Callable[..., Any] = field(default_factory=lambda: _knock_responder)
     #: `--knock`: WSL 안인가(`cli._in_wsl`, F49 — cli 는 늦게 들여온다)
@@ -621,6 +624,12 @@ def _discover() -> list[Any]:
     from remote_ci_monitor import mdns
 
     return mdns.discover()
+
+
+def _search() -> Any:
+    from remote_ci_monitor import mdns
+
+    return mdns.search_servers()
 
 
 def _knock_responder(knock_id: str, **kw: Any) -> Any:
@@ -875,6 +884,9 @@ class PairJob:
     problem: str | None = None
     #: `--knock`(M5w §4.5) — `url` 은 `--server` 가 없으면 claim 한 서버로 나중에 채운다
     knock: bool = False
+    #: 역할 없는 setup 이 찾아서 정한 코디네이터의 「coordinator: …」 줄(M8 §4.3). 기기
+    #: 화면(`--knock`)과 교환 앞(`--pair`)에 낸다. `--server` 를 준 길에서는 None 이다
+    coordinator: str | None = None
 
 
 @dataclass
@@ -1026,7 +1038,7 @@ _FLAG_NAMES = (
 )
 
 
-def _plan(args: argparse.Namespace, world: World) -> Plan:
+def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) -> Plan:
     _check_text(args)
     blank = core.blank_flags(vars(args))
     if blank:  # 빈 `--config` 는 기본 자리로 떨어졌다 — 묻기 전에 멈춘다(P3 2라운드 v2-1)
@@ -1080,8 +1092,189 @@ def _plan(args: argparse.Namespace, world: World) -> Plan:
         plan.rcm, _ = world.find_rcm()
     plan.doctor_config = plan.config if args.config is not None else None
     plan.doctor_service = plan.service if args.service_file is not None else None
+    if chosen is not None and plan.pair is not None:
+        plan.pair.coordinator = chosen.line  # 기기 화면 · 교환 앞에 어느 코디네이터인지 말한다
     _check_production(args, plan, world)
     return plan
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """역할 없는 setup 이 찾아서 정한 코디네이터. `line` 은 「coordinator: …」 줄이다 — 사람이 친
+    주소는 `--server` 와 같아 줄이 없다."""
+
+    url: str
+    line: str | None
+
+
+def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namespace, Chosen | None]:
+    """`--role` 도 `--server` 도 없는 setup 이 역할을 묻기 전에 같은 망의 코디네이터를 찾는다
+    (M8 §4.3, M9 HO32). 찾으면 그 코디네이터가 `--server` 고 역할은 worker 다(M9 의 `one`).
+    `--knock` 도 `--pair` 도 없으면 신청하는 길(`--knock`)로 간다. 터미널이 없거나 `--yes` 면
+    그 길로 보낼 사람이 없으므로 한 대여도 종료 2 다(§4.3). 돌려주는 인자가 이후 모든 단계가
+    보는 인자다."""
+    if args.role is not None or args.server is not None:
+        return args, None
+    _check_text(args)
+    blank = core.blank_flags(vars(args))
+    if blank:  # `_plan` 과 같은 검사 — 묻기 전에 멈춘다
+        raise SetupUsage(f"{' '.join(blank)} must not be empty")
+    # 워커가 쓰지 않는 깃발(`--port` · `--bind` · `--data-dir` · `--advertise` …)이 있으면
+    # 코디네이터가 되려는 것이다 — 워커로 붙으면 그 깃발을 조용히 버린다(검토 Sonnet 34).
+    # `--by` 는 클라이언트 깃발이다: 근처 기기 탭이 클라이언트를 고를 수 있으니 막지 않는다
+    flags = {name: getattr(args, name, None) for name in _FLAG_NAMES if name != "by"}
+    if core.unused_flags(dc.ROLE_WORKER, flags):
+        return args, None
+    # 이미 코디네이터인 컴퓨터는 자기 자신을 찾아 워커로 붙으면 안 된다(검토 Sonnet 25). 서버
+    # 설정이 읽히지 않아도(깨진 TOML · 권한 · 폴더 · 끊어진 링크) 있으면 그렇다(2라운드 Opus #2).
+    # 보는 자리는 기본의 `server.toml` 이다. `--config` 는 쓸 설정(워커 · 클라이언트)의 자리라
+    # 이미 있는 워커 설정을 가리켜도 서버 설정이 있는 것이 아니다(3라운드 Opus #2)
+    from remote_ci_monitor.config import user_config_dir
+
+    roles_here, unreadable = scan_roles(os.environ)
+    server_toml = user_config_dir() / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
+    main_here = (
+        bool(set(roles_here) & set(core.SERVER_ROLES))
+        or unreadable is not None
+        or os.path.lexists(server_toml)
+    )
+    if main_here:  # mutcheck: m8-main-computer-searches
+        return args, None
+    asking = not args.yes and world.interactive()
+    ask = _Ask(world)
+    search = _search_world(world)
+    kind = pick.classify(search)
+    if kind in (pick.BLOCKED, pick.NONE):
+        return args, None  # 막힘 · 없음은 지금의 흐름이다(기다림 · 다시 찾기는 M9 의 몫)
+    table = pick.rows(search.found)
+    explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
+    if not asking:  # 터미널이 없거나 `--yes` 면 고를 사람도 토큰을 건네줄 상대도 없다(§4.3)
+        _refuse_without_terminal(world, kind, table, explicit, getattr(search, "dropped", 0))
+    # 한 대(또는 고른 뒤)에는 다른 질문이 없다: `yes` 로 라벨 · 레인은 기본값이다(검토 Opus #1).
+    # `--pair` 의 코드 입력은 `yes` 와 무관하게 남는다. `--pair` 만 레인이 필요하다 — `--knock` 은
+    # 레인을 안 주면 1 이라, 넣어 두면 근처 기기 탭이 client 를 골랐을 때 사람이 안 친 `--lanes`
+    # 가 「쓰이지 않는다」 로 경고된다(2라운드 Opus #4)
+    found = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER})
+    if getattr(args, "pair", False) and args.lanes is None:
+        found.lanes = 1
+    found.yes = True  # mutcheck: m8-chosen-asks-lanes-and-label
+    if not explicit:
+        found.knock = True
+    # 이미 있는 설정 파일 · scrypt 는 사람에게 고르라고 묻기 전에 본다. 코디네이터와 역할이 검색
+    # 뒤에야 정해지므로 검색은 그보다 앞이다(검토 Sonnet 24 · 26)
+    _check_before_asking(found, world, table[0].url)
+    chosen = _find_coordinator(search, kind, table, ask, world)
+    found.server = chosen.url  # mutcheck: m8-pick-knocks-every-found
+    return found, chosen
+
+
+def _search_world(world: World) -> Any:
+    """`World.search` — 예상 밖의 `OSError`(파일 서술자가 모자람 등)는 막힘이다."""
+    try:
+        return world.search()
+    except OSError as e:
+        from remote_ci_monitor import mdns
+
+        return mdns.ServerSearch(found=(), error=mdns.errno_name(e))
+
+
+def _refuse_without_terminal(
+    world: World, kind: str, table: tuple[pick.Row, ...], explicit: bool, dropped: int = 0
+) -> None:
+    """터미널이 없거나 `--yes` 인 역할 없는 setup: 여럿이면 고를 사람이 없고, `--knock` · `--pair`
+    없이 한 대면 토큰을 건네줄 상대가 없다 — 종료 2, 보낸 것이 없다. 문구는 이유(터미널이 없다 ·
+    `--yes`)를 맞게 말하고, 상한에 걸려 잘린 서버도 센다."""
+    ask = _Ask(world)
+    if world.interactive():  # 터미널은 있는데 `--yes` 로 묻기를 껐다
+        why, way = "with --yes", "run it again without --yes"
+    else:
+        why, way = "with no terminal", "run it in a terminal"
+    if kind == pick.SEVERAL:
+        for n, row in enumerate(table, 1):
+            ask.say(pick.row_line(n, row))
+        if dropped:
+            ask.say(f"{dropped} more answered and are not listed")
+        total = len(table) + dropped
+        answered = "a coordinator answered" if total == 1 else f"{total} coordinators answered"
+        raise SetupUsage(
+            f"{answered} on this network, and {why} there is no one to choose — {way}, or name "
+            "one with --role worker --server URL (nothing was sent)"
+        )
+    if not explicit:
+        raise SetupUsage(
+            f"a coordinator answered at {table[0].url}, but {why} there is no one to connect "
+            f"this machine from — {way}, or pass --knock (the coordinator's web page connects "
+            "it) or --role worker --server URL (nothing was sent)"
+        )
+
+
+def _check_before_asking(found: argparse.Namespace, world: World, url: str) -> None:
+    """고르라고 묻기 전에 막을 수 있는 것: scrypt 가 없는 Python, 이미 있는 설정 파일. 쓸 파일은
+    워커 계획의 것이라 코디네이터가 어디든 같다."""
+    if (found.pair or found.knock) and not cpair.scrypt_available():
+        raise SetupUsage(PAIR_NO_SCRYPT)
+    probe = argparse.Namespace(**{**vars(found), "server": url})
+    plan = _plan(probe, world)
+    _refuse_symlinked_pair_config(plan)
+    if found.knock:
+        _knock_check_free(probe, plan)
+    else:
+        _check_free(probe, plan)
+
+
+def _find_coordinator(
+    search: Any, kind: str, table: tuple[pick.Row, ...], ask: _Ask, world: World
+) -> Chosen:
+    """찾은 코디네이터를 정한다(M8 §4.3). 한 대면 묻지 않고 쓰고, 여러 대면 번호 목록으로 묻는다
+    (답하기 전에는 아무 주소로도 보내지 않는다)."""
+    if kind == pick.ONE:  # mutcheck: m8-pick-asks-with-one
+        return Chosen(table[0].url, pick.coordinator_line(table[0], only=True))
+    dropped = getattr(search, "dropped", 0)
+    return _pick_coordinator(ask, world, table, dropped)  # mutcheck: m8-pick-takes-first-of-many
+
+
+def _pick_coordinator(
+    ask: _Ask, world: World, table: tuple[pick.Row, ...], dropped: int = 0
+) -> Chosen:
+    """여러 대의 목록을 보이고 한 대를 고르게 한다. `r` 은 다시 찾고, 친 주소는 `--server`
+    처럼 쓴다. 답이 끝나면(EOF) `_Ask.line` 이 사용법 오류로 끝낸다 — 저절로 고르지 않는다.
+    상한에 걸려 잘린 서버가 있으면 목록 끝에 한 줄로 알린다."""
+    show = True  # mutcheck: m8-pick-hello-before-choice
+    while True:
+        if show:
+            for n, row in enumerate(table, 1):
+                ask.say(pick.row_line(n, row))
+            if dropped:
+                ask.say(f"{dropped} more answered and are not listed — r searches again")
+            show = False
+        answer = pick.read_answer(ask.line(pick.PROMPT), len(table))
+        if answer.kind == "number":
+            assert answer.number is not None
+            row = table[answer.number - 1]
+            return Chosen(row.url, pick.coordinator_line(row, only=False))
+        if answer.kind == "address":
+            scheme, _, rest = answer.text.partition("://")  # `HTTP://` 도 받는다
+            try:
+                return Chosen(_url(f"{scheme.lower()}://{rest}"), None)
+            except SetupUsage:
+                ask.say(f"{answer.text}: not a usable address — write it as http://host:port")
+                continue
+        if answer.kind == "again":
+            again = _search_world(world)
+            kind = pick.classify(again)
+            if kind == pick.BLOCKED:
+                why = again.error or "some answers could not be listed"
+                ask.say(f"cannot search this network: {why} — the list is unchanged")
+            elif kind == pick.NONE:
+                ask.say("no coordinator answered this time — the list is unchanged")
+            else:
+                table = pick.rows(again.found)
+                dropped = getattr(again, "dropped", 0)
+                show = True
+            continue
+        ask.say(
+            f"a number from 1 to {len(table)}, r, or an address starting with http:// or https://"
+        )
 
 
 def _check_production(args: argparse.Namespace, plan: Plan, world: World) -> None:
@@ -1400,6 +1593,8 @@ def _pair_exchange(plan: Plan, world: World) -> None:
 
     job = plan.pair
     assert job is not None
+    if job.coordinator is not None:  # 역할 없는 setup 이 찾아서 정했다 — 어느 코디네이터인지 먼저
+        _say(world, job.coordinator)
     for line in cli.pair_url_warnings([job.url]):  # 평문 · 이름 URL 경고(§4.4, PI6 · PI21)
         _say(world, f"warning: {line}")
     code = cpair.normalize_pair_code(_read_code(world))
@@ -1583,7 +1778,12 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
     )
     try:
         kc.show(
-            device, server=server, in_wsl=in_wsl, out=world.stdout, say=lambda s: _say(world, s)
+            device,
+            server=server,
+            in_wsl=in_wsl,
+            out=world.stdout,
+            say=lambda s: _say(world, s),
+            coordinator=job.coordinator,
         )
     except kc.CodeNotShown as e:
         # 코드를 보일 수 없으면 아무도 이 기기를 연결할 수 없다 — 기기 비밀을 보내기 전에 멈춘다
@@ -2296,6 +2496,24 @@ def run(args: argparse.Namespace, world: World) -> int:
     ③ 알림(LAN 모드) → ④ 신청 → ⑤ ready 검증(kind 가 다르면 ① 다시 · 풀 검사) → ⑥ claim · 응답
     검사 → 쓰기 → 주소 확인이다. 쓰기부터는 `--pair` 와 같은 함수다."""
     plan: Plan | None = None
+    chosen: Chosen | None = None
+    try:
+        args, chosen = _find_first(args, world)  # 역할도 서버도 없으면 먼저 찾는다
+    except SetupUsage as e:
+        _say(world, f"rcm: {e}")
+        return EXIT_USAGE
+    except SetupFailed as e:  # `--pair` 의 이미 있는 파일 검사 — 교환 전의 거절과 같다
+        _say(world, f"rcm: {e}")
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — nothing was written")
+        return EXIT_INTERRUPTED
+    except Exception as e:  # noqa: BLE001 — 찾기 · 고르기에서 난 예상 못 한 예외(쓴 것이 없다)
+        _say(
+            world,
+            f"rcm: setup stopped on an unexpected error ({_one_line(e)}) — nothing was written",
+        )
+        return EXIT_FAILED
     knocking = bool(getattr(args, "knock", False))
     # ⓪ 맨 앞: 코드를 묻기(`--knock` 이면 만들기) 전에, 파일 검사보다도 먼저(F69 · M5w LF82)
     pairing = bool(getattr(args, "pair", False)) or knocking
@@ -2303,7 +2521,7 @@ def run(args: argparse.Namespace, world: World) -> int:
         _say(world, f"rcm: {PAIR_NO_SCRYPT}")
         return EXIT_USAGE
     try:
-        plan = _plan(args, world)
+        plan = _plan(args, world, chosen)
         _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
         if knocking:
             _knock_check_free(args, plan)  # ① 알리기 · 신청 전에(LF81, 종료 2)

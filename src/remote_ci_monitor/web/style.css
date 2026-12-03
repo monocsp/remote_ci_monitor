@@ -138,6 +138,34 @@ button:focus-visible, [tabindex]:focus-visible, summary:focus-visible, input:foc
 .sum .v .warn { color: var(--warn); }
 .sum .v .bad { color: var(--bad); }
 .sum .v .muted { color: var(--muted); font-size: 14px; }
+/* ── 이 컴퓨터 고르기 줄(M12 §4.1) — 요약 격자의 첫 줄 전체. 모르면 사실만 말한다 ── */
+.here-line { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; font: 12.5px var(--sans); color: var(--muted); }
+.here-line[hidden], .here-actions[hidden] { display: none; }
+.here-basis { min-width: 0; overflow-wrap: anywhere; }
+.here-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+#computer-btn, .sum .v button.other-btn { touch-action: manipulation; }
+.sum .v button.other-btn { font: 500 14px var(--sans); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-align: left; }
+/* 줄마다 다는 표지(내가 냄 · 이 컴퓨터에서 도는 중 · 이 컴퓨터를 지정)는 줄의 맨 앞에 둔다 — 줄은 한 줄 말줄임이라
+   뒤에 두면 잘린다. 표지는 자기 글이 다 보이는 칩이다 */
+.sum .v .row-tag { display: inline-block; vertical-align: middle; margin-right: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--muted); font: 500 12px/18px var(--sans); white-space: nowrap; }
+/* 이름표는 늘 두 줄 자리를 쓴다 — 표본이 오래돼 나이 글이 길어져 줄이 하나에서 둘로 접혀도 아래를 밀지 않는다.
+   주인 이름은 24 칸으로 줄여 넣으니(`nameCap`) 둘을 넘지 않는다. 전문은 `title` */
+.sum .lab[data-owner] { min-width: 0; min-height: 2lh; }
+.cd-list { display: grid; gap: 8px; }
+.dlg .cd-opt { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 24px; padding: 6px 10px; text-align: left; overflow-wrap: anywhere; touch-action: manipulation;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: 13px var(--sans); cursor: pointer; }
+.dlg .cd-opt::before { content: "○"; content: "○" / ""; flex: none; color: var(--muted); }
+.dlg .cd-opt[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dlg .cd-opt[aria-checked="true"]::before { content: "●"; content: "●" / ""; color: var(--accent); }
+.cd-meta { color: var(--muted); font-size: 12.5px; }
+/* 손가락이나 좁은 창에서는 새 조작의 누를 자리를 44×44 로 키운다(이웃과의 간격은 8px). 버튼의 보이는 면은 다른 작은
+   버튼과 같게 24px 로 두고 늘어난 자리는 투명하다 */
+@media (pointer: coarse), (max-width: 720px) {
+  .sum .v button.other-btn { min-width: 44px; min-height: 44px; }
+  #computer-btn, #computer-dialog [data-computer-close] { position: relative; isolation: isolate; min-width: 44px; min-height: 44px; padding: 0 12px; background: none; border: 0; }
+  #computer-btn::before, #computer-dialog [data-computer-close]::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 24px; transform: translateY(-50%); border: 1px solid var(--line); border-radius: 6px; background: var(--surface); z-index: -1; }
+  .dlg .cd-opt { min-height: 44px; }
+}
 .sum .v button.jlink { font-family: var(--mono); font-size: 0.9em; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; }
 
 /* ── 섹션 ── */
@@ -543,6 +571,10 @@ table.mtab .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-
 table.mtab td.mchk .clamp { -webkit-line-clamp: 3; }
 table.mtab td.mact { text-align: right; white-space: nowrap; }
 table.mtab td.mchk.bad { color: var(--bad); font-weight: 600; }
+/* 코디네이터와 맞는가(M8) — 프로브 옆의 작은 태그. 색에만 기대지 않고 글이 뜻을 말한다 */
+table.mtab .ptag { font: 600 11.5px var(--sans); white-space: nowrap; border-radius: 999px; padding: 0 6px; background: var(--surface-2); color: var(--muted); }
+table.mtab .ptag.same { background: var(--ok-soft); color: var(--ok); }
+table.mtab .ptag.differs { background: var(--warn-soft); color: var(--warn); }
 table.mtab tr.down td { color: var(--muted); }
 table.mtab .mdown { color: var(--bad); font: 600 11.5px var(--sans); }
 /* 레인 0 인 로컬 머신(분배 전용 서버)은 「꺼짐」 대신 「레인 없음」 — 그 자리(5em)도 비워 둔다 */

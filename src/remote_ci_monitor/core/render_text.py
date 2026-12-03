@@ -1459,6 +1459,9 @@ def render_pool(
             exit_txt = f" · exit {r['exit_code']}" if show_exit else ""
             req = (r.get("requester") or {}).get("label") or "?"
             tail = r.get("summary") or ""
+            reused = r.get("reused_from")
+            if isinstance(reused, dict) and isinstance(reused.get("job_id"), int):
+                tail = f"reused #{reused['job_id']}"  # 돌지 않았다(M11) — 결과는 원본 잡의 것
             # 선언된 스텝만 「step」이다. 아니면 「어디였나」만 말한다 — 인과는 주장하지 않는다
             # (M5h · 결정 63). 취소·유실 잡에는 라벨이 없다(결정 64) — **읽는 쪽에서도** 막는다:
             # M5h 이전에 쓰인 행에는 취소된 잡에도 `failed_step` 이 남아 있다(운영 잡 #176).

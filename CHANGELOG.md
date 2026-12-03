@@ -7,6 +7,90 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
+  on the network is used without a question (a plain `rcm setup` in a terminal connects like
+  `--knock`), and the device screen names it above the code
+  (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
+  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
+  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
+  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
+  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  Names and addresses that other computers send are shown with control characters removed, and
+  addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
+  ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
+- **A worker can see whether its tools are at the coordinator's version.** The coordinator now
+  sends what it measured itself for each probe (`probes[].reference` in `GET /worker/spec`; `null`
+  when it has no local lanes or has not measured yet). `GET /api/machines` gives every remote
+  probe a `coordinator_match`: `same`, `differs`, `missing`, `uncompared` or `not_needed`
+  (`not_needed` when no preset the machine can receive requires a tool that reads that probe), and
+  the machines table of the web page draws it as a small tag: "same as coordinator", "differs from
+  coordinator" with both values in the title, or "not compared" with the reason. A missing probe
+  keeps the word it had, and an older server's document draws no tag. `rcm doctor --role worker
+  --json` has two new top-level lists, `to_install` (a tool a preset needs that is missing, or
+  whose value differs) and `versions_unknown` (a probe that could not be compared, with
+  `old_server`, `no_coordinator_value` or `here_error`), and `reference` and `applies` on each
+  probe. Neither list changes the exit code. A `[[tools]]` entry can now carry `install_argv`,
+  `install_admin`, `version_probe`, `version_capture` and `bin_dirs`: steps for a tool that one
+  fixed command can match. The server refuses a step that starts with `sudo`, a shell, `env` or an
+  interpreter, or that runs a program the same config describes, and a worker checks each step
+  again before it offers it. This release only lists the steps; nothing runs them. A server from
+  before this release refuses these keys, so remove them before rolling back. See
+  [Matching the coordinator's versions](docs/configuration.md#matching-the-coordinators-versions).
+  ([#369](https://github.com/monocsp/remote_ci_monitor/pull/369))
+- **Three routes for opening the coordinator's web page from this computer, already signed in.**
+  `POST /api/login-tickets` (a client or admin token) and `POST /worker/login-ticket` (a worker
+  token) hand out a one-use ticket that lives 10 minutes. `POST /api/login` swaps a ticket for a
+  token named `<asking token>-web` without any token, and the answer to every refusal is the same
+  403 `ticket_bad`. A ticket is not a token and is only ever kept as a hash. One computer has one
+  browser token, a second exchange replaces the first, and the token dies with the token that
+  asked for it: that very token, so pairing the same name again does not bring it back. A token has at most five live tickets. A hand-made token of the same name is never
+  touched. No database change. Nothing prints a link yet; the installer and `rcm web` come with a
+  later change.
+  ([#369](https://github.com/monocsp/remote_ci_monitor/pull/369))
+- **A tree that already passed is not run again.** When the same preset, inputs and tree passed
+  within 7 days on a machine that still reports the same environment, a new upload of it ends
+  `succeeded` (exit 0) at once and points at the job it copied: `reused_from`
+  `{job_id, requester, ran_on, finished_at}` on the job, `reused job #N: passed on … not run again`
+  on stderr of `rcm run` and `rcm wait`, `RCM_REUSED_FROM` in notification hooks and `reused #N`
+  in `rcm jobs`. It is on for tree uploads without any setting. A `git_ref` preset and a preset in
+  a shared `concurrency_group` reuse only when they write `reuse = true`; `irreversible`,
+  `local_only`, `keep`, artifacts collected on success, check targets, release roles, a server
+  with no `[[probes]]` and a server with `join_duplicates = false` never do, without an error.
+  `reuse = false` or `rcm run --no-reuse` runs the job anyway. The server recomputes the tree hash
+  from the file list the job runs and only such a pass can be reused, so a manifest and a tar can no
+  longer both be uploaded to one job (`409` with code `manifest_sent` or `tar_sent`). Reused jobs
+  stay out of the estimates and the failure history; the summary code `reused_result` is new, and
+  so are the four event kinds `definition`, `source_verified`, `reuse_eligible` and
+  `env_stale` (no new
+  database version). See [answering from a job that already
+  passed](docs/configuration.md#answering-from-a-job-that-already-passed).
+  ([#370](https://github.com/monocsp/remote_ci_monitor/pull/370))
+- **The web summary follows the computer you opened the page on.** On a server with remote workers
+  the three answers above the queue (your jobs, what needs a look, host pressure) are drawn for this
+  browser's computer: the page finds it by itself from the token, a `localhost` address, or the
+  address the browser connects from (marked guess), and **Change** only corrects a wrong guess. Host
+  pressure always names its owner, and a computer without a sample never borrows the server's
+  numbers. A server with no remote workers looks as before. New read route `GET /api/here`
+  (`{computer, how, guess}`, same read rule as `/api/status`; it carries no address); `/api/status`,
+  `/api/whoami`, the database (v27), the CLI and the worker protocol are unchanged. A `#/token/…`
+  login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
+  comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
+  ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+
+### Changed
+- **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
+  holds only the one ref of the job, so `origin/dev` was missing or old there and the run fell back
+  to every step. The script now fetches `dev` from the public repository into
+  `refs/remotes/origin/dev`, without a token and without a prompt (`GIT_TERMINAL_PROMPT=0`). It waits
+  at most 60 seconds, counted by the script itself (no `timeout` command, which old macOS lacks),
+  then stops the fetch and its children. A failed or late fetch never stops the job: the mirror's
+  `dev` is used, and without one every step runs, as before. A run forced with
+  `RCM_CI_PLAN`/`RCM_INPUT_PLAN` does not fetch. The build machine runs an installed copy, so this
+  takes effect when the owner installs it
+  ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
+  ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+
 ## [0.16.0] - 2026-12-04
 
 The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that

@@ -122,6 +122,28 @@ rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --ye
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
 
+**Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
+for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
+to send is told apart from nobody answering). One answer is used without asking and connects the
+machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
+search falls back to the role question. Once a coordinator is chosen there are no other questions
+(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
+`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
+answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
+shown. It does not search when a `server.toml` already exists in the default config folder
+(readable or not; `--config` does not change which folder this looks at), when a coordinator-only
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
+addresses sent from another computer (also when they arrive as the server's host name), keeps at
+most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
+tells two servers with the same name and port apart by their host name. If rcm servers answered
+but none of the answers could be listed, the search ends with the error `EADDRNOTAVAIL`, so it
+reads as blocked, never as "nobody" (a packet that is not an rcm answer does not count). Setup
+writes nothing until the coordinator has proved the code. See
+[Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
+and the usage guide's
+[second machine](usage.md#11-a-second-machine).
+
 **`rcm` with no arguments.** In a terminal (stdin and stderr both), on a machine with no config at
 all, `rcm` asks `No rcm config on this machine yet. Set it up now?` and runs `rcm setup` on yes.
 Everywhere else it prints the usage and exits 2, as before: without a terminal, after a no, and
@@ -506,7 +528,8 @@ ones you do not know.
 | `shell` | `{"path"}` with `--shell-path`, else `null` |
 | `rcm_requirements` | rows of `name` `state` (`ok` `warn` `fail` `info` `unknown`) `detail` `needed_for` `install` |
 | `presets` | rows of `name` `applies` (`pool` `any-capable` `not_coming` `other_pool` `local_lane_only` `unknown`) `state` `missing` (`tool` `install` `docs`) `checks` `code` `tools` `warn` `note` `shell_differs` |
-| `probes` | probe name → `state` `value` |
+| `probes` | probe name → `state` `value`, and for the worker role `reference` (what the coordinator itself measured for that probe, `null` when it did not) and `applies` (a preset this machine can receive requires a tool whose `version_probe` is this probe) |
+| `to_install` · `versions_unknown` | role `worker`; `[]` for the other roles; not part of the exit code. `to_install`: rows of `tool` `reason` (`missing`: a tool a preset of this machine requires is not here; `differs`: its probe value differs from the coordinator's) `presets` `install` (the text of `[[tools]]` for this OS, else `any`; `null` when there is none) `docs` `here` `coordinator` `method` (`{steps, admin, bin_dirs}` with `{version}` filled in and every step checked again, `null` when the config has no steps for this OS; a step that fails the check leaves `null` and a `method_refused` line). `versions_unknown`: rows of `probe` `why` for an applying probe that could not be compared: `old_server` (the spec has no `reference` at all), `no_coordinator_value` (the coordinator sent `null`: no local lanes, or not measured yet), `here_error` (the probe failed, printed nothing, timed out, or is missing here although the tool is present). rcm lists the steps; nothing in this version runs them |
 | `remote_machines` | coordinator roles: rows of `name` `pool` `alive` `eligible` `presets`, each `null` when the server does not say; else `null` |
 | `summary` | counts of `ready` `needs_check` `missing` `unknown` among presets that come to this machine, and `applies_unknown`: presets the server does not say whether they come here |
 | `problems` · `undecided` · `warnings` | the lines behind exit 1, exit 3 and the warnings; every `unknown` preset that might come, `unknown` probe and `unknown` row of rcm's own needs has its line in `undecided` |
@@ -1940,6 +1963,45 @@ the device when you retire the machine.
 time. It does not come back into the list, but stop the service on that machine too, with
 `launchctl bootout gui/<uid>/<label>` or `systemctl --user disable --now <unit>`.
 
+### Opening the web page already signed in: login tickets
+
+A link that opens the coordinator's page in a browser without typing a token needs something the
+URL can carry that is not a token. That is a **login ticket**: `lt-` and 43 characters, one use,
+10 minutes. These three routes make and swap it. Nothing in this release prints a link yet; the
+installer and `rcm web` will.
+
+| route | token | what it does |
+|---|---|---|
+| `POST /api/login-tickets` | client or admin | makes a ticket; answers `{"ticket", "expires_in": 600}`. The body is ignored |
+| `POST /worker/login-ticket` | worker | the same for a worker; the ticket is a client ticket |
+| `POST /api/login` | none | body `{"ticket"}`; swaps the ticket for `{"token", "name"}` |
+
+A ticket is only good from the address that asked (and a ticket the coordinator wrote for itself is
+good from this computer, `local`: a loopback address or an address of the machine). It is used up
+by the first good exchange. Every refusal is the same answer, 403 `{"code": "ticket_bad"}`: an
+unknown, used or old ticket, another address, or a body without a good ticket. A try from the wrong
+address does not use the ticket up. The server stores only the SHA-256 of a ticket, so a copy of
+the database does not open anything.
+
+The token is named `<asking token>-web` and has the kind of the asking token (an admin token's
+ticket gives an admin token; a worker's gives a client token). A computer has **one** browser
+token: exchanging a second ticket replaces the first, which then answers 401. If a token of that
+name was made by hand (or is another kind), it is left alone and the new one is `<name>-2`. The
+browser token lives as long as the token that asked, that very token: `rcm token revoke` of the
+asker, or removing that device, ends it, and pairing the same name again (`--replace`) does not
+bring it back. A ticket made before that is refused too. A token has at most five live tickets; a
+sixth one replaces the oldest. A ticket is tied to the very token that authenticated the request
+that asked for it, read at that moment: a request that was authenticated with a token which is
+replaced (`--replace`, a browser token issued again) before the ticket is written gets 401 and
+no ticket. A token made by pairing is never taken over by an exchange, even if it is named
+`<asker>-web`. The browser tokens show in the [list of connected
+devices](#connected-devices-list-them-and-remove-one), except one whose parent has died: it
+answers 401, so it is not listed, and its own row is left as it was.
+
+The address check reads the connection's own source address, never a forwarded header. Behind a
+reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
+there: do not put this route behind a proxy that sits on the coordinator itself.
+
 ## Security notes
 
 - The client wheel (`/client/…whl`) is the server's own installed code, served under the read
@@ -1965,6 +2027,9 @@ time. It does not come back into the list, but stop the service on that machine 
   `rcm pair` warns when that is plain text.
   Opening, listing and closing windows (`POST /pair`, `GET /pair`, `POST /pair/cancel`) need an
   admin token. See [pairing and the server's identity](#pairing-and-the-servers-identity).
+- `POST /api/login` takes no token either: a one-use [login ticket](#opening-the-web-page-already-signed-in-login-tickets)
+  from the machine it was made for is the proof. The ticket is never a token, is stored only as a
+  hash, and every refusal reads the same.
 - Every `POST /jobs` also answers with a **cancel token** for that one submission — a secret with
   a single right: cancel that job (the requester's), or leave its join list (a joiner's). The
   server keeps its SHA-256 only; `rcm run` stores it in a 0600 file under `~/.local/state/rcm`.

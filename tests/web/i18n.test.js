@@ -68,6 +68,7 @@ test("모든 키가 두 언어에서 비어 있지 않은 문자열을 만든다
     key: "gate", wait: "5m", pct: "12%", user: 7, sys: 7, used: "13 GB", note: "no GPU",
     preset: "gate", tool: "fvm", sha: "1234567", repo: "app", member: "escape.txt",
     op: "git fetch", status: 503,  // F2b — 시작 전에 끝난 잡의 인자
+    job_id: 409,  // M11 — `outcome.reused_result` 가 가리키는 원본 잡 번호(정수)
     countdown: "in 8s", cores: 10, delta: "+2s", head: "pool linux",
     disk: "26%", free: "340 GB", percent: 62, done: 4,
     window: 8, seen: 3,  // M5h — 이름별 실패 이력의 창과 본 횟수
@@ -181,7 +182,8 @@ test("outcome 코드가 두 언어 모두에 있다 — 서버가 보내는 것�
     // 프로세스가 뜨기 전에 끝난 잡(core/outcome.PREFLIGHT_CODES)
     "preset_missing", "tool_missing", "snapshot_missing", "blob_missing", "repo_missing",
     "commit_missing", "git_failed", "snapshot_download_failed", "launch_executable_missing",
-    "launch_permission_denied", "launch_failed", "log_unavailable", "workspace_failed"
+    "launch_permission_denied", "launch_failed", "log_unavailable", "workspace_failed",
+    "reused_result"  // M11 — 통과한 잡의 결과로 답한 재사용 잡
   ];
   codes.forEach((c) => {
     assert.ok(I18N.has("outcome." + c), "카탈로그에 outcome." + c + " 이 없다");
@@ -286,7 +288,8 @@ const CATALOGUE_ARGS = {
   key: "gate", wait: "5m", pct: "12%", user: 7, sys: 7, used: "13 GB", note: "no GPU",
   countdown: "in 8s", cores: 10, delta: "+2s", head: "pool linux",
   disk: "26%", free: "340 GB", percent: 62, done: 4, window: 8, seen: 3,
-  ios: "1.1.0", android: "1.0.0"
+  ios: "1.1.0", android: "1.0.0",
+  job_id: 409  // M11 — `outcome.reused_result`
 };
 
 /** 한 언어의 모든 키를 문장으로 펼친다. `[키, 문장]` 쌍의 배열. */

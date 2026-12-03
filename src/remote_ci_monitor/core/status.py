@@ -32,6 +32,7 @@ from remote_ci_monitor.core.model import (
     StatusModel,
 )
 from remote_ci_monitor.core.queue import confidence
+from remote_ci_monitor.core.reuse import reused_from
 from remote_ci_monitor.core.supersede import successor_of
 
 
@@ -447,6 +448,9 @@ def recent_json(
         **chain_json(job),
         # M5t-b — 서버가 그 잡의 로그를 빠짐없이 받았나(참 · 거짓 · 모름). 키 추가만
         "log_complete": log_complete,
+        # M11 — 통과한 잡의 결과로 답한 재사용 잡이면 그 원본 `{job_id, requester, ran_on,
+        # finished_at}`, 아니면 null. 요약 인자에서 읽으므로 원본 행이 지워져도 남는다. 키 추가만
+        "reused_from": reused_from(job),
     }
 
 

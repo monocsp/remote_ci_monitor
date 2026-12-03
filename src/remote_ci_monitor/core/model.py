@@ -248,6 +248,9 @@ class Preset:
     irreversible: bool = False
     #: `concurrency_group` 을 설정이 아니라 rcm 이 채웠다(`irreversible:<이름>`, 결정 330)
     group_synthetic: bool = False
+    #: M11 — 통과한 일을 다시 돌리지 않을지. None = 적지 않음(tree 제출만 기본으로 재사용),
+    #: True = 기본으로 빠지는 둘(git_ref · 공유 자원 그룹)을 켠다, False = 늘 빠진다
+    reuse: bool | None = None
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:

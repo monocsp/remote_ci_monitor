@@ -143,6 +143,8 @@ RECENT_KEYS = {
     "max_attempts",
     # M5t-b — 서버가 그 잡의 로그를 빠짐없이 받았나(참 · 거짓 · 모름 null, 키 추가만)
     "log_complete",
+    # M11 — 다시 돌리지 않고 통과한 잡의 결과로 답한 잡이면 그 원본 `{job_id, …}`, 아니면 null
+    "reused_from",
 }
 POOL_KEYS = {
     "name",

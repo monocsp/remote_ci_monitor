@@ -1497,8 +1497,12 @@ class Client:
         keep: bool = False,
         start_at: str | None = None,
         start_in_seconds: int | None = None,
+        reuse: bool = True,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"preset": preset, "inputs": inputs, "source": source, "join": join}
+        # 끌 때만 싣는다(M11) — 옛 서버는 모르는 키를 무시하고, 새 서버는 키가 없으면 재사용을 본다
+        if not reuse:
+            body["reuse"] = False
         # 예약(M5s). 줄 때만 싣는다 — 옛 서버는 모르는 키를 **무시하고 바로 돌린다**. 그래서 부르는
         # 쪽이 먼저 health 의 `schedule` 키로 서버가 안다는 것을 확인한다(`cli.cmd_run`)
         if start_at is not None:

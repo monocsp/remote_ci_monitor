@@ -1027,9 +1027,108 @@ with one `#` are config: remove the `# ` of the entries you want. Lines starting
 notes. Uncommented as a whole, the catalog passes the start checks, and every hint in it belongs to
 a probe, so none warns. None of these names is built into rcm, and the lines were tried on one
 Apple Silicon Mac only: check each on your machines. Version rules ("Xcode 27 or newer") belong in
-a [check preset](#proving-a-machine-works-checks), since rcm compares no versions. macOS's
-`/usr/bin/java` is a stub that rcm's Command Line Tools rule does not recognise, so give a Java
-preset a JDK of its own (`JAVA_HOME` and `PATH` in `[presets.env]`).
+a [check preset](#proving-a-machine-works-checks): rcm only tells whether a probe's text equals the
+coordinator's own ([below](#matching-the-coordinators-versions)), never whether it is new enough.
+macOS's `/usr/bin/java` is a stub that rcm's Command Line Tools rule does not recognise, so give a
+Java preset a JDK of its own (`JAVA_HOME` and `PATH` in `[presets.env]`).
+
+#### Matching the coordinator's versions
+
+A worker is told what the coordinator itself measured for each probe, so it can say "same" or
+"differs" without a version syntax. `GET /worker/spec` carries it as `probes[].reference`: the
+value the server's own lanes measured (`@local`), `null` when the server has no local lanes
+(`lanes = 0`) or has not measured yet. A remote worker's value is never the reference.
+
+For a tool that one fixed command can bring to the coordinator's version, say so in its
+`[[tools]]` entry:
+
+```toml
+[[probes]]
+name = "flutter"
+argv = ["flutter", "--version", "--machine"]
+
+[[tools]]
+name = "flutter"
+docs = "https://docs.flutter.dev/install/manual"
+install = { darwin = "brew install fvm, then fvm install <version> and fvm global <version>" }  # text, shown, never run
+install_argv = { darwin = [["brew", "install", "fvm"], ["fvm", "install", "{version}"], ["fvm", "global", "{version}"]] }
+install_admin = []                  # OS keys whose steps run as an administrator
+version_probe = "flutter"           # the [[probes]] entry whose value gives {version}; default: the tool's name
+version_capture = '"frameworkVersion": "([0-9][0-9.]*)"'   # one group, applied to that probe's reference
+bin_dirs = { darwin = ["~/fvm/default/bin"] }   # put before the worker service's PATH after the steps
+```
+
+The steps start with `brew` and `fvm`, which this config does not describe, so they are allowed.
+A step may not start with the tool's own name or a probe's program (`flutter` here).
+
+The server checks all of it at start and at `rcm reload`, and a mistake names the tool:
+
+- `install_argv` keys are `darwin`, `linux` and `any`. A value is 1 to 8 steps, a step is 1 to 32
+  strings, and the steps run without a shell. Each string is one line without control characters
+  (zero-width and bidirectional marks count) and the only placeholder is `{version}`.
+- `argv[0]` is a bare name or an absolute path. Its basename, whatever its case (a Mac volume
+  usually ignores case), is not `sudo`, `su`, `doas`, `pkexec`, a shell (`sh` `bash` `zsh` `dash`
+  `ksh` `ash` `mksh` `fish` `csh` `tcsh` `pwsh`), `env`, `osascript`, a program that starts
+  another one (`busybox` `nohup` `nice` `ionice` `xargs` `time` `timeout` `gtimeout` `gnice`
+  `stdbuf` `setsid` `chroot` `arch` `xcrun` `caffeinate` `script` `ssh`), `nodejs`, or an
+  interpreter: anything starting with `python` or `pypy`, and `perl` `ruby` `php` with an optional
+  version number (`perl5.34` is out, `ruby-build` and `perlbrew` are not). It is also not a tool
+  name or a probe's `argv[0]` of this same config, so core rcm never has to name a program.
+  `argv[1]` is not `-c`, `-e`, `-E`, `--eval`, `--command` or `--eval=…` and `--command=…`, and a
+  `tar` step has no `--to-command` or similar option. **A list of names cannot close every way to
+  start another program.** This config is written by whoever runs the server, who is trusted; the
+  list only stops an obvious mistake and a hostile value in a spec a worker receives, and a
+  worker offers a step only after it has asked its own administrator.
+- `{version}` is the first group of `version_capture` (a regular expression of at most 120
+  characters with exactly one group) searched in the `version_probe`'s reference. It must look
+  like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line. A
+  worker runs this pattern on text the coordinator sent, so the shape is checked, never a clock:
+  - only plain syntax is allowed (literals, character sets, groups, alternation, repeats,
+    anchors, lookarounds); anything else, such as a conditional group `(?(1)…)` or a
+    back-reference, is refused, so new syntax stays refused;
+  - a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
+    `([0-9]+(?:\.[0-9]+)*)`) is refused. Write `([0-9][0-9.]*)` instead of the nested form;
+  - at most 3 repeats that can run many times (`+` `*` `{m,n}`) and branches, and at most 3
+    optional parts (`?`), so `v?([0-9]+\.[0-9]+\.[0-9]+)` loads. A probe value has at most 120
+    characters and the worker searches only the first 120 of the coordinator's value, trying every
+    start position: three repeats cost at most about 9.4 million steps in all, and three `?` up
+    to 8 times that, about 75 million, a few seconds;
+  - a repeat count above 300 (`a{301}`) is refused, and so is a product of nested fixed counts
+    above 300 (`(?:(?:a{20}){20}){20}`).
+- `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
+  are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
+
+A worker checks each step again after filling in `{version}`: the server's word is not enough. A
+step that fails the check is not offered. Most tools can only be matched by a person (Xcode from
+the App Store, for instance); give those no `install_argv` and the text of `install` is what is
+shown. rcm does not run `install_argv` yet: this release sends the steps, `rcm doctor` lists them
+in `to_install[].method`, and nothing executes them.
+
+**What is compared.** `GET /api/machines` gives every remote machine's probe a
+`coordinator_match`, computed by the server from the strings it already holds (equal text, so a
+vendor or build line that differs makes "differs"):
+
+| word | when | the web shows |
+|---|---|---|
+| `same` | the probe applies to this machine and both values are `ok` and equal | 「일치」 / `same as coordinator` |
+| `differs` | applies, both `ok`, not equal | 「불일치」 / `differs from coordinator`, with both values in the title |
+| `missing` | applies, and the probe is missing on this machine | nothing: the existing word 「없음」 / `missing` stays |
+| `uncompared` | applies, and the coordinator has no value (also an empty one), or the probe failed, printed nothing or timed out here (a value held over from the last good round does not count) | 「견주지 못함」 / `not compared`, the title says why; no tag when the probe is missing here |
+| `not_needed` | no preset this machine can receive requires a tool that reads this probe | nothing |
+
+"Applies" means a preset in the machine's pool (or any-capable) `requires` a tool whose
+`version_probe` (default: the tool's name) is that probe. The coordinator's own `@local` probes
+have no `coordinator_match`, and a document without it (an older server) draws no tag. While the
+coordinator has no value, an applying probe reads `uncompared` whatever its state here is (the web
+page still shows only the word `missing` for a probe that is missing). A probe value held over
+from the last good round carries `"stale": true` in `/api/machines` (the key is only there then);
+the page uses it to tell "this computer could not measure it" from "the coordinator has no
+value". Invisible format characters (zero-width marks, BOM) are removed from probe values, by
+the Python and the Rust worker alike, and the server cleans and trims a value it receives once
+more, so a probe that prints only those has no value.
+
+A server from before this release does not know these `[[tools]]` keys and refuses to start on
+them, so remove them before rolling back.
 
 ### Naming what failed
 
@@ -1276,6 +1375,9 @@ Git mirrors are never pruned.
   `RCM_MACHINE` (where the job ran: the remote worker's name as it claimed the job, or this
   server's current host name for a local lane; empty for a job that never started or for a local
   lane when this server does not know its own name — the job's `ran_on`),
+  `RCM_REUSED_FROM` (the number of the passed job a [reused](#answering-from-a-job-that-already-passed)
+  job copied, empty for a job that ran; the reused job's `RCM_STATE` is `succeeded`, `RCM_EXIT_CODE`
+  `0` and `RCM_MACHINE` empty),
   `RCM_EVENT` (`job_finished`), and `RCM_HOLD`, `RCM_HOLD_GROUP` and `RCM_HOLD_NOTE` (`1`, the
   group and `group held — run rcm release-hold <job>` when the job's close
   [held its group](#jobs-that-must-not-run-twice-irreversible); `0` and empty otherwise);
@@ -2218,7 +2320,7 @@ The verdict, worker by worker — the first row that applies is the answer:
 | code | state | meaning |
 |---|---|---|
 | `report_missing` | unknown | the worker has not reported yet |
-| `report_stale` | unknown | the report predates the last server start or `rcm reload`, or is older than 3 × `probe_interval_seconds` |
+| `report_stale` | unknown | the report predates the last server start or `rcm reload`, is older than 3 × `probe_interval_seconds`, or is dated more than a minute in the future (the server clock went back) |
 | `tool_missing` | ineligible | a `requires` tool is not found |
 | `workspace_tool` | unknown | the tool could only come from a relative `PATH` entry, which exists once a workspace does |
 | `check_failed` | ineligible | a check preset failed on this worker with its current fingerprint |
@@ -2448,6 +2550,7 @@ pinned one `on <machine>`.
 | where | key | default |
 |---|---|---|
 | `[[probes]]` | `name` · `argv` · `timeout_seconds` | — · — · `10` |
+| `[[tools]]` | `install_argv` · `install_admin` · `version_probe` · `version_capture` · `bin_dirs` | `{}` · `[]` · the tool's name · none · `{}` |
 | `[server]` | `probe_interval_seconds` · `auto_checks` · `local_accept_any` · `check_sweep_seconds` | `600` · `true` · `true` · `30` |
 | `[[presets]]` | `placement` · `concurrency_scope` · `checks` · `check_ref` · `sample` | `"pool"` · `"pool"` · `[]` · `"HEAD"` · `true` (`false` for a check preset) |
 | `[[presets]]` | `local_only` | `false` |
@@ -2622,6 +2725,84 @@ instead.
 **Opting out for one submission.** `rcm run gate --no-supersede` (API: `"supersede": false` in the
 `POST /jobs` body) clears nothing — for running a flaky test twice side by side. There is no way to
 turn it on from the submitting side: a preset set to `off` stays off.
+
+## Answering from a job that already passed
+
+When the same preset, the same inputs and the same tree already passed, running it again tells
+nobody anything new. The server answers a tree upload from that pass instead: the new job ends
+`succeeded` (exit code `0`) at once, never starts, and points at the job it copied. Nothing to
+turn on — a preset without a `reuse` key is answered from a pass for tree uploads.
+
+The server only does this when it can prove the pass counts, and it runs the job whenever it
+cannot:
+
+- the passed job's tree was **recomputed by the server** from the file list it ran, not taken from
+  the client's claim (a tar upload, a `--no-cache` run or an upload whose files do not add up to
+  the claimed hash is never the source of a reuse);
+- the newest finished verdict for the same key is that pass — a later `failed`, `timed_out` or
+  `exhausted` run stops the reuse (a later cancel or lost job does not, it says nothing);
+- the preset's command line, `env`, `env_passthrough`, `requires`, timeout and repo are the same
+  as what the passed job really ran (a reload that changes one of them runs the job again;
+  `description`, `expected_seconds` and the like do not count);
+- the pass ended within **7 days** (never longer than `retention_days_success`), by the server's
+  clock;
+- the machine that ran it has reported the same environment fingerprint
+  ([`[[probes]]`](#environment-fingerprint-probes)) under the current configuration and within
+  the last three probe intervals (`probe_interval_seconds`, 600 by default, so 30 minutes) — the
+  same rule that marks a report `report_stale`. A running worker reports again every interval,
+  also while it is idle, so this only blocks a machine that is off or cut off. A server without
+  probes, a machine that has not reported since the server started or since the last reload, and
+  a machine whose last report is older than that never reuse.
+
+The key is the preset, the inputs and the tree (path, executable bit, content, link target).
+What else reaches the script is not part of it: `RCM_BASE_SHA` and `RCM_DIRTY` come from the
+checkout of whoever submitted, `RCM_REQUESTER` is the submitter's label, and the secrets folder
+is the build machine's. A script that branches on any of them can give a different result for
+the same tree and still be answered from the earlier pass. Use `reuse = false` for such a preset.
+
+A fingerprint whose probe timed out and kept its previous value (see
+[`[[probes]]`](#environment-fingerprint-probes)) does not count as the machine's environment: a
+job picked up under it never becomes the source of a reuse, and a report in that state does not
+answer a new submission. The next good measurement lets new submissions reuse again; that job
+itself stays excluded.
+
+```toml
+[[presets]]
+name = "gate"
+argv = ["bash", "scripts/gate.sh"]
+# reuse = false     # run it every time
+```
+
+| `reuse` | tree upload | `git_ref` submission, or a group that is not `host` scoped |
+|---|---|---|
+| not written | answered from a recent pass | always runs |
+| `true` | answered from a recent pass | answered from a recent pass |
+| `false` | always runs | always runs |
+
+A `git_ref` preset (deploys, releases) and a preset in a `concurrency_group` that is shared with
+other machines (`concurrency_scope` `"pool"` or `"global"` — a device farm, a staging database)
+run every time unless you write `reuse = true`: what they do outside the job is not part of the
+fingerprint. A `host` scoped group is a resource inside one machine and the fingerprint names that
+machine, so it reuses.
+
+The server never reuses, whatever the preset says, for: `irreversible`, `local_only`, `keep`,
+artifacts collected on success (`artifacts_on = "always"`), a preset that another preset lists in
+`checks`, a release role preset, a server with no `[[probes]]` (`probes_empty`), `retention_days_success =
+0`, and a server that does not join identical submissions (`join_duplicates = false`, the word is
+`join_duplicates_off`) — joining an active job and answering from a finished one are the same
+choice. These are not errors; the server starts and reloads as usual. If you wrote `reuse = true`
+on a preset the server never reuses, it prints one warning line per preset at start and reload:
+`preset 'gate': reuse = true has no effect (join_duplicates_off)`. The words in the log
+(`git_ref_unmarked`, `shared_group`, `last_verdict_not_passed`, `definition_changed`, `too_old`,
+`environment_changed`, …) say why a particular submission ran.
+
+A submission can still opt out: `rcm run --no-reuse` runs the job even when a pass exists, and a
+`--machine`, `--at`, `--keep`, `--no-join` or release-route submission is never answered from a
+pass. A reused job shows up everywhere as an ordinary `succeeded` job with a `reused_from`
+`{job_id, requester, ran_on, finished_at}` key (`rcm run` and `rcm wait` print one line on stderr,
+`RCM_REUSED_FROM` carries the number to a [notification](#priority-snapshot-cache-and-notifications)
+hook, `rcm jobs` shows `reused #A`) and it has no log of its own — `rcm logs` points at the log of
+the job it copied. Reused jobs are left out of the estimates and of a failure's recent history.
 
 ## Running a job later: `--at` and `--in`
 

@@ -7,6 +7,7 @@ I/O 가 없다. 경로 규칙은 tar 데이터 필터와 같은 강도로 잠근
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 from collections.abc import Iterable
@@ -179,3 +180,24 @@ def assemble_plan(manifest: Manifest) -> list[Op]:
     ops.extend(Op(kind="copy", path=f.path, sha256=f.sha256, mode=f.mode) for f in manifest.files)
     ops.extend(Op(kind="symlink", path=link.path, target=link.target) for link in manifest.links)
     return ops
+
+
+#: git 과 같은 모드 접두 — 파일은 `100644` · `100755`, 링크는 `120000`(`snapshot.normalize_mode`)
+_FILE_TYPE = 0o100000
+_LINK_MODE = 0o120000
+
+
+def manifest_tree_hash(manifest: Manifest) -> str:
+    """manifest 로 다시 계산한 트리 해시 — 클라이언트가 주장한 `tree_hash` 와 같은 값이다.
+
+    항목은 파일마다 (경로, `0o100000 | 모드`, 내용 sha256), 링크마다 (경로, `0o120000`,
+    sha256(대상 UTF-8)) 이고 합치는 규칙은 `core.snapshot.tree_hash` 를 그대로 부른다 — 두 곳에
+    따로 구현하지 않는다. 서버가 이 값을 주장값과 견주어야 「그 잡이 돌 내용」을 확인한 것이다."""
+    from remote_ci_monitor.core.snapshot import tree_hash
+
+    entries = [(f.path, _FILE_TYPE | f.mode, f.sha256) for f in manifest.files]
+    entries += [
+        (link.path, _LINK_MODE, hashlib.sha256(link.target.encode()).hexdigest())
+        for link in manifest.links
+    ]
+    return tree_hash(entries)
