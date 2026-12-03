@@ -1318,6 +1318,23 @@ rcm setup --role worker --knock --server http://macmini.local:8787  # 다른 망
 [Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
 과 [근처 기기 탭](#근처-기기-탭)에 있다.
 
+**역할과 서버를 빼면 기기가 코디네이터를 먼저 찾는다.** `rcm setup --knock`(또는 `--pair`)에
+`--role` 과 `--server` 가 모두 없으면, setup 은 아무것도 묻기 전에 같은 망을 찾는다.
+
+- **코디네이터 한 대가 답한다.** 묻지 않고 그 코디네이터를 쓴다. 기기 화면의 코드 위에 줄이 하나
+  더 생긴다: `coordinator: <이름> <주소> (the only one that answered)`. 신청은 그 코디네이터에만
+  간다. 기기는 워커가 되겠다고 청하고, 워커로 할지 클라이언트로 할지는 근처 기기 탭에서 고른다.
+  터미널이 없어도 된다. 코드는 stdout 으로 나간다.
+- **여러 대가 답한다.** 한 줄에 한 대씩(`1) <이름>  <주소>  rcm <판>`) 목록을 보이고
+  `number, r to search again, or an address` 를 묻는다. 답하기 전에는 어느 쪽으로도 아무것도 보내지
+  않는다. `r` 은 다시 찾고, 친 주소는 `--server` 처럼 쓴다. 터미널이 없거나 `--yes` 를 주면 고를
+  사람이 없으므로 setup 은 아무것도 보내지 않고 종료 2 로 끝난다.
+- **아무도 답하지 않거나 찾기가 막혔다**(macOS 에서 Local Network 허용이 없을 때). 예전처럼 역할을
+  묻는다.
+
+망의 다른 컴퓨터가 보낸 이름과 주소는 제어 글자와 보이지 않는 글자를 지우고 보인다. `--role` 이나
+`--server` 를 주면 찾지 않는다.
+
 짝짓지 않으려면 빌드 머신에서 워커 토큰을 만든다. 한 번만 찍히고, 그 다음 줄에 새 컴퓨터에서 칠
 명령이 나온다.
 

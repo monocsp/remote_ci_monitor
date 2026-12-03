@@ -8,6 +8,12 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **`rcm setup --knock` (or `--pair`) without `--role` and `--server` finds the coordinator for
+  you.** One coordinator on the network is used without a question, and the device screen names it
+  above the code (`coordinator: <name> <address> (the only one that answered)`). Several are listed
+  by number and nothing is sent until you choose; without a terminal that is exit 2. Nobody
+  answering, or a blocked search, still ends in the role question. Names and addresses that other
+  computers send are shown with control characters removed.
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
