@@ -1683,7 +1683,7 @@ def decisions_lines(doc: Any, *, days: int) -> list[str]:
     rows = [x for x in items or [] if isinstance(x, Mapping)]
     if not rows:
         return [f"no routing records in the last {days} days"]
-    head = ["preset", "mode", "decided", "moved", "error", "saved", "net", "ready"]
+    head = ["preset", "mode", "decided", "moved", "other", "error", "saved", "net", "ready"]
     table = [head]
     for x in rows:
         table.append(
@@ -1692,6 +1692,7 @@ def decisions_lines(doc: Any, *, days: int) -> list[str]:
                 str(x.get("mode") or "?"),
                 str(x.get("decided", DASH)),
                 str(x.get("moved", DASH)),
+                str(x.get("other", DASH)),
                 _signed_duration(x.get("error")),
                 _signed_duration(x.get("saved")),
                 _signed_duration(x.get("net")),
