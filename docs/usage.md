@@ -25,11 +25,13 @@ Every machine that uses rcm has a role. `rcm setup` writes the files for one:
 | role | the machine | what `rcm setup` writes |
 |---|---|---|
 | `client` | sends jobs and reads the results — your laptop | `client.toml` |
-| `worker` | runs the jobs a coordinator hands it | `worker.toml` and a worker service file |
+| `worker` | a sub — runs the jobs the main hands it | `worker.toml` and a worker service file |
 | `coordinator` | keeps the queue and hands jobs to workers; runs none itself (`lanes = 0`) | `server.toml` and a server service file |
-| `coordinator-worker` | keeps the queue and runs jobs too — one machine does everything | `server.toml` (`lanes = 1`) and a server service file |
+| `coordinator-worker` | the main — hands out the work and also runs jobs on this machine | `server.toml` (`lanes = 1`) and a server service file |
 
-Start with `coordinator-worker` on the machine that builds, and make the same machine a `client`
+The first machine you set up on a network needs no choice: a plain `rcm setup` searches for a main,
+and when nobody answers it makes this machine the main. Start with `coordinator-worker` on the
+machine that builds (or let `rcm setup` do it), and make the same machine a `client`
 so you can send it a job. Add a `worker` for each further computer that should build, and a
 `client` for each one that only sends work. A machine may have several roles; rcm reads them back
 from the config files that exist, and writes no role anywhere.

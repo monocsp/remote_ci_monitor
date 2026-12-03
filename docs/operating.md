@@ -99,9 +99,9 @@ templates `rcm init` uses:
 | role | what the machine does | what setup writes |
 |---|---|---|
 | `client` | sends jobs and reads their results | `client.toml` (mode 600) |
-| `worker` | runs the jobs a coordinator hands it | `worker.toml` (mode 600) and a worker service file |
+| `worker` | a sub — runs the jobs the main hands it | `worker.toml` (mode 600) and a worker service file |
 | `coordinator` | queues jobs and hands them to other machines; runs none itself | `server.toml` with [`lanes = 0`](configuration.md#a-server-that-only-hands-out-jobs-lanes--0) and a server service file |
-| `coordinator-worker` | a coordinator that also runs jobs here (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
+| `coordinator-worker` | the main — hands out the work and also runs jobs on this machine (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
 
 The role is not stored anywhere: rcm reads it back from the config files that exist, the same way
 `rcm doctor` does. In a terminal `rcm setup` asks for the role and for each value, with the
@@ -125,14 +125,28 @@ rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale addres
 **Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
 for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
 to send is told apart from nobody answering). One answer is used without asking and connects the
-machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
-search falls back to the role question. Once a coordinator is chosen there are no other questions
-(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
-`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
-answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
-shown. It does not search when a `server.toml` already exists in the default config folder
+machine the way `--knock` does, with or without a terminal (the code is shown on stdout), several
+are listed and chosen by number (with no terminal, or with `--yes`, setup stops with exit 2 and
+sends nothing), and nobody answering makes **this machine the main**: no question is asked, and
+setup writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` would write
+(`lanes = 1`, the default data_dir) and says on stdout that no coordinator answered and that a
+coordinator which is switched off, has `advertise = false`, listens only on Tailscale, is on
+another subnet or is behind a VPN does not answer. Just before it writes, setup searches once
+more; a coordinator that has appeared since is used as above and nothing is written. A search
+that is blocked (a send failed, for example `EHOSTUNREACH`, which macOS gives while the Local
+Network permission is not granted) is never read as "nobody": setup searches again after 10
+seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
+for the role with no default answer (with no terminal it stops with exit 2). The same goes for
+a search that comes back empty inside WSL, where WSL 2 in NAT mode does not pass mDNS, so setup
+cannot say that nobody is there, and for Windows, which cannot be the main. Once a coordinator is
+chosen there are no other questions (one lane unless `--lanes` says otherwise, the default
+service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
+is shown. It does not search when a `server.toml` already exists in the default config folder
 (readable or not; `--config` does not change which folder this looks at), when a coordinator-only
 flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+A machine that already has a worker or client config (or `RCM_TOKEN` and the like in the
+environment), and a run with `--knock` or `--pair`, never becomes the main on its own: a blocked or
+empty search falls back to the role question.
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and

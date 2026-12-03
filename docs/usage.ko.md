@@ -23,11 +23,13 @@ rcm 을 쓰는 머신에는 저마다 역할이 있다. `rcm setup` 이 역할 �
 | 역할 | 그 머신이 하는 일 | `rcm setup` 이 쓰는 것 |
 |---|---|---|
 | `client` | 작업을 보내고 결과를 읽는다. 내 노트북이 여기에 든다 | `client.toml` |
-| `worker` | 코디네이터가 나눠 준 작업을 돌린다 | `worker.toml` 과 워커 서비스 파일 |
+| `worker` | 서브 — 메인이 나눠 준 작업을 돌린다 | `worker.toml` 과 워커 서비스 파일 |
 | `coordinator` | 큐를 맡고 작업을 워커에 나눠 준다. 자기는 돌리지 않는다(`lanes = 0`) | `server.toml` 과 서버 서비스 파일 |
-| `coordinator-worker` | 큐를 맡으면서 작업도 돌린다. 머신 한 대가 전부 한다 | `server.toml`(`lanes = 1`)과 서버 서비스 파일 |
+| `coordinator-worker` | 메인 — 작업을 나눠 주고 이 머신에서도 돌린다. 머신 한 대가 전부 한다 | `server.toml`(`lanes = 1`)과 서버 서비스 파일 |
 
-빌드할 머신에서 `coordinator-worker` 로 시작하고, 그 머신을 `client` 로도 설정해 작업을 보낸다.
+같은 망에서 처음 설정하는 머신은 고를 것이 없다. 옵션 없는 `rcm setup` 이 같은 망에서 메인을 찾고,
+아무도 답하지 않으면 이 머신을 메인으로 만든다. 빌드할 머신에서 `coordinator-worker` 로 시작하고(`rcm setup`
+이 알아서 해 주기도 한다), 그 머신을 `client` 로도 설정해 작업을 보낸다.
 빌드를 더 맡길 컴퓨터마다 `worker` 를 하나씩 붙이고, 작업만 보낼 컴퓨터는 `client` 로 둔다. 한
 머신이 역할을 여럿 가질 수 있다. rcm 은 있는 설정 파일에서 역할을 읽어 내고 역할을 따로 적어 두지
 않는다.

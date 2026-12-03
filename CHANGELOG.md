@@ -8,6 +8,24 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The first machine on a network becomes the main without being asked.** `rcm setup` with no
+  `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
+  nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes
+  (`lanes = 1`, the default data_dir) and asks nothing, in a terminal or not. It says on stdout
+  that a coordinator which is switched off, has `advertise = false`, listens only on Tailscale, is
+  on another subnet or is behind a VPN does not answer. Just before the write it searches once
+  more, and a coordinator that appeared meanwhile is used instead. A blocked search (a send that
+  failed, such as `EHOSTUNREACH` while macOS has not granted Local Network) is never read as
+  "nobody": setup waits 10 seconds and searches again, twice, then says
+  `cannot search this network: <error>` and asks for the role with no default (exit 2 without a
+  terminal). The same question comes inside WSL, where the search cannot say nobody is there, and
+  Windows says it cannot be the main. A machine that already has a worker or client config, and a
+  run with `--knock` or `--pair`, does not become the main on its own.
+  Changed with it: when one coordinator answers and there is no terminal (or `--yes` is given),
+  setup now connects to it the way `--knock` does and shows the code on stdout, where it used to
+  stop with exit 2 (several answers still stop with exit 2); the role list calls
+  `coordinator-worker` "the main" and `worker` "a sub"; and `r` on the list says in plain words
+  when a coordinator answered but its address cannot be used.
 - **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
   `--knock`), and the device screen names it above the code
