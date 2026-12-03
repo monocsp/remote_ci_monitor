@@ -1456,7 +1456,7 @@ def test_a_dialog_drawn_over_a_minute_ago_says_when_it_was_read_and_still_sends_
         t1 = c.eval("Date.now()")
         _tick(c)
         assert c.eval(STATUS) == ""
-        _later(c, 61_000)
+        _later(c, 90_000)
         _fake(c, devices=[_worker(state="down")], list=500 if turn == "failed" else "ok")
         if turn == "rest":
             c.eval("Object.defineProperty(document, 'hidden', { get: () => true }) && true")
@@ -1465,9 +1465,8 @@ def test_a_dialog_drawn_over_a_minute_ago_says_when_it_was_read_and_still_sends_
         assert _lists(c) == before + (turn != "rest")
         m = re.search(said, c.eval(STATUS))
         assert m, c.eval(STATUS)
-        # 적은 때는 지금이 아니라 그 줄을 읽은 때다. 시간대는 페이지의 것이라 분과 초만 본다
-        at = int(m[2]) * 60 + int(m[3])
-        assert (at - int(t0 / 1000) + 2) % 3600 <= (t1 - t0) / 1000 + 4, (at, t0, t1)
+        # 적은 때는 지금(90초 뒤)이 아니라 그 줄을 읽은 때다. 시간대마다 시와 분이 달라 초만 본다
+        assert (int(m[3]) - int(t0 / 1000) + 2) % 60 <= (t1 - t0) / 1000 + 4, (m[0], t0, t1)
         # 묻는 것과 보내는 것은 그대로다
         assert "#812" in c.eval(DLG_TEXT)
         assert c.eval(GO + ".disabled") is False
@@ -1526,7 +1525,14 @@ def test_the_removing_toast_follows_the_machine_out_of_the_list(srv, tmp_path):
         _fake(c, devices=[_client()], list="ok")
         _tick(c)
         assert c.eval(TOAST) == "build-01 · 이 기기는 지워졌습니다."
-        # 그사이 다른 토스트로 바뀌었으면 건드리지 않는다
+        # 그사이 다른 화면의 토스트가 그 자리에 떴으면 건드리지 않는다. toast() 처럼 글만 바꾼다
+        start(c)
+        c.eval("(document.getElementById('toast').textContent = '다른 화면의 말') && true")
+        _fake(c, devices=[_client()])
+        _tick(c)
+        _rows(c, 1)
+        assert c.eval(TOAST) == "다른 화면의 말"
+        # 다른 기기의 토스트로 바뀌었을 때도 같다
         start(c)
         _ask(c, "mbp")
         _confirm(c)

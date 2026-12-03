@@ -17960,6 +17960,17 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    # 「삭제 중」 토스트 자리에 다른 화면의 토스트가 떠 있어도 덮어쓴다.
+    Mutant(
+        name="web-device-removed-toast-over-another",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (!t.hidden && t.textContent === was.text) deviceToast(",
+        new="    if (!t.hidden) deviceToast(",
+        tests=(
+            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
+        ),
+        needs_chrome=True,
+    ),
     # ── M5w PR2 — 기기 쪽 `rcm setup --knock`(m5w §7 「변이」 의 PR2 행) ──
     Mutant(
         # ready 증명을 보지 않고 claim 한다 — 위장 `_rcm._tcp` 서버가 기기의 코드 증명을 모은다
