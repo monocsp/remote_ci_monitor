@@ -806,6 +806,99 @@ def test_in3_servers_cut_off_by_the_cap_are_announced_after_the_list(servers):
     assert "5 more answered" in fake.err.getvalue()
 
 
+@pytest.mark.parametrize("kind", ["garbage", "directory", "dangling-link"])
+def test_in5_a_server_toml_that_cannot_be_read_still_means_no_search(servers, cfg, kind):
+    """2라운드 검토 Opus #2 · Sonnet N2 · N3: 읽히지 않아도 있으면(깨진 TOML · 폴더 · 끊어진
+    링크) 이 컴퓨터는 코디네이터일 수 있다 — 찾지 않고 역할 질문으로 간다."""
+    cfg.mkdir(parents=True)
+    path = cfg / "server.toml"
+    if kind == "garbage":
+        path.write_text("[server\n", encoding="utf-8")
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        path.symlink_to(cfg / "nowhere.toml")
+    fake = tty(stdin=Stdin("worker"))
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    go(fake, "--knock")
+    assert search.calls == 0
+    assert "Which role does this machine take?" in fake.err.getvalue()
+    assert requests_at(srv) == 0
+
+
+def test_in10_by_is_not_a_coordinator_flag_and_does_not_stop_the_search(servers):
+    """2라운드 검토 Opus #5: `--by` 는 클라이언트 깃발이다 — 근처 기기 탭이 클라이언트를 고를 수
+    있으니 찾기를 막지 않는다."""
+    fake = tty(stdin=Stdin())
+    srv = servers(fake)
+    search = Search(found(srv.url))
+    fake.world.search = search
+    assert go(fake, "--knock", "--by", "me") == 0, fake.text
+    assert search.calls == 1 and srv.knocks
+
+
+def test_in3_a_client_chosen_on_the_web_page_is_not_warned_about_a_lanes_flag_nobody_typed(
+    servers, cfg
+):
+    """2라운드 검토 Opus #4: 고른 뒤 코디네이터가 client 로 정하면 우리가 넣은 레인 1 이 「쓰이지
+    않는다」 는 경고로 나오면 안 된다."""
+    fake = tty(stdin=Stdin())
+    srv = servers(fake, kind="client")
+    fake.world.search = Search(found(srv.url))
+    assert go(fake, "--knock") == 0, fake.text
+    assert (cfg / "client.toml").exists()
+    assert "--lanes" not in fake.err.getvalue()
+
+
+def test_in2_with_yes_the_refusal_names_yes_not_a_missing_terminal(servers):
+    """2라운드 검토 Opus #6: 터미널에서 `--yes` 로 거절당하면 「터미널이 없다」 고 하면 틀리다."""
+    fake = tty(stdin=Stdin())
+    srvs = three(fake, servers)
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--yes") == 2, fake.text
+    err = fake.err.getvalue()
+    assert "--yes" in err and "no terminal" not in err
+    one = tty(stdin=Stdin())
+    srv = servers(one)
+    one.world.search = Search(found(srv.url))
+    assert go(one, "--yes") == 2, one.text
+    assert "--yes" in one.err.getvalue() and "no terminal" not in one.err.getvalue()
+
+
+def test_in2_the_refusal_counts_the_servers_that_were_cut_off_and_says_so(servers):
+    """2라운드 검토 Opus 제안 · 지시 4: 터미널 없는 거절의 목록도 잘린 수를 말하고, 한 줄뿐이어도
+    복수로 말하지 않는다."""
+    fake = Fake()
+    srv = servers(fake)
+    fake.world.search = Search(
+        mdns.ServerSearch(found=tuple(found_at(srv.url)), error=None, dropped=4)
+    )
+    assert go(fake, "--knock") == 2, fake.text
+    err = fake.err.getvalue()
+    assert "4 more answered" in err
+    assert "5 coordinators answered" in err
+    solo = Fake()
+    solo.world.search = Search(
+        mdns.ServerSearch(found=tuple(found_at(srv.url)), error=None, dropped=1)
+    )
+    assert go(solo, "--knock") == 2
+    assert "2 coordinators answered" in solo.err.getvalue()
+
+
+def test_in2_a_pair_run_with_an_existing_config_stops_with_exit_1_before_the_list(servers, cfg):
+    """2라운드 검토 Opus 제안: `--pair` 의 이른 파일 검사는 교환 전의 거절처럼 종료 1 이다."""
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text("# mine\n", encoding="utf-8")
+    stdin = Stdin("1")
+    fake = tty(stdin=stdin)
+    srvs = three(fake, servers)
+    fake.world.search = Search(found(*(s.url for s in srvs)))
+    assert go(fake, "--pair") == 1, fake.text
+    assert stdin.reads == 0 and requests_at(*srvs) == 0
+
+
 def test_in3_a_5000_digit_answer_is_asked_again(servers):
     fake = tty()
     srvs = three(fake, servers)

@@ -567,8 +567,9 @@ def search_servers(
 ) -> ServerSearch:
     """같은 망의 rcm 서버들을 묻는다(설정 명령의 코디네이터 찾기). `discover` 와 같은 질의(PTR 을
     0 · 0.4초에 두 번, LAN + 루프백)를 보내고 `timeout` 동안 답을 모으되, `search_knocks` 처럼
-    실패를 errno 이름으로 돌려준다 — 막힘과 없음을 가른다. 같은 `(이름, 포트)` 의 `ips` 는 처음 본
-    순서로 합친다. 답한 서버의 주소로는 아무것도 보내지 않는다. `discover()` 는 그대로다."""
+    실패를 errno 이름으로 돌려준다 — 막힘과 없음을 가른다. 같은 `(이름, SRV 호스트, 포트)` 의
+    `ips` 는 처음 본 순서로 합친다. 답한 서버의 주소로는 아무것도 보내지 않는다. `discover()`
+    는 그대로다."""
     try:
         sock = sock_factory() if sock_factory else _querier_socket()
     except OSError as e:
@@ -629,7 +630,10 @@ def search_servers(
                     if not usable:
                         continue  # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
                     f = replace(f, ips=usable[:KNOCK_SEARCH_ADDRS_MAX])
-                elif not pick.usable_host(f.host):
+                elif not pick.usable_host(f.host, from_loopback=from_loopback):
+                    continue
+                # 목록에 낼 수 없는 응답(포트 0 · 긴 호스트 …)은 64대 상한을 차지하지 않는다
+                if not pick.rows([f]):  # mutcheck: m8-unlistable-answer-takes-a-slot
                     continue
                 # 같은 이름 · 포트라도 SRV 호스트가 다르면 다른 서버다(한 서버의 두 인터페이스만
                 # 합친다)

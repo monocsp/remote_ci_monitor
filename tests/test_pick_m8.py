@@ -386,6 +386,52 @@ def test_in7_an_srv_host_that_is_not_a_plain_host_name_drops_the_server(host: st
     assert result.found == ()
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1.",
+        "0.0.0.0.",
+        "224.0.0.251.",
+        "255.255.255.255.",
+        "localhost.",
+        "a.localhost.",
+        "host.0x7f.",
+        "host.123.",
+    ],
+)
+def test_in7_an_srv_host_that_is_an_unreachable_address_or_looks_like_one_is_dropped(host: str):
+    """2라운드 검토 Opus #1 · Sonnet N8: A 레코드가 없을 때의 SRV 이름에도 주소 규칙이 걸린다 — IP
+    글자는 `usable_ip` 와 루프백 보낸이 규칙을, `localhost` · 숫자로 끝나는 이름은 버림을 탄다."""
+    result, _ = run_search([answer(ips=(), host=host)])
+    assert result.found == ()
+
+
+def test_in7_an_ip_literal_srv_host_is_kept_only_for_a_loopback_sender():
+    from_lan, _ = run_search([answer(ips=(), host="192.0.2.5.")])
+    assert [f.host for f in from_lan.found] == ["192.0.2.5."]
+    loopback, _ = run_search([answer(ips=(), host="127.0.0.1.")])
+    assert loopback.found == ()
+    from_here, _ = run_search([(answer(ips=(), host="127.0.0.1."), "127.0.0.1")])
+    assert [f.host for f in from_here.found] == ["127.0.0.1."]
+
+
+def test_in7_answers_that_cannot_be_listed_do_not_take_the_slots():
+    """2라운드 검토 Opus #3: 포트 0 처럼 목록에 낼 수 없는 응답이 64대 상한을 차지하면 진짜 서버가
+    `dropped` 로만 남고 결과가 「없음」이 된다."""
+    packets = [answer(f"s{i:03d}", port=0) for i in range(mdns.SEARCH_SERVERS_MAX)]
+    result, _ = run_search([*packets, answer("real")], timeout=100.0)
+    assert [f.name for f in result.found] == ["real"]
+    assert result.dropped == 0
+    assert pick.classify(result) == "one"
+
+
+def test_in7_something_answered_but_nothing_is_listed_is_never_none():
+    """2라운드 검토 Opus #3: `dropped > 0` 이면 「아무도 없다」가 아니다 — M9 는 `none` 일 때 묻지
+    않고 메인이 된다."""
+    assert pick.classify(mdns.ServerSearch((), None, dropped=3)) == "blocked"
+    assert pick.classify(mdns.ServerSearch((), None)) == "none"
+
+
 def test_in7_a_plain_srv_host_without_a_record_is_kept():
     result, _ = run_search([answer(ips=(), host="ok-host.local.")])
     (f,) = result.found

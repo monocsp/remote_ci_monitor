@@ -1120,13 +1120,21 @@ def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namesp
     if blank:  # `_plan` 과 같은 검사 — 묻기 전에 멈춘다
         raise SetupUsage(f"{' '.join(blank)} must not be empty")
     # 워커가 쓰지 않는 깃발(`--port` · `--bind` · `--data-dir` · `--advertise` …)이 있으면
-    # 코디네이터가 되려는 것이다 — 워커로 붙으면 그 깃발을 조용히 버린다(검토 Sonnet 34)
-    flags = {name: getattr(args, name, None) for name in _FLAG_NAMES}
+    # 코디네이터가 되려는 것이다 — 워커로 붙으면 그 깃발을 조용히 버린다(검토 Sonnet 34).
+    # `--by` 는 클라이언트 깃발이다: 근처 기기 탭이 클라이언트를 고를 수 있으니 막지 않는다
+    flags = {name: getattr(args, name, None) for name in _FLAG_NAMES if name != "by"}
     if core.unused_flags(dc.ROLE_WORKER, flags):
         return args, None
-    # 이미 코디네이터인 컴퓨터는 자기 자신을 찾아 워커로 붙으면 안 된다(검토 Sonnet 25)
-    roles_here, _unread = scan_roles(os.environ)  # mutcheck: m8-main-computer-searches
-    if set(roles_here) & set(core.SERVER_ROLES):
+    # 이미 코디네이터인 컴퓨터는 자기 자신을 찾아 워커로 붙으면 안 된다(검토 Sonnet 25). 서버
+    # 설정이 읽히지 않아도(깨진 TOML · 권한 · 폴더 · 끊어진 링크) 있으면 그렇다(2라운드 Opus #2)
+    roles_here, unreadable = scan_roles(os.environ)
+    server_toml = _where(args, world, dc.ROLE_COORDINATOR_WORKER).config
+    main_here = (
+        bool(set(roles_here) & set(core.SERVER_ROLES))
+        or unreadable is not None
+        or os.path.lexists(server_toml)
+    )
+    if main_here:  # mutcheck: m8-main-computer-searches
         return args, None
     asking = not args.yes and world.interactive()
     ask = _Ask(world)
@@ -1137,11 +1145,14 @@ def _find_first(args: argparse.Namespace, world: World) -> tuple[argparse.Namesp
     table = pick.rows(search.found)
     explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
     if not asking:  # 터미널이 없거나 `--yes` 면 고를 사람도 토큰을 건네줄 상대도 없다(§4.3)
-        _refuse_without_terminal(world, kind, table, explicit)
+        _refuse_without_terminal(world, kind, table, explicit, getattr(search, "dropped", 0))
     # 한 대(또는 고른 뒤)에는 다른 질문이 없다: `yes` 로 라벨 · 레인은 기본값이다(검토 Opus #1).
-    # `--pair` 의 코드 입력은 `yes` 와 무관하게 남는다
-    lanes = args.lanes if args.lanes is not None else 1
-    found = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER, "lanes": lanes})
+    # `--pair` 의 코드 입력은 `yes` 와 무관하게 남는다. `--pair` 만 레인이 필요하다 — `--knock` 은
+    # 레인을 안 주면 1 이라, 넣어 두면 근처 기기 탭이 client 를 골랐을 때 사람이 안 친 `--lanes`
+    # 가 「쓰이지 않는다」 로 경고된다(2라운드 Opus #4)
+    found = argparse.Namespace(**{**vars(args), "role": dc.ROLE_WORKER})
+    if getattr(args, "pair", False) and args.lanes is None:
+        found.lanes = 1
     found.yes = True  # mutcheck: m8-chosen-asks-lanes-and-label
     if not explicit:
         found.knock = True
@@ -1164,24 +1175,32 @@ def _search_world(world: World) -> Any:
 
 
 def _refuse_without_terminal(
-    world: World, kind: str, table: tuple[pick.Row, ...], explicit: bool
+    world: World, kind: str, table: tuple[pick.Row, ...], explicit: bool, dropped: int = 0
 ) -> None:
     """터미널이 없거나 `--yes` 인 역할 없는 setup: 여럿이면 고를 사람이 없고, `--knock` · `--pair`
-    없이 한 대면 토큰을 건네줄 상대가 없다 — 종료 2, 보낸 것이 없다."""
+    없이 한 대면 토큰을 건네줄 상대가 없다 — 종료 2, 보낸 것이 없다. 문구는 이유(터미널이 없다 ·
+    `--yes`)를 맞게 말하고, 상한에 걸려 잘린 서버도 센다."""
     ask = _Ask(world)
+    if world.interactive():  # 터미널은 있는데 `--yes` 로 묻기를 껐다
+        why, way = "with --yes", "run it again without --yes"
+    else:
+        why, way = "with no terminal", "run it in a terminal"
     if kind == pick.SEVERAL:
         for n, row in enumerate(table, 1):
             ask.say(pick.row_line(n, row))
+        if dropped:
+            ask.say(f"{dropped} more answered and are not listed")
+        total = len(table) + dropped
+        answered = "a coordinator answered" if total == 1 else f"{total} coordinators answered"
         raise SetupUsage(
-            f"{len(table)} coordinators answered on this network, and with no terminal there is "
-            "no one to choose — run it in a terminal, or name one with --role worker --server "
-            "URL (nothing was sent)"
+            f"{answered} on this network, and {why} there is no one to choose — {way}, or name "
+            "one with --role worker --server URL (nothing was sent)"
         )
     if not explicit:
         raise SetupUsage(
-            f"a coordinator answered at {table[0].url}, but there is no terminal to connect "
-            "this machine from — run it in a terminal, or pass --knock (the coordinator's web "
-            "page connects it) or --role worker --server URL (nothing was sent)"
+            f"a coordinator answered at {table[0].url}, but {why} there is no one to connect "
+            f"this machine from — {way}, or pass --knock (the coordinator's web page connects "
+            "it) or --role worker --server URL (nothing was sent)"
         )
 
 

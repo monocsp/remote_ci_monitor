@@ -19379,15 +19379,53 @@ MUTANTS = (
         # 이미 코디네이터인 컴퓨터도 찾는다 — 자기 자신을 찾아 워커로 붙는다(검토 Sonnet 25)
         name="m8-main-computer-searches",
         path="src/remote_ci_monitor/setup.py",
-        old=(
-            "    roles_here, _unread = scan_roles(os.environ)"
-            "  # mutcheck: m8-main-computer-searches\n"
-        ),
-        new="    roles_here, _unread = [], None  # mutcheck: m8-main-computer-searches\n",
+        old="    if main_here:  # mutcheck: m8-main-computer-searches\n",
+        new="    if False:  # mutcheck: m8-main-computer-searches\n",
         tests=(
             "tests/test_setup_pick_m8.py::"
             "test_in5_a_server_toml_on_this_machine_means_no_search_and_the_role_question",
+            "tests/test_setup_pick_m8.py::"
+            "test_in5_a_server_toml_that_cannot_be_read_still_means_no_search",
         ),
+    ),
+    # ── M8 PR1 격리 검토 2라운드(batch-4) ──
+    Mutant(
+        # 목록에 낼 수 없는 응답(포트 0 …)이 64대 상한을 차지한다 — 진짜 서버가 잘려 「없음」이 된다
+        name="m8-unlistable-answer-takes-a-slot",
+        path="src/remote_ci_monitor/mdns.py",
+        old=(
+            "                if not pick.rows([f]):"
+            "  # mutcheck: m8-unlistable-answer-takes-a-slot\n"
+        ),
+        new="                if False:  # mutcheck: m8-unlistable-answer-takes-a-slot\n",
+        tests=(
+            "tests/test_pick_m8.py::test_in7_answers_that_cannot_be_listed_do_not_take_the_slots",
+        ),
+    ),
+    Mutant(
+        # 응답을 보았는데 하나도 목록에 못 냈을 때 「아무도 없다」 로 읽는다 — M9 는 그때
+        # 메인이 된다
+        name="m8-dropped-is-none",
+        path="src/remote_ci_monitor/core/pick.py",
+        old=(
+            '        return BLOCKED if getattr(search, "dropped", 0) else NONE'
+            "  # mutcheck: m8-dropped-is-none\n"
+        ),
+        new="        return NONE  # mutcheck: m8-dropped-is-none\n",
+        tests=(
+            "tests/test_pick_m8.py::test_in7_something_answered_but_nothing_is_listed_is_never_none",
+        ),
+    ),
+    Mutant(
+        # 다른 컴퓨터가 보낸 루프백 주소를 받는다 — 이 컴퓨터의 다른 포트로 신청이 돈다
+        name="m8-loopback-from-another-computer",
+        path="src/remote_ci_monitor/core/pick.py",
+        old=(
+            "    return from_loopback or not addr.is_loopback"
+            "  # mutcheck: m8-loopback-from-another-computer\n"
+        ),
+        new="    return True  # mutcheck: m8-loopback-from-another-computer\n",
+        tests=("tests/test_pick_m8.py::test_in7_loopback_is_accepted_only_from_a_loopback_sender",),
     ),
 )
 

@@ -1,7 +1,7 @@
 """코디네이터 고르기의 순수한 규칙(M8 §4.3 · 결정 556 · 557) — 찾은 서버를 줄로 만들고, 한 대면 쓰고
 여러 대면 묻는다. 입출력은 없다(화면 · 질문은 `setup.py`).
 
-- 줄: `(이름, 포트)` 마다 하나이고 그 이름 · 포트로 온 답의 주소를 그 줄에 합친다. 이름 · 주소 ·
+- 줄: `(이름, SRV 호스트, 포트)` 마다 하나이고 그 서버의 주소를 그 줄에 합친다. 이름 · 주소 ·
   판은 서버가 보낸 글이라 찍기 전에 `clean_text` 로 정리한다(제어 · bidi · 보이지 않는 글자).
 - 판정: 막힘(`ServerSearch.error`)이 있으면 찾은 것이 있어도 막힘이다. 없음과 막힘을 한 가지로
   보지 않는다(fail-open 금지). 막힘 · 없음 뒤의 일은 이 모듈이 아니라 M9 의 몫이다.
@@ -72,13 +72,27 @@ def usable_ip(ip: str, *, from_loopback: bool = True) -> bool:
     nobody_there = addr.is_unspecified or addr.is_multicast or addr == LIMITED_BROADCAST
     if nobody_there:  # mutcheck: m8-odd-address-accepted
         return False
-    return from_loopback or not addr.is_loopback
+    return from_loopback or not addr.is_loopback  # mutcheck: m8-loopback-from-another-computer
 
 
-def usable_host(host: str) -> bool:
-    """A 레코드가 없을 때 SRV 대상 이름을 주소로 쓸 수 있나 — 글자가 `[A-Za-z0-9.-]` 뿐인 호스트다.
-    공백 · 따옴표 · `/` · `@` 가 든 이름은 주소가 되지 못한다(검토 Sonnet 20 · Opus #5)."""
-    return _HOST_RE.fullmatch(str(host).rstrip(".")) is not None
+def usable_host(host: str, *, from_loopback: bool = True) -> bool:
+    """A 레코드가 없을 때 SRV 대상 이름을 주소로 쓸 수 있나. 글자가 `[A-Za-z0-9.-]` 뿐인 호스트다
+    (공백 · 따옴표 · `/` · `@` 가 든 이름은 아니다). IP 글자면 `usable_ip` 와 루프백 보낸이
+    규칙을 그대로 탄다. `localhost` · `*.localhost` 와 마지막 이름표가 숫자뿐이거나 `0x` 로
+    시작하는 이름은 resolver 가 IP 로 읽을 수 있어 버린다(2라운드 검토 Opus #1 · Sonnet N8)."""
+    name = str(host).rstrip(".")
+    if _HOST_RE.fullmatch(name) is None:
+        return False
+    try:
+        ipaddress.IPv4Address(name)
+    except ValueError:
+        pass
+    else:
+        return usable_ip(name, from_loopback=from_loopback)
+    labels = name.lower().split(".")
+    if labels[-1] == "localhost" or labels[-1].isdigit() or labels[-1].startswith("0x"):
+        return False
+    return True
 
 
 def _targets(f: Any) -> list[str]:
@@ -143,7 +157,8 @@ def classify(search: Any) -> str:
         return BLOCKED
     count = len(rows(search.found))
     if count == 0:
-        return NONE
+        # 응답을 보았는데 하나도 목록에 못 냈으면 「아무도 없다」 가 아니다
+        return BLOCKED if getattr(search, "dropped", 0) else NONE  # mutcheck: m8-dropped-is-none
     # 상한에 걸려 잘린 응답이 있으면 한 줄이어도 「그 하나뿐」 이 아니다
     return ONE if count == 1 and not getattr(search, "dropped", 0) else SEVERAL
 
