@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,21 +16,30 @@ from typing import Any
 import pytest
 
 from remote_ci_monitor.core.admission import Hold
+from remote_ci_monitor.core.devices import DRIVER_PREFIX
 from remote_ci_monitor.core.model import (
+    CANCELLED,
+    CANCELLING,
     LOST,
     PLACEMENT_CAPABLE,
     PLACEMENT_POOL,
     QUEUED,
     RUNNING,
     SCHEDULED,
+    SUCCEEDED,
     UPLOADING,
     Requester,
     Source,
 )
+from remote_ci_monitor.events import KIND_JOB_CHANGED, KIND_JOB_FINISHED
+from remote_ci_monitor.release_driver import TOKEN_PREFIX
+from remote_ci_monitor.server import App, make_server
+from remote_ci_monitor.store import Store
 from test_pairing_pool import PoolServer
 from test_pairing_server import fresh_pair_id
 from test_server import sh
-from test_worker_api import T0, TIMEOUT
+from test_worker_api import GRACE, HEARTBEAT, SAMPLE, T0, TIMEOUT
+from test_worker_lost import drain
 
 G = 600  # 설정이 없을 때의 끊김 유예(초)
 BUILD = "build-01"
@@ -83,6 +93,22 @@ class DeviceServer(PoolServer):
         super().__init__(tmp_path, **kw)
         self.worker_token(BUILD)
         self.tokens[MBP] = self.store.add_token(MBP, now=T0)
+
+    def reboot(self) -> None:
+        """서버만 다시 뜬다 — 같은 DB · 새 `App`. 메모리에 있던 것은 모두 사라진다."""
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.app.shutdown()
+        self.store.close()
+        self.store = Store(self.cfg.data_dir / "rcm.sqlite3")
+        self.store.recover_on_start(self.clock.now)
+        self.app = App(self.cfg, self.store, now_fn=self.clock, mono_fn=self.clock.mono)
+        self.httpd = make_server(self.app, bind="127.0.0.1", port=0)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
+        )
+        self.thread.start()
 
     # ── 잡 ──
 
@@ -232,6 +258,11 @@ def test_dv2_release_driver_tokens_and_revoked_clients_are_not_listed(ds):
     assert ds.store.revoke_token(MBP, T0)
     rows = ds.devices()
     assert DRIVER not in rows and MBP not in rows
+
+
+def test_dv2_the_driver_prefix_is_the_one_the_release_driver_writes():
+    # DV2: 목록이 보는 접두어가 드라이버가 쓰는 토큰 이름과 갈리면 배포 토큰이 목록에 샌다
+    assert DRIVER.startswith(DRIVER_PREFIX) and DRIVER_PREFIX == f"{TOKEN_PREFIX}:"
 
 
 def test_dv3_dv4_a_worker_without_a_registration_is_unregistered_then_idle(ds):
@@ -507,3 +538,650 @@ def test_dv13_the_list_needs_an_admin_bearer_token(tmp_path):
         assert s.req("GET", "/api/devices", token="admin")[0] == 200
     finally:
         s.close()
+
+
+def test_dv13_dv14_only_an_admin_bearer_token_removes_a_device(tmp_path):
+    s = DeviceServer(tmp_path, read_auth="basic")
+    try:
+        s.registered(BUILD, pool=LINUX)
+        jid = s.running_on(BUILD)
+        body = s.body_for(s.device())
+        before = s.snapshot()
+        got = [s.post_remove(body, token=who)[0] for who in (None, MBP, BUILD)]
+        admin = basic(s.tokens["admin"])
+        got.append(s.req("POST", "/api/devices/remove", json_body=body, headers=admin)[0])
+        assert got == [401, 403, 403, 401]
+        # 관리자 검사가 본문보다 먼저다 — 토큰 없는 요청은 본문이 무엇이든 401(§4.3)
+        assert s.req("POST", "/api/devices/remove", body=b"not json")[0] == 401
+        assert s.req("GET", "/api/devices/remove")[0] == 405
+        # DV14: 거절된 요청은 아무것도 바꾸지 않았다
+        assert s.snapshot() == before and s.marks() == {}
+        assert s.state_of(jid) == RUNNING and s.revoked_at(BUILD) is None
+    finally:
+        s.close()
+
+
+# ── 삭제: 작업이 없는 기기 (§4.3 · §4.6) ─────────────────────────────────────
+
+
+def test_dv15_the_removal_answers_have_exactly_the_frozen_keys(ds):
+    ds.registered(BUILD, pool=LINUX)
+    stale = ds.device()
+    jid = ds.running_on(BUILD)
+    secrets_ = [*ds.tokens.values()]
+    secrets_ += [r[0] for r in ds.store._conn().execute("SELECT sha256 FROM tokens")]
+    status, changed = ds.remove(row=stale)
+    assert (status, set(changed)) == (409, {"error", "code", "device"})
+    assert set(changed["device"]) == ROW_KEYS
+    status, going = ds.remove()
+    assert (status, going) == (
+        202,
+        {"v": 1, "name": BUILD, "state": "removing", "cancelling": [jid], "cancelled": []},
+    )
+    status, gone = ds.remove(OTHER)
+    assert (status, gone) == (200, {"v": 1, "name": OTHER, "state": "removed", "cancelled": []})
+    status, unknown = ds.remove(row={**stale, "name": "nobody"})
+    assert (status, set(unknown)) == (404, {"error", "code"})
+    status, bad = ds.post_remove({})
+    assert (status, set(bad)) == (400, {"error", "code"})
+    text = json.dumps([changed, going, gone, unknown, bad])
+    assert [x for x in secrets_ if x in text] == []
+
+
+def test_dv16_dv17_removing_an_idle_worker_revokes_it_and_drops_its_rows(ds):
+    ds.registered(BUILD, pool=LINUX)
+    ds.heartbeat(BUILD, jobs=[], host_sample=SAMPLE)
+    ds.app.note_register_addr(BUILD, "192.0.2.7")
+    assert BUILD in ds.app._worker_samples and BUILD in ds.app._register_addrs
+    machines = ds.req("GET", "/api/machines", token="admin")[1]
+    assert BUILD in json.dumps(machines)
+    ds.clock.advance(5)
+    assert ds.remove()[0] == 200
+    assert ds.revoked_at(BUILD) == ds.clock.now
+    # DV17
+    assert ds.count("workers", "name", BUILD) == 0
+    assert ds.count("worker_sessions", "worker_name", BUILD) == 0
+    assert BUILD not in ds.devices() and ds.marks() == {}
+    assert BUILD not in [w["worker"] for w in ds.workers()]
+    assert BUILD not in json.dumps(ds.req("GET", "/api/machines", token="admin")[1])
+    # 메모리에 남은 것도 치웠다 — 같은 이름의 새 기기가 옛 기기의 표본을 이어받지 않는다
+    app = ds.app
+    memory = (app._worker_samples, app._register_addrs, app._reports, app._host_facts)
+    assert [BUILD in d for d in (*memory, app._worker_impls)] == [False] * 5
+    # 폐기된 토큰이라 그 워커의 다음 요청은 401 이다
+    assert ds.heartbeat(BUILD, jobs=[])[0] == 401
+
+
+def test_dv18_removing_one_device_leaves_another_quiet_worker_alone(ds):
+    ds.registered(OTHER, pool=LINUX)
+    ds.clock.advance(20 * 86400)
+    ds.registered(BUILD, pool=LINUX)
+    quiet = ds.store.get_worker(OTHER)
+    assert ds.remove()[0] == 200
+    assert ds.store.get_worker(OTHER) == quiet
+    assert ds.count("worker_sessions", "worker_name", OTHER) == 1
+    assert ds.revoked_at(OTHER) is None
+
+
+# ── 삭제: 도는 작업이 있는 기기 ──────────────────────────────────────────────
+
+
+def test_dv19_dv20_a_running_job_is_cancelled_by_the_worker_before_the_token_is_revoked(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    assert ds.state_of(jid) == CANCELLING and ds.revoked_at(BUILD) is None
+    assert ds.device()["state"] == "removing"
+    assert ds.device()["removing"] == {"by": ADMIN, "at": "2026-09-06T12:00:00Z"}
+    ds.tick()  # 작업이 남아 있는 동안은 기다린다
+    ds.clock.advance(2)
+    status, body = ds.heartbeat(BUILD, jobs=[jid])
+    assert (status, body.get("cancel")) == (200, [jid])
+    # DV20: 워커가 멈췄다고 보고한 다음 janitor 차례에 끝난다
+    ds.clock.advance(1)
+    assert ds.finish(BUILD, jid, "cancelled")[0] == 200
+    assert ds.revoked_at(BUILD) is None
+    ds.clock.advance(1)
+    ds.tick()
+    job = ds.store.get_job(jid)
+    assert (job.state, job.cancelled_by) == (CANCELLED, ADMIN)
+    assert ds.revoked_at(BUILD) >= job.finished_at
+    assert BUILD not in ds.devices() and ds.marks() == {}
+
+
+def test_dv19_the_cancel_fills_the_same_columns_as_an_ordinary_cancel(ds):
+    ds.registered(BUILD, pool=LINUX, lanes=2)
+    plain = ds.running_on(BUILD, lane=1)
+    removed = ds.running_on(BUILD, lane=2)
+    assert ds.cancel(plain, token="admin")[0] == 200
+    assert ds.remove()[0] == 202
+    a, b = ds.store.get_job(plain), ds.store.get_job(removed)
+    assert b.cancel is not None and a.cancel == b.cancel
+    assert a.transitions[-1] == b.transitions[-1]
+
+
+def test_dv22_a_job_that_finished_before_the_confirmation_keeps_its_result(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    row = ds.device()
+    assert ds.finish(BUILD, jid, "succeeded", exit_code=0)[0] == 200
+    status, body = ds.remove(row=row)
+    assert (status, body.get("cancelled")) == (200, [])
+    assert ds.state_of(jid) == SUCCEEDED
+
+
+def test_dv23_a_job_the_dialog_did_not_show_stops_the_removal(ds):
+    ds.registered(BUILD, pool=LINUX)
+    row = ds.device()
+    jid = ds.running_on(BUILD)
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed")
+    assert [j["id"] for j in body["device"]["jobs"]] == [jid]
+    assert ds.state_of(jid) == RUNNING
+    assert ds.revoked_at(BUILD) is None and ds.marks() == {}
+    # 지정한 대기 작업이 새로 생긴 때도 같다
+    row = ds.device()
+    waiting = ds.put(target=BUILD)
+    status, body = ds.remove(row=row)
+    assert (status, [j["id"] for j in body["device"]["targeted"]]) == (409, [waiting])
+    assert (ds.state_of(jid), ds.state_of(waiting)) == (RUNNING, QUEUED)
+
+
+def test_dv24_dv25_a_device_being_removed_gets_no_new_job_and_another_one_does(ds):
+    ds.registered(BUILD, pool=LINUX, lanes=2)
+    ds.registered(OTHER, pool=LINUX)
+    ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    waiting = ds.queued_job("alice", preset="lin")
+    assert ds.claim(BUILD, 2)[0] == 204
+    assert ds.state_of(waiting) == QUEUED
+    assert ds.claimed(OTHER) == waiting  # DV25
+
+
+def test_dv26_a_claim_that_passed_authentication_before_the_removal_gets_nothing(ds):
+    ds.registered(BUILD, pool=LINUX)
+    token = ds.store.verify_token(ds.tokens[BUILD])
+    assert token is not None
+    waiting = ds.queued_job("alice", preset="lin")
+    claimant = ds.app.claimant_for(BUILD, LINUX, ds.clock.now)
+    assert ds.remove()[0] == 200
+    for who in (None, claimant):
+        got = ds.store.claim(
+            1,
+            ds.clock.now,
+            pool=LINUX,
+            worker_name=BUILD,
+            claimant=who,
+            session_id=ds.session(BUILD),
+            claim_seq=1,
+            grace_seconds=G,
+        )
+        assert got is None
+    assert ds.state_of(waiting) == QUEUED
+    assert ds.count("jobs", "worker_name", BUILD) == 0
+
+
+def test_dv27_waiting_jobs_that_name_the_device_are_closed_with_it(ds):
+    ds.registered(BUILD, pool=LINUX)
+    mine = [ds.put(target=BUILD, state=s) for s in (UPLOADING, QUEUED, SCHEDULED)]
+    others = [ds.put(), ds.put(target=OTHER)]
+    status, body = ds.remove()
+    assert (status, body.get("cancelled")) == (200, mine)
+    for jid in mine:
+        job = ds.store.get_job(jid)
+        assert (job.state, job.summary_code) == (CANCELLED, "cancelled_before_start")
+        assert (job.cancelled_by, job.finished_at) == (ADMIN, ds.clock.now)
+    assert [ds.state_of(j) for j in others] == [QUEUED, QUEUED]
+
+
+def test_dv28_jobs_that_name_the_device_during_the_removal_are_closed_at_the_end(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    late = [ds.put(target=BUILD, state=s) for s in (UPLOADING, QUEUED, SCHEDULED)]
+    assert ds.finish(BUILD, jid, "cancelled")[0] == 200
+    sub = ds.app.bus.subscribe()
+    try:
+        ds.tick()
+        events = drain(sub)
+    finally:
+        ds.app.bus.unsubscribe(sub)
+    for left in late:
+        job = ds.store.get_job(left)
+        assert (job.state, job.summary_code) == (CANCELLED, "cancelled_before_start")
+        assert job.cancelled_by == ADMIN
+    finished = [e.data["job_id"] for e in events if e.kind == KIND_JOB_FINISHED]
+    assert sorted(finished) == late  # 마무리가 닫은 작업도 발행한다
+    assert ds.revoked_at(BUILD) is not None
+
+
+def test_dv29_dv30_a_quiet_worker_is_removed_when_the_disconnect_grace_ends(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    ds.clock.advance(TIMEOUT + 1)
+    assert ds.remove()[0] == 202
+    ds.clock.advance(G - (TIMEOUT + 1) - 1)  # 마지막으로 들은 때부터 G - 1
+    ds.tick()
+    row = ds.device()
+    assert (row["state"], row["closes_in_seconds"]) == ("removing", 1)
+    assert ds.state_of(jid) == CANCELLING and ds.revoked_at(BUILD) is None
+    # DV30: G 를 넘긴 첫 차례
+    ds.clock.advance(2)
+    ds.tick()
+    job = ds.store.get_job(jid)
+    assert (job.state, job.summary_code) == (LOST, "worker_unreachable")
+    assert ds.revoked_at(BUILD) == ds.clock.now and BUILD not in ds.devices()
+
+
+def unconfirmed(ds: DeviceServer, preset: str) -> int:
+    """들리는 워커가 취소를 확인하지 않는다. 시한 바로 앞 차례까지 본 뒤 작업 번호를 준다."""
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD, preset=preset)
+    ds.clock.advance(1)
+    assert ds.remove()[0] == 202
+    for _ in range(GRACE + 2 * HEARTBEAT - 1):
+        ds.clock.advance(1)
+        assert ds.heartbeat(BUILD, jobs=[jid])[0] == 200
+        ds.tick()
+    assert ds.state_of(jid) == CANCELLING and ds.revoked_at(BUILD) is None
+    return jid
+
+
+def test_dv31_an_unconfirmed_cancel_ends_the_removal_after_its_own_deadline(ds):
+    jid = unconfirmed(ds, "lin")
+    ds.clock.advance(1)
+    ds.tick()
+    job = ds.store.get_job(jid)
+    assert (job.state, job.summary_code) == (CANCELLED, "cancel_unconfirmed")
+    assert ds.revoked_at(BUILD) is not None and BUILD not in ds.devices()
+
+
+def test_dv32_the_group_hold_of_an_irreversible_job_outlives_the_device(ds):
+    jid = unconfirmed(ds, "ship")
+    ds.clock.advance(1)
+    ds.tick()
+    assert BUILD not in ds.devices()
+    assert ds.store.hold_of(jid)["released_at"] is None
+    assert jid in [h["job_id"] for h in ds.status()["irreversible_holds"]]
+
+
+def test_dv33_an_open_hold_does_not_stop_the_removal_and_stays_open(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.held_job(BUILD, "ship")
+    assert ds.device()["holds"] == [{"job_id": jid, "group": "devices"}]
+    assert ds.remove()[0] == 200
+    assert ds.store.has_open_hold(jid)
+
+
+# ── 재시작 · 실패 · 다시 누르기 (§4.6 · §4.7) ────────────────────────────────
+
+
+def test_dv38_a_removal_goes_on_after_the_server_restarts(ds):
+    ds.registered(BUILD, pool=LINUX, lanes=2)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    waiting = ds.queued_job("alice", preset="lin")
+    ds.clock.advance(30)
+    ds.reboot()
+    row = ds.device()
+    assert (row["state"], [j["state"] for j in row["jobs"]]) == ("removing", ["cancelling"])
+    # 기동 뒤 아직 못 들은 세션에는 취소가 닿지 않았다. 유예는 기동한 때부터 다시 센다(결정 266)
+    assert row["closes_in_seconds"] == G
+    assert ds.claim(BUILD, 2)[0] == 204 and ds.state_of(waiting) == QUEUED
+    assert ds.heartbeat(BUILD, jobs=[jid])[1]["cancel"] == [jid]
+    assert ds.device()["closes_in_seconds"] is None
+    assert ds.finish(BUILD, jid, "cancelled")[0] == 200
+    ds.tick()
+    assert ds.revoked_at(BUILD) is not None and BUILD not in ds.devices()
+
+
+def break_worker_deletes(ds: DeviceServer, name: str) -> None:
+    """마무리 트랜잭션의 가운데(토큰 폐기 다음의 행 삭제)에서 진짜 DB 오류를 낸다."""
+    ds.store._conn().execute(
+        f"CREATE TRIGGER boom BEFORE DELETE ON workers WHEN OLD.name='{name}' "
+        "BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+
+
+def test_dv39_a_database_error_in_the_middle_of_the_finish_undoes_all_of_it(ds):
+    ds.registered(BUILD, pool=LINUX)
+    break_worker_deletes(ds, BUILD)
+    status, body = ds.remove()
+    assert (status, body.get("state"), body.get("cancelling")) == (202, "removing", [])
+    ds.tick()
+    assert ds.revoked_at(BUILD) is None and ds.count("workers", "name", BUILD) == 1
+    assert list(ds.marks()) == [BUILD]
+    ds.store._conn().execute("DROP TRIGGER boom")
+    ds.tick()
+    assert ds.revoked_at(BUILD) is not None and ds.count("workers", "name", BUILD) == 0
+    assert ds.marks() == {}
+
+
+def test_dv39_one_failing_removal_does_not_hold_up_the_others(ds):
+    jobs = {}
+    for name in (BUILD, OTHER):  # 실패하는 쪽이 이름 순으로 먼저다
+        ds.registered(name, pool=LINUX)
+        jobs[name] = ds.running_on(name)
+        assert ds.remove(name)[0] == 202
+    for name, jid in jobs.items():
+        assert ds.finish(name, jid, "cancelled")[0] == 200
+    break_worker_deletes(ds, BUILD)
+    ds.tick()
+    assert list(ds.marks()) == [BUILD] and OTHER not in ds.devices()
+
+
+def test_dv40_pressing_again_during_the_removal_keeps_the_first_mark(ds):
+    ds.tokens["admin2"] = ds.store.add_token("second-admin", admin=True, now=T0)
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    first = ds.marks()
+    assert (first[BUILD]["by"], first[BUILD]["at"]) == (ADMIN, "2026-09-06T12:00:00Z")
+    ds.clock.advance(7)
+    ds.put(target=BUILD)  # 삭제 중에 새로 온 작업은 다시 누를 때 대조하지 않는다
+    body = {"name": BUILD, "connected_at": micros(T0), "jobs": []}
+    status, again = ds.post_remove(body, token="admin2")
+    assert (status, again.get("cancelling"), again.get("cancelled")) == (202, [jid], [])
+    assert ds.marks() == first
+    assert ds.store.get_job(jid).cancel.by == ADMIN
+
+
+def test_dv41_a_removed_device_is_404_and_keeps_its_first_revocation_time(ds):
+    ds.registered(BUILD, pool=LINUX)
+    row = ds.device()
+    assert ds.remove(row=row)[0] == 200
+    first = ds.revoked_at(BUILD)
+    assert first is not None
+    ds.clock.advance(60)
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (404, "no_such_device")
+    assert ds.revoked_at(BUILD) == first
+
+
+def test_dv42_admin_and_release_driver_tokens_cannot_be_removed(ds):
+    ds.tokens[DRIVER] = ds.store.add_token(DRIVER, now=T0)
+    for name in (ADMIN, DRIVER, "nobody"):
+        body = {"name": name, "connected_at": micros(T0), "jobs": []}
+        status, doc = ds.post_remove(body)
+        assert (status, doc.get("code")) == (404, "no_such_device"), name
+    for who in ("admin", DRIVER):
+        assert ds.store.verify_token(ds.tokens[who]) is not None
+    assert ds.marks() == {}
+
+
+def test_dv43_pairing_again_during_the_removal_voids_the_mark(ds):
+    ds.registered(BUILD, pool=LINUX)
+    ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    ds.clock.advance(3)
+    ds.replaced(BUILD)
+    ds.tick()
+    assert ds.marks() == {} and ds.revoked_at(BUILD) is None
+    assert ds.store.verify_token(ds.tokens[BUILD]) is not None
+    assert ds.count("workers", "name", BUILD) == 1
+
+
+def test_dv44_removing_a_revoked_worker_keeps_the_first_revocation_time(ds):
+    ds.registered(BUILD, pool=LINUX)
+    assert ds.store.revoke_token(BUILD, ds.clock.now)
+    ds.clock.advance(30)
+    assert ds.device()["state"] == "revoked"
+    assert ds.remove()[0] == 200
+    assert ds.count("workers", "name", BUILD) == 0 and ds.revoked_at(BUILD) == T0
+
+
+# ── client (결정 512) ───────────────────────────────────────────────────────
+
+
+def test_dv45_removing_a_client_leaves_the_jobs_it_asked_for_running(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.put(by=MBP)
+    assert ds.claimed(BUILD) == jid
+    assert ds.req("GET", "/api/whoami", token=MBP)[0] == 200
+    status, body = ds.remove(MBP)
+    assert (status, body.get("state"), body.get("cancelled")) == (200, "removed", [])
+    assert ds.state_of(jid) == RUNNING
+    assert ds.req("GET", "/api/whoami", token=MBP)[0] == 401
+    assert MBP not in ds.devices()
+
+
+def test_dv119_a_client_is_revoked_in_the_request_and_never_marked(ds):
+    begin = getattr(ds.store, "begin_device_removal", None)
+    assert begin is not None
+    begin(
+        MBP,
+        connected_at=micros(T0),
+        shown=[],
+        by=ADMIN,
+        now=ds.clock.now,
+        grace_seconds=GRACE,
+    )
+    assert ds.revoked_at(MBP) == ds.clock.now and ds.marks() == {}
+
+
+# ── 본문 (§4.3) ─────────────────────────────────────────────────────────────
+
+
+def test_dv46_a_body_of_another_shape_is_400_and_changes_nothing(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    good = ds.body_for(ds.device())
+    bad = [
+        {**good, "force": True},
+        {**good, "jobs": [str(jid)]},
+        {**good, "jobs": [jid + 0.5]},
+        {**good, "jobs": [True]},
+        {**good, "jobs": None},
+        {**good, "jobs": {"812": 1}},
+        {**good, "name": ""},
+        {**good, "name": 7},
+        {**good, "name": "build-\ud800"},
+        {k: v for k, v in good.items() if k != "jobs"},
+        {k: v for k, v in good.items() if k != "name"},
+        [good],
+        "build-01",
+    ]
+    for body in bad:
+        status, doc = ds.post_remove(body)
+        assert (status, doc.get("code")) == (400, "bad_device_request"), body
+    for raw in (b"", b"{", b"\xff\xfe", b"[" * 200_000):
+        status, doc = ds.req("POST", "/api/devices/remove", token="admin", body=raw)
+        assert (status, doc.get("code")) == (400, "bad_device_request"), raw[:4]
+    assert ds.marks() == {} and ds.state_of(jid) == RUNNING and ds.revoked_at(BUILD) is None
+
+
+def test_dv115_connected_at_is_required_in_exactly_the_form_of_the_list(ds):
+    ds.registered(BUILD, pool=LINUX)
+    good = ds.body_for(ds.device())
+    missing = {k: v for k, v in good.items() if k != "connected_at"}
+    bad = [missing] + [
+        {**good, "connected_at": v}
+        for v in (
+            None,
+            1788696000,
+            "2026-09-06T12:00:00Z",
+            "2026-09-06T12:00:00.000000+00:00",
+            "2026-09-06T12:00:00.000000Z\n",
+            "2026-13-06T12:00:00.000000Z",
+        )
+    ]
+    for body in bad:
+        status, doc = ds.post_remove(body)
+        assert (status, doc.get("code")) == (400, "bad_device_request"), body
+    assert ds.revoked_at(BUILD) is None and ds.marks() == {}
+    assert ds.post_remove(good)[0] == 200
+
+
+def test_dv47_the_removed_name_needs_replace_to_be_used_again(ds):
+    ds.registered(BUILD, pool=LINUX)
+    assert ds.remove()[0] == 200
+    doc = ds.opened("worker", name=BUILD, pool=LINUX)
+    status, body = ds.exchange(ds.exchange_body(doc["code"], "worker", BUILD))
+    assert (status, body.get("code")) == (409, "name_taken")
+    assert ds.req("DELETE", "/pair", token="admin")[0] in (200, 204)
+    w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
+    ds.new_process(BUILD)
+    ds.proof_registered(w, pool=LINUX)
+    assert ds.device()["state"] == "idle" and ds.revoked_at(BUILD) is None
+
+
+# ── 앞 세션의 작업 (F36) ─────────────────────────────────────────────────────
+
+
+def test_dv90_dv91_a_job_of_an_earlier_session_waits_for_its_own_grace(ds):
+    jid = two_sessions(ds)  # 세션 A 를 마지막으로 들은 지 30초
+    assert ds.remove()[0] == 202
+    quiet = 30
+    while quiet < G - 10:
+        ds.clock.advance(30)
+        quiet += 30
+        assert ds.heartbeat(BUILD, jobs=[])[0] == 200
+        ds.tick()
+        if quiet == 60:  # DV90: `kill_at + 2H`(20초)를 이미 넘겼다
+            assert 30 > GRACE + 2 * HEARTBEAT
+        assert ds.device()["state"] == "removing"
+        assert ds.state_of(jid) == CANCELLING and ds.revoked_at(BUILD) is None
+    # DV91: A 를 마지막으로 들은 때부터 G 를 넘긴 첫 차례
+    ds.clock.advance(G - quiet + 1)
+    assert ds.heartbeat(BUILD, jobs=[])[0] == 200
+    ds.tick()
+    job = ds.store.get_job(jid)
+    assert (job.state, job.summary_code) == (LOST, "worker_unreachable")
+    assert ds.revoked_at(BUILD) is not None and BUILD not in ds.devices()
+
+
+# ── 교체와 삭제가 겹칠 때 (§4.3 2번 · §4.4) ──────────────────────────────────
+
+
+def replaced_during_removal(ds: DeviceServer) -> tuple[int, int]:
+    """지우는 중에 새 컴퓨터가 같은 이름으로 짝짓고 등록했다. (앞의 작업, 기다리는 작업)."""
+    ds.registered(BUILD, pool=LINUX, lanes=2)
+    jid = ds.running_on(BUILD)
+    waiting = ds.queued_job("alice", preset="lin")
+    assert ds.remove()[0] == 202
+    ds.clock.advance(1)
+    w = ds.pair_worker(BUILD, name=BUILD, replace=True, pool=LINUX)
+    ds.new_process(BUILD)
+    ds.proof_registered(w, pool=LINUX, lanes=2)
+    assert list(ds.marks()) == [BUILD]  # 옛 토큰의 표시가 아직 남아 있다
+    return jid, waiting
+
+
+def test_dv93_a_replaced_device_gets_jobs_before_the_next_janitor_turn(ds):
+    _jid, waiting = replaced_during_removal(ds)
+    status, body = ds.claim(BUILD, 2)
+    assert status == 200, (status, body)
+    assert body["job"]["id"] == waiting
+
+
+def test_dv94_the_list_does_not_call_a_replaced_device_removing(ds):
+    replaced_during_removal(ds)
+    row = ds.device()
+    assert row["removing"] is None and row["state"] == "busy"
+
+
+def test_dv95_a_removal_of_the_new_token_overwrites_the_old_mark(ds):
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    ds.clock.advance(5)
+    ds.replaced(BUILD)
+    row = ds.device()
+    assert row["connected_at"] == micros(ds.clock.now)
+    status, body = ds.remove(row=row)
+    assert (status, body.get("cancelling")) == (202, [jid])
+    assert ds.marks()[BUILD]["created_at"] == row["connected_at"]
+    ds.tick()
+    assert ds.revoked_at(BUILD) is None  # 앞의 작업이 아직 안 닫혔다
+    ds.clock.advance(G + 1)
+    ds.tick()
+    assert ds.state_of(jid) == LOST
+    assert ds.revoked_at(BUILD) == ds.clock.now and ds.marks() == {}
+
+
+@pytest.mark.parametrize("name", [BUILD, MBP])
+def test_dv112_dv114_a_removal_of_the_token_seen_before_a_replace_is_refused(ds, name):
+    kind = "worker" if name == BUILD else "client"
+    if kind == "worker":
+        ds.registered(BUILD, pool=LINUX)
+    row = ds.device(name)
+    ds.clock.advance(60)
+    ds.replaced(name, kind=kind)
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed")
+    assert body["device"]["connected_at"] == micros(ds.clock.now) != row["connected_at"]
+    assert ds.store.verify_token(ds.tokens[name]) is not None and ds.marks() == {}
+
+
+def test_dv113_a_replace_within_the_same_second_is_another_device(ds):
+    ds.replaced(BUILD, now=T0 + timedelta(seconds=0.2))
+    row = ds.device()
+    ds.replaced(BUILD, now=T0 + timedelta(seconds=0.5))
+    status, body = ds.remove(row=row)
+    assert (status, body.get("code")) == (409, "device_changed")
+    assert ds.store.verify_token(ds.tokens[BUILD]) is not None and ds.marks() == {}
+
+
+def test_dv124_a_device_connected_on_a_whole_second_can_be_removed(ds):
+    ds.registered(BUILD, pool=LINUX)
+    row = ds.device()
+    assert row["connected_at"].endswith(".000000Z")
+    assert ds.remove(row=row)[0] == 200
+
+
+# ── 발행 · janitor (F42 · §4.6) ─────────────────────────────────────────────
+
+
+def test_dv116_the_answer_comes_after_the_changed_jobs_were_published(tmp_path):
+    s = DeviceServer(tmp_path, lanes=0)
+    try:
+        s.registered(BUILD, pool=LINUX)
+        jid = s.running_on(BUILD)
+        waiting = s.put(target=BUILD)
+        row = s.device()
+        sub = s.app.bus.subscribe()
+        try:
+            s.app.wake.clear()
+            assert s.remove(row=row)[0] == 202
+            assert s.app.wake.is_set()
+            events = [(e.kind, e.data.get("job_id"), e.data.get("state")) for e in drain(sub)]
+        finally:
+            s.app.bus.unsubscribe(sub)
+        assert (KIND_JOB_CHANGED, jid, "cancelling") in events
+        assert (KIND_JOB_FINISHED, waiting, "cancelled") in events
+    finally:
+        s.close()
+
+
+class OneTurn:
+    """`App.stop` 의 대역 — janitor 고리를 한 바퀴만 돌린다(진짜 5초를 기다리지 않는다)."""
+
+    def __init__(self) -> None:
+        self.turns = 0
+
+    def wait(self, _seconds: float) -> bool:
+        self.turns += 1
+        return self.turns > 1
+
+
+def test_dv30_the_janitor_loop_judges_lost_jobs_first_and_survives_a_failure(ds, monkeypatch):
+    # DV30 은 한 차례 안에서 작업이 `lost` 가 되고 삭제가 끝난다. 그래서 순서를 잠근다
+    ds.registered(BUILD, pool=LINUX)
+    jid = ds.running_on(BUILD)
+    assert ds.remove()[0] == 202
+    ds.clock.advance(G + 1)
+    monkeypatch.setattr(ds.app, "stop", OneTurn())
+    ds.app._janitor_loop()
+    assert ds.state_of(jid) == LOST and ds.revoked_at(BUILD) is not None
+    # 마무리가 실패해도 janitor 의 다음 일(예약 판정)은 돈다
+    turns: list[str] = []
+
+    def boom() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ds.app, "stop", OneTurn())
+    monkeypatch.setattr(ds.app, "tick_device_removals", boom)
+    monkeypatch.setattr(ds.app, "tick_schedule", lambda: turns.append("schedule"))
+    ds.app._janitor_loop()
+    assert turns == ["schedule"]
+    assert "device removals" in (ds.app.last_error or "")
