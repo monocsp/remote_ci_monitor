@@ -312,6 +312,10 @@
     "queue.col_eta": "Finishes",
     "queue.col_source": "Source",
     "queue.pool_jobs": function (a) { return a.head + " · " + a.n + " job" + (a.n === 1 ? "" : "s"); },
+    // M5z(결정 513) — 작업 없는 풀의 한 줄
+    "queue.pool_no_jobs": "no jobs",
+    "queue.pool_last_heard": function (a) { return "last heard " + a.clock; },
+    "queue.pool_no_presets": "no preset goes to this pool",
     // M5s — 큐 아래의 예약 절. ETA 는 없다(승격 전의 잡에 끝나는 시각을 지어내지 않는다)
     "sched.title": function (a) { return "Scheduled (" + a.n + ")"; },
     "sched.unavailable": function (a) { return "Scheduled jobs unavailable — " + a.error; },
@@ -1742,6 +1746,9 @@
     "queue.col_eta": "완료 예상",
     "queue.col_source": "코드 출처",
     "queue.pool_jobs": function (a) { return a.head + " · 작업 " + a.n + "개"; },
+    "queue.pool_no_jobs": "작업 없음",
+    "queue.pool_last_heard": function (a) { return "마지막 소식 " + a.clock; },
+    "queue.pool_no_presets": "이 풀로 갈 프리셋이 없습니다",
     "sched.title": function (a) { return "예약 (" + a.n + ")"; },
     "sched.unavailable": function (a) { return "예약을 읽지 못했습니다 — " + a.error; },
     "sched.at": function (a) { return a.clock + " 시작"; },

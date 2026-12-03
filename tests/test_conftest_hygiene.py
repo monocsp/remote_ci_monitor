@@ -301,6 +301,7 @@ def test_the_chrome_files_are_the_ones_that_bring_in_the_harness():
     assert found == [
         "test_web_browser.py",
         "test_web_browser_devices.py",
+        "test_web_browser_empty_pool.py",
         "test_web_browser_nearby.py",
         "test_web_browser_shelf.py",
         "test_web_layout.py",

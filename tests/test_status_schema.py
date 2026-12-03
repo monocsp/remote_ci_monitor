@@ -165,6 +165,8 @@ POOL_KEYS = {
     "scheduled",
     "scheduled_error",
     "scheduled_error_code",
+    # M5z — 그 풀로 갈 수 있는 프리셋 수. 못 셌으면 null(키 추가만)
+    "presets_count",
 }
 
 
