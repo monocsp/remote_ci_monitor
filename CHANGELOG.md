@@ -7,13 +7,6 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
-## [0.16.0] - 2026-12-04
-
-The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
-has workers but no jobs (M5z). A Windows 11 computer can become a worker through WSL2 in one run.
-`rcm check` now fails for a pool where jobs wait and no worker is registered. The database does not
-change.
-
 ### Added
 - **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
@@ -25,6 +18,16 @@ change.
   machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
   Names and addresses that other computers send are shown with control characters removed, and
   addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
+  ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
+
+## [0.16.0] - 2026-12-04
+
+The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
+has workers but no jobs (M5z). A Windows 11 computer can become a worker through WSL2 in one run.
+`rcm check` now fails for a pool where jobs wait and no worker is registered. The database does not
+change.
+
+### Added
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
