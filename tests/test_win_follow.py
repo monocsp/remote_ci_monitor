@@ -25,8 +25,13 @@ from pathlib import Path
 import pytest
 
 import remote_ci_monitor
-from follow_helpers import INSTALLED, NEW, OLD, FakeServer, T, entries, leftovers
+from follow_helpers import INSTALLED, NEW, OLD, FakeServer, T, entries, fake_wheel, leftovers, sha
+from remote_ci_monitor import cli as rcm_cli
 from remote_ci_monitor import follow, winapi, winfiles, winhop
+from remote_ci_monitor.config import parse_preset
+from remote_ci_monitor.remote_worker import RemoteWorker
+from test_cli_worker import WORKER as NAME
+from test_cli_worker import make_server
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -971,3 +976,306 @@ print("the installed version went on")
         out, err = proc.communicate(timeout=60)
     assert (proc.returncode, out) == (42, "")
     assert err.startswith(f"rcm: following server v{NEW}") and err.count("\n") == 1
+
+
+# ── 진짜 `cli` 로 ────────────────────────────────────────────────────────────
+
+#: 시작하면 제 번호의 파일에 한 줄을 적고 `go.<번호>` 가 생길 때까지 도는 잡
+HOLD_JOB = """
+import os, pathlib, time
+marks, job = pathlib.Path({marks!r}), os.environ["RCM_JOB_ID"]
+with open(marks / ("ran." + job), "a") as f:
+    f.write(str(os.getpid()) + chr(10))
+while not (marks / ("go." + job)).exists():
+    time.sleep(0.05)
+"""
+
+
+class Coordinator:
+    """이 프로세스 안의 진짜 서버. 버전을 바꾸면 그 버전의 wheel 을 준다. 받은 요청의 경로가 `paths`
+    에 온 순서대로 남는다."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.srv = make_server(tmp, worker_claim_wait_seconds=1, worker_heartbeat_seconds=1)
+        self.url = f"http://127.0.0.1:{self.srv.port}"
+        self.marks = tmp / "marks"
+        self.marks.mkdir()
+        self.data = tmp / "worker-data"
+        hold = {
+            "name": "hold",
+            "argv": [sys.executable, "-c", HOLD_JOB.format(marks=str(self.marks))],
+            "pool": "linux",
+            "timeout_seconds": 120,
+        }
+        self.srv.cfg.presets = (*self.srv.cfg.presets, parse_preset(hold))
+        self.paths: list[str] = []
+        paths, base = self.paths, self.srv.httpd.RequestHandlerClass
+
+        def parse_request(handler) -> bool:
+            ok = base.parse_request(handler)
+            paths.append(handler.path)
+            return ok
+
+        self.srv.httpd.RequestHandlerClass = type(
+            "Counting", (base,), {"parse_request": parse_request}
+        )
+
+    def become(self, version: str) -> None:
+        wheel, app = fake_wheel(version), self.srv.app
+        app.version, app._wheel = version, (wheel, sha(wheel))
+        app._wheel_error, app._wheel_done = None, True
+
+    def count(self, path: str) -> int:
+        return sum(p.startswith(path) for p in self.paths)
+
+    def hold(self) -> int:
+        return self.srv.queued_job(preset="hold")
+
+    def state(self, job: int) -> str:
+        return self.srv.store.get_job(job).state
+
+    def started(self, job: int) -> bool:
+        return (self.marks / f"ran.{job}").exists()
+
+    def release(self, job: int) -> None:
+        (self.marks / f"go.{job}").touch()
+
+    def registered(self) -> str | None:
+        row = self.srv.store.get_worker(NAME)
+        return row.version if row else None
+
+    def argv(self) -> list[str]:
+        return ["worker", "--server", self.url, "--pool", "linux", "--data", str(self.data)]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    """Windows 는 `HOME` 이 아니라 `USERPROFILE` 을 본다. 셸의 `RCM_*` 는 보이지 않는다."""
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in [n for n in os.environ if n.startswith("RCM_")]:
+        monkeypatch.delenv(name)
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(folder))
+    monkeypatch.setattr(follow, "install_kind", lambda: "wheel")
+    monkeypatch.chdir(folder)
+    return folder
+
+
+@pytest.fixture
+def no_work(monkeypatch) -> list[str]:
+    """워커 일은 하지 않고 시작한 것만 적는다."""
+    ran: list[str] = []
+    monkeypatch.setattr(RemoteWorker, "run", lambda self: ran.append("worker") or 0)
+    monkeypatch.setattr(rcm_cli, "_worker_check", lambda *a, **k: ran.append("check") or 0)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    return ran
+
+
+@pytest.fixture
+def coordinator(tmp_path, home, monkeypatch):
+    made = Coordinator(tmp_path)
+    monkeypatch.setenv("RCM_WORKER_TOKEN", made.srv.tokens[NAME])
+    yield made
+    for job in range(1, 10):
+        made.release(job)
+    made.srv.close()
+
+
+def test_nw91_rcm_worker_becomes_the_front_before_it_asks_or_opens_anything(
+    front, coordinator, no_work, monkeypatch
+):
+    front.story = [(7, b"")]
+    monkeypatch.setattr(sys, "argv", ["rcm", *coordinator.argv()])
+    with pytest.raises(Left) as left:
+        rcm_cli.main()
+    assert left.value.code == 7
+    ((argv, env),) = front.started
+    assert argv == [sys.executable, "-P", "-c", follow.RESTART, *coordinator.argv()]
+    assert follow.ENV_WORKER_RESTARTED_AT not in env
+    assert coordinator.paths == [] and not coordinator.data.exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "work"), [("--check", "check"), ("--no-follow", "worker")], ids=["check", "no-follow"]
+)
+def test_a_worker_that_does_not_follow_has_no_front(
+    front, coordinator, no_work, monkeypatch, extra, work
+):
+    monkeypatch.setattr(sys, "argv", ["rcm", *coordinator.argv(), extra])
+    assert rcm_cli.main() == 0
+    assert no_work == [work] and front.started == []
+
+
+def test_a_worker_whose_front_cannot_start_a_child_ends_with_1(
+    front, coordinator, no_work, monkeypatch, capsys
+):
+    front.story = [PermissionError(13, "refused")]
+    monkeypatch.setattr(sys, "argv", ["rcm", *coordinator.argv()])
+    assert rcm_cli.main() == 1
+    assert capsys.readouterr().err == "rcm: cannot start the worker: refused\n"
+    assert no_work == [] and not coordinator.data.exists()
+
+
+def test_the_warning_about_the_setting_is_said_once(
+    front, coordinator, no_work, monkeypatch, capsys
+):
+    """앞단은 설정을 보기만 한다. 경고는 워커 일을 하는 프로세스가 한 번 낸다."""
+    monkeypatch.setenv("RCM_CLIENT_VERSION", "wrong")
+    monkeypatch.setattr(sys, "argv", ["rcm", *coordinator.argv(), "--no-follow"])
+    assert rcm_cli.main() == 0
+    assert no_work == ["worker"] and front.started == []
+    assert capsys.readouterr().err.count("wrong") == 1
+
+
+def test_nw103_rcm_takes_the_pipe_before_anything_else(hop, monkeypatch):
+    seen = []
+    hop.setenv(winhop.ENV_HANDLE, "640")
+    hop.setattr(os, "set_handle_inheritable", lambda *a: None, raising=False)
+    monkeypatch.setattr(rcm_cli, "_main", lambda *a, **k: seen.append(winhop.is_child()) or 0)
+    rcm_cli.main(["version"])  # 다른 프로그램 안에서 부른 것은 앞단의 자식이 아니다
+    rcm_cli.main()
+    assert seen == [False, True] and winhop.ENV_HANDLE not in os.environ
+
+
+@pytest.mark.parametrize("name", ["nt", "posix"])
+def test_check_says_that_windows_follows_too(home, monkeypatch, name):
+    monkeypatch.setattr(follow, "_os_name", lambda: name)
+    row = rcm_cli._worker_version_row({"version": NEW})
+    assert row[1] is None and row[2].endswith("registering follows the server version")
+
+
+class Execed(BaseException):
+    """`execve` 자리. 진짜처럼 돌아오지 않는다."""
+
+
+def test_nw95_a_windows_worker_finishes_its_job_before_it_changes_version(
+    coordinator, monkeypatch, capsys
+):
+    """도는 중에 서버의 버전이 바뀐다: 새 잡을 안 받고, 잡을 보고한 뒤에만 갈아탄다."""
+    monkeypatch.setattr(follow, "_os_name", lambda: "nt")
+    monkeypatch.setattr(winhop, "_child", True)  # 워커 일을 하는 것은 앞단의 자식이다
+    workers: list[RemoteWorker] = []
+    real = RemoteWorker.__init__
+
+    def init(self, *args, **kwargs) -> None:
+        real(self, *args, **kwargs)
+        workers.append(self)
+
+    monkeypatch.setattr(RemoteWorker, "__init__", init)
+    c, at_exec, failed = coordinator, [], []
+    job = c.hold()
+
+    def execve(exe, argv, env) -> None:
+        at_exec.append((argv, env, c.state(job), c.state(other[0])))
+        raise Execed
+
+    other: list[int] = []
+
+    def story() -> None:
+        try:
+            assert wait_until(lambda: c.started(job)), "the job did not start"
+            c.become(NEW)
+            # 잡이 없는 레인이 기다리기 시작했다 — 이 뒤로 claim 은 없어야 한다
+            assert wait_until(lambda: workers[0]._idle_lanes), "the worker did not drain"
+            other.append(c.hold())
+            claims, beats = c.count("/worker/claim"), c.count("/worker/heartbeat")
+            assert wait_until(lambda: c.count("/worker/heartbeat") >= beats + 2)
+            assert (c.count("/worker/claim"), c.state(other[0])) == (claims, "queued")
+            assert at_exec == []
+        except BaseException as e:
+            failed.append(e)
+            other.append(job)
+            workers[0].stop()
+        finally:
+            c.release(job)
+
+    before = {n: signal.getsignal(n) for n in (*winhop._console_signals(), signal.SIGTERM)}
+    monkeypatch.setattr(sys, "argv", ["rcm", *c.argv(), "--lanes", "2"])
+    thread = threading.Thread(target=story, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(Execed):
+            rcm_cli._main(None, follow_enabled=True, execve=execve)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+        thread.join(60)
+        assert failed == [], capsys.readouterr().err
+    ((argv, env, done, waiting),) = at_exec
+    assert (done, waiting) == ("succeeded", "queued")
+    assert argv[3] == follow.RESTART and follow.ENV_WORKER_RESTARTED_AT in env
+
+
+RCM = (sys.executable, "-m", "remote_ci_monitor.cli")
+
+
+def followed_env(home: Path, **extra: str) -> dict[str, str]:
+    """시험 venv 는 editable 이라 따라가라고 말해 준다."""
+    cache = {"XDG_CACHE_HOME": str(home / "cache"), "XDG_CONFIG_HOME": str(home / "config")}
+    return child_env(**{"RCM_CLIENT_VERSION": "follow", "PYTHONUNBUFFERED": "1", **cache, **extra})
+
+
+@windows_only
+@pytest.mark.parametrize("version", [INSTALLED, NEW])
+def test_a_real_client_ends_the_same_way_when_it_followed(tmp_path, home, coordinator, version):
+    coordinator.become(version)
+    tokens = coordinator.srv.tokens
+    env = followed_env(home, RCM_SERVER=coordinator.url, RCM_TOKEN=tokens["alice"])
+    got = []
+    for args in (["version", "--json"], ["jobs", "--json"], ["logs", "987654"], ["nonsense"]):
+        done = subprocess.run([*RCM, *args], env=env, capture_output=True, timeout=60)
+        assert b"Traceback" not in done.stderr, done.stderr
+        got.append((done.returncode, done.stderr.decode("utf-8").count("following server v")))
+    codes, said = zip(*got, strict=True)
+    assert codes == (0, 0, 2, 2)
+    # `version` 은 따라가지 않고, 다음 명령이 받고, 그다음은 말없이 캐시를 쓴다
+    assert said == ((0, 1, 0, 0) if version == NEW else (0, 0, 0, 0))
+
+
+@windows_only
+def test_a_real_worker_follows_up_and_back_down_without_losing_the_job(tmp_path, home, coordinator):
+    """앞단은 그대로이고 일하는 프로세스는 늘 하나다. 잡은 한 번만 돌고 남는 프로세스가 없다."""
+    c, log = coordinator, tmp_path / "worker.log"
+    c.become(NEW)
+    python = getattr(sys, "_base_executable", sys.executable)  # 핸들이 곧 앞단이다(M1b)
+    with open(log, "wb") as out:
+        front = subprocess.Popen(
+            [python, *RCM[1:], *c.argv()],
+            env=followed_env(home, __PYVENV_LAUNCHER__=sys.executable),
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+            creationflags=winapi.CREATE_NO_WINDOW,
+        )
+
+    def text() -> str:
+        return log.read_text(encoding="utf-8", errors="replace")
+
+    handles = []
+    try:
+        assert wait_until(lambda: c.registered() == NEW, 60), text()
+        job = c.hold()
+        assert wait_until(lambda: c.started(job)), text()
+        handles.append(winapi.open_process(int((c.marks / f"ran.{job}").read_text())))
+        c.become(INSTALLED)
+        assert wait_until(lambda: "draining: no new claims" in text()), text()
+        assert c.state(job) == "running"
+        c.release(job)
+        assert wait_until(lambda: c.registered() == INSTALLED, 60), text()
+        assert c.state(job) == "succeeded" and front.poll() is None
+        assert winapi.process_ended(handles[0])
+        after = c.hold()
+        assert wait_until(lambda: c.started(after)), text()
+        handles.append(winapi.open_process(int((c.marks / f"ran.{after}").read_text())))
+        assert [len((c.marks / f"ran.{n}").read_text().split()) for n in (job, after)] == [1, 1]
+        assert c.count("/client/") == 1 and c.count("/worker/register") == 2, c.paths
+        assert [w.name for w in c.srv.store.list_workers()] == [NAME]
+    finally:
+        front.kill()
+        front.wait(30)
+        ended = wait_until(lambda: all(winapi.process_ended(h) for h in handles), 10.0)
+        for handle in handles:
+            winapi.close_handle(handle)
+    assert ended, "a process of a job outlived the front"
+    assert "Traceback" not in text()

@@ -19128,6 +19128,39 @@ MUTANTS = (
         tests=("tests/test_win_follow.py::test_nw122_an_order_the_front_does_not_know_is_not_run",),
     ),
     Mutant(
+        # Windows 워커가 드레인하지 않는다 — 서버를 올려도 옛 버전으로 남는다(NW95)
+        name="win-worker-does-not-drain",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        return follow._os_name() in follow.FOLLOWING_OS, None"
+            "  # mutcheck: win-worker-does-not-drain\n"
+        ),
+        new='        return follow._os_name() == "posix", None\n',
+        tests=(
+            "tests/test_win_follow.py::test_nw95_a_windows_worker_finishes_its_job_before_it_changes_version",
+        ),
+    ),
+    Mutant(
+        # `rcm worker` 가 앞단 없이 워커 일을 한다 — 갈아탄 뒤 옛 프로세스가 워커로 남는다(NW91)
+        name="win-worker-without-a-front",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if not winapi.IS_WINDOWS:\n        return\n    setting, _ = follow.setting_for(\n"
+        ),
+        new="    if True:\n        return\n    setting, _ = follow.setting_for(\n",
+        tests=(
+            "tests/test_win_follow.py::test_nw91_rcm_worker_becomes_the_front_before_it_asks_or_opens_anything",
+        ),
+    ),
+    Mutant(
+        # `rcm` 이 앞단의 파이프를 챙기지 않는다 — 잡이 그것을 물려받고, 갈아탈 때 앞단이 또 생긴다
+        name="win-cli-leaves-the-pipe",
+        path="src/remote_ci_monitor/cli.py",
+        old="            winhop.adopt()  # mutcheck: win-cli-leaves-the-pipe\n",
+        new="            pass\n",
+        tests=("tests/test_win_follow.py::test_nw103_rcm_takes_the_pipe_before_anything_else",),
+    ),
+    Mutant(
         # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
         # 만든다(NW30)
         name="win-server-command-not-refused",
