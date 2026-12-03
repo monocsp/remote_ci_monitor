@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import shutil
 import signal
@@ -444,8 +445,11 @@ def _run_windows_probe(probe: Any, env: dict[str, str]) -> Any:
                 # 자기 콘솔을 준다 — 프로브가 코드 페이지를 바꿔도 워커의 콘솔은 그대로다
                 creationflags=winapi.CREATE_NO_WINDOW,
             )
-        except OSError:
-            return normalize_probe_output(None, None, missing=True)
+        except OSError as e:
+            # 그새 없어졌거나 프로그램이 아닌 파일만 「없다」이다. 트리를 못 만든 것은 도구가 없다는
+            # 말이 아니라 이번에 못 쟀다는 말이다 — 시한을 넘긴 것처럼 앞 값을 잇는다(결정 90)
+            missing = e.errno in (errno.ENOENT, errno.ENOEXEC)
+            return normalize_probe_output(None, None, missing=missing, timed_out=not missing)
         _LIVE_PROBES.add(tree)
     try:
         return _wait_probe(tree.proc, probe, tree)
