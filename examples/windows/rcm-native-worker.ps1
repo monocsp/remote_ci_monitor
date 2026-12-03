@@ -17,7 +17,8 @@ Exit codes: 0 the worker was seen registered, 1 a step failed, 2 usage, or this 
 window cannot do it.
 
 .PARAMETER Server
-Address of the coordinator, as http://HOST:8787. Without it the script looks on this network.
+Address of the coordinator, as http://HOST:8787. Without it the script looks on this network and
+asks whether what answered is yours.
 
 .PARAMETER Pair
 Type a code here that the coordinator gave (rcm pair), instead of typing this computer's code on the
@@ -55,6 +56,8 @@ $Version = '0.15.1'
 $Api = 'https://api.github.com/repos/monocsp/remote_ci_monitor/releases/tags'
 $Download = 'https://github.com/monocsp/remote_ci_monitor/releases/download'
 $TaskName = 'com.remote-ci-monitor.worker'
+# An installer that needs longer than this waits for something that nobody sees
+$WingetSeconds = 1800
 # In a folder this installation made. Without it a folder belongs to somebody else.
 $Marker = 'made-by-rcm-native-worker.txt'
 $WingetPython = 'install --id Python.Python.3.12 --exact --scope user --source winget --silent ' +
@@ -112,9 +115,15 @@ function Get-LastLine($Answer) {
     return "exit code $($Answer.Code)"
 }
 
-function Invoke-Here([string]$File, [string]$Arguments) {
-    # In this window, so that questions and progress are seen
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
+function Invoke-Here([string]$File, [string]$Arguments, [int]$Seconds = 0) {
+    # In this window, so that questions and progress are seen. -1: it did not end in time.
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -PassThru
+    $null = $process.Handle  # without it 5.1 does not know the exit code
+    if (-not $Seconds) { $process.WaitForExit() }
+    elseif (-not $process.WaitForExit($Seconds * 1000)) {
+        $process.Kill()
+        return -1
+    }
     return $process.ExitCode
 }
 
@@ -182,9 +191,10 @@ function Get-Python {
             Stop-Install ('there is no Python 3.11.4 or newer and no winget to install it; get Python 3.12 (64-bit) from ' +
                 'https://www.python.org/downloads/windows/')
         }
-        $code = Invoke-Here $winget.Source $WingetPython
+        $code = Invoke-Here $winget.Source $WingetPython $WingetSeconds
         $python = Find-Python
-        if (-not $python) { Stop-Install "Python could not be installed (winget ended with $code)" }
+        $how = if ($code -eq -1) { "winget did not end within $WingetSeconds seconds" } else { "winget ended with $code" }
+        if (-not $python) { Stop-Install "Python could not be installed ($how)" }
     }
     Write-Info "Python is $python"
     return $python
@@ -193,12 +203,10 @@ function Get-Python {
 # == rcm ==
 
 function Get-RcmVersion {
-    # '' when rcm does not run
-    $answer = Invoke-Program $VenvPython '-I -X utf8 -m remote_ci_monitor.cli version --json'
+    # '' when rcm does not run. --no-follow: else a version that rcm follows could answer for this one
+    $answer = Invoke-Program $VenvPython '-I -X utf8 -m remote_ci_monitor.cli --no-follow version --json'
     if ($answer.Code -ne 0) { return '' }
-    try { $doc = $answer.Out | ConvertFrom-Json } catch { return '' }
-    if ($doc.follow.installed) { return "$($doc.follow.installed)" }
-    return "$($doc.version)"
+    try { return "$(($answer.Out | ConvertFrom-Json).version)" } catch { return '' }
 }
 
 function Get-RunningInstall {
@@ -216,11 +224,6 @@ function Get-RunningInstall {
     return @{ Known = $true; Rows = $rows }
 }
 
-function Test-TaskRunning {
-    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
-    return [bool]$task -and "$($task.State)" -eq 'Running'
-}
-
 function Show-Running($Busy) {
     if (-not $Busy.Known) {
         Write-Info 'it cannot be told whether the installed rcm is running'
@@ -229,8 +232,9 @@ function Show-Running($Busy) {
     Write-Info 'the installed rcm is running:'
     foreach ($row in $Busy.Rows) { Write-Info "  process $($row.ProcessId)  $($row.Name)" }
     Write-Info 'To end it (its jobs end too):'
-    if (Test-TaskRunning) { Write-Info "  in an administrator's PowerShell: schtasks /End /TN '$TaskName'" }
-    else { Write-Info '  press Ctrl-C in the terminal it was started in' }
+    # Both: an ordinary window may not see the task, so its absence here says nothing
+    Write-Info "  if it started with Windows, in an administrator's PowerShell: schtasks /End /TN '$TaskName'"
+    Write-Info '  if it was started in a terminal, press Ctrl-C there'
 }
 
 function Test-Newer([string]$Left, [string]$Right) {
@@ -261,12 +265,18 @@ function Install-Rcm {
     $there = Test-Path -LiteralPath $Venv
     $have = ''
     if ($there) {
-        if (-not (Test-Path -LiteralPath (Join-Path $Venv $Marker))) {
+        # An empty folder is a run that was cut off before the marker, and there is nothing to lose in it
+        $marked = Test-Path -LiteralPath (Join-Path $Venv $Marker)
+        if (-not $marked -and @(Get-ChildItem -LiteralPath $Venv -Force).Count) {
             Stop-Install "$Venv is there, but this installation did not make it; nothing in it was changed. Move it away"
         }
         $have = Get-RcmVersion
         if ($have -eq $Wanted) {
             Write-Info "rcm $have is there"
+            return
+        }
+        if ($have -and -not $Wheel -and (Test-Newer $have $Wanted)) {
+            Write-Info "rcm $have is there; it is newer than the $Wanted of this script and stays"
             return
         }
         $busy = Get-RunningInstall
@@ -288,7 +298,8 @@ function Install-Rcm {
     }
     if ($there -and -not $have) {
         Write-Info "rcm does not work in $Venv; making it anew"
-        Remove-Item -LiteralPath $Venv -Recurse -Force
+        # The marker stays, or a run that is cut off here would not know its own folder
+        Get-ChildItem -LiteralPath $Venv -Force | Where-Object { $_.Name -ne $Marker } | Remove-Item -Recurse -Force
     }
     if (-not $have) {
         # The marker comes first: a run that is cut off here still knows its own folder
@@ -356,3 +367,6 @@ $VenvPython = Join-Path $Venv 'Scripts\python.exe'
 $ProgressPreference = 'SilentlyContinue'  # the progress bar of 5.1 makes downloads slow
 
 try { Invoke-Install } catch { Stop-Install $_.Exception.Message }
+
+# rcm-native-worker.cmd looks for the next line: 5.1 does not notice a download that was cut off
+# end of rcm-native-worker.ps1
