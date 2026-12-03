@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """뮤테이션 확인 — 테스트가 실제로 빨개지는지 본다(PLAN.md 「테스트·품질」).
 
-`src/` + `tests/` + `tools/` + `pyproject.toml` 을 임시 디렉터리에 복사하고 변이 하나를 넣은 뒤 그
-복사본에서 pytest 를 돌린다. **pytest 가 실패해야 통과**다. 원본은 건드리지 않는다. 변이 패턴을
-못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
+`src/` · `tests/` · `tools/` · `examples/` · `pyproject.toml` 등(`_run_in_copy`)을 임시 디렉터리에
+복사하고 변이 하나를 넣은 뒤 그 복사본에서 pytest 를 돌린다. **pytest 가 실패해야 통과**다. 원본은
+건드리지 않는다. 변이 패턴을 못 찾으면 그 자체로 실패다(코드가 바뀌어 감시가 풀린 것).
 
 Rust 변이(M5u 결정 372)는 같은 사본에 `rust/`(대상 폴더 `target/` 은 빼고)를 넣는다.
 `runner="cargo"` 면 `cargo test --locked -- <tests…>`(필터)를 돌리고, 대조군에서 고른 시험이
@@ -71,6 +71,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      으로 죽음 · `ww2-none-found-without-the-address-hint`: 서버를 못 찾았을 때 `--server` 길을
      말하지 않음 · `ww3-wsl-hint-never-added`: WSL 안에서 NAT 망을 말하지 않음
      (`cli.py`, `tests/test_windows_wsl_hints.py`)
+  WI (Windows 워커 설치) — `wi-service-ignores-the-pool`: 다른 풀로 짝지은 워커를 켬 ·
+     `wi-aside-under-a-running-worker`: 도는 워커의 설정을 치움
+     (`examples/windows/rcm-wsl-setup.sh`, `tests/test_windows_wsl_install.py` WI5)
   M5t-a PR7 — `m5t-live-port-check-takes-8787` · `m5t-live-plist-home-unchecked`: 실기 하네스의
      bootstrap 전 검사가 운영 포트를 받음 · plist 의 HOME 을 안 봄
      (`scripts/acceptance/m5t_live.sh`, `docs/m5t-workplan.md` §7 · TR16);
@@ -5016,6 +5019,30 @@ MUTANTS = (
             "tests/test_windows_wsl_hints.py::"
             "test_ww3_discover_inside_wsl_says_the_nat_network_drops_multicast",
             "tests/test_windows_wsl_hints.py::test_ww3_a_worker_inside_wsl_says_it_too",
+        ),
+    ),
+    Mutant(
+        # 다른 풀로 짝지은 워커를 켠다 — 다른 프로젝트의 잡(배포도)이 이 컴퓨터로 온다(WI5, PR #350)
+        name="wi-service-ignores-the-pool",
+        path="examples/windows/rcm-wsl-setup.sh",
+        old='  [ "$(worker_pool)" = "$1" ] || fail ',
+        new="  true || fail ",
+        tests=(
+            "tests/test_windows_wsl_install.py::"
+            "test_wi5_another_pool_does_not_start_and_is_moved_aside_unread",
+        ),
+    ),
+    Mutant(
+        # 도는 워커의 설정을 치운다 — 이어지는 stop 이 도는 잡을 죽인다(WI5, PR #350)
+        name="wi-aside-under-a-running-worker",
+        path="examples/windows/rcm-wsl-setup.sh",
+        old="""  if systemctl --user is-active --quiet $UNIT; then
+    fail "a worker is running with those settings""",
+        new="""  if false; then
+    fail "a worker is running with those settings""",
+        tests=(
+            "tests/test_windows_wsl_install.py::"
+            "test_wi5_another_pool_does_not_start_and_is_moved_aside_unread",
         ),
     ),
     Mutant(
@@ -18465,7 +18492,18 @@ def _run_in_copy(
 ) -> tuple[bool, str]:
     # `.rcm` — 시험이 레포의 `.rcm/ci.toml` 을 읽는다(R15). `rust` — Rust 변이와 그 래퍼 시험(M5u).
     # `.github` — 릴리스 워크플로 변이(M5u PR6 `m5u-release-ignores-rcmw-smoke`)
-    for name in ("src", "tests", "tools", "scripts", ".rcm", "rust", ".github", "pyproject.toml"):
+    # `examples` — Windows 워커 설치 스크립트 변이(`wi-*`)
+    for name in (
+        "src",
+        "tests",
+        "tools",
+        "scripts",
+        "examples",
+        ".rcm",
+        "rust",
+        ".github",
+        "pyproject.toml",
+    ):
         src = ROOT / name
         if src.is_dir():
             shutil.copytree(src, tmp / name, ignore=_copy_ignore)
