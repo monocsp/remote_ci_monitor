@@ -24,6 +24,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
+  M5y PR4 — 열둘: Windows 의 풀기 · 수집 · 스냅샷 · git 의 검사를 하나씩 깬다(`materialize.py` ·
+     `collect.py` · `gitops.py` · `client.py` · `apply.py`, `docs/m5y-workplan.md` §7.2 와
+     `win-checkout-links-as-text` · `win-client-git-enters-junction`)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
      mtime 을 그대로 둠 · 한 폴더를 동시에 둘이 씀 · 터진 변이의 폴더를 다시 씀 · 자리 폴더를
      안 지움 · Ctrl-C 뒤 줄 선 변이를 돌림, `tests/test_mutcheck_cargo_slots.py`). 셋은 `.rs`
@@ -18465,6 +18468,120 @@ MUTANTS = (
         tests=(
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
+        ),
+    ),
+    Mutant(
+        # 이름을 안 보고 푼다 — `a:b` 는 다른 파일의 스트림이, `trail.` 은 `trail` 이 된다(NW15)
+        name="win-bad-name-extracted",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if problem is not None:\n        raise WindowsPathError(member, problem)\n",
+        new="",
+        tests=(
+            "tests/test_win_workspace.py::test_nw15_a_name_windows_cannot_hold_rejects_the_whole_snapshot",
+        ),
+    ),
+    Mutant(
+        # 접으면 같아지는 두 이름을 푼다 — 뒤의 파일이 앞의 것을 말없이 덮는다(NW16)
+        name="win-case-pair-extracted",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if pair is not None:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_workspace.py::test_nw16_two_names_that_are_one_on_windows_reject_the_snapshot",
+        ),
+    ),
+    Mutant(
+        # 만든 것이 링크인지 안 본다 — 권한이 없으면 복사본으로 명령이 돈다(NW47)
+        name="win-symlink-copy-accepted",
+        path="src/remote_ci_monitor/materialize.py",
+        old="    if member.issym() and not os.path.islink(made):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_win_workspace.py::test_nw47_a_snapshot_with_links_is_rejected_where_links_cannot_be_made",
+        ),
+    ),
+    Mutant(
+        # 워커의 clone 이 전역 `core.autocrlf` 를 따른다 — LF 스크립트가 CRLF 가 된다(NW18)
+        name="win-autocrlf-kept",
+        path="src/remote_ci_monitor/gitops.py",
+        old='"-c", "core.autocrlf=false", ',
+        new="",
+        tests=(
+            "tests/test_win_workspace.py::test_nw18_a_script_keeps_its_line_endings_under_a_global_autocrlf",
+        ),
+    ),
+    Mutant(
+        # 워커의 clone 이 전역 `core.symlinks=false` 를 따른다 — 심링크가 글 파일이 된다(결정 460)
+        name="win-checkout-links-as-text",
+        path="src/remote_ci_monitor/gitops.py",
+        old=', "-c", "core.symlinks=true")',
+        new=")",
+        tests=(
+            "tests/test_win_workspace.py::test_a_link_in_the_repository_is_a_link_in_the_checkout",
+        ),
+    ),
+    Mutant(
+        # 시한이 지나면 git 만 끝낸다 — ssh 와 자격 헬퍼가 남는다(NW74)
+        name="win-git-timeout-kills-git-only",
+        path="src/remote_ci_monitor/gitops.py",
+        old="        if not tree.terminate():  # mutcheck: win-git-timeout-kills-git-only\n",
+        new="        if tree.proc.kill():\n",
+        tests=(
+            "tests/test_win_workspace.py::test_nw74_a_git_past_its_time_limit_has_its_tree_ended_once",
+        ),
+    ),
+    Mutant(
+        # Ctrl-C 에는 트리를 끝내지 않는다(NW80)
+        name="win-git-interrupt-leaves-tree",
+        path="src/remote_ci_monitor/gitops.py",
+        old="    except BaseException:  # mutcheck: win-git-interrupt-leaves-tree\n",
+        new="    except subprocess.TimeoutExpired:\n",
+        tests=("tests/test_win_workspace.py::test_nw80_ctrl_c_ends_the_tree_once_and_goes_on",),
+    ),
+    Mutant(
+        # 산출물을 찾으며 정션 안으로 들어간다(NW49)
+        name="win-collect-enters-junction",
+        path="src/remote_ci_monitor/collect.py",
+        old=" if not winfiles.is_reparse(os.path.join(dirpath, d))]\n",
+        new="]\n",
+        tests=("tests/test_win_workspace.py::test_nw49_files_below_a_junction_are_not_collected",),
+    ),
+    Mutant(
+        # Windows 의 실행 비트를 디스크에서 읽는다 — 스크립트가 모두 100644 로 간다(NW51)
+        name="win-exec-bit-from-stat",
+        path="src/remote_ci_monitor/client.py",
+        old="        mode = modes.get(rel, 0o100644)\n",
+        new="        mode = os.lstat(path).st_mode\n",
+        tests=("tests/test_win_snapshot.py::test_nw51_the_executable_bit_comes_from_git",),
+    ),
+    Mutant(
+        # 보낼 폴더를 훑으며 정션 안으로 들어간다 — 트리 밖의 파일을 보낸다(NW75)
+        name="win-client-enters-junction",
+        path="src/remote_ci_monitor/client.py",
+        old='        dirnames[:] = [d for d in dirnames if d != ".git" and d not in links]\n',
+        new='        dirnames[:] = [d for d in dirnames if d != ".git"]\n',
+        tests=(
+            "tests/test_win_snapshot.py::test_nw75_files_below_a_junction_are_not_sent_and_it_is_named",
+        ),
+    ),
+    Mutant(
+        # git 이 준 목록에서 정션 너머의 파일을 안 뺀다(NW75 의 git 폴더)
+        name="win-client-git-enters-junction",
+        path="src/remote_ci_monitor/client.py",
+        old="        files = _outside_junctions(root, files, progress)\n",
+        new="",
+        tests=(
+            "tests/test_win_snapshot.py::test_a_junction_in_a_git_folder_is_not_entered_either",
+        ),
+    ),
+    Mutant(
+        # 받은 산출물의 이름을 안 본다 — `C:evil.txt` 는 작업 트리 밖에 쓰인다(NW50)
+        name="win-applied-name-unchecked",
+        path="src/remote_ci_monitor/apply.py",
+        old="    problem = winrules.path_problem(rel)\n",
+        new="    problem = None\n",
+        tests=(
+            "tests/test_win_snapshot.py::test_nw50_a_bundle_with_a_name_windows_cannot_hold_writes_nothing",
         ),
     ),
 )
