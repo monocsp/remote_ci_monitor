@@ -8821,6 +8821,14 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 좁은 화면에서 ps 가 명령줄을 자른다 — 자기 서버를 남의 프로세스로 읽고 신호를 안 보낸다
+        name="live-proc-command-line-cut",
+        path="tools/live_proc.py",
+        old='[PS_COMMAND, "-ww", "-p", str(pid)',
+        new='[PS_COMMAND, "-p", str(pid)',
+        tests=("tests/test_live_proc.py::test_ps_is_asked_for_the_whole_command_line",),
+    ),
+    Mutant(
         # 빈 start 파일을 「지금 도는 것」으로 채운다 — 기록 없는 신원을 믿는다
         name="live-proc-empty-start-accepted",
         path="tools/live_proc.py",
@@ -16788,6 +16796,20 @@ MUTANTS = (
             "test_sg1_a_raw_heartbeat_with_a_null_utilization_matches_one_with_a_number",
             "tests/test_worker_golden_gpu_null_sg.py::"
             "test_sg2_a_heartbeat_without_gpu_memory_matches_the_golden",
+        ),
+    ),
+    Mutant(
+        # 첫 Linux 전체 실행 — 골든 대조가 Linux 워커의 `platform_values` 자리를 아무 값이나 맞다고
+        # 본다. Linux 에서 보고가 바뀌어도 골든이 초록이다
+        name="linux-golden-accepts-any-form",
+        path="tests/worker_golden.py",
+        old="            if not (golden or same):  # mutcheck: linux-golden-accepts-any-form\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_another_form_from_a_linux_worker_is_still_a_difference",
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_a_linux_worker_that_sends_the_macos_forms_is_a_difference",
         ),
     ),
     Mutant(

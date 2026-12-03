@@ -60,7 +60,7 @@ OLD_START = "Thu Jan  1 00:00:00 1970\n"
 def _ps(pid: int, field: str) -> str:
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
     out = subprocess.run(
-        ["ps", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
+        ["ps", "-ww", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
     )
     return out.stdout
 
@@ -96,6 +96,26 @@ def procs() -> Iterator[list[subprocess.Popen]]:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=5)
+
+
+def test_ps_is_asked_for_the_whole_command_line(tmp_path: Path, monkeypatch):
+    """`-ww` 없는 `ps` 는 `COLUMNS` 폭에서 자른다. 잘린 `--config` 는 남의 프로세스로 읽힌다.
+
+    자르는 폭은 OS 마다 다르므로 `-ww` 를 받았을 때만 끝까지 찍는 가짜 `ps` 로 본다."""
+    whole = "python -m remote_ci_monitor serve --config /srv/rcm-devtest-t/server.toml"
+    fake = tmp_path / "ps"
+    script = [
+        "#!/bin/sh",
+        'case " $* " in',
+        f'  *" -ww "*) echo "{whole}" ;;',
+        f'  *) echo "{whole[:20]}" ;;',
+        "esac",
+        "",
+    ]
+    fake.write_text("\n".join(script), encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(lp, "PS_COMMAND", str(fake))
+    assert lp._ps(os.getpid(), "command").strip() == whole
 
 
 def _start(d: Path, name: str, argv: list[str], procs: list, **kw) -> subprocess.Popen:

@@ -530,6 +530,12 @@ new_token() { # new_token <server.toml> <file> <name> [--worker]
 
 # ── 결정 352: setup 이 운영 설정 자리를 거절한다 ─────────────────────────────
 
+# 파일의 mtime(초). GNU 의 꼴을 먼저 본다: GNU `stat -f` 는 파일 시스템 정보를 stdout 에 찍어서 뒤에
+# 둘 수 없고, BSD `stat` 은 `-c` 를 모르는 옵션으로 거절하며 stdout 에 아무것도 찍지 않는다.
+mtime_of() { # mtime_of <file>
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
 run_d352() {
   if [ -z "$PROD_CONFIG" ]; then
     verdict D352 UNKNOWN "RCM_LIVE_PROD_CONFIG not set (the harness does not look the production config up)"
@@ -541,11 +547,11 @@ run_d352() {
   fi
   local d="$B/d352" before after rc=0 left
   mkdir -p "$d"
-  before=$(stat -f %m "$PROD_CONFIG")
+  before=$(mtime_of "$PROD_CONFIG")
   "$RCM" setup --role coordinator-worker --config "$PROD_CONFIG" --port "$P1" \
     --data-dir "$d/data" --label "${LABEL}p" --service-file "$d/svc/${LABEL}p.plist" \
     --bind 127.0.0.1 --no-advertise --yes >"$OUT/d352.out" 2>"$OUT/d352.err" || rc=$?
-  after=$(stat -f %m "$PROD_CONFIG")
+  after=$(mtime_of "$PROD_CONFIG")
   left=$(find "$d" -type f | wc -l | tr -d ' ')
   log "D352 rc $rc · mtime $before -> $after · files left $left"
   verdict_line D352 "$(d352_verdict "$rc" "$OUT/d352.err" "$before" "$after" "$left")"

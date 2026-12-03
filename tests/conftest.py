@@ -1,7 +1,8 @@
 """모든 시험의 공통 격리 (M5q §6 · 시나리오 A101).
 
 따라가기는 `$XDG_CACHE_HOME/rcm` 에 받고 `$XDG_CONFIG_HOME/rcm/client-version` 을 읽는다. 시험이
-사용자의 진짜 캐시와 한 줄 파일을 건드리지 않게 두 변수를 `tmp_path` 아래로 돌리고, 개발자 셸에
+사용자의 진짜 캐시와 한 줄 파일을 건드리지 않게 두 변수를 `tmp_path` 아래로 돌린다. 제출 비밀을
+두는 `$XDG_STATE_HOME/rcm/submissions.json` 도 같다. 개발자 셸에
 남은 `RCM_CLIENT_VERSION` 과 따라가기 변수, 워커 재실행 시각을 지운다. 따라간 자식의
 표지(`_follow_boot`)와 이 프로세스의 따라가기 결과도 시험마다 비운다.
 
@@ -256,6 +257,9 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
     base = tmp_path_factory.mktemp("xdg")
     monkeypatch.setenv("XDG_CACHE_HOME", str(base / "cache"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "config"))
+    # 제출 비밀 파일(`rcm run` 의 `submissions.json`). 시험끼리 나눠 쓰면 항목이 상한(200)을 넘은
+    # 뒤부터 모든 `rcm run` 이 끝난 잡을 가리려고 서버에 조회를 더 보낸다
+    monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     for name in FOLLOW_ENV:
         monkeypatch.delenv(name, raising=False)
     if hasattr(remote_ci_monitor, "_follow_boot"):

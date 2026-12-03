@@ -747,7 +747,7 @@ stop_proc() { # stop_proc <pid> [TERM|INT] — 기록한 그 프로세스에만,
 # 프로세스(렌더러 등)도 같은 낱말을 물려받는다.
 chrome_pids() { # chrome_pids <profile>
   [ -n "${1:-}" ] || return 0
-  ps -A -o pid=,command= 2>/dev/null | WANT="--user-data-dir=$1" awk '
+  ps -A -ww -o pid=,command= 2>/dev/null | WANT="--user-data-dir=$1" awk '
     { for (i = 2; i <= NF; i++) if ($i == ENVIRON["WANT"]) { print $1; next } }' || true
 }
 
@@ -757,7 +757,7 @@ stop_chrome() { # 웹 도우미가 남긴 Chrome — 도우미가 적은 pid 와
   for pid in $(tr -d ' ' <"$RUN/web/chrome.pid" 2>/dev/null || true) $(chrome_pids "$RUN/web/chrome"); do
     case "$pid" in "" | *[!0-9]*) continue ;; esac
     proc_gone "$pid" && continue
-    case " $(ps -o command= -p "$pid" 2>/dev/null || true) " in
+    case " $(ps -ww -o command= -p "$pid" 2>/dev/null || true) " in
       *" --user-data-dir=$RUN/web/chrome "*) ;;
       *) continue ;;
     esac

@@ -561,7 +561,7 @@ def _signals_blocks(text: str) -> list[str]:
 def _ps(pid: int, field: str) -> str:
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
     out = subprocess.run(
-        ["ps", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
+        ["ps", "-ww", "-p", str(pid), "-o", f"{field}="], env=env, capture_output=True, text=True
     )
     return out.stdout
 
