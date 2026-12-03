@@ -1,6 +1,6 @@
 # M9 작업 명세: 첫 설치가 메인 · 메인 교체
 
-> 이 문서는 M9 의 작업 명세 4판(3판에 격리 반박 2라운드와 묶음 사이 약속을 반영)이다. 1판은 커밋 `e749d38eeb28e2af7cb8e6f1e3bc10250dc9941f`(초안 PR #363)이고 2판은 1판에서 격리 검증 1라운드의 지적을 고친 판이다. 3판은 격리 반박이 아니라 오너의 말로 바뀐 판이고 커밋은 `3ca248bf0665efc72bfa5561a80ac919f2165bc4` 다. 이 커밋은 로컬에만 있고 격리 검증 2라운드가 검토한 대상이다. 4판은 3판에서 2라운드의 지적을 고치고 묶음 사이 약속 B · C · H · J 를 반영했다. 묶음 사이 약속은 메인 세션이 묶음들 사이에 정한 약속 A~J 이고 이 넷이 이 명세의 몫이다(§2). 3판의 오너 원칙 반영과 2판의 고침은 되돌리지 않았다. 판마다 바뀐 것은 §12 에 적었다. M9 는 rcm 1.0.0 을 이루는 묶음 가운데 하나이고 오너의 요구 2 하나를 덮는다(§1). 오너에게 물을 것은 ⛔ 하나다. 「Rust 워커(rcmw)가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지」다. 메인 세션이 이미 물었고 답을 기다린다(약속 J). 답이 올 때까지 이 명세는 「교체 대상은 Python 워커만」으로 쓰고 결정 580 의 그 칸을 ⛔ 로 둔다(§11). 그 밖에 2판이 물었던 Q1~Q6 과 레인은 오너의 답과 「진행해」로 확정됐다. 다만 3판이 「확정」이라고 적었던 결정 598 은 오너의 말에 근거가 없어서 「추천」으로 고쳤다(r2-b #11). §11 에서 「추천」이라고 적은 결정은 오너가 승인한 원칙에 따라 이 계획이 정한 값이다.
+> 이 문서는 M9 의 작업 명세 5판(4판에 격리 반박 3라운드와 묶음 사이 약속을 반영)이다. 1판은 커밋 `e749d38eeb28e2af7cb8e6f1e3bc10250dc9941f`(초안 PR #363)이고 2판은 1판에서 격리 검증 1라운드의 지적을 고친 판이다. 3판은 격리 반박이 아니라 오너의 말로 바뀐 판이고 커밋은 `3ca248bf0665efc72bfa5561a80ac919f2165bc4` 다. 격리 검증 2라운드가 이 커밋을 검토했다. 4판은 3판에서 2라운드의 지적을 고치고 묶음 사이 약속 B · C · H · J 를 반영한 판이고 커밋은 `b510a57cd6d53c982906a336155c4320bb234c96` 다. 이 커밋은 로컬에만 있고 격리 검증 3라운드가 검토한 대상이다. 5판은 4판에서 3라운드의 지적을 고치고 묶음 사이 약속 L · M · O · R① 을 반영했다. 형제 명세의 3라운드 표가 M9 에 청한 것도 함께 고쳤다. 묶음 사이 약속은 메인 세션이 묶음들 사이에 정한 약속 A~R 이고 3라운드 뒤에 더한 L~R 이 앞의 약속을 이긴다. 이 명세의 몫은 §2 와 §5 에 적었다. 4판까지의 고침(§12.2~§12.4)은 되돌리지 않았다. 판마다 바뀐 것은 §12 에 적었다. M9 는 rcm 1.0.0 을 이루는 묶음 가운데 하나이고 오너의 요구 2 하나를 덮는다(§1). 오너에게 물을 것은 ⛔ 하나다. 「Rust 워커(rcmw)가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지」다. 메인 세션이 이미 물었고 답을 기다린다(약속 J). 5판은 새 ⛔ 를 더하지 않는다. 답이 올 때까지 이 명세는 「교체 대상은 Python 워커만」으로 쓰고 결정 580 의 그 칸을 ⛔ 로 둔다(§11). 그 밖에 2판이 물었던 Q1~Q6 과 레인은 오너의 답과 「진행해」로 확정됐다. 다만 3판이 「확정」이라고 적었던 결정 598 은 오너의 말에 근거가 없어서 4판에서 「추천」으로 고쳤다(r2-b #11). §11 에서 「추천」이라고 적은 결정은 오너가 승인한 원칙에 따라 이 계획이 정한 값이다.
 >
 > 출처는 오너가 2026-12-03 에 한 첫 지시의 요구 2 다. 글자 그대로 옮긴다.
 >
@@ -30,9 +30,9 @@
 >
 > 오너가 결정 페이지에 남긴 답 가운데 M9 의 것은 셋이다. M9-1 「메인이 안 보일 때」에는 「(b) 묻지 않고 메인이 된다」를 골랐다. M9-2 「메인 교체를 어디서 시작」에는 「(b) 지금 메인의 웹 화면에서 서브를 골라 버튼을 누른다」를 고르고 메모 「아니 유저개입이 왜이리 많이하는걸 원하는거야? 추천이 죄다 유저가 직접하길 원하는내용이네?」를 남겼다. M9-3 「교체 뒤 옛 메인」에는 「(b) 저절로 새 메인의 서브가 된다」를 골랐다.
 >
-> 결정 번호는 580 부터 599 까지 스무 개를 모두 쓴다. 남은 번호가 없어서 4판도 새 번호를 쓰지 않고 있는 번호의 내용을 고쳤다. 시나리오 접두어는 `HO` 이고 이 접두어를 쓰는 기존 시험은 0건이다. 4판을 쓰면서 다시 확인했다.
+> 결정 번호는 580 부터 599 까지 스무 개를 모두 쓴다. 남은 번호가 없어서 4판과 5판도 새 번호를 쓰지 않고 있는 번호의 내용을 고쳤다. 시나리오 접두어는 `HO` 이고 이 접두어를 쓰는 기존 시험은 0건이다. 5판을 쓰면서도 다시 확인했다.
 >
-> 기준 커밋은 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 다. origin/dev 이다. 이 문서에 적은 `파일:줄` 은 모두 이 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `setup.py` · `core/setup.py` 처럼 적기도 한다. 형제 명세는 2라운드 고침 중인 판의 읽기 전용 사본을 읽었다. 메인 세션이 이 묶음의 handoff 폴더 `siblings-r2/` 에 넣어 준 사본이고 커밋은 `—` 다. 브랜치는 M7 이 `docs/m7-…`, M8 이 `origin/docs/m8-one-step-install-workplan`, M10 이 `origin/docs/m10-leave-and-auto-ssh-workplan`, M11 이 `docs/m11-…`, M12 가 `origin/docs/m12-per-worker-queue-board-workplan` 이다. M5z 는 구현된 판을 읽었다. 형제 인용 `m<n>-workplan.md:<줄>` 은 그 사본의 줄이다. 형제 명세도 같은 2라운드 고침을 하는 중이다. 그래서 형제가 바꿀 곳은 묶음 사이 약속 A~J 를 따랐다. 사본과 약속이 다르면 약속이 이긴다. 줄 번호를 새 dev 로 옮기는 일은 push 직전에 메인 세션이 따로 한다.
+> 기준 커밋은 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 다. origin/dev 이다. 이 문서에 적은 `파일:줄` 은 모두 이 커밋의 줄이다. 5판도 기준을 옮기지 않았다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `setup.py` · `core/setup.py` 처럼 적기도 한다. 형제 명세는 3라운드 고침 중인 판의 읽기 전용 사본을 읽었다. 메인 세션이 handoff 폴더 `siblings-r3/` 에 넣어 준 사본이고 커밋은 `—` 다. 형제가 받은 3라운드 표 `ROUND3-<코드>-a.md` · `-b.md` 도 함께 읽었다. 브랜치는 M7 이 `docs/m7-…`, M8 이 `origin/docs/m8-one-step-install-workplan`, M10 이 `origin/docs/m10-leave-and-auto-ssh-workplan`, M11 이 `docs/m11-…`, M12 가 `origin/docs/m12-per-worker-queue-board-workplan` 이다. M5z 는 구현된 판을 읽었다. 형제 명세는 줄 번호가 아니라 결정 번호 · 절 · 시나리오 ID 로 인용한다. 가리키는 곳은 그 사본의 것이다. 형제가 바꿀 곳은 묶음 사이 약속 A~R 을 따랐다. 3라운드 뒤에 더한 L~R 이 앞의 약속을 이긴다. 사본과 약속이 다르면 약속이 이긴다. 줄 번호를 새 dev 로 옮기는 일은 push 직전에 메인 세션이 따로 한다.
 >
 > 이 문서에서 「메인(메인워커)」은 코디네이터다. `coordinator-worker` 역할로 도는 `rcm serve` 를 가리킨다. 「서브(서브워커)」는 원격 워커(`rcm worker`)다. A 는 지금의 메인이고 B 는 메인이 될 서브다. 「버튼」은 웹 화면의 단추다.
 
@@ -40,7 +40,7 @@
 
 이 계획은 같은 망에 처음 설치한 컴퓨터를 묻지 않고 메인으로 만든다. 그리고 메인의 웹 화면에서 버튼으로 서브를 메인으로 바꾸게 한다. 메인이 바뀌면 옛 메인은 저절로 새 메인의 서브가 되고 다른 기기는 저절로 새 메인을 따라간다.
 
-**첫 설치.** `rcm setup` 을 역할 없이 실행하면 setup 은 같은 망에서 메인을 찾는다. M8 의 설치 프로그램이 부르는 길도 여기에 든다. 메인이 0대면 묻지 않고 메인(`coordinator-worker`)이 된다. bind 는 `0.0.0.0` 이고 광고를 켜며 질문은 0개다. 1대 이상이면 M8 의 서브 길로 간다. 찾기가 막혔거나 WSL 안이면 「없다」고 말할 수 없으므로 그때만 사람에게 묻는다(결정 581 · 582 · 583).
+**첫 설치.** `rcm setup` 을 역할 없이 실행하면 setup 은 같은 망에서 메인을 찾는다. M8 의 설치 프로그램이 부르는 길도 여기에 든다. 메인이 0대면 묻지 않고 메인(`coordinator-worker`)이 된다. bind 는 `0.0.0.0` 이고 광고를 켜며 질문은 0개다. 1대면 M8 의 한 대 길로 간다. 터미널이 없어도 그 메인에 knock 한다(M8 IN73, 약속 R①). 2대 이상이면 M8 의 고르기로 가고 터미널이 없으면 종료 2 로 끝난다. 찾기가 막혔거나 WSL 안이면 「없다」고 말할 수 없으므로 그때만 사람에게 묻는다(결정 581 · 582 · 583).
 
 **나중에 보인 다른 메인.** 광고하는 메인은 60초마다 망을 찾는다. 다른 메인이 보이면 웹 맨 위에 경고와 버튼 「이 메인을 <다른 메인> 에 합치기」 하나를 보인다. 누르면 이 메인은 새 잡을 받지 않고 남은 잡을 다 돌린 뒤 다른 메인의 서브로 붙는다. 이때 승인 코드를 한 번 친다(결정 584).
 
@@ -48,13 +48,13 @@
 
 **옮기는 것.** 전부 옮긴다. DB, 잡 로그, 대기와 예약 잡의 입력, 남은 산출물, 보관함, 서버가 내주는 워커 바이너리, 서버 설정, `pair.key`, `ssh/`(M10), 릴리스 비밀 폴더, 저장소 자격이다. `pair.key`, `ssh/`, 설정, 비밀, 자격은 봉한 상자로만 간다. 상자의 키는 대상 기기의 짝짓기 비밀 K 와 이번 교체만의 키 교환값으로 만든다(§4.4). 큰 것은 메인이 일하는 동안 먼저 복사하고 잡을 멈춘 뒤에는 바뀐 것만 옮긴다(결정 593).
 
-**끝.** 옛 메인은 일회용 비밀로 「내려갔다」를 증명하고 저절로 새 메인의 서브가 된다. 옛 메인은 서브로서 새 메인이 살아 있음을 확인한 뒤에 옛 컴퓨터의 `pair.key`, `ssh/`, DB 와 그 사본, 릴리스 비밀을 지운다. 옛 주소에서는 은퇴 모드가 계속 돈다. 은퇴 모드는 늦게 온 기기와 북마크로 연 브라우저를 새 주소로 보낸다. 서브, 클라이언트, 브라우저는 옛 메인의 알림(`to_url`)이나 같은 신원 증명으로 저절로 따라간다(결정 591 · 592 · 596).
+**끝.** 옛 메인은 새 메인의 주소에 닿는 것을 확인한 뒤에만 일회용 비밀로 「내려갔다」를 증명하고 저절로 새 메인의 서브가 된다. 확인은 `to_url` 에 hello 를 보내서 한다. 방화벽이 막으면 옛 메인은 봉인한 그대로 기다린다(H18). 옛 메인은 서브로서 새 메인이 살아 있음을 확인한 뒤에 옛 컴퓨터의 `pair.key`, `ssh/`, DB 와 그 사본, 릴리스 비밀을 지운다. 옛 주소에서는 은퇴 모드가 계속 돈다. 은퇴 모드는 늦게 온 기기와 북마크로 연 브라우저를 새 주소로 보낸다. 서브, 클라이언트, 브라우저는 옛 메인의 알림(`to_url`)이나 같은 신원 증명으로 저절로 따라간다(결정 591 · 592 · 596).
 
-**끊김과 재시작.** 교체의 모든 단계 경계에서 컴퓨터가 꺼졌다 켜져도 메인은 정확히 한 대로 끝난다(§4.6 「재시작 갈래 표」). A 는 봉인한 DB 를 내준 뒤에는 스스로 되돌아가지 않는다. 다시 뜬 워커는 503 에 죽지 않고 기다린다. Python 워커와 Rust 워커가 모두 그렇다.
+**끊김과 재시작.** 교체의 모든 단계 경계에서 컴퓨터가 꺼졌다 켜져도 메인은 정확히 한 대로 끝난다(§4.6 「재시작 갈래 표」). 사람이 두 컴퓨터에서 H12 와 H5 를 둘 다 누른 N-3 만 예외다. A 는 봉인한 DB 를 내준 뒤에는 스스로 되돌아가지 않는다. 다시 뜬 워커는 503 에 죽지 않고 기다린다. Python 워커와 Rust 워커가 모두 그렇다. 새 메인은 아직 봉인 상태인 옛 메인을 같은 신원 충돌로 보지 않는다(`handover_done`).
 
 DB 판(v27)은 그대로다. `/api/status` 의 `schema_version`(1)과 워커 프로토콜(2)은 키를 더하기만 하고 번호는 그대로다. mDNS TXT 도 그대로다.
 
-사람 손이 남는 곳은 §1.6 의 표에 모았다. 설치 때의 관리자 암호, macOS 의 Local Network 창, 새 기기 승인 한 번, 되돌릴 수 없는 일의 확인 한 번, 그리고 rcm 이 증명할 수 없는 드문 경우다. 한 컴퓨터가 영영 사라졌을 때가 그 드문 경우다.
+사람 손이 남는 곳은 §1.6 의 표에 모았다. 설치 때의 관리자 암호, macOS 의 Local Network 창, 새 기기 승인 한 번, 되돌릴 수 없는 일의 확인 한 번, 새 메인의 방화벽이 켜져 있을 때의 허용 한 번(H18), 그리고 rcm 이 증명할 수 없는 드문 경우다. 한 컴퓨터가 영영 사라졌을 때가 그 드문 경우다.
 
 ## 1. 출처와 오너 결정
 
@@ -89,7 +89,7 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 - 결정 289(`docs/m5tc-workplan.md:1329`)는 「DB 와 키를 함께 두 살아 있는 코디네이터에 복원하는 것은 지원하지 않」는다고 정했다. 그래서 교체는 한 번에 한 대만 살아 있게 만든다(결정 590 · 598).
 - 결정 306(`docs/m5tc-workplan.md:1346`)에 따라 `pair.key` 가 없고 짝 토큰이 살아 있으면 서버는 기동을 거절한다.
 - 결정 309 · 310(`docs/m5tc-workplan.md:1349-1350`)에 따라 3xx 응답을 따르지 않는다. 다시 찾기는 hello 가 `ok` 인 후보가 정확히 하나일 때만 옮긴다. 결정 596 의 mDNS 길은 이 두 규칙을 그대로 따른다.
-- 결정 404(`docs/m5w-workplan.md:725`)는 「서버는 knock 에서 나온 어떤 주소로도 연결하지 않는다 … 기기가 언제나 당긴다」고 정했다. 4판도 이 결정을 지킨다. 교체는 서브가 heartbeat 로 받고 서브가 당긴다. B 의 서버는 A 에 묻지 않는다(§4.6). 3판의 문장 「서버에서 서버로 가는 연결도 없다」는 틀렸다. PR6 의 망 찾기가 mDNS 로 찾은 다른 메인에 이미 `POST /pair/hello` 를 보내기 때문이다. 그래서 4판은 이렇게 적는다. 서버가 먼저 보내는 요청은 토큰 없는 `POST /pair/hello` 하나뿐이다. 받는 쪽은 mDNS 로 찾은 메인이거나 교체의 `to_url` 이다. `to_url` 은 A 가 B 의 heartbeat 에서 본 주소다(§4.6 「살아난 B 를 봄」 · §4.8 1). knock 의 주소로는 보내지 않는다.
+- 결정 404(`docs/m5w-workplan.md:725`)는 「서버는 knock 에서 나온 어떤 주소로도 연결하지 않는다 … 기기가 언제나 당긴다」고 정했다. 4판도 이 결정을 지킨다. 교체는 서브가 heartbeat 로 받고 서브가 당긴다. B 의 서버는 A 에 묻지 않는다(§4.6). 3판의 문장 「서버에서 서버로 가는 연결도 없다」는 틀렸다. PR6 의 망 찾기가 mDNS 로 찾은 다른 메인에 이미 `POST /pair/hello` 를 보내기 때문이다. 그래서 4판은 이렇게 적었다. 서버가 먼저 보내는 요청은 토큰 없는 `POST /pair/hello` 다. 받는 쪽은 mDNS 로 찾은 메인이거나 교체의 `to_url` 이다. `to_url` 은 A 가 B 의 heartbeat 에서 본 주소다. 5판은 여기에 하나를 더한다. hello 로 같은 신원을 증명한 바로 그 서버에 토큰 없는 `GET /api/health` 를 한 번 보낸다. 그 서버가 아직 봉인 상태인 옛 메인인지 보려는 것이다(§4.8 4). 서버가 먼저 보내는 요청은 이 둘뿐이다(§4.3 12 의 닿음 확인 · §4.6 「살아난 B 를 봄」 · §4.8 1). knock 의 주소로는 보내지 않는다.
 - 결정 448(`docs/m5y-workplan.md:1204`)에 따라 Windows 에서는 코디네이터 명령을 전부 거절한다(결정 585).
 - 결정 34(`PLAN.md:689`)에 따라 mDNS TXT 는 `v` · `name` · `lanes` 만 싣는다.
 - 결정 255(`docs/m5t-workplan.md:1044`)의 워커 세션 펜싱은 서버 둘을 막지 않는다(§3 F27).
@@ -158,7 +158,7 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 
 ### 1.6 사람 손이 남는 곳
 
-사람 손이 남는 곳을 모두 모은 표이고 짧을수록 좋다. 4판에서는 검증자가 빠졌다고 한 손을 표에 올리거나 자동으로 만들었다. 「없음(자동)」이라고 적은 행은 4판이 사람 손을 없앤 경우다. 그래도 표에 남긴 것은 그 사람이 겪는 일을 정직하게 적기 위해서다. H1~H4 는 오너의 말과 원칙 4 가 남긴 손이다. 나머지 행에는 자동으로 할 수 없는 이유를 적었다.
+사람 손이 남는 곳을 모두 모은 표이고 짧을수록 좋다. 4판에서는 검증자가 빠졌다고 한 손을 표에 올리거나 자동으로 만들었다. 「없음(자동)」이라고 적은 행은 4판이 사람 손을 없앤 경우다. 그래도 표에 남긴 것은 그 사람이 겪는 일을 정직하게 적기 위해서다. 5판은 H18 을 더하고 H5 와 H7 을 고쳤다. H18 은 안전 장치가 만든 손이 아니라 운영체제의 방화벽이 만드는 손이다. 장치는 그 손이 없을 때 「메인 없음」을 막는다. H1~H4 는 오너의 말과 원칙 4 가 남긴 손이다. 나머지 행에는 자동으로 할 수 없는 이유를 적었다.
 
 | # | 언제 | 사람이 하는 것 | 왜 자동이 안 되나 | 근거 |
 |---|---|---|---|---|
@@ -166,9 +166,9 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 | H2 | macOS 에서 첫 망 찾기 | Local Network 허용 창 한 번 | 운영체제가 강제로 띄운다. 거부 상태의 송신은 `EHOSTUNREACH`(F8) | 오너 「1」, `mdns.py:60-66` |
 | H3 | 합치기(584)로 다른 메인에 붙을 때 | 다른 메인의 웹 「근처 기기」에서 코드 한 번. **그리고 합친 메인에 짝지어 있던 기기마다 한 번씩(N 번) 다시 승인** — 대화상자가 시작 전에 N 을 보인다 | 보안상 증명이 필요하다: 다른 메인은 다른 신원이라 합친 메인의 짝짓기를 믿을 근거가 없다(새 신뢰, 원칙 4). 짝짓지 않은 기기는 은퇴 모드의 알림으로 저절로 따라간다 | 오너 「2. 좋아 그건 당연히 해야할거같긴해 보안때문에」, 원칙 4, r2-a #12 |
 | H4 | 교체(586) | 대화상자의 「바꾸기 시작」 한 번 | 되돌릴 수 없는 일의 확인 한 번(옛 메인이 내려가고 큐가 옮겨진다) | 원칙 4 |
-| H5 | 은퇴한 A(또는 봉인한 A)의 컴퓨터가 영영 사라져 B 가 대기에서 풀리지 않을 때 | 새 메인 화면의 「옛 메인 없이 시작」 한 번 | 보안상 증명이 필요하다: R 도, A 의 자기 토큰 접속도, A 의 응답도 없으면 B 는 「A 가 내려갔다」를 증명할 수 없다. A 가 살아 있으면 409 `handover_old_main_alive` 로 막히고, 봉인 뒤 A 는 스스로 되돌아가지 않으므로(§4.3 6) 이 버튼만으로 메인이 둘이 되지는 않는다 — 둘이 되려면 H12 와 이 버튼을 둘 다 눌러야 한다(그때는 같은 신원 정지, H6) | 591, F35, §4.6 재시작 갈래 표 |
+| H5 | 은퇴한 A(또는 봉인한 A)의 컴퓨터가 영영 사라져 B 가 대기에서 풀리지 않을 때 | 새 메인 화면의 「옛 메인 없이 시작」 한 번 | 보안상 증명이 필요하다: R 도, A 의 자기 토큰 접속도, A 의 응답도 없으면 B 는 「A 가 내려갔다」를 증명할 수 없다. A 가 살아 있으면 409 `handover_old_main_alive` 로 막히고, 봉인 뒤 A 는 스스로 되돌아가지 않으므로(§4.3 6) 이 버튼만으로 메인이 둘이 되지는 않는다 — 둘이 되려면 H12 와 이 버튼을 둘 다 눌러야 한다(그때는 같은 신원 정지, H6). **5판**: 누른 뒤 망이 붙어 봉인 A 가 다시 보여도 B 는 스스로 정지하지 않는다(`handover_done`, §4.8 4, HO172) — A 가 B 를 보고 은퇴할 때까지 사람이 더 누를 것이 없다(r3-a #2) | 591, F35, §4.6 재시작 갈래 표 |
 | H6 | 같은 신원 서버 둘이 실행 중에 보일 때(598) | 둘 중 하나를 멈춘다 | rcm 은 어느 쪽 큐가 맞는지 알 수 없다(두 DB 가 갈라졌다). 둘 다 스스로 정지는 건다(장치) | 598 |
-| H7 | 첫 설치에서 찾기가 막혔거나 WSL 안 | 역할 질문 하나(대화형) | 운영체제가 막는다: 막힘 · WSL2 NAT 는 「없다」를 말할 수 없다(F6 · F49). 3번 다시 찾은 뒤에만 묻는다. 답 목록은 rcm 의 역할 이름(`coordinator-worker` · `worker` …) 옆에 「메인(이 컴퓨터가 일을 나눠 준다)」 · 「서브(다른 메인의 일을 받는다)」 설명을 붙인다. 비대화형은 종료 2 로 끝나고 기다리지 않는다 | 582, r2-b #10 |
+| H7 | 첫 설치에서 찾기가 막혔거나 WSL 안 | 역할 질문 하나(대화형). **서브를 고르면 메인의 주소도 친다** — 찾기가 막혀 고를 목록이 없다(5판, M8 r3-b #9(b) 가 M8 표에 같은 행을 둔다) | 운영체제가 막는다: 막힘 · WSL2 NAT 는 「없다」를 말할 수 없다(F6 · F49). 3번 다시 찾은 뒤에만 묻는다. 답 목록의 설명은 지금의 `ROLE_HELP`(`setup.py:82-87`)이고 PR1 이 `coordinator-worker` · `worker` 의 설명 앞에 `the main — ` · `a sub — ` 를 붙인다(HO177). 비대화형은 종료 2 로 끝나고 기다리지 않는다 | 582, r2-b #10, r3-b #8 |
 | H8 | Windows 가 같은 망의 첫 컴퓨터 | 메인을 macOS · Linux 에 먼저 설치 | Windows 는 코디네이터가 될 수 없다 | 결정 448 |
 | H9 | 새 메인에서 돌 수 없는 프리셋(rcm 밖의 절대 경로) | 그 파일을 새 메인에 둔다(또는 그대로 진행) | rcm 이 만들지 않은 파일이라 무엇이 필요한지 모른다. 시작 전에 화면이 목록을 보인다 | 593 · 594 |
 | H10 | 교체 확인(①) 뒤 B 가 한 번도 메인이 되지 못한 채 B 의 컴퓨터를 영영 잃었을 때(드묾) | A 에서 `handed-over.json` 을 지운다(문서 «When the coordinator is gone») | A 는 B 가 살아 있는지 증명할 수 없다 — 자동이면 메인 둘. 이 길은 A 의 정리(§4.6 ⑦) 전에만 있다: 정리는 B 가 메인임을 A 의 워커가 확인한 뒤에만 돈다 | 592 |
@@ -179,6 +179,7 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 | H15 | 서브를 바랐는데 메인이 됐다(설치 때 메인이 잠들었거나 다른 서브넷) | **대개 없음(자동)**: 아무 일도 안 한 「빈 메인」(잡 0 · 짝지은 기기 0)은 60초 망 찾기에서 다른 메인을 보면 스스로 합치기 노크를 보내고 코드를 자기 웹 띠와 서버 로그에 보인다 → 다른 메인 화면에서 코드 한 번(= 새 기기 승인, 원칙 4). 빈 메인이 아니면 띠의 「합치기」 버튼(H3) | 승인 코드는 보안상 필요(원칙 4). 다른 서브넷 · 광고 꺼짐이면 망 찾기가 못 보므로 문서 «Two coordinators on one network» | 584, r2-b #10 · walk-through (a) |
 | H16 | Rust 워커(rcmw)를 메인으로 바꾸고 싶다 | 지금은 할 수 없다 — 기기 줄이 「이 기기는 메인이 될 수 없다 — 짝짓기 코드로 붙지 않은 기기다(토큰으로 붙었거나 Rust 워커다)」를 보인다. 바꾸려면 그 기기를 Python 워커로 다시 설치해 짝짓는다(M8 설치의 기본) | Rust 워커는 짝짓기 비밀을 다루지 못한다(F17). **⛔ 580(약속 J)** — 오너 답에 따라 바뀔 수 있다 | 580, r2-a #1, r2-b #3 |
 | H17 | 예약 잡이 남은 메인을 합치려 한다 | 예약 잡이 돈 뒤 다시 누르거나, 큐에서 그 예약을 취소한 뒤 누른다 — 버튼 자리에 개수와 가장 늦은 시각이 보인다 | 예약 잡은 이 메인의 큐에만 있다. 다른 신원의 메인으로 옮기면 다른 제출이 되고(요청자 · 토큰이 다르다), 기다리면 그동안 새 제출을 받지 못한다(최대 14일, `config.py:164`). 어느 쪽이 맞는지는 사람이 안다 | 584, r2-a #11 · r2-b #6 |
+| H18 | **(5판 새)** 교체에서 새 메인 B 의 방화벽이 들어오는 연결을 막는다(macOS 앱 방화벽 · Linux 의 ufw · firewalld 가 켜짐) | macOS: B 의 서버가 처음 들을 때 B 화면에 뜨는 「들어오는 연결 허용」 창을 한 번 누른다. Linux: B 에서 그 포트를 연다(관리자). 그동안 A 는 봉인 그대로 기다리고 A 의 띠가 「<B> 에 닿지 않는다 — <B> 의 방화벽이 막고 있을 수 있다」와 「교체 취소」를 보인다. 열 수 없으면 「교체 취소」 한 번 | 운영체제가 띄우는 창이거나(원칙 4) 관리자 권한이 드는 일이다 — B 의 러너는 사용자 권한의 워커 안에 있다. M8 은 **메인을 설치할 때만** 방화벽을 연다(M8 §4.7, H9) — 서브로 설치된 B 에는 그 단계가 없었다. 방화벽이 꺼진 컴퓨터(이 빌드 머신이 그렇다, M8 F96)는 이 손이 없다. **장치**: A 는 confirm 을 받으면 `to_url` 에 hello 를 보내 B 가 같은 신원을 증명해야만 은퇴한다(§4.3 12, HO169) — 그래서 닿지 않는 새 메인으로 모두가 옮겨 「메인 없음」이 되는 일은 없다. 창이 뜨는지 · 앱 허용이 무엇을 막는지는 `—`(M8 IN133 실기와 같은 미확인) | 587 · 591, r3-b #5 |
 
 ### 1.7 앞선 판의 추천 가운데 사람에게 일을 시키던 것
 
@@ -215,7 +216,7 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 | 누가 | 무엇 |
 |---|---|
 | rcm (이 레포) | PR1~PR6 (§5). 문서: `docs/operating.md`(「Set a machine up: `rcm setup`」 · 새 절 «Moving the coordinator to another machine» · 새 절 «When the coordinator is gone» · 새 절 «Two coordinators on one network» · 「Pairing and the server's identity」), `docs/usage.md` · `docs/usage.ko.md`(근처 기기 탭의 「메인으로 바꾸기」 · 경고 띠), `docs/configuration.md`(「Finding the server」 문단 `:1504`), `docs/commands.md` · `docs/commands.ko.md`(`rcm become-coordinator` · 종료 코드), `CHANGELOG.md` |
-| 다른 묶음(같은 1.0.0) — 약속 B · C · H · J | **M8**(약속 C): PR1 이 `mdns.search_servers` · `ServerSearch` · `World.search` 와 conftest 의 「시험이 LAN 에 묻지 않게」 고정물을 만든다(M9 PR1 은 그 뒤에 시작해 쓴다). M8 의 설치기는 `--role` 없이 `rcm setup` 을 불러 M9 의 판정(§4.1)이 돌게 하고, 막힘 규칙도 M9 의 것(3번 · 묻기 · 종료 2)을 탄다. bind 는 M9 의 값(`0.0.0.0` · 광고 켬). PR3 이 `install.register_service(...)` · `install.remove_service(label, *, from_inside=False)` 를 낸다(이름 · 인자는 M8 §4.15) — M9 PR3 · PR4 · PR6 이 부른다. 새 서브에는 Python 워커가 기본(약속 J). **M5z**: 「연결된 기기」 줄(PR3) — 「메인으로 바꾸기」의 유일한 자리(약속 B ①). **M10**(약속 H): `<data_dir>/ssh/` 는 평문 목록에 들어가지 않고 상자로만 간다(§4.4), 옛 메인의 `ssh/` 는 교체 끝 단계 ⑦ 이 지운다(§4.6). M10 의 `POST /worker/leave` · `POST /api/devices/leave` 는 대상이 `offered` · `copying` 이면 M9 의 `handover_cancel_for_leave(name)` 을 먼저 부른다(§4.3 11, LV118). 끊는 중인 워커의 토큰 관문(M10)은 `/worker/handover/*` 를 막지 않는다(그 전에 교체가 취소되므로 닿을 일이 없다). **M12**(약속 B): 워커 카드에 M9 버튼은 없다. M9 의 띠는 `#summary` 앞의 새 형제 요소, M12 PR2 의 것은 `#summary` 안 첫 자식. `render()` 한 줄 머지 순서: M12 PR2 → M12 PR3 → **M9 PR5** → M7 PR5 → M10 PR3. **M7**(약속 H): `server_state` 의 `routing_mode:` · `repo_share:` · 시운전 카운터는 DB 와 함께 간다. 「분배기 컴퓨터가 바뀌면 시운전 증명을 지운다」는 M7 의 몫. **M11**: 재사용 기록은 DB 와 함께 가고 지문 비교는 M11 의 규칙 그대로(`m11-workplan.md:926`) |
+| 다른 묶음(같은 1.0.0) — 약속 B · C · H · J · M · O · R | **M8**(약속 C · O · R①): PR1 이 `mdns.search_servers` · `ServerSearch` · `World.search` 와 conftest 의 「시험이 LAN 에 묻지 않게」 고정물을 만든다(M9 PR1 은 그 뒤에 시작해 쓴다). M8 의 설치기는 `--role` 없이 `rcm setup` 을 불러 M9 의 판정(§4.1)이 돌게 하고, 막힘 규칙도 M9 의 것(3번 · 묻기 · 종료 2)을 탄다. 찾기가 **한 대**면 터미널이 없어도 M8 의 knock 길(M8 IN73) — M9 는 종료 2 를 「두 대 이상」에만 쓴다(약속 R①). bind 는 M9 의 값(`0.0.0.0` · 광고 켬). PR3 이 `install.register_service(service_file: Path, *, label: str, manager: str)` · `install.remove_service(label: str, *, manager: str, from_inside: bool = False)` 를 낸다(M8 §4.10, 약속 O) — M9 PR3 · PR4 · PR6 이 부른다. **M9 는 `disable_service` 를 부르지 않는다**(약속 O — M8 의 「M9 ⑥ 이 `disable_service` 를 부른다」(M8 §2 의 M9 행 · §4.10 · §4.13 · §5)는 M8 이 지운다). `manager` 는 `core.setup.manager_of(sys.platform)`(`core/setup.py:826-832`)로 정한다 — 약속 O 가 적은 `RcmService.manager` 는 pinned sha 의 `RcmService`(`core/setup.py:982-1009`)에 없는 필드라서, M8 이 그 필드를 더하면 같은 값이다. M8 은 메인을 설치할 때만 방화벽을 연다(M8 §4.7) — 서브로 깐 B 의 방화벽은 H18. 새 서브에는 Python 워커가 기본(약속 J). **M5z**: 「연결된 기기」 줄(PR3) — 「메인으로 바꾸기」의 유일한 자리(약속 B ①). **M10**(약속 H): `<data_dir>/ssh/` 는 평문 목록에 들어가지 않고 상자로만 간다(§4.4), 옛 메인의 `ssh/` 는 교체 끝 단계 ⑦ 이 지운다(§4.6). M10 의 `POST /worker/leave` · `POST /api/devices/leave` 는 대상이 `offered` · `copying` 이면 M9 의 `handover_cancel_for_leave(name)` 을 먼저 부른다(§4.3 11, LV118). 끊는 중인 워커의 토큰 관문(M10)은 `/worker/handover/*` 를 막지 않는다(그 전에 교체가 취소되므로 닿을 일이 없다). 약속 R②: M10 이 정리 이름 목록에 `server-moved.json` 을, `rcm leave` 의 답 표에 503 `handed_over`(`to_url`)를 더하고, M9 의 물음(끊을 때 옛 메인의 은퇴 모드 서버 서비스 파일)에 답한다 — 그 서비스 등록만 지우고 `server.toml` · `handed-over.json` 은 남긴다(M10 LV143, §9). **M12**(약속 B · M): 워커 카드에 M9 버튼은 없다. M9 의 띠는 `#summary` 앞의 새 형제 요소, M12 PR2 의 것은 `#summary` 안 첫 자식. `render()` 한 줄 머지 순서: M12 PR2 → M12 PR3 → **M9 PR5** → M7 PR5 → M10 PR3. M12 PR2 의 `adoptHashToken(prefix)` 는 조각을 주소창에서 지우고 값을 **그대로 돌려줄 뿐 `rcm.token` 에 쓰지 않는다**(약속 M ②). `#/moved/<값>` 의 값은 토큰 그대로(변환 없음 — 토큰은 `secrets.token_urlsafe(32)` 의 43자라 조각에 그대로 들어간다, `store.py:4357` · `:4446`)이고, 받은 값을 언제 쓰는지는 M9 PR5 의 갈래다(약속 M ⑤, §4.7 3). M12 사본(M12 §4.1.4 · §5.4 · WB56)의 `adoptHashToken(prefix, viaLink)` · base64url 은 약속 M 이 지운다. PLAN.md:523 「URL 금지」의 예외 문장은 M12 의 E6(M12 §5.1)이 `#/moved/` 까지 적는다 — M9 는 PLAN.md 를 고치지 않는다. **M7**(약속 H): `server_state` 의 `routing_mode:` · `repo_share:` · 시운전 카운터는 DB 와 함께 간다. 「분배기 컴퓨터가 바뀌면 시운전 증명을 지운다」는 M7 의 몫. **M11**: 재사용 기록은 DB 와 함께 가고 지문 비교는 M11 의 규칙 그대로(M11 §10). M11 PR2 도 `remote_worker.py` 를 고친다 — 순서는 §5(먼저 `rcm/ci` 초록 + 격리 검증을 마친 쪽이 먼저, 다른 쪽이 dev 를 받는다, 약속 R⑤ 가 M11 쪽에도 적게 한다) |
 | 다른 프로젝트 | 없음. 공개 레포라 운영 이름을 쓰지 않는다(`build-01` · `linux-01`) |
 | 오너 | **⛔ 580: Rust 워커가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지(약속 J, 메인 세션이 물음)**. 운영에서 교체를 할지 · 언제(버튼 한 번). §1.6 의 손 |
 | 메인 세션 | 운영 DB · `jobs/` · `artifacts/` · 보관함 크기를 읽기 전용으로(EXTERNAL, F39). M8 · M5z · M10 · M12 와 머지 순서(§5) |
@@ -245,14 +246,14 @@ M9 는 1.0.0 의 묶음 가운데 하나다. 메인 세션이 2026-12-03 에 오
 - 「살아난 B 를 봄」은 봉인한 A 가 `to_url` 에서 B 가 같은 신원을 증명하는 것을 보고 은퇴하는 길이다(§4.6). 「빈 메인」은 아무 일도 하지 않은 메인이다. 잡이 0 이고 짝지은 기기가 0 이다(§4.8 2).
 - 「약속 B」처럼 적은 것은 메인 세션이 정한 묶음 사이 약속이다. 이 명세의 몫인 B · C · H · J 의 내용은 §2 의 표에 적었다.
 
-F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미치는 것」 칸을 고쳤고 바뀐 곳에 「3판」이라고 적은 행도 있다. F51~F69 는 3판에서 더한 행이다. 4판에서는 F43 의 줄 번호를 고치고 F51 을 다시 썼다. 3판의 F51 은 인용이 주장을 받치지 않았다(r2-b #2). F28 · F41 · F61 · F62 · F63 도 고쳤다. F61 · F62 · F63 의 형제 인용은 2라운드 사본의 줄이다. F70~F79 는 4판에서 더한 행이다.
+F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미치는 것」 칸을 고쳤고 바뀐 곳에 「3판」이라고 적은 행도 있다. F51~F69 는 3판에서 더한 행이다. 4판에서는 F43 의 줄 번호를 고치고 F51 을 다시 썼다. 3판의 F51 은 인용이 주장을 받치지 않았다(r2-b #2). F28 · F41 · F61 · F62 · F63 도 고쳤다. F70~F79 는 4판에서 더한 행이다. 5판에서는 F4 · F21 · F33 · F41 · F42 · F61 · F62 · F63 · F79 를 고쳤다. 약속 R①, 기동 순서, Windows 의 지금 동작, 잠근 시험, 형제 3라운드 사본을 반영한 것이다. F80~F88 은 5판에서 더한 행이다. 잠근 시험과 받는 쪽 규칙을 적었고 전체 대조는 §5 「잠근 시험 대조」에 있다.
 
 | # | 사실 (`file:line`) | 설계에 미치는 것 |
 |---|---|---|
 | F1 | `DB_VERSION = 27` (`src/remote_ci_monitor/store.py:88`) | DB 판을 올리지 않는다. 교체 상태는 `server_state(key, value)`(`PLAN.md:307`)의 키 `handover` |
 | F2 | 역할 넷 `client` · `worker` · `coordinator` · `coordinator-worker` (`src/remote_ci_monitor/core/doctor.py:28-32`), 서버 역할 둘 `SERVER_ROLES` (`src/remote_ci_monitor/core/setup.py:34`) | 새 역할 없음 |
 | F3 | 역할 질문 `_ask_role` 에 기본 답이 없다 (`src/remote_ci_monitor/setup.py:793-805`). `_Ask.line(question, default)` 는 기본 답을 받는다 (`setup.py:754-761`) | 막힘 · WSL 에서만 묻는다(582) |
-| F4 | 물을 사람이 없으면 `--role` 이 필수, 사용법 오류(종료 2) (`setup.py:1038-1040`) | **3판**: 0대 · 오류 없음이면 물을 사람이 없어도 메인이 된다(질문이 없으므로). 막힘 · WSL · 1대 이상은 지금처럼 종료 2 |
+| F4 | 물을 사람이 없으면 `--role` 이 필수, 사용법 오류(종료 2) (`setup.py:1038-1040`) | **3판**: 0대 · 오류 없음이면 물을 사람이 없어도 메인이 된다(질문이 없으므로). **5판(약속 R① · M8 IN73, r3-b #4)**: 정확히 1대면 물을 사람이 없어도 M8 의 한 대 길(그 메인에 knock, 코드는 stdout)로 넘긴다 — 종료 2 가 아니다. 막힘 · WSL · **2대 이상**만 지금처럼 종료 2 |
 | F5 | `World.discover` 는 `--knock` 만 쓰고 기본값은 진짜 `mdns.discover` 다 (`setup.py:612-613`, `620-623`) | **3판**: 새 `World.search` 는 M8 이 만드는 `search_servers` 를 부른다. 기본값이 진짜 찾기라 대역을 안 넘긴 시험은 진짜 LAN 에 묻는다(F41) |
 | F6 | `mdns.discover()` 는 소켓을 못 열면 `[]`, 첫 송신이 실패하면 조용히 멈추고 `[]` (`src/remote_ci_monitor/mdns.py:536-548`, `557-559`). 기본 소켓은 `_querier_socket()` 이다 (`mdns.py:546`) | 막힘과 0대를 구분 못 함 → `search_servers`(M8 557). **3판**: M9 는 만들지 않고 쓴다 |
 | F7 | `search_knocks` 는 오류를 errno 이름으로 돌려준다: 소켓 실패 · 첫 송신 실패 · 수신 실패 · 루프백만 나가고 같은 망 송신은 못 나감 (`mdns.py:422-433`, `435-533`). 송신에는 `_send_query(..., legs)` 를 쓴다 (`mdns.py:590-636`) | `search_servers` 가 따른다(M8 §3 F10) |
@@ -269,7 +270,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 | F18 | `rcm wait` 은 상태 0 · 500 · 502 · 503 · 504 가 `CONNECTION_GRACE_SECONDS = 60.0` 넘게 이어지면 3 (`src/remote_ci_monitor/client.py:60`, `2034-2075`). 창은 첫 실패에서 열리고 폴링은 `POLL_SECONDS = 2.0` 이다(`client.py:59`) | 3판: 503 `handed_over` 의 `to_url` 로 바로 옮긴다. 창 안의 실패한 폴링마다 다시 찾기는 대비로 남는다 |
 | F19 | `pair.key`: `O_NOFOLLOW` · 보통 파일 · 0600 · 32바이트로 읽고, 없고 짝 토큰이 살아 있으면 거절, 만들 때는 임시 파일 → `fsync` → `os.link` (`src/remote_ci_monitor/pairing.py:91-131`, `148-208`) | B 에 같은 순서로 쓰고 다시 읽는다 |
 | F20 | hello 는 `dialed` 가 서버 자신의 주소 집합에 없으면 421 (`pairing.py:457-466`) | A 의 `public_url` 을 그대로 옮기지 않는다(R12) |
-| F21 | `serve()` 순서: 포트 → DB → `pair.key` → App (`src/remote_ci_monitor/server.py:6948-6980`) | 은퇴 표식은 포트 전에. 대기 판정 · 같은 신원 검사는 `pair.key` 뒤 App 전 |
+| F21 | `serve()` 순서: 포트 → DB → `pair.key` → App (`src/remote_ci_monitor/server.py:6948-6980`; 포트 `:6958`, DB `:6962`, `pair.key` `:6969`, App `:6982`) | **5판에서 한 줄로 못 박음(r3-a #1)**: ⓪ `handed-over.json`(포트 전 — 은퇴 모드가 같은 포트를 스스로 잡는다) → ① 포트 → ② DB → ③ `handover-in.json` 판정 S-1~S-5(S-1 의 `sealed` → `pending` 이 여기) → ④ `pair.key` → ⑤ `identity`(PR6) → ⑥ App. 4판은 「대기 판정 · 같은 신원 검사는 `pair.key` 뒤 App 전」이라 둘의 순서를 정하지 않아, 같은 신원 검사가 먼저 돌면 첫 시작의 B 가 봉인 A 를 보고 종료 2 를 낼 수 있었다 |
 | F22 | 일시정지는 `server_state` 의 `paused` 행이고 로컬 레인(`src/remote_ci_monitor/worker.py:380`)과 원격 claim(`src/remote_ci_monitor/remote_workers.py:1040-1041`)이 둘 다 본다. 라우트 `pause` · `resume` (`server.py:5401-5413`), 저장 `set_paused` (`store.py:5688-5692`) | 교체 · 같은 신원 충돌이 `paused` 를 건다 |
 | F23 | 일시정지는 `POST /jobs` 를 막지 않는다(`pause` 는 행만 쓴다, `server.py:5401-5406`) | 쓰기 관문(588) |
 | F24 | 모든 HTTP 요청은 `_route` 한 곳을 지난다 (`server.py:6139`) · 워커 라우트 `_WORKER_RE` · `_WORKER_JOB_RE` (`server.py:297-298`) | 관문은 `_route` 앞머리 |
@@ -281,7 +282,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 | F30 | `rcm token` 은 서버를 거치지 않고 DB 를 직접 연다 (`cli.py:5690-5698`) | 교체 중 거절(HO60) |
 | F31 | 같은 호스트의 `rcm worker` 옆 `coordinator-worker` 는 경고 대상이다 (`setup.py:1849-1869` `_worker_next_door`) | B 의 워커 서비스 라벨을 찾는 데 쓴다 |
 | F32 | 따라가기 제외 명령 `NO_FOLLOW_COMMANDS` (`src/remote_ci_monitor/follow.py:83-85`) · health 의 `version` (`server.py:5657`) | `become-coordinator` 를 목록에 |
-| F33 | Windows 는 `cli.py:14-24` 에서 전부 거절, M5y PR7 이 명령별 거절 목록으로 바꾼다 (`docs/m5y-workplan.md:567-592`) | `become-coordinator` 를 목록에 |
+| F33 | 지금은 네이티브 Windows 에서 `rcm` 전체가 거절된다(`cli.py:19-24`, 문구 `NATIVE_WINDOWS_HINT` `:150-153`) — 명령별 Windows 목록은 pinned sha 에 없다. 명령별 거절은 M5y PR7 의 설계(`docs/m5y-workplan.md:567-592`) | **5판 고침**: `become-coordinator` 는 지금 그대로 네이티브 Windows 에서 거절된다(할 일 없음). M5y PR7 이 명령별 목록을 dev 에 넣었으면 PR4 가 그 목록에 `become-coordinator` 를 더한다(없으면 그 줄은 하지 않는다) — 4판의 「`cli.py` Windows 목록」은 없는 목록을 가리켰다 |
 | F34 | 응답기 `stop()` 은 goodbye 를 보낸다 (`mdns.py:332-345`) | 은퇴 · 합침 때 먼저 거둔다 |
 | F35 | `pair_mac` · `same_mac` · `derive_pair_secret` (`src/remote_ci_monitor/core/pairing.py:92-104`). K = `HMAC-SHA256(pair.key, enc("rcm-pair-secret-v1", pair_id))` — 한 방향 | 상자 · 확인 증명의 원시 함수. **3판**: `pair.key` 로 만든 값은 은퇴 증명이 될 수 없다 — B 도 `pair.key` 를 갖게 되기 때문(2판의 약점). 은퇴 증명은 A 만 아는 일회용 비밀(591) |
 | F36 | 짝 토큰 행에 `pair_id` · `paired_host` (`PLAN.md:307`). `active_paired_tokens()` 는 **수(int)** 만 돌려준다 (`store.py:4416-4423`) | 새 `Store.paired_token_ids()` |
@@ -289,8 +290,8 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 | F38 | 이 Mac 은 운영 빌드 머신이고 운영 서버가 8787 에서 광고한다(AGENTS.md 「The build machine's own install」, 오너 메모리) | 시험은 진짜 LAN · launchctl 을 안 쓴다 |
 | F39 | 운영 DB · `jobs/` · `artifacts/` · 보관함 크기: `—`(메인 세션이 읽기 전용으로) | 먼저 복사 · 멈춘 시간의 추정. 설계는 안 바뀐다 |
 | F40 | 워커가 옮기기까지의 시간: `—`(잰 적 없음) | 시나리오는 사건 순서로(「유예 응답 다음 요청」) |
-| F41 | 기존 setup 시험은 `setup.World(**fields)` 를 `search` 없이 만들고 `interactive` 를 켠다 (`tests/test_setup.py:75-93`; `setup.World` 생성 4곳) | M8 PR1 의 conftest LAN 고정물(§4.1 9, 약속 C) |
-| F42 | `serve()` 에 찾기를 바꿔 끼울 자리가 없다 (`server.py:6948-6980`). 기동 단계 수 `STARTUP_STEPS = 12` (`server.py:371`, `:6956`). 광고 여부 `advertise_enabled` — 명시값, 없으면 bind 가 루프백이 아닐 때만 (`src/remote_ci_monitor/config.py:395-399`) | `serve(…, search=…)` · `STARTUP_STEPS = 13`(PR6). 시험 서버는 루프백이라 찾지 않는다 |
+| F41 | 기존 setup 시험은 `setup.World(**fields)` 를 `search` 없이 만들고 `interactive` 를 켠다 (`tests/test_setup.py:75-93`; `setup.World` 생성 4곳). **5판**: 진짜 `World` 로 역할 없는 setup 을 타는 시험이 하나 더 있다 — `tests/test_setup_cli.py:382-388`(인자 없는 `rcm` → 「y」 → 역할 `client`), 도우미 `bare_rcm` `:361-371` 이 `cli.main([])` 을 부른다. `World.sleep` 의 기본은 진짜 `time.sleep`(`setup.py:609-611`) | M8 PR1 의 conftest LAN 고정물(§4.1 9, 약속 C)이 찾기를 `ENETUNREACH` 로 막으므로 PR1 뒤 그 시험은 「막힘 → 10초 간격 2번 더 → 역할 질문」을 탄다 — 답 순서는 그대로라 결과는 초록이지만 20초를 진짜로 잔다(r3-b #3). PR1 이 다시 찾기 간격을 모듈 상수 `SEARCH_RETRY_SECONDS`(`setup.py`, 10.0)로 두고 `World.sleep` 으로 자며, `bare_rcm` 이 그 상수를 0 으로 바꾼다(PR1 파일 목록) |
+| F42 | `serve()` 에 찾기를 바꿔 끼울 자리가 없다 (`server.py:6948-6980`). 기동 단계 수 `STARTUP_STEPS = 12` (`server.py:371`, `:6956`). 광고 여부 `advertise_enabled` — 명시값, 없으면 bind 가 루프백이 아닐 때만 (`src/remote_ci_monitor/config.py:395-399`) | `serve(…, search=…)` · `STARTUP_STEPS = 13`(PR6). 시험 서버는 루프백이라 찾지 않는다. **5판**: `tests/test_startup_progress.py:138-141` 이 `serve()` 가 App 보다 먼저 찍는 단계를 손으로 셋(`port` · `database` · `presets`) 찍고 `len(lines) == STARTUP_STEPS` 를 본다(`:149`) — PR6 이 `identity` 를 더하면 그 시험에 `progress.step("identity")` 한 줄을 더한다(PR6 파일 목록) |
 | F43 | 원격 워커의 트리: `jobs/<id>/tree.tar.gz` → 없으면 `manifest.json` + `<data_dir>/blobs` 로 조립 → 둘 다 없으면 404 `snapshot file is missing` (`remote_workers.py:1153-1168`). 로컬 레인도 같다 → `MaterializeError("snapshot_missing")` (`worker.py:642-651`, `raise` 는 `:651`). git_ref 잡은 이 파일이 없다(`MODE_GIT_REF`, `core/model.py:89`) | 대기 잡의 입력을 옮긴다 |
 | F44 | 업로드는 `jobs/<id>/tree.tar.gz` 에 쓴다 (`server.py:5118-5123`), 캐시 업로드는 `jobs/<id>/manifest.json` (`server.py:4771-4773`). 블롭 GC 가 지키는 집합은 「활성 잡 + 예약 잡의 manifest 가 가리키는 블롭」 (`janitor.py:779-797`, `list_active` · `list_scheduled` `store.py:1567` · `:1573`) | 3판: `jobs/` · `blobs/` 를 통째로 옮긴다(목록 규칙이 더 단순) |
 | F45 | 산출물 묶음은 `<data_dir>/artifacts/<id>/bundle.tar` (`server.py:3297-3298`). 행이 `ready` 인데 파일이 없으면 503 `artifacts are unavailable` (`server.py:3419-3429`). 시작할 때 `reconcile_bundles_on_start` 가 `collecting` · `uploading` 행을 `failed(interrupted)` 로, 파일 없는 `ready` 를 `unavailable` 로 바꾼다 (`store.py:2231-2287`). 기본 TTL 24시간 · 서버 전체 상한 10 GiB (`config.py:139`, `:142`) | 봉인은 `collecting` · `uploading` 묶음 0 일 때 |
@@ -309,9 +310,9 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 | F58 | 응답기 이름 `instance_name(advertise_name or host)` (`server.py:838-860`), `_advertise_json` (`server.py:5444-5448`) | 망 찾기(584)에서 자기 자신을 뺀다 |
 | F59 | 웹 토큰은 출처마다 localStorage `rcm.token` (`src/remote_ci_monitor/web/app.js:4348`, `:8669`). 그리기 순서 `render()` (`app.js:5561-5564`). 확인 창은 `<dialog>` (`src/remote_ci_monitor/web/index.html:104-257`). 근처 기기 탭은 관리자만 (`index.html:90-94`, `app.js:1590`, `drawNearby` `app.js:8404`) | 새 메인은 다른 출처라 토큰을 잃는다 → 옮길 때 한 번 실어 나른다(§4.7) |
 | F60 | 워커의 `_begin_finishing(reason)` (`remote_worker.py:1883`) — 새 claim 을 멈추고 도는 잡을 끝까지 | B 의 워커가 교체를 받아들이면 쓴다 |
-| F61 | M8(2라운드 사본)은 `mdns.search_servers` 를 PR1 에(`m8-workplan.md:321`, `:719`), 서비스 제거 `install.remove_service(label)` 를 PR3 에(`:648`, `:721`), 역할 없는 길에서 M9 판정을 부르는 자리를 PR5 에(`:547`, `:723`) 둔다. 사본에는 아직 「M9 PR1 이 먼저일 수 있다」(`:737`) · 「`bind_choices(prefer_lan)`」(`:547`) · 막힘 120초 종료 1(IN81 `:870`)이 남아 있다 | **약속 C 가 이긴다**: M8 PR1 이 찾기와 LAN 고정물을 만들고 M9 PR1 은 그 뒤. M8 의 막힘 규칙 · bind 기대는 M8 이 지운다. 등록 함수 이름은 `install.register_service(...)`(M8 PR3, §4.15). M9 PR3 · PR4 · PR6 은 M8 PR3 뒤 |
-| F62 | M10(2라운드 사본): `<data_dir>/ssh/` 는 M9 가 봉해서 옮기고 옛 메인에 남지 않게 하는 것은 M9 의 교체 끝 단계(`m10-workplan.md:210`, `:1167` R13, `:1219` 결정 623). 교체 대상이 `offered` · `copying` 중 `POST /worker/leave` · `POST /api/devices/leave` 를 부르면 M9 가 먼저 취소하고 그 함수 · 상태 이름은 M9 의 것(`:327`, LV118 `:1024`) | 평문 목록에서 빼고 상자로만(§4.4), 옛 메인의 사본은 ⑦ 정리(§4.6), 취소 함수 `handover_cancel_for_leave`(§4.3 11) |
-| F63 | M12(2라운드 사본): 카드 동작 줄 `[data-board-actions]`(`m12-workplan.md:525`)과 그 §5.4 표 2행 「M9 「이 컴퓨터를 메인으로」 … 원격 컴퓨터마다 첫 카드」(`:820`), 「local」은 상태 문서마다 다시 계산 · 고른 값은 `main:<이름>`(`:649`). 요약은 `<section id="summary">`(`web/index.html:47`) | **약속 B 가 이긴다**: M9 는 카드에 버튼을 그리지 않는다(M12 가 그 줄을 뺀다). M9 의 띠는 `#summary` 앞의 새 형제 요소. 요약 · 보드는 건드리지 않는다 |
+| F61 | M8(3라운드 사본): 찾기 · `World.search` · 고정물 `_no_lan_query` 는 PR1(M8 §2), 서비스 함수 넷은 PR3 의 `install.py`(M8 §4.10 — `register_service(service_file: Path, *, label: str, manager: str)`, `remove_service(label: str, *, manager: str, from_inside: bool = False)`), 역할 없는 setup 의 한 대 길은 터미널 없이 knock(M8 §4.3, IN73), M9 에 「1대 이상 종료 2」를 「2대 이상」으로 읽어 달라는 요청(M8 §5), 방화벽 단계는 코디네이터 설치에만(M8 §4.7, PR5). 사본에는 아직 「M9 PR3 · PR6 이 `disable_service` 를 부른다」(M8 §2 의 M9 행 · §4.10 · §4.13 · §5)가 남아 있다 | **약속 C · O · R① 가 이긴다**: M8 PR1 이 찾기와 LAN 고정물을 만들고 M9 PR1 은 그 뒤. 한 대는 knock(§4.1 2 · 8). M9 는 `register_service` · `remove_service` 를 위 서명 그대로 부르고 `disable_service` 는 부르지 않는다. M9 PR3 · PR4 · PR6 은 M8 PR3 뒤 |
+| F62 | M10(3라운드 사본): `<data_dir>/ssh/` 는 M9 가 봉해서 옮기고 옛 메인에 남지 않게 하는 것은 M9 의 교체 끝 단계(M10 §9 R13, M10 결정 623). 교체 대상이 `offered` · `copying` 중 `POST /worker/leave` · `POST /api/devices/leave` 를 부르면 M9 가 먼저 취소하고 그 함수 · 상태 이름은 M9 의 것(M10 F74, LV118). 알리미 · `rcm leave` 는 `server-moved.json` 을 따른다(M10 §4.2, LV130) | 평문 목록에서 빼고 상자로만(§4.4), 옛 메인의 사본은 ⑦ 정리(§4.6), 취소 함수 `handover_cancel_for_leave`(§4.3 11). 약속 R② 의 셋(정리 목록의 `server-moved.json` · `rcm leave` 의 503 `handed_over` · 은퇴 모드 서비스의 답)은 M10 의 몫 |
+| F63 | M12(3라운드 사본): 카드 동작 줄 `[data-board-actions]`(M12 §4.7)에는 M12 의 관리 링크만 있고 §5.4 의 M9 행은 「M12 화면에 없다」(M12 §5.4). 「local」은 상태 문서마다 다시 계산 · 고른 값은 `main:<이름>`(M12 §4.1 · §4.12). 요약은 `<section id="summary">`(`web/index.html:47`) | **약속 B 그대로**: M9 는 카드에 버튼을 그리지 않는다. M9 의 띠는 `#summary` 앞의 새 형제 요소. 요약 · 보드는 건드리지 않는다 |
 | F64 | `/api/status` 는 키 더하기만이면 `schema_version` 1 그대로(`PLAN.md:146`, `:465` 「키 삭제·의미 변경은 schema_version 을 올린다」) | 새 키 `handover` · `coordinators_seen` |
 | F65 | 응답기는 `App.start` 안에서 켠다 (`server.py:842-845`) | 대기 B · 합치는 중은 켜지 않는다 |
 | F66 | 「연결된 기기」 목록 · `GET /api/devices` 는 M5z 의 것(`docs/m5z-workplan.md:187`, `:523` PR3, 결정 500) | 「메인으로 바꾸기」 버튼은 M5z PR3 의 줄에 붙는다. 자격은 M9 의 `GET /api/handover/targets` 가 준다(M5z 라우트를 바꾸지 않는다) |
@@ -327,7 +328,16 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 | F76 | 서브의 claim 은 503 을 받아도 다시 한다(F51). 하지만 `paused` 는 heartbeat 응답이 알린다(`remote_worker.py:12`) | `sealed` 에서 비대상 워커의 heartbeat 를 그대로 받아도 도는 잡이 0 이라 해가 없다(관문 표) |
 | F77 | M5z 의 「연결된 기기」 줄 · 삭제 본문의 열쇠는 토큰 이름 `name` 이다(`docs/m5z-workplan.md:497`, 열 `:125`) | 대상 자격 `GET /api/handover/targets` 의 `name` 도 토큰 이름 |
 | F78 | 서버가 내주는 Rust 바이너리가 없으면 운영 서브는 조용히 Python 으로 돈다는 운영 기록이 있다(메인 세션 기억, 재료 밖 — 코드 인용 아님) | 판정에 쓰지 않는다. Rust 워커인지는 서버가 모른다(등록 본문에 구현 이름이 없다 — `grep implementation src/remote_ci_monitor/remote_workers.py` 0건) → 대상 자격 이유는 `unpaired` 하나로 두고 화면 문구가 두 경우를 다 말한다(§4.7 1) |
-| F79 | M12 의 고른 값 `main:<이름>` 은 메인이 바뀌어도 같은 컴퓨터를 가리킨다(`m12-workplan.md:290`, `:649`) | 브라우저가 새 출처로 옮겨도 M12 쪽은 손이 없다. M9 는 토큰만 옮긴다 |
+| F79 | M12 의 고른 값 `main:<이름>` 은 메인이 바뀌어도 같은 컴퓨터를 가리킨다(M12 §4.1 · §4.12) | 브라우저가 새 출처로 옮겨도 M12 쪽은 손이 없다. M9 는 토큰만 옮긴다 |
+| F80 | 기존 시험이 정확히 잠근 집합 둘(3라운드 HIGH): `NO_FOLLOW_COMMANDS` 의 frozenset(`tests/test_follow_rules.py:196-210`, 정의 `follow.py:83-85`)과 「Chrome 하네스를 쓰는 시험 모듈」의 정렬된 목록(`tests/test_conftest_hygiene.py:296-312` — 「새 Chrome 모듈은 이 목록에 더한다」) | PR4 가 `become-coordinator` 를 앞의 집합에, PR5 · PR6 이 `test_web_browser_handover.py` · `test_web_browser_coordinators.py` 를 뒤의 목록에(정렬 자리에) 더한다. 그 밖의 잠금은 §5 「잠근 시험 대조」 |
+| F81 | `/api/status` 의 최상위 키를 정확히 잠근 시험 둘: `tests/test_status_schema.py:267-275`(`set(back) == {…, "irreversible_holds"}`)와 `tests/test_status_outcome.py:360`(`set(doc) == set(BASE_TOP) \| {"irreversible_holds"}`). `server.paused` 의 모양은 `tests/test_status_schema.py:381`(`== {"by", "at"}`) | 새 최상위 키 `handover`(PR3) · `coordinators_seen`(PR6)는 그 두 시험의 집합에, `paused.reason`(PR3)은 `:381` 의 기대값에 더한다. `status_json`(`core/status.py:756`)이 키를 늘 싣는다(없으면 `null`) — 키를 뺐다 넣었다 하지 않는다 |
+| F82 | heartbeat 응답을 정확히 잠근 시험 둘: `tests/test_worker_api.py:1336-1340`, `tests/test_worker_client.py:445-448`(`generation` · `server_version` 을 뺀 나머지가 `{cancel, closed_jobs, paused, timeout_seconds}`) | 응답 키 `handover` 는 **교체가 있을 때만** 싣는다(대상에게, `sealed` 부터는 모두에게 — §4.3 3) → 두 시험은 고치지 않고 초록. 키를 늘 싣는 안(값 `null`)은 버린다 — 두 시험을 깨고 옛 Rust 워커의 응답 해석과 무관한 바이트를 늘린다 |
+| F83 | 워커 와이어 · 디스크 골든(`tests/golden/worker/*.jsonl` · `disk/`, `tests/test_worker_golden_m5u.py`)은 Python 과 Rust 워커의 요청 · 응답 키 집합 · 순서를 시나리오 열 개로 잠근다 | 교체가 없으면 PR2 의 워커는 요청 순서 · 키 · 디스크 파일이 지금과 같다(`server-moved.json` 은 옮겼을 때만, 503 갈래는 503 일 때만) — 골든은 고치지 않는다 |
+| F84 | `/worker/*` 의 인증은 핸들러보다 먼저다: 토큰 없음 401 · client · admin 토큰은 403 `{"error": "worker token required"}`(`tests/test_worker_api.py:587-620`) | 4판 HO98 의 「admin 토큰 → 403 `handover_not_target`」은 이 규칙과 어긋났다 → admin 은 기존의 403 `worker token required`, 대상이 아닌 **워커** 토큰만 403 `handover_not_target`(PR3 이 새 워커 라우트를 `WORKER_ROUTES` `:587-595` 에 더해 같은 규칙을 잠근다) |
+| F85 | 웹 자산 목록 `WEB_FILES = ("index.html", "app.js", "i18n.js", "style.css")`(`tests/test_web.py:21`)가 패키지 자원 · 휠에 들어가는지 본다(`:193-216`). 앱의 정적 경로는 `_STATIC_FILES`(`server.py:408-413`) | 새 `web/moved.js` 는 은퇴 모드(`retired.py`)만 내준다 — `_STATIC_FILES` 는 그대로. 휠에 실리는지 잠그려고 PR5 가 `WEB_FILES` 에 `moved.js` 를 더한다 |
+| F86 | i18n 의 모든 키를 두 언어에서 인자 표로 만들어 자리표시자가 남지 않는지 본다(`tests/web/i18n.test.js:56-93`, 인자 표 `:58-84`). 표에 `url` · `to_url` 이 없다 | M9 의 새 문구는 있는 인자 이름(`name` · `n` · `count` · `at` · `error` · `seconds`)을 쓰고, 새로 드는 `url` 하나는 PR5 가 그 인자 표에 더한다 |
+| F87 | `scripts/mutcheck.py` 의 변이 닻은 「대상 파일에서 정확히 한 번」이어야 하고 `tests/test_mutcheck_anchors.py` 가 pytest 에서 미리 본다. M9 가 고치는 줄 근처의 닻: `remote_worker.py:2027` · `:2696` · `:2702` · `:2715` · `:2730`, `cli.py:5042`, `client.py:2041`, `core/status.py:779` | 그 줄의 `# mutcheck:` 표지를 지우거나 두 번 만들지 않는다(PR2 · PR3 · PR6). 고치지 않을 수 없으면 같은 PR 이 `scripts/mutcheck.py` 의 그 변이의 `old` 를 고친다 |
+| F88 | M8 의 방화벽 단계는 코디네이터 설치에만 있다(M8 §4.7, H9). 이 빌드 머신의 방화벽은 꺼져 있다(M8 F96) | 서브로 설치된 B 가 교체로 메인이 될 때 방화벽이 켜져 있으면 B 의 서버에 아무도 닿지 못할 수 있다 → A 는 닿음을 확인한 뒤에만 은퇴(§4.3 12), 사람 손 H18 |
 
 이력 검색(edge-scope)의 결과는 이렇다. `git log origin/dev --grep` 과 `CHANGELOG.md`, `docs/acceptance/reports/` 에서 `handover` · `takeover` · `copied data_dir` · `server moved` · `pair window` · `instance name` · `disk full` 을 찾았고 모두 0건이었다. 3판에서는 `git log --grep=두 메인` 과 `--grep=coordinator twice` 를 더 찾았고 0건이었다. `--grep=코디네이터 둘` 은 1건(38bb4d38)이다. M5w 의 실기에서 knock 하나에 두 코디네이터가 답한 일이고 이 명세가 다루는 경우와 다르다. M8 §7 의 Excluded 와 같은 판단이다. 4판에서는 `git log --grep=503` 을 더 찾았다. 나온 것은 claim 의 503 을 흩는 고침(#338, babda91e)과 e2e 의 등록 대기 도우미(052cca6b)의 이력뿐이다. 등록의 503 을 워커가 견디게 한 커밋은 0건이다. F51 에 적은 코드가 그 근거다.
 
@@ -357,7 +367,8 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
    - `wsl_unknown`: 오류 없이 0대이고 `in_wsl` 이 참이다. `role` 은 `None` 이다(F49).
    - `none_seen`: 오류 없이 0대이고 macOS 나 Linux 다. `role` 은 `coordinator-worker` 다.
    - `windows_none`: 0대이고 `platform` 이 `win32` 다. `role` 은 `None` 이다(결정 585).
-   - `one` · `several`: `role` 은 `worker` 다. M8 의 서브 길로 간다.
+   - `one`: `role` 은 `worker` 다. M8 의 한 대 길로 간다. 대화형이든 아니든 같다. 터미널이 없으면 M8 이 그 메인에 knock 하고 코드를 stdout 에 보인다(M8 §4.3, IN73). 5판은 4판 F4 의 「1대 이상은 비대화형 종료 2」를 거뒀다(약속 R①, r3-b #4).
+   - `several`: `role` 은 `worker` 다. M8 의 고르기 목록으로 간다. 터미널이 없으면 M8 이 종료 2 로 끝낸다(M8 §4.3, IN73).
 
 3. 찾는 것은 `--role` 없는 setup 뿐이다. 대화형이든 아니든 찾는다. `--role` 이 있으면 찾지 않는다(HO32). M8 의 설치기는 `--role` 없이 `rcm setup` 을 부른다. 사람이 역할을 명시했을 때만 `--role` 을 준다. 그래서 설치기가 「0대」와 「막힘」을 판정하는 규칙은 이 절의 규칙 하나다. M8 은 2초마다 120초 동안 다시 찾던 자기 규칙을 버린다(약속 C).
 
@@ -368,20 +379,15 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
    a coordinator that is switched off, has advertise = false, listens only on Tailscale, is on another subnet or behind a VPN does not answer; if one shows up later, the web page offers to join it
    ```
 
-5. `blocked` 면 10초 간격으로 2번 더 찾는다. 첫 송신이 macOS 의 Local Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다(H2). 셋째도 막히면 대화형은 역할을 묻는다. 기본 답은 없다. 아래 글을 찍고 macOS 면 `LOCAL_NETWORK_HINT` 를 붙인다.
+5. `blocked` 면 `SEARCH_RETRY_SECONDS` 마다 2번 더 찾는다. `SEARCH_RETRY_SECONDS` 는 `setup.py` 에 새로 두는 모듈 상수이고 값은 10.0 이다. 첫 송신이 macOS 의 Local Network 창을 띄우므로 사람이 허용할 시간을 주는 것이다(H2). 기다릴 때는 `World.sleep`(`setup.py:609-611`)으로 잔다. 그래서 시험이 시계를 민다. 셋째도 막히면 대화형은 역할을 묻는다. 기본 답은 없다. 아래 글을 찍고 macOS 면 `LOCAL_NETWORK_HINT` 를 붙인다.
 
    ```
    cannot search this network: <errno>
    ```
 
-   질문의 답 목록에는 역할 이름 옆에 한 줄 설명을 붙인다. rcm 의 낱말만 보이지 않게 하려는 것이다(r2-b #10). 답 목록은 아래와 같다.
+   질문은 지금의 `_ask_role`(`setup.py:793-805`)이다. 답 목록의 설명은 이미 있는 `ROLE_HELP`(`setup.py:82-87`)이고 `:796` 이 `<번호>) <역할> — <설명>` 으로 찍는다. 4판은 「`core/setup.py` 에 설명 줄」이라고 적었는데 틀렸다(r3-b #8). PR1 은 `ROLE_HELP` 의 두 값만 바꾼다. rcm 의 낱말만 보이지 않게 하려는 것이다(r2-b #10). `coordinator-worker` 의 값은 `the main — hands out the work and also runs jobs on this machine` 으로, `worker` 의 값은 `a sub — runs the jobs the main hands it` 으로 바꾼다. `client` 와 `coordinator` 의 값은 그대로다.
 
-   ```
-   coordinator-worker — the main: this machine hands out the work
-   worker — a sub: this machine takes work from a main
-   client
-   coordinator
-   ```
+   같은 표를 옮겨 적은 문서가 셋 있다. `docs/usage.md:27` · `:29`, `docs/usage.ko.md:26` · `:28`, `docs/operating.md:102` · `:104` 다. 이 셋도 같은 말로 고친다. 문서 잠금 시험은 없다. `hands it` 과 `ROLE_HELP` 를 `tests/` 에서 grep 하면 0건이다.
 
    비대화형은 지금처럼 종료 2 로 끝난다(F4). 기다리지 않는다. 다시 찾는 중에 막힘이 풀려 0대면 4 로 간다. 이 규칙은 M8 설치기의 막힘 규칙이기도 하다(약속 C). 세 번 찾은 뒤에 대화형은 묻고 비대화형은 종료 2 로 끝난다는 규칙이다.
 
@@ -397,7 +403,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
    this machine cannot be the coordinator on Windows — install rcm on a Mac or Linux machine first
    ```
 
-8. 쓰기 직전에 다시 찾는다(결정 584 의 첫 갈래). `none_seen` 으로 왔으면 설정을 쓰기 직전에 한 번 더 찾는다. 메인이 보이면 아무것도 쓰지 않는다. 대화형은 M8 의 서브 길(`one` · `several`)로 넘어간다. 비대화형은 아래 글과 함께 종료 2 로 끝난다.
+8. 쓰기 직전에 다시 찾는다(결정 584 의 첫 갈래). `none_seen` 으로 왔으면 설정을 쓰기 직전에 한 번 더 찾는다. 메인이 보이면 아무것도 쓰지 않고 2 의 `one` · `several` 갈래로 넘어간다. 대화형이든 비대화형이든 2 와 같다(약속 R①). 비대화형도 한 대면 M8 의 knock 길로 간다. 비대화형에서 두 대 이상이면 아래 글을 앞에 찍고 M8 의 종료 2 로 끝난다.
 
    ```
    a coordinator appeared on this network: <name> <address> — this machine was not made a coordinator
@@ -405,7 +411,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 
    둘째 찾기가 막히면 5 의 규칙을 그대로 탄다. 10초 간격으로 2번 더 찾는다. 그래도 막히면 대화형은 역할을 묻고 비대화형은 종료 2 로 끝난다. 3판은 「막혔다고 적고 그대로 쓴다」고 정했다. 그것은 막힘을 0대로 읽는 fail-open 이라서 버렸다(r2-a #13, HO166).
 
-9. 시험이 LAN 에 묻지 않게 한다(F41). `tests/conftest.py` 의 autouse 고정물과 그것을 끄는 마커는 M8 PR1 이 만든다(약속 C). 이 고정물은 `remote_ci_monitor.mdns._querier_socket` 을 `OSError(errno.ENETUNREACH)` 를 내는 것으로 바꾼다. 이름은 M8 명세가 정한다. 이 명세는 1~3판이 쓴 이름 `_no_lan_query` 와 `allow_lan_query` 를 권한다. M9 PR1 은 그 고정물을 쓰고 conftest 를 고치지 않는다. 기존 `tests/test_setup.py` 의 `Fake` 에 `search` 대역을 넣는 한 줄도 M8 PR1 의 것이다. `World.search` 를 더하는 쪽이 M8 이기 때문이다.
+9. 시험이 LAN 에 묻지 않게 한다(F41). `tests/conftest.py` 의 autouse 고정물과 그것을 끄는 마커는 M8 PR1 이 만든다(약속 C). 이 고정물은 `remote_ci_monitor.mdns._querier_socket` 을 `OSError(errno.ENETUNREACH)` 를 내는 것으로 바꾼다. 이름은 M8 명세가 정한다. 이 명세는 1~3판이 쓴 이름 `_no_lan_query` 와 `allow_lan_query` 를 권한다. M9 PR1 은 그 고정물을 쓰고 conftest 를 고치지 않는다. 기존 `tests/test_setup.py` 의 `Fake` 에 `search` 대역을 넣는 한 줄도 M8 PR1 의 것이다. `World.search` 를 더하는 쪽이 M8 이기 때문이다. 진짜 `World` 로 역할 없는 setup 을 타는 시험 `tests/test_setup_cli.py:382-388` 은 PR1 뒤에 막힘 길을 탄다(F41, r3-b #3). 그래서 PR1 이 그 파일의 도우미 `bare_rcm`(`:361-371`)에 `monkeypatch.setattr("remote_ci_monitor.setup.SEARCH_RETRY_SECONDS", 0.0)` 한 줄을 더한다. 답 순서 「y · client · 주소」는 막힘 뒤의 역할 질문에도 그대로 맞고 진짜 잠은 없어진다. 시험의 기대는 바꾸지 않는다.
 
 10. 버린 안은 셋이다.
 
@@ -417,7 +423,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 
 옛 메인의 알림이 본선이다. mDNS 는 알림을 놓친 짝지은 Python 기기를 위한 대비다. 4판에서 알림은 30초 유예로 끝나지 않는다. 옛 주소의 은퇴 모드가 알림을 계속 준다(§4.6 ⑧).
 
-1. 알림. A 쪽은 PR3 이 만들고 받는 쪽은 PR2 가 만든다. A 는 `sealed` 부터 heartbeat 응답에 `handover: {id, state: "sealed", to_url}` 을 싣는다(F52 · F76). 은퇴(§4.6 의 ①)한 뒤 30초 유예 동안에는 대상의 heartbeat 에만 200 으로 답하고 거기에 `retired_proof` 를 싣는다. 은퇴 모드에서는 대상의 `confirm` 에만 답한다. 그 밖의 `/worker/*` 요청과 API 요청에는 유예 동안에도 은퇴 모드 내내도 아래 503 으로 답한다.
+1. 알림. A 쪽은 PR3 이 만들고 받는 쪽은 PR2 가 만든다. A 는 `sealed` 부터 heartbeat 응답에 `handover: {id, state: "sealed", to_url}` 을 싣는다(F52 · F76). 은퇴(§4.6 의 ①)한 뒤 30초 유예 동안에는 대상의 heartbeat 에만 200 으로 답하고 거기에 `retired_proof` 를 싣는다. 은퇴 모드에서는 대상의 `confirm` 에만 답한다. 그 밖의 요청은 관문 표의 `retired` 칸과 「은퇴 모드」 칸을 그대로 따른다. 거의 모두 아래 503 이다. 예외는 유예 중의 `GET /api/health` 와 `GET /api/handover`, 은퇴 모드의 웹 경로 GET 안내 쪽이고 표에만 적는다. 4판의 이 문장은 「API 요청은 모두 503」으로 읽혀서 표와 어긋났다(r3-a #8).
 
    ```json
    {"code": "handed_over", "to_url": "<B>"}
@@ -427,7 +433,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 
 2. 받는 쪽의 규칙. Python 워커, 클라이언트, `rcm wait` 가 같은 규칙을 쓴다. 판정은 `client.py` 의 새 함수 `moved_target(body) -> str | None` 이 한다.
 
-   - 어느 요청이든 503 `handed_over` 에 `to_url` 이 있으면 옮긴다. 등록, heartbeat, claim, 보고, 프로토콜 확인, whoami, `rcm run`, `rcm wait` 가 모두 그렇다. heartbeat 응답의 `handover.state` 가 `"sealed"` 일 때의 `to_url` 은 기억만 한다. 아직 A 가 메인이기 때문이다. 대상이 아닌 워커가 `retired` 상태의 heartbeat 200 을 받는 일은 없다(관문 표). 3판의 HO84 와 HO92 는 그런 응답을 가정했다(r2-a #5).
+   - 어느 요청이든 503 `handed_over` 에 `to_url` 이 있으면 옮긴다. 등록, heartbeat, claim, 보고, 프로토콜 확인, whoami, `rcm run`, `rcm wait` 가 모두 그렇다. M10 의 `rcm leave` 와 끊기 알리미도 같은 규칙으로 따라간다. heartbeat 응답의 `handover.state` 가 `"sealed"` 일 때의 `to_url` 은 기억만 한다. 아직 A 가 메인이기 때문이다. 대상이 아닌 워커가 `retired` 상태의 heartbeat 200 을 받는 일은 없다(관문 표). 3판의 HO84 와 HO92 는 그런 응답을 가정했다(r2-a #5).
    - 짝지은 기기는 `to_url` 에 hello 를 보내 같은 신원을 증명받아야 옮긴다. 결정 310 과 같은 검사이고 후보는 하나다. 증명받지 못하면 옮기지 않고 그 주소에 토큰을 보내지 않는다(HO86). 증명받지 못했는데 A 가 503 `handed_over` 만 주면 5초마다 다시 증명해 본다. B 가 아직 대기라서 hello 의 답이 늦을 수 있다. 대기 B 도 hello 에는 답한다(관문 표).
    - 짝짓지 않은 기기는 A 의 알림을 믿고 옮긴다. mDNS 는 쓰지 않는다(HO35). 이 위험은 §9 에 적었다.
    - 옮기면 `server-moved.json` 을 쓴다. 내용은 `{v: 1, from, to, pair_id | null, at}` 이다. 0600 으로 쓰고 임시 파일, `fsync`, `os.replace` 의 순서를 따른다. 워커는 `<worker data_dir>/server-moved.json` 에 쓰고 클라이언트는 `client.toml` 옆의 `<config dir>/server-moved.json` 에 쓴다. 설정 파일의 바이트는 그대로다.
@@ -500,10 +506,10 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 
 ### 4.3 옛 메인 A 쪽의 교체(결정 586 · 587 · 588 · 589, PR3)
 
-교체 상태는 `server_state` 표의 키 `handover` 에 JSON 하나로 둔다. DB 판은 그대로다. 진행(바이트)은 메모리에만 둔다. 4판은 키 `db_served_at` 을 더했다. A 는 봉인한 DB 를 처음 내주기 직전에 이 키를 쓴다. 리스의 뜻이 이 키를 경계로 바뀐다(6).
+교체 상태는 `server_state` 표의 키 `handover` 에 JSON 하나로 둔다. DB 판은 그대로다. 진행(바이트)은 메모리에만 둔다. 4판은 키 `db_served_at` 을 더했다. A 는 봉인한 DB 를 처음 내주기 직전에 이 키를 쓴다. 리스의 뜻이 이 키를 경계로 바뀐다(6). 5판은 키 `target_unreachable` 을 더했다. 값은 bool 이고 처음에는 `false` 다. A 가 confirm 을 받고 `to_url` 에 닿지 못하면 `true` 로 쓰고 닿으면 은퇴한다(12). 행을 쓰는 모든 곳은 `BEGIN IMMEDIATE` 트랜잭션 하나 안에서 지금 행을 읽고 조건을 본 뒤에 쓴다. 리스, `db_served_at`, 취소, 봉인, 은퇴가 모두 그렇다. 그래서 리스 만료 취소와 `db_served_at` 쓰기가 같은 규칙으로 서로를 막는다(r3-a #6).
 
 ```
-{v: 2, kind: "handover", id, state, target_name, target_pair_id, to_url, started_at, by, lease_until, offer_until, db_served_at, prior_paused, retire_hash, self_token_name, preflight}
+{v: 2, kind: "handover", id, state, target_name, target_pair_id, to_url, started_at, by, lease_until, offer_until, db_served_at, target_unreachable, prior_paused, retire_hash, self_token_name, preflight}
 ```
 
 상태는 아래와 같이 바뀐다.
@@ -524,11 +530,13 @@ sealed 에서: db_served_at 전에는 리스 만료 = 취소. db_served_at 뒤�
 
 3. `handover: {id, state: "offered", role: "target", seen_addr}` 은 대상의 heartbeat 응답에만 싣는다. 다른 워커에는 `sealed` 전까지 싣지 않는다.
 
-4. 대상의 점검 답은 `POST /worker/handover/answer` 로 받는다. 대상 워커 토큰만 받고 다른 토큰에는 403 `handover_not_target` 으로 답한다. 본문은 아래와 같다.
+4. 대상의 점검 답은 `POST /worker/handover/answer` 로 받는다. 대상 워커 토큰만 받는다. 대상이 아닌 워커 토큰에는 403 `handover_not_target` 으로 답한다. client 토큰과 admin 토큰은 기존 규칙대로 403 `worker token required` 다(F84). 본문은 아래와 같다.
 
    ```
-   {id, ready: bool, code, to_url, dh_b, missing: [{preset | notify | probe | public_url, name, path}], free_bytes, need_bytes}
+   {id, ready: bool, code, to_url, dh_b, missing: [{kind, name, path}], free_bytes, need_bytes}
    ```
+
+   `missing` 의 모양은 이 하나다(r3-a #9). `kind` 는 `preset` · `notify` · `probe` · `public_url` 가운데 하나다. `name` 은 프리셋, 알림, 프로브의 이름이고 `public_url` 이면 `null` 이다. `path` 는 B 에 없는 절대 경로이고 `public_url` 이면 A 의 `public_url` 값이다.
 
    `ready: false` 면 A 는 상태를 지우고 결과를 `last` 로 남긴다. `GET /api/handover` 의 `last: {id, outcome: "refused", code, …}` 가 그것이다. 점검이 쓰는 자료는 `GET /worker/handover/plan?id=` 가 준다. `scheduled_soon` 은 1시간 안에 시작할 예약 잡의 수다(F74).
 
@@ -541,7 +549,7 @@ sealed 에서: db_served_at 전에는 리스 만료 = 취소. db_served_at 뒤�
 6. 리스. 대상의 heartbeat 가 `handover: {id, phase, done_bytes, total_bytes}` 를 실을 때마다 `lease_until = now + 120s` 로 늘린다(F53). `offered` 에서는 `offer_until` 도 본다. 4판에서 리스 만료의 뜻은 `db_served_at` 을 경계로 둘로 나뉜다(r2-a #2 · #7).
 
    - `db_served_at` 이 없을 때는 리스 만료가 취소와 같다. `offered`, `copying`, `draining`, 그리고 봉인한 DB 를 아직 내주지 않은 `sealed` 가 여기에 든다. 이때 B 에는 DB 도 키도 없다. 그래서 되돌려도 메인이 둘이 될 수 없다.
-   - `db_served_at` 뒤에는 리스가 끝나도 A 가 `sealed` 그대로 남는다. 새 잡은 받지 않는다. 이때 B 는 DB 와 상자를 가졌거나 가지는 중이다. A 가 스스로 메인으로 돌아가면 B 가 「옛 메인 없이 시작」(H5)으로 메인이 될 때 메인이 둘이 된다(r2-a #2). 그래서 A 는 돌아가지 않고 두 가지를 한다. 첫째로 30초마다 `to_url` 에 토큰 없는 `POST /pair/hello` 를 보낸다. B 가 이 신원을 증명하면 「살아난 B 를 봄」이다. A 는 confirm 을 받은 것과 같이 은퇴한다(§4.6, HO142). 둘째로 대상의 heartbeat 가 120초 넘게 없으면 `GET /api/handover` 와 `/api/status` 에 `target_silent: true` 를 싣는다. 그러면 A 의 띠가 관리자에게 「교체 취소 — <B> 가 답하지 않는다」(H12)를 보인다. 이 상태를 되돌리는 것은 이 버튼뿐이고 버튼은 `DELETE` 를 보낸다.
+   - `db_served_at` 뒤에는 리스가 끝나도 A 가 `sealed` 그대로 남는다. 새 잡은 받지 않는다. 이때 B 는 DB 와 상자를 가졌거나 가지는 중이다. A 가 스스로 메인으로 돌아가면 B 가 「옛 메인 없이 시작」(H5)으로 메인이 될 때 메인이 둘이 된다(r2-a #2). 그래서 A 는 돌아가지 않고 두 가지를 한다. 첫째로 30초마다 `to_url` 에 토큰 없는 `POST /pair/hello` 를 보낸다. B 가 이 신원을 증명하면 「살아난 B 를 봄」이다. A 는 confirm 을 받은 것과 같이 은퇴한다(§4.6, HO142). 둘째로 대상의 heartbeat 가 120초 넘게 없으면 `GET /api/handover` 와 `/api/status` 에 `target_silent: true` 를 싣는다. 그러면 A 의 띠가 관리자에게 「교체 취소 — <B> 가 답하지 않는다」(H12)를 보인다. 5판은 한 가지를 더했다. 행의 `target_unreachable` 이 참이면 띠가 「<B> 에 닿지 않는다 — <B> 의 방화벽이 들어오는 연결을 막고 있을 수 있다」와 같은 「교체 취소」를 보인다(H18). B 의 러너는 A 에 닿는데 A 는 B 의 서버에 닿지 못하는 경우다(12). 이 상태를 되돌리는 것은 「교체 취소」 버튼뿐이고 버튼은 `DELETE` 를 보낸다.
 
 7. 관문(결정 588). 4판은 관문을 표 하나로 정하고 이 표를 정본으로 삼는다(r2-a #5). §4.2 1, §4.6 ⑤, §4.8 3 은 이 표를 가리킬 뿐이다. 503 은 `/worker/*` 에만 쓰고 409 는 API 에만 쓴다. 예외는 교체 라우트(`/worker/handover/*`)가 스스로 거절할 때다. 그 라우트는 러너만 부르고 러너는 409 를 코드로 읽는다(아래 10 · 12).
 
@@ -567,27 +575,33 @@ sealed 에서: db_served_at 전에는 리스 만료 = 취소. db_served_at 뒤�
 
    ②~④ 가 실패하면(ENOSPC 등) 상태와 자기 토큰 행을 지우고 `prior_paused` 를 되돌리고 폴더를 지운다. 그러면 A 는 그대로 메인이다(HO49). ②~④ 사이에 A 가 꺼지면 다시 켤 때 `self-worker.json` 이 없다. 그래서 같은 취소를 한다(HO144, §4.6 재시작 갈래 표의 A-2).
 
-9. `DELETE /api/handover?id=`(admin)는 `retired` 전의 어느 상태에서든 교체를 취소한다. 같은 트랜잭션에서 행을 지우고 `prior_paused` 를 되돌린다. 자기 토큰 행이 있으면 그것도 같은 트랜잭션에서 지운다. `retire.secret`, `dh.secret`, `handover/<id>/` 도 지운다. 대상은 다음 heartbeat 에 `handover` 가 없는 것을 보고 되돌림을 한다(§4.5). 상태가 `retired` 면 409 `handover_retired` 다. `db_served_at` 뒤에는 화면이 이 취소 버튼을 `target_silent` 일 때만 보이고 확인 대화상자를 거치게 한다(H12).
+9. `DELETE /api/handover?id=`(admin)는 `retired` 전의 어느 상태에서든 교체를 취소한다. 같은 트랜잭션에서 행을 지우고 `prior_paused` 를 되돌린다. 자기 토큰 행이 있으면 그것도 같은 트랜잭션에서 지운다. `retire.secret`, `dh.secret`, `handover/<id>/` 도 지운다. 대상은 다음 heartbeat 에 `handover` 가 없는 것을 보고 되돌림을 한다(§4.5). 상태가 `retired` 면 409 `handover_retired` 다. `db_served_at` 뒤에는 화면이 이 취소 버튼을 `target_silent` 나 `target_unreachable` 일 때만 보이고 확인 대화상자를 거치게 한다(H12 · H18).
 
 10. 대상의 받기 라우트는 다섯이고 대상 워커 토큰만 받는다.
 
     - `GET /worker/handover/files?id=&phase=copy|final`: `[{path, size, mtime_ns}]` 을 준다. 목록의 규칙은 §4.4 2 에 있다. `SEALED_DATA_PATHS` 는 이 목록에 들어가지 않는다.
     - `GET /worker/handover/file?id=&path=`: 그 목록에 있는 경로만 준다. 아니면 404 다. 경로 조작을 막으려는 것이다. `pair.key` 와 `ssh/…` 도 404 다.
     - `GET /worker/handover/sum?id=&path=`: A 가 보내면서 잰 sha256 을 준다.
-    - `GET /worker/handover/db?id=`: `sealed` 에서만 답한다. 그 전이면 409 `handover_not_sealed` 다. A 는 응답 직전에 `db_served_at` 을 쓴다. 사본과 sha256 을 준다.
+    - `GET /worker/handover/db?id=`: `sealed` 에서만 답한다. 그 전이면 409 `handover_not_sealed` 다. A 는 응답 직전에 `BEGIN IMMEDIATE` 트랜잭션 하나에서 행이 `sealed` 이고 같은 id 인지 확인하고 `db_served_at` 을 쓴다. 커밋한 뒤에만 바이트를 보낸다. 리스 만료 취소도 같은 트랜잭션 규칙으로 `db_served_at` 이 없을 때만 행을 지운다. 그래서 둘 가운데 먼저 커밋한 쪽만 일어난다. 취소가 먼저면 이 요청은 409 `no_handover` 를 받고 쓰기가 먼저면 취소가 일어나지 않는다(r3-a #6). 사본과 sha256 을 준다.
     - `GET /worker/handover/boxes?id=`: `sealed` 에서만 답한다. 아니면 409 `handover_not_sealed` 다. §4.4 의 상자들을 준다.
 
 11. 대상의 끊기(약속 H, M10 의 LV118). 새 함수 `HandoverMixin.handover_cancel_for_leave(name: str) -> bool` 을 둔다. 행의 `target_name` 이 `name` 과 같고 상태가 `offered` 나 `copying` 이면 `DELETE` 와 같이 취소한다. `last.code = "target_left"` 를 남기고 참을 돌려준다. 그 밖이면 행을 그대로 두고 거짓을 돌려준다. M10 의 `POST /worker/leave` 와 `POST /api/devices/leave` 는 처리 앞에서 이 함수를 부른다. 머지 순서는 §5 에 있다. M10 PR1 이 먼저 머지되면 M9 PR3 이 그 두 라우트 앞에 한 줄씩 넣는다. `draining` 부터는 관문 표대로 막힌다. `/worker/leave` 는 503 `handing_over` 이고 `POST /api/devices/leave` 는 409 `handing_over` 다. 끊는 중인 토큰에 거는 M10 의 관문은 `/worker/handover/*` 를 막지 않는다. 취소가 먼저라서 그 라우트에 닿을 일이 없다.
 
-12. `POST /worker/handover/confirm`(대상 워커 토큰)의 본문은 `{id, proof}` 다. `proof` 는 `pair_mac(pair_key, "rcm-handover-confirm-v1", id, to_url)` 이고 B 가 `key_box` 를 열었다는 증명이다. 증명이 틀리면 403 `handover_bad_proof` 다(HO153). 상태가 없거나 id 가 다르면 409 `no_handover` 다. 맞으면 §4.6 의 은퇴로 넘어간다. 이 403 은 A 의 confirm 라우트에서만 난다. B 의 대기는 증명을 파일로 받으므로 HTTP 오류가 없다. 3판 §4.6 의 「403(HO53)」은 틀렸다(r2-a #5).
+12. `POST /worker/handover/confirm`(대상 워커 토큰)의 본문은 `{id, proof}` 다. `proof` 는 `pair_mac(pair_key, "rcm-handover-confirm-v1", id, to_url)` 이고 B 가 `key_box` 를 열었다는 증명이다. 증명이 틀리면 403 `handover_bad_proof` 다(HO153). 상태가 없거나 id 가 다르면 409 `no_handover` 다.
+
+    증명이 맞으면 A 는 닿음 확인을 한다(5판, r3-b #5). `to_url` 에 토큰 없는 `POST /pair/hello` 를 보낸다. 자기 `pair_id` 하나를 싣고 시한은 5초다. 대기 중인 B 도 hello 에 답한다(관문 표). B 가 이 신원을 증명하면 `target_unreachable` 을 `false` 로 두고 §4.6 의 은퇴로 넘어간다. 연결 실패, 시한, 증명 실패면 은퇴하지 않는다. 같은 트랜잭션에서 `target_unreachable = true` 를 쓴 뒤 409 `{"code": "handover_target_unreachable", "to_url"}` 로 답한다(HO169). B 의 러너는 5초마다 같은 confirm 을 다시 보낸다(§4.6 재시작 갈래 표의 R-10). B 의 방화벽이 풀리면(H18) 다음 confirm 에서 은퇴한다.
+
+    닿음 확인을 두는 까닭은 이렇다. confirm 은 B 에서 A 로 가는 요청이라서 B 의 서버에 들어오는 연결이 막혀 있어도 성공한다. 확인 없이 은퇴하면 모든 기기가 아무도 닿지 못하는 새 메인으로 옮겨 가서 「메인 없음」이 된다(F88). 4판의 「살아난 B 를 봄」(§4.6)은 이미 같은 hello 로 은퇴한다. 그래서 두 길이 같은 증거를 쓴다.
+
+    위의 403 은 A 의 confirm 라우트에서만 난다. B 의 대기는 증명을 파일로 받으므로 HTTP 오류가 없다. 3판 §4.6 의 「403(HO53)」은 틀렸다(r2-a #5).
 
 13. `GET /api/handover`(admin)는 아래를 돌려준다.
 
     ```
-    {handover: {id, kind, state, target, to_url, phase, done_bytes, total_bytes, running, uploading, bundles_busy, preflight, lease_until, target_silent} | null, last}
+    {handover: {id, kind, state, target, to_url, phase, done_bytes, total_bytes, running, uploading, bundles_busy, preflight, lease_until, target_silent, target_unreachable} | null, last}
     ```
 
-    `/api/health` 에는 키 `handover: {state, id} | null` 을 더한다. `/api/status` 에는 누구나 읽는 요약인 키 `handover` 를 더한다. 값은 `{state, target, to_url, phase, done_bytes, total_bytes, target_silent}` 이거나 `null` 이고 비밀은 없다.
+    `/api/health` 에는 키 `handover: {state, id} | null` 을 더한다. 같은 신원의 새 메인이 이 키로 「아직 봉인 상태인 옛 메인」을 알아본다(§4.8 4). `/api/status` 에는 누구나 읽는 요약인 최상위 키 `handover` 를 더한다. 값은 `{state, target, to_url, phase, done_bytes, total_bytes, target_silent, target_unreachable}` 이거나 `null` 이고 비밀은 없다. 이 키는 늘 싣고 교체가 없으면 `null` 이다(F81). `server.paused` 는 `{by, at, reason}` 이고 사람이 건 정지는 `reason: null` 이다(F73 · F81).
 
 14. `rcm token` 은 서버를 거치지 않고 DB 를 직접 연다(F30). 그래서 `handed-over.json` 이 있거나 `handover` 행이 `draining` · `sealed` · `pending` 이면 종료 2 로 끝난다(HO60).
 
@@ -603,7 +617,7 @@ sealed 에서: db_served_at 전에는 리스 만료 = 취소. db_served_at 뒤�
 
 **먼저 복사하고 멈춘 뒤에는 차이만.** `copying` 에서 B 는 `phase=copy` 목록의 파일을 받는다. 그동안 A 는 평소처럼 일한다. `sealed` 뒤에는 `phase=final` 목록과 견주어 `(size, mtime_ns)` 가 바뀐 파일과 새 파일만 다시 받는다. 없어진 파일은 받은 자리에서 지운다. B 는 파일마다 받으면서 sha256 을 재고 `/worker/handover/sum` 이 주는 A 의 값과 견준다. A 는 보내면서 재므로 파일을 다시 읽지 않는다. 진행은 heartbeat 의 `done_bytes/total_bytes` 에 실려 A 의 `GET /api/handover` 로 가고 웹의 진행 막대에 보인다.
 
-**상자 키.** 4판에서 더했다(r2-a #6, F71). K 는 대상 기기의 `pair_secret` 이고 짝짓기 교환 때 평문으로 오갔다. K 만으로 상자를 열 수 있으면 그 교환을 엿본 사람이 `pair.key` 를 얻는다. 그래서 이번 교체만의 키 교환값을 섞는다. 군은 RFC 3526 의 2048비트 MODP 군이고 생성원은 2 다. `core/handover.py` 의 상수 `MODP_2048` 에 둔다. A 는 `POST /api/handover` 때 비밀 지수 `a = secrets.randbits(256)` 을 만들어 `<data_dir>/handover/<id>/dh.secret`(0600)에 둔다. R 과 마찬가지로 DB 밖이다. 공개값 `dh_a = pow(2, a, p)` 는 `plan` 에 싣는다. B 는 점검 때 `b` 를 만들어 러너의 메모리와 `<worker data_dir>/handover-run.json`(0600)에 둔다. 이 파일은 교체가 끝나면 지운다. B 의 공개값 `dh_b` 는 점검 답에 싣는다. 받은 공개값이 `2 ≤ x ≤ p − 2` 가 아니면 거절한다. A 는 409 `handover_bad_target` 으로 답하고 B 는 `runner_box_tag` 로 되돌림을 한다. 공유값과 상자 키는 아래와 같다.
+**상자 키.** 4판에서 더했다(r2-a #6, F71). K 는 대상 기기의 `pair_secret` 이고 짝짓기 교환 때 평문으로 오갔다. K 만으로 상자를 열 수 있으면 그 교환을 엿본 사람이 `pair.key` 를 얻는다. 그래서 이번 교체만의 키 교환값을 섞는다. 군은 RFC 3526 의 2048비트 MODP 군이고 생성원은 2 다. `core/handover.py` 의 상수 `MODP_2048` 에 둔다. A 는 `POST /api/handover` 때 비밀 지수 `a = secrets.randbits(256)` 을 만들어 `<data_dir>/handover/<id>/dh.secret`(0600)에 둔다. R 과 마찬가지로 DB 밖이다. 공개값 `dh_a = pow(2, a, p)` 는 `plan` 에 싣는다. B 는 점검 때 `b` 를 만들어 러너의 메모리와 `<worker data_dir>/handover-run.json`(0600)의 `dh_b_secret` 에 둔다. 러너는 `place` 의 ⑤(상자의 내용을 자리에 놓는 단계)가 끝나 `step` 을 `services` 로 고쳐 쓸 때 같은 쓰기에서 `dh_b_secret` 을 지운다. 그 뒤로는 상자를 다시 열 일이 없다. 4판은 「교체가 끝나면 지운다」고 적었다. 그런데 성공하는 길에서는 live ③ 이 러너를 끝내서 지울 차례가 오지 않았다(r3-a #7). 그래서 HO13 의 센티널에 `dh_b_secret` 을 더했다. B 의 공개값 `dh_b` 는 점검 답에 싣는다. 받은 공개값이 `2 ≤ x ≤ p − 2` 가 아니면 거절한다. A 는 409 `handover_bad_target` 으로 답하고 B 는 `runner_box_tag` 로 되돌림을 한다. 공유값과 상자 키는 아래와 같다.
 
 ```
 z = pow(dh_b, a, p) = pow(dh_a, b, p)
@@ -620,7 +634,7 @@ K_box = HMAC-SHA256(K, enc("rcm-handover-box-key-v1", id, z_hex))
 
 `open_box` 는 꼬리표를 `same_mac` 으로 먼저 본다. 틀리면 평문을 돌려주지 않고 예외를 낸다(HO45). `nonce` 는 상자마다 16바이트 난수다. 순수 함수는 `nonce` 를 인자로 받는다(결정 311 의 순수 계층 규칙). 상자에는 작은 파일만 담는다. 키, 설정, 비밀, `ssh/` 다. 큰 파일은 평문 LAN 으로 간다. 오늘의 산출물 내려받기와 같다.
 
-**B 의 `server.toml` 다시 쓰기.** `bind = "0.0.0.0"`, `advertise = true` 로 쓴다. `port` 는 B 가 고른 포트, `data_dir` 은 B 의 자리, `lanes` 는 B 워커의 `lanes` 다. `shelf_dir` 와 `worker_binaries_dir` 는 위의 3 과 4 를 따른다. `public_url` 은 호스트가 A 의 주소나 A 의 호스트 이름이면 B 의 `to_url` 로 바꾼다. 아니면 지우고 점검 답의 `missing` 에 `{kind: "public_url"}` 로 적는다(R12). include 는 B 의 `<config dir>/included/<원래 이름>` 에 두고 경로를 고친다. `[[repos]]` 의 `token_file` 은 B 의 `<config dir>/repo-tokens/<repo>.token`(0600)에 두고 경로를 고친다.
+**B 의 `server.toml` 다시 쓰기.** `bind = "0.0.0.0"`, `advertise = true` 로 쓴다. `port` 는 B 가 고른 포트, `data_dir` 은 B 의 자리, `lanes` 는 B 워커의 `lanes` 다. `shelf_dir` 와 `worker_binaries_dir` 는 위의 3 과 4 를 따른다. `public_url` 은 호스트가 A 의 주소나 A 의 호스트 이름이면 B 의 `to_url` 로 바꾼다. 아니면 지우고 점검 답의 `missing` 에 `{kind: "public_url", name: null, path: <A 의 public_url>}` 로 적는다(R12). 모양은 §4.3 4 의 하나를 따른다. include 는 B 의 `<config dir>/included/<원래 이름>` 에 두고 경로를 고친다. `[[repos]]` 의 `token_file` 은 B 의 `<config dir>/repo-tokens/<repo>.token`(0600)에 두고 경로를 고친다.
 
 **옮길 수 없는 것은 시작 전에 화면에(R22 · H9).** 프리셋의 argv[0], `[[notify]]` 의 argv, `[[probes]]` 의 argv 가 절대 경로이고 위의 자리(data_dir · 설정 폴더 · 보관함 · 워커 바이너리) 밖이면 B 가 그 경로를 직접 본다. 없으면 점검 답의 `missing` 에 넣는다. 교체는 막지 않는다. 화면이 「이 프리셋은 새 메인에서 돌 수 없다」로 보이고 사람이 「바꾸기 시작」을 누를지 정한다.
 
@@ -656,7 +670,7 @@ K_box = HMAC-SHA256(K, enc("rcm-handover-box-key-v1", id, z_hex))
 
    포트는 A 의 `port` 가 B 에서 비어 있으면 그것을 쓴다. 아니면 8787 부터 빈 포트를 고른다. 그래서 `to_url = http://<A 가 본 B 의 LAN 주소>:<port>` 다. B 는 A 가 heartbeat 응답에 실어 준 `seen_addr` 를 쓴다. 결정 404 를 지키면서 B 의 주소를 아는 길이다.
 
-   이 기기가 예전에 은퇴한 메인일 수 있다. 자기 서버 설정의 data_dir 에 `handed-over.json` 이 있고 그 서버 서비스가 은퇴 모드로 도는 경우다(§4.6 ⑧). 이때 그 서비스는 「다른 서비스의 자리」가 아니라 이 교체가 바꿀 자리다. `services` 단계가 M8 의 `install.remove_service` 로 그 서비스를 먼저 내리고 그 포트를 그대로 쓴다(HO159). 옛 `server.toml` 과 data_dir 은 R19 대로 옮겨 둔다.
+   이 기기가 예전에 은퇴한 메인일 수 있다. 자기 서버 설정의 data_dir 에 `handed-over.json` 이 있고 그 서버 서비스가 은퇴 모드로 도는 경우다(§4.6 ⑧). 이때 그 서비스는 「다른 서비스의 자리」가 아니라 이 교체가 바꿀 자리다. `services` 단계가 M8 의 `install.remove_service(label, manager=…)` 로 그 서비스를 먼저 내리고 그 포트를 그대로 쓴다(HO159). `from_inside` 는 거짓이다. 러너는 워커 서비스 안에 있고 내리는 것은 서버 서비스이기 때문이다. 옛 `server.toml` 과 data_dir 은 `place` 의 ② 가 옮겨 둔다. ⑦ 정리 뒤라서 `rcm.sqlite3` 는 없고 `server.toml` 과 `handed-over.json` 만 남아 있다. 5판이 ② 의 조건을 고친 까닭이다(HO173).
 
    `missing` 목록은 §4.4 대로 만든다. 키 교환의 `b` 를 만들고 `dh_b` 를 구한다(§4.4). 답은 `POST /worker/handover/answer` 로 보낸다.
 
@@ -667,22 +681,28 @@ K_box = HMAC-SHA256(K, enc("rcm-handover-box-key-v1", id, z_hex))
 5. `place`. 순서는 2판 그대로다(r1-a #4).
 
    - ① `<B data_dir>/handover-in.json` 을 먼저 쓴다. 내용은 `{id, from_url, prior_paused, retire_hash, self_token_name, worker_service, confirm_sent: false, retired_proof: null, old_main_last_seen, live: false}` 다. 0600 으로 쓰고 임시 파일, `fsync`, `os.replace` 의 순서를 따른다.
-   - ② B 에 `server.toml` 과 `rcm.sqlite3` 가 이미 있으면 `<config dir>/handover-replaced-<id>/` 와 `<data_dir>.before-<id>` 로 옮겨 둔다(R19).
+   - ② B 에 서버의 흔적이 하나라도 있으면 옮겨 둔다(R19). 흔적은 서버 설정 자리의 `server.toml`, 서버 data_dir 의 `rcm.sqlite3` 와 `handed-over.json` 가운데 어느 하나다. `server.toml` 은 `<config dir>/handover-replaced-<id>/` 로 옮기고 서버 data_dir 은 통째로 `<data_dir>.before-<id>` 로 옮긴다. 4판의 조건은 「`server.toml` 과 `rcm.sqlite3` 가 있으면」이었다. 이 조건은 ⑦ 정리로 DB 가 지워져 `server.toml` 과 `handed-over.json` 만 남은 옛 메인을 놓쳤다. 그래서 새 `rcm serve` 가 남은 `handed-over.json` 을 보고 은퇴 모드로 떴다(r3-a #3, HO173).
    - ③ 받은 DB 와 파일을 자리로 옮긴다.
    - ④ `pair.key` 를 F19 의 순서로 쓴다.
    - ⑤ 상자의 `ssh/`, 비밀, 자격, 설정을 놓는다.
 
    하위 단계가 끝날 때마다 `handover-run.json` 의 `place_done` 에 그 번호를 더한다. 다시 시작하면 `place_done` 에 없는 첫 하위 단계부터 한다. ② 는 `place_done` 에 있으면 다시 하지 않는다. 다시 하면 방금 놓은 파일을 「이미 있던 것」으로 보고 옮겨 버리기 때문이다. ③~⑤ 는 덮어써도 결과가 같다.
 
-6. `services`. M8 PR3 의 `install.register_service(...)` 로 B 의 서버 서비스를 설치하고 시작한다. 이미 있으면 시작만 한다. B 의 워커 서비스는 아직 내리지 않는다. 러너가 그 안에 있기 때문이다. 워커 서비스는 B 의 서버가 live 가 된 뒤에 서버가 내린다(§4.6).
+6. `services`. M8 PR3 의 `install.register_service(service_file, label=<서버 라벨>, manager=<manager_of(sys.platform)>)` 로 B 의 서버 서비스를 설치하고 시작한다(M8 §4.10). 이미 있으면 시작만 한다. 서비스 파일의 바이트는 지금의 setup 이 쓰는 함수 `setup._render_service`(`setup.py:1870-1892`)로 만든다. 이 함수는 서버면 `core.server_plist` 와 `core.server_unit` 을 쓰고 워커면 `cli.worker_plist` 와 `core.worker_unit` 을 쓴다. 라벨은 `core.default_label(role)`(`core/setup.py:125`)이다. A 의 ⑥ 과 합치기의 워커 서비스도 같은 함수로 만든다. B 의 워커 서비스는 아직 내리지 않는다. 러너가 그 안에 있기 때문이다. 워커 서비스는 B 의 서버가 live 가 된 뒤에 서버가 내린다(§4.6).
 
 7. `wait_pending`. B 의 `/api/health` 가 `handover.state == "pending"` 으로 답할 때까지 최대 60초를 기다린다. 그렇게 답하지 않으면 되돌림을 한다(HO50).
 
-8. `commit`. `handover-in.json` 에 `confirm_sent: true` 를 먼저 쓰고 `POST /worker/handover/confirm` 을 보낸다. 답의 `retired_proof` 를 `handover-in.json` 에 쓴다. 그러면 B 의 서버가 스스로 live 가 된다(§4.6). 답이 409 `no_handover` 면 되돌림을 한다. 답이 없으면 같은 confirm 을 다시 보낸다. A 는 유예 중에도 은퇴 모드에서도 같은 답을 준다(관문 표).
+8. `commit`. `handover-in.json` 에 `confirm_sent: true` 를 먼저 쓰고 `POST /worker/handover/confirm` 을 보낸다. 답의 `retired_proof` 를 `handover-in.json` 에 쓴다. 그러면 B 의 서버가 스스로 live 가 된다(§4.6). 답이 409 `no_handover` 면 되돌림을 한다. 답이 409 `handover_target_unreachable` 이면 되돌리지 않고 5초마다 같은 confirm 을 다시 보낸다(HO178). 그동안 1분에 한 줄씩 아래 로그를 남긴다.
+
+   ```
+   the old coordinator cannot reach this machine at <to_url> — waiting (a firewall may block incoming connections)
+   ```
+
+   답이 없으면 같은 confirm 을 다시 보낸다. A 는 유예 중에도 은퇴 모드에서도 같은 답을 준다(관문 표).
 
 9. 되돌림. 한 곳에 정의한다. 이 절에서 「되돌림」이라고 적은 곳에서는 아래를 차례로 한다.
 
-   - ① B 의 서버 서비스가 있으면 `install.remove_service` 로 내린다.
+   - ① B 의 서버 서비스가 있으면 `install.remove_service(label, manager=…)` 로 내린다. `from_inside` 는 거짓이다.
    - ② `data_dir` 를 `<data_dir>.failed-<id>` 로 옮긴다.
    - ③ 이 러너가 쓴 설정을 `<config dir>/handover-failed-<id>/` 로 옮긴다.
    - ④ 5 의 ②에서 옮겨 둔 것을 제자리로 되돌린다.
@@ -744,12 +764,20 @@ K_box = HMAC-SHA256(K, enc("rcm-handover-box-key-v1", id, z_hex))
 
 **둘째 증거.** 3판에서 더했다. 봉인 때 만든 A 의 자기 워커 토큰(`self_token_name`)은 DB 사본에 sha256 행으로만 있다. 원문은 A 의 `self-worker.json` 에만 있고 A 는 은퇴한 뒤에만 그 토큰으로 워커를 띄운다. 그래서 대기 B 에 그 토큰으로 온 `/worker/*` 요청이 인증을 통과하면 「A 가 은퇴했다」는 증거다. B 는 그 요청을 보고 live 가 된다. 그 요청에는 503 `handing_over` 로 답한다. 워커는 5초 뒤에 다시 와서 통과한다(§4.3 7 의 관문 표, §4.2 9).
 
-**B 의 대기.** `serve()` 는 DB 를 연 뒤 App 으로 넘어가기 전에 `<data_dir>/handover-in.json` 을 본다. 4판의 갈래는 다섯이고 재시작 갈래 표의 S 줄과 같다. 3판에서는 「그 밖이면 종료 2」가 파일은 `live: true` 인데 행은 `pending` 인 경우까지 삼켰다(r2-a #3 · r2-b #4).
+**`serve()` 의 순서.** 5판에서 한 줄로 정했다(r3-a #1, F21).
 
-- S-1: 파일이 있고 id 가 같고 행이 `sealed` 다. 처음 시작한 것이다. 행을 `pending` 으로 바꾼다.
+```
+⓪ handed-over.json → ① 포트 → ② DB → ③ handover-in.json 판정 → ④ pair.key → ⑤ identity → ⑥ App
+```
+
+⓪ 에서 `handed-over.json` 이 있으면 포트를 잡기 전에 은퇴 길(⑧)로 간다. ③ 은 아래 S-1~S-5 의 판정이다. S-1 에서 행이 `sealed` 에서 `pending` 으로 바뀌는 일과 S-3 · S-4 의 live 끝내기가 모두 ③ 에서 일어난다. ⑤ 는 PR6 의 `identity` 단계이고(§4.8 4) 행이 `pending` 이면 `skipped: pending` 이다. 같은 신원 검사는 늘 ③ 뒤에 돈다. 그래서 처음 시작한 B 는 봉인한 A 를 보고 종료 2 를 내지 않는다(HO171).
+
+**B 의 대기.** `serve()` 는 ③ 에서 `<data_dir>/handover-in.json` 을 본다. 4판의 갈래는 다섯이고 재시작 갈래 표의 S 줄과 같다. 3판에서는 「그 밖이면 종료 2」가 파일은 `live: true` 인데 행은 `pending` 인 경우까지 삼켰다(r2-a #3 · r2-b #4).
+
+- S-1: 파일이 있고 id 가 같고 행이 `sealed` 다. 처음 시작한 것이다. 행을 `pending` 으로 바꾼다. 그 뒤 ⑤ 의 같은 신원 검사는 `skipped: pending` 이다. 봉인한 A 가 광고 중이어도 종료 2 가 아니다(HO171).
 - S-2: 행이 `pending` 이고 파일이 `live: false` 다. 대기로 뜬다.
 - S-3: 행이 `pending` 이고 파일이 `live: true` 다. live 순서의 ② 부터 끝낸다. ① 이 디스크에 있으므로 live 결정은 이미 내려진 것이다(HO147).
-- S-4: 행이 없고 파일이 `live: true` 다. live 순서의 ③ 과 ④ 를 끝낸다. 옛 워커 서비스를 내리는 일은 여러 번 해도 결과가 같다(HO148).
+- S-4: 행이 없고 파일이 `live: true` 다. live 순서의 ③ 과 ④ 를 끝낸다. 옛 워커 서비스를 내리는 일은 여러 번 해도 결과가 같다(HO148). 그 뒤 ⑤ 의 같은 신원 검사가 아직 봉인 상태인 A 를 보면 `handover_done` 으로 알아보고 충돌로 치지 않는다(HO172).
 - S-5: 그 밖이다. 파일의 id 가 DB 의 행과 다르거나, 파일은 `live: false` 인데 행이 없다. 아래 글과 함께 종료 2 로 끝난다. 사람이 파일이나 DB 를 손으로 바꾼 경우에만 나는 갈래다(§7.1 의 Excluded).
 
 ```
@@ -778,40 +806,40 @@ handover <id>: retired_proof does not match — still waiting
 live 가 되는 순서는 아래와 같다. 4판에서 ③ 과 ④ 의 순서를 바꿨다. 3판의 순서로는 파일을 지운 뒤에 꺼지면 옛 워커 서비스를 다시 내릴 근거가 없었다(r2-a #4).
 
 - ① `handover-in.json` 에 `live: true` 를 쓴다.
-- ② 한 트랜잭션으로 행을 지우고 `paused` 를 `prior_paused` 로 되돌린다.
-- ③ B 의 옛 워커 서비스(`worker_service`)를 `install.remove_service(label)` 로 내린다(결정 595). 러너는 그 서비스 안에 있으므로 여기서 끝난다. 여러 번 해도 결과가 같다.
+- ② 한 트랜잭션으로 행을 지우고 `paused` 를 `prior_paused` 로 되돌린다. 같은 트랜잭션에서 `server_state` 키 `handover_done` 에 `{id, from_url, at}` 을 쓴다. 5판에서 더했다. 아직 봉인 상태인 옛 A 를 같은 신원 충돌로 보지 않으려는 것이다(§4.8 4).
+- ③ B 의 옛 워커 서비스(`worker_service`)를 `install.remove_service(label, manager=…)` 로 내린다(결정 595, 약속 O). `from_inside` 는 거짓이다. 부르는 것은 B 의 서버이고 내리는 것은 워커 서비스이기 때문이다. 러너는 그 서비스 안에 있으므로 여기서 끝난다. 여러 번 해도 결과가 같다.
 - ④ 파일을 지운다. 그 뒤 응답기를 시작하고 레인을 깨운다.
 
-**결정 404 를 지키는 법.** B 의 서버는 A 에 묻지 않는다. A 가 살아 있는지는 B 의 워커 안의 러너가 heartbeat 로 알고 파일에 적는다. A 가 B 를 보는 길은 아래의 「살아난 B 를 봄」이다. mDNS 로 찾은 메인이나 `to_url` 에 토큰 없는 hello 하나를 보낼 뿐이다(§1.2).
+**결정 404 를 지키는 법.** B 의 서버는 A 에 묻지 않는다. A 가 살아 있는지는 B 의 워커 안의 러너가 heartbeat 로 알고 파일에 적는다. A 가 B 를 보는 길은 아래의 「살아난 B 를 봄」이다. mDNS 로 찾은 메인이나 `to_url` 에 토큰 없는 hello 하나를 보낼 뿐이다(§1.2). 5판이 더한 토큰 없는 `GET /api/health` 한 번도 hello 로 같은 신원을 증명한 서버에만 보낸다(§4.8 4).
 
 **살아난 B 를 봄.** 4판에서 더했다(r2-a #2). A 가 `sealed` 이고 `db_served_at` 이 있는데 대상의 heartbeat 가 리스(120초) 넘게 없는 경우다. A 는 30초마다 `to_url` 에 `POST /pair/hello` 를 보낸다. 자기 `pair_id` 하나를 싣고 토큰은 싣지 않는다. 대기 B 도 hello 에는 답한다(관문 표). B 가 이 신원으로 증명하면 B 는 `pair.key` 를 가진 것이다. 곧 상자를 열었다는 뜻이고 confirm 의 증명과 같은 사실이다. 그래서 A 는 confirm 을 받은 것과 같이 아래 은퇴의 ①~⑥ 을 한다. `handed-over.json` 에는 `via: "seen_target"` 을 적는다. 그 뒤 A 의 워커가 자기 토큰으로 B 에 붙어 B 를 live 로 만든다. 망이 끊겼다 붙은 경우가 사람 손 없이 풀리는 길이다(HO142).
 
-**A 의 은퇴.** confirm 을 받거나 살아난 B 를 보면 A 는 한 잠금 안에서 아래를 차례로 한다.
+**A 의 은퇴.** confirm 을 받아 닿음 확인을 마치거나(§4.3 12) 살아난 B 를 보면 A 는 한 잠금 안에서 아래를 차례로 한다.
 
 - ① `handed-over.json` 에 `{v: 1, kind: "handover", id, to_url, at, via: "confirm" | "seen_target"}` 을 쓴다. 0600 으로 쓰고 `fsync`, `os.link`, 폴더 `fsync` 의 순서를 따른다. 이것이 커밋 지점이다.
 - ② 행을 `retired` 로 바꾼다.
 - ③ `{state: "retired", retired_proof: R}` 로 답한다. `via` 가 `"seen_target"` 이면 답할 요청이 없다.
 - ④ goodbye 를 보낸다(F34).
 - ⑤ 30초 유예를 둔다. 그동안은 관문 표의 `retired` 칸대로 답한다(§4.3 7).
-- ⑥ 서브가 된다(결정 592). `self-worker.json` 으로 `worker.toml` 을 쓴다. `server` 는 `to_url` 이고 토큰 파일을 둔다. `pair_secret` 은 `derive_pair_secret(pair.key, pair_id)` 이고 `lanes` 는 A 의 `[server] lanes` 이며 `name` 은 자기 토큰의 이름이다. 이미 `worker.toml` 이 있으면 `worker.toml.before-<id>` 로 옮겨 둔다. 다음으로 `<worker data_dir>/retired-server.json` 을 쓴다(§4.5 13). 그다음 M8 PR3 의 `install.register_service(...)` 로 워커 서비스를 설치하고 시작한다. 이미 있으면 시작만 한다. 이 가운데 하나라도 실패하면 `rcm serve` 는 종료 1 로 끝난다. 그러면 서버 서비스가 `rcm serve` 를 다시 띄운다. 다시 뜬 `rcm serve` 는 `handed-over.json` 을 보고 ⑥ 을 다시 한다(HO146, F28). ⑥ 이 끝나면 App 을 닫고 같은 프로세스가 ⑧ 의 은퇴 모드로 넘어간다. 서버 서비스는 끄지도 멈추지도 않는다. 3판의 「서버 서비스 `disable` · 종료 0」을 4판에서 바꾼 것이다.
+- ⑥ 서브가 된다(결정 592). `self-worker.json` 으로 `worker.toml` 을 쓴다. `server` 는 `to_url` 이고 토큰 파일을 둔다. `pair_secret` 은 `derive_pair_secret(pair.key, pair_id)` 이고 `lanes` 는 A 의 `[server] lanes` 이며 `name` 은 자기 토큰의 이름이다. 이미 `worker.toml` 이 있으면 `worker.toml.before-<id>` 로 옮겨 둔다. 다음으로 `<worker data_dir>/retired-server.json` 을 쓴다(§4.5 13). 그다음 M8 PR3 의 `install.register_service(service_file, label=<워커 라벨>, manager=…)` 로 워커 서비스를 설치하고 시작한다. 서비스 파일은 `setup._render_service` 로 만든다(§4.5 6). 이미 있으면 시작만 한다. 이 가운데 하나라도 실패하면 `rcm serve` 는 종료 1 로 끝난다. 그러면 서버 서비스가 `rcm serve` 를 다시 띄운다. 다시 뜬 `rcm serve` 는 `handed-over.json` 을 보고 ⑥ 을 다시 한다(HO146, F28). ⑥ 이 끝나면 App 을 닫고 같은 프로세스가 ⑧ 의 은퇴 모드로 넘어간다. 서버 서비스는 끄지도 멈추지도 않는다. 3판의 「서버 서비스 `disable` · 종료 0」을 4판에서 바꾼 것이다.
 
 **⑦ 옛 컴퓨터의 비밀 정리.** 4판에서 더했다(약속 H, M10 의 R13 · 결정 623, r2-a #10b · r2-b #7). A 의 워커가 B 에 짝지은 등록을 성공한 뒤에만 한다. 실행은 PR4 의 코드가 한다(§4.5 13). 지우는 것은 옛 서버 data_dir 의 `pair.key`, `ssh/`, `rcm.sqlite3*`, `handover/` 와 평문 목록으로 옮긴 파일 전부다. `handover/` 에는 사본, `retire.secret`, `dh.secret`, `self-worker.json` 이 있다. 평문 목록으로 옮긴 파일은 `jobs/`, `blobs/`, `artifacts/`, `<data_dir>/shelf`, `<data_dir>/worker-binaries` 다. `<config_dir>/secrets/` 도 지운다. 릴리스 비밀이고 상자로 옮겼기 때문이다. 남기는 것은 둘이다. `handed-over.json` 은 은퇴 모드가 읽는다. `server.toml` 에는 비밀이 없다. 토큰은 DB 에 있고 `token_file` 은 사람의 파일이라 건드리지 않는다. data_dir 밖의 보관함과 워커 바이너리 폴더도 옮겼으므로 지운다. 다만 그 폴더에 `.rcm-shelf` 표식이 있을 때만 지운다. rcm 이 만든 폴더만 지우려는 것이다. 이 정리 뒤에는 H10 의 되돌아가는 길이 없다. B 가 메인임을 확인한 뒤이므로 되돌리면 메인이 둘이 된다.
 
-**⑧ 은퇴 모드.** 4판에서 더했다. 메인 세션이 「옛 주소에서 새 주소를 안내하는 작은 페이지」가 가능한지 판단하라고 했고 이 계획은 가능하다고 판단했다. 새 모듈 `retired.py` 의 `serve_retired(config, marker)` 가 맡는다. 옛 `bind` 와 `port` 를 그대로 잡고 DB 는 열지 않는다. 응답기도 켜지 않으므로 mDNS 로 찾히지 않는다. 답은 관문 표의 「은퇴 모드」 칸 하나를 따른다. 웹 경로의 GET 에는 작은 안내 쪽을 준다. 안내 쪽에는 「이 컴퓨터는 더 이상 rcm 메인이 아니다 — 메인은 <to_url> 로 옮겨졌다」와 링크가 있다(§4.7 5). API 와 `/worker/*` 에는 503 `{"code": "handed_over", "to_url"}` 로 답한다. `POST /worker/handover/confirm` 에는 `pair.key` 가 남아 있는 동안 증명을 확인하고 R 을 실은 같은 답을 준다(HO150).
+**⑧ 은퇴 모드.** 4판에서 더했다. 메인 세션이 「옛 주소에서 새 주소를 안내하는 작은 페이지」가 가능한지 판단하라고 했고 이 계획은 가능하다고 판단했다. 새 모듈 `retired.py` 의 `serve_retired(config, marker)` 가 맡는다. 옛 `bind` 와 `port` 를 그대로 잡고 DB 는 열지 않는다. 응답기도 켜지 않으므로 mDNS 로 찾히지 않는다. App 의 응답기는 은퇴 ④ 의 goodbye(F34)로 이미 거뒀다. 다시 시작한 길(A-4)은 App 을 만들지 않으므로 응답기가 뜬 적이 없다(r3-a unknown 2). 답은 관문 표의 「은퇴 모드」 칸 하나를 따른다. 웹 경로의 GET 에는 작은 안내 쪽을 준다. 안내 쪽에는 「이 컴퓨터는 더 이상 rcm 메인이 아니다 — 메인은 <to_url> 로 옮겨졌다」와 링크가 있다(§4.7 5). API 와 `/worker/*` 에는 503 `{"code": "handed_over", "to_url"}` 로 답한다. `POST /worker/handover/confirm` 에는 `pair.key` 가 남아 있는 동안 증명을 확인하고 R 을 실은 같은 답을 준다(HO150).
 
 `to_url` 은 고정값이 아니다. 은퇴 모드는 이 컴퓨터의 워커가 지금 쓰는 서버를 1분마다 다시 읽는다. 설정의 `server` 와 `server-moved.json` 을 보는 것이고 §4.2 2 의 「시작할 때」와 같은 함수를 쓴다. 그래서 새 메인이 또 바뀌어도 옛 주소는 지금의 메인을 가리킨다. 이 컴퓨터의 `worker.toml` 이 없어지면 은퇴 모드는 종료 0 으로 끝난다. M10 의 끊기가 그 파일을 치운 경우다. 종료 0 이라서 서비스가 다시 띄우지 않는다(HO151, F28).
 
-은퇴한 A 에서 다시 시작한 `rcm serve` 는 `handed-over.json` 을 본다. 먼저 ⑥ 이 끝났는지 본다. 끝나지 않았으면 ⑥ 을 한 뒤에 은퇴 모드로 간다. App 도 DB 도 열지 않는다(HO1).
+은퇴한 A 에서 다시 시작한 `rcm serve` 는 `handed-over.json` 을 본다. 먼저 ⑥ 이 끝났는지 본다. 끝나지 않았으면 ⑥ 을 한 뒤에 은퇴 모드로 간다. 은퇴 모드(`serve_retired`)는 App 을 만들지 않고 DB 를 열지 않는다(HO1). 다만 그 앞에서 `rcm serve` 가 DB 를 한 트랜잭션 동안만 여는 경우가 있다. DB 파일이 아직 있고(⑦ 전) 행이 `sealed` 인 경우다. ① 뒤 ② 전에 꺼진 A-4 가 그렇다. 이때 `rcm serve` 는 행을 `retired` 로 고치고 DB 를 닫는다. 되돌아가는 길(H10)이 「행 `retired` + 표식 없음」으로 되돌림을 알아보기 때문이다. `sealed` 인데 표식이 없으면 A-1 · A-3 의 이어 가기다. 4판은 A-4 에서 행을 고친다고 하면서 이 문단에는 「DB 도 열지 않는다」고 적어 서로 어긋났다(r3-a #4). 5판은 「은퇴 모드는 열지 않고 그 앞의 한 트랜잭션만 연다」로 나눴다.
 
 은퇴 모드가 해결하는 것은 둘이다. 짝짓지 않은 기기, Rust 워커, `rcm wait` 가 30초 유예를 놓쳐도 따라간다. 3판의 H11 이 다루던 경우의 대부분이다(r2-a #12b). 북마크로 옛 주소를 연 사람도 새 주소로 간다(H13, r2-b #10). 위험은 §9 에 적었다.
 
-**A 로 되돌아가는 길.** 2판 그대로이고 H10 이다. A 가 은퇴의 ① 을 지났고 ⑦ 은 아직 하지 않았는데, B 가 live 가 되지 못했고 B 를 잃은 경우의 길이다. 사람이 A 의 `handed-over.json` 을 지운다. 새 문서 절 «When the coordinator is gone» 이 이 길을 적는다. 다음 `rcm serve` 는 행이 `retired` 면 아래 로그를 남기고 행을 지운다. `prior_paused` 를 되돌리고 자기 토큰 행을 폐기한다. 같은 신원 검사(결정 598)는 그 뒤에 돈다.
+**A 로 되돌아가는 길.** 2판 그대로이고 H10 이다. A 가 은퇴의 ① 을 지났고 ⑦ 은 아직 하지 않았는데, B 가 live 가 되지 못했고 B 를 잃은 경우의 길이다. 사람이 A 의 `handed-over.json` 을 지운다. 새 문서 절 «When the coordinator is gone» 이 이 길을 적는다. 다음 `rcm serve` 는 ③ 에서 행이 `retired` 이고 `handed-over.json` 이 없으면 아래 로그를 남기고 행을 지운다. `prior_paused` 를 되돌리고 자기 토큰 행을 폐기한다. 같은 신원 검사(결정 598)는 그 뒤 ⑤ 에서 돈다.
 
 ```
 handover <id> to <to_url> was undone (handed-over.json removed) — this server is the coordinator again
 ```
 
-이 일을 한 뒤에는 A 의 워커 서비스가 남는다. 그래서 되돌아가는 길은 그 서비스를 `install.remove_service` 로 내린다. 같은 컴퓨터에서 서버와 그 서버의 원격 워커가 둘 다 돌지 않게 하려는 것이다.
+이 일을 한 뒤에는 A 의 워커 서비스가 남는다. 그래서 되돌아가는 길은 그 서비스를 `install.remove_service(label, manager=…)` 로 내린다. `from_inside` 는 거짓이다. 같은 컴퓨터에서 서버와 그 서버의 원격 워커가 둘 다 돌지 않게 하려는 것이다.
 
 버린 안은 일곱이다.
 
@@ -827,14 +855,14 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
 
 4판에서 더한 표다(메인 세션 덧붙임, r2-a #2 · #3 · #4 · #8, r2-b #4 · #5). 교체의 모든 단계 경계에서 한 컴퓨터가 꺼졌다 켜지거나 망이 끊길 때의 갈래를 모았다. 줄 번호의 A 는 서버 A 이고 R 은 B 의 워커 안에 있는 러너이며 S 는 B 의 서버다. N 줄은 망이 끊긴 경우다. 「메인」 칸은 그 갈래가 끝났을 때 새 잡을 받는 서버다.
 
-이 표의 불변식은 하나다. 어느 줄도 「메인 둘」이나 「메인 없음이 영영 남음」으로 끝나지 않는다. 「메인 없음」이 남는 것은 한 컴퓨터가 영영 사라졌을 때뿐이고 그때의 사람 손이 H5 와 H12 다. 「메인 둘」은 사람이 H12 와 H5 를 둘 다 눌렀을 때뿐이다. 그때도 같은 신원 정지(H6)가 둘을 다 멈춘다.
+이 표의 불변식은 하나다. N-3 밖의 어느 줄도 「메인 둘」로 끝나지 않고 어느 줄도 「메인 없음이 영영 남음」으로 끝나지 않는다. N-3 은 사람이 두 컴퓨터에서 H12 와 H5 를 둘 다 누른 경우다. 「메인 없음」이 남는 것은 한 컴퓨터가 영영 사라졌을 때뿐이고 그때의 사람 손이 H5 와 H12 다. N-3 의 「메인 둘」도 망이 붙으면 같은 신원 정지(H6)가 멈춘다. 4판은 불변식을 먼저 「어느 줄도」라고 적고 예외를 뒤에 붙였다(r3-a #8).
 
 | # | 어디서 꺼짐 · 끊김 | 다시 켜지면(또는 망이 붙으면) | 메인 | 행 |
 |---|---|---|---|---|
 | A-1 | A: `offered` · `copying` · `draining`, 또는 `sealed` 이고 봉인 완료(`self-worker.json` 있음) · `db_served_at` 없음 | 행 · `paused` 가 DB 에 있으므로 그대로 이어 간다. 대상 heartbeat 가 리스를 잇거나, 없으면 리스 만료 = 취소 | A(드레인 · 봉인 중에는 아무도 새 잡을 받지 않고 기다린다) | HO167 · HO95 · HO43 |
 | A-2 | A: 봉인 ②~④ 사이(`sealed` 행은 있는데 `self-worker.json` 없음) | 봉인 실패와 같이 취소: 행 · 자기 토큰 행 삭제, `prior_paused` 복원, `handover/<id>/` 삭제 | A | HO144 |
 | A-3 | A: `sealed` · `db_served_at` 있음, 대상 heartbeat 끊김(B 꺼짐 · 망 끊김) | `sealed` 그대로(되돌아가지 않음). 30초마다 `to_url` 에 hello — B 가 증명하면 은퇴(살아난 B 를 봄) | B(살아나면) · B 가 영영 없으면 H12 | HO141 · HO142 · HO161 |
-| A-4 | A: ① 뒤 ② 전, ② ~ ⑤ 사이 | `rcm serve` 가 포트 전에 `handed-over.json` 을 본다 → 행이 `sealed` 면 `retired` 로 → ⑥ → ⑧. 유예는 건너뛴다(은퇴 모드가 같은 confirm 에 답한다) | B(A 의 워커가 자기 토큰으로 B 를 live 로 만든다) | HO145 · HO1 |
+| A-4 | A: ① 뒤 ② 전, ② ~ ⑤ 사이 | `rcm serve` 가 포트 전에(⓪) `handed-over.json` 을 본다 → 행이 `sealed` 면 DB 를 한 트랜잭션만 열어 `retired` 로 고치고 닫는다(은퇴 모드 자체는 DB 를 열지 않는다, §4.6 ⑧) → ⑥ → ⑧. 유예는 건너뛴다(은퇴 모드가 같은 confirm 에 답한다) | B(A 의 워커가 자기 토큰으로 B 를 live 로 만든다) | HO145 · HO1 |
 | A-5 | A: ⑥ 중(워커 서비스 설치 실패 포함) | `rcm serve` 1 → 서비스가 다시 띄움 → ⑥ 을 다시(멱등) | B | HO146 |
 | A-6 | A: ⑥ 뒤 ⑦ 전 | 은퇴 모드. A 의 워커가 B 에 붙으면 ⑦ | B | HO150 · HO155 |
 | A-7 | A: ⑦ 뒤 | 은퇴 모드(DB · 키 없음). confirm 에는 503 `handed_over` | B | HO1 · HO149 |
@@ -844,15 +872,16 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
 | R-4 | R: R-3 의 단계, A 안 닿음 | 되돌리지 않고 5초마다 다시. A 가 닿으면 R-3 · R-5 · R-6 · R-7 | — (A 는 봉인 · B 는 아직 대기 아님 또는 대기) → 망이 붙으면 B | HO157 |
 | R-5 | R: `commit`, `confirm_sent: false`, A `sealed` 같은 id | confirm 보냄 | B | HO8 |
 | R-6 | R: `confirm_sent: true`, 답 저장 전, A `sealed` 같은 id(확인이 A 에 안 닿았다) | 같은 confirm 다시 | B | HO8 |
-| R-7 | R: `confirm_sent: true`, A `retired`(유예) 또는 은퇴 모드 | 같은 confirm → 같은 답(R) → 증명 저장 → S 가 live | B | HO150 · HO116 |
-| R-8 | R: A 에 상태 없음 · 다른 id(A 의 관리자가 H12 로 취소) | 되돌림 | A | HO74 |
+| R-7 | R: `commit`(`confirm_sent` 참이든 거짓이든 — 거짓은 A 가 「살아난 B 를 봄」으로 먼저 은퇴한 경우, 5판 r3-a #8), A `retired`(유예) 또는 은퇴 모드 | 같은 confirm → 같은 답(R) → 증명 저장 → S 가 live | B | HO150 · HO116 |
+| R-8 | R: A 에 상태 없음 · 다른 id(A 의 관리자가 H12 · H18 로 취소) | 되돌림 | A | HO74 |
 | R-9 | R: `confirm_sent: true`, A 안 닿음(A 꺼짐 · 망 끊김) | S 는 대기. 풀리는 길: A 의 워커 접속(b) · A 가 B 를 봄(A 가 봉인 상태였으면) · 망이 붙어 R-6/R-7 · A 가 영영 없으면 H5 | B | HO63 · HO116 · HO142 |
-| S-1 | S: 첫 시작(행 `sealed`) | `pending` | (B 대기) | HO51 |
+| R-10 | **(5판 새)** R: `commit`, A 가 409 `handover_target_unreachable`(A 는 B 의 서버에 닿지 못한다 — 방화벽) | 되돌리지 않고 5초마다 같은 confirm. A 는 봉인 그대로(`target_unreachable` 참, 띠에 H18). B 의 서버가 열리면 다음 confirm 에서 A 가 은퇴 → R-7. A 의 관리자가 「교체 취소」를 누르면 R-8 | B(열리면) · 못 열면 사람이 취소 → A | HO169 · HO178 |
+| S-1 | S: 첫 시작(행 `sealed`) | ③ 에서 `pending`, 그 뒤 ⑤ 의 같은 신원 검사는 `skipped: pending`(봉인 A 가 광고 중이어도 종료 2 가 아니다, 5판) | (B 대기) | HO51 · HO171 |
 | S-2 | S: `pending` 중 재시작(`live: false`) | 대기 그대로 | (B 대기) | HO168 |
 | S-3 | S: live ① 뒤 ② 전 | ② 부터 끝냄 | B | HO147 |
-| S-4 | S: live ② 뒤 ④ 전 | ③ · ④ 끝냄 | B | HO148 |
+| S-4 | S: live ② 뒤 ④ 전 | ③ · ④ 끝냄. 그 뒤 ⑤ 의 같은 신원 검사가 아직 봉인 상태인 A 를 보면 `handover_done` 으로 알아보고 충돌로 치지 않는다(5판) | B | HO148 · HO172 |
 | S-5 | S: 파일 · DB 불일치(손으로 바꿈) | 종료 2 | — | Excluded |
-| N-1 | 망 끊김: A `sealed`(DB 내줌) ↔ B `pending`, 사람이 B 에서 「옛 메인 없이 시작」 | B live. A 는 봉인 그대로라 새 잡을 받지 않는다. 망이 붙으면 A 가 B 를 보고 은퇴 | B | HO142 · HO129 |
+| N-1 | 망 끊김: A `sealed`(DB 내줌) ↔ B `pending`, 사람이 B 에서 「옛 메인 없이 시작」 | B live. A 는 봉인 그대로라 새 잡을 받지 않는다. 망이 붙으면 B 의 60초 망 찾기가 A 를 보아도 `handover_done` 으로 알아보고 스스로 정지하지 않으며(5판, r3-a #2), A 가 B 를 보고 은퇴 | B | HO142 · HO129 · HO172 |
 | N-2 | 망 끊김: A `retired`(은퇴 모드) ↔ B `pending` | `old_main_reachable` 거짓 → 띠에 H5. 누르지 않아도 망이 붙으면 A 의 워커가 B 를 live 로 | B | HO116 |
 | N-3 | 망 끊김 중 사람이 A 에서 H12, B 에서 H5 를 둘 다 누름 | 메인 둘 — 망이 붙으면 60초 망 찾기가 같은 신원을 보고 둘 다 스스로 정지(H6) | 사람이 하나를 멈춘다 | HO132 |
 
@@ -880,22 +909,35 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
    - 진행. 단계 이름과 진행 막대(`done_bytes/total_bytes`)를 보인다. 단계 이름은 복사 중, 도는 잡 N 개를 기다리는 중, 봉인, 마지막 차이, 새 메인 시작, 끝이다. 「취소」는 `DELETE` 를 보내고 `retired` 전까지 누를 수 있다. 다만 `db_served_at` 뒤에는 6 의 조건을 따른다.
    - 끝. 「메인이 <B> 로 옮겨졌다」를 보이고 3 의 이동을 한다.
 
-3. 옮겨 감. 상태 조회나 SSE 가 503 `handed_over` 를 받으면 「메인이 <to_url> 로 옮겨졌다 — 이동합니다」를 보이고 `<to_url>/#/moved/<token>` 으로 간다. 유예와 은퇴 모드에서는 `/api/status` 도 503 이다(관문 표). 토큰은 있을 때만 base64url 로 싣는다. 토큰이 없으면 그냥 간다. 받는 쪽은 M9 가 만들지 않는다. M12 PR2 가 URL 조각의 토큰을 받는 `adoptHashToken(prefix, …)` 을 만든다. 새 출처의 `app.js` 는 시작할 때 `adoptHashToken("#/moved/", false)` 로 `#/moved/` 를 읽어 `rcm.token` 에 넣고 주소창에서 토큰을 지운다. 조각이라서 토큰은 서버로 가지 않는다. 이것은 메인 세션이 2026-12-03 에 전한 M12 의 2라운드 고침 판의 내용이다. `siblings-r2/` 의 사본에는 아직 없다. M9 PR5 는 보내는 쪽만 만든다. 대화상자와 띠의 이동, 은퇴 모드의 `moved.js` 가 그것이다. 그래서 M9 PR5 는 M12 PR2 뒤다.
+3. 옮겨 감. 5판에서 받는 갈래를 M9 의 것으로 정했다(약속 M ⑤). 상태 조회나 SSE 가 503 `handed_over` 를 받으면 「메인이 <to_url> 로 옮겨졌다 — 이동합니다」를 보이고 `<to_url>/#/moved/<토큰>` 으로 간다. 유예와 은퇴 모드에서는 `/api/status` 도 503 이다(관문 표). 조각은 토큰이 있을 때만 붙인다. 값은 토큰 그대로이고 변환하지 않는다. 4판의 「base64url」은 거뒀다(약속 M). 토큰은 `secrets.token_urlsafe(32)` 가 만든 43자이고 글자가 `[A-Za-z0-9_-]` 라서 조각에 그대로 들어간다(`store.py:4357` · `:4446`). 토큰이 없으면 그냥 `<to_url>/` 로 간다.
+
+   받는 쪽은 이렇다. M12 PR2 의 `adoptHashToken(prefix)` 는 조각을 읽어 `history.replaceState` 로 주소창에서 지우고 값을 그대로 돌려준다. `rcm.token` 에는 쓰지 않는다(약속 M ②). 형식에 맞지 않으면 `null` 을 돌려준다. `#/moved/` 의 형식은 `^[A-Za-z0-9_-]{43}$` 이고 M12 가 이 접두어의 형식으로 적는다. M9 PR5 는 `app.js` 에 새 함수 `adoptMovedToken()` 을 더한다. 그리고 M12 PR2 가 만든 두 곳(`boot` · `applyHash`)에서 M12 의 `#/token/` 갈래 바로 뒤에 이 함수를 부른다. 함수의 갈래는 아래와 같다.
+
+   - `v = rcm.adoptHashToken("#/moved/")` 를 부른다. `v` 가 `null` 이면 아무것도 하지 않는다.
+   - 이 출처에 저장된 `rcm.token` 이 없으면 `v` 를 쓴다(HO127 · HO160).
+   - 저장값이 있으면 그 값으로 `GET /api/whoami` 를 먼저 부른다. 401 이나 403 일 때만 `v` 로 바꾼다(HO176).
+   - 200 이면 저장값을 그대로 둔다(HO175). 새 메인에서 이미 쓰던 토큰을 옛 메인의 토큰으로 덮지 않으려는 것이다.
+   - 네트워크 오류면 바꾸지 않는다. 모름을 거절로 읽지 않는다.
+   - 바꿀 때는 `rcm.token_via` 를 지운다. 옮겨 온 토큰은 이 브라우저가 어느 컴퓨터인지 말하지 않는다. M12 결정 674 의 「link」가 아니다.
+
+   토큰은 조각으로만 오가고 서버로 가지 않는다. 그래서 M9 PR5 는 M12 PR2 뒤다.
 
 4. 띠 `<div id="coordinator-banner">`. `#summary` 앞에 새 형제 요소로 둔다(약속 B ③, `web/index.html:47`). M12 PR2 의 것은 `#summary` 안의 첫 자식이라서 서로 다른 노드다. `render()` 에 한 줄을 더하는 PR 은 M12 PR2, M12 PR3, M9 PR5, M7 PR5, M10 PR3 의 순서로 머지한다. 늦게 머지하는 쪽이 dev 를 받는다. 띠는 누구에게나 보인다. `draining` · `sealed` 면 「메인을 <B> 로 옮기는 중 — 새 작업은 잠시 기다린다」를 보인다. B 가 `pending` 이면 「새 메인으로 바뀌는 중 — 옛 메인의 확인을 기다린다」를 보인다. `pending` 이고 `old_main_reachable == false` 면 관리자에게 버튼 「옛 메인 없이 시작」(H5)을 보인다. 누르면 확인 `<dialog>` 가 「옛 메인 컴퓨터가 꺼졌거나 사라진 것을 확인했을 때만 — 옛 메인은 이 메인이 시작한 것을 보면 스스로 서브가 된다」를 보인다. 띠의 「다른 메인」 줄과 「같은 신원」 줄은 PR6 이 그린다.
 
-5. 은퇴 모드의 안내 쪽. 4판에서 더했다(H13). 은퇴 모드(PR3 의 `retired.py`)는 웹 경로의 GET 에 작은 HTML 을 준다. 앱(`app.js`)은 싣지 않고 같은 출처의 스크립트 `web/moved.js` 하나만 싣는다. CSP 가 `script-src 'self'` 이기 때문이다(F75). `moved.js` 는 이 출처의 `localStorage` 에 `rcm.token` 이 있으면 `<to_url>/#/moved/<token>` 으로 옮긴다. 없으면 `<to_url>/` 로 바로 옮긴다. 받는 쪽은 3 과 같이 M12 PR2 의 `adoptHashToken("#/moved/", false)` 다. 스크립트가 꺼져 있어도 쪽에 링크가 있다. 그래서 북마크로 옛 주소를 연 관리자는 토큰을 다시 치지 않는다(r2-b 의 walk-through (b)).
+5. 은퇴 모드의 안내 쪽. 4판에서 더했다(H13). 은퇴 모드(PR3 의 `retired.py`)는 웹 경로의 GET 에 작은 HTML 을 준다. 앱(`app.js`)은 싣지 않고 같은 출처의 스크립트 `web/moved.js` 하나만 싣는다. CSP 가 `script-src 'self'` 이기 때문이다(F75). `moved.js` 는 이 출처의 `localStorage` 에 `rcm.token` 이 있으면 `<to_url>/#/moved/<토큰 그대로>` 로 옮긴다. 없으면 `<to_url>/` 로 바로 옮긴다. 받는 쪽은 3 의 `adoptMovedToken` 이다. 스크립트가 꺼져 있어도 쪽에 링크가 있다. 그래서 북마크로 옛 주소를 연 관리자는 토큰을 다시 치지 않는다(r2-b 의 walk-through (b)).
 
-6. A 의 「교체 취소」. 4판에서 더했다(H12). `sealed` 이고 `db_served_at` 이 있으면 진행 대화상자와 띠의 「취소」는 `target_silent == true` 일 때만 보인다. 누르면 확인 `<dialog>` 를 거친다. 글은 「<B> 가 120초 넘게 답하지 않는다. <B> 의 컴퓨터가 꺼졌거나 사라진 것을 확인했을 때만 취소한다 — <B> 가 이미 메인으로 시작했다면 메인이 둘이 된다」다.
+6. A 의 「교체 취소」. 4판에서 더했고(H12) 5판에서 넓혔다(H18). `sealed` 이고 `db_served_at` 이 있으면 진행 대화상자와 띠의 「취소」는 `target_silent == true` 이거나 `target_unreachable == true` 일 때만 보인다. 누르면 확인 `<dialog>` 를 거친다. `target_silent` 일 때의 글은 「<B> 가 120초 넘게 답하지 않는다. <B> 의 컴퓨터가 꺼졌거나 사라진 것을 확인했을 때만 취소한다 — <B> 가 이미 메인으로 시작했다면 메인이 둘이 된다」다. `target_unreachable` 일 때는 띠에 「<B> 에 닿지 않는다 — <B> 의 방화벽이 들어오는 연결을 막고 있을 수 있다. <B> 화면의 「허용」을 누르거나 그 포트를 열면 이어진다」를 보인다. 이때의 확인 글은 「취소하면 이 컴퓨터가 메인으로 남고 <B> 는 받은 것을 치운다」다(HO170).
 
 7. 반응형. 375px 에서 대화상자, 띠, 안내 쪽에 가로 스크롤이 없다. M12 의 휴대폰 규칙과 같다.
 
-8. 글은 `i18n.js` 의 EN · KO 두 표에 둔다. 안내 쪽은 `moved.js` 가 `navigator.language` 로 둘 가운데 하나를 고른다. 확인 창은 `<dialog>` 규칙을 따른다(F59).
+8. 글은 `i18n.js` 의 EN · KO 두 표에 둔다. 안내 쪽은 `moved.js` 가 `navigator.language` 로 둘 가운데 하나를 고른다. 확인 창은 `<dialog>` 규칙을 따른다(F59). 자리표시자는 `tests/web/i18n.test.js:58-84` 의 인자 표에 있는 이름(`name` · `n` · `count` · `at` · `error` · `seconds`)을 쓴다. 새로 드는 `url` 하나는 PR5 가 그 인자 표에 더한다(F86).
 
-9. 버린 안은 넷이다.
+9. 버린 안은 여섯이다.
 
    - 기기 목록 라우트(M5z 의 `GET /api/devices`)에 자격 키를 더하는 안: M5z 의 동결 계약을 바꾼다.
    - 옮겨 갈 때 토큰을 쿼리 문자열로 싣는 안: 서버 로그에 남는다.
+   - 조각의 토큰을 base64url 로 싸는 안(4판): 약속 M 이 변환을 없앴다.
+   - 옮겨 온 토큰으로 저장값을 늘 덮는 안: 새 메인에서 이미 쓰던 다른 토큰을 말없이 바꾼다. 이름이나 권한이 다른 토큰일 수 있다(약속 M ⑤).
    - 워커 카드에도 버튼을 두는 안: 약속 B 로 버렸다.
    - 대상 자격의 이유에 `rust` 를 따로 두는 안: 서버가 구현을 모른다(F78). 등록 본문에 키를 더하는 일은 Rust 를 짝짓기에 넣는 묶음(⛔ 580)에서 정한다.
 
@@ -921,19 +963,26 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
 
    - 예약 잡이 있으면 거절한다. 4판에서 더했다(F74, H17, r2-a #11 · r2-b #6). `scheduled` 잡이 하나라도 있으면 409 `merge_has_scheduled` 와 `{scheduled, latest_not_before}` 로 답하고 행을 만들지 않는다. 화면은 버튼 자리에 「예약 잡 N 개(가장 늦은 것 <시각>)가 남아 있다 — 돈 뒤나 취소한 뒤에 합칠 수 있다」를 보인다(HO163). 3판의 「잃는 잡이 없다」는 예약 잡을 빠뜨린 말이었다.
    - `merging` 에서는 관문 표의 `merging` 칸대로 답한다(§4.3 7). `POST /jobs` 는 409 `handing_over` 다. 클라이언트는 기다렸다 따라간다(§4.2 6). claim 은 멈추지 않는다. 남은 대기 잡을 이 메인에서 다 돌린다. 도는 잡, 대기 잡, 업로드가 0 이면 다음으로 넘어간다.
-   - 승인. M5w 의 노크 클라이언트(`knock_client.py`)로 `to_url` 에 노크하고 코드를 띠와 `<dialog id="merge-dialog">` 에 보인다. 글은 「<name> 의 웹 「근처 기기」 에서 이 코드를 친다」다(H3). 성공하면 받은 토큰과 `pair_secret` 으로 `worker.toml` 을 쓰고 `install.register_service(...)` 로 워커 서비스를 설치하고 시작한다. 그다음 `handed-over.json` 에 `{v: 1, kind: "merge", id, to_url, at}` 을 쓰고 은퇴 모드로 넘어간다(§4.6 ⑧). 서버 서비스는 끄지 않는다. 짝짓지 않은 기기는 은퇴 모드의 503 `handed_over` 로 따라간다. 짝지은 기기는 신원이 달라서 증명에 실패하고 옮기지 않는다. H3 의 N 번이 이 기기들의 승인이다. 합친 메인은 ⑦ 의 정리를 하지 않는다. 그 키와 DB 는 이 메인 자신의 것이고 아무에게도 가지 않았기 때문이다.
+   - 승인. M5w 의 노크 클라이언트(`knock_client.py`)로 `to_url` 에 노크하고 코드를 띠와 `<dialog id="merge-dialog">` 에 보인다. 글은 「<name> 의 웹 「근처 기기」 에서 이 코드를 친다」다(H3). 성공하면 받은 토큰과 `pair_secret` 으로 `worker.toml` 을 쓰고 `install.register_service(service_file, label=<워커 라벨>, manager=…)` 로 워커 서비스를 설치하고 시작한다. 서비스 파일은 §4.5 6 과 같은 함수로 만든다. 그다음 `handed-over.json` 에 `{v: 1, kind: "merge", id, to_url, at}` 을 쓰고 은퇴 모드로 넘어간다(§4.6 ⑧). 서버 서비스는 끄지 않는다. 짝짓지 않은 기기는 은퇴 모드의 503 `handed_over` 로 따라간다. 짝지은 기기는 신원이 달라서 증명에 실패하고 옮기지 않는다. H3 의 N 번이 이 기기들의 승인이다. 합친 메인은 ⑦ 의 정리를 하지 않는다. 그 키와 DB 는 이 메인 자신의 것이고 아무에게도 가지 않았기 때문이다.
    - 이 메인의 기록(DB · 로그)은 이 메인의 `data_dir` 에 남는다. 신원이 달라서 옮기지 않는다. 이 메인에 짝지어 있던 다른 기기들은 새 메인에서 다시 승인받아야 한다. 화면이 미리 그 수를 보인다(H3). 신원이 다르므로 보안상 필요한 승인이다.
    - 취소. 노크가 성공하기 전에는 `DELETE /api/handover?id=<합치기 id>` 로 `merging` 을 푼다.
 
 4. 같은 신원(`same_identity: true`). 두 사본이 같은 큐를 돌릴 수 있는 경우다.
 
-   - 시작할 때. 2판의 결정 598 그대로이고 추천이다. 2판이 오너에게 물었던 Q4 의 기본값 (a) 다. `serve()` 는 `pair.key` 를 읽은 뒤 App 으로 넘어가기 전에 이 검사를 한다. 광고하는 서버이고 짝 토큰이 있으며 대기가 아닐 때만 찾는다. 후보마다 `Store.paired_token_ids()` 의 첫 `pair_id` 로 hello 를 보내고 MAC 을 자기 키로 검증한다. 후보는 최대 8개다. 증명하는 서버가 있으면 아래 글과 함께 종료 2 로 끝난다.
+   - 시작할 때. 2판의 결정 598 그대로이고 추천이다. 2판이 오너에게 물었던 Q4 의 기본값 (a) 다. `serve()` 는 ⑤ 에서 이 검사를 한다(§4.6 의 순서). `handover-in.json` 판정 ③ 과 `pair.key` ④ 의 뒤이고 App ⑥ 의 앞이다. 광고하는 서버이고 짝 토큰이 있으며 행이 `pending` 이 아닐 때만 찾는다. 후보마다 `Store.paired_token_ids()` 의 첫 `pair_id` 로 hello 를 보내고 MAC 을 자기 키로 검증한다. 후보는 최대 8개다. 증명하는 서버가 있으면 아래 글과 함께 종료 2 로 끝난다.
 
      ```
      cannot start server: the server at <address> proves this server's identity — a copied or restored data_dir is not supported (decision 289); stop one of them
      ```
 
-     다만 예외가 하나 있다. 이 서버의 `handover` 행이 `sealed` 이고 `db_served_at` 이 있으며 증명하는 서버의 주소가 그 `to_url` 인 경우다. 이때는 종료 2 로 끝나지 않고 「살아난 B 를 봄」으로 은퇴한다(§4.6, 재시작 갈래 표의 A-3).
+     예외는 둘이다.
+
+     - (가) 이 서버의 `handover` 행이 `sealed` 이고 `db_served_at` 이 있으며 증명하는 서버의 주소가 그 `to_url` 인 경우다. 이때는 종료 2 로 끝나지 않고 「살아난 B 를 봄」으로 은퇴한다(§4.6, 재시작 갈래 표의 A-3).
+     - (나) 5판에서 더했다(r3-a #1 · #2). 이 서버에 `server_state` 키 `handover_done` 이 있고 증명하는 서버의 토큰 없는 `GET /api/health` 가 `handover == {state: "sealed", id: <handover_done.id>}` 인 경우다. `handover_done` 은 live 의 ② 가 쓴다(§4.6). 이때 그 서버는 「아직 내려가지 않은 옛 메인」이고 충돌이 아니다. 이 서버는 아래 로그를 1시간에 한 번 남기고 그대로 뜬다. 옛 A 는 30초마다 `to_url` 에 hello 를 보내 이 서버를 보고 은퇴한다(§4.6 「살아난 B 를 봄」). `/api/health` 가 다른 값이거나 답이 없으면 지금처럼 충돌이다. 모름을 괜찮음으로 읽지 않는다.
+
+       ```
+       the old coordinator <url> has not stepped down yet — it will when it sees this server
+       ```
 
      `search` 는 `serve()` 의 인자로 받는다. 서명은 `serve(config, *, debug=False, search=None)` 이다. 주지 않으면 `mdns.search_servers` 를 쓰고 단위 시험은 대역을 준다. 광고하지 않는 서버는 검사하지 않는다. bind 가 루프백이라 기본으로 광고하지 않는 서버와 `advertise = false` 인 서버가 그렇다. 찾기가 막혔으면 아래 로그 한 줄을 남기고 시작한다.
 
@@ -941,8 +990,8 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
      could not check for another copy of this server on the network: <errno>
      ```
 
-     이 검사는 기동 진행에 새 단계 `identity` 로 찍는다. 값은 `checked` · `skipped: advertise off` · `skipped: no paired tokens` · `skipped: pending` · `blocked: <errno>` 가운데 하나다. 기동 단계 수 `STARTUP_STEPS` 는 12 에서 13 이 된다(`server.py:371`). 이 검사가 막는 것은 셋이다. 교체 없이 죽었다가 돌아온 옛 메인, 다른 컴퓨터에 복원한 같은 `data_dir`, 교체 전의 백업을 다른 곳에 복원한 서버다. 같은 망에 있고 두 서버가 둘 다 광고할 때만 막는다.
-   - 실행 중. 3판에서 더했고 추천이다. 1 의 찾기가 같은 신원을 보면 그 서버는 스스로 `paused = {by: "rcm", reason: "identity_conflict", at}` 을 건다(F73). 위의 `to_url` 예외는 여기서도 뺀다. 띠에는 빨간 줄 「같은 신원의 서버 <url> 이 또 있다 — 하나를 멈춘다. 둘 다 같은 잡을 돌릴 수 있어 둘 다 멈췄다」를 보인다(H6). 다른 쪽도 같은 판단으로 멈춘다. 그 서버가 사라지면 띠는 「사라졌다 — 다시 시작하려면 「다시 시작」」과 관리자 버튼을 보인다. 사라졌다는 것은 3회 연속 안 보인 것이다. 버튼은 지금의 resume 이다. 자동으로는 풀지 않는다. 어느 쪽 큐가 맞는지 모르기 때문이다.
+     이 검사는 기동 진행에 새 단계 `identity` 로 찍는다. 값은 `checked` · `skipped: advertise off` · `skipped: no paired tokens` · `skipped: pending` · `blocked: <errno>` 가운데 하나다. 기동 단계 수 `STARTUP_STEPS` 는 12 에서 13 이 된다(`server.py:371`). PR6 이 `tests/test_startup_progress.py:138-141` 에 한 줄을 더한다(F42). 이 검사가 막는 것은 셋이다. 교체 없이 죽었다가 돌아온 옛 메인, 다른 컴퓨터에 복원한 같은 `data_dir`, 교체 전의 백업을 다른 곳에 복원한 서버다. 같은 망에 있고 두 서버가 둘 다 광고할 때만 막는다.
+   - 실행 중. 3판에서 더했고 추천이다. 1 의 찾기가 같은 신원을 보면 그 서버는 스스로 `paused = {by: "rcm", reason: "identity_conflict", at}` 을 건다(F73). 위의 예외 (가) 와 (나) 는 여기서도 뺀다. 4판은 실행 중에 (나) 가 없었다. 그래서 「옛 메인 없이 시작」한 B 가 아직 봉인인 A 를 보고 스스로 멈췄다(r3-a #2, HO172). 띠에는 빨간 줄 「같은 신원의 서버 <url> 이 또 있다 — 하나를 멈춘다. 둘 다 같은 잡을 돌릴 수 있어 둘 다 멈췄다」를 보인다(H6). 다른 쪽도 같은 판단으로 멈춘다. 그 서버가 사라지면 띠는 「사라졌다 — 다시 시작하려면 「다시 시작」」과 관리자 버튼을 보인다. 사라졌다는 것은 3회 연속 안 보인 것이다. 버튼은 지금의 resume 이다. 자동으로는 풀지 않는다. 어느 쪽 큐가 맞는지 모르기 때문이다.
 
 5. 시험은 `serve(search=…)`, `App` 의 찾기 주입, M8 PR1 의 LAN 고정물(§4.1 9)을 쓴다. 루프백에 뜨는 시험 서버는 광고하지 않으므로 찾지 않는다.
 
@@ -955,7 +1004,7 @@ handover <id> to <to_url> was undone (handed-over.json removed) — this server 
 
 ### 4.9 운영체제와 판(결정 585 · 594)
 
-**Windows.** 메인이 되지 않는다(§4.1 7). 교체 대상의 점검은 `target_windows` 로 거절한다. `become-coordinator` 는 M5y 결정 448 의 꼴로 답하고 종료 2 로 끝난다.
+**Windows.** 메인이 되지 않는다(§4.1 7). 교체 대상의 점검은 `target_windows` 로 거절한다. `become-coordinator` 는 지금 그대로 네이티브 Windows 에서 거절된다. 기준 커밋은 `rcm` 전체를 `NATIVE_WINDOWS_HINT` 와 종료 2 로 거절한다(`cli.py:19-24`, F33). M5y PR7 의 명령별 목록이 dev 에 들어와 있으면 PR4 가 그 목록에 `become-coordinator` 를 더한다. 4판은 없는 목록을 가리켰다. 그 목록의 답은 M5y 결정 448 의 꼴이다.
 
 ```
 rcm: 'rcm become-coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
@@ -971,26 +1020,26 @@ rcm: 'rcm become-coordinator' is not supported on Windows — run it on macOS or
 
 | 종류 | 이 계획 |
 |---|---|
-| DB 판 | 27 그대로. `server_state` 키 `handover`(`v: 2`, `kind` ∈ `handover` · `merge`, `state` ∈ `offered` · `copying` · `draining` · `sealed` · `retired` · `pending` · `merging`, 4판 새 키 `db_served_at`, 합치기 행에도 `id`), 키 `merge_knocked:<url>`(빈 메인의 자동 노크 한 번). `paused` 값에 키 `reason` ∈ `"handover"` · `"identity_conflict"` 를 더하고 그때 `by = "rcm"`(F73 — 3판의 `by` 값 둘을 바꿈) |
-| `/api/status` | `schema_version` 1 그대로. 키 더하기: `handover`(요약 또는 `null`, `target_silent`, B 의 `pending` 이면 `old_main_reachable`), `coordinators_seen`(`{checked_at, error, servers}` 또는 `null` — 막히면 `servers: null`) |
-| `/api/health` | 키 `handover: {state, id} \| null` |
+| DB 판 | 27 그대로. `server_state` 키 `handover`(`v: 2`, `kind` ∈ `handover` · `merge`, `state` ∈ `offered` · `copying` · `draining` · `sealed` · `retired` · `pending` · `merging`, 4판 새 키 `db_served_at`, **5판 새 키 `target_unreachable`**, 합치기 행에도 `id`), 키 `merge_knocked:<url>`(빈 메인의 자동 노크 한 번), **5판 새 키 `handover_done`**(`{id, from_url, at}` — 새 메인 B 가 live ② 에서 쓴다). `paused` 값에 키 `reason` ∈ `"handover"` · `"identity_conflict"` 를 더하고 그때 `by = "rcm"`(F73 — 3판의 `by` 값 둘을 바꿈). 사람이 건 정지는 `reason` 이 없다(읽으면 `null`) |
+| `/api/status` | `schema_version` 1 그대로. 최상위 키 더하기(늘 싣는다, 없으면 `null` — F81): `handover`(요약, `target_silent` · `target_unreachable`, B 의 `pending` 이면 `old_main_reachable`) — PR3, `coordinators_seen`(`{checked_at, error, servers}` 또는 `null` — 막히면 `servers: null`) — PR6. `server.paused` 에 키 `reason`(사람이 건 정지는 `null`) — PR3 |
+| `/api/health` | 키 `handover: {state, id} \| null`. 5판: 같은 신원의 새 메인이 옛 메인의 이 키를 읽는다(§4.8 4 (나)) |
 | 새 API 라우트(admin Bearer) | A: `GET /api/handover` · `GET /api/handover/targets` · `POST /api/handover` · `POST /api/handover/start` · `DELETE /api/handover` · `POST /api/merge`. B: `POST /api/handover/live` |
 | 새 워커 라우트(대상 워커 토큰만) | `GET /worker/handover/plan` · `GET /worker/handover/files` · `GET /worker/handover/file` · `GET /worker/handover/sum` · `GET /worker/handover/db` · `GET /worker/handover/boxes` · `POST /worker/handover/answer` · `POST /worker/handover/confirm`(은퇴 모드에서는 증명만으로) · `POST /worker/handover/abort` |
 | 관문 | §4.3 7 의 표가 정본(상태 일곱 × 요청 여섯). `/worker/*` 의 막힘은 503, API 의 막힘은 409, 은퇴 뒤는 503 `handed_over` |
-| 워커 프로토콜 | 2 그대로. heartbeat 응답 키 `handover`(대상: `{id, state, role, seen_addr}`, `retired` 면 `retired_proof`; 나머지: `sealed` 에서 `{id, state, to_url}`). heartbeat 본문 키 `handover: {id, phase, done_bytes, total_bytes}`(대상만). `plan` 응답에 `dh_a` · `scheduled_soon`, `answer` 본문에 `dh_b` |
+| 워커 프로토콜 | 2 그대로. heartbeat 응답 키 `handover`(대상: `{id, state, role, seen_addr}`, `retired` 면 `retired_proof`; 나머지: `sealed` 에서 `{id, state, to_url}`) — **교체가 없으면 키를 싣지 않는다**(F82 — 응답을 정확히 잠근 시험 둘이 그대로 초록). heartbeat 본문 키 `handover: {id, phase, done_bytes, total_bytes}`(대상만). `plan` 응답에 `dh_a` · `scheduled_soon`, `answer` 본문에 `dh_b` |
 | 워커 동작(4판) | Python · Rust 워커의 기동 요청(프로토콜 확인 · whoami · 등록 · 레인 재등록)은 503 `handing_over` 를 5초마다 다시 하고 503 `handed_over` 면 옮긴다. 그 밖의 거절은 그대로 |
-| 새 오류 코드 | 409 `handing_over`(API) · 503 `handing_over`(`/worker/*`) · 409 `handover_active` · 409 `handover_bad_target` · 409 `no_handover` · 409 `handover_retired` · 409 `handover_old_main_alive` · **409 `handover_not_sealed`**(4판, `db` · `boxes` 가 `sealed` 전) · **409 `merge_has_scheduled`**(4판) · 403 `handover_bad_proof`(A 의 confirm 만) · 403 `handover_not_target` · 503 `handed_over`(+ `to_url`). 점검 거절 코드: `target_windows` · `target_version_differs` · `target_clock_skew` · `target_disk_short` · `target_would_overwrite_service` · `target_production`. 대상 자격 이유: `unpaired` · `down` · `busy`. `GET /api/handover` 의 `last.code`(끝난 까닭): 점검 거절 코드 · `admin_cancelled`(DELETE) · `offer_expired` · `lease_expired`(`db_served_at` 전만) · `target_left` · 러너의 되돌림 코드(`runner_fetch_failed` · `runner_sum_mismatch` · `runner_box_tag` · `runner_server_not_pending` · `runner_a_unreachable`(봉인 전 120초) · `no_handover`). `fetch_failed` · `cancelled` 는 이미 다른 뜻으로 쓰여(저장소 미러 오류 `server.py:1365`, 잡 상태) 접두어를 붙였다 |
+| 새 오류 코드 | 409 `handing_over`(API) · 503 `handing_over`(`/worker/*`) · 409 `handover_active` · 409 `handover_bad_target` · 409 `no_handover` · 409 `handover_retired` · 409 `handover_old_main_alive` · **409 `handover_not_sealed`**(4판, `db` · `boxes` 가 `sealed` 전) · **409 `merge_has_scheduled`**(4판) · **409 `handover_target_unreachable`**(5판, confirm 의 닿음 확인 실패 + `to_url`) · 403 `handover_bad_proof`(A 의 confirm 만) · 403 `handover_not_target`(대상이 아닌 **워커** 토큰 — client · admin 토큰은 기존의 403 `worker token required`, F84) · 503 `handed_over`(+ `to_url`). 점검 거절 코드: `target_windows` · `target_version_differs` · `target_clock_skew` · `target_disk_short` · `target_would_overwrite_service` · `target_production`. 대상 자격 이유: `unpaired` · `down` · `busy`. `GET /api/handover` 의 `last.code`(끝난 까닭): 점검 거절 코드 · `admin_cancelled`(DELETE) · `offer_expired` · `lease_expired`(`db_served_at` 전만) · `target_left` · 러너의 되돌림 코드(`runner_fetch_failed` · `runner_sum_mismatch` · `runner_box_tag` · `runner_server_not_pending` · `runner_a_unreachable`(봉인 전 120초) · `no_handover`). `fetch_failed` · `cancelled` 는 이미 다른 뜻으로 쓰여(저장소 미러 오류 `server.py:1365`, 잡 상태) 접두어를 붙였다 |
 | mDNS | TXT 그대로. `search_servers` 는 M8. 은퇴 모드 · 대기 B 는 광고하지 않는다 |
-| 종료 코드 | `rcm run`: 409 `handing_over` 는 거절이 아니다(기다림). `rcm serve`: **4판** — 은퇴 · 합침 `data_dir` 은 끝나지 않고 은퇴 모드로 돈다(이 컴퓨터의 `worker.toml` 이 없어지면 0), 은퇴 마무리 ⑥ 실패 → 1, 같은 신원 서버 있음 → 2(봉인 중 `to_url` 예외 밖), `handover-in.json` 불일치 → 2. `rcm token`: 교체 중 · 은퇴 → 2. `rcm wait`: 옮긴 서버의 다른 잡 → 3. `rcm setup`(역할 없음, 비대화형): 0대면 0(메인), 쓰기 직전 메인이 나타나면 2, 막힘(쓰기 직전 찾기 포함) → 2. `rcm worker`: 기동 중 503 `handing_over` 로는 끝나지 않는다. `rcm become-coordinator`: 0 · 1 · 2 · 3 · 130 |
+| 종료 코드 | `rcm run`: 409 `handing_over` 는 거절이 아니다(기다림). `rcm serve`: **4판** — 은퇴 · 합침 `data_dir` 은 끝나지 않고 은퇴 모드로 돈다(이 컴퓨터의 `worker.toml` 이 없어지면 0), 은퇴 마무리 ⑥ 실패 → 1, 같은 신원 서버 있음 → 2(§4.8 4 의 예외 (가) · (나) 밖), `handover-in.json` 불일치 → 2. `rcm token`: 교체 중 · 은퇴 → 2. `rcm wait`: 옮긴 서버의 다른 잡 → 3. `rcm setup`(역할 없음, 비대화형): 0대면 0(메인), **1대면 M8 의 knock 길(종료 2 가 아니다 — 5판, 약속 R①, 쓰기 직전에 나타난 경우도 같다)**, 2대 이상이면 2(M8 IN73, 쓰기 직전에 나타났으면 `a coordinator appeared …` 줄을 먼저), 막힘(쓰기 직전 찾기 포함) → 2. `rcm worker`: 기동 중 503 `handing_over` 로는 끝나지 않는다. `rcm become-coordinator`: 0 · 1 · 2 · 3 · 130 |
 | CLI | 새 명령 `rcm become-coordinator`(플래그 `--server` · `--config` · `--yes` · `--cancel` · `--old-main-gone`). 2판의 `--data-dir` · `--bind` · `--port` · `--lanes` · `--no-service` 는 없앤다(러너가 정한다). `serve()` 의 `search` 는 파이썬 인자 |
 | 설정 키 | 없음 |
-| 서버 로그 | 기동 단계 12 → 13(`identity`). 되돌림 로그 한 줄. 은퇴 모드 시작 한 줄 `this machine is no longer the coordinator — pointing visitors to <to_url>` |
+| 서버 로그 | 기동 단계 12 → 13(`identity`). 되돌림 로그 한 줄. 은퇴 모드 시작 한 줄 `this machine is no longer the coordinator — pointing visitors to <to_url>`. 5판: 새 메인이 옛 메인을 알아본 줄 `the old coordinator <url> has not stepped down yet — it will when it sees this server`(1시간에 한 번). 워커 로그(러너): `the old coordinator cannot reach this machine at <to_url> — waiting (a firewall may block incoming connections)`(1분에 한 번) |
 | 파일 | A: `handed-over.json`(`kind`, `via`), `handover/<id>/`(사본 · `retire.secret` · `dh.secret` · `self-worker.json`), `worker.toml.before-<id>`. A 의 워커: `<worker data_dir>/retired-server.json`. B: `handover-in.json`, `.handover-<id>/`, `<data_dir>.failed-<id>`, `<data_dir>.before-<id>`, `<config dir>/handover-failed-<id>/`, `<config dir>/handover-replaced-<id>/`, `<config dir>/included/`, `<config dir>/repo-tokens/`. 워커: `<worker data_dir>/handover-run.json`(러너를 띄울 때부터), `<worker data_dir>/server-moved.json`. 클라이언트: `<config dir>/server-moved.json` |
 | MAC · 키 라벨 | `rcm-handover-box-v1` · `rcm-handover-tag-v1` · `rcm-handover-confirm-v1` · **`rcm-handover-box-key-v1`**(4판, `K_box`). 키 교환 군 `MODP_2048`(RFC 3526, 생성원 2). 2판의 `rcm-handover-retired-v1` 은 없앤다 |
 | 스토어 | 새 `Store.paired_token_ids()`. 잡 행 넣기는 `sealed` · `pending` 이면 `StoreError` |
 | 새 모듈 | `core/handover.py`(전이 · 관문 표 · `plain_file_list` · 상자 · `MODP_2048` · 설정 다시 쓰기), `handover.py`(`HandoverMixin` · `handover_cancel_for_leave`), `retired.py`(`serve_retired`), `become.py`(`HandoverRunner` · `clean_retired_server`), `coordinators.py` |
-| 웹 | `index.html`: `<dialog id="handover-dialog">` · `<dialog id="merge-dialog">` · `<div id="coordinator-banner">`(`#summary` 앞 형제). 경로 조각 `#/moved/<token>`(받는 쪽은 M12 PR2 의 `adoptHashToken("#/moved/", false)`). 새 정적 파일 `web/moved.js`(은퇴 모드 안내 쪽) |
-| 시험 기반 | `tests/conftest.py` 의 LAN 고정물은 M8 PR1 의 것(이름은 M8) |
+| 웹 | `index.html`: `<dialog id="handover-dialog">` · `<dialog id="merge-dialog">` · `<div id="coordinator-banner">`(`#summary` 앞 형제). 경로 조각 `#/moved/<토큰>` — 값은 토큰 그대로(변환 없음, 약속 M). 받기는 M12 PR2 의 `adoptHashToken("#/moved/")`(값만 돌려줌) + M9 PR5 의 `adoptMovedToken()`(저장된 토큰이 없거나 whoami 가 401 · 403 일 때만 쓴다). 새 정적 파일 `web/moved.js`(은퇴 모드 안내 쪽 — 앱의 `_STATIC_FILES` 는 그대로, 휠 목록 `tests/test_web.py:21` 에 더함) |
+| 시험 기반 | `tests/conftest.py` 의 LAN 고정물은 M8 PR1 의 것(이름은 M8). 기존 시험이 잠근 집합 · 목록은 §5 「잠근 시험 대조」 표가 PR 마다 정한다(약속 L) |
 
 ## 5. 작업 분할과 병렬
 
@@ -998,23 +1047,23 @@ rcm: 'rcm become-coordinator' is not supported on Windows — run it on macOS or
 
 | PR | 브랜치 | 내용 | 시작 조건 | 물결 | 같이 도는 것 | 겹치는 파일과 머지 순서 | 레인(확정 규칙 · 이유) |
 |---|---|---|---|---|---|---|---|
-| PR1 | `feat/setup-becomes-first-coordinator` | §4.1: `first_role_proposal` · 0대 자동 메인 · 막힘 3회(쓰기 직전 찾기 포함) · 역할 질문의 설명 · WSL · Windows · 쓰기 직전 찾기 · 문서(`operating.md` 「Set a machine up」) | 명세 머지 · **M8 PR1 머지**(`search_servers` · `World.search` · LAN 고정물, 약속 C) | 1 | PR2 | `setup.py` · `core/setup.py` 를 M8 · M5y PR6 와 → 늦게 머지하는 쪽이 dev 를 받는다. M8 PR5(설치기의 역할 없는 길)는 이 PR 뒤(M8 이 적는다) | **short** · 다섯 조건 없음, `src/` 2개 |
-| PR2 | `feat/devices-follow-moved-coordinator` | §4.2: 알림 받기(어느 요청이든 503 `handed_over`) · `server-moved.json` · mDNS 대비(루프백 제외) · `rcm run` 기다림 · `rcm wait` 옮김 · `worker --check` 행 · **기동 요청의 503 `handing_over` 다시 하기 — Python 과 Rust 둘 다**(§4.2 9) · rcmw 의 따라가기 · 앞단 넘기기 · 문서(`configuration.md` 「Finding the server」, `commands.md` · `commands.ko.md`) | 명세 머지(A 는 대역 서버로) | 1 | PR1 | `cli.py` · `client.py` 를 PR4 와 → PR2 먼저. `remote_worker.py` 를 M10 PR1 · PR2 · M8 과(다른 함수) → 먼저 `rcm/ci` 초록 + 격리 검증을 마친 쪽이 먼저. `rust/rcmw/src/worker.rs` · `client.rs` 를 다른 묶음이 고치면 같은 규칙 | **full** · wire · 재시작 · 보안 |
-| PR3 | `feat/server-hands-over-coordinator` | §4.3 · §4.4 의 A 쪽 · §4.6: 상태 · 대상 자격 · 점검 자료 · **관문 표** · 스토어 관문 · 리스(`db_served_at` 전후) · 살아난 B 를 봄 · 봉인(자기 토큰) · 받기 라우트(`plain_file_list`) · 상자(`K_box`, 키 교환) · 확인 · 은퇴 증명 R · 은퇴 ①~⑥(실패 시 1) · **은퇴 모드 `retired.py`** · B 의 대기 S-1~S-5 · live 세 길(③ · ④ 순서) · 옛 워커 서비스 내림 · 되돌아가는 길 · `handover_cancel_for_leave`(M10 의 두 끊기 라우트가 dev 에 있으면 그 앞에 한 줄씩) · `paused.reason` · `/api/status` · `/api/health` 키 · `rcm serve` · `rcm token` · 문서(`operating.md` 「Pairing and the server's identity」 신뢰 문단 · «Moving the coordinator to another machine» 앞부분) | **PR2 머지 · M8 PR3 머지**(`install.register_service` · `install.remove_service`) | 2 | 없음 | `server.py` 를 M5z · M7 · M10 PR1 과, `store.py` · `remote_workers.py` · `cli.py` 를 **M5z PR1**(`docs/m5z-workplan.md:521`)과 → M5z PR1 이 먼저 머지되면 그 뒤, 아니면 PR3 먼저(메인 세션이 머지 때 정하고 §13 에). `capabilities.py` 한 줄은 M7 · M8 PR2 와. M10 PR1 의 끊기 라우트와는 M10 의 규칙(`m10-workplan.md:872`): M9 먼저면 M10 PR1 이 LV118 을 짓고, M10 PR1 먼저면 이 PR 이 그 라우트 앞에 취소 한 줄을 끼운다 | **full** · wire · 보안 · 동시성 · 재시작 |
-| PR4 | `feat/worker-takes-over-coordinator` | §4.5: `HandoverRunner`(띄울 때 `handover-run.json` · 점검 · 키 교환 · 먼저 복사 · 차이 · `place` 하위 단계 기록 · 서비스 · 대기 · 확인 · 되돌림 · 봉인 전후의 닿지 않음 규칙) · 은퇴한 옛 메인이 대상일 때 · **옛 메인의 정리 `clean_retired_server`**(§4.6 ⑦ — A 의 워커가 B 에 짝지은 등록 뒤) · heartbeat 진행 · 뒷길 `rcm become-coordinator` · Windows 목록 · `tools/guard_production.py` · 문서(«Moving the coordinator to another machine» 뒷부분, `commands.md` · `commands.ko.md`) | PR3 머지 | 3 | PR5 · PR6 | `remote_worker.py` 를 PR2 다음, `cli.py` Windows 목록을 M5y PR7 과 | **full** · 보안 · 서비스 · 재시작 |
-| PR5 | `feat/web-hands-over-coordinator` | §4.7: 기기 줄 버튼과 「이 기기는 메인이 될 수 없다」 · `#handover-dialog`(예약 수 · 기다림 문구) · 진행 · `#coordinator-banner`(`#summary` 앞 형제 — 교체 · 대기 줄) · 옛 메인 없이 시작 · A 의 「교체 취소」(H12) · 옮겨 감 `#/moved/` · **은퇴 모드 안내 쪽의 `web/moved.js`** · i18n · 반응형 · 문서(`usage.md` · `usage.ko.md`) | PR3 머지 · **M5z PR3 머지**(기기 줄, F66 — dev 에 들어왔다, ac48064e #357) · **M12 PR2 머지**(`adoptHashToken`) · **M12 PR3 머지**(`render()` 순서, 약속 B ③). 대역 API 로 PR4 와 같이 짓고 **머지는 PR4 뒤** | 3 | PR4 · PR6 | `web/app.js`(근처 기기 구역은 M5z PR3 다음 · 새 함수 · `render()` 한 줄) · `index.html`(`#summary` 앞 띠 한 줄 · 대화상자) 을 M12 PR2 · PR3 · M7 PR5 · M10 PR3 과 → `render()` 한 줄 순서: M12 PR2 → M12 PR3 → **M9 PR5** → M7 PR5 → M10 PR3, 늦게 머지하는 쪽이 dev 를 받는다. `retired.py` 한 줄(스크립트 태그)은 PR3 다음 | **full** · 웹 화면 · 보안(토큰 실어 나르기) |
-| PR6 | `feat/coordinators-see-each-other` | §4.8: 같은 신원 시작 검사(봉인 중 `to_url` 예외) · `serve(search=)` · `STARTUP_STEPS` · 60초 망 찾기 · `coordinators_seen`(막힘 = `servers: null`) · 실행 중 같은 신원 정지(`paused.reason`) · 합치기(`id` · 예약 잡 거절 · 노크 · 서비스 · 은퇴 모드) · 빈 메인의 자동 노크 · 띠의 두 줄 · `#merge-dialog` · 문서(`operating.md` «Two coordinators on one network» · «When the coordinator is gone») | PR3 머지 · M8 PR3 머지. 웹 부분은 PR5 의 띠 뒤 | 3 | PR4 · PR5 | `server.py` 를 PR3 다음, `web/*` 를 PR5 다음 | **full** · 동시성 · 웹 화면 · 보안 |
+| PR1 | `feat/setup-becomes-first-coordinator` | §4.1: `first_role_proposal` · 0대 자동 메인 · 한 대는 비대화형도 M8 의 knock 길 · 막힘 3회(`SEARCH_RETRY_SECONDS` · `World.sleep`, 쓰기 직전 찾기 포함) · `ROLE_HELP` 두 값 · WSL · Windows · 쓰기 직전 찾기 · `bare_rcm` 한 줄 · 문서(`operating.md` 「Set a machine up」 · 역할 표 셋) | 명세 머지 · **M8 PR1 머지**(`search_servers` · `World.search` · LAN 고정물, 약속 C) | 1 | PR2 | `setup.py` · `core/setup.py` 를 M8 · M5y PR6 와 → 늦게 머지하는 쪽이 dev 를 받는다. M8 PR5(설치기의 역할 없는 길)는 이 PR 뒤(M8 이 적는다) | **short** · 다섯 조건 없음, `src/` 2개 |
+| PR2 | `feat/devices-follow-moved-coordinator` | §4.2: 알림 받기(어느 요청이든 503 `handed_over`) · `server-moved.json` · mDNS 대비(루프백 제외) · `rcm run` 기다림 · `rcm wait` 옮김 · `worker --check` 행 · **기동 요청의 503 `handing_over` 다시 하기 — Python 과 Rust 둘 다**(§4.2 9) · rcmw 의 따라가기 · 앞단 넘기기 · 문서(`configuration.md` 「Finding the server」, `commands.md` · `commands.ko.md`) | 명세 머지(A 는 대역 서버로) | 1 | PR1 | `cli.py` · `client.py` 를 PR4 와 → PR2 먼저. `remote_worker.py` 를 M10 PR1 · PR2 · M11 PR2 · M8 과(다른 함수) → 먼저 `rcm/ci` 초록 + 격리 검증을 마친 쪽이 먼저, 다른 쪽이 dev 를 받는다(약속 R⑤ 로 M11 도 같은 줄을 적는다). 그 파일의 `# mutcheck:` 닻(F87)은 지우지 않는다. `rust/rcmw/src/worker.rs` · `client.rs` 를 다른 묶음이 고치면 같은 규칙 | **full** · wire · 재시작 · 보안 |
+| PR3 | `feat/server-hands-over-coordinator` | §4.3 · §4.4 의 A 쪽 · §4.6: 상태 · 대상 자격 · 점검 자료 · **관문 표** · 스토어 관문 · 리스(`db_served_at` 전후) · 살아난 B 를 봄 · 봉인(자기 토큰) · 받기 라우트(`plain_file_list`) · 상자(`K_box`, 키 교환) · 확인(**닿음 확인 · `handover_target_unreachable`**, 5판) · 은퇴 증명 R · 은퇴 ①~⑥(실패 시 1) · **은퇴 모드 `retired.py`** · `serve()` 의 순서(⓪~④ — ⑤ 는 PR6) · B 의 대기 S-1~S-5 · live 세 길(③ · ④ 순서, ② 의 `handover_done`) · 옛 워커 서비스 내림 · 되돌아가는 길 · `handover_cancel_for_leave`(M10 의 두 끊기 라우트가 dev 에 있으면 그 앞에 한 줄씩) · `paused.reason` · `/api/status` 최상위 `handover` · `/api/health` 키 · 잠근 시험 넷(§5 대조 표) · `rcm serve` · `rcm token` · 문서(`operating.md` 「Pairing and the server's identity」 신뢰 문단 · «Moving the coordinator to another machine» 앞부분) | **PR2 머지 · M8 PR3 머지**(`install.register_service` · `install.remove_service`) | 2 | 없음 | `server.py` 를 M5z · M7 · M10 PR1 과, `store.py` · `remote_workers.py` · `cli.py` 를 **M5z PR1**(`docs/m5z-workplan.md:521`)과 → M5z PR1 이 먼저 머지되면 그 뒤, 아니면 PR3 먼저(메인 세션이 머지 때 정하고 §13 에). `capabilities.py` 한 줄은 M7 · M8 PR2 와. M10 PR1 의 끊기 라우트와는 M10 의 규칙(M10 §5 의 「교체 중인 기기」 갈래 행): M9 먼저면 M10 PR1 이 LV118 을 짓고, M10 PR1 먼저면 이 PR 이 그 라우트 앞에 취소 한 줄을 끼운다 | **full** · wire · 보안 · 동시성 · 재시작 |
+| PR4 | `feat/worker-takes-over-coordinator` | §4.5: `HandoverRunner`(띄울 때 `handover-run.json` · 점검 · 키 교환 · 먼저 복사 · 차이 · `place` 하위 단계 기록(② 의 「흔적 하나라도」) · `services` 에서 `dh_b_secret` 지움 · 서비스 · 대기 · 확인(409 `handover_target_unreachable` 은 다시) · 되돌림 · 봉인 전후의 닿지 않음 규칙) · 은퇴한 옛 메인이 대상일 때 · **옛 메인의 정리 `clean_retired_server`**(§4.6 ⑦ — A 의 워커가 B 에 짝지은 등록 뒤) · heartbeat 진행 · 뒷길 `rcm become-coordinator`(`NO_FOLLOW_COMMANDS` · 명령 표 두 언어) · M5y PR7 의 명령별 Windows 목록(dev 에 있을 때만, F33) · `tools/guard_production.py` · 문서(«Moving the coordinator to another machine» 뒷부분, `commands.md` · `commands.ko.md`) | PR3 머지 | 3 | PR5 · PR6 | `remote_worker.py` 를 PR2 다음, `cli.py` 를 M5y PR7 과(그 목록이 있을 때) | **full** · 보안 · 서비스 · 재시작 |
+| PR5 | `feat/web-hands-over-coordinator` | §4.7: 기기 줄 버튼과 「이 기기는 메인이 될 수 없다」 · `#handover-dialog`(예약 수 · 기다림 문구) · 진행 · `#coordinator-banner`(`#summary` 앞 형제 — 교체 · 대기 줄 · 닿지 않음 줄) · 옛 메인 없이 시작 · A 의 「교체 취소」(H12 · H18) · 옮겨 감 `#/moved/<토큰 그대로>` 보내기와 받기 갈래 `adoptMovedToken` · **은퇴 모드 안내 쪽의 `web/moved.js`** · i18n · 반응형 · 잠근 시험 셋(§5 대조 표) · 문서(`usage.md` · `usage.ko.md`) | PR3 머지 · **M5z PR3 머지**(기기 줄, F66 — dev 에 들어왔다, ac48064e #357) · **M12 PR2 머지**(`adoptHashToken(prefix)` 와 `boot` · `applyHash` 의 부르는 자리, 약속 M ②) · **M12 PR3 머지**(`render()` 순서, 약속 B ③). 대역 API 로 PR4 와 같이 짓고 **머지는 PR4 뒤** | 3 | PR4 · PR6 | `web/app.js`(근처 기기 구역은 M5z PR3 다음 · 새 함수 · `render()` 한 줄) · `index.html`(`#summary` 앞 띠 한 줄 · 대화상자) 을 M12 PR2 · PR3 · M7 PR5 · M10 PR3 과 → `render()` 한 줄 순서: M12 PR2 → M12 PR3 → **M9 PR5** → M7 PR5 → M10 PR3, 늦게 머지하는 쪽이 dev 를 받는다. `retired.py` 한 줄(스크립트 태그)은 PR3 다음 | **full** · 웹 화면 · 보안(토큰 실어 나르기) |
+| PR6 | `feat/coordinators-see-each-other` | §4.8: 같은 신원 시작 검사(`serve()` 의 ⑤, 예외 (가) 봉인 중 `to_url` · (나) `handover_done` 의 옛 메인) · `serve(search=)` · `STARTUP_STEPS`(+ `tests/test_startup_progress.py` 한 줄) · 60초 망 찾기 · `coordinators_seen`(막힘 = `servers: null`) · 실행 중 같은 신원 정지(`paused.reason`) · 합치기(`id` · 예약 잡 거절 · 노크 · 서비스 · 은퇴 모드) · 빈 메인의 자동 노크 · 띠의 두 줄 · `#merge-dialog` · 문서(`operating.md` «Two coordinators on one network» · «When the coordinator is gone») | PR3 머지 · M8 PR3 머지. 웹 부분은 PR5 의 띠 뒤 | 3 | PR4 · PR5 | `server.py` 를 PR3 다음, `web/*` 를 PR5 다음 | **full** · 동시성 · 웹 화면 · 보안 |
 
 PR 마다 혼자 고치는 파일(`owns`)과 여러 PR 이 함께 고치는 파일(`shared`)은 아래와 같다. `shared` 에는 더하기만 한다.
 
 | PR | owns | shared (더하기만) |
 |---|---|---|
-| PR1 | `src/remote_ci_monitor/core/setup.py`(`first_role_proposal` · `RoleProposal` · 역할 질문의 설명 줄), `src/remote_ci_monitor/setup.py`(역할 없는 길 · 막힘 3회), `tests/test_setup_first_install.py`(새) | `docs/operating.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` (conftest 의 LAN 고정물 · `tests/test_setup.py` 의 `search` 대역은 M8 PR1 의 것 — 이 PR 은 고치지 않는다) |
+| PR1 | `src/remote_ci_monitor/core/setup.py`(`first_role_proposal` · `RoleProposal`), `src/remote_ci_monitor/setup.py`(역할 없는 길 · 한 대 · 막힘 3회 · 새 상수 `SEARCH_RETRY_SECONDS` · `ROLE_HELP` `:82-87` 의 두 값), `tests/test_setup_first_install.py`(새) | `tests/test_setup_cli.py`(`bare_rcm` `:361-371` 에 `SEARCH_RETRY_SECONDS` 를 0 으로 하는 한 줄 — `:382-388` 의 기대는 그대로, F41), `docs/operating.md`(「Set a machine up」 · 역할 표 `:102` · `:104`), `docs/usage.md`(역할 표 `:27` · `:29`), `docs/usage.ko.md`(`:26` · `:28`), `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` (conftest 의 LAN 고정물 · `tests/test_setup.py` 의 `search` 대역은 M8 PR1 의 것 — 이 PR 은 고치지 않는다) |
 | PR2 | `tests/test_follow_moved_coordinator.py`(새), `tests/test_wait_moved_coordinator.py`(새), `tests/test_worker_waits_handover.py`(새), `tests/test_e2e_rust_follow_moved.py`(새), `tests/test_e2e_rust_waits_handover.py`(새) | `src/remote_ci_monitor/remote_worker.py`(기동 세 곳 · 레인 재등록 · heartbeat 의 503 읽기 · 시작 때 파일), `src/remote_ci_monitor/cli.py`(`cmd_worker` 의 `discover=` · `_client` 갈래 · `rcm run` 기다림), `src/remote_ci_monitor/client.py`(`moved_target` · `waits_for_handover` · `_poll_for_job`), `src/remote_ci_monitor/worker_launch.py`(`handoff` 앞 `server`), `rust/rcmw/src/worker.rs`(`register_with` · `register_running` · `start_refusal` · heartbeat 의 503 읽기 · 파일 쓰기), `rust/rcmw/src/client.rs`(`waits_for_handover`), `rust/rcmw/src/drain.rs`, `docs/configuration.md`, `docs/commands.md`, `docs/commands.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
-| PR3 | `src/remote_ci_monitor/core/handover.py`(새: 전이 · 관문 표 · `plain_file_list` · 상자 · `MODP_2048` · 증명 · 설정 다시 쓰기 · `HANDOVER_SKIP` · `SEALED_DATA_PATHS`), `src/remote_ci_monitor/handover.py`(새, `HandoverMixin` · `handover_cancel_for_leave`), `src/remote_ci_monitor/retired.py`(새, `serve_retired`), `tests/test_handover_*.py`(새), `tests/test_retired_*.py`(새) | `src/remote_ci_monitor/server.py`(`_route` 관문 · mixin · `serve()` 대기 S-1~S-5 · 은퇴 표식 · 은퇴 모드로 넘김 · 되돌아가는 길 · `status()` · `health()` 키), `src/remote_ci_monitor/remote_workers.py`(heartbeat 응답 · 본문 키), `src/remote_ci_monitor/store.py`(`handover` 행 함수 · `paired_token_ids` · 잡 넣기 관문 · `paused.reason`), `src/remote_ci_monitor/capabilities.py`(`sweep_checks` 한 줄), `src/remote_ci_monitor/cli.py`(`cmd_serve` · `cmd_token`), M10 의 끊기 라우트 파일(dev 에 있으면 그 앞 한 줄씩), `docs/operating.md`, `docs/commands.md`, `docs/commands.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
-| PR4 | `src/remote_ci_monitor/become.py`(새, `HandoverRunner` · `clean_retired_server` · CLI 본체), `tests/test_become_coordinator*.py`(새), `tests/test_e2e_handover.py`(새) | `src/remote_ci_monitor/remote_worker.py`(러너 띄우기 · heartbeat 본문 · 등록 성공 뒤 정리 부르기), `src/remote_ci_monitor/cli.py`(등록 · Windows 목록), `src/remote_ci_monitor/client.py`(handover 메서드), `src/remote_ci_monitor/follow.py`(`NO_FOLLOW_COMMANDS`), `tools/guard_production.py`, `docs/operating.md`, `docs/commands.md`, `docs/commands.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
-| PR5 | `src/remote_ci_monitor/web/moved.js`(새), `tests/web/handover.test.js`(새), `tests/test_web_browser_handover.py`(새) | `src/remote_ci_monitor/web/app.js`(근처 기기 줄의 버튼 · 새 함수 `drawHandoverDialog` · `renderCoordinatorBanner` · `render()` 한 줄 · 옮겨 갈 때 `#/moved/<token>` 으로 보내기 — 받기는 M12 PR2 의 `adoptHashToken`), `src/remote_ci_monitor/web/index.html`, `src/remote_ci_monitor/web/i18n.js`, `src/remote_ci_monitor/web/style.css`, `src/remote_ci_monitor/retired.py`(안내 쪽의 스크립트 태그 한 줄), `docs/usage.md`, `docs/usage.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt`, `tests/conftest.py` 의 Chrome 시험 목록(있으면, 더하기만) |
-| PR6 | `src/remote_ci_monitor/coordinators.py`(새: 망 찾기 · 같은 신원 · 합치기 · 자동 노크), `tests/test_coordinators_*.py`(새), `tests/test_web_browser_coordinators.py`(새) | `src/remote_ci_monitor/server.py`(`serve(search=)` · `STARTUP_STEPS` · `identity` 단계 · `status()` 키), `src/remote_ci_monitor/store.py`(예약 잡 수 읽기 한 함수), `src/remote_ci_monitor/web/app.js`(띠의 두 줄 · `#merge-dialog`), `src/remote_ci_monitor/web/index.html`, `src/remote_ci_monitor/web/i18n.js`, `src/remote_ci_monitor/web/style.css`, `docs/operating.md`, `docs/usage.md`, `docs/usage.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
+| PR3 | `src/remote_ci_monitor/core/handover.py`(새: 전이 · 관문 표 · `plain_file_list` · 상자 · `MODP_2048` · 증명 · 설정 다시 쓰기 · `HANDOVER_SKIP` · `SEALED_DATA_PATHS`), `src/remote_ci_monitor/handover.py`(새, `HandoverMixin` · `handover_cancel_for_leave`), `src/remote_ci_monitor/retired.py`(새, `serve_retired`), `tests/test_handover_*.py`(새), `tests/test_retired_*.py`(새) | `src/remote_ci_monitor/server.py`(`_route` 관문 · mixin · `serve()` 의 순서 ⓪~④ · 대기 S-1~S-5 · 은퇴 표식 · 은퇴 모드로 넘김 · 되돌아가는 길 · `status()` · `health()` 키), `src/remote_ci_monitor/core/status.py`(`status_json` 의 최상위 `handover` · `paused.reason`, 닻 `:779` 그대로), `src/remote_ci_monitor/core/model.py`(`Paused.reason` 기본 `None` · `StatusModel` 의 `handover`), `src/remote_ci_monitor/remote_workers.py`(heartbeat 응답 · 본문 키 — 교체가 없으면 키 없음), `src/remote_ci_monitor/store.py`(`handover` 행 함수 · `handover_done` · `paired_token_ids` · 잡 넣기 관문 · `paused.reason`), `src/remote_ci_monitor/capabilities.py`(`sweep_checks` 한 줄), `src/remote_ci_monitor/cli.py`(`cmd_serve` · `cmd_token`), M10 의 끊기 라우트 파일(dev 에 있으면 그 앞 한 줄씩), **잠근 시험(F81 · F84)**: `tests/test_status_schema.py`(`:267-275` 의 집합에 `"handover"`, `:381` 의 기대값에 `"reason": None`), `tests/test_status_outcome.py`(`:360` 의 더하는 집합에 `"handover"`), `tests/test_worker_api.py`(`WORKER_ROUTES` `:587-595` 에 새 워커 라우트 아홉), `docs/operating.md`, `docs/commands.md`, `docs/commands.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
+| PR4 | `src/remote_ci_monitor/become.py`(새, `HandoverRunner` · `clean_retired_server` · CLI 본체), `tests/test_become_coordinator*.py`(새), `tests/test_e2e_handover.py`(새) | `src/remote_ci_monitor/remote_worker.py`(러너 띄우기 · heartbeat 본문 · 등록 성공 뒤 정리 부르기), `src/remote_ci_monitor/cli.py`(파서 등록 · M5y PR7 의 Windows 목록이 dev 에 있을 때만 그 목록), `src/remote_ci_monitor/client.py`(handover 메서드), `src/remote_ci_monitor/follow.py`(`NO_FOLLOW_COMMANDS` `:83-85` 에 `"become-coordinator"`), **잠근 시험(F80)**: `tests/test_follow_rules.py`(`:196-210` 의 frozenset 에 `"become-coordinator"`), `tools/guard_production.py`, `docs/operating.md`, `docs/commands.md` · `docs/commands.ko.md`(명령 표에 같은 차례로 행 하나와 플래그 다섯 — `tests/test_docs_front_door.py:159-171` · `:235-251` · `:254-262` 가 읽는다, 시험은 고치지 않는다), `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
+| PR5 | `src/remote_ci_monitor/web/moved.js`(새), `tests/web/handover.test.js`(새), `tests/test_web_browser_handover.py`(새) | `src/remote_ci_monitor/web/app.js`(근처 기기 줄의 버튼 · 새 함수 `drawHandoverDialog` · `renderCoordinatorBanner` · `adoptMovedToken` · `render()` 한 줄 · `boot` · `applyHash` 의 M12 `#/token/` 갈래 바로 뒤 한 줄씩 · 옮겨 갈 때 `#/moved/<토큰>` 으로 보내기), `src/remote_ci_monitor/web/index.html`, `src/remote_ci_monitor/web/i18n.js`, `src/remote_ci_monitor/web/style.css`, `src/remote_ci_monitor/retired.py`(안내 쪽의 스크립트 태그 한 줄), **잠근 시험(F80 · F85 · F86)**: `tests/test_conftest_hygiene.py`(`:296-312` 의 정렬 목록에 `"test_web_browser_handover.py"` — `test_web_browser.py` 와 `test_web_browser_nearby.py` 사이), `tests/test_web.py`(`WEB_FILES` `:21` 에 `"moved.js"`), `tests/web/i18n.test.js`(인자 표 `:58-84` 에 `url`), `docs/usage.md`, `docs/usage.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
+| PR6 | `src/remote_ci_monitor/coordinators.py`(새: 망 찾기 · 같은 신원 · `handover_done` 예외 · 합치기 · 자동 노크), `tests/test_coordinators_*.py`(새), `tests/test_web_browser_coordinators.py`(새) | `src/remote_ci_monitor/server.py`(`serve(search=)` · `STARTUP_STEPS` · `identity` 단계(⑤) · `status()` 키), `src/remote_ci_monitor/core/status.py` · `src/remote_ci_monitor/core/model.py`(최상위 `coordinators_seen`), `src/remote_ci_monitor/store.py`(예약 잡 수 읽기 한 함수), `src/remote_ci_monitor/web/app.js`(띠의 두 줄 · `#merge-dialog`), `src/remote_ci_monitor/web/index.html`, `src/remote_ci_monitor/web/i18n.js`, `src/remote_ci_monitor/web/style.css`, **잠근 시험(F42 · F80 · F81)**: `tests/test_startup_progress.py`(`:138-141` 에 `progress.step("identity")`), `tests/test_conftest_hygiene.py`(`:296-312` 에 `"test_web_browser_coordinators.py"` — `test_web_browser.py` 와 `test_web_browser_handover.py` 사이), `tests/test_status_schema.py`(`:267-275` 에 `"coordinators_seen"`), `tests/test_status_outcome.py`(`:360` 에 `"coordinators_seen"`), `docs/operating.md`, `docs/usage.md`, `docs/usage.ko.md`, `CHANGELOG.md`, `scripts/mutcheck.py`, `tests/doc_readers.txt` |
 
 PR 마다 혼자서도 쓸모가 있는지 보았다. PR1 은 혼자 쓸모가 있다. 첫 설치가 바뀐다. PR2 는 알림이 없어도 mDNS 대비, `rcm run` 의 기다림, 503 을 견디는 워커가 쓸모가 있다. PR3~PR5 는 같은 릴리스로 나간다. 버튼 없이는 교체가 시작되지 않기 때문이다. PR4 가 머지된 뒤에도 PR5 전에는 뒷길 CLI 로만 시작할 수 있다. PR6 은 PR3 뒤 아무 때나 나갈 수 있다.
 
@@ -1029,7 +1078,46 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 - M5y PR6 · PR7: `setup.py` · `cli.py`
 - M7: `server.py` · `remote_workers.py` · `capabilities.py` · `web/app.js` 의 `render()`
 - M10: `remote_worker.py` · `server.py` 의 끊기 라우트 · `web/app.js` 의 `render()`
-- M12: `web/*`
+- M11 PR2: `remote_worker.py`
+- M12: `web/*`. `app.js` 의 `boot` 와 `applyHash` 에서는 M12 PR2 의 `#/token/` 갈래 바로 뒤에 M9 PR5 의 한 줄이 들어간다
+
+잠근 시험 가운데 여러 묶음이 같이 더하는 것이 있다.
+
+- `tests/test_conftest_hygiene.py:296-312`: M12 와 M8 의 브라우저 시험도 이 목록에 더한다. 정렬 자리에 더하기만 하고 늦게 머지하는 쪽이 dev 를 받는다.
+- `tests/test_status_schema.py:267-275` · `tests/test_status_outcome.py:360`: 최상위 키를 더하는 다른 묶음과 같은 규칙을 따른다.
+- `tests/web/i18n.test.js:58-84`
+
+**다른 묶음과의 순서.** M10 PR1 이 M9 PR2 보다 먼저 머지되면 M9 PR2 가 M10 의 행 LV130 · LV142 와 변이 `notifier-ignores-moved-server` · `leave-ignores-handed-over` 를 짓는다. 503 `handed_over` 를 따라가는 요청에 M10 의 `rcm leave` 와 끊기 알리미가 들기 때문이다(§4.2 2). M10 의 3라운드 고침이 M9 에 청한 것이고 메인 세션이 전했다.
+
+#### 잠근 시험 대조
+
+5판에서 더했다(약속 L). 이 명세가 더하거나 바꾸는 이름마다 `tests/` 를 직접 grep 했다. 기준은 `276b2355` 다. grep 은 `grep -rn -F '<이름>' tests` 꼴이고 고정 문자열로 찾는다. 「고침」은 그 PR 의 파일 목록(§5 의 owns · shared)에 들어갔다는 뜻이다. 「그대로」는 설계가 그 시험을 초록으로 둔다는 뜻이고 까닭을 함께 적었다.
+
+| # | 바꾸는 이름 | grep (무엇을 · 결과) | 잠근 시험 `파일:줄` | 고침 / 그대로 | PR |
+|---|---|---|---|---|---|
+| L1 | 새 CLI 명령 `become-coordinator` → `NO_FOLLOW_COMMANDS` | `NO_FOLLOW_COMMANDS` → 3 파일 | `tests/test_follow_rules.py:196-210`(정확한 frozenset) | **고침**: `"become-coordinator"` 를 더한다(r3-b #1 HIGH) | PR4 |
+| L2 | 같음 | 같음 | `tests/test_cli_pair.py:806`(`"pair" in …`) · `tests/test_mutcheck_anchors.py:3`(설명 글) | 그대로 — 포함만 본다 · 글이다 | — |
+| L3 | 새 CLI 명령과 플래그 다섯(`--server` · `--config` · `--yes` · `--cancel` · `--old-main-gone`) | 파서를 걸어 보는 문서 잠금 `rcm_tree` | `tests/test_docs_front_door.py:235-251`(모든 명령 · 옵션이 명령 표에) · `:254-262`(표의 옵션이 실제로 있다) · `:159-171`(두 언어 표가 같은 차례, 종료 코드 표는 `0`~`5`) | 그대로 — PR4 가 `docs/commands.md` · `docs/commands.ko.md` 의 명령 표에 같은 차례로 행 하나를 더한다. 130 은 종료 코드 표에 넣지 않고 그 명령 행의 글에 적는다 | PR4 |
+| L4 | 명령별 Windows 거절 | `not supported on Windows` → 0 | 없음(pinned sha 는 `rcm` 전체 거절, `cli.py:19-24`, F33) | 해당 없음 — M5y PR7 의 목록이 dev 에 있으면 그 PR 의 잠금을 따른다 | PR4 |
+| L5 | 새 Chrome 하네스 시험 `tests/test_web_browser_handover.py` · `tests/test_web_browser_coordinators.py` | `uses_chrome` 목록 | `tests/test_conftest_hygiene.py:296-312`(정렬된 정확한 목록) | **고침**: PR5 가 `handover`, PR6 이 `coordinators` 를 정렬 자리에(r3-b #2 HIGH — 4판은 없는 `tests/conftest.py` 목록을 가리켰다) | PR5 · PR6 |
+| L6 | `/api/status` 최상위 키 `handover` · `coordinators_seen` | `"irreversible_holds",` → 2 · `set(doc) ==` → 10 | `tests/test_status_schema.py:267-275` · `tests/test_status_outcome.py:360` | **고침**: 두 집합에 PR3 이 `"handover"`, PR6 이 `"coordinators_seen"` | PR3 · PR6 |
+| L7 | 같음 | 같음 | `tests/test_nearby_server.py:450-464`(앞뒤 키 집합이 같다, 낱말 `knock` 없음) | 그대로 — 키는 늘 있고(값 `null`) 그 낱말을 싣지 않는다 | — |
+| L8 | `server.paused` 에 `reason` | `["paused"] ==` → 1 | `tests/test_status_schema.py:381`(`== {"by", "at"}`) | **고침**: 기대값에 `"reason": None` | PR3 |
+| L9 | 같음 | `["paused"]["by"]` → 3 | `tests/test_server.py:423` · `:439`, `tests/test_server_m1.py:280` | 그대로 — `by` 만 본다. `POST /pause` 의 응답(`server.py:5401-5406`)은 바꾸지 않는다 | — |
+| L10 | heartbeat 응답 키 `handover` | `"closed_jobs"` → 8 줄(정확한 응답은 둘) | `tests/test_worker_api.py:1336-1340` · `tests/test_worker_client.py:445-448`(정확한 응답) | 그대로 — 교체가 없으면 키를 싣지 않는다(F82) | — |
+| L11 | 워커의 503 다시 하기 · `server-moved.json` · heartbeat 본문 키 | 골든 열 시나리오 | `tests/test_worker_golden_m5u.py` · `tests/golden/worker/` | 그대로 — 교체가 없으면 요청 순서 · 키 · 디스크가 같다(F83) | — |
+| L12 | 새 워커 라우트 아홉(`/worker/handover/*`) | `WORKER_ROUTES` → 1 파일 2 줄 | `tests/test_worker_api.py:587-620`(목록의 라우트마다 401 · 403 `worker token required`) | **고침(더하기)**: PR3 이 아홉을 목록에 더해 같은 인증 규칙을 잠근다. HO98 은 이 규칙에 맞췄다(F84) | PR3 |
+| L13 | 기동 단계 `identity`(`STARTUP_STEPS` 13) | `STARTUP_STEPS` → 1 파일 | `tests/test_startup_progress.py:138-141` · `:149`(serve 앞 단계를 손으로 찍고 개수를 본다) | **고침**: `progress.step("identity")` 한 줄 | PR6 |
+| L14 | 새 웹 파일 `web/moved.js` | `WEB_FILES` → 3 | `tests/test_web.py:21`(패키지 · 휠의 웹 파일) · `:61-63`(`index.html` 의 태그) | **고침(더하기)**: `WEB_FILES` 에 `"moved.js"`. `index.html` 의 태그는 그대로(`moved.js` 는 은퇴 모드 쪽에만) | PR5 |
+| L15 | 새 i18n 키(교체 · 띠 · 닿지 않음 · 합치기) | `i18n.test.js` | `tests/web/i18n.test.js:27-31`(두 언어 같은 키) · `:58-84`(인자 표) | **고침**: 인자 표에 `url` 하나. 키는 두 언어에 같이 넣는다 | PR5(PR6 은 PR5 뒤라 같은 표) |
+| L16 | 역할 없는 setup 의 막힘 다시 찾기 | `main([])` → `tests/test_setup_cli.py:368` | `tests/test_setup_cli.py:382-388`(진짜 `World`) · 도우미 `:361-371` | **고침**: `bare_rcm` 에 `SEARCH_RETRY_SECONDS` 0 한 줄(r3-b #3) | PR1 |
+| L17 | `ROLE_HELP` 두 값 | `hands it` · `ROLE_HELP` → `tests/` 0 | 없음(문서 셋에만 같은 글) | 해당 없음 — 문서 표 셋을 같이 고친다 | PR1 |
+| L18 | 고치는 함수 근처의 변이 닻 | `mutcheck:` 표지(F87) | `tests/test_mutcheck_anchors.py`(닻이 정확히 한 번) | 그대로 — 닻 줄을 지우거나 둘로 만들지 않는다. 못 피하면 같은 PR 이 `scripts/mutcheck.py` 의 그 `old` 를 고친다 | PR2 · PR3 · PR6 |
+| L19 | `rcm worker --check` 의 `server` 행 | `row_of(out, "server")` → 0 · `"server moved"` → 1 | `tests/test_pairing_worker_e2e.py:909`(평범한 재시작에 `server moved` 0) | 그대로 — 옮기지 않으면 그 줄이 없다(HO30 과 같은 뜻) | — |
+| L20 | 새 문서 읽는 시험 | conftest 의 문서 읽기 검사 | `tests/doc_readers.txt` | **고침(더하기)**: 문서를 읽는 새 시험은 적는다(PR 마다 shared, 이미 있음) | PR1~PR6 |
+| L21 | 잡 요약 코드 · 설정 키 · 프로브 키 | `CODES` · `examples/server.toml` · `probes` | `tests/test_outcome.py:241` · `:249` · `:572-581`, `tests/test_docs_m5.py:183`, `tests/test_server_m5n.py:308-320` | 해당 없음 — M9 는 잡 요약 코드 · 설정 키 · 프로브 키를 더하지 않는다(새 코드는 HTTP 오류 코드뿐) | — |
+| L22 | `/api/health` 키 `handover` | `"workers_down",` → 1 | `tests/test_acceptance_m5tb_live.py:503`(`<=` 포함만) | 그대로 — 정확히 잠근 시험이 없다 | — |
+| L23 | `tools/guard_production.py` | `DB_OPENING` → `tests/` 0 | 없음 | 해당 없음 — `rcm become-coordinator` 는 DB 를 열지 않는다(API 만) | PR4 |
 
 ## 6. 진행 체크리스트
 
@@ -1039,8 +1127,8 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 |---|---|---|---|---|
 | 1 | 명세 PR 머지(⛔ 580 의 오너 답 뒤) | — | — | 대기 |
 | 2 | `first_role_proposal` · 0대 자동 메인 · 문구(HO17 · HO81 · HO82 · HO31 · HO21 · HO32) | PR1 | 1 · M8 PR1 | 대기 |
-| 3 | 막힘 3회 · 역할 질문의 설명 · WSL · Windows · 쓰기 직전 찾기와 그 막힘(HO20 · HO83 · HO75 · HO23 · HO22 · HO18 · HO166) | PR1 | 2 | 대기 |
-| 4 | PR1 문서 · CHANGELOG · 변이 | PR1 | 3 | 대기 |
+| 3 | 한 대(비대화형 knock) · 막힘 3회(`SEARCH_RETRY_SECONDS`) · `ROLE_HELP` 두 값 · WSL · Windows · 쓰기 직전 찾기와 그 막힘(HO20 · HO83 · HO75 · HO23 · HO22 · HO18 · HO166 · HO174 · HO177) | PR1 | 2 | 대기 |
+| 4 | PR1 문서(역할 표 셋 포함) · 잠근 시험(`bare_rcm` 한 줄, §5 L16) · CHANGELOG · 변이 | PR1 | 3 | 대기 |
 | 5 | 알림 받기(어느 요청이든 503 `handed_over`) · `server-moved.json` · 시작 때 규칙(HO84 · HO85 · HO86 · HO87 · HO88 · HO89) | PR2 | 1 | 대기 |
 | 6 | mDNS 대비 · 루프백 제외 · 상태 파일(HO26 · HO25 · HO33 · HO34 · HO35 · HO2 · HO30 · HO15) | PR2 | 5 | 대기 |
 | 7 | 클라이언트 · `rcm run` 기다림 · `worker --check` 행(HO36 · HO90 · HO39) | PR2 | 5 | 대기 |
@@ -1052,24 +1140,24 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | 13 | 행 · 대상 자격 · 시작 · 점검 자료 · 관문 · 스토어 관문(HO24 · HO94 · HO41 · HO9 · HO64 · HO104 · HO96) | PR3 | 12 | 대기 |
 | 14 | 리스(`db_served_at` 전후) · 드레인 · 봉인(자기 토큰) · 취소 · 살아난 B 를 봄(HO95 · HO140 · HO40 · HO42 · HO80 · HO43 · HO44 · HO49 · HO107 · HO141 · HO142) | PR3 | 13 | 대기 |
 | 15 | 받기 라우트 · 목록 · 상자(HO97 · HO98 · HO99 · HO68 · HO69 · HO66 · HO108 · HO109 · HO143) | PR3 | 14 | 대기 |
-| 16 | 확인 · 은퇴 증명 R · 유예 · 옛 메인이 서브로 · ⑥ 실패 · 되돌아가는 길 · 대상의 끊기(HO46 · HO47 · HO100 · HO101 · HO105 · HO106 · HO71 · HO146 · HO152 · HO153) | PR3 | 15 | 대기 |
+| 16 | 확인(닿음 확인) · 은퇴 증명 R · 유예 · 옛 메인이 서브로 · ⑥ 실패 · 되돌아가는 길 · 대상의 끊기(HO46 · HO47 · HO100 · HO101 · HO105 · HO106 · HO71 · HO146 · HO152 · HO153 · HO169) | PR3 | 15 | 대기 |
 | 17 | 은퇴 모드 · A 의 재시작 갈래(HO1 · HO149 · HO150 · HO151 · HO144 · HO145 · HO167) | PR3 | 16 | 대기 |
 | 18 | B 의 대기 · live 세 길 · S 갈래 · 옛 워커 서비스 내림 · `rcm token`(HO51 · HO52 · HO53 · HO103 · HO110 · HO117 · HO147 · HO148 · HO168 · HO60) | PR3 | 17 | 대기 |
-| 19 | PR3 문서(신뢰 문단 · 은퇴 모드 포함) · CHANGELOG · 변이 | PR3 | 18 | 대기 |
+| 19 | PR3 문서(신뢰 문단 · 은퇴 모드 포함) · 잠근 시험 넷(§5 L6 · L8 · L12, 닻 L18) · CHANGELOG · 변이 | PR3 | 18 | 대기 |
 | 20 | 러너 띄우기(`handover-run.json`) · 점검 · 포트 · 거절 · 경로 목록 · 은퇴한 옛 메인이 대상(HO16 · HO55 · HO56 · HO111 · HO62 · HO159) | PR4 | PR3 머지 | 대기 |
-| 21 | 먼저 복사 · 차이 · 진행 · `place` 하위 단계 · 옮겨 둠(HO112 · HO113 · HO114 · HO115 · HO72 · HO67 · HO58 · HO11 · HO61 · HO13) | PR4 | 20 | 대기 |
-| 22 | 서비스 · 대기 · 확인 · 되돌림 · 다시 시작 · 닿지 않음 규칙(HO50 · HO74 · HO8 · HO63 · HO116 · HO157 · HO158) | PR4 | 21 | 대기 |
+| 21 | 먼저 복사 · 차이 · 진행 · `place` 하위 단계 · 옮겨 둠(HO112 · HO113 · HO114 · HO115 · HO72 · HO67 · HO58 · HO11 · HO61 · HO13 · HO173) | PR4 | 20 | 대기 |
+| 22 | 서비스 · 대기 · 확인 · 되돌림 · 다시 시작 · 닿지 않음 규칙(HO50 · HO74 · HO8 · HO63 · HO116 · HO157 · HO158 · HO178) | PR4 | 21 | 대기 |
 | 23 | 옛 메인의 정리 `clean_retired_server`(HO155 · HO156) | PR4 | 22 | 대기 |
 | 24 | 뒷길 CLI(HO14 · HO59 · HO54 · HO118) | PR4 | 22 | 대기 |
 | 25 | 끝에서 끝 e2e(HO3 · HO4 · HO5 · HO6 · HO10 · HO12 · HO27 · HO28 · HO57 · HO70 · HO78 · HO79 · HO119 · HO120 · HO121) | PR4 | 23 · 24 | 대기 |
-| 26 | 가드 · Windows 목록 · PR4 문서 · CHANGELOG · 변이 | PR4 | 25 | 대기 |
+| 26 | 가드 · (M5y PR7 이 있으면) Windows 목록 · `NO_FOLLOW_COMMANDS` 와 그 잠근 시험 · 명령 표 두 언어(§5 L1 · L3) · PR4 문서 · CHANGELOG · 변이 | PR4 | 25 | 대기 |
 | 27 | 기기 줄 버튼과 「이 기기는 메인이 될 수 없다」 · 대화상자 점검 · 시작 · 진행 · 취소(HO122 · HO123 · HO124 · HO125 · HO126) | PR5 | PR3 · M5z PR3 · M12 PR2 · M12 PR3 머지 | 대기 |
-| 28 | 띠 · 옛 메인 없이 시작 · A 의 교체 취소 · 옮겨 감 · 은퇴 모드 안내 쪽 · 반응형(HO127 · HO128 · HO129 · HO130 · HO160 · HO161) | PR5 | 27 | 대기 |
-| 29 | PR5 문서 · CHANGELOG · 변이(머지는 PR4 뒤) | PR5 | 28 · PR4 머지 | 대기 |
-| 30 | 같은 신원 시작 검사(봉인 중 `to_url` 예외) · `search` 인자 · `STARTUP_STEPS`(HO48 · HO77) | PR6 | PR3 머지 | 대기 |
-| 31 | 60초 망 찾기 · `coordinators_seen`(막힘 = `null`) · 실행 중 같은 신원 정지(HO131 · HO132 · HO133 · HO162) | PR6 | 30 | 대기 |
+| 28 | 띠 · 옛 메인 없이 시작 · A 의 교체 취소(닿지 않음 포함) · 옮겨 감과 받기 갈래 `adoptMovedToken` · 은퇴 모드 안내 쪽 · 반응형(HO127 · HO128 · HO129 · HO130 · HO160 · HO161 · HO170 · HO175 · HO176) | PR5 | 27 | 대기 |
+| 29 | PR5 문서 · 잠근 시험 셋(§5 L5 · L14 · L15) · CHANGELOG · 변이(머지는 PR4 뒤) | PR5 | 28 · PR4 머지 | 대기 |
+| 30 | 같은 신원 시작 검사(`serve()` 의 ⑤, 예외 (가) · (나)) · `search` 인자 · `STARTUP_STEPS`(HO48 · HO77 · HO171) | PR6 | PR3 머지 | 대기 |
+| 31 | 60초 망 찾기 · `coordinators_seen`(막힘 = `null`) · 실행 중 같은 신원 정지와 옛 메인 예외(HO131 · HO132 · HO133 · HO162 · HO172) | PR6 | 30 | 대기 |
 | 32 | 합치기(`id` · 예약 잡 거절) · 빈 메인 자동 노크 · 띠 · `#merge-dialog`(HO134 · HO135 · HO136 · HO137 · HO163 · HO164 · HO165) | PR6 | 31 · PR5 머지 | 대기 |
-| 33 | PR6 문서(«When the coordinator is gone» · «Two coordinators on one network») · CHANGELOG · 변이 | PR6 | 32 | 대기 |
+| 33 | PR6 문서(«When the coordinator is gone» · «Two coordinators on one network») · 잠근 시험 넷(§5 L5 · L6 · L13, 닻 L18) · CHANGELOG · 변이 | PR6 | 32 | 대기 |
 
 ## 7. 시험 계획
 
@@ -1079,7 +1167,9 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 
 서비스 등록은 M8 PR3 의 등록 함수에 가짜 서비스 관리자를 넣어 시험한다. 진짜 `launchctl` 과 `systemctl` 은 쓰지 않는다.
 
-진짜 LAN 에서 찾는 시험은 금지다(LIVE_FORBIDDEN, F38). 막는 장치는 셋이다. M8 PR1 이 만드는 conftest 의 LAN 고정물이 기본 질의 소켓을 막는다(§4.1 9). 루프백 고정 URL 은 mDNS 로 따라가지 않는다(§4.2 3). 시험 서버는 광고하지 않아서 망 찾기와 같은 신원 검사를 하지 않는다(§4.8 5). 은퇴 모드는 시험에서 포트 0 으로 띄운다. 4판에도 live lane 행은 없다.
+진짜 LAN 에서 찾는 시험은 금지다(LIVE_FORBIDDEN, F38). 막는 장치는 셋이다. M8 PR1 이 만드는 conftest 의 LAN 고정물이 기본 질의 소켓을 막는다(§4.1 9). 루프백 고정 URL 은 mDNS 로 따라가지 않는다(§4.2 3). 시험 서버는 광고하지 않아서 망 찾기와 같은 신원 검사를 하지 않는다(§4.8 5). 은퇴 모드는 시험에서 포트 0 으로 띄운다. 5판에도 live lane 행은 없다.
+
+5판에서 준비가 바뀐 행이 있다. confirm 이 은퇴로 이어지는 행은 준비에 `to_url` 에서 hello 로 같은 신원을 증명하는 대기 B 나 hello 대역을 둔다. HO46 · HO100 과 은퇴 뒤를 보는 HO1 · HO105 · HO106 · HO145 · HO146 · HO149 · HO150 · HO151 · HO155 가 그렇다. 없으면 HO169 의 409 가 난다. 기존 시험이 잠근 목록은 §5 「잠근 시험 대조」대로 각 PR 이 고친다.
 
 <!-- scenario-prefix: HO -->
 | ID | 시나리오 | 확인할 결과 | 어디서 | PR |
@@ -1089,14 +1179,16 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO82 | HO17 과 같은 길, 비대화형(`World.interactive` 거짓) | 종료 0 이고 `server.toml` 이 있다 | unit | PR1 |
 | HO31 | HO17 의 길에서 LAN · Tailscale 주소가 둘 다 있다 | `server.toml` 의 `bind` 가 `0.0.0.0` 이고 `advertise` 가 `true` 다 | unit | PR1 |
 | HO21 | HO17 과 같은 0대 | stdout 에 「꺼짐 · `advertise = false` · Tailscale 만 · 다른 서브넷 · VPN」의 메인은 답하지 않는다는 줄이 있다 | unit | PR1 |
-| HO18 | `--role` 없는 setup, 찾기가 정확히 1대 | `server.toml` 과 서버 `data_dir` 이 생기지 않는다 | unit | PR1 |
+| HO18 | 대화형 `--role` 없는 setup, 찾기가 정확히 1대 | `server.toml` 과 서버 `data_dir` 이 생기지 않는다 | unit | PR1 |
 | HO20 | 대화형 setup, 찾기 소켓이 세 번 모두 `EHOSTUNREACH` | 역할 질문에 기본 답 `[…]` 이 없고 stderr 에 `cannot search this network: EHOSTUNREACH` 가 있다 | unit(가짜 소켓 · 시계 대역) | PR1 |
-| HO83 | 찾기가 첫 번째는 `EHOSTUNREACH`, 두 번째는 0대 · 오류 없음 | 질문 대역이 불리지 않고 `server.toml` 이 생긴다 | unit(찾기 대역 순서) | PR1 |
+| HO83 | 찾기가 첫 번째는 `EHOSTUNREACH`, 두 번째는 0대 · 오류 없음, 쓰기 직전의 세 번째도 0대 · 오류 없음 | 질문 대역이 불리지 않고 `server.toml` 이 생긴다 | unit(찾기 대역 순서 [막힘, 0대, 0대] · 시계 대역) | PR1 |
 | HO75 | WSL 안(`in_wsl` 참) 대화형 setup, 찾기 0대 · 오류 없음 | 역할 질문에 기본 답이 없고 `server.toml` 이 생기지 않는다 | unit(`World.in_wsl` 대역) | PR1 |
 | HO22 | 첫 찾기는 0대, 쓰기 직전 찾기는 1대 | `server.toml` · 서비스 파일이 하나도 없다 | unit(찾기 대역 [], [1대]) | PR1 |
 | HO23 | Windows(`win32`) setup, 찾기 0대 | `server.toml` 이 생기지 않고 stdout 에 Windows 는 메인이 될 수 없다는 줄이 있다 | unit(platform 대역) | PR1 |
 | HO32 | `rcm setup --role worker …` | `World.search` 가 한 번도 불리지 않는다 | unit | PR1 |
 | HO166 | 첫 찾기는 0대, 쓰기 직전 찾기가 세 번 모두 `EHOSTUNREACH`, 대화형 | 역할 질문 대역이 불리고 `server.toml` 이 생기지 않는다 | unit(찾기 대역 순서 · 시계 대역) | PR1 |
+| HO174 | 비대화형(`World.interactive` 거짓) `--role` 없는 setup, 찾기가 정확히 1대 | 종료 코드가 2 가 아니고 knock 대역이 그 한 대의 URL 로 정확히 한 번 불린다 | unit(찾기 대역 · knock 대역) | PR1 |
+| HO177 | 대화형 setup, 찾기가 세 번 모두 `EHOSTUNREACH` | 역할 질문 목록의 `coordinator-worker` 줄에 `the main —` 가, `worker` 줄에 `a sub —` 가 있다 | unit(찾기 대역 · 시계 대역) | PR1 |
 | HO84 | 짝지은 Python 워커(대상 아님)의 heartbeat 에 은퇴한 A 가 503 `{"code": "handed_over", "to_url": B}` 로 답하고 B 가 같은 `pair.key` 로 증명 | 다음 등록 요청이 B 로 간다 | unit(대역 서버 둘) + e2e(프로세스 안 서버 둘) | PR2 |
 | HO85 | HO84 뒤 | `<worker data_dir>/server-moved.json` 의 `from` 이 A, `to` 가 B 이고 `worker.toml` 바이트가 그대로다 | unit | PR2 |
 | HO86 | 짝지은 워커, 알림의 `to_url` 서버가 다른 신원 | 그 서버의 요청 기록에 이 워커의 `Authorization` 헤더가 0건이다 | unit | PR2 |
@@ -1139,7 +1231,7 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO107 | `sealed` 인 A 에 `DELETE /api/handover` | 자기 워커 토큰 행이 없고 `<data_dir>/handover/<id>/` 가 없다 | unit | PR3 |
 | HO49 | 봉인 사본을 쓰다가 `ENOSPC` | 상태가 `null` 이고 `<data_dir>/handover/` 에 사본이 남지 않는다 | unit(쓰기 오류 주입) | PR3 |
 | HO97 | `copying` 인 A, `shelf_dir` · `worker_binaries_dir` 가 data_dir 밖에 있다 | `files?phase=copy` 목록에 두 폴더의 파일이 모두 있고 `workspaces/` · `mirrors/` 의 파일은 없다 | unit(HTTP) | PR3 |
-| HO98 | 대상이 아닌 워커 토큰 · admin 토큰으로 `GET /worker/handover/file` | 403 `handover_not_target` 이다 | unit(HTTP) | PR3 |
+| HO98 | 대상이 아닌 워커 토큰으로 `GET /worker/handover/file`(admin 토큰은 기존 규칙의 403 `worker token required` — §5 L12 가 잠근다) | 403 `handover_not_target` 이다 | unit(HTTP) | PR3 |
 | HO99 | 대상 토큰으로 `GET /worker/handover/file?path=../server.toml` 과 목록에 없는 경로 | 둘 다 404 이고 응답 본문에 그 파일의 바이트가 없다 | unit(HTTP) | PR3 |
 | HO68 | `sealed` 인 A 에 대기 잡 둘(통째 업로드 · 캐시 업로드) | `files?phase=final` 목록에 두 잡의 `jobs/<id>/tree.tar.gz` · `jobs/<id>/manifest.json` 과 그 manifest 가 가리키는 `blobs/` 파일이 있다 | unit(HTTP) | PR3 |
 | HO69 | `sealed` 인 A 에 끝난 잡의 `ready` 묶음 | `files` 목록에 그 잡의 `artifacts/<id>/bundle.tar` 가 있다 | unit(HTTP) | PR3 |
@@ -1148,9 +1240,9 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO109 | `draining` 인 A 에 대상 토큰으로 `GET /worker/handover/db` | 409 `handover_not_sealed` 이고 DB 바이트가 없다 | unit(HTTP) | PR3 |
 | HO45 | `seal_box` 로 만든 상자의 꼬리표 한 바이트를 바꿔 `open_box` | 예외가 나고 평문을 돌려주지 않는다 | unit | PR3 |
 | HO29 | A 의 `server.toml`(include · `public_url` = A 의 주소 · 밖의 `shelf_dir` · `local_only` · `irreversible` 프리셋)을 다시 쓴다 | B 설정의 프리셋 이름과 `local_only` · `irreversible` · `concurrency_group` · `placement` 값이 A 와 같고 `public_url` 의 호스트가 B 다 | unit(설정 다시 쓰기) | PR3 |
-| HO46 | `sealed` 인 A 에 맞는 증명으로 `confirm` | 응답이 `retired` 이고 30초 유예가 끝난 뒤 A 의 `GET /api/status` 가 503 `handed_over` 이며 그 `to_url` 이 B 다 | e2e | PR3 |
+| HO46 | `sealed` 인 A 에 맞는 증명으로 `confirm`, `to_url` 의 대기 B 가 hello 로 같은 신원을 증명한다 | 응답이 `retired` 이고 30초 유예가 끝난 뒤 A 의 `GET /api/status` 가 503 `handed_over` 이며 그 `to_url` 이 B 다 | e2e | PR3 |
 | HO47 | `copying` 에서 리스가 지나 취소된 A 에 맞는 증명으로 `confirm` | 409 이고 `handed-over.json` 이 없다 | unit(시계 대역) | PR3 |
-| HO100 | `confirm` 의 답 `retired_proof` | 그 sha256 hex 가 봉인 사본의 `handover.retire_hash` 와 같다 | unit | PR3 |
+| HO100 | `confirm` 의 답 `retired_proof`(`to_url` 의 hello 대역이 같은 신원을 증명) | 그 sha256 hex 가 봉인 사본의 `handover.retire_hash` 와 같다 | unit | PR3 |
 | HO101 | 봉인 사본 DB 의 모든 행 · `files` 목록의 파일 | `retire.secret` · `dh.secret` 의 바이트가 어디에도 없다 | unit | PR3 |
 | HO1 | 은퇴한 A(`handed-over.json` 있음, ⑥ 끝남)의 `rcm serve` 를 다시 시작 | 같은 포트의 `POST /jobs` 가 503 `handed_over` 이고 A 의 `jobs` 행 수가 그대로다 | unit + e2e | PR3 |
 | HO105 | 은퇴 유예가 끝난 A | A 의 설정 폴더에 `worker.toml` 이 있고 그 `server` 가 `to_url`, `lanes` 가 A 의 `[server] lanes` 다 | unit(가짜 서비스) | PR3 |
@@ -1180,6 +1272,7 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO154 | 짝짓기를 엿본 사람의 대역 — K 만으로 만든 키(`K_box` 가 아님)로 `boxes` 의 `key_box` 를 연다 | 꼬리표 예외가 나고 평문을 돌려주지 않는다 | unit | PR3 |
 | HO167 | A 의 서버를 `offered` · `copying` · `draining` · 봉인 완료한 `sealed`(`db_served_at` 없음)에서 다시 시작(입력 넷) | 다시 뜬 A 의 `handover.state` 와 `paused` 가 다시 시작 전과 같다 | unit | PR3 |
 | HO168 | 대기 B(`live: false`)의 `rcm serve` 를 다시 시작 | B 의 `handover.state` 가 `pending` 이다 | unit | PR3 |
+| HO169 | `sealed` 인 A 에 맞는 증명으로 `confirm`, `to_url` 로 보낸 hello 가 연결 실패(hello 대역) | 409 `handover_target_unreachable` 이고 `handed-over.json` 이 없다 | unit(HTTP · hello 대역) | PR3 |
 | HO16 | 대상의 rcm 버전이 A 와 다르다 | 점검 답의 `code` 가 `target_version_differs` 이고 A 의 상태가 `null` 이다 | unit | PR4 |
 | HO55 | A 의 `now` 가 대상의 시각과 3601초 다르다 | 점검 답의 `code` 가 `target_clock_skew` 다 | unit(시계 대역) | PR4 |
 | HO56 | A 의 프리셋 하나가 대상에 없는 절대 경로 스크립트를 argv[0] 로 쓴다 | 점검 답의 `missing` 에 그 프리셋 이름과 경로가 있고 `ready` 가 참이다 | unit | PR4 |
@@ -1194,7 +1287,7 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO58 | 대상에서 파일을 받다가 `ENOSPC` | B 에 `pair.key` 가 없고 A 의 상태가 `null` 이다 | unit(쓰기 오류 주입) | PR4 |
 | HO11 | `pair.key` 를 B 에 쓰는 단계에서 `os.link` 실패 주입 | A 에 `handed-over.json` 이 없다 | unit | PR4 |
 | HO61 | 교체가 끝난 B | `<data_dir>/pair.key` 가 보통 파일 · 0600 · 32바이트이고 바이트가 A 의 것과 같다 | e2e | PR4 |
-| HO13 | 교체 한 번(`pair.key` · 토큰 · `pair_secret` · 릴리스 비밀 · `retire.secret` 은 알려진 센티널) | 워커 로그 · 서버 로그 · 응답 · 상태 파일 · 임시 파일 · `handover-run.json` 어디에도 센티널의 원바이트 · hex · base64 가 없다 | unit(출력 수집) + e2e | PR4 |
+| HO13 | 교체 한 번(`pair.key` · 토큰 · `pair_secret` · 릴리스 비밀 · `retire.secret` · 키 교환 비밀 `dh_b_secret` 은 알려진 센티널) | 워커 로그 · 서버 로그 · 응답 · 상태 파일 · 임시 파일 · 성공 뒤의 `handover-run.json` 어디에도 센티널의 원바이트 · hex · base64 가 없다 | unit(출력 수집) + e2e | PR4 |
 | HO50 | B 의 서버가 뜨지 못한다(포트를 다른 프로세스가 잡음) | A 가 다시 `POST /jobs` 를 받고 B 의 `data_dir` 이 `<data_dir>.failed-<id>` 로 옮겨져 있다 | unit(서비스 대역) + e2e | PR4 |
 | HO74 | `commit` 의 `confirm` 이 409 `no_handover` | B 의 `data_dir` 이 `<data_dir>.failed-<id>` 로 옮겨져 있다 | unit | PR4 |
 | HO8 | 러너의 단계 경계마다(`place` 하위 단계 포함 — `handover-run.json` 은 러너를 띄울 때부터 있다. HO63 의 자리는 뺀다) 워커를 죽이고 A 가 살아 있는 채로 다시 띄운다 | (A 가 메인이고 B 에 서버 파일 없음) 또는 (B 가 메인이고 A 에 `handed-over.json`) 둘 중 정확히 하나다 | unit(단계 오류 주입) | PR4 |
@@ -1224,21 +1317,26 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO157 | `sealed` 를 본 러너(`fetch_sealed` 단계)가 A 에 300초 닿지 못한다 | B 에 `<data_dir>.failed-<id>` 가 없고 `handover-run.json` 이 남아 있다 | unit(시계 대역) | PR4 |
 | HO158 | `copying` 단계의 러너가 A 에 121초 닿지 못한다 | B 에 `server.toml` 이 없고 `handover-run.json` 이 없다 | unit(시계 대역) | PR4 |
 | HO159 | 대상이 포트 P 에서 은퇴 모드로 도는 옛 메인이다 | 점검 답의 `to_url` 포트가 P 이고 가짜 서비스 관리자 기록에 그 서버 서비스의 `remove_service` 가 있다 | unit(가짜 서비스) | PR4 |
+| HO173 | 대상이 ⑦ 정리를 마친 옛 메인이다(서버 설정 `server.toml` 과 서버 data_dir 의 `handed-over.json` 만 있고 `rcm.sqlite3` 는 없다) | 교체 뒤 B 의 `POST /jobs` 가 받아들여진다(은퇴 모드의 503 이 아니다) | unit(단계 대역 · 가짜 서비스) + e2e | PR4 |
+| HO178 | 러너의 `commit` 에서 A 가 409 `handover_target_unreachable` 을 두 번 준 뒤 200 | B 에 `<data_dir>.failed-<id>` 가 없고 `handover-in.json` 의 `retired_proof` 가 채워져 있다 | unit(대역 A · 시계 대역) | PR4 |
 | HO122 | 관리자가 근처 기기 탭을 연다. 기기 셋: 짝지은 대기 · 짝짓지 않은 · 끊긴 | 「메인으로 바꾸기」가 첫 줄에만 있고, 짝짓지 않은 줄에 「이 기기는 메인이 될 수 없다」, 끊긴 줄에 「연결이 끊겼다」가 있다 | browser(대역 API) | PR5 |
 | HO123 | 읽기 전용(관리자 아님)으로 근처 기기 탭 | `/api/handover/targets` 요청이 0 이고 버튼이 없다 | browser | PR5 |
 | HO124 | 버튼을 누르고 점검 답에 `missing` 하나 | 「바꾸기 시작」이 보이기 전에 대화상자에 그 프리셋 이름과 경로가 있다 | browser | PR5 |
 | HO125 | 「바꾸기 시작」을 누른다 | `POST /api/handover/start` 가 정확히 한 번 간다 | browser | PR5 |
 | HO126 | 진행 중 `done_bytes/total_bytes` 가 1/4 · 3/4 로 온다 | 진행 막대의 값이 25 · 75 로 바뀐다 | browser | PR5 |
-| HO127 | `/api/status` 가 503 `handed_over`(`to_url` B)로 답하고 토큰이 있다 | 새 출처에서 `localStorage` 의 `rcm.token` 이 그 토큰이고 주소창에 토큰이 없다 | browser(두 출처) | PR5 |
+| HO127 | `/api/status` 가 503 `handed_over`(`to_url` B)로 답하고 토큰이 있다, 새 출처에는 저장된 토큰이 없다 | 새 출처에서 `localStorage` 의 `rcm.token` 이 그 토큰이고 주소창에 토큰이 없다 | browser(두 출처) | PR5 |
 | HO128 | 관리자 아닌 사람이 `draining` 인 메인의 페이지를 연다 | 띠에 「메인을 <B> 로 옮기는 중」이 있다 | browser | PR5 |
 | HO129 | 대기 B 의 상태가 `old_main_reachable: true` / `false` | 「옛 메인 없이 시작」이 뒤 경우에만 있다 | browser | PR5 |
 | HO130 | 375px 폭에서 대화상자의 점검 결과 단계 | 문서의 `scrollWidth` 가 창 폭보다 크지 않다 | browser | PR5 |
-| HO160 | `rcm.token` 이 있는 브라우저로 은퇴 모드 A 의 옛 주소를 연다 | B 출처의 `localStorage` `rcm.token` 이 그 토큰이고 주소창에 토큰이 없다 | browser(두 출처) | PR5 |
-| HO161 | `sealed` · `db_served_at` 있는 A 의 페이지를 관리자가 연다, `target_silent` 참 / 거짓 | 「교체 취소」가 앞 경우에만 있다 | browser(대역 API) | PR5 |
+| HO160 | `rcm.token` 이 있는 브라우저로 은퇴 모드 A 의 옛 주소를 연다, B 출처에는 저장된 토큰이 없다 | B 출처의 `localStorage` `rcm.token` 이 그 토큰이고 주소창에 토큰이 없다 | browser(두 출처) | PR5 |
+| HO161 | `sealed` · `db_served_at` 있는 A 의 페이지를 관리자가 연다, `target_silent` 참 / 거짓(`target_unreachable` 거짓) | 「교체 취소」가 앞 경우에만 있다 | browser(대역 API) | PR5 |
+| HO170 | `sealed` · `db_served_at` 있는 A 의 페이지를 관리자가 연다, `target_silent` 거짓 · `target_unreachable` 참 | 띠에 「교체 취소」가 있다 | browser(대역 API) | PR5 |
+| HO175 | B 출처에 whoami 가 200 으로 받는 `rcm.token` X 가 저장돼 있고 `#/moved/<Y>` 로 연다 | `localStorage` 의 `rcm.token` 이 X 그대로이고 주소창에 Y 가 없다 | browser(두 출처, 대역 whoami) | PR5 |
+| HO176 | B 출처에 whoami 가 401 로 거절하는 `rcm.token` X 가 저장돼 있고 `#/moved/<Y>` 로 연다 | `localStorage` 의 `rcm.token` 이 Y 다 | browser(두 출처, 대역 whoami) | PR5 |
 | HO48 | `advertise = true` 인 A 를 시작하는데 같은 `pair.key` 와 짝 토큰의 서버가 이미 증명한다(교체 없음) | `rcm serve` 가 종료 2 이고 stderr 에 `proves this server's identity` 가 있다 | unit(`serve(search=…)` · hello 대역) | PR6 |
 | HO77 | 광고하지 않는 서버(루프백 bind)에 짝 토큰이 있고 `rcm serve` | `search` 대역이 한 번도 불리지 않고 `identity` 단계가 `skipped: advertise off` 다 | unit | PR6 |
 | HO131 | 광고하는 서버의 망 찾기 결과에 자기 자신과 다른 신원 서버 하나 | `/api/status` 의 `coordinators_seen.servers` 가 그 다른 서버 하나만이다 | unit(찾기 대역) | PR6 |
-| HO132 | 망 찾기가 같은 신원 서버를 본다(`to_url` 예외 밖) | `paused.reason` 이 `identity_conflict` 다 | unit | PR6 |
+| HO132 | 망 찾기가 같은 신원 서버를 본다(§4.8 4 의 예외 (가) · (나) 밖) | `paused.reason` 이 `identity_conflict` 다 | unit | PR6 |
 | HO133 | HO132 뒤 그 서버가 세 번 연달아 안 보인다 | `paused` 가 그대로다(자동으로 풀리지 않는다) | unit | PR6 |
 | HO134 | `coordinators_seen` 에 다른 신원 서버가 있는 페이지를 관리자가 연다 | 띠에 「이 메인을 <name> 에 합치기」 버튼이 있다 | browser | PR6 |
 | HO135 | 합치기 시작 때 이 메인에 대기 잡 둘 | 두 잡이 이 메인에서 끝난 뒤에야 노크 요청이 간다 | unit(노크 대역) | PR6 |
@@ -1248,6 +1346,8 @@ CI 를 아끼는 순서도 정한다. 오너는 같은 날 CI 를 두고 이렇�
 | HO163 | 예약 잡 하나가 있는 메인에 `POST /api/merge` | 409 `merge_has_scheduled` 이고 `handover` 가 `null` 이다 | unit | PR6 |
 | HO164 | `merging` 인 메인에 `DELETE /api/handover?id=<그 합치기의 id>` | `handover` 가 `null` 이고 `POST /jobs` 가 받아들여진다 | unit | PR6 |
 | HO165 | 다른 신원 메인이 보일 때 빈 메인 / 잡이 하나 있는 메인(입력 둘) | 노크 대역의 요청이 앞 경우 1번, 뒤 경우 0번이다 | unit(노크 대역 · 찾기 대역) | PR6 |
+| HO171 | `advertise = true` 인 B 의 첫 시작(봉인 사본 · `handover-in.json`), 찾기 대역이 같은 신원의 봉인 A 를 보인다 | `rcm serve` 가 종료 2 로 끝나지 않고 B 의 `handover.state` 가 `pending` 이다 | unit(`serve(search=…)` · hello 대역) | PR6 |
+| HO172 | `handover_done` 이 있는 live B 의 망 찾기가 같은 신원 서버를 보고, 그 서버의 `/api/health` 가 `handover: {state: "sealed", id: <같은 id>}` 다 | B 의 `paused` 가 `null` 이다 | unit(찾기 · hello · health 대역) | PR6 |
 
 Excluded (rare): 사람이 `rcm pair` 창을 연 채로 교체 시작 · ① · reports searched (`pair window`), 0 hits — 쓰기 관문의 409 로 끝난다.
 
@@ -1265,7 +1365,7 @@ Excluded (rare): 같은 순간 설치된 「빈 메인」 둘이 서로에게 �
 
 Excluded (rare): 망 끊김 중 사람이 A 에서 H12, B 에서 H5 를 둘 다 누름(재시작 갈래 N-3) · ② · reports searched (`두 메인`, `coordinator twice`), 0 hits — 망이 붙으면 같은 신원 정지(HO132)가 둘 다 멈춘다. 두 사람의 확인 대화상자가 막는 길이다.
 
-Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS 의 Local Network 창이 같은 프로세스의 10초 간격 다시 찾기에 반영되는지는 live 로만 안다 — r2-b unknown 1. M8 의 실기 스크립트 `scripts/acceptance/m8_live.py` 가 설치 길에서 본다, 이 명세의 행은 아니다.)
+Live lane cut (limit): 없음. 5판에도 live lane 행은 없다. (실제 macOS 의 Local Network 창이 같은 프로세스의 10초 간격 다시 찾기에 반영되는지는 live 로만 안다 — r2-b unknown 1. M8 의 실기 스크립트 `scripts/acceptance/m8_live.py` 가 설치 길에서 본다, 이 명세의 행은 아니다. 5판: 교체로 처음 듣는 B 의 서버에 macOS 방화벽 창 · Local Network 창이 뜨는지(H18, r3-a unknown 3)도 live 로만 안다 — 방화벽을 켠 Mac 이 없다(M8 F96). 그 경우의 안전은 HO169 가 대역으로 잠근다: 닿지 않으면 A 는 은퇴하지 않는다.)
 
 ### 7.2 더할 변이(`scripts/mutcheck.py`)
 
@@ -1355,14 +1455,23 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | `m9-merge-ignores-scheduled` | 예약 잡이 있어도 합치기 시작 | HO163 | PR6 |
 | `m9-merge-row-without-id` | 합치기 행에 `id` 가 없어 `DELETE` 가 못 찾음 | HO164 | PR6 |
 | `m9-auto-merge-nonempty` | 빈 메인이 아니어도 자동 노크 | HO165 | PR6 |
+| `m9-one-found-exits-2` | 비대화형에서 `one` 을 종료 2 로(4판 F4) | HO174 | PR1 |
+| `m9-confirm-skips-reach-check` | confirm 이 `to_url` 의 hello 없이 은퇴 | HO169 | PR3 |
+| `m9-place-keeps-handed-over-marker` | `place` ② 의 조건을 「`server.toml` 과 `rcm.sqlite3` 가 둘 다 있을 때」로(4판의 조건) | HO173 | PR4 |
+| `m9-runner-unreachable-rolls-back` | 러너가 409 `handover_target_unreachable` 을 `no_handover` 처럼 되돌림 | HO178 | PR4 |
+| `m9-web-cancel-hidden-when-unreachable` | 봉인 뒤 「교체 취소」를 `target_silent` 일 때만 보임 | HO170 | PR5 |
+| `m9-web-moved-overwrites-valid-token` | `adoptMovedToken` 이 whoami 를 보지 않고 저장된 토큰을 늘 덮음 | HO175 | PR5 |
+| `m9-web-moved-ignores-rejected-token` | `adoptMovedToken` 이 저장된 토큰이 있으면 거절돼도 그대로 둠 | HO176 | PR5 |
+| `m9-identity-check-before-pending` | `serve()` 에서 ⑤ 같은 신원 검사를 ③ `handover-in.json` 판정 앞에 | HO171 | PR6 |
+| `m9-old-main-counts-as-conflict` | 같은 신원 검사의 예외 (나)(`handover_done` 의 옛 메인)를 지움 | HO172 | PR6 |
 
 ## 8. 개인정보 점검
 
 1.0.0 은 `main` 으로 가므로 아래를 지킨다.
 
 - 시험, 문서, 예시에 운영의 기기 · 프로젝트 · 프리셋 이름을 쓰지 않는다. `build-01` · `linux-01` · 「다른 프로젝트」를 쓴다. 이미 레포에 있는 `rcm-ci` · `linux-checks` 는 써도 된다. 오너의 운영 서브가 Rust 라는 사실은 §1.1 과 §11 에 「오너의 운영 서브」로만 적고 기기 이름은 쓰지 않는다.
-- 키, 토큰, `pair_secret`, 릴리스 비밀, `retire.secret`, `dh.secret` 은 시험에서 센티널 값으로 쓴다(HO13 · HO66 · HO101 · HO143). 엔트로피가 높은 문자열 리터럴은 쪼갠다(gitleaks).
-- 화면, 오류 문장, 로그에는 비밀 값이 없다(HO13). 옮겨 갈 때 토큰은 URL 조각으로만 싣고 서버로 보내지 않는다(HO127 · HO160). 은퇴 모드의 안내 쪽은 `to_url` 밖의 아무것도 싣지 않는다(HO149).
+- 키, 토큰, `pair_secret`, 릴리스 비밀, `retire.secret`, `dh.secret`, `dh_b_secret` 은 시험에서 센티널 값으로 쓴다(HO13 · HO66 · HO101 · HO143). 엔트로피가 높은 문자열 리터럴은 쪼갠다(gitleaks). B 의 `dh_b_secret` 은 `services` 단계에 들어갈 때 `handover-run.json` 에서 지운다(r3-a #7, HO13).
+- 화면, 오류 문장, 로그에는 비밀 값이 없다(HO13). 옮겨 갈 때 토큰은 URL 조각으로만 변환 없이 싣고 서버로 보내지 않는다. 받는 쪽은 받자마자 주소창에서 지운다(HO127 · HO160 · HO175). 새 출처에 이미 쓰던 토큰이 있으면 덮지 않는다(HO175). 은퇴 모드의 안내 쪽은 `to_url` 밖의 아무것도 싣지 않는다(HO149).
 - 옛 메인 컴퓨터에 남는 비밀은 B 가 메인임을 확인한 뒤에 ⑦ 의 정리가 지운다(HO155). 확인 전에는 지우지 않는다(HO156). H10 의 되돌아가는 길을 남겨 두려는 것이다.
 - main PR 전의 점검은 메인 세션이 레포 밖의 패턴 파일로 한다.
 
@@ -1378,6 +1487,10 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | **망 끊김으로 메인 둘(r2-a #2)** | 봉인 DB 를 내준 뒤 A 는 스스로 되돌아가지 않는다(HO141). B 가 「옛 메인 없이 시작」으로 메인이 되어도 A 는 봉인 상태라 잡을 받지 않고, 망이 붙으면 A 가 B 를 보고 은퇴한다(HO142). 메인 둘은 사람이 H12 와 H5 를 둘 다 누를 때뿐 — 그때도 같은 신원 정지(HO132) |
 | 메인 0대 구간에 끊김 | 재시작 갈래 표(§4.6) — 갈래마다 행. 은퇴 증명 R · 자기 토큰 접속 · A 가 B 를 봄 세 증거(HO110 · HO103 · HO116 · HO142). 다 없을 때(한 컴퓨터가 영영 사라짐)만 H5 · H12 |
 | B 가 `pair.key` 로 은퇴 증명을 만들어 냄(2판의 약점) | R 은 A 의 파일에만, 해시만 사본에(HO100 · HO101 · HO53) |
+| **새 메인의 방화벽이 들어오는 연결을 막아 아무도 닿지 못함(r3-b #5)** | A 는 confirm 뒤 `to_url` 에 hello 를 보내 B 가 증명해야만 은퇴한다(HO169). 아니면 봉인 그대로 · 띠에 「닿지 않는다」 · 「교체 취소」(HO170, H18). 러너는 되돌리지 않고 기다린다(HO178) |
+| 새 메인이 아직 봉인인 옛 메인을 같은 신원으로 보고 멈춤 · 첫 시작에서 종료 2(r3-a #1 · #2) | `serve()` 의 순서 ③ → ⑤(HO171), live 의 `handover_done` 과 옛 메인의 `/api/health` 로 알아봄(HO172). `/api/health` 가 다르거나 답이 없으면 지금처럼 충돌(모름을 괜찮음으로 읽지 않는다) |
+| 은퇴한 옛 메인이 다시 대상이 될 때 은퇴 모드로 뜸(r3-a #3) | `place` ② 가 서버 흔적 하나라도 있으면 옮겨 둔다(HO173) |
+| 기존 시험이 정확히 잠근 목록을 PR 이 놓쳐 빨개짐(r3-b #1 · #2) | §5 「잠근 시험 대조」 L1~L23 — 이름마다 grep 한 결과와 PR 의 파일 목록 |
 | 「옛 메인 없이 시작」을 A 가 살아 있는데 누름 | `old_main_reachable` 이 참이면 409 `handover_old_main_alive`(장치). 그 값은 B 의 워커(러너)가 적으므로 B 의 워커가 죽어 있으면 거짓으로 보인다 — 그래도 A 가 봉인이면 메인 둘이 아니다(위), A 가 은퇴했으면 원래 맞는 일이다 |
 | B 를 영영 잃음(① 뒤 · B 가 메인이 된 적 없음) | A 의 `handed-over.json` 을 지우는 길(HO71, H10). ⑦ 정리 전에만 있다 |
 | B 를 영영 잃음(봉인 뒤 · ① 전) | A 의 「교체 취소」(H12, HO161) |
@@ -1385,13 +1498,13 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | 교체 · 대기 중 재시작한 워커가 종료 2 로 돔(r2-b #2) | Python · Rust 둘 다 기동 요청의 503 `handing_over` 를 다시 한다(HO138 · HO139). 관문은 `/worker/*` 에 409 를 쓰지 않는다(HO104). 따라가기가 꺼진 Windows 워커만 옛 동작(서비스가 다시 띄운다) |
 | 교체 없이 죽은 메인이 돌아옴 · 복원한 사본 | 시작 검사(HO48), 실행 중 같은 신원은 둘 다 스스로 정지(HO132, H6). 광고하는 서버만 · 같은 망 · 찾기가 될 때만 |
 | 키 · 비밀 유출 | `pair.key` · `ssh/` 는 평문 목록에 들어갈 길이 없다(HO143). 상자 키는 K + 이번 교체의 키 교환값(HO154) · 대상 토큰만 받는 라우트(HO98) · 관리자만 시작 · 출력에 없음(HO13 · HO66) · 옛 컴퓨터의 사본은 ⑦ 이 지운다(HO155). **남는 위험 둘**: (1) 짝짓지 않은 기기가 따르는 옛 메인(과 은퇴 모드)의 알림은 증명이 없다 — LAN 의 가로채는 자가 503 `to_url` 을 꾸며 그 기기를 다른 서버로 보낼 수 있다. 같은 자는 오늘도 평문 토큰을 볼 수 있다(결정 5). `server-moved.json` 은 설정이 바뀌면 무시된다. (2) 짝짓기 때 K 를 엿보고 교체 때 중간에서 `dh_a` · `dh_b` 를 바꿔치는 능동 가로채기는 `pair.key` 를 얻을 수 있다(F71) — TLS 없음(결정 5)의 한계다 |
-| 은퇴 모드가 옛 포트를 계속 잡음 | 같은 컴퓨터가 다시 메인이 되는 교체는 그 서비스를 먼저 내린다(HO159). 이 컴퓨터가 끊기면(M10) 은퇴 모드도 끝난다(HO151). 그 서비스를 끊기가 지울지는 M10 의 `scan_services` 몫 — M10 에 알린다(questions) |
+| 은퇴 모드가 옛 포트를 계속 잡음 | 같은 컴퓨터가 다시 메인이 되는 교체는 그 서비스를 먼저 내린다(HO159 · HO173). 이 컴퓨터가 끊기면(M10) 은퇴 모드도 끝난다(HO151 — 종료 0 은 다시 뜨지 않는다). 끊을 때 M10 이 그 서비스 등록만 지우고 `server.toml` · `handed-over.json` 은 남긴다(M10 LV143, 약속 R②) — M9 가 M10 에 낸 물음은 이 답으로 닫는다 |
 | 경로 조작으로 A 의 다른 파일을 받음 | 목록에 있는 경로만(HO99) |
 | 새 메인에서 돌 수 없는 프리셋 | 시작 전 화면(HO124, H9) |
 | 합치기가 예약 잡을 버림 | 예약 잡이 있으면 거절(HO163, H17) |
-| 웹 토큰이 주소에 남음 | 조각 + M12 PR2 의 `adoptHashToken`(HO127 · HO160) |
+| 웹 토큰이 주소에 남음 · 이미 쓰던 토큰을 덮음 | 조각 + M12 PR2 의 `adoptHashToken`(주소창에서 지움) + M9 PR5 의 `adoptMovedToken`(저장값이 없거나 whoami 가 401 · 403 일 때만 씀, HO127 · HO160 · HO175 · HO176) |
 | 시험이 운영(8787, launchd)에 닿음 | M8 PR1 의 LAN 고정물 · 루프백 고정 URL 제외 · 광고 안 하는 서버는 찾지 않음 · `World` 대역 · 가짜 서비스 관리자 · `production_refusal` · 가드 훅 · 은퇴 모드는 시험에서 포트 0 |
-| M8 · M5z · M10 · M12 · M7 와 같은 파일 · 아직 없는 함수 | §5 순서와 약속 B · C · H. M8 의 `install.register_service` 인자는 M8 §4.15 에서 받는다 |
+| M8 · M5z · M10 · M11 · M12 · M7 와 같은 파일 · 아직 없는 함수 | §5 순서와 약속 B · C · H · M · O · R. M8 의 서비스 함수 서명은 M8 §4.10(약속 O) 그대로, `disable_service` 는 부르지 않는다 |
 
 ## 10. 요청서에 돌려줄 것
 
@@ -1412,24 +1525,24 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
 | 580 | 범위 | M9 = 요구 2 의 둘 + 교체 뒤 따라가기 + 같은 망의 다른 메인(알림 · 합치기 · 같은 신원). 「백업에서 올리기」는 1.0.0 에 넣지 않는다(§1.4 의 검토). **교체 대상은 짝지은 Python 워커만 — Rust 워커(rcmw)는 「이 기기는 메인이 될 수 없다」**(F17, 약속 J) | **⛔ 대상에서 Rust 워커를 뺌 — 오너 답 대기**(메인 세션이 물음: 「Rust 워커가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지」). 나머지(백업 · 따라가기 · 다른 메인)는 추천 | **좁힘(⛔)**: 요구 2 「서브워커가 메인워커로 변경」을 Python 워커로 좁힌다 — 오너의 운영 서브는 Rust 라 운영에서는 지금 닿지 않는다(H16). 요청에 없음(따라가기 · 다른 메인) |
-| 581 | 첫 설치 | `--role` 없는 setup 이 찾고 0대 · 오류 없음이면 묻지 않고 `coordinator-worker`(대화형 · 비대화형). M8 의 설치기도 `--role` 없이 setup 을 불러 이 판정을 탄다(약속 C) | **확정 2026-12-03** (오너: M9-1 「(b) 묻지 않고 메인이 된다」) | **뒤집음**: M5w 「질문 문장 그대로」(`docs/m5w-workplan.md:96`), 2판 581 「제안 · 받는다」 |
-| 582 | 막힘 · WSL | 막힘은 10초 간격 3번 찾고 그래도 막히면 묻는다(대화형, 답 목록에 메인 · 서브 설명) · 종료 2(비대화형). 쓰기 직전 찾기의 막힘도 같다. WSL 은 메인이 되지 않고 묻는다. `search_servers` 는 M8 PR1 의 것. 이 규칙이 M8 설치기의 막힘 규칙이다(약속 C) | 추천 | — |
+| 581 | 첫 설치 | `--role` 없는 setup 이 찾고 0대 · 오류 없음이면 묻지 않고 `coordinator-worker`(대화형 · 비대화형). 1대면 터미널이 없어도 M8 의 한 대 길(knock — 5판, 약속 R①), 2대 이상이면 M8 의 고르기(터미널이 없으면 종료 2). M8 의 설치기도 `--role` 없이 setup 을 불러 이 판정을 탄다(약속 C) | **확정 2026-12-03** (오너: M9-1 「(b) 묻지 않고 메인이 된다」) | **뒤집음**: M5w 「질문 문장 그대로」(`docs/m5w-workplan.md:96`), 2판 581 「제안 · 받는다」 |
+| 582 | 막힘 · WSL | 막힘은 `SEARCH_RETRY_SECONDS`(10초) 간격 3번 찾고(`World.sleep`) 그래도 막히면 묻는다(대화형, 답 목록은 `ROLE_HELP` — `coordinator-worker` · `worker` 설명 앞에 `the main — ` · `a sub — `) · 종료 2(비대화형). 쓰기 직전 찾기의 막힘도 같다. WSL 은 메인이 되지 않고 묻는다. `search_servers` 는 M8 PR1 의 것. 이 규칙이 M8 설치기의 막힘 규칙이다(약속 C) | 추천 | — |
 | 583 | 자동 메인의 설정 | `bind = "0.0.0.0"` · `advertise = true` · 나머지 기본값 · 질문 0개 | 추천 | **좁힘**: 결정 241 의 Tailscale 추천(이 길만). 2판의 「LAN 주소」를 바꿈 |
 | 584 | 동시 첫 설치 · 나중에 보인 다른 메인 | 쓰기 직전 다시 찾고 보이면 서브 길로. 광고하는 메인은 60초마다 찾는다(막히면 `coordinators_seen.servers = null`). 다른 메인이 보이면 띠 + 「합치기」 버튼: 새 잡을 받지 않고 남은 잡을 다 돌린 뒤 노크(승인 코드 한 번)로 그 메인의 서브가 되고 옛 주소는 은퇴 모드. 예약 잡이 있으면 합치기를 거절(409 `merge_has_scheduled`). 「빈 메인」은 버튼 없이 스스로 노크 한 번 | 추천 | 요청에 없음(나중의 다른 메인) |
 | 585 | Windows | 메인이 되지 않는다 · 교체 대상의 점검이 `target_windows` 로 거절 · `become-coordinator` 종료 2 | 추천 | — (결정 448) |
 | 586 | 교체를 시작하는 곳 | 지금 메인의 웹 「근처 기기」 의 「연결된 기기」 줄(M5z)의 「메인으로 바꾸기」 → 대화상자(점검 결과) → 「바꾸기 시작」. 워커 카드에는 두지 않는다(약속 B). 대상은 heartbeat 로 받아 워커 안의 러너가 스스로 한다. 결정 404 그대로(서버는 knock 의 주소로 연결하지 않는다 — 서버가 먼저 보내는 것은 찾은 메인 · `to_url` 에 토큰 없는 hello 뿐). `rcm become-coordinator` 는 같은 API 를 부르는 뒷길. 대상은 짝지은 기기(= Python 워커, 580 의 ⛔) | **확정 2026-12-03** (오너: M9-2 「(b) 지금 메인의 웹 화면에서 서브를 골라 버튼을 누른다」, 메모 「아니 유저개입이 왜이리 많이하는걸 원하는거야? 추천이 죄다 유저가 직접하길 원하는내용이네?」) | **뒤집음**: 2판 586(B 에서 명령) |
-| 587 | 교체 상태 · 리스 | `server_state.handover`(`v: 2`): `offered` → `copying` → `draining` → `sealed` → `retired`(A), `pending`(B). 봉인은 `sealed` 커밋(+ 자기 토큰) 뒤 사본, `self-worker.json` 이 완료 표식. 리스 120초를 대상의 heartbeat 가 갱신. **봉인 DB 를 내주기 전에는 리스 만료 = 취소, 내준 뒤(`db_served_at`)에는 A 는 봉인 그대로**(사람의 「교체 취소」 H12 또는 B 를 보고 은퇴). 제안은 600초. 단계 경계마다의 재시작은 §4.6 재시작 갈래 표. DB 판 그대로 | 추천 | — |
+| 587 | 교체 상태 · 리스 | `server_state.handover`(`v: 2`): `offered` → `copying` → `draining` → `sealed` → `retired`(A), `pending`(B). 봉인은 `sealed` 커밋(+ 자기 토큰) 뒤 사본, `self-worker.json` 이 완료 표식. 리스 120초를 대상의 heartbeat 가 갱신. **봉인 DB 를 내주기 전에는 리스 만료 = 취소, 내준 뒤(`db_served_at`)에는 A 는 봉인 그대로**(사람의 「교체 취소」 H12 · H18 또는 B 를 보고 은퇴). `db_served_at` 쓰기와 리스 만료 취소는 같은 `BEGIN IMMEDIATE` 규칙으로 서로를 막는다(5판). 제안은 600초. 단계 경계마다의 재시작은 §4.6 재시작 갈래 표. DB 판 그대로 | 추천 | — |
 | 588 | 관문 · 기다림 | §4.3 7 의 관문 표 하나: API 의 막힘은 409 `handing_over`, `/worker/*` 의 막힘은 503 `handing_over`, 은퇴 뒤는 503 `handed_over`. `copying` 은 관문 없음. 스토어 관문 · 스위퍼 건너뜀. `rcm run` 은 거절로 끝내지 않고 기다렸다 따라감. **Python · Rust 워커는 기동 요청의 503 `handing_over` 를 5초마다 다시 한다**(PR2). `rcm token` 2 | 추천 | **바꿈**: 2판 「`rcm run` 2」, 기존 워커의 「기동 중 HTTP 상태 = 종료 2」(503 `handing_over` 만) |
 | 589 | 도는 잡 · 묶음 | 기다린다(상한 없음). 화면의 취소 버튼. `lost` 로 닫지 않는다 | 추천 | — |
 | 590 | 키 운반 · 신뢰 | `pair.key` · `ssh/` · 설정 · 비밀 · 자격은 봉한 상자로만(평문 목록 규칙에서 뺀다). 상자 키 `K_box = HMAC(K, 이번 교체의 키 교환값)`(유한체 DH, 표준 라이브러리). 받는 라우트는 그 교체의 대상 워커 토큰만. 교체는 A 의 관리자만 시작 | **확정 2026-12-03** (오너: 「진행해」 — 승인 표 「서버 신원 키: 자동으로 넘긴다(짝지은 기기의 비밀로 봉해서)」). 키 교환을 섞는 것은 그 안의 추천(K 가 짝짓기 때 평문으로 오갔다, F71) | **좁힘**: 결정 289(교체만 키를 옮긴다). **바꿈**: M5t-c 신원 모델(`core/pairing.py:102-104`) |
-| 591 | 커밋 지점 · 은퇴 증명 · live | A 의 `handed-over.json` 이 커밋 지점. 은퇴 증명은 A 만 아는 일회용 비밀 R(행에는 `sha256(R)` 만). A 는 confirm 또는 「살아난 B 를 봄」(B 가 `to_url` 에서 이 신원을 증명)으로 은퇴한다. B 는 R · A 의 자기 토큰 접속 · 「옛 메인 없이 시작」(A 가 닿으면 409) 셋 중 하나로 live. live 순서 ① 표식 ② 행 ③ 옛 워커 서비스 ④ 파일 지움 — `live: true` 인 채 다시 켜지면 이어서 끝낸다. 교체가 건 정지만 풀린다(`paused.reason`) | 추천 | — |
+| 591 | 커밋 지점 · 은퇴 증명 · live | A 의 `handed-over.json` 이 커밋 지점. 은퇴 증명은 A 만 아는 일회용 비밀 R(행에는 `sha256(R)` 만). A 는 **B 가 `to_url` 에서 이 신원을 증명할 때만** 은퇴한다 — confirm 뒤의 닿음 확인(5판, 닿지 않으면 409 `handover_target_unreachable` 과 봉인 그대로, H18) 또는 「살아난 B 를 봄」. B 는 R · A 의 자기 토큰 접속 · 「옛 메인 없이 시작」(A 가 닿으면 409) 셋 중 하나로 live. live 순서 ① 표식 ② 행 · `handover_done` ③ 옛 워커 서비스 ④ 파일 지움 — `live: true` 인 채 다시 켜지면 이어서 끝낸다. `serve()` 순서는 ⓪ 은퇴 표식 → ① 포트 → ② DB → ③ `handover-in.json` → ④ `pair.key` → ⑤ `identity` → ⑥ App. 교체가 건 정지만 풀린다(`paused.reason`) | 추천 | — |
 | 592 | 옛 메인 | 은퇴 유예 뒤 봉인 때 만든 자기 워커 토큰으로 `worker.toml` 을 쓰고 워커 서비스를 올린다 → 새 메인의 서브(실패면 `rcm serve` 1 → 서비스가 다시). 옛 포트에서는 **은퇴 모드**가 새 주소를 안내하고 503 `handed_over` 를 준다(DB · 큐 없음, 서버 서비스는 끄지 않는다). 옛 컴퓨터의 `pair.key` · `ssh/` · DB · 릴리스 비밀은 그 워커가 B 에 붙은 뒤 지운다(⑦). 정리 전에 사람이 `handed-over.json` 을 지우면 되돌아가는 길 | **확정 2026-12-03** (오너: M9-3 「(b) 저절로 새 메인의 서브가 된다」). 은퇴 모드 · ⑦ 정리는 그 안의 추천(메인 세션 덧붙임 · 약속 H) | **좁게 뒤집음**: 결정 280 — 교체 승인 한 번을 「사람이 연 창」으로 보고 A 자신의 워커 토큰 하나만. 2판 592 를 뒤집음. 3판의 「서버 서비스 끄기 · 종료 0」을 바꿈 |
 | 593 | 옮기는 것 | 전부: DB · 평문 목록(`data_dir` − `HANDOVER_SKIP` − `SEALED_DATA_PATHS`) · 밖의 보관함 · 밖의 워커 바이너리 · 상자(`pair.key` · `ssh/` · 설정과 include · 릴리스 비밀 · 저장소 자격). M7 의 `server_state` 키 · M11 의 재사용 기록도 DB 와 함께 간다(약속 H). 먼저 복사 → 멈춘 뒤 차이만, 진행률을 화면에. 절대 경로 설정은 B 의 자리로 다시 쓰고, 옮길 수 없는 경로는 시작 전에 화면에 | **확정 2026-12-03** (오너: 「진행해」 — 승인 표 「교체 때 옮길 것: 전부(대기 · 예약 잡의 소스, 남은 산출물, 보관함, 릴리스 비밀 폴더는 신원 키처럼 봉해서). 새 메인에서 사람이 다시 넣을 것이 없게」) | **뒤집음**: 2판 593 |
-| 594 | 대상의 점검 | 대상이 스스로 본다: `target_windows` · `target_version_differs` · `target_clock_skew` · `target_disk_short` · `target_would_overwrite_service` · `target_production` 은 거절, 포트는 빈 것을 고름(은퇴 모드로 도는 옛 메인이면 그 서비스를 내리고 그 포트), 이미 있는 서버 설정 · DB 는 옮겨 둠, 돌 수 없는 경로는 `missing`. 결과는 화면에 | 추천 | — |
-| 595 | 서비스 | M8 PR3 의 `install.register_service` · `install.remove_service`. B: 러너가 서버 서비스를 올리고, live 뒤 서버가 옛 워커 서비스를 내린다. A · 합친 메인: 워커 서비스를 올리고 자기 서버 서비스는 은퇴 모드로 계속 돈다 | 추천 | **뒤집음**: 결정 241 「등록 · 시작 안 함」(교체 · 합치기에서) |
-| 596 | 따라가기 | 옛 메인의 알림(어느 요청이든 503 `handed_over` 의 `to_url`)이 본선: 짝지은 기기는 같은 신원 증명 뒤, 짝짓지 않은 기기 · Rust 워커는 알림대로. 알림은 은퇴 모드가 계속 준다. 알림을 놓친 짝지은 Python 기기는 mDNS(5번 실패 뒤, 루프백 제외). 옮긴 주소는 `server-moved.json`(설정이 바뀌면 무시). 브라우저는 토큰을 조각으로 실어 새 메인으로(받는 쪽은 M12 PR2 의 `adoptHashToken`), 북마크도 은퇴 모드가 보낸다 | **확정 2026-12-03** (오너: 「진행해」 — 승인 표 「교체 뒤 서브 · 클라이언트: 저절로 새 메인을 따라간다」) | 요청에 없음. **뒤집음**: `docs/configuration.md:1518` · 결정 285 |
+| 594 | 대상의 점검 | 대상이 스스로 본다: `target_windows` · `target_version_differs` · `target_clock_skew` · `target_disk_short` · `target_would_overwrite_service` · `target_production` 은 거절, 포트는 빈 것을 고름(은퇴 모드로 도는 옛 메인이면 그 서비스를 내리고 그 포트), 이미 있는 서버 설정 · DB 는 옮겨 둠(5판: `server.toml` · `rcm.sqlite3` · `handed-over.json` 가운데 하나라도 있으면 — ⑦ 을 마친 옛 메인도), 돌 수 없는 경로는 `missing`(`{kind, name, path}`). 결과는 화면에 | 추천 | — |
+| 595 | 서비스 | M8 PR3 의 `install.register_service(service_file, *, label, manager)` · `install.remove_service(label, *, manager, from_inside=False)`(M8 §4.10, 약속 O — M9 는 늘 `from_inside` 거짓으로 부르고 `disable_service` 는 부르지 않는다. `manager` 는 `core.setup.manager_of`). B: 러너가 서버 서비스를 올리고, live 뒤 서버가 옛 워커 서비스를 내린다. A · 합친 메인: 워커 서비스를 올리고 자기 서버 서비스는 은퇴 모드로 계속 돈다 | 추천 | **뒤집음**: 결정 241 「등록 · 시작 안 함」(교체 · 합치기에서) |
+| 596 | 따라가기 | 옛 메인의 알림(어느 요청이든 503 `handed_over` 의 `to_url`)이 본선: 짝지은 기기는 같은 신원 증명 뒤, 짝짓지 않은 기기 · Rust 워커는 알림대로. 알림은 은퇴 모드가 계속 준다. 알림을 놓친 짝지은 Python 기기는 mDNS(5번 실패 뒤, 루프백 제외). 옮긴 주소는 `server-moved.json`(설정이 바뀌면 무시). 브라우저는 토큰을 조각 `#/moved/<토큰 그대로>` 로 실어 새 메인으로(받기는 M12 PR2 의 `adoptHashToken("#/moved/")` 가 값을 돌려주고 M9 의 `adoptMovedToken` 이 저장된 토큰이 없거나 whoami 가 거절할 때만 쓴다 — 약속 M), 북마크도 은퇴 모드가 보낸다 | **확정 2026-12-03** (오너: 「진행해」 — 승인 표 「교체 뒤 서브 · 클라이언트: 저절로 새 메인을 따라간다」) | 요청에 없음. **뒤집음**: `docs/configuration.md:1518` · 결정 285 |
 | 597 | `rcm wait` 와 옮긴 서버 | 503 `to_url` 이면 바로 옮김. 없으면 60초 창 안의 실패한 폴링마다 다시 찾음. `preset` · `created_at` 이 같을 때만 이어 감, 다르면 3 | 추천 | — |
-| 598 | 같은 신원 | 시작 검사(광고하는 서버, 증명하는 서버가 있으면 종료 2 — 봉인 중 그 서버가 `to_url` 이면 은퇴). 실행 중 60초 망 찾기가 같은 신원을 보면 스스로 정지(`paused.reason = "identity_conflict"`)하고 띠 — 자동으로 풀지 않는다 | **추천**(4판에서 「확정」을 거둠 — 오너가 답한 일곱 질문에도 승인 표에도 없다, r2-b #11. 2판 ⛔ Q4 의 기본값 (a)) | 요청에 없음. **좁힘 + 강제**: 결정 289 |
+| 598 | 같은 신원 | 시작 검사(`serve()` 의 ⑤ — `handover-in.json` 판정 뒤, 광고하는 서버, 증명하는 서버가 있으면 종료 2. 예외 (가) 봉인 중 그 서버가 `to_url` 이면 은퇴 (나) 5판: `handover_done` 이 있고 그 서버의 `/api/health` 가 같은 id 의 `sealed` 면 아직 내려가지 않은 옛 메인 — 충돌이 아니다). 실행 중 60초 망 찾기가 같은 신원을 보면(예외 밖) 스스로 정지(`paused.reason = "identity_conflict"`)하고 띠 — 자동으로 풀지 않는다 | **추천**(4판에서 「확정」을 거둠 — 오너가 답한 일곱 질문에도 승인 표에도 없다, r2-b #11. 2판 ⛔ Q4 의 기본값 (a)) | 요청에 없음. **좁힘 + 강제**: 결정 289 |
 | 599 | 레인 | PR1 short · PR2~PR6 full(`.claude/skills/workplan/SKILL.md` «3. Lane» 의 다섯 조건에 걸리지 않는 것만 short — 3판의 「§3 Lane」은 이 명세에 없는 절을 가리켰다, r2-a #13) | **확정 2026-12-03** (오너: 「진행해」 — 승인 표 「전체 · 만드는 방식: 꼼꼼한 길(조건에 안 걸리는 둘만 짧은 길)」) | — |
 
 ### 11.1 오너에게 물을 것
@@ -1444,6 +1557,8 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 그 밖에 물을 것은 없다. 2판이 물었던 Q1~Q6 과 레인은 위 표의 행에 있다. Q4 의 행인 598 만 「추천」이고 나머지는 확정 행이다. 4판이 새로 정한 갈래는 오너가 「진행해」로 승인한 원칙으로 정한 「추천」이다. 582 · 583 · 584, 587 의 리스 둘, 588 의 워커 재시도, 591, 592 의 은퇴 모드와 정리, 594 · 595 · 597 · 598 이 그렇다.
 
 사람 손도 적어 둔다. H14 · H16 · H17 은 3판에도 있었는데 표에 없던 손이다(r2-a #12 · r2-b #10). H12 는 4판이 안전 때문에 더한 손이다. 3판에서는 봉인 뒤에도 리스가 끝나면 A 가 스스로 메인으로 돌아갔다. 그것이 망 끊김과 H5 가 겹칠 때 메인 둘을 만들었다(r2-a #2). 4판에서는 B 가 돌아오면 사람 없이 풀린다. A 가 B 를 보고 은퇴하기 때문이다. B 의 컴퓨터가 영영 사라졌을 때만 이 손이 남는다. 「두 메인」을 막는 원칙 5 의 장치다. H11 은 은퇴 모드로 거의 없어졌고 H13 과 H15 는 자동으로 바꿨다(§1.6).
+
+5판이 새로 정한 갈래도 모두 「추천」이다. confirm 뒤의 닿음 확인, `handover_done` 의 옛 메인 예외, `serve()` 순서, 한 대면 비대화형도 knock, `#/moved/` 받기 갈래, `place` ② 의 조건이 그렇다. 원칙과 형제 약속(L · M · O · R①)으로 정했고 승인된 값을 넓히거나 좁히지 않는다. H18 은 5판이 정직하게 올린 손이다. 장치(닿음 확인)가 만든 손이 아니라 운영체제의 방화벽이 만드는 손이고 원칙 4 의 「OS 가 띄우는 창」에 든다. 장치는 그 손이 끝나기 전에 모두가 닿지 않는 새 메인으로 옮겨 가는 일을 막는다. 방화벽이 꺼진 컴퓨터에는 이 손이 없다. 오너의 빌드 머신이 그렇다(M8 F96). 오너에게 새로 물을 것은 없다.
 
 이 문서가 「확정 Q1 (b)」처럼 적는 Q 번호는 2판이 오너에게 물었던 질문의 번호다. 질문과 확정 행은 아래와 같다.
 
@@ -1595,7 +1710,7 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 
 ### 12.4 4판: 격리 검증 2라운드와 묶음 사이 약속
 
-검토한 커밋은 `3ca248bf` 다. 검증자 둘(r2-a · r2-b)은 서로의 표를 보지 않았다. 지적 28건(HIGH 4 · MED 21 · LOW 3)과 미확인 넷, 글 쓴 사람의 표시(r2-a 의 「Writer's notes」)를 한 줄씩 적는다. 같은 뿌리를 낸 지적도 따로 센다. 메인 세션이 덧붙인 것과 묶음 사이 약속 B · C · H · J 로 바뀐 것도 같은 표에 있다. 「결정 · 뿌리」 칸에는 1라운드에 같은 뿌리가 있었는지를 적었다(검증 규칙 5).
+검토한 커밋은 `3ca248bf` 다. 검증자 둘(r2-a · r2-b)은 서로의 표를 보지 않았다. 지적은 28건이고 표의 행으로 세면 HIGH 4 · MED 20 · LOW 4 다. 4판은 「MED 21 · LOW 3」이라고 적었고 5판에서 고쳤다(r3-a #9). 기록 `P1-r2-record.txt` 의 medium=21 은 검증자의 summary 줄을 더한 값이다. 그런데 r2-a 는 summary 에 medium 12 라고 적고 표에는 MED 를 11행 두었다. 이 28건과 미확인 넷, 글 쓴 사람의 표시(r2-a 의 「Writer's notes」)를 한 줄씩 적는다. 같은 뿌리를 낸 지적도 따로 센다. 메인 세션이 덧붙인 것과 묶음 사이 약속 B · C · H · J 로 바뀐 것도 같은 표에 있다. 「결정 · 뿌리」 칸에는 1라운드에 같은 뿌리가 있었는지를 적었다(검증 규칙 5).
 
 4판이 뿌리에서 고친 것은 넷이다. 두 검증자가 같이 낸 HIGH 와 그 뿌리다.
 
@@ -1634,7 +1749,7 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | r2-b #13 형제 인용이 낡았다 | LOW | 1판 커밋 줄 | 머리의 형제 줄과 F61 · F62 · F63 을 2라운드 사본 줄로. 기준 이동은 메인 세션이 push 직전에 | 고침 |
 | r2-b #14 대화상자 「마지막 차이 동안뿐」은 줄여 말했다 | LOW | — | 「도는 잡 N 개를 기다리는 동안과 마지막 차이 동안」(§4.7 2) | 고침 |
 | r2-b #15 `busy` 글이 비었다 | LOW | 「재료에 없음」 | 「다른 메인 교체나 합치기가 진행 중이다」(§4.7 1) | 고침 |
-| r2-a unknown 1: M8 의 등록 함수 이름 · 워커 프로세스에서 불러도 되는지 | — | — | 이름은 약속 C · D(`install.register_service` · `install.remove_service(label, *, from_inside=False)`). 사용자 자리 서비스라 관리자 권한이 들지 않는다는 것은 M8 이 정한다 — questions(EXTERNAL) | 메인 세션 · M8 |
+| r2-a unknown 1: M8 의 등록 함수 이름 · 워커 프로세스에서 불러도 되는지 | — | — | 이름은 약속 C · D(`install.register_service` · `install.remove_service(label, *, from_inside=False)` — 5판: 약속 O 의 서명 `remove_service(label, *, manager, from_inside=False)`, §12.5). 사용자 자리 서비스라 관리자 권한이 들지 않는다는 것은 M8 이 정한다 — questions(EXTERNAL) | 메인 세션 · M8 |
 | r2-a unknown 2 · r2-b unknown 1: macOS Local Network 창이 같은 프로세스 · 교체 중 새 서버 프로세스에 반영되는지 | — | — | live 로만 안다. 첫 설치는 M8 의 실기 스크립트가 본다(§7.1 Live 줄). 교체 때 B 의 서버는 광고만 하고 찾지 않는다(대기 중 응답기 꺼짐, live 뒤 응답기 켬 — 응답은 받기 쪽이라 창이 묻지 않는 경우가 흔하지만 재지 않았다 `—`) | 확인 못 함 · 남김 |
 | r2-b unknown 2: 운영 크기 · 얼어 있는 시간 | — | `—` | 그대로 `—`(F39 · F40, 메인 세션 EXTERNAL) | 메인 세션 |
 | r2-a writer's notes — 「재료에 없음」 진짜 결함 아홉(`SEALED_DATA_PATHS` · `live: true` + `pending` · 합치기 예약 · 관문 셋 · HO103 · HO109 · HO53 · 합치기 `id` · 표의 5 단계) | — | — | 위 행들에서 모두 닫음 | 고침 |
@@ -1644,6 +1759,55 @@ Live lane cut (limit): 없음. 4판에도 live lane 행은 없다. (실제 macOS
 | 메인 세션 전달(작업 중): 토큰 조각의 받는 쪽은 M12 PR2 의 `adoptHashToken("#/moved/", false)` | — | M9 PR5 가 `#/moved/` 를 읽음 | M9 는 보내는 쪽만. PR5 는 M12 PR2 뒤. 변이 `m9-web-token-left-in-url`(받는 쪽 — 이제 M12 의 코드)을 보내는 쪽의 `m9-web-move-without-token` 으로 바꿈(HO127) | 고침 |
 
 4판의 수는 이렇다. 시나리오는 164행이다. HO1~HO168 가운데 HO19 · HO73 · HO76 · HO102 는 앞 판에서 뺀 빈 번호다. 4판의 새 행은 HO138~HO168 의 31개다. 변이는 82개다. 3판의 50개에 되살린 3개와 새 29개를 더했다. 이름을 바꾼 변이가 둘이다. `m9-old-server-service-stopped` 는 `m9-retired-server-service-disabled` 가 됐고 `m9-retired-start-binds-port` 는 `m9-retired-start-opens-app` 이 됐다. 다른 변이로 바꾼 것이 하나다. `m9-web-token-left-in-url` 을 `m9-web-move-without-token` 으로 바꿨다. 결과가 바뀐 행은 HO1 · HO8 · HO27 · HO46 · HO47 · HO63 · HO84 · HO92 · HO101 · HO106 · HO109 · HO117 · HO122 · HO131 · HO132 다.
+
+### 12.5 5판: 격리 검증 3라운드와 묶음 사이 약속
+
+검토한 커밋은 `b510a57c` 다. 검증자 둘(r3-a · r3-b)은 서로의 표를 보지 않았다. 지적은 17건이고 표의 행으로 세면 HIGH 2 · MED 6 · LOW 9 다. 기록 `P1-r3-record.txt` 와 같다. 이 17건과 미확인 넷, r3-a 의 「Writer's notes」 판정 아홉을 한 줄씩 적는다. 묶음 사이 약속 L · M · O · R 로 바뀐 것과 형제 명세의 3라운드 표가 M9 에 청한 것도 같은 표에 있다. 메인 세션이 작업 중에 전한 M10 의 두 줄은 표의 끝에 있다. 「결정 · 뿌리」 칸에는 앞 라운드에 같은 뿌리가 있었는지를 적었다(검증 규칙 5).
+
+5판이 뿌리에서 고친 것은 넷이다.
+
+- 기존 시험이 잠근 목록을 PR 의 파일 목록에 두었다(약속 L). 3라운드의 HIGH 둘은 `NO_FOLLOW_COMMANDS` 와 Chrome 모듈 목록이다. 둘의 뿌리는 같다. 새 이름을 더하면서 그 이름을 정확히 잠근 기존 시험을 찾지 않았다. 5판은 이 명세가 더하거나 바꾸는 이름마다 `tests/` 를 직접 grep 한 대조 표를 두었다(§5 「잠근 시험 대조」). 그리고 각 PR 의 파일 목록에 `파일:줄` 로 넣었다. 검증자가 찾은 둘 밖에 여덟 곳이 더 나왔다.
+- 기동 순서를 한 줄로 정했다. `serve()` 는 ⓪ 은퇴 표식, ① 포트, ② DB, ③ `handover-in.json` 판정, ④ `pair.key`, ⑤ `identity`, ⑥ App 의 순서로 간다. S-1 에서 행이 `sealed` 에서 `pending` 으로 바뀌는 일도 ③ 에서 일어난다. live 가 된 B 는 교체를 `server_state` 키 `handover_done` 에 기록한다. 그래서 아직 봉인 상태인 옛 A 를 같은 신원 충돌로 보지 않는다(r3-a #1 · #2).
+- A 는 B 에 닿는 것을 확인한 뒤에만 은퇴한다. confirm 을 받으면 `to_url` 에 hello 를 보낸다. B 가 같은 신원을 증명해야 은퇴한다. 아니면 409 `handover_target_unreachable` 로 답하고 봉인한 그대로 기다린다(r3-b #5). 방화벽이 막은 새 메인으로 모두가 옮겨 가서 「메인 없음」이 되는 길을 닫은 것이다. 이때의 사람 손은 H18 로 적었다.
+- `#/moved/` 를 받는 갈래는 M9 가 가진다(약속 M ⑤). 값은 토큰 그대로이고 변환하지 않는다. 새 출처에 저장된 토큰이 없거나 whoami 가 거절할 때만 쓴다.
+
+| 지적 | 등급 | 4판 | 5판 | 결정 · 뿌리 |
+|---|---|---|---|---|
+| r3-b #1 PR4 가 `NO_FOLLOW_COMMANDS` 에 `become-coordinator` 를 더하는데 그 집합을 정확히 잠근 `tests/test_follow_rules.py:196-210` 이 PR4 목록에 없다 | HIGH | PR4 shared 에 `follow.py` 만 | PR4 shared 에 그 시험(F80, §5 L1). 그리고 이 명세가 더하는 이름 전부를 grep 한 대조 표 §5 L1~L23 — 검증자가 찾은 둘 밖에 여덟 곳(`test_status_schema.py:267-275` · `:381`, `test_status_outcome.py:360`, `test_startup_progress.py:138-141`, `test_web.py:21`, `i18n.test.js:58-84`, `test_worker_api.py:587-595`, `test_docs_front_door.py` 의 명령 표)을 더 찾아 넣었다 | 고침. **뿌리(약속 L)**: 새 이름을 더하면서 그 이름을 정확히 잠근 기존 시험을 찾지 않았다 — 앞 라운드의 「받는 쪽 코드를 읽지 않음」(r2-b #2)과 같은 뿌리(바꾸는 쪽만 보고 그것을 읽는 쪽을 보지 않음). 5판은 이름마다 grep 결과를 표로 남긴다 |
+| r3-b #2 새 Chrome 시험 모듈 둘의 목록은 `tests/test_conftest_hygiene.py:296-312` 인데 PR5 는 없는 `tests/conftest.py` 목록을, PR6 은 아무것도 적지 않았다 | HIGH | PR5 「`tests/conftest.py` 의 Chrome 시험 목록(있으면)」 | PR5 · PR6 shared 에 그 시험과 정렬 자리(F80, §5 L5) | 고침. 뿌리는 위와 같다(약속 L) |
+| r3-b #3 `tests/test_setup_cli.py:382-388` 이 진짜 `World` 로 역할 없는 setup 을 타 PR1 뒤 20초를 진짜로 잔다 | MED | PR1 shared 에 없음 | 막힘 간격을 `SEARCH_RETRY_SECONDS` 로 두고 `World.sleep` 으로 잔다. `bare_rcm` 한 줄(F41, §4.1 5 · 9, §5 L16) | 고침. 뿌리는 위와 같다 |
+| r3-b #4 F4 「1대 이상은 비대화형 종료 2」가 M8 의 IN73(한 대는 knock)과 어긋난다 | MED | F4 · §4.1 | 약속 R①: 한 대는 비대화형도 M8 의 knock 길, 두 대 이상만 종료 2(F4 · §4.1 2 · 8 · §4.10 종료 코드 · 581). 행 HO174 · 변이 `m9-one-found-exits-2` | 고침(약속 R①). 뿌리(r2-a #9 · r2-b #12 와 같은 뿌리 — 두 명세가 같은 갈래를 각자 정함): 5판은 M8 의 줄(M8 §4.3 의 「한 대」 · §5 의 M9 항목)을 그대로 인용한다 |
+| r3-b #5 B 의 방화벽(macOS · Linux)이 사람 손 표에 없다 — B 가 처음 듣는 서버라 M8 의 방화벽 단계가 돈 적이 없다 | MED | 없음(`방화벽` 0건) | §1.6 **H18**(정직하게). 장치: A 는 confirm 뒤 `to_url` 에 hello 를 보내 B 가 증명해야만 은퇴, 아니면 409 `handover_target_unreachable` 과 봉인 그대로(§4.3 12, F88). 띠 · 「교체 취소」(§4.7 6), 러너는 다시(§4.5 8, R-10). 행 HO169 · HO170 · HO178, 변이 셋 | 고침. 뿌리: 「들어오는 연결」을 B 쪽에서 증명하지 않았다(confirm 은 B → A 방향) — 4판의 「살아난 B 를 봄」과 같은 증거(hello)를 confirm 에도 쓴다. 사람 손을 늘린 것이 아니라 이미 있던 운영체제의 손을 표에 올렸다 |
+| r3-a #1 B 의 같은 신원 시작 검사와 S-1(`sealed` → `pending`)의 순서가 정해지지 않았다 — 문자 그대로 지으면 첫 시작의 B 가 종료 2 | MED | 「대기 판정 · 같은 신원 검사는 `pair.key` 뒤 App 전」 | `serve()` 순서를 한 줄로(⓪~⑥, F21 · §4.6 · 591). S-1 · S-4 칸. 행 HO171 · 변이 `m9-identity-check-before-pending` | 고침. 뿌리(r1-a #2 봉인 순서 · r2-a #4 live 순서와 같은 뿌리 — 단계 순서를 문장 여러 곳에 「~뒤 ~전」으로 흩어 적음): 5판은 기동 순서를 한 줄로 두고 다른 절은 그 번호를 가리킨다 |
+| r3-a #2 H5 뒤 live 가 된 B 가 아직 봉인인 A 를 같은 신원으로 보고 스스로 멈춘다(사람 손이 하나 더) | MED | 실행 중 검사에 예외 없음 | live ② 가 `server_state` 키 `handover_done` 을 쓰고, 같은 신원 서버의 `/api/health` 가 같은 id 의 `sealed` 면 충돌이 아니다(§4.8 4 (나), 시작 · 실행 중 둘 다). §1.2 의 「서버가 먼저 보내는 요청」에 그 GET 한 번. 행 HO172 · 변이 `m9-old-main-counts-as-conflict`. N-1 · H5 칸 | 고침. 뿌리: B 가 「방금 교체로 메인이 됐다」를 잊는다(live 뒤 기록이 없다) — 새 키 하나로 남긴다 |
+| r3-a #3 ⑦ 을 마친 옛 메인이 다음 교체의 대상이면 남은 `handed-over.json` 때문에 은퇴 모드로 뜬다 | MED | `place` ② 「`server.toml` · `rcm.sqlite3` 가 있으면」 | ② 는 서버 흔적(`server.toml` · `rcm.sqlite3` · `handed-over.json`) 하나라도 있으면 data_dir 통째로 옮겨 둔다(§4.5 2 · 5, 594). 행 HO173 · 변이 `m9-place-keeps-handed-over-marker` | 고침. 뿌리(r2-a #8 과 같은 뿌리 — 앞 판에서 새로 생긴 상태가 다른 절의 조건에 반영되지 않음): ⑦ 이 만든 상태를 ② 의 조건에 넣었다 |
+| r3-a #4 A-4 는 행을 `retired` 로 고친다면서 ⑧ 은 「DB 도 열지 않는다」 | LOW | 두 문장 | 「은퇴 모드는 열지 않는다. 그 앞에서 `rcm serve` 가 행이 `sealed` 면 한 트랜잭션만 연다」(§4.6 ⑧ · A-4) | 고침(한 곳) |
+| r3-a #5 ⑥ 이 영영 실패하면 `rcm serve` 가 1 로 되풀이되고 은퇴 모드가 뜨지 않는다 · 손으로 띄운 서버는 아무도 다시 띄우지 않는다 | LOW | ⑥ 실패 → 1 | **고치지 않음**: F28 · A-5 · HO146 · 변이 `m9-sub-service-failure-exits-0` 을 함께 바꾸는 설계 변경이라 LOW 의 「한 곳」 밖이다. 지금 동작은 서비스 관리자가 다시 띄우고 서버 로그 · `rcm doctor` 가 보인다. 손으로 띄운 서버는 M8 이 늘 서비스로 등록하므로 드물다. 다음 판 후보(은퇴 모드가 ⑥ 을 1분마다 다시 해 보는 안) | 남김 |
+| r3-a #6 `db_served_at` 쓰기와 리스 만료 취소가 같은 잠금인지 적지 않았다 | LOW | 없음 | 행을 쓰는 모든 곳이 `BEGIN IMMEDIATE` 하나 안에서 읽고 → 보고 → 쓴다, `/db` 는 커밋 뒤에 바이트(§4.3 머리 · 10, 587) | 고침(한 곳) |
+| r3-a #7 성공 뒤 `handover-run.json` 에 `dh_b_secret` 이 남는다 | LOW | 「교체가 끝나면 지운다」 | `services` 로 넘어갈 때 지운다(§4.4 상자 키, §8). HO13 의 센티널에 더함 | 고침(한 곳) |
+| r3-a #8 표현 셋: §4.2 1 의 「API 는 모두 503」이 관문 표와 다름 · 불변식 문장과 N-3 · R 표에 `confirm_sent: false` + 은퇴한 A 가 없음 | LOW | 세 곳 | §4.2 1 은 표를 가리킨다 · 불변식은 「N-3 밖」으로 시작 · R-7 칸에 `confirm_sent` 거짓도 | 고침(세 곳 각각 한 줄) |
+| r3-a #9 §12.4 의 수(MED 21 · LOW 3)가 표(MED 20 · LOW 4)와 다르다 · `missing` 모양이 세 곳에서 다르다 | LOW | 두 곳 | §12.4 머리의 수와 까닭, `missing` 은 `{kind, name, path}` 하나(§4.3 4 · §4.4 · 594) | 고침 |
+| r3-b #6 M8 의 `remove_service` 는 `manager` 가 필수 · M8 은 M9 가 `disable_service` 를 부른다고 적었다 | LOW | `install.remove_service(label)` | 약속 O 의 서명 그대로(M8 §4.10), `manager` 는 `core.setup.manager_of`, `disable_service` 는 부르지 않는다(§2 · §4.5 · §4.6 · 595, F61) | 고침(약속 O). `RcmService.manager` 는 pinned sha 에 없다(`core/setup.py:982-1009`) — §2 에 적음 |
+| r3-b #7 HO83 의 셋째 찾기(쓰기 직전)의 답이 정해지지 않았다 | LOW | 찾기 대역 순서 둘 | `[막힘, 0대, 0대]` · 시계 대역 | 고침(한 곳) |
+| r3-b #8 역할 설명은 `core/setup.py` 가 아니라 `setup.py:82` 의 `ROLE_HELP` 이고, 시험이 없다 | LOW | `core/setup.py` 「설명 줄」 | `ROLE_HELP` 두 값(§4.1 5 · H7 · PR1 owns), 문서 표 셋, 행 HO177 | 고침 |
+| r3-a unknown 1: M8 의 `register_service` 를 관리자 아닌 워커 · 서버 프로세스에서 불러도 되는지 | — | questions | M8 의 서명 주석이 사용자 자리(`launchctl … gui/<uid>` · `systemctl --user`, M8 §4.10)라 관리자 권한이 들지 않는 것으로 읽힌다. 확정은 M8 — questions(RESOLVED 로 낮춤, 인용) | M8 |
+| r3-a unknown 2: 은퇴 모드가 같은 프로세스의 App 이 낸 mDNS 광고를 거두는지 | — | 「응답기를 켜지 않는다」만 | 은퇴 ④ 의 goodbye(F34, `mdns.py:332-345`)가 은퇴 모드 전에 거둔다 — §4.6 ⑧ 에 한 줄 | 답함 |
+| r3-a unknown 3: B 의 새 서버 프로세스에 macOS Local Network 창이 뜨는지 | — | — | live 로만 안다(§7.1 Live 줄). 듣기는 받는 쪽이라 창이 뜨지 않는 경우가 흔하지만 잰 값 `—`. 방화벽 창은 H18 · 닿음 확인이 덮는다 | 남김 |
+| r3-b unknown: §4.2~§4.6 · §12 를 다 읽지 않음, 약속 H 의 M7 · M11 쪽을 보지 않음 | — | — | 이 재료에서 대조함(사본 `siblings-r3/`): M7 은 `base_host` 가 다르면 시운전 증명을 0 으로 친다(M7 §4.3, M7 F86 — 약속 H 그대로), M11 은 「교체에 새 일을 청하지 않는다」(M11 §10). 이 명세에 바꿀 것 없음 | 답함 |
+| r3-a writer's note 1 · 3 (수 · `missing` 모양) | — | — | r3-a #9 로 고침 | 고침 |
+| r3-a writer's note 5 · 6 (불변식 · 관문 문장) | — | — | r3-a #8 로 고침 | 고침 |
+| r3-a writer's note 2 · 4 · 7 · 8 · 9 (598 추천 · F41 · changes 와 §12.3 · 24 vs 25 행 · F78) | — | — | 검증자 판정: 결함 아님. F41 은 5판에 `test_setup_cli.py` 를 더했다(r3-b #3) | 그대로 |
+| r3-a 제안: ⑦ 정리 앞에 보존 기간 · `moved.js` 의 `to_url` 이스케이프와 스킴 확인 | — | — | 라운드 중 새 설계는 하지 않는다(`isolated-verifier` 규칙). ⑦ 은 B 가 메인임을 A 의 워커가 증명한 뒤에만 돌고(592), `to_url` 은 그 컴퓨터의 자기 설정 파일에서 온다. 둘 다 P2 의 보안 점검 후보로 남긴다 | 남김 |
+| 형제 ROUND3-m12-a #1(HIGH, M12 의 몫): 조각의 base64url — M9 는 토큰을 그대로 보낸다 | — | M9 §4.7 3 「base64url」 | 약속 M: 값은 변환 없음, `adoptHashToken(prefix)` 는 값만 돌려주고 M9 PR5 의 `adoptMovedToken` 이 저장 갈래(저장값 없음 · whoami 401/403 일 때만)를 가진다(§4.7 3). 행 HO175 · HO176, 변이 둘. HO127 · HO160 의 준비에 「저장된 토큰 없음」 | 고침(약속 M ⑤) |
+| 형제 ROUND3-m8-b #9(b)(MED, M8 의 몫): 막힘 뒤 역할을 고르는 대화형에서 서브는 메인 주소를 친다 | — | H7 에 없음 | H7 에 「서브를 고르면 메인 주소도 친다」 | 고침(M9 쪽 한 줄) |
+| 형제 ROUND3-m11-b #5(MED, M11 의 몫): `remote_worker.py` 를 고치는 묶음 사이 순서 | — | M9 §5 에 M11 없음 | PR2 의 겹치는 파일 · 「다른 묶음과 겹치는 파일」에 M11 PR2 와 순서(약속 R⑤) | 고침 |
+| 형제 ROUND3-m10-a #4 · #5 · m10-b #3(LOW, M10 의 몫): `server-moved.json` 정리 · `rcm leave` 의 503 `handed_over` · M9 의 물음 | — | §9 「M10 에 알린다」 | 약속 R② 로 M10 이 답한다. 답은 이 표의 끝 줄과 §9 에 적음 | M10 |
+| 형제 ROUND3-m8 의 요청(M8 §5): F4 를 「2대 이상」으로 | — | F4 | r3-b #4 와 같은 고침 | 고침 |
+| 약속 L · M · O · R① | — | — | §5 대조 표 · §4.7 3 · §2 · §4.1 | 고침 |
+| 메인 세션 전달(작업 중, M10 의 3라운드 고침이 M9 에 청한 것): 503 `handed_over` 를 따라가는 요청에 `rcm leave` 와 끊기 알리미(M10) | — | 목록에 없음 | §4.2 2 의 목록에 둘을 더함. M10 PR1 이 M9 PR2 보다 먼저 머지되면 M9 PR2 가 M10 의 행 LV130 · LV142 와 변이 `notifier-ignores-moved-server` · `leave-ignores-handed-over` 를 짓는다(§5 「다른 묶음과의 순서」) | 고침 |
+| 메인 세션 전달(작업 중, M10 의 답): 끊을 때 옛 메인의 은퇴 모드 서비스 | — | 「M10 에 알린다(questions)」(§9) | M10 이 그 서비스 등록만 지우고 `server.toml` · `handed-over.json` 은 남긴다(M10 LV143). M9 의 물음을 이 답으로 닫음(§2 · §9) | 닫음 |
+
+5판의 수는 이렇다. 시나리오는 174행이다. 4판의 164행에 새 행 HO169~HO178 의 10개를 더했다. 변이는 91개다. 4판의 82개에 새 9개를 더했다. 새 변이는 `m9-one-found-exits-2` · `m9-confirm-skips-reach-check` · `m9-place-keeps-handed-over-marker` · `m9-runner-unreachable-rolls-back` · `m9-web-cancel-hidden-when-unreachable` · `m9-web-moved-overwrites-valid-token` · `m9-web-moved-ignores-rejected-token` · `m9-identity-check-before-pending` · `m9-old-main-counts-as-conflict` 다. 결과나 준비가 바뀐 행은 HO13 · HO18 · HO46 · HO83 · HO98 · HO100 · HO127 · HO160 · HO161 이다. §7.1 머리의 한 줄도 바뀌었다. 은퇴로 이어지는 행의 준비에 hello 를 증명하는 B 를 둔다는 줄이다.
 
 ## 13. 구현하며 바뀐 것
 
