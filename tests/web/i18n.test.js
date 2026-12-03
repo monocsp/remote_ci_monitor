@@ -452,3 +452,25 @@ test("M7 2라운드 — held_by_load 줄이 컴퓨터마다의 까닭을 보인�
     assert.ok(!plain.text.includes("linux-01"), lang + ": " + plain.text);
   });
 });
+
+test("M7 3라운드 — 레인이 막혀 있어도 컴퓨터의 까닭을 같이 보인다 (낮은 지적 6)", () => {
+  const detail = [{ worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 8, free_gb: 3.1 } }];
+  const row = { reason: "held_by_load", placement_detail: detail, estimate: {} };
+  const status = { server: { workers: [{ state: "held", hold_code: "cpu_busy", hold_detail: { cpu_busy: 91 } }] } };
+  LANGS.forEach((lang) => {
+    const r = rcm.reasonText(row, status, 0, lang);
+    assert.ok(r.text.includes("91"), lang + ": " + r.text);
+    assert.ok(r.text.includes("linux-01: "), lang + ": " + r.text);
+  });
+});
+
+test("M7 3라운드 — 필요한 메모리가 컴퓨터 전체보다 큼을 글로 말한다 (Sonnet NS2)", () => {
+  const out = (lang) => rcm.placementDetailModel({ placement_detail: [
+    { worker: "w", display_name: "linux-01", state: "ineligible", code: "memory_short", detail: { need_gb: 100, free_gb: 3.1, exceeds_total: true } },
+  ] }, lang, false).lines[0].text;
+  LANGS.forEach((lang) => {
+    const text = out(lang);
+    assert.ok(text.includes("100 GB"), lang + ": " + text);
+    assert.ok(!text.includes("3.1 GB free") && !text.includes("3.1 GB 남음"), lang + ": " + text);
+  });
+});

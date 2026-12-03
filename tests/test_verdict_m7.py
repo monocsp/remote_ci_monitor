@@ -1482,3 +1482,262 @@ def test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths(s
     assert seen == [], "the path was looked up while serving a request"
     srv.app.measure_capabilities()
     assert seen, "the measuring loop must look the paths up"
+
+
+# ══ 3라운드 — 마지막 좁은 고침(`batch-3-in.md` §3) ═══════════════════════════════════════════
+# 번호는 그 파일의 번호다.
+
+
+def test_r3_1_a_failed_verdict_does_not_open_the_check_gate_of_a_pool_preset(tmp_path, monkeypatch):
+    """검토 1(MED) — 판정이 실패해도 점검은 통과가 아니다. `checks` 가 있는 풀 프리셋의
+    점검이 실패했는데 판정이 예외를 내면 그 워커는 풀 잡을 집지 않는다(전에는 `facts_missing` 이
+    `_TOOL_CODES` 라 게이트가 열렸다)."""
+    s = M5nServer(tmp_path, presets=presets_toml(), repo_url=str(tmp_path / "x.git"))
+    try:
+        report_worker(s, pool="mac2")
+        pooled = s.queued("pooledchk")
+        check = s.queued("chk", machine="build-02", git=True)
+        assert s.claimed("build-02") == check
+        assert s.finish("build-02", check, "failed", exit_code=1)[0] == 200
+        real = cap.verdict
+
+        def broken(preset, *args, **kw):
+            if preset.name == "pooledchk":
+                raise OverflowError("boom")
+            return real(preset, *args, **kw)
+
+        monkeypatch.setattr(cap, "verdict", broken)
+        assert s.claim("build-02")[0] == 204
+        assert s.store.get_job(pooled).state == "queued"
+    finally:
+        s.close()
+
+
+def test_r3_2_the_generation_moves_only_when_the_path_list_really_changed(srv, tmp_path):
+    """검토 2(MED) — 경로 목록이 정말 바뀌었을 때만 세대를 올려 워커가 다음 heartbeat 에 다시 재게
+    한다. 바뀌지 않은 채 다시 재면(되풀이해서 재도) 올리지 않는다 — 올리면 재사용과 기준값이 잠깐
+    모름이 된다. 늘거나 줄면 한 번씩 올린다."""
+    later = tmp_path / "later.sh"
+    toml = f"""
+[[presets]]
+name = "late"
+placement = "any-capable"
+argv = ["/bin/sh", "{SERVER_SCRIPT}", "{later}"]
+"""
+    srv.write(toml)
+    assert srv.req("POST", "/reload", token="admin")[0] == 200
+    app = srv.app
+    app.refresh_preset_paths()
+    g0 = app.generation
+    for _ in range(3):
+        app.refresh_preset_paths()
+    assert app.generation == g0, "a refresh that found nothing new moved the generation"
+    later.write_text("x")
+    app.refresh_preset_paths()
+    g1 = app.generation
+    assert g1 != g0, "a new path on the coordinator did not move the generation"
+    app.refresh_preset_paths()
+    assert app.generation == g1
+    later.unlink()
+    app.refresh_preset_paths()
+    g2 = app.generation
+    assert g2 != g1
+    app.refresh_preset_paths()
+    assert app.generation == g2
+
+
+def test_r3_2_a_path_that_left_the_list_does_not_block_and_is_not_reported():
+    """검토 2 — 보고가 답한 경로가 지금 목록을 모두 덮으면(목록에서 빠지기만 했으면) 막지 않는다.
+    빠진 경로의 「없음」은 쓰지 않는다. 지금 목록에 보고가 안 물은 경로가 있을 때만 모름이다."""
+    p = preset(argv=(SCRIPT,))
+    gone = "/opt/gone.sh"
+    covered = cap.PresetFacts(missing_paths=(gone,), asked_paths=(SCRIPT, gone))
+    v = judge(p, report(covered), inputs=with_inputs(paths=(SCRIPT,)))
+    assert v == cap.Verdict(cap.ELIGIBLE, cap.CODE_OK), v
+    grown = cap.PresetFacts(missing_paths=(), asked_paths=(SCRIPT,))
+    v = judge(p, report(grown), inputs=with_inputs(paths=(SCRIPT, "/opt/new.sh")))
+    assert (v.code, v.detail) == ("facts_missing", {"facts": ["paths"]})
+
+
+HOSTILE_SAMPLES = [
+    {"interval_seconds": 10**400},
+    {"interval_seconds": -(10**400)},
+    {"load": [10**400, 1, 1]},
+    {"load": [1, -(10**400), 1]},
+    {"cores": 10**400},
+    {"cpu": {"busy": 10**400}},
+    {"cpu": {"user": -(10**400), "busy": 5}},
+    {"cpu": {"busy": 1e308}},
+    {"history": [{"cpu_busy": 10**400}]},
+    {"history": [{"cpu_busy": -1}, {"cpu_busy": 1e308}]},
+]
+
+
+@pytest.mark.parametrize(
+    "extra", HOSTILE_SAMPLES, ids=[str(i) for i in range(len(HOSTILE_SAMPLES))]
+)
+def test_r3_3_the_sample_reader_never_raises_on_a_huge_number(extra):
+    """검토 3(MED) — `cpu` · `cpu_busy` · `load` · `interval_seconds` · `cores` 도 말이 되는 범위
+    밖이면 모름이다. 예외(OverflowError)로 heartbeat 가 500 이 되지 않는다."""
+    from remote_ci_monitor.core.hostparse import sample_from_json
+
+    doc = {"os": "darwin", **extra}
+    got = sample_from_json(doc, name="w", source="worker", sampled_at=NOW)
+    assert got.interval_seconds > 0
+    if "cpu" in extra:
+        assert all(v is None or 0 <= v <= 100 for v in (got.cpu or {}).values())
+    if "load" in extra:
+        assert got.load is None or all(0 <= x < 1e6 for x in got.load)
+
+
+@pytest.mark.parametrize(
+    "extra", HOSTILE_SAMPLES, ids=[str(i) for i in range(len(HOSTILE_SAMPLES))]
+)
+def test_r3_3_a_heartbeat_with_any_hostile_sample_is_not_a_500(srv, extra):
+    report_worker(srv)
+    assert srv.heartbeat("build-02", host_sample={"os": "darwin", **extra})[0] == 200
+    for path in ("/api/machines", "/api/status"):
+        assert srv.req("GET", path, token="alice")[0] == 200, path
+
+
+def test_r3_3_cpu_state_and_the_gate_do_not_raise_on_a_huge_number():
+    """검토 3 — `cpu_state` 와 `decide` 가 같은 값에 예외를 내지 않는다(PR2 · PR3 이 부른다)."""
+    from remote_ci_monitor.core import admission
+
+    cfg = admission.AdmissionConfig(
+        policy="load", cpu_max_percent=80.0, samples=3, cooldown_seconds=30.0, stale_seconds=15.0
+    )
+    hist = tuple({"at": "2026-12-04T12:00:00Z", "cpu_busy": 10**400} for _ in range(3))
+    s = HostSample(
+        name="w",
+        source="worker",
+        sampled_at=NOW,
+        interval_seconds=5.0,
+        cpu={"busy": 10**400},
+        history=hist,
+    )
+    assert admission.cpu_state(sample=s, now=NOW, cfg=cfg).state == admission.CPU_UNKNOWN
+    hold = admission.decide(lane=2, sample=s, now=NOW, last_admit_at=None, cfg=cfg)
+    assert hold is not None and hold.code == admission.HOLD_NO_SAMPLE
+
+
+def test_r3_4_the_error_text_of_a_failed_verdict_does_not_say_coordinator_match(srv, monkeypatch):
+    """낮은 지적 4 — 판정 실패의 오류 글(공개 `last_error`)이 「coordinator match」가 아니다."""
+    report_worker(srv)
+    real = cap.verdict
+
+    def broken(preset, *args, **kw):
+        if preset.name == "needy":
+            raise OverflowError("boom")
+        return real(preset, *args, **kw)
+
+    monkeypatch.setattr(cap, "verdict", broken)
+    assert srv.req("GET", "/api/machines", token="alice")[0] == 200
+    err = srv.app._last_error or ""
+    assert "verdict" in err and "coordinator match" not in err, err
+
+
+def test_r3_4_the_docs_do_not_promise_a_no_gpu_verdict_the_samplers_cannot_give():
+    """낮은 지적 5 — 지금 표본은 GPU 가 없다고 말하지 못한다. 설명서가 그 약속을 하지 않는다."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "docs" / "configuration.md").read_text(
+        encoding="utf-8"
+    )
+    assert "A machine without a GPU, or one with less memory in total" not in text
+    assert "cannot say there is no GPU" in text
+
+
+def test_r3_4_a_lane_hold_does_not_hide_the_machines_own_reason():
+    """낮은 지적 6 — 레인이 CPU 로 막혀 있어도 잡이 기다리는 컴퓨터의 까닭(메모리)을 같이 보인다."""
+    from remote_ci_monitor.core.render_text import _plain_reason_text
+
+    row = {
+        "reason": "held_by_load",
+        "state": "queued",
+        "placement_detail": [
+            {
+                "worker": "w",
+                "display_name": "linux-01",
+                "state": "ineligible",
+                "code": "memory_short",
+                "detail": {"need_gb": 8, "free_gb": 3.1},
+            }
+        ],
+    }
+    workers = [{"state": "held", "hold_code": "cpu_busy", "hold_detail": {"cpu_busy": 91}}]
+    out = _plain_reason_text(row, workers)
+    assert "cpu 91%" in out and "linux-01: memory 3.1 GB free, needs 8 GB" in out, out
+
+
+def test_r3_4_rcm_run_words_a_failed_check_as_check_failed(capsys):
+    """낮은 지적 7 — 큐가 `check failed` 라고 하는 때 `rcm run` 도 그렇게 말한다(PK8: 같은 이유)."""
+    from remote_ci_monitor import cli
+
+    def run(blocked):
+        cli._no_capable_line(
+            "gate", {"placement": {"mode": "any-capable", "eligible_now": [], "blocked": blocked}}
+        )
+        return capsys.readouterr().err
+
+    mem = {"worker": "a", "code": "memory_short", "detail": {"need_gb": 8, "free_gb": 3.1}}
+    failed = {"worker": "b", "code": "check_failed", "detail": {"check": "c", "job_id": 3}}
+    recheck = {"worker": "b", "code": "check_needed", "detail": {"check": "c", "recheck": True}}
+    assert "check failed" in run([mem, failed])
+    assert "check failed" in run([failed])
+    assert "check failed" in run([mem, recheck])
+    assert "held by load" in run([mem])
+    assert "no capable machine" in run(
+        [{"worker": "a", "code": "os_mismatch", "detail": {"need": ["darwin"], "have": "linux"}}]
+    )
+
+
+def test_r3_4_the_changelog_and_docs_name_the_changed_placement_mode_and_the_lookup_rule():
+    """낮은 지적 8 — `placement.mode` 의 뜻이 바뀐 것과 「요청 중에는 디스크를 안 본다」의 예외."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    docs = (root / "docs" / "configuration.md").read_text(encoding="utf-8")
+    log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "`placement.mode`" in docs and "`placement.mode`" in log
+    assert "first request that needs it" in docs
+
+
+def test_r3_4_doctor_keeps_a_readable_name_for_a_path_that_ends_in_a_slash():
+    """낮은 지적 9 — 워커 doctor 도 끝이 `/` 인 경로의 이름을 비우지 않는다."""
+    row = doctor_row({"paths": ["/opt/data/"]}, {"missing_paths": ["/opt/data/"]})
+    assert "data" in (row.warn or "") and "script  missing" not in (row.warn or ""), row.warn
+
+
+def test_r3_4_big_numbers_print_without_an_exponent_and_a_too_big_need_is_worded():
+    """Sonnet NS2 — `1e+06 GB` 가 아니라 `1000000 GB`, 필요한 메모리가 전체보다 큼은 글로(CLI)."""
+    from remote_ci_monitor.core.render_text import verdict_text
+
+    out = verdict_text("disk_short", {"need_gb": 1_000_000, "free_gb": 7.5}, "ineligible")
+    assert out == "disk 7.5 GB free, needs 1000000 GB", out
+    big = verdict_text(
+        "memory_short", {"need_gb": 100, "free_gb": 3.1, "exceeds_total": True}, "ineligible"
+    )
+    assert "more than" in big and "100 GB" in big, big
+
+
+def test_r3_4_doctor_marks_the_other_reasons_the_server_would_refuse():
+    """Sonnet R2-5b — 워커가 스스로 아는 것만: 운영체제(`needs.os`)와 비밀이 필요한 역할 프리셋."""
+    from remote_ci_monitor.core import doctor as dc
+
+    row = doctor_row({"needs_os": ["darwin"]}, {})  # os_name 은 linux
+    assert row.applies == dc.APPLIES_NOT_COMING and row.code == "os_mismatch", row
+    assert doctor_row({"needs_os": ["linux", "darwin"]}, {}).state == dc.READY
+    role = doctor_row({"role": True}, {})
+    assert role.applies == dc.APPLIES_NOT_COMING and role.code == "needs_secrets", role
+    assert doctor_row({"role": False}, {}).state == dc.READY
+
+
+def test_r3_4_the_spec_tells_the_worker_the_os_and_the_role(srv):
+    """위의 두 칸은 서버가 명세에 싣는다 — 요구가 없으면 `needs_os` 는 빈 목록, `role` 은 거짓."""
+    srv.generation("build-02", pool="default")
+    status, spec = srv.spec("build-02")
+    assert status == 200
+    by_name = {p["name"]: p for p in spec["presets"]}
+    assert by_name["needy"]["needs_os"] == ["darwin"] and by_name["needy"]["role"] is False
+    assert by_name["plain"]["needs_os"] == [] and by_name["plain"]["role"] is False
