@@ -55,6 +55,8 @@ from remote_ci_monitor.runner import tool_blocked
 COMMAND_TIMEOUT = 8.0
 #: 시한을 넘긴 Windows 프로브의 트리를 끝낸 뒤 리더를 기다리는 시간(초)
 TREE_END_SECONDS = 2.0
+#: 프로그램이 아니거나 다른 CPU 의 것인 `.exe` — Python 은 이 번호를 `ENOEXEC` 로 옮기지 않는다
+ERROR_EXE_MACHINE_TYPE_MISMATCH = 216
 PROC_STAT_DELTA_SECONDS = 1.0
 EVENT_HOST_SAMPLE = "host_sample"
 
@@ -451,7 +453,9 @@ def _run_windows_probe(probe: Any, env: dict[str, str]) -> Any:
         except OSError as e:
             # 그새 없어졌거나 프로그램이 아닌 파일만 「없다」이다. 트리를 못 만든 것은 도구가 없다는
             # 말이 아니라 이번에 못 쟀다는 말이다 — 시한을 넘긴 것처럼 앞 값을 잇는다(결정 90)
-            missing = e.errno in (errno.ENOENT, errno.ENOEXEC)
+            missing = e.errno in (errno.ENOENT, errno.ENOEXEC) or (
+                winapi.error_code(e) == ERROR_EXE_MACHINE_TYPE_MISMATCH
+            )
             return normalize_probe_output(None, None, missing=missing, timed_out=not missing)
         _LIVE_PROBES.add(tree)
     try:
