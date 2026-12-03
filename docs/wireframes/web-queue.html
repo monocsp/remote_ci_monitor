@@ -268,6 +268,7 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
   <p class="rev"><b>v1.3</b> — 리뷰 세 건을 반영했다: Codex 디자인 리뷰(<code>docs/reviews/2026-09-04-codex-web-queue.md</code>), 기획 누락 리뷰(<code>…subagent-spec-gaps.md</code>), 제품 비교 리서치(<code>…subagent-reference-comparison.md</code>). 바뀐 것: <code>#</code> 는 잡 id 전용이고 순번은 <code>2nd in line</code> 으로 따로(1·6·23) · 합류자 <code>+1</code>(9·23) · Reason 에 근거 숫자(<code>2/2 busy · frees in 2m 40s</code>)와 <code>likely stuck</code> 분리(11·34) · 정지·다운이면 ETA <code>—</code>(28·27) · 소요는 <code>5m 10s</code>, 시각은 <code>09:57</code> 로 통일(4절) · cancelled 는 회색, timed out 은 빨강 점선(14) · 큐 헤더에 <code>oldest waiting</code>(5) · live 토글(2) · 호스트 막대 구간·sparkline(16) · 실패 행 재실행 명령(14) · 변형 4개 추가(32~35). 항목 35개.</p>
 
   <p class="rev"><b>v1.4</b> (2026-09-14) — 화면이 읽는 사람 발밑을 빼지 않는다. 호스트 절(16)은 <b>부하로는 저절로 펼쳐지지 않고</b>(펼치는 것은 stale · 조회 실패 · 디스크 바닥뿐) <b>저절로 닫히지도 않는다</b>, 그리고 호스트 압력(25)의 <code>busy</code> 판정에 <b>이력</b>이 붙었다(85 켜짐 / 80 꺼짐). 근거는 운영 인스턴스 실측 — 기본 브라우저 2분에 세 번 여닫히며 페이지 높이가 1183 ↔ 868px, CLS 0.245 였고, 사람이 「열림」을 고른 대조군은 0번이었다.</p>
+  <p class="rev"><b>v1.5</b> (2026-12-03) — 작업이 없는 풀도 큐 화면에 한 줄로 보인다(36). 앞 판은 작업이 있는 풀만 그려서 새로 연결한 기기의 풀이 보이지 않았다. 근거는 <code>docs/m5z-workplan.md</code> §4.9 · 결정 513.</p>
 
   <h2>1. 기본 화면 — 잡 두 개 실행 중, 세 개 대기 (토큰 있음: alice-laptop)</h2>
   <div class="annot-wrap"><div class="annot" id="main">
@@ -474,6 +475,13 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
           <div class="banner" style="margin-top:8px">Lane 2 is idle but #413 has not started for 40s — check the server log</div>
           <div class="sub" style="margin-top:6px">Reason <span class="mono">idle lane did not pick it up</span> · shows in Not moving</div></div>
       </div>
+      <div class="variant"><div class="vt">Pools with workers but no jobs</div>
+        <div data-c="36">
+          <div class="empty">Queue is empty — <code>rcm run &lt;preset&gt;</code> starts immediately.<br><span class="sub">presets: gate · gate-fast · qa-smoke · deploy-dev</span></div>
+          <div class="sub" style="margin-top:8px"><b>linux</b> · build-01 idle · <span style="color:var(--bad)">build-02 down, last heard 09:40</span> · no jobs</div>
+          <div class="sub" style="margin-top:8px"><b>windows</b> · build-03 idle · no jobs · <span style="color:var(--warn)">no preset goes to this pool</span></div>
+        </div>
+      </div>
     </div>
     <div class="gutter"></div>
     <svg class="lines" aria-hidden="true"></svg>
@@ -644,6 +652,11 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
       <dt>데이터</dt><dd><code>estimate.stuck</code> · <code>estimate.stuck_code</code>(<code>over_step</code>·<code>over_elapsed</code>·<code>no_output</code>) · <code>estimate.quiet</code> · <code>estimate.step_expected_seconds</code> · <code>progress.last_output_at</code> · 설정 <code>[estimate] stuck_multiplier = 3</code>, <code>no_output_seconds = 240</code>, <code>step_stuck_multiplier = 3</code>, <code>step_min_samples = 3</code>. 키만 더했으므로 <code>schema_version</code> 은 1 그대로.</dd></dl></div></article>
     <article class="spec" id="c35" data-for="35"><div class="num">35</div><div><div class="area">variant</div><h3>Idle lane but nothing starts <span class="tag">v1.3</span></h3>
       <dl><dt>보여주는 것</dt><dd>대기 잡이 있고 정지 아니고 그룹에 안 막혔는데 idle 레인이 10초 넘게 있으면 황토 띠 <code>Lane 2 is idle but #413 has not started for 40s — check the server log</code>, Reason <code>idle lane did not pick it up</code> <span class="src">gap</span>(Codex 「all workers idle but queue blocked」).</dd></dl></div></article>
+    <article class="spec" id="c36" data-for="36"><div class="num">36</div><div><div class="area">queue · variant</div><h3>작업 없는 풀의 한 줄 <span class="tag">v1.5</span></h3>
+      <dl><dt>보여주는 것</dt><dd>기본 풀이 아니고 큐가 빈 풀마다 한 줄: <code>linux · build-01 대기 · 작업 없음</code>(EN <code>linux · build-01 idle · no jobs</code>). 자리는 작업이 있는 풀들의 표 아래, 예약 절 위다. 워커는 레인이 아니라 머신마다 하나로 적는다. 끊긴 워커에는 마지막 소식 시각을 붙인다(<code>build-02 끊김, 마지막 소식 09:40</code>). 서버가 정지 중이면 <code>일시정지</code>를 같이 적는다. 그 풀로 갈 프리셋이 하나도 없으면 줄 끝에 <code>이 풀로 갈 프리셋이 없습니다</code>를 적는다.</dd>
+      <dt>데이터</dt><dd><code>pools[1..].queue</code>(빈 배열) · <code>server.workers[].{worker, pool, state, job_id, since}</code> · <code>server.paused</code> · <code>pools[].presets_count</code>(키만 더했으므로 <code>schema_version</code> 은 1 그대로).</dd>
+      <dt>상태</dt><dd><code>queue: null</code> 이면 줄이 아니라 빨간 띠(22)다. 등록된 워커가 없는 풀은 줄이 없다. 풀이 하나면 화면은 17 그대로다.</dd>
+      <dt>규칙</dt><dd>프리셋이 없다는 말은 <code>presets_count</code> 가 0 일 때만 한다. <code>null</code>(서버가 세지 못함)과 키 없음(옛 서버)은 모르는 값이다. 워커가 다섯을 넘으면 나머지를 <code>+N</code> 으로 접고 끊긴 워커는 접지 않는다. <code>Queue is empty here — jobs wait in other pools.</code> 는 다른 풀에 작업이 실제로 있을 때만 쓴다. 빈 풀의 줄이나 못 읽은 풀은 그 근거가 아니다.</dd></dl></div></article>
   </div>
 
   <h2>4. 이 화면이 정한 규칙</h2>

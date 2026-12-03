@@ -48,7 +48,7 @@ from remote_ci_monitor.core.model import (
     Preset,
 )
 from remote_ci_monitor.core.progress import clean_line
-from remote_ci_monitor.store import Claimant, MachineRow
+from remote_ci_monitor.store import Claimant, MachineRow, TargetGone
 
 LOCAL = cap.LOCAL_WORKER
 #: 자동 점검의 요청자(토큰이 아니다 — 이 이름의 토큰은 없다)
@@ -1460,6 +1460,12 @@ class CapabilitiesMixin:
             return None
         try:
             job = self.submit_internal_check(preset, view, fingerprint_hash=fp)
+        except TargetGone:
+            # ref 를 푸는 사이에 그 기기가 지워졌다(M5z). ref 는 풀렸으므로 앞 회차가 남긴
+            # `ref_unresolved` 도 이제 틀린 원인이다
+            self._check_errors.pop((view.id, name), None)  # mutcheck: gone-worker-blames-ref
+            self.log(f"machine check {name} on {view.id}: not submitted (the machine is gone)")
+            return None
         except Exception as e:  # noqa: BLE001 — 해석 실패 등은 그 회차만 건너뛴다
             # 원인이 무엇이든 화면이 그릴 코드는 하나다 — git 의 종료 코드(128)를 싣지 않는다.
             # 로그는 처음 한 번만 — 회차(check_sweep_seconds)마다 워커마다 같은 줄이 쌓였다
