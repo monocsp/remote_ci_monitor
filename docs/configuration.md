@@ -2365,8 +2365,10 @@ the jobs that need attention. The `POST /jobs` answer carries
 
 ### What a machine must have: scripts, repos, disk, memory, GPU
 
-Nothing here needs a key. rcm reads the rows below from what the preset already says, so a job
-that cannot run on a machine is not sent there — it used to be picked up and fail at once.
+Scripts, repositories and secrets need no setting: rcm reads them from what the preset already
+says, so a job that cannot run on a machine is not sent there — it used to be picked up and fail at
+once. The operating system, free disk, free memory and the GPU are checked only for a preset that
+writes them in `[presets.needs]`.
 
 | what rcm looks at | where it comes from | code |
 |---|---|---|
@@ -2417,7 +2419,9 @@ capable machine" line. For the same reason the `placement.mode` of the `POST /jo
 `pool` for such jobs (it used to follow the preset's own `placement`).
 
 The worker's report gained two optional columns, `repos` and `missing_paths` per preset, and
-`GET /worker/spec` gained `paths` per preset. Both workers (Python and Rust) send them. A worker
+`GET /worker/spec` gained `paths`, `needs_os` and `role` per preset (`needs_os` is the list of
+`needs.os`, empty when there is none; `role` is true for a role of a release profile; a worker's
+`rcm doctor` reads them). Both workers (Python and Rust) send them. A worker
 that does not is treated as unknown, not as failing, and the server ignores names the spec never
 asked for, and a path that was added after the worker last answered counts as unknown until it
 reports again. The server looks the paths up on its own disk when it measures its own lanes (every

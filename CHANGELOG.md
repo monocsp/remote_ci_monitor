@@ -15,12 +15,12 @@ of a key bumps that number and is listed here.
   `repo_not_on_machine`, `needs_secrets` (a role preset of a release profile is not sent to a remote
   machine), `disk_short`, `memory_short`, `gpu_busy` and `facts_missing` (a fact is unknown, which
   is not a refusal: an old worker that does not send the new columns only loses the jobs that need
-  them). Nothing has to be written for it. An optional `[presets.needs]` table with `os`,
-  `disk_gb`, `memory_gb` and `gpu_max_percent` adds hard numbers (free disk and memory, a GPU at
-  most that busy). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
+  them). Scripts, repositories and secrets need no setting: rcm reads them from the preset. The
+  operating system, free disk, free memory and the GPU are checked only for a preset that writes
+  them in the optional `[presets.needs]` table (`os`, `disk_gb`, `memory_gb`, `gpu_max_percent`). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
   capable machine`. A `pool` preset is not held back by any of these. Workers report a new
   top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
-  `GET /worker/spec` lists `paths` per preset. A job you send to a pool with `rcm run --pool` is
+  `GET /worker/spec` lists `paths`, `needs_os` and `role` per preset. A job you send to a pool with `rcm run --pool` is
   still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
   true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
   calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
