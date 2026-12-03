@@ -304,6 +304,7 @@ def test_the_chrome_files_are_the_ones_that_bring_in_the_harness():
         "test_web_browser_empty_pool.py",
         "test_web_browser_nearby.py",
         "test_web_browser_shelf.py",
+        "test_web_browser_tool_match_m8.py",
         "test_web_layout.py",
         "test_web_layout_host_edges.py",
         "test_web_layout_m5n.py",

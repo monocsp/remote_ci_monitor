@@ -19382,6 +19382,19 @@ MUTANTS = (
             "tests/test_tool_versions_m8.py::test_in25_the_exit_code_ignores_to_install_and_versions_unknown",
         ),
     ),
+    Mutant(
+        # 웹이 기준값을 모르는 프로브(null)를 「일치」 로 그린다
+        name="m8-web-uncompared-drawn-as-match",
+        path="src/remote_ci_monitor/web/app.js",
+        old='uncompared: "probe.uncompared" };',
+        new='uncompared: "probe.match" };',
+        tests=(
+            "tests/test_web_browser_tool_match_m8.py::"
+            "test_in96_the_tag_words_and_the_two_values_in_the_title",
+            "tests/test_web_browser_tool_match_m8.py::"
+            "test_in96_nothing_but_same_is_drawn_as_a_match_in_either_language",
+        ),
+    ),
 )
 
 

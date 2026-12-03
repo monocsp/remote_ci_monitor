@@ -1179,13 +1179,43 @@
     if (p.state === "error") return v || p.state;
     return v || p.state || DASH;
   }
-  /** 지문 요약 — 프로브마다 `<이름> <값>` 을 ` · ` 로, 서버 차례 그대로. 없으면 —. */
-  function probeSummary(fp, lang) {
+  /** 코디네이터와 맞는가(M8 §4.4)의 태그 낱말 — `same`·`differs`·`uncompared` 만 그린다. */
+  var MATCH_WORDS = { same: "probe.match", differs: "probe.mismatch", uncompared: "probe.uncompared" };
+  /**
+   * 프로브 하나의 「코디네이터와 맞는가」 태그 `{kind, text, title}`, 없으면 null. `same` 만 「일치」다.
+   * `differs` 의 제목은 이 컴퓨터의 값과 코디네이터의 값(`expected`) 둘이고, `uncompared` 의 제목은 까닭이다
+   * (이 컴퓨터가 못 쟀나 · 코디네이터에 값이 없나). 이 컴퓨터에 없으면(`missing`) 지금 있는 「없음」 만
+   * 남기고 태그는 없다. `not_needed` · 모르는 낱말 · 키가 없는 문서(옛 서버)도 태그가 없다.
+   */
+  function probeTag(p, lang, expected) {
+    if (!p || typeof p !== "object") return null;
+    var kind = p.coordinator_match;
+    if (typeof kind !== "string" || !Object.prototype.hasOwnProperty.call(MATCH_WORDS, kind)) return null;
+    if (kind === "uncompared" && p.state === "missing") return null;
+    var title = "";
+    if (kind === "differs") {
+      title = T(lang, "probe.mismatch_title", {
+        value: typeof p.value === "string" && p.value ? p.value : DASH,
+        expected: typeof expected === "string" && expected ? expected : DASH
+      });
+    } else if (kind === "uncompared") {
+      title = T(lang, p.state === "ok" ? "probe.uncompared_none" : "probe.uncompared_here");
+    }
+    return { kind: kind, text: T(lang, MATCH_WORDS[kind]), title: title };
+  }
+  /** 지문의 프로브마다 `{name, short, tag}` — 서버 차례 그대로. `expected` 는 이름 → 코디네이터의 값. */
+  function probeParts(fp, lang, expected) {
     var probes = fp && fp.probes && typeof fp.probes === "object" ? fp.probes : null;
-    if (!probes) return DASH;
-    var names = Object.keys(probes);
-    if (!names.length) return DASH;
-    return names.map(function (k) { return k + " " + probeShort(probes[k], lang); }).join(" · ");
+    if (!probes) return [];
+    return Object.keys(probes).map(function (k) {
+      return { name: k, short: probeShort(probes[k], lang), tag: probeTag(probes[k], lang, expected ? expected[k] : null) };
+    });
+  }
+  /** 지문 요약 — 프로브마다 `<이름> <값>`(태그가 있으면 ` (<태그>)`)을 ` · ` 로, 서버 차례 그대로. 없으면 —. */
+  function probeSummary(fp, lang, expected) {
+    var parts = probeParts(fp, lang, expected);
+    if (!parts.length) return DASH;
+    return parts.map(function (x) { return x.name + " " + x.short + (x.tag ? " (" + x.tag.text + ")" : ""); }).join(" · ");
   }
   function machineChecks(m) { return m && Array.isArray(m.checks) ? m.checks : []; }
   /**
@@ -1260,6 +1290,15 @@
    */
   function machineRows(doc, admin, lang) {
     var list = doc && Array.isArray(doc.machines) ? doc.machines : [];
+    // 코디네이터 자신(`@local`)의 프로브 값 — `불일치` 태그의 제목에 「메인 <값>」 으로 들어간다
+    var expected = {};
+    list.forEach(function (m) {
+      var probes = m && m.kind === "local" && m.fingerprint && m.fingerprint.probes;
+      if (!probes || typeof probes !== "object") return;
+      Object.keys(probes).forEach(function (k) {
+        if (probes[k] && probes[k].state === "ok" && typeof probes[k].value === "string") expected[k] = probes[k].value;
+      });
+    });
     return list.filter(function (m) { return m && typeof m === "object"; }).map(function (m) {
       var presets = m.presets && typeof m.presets === "object" ? m.presets : {};
       var names = Object.keys(presets);
@@ -1275,7 +1314,8 @@
         alive: noJobs ? null : m.alive === true ? true : m.alive === false ? false : null,
         noJobs: noJobs,
         host: m.host_label || DASH,
-        fingerprint: probeSummary(m.fingerprint, lang),
+        fingerprint: probeSummary(m.fingerprint, lang, expected),
+        fingerprintParts: probeParts(m.fingerprint, lang, expected),
         presets: names.length && !noJobs ? T(lang, "machine.presets", { n: ok, total: names.length }) : DASH,
         checks: checks.length ? checks.map(function (c) { return checkText(c, lang); }).join(" · ") : DASH,
         checkHead: sum.head,
@@ -4337,7 +4377,7 @@
     connection: connection, nextBackoff: nextBackoff, ACTIONABLE: ACTIONABLE, TERMINAL: TERMINAL,
     placementNoteText: placementNoteText, placementLabel: placementLabel, placementDetailLines: placementDetailLines,
     placementDetailModel: placementDetailModel, PLACE_SHOWN: PLACE_SHOWN, recentDetailModel: recentDetailModel,
-    envChangedChip: envChangedChip, probeSummary: probeSummary, machineRows: machineRows,
+    envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows,
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
     store: storePure,
@@ -5454,12 +5494,22 @@
         + '<td class="mname"><div class="mcell"><span class="mono mn" data-cut="mn" title="' + esc(r.name) + '">' + midHtml(r.name) + "</span>" + (r.alive === false ? '<span class="mdown">' + esc(tr("machines.down")) + "</span>" : "") + (r.noJobs ? '<span class="mrole">' + esc(tr("machines.no_lanes")) + "</span>" : "")
         + (r.name !== r.id ? '<span class="sub mono mid" data-cut="mid" title="' + esc(r.id) + '">' + midHtml(r.id) + "</span>" : "") + "</div></td>"
         + '<td class="mhost mono" title="' + esc(r.host) + '"><span class="mhv" data-cut="mhost" title="' + esc(r.host) + '">' + midHtml(r.host) + "</span></td>"
-        + '<td class="mfp mono"><div class="clamp" data-cut="mfp" title="' + esc(r.fingerprint) + '">' + esc(r.fingerprint) + "</div></td>"
+        + '<td class="mfp mono"><div class="clamp" data-cut="mfp" title="' + esc(r.fingerprint) + '">' + fingerprintHtml(r) + "</div></td>"
         + '<td class="mpre">' + esc(r.presets) + "</td>"
         + '<td class="mchk' + (red ? " bad" : "") + '">' + machineCheckHtml(r) + "</td>"
         + (act ? '<td class="mact">' + (r.recheck ? '<button type="button" class="btn recheck" data-recheck="' + esc(r.id) + '">' + esc(tr("machines.recheck")) + "</button>" : "") + "</td>" : "") + "</tr>";
     });
     body.innerHTML = h + "</tbody></table></div>";
+  }
+  /** 지문 칸 — 프로브마다 `<이름> <값>` 과 태그(있으면 제목에 까닭이나 두 값이 있다). 태그가 없으면 글 그대로다. */
+  function fingerprintHtml(r) {
+    var parts = Array.isArray(r.fingerprintParts) ? r.fingerprintParts : [];
+    if (!parts.some(function (x) { return x.tag; })) return esc(r.fingerprint);
+    return parts.map(function (x) {
+      return esc(x.name + " " + x.short) + (x.tag
+        ? ' <span class="ptag ' + esc(x.tag.kind) + '" data-match="' + esc(x.tag.kind) + '" title="' + esc(x.tag.title) + '">' + esc(x.tag.text) + "</span>"
+        : "");
+    }).join(" · ");
   }
   /**
    * 점검 칸(Codex 가독성 검토 9번) — 첫 줄은 결론 · 대상 · 잡 번호(`실패 · sim-check · #3620`, 한 줄
