@@ -19128,6 +19128,35 @@ MUTANTS = (
         tests=("tests/test_win_follow.py::test_nw122_an_order_the_front_does_not_know_is_not_run",),
     ),
     Mutant(
+        # 앞단이 Ctrl-C 와 Ctrl-Break 를 무시하지 않는다 — 먼저 끝나 종료 코드를 잃는다(NW94)
+        name="win-front-dies-of-ctrl-c",
+        path="src/remote_ci_monitor/winhop.py",
+        old="    before = {n: signal.signal(n, signal.SIG_IGN) for n in _console_signals()}\n",
+        new="    before = {n: signal.getsignal(n) for n in _console_signals()}\n",
+        tests=("tests/test_win_follow.py::test_nw94_the_front_ignores_ctrl_c_and_ctrl_break",),
+    ),
+    Mutant(
+        # 청소가 쓰는 중인지 보지 않고 지운다 — 도는 워커의 파일이 사라진다(NW98)
+        name="win-prune-does-not-try-the-name",
+        path="src/remote_ci_monitor/follow.py",
+        old=(
+            "            # 열면 우리가 막으므로 열지 않는다\n"
+            '            trash = clients / f".trash-{secrets.token_hex(6)}"\n'
+            "            try:\n"
+            "                os.rename(path, trash)\n"
+        ),
+        new=("            trash = path\n            try:\n                pass\n"),
+        tests=("tests/test_win_follow.py::test_nw98_a_folder_that_cannot_be_renamed_is_in_use",),
+    ),
+    Mutant(
+        # 버전 자리의 정션을 완성된 버전으로 고른다 — 캐시 밖의 코드를 실행한다
+        name="win-cached-junction-followed",
+        path="src/remote_ci_monitor/follow.py",
+        old="        if winfiles.is_reparse(path) or winfiles.private_problem(path) is not None:\n",
+        new="        if winfiles.private_problem(path) is not None:\n",
+        tests=("tests/test_win_follow.py::test_a_junction_among_the_versions_is_not_one_of_them",),
+    ),
+    Mutant(
         # 남이 바꿔칠 수 있는 폴더 아래의 캐시를 쓴다 — 검사한 뒤에 통째로 바뀔 수 있다
         name="win-cache-parent-unchecked",
         path="src/remote_ci_monitor/follow.py",

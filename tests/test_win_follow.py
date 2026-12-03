@@ -515,6 +515,28 @@ def test_nw98_a_version_in_use_is_kept_until_its_process_ends(machine, serve):
     assert not old.exists() and new.is_dir() and leftovers(machine.clients) == []
 
 
+def test_nw98_a_folder_that_cannot_be_renamed_is_in_use(windows, machine, serve, monkeypatch):
+    """`fcntl` 이 없으면 이름을 바꿔 보고 막힌 폴더를 그대로 둔다. `.lock` 을 스스로 열지 않는다."""
+    old = fetch(serve(OLD, small_wheel(OLD)), machine.root).path
+    new = fetch(serve(NEW, small_wheel(NEW)), machine.root).path
+    os.utime(old / follow.MARKER, (T, T))
+    files = {p.relative_to(old) for p in old.rglob("*")}
+    real, held = os.rename, [True]
+
+    def rename(src, dst):
+        if Path(src) == old and held[0]:
+            raise busy()
+        real(src, dst)
+
+    monkeypatch.setattr(follow, "fcntl", None)
+    monkeypatch.setattr(os, "rename", rename)
+    assert follow.prune(machine.root, keep=1, protect=new) == []
+    assert {p.relative_to(old) for p in old.rglob("*")} == files
+    held[0] = False
+    assert follow.prune(machine.root, keep=1, protect=new) == [old]
+    assert not old.exists() and new.is_dir() and leftovers(machine.clients) == []
+
+
 def test_nw97_a_broken_version_falls_back_without_fcntl(tmp_path):
     """`fcntl` 이 없는 파이썬에서도 BOOT 는 트레이스백 없이 설치본으로 돌아간다."""
     cached, installed = tmp_path / "cached", tmp_path / "installed"
