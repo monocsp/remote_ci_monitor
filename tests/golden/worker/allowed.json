@@ -23,6 +23,7 @@
     "body.host_key",
     "body.fingerprint.*",
     "body.presets.*.*",
+    "body.repos",
     "body_len",
     "body_sha256"
   ],

@@ -196,6 +196,28 @@ class InputSpec:
 
 
 @dataclass(frozen=True)
+class Needs:
+    """`[presets.needs]` — 프리셋이 머신에 요구하는 것(M7 결정 520~523). 고급 선택이라 적지 않아도
+    된다. 적지 않은 칸은 요구가 없다(그 사실을 몰라도 판정은 `facts_missing` 이 되지 않는다)."""
+
+    #: 호스트 표본의 `os` 값(`darwin` · `linux`). 비면 요구 없음
+    os: tuple[str, ...] = ()
+    #: 워커가 잡을 푸는 파일 시스템의 빈 공간(GiB)
+    disk_gb: float | None = None
+    #: 지금 남은 메모리(GiB, `total − used`)
+    memory_gb: float | None = None
+    #: GPU 가 있어야 하고 사용률이 이 값 이하여야 한다(%)
+    gpu_max_percent: float | None = None
+
+    @property
+    def needs_sample(self) -> bool:
+        """호스트 표본(운영체제 · 디스크 · 메모리 · GPU)을 봐야 하는 요구가 하나라도 있나."""
+        return bool(self.os) or any(
+            v is not None for v in (self.disk_gb, self.memory_gb, self.gpu_max_percent)
+        )
+
+
+@dataclass(frozen=True)
 class Preset:
     """서버 설정의 `[[presets]]` 하나. 세션은 이름과 입력값만 보낸다."""
 
@@ -251,6 +273,8 @@ class Preset:
     #: M11 — 통과한 일을 다시 돌리지 않을지. None = 적지 않음(tree 제출만 기본으로 재사용),
     #: True = 기본으로 빠지는 둘(git_ref · 공유 자원 그룹)을 켠다, False = 늘 빠진다
     reuse: bool | None = None
+    #: M7 — 이 프리셋이 머신에 요구하는 것. 적지 않으면 빈 `Needs`(요구 없음)
+    needs: Needs = field(default_factory=Needs)
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:

@@ -761,11 +761,14 @@ impl Worker {
         let key = host::host_key_from(host::hardware_id().as_deref(), &name); // mutcheck: rs-host-key-falls-back-on-a-mac
         let env = probe::process_env(); // mutcheck: rs-caps-measured-without-home
         let log = |l: &str| self.log(l);
+        // M7: 보고의 `repos` — 이 워커 설정의 `[[repos]]` 이름들(URL · 토큰은 선을 타지 않는다)
+        let repos: Vec<String> = self.h.repos.iter().map(|r| r.name.clone()).collect();
         self.reporter.measure_and_report(probe::Inputs {
             client: &self.client,
             env: &env,
             host_key: &key,
             accept_any: self.h.accept_any,
+            repos: &repos,
             host: self.host_facts(),
             mono: self.mono(),
             log: &log,
@@ -4798,7 +4801,7 @@ mod tests {
         assert_eq!(host_doc.get("python"), Some(&Value::Str("3.11.15".into())));
         let caps = bodies(&srv, "POST /worker/capabilities");
         assert_eq!(caps.len(), 1);
-        assert_eq!(keys(&caps[0]), ["worker_session_id", "generation", "host_key", "accept_any", "fingerprint", "presets", "host"]);
+        assert_eq!(keys(&caps[0]), ["worker_session_id", "generation", "host_key", "accept_any", "fingerprint", "presets", "repos", "host"]);
         assert!(caps[0].get("host").unwrap().same(host_doc));
         let key = caps[0].get("host_key").and_then(Value::as_str).unwrap();
         assert_eq!(key, host::host_key_from(host::hardware_id().as_deref(), "build-02"), "the reported host_key is not this machine's");

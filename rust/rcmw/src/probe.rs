@@ -358,7 +358,7 @@ pub fn probes_of(spec: &Value) -> Vec<Probe> {
 }
 
 /// 명세대로 이 프로세스의 환경에서 잰 보고 본문(Python `measure`) — 키 순서 그대로
-pub fn measure(spec: &Value, env: &[(String, String)], host_key: &str, accept_any: bool, host: Value, live: &Live) -> Vec<(&'static str, Value)> {
+pub fn measure(spec: &Value, env: &[(String, String)], host_key: &str, accept_any: bool, repos: &[String], host: Value, live: &Live) -> Vec<(&'static str, Value)> {
     let fingerprint: Vec<(String, Value)> = run_probes(&probes_of(spec), env, live)
         .into_iter()
         .map(|(name, r)| (name, json::object(vec![("state", Value::Str(r.state.into())), ("value", json::opt_str(r.value.as_deref()))])))
@@ -391,10 +391,22 @@ pub fn measure(spec: &Value, env: &[(String, String)], host_key: &str, accept_an
                 .map(|n| Value::Str(n.clone()))
                 .collect();
             let list = |v: Vec<String>| Value::Array(v.into_iter().map(Value::Str).collect());
+            // M7: 서버가 명세에 실은 절대 경로 가운데 이 컴퓨터에 없는 것. 있는지만 본다(실행 권한은
+            // 보지 않는다). 문자열이 아닌 항목 · 목록이 아닌 `paths` 는 보지 않는다(Python 과 같다)
+            let missing_paths: Vec<String> = match p.get("paths") {
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|x| !std::path::Path::new(x).exists())
+                    .map(str::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
             let entry = json::object(vec![
                 ("missing_tools", list(missing)),
                 ("workspace_tools", list(workspace)),
                 ("missing_passthrough", Value::Array(lacking)),
+                ("missing_paths", list(missing_paths)),
             ]);
             match presets.iter_mut().find(|(n, _)| n == name) {
                 Some(slot) => slot.1 = entry, // mutcheck: rs-caps-later-preset-dropped
@@ -408,6 +420,8 @@ pub fn measure(spec: &Value, env: &[(String, String)], host_key: &str, accept_an
         ("accept_any", Value::Bool(accept_any)),
         ("fingerprint", Value::Object(fingerprint)),
         ("presets", Value::Object(presets)),
+        // M7: 이 워커 설정의 `[[repos]]` 이름들 — URL · 토큰은 선을 타지 않는다
+        ("repos", Value::Array(repos.iter().cloned().map(Value::Str).collect())),
         // 서버 재시작 뒤에도 다음 보고가 호스트 사실을 다시 채운다(TD42)
         ("host", host),
     ]
@@ -440,6 +454,8 @@ pub struct Inputs<'a> {
     pub env: &'a [(String, String)],
     pub host_key: &'a str,
     pub accept_any: bool,
+    /// 이 워커 설정의 `[[repos]]` 이름들(M7 — 보고의 `repos`)
+    pub repos: &'a [String],
     pub host: Value,
     /// 단조 시계 지금
     pub mono: f64,
@@ -486,7 +502,7 @@ impl Reporter {
             let sent = i.client.spec().and_then(|spec| {
                 let interval = truthy_int(spec.get("probe_interval_seconds")).unwrap_or(i128::from(PROBE_INTERVAL_DEFAULT));
                 self.interval.store(interval as i64, Ordering::SeqCst);
-                let body = measure(&spec, i.env, i.host_key, i.accept_any, i.host.clone(), &self.live);
+                let body = measure(&spec, i.env, i.host_key, i.accept_any, i.repos, i.host.clone(), &self.live);
                 i.client.post("/worker/capabilities", body, REQUEST_TIMEOUT).map(|_| spec)
             });
             match sent {
@@ -548,6 +564,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// 벡터 행의 `repos`(이 워커 설정의 `[[repos]]` 이름들) — 없으면 빈 목록
+    fn row_repos(row: &Value) -> Vec<String> {
+        match row.get("repos") {
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn vector_rows() -> Vec<Value> {
         vector_group("probe_output")
     }
@@ -598,7 +622,7 @@ pub(crate) mod tests {
         // `accept_any`, `host_key`, 명세가 비어도 같은 꼴. 머신과 무관한 입력만 쓴다(`/usr/bin:/bin` 의
         // `sh` · `env` · `printf` · `true`, 없는 이름) — 머신마다 다른 하드웨어 id · 호스트 사실은 행이 정한다
         let rows = vector_group("capabilities");
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         for row in rows {
             let id = row.get("id").and_then(Value::as_str).unwrap().to_string();
             let env: Vec<(String, String)> = match row.get("env") {
@@ -608,10 +632,28 @@ pub(crate) mod tests {
             let key = crate::host::host_key_from(row.get("hardware_id").and_then(Value::as_str), "build-02");
             let accept_any = row.get("accept_any") == Some(&Value::Bool(true));
             let host = row.get("host").cloned().unwrap();
-            let body = measure(row.get("spec").unwrap(), &env, &key, accept_any, host, &Live::default());
+            let body = measure(row.get("spec").unwrap(), &env, &key, accept_any, &row_repos(&row), host, &Live::default());
             let got = crate::client::dumps(&json::object(body));
             assert_eq!(got, row.get("expect").and_then(Value::as_str).unwrap(), "{id}");
         }
+    }
+
+    #[test]
+    fn pk80_the_paths_row_is_the_bytes_python_measures() {
+        // PK80 — 벡터 `capabilities` 의 `paths` 행: 명세에 적힌 절대 경로 가운데 없는 것이
+        // `missing_paths`, 이 워커의 `[[repos]]` 이름이 `repos` 다. 문자열이 아닌 항목 · 목록이 아닌
+        // `paths` 는 보지 않는다. Python `RemoteWorker.measure` 가 낸 글과 바이트로 같다
+        let rows = vector_group("capabilities");
+        let row = rows.iter().find(|r| r.get("id").and_then(Value::as_str) == Some("paths")).expect("paths row");
+        let env: Vec<(String, String)> = match row.get("env") {
+            Some(Value::Object(kv)) => kv.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect(),
+            _ => panic!("no env"),
+        };
+        let key = crate::host::host_key_from(row.get("hardware_id").and_then(Value::as_str), "build-02");
+        let host = row.get("host").cloned().unwrap();
+        let body = measure(row.get("spec").unwrap(), &env, &key, true, &row_repos(row), host, &Live::default());
+        let got = crate::client::dumps(&json::object(body));
+        assert_eq!(got, row.get("expect").and_then(Value::as_str).unwrap());
     }
 
     pub(crate) fn path_env() -> Vec<(String, String)> {
@@ -718,20 +760,20 @@ pub(crate) mod tests {
                 ]}"#,
         )
         .unwrap();
-        let body = measure(&spec, &path_env(), "abcd", true, Value::Null, &Live::default());
+        let body = measure(&spec, &path_env(), "abcd", true, &["app".to_string()], Value::Null, &Live::default());
         let keys: Vec<&str> = body.iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, ["generation", "host_key", "accept_any", "fingerprint", "presets", "host"]);
+        assert_eq!(keys, ["generation", "host_key", "accept_any", "fingerprint", "presets", "repos", "host"]);
         let doc = Value::Object(body.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let text = json::dumps_sorted(&doc);
         assert_eq!(doc.get("generation"), Some(&Value::Str("g1".into())));
         assert!(text.contains(r#""fingerprint": {"sh": {"state": "ok", "value": "1"}}"#), "{text}");
         let presets = doc.get("presets").unwrap();
         let a = presets.get("a").unwrap();
-        assert_eq!(json::dumps_sorted(a), r#"{"missing_passthrough": ["JAVA_HOME"], "missing_tools": ["no-such-tool-rcmw", "/no/such/abs"], "workspace_tools": []}"#);
+        assert_eq!(json::dumps_sorted(a), r#"{"missing_passthrough": ["JAVA_HOME"], "missing_paths": [], "missing_tools": ["no-such-tool-rcmw", "/no/such/abs"], "workspace_tools": []}"#);
         // PATH 의 상대 항목이 있으면 못 찾은 도구는 「작업 공간에 있을지 모른다」
-        assert_eq!(json::dumps_sorted(presets.get("rel").unwrap()), r#"{"missing_passthrough": [], "missing_tools": [], "workspace_tools": ["tool"]}"#);
+        assert_eq!(json::dumps_sorted(presets.get("rel").unwrap()), r#"{"missing_passthrough": [], "missing_paths": [], "missing_tools": [], "workspace_tools": ["tool"]}"#);
         // 잡 환경에 PATH 가 없으면 빈 PATH — 이 프로세스의 PATH 로 물러나지 않는다
-        assert_eq!(json::dumps_sorted(presets.get("nopath").unwrap()), r#"{"missing_passthrough": [], "missing_tools": ["sh"], "workspace_tools": []}"#);
+        assert_eq!(json::dumps_sorted(presets.get("nopath").unwrap()), r#"{"missing_passthrough": [], "missing_paths": [], "missing_tools": ["sh"], "workspace_tools": []}"#);
     }
 
     #[test]
@@ -750,7 +792,7 @@ pub(crate) mod tests {
         let r = Reporter::default();
         let logs = Mutex::new(Vec::new());
         let log = |l: &str| logs.lock().unwrap().push(l.to_string());
-        let inputs = || Inputs { client: &client, env: &[], host_key: "k", accept_any: false, host: Value::Null, mono: 100.0, log: &log };
+        let inputs = || Inputs { client: &client, env: &[], host_key: "k", accept_any: false, repos: &[], host: Value::Null, mono: 100.0, log: &log };
         assert!(r.due(Some(&Value::Str("g2".into())), 100.0));
         assert!(r.measure_and_report(inputs()));
         let lines: Vec<String> = srv.requests().iter().map(|q| q.request_line().to_string()).collect();
@@ -809,7 +851,7 @@ pub(crate) mod tests {
         let r = Reporter::default();
         let logs = Mutex::new(Vec::new());
         let log = |l: &str| logs.lock().unwrap().push(l.to_string());
-        let ok = r.measure_and_report(Inputs { client: &client, env: &[], host_key: "k", accept_any: true, host: Value::Null, mono: 1.0, log: &log });
+        let ok = r.measure_and_report(Inputs { client: &client, env: &[], host_key: "k", accept_any: true, repos: &[], host: Value::Null, mono: 1.0, log: &log });
         assert!(!ok);
         assert_eq!(*logs.lock().unwrap(), vec!["capabilities: server does not take reports (older rcm)".to_string()]);
     }

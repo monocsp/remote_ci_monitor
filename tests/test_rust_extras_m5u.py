@@ -75,7 +75,7 @@ def test_rw19_the_host_vector_is_what_python_answers(monkeypatch):
         "host_key": 4,
         "probe_output": 12,
         "hardware_id": 11,
-        "capabilities": 3,
+        "capabilities": 4,
     }, sizes
     for row in doc["parsers"]:
         assert plain(python_parser(row, monkeypatch)) == row["expect"], row
@@ -120,17 +120,70 @@ def test_rw19_c_the_capability_vector_is_what_python_measures(monkeypatch):
     from remote_ci_monitor.remote_worker import RemoteWorker
 
     doc = json.loads((VECTORS / "host.json").read_text(encoding="utf-8"))
-    assert [row["id"] for row in doc["capabilities"]] == ["probes", "presets", "old_spec"]
+    assert [row["id"] for row in doc["capabilities"]] == ["probes", "presets", "old_spec", "paths"]
     for row in doc["capabilities"]:
         monkeypatch.setattr(hostsample, "hardware_id", lambda row=row: row["hardware_id"])
         stub = SimpleNamespace(
             environ=dict(row["env"]),
             name="build-02",
-            config=SimpleNamespace(accept_any=row["accept_any"]),
+            # M7: 보고의 `repos` 는 이 워커 설정의 `[[repos]]` 이름들이다
+            config=SimpleNamespace(
+                accept_any=row["accept_any"],
+                repos=tuple(SimpleNamespace(name=n) for n in row.get("repos", ())),
+            ),
             host_facts=lambda row=row: dict(row["host"]),
         )
         body = RemoteWorker.measure(stub, row["spec"])  # type: ignore[arg-type]
         assert json.dumps(body) == row["expect"], row["id"]
+
+
+def test_pk80_python_reports_the_missing_paths_and_repos_the_vector_names(monkeypatch):
+    """PK80 — 같은 명세(벡터 `capabilities` 의 `paths` 행)를 Python 워커와 Rust 워커에 준다.
+    없는 경로와 저장소 둘이 있다. Python 의 보고는 명세에 적힌 경로 가운데 없는 것
+    (`missing_paths`)과 이 워커의 저장소 이름(`repos`)을 낸다. 문자열이 아닌 항목 · 목록이 아닌
+    `paths` 는 보지 않는다. 같은 행의 Rust 보고가 이 글과 바이트로 같음은 cargo
+    `probe::tests::pk80_` 가 본다(아래 시험)."""
+    from types import SimpleNamespace
+
+    from remote_ci_monitor.remote_worker import RemoteWorker
+
+    doc = json.loads((VECTORS / "host.json").read_text(encoding="utf-8"))
+    row = next(r for r in doc["capabilities"] if r["id"] == "paths")
+    monkeypatch.setattr(hostsample, "hardware_id", lambda: row["hardware_id"])
+    stub = SimpleNamespace(
+        environ=dict(row["env"]),
+        name="build-02",
+        config=SimpleNamespace(
+            accept_any=row["accept_any"],
+            repos=tuple(SimpleNamespace(name=n) for n in row["repos"]),
+        ),
+        host_facts=lambda: dict(row["host"]),
+    )
+    body = RemoteWorker.measure(stub, row["spec"])  # type: ignore[arg-type]
+    assert list(body) == [
+        "generation",
+        "host_key",
+        "accept_any",
+        "fingerprint",
+        "presets",
+        "repos",
+        "host",
+    ]
+    assert body["repos"] == ["app", "rcm"]
+    missing = {name: item["missing_paths"] for name, item in body["presets"].items()}
+    assert missing == {
+        "scripted": ["/no/such/rcmw-script.sh", "/no/such/rcmw-script.sh"],
+        "nopaths": [],
+        "badpaths": [],
+        "nokey": [],
+    }
+
+
+@pytest.mark.slow
+def test_pk80_the_rust_report_names_the_missing_paths_and_repos_like_python(request):
+    """PK80 — cargo `probe::tests::pk80_`: 같은 벡터 행의 Rust `measure` 가 `missing_paths` 와
+    `repos` 를 Python 과 같은 글로 낸다."""
+    ran(request, "probe::tests::pk80_", 1)
 
 
 @pytest.mark.slow
