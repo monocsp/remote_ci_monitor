@@ -590,14 +590,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 두 reload 가 꽂는 구간에서 겹칠 수 있다
-        name="reload-swap-unlocked",
-        path="src/remote_ci_monitor/server.py",
-        old="        with self._reload_lock:\n",
-        new="        if True:\n",
-        tests=(RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",),
-    ),
-    Mutant(
         # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다
         name="local-measure-reads-generation-late",
         path="src/remote_ci_monitor/capabilities.py",
@@ -21376,9 +21368,12 @@ MUTANTS = (
             "        return self._reload_config(dry_run=dry_run)"
             "  # mutcheck: reload-lock-after-the-read\n"
         ),
+        # 이 잠금이 꽂는 구간도 지킨다 — 두 reload 가 거기서 겹치지 못한다(M11 의 옛
+        # `reload-swap-unlocked` 가 지키던 규칙, 안쪽 잠금을 없애고 이 변이가 맡는다)
         tests=(
             "tests/test_reload_overlap.py::"
             "test_reload_overlap_a_second_reload_waits_for_the_first_before_it_reads_the_file",
+            RS + "test_r2_two_reloads_cannot_overlap_in_the_swap",
         ),
     ),
     Mutant(
