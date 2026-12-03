@@ -17,6 +17,7 @@ of a key bumps that number and is listed here.
   exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
   steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
   Windows is still not supported.
+  ([#345](https://github.com/monocsp/remote_ci_monitor/pull/345))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer

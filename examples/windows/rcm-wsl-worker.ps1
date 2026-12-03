@@ -296,7 +296,7 @@ function Invoke-Unregister {
         Stop-Script 1 ("task '$TaskName' was not made by this script for $Distribution and this " +
             'user; nothing was changed')
     }
-    # 먼저 지운다. 멈추기만 하면 1분마다 도는 방아쇠가 그사이에 다시 띄울 수 있다.
+    # 먼저 끈다. 멈추기만 하면 1분마다 도는 방아쇠가 그사이에 다시 띄울 수 있다.
     Disable-ScheduledTask -TaskPath '\' -TaskName $script:TaskName | Out-Null
     Stop-ScheduledTask -TaskPath '\' -TaskName $script:TaskName
     Unregister-ScheduledTask -TaskPath '\' -TaskName $script:TaskName -Confirm:$false
