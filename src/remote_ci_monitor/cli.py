@@ -3448,9 +3448,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
         else:
-            data, _, _ = client.log(args.job, 0)
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
+            # 서버는 한 번에 4 MiB 까지만 준다 — 빈 조각이 올 때까지 지금 있는 로그를 다 읽는다
+            data, offset, _ = client.log(args.job, 0)
+            while data:  # mutcheck: logs-first-answer-only
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+                data, offset, _ = client.log(args.job, offset)
     except ClientError as e:
         return _client_fail(client, "logs failed", e)
     except KeyboardInterrupt:

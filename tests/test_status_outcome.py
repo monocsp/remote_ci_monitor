@@ -156,6 +156,8 @@ NEW_POOL = frozenset(
         "scheduled",
         "scheduled_error",
         "scheduled_error_code",
+        # M5z — 그 풀로 갈 수 있는 프리셋 수(키 추가만)
+        "presets_count",
     }
 )
 # `link` — 호출자가 붙인 잡 링크(v22). 더한 키다(없으면 null)

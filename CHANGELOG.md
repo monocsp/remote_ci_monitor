@@ -55,6 +55,17 @@ of a key bumps that number and is listed here.
 - **The host sample of a Windows machine.** `os` is `windows`, `load` is always `null` because Windows
   has no load average, and `cpu` is `null` in the first sample after a start. Memory, disk and an
   NVIDIA GPU are measured; the list of top processes is empty.
+- **The queue page shows a pool that has workers but no jobs.** A newly connected machine's pool used
+  to stay out of the queue until its first job. It now has one line under the queue, such as
+  `linux · build-01 idle · no jobs`. A worker that is down shows when it was last heard, and a paused
+  server says so. When the configuration sends no preset to the pool's remote workers, the line says
+  that too. A server with one pool looks the same as before, and so does a pool without a registered
+  worker. "Jobs wait in other pools" is said only when another pool really has a job, not when its
+  queue could not be read. `/api/status` has a new key, `pools[].presets_count`: how many presets the
+  configuration lets a remote worker of that pool take, or `null` when the server could not count
+  them. `local_only` presets are not counted, and whether a machine has the tools a preset `requires`
+  is not looked at. `schema_version` stays 1.
+  ([#356](https://github.com/monocsp/remote_ci_monitor/pull/356))
 
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
@@ -67,6 +78,8 @@ of a key bumps that number and is listed here.
   Windows reports a crash, were shown as `exit ?`. (M5y)
 
 ### Fixed
+- **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
+  `rcm logs N --follow` always printed everything.
 - The web page's host summary counts the age of its sample every second. It was redrawn only when a new
   status arrived, so it kept saying "1s ago" and looked stuck while the numbers were fresh.
   ([#351](https://github.com/monocsp/remote_ci_monitor/pull/351))

@@ -457,7 +457,8 @@ label = ""                          # 비면 "<토큰 이름>@<호스트명>"
                "gpu": {"util_pct": 13, "mem_used_bytes": 594411520, "mem_total_bytes": null, "source": "ioreg"}, "gpu_note": null,
                "top": [{"comm": "dart", "cpu": 180.4, "rss_mb": 500}],
                "history": [{"at": "2026-09-04T00:47:08Z", "cpu_busy": 18.0, "mem_used_bytes": 14900000000, "gpu_util_pct": 10}]}],
-    "hosts_error": null
+    "hosts_error": null,
+    "presets_count": 1
   }]
 }
 ```

@@ -227,6 +227,18 @@ def test_logs_prints_finished_log_and_enforces_ownership(live, env, capsys):
     assert run(capsys, ["logs", str(jid)])[0] == 2
 
 
+def test_logs_prints_a_log_that_needs_several_answers(live, env, capsysbinary):
+    """서버는 한 번에 4 MiB 까지만 준다. 첫 조각만 찍고 종료 0 이면 로그가 거기서 끝난 줄 안다."""
+    jid = run_ok_job(live)
+    live.wait_terminal(jid)
+    want = b"".join(b"line %07d\n" % n for n in range(750_000))
+    assert len(want) > 2 * 4 * 1024 * 1024
+    live.app.log_path(jid).write_bytes(want)
+    env(live)
+    assert main(["logs", str(jid)]) == 0
+    assert capsysbinary.readouterr().out == want
+
+
 def test_logs_follow_returns_after_job_ends(live, env, capsys):
     env(live)
     jid = run_ok_job(live, preset="slow")

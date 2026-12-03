@@ -3810,6 +3810,15 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
             return snap.medians
         return snap.pool_medians.get(pool, {})
 
+    def _pool_presets_count(self, pool: str) -> int | None:
+        """그 풀로 갈 수 있는 프리셋 수(M5z 결정 513). 짝짓기 창과 같은 거르기 함수로 센다.
+
+        못 셌으면 None 이다 — 0 을 주면 화면이 「이 풀로 갈 프리셋이 없습니다」라고 말한다."""
+        try:
+            return self.pair_presets_count(pool)
+        except Exception:  # noqa: BLE001 — 수 하나가 상태 전체를 막으면 안 된다
+            return None  # mutcheck: pool-presets-unknown-as-zero
+
     def _hosts(self) -> tuple[tuple[HostSample, ...] | None, str | None]:
         if self.sampler is None:
             return (), None  # 샘플러 없음 = 표본 없음이지 실패가 아니다
@@ -3901,6 +3910,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                     ),
                     scheduled_error=snap.scheduled_error,
                     scheduled_error_code=snap.scheduled_error_code,
+                    presets_count=self._pool_presets_count(name),
                 )
             )
         model = StatusModel(
