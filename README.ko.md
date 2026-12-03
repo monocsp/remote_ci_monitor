@@ -45,7 +45,7 @@
 빌드 머신으로는 macOS 와 Linux 를 씁니다. Windows 는 빌드 머신으로 지원하지 않습니다. Windows
 에서는 [WSL](docs/usage.ko.md#windows-wsl)로 작업을 보내고, WSL 안의 Linux 워커로 작업을 돌릴 수도 있습니다.
 
-Status: **v0.15.1**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
+Status: **v0.16.0**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
 
 ## 동작 방식
 

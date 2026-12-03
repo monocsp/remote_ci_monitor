@@ -35,6 +35,12 @@ export RCM_REQUIRE_RUST=1
 PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q -p no:cacheprovider}"
 # 짧은 판의 성공을 올린 뒤 상태를 다시 읽기까지 기다리는 초(settle)
 SETTLE_SECONDS="${RCM_CI_SETTLE_SECONDS:-5}"
+# 계획을 묻기 전에 dev 를 스스로 받는다(M7 결정 543) — 워커의 미러는 잡의 ref 하나만 받아 dev 가 없거나 옛것이다.
+# 주소는 공개 저장소다(토큰 없이). 시한은 눈금 60번 × 1초다 — 시험이 두 값을 줄여 쓴다.
+DEV_URL="${RCM_CI_DEV_URL:-https://github.com/$REPO_SLUG.git}"
+DEV_FETCH_TICKS="${RCM_CI_DEV_FETCH_TICKS:-60}"
+DEV_FETCH_TICK="${RCM_CI_DEV_FETCH_TICK:-1}"
+case "$DEV_FETCH_TICKS" in ""|*[!0-9]*) DEV_FETCH_TICKS=60 ;; esac
 
 # 빈 토큰은 못 읽은 것과 같다 — GH_TOKEN 이 비면 gh 가 지금 켜진 다른 로그인으로 올린다
 token() { local tok; tok=$(gh auth token --user monocsp 2>/dev/null) && [ -n "$tok" ] && printf '%s' "$tok"; }
@@ -60,11 +66,42 @@ DOC_READERS=()
 # docs 라는 말이 맞으려면 초록이던 커밋과 같아야 하는 자리
 CODE_PATHS=(src rust tools scripts examples .github pyproject.toml tests/doc_readers.txt tests/conftest.py)
 
+# 공개 저장소에서 dev 를 refs/remotes/origin/dev 로 받는다. 못 받으면 1 이다 — 그때는 미러에 있는 것을 쓰고, 그것도
+# 없으면 계획은 full 이다(전체는 늘 안전한 쪽). 시한에는 `timeout` 명령을 쓰지 않는다: 옛 macOS 에는 그 명령이 없다(F71).
+# git 을 백그라운드로 띄우고 눈금마다 살았는지 보다가, 시한이 지나도 살아 있으면 자식까지 죽인다.
+fetch_dev() {
+  local pid kids i
+  # credential.helper= 는 저장된 자격 증명을 아예 쓰지 않게 한다 — 공개 저장소를 익명으로 받는다
+  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false \
+    fetch -q --no-tags \
+    "$DEV_URL" "+refs/heads/dev:refs/remotes/origin/dev" >/dev/null 2>&1 </dev/null &
+  pid=$!
+  for ((i = 0; i < DEV_FETCH_TICKS; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep "$DEV_FETCH_TICK"
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kids=$(pgrep -P "$pid" 2>/dev/null)
+    kill -TERM $kids "$pid" 2>/dev/null
+    for ((i = 0; i < 5; i++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep "$DEV_FETCH_TICK"
+    done
+    kill -KILL $kids "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    echo "rcm-ci: dev 받기가 시한 안에 끝나지 않아 죽였다"
+    return 1
+  fi
+  wait "$pid" || { echo "rcm-ci: dev 를 받지 못했다"; return 1; }
+}
+
 ask_plan() {
   local dir="$TMPDIR/plan" forced first second third fourth plan green tok
   for forced in "${RCM_CI_PLAN:-}" "${RCM_INPUT_PLAN:-}"; do
     case "$forced" in ""|auto) ;; *) REASON="사람이 전부 돌리라고 했다(RCM_CI_PLAN · RCM_INPUT_PLAN)"; return ;; esac
   done
+  # 못 받아도 멈추지 않는다 — 미러의 dev 를 쓰거나, 없으면 아래에서 full 이 된다
+  fetch_dev || echo "rcm-ci: 미러에 있는 dev 를 쓴다(없으면 전체를 돈다)"
   # 도구는 자기를 고친 커밋을 판단하지 못한다 — 체크아웃의 것이 아니라 이미 dev 에 들어간 것을 꺼내 돌린다
   REASON="계획 도구를 둘 임시 폴더를 만들지 못했다"
   mkdir "$dir" || return

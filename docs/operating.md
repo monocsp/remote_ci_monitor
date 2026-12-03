@@ -122,6 +122,28 @@ rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --ye
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
 
+**Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
+for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
+to send is told apart from nobody answering). One answer is used without asking and connects the
+machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
+search falls back to the role question. Once a coordinator is chosen there are no other questions
+(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
+`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
+answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
+shown. It does not search when a `server.toml` already exists in the default config folder
+(readable or not; `--config` does not change which folder this looks at), when a coordinator-only
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
+addresses sent from another computer (also when they arrive as the server's host name), keeps at
+most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
+tells two servers with the same name and port apart by their host name. If rcm servers answered
+but none of the answers could be listed, the search ends with the error `EADDRNOTAVAIL`, so it
+reads as blocked, never as "nobody" (a packet that is not an rcm answer does not count). Setup
+writes nothing until the coordinator has proved the code. See
+[Letting the coordinator connect this machine](configuration.md#letting-the-coordinator-connect-this-machine---knock)
+and the usage guide's
+[second machine](usage.md#11-a-second-machine).
+
 **`rcm` with no arguments.** In a terminal (stdin and stderr both), on a machine with no config at
 all, `rcm` asks `No rcm config on this machine yet. Set it up now?` and runs `rcm setup` on yes.
 Everywhere else it prints the usage and exits 2, as before: without a terminal, after a no, and

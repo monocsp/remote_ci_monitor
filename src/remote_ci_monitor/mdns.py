@@ -13,6 +13,9 @@
   주소를 넘긴다(조회자 기록, 결정 394). 답 바이트는 그대로다. 기기 쪽 알림은 `KnockResponder`
   (같은 스레드 · 송신 · 속도 상한, 레코드와 답하는 질의만 다르다), 서버의 검색은 `search_knocks`
   다. `search_knocks` 는 실패를 errno 이름으로 돌려준다(결정 406). `discover()` 는 그대로다.
+- 코디네이터 찾기(M8 §4.3): `search_servers` 는 `discover` 와 같은 질의에 `search_knocks` 와 같은
+  오류 보고를 더한다. 막힘(`error`)과 없음(`found` 가 빔)을 가르고 한 서버의 주소들을 합친다.
+  `rcm setup` 의 역할 없는 길이 `World.search` 로 부른다.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from remote_ci_monitor.core import pick
 from remote_ci_monitor.core.knock import knock_instance_label, knock_txt
 from remote_ci_monitor.core.mdns import (
     KNOCK_SERVICE,
@@ -533,6 +537,148 @@ def search_knocks(
     return KnockSearch(found=tuple(found.values()), error=error, dropped=dropped)
 
 
+@dataclass(frozen=True)
+class ServerSearch:
+    """`search_servers` 의 결과(M8 §4.3 · 결정 557). `found` 는 `(이름, SRV 호스트, 포트)` 마다
+    하나이고 이름 · 호스트 · 포트 순이다(같은 서버가 여러 인터페이스로 답하면 `ips` 를
+    `KNOCK_SEARCH_ADDRS_MAX` 개까지 합친다). `error` 는 소켓을 못 열었거나 질의를 하나도 못
+    보냈거나 받다가 소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는 한 번도 못
+    나갔을 때의 errno 이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open 금지):
+    없음은 `error is None` 이고 `found` 가 빈 것이다. `dropped` 는 `SEARCH_SERVERS_MAX` 에
+    걸려 담지 못한 서버 수다. 0 이 아니면 `found` 가 전부가 아니다. 기본값이 있어
+    `ServerSearch(found, error)` 로 만들어도 된다(M9 이 그렇게 쓴다)."""
+
+    found: tuple[Found, ...]
+    error: str | None
+    dropped: int = 0
+
+
+#: 검색 한 번에서 남기는 서버 수의 상한 — 같은 망의 누군가가 이름을 바꿔 가며 답해도 목록이 끝없이
+#: 길어지지 않게 한다(고르기 화면의 줄 수)
+SEARCH_SERVERS_MAX = 64
+#: rcm 서버의 응답을 보았는데 하나도 목록에 못 냈을 때 `ServerSearch.error` 에 싣는 이름
+UNLISTABLE_ERROR = "EADDRNOTAVAIL"
+
+
+def search_servers(
+    timeout: float = 1.5,
+    *,
+    sock_factory: Callable[[], socket.socket] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    mdns_port: int = MDNS_PORT,
+) -> ServerSearch:
+    """같은 망의 rcm 서버들을 묻는다(설정 명령의 코디네이터 찾기). `discover` 와 같은 질의(PTR 을
+    0 · 0.4초에 두 번, LAN + 루프백)를 보내고 `timeout` 동안 답을 모으되, `search_knocks` 처럼
+    실패를 errno 이름으로 돌려준다 — 막힘과 없음을 가른다. 같은 `(이름, SRV 호스트, 포트)` 의
+    `ips` 는 처음 본 순서로 합친다. 답한 서버의 주소로는 아무것도 보내지 않는다. `discover()`
+    는 그대로다."""
+    try:
+        sock = sock_factory() if sock_factory else _querier_socket()
+    except OSError as e:
+        return ServerSearch(found=(), error=errno_name(e))
+    found: dict[tuple[str, str, int], Found] = {}
+    overflow: set[tuple[str, str, int]] = set()  # 상한 때문에 못 담은 서버
+    unlisted = False  # rcm 응답을 보았지만 목록에 못 낸 것이 있다
+    error: str | None = None
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    deadline = clock() + timeout
+    next_send = clock()
+    sends = 0
+    sent_any = False
+    lan_ok = False  # 같은 망 송신이 한 번이라도 나갔다
+    lan_error: OSError | None = None  # 같은 망 송신의 마지막 실패
+    try:
+        while True:
+            now = clock()
+            if sends < 2 and now >= next_send:
+                legs: dict[str, OSError | None] = {}
+                if _send_query(sock, query, (MDNS_GROUP, mdns_port), legs):
+                    sent_any = True
+                elif not sent_any:
+                    failed = [e for e in legs.values() if e is not None]
+                    error = errno_name(failed[0]) if failed else "OSError"
+                    break
+                if "lan" in legs:
+                    lan_ok = lan_ok or legs["lan"] is None
+                    lan_error = legs["lan"] or lan_error
+                sends += 1
+                next_send = now + 0.4
+            remaining = deadline - now
+            if remaining <= 0:
+                break
+            try:
+                sock.settimeout(min(0.2, remaining))
+                packet, addr = sock.recvfrom(RECV_SIZE)
+            except TimeoutError:
+                continue
+            except OSError as e:
+                error = errno_name(e)
+                break
+            if not packet or is_query(packet):
+                continue
+            try:
+                _, records = decode(packet)
+            except (MdnsError, struct.error, IndexError):
+                continue
+            try:
+                answered = found_from_records(records)
+            except (ValueError, IndexError, KeyError, TypeError, struct.error, MdnsError):
+                continue  # 이상한 응답 한 묶음은 버리고 나머지를 본다
+            from_loopback = str(addr[0]).startswith("127.") if addr else False
+            for f in answered:
+                if f.ips:
+                    usable = tuple(
+                        ip for ip in f.ips if pick.usable_ip(ip, from_loopback=from_loopback)
+                    )
+                    if not usable:
+                        # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
+                        unlisted = True
+                        continue
+                    f = replace(f, ips=usable[:KNOCK_SEARCH_ADDRS_MAX])
+                elif not pick.usable_host(f.host, from_loopback=from_loopback):
+                    unlisted = True
+                    continue
+                # 목록에 낼 수 없는 응답(포트 0 · 긴 호스트 …)은 64대 상한을 차지하지 않는다
+                if not pick.rows([f]):  # mutcheck: m8-unlistable-answer-takes-a-slot
+                    unlisted = True
+                    continue
+                # 같은 이름 · 포트라도 SRV 호스트가 다르면 다른 서버다(한 서버의 두 인터페이스만
+                # 합친다)
+                key = (f.name, f.host, f.port)  # mutcheck: m8-same-name-other-host-merged
+                prev = found.get(key)
+                if prev is None:
+                    if len(found) < SEARCH_SERVERS_MAX:
+                        found[key] = f
+                    else:
+                        overflow.add(key)
+                    continue
+                new_ips = (ip for ip in f.ips if ip not in prev.ips)
+                ips = (*prev.ips, *new_ips)[:KNOCK_SEARCH_ADDRS_MAX]
+                found[key] = replace(
+                    prev,
+                    ips=ips,
+                    host=prev.host or f.host,
+                    version=prev.version or f.version,
+                    lanes=prev.lanes if prev.lanes is not None else f.lanes,
+                )
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    # 루프백만 나가고 같은 망 송신은 한 번도 못 나갔다(macOS Local Network 거부 등): 같은 호스트의
+    # 서버는 찾았어도 같은 망에는 묻지 못했다. 찾은 것은 두고 그 errno 를 싣는다(결정 406 과 같다)
+    if error is None and not lan_ok and lan_error is not None:
+        error = errno_name(lan_error)
+    # rcm 서버의 응답을 보았는데 하나도 목록에 못 냈다: 「아무도 없다」(오류 없고 0대)가 아니다.
+    # M9 는 그때 묻지 않고 메인이 되므로 오류로 알린다(3라운드 검토 Opus #1). rcm 응답이 아닌 보통
+    # 패킷은 `found_from_records` 가 아무것도 내지 않아 세지 않는다
+    if error is None and not found and unlisted:  # mutcheck: m8-unlisted-answers-read-as-nobody
+        error = UNLISTABLE_ERROR
+    ordered = sorted(found.values(), key=lambda f: (f.name, f.host, f.port))
+    return ServerSearch(found=tuple(ordered), error=error, dropped=len(overflow))
+
+
 def discover(
     timeout: float = 1.5,
     *,
@@ -648,8 +794,10 @@ __all__ = [
     "KnockResponder",
     "KnockSearch",
     "Responder",
+    "ServerSearch",
     "discover",
     "errno_name",
     "local_ipv4s",
     "search_knocks",
+    "search_servers",
 ]

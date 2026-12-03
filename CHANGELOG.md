@@ -8,6 +8,17 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
+  on the network is used without a question (a plain `rcm setup` in a terminal connects like
+  `--knock`), and the device screen names it above the code
+  (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
+  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
+  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
+  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
+  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  Names and addresses that other computers send are shown with control characters removed, and
+  addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
+  ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
 - **A worker can see whether its tools are at the coordinator's version.** The coordinator now
   sends what it measured itself for each probe (`probes[].reference` in `GET /worker/spec`; `null`
   when it has no local lanes or has not measured yet). `GET /api/machines` gives every remote
@@ -26,6 +37,7 @@ of a key bumps that number and is listed here.
   again before it offers it. This release only lists the steps; nothing runs them. A server from
   before this release refuses these keys, so remove them before rolling back. See
   [Matching the coordinator's versions](docs/configuration.md#matching-the-coordinators-versions).
+  ([#369](https://github.com/monocsp/remote_ci_monitor/pull/369))
 - **Three routes for opening the coordinator's web page from this computer, already signed in.**
   `POST /api/login-tickets` (a client or admin token) and `POST /worker/login-ticket` (a worker
   token) hand out a one-use ticket that lives 10 minutes. `POST /api/login` swaps a ticket for a
@@ -35,6 +47,29 @@ of a key bumps that number and is listed here.
   asked for it: that very token, so pairing the same name again does not bring it back. A token has at most five live tickets. A hand-made token of the same name is never
   touched. No database change. Nothing prints a link yet; the installer and `rcm web` come with a
   later change.
+  ([#369](https://github.com/monocsp/remote_ci_monitor/pull/369))
+
+### Changed
+- **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
+  holds only the one ref of the job, so `origin/dev` was missing or old there and the run fell back
+  to every step. The script now fetches `dev` from the public repository into
+  `refs/remotes/origin/dev`, without a token and without a prompt (`GIT_TERMINAL_PROMPT=0`). It waits
+  at most 60 seconds, counted by the script itself (no `timeout` command, which old macOS lacks),
+  then stops the fetch and its children. A failed or late fetch never stops the job: the mirror's
+  `dev` is used, and without one every step runs, as before. A run forced with
+  `RCM_CI_PLAN`/`RCM_INPUT_PLAN` does not fetch. The build machine runs an installed copy, so this
+  takes effect when the owner installs it
+  ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
+  ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+
+## [0.16.0] - 2026-12-04
+
+The Nearby tab lists the connected machines and can remove one, and the queue page shows a pool that
+has workers but no jobs (M5z). A Windows 11 computer can become a worker through WSL2 in one run.
+`rcm check` now fails for a pool where jobs wait and no worker is registered. The database does not
+change.
+
+### Added
 - **This repository's checks can run on a Linux worker as an extra rcm job.**
   `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
   a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
@@ -3166,7 +3201,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.1...v0.14.2

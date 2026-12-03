@@ -1506,3 +1506,7 @@ verify-round: 03a06ce261de878ca7863653e5212f00cb471839 stage=P1 r4 verifiers=2 h
 HIGH 둘은 같은 종류가 앞 라운드에도 나온 지적이다. b1 은 잠근 집합이다. 2라운드에 `ENV_KEYS`, 3라운드에 `CODES` 가 나왔고 이번에 등록 응답이 나왔다. 5판의 대조 표는 `worker_protocol` 을 본 시험만 찾아서 같은 dict 를 통째로 비교하는 두 시험을 놓쳤다. 그래서 같은 dict 의 다른 키(`fenced_sessions` · `claim_wait_seconds`)로도 다시 찾았다. 그래도 놓친 것은 약속 W 의 문단대로 구현 PR 이 새 값으로 고치고 §13 에 적는다. b2 는 변이가 행의 준비를 실제로 지나는지다. 변이마다 그 변이가 바꾸는 갈래 앞에서 다른 갈래가 같은 답을 내지 않는지를 행의 준비로 다시 따졌다(out.json notes).
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
+
+| # | 표시 | 무엇 | 명세 | 만든 것 | 까닭 |
+|---|---|---|---|---|---|
+| 1 | 명세와 다름 | `PLAN.md` 의 PR0 몫 줄(§5 의 네 곳) | 이 명세 PR(PR0)이 넣는다 | 명세 PR 은 넣지 않았다. `docs/plan-lists-m7-to-m12` PR 이 M7~M12 여섯 명세의 줄을 모아 한 번에 넣었다 | 여섯 PR 이 같은 줄을 고쳐 머지마다 충돌한다 |
