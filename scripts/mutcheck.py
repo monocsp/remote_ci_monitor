@@ -21334,6 +21334,154 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    # ── M12 PR3 — 워커 절 · 늦은 401 (docs/m12-workplan.md §7.2) ──
+    Mutant(
+        # 붙일 곳 없는 도는 잡을 센 곳 없이 버린다
+        name="board-unattributed-dropped",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (!target || target.noLanes) { floor.unknownRunning.ids.push(r.id); return; }",
+        new="      if (!target || target.noLanes) { return; }",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 끊김 유예 줄에도 1초 틱을 단다
+        name="board-grace-row-ticks",
+        path="src/remote_ci_monitor/web/app.js",
+        old="(!grace && row.started_at ?",
+        new="(row.started_at ?",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 지정 대기에서 target_worker 비교를 뺀다 — 모든 카드가 가져간다
+        name="board-designated-on-every-card",
+        path="src/remote_ci_monitor/web/app.js",
+        old="if (c) c.assigned.ids.push(r.id);",
+        new="if (c) cards.forEach(function (cc) { cc.assigned.ids.push(r.id); });",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 할 수 있는 워커가 여럿인 잡을 후보 카드의 지정 대기에도 넣는다
+        name="board-capable-on-worker-card",
+        path="src/remote_ci_monitor/web/app.js",
+        old="        floor.any.ids.push(r.id);\n",
+        new=(
+            "        floor.any.ids.push(r.id);\n"
+            "        (Array.isArray(r.placement_detail) ? r.placement_detail : [])"
+            ".forEach(function (n) {\n"
+            '          if (n && n.state === "eligible" && remoteNames[n.worker]) '
+            "remoteNames[n.worker].assigned.ids.push(r.id);\n"
+            "        });\n"
+        ),
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 큐를 못 읽은 것을 빈 큐로 읽는다 — 0 을 지어낸다
+        name="board-queue-null-reads-empty",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    var known = Array.isArray(q);\n    var floor = boardEmptyFloor();",
+        new="    var known = true;\n    var floor = boardEmptyFloor();",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 다른 탭에서도 워커 절이 보인다
+        name="board-visible-on-other-views",
+        path="src/remote_ci_monitor/web/app.js",
+        old='return view === "queue" && (multiMachine(status)',
+        new="return (multiMachine(status)",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 보드의 #id 단추를 data-goto 로 그려 갱신 뒤 초점이 요약으로 뛴다
+        name="board-focus-uses-data-goto",
+        path="src/remote_ci_monitor/web/app.js",
+        old='class="jlink" data-board-goto="\' + id',
+        new='class="jlink" data-goto="\' + id',
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 기다리는 잡의 마지막 줄(그 밖 전부)을 placement 가 pool 일 때만으로 좁힌다
+        name="board-waiting-catch-all-dropped",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      (poolShared[poolName] = poolShared[poolName] || []).push(r.id);",
+        new=(
+            '      if (r.placement === "pool") (poolShared[po'
+            "olName] = poolShared[poolName] || []).push(r.id);"
+        ),
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 관리 링크의 관리자 검사를 없앤다
+        name="board-manage-link-for-everyone",
+        path="src/remote_ci_monitor/web/app.js",
+        old="h += c.worker && o.admin ?",
+        new="h += c.worker ?",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 목록에 없는 워커를 지정한 대기를 도는 작업에 센다
+        name="board-absent-target-counted-as-running",
+        path="src/remote_ci_monitor/web/app.js",
+        old="else floor.targetAbsent.ids.push(r.id);",
+        new="else floor.unknownRunning.ids.push(r.id);",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 스토어 동작의 늦은 401 이 보낸 토큰과 견주지 않고 지금 토큰을 지운다
+        name="late-401-erases-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="if (res && res.sentToken !== undefined && res.sentToken !== state.token) return;",
+        new="if (false) return;",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_from_a_store_action_does_not_erase_the_token_another_tab_just_stored",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 근처 기기 호출의 늦은 401 이 지금 토큰을 지운다
+        name="late-401-nearby-erases-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      if (state.token !== sent) return null;  "
+            " // mutcheck: late-401-nearby-erases-new-token"
+        ),
+        new="      if (false) return null;   // mutcheck: late-401-nearby-erases-new-token",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_from_the_nearby_tab_does_not_erase_the_token_another_tab_just_stored",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 보관함 지우기의 늦은 401 이 지금 토큰을 지운다
+        name="late-401-shelf-erases-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="if (r.status === 401 && state.token === sent) tokenRejected();",
+        new="if (r.status === 401) tokenRejected();",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_from_a_shelf_delete_does_not_erase_the_token_another_tab_just_stored",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 다른 탭이 토큰을 바꿔도 확인이 끝날 때까지 머리에 옛 이름이 남는다
+        name="storage-token-change-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old="        renderTokenButton();   // 확인이 끝나기 전에도",
+        new="        // 확인이 끝나기 전에도",
+        tests=(
+            "tests/test_web_browser_board.py::test_the_header_drops_the_old_name_the_moment_another_tab_changes_the_token",
+        ),
+        needs_chrome=True,
+    ),
 )
 
 
