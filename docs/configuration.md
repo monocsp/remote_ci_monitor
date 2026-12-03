@@ -1554,7 +1554,8 @@ and exit 1:
 | `<path> is a symbolic link to <target> — …; pass --config <target>` | the config path is a link (dotfiles, for example), refused before the code is read; with `--config <target>` setup replaces the file the link points to and the link keeps working |
 
 `rcm token list` shows each token's bound `pool` and where it was `paired from`
-(`<host> @ <address>`). `rcm setup --role client --pair` pairs a session machine the same way,
+(`<host> @ <address>`). A browser token (`<name>-web`) whose parent token was revoked shows
+`parent-gone` under `revoked`: its own row is not revoked, but it already answers 401. `rcm setup --role client --pair` pairs a session machine the same way,
 from `rcm pair --client`.
 
 **Without pairing.** `rcm token add mbp --worker` on the coordinator prints a worker token once;

@@ -107,6 +107,9 @@ of a key bumps that number and is listed here.
 - **Right after a config change the coordinator no longer hands out a tool version measured under
   the old config as the reference.** The `@local` report of an older generation is now ignored, so
   workers see "cannot compare" until the coordinator has measured again.
+- **`rcm token list` no longer shows a browser token whose parent was revoked as alive.** Such a
+  token already answers 401, but its own row has no revoked date. The `revoked` column now says
+  `parent-gone` for it, the same rule the device list already used.
 
 ## [0.16.0] - 2026-12-04
 

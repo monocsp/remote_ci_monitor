@@ -21400,6 +21400,20 @@ MUTANTS = (
             "test_in16_a_local_report_of_an_older_generation_gives_no_reference",
         ),
     ),
+    Mutant(
+        # 목록이 부모가 죽은 브라우저 토큰을 표시하지 않는다 — 이미 401 인 토큰이 살아 있어 보인다
+        name="token-list-dead-browser-live",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '                    revoked = "parent-gone"'
+            "  # mutcheck: token-list-dead-browser-live\n"
+        ),
+        new="                    pass  # mutcheck: token-list-dead-browser-live\n",
+        tests=(
+            "tests/test_token_list_dead_browser.py::"
+            "test_token_list_dead_browser_a_browser_token_with_a_revoked_parent_is_marked",
+        ),
+    ),
 )
 
 
