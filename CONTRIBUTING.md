@@ -92,6 +92,44 @@ choices = ["auto", "full"]
 default = "auto"
 ```
 
+## The Linux check job
+
+The required check runs on a Mac. `scripts/ci/linux_checks.sh` runs the same checks on Linux as an
+extra rcm job: a virtual environment with the dev install, `ruff check` and `ruff format --check`,
+`pytest` (the Rust tests included), `node --test`, `mutcheck`, the install smoke with a built wheel
+and `gitleaks` over the whole history. It is for a Linux worker, WSL2 included.
+
+- **A failure of this job does not block a merge.** It posts no commit status. The required check
+  is `rcm/ci`, the Mac's, and only the Mac's job may post it.
+- **No job arrives before the preset is on the coordinator.** Setting up the worker is not enough:
+  add [`examples/preset/linux-checks.toml`](examples/preset/linux-checks.toml) to the coordinator's
+  configuration and reload it, and put the `[[repos]]` entry shown in that file into the worker's
+  `worker.toml`. Nothing submits the job by itself either, because the watcher submits only
+  `rcm-ci`. Run it with `rcm run linux-checks --ref <branch>`.
+- **What the worker needs** on the `PATH` its service has: Python 3.11.4 or newer with `venv`,
+  `git`, `node` 22, `cargo` (the toolchain in `rust/rust-toolchain.toml`), `cc`, `curl`, `jq` and
+  gitleaks 8.19 or newer (older ones have no `gitleaks git`). Set `RCM_CHROME` in the preset when
+  the worker has Chrome; without it the browser tests may be skipped, and the summary says so.
+
+| exit | meaning |
+|---|---|
+| 0 | every selected stage passed |
+| 1 | a check failed; the job stops there, names the stage, and lists the checks that did not run |
+| 75 | the machine could not run the checks: a missing tool, a failed `venv`, `pip` or crate download, a check killed with SIGKILL. It says nothing about the code |
+
+The job runs as the worker's user, so the script gives it a `HOME`, XDG folders and `TMPDIR` of its
+own under `/tmp`, removes them at the end, and drops every `RCM_*` variable except `RCM_CI_STEPS`,
+`RCM_CI_PYTHON` and `RCM_CHROME`. This prevents accidents; it is not a sandbox: a few tests make and
+remove a folder under the account's real home, and the Rust toolchain stays in the account's
+`~/.rustup`. A job killed before it can clean up leaves its `/tmp/rcmci.*` folder behind.
+
+By hand, pick stages with `RCM_CI_STEPS` (`lint`, `test`, `web`, `mutcheck`, `smoke`, `secrets`; the
+virtual environment is made when one of them needs it):
+
+```sh
+RCM_CI_STEPS=lint,web bash scripts/ci/linux_checks.sh
+```
+
 ## House rules
 
 - **Zero runtime dependencies in the Python package.** Standard library only, server and client.

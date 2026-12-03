@@ -7,6 +7,39 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **This repository's checks can run on a Linux worker as an extra rcm job.**
+  `scripts/ci/linux_checks.sh` runs them, and `examples/preset/linux-checks.toml` is the preset for
+  a pool of its own. Add the preset to the coordinator first: no job arrives before that. The job
+  posts no commit status, so its failure does not block a merge, and it exits 75 instead of 1 when
+  the machine could not run the checks. See
+  [the Linux check job](CONTRIBUTING.md#the-linux-check-job).
+  ([#344](https://github.com/monocsp/remote_ci_monitor/pull/344))
+- **A Windows computer can be a worker through WSL2 and come back when you sign in after a
+  restart.** The worker inside WSL is the ordinary Linux one. The new script
+  `examples/windows/rcm-wsl-worker.ps1` registers, shows and removes a Task Scheduler task that
+  starts the distribution at sign-in and holds it open, because systemd services alone do not keep
+  WSL running. It asks for no administrator rights, has no time limit, goes on while on battery, and
+  starts the holder again when it dies. It exits 1 with one line when the distribution does not
+  exist or systemd is not running in it. Sleep, sign-out and `wsl --shutdown` still stop a job. The
+  steps, and what is not verified yet, are in [Windows (WSL)](docs/usage.md#windows-wsl). Native
+  Windows is still not supported.
+  ([#345](https://github.com/monocsp/remote_ci_monitor/pull/345))
+- **One run turns a Windows 11 computer into a worker.** `examples/windows/install-rcm-worker.ps1`
+  (or a double-click on `install-rcm-worker.cmd`) installs WSL2 and Ubuntu 24.04 when they are
+  missing, finds the coordinator, installs rcm in its version, shows a pairing code for the Nearby
+  page, starts the worker and reads everything back. It can be run again at any point and never
+  resets an existing distribution. The worker joins only the pool you asked for (`-Pool`, `linux` by
+  default), even when another one was left in the page's window. A worker that is already paired with
+  another coordinator is left as it is. Answers are remembered for later runs and printed. It turns
+  off `systemd-timesyncd` in the distribution, which made the clock step back next to Windows' own
+  setting. A second task,
+  `rcm-wsl-worker.ps1 register -AtStartup`, is meant to start the worker before anybody signs in,
+  without a stored password; that has not been tested over a restart yet, and on a computer where
+  Ubuntu is new the task is registered before it can be checked. `-Uninstall` takes the worker
+  out again. See [Windows (WSL)](docs/usage.md#a-windows-computer-as-a-worker-in-one-run).
+  ([#350](https://github.com/monocsp/remote_ci_monitor/pull/350))
+
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
   needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the
