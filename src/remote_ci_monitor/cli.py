@@ -2298,7 +2298,18 @@ def _shelf_entries(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
             raise _ShelfGetError(
                 EXIT_UNKNOWN, f"the shelf lists an unsafe path {path!r} — nothing was written"
             )
+        # mutcheck: win-shelf-name-unchecked
+        if winapi.IS_WINDOWS and (problem := winrules.path_problem(path)):
+            raise _ShelfGetError(
+                EXIT_UNKNOWN,
+                f"Windows cannot hold {path!r} from the shelf: {problem} — nothing was written",
+            )
         out[path] = f
+    if winapi.IS_WINDOWS and (pair := winrules.first_collision(out)):
+        raise _ShelfGetError(
+            EXIT_UNKNOWN,
+            f"{pair[0]!r} and {pair[1]!r} are one file on Windows — nothing was written",
+        )
     return out
 
 
@@ -2525,7 +2536,7 @@ def _shelf_get_into(
         for path in sorted(wanted):
             dest = out_root / path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(files / path, dest)
+            (winfiles.replace if winapi.IS_WINDOWS else os.replace)(files / path, dest)
         return len(wanted)
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -322,6 +322,53 @@ assert k.GenerateConsoleCtrlEvent(1, 0), ctypes.get_last_error()
 """
 
 
+# ── NW68 `rcm shelf get` ─────────────────────────────────────────────────────
+
+
+def shelf(server: FakeRcm, *names: str) -> None:
+    health = {"ok": True, "version": __version__, "shelf": {"enabled": True}}
+    server.route("GET", "/api/health", health)
+    listed = [
+        {"path": name, "url": "/shelf/7/f/x", "sha256": "0" * 64, "size": 1} for name in names
+    ]
+    server.route("GET", "/api/shelf/7", {"job_id": 7, "state": "active", "files": listed})
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for name in names:
+            archive.writestr(name, b"x")
+    server.route("GET", "/shelf/7.zip", RawReply(body.getvalue()))
+
+
+@pytest.mark.parametrize(
+    "name", ["C:evil.txt", "out/a:stream", "NUL", "out/con.txt", "trailing./a", "a ", "q?.txt"]
+)
+def test_nw68_a_name_windows_takes_for_something_else_is_refused(
+    server, on_windows, tmp_path, capsys, name
+):
+    shelf(server, "good.txt", name)
+    code, out, err = run(capsys, ["shelf", "get", "7", "--output", str(tmp_path / "got")])
+    assert (code, out) == (3, ""), err
+    assert f"Windows cannot hold {name!r} from the shelf: " in err
+    assert err.endswith(" — nothing was written\n")
+    assert files_under(tmp_path) == []
+    assert server.calls("GET", "/shelf/7.zip") == []
+
+
+def test_nw68_two_names_of_one_windows_file_are_refused(server, on_windows, tmp_path, capsys):
+    shelf(server, "out/Log.txt", "out/log.txt")
+    code, _, err = run(capsys, ["shelf", "get", "7", "--output", str(tmp_path / "got")])
+    assert code == 3
+    assert "'out/Log.txt' and 'out/log.txt' are one file on Windows — nothing was written" in err
+    assert files_under(tmp_path) == []
+
+
+def test_nw68_other_systems_keep_these_names(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    names = ["C:evil.txt", "NUL", "out/Log.txt", "out/log.txt"]
+    files = [{"path": n, "url": "/x", "sha256": "0" * 64, "size": 1} for n in names]
+    assert list(cli._shelf_entries({"files": files})) == names
+
+
 # ── 안내 줄 ──────────────────────────────────────────────────────────────────
 
 
