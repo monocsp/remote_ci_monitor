@@ -19238,6 +19238,33 @@ MUTANTS = (
             "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
         ),
     ),
+    # ── M8 PR2 — 코디네이터와 도구 버전 맞추기 · 이 컴퓨터에서 웹 열기(docs/m8-workplan.md §7.2) ──
+    Mutant(
+        # 설치 단계의 맨 앞에 sudo · 셸 · 해석기를 둘 수 있다
+        name="m8-tools-argv-allows-sudo",
+        path="src/remote_ci_monitor/config.py",
+        old='    if name in STEP_REFUSED_PROGRAMS or name.startswith("python"):\n',
+        new='    if name.startswith("python-never"):\n',
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
+            "tests/test_tool_config_m8.py::"
+            "test_in94_tool_argv_problem_refuses_each_rule_and_accepts_a_plain_step",
+        ),
+    ),
+    Mutant(
+        # 설정이 이미 기술하는 도구 · 프로브 프로그램을 설치 단계가 돌릴 수 있다
+        name="m8-tools-argv-allows-described-tool",
+        path="src/remote_ci_monitor/config.py",
+        old="    if name in described:\n",
+        new="    if False and name in described:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_a_bad_install_method_stops_the_server_and_names_the_tool",
+            "tests/test_tool_config_m8.py::"
+            "test_in94_described_programs_are_refused_by_their_basename",
+        ),
+    ),
 )
 
 
