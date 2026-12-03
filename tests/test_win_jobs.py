@@ -344,6 +344,34 @@ def test_a_pipe_held_outside_the_tree_does_not_hold_the_lane(api, tmp_path):
         os.close(outside[0])
 
 
+def test_a_pipe_that_does_not_close_does_not_hold_the_lane(api, tmp_path):
+    """위 시험은 Windows 에서만 닫기가 멈춘다. 여기서는 어느 OS 에서나 멈춘다."""
+    free, closed = threading.Event(), threading.Event()
+
+    class Held:
+        def __init__(self, pipe) -> None:
+            self.pipe, self.fileno = pipe, pipe.fileno
+
+        def close(self) -> None:
+            free.wait(10.0)
+            self.pipe.close()
+            closed.set()
+
+    finished = ends(0, output=b"done\n")
+
+    def start(proc: FakeProc) -> None:
+        proc.stdout = Held(proc.stdout)
+        finished(proc)
+
+    api.start = start
+    try:
+        assert run(api, tmp_path).rc == 0
+        assert not closed.is_set(), "the lane waited for the pipe to close"
+    finally:
+        free.set()
+        assert closed.wait(10.0)
+
+
 def test_a_failing_observer_ends_the_tree(api, tmp_path):
     api.start = lambda proc: os.write(proc.write, b"line\n")
 
