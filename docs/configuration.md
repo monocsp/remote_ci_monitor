@@ -2654,10 +2654,16 @@ cannot:
   probes, a machine that has not reported since the server started or since the last reload, and
   a machine whose last report is older than that never reuse.
 
-The key is the preset, the inputs and the tree (path, executable bit, content, link target). The
-build machine's `RCM_BASE_SHA` and `RCM_DIRTY` are not part of it: a script that branches on
-them can give a different result for the same tree and still be answered from the earlier pass.
-Use `reuse = false` for such a preset.
+The key is the preset, the inputs and the tree (path, executable bit, content, link target).
+What else reaches the script is not part of it: `RCM_BASE_SHA` and `RCM_DIRTY` come from the
+checkout of whoever submitted, `RCM_REQUESTER` is the submitter's label, and the secrets folder
+is the build machine's. A script that branches on any of them can give a different result for
+the same tree and still be answered from the earlier pass. Use `reuse = false` for such a preset.
+
+A fingerprint whose probe timed out and kept its previous value (see
+[`[[probes]]`](#environment-fingerprint-probes)) does not count as the machine's environment: a
+job picked up under it never becomes the source of a reuse, and a report in that state does not
+answer a new submission. The next good measurement lifts both.
 
 ```toml
 [[presets]]

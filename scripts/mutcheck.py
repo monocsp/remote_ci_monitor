@@ -532,6 +532,66 @@ MUTANTS = (
             RU + "test_a_lowered_snapshot_limit_does_not_break_a_blob_upload_already_under_way",
         ),
     ),
+    # ── M11 PR1 라운드 3 — 이어 쓴 프로브 값 · 설정을 다시 읽는 틈 ──
+    Mutant(
+        # 시간 초과로 앞 값을 이어 쓴 보고를 지금 환경으로 본다 — 해시가 그대로라 옛 통과로 답한다
+        name="reuse-report-probe-carry-used",
+        path="src/remote_ci_monitor/server.py",
+        old="        if report.fingerprint.stale:\n            return None\n",
+        new="",
+        tests=(RS + "test_sh6_a_report_that_carries_an_old_probe_value_is_not_the_environment",),
+    ),
+    Mutant(
+        # 이어 쓴 값으로 집은 통과를 원본으로 쓴다(판정 쪽)
+        name="reuse-origin-carried-env-used",
+        path="src/remote_ci_monitor/core/reuse.py",
+        old="    if c.fingerprint_hash is None or not c.environment_known:\n",
+        new="    if c.fingerprint_hash is None:\n",
+        tests=(
+            RD + "test_a_candidate_that_ran_under_a_carried_probe_value_is_never_reused",
+            RS + "test_sh6_a_pass_recorded_under_a_carried_probe_value_is_never_an_origin",
+        ),
+    ),
+    Mutant(
+        # claim 이 이어 쓴 지문으로 집었다는 사건을 남기지 않는다(기록 쪽)
+        name="claim-forgets-the-carried-fingerprint",
+        path="src/remote_ci_monitor/store.py",
+        old="            if claimant is not None and claimant.fingerprint_stale:\n",
+        new="            if False:\n",
+        tests=(RS + "test_sh6_a_pass_recorded_under_a_carried_probe_value_is_never_an_origin",),
+    ),
+    Mutant(
+        # reload 의 틈(설정은 새것 · 세대는 옛것)을 모른다고 답하지 않는다
+        name="reuse-reload-gap-open",
+        path="src/remote_ci_monitor/server.py",
+        old="        self._config_settling = True\n        try:\n",
+        new="        self._config_settling = False\n        try:\n",
+        tests=(RS + "test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused",),
+    ),
+    Mutant(
+        # 로컬 측정이 세대를 끝에서 읽는다 — 도는 사이 reload 가 지나가도 새 세대로 둔갑한다
+        name="local-measure-reads-generation-late",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "                generation=generation,\n"
+            "                host_key=self.local_host_key(),\n"
+        ),
+        new=(
+            "                generation=self.generation,\n"
+            "                host_key=self.local_host_key(),\n"
+        ),
+        tests=(
+            RS + "test_n3_a_local_measurement_that_a_reload_overtakes_keeps_the_old_generation",
+        ),
+    ),
+    Mutant(
+        # 나이가 음수인(시계가 뒤로 간) 보고를 신선하다고 본다
+        name="reuse-report-clock-skew-unchecked",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    if age < -CLOCK_SKEW_SECONDS:\n",
+        new="    if False:\n",
+        tests=(RD + "test_a_report_dated_in_the_future_is_stale_beyond_a_small_margin",),
+    ),
     Mutant(
         # 실행 비트를 해시에서 버린다 — 권한만 바뀐 트리가 같은 트리가 된다
         name="manifest-hash-ignores-mode",

@@ -154,6 +154,26 @@ def test_sh61_unverified_source_and_frozen_irreversible_mark_block_the_candidate
     assert verdict(cand(irreversible=None)).code == "candidate_irreversible"
 
 
+def test_a_candidate_that_ran_under_a_carried_probe_value_is_never_reused():
+    """N1(기원 쪽) — 이어 쓴 프로브 값으로 집은 통과는 환경을 모른다."""
+    got = verdict(cand(environment_known=False))
+    assert (got.reuse, got.code) == (False, "environment_changed")
+
+
+def test_a_report_dated_in_the_future_is_stale_beyond_a_small_margin():
+    """서버 시계가 뒤로 가 나이가 음수인 보고는 신선해 보인다 — 작은 여유를 넘으면 낡은 것."""
+    from types import SimpleNamespace
+
+    from remote_ci_monitor.core.capability import report_staleness
+
+    def stale(shift: float):
+        report = SimpleNamespace(generation="g", measured_at=NOW + timedelta(seconds=shift))
+        return report_staleness(report, generation="g", now=NOW, max_age_seconds=1800)  # type: ignore[arg-type]
+
+    assert stale(0) is None and stale(10) is None  # 시계 어긋남 정도는 여유
+    assert stale(3600)["reason"] == "clock"  # type: ignore[index]
+
+
 def test_the_ignored_requesters_are_the_check_job_and_the_trial_job():
     assert REUSE_IGNORED_REQUESTERS == ("rcm:check", "rcm:trial")
 

@@ -650,6 +650,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 내용 확인 → 내용 파일 놓기 → 잡 행 쓰기 → 판정 · 전이」를 이 잠금 하나 안에서 한다.
         # 잠금 안은 짧다(본문 받기 · manifest 검증 · 해시 계산은 밖에서 한다)
         self._upload_finish_lock = threading.Lock()
+        # reload 가 설정을 꽂고 세대를 올리기 전의 틈 — 재사용의 「지금 지문」은 모른다고 답한다
+        self._config_settling = False
         # golive 출시의 「살아 있는 사슬 확인 → 제출」을 한 줄로 세운다(409 `golive_running`,
         # M5s 결정 232). 둘이 동시에 확인을 지나 같은 build 를 두 번 거는 일을 막는다.
         self._golive_lock = threading.Lock()
@@ -4472,7 +4474,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         `report_stale` 과 같은 규칙 하나)는 모름이다 — 꺼진 워커의 옛 지문이 지금 환경으로 쳐지면
         도구가 바뀐 머신의 옛 통과로 답한다. 살아 있는 워커는 쉬는 동안에도 주기마다 보고한다."""
         report = self.report_of(worker)
-        if report is None:
+        # reload 가 새 설정을 꽂고 세대를 올리기 전의 틈에는 어느 보고가 지금 설정의 것인지 모른다
+        if report is None or self._config_settling:
+            return None
+        # 프로브가 시간 초과라 앞 값을 이어 쓴 지문(해시는 그대로다)은 지금 환경을 모르는 것이다
+        if report.fingerprint.stale:
             return None
         stale = cap_report_staleness(
             report,
@@ -5720,21 +5726,27 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         # 도는 중에 바꿔도 되는 이유는 **거절 규칙 덕분**이다. `[server]` 가 달라지면 아예
         # 거절하므로 `data_dir` 도 바이트 상한도 옛 객체와 새 객체가 같다 — 잡 하나가 두 객체에
         # 걸쳐 읽어도 같은 값을 본다. 다른 구역까지 갈아 끼우려면 이 보장이 먼저 필요하다.
-        self.config = fresh
-        # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
-        self._sync_irreversible()
-        for worker in self.workers:
-            worker.config = fresh
-        if self.retention is not None:
-            self.retention.config = fresh
-        # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을 그대로
-        # 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해 옛 답을 말한다 —
-        # 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
-        self.measure_preset_env()
-        # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로 만들고
-        # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게). 원격
-        # 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
-        self.bump_generation()
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 재사용이 어느 보고가 지금 설정의 것인지 모른다
+        # (`_fingerprint_of` 가 모름으로 답한다). 중간에 예외가 나도 풀린다
+        self._config_settling = True
+        try:
+            self.config = fresh
+            # 표식 프리셋 표 — claim 이 다음 잡부터 새 값을 얼린다(M5t-b 결정 257)
+            self._sync_irreversible()
+            for worker in self.workers:
+                worker.config = fresh
+            if self.retention is not None:
+                self.retention.config = fresh
+            # 새 프리셋의 `requires`·`env_passthrough` 를 **다시 잰다**(#186). 기동 때 잰 답을
+            # 그대로 두면 `rcm check` 의 `service preset tools` 가 방금 붙인 프리셋에 대해 옛 답을
+            # 말한다 — 재시작 없이 바꾸는 기능이 재시작해야만 맞는 검사를 남기는 꼴이다.
+            self.measure_preset_env()
+            # 프리셋 · 프로브가 바뀌었을 수 있다 — 세대를 올려 옛 보고를 `report_stale` 로 만들고
+            # 로컬은 바로 다시 잰다 — **뒤에서**(프로브가 이 요청 · SIGHUP 루프를 붙잡지 않게). 원격
+            # 워커는 다음 heartbeat 에서 세대를 보고 다시 잰다(M5n §4.2).
+            self.bump_generation()
+        finally:
+            self._config_settling = False
         self.measure_capabilities_later()
         self._mark_dirty()
         self._publish_server()

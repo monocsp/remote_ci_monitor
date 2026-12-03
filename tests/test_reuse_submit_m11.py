@@ -1076,6 +1076,87 @@ def test_sh6_a_report_of_an_older_generation_is_not_the_environment(srv, tmp_pat
     assert reused_of(again)["job_id"] == a
 
 
+TIMEOUT_PROBE = {"state": "timeout", "value": None}
+
+
+def report_probe(srv: M5nServer, probe: dict[str, Any]) -> None:
+    gen = srv.heartbeat(WORKER)[1]["generation"]
+    assert srv.report(WORKER, gen, host_key=HOST_C, probes={"xc": probe})[0] == 200
+
+
+def test_sh6_a_report_that_carries_an_old_probe_value_is_not_the_environment(srv, tmp_path):
+    """N1 — 프로브가 시간 초과라 앞 값을 이어 쓴 보고(`fingerprint.stale`)는 해시가 같아도 지금
+    환경을 모르는 것이다. 다시 잘 재면 다시 쓴다."""
+    snap = snap_of(mktree(tmp_path))
+    a = passed_job(srv, snap)
+    report_probe(srv, TIMEOUT_PROBE)
+    jid, up = tree_job(srv, snap)
+    assert up["state"] == "queued" and reused_of(up) is None
+    report_probe(srv, {"state": "ok", "value": "Xc 1"})  # 다시 잘 쟀다
+    assert srv.cancel(jid)[0] == 200
+    _, again = tree_job(srv, snap)
+    assert reused_of(again)["job_id"] == a
+
+
+def test_sh6_a_pass_recorded_under_a_carried_probe_value_is_never_an_origin(srv, tmp_path):
+    """N1(기원 쪽) — 이어 쓴 값으로 잡이 집어 간 통과는 어떤 환경에서 돌았는지 모른다. 나중에 잘 잰
+    보고와 해시가 같아도 그 통과는 다시 쓰이지 않는다."""
+    snap = snap_of(mktree(tmp_path))
+    report_probe(srv, TIMEOUT_PROBE)  # 앞 보고가 있으니 `xc` 는 앞 값을 잇고 stale 이다
+    a = passed_job(srv, snap)
+    report_probe(srv, {"state": "ok", "value": "Xc 1"})
+    jid, up = tree_job(srv, snap)
+    assert up["state"] == "queued" and reused_of(up) is None
+    # 잘 잰 환경에서 돈 통과는 다시 쓰인다(대조)
+    assert runs(srv, jid)
+    assert srv.finish(WORKER, jid, "succeeded", exit_code=0)[0] == 200
+    _, again = tree_job(srv, snap)
+    assert reused_of(again)["job_id"] == jid != a
+
+
+def test_n3_a_manifest_finishing_inside_the_reload_gap_is_not_reused(srv, tmp_path):
+    """N3 — reload 는 새 설정을 먼저 꽂고 세대를 나중에 올린다. 그 틈에 끝나는 manifest 가
+    옛 프로브의 보고를 지금 것으로 보면 안 된다."""
+    snap = snap_of(mktree(tmp_path))
+    passed_job(srv, snap)
+    status, resp = post_job(srv, snap, token="bob")
+    jid = int(resp["job_id"])
+    seen: list[Any] = []
+    real = srv.app.measure_preset_env  # 설정을 꽂은 뒤 · 세대를 올리기 전에 불린다
+
+    def in_the_gap() -> None:
+        seen.append(send_manifest(srv, jid, snap, "bob"))
+        return real()
+
+    srv.app.measure_preset_env = in_the_gap  # type: ignore[method-assign]
+    try:
+        reload_with(srv, PRESETS + '\n[[presets]]\nname = "late"\nargv = ["true"]\n')
+    finally:
+        srv.app.measure_preset_env = real  # type: ignore[method-assign]
+    ((status, up),) = seen
+    assert status == 200 and up["state"] == "queued" and reused_of(up) is None
+
+
+def test_n3_a_local_measurement_that_a_reload_overtakes_keeps_the_old_generation(srv):
+    """N3 — 재기 시작할 때 세대를 잡는다. 도는 사이 reload 가 세대를 올리면 그 보고는 옛 세대(낡은
+    것)다 — 끝에서 세대를 읽으면 옛 프로브의 값이 새 세대로 둔갑한다."""
+    import remote_ci_monitor.hostsample as hostsample
+
+    gen = srv.app.generation
+    real = hostsample.run_probes
+
+    def overtaken(probes, env):
+        srv.app.bump_generation()
+        return real(probes, env)
+
+    hostsample.run_probes = overtaken
+    try:
+        srv.app.measure_capabilities()
+    finally:
+        hostsample.run_probes = real
+    assert srv.app.report_of("@local").generation == gen
+
+
 @pytest.mark.parametrize("bad", [0, "false", None, 1.5])
 def test_the_reuse_key_of_a_submission_must_be_a_bool(srv, tmp_path, bad):
     """LOW #5 — `{"reuse": 0}` 이 「켬」으로 읽혀 끄려던 클라이언트가 재사용으로 답을 받던 것."""

@@ -151,6 +151,8 @@ EVENT_DEFINITION = "definition"
 #: 서버가 직접 확인한 「그 잡이 돌린 내용」 — tree 는 `{"tree_hash": …}`(업로드가 끝나 queued 가
 #: 되는 트랜잭션에서, 그 잡이 돌 manifest 로 다시 계산한 값), git_ref 는 `{"sha": …}`(만들 때)
 EVENT_SOURCE_VERIFIED = "source_verified"
+#: 이 잡을 집을 때 그 머신의 지문이 프로브 시간 초과로 앞 값을 이어 쓴 것이었다(`stale`) `{}`
+EVENT_ENV_STALE = "env_stale"
 #: 「쓸 수 있다」는 긍정 표지 `{}` — 사건이 없으면 재사용하지 않는다(fail-closed, 결정 637)
 EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
@@ -976,6 +978,8 @@ class Claimant:
     #: 이 워커가 **어느 갈래로도** 집지 못하는 프리셋(M5t-a 결정 254) — 서버의 후보 함수가 이
     #: 워커를 뺀 `local_only` 프리셋이다. SQL 은 Python 함수를 못 부르므로 이름으로 넘긴다
     excluded: tuple[str, ...] = ()
+    #: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다(M11). 집은 잡에 `env_stale` 을 남긴다
+    fingerprint_stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -3677,6 +3681,7 @@ class Store:
             definition=self.definition_of(job.id),
             fingerprint_hash=raw["fingerprint_hash"],
             worker=job.worker_name or LOCAL_WORKER_ID,
+            environment_known=not self.has_event(job.id, EVENT_ENV_STALE),
         )
 
     def reuse_uploading_job(
@@ -3878,6 +3883,10 @@ class Store:
                 conn.execute("ROLLBACK")
                 return None
             self._event(conn, job_id, EVENT_STATE, {"state": RUNNING}, ts)
+            if claimant is not None and claimant.fingerprint_stale:
+                # 집을 때 머신의 지문이 시간 초과로 앞 값을 이어 쓴 것이었다 — 이 통과는 어느
+                # 환경에서 돌았는지 모르므로 재사용의 원본이 되지 못한다(M11)
+                self._event(conn, job_id, EVENT_ENV_STALE, {}, ts)
             conn.execute("COMMIT")
         except (LaneBusy, SessionFenced):
             raise

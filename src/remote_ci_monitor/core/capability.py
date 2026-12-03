@@ -261,6 +261,10 @@ def check_state(
 # ── ④ 판정 ───────────────────────────────────────────────────────────────────
 
 
+#: 보고 시각이 지금보다 이만큼(초)까지 앞서도 낡은 것으로 치지 않는다 — 시계의 작은 어긋남
+CLOCK_SKEW_SECONDS = 60
+
+
 def report_staleness(
     report: CapabilityReport,
     *,
@@ -276,6 +280,9 @@ def report_staleness(
     age = (now - report.measured_at).total_seconds()
     if age > max_age_seconds:
         return {"reason": "age", "age_seconds": int(age)}
+    if age < -CLOCK_SKEW_SECONDS:
+        # 서버 시계가 뒤로 갔다 — 나이가 음수인 보고가 오래도록 신선해 보이지 않게 한다
+        return {"reason": "clock", "age_seconds": int(age)}
     return None
 
 

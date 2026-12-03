@@ -463,11 +463,14 @@ class CapabilitiesMixin:
         from remote_ci_monitor.runner import measure_tools
 
         env = dict(os.environ if environ is None else environ)
-        current = run_probes(self.config.probes, env)
+        # 설정과 세대는 재기 시작할 때 한 쌍으로 잡는다 — 도는 사이 reload 가 지나가면 이 보고는 옛
+        # 세대로 남아 낡은 것이 된다. 끝에서 세대를 읽으면 옛 프로브의 값이 새 세대로 둔갑한다(M11)
+        config, generation = self.config, self.generation
+        current = run_probes(config.probes, env)
         facts: dict[str, PresetFacts] = {}
         from remote_ci_monitor.core import jobenv
 
-        for p in self.config.presets:
+        for p in config.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = measure_tools(tuple(p.requires), job_env)
             facts[p.name] = PresetFacts(
@@ -481,9 +484,9 @@ class CapabilitiesMixin:
             LOCAL,
             lambda previous: CapabilityReport(
                 worker=LOCAL,
-                generation=self.generation,
+                generation=generation,
                 host_key=self.local_host_key(),
-                accept_any=bool(self.config.server.local_accept_any),
+                accept_any=bool(config.server.local_accept_any),
                 fingerprint=cap.settle_fingerprint(current, previous),
                 presets=facts,
                 measured_at=self.now_fn(),
@@ -775,6 +778,7 @@ class CapabilitiesMixin:
             pool=pool,
             host_key=self.host_of(worker, report),
             fingerprint_hash=report.fingerprint.hash if report else None,
+            fingerprint_stale=bool(report and report.fingerprint.stale),
             capable=capable,
             gated=gated,
             accept_any=report.accept_any if report else False,

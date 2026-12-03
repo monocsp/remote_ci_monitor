@@ -56,6 +56,9 @@ class Candidate:
     fingerprint_hash: str | None
     #: 그 잡이 돈 머신. 로컬 레인 잡은 `@local`
     worker: str = LOCAL_WORKER
+    #: 그 잡을 집을 때 머신의 지문이 시간 초과로 앞 값을 이어 쓴 것(`stale`)이 아니었다. 이어 쓴
+    #: 값으로 집은 통과는 어느 환경에서 돌았는지 모른다
+    environment_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,7 @@ def reuse_verdict(
         return Verdict(False, "definition_changed")
     if c.finished_at is None or c.finished_at < now - timedelta(hours=max_age_hours):
         return Verdict(False, "too_old")
-    if c.fingerprint_hash is None:
+    if c.fingerprint_hash is None or not c.environment_known:
         return Verdict(False, "environment_changed")
     current = fingerprint_of(c.worker)
     if current is None or current != c.fingerprint_hash:
