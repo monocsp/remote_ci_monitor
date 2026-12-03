@@ -96,29 +96,35 @@ of a key bumps that number and is listed here.
   was requested, the supervising loop waited on the already-set stop event, which returns at once,
   so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves
   that loop at the stop and was not affected.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **`POST /pair` no longer opens a window for an admin token revoked while the request body was
   in flight.** The server read the token first and the body after it, so a token revoked (or
   replaced under the same name) in between still opened a window. The check now runs where the
   window is made, against the token the request was authenticated with (and, for a browser token,
   its parent), and answers 401.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **Overlapping config reloads no longer apply a stale config.** The lock was taken after the
   config file was read, and the SIGHUP handler ran the reload on the main thread, so a second
   signal could finish inside the first and the first then installed the older file. The lock is
   now taken before the read, and the handler hands the reload to a short thread. That thread
   closes its database connection when it ends, and a thread that cannot start is logged instead
   of stopping the server.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **Right after a config change the coordinator no longer hands out a tool version measured under
   the old config as the reference.** The `@local` report of an older generation, or one read while
   the new config is being put in place, is now ignored, so workers see "cannot compare" until the
   coordinator has measured again.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **`rcm token list` no longer shows a browser token whose parent was revoked as alive.** Such a
   token already answers 401, but its own row has no revoked date. The `revoked` column now says
   `parent-gone` for it, the same rule the device list already used.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **The guides no longer promise what does not exist.** The usage guide (and its Korean mirror)
   said the installer prints the `#/token/…` login link, but nothing prints one yet. The usage
   guides and the operating guide no longer count the writes that take no token as two: the
   login-ticket exchange and the nearby-machine knock are more, and the security notes now name
   the two knock routes and what limits them.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 
 ## [0.16.0] - 2026-12-04
 
