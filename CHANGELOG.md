@@ -115,8 +115,14 @@ of a key bumps that number and is listed here.
   whole tar as before. A dropped connection still ends the job `lost`. The server offers this only
   with `snapshot_cache_scope = "global"`: the registration answer has a new `tree_blobs` key, and
   `GET /worker/jobs/{id}/manifest` and `POST /worker/jobs/{id}/blobs` are new (the worker protocol
-  stays 2, the database stays v27). The Rust worker accepts the new key and does not use the cache
-  yet. See [A worker's file cache](docs/operating.md#a-workers-file-cache).
+  stays 2, the database stays v27). The two routes share 8 transfer slots, apart from the request
+  slots: when none is free the answer is 503 with `Retry-After`, the worker asks again after 0.5, 1
+  and 2 seconds and then takes the whole tar, so a stalled reader cannot starve the server or make
+  another worker's job `lost`. The file list is gzip-compressed for a worker that asks for it. A
+  link target that is not in plain form (`./a/f`), or something that is not a plain file where a
+  cached file belongs, no longer makes a difference between the cache and the tar. The Rust worker
+  accepts the new key and does not use the cache yet. See
+  [A worker's file cache](docs/operating.md#a-workers-file-cache).
 - **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
   preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
   new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
