@@ -59,6 +59,26 @@ def replace(
         sleep(RETRY_STEP_SECONDS)
 
 
+def rename(
+    src: PathLike, dst: PathLike, *, clock: Clock = time.monotonic, sleep: Sleep = time.sleep
+) -> None:
+    """`os.rename` 과 같되 누가 쥐고 있으면(WinError 5 · 32) 2 초까지 다시 한다. 막 푼 폴더를 백신이
+    잡고 있는 때를 위한 것이다. `dst` 가 이미 있으면 기다리지 않고 바로 그 오류다."""
+    deadline = clock() + RETRY_SECONDS
+    while True:
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError as e:
+            if (
+                winapi.error_code(e) not in _BUSY
+                or os.path.lexists(dst)
+                or clock() >= deadline  # mutcheck: win-follow-rename-once
+            ):
+                raise
+        sleep(RETRY_STEP_SECONDS)
+
+
 def remove_tree(
     path: PathLike, *, clock: Clock = time.monotonic, sleep: Sleep = time.sleep
 ) -> bool:

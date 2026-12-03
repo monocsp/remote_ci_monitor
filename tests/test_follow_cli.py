@@ -958,7 +958,7 @@ def _unsafe(fx):
 
 def _platform(fx):
     # 서버에 묻기 전에 멈춘다 — 서버 버전을 모르니 주소 꼴이다(§5.5)
-    fx.mp.setattr(follow, "_os_name", lambda: "nt")
+    fx.mp.setattr(follow, "_os_name", lambda: "java")
     return fx.serve(NEW), None, "not supported on this platform"
 
 

@@ -4,7 +4,8 @@
 서버가 주는 wheel 을 받아 `$XDG_CACHE_HOME/rcm/clients/<sha256 앞 16자>/` 에 풀고 같은
 인터프리터로 자기를 그 코드로 다시 실행한다(`os.execve` — PID · 종료 코드 · fd 가 이어진다). 실패는
 설치본으로 계속하고 stderr 에 한 줄을 쓴다(결정 157). 정본은 `docs/m5q-workplan.md` 이고 §14 가 앞
-절보다 이긴다.
+절보다 이긴다. Windows 가지는 `docs/m5y-workplan.md` §4.11 이다: 받는 규칙은 같고, 다시 실행과 캐시
+폴더의 권한과 「쓰는 중」 표시만 다르다.
 
 `cli.py` 와 `server.py` 를 import 하지 않는다 — 콘솔 스크립트의 앞단에서 가볍게 돈다. 서버 주소
 해석(mDNS 발견 포함)은 `cli.py` 가 하고 그 결과를 넘긴다.
@@ -42,10 +43,12 @@ from pathlib import Path
 from typing import IO, Any, NoReturn
 
 import remote_ci_monitor
+from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.clientwheel import PACKAGE, dist_info_name, wheel_filename
 from remote_ci_monitor.config import ConfigError
+from remote_ci_monitor.core import winrules
 
-try:  # POSIX 전용 — 없는 플랫폼에서는 따라가기 자체가 꺼진다(결정 172)
+try:  # POSIX 전용 — Windows 는 열린 `.lock` 이 그 폴더의 이름 바꾸기를 막는다(결정 478)
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
@@ -85,6 +88,8 @@ NO_FOLLOW_COMMANDS = frozenset(
 )
 MARKER, LOCK, BAD = ".rcm-client.json", ".lock", ".bad"
 RECORD = "follow.json"
+#: 따라가는 OS(`os.name`). 그 밖에서는 설치본으로 돈다(결정 172 를 477 이 좁혔다)
+FOLLOWING_OS = frozenset({"posix", "nt"})
 
 #: 다시 실행한 자식이 처음 도는 코드(§2.5 · §14.7). 설치본이 쓰는 짧은 코드라 M5q 이전 버전으로
 #: 내려갈 때도 똑같이 돈다. 경로 넣기(표지가 있을 때만) · 잠금(best-effort) · import(실패하면
@@ -111,11 +116,11 @@ usable = (
 if usable:
     sys.path.insert(0, p)
     try:
+        _lock = open(os.path.join(p, ".lock"), "a")
         import fcntl
 
-        _lock = open(os.path.join(p, ".lock"), "a")
         fcntl.flock(_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except OSError:
+    except (ImportError, OSError):
         pass
 loaded = False
 try:
@@ -808,7 +813,10 @@ def save_record(
     바꾼다 — 서버가 재시작하는 동안 마지막 기록의 캐시로 돌 수 있게(§14 A질문22, 계약)."""
     tmp: str | None = None
     try:
-        os.makedirs(root, mode=0o700, exist_ok=True)
+        if winapi.IS_WINDOWS:
+            _make_private(root)
+        else:
+            os.makedirs(root, mode=0o700, exist_ok=True)
         doc = _read_doc(root)
         if info is not None:
             wheel = None
@@ -895,6 +903,9 @@ def _unsafe(path: Path) -> str | None:
     """내 소유가 아니거나 그룹 · 남이 쓸 수 있으면 그 사실. 남이 쓸 수 있는 폴더의 코드는 그
     사람의 코드다."""
     real = os.path.realpath(path)
+    if winapi.IS_WINDOWS:
+        why = winfiles.private_problem(real)  # mutcheck: win-cache-acl-unchecked
+        return f"{real}: {why}" if why else None
     st = os.stat(real)
     if st.st_uid != os.geteuid():
         return f"{real} belongs to another user"
@@ -903,22 +914,38 @@ def _unsafe(path: Path) -> str | None:
     return None
 
 
+def _make_private(folder: Path) -> None:
+    """Windows: 없으면 이 계정만 여는 폴더를 만든다. 안에 만드는 것이 그 접근 목록을 물려받는다.
+    이미 있는 폴더는 그대로 두고 `_unsafe` 가 본다."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        winfiles.make_private_folder(folder)
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+
+
 def check_cache_safe(root: Path) -> None:
     """캐시 뿌리와 `clients/` — 없으면 0700 으로 만들고, 있으면 권한을 본다.
 
     뿌리의 부모도 본다. 남이 쓸 수 있고 sticky 가 아니면 남이 뿌리를 지우고 자기 폴더로 바꿔칠 수
     있다. 그룹 쓰기는 받는다 — 사용자마다 자기 그룹을 두는 Linux(umask 002)에서 `~/.cache` 가
-    0775 다."""
+    0775 다. Windows 의 모드 비트는 권한이 아니어서 부모를 보지 않는다. 뿌리의 접근 목록과 소유자를
+    보므로 남이 바꿔친 폴더는 거기서 걸린다."""
     parent = Path(os.path.realpath(root)).parent
     try:
         st = os.stat(parent)
     except OSError:
         st = None
+    if winapi.IS_WINDOWS:
+        st = None
     if st is not None and st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
         raise FollowError("cache_unsafe", f"{parent} is writable by others")
     for d in (root, root / "clients"):
         try:
-            if not os.path.isdir(d):
+            if winapi.IS_WINDOWS:
+                _make_private(d)
+            elif not os.path.isdir(d):
                 os.makedirs(d, mode=0o700, exist_ok=True)
                 os.chmod(d, 0o700)
             why = _unsafe(d)
@@ -950,7 +977,10 @@ def _entry_at(path: Path, *, include_bad: bool) -> CacheEntry | None:
         return None
     if not stat.S_ISDIR(st.st_mode):  # 링크 항목은 고르지 않는다
         return None
-    if st.st_uid != os.geteuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if winapi.IS_WINDOWS:
+        if winfiles.is_reparse(path) or winfiles.private_problem(path) is not None:
+            return None  # 정션은 `S_ISDIR` 이 참이다
+    elif st.st_uid != os.geteuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         return None  # §14 A질문16 — 위험한 항목 폴더는 고르지도 지우지도 않는다
     mark = _read_marker(path)
     if mark is None:
@@ -1034,6 +1064,15 @@ def prune(root: Path, *, keep: int, protect: Path) -> list[Path]:
                 pass
             continue
         if fcntl is None:
+            # Windows: 쓰는 중이면 열린 `.lock` 때문에 이름이 안 바뀐다(M14). 여기서 `.lock` 을
+            # 열면 우리가 막으므로 열지 않는다
+            trash = clients / f".trash-{secrets.token_hex(6)}"
+            try:
+                os.rename(path, trash)
+            except OSError:
+                continue
+            shutil.rmtree(trash, ignore_errors=True)
+            removed.append(path)
             continue
         try:
             fh = open(path / LOCK, "a")  # noqa: SIM115 — 잠금을 쥔 채 옮긴다
@@ -1162,6 +1201,11 @@ def _member_ok(m: zipfile.ZipInfo, allowed: tuple[str, str], seen: set[str]) -> 
         return False
     if parts[0] not in allowed or (len(parts) < 2 and not is_dir):
         return False
+    if winapi.IS_WINDOWS:
+        # `C:x` 는 캐시 밖에 쓰고 `a:b` 는 파일 안의 다른 스트림에 쓴다(F18 · M5)
+        # mutcheck: win-wheel-name-unchecked
+        if winrules.path_problem("/".join(parts)) is not None:
+            return False
     if name in seen:
         return False
     seen.add(name)
@@ -1267,9 +1311,14 @@ def fetch(
             raise FollowError("unpack", e.strerror or str(e)) from e
         target = clients / info.sha256[:16]
         try:
-            os.rename(tree, target)
+            if winapi.IS_WINDOWS:
+                winfiles.rename(tree, target)
+            else:
+                os.rename(tree, target)
             won = True
-        except OSError:
+        except OSError as e:
+            if winapi.IS_WINDOWS and not os.path.lexists(target):
+                raise FollowError("unpack", e.strerror or str(e)) from e  # 2 초 동안 막혔다
             won = False  # 같은 것을 동시에 받은 다른 프로세스가 먼저 옮겼다
         # 진 쪽도 고를 때와 같은 검사를 거친다 — 그 이름에 남이 둔 링크 · 0777 폴더 · `.bad` 폴더의
         # 코드를 실행하지 않는다(#226 격리 검증 D2)
@@ -1302,7 +1351,7 @@ def plan(
 
     `reachable=False` 면 `info` 는 health 를 못 읽었을 때의 마지막 기록이다. 그때는 버전과
     sha256 이 둘 다 맞는 캐시만 쓴다(§2.4)."""
-    if os_name != "posix":
+    if os_name not in FOLLOWING_OS:
         return Plan("stay", None, None, "platform")
     if setting.mode == MODE_INSTALLED:
         return Plan("stay", None, None, None)
@@ -1349,6 +1398,14 @@ def plan(
 # ── 재실행 (§2.5 · 결정 151) ─────────────────────────────────────────────────
 
 
+def _require_windows(entry: CacheEntry) -> None:
+    """Windows 를 모르는 버전이면 `platform` 이다(결정 479). 그 버전의 `cli` 는 Windows 에서 종료 2
+    로 거절하므로 갈아타면 명령이 안 된다. 버전 크기는 견주지 않고 `winhop.py` 가 있는지 본다."""
+    hop = entry.path / PACKAGE / "winhop.py"
+    if winapi.IS_WINDOWS and not hop.is_file():  # mutcheck: win-follows-tree-without-hop
+        raise FollowError("platform")
+
+
 def exec_into(
     entry: CacheEntry,
     argv: Sequence[str],
@@ -1362,6 +1419,7 @@ def exec_into(
     """표지의 mtime 을 지금으로 바꾸고(청소가 막 쓰려는 폴더를 오래된 것으로 보지 않게) 같은
     인터프리터를 `-P -c BOOT` 로 다시 실행한다. `PYTHONPATH` 는 쓰지 않는다 — 그 변수는 rcm 이
     띄우는 모든 자식 프로세스로 샌다."""
+    _require_windows(entry)
     marker = entry.path / MARKER
     try:
         now = time.time()
@@ -1483,7 +1541,7 @@ def maybe_follow(
     if setting.mode == MODE_INSTALLED or norm is None:
         return state
     osn = os_name or _os_name()
-    if osn != "posix" or not sys.executable:
+    if osn not in FOLLOWING_OS or not sys.executable:
         return _warn(state, "platform", "", out)
     root = cache_root(env)
     extra = {"RCM_SERVER": server, ENV_FOLLOW_FOUND: "1"} if discovered else None
@@ -1527,6 +1585,7 @@ def maybe_follow(
             return state  # 가짜 execve 가 돌아온 경우(시험)
         assert info is not None and info.bytes is not None
         entry = fetch(norm, token, info, root=root, opener=opener)
+        _require_windows(entry)  # 「following」 이라고 말하기 전에 본다
         out.write(
             f"rcm: following server v{info.version} (installed v{mine}) — "
             f"fetched {fmt_size(info.bytes)}\n"
@@ -1535,7 +1594,12 @@ def maybe_follow(
         exec_into(entry, argv, environ=env, installed=mine, kind=kind, extra=extra, execve=run)
         return state
     except FollowError as e:
-        return _warn(state, e.code, e.detail, out)
+        _warn(state, e.code, e.detail, out)
+        if e.code == "cache_unsafe" and winapi.IS_WINDOWS:
+            # 남이 쓸 수 있던 폴더의 코드는 믿을 수 없다. 권한만 고치지 말고 지운다
+            out.write(f"rcm: remove {root} — rcm makes it again for this account only\n")
+            out.flush()
+        return state
 
 
 def boot_state(environ: Mapping[str, str] | None = None) -> FollowState | None:
