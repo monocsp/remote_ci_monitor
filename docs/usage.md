@@ -1263,12 +1263,13 @@ before each next read, up to a minute for a list and 30 seconds for a window.
   the pool (and the pool its token is for, when that is another one), the state, the numbers of
   the jobs it runs, when it was connected and when the server last heard from it. The states are
   the words of the queue page (idle, busy, down, held) and three more. *no registered service*
-  means the server has no worker from this machine now: its service was never started, or it has
-  been silent for more than seven days. *token revoked* and *removing* say what they are. The
-  server keeps no state and no last contact of a client, so those are `—`, and its row shows the
-  jobs it asked for. Admin tokens are not in the list; revoke one on the server with
-  `rcm token revoke <name>`. When the list cannot be read there is one line that says so, with no
-  old rows and no buttons; the search below goes on.
+  means the server has no worker from this machine now: its service was never started, it has been
+  silent for more than seven days, or it runs and the server refused to register it. The server
+  cannot tell the three apart, so look at the service on that machine. *token revoked* and
+  *removing* say what they are. The server keeps no state and no last contact of a client, so those
+  are `—`, and its row shows the jobs it asked for. Admin tokens are not in the list; revoke one on
+  the server with `rcm token revoke <name>`. When the list cannot be read there is one line that
+  says so, with no old rows and no buttons; the search below goes on.
 - **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.
   It shows every job that would be cancelled — the ones the machine runs and the waiting ones that
   only this machine may run — and **Cancel them all and remove** cancels them, waits until they
