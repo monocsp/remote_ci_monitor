@@ -33,6 +33,8 @@ from .core import winrules
 #: 막힌 바꾸기와 지우기를 다시 해 보는 시간과 간격(초, 결정 454)
 RETRY_SECONDS = 2.0
 RETRY_STEP_SECONDS = 0.02
+#: 누가 쥐고 있을 때 나는 오류. 이 둘만 기다리면 풀릴 수 있다
+_BUSY = (winapi.ERROR_ACCESS_DENIED, winapi.ERROR_SHARING_VIOLATION)
 
 Clock = Callable[[], float]
 Sleep = Callable[[float], None]
@@ -44,14 +46,15 @@ PathLike = str | os.PathLike[str]
 def replace(
     src: PathLike, dst: PathLike, *, clock: Clock = time.monotonic, sleep: Sleep = time.sleep
 ) -> None:
-    """`os.replace` 와 같되 `PermissionError` 면 2 초까지 다시 한다. 그래도 막히면 그 오류다."""
+    """`os.replace` 와 같되 누가 쥐고 있으면(WinError 5 · 32) 2 초까지 다시 한다. 그래도 막히면 그
+    오류다. `dst` 가 폴더면 같은 5 가 나지만 기다려도 풀리지 않으므로 바로 올린다."""
     deadline = clock() + RETRY_SECONDS
     while True:
         try:
             os.replace(src, dst)
             return
-        except PermissionError:
-            if clock() >= deadline:
+        except PermissionError as e:
+            if winapi.error_code(e) not in _BUSY or os.path.isdir(dst) or clock() >= deadline:
                 raise
         sleep(RETRY_STEP_SECONDS)
 
@@ -199,13 +202,16 @@ def private_problem(target: PathLike | int) -> str | None:
 def private_fix(path: PathLike) -> str:
     """사용자가 칠 `icacls` 한 줄: 나만 남기고 물려받기를 끊는다(M7). POSIX 의 `chmod 600` 이다.
 
-    소유자가 남이면 이 줄로는 고쳐지지 않는다."""
+    소유자가 남이면 이 줄로는 고쳐지지 않는다. 내 SID 를 못 읽으면 소유자(OWNER RIGHTS)를 남긴다.
+    오류 안내를 만드는 중에 부르므로 그때도 예외를 내지 않는다."""
     rights = "(OI)(CI)F" if os.path.isdir(path) else "F"
     people = ["S-1-5-32-545", "S-1-1-0", "S-1-5-11"]  # Users · Everyone · Authenticated Users
+    me = "S-1-3-4"  # OWNER RIGHTS
     with contextlib.suppress(OSError, ValueError):
+        me = winapi.user_sid()
         people += [who for who in _strangers(path) if who.startswith("S-1-")]
     remove = " ".join(f'"*{who}"' for who in dict.fromkeys(people))
-    grant = f'"*{winapi.user_sid()}:{rights}"'
+    grant = f'"*{me}:{rights}"'
     return f'icacls "{os.fspath(path)}" /inheritance:r /grant:r {grant} /remove:g {remove}'
 
 

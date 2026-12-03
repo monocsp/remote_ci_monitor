@@ -397,6 +397,28 @@ def test_a_replace_refused_for_two_seconds_raises(tmp_path, monkeypatch):
     assert 102.0 <= clock.now < 102.1
 
 
+@pytest.mark.parametrize("error", [PermissionError(1, "no"), api_error(33)])
+def test_a_permission_error_that_is_not_a_busy_file_is_not_retried(tmp_path, monkeypatch, error):
+    src, clock = tmp_path / "new", Clock()
+    src.write_text("new")
+    refuse_times(monkeypatch, "replace", 10**6, error)
+    with pytest.raises(PermissionError):
+        winfiles.replace(src, tmp_path / "old", clock=clock, sleep=clock.sleep)
+    assert clock.slept == []
+
+
+def test_a_folder_in_the_way_of_a_replace_is_not_waited_for(tmp_path, monkeypatch):
+    """파일로 폴더를 덮으려 해도 Windows 는 5 를 준다. 기다려도 풀리지 않는다."""
+    src, dst, clock = tmp_path / "new", tmp_path / "folder", Clock()
+    src.write_text("new")
+    dst.mkdir()
+    if sys.platform != "win32":  # 진짜 Windows 는 스스로 거절한다
+        refuse_times(monkeypatch, "replace", 10**6, api_error(5))
+    with pytest.raises(PermissionError):
+        winfiles.replace(src, dst, clock=clock, sleep=clock.sleep)
+    assert clock.slept == []
+
+
 def test_another_replace_error_is_not_retried(tmp_path):
     clock = Clock()
     with pytest.raises(FileNotFoundError):
@@ -565,6 +587,17 @@ def test_an_access_list_that_cannot_be_read_is_a_problem(monkeypatch, tmp_path, 
     descriptor(monkeypatch, sddl)
     assert "cannot be read" in (winfiles.private_problem(tmp_path) or "")
     assert "icacls" in winfiles.private_fix(tmp_path)
+
+
+def test_the_line_to_type_is_given_even_when_my_account_is_unknown(monkeypatch, tmp_path):
+    """오류 안내를 만드는 중이다. 여기서 예외가 나면 원래 오류가 가려진다."""
+
+    def unknown():
+        raise api_error(5)
+
+    descriptor(monkeypatch, f"O:{ME}D:(A;;FA;;;{ME})(A;;FR;;;BU)")
+    monkeypatch.setattr(winfiles.winapi, "user_sid", unknown)
+    assert '/grant:r "*S-1-3-4:' in winfiles.private_fix(tmp_path)  # OWNER RIGHTS
 
 
 def test_a_principal_without_a_known_sid_is_a_stranger(monkeypatch, tmp_path):
@@ -925,6 +958,25 @@ def test_the_printed_line_makes_an_opened_file_private_again(tmp_path):
     assert "S-1-5-32-545" in problem and "S-1-5-4" in problem
     subprocess.run(winfiles.private_fix(target), check=True, capture_output=True)
     assert winfiles.private_problem(target) is None
+
+
+@windows_only
+def test_the_line_without_my_account_still_lets_the_owner_in(tmp_path, monkeypatch):
+    target = tmp_path / "token"
+    winfiles.write_private(target, b"x")
+    subprocess.run(
+        ["icacls", str(target), "/grant", "*S-1-5-32-545:R"], check=True, capture_output=True
+    )
+
+    def unknown():
+        raise api_error(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(winapi, "user_sid", unknown)
+        line = winfiles.private_fix(target)
+    subprocess.run(line, check=True, capture_output=True)
+    assert winfiles.private_problem(target) is None
+    assert target.read_bytes() == b"x"
 
 
 LOCKER = """
