@@ -7,6 +7,13 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **Secret files on native Windows (M5y, groundwork).** `rcm` still refuses to run on Windows itself,
+  so nothing changes for users yet. The code that will read `client.toml` and `worker.toml` with a
+  token, save cancel tokens and keep a paired worker's state now checks the Windows access list. A
+  file that other accounts can open, or whose access list cannot be read, is refused with the
+  `icacls` line that fixes it. macOS and Linux keep the mode 600 rule.
+
 ### Changed
 - **The README is written for someone who has never used rcm.** It goes in the order a newcomer
   needs: what it is, how it works, install, a five-minute try on one computer, the team setup, the
