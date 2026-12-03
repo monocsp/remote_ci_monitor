@@ -299,6 +299,8 @@ def test_the_migration_survives_columns_and_tables_that_are_already_there(tmp_pa
 
 def test_create_job_takes_the_new_columns_as_keywords(store):
     """가정 B-1: `create_job` 의 새 키워드 이름은 `Job` 필드 이름과 같다."""
+    # 등록한 워커만 지정할 수 있다(M5z)
+    store.register_worker("mbp", pool="mbp", lanes=1, host_name=None, version="x", now=NOW)
     job = store.create_job(
         preset="sim-check",
         inputs={},
