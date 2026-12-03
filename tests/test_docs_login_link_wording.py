@@ -32,6 +32,21 @@ def test_login_link_wording_usage_does_not_count_the_writes_without_a_token():
     assert "토큰 없이 받는 쓰기도 몇 가지 있다" in ko
 
 
+def test_login_link_wording_security_notes_name_every_write_without_a_token():
+    # 사용 안내 둘이 「전체 목록은 보안 문서에 있다」고 말한다 — 익명 쓰기 다섯이 다 있어야 참이다
+    text = (DOCS / "operating.md").read_text(encoding="utf-8")
+    start = text.index("\n## Security notes")
+    notes = " ".join(text[start : text.index("\n## ", start + 1)].split())
+    for route in (
+        "`POST /pair/hello`",
+        "`POST /pair/exchange`",
+        "`POST /pair/knock`",
+        "`POST /pair/knock/claim`",
+        "`POST /api/login`",
+    ):
+        assert route in notes, route
+
+
 def test_login_link_wording_operating_does_not_count_the_writes_without_a_token():
     text = " ".join((DOCS / "operating.md").read_text(encoding="utf-8").split())
     assert "Two writes take no token" not in text

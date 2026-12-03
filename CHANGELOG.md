@@ -117,7 +117,8 @@ of a key bumps that number and is listed here.
 - **The guides no longer promise what does not exist.** The usage guide (and its Korean mirror)
   said the installer prints the `#/token/…` login link, but nothing prints one yet. The usage
   guides and the operating guide no longer count the writes that take no token as two: the
-  login-ticket exchange and the nearby-machine knock are more.
+  login-ticket exchange and the nearby-machine knock are more, and the security notes now name
+  the two knock routes and what limits them.
 
 ## [0.16.0] - 2026-12-04
 
