@@ -817,34 +817,36 @@
     if (!me) return { kind: "no_token", lines: [], more: 0 };
     var q = queueOf(status);
     if (!Array.isArray(q)) return { kind: "unknown", lines: [], more: 0 };
-    var tz = status.display_timezone || undefined;
-    var nowMs = parseIso(status.generated_at);
     var mine = sortQueue(q.filter(function (r) { return isMine(r, me); }));
     if (!mine.length) return { kind: "none", lines: [], more: 0 };
-    var lines = mine.slice(0, 2).map(function (row) {
-      var busy = row.state === "running" || row.state === "cancelling";
-      var eta = etaText(row, tz, nowMs, lang);
-      var t;
-      if (busy) t = T(lang, "your.eta", { state: stateWord(row.state, lang), clock: eta.clock }) + (eta.rel ? " · " + eta.rel : "");
-      else {
-        // 대기 줄은 짧게: 순번 · ETA · 이유의 첫 조각(「2nd in line · ETA 09:58 · waiting for lane」). 그룹 대기는 ~시각
-        // `after #N` 은 카탈로그가 만든 문구라 언어마다 다르다 — 조각 비교 대신 blocked 여부로 고른다
-        var blocked = row.reason === "blocked_by_group";
-        var clock = blocked && eta.rel ? eta.rel : eta.clock;
-        var head = isNum(row.position)
-          ? T(lang, "ordinal.in_line", { ordinal: ordinal(row.position, lang) })
-          : stateWord(row.state, lang);
-        t = T(lang, "your.in_line", { ordinal: head, clock: clock });
-        // 이유의 첫 조각. 「알 수 없음」이면 붙이지 않는다(언어와 무관하게 같은 판정)
-        var reason = reasonText(row, nowMs, status, lang);
-        var brief = reason.text.replace(/^⛓ /, "").split(" · ")[0];
-        if (brief && row.reason && row.reason !== "unknown" && reason.text !== T(lang, "reason.unknown")) t += " · " + brief;
-      }
-      var joined = Array.isArray(row.joiners) ? row.joiners.length : 0;
-      if (joined) t += " · " + T(lang, "your.joined", { n: joined });
-      return { jobId: row.id, text: t, state: row.state };
-    });
+    var lines = mine.slice(0, 2).map(function (row) { return yourLine(row, status, lang); });
     return { kind: "list", lines: lines, more: Math.max(0, mine.length - 2) };
+  }
+  /** 「내 작업」 한 줄의 글 — `yourJobs` 와 `hereYours`(M12)가 같은 글을 쓴다. */
+  function yourLine(row, status, lang) {
+    var tz = status.display_timezone || undefined;
+    var nowMs = parseIso(status.generated_at);
+    var busy = row.state === "running" || row.state === "cancelling";
+    var eta = etaText(row, tz, nowMs, lang);
+    var t;
+    if (busy) t = T(lang, "your.eta", { state: stateWord(row.state, lang), clock: eta.clock }) + (eta.rel ? " · " + eta.rel : "");
+    else {
+      // 대기 줄은 짧게: 순번 · ETA · 이유의 첫 조각(「2nd in line · ETA 09:58 · waiting for lane」). 그룹 대기는 ~시각
+      // `after #N` 은 카탈로그가 만든 문구라 언어마다 다르다 — 조각 비교 대신 blocked 여부로 고른다
+      var blocked = row.reason === "blocked_by_group";
+      var clock = blocked && eta.rel ? eta.rel : eta.clock;
+      var head = isNum(row.position)
+        ? T(lang, "ordinal.in_line", { ordinal: ordinal(row.position, lang) })
+        : stateWord(row.state, lang);
+      t = T(lang, "your.in_line", { ordinal: head, clock: clock });
+      // 이유의 첫 조각. 「알 수 없음」이면 붙이지 않는다(언어와 무관하게 같은 판정)
+      var reason = reasonText(row, nowMs, status, lang);
+      var brief = reason.text.replace(/^⛓ /, "").split(" · ")[0];
+      if (brief && row.reason && row.reason !== "unknown" && reason.text !== T(lang, "reason.unknown")) t += " · " + brief;
+    }
+    var joined = Array.isArray(row.joiners) ? row.joiners.length : 0;
+    if (joined) t += " · " + T(lang, "your.joined", { n: joined });
+    return { jobId: row.id, text: t, state: row.state };
   }
 
   // {cpu, mem, gpu, disk, diskFree, load, verdict} — 퍼센트는 정수(목업 4절), load 는 「3.5 / 10」 문자열(§2).
@@ -4319,7 +4321,356 @@
     goliveModel: goliveModel, goliveStatusApproved: goliveStatusApproved, GOLIVE_RESULT_TONE: GOLIVE_RESULT_TONE
   };
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // M12 — 이 브라우저는 어느 컴퓨터인가(docs/m12-workplan.md §4.1 ~ §4.5). 순수 함수다.
+  // 컴퓨터는 상태 문서에서 만든 페이지 안의 모형이다: 메인(`local`) 하나와, 워커를 호스트 열쇠로
+  // 묶은 원격 컴퓨터들. 이 브라우저가 어느 컴퓨터인지는 사람이 고른 것 → 토큰 → 화면 주소 →
+  // 접속한 주소(추정) 순으로 본다. 끝내 모르면 서버 기준이고 그 숫자에 주인 이름을 단다.
+  // ═══════════════════════════════════════════════════════════════════════════
+  /** 첫 `/api/here` 답을 기다리는 시한(ms). 넘으면 「모름」으로 그린다(약속 R④). */
+  var HERE_WAIT_MS = 3000;
+  var HERE_OWNER_MAX = 24;
+  var LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]", "::1"];
+  function isLoopbackHost(host) { return LOOPBACK_HOSTS.indexOf(host) !== -1; }
+  function isRemoteLane(w) { return !!(w && typeof w.worker === "string" && w.worker); }
+  function serverWorkers(status) { return status && status.server && Array.isArray(status.server.workers) ? status.server.workers : null; }
+
+  /** 다중 머신: `server.workers[]` 에 원격 워커 레인이 하나라도 있는 서버. */
+  function multiMachine(status) {
+    var ws = serverWorkers(status);
+    return !!ws && ws.some(isRemoteLane);
+  }
+
+  /** 이름이 너비 `max` 를 넘으면 앞 토막 + 「…」 + 뒤 토막(`midSplit`). 전문은 부르는 쪽이 `title` 에 둔다. */
+  function nameCap(text, max) {
+    var s = text == null ? "" : String(text);
+    if (textWidth(s) <= max) return s;
+    var tail = midSplit(s)[1] || Array.from(s).slice(-6).join("");
+    var budget = max - 1 - textWidth(tail);
+    var head = "", used = 0;
+    Array.from(s).some(function (ch) {
+      var w = charWidth(ch);
+      if (used + w > budget) return true;
+      head += ch; used += w;
+      return false;
+    });
+    return head + "…" + tail;
+  }
+
+  /**
+   * 상태 문서에서 컴퓨터 목록을 만든다. `local` 은 서버 자신(로컬 표본의 이름 → `server.machines[]` 의
+   * `kind: "local"` → —), 원격 워커는 `host_key` 가 로컬과 같으면 `local` 에 붙고 같은 `host_key`
+   * 끼리 한 컴퓨터다(`host_key` 가 null 인 워커는 혼자). 컴퓨터의 열쇠는 `local` 또는 그 컴퓨터의
+   * 워커 가운데 이름순 첫째로 만든 `worker:<이름>` 이다.
+   */
+  function computerList(status) {
+    var ws = serverWorkers(status) || [];
+    var p0 = pool0(status);
+    var localKey = null, localName = DASH;
+    ws.forEach(function (w) { if (w && !isRemoteLane(w) && w.host_key && !localKey) localKey = w.host_key; });
+    ((p0 && Array.isArray(p0.hosts)) ? p0.hosts : []).forEach(function (h) {
+      if (h && h.source === "local" && h.name && localName === DASH) localName = h.name;
+    });
+    if (localName === DASH && status && status.server && Array.isArray(status.server.machines)) {
+      status.server.machines.forEach(function (m) { if (m && m.kind === "local" && m.display_name && localName === DASH) localName = m.display_name; });
+    }
+    var local = { key: "local", name: localName, hostKey: localKey, workers: [], lanes: ws.filter(function (w) { return w && !isRemoteLane(w); }), remote: false };
+    var byName = {}, names = [];
+    ws.forEach(function (w) {
+      if (!isRemoteLane(w)) return;
+      var r = byName[w.worker];
+      if (!r) { r = byName[w.worker] = { name: w.worker, hostKey: w.host_key || null, lanes: [] }; names.push(w.worker); }
+      r.lanes.push(w);
+    });
+    names.sort();
+    var groups = {}, remotes = [], byWorker = {};
+    names.forEach(function (n) {
+      var r = byName[n];
+      if (localKey && r.hostKey === localKey) { local.workers.push(n); byWorker[n] = "local"; return; }
+      var g = r.hostKey ? groups[r.hostKey] : null;
+      if (!g) {
+        g = { key: "worker:" + n, name: n, hostKey: r.hostKey, workers: [], lanes: [], remote: true };
+        remotes.push(g);
+        if (r.hostKey) groups[r.hostKey] = g;
+      }
+      g.workers.push(n);
+      g.lanes = g.lanes.concat(r.lanes);
+      byWorker[n] = g.key;
+    });
+    return { local: local, remotes: remotes, computers: [local].concat(remotes), byWorker: byWorker };
+  }
+
+  /** `GET /api/here` 의 컴퓨터 답을 이 상태 문서의 컴퓨터 열쇠로. 문서에 없는 워커뿐이면 null. */
+  function answerComputer(list, ans) {
+    var c = ans && ans.computer;
+    if (!c || typeof c !== "object") return null;
+    if (c.local === true) return { key: "local", name: list.local.name };
+    var ws = Array.isArray(c.workers) ? c.workers : [];
+    for (var i = 0; i < ws.length; i++) {
+      var k = list.byWorker[ws[i]];
+      if (k) return { key: k, name: computerName(list, k) };
+    }
+    if (!ws.length) return { key: "client", name: c.label ? String(c.label) : DASH };
+    return null;
+  }
+  function computerName(list, key) {
+    for (var i = 0; i < list.computers.length; i++) if (list.computers[i].key === key) return list.computers[i].name;
+    return DASH;
+  }
+  /** 사람이 고른 값(`rcm.computer`)을 열쇠로. `{key}` · `{missing}` · null(알 수 없는 값). */
+  function pickedKey(list, picked) {
+    if (picked === "none") return { key: "none" };
+    var m = /^(main|worker):(.+)$/.exec(picked || "");
+    if (!m) return null;
+    if (m[1] === "main") {
+      if (m[2] === list.local.name) return { key: "local" };
+      return list.byWorker[m[2]] ? { key: list.byWorker[m[2]] } : { missing: m[2] };
+    }
+    return list.byWorker[m[2]] ? { key: list.byWorker[m[2]] } : { missing: m[2] };
+  }
+
+  /**
+   * 화면을 켠 컴퓨터. `here` 는 `/api/here` 의 답 — `undefined` 면 아직 안 물었고(찾는 중) `null` 이면
+   * 물었는데 답이 없다(모름). 순서: ① 사람이 고른 것(토큰 답과 같은 컴퓨터를 골랐으면 토큰으로 본다)
+   * ② 토큰 ③ 화면 주소가 루프백 ④ 접속한 주소(추정) ⑤ 모름. 고른 워커가 문서에 없으면 `missing` 을
+   * 달고 ②~⑤ 로 자동으로 찾는다. 돌려주는 값: `{key, how, guess, missing, asking, tokenGuess, client,
+   * name, serverOwned}`. `tokenGuess` 는 토큰 길이 답했을 때 그 길의 추정 여부이고 사람의 고름과 무관하다.
+   */
+  function hereComputer(status, picked, here, pageHost, viaLink) {
+    var list = computerList(status);
+    var tokenAns = here && here.how === "token" ? answerComputer(list, here) : null;
+    var tokenGuess = null;
+    if (tokenAns) {
+      // 링크로 바꿔 받은 토큰이나 루프백 화면에서 로컬을 가리킨 토큰은 주소를 대조하지 않고도 확실이다
+      tokenGuess = here.guess === true && !viaLink && !(isLoopbackHost(pageHost) && tokenAns.key === "local");   // mutcheck: here-token-guess-follows-pick
+    }
+    var out = function (key, how, guess, name, missing) {
+      return {
+        key: key, how: how, guess: guess, missing: missing || null, asking: false, tokenGuess: tokenGuess,
+        client: key === "client", name: name, serverOwned: key === null || key === "none" || key === "client"
+      };
+    };
+    var missing = null;
+    var pk = typeof picked === "string" && picked ? pickedKey(list, picked) : null;
+    if (pk && pk.key) {   // mutcheck: here-picked-loses-to-token
+      var sameAsToken = tokenAns && tokenAns.key === pk.key;
+      // 사람이 토큰 답과 같은 컴퓨터를 골랐으면 확인한 것으로 본다(guess 거짓) — `tokenGuess` 는 그대로다
+      return out(pk.key, sameAsToken ? "token" : "picked", false,
+        pk.key === "none" ? list.local.name : computerName(list, pk.key));
+    }
+    if (pk && pk.missing) missing = pk.missing;   // mutcheck: here-picked-missing-goes-server
+    if (tokenAns) return out(tokenAns.key, "token", !!tokenGuess, tokenAns.name, missing);
+    if (isLoopbackHost(pageHost)) return out("local", "page", false, list.local.name, missing);
+    var addrAns = here && here.how === "address" ? answerComputer(list, here) : null;
+    if (addrAns && addrAns.key !== "client") return out(addrAns.key, "address", true, addrAns.name, missing);
+    var unknown = out(null, null, false, list.local.name, missing);
+    unknown.asking = here === undefined;   // mutcheck: here-asking-reads-as-unknown
+    return unknown;
+  }
+
+  /** 고르기 줄의 글 · 속성(`data-here-how` · `-guess` · `-token-guess`). 이름은 줄여 넣고 전문은 `full`. */
+  function hereLine(status, hc, lang) {
+    var list = computerList(status);
+    var server = list.local.name;
+    var make = function (cap) {
+      var nm = function (n) { return cap ? nameCap(n, HERE_OWNER_MAX) : n; };
+      var basis;
+      if (hc.asking) basis = T(lang, "here.basis_asking", { name: nm(server) });
+      else if (hc.key === null) basis = T(lang, "here.basis_server", { name: nm(server) });
+      else if (hc.key === "none") basis = T(lang, "here.basis_all", { name: nm(server) });
+      else if (hc.key === "client") basis = T(lang, hc.guess ? "here.basis_client_guess" : "here.basis_client", { name: nm(hc.name) });
+      else basis = T(lang, hc.guess ? "here.basis_guess" : "here.basis", { name: nm(hc.name) });   // mutcheck: here-guess-label-dropped
+      if (hc.missing) basis += " · " + T(lang, "here.picked_missing", { name: nm(hc.missing) });
+      return basis;
+    };
+    return {
+      basis: make(true), full: make(false), how: hc.how || "", guess: hc.guess ? "true" : "false",
+      tokenGuess: hc.tokenGuess === null || hc.tokenGuess === undefined ? "" : String(hc.tokenGuess)
+    };
+  }
+
+  /** 압력 판정의 이력 기억 열쇠 — 같은 이름의 로컬 표본과 워커 표본이 서로의 이력을 쓰지 않게(F20). */
+  function hostKey(host) { return (host && host.source ? host.source : "") + ":" + (host && host.name ? host.name : ""); }
+  function pressureMemo(memo, host) {
+    if (!host) return hostPressure(host);
+    var key = hostKey(host);   // mutcheck: here-verdict-key-name-only
+    var hp = hostPressure(host, memo[key]);
+    memo[key] = hp.verdict;
+    return hp;
+  }
+
+  /**
+   * 호스트 칸이 그릴 표본. `{state: ok|none|down|unavailable, host, name, server, pool}`. 로컬 컴퓨터는 기본
+   * 풀의 로컬 표본, 원격 컴퓨터는 그 워커들의 표본 가운데 가장 새 것이다. 그 컴퓨터의 표본이 없으면 메인
+   * 숫자로 채우지 않고 끊겼는지 · 아직 없는지 · 못 읽었는지를 말한다. 모름 · 전체 보기 · 워커 없는 컴퓨터는
+   * 오늘처럼 서버 표본이고 `server: true`.
+   */
+  function hereSample(status, hc) {
+    var list = computerList(status);
+    var p0 = pool0(status);
+    var key = hc ? hc.key : null;
+    var comp = null;
+    list.computers.forEach(function (c) { if (c.key === key) comp = c; });
+    if (!comp) {
+      if (p0 && p0.hosts === null) return { state: "unavailable", host: null, name: list.local.name, server: true, pool: p0 };
+      var h0 = p0 && Array.isArray(p0.hosts) && p0.hosts.length ? p0.hosts[0] : null;
+      return h0 ? { state: "ok", host: h0, name: h0.name || list.local.name, server: true, pool: p0 }
+        : { state: "none", host: null, name: list.local.name, server: true, pool: p0 };
+    }
+    if (comp.key === "local") {
+      if (p0 && p0.hosts === null) return { state: "unavailable", host: null, name: list.local.name, server: false, pool: p0 };
+      var lh = null;
+      ((p0 && p0.hosts) || []).forEach(function (h) { if (h && h.source === "local" && !lh) lh = h; });
+      return lh ? { state: "ok", host: lh, name: lh.name || list.local.name, server: false, pool: p0 }
+        : { state: "none", host: null, name: list.local.name, server: false, pool: p0 };
+    }
+    var best = null;
+    poolsOf(status).forEach(function (p) {
+      ((p && Array.isArray(p.hosts)) ? p.hosts : []).forEach(function (h) {
+        if (!h || h.source !== "worker" || comp.workers.indexOf(h.name) === -1) return;
+        var at = parseIso(h.sampled_at) || 0, bat = best ? parseIso(best.sampled_at) || 0 : -1;
+        if (!best || at > bat || (at === bat && String(h.name) < String(best.name))) best = h;
+      });
+    });
+    if (best) return { state: "ok", host: best, name: best.name || comp.name, server: false, pool: null };
+    var nullPool = null;
+    comp.lanes.forEach(function (l) {
+      poolsOf(status).forEach(function (p) { if (p && p.name === l.pool && p.hosts === null && !nullPool) nullPool = p; });
+    });
+    if (nullPool) return { state: "unavailable", host: null, name: comp.name, server: false, pool: nullPool };
+    var allDown = comp.lanes.length > 0 && comp.lanes.every(function (l) { return l.state === "down"; });
+    return { state: allDown ? "down" : "none", host: null, name: comp.name, server: false, pool: null };   // mutcheck: here-host-down-reads-as-no-sample
+  }
+  /** 호스트 칸 이름표의 주인 — 서버 표본이면 「이름(서버)」. */
+  function hostOwnerText(sample, lang) {
+    return sample.server ? T(lang, "here.server_owner", { name: sample.name }) : sample.name;
+  }
+  /** 호스트 칸 이름표 글 — 렌더와 1초 틱이 같은 함수를 쓴다(틱이 주인 이름을 지우지 않게, F38). */
+  function hostLabText(ageText, owner, lang) {
+    if (!owner) return ageText == null ? T(lang, "summary.host") : T(lang, "summary.host_sampled", { age: ageText });
+    var name = nameCap(owner, HERE_OWNER_MAX);   // mutcheck: here-name-not-capped
+    return ageText == null ? T(lang, "here.host_of", { name: name }) : T(lang, "here.host_sampled", { name: name, age: ageText });
+  }
+
+  /** 도는 잡이 붙는 컴퓨터 열쇠(§4.8): 레인의 `job_id` → `ran_on` 이 원격 워커 → `ran_on` 이 로컬 이름. */
+  function runKey(status, list, row) {
+    var ws = serverWorkers(status) || [];
+    for (var i = 0; i < ws.length; i++) {
+      if (ws[i] && ws[i].job_id === row.id) return ws[i].worker ? (list.byWorker[ws[i].worker] || null) : "local";
+    }
+    if (row.ran_on && list.byWorker[row.ran_on]) return list.byWorker[row.ran_on];
+    if (row.ran_on && row.ran_on === list.local.name) return "local";
+    return null;
+  }
+  function targetKey(list, row) { return row.target_worker && list.byWorker[row.target_worker] ? list.byWorker[row.target_worker] : null; }
+  function isRunningRow(row) { return row.state === "running" || row.state === "cancelling"; }
+  function knownComputer(hc) { return !!hc && hc.key !== null && hc.key !== "none" && hc.key !== "client"; }
+
+  /**
+   * 다중 머신에서 컴퓨터를 알면 「내 작업」은 토큰의 작업 + 이 컴퓨터에서 도는 작업 + 이 컴퓨터를 지정한
+   * 대기 작업의 합집합이다(한 잡은 한 번). 줄마다 표지 하나(`tag`: mine · joined · running · targeted).
+   * 큐를 못 읽으면 토큰이 있든 없든 unknown 이다. 단일 머신 · 모름 · 워커 없는 컴퓨터는 오늘의 `yourJobs`.
+   */
+  function hereYours(status, me, hc, lang) {
+    if (!knownComputer(hc) || !multiMachine(status)) return yourJobs(status, me, lang);
+    var q = queueOf(status);
+    if (!Array.isArray(q)) return { kind: "unknown", lines: [], more: 0 };
+    var list = computerList(status), rows = [], tags = {};
+    q.forEach(function (row) {
+      var tag = null;
+      if (isMine(row, me)) tag = row.requester && row.requester.name === me ? "mine" : "joined";
+      else if (isRunningRow(row) && runKey(status, list, row) === hc.key) tag = "running";
+      else if (!isRunningRow(row) && targetKey(list, row) === hc.key) tag = "targeted";
+      if (tag) { rows.push(row); tags[row.id] = tag; }
+    });
+    var sorted = sortQueue(rows);
+    var lines = sorted.slice(0, 2).map(function (row) {
+      var l = yourLine(row, status, lang);
+      l.tag = tags[row.id];
+      l.tagText = T(lang, "here.tag_" + l.tag);
+      return l;
+    });
+    return { kind: sorted.length ? "list" : "none", lines: lines, more: Math.max(0, sorted.length - 2), addToken: !me };
+  }
+
+  /**
+   * 「확인이 필요한 작업」의 줄을 이 컴퓨터 · 공통 · 다른 컴퓨터로 나눈다. 이 컴퓨터와 공통은 오늘처럼 그리고
+   * 다른 컴퓨터의 줄은 `others` 로 접는다. 이 컴퓨터와 공통이 0 이고 다른 컴퓨터가 있으면 `clear_here` —
+   * 서버 전체의 긍정 문구를 쓰지 않는다. 큐를 못 읽었거나 단일 머신이면 `nm` 그대로다.
+   */
+  function hereNeedsLook(nm, status, hc, me) {
+    if (!knownComputer(hc) || !multiMachine(status) || !nm || nm.kind !== "list") return nm;
+    var list = computerList(status), rows = {}, holds = {};
+    (queueOf(status) || []).concat(scheduledOf(status).rows).forEach(function (r) { if (r) rows[r.id] = r; });
+    (holdsOf(status) || []).forEach(function (h) { holds[h.job_id] = h; });
+    var keep = [], others = [];
+    nm.lines.forEach(function (l) {
+      var keys = [];
+      var row = rows[l.jobId], hold = l.reason === "irreversible_hold" ? holds[l.jobId] : null;
+      if (hold) keys.push(hold.worker ? (list.byWorker[hold.worker] || null) : "local");
+      else if (row) {
+        if (isMine(row, me)) keys.push(hc.key);
+        if (isRunningRow(row)) keys.push(runKey(status, list, row)); else keys.push(targetKey(list, row));
+      }
+      keys = keys.filter(function (k) { return k; });
+      if (keys.length && keys.indexOf(hc.key) === -1) others.push(l); else keep.push(l);
+    });
+    if (!others.length) return nm;
+    if (!keep.length && !nm.partial) return { kind: "clear_here", lines: [], others: others.length, otherLines: others };
+    var out = {};
+    Object.keys(nm).forEach(function (k) { out[k] = nm[k]; });
+    out.lines = keep; out.others = others.length; out.otherLines = others;
+    return out;
+  }
+
+  /** 설치 링크 · 교체의 URL 조각을 받아 주소창에서 지우고 값을 그대로 돌려준다(형식이 맞을 때만, 아니면 null).
+   *  `rcm.token` 에는 쓰지 않는다 — 값은 로그인 표(`lt-`)나 교체의 토큰이고 쓰는 쪽은 따로다(M12 §4.1.4). */
+  var HASH_VALUE_RE = { "#/token/": /^lt-[A-Za-z0-9_-]{43}$/, "#/moved/": /^[A-Za-z0-9_-]{43}$/ };
+  function adoptHashToken(prefix, loc, hist) {
+    loc = loc || (typeof location !== "undefined" ? location : null);
+    hist = hist || (typeof history !== "undefined" ? history : null);
+    var re = HASH_VALUE_RE[prefix];
+    if (!re || !loc || typeof loc.hash !== "string" || loc.hash.indexOf(prefix) !== 0) return null;
+    var value = loc.hash.slice(prefix.length);
+    if (hist && typeof hist.replaceState === "function") hist.replaceState(null, "", (loc.pathname || "/") + (loc.search || "") + "#/");   // mutcheck: here-hash-token-left-in-url
+    return re.test(value) ? value : null;
+  }
+
+  /** 답이 오거나 시한이 지나는 둘 가운데 먼저 오는 때에 풀린다. 시한 타이머는 시험이 바꿔 끼운다. */
+  function raceDeadline(promise, ms, setTimer) {
+    var set = setTimer || (typeof setTimeout !== "undefined" ? setTimeout : null);
+    return new Promise(function (resolve) {
+      var done = false;
+      var fin = function (v) { if (!done) { done = true; resolve(v); } };
+      set(function () { fin({ timedOut: true }); }, ms);   // mutcheck: here-wait-has-no-deadline
+      Promise.resolve(promise).then(function (v) { fin({ timedOut: false, value: v }); }, function (e) { fin({ timedOut: false, error: e }); });
+    });
+  }
+
+  /** 원격 워커의 「이름:살아 있음」 집합 — 다시 물을지 가르는 열쇠. 살아 있음은 `down` 아닌 레인이 하나라도. */
+  function hereWorkerSig(status) {
+    var ws = serverWorkers(status) || [], alive = {}, names = [];
+    ws.forEach(function (w) {
+      if (!isRemoteLane(w)) return;
+      if (!(w.worker in alive)) { alive[w.worker] = false; names.push(w.worker); }
+      if (w.state !== "down") alive[w.worker] = true;
+    });
+    names.sort();
+    return names.map(function (n) { return n + ":" + (alive[n] ? 1 : 0); }).join(",");   // mutcheck: here-refresh-misses-worker-return
+  }
+  /** 새 상태 문서가 `/api/here` 를 다시 물어야 하나. 첫 문서는 이미 부팅이 물었다. 직전 물음이 네트워크
+   *  오류였으면(`errored`) 다음 문서에서 한 번 더. */
+  function hereRefreshPlan(prev, status) {
+    var sig = hereWorkerSig(status), p = prev || {};
+    if (p.sig === null || p.sig === undefined) return { refresh: !!p.errored, sig: sig };
+    return { refresh: sig !== p.sig || !!p.errored, sig: sig };
+  }
+
   var rcm = {
+    HERE_WAIT_MS: HERE_WAIT_MS, multiMachine: multiMachine, computerList: computerList, hereComputer: hereComputer,
+    hereLine: hereLine, hereSample: hereSample, hostOwnerText: hostOwnerText, hostLabText: hostLabText, nameCap: nameCap,
+    hostKey: hostKey, pressureMemo: pressureMemo, hereYours: hereYours, hereNeedsLook: hereNeedsLook,
+    adoptHashToken: adoptHashToken, raceDeadline: raceDeadline, hereRefreshPlan: hereRefreshPlan, hereWorkerSig: hereWorkerSig,
     DASH: DASH, esc: esc, fmtDuration: fmtDuration, fmtClock: fmtClock, fmtClockSeconds: fmtClockSeconds, fmtAgo: fmtAgo,
     fmtCoarse: fmtCoarse, fmtCountdown: fmtCountdown, fmtBytes: fmtBytes, fmtBytesPair: fmtBytesPair, fmtMemory: fmtMemory, fmtDisk: fmtDisk, fmtMb: fmtMb, fmtPct: fmtPct,
     ordinal: ordinal, truncate: truncate, stateWord: stateWord, stateGlyph: stateGlyph, personLabel: personLabel,
@@ -4366,6 +4717,11 @@
     recentFailures: {},
     // 호스트 이름 → 직전 압력 판정. 「바쁨」에 이력을 주는 기억이고 이 페이지에만 산다.
     hostVerdicts: {},
+    // M12 — `GET /api/here` 의 답. `undefined` = 아직 안 물었다(찾는 중), `null` = 물었는데 답이 없다(모름).
+    // `hereFor` 는 그 답을 받은 토큰, `hereAsk` 는 날고 있는 물음, `herePrev` 는 직전 상태 문서의 워커 집합 열쇠와
+    // 직전 물음이 네트워크 오류였는지. `bootGate` 는 첫 답(또는 시한)이 올 때까지 첫 렌더를 미룬다.
+    here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false },
+    showOthers: false, bootGate: true,
     // `/api/machines` 문서(M5n). 404 인 옛 서버면 `machinesMissing` — 표와 칩을 그리지 않는다.
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
     machines: null, machinesMissing: false, machinesKey: null, machinesLoading: false,
@@ -4468,6 +4824,8 @@
     renderNav(); renderStore(); renderNearby();
     var nbd = $("#nearby-dialog");
     if (nbd && nbd.open) nearbyDialogTexts();
+    var cdl = $("#computer-dialog");
+    if (cdl && cdl.open) computerDialogTexts();
     renderDevices(); renderDeviceDialog();
     if (state.cancelTarget) openCancel(state.cancelTarget);
     if (state.drawer.jobId != null) {
@@ -4509,6 +4867,10 @@
       state.prev = state.status; state.status = doc;
       state.conn = connection(state.conn, "status_ok", now());
       maybeFetchMachines(doc);
+      // 워커가 새로 붙거나 · 끊기거나 · 돌아왔거나 · 직전 물음이 네트워크 오류였으면 컴퓨터를 다시 묻는다(M12 §4.1.2 d · e)
+      var plan = hereRefreshPlan(state.herePrev, doc);
+      state.herePrev = { sig: plan.sig, errored: false };
+      if (plan.refresh) refreshComputer(true);
       state.lostShownAt = null;
       render();
     }).catch(function () {
@@ -4559,9 +4921,135 @@
     if (state.conn.mode !== before) render(); else { tickTexts(); renderLostBanner(); }
   }
 
+  // ── 이 브라우저는 어느 컴퓨터인가 (M12 §4.1.2) ──
+  /**
+   * `/api/here` 를 묻는다. 같은 토큰으로 이미 묻는 중이면 새로 부르지 않고 그 물음을 기다리며, 그 토큰의 답이
+   * 이미 있으면 `force` 가 아닌 한 다시 묻지 않는다. 돌려주는 Promise 는 답이 반영될 때와 `HERE_WAIT_MS` 가
+   * 지날 때 가운데 먼저 오는 때에 풀린다. 시한이 먼저 오면 아직 묻는 중일 때만 「모름」으로 바꾸고, 요청은
+   * 끊지 않는다 — 늦은 답도 토큰이 같으면 받아서 다시 그린다.
+   */
+  function refreshComputer(force) {
+    var tok = state.token || null;
+    if (state.hereAsk && state.hereAsk.token === tok) return state.hereAsk.promise;
+    if (!force && state.here !== undefined && state.hereFor === tok) return Promise.resolve();
+    var seq = ++state.hereSeq;
+    var req = fetch("/api/here", { headers: tok ? { Authorization: "Bearer " + tok } : {}, cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json().then(function (doc) { return { doc: doc }; }) : { http: r.status }; })
+      .catch(function () { return { net: true }; })
+      .then(function (res) {
+        if (state.hereAsk && state.hereAsk.seq === seq) state.hereAsk = null;
+        if ((state.token || null) !== tok) return;   // 그 사이 토큰이 바뀌었다 — 이 답은 다른 토큰의 것이다
+        if (res.doc && typeof res.doc === "object") { state.here = res.doc; state.hereFor = tok; }
+        else if (res.net) {
+          // 네트워크 오류는 지금 값을 두고 다음 상태 문서에서 다시 묻는다. 값이 아직 없으면 「모름」이다
+          state.herePrev.errored = true;
+          if (state.here === undefined) { state.here = null; state.hereFor = tok; }
+        } else { state.here = null; state.hereFor = tok; }   // HTTP 오류(옛 서버의 404 포함)는 모름
+        renderAfterHere();
+      });
+    var promise = raceDeadline(req, HERE_WAIT_MS).then(function (r) {
+      if (r.timedOut && state.here === undefined && (state.token || null) === tok) {
+        state.here = null; state.hereFor = tok; renderAfterHere();
+      }
+    });
+    state.hereAsk = { token: tok, seq: seq, promise: promise };
+    return promise;
+  }
+  function renderAfterHere() { if (state.status && !state.bootGate) render(); }
+  /** 토큰을 잃거나 검증하지 못했다 — 그 토큰으로 안 컴퓨터는 버린다(「찾는 중」으로). 주소 답은 토큰과 무관하다. */
+  function dropTokenAnswer() {
+    if (state.here && state.here.how === "token") { state.here = undefined; state.hereFor = undefined; }   // mutcheck: here-computer-kept-after-token-forget
+  }
+  /** 컴퓨터를 사람이 고른 값. */
+  function pickedComputer() { return lsGet("rcm.computer"); }
+  function currentComputer() {
+    return hereComputer(state.status, pickedComputer(), state.here, location.hostname, lsGet("rcm.token_via") === "link");
+  }
+
+  // ── 설치 링크의 로그인 표 (M12 §4.1.4) ──
+  /** 표를 토큰과 바꾼다. 본체는 M8 PR3 이 채운다 — 여기는 시험이 끼운 `window.rcmLoginApi` 가 있을 때만 일하고
+   *  없으면 늘 null 이다. 교환은 실패해도 있던 토큰을 건드리지 않는다. */
+  function exchangeLoginTicket(value) {
+    var api = typeof window !== "undefined" ? window.rcmLoginApi : null;
+    if (api && typeof api.exchange === "function") {
+      return Promise.resolve(api.exchange(value)).then(function (t) { return typeof t === "string" && t ? t : null; }, function () { return null; });
+    }
+    return Promise.resolve(null);
+  }
+  /** 값 → 토큰 갈래. 교환이 토큰을 줬으면 쓰고 확인이 끝난 뒤 `true`, 아니면 `false`. 이름이 바뀌었으면 알림을 한 번 띄운다. */
+  function applyLoginTicket(value) {
+    return exchangeLoginTicket(value).then(function (tok) {
+      if (!tok) { lsSet("rcm.token_via", null); return false; }   // 실패한 링크는 이 브라우저의 증거가 아니다
+      var prev = state.token, hadOld = !!state.token && !state.tokenBad, old = hadOld ? state.me : null;
+      lsSet("rcm.token", tok); lsSet("rcm.token_via", "link");
+      return verifyToken(tok, true).then(function (ok) {
+        if (ok === true && hadOld && prev !== tok) {
+          if (old && old !== state.me) toast(tr("here.token_switched", { who: old, name: state.me }));   // mutcheck: here-ticket-switch-silent
+          else if (!old) toast(tr("here.token_switched_unknown", { name: state.me }));   // mutcheck: here-ticket-unknown-old-silent
+        }
+        return true;
+      });
+    });
+  }
+
+  rcm.applyLoginTicket = applyLoginTicket;   // 이미 연 페이지의 갈래를 시험이 직접 부른다
+  rcm.exchangeLoginTicket = exchangeLoginTicket;
+
+  // ── 이 컴퓨터 고르기 대화상자 (M12 §4.1) ──
+  function computerStateOf(c) {
+    var lanes = c.lanes || [];
+    if (lanes.length && lanes.every(function (l) { return l.state === "down"; })) return "down";
+    return lanes.some(function (l) { return l.state === "busy"; }) ? "busy" : "idle";
+  }
+  /** 대화상자의 목록 · 글. 열 때 한 번 그리고, 열린 채 언어가 바뀌면 다시 쓴다(`render()` 는 건드리지 않는다). */
+  function computerDialogTexts() {
+    var box = $("[data-computer-list]");
+    if (!box) return;
+    var cl = computerList(state.status), hc = currentComputer(), picked = pickedComputer();
+    var auto = hereComputer(state.status, null, state.here, location.hostname, lsGet("rcm.token_via") === "link");
+    var opt = function (value, checked, main, meta) {
+      return '<label class="cd-opt"><input type="radio" name="computer" value="' + esc(value) + '"' + (checked ? " checked" : "") + '> <span class="cd-main">'
+        + esc(nameCap(main, HERE_OWNER_MAX)) + "</span>" + (meta ? ' <span class="cd-meta">' + esc(meta) + "</span>" : "") + "</label>";
+    };
+    var html = cl.computers.map(function (c) {
+      var value = c.key === "local" ? "main:" + c.name : c.key;
+      var role = c.key === "local" ? tr("here.role_main") : tr("here.role_workers", { n: c.workers.length });
+      return opt(value, picked === value, c.name, role + " · " + workerState(computerStateOf(c), L()));
+    }).join("");
+    html += opt("none", picked === "none", tr("here.all"), "");
+    var how = auto.how === "token" ? (auto.tokenGuess ? "here.how_token_guess" : "here.how_token")
+      : auto.how === "page" ? "here.how_page" : auto.how === "address" ? "here.how_address" : "here.how_none";
+    html += opt("", !picked, tr("here.auto"), tr(how));
+    box.innerHTML = html;
+    var hint = $("[data-computer-hint]");
+    if (hint) { hint.textContent = tr("here.guess_hint"); hint.hidden = !hc.guess; }
+  }
+  function wireComputer() {
+    var btn = $("#computer-btn"), dlg = $("#computer-dialog");
+    if (!btn || !dlg) return;
+    btn.addEventListener("click", function () {
+      computerDialogTexts();
+      if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+      var on = dlg.querySelector("input:checked") || dlg.querySelector("input");
+      if (on) on.focus();
+    });
+    // 하나를 고르면 기억하고 닫은 뒤 다시 그린다. 「자동」은 기억을 지운다. 다른 탭은 저장소 이벤트로 따라온다
+    dlg.addEventListener("change", function (ev) {
+      var t = ev.target;
+      if (!t || t.name !== "computer") return;
+      lsSet("rcm.computer", t.value || null);
+      dlg.close();
+      render();
+    });
+    dlg.addEventListener("close", function () { try { btn.focus({ preventScroll: true }); } catch (e) { btn.focus(); } });
+    var close = $("[data-computer-close]");
+    if (close) close.addEventListener("click", function () { dlg.close(); });
+  }
+
   // ── 토큰 (항목 4 · 29) ──
   function tokenRejected() {
-    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; lsSet("rcm.token", null);
+    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+    dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
     if (state.view === "nearby") enterNearby();
@@ -4575,7 +5063,7 @@
       if (!r.ok) throw new Error("http " + r.status);
       return r.json();
     }).then(function (me) {
-      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; lsSet("rcm.token", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
@@ -4584,7 +5072,13 @@
       state.token = tok; state.tokenBad = false;
       if (status) status.textContent = tr("token.kept");
       return null;
-    }).then(function (ok) { renderTokenButton(); if (ok !== false) fetchStatus(); storeAuthChanged(); return ok; });
+    }).then(function (ok) {
+      // 검증하지 못한 토큰(거절 · 네트워크 오류)의 컴퓨터는 이름표에 쓰지 않는다 — 버리고 다시 묻는다(M12 §4.1.2 b)
+      if (ok !== true) dropTokenAnswer();
+      refreshComputer();
+      renderTokenButton(); if (ok !== false) fetchStatus(); else render();   // 거절됐으면 상태를 다시 받지 않으니 지금 문서로 다시 그린다
+      storeAuthChanged(); return ok;
+    });
   }
   function renderTokenButton() {
     var b = $("#tok-btn");
@@ -4609,16 +5103,24 @@
     });
     $("[data-tok-cancel]").addEventListener("click", function () { dlg.close(); });
     $("[data-tok-forget]").addEventListener("click", function () {
-      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; lsSet("rcm.token", null); renderTokenButton(); render(); storeAuthChanged(); dlg.close();
+      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+      dropTokenAnswer(); refreshComputer(true);
+      renderTokenButton(); render(); storeAuthChanged(); dlg.close();
     });
     dlg.querySelector("form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       var tok = input.value.trim();
       if (!tok) return;
+      lsSet("rcm.token_via", null);   // 사람이 친 토큰은 설치 링크의 증거가 아니다
       verifyToken(tok).then(function (ok) { if (ok) dlg.close(); });
     });
     window.addEventListener("storage", function (ev) {
-      if (ev.key === "rcm.token") { state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false; if (state.token) verifyToken(state.token, true); else { renderTokenButton(); render(); storeAuthChanged(); } }
+      if (ev.key === "rcm.token") {
+        state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false;
+        if (state.token) verifyToken(state.token, true);
+        else { dropTokenAnswer(); refreshComputer(true); renderTokenButton(); render(); storeAuthChanged(); }
+      }
+      if (ev.key === "rcm.computer") render();   // 다른 탭에서 컴퓨터를 바꾸면 이 탭도 따라온다
       if (ev.key === "rcm.expanded") { state.expanded = {}; loadExpanded(); renderQueue(); }
       if (ev.key === "rcm.place_all") { state.placeAll = {}; loadPlaceAll(); renderQueue(); }
       // 다른 탭에서 언어를 바꾸면 이 탭도 따라온다
@@ -4763,59 +5265,88 @@
    * 기억을 쓰므로 둘이 갈라질 수 없다. 같은 표본을 다시 먹여도 결과가 같아(고정점) 한 렌더에서
    * 몇 번을 불러도 안전하다.
    */
-  function pressureOf(host) {
-    if (!host) return hostPressure(host);
-    var key = host.name || "";
-    var hp = hostPressure(host, state.hostVerdicts[key]);
-    state.hostVerdicts[key] = hp.verdict;
-    return hp;
-  }
+  function pressureOf(host) { return pressureMemo(state.hostVerdicts, host); }   // 열쇠는 `source:name`(M12, F20)
   function jl(id, text) { return '<button type="button" class="jlink" data-goto="' + id + '">' + esc(text) + "</button>"; }
+  function stuckLineHtml(l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + jl(l.jobId, "#" + l.jobId) + ' <span class="warn">' + esc(l.text) + "</span></span>"; }
+  /** 「다른 컴퓨터 N건」 — 누르면 다른 컴퓨터의 줄이 펼쳐진다(펼침은 이 페이지에만 산다). */
+  function otherComputersHtml(nm, label) {
+    var h = '<span class="sl"><button type="button" class="jlink other-btn" data-other-computers aria-expanded="' + (state.showOthers ? "true" : "false") + '">' + esc(label) + "</button></span>";
+    if (state.showOthers) h += (nm.otherLines || []).map(stuckLineHtml).join("");
+    return h;
+  }
+  // ── 렌더: 이 컴퓨터 고르기 줄 (M12 §4.1) ──
+  function renderHere() {
+    var line = $("[data-here-line]");
+    if (!line) return;
+    var multi = multiMachine(state.status);
+    line.hidden = !multi;
+    if (!multi) return;
+    var m = hereLine(state.status, currentComputer(), L());
+    var b = $("[data-here-basis]");
+    if (b.textContent !== m.basis) b.textContent = m.basis;
+    b.title = m.full;
+    line.setAttribute("data-here-how", m.how);
+    line.setAttribute("data-here-guess", m.guess);
+    line.setAttribute("data-here-token-guess", m.tokenGuess);
+  }
   function renderSummary() {
     var st = state.status;
     var p = pool0(st);
     var lost = state.conn.mode === "lost";
+    // 요약이 따르는 컴퓨터(M12). 원격 워커가 없는 서버는 오늘 그대로다 — 이름표 · 합집합 · 접힘이 모두 꺼진다
+    var multi = multiMachine(st);
+    var hc = currentComputer();
     // 23
-    var yj = yourJobs(st, state.me, L());
+    var yj = hereYours(st, state.me, hc, L());
     var y;
     if (yj.kind === "no_token") y = '<span class="muted">' + esc(tr("summary.add_token")) + "</span>";
     else if (yj.kind === "unknown") y = '<span class="muted">' + esc(tr("summary.queue_unknown")) + "</span>";
     else if (yj.kind === "none") y = '<span class="muted">' + esc(tr("summary.no_jobs")) + "</span>";
     // 잡마다 한 줄(말줄임 · 전문은 title) — 글 길이가 요약 띠의 높이를 바꾸면 그 아래 큐가 통째로 움직인다
-    else y = yj.lines.map(function (l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + jl(l.jobId, "#" + l.jobId) + " " + esc(l.text) + "</span>"; }).join("") + (yj.more ? '<span class="sl muted">' + esc(tr("summary.and_more", { n: yj.more })) + "</span>" : "");
+    else y = yj.lines.map(function (l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + jl(l.jobId, "#" + l.jobId) + " " + esc(l.text) + (l.tagText ? ' <span class="muted">' + esc(l.tagText) + "</span>" : "") + "</span>"; }).join("") + (yj.more ? '<span class="sl muted">' + esc(tr("summary.and_more", { n: yj.more })) + "</span>" : "");
+    // 토큰이 없어도 컴퓨터를 알면 이 컴퓨터의 일만 보인다 — 토큰을 넣으면 내가 낸 작업도 본다는 꼬리(새 버튼은 없다)
+    if (yj.addToken) y += '<span class="sl muted">' + esc(tr("here.add_token")) + "</span>";
     $("[data-yours]").innerHTML = (lost ? '<span class="muted">' + esc(tr("summary.last_known")) + "</span>" : "") + y;
     // 24
-    var nm = notMoving(st, state.me, L());
+    var nm = hereNeedsLook(notMoving(st, state.me, L()), st, hc, state.me);
     var s;
     if (nm.kind === "unknown") s = '<span class="muted">' + esc(tr(nm.why === "scheduled" ? "summary.scheduled_unknown" : nm.why === "holds" ? "summary.holds_unknown" : "summary.queue_unknown")) + "</span>";
     else if (nm.kind === "ok") s = lost
       ? '<span class="muted">' + esc(tr("summary.last_known") + tr("summary.nothing_stuck")) + "</span>"
       : '<span class="ok">' + esc(tr("summary.nothing_stuck")) + "</span>";
+    else if (nm.kind === "clear_here") s = otherComputersHtml(nm, tr("here.clear_here", { n: nm.others }));
     else {
       // 세 줄까지 그리고, 넘치면 「그 밖에 N개 더」 — 「그 밖에 없음」은 다 그렸을 때만(stuckBand)
       var band = stuckBand(nm, L());
-      s = band.lines.map(function (l) { return '<span class="sl" data-cut="sl" title="#' + l.jobId + " " + esc(l.text) + '">' + jl(l.jobId, "#" + l.jobId) + ' <span class="warn">' + esc(l.text) + "</span></span>"; }).join("")
+      s = band.lines.map(function (l) { return stuckLineHtml(l); }).join("")
         // 꼬리는 한 줄이다 — 「N개 더」와 「모름」이 함께여도 띠 높이를 한 줄만 쓴다
-        + '<span class="sl muted">' + esc(band.tail.join(" · ")) + "</span>";
+        + '<span class="sl muted">' + esc(band.tail.join(" · ")) + "</span>"
+        + (nm.others ? otherComputersHtml(nm, tr("here.other", { n: nm.others })) : "");
     }
     $("[data-stuck]").innerHTML = (lost && nm.kind === "list" ? '<span class="muted">' + esc(tr("summary.last_known")) + "</span><br>" : "") + s;
     // 25
-    var host = p && Array.isArray(p.hosts) ? p.hosts[0] : null;
+    var hs = hereSample(st, multi ? hc : { key: null });
+    var host = hs.host;
     var hp = pressureOf(host);
     var lab = $("[data-host-lab]");
+    // 숫자의 주인 — 다중 머신에서만 이름표를 단다. 1초 틱이 같은 글을 다시 만들 수 있게 속성에 둔다(F38)
+    var owner = multi ? hostOwnerText(hs, L()) : null;
+    if (owner) { lab.setAttribute("data-owner", owner); lab.title = owner; } else { lab.removeAttribute("data-owner"); lab.removeAttribute("title"); }
     var h;
     lab.removeAttribute("data-tick");
-    if (p && p.hosts === null) {
+    if (hs.state === "unavailable") {
+      var hp0 = hs.pool || p;
       h = '<span class="bad">' + esc(tr("summary.host_unavailable")) + "</span>"
         // 오류 문구는 띄어쓰기 없이 길 수 있다 — 한 줄로 말줄임하고 전문은 title 로(영역 A·B 합침)
-        + (p.hosts_error ? ' <span class="muted herr" data-cut="herr" title="' + esc(errorText(p.hosts_error, p.hosts_error_code)) + '">'
-          + esc(truncate(errorText(p.hosts_error, p.hosts_error_code), 60)) + "</span>" : "");
-      lab.textContent = tr("summary.host");
-    } else if (hp.verdict === "no_sample") { h = '<span class="muted">' + esc(tr("summary.host_no_sample")) + "</span>"; lab.textContent = tr("summary.host"); }
+        + (hp0 && hp0.hosts_error ? ' <span class="muted herr" data-cut="herr" title="' + esc(errorText(hp0.hosts_error, hp0.hosts_error_code)) + '">'
+          + esc(truncate(errorText(hp0.hosts_error, hp0.hosts_error_code), 60)) + "</span>" : "");
+      lab.textContent = hostLabText(null, owner, L());
+    } else if (hs.state === "down") { h = '<span class="muted">' + esc(tr("here.host_down")) + "</span>"; lab.textContent = hostLabText(null, owner, L()); }
+    else if (hp.verdict === "no_sample") { h = '<span class="muted">' + esc(tr("summary.host_no_sample")) + "</span>"; lab.textContent = hostLabText(null, owner, L()); }
     else {
       var age = secondsSince(host.sampled_at, now());
       var stale = host.stale || (isNum(age) && isNum(host.interval_seconds) && age > 3 * host.interval_seconds);
-      lab.textContent = tr("summary.host_sampled", { age: fmtAgo(age, L()) });
+      lab.textContent = hostLabText(fmtAgo(age, L()), owner, L());
       // 표본은 대개 온 지 1초일 때 그려진다. 1초 틱이 세지 않으면 늘 「1s 전」이라 멈춘 것처럼 보인다
       lab.setAttribute("data-tick", "pressure");
       lab.setAttribute("data-from", host.sampled_at || "");
@@ -5725,7 +6256,7 @@
       // 1초마다 다시 쓰는 자리 — 렌더 시점이 아니라 **지금** 언어를 읽는다
       else if (kind === "waiting") el.textContent = tr("elapsed.waiting", { dur: fmtDuration(s) });
       else if (kind === "age") el.textContent = tr("host.sampled", { age: fmtAgo(s, L()) });
-      else if (kind === "pressure") el.textContent = tr("summary.host_sampled", { age: fmtAgo(s, L()) });
+      else if (kind === "pressure") el.textContent = hostLabText(fmtAgo(s, L()), el.getAttribute("data-owner"), L());   // mutcheck: here-host-label-tick-drops-owner
       else if (kind === "updated") el.textContent = tr("store.updated", { age: fmtAgo(s, L()) });
       else if (kind === "saved") { el.textContent = tr("version.edit.save.saved", { age: fmtCoarse(s) }); el.title = el.textContent; }
     });
@@ -5766,7 +6297,7 @@
     if (el.id) return "#" + el.id;
     var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
       "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel",
-      "data-device-remove"];
+      "data-device-remove", "data-other-computers"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -5794,7 +6325,8 @@
   }
   function render() {
     if (!state.status) { renderHeaderConn(); return; }
-    withFocus(function () { renderHeader(); renderSummary(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
+    if (state.bootGate) return;   // 첫 `/api/here` 답(또는 시한)이 오기 전에는 그리지 않는다 — 「모름」이 먼저 보였다 바뀌지 않게(M12 §4.1.2)
+    withFocus(function () { renderHeader(); renderHere(); renderSummary(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
     renderNav();  // 보관함 링크는 상태의 `shelf_storage` 를 따른다(M5p)
   }
 
@@ -6155,8 +6687,9 @@
       if (rv && !rv.hidden && !rv.contains(ev.target) && !cutEl && !revBtn) closeReveal(false);
       if (cutEl) { openCutReveal(cutEl); return; }
       if (revBtn) { openReveal(revBtn, revBtn.getAttribute("data-reveal")); return; }
-      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete]");
+      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers]");
       if (!t) return;
+      if (t.hasAttribute("data-other-computers")) { state.showOthers = !state.showOthers; withFocus(renderSummary); return; }
       if (t.hasAttribute("data-shelf-delete")) { deleteShelfItem(parseInt(t.getAttribute("data-shelf-delete"), 10), t); return; }
       if (t.hasAttribute("data-place-more")) {
         var pid = parseInt(t.getAttribute("data-place-more"), 10);
@@ -9103,6 +9636,9 @@
   }
 
   function applyHash() {
+    // 이미 연 페이지에 붙여 넣은 설치 링크 — 답을 기다리지 않는다(`replaceState` 는 `hashchange` 를 부르지 않는다)
+    var ticket = adoptHashToken("#/token/");
+    if (ticket) applyLoginTicket(ticket);
     var route = parseRoute(location.hash);
     if (route.view === "store") { closeDrawer(true); enterStore(route.repo, route); return; }
     if (route.view === "nearby") { closeDrawer(true); enterNearby(); return; }
@@ -9125,10 +9661,22 @@
     loadExpanded();
     loadPlaceAll();
     lsSet("rcm.collapsed", null);   // 뜻이 뒤집힌 옛 키 — 남겨 두면 영영 남는다
+    // 설치 링크의 조각은 받자마자 주소창에서 지운다 — 값은 로그인 표이고 토큰이 아니다(M12 §4.1.4)
+    var linkValue = adoptHashToken("#/token/");
     state.token = lsGet("rcm.token");
-    wireTokenDialog(); wireClicks(); wireLang(); wireHostDetails(); wireMachines(); wireStore(); wireNearby(); wireBand(); renderTokenButton();
-    var first = (state.token ? verifyToken(state.token, true) : Promise.resolve()).then(function () { return fetchStatus(); });
+    wireTokenDialog(); wireComputer(); wireClicks(); wireLang(); wireHostDetails(); wireMachines(); wireStore(); wireNearby(); wireBand(); renderTokenButton();
+    // 차례(§4.1.2): ① 저장된 토큰으로 컴퓨터를 묻는다 ② 옛 토큰을 확인한다(옛 이름을 알아야 알림을 띄울 수 있다)
+    // ③ 「값 → 토큰」 갈래를 기다린다 ④ 저장된 토큰을 다시 읽어 그 토큰의 답을 기다린다(시한 `HERE_WAIT_MS`)
+    // ⑤ 상태를 받고 첫 렌더. `bootGate` 가 첫 렌더 전의 그림을 막는다 — 「모름」이 먼저 보였다 바뀌지 않게
+    refreshComputer();
+    var first = (state.token ? verifyToken(state.token, true) : Promise.resolve())
+      .then(function () { return linkValue ? applyLoginTicket(linkValue) : null; })
+      .then(function () {
+        state.token = lsGet("rcm.token");
+        return Promise.all([refreshComputer(), fetchStatus()]);
+      });
     first.then(function () {
+      state.bootGate = false;
       state.tz = state.status && state.status.display_timezone ? state.status.display_timezone : null;
       render(); startPolling();
       // 탭은 `/api/repos` 가 릴리스 프로파일을 하나라도 주는 서버에만 있다 — 404 면 큐 화면 그대로

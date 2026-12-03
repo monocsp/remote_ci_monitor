@@ -22,7 +22,7 @@ function sample(name, source, cpu, extra) {
   return Object.assign({
     name: name, source: source, sampled_at: SAMPLE_AT, age_seconds: 1, stale: false, interval_seconds: 5,
     os: "linux", cores: 8, load: [1, 1, 1], cpu: { busy: cpu }, memory: { total_bytes: 100, used_bytes: 10 },
-    gpu: null, disk: null,
+    gpu: { util_pct: 5 }, disk: { used_bytes: 10, total_bytes: 100, free_bytes: 100 * 1024 ** 3 },
   }, extra || {});
 }
 function lane(worker, laneNo, state, extra) {
@@ -205,7 +205,7 @@ test("WB13 with only other computers' trouble the positive sentence is not used"
   const two = fn("hereNeedsLook")(rcm.notMoving(mixed, null, "ko"), mixed, here(mixed, "worker:build-01", undefined), null);
   assert.equal(two.kind, "list");
   assert.deepEqual(two.lines.map((l) => l.jobId), [823]);
-  assert.equal(two.others, 1);
+  assert.equal(two.others, 2);
 });
 
 test("WB14 my jobs are the token's jobs plus this computer's, each once, with a tag", () => {

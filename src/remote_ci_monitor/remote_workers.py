@@ -449,6 +449,11 @@ class RemoteWorkersMixin:
         # M5t-c(T6): 워커 이름마다 마지막으로 등록한 주소 — 다른 주소의 재등록을 서버 로그에 남긴다.
         # 메모리에만 둔다(재시작하면 첫 등록은 비교할 것이 없다). 사전 접근은 `_remote_lock` 아래
         self._register_addrs: dict[str, str] = {}
+        # M12: 워커 이름마다 **마지막으로 소식을 들은** 주소 — 등록과 heartbeat 가 성공할 때마다
+        # 적는다. 화면의 「이 브라우저는 어느 컴퓨터인가」 추정이 읽는다(`/api/here`). 메모리에만
+        # 둔다(재시작하면 비고 다음 heartbeat 로 찬다). `_register_addrs` 와 뜻이 다르다 — 그
+        # 로그는 「다른 주소의 재등록」이라서 섞지 않는다
+        self._heard_addrs: dict[str, str] = {}
         # 마지막으로 적은 `pools_without_workers` 의 읽기 실패 — 같은 까닭을 health 마다 적지 않는다
         self._pools_error: tuple[str, str] | None = None
         # 마지막으로 적은 워커 표의 읽기 실패(`_workers`)
@@ -944,6 +949,23 @@ class RemoteWorkersMixin:
                 f"worker {name} registered from {addr} — its previous registration came from "
                 f"{before}"
             )
+
+    def note_heard_addr(self, name: str, addr: str | None) -> None:
+        """그 워커의 소식이 이 주소에서 왔다(등록 · heartbeat 가 성공했다). 주소는 읽을 때와 같은
+        꼴(`normalize_addr`)로 바꿔 적는다 — 풀리지 않는 값은 적지 않는다. 응답 · 로그 · DB 어디에도
+        싣지 않는다(M12 결정 675)."""
+        from remote_ci_monitor.core.computer import normalize_addr
+
+        ip = normalize_addr(addr)
+        if ip is None:
+            return
+        with self._remote_lock:
+            self._heard_addrs[name] = ip
+
+    def heard_addrs(self) -> dict[str, str]:
+        """워커 이름 → 마지막으로 소식을 들은 주소의 복사본."""
+        with self._remote_lock:
+            return dict(self._heard_addrs)
 
     def _live_replaced(self, fenced: list[str], listed: set[str]) -> int | None:
         """이 등록이 펜싱한 다른 세션 가운데 살아 있던 것으로 보이는 수(P6 GAP8, 명세 §9). 워커가

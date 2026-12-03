@@ -85,6 +85,7 @@ from remote_ci_monitor.core import admission, jobenv, outcome
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core.capability import LOCAL_WORKER
+from remote_ci_monitor.core.computer import computer_by_addr, computer_of, same_computer
 from remote_ci_monitor.core.failures import failures_json
 from remote_ci_monitor.core.gitref import validate_ref
 from remote_ci_monitor.core.inputs import InputError, duration_key, validate_inputs
@@ -278,6 +279,7 @@ MAX_DRAIN_BODY = 1024 * 1024  # 답하기 전에 삼켜 줄 요청 본문의 상
 UPLOAD_CHUNK = 64 * 1024
 REQUEST_TIMEOUT = 10
 UPLOAD_TIMEOUT = 60
+HERE_OWN_IPS_SECONDS = 60  # `/api/here` 가 서버 자신의 주소를 다시 읽는 간격(M12)
 DEFAULT_TAIL = 5
 MAX_TAIL = 50
 JANITOR_SECONDS = 5.0
@@ -591,6 +593,10 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         self._pair_windows = PairWindows()
         self._pair_challenges = ChallengeLedger()
         self.pair_ips_fn: Callable[[], list[str]] = local_ipv4s  # 화면 URL 후보(시험이 바꾼다)
+        # M12: `/api/here` 가 읽는 서버 자신의 주소 — 요청마다 이름을 풀지 않고 60초 캐시한다
+        # (`ViewerLog._own` 과 같은 규칙). (읽은 단조 시각, 주소 목록)
+        self._here_ips: tuple[float, list[str]] | None = None
+        self._here_ips_lock = threading.Lock()
         # 근처 기기(M5w §4.4) — 목록 · 조회자 · knock 속도 상한 · 검색은 메모리에만 둔다(결정 410).
         # 검색 함수는 시험이 가짜 소켓으로 바꾼다(진짜 망에 `_rcm-knock._tcp` 를 묻지 않게)
         self.nearby = NearbyList()
@@ -3849,6 +3855,52 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
             return None, error
         return tuple(hosts), None
 
+    def _own_ips(self) -> list[str]:
+        """서버 자신의 비루프백 주소들 — 60초마다 다시 읽는다(요청마다 이름을 풀지 않는다)."""
+        mono = self.mono_fn()
+        with self._here_ips_lock:
+            cached = self._here_ips
+        if cached is not None and mono - cached[0] < HERE_OWN_IPS_SECONDS:
+            return cached[1]
+        try:
+            ips = [str(x) for x in self.pair_ips_fn()]
+        except Exception:  # noqa: BLE001 — 자기 주소를 못 읽어도 답은 이어 간다(주소 길만 빈다)
+            ips = cached[1] if cached is not None else []
+        with self._here_ips_lock:
+            self._here_ips = (mono, ips)
+        return ips
+
+    def here_answer(self, token: TokenInfo | None, addr: str) -> dict[str, Any]:
+        """`GET /api/here` 의 본문(M12 §4.1.1) — 이 브라우저는 어느 컴퓨터인가.
+
+        토큰 길이 답하면 `how: "token"` 이다. 이때 요청 주소 길도 같은 컴퓨터를 가리켜야 `guess`
+        가 거짓이다(휴대폰에 붙여 넣은 토큰이 「확실」로 보이지 않게). 토큰 길이 답하지 못하면
+        주소 길이다 — 늘 추정이다. 둘 다 없으면 null 답. 요청 주소 · 워커 주소 · 다른 토큰의
+        정보는 싣지 않는다."""
+        now = self.now_fn()
+        rows = self._workers()
+        worker_hosts = {w.name: self.host_of(w.name) for w in rows}
+        alive = {w.name for w in rows if self.worker_alive(w, now)}
+        local_key = self.local_host_key()
+        local_label = pair_core.clean_pair_label(
+            socket.gethostname().split(".", 1)[0][: pair_core.PAIR_HOST_NAME_MAX]
+        )
+        by_addr = computer_by_addr(
+            addr, self.heard_addrs(), self._own_ips(), worker_hosts, local_key, local_label, alive
+        )
+        by_token = (
+            computer_of(token, self.store.list_tokens(), worker_hosts, local_label, local_key)
+            if token is not None
+            else None
+        )
+        if by_token is not None:
+            # mutcheck: here-token-trusted-without-address
+            guess = not same_computer(by_token, by_addr)
+            return {"computer": by_token, "how": "token", "guess": guess}
+        if by_addr is not None:
+            return {"computer": by_addr, "how": "address", "guess": True}
+        return {"computer": None, "how": None, "guess": False}
+
     def status(self, token: TokenInfo | None, host: str | None = None) -> dict[str, Any]:
         now = self.now_fn()
         snap = self._snapshot()
@@ -6209,6 +6261,19 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             t = self._require_read_token()
             self._send_json(200, {"name": t.name, "admin": t.admin, "kind": t.kind})
             return
+        if path == "/api/here":
+            # M12 — 이 브라우저는 어느 컴퓨터인가. 읽기 규칙은 `/api/status` 와 같고 워커 토큰도
+            # 받는다(whoami 처럼). 실패해도 200 + null 답이다 — 화면만 부르고, 화면은 「모름」으로
+            # 그린다. 로그에는 경로 · 토큰 · 주소를 적지 않는다
+            self._only(method, "GET")
+            self._read_only_ok()
+            try:  # mutcheck: here-route-error-propagates
+                doc = self.app.here_answer(self._read_token(), str(self.client_address[0]))
+            except Exception as e:  # noqa: BLE001
+                self.app.log(f"api/here: could not build the answer ({type(e).__name__})")
+                doc = {"computer": None, "how": None, "guess": False}
+            self._send_json(200, doc)
+            return
         if path == "/api/status":
             self._only(method, "GET")
             self._read_only_ok()
@@ -6675,6 +6740,7 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 answer = self.app.worker_register(t, body)
                 # 다른 주소의 재등록을 서버 로그에(M5t-c T6) — 성공한 등록만
                 self.app.note_register_addr(t.name, str(self.client_address[0]))
+                self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
                 self._send_json(200, answer)
             elif what == "capabilities":
                 self._send_json(200, self.app.worker_capabilities(t, body))
@@ -6692,7 +6758,9 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 else:
                     self._send_json(200, out)
             else:
-                self._send_json(200, self.app.worker_heartbeat(t, body))
+                answer = self.app.worker_heartbeat(t, body)
+                self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
+                self._send_json(200, answer)
             return
         m = _WORKER_JOB_RE.match(path)
         if not m:

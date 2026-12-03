@@ -138,6 +138,23 @@ button:focus-visible, [tabindex]:focus-visible, summary:focus-visible, input:foc
 .sum .v .warn { color: var(--warn); }
 .sum .v .bad { color: var(--bad); }
 .sum .v .muted { color: var(--muted); font-size: 14px; }
+/* ── 이 컴퓨터 고르기 줄(M12 §4.1) — 요약 격자의 첫 줄 전체. 모르면 사실만 말한다 ── */
+.here-line { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; font: 12.5px var(--sans); color: var(--muted); }
+.here-line[hidden], .here-actions[hidden] { display: none; }
+.here-basis { min-width: 0; overflow-wrap: anywhere; }
+.here-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+#computer-btn, .sum .v button.other-btn { touch-action: manipulation; }
+.sum .v button.other-btn { font: 500 14px var(--sans); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-align: left; }
+.cd-list { display: grid; gap: 8px; }
+.dlg .cd-opt { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; overflow-wrap: anywhere; touch-action: manipulation; }
+.dlg .cd-opt input { width: auto; flex: none; margin: 0; }
+.cd-meta { color: var(--muted); font-size: 12.5px; }
+/* 손가락이나 좁은 창에서는 새 조작의 표적을 44×44 로 키운다(이웃과의 간격은 8px) */
+@media (pointer: coarse), (max-width: 720px) {
+  #computer-btn, .sum .v button.other-btn { min-width: 44px; min-height: 44px; }
+  .dlg .cd-opt { min-height: 44px; }
+  .dlg .cd-opt input { width: 20px; height: 20px; }
+}
 .sum .v button.jlink { font-family: var(--mono); font-size: 0.9em; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; }
 
 /* ── 섹션 ── */

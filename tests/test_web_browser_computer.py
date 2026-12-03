@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,15 @@ import pytest
 from test_server import Server
 from test_server_m1 import status_until
 from test_web_browser import Chrome, FreshStubSampler, pytestmark  # noqa: F401
+
+#: 루프백이 아닌 화면 주소 — Chrome 이 이 이름을 127.0.0.1 로 풀게 한다. `127.0.0.1` 로 열면 「화면 주소가
+#: 루프백」 길이 먼저 컴퓨터를 정해 버려 다른 길을 볼 수 없다
+PAGE_HOST = "rcm-host.test"
+
+
+class HostChrome(Chrome):
+    FLAGS = (*Chrome.FLAGS, f"--host-resolver-rules=MAP {PAGE_HOST} 127.0.0.1")
+
 
 ROOT = Path(__file__).resolve().parent
 BASE = json.loads((ROOT / "web" / "fixtures" / "status-main.json").read_text(encoding="utf-8"))
@@ -230,6 +240,7 @@ def load(
     storage: dict[str, Any] | None = None,
     query: str = "?poll=1&lang=ko",
     freeze: int | None = None,
+    host: str = PAGE_HOST,
     **extra: Any,
 ) -> None:
     """가짜 층을 심고 페이지를 연다. `stub` 은 `window.__stub` 의 처음 값, `storage` 는 처음 한 번
@@ -251,7 +262,7 @@ def load(
     # 같은 주소에 조각만 다르면 문서가 다시 열리지 않는다 — 빈 문서를 거쳐 새로 연다
     c.call("Page.navigate", {"url": "about:blank"})
     wait(c, "location.href === 'about:blank'")
-    c.open(f"http://127.0.0.1:{srv.port}/{query}", ready_js=READY)
+    c.open(f"http://{host}:{srv.port}/{query}", ready_js=READY)
     c.frames(2)
 
 
@@ -302,6 +313,20 @@ def srv(tmp_path):
         s.close()
 
 
+def same_dom(got: dict[str, Any], want: dict[str, Any]) -> bool:
+    """찍은 DOM 과 같은가. `data-tick` · `data-from` 의 속성 순서는 다시 그린 횟수에 따라 갈리는 우연이라
+    (렌더마다 `data-tick` 을 지우고 다시 단다) 같은 순서로 맞춘 뒤 비교한다."""
+
+    def norm(v: Any) -> Any:
+        if isinstance(v, str):
+            return re.sub(r'(data-tick="pressure") (data-from="[^"]*")', r"\2 \1", v)
+        if isinstance(v, list):
+            return [norm(x) for x in v]
+        return v
+
+    return {k: norm(v) for k, v in got.items()} == {k: norm(v) for k, v in want.items()}
+
+
 GRAB_JS = """(() => ({
   header: document.querySelector('#hdr').outerHTML,
   sums: [...document.querySelectorAll('.sum')].map((e) => e.outerHTML),
@@ -318,7 +343,7 @@ def test_wb29_a_single_machine_server_draws_exactly_what_it_drew_before(tmp_path
     st["pools"][0]["hosts"][0]["name"] = "main-01"
     grabbed: dict[str, Any] = {}
     flags: dict[str, Any] = {}
-    with Chrome(tmp_path / "chrome-wb29", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb29", window="1240,1400") as c:
         for label, storage in (("unknown", {}), ("picked", {"rcm.computer": "main:main-01"})):
             load(
                 c, srv, {"status": st}, storage={"rcm.token": "tok-alice", **storage}, freeze=GEN_MS
@@ -343,13 +368,13 @@ def test_wb29_a_single_machine_server_draws_exactly_what_it_drew_before(tmp_path
         )
         assert got["owner"] is False, label
     want = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert grabbed["unknown"] == want
-    assert grabbed["picked"] == want
+    assert same_dom(grabbed["unknown"], want)
+    assert same_dom(grabbed["picked"], want)
 
 
 def test_wb1_wb2_wb3_the_summary_follows_the_picked_computer(tmp_path, srv):
     st = multi_doc()
-    with Chrome(tmp_path / "chrome-wb1", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb1", window="1240,1400") as c:
         load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
         # WB3 — 컴퓨터를 모른다: 서버 숫자에 주인 이름표, 고르기 줄은 사실만 말한다
         assert text(c, "[data-here-basis]") == UNKNOWN_KO
@@ -403,15 +428,12 @@ def test_wb1_the_real_servers_heartbeat_sample_is_what_the_picked_worker_shows(t
             lambda d: any(h["source"] == "worker" for h in (d["pools"][0]["hosts"] or [])),
             timeout=5.0,
         )
-        with Chrome(tmp_path / "chrome-wb1-real", window="1240,1400") as c:
+        with HostChrome(tmp_path / "chrome-wb1-real", window="1240,1400") as c:
             url = f"http://127.0.0.1:{srv.port}/?poll=1&lang=ko"
-            ready = "document.querySelector('[data-host-lab]').textContent.length > 2"
-            c.open(url, ready_js=ready)
+            lab = "document.querySelector('[data-host-lab]')"
+            c.open(url, ready_js=f"!!{lab} && {lab}.textContent.length > 2")
             c.eval("localStorage.setItem('rcm.computer', 'worker:build-02')")
-            c.open(
-                url,
-                ready_js="document.querySelector('[data-host-lab]').textContent.includes('build-02')",
-            )
+            c.open(url, ready_js=f"!!{lab} && {lab}.textContent.includes('build-02')")
             assert "CPU 90%" in text(c, "[data-pressure]")
             assert c.page_errors() == []
     finally:
@@ -425,14 +447,16 @@ def test_wb12_two_browsers_each_show_only_their_own_computer(tmp_path, srv):
         ("a", "main:main-01", "main-01", "build-01"),
         ("b", "worker:build-01", "build-01", "main-01"),
     ):
-        with Chrome(tmp_path / f"chrome-wb12-{who}", window="1240,1400") as c:
+        with HostChrome(tmp_path / f"chrome-wb12-{who}", window="1240,1400") as c:
             load(c, srv, {"status": st}, storage={"rcm.computer": picked})
             for n in range(5):
                 doc = copy.deepcopy(st)
                 doc["pools"][0]["hosts"][0]["cpu"]["busy"] = 10 + n
                 doc["pools"][0]["hosts"][1]["cpu"]["busy"] = 90 - n
                 refetch(c, doc)
-            seen[who] = (c.eval("window.__stub.seenLab"), own, other)
+            # 첫 렌더 전의 정적 글(「호스트 부하」)은 이름표가 아니다 — 그 뒤의 모든 글이 자기 컴퓨터의 것이어야 한다
+            labels = [t for t in c.eval("window.__stub.seenLab") if t != "호스트 부하"]
+            seen[who] = (labels, own, other)
             assert c.page_errors() == []
     for who, (labels, own, other) in seen.items():
         assert labels and all(own in t for t in labels), (who, labels)
@@ -441,7 +465,7 @@ def test_wb12_two_browsers_each_show_only_their_own_computer(tmp_path, srv):
 
 def test_wb35_wb41_the_dialog_picks_clears_and_follows_language_and_other_tabs(tmp_path, srv):
     st = multi_doc()
-    with Chrome(tmp_path / "chrome-wb35", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb35", window="1240,1400") as c:
         load(c, srv, {"status": st}, storage={"rcm.token": "tok-alice"})
         c.eval("document.querySelector('#computer-btn').click()")
         assert c.eval("document.querySelector('#computer-dialog').open") is True
@@ -486,7 +510,7 @@ def test_wb35_wb41_the_dialog_picks_clears_and_follows_language_and_other_tabs(t
 
 def test_wb38_nothing_secret_reaches_the_address_bar_or_the_page(tmp_path, srv):
     st = multi_doc()
-    with Chrome(tmp_path / "chrome-wb38", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb38", window="1240,1400") as c:
         load(
             c,
             srv,
@@ -532,7 +556,7 @@ def test_wb39_the_new_controls_are_big_enough_on_a_phone_and_with_touch(tmp_path
       out.otherTouch = other ? getComputedStyle(other).touchAction : null;
       out.opts = [...document.querySelectorAll('#computer-dialog label')].map(box);
       return out; })()"""
-    with Chrome(tmp_path / "chrome-wb39", window="500,900") as c:
+    with HostChrome(tmp_path / "chrome-wb39", window="500,900") as c:
         for mode in ("phone", "touch"):
             if mode == "phone":
                 c.viewport(390, 844, mobile=True)
@@ -564,7 +588,7 @@ def test_wb39_the_new_controls_are_big_enough_on_a_phone_and_with_touch(tmp_path
             )
             wait(c, "!document.querySelector('#computer-dialog').open")
             assert c.eval("localStorage.getItem('rcm.computer')") == "worker:build-01"
-            assert c.eval("document.activeElement && document.activeElement.id") == "computer-btn"
+            wait(c, "document.activeElement && document.activeElement.id === 'computer-btn'")
         c.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         assert c.page_errors() == []
 
@@ -604,7 +628,7 @@ def test_wb13_wb37_wb44_the_summary_cells_follow_the_computer(tmp_path, srv):
     unreadable = multi_doc()
     unreadable["pools"][0]["queue"] = None
     unreadable["pools"][0]["queue_error"] = "db"
-    with Chrome(tmp_path / "chrome-wb13", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb13", window="1240,1400") as c:
         # WB13 — 다른 컴퓨터의 일만 있다
         load(c, srv, {"status": st}, storage={"rcm.computer": "worker:build-01"})
         stuck = text(c, "[data-stuck]")
@@ -655,7 +679,7 @@ def test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_i
     st = multi_doc()
     st["server"]["workers"].append(lane(long_name, 1, "idle"))
     st["pools"][0]["hosts"].append(sample(long_name, "worker", 40, age=2))
-    with Chrome(tmp_path / "chrome-wb42", window="500,900") as c:
+    with HostChrome(tmp_path / "chrome-wb42", window="500,900") as c:
         for lang in ("en", "ko"):
             # 워커를 골랐다: 갱신을 멈추고 틱 셋 — 이름이 남고 나이가 는다
             load(
@@ -712,7 +736,7 @@ def test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_i
 def test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking(tmp_path, srv):
     st = multi_doc()
     answers = {"tok-bc": token_answer(["build-01"])}
-    with Chrome(tmp_path / "chrome-wb46", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb46", window="1240,1400") as c:
         # WB54 — 첫 답이 늦다: 첫 렌더 전에 「모릅니다」가 한 번도 나오지 않는다
         load(c, srv, {"status": st, "here": address_answer(["build-01"]), "hereDelay": 1500})
         seen = c.eval("window.__stub.seenBasis")
@@ -772,7 +796,7 @@ def test_wb48_wb58_the_answer_is_asked_again_only_when_the_workers_change(tmp_pa
     base = multi_doc(remote=False)
     with_worker = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "idle")])
     down = multi_doc(lanes=[lane(None, 1, "idle"), lane("build-01", 1, "down")])
-    with Chrome(tmp_path / "chrome-wb48", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb48", window="1240,1400") as c:
         # WB48 — 토큰 없이 연 화면에 워커가 새로 붙는다
         load(c, srv, {"status": base})
         assert c.eval("window.__stub.calls.here") == 1
@@ -823,7 +847,7 @@ def test_wb48_wb58_the_answer_is_asked_again_only_when_the_workers_change(tmp_pa
 
 def test_wb56_a_login_link_leaves_the_address_bar_and_keeps_the_stored_token(tmp_path, srv):
     st = multi_doc()
-    with Chrome(tmp_path / "chrome-wb56", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb56", window="1240,1400") as c:
         load(
             c,
             srv,
@@ -843,7 +867,7 @@ def test_wb56_a_login_link_leaves_the_address_bar_and_keeps_the_stored_token(tmp
 
 def test_wb60_the_first_render_does_not_wait_for_ever_for_the_answer(tmp_path, srv):
     st = multi_doc()
-    with Chrome(tmp_path / "chrome-wb60", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb60", window="1240,1400") as c:
         # (a) 첫 요청에 끝내 답하지 않는다: 3초(HERE_WAIT_MS) 안에는 그리지 않고, 그 뒤에는 「모름」
         started = time.monotonic()
         load(c, srv, {"status": st, "hereMode": "hang"})
@@ -911,7 +935,7 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
           guess: document.querySelector('[data-here-line]').dataset.hereGuess,
           html: document.documentElement.outerHTML, whoami: window.__stub.whoamiTokens})""")
 
-    with Chrome(tmp_path / "chrome-wb61", window="1240,1400") as c:
+    with HostChrome(tmp_path / "chrome-wb61", window="1240,1400") as c:
         # (a) 저장된 토큰이 없다 — 알림 없음
         got = case(c, stored=None, exchange="tok-T")
         assert got["token"] == "tok-T" and got["via"] == "link" and got["toasts"] == [], got
@@ -944,8 +968,12 @@ def test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once(tmp_pat
         got = case(c, stored="tok-alice", exchange="tok-alice2")
         assert got["token"] == "tok-alice2" and got["toasts"] == [], got
         # (f) 옛 토큰의 whoami 가 네트워크 오류 — 옛 이름을 모르니 다른 글
-        got = case(c, stored="tok-alice", exchange="tok-T", whoami_fail=True)
-        assert got["token"] == "tok-T", got
+        for lang, want in (
+            ("ko", "이 브라우저의 토큰을 build-01-client로 바꿨습니다"),
+            ("en", "Switched this browser's token to build-01-client"),
+        ):
+            got = case(c, stored="tok-alice", exchange="tok-T", whoami_fail=True, lang=lang)
+            assert got["token"] == "tok-T" and got["toasts"] == [want], got
         # (g) 옛 토큰의 401 이 늦게 온다 — 방금 쓴 토큰을 지우지 못한다
         got = case(c, stored="tok-alice", exchange="tok-T", whoami_delay={"tok-alice": 300})
         assert got["token"] == "tok-T" and "build-01-client" in got["btn"], got
