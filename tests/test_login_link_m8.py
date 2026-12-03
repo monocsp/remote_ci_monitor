@@ -1,0 +1,345 @@
+"""M8 PR2 — 「이 컴퓨터에서 웹 열기」 로그인 표의 서버 쪽(docs/m8-workplan.md §4.16 · IN126 ·
+IN127 · IN150 · IN155).
+
+서버는 in-process HTTP(`test_worker_api.WorkerServer`)이고 시계는 손으로 민다(진짜 sleep 도 벽시계
+시한도 없다). HTTP 시험은 루프백에서 온다. 다른 출발 주소는 `App.login_exchange(body, addr)` 에
+주소를 직접 넘겨 흉내 낸다(이 컴퓨터의 인터페이스에 없는 문서용 주소 `192.0.2.0/24` ·
+`198.51.100.0/24` 를 쓴다 — 어느 컴퓨터에도 묶이지 않는다). 토큰은 실행 중에 만든다.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from test_worker_api import T0, WorkerServer
+
+OTHER = "192.0.2.50"  # 이 컴퓨터가 아닌 주소
+SECOND = "198.51.100.7"
+THIRD = "198.51.100.8"
+BAD = (403, {"code": "ticket_bad"})
+
+
+@pytest.fixture
+def ls(tmp_path):
+    s = WorkerServer(tmp_path)
+    yield s
+    s.close()
+
+
+def paired_client(s: WorkerServer, name: str = "mbp-kim", host: str = "mbp-host") -> str:
+    """짝지은 client 토큰(`paired_host` 가 있다) — 비밀을 돌려주고 `s.tokens` 에 둔다."""
+    secret = s.store.add_paired_token(
+        name,
+        kind="client",
+        pool=None,
+        pair_id="p-" + name,
+        paired_host=host,
+        paired_addr=None,
+        now=T0,
+    )
+    s.tokens[name] = secret
+    return secret
+
+
+def ticket_rows(s: WorkerServer) -> dict[str, dict[str, Any]]:
+    rows = s.store._conn().execute(
+        "SELECT key, value FROM server_state WHERE key LIKE 'login_ticket:%'"
+    )
+    return {r["key"]: json.loads(r["value"]) for r in rows}
+
+
+def put(s: WorkerServer, *, kind: str = "admin", name: str = "macmini-web", **kw: Any) -> str:
+    """코디네이터 쪽 설치 프로그램처럼 표의 행을 DB 에 직접 쓴다(`from` 기본은 `["local"]`)."""
+    ticket = s.store.new_login_ticket()
+    s.store.put_login_ticket(
+        ticket,
+        kind=kind,
+        name=name,
+        paired_host=kw.get("paired_host", "macmini"),
+        sources=kw.get("sources", ["local"]),
+        parent=kw.get("parent"),
+        now=s.clock.now,
+    )
+    return ticket
+
+
+def exchange(s: WorkerServer, ticket: Any) -> tuple[int, Any]:
+    """토큰 없이 `POST /api/login` — 루프백에서 온다."""
+    return s.req("POST", "/api/login", json_body={"ticket": ticket})
+
+
+def exchange_from(s: WorkerServer, ticket: Any, addr: str) -> dict[str, Any] | None:
+    return s.app.login_exchange({"ticket": ticket}, addr)
+
+
+def whoami(s: WorkerServer, secret: str) -> tuple[int, Any]:
+    return s.req("GET", "/api/whoami", token=secret)
+
+
+def ask(s: WorkerServer, token: str) -> tuple[int, Any]:
+    if token in s.worker_names:
+        return s.req("POST", "/worker/login-ticket", token=token, json_body={}, legacy=True)
+    return s.req("POST", "/api/login-tickets", token=token, json_body={})
+
+
+# ── IN126 ────────────────────────────────────────────────────────────────────
+
+
+def test_in126_a_ticket_is_worth_one_token_and_only_once(ls):
+    # (a) 루프백에서 admin 표 → 토큰, whoami 는 admin
+    t = put(ls)
+    status, doc = exchange(ls, t)
+    assert status == 200 and set(doc) == {"token", "name"}, doc
+    assert doc["name"] == "macmini-web"
+    assert whoami(ls, doc["token"])[1] == {"name": "macmini-web", "admin": True, "kind": "admin"}
+    # (b) 같은 표를 다시 — 403 이고 답은 하나뿐이다
+    assert exchange(ls, t) == BAD
+    # 받은 토큰은 43 글자의 토큰이고 표는 아니다
+    assert len(doc["token"]) == 43 and not doc["token"].startswith("lt-")
+    assert ticket_rows(ls) == {}
+
+
+def test_in126_the_ticket_value_is_46_characters_and_the_row_holds_a_digest(ls):
+    status, doc = ask(ls, "alice")
+    assert status == 200, doc
+    assert set(doc) == {"ticket", "expires_in"} and doc["expires_in"] == 600
+    assert len(doc["ticket"]) == 46 and doc["ticket"].startswith("lt-")
+    ((key, row),) = ticket_rows(ls).items()
+    assert doc["ticket"] not in key and doc["ticket"] not in json.dumps(row)  # 표 원문은 DB 에 없다
+    assert len(key.removeprefix("login_ticket:")) == 64
+    assert row["exp"] == T0.timestamp() + 600 and row["parent"] == "alice-laptop"
+
+
+def test_in126_a_local_only_ticket_is_refused_from_another_address_and_stays_valid(ls):
+    # (c) 이 컴퓨터 주소가 아닌 곳에서는 거절되지만 표를 쓴 것으로 치지 않는다
+    t = put(ls)
+    assert exchange_from(ls, t, OTHER) is None
+    assert len(ticket_rows(ls)) == 1
+    status, doc = exchange(ls, t)  # 루프백은 이 컴퓨터다
+    assert status == 200 and doc["name"] == "macmini-web", doc
+
+
+def test_in126_a_ticket_dies_after_ten_minutes_and_not_before(ls):
+    # (d) 599 초 뒤에는 되고 601 초 뒤에는 안 된다(주입 시계)
+    early, late = put(ls, name="a-web"), put(ls, name="b-web")
+    ls.clock.advance(599)
+    assert exchange(ls, early)[0] == 200
+    ls.clock.advance(2)
+    assert exchange(ls, late) == BAD
+    assert ticket_rows(ls) == {}  # 시한이 지난 행은 만날 때 지운다
+
+
+def test_in126_a_client_ticket_is_for_the_address_that_asked(ls):
+    # (e) 청한 주소에서는 200 이고 토큰의 paired_host 는 청한 토큰의 것이다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    status, doc = ask(ls, "mbp-kim")
+    assert status == 200, doc
+    ((_, row),) = ticket_rows(ls).items()
+    assert row["kind"] == "client" and row["from"] == ["127.0.0.1"]
+    assert row["name"] == "mbp-kim-web" and row["paired_host"] == "mbp-host"
+    status, got = exchange(ls, doc["ticket"])
+    assert status == 200 and got["name"] == "mbp-kim-web", got
+    assert ls.store.token_row("mbp-kim-web").paired_host == "mbp-host"
+    assert whoami(ls, got["token"])[1] == {"name": "mbp-kim-web", "admin": False, "kind": "client"}
+    # (f) 다른 주소에서 온 시도는 403 이고 표는 그대로 있다
+    status, doc = ask(ls, "mbp-kim")
+    assert exchange_from(ls, doc["ticket"], SECOND) is None
+    assert len(ticket_rows(ls)) == 1
+    assert exchange(ls, doc["ticket"])[0] == 200
+
+
+def test_in126_a_body_without_a_good_ticket_gets_the_same_403_as_any_other_refusal(ls):
+    # (g) 본문 `{}` · 꼴이 틀린 표 · 모양이 틀린 JSON 도 같은 답이다(익명 쓰기 표가 안 바뀐다)
+    for body in ({}, {"ticket": "x"}, {"ticket": 5}, {"ticket": None}, [1], "ticket", None):
+        raw = json.dumps(body).encode()
+        status, _headers, payload = ls.req(
+            "POST", "/api/login", body=raw, headers={"Content-Type": "application/json"}, raw=True
+        )
+        assert (status, json.loads(payload)) == BAD, (body, status, payload)
+    status, _headers, payload = ls.req("POST", "/api/login", body=b"", raw=True)
+    assert (status, json.loads(payload)) == BAD  # 본문이 아예 없어도 같다
+    # 시도가 많아도 표는 늘지 않고 줄지 않는다
+    t = put(ls)
+    assert exchange(ls, "lt-" + "A" * 43) == BAD
+    assert len(ticket_rows(ls)) == 1
+    assert exchange(ls, t)[0] == 200
+
+
+def test_in126_h_every_entry_of_from_counts_not_only_the_first(ls):
+    # (h) from: ["local", 둘째 주소] — 둘째 주소는 되고 셋째 주소는 안 된다
+    t1 = put(ls, name="one-web", sources=["local", SECOND])
+    t2 = put(ls, name="two-web", sources=["local", SECOND])
+    got = exchange_from(ls, t1, SECOND)
+    assert got is not None and got["name"] == "one-web"
+    assert exchange_from(ls, t2, THIRD) is None
+    assert exchange_from(ls, t2, OTHER) is None
+    assert len(ticket_rows(ls)) == 1  # 틀린 주소의 시도는 표를 쓴 것이 아니다
+    assert exchange(ls, t2)[0] == 200  # 루프백은 local 이다
+
+
+# ── IN127 ────────────────────────────────────────────────────────────────────
+
+
+def count(s: WorkerServer) -> int:
+    return len(ticket_rows(s))
+
+
+def test_in127_who_may_ask_for_a_ticket(ls):
+    # /api/login-tickets: client · admin 200, worker 403, 토큰 없음 401
+    assert ask(ls, "alice")[0] == 200
+    status, doc = ask(ls, "admin")
+    assert status == 200, doc
+    kinds = sorted(r["kind"] for r in ticket_rows(ls).values())
+    assert kinds == ["admin", "client"]  # 청한 토큰을 따른다
+    status, doc = ls.req("POST", "/api/login-tickets", token="build-02", json_body={})
+    assert (status, doc["error"]) == (403, "worker tokens cannot use the client API")
+    assert count(ls) == 2  # 거절은 표를 만들지 않는다
+    assert ls.req("POST", "/api/login-tickets", json_body={})[0] == 401
+    assert ls.req("POST", "/api/login-tickets", token="not-a-token", json_body={})[0] == 401
+    # /worker/login-ticket: worker 200, client · admin 403, 토큰 없음 401
+    status, doc = ask(ls, "build-02")
+    assert status == 200 and len(doc["ticket"]) == 46, doc
+    kinds = sorted(r["kind"] for r in ticket_rows(ls).values())
+    assert kinds == ["admin", "client", "client"]  # 워커가 청한 표도 client 다
+    before = count(ls)
+    for who in ("alice", "admin"):
+        status, doc = ls.req("POST", "/worker/login-ticket", token=who, json_body={}, legacy=True)
+        assert (status, doc["error"]) == (403, "worker token required"), who
+    assert ls.req("POST", "/worker/login-ticket", json_body={}, legacy=True)[0] == 401
+    assert count(ls) == before  # 거절은 표를 만들지 않는다
+
+
+def test_in127_a_worker_ticket_names_the_worker_and_is_a_client_ticket(ls):
+    status, doc = ask(ls, "build-02")
+    assert status == 200, doc
+    ((_, row),) = ticket_rows(ls).items()
+    assert (row["kind"], row["name"], row["parent"]) == ("client", "build-02-web", "build-02")
+    assert row["from"] == ["127.0.0.1"] and row["exp"] == T0.timestamp() + 600
+    # 워커 토큰은 `/api/*` 를 못 부르고 그 표로 얻은 토큰은 `/worker/*` 를 못 부른다
+    status, got = exchange(ls, doc["ticket"])
+    assert status == 200, got
+    assert (
+        ls.req("POST", "/worker/login-ticket", token=got["token"], json_body={}, legacy=True)[0]
+        == 403
+    )
+
+
+def test_in127_a_token_has_at_most_five_live_tickets(ls):
+    tickets = [ask(ls, "alice")[1]["ticket"] for _ in range(6)]
+    rows = ticket_rows(ls)
+    assert len(rows) == 5 and all(r["parent"] == "alice-laptop" for r in rows.values())
+    assert exchange(ls, tickets[0]) == BAD  # 가장 오래된 표가 밀려났다
+    assert exchange(ls, tickets[5])[0] == 200
+    # 다른 토큰의 표는 세지 않는다
+    for _ in range(5):
+        ask(ls, "bob")
+    ask(ls, "alice")
+    assert sorted({r["parent"] for r in ticket_rows(ls).values()}) == ["alice-laptop", "bob-desk"]
+    assert len([r for r in ticket_rows(ls).values() if r["parent"] == "bob-desk"]) == 5
+    # 시한이 지난 표는 새 표를 만들 때 지워진다
+    ls.clock.advance(601)
+    ask(ls, "alice")
+    assert count(ls) == 1
+
+
+# ── IN150 ────────────────────────────────────────────────────────────────────
+
+
+def test_in150_one_browser_token_per_computer_the_second_exchange_replaces_the_first(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    first = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    second = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    rows = [t for t in ls.store.list_tokens() if t.name.startswith("mbp-kim-web")]
+    assert [t.name for t in rows] == ["mbp-kim-web"]
+    assert whoami(ls, first["token"])[0] == 401
+    assert whoami(ls, second["token"])[0] == 200
+
+
+def test_in150_a_revoked_browser_token_is_taken_back_by_its_own_computer(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    first = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    ls.store.revoke_token("mbp-kim-web", ls.clock.now)  # 이름은 폐기된 뒤에도 못 쓴다 — 자기 행이다
+    again = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert again["name"] == "mbp-kim-web"
+    assert ls.store.token_row("mbp-kim-web").revoked_at is None
+    assert whoami(ls, first["token"])[0] == 401 and whoami(ls, again["token"])[0] == 200
+
+
+def test_in150_a_hand_made_token_with_the_same_name_is_never_touched(ls):
+    # (b) 운영자가 손으로 만든 client 토큰 `<이름>-web`(paired_host 없음)
+    paired_client(ls, "mbp-kim", "mbp-host")
+    hand = ls.store.add_token("mbp-kim-web", now=T0)
+    before = ls.store.token_row("mbp-kim-web")
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert got["name"] == "mbp-kim-web-2"
+    assert whoami(ls, hand)[0] == 200  # 손으로 만든 토큰은 여전히 산다
+    assert ls.store.token_row("mbp-kim-web") == before  # 행도 그대로다(sha256 포함)
+    assert whoami(ls, got["token"])[0] == 200
+    # 다시 교환하면 `-2` 가 자기 행이라 새 비밀을 받는다 — `-3` 이 생기지 않는다
+    again = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert again["name"] == "mbp-kim-web-2" and whoami(ls, got["token"])[0] == 401
+    assert [t.name for t in ls.store.list_tokens() if t.name.startswith("mbp-kim-web")] == [
+        "mbp-kim-web",
+        "mbp-kim-web-2",
+    ]
+
+
+def test_in150_a_hand_made_token_of_another_kind_is_not_ours_either(ls):
+    # 같은 이름의 admin 토큰(kind 가 다르다)도 건드리지 않는다
+    paired_client(ls, "mbp-kim", "mbp-host")
+    ls.store.add_token("mbp-kim-web", admin=True, now=T0)
+    got = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]
+    assert got["name"] == "mbp-kim-web-2"
+    assert ls.store.token_row("mbp-kim-web").admin is True
+
+
+def test_in150_a_worker_without_a_paired_host_still_keeps_one_browser_token(ls):
+    first = exchange(ls, ask(ls, "build-02")[1]["ticket"])[1]
+    second = exchange(ls, ask(ls, "build-02")[1]["ticket"])[1]
+    assert first["name"] == second["name"] == "build-02-web"
+    assert whoami(ls, first["token"])[0] == 401 and whoami(ls, second["token"])[0] == 200
+    assert [t.name for t in ls.store.list_tokens() if t.name.startswith("build-02-web")] == [
+        "build-02-web"
+    ]
+
+
+# ── IN155 ────────────────────────────────────────────────────────────────────
+
+
+def test_in155_a_browser_token_dies_with_the_token_that_asked(ls):
+    # (a) 부모를 폐기하면 브라우저 토큰도 401 이고 그 행의 revoked_at 은 손대지 않았다
+    got = exchange(ls, ask(ls, "build-02")[1]["ticket"])[1]
+    assert whoami(ls, got["token"])[0] == 200
+    assert ls.store.revoke_token("build-02", ls.clock.now) is True
+    assert whoami(ls, got["token"])[0] == 401
+    assert ls.store.token_row("build-02-web").revoked_at is None
+
+
+def test_in155_a_browser_token_whose_parent_row_is_gone_is_dead(ls):
+    # (b) 부모의 행이 없는 DB
+    got = exchange(ls, ask(ls, "build-03")[1]["ticket"])[1]
+    assert whoami(ls, got["token"])[0] == 200
+    ls.store._conn().execute("DELETE FROM tokens WHERE name = ?", ("build-03",))
+    assert whoami(ls, got["token"])[0] == 401
+
+
+def test_in155_a_coordinators_own_admin_browser_token_has_no_parent_and_lives(ls):
+    # (c) 부모가 없는 admin 브라우저 토큰
+    got = exchange(ls, put(ls))[1]
+    assert whoami(ls, got["token"])[0] == 200
+    ls.store.revoke_token("macmini-admin", ls.clock.now)  # 다른 토큰의 폐기는 상관없다
+    assert whoami(ls, got["token"])[0] == 200
+
+
+def test_in155_the_parent_check_follows_a_chain_of_browser_tokens(ls):
+    paired_client(ls, "mbp-kim", "mbp-host")
+    child = exchange(ls, ask(ls, "mbp-kim")[1]["ticket"])[1]  # mbp-kim-web
+    grand = exchange(ls, ask(ls, child["token"])[1]["ticket"])[1]  # mbp-kim-web-web
+    assert grand["name"] == "mbp-kim-web-web"
+    assert whoami(ls, grand["token"])[0] == 200
+    ls.store.revoke_token("mbp-kim", ls.clock.now)
+    assert whoami(ls, child["token"])[0] == 401
+    assert whoami(ls, grand["token"])[0] == 401

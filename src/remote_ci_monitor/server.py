@@ -23,6 +23,7 @@ import fnmatch
 import hashlib
 import hmac
 import importlib.resources
+import ipaddress
 import json
 import mimetypes
 import re
@@ -108,6 +109,8 @@ from remote_ci_monitor.core.model import (
     SCHEDULED,
     SUCCEEDED,
     TIMED_OUT,
+    TOKEN_ADMIN,
+    TOKEN_CLIENT,
     TOKEN_WORKER,
     UPLOADING,
     Action,
@@ -256,6 +259,7 @@ from remote_ci_monitor.shelf_copier import ShelfCopier
 from remote_ci_monitor.shelf_server import ShelfAppMixin, ShelfHandlerMixin, is_shelf_path
 from remote_ci_monitor.store import (
     DB_VERSION,
+    LOGIN_TICKET_TTL,
     ROLE_CANCEL_JOB,
     ROLE_LEAVE_SUBMISSION,
     VERSION_CLOSED_STATES,
@@ -273,6 +277,7 @@ from remote_ci_monitor.store import (
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
 
 MAX_JSON_BODY = 64 * 1024
+LOGIN_BODY_MAX = 1024  # 로그인 표 라우트 셋의 본문 상한 — `{"ticket": …}` 하나가 든다
 MAX_MANIFEST_BODY = 32 * 1024 * 1024  # 팀 트리(수만 파일)의 manifest 는 64 KB 를 훌쩍 넘는다
 MAX_DRAIN_BODY = 1024 * 1024  # 답하기 전에 삼켜 줄 요청 본문의 상한 — 넘으면 연결을 닫는다
 UPLOAD_CHUNK = 64 * 1024
@@ -473,6 +478,44 @@ def _redact_url(url: str) -> str:
 
 def _mb(n: int) -> str:
     return f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{n / 1e3:.0f} KB"
+
+
+def _norm_addr(addr: str) -> str:
+    """주소의 하나뿐인 글자 — IPv4 를 IPv6 로 감싼 `::ffff:a.b.c.d` 를 IPv4 로 푼다. 주소가 아니면
+    그대로 둔다(견줄 때 맞지 않을 뿐이다)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def _is_this_computer(addr: str) -> bool:
+    """이 컴퓨터의 주소인가 — 루프백이거나 이 컴퓨터의 인터페이스에 묶인다. 묶어 볼 뿐 연결하지
+    않는다(`setup.is_local_address` 와 같은 방법이다)."""
+    try:
+        ip = ipaddress.ip_address(_norm_addr(addr))
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((str(ip), 0))
+    except OSError:
+        return False
+    return True
+
+
+def _login_source_matches(entry: str, addr: str) -> bool:
+    """로그인 표의 `from` 항목 하나가 이 출발 주소에 맞나. `local` 은 이 컴퓨터(루프백이거나 이
+    컴퓨터의 주소)이고, 그 밖의 항목은 적어 둔 주소와 정확히 같아야 한다(M8 §4.16)."""
+    if entry == "local":
+        return _is_this_computer(addr)
+    return _norm_addr(entry) == _norm_addr(addr)
 
 
 class ApiError(Exception):
@@ -1239,6 +1282,36 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, De
         if not t.admin:
             raise ApiError(403, "admin token required")
         return t
+
+    # ── 이 컴퓨터에서 웹 열기: 로그인 표(M8 §4.16) ──────────────────────────────
+
+    def login_ticket_issue(self, asker: TokenInfo, addr: str) -> dict[str, Any]:
+        """표 하나를 만든다. 청한 토큰이 admin 이면 admin 표이고 client 나 worker 면 client 표다.
+        표는 청한 주소에서만 쓰이고(10 분, 한 번), 토큰은 `<청한 토큰 이름>-web` 이 된다. 부모가
+        폐기되면 그 토큰도 죽는다. 표는 토큰이 아니다 — 응답 말고는 어디에도 남지 않는다."""
+        kind = TOKEN_ADMIN if asker.kind == TOKEN_ADMIN else TOKEN_CLIENT
+        ticket = Store.new_login_ticket()
+        self.store.put_login_ticket(
+            ticket,
+            kind=kind,
+            name=f"{asker.name}-web",
+            paired_host=asker.paired_host,
+            sources=[_norm_addr(addr)],
+            parent=asker.name,
+            now=self.now_fn(),
+        )
+        return {"ticket": ticket, "expires_in": LOGIN_TICKET_TTL}
+
+    def login_exchange(self, body: Any, addr: str) -> dict[str, str] | None:
+        """`POST /api/login` — 표를 토큰으로 바꾼다. 안 되면 None 이고 까닭은 하나도 알리지 않는다
+        (없는 표 · 쓴 표 · 시한 · 틀린 주소 · 꼴이 틀린 본문이 모두 같은 거절이다)."""
+        ticket = body.get("ticket") if isinstance(body, dict) else None
+        got = self.store.redeem_login_ticket(ticket, addr, _login_source_matches, self.now_fn())
+        if got is None:
+            return None
+        secret, name = got
+        self.log(f"login: browser token {name} issued to {_norm_addr(addr)}")  # 비밀 없이
+        return {"token": secret, "name": name}
 
     def release_hold(self, job_id: int, t: TokenInfo, body: Any) -> dict[str, Any]:
         """admin 이 그룹 홀드를 푼다(M5t-b §4.12 · 결정 330). 행 갱신과 사건은 한 트랜잭션이다.
@@ -6247,6 +6320,30 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self._only(method, "GET")
             t = self.app.require_worker_token(self._token())
             self._send_json(200, self.app.worker_spec_for(t, (query.get("pool") or [None])[0]))
+            return
+        if path == "/worker/login-ticket":
+            # M8 §4.16 — 서브가 자기 코디네이터의 웹을 이 컴퓨터에서 여는 표. 워커 토큰만 청한다.
+            # 본문은 쓰지 않지만 읽어서 연결을 깨끗이 둔다
+            self._only(method, "POST")
+            t = self.app.require_worker_token(self._token())
+            self._json_body(limit=LOGIN_BODY_MAX)
+            self._send_json(200, self.app.login_ticket_issue(t, str(self.client_address[0])))
+            return
+        if path == "/api/login-tickets":
+            # 표를 청하는 쪽은 client 나 admin 토큰이다(워커 토큰은 `/worker/login-ticket`).
+            # 메서드, 인증, 본문 차례다
+            self._only(method, "POST")
+            t = self.app.require_client_token(self._token())
+            self._json_body(limit=LOGIN_BODY_MAX)
+            self._send_json(200, self.app.login_ticket_issue(t, str(self.client_address[0])))
+            return
+        if path == "/api/login":
+            # 익명 쓰기다 — 표가 인증을 대신한다. 거절은 어느 까닭이든 같은 403 하나이고(본문이
+            # 없거나 표의 꼴이 틀려도 같다), 표를 알아맞히는 데 쓸 말은 하나도 주지 않는다
+            self._only(method, "POST")
+            body = self._json_body(limit=LOGIN_BODY_MAX)
+            got = self.app.login_exchange(body, str(self.client_address[0]))
+            self._send_json(200 if got is not None else 403, got or {"code": "ticket_bad"})
             return
         if path.startswith("/worker/binary/"):
             # M5u 결정 364 · 365 — 이 서버 버전의 Rust 워커 바이너리. 없으면 404 `no_worker_binary`

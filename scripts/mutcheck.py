@@ -19395,6 +19395,125 @@ MUTANTS = (
             "test_in96_nothing_but_same_is_drawn_as_a_match_in_either_language",
         ),
     ),
+    Mutant(
+        # 교환할 때 로그인 표의 행을 지우지 않는다 — 한 번 쓰는 표가 몇 번이고 쓰인다
+        name="m8-login-ticket-reusable",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '            conn.execute("DELETE FROM server_state WHERE key=?", (key,))\n'
+            "            return self.add_browser_token(\n"
+        ),
+        new="            return self.add_browser_token(\n",
+        tests=(
+            "tests/test_login_link_m8.py::test_in126_a_ticket_is_worth_one_token_and_only_once",
+        ),
+    ),
+    Mutant(
+        # `local` 항목이 어느 주소에서든 맞는다 — 이 컴퓨터가 아닌 곳에서 admin 표가 쓰인다
+        name="m8-login-admin-from-anywhere",
+        path="src/remote_ci_monitor/server.py",
+        old='    if entry == "local":\n        return _is_this_computer(addr)\n',
+        new='    if entry == "local":\n        return True\n',
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_a_local_only_ticket_is_refused_from_another_address_and_stays_valid",
+        ),
+    ),
+    Mutant(
+        # client 표의 주소 항목이 아무 주소에나 맞는다
+        name="m8-login-client-any-address",
+        path="src/remote_ci_monitor/server.py",
+        old="    return _norm_addr(entry) == _norm_addr(addr)\n",
+        new="    return True\n",
+        tests=(
+            "tests/test_login_link_m8.py::test_in126_a_client_ticket_is_for_the_address_that_asked",
+            "tests/test_login_link_m8.py::"
+            "test_in126_h_every_entry_of_from_counts_not_only_the_first",
+        ),
+    ),
+    Mutant(
+        # `from` 의 첫 항목만 본다
+        name="m8-login-from-list-first-only",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not any(allowed(entry, addr) for entry in sources):\n",
+        new="            if not (sources and allowed(sources[0], addr)):\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in126_h_every_entry_of_from_counts_not_only_the_first",
+        ),
+    ),
+    Mutant(
+        # `/api/login-tickets` 가 워커 토큰도 받는다
+        name="m8-login-ticket-for-worker-on-api",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            # 메서드, 인증, 본문 차례다\n"
+            '            self._only(method, "POST")\n'
+            "            t = self.app.require_client_token(self._token())\n"
+        ),
+        new=(
+            "            # 메서드, 인증, 본문 차례다\n"
+            '            self._only(method, "POST")\n'
+            "            t = self.app.require_token(self._token())\n"
+        ),
+        tests=("tests/test_login_link_m8.py::test_in127_who_may_ask_for_a_ticket",),
+    ),
+    Mutant(
+        # 토큰마다 다섯이라는 상한을 뺀다
+        name="m8-login-tickets-unbounded",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "                for key in mine[: max(0, "
+            "len(mine) - (LOGIN_TICKETS_PER_TOKEN - 1))]:\n"
+        ),
+        new="                for key in mine[:0]:\n",
+        tests=("tests/test_login_link_m8.py::test_in127_a_token_has_at_most_five_live_tickets",),
+    ),
+    Mutant(
+        # `add_browser_token` 이 늘 새 행을 넣는다 — 같은 컴퓨터에 브라우저 토큰이 쌓인다
+        name="m8-browser-token-adds-not-swaps",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.kind != kind or row.paired_host != paired_host:\n"
+            "            return False\n"
+        ),
+        new="        if True:\n            return False\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_one_browser_token_per_computer_the_second_exchange_replaces_the_first",
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_worker_without_a_paired_host_still_keeps_one_browser_token",
+        ),
+    ),
+    Mutant(
+        # kind 나 `paired_host` 가 다른 같은 이름의 행이 새 비밀을 받는다(손으로 만든 토큰이 뒤집힘)
+        name="m8-browser-token-takes-foreign-name",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if row.kind != kind or row.paired_host != paired_host:\n"
+            "            return False\n"
+        ),
+        new="        return True\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_hand_made_token_with_the_same_name_is_never_touched",
+            "tests/test_login_link_m8.py::"
+            "test_in150_a_hand_made_token_of_another_kind_is_not_ours_either",
+        ),
+    ),
+    Mutant(
+        # `verify_token` 이 부모를 안 본다 — 부모가 폐기돼도 브라우저 토큰이 산다
+        name="m8-browser-token-outlives-parent",
+        path="src/remote_ci_monitor/store.py",
+        old="                return info if self._parent_alive(info.name) else None\n",
+        new="                return info\n",
+        tests=(
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_dies_with_the_token_that_asked",
+            "tests/test_login_link_m8.py::"
+            "test_in155_a_browser_token_whose_parent_row_is_gone_is_dead",
+        ),
+    ),
 )
 
 

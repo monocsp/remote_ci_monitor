@@ -88,6 +88,17 @@ from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, sup
 WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing",)
 
 DB_VERSION = 27
+#: 이 컴퓨터에서 웹 열기(M8 §4.16)의 `server_state` 행 — 스키마는 그대로다. 표는 키에 sha256 만,
+#: 이 컴퓨터의 브라우저 토큰마다 그것을 청한 토큰(부모)의 이름을 `login_parent:<이름>` 에 둔다
+LOGIN_TICKET_PREFIX = "login_ticket:"
+LOGIN_PARENT_PREFIX = "login_parent:"
+LOGIN_TICKET_LEAD = "lt-"
+LOGIN_TICKET_RE = re.compile(r"^lt-[A-Za-z0-9_-]{43}$")
+LOGIN_TICKET_TTL = 600
+#: 토큰 하나가 청해 살아 있는 표는 많아야 다섯이다(IN127)
+LOGIN_TICKETS_PER_TOKEN = 5
+#: 부모의 부모를 따라가는 깊이 상한 — 순환이 있어도 끝난다
+LOGIN_PARENT_DEPTH = 8
 #: 제출 capability 의 역할(M5j G5 · 결정 87). 요청자는 잡을 취소하고, 합류자는 자기 참여만 뺀다.
 ROLE_CANCEL_JOB = "cancel_job"
 ROLE_LEAVE_SUBMISSION = "leave_submission"
@@ -4465,15 +4476,33 @@ class Store:
         )
 
     def verify_token(self, secret: str | None) -> TokenInfo | None:
-        """제시된 토큰이 유효(폐기되지 않음)하면 TokenInfo. 비교는 compare_digest."""
+        """제시된 토큰이 유효(폐기되지 않음)하면 TokenInfo. 비교는 compare_digest.
+
+        이 컴퓨터의 브라우저 토큰(`add_browser_token`)은 그것을 청한 토큰(부모)이 살아 있는 동안만
+        산다(M8 §4.16 · IN155). 부모가 폐기됐거나 행이 없으면 그 행을 건드리지 않고도 None 이다."""
         if not secret:
             return None
         digest = hash_token(secret)
         sql = f"SELECT {_TOKEN_COLS} FROM tokens WHERE revoked_at IS NULL"
         for row in self._conn().execute(sql):
             if hmac.compare_digest(row["sha256"], digest):
-                return self._token_info(row)
+                info = self._token_info(row)
+                return info if self._parent_alive(info.name) else None
         return None
+
+    def _parent_alive(self, name: str, depth: int = 0) -> bool:
+        """`login_parent:<name>` 행이 있으면 그 부모가(그 부모의 부모까지) 살아 있나."""
+        row = (
+            self._conn()
+            .execute("SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + name,))
+            .fetchone()
+        )
+        if row is None:
+            return True
+        parent = self.token_row(row["value"])
+        if parent is None or parent.revoked_at is not None or depth >= LOGIN_PARENT_DEPTH:
+            return False
+        return self._parent_alive(parent.name, depth + 1)
 
     def list_tokens(self) -> list[TokenInfo]:
         sql = f"SELECT {_TOKEN_COLS} FROM tokens ORDER BY created_at, name"
@@ -4559,6 +4588,191 @@ class Store:
             "UPDATE tokens SET revoked_at=? WHERE name=? AND revoked_at IS NULL", (_ts(now), name)
         )
         return cur.rowcount == 1
+
+    # ── 이 컴퓨터에서 웹 열기: 로그인 표와 브라우저 토큰(M8 §4.16) ──────────────
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """쓰기 트랜잭션 하나. 이미 열려 있으면(바깥 함수가 연 것) 그 안에서 같이 간다."""
+        conn = self._conn()
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    @staticmethod
+    def new_login_ticket() -> str:
+        """`lt-` 뒤에 무작위 32 바이트를 base64url 로 적은 43 글자, 모두 46 글자다.
+        토큰이 아니다(토큰은 43 글자)."""
+        return LOGIN_TICKET_LEAD + secrets.token_urlsafe(32)
+
+    @staticmethod
+    def _ticket_key(ticket: str) -> str:
+        return LOGIN_TICKET_PREFIX + hashlib.sha256(ticket.encode()).hexdigest()
+
+    @staticmethod
+    def _login_rows(conn: sqlite3.Connection) -> list[tuple[str, dict[str, Any]]]:
+        """살아 있든 아니든 표의 행들 — 만든 차례(오래된 것이 앞)다. 읽을 수 없는 행은 지운다.
+        시계가 같은 순간에 만든 표도 차례가 갈리도록 행 번호(`rowid`)로 센다."""
+        out: list[tuple[str, dict[str, Any]]] = []
+        prefix = LOGIN_TICKET_PREFIX
+        rows = conn.execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ? ORDER BY rowid",
+            (len(prefix), prefix),
+        ).fetchall()
+        for r in rows:
+            try:
+                value = json.loads(r["value"])
+                float(value["exp"])
+            except (ValueError, KeyError, TypeError):
+                conn.execute("DELETE FROM server_state WHERE key=?", (r["key"],))
+                continue
+            out.append((r["key"], value))
+        return out
+
+    def _purge_login_tickets(self, conn: sqlite3.Connection, now: datetime) -> None:
+        for key, value in self._login_rows(conn):
+            if float(value["exp"]) <= now.timestamp():
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+
+    def put_login_ticket(
+        self,
+        ticket: str,
+        *,
+        kind: str,
+        name: str,
+        paired_host: str | None,
+        sources: Sequence[str],
+        parent: str | None,
+        now: datetime,
+    ) -> None:
+        """표 하나를 `server_state` 에 둔다 — 키는 표의 sha256, 값은 아래 행이다(표 원문은 어디에도
+        남지 않는다). 시한은 600 초다. 시한이 지난 행은 만들 때마다 지운다. 청한 토큰(`parent`)
+        하나에 살아 있는 표는 많아야 다섯이라, 여섯째를 만들면 가장 오래된 표를 지운다(IN127)."""
+        row = {
+            "kind": kind,
+            "name": name,
+            "paired_host": paired_host,
+            "from": list(sources),
+            "parent": parent,
+            "exp": now.timestamp() + LOGIN_TICKET_TTL,
+        }
+        with self._write() as conn:
+            self._purge_login_tickets(conn, now)
+            if parent is not None:
+                mine = [k for k, v in self._login_rows(conn) if v.get("parent") == parent]
+                for key in mine[: max(0, len(mine) - (LOGIN_TICKETS_PER_TOKEN - 1))]:
+                    conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (self._ticket_key(ticket), json.dumps(row)),
+            )
+
+    def redeem_login_ticket(
+        self,
+        ticket: Any,
+        addr: str,
+        allowed: Callable[[str, str], bool],
+        now: datetime,
+    ) -> tuple[str, str] | None:
+        """표를 토큰으로 바꾼다 → `(비밀, 토큰 이름)`, 안 되면 None(까닭은 알리지 않는다).
+
+        한 트랜잭션 안에서 행을 찾고, 시한 · 출발 주소(`allowed(항목, 주소)` 가 `from` 의 어느
+        항목에든 맞아야 한다)를 보고, 행을 **지우고** 토큰을 만든다. 틀린 주소의 시도는 행을 그대로
+        두고(표를 쓴 것으로 치지 않는다), 시한이 지난 행은 만날 때 지운다."""
+        if not isinstance(ticket, str) or not LOGIN_TICKET_RE.fullmatch(ticket):
+            return None
+        key = self._ticket_key(ticket)
+        with self._write() as conn:
+            self._purge_login_tickets(conn, now)
+            found = conn.execute("SELECT value FROM server_state WHERE key=?", (key,)).fetchone()
+            if found is None:
+                return None
+            row = json.loads(found["value"])
+            sources = [s for s in row.get("from") or [] if isinstance(s, str)]
+            kind, name = row.get("kind"), row.get("name")
+            if kind not in (TOKEN_CLIENT, TOKEN_ADMIN) or not isinstance(name, str) or not name:
+                conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+                return None
+            if not any(allowed(entry, addr) for entry in sources):
+                return None
+            conn.execute("DELETE FROM server_state WHERE key=?", (key,))
+            return self.add_browser_token(
+                name, kind, row.get("paired_host"), row.get("parent"), now
+            )
+
+    def _is_browser_row(
+        self, conn: sqlite3.Connection, row: TokenInfo, kind: str, paired_host: str | None
+    ) -> bool:
+        """같은 이름의 행이 **이 컴퓨터의 브라우저 토큰**인가 — 이름 · kind · `paired_host` 가 같고,
+        `paired_host` 가 없으면 우리가 만든 표시(`login_parent:`)도 있어야 한다. 운영자가 손으로
+        만든 토큰은 절대 건드리지 않는다(IN150)."""
+        if row.kind != kind or row.paired_host != paired_host:
+            return False
+        if paired_host is not None:
+            return True
+        marked = conn.execute(
+            "SELECT 1 FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + row.name,)
+        ).fetchone()
+        return marked is not None
+
+    def add_browser_token(
+        self, name: str, kind: str, paired_host: str | None, parent: str | None, now: datetime
+    ) -> tuple[str, str]:
+        """이 컴퓨터의 브라우저 토큰을 만들거나 바꾼다 → `(비밀, 토큰 이름)`(M8 §4.16).
+
+        `name` 의 행이 없으면 새 행이다. 그 이름이 이 컴퓨터 자신의 브라우저 토큰이면
+        (폐기된 행도 자기 행이다 — 이름은 폐기된 뒤에도 못 쓴다) 한 문장으로 새 비밀을
+        받고 `revoked_at` 이 지워진다. 컴퓨터마다 브라우저 하나이고 앞 브라우저의 토큰은
+        401 이 된다. 다른 토큰이 쓰는 이름이면 비어 있거나 자기 행인 가장 작은
+        `<name>-<n>`(n ≥ 2)을 쓴다. `parent` 가 있으면 `login_parent:<이름>` 에 적고,
+        부모가 폐기되면 이 토큰도 죽는다(`verify_token`)."""
+        if kind not in (TOKEN_CLIENT, TOKEN_ADMIN):
+            raise ValueError(f"a browser token is a client or admin token, not {kind!r}")
+        secret = secrets.token_urlsafe(32)
+        digest = hash_token(secret)
+        with self._write() as conn:
+            for n in range(1, 1000):
+                candidate = name if n == 1 else f"{name}-{n}"
+                row = self.token_row(candidate)
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO tokens (name, sha256, admin, created_at, kind, paired_host) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            candidate,
+                            digest,
+                            1 if kind == TOKEN_ADMIN else 0,
+                            _ts(now),
+                            kind,
+                            paired_host,
+                        ),
+                    )
+                    break
+                if self._is_browser_row(conn, row, kind, paired_host):
+                    conn.execute(
+                        "UPDATE tokens SET sha256=?, created_at=?, revoked_at=NULL WHERE name=?",
+                        (digest, _ts(now), candidate),
+                    )
+                    break
+            else:
+                raise StoreError(f"no free browser token name after '{name}'")
+            if parent is None:
+                conn.execute(
+                    "DELETE FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + candidate,)
+                )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                    (LOGIN_PARENT_PREFIX + candidate, parent),
+                )
+        return secret, candidate
 
     # ── 릴리스 드라이버 실행 대장 (스토어 탭 API 계약 v2) ──────────────────
 
