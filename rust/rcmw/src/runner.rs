@@ -1365,6 +1365,14 @@ mod tests {
         drop(build_rcmw());
         let after = std::fs::metadata(&mine).map(|m| m.ino());
         assert_eq!(after.ok(), Some(before), "another build replaced the supervisor this process runs: {}", mine.display());
+        // Linux 의 cargo 는 `debug/rcmw` 를 하드 링크로 놓고, 바뀐 것이 없으면 그대로 둔다(macOS 는
+        // 빌드마다 새 inode 다). 그래서 그 자리가 없는 순간을 잠금 아래에서 직접 만든다
+        let (built, lock) = build_rcmw();
+        std::fs::remove_file(&built).unwrap();
+        let alone = std::fs::metadata(&mine).map(|m| m.ino());
+        drop(lock);
+        drop(build_rcmw()); // 지운 자리를 돌려놓는다
+        assert_eq!(alone.ok(), Some(before), "the supervisor this process runs is the one cargo replaces: {}", mine.display());
     }
 
     #[test]

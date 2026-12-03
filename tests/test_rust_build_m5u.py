@@ -178,6 +178,14 @@ def test_rw27_the_release_binary_a_test_runs_is_not_replaced_by_another_build(re
     assert rebuilt.returncode == 0, rebuilt.stderr[-2000:]
     after = mine.stat().st_ino if mine.exists() else None
     assert after == before, f"another build replaced the rcmw this process runs: {mine}"
+    # Linux 의 cargo 는 `release/rcmw` 를 하드 링크로 놓고, 바뀐 것이 없으면 그대로 둔다(macOS 는
+    # 빌드마다 새 inode 다). 그래서 그 자리가 없는 순간을 잠금 아래에서 직접 만든다
+    with rust_tool.build_lock():
+        (rust_tool.target_dir() / "release" / "rcmw").unlink()
+        alone = mine.stat().st_ino if mine.exists() else None
+        restored = rust_tool.cargo("build", "--release", "--locked")
+    assert restored.returncode == 0, restored.stderr[-2000:]
+    assert alone == before, f"the rcmw this process runs is the one cargo replaces: {mine}"
 
 
 @pytest.mark.slow
