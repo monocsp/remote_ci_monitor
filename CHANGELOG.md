@@ -32,6 +32,7 @@ of a key bumps that number and is listed here.
   stop with exit 2 (several answers still stop with exit 2); the role list calls
   `coordinator-worker` "the main" and `worker` "a sub"; and `r` on the list says in plain words
   when a coordinator answered but its address cannot be used.
+  ([#373](https://github.com/monocsp/remote_ci_monitor/pull/373))
 - **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
   `--knock`), and the device screen names it above the code
