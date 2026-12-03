@@ -194,7 +194,6 @@ def clock() -> Clock:
 @pytest.fixture
 def on_windows(monkeypatch):
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
-    monkeypatch.setattr(jobenv, "IS_WINDOWS", True, raising=False)
 
 
 @pytest.fixture
@@ -509,6 +508,16 @@ def test_what_the_worker_reports_missing_is_what_the_job_misses(on_windows):
     assert unset == ("LANG",)
     env = jobenv.job_env(asked, {}, MACHINE)
     assert env["PATH"] == "C:\\bin" and env["SYSTEMROOT"] == "C:\\Windows"
+
+
+def test_one_switch_decides_which_rules_the_environment_follows(monkeypatch):
+    """§4.1. 보고하는 쪽(`jobenv`)과 띄우는 쪽(`runner`)이 다른 값을 보면 답이 갈린다."""
+    for windows in (True, False):
+        monkeypatch.setattr(winapi, "IS_WINDOWS", windows)
+        env = jobenv.job_env(("HOME",), {}, MACHINE)
+        assert ("SYSTEMROOT" in env, "HOME" in env) == (windows, windows)
+        unset = jobenv.missing_passthrough(("HOME",), MACHINE, preset_env={})
+        assert unset == (() if windows else ("HOME",))
 
 
 # ── 도구 ────────────────────────────────────────────────────────────────────

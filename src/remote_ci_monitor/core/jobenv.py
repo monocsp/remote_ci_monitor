@@ -15,13 +15,11 @@ launchd·systemd 서비스에서 「셸에선 되는데 잡에선 안 되는」 
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping, Sequence
 
+# 플랫폼은 여기서 읽지 않는다. 값은 `winapi.IS_WINDOWS` 하나이고 부를 때 본다(§4.1)
+from .. import winapi
 from . import winrules
-
-#: 이 프로세스가 재는 잡이 Windows 잡인가. `winapi.IS_WINDOWS` 와 같은 값이다 — 시험은 둘 다 바꾼다
-IS_WINDOWS = sys.platform == "win32"
 
 
 def missing_passthrough(
@@ -39,7 +37,7 @@ def missing_passthrough(
     뜻이지 빠진 게 아니다. 판정은 **키의 유무**다. Windows 는 이름의 대소문자를 가리지 않고,
     `HOME` 은 `USERPROFILE` 이 있으면 받는다(결정 457).
     """
-    if IS_WINDOWS:
+    if winapi.IS_WINDOWS:
         got = {name.upper() for name in windows_job_env(env_passthrough, preset_env, environ)}
         return tuple(name for name in env_passthrough if name.upper() not in got)
     return tuple(name for name in env_passthrough if name not in environ and name not in preset_env)
@@ -53,7 +51,7 @@ def job_env(
     `RCM_*` 와 입력(`RCM_INPUT_*`)은 잡마다 달라서 여기서 만들지 않는다 — 도구를 찾는 데 쓰는
     것은 PATH 이고, PATH 를 정하는 것은 이 두 단계다.
     """
-    if IS_WINDOWS:
+    if winapi.IS_WINDOWS:
         return windows_job_env(env_passthrough, preset_env, environ)
     env = {key: environ[key] for key in env_passthrough if key in environ}
     env.update(preset_env)
