@@ -200,11 +200,8 @@ NATIVE_MUST = [
     ("the boot task", r"schtasks /Create /TN 'com\.remote-ci-monitor\.worker' /XML"),
     ("one administrator window", r"administrator PowerShell|관리자 PowerShell"),
     ("the log", r"worker\.log"),
-    ("no one-line installer yet", r"one-line installer|한 줄로 설치하는"),
-    (
-        "following does not work yet",
-        r"does not (yet )?(work|follow).{0,40}Windows|따라가기.{0,60}않",
-    ),
+    ("the installer", r"rcm-native-worker\.cmd"),
+    ("following works", r"follows? the server's version by itself|스스로 서버 버전을 따라"),
     ("the first release that runs here", r"after v0\.15\.1|v0\.15\.1 다음 판"),
     ("the task itself was not tried", r"task has not been tried|예약 작업은 아직 시험하지 못했다"),
     ("a job ends with the worker", r"worker (stops|ends|dies)|워커가 (멈추|끝나|죽)"),

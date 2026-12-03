@@ -368,11 +368,96 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
 |---|---|---|
 | 작업 보내기 | 된다 | 된다 |
 | 돌릴 수 있는 작업 | Windows 프로그램: `.exe`, `.cmd`, PowerShell, Python | Linux 프로그램과 `sh` · `bash` 스크립트 |
-| 설치 | 아래 순서대로 한다 | 스크립트가 한다 |
+| 워커 설치 | [한 번 실행](#한-번-실행해서-워커로-만들기)하거나 [손으로](#손으로-깔기) 한다 | 스크립트가 한다 |
 
 한 컴퓨터에 둘 다 두어도 된다. rcm 은 이 둘을 머신 둘로 본다. 그래서
 [`concurrency_scope = "host"`](configuration.md#concurrency-groups-across-machines-concurrency_scope)
 그룹의 작업도 양쪽에서 하나씩 함께 돌 수 있다.
+
+Windows 에 바로 깔려면 이 컴퓨터와 코디네이터에 모두 v0.15.1 다음 판이 필요하다. v0.15.1 까지의 판은
+Windows 에서 워커를 돌리지 못하고 설치 파일도 들어 있지 않다.
+
+#### 한 번 실행해서 워커로 만들기
+
+Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답하고, 코디네이터의 웹 페이지에서 이 컴퓨터를
+연결하고, 관리자 승인 창을 한 번 승인한다.
+
+1. **내려받아 두 번 누른다.** [`rcm-native-worker.cmd`](../examples/windows/rcm-native-worker.cmd) 를
+   저장하고(그 페이지의 「Download raw file」) 워커를 맡길 계정으로 로그인해서 두 번 누른다. 이 파일은
+   자기 릴리스의 [`rcm-native-worker.ps1`](../examples/windows/rcm-native-worker.ps1) 을 받아 실행한다.
+   진짜 릴리스에서 받는 것은 아직 해 보지 않았다.
+
+   관리자 권한으로 실행하지 않는다. 그러면 종료 코드 2 로 멈추고
+   `run this in an ordinary window, not as administrator; it asks for the rights it needs` 를 찍는다.
+   기본 Administrator 계정이나 사용자 계정 컨트롤을 끈 계정처럼 프로그램이 늘 관리자 권한으로 도는
+   계정에서는 매번 종료 코드 2 로 멈춘다. 그런 컴퓨터에서는 보통 계정을 쓴다.
+2. **Python, rcm, Git.** 스크립트가 rcm 을 이 계정에만 깐다. Python 3.12 와 Git 은 없을 때만 같은
+   방식으로 깐다. 이 둘은 winget 을 불러 까는데 진짜 winget 으로는 아직 해 보지 않았다. winget 이
+   실패하면 python.org 에서 Python 3.12(64비트)를, git-scm.com 에서 Git 을 받아 깔고 파일을 다시
+   실행한다. Git 이 없어도 설치는 이어지지만 git 에서 파일을 받는 작업은 이 컴퓨터에서 돌지 못한다.
+3. **어느 코디네이터인가.** 스크립트가 같은 네트워크에서 찾는다. 하나만 답하면 이름과 주소를 보이고
+   `Is this your coordinator? [y/N]` 라고 묻는다. 이 네트워크의 어떤 기기든 답할 수 있으므로 주소를
+   견주어 본 뒤 `y` 를 친다. 다른 답을 하면 종료 코드 2 로 멈춘다. 답이 없거나 여럿이면 이 네트워크에
+   있는 모든 코디네이터의 Nearby 페이지에 이 컴퓨터가 나타난다.
+
+   주소를 직접 주어도 된다. 믿지 못하는 네트워크에서는 주소를 주는 편이 안전하다. PowerShell 로 파일이
+   있는 폴더에 가서 친다:
+
+   ```powershell
+   .\rcm-native-worker.cmd -Server http://192.0.2.10:8787
+   ```
+
+4. **Nearby 페이지에서 연결한다.** 창에 짝짓기 코드가 나오고 스크립트는 60분까지 기다린다. 브라우저로
+   코디네이터의 페이지를 열고 **Nearby**(근처 기기) 탭으로 간다(`http://192.0.2.10:8787/#/nearby`). 이
+   컴퓨터의 이름과 표지 옆에 있는 **Connect**(연결)를 누른다. 열린 창의 풀 칸에는 `default` 가 들어
+   있으므로 지우고 `windows` 라고 친다. 그다음 코드를 친다. 다른 풀을 고르면 연결되지 않는다.
+   그때는 페이지에서 **Cancel**(취소)을 누르고 스크립트가 새로 보인 코드를 쓴다.
+
+   이 페이지에는 관리자 토큰이 필요하다. 브라우저에 이미 들어 있으면 묻지 않는다. 없으면 코디네이터에서
+   `rcm token add <name> --admin` 으로 한 번 만든다.
+5. **관리자 승인 창을 승인한다.** Windows 가 한 번 묻는다. 이 권한은 워커를 Windows 와 함께 띄우는
+   예약 작업을 등록할 때만 쓴다. 워커와 작업은 관리자 권한 없이 돌고 암호는 저장하지 않는다. 거절하면
+   종료 코드 1 로 끝나고 관리자 PowerShell 창에 칠 줄을 찍는다. 진짜 관리자 승인 창과 예약 작업은 아직
+   해 보지 않았다. 대신하는 프로그램으로만 시험했다.
+6. **끝.** 종료 코드 0 은 워커가 코디네이터에 등록된 것을 스크립트가 보았다는 뜻이다. 그때부터
+   `rcm machines` 에 이 컴퓨터가 나온다. Windows 와 함께 켜지는 것도 아직 해 보지 않았다. 직접
+   확인하려면 다시 시작하고 로그인하지 않은 채 5분을 기다린 뒤 다른 컴퓨터에서 `rcm machines` 를 친다.
+
+   코디네이터에 `windows` 풀의 프리셋이 있어야 작업이 온다. [손으로 깔기](#손으로-깔기)의 6번에 예가
+   있다.
+
+**언제든 다시 실행해도 된다.** 실패한 뒤에도 같다. 있는 것은 그대로 두고 멈춘 곳부터 이어 간다. 도는
+워커를 끝내지 않고, 워커가 도는 동안에는 rcm 과 그 폴더를 바꾸지 않는다. 예약 작업은 있는데 워커가
+돌지 않으면 예약 작업을 시작하고, 이때 Windows 가 관리자 권한을 다시 물을 수 있다. 다른 코디네이터와
+짝지은 워커나, 이름은 같은데 내용이 다른 예약 작업이 있으면 그대로 두고 할 일을 말한다.
+
+| 옵션 | 하는 일 |
+|---|---|
+| `-Server URL` | 찾지 않고 이 주소의 코디네이터를 쓴다 |
+| `-Pair` | Nearby 페이지를 쓰는 대신, 코디네이터에서 `rcm pair --worker --pool windows` 가 찍은 코드를 여기에 친다. `-Server` 가 필요하다 |
+| `-Pool NAME` | 워커의 풀. 주지 않으면 `windows` 다. `-Pair` 를 주면 코디네이터가 정한다 |
+| `-Lanes N` | 한꺼번에 돌릴 작업 수. 1 에서 64 까지이고 주지 않으면 1 이다. 이미 있는 `worker.toml` 은 바꾸지 않는다 |
+| `-Wheel FILE` | 릴리스 대신 이 파일을 깐다. 지문을 견주지 않는다. 시험할 때 쓴다 |
+
+종료 코드는 셋이다. 0 은 워커가 등록된 것을 보았다는 뜻이다. 1 은 어떤 단계가 실패한 것이고 다시
+실행하면 거기서 이어 간다. 2 는 옵션이 틀렸거나 이 창 또는 이 컴퓨터에서는 할 수 없다는 뜻이다.
+
+**지우기.** 관리자 PowerShell 창에서 아래 두 줄을 친다. 첫 줄이 워커와 돌던 작업을 끝낸다. 이 두 줄도
+진짜 예약 작업에는 아직 해 보지 않았다.
+
+```powershell
+schtasks /End /TN 'com.remote-ci-monitor.worker'
+schtasks /Delete /TN 'com.remote-ci-monitor.worker'
+```
+
+그다음 `%LOCALAPPDATA%\Programs\rcm`(프로그램)과 `%USERPROFILE%\.local\share\rcm-worker`(로그와 작업
+폴더), 그리고 `%USERPROFILE%\.config\rcm` 에서 토큰이 든 `worker.toml` 을 지운다. 계정의 `Path` 에서
+`%LOCALAPPDATA%\Programs\rcm\bin` 을 뺀다. 토큰은 코디네이터에서 `rcm token revoke <name>` 을 칠 때까지
+유효하다. Python 과 Git 은 남는다.
+
+#### 손으로 깔기
+
+워커를 까는 두 번째 방법이다. 작업을 보내기만 하는 컴퓨터도 이 순서로 깐다.
 
 1. **Python 과 git.** PowerShell 에서 친다. Microsoft Store 에서 받은 Python 으로는 워커를 띄울 수
    없어서 setup 이 거절한다.
@@ -382,8 +467,7 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
    winget install --id Git.Git
    ```
 
-2. **rcm.** Windows 에 바로 까는 워커를 한 줄로 설치하는 스크립트는 아직 없으므로 rcm 을 손으로 깐다.
-   먼저 PowerShell 창을 새로 열고, `ensurepath` 뒤에 한 번 더 새로 연다:
+2. **rcm.** 먼저 PowerShell 창을 새로 열고, `ensurepath` 뒤에 한 번 더 새로 연다:
 
    ```powershell
    py -m pip install --user pipx
@@ -391,9 +475,6 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
    pipx install git+https://github.com/monocsp/remote_ci_monitor
    ```
 
-   Windows 에 바로 깐 rcm 에서는 서버 버전 따라가기가 아직 되지 않으므로, 서버가 쓰는 판을 깔고(위
-   주소 끝에 `@v<version>` 을 붙인다) 서버를 올릴 때마다 워커를 멈춘 뒤 다시 깐다. Windows 에 바로
-   깔려면 v0.15.1 다음 판이 필요하다. v0.15.1 까지의 판은 Windows 에서 워커를 돌리지 못한다.
 3. **작업을 보내려면.** 코디네이터에서 `rcm pair --client` 를 치면 한 번 쓰는 코드가 나온다. 그다음
    이 컴퓨터에서 친다:
 
@@ -438,6 +519,23 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
    그다음 아무 컴퓨터에서나 프로젝트 폴더로 가서 `rcm run windows-test` 를 친다. 워커에서
    `rcm doctor --role worker` 를 치면 어떤 프리셋이 이 컴퓨터로 오고 어떤 도구가 없는지 나온다.
 
+#### 서버 버전 따라가기
+
+Windows 의 rcm 은 macOS 와 Linux 의 rcm 처럼 스스로 서버 버전을 따라간다. 워커도 클라이언트도 그렇다.
+서버를 올린 뒤 이 컴퓨터에 새로 깔 것은 없다. 워커는 받아 둔 작업을 마친 다음 새 버전으로 다시
+시작한다.
+
+- **프로세스가 둘이다.** 따라가는 워커는 기다리기만 하는 설치한 rcm 과 그것이 띄운 워커로 이루어진다.
+  설치한 rcm 과 예약 작업이 띄우는 프로그램은 설치한 버전 그대로 남는다. 이 둘을 올리려면 워커를 끝내고
+  다시 설치한다.
+- **버전이 잇따라 바뀔 때.** 워커는 버전을 바꾼 뒤 300초가 지나야 다음 버전을 따라간다. 그때까지는 돌던
+  버전으로 계속 일한다.
+- **오래된 서버.** Windows 에서는 v0.15.1 까지의 판을 따라갈 수 없다. rcm 은
+  `not supported on this platform` 이라고 말하고 설치한 버전으로 돈다. 클라이언트는 그래도 작업을 보낼
+  수 있다. 워커는 등록이 거절되고, 서버를 올릴 때까지 예약 작업이 되풀이해서 띄운다.
+- **남이 바꿀 수 있는 캐시 폴더** 는 쓰지 않는다. 캐시 폴더가 링크일 때도 쓰지 않는다. 줄마다 무슨
+  뜻이고 무엇을 하면 되는지는 [Following on Windows](operating.md#following-on-windows)에 있다.
+
 #### Windows 에서 작업이 도는 방식
 
 - **`sh` 와 `bash` 가 있어야 한다.** `sh` 나 `bash` 로 시작하는 프리셋은 워커의 `PATH` 에 그 프로그램이
@@ -476,9 +574,11 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
 - **`--notify`** 는 Windows 에서 알림을 띄우지 않고 경고 한 줄을 찍는다.
 
 **확인하지 못했다.** Windows 11 컴퓨터(x64) 한 대의 터미널에서 워커와 클라이언트를 띄우고 시험용
-코디네이터를 상대로 짝짓기, 작업, 결과 파일, 취소를 돌려 보았다. 예약 작업은 아직 실제로 등록해 보지
-않았다. 그래서 로그인하지 않아도 켜지는 기능은 만들어 두었지만 Windows 를 재시작해서 확인하지 않았다.
-로그아웃, 절전, 배터리도 마찬가지다. Windows 10, Windows Server, ARM 은 해 보지 않았다.
+코디네이터를 상대로 짝짓기, 작업, 결과 파일, 취소를 돌려 보았다. 서버를 다른 버전으로 바꾸었다가
+되돌렸을 때 따라가는 것도 보았다. 설치 파일은 winget, GitHub 에서 받기, 관리자 승인 창, 예약 작업을
+대신하는 프로그램으로만 시험했다. 예약 작업은 아직 실제로 등록해 보지 않았다. 그래서 로그인하지 않아도
+켜지는 기능은 만들어 두었지만 Windows 를 재시작해서 확인하지 않았다. 로그아웃, 절전, 배터리도
+마찬가지다. Windows 10, Windows Server, ARM 은 해 보지 않았다.
 
 ### Windows (WSL)
 

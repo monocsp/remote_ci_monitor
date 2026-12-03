@@ -382,11 +382,100 @@ rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or in
 |---|---|---|
 | sending jobs | yes | yes |
 | jobs it can run | Windows programs: `.exe`, `.cmd`, PowerShell, Python | Linux programs, and scripts for `sh` or `bash` |
-| installing it | the steps below | a script does it |
+| installing a worker | [one run](#make-it-a-worker-in-one-run), or [by hand](#by-hand) | a script does it |
 
 You can have both on one computer. rcm sees two machines then, so a
 [`concurrency_scope = "host"`](configuration.md#concurrency-groups-across-machines-concurrency_scope)
 group lets each of them run a job at the same time.
+
+Windows itself needs a release after v0.15.1, here and on the coordinator. That one and older ones do
+not run a worker on Windows and do not have the installer.
+
+#### Make it a worker in one run
+
+You run one file on the Windows computer. You answer a question, connect the computer on the
+coordinator's web page and approve one administrator prompt.
+
+1. **Download and double-click.** Save
+   [`rcm-native-worker.cmd`](../examples/windows/rcm-native-worker.cmd) ("Download raw file" on that
+   page) and double-click it, signed in as the account the worker should belong to. It fetches
+   [`rcm-native-worker.ps1`](../examples/windows/rcm-native-worker.ps1) of its own release and runs it.
+   That download has not been run against a real release yet.
+
+   Do not start it as administrator. It stops then with exit 2 and
+   `run this in an ordinary window, not as administrator; it asks for the rights it needs`. An account
+   whose programs always have administrator rights, such as the built-in Administrator or one with User
+   Account Control turned off, gets that exit 2 every time. Use an ordinary account there.
+2. **Python, rcm and Git.** The script installs rcm for this account only, and Python 3.12 and Git the
+   same way when they are missing. For those two it calls winget, which has not been run for real yet.
+   If winget fails, install Python 3.12 (64-bit) from python.org and Git from git-scm.com, then run the
+   file again. Without Git the script goes on, but a job that gets its files from git cannot run here.
+3. **Which coordinator?** It looks on this network. When one coordinator answers, it shows the name and
+   the address and asks `Is this your coordinator? [y/N]`. Anything on the network can answer, so
+   compare the address before you type `y`. Any other answer stops it with exit 2. When none or several
+   answer, this computer shows up on the Nearby page of every coordinator on the network.
+
+   You can give the address instead, and on a network you do not trust you should. In PowerShell, in
+   the folder of the file:
+
+   ```powershell
+   .\rcm-native-worker.cmd -Server http://192.0.2.10:8787
+   ```
+
+4. **Connect it on the Nearby page.** The window shows a pairing code and waits for at most 60 minutes.
+   In a browser, open your coordinator's page and its **Nearby** tab
+   (`http://192.0.2.10:8787/#/nearby`). Press **Connect** next to this computer's name and mark. The
+   Pool box in the window that opens holds `default`: clear it and type `windows`. Then type the code.
+   With another pool nothing is connected: press **Cancel** on the page, and use the new code that the
+   script shows.
+
+   The page needs an admin token. A browser that has one already does not ask. Otherwise make one on
+   the coordinator, once, with `rcm token add <name> --admin`.
+5. **Approve the administrator prompt.** Windows asks once. The rights are used only to register the
+   task that starts the worker with Windows. The worker and its jobs run without them, and no password
+   is stored. If you refuse, the script ends with exit 1 and prints the line to type in an
+   administrator PowerShell window. The administrator prompt and the real task have not been run yet,
+   only stand-ins for them.
+6. **The end.** Exit 0 means that the script saw the worker registered with the coordinator. From
+   then on `rcm machines` lists it. A start with Windows has not been run yet either. To see it for
+   yourself, restart, wait five minutes without signing in and run `rcm machines` on another computer.
+
+   No job comes before the coordinator has a preset for the pool `windows`. Step 6 of
+   [By hand](#by-hand) has one.
+
+**Run it again at any time**, after any failure too. It keeps what is there and goes on where it
+stopped. It never ends a running worker, and while one runs it changes neither rcm nor its folder. When
+the task is there but the worker does not run, it starts the task, and Windows may ask for
+administrator rights again. A worker paired with another coordinator and a task of the same name that
+differs from its own are left as they are, and the script says what to do.
+
+| option | what it does |
+|---|---|
+| `-Server URL` | the coordinator's address, without looking for it |
+| `-Pair` | type a code here that `rcm pair --worker --pool windows` printed on the coordinator, instead of using the Nearby page; needs `-Server` |
+| `-Pool NAME` | the worker's pool, `windows` by default; with `-Pair` the coordinator decides |
+| `-Lanes N` | how many jobs may run at once, 1 to 64, one by default; an existing `worker.toml` is kept |
+| `-Wheel FILE` | install this file instead of the release, without comparing a checksum; for tests |
+
+Exit codes: 0 the worker was seen registered, 1 a step failed and running it again goes on from there,
+2 wrong options or not possible in this window or on this computer.
+
+**Take it out again.** In an administrator PowerShell window. The first line ends the worker and its
+jobs. These two lines have not been run against a real task yet.
+
+```powershell
+schtasks /End /TN 'com.remote-ci-monitor.worker'
+schtasks /Delete /TN 'com.remote-ci-monitor.worker'
+```
+
+Then delete `%LOCALAPPDATA%\Programs\rcm` (the program), `%USERPROFILE%\.local\share\rcm-worker` (the
+log and job folders) and `worker.toml` in `%USERPROFILE%\.config\rcm`, which holds the token. Take
+`%LOCALAPPDATA%\Programs\rcm\bin` out of the account's `Path`. The token stays valid until you run
+`rcm token revoke <name>` on the coordinator. Python and Git stay.
+
+#### By hand
+
+This is the second way for a worker, and the way for a computer that only sends jobs.
 
 1. **Python and git.** In PowerShell. The Python from the Microsoft Store does not work for a worker,
    and setup refuses it.
@@ -396,8 +485,7 @@ group lets each of them run a job at the same time.
    winget install --id Git.Git
    ```
 
-2. **rcm.** There is no one-line installer for a worker on Windows itself yet, so install rcm by hand.
-   Open a new PowerShell window first, and another one after `ensurepath`:
+2. **rcm.** Open a new PowerShell window first, and another one after `ensurepath`:
 
    ```powershell
    py -m pip install --user pipx
@@ -405,10 +493,6 @@ group lets each of them run a job at the same time.
    pipx install git+https://github.com/monocsp/remote_ci_monitor
    ```
 
-   Following the server's version does not work on Windows itself yet, so install the release the
-   server runs (add `@v<version>` to that address) and do it again after each upgrade of the server,
-   with the worker stopped. Windows itself needs a release after v0.15.1: that one and older ones do
-   not run a worker here.
 3. **To send jobs.** Run `rcm pair --client` on the coordinator. It prints a one-time code. Then here:
 
    ```powershell
@@ -452,6 +536,23 @@ group lets each of them run a job at the same time.
    Then `rcm run windows-test` in your project folder, from any computer. `rcm doctor --role worker`
    on the worker says which presets would come to it and which tools are missing.
 
+#### Following the server's version
+
+rcm on Windows follows the server's version by itself, as a worker and as a client, like rcm on macOS
+and Linux. After an upgrade of the server there is nothing to install here. A worker finishes the jobs
+it has, then starts the new version.
+
+- **Two processes.** A worker that follows is the installed rcm, which waits, and the worker it started.
+  The installed rcm and the program that the task starts stay on the installed version until you
+  install again, with the worker ended.
+- **Two changes in a row.** The worker follows the next change of version no earlier than 300 seconds
+  after the last one. Until then it goes on with the version it runs.
+- **An older server.** v0.15.1 and older cannot be followed on Windows. rcm says
+  `not supported on this platform` and runs the installed version. A client can still send jobs. A
+  worker is refused, and the task tries again until the server is upgraded.
+- **A cache folder that others can change** is not used, and neither is one that is a link. What each
+  line means and what to do is in [Following on Windows](operating.md#following-on-windows).
+
 #### How jobs run on Windows
 
 - **`sh` and `bash` must exist.** A preset that starts with `sh` or `bash`, such as `ok` in the
@@ -490,9 +591,11 @@ group lets each of them run a job at the same time.
 - **`--notify`** shows nothing on Windows. It prints one warning line.
 
 **Not verified.** A worker and a client were run from a terminal on one Windows 11 computer (x64)
-against a test coordinator: pairing, jobs, artifacts and cancelling. The task has not been registered
-for real yet, so starting without a sign-in is written but not verified over a real restart of Windows,
-and neither are sign-out, sleep and a battery. Windows 10, Windows Server and ARM were not tried.
+against a test coordinator: pairing, jobs, artifacts, cancelling, and following the server to another
+version and back. The installer was run only with stand-ins for winget, the download from GitHub, the
+administrator prompt and the task. The task has not been registered for real yet, so starting without
+a sign-in is written but not verified over a real restart of Windows, and neither are sign-out, sleep
+and a battery. Windows 10, Windows Server and ARM were not tried.
 
 ### Windows (WSL)
 

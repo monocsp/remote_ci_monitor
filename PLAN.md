@@ -578,6 +578,8 @@ src/remote_ci_monitor/
   winproc.py                   # Job Object 로 묶은 잡의 프로세스 트리 · 프로세스 신원 (M5y)
   winfiles.py                  # 비공개 접근 목록 파일 · 바꾸기와 지우기 다시 하기 · 재분석 지점 (M5y)
   worker_keeper.py             # Windows 의 부팅 작업이 띄우는 지킴이: 워커를 띄우고 죽으면 다시 (M5y)
+  winhop.py                    # Windows 에서 서버 버전으로 다시 실행하기: 앞단과 자식. 따라가기가 Windows 에서도 된다(결정 172 를 477 이 좁힘) (M5y)
+  worker_install.py            # 한 번 실행하는 Windows 워커 설치의 뒤 절반: git · 짝짓기 · PATH · 부팅 작업 · 확인 (M5y)
   web/                         # index.html · app.js · style.css
 tests/  fixtures/ · test_*.py
 examples/

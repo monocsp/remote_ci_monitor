@@ -55,7 +55,8 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
 - **A worker on Windows itself** is started by a Task Scheduler task. `rcm setup --role worker` writes
   its file and prints the `schtasks` lines that register, show, stop, start and remove it;
   registering takes an administrator window. The task runs a keeper that starts the worker again
-  when it dies: after 10 seconds at first, later up to 300 seconds apart. See
+  when it dies: after 10 seconds at first, later up to 300 seconds apart. The task has not been
+  registered for real yet. `examples/windows/rcm-native-worker.cmd` does all of it in one run; see
   [Windows](usage.md#windows).
 - **A worker inside WSL** on a Windows computer runs with that systemd user unit, and a Task
   Scheduler task (`examples/windows/rcm-wsl-worker.ps1`) holds the distribution open from sign-in on.
@@ -969,7 +970,8 @@ A session machine runs the server's version of `rcm`. Before a command that talk
 server hands out, checks its sha256, unpacks it under `~/.cache/rcm/clients/` and starts itself
 again from there. It is the same Python and the same process (`exec`), so the exit code, signals
 and the JSON on stdout are the command's own; `ps` shows the followed process as
-`python -P -c …` followed by your arguments. Upgrading the server is enough: each session
+`python -P -c …` followed by your arguments. On Windows it is a second process instead
+([Following on Windows](#following-on-windows)). Upgrading the server is enough: each session
 follows on its next command, upward or downward. The first download prints one line on stderr:
 
 ```
@@ -1046,7 +1048,7 @@ rcm: not following http://macmini.local:8787: cannot reach the server — runnin
 | `v0.8.0 is not installed or cached and the server runs v0.8.1` | a pinned version that cannot be found |
 | `the cached client v… did not load before` | that cached copy failed to start once and is not used again; the next line, `rcm: remove <folder> to fetch it again`, names the folder to delete |
 | `cannot start the cached client: …` | the `exec` itself failed |
-| `not supported on this platform` | not macOS or Linux |
+| `not supported on this platform` | not macOS, Linux or Windows; on Windows also a server of v0.15.1 or older, whose rcm does not run there ([Following on Windows](#following-on-windows)) |
 
 When the server is down but answered before, the cached copy of the version it reported last
 (with the same sha256) runs without a warning. An `rcm wait` across a server restart keeps the
@@ -1234,6 +1236,51 @@ it was set up for. After the change it takes its old folders for another worker'
 so it does not stop what an old job left running and does not tell the server; those jobs close
 as `lost` only when the disconnect grace runs out.
 
+### Following on Windows
+
+rcm on Windows itself follows by the same rules, as a client and as a worker. An `exec` on Windows loses
+the exit code, so the installed rcm stays as a *front*: it starts the server's version as its child,
+waits for it and ends with its exit code. Ctrl-C reaches the child. When the front ends, the child and
+its jobs end too.
+
+- **A worker is two rcm processes**, the front and the worker, from its start and after any number of
+  changes. When the version changes, the worker finishes its jobs and ends, and the front starts the
+  next one.
+- **The front stays on the installed version**, and so does the keeper, the program that the Task
+  Scheduler task starts. Only a new installation changes them, with the worker ended.
+- **A second change waits.** For 300 seconds after a change of version the worker does not drain for
+  another one, as on every system. On Windows, going back to the version before was measured at 294 to
+  296 seconds after the server answered again; jobs went on being served meanwhile.
+- **A server of v0.15.1 or older is not followed**, because those releases refuse every command on
+  Windows. A client goes on with the installed version. A worker of another version is refused its
+  registration and ends with exit 2. The keeper starts it again, up to 300 seconds apart, so it joins
+  by itself once the server is upgraded.
+
+The cache folder and `clients/` in it are made for this account only: its access list may name you,
+SYSTEM and administrators. The folder above the cache may be read by others but not changed by them.
+When that is not so, or when one of the two is a link (a junction too), nothing is fetched or run from
+there.
+
+| line on stderr | what it means | what to do |
+|---|---|---|
+| `rcm: not following …: <folder>: other accounts can open it or own it: <SIDs> — …` or `… is a link — …`, then `rcm: remove <folder> — rcm makes it again for this account only` | the cache itself may hold code that is not the server's | delete the folder that the second line names. Repairing its access list is not enough: what is in it may have been changed already |
+| `rcm: not following …: <folder>: other accounts can replace it: <SIDs> — …` without a second line | others can change the folder above the cache | set `XDG_CACHE_HOME` to the full path of a folder of this account that no other account can change, as a variable of the account and not only of one window. Then end and start the worker. Whether the task sees the variable has not been tried |
+| the same lines with `its access list cannot be read` | rcm cannot tell who may change the folder | as above, depending on whether there is a second line |
+| `rcm: cannot start the worker: <reason>` | the front could not start its child. It does not become a worker itself and ends with exit 1 | nothing, when the task runs it: the keeper starts it again after 10 seconds, later up to 300 seconds apart. In a terminal, run it again |
+| `rcm: cannot restart: <reason>` | a change of version did not happen, and rcm has ended | the same. The next start begins from the installed version and follows again |
+
+`cannot restart` has these reasons besides the one Windows gives:
+
+- `rcm: cannot restart: could not see the last process of rcm end and read what it asked for`: the front
+  does not start a second worker while the first may still run.
+- `rcm: cannot restart: the last process of rcm ended before it said what to start`: it was ended in
+  between.
+- `rcm: cannot restart: the installed rcm does not understand the running version`: install the
+  server's release on this computer, with the worker ended.
+
+Following up, back down and up again was run with a real worker under its keeper, started from a
+terminal. It has not been run from the registered task.
+
 ### The cache
 
 `$XDG_CACHE_HOME/rcm/` (by default `~/.cache/rcm/`) holds `follow.json`, the last version seen per
@@ -1242,8 +1289,9 @@ completed by a single rename, with `.rcm-client.json` naming its version. Right 
 it keeps the three most recently used versions and any that a running `rcm` holds, and removes the
 rest. Both folders must belong to you and be writable by no one else; they are created with mode
 0700, and `rcm` refuses to run code from them otherwise. So does each unpacked folder, and the
-parent of the cache folder must not be writable by others unless it has the sticky bit. Deleting the folder is always safe: it is
-filled again from the server.
+parent of the cache folder must not be writable by others unless it has the sticky bit. Windows has no
+modes; there the access lists decide ([Following on Windows](#following-on-windows)). Deleting the
+folder is always safe: it is filled again from the server.
 
 ### Security: the session runs the server's code
 
