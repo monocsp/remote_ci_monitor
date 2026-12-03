@@ -449,11 +449,12 @@ def _unread(path: Path, reason: str) -> core.RcmService:
     """읽지 못한 서비스 파일 하나 — 이름이 rcm 같으면 닫는 쪽(`problem`), 분명히 다른 프로그램이면
     경고만(batch 11 MED: rcm 과 무관한 파일 하나가 setup 전체를 막았다)."""
     if unread_may_be_rcm(path):
-        return core.RcmService(path.stem, real_path(path), problem=reason)
+        return core.RcmService(path.stem, real_path(path), problem=reason, entry=path)
     return core.RcmService(
         path.stem,
         real_path(path),
         warning=f"could not read {path} — skipped; if it runs rcm, setup cannot protect it",
+        entry=path,
     )
 
 
@@ -476,13 +477,13 @@ def _rcm_service(path: Path, *, home: Path, root: bool) -> core.RcmService | Non
         named = doctor.looks_like_rcm(doctor.ServiceFile(path=path, label=stem))
         if named or (data is not None and _RCM_BYTES.search(data)):
             reason = f"setup cannot read it ({e.reason})"
-            return core.RcmService(stem, file, (stem,), problem=reason)
+            return core.RcmService(stem, file, (stem,), problem=reason, entry=path)
         return None
     name = sf.label if path.suffix == ".plist" and sf.label else stem
     names = tuple(dict.fromkeys(n for n in (sf.label, stem) if n))
 
     def problem(why: str) -> core.RcmService:
-        return core.RcmService(name, file, names, data=data, problem=why)
+        return core.RcmService(name, file, names, data=data, problem=why, entry=path)
 
     launch = _launch(sf)
     if sum(_runs_rcm(argv, sf.env) for argv in sf.exec_argvs) > 1:
@@ -555,7 +556,7 @@ def _rcm_service(path: Path, *, home: Path, root: bool) -> core.RcmService | Non
             dirs.append(resolved)
         data_dir, others = dirs[0], tuple(dirs[1:])
     return core.RcmService(
-        name, file, names, config, data_dir, venv, checkout, data, data_dirs=others
+        name, file, names, config, data_dir, venv, checkout, data, data_dirs=others, entry=path
     )
 
 
@@ -587,7 +588,9 @@ def scan_services(
                 if isinstance(e, PermissionError):  # 이름으로 가린다(batch 11 MED)
                     out.append(_unread(path, reason))
                 else:
-                    out.append(core.RcmService(path.stem, real_path(path), problem=reason))
+                    out.append(
+                        core.RcmService(path.stem, real_path(path), problem=reason, entry=path)
+                    )
                 continue
             if not regular:
                 continue
