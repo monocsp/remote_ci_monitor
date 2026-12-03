@@ -21,6 +21,7 @@ from __future__ import annotations
 import errno
 import socket
 import struct
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -42,6 +43,7 @@ LO = "127.0.0.1"
 LO_PACKED = socket.inet_aton(LO)
 ANY_PACKED = socket.inet_aton("0.0.0.0")
 IPS = ("192.0.2.10",)  # TEST-NET-1 — 응답에 그대로 실려 오는지만 본다
+LINUX_IP_MULTICAST_ALL = 49  # <linux/in.h> — 파이썬 `socket` 에는 이름이 없다
 
 
 # ── 진짜 소켓 도우미 ─────────────────────────────────────────────────────────
@@ -180,10 +182,12 @@ def test_md2_the_responder_socket_also_listens_on_the_loopback(
     """MD2: 응답기가 실제로 여는 소켓(`_multicast_socket`)은 루프백 인터페이스로 온 질의도
     듣는다 — LAN 쪽을 못 듣는 프로세스라도 같은 호스트의 질의기에는 답한다.
 
-    macOS 에서 빨강 — Linux 는 가입 없이도 받을 수 있어 잠그지 못한다(`IP_MULTICAST_ALL` 기본값이
-    켜져 있어 다른 소켓의 가입만으로도 그룹 패킷이 온다). rcm/ci 는 macOS 에서 돈다."""
+    Linux 는 `IP_MULTICAST_ALL` 이 켜져 있어 다른 소켓의 가입만으로도 그룹 패킷이 온다. 그래서
+    Linux 에서는 그 옵션을 끄고 이 소켓 자신의 가입만 본다(macOS 에는 그 옵션이 없다)."""
     monkeypatch.setattr(mdns_mod, "local_ipv4s", lambda: [])  # 호스트 이름 해석 없이
     m = mdns_mod._multicast_socket(0)
+    if sys.platform.startswith("linux"):
+        m.setsockopt(socket.IPPROTO_IP, LINUX_IP_MULTICAST_ALL, 0)
     port = m.getsockname()[1]
     sender = loopback_member(port)
     try:
