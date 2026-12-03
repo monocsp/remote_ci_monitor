@@ -448,11 +448,15 @@ class CapabilitiesMixin:
 
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
-        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다. 세대가
+        지난 보고도 비운다 — 설정을 바꾼 직후 옛 프로브로 잰 값은 새 설정의 기준이 아니다(화면은
+        다시 잴 때까지 잠깐 「비교하지 못함」이다)."""
         if not self._has_local_lanes():
             return {}
         report = self.report_of(LOCAL)
         if report is None:
+            return {}
+        if report.generation != self.generation:  # mutcheck: local-ref-ignores-generation
             return {}
         return {
             name: p.value

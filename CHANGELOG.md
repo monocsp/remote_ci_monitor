@@ -104,6 +104,9 @@ of a key bumps that number and is listed here.
   config file was read, and the SIGHUP handler ran the reload on the main thread, so a second
   signal could finish inside the first and the first then installed the older file. The lock is
   now taken before the read, and the handler hands the reload to a short thread.
+- **Right after a config change the coordinator no longer hands out a tool version measured under
+  the old config as the reference.** The `@local` report of an older generation is now ignored, so
+  workers see "cannot compare" until the coordinator has measured again.
 
 ## [0.16.0] - 2026-12-04
 

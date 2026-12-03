@@ -118,6 +118,18 @@ def test_in16_a_local_probe_that_did_not_answer_gives_no_reference(tmp_path):
         s.close()
 
 
+def test_in16_a_local_report_of_an_older_generation_gives_no_reference(coord):
+    # IN16 — 설정을 바꾼 직후(세대가 올랐고 새 `@local` 보고는 아직 없다): 옛 프로브로 잰 값은
+    # 새 설정의 기준이 아니다. 화면은 잠깐 「비교하지 못함」이고 다시 재면 돌아온다
+    assert coord.app.local_references() == {PROBE: REF}
+    coord.app.bump_generation()
+    assert coord.app.local_references() == {}
+    report(coord, "build-02", "mac2", "Flutter 3.41.9")
+    assert [p["reference"] for p in coord.spec("build-02")[1]["probes"]] == [None]
+    coord.app.measure_capabilities()
+    assert coord.app.local_references() == {PROBE: REF}
+
+
 def test_in17_a_coordinator_without_local_lanes_has_no_reference(tmp_path, monkeypatch):
     # IN17 — 레인 0: 서버가 스스로 재지 않으므로 모든 프로브의 reference 는 null 이다
     monkeypatch.setattr(m5n, "HEAD", m5n.HEAD.replace("lanes = 1", "lanes = 0"))

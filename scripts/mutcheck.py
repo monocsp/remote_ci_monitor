@@ -21376,13 +21376,28 @@ MUTANTS = (
         path="src/remote_ci_monitor/server.py",
         old=(
             "        threading.Thread(\n"
-            '            target=_reload_now, args=(signum,), name="rcm-sighup-reload", daemon=True\n'
+            "            target=_reload_now, args=(signum,),"
+            ' name="rcm-sighup-reload", daemon=True\n'
             "        ).start()  # mutcheck: sighup-reload-runs-inline\n"
         ),
         new="        _reload_now(signum)  # mutcheck: sighup-reload-runs-inline\n",
         tests=(
             "tests/test_reload_overlap.py::"
             "test_reload_overlap_the_sighup_handler_hands_the_reload_to_a_short_thread",
+        ),
+    ),
+    Mutant(
+        # 세대가 지난 `@local` 보고의 값도 기준으로 내준다 — 설정을 바꾼 직후 옛 값이 기준이 된다
+        name="local-ref-ignores-generation",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if report.generation != self.generation:"
+            "  # mutcheck: local-ref-ignores-generation\n"
+        ),
+        new="        if False:  # mutcheck: local-ref-ignores-generation\n",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in16_a_local_report_of_an_older_generation_gives_no_reference",
         ),
     ),
 )
