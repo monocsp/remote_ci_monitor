@@ -1,6 +1,6 @@
 # M13 작업 명세: Rust 워커의 짝짓기
 
-> 이 문서는 M13 의 작업 명세 2판이다. 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)을 검증자 둘이 따로 읽고 HIGH 5건, MED 18건, LOW 16건을 지적했다. 2판은 그 지적을 고친 판이다. 지적마다 무엇을 했는지를 §12.3 에 한 줄씩 적었다. 오너에게 물을 것은 하나이고 아직 답이 없다(⛔, 결정 700). **그 답이 오기 전에는 이 명세 PR 을 머지하지 않는다.** 질문과 선택지와 추천은 §11.1 에 있다. §11 에서 「확정」으로 적은 것은 오너의 글자가 있는 결정이다. 「추천」으로 적은 것은 이 명세가 권하는 값이고 명세가 머지되면 승인된다.
+> 이 문서는 M13 의 작업 명세 3판이다. 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)과 2판(`07e0661f50941fbd779f5702d074e79da0a903ed`)을 각각 검증자 둘이 따로 읽었다. 1라운드의 지적은 HIGH 5건, MED 18건, LOW 16건이고 2라운드의 지적은 HIGH 4건, MED 5건, LOW 5건이다. 지적마다 무엇을 했는지를 §12.3(1라운드)과 §12.4(2라운드)에 한 줄씩 적었다. 3판은 「메인 주소를 여럿 기억하기」를 이 묶음에서 떼어 별도 명세로 옮겼다(결정 700). 그래서 이 명세에는 오너의 답을 기다리는 것이 없다. §11 에서 「확정」으로 적은 것은 오너의 글자가 있는 결정이다. 「추천」으로 적은 것은 이 명세가 권하는 값이고 명세가 머지되면 승인된다.
 >
 > M13 은 rcm 1.0.0 에 남은 묶음이다. 먼저 머지된 M8 · M9 · M10 · M12 명세(#360 · #363 · #361 · #362)는 Rust 워커의 제약을 「M13 이 머지될 때까지」로 적었다. 이 명세가 그 제약을 없앤다. 출처는 오너의 말이다. 글자 그대로 옮긴다.
 >
@@ -10,7 +10,7 @@
 > - 요구 9 는 서브에서도 끊을 수 있게 하는 것이다(글자는 `docs/m10-workplan.md` 머리말).
 > - 원칙: 「유저가 이해를 굳이 많이하지않고 알아서 다 할 수 있는 플러그앤플레이를 만들려고하는거야 뭐 서브에 이 명령어치고~ 이거맞추고 이게 아니야」
 >
-> 첫 결정 번호는 680 이고 이 판이 쓴 마지막 번호는 704 다. 시나리오 접두어는 `RP` 다. `tools/scenario_trace.py --prefix-usage RP` 는 2026-12-04 에 「no test uses it」으로 답했다.
+> 첫 결정 번호는 680 이고 마지막 번호는 700 이다. 시나리오 접두어는 `RP` 다. 떼어 낸 기능이 쓰던 번호는 비워 두고 다시 쓰지 않는다: 결정 701 ~ 704(별도 명세가 이어 쓴다), PR6 · PR7, RP166 ~ RP188 · RP211 ~ RP225, F27 ~ F31 · F38, L15, E5, R13 · R14 · R17. `tools/scenario_trace.py --prefix-usage RP` 는 2026-12-04 에 「no test uses it」으로 답했다.
 >
 > 기준 커밋은 origin/dev 의 `2360175bde6660a38b367241b55b3ece2d0df8ac` 다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `client.py` 처럼 적는다. 형제 명세(M7 ~ M12 · M5t-c · M5u)는 줄 번호가 아니라 결정 번호 · 절 · 시나리오 ID 로 인용한다.
 
@@ -53,7 +53,7 @@
 | H4 | 공개한 `rcmw` 가 없는 컴퓨터(macOS arm64 밖)에서 Rust 를 쓰고 싶을 때 | 스스로 `cargo build` 하고 `rust_binary` 를 적는다 | 지금과 같다(M5u 결정 370) | 변화 없음 |
 | H5 | 손으로 만든 토큰을 그대로 쓰는 서브(Python · Rust 둘 다) | 끊을 때 그 컴퓨터에서 `rcm leave` 한 줄(M10 H7 의 남은 쪽) | 짝짓기 비밀이 없어 거절을 증명할 수 없다(M10 결정 628) | 변화 없음 |
 | H6 | 이미 짝지은 서브를 Rust 로 돌리고 싶을 때, 기기마다 한 번 | `worker.toml` 에 `implementation = "rust"` 한 줄을 적고 서비스를 다시 시작한다(`docs/operating.md` 「Switching a worker to Rust」). 그 컴퓨터의 `rcm` 이 M13 전의 판이면 H1 처럼 먼저 올린다. 올리지 않으면 시작할 때마다 종료 2 다(F32) | 새 서브의 기본이 Python 워커다(M8 565 (J), 오너 확정. M5u 378). Rust 는 사람이 고르는 값이다. 고르지 않으면 할 일이 없다 | 변화 없음 · F32 |
-| H7 | 메인으로 가는 길이 막혔고 기기가 스스로 옮기지 못할 때. 700 이 (나) · (다)면 길이 막힌 모든 경우다. (가)면 막힌 사이에 메인이 다시 켜졌고 설정의 메인 주소가 숫자 주소가 아니라 이름인 경우만 남는다 | 길이 풀리기를 기다린다. 바로 쓰려면 `worker.toml` 의 `server` 를 닿는 주소로 바꾸고 다시 시작한다 | 이름은 복사한 메인도 똑같이 말할 수 있어서 같은 메인이라는 증거가 되지 않는다(F38, 702) | 700 · 702 |
+| H7 | 메인으로 가는 길이 막혔고 같은 망에서 다시 찾기(mDNS)로도 닿지 않을 때(예: LAN 길이 VPN 경로 때문에 막힘) | 길이 풀리기를 기다린다. 바로 쓰려면 `worker.toml` 의 `server` 를 닿는 주소로 바꾸고 다시 시작한다 | 기기는 메인 주소를 하나만 안다. 여러 주소를 기억하고 스스로 옮기는 일은 이 묶음에 없다(결정 700) | 변화 없음 |
 
 이 묶음이 들어가면 없어지는 손은 아래와 같다.
 
@@ -127,24 +127,24 @@
 | 2 | 짝짓지 않은 Rust + `auto` 의 줄 | M5t-c 의 A1 문장. 같은 파일을 Python 으로 켰을 때와 같은 줄이다 | 684 |
 | 3 | 러너 · 알리미 · 치우기를 어디서 | 도우미(치우기 · 교체 · SSH · 찾기)와 exec(알리미). 치우기는 M10 의 같은 함수다 | 681 · 691 ~ 693 |
 | 4 | HMAC 과 난수 | HMAC 은 이미 있는 Rust sha256(`rust/rcmw/src/collect.rs` 의 `Sha256`) 위에 짓는다. `sha2` 크레이트는 지금도 링크되지 않는다(F7). 난수는 지금 세션 id 를 만드는 `getentropy` 길 | 685 |
-| 5 | 주소를 여럿 기억하기 | 갈래와 추천을 만들었다. 오너에게 묻는 하나다(⛔) | 700 ~ 704 |
+| 5 | 주소를 여럿 기억하기 | 이 묶음에서 떼어 별도 명세로 옮겼다. 1.0.0 에 넣을지는 오너의 답을 기다린다 | 700 |
 | 6 | `/worker/ssh` 404 의 간격 | `not_prepared` 와 같이 1시간. Python 워커도 같은 함수라 같다 | 692 |
 | 7 | 바이너리 받기를 hello 뒤로 | 그렇다. 지금 코드는 그렇지 않아서 앞단을 고친다(F3 · F4) | 682 |
 | 8 | 기기 줄의 새 문구 | 「Rust 워커」 구절만 뺀 글. 글자는 §4.10 에 있다 | 694 |
 
 ## 2. 범위
 
-오너가 할 일은 질문 하나(700)와 운영의 일이다. M9 와 M10 의 PR 은 바꾸지 않는다. 대신 이 명세의 PR 이 그 PR 들을 기다린다.
+오너가 할 일은 운영의 일뿐이다. 이 명세에는 물을 것이 없다. M9 와 M10 의 PR 은 바꾸지 않는다. 대신 이 명세의 PR 이 그 PR 들을 기다린다.
 
 | 누가 | 무엇 |
 |---|---|
-| rcm(이 레포) | PR1 ~ PR5 와 PR8. 오너가 700 에 (가)로 답하면 PR6 · PR7 도 |
+| rcm(이 레포) | PR1 ~ PR5 와 PR8 |
 | M9 | 이 명세는 M9 PR2(따라가기)와 PR4(러너)가 dev 에 있어야 PR3 · PR5 를 짓는다. M9 의 PR 은 바꾸지 않는다 |
-| M10 | 이 명세는 M10 PR1(끊기 · 치우기)과 PR2(SSH)가 dev 에 있어야 PR4 를 짓는다. M10 PR1 은 PR6 도 기다린다. M10 의 PR 은 바꾸지 않는다. 다만 M10 PR1 을 짓기 전에 그 명세에서 고칠 것 둘을 찾았다: 치우는 도중 죽으면 이어 갈 곳이 없는 차례(F35)와 죽은 세션의 잠금(F36). 고치는 것은 메인 세션이 M10 쪽에서 한다 |
+| M10 | 이 명세는 M10 PR1(끊기 · 치우기)과 PR2(SSH)가 dev 에 있어야 PR4 를 짓는다. M10 의 PR 은 바꾸지 않는다. 다만 M10 PR1 을 짓기 전에 그 명세에서 고칠 것 둘을 찾았다: 치우는 도중 죽으면 이어 갈 곳이 없는 차례(F35)와 죽은 세션의 잠금(F36). 고치는 것은 메인 세션이 M10 쪽에서 한다 |
 | M8 | 설치의 기본은 Python 워커 그대로다. PR8 이 설치 글의 Rust 문장을 지운다 |
 | M11 | `tree_cache_max_bytes` 넘기기 키(M11 PR2)와 `pair_secret` 키(이 명세 PR2)가 같은 목록을 고친다. 늦게 머지하는 쪽이 dev 를 받아 정렬 자리에 넣고 배열 크기를 맞춘다 |
 | M12 | 바뀌는 것 없음. 짝지은 Rust 워커는 토큰에 `paired_host` 가 있어 M12 의 토큰 길로 이 컴퓨터를 찾는다(M12 F13 이 없어지는 자리) |
-| 오너 | 질문 하나(700). 운영의 서브를 짝지은 것으로 바꿀지 · 언제(H1). 릴리스와 운영 반영 |
+| 오너 | 운영의 서브를 짝지은 것으로 바꿀지 · 언제(H1). 릴리스와 운영 반영 |
 
 ## 3. 실측과 코드 제약
 
@@ -197,17 +197,9 @@
 | F25 | M9 의 리스는 대상의 heartbeat 가 `handover` 키를 실을 때마다 120초 늘어난다. `offered` 의 시한은 600초다 | M9 §4.3 1 · 6 | heartbeat 는 `rcmw` 가 보내므로 도우미의 진행을 받아 싣는다. 도우미가 죽으면 키를 싣지 않아 리스가 끝난다(693, RP147) |
 | F26 | 짝지은 토큰은 서버가 `paired_host` 를 가진다. 교체 대상의 자격 · 화면 끊기 · SSH 라우트는 토큰이 짝지은 것인지만 본다(구현을 보지 않는다) | M9 §4.3 2 · M10 §4.6 · §4.8 · M12 F10 | PR2 가 들어간 순간부터 화면은 짝지은 Rust 서브를 Python 서브처럼 다룬다. PR2 와 PR5 사이에 릴리스를 자르면 화면이 하는 말과 워커가 하는 일이 어긋난다 → PR2 ~ PR5 는 한 릴리스에 함께 나간다(699) |
 
-### 3.4 주소를 여럿 기억하기(오너에게 묻는 것)
+### 3.4 떼어 낸 자리
 
-이 사실들은 결정 700 의 질문에 필요하다. F30 은 hello 만으로 「한 서버의 두 주소」와 「사본 둘」을 구별할 수 없다고 말한다. §4.12 는 이것을 전제로 설계했다.
-
-| # | 사실 | 근거 | 설계에 미치는 것 |
-|---|---|---|---|
-| F27 | 워커와 클라이언트는 메인 주소를 하나만 안다. 짝지은 `auto` 워커와 M9 뒤의 짝지은 고정 주소 워커만 다섯 번 실패한 뒤 mDNS 로 다시 찾는다. mDNS 는 같은 망 안에서만 닿는다 | `remote_worker.py:97` · `remote_worker.py:3069-3100` · M9 §4.2 3 | LAN 길이 VPN 때문에 막힌 경우(2026-12-03 의 일)를 이 길은 풀지 못한다 |
-| F28 | 서버는 자기 주소 목록을 이미 안다: `local_ipv4s()`(LAN, 그다음 Tailscale 대역 순)와 `public_url` · `<이름>.local`. `rcm pair` 의 화면 주소가 같은 함수를 쓴다 | `mdns.py:146-150` · `pairing.py:476-498` | 후보 목록은 새로 재지 않는다. 그 주소가 정말 자기 인터페이스의 것인지만 더 확인한다(F38). 루프백만 듣는 서버는 목록이 빈다 |
-| F29 | hello 는 서버가 자기 것으로 아는 주소로 온 요청에만 통과한다(소켓의 로컬 주소 · `public_url` · 광고 이름). 그래서 같은 서버의 다른 주소는 모두 통과하고, 중계는 통과하지 못한다 | `core/pairing.py:299-325` · `pairing.py:451-472` | 주소를 바꿔도 M5t-c 308 의 보호가 그대로다 |
-| F30 | hello 의 MAC 은 `pair_id` · nonce · `dialed` · 챌린지만 덮는다. 같은 `pair.key` 를 가진 사본 서버도 같은 값을 낸다 | `core/pairing.py:180-182` | 작성자의 지적이 맞다: hello 만으로는 「한 서버의 두 주소」 와 「사본 둘」 을 가를 수 없다 → 증명된 답 안에 프로세스마다 다른 값과 주소 목록을 더해 가른다(701 · 702) |
-| F31 | 지금도 명시한 주소에 사본 서버가 서면 워커는 hello 통과만 보고 붙는다(결정 289 는 그 상태를 지원하지 않는다고 적었다) | `client.py:582-600` | 702 의 검사는 지금의 명시 주소보다 느슨하지 않다 |
+「메인 주소를 여럿 기억하기」의 사실 F27 ~ F31 이 있던 자리다. 별도 명세로 옮겼다(결정 700).
 
 ### 3.5 격리 검증 1라운드 뒤에 더한 사실
 
@@ -221,7 +213,6 @@
 | F35 | M10 의 치우기는 서비스 등록(3번)과 `worker.toml`(4번)을 먼저 지우고 `workspaces/` · `mirrors/` · `tree-cache/` 같은 데이터(5번)를 나중에 지운다. `rcm leave` 는 설정이 없으면 종료 2 다 | M10 §4.4 · §4.2 1번 | 5번 도중에 죽으면 다시 부를 서비스도 설정도 없다. 남은 소스 파일을 아무도 지우지 않는다. 짝지은 Python 워커도 같다 → Rust 쪽에서는 치우기를 중간에 끊지 않는다(691). 컴퓨터가 꺼지는 경우는 M10 의 차례를 고쳐야 닫힌다(§4.8) |
 | F36 | `flock` 은 파일을 연 것마다 건다. 같은 프로세스가 다시 열어 잠가도 막힌다. 워커는 죽은 세션 폴더의 잠금도 쥐고 있다 | `remote_worker.py:1383-1396` · `remote_worker.py:2168` · `rust/rcmw/src/session.rs:134-143` | 죽은 세션의 잠금을 쥔 채 치우기를 부르면 M10 의 3b 가 그 폴더를 「살아 있는 워커」로 읽고 멈춘다 → 부르기 앞에 죽은 세션의 잠금을 놓는다(691). Python 의 안쪽 치우기도 같다(M10 에 알린다) |
 | F37 | 서비스를 멈추면 systemd 는 그 서비스의 모든 프로세스에 신호를 보내고 launchd 는 주 프로세스가 끝난 뒤 같은 프로세스 그룹을 끝낸다 | M9 §4.5 14(버린 안의 까닭) | 도우미를 제 프로세스 그룹으로 띄운다. 지우기를 시작한 `cleanup` 은 SIGTERM 에 멈추지 않는다(690 · 691) |
-| F38 | `auto` 가 찾는 주소는 광고가 실은 첫 IP 다. `rcm pair` 가 보이는 주소는 `public_url` 이 있으면 그 하나이고 없으면 IP 들과 `<이름>.local` 이다. IP 목록은 호스트 이름을 `getaddrinfo` 로 푼 값이라 hosts 파일에 적힌 주소도 나올 수 있다. `public_url` 과 광고 이름은 설정과 호스트 이름에서 온 글이라 사본도 같은 값을 말한다 | `core/mdns.py:77-79` · `pairing.py:476-498` · `pairing.py:443-447` · `mdns.py:138-150` | 같은 메인이라는 증거로는 서버가 자기 인터페이스의 것으로 확인한 IP 만 쓴다. 확인은 그 주소에 UDP 소켓을 bind 해 보는 것이다(701 · 702) |
 | F39 | 변이 `m5u-gate-after-discovery` 는 설정 검사 줄을 서버 찾기 갈래 뒤로 옮긴다. 잡는 시험은 `test_rw32_b_auto_or_empty_server_is_refused_before_discovery` 하나다 | `scripts/mutcheck.py:12962-12992` · `tests/test_worker_launch_m5u.py:186` | 짝짓지 않은 `auto` 가 A1 문장으로 바뀌면 두 순서의 결과가 같다. 짝지은 `auto` 도 두 순서에서 같은 줄로 거절된다. 부모가 찾은 주소를 자식에 넘기는 길도 부모가 먼저 거절하므로 생기지 않는다. PR3 부터는 짝지은 `auto` 를 받아 거절 자체가 없다. 이 변이를 가를 입력이 없어지므로 PR2 가 지운다(L5) |
 
 ## 4. 설계
@@ -261,7 +252,7 @@
 2. M10 PR1 이 들어온 뒤에는 M10 이 정한 곳에서 끊기 표식을 확인한다. PR5 부터는 `handover-run.json` 도 본다. 짝지은 설정이고 워커 `data_dir` 에 이 파일이 있으면 3번부터 7번까지를 하지 않고 **Python 워커로 돈다**(§4.10).
 3. 짝지은 설정이면 Python 워커와 같은 `RemoteWorker` 를 만든다. `server` 가 `auto` 면 `find_paired_server()` 로 찾는다(PR3 부터). 신호 처리기는 여기서 달지 않는다. 지금처럼 SIGTERM 과 SIGINT 가 앞단을 바로 끝낸다(F34). 깃발만 세우는 처리기를 먼저 달면 받는 동안 온 신호가 깃발로만 남고 exec 뒤의 `rcmw` 는 그 신호를 모른 채 등록한다. Python 워커로 도는 갈래는 지금과 같은 곳에서 처리기를 단다.
 4. `follow.set_pair_gate(worker.pair)` 를 따라가기와 바이너리 받기보다 **먼저** 부른다(F3).
-5. 앞단이 토큰을 쓸 일이 있을 때만 `worker.check_protocol()` 을 부른다. 따라가기가 켜졌거나 `rust_binary` 가 없을 때다. 이 함수는 이미 J2 ~ J13 을 판정한다. 서버에 닿지 않거나 서버가 신원을 증명하지 못하면 물러서며 기다린다. 검증된 401 이면 `last_terminal` 을 쓰고 종료 0 한다. PR4 부터는 종료 앞에 이 컴퓨터를 치운다(§4.8). 700 이 (가)면 이 기다림에서도 기억한 주소를 본다(§4.12).
+5. 앞단이 토큰을 쓸 일이 있을 때만 `worker.check_protocol()` 을 부른다. 따라가기가 켜졌거나 `rust_binary` 가 없을 때다. 이 함수는 이미 J2 ~ J13 을 판정한다. 서버에 닿지 않거나 서버가 신원을 증명하지 못하면 물러서며 기다린다. 검증된 401 이면 `last_terminal` 을 쓰고 종료 0 한다. PR4 부터는 종료 앞에 이 컴퓨터를 치운다(§4.8).
 6. 따라가기 ① 을 하고 바이너리를 찾는다. 짝지은 설정에서 받기가 실패하면 까닭에 따라 다르게 한다.
    - 서버에 닿지 않거나, 관문이 거절하거나, 답이 401 이나 5xx 이거나, 받는 도중에 끊기거나 시한을 넘기면 5초부터 60초까지 물러서며 5번부터 다시 한다. 종료하지 않는다.
    - sha256, 크기, 버전, 아키텍처, 캐시 폴더가 문제이면 지금처럼 종료 2 다(M5u 362).
@@ -275,16 +266,15 @@
 
 `rcm doctor` 는 지금처럼 바이너리를 받지 않는다. 설정 검사가 받는 범위가 넓어져서 짝지은 Rust 설정의 `worker impl` 행이 ok 가 된다.
 
-넘기기 문서에는 키 셋이 늘어난다. 700 이 (가)면 `home` 까지 넷이다.
+넘기기 문서에는 키 셋이 늘어난다.
 
 | 키 | 누가 쓰나 | PR |
 |---|---|---|
 | `pair_secret`(문자열, 짝짓지 않았으면 빈 문자열) | `rcmw` 의 관문 · 판정 | PR2, `HANDOFF_KEYS` |
 | `helper`(`{argv: [...], tail: [...]}`) | 도우미 띄우기(§4.6) | PR3, `FRONT_STATE_KEYS` |
 | `configured_server`(설정의 글. 찾거나 옮긴 주소가 아니다. `auto` 면 `auto`) | 세션 폴더의 주인(§4.7) · `server-moved.json` 의 `from` | PR3, `FRONT_STATE_KEYS` |
-| `home`(시작 규칙이 정한 주소, §4.12). 700 이 (가)일 때만 | 기억한 주소의 파일 · 돌아올 곳 | PR7, `FRONT_STATE_KEYS` |
 
-- `handoff::KEYS` 는 지금 18개이고 이 명세가 셋을 더한다. M11 PR2 의 `tree_cache_max_bytes` 와 합치면 22개다. 700 이 (가)면 PR7 이 `home` 을 더해 23개다. 배열 크기는 머지 순서대로 맞춘다.
+- `handoff::KEYS` 는 지금 18개이고 이 명세가 셋을 더한다. M11 PR2 의 `tree_cache_max_bytes` 와 합치면 22개다. 배열 크기는 머지 순서대로 맞춘다.
 - `server` 는 지금 붙을 주소다. 주인과 `from` 을 이 값에서 만들지 않는다. 앞단은 설정을 읽은 직후, 곧 찾기와 옮김 규칙이 `cfg.server` 를 바꾸기 전에 설정의 글을 따로 둔다(`cfg.configured_server`). `WorkerConfig` 의 필드가 아니라 `discovered_server` 처럼 붙이는 속성이라 세 키 집합을 건드리지 않는다.
 - `Handoff` 의 손으로 쓴 `Debug` 는 `pair_secret` 도 `<redacted>` 로 찍는다.
 - `RUST_REFUSED_KEYS` 는 PR2 에서 빈 집합이 된다. M10 PR2 가 먼저 머지돼 `ssh_port` 와 `ssh_authorized_keys` 가 들어 있으면 그 둘은 PR4 까지 남는다. PR4 가 그 둘을 `FRONT_KEYS` 로 옮긴다.
@@ -387,7 +377,7 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 
 - 종류마다 한 번에 하나만 띄운다. `rcmw` 는 따로 둔 스레드에서 도우미를 기다린다. 어떤 도우미도 heartbeat, 레인, 보내는 스레드를 기다리게 하지 않는다.
 - 시한을 넘기면 SIGTERM 을 보내고 5초 뒤 SIGKILL 을 보낸다.
-- **`cleanup` 은 지우기를 시작하면 끝까지 간다.** 도우미는 잠금을 쥐고 토큰을 견준 뒤 첫 파일을 지우기 바로 앞에서 `begin` 을 말한다. 치우기 함수가 잠금 안에서 부르는 콜백(`on_begin`, PR4 가 더하는 인자)이 이 말을 한다. 그때부터 도우미는 SIGTERM · SIGINT 를 받아도 멈추지 않고 부모가 죽어도 끝나지 않는다. 신호에는 아무것도 하지 않는 처리기를 단다. 처리기를 달지 않고 신호를 무시하도록 설정하면 도우미가 부르는 `launchctl` 같은 자식이 그 설정을 물려받기 때문이다. 부모가 없어서 닫힌 stdout 에 쓰다가 난 오류는 무시하고 계속 지운다. `rcmw` 는 도우미가 끝날 때까지 기다린다. 큰 워크스페이스를 지우는 데 몇 분이 걸려도 끊지 않는다. 짝지은 Python 워커의 치우기에도 시한이 없다. 기다리는 동안 `rcmw` 에는 도는 잡도 토큰 요청도 없다.
+- **`cleanup` 은 지우기를 시작하면 끝까지 간다.** 도우미는 잠금을 쥔 뒤 **잠금 안에서** 설정 파일의 토큰을 다시 읽어 견준다. 그다음 첫 파일을 지우기 바로 앞에서 `begin` 을 말한다. 이 대조는 아래의 「모든 종류의 도우미」 항목이 말하는 대조와 별개다. 잠금을 기다리는 동안(30초까지) 그 컴퓨터가 다시 짝지어질 수 있기 때문이다. `begin` 은 치우기 함수가 잠금 안에서 부르는 콜백(`on_begin`, PR4 가 더하는 인자)이 말한다. 그때부터 도우미는 SIGTERM · SIGINT 를 받아도 멈추지 않고 부모가 죽어도 끝나지 않는다. 신호에는 아무것도 하지 않는 처리기를 단다. 처리기를 달지 않고 신호를 무시하도록 설정하면 도우미가 부르는 `launchctl` 같은 자식이 그 설정을 물려받기 때문이다. 부모가 없어서 닫힌 stdout 에 쓰다가 난 오류는 무시하고 계속 지운다. `rcmw` 는 도우미가 끝날 때까지 기다린다. 큰 워크스페이스를 지우는 데 몇 분이 걸려도 끊지 않는다. 짝지은 Python 워커의 치우기에도 시한이 없다. 기다리는 동안 `rcmw` 에는 도는 잡도 토큰 요청도 없다.
 - 도우미는 등록하지 않는다. 토큰 요청에는 시작 메시지의 세션 id 를 쓰고 자기 hello 를 먼저 한다(F24).
 - 모든 종류의 도우미는 설정을 다시 읽은 뒤 토큰의 sha256 을 시작 메시지의 `token_sha256` 과 견준다. 다르면 요청도 쓰기도 없이 `ok: false` 로 끝난다. 그사이 다시 짝지은 컴퓨터에서 옛 워커의 도우미가 새 신원으로 일하지 않게 하는 장치다.
 - 부모가 죽으면 도우미는 스스로 끝난다. 예외는 `begin` 을 말한 `cleanup` 하나다. stdin 이 닫히거나 `os.getppid()` 가 시작할 때와 달라지면 10초 안에 끝난다(F21). `handover` 는 단계 경계까지 기다리지 않고 곧바로 끝나도 된다. M9 의 러너가 어느 순간에 죽어도 `handover-run.json` 으로 이어 가기 때문이다.
@@ -418,7 +408,7 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 **세션 폴더의 주인(PR3).** 워커는 다시 뜰 때 `worker-sessions/` 에서 주인이 같은 폴더만 제 것으로 본다. 제 것으로 본 폴더여야 끝난 잡의 결과를 보내고 남은 잡 프로세스를 판정하며 앞 세션을 등록에 싣는다. 그 주인을 두 언어가 늘 설정의 글로 셈한다.
 
 - 셈하는 방법은 지금과 같다. 주인은 `sha256("<설정의 글>\n<server_name>")` 과 토큰 이름이다. `owner_of` 의 인자와 셈은 그대로이고 거기에 넣는 주소만 바뀐다. Python 은 `cfg.configured_server` 를, Rust 는 넘기기 문서의 `configured_server` 를 쓴다. 속성이 없는 설정(시험이 직접 만든 것)은 지금처럼 `discovered_server` 면 `auto`, 아니면 `server` 다.
-- 그래서 메인의 주소가 바뀌거나(DHCP), 메인이 옮겨 가거나(M9), 기억한 다른 주소로 붙거나(§4.12), Python 과 Rust 를 바꿔 띄워도 주인이 같다.
+- 그래서 메인의 주소가 바뀌거나(DHCP), 메인이 옮겨 가거나(M9), Python 과 Rust 를 바꿔 띄워도 주인이 같다.
 - 이미 다른 셈으로 남은 폴더는 아래처럼 본다.
 
 | 남은 폴더 | 어떤 셈인가 | 새 판이 보는 것 |
@@ -442,7 +432,7 @@ rcmw  → 도우미  {"v": 1, "type": "heartbeat", "handover": {…} | null, "ru
 - **검증된 401(J6)을 받았을 때.** 어느 길로 알았든 똑같이 한다. 기동의 프로토콜 확인 · whoami · 등록에서 받은 것, 죽은 세션의 큐를 보내다 받은 것, 도는 중에 받은 것이 모두 여기에 든다(§4.4). 도는 잡이 있으면 0 이 될 때까지 기다리고 없으면 기다리지 않는다. 그 뒤 `rcmw` 가 먼저 표식 `left` 를 쓴다. 모양은 M10 §4.5 의 것이고 `proven: true` 와 이 프로세스 토큰의 sha256 을 싣는다. 그다음 도우미 `cleanup` 을 부르고 종료 0 한다. 표식을 `rcmw` 가 쓰면 도우미가 뜨지 못하거나 시한을 넘겨도 다음 기동이 이어 치운다. 이미 있는 표식은 M10 의 치우기가 그대로 둔다. `worker.toml` 에 이미 다른 토큰이 있으면 토큰 sha256 이 달라서 그 표식은 무시된다(M10 LV34). J7 과 J9 에서는 `cleanup` 을 부르지 않는다(M10 §4.10 · LV90).
 - **도우미를 부르기 앞에 `rcmw` 가 하는 일은 셋이다.** 우선 죽은 세션 폴더의 잠금을 모두 놓는다. 놓지 않으면 M10 의 3b 가 그 폴더를 살아 있는 워커로 읽고 멈춘다(F36). 다음으로 상태 파일에 `exited` 를 쓰고 그 파일을 쓰는 스레드를 멈춘다. 마지막으로 그 뒤에는 워커 `data_dir` 에 아무것도 쓰지 않는다. 쓰면 방금 지운 `pair-state/` 가 다시 생긴다. 자기 세션의 잠금은 쥔 채로 둔다.
 - `cleanup` 은 지우기를 시작하면 시한 없이 끝까지 간다(§4.6). 사용자가 큰 저장소의 워크스페이스와 미러를 수십 GB 남겼을 수 있다.
-- `cleanup` 의 시작 메시지에는 세션 id 와 까닭이 있다. 도우미는 토큰 sha256 을 설정 파일에서 다시 읽어 견준다(M10 의 「먼저 확인하는 것」). 부모의 세션 폴더는 「자기 세션」으로 뺀다. 나머지는 M10 의 함수가 한다. 서비스 해제(`from_inside=True`), 이름 목록, 링크 규칙, 확인할 수 없는 잡의 처리가 그렇다.
+- `cleanup` 의 시작 메시지에는 세션 id 와 까닭이 있다. 도우미는 잠금을 쥔 뒤에 토큰 sha256 을 설정 파일에서 다시 읽어 견준다(M10 의 「먼저 확인하는 것」). M10 의 함수가 이미 하는 대조를 잠금 안으로 옮기는 것이다. 부모의 세션 폴더는 「자기 세션」으로 뺀다. 나머지는 M10 의 함수가 한다. 서비스 해제(`from_inside=True`), 이름 목록, 링크 규칙, 확인할 수 없는 잡의 처리가 그렇다.
 - 앞단이 바이너리를 받기 전에 J6 을 받으면(§4.2 의 5번) 앞단도 표식을 쓰고 같은 함수를 부른 뒤 끝난다. 부르는 곳은 `cmd_worker` 다(`cli.py`). 앞단의 이 길은 M10 이 `RemoteWorker.run` 끝에 둔 호출을 지나지 않는다.
 
 **M10 의 차례에 남는 틈.** 위의 장치는 `rcmw` 나 도우미 하나가 죽거나 서비스가 멈추는 경우를 막는다. 지우는 도중에 컴퓨터가 꺼지거나 도우미가 SIGKILL 을 받는 경우는 막지 못한다. systemd 는 서비스를 멈출 때 제 시한이 지나도 남은 프로세스를 끝낸다. 이때가 도우미가 SIGKILL 을 받는 경우다. M10 의 차례는 서비스 등록(3번)과 `worker.toml`(4번)을 데이터(5번)보다 먼저 지운다. 5번 도중에 꺼지면 다시 부를 서비스가 없고 `rcm leave` 도 설정이 없어 종료 2 다(F35). 끊은 컴퓨터에 메인의 소스 파일이 남고 치울 명령이 없다. 짝지은 Python 워커도 같은 함수를 쓰므로 같은 틈이 있다.
@@ -496,86 +486,26 @@ a coordinator handover is in progress — running the Python worker until it end
 - 옛 파일이 없는 새 설치는 바뀌지 않는다. 기본은 Python 이고 M8 IN143 도 그대로 초록이다.
 - 버린 안은 둘이다. 옛 파일 전체를 이어받는 안은 `[[repos]]` 나 `lanes` 같은 값에 걸린 지금 규칙을 이 묶음에서 바꿀 까닭이 없어서 버렸다. 메인 화면의 단추로 손 토큰을 짝지은 토큰으로 바꾸는 안은 §1.4 에 있다.
 
-### 4.12 메인 주소를 여럿 기억하기(결정 700 ~ 704, PR6 · PR7)
+### 4.12 떼어 낸 자리
 
-이 절은 오너가 700 에 (가)로 답할 때만 짓는다. 답이 (나)나 (다)면 이 절과 PR6, PR7, 그 행과 변이를 명세에서 뺀다(§11.1).
-
-**서버가 주소를 말한다(701).** 새 라우트 `GET /api/addresses` 는 토큰이 있어야 하고 인증은 `whoami` 와 같다. 답은 아래 모양이다.
-
-```
-{"v": 1, "run": <hex 32자>, "urls": ["http://…", …], "own": ["http://<IP>:<포트>", …], "mac": <hex 64자> | null}
-```
-
-- `run` 은 서버 프로세스마다 새로 뽑는 난수이고 디스크에 쓰지 않는다. 그래서 파일을 복사해 만든 사본은 같은 값을 낼 수 없다.
-- `urls` 는 기기가 시도해 볼 주소다. 최대 8개다. `public_url`, `pair_ips_fn()` 의 주소, `<이름>.local` 순서다. 루프백 주소는 뺀다. 루프백만 듣는 서버는 빈 목록을 준다.
-- `own` 은 서버가 **자기 인터페이스의 것으로 확인한 IP 주소**만 담는다. 후보는 `pair_ips_fn()` 의 주소이고 `bind` 가 주소 하나면 그 주소다. 그 주소에 UDP 소켓을 bind 해서 되는 것만 넣는다(`addresses.is_own_ip`, F38). 서버는 이 함수를 `app.own_ip_fn` 으로 부르고 시험은 그것을 `pair_ips_fn` 처럼 바꿔 넣는다. 포트는 요청이 온 소켓의 포트다. `public_url` 과 `<이름>.local` 은 넣지 않는다. 설정이나 호스트 이름을 복사한 서버도 같은 글을 말하기 때문이다.
-- `mac` 은 짝지은 토큰이고 nonce 헤더가 있을 때 `pair_mac(K, "rcm-addresses-v1", nonce, run, str(len(urls)), *urls, *own)` 이고 아니면 `null` 이다. 개수를 함께 넣어서 두 목록의 경계를 옮길 수 없게 한다. 짝지은 기기는 MAC 이 맞는 답만 믿는다.
-
-**기기가 기억한다(702).** 짝지은 워커는 등록 뒤, 끊겼던 연결이 hello 로 다시 확인된 뒤, 그리고 600초마다 묻는다. 메인이 다시 켜지면 연결이 끊기므로 둘째 경우에 새 `run` 을 곧 알게 된다. 짝지은 클라이언트는 파일이 하루보다 오래됐을 때 묻는다. **MAC 이 맞는 답의** `run` 과 `urls` 를 그대로 파일에 둔다. 다른 주소에 미리 가 보지는 않는다. 같은 서버인지는 옮기는 때에 아래의 조건으로 본다. 미리 닿아 본 주소만 두면 VPN 이 켜지면서 LAN 길이 막힐 때 쓸 주소가 없다. 그때 쓸 주소는 평소에는 닿지 않다가 VPN 이 켜져야 닿기 때문이다. 파일은 워커가 `<data_dir>/server-addresses.json` 에, 클라이언트가 `<config dir>/server-addresses.json` 에 0600 과 원자 쓰기로 쓴다. 모양은 아래와 같다.
-
-```
-{"v": 1, "pair_id", "home", "run", "urls": ["http://…", …]}
-```
-
-`home` 은 시작 규칙이 정한 주소다. 보통은 설정의 `server` 이고 옮겨 간 메인이 있으면 `server-moved.json` 의 `to` 이며 `auto` 면 찾은 주소다. 시작할 때의 주소가 `home` 과 다르거나 `pair_id` 가 이 기기의 것이 아니면 파일을 버린다. 견줄 때는 `canonical_dialed` 로 같은 꼴을 만든다. 주소는 `home` 을 빼고 서버가 말한 순서로 최대 4개까지 둔다. 설정 파일은 고치지 않는다.
-
-**막히면 옮긴다(702).** 상태 0 이 이어서 5번이면 mDNS 보다 먼저 기억한 주소를 파일의 순서로 본다. 옮기려면 hello 가 통과하고 그 주소가 준 답의 MAC 이 맞아야 한다. 그리고 아래 둘 가운데 하나여야 한다. 판정은 순수 함수 `may_move(home, known_run, answer)` 하나가 하고 두 언어의 구현을 같은 벡터로 시험한다.
-
-- `run` 이 기억한 값과 같다. 도는 같은 프로세스라는 뜻이다.
-- `run` 은 다르지만 `home` 의 호스트가 IP 주소이고 그 서버의 `own` 에 `home` 이 있다. 같은 주소를 자기 인터페이스에 가진, 다시 켜진 같은 서버라는 뜻이다. 견줄 때는 양쪽을 `canonical_dialed` 로 같은 꼴로 만든다. 그래서 끝의 `/`, 대문자, 기본 포트의 표기가 달라도 같은 주소로 본다.
-
-둘 다 아니면 사본일 수 있다고 보고 옮기지 않는다. 지금 주소를 계속 시도하고 다섯 번 실패할 때마다 다시 본다. `home` 이 이름(`public_url` · `<이름>.local`)이면 둘째 조건은 늘 거짓이다. IPv6 주소는 `bind` 가 그 주소 하나일 때만 `own` 에 든다. `pair_ips_fn()` 은 IPv4 만 낸다.
-
-**스스로 옮기지 못하는 경우.** 길이 막힌 사이에 메인이 다시 켜졌고 `home` 이 이름이면 기기는 스스로 옮기지 못한다. 길이 풀리면 저절로 이어진다. `auto` 와 `rcm pair` 가 주는 주소는 보통 IP 라서 이 경우는 사람이 `public_url` 을 적었거나 `.local` 주소로 짝지은 기기에 남는다(F38, H7).
-
-**막힌 채로 시작할 때(702 · 703).** 막힌 동안 기기가 재부팅하거나 워커가 다시 떠도 기억한 주소를 쓴다.
-
-- 시작 길의 연결 실패도 같은 다섯 번에 센다. Python 워커와 앞단은 `check_protocol()` 의 기다림에서, `rcmw` 는 등록 전의 기다림에서 센다.
-- `auto` 는 찾기가 0개로 끝나면 파일에 남은 주소를 같은 조건으로 본다. 찾기가 주소를 주면 그 주소가 `home` 이다. 파일의 `home` 과 다르면 파일을 버린다.
-- 앞단이 둘째 주소로 붙은 채 `rcmw` 를 띄우면 넘기기 문서의 `server` 는 둘째 주소이고 `home` 은 시작 규칙이 정한 주소다(§4.2, PR7). `rcmw` 는 `server` 를 `home` 으로 읽지 않는다. 그래야 파일을 버리지 않고 길이 풀렸을 때 돌아온다.
-- 세션 폴더의 주인은 설정의 글이라서 어느 주소로 붙어도 같다(§4.7).
-
-**풀리면 돌아온다(703).** 옮겨 있는 동안 600초마다 `home` 에 hello 를 보내고 `run` 이 지금 서버와 같으면 돌아온다. `home` 이 이름이어도 된다. 다시 시작하면 늘 `home` 부터 본다.
-
-**옮겨 있는 주소의 서버가 바뀌면 떠난다(703).** 옮겨 있는 동안 연결이 끊겼다가 hello 가 다시 통과하면 다른 토큰 요청보다 먼저 주소를 묻는다. `run` 이 바뀌었으면 `may_move` 를 다시 본다. 거짓이면 그 주소를 떠나 `home` 을 계속 시도한다. 끊긴 사이에 그 주소에 뜬 사본을 계속 쓰지 않게 하는 규칙이다.
-
-**사람에게 보인다.** 로그에는 `server moved: <A> → <B>` 가 남는다. `rcm worker --check` 의 `server` 행은 `using <B> (<A> does not answer)` 를 보인다.
-
-**누가 하고 누가 하지 않나(704).** 사람 손은 들지 않고 켜고 끄는 키도 없다. Python 워커, Rust 워커, 클라이언트가 같은 규칙을 쓴다. Python 쪽 판정은 새 모듈 `addresses.py` 하나이고 Rust 는 `addresses.rs` 다. 두 구현은 같은 벡터로 시험한다.
-
-- 짝짓지 않은 기기는 하지 않는다. 서버를 증명할 수 없기 때문이다.
-- `home` 이 루프백이면 하지 않는다. 판정에는 M9 PR2 의 루프백 함수를 쓴다. 시험은 그 판정을 바꾸지 않고 주소 지도(§7.1)로 루프백이 아닌 주소를 쓴다.
-- 클라이언트는 무엇을 보내기 **전의** 연결 실패에만 옮긴다. M9 §4.2 5 와 같은 시점이다.
-- `rcmw` 는 `https://` 주소를 건너뛴다.
-- 워커의 파일은 치우기가 지운다(L10). 클라이언트의 파일은 `client.toml` 옆에 남는다. 끊어도 `client.toml` 을 남기기로 한 M10 611 과 같다. 비밀은 들어 있지 않고 다시 짝지으면 `pair_id` 가 달라 버려진다.
-
-**M9 의 교체와 겹칠 때.** `server-moved.json` 이 이긴다. 옮긴 뒤의 `home` 은 새 메인 주소이므로 옛 목록은 버려진다. `GET /api/addresses` 는 M9 의 관문 표에서 「API · 웹 GET」 줄을 그대로 따른다. 봉인된 옛 메인은 평소처럼 답하고 은퇴한 옛 메인은 503 `handed_over` 다. 같은 `pair.key` 를 가진 대기 중의 새 메인도 답하지만 `run` 이 다르고 `own` 에 옛 메인의 주소가 없어서 이 길로는 옮겨 가지 않는다.
-
-버린 안은 여섯이다.
-
-- hello 답에 넣는 안. 얼린 와이어의 MAC 이 바뀌고 익명 라우트가 주소를 말하게 된다.
-- 등록 답에 넣는 안. 응답 전체를 같음 비교로 잠근 시험 둘이 있고 M11 의 키와 겹치며 MAC 이 없다.
-- DB 에 묶인 값을 쓰는 안. 사본이 같은 값을 가진다.
-- `public_url` 이나 `<이름>.local` 이 목록에 있으면 같은 서버로 보는 안(1판). 설정과 호스트 이름까지 복사한 서버가 같은 목록을 말한다(F38).
-- 평소에 hello 로 닿아 본 주소만 기억하는 안(1판). 길이 막힐 때 비로소 닿는 주소를 놓친다.
-- 사람이 `worker.toml` 에 주소를 여럿 적는 안. 사람 손이 든다.
+「메인 주소를 여럿 기억하기」의 설계가 있던 자리다. 별도 명세로 옮겼다(결정 700). PR1 ~ PR5 와 PR8 은 이 기능에 기대지 않는다.
 
 ### 4.13 얼리는 계약(결정 697)
 
-이 명세가 머지되면 아래를 얼린다. 서버와 기기가 주고받는 것 가운데 새로 생기는 것은 (가)일 때의 라우트 하나와 MAC 라벨 하나다.
+이 명세가 머지되면 아래를 얼린다. 서버와 기기가 주고받는 것 가운데 새로 생기는 것은 없다.
 
 | 종류 | 이 계획 |
 |---|---|
 | DB 판 | 27 그대로. 마이그레이션 없음 |
 | `/api/status` | `schema_version` 1 그대로. 새 키 없음 |
 | 워커 프로토콜 | 2 그대로. 짝지은 Rust 워커는 M5t-c 가 얼린 hello · nonce 헤더 · `pair_proof` · `pair_reject_mac` 을 쓴다. 짝짓지 않은 Rust 워커의 바이트는 그대로 |
-| 새 라우트 | (가)일 때만 `GET /api/addresses`. 그 밖에는 없다 |
-| MAC 라벨 | (가)일 때만 `rcm-addresses-v1` |
+| 새 라우트 | 없음 |
+| MAC 라벨 | 새 것 없음 |
 | 종료 코드 | 그대로(0 · 1 · 2 · 3) |
 | CLI 명령 · 플래그 · 설정 키 | 새 것 없음. `implementation = "rust"` 가 짝지은 설정을 받는다 |
-| 넘기기 문서(앞단 ↔ `rcmw`) | 더하기 `pair_secret` · `helper` · `configured_server`((가)일 때 `home`). 앞단과 `rcmw` 는 같은 판이라 밖의 계약이 아니다. 벡터가 잠근다 |
+| 넘기기 문서(앞단 ↔ `rcmw`) | 더하기 `pair_secret` · `helper` · `configured_server`. 앞단과 `rcmw` 는 같은 판이라 밖의 계약이 아니다. 벡터가 잠근다 |
 | 도우미의 말 | `v: 1`. 앞단과 같은 판끼리만 쓴다. 밖의 계약이 아니다 |
-| 파일 | 워커 `data_dir` 의 `helper-cleanup.lock` · `helper-retired.lock` · `helper-handover.lock`(0600, 비어 있음). (가)일 때 `server-addresses.json`. M10 의 치우기 이름 목록에 이것들을 더한다(PR4 는 잠금 셋, PR6 은 주소 파일). 치우기가 쥐고 있는 `helper-cleanup.lock` 은 표식과 함께 마지막에 지운다(M10 §4.4 6번) |
+| 파일 | 워커 `data_dir` 의 `helper-cleanup.lock` · `helper-retired.lock` · `helper-handover.lock`(0600, 비어 있음). M10 의 치우기 이름 목록에 이 셋을 더한다(PR4). 치우기가 쥐고 있는 `helper-cleanup.lock` 은 표식과 함께 마지막에 지운다(M10 §4.4 6번) |
 | 세션 폴더의 주인(`owner.json`) | 모양과 셈은 그대로이고 넣는 글이 설정의 글로 고정된다(§4.7). 옮긴 적 없는 고정 주소와 `auto` 에서는 값이 같다 |
 | 로그 문장 | 짝지은 길의 문장은 M5t-c 의 것 그대로(벡터). 새 문장은 둘이다: 도우미의 실패 `helper <kind>: <why>`, 교체 도중의 재시작 `a coordinator handover is in progress — running the Python worker until it ends` |
 | 크레이트 | 새 것 없음 |
@@ -584,22 +514,20 @@ a coordinator handover is in progress — running the Python worker until it end
 
 ### 5.1 PR 표
 
-PR0 은 이 명세 PR 이다. **PR0 은 700 의 답이 오기 전에 머지하지 않는다.** 답이 없는 ⛔ 가 있으면 머지할 수 없다는 규칙(`workplan` 스킬 §5) 그대로다. PR1 ~ PR5 와 PR8 은 700 의 답에 따라 바뀌지 않는다. 답이 무엇이든 그 여섯은 이 명세대로 짓는다. (나)나 (다)면 머지 전에 §11.1 의 목록만 뺀다. PR6 과 PR7 은 오너가 700 에 (가)로 답할 때만 있다. 레인은 PR 하나가 거치는 검사 절차이고 `workplan` 스킬 «Lane» 의 다섯 조건으로 정했다(결정 698). 물결은 함께 지을 수 있는 PR 의 묶음이다.
+PR0 은 이 명세 PR 이다. 오너의 답을 기다리는 것이 없으므로 검증 라운드가 끝나면 머지할 수 있다. PR6 과 PR7 은 떼어 낸 기능의 번호였고 비워 둔다(결정 700). 레인은 PR 하나가 거치는 검사 절차이고 `workplan` 스킬 «Lane» 의 다섯 조건으로 정했다(결정 698). 물결은 함께 지을 수 있는 PR 의 묶음이다.
 
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 같이 도는 것 | 겹치는 파일과 머지 순서 | 레인(추천 · 까닭) |
 |---|---|---|---|---|---|---|---|
-| PR0 | `docs/m13-rust-worker-pairing-workplan`(이 PR) | 이 명세 + `PLAN.md` 의 네 줄(§5.4) | 머지는 **700 의 답이 온 뒤** | 0 | — | `PLAN.md` 를 다른 명세와 → 늦게 머지하는 쪽이 dev 를 받는다 | —(명세 PR) |
+| PR0 | `docs/m13-rust-worker-pairing-workplan`(이 PR) | 이 명세 + `PLAN.md` 의 네 줄(§5.4) | — | 0 | — | `PLAN.md` 를 다른 명세와 → 늦게 머지하는 쪽이 dev 를 받는다 | —(명세 PR) |
 | PR1 | `feat/rust-worker-proves-coordinator` | §4.3 · §4.5: 공유 벡터, `pairing.rs`(순수), `gate.rs`(관문), `pair_state.rs`(상태 파일), `http.rs` 의 전체 시한 함수, `Sha256::digest`. 아직 워커에 잇지 않는다 — 제품의 동작이 바뀌지 않는다 | PR0 머지 뒤 바로. 형제 PR 을 기다리지 않는다 | 1 | 형제의 어떤 PR 과도 | `rust/rcmw/src/lib.rs` · `http.rs` · `collect.rs` 에 더하기 → M11 PR4 와 `lib.rs` 한 줄 | **full** · 보안(신원 · MAC) |
 | PR2 | `feat/rust-worker-runs-paired` | §4.2 · §4.4: 넘기기 키 `pair_secret`, 관문과 판정 표를 워커 · 보내는 쪽에 잇기, 앞단의 짝지은 시작 길(관문 먼저 · 프로토콜 확인 · 물러서며 받기), `--check` · doctor, 짝지은 골든, 짝지은 `auto` 는 아직 거절. 문서 | PR1 머지 | 2 | — | `rust/rcmw/src/worker.rs` · `client.rs` · `sender.rs` 를 M9 PR2 · M11 PR4 · M8 PR2 와, `worker_launch.py` · `handoff.rs` · 벡터를 M11 PR2 와 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저, 다른 쪽이 dev 를 받는다 | **full** · 보안 · 워커 프로토콜 · 재시작 |
 | PR3 | `feat/rust-worker-finds-moved-coordinator` | §4.6 · §4.7: 도우미의 뼈대와 `discover`, 짝지은 `auto`, 프로세스 안에서 옮기기, 넘기기 키 `helper` · `configured_server`, 세션 폴더의 주인을 설정의 글로(Python · Rust 둘 다) | PR2 머지 · **M9 PR2 머지**(`server-moved.json` · `moved_target` · 503 규칙) | 3 | — | `cli.py` · `worker.rs` 를 M10 과 → 위와 같은 규칙 | **full** · 보안 · 동시성 |
-| PR4 | `feat/rust-worker-leaves-and-prepares-ssh` | §4.8 · §4.9: 표식 보기와 박동, 알리미로 exec, 도우미 `cleanup` · `ssh`, 모든 검증된 401 뒤의 치우기(앞단 · 기동 · 죽은 세션의 큐 · 도는 중), `rcm leave` 의 Rust 두 길 없애기, 설정 키 둘을 `FRONT_KEYS` 로, 옛 메인의 404 간격 | PR3 머지 · **M10 PR1 · PR2 머지** | 4 | PR6 | `cli.py` · `leave_cleanup.py` 를 PR6 과 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저 | **full** · 보안(파일 지우기 · `authorized_keys`) · 신호 |
-| PR5 | `feat/rust-worker-becomes-coordinator` | §4.10 앞쪽: 도우미 `handover` · `retired`, `RunnerHost`, 교체 도중의 재시작을 Python 워커로, 거절로 끝난 러너가 제 파일을 지우기 | **PR4 머지**(M10 PR1 · PR2 가 함께 들어온다) · **M9 PR3 · PR4 머지** | 5 | PR7 | `worker.rs` · `worker_launch.py` 를 PR7 과 → 위와 같은 규칙. `become.py` 를 M9 PR4 다음 | **full** · 보안 · 재시작 |
-| PR6 (조건부) | `feat/devices-remember-coordinator-addresses` | §4.12: `GET /api/addresses`, Python 워커와 클라이언트의 기억 · 옮김 · 돌아옴 | 700 이 (가) · PR3 머지(주인이 설정의 글이어야 둘째 주소로 시작해도 제 세션 폴더를 안다. M9 PR2 가 함께 들어온다) · **M10 PR1 머지**(`leave_cleanup.py` 와 그 이름 시험) | 4 | PR4 | `client.py` · `remote_worker.py` · `cli.py` · `leave_cleanup.py` 를 PR4 · M10 과 「먼저 초록」 | **full** · 보안 · 새 라우트 |
-| PR7 (조건부) | `feat/rust-worker-remembers-coordinator-addresses` | §4.12 의 Rust 쪽(`addresses.rs`), 넘기기 키 `home` | PR6 머지 | 5 | PR5 | `worker.rs` · `worker_launch.py` 를 PR5 와 「먼저 초록」 | **full** · 보안 |
-| PR8(마지막) | `feat/rust-worker-limits-lifted` | §4.10 뒤쪽 · §4.11: 화면 문구 둘 언어, 문서의 제약 걷어내기, 다시 짝지을 때 구현 지키기, 실기 보고서. 메인 세션이 형제 명세 넷의 §13 에 한 줄씩 | PR4 · PR5(와 PR7) 머지 · **M9 PR5 · M10 PR3 · M8 PR3 머지** | 6 | — | `web/i18n.js` 를 M9 PR5 · M10 PR3 다음, `setup.py` 를 M8 · M9 PR1 다음 | **full** · 웹 화면 |
+| PR4 | `feat/rust-worker-leaves-and-prepares-ssh` | §4.8 · §4.9: 표식 보기와 박동, 알리미로 exec, 도우미 `cleanup` · `ssh`, 모든 검증된 401 뒤의 치우기(앞단 · 기동 · 죽은 세션의 큐 · 도는 중), `rcm leave` 의 Rust 두 길 없애기, 설정 키 둘을 `FRONT_KEYS` 로, 옛 메인의 404 간격 | PR3 머지 · **M10 PR1 · PR2 머지** | 4 | — | 이 묶음 안에는 없다. `leave_cleanup.py` · `leave_cli.py` · `ssh_offer.py` 는 M10 PR1 · PR2 다음. `cli.py` 를 그때 열려 있는 형제 PR 과 → 먼저 `rcm/ci` 초록과 격리 검증을 마친 쪽이 먼저 | **full** · 보안(파일 지우기 · `authorized_keys`) · 신호 |
+| PR5 | `feat/rust-worker-becomes-coordinator` | §4.10 앞쪽: 도우미 `handover` · `retired`, `RunnerHost`, 교체 도중의 재시작을 Python 워커로, 거절로 끝난 러너가 제 파일을 지우기 | **PR4 머지**(M10 PR1 · PR2 가 함께 들어온다) · **M9 PR3 · PR4 머지** | 5 | — | 이 묶음 안에는 없다(PR4 뒤에 시작한다). `become.py` 는 M9 PR4 다음. `cli.py` · `remote_worker.py` 를 그때 열려 있는 형제 PR 과 → 위와 같은 규칙 | **full** · 보안 · 재시작 |
+| PR8(마지막) | `feat/rust-worker-limits-lifted` | §4.10 뒤쪽 · §4.11: 화면 문구 둘 언어, 문서의 제약 걷어내기, 다시 짝지을 때 구현 지키기, 실기 보고서. 메인 세션이 형제 명세 넷의 §13 에 한 줄씩 | PR5 머지(PR4 가 함께 들어온다) · **M9 PR5 · M10 PR3 · M8 PR3 머지** | 6 | — | `web/i18n.js` 를 M9 PR5 · M10 PR3 다음, `setup.py` 를 M8 · M9 PR1 다음 | **full** · 웹 화면 |
 | 릴리스 | — | 1.0.0 묶음. **PR2 ~ PR5 는 한 릴리스에 함께 나간다**(F26) | PR8 머지 | — | — | — | — |
 
-머지 순서는 PR0 → PR1 → PR2 → PR3 → PR4 → PR5 → PR8 이다. PR6 은 PR3 과 M10 PR1 뒤면 언제든 끼울 수 있다. PR7 은 PR6 뒤면 언제든 끼울 수 있다. 둘 다 PR8 보다 먼저 머지한다(결정 699).
+머지 순서는 PR0 → PR1 → PR2 → PR3 → PR4 → PR5 → PR8 이다(결정 699). 한 줄로 이어지므로 이 묶음 안에서 같은 파일을 동시에 고치는 PR 은 없다.
 
 PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지은 Rust 서브는 신원 확인과 잡까지는 안전하게 돈다. 그러나 화면이 권하는 「메인으로 바꾸기」와 자동 치우기와 SSH 가 비어 있다. 그때는 PR2 를 되돌리고 자른다.
 
@@ -614,8 +542,6 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | PR3 | `src/remote_ci_monitor/worker_helper.py`(새) · `rust/rcmw/src/helper.rs`(새) · `tests/test_worker_helper_m13.py`(새) · `tests/test_e2e_pair_move_rust_m13.py`(새) · `tests/vectors/pairing/owner.json`(새) · `tests/test_worker_owner_m13.py`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/session.rs`(받아들이는 주인) · `rust/rcmw/src/client.rs` · `rust/rcmw/src/gate.rs` · `rust/rcmw/src/handoff.rs` · `rust/rcmw/src/runner.rs`(띄우기 잠금 한 줄) · `src/remote_ci_monitor/worker_launch.py` · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/remote_worker.py`(`owner_of`) · `tests/vectors/worker/handoff_keys.json` · 잠근 시험(§5.3 L2 · L4 · L21) · 문서 둘 · `scripts/mutcheck.py` · `CHANGELOG.md` |
 | PR4 | `rust/rcmw/src/marker.rs`(새) · `tests/test_rust_leave_m13.py`(새) · `tests/test_rust_ssh_m13.py`(새) · `tests/vectors/pairing/left_marker.json`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/session.rs`(죽은 세션의 잠금 놓기) · `rust/rcmw/src/helper.rs` · `src/remote_ci_monitor/worker_helper.py` · `src/remote_ci_monitor/cli.py`(앞단의 J6 뒤 치우기) · `src/remote_ci_monitor/ssh_offer.py`(M10 PR2 의 것, 404 의 간격) · `src/remote_ci_monitor/leave_cli.py`(M10 의 것, 두 길을 없앤다) · `src/remote_ci_monitor/leave_cleanup.py`(M10 의 것, 이름 목록 셋 더하기 · 안쪽 갈래의 잠금) · `src/remote_ci_monitor/worker_launch.py` · 잠근 시험(§5.3 L1 · L9 · L10) · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
 | PR5 | `tests/test_rust_handover_m13.py`(새) | `rust/rcmw/src/worker.rs` · `rust/rcmw/src/helper.rs` · `src/remote_ci_monitor/worker_helper.py` · `src/remote_ci_monitor/become.py`(M9 의 것, `RunnerHost` · 잠금) · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/remote_worker.py`(러너를 부르는 자리) · `docs/operating.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
-| PR6 | `src/remote_ci_monitor/addresses.py`(새) · `tests/address_map.py`(새, 주소 지도의 Python 쪽) · `tests/test_addresses_m13.py`(새) · `tests/test_e2e_addresses_m13.py`(새) · `tests/vectors/pairing/addresses.json`(새) | `src/remote_ci_monitor/server.py`(라우트 하나) · `src/remote_ci_monitor/pairing.py` · `src/remote_ci_monitor/core/pairing.py` · `src/remote_ci_monitor/remote_worker.py` · `src/remote_ci_monitor/client.py` · `src/remote_ci_monitor/cli.py` · `src/remote_ci_monitor/leave_cleanup.py`(M10 PR1 의 것) · 잠근 시험(§5.3 L10 · L15) · `PLAN.md`(서버 API 한 행) · `docs/configuration.md` · `docs/operating.md` · `scripts/mutcheck.py` · `CHANGELOG.md` |
-| PR7 | `rust/rcmw/src/addresses.rs`(새) · `tests/test_rust_addresses_m13.py`(새) | `rust/rcmw/src/lib.rs` · `rust/rcmw/src/worker.rs` · `rust/rcmw/src/gate.rs` · `rust/rcmw/src/handoff.rs` · `src/remote_ci_monitor/worker_launch.py`(`home`) · `tests/vectors/worker/handoff_keys.json` · 잠근 시험(§5.3 L2) · `scripts/mutcheck.py` · `CHANGELOG.md` |
 | PR8 | `tests/test_docs_m13.py`(새) · `tests/test_web_browser_m13.py`(새) · `tests/test_frozen_m13.py`(새) · `docs/acceptance/reports/<날짜>-m13-acceptance.md`(새) · `scripts/acceptance/m13_live.sh`(새) | `src/remote_ci_monitor/web/i18n.js` · `src/remote_ci_monitor/setup.py` · `README.md` · `README.ko.md` · `docs/configuration.md` · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · 잠근 시험(§5.3 L11 ~ L14) · `tests/test_setup_pair.py`(경우 더하기) · `docs/m8-workplan.md` · `docs/m9-workplan.md` · `docs/m10-workplan.md` · `docs/m12-workplan.md`(§13 한 줄씩, 메인 세션) · `scripts/mutcheck.py` · `CHANGELOG.md` |
 
 ### 5.3 잠근 시험 대조
@@ -625,7 +551,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | # | 바꾸는 것 | 정확히 잠근 시험(`파일:줄`) | 그 PR 이 하는 것 | PR |
 |---|---|---|---|---|
 | L1 | `HANDOFF_KEYS` · `FRONT_KEYS` · `RUST_REFUSED_KEYS` | `tests/test_worker_launch_m5u.py:286-294`(`FRONT_KEYS` 는 정확히 셋, `"pair_secret" in RUST_REFUSED_KEYS`) | PR2: 마지막 줄을 「`pair_secret` 은 `HANDOFF_KEYS`」 로. PR4: `FRONT_KEYS` 를 다섯으로(`ssh_port` · `ssh_authorized_keys`) | PR2 · PR4 |
-| L2 | 넘기기 키 목록 | `tests/test_worker_launch_m5u.py:380-387` · `tests/vectors/worker/handoff_keys.json` · `rust/rcmw/src/handoff.rs:15`(크기 18) · `rust/rcmw/src/handoff.rs:315-320` · 시험 문서 `rust/rcmw/src/handoff.rs:289-302` · `rust/rcmw/src/worker.rs:2492-2507`(다른 시험의 문서 둘도 같은 꼴) | 정렬 자리에 더하고 크기와 시험 문서를 함께 고친다. M11 PR2 와 겹치면 늦은 쪽이 크기를 맞춘다 | PR2 · PR3 · PR7(`home`) |
+| L2 | 넘기기 키 목록 | `tests/test_worker_launch_m5u.py:380-387` · `tests/vectors/worker/handoff_keys.json` · `rust/rcmw/src/handoff.rs:15`(크기 18) · `rust/rcmw/src/handoff.rs:315-320` · 시험 문서 `rust/rcmw/src/handoff.rs:289-302` · `rust/rcmw/src/worker.rs:2492-2507`(다른 시험의 문서 둘도 같은 꼴) | 정렬 자리에 더하고 크기와 시험 문서를 함께 고친다. M11 PR2 와 겹치면 늦은 쪽이 크기를 맞춘다 | PR2 · PR3 |
 | L3 | 모르는 키의 본보기가 `pair_secret` 이다 | `rust/rcmw/src/handoff.rs:347-350` · `tests/test_rust_worker_m5u.py:281` · `:295` | 본보기를 쓰지 않는 이름(`not_a_key`)으로. 「요청 0건 · 종료 2」 단언은 그대로 | PR2 |
 | L4 | 관문의 거절 | `tests/test_worker_launch_m5u.py:176-202`(`auto` · 빈 값은 M5u 줄) · `:220-240`(`pair_secret` 거절) · `:274-283`(순서) · `:645-669`(`refuse_unsupported` 를 비운 흉내) | PR2: `pair_secret` 거절 시험을 「받는다」 로, 순서 시험을 `https://` 하나로. `auto` · 빈 값 시험은 둘로 나눈다: 짝짓지 않은 설정의 기대 줄은 A1 문장, 짝지은 설정의 기대 줄은 지금의 M5u 줄이다(둘 다 mDNS 0 · 요청 0 · exec 0 단언은 그대로). PR3: 짝지은 `auto` 의 거절 경우를 지우고 받는 경우(RP92)로 바꾼다. 마지막 시험(P6 L4)은 흉내를 지우고 진짜 길로 | PR2 · PR3 |
 | L5 | 변이 둘의 시험이 L4 에서 바뀐다: `m5u-paired-config-runs-rust`(`scripts/mutcheck.py:13006`) · `m5u-gate-after-discovery`(`scripts/mutcheck.py:12962`) | `tests/test_mutcheck_anchors.py`(닻) · 변이의 `tests=` | 앞의 것은 시험을 `test_rw32_e_https_server_is_refused` 로 바꾼다(닻 줄은 그대로). 뒤의 것은 **지운다**: 짝짓지 않은 `auto` 는 두 순서 모두 A1 문장이고 짝지은 `auto` 는 두 순서 모두 같은 거절 줄이라 어떤 입력으로도 빨개지지 않는다(F39). `cli.py:5052` 의 변이 주석도 함께 지운다. 새 순서를 지키는 것은 RP86 이다. 레지스트리를 고치고 지우는 예외는 이 둘이다 | PR2 |
@@ -633,15 +559,14 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | L7 | 템플릿 주석 `experimental: "rust" runs the rcmw binary (server = URL, not https)` | 이 글 자체를 잠근 시험은 없다. 템플릿과 예시가 같은 바이트인지만 본다: `tests/test_pairing_worker_e2e.py:1391-1405` · `tests/test_packaging.py:57-63` · `tests/test_cli_init_worker.py:101-103` | 두 파일에 같은 바이트로 `(server = http URL)` | PR2 |
 | L8 | 골든은 짝짓지 않은 워커만 | `tests/test_worker_golden_m5u.py:345-358` · `tests/test_e2e_worker_impl_m5u.py:1421-1432` | 고치지 않는다. 짝지은 골든은 새 폴더와 새 목록 | PR2 |
 | L9 | `rcm leave` 의 Rust 길 | M10 의 LV101(다시 시작 1건)과 변이 `leave-rust-service-left-running`, 「stop the rcmw you started by hand」 줄의 시험(M10 PR1 이 짓는다) | LV101 의 시험을 「박동이 있으면 0건」 으로, 변이를 `m13-leave-restarts-a-live-rust-service` 로 바꾼다. 그 줄과 시험을 지운다. M10 §13 에 한 줄(메인 세션) | PR4 |
-| L10 | 워커 `data_dir` 의 이름 목록 | M10 의 LV97 · LV119(이름 열) | 잠금 파일 셋을 목록과 시험에 더한다. `helper-cleanup.lock` 은 치우기가 쥐고 있으므로 M10 §4.4 6번의 마지막 파일들과 함께 지운다. PR6 은 `server-addresses.json` 을 5번의 이름에 더한다 | PR4 · PR6 |
+| L10 | 워커 `data_dir` 의 이름 목록 | M10 의 LV97 · LV119(이름 열) | 잠금 파일 셋을 목록과 시험에 더한다. `helper-cleanup.lock` 은 치우기가 쥐고 있으므로 M10 §4.4 6번의 마지막 파일들과 함께 지운다. | PR4 |
 | L11 | 화면 문구 | M9 의 HO122 와 M10 의 LV107 이 잠글 글, `tests/web/i18n.test.js:27-32` · `:315-367`(두 언어의 같은 키 · 말투 · 장식 기호) | 두 언어를 같이 고치고 그 시험의 글을 새 글로 | PR8 |
 | L12 | 새 Chrome 시험 모듈 | `tests/test_conftest_hygiene.py` 의 정렬된 모듈 목록 | `test_web_browser_m13.py` 한 줄 | PR8 |
 | L13 | 문서의 「every Rust worker」 | 시험 없음(`docs/operating.md:1939` 하나) | 문장을 고치고 새 시험이 잠근다 | PR8 |
 | L14 | 새 셸 스크립트 | `tests/test_shell_pipefail.py` | 규칙대로 쓴다 | PR8 |
-| L15 | 새 라우트 `GET /api/addresses` | `tests/test_pairing_server.py:1548-1571`(PLAN 표의 모든 경로를 익명으로 두드림) | PLAN 「서버 API」 표에 한 행. 익명 쓰기 허용 집합은 그대로(GET 은 쓰기가 아니다) | PR6 |
 | L16 | 크레이트 | `tests/test_rust_deps_m5u.py:20` | 고치지 않고 초록 | PR1 |
-| L17 | 벡터 파일의 hex 글자 | `secrets` 검사(gitleaks)는 레포의 모든 커밋을 본다. 벡터 시험은 `tests/vectors/worker/` 의 이름 목록만 본다(`tests/test_worker_vectors_m5u.py:46-60`) | 새 벡터는 다른 폴더라 그 목록은 그대로. 비밀처럼 보이는 글(키 이름 `key` · `secret` · `token` 옆의 긴 hex)을 쓰지 않는다: 키는 `"0b"` 를 되풀이한 값, 칸 이름은 `k` · `want`. 첫 push 전에 gitleaks 를 그 워크트리에서 한 번 돌린다. 표식 벡터에는 `token_sha256` 의 값을 싣지 않는다. `<match>` · `<other>` 자리표시를 두고 두 구현의 시험이 채운다 | PR1 · PR3 · PR4 · PR6 |
-| L18 | 릴리스 바이너리에 시험 훅이 없음 | `tests/test_rust_build_m5u.py` 의 바이트 검사(`RCM_TEST_` 로 시작하는 이름) | 시험에서 줄이는 시한은 cargo 시험이 함수에 넘기는 값과 `#[cfg(test)]` 로만 한다. 이미 있는 빌드 옵션 `test-knobs`(M5u 373, `rust/rcmw/Cargo.toml:20-22`)는 넓히지 않는다. 신원 확인의 시한을 줄이는 손잡이가 든 빌드를 하나 더 두지 않으려는 것이다. e2e 는 진짜 시한(5초 · 10초)으로 돈다. 그 값으로 가장 느린 행은 RP34 와 RP140 이고 각각 70초쯤이다 | PR1 ~ PR7 |
+| L17 | 벡터 파일의 hex 글자 | `secrets` 검사(gitleaks)는 레포의 모든 커밋을 본다. 벡터 시험은 `tests/vectors/worker/` 의 이름 목록만 본다(`tests/test_worker_vectors_m5u.py:46-60`) | 새 벡터는 다른 폴더라 그 목록은 그대로. 비밀처럼 보이는 글(키 이름 `key` · `secret` · `token` 옆의 긴 hex)을 쓰지 않는다: 키는 `"0b"` 를 되풀이한 값, 칸 이름은 `k` · `want`. 첫 push 전에 gitleaks 를 그 워크트리에서 한 번 돌린다. 표식 벡터에는 `token_sha256` 의 값을 싣지 않는다. `<match>` · `<other>` 자리표시를 두고 두 구현의 시험이 채운다 | PR1 · PR3 · PR4 |
+| L18 | 릴리스 바이너리에 시험 훅이 없음 | `tests/test_rust_build_m5u.py` 의 바이트 검사(`RCM_TEST_` 로 시작하는 이름) | 시험에서 줄이는 시한은 cargo 시험이 함수에 넘기는 값과 `#[cfg(test)]` 로만 한다. 이미 있는 빌드 옵션 `test-knobs`(M5u 373, `rust/rcmw/Cargo.toml:20-22`)는 넓히지 않는다. 신원 확인의 시한을 줄이는 손잡이가 든 빌드를 하나 더 두지 않으려는 것이다. e2e 는 진짜 시한(5초 · 10초)으로 돈다. 그 값으로 가장 느린 행은 RP34 와 RP140 이고 각각 70초쯤이다 | PR1 ~ PR5 |
 | L19 | 문서를 읽는 새 시험 | `tests/conftest.py` 의 가드 · `tests/doc_readers.txt` | 이름이 `tests/test_docs_*.py` 라 목록에 적지 않는다 | PR8 |
 | L20 | `cmd_worker` 의 줄 순서 | 변이 닻 `m5u-check-skips-rcmw` · `m5u-early-check-drops-rcmw`(`tests/test_mutcheck_anchors.py`) | 닻 줄은 그대로 두고 앞뒤만 옮긴다. 줄을 바꿔야 하면 그 변이를 같은 커밋에서 고친다. `m5u-gate-after-discovery` 는 L5 가 지운다 | PR2 |
 | L21 | 세션 폴더의 주인 | 벡터 `tests/vectors/worker/owner_sha.json`(셈) · `tests/test_worker_session_m5tb.py:1422` 등 `rw.owner_of(w.config, …)` 를 부르는 시험 · `tests/test_docs_m5tc.py:812`(`owner_of` 의 앞 600자에 `{config.server_name}`) · `tests/test_guard_production_rcmw.py:329` | 셈과 함수의 인자 둘은 그대로라 고치지 않고 초록이다. 속성 `configured_server` 가 없는 설정은 지금처럼 셈한다. 새 글은 600자 안에서 `{config.server_name}` 을 지킨다 | PR3 |
@@ -653,18 +578,17 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | # | 어디 | 바꿀 것 | PR |
 |---|---|---|---|
 | E1 | 제목의 판 · 날짜 | 머지 순서로 다음 번호 | PR0 |
-| E2 | 머리 인용의 끝 | M13 한 줄: 명세 `docs/m13-workplan.md` · 결정 680~704 · DB v27 그대로 | PR0 |
-| E3 | 「마일스톤과 완료 기준」 의 M5z 줄 뒤. 다른 1.0.0 명세의 줄이 먼저 들어와 있으면 그 뒤(기준 커밋에는 M7 ~ M12 의 줄이 없다) | 「M13 — Rust 워커의 짝짓기(계획 2026-12-04, 명세 `docs/m13-workplan.md` · 결정 680~704)」 | PR0 |
-| E4 | 결정 번호 문단 | 「680~704 는 M13 명세 §11 에 있다.」 | PR0 |
-| E5 | 「서버 API」 표 | `GET /api/addresses` 행((가)일 때) | PR6 |
+| E2 | 머리 인용의 끝 | M13 한 줄: 명세 `docs/m13-workplan.md` · 결정 680~700 · DB v27 그대로 | PR0 |
+| E3 | 「마일스톤과 완료 기준」 의 M5z 줄 뒤. 다른 1.0.0 명세의 줄이 먼저 들어와 있으면 그 뒤(기준 커밋에는 M7 ~ M12 의 줄이 없다) | 「M13 — Rust 워커의 짝짓기(계획 2026-12-04, 명세 `docs/m13-workplan.md` · 결정 680~700)」 | PR0 |
+| E4 | 결정 번호 문단 | 「680~700 은 M13 명세 §11 에 있다.」 | PR0 |
 
 ## 6. 진행 체크리스트
 
-상태 칸은 PR 이 머지될 때마다 메인 세션이 고친다.
+상태 칸은 PR 이 머지될 때마다 메인 세션이 고친다. 24 ~ 26 은 떼어 낸 기능의 번호라 비워 둔다.
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 1 | 700 의 오너 답 → 명세 PR 머지 · PLAN.md E1~E4 | PR0 | — | 대기 |
+| 1 | 명세 PR 머지 · PLAN.md E1~E4 | PR0 | — | 대기 |
 | 2 | 공유 벡터와 Python 쪽 대조 · `pairing.rs` · `Sha256::digest` (RP1 · RP2 · RP3 · RP4 · RP5 · RP6 · RP7) | PR1 | 1 | 대기 |
 | 3 | `http.rs` 전체 시한 · `gate.rs` (RP8 · RP9 · RP10 · RP11 · RP12 · RP13 · RP14 · RP15 · RP16 · RP17 · RP18) | PR1 | 2 | 대기 |
 | 4 | `pair_state.rs` (RP19 · RP20 · RP21 · RP22 · RP23 · RP24) | PR1 | 2 | 대기 |
@@ -687,10 +611,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | 21 | `RunnerHost` · 도우미 `handover` · heartbeat 진행 (RP142 · RP143 · RP144 · RP145 · RP146 · RP147 · RP210) | PR5 | PR4 · M9 PR3 · PR4 머지 | 대기 |
 | 22 | 교체의 죽음과 되돌림 · Python 으로 이어 가기 · 잠금 (RP148 · RP149 · RP150 · RP151 · RP152 · RP153 · RP154 · RP155) | PR5 | 21 | 대기 |
 | 23 | 옛 메인 컴퓨터의 Rust 워커 · PR5 문서 · 변이 · CHANGELOG · 교체 실기 (RP156 · RP157 · RP158) | PR5 | 22 | 대기 |
-| 24 | (조건부 700 (가)) 라우트 · 벡터 · PLAN E5 · L15 (RP166 · RP167 · RP168 · RP169 · RP212 · RP213) | PR6 | PR3 · M10 PR1 머지 | 대기 |
-| 25 | (조건부) Python 워커 · 클라이언트의 기억 · 옮김 · 돌아옴 (RP170 · RP171 · RP172 · RP173 · RP174 · RP175 · RP176 · RP177 · RP178 · RP179 · RP180 · RP181 · RP182 · RP211 · RP214 · RP215 · RP216 · RP217 · RP218 · RP224) | PR6 | 24 | 대기 |
-| 26 | (조건부) Rust 워커의 같은 규칙 · 넘기기 키 `home` · VPN 실기 (RP183 · RP184 · RP185 · RP186 · RP187 · RP188 · RP219 · RP220 · RP221 · RP222 · RP223 · RP225) | PR7 | PR6 머지 | 대기 |
-| 27 | 화면 문구 두 언어 · 다시 짝지을 때의 구현 (RP159 · RP160 · RP161 · RP163 · RP164) | PR8 | PR5(와 PR7) · M9 PR5 · M10 PR3 · M8 PR3 머지 | 대기 |
+| 27 | 화면 문구 두 언어 · 다시 짝지을 때의 구현 (RP159 · RP160 · RP161 · RP163 · RP164) | PR8 | PR5 · M9 PR5 · M10 PR3 · M8 PR3 머지 | 대기 |
 | 28 | 문서의 제약 걷어내기 · 계약 확인 · 실기 보고서(H2 의 `—` 를 채움) (RP162 · RP165) | PR8 | 27 | 대기 |
 | 29 | 형제 명세 넷의 §13 한 줄씩(메인 세션) | PR8 | 28 | 대기 |
 
@@ -703,10 +624,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 - 머신 이름은 `build-01` · `build-02`, 풀은 `linux` 다. 주소는 루프백과 문서용 대역 `192.0.2.x` 만 쓴다.
 - 「대역 코디네이터」는 `tests/test_pairing_client.py` 의 `Recorder` · `Coordinator` · `impostor_hello` 다. 「녹화기」는 `tests/request_recorder.py` 의 `RequestRecorder` 다. 「시험 서버」는 임시 `data_dir` 에서 도는 진짜 서버다(`tests/test_pairing_server.py` 의 `PairServer` 등). 「도우미 대역」은 넘기기 문서의 `helper.argv` 를 시험 스크립트로 바꾼 것이다.
 - 「공개 target 대역」은 `worker_binaries.SERVED_TARGETS` 판정을 그 시험의 머신으로 바꾼 것이다. 이것이 있으면 서버가 내주는 바이너리의 행이 Mac 아닌 곳에서도 돈다. 「가짜 exec」는 `args.follow_execve` 에 넣는 기록 함수다. 지금 `tests/test_worker_launch_m5u.py` 가 쓰는 방법이다.
-- 「주소 지도」는 문서용 주소를 시험의 루프백 서버로 잇는 표다. 시험 서버는 모두 루프백이라서 그대로 두면 「루프백 주소는 찾지 않는다」 · 「`home` 이 루프백이면 묻지 않는다」 규칙에 걸려서 시험이 보려는 동작까지 가지 못한다. 지도를 쓰면 제품은 `http://192.0.2.10:<포트>` 를 자기 주소로 알고 루프백 판정도 진짜 함수가 그대로 돈다. 규칙 자체는 지도를 쓰지 않는 루프백 행(RP99 · RP218)이 본다.
-  - Python 쪽은 `tests/address_map.py` 의 픽스처 `address_map` 이다. `socket.create_connection` 을 바꿔서 지도에 있는 주소는 루프백의 정해진 포트로 잇고, 막은 주소는 `ConnectionRefusedError` 를 바로 낸다. `HTTPConnection` 은 만들어질 때 이 함수를 읽는다. 그래서 hello · 토큰 요청 · 따라가기가 모두 이 함수를 지난다. 진짜 시험 서버를 쓰는 행에서는 `core.pairing.own_dialed_set` 의 답에 지도의 주소를 더하고 `app.pair_ips_fn` 과 `app.own_ip_fn` 을 정해 준다. 대역 코디네이터는 어떤 `dialed` 에도 제 키로 답하므로 서버 쪽에 바꿀 것이 없다. 이 방법은 같은 프로세스에서 도는 시험에만 쓸 수 있다.
-  - cargo 쪽은 `gate.rs` 의 `#[cfg(test)]` 모듈이 주는 `AddressMap` 이다. `gate::Link` 를 만들 때 `http::connect` 대신 넘긴다(§4.3).
-  - 진짜 `rcmw` 를 자식으로 띄우는 e2e 에는 지도가 닿지 않는다. 그래서 루프백이 아닌 주소가 있어야 하는 행은 모두 cargo 나 같은 프로세스의 Python 이다.
+- 「주소 지도」는 문서용 주소를 시험의 루프백 서버로 잇는 표다. 시험 서버는 모두 루프백이라서 그대로 두면 「루프백 주소는 찾지 않는다」 규칙에 걸려서 시험이 보려는 동작까지 가지 못한다. 지도를 쓰면 제품은 `http://192.0.2.10:<포트>` 를 자기 주소로 알고 루프백 판정도 진짜 함수가 그대로 돈다. 규칙 자체는 지도를 쓰지 않는 루프백 행(RP99)이 본다. 지도는 `gate.rs` 의 `#[cfg(test)]` 모듈이 주는 `AddressMap` 이고 `gate::Link` 를 만들 때 `http::connect` 대신 넘긴다(§4.3). 진짜 `rcmw` 를 자식으로 띄우는 e2e 에는 지도가 닿지 않는다. 그래서 루프백이 아닌 주소가 있어야 하는 행(RP94 ~ RP98)은 모두 cargo 시험이다.
 - 「시작 스크립트」는 `rcm worker` 대신 자식으로 띄우는 짧은 Python 파일이다. 공개 target 대역이나 찾기 대역을 달고 `cli` 를 부른다. 진짜 신호를 보내는 행과 도우미를 느리게 하는 행이 이것을 쓴다.
 - cargo 시험은 `tests/` 의 Python 래퍼 시험(`tests/rust_tool.cargo_test`)이 부르고 그 래퍼의 이름이 행의 꼬리표를 단다. `cargo` 가 없으면 건너뛰고 `RCM_REQUIRE_RUST=1` 이면 오류다. 지금 있는 규칙이다.
 - 도우미는 다른 프로세스라서 주입한 대역이 닿지 않는다. PR4 부터는 검증된 401 을 받은 워커가 스스로 치운다. 그래서 검증된 401 이 나오는 e2e 는 PR2 의 것부터 격리한 `HOME` 으로 짓는다. 지우기, 서비스, `~/.ssh` 를 건드리는 e2e 는 `HOME` · `XDG_*` 를 임시 폴더로 준 자식 프로세스와 PATH 앞의 가짜 `launchctl` · `systemctl` · `ssh` · `ssh-keygen` 만 쓴다. 나머지는 도우미의 본체를 같은 프로세스에서 불러 M10 의 가드 `refuse_real_system` 아래에서 본다.
@@ -851,7 +769,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | RP123 | 같은 경우에 #N 이 끝난다 | 프로세스가 종료 0 이고 `worker.toml` · `workspaces/` · `pair-state/` 가 없다 | e2e(격리한 HOME · 시험 서버) | PR4 |
 | RP124 | 앞단이 바이너리를 받기 전에 검증된 401 을 받는다(주입 홈) | 종료 0 이고 `worker.toml` 이 없다 | 단위(`cli` 를 같은 프로세스에서 · M10 의 가드 · 대역 코디네이터) | PR4 |
 | RP125 | `rcmw` 가 세션 잠금을 쥔 채 도우미 `cleanup` 을 부른다 | 치우기가 「살아 있는 워커」 로 멈추지 않고 `worker.toml` 을 지운다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
-| RP126 | 검증된 401 을 받은 워커의 `worker.toml` 에 이미 다른 토큰이 있다 | `worker.toml` · 워커 `data_dir` · 서비스 파일이 모두 그대로다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
+| RP126 | 검증된 401 을 받은 워커의 도우미 `cleanup` 이 첫 토큰 대조를 지난 뒤 `helper-cleanup.lock` 을 기다린다(시험이 그 잠금을 쥐고 있다). 그 사이 `worker.toml` 이 다른 토큰으로 바뀌고(다시 짝지음) 시험이 잠금을 놓는다 | `worker.toml` · 워커 `data_dir` · 서비스 파일이 모두 그대로이고 도우미가 `ok: false` 로 끝난다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
 | RP127 | 워커 `data_dir` 이 사용자 파일이 있는 다른 폴더다 | M10 의 이름 목록에 없는 파일의 바이트가 그대로다 | 단위(Python, 도우미를 같은 프로세스에서 부름 · M10 의 가드 `refuse_real_system`) | PR4 |
 | RP128 | `bad_mac` 세 번 또는 `pool_mismatch` 로 끝난 짝지은 Rust 워커(두 경우) | `worker.toml` 과 `authorized_keys` 의 바이트가 그대로다 | e2e(대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
 | RP129 | 도는 짝지은 Rust 워커의 `left.json` 이 다른 프로세스에 의해 `left` 로 바뀐다 | 그 뒤 토큰이 실린 요청이 0건이고 도는 잡이 끝난 뒤 `worker.toml` 이 없어진다 | e2e(대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
@@ -871,7 +789,7 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | RP200 | `rust_binary` 가 있고 따라가기가 꺼진 짝지은 Rust 서브가 꺼진 동안 메인이 그 토큰을 폐기한다. 서브를 다시 켠다(앞단은 토큰 요청을 하지 않고 `rcmw` 가 첫 거절을 받는다) | 종료 0 이고 `worker.toml` 과 `workspaces/` 가 없다 | e2e(격리한 HOME · 시험 서버) | PR4 |
 | RP201 | 죽은 세션의 큐를 보내는 중 검증된 401 을 받는다. `worker.toml` 의 토큰은 그대로다 | 종료 0 이고 `worker.toml` 과 `worker-sessions/` 가 없다 | e2e(격리한 HOME · 대역 코디네이터 · 진짜 `rcm worker` 앞단) | PR4 |
 | RP202 | 도우미 `cleanup` 이 `begin` 을 말하지 않고 멈춘다(도우미 대역 · 손으로 미는 시계) | 120초에 도우미가 신호를 받고 `rcmw` 가 종료 0 이며 `left.json` 이 `left` 로 남는다 | 단위(cargo · pytest 래퍼) | PR4 |
-| RP203 | 도우미 `cleanup` 이 `workspaces/` 를 지우는 중(시작 스크립트가 지우기 앞에 3초를 더한다)에 `rcmw` 에 SIGTERM 을 한 번 보낸다 | `rcmw` 가 종료 0 일 때 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
+| RP203 | 도우미 `cleanup` 이 `workspaces/` 를 지우는 중(시작 스크립트가 지우기 앞에 12초를 더한다. 멈출 때의 SIGKILL 5초와 부모 보기 10초보다 길다)에 `rcmw` 에 SIGTERM 을 한 번 보낸다 | `rcmw` 가 종료 0 일 때 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
 | RP204 | 같은 때에 `rcmw` 를 SIGKILL 한다 | 30초 안에 도우미가 스스로 끝나고 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
 | RP205 | 같은 때에 도우미 프로세스에 SIGTERM 을 보낸다 | 도우미가 종료 0 이고 M10 의 이름 목록에 있는 것이 하나도 없다 | e2e(격리한 HOME · 대역 코디네이터) | PR4 |
 | RP206 | 짝지은 Rust 워커가 검증된 401 뒤 종료 0 한다. 워커 `data_dir` 에 사용자 파일은 없다 | 그 폴더에 항목이 하나도 없다(`pair-state/` 가 다시 생기지 않는다) | e2e(격리한 HOME · 시험 서버) | PR4 |
@@ -903,44 +821,6 @@ PR2 와 PR5 사이에서 릴리스를 잘라야 할 수도 있다. 그때 짝지
 | RP163 | `implementation = "rust"` 와 `rust_binary` 가 든 `worker.toml` 이 있는 컴퓨터를 `--force config` 로 다시 짝짓는다 | 새 `worker.toml` 에 두 값이 그대로 있다 | 단위(Python) | PR8 |
 | RP164 | 같은데 그 파일이 TOML 로 읽히지 않는다 | 짝짓기가 성공하고 새 파일에 `implementation` 값이 없다 | 단위(Python) | PR8 |
 | RP165 | M13 이 모두 들어간 빌드의 계약을 본다 | DB 판이 27, `/api/status` 의 `schema_version` 이 1, 워커 프로토콜이 2 다 | 단위(Python) | PR8 |
-| RP166 | 서버의 `pair_ips_fn` 이 `192.0.2.10` 과 `127.0.0.1` 을 준다. 짝지은 워커 토큰으로 `GET /api/addresses` 를 부른다 | 200 이고 `urls` 에 `http://192.0.2.10:<포트>` 가 있으며 `urls` 와 `own` 어디에도 루프백 주소가 없다 | e2e(시험 서버 · `own_ip_fn` 이 늘 참) | PR6 |
-| RP167 | 토큰 없이 같은 요청을 보낸다(`read_auth` 둘 다) | 401 이다 | e2e(시험 서버) | PR6 |
-| RP168 | 답의 MAC 을 (가) 다른 nonce (나) `urls` 의 마지막 주소를 `own` 의 처음으로 옮긴 목록으로 검증한다 | 둘 다 거짓이고 고치지 않은 답은 참이다 | 단위(벡터 · Python) | PR6 |
-| RP169 | 같은 `data_dir` 의 사본 둘로 서버 둘을 띄워 답을 견준다 | 두 `run` 값이 다르다 | e2e(시험 서버) | PR6 |
-| RP170 | 주소 지도가 `192.0.2.10` 과 `192.0.2.20` 을 한 서버로 잇고 그 서버가 두 주소를 말한다. 짝지은 Python 워커가 첫 주소로 등록한다 | `<data_dir>/server-addresses.json`(0600)에 둘째 주소가 있다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP171 | 서버가 말한 둘째 주소에 위장 서버가 있고 첫 주소의 길이 막힌다 | 위장 서버가 받은 요청에 `Authorization` 이 0건이고 워커가 옮기지 않는다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP172 | 둘째 주소는 처음에 닿지 않는다. 주소 지도에서 첫 주소의 길을 막으면서 둘째 주소의 길을 연다(VPN 이 켜지며 LAN 길이 막힌 경우). 연결 실패가 다섯 번 이어진다 | 둘째 주소로 heartbeat 가 이어지고 로그에 `server moved:` 줄이 하나 있다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP173 | 같은데 네 번째 실패 뒤 길이 풀린다 | 둘째 주소가 받은 heartbeat 가 0건이다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP174 | 첫 주소가 막힌 동안 기억한 주소에 같은 `pair.key` 의 사본 서버(`run` 다름)가 있다. (가) 첫 주소가 `192.0.2.10` 이고 사본은 그 주소를 말하지 않는다 (나) 첫 주소가 `http://192.0.2.10:<포트>` 인데 사본이 그것을 `public_url` 로 말해 `urls` 에는 있고 `own` 에는 없다 (다) 첫 주소가 `http://build-01.local:<포트>` 이고 사본이 같은 이름을 말한다 | 세 경우 모두 옮기지 않고 사본 서버가 받은 등록 요청이 0건이다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP175 | 첫 주소 `192.0.2.10` 의 길이 막힌 동안 진짜 서버가 다시 시작한다(`run` 이 바뀌고 `own` 에 `192.0.2.10` 이 있다) | 둘째 주소로 옮긴다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP176 | 둘째 주소로 옮긴 뒤 첫 주소의 길이 풀린다 | 풀린 때부터 660초 안에(주입 시계) 요청이 첫 주소로 돌아온다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP177 | 사람이 `worker.toml` 의 `server` 를 바꾸고 다시 띄운다 | `server-addresses.json` 의 옛 주소로 간 요청이 0건이다 | 단위(Python) | PR6 |
-| RP178 | 옮기고 돌아온 뒤 설정 파일을 본다 | `worker.toml` 의 바이트가 그대로다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP179 | 첫 주소가 막혀 둘째 주소로 옮긴 워커의 컴퓨터에서 `rcm worker --check` 를 친다 | `server` 행에 `using <둘째 주소> (<첫 주소> does not answer)` 가 있다 | 단위(`cli.main` 을 같은 프로세스에서 · 대역 코디네이터 · 주소 지도) | PR6 |
-| RP180 | 짝지은 클라이언트가 주소를 기억한 뒤 첫 주소가 막힌 채 `rcm run` 을 친다 | 잡이 만들어지고 종료 코드가 잡의 것이다 | e2e(`cli` 를 같은 프로세스에서 · 시험 서버 · 주소 지도) | PR6 |
-| RP181 | 첫 주소가 `192.0.2.10` 인 짝지은 워커에 서버가 `GET /api/addresses` 를 404 로 답한다(옛 판) | 그 요청이 1건 이상이고 워커가 계속 돌며 `server-addresses.json` 이 없다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP182 | 첫 주소가 `192.0.2.10` 인 같은 서버에 짝짓지 않은 워커 · 짝짓지 않은 클라이언트와, 대조로 짝지은 워커를 붙인다 | `/api/addresses` 요청이 짝짓지 않은 둘에서는 0건이고 짝지은 워커에서는 1건 이상이다 | 단위(같은 프로세스에서 · 시험 서버 · 주소 지도) | PR6 |
-| RP211 | 첫 주소가 이름(`http://build-01.local:<포트>`)이고 그 길이 막힌 동안 메인이 다시 시작한다. 1시간 뒤 길이 풀린다(주입 시계) | 막힌 동안 둘째 주소로 간 heartbeat 가 0건이고 프로세스가 살아 있으며, 풀린 뒤 사람 손 없이 첫 주소로 heartbeat 가 이어진다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP212 | 벡터 `addresses.json` 의 `may_move` 표(같은 `run` · 다른 `run` + `own` 에 있음 · `own` 에 없음 · `urls` 에만 있음 · `home` 이 이름 · `home` 이 `http://192.0.2.10:8787/` 처럼 끝에 `/` · 대문자 스킴 · 기본 포트 80 을 생략 · 포트가 다름)를 Python 에 준다 | 모든 행의 답이 벡터와 같다 | 단위(벡터 · Python) | PR6 |
-| RP213 | 서버의 `pair_ips_fn` 이 이 컴퓨터의 어느 인터페이스에도 없는 `192.0.2.10` 을 준다. `own_ip_fn` 은 진짜다 | 답의 `urls` 에는 그 주소가 있고 `own` 에는 없다. 같은 함수가 `127.0.0.1` 에는 참을 준다 | 단위(Python · 시험 서버) | PR6 |
-| RP214 | 첫 주소 `192.0.2.10` 이 막힌 채 짝지은 Python 워커를 다시 띄운다. 파일에 둘째 주소가 있고 메인은 그대로 돌고 있다 | 사람 손 없이 둘째 주소에 등록하고 파일의 `home` 이 첫 주소 그대로다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP215 | `server = "auto"` 인 짝지은 Python 워커를 LAN 길이 막힌 채 다시 띄운다(찾기 대역이 0개를 준다). 파일에 첫 주소와 둘째 주소가 있다 | 둘째 주소에 등록한다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP216 | 둘째 주소로 옮겨 있는 동안 그 주소의 서버가 끊겼다가 같은 `pair.key` 의 사본(`run` 다름, `own` 에 첫 주소 없음)으로 바뀐다 | 사본이 받은 heartbeat · claim 이 0건이고 워커가 첫 주소를 다시 시도한다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP217 | 다시 짝지어 `pair_id` 가 바뀐 클라이언트의 설정 폴더에 옛 `server-addresses.json` 이 있다 | 옛 파일의 주소로 간 요청이 0건이고 그 파일이 없거나 새 `pair_id` 의 것이다 | 단위(Python · 주소 지도) | PR6 |
-| RP218 | 첫 주소가 `http://127.0.0.1:<포트>` 인 짝지은 워커가 등록한다(주소 지도 없음) | `/api/addresses` 요청이 0건이다 | 단위(워커를 같은 프로세스에서 · 시험 서버) | PR6 |
-| RP224 | 서버의 답이 `mac` 이 틀린 경우와 `null` 인 경우를 짝지은 워커에 준다(첫 주소는 `192.0.2.10`) | 두 경우 모두 워커가 계속 돌고 `server-addresses.json` 이 없다 | 단위(워커를 같은 프로세스에서 · 시계 주입 · 주소 지도) | PR6 |
-| RP183 | 짝지은 Rust 워커가 주소 둘을 말하는 서버에 등록한다 | `server-addresses.json` 의 바이트가 같은 입력의 Python 워커가 쓴 것과 같다(시각 고정) | 단위(벡터 · 두 구현) | PR7 |
-| RP184 | 둘째 주소는 처음에 닿지 않는다. 짝지은 Rust 워커의 첫 주소 길을 막으면서 둘째 주소의 길을 연다 | 둘째 주소로 heartbeat 가 이어진다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP185 | 기억한 주소에 위장 서버가 있다 | 그 서버가 받은 요청에 `Authorization` 이 0건이다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP186 | 첫 주소가 막힌 동안 기억한 주소에 `run` 이 다르고 `own` 에 첫 주소가 없는 사본 서버가 있다(`urls` 에는 첫 주소가 있다) | 옮기지 않고 사본 서버가 받은 등록 요청이 0건이다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP187 | 첫 주소의 길이 풀린다(손으로 미는 시계) | 660초 안에 요청이 첫 주소로 돌아온다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP188 | 시험용 컴퓨터 두 대가 LAN 과 VPN 주소 둘로 닿을 때 워커 쪽에서 LAN 길만 막는다 | Rust 워커가 2분 안에 VPN 주소로 돌아와 잡 하나가 `succeeded` 다 | 시험용 컴퓨터 둘과 VPN (live) | PR7 |
-| RP219 | RP168 의 벡터를 Rust 에 준다 | RP168 과 같다 | 단위(벡터 · cargo) | PR7 |
-| RP220 | RP212 의 벡터를 Rust 에 준다 | RP212 와 같다 | 단위(벡터 · cargo) | PR7 |
-| RP221 | 첫 주소가 막힌 채 시작해 넘기기 문서의 `server` 가 둘째 주소이고 `home` 이 첫 주소인 Rust 워커의 첫 주소 길이 풀린다(손으로 미는 시계) | 660초 안에 요청이 첫 주소로 돌아오고 파일의 `home` 이 내내 첫 주소다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP222 | 첫 주소가 막힌 채 짝지은 Rust 설정(`rust_binary` 없음)으로 `rcm worker` 를 띄운다 | exec 에 넘긴 문서의 `server` 가 둘째 주소, `home` 이 첫 주소, `configured_server` 가 설정의 글이다 | 단위(`cli` 를 같은 프로세스에서 · 대역 코디네이터 · 가짜 exec · 공개 target 대역 · 주소 지도) | PR7 |
-| RP223 | `rust_binary` 가 있고 따라가기가 꺼진 Rust 워커가 첫 주소가 막힌 채 뜬다(`server` 와 `home` 이 첫 주소, 파일에 둘째 주소) | 등록 전의 연결 실패 다섯 번 뒤 둘째 주소에 등록한다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
-| RP225 | RP224 의 두 경우를 Rust 워커에 준다 | RP224 와 같다 | 단위(cargo · pytest 래퍼 · 주소 지도) | PR7 |
 
 Excluded (rare): 챌린지 120초 경계 ±1초의 판정 · ② · `CHANGELOG.md` · `docs/acceptance/reports/` · PLAN.md · `git log --grep=챌린지` 검색, 이 경계의 사고 0건(서버 쪽 경계는 M5t-c 의 단위 시험이 이미 잠근다)
 Excluded (rare): hello 답 본문을 한 바이트씩 흘려 시한 직전에 끝내는 서버 · ② · 같은 곳에서 `drip` · `one byte` 검색 0건. 머리를 흘리는 서버는 RP16 이 본다
@@ -1046,7 +926,7 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | `rs-cleanup-never-asked` | 끝내는 중이 끝나도 치우기를 부르지 않는다 | RP123 | PR4 |
 | `m13-front-401-skips-the-cleanup` | 앞단이 검증된 401 뒤 치우지 않고 끝낸다 | RP124 | PR4 |
 | `m13-cleanup-sees-itself-as-alive` | 치우기가 부른 워커의 세션을 빼지 않는다 | RP125 | PR4 |
-| `m13-cleanup-other-token` | 치우기가 토큰 sha256 을 견주지 않는다 | RP126 | PR4 |
+| `m13-cleanup-compared-only-before-the-lock` | 치우기가 잠금 안에서 토큰 sha256 을 다시 견주지 않는다(잠금 앞의 대조만 남긴다) | RP126 | PR4 |
 | `rs-cleanup-on-bad-mac` | `bad_mac` · `pool_mismatch` 에서도 치운다 | RP128 | PR4 |
 | `rs-left-marker-keeps-the-token` | `left` 를 보고도 토큰 요청을 보낸다 | RP129 | PR4 |
 | `rs-once-starts-helpers` | `--once` 에서도 도우미 `ssh` 를 띄운다 | RP198 | PR4 |
@@ -1080,43 +960,6 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | `m13-handover-secret-logged` | 도우미가 `dh_b_secret` 을 로그에 찍는다 | RP154 | PR5 |
 | `rs-retired-cleanup-never-asked` | 등록 성공 뒤 `retired-server.json` 을 보지 않는다 | RP156 | PR5 |
 | `rs-retired-cleanup-before-registration` | 등록 성공 전에 도우미 `retired` 를 띄운다 | RP157 | PR5 |
-| `addresses-lists-loopback` | 주소 목록에 루프백을 넣는다 | RP166 | PR6 |
-| `addresses-open-to-anyone` | 토큰 검사를 뺀다 | RP167 | PR6 |
-| `addresses-mac-unbound-nonce` | MAC 에 nonce 를 넣지 않는다 | RP168 | PR6 |
-| `addresses-run-from-the-data-dir` | `run` 을 `data_dir` 에서 읽는다 | RP169 | PR6 |
-| `addresses-moved-without-proof` | 기억한 주소를 hello 없이 쓴다 | RP171 | PR6 |
-| `addresses-never-tried` | 막혀도 기억한 주소를 보지 않는다 | RP172 | PR6 |
-| `addresses-only-the-ones-already-reached` | 평소에 hello 가 통과한 주소만 기억한다 | RP172 | PR6 |
-| `addresses-unsigned-list-kept` | MAC 이 틀리거나 없는 답의 목록도 기억한다 | RP224 | PR6 |
-| `addresses-moves-at-the-first-failure` | 실패 하나에 옮긴다 | RP173 | PR6 |
-| `addresses-copy-accepted` | `run` 이 달라도 MAC 만 맞으면 옮긴다 | RP174 · RP211 · RP212 | PR6 |
-| `addresses-names-are-proof` | `own` 대신 `urls` 에 첫 주소가 있으면 같은 서버로 본다 | RP174 · RP212 | PR6 |
-| `addresses-compared-as-text` | 첫 주소와 `own` 을 `canonical_dialed` 없이 글자로 견준다 | RP212 | PR6 |
-| `addresses-own-without-the-interface` | `own` 에 넣기 앞에 인터페이스를 확인하지 않는다 | RP213 | PR6 |
-| `addresses-mac-without-the-count` | MAC 에 `urls` 의 개수를 넣지 않는다 | RP168 | PR6 |
-| `addresses-not-used-at-start` | 등록 전의 연결 실패에는 기억한 주소를 보지 않는다 | RP214 | PR6 |
-| `addresses-auto-start-forgets` | `auto` 의 찾기가 0개면 기억한 주소를 보지 않는다 | RP215 | PR6 |
-| `addresses-moved-place-never-rechecked` | 옮겨 있는 자리의 `run` 이 바뀌어도 그대로 쓴다 | RP216 | PR6 |
-| `addresses-other-pair-kept` | 파일의 `pair_id` 를 보지 않는다 | RP217 | PR6 |
-| `addresses-asked-on-loopback` | `home` 이 루프백이어도 묻는다 | RP218 | PR6 |
-| `addresses-restart-refused` | `run` 이 다르면 늘 거절한다 | RP175 | PR6 |
-| `addresses-never-comes-back` | 첫 주소를 다시 보지 않는다 | RP176 | PR6 |
-| `addresses-ignores-an-edited-config` | 파일의 `home` 을 설정과 견주지 않는다 | RP177 | PR6 |
-| `addresses-client-forgets` | 클라이언트가 기억한 주소를 보지 않는다 | RP180 | PR6 |
-| `addresses-asked-unpaired` | 짝짓지 않은 기기도 묻는다 | RP182 | PR6 |
-| `rs-addresses-kept-in-another-shape` | Rust 가 파일의 키를 정렬하지 않는다 | RP183 | PR7 |
-| `rs-addresses-never-tried` | Rust 워커가 기억한 주소를 보지 않는다 | RP184 | PR7 |
-| `rs-addresses-only-the-ones-already-reached` | Rust 워커가 평소에 hello 가 통과한 주소만 기억한다 | RP184 | PR7 |
-| `rs-addresses-unsigned-list-kept` | Rust 워커가 MAC 이 틀리거나 없는 답의 목록도 기억한다 | RP225 | PR7 |
-| `rs-addresses-without-proof` | Rust 워커가 기억한 주소를 hello 없이 쓴다 | RP185 | PR7 |
-| `rs-addresses-copy-accepted` | Rust 워커가 `run` 이 달라도 MAC 만 맞으면 옮긴다 | RP186 · RP220 | PR7 |
-| `rs-addresses-never-comes-back` | Rust 워커가 첫 주소를 다시 보지 않는다 | RP187 | PR7 |
-| `rs-addresses-names-are-proof` | Rust 가 `own` 대신 `urls` 를 본다 | RP186 · RP220 | PR7 |
-| `rs-addresses-compared-as-text` | Rust 가 주소를 글자로 견준다 | RP220 | PR7 |
-| `rs-addresses-mac-unbound-nonce` | Rust 의 MAC 검증이 nonce 를 넣지 않는다 | RP219 | PR7 |
-| `rs-addresses-home-from-the-server` | Rust 가 넘겨받은 `server` 를 `home` 으로 읽는다 | RP221 | PR7 |
-| `m13-handoff-home-is-the-current-address` | 앞단이 `home` 에 지금 붙은 주소를 싣는다 | RP222 | PR7 |
-| `rs-addresses-not-used-before-registration` | 등록 전에는 기억한 주소를 보지 않는다 | RP223 | PR7 |
 | `m13-setup-drops-the-implementation` | 다시 짝지을 때 `implementation` · `rust_binary` 를 잃는다 | RP163 | PR8 |
 | `m13-setup-reads-a-broken-config` | 읽을 수 없는 옛 설정에서 짝짓기가 실패한다 | RP164 | PR8 |
 
@@ -1152,11 +995,8 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | R10 | PR2 와 PR5 사이의 릴리스에서 화면이 거짓을 말한다 | 한 릴리스에 함께 낸다(699). 아니면 PR2 를 되돌린다(§5.1) |
 | R11 | `worker.rs` 가 커서 M9 PR2 · M11 PR4 와 자주 부딪친다 | 새 코드는 새 파일에 두고 `worker.rs` 에는 부르는 줄만 둔다. 늦게 머지하는 쪽이 dev 를 받는다 |
 | R12 | macOS Local Network 창이 두 번 뜬다 | 막을 수 없다(H2). 문서가 무엇을 누르는지 말하고 실기가 잰다 |
-| R13 | (가)일 때: 기억한 주소의 사본 서버로 옮긴다 | 같은 `run` 이거나, 첫 주소가 IP 이고 서버가 그 IP 를 자기 인터페이스에서 확인했을 때만 옮긴다(702, RP174 · RP186 · RP212). `public_url` 과 `.local` 이름은 증거로 치지 않는다. 남는 것은 둘이다. 첫 주소의 IP 와 기억한 주소를 둘 다 제 인터페이스에 가진 사본(메인 컴퓨터를 통째로 복제해 같은 주소로 띄운 것)과 메모리까지 복제한 가상 머신이다. 결정 289 가 지원하지 않는 상태이고 지금도 적어 둔 주소에 그런 사본이 서면 워커가 붙는다(F31) |
-| R14 | (가)일 때: 두 주소 사이를 오간다 | 떠나는 데 실패 다섯, 돌아오는 데 600초 |
 | R15 | 치우는 도중 컴퓨터가 꺼져 메인의 소스 파일이 남고 치울 명령이 없다 | 프로세스가 죽거나 서비스가 멈추는 경우는 막는다(RP203 · RP204 · RP205). 꺼지는 경우는 M10 §4.4 의 차례를 고쳐야 닫힌다. M10 PR1 을 짓기 전에 메인 세션이 정한다(§4.8 의 끝) |
 | R16 | 주소가 바뀐 뒤 다시 뜬 워커가 제 잡을 남의 것으로 보고 결과를 잃는다 | 주인을 설정의 글로 셈한다(689, RP192 ~ RP196) |
-| R17 | (가)인데도 스스로 옮기지 못하는 경우를 사람이 모른다 | 질문 글과 H7 이 그 경우를 말한다. 워커 로그는 지금 주소에 닿지 못한다는 줄을 그대로 되풀이하고 길이 풀리면 저절로 이어진다(RP211) |
 
 ## 10. 요청서에 돌려줄 것
 
@@ -1164,7 +1004,7 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 
 ## 11. 결정 표
 
-「오너 확인」 칸의 **확정**은 오너의 글자가 있는 것이다. 「추천」은 명세의 머지로 승인되는 것이다. ⛔ 는 오너가 답해야 머지할 수 있는 것이다. 지금 ⛔ 는 700 하나이고 이 명세 PR 은 그 답을 기다린다(§5.1).
+「오너 확인」 칸의 **확정**은 오너의 글자가 있는 것이다. 「추천」은 명세의 머지로 승인되는 것이다. 오너가 답해야 머지할 수 있는 결정은 없다.
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
@@ -1186,55 +1026,17 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | 695 | 다시 짝지을 때 | `--force config` 가 옛 `worker.toml` 의 `implementation` · `rust_binary` 를 옮긴다. 새 설치의 기본은 Python 그대로(M8 565 (J) · M5u 378). 버린 안: 메인 화면의 단추로 손 토큰을 짝지은 토큰으로 바꾸기 — 기기에서 한 번 하던 손이 화면의 한 번으로 준다. 다만 비밀을 토큰만으로 내주는 새 와이어와 설정을 고치는 새 길이 든다. 1.0.0 뒤의 후보로 남긴다 | 추천 | — |
 | 696 | 골든 · 시험 | 짝지은 골든은 새 폴더 `tests/golden/worker_pair/`(시나리오 여덟). 기존 골든 · 허용 목록은 그대로. 등록 본문의 순서는 `host` · `pair_proof` · `worker_impl`. 시한을 줄이는 시험 훅은 `#[cfg(test)]` 만이고 빌드 옵션 `test-knobs`(M5u 373)는 넓히지 않는다(L18). 루프백이 아닌 주소가 있어야 하는 행은 주소 지도를 쓴다(§7.1) | 추천 | — |
 | 697 | 얼린 계약 | §4.13. DB 27 · `schema_version` 1 · 프로토콜 2 · 종료 코드 · CLI · 설정 키 그대로 | 추천 | — |
-| 698 | 레인 | §5.1 의 칸. PR 여덟 모두 full(보안 · 웹 · 재시작 조건에 걸린다) | 추천(오너가 승인한 규칙 「조건에 안 걸리는 둘만 짧은 길」 을 적용하면 짧은 길이 없다) | — |
-| 699 | PR 분할과 순서 | §5.1. PR1 은 PR0 뒤 바로, PR2 는 PR1 뒤 바로, PR3 은 M9 PR2 뒤, PR4 는 M10 PR2 뒤, PR5 는 PR4 와 M9 PR4 뒤, PR6((가)일 때)은 PR3 과 M10 PR1 뒤, PR7 은 PR6 뒤, PR8 이 마지막. PR0 은 700 의 답이 온 뒤에 머지한다. PR2 ~ PR5 는 한 릴리스에 함께. 버린 안: 짝지은 설정을 마지막 PR 까지 막아 두기(그 사이 e2e 가 앞단을 지나지 못해 이음이 시험되지 않는다) | 추천 | — |
-| 700 | 메인 주소를 여럿 기억하기 | (가) 1.0.0 에 이 묶음의 PR6 · PR7 로 넣는다 / (나) 1.0.0 뒤의 별도 묶음 / (다) 하지 않는다. 추천 (가) | ⛔ | 요청에 없음(2026-12-03 의 일에서 나온 메인 세션의 후보) |
-| 701 | 한 서버임을 아는 법((가)일 때) | `GET /api/addresses` 가 프로세스마다 새로 뽑는 `run`, 시도해 볼 주소 목록 `urls`, 자기 인터페이스의 것으로 확인한 IP 목록 `own` 을 MAC 과 함께 준다. hello 의 와이어는 그대로 | 700 에 걸림 | — |
-| 702 | 기억과 옮김((가)일 때) | MAC 이 맞는 답의 주소 목록과 `run` 을 기억(미리 가 보지 않는다). 실패 다섯에 hello · MAC · (같은 `run`, 또는 `home` 이 IP 이고 `own` 에 `home`)일 때만 옮긴다. 이름은 증거가 아니다. 비교는 `canonical_dialed`. 기동의 실패도 센다. **한계**: 막힌 사이 메인이 다시 켜졌고 `home` 이 이름이면 스스로 옮기지 않고 지금 주소를 계속 시도한다. 결정 289 · 310 을 뒤집지 않는다: 310 은 mDNS 로 **찾은** 서버에 그대로 걸리고, 이 길은 증명된 서버가 **미리 말한** 주소에만 간다 | 700 에 걸림 | — |
-| 703 | 돌아옴((가)일 때) | 600초마다 `home` 을 보고 `run` 이 같으면 돌아온다. 다시 시작하면 `home` 부터. 막힌 채 시작하면 기억한 주소로 붙고 넘기기 문서의 `home` 이 돌아올 곳을 지킨다. 옮겨 있는 자리의 `run` 이 바뀌면 702 의 조건을 다시 본다 | 700 에 걸림 | — |
-| 704 | 누가((가)일 때) | 짝지은 Python 워커 · Rust 워커 · 클라이언트가 같은 규칙과 벡터. 켜고 끄는 키 없음 | 700 에 걸림 | — |
+| 698 | 레인 | §5.1 의 칸. PR 여섯 모두 full(보안 · 웹 · 재시작 조건에 걸린다) | 추천(오너가 승인한 규칙 「조건에 안 걸리는 둘만 짧은 길」 을 적용하면 짧은 길이 없다) | — |
+| 699 | PR 분할과 순서 | §5.1. PR1 은 PR0 뒤 바로, PR2 는 PR1 뒤 바로, PR3 은 M9 PR2 뒤, PR4 는 M10 PR2 뒤, PR5 는 PR4 와 M9 PR4 뒤, PR8 이 마지막. PR2 ~ PR5 는 한 릴리스에 함께. 버린 안: 짝지은 설정을 마지막 PR 까지 막아 두기(그 사이 e2e 가 앞단을 지나지 못해 이음이 시험되지 않는다) | 추천 | — |
+| 700 | 메인 주소를 여럿 기억하기 | 이 묶음에서 떼어 별도 명세로 옮겼다. 1.0.0 에 넣을지는 오너의 답을 기다린다. 이 명세의 PR 은 그 답에 기대지 않는다 | 이 명세가 정하지 않는다 | 요청에 없음(2026-12-03 의 일에서 나온 메인 세션의 후보) |
 
 ### 11.1 오너에게 물을 것
 
-물을 것은 하나다. 나머지는 원칙과 이미 있는 답으로 정했다.
-
-**메인 컴퓨터로 가는 길이 여럿일 때, 한 길이 막히면 기기가 알아서 다른 길로 붙게 할까요?**
-
-2026-12-03 에 LAN 길이 VPN 경로 때문에 막힌 일이 있었다. 원인은 메인 쪽 기록으로만 보았다. 지금 기기는 메인 주소를 하나만 안다. 그래서 메인에 다른 주소로 닿을 수 있어도 워커는 막힌 주소에만 다시 시도한다. 같은 망 안에서 다시 찾는 길(mDNS)로도 이 경우는 풀리지 않는다(F27).
-
-(가)를 골라도 스스로 옮기지 못하는 경우가 하나 남는다. 길이 막힌 사이에 메인이 다시 켜졌고 그 기기의 설정에 메인 주소가 숫자가 아니라 이름으로 적혀 있을 때다. 숫자는 `192.168.x.x` 같은 주소이고 이름은 `build-01.local` 이나 메인에 적은 `public_url` 이다. 이름은 복사해서 띄운 다른 메인도 똑같이 말할 수 있다. 그래서 다시 켜진 진짜 메인인지 사본인지 구별할 수 없다. 이때 기기는 지금처럼 원래 주소를 계속 시도하고 길이 풀리면 저절로 이어진다. 메인이 다시 켜지지 않았거나 주소가 숫자면 스스로 옮긴다. `auto` 로 찾은 주소는 보통 숫자다.
-
-| | 하면 무엇이 되나 | 드는 것 |
-|---|---|---|
-| **(가) 1.0.0 에 넣는다(추천)** | 메인이 자기 주소들을 알려 주고 기기가 기억한다. 막히면 같은 메인임을 확인한 다른 주소로 스스로 옮기고, 풀리면 돌아온다. 막힌 채 재부팅해도 같다. Python 워커 · Rust 워커 · 클라이언트가 같다. 위에 적은 한 경우를 빼면 사람은 할 일이 없다 | 이 묶음에 PR 둘(PR6 · PR7)이 더 든다. 새 읽기 라우트 하나. 얼린 계약은 그대로 |
-| (나) 1.0.0 뒤의 별도 묶음 | 1.0.0 은 지금처럼 주소 하나다. 그때까지 길이 막히면 사람이 `worker.toml` 의 `server` 를 바꾸거나 VPN 설정을 고친다 | 명세 하나를 따로 쓴다 |
-| (다) 하지 않는다 | 같음. 앞으로도 사람이 고친다 | 없음 |
-
-추천은 (가)다. 「알아서 다 하는」 원칙에 바로 걸리는 일이고 실제로 한 번 났다. 걱정하던 것은 「한 메인의 두 주소」와 「복사된 메인 둘」을 구별할 수 없다는 점이었다. 구별할 수 있을 때만 옮기고 없을 때는 옮기지 않는 쪽으로 풀었다(§4.12, 701 · 702). 그 대가로 위의 한 경우가 남는다. 메인 컴퓨터를 통째로 복제해 같은 숫자 주소로 띄운 사본까지 구별하지는 못한다(R13). 지금도 그런 사본이 있으면 기기가 붙는다. 길을 옮기는 코드가 M9 와 이 묶음의 옮기기와 같은 곳에 있어서 지금 함께 지으면 품이 덜 든다.
-
-답이 (나)나 (다)면 명세에서 아래를 뺀다. 나머지 PR 은 그대로다.
-
-- 머리 인용의 「답이 없다」 문장(답을 적는 문장으로 바꾼다)과 「마지막 번호는 704」(700 으로)
-- §1.0 의 H7 에서 (가)를 말하는 반, §1.5 의 5번 줄의 답
-- §2 의 rcm 줄에서 「PR6 · PR7 도」, M10 줄에서 PR6 을 말하는 문장
-- §3.4 의 F27 ~ F31 과 §3.5 의 F38
-- §4.2 의 5번 끝 문장, 넘기기 키 표의 `home` 줄과 개수를 말하는 두 곳(「넷」 · 「23개」)
-- §4.7 의 주인 목록에서 「기억한 다른 주소로 붙거나(§4.12)」
-- §4.12 전체
-- §4.13 의 「새 라우트」 · 「MAC 라벨」 줄(「없다」로), 「넘기기 문서」 줄의 `home`, 「파일」 줄의 `server-addresses.json`
-- §5.1 의 PR6 · PR7 줄, PR4 의 「같이 도는 것」과 겹침에서 PR6, PR5 의 같은 칸에서 PR7, PR8 의 「(와 PR7)」, 첫 문단과 머지 순서 문장에서 PR6 · PR7
-- §5.2 의 PR6 · PR7 줄
-- §5.3 의 L2 의 PR7, L10 의 PR6 몫, L15, L17 의 PR6, L18 의 범위(PR1 ~ PR5)
-- §5.4 의 E5(E2 ~ E4 의 「680~704」 는 「680~700」 으로)
-- §6 의 24 · 25 · 26 과 27 의 「(와 PR7)」
-- §7.1 의 PR6 · PR7 행(RP166 ~ RP188 · RP211 ~ RP225)과 주소 지도의 Python 쪽 설명, §7.2 의 PR6 · PR7 변이. 주소 지도의 cargo 쪽은 PR3 의 RP94 ~ RP98 이 쓰므로 남긴다
-- §9 의 R13 · R14 · R17
-- §11 의 701 ~ 704, 698 의 「여덟」(「여섯」으로), 699 의 PR6 · PR7 구절
-- §12.1 에서 작성자의 RP29 · RP30 을 가리키는 두 줄은 남기고 「답에 따라 뺐다」고 적는다
+없다. 2판까지 여기 있던 질문 하나(700)는 그 기능과 함께 별도 명세로 옮겼다.
 
 ## 12. 격리 반박에서 바뀐 것
 
-1판에서 시나리오 작성자의 표와 메인 세션의 지시를 바꾼 것이 §12.1 · §12.2 이고 격리 검증 1라운드가 바꾼 것이 §12.3 이다.
+1판에서 시나리오 작성자의 표와 메인 세션의 지시를 바꾼 것이 §12.1 · §12.2 이고 격리 검증이 바꾼 것이 §12.3(1라운드)과 §12.4(2라운드)다.
 
 ### 12.1 1판에서 시나리오 작성자의 표를 바꾼 것
 
@@ -1269,8 +1071,8 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 | RP26 | RP28 · RP29 · RP19 · RP20 · RP21 · RP22 |
 | RP27 | RP1 · RP3 · RP4 · RP5 · RP6 · RP7 |
 | RP28 | RP165 · RP87 |
-| RP29(후보) | RP170 · RP172 · RP176 · RP178 · RP179 · RP184 · RP188 |
-| RP30(후보) | RP171 · RP174 · RP175 · RP173 · RP185 · RP186 |
+| RP29(후보) | 별도 명세로 옮겼다(700) |
+| RP30(후보) | 별도 명세로 옮겼다(700) |
 | 넣지 못한 행 1(503 `handing_over`) | RP106 · RP150 |
 | 넣지 못한 행 2(레인 여럿) | RP79 · RP80 |
 | 넣지 못한 행 3(손으로 띄운 `rcmw`) | RP119 |
@@ -1304,52 +1106,77 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 
 ### 12.3 2판: 격리 검증 1라운드
 
-검증자 둘이 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)을 따로 읽었다. 첫 검증자(a)는 HIGH 3 · MED 9 · LOW 3 · unknown 2, 둘째 검증자(b)는 HIGH 2 · MED 9 · LOW 13 · unknown 5 를 냈다. 지적마다 코드나 형제 명세를 다시 읽고 고쳤다. 번호는 검증자의 글자(a · b)와 그 검증자가 낸 표의 줄 번호를 이은 것이다.
+검증자 둘이 1판(`e1fff3b68d3228d90867a67a1d5a8967cbad3029`)을 따로 읽었다. 첫 검증자(a)는 HIGH 3 · MED 9 · LOW 3 · unknown 2, 둘째 검증자(b)는 HIGH 2 · MED 9 · LOW 13 · unknown 5 를 냈다. 지적마다 코드나 형제 명세를 다시 읽고 고쳤다. 번호는 검증자의 글자(a · b)와 그 검증자가 낸 표의 줄 번호를 이은 것이다. 「떼어 냈다」로 적은 줄은 「메인 주소를 여럿 기억하기」의 지적이다. 2판에서 고쳤고 3판에서 그 기능과 함께 별도 명세의 재료로 옮겼다.
 
 | # | 등급 | 1판의 문제 | 2판 | 어디 |
 |---|---|---|---|---|
 | a1 | HIGH | 메인 주소가 바뀐 뒤 다시 뜬 Rust 워커가 제 세션 폴더를 남의 것으로 본다. 끝난 잡의 결과와 남은 잡 프로세스를 잃는다 | 맞다. 주인을 두 언어 모두 설정의 글로 셈한다. 옮긴 주소로 셈해 남은 폴더도 제 것으로 받아들인다. Python 도 고정 주소를 옮기면 같은 잃음이 생기는 것을 찾아 함께 고쳤다(F33) | §4.7 · 689 · RP192 ~ RP196 · L21 |
 | a2 | HIGH | 치우기가 120초에 잘린다. 서비스와 설정을 지운 뒤라 이어 갈 곳이 없다 | 맞다. 지우기를 시작했다는 `begin` 뒤에는 시한 · 부모 보기 · 멈춤의 거둠이 없다. 컴퓨터가 꺼지는 경우는 M10 의 차례 자체의 틈이라 M10 을 짓기 전에 고칠 것으로 적었다(F35) | §4.6 · §4.8 · 691 · RP130 · RP202 ~ RP205 · R15 |
-| a3 | HIGH | `public_url` 이나 `.local` 까지 복사한 서버를 같은 서버로 받아들인다. 질문 글과 R13 이 사실과 다르다 | 맞다. `run` 이 다르면 `home` 이 IP 이고 서버가 자기 인터페이스에서 확인한 IP 목록 `own` 에 있을 때만 옮긴다. 질문 글 · H7 · R13 에 남는 한계를 적었다 | §4.12 · 701 · 702 · §11.1 · RP174 · RP211 ~ RP213 |
+| a3 | HIGH | `public_url` 이나 `.local` 까지 복사한 서버를 같은 서버로 받아들인다. 질문 글과 위험 표가 사실과 다르다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | a4 | MED | 앞단이 멈춤 신호를 삼키고 `rcmw` 를 띄운다 | 맞다. 검증자가 낸 안(신호를 막았다가 `rcmw` 가 푸는 것) 대신 처리기를 먼저 달지 않는다. 지금의 동작이고, 막은 신호가 잡에 새는 길도 생기지 않는다(F34) | §4.2 3 · 682 · RP189 |
 | a5 | MED | `rcmw` 의 기동과 죽은 세션의 큐가 받은 검증된 401 뒤에 무엇을 하는지 없다 | 맞다. 어느 길로 알았든 끝나는 자리 하나에서 표식 → 치우기 → 종료 0. RP82 는 다시 짝지은 컴퓨터의 경우로 좁혀 PR4 뒤에도 맞게 했다. 검증된 401 이 나오는 PR2 의 행은 치우기 뒤의 파일을 읽지 않게 고쳤다(RP42 · RP54) | §4.4 · §4.8 · 687 · 691 · RP200 · RP201 |
 | a6 | MED | `last_ok` 가 hello 의 200 으로도 늘어나 폐기된 기기의 SSH 줄이 닫히지 않는다 | 맞다. 메인이 받아 준 마지막 heartbeat 만 센다(M10 621) | §4.9 · 692 · RP209 |
 | a7 | MED | 거절로 끝난 교체의 `handover-run.json` 이 남아 다음 시작이 Python 워커가 된다 | 맞다. `stay` 로 끝난 러너가 파일을 지운다(Python 워커 안의 러너도). 지우기 앞에 죽은 경우가 풀리는 길도 적었다 | §4.10 · 693 · RP210 |
-| a8 | MED | 막힌 동안 다시 뜬 Rust 워커가 어떻게 하는지 없다 | 맞다. 기동의 실패도 세고 `auto` 는 찾기가 0개면 파일을 본다. 넘기기 문서에 `home` 을 따로 싣고 PR7 의 파일 목록에 그 자리를 더했다 | §4.2 · §4.12 · 703 · RP214 · RP215 · RP221 ~ RP223 |
+| a8 | MED | 막힌 동안 다시 뜬 Rust 워커가 어떻게 하는지 없다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | a9 | MED | 「사람 손」 표에 `rcm` 을 먼저 올리는 일이 없다 | 맞다. H1 에 넣었다. 새 코드로 없앨 수는 없다: 거절하는 쪽이 이미 깔린 옛 코드다. M8 의 설치 줄 한 번으로 올라가는지 M8 555 · 568 에서 확인했다 | §1.0 H1 · H6 · F32 |
-| a10 | MED | RP181 · RP182 가 볼 동작에 닿지 않는다 | 맞다. 주소 지도로 첫 주소를 루프백이 아니게 하고 묻는 대조를 함께 본다 | §7.1 · RP179 ~ RP182 |
-| a11 | MED | PR6 이 M10 PR1 의 파일을 고치는데 기다리지 않는다 | 맞다. 시작 조건에 M10 PR1 을 넣었다. 주인의 셈이 PR3 에 있으므로 PR3 도 기다린다 | §5.1 · §6 24 · 699 |
+| a10 | MED | 주소를 묻는 행 둘이 볼 동작에 닿지 않는다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| a11 | MED | 그 기능의 PR 이 M10 PR1 의 파일을 고치는데 기다리지 않는다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | a12 | MED | 404 의 1시간을 고칠 M10 의 SSH 모듈이 PR4 의 파일에 없다 | 맞다. `ssh_offer.py` 를 넣었다 | §4.9 · §5.2 PR4 |
 | a13 | LOW | PR5 의 시작 조건이 §5.1 과 §6 에서 다르다 | PR4 머지로 맞췄다 | §5.1 · §6 21 |
 | a14 | LOW | `cleanup` 줄의 신호 처리가 일반 규칙과 다르다 | `begin` 앞은 일반 규칙, 뒤는 끝까지 기다림으로 나눴다 | §4.6 의 상태표 |
 | a15 | LOW | 작은 어긋남 일곱(글쓴이 메모 7 · 10 ~ 15) | 모두 맞다. b9 · b14 · b19 · b22 · b24 줄과 §4.2 의 P6 L4 문장에서 고쳤다 | 그 줄들 |
 | b1 | HIGH | 변이 `m5u-gate-after-discovery` 가 PR2 뒤로 살아남는다 | 맞다. 다만 낸 안(짝지은 `auto` 시험을 하나 더)으로도 죽지 않는다: 두 순서 모두 `server` 가 아직 `auto` 라 같은 줄로 거절한다. 그래서 PR2 가 그 변이를 지운다(F39) | L4 · L5 · L20 · §7.2 |
-| b2 | HIGH | 변이 `addresses-asked-unpaired` 를 죽일 수 없다 | 맞다. RP182 에 주소 지도와 짝지은 대조를 넣었다 | RP182 · RP218 |
-| b3 | MED | a11 과 같다 | a11 | a11 |
+| b2 | HIGH | 변이 `addresses-asked-unpaired` 를 죽일 수 없다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| b3 | MED | a11 과 같다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | b4 | MED | a13 과 같다. RP151 · RP155 가 M10 의 것을 쓴다 | a13 | a13 |
 | b5 | MED | PR4 의 파일에 `cli.py` 와 `ssh_offer.py` 가 없다 | 맞다. 둘을 넣고 앞단이 치우기를 부르는 자리를 적었다 | §4.8 · §5.2 PR4 |
 | b6 | MED | a5 와 같다 | a5 | a5 |
-| b7 | MED | PR3 · PR6 · PR7 의 행이 준비에 이르는 방법이 없다 | 맞다. 루프백 판정을 바꾸는 대신 주소를 잇는 쪽을 바꾸는 「주소 지도」를 Python(`tests/address_map.py`)과 cargo(`Connect` 자리)에 이름으로 정하고 쓰는 행마다 적었다. RP166 은 정해 준 주소 목록으로 다시 썼다 | §4.3 · §7.1 머리 · RP94 ~ RP98 · RP166 ~ RP187 |
-| b8 | MED | RP181 이 코드 없이도 초록이고 RP179 · RP182 에 준비가 없다 | 맞다. 요청이 1건 이상인 것을 함께 본다 | RP179 · RP181 · RP182 |
-| b9 | MED | RP168 의 cargo 쪽을 PR6 이 돌릴 수 없다 | 맞다. RP168 은 Python 만이고 cargo 짝은 PR7 의 RP219 | RP168 · RP219 |
-| b10 | MED | a3 과 같다. 비교도 같은 꼴로 만들지 않는다 | a3. 비교는 `canonical_dialed` 이고 표를 벡터로 잠근다 | RP212 · RP220 |
+| b7 | MED | PR3 의 행과 떼어 낸 기능의 행이 준비에 이르는 방법이 없다 | 맞다. 루프백 판정을 바꾸는 대신 주소를 잇는 쪽을 바꾸는 「주소 지도」를 이름으로 정하고 쓰는 행마다 적었다. 이 명세에는 cargo 쪽(`Connect` 자리)만 남았고 Python 쪽은 떼어 냈다(700) | §4.3 · §7.1 머리 · RP94 ~ RP98 |
+| b8 | MED | 주소를 묻는 행 하나가 코드 없이도 초록이고 둘에 준비가 없다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| b9 | MED | 주소 답의 벡터 행이 그 PR 에서 돌릴 수 없는 cargo 를 말한다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| b10 | MED | a3 과 같다. 비교도 같은 꼴로 만들지 않는다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | b11 | MED | `marker.rs` 가 다른 토큰 · 깨진 표식을 어떻게 읽는지 보는 행이 없다 | 맞다. 행 둘과 M10 의 읽는 쪽과 함께 먹는 벡터를 더했다 | §4.8 · RP207 · RP208 |
 | b12 | LOW | 새 Rust 서브의 첫 손(`implementation = "rust"`)이 표에 없다 | H6 을 더했다. 기본이 Python 인 것은 오너가 확정한 값이라 이 손은 남는다 | §1.0 H6 |
-| b13 | LOW | PR1 이 「지금 바로」인데 PR0 이 ⛔ 에 걸린다 | PR0 은 700 의 답이 온 뒤에 머지한다고 적었다. 나머지 여섯 PR 의 내용은 답에 걸리지 않는다 | 머리 · §5.1 · §6 1 · §11 · 699 |
+| b13 | LOW | PR1 이 「지금 바로」인데 PR0 이 오너의 답에 걸린다 | 3판에서 그 질문을 떼어 내 PR0 이 답을 기다리지 않는다 | 머리 · §5.1 · 700 |
 | b14 | LOW | 「알리미로 바뀔 때만 exec」가 되돌림과 어긋난다 | 관리 일 가운데의 하나와 다시 실행을 나눠 적었다 | F2 · 681 |
 | b15 | LOW | a14 와 같다 | a14 | a14 |
 | b16 | LOW | a6 과 같다. 두 값이 실제로는 같다고 보았다 | a6 의 경우에서 달라진다 | a6 |
 | b17 | LOW | `FetchError.retry` 가 `find_binary` 에서 사라지고 나머지 상태가 정해지지 않았다 | 맞다. 싸지 않고 올리는 조건과 3xx · 403 · 코드 없는 404 의 답을 적었다 | F4 · §4.2 6 · RP190 · RP191 |
 | b18 | LOW | PR1 이 쓸 `fill_random` 이 비공개다 | `client::session_id()` 를 두 번 잇는다. `client.rs` 는 고치지 않는다 | §4.3 |
 | b19 | LOW | L3 의 PR, 694 의 템플릿, L7 의 「정확 잠금」, 699 에 없는 규칙 | 넷 다 고쳤다 | §5.2 PR3 · 694 · L7 · 699 |
-| b20 | LOW | (나) · (다)일 때 뺄 목록이 모자란다 | 절마다 다시 세어 적었다 | §11.1 |
+| b20 | LOW | 답에 따라 뺄 목록이 모자란다 | 떼어 냈다(700) | 별도 명세의 재료 |
 | b21 | LOW | RP7 의 상수가 §4.3 의 표와 다르다 | 표의 값 전부와 상태 파일의 두 값으로 고쳤다. 180 은 읽는 쪽(Python)만 쓰는 값이라 뺐다 | RP7 |
 | b22 | LOW | H2 가 기대는 PR3 의 실기 행이 없다 | RP197 을 더했다 | H2 · F20 · RP197 |
 | b23 | LOW | 이미 있는 빌드 옵션 `test-knobs` 를 말하지 않는다 | 쓰지 않는 까닭과 느린 행을 적었다 | L18 · 696 |
-| b24 | LOW | 클라이언트의 `server-addresses.json` 을 지우는 쪽이 없고 `--once` 의 행이 없다 | `client.toml` 과 함께 남고 다시 짝지으면 버려진다고 적었다. 행 둘을 더했다 | §4.12 · RP198 · RP217 |
-| a 의 제안 | — | 도우미의 stdin 을 끝까지 열어 둔다 · 시작 메시지마다 토큰 sha256 · 봉인 · 은퇴한 메인의 `GET /api/addresses` | 셋 다 넣었다 | §4.6 · §4.12 · RP199 |
-| b 의 제안 | — | PR6 · PR7 을 따로 떼어 PR0 을 먼저 머지한다 | 넣지 않았다. (가) · (나)를 고르는 것이 바로 700 의 질문이다. 떼어 두면 답을 미리 정하는 셈이 된다 | 700 |
-| 고치며 찾은 것 | — | 죽은 세션의 잠금을 쥔 채 치우기를 부르면 M10 3b 가 멈춘다 · 치운 뒤 상태 파일을 쓰면 `pair-state/` 가 다시 생긴다 · 옮겨 있는 자리에 사본이 설 수 있다 · `auto` 가 막힌 채 시작하면 기억한 주소를 보지 못한다 · 평소에 닿아 본 주소만 기억하면 VPN 이 켜지며 LAN 길이 막힌 때에 쓸 주소가 없다 | 다섯 다 설계와 행에 넣었다. 마지막 것은 결정 700 의 계기가 된 일과 같은 꼴이다. 안전은 그대로다: 옮기는 때의 조건이 같은 서버인지를 가린다 | F36 · §4.8 · §4.12 · RP172 · RP184 · RP201 · RP206 · RP215 · RP216 |
+| b24 | LOW | 클라이언트의 주소 파일을 지우는 쪽이 없고 `--once` 의 행이 없다 | 앞의 것은 떼어 냈다(700). `--once` 의 행을 더했다 | RP198 |
+| a 의 제안 | — | 도우미의 stdin 을 끝까지 열어 둔다 · 시작 메시지마다 토큰 sha256 · 주소를 묻는 요청에 봉인 · 은퇴한 메인이 하는 답 | 앞의 둘을 넣었다. 셋째는 떼어 냈다(700) | §4.6 · RP199 |
+| b 의 제안 | — | 주소를 여럿 기억하는 기능을 따로 떼어 PR0 을 먼저 머지한다 | 2판에서는 넣지 않았다. 3판에서 그렇게 했다 | 700 · §12.4 |
+| 고치며 찾은 것 | — | 죽은 세션의 잠금을 쥔 채 치우기를 부르면 M10 3b 가 멈춘다 · 치운 뒤 상태 파일을 쓰면 `pair-state/` 가 다시 생긴다 · 떼어 낸 기능의 것 셋 | 앞의 둘을 설계와 행에 넣었다. 셋은 별도 명세의 재료로 옮겼다 | F36 · §4.8 · RP201 · RP206 |
+
+### 12.4 3판: 격리 검증 2라운드와 떼어 내기
+
+검증자 둘이 2판(`07e0661f50941fbd779f5702d074e79da0a903ed`)을 따로 읽었다. 첫 검증자는 HIGH 2 · MED 2 · LOW 1 · unknown 1 을 냈고 모두 「메인 주소를 여럿 기억하기」의 것이다. 둘째 검증자는 HIGH 2 · MED 3 · LOW 4 를 냈다. 1라운드의 지적은 모두 닫힌 것으로 보았다.
+
+두 라운드 연속으로 그 기능에서 HIGH 가 나왔고 나머지 PR 은 그 기능에 기대지 않는다. 그래서 메인 세션이 그 기능을 별도 명세로 떼어 냈다. 1.0.0 에서 뺀다는 뜻이 아니다. 오너가 넣겠다고 답하면 별도 명세로 1.0.0 에 들어간다.
+
+| # | 등급 | 2판의 문제 | 3판 | 어디 |
+|---|---|---|---|---|
+| r2-a1 | HIGH | 거절한 사본의 답이 기억돼 다음 번에 그 사본을 받아들인다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-a2 | HIGH | 옮겨 간 주소가 죽고 메인이 다시 켜지면 첫 주소로 돌아오지 못한다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-a3 | MED | 앞단이 `https://` 주소를 `rcmw` 에 넘겨 종료 2 가 된다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-a4 | MED | 질문 글이 한계를 줄여 말한다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-a5 | LOW | 남는 사본의 조건이 실제보다 좁게 적혔다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-a 의 제안 | — | M10 의 치우기 차례 고치기를 주인이 있는 일로 둔다 | 이 명세는 가리키기만 할 수 있다. 메인 세션에 알렸다. M10 PR1 을 짓기 전에 정한다 | §4.8 의 끝 · R15 |
+| r2-b1 | HIGH | 토큰 대조가 둘이라 변이 `m13-cleanup-other-token` 이 어느 쪽을 빼도 RP126 이 초록이다 | 맞다. 두 대조가 저마다 막는 때를 나눴다. 첫 대조는 뜬 때(RP199), 둘째는 잠금을 쥔 뒤다. RP126 은 잠금을 기다리는 사이에 토큰이 바뀌는 경우로 다시 썼고 변이는 잠금 안의 대조만 뺀다(`m13-cleanup-compared-only-before-the-lock`) | §4.6 · §4.8 · RP126 · §7.2 |
+| r2-b2 | HIGH | 변이 `rs-cleanup-killed-at-stop` 이 RP203 에서 살아남는다. 지우기를 3초 늦추는데 SIGKILL 은 5초 뒤다 | 맞다. 검증자가 낸 8초 대신 12초로 늦춘다. RP204 의 변이(부모가 죽으면 10초 안에 끝남)도 같은 까닭으로 8초에서는 살아남을 수 있어서다. RP204 의 30초 상한은 그대로 맞는다 | RP203 · RP204 · RP205 |
+| r2-b3 | MED | r2-a4 와 같다(새 IP · IPv6) | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-b4 | MED | 클라이언트의 한계는 막힌 사이만이 아니다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-b5 | MED | 설정을 고친 뒤를 보는 행이 변이가 망가뜨리는 갈래에 닿지 않는다 | 떼어 냈다(700) | 별도 명세의 재료 |
+| r2-b6 | LOW | PR5 의 겹침에 적힌 `worker_launch.py` 가 PR5 의 파일에 없고 PR6 과의 겹침이 빠졌다 | PR5 는 `worker_launch.py` 를 고치지 않는다. 교체 파일을 보는 자리는 `cmd_worker`(`cli.py`)다. PR6 · PR7 이 없어져 이 묶음 안의 겹침이 없다. 형제 묶음과의 겹침만 적었다 | §5.1 PR4 · PR5 |
+| r2-b7 | LOW | 떼어 낼 때 남는 참조들 | 떼어 내면서 모두 없앴다. 비운 번호를 가리키는 곳은 머리의 목록 · §3.4 · §4.12 · §5.1 의 안내와 §12 의 기록뿐이다(스크립트로 확인) | 머리의 빈 번호 목록 · §3.4 · §4.12 |
+| r2-b8 | LOW | 주소를 말하는 서버의 `bind` 가 행에 없다 | 떼어 냈다(700). 이 명세에 남은 행에는 그런 서버가 없다 | 별도 명세의 재료 |
+| r2-b9 | LOW | 시각 칸이 없는 파일의 행이 「시각 고정」을 말한다 | 떼어 냈다(700). 남은 RP19 의 「시각 고정」은 상태 파일에 시각 칸이 있어서 맞다 | 별도 명세의 재료 |
+| r2-b 의 제안 | — | 주소 지도에 이름 풀이도 넣는다 | 떼어 냈다(700) | 별도 명세의 재료 |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
