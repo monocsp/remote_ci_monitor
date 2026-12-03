@@ -1473,3 +1473,24 @@ def test_a_dialog_drawn_over_a_minute_ago_says_when_it_was_read_and_still_sends_
         assert _removals(c) == [{"name": "build-01", "connected_at": CONNECTED, "jobs": [812]}]
         assert c.eval(STATUS) == ""  # 방금 온 줄로 다시 묻는다
         assert c.page_errors() == []
+
+
+@needs_chrome
+def test_a_toast_with_a_64_character_name_stays_inside_its_box_at_390_px(srv, tmp_path):
+    long = "W" * 64
+    with Chrome(tmp_path / "chrome-dv-toast-390", window="900,844") as c:
+        c.viewport(390, 844, mobile=True)
+        _open(c, srv, [_client(long)])
+        _rows(c, 1)
+        _ask(c, long)
+        _confirm(c)
+        _js_wait(c, f"{TOAST} !== ''")
+        assert c.eval(TOAST).startswith(long + " · ")
+        box = c.eval(
+            "((t) => { const r = t.getBoundingClientRect();"
+            " return { left: r.left, right: r.right, over: t.scrollWidth - t.clientWidth }; })"
+            "(document.getElementById('toast'))"
+        )
+        assert c.eval("window.innerWidth") == 390
+        assert box["left"] >= 0 and box["right"] <= 390 and box["over"] <= 0, box
+        assert c.page_errors() == []
