@@ -19238,6 +19238,26 @@ MUTANTS = (
             "test_edge3_a_removal_overtaken_after_it_cancelled_jobs_does_not_say_nothing_changed",
         ),
     ),
+    # ── M7 PR1b — rcm-ci.sh 가 계획 전에 dev 를 스스로 받는다(결정 543) ──
+    Mutant(
+        # dev 를 못 받으면(실패 · 시한) 미러의 것으로 가거나 전체를 도는 대신 잡이 빨갛게 멈춘다
+        name="m7-dev-fetch-failure-not-full",
+        path="scripts/ci/rcm-ci.sh",
+        old='  fetch_dev || echo "rcm-ci: 미러에 있는 dev 를 쓴다(없으면 전체를 돈다)"\n',
+        new="  fetch_dev || fail\n",
+        tests=("tests/test_rcm_ci_script.py::test_pk84_a_fetch_that_fails_does_not_stop_the_job",),
+    ),
+    Mutant(
+        # 시한이 지나 git 만 죽이고 그 자식은 남긴다 — 잠든 받기가 시한 뒤에도 남는다
+        name="m7-dev-fetch-leaves-children",
+        path="scripts/ci/rcm-ci.sh",
+        old='    kids=$(pgrep -P "$pid" 2>/dev/null)\n',
+        new="    kids=\n",
+        tests=(
+            "tests/test_rcm_ci_script.py::"
+            "test_pk84_a_fetch_that_does_not_finish_is_killed_and_the_plan_is_full",
+        ),
+    ),
 )
 
 
