@@ -743,6 +743,8 @@ def test_to15_the_claim_sql_drops_excluded_presets_on_every_branch(tmp_path, bra
     # TO14 네 갈래(지정 · pool · capable · known) 모두, 거르기는 WHERE 전체에 걸린다
     store = Store(tmp_path / "rcm.sqlite3")
     try:
+        # 등록한 워커만 지정할 수 있다(M5z)
+        store.register_worker("w", pool="p", lanes=1, host_name=None, version="x", now=T0)
         cols: dict[str, Any] = {
             "target": {"placement": PLACEMENT_POOL, "pool": "p", "target_worker": "w"},
             "pool": {"placement": PLACEMENT_POOL, "pool": "p"},

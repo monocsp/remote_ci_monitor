@@ -1964,7 +1964,16 @@ each job to a worker that can take it. What changes:
   `server could not count capacity`: FAIL on a `lanes = 0` server, warn on one with lanes. An
   older server that does not send the key gets no row.
 - `pools_without_workers` in `/api/health` now lists the default pool too when all its workers
-  are down, as the server has no lane of its own there.
+  are down, as the server has no lane of its own there. On every server the key lists two kinds of
+  pool: one whose registered workers are all down, and a pool where jobs wait and no worker is
+  registered, for example after you removed its last worker. Jobs that name a machine and
+  `any-capable` jobs do not count, because they do not wait for that pool. The default pool counts
+  only here, with `lanes = 0`. `rcm check` fails on its `pools` row and writes a pool without a
+  registered worker as `linux (no workers)`.
+- `pools_without_workers: null` means that the server could not read its workers or jobs. It is not
+  an empty list. The reason is in the server log once, and `ok` and the HTTP status do not change.
+  `rcm check` then fails on the `pools` row, which ends with
+  `could not tell which pools have no worker`. It does the same when its health request fails.
 - `rcm check` shows `local preset tools` and `service preset tools` as `this machine runs no
   jobs`, not as FAIL, and its `machines` row does not count `@local`. `rcm top` says
   `no local lanes` instead of `lanes 0/0 busy`, the host line of the server says `runs no jobs`

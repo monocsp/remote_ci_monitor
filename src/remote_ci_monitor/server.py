@@ -160,6 +160,7 @@ from remote_ci_monitor.core.status import (
     step_timeline_json,
 )
 from remote_ci_monitor.core.supersede import SUPERSEDE_OFF, successor_of, superseded_by
+from remote_ci_monitor.devices import DevicesMixin
 from remote_ci_monitor.events import (
     JOB_KINDS,
     KIND_HOST_SAMPLE,
@@ -266,6 +267,7 @@ from remote_ci_monitor.store import (
     VERSION_SUBMITTED,
     ScheduleExists,
     Store,
+    TargetGone,
     TokenInfo,
 )
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
@@ -565,7 +567,7 @@ def shown_pool(job: Job) -> str:
     return job.pool
 
 
-class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
+class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin, DevicesMixin):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
 
     def __init__(
@@ -615,6 +617,8 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
         self._last_error: str | None = None
         #: `/api/health` 의 capacity 예외 중 마지막으로 남긴 것 — 같은 예외는 다시 안 남긴다
         self._capacity_error: tuple[str, str] | None = None
+        #: 마지막으로 남긴 일시정지 여부의 읽기 실패(`_load_snapshot`)
+        self._paused_error: tuple[str, str] | None = None
         self._lock = threading.Lock()
         self._janitor: threading.Thread | None = None
         self.retention: Janitor | None = None
@@ -896,6 +900,11 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                 self.mark_lost_workers(self.now_fn())
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"worker janitor: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 유예 판정 다음이다 — 방금 닫힌 작업의 기기가 같은 차례에 지워진다(M5z §4.6)
+                self.tick_device_removals()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"device removals: {type(e).__name__}: {_safe(str(e))}")
             try:
                 self.tick_schedule()
             except Exception as e:  # noqa: BLE001
@@ -3555,8 +3564,18 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
             recent_error_code = _error_code(e)
         try:
             paused = self.store.get_paused()
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — 값은 null 이다(얼린 계약). 까닭을 오류로 남긴다
+            # `health()` 와 같다 — 바뀔 때만 적는다
+            err = (f"pause state: {type(e).__name__}", _safe(str(e)))
+            with self._lock:
+                fresh, self._paused_error = err != self._paused_error, err
+            if fresh:  # mutcheck: pause-state-error-swallowed
+                self.record_error(err[0], detail=err[1])
             paused = None
+        else:
+            if self._paused_error is not None:
+                with self._lock:
+                    self._paused_error = None
         scheduled: list[Job] | None
         scheduled_error = scheduled_error_code = None
         try:
@@ -3810,6 +3829,15 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
             return snap.medians
         return snap.pool_medians.get(pool, {})
 
+    def _pool_presets_count(self, pool: str) -> int | None:
+        """그 풀로 갈 수 있는 프리셋 수(M5z 결정 513). 짝짓기 창과 같은 거르기 함수로 센다.
+
+        못 셌으면 None 이다 — 0 을 주면 화면이 「이 풀로 갈 프리셋이 없습니다」라고 말한다."""
+        try:
+            return self.pair_presets_count(pool)
+        except Exception:  # noqa: BLE001 — 수 하나가 상태 전체를 막으면 안 된다
+            return None  # mutcheck: pool-presets-unknown-as-zero
+
     def _hosts(self) -> tuple[tuple[HostSample, ...] | None, str | None]:
         if self.sampler is None:
             return (), None  # 샘플러 없음 = 표본 없음이지 실패가 아니다
@@ -3901,6 +3929,7 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                     ),
                     scheduled_error=snap.scheduled_error,
                     scheduled_error_code=snap.scheduled_error_code,
+                    presets_count=self._pool_presets_count(name),
                 )
             )
         model = StatusModel(
@@ -4436,11 +4465,14 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
     def _create_with_schedule(
         self, schedule: tuple[datetime, datetime, str] | None, **kwargs: Any
     ) -> tuple[Job, str, str]:
-        """`create_job_with_submission` + 예약 열. 같은 예약이 있으면 409 `schedule_exists`."""
+        """`create_job_with_submission` + 예약 열. 같은 예약이 있으면 409 `schedule_exists`. 지정한
+        머신이 그사이 지워졌으면 모르는 머신과 같은 400 이다(M5z)."""
         if schedule is not None:
             kwargs["not_before"], kwargs["start_deadline"] = schedule[0], schedule[1]
         try:
             return self.store.create_job_with_submission(**kwargs)
+        except TargetGone as e:
+            raise ApiError(400, f"unknown machine {e.worker!r} — see rcm machines") from e
         except ScheduleExists as e:
             raise ApiError(
                 409,
@@ -5623,9 +5655,18 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
                 janitor_error = "janitor stale"
         ok = db_ok and not down and janitor_error is None
         try:
-            idle_pools = self.pools_without_workers(self.now_fn())
-        except Exception:  # noqa: BLE001
-            idle_pools = []
+            idle_pools: list[str] | None = self.pools_without_workers(self.now_fn())
+        except Exception as e:  # noqa: BLE001 — 정보 칸이다. 못 읽으면 null(모름)이지 [] 가 아니다
+            # 바로 아래의 `capacity` 와 같다 — 바뀔 때만 적는다(M5z 결정 511)
+            perr = (f"pools without workers: {type(e).__name__}", _safe(str(e)))
+            with self._lock:
+                fresh, self._pools_error = perr != self._pools_error, perr
+            if fresh:
+                self.record_error(perr[0], detail=perr[1])
+            idle_pools = None  # mutcheck: pool-alarm-unknown-as-none
+        else:
+            with self._lock:
+                self._pools_error = None
         try:
             capacity: dict[str, Any] | None = self.capacity()
         except Exception as e:  # noqa: BLE001 — 정보 칸이다. 못 세면 null(모름)이지 0 이 아니다
@@ -5656,7 +5697,9 @@ class App(RemoteWorkersMixin, CapabilitiesMixin, ShelfAppMixin, PairingMixin):
             "lanes": self.config.server.lanes,
             "version": self.version,
             "storage": self._health_storage(),  # 부피 회계(M5g, 정보 — 503 조건은 아니다)
-            "pools_without_workers": idle_pools,  # 등록된 원격 워커가 전부 down 인 풀(정보)
+            # 등록된 원격 워커가 전부 down 이거나, 기다리는 작업이 있는데 등록된 워커가 없는
+            # 풀(M5z 결정 511, 정보 — 503 조건은 아니다). 못 읽었으면 null(모름)
+            "pools_without_workers": idle_pools,
             # 갈 수 있는 머신이 있는 프리셋 수 / 전체 프리셋 수(M5t-a 결정 243, 정보 — 503 조건은
             # 아니다, ⛔ Q5). `rcm check` 가 0 이면 FAIL, 일부면 warn 으로 그린다
             "capacity": capacity,
@@ -6238,6 +6281,16 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             reader = self._read_token()
             authenticated = reader is not None and reader.kind != TOKEN_WORKER
             self._send_json(200, self.app.machines_doc(authenticated=authenticated))
+            return
+        if path in ("/api/devices", "/api/devices/remove"):
+            # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 받는다(M5z).
+            # 메서드 → 관리자 → 본문 순서다
+            self._only(method, "GET" if path == "/api/devices" else "POST")
+            t = self.app.require_admin(self._token())  # mutcheck: devices-route-without-admin
+            if path == "/api/devices":
+                self._send_json(200, self.app.devices_doc())
+            else:
+                self._send_json(*self.app.remove_device(self._json_body, t))
             return
         m = _RECHECK_RE.match(path)
         if m:
