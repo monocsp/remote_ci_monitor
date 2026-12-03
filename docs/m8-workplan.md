@@ -1,6 +1,8 @@
 # M8 작업 명세: 한 번 설치
 
-> 이 문서는 M8 의 작업 명세 5판(4판에 격리 반박 3라운드와 그 뒤에 더한 묶음 사이 약속을 반영)이다. 격리 반박 3라운드는 4판(`37c8fd2b…`)을 검증자 둘이 따로 읽은 것이고 HIGH 4 · MED 13 · LOW 4 · unknown 3 이 나왔다. 지적마다 §12.5 에 행이 있다. 묶음 사이 약속은 메인 세션이 묶음의 명세들 사이에 정한 것이다. 3라운드 뒤에 더한 약속은 L~R 이고 앞의 A~K 와 다른 곳에서는 L~R 이 이긴다. 이 명세가 따르는 것은 L · M · N · O · R① · R③ 이다(§1.2). 4판은 3판에 격리 반박 2라운드와 약속 C · D · E · F · G③ · J · K 를 반영한 판이다(§12.4). 이 판이 오너에게 새로 묻는 것은 없다. 2판의 질문 Q1~Q6 은 오너의 답과 오너가 승인한 표로 닫혔다(§11.1). §11 에서 「확정 2026-12-03」 이라고 적은 결정은 오너가 정한 것이다. 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다. ⛔ 는 하나 있다. 메인 세션이 오너에게 물어 둔 약속 J 의 질문(Rust 워커의 짝짓기)이 답을 기다리고 있어 §11 의 565 에 ⛔ 로 적었다. 이 계획이 묻는 질문은 아니고 답에 따라 행 하나가 바뀐다. §11.1 은 메인 세션이 결정 페이지에 올릴 수 있는 행 둘(552 의 방법, 560 의 넓힘)을 적었다. 둘 다 이 계획을 막지 않는다. 2판이 격리 반박 1라운드에서 고친 것은 그대로 있다(§12.3).
+> 이 문서는 M8 의 작업 명세 6판이다. 5판에 격리 반박 4라운드와 그 뒤에 더한 묶음 사이 약속 S~X 가운데 M8 의 몫을 반영했다. 4라운드는 5판(`1b677405…`)을 검증자 둘이 따로 읽은 것이고 HIGH 0 · MED 7 · LOW 4 · unknown 6 이 나왔다. 3라운드의 HIGH 는 모두 닫힌 것으로 확인됐다. 지적마다 §12.6 에 행이 있다. 이번 판은 마지막 고침이라 새 설계를 벌이지 않고 지적을 닫는 가장 작은 바뀜만 했다. 바뀐 것은 아래와 같다. 「토큰을 바꿨다」 토스트는 M12 하나가 띄운다. M8 의 교환 본체는 토큰만 돌려준다. 본체는 M12 의 시험 끼움 자리를 먼저 부르고 8초 시한을 둔다(약속 S). 관리자 단계 도중에 신호로 끊기면 그 단계에서 이미 한 동작을 되돌리고 128 + 신호 번호로 끝난다. 허락한 관리자 단계가 실패해도 종료 코드는 역할의 「됐다」 가 정한다. `restore` 쓰기는 사람의 원래 파일을 한 번 남긴다(약속 U). M8 은 되돌림에 조건을 거는 `undo_guard` 를 낸다(약속 V). 올리기가 서비스를 멈춘 뒤에 죽었으면 다시 실행은 서비스를 먼저 띄우고 그 뒤에 토큰을 만든다(약속 X ②). 받는 길(551)은 요구 1 을 좁히므로 ⛔ 한 줄 질문으로 올렸다. ⛔ 는 이제 둘이다(565 · 551).
+>
+> 5판은 4판에 격리 반박 3라운드와 그 뒤에 더한 묶음 사이 약속을 반영한 판이다. 격리 반박 3라운드는 4판(`37c8fd2b…`)을 검증자 둘이 따로 읽은 것이고 HIGH 4 · MED 13 · LOW 4 · unknown 3 이 나왔다. 지적마다 §12.5 에 행이 있다. 묶음 사이 약속은 메인 세션이 묶음의 명세들 사이에 정한 것이다. 3라운드 뒤에 더한 약속은 L~R 이고 앞의 A~K 와 다른 곳에서는 L~R 이 이긴다. 이 명세가 따르는 것은 L · M · N · O · R① · R③ 이다(§1.2). 4판은 3판에 격리 반박 2라운드와 약속 C · D · E · F · G③ · J · K 를 반영한 판이다(§12.4). 5판은 오너에게 새로 묻지 않았다. 2판의 질문 Q1~Q6 은 오너의 답과 오너가 승인한 표로 닫혔다(§11.1). §11 에서 「확정 2026-12-03」 이라고 적은 결정은 오너가 정한 것이다. 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다. 5판의 ⛔ 는 하나였다(6판은 551 을 더해 둘이다). 메인 세션이 오너에게 물어 둔 약속 J 의 질문(Rust 워커의 짝짓기)이 답을 기다리고 있어 §11 의 565 에 ⛔ 로 적었다. 이 계획이 묻는 질문은 아니고 답에 따라 행 하나가 바뀐다. §11.1 은 메인 세션이 결정 페이지에 올릴 수 있는 행 둘(552 의 방법, 560 의 넓힘)을 적었다. 둘 다 이 계획을 막지 않는다. 2판이 격리 반박 1라운드에서 고친 것은 그대로 있다(§12.3).
 >
 > 5판에서 바뀐 것은 아래와 같다. 로그인 링크의 조각에 싣는 값은 base64url 로 싼 값이 아니라 찍은 `lt-` 표 그대로다. M12 의 `adoptHashToken` 은 그 값을 돌려주기만 하고 M8 이 M12 의 `exchangeLoginTicket` 자리를 채운다(약속 M, 3라운드 HIGH A1 · B1). 기존 시험이 잠근 목록 · 키 묶음 · 문구는 모두 §5.1 에 `파일:줄` 과 함께 적었다(약속 L, 3라운드 HIGH B2 · B3). 검증자가 찾지 못한 것도 일곱 더 적었다. 관리자 단계는 `AdminStep(name, why, actions)` 꼴이다. 되돌림(`undo`)과 대신 돌릴 명령(`fallback`)은 동작마다 갖는다. 「이미 그 상태」 인지는 계획을 만들 때 읽고 `EXPECT_EMPTY` 를 둔다(약속 N). `remove_service` 는 `manager` 인자를 그대로 받고 링크로 걸린 항목은 링크만 지운다. `disable_service` 는 공개 API 에서 뺀다(약속 O). PATH 줄은 모든 역할에 넣고 화면 없는 코디네이터의 링크는 `SSH_CONNECTION` 으로 낸다(약속 R③). 올리기 일지는 멈춤의 `by` 이름으로 자기 멈춤을 가려낸다. 일지의 stage 마다 다시 실행이 어디서 이어지는지도 적었다(3라운드 A8). 컴퓨터의 브라우저 토큰은 그 컴퓨터 자신의 토큰이 폐기되면 같이 죽는다(3라운드 A5). 코디네이터가 주는 설치 명령은 코디네이터 자신의 설정이 기술하는 도구를 실행할 수 없다. 핵심 코드가 도구 목록의 도구 이름을 적을 수 없기 때문이다(`tests/test_toolchain_catalog.py:106-118`).
 >
@@ -36,9 +38,9 @@
 >
 > 결정 30 은 설치할 때에 한해 오너가 정했다(결정 578). 결정 3(`PLAN.md:657`, 잡은 등록된 프리셋만)은 잡에 그대로 둔다. 설치 프로그램은 잡이 아니다. 결정 2 · 404(요구 7)는 M10 의 일이고 M8 은 다루지 않는다.
 >
-> 기준 커밋은 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 이다. origin/dev 이고 브랜치 `docs/m8-one-step-install-workplan` 이 갈라져 나온 커밋이다. 브랜치 헤드와는 다른 커밋이다. 브랜치의 커밋(1판 `491666a751a64763b13256d11c0833f92688d5fe` 과 그 뒤)은 기준 커밋 위에 이 명세만 더한다. origin/dev 는 그 뒤에 움직였다(#356 · #357). 줄 번호를 새 dev 로 옮기는 일은 메인 세션이 따로 하는 단계이고 이 판은 기준을 옮기지 않았다. 이 문서에 적은 `파일:줄` 은 모두 기준 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `setup.py`, `core/setup.py` 처럼 적는다. 다른 묶음의 명세는 2라운드 사본에서 읽었다. M9 · M10 · M11 · M12 · M7 의 3판과 구현된 M5z 의 명세를 읽기 전용으로 모아 둔 사본이다. 4판에서 고친 칸과 새 행이 `docs/m9-workplan.md:<줄>` 처럼 적은 것은 그 사본의 줄이다. 5판에서 고친 칸과 새 행은 다른 묶음의 명세를 줄 번호로 인용하지 않는다. 결정 번호와 절, 또는 묶음 사이 약속의 글자(A~R)로 인용한다. 형제 명세들이 같은 때에 3라운드 판을 다시 쓰고 있기 때문이다. 옛 판의 줄을 아직 인용하는 곳(F58 · F76 · F77 · F105 · F106 · F107)은 2라운드 사본의 줄이고 그 옆에 적은 약속의 글자가 구속한다. 3판 그대로인 칸이 커밋과 함께 적은 줄은 머지되지 않은 1판 커밋의 줄이다. M9 는 `e749d38e`, M10 은 `fcfdf730`, M12 는 `c91a8b0b`, M7 은 `65467787` 이다. 잰 값은 다섯이다. 이 계획을 쓴 사람의 Mac(macOS 27.2.1, 운영이 아니다)에서 쟀고 방법은 §3.2 에 있다. 5판에서 새로 잰 값은 없다. 이 판에 새로 필요한 값은 모두 `—` 로 두고 재는 법을 적었다.
+> 기준 커밋은 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 이다. origin/dev 이고 브랜치 `docs/m8-one-step-install-workplan` 이 갈라져 나온 커밋이다. 브랜치 헤드와는 다른 커밋이다. 브랜치의 커밋(1판 `491666a751a64763b13256d11c0833f92688d5fe` 과 그 뒤)은 기준 커밋 위에 이 명세만 더한다. origin/dev 는 그 뒤에 움직였다(#356 · #357). 줄 번호를 새 dev 로 옮기는 일은 메인 세션이 따로 하는 단계이고 이 판은 기준을 옮기지 않았다. 이 문서에 적은 `파일:줄` 은 모두 기준 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 경로를 줄여 `setup.py`, `core/setup.py` 처럼 적는다. 다른 묶음의 명세는 2라운드 사본에서 읽었다. M9 · M10 · M11 · M12 · M7 의 3판과 구현된 M5z 의 명세를 읽기 전용으로 모아 둔 사본이다. 4판에서 고친 칸과 새 행이 `docs/m9-workplan.md:<줄>` 처럼 적은 것은 그 사본의 줄이다. 5판에서 고친 칸과 새 행은 다른 묶음의 명세를 줄 번호로 인용하지 않는다. 결정 번호와 절, 또는 묶음 사이 약속의 글자(A~R)로 인용한다. 형제 명세들이 같은 때에 3라운드 판을 다시 쓰고 있기 때문이다. 옛 판의 줄을 아직 인용하는 곳(F58 · F76 · F77 · F105 · F106 · F107)은 2라운드 사본의 줄이고 그 옆에 적은 약속의 글자가 구속한다. 3판 그대로인 칸이 커밋과 함께 적은 줄은 머지되지 않은 1판 커밋의 줄이다. M9 는 `e749d38e`, M10 은 `fcfdf730`, M12 는 `c91a8b0b`, M7 은 `65467787` 이다. 잰 값은 다섯이다. 이 계획을 쓴 사람의 Mac(macOS 27.2.1, 운영이 아니다)에서 쟀고 방법은 §3.2 에 있다. 5판과 6판에서 새로 잰 값은 없다. 이 판에 새로 필요한 값은 모두 `—` 로 두고 재는 법을 적었다.
 >
-> 이 문서가 쓰는 이름은 아래와 같다. 오너의 말 「메인워커」는 코디네이터이고 「서브워커」는 그 코디네이터에 붙는 워커다. 옮겨 온 표는 둘을 「메인」, 「서브」로도 적는다. 표에서 「판」은 rcm 의 버전을 가리킨다. 문서의 판 번호(5판)와는 다른 말이다. 「설치 프로그램」은 스크립트 `rcm-install.sh` 와 그 스크립트가 부르는 `python -m remote_ci_monitor.install` 을 합쳐 부르는 이름이며 표에서는 「설치」, 「설치기」로도 적는다. 「한 번의 승격」은 설치 프로그램이 관리자 암호를 한 번 받아 관리자 권한이 드는 단계만 그 권한으로 돌리는 일이다. 「sudo 표」는 sudo 의 ticket 이다(F82). 「독립 Python」은 python-build-standalone 이 내는 `install_only` 빌드이고 설치 프로그램이 해시로 검사해 설치 자리에 둔다(F110). 「로그인 표」는 「이 컴퓨터에서 웹 열기」 링크에 싣는 한 번 쓰는 값이고 토큰이 아니다(§4.16). 「넘겨받기」는 pipx 로 깐 옛 설치의 서비스를 설치 프로그램의 것으로 바꾸는 일이다. 「고르기 목록」은 같은 망에서 찾은 코디네이터가 여러 대일 때 번호로 보여 주고 사람이 고르게 하는 화면이다. 「기계 절」은 코디네이터의 웹에서 컴퓨터마다 프로브 값을 보이는 곳이다. 「본선」은 사람이 보통 쓰는 화면의 길이고 「뒷길」은 같은 일을 하는 CLI 다. H0~H11 은 §1.0 의 「사람 손이 남는 곳」 번호다. 「약속 C」 처럼 적은 것은 메인 세션이 묶음 사이에 정한 약속이다(§1.2). `r2a-4` 같은 표시는 격리 반박 2라운드의 지적 번호다(§12.4). `r3a-4` 같은 표시는 3라운드의 지적 번호다(§12.5). TTY 는 사람이 앉아 입력하는 터미널이다.
+> 이 문서가 쓰는 이름은 아래와 같다. 오너의 말 「메인워커」는 코디네이터이고 「서브워커」는 그 코디네이터에 붙는 워커다. 옮겨 온 표는 둘을 「메인」, 「서브」로도 적는다. 표에서 「판」은 rcm 의 버전을 가리킨다. 문서의 판 번호(6판)와는 다른 말이다. 「설치 프로그램」은 스크립트 `rcm-install.sh` 와 그 스크립트가 부르는 `python -m remote_ci_monitor.install` 을 합쳐 부르는 이름이며 표에서는 「설치」, 「설치기」로도 적는다. 「한 번의 승격」은 설치 프로그램이 관리자 암호를 한 번 받아 관리자 권한이 드는 단계만 그 권한으로 돌리는 일이다. 「sudo 표」는 sudo 의 ticket 이다(F82). 「독립 Python」은 python-build-standalone 이 내는 `install_only` 빌드이고 설치 프로그램이 해시로 검사해 설치 자리에 둔다(F110). 「로그인 표」는 「이 컴퓨터에서 웹 열기」 링크에 싣는 한 번 쓰는 값이고 토큰이 아니다(§4.16). 「넘겨받기」는 pipx 로 깐 옛 설치의 서비스를 설치 프로그램의 것으로 바꾸는 일이다. 「고르기 목록」은 같은 망에서 찾은 코디네이터가 여러 대일 때 번호로 보여 주고 사람이 고르게 하는 화면이다. 「기계 절」은 코디네이터의 웹에서 컴퓨터마다 프로브 값을 보이는 곳이다. 「본선」은 사람이 보통 쓰는 화면의 길이고 「뒷길」은 같은 일을 하는 CLI 다. H0~H11 은 §1.0 의 「사람 손이 남는 곳」 번호다. 「약속 C」 처럼 적은 것은 메인 세션이 묶음 사이에 정한 약속이다(§1.2). `r2a-4` 같은 표시는 격리 반박 2라운드의 지적 번호다(§12.4). `r3a-4` 같은 표시는 3라운드의 지적 번호다(§12.5). `r4a-1` 같은 표시는 4라운드의 지적 번호다(§12.6). TTY 는 사람이 앉아 입력하는 터미널이다.
 
 ## 0. 한 줄
 
@@ -48,13 +50,13 @@
 
 **그 기다림 뒤에** 한 화면이 나온다. rcm 이 관리자로 하는 일과 도구가 거기에 든다. 관리자로 하는 일은 Linux 에서 로그인 없이 시작하게 하는 일, M10 의 sshd, 코디네이터의 방화벽을 여는 일이다. 도구는 코디네이터의 프리셋이 요구하는 것을 코디네이터의 버전으로 적고 실행할 명령을 그대로 보인다. 답은 한 번이다. 코디네이터가 준 명령 가운데 관리자로 도는 것이 있으면 기본값이 「아니오」 다. 암호는 많아야 한 번이다. 관리자 단계를 먼저 돌린다. 그다음 rcm 이 sudo 표를 버리고(`sudo -k`) 그 뒤에야 사용자 권한의 명령을 터미널 없는 새 세션에서 돌린다(약속 E). 이어서 서비스를 등록한다. 종료 코드 0 은 그 역할이 하는 일을 본 뒤에만 낸다. 도구마다 「일치 / 불일치」 를 말한다. 「이 컴퓨터에서 웹 열기」 링크를 찍는다. 이 링크는 이 컴퓨터의 브라우저를 로그인시킨다. 링크에 실리는 것은 한 번 쓰는 값이고 토큰은 절대 싣지 않는다. PATH 줄은 모든 역할에 넣는다. 5판부터는 워커에도 넣는다. 링크가 통하지 않을 때 화면이 말하는 `rcm web` 을 워커에서도 칠 수 있게 하려는 것이다(약속 R③). 단계의 차례는 §4.2 에 있다.
 
-**정직한 한계.** §1.0 과 화면이 같은 말을 한다. 한 명령으로 코디네이터와 **정확히** 같은 버전에 이르는 도구는 macOS 의 Flutter(fvm)뿐이다. Java · Node · Python 은 같은 주 버전이나 부 버전에 이른다. Xcode, CocoaPods, idb, Android SDK, Linux 의 Flutter 는 「불일치 — 사람이 맞춘다」 로 남는다(§4.4.1 에 잰 칸과 `—` 가 있다). 새 서브는 Python 워커로 돈다(약속 J). Rust 워커는 짝지을 수 없고 코디네이터가 될 수 없으며 스스로 끊을 수 없다. 이것은 오너의 답을 기다리는 ⛔ 다.
+**정직한 한계.** §1.0 과 화면이 같은 말을 한다. 한 명령으로 코디네이터와 **정확히** 같은 버전에 이르는 도구는 macOS 의 Flutter(fvm)뿐이다. Java · Node · Python 은 같은 주 버전이나 부 버전에 이른다. Xcode, CocoaPods, idb, Android SDK, Linux 의 Flutter 는 「불일치 — 사람이 맞춘다」 로 남는다(§4.4.1 에 잰 칸과 `—` 가 있다). 새 서브는 Python 워커로 돈다(약속 J). Rust 워커는 짝지을 수 없고 코디네이터가 될 수 없으며 스스로 끊을 수 없다. 이것은 오너의 답을 기다리는 ⛔ 다. 받는 길은 터미널 한 줄 하나이고 내려받아 더블클릭하는 파일은 만들지 않는다. 요구 1 의 「다운로드받아서 실행」 을 좁히는 것이라 ⛔ 한 줄 질문으로 묻는다(551, 6판).
 
 코디네이터의 웹은 컴퓨터마다 도구별로 「일치 / 불일치 / 견주지 못함」 을 보인다. 그 컴퓨터의 어떤 프리셋도 요구하지 않는 도구에는 아무것도 보이지 않는다. 「해당 없음」 이고 Linux 서브의 Xcode 가 그 예다.
 
 **코디네이터 설치.** 같은 한 줄을 쓴다. 설치 프로그램은 그 릴리스의 `rcmw` 를 둔다. 찾은 도구에 대해 도구 목록의 버전 프로브를 켠다(M11). 방화벽이 켜져 있으면 자기 포트를 연다. 끝에 로그인 링크를 찍는다(약속 F). 링크는 루프백에서만 통한다. 화면 없이 SSH 로 설치했으면 이 컴퓨터의 LAN 주소로 찍는다. 그 링크는 이 컴퓨터와 SSH 를 연 컴퓨터의 주소에만 묶인다(약속 R③).
 
-**코디네이터 올리기.** 새 릴리스의 한 줄을 코디네이터에서 실행한다(오너의 답 M8-4 (a)). 올리기는 임시 admin 토큰을 스스로 만든다. 그 토큰의 이름은 토큰을 만들기 **전에** 일지에 적는다. 올리기가 거는 대기열 멈춤에는 그 토큰의 이름이 실린다. 다시 실행한 올리기는 그 이름을 보고 멈춤이 자기 것임을 안다.
+**코디네이터 올리기.** 새 릴리스의 한 줄을 코디네이터에서 실행한다(오너의 답 M8-4 (a)). 올리기는 임시 admin 토큰을 스스로 만든다. 그 토큰의 이름은 토큰을 만들기 **전에** 일지에 적는다. 올리기가 거는 대기열 멈춤에는 그 토큰의 이름이 실린다. 다시 실행한 올리기는 그 이름을 보고 멈춤이 자기 것임을 안다. 죽은 뒤 다시 실행하면 일지의 stage 에서 잇는다. 서비스를 멈춘 뒤에 죽었으면 서비스를 먼저 다시 띄우고 그 뒤에 토큰을 만든다(6판).
 
 **지우기.** `--remove` 가 뒷길이다. M9 의 교체와 M10 의 끊기가 부르는 함수는 `install.remove_service(label, *, manager, from_inside=False)` 다. 이 함수는 자기가 지우는 서비스 안에서 불려도 된다.
 
@@ -96,15 +98,16 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 - 코디네이터가 설치 명령을 주지 않은 도구(563, 아래의 「정직한 한계」 를 본다)
 - 올리기가 읽지 못하는 DB(566)
 - 독립 Python 빌드가 없는 CPU · libc(musl, 32비트)(552, IN87)
-- 로그인 링크가 통하지 않을 때(이미 썼거나 시한이 지났거나 다른 주소에서 열었을 때): 그 컴퓨터에서 `rcm web` 을 다시 실행한다(§4.16, H10)
+- 로그인 링크가 통하지 않을 때(이미 썼거나 10분이 지났거나 다른 컴퓨터나 주소에서 열었을 때, 또는 8초 안에 코디네이터가 답하지 않았을 때): 그 컴퓨터에서 `rcm web` 을 다시 실행한다(§4.16, H10)
 - 설치 프로그램이 Linux 코디네이터의 방화벽 상태를 관리자 권한 없이 읽지 못할 때: 한 줄 `could not tell whether a firewall is on — if other computers cannot reach this one, open port <port>/tcp` 를 찍는다(§4.7)
 
-**정직한 한계**는 아래 넷이다. 잘 되는 설치에 남는 사람 손은 아니지만 오너가 읽어야 할 것이다. 요구를 좁히는 곳은 §11 에 표시했다.
+**정직한 한계**는 아래 다섯이다. 잘 되는 설치에 남는 사람 손은 아니지만 오너가 읽어야 할 것이다. 요구를 좁히는 곳은 §11 에 표시했다.
 
 - 요구 10 「메인워커와 버전이 맞아야함」: 한 명령으로 코디네이터와 정확히 같은 버전에 이르는 도구는 macOS 의 Flutter 뿐이다. Java, Node, Python 은 같은 주 버전에 이른다(Python 은 부 버전). Xcode, CocoaPods, idb, Android SDK, Linux 의 Flutter 는 「불일치 — 사람이 맞춘다」 로 남는다(§4.4.1).
 - 약속 J: 새 서브는 Python 워커로 돈다. 운영자가 Rust 워커로 바꾼 서브는 짝지을 수 없고 코디네이터가 될 수 없으며 스스로 끊을 수 없다(`docs/m12-workplan.md:198` 의 F13, `docs/m10-workplan.md:94` 의 H7). 1.0.0 에서 Rust 가 짝짓기를 배우는지 오너가 답할 때까지 ⛔ 다.
 - 요구 11 과 공개된 `rcmw` 가 없는 target 의 Rust 서브: macOS arm64 가 아닌 곳이 모두 그렇다. 코디네이터를 올리면 그런 워커는 지금처럼 종료 2 로 끝난다(F34, `worker_launch.py:245-257`). M8 은 이것을 바꾸지 않는다(370).
 - (5판) 서브의 브라우저는 **client** 토큰을 갖는다. 짝지은 클라이언트처럼 제출과 취소를 할 수 있다. M10 의 「이 컴퓨터 끊기」 와 M12 의 「내 작업」 이 사람 손 없이 열리게 하려는 것이다(§4.16, 560 의 넓힘). 이 토큰은 그 컴퓨터 자신의 토큰이 폐기되면 같이 죽는다(IN155). M5z 의 연결된 기기 목록에서는 `paired_host` 가 같은 별도의 client 행 `<name>-web` 으로 보인다(M5z §4.1 은 client 토큰을 목록에 올린다). 그 행을 지우면 그 브라우저만 로그아웃된다.
+- (6판) 요구 1 「다운로드받아서 실행」: 받는 길은 터미널 한 줄 하나다. 내려받아 더블클릭하는 파일(`.command` · `.pkg`)은 만들지 않는다. 서명하지 않은 파일은 macOS 가 단계를 둘 더 시키고 Linux 의 파일 관리자는 `.sh` 를 실행하지 않기 때문이다(§1.1). 요구를 좁히는 것이라 ⛔ 로 묻는다(551, §11.1).
 
 #### 1.0.1 처음 설치하는 네 길
 
@@ -132,7 +135,7 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 |---|---|---|
 | 1 「전부 다 다운로드받아서 실행하면」(macOS · Linux) | 한 줄 → 자기 태그에 고정된 스크립트 → root 가 아니고 WSL 이 아님 → Python 을 찾거나 독립 Python 을 임시 폴더에 받음(암호 없음) → 임시 폴더에서 검사한 wheel → 넘겨받기 또는 거절(**임시 폴더 밖에 무엇을 쓰기 전에**) → venv → 역할 없는 `rcm setup`(검색, M9 의 판정) → 코디네이터의 웹에서 코드 → 그 기다림 뒤에 한 화면과 많아야 한 번의 암호 → 서비스 등록 → 그 역할의 「됐다」 를 봄 → 도구 → 웹 링크 → PATH 줄(모든 역할). 사람 손은 §1.0 의 H0~H11 이다. 실패하면 §1.0 의 실패 목록에서 한 줄씩 더한다 | 550~555 · 559~562 · 571 · 575 · 578 · 579 |
 | 1 (Windows) | M5y §4.12 와 PR9 가 한다(`docs/m5y-workplan.md:674-750`). 승격은 그쪽의 UAC 다. WSL 에서 한 번 실행으로 설치하는 스크립트는 이미 나갔다(#350). M8 은 Windows 파일을 더하지 않는다 | 574 |
-| 1 「다운로드받아서 실행」 의 받는 길 | 받는 길은 터미널 한 줄 하나로 둔다. 서명 없는 `.command` · `.pkg` · `.sh` 를 브라우저로 받으면 격리 표지가 붙는다(`docs/configuration.md:1701-1702`). 그러면 macOS 가 System Settings ▸ Privacy & Security ▸ 「Open Anyway」 를 거치게 해 단계가 둘 는다. 서명은 하지 않는다(오너 2026-12-01). Linux 의 파일 관리자는 `.sh` 를 더블클릭해도 실행하지 않는다. 잰 값은 `—` 이다. Safari 로 받은 서명 없는 `.command` 를 macOS 27.2 의 Gatekeeper 가 어떻게 다루는지는 PR3 실기에서 잰다 | 551 |
+| 1 「다운로드받아서 실행」 의 받는 길 | 받는 길은 터미널 한 줄 하나로 둔다. 서명 없는 `.command` · `.pkg` · `.sh` 를 브라우저로 받으면 격리 표지가 붙는다(`docs/configuration.md:1701-1702`). 그러면 macOS 가 System Settings ▸ Privacy & Security ▸ 「Open Anyway」 를 거치게 해 단계가 둘 는다. 서명은 하지 않는다(오너 2026-12-01). Linux 의 파일 관리자는 `.sh` 를 더블클릭해도 실행하지 않는다. 잰 값은 `—` 이다. Safari 로 받은 서명 없는 `.command` 를 macOS 27.2 의 Gatekeeper 가 어떻게 다루는지는 PR3 실기에서 잰다. **요구 1 을 좁힌다(6판, r4b-3).** 오너가 답할 때까지 551 은 ⛔ 다(§11.1) | 551 ⛔ |
 | 5 서브워커 쪽 「처음 설치할때이므로 그때 자동으로 검색 … 와이파이 찾듯이」 | 역할이 없는 setup 이 검색한다. 설치 프로그램은 역할을 넘기지 않는다. 코디네이터가 **한 대**면 묻지 않고 그 코디네이터를 쓴다. 여러 대면 번호 목록을 보인다. 없으면 이 컴퓨터가 코디네이터가 된다(M9-1 (b), M9 의 함수). 막혔으면 M9 의 규칙을 따른다(10 초 간격으로 세 번, 그다음 역할 질문 한 번이나 종료 2). 「막힘」 을 「없음」 으로 치는 일은 없다 | 556 · 557 · 569 |
 | 5 메인워커 쪽 「새로고침 같은걸로 검색」 | 이미 있다: 웹 「근처 기기」 탭(M5w, 결정 395 · 402). **4판**: 그 탭은 admin 만 쓸 수 있다. 코디네이터의 브라우저는 손으로 만든 admin 토큰이 아니라 설치가 준 링크(H10)로 그 탭에 이른다. **5판**: SSH 로 설치한 코디네이터는 SSH 를 연 컴퓨터의 브라우저에서 열리는 링크를 받는다(IN158). 그 밖의 브라우저에서는 토큰을 친다(H11) | — (이미 풀림) · 560 |
 | 5 「연결하면」(믿음) | 찾은 코디네이터에 knock 한다. 코드는 그 코디네이터의 웹 「근처 기기」 탭에서 친다(오너의 답 M8-2 (a)). 기기 화면은 코드 옆에 그 코디네이터의 이름을 적는다. 코디네이터가 코드를 안다는 것을 증명하기 전에는 아무것도 쓰지 않는다(M5t-c · M5w 의 규칙 그대로) | 558 |
@@ -170,6 +173,13 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
   - 약속 O: 제거 함수는 `install.remove_service(label, *, manager, from_inside=False)` 다. `from_inside=True` 는 `bootout` 과 stop 을 부르지 않는다. M8 은 「M9 PR3 · PR6 이 `disable_service` 를 부른다」 는 문장을 지운다.
   - 약속 R①: M9 의 것이다. 비대화 실행에서 검색 결과가 한 대면 M8 의 두드리기(knock) 길로 간다. 두 대 이상일 때만 종료 2 다.
   - 약속 R③: 워커에서도 `rcm web` 을 칠 수 있어야 한다. `rcm` 의 전체 경로를 보이는 것과 워커에도 PATH 줄을 넣는 것 가운데 하나로 정한다. 화면 없는 코디네이터에서는 `SSH_CONNECTION` 의 클라이언트 주소에 묶은 표와 LAN 주소 링크를 찍을 수 있는지 설계한다. 안 되면 사람 손 표에 정직하게 올린다.
+- 4라운드 뒤에 더한 약속(2026-12-03, S~X): 메인 세션이 4라운드 결과를 보고 정했다. 앞의 약속과 부딪치면 이것이 이긴다. M8 의 몫은 아래와 같다.
+  - 약속 S(약속 M ④ 를 고친다): 「토큰을 바꿨다」 알림은 M12 PR2 의 `applyLoginTicket` 한 곳만 띄운다. 그 글에는 화살표를 쓰지 않는다(`tests/web/i18n.test.js:342-354`). 약속 M ④ 의 「<옛 이름> → <새 이름>」 표현은 쓰지 않는다. M8 PR3 의 본체는 토큰만 돌려준다. 알림을 띄우지 않고 whoami 도 더 부르지 않는다. M8 은 `login.switched` · `login.switched_unknown` 키와 그 변이를 거둔다. 본체는 (가) `window.rcmLoginApi` 가 있으면 그것을 먼저 부르고 (나) 8초 시한을 넘기면 `null` 을 돌려준다(§4.16, IN156 · IN167).
+  - 약속 T: 관리자 토큰은 「이 컴퓨터」 가 아니다. M8 이 메인에 주는 `<host>-web` 관리자 토큰은 `paired_host` 를 갖지만 M12 의 `computer_of` 가 `kind == "admin"` 을 맨 먼저 None 으로 보낸다. M8 은 그 토큰의 모양을 바꾸지 않는다(§4.16).
+  - 약속 U: ① 관리자 단계 도중에 SIGINT · SIGTERM · SIGHUP 이 오면 설치 프로그램은 지금 단계에서 이미 성공한 동작을 거꾸로 되돌린 뒤 `sudo -k` 를 부르고 128 + 신호 번호로 끝낸다(§4.5 (바), IN163). ② 허락한 관리자 단계(`EXTRA_ADMIN_STEPS` 포함)가 실패해도 종료 코드는 역할의 「됐다」 가 정한다(§4.5, IN164). M10 의 LV133 이 그 규칙을 인용한다. ③ `undo="restore"` 의 원래 파일은 단계가 성공해도 한 번 남긴다. 자리는 `<폴더>/.<이름>.rcm-install-before` 이고 `--remove` 는 되살리지 않고 그 자리를 말한다(§4.5, §4.10, IN166).
+  - 약속 V: 되돌림을 조건부로 하는 꼴 `undo_guard` 를 M8 이 `AdminRun` 과 `AdminWrite` 에 낸다. 이 되돌림보다 먼저 돈 되돌림이 실패했거나 그 검사가 통과하지 못하면 이 되돌림을 건너뛰고 「사람이 볼 것」 으로 찍는다(§4.5 (마), IN165). sshd 의 순서와 행은 M10 의 것이다.
+  - 약속 W: §5.1 의 표 아래에 「잠근 시험은 구현 때 한 번 더 걸러진다」 문단을 두었다. 이번에 찾은 잠금(`tests/test_setup.py:822-833`, `app.js` 의 `rcm` 내보내기)도 표에 넣었다.
+  - 약속 X ②: `stopping` · `switched` · `started` 에서 죽은 뒤의 다시 실행은 2~3 단계(옛 빌드로 토큰 · whoami)를 건너뛰고 그 stage 부터 잇는다(§4.8, IN65). 551 은 요구 1 을 좁히므로 「요청과 다름: 좁힘」 과 ⛔ 한 줄 질문으로 올린다(§11.1). `m8-reference-from-any-machine` 을 잡는 행(IN16 · IN17)의 준비에 다른 값을 보고하는 원격 워커를 넣었다.
 - 메인 세션이 이번 라운드에 준 지시: 「흔한 Linux(Debian 12 · Ubuntu 22.04)에 Python 3.11.4 이상이 없는 문제는 사람 손으로 남기지 말고 자동으로 푸는 길(검증된 독립 Python 을 해시로 받아 설치 자리에 두는 것 등)을 검토해 고른다 — 오너의 원칙은 「알아서」다」 · 「암호 한 번이 메인에 다녀오는 긴 기다림 뒤에도 성립하게 순서를 짠다(기다린 뒤에 묻는다)」 · 「흔한 도구 … 의 설치 방법과 버전 고정을 rcm 이 템플릿에 실어 낸다 — 어느 도구까지 한 명령으로 버전을 맞출 수 있는지 재서 표로 적고, 못 맞추는 도구(Xcode 등)는 「불일치 — 사람이 맞춘다」로 정직하게」
 
 ### 1.3 지금 동작을 넓히거나 좁히거나 뒤집는 곳
@@ -260,13 +270,13 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 
 ## 3. 실측과 코드 제약
 
-아래 표는 기준 커밋 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 의 코드와 문서를 읽어 확인한 사실과 4판에서 잰 값이다. 재지 않은 수는 `—` 로 두고 재는 방법을 §3.2 에 적었다. 다른 절은 F 번호로 이 사실을 가리킨다. F1~F88 은 3판과 같고 **(4판)** 으로 표시한 칸만 바뀌었다. 칸에 남아 있는 **(2판)** · **(3판)** 표시는 그 판이 앞 판에서 바꾼 곳이다. F89~F110 은 4판에서 더한 사실이다. F111~F120 은 5판에서 더한 사실이고 앞의 행에서 5판이 고친 칸은 **(5판)** 으로 표시했다. 그 가운데 다섯(F91 · F92 · F94 · F95 · F96)은 이 계획을 쓴 사람의 Mac 에서 잰 값이다(§3.2). M9 · M10 · M12 의 명세에서 읽은 사실은 둘로 나뉜다. 4판의 칸과 새 행은 2라운드 사본의 줄을 적었다. 5판의 칸과 새 행은 줄 대신 결정 번호 · 절 · 약속의 글자를 적었다. 3판 그대로인 칸은 머지되지 않은 커밋의 줄이고 그 커밋을 칸에 적었다.
+아래 표는 기준 커밋 `276b2355f447b1bef8c95e6f8ad196b8ad25da33` 의 코드와 문서를 읽어 확인한 사실과 4판에서 잰 값이다. 재지 않은 수는 `—` 로 두고 재는 방법을 §3.2 에 적었다. 다른 절은 F 번호로 이 사실을 가리킨다. F1~F88 은 3판과 같고 **(4판)** 으로 표시한 칸만 바뀌었다. 칸에 남아 있는 **(2판)** · **(3판)** 표시는 그 판이 앞 판에서 바꾼 곳이다. F89~F110 은 4판에서 더한 사실이다. F111~F120 은 5판에서 더한 사실이고 앞의 행에서 5판이 고친 칸은 **(5판)** 으로 표시했다. F121~F124 는 6판에서 더한 사실이다. 그 가운데 다섯(F91 · F92 · F94 · F95 · F96)은 이 계획을 쓴 사람의 Mac 에서 잰 값이다(§3.2). M9 · M10 · M12 의 명세에서 읽은 사실은 둘로 나뉜다. 4판의 칸과 새 행은 2라운드 사본의 줄을 적었다. 5판의 칸과 새 행은 줄 대신 결정 번호 · 절 · 약속의 글자를 적었다. 3판 그대로인 칸은 머지되지 않은 커밋의 줄이고 그 커밋을 칸에 적었다.
 
 ### 3.1 코드에서 확인한 사실
 
 | # | 사실 | 자리 | 설계에 미치는 것 |
 |---|---|---|---|
-| F1 | `rcm setup` 의 종료 코드는 0 · 1 · 2 · 130 이다 | `setup.py:80` | 설치 프로그램은 같은 뜻을 다시 쓰고 자기 종료 코드도 0/1/2/130 으로 둔다(561) |
+| F1 | `rcm setup` 의 종료 코드는 0 · 1 · 2 · 130 이다 | `setup.py:80` | 설치 프로그램은 같은 뜻을 다시 쓰고 자기 종료 코드도 0/1/2/130 으로 둔다. 6판: 관리자 단계 도중의 신호만 128 + 신호 번호(129 · 143)를 더 쓴다(561, 약속 U ①) |
 | F2 | setup 은 설치 줄을 찍기만 한다: `next — install and start the service yourself (setup registers nothing)`. 그 줄은 `core.install_commands` 가 만든다(`cp -n`, `cmp -s … &&` 뒤 시작) | `setup.py:2182`, `core/setup.py:564-596` | 등록은 설치 층에 두고 `install_commands` 의 논리를 다시 쓴다(559). setup 은 그대로이므로 `tools/guard_production.py` 의 setup 규칙도 그대로다 |
 | F3 | 표준 라벨은 `com.remote-ci-monitor.server` / `.worker` 이고 systemd 는 `rcm-server` / `rcm-worker` 다 | `core/setup.py:36-45` | 설치 프로그램은 setup 의 라벨을 쓴다. **(5판에서 고친 글)** 표준 라벨을 쓰는 옛 pipx **워커 서비스**는 넘겨받는다(555, IN71). 클라이언트 설치에는 서비스가 없어 그대로 쓴다 |
 | F4 | `setup._check_production` 은 이 컴퓨터의 rcm 서비스가 쓰는 곳에 쓰기를 거절한다(결정 352). 종료 1 이다 | `setup.py:1087-1122` | 설치 프로그램은 setup 을 부르므로 이 거절을 물려받는다. 그보다 앞서 도는, 컴퓨터 전체를 보는 거절을 하나 더 둔다. **(2판)** 이 거절은 wheel 을 임시 폴더에서 검사한 뒤, 그 폴더 밖에 무엇을 쓰기 전에 돈다(555) |
@@ -363,7 +373,7 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 | F95 | **잰 값**: macOS 27.2.1 의 `/etc/paths` 는 `/usr/local/bin`, `/System/Cryptexes/App/usr/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin` 이다(`/etc/paths.d` 에는 `homebrew`, cryptex 등이 더 있다). `~/.local/bin` 은 없다 | `/etc/paths`(OS 의 파일) | 모든 역할이 PATH 줄을 받는다(약속 K · R③, IN131) |
 | F96 | **잰 값**: `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate` 는 root 없이 돌고 이 Mac 에서 `Firewall is disabled. (State = 0)` 을 찍었다 | OS 의 도구 | 코디네이터의 방화벽 단계는 상태가 켜짐일 때만 계획한다(IN132). 창 자체는 `—` 다(IN133) |
 | F97 | 웹의 「근처 기기」 탭은 admin 만 쓸 수 있고 문서는 사람에게 admin 토큰을 손으로 만들라고 한다: 「The page needs an admin token, which you make on the coordinator with `rcm token add <name> --admin`」 | `docs/usage.md:451-452`, `docs/usage.md:1250`, `web/index.html:90-92`, `docs/m5w-workplan.md:22` | 새 코디네이터에 숨은 사람 손이 있었다(r2a-2, r2b-1). 그래서 로그인 링크를 둔다(약속 F, §4.16) |
-| F98 | 브라우저의 토큰은 localStorage 의 `rcm.token` 에 있다. 토큰 확인은 **whoami 가 받아들였을 때만** 그 값을 쓰고(`verifyToken`, `lsSet("rcm.token", tok)`) 401 · 403 이면 지운다. 시작할 때 읽는다(`state.token = lsGet("rcm.token")`). `applyHash` 는 열려 있는 페이지의 해시가 바뀔 때 돈다. `toast(text)` 는 한 줄을 4 초 동안 보인다 | `web/app.js:4338-4357`, `web/app.js:4332-4337`, `web/app.js:8669`, `web/app.js:8646-8656`, `web/app.js:5607-5612` | (5판, 약속 M) M12 가 낸 자리는 `boot` 와 `applyHash` 두 곳에서 `verifyToken` 앞에 `exchangeLoginTicket` 을 부른다. M8 의 본체는 토큰을 돌려주기만 하고 `rcm.token` 을 스스로 쓰지 않는다. 그래서 교환이 거절돼도 저장된 토큰은 그대로 남는다(IN156). 토큰이 바뀌었다고 알리는 토스트는 지금 있는 `toast` 를 쓴다 |
+| F98 | 브라우저의 토큰은 localStorage 의 `rcm.token` 에 있다. 토큰 확인은 **whoami 가 받아들였을 때만** 그 값을 쓰고(`verifyToken`, `lsSet("rcm.token", tok)`) 401 · 403 이면 지운다. 시작할 때 읽는다(`state.token = lsGet("rcm.token")`). `applyHash` 는 열려 있는 페이지의 해시가 바뀔 때 돈다. `toast(text)` 는 한 줄을 4 초 동안 보인다 | `web/app.js:4338-4357`, `web/app.js:4332-4337`, `web/app.js:8669`, `web/app.js:8646-8656`, `web/app.js:5607-5612` | (5판, 약속 M) M12 가 낸 자리는 `boot` 와 `applyHash` 두 곳에서 `verifyToken` 앞에 `exchangeLoginTicket` 을 부른다. M8 의 본체는 토큰을 돌려주기만 하고 `rcm.token` 을 스스로 쓰지 않는다. 그래서 교환이 거절돼도 저장된 토큰은 그대로 남는다(IN156). 토큰이 바뀌었다고 알리는 토스트는 M12 의 `applyLoginTicket` 이 지금 있는 `toast` 로 한 번 띄운다. M8 의 본체는 토스트를 띄우지 않는다(6판, 약속 S, F121) |
 | F99 | 토큰에는 `kind`(client · admin · worker), `pair_id`(null 가능, 유일), `paired_host` 가 있다. `add_token` 은 `paired_host` 를 넣지 않는다. `add_paired_token(… replace=True)` 는 이름과 종류가 같은 행의 비밀을 한 문장으로 바꾸지만 `pair_id` 가 필요하다 | `store.py:333-345`, `core/model.py:85`, `store.py:4345-4358`, `store.py:4425-4454` | store 에 새 도우미 `add_browser_token(name, kind, paired_host, now)` 를 둔다. 새 행을 넣거나 이름과 종류가 같은 행의 비밀을 바꾼다. 스키마는 바뀌지 않는다 |
 | F100 | `server_state(key TEXT PRIMARY KEY, value TEXT)` 가 있고 `paused` 를 담는다 | `store.py:346-349`, `store.py:5688-5701` | 로그인 표는 거기에 `login_ticket:<sha256>` 행으로 둔다. DB 버전은 바뀌지 않는다 |
 | F101 | `/api/whoami` 는 `{name, admin, kind}` 를 돌려준다. `authenticate` 는 Bearer 만 받는다. 워커 토큰은 `/worker/*` 만 부른다(M5b-2, `docs/m10-workplan.md:339`) | `server.py:6164-6168`, `server.py:1186-1200` | 워커 컴퓨터는 로그인 표를 `/worker/login-ticket` 에 청하고 클라이언트는 `/api/login-tickets` 에 청한다 |
@@ -386,10 +396,14 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 | F118 | **(5판)** `NO_FOLLOW_COMMANDS` 는 서버의 빌드가 아니라 설치된 빌드로 도는 명령의 집합이다. 시험이 정확한 집합으로 잠갔다 | `follow.py:83-85`, `tests/test_follow_rules.py:196-210` | `rcm web` 은 서버의 버전을 따라가면 안 된다. 서버 설정으로 부르면 `token` 처럼 DB 를 열기 때문이다. PR3 이 그 집합과 시험에 `web` 을 더한다 |
 | F119 | (레포 밖, OpenSSH) SSH 세션의 프로세스는 환경에 `SSH_CONNECTION` = `<client ip> <client port> <server ip> <server port>` 를 갖는다. 옛 세션에서 띄운 `tmux` · `screen` 서버는 그 세션의 값을 그대로 갖는다 | ssh(1) 의 ENVIRONMENT. 코드가 아니다. 브라우저의 요청이 그 클라이언트 주소에서 오는지(VPN, 경유 호스트, IPv6 대 IPv4)는 `—` 다 | 화면 없는 코디네이터의 표는 그 클라이언트 주소와 이 컴퓨터에 묶인다(IN158). 주소가 낡았거나 틀리면 링크가 통하지 않을 뿐이다. 그때의 화면은 `rcm web` 을 다시 실행하라고 말한다 |
 | F120 | **(5판)** `doctor --json` 의 최상위 키는 정확한 집합 `TOP_KEYS` 로 잠겨 있다. 원격 컴퓨터의 `/api/machines` 프로브 dict 는 `==` 로 견준다 | `tests/test_doctor_cli.py:987-1005`(단언은 `:1014`, `:1025`, `:1032`, `:1036`), `tests/test_server_m5n.py:496-502`, `:556` | PR2 가 `TOP_KEYS` 에 `to_install` · `versions_unknown` 을 더하고 그 두 기댓값에 `coordinator_match` 를 더한다(§5.1). `:445-448` 의 `@local` 프로브 dict 는 그대로 둔다(`@local` 에는 이 키가 없다) |
+| F121 | **(6판)** 웹의 `toast(text)` 는 `#toast` 노드 하나에 글을 쓰고 4초 뒤 숨긴다. 뒤의 토스트가 앞의 것을 덮어쓴다 | `web/app.js:5607-5612` | 두 묶음이 같은 일로 토스트를 띄우면 사람은 뒤의 것만 본다. 「토큰을 바꿨다」 는 M12 하나만 띄운다(약속 S). IN156 (a) 는 `#toast` 의 글이 바뀐 횟수를 센다 |
+| F122 | **(6판)** 웹의 서버 호출에 시한을 두는 선례가 있다. `makeNearbyApi(fetchFn, tokenFn, clock)` 는 `AbortController` 와 타이머를 경주시켜 읽기는 10초(`NEARBY_READ_TIMEOUT_MS`), 쓰기는 30초 뒤에 끊는다. 시험은 가짜 시계를 넣고 그 타이머를 손으로 돌린다 | `web/app.js:3656-3657`, `:4008-4046`, `tests/web/nearby.test.js:650-672` | 교환의 본체도 같은 꼴 `makeLoginExchange(fetchFn, clock)` 로 짓는다. 시한은 8초(`LOGIN_EXCHANGE_MS`)다. `boot` 의 첫 렌더가 그것을 기다리므로 읽기 10초보다 짧게 둔다(IN167) |
+| F123 | **(6판)** `setup.World` 는 모든 필드에 기본값이 있는 dataclass 다. 시험의 `Fake` 는 필드 일부만 준다. `test_tr22_a_digit_that_is_not_ascii_is_asked_again` 은 `--role` 없이 `go(fake)` 를 부르고 첫 답을 역할 질문에 준다 | `setup.py:587-617`, `tests/test_setup.py:59-93`, `:822-833` | M8 PR1 뒤 그 시험의 `World.search` 는 진짜 검색이고 `_no_lan_query` 가 그것을 곧바로 「막힘」 으로 만든다. PR1 은 막힘을 기다림 없이 지금의 역할 질문으로 보내므로 초록이다(§5.1). 다시 찾기를 더하는 M9 PR1 이 그 시험을 고친다(약속 W) |
+| F124 | (레포 밖, POSIX · OpenSSH) 패턴 `*` 는 점으로 시작하는 이름에 맞지 않는다. 점은 패턴에 따로 적어야 맞는다. OpenSSH 의 `Include` 는 glob(3) 으로 펼친다 | POSIX.1-2017 XCU 2.13.3, sshd_config(5) 의 `Include` | `restore` 의 사본을 같은 폴더에 `.<이름>.rcm-install-…` 로 두면 `Include …/*` 에도 `*.conf` 에도 읽히지 않는다(약속 U ③, IN166). macOS 의 `sshd_config` 가 어떤 `Include` 를 쓰는지는 M10 이 잰다 |
 
 ### 3.2 잰 값
 
-잰 값은 다섯이다. 4판에서 이 계획을 쓴 사람의 Mac 에서 읽기만 하는 명령으로 쟀다. 5판에서 새로 잰 값은 없다. macOS 27.2.1 이고 Xcode 가 설치돼 있으며 운영이 아니다.
+잰 값은 다섯이다. 4판에서 이 계획을 쓴 사람의 Mac 에서 읽기만 하는 명령으로 쟀다. 5판과 6판에서 새로 잰 값은 없다. macOS 27.2.1 이고 Xcode 가 설치돼 있으며 운영이 아니다.
 
 | 값 | 잰 값 | 잰 방법 | 설계에 미치는 것 |
 |---|---|---|---|
@@ -423,6 +437,7 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 | (5판) SSH 를 연 컴퓨터의 브라우저가 `SSH_CONNECTION` 에 적힌 주소에서 코디네이터에 연결되는가 | — | 코디네이터를 SSH 로 설치하는 실기 IN26. 화면에 아무도 로그인하지 않은 Mac 은 562 의 실패이므로 화면에 로그인한 Mac 이나 Linux 를 쓴다 |
 | (5판) 독립 Python 을 임시 폴더에서 `<root>/python/…` 으로 복사하고 그 복사본으로 지은 venv 가 임시 폴더가 사라진 뒤에도 도는가(`pyvenv.cfg` 의 `home` 이 설치 자리 안인가) | — | 실기 IN108: `cat <venv>/pyvenv.cfg` 를 본다. 설치가 끝난 뒤에는 `<root>/current/bin/rcm --version` 을 돌린다 |
 | (5판) 같은 사용자의 LaunchAgent 프로세스가 부른 `launchctl bootstrap gui/<uid>` 가 되는가(M9 의 교체가 워커 안에서 `register_service` 를 부른다) | — | M9 의 실기 행이 잰다. M8 은 관리자 권한이 필요 없다는 것만 말한다 |
+| (6판) SSH 세션이 끊긴(SIGHUP) 뒤 같은 프로세스가 부른 `sudo -n` 이 sudo 표를 쓰는가(표가 터미널에 묶여 있으면 쓰지 못한다) | — | PR4 실기: SSH 로 설치하다 관리자 단계 도중에 세션을 끊고 설치 로그의 되돌림 줄을 본다. 쓰지 못하면 그 되돌림은 「사람이 지울 것」 줄로 남는다(§4.5 (바)) |
 
 ## 4. 설계
 
@@ -466,7 +481,7 @@ DB 와 `/api/status` 는 바뀌지 않는다. 전송 형식에는 `/worker/spec`
 
 - 새로 읽는 환경 변수는 없다. 2판에서 올리기에 쓰던 `RCM_TOKEN` 은 없어졌다. 올리기가 토큰을 스스로 만든다(566).
 - 설치 자리는 `~/.local/share/rcm-install/` 이다. 아래에서는 `<root>` 로도 적는다. 설치 자리는 **사용자가 가진 실제 폴더**여야 하고 심링크면 안 된다. 심링크면 종료 2 다(IN119). 그 안에는 아래의 것들이 있다.
-  - 표지 `rcm-install.json`. 모양은 `{"v": 1, "root", "versions", "label", "role", "files", "python"}` 이다. `files` 는 설치 프로그램이 쓰거나 넘겨받은 설정 파일, 서비스 파일, rc 파일의 목록이고 rc 파일에는 표시한 줄도 함께 적는다. 설치 프로그램이 고치거나 지워도 되는 것이 이 목록이다. `python` 은 쓰고 있는 독립 Python 폴더이고 쓰지 않으면 null 이다. 비밀은 들지 않는다.
+  - 표지 `rcm-install.json`. 모양은 `{"v": 1, "root", "versions", "label", "role", "files", "python", "kept"}` 이다. `files` 는 설치 프로그램이 쓰거나 넘겨받은 설정 파일, 서비스 파일, rc 파일의 목록이고 rc 파일에는 표시한 줄도 함께 적는다. 설치 프로그램이 고치거나 지워도 되는 것이 이 목록이다. `python` 은 쓰고 있는 독립 Python 폴더이고 쓰지 않으면 null 이다. **(6판)** `kept` 는 관리자 쓰기(`undo="restore"`)가 사람의 원래 파일을 남겨 둔 사본의 경로 목록이다(§4.5, 약속 U ③). 설치 프로그램은 그 사본을 고치지도 지우지도 않는다. 비밀은 들지 않는다.
   - `versions/<ver>/venv` 와 다 지었다는 표 `versions/<ver>/.rcm-install-ok`. 이 파일은 `<venv>/bin/python -I -c` 가 `__version__ == <ver>` 라고 답한 뒤 맨 마지막에 쓴다. 이 파일이 없는 `versions/<ver>` 는 짓다 만 것이므로 지우고 다시 짓는다. 표지가 있는 설치 자리 안에서만 그렇게 한다(IN69).
   - `python/<PY_VERSION>-<target>/`. 독립 Python 을 쓸 때 그것을 두는 폴더다(552).
   - `current`. `versions/<ver>` 를 가리키는 심링크다. Python 흐름만 바꾸고(§4.2 의 8 단계, §4.8) 스크립트는 절대 바꾸지 않는다.
@@ -663,14 +678,18 @@ installs <tool> <major>; the exact version may still differ
 
 ```python
 AdminStep(name: str, why: str, actions: tuple[AdminRun | AdminWrite | AdminCheck, ...])
-AdminRun(argv: tuple[str, ...], undo: tuple[str, ...] | None = None, fallback: tuple[str, ...] | None = None)
+AdminRun(argv: tuple[str, ...], undo: tuple[str, ...] | None = None, fallback: tuple[str, ...] | None = None,
+         undo_guard: AdminCheck | None = None)
     # sudo -n -- <absolute argv>; when it fails (exit != 0, not found, timeout) and `fallback` is set:
     # sudo -n -- <absolute fallback>, once. The action fails only when both fail.
-AdminWrite(path: str, content: bytes, mode: int, undo: Literal["remove", "restore"])
+AdminWrite(path: str, content: bytes, mode: int, undo: Literal["remove", "restore"], undo_guard: AdminCheck | None = None)
     # content written by the user into the temp folder (0600), then sudo -n -- /usr/bin/install -m <mode> <tmp> <path>.
-    # "restore": first sudo -n -- /bin/cp -p <path> <path>.rcm-install-before; undo = /bin/mv it back;
-    #            on step success the copy is removed (/bin/rm -f).
-    # "remove":  undo = sudo -n -- /bin/rm -f <path>.
+    # "restore": first sudo -n -- /bin/cp -p <path> <dir>/.<name>.rcm-install-undo; undo = /bin/mv it back.
+    #            if `install` fails, the action itself moves that copy back (its own cleanup, not an undo).
+    #            on step success: sudo -n -- /bin/ln <undo copy> <dir>/.<name>.rcm-install-before (never overwrites:
+    #            the first original is kept once), then /bin/rm -f <undo copy> only if the kept copy now exists;
+    #            otherwise the undo copy stays and its path is printed (the original is never lost).
+    # "remove":  undo = sudo -n -- /bin/rm -f <path> (success when the file is already gone).
 AdminCheck(argv: tuple[str, ...], expect: str, ok_codes: tuple[int, ...] = (0,), admin: bool = True)
     # passes when the exit code is in ok_codes AND re.search(expect, stdout) matches. No undo of its own.
 EXPECT_EMPTY = r"\A\s*\Z"     # 「출력이 비어야 통과」: AdminCheck(argv, EXPECT_EMPTY, ok_codes=(0, 1)) fits `grep -l`
@@ -678,16 +697,23 @@ AdminFacts(platform: str, user: str, uid: int, home: str, role: str, port: int, 
 EXTRA_ADMIN_STEPS: tuple[Callable[[AdminFacts], list[AdminStep]], ...] = ()   # M10 PR4 adds one provider
 ```
 
-규칙은 약속 N 의 (가)~(라)다(IN134 · IN153).
+`undo_guard`(6판, 약속 V): 되돌릴 때만 쓰인다. 이 동작의 `undo` 를 부르기 직전에 (1) 이번 되돌림에서 이 동작보다 먼저 돈 되돌림이 하나라도 실패했거나 (2) `undo_guard` 의 검사가 통과하지 못하면 이 `undo` 를 부르지 않는다. 검사는 `AdminCheck` 의 규칙 그대로 돈다(`admin=True` 면 `sudo -n --`). 부르지 않은 `undo` 의 경로나 argv 는 「사람이 볼 것」 으로 찍는다(아래 (마)). `undo_guard` 가 없는 동작은 5판 그대로 늘 되돌린다.
+
+규칙은 약속 N 의 (가)~(라)와 6판의 (마) · (바)다(IN134 · IN153 · IN165 · IN163).
 
 - (가) 한 단계의 동작은 차례대로 돈다. 하나가 실패하면 **그 단계의 뒤 동작은 돌지 않는다.** **이미 성공한** 동작의 `undo` 만 거꾸로 돈다. 실패한 동작 자신의 `undo` 는 절대 돌지 않는다. 그 단계는 실패한 동작의 이름과 함께 실패로 알린다.
 - (나) `fallback` 은 실패한 `argv` 대신 한 번 돌려 보는 argv 하나다. `fallback` 으로 성공한 동작의 되돌림도 그 동작의 `undo` 다.
 - (다) 「이미 그 상태」 인지는 **계획을 만들 때, `sudo -v` 를 부르기 전에** 사용자 권한으로 읽는다. 제공자는 이미 참인 동작을 계획에 넣지 않는다. 그래서 되돌림이 전부터 있던 것을 지울 수 없다. M8 은 쓰기에 이 규칙을 강제한다. `AdminWrite(…, undo="remove")` 인데 계획을 만들 때 그 경로가 있으면(`os.path.lexists`) 계획에 넣지 않는다. `undo="restore"` 인데 그 경로가 없을 때도 넣지 않는다. 화면과 요약은 `not done: <step> — <path> already exists` 나 `not done: <step> — nothing to restore at <path>` 라고 말한다(§4.11, IN153). M8 자신의 단계도 (다)를 따른다. linger 단계는 `loginctl show-user` 가 `Linger=no` 라고 할 때만 넣는다. 방화벽 단계는 방화벽이 켜져 있을 때만 넣고 그 상태는 root 없이 읽는다(§4.7).
 - (라) 실패한 단계는 다음 **단계**를 막지 않는다. M8 의 지금 규칙 그대로다. 그래서 서로 기대는 일은 한 단계에 넣는다. M10 의 sshd 는 한 단계다(약속 N).
 - 「출력이 비어야 통과」 는 받을 수 있다. `expect=EXPECT_EMPTY` 로 적는다. `ok_codes=(0, 1)` 을 함께 주면 아무것도 찾지 못한 `grep -l`(종료 1, 빈 출력)은 통과하고 실패한 `grep`(종료 2)은 통과하지 못한다(IN134 (d)). 약속 N 이 M8 에 물은 것과 M10 의 3라운드 unknown 8 (c) 에 대한 답이다.
-- 되돌림의 결과는 아래 둘로 정한다. 메인 세션이 3라운드 고침에서 더한 재료이고 M10 이 기대는 약속 N 의 뜻이다(§12.5). 첫째, `AdminWrite(…, undo="remove")` 의 되돌림은 파일이 이미 없어도 성공으로 친다. `rm -f` 의 뜻 그대로다. 둘째, 되돌림 argv 하나가 실패해도 남은 되돌림은 계속 돈다. 되돌림마다 결과(성공 · 실패)를 설치 출력에 보인다. 실패한 되돌림이 남긴 것은 그 이름과 함께 「사람이 지울 것」 으로 찍는다. 그 줄의 영어 문구는 PR4 가 정한다. 이 둘을 쓰는 쪽의 행은 M10 의 sshd 실패 갈래(M10 §4.11)에 있고, M8 쪽에서 이 둘만 따로 보는 행은 아직 없다.
+- (마) **되돌림의 결과(6판에서 문구와 행을 채웠다, 약속 N 의 뜻 · 약속 V, IN165).** 첫째, `AdminWrite(…, undo="remove")` 의 되돌림은 파일이 이미 없어도 성공이다. `rm -f` 의 뜻 그대로다. 둘째, 되돌림 하나가 실패해도 남은 되돌림은 계속 돈다. 셋째, `undo_guard` 가 있는 동작의 되돌림만은 앞의 되돌림이 실패했거나 그 검사가 통과하지 못하면 돌지 않는다. 되돌림마다 한 줄을 찍는다. 성공은 `undone: <what>` 이고 실패는 `undo failed: <what> (<why>) — left for you to remove: <path or argv>` 이며 건너뜀은 `undo skipped: <what> — <check> did not pass` 나 `undo skipped: <what> — an undo before it failed` 뒤에 `left in place: <path>` 다. 실패와 건너뜀은 요약의 「사람이 볼 것」 에도 든다. 그 단계는 실패로 적힌다. 되돌림의 결과는 종료 코드를 바꾸지 않는다(아래 「실패한 관리자 단계와 종료 코드」). 5판은 이 문구를 「PR4 가 정한다」 로 두었고 M8 쪽 행이 없었다(M10 4라운드 a#4).
+- (바) **끊겼을 때(6판, 약속 U ①, r4a-2, IN163).** `sudo -v` 가 성공한 뒤 `sudo -k` 까지, 곧 관리자 단계가 도는 동안 설치 프로그램은 SIGINT · SIGTERM · SIGHUP 을 잡아 표시만 한다. 그때 돌던 동작은 끝나기를 기다린다. 터미널의 Ctrl-C 는 그 동작의 프로세스에도 가므로 대개 실패로 끝난다. 그 동작이 성공했으면 성공한 동작이고 실패했으면 (가) 의 실패한 동작이다. 그다음 그 단계의 남은 동작은 돌리지 않고 그 단계에서 이미 성공한 동작의 `undo` 를 (가) · (마) 대로 거꾸로 돌린다. 되돌림 도중에 온 신호는 다시 표시만 하고 되돌림을 끊지 않는다. 그다음 `sudo -k` 를 부른다. 남은 관리자 단계, 사용자 권한의 명령, 서비스 등록은 돌리지 않는다. 앞에서 끝난 단계는 그대로 둔다. (라) 대로 단계마다 따로 서기 때문이다. 요약은 `interrupted during <step> — what it had done there was undone; run this line again` 를 찍는다. 종료 코드는 128 + 신호 번호다(SIGINT 130 · SIGTERM 143 · SIGHUP 129). 셸이 그 신호로 죽은 프로세스에 보이는 값과 같다. SIGHUP 은 터미널이 사라진 것이므로 터미널에 쓰다 난 오류는 무시하고 줄은 설치 로그에 적는다. sudo 의 표가 터미널에 묶여 있으면 터미널이 사라진 뒤의 `sudo -n` 되돌림이 실패할 수 있다. 그 되돌림은 (마) 의 「사람이 지울 것」 줄로 남는다(잰 값 `—`, §3.2).
 
-화면은 모든 동작을 보인다. argv 는 다시 검사한 뒤 `shlex.join` 으로 이스케이프해서 보이고 `fallback` 이 있으면 `if it fails: <fallback>` 을 붙인다. 쓰기는 `write <path> (mode 0644, undo: remove|restore):` 와 그 내용으로 보인다. 검사는 `check: <argv> expects /<expect>/` 로 보이고 `EXPECT_EMPTY` 면 `expects no output` 으로 보인다. `undo` 도 하나씩 보인다.
+**실패한 관리자 단계와 종료 코드(6판, 약속 U ②, IN164).** 허락을 받아 돌린 관리자 단계가 실패해도 종료 코드는 바뀌지 않는다. `EXTRA_ADMIN_STEPS` 의 단계도, 되돌림이 실패한 단계도 같다. 종료 코드는 561 대로 그 역할의 「됐다」 가 정한다. 실패한 단계는 요약의 `not done (failed): <step> — <action>: <why>` 줄과 (마) 의 줄로 남는다. 거절한 단계(`not done (administrator rights declined)`)와 같은 자리다. 128 + 신호 번호는 (바) 의 끊김에만 쓴다. M10 의 LV133 이 이 문장을 인용한다.
+
+**`restore` 의 원래 파일을 한 번 남긴다(6판, 약속 U ③, M10 4라운드 a#5, IN166).** 5판은 단계가 성공하면 사본을 지웠다. 그러면 사람이 쓴 원래 파일이 영영 없어졌다. 6판은 위 코드 블록대로 한다. 사본은 원래 파일과 같은 폴더에 점으로 시작하는 이름으로 둔다. 도는 동안의 사본은 `.<이름>.rcm-install-undo` 이고 남기는 사본은 `.<이름>.rcm-install-before` 다. 점 이름은 `Include …/*` 에도 `*.conf` 에도 맞지 않는다(F124). 남기는 사본은 처음 원본 하나뿐이다. `ln` 은 이미 있는 이름을 덮어쓰지 않으므로 두 번째 설치는 첫 원본을 바꾸지 않는다. 남긴 경로는 표지의 `kept` 에 적고 요약에 `your original <path> is kept at <copy>` 를 찍는다. `--remove` 는 관리자 권한을 쓰지 않으므로 되살리지 않고 그 자리만 말한다(§4.10). `install` 이 실패하면 `.<이름>.rcm-install-undo` 사본은 그 동작이 스스로 제자리로 옮긴다. 실패한 동작 자신의 `undo` 는 돌지 않는다는 (가) 와 어긋나지 않는다. 이것은 그 동작 안의 정리다.
+
+화면은 모든 동작을 보인다. argv 는 다시 검사한 뒤 `shlex.join` 으로 이스케이프해서 보이고 `fallback` 이 있으면 `if it fails: <fallback>` 을 붙인다. 쓰기는 `write <path> (mode 0644, undo: remove|restore):` 와 그 내용으로 보인다. 검사는 `check: <argv> expects /<expect>/` 로 보이고 `EXPECT_EMPTY` 면 `expects no output` 으로 보인다. `undo` 도 하나씩 보인다. `undo_guard` 가 있으면 그 `undo` 앞에 `only if <check> passes and no undo before it failed:` 를 붙인다(6판).
 
 **`argv[0]` 의 경로.** 관리자 동작마다 `argv[0]` 을 `SAFE_ADMIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"` 에서 찾아 절대 경로로 바꾼다. 설정이 절대 경로를 줬으면 그 파일과 위의 폴더들이 root 소유이고 그룹과 다른 사용자가 쓸 수 없을 때만 그 경로를 받는다. 경로를 정하지 못하면 그 단계를 돌리지 않고 그렇다고 말한다(IN144, r2a-11).
 
@@ -698,13 +724,13 @@ EXTRA_ADMIN_STEPS: tuple[Callable[[AdminFacts], list[AdminStep]], ...] = ()   # 
 3. 표를 살려 두던 것을 멈추고 **`sudo -k`** 로 표를 버린다.
 4. 그 뒤에야 사용자 권한의 명령(14 단계)을 돌린다. 명령마다 새 세션에서 돈다(`start_new_session=True`). stdin 은 `/dev/null` 이고 제어 터미널이 없으며 `SUDO_ASKPASS` 를 지운다. 그 안에서 `sudo` 를 불러도 표가 없고 암호를 물을 수도 없다(IN112).
 
-끝나는 모든 길(0, 1, 2, 130, 예외)에서 `sudo -k` 를 다시 부른다(IN82). Windows 의 승격은 UAC 이고 M5y 의 일이다.
+끝나는 모든 길(0, 1, 2, 129, 130, 143, 예외)에서 `sudo -k` 를 다시 부른다(IN82). Windows 의 승격은 UAC 이고 M5y 의 일이다.
 
 **`timestamp_timeout=0` 인 컴퓨터.** 성공한 `sudo -v` 바로 뒤의 `sudo -n -v` 가 실패하면 그런 정책이다. 화면은 `this computer's sudo asks for the password for every step` 이라고 말하고 관리자 단계마다 `sudo -- …` 로 돌린다. 이때는 단계마다 암호를 묻는다. H1 이 이 경우를 센다(IN145).
 
 **하지 않는 것.** `-S`, `-A`, `SUDO_ASKPASS` 를 쓰지 않는다. 암호를 argv, 환경 변수, stdout, stderr, 로그에 두지 않는다(IN83). `sudo sh -c`, `sudo python`, `sudo rcm`, `sudo env` 를 쓰지 않는다(IN85). 설치 프로그램 전체를 root 로 돌리지 않는다(554, IN32). sh 부분에서는 `sudo` 를 아예 부르지 않는다(IN113).
 
-**거절했을 때.** 암호를 세 번 틀렸을 때, 암호 입력에서 Ctrl-C 를 눌렀을 때, 터미널이 없을 때가 거절이다. 이때의 Ctrl-C 는 잡아서 거절로 처리하고 종료 130 으로 끝내지 않는다. 관리자 단계들은 하지 않은 것으로 `run this line again` 과 함께 적는다. 사용자 권한으로 하는 일은 끝낸다. 종료 코드는 561 을 따른다(IN84).
+**거절했을 때.** 암호를 세 번 틀렸을 때, 암호 입력에서 Ctrl-C 를 눌렀을 때, 터미널이 없을 때가 거절이다. 이때의 Ctrl-C 는 잡아서 거절로 처리하고 종료 130 으로 끝내지 않는다. 관리자 단계들은 하지 않은 것으로 `run this line again` 과 함께 적는다. 사용자 권한으로 하는 일은 끝낸다. 종료 코드는 561 을 따른다(IN84). 암호를 받은 뒤 관리자 단계가 도는 동안 온 신호는 거절로 치지 않고 (바) 를 따른다(6판).
 
 버린 안은 여섯이다.
 
@@ -865,7 +891,7 @@ this coordinator was not installed by rcm-install — follow docs/operating.md �
 the new version changed the database and did not start; go back to <from> with the copy the server made before the change? the changed database is kept as backup/rcm.sqlite3.failed-<to>-<UTC> [y/N]
 ```
 
-일지가 남아 있는 채로 다시 실행할 때가 있다. 실행이 죽었거나 실패한 뒤다. 5판은 일지의 stage 마다 어디서 잇는지를 정했다(r3a-8). `to` 가 이 스크립트의 버전과 다르면 종료 2 이고 아무것도 바꾸지 않는다(IN79). 이때 찍는 줄은 `an upgrade to <to> was interrupted here — run the v<to> line again` 이다. 같으면 먼저 `upgrade_tokens` 의 모든 이름을 폐기한다. 「그런 토큰이 없다」 는 답은 폐기를 마친 것으로 친다. 실행이 2 번과 3 번 사이에서 죽은 경우다(IN103). 그다음 새 이름을 더해 일지를 쓰고 그 토큰을 만든다. 2 번과 3 번을 다시 하는 것이다. 그 뒤는 일지의 stage 에 따라 잇는다.
+일지가 남아 있는 채로 다시 실행할 때가 있다. 실행이 죽었거나 실패한 뒤다. 5판은 일지의 stage 마다 어디서 잇는지를 정했다(r3a-8). `to` 가 이 스크립트의 버전과 다르면 종료 2 이고 아무것도 바꾸지 않는다(IN79). 이때 찍는 줄은 `an upgrade to <to> was interrupted here — run the v<to> line again` 이다. 같으면 일지의 stage 에 따라 갈린다(6판, r4a-1, 약속 X ②). **stage 가 `token` · `binaries` · `paused` · `waiting` 이면** 서비스는 돌고 있고 옛 빌드가 DB 의 주인이다. 그래서 먼저 `upgrade_tokens` 의 모든 이름을 폐기한다. 「그런 토큰이 없다」 는 답은 폐기를 마친 것으로 친다. 실행이 2 번과 3 번 사이에서 죽은 경우다(IN103). 그다음 새 이름을 더해 일지를 쓰고 그 토큰을 옛 빌드로 만든다. 2 번과 3 번을 다시 하는 것이다. **stage 가 `stopping` · `switched` · `started` 이면** 서비스가 멈춰 있거나 새 빌드가 DB 를 이미 바꿨을 수 있다. 멈춘 서버에는 whoami 를 물을 수 없고 옛 빌드가 새 DB 를 열어서도 안 된다. 그래서 2~3 번을 건너뛰고 그 stage 부터 잇는다. 토큰은 서비스가 `/api/health` 에 답한 **뒤에**, 그때 `current` 가 가리키는 빌드(지금 도는 서버의 빌드)로 만든다. 그 빌드는 이미 DB 를 열었으므로 마이그레이션이 생기지 않는다. 이름은 만들기 전에 일지의 `upgrade_tokens` 에 더한다. whoami 가 `admin: true` 가 아니면 resume 하지 않고 일지를 남긴 채 `the upgrade could not get an admin token — the queue stays paused; run this line again` 과 함께 종료 1 이다. 멈춤을 남기는 쪽이 닫힌 쪽이다. 그 뒤는 아래 표대로 잇는다.
 
 | 일지의 stage | 죽은 뒤에 참일 수 있는 것 | 다시 실행 |
 |---|---|---|
@@ -873,13 +899,13 @@ the new version changed the database and did not start; go back to <from> with t
 | `binaries` | `rcmw` 파일 몇이 놓였다. 멈춘 것은 없다 | 4 번부터 한다. 5 번은 이미 있고 합이 맞는 파일을 건너뛴다(IN123 · IN160) |
 | `paused` | 멈춤 요청이 서버에 도착했을 수도 도착하지 않았을 수도 있다 | `/api/status` 의 `paused` 를 읽는다. 자기 것이면(`by` ∈ `upgrade_tokens`) 7 번으로 간다. 멈춰 있지 않으면 지금 멈춘다(6 번). 다른 사람이 멈췄으면 7 번으로 가고 그 멈춤은 절대 풀지 않는다(IN159) |
 | `waiting` | `paused` 와 같고 큐의 멈춤은 자기 것이었다 | `paused` 와 같다(IN64) |
-| `stopping` · `switched` · `started` | 서비스가 정지했거나 `current` 가 바뀌었거나 새 빌드가 시작됐다 | 그 stage 부터 끝까지 마친다. 정지(여러 번 해도 결과가 같다), 헤더, `current`, 시작, health 의 차례다. 그다음 11 번을 한다(IN65) |
+| `stopping` · `switched` · `started` | 서비스가 정지했거나 `current` 가 바뀌었거나 새 빌드가 시작됐다(DB 를 이미 바꿨을 수 있다) | **2~3 번을 건너뛴다(6판 — 멈춘 서버에 묻지 않는다).** 그 stage 부터 끝까지 마친다. 정지(여러 번 해도 결과가 같다), 헤더(일지의 `db_user_version` 이 null 일 때만 읽어 적는다 — 이미 적힌 값은 새 빌드가 DB 를 바꾸기 전의 값이다), `current`, 시작, health 의 차례다. health 가 답한 뒤 그때의 `current` 빌드로 토큰을 만들고 11 번을 한다. 60 초 안에 답하지 않으면 시작이 실패했을 때의 넷 갈래를 탄다. 옛 빌드로 되돌린 갈래에서는 그 옛 빌드가 답한 뒤에 토큰을 만든다(IN65) |
 
 설치 프로그램은 홀드를 풀지 않는다. 도는 잡이 0 이 될 때까지 기다리므로 돌고 있는 irreversible 잡도 그 기다림에 든다(IN54).
 
 **버튼을 두지 않는 까닭.** 3판과 같다. M8 은 웹에 「새 판으로 올리기」 버튼을 두지 않는다. 까닭은 셋이다. 첫째, 버튼이 있으려면 더 새 릴리스가 나왔는지 알아야 하고 그러려면 실행 중에 GitHub 에 물어야 한다. 결정 382 와 오너가 승인한 「설치할 때만」(578)에 어긋난다. 둘째, 서버가 띄운 프로세스는 서비스와 함께 멈춘다. launchd 는 그 잡의 프로세스들을 멈추고 systemd 는 기본값 `KillMode=control-group` 으로 그 유닛의 cgroup 을 멈춘다. 그러면 설치 프로그램이 서버를 정지하다가 자기도 죽는다. 이것을 피하려면 따로 뜨는 잡(`systemd-run --user`, 한 번 도는 LaunchAgent)과 admin 인증을 거쳐 코드를 실행하는 라우트가 필요하다. 셋째, 올리기는 이미 H6 이다. 코디네이터에서 줄을 실행하면 그 뒤에 치는 것이 없다. 오너가 나중에 버튼을 원하면 첫 단계는 릴리스 확인에 한해 결정 382 를 뒤집는 것이다.
 
-버린 안은 열이다. 앞의 여덟은 3판의 것이다. 아홉째는 4판에서, 열째는 5판에서 더했다.
+버린 안은 열하나다. 앞의 여덟은 3판의 것이다. 아홉째는 4판에서, 열째는 5판에서, 열하나째는 6판에서 더했다.
 
 - 새 릴리스가 나오면 자동으로 올리기: 결정 30 · 382 에 어긋나고 사람의 잡 밑에서 재시작하게 된다.
 - 큐를 멈추지 않고 정지하기: 확인과 정지 사이에 잡이 시작될 수 있고 그러면 `lost` 다.
@@ -891,6 +917,7 @@ the new version changed the database and did not start; go back to <from> with t
 - 백업으로 되돌릴 때 바뀐 DB 를 지우기.
 - **일지를 쓰기 전에 토큰 만들기**: 3판의 순서다. 그 사이에 죽으면 아무도 이름을 모르는 admin 토큰이 남았다(r2a-3).
 - **멈춤의 주인을 `paused.at` 으로 가리기**: 4판의 규칙이다. 요청과 일지 쓰기 사이에 죽으면 주인을 잃었다(r3a-8).
+- **늦은 stage 의 다시 실행에서 먼저 토큰 만들기**: 5판의 규칙이다. 서비스가 멈춰 있으면 whoami 가 실패해 다시 실행이 매번 종료 1 로 끝났다. 새 빌드가 DB 를 바꾼 뒤라면 옛 빌드가 새 DB 를 열게 됐다(r4a-1).
 
 ### 4.9 워커에서 더 새 태그의 줄을 실행할 때(결정 568)
 
@@ -938,6 +965,7 @@ remove_service(label: str, *, manager: str, from_inside: bool = False) -> None
 2. `~/.local/bin/rcm` 이 설치 자리 안을 가리키면 지운다.
 3. 표시한 rc 줄을 지운다(§4.17).
 4. 설치 자리를 지운다. `realpath` 가 그 안인 것만 지운다.
+5. **(6판)** 표지의 `kept` 마다 `your original <path> is kept at <copy> — rcm did not put it back` 를 찍는다. `--remove` 는 관리자 권한을 쓰지 않으므로 사람의 원래 파일을 되살리지 않는다(약속 U ③, IN166).
 
 설정과 데이터는 남긴다(IN99). 도는 잡이 있는 코디네이터에서는 거절한다. `running` 이나 `uploading` 인 잡이 있으면 아래 줄과 함께 종료 1 이다(r2b-10, IN149).
 
@@ -947,7 +975,7 @@ the coordinator has running jobs — pause it and run --remove again
 
 ### 4.11 실패 진단 줄(결정 562)
 
-본 것에 따라 서로 다른 한 줄을 낸다. 줄은 영어 초안이다. 3판의 행은 그대로다. 4판이 여섯 행을 더했고 5판이 끝의 네 행을 더했다.
+본 것에 따라 서로 다른 한 줄을 낸다. 줄은 영어 초안이다. 3판의 행은 그대로다. 4판이 여섯 행을 더했고 5판이 네 행을, 6판이 끝의 다섯 행을 더했다.
 
 | 본 것 | 줄(초안, 영어) |
 |---|---|
@@ -969,6 +997,11 @@ the coordinator has running jobs — pause it and run --remove again
 | (5판) 올리기가 만든 admin 토큰이 admin 이 아니다 | `the upgrade could not get an admin token on this coordinator — nothing was paused; run this line again` |
 | (5판) 계획한 쓰기가 설치 프로그램의 것이 아닌 파일을 지우거나 되돌리게 된다 | `not done: <step> — <path> already exists` / `not done: <step> — nothing to restore at <path>` |
 | (5판) 화면 없는 코디네이터인데 쓸 수 있는 SSH 주소가 없다 | `this link opens only on this computer — from another computer, run rcm web in an SSH session from that computer` |
+| (6판) 허락한 관리자 단계가 실패했다 | `not done (failed): <step> — <action>: <why>` |
+| (6판) 되돌림 하나의 결과 | `undone: <what>` / `undo failed: <what> (<why>) — left for you to remove: <path or argv>` / `undo skipped: <what> — <check> did not pass` · `undo skipped: <what> — an undo before it failed` 뒤에 `left in place: <path>` |
+| (6판) 관리자 단계 도중에 신호로 끊겼다 | `interrupted during <step> — what it had done there was undone; run this line again` |
+| (6판) `restore` 쓰기가 사람의 원래 파일을 남겼다 | `your original <path> is kept at <copy>`(`--remove` 는 끝에 ` — rcm did not put it back` 을 붙인다) |
+| (6판) 늦은 stage 의 다시 실행에서 만든 토큰이 admin 이 아니다 | `the upgrade could not get an admin token — the queue stays paused; run this line again` |
 
 ### 4.12 가드(결정 572)
 
@@ -991,7 +1024,7 @@ the coordinator has running jobs — pause it and run --remove again
 약속 C 와 D 를 따른다.
 
 - M9: 역할 없는 setup 이 M9 의 판정을 돌린다. 판정은 M9 PR1 이 만들고 M9 PR1 은 M8 PR1 뒤다. M9 PR3 과 PR6 이 `register_service` 와 `remove_service(label, *, manager, from_inside=…)` 를 부른다. 둘은 M8 PR3 뒤다. M9 는 `disable_service` 를 부르지 않는다(약속 O). 4판에 있던 그 문장은 지웠다.
-- M10: `EXTRA_ADMIN_STEPS` 의 제공자는 약속 N 의 꼴인 `AdminStep(name, why, actions)` 을 돌려준다(§4.5). M10 의 결정 620 이 요구하는 차례를 **한** 단계로 적기에 충분하다. sshd drop-in 을 쓰고(`undo` 는 `remove` 나 `restore`), 켜고(`fallback` 과 `undo` 를 둔다), `sshd -T` 가 키 전용을 보이는지 확인하며(`AdminCheck`), 아니면 이미 한 동작을 되돌리는 차례다. `fallback` 하나는 argv 하나다(약속 N (나)). 명령 둘로 된 fallback 은 이 꼴로 적을 수 없다. M10 의 macOS `launchctl enable` + `launchctl bootstrap` 이 그 예다(r3b-7). 그 자리에 쓸 argv 하나는 M10 이 고른다. 이 점은 메인 세션에 전했다. M10 PR4 가 `core/install.py` 의 그 한 줄에 자기 제공자를 더한다(M8 PR4 뒤). M10 PR1 이 `remove_service(label, *, manager, from_inside=True)` 와 `restart_service` 를 부른다(M8 PR3 뒤).
+- M10: `EXTRA_ADMIN_STEPS` 의 제공자는 약속 N 의 꼴인 `AdminStep(name, why, actions)` 을 돌려준다(§4.5). M10 의 결정 620 이 요구하는 차례를 **한** 단계로 적기에 충분하다. sshd drop-in 을 쓰고(`undo` 는 `remove` 나 `restore`), 켜고(`fallback` 과 `undo` 를 둔다), `sshd -T` 가 키 전용을 보이는지 확인하며(`AdminCheck`), 아니면 이미 한 동작을 되돌리는 차례다. `fallback` 하나는 argv 하나다(약속 N (나)). 명령 둘로 된 fallback 은 이 꼴로 적을 수 없다. M10 의 macOS `launchctl enable` + `launchctl bootstrap` 이 그 예다(r3b-7). 그 자리에 쓸 argv 하나는 M10 이 고른다. 이 점은 메인 세션에 전했다. M10 PR4 가 `core/install.py` 의 그 한 줄에 자기 제공자를 더한다(M8 PR4 뒤). M10 PR1 이 `remove_service(label, *, manager, from_inside=True)` 와 `restart_service` 를 부른다(M8 PR3 뒤). **6판**: 「꺼진 것을 확인한 뒤에만 설정을 지운다」 는 `undo_guard` 로 적는다(약속 V, §4.5). 관리자 단계 도중의 끊김은 M8 이 되돌리고(약속 U ①) 실패한 단계의 종료 코드는 IN164 의 규칙을 따른다(약속 U ②).
 - IN42 는 **`EXTRA_ADMIN_STEPS` 가 비어 있고 SSH 준비가 꺼져 있을 때만** 성립한다(약속 D ④). M10 PR4 가 들어온 뒤에 `~/.ssh` 아래에서 무엇이 바뀌는지는 M10 자신의 행(LV114 계열)이 말한다.
 - M10 에 남기는 메모는 3판과 같다. M8 의 결정은 아니다. rcm 이 sshd 를 켜면 키 전용이 아닌 한 LAN 에 비밀번호 로그인이 열린다. M10 이 「키로만」 으로 답했다(`docs/m10-workplan.md:755`).
 
@@ -1001,7 +1034,7 @@ the coordinator has running jobs — pause it and run --remove again
 
 | 사람이 하는 일 | 화면(본선) | CLI(뒷길) | 누가 그리나 |
 |---|---|---|---|
-| 이 컴퓨터로 로그인된 웹을 연다(H10) | 설치가 찍는 링크 → 코디네이터의 페이지 | `rcm web` | M12 PR2(`adoptHashToken`, `boot` · `applyHash` 의 `exchangeLoginTicket` 자리, `rcm.token_via`). **M8 PR2**(라우트, 부모 규칙), **M8 PR3**(그 자리의 본체, 토큰이 바뀌었다고 알리는 토스트, `rcm web`, 서브 · 클라이언트의 링크), **M8 PR5**(코디네이터의 링크, 화면 없는 코디네이터의 링크) |
+| 이 컴퓨터로 로그인된 웹을 연다(H10) | 설치가 찍는 링크 → 코디네이터의 페이지 | `rcm web` | M12 PR2(`adoptHashToken`, `boot` · `applyHash` 의 `exchangeLoginTicket` 자리, `rcm.token_via`). **M8 PR2**(라우트, 부모 규칙), **M8 PR3**(그 자리의 본체 — 시험 끼움 자리를 먼저 부르고 8초 시한, `rcm web`, 서브 · 클라이언트의 링크. 토큰이 바뀌었다고 알리는 토스트는 M12 PR2 의 `applyLoginTicket` 하나다 — 약속 S), **M8 PR5**(코디네이터의 링크, 화면 없는 코디네이터의 링크) |
 | 다른 브라우저를 관리자로 쓴다(H11) | 토큰 칸 | `rcm token add <name> --admin` | 이미 있다 |
 | 새 컴퓨터를 승인한다(H3) | 코디네이터 웹의 「근처 기기」 탭 | `rcm pair` | M5w(이미 있다) |
 | 도구가 코디네이터와 맞는지 본다 | 기계 절의 태그 | `rcm machines --json`, `rcm doctor --role worker` | **M8 PR2** |
@@ -1020,11 +1053,11 @@ the coordinator has running jobs — pause it and run --remove again
 | 전송 형식 | `GET /worker/spec`: `probes[].reference`, `tools[].install_argv`(단계) · `install_admin` · `version_capture` · `version_probe` · `bin_dirs`. `GET /api/machines`: `…probes[].coordinator_match` ∈ `same` `differs` `missing` `uncompared` `not_needed`. 새 라우트: `POST /api/login-tickets`(client 나 admin 토큰) → `{ticket, expires_in}`, `POST /worker/login-ticket`(워커 토큰) → `{ticket, expires_in}`, `POST /api/login`(토큰 없음) `{ticket}` → `{token, name}` 또는 403 `{"code": "ticket_bad"}`(`ticket` 이 없거나 꼴이 틀려도 같은 답이다) |
 | doctor JSON | 최상위 `to_install`(`method.steps` · `method.admin` · `method.bin_dirs` · `method_refused`)과 `versions_unknown`(`why` ∈ `old_server` `no_coordinator_value` `here_error`), `probes[name].reference` · `.applies` |
 | 설정 | `[[tools]]` 의 `install_argv`, `install_admin`, `version_capture`, `version_probe`, `bin_dirs` |
-| CLI | **새 명령 `rcm web`**(로그인 링크 하나를 찍는다. `--config` 만 받는다. 종료 0 · 1 · 2. 서버의 버전을 따라가지 않는다). `--role` 없는 `rcm setup`: 검색한다(한 대면 쓴다). 설치 프로그램의 플래그(sh 의 `--wheel`, py 의 일곱. `--remove` 포함)와 종료 코드 0 · 1 · 2 · 130 |
-| Python API(다른 묶음이 쓴다) | `install.register_service(service_file, *, label, manager)` · `restart_service(label, *, manager)` · `remove_service(label, *, manager, from_inside=False)`. 함수는 **셋**이다(약속 O). `manager` 의 값은 `core.setup.manager_of(sys.platform)` 에서 온다. `core.setup.RcmService.entry`(새 필드, 안에서만 쓴다). `core.install.AdminStep(name, why, actions)` · `AdminRun(argv, undo, fallback)` · `AdminWrite(path, content, mode, undo)` · `AdminCheck(argv, expect, ok_codes, admin)` · `EXPECT_EMPTY` · `AdminFacts` · `EXTRA_ADMIN_STEPS`(약속 N). `mdns.search_servers` · `ServerSearch` · `World.search` · `World.on_written` |
-| 웹 | 기계 절의 태그와 그 i18n 키(§4.4). 조각 `#/token/<value>`: 값은 `lt-` + 43자뿐이고 변환하지 않는다(약속 M). M12 의 `exchangeLoginTicket(value) -> Promise<token\|null>` 의 본체. i18n `login.used` · `login.switched` · `login.switched_unknown` |
+| CLI | **새 명령 `rcm web`**(로그인 링크 하나를 찍는다. `--config` 만 받는다. 종료 0 · 1 · 2. 서버의 버전을 따라가지 않는다). `--role` 없는 `rcm setup`: 검색한다(한 대면 쓴다). 설치 프로그램의 플래그(sh 의 `--wheel`, py 의 일곱. `--remove` 포함)와 종료 코드 0 · 1 · 2 · 130, 그리고 관리자 단계 도중에 신호로 끊겼을 때 128 + 신호 번호(129 · 143 — 6판, 약속 U ①) |
+| Python API(다른 묶음이 쓴다) | `install.register_service(service_file, *, label, manager)` · `restart_service(label, *, manager)` · `remove_service(label, *, manager, from_inside=False)`. 함수는 **셋**이다(약속 O). `manager` 의 값은 `core.setup.manager_of(sys.platform)` 에서 온다. `core.setup.RcmService.entry`(새 필드, 안에서만 쓴다). `core.install.AdminStep(name, why, actions)` · `AdminRun(argv, undo, fallback, undo_guard)` · `AdminWrite(path, content, mode, undo, undo_guard)` · `AdminCheck(argv, expect, ok_codes, admin)` · `EXPECT_EMPTY` · `AdminFacts` · `EXTRA_ADMIN_STEPS`(약속 N). `mdns.search_servers` · `ServerSearch` · `World.search` · `World.on_written` |
+| 웹 | 기계 절의 태그와 그 i18n 키(§4.4). 조각 `#/token/<value>`: 값은 `lt-` + 43자뿐이고 변환하지 않는다(약속 M). M12 의 `exchangeLoginTicket(value) -> Promise<token\|null>` 의 본체(`window.rcmLoginApi` 를 먼저 부르고 시한은 `LOGIN_EXCHANGE_MS = 8000`). 시험이 시계를 넣는 `rcm.makeLoginExchange(fetchFn, clock)`. i18n 은 `login.used` 하나(6판: `login.switched` · `login.switched_unknown` 을 거뒀다 — 약속 S) |
 | 시험 | `tests/conftest.py` 의 고정물 `_no_lan_query`, 표식 `allow_lan_query` |
-| 설치 프로그램의 상태 파일 | 안에서만 쓴다(`rcm-install.json`, `upgrade.json`, `~/.local/share/rcm-install.lock`, `.rcm-install-ok`, `adopted-services/`, `python/`) |
+| 설치 프로그램의 상태 파일 | 안에서만 쓴다(`rcm-install.json`, `upgrade.json`, `~/.local/share/rcm-install.lock`, `.rcm-install-ok`, `adopted-services/`, `python/`). **(6판)** 관리자 쓰기가 남기는 사본 `<폴더>/.<이름>.rcm-install-before`(root 소유, 사람의 원래 파일 — 설치 프로그램은 고치지도 지우지도 않는다)와 도는 동안의 `.<이름>.rcm-install-undo` |
 | 릴리스 | `release.yml` 은 바꾸지 않는다. 릴리스 커밋이 `rcm-install.sh` 에 값을 찍는다(575) |
 
 ### 4.16 「이 컴퓨터에서 웹 열기」 로그인 링크(결정 560)
@@ -1066,15 +1099,16 @@ open this computer's web page (one use, 10 minutes): http://<address>:<port>/#/t
 
 답은 200 `{"token": <secret>, "name": <name>}` 이다. 시한이 지난 행은 만들 때와 바꿀 때마다 지운다.
 
-**브라우저(PR3, `web/app.js`): M12 가 낸 자리의 본체(약속 M ② · ③ · ④).** `adoptHashToken(prefix)` 는 M12 PR2 의 것이다. 조각을 주소창에서 지우고 `lt-` 값이나 `null` 을 돌려주며 `rcm.token` 에는 쓰지 않는다. M12 PR2 는 `boot` 와 `applyHash` 에서 `verifyToken` 앞에 `exchangeLoginTicket(value)` 를 부른다. 그 Promise 가 돌려준 값으로 `rcm.token` 과 `rcm.token_via` 를 쓰는 것도 M12 의 코드다. `null` 이 오면 `rcm.token_via` 를 지운다(약속 M ⑥). M8 PR3 은 빈 구현의 본체를 아래로 바꾼다.
+**브라우저(PR3, `web/app.js`): M12 가 낸 자리의 본체(약속 M ② · ③ · ④).** `adoptHashToken(prefix)` 는 M12 PR2 의 것이다. 조각을 주소창에서 지우고 `lt-` 값이나 `null` 을 돌려주며 `rcm.token` 에는 쓰지 않는다. M12 PR2 는 `boot` 와 `applyHash` 에서 `verifyToken` 앞에 `exchangeLoginTicket(value)` 를 부른다. 그 Promise 가 돌려준 값으로 `rcm.token` 과 `rcm.token_via` 를 쓰는 것도 M12 의 코드다. `null` 이 오면 `rcm.token_via` 를 지운다(약속 M ⑥). M8 PR3 은 빈 구현의 본체를 아래로 바꾼다. 본체는 `makeLoginExchange(fetchFn, clock)` 가 만든 함수다. `makeLoginExchange` 는 `rcm` 객체로도 내보낸다. 시험이 가짜 fetch 와 가짜 시계를 넣는 자리다(F122). 「토큰을 바꿨다」 토스트는 본체의 일이 아니다. M12 의 `applyLoginTicket` 이 새 토큰의 `verifyToken` 뒤에 한 번 띄운다(약속 S, F121).
 
+0. **(6판, 약속 S (가))** `window.rcmLoginApi` 가 있으면 그 `exchange(value)` 를 부르고 그 Promise 를 그대로 돌려준다. 요청을 보내지 않는다. M12 의 시험 끼움 자리(M12 의 F78 · WB61)를 지키는 것이다.
 1. `value` 가 `^lt-[A-Za-z0-9_-]{43}$` 에 맞지 않으면 요청을 보내지 않고 `null` 을 돌려준다.
-2. `POST /api/login` 에 `{ticket: value}` 를 보낸다. `Authorization` 은 싣지 않는다. 403 이거나 네트워크 오류면 토큰 칸을 열어 `login.used` 의 글(`this sign-in link was used or expired — run rcm web on this computer`)을 보이고 `null` 을 돌려준다. **저장된 `rcm.token` 은 건드리지 않는다.** 약속 M ④ 의 「교환 실패는 기존 토큰을 건드리지 않는다」 를 따른 것이다. 4판은 이때 그 값을 지웠다.
-3. 200 `{token, name}` 이면 저장된 토큰이 다른 토큰인지 본다. `lsGet("rcm.token")` 이 비어 있지 않고 `token` 과 다를 때가 그렇다. 그때 저장된 토큰으로 `GET /api/whoami` 를 한 번 부른다. 답의 이름이 `name` 과 다르면 `toast(tr("login.switched", {who: <옛 이름>, name}))` 를 띄운다. 글은 「이 브라우저의 토큰을 바꿨습니다: {who} 대신 {name}」 / `signed in as {name} instead of {who}` 다. 네트워크 오류면 `toast(tr("login.switched_unknown", {name}))` 를 띄운다. 글은 「이 브라우저에 있던 토큰 대신 {name} 토큰으로 들어왔습니다」 / `signed in as {name}; the token saved in this browser was replaced` 다. 401 · 403 이면 저장된 토큰이 이미 죽어 있던 것이므로 토스트를 띄우지 않는다. 그다음 `token` 을 돌려준다. 조용히 바꾸는 일은 없다(약속 M ④ 「조용히 바꾸지 않는다」). 문구 목록에 화살표는 쓰지 않는다(F115).
+2. `POST /api/login` 에 `{ticket: value}` 를 보낸다. `Authorization` 은 싣지 않는다. **시한은 8초다(6판, `LOGIN_EXCHANGE_MS`, 약속 S (나), IN167).** 넘으면 `AbortController` 로 요청을 끊는다. 403, 네트워크 오류, 시한 넘김이면 토큰 칸을 열어 `login.used` 의 글을 보이고 `null` 을 돌려준다. 글은 「이 로그인 링크는 여기서 쓸 수 없습니다. 이미 썼거나 10분이 지났거나 다른 컴퓨터나 주소에서 열었습니다. 이 컴퓨터에서 rcm web 을 실행하십시오」 / `this sign-in link cannot be used here: it was used already, is more than 10 minutes old, or was opened from another computer or address — run rcm web on this computer` 다. 6판은 다른 주소에서 연 경우도 글에 넣었다(r4a-4). 거절의 답은 여전히 하나이고 까닭을 알려 주지 않는다. **저장된 `rcm.token` 은 건드리지 않는다.** 약속 M ④ 의 「교환 실패는 기존 토큰을 건드리지 않는다」 를 따른 것이다. 4판은 이때 그 값을 지웠다.
+3. 200 `{token, name}` 이면 `token` 을 돌려준다. 저장된 토큰을 읽지 않고 whoami 를 더 부르지 않으며 토스트를 띄우지 않는다(6판, 약속 S). 바꾸기 전 토큰이 다른 이름이었으면 M12 의 `applyLoginTicket` 이 두 이름을 토스트 한 번으로 말한다. 그래서 조용히 바뀌는 일은 없다(약속 M ④). 5판의 `login.switched` · `login.switched_unknown` 은 거뒀다.
 
 한 번 쓰는 값이어서 M12 의 R22(브라우저의 기록에 남는 조각)가 닫힌다. PR3 과 PR5 는 M12 PR2 뒤에 머지한다.
 
-**심긴 토큰이 할 수 있는 일.** 코디네이터에서는 admin 이다. 「근처 기기」 탭과 승인이 되므로 손으로 만든 토큰 없이 H3 이 된다. 서브와 클라이언트에서는 그 컴퓨터의 `paired_host` 를 가진 client 토큰이다. 그래서 M12 의 `/api/here` 가 `how: "token"` 으로 답하고 M10 의 끊기 버튼이 보인다(약속 K). **워커** 컴퓨터에는 이것이 새 힘이다. 그 브라우저가 짝지은 클라이언트처럼 잡을 내고 취소할 수 있다. 560 이 넓힘으로 표시한 것이 이것이다(§9, §11 의 560). 이 힘은 그 컴퓨터 자신의 토큰이 살아 있는 동안만 이어진다(IN155). 브라우저의 행은 M5z 의 기기 목록에 보이고 거기서 지울 수 있다(F116).
+**심긴 토큰이 할 수 있는 일.** 코디네이터에서는 admin 이다. 「근처 기기」 탭과 승인이 되므로 손으로 만든 토큰 없이 H3 이 된다. 그 토큰은 `paired_host` 를 갖지만 관리자 토큰은 「이 컴퓨터」 가 아니다. M12 의 `computer_of` 가 `kind == "admin"` 을 맨 먼저 None 으로 보내므로 메인의 화면에는 M10 의 끊기 버튼이 없다(6판, 약속 T). 서브와 클라이언트에서는 그 컴퓨터의 `paired_host` 를 가진 client 토큰이다. 그래서 M12 의 `/api/here` 가 `how: "token"` 으로 답하고 M10 의 끊기 버튼이 보인다(약속 K). **워커** 컴퓨터에는 이것이 새 힘이다. 그 브라우저가 짝지은 클라이언트처럼 잡을 내고 취소할 수 있다. 560 이 넓힘으로 표시한 것이 이것이다(§9, §11 의 560). 이 힘은 그 컴퓨터 자신의 토큰이 살아 있는 동안만 이어진다(IN155). 브라우저의 행은 M5z 의 기기 목록에 보이고 거기서 지울 수 있다(F116).
 
 버린 안은 여섯이다. 앞의 넷은 4판의 것이고 뒤의 둘을 5판에서 더했다.
 
@@ -1109,9 +1143,9 @@ fish_add_path -g $HOME/.local/bin  # added by rcm-install
 | PR0 | `docs/m8-one-step-install-workplan` | 이 명세 + PLAN E1~E4 | — | 0 | — | `docs/m8-workplan.md` | `PLAN.md` | — |
 | PR1 | `feat/setup-finds-coordinator-first` | `mdns.search_servers` · `ServerSearch` · `World.search`(M9 이 쓴다) · conftest `_no_lan_query` · `allow_lan_query` · `core/pick.py`(하나면 그것, 여럿이면 목록) · 역할 없는 setup 의 찾기(one · several 만, 나머지는 M9 PR1 몫) · 기기 화면에 찾은 코디네이터 한 줄 · 문서 | PR0 머지 | 1 | PR2 | `src/remote_ci_monitor/core/pick.py`(새) · `tests/test_pick_m8.py`(새) · `tests/test_setup_pick_m8.py`(새) | `src/remote_ci_monitor/mdns.py`(더하기만) · `src/remote_ci_monitor/setup.py`(`World.search` · `World.on_written` — M5y PR6 · M9 PR1 과 겹침, **M9 PR1 은 이 PR 머지 뒤**) · `src/remote_ci_monitor/knock_client.py`(기기 화면 한 줄) · `tests/conftest.py`(고정물 · 마커 더하기만) · `docs/usage.md` · `docs/usage.ko.md` · `docs/operating.md`(「Set a machine up」) · `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만 | full — 보안: 기기 비밀과 코드 증명이 어느 서버로 가는지 정한다 |
 | PR2 | `feat/coordinator-tool-match-and-login-link` | `/worker/spec` 도구 키(steps · `version_probe` · `bin_dirs`) · `[[tools]]` 키와 `tool_argv_problem(argv, described)` · doctor `to_install.method` · `applies` · `versions_unknown` · `/api/machines` `coordinator_match`(문자열 다섯) · 웹 기계 절 태그와 제목 · **로그인 링크의 서버 쪽: `POST /api/login-tickets` · `POST /worker/login-ticket` · `POST /api/login` · `store.add_browser_token` · 부모 규칙(`login_parent:` · `verify_token`)** · 템플릿 목록(§4.4.1 에서 잰 칸만) · **§5.1 의 PR2 행(잠근 시험)** | PR0 머지 | 1 | PR1 | `tests/test_tool_versions_m8.py`(새) · `tests/test_tool_config_m8.py`(새) · `tests/test_login_link_m8.py`(새) · `tests/web/tool_match_m8.test.js`(새) · `tests/test_web_browser_tool_match_m8.py`(새) | `src/remote_ci_monitor/config.py`(M7 PR1 과 겹침) · `src/remote_ci_monitor/capabilities.py`(`worker_spec` · `machine_json` 만, M7 · M9 PR3 과) · `src/remote_ci_monitor/core/capability.py`(비교 함수 하나) · `src/remote_ci_monitor/doctor.py` · `src/remote_ci_monitor/core/doctor.py`(M5y PR6 · M7 PR1) · `src/remote_ci_monitor/server.py`(`_route` 의 두 분기 · `_worker_route` 의 한 분기 — M5z · M7 · M9 PR3 · M10 PR1 · M12 PR2 와, 덩어리가 다르다, 나중 PR 이 dev 를 받는다) · `src/remote_ci_monitor/store.py`(함수 하나 · `verify_token` 의 부모 확인 한 줄, 스키마 없음 — M5z PR1 · M9 PR3 와) · `src/remote_ci_monitor/web/app.js`(`probeShort` · `probeSummary` :1116-1136 만) · `src/remote_ci_monitor/web/i18n.js`(키 더하기만) · `src/remote_ci_monitor/web/style.css`(규칙 더하기만) · `src/remote_ci_monitor/templates/server.toml` · `examples/server.toml`(두 파일이 바이트까지 같게 — `tests/test_toolchain_catalog.py:100-103`) · `rust/rcmw/src/client.rs`(시험 하나 더하기만) · **`tests/test_server_m5n.py`(:318-320 · :496-502 · :556 의 기대값에 키 더하기) · `tests/test_doctor_cli.py`(:987-1005 `TOP_KEYS` 에 둘 더하기) · `tests/test_worker_api.py`(:587-595 · :622-631 목록에 한 줄씩) · `tests/test_conftest_hygiene.py`(:301-312 목록에 한 이름)** · `docs/configuration.md` · `docs/operating.md` · `docs/usage.md` · `docs/usage.ko.md` · `PLAN.md`(API 세 행) · `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/doc_readers.txt` 더하기만 | full — wire · 웹 화면 · 보안(토큰을 브라우저에 심는 라우트, 인증 없는 라우트) |
-| PR3 | `feat/install-script-for-worker-and-client` | `rcm-install.sh`(Python 후보 찾기만 — CLT shim 거르기와 독립 Python 은 PR4) · `install.py`(`bootstrap`) · `core/install.py` · 넘겨받기 · 거절 · 표지 · 자리 밖 잠금 · 심링크 · `current` 원자 교체 · 역할 없는 setup 호출 · **`register_service` · `restart_service` · `remove_service`** · 「됐다」 · Local Network 다시 시작 · `--remove` · **웹 링크: `rcm web` · 서브 · 클라이언트 링크 · M12 의 `exchangeLoginTicket` 본체 · 바꿈 토스트** · PATH 한 줄(모든 역할) · Python 워커 기본 · `RcmService.entry` · 가드 · 사용 문서 · 판 맞춤 시험 · **§5.1 의 PR3 행(잠근 시험)** | PR1 · PR2 머지 · **M9 PR1 머지**(막힘 · 0대 갈래를 M9 판정이 맡는다) · **M12 PR2 머지**(`adoptHashToken` · `exchangeLoginTicket` 자리 — 없으면 조각이 주소창에 남고 채울 함수가 없다) | 2 | — | `examples/install/rcm-install.sh`(새) · `src/remote_ci_monitor/install.py`(새) · `src/remote_ci_monitor/core/install.py`(새) · `tests/test_install_m8.py`(새) · `tests/test_install_script_m8.py`(새) · `tests/test_install_service_m8.py`(새) · `tests/web/login_exchange_m8.test.js`(새) · `tests/test_web_browser_login_m8.py`(새) · `tests/test_guard_install_m8.py`(새) · `tests/test_docs_m8_install_version.py`(새) | `tools/guard_production.py`(설치 실행 규칙 · `DB_OPENING` · `MIGRATING` 에 `web`) · `src/remote_ci_monitor/cli.py`(파서 하나 · `cmd_web_link`) · `src/remote_ci_monitor/follow.py`(`NO_FOLLOW_COMMANDS` 에 `web`) · `src/remote_ci_monitor/core/setup.py`(`RcmService.entry` 필드 하나 — PR5 와 같은 파일, 순서대로) · `src/remote_ci_monitor/setup.py`(`scan_services` 가 그것을 채움 — PR1 다음) · `src/remote_ci_monitor/web/app.js`(M12 PR2 가 만든 `exchangeLoginTicket` 의 본문만) · `src/remote_ci_monitor/web/i18n.js`(`login.used` · `login.switched` · `login.switched_unknown`) · **`tests/test_follow_rules.py`(:196-210 집합에 `web`) · `tests/test_pairing_server.py`(:134-136 문장) · `tests/test_conftest_hygiene.py`(:301-312 목록에 한 이름)** · `README.md` · `README.ko.md` · `docs/usage.md` · `docs/usage.ko.md` · `docs/operating.md` · `docs/commands.md` · `docs/commands.ko.md`(`rcm web` 행 — `tests/test_docs_front_door.py:235-261`) · `CONTRIBUTING.md`(「Releasing」, M5y PR9 와 더하기만) · `PLAN.md`(E5 · E7) · `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/doc_readers.txt` 더하기만 | full — 보안: 받은 파일 설치 · 서비스 등록 · 가드 훅 · 짝짓기 · 브라우저에 토큰 심기 · 웹 화면 |
-| PR4 | `feat/install-asks-admin-once` | sh 의 독립 Python(`PY_BUILD` · `PY_VERSION` · `PY_SHA256_<target>`, sudo 없음) · `AdminSession` · `AdminStep(name, why, actions)`(run · write · check, 동작마다 undo · fallback, 계획 때 「이미 그 상태」, `EXPECT_EMPTY`) · `SAFE_ADMIN_PATH` · 독립 Python 복사본으로 venv · macOS 서브의 방화벽 미리 허용(독립 Python 일 때만) · macOS 방화벽의 계획 때 읽기(PR5 가 다시 쓴다) · linger · `EXTRA_ADMIN_STEPS` 자리 · 한 화면 한 답(관리자 항목이 있으면 기본 아니오) · 받은 명령 다시 검사 · 관리자 단계 → `sudo -k` → 새 세션의 사용자 명령 · `bin_dirs` · 다시 재기 · 워커 한 번 다시 띄우기(§4.5 · §4.6) | PR3 머지 | 3 | — | `tests/test_install_admin_m8.py`(새) · `tests/test_tool_install_m8.py`(새) · `tests/test_install_python_m8.py`(새) | `examples/install/rcm-install.sh` · `src/remote_ci_monitor/install.py` · `src/remote_ci_monitor/core/install.py`(PR3 다음) · `docs/usage.md` · `docs/usage.ko.md` · `docs/operating.md` · `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만 | full — 보안: 관리자 권한 · 메인이 준 명령 실행 |
-| PR5 | `feat/install-sets-up-and-upgrades-the-coordinator` | 코디네이터 역할 설치(M9 판정은 PR3 전에 이미 머지) · 방화벽 단계 · `worker_binaries_dir` · `rcmw`(자리 검사) · 찾은 도구의 버전 프로브(M11) · health 「됐다」 · 메인 로그인 링크(루프백 · SSH 로 설치했으면 LAN 주소와 SSH 쪽 주소) · 메인 다시 실행 = 올리기 · 일지(토큰 이름 먼저 · `binaries` 단계 · 멈춤의 주인은 `by` 이름 · 단계마다 다시 실행) · 스스로 만드는 admin 토큰 · 되돌리기 · 백업 되돌리기 확인 · 올리기 관문(editable) · 실기 스크립트 | PR4 머지 | 4 | — | `tests/test_install_coordinator_m8.py`(새) · `tests/test_install_upgrade_m8.py`(새) · `tests/test_e2e_install_upgrade_m8.py`(새) · `tests/m8_release_fixture.py`(새) · `scripts/acceptance/m8_live.py`(새) | `src/remote_ci_monitor/install.py` · `src/remote_ci_monitor/core/install.py`(PR4 다음) · `src/remote_ci_monitor/setup.py`(`World.worker_binaries_dir`) · `src/remote_ci_monitor/core/setup.py`(`server_toml` 인자 · 주석 블록 함수)(M5y PR6 · M9 PR1 · PR4 와 겹침 — 늦게 머지하는 쪽이 맞춘다) · `docs/configuration.md` · `docs/operating.md`(「Upgrade」) · `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/doc_readers.txt`(wheel 을 짓는 e2e 가 README · LICENSE 를 읽는다) 더하기만 | full — 재시작 · 신호 · DB 헤더 · 보안(바이너리 · admin 토큰 · 방화벽) |
+| PR3 | `feat/install-script-for-worker-and-client` | `rcm-install.sh`(Python 후보 찾기만 — CLT shim 거르기와 독립 Python 은 PR4) · `install.py`(`bootstrap`) · `core/install.py` · 넘겨받기 · 거절 · 표지 · 자리 밖 잠금 · 심링크 · `current` 원자 교체 · 역할 없는 setup 호출 · **`register_service` · `restart_service` · `remove_service`** · 「됐다」 · Local Network 다시 시작 · `--remove` · **웹 링크: `rcm web` · 서브 · 클라이언트 링크 · M12 의 `exchangeLoginTicket` 본체(시험 끼움 자리를 먼저 · 8초 시한 · `makeLoginExchange` — 토스트는 M12, 약속 S)** · PATH 한 줄(모든 역할) · Python 워커 기본 · `RcmService.entry` · 가드 · 사용 문서 · 판 맞춤 시험 · **§5.1 의 PR3 행(잠근 시험)** | PR1 · PR2 머지 · **M9 PR1 머지**(막힘 · 0대 갈래를 M9 판정이 맡는다) · **M12 PR2 머지**(`adoptHashToken` · `exchangeLoginTicket` 자리 — 없으면 조각이 주소창에 남고 채울 함수가 없다) | 2 | — | `examples/install/rcm-install.sh`(새) · `src/remote_ci_monitor/install.py`(새) · `src/remote_ci_monitor/core/install.py`(새) · `tests/test_install_m8.py`(새) · `tests/test_install_script_m8.py`(새) · `tests/test_install_service_m8.py`(새) · `tests/web/login_exchange_m8.test.js`(새) · `tests/test_web_browser_login_m8.py`(새) · `tests/test_guard_install_m8.py`(새) · `tests/test_docs_m8_install_version.py`(새) | `tools/guard_production.py`(설치 실행 규칙 · `DB_OPENING` · `MIGRATING` 에 `web`) · `src/remote_ci_monitor/cli.py`(파서 하나 · `cmd_web_link`) · `src/remote_ci_monitor/follow.py`(`NO_FOLLOW_COMMANDS` 에 `web`) · `src/remote_ci_monitor/core/setup.py`(`RcmService.entry` 필드 하나 — PR5 와 같은 파일, 순서대로) · `src/remote_ci_monitor/setup.py`(`scan_services` 가 그것을 채움 — PR1 다음) · `src/remote_ci_monitor/web/app.js`(M12 PR2 가 만든 `exchangeLoginTicket` 의 본문, `makeLoginExchange` · `LOGIN_EXCHANGE_MS`, `rcm` 객체에 한 이름) · `src/remote_ci_monitor/web/i18n.js`(`login.used` 하나) · **`tests/test_follow_rules.py`(:196-210 집합에 `web`) · `tests/test_pairing_server.py`(:134-136 문장) · `tests/test_conftest_hygiene.py`(:301-312 목록에 한 이름)** · `README.md` · `README.ko.md` · `docs/usage.md` · `docs/usage.ko.md` · `docs/operating.md` · `docs/commands.md` · `docs/commands.ko.md`(`rcm web` 행 — `tests/test_docs_front_door.py:235-261`) · `CONTRIBUTING.md`(「Releasing」, M5y PR9 와 더하기만) · `PLAN.md`(E5 · E7) · `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/doc_readers.txt` 더하기만 | full — 보안: 받은 파일 설치 · 서비스 등록 · 가드 훅 · 짝짓기 · 브라우저에 토큰 심기 · 웹 화면 |
+| PR4 | `feat/install-asks-admin-once` | sh 의 독립 Python(`PY_BUILD` · `PY_VERSION` · `PY_SHA256_<target>`, sudo 없음) · `AdminSession` · `AdminStep(name, why, actions)`(run · write · check, 동작마다 undo · fallback, 계획 때 「이미 그 상태」, `EXPECT_EMPTY`, 6판: `undo_guard` · 되돌림 결과 줄 · 끊겼을 때 되돌림 · 실패한 단계의 종료 코드 · `restore` 원본 한 번 남기기와 표지의 `kept`) · `SAFE_ADMIN_PATH` · 독립 Python 복사본으로 venv · macOS 서브의 방화벽 미리 허용(독립 Python 일 때만) · macOS 방화벽의 계획 때 읽기(PR5 가 다시 쓴다) · linger · `EXTRA_ADMIN_STEPS` 자리 · 한 화면 한 답(관리자 항목이 있으면 기본 아니오) · 받은 명령 다시 검사 · 관리자 단계 → `sudo -k` → 새 세션의 사용자 명령 · `bin_dirs` · 다시 재기 · 워커 한 번 다시 띄우기(§4.5 · §4.6) | PR3 머지 | 3 | — | `tests/test_install_admin_m8.py`(새) · `tests/test_tool_install_m8.py`(새) · `tests/test_install_python_m8.py`(새) | `examples/install/rcm-install.sh` · `src/remote_ci_monitor/install.py` · `src/remote_ci_monitor/core/install.py`(PR3 다음) · `docs/usage.md` · `docs/usage.ko.md` · `docs/operating.md` · `CHANGELOG.md` · `scripts/mutcheck.py` 더하기만 | full — 보안: 관리자 권한 · 메인이 준 명령 실행 |
+| PR5 | `feat/install-sets-up-and-upgrades-the-coordinator` | 코디네이터 역할 설치(M9 판정은 PR3 전에 이미 머지) · 방화벽 단계 · `worker_binaries_dir` · `rcmw`(자리 검사) · 찾은 도구의 버전 프로브(M11) · health 「됐다」 · 메인 로그인 링크(루프백 · SSH 로 설치했으면 LAN 주소와 SSH 쪽 주소) · 메인 다시 실행 = 올리기 · 일지(토큰 이름 먼저 · `binaries` 단계 · 멈춤의 주인은 `by` 이름 · 단계마다 다시 실행 — 늦은 stage 는 서비스가 답한 뒤에 토큰) · 스스로 만드는 admin 토큰 · 되돌리기 · 백업 되돌리기 확인 · 올리기 관문(editable) · 실기 스크립트 | PR4 머지(PR3 을 거쳐 M9 PR1 · M12 PR2 뒤) | 4 | — | `tests/test_install_coordinator_m8.py`(새) · `tests/test_install_upgrade_m8.py`(새) · `tests/test_e2e_install_upgrade_m8.py`(새) · `tests/m8_release_fixture.py`(새) · `scripts/acceptance/m8_live.py`(새) | `src/remote_ci_monitor/install.py` · `src/remote_ci_monitor/core/install.py`(PR4 다음) · `src/remote_ci_monitor/setup.py`(`World.worker_binaries_dir`) · `src/remote_ci_monitor/core/setup.py`(`server_toml` 인자 · 주석 블록 함수)(M5y PR6 · M9 PR1 · PR4 와 겹침 — 늦게 머지하는 쪽이 맞춘다) · `docs/configuration.md` · `docs/operating.md`(「Upgrade」) · `CHANGELOG.md` · `scripts/mutcheck.py` · `tests/doc_readers.txt`(wheel 을 짓는 e2e 가 README · LICENSE 를 읽는다) 더하기만 | full — 재시작 · 신호 · DB 헤더 · 보안(바이너리 · admin 토큰 · 방화벽) |
 
 머지 순서는 PR0, PR1 과 PR2(둘은 서로 아무 순서), **M9 PR1** 과 **M12 PR2**, PR3, PR4, PR5 다. PR3~PR5 는 `install.py` 와 `core/install.py` 를 함께 고치므로 차례로 간다. PR5 는 PR3 을 거쳐 M12 PR2 뒤에 온다(약속 M ③).
 
@@ -1126,8 +1160,8 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 다른 세션과 맞출 것은 아래와 같다. 메인 세션이 묶음 사이에 정한 약속(A~R)을 따른다.
 
 - M9: **M8 PR1 이 먼저다.** M8 PR1 이 `search_servers` · `ServerSearch` · `World.search` 와 `_no_lan_query` 를 만든다. M9 PR1 은 그것을 쓰고 `first_role_proposal` 을 더한다. M8 PR3 은 M9 PR1 뒤에 시작한다. M9 PR3 과 PR6 은 M8 PR3 뒤에 `register_service` 와 `remove_service(label, *, manager, from_inside=…)` 를 부른다(약속 O). M9 는 `disable_service` 를 부르지 않는다. 비대화 실행에서 찾은 코디네이터가 한 대면 M8 의 knock 길로 가고 두 대 이상이면 종료 2 다(약속 R①). M9 의 H18 은 교체 뒤에 방화벽을 켠 Mac 서브에서 「허용」 을 누르는 일이다. 1.0.0 이 독립 Python 으로 설치한 macOS 서브에서는 이 일이 없어지고(§4.7 의 서브 미리 허용, IN162) 그 밖의 서브에는 남는다.
-- M10: M8 PR3 다음에 M10 PR1 이다. M10 PR1 은 `remove_service(label, *, manager, from_inside=True)` 와 `restart_service` 를 부른다. 이 호출은 `bootout` 도 정지도 하지 않는다. M8 PR4 다음에 M10 PR4 다. M10 PR4 는 `EXTRA_ADMIN_STEPS` 에 자기 제공자를 넣고 그 제공자는 약속 N 의 꼴인 `AdminStep` 하나를 낸다(§4.5). IN42 는 M10 이 없을 때만 M8 의 행이다. SSH 가 켜졌을 때의 행은 M10 PR4 가 가진다. M10 은 자기 사람 손 표에 `rcm web` 이름을 적는다(약속 R②).
-- M12: M12 PR2 가 `adoptHashToken(prefix)` 와 `exchangeLoginTicket` 자리를 낸다. `adoptHashToken` 은 값을 그대로 돌려주고 아무것도 쓰지 않는다. 자리는 `boot` 와 `applyHash` 의 `verifyToken` 앞에 있다. **M8 PR3 이 그 자리의 본체를 채우고 PR3 과 PR5 는 M12 PR2 뒤에 머지한다**(약속 M). 두 명세에 걸친 행은 IN128 이다. M8 이 찍은 링크를 M12 의 진짜 코드에 넣어 본다. 그러면 `/api/here` 가 `how: "token"` 으로 답한다.
+- M10: M8 PR3 다음에 M10 PR1 이다. M10 PR1 은 `remove_service(label, *, manager, from_inside=True)` 와 `restart_service` 를 부른다. 이 호출은 `bootout` 도 정지도 하지 않는다. M8 PR4 다음에 M10 PR4 다. M10 PR4 는 `EXTRA_ADMIN_STEPS` 에 자기 제공자를 넣고 그 제공자는 약속 N 의 꼴인 `AdminStep` 하나를 낸다(§4.5). IN42 는 M10 이 없을 때만 M8 의 행이다. SSH 가 켜졌을 때의 행은 M10 PR4 가 가진다. M10 은 자기 사람 손 표에 `rcm web` 이름을 적는다(약속 R②). **6판**: 허락한 관리자 단계가 실패했을 때의 종료 코드는 IN164 의 규칙이다(약속 U ②). M10 의 LV133 이 그 규칙을 인용한다. 관리자 단계 도중의 끊김은 M8 이 되돌린다(약속 U ①, IN163). 「꺼진 것을 확인한 뒤에만 설정을 지운다」 는 M8 이 `AdminRun` 과 `AdminWrite` 에 낸 `undo_guard` 로 적는다(약속 V, IN165). M10 이 이것과 다른 꼴을 청하면 메인 세션이 두 명세를 맞춘다.
+- M12: M12 PR2 가 `adoptHashToken(prefix)` 와 `exchangeLoginTicket` 자리를 낸다. `adoptHashToken` 은 값을 그대로 돌려주고 아무것도 쓰지 않는다. 자리는 `boot` 와 `applyHash` 의 `verifyToken` 앞에 있다. **M8 PR3 이 그 자리의 본체를 채우고 PR3 과 PR5 는 M12 PR2 뒤에 머지한다**(약속 M). 두 명세에 걸친 행은 IN128 이다. M8 이 찍은 링크를 M12 의 진짜 코드에 넣어 본다. 그러면 `/api/here` 가 `how: "token"` 으로 답한다. **6판(약속 S · T)**: 「토큰을 바꿨다」 토스트는 M12 PR2 의 `applyLoginTicket` 하나뿐이다. M8 의 본체는 토큰만 돌려주고 whoami 를 더 부르지 않는다. 본체는 `window.rcmLoginApi` 가 있으면 그것을 먼저 부르고 8초 시한을 둔다. 메인에서 M8 이 주는 `<host>-web` 관리자 토큰은 `paired_host` 를 갖지만 M12 의 `computer_of` 가 admin 을 먼저 None 으로 보낸다.
 - M11: 프로브는 M8 PR5 가 쓴다(약속 G③).
 - M5z: `store.py` 와 `server.py` 에서 고치는 블록이 다르다. 늦게 머지하는 쪽이 맞춘다. M5z 의 기기 목록에는 브라우저 토큰이 보인다(F116).
 - M5y: 3판과 같다. `setup.py` · `doctor.py` · `core/doctor.py` 가 PR6 과 겹친다. `CONTRIBUTING.md` 「Releasing」 은 PR9 와 서로 더하기만 한다.
@@ -1166,21 +1200,25 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 | 템플릿의 도구 목록에 `install_argv` · `version_*` · `bin_dirs` 가 더해진다 | `catalog`, `TEMPLATE`, `EXAMPLE` | `tests/test_toolchain_catalog.py:100-103`(템플릿과 예시가 바이트까지 같다), `:83-97`(주석을 푼 목록이 읽히고 `tool_warnings` 를 통과한다), `tests/test_docs_m5t.py:649-650`(같은 블록) | PR2 | 두 파일을 똑같이 고치고 새 키가 모두 §4.4 의 검사를 통과하면 green 이다. PR2 가 두 파일을 한 커밋에서 고친다 |
 | 핵심 코드는 도구 목록의 도구와 호스트 사실 명령의 이름을 적지 않는다 | `src/` 의 문자열 상수 | `tests/test_toolchain_catalog.py:106-118`, `:121-151` | PR2 · PR3 · PR4 · PR5 | **설계로** green 이다(F114). 4판이 거절 목록에 적었던 `node` 를 뺐다. 설치 프로그램의 py 는 `uname` · `brew` · `apt-get` 을 이름으로 적지 않는다 |
 | `probeShort` · `probeSummary` 가 그리는 프로브 태그 | `probeSummary` | `tests/web/m5n.test.js:240-255`(정확한 문자열) | PR2 | green: 고정물에 `coordinator_match` 가 없어 태그를 그리지 않는다(IN97) |
-| 새 i18n 키(`probe.*`, `login.*`) | `MESSAGES`, `args`, `DECOR`, `HAPSYO` | `tests/web/i18n.test.js:27-33`(영어와 한국어의 키가 같다), `:56-92`(자리표시자가 모두 인자 목록에 있다), `:323-331`(「잡」 이 없다), `:342-354`(화살표가 없다), `:356-367`(합쇼체) | PR2 · PR3 | F115 의 글 규칙을 지키면 green 이다. 이미 있는 자리표시자 이름을 쓰고 `→` 를 쓰지 않는다. 두 언어를 같은 PR 에 넣는다 |
+| 새 i18n 키(`probe.*`, `login.used`) | `MESSAGES`, `args`, `DECOR`, `HAPSYO` | `tests/web/i18n.test.js:27-33`(영어와 한국어의 키가 같다), `:56-92`(자리표시자가 모두 인자 목록에 있다), `:323-331`(「잡」 이 없다), `:342-354`(화살표가 없다), `:356-367`(합쇼체) | PR2 · PR3 | F115 의 글 규칙을 지키면 green 이다. 이미 있는 자리표시자 이름을 쓰고 `→` 를 쓰지 않는다. 두 언어를 같은 PR 에 넣는다 |
 | 새 라우트 `/api/login-tickets`, `/api/login`(익명), `/worker/login-ticket` | `ANON_ACCEPTED`, `WORKER_ROUTES`, `CLIENT_ROUTES`, `plan_api_paths` | `tests/test_pairing_server.py:1535-1574`(익명 쓰기는 정확히 그 표다. PLAN 의 API 표를 읽는다), `tests/test_worker_api.py:587-619`, `:622-645`(목록은 `:622-631`, 시험은 `:634-645`) | PR2 | `:1535-1574` 는 green 이다(`{}` → 403 `ticket_bad`, IN126 (g)). 나머지는 edit 이고 더하기만 한다. `WORKER_ROUTES` 에 `("POST", "/worker/login-ticket")` 를, `CLIENT_ROUTES` 에 `("POST", "/api/login-tickets", {})` 를 더한다. 그러면 지금 있는 인증 규칙이 새 라우트도 덮는다 |
 | 새 Chrome 시험 모듈 | `uses_chrome`, 모듈 목록 | `tests/test_conftest_hygiene.py:296-312` | PR2(`test_web_browser_tool_match_m8.py`), PR3(`test_web_browser_login_m8.py`) | edit: PR 마다 자기 모듈 이름을 정렬된 자리에 더한다(r3b-3, HIGH) |
 | 새 CLI 명령 `rcm web` | `NO_FOLLOW_COMMANDS` | `tests/test_follow_rules.py:196-210` | PR3 | edit: `follow.py:83-85` 와 함께 `"web"` 을 더한다(F118) |
+| `app.js` 의 `rcm` 객체에 `makeLoginExchange` 가 더해진다(6판) | `Object.keys(rcm`, `makeNearbyApi`, `deepEqual(Object.keys` | 정확한 키 집합으로 잠근 곳은 없다. `tests/web/nearby.test.js:47-52` 는 이름이 있는지만 본다 | PR3 | green |
 | 같은 것 | 명령 참조 문서를 훑는 시험 | `tests/test_docs_front_door.py:235-249`(명령마다 옵션을 모두 적은 행이 있다), `:254-261`(없어진 옵션이 남아 있지 않다), `:159`(영어와 한국어가 같은 명령을 적는다) | PR3 | `docs/commands.md` 와 `docs/commands.ko.md` 에 `--config` 를 적은 `rcm web` 행이 들어가면 green 이다. 두 문서는 PR3 이 맡는다 |
 | 같은 것, README | `README_MENTIONS`, `README_MAX_LINES` | `tests/test_release_files.py:366-369`(README 의 「Install」 에 `pipx install git+…` 줄과 `uv tool install` 줄이 남아 있다), `tests/test_docs_front_door.py:48-51`(400 줄 이하. README.md 는 359 줄이고 README.ko.md 는 362 줄이다) | PR3 · 릴리스 | green: 한 줄 설치를 더하고 pipx 줄과 uv 줄은 남긴다. 더하는 줄은 5 줄 이하다 |
 | 가드가 `web` 을 DB 를 여는 명령으로 본다 | `DB_OPENING` | `tests/test_pairing_server.py:134-136`(문장 `DB_OPENING = frozenset({"token"})`) | PR3 | edit: `tools/guard_production.py:171-175` 와 함께 그 문장이 `{"token", "web"}` 이 된다(F117) |
 | `core.RcmService` 에 `entry` 가 더해진다 | `RcmService(` | `tests/test_setup.py:1898` · `:1993` · `:2015` · `:2106` · `:2523` · `:2592`(키워드 인자로 만든다) | PR3 | green: 기본값이 `None` 인 필드 하나가 끝에 붙는다 |
 | conftest 고정물 `_no_lan_query` · 표식 `allow_lan_query` | `_querier_socket`, `discover(`, `search_knocks(` | `tests/` 에서 `_querier_socket` 은 0 건이다. 검색 시험은 `sock_factory` 를 넘긴다(`tests/test_mdns_loopback.py:169`, `tests/test_mdns_servers_on_one_host.py:168` · `:275`, `tests/test_mdns_packets.py:1017`) | PR1 | green |
 | 역할 없는 setup 이 이제 먼저 검색한다 | `cli.main([])`, `bare_rcm` | `tests/test_setup_cli.py:382-388`(실제 `World` 를 쓰고 `y`, `client`, URL 로 답한다) | PR1 | green: 고정물이 검색을 곧바로 「막힘」 으로 만든다. M8 PR1 은 막힘을 기다림 없이 지금의 역할 질문으로 보낸다. M9 PR1 의 다시 찾기에 시계 대역을 대는 것은 M9 의 일이다 |
+| 역할 없는 setup 의 검색이 시험의 `Fake` 세계에서도 돈다(6판) | `go(fake)`, `Fake(answers=` | `tests/test_setup.py:822-833`(`--role` 없이 `go(fake)` 를 부르고 첫 답이 역할 질문의 답이다). `Fake` 는 `World` 의 필드 일부만 준다(`tests/test_setup.py:59-93`) | PR1 | green: `World.search` 의 기본값은 진짜 검색이고 `_no_lan_query` 가 곧바로 「막힘」 으로 만든다. PR1 은 막힘을 기다림 없이 지금의 역할 질문으로 보낸다(F123). 다시 찾기를 더하는 M9 PR1 이 이 시험을 고친다(약속 W 가 M9 PR1 에 둔 행) |
 | 기기 화면에 코디네이터 한 줄이 더해진다(검색으로 찾았을 때만) | `asks to be a`, `type it on the coordinator` | `tests/test_setup_knock.py:502-508`(`--server` 를 줬을 때의 정확한 첫 두 줄), `tests/test_windows_wsl_install.py:628-629` · `:1069`(WSL 고정물의 글) | PR1 | green: 그 줄은 코디네이터를 검색으로 찾았을 때만 나온다. `--server` 를 줬을 때는 나오지 않는다 |
 | `/api/status`, 요약 코드, 이벤트 kind | `schema_version`, `CODES`, `kind` | `tests/test_status_schema.py`, `tests/test_outcome.py:241` · `:249` · `:572-581` | — | green: M8 은 하나도 더하지 않는다 |
 | `server_state` 의 `login_ticket:` · `login_parent:` 행 | `server_state` | `tests/` 에서 0 건이다 | PR2 | green |
 | 문서를 읽는 시험 | `doc_readers.txt` | `tests/conftest.py:384-426` | PR3(`test_docs_m8_install_version.py` 는 `test_docs_*` 다), PR5(wheel 을 짓는 e2e 가 README 와 LICENSE 를 읽는다) | edit: PR5 가 자기 e2e 모듈을 `tests/doc_readers.txt` 에 더한다 |
 | 변이 | `scripts/mutcheck.py` 의 앵커 | `tests/test_mutcheck_anchors.py`(앵커마다 한 번) | PR1~PR5 | 등록부이고 더하기만 한다 |
+
+**잠근 시험은 구현 때 한 번 더 걸러진다(약속 W).** 이 표는 P1 에서 grep 으로 찾은 것이다. 빠진 잠금은 그 PR 의 첫 전체 pytest · node 시험에서 빨갛게 드러난다. 그때는 그 PR 에서 그 시험을 고치고(명세가 정한 새 값으로) §13 에 한 줄 적는다. 잠금을 풀어 초록을 만드는 것(정확 비교를 부분 비교로 바꾸기)은 금지다.
 
 ## 6. 진행 체크리스트
 
@@ -1199,12 +1237,12 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 | 10 | 템플릿 목록: §4.4.1 의 칸을 Mac 한 대 · Linux 한 대에서 재고 잰 칸만 싣는다 | PR2 | 7 | [ ] |
 | 11 | `rcm-install.sh`(Python 찾기) · 임시 폴더 · digest · root · WSL · `bootstrap` · 넘겨받기 · 거절 · 표지 · 자리 밖 잠금 · 심링크 · venv | PR3 | 4 · 9 · M9 PR1 · M12 PR2 | [ ] |
 | 12 | `install.py` 역할 없는 setup 호출 · 서비스 함수 셋(`manager_of`) · `RcmService.entry` · 링크 항목만 지우기 · 60초 확인 · Local Network 다시 시작 · 진단 줄 | PR3 | 11 | [ ] |
-| 13 | `--remove` · `rcm web`(`NO_FOLLOW_COMMANDS`) · 웹 링크(서브 · 클라이언트) · M12 의 `exchangeLoginTicket` 본체 · 바꿈 토스트 · 가드 `DB_OPENING` · `MIGRATING` 에 `web` · PLAN E7 · PATH 한 줄(모든 역할) · 가드 · README 한 줄 자리 · CONTRIBUTING · 판 맞춤 시험 · PLAN E5 · §5.1 의 PR3 시험 고침(`test_follow_rules` · `test_pairing_server` · `test_conftest_hygiene` · 명령 안내 행) | PR3 | 12 | [ ] |
+| 13 | `--remove` · `rcm web`(`NO_FOLLOW_COMMANDS`) · 웹 링크(서브 · 클라이언트) · M12 의 `exchangeLoginTicket` 본체(시험 끼움 자리 · 8초 시한 · `makeLoginExchange` — 토스트는 M12) · 가드 `DB_OPENING` · `MIGRATING` 에 `web` · PLAN E7 · PATH 한 줄(모든 역할) · 가드 · README 한 줄 자리 · CONTRIBUTING · 판 맞춤 시험 · PLAN E5 · §5.1 의 PR3 시험 고침(`test_follow_rules` · `test_pairing_server` · `test_conftest_hygiene` · 명령 안내 행) | PR3 | 12 | [ ] |
 | 14 | 실기: macOS 와 Linux 각 한 대, 헤드 wheel 을 `--wheel` 로(IN26 · IN37) | PR3 | 13 | [ ] |
-| 15 | sh 독립 Python(자식으로 넘김) · 복사본으로 venv · `AdminSession` · 단계 꼴(약속 N: 동작마다 undo · fallback · 계획 때 읽기 · `EXPECT_EMPTY`) · linger · `EXTRA_ADMIN_STEPS` · 한 화면 · 다시 검사 · `sudo -k` 뒤 새 세션 · `bin_dirs` · 다시 재기 · `here_error` 글 · macOS 서브의 방화벽 미리 허용 · 문서 | PR4 | 14 | [ ] |
+| 15 | sh 독립 Python(자식으로 넘김) · 복사본으로 venv · `AdminSession` · 단계 꼴(약속 N: 동작마다 undo · fallback · 계획 때 읽기 · `EXPECT_EMPTY`) · linger · `EXTRA_ADMIN_STEPS` · 한 화면 · 다시 검사 · `sudo -k` 뒤 새 세션 · `bin_dirs` · 다시 재기 · `here_error` 글 · macOS 서브의 방화벽 미리 허용 · 6판: `undo_guard` · 되돌림 결과 줄 · 끊겼을 때 되돌림(IN163) · 실패한 단계의 종료 코드(IN164) · `restore` 원본 한 번 남기기와 `kept`(IN166) · 문서 | PR4 | 14 | [ ] |
 | 16 | 실기: 암호 한 번 · 표를 버린 뒤 사용자 명령의 `sudo -n` 실패(IN108), Python 없는 Mac · Debian 12 | PR4 | 15 | [ ] |
 | 17 | 코디네이터 역할 설치 · 방화벽 단계(계획 때 읽기, undo 없음) · health 확인 · `worker_binaries_dir` · `rcmw` · 버전 프로브(M11) · 메인 링크(루프백 · SSH) · 문서 | PR5 | 16 | [ ] |
-| 18 | 메인 올리기 · 일지(이름 먼저 · `binaries` · `upgrade_tokens`) · 멈춤의 주인은 `by` · 단계마다 다시 실행 · admin 토큰(아니면 멈추지 않음) · 되돌리기 · 백업 확인 · 관문 · `doc_readers.txt` · 문서 | PR5 | 17 | [ ] |
+| 18 | 메인 올리기 · 일지(이름 먼저 · `binaries` · `upgrade_tokens`) · 멈춤의 주인은 `by` · 단계마다 다시 실행(늦은 stage 는 서비스가 답한 뒤 토큰, IN65) · admin 토큰(아니면 멈추지 않음) · 되돌리기 · 백업 확인 · 관문 · `doc_readers.txt` · 문서 | PR5 | 17 | [ ] |
 | 19 | 실기: 도는 잡 · 홀드 · Python 서브 · Rust 서브 따라감 · 방화벽 켠 Mac(IN49 · IN53 · IN54 · IN61 · IN133) | PR5 | 18 | [ ] |
 | 20 | PR 마다: 변이(§7.2)가 들어갔고 같은 PR 의 행으로 빨개진다 | PR1~PR5 | — | [ ] |
 | 21 | PR 마다: 기존 시험의 단언이 약해지지 않았다(뒤집는 결정의 단언만 고친다). §5.1 의 그 PR 행: 「edit」 은 고쳤고 「green」 은 손대지 않고 초록 | PR1~PR5 | — | [ ] |
@@ -1233,8 +1271,8 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 | IN13 | [목록 글 정리] TXT 이름에 ESC · 줄바꿈 · bidi 제어 글자가 있다 | 목록 줄과 기기 화면의 코디네이터 줄에 그 글자들이 없다 | 단위 | PR1 |
 | IN14 | [비회귀] PR1 뒤 `rcm discover`(JSON 키 `name host port ips address version lanes`, 없으면 종료 1), `server = "auto"`, 비TTY `--knock` LAN 모드(기기 화면 두 줄 그대로), `--role … --yes` | 기존 시험(`tests/test_cli_discover.py` · `tests/test_mdns_knock.py` · `tests/test_knock_client.py` · `tests/test_setup.py` · `tests/test_setup_knock.py` · `tests/test_follow_cli.py`)의 단언이 바뀌지 않고 초록이다 | 기존 시험 · 단언 diff | PR1 |
 | IN15 | [Windows 흐름] `World.platform = "win32"`, TTY, 역할 없음, `--knock`, 한 대 | IN1 과 같은 결과다 | 단위 | PR1 |
-| IN16 | [기준값] 로컬 레인이 있는 코디네이터의 `@local` 프로브 값이 `Flutter 3.47.8` 이다 | `GET /worker/spec` 의 그 프로브 `reference` 가 `Flutter 3.47.8` 이다 | 단위 | PR2 |
-| IN17 | [기준값 없음] 로컬 레인이 0 인 코디네이터 | 모든 프로브의 `reference` 가 null 이다 | 단위 | PR2 |
+| IN16 | [기준값] 로컬 레인이 있는 코디네이터의 `@local` 프로브 값이 `Flutter 3.47.8` 이고, 원격 워커 W 가 같은 프로브에 `Flutter 3.41.9` 를 보고한다(6판) | `GET /worker/spec` 의 그 프로브 `reference` 가 `Flutter 3.47.8` 이다(W 의 값이 아니다) | 단위 | PR2 |
+| IN17 | [기준값 없음] 로컬 레인이 0 인 코디네이터이고, 원격 워커 W 가 프로브에 `Flutter 3.41.9` 를 보고한다(6판) | 모든 프로브의 `reference` 가 null 이다(W 의 값이 아니다) | 단위 | PR2 |
 | IN18 | [옛 워커] `reference` 와 `tools[]` 새 키가 든 명세를 옛 doctor 파서와 `rcmw` 가 읽는다 | 둘 다 오류 없이 읽는다(Python `parse_spec`, cargo 시험) | 단위 | PR2 |
 | IN19 | [빠진 도구 · 방법 있음] 이 풀의 프리셋이 `flutter` · `java` 를 요구하고 `[[tools]]` 에 `darwin` 문구와 `install_argv.darwin` 단계가 있다. 이 머신(darwin)에 둘 다 없다 | `to_install` 에 두 항목이 `reason: missing`, 그 문구, `method.steps` 가 설정의 단계로 있다 | 단위 | PR2 |
 | IN20 | [방법 없음] `[[tools]]` 에 없거나 이 OS 의 `install_argv` 가 없는 도구가 빠졌다 | 그 항목의 `install` · `method` 가 null 이다(지어내지 않는다) | 단위 | PR2 |
@@ -1282,7 +1320,7 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 | IN62 | [빠진 것 없음 · 판 비교 못 함] 로컬 레인이 0 인 메인에 붙은 워커, 빠진 도구가 없다 | `nothing missing for the coordinator's presets; versions not compared with the coordinator:` 줄이 프로브 이름과 함께 나오고 `nothing to install` 은 나오지 않는다 | 단위 | PR4 |
 | IN63 | [판 비교 못 함 목록] 적용되는 프로브 셋: `reference` 가 null 인 것 하나, 이 머신에서 `error` 인 것 하나, 값이 둘 다 있는 것 하나 | doctor JSON `versions_unknown` 에 앞의 둘이 `why: no_coordinator_value` · `here_error` 로 있고 셋째는 없다 | 단위 | PR2 |
 | IN64 | [올리기 · 기다리다 죽음] 설치가 큐를 멈추고 도는 잡을 기다리는 중에 `kill -9` 된 뒤 같은 줄을 다시 실행한다 | 다시 실행이 새 토큰 이름을 일지의 `upgrade_tokens` 에 더한 뒤 새 판으로 올리기를 끝내고(멈춤의 `by` 는 첫 실행의 이름이다), 큐가 `paused` 가 아니며 `upgrade.json` 이 없고 `upgrade_tokens` 의 이름이 모두 폐기됐고 종료 0 이다 | 단위(가짜 서버 · 가짜 서비스 관리자) | PR5 |
-| IN65 | [올리기 · 멈춘 뒤 죽음] 서비스를 멈춘 뒤 시작하기 전에 `kill -9` 된 뒤 다시 실행한다 | 서비스가 새 판으로 떠 health 가 새 판을 답하고, 설치가 멈춘 큐가 resume 되며 종료 0 이다 | 단위(가짜 서비스 관리자) | PR5 |
+| IN65 | [올리기 · 멈춘 뒤 죽음] 일지 stage 가 (a) `stopping` (b) `switched` (c) `started` 인 채 `kill -9` 된 뒤 다시 실행한다. 가짜 서버는 서비스가 멈춰 있는 동안 `/api/whoami` 를 포함한 모든 요청을 연결 거절로 받는다(6판) | 셋 다 서비스가 시작되기 전에는 `rcm token add` 호출이 0 이다. 서비스가 새 판으로 떠 health 가 새 판을 답한 뒤 그때의 `current` 빌드(`versions/<to>`)로 `rcm token add` 가 한 번 불리고 그 이름이 그보다 먼저 `upgrade_tokens` 에 있다. 첫 실행이 건 멈춤(`by` 가 일지의 이름)이 resume 되고, `upgrade_tokens` 의 이름이 모두 폐기되며, `upgrade.json` 이 없고 종료 0 이다 | 단위(가짜 서버 · 가짜 서비스 관리자) | PR5 |
 | IN66 | [「됐다」 · 코디네이터] 코디네이터 역할 설치, 서비스가 떴지만 `/api/health` 가 60 초 동안 이 판으로 답하지 않는다 | 종료 1 과 코디네이터 진단 줄이다. 이 판으로 답하는 경우에만 종료 0 이다 | 단위(주입 시계 · 가짜 health) | PR5 |
 | IN67 | [릴리스 뒤 한 줄] 릴리스 뒤 빈 새 기기에서 README 의 한 줄을 그대로 실행한다 | wheel 이 API `digest` 로 검사됐다는 줄이 나오고 서비스가 로드되며 `rcm machines` 에 그 레인이 보인다 (live) | 실기(macOS 한 대 · Linux 한 대) | 릴리스 |
 | IN68 | [가드 · 읽기] 운영 설치가 있는 머신에서 `cat`, `sh -n`, `shellcheck`, `git diff` 로 `examples/install/rcm-install.sh` 를 읽는다 | 가드 훅이 넷 다 통과시킨다 | 단위 | PR3 |
@@ -1369,13 +1407,18 @@ PR 하나만 머지된 상태에서 바뀌는 것은 아래와 같다.
 | IN153 | [이미 그 상태면 동작이 없다 · 약속 N (다)] 공급자가 낸 `AdminWrite(경로, …, undo="remove")` 의 경로가 계획 때 이미 있다 · `undo="restore"` 의 경로가 없다 | 두 단계 모두 계획에 들지 않고 화면 · 요약에 `not done: <단계> — <경로> already exists` · `… nothing to restore at <경로>` 가 있으며, 그 경로에 대한 sudo 호출이 0 이고 파일 바이트가 그대로다 | 단위(가짜 sudo · 임시 루트) | PR4 |
 | IN154 | [링크인 서비스 항목은 링크만 지움] 사용자 자리의 `<label>.plist` · `<label>.service` 가 dotfiles 폴더를 가리키는 심링크이고 `remove_service(label, manager=…)` 를 부른다(안 · 밖 둘 다) | 서비스 자리에 그 링크가 없고, dotfiles 의 대상 파일이 있고 바이트가 같다 | 단위(임시 HOME · 가짜 서비스 관리자) | PR3 |
 | IN155 | [브라우저 토큰은 부모와 함께 죽는다] 워커 토큰으로 청한 표를 교환해 `<워커>-web` 을 얻은 뒤 (a) 워커 토큰을 revoke 한다 (b) 워커 토큰 행이 없는 DB 를 쓴다 (c) 코디네이터의 admin 브라우저 토큰(부모 없음) | (a) · (b) `<워커>-web` 으로 부른 `/api/whoami` 가 401 이고 그 행의 `revoked_at` 은 손대지 않았다(부모 확인만으로 막힌다) (c) 200 그대로다 | 단위(시험 서버) | PR2 |
-| IN156 | [이미 토큰이 있는 브라우저 · 약속 M ④] 저장된 토큰이 `alice`(client)인 페이지가 (a) 좋은 링크 (b) 쓴 링크를 연다 (c) 저장된 토큰이 이미 폐기된 채 좋은 링크를 연다 | (a) `rcm.token` 이 새 토큰이고 토스트에 `alice` 와 `<워커>-web` 이 둘 다 보인다 (b) `rcm.token` 이 `alice` 그대로이고 토큰 칸에 `login.used` 문장이 있다 (c) `rcm.token` 이 새 토큰이고 토스트가 없다 | node 단위(가짜 fetch) · 브라우저(CDP) | PR3 |
+| IN156 | [이미 토큰이 있는 브라우저 · 약속 M ④ · 약속 S] (a) 저장된 `alice`(client)를 확인한 뒤 열린 페이지의 해시를 좋은 링크로 바꾼다 (b) 같은 페이지가 쓴 링크를 연다 (c) 저장된 토큰이 이미 폐기된 채 좋은 링크를 연다 (d) `window.rcmLoginApi` 를 심은 페이지가 좋은 링크를 연다 | (a) `rcm.token` 이 새 토큰이고 `#toast` 의 글이 바뀐 횟수(MutationObserver)가 정확히 1 이며 그 글에 `alice` 와 `<워커>-web` 이 있다 — 그 토스트는 M12 의 것이다 (b) `rcm.token` 이 `alice` 그대로이고 토큰 칸에 `login.used` 글이 있다 (c) `rcm.token` 이 새 토큰이고 토스트가 없다 (d) `/api/login` 요청이 0 이고 심은 `exchange` 가 한 번 불린다 | 브라우저(CDP). (b)~(d) 는 node 단위(가짜 fetch)로도 | PR3 |
 | IN157 | [열린 페이지에 링크가 옴] 페이지를 연 채로 주소창의 해시만 `rcm web` 이 찍은 링크로 바꾼다 | 새로 고침 없이 `applyHash` 길에서 교환이 한 번 일어나고 `rcm.token` 이 교환한 토큰이며 `location.href` 에 `lt-` 가 0 이다 | 브라우저(CDP) | PR3 |
 | IN158 | [화면 없는 메인 · SSH] 코디네이터 첫 설치, `SSH_CONNECTION="<둘째 시험 주소> 52000 <이 컴퓨터 주소> 22"`, bind `0.0.0.0` · 대조: 그 주소가 이 컴퓨터의 것이 아님 | 링크가 `http://<이 컴퓨터 주소>:<port>/#/token/lt-…` 이고 표의 `from` 이 `["local", "<둘째 시험 주소>"]` 이며 둘째 주소에서 교환이 200 이다. 대조: 루프백 링크와 `this link opens only on this computer` 줄 | 단위(주입한 `SSH_CONNECTION` · 주소 판정 · 교환의 출발 주소) | PR5 |
 | IN159 | [올리기 · 멈춤 요청과 일지 사이에서 죽음] 일지 stage 가 `paused` 이고 (a) 서버가 그 일지의 이름으로 멈춰 있다 (b) 멈춰 있지 않다 (c) 운영자 이름으로 멈춰 있다 — 다시 실행한다 | (a) 다시 멈추지 않고 끝에 resume 한다 (b) 새 이름으로 멈추고 끝에 resume 한다 (c) 끝난 뒤에도 `paused` 이고 `by` 가 운영자다. 셋 다 종료 0 이고 `upgrade.json` 이 없다 | 단위(가짜 서버 · 가짜 서비스 관리자) | PR5 |
 | IN160 | [올리기 · 앞 단계에서 죽음] 일지 stage 가 `token` · `binaries` 이고 다시 실행한다 | 옛 이름을 revoke 하고(없으면 끝난 것) 새 이름을 일지에 먼저 더한 뒤 만들며, `/pause` 는 `paused` 단계에서 한 번만 가고, `binaries` 면 이미 둔 `rcmw` 의 받기 요청이 0 이며 종료 0 이다 | 단위(가짜 서버 · 가짜 릴리스) | PR5 |
-| IN162 | [서브의 방화벽 미리 허용 · macOS] 워커 역할 설치, (a) darwin, 가짜 `--getglobalstate` 가 `State = 1`, 서비스 python 의 실제 경로가 `<root>/python/…` 안 (b) `State = 0` (c) `State = 1` 인데 실제 경로가 `/opt/homebrew/…` (d) Linux, `etc/ufw/ufw.conf` 에 `ENABLED=yes` | (a) 한 화면에 `allow incoming connections for rcm's own python` 줄과 두 argv 가 있고, 관리자 단계에 그 실제 경로로 `--add` · `--unblockapp` 가 undo 없이 있다 (b) 그 단계가 없다 (c) 그 단계가 없고 요약에 `firewall not pre-allowed: the service python is shared` 줄이 있다 (d) 방화벽 단계가 없고 `ufw` · `firewall-cmd` 호출이 0 이다 | 단위(가짜 sudo · 가짜 PATH) | PR4 |
 | IN161 | [여기서 못 잰 프로브의 글] 적용되는 프로브가 이 서브에서 `error`(값 `exit 72`), 하나는 옛 서버(`reference` 키 없음), 하나는 기준값 null | 설치 요약의 `versions not compared with the coordinator:` 아래 세 줄이 `could not measure it here (error: exit 72)` · `the coordinator is older and sends no value` · `the coordinator has no value` 를 담고 `nothing to install` 은 없다 | 단위 | PR4 |
+| IN162 | [서브의 방화벽 미리 허용 · macOS] 워커 역할 설치, (a) darwin, 가짜 `--getglobalstate` 가 `State = 1`, 서비스 python 의 실제 경로가 `<root>/python/…` 안 (b) `State = 0` (c) `State = 1` 인데 실제 경로가 `/opt/homebrew/…` (d) Linux, `etc/ufw/ufw.conf` 에 `ENABLED=yes` | (a) 한 화면에 `allow incoming connections for rcm's own python` 줄과 두 argv 가 있고, 관리자 단계에 그 실제 경로로 `--add` · `--unblockapp` 가 undo 없이 있다 (b) 그 단계가 없다 (c) 그 단계가 없고 요약에 `firewall not pre-allowed: the service python is shared` 줄이 있다 (d) 방화벽 단계가 없고 `ufw` · `firewall-cmd` 호출이 0 이다 | 단위(가짜 sudo · 가짜 PATH) | PR4 |
+| IN163 | [관리자 단계 도중에 끊김 · 약속 U ①] 관리자 단계 S1 = [쓰기 W(undo `remove`), 실행 R(undo U), 실행 R2], 그 뒤의 단계 S2, 사용자 도구 하나. (a) R2 가 도는 동안 SIGINT (b) 같은 자리에서 SIGTERM (c) 같은 자리에서 SIGHUP (d) R 이 끝난 뒤 R2 전에 SIGINT. 신호는 가짜 실행기가 동작 안에서 신호 표시를 세우는 대역으로 넣고 R2 는 종료 130 으로 끝난다 | (a)~(c) 가짜 sudo 기록이 `install -m …` · R · R2 · U · `rm -f <W 의 경로>` · `sudo -k` 의 차례이고 (d) 는 R2 호출 0 에 나머지 차례가 같다. 넷 다 S2 · 사용자 도구 · 서비스 등록의 호출이 0 이고 요약에 `interrupted during S1` 줄이 있으며 종료 코드가 (a) 130 (b) 143 (c) 129 (d) 130 이다 | 단위(가짜 sudo · 주입한 신호) | PR4 |
+| IN164 | [허락한 관리자 단계의 실패와 종료 코드 · 약속 U ②] 워커 역할, 답 `y`, `EXTRA_ADMIN_STEPS` 의 단계 X 의 둘째 동작이 실패하고 첫째 동작의 되돌림도 실패한다(가짜). 워커는 60 초 안에 등록된다. 대조: 워커가 60 초 안에 등록되지 않는다 | 종료 0 이고 요약에 `not done (failed): X — <둘째 동작>` 줄과 `undo failed: … — left for you to remove: …` 줄이 있다. 대조는 종료 1 이다 | 단위(가짜 sudo · 가짜 서버) | PR4 |
+| IN165 | [되돌림의 결과 · 약속 N 의 뜻 · 약속 V] 단계 = [쓰기 W(undo `remove`), 실행 A(undo UA), 실행 B(undo UB), 쓰기 G(undo `remove`, `undo_guard` = 검사 K), 실행 C(undo UC), 검사 F(맞지 않음)]. 가짜: 되돌릴 때 W 의 파일은 이미 없고 UB 는 늘 실패한다. 변형: (a) UC 성공 · K 맞음 (b) UC 성공 · K 맞지 않음 (c) UC 실패 | 셋 다 되돌림 차례가 UC · (G 의 되돌림 또는 건너뜀) · UB · UA · `rm -f <W 의 경로>` 이고, UB 가 실패해도 UA 와 `rm -f` 가 불리며, W 의 되돌림은 `undone:` 이고 UB 는 `undo failed: … left for you to remove:` 다. G 의 되돌림은 (a) 불린다 (b) 0 번이고 `undo skipped: … did not pass` 와 `left in place: <G 의 경로>` 가 있다 (c) K 도 G 의 되돌림도 0 번이고 `undo skipped: … an undo before it failed` 가 있다 | 단위(가짜 sudo · 임시 루트) | PR4 |
+| IN166 | [`restore` 의 원래 파일을 한 번 남긴다 · 약속 U ③] 계획 때 경로 P 가 있는 `AdminWrite(P, …, undo="restore")` 단계가 (a) 성공한다 (b) 두 번째 설치에서 다시 성공한다(P 는 첫 설치가 쓴 내용) (c) 그 단계의 뒤 동작이 실패한다 (d) `install` 이 실패한다. 그 뒤 (e) `--remove` | (a) `<P 의 폴더>/.<P 의 이름>.rcm-install-before` 가 P 의 처음 바이트로 있고 `.rcm-install-undo` 는 없으며 표지의 `kept` 에 그 경로가 있고 요약에 `your original P is kept at …` 가 있다 (b) `.rcm-install-before` 의 바이트가 (a) 그대로다 (c) P 가 처음 바이트로 돌아가고 사본이 하나도 남지 않는다 (d) P 가 처음 바이트이고 사본이 남지 않는다 (e) sudo 호출이 0 이고 `.rcm-install-before` 가 그대로이며 `… — rcm did not put it back` 줄이 있다 | 단위(가짜 sudo · 임시 루트) | PR4 |
+| IN167 | [교환의 시한 · 약속 S (나)] `makeLoginExchange` 에 끝나지 않는 가짜 fetch 와 가짜 시계를 넣고 좋은 값을 바꾼다 | 가짜 시계에 걸린 타이머가 8000 ms 하나이고, 그것을 돌리기 전에는 Promise 가 끝나지 않았으며, 돌리면 `null` 로 끝나고 fetch 에 넘긴 `signal` 이 aborted 이며, 실패 갈래(토큰 칸 · `login.used`)가 한 번 불리고 `rcm.token` 은 그대로다 | node 단위(가짜 fetch · 가짜 시계) | PR3 |
 
 Excluded (rare): 설치 중 디스크가 가득 차는 동시에 코디네이터가 재시작 · ① · reports searched(`git log --grep=디스크가 가득` 2 hits: 66359f8e 키 쓰기 · f0f471b6 outbox. 둘 다 설치와 재시작이 겹친 경우가 아니다)
 
@@ -1437,7 +1480,8 @@ Live lane (P5): 표시한 행이 없다. 설치 프로그램, 승격, 로그인 
 | PR3 | `m8-blocked-becomes-main` | setup 이 막힘으로 끝난 뒤 설치 프로그램이 코디네이터 역할로 setup 을 다시 돌린다 | IN81 |
 | PR3 | `m8-ticket-kept-as-token` | `exchangeLoginTicket` 의 본체를 M12 의 빈 구현(늘 `null`)으로 둔다 | IN128 |
 | PR3 | `m8-exchange-failure-drops-token` | 교환이 거절되면 저장된 `rcm.token` 을 지운다 | IN156 |
-| PR3 | `m8-exchange-silent-switch` | 토큰이 바뀌었다고 알리는 토스트를 뺀다 | IN156 |
+| PR3 | `m8-exchange-ignores-test-hook` | `window.rcmLoginApi` 갈래를 뺀다(늘 `/api/login` 을 부른다) | IN156 |
+| PR3 | `m8-exchange-no-deadline` | 시한 타이머를 뺀다 | IN167 |
 | PR3 | `m8-remove-service-follows-link` | 서비스 항목 대신 그 항목의 `realpath` 를 지운다 | IN154 |
 | PR3 | `m8-path-line-skips-worker` | PATH 줄을 클라이언트와 코디네이터 역할에만 쓴다 | IN131 |
 | PR3 | `m8-install-lock-inside-root` | 잠금 파일을 `<root>/rcm-install.lock` 에 둔다 | IN118 · IN34 |
@@ -1491,6 +1535,11 @@ Live lane (P5): 표시한 행이 없다. 설치 프로그램, 승격, 로그인 
 | PR4 | `m8-sub-firewall-always` | 서브의 방화벽 상태 읽기를 뺀다(단계를 늘 계획한다) | IN162 |
 | PR4 | `m8-sub-opens-linux-port` | Linux 서브가 코디네이터의 `ufw` / `firewalld` 단계를 받는다 | IN162 |
 | PR4 | `m8-install-hides-here-error` | `here_error` 프로브를 요약의 「not compared」 줄에서 뺀다 | IN161 |
+| PR4 | `m8-admin-interrupt-skips-undo` | 신호를 받으면 되돌림 없이 `sudo -k` 하고 끝낸다 | IN163 |
+| PR4 | `m8-failed-admin-step-counts` | 허락한 관리자 단계가 실패하면 종료 1 로 끝낸다 | IN164 |
+| PR4 | `m8-undo-stops-at-first-failure` | 되돌림 하나가 실패하면 남은 되돌림을 멈춘다 | IN165 |
+| PR4 | `m8-undo-guard-ignored` | `undo_guard` 를 무시한다(늘 되돌린다) | IN165 |
+| PR4 | `m8-restore-copy-removed-on-success` | 단계가 성공하면 사본을 지운다(5판의 규칙) | IN166 |
 | PR5 | `m8-rcmw-placed-without-sum` | SHA256SUMS 줄과 견주지 않는다 | IN48 |
 | PR5 | `m8-install-coordinator-done-without-health` | 코디네이터의 「됐다」 를 서비스가 로드된 것으로 본다 | IN66 |
 | PR5 | `m8-upgrade-stops-with-a-running-job` | 기다리는 반복을 뺀다 | IN53 |
@@ -1517,10 +1566,13 @@ Live lane (P5): 표시한 행이 없다. 설치 프로그램, 승격, 로그인 
 | PR5 | `m8-upgrade-skips-binaries` | `binaries` 단계를 건너뛴다 | IN123 |
 | PR5 | `m8-firewall-step-always` | 방화벽 상태 검사를 뺀다 | IN132 |
 | PR5 | `m8-main-link-prints-token` | 코디네이터의 링크가 토큰을 싣는다 | IN125 |
+| PR5 | `m8-late-rerun-makes-token-first` | 늦은 stage 의 다시 실행도 맨 앞에서 옛 이름을 폐기하고 2~3 단계(옛 빌드로 토큰 · whoami)를 한다 | IN65 |
 
 2판에서 뺀 변이는 둘이다. `m8-pick-takes-the-only-row` 는 그 변이가 이제 설계 자체여서 뺐고 `m8-pick-asks-with-one` 과 `m8-pick-takes-first-of-many` 가 대신한다. `m8-install-runs-the-hint` 는 `m8-tools-invent-a-method` 가 대신한다. 새 변이는 방법이 없을 때 텍스트를 실행한다.
 
 5판에서 바뀐 변이는 셋이다. `m8-ticket-kept-as-token` 은 이제 「M12 의 빈 구현을 그대로 둔다」 는 뜻이다(약속 M). `m8-upgrade-pauses-without-admin` 은 새 행 IN152 가 잡는다. IN56 에는 admin 이 아니라는 답이 나오는 경우가 없었다(r3b-8). `m8-upgrade-rerun-forgets-its-pause` 는 `by` 로 주인을 가리는 규칙을 따른다. 5판에서 더한 변이는 스물셋이고 변이는 101 개에서 124 개가 됐다. 더한 변이는 5판의 행 IN94 · IN126 · IN127 · IN128 · IN131 · IN132 · IN134 · IN150~IN162 가 잡는다.
+
+6판에서 뺀 변이는 하나다. `m8-exchange-silent-switch` 는 토스트가 M12 의 것이 되어 뺐다(약속 S, r4b-1). 6판에서 더한 변이는 여덟이고 변이는 124 개에서 131 개가 됐다. 더한 변이는 IN65 · IN156 · IN163 ~ IN167 이 잡는다. `m8-reference-from-any-machine` 은 IN16 · IN17 의 준비에 다른 값을 보고하는 원격 워커가 들어가 빨개진다(r4b-4).
 
 4판에서 뺀 변이는 둘이다. `m8-blocked-search-gives-up-at-once` 는 다시 찾기가 M9 의 규칙이 되어 뺐고 M9 PR1 의 변이가 맡는다. `m8-python-takes-an-old-package` 는 패키지를 쓰지 않게 되어 뺐고 `m8-python-accepts-old-system` 이 대신한다. 이름을 바꾼 변이도 둘이다. `m8-python-pkg-skips-digest` 는 `m8-python-standalone-skips-digest` 가 됐고 `m8-match-null-is-true` 는 `m8-match-uncompared-is-same` 이 됐다. 옮긴 것은 `m8-blocked-becomes-main` 이다. IN81 이 PR3 의 행이 되어 PR5 에서 PR3 으로 옮겼다. `m8-upgrade-allows-editable` 은 PR5 의 IN124 가 잡는다(r2a-9).
 
@@ -1530,6 +1582,7 @@ Live lane (P5): 표시한 행이 없다. 설치 프로그램, 승격, 로그인 
 - 실제 LAN 에는 묻지 않는다. autouse 고정물 `_no_lan_query` 가 막는다(IN148). 가짜 응답기와 `advertise = false` 인 시험 서버를 쓰고 포트는 8790~8899 다.
 - 실제 서비스 등록은 절대 하지 않는다. 가짜 서비스 관리자와 임시 `HOME` 을 쓰고 서비스 스캔을 주입한다. 가짜 서비스 관리자는 `KeepAlive` 와 `Restart=` 를 흉내 낸다. 그래서 IN135 와 IN138 이 다시 띄우는지를 볼 수 있다. `setup.scan_homes` 에는 덫을 둔다. 불리면 시험이 실패한다(F53).
 - **실제 `sudo`, `installer`, `brew`, `apt-get` / `dnf` / `pacman` / `zypper`, `ufw`, `firewall-cmd`, `socketfilterfw`, `loginctl`, `launchctl`, `systemctl` 은 절대 부르지 않는다.** sh 행은 가짜 `PATH` 의 맨 앞에 가짜를 둔다. py 행은 `AdminSession` 과 도구 실행기에 실행기를 주입한다. 설치 시험 모듈은 `/usr/bin/sudo` 를 찾아 쓰게 되는 시험을 실패시킨다. 가짜 sudo 는 `-v` 와 `-k` 사이에서만, 그리고 `-v` 를 부른 세션에만 표가 있다고 답한다(IN112).
+- **(6판)** 관리자 단계 도중의 신호(IN163)는 실제 신호를 보내지 않는다. 가짜 실행기가 동작 안에서 신호 표시를 세우는 대역을 넣는다. 신호 처리기가 하는 일이 그 표시를 세우는 것뿐이기 때문이다. 처리기가 관리자 단계 동안 달려 있고 끝나면 원래대로 돌아가는지는 `signal.getsignal` 로 본다.
 - sh 행은 임시 `HOME` 과 가짜 `PATH`(`id`, `uname`, `ldd`, `curl`, `mktemp`, `sudo`, `python3` shim) 아래에서 `sh` 로 스크립트를 돌리고 네트워크는 쓰지 않는다. 독립 Python 의 고정물은 작은 tar 다. 그 안의 `bin/python3` 는 시험 자신의 인터프리터를 exec 하는 스크립트다. IN83 에는 가짜 tty 를 쓴다.
 - 로그인 행은 시험 서버 자신의 DB 를 쓴다. 「다른 주소」 의 경우(IN126 · IN158)는 둘째 인터페이스를 bind 하지 않고 **요청의 출발 주소를 주입한다.** 주입하는 곳은 핸들러에서 서버가 연결의 주소를 읽는 곳이다. macOS 에는 기본으로 `127.0.0.2` 가 없고 `rcm/ci` 는 macOS 에서 돌기 때문이다. 실제 길(다른 컴퓨터의 브라우저)은 실기 IN26 이 본다.
 - 방화벽 상태를 계획할 때 읽는 행(IN132)에서는 `/etc/ufw/ufw.conf` 를 주입한 루트 폴더 아래에서 읽는다. `socketfilterfw` 와 `firewall-cmd` 는 가짜 `PATH` 에 둔 가짜다.
@@ -1590,6 +1643,9 @@ Live lane (P5): 표시한 행이 없다. 설치 프로그램, 승격, 로그인 
 | 끊은 뒤 남은 launchd 잡이 다시 설치를 막는다 | `bootstrap` 앞에 `bootout` 한다(IN137) |
 | 코디네이터의 방화벽이 서브를 막는다 | 방화벽이 켜져 있으면 관리자 단계로 연다(IN132). macOS 의 창은 `—` 다(IN133, H9) |
 | (5판) 서브의 python 을 미리 허용하면 다른 프로그램이 연결을 받을 수 있게 된다 | 설치 프로그램 자신의 독립 인터프리터만 허용한다. 그 인터프리터는 PATH 에 없고 rcm 의 venv 만 돌린다. 방화벽이 켜져 있을 때만 하고 한 화면에 보인다. Linux 에서는 절대 하지 않는다(IN162) |
+| (6판) 관리자 단계 도중에 끊기면 반쯤 된 상태가 남는다 | 지금 단계의 성공한 동작을 거꾸로 되돌린 뒤 `sudo -k` 한다(IN163). SIGHUP 뒤에는 `sudo -n` 되돌림이 실패할 수 있다. 그 이름을 「사람이 지울 것」 으로 설치 로그에 적는다(`—`, §3.2) |
+| (6판) 되돌림이 사람의 원래 파일을 잃거나, 남긴 사본이 설정으로 읽힌다 | 처음 원본을 점 이름으로 한 번 남기고 덮어쓰지 않는다. 점 이름은 `Include …/*` 에 맞지 않는다(F124, IN166). 되돌림에 조건이 필요한 곳은 `undo_guard` 로 건너뛰고 이름을 찍는다(IN165) |
+| (6판) 교환이 끝나지 않아 첫 렌더가 멈춘다 | 8초 시한(IN167) |
 | 올리기 중에 만든 admin 토큰을 잃는다 | 그 이름을 `token add` 전에 일지에 적는다. 다시 실행하면 맨 먼저 폐기한다(IN103) |
 | 도는 잡이 있는 코디네이터를 지운다 | 거절한다(IN149) |
 | 코디네이터를 올린 뒤의 Rust 서브 | 공개하지 않은 target 에서는 지금처럼 종료 2 다(F34). 새 서브는 Python 이다(IN143). ⛔ J |
@@ -1610,12 +1666,12 @@ M8 PR5 가 머지되기 전에 M11 이 이것을 필요로 하면 M11 은 「프
 
 ## 11. 결정 표
 
-「오너 확인」 칸의 「확정 2026-12-03」 은 오너가 정한 결정이다. 괄호 안에는 오너의 말을 글자 그대로 적었다. 결정 페이지에서 고른 것, 메모, 「진행해」 가 그 말이다. 「진행해 — 표 …」 는 오너가 「진행해」 로 승인한 값의 표에서 그 칸을 옮긴 것이다. 「추천」은 이 계획이 권하는 값이며 오너가 정한 것이 아니다. ⛔ 는 565 하나다. 메인 세션이 오너에게 물은 약속 J 의 답을 기다린다. 「요청과 다름」 칸의 「뒤집음」은 앞선 결정을 뒤집는다는 표시이고 「좁힘」은 요구를 좁힌다는 표시다.
+「오너 확인」 칸의 「확정 2026-12-03」 은 오너가 정한 결정이다. 괄호 안에는 오너의 말을 글자 그대로 적었다. 결정 페이지에서 고른 것, 메모, 「진행해」 가 그 말이다. 「진행해 — 표 …」 는 오너가 「진행해」 로 승인한 값의 표에서 그 칸을 옮긴 것이다. 「추천」은 이 계획이 권하는 값이며 오너가 정한 것이 아니다. ⛔ 는 둘이다. 565 는 메인 세션이 오너에게 물은 약속 J 의 답을 기다린다. 551 은 6판에서 올렸다. 요구 1 을 좁히므로 한 줄 질문으로 묻는다(§11.1, 약속 X ②). 「요청과 다름」 칸의 「뒤집음」은 앞선 결정을 뒤집는다는 표시이고 「좁힘」은 요구를 좁힌다는 표시다.
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
 | 550 | 설치의 층 | 태그에 고정한 `examples/install/rcm-install.sh` + `python -m remote_ci_monitor.install`(받은 wheel 위에서 먼저 도는 `bootstrap` 포함). `rcm setup` 은 등록하지 않고 설치 층이 등록한다(M5y 475 와 같은 모양). 결정 241 을 한 줄 설치 길에서 뒤집음. 버린 안: setup 이 등록, 새 `rcm install` 명령 | 추천 | 뒤집음: 241(설치 길에서만) |
-| 551 | 받는 것 · 받는 길 | 스크립트 자기 태그의 wheel 을 curl 로 `mktemp -d` 폴더에 받고 GitHub API `digest` 로 검사. https 만, 자산 이름과 주소 앞부분이 정확해야 한다. 받는 길은 터미널 한 줄 하나. 버린 안: 코디네이터의 `/client/` wheel, `pip install git+…`, `SHA256SUMS`, urllib, **더블클릭 `.command` · `.pkg` · `.sh`(서명 없는 파일은 macOS 가 「그래도 열기」 두 단계를 더 시킨다 — 받은 파일의 격리 표지 `docs/configuration.md:1701-1702`; Linux 파일 관리자는 `.sh` 를 실행하지 않는다)** | 추천 | — |
+| 551 | 받는 것 · 받는 길 | 스크립트 자기 태그의 wheel 을 curl 로 `mktemp -d` 폴더에 받고 GitHub API `digest` 로 검사. https 만, 자산 이름과 주소 앞부분이 정확해야 한다. 받는 길은 터미널 한 줄 하나. 버린 안: 코디네이터의 `/client/` wheel, `pip install git+…`, `SHA256SUMS`, urllib, **더블클릭 `.command` · `.pkg` · `.sh`(서명 없는 파일은 macOS 가 「그래도 열기」 두 단계를 더 시킨다 — 받은 파일의 격리 표지 `docs/configuration.md:1701-1702`; Linux 파일 관리자는 `.sh` 를 실행하지 않는다)** | **⛔** 추천 「예」(§11.1 의 한 줄 질문 — 약속 X ②, r4b-3) | **좁힘**: 요구 1 「다운로드받아서 실행」 — 받는 길은 터미널 한 줄 하나이고 내려받아 여는 파일은 없다 |
 | 552 | Python | 3.11.4 이상 + scrypt + venv + ensurepip 이 없으면(macOS 의 `/usr/bin/python3` 는 후보가 아니다 — CLT shim 이거나 3.9.6) **설치가 독립 Python(python-build-standalone 의 install_only, 이 컴퓨터의 target)을 임시 폴더에 받아 릴리스가 스크립트에 찍은 sha256 으로 검사하고 쓴다 — 관리자 암호 없음.** 거절 검사를 통과한 뒤에만 설치 자리 `python/` 로 옮긴다. 독립 빌드가 없는 CPU · libc(musl, 32비트)만 그 target 을 말하고 멈춘다. 버린 안: python.org pkg · 배포판 패키지를 관리자 권한으로(3판 — 암호가 sh 에서 짝짓기 전에 나와 기다림 뒤 다시 묻게 되고, 거절 전에 시스템을 바꾸고, Debian 12 · Ubuntu 22.04 에는 공식 3.11.4 이상이 없다), brew(사람마다 다르다) | 추천 (오너 M8-1 (b) 「Python 설치까지 스스로 한다」 안에서 방법만 바꿈. 2판 Q1 (c) 는 「Python 만 독립 빌드, linger 등은 사람 손」 이었고 오너가 (b) 를 골랐다 — 4판은 (b) 의 「암호 한 번 · 스스로」 를 그대로 두고 Python 에서 암호를 뺀다. 받는 것이 하나 는다(2판 Q1 (c) 의 비용) — 메인 세션이 결정 페이지에 올릴지 정한다) | — |
 | 553 | 설치 자리 · PATH | `~/.local/share/rcm-install/`(심링크면 종료 2): 표지(맨 먼저) · `versions/<판>/venv` + `.rcm-install-ok` · `python/`(독립 Python 의 사본 — venv 는 이 사본이 만든다) · `current`(원자적 이름 바꾸기) · `adopted-services/`. **잠금은 자리 밖 `~/.local/share/rcm-install.lock`**. 지우기는 자리 안의 실제 경로만. `~/.local/bin/rcm` 은 없거나 이 자리를 가리킬 때만. **모든 역할(5판: 워커도)은 `~/.local/bin` 이 PATH 에 없으면 셸 시작 파일에 표시한 한 줄을 넣는다(`--remove` 가 지운다). 요약은 늘 `rcm` 의 전체 경로를 말한다**. 표지 없는 비지 않은 폴더는 종료 2 | 추천 (PATH 줄: 메인 세션 약속 K · R③ — 「하나로 정한다」 를 PATH 줄로) | 넓힘(약속 K 는 클라이언트 · 메인만 말했다): 워커에도 줄을 넣는다 — 워커 화면의 「`rcm web` 을 실행」 이 통하게(R③) |
 | 554 | root | 설치 전체를 root 로 돌리면 파일을 만들기 전 종료 2. 관리자 권한은 단계마다만(579) | 추천 | — |
@@ -1624,30 +1680,30 @@ M8 PR5 가 머지되기 전에 M11 이 이것을 필요로 하면 M11 은 「프
 | 557 | 찾기 결과 셋 · 함수 | 찾음 · 없음 · 막힘(errno). `mdns.search_servers` · `ServerSearch` · `World.search` 를 **M8 PR1 이 만들고 M9 PR1 이 쓴다**(약속 C). 시험이 LAN 에 묻지 않게 하는 conftest 고정물 `_no_lan_query` 도 M8 PR1. `discover` 그대로 | 추천 | — |
 | 558 | 고른 뒤 믿음 | knock: 새 컴퓨터가 코드를 띄우고(옆에 찾은 메인의 이름 · 주소) 메인의 웹 「근처 기기」 탭에서 친다. `--pair` 는 뒷길 | 확정 2026-12-03 (오너: M8-2 「(a) 새 컴퓨터가 코드를 띄우고 메인의 웹 「근처 기기」 탭에서 친다」 · 「2. 좋아 그건 당연히 해야할거같긴해 보안때문에」) | — |
 | 559 | 서비스 등록 · 자동 시작 | 설치가 `launchctl bootstrap gui/<uid>` · `systemctl --user enable --now` 를 셸 없이 부른다. Linux 는 linger 를 관리자 권한으로 켜 부팅 뒤 로그인 없이 돈다(버스가 없으면 켠 뒤 같은 실행에서 다시 등록). macOS 는 LaunchAgent 라 로그인 뒤 돈다. Windows 는 M5y PR9 | 확정 2026-12-03 (오너: M8-1 (b) — 위 552 와 같은 말) | macOS 는 재부팅 뒤 로그인이 있어야 돈다(H8) |
-| 560 | 「됐다」 · 끝 화면 · 웹 링크 | 역할마다 본 것이 있을 때만 0(3판 그대로). **끝에 모든 역할이 「이 컴퓨터에서 웹 열기」 링크를 찍는다**: `#/token/<표>` — 값은 `lt-` + 43 자의 한 번 쓰는 표 그대로이고 어느 쪽도 싸거나 풀지 않는다(약속 M). M12 PR2 의 `adoptHashToken` 이 주소창에서 지우고 값을 돌려주면 M8 PR3 이 채운 `exchangeLoginTicket` 이 `POST /api/login` 으로 토큰과 바꾼다. 10분 · 한 번, DB 에는 sha256. 메인은 루프백 · 이 컴퓨터 주소에서만(화면 없이 SSH 로 설치했으면 SSH 를 연 컴퓨터의 주소도 — 링크는 이 컴퓨터의 LAN 주소), 관리자 토큰. 서브 · 클라이언트는 표를 청한 주소에서만, 그 컴퓨터의 `paired_host` 를 가진 client 토큰 `<토큰 이름>-web`(컴퓨터마다 하나, 다시 내면 바꿈, 손으로 만든 같은 이름이 있으면 `-web-<n>`). 브라우저에 이미 다른 토큰이 있으면 교환이 성공했을 때만 바꾸고 두 이름을 토스트로 말한다, 실패하면 있던 토큰을 그대로 둔다. **워커로 승인한 컴퓨터의 브라우저도 client 힘(등록된 프리셋 내기 · 취소)을 갖게 된다** — M10 의 끊기 버튼(client 토큰)과 M12 의 「내 작업」 을 손 없이 열기 위해. 그 브라우저 토큰은 그 컴퓨터 자신의 토큰이 폐기되면 같이 죽는다(부모 규칙). 다시 낼 때는 `rcm web`. 다른 브라우저의 관리자는 지금처럼 토큰 입력(H11). 버린 안: URL 에 토큰, 조각 값을 base64url 로 싸기, 주소만 보고 토큰 주기, 읽기 전용 토큰 종류, 브라우저 자동 열기, 명령줄로 받은 주소에 관리자 표 | 추천 (메인 세션 약속 F · K · M · R③; 오너 값 「서브에서 연 화면의 버튼이 본선」 을 손 없이 이루는 수단). 넓힘이 오너에게 보일 자리는 §11.1 — 결정 페이지에 올릴지는 메인 세션이 정한다 | **넓힘**: 워커 컴퓨터의 브라우저가 client 토큰을 얻는다(그 컴퓨터의 토큰이 살아 있는 동안만) |
-| 561 | 종료 코드 | 0 됐다 · 1 덜 됐고 다시 실행하면 이어짐 · 2 이 컴퓨터나 이 창에서 안 됨 · 130 Ctrl-C. 도구 · 관리자 단계 거절, 웹 링크 · PATH 줄 실패는 종료 코드에 안 듦. Python 은 받지 못하거나 지문이 다르면 1, 독립 빌드가 없는 기계도 1 | 추천 | — |
+| 560 | 「됐다」 · 끝 화면 · 웹 링크 | 역할마다 본 것이 있을 때만 0(3판 그대로). **끝에 모든 역할이 「이 컴퓨터에서 웹 열기」 링크를 찍는다**: `#/token/<표>` — 값은 `lt-` + 43 자의 한 번 쓰는 표 그대로이고 어느 쪽도 싸거나 풀지 않는다(약속 M). M12 PR2 의 `adoptHashToken` 이 주소창에서 지우고 값을 돌려주면 M8 PR3 이 채운 `exchangeLoginTicket` 이 `POST /api/login` 으로 토큰과 바꾼다. 10분 · 한 번, DB 에는 sha256. 메인은 루프백 · 이 컴퓨터 주소에서만(화면 없이 SSH 로 설치했으면 SSH 를 연 컴퓨터의 주소도 — 링크는 이 컴퓨터의 LAN 주소), 관리자 토큰. 서브 · 클라이언트는 표를 청한 주소에서만, 그 컴퓨터의 `paired_host` 를 가진 client 토큰 `<토큰 이름>-web`(컴퓨터마다 하나, 다시 내면 바꿈, 손으로 만든 같은 이름이 있으면 `-web-<n>`). 브라우저에 이미 다른 토큰이 있으면 교환이 성공했을 때만 바꾸고(두 이름은 M12 의 토스트가 한 번 말한다 — 6판, 약속 S), 실패하거나 8초 안에 답이 없으면 있던 토큰을 그대로 둔다. **워커로 승인한 컴퓨터의 브라우저도 client 힘(등록된 프리셋 내기 · 취소)을 갖게 된다** — M10 의 끊기 버튼(client 토큰)과 M12 의 「내 작업」 을 손 없이 열기 위해. 그 브라우저 토큰은 그 컴퓨터 자신의 토큰이 폐기되면 같이 죽는다(부모 규칙). 다시 낼 때는 `rcm web`. 다른 브라우저의 관리자는 지금처럼 토큰 입력(H11). 버린 안: URL 에 토큰, 조각 값을 base64url 로 싸기, 주소만 보고 토큰 주기, 읽기 전용 토큰 종류, 브라우저 자동 열기, 명령줄로 받은 주소에 관리자 표 | 추천 (메인 세션 약속 F · K · M · R③; 오너 값 「서브에서 연 화면의 버튼이 본선」 을 손 없이 이루는 수단). 넓힘이 오너에게 보일 자리는 §11.1 — 결정 페이지에 올릴지는 메인 세션이 정한다 | **넓힘**: 워커 컴퓨터의 브라우저가 client 토큰을 얻는다(그 컴퓨터의 토큰이 살아 있는 동안만) |
+| 561 | 종료 코드 | 0 됐다 · 1 덜 됐고 다시 실행하면 이어짐 · 2 이 컴퓨터나 이 창에서 안 됨 · 130 Ctrl-C. 관리자 단계 도중의 신호는 되돌린 뒤 128 + 신호 번호(129 SIGHUP · 130 SIGINT · 143 SIGTERM — 6판, 약속 U ①). 도구 · 관리자 단계 거절, **허락한 관리자 단계의 실패와 그 되돌림의 실패(6판, 약속 U ② — `EXTRA_ADMIN_STEPS` 포함, IN164)**, 웹 링크 · PATH 줄 실패는 종료 코드에 안 듦 — 요약에 줄로 남는다. Python 은 받지 못하거나 지문이 다르면 1, 독립 빌드가 없는 기계도 1 | 추천 | — |
 | 562 | 실패 진단 줄 | Local Network(허용 창 · 다시 띄움 · 끝내 막힘) · 로그인 세션 없음 · 사용자 systemd 없음(linger 거절) · `pair_state` 이유 · 60 초 시간 초과 둘 · 관리자 단계 거절을 서로 다른 한 줄로 | 추천 | — |
 | 563 | 도구: 목록 · 설치 | 설치 끝(짝짓기 뒤)의 한 화면: rcm 의 관리자 단계 · 없음 · 불일치(두 값) · 메인이 준 단계(관리자 표시) · 방법 없음 · 「해당 없음」 한 줄. 받은 단계는 서버와 같은 검사(`config.tool_argv_problem(argv, described)` — 5판: 메인 설정이 설명하는 도구 · 프로브 프로그램과 `-c` · `-e` · `--eval` 같은 인라인 코드 플래그는 단계의 첫 낱말 · 둘째 낱말이 될 수 없다)를 서브에서 한 번 더 하고 `shlex.join` 으로 보인다. 한 번의 답 — 메인이 준 관리자 단계가 있으면 기본 「아니오」. 관리자 단계를 먼저 돌리고 `sudo -k` 뒤 사용자 단계를 새 세션(터미널 없음)에서 돌린다. `bin_dirs` 를 워커 서비스 PATH 앞에 넣고 한 번 다시 띄우고 다시 잰다. 명령은 메인의 `[[tools]]` `install_argv`(OS 별 **단계 목록**) · `install_admin` · `version_probe` · `version_capture` · `bin_dirs` 에서만. **한 명령으로 메인의 판에 정확히 맞출 수 있는 것은 macOS 의 Flutter(fvm) 뿐이고, Java · Node 는 같은 큰 판, Python 은 같은 minor 까지, Xcode · CocoaPods · idb · Android SDK 와 Linux 의 Flutter 는 「불일치 — 사람이 맞춘다」**(§4.4.1, 표의 `—` 는 PR2 실기로 채우고 잰 칸만 싣는다) | 확정 2026-12-03 (오너: 「진행해」 — 표 「「일치 / 불일치」로 보이고, 설치가 허락을 한 번 받아 메인의 버전에 맞춰 설치한다 … 방법이 없으면 무엇이 불일치인지와 이유를 말한다」 · M8-3 메모). 순서 · 기본 아니오 · 다시 검사는 메인 세션 약속 E | 뒤집음: 246 · M5n §13 · M5t 「보여 주기만」. **좁힘(정직하게)**: 정확히 맞추는 도구는 macOS Flutter 뿐 — 나머지는 큰 판까지이거나 사람이 맞춘다 |
 | 564 | 메인과 판 맞추기 | `probes[].reference` = 코디네이터 `@local` 값. 프로브가 그 컴퓨터의 풀이 받을 프리셋의 `requires` 도구에 닿을 때만 「적용」. `coordinator_match` 는 문자열 `same`(일치) · `differs`(불일치) · `missing`(기존 「없음」) · `uncompared`(견주지 못함 — 기준값이 없거나 이 컴퓨터에서 오류) · `not_needed`(해당 없음, 태그 없음). doctor · `/api/machines` · 웹이 같은 함수로. 레인 0 메인은 「견주지 못함」 | 확정 2026-12-03 (오너: M8-3 (a) · 메모 「일치 불일치 이렇게 띄우는게 맞지」). 다섯 값 · 「해당 없음」 은 이 판의 추천 | 뒤집음(일부): M5n §13 · M5t §4.5. 좁힘: 레인 0 메인 |
 | 565 | 코디네이터 설치가 더 하는 일 · 새 서브의 워커 | (1) `rcmw` 를 검사해 `worker_binaries_dir/<판>/` 에 — 그 폴더들이 심링크이거나 남의 소유면 두지 않음(`lstat`), 올리기에서도 `binaries` 단계로. (2) 프로브가 없으면 템플릿 목록에서 찾은 도구의 `[[probes]]` · `[[tools]]` 를 꺼낸다(M11, G③). (3) 켜진 방화벽(macOS Application Firewall · ufw · firewalld)에 서버 포트를 여는 관리자 단계 — 켜졌는지는 계획 때 sudo 없이 읽고(약속 N (다)), 되돌림은 두지 않는다(사람이 먼저 열어 둔 것을 지울 수 있어서). 읽지 못하면 단계 없이 한 줄로 말한다. (4) **새 서브는 Python 워커**(약속 J) — 설치는 `implementation = "rust"` 를 쓰지 않는다 | 추천 · **⛔ (J): Rust 워커는 짝짓기를 다루지 못해 메인이 될 수 없고 스스로 끊지 못한다 — 1.0.0 에 Rust 짝짓기를 넣을지 오너 답 대기(메인 세션이 물음)** | 레인 0 이고 도구 · 프리셋이 없는 메인에는 프로브가 켜지지 않는다. **좁힘(J)**: Rust 로 바꾼 서브는 메인 · 스스로 끊기에서 빠진다 |
-| 566 | 메인 올리기 | 새 판 줄을 메인에서 다시 실행: 새 판 받기 · 검사 → **일지를 먼저 쓴다(토큰 이름 목록 `upgrade_tokens`)** → 옛 빌드로 임시 admin 토큰을 만들어 `/api/whoami` 확인(아니면 멈추지 않고 종료 1) → 예약 잡 · 업로드 위험을 말함 → `binaries`(이 판의 `rcmw`) → `paused`(일지를 먼저 쓰고 pause — 멈춤의 `by` 가 그 토큰 이름) → 도는 잡 0 → 멈춤 → 헤더 → `current` → 시작 → 판 확인 → **멈춤의 `by` 가 일지의 이름일 때만** resume → 이름들을 모두 revoke. 못 뜨면: 헤더가 그대로면 스스로 되돌림, 모르면 «Going back», 올랐고 서버 백업이 있으면 한 번 묻고(y) 바뀐 DB 를 옆으로 옮긴 뒤 백업으로 되돌림. 죽은 뒤 다시 실행하면 옛 이름들을 치우고 새 이름을 일지에 먼저 더한 뒤 일지의 단계마다 정한 자리에서 잇는다(`token` · `binaries` → 4번째부터, `paused` · `waiting` → 멈춤의 주인을 보고, 그 뒤 → 마저 끝냄). 웹 버튼은 두지 않는다(실행 중 GitHub 금지 382 · 578 「설치할 때만」, 서비스가 멈추면 띄운 프로세스도 멈춘다) | 확정 2026-12-03 (오너: M8-4 「(a) 메인에서 새 판 설치 줄을 다시 실행하면 멈춤 → 도는 잡 0 → 교체 → 확인 → 재개를 스스로」). 토큰 만들기 · 멈춤의 주인 · 백업 되돌리기 확인은 이 판의 추천 | 올리기의 시작은 사람이 한다(H6) |
+| 566 | 메인 올리기 | 새 판 줄을 메인에서 다시 실행: 새 판 받기 · 검사 → **일지를 먼저 쓴다(토큰 이름 목록 `upgrade_tokens`)** → 옛 빌드로 임시 admin 토큰을 만들어 `/api/whoami` 확인(아니면 멈추지 않고 종료 1) → 예약 잡 · 업로드 위험을 말함 → `binaries`(이 판의 `rcmw`) → `paused`(일지를 먼저 쓰고 pause — 멈춤의 `by` 가 그 토큰 이름) → 도는 잡 0 → 멈춤 → 헤더 → `current` → 시작 → 판 확인 → **멈춤의 `by` 가 일지의 이름일 때만** resume → 이름들을 모두 revoke. 못 뜨면: 헤더가 그대로면 스스로 되돌림, 모르면 «Going back», 올랐고 서버 백업이 있으면 한 번 묻고(y) 바뀐 DB 를 옆으로 옮긴 뒤 백업으로 되돌림. 죽은 뒤 다시 실행하면 일지의 단계마다 정한 자리에서 잇는다. `token` · `binaries` · `paused` · `waiting` 은 옛 이름들을 치우고 새 이름을 일지에 먼저 더해 옛 빌드로 토큰을 만든 뒤 잇는다(`token` · `binaries` → 4번째부터, `paused` · `waiting` → 멈춤의 주인을 보고). **`stopping` · `switched` · `started` 는 토큰 없이 그 stage 부터 마저 끝내고 서비스가 health 에 답한 뒤에 그때의 `current` 빌드로 토큰을 만든다(6판, 약속 X ②, IN65).** 웹 버튼은 두지 않는다(실행 중 GitHub 금지 382 · 578 「설치할 때만」, 서비스가 멈추면 띄운 프로세스도 멈춘다) | 확정 2026-12-03 (오너: M8-4 「(a) 메인에서 새 판 설치 줄을 다시 실행하면 멈춤 → 도는 잡 0 → 교체 → 확인 → 재개를 스스로」). 토큰 만들기 · 멈춤의 주인 · 백업 되돌리기 확인은 이 판의 추천 | 올리기의 시작은 사람이 한다(H6) |
 | 567 | editable · 다른 설치의 메인 | 올리기 거절 종료 2, operating.md 「Upgrade」 를 가리킴 | 추천 | — |
 | 568 | 워커에서 새 판 줄 | 설치가 만든 워커 서비스가 있으면 `current` · 서비스를 안 바꾸고 「스스로 따라간다」 한 줄, 도구 화면은 다시 | 추천 | — |
 | 569 | M9 자리 | 설치기는 역할 없이 setup 을 부르고 M9 의 `first_role_proposal` 이 정한다: 0 대면 코디네이터-워커(bind `0.0.0.0`, 광고 켬, 묻지 않음), 막힘은 M9 의 규칙(메인이 되지 않는다). 설치기는 setup 이 막힘으로 끝난 뒤 역할을 붙여 다시 부르지 않는다 | 확정 2026-12-03 (오너: M9-1 「(b) 묻지 않고 메인이 된다」). 막힘 규칙은 M9 582 | — |
-| 570 | M10 자리 | `EXTRA_ADMIN_STEPS` 의 공급자가 `AdminStep(name, why, actions)` 를 낸다(약속 N): 동작은 `AdminRun(argv, undo, fallback)` · `AdminWrite(path, content, mode, undo="remove"\|"restore")` · `AdminCheck(argv, expect, ok_codes)`. 한 동작이 실패하면 그 단계의 남은 동작은 돌지 않고 이미 성공한 동작의 undo 만 거꾸로 돈다. 「이미 그 상태」 는 계획 때 읽어 동작을 넣지 않는다. 「출력이 비어야 통과」 는 `EXPECT_EMPTY`. 한 단계의 실패는 다음 단계를 막지 않는다. 한 번의 승격 안에서 돌고 모두 동의 화면에 보인다. M8 은 비어 있고 SSH 준비가 꺼진 때만 `~/.ssh` 를 건드리지 않는다고 잠근다(M10 PR4 가 켜진 때의 행을 갖는다) | 확정 2026-12-03 (오너: 표 M10 「서브에 sshd 가 꺼져 있으면 설치가(관리자 암호를 받은 김에) 켠다」). 단계 꼴은 메인 세션 약속 D · N | — |
+| 570 | M10 자리 | `EXTRA_ADMIN_STEPS` 의 공급자가 `AdminStep(name, why, actions)` 를 낸다(약속 N): 동작은 `AdminRun(argv, undo, fallback, undo_guard)` · `AdminWrite(path, content, mode, undo="remove"\|"restore", undo_guard)` · `AdminCheck(argv, expect, ok_codes, admin)`. 한 동작이 실패하면 그 단계의 남은 동작은 돌지 않고 이미 성공한 동작의 undo 만 거꾸로 돈다. 「이미 그 상태」 는 계획 때 읽어 동작을 넣지 않는다. 「출력이 비어야 통과」 는 `EXPECT_EMPTY`. 한 단계의 실패는 다음 단계를 막지 않는다. 6판: 되돌림 하나가 실패해도 남은 되돌림은 돌고 `undo_guard` 가 있는 되돌림만 앞의 실패나 검사 불통에 건너뛴다(약속 V). 단계 도중의 신호는 그 단계를 되돌리고 끝낸다(약속 U ①). 허락한 단계의 실패는 종료 코드에 들지 않는다(약속 U ②). `restore` 의 원래 파일은 한 번 남긴다(약속 U ③). 한 번의 승격 안에서 돌고 모두 동의 화면에 보인다. M8 은 비어 있고 SSH 준비가 꺼진 때만 `~/.ssh` 를 건드리지 않는다고 잠근다(M10 PR4 가 켜진 때의 행을 갖는다) | 확정 2026-12-03 (오너: 표 M10 「서브에 sshd 가 꺼져 있으면 설치가(관리자 암호를 받은 김에) 켠다」). 단계 꼴은 메인 세션 약속 D · N · U · V | — |
 | 571 | 서비스 함수 · 지우기 | PR3 의 `install.register_service(service_file, *, label, manager)`(로드된 옛 라벨은 먼저 `bootout`) · `restart_service(label, *, manager)` · `remove_service(label, *, manager, from_inside=False)` — **셋**(약속 O; `disable_service` 는 공개하지 않는다). 관리자 권한이 들지 않고 그 사용자의 어느 프로세스에서나(그 사용자의 서비스 안에서도) 부를 수 있다. `manager` 는 `core.setup.manager_of(sys.platform)`(M8 이 정본 — 약속 O 의 `RcmService.manager` 는 없는 필드라 더하지 않는다). PR3 은 `RcmService` 에 내부용 `entry` 하나를 더한다. `remove_service` 는 설치가 등록하지 않은 사용자 자리의 rcm 서비스도 받고 시스템 자리는 거절, 서비스 자리의 항목을 지우되 링크면 링크만 지운다, `from_inside=True` 면 `bootout` · stop 없이 등록만 지우고 부른 프로세스를 멈추지 않는다(종료 0 은 다시 띄우지 않는다). `--remove`(뒷길): 도는 잡이 있는 메인은 거절, 아니면 서비스 · 파일 · 설치 자리 · `~/.local/bin/rcm` · PATH 줄을 치우고 설정 · 데이터는 둔다 | 확정 2026-12-03 (오너: 표 M10 「끊으면 설정과 서비스 등록까지 rcm 이 치운다. 서브에서 연 화면의 버튼이 본선」). 함수 이름 · 인자는 메인 세션 약속 C · D · O | — |
 | 572 | 가드 | 3판 그대로 + `rcm web` 를 서버 설정에 쓸 때는 `rcm token` 과 같은 판정(`DB_OPENING` · `MIGRATING` 에 `web`). `rcm web` 은 서버의 판을 따라가지 않는다(`NO_FOLLOW_COMMANDS`) | 추천 | — |
 | 573 | WSL | sh 가 **Python 을 찾거나 받기 전에** WSL 이면 `install-rcm-worker.ps1` 를 가리키고 `--server` 가 있을 때만 이어간다 | 추천 | — |
 | 574 | Windows 네이티브 | M8 은 ps1 을 고치지 않는다. 찾기 규칙은 setup 에 있어 M5y PR9 가 받는다. 승격은 M5y 의 UAC | 추천 | 요구 1 의 Windows 는 M5y PR9 가 한다 |
 | 575 | 판 찍기 · README | 릴리스 커밋이 스크립트의 판과 독립 Python 의 `PY_BUILD` · `PY_VERSION` · target 넷의 `PY_SHA256_<target>` 을 `__version__` 과 함께 올리고 README 「Install」 에 한 줄(pipx · uv 줄은 남긴다). `tests/test_docs_m8_install_version.py` 가 스크립트의 판 = `__version__`, README 의 태그도 같음, `PY_SHA256_<target>` 넷이 모두 64 자 hex 임을 본다 | 추천 | — |
-| 576 | 얼리는 계약 | DB · `/api/status` 그대로. `/worker/spec` 도구 키 다섯(`install_argv` 단계 · `install_admin` · `version_capture` · `version_probe` · `bin_dirs`) + `probes[].reference`, `/api/machines` `coordinator_match`(문자열 다섯), 새 라우트 셋(`POST /api/login-tickets` · `POST /api/login` · `POST /worker/login-ticket`)과 그 답(`ticket_bad` 하나), doctor JSON 최상위 키 둘, `[[tools]]` 설정 키 다섯, 새 명령 `rcm web`(`--config` 만), 웹 태그 · 조각 `#/token/<lt- 표 그대로>` · `exchangeLoginTicket` 의 본체, 서비스 함수 셋(`manager` 는 `manager_of`) · `RcmService.entry`, `AdminStep` · `AdminRun` · `AdminWrite` · `AdminCheck` · `EXPECT_EMPTY` 의 꼴, 설치의 sh 플래그 하나 · py 플래그 일곱 · 종료 코드 | 추천 | — |
+| 576 | 얼리는 계약 | DB · `/api/status` 그대로. `/worker/spec` 도구 키 다섯(`install_argv` 단계 · `install_admin` · `version_capture` · `version_probe` · `bin_dirs`) + `probes[].reference`, `/api/machines` `coordinator_match`(문자열 다섯), 새 라우트 셋(`POST /api/login-tickets` · `POST /api/login` · `POST /worker/login-ticket`)과 그 답(`ticket_bad` 하나), doctor JSON 최상위 키 둘, `[[tools]]` 설정 키 다섯, 새 명령 `rcm web`(`--config` 만), 웹 태그 · 조각 `#/token/<lt- 표 그대로>` · `exchangeLoginTicket` 의 본체, 서비스 함수 셋(`manager` 는 `manager_of`) · `RcmService.entry`, `AdminStep` · `AdminRun` · `AdminWrite` · `AdminCheck` · `EXPECT_EMPTY` 의 꼴(6판: `undo_guard`), 설치의 sh 플래그 하나 · py 플래그 일곱 · 종료 코드(6판: 신호의 129 · 143) | 추천 | — |
 | 577 | 레인 | PR1~PR5 모두 full(다섯 모두 보안 · wire · 웹 · 재시작 조건에 걸린다) | 확정 2026-12-03 (오너: 「진행해」 — 표 「꼼꼼한 길(조건에 안 걸리는 둘만 짧은 길)」) | — |
 | 578 | 설치할 때 GitHub 에서 받기 | 설치 프로그램만, 설치할 때만, 자기 태그의 wheel · `SHA256SUMS` · `rcmw` 를 GitHub 릴리스에서 받고 해시로 검사한다. 실행 중에는 받지 않는다(382 그대로) | 확정 2026-12-03 (오너: 「진행해」 — 표 「받는다(설치할 때만, 해시 검사)」) | — |
-| 579 | 한 번의 승격 · 표 버리기 | macOS · Linux 는 `sudo` 만, **py 에서만, 짝짓기를 마친 뒤**: 한 화면 · 한 답 → `sudo -v` 한 번 → 관리자 단계마다 `sudo -n -- <SAFE_ADMIN_PATH 의 절대 경로 argv>`(60초마다 `sudo -n -v`) → **`sudo -k`** → 그 뒤에야 사용자 단계를 새 세션 · 터미널 없음 · stdin `/dev/null` 로. 모든 끝에서 다시 `sudo -k`. 관리자 단계는 linger · 켜진 방화벽(메인) · 방화벽이 켜진 macOS 서브에서 설치 자리의 독립 Python 을 미리 허용(5판 — 나중에 메인 교체로 메인이 되어도 「허용」 을 누르지 않게; 공유하는 Python 이면 하지 않는다; Linux 서브는 포트를 열지 않는다) · `EXTRA_ADMIN_STEPS` · 허락받은 관리자 도구뿐(Python 설치는 아니다). 단계마다 「이미 그 상태」 는 `sudo -v` 전에 읽는다. `timestamp_timeout=0` 이면 단계마다 묻는다고 말한다. 암호를 읽거나 넘기지 않는다. 거절하면 그 단계만 남기고 나머지를 끝낸다. sh 는 `sudo` 를 부르지 않으므로 약속 E 의 「sh 의 `trap` 으로 표를 버린다」 는 버릴 표가 없다. 버린 안: 오래 사는 root 도우미, `osascript`, 처음부터 묻기, LaunchDaemon, 사용자 명령 동안 표를 살려 두기, `sudo -K` | 추천 (원칙은 552 · 559 의 오너 답 · 「1. 설치할때 누르는거니까 어쩔수없는거 당연히 알아」; 순서는 메인 세션 약속 E) | 좁힘(약속 E 대비, 안전 쪽): sh 쪽 `trap` 의 표 버리기는 할 일이 없다 |
+| 579 | 한 번의 승격 · 표 버리기 | macOS · Linux 는 `sudo` 만, **py 에서만, 짝짓기를 마친 뒤**: 한 화면 · 한 답 → `sudo -v` 한 번 → 관리자 단계마다 `sudo -n -- <SAFE_ADMIN_PATH 의 절대 경로 argv>`(60초마다 `sudo -n -v`) → **`sudo -k`** → 그 뒤에야 사용자 단계를 새 세션 · 터미널 없음 · stdin `/dev/null` 로. 모든 끝에서 다시 `sudo -k`. 관리자 단계는 linger · 켜진 방화벽(메인) · 방화벽이 켜진 macOS 서브에서 설치 자리의 독립 Python 을 미리 허용(5판 — 나중에 메인 교체로 메인이 되어도 「허용」 을 누르지 않게; 공유하는 Python 이면 하지 않는다; Linux 서브는 포트를 열지 않는다) · `EXTRA_ADMIN_STEPS` · 허락받은 관리자 도구뿐(Python 설치는 아니다). 단계마다 「이미 그 상태」 는 `sudo -v` 전에 읽는다. `timestamp_timeout=0` 이면 단계마다 묻는다고 말한다. 암호를 읽거나 넘기지 않는다. 거절하면 그 단계만 남기고 나머지를 끝낸다. 관리자 단계 도중에 신호가 오면 그 단계를 되돌리고 `sudo -k` 뒤 끝낸다(6판, 약속 U ①). sh 는 `sudo` 를 부르지 않으므로 약속 E 의 「sh 의 `trap` 으로 표를 버린다」 는 버릴 표가 없다. 버린 안: 오래 사는 root 도우미, `osascript`, 처음부터 묻기, LaunchDaemon, 사용자 명령 동안 표를 살려 두기, `sudo -K` | 추천 (원칙은 552 · 559 의 오너 답 · 「1. 설치할때 누르는거니까 어쩔수없는거 당연히 알아」; 순서는 메인 세션 약속 E) | 좁힘(약속 E 대비, 안전 쪽): sh 쪽 `trap` 의 표 버리기는 할 일이 없다 |
 
 ### 11.1 오너에게 물을 것
 
-이 계획이 묻는 질문은 없다. 2판의 Q1~Q6 은 3판에서와 같이 아래와 같이 닫혔다. 「닫은 말」 칸은 오너의 말을 글자 그대로 옮긴 것이다.
+이 계획이 묻는 질문은 하나다. 6판에서 올린 551 이고 아래에 적었다. 2판의 Q1~Q6 은 3판에서와 같이 아래와 같이 닫혔다. 「닫은 말」 칸은 오너의 말을 글자 그대로 옮긴 것이다.
 
 | 2판의 Q | 닫은 말 | 행 |
 |---|---|---|
@@ -1658,7 +1714,9 @@ M8 PR5 가 머지되기 전에 M11 이 이것을 필요로 하면 M11 은 「프
 | Q5 레인 | 「진행해」 — 「꼼꼼한 길(조건에 안 걸리는 둘만 짧은 길)」 | 577 |
 | Q6 설치할 때 GitHub | 「진행해」 — 「받는다(설치할 때만, 해시 검사)」 | 578 |
 
-답을 기다리는 질문이 하나 있다. 메인 세션이 물었고 이 계획의 질문은 아니다. **약속 J 의 「Rust 워커가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지」** 다. 답이 올 때까지 565 행에 ⛔ 가 있고 §1.0 이 그 한계를 말한다. 답이 「넣는다」 면 바뀌는 곳은 565 (4), IN143, §1.0 「정직한 한계」 의 약속 J 항목이다.
+메인 세션이 물어 답을 기다리는 질문이 하나 있다. 이 계획의 질문은 아니다. **약속 J 의 「Rust 워커가 짝짓기를 다루게 하는 묶음을 1.0.0 에 넣을지」** 다. 답이 올 때까지 565 행에 ⛔ 가 있고 §1.0 이 그 한계를 말한다. 답이 「넣는다」 면 바뀌는 곳은 565 (4), IN143, §1.0 「정직한 한계」 의 약속 J 항목이다.
+
+**551 의 한 줄 질문(6판, 약속 X ②, r4b-3).** 요구 1 은 「전부 다 다운로드받아서 실행하면 될 수 있도록」 이다. 이 계획의 받는 길은 터미널에 한 줄을 붙여 넣는 것 하나이고 내려받아 더블클릭하는 설치 파일(`.command` · `.pkg`)은 만들지 않는다. 물을 줄은 「설치는 README 의 한 줄을 터미널에 붙여 넣는 것 하나로 둡니다. 내려받아 더블클릭하는 설치 파일은 만들지 않습니다(서명하지 않은 파일은 macOS 가 「그래도 열기」 두 단계를 더 시키고, Linux 의 파일 관리자는 .sh 를 실행하지 않습니다). 이대로 할까요? 예 / 아니오」 다. 추천은 「예」 다. 답이 「아니오」 면 바뀌는 곳은 551, §1.1, H0, PR3(릴리스 자산에 macOS 의 `.command` 하나와 그 첫 실행의 단계 안내), 실기 IN67 이다. macOS 가 서명 없는 `.command` 를 어떻게 다루는지는 §1.1 의 `—` 를 PR3 실기에서 잰 뒤 정한다. 답이 올 때까지 551 은 ⛔ 이고 PR0 의 머지를 막는다.
 
 결정 페이지에 올릴 수 있는 것이 둘 있다. 올릴지는 메인 세션이 정하고 이 계획은 묻지 않는다. 둘 다 이 계획을 막지 않는다.
 
@@ -1681,6 +1739,11 @@ M8 PR5 가 머지되기 전에 M11 이 이것을 필요로 하면 M11 은 「프
 - **5판**: 브라우저 토큰의 부모 규칙과 이름 규칙
 - **5판**: 멈춤의 주인을 이름으로 가리는 것
 - **5판**: 설정이 기술하는 프로그램을 거절하는 것
+- **6판**: 관리자 단계 도중의 끊김과 실패한 단계의 종료 코드(약속 U ① · ②)
+- **6판**: `restore` 의 원래 파일을 한 번 남기는 자리와 이름(약속 U ③)
+- **6판**: `undo_guard` 의 꼴(약속 V)
+- **6판**: 교환의 8초 시한(약속 S)
+- **6판**: 늦은 stage 의 다시 실행(약속 X ②)
 
 ### 11.2 scenario-author 의 질문과 답
 
@@ -1689,7 +1752,7 @@ scenario-author 의 질문이다. 질문마다 답과 그 까닭을 적는다. �
 | scenario-author 의 질문 | 답 | 까닭(출처) |
 |---|---|---|
 | AQ-1 무엇을 받아 실행 | 태그에 고정한 sh 한 줄 + wheel digest — 확정(578); 독립 Python 은 스크립트에 찍은 sha256 | 552 |
-| AQ-2 종료 코드 · 메인을 못 찾은 비대화 | 0 · 1 · 2 · 130, 도구 목록은 안 듦. 메인을 못 찾은 비대화: 한 대 → knock(입력 없이), 여러 대 → 종료 2, 없음 → 메인(M9, 종료 0), 막힘 → 종료 2(M9). 3판의 「종료 2」 한 줄은 낡았다 | M5y §4.12(`docs/m5y-workplan.md:731-733`), 561, 556 · 569, r2a-13 |
+| AQ-2 종료 코드 · 메인을 못 찾은 비대화 | 0 · 1 · 2 · 130(6판: 관리자 단계 도중의 신호는 129 · 143 도), 도구 목록과 허락한 관리자 단계의 실패는 안 듦. 메인을 못 찾은 비대화: 한 대 → knock(입력 없이), 여러 대 → 종료 2, 없음 → 메인(M9, 종료 0), 막힘 → 종료 2(M9). 3판의 「종료 2」 한 줄은 낡았다 | M5y §4.12(`docs/m5y-workplan.md:731-733`), 561, 556 · 569, r2a-13 |
 | AQ-3 믿음 | 확정 558 | M8-2 (a) |
 | AQ-4 판 맞춤 | 확정 563 · 564 | M8-3 (a) 와 메모 |
 | AQ-5 메인 올리기 | 확정 566 | M8-4 (a) |
@@ -1708,7 +1771,7 @@ scenario-author 의 질문이다. 질문마다 답과 그 까닭을 적는다. �
 
 ## 12. 격리 반박에서 바뀐 것
 
-12.1 은 1판에서 scenario-author 의 표를 §7 로 옮기며 바뀐 것이고 12.2 는 격리 반박 1라운드에서 바뀐 것이다. 1라운드는 검증자 둘이 했고 서로의 표를 보지 않았다. 12.3 은 3판이 오너의 원칙을 따르며 바꾼 것이다. 12.4 는 격리 반박 2라운드에서 바뀐 것이다. 12.5 는 격리 반박 3라운드에서 바뀐 것과 형제 명세들이 이 묶음에 청한 것이다. 12.1 과 12.2 는 2판 그대로이고 12.3 은 3판 그대로다. 12.4 는 끝 문단에 더한 한 줄을 빼면 4판 그대로다. 거기 적힌 절 번호, IN 번호, PR 번호, Q 번호는 그 판의 것이다.
+12.1 은 1판에서 scenario-author 의 표를 §7 로 옮기며 바뀐 것이고 12.2 는 격리 반박 1라운드에서 바뀐 것이다. 1라운드는 검증자 둘이 했고 서로의 표를 보지 않았다. 12.3 은 3판이 오너의 원칙을 따르며 바꾼 것이다. 12.4 는 격리 반박 2라운드에서 바뀐 것이다. 12.5 는 격리 반박 3라운드에서 바뀐 것과 형제 명세들이 이 묶음에 청한 것이다. 12.6 은 격리 반박 4라운드에서 바뀐 것과 약속 S~X · 형제 명세의 4라운드 표가 이 묶음에 청한 것이다. 12.1 과 12.2 는 2판 그대로이고 12.3 은 3판 그대로다. 12.4 는 끝 문단에 더한 한 줄을 빼면 4판 그대로다. 거기 적힌 절 번호, IN 번호, PR 번호, Q 번호는 그 판의 것이다.
 
 ### 12.1 scenario-author 의 표를 §7 로 옮기며 바뀐 것(1판)
 
@@ -1893,6 +1956,44 @@ scenario-author 는 표에 없는 비회귀 소비자 넷을 따로 적었다. d
 | M10 의 요청(3라운드 고침) | (메인 세션, 이 판을 쓰는 동안) | 되돌림이 실패했을 때와 지울 파일이 이미 없을 때를 적지 않았다 | `AdminWrite(…, undo="remove")` 의 되돌림은 파일이 이미 없어도 성공으로 친다. 되돌림 argv 하나가 실패해도 남은 되돌림은 계속 돈다. 되돌림마다 결과를 설치 출력에 보인다. 실패한 되돌림이 남긴 것은 그 이름과 함께 「사람이 지울 것」 으로 찍는다(§4.5). M10 이 기대는 약속 N 의 뜻이다 | 고침 |
 
 5판에서 §7.1 에 더한 행은 IN151 ~ IN162 다. 바뀐 행은 IN64 · IN85 · IN94 · IN111 · IN114 · IN125 · IN126 · IN127 · IN128 · IN131 · IN132 · IN134 · IN135 · IN150 이다. IN103 은 일지의 키 이름만 `upgrade_tokens` 로 맞췄다(§4.8). IN116 · IN142 · IN146 · IN147 은 여전히 쓰지 않는 번호다.
+
+### 12.6 격리 반박 4라운드에서 바뀐 것(6판)과 약속 S~X · 형제 명세가 이 묶음에 청한 것
+
+4라운드는 5판(`reviewed: 1b677405…`)을 검증자 둘이 따로 읽었다. HIGH 0 · MED 7 · LOW 4 · unknown 6 이었고 3라운드의 HIGH 는 모두 닫힌 것으로 확인됐다. `r4a-` 와 `r4b-` 는 두 표의 지적 번호이고 `u` 가 붙은 번호는 unknown 이다. `sib` 행은 형제 명세의 4라운드 표에서 이 묶음에 온 것이고 `pact` 행은 약속 S~X 가 이 묶음에 둔 몫이다. 이번 판은 마지막 고침이라 지적을 닫는 가장 작은 바뀜만 했다.
+
+| 번호 | 등급 | 5판 | 6판 | 판정 |
+|---|---|---|---|---|
+| r4a-1 | MED | 늦은 stage(`stopping` · `switched` · `started`)의 다시 실행도 2~3 단계를 먼저 돌았다. 서비스가 멈춰 whoami 가 실패해 매번 종료 1 이었고 표의 「그 stage 부터 끝까지」 와 그 위 문단이 어긋났다 | 늦은 stage 는 2~3 단계를 건너뛰고 그 stage 부터 잇는다. 토큰은 서비스가 health 에 답한 뒤 그때의 `current` 빌드로 만든다. 헤더는 일지의 값이 null 일 때만 읽는다. IN65 는 서비스가 멈춘 동안 whoami 를 거절하는 가짜 서버로 세 stage 를 본다. 변이 `m8-late-rerun-makes-token-first`(§4.8, 566) | 고침(약속 X ②) |
+| r4a-2 | MED | 관리자 단계 도중의 Ctrl-C · SIGTERM 에 되돌림 규칙과 행이 없었다 | (바): 지금 단계에서 이미 성공한 동작을 거꾸로 되돌리고 `sudo -k` 뒤 128 + 신호 번호로 끝낸다. 남은 단계 · 사용자 명령 · 등록은 돌지 않는다. IN163, 변이 `m8-admin-interrupt-skips-undo`. SIGHUP 뒤 `sudo -n` 이 표를 쓰는지는 `—`(§3.2) | 고침(약속 U ①) |
+| r4a-3 | MED | `exchangeLoginTicket` 에 시한이 없어 멈춘 메인이 첫 렌더를 막을 수 있었다 | 8초(`LOGIN_EXCHANGE_MS`). 넘으면 요청을 끊고 `null` 과 `login.used`. 시계를 넣을 수 있는 `makeLoginExchange`(F122). IN167, 변이 `m8-exchange-no-deadline` | 고침(약속 S (나)) |
+| r4a-4 | LOW | 다른 주소에서 연 링크가 「썼거나 시한이 지났다」 는 글을 보였다 | `login.used` 의 글이 세 까닭(썼음 · 10분 · 다른 컴퓨터나 주소)을 모두 말한다. 거절의 답은 여전히 하나이고 까닭을 알려 주지 않는다 | 고침(글 한 곳) |
+| r4a-5 | LOW | 570 행의 `AdminCheck` 에 `admin` 인자가 없었다 | 570 을 `AdminCheck(argv, expect, ok_codes, admin)` 로, `undo_guard` 를 더해 적었다 | 고침 |
+| r4a-6 | LOW | PR5 의 시작 조건 칸이 「PR4 머지」 뿐이었다(작성자 노트 1) | 칸에 「PR3 을 거쳐 M9 PR1 · M12 PR2 뒤」 를 적었다 | 고침 |
+| r4a-u1 | unknown | 읽지 않은 절이 있다 | 이번 판은 지적을 닫는 바뀜만 했고 그 절들은 5판 그대로다 | 남김 |
+| r4a-u2 | unknown | 실제 sudo 와 macOS 방화벽의 동작(F96, IN133) | 여전히 `—` 이고 실기 IN108 · IN133 이 잰다 | 남김(`—` 와 재는 법) |
+| r4a-u3 | unknown | M9 PR5 의 `adoptHashToken` 부르는 곳 | M9 의 것이다. M8 은 `#/token/` 만 쓴다 | 남김(M9 쪽) |
+| r4b-1 | MED | 「토큰을 바꿨다」 토스트를 M8 과 M12 가 둘 다 띄웠다. 변이 `m8-exchange-silent-switch` 는 브라우저 행에서 살아남았다 | 토스트는 M12 하나다(약속 S, F121). M8 은 `login.switched` · `login.switched_unknown` 과 그 변이를 거뒀고 whoami 를 더 부르지 않는다. IN156 (a) 는 이미 연 페이지에서 `#toast` 의 글이 정확히 한 번 바뀌는 것을 본다 | 고침(약속 S) |
+| r4b-2 | MED | M12 가 넘긴 두 몫 (a) 시한 (b) `window.rcmLoginApi` 끼움 자리를 M8 이 싣지 않았다 | (a) r4a-3 과 같다. (b) 본체가 끼움 자리를 먼저 부른다(§4.16 의 0 번). IN156 (d), 변이 `m8-exchange-ignores-test-hook` | 고침(약속 S (가) · (나)) |
+| r4b-3 | MED | 551 이 요구 1 「다운로드받아서 실행」 을 좁히는데 표시가 없었다 | 551 의 「요청과 다름」 에 좁힘, 오너 확인 칸에 ⛔. §11.1 에 한 줄 질문과 추천, §0 · §1.0 · §1.1 에 표시 | 고침(약속 X ②) · ⛔ |
+| r4b-4 | MED | IN16 · IN17 의 준비로는 `m8-reference-from-any-machine` 이 빨개지지 않을 수 있었다 | 두 행의 준비에 다른 값(`Flutter 3.41.9`)을 보고하는 원격 워커 W 를 넣고 `reference` 가 W 의 값이 아님을 본다 | 고침(약속 X ②) |
+| r4b-5 | LOW | IN 번호에 빈칸이 있고 IN162 가 IN161 앞에 있었다 | IN161 · IN162 를 번호 차례로 옮겼다. 빈 번호(IN8 · IN9 · IN116 · IN142 · IN146 · IN147)는 앞 판에서 빼거나 옮긴 행의 번호라 다시 쓰지 않는다. `tools/scenario_trace.py` 는 차례나 연속을 보지 않는다 | 고침(차례) · 남김(빈 번호) |
+| r4b-u1 | unknown | 읽지 않은 절이 있다 | r4a-u1 과 같다 | 남김 |
+| r4b-u2 | unknown | M7 · M11 · M12 의 줄은 약속 M · P · G 에 걸린 것만 읽었다 | 약속 S · T 가 M12 와의 몫을 다시 정했다(§1.2) | 남김 |
+| r4b-u3 | unknown | `app.js` · `i18n.js` 를 고치는 자리 | M8 PR3 이 고치는 곳은 `exchangeLoginTicket` 의 본체, `makeLoginExchange` · `LOGIN_EXCHANGE_MS`, `rcm` 객체의 한 이름, `i18n.js` 의 `login.used` 하나다(§5) | 고침(좁혔다) |
+| sib M10-a #3 | MED(M10 의 것) | r4a-2 와 같다(sshd 단계 도중의 Ctrl-C · SSH 끊김) | r4a-2 와 같다 | 고침(약속 U ①) |
+| sib M10-a #4 | MED(M10 의 것) | 되돌림 결과의 규칙을 잠근 행이 없었고 출력 문구가 「재료에 없음」 이었다 | (마) 에 문구를 적었다(§4.11). IN165 가 「앞의 되돌림이 실패해도 뒤가 돈다」 · 「파일이 없어도 remove 되돌림은 성공」 · `undo_guard` 를 본다. 실패한 되돌림이 있어도 종료 코드는 역할이 정한다(IN164) | 고침 |
+| sib M10-a #5 | MED(M10 의 것) | `restore` 의 사본이 단계 성공 때 지워져 사람의 원래 파일을 잃었다. `install` 이 실패하면 사본이 남았다. include 가 `*` 면 사본이 읽힐 수 있었다 | 사본은 점 이름(`.<이름>.rcm-install-undo`)이고 단계가 성공하면 처음 원본 하나를 `.<이름>.rcm-install-before` 로 남긴다(덮어쓰지 않는다). `install` 이 실패하면 그 동작이 사본을 제자리로 옮긴다. 점 이름은 `*` · `*.conf` 에 맞지 않는다(F124). IN166, 변이 `m8-restore-copy-removed-on-success` | 고침(약속 U ③) |
+| sib M10-a #2 | MED(M10 의 것) | 설정 지우기가 sshd 끄기의 성공을 기다리지 않았다 | M8 이 `undo_guard` 를 낸다(약속 V). 순서 · 확인 · 행은 M10 의 것이다 | 고침(M8 쪽 꼴) |
+| sib M10-b #1 | MED(M10 의 것) | 메인의 `<host>-web` 관리자 토큰이 `paired_host` 를 가져 끊기 버튼이 보일 수 있었다 | 약속 T: M12 의 `computer_of` 가 admin 을 먼저 None 으로 보낸다. M8 은 토큰 모양을 바꾸지 않고 §4.16 에 적었다 | 고침(M12 · M10 쪽) |
+| sib M10-b #3 | MED(M10 의 것) | 실패한 관리자 단계의 종료 코드를 M8 이 정하지 않았다 | 역할의 「됐다」 가 정한다(§4.5, 561, IN164). M10 의 LV133 이 인용한다 | 고침(약속 U ②) |
+| sib M12-a #2 · M12-b #2 | HIGH · MED(M12 의 것) | r4b-1 과 같다 | r4b-1 과 같다 | 고침(약속 S) |
+| sib M12-a #4 · M12-b #6 | LOW(M12 의 것) | 교환의 시한 값을 M8 이 정하지 않았다 | r4a-3 과 같다(8초) | 고침 |
+| sib M9-b #4 · unknown | MED(M9 의 것) | M8 PR1 의 검색 기본값이 시험의 `Fake` 에서 무엇인지 적지 않았다 | `World.search` 의 기본값은 진짜 검색이고 `_no_lan_query` 가 곧바로 막힘으로 만든다(F123). §5.1 에 `tests/test_setup.py:822-833` 행을 넣었다. 그 시험을 고치는 것은 M9 PR1 이다(약속 W) | 고침(M8 쪽 사실) |
+| sib M11-b | — | H3 이 넓게 말할 수 있다는 메모(지적 아님) | 그대로 둔다 | 남김 |
+| pact W | (메인 세션) | §5.1 아래의 문단이 없었다 | §5.1 아래에 문단을 넣었고 이번에 찾은 잠금 둘을 표에 넣었다 | 고침 |
+| pact X ② | (메인 세션) | r4a-1 · r4b-3 · r4b-4 와 같다 | 위 세 행 | 고침 |
+
+6판에서 §7.1 에 더한 행은 IN163 ~ IN167 이다. 바뀐 행은 IN16 · IN17 · IN65 · IN156 이고 IN161 · IN162 는 차례만 바꿨다. 변이는 하나를 빼고(`m8-exchange-silent-switch`) 여덟을 더해 124 개에서 131 개가 됐다.
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
