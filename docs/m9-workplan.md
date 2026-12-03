@@ -447,7 +447,7 @@ F1~F50 은 2판의 행이다. 3판에서 뜻이 바뀐 행은 「설계에 미�
 3. mDNS 대비. 2판 그대로다. 짝지은 Python 워커와 클라이언트는 루프백이 아닌 고정 URL 이어도 상태 0 이 연속 5번이면 `_paired_candidates` 로 다시 찾는다. 증명하는 서버가 정확히 하나면 옮기고 같은 `server-moved.json` 을 쓴다. 그러려고 `cli.py:5259` 의 조건식에 `or not loopback(server)` 를 더한다.
 
    ```python
-   discover=_paired_candidates if paired and (discovered or not loopback(server)) else None
+   discover = _paired_candidates if paired and (discovered or not loopback(server)) else None
    ```
 
    고정 URL 의 호스트가 루프백(`127.0.0.0/8` · `::1` · `localhost`)이면 따라가지 않는다. 루프백 주소의 서버는 이 기계의 서버이고 다른 기계로 옮겨 갈 수 없기 때문이다. 시험 서버는 모두 루프백이라서 서브프로세스로 띄운 e2e 워커도 진짜 LAN 에 묻지 않는다. 다시 찾기가 실패하면 상태 파일을 덮어쓰지 않는다(F15, HO34). 증명하는 서버가 둘 이상이면 옮기지 않고 로그 한 줄을 남긴다(HO2).
