@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import socket
+import struct
 from typing import Any
 
 import pytest
@@ -16,9 +17,14 @@ import pytest
 from remote_ci_monitor import mdns
 from remote_ci_monitor.core import pick
 from remote_ci_monitor.core.mdns import (
+    TYPE_A,
     TYPE_PTR,
+    TYPE_SRV,
     Found,
+    _header,
+    _rr,
     encode_goodbye,
+    encode_name,
     encode_query,
     encode_response,
     instance_name,
@@ -466,6 +472,32 @@ def test_in7_a_packet_that_is_not_an_rcm_answer_does_not_count_as_seen():
     )
     assert (result.found, result.error, result.dropped) == ((), None, 0)
     assert pick.classify(result) == "none"
+
+
+def other_service_answer() -> bytes:
+    """같은 망의 다른 서비스(`_http._tcp`)가 보내는 진짜 응답 패킷 — PTR · SRV · A 가 다 있다."""
+    inst = "printer._http._tcp.local."
+    host = "printer.local."
+    answers = [
+        _rr("_http._tcp.local.", TYPE_PTR, 4500, encode_name(inst), flush=False),
+        _rr(inst, TYPE_SRV, 120, struct.pack("!HHH", 0, 0, 80) + encode_name(host), flush=True),
+        _rr(host, TYPE_A, 120, bytes([192, 0, 2, 50]), flush=True),
+    ]
+    return _header(True, 0, len(answers)) + b"".join(answers)
+
+
+def test_in7_a_real_answer_of_another_service_does_not_count_as_seen():
+    """M9 가 「아무도 없다」(오류 없고 0대)로 읽는 것이 맞으려면 다른 서비스(`_http._tcp` 의 PTR ·
+    SRV · A)의 진짜 응답이 본 것으로 세어지지 않아야 한다 — 세어지면 `EADDRNOTAVAIL` 이 되어 아무도
+    없는 망에서 첫 컴퓨터가 메인이 되지 못한다."""
+    result, _ = run_search([other_service_answer()])
+    assert (result.found, result.error, result.dropped) == ((), None, 0)
+    assert pick.classify(result) == "none"
+
+
+def test_in7_the_unlistable_error_is_documented_on_server_search():
+    assert mdns.UNLISTABLE_ERROR == "EADDRNOTAVAIL"
+    assert "EADDRNOTAVAIL" in (mdns.ServerSearch.__doc__ or "")
 
 
 def test_in7_one_real_server_next_to_unlistable_answers_is_still_the_one():

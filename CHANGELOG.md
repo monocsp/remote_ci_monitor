@@ -8,36 +8,40 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
-- **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
-  preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
-  new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
-  submit answer — `os_mismatch`, `script_missing` (file names only, never a folder),
-  `repo_not_on_machine`, `needs_secrets` (a role preset of a release profile is not sent to a remote
-  machine), `disk_short`, `memory_short`, `gpu_busy` and `facts_missing` (a fact is unknown, which
-  is not a refusal: an old worker that does not send the new columns only loses the jobs that need
-  them). Scripts, repositories and secrets need no setting: rcm reads them from the preset. The
-  operating system, free disk, free memory and the GPU are checked only for a preset that writes
-  them in the optional `[presets.needs]` table (`os`, `disk_gb`, `memory_gb`, `gpu_max_percent`). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
-  capable machine`. A `pool` preset is not held back by any of these. Workers report a new
-  top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
-  `GET /worker/spec` lists `paths`, `needs_os` and `role` per preset. A job you send to a pool with `rcm run --pool` is
-  still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
-  true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
-  calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
-  before rolling back to an older build, which refuses the table. The `placement.mode` of the `POST /jobs` answer is now the placement the job really got:
-  `pool` for a job sent with `--pool` or `--machine`, so `rcm run` prints no "no capable
-  machine" line for it. The server also keeps when each remote lane last
-  asked for a job, and has a CPU state function with the same rules as the load gate; both are for
-  the next steps and show nothing yet. See
-  [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
+- **The first machine on a network becomes the main without being asked.** `rcm setup` with no
+  `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
+  nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes
+  (`lanes = 1`, the default data_dir) and asks nothing, in a terminal or not. Once the files are
+  written it says on stdout that a coordinator which is switched off, has `advertise = false`,
+  listens only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to
+  undo it (run the `to remove:` line setup prints at the end, then run setup again while
+  the other coordinator is on). When a machine is not made the main on its own, setup
+  says why in one line. Right before the write it searches once more, and a coordinator that appeared
+  meanwhile is used instead. A blocked search (a send that
+  failed, such as `EHOSTUNREACH` while macOS has not granted Local Network) is never read as
+  "nobody": setup waits 10 seconds and searches again, twice, then says
+  `cannot search this network: <error>` and asks for the role with no default (exit 2 without a
+  terminal). The same question comes inside WSL, where the search cannot say nobody is there, and
+  Windows says it cannot be the main. A machine that already has settings (a worker or client
+  config in any place setup can see, the file `--config` names, an installed rcm service),
+  one whose port 8787 is in use, a system other than macOS and Linux, and a run with `--knock`,
+  `--pair`, `--pool`, `--lanes` or `--by` do not become the main on their own. A coordinator seen
+  in one try is not forgotten by a later empty one.
+  Changed with it: when one coordinator answers and there is no terminal (or `--yes` is given),
+  setup now connects to it the way `--knock` does and shows the code on stdout, where it used to
+  stop with exit 2 (several answers still stop with exit 2); the role list calls
+  `coordinator-worker` "the main" and `worker` "a sub"; and `r` on the list says in plain words
+  when a coordinator answered but its address cannot be used.
+  ([#373](https://github.com/monocsp/remote_ci_monitor/pull/373))
 - **`rcm setup` without `--role` and `--server` finds the coordinator for you.** One coordinator
   on the network is used without a question (a plain `rcm setup` in a terminal connects like
   `--knock`), and the device screen names it above the code
   (`coordinator: <name> <address> (the only one that answered)`). Several are listed by number and
-  nothing is sent until you choose; without a terminal that is exit 2, and so is a single answer
-  when neither `--knock` nor `--pair` is given. Once a coordinator is chosen there are no other
-  questions. Nobody answering, or a blocked search, still ends in the role question, and so does a
-  machine that is already a coordinator or a run with a coordinator-only flag such as `--port`.
+  nothing is sent until you choose; without a terminal, or with `--yes`, that is exit 2. Once a
+  coordinator is chosen there are no other questions. What happens when one answers without a
+  terminal, when nobody answers and when the search is blocked is in the entry above. A machine
+  that is already a coordinator, or a run with a coordinator-only flag such as `--port`, does
+  not search and gets the role question.
   Names and addresses that other computers send are shown with control characters removed, and
   addresses nobody can be reached at (`0.0.0.0`, multicast, broadcast) are ignored.
   ([#367](https://github.com/monocsp/remote_ci_monitor/pull/367))
@@ -99,6 +103,28 @@ of a key bumps that number and is listed here.
   login link is now wiped from the address bar on arrival; the swap of its one-use ticket for a token
   comes with the installer's link. See [Which computer is this?](docs/usage.md#which-computer-is-this).
   ([#371](https://github.com/monocsp/remote_ci_monitor/pull/371))
+- **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
+  preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
+  new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
+  submit answer — `os_mismatch`, `script_missing` (file names only, never a folder),
+  `repo_not_on_machine`, `needs_secrets` (a role preset of a release profile is not sent to a remote
+  machine), `disk_short`, `memory_short`, `gpu_busy` and `facts_missing` (a fact is unknown, which
+  is not a refusal: an old worker that does not send the new columns only loses the jobs that need
+  them). Scripts, repositories and secrets need no setting: rcm reads them from the preset. The
+  operating system, free disk, free memory and the GPU are checked only for a preset that writes
+  them in the optional `[presets.needs]` table (`os`, `disk_gb`, `memory_gb`, `gpu_max_percent`). A waiting job blocked only by memory or the GPU shows `held by load`, not `no
+  capable machine`. A `pool` preset is not held back by any of these. Workers report a new
+  top-level `repos` and `missing_paths` per preset (the Python and the Rust worker both), and
+  `GET /worker/spec` lists `paths`, `needs_os` and `role` per preset. A job you send to a pool with `rcm run --pool` is
+  still judged like a pool job: a failed check holds it. Numbers a worker sends that cannot be
+  true no longer break `/api/machines` or `/api/status`. `rcm doctor` on a worker no longer
+  calls a preset ready when its script or repository is missing there. Remove `[presets.needs]`
+  before rolling back to an older build, which refuses the table. The `placement.mode` of the `POST /jobs` answer is now the placement the job really got:
+  `pool` for a job sent with `--pool` or `--machine`, so `rcm run` prints no "no capable
+  machine" line for it. The server also keeps when each remote lane last
+  asked for a job, and has a CPU state function with the same rules as the load gate; both are for
+  the next steps and show nothing yet. See
+  [What a machine must have](docs/configuration.md#what-a-machine-must-have-scripts-repos-disk-memory-gpu).
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -112,6 +138,41 @@ of a key bumps that number and is listed here.
   takes effect when the owner installs it
   ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
   ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+
+### Fixed
+- **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop
+  was requested, the supervising loop waited on the already-set stop event, which returns at once,
+  so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves
+  that loop at the stop and was not affected.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **`POST /pair` no longer opens a window for an admin token revoked while the request body was
+  in flight.** The server read the token first and the body after it, so a token revoked (or
+  replaced under the same name) in between still opened a window. The check now runs where the
+  window is made, against the token the request was authenticated with (and, for a browser token,
+  its parent), and answers 401.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **Overlapping config reloads no longer apply a stale config.** The lock was taken after the
+  config file was read, and the SIGHUP handler ran the reload on the main thread, so a second
+  signal could finish inside the first and the first then installed the older file. The lock is
+  now taken before the read, and the handler hands the reload to a short thread. That thread
+  closes its database connection when it ends, and a thread that cannot start is logged instead
+  of stopping the server.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **Right after a config change the coordinator no longer hands out a tool version measured under
+  the old config as the reference.** The `@local` report of an older generation, or one read while
+  the new config is being put in place, is now ignored, so workers see "cannot compare" until the
+  coordinator has measured again.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **`rcm token list` no longer shows a browser token whose parent was revoked as alive.** Such a
+  token already answers 401, but its own row has no revoked date. The `revoked` column now says
+  `parent-gone` for it, the same rule the device list already used.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **The guides no longer promise what does not exist.** The usage guide (and its Korean mirror)
+  said the installer prints the `#/token/…` login link, but nothing prints one yet. The usage
+  guides and the operating guide no longer count the writes that take no token as two: the
+  login-ticket exchange and the nearby-machine knock are more, and the security notes now name
+  the two knock routes and what limits them.
+  ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 
 ## [0.16.0] - 2026-12-04
 
