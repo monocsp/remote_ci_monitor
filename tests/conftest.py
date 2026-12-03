@@ -263,8 +263,12 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
     if sys.platform == "win32":
         # Windows 의 홈은 `HOME` 이 아니라 `USERPROFILE` 이다. `HOME` 만 바꾸는 시험이 진짜 홈에
         # `worker.toml` 을 남겼다(2026-12-03). 비공개 파일은 ctypes 로 열어 아래 감사 훅에 안 걸린다
-        (base / "home").mkdir()
+        # PowerShell 은 홈에 `AppData\\Local` 이 없으면 모듈 캐시를 현재 폴더에 쓴다. 그 캐시를
+        # 시험마다 새로 만들면 느려서 한 번 만든 것을 나눠 쓴다
+        (base / "home" / "AppData" / "Local").mkdir(parents=True)
+        (base / "home" / "AppData" / "Roaming").mkdir()
         monkeypatch.setenv("USERPROFILE", str(base / "home"))
+        monkeypatch.setenv("PSModuleAnalysisCachePath", str(base.parent / "ps-module-cache"))
     for name in FOLLOW_ENV:
         monkeypatch.delenv(name, raising=False)
     if hasattr(remote_ci_monitor, "_follow_boot"):
