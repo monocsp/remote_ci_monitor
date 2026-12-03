@@ -679,6 +679,35 @@ def _answer(status: int, raw: bytes) -> Any:
         raise ClientError(502, f"HTTP {status} with an answer that is not JSON") from e
 
 
+class _BlobStream:
+    """`WorkerClient.blobs` 가 주는 읽기 전용 스트림. 읽다가 네트워크가 끊기면 상태 0 `ClientError`
+    이고(tarfile 이 삼키지 못하는 예외라 그대로 올라간다), `finish()` 가 본문을 끝까지 읽어
+    `Content-Length` 와 맞는지 본다."""
+
+    def __init__(self, resp: Any, inner: Client) -> None:
+        raw = resp.headers.get("Content-Length")
+        self._expected = int(raw) if raw and raw.isdigit() else None
+        self._resp = resp
+        self._inner = inner
+        self._seen = 0
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            data = self._resp.read(size) if size > 0 else self._resp.read()
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            raise self._inner._unreachable(e) from e
+        self._seen += len(data)
+        return data
+
+    def finish(self) -> None:
+        while self.read(65536):
+            pass
+        if self._expected is not None and self._seen != self._expected:
+            raise ClientError(
+                0, f"blob download incomplete: {self._seen} of {self._expected} bytes"
+            )
+
+
 class WorkerClient:
     """원격 워커가 서버에 말하는 쪽(M5b-3) — `/worker/*` 만. 재시도는 없다(정책은 워커 루프가).
 
@@ -847,6 +876,46 @@ class WorkerClient:
             raise ClientError(0, f"snapshot download incomplete: {received} of {expected} bytes")
         part.replace(dest)
         return received
+
+    def manifest(self, job_id: int) -> Any:
+        """`GET /worker/jobs/{id}/manifest` — 그 잡의 파일 목록 `{files, links}`(M11 §4.6). 세션은
+        헤더로 싣는다. 본문이 JSON 이 아니면 502 `ClientError` 다."""
+        status, _, raw = self._inner._request(
+            "GET",
+            f"/worker/jobs/{job_id}/manifest",
+            timeout=max(self.timeout, 60.0),
+            extra_headers=self._session_headers(),
+        )
+        return _answer(status, raw)
+
+    @contextlib.contextmanager
+    def blobs(self, job_id: int, hashes: list[str]) -> Iterator[_BlobStream]:
+        """`POST /worker/jobs/{id}/blobs` — 해시마다 내용을 멤버 이름 = 해시로 담은 tar.gz 를 흘려
+        읽는 스트림(M11 §4.6). 본문은 `{"sha256": [...]}` 이고 세션은 헤더다(본문에 싣지 않는다).
+        물려 받은 스트림은 `with` 안에서만 쓴다. 끊김(시간 초과 · 연결 오류 · 잘린 본문)은 상태 0
+        `ClientError` 다 — 읽는 쪽이 되돌아가기가 아니라 끊김으로 본다."""
+        body = json.dumps({"sha256": list(hashes)}).encode()
+        headers = {
+            "User-Agent": f"rcm/{__version__}",
+            "Accept": "application/gzip",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+            **(self._session_headers() or {}),
+        }
+        nonce = self._inner._auth(headers, force=True)
+        req = urllib.request.Request(
+            self.server + f"/worker/jobs/{job_id}/blobs", data=body, method="POST", headers=headers
+        )
+        try:
+            resp = self._inner._open(req, timeout=max(self.timeout, 60.0))
+        except urllib.error.HTTPError as e:
+            raise self._inner._http_error(e, "POST", req, nonce, body) from e
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            raise self._inner._unreachable(e) from e
+        with resp:
+            stream = _BlobStream(resp, self._inner)
+            yield stream
+            stream.finish()  # 다 읽었는지 — 잘린 본문으로 캐시를 채우지 않는다
 
     def phase(self, job_id: int, phase: str) -> dict[str, Any]:
         return self._post(f"/worker/jobs/{job_id}/phase", {"phase": phase}) or {}

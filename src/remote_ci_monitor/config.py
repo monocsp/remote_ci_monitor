@@ -568,6 +568,9 @@ class WorkerConfig:
     #: `implementation = "rust"` 일 때 띄울 `rcmw` 경로(env `RCM_WORKER_RUST_BINARY` 가 먼저).
     #: PATH 는 보지 않는다 — 서비스 PATH 에 따라 다른 파일이 뜨는 길을 막는다(§4.3)
     rust_binary: str = ""
+    #: 서버에서 받은 파일을 다시 받지 않으려고 두는 캐시의 한도(M11 §4.7). 기본은 4 GiB, 0 은 끔
+    #: (env 키는 없다). 0 이 아니면 `TREE_CACHE_MIN_BYTES`(64 MiB) 이상이어야 한다
+    tree_cache_max_bytes: int = 4 * 1024**3
 
     @property
     def wants_discovery(self) -> bool:
@@ -2234,9 +2237,12 @@ _WORKER_KEYS = {
     "pair_secret",
     "implementation",
     "rust_binary",
+    "tree_cache_max_bytes",
 }
 #: 워커 구현의 값(M5u 결정 362)
 WORKER_IMPLEMENTATIONS = ("python", "rust")
+#: 워커 캐시 한도의 하한(M11 §4.7, `tree_cache.TREE_CACHE_MIN_BYTES` 가 같은 값을 다시 내놓는다)
+TREE_CACHE_MIN_BYTES = 64 * 1024**2
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 
 
@@ -2541,6 +2547,11 @@ def load_worker_config(
     _validate_repos(cfg.repos)
     if cfg.git_fetch_timeout_seconds < 1:
         raise ConfigError("worker git_fetch_timeout_seconds must be >= 1")
+    if cfg.tree_cache_max_bytes != 0 and cfg.tree_cache_max_bytes < TREE_CACHE_MIN_BYTES:
+        raise ConfigError(
+            "worker tree_cache_max_bytes must be 0 (off) or at least "
+            f"{TREE_CACHE_MIN_BYTES} (64 MiB)"
+        )
     h = cfg.host
     if h.interval_seconds < 2:
         raise ConfigError("[host] interval_seconds must be >= 2")

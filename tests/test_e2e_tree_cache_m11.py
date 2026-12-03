@@ -39,18 +39,17 @@ import hashlib
 import json
 import os
 
-out = {}
 for root, dirs, files in os.walk("."):
     names = list(files) + [d for d in dirs if os.path.islink(os.path.join(root, d))]
     for name in names:
         path = os.path.join(root, name)
         rel = os.path.relpath(path)
         if os.path.islink(path):
-            out[rel] = "-> " + os.readlink(path)
+            value = "-> " + os.readlink(path)
         else:
             with open(path, "rb") as fh:
-                out[rel] = [hashlib.sha256(fh.read()).hexdigest(), os.access(path, os.X_OK)]
-print("RCMLIST " + json.dumps(out, sort_keys=True), flush=True)
+                value = [hashlib.sha256(fh.read()).hexdigest(), os.access(path, os.X_OK)]
+        print("RCMENT " + json.dumps([rel, value]), flush=True)
 """
 
 HASHES_TOML = """
@@ -297,9 +296,9 @@ class Lab:
     def listed(self, job_id: int) -> dict[str, Any]:
         """잡이 로그에 찍은 워크스페이스의 모든 파일(sha256 · 실행 비트 · 링크)."""
         log = (self.stack.server.data_dir / "jobs" / str(job_id) / "log.txt").read_text()
-        lines = [ln for ln in log.splitlines() if ln.startswith("RCMLIST ")]
-        assert len(lines) == 1, log[-2000:]
-        return json.loads(lines[0][len("RCMLIST ") :])
+        lines = [ln for ln in log.splitlines() if ln.startswith("RCMENT ")]
+        assert lines, log[-2000:]
+        return {rel: value for rel, value in (json.loads(ln[len("RCMENT ") :]) for ln in lines)}
 
     def expected(self) -> dict[str, Any]:
         """작업 폴더에서 같은 값을 다시 만든다(`HASHES_PY` 와 같은 규칙)."""

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use crate::outbox::json::{self, Value};
 
 /// 넘기기 문서의 최상위 키(정렬). `worker_launch.HANDOFF_KEYS` ∪ `FRONT_STATE_KEYS`
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 19] = [
     "accept_any",
     "data_dir",
     "follow_tail",
@@ -31,6 +31,7 @@ pub const KEYS: [&str; 18] = [
     "server",
     "server_name",
     "token",
+    "tree_cache_max_bytes",
 ];
 /// `[host]` 의 키(`config.HostSection` 의 필드 순서)
 pub const HOST_KEYS: [&str; 4] = ["interval_seconds", "gpu", "top_processes", "history_samples"];
@@ -296,7 +297,8 @@ mod tests {
             r#""repos": [{"name": "app", "token_file": null, "url": "https://g/app.git"}], "#,
             r#""restart": {"argv": ["/py", "-P", "-c", "x", "worker"], "#,
             r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}, "#,
-            r#""server": "http://127.0.0.1:8790", "server_name": "", "token": "tké"}"#
+            r#""server": "http://127.0.0.1:8790", "server_name": "", "token": "tké", "#,
+            r#""tree_cache_max_bytes": 4294967296}"#
         )
         .to_string()
     }

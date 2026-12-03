@@ -81,6 +81,7 @@ from remote_ci_monitor.core.outcome import summary as outcome_summary
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.materialize import MaterializeError, extract_tree, prepare_git_ref
 from remote_ci_monitor.runner import RequiredToolMissing, RunnerError, RunSpec, run_job
+from remote_ci_monitor.tree_cache import CacheFallback, TreeCache
 from remote_ci_monitor.worker import format_limit
 
 REGISTER_RETRY_SECONDS = 5.0
@@ -1621,6 +1622,11 @@ def _disposition(bundle: CollectResult | None) -> dict[str, Any] | None:
 class RemoteWorker:
     """워커 프로세스 본체. `run()` 이 블로킹으로 돈다."""
 
+    #: 서버가 마지막 등록 응답에서 `tree_blobs: true` 라고 했나(M11 §4.6 — 재등록마다 다시 읽는다)
+    tree_blobs = False
+    #: 파일 캐시(M11 §4.7). 처음 쓸 때 만든다 — `_tree_cache_get`
+    _tree_cache: TreeCache | None = None
+
     def __init__(
         self,
         config: WorkerConfig,
@@ -1670,6 +1676,7 @@ class RemoteWorker:
         self.cancel_requested: set[int] = set()
         self.running: dict[int, int] = {}  # job_id → lane
         self._lock = threading.Lock()
+        self._tree_cache_lock = threading.Lock()
         self.heartbeat_seconds = 5
         self.claim_wait_seconds = 20
         self.timeout_seconds = 60
@@ -2764,6 +2771,8 @@ class RemoteWorker:
             self.heartbeat_seconds = int(out.get("heartbeat_seconds") or 5)
             self.claim_wait_seconds = int(out.get("claim_wait_seconds") or 20)
             self.timeout_seconds = int(out.get("worker_timeout_seconds") or 60)
+            self.tree_blobs = out.get("tree_blobs") is True  # M11 — 재등록마다 다시 읽는다
+            self._tree_cache_get()  # 켜져 있으면 캐시 폴더의 낡은 것을 치운다(시작할 때 한 번)
             self.name = str(out.get("name") or self.name)
             replaced = out.get("fenced_sessions")
             if "fenced_sessions" in out and replaced is None:
@@ -3366,6 +3375,17 @@ class RemoteWorker:
         )
         return spec, model
 
+    def _tree_cache_get(self) -> TreeCache | None:
+        """이 워커의 파일 캐시. 서버가 `tree_blobs` 를 알리지 않았거나 설정이 0(끔)이면 None."""
+        if not self.tree_blobs or self.config.tree_cache_max_bytes <= 0:
+            return None
+        with self._tree_cache_lock:
+            if self._tree_cache is None:
+                cache = TreeCache(self.config.data_path, self.config.tree_cache_max_bytes)
+                cache.startup()
+                self._tree_cache = cache
+        return self._tree_cache
+
     def _materialize(self, spec: RunSpec, job: Job) -> None:
         if spec.workspace.exists():
             shutil.rmtree(spec.workspace, ignore_errors=True)
@@ -3395,6 +3415,18 @@ class RemoteWorker:
                 log=_log,
             )
             return
+        cache = self._tree_cache_get()
+        limit = cache.plan() if cache is not None else None
+        if cache is not None and limit is not None:
+            try:
+                cache.materialize(self.client, job.id, spec.workspace, limit)
+                return
+            except CacheFallback as e:
+                # 캐시는 최적화일 뿐이다 — 잡은 캐시 때문에 실패하지 않는다(M11 §4.7)
+                self.log(f"#{job.id}: file cache not used ({e.reason}) — downloading the whole tar")
+            except ClientError as e:
+                # 끊김(상태 0 · 503)은 되돌아가기보다 먼저 본다 — `lost`(결정 259)
+                raise SnapshotUnreachable(log=f"download failed: {e.message}") from e
         tar_path = self.config.data_path / "jobs" / str(job.id) / "tree.tar.gz"
         try:
             self.client.download_tree(job.id, tar_path)

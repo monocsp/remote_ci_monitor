@@ -52,6 +52,7 @@ HANDOFF_KEYS = frozenset(
         "git_fetch_timeout_seconds",
         "server_name",
         "accept_any",
+        "tree_cache_max_bytes",  # M11 PR2 — Rust 는 받기만 한다(캐시는 PR4)
         "host",
         "repos",
     }

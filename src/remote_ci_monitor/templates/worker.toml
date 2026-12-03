@@ -22,6 +22,7 @@ lanes = 1                           # parallel jobs on this machine (1-64)
 # keep_workspace_on_failure = true  # failed workspaces stay 7 days for debugging
 # implementation = "python"        # experimental: "rust" runs the rcmw binary (server = URL, not https)
 # rust_binary = "~/bin/rcmw"        # the rcmw binary for implementation = "rust" (or RCM_WORKER_RUST_BINARY)
+# tree_cache_max_bytes = 4294967296   # files kept to skip re-downloads; 0 turns it off
 
 [host]                              # resource sampler shown under the pool in rcm top / web
 interval_seconds = 5

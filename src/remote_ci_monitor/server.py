@@ -323,7 +323,9 @@ _JOB_EVENTS_RE = re.compile(r"^/jobs/(\d+)/events$")
 #: `encodeURIComponent` 로 부르므로 `@` 가 `%40` 으로 온다 — 그 하나만 받아 `@local` 로 푼다
 _RECHECK_RE = re.compile(r"^/machines/((?:@|%40)local|[A-Za-z0-9][A-Za-z0-9._-]{0,63})/recheck$")
 _WORKER_RE = re.compile(r"^/worker/(register|claim|heartbeat|capabilities)$")
-_WORKER_JOB_RE = re.compile(r"^/worker/jobs/(\d+)/(tree|phase|log|finish|artifacts)$")
+_WORKER_JOB_RE = re.compile(
+    r"^/worker/jobs/(\d+)/(tree|manifest|blobs|phase|log|finish|artifacts)$"
+)
 _ID_IN_PATH = re.compile(r"/(\d+)")
 #: 스토어 탭(릴리스 프로파일) — `/api/repos/<repo>[/fetch|/secrets[/<secret>[/<file>]]|/verify]`.
 #: 이름 조각은 `/` 없는 아무 글자 — 맞는지는 설정의 이름과 **글자 그대로** 비교해 정한다.
@@ -7181,6 +7183,28 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             self.app.transfer_slots.release()
             self.app.finalize_bundle_hold(jid)
 
+    def _send_worker_blobs(self, token: Any, job_id: int, session: str | None, body: Any) -> None:
+        """`POST /worker/jobs/{id}/blobs` 의 답 — 임시 파일에 쓴 tar.gz 를 `Content-Length` 와 함께
+        64 KiB 씩 흘리고 끝나면(실패해도) 지운다. `transfer_slots` 는 쓰지 않는다: 꽉 찼을 때의 503
+        을 받은 워커는 끊김으로 보고 잡이 `lost` 가 된다(결정 259)."""
+        part, sent, total = self.app.worker_blobs(token, job_id, session, body)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(part.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.connection.settimeout(UPLOAD_TIMEOUT)
+            try:
+                with part.open("rb") as fh:
+                    while chunk := fh.read(UPLOAD_CHUNK):
+                        self.wfile.write(chunk)
+            finally:
+                self.connection.settimeout(REQUEST_TIMEOUT)
+            self.app.log(f"worker tree #{job_id}: {sent} of {total} bytes sent")
+        finally:
+            part.unlink(missing_ok=True)
+
     def _no_worker_token(self) -> None:
         """읽기 규칙의 라우트라도 워커 토큰이 제시되면 거절한다(워커 토큰은 `/worker/*` 만)."""
         t = self._token()
@@ -7249,6 +7273,16 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
             finally:
                 self.connection.settimeout(REQUEST_TIMEOUT)
+            return
+        # M11 §4.6 — manifest 와 모자란 blob 만 받는 길. 틀린 메서드는 405 이고 끝의 `finish` 로
+        # 흘러가지 않는다(그 분기는 이 둘 뒤에 있다)
+        if what == "manifest":
+            self._only(method, "GET")
+            self._send_json(200, self.app.worker_manifest(t, job_id, session))
+            return
+        if what == "blobs":
+            self._only(method, "POST")
+            self._send_worker_blobs(t, job_id, session, self._json_body())
             return
         if what == "artifacts":
             if method == "GET":

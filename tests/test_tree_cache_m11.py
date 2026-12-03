@@ -22,6 +22,7 @@ import os
 import stat
 import tarfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,11 +106,13 @@ def cache_for(
     max_bytes: int = 4 * GiB,
     free: int = PLENTY,
     hook: Callable[[str, str], None] | None = None,
-    now: float = 1_800_000_000.0,
+    now: float | None = None,
 ) -> tc.TreeCache:
-    """디스크 여유를 주입한다 — 이 기계의 실제 여유에 시험이 기대지 않게."""
+    """디스크 여유를 주입한다 — 이 기계의 실제 여유에 시험이 기대지 않게. 시계는 만든 때의 시각에
+    세워 둔다(방금 쓴 blob 이 「오래 안 쓴 것」으로 지워지지 않게)."""
+    stamp = time.time() if now is None else now
     return tc.TreeCache(
-        tmp_path / "wdata", max_bytes, now=lambda: now, disk_free=lambda: free, hook=hook
+        tmp_path / "wdata", max_bytes, now=lambda: stamp, disk_free=lambda: free, hook=hook
     )
 
 
@@ -129,8 +132,9 @@ def part_files(cache: tc.TreeCache) -> list[Path]:
     return sorted(p for p in cache.root.rglob("*.part"))
 
 
-def set_mtime(path: Path, seconds_ago: float, now: float = 1_800_000_000.0) -> None:
-    os.utime(path, (now - seconds_ago, now - seconds_ago))
+def set_mtime(path: Path, seconds_ago: float) -> None:
+    stamp = time.time() - seconds_ago
+    os.utime(path, (stamp, stamp))
 
 
 def worker_with(
@@ -311,6 +315,27 @@ def test_sh78_a_cache_that_the_floor_squeezes_is_trimmed_to_ninety_percent_of_th
     assert tree_of(ws) == FILES
     total = sum(p.stat().st_size for p in blob_files(cache))
     assert total <= 0.9 * GiB
+
+
+def test_sh78_blobs_bigger_than_the_usable_limit_are_not_downloaded(tmp_path):
+    # SH78 — 서버가 말한 크기도 믿지 않는다: 모자란 blob 의 합이 쓸 한도(여기서는 100 MiB)보다
+    # 크면 하나도 받지 않고 되돌아간다. 디스크 바닥 아래로 쓰게 하지 않는다
+    client = FakeTreeClient()
+    for entry in client.manifest_doc["files"]:
+        entry["size"] = 200 * MiB
+    cache = cache_for(tmp_path, free=10 * GiB + 100 * MiB)
+    ws = materialize(worker_with(tmp_path, client, cache=cache), tmp_path)
+    assert client.kinds() == ["manifest", "download_tree"]
+    assert tree_of(ws) == FILES and blob_files(cache) == []
+
+
+def test_sh78_one_blob_with_two_sizes_in_a_manifest_falls_back(tmp_path):
+    # SH78 — 같은 해시에 크기가 둘이면 어느 쪽도 믿지 않는다
+    client = FakeTreeClient({"a.txt": b"same\n", "b.txt": b"same\n"}, {})
+    client.manifest_doc["files"][1]["size"] = 99
+    ws = materialize(worker_with(tmp_path, client, cache=cache_for(tmp_path)), tmp_path)
+    assert client.kinds().count("download_tree") == 1 and client.requested() == []
+    assert tree_of(ws) == {"a.txt": b"same\n", "b.txt": b"same\n"}
 
 
 def test_sh78_a_free_space_that_cannot_be_read_uses_the_whole_tar(tmp_path):
