@@ -1083,9 +1083,15 @@ The server checks all of it at start and at `rcm reload`, and a mistake names th
   characters with exactly one group) searched in the `version_probe`'s reference. It must look
   like `[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}`; otherwise nothing is run and the reason is one line. A
   worker runs this pattern on text the coordinator sent, so the shape is checked, never a clock:
-  a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
-  `([0-9]+(?:\.[0-9]+)*)`) is refused, and so is a pattern with more than 3 changing repeats and
-  branches in all. Write `([0-9][0-9.]*)` instead of the nested form.
+  - only plain syntax is allowed (literals, character sets, groups, alternation, repeats,
+    anchors, lookarounds); anything else, such as a conditional group `(?(1)…)` or a
+    back-reference, is refused, so new syntax stays refused;
+  - a changing repeat (`+` `*` `?` `{m,n}`) or a branch inside any repeat (`(a+)+b`, `(aa?)+b`,
+    `([0-9]+(?:\.[0-9]+)*)`) is refused. Write `([0-9][0-9.]*)` instead of the nested form;
+  - at most 3 repeats that can run many times (`+` `*` `{m,n}`) and branches, and at most 3
+    optional parts (`?`), so `v?([0-9]+\.[0-9]+\.[0-9]+)` loads. On 300 characters that is at most
+    about 4.6 million steps for the first and 8 times that for the second, a few seconds;
+  - a repeat count above 300 (`a{301}`) is refused.
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
   are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
 
@@ -1114,8 +1120,9 @@ coordinator has no value, an applying probe reads `uncompared` whatever its stat
 page still shows only the word `missing` for a probe that is missing). A probe value held over
 from the last good round carries `"stale": true` in `/api/machines` (the key is only there then);
 the page uses it to tell "this computer could not measure it" from "the coordinator has no
-value". Invisible format characters (zero-width marks, BOM) are removed from probe values, so a
-probe that prints only those has no value.
+value". Invisible format characters (zero-width marks, BOM) are removed from probe values, by
+the Python and the Rust worker alike, and the server cleans and trims a value it receives once
+more, so a probe that prints only those has no value.
 
 A server from before this release does not know these `[[tools]]` keys and refuses to start on
 them, so remove them before rolling back.

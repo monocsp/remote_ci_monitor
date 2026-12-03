@@ -19584,7 +19584,7 @@ MUTANTS = (
         # 되풀이 안의 되풀이를 거절하지 않는다 — 서브의 doctor 가 멈출 수 있다
         name="m8-capture-backtrack-allowed",
         path="src/remote_ci_monitor/config.py",
-        old="    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:\n",
+        old="    if problems:\n",
         new="    if False:\n",
         tests=(
             "tests/test_tool_config_m8.py::"
@@ -19722,8 +19722,8 @@ MUTANTS = (
         # 패턴 전체의 바뀌는 반복 수에 상한이 없다
         name="m8-capture-changing-count-unbounded",
         path="src/remote_ci_monitor/config.py",
-        old="    if nested(tree, False) or changing > VERSION_CAPTURE_CHANGING_MAX:\n",
-        new="    if nested(tree, False):\n",
+        old="    if heavy > VERSION_CAPTURE_CHANGING_MAX:\n",
+        new="    if False:\n",
         tests=(
             "tests/test_tool_config_m8.py::"
             "test_in94_a_capture_with_a_changing_repeat_inside_a_repeat_or_too_many_is_refused",
@@ -19791,6 +19791,64 @@ MUTANTS = (
         old='\\u180e\\u200b-\\u200f"\n',
         new='\\u180e"\n',
         tests=("tests/test_tool_versions_m8.py::test_in140_invisible_characters_are_not_a_value",),
+    ),
+    # ── M8 PR2 격리 검토 3라운드(batch-4) ──
+    Mutant(
+        # 모르는 구문(조건 묶음 · 되돌아보기)도 통과한다
+        name="m8-capture-unknown-syntax-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="            if op not in known:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::test_in94_a_capture_uses_only_syntax_the_check_knows",
+        ),
+    ),
+    Mutant(
+        # 끝이 있는 반복의 위 값에 상한이 없다
+        name="m8-capture-huge-finite-repeat-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old="                if hi != c.MAXREPEAT and hi > VERSION_CAPTURE_REPEAT_MAX:\n",
+        new="                if False:\n",
+        tests=("tests/test_tool_config_m8.py::test_in94_a_finite_repeat_above_300_is_refused",),
+    ),
+    Mutant(
+        # `?` 도 많이 도는 반복으로 센다 — `v?` 가 붙은 평범한 버전이 거절된다
+        name="m8-capture-optional-counted-as-heavy",
+        path="src/remote_ci_monitor/config.py",
+        old="                if lo == 0 and hi == 1:\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_tool_config_m8.py::"
+            "test_in94_plain_semver_patterns_with_an_optional_part_load",
+        ),
+    ),
+    Mutant(
+        # `?` 의 수에 상한이 없다
+        name="m8-capture-optional-uncapped",
+        path="src/remote_ci_monitor/config.py",
+        old="    if optional > VERSION_CAPTURE_OPTIONAL_MAX:\n",
+        new="    if False:\n",
+        tests=("tests/test_tool_config_m8.py::test_in94_the_two_caps_still_hold",),
+    ),
+    Mutant(
+        # 서버가 받은 값의 앞뒤 빈칸을 안 뺀다
+        name="m8-server-keeps-padding-of-a-worker-value",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="cap.strip_control(value).strip() if value is not None else None",
+        new="cap.strip_control(value) if value is not None else None",
+        tests=(
+            "tests/test_tool_versions_m8.py::"
+            "test_in140_a_value_a_worker_sends_is_trimmed_and_cleaned_again_by_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 폭 없는 글자를 남긴다
+        name="rs-invisible-format-chars-kept",
+        path="rust/rcmw/src/probe.rs",
+        old="                | '\\u{200b}'..='\\u{200f}'\n",
+        new="",
+        tests=("probe::tests::m8_invisible_format_characters_are_not_a_value_like_in_python",),
+        runner="cargo",
     ),
 )
 
