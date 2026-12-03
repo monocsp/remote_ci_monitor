@@ -1153,10 +1153,12 @@ TOOL_TEXT_MAX = 300
 TOOL_STEPS_MAX = 8
 TOOL_STEP_WORDS_MAX = 32
 VERSION_CAPTURE_MAX = 120
-#: 한 패턴이 가질 수 있는 바뀌는 반복(`+` `*` `?` `{m,n}`)과 갈래의 수. 늘어서도 차수만큼 느려진다
+#: 한 패턴이 가질 수 있는, 많이 도는 바뀌는 반복(`+` `*` `{m,n}`; `?` 는 아래에서 따로 센다)과
+#: 갈래의 수. 늘어서도 차수만큼 느려진다
 VERSION_CAPTURE_CHANGING_MAX = 3
-#: `?`(많아야 한 번)는 값싸서 따로 센다. 끝이 있는 반복의 위 값도 300 을 넘지 못한다
+#: `?`(많아야 한 번)는 값싸서 따로 센다
 VERSION_CAPTURE_OPTIONAL_MAX = 3
+#: 끝이 있는 반복의 위 값. 겹친 고정 횟수는 곱이 이 값을 넘지 못한다
 VERSION_CAPTURE_REPEAT_MAX = 300
 #: `{version}` 자리에 들어갈 값의 꼴 — 맨 앞의 `-` 와 공백을 막는다(M8 §4.4, IN91)
 TOOL_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$")
@@ -1374,38 +1376,55 @@ def tool_argv_problem(argv: Any, described: frozenset[str]) -> str | None:
 
 def version_capture_problem(pattern: Any) -> str | None:
     """`version_capture` 가 규칙을 어기면 그 이유 한 줄, 아니면 None. 서버가 기동할 때와 서브가 받은
-    값을 쓰기 전에 같은 함수를 부른다. 정규식 하나(120 자 이하, 컴파일, 그룹이 정확히 하나)에 더해
-    **되풀이 안의 되풀이나 갈래**를 거절한다 — 코디네이터가 보낸 글이 서브의 doctor 를 멈추게 하지
-    못한다(`(a+)+b` 가 그 예다)."""
+    값을 쓰기 전에 같은 함수를 부른다. 코디네이터가 보낸 글이 서브의 doctor 를 멈추게 하지 못하게
+    구조로 본다(시계로 재지 않는다). 규칙:
+
+    - 정규식 하나: 120 자 이하, 컴파일되고, 그룹이 정확히 하나.
+    - 아는 구문만: 글자 · 집합 · 묶음 · 갈래 · 반복 · 앵커 · 앞뒤 보기 · 원자 묶음. 조건 묶음과
+      되돌아보기를 비롯한 나머지는 거절한다.
+    - 어떤 반복 안에 바뀌는 반복(`?` 포함)이나 갈래가 있으면 거절한다(`(a+)+b` · `(aa?)+b`).
+    - 많이 도는 반복(`+` `*` `{m,n}`)과 갈래는 3 개까지, `?` 는 따로 3 개까지.
+    - 끝이 있는 반복의 위 값은 300 까지이고, 겹친 고정 횟수는 곱이 300 까지다.
+    - 이 파이썬이 파서 상수를 못 주면(이름이 바뀜) 이 키를 거절한다."""
     if not isinstance(pattern, str) or not pattern or len(pattern) > VERSION_CAPTURE_MAX:
         return (
             f"version_capture must be a regular expression of 1 to {VERSION_CAPTURE_MAX} characters"
         )
-    from re import _constants as c
-    from re import _parser as p
+    try:
+        from re import _constants as c
+        from re import _parser as p
+
+        # 아는 구문만 통과한다. 조건 묶음(`(?(1)…)`) · 되돌아보기를 비롯한 나머지는 거절하므로
+        # 파이썬에 새 구문이 생겨도 막힌 채다. 상수는 여기서 한꺼번에 읽어, 이름이 바뀐 파이썬에서는
+        # 이 키를 거절한다(설정 읽기가 터지지 않는다)
+        MAX_REPEAT, MIN_REPEAT, POSSESSIVE = c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT
+        MAXREPEAT, BRANCH, SUBPATTERN = c.MAXREPEAT, c.BRANCH, c.SUBPATTERN
+        ASSERT, ASSERT_NOT, ATOMIC = c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP
+        repeats = (MAX_REPEAT, MIN_REPEAT, POSSESSIVE)
+        known = (
+            c.LITERAL, c.NOT_LITERAL, c.IN, c.ANY, c.CATEGORY, c.AT, SUBPATTERN, BRANCH,
+            ASSERT, ASSERT_NOT, ATOMIC, *repeats,
+        )  # fmt: skip
+        parse = p.parse
+    except (ImportError, AttributeError) as e:
+        return f"this Python cannot check version_capture ({e}); drop the key"
 
     try:
         compiled = re.compile(pattern)
-        tree = p.parse(pattern)
+        tree = parse(pattern)
     except (re.error, OverflowError, RecursionError) as e:
         # 너무 큰 반복 횟수는 `re.error` 가 아니라 `OverflowError` 로 온다
         return f"version_capture does not compile: {e}"
     if compiled.groups != 1:
         return f"version_capture must hold exactly one group, got {compiled.groups}"
 
-    repeats = (c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT)
-    # 아는 구문만 통과한다. 조건 묶음(`(?(1)…)`) · 되돌아보기를 비롯한 나머지는 거절하므로 파이썬에
-    # 새 구문이 생겨도 막힌 채다. 버전 패턴에는 필요 없는 것들이다
-    known = (
-        c.LITERAL, c.NOT_LITERAL, c.IN, c.ANY, c.CATEGORY, c.AT, c.SUBPATTERN, c.BRANCH,
-        c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP, *repeats,
-    )  # fmt: skip
     heavy = 0  # 바뀌는 반복(`+` `*` `{m,n}`)과 갈래 — 많이 돈다
     optional = 0  # `?`(많아야 한 번) — 값싸다
     problems: list[str] = []
 
-    def walk(sub: Any, inside: bool) -> None:
-        """`inside`: 어떤 반복(`{40}` 도) 안이다. 그 안의 바뀌는 반복이나 갈래는 지수다."""
+    def walk(sub: Any, inside: bool, scale: int = 1) -> None:
+        """`inside`: 어떤 반복(`{40}` 도) 안이다. 그 안의 바뀌는 반복이나 갈래는 지수다. `scale`:
+        바깥의 끝이 있는 반복 횟수들의 곱 — 폭 없는 몸통은 글자를 쓰지 않아 곱만큼 돈다."""
         nonlocal heavy, optional
         for op, av in sub:
             if op not in known:
@@ -1413,8 +1432,15 @@ def version_capture_problem(pattern: Any) -> str | None:
                 return
             if op in repeats:
                 lo, hi, body = av
-                if hi != c.MAXREPEAT and hi > VERSION_CAPTURE_REPEAT_MAX:
-                    problems.append(f"a repeat count above {VERSION_CAPTURE_REPEAT_MAX}")
+                finite = hi != MAXREPEAT
+                inner = scale * hi if finite else scale
+                if finite and (
+                    hi > VERSION_CAPTURE_REPEAT_MAX or inner > VERSION_CAPTURE_REPEAT_MAX
+                ):
+                    problems.append(
+                        f"a repeat count above {VERSION_CAPTURE_REPEAT_MAX} "
+                        "(nested counts multiply)"
+                    )
                 varying = lo != hi
                 if lo == 0 and hi == 1:
                     optional += 1
@@ -1422,24 +1448,25 @@ def version_capture_problem(pattern: Any) -> str | None:
                     heavy += 1
                 if inside and varying:
                     problems.append("a changing repeat inside a repeat")
-                walk(body, inside or hi > 1)
-            elif op is c.BRANCH:
+                walk(body, inside or hi > 1, inner)
+            elif op is BRANCH:
                 heavy += 1
                 if inside:
                     problems.append("a branch inside a repeat")
                 for branch in av[1]:
-                    walk(branch, inside)
-            elif op is c.SUBPATTERN:
-                walk(av[3], inside)
-            elif op in (c.ASSERT, c.ASSERT_NOT):
-                walk(av[1], inside)
-            elif op is c.ATOMIC_GROUP:
-                walk(av, inside)
+                    walk(branch, inside, scale)
+            elif op is SUBPATTERN:
+                walk(av[3], inside, scale)
+            elif op in (ASSERT, ASSERT_NOT):
+                walk(av[1], inside, scale)
+            elif op is ATOMIC:
+                walk(av, inside, scale)
 
     walk(tree, False)
-    # 어림: 많이 도는 반복이 최대 3 이면 300 자에서 C(303, 3) ≈ 460 만 걸음이고, `?` 가 최대 3 이면
-    # 길이 갈래가 많아야 2^3 = 8 배라 최악이 4000 만 걸음 아래다(몇 초). 반복 안의 `?` 는 지수라
-    # 따로 거절한다. 시계로 재지 않고 구조로 본다
+    # 어림: 프로브 값은 120 자이고 서브는 앞 120 자만 훑는다(`plan_method`). `re.search` 는 모든
+    # 시작 위치에서 다시 시도하므로 많이 도는 반복 3 개의 합은 C(124, 4), 약 940 만 걸음이다.
+    # `?` 3 개는 경로를 많아야 2^3 = 8 배로 늘려 약 7500 만 걸음 안쪽이다(몇 초). 반복 안의 `?`
+    # 는 지수라 따로 거절한다. 시계로 재지 않고 구조로 본다
     if heavy > VERSION_CAPTURE_CHANGING_MAX:
         problems.append(f"more than {VERSION_CAPTURE_CHANGING_MAX} changing repeats and branches")
     if optional > VERSION_CAPTURE_OPTIONAL_MAX:

@@ -450,3 +450,38 @@ def test_in94_the_two_caps_still_hold(tmp_path, pattern):
     with pytest.raises(ConfigError) as e:
         load(tmp_path, f"version_capture = '{pattern}'")
     assert TOOL in str(e.value)
+
+
+# ══ 격리 검토 4라운드(batch-5) ═══════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(?:(?:(?:(?=a){300}){300}){300}){300}(a)",  # 낱개는 300 이지만 곱이 8 십억이다
+        "((?:(?:a{20}){20}){20})",  # 20 × 20 × 20
+        "((?:a{301}))",
+    ],
+)
+def test_in94_the_product_of_nested_fixed_counts_is_limited_to_300(tmp_path, pattern):
+    # Opus H2
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, f"version_capture = '{pattern}'")
+    assert TOOL in str(e.value) and "300" in str(e.value)
+
+
+def test_in94_nested_counts_whose_product_is_300_or_less_load(tmp_path):
+    for pattern in ("((?:a{15}){20})", "((?:(?:a{5}){6}){10})", "(a{300})"):
+        assert load(tmp_path, f"version_capture = '{pattern}'").tools[-1].version_capture == pattern
+
+
+def test_in94_a_missing_parser_constant_refuses_the_key_and_names_the_tool(tmp_path, monkeypatch):
+    # Opus: 이 파이썬에서 파서 상수 이름이 바뀌었다. 설정 읽기는 터지지 않고 ConfigError 다
+    import re._constants as consts
+
+    monkeypatch.delattr(consts, "ATOMIC_GROUP")
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, r"version_capture = 'v ([0-9.]+)'")
+    assert TOOL in str(e.value) and "cannot check" in str(e.value)
+    # 키를 쓰지 않은 설정은 영향이 없다
+    assert load(tmp_path, "").tools[-1].version_capture is None
