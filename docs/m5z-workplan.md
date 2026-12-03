@@ -1,6 +1,6 @@
 # M5z 작업 명세: 연결된 기기 목록 · 기기 삭제 · 빈 풀 표시
 
-> 이 문서는 M5z 의 작업 명세 1판이다. 아직 격리 반박을 거치지 않았고 명세의 머지 승인도 받지 않았다. 오너에게 물은 넷(Q1~Q4)은 2026-12-03 에 모두 추천대로 확정됐다(§1.3). §11 에서 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다.
+> 이 문서는 M5z 의 작업 명세 2판이다. 검증자 둘이 1판을 격리 반박한 1라운드의 지적을 반영했다(§12). 아직 명세의 머지 승인은 받지 않았다. 오너에게 물은 넷(Q1~Q4)은 2026-12-03 에 모두 추천대로 확정됐다(§1.3). §11 에서 「추천」이라고 적은 결정은 이 계획이 권하는 값이며 오너가 정한 것이 아니다.
 >
 > 출처는 2026-12-03 에 오너가 한 말 넷이다. 말한 순서대로 그대로 옮긴다. 본문과 표에서 「말 1」, 「오너 말 3」처럼 적은 번호는 이 목록의 번호다.
 >
@@ -17,11 +17,11 @@
 
 이 계획은 웹에 연결된 기기 목록과 기기 삭제 기능을 만들고 큐 화면에 작업이 없는 풀도 보이게 한다. 풀은 작업을 나눠 맡는 실행 그룹이다.
 
-**연결된 기기 목록.** 「근처 기기」 탭 맨 위에 「연결된 기기」 절이 생긴다. 작업을 돌리는 기기(워커)와 작업을 맡기는 기기(client)가 모두 나온다. 짝지었지만 서비스를 아직 켜지 않은 기기도 「서비스 안 켜짐」으로 나온다. 줄마다 이름, 역할, 풀, 상태, 작업 번호, 연결한 때, 마지막 소식이 있다. client 의 상태와 마지막 소식은 서버가 저장하지 않으므로 `—` 로 보인다. 목록은 관리자만 본다.
+**연결된 기기 목록.** 「근처 기기」 탭 맨 위에 「연결된 기기」 절이 생긴다. 작업을 돌리는 기기(워커)와 작업을 맡기는 기기(client)가 모두 나온다. 서버에 등록된 워커가 없는 기기도 「등록된 서비스 없음」으로 나온다. 짝지었지만 서비스를 아직 켜지 않은 기기와, 7일 넘게 조용해서 서버가 워커 행을 지운 기기가 여기에 든다. 줄마다 이름, 역할, 풀, 상태, 작업 번호, 연결한 때, 마지막 소식이 있다. client 의 상태와 마지막 소식은 서버가 저장하지 않으므로 `—` 로 보인다. 목록은 관리자만 본다.
 
 **기기 삭제.** 관리자는 그 목록에서 기기를 지운다. 작업 중인 기기라면 다이얼로그가 작업 목록을 보여 주고 「모두 취소하고 삭제」할지 묻는다. 확인하면 서버는 그 워커에 취소를 먼저 보낸다. 워커가 멈춘 것을 확인하거나 이미 있는 시한이 지나면 그 기기의 토큰을 폐기하고 목록에서 뺀다. 그때까지 줄에는 「삭제 중」이 보이고 그 기기에는 새 작업이 가지 않는다. 지운 기기를 같은 이름으로 다시 연결하려면 연결 대화상자에서 「같은 이름의 토큰을 바꿉니다」를 켜야 한다.
 
-**작업이 없는 풀.** 큐 화면은 작업이 없는 풀도 `linux · build-01 대기 · 작업 없음` 처럼 한 줄로 보인다. 그 풀로 갈 프리셋이 없으면 「이 풀로 갈 프리셋이 없습니다」라고 말한다. 서비스를 한 번도 켜지 않은 기기의 풀은 큐 화면에 나오지 않고 기기 목록에만 나온다. 풀이 하나뿐인 서버의 큐 화면은 지금과 같다.
+**작업이 없는 풀.** 큐 화면은 작업이 없는 풀도 `linux · build-01 대기 · 작업 없음` 처럼 한 줄로 보인다. 그 풀로 갈 프리셋이 없으면 「이 풀로 갈 프리셋이 없습니다」라고 말한다. 등록된 워커가 없는 풀은 큐 화면에 새 줄이 생기지 않는다. 그 기기는 기기 목록에 나온다. 풀이 하나뿐인 서버의 큐 화면은 지금과 같다.
 
 오너는 2026-12-03 에 아래 넷을 추천대로 확정했다(§1.3).
 
@@ -30,7 +30,9 @@
 - client 를 지워도 그 client 가 맡긴 작업은 취소하지 않는다(Q3).
 - 구현 PR 셋은 모두 실기와 엣지 점검까지 하는 전체 레인으로 만든다(Q4).
 
-DB 버전(27), `schema_version`(1), 워커 프로토콜, 종료 코드, CLI 명령, 설정 키는 바뀌지 않는다.
+응답하는 기기라도 그 기기의 앞 프로세스가 맡은 작업이 남았으면 그 작업에는 취소를 전할 길이 없으므로 Q2 와 같은 끊김 유예를 기다린다. 지금도 있는 규칙이다(결정 266). 오너에게 따로 물은 것은 아니며 이 계획의 추천이다(결정 506).
+
+DB 버전(27), `schema_version`(1), 워커 프로토콜, 종료 코드, CLI 명령, 설정 키는 바뀌지 않는다. 다만 `rcm check` 가 FAIL 로 알리는 경우가 늘어난다. 기다리는 작업이 있는데 등록된 워커가 없는 풀이 있을 때와, 워커 없는 풀을 서버가 읽지 못했을 때다(§4.7).
 
 ## 1. 출처와 오너 결정
 
@@ -67,7 +69,7 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 
 ### 1.4 찾아서 풀린 것
 
-시나리오 저자가 낸 질문 가운데 아래 일곱은 코드와 기존 문서에서 답을 찾았다. 오너에게 묻지 않는다.
+아래 여덟 질문은 코드와 기존 문서에서 답을 찾았다. 오너에게 묻지 않는다. 앞의 일곱은 시나리오 저자가 냈고 마지막 하나는 1라운드 검증자가 냈다.
 
 | 저자 질문 | 답 | 근거 |
 |---|---|---|
@@ -78,6 +80,7 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 | `store-driver:` 내부 토큰 | 목록에 없다. 지우면 릴리스 실행이 중간에 401 로 끊긴다 | `release_driver.py:43-44` · `:328` |
 | 디스크에 남은 보고 | finish 는 큐의 마지막 보고라, 작업이 닫힌 뒤에 토큰을 폐기하면 로그 · 산출물은 이미 갔거나 워커가 보내지 않기로 한 것이다 | `remote_worker.py:705` `next_step` |
 | 짝짓지 않은 워커의 401 문구 | 범위 밖(§2) | `remote_worker.py:2826` |
+| 응답하는 기기에 앞 프로세스(펜싱된 세션)의 작업이 남은 경우 | 취소가 전해지지 않는다. 그 프로세스의 확인이 오거나 끊김 유예가 지나야 `lost` 로 닫히고 삭제가 이어진다 | `remote_workers.py:1655` · `:1808` · `:2032-2042` · `docs/m5tb-workplan.md:1854`(RL33) · 결정 261 · 266 |
 
 ## 2. 범위
 
@@ -93,14 +96,15 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 - DB 열과 표, 마이그레이션을 더하지 않는다. client 의 「마지막 소식」을 저장하지 않으므로 그 칸은 `—` 다.
 - 관리자 토큰을 보이거나 지우지 않는다(Q1 확정).
 - 기기의 풀을 웹에서 바꾸지 않는다. 풀을 바꾸려면 교체로 다시 짝짓는다.
-- `pools[]` 에 없는 풀을 큐 화면에 만들지 않는다. 서비스를 한 번도 켜지 않은 기기의 풀은 기기 목록에만 나온다.
+- `pools[]` 에 없는 풀을 큐 화면에 만들지 않는다. 등록된 워커가 없는 기기의 풀은 큐 화면에 새 줄이 없고 기기 목록에만 나온다.
 - `rcm top` 을 바꾸지 않는다. 이미 `queue — empty (pool linux)` 를 낸다(`docs/m5b4-workplan.md:9`).
 - 짝짓지 않은 워커가 폐기 뒤에 받는 401 을 `server unreachable` 로 적는 문구는 고치지 않는다.
+- `forget_workers` 를 바꾸지 않는다. 7일 조용한 워커의 행을 지우는 정리다.
 - 열려 있는 PR #344 · #345 · #346 · #347 에 기대지 않는다.
 
 ## 3. 실측과 코드 제약
 
-운영에서 잰 값은 없다. 아래 표는 모두 기준 커밋의 코드를 읽어 확인한 사실이고 시간 값은 설정 기본값이다. 다른 절은 F 번호로 이 사실을 가리킨다.
+운영에서 잰 값은 없다. 아래 표는 모두 기준 커밋의 코드를 읽어 확인한 사실이고 시간 값은 설정 기본값이다. F39 · F40 과 §7.3 의 시험 결과는 기준 커밋의 임시 사본에서 쟀다. 그 사본에 결정 511 의 판정과 새 키를 흉내 내어 넣고 기존 시험을 돌렸다. 사본은 레포 밖에 있고 커밋하지 않았다. 다른 절은 F 번호로 이 사실을 가리킨다.
 
 워커의 요청이 서버에 계속 오면 그 워커가 「들린다」고 적는다. 요청이 끊긴 워커는 「안 들린다」, 「조용하다」, 「닿지 않는다」고 적는다. 끊김 유예는 조용해진 워커의 작업을 `lost` 로 닫기 전에 서버가 기다리는 시간이다. 그룹 홀드는 멈춘 것을 확인하지 못한 채 닫힌 `irreversible` 작업이 자기 동시성 그룹에 남기는 정지이고 `rcm release-hold` 로 푼다.
 
@@ -117,6 +121,7 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 | F7 | `_workers()` 는 예외를 삼키고 `[]` 를 준다 | `remote_workers.py:569-573` | 기기 목록은 이 함수를 쓰지 않는다. 못 읽으면 오류다(결정 500) |
 | F8 | 워커 레인 상태는 `down` · `busy` · `held` · `idle`. `held` 는 **부하 게이트**가 레인을 막은 것이지 그룹 홀드가 아니다(한국어 「부하로 대기」). 그룹 홀드는 레인이 아니라 동시성 그룹에 걸린다 | `remote_workers.py:575` · `web/i18n.js:1824` | 기기 상태에 `held` 를 둔다. 그룹 홀드는 상태가 아니라 따로 보이는 사실이다(결정 502) |
 | F9 | `down` 레인은 끊김 유예 중인 작업이 있어도 작업 번호를 싣지 않는다 | `remote_workers.py:589-601` | 기기 목록은 작업을 `jobs_of_worker`(`store.py:5083`)로 따로 읽는다 |
+| F35 | `workers` 행이 없다는 것은 「켠 적 없다」가 아니다. `forget_workers` 는 작업도 홀드도 없이 7일 조용한 워커의 행을 지우고 토큰은 그대로 둔다. 남는 흔적은 `machines` 행이다. 능력 보고가 왔을 때만 생기고 지우는 코드가 없다. `measured_at`(서버 시각)이 `tokens.created_at` 보다 늦으면 「등록한 적 있다」의 증거지만, 그 행이 없다고 「등록한 적 없다」가 되지는 않는다. 능력 보고가 실패하면 로그만 남기기 때문이다 | `store.py:5031-5069` · `janitor.py:49` · `capabilities.py:298` · `:544-550` · `remote_worker.py:3176-3182` | 둘을 늘 가르는 사실은 없다. 그래서 둘 다에 맞는 상태 하나(`unregistered`)와 낱말 하나를 쓴다(결정 502) |
 
 ### 3.2 취소와 삭제의 순서
 
@@ -136,6 +141,8 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 | F21 | `forget_workers` 는 7일 안 보인 워커의 `workers` · `worker_sessions` 행만 지우고, 작업이 있는 워커 · 풀에 기다리는 작업이 있는 워커 · 열린 홀드가 있는 워커는 남긴다 | `store.py:5031-5074` · `janitor.py:49` | `cutoff = now` 로 다시 쓰지 않는다(다른 워커까지 지운다). 남기는 이유 셋은 결정 510 · 511 이 다른 길로 지킨다 |
 | F22 | 검증된 401 을 받은 짝지은 워커는 새 claim 없이 도는 작업을 끝까지 돌린 뒤 종료 0 이고 서비스가 다시 띄우지 않는다. 이때 취소를 들을 길이 없다 | `remote_worker.py:1883` · `:222-227` · `docs/operating.md:1658` 절 | 닿지 않는 기기를 지우면 그 기기가 돌아와도 작업이 계속 돌 수 있다. 다이얼로그가 말한다(결정 514) |
 | F23 | 닫힌 작업의 워커가 돌아오면 늦은 결과를 `late_result` 로 남기고, 취소된 작업은 `closed_jobs` 의 `had_cancel` 로 멈춘다. 둘 다 살아 있는 토큰이 있어야 한다 | `remote_workers.py:1629` · `:1798` · 결정 322 · 334 | 삭제가 끝난 뒤에는 둘 다 일어나지 않는다. §9 R4 |
+| F36 | heartbeat 응답의 `cancel` 은 **그 세션의** 작업만 싣는다(`jobs_of_session`). 취소 미확인 닫기도 그 이름의 현재 세션이면서 들리는 세션의 작업만 본다. 펜싱된 앞 세션의 작업은 그 프로세스가 좁은 확인(`lost` · `worker_replaced`)을 보내면 닫히고, 아니면 그 세션을 마지막으로 들은 때부터 유예가 지나야 `lost` 로 닫힌다. 기존 시험이 이 규칙을 잠근다 | `remote_workers.py:1808` · `:1655-1690` · `:2032-2042` · `:2048-2051` · `tests/test_worker_selfstop_m5tb.py:275` | §4.6 표에 그 경우를 둔다. `closes_in_seconds` 는 「기기가 조용한가」가 아니라 「취소가 닿지 않는 작업이 있나」로 정한다(결정 502 · 506) |
+| F37 | 교체로 다시 짝지으면 같은 행의 `created_at` 이 바뀌고 `workers` 행은 그대로 남는다. 옛 삭제 표시를 치우는 것은 5초마다 도는 마무리다 | `store.py:4450-4454` · `server.py:883-900` | 표시가 있는지만 보면 새 기기가 최대 5초 동안 작업을 못 받고 「삭제 중」으로 보인다. 표시는 `created_at` 이 지금 토큰과 같을 때만 유효하다(결정 504 · 505) |
 
 ### 3.3 경보와 큐 화면
 
@@ -149,9 +156,12 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 | F29 | 다른 풀에 그릴 것이 있으면 「이 실행 그룹의 큐는 비었습니다 — 다른 그룹에서 작업이 기다립니다.」를 쓴다 | `web/app.js:4654-4656` · `web/i18n.js:1669` | 빈 풀 줄은 이 판정에 넣지 않는다. 넣으면 없는 작업을 기다린다고 말한다 |
 | F30 | `pools[]` 에는 작업 이력만 있는 풀도 들어온다 | `store.py:2721` · `server.py:3857-3867` | 등록된 워커가 있는 풀만 한 줄을 받는다(결정 513) |
 | F31 | 그 풀로 갈 프리셋을 거르는 함수는 하나다(결정 294). 짝짓기 창이 이미 같은 수를 `presets_count` 로 준다 | `capabilities.py:346` · `pairing.py:500` | 같은 함수로 센 `pools[].presets_count` 를 싣는다. 새 규칙을 만들지 않는다(결정 513) |
-| F32 | `pools[]` 의 키 집합은 시험이 잠근다 | `tests/test_status_schema.py:147` · `:307` | PR2 가 그 집합에 키 하나를 더한다 |
+| F32 | `pools[]` 의 키 집합을 잠그는 곳은 **둘**이다. `POOL_KEYS` 와 `NEW_POOL`. 이 둘을 쓰는 시험은 넷이다 | `tests/test_status_schema.py:147` · `:307`, 이것을 가져다 쓰는 `tests/test_server_m5b.py:262` · `tests/test_status_m5b.py:142`, 따로 `tests/test_status_outcome.py:149` · `:366` | PR2 가 두 집합에 키 하나씩을 더한다. 시험 파일 넷 가운데 고치는 것은 둘이다 |
 | F33 | 근처 기기 탭에는 관리자 검사 · 5초 갱신 · 물러섬 · 실패와 빈 목록의 구분 · 초점 보존 · 시험용 대체 자리 `window.rcmNearbyApi` 가 있다 | `web/app.js:8128` · `:8130` · `:8200` · `:8398` · `:5526` · `:4008` | 기기 목록은 이 구조에 얹는다(결정 500) |
 | F34 | 페이지 안 확인 창은 모두 `<dialog>` 다. 브라우저 `confirm()` 은 보관함 삭제 한 곳에 남아 있다 | `web/index.html:104-257` · `web/app.js:5270` | 새 확인은 `<dialog>` 로 한다. 보관함 쪽은 건드리지 않는다(결정 514) |
+| F38 | `health()` 는 `pools_without_workers` 의 예외를 `[]` 로 바꾼다. 그 함수가 쓰는 `_workers()` 도 예외를 `[]` 로 바꾼다. 같은 응답의 `capacity` 와 `irreversible_holds` 는 못 읽으면 `null` 이다 | `server.py:5625-5628` · `:5629-5649` · `remote_workers.py:569-573` · `:652-662` | 작업 표 읽기를 더하면 실패가 경보를 끈다. 이 키도 못 읽으면 `null` 로 한다(결정 511) |
+| F39 | 이 키를 읽는 코드는 `rcm check` 한 곳뿐이다. 지금 판은 `list(… or [])` 라서 `null` 을 `[]` 처럼 읽고 `ok` 로 그린다. 웹과 `rcm doctor` 는 읽지 않는다 | `cli.py:4379`(`git grep pools_without_workers -- src` 의 읽는 쪽은 1건) | 새 클라이언트는 `null` 을 FAIL 로 그린다. 옛 클라이언트는 `null` 에서 멈추지 않고 오늘과 같은 `ok` 를 낸다. 서버가 막을 수 없다(결정 511) |
+| F40 | `/api/health` 본문의 키 집합을 통째로 잠그는 시험은 없다. 근처 기기 쪽에는 잠금이 아니라 대역이 있다. `window.rcmNearbyApi` 를 통째로 바꿔 끼우는데 거기에 `devices()` 가 없다 | `git grep 'set(body)' 'set(health' 'set(h)' -- tests` 를 훑음 · `tests/test_web_browser_nearby.py:417` | PR3 이 그 대역에 `devices()` 를 더한다(§5 · §7.3) |
 
 ## 4. 설계
 
@@ -199,23 +209,30 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 
 | 키 | 값 |
 |---|---|
-| `state` | 워커: `removing` · `revoked` · `not_started` · `down` · `busy` · `held` · `idle`. 위에서부터 먼저 맞는 것 하나. client: 지우는 중이 없으므로 늘 `null` |
+| `state` | 워커: `removing` · `revoked` · `unregistered` · `down` · `busy` · `held` · `idle`. 위에서부터 먼저 맞는 것 하나. client: 지우는 중이 없으므로 늘 `null` |
 | `busy` 의 뜻 | 살아 있고 작업이 하나라도 있다. `held` 는 작업이 없고 모든 레인이 부하로 막혔다. 나머지가 `idle` |
 | `pool` | 워커 행의 풀, 행이 없으면 토큰에 묶인 풀. client 는 `null` |
 | `bound_pool` | 토큰에 묶인 풀, 없으면 `null`. `pool` 과 다르면 화면이 둘 다 말한다. 키 이름은 `409 pool_mismatch` 응답이 이미 쓰는 이름이다(`remote_workers.py:852`) |
 | `connected_at` | `tokens.created_at`. 다시 짝지으면 새 시각 |
-| `last_seen_at` | `workers.last_seen_at`. 행이 없거나 client 면 `null` → 화면 `—` |
+| `last_seen_at` | `workers.last_seen_at`. 행이 없거나(`unregistered`) client 면 `null` → 화면 `—`. 7일 넘게 조용해서 행이 지워진 워커도 `null` 이다 |
 | `jobs` | 그 이름으로 잡혀 `running` · `cancelling` 인 작업 전부(옛 세션 것도). 응답이 없는 기기여도 싣는다 |
-| `targeted` | 그 기기를 지정한 `uploading` · `queued` · `scheduled` 작업. 모양은 `jobs` 와 같다 |
-| `requested` | client 만: 그 이름이 요청한 끝나지 않은 작업. 워커는 `[]` |
-| `holds` | 그 기기에서 돈 작업이 남긴 열린 그룹 홀드 |
-| `pool_waiting` | 이 기기가 그 풀의 마지막 워커일 때 그 풀에서 기다리는 작업 수(`uploading` · `queued` · `scheduled`, 지정 작업 제외). 아니면 `null`. 기본 풀은 로컬 레인이 없을 때만 |
-| `closes_in_seconds` | 응답이 없거나 폐기된 워커의 작업이 유예로 닫힐 때까지 남은 초 가운데 가장 긴 것. 그런 작업이 없으면 `null` |
-| `removing` | 지우는 중이면 `{"by", "at"}`, 아니면 `null` |
+| `targeted` | 그 기기를 지정한(`target_worker`) `uploading` · `queued` · `scheduled` 작업. 다른 기기를 지정한 작업은 없다. 모양은 `jobs` 와 같다 |
+| `requested` | client 만: 그 이름이 요청자인 끝나지 않은 작업. 합류만 한 작업은 넣지 않는다. 워커는 `[]` |
+| `holds` | 그 기기에서 돈 작업이 남긴 **열린** 그룹 홀드. 풀린 홀드와 다른 기기의 홀드는 없다 |
+| `pool_waiting` | 이 기기에 `workers` 행이 있고 같은 풀에 다른 `workers` 행이 없을 때(= 그 풀의 마지막 워커) 그 풀에서 기다리는 작업 수. `uploading` · `queued` · `scheduled` 를 세고 지정 작업과 `any-capable` 작업은 뺀다. 아니면 `null`. 기본 풀은 로컬 레인이 없을 때만 센다. §4.7 의 경보와 같은 작업을 센다 |
+| `closes_in_seconds` | 취소가 닿지 않는 작업이 하나라도 있으면, 그 작업들이 끊김 유예로 닫힐 때까지 남은 초 가운데 가장 긴 것(0 이상). 없으면 `null`. 취소가 닿는 작업은 토큰이 살아 있고, 그 이름의 현재 세션이 맡았고, 그 세션이 들리는 작업이다. 「들린다」는 취소 미확인 닫기의 조건(`remote_workers.py:2026-2042`)과 같은 판정을 쓴다. 그래서 안 들리는 워커, 폐기된 토큰, 들리는 워커의 앞 세션 작업이 모두 여기에 든다 |
+| `removing` | 유효한 삭제 표시(§4.4)가 있으면 `{"by", "at"}`, 아니면 `null`. 옛 토큰의 표시는 없는 것으로 본다 |
 
 토큰 비밀, `sha256`, `pair_id`, `paired_addr` 는 응답에 없다.
 
-화면 낱말은 이미 쓰는 것을 그대로 쓴다. 대기(`idle`) · 진행 중(`busy`) · 끊김(`down`) · 부하로 대기(`held`)다(`web/i18n.js:1821-1824`). 새 낱말은 서비스 안 켜짐(`not_started`) · 토큰 폐기됨(`revoked`) · 삭제 중(`removing`) 셋이다. 메인 세션의 제안에 있던 「작업 중 · 꺼짐」은 같은 화면이 이미 쓰는 「진행 중 · 끊김」에 맞춘다.
+화면 낱말은 이미 쓰는 것을 그대로 쓴다. 대기(`idle`) · 진행 중(`busy`) · 끊김(`down`) · 부하로 대기(`held`)다(`web/i18n.js:1821-1824`). 새 낱말은 등록된 서비스 없음(`unregistered`, EN 「no registered service」) · 토큰 폐기됨(`revoked`) · 삭제 중(`removing`) 셋이다. 메인 세션의 제안에 있던 「작업 중 · 꺼짐」은 같은 화면이 이미 쓰는 「진행 중 · 끊김」에 맞춘다.
+
+`unregistered` 는 이 토큰의 `workers` 행이 지금 서버에 없다는 뜻이다. 서비스를 켠 적 없는 기기, 7일 넘게 조용해서 `forget_workers` 가 행을 지운 기기, 서비스를 켰지만 등록을 거절당한 기기가 모두 여기에 든다. 서버가 이 셋을 늘 가를 수는 없다(F35). 그래서 화면은 「켜지 않았다」거나 「한 번도」라고 말하지 않는다. 제안에 있던 「서비스 안 켜짐」을 쓰지 않는 까닭도 같다. 켜 놓았는데 망이 끊긴 기기에는 틀린 말이 된다.
+
+이 상태를 두고 버린 안은 둘이다.
+
+- `machines.measured_at` 으로 켠 적이 있는지 가르는 안: 능력 보고가 없던 워커에서 거짓이 된다.
+- 살아 있는 토큰의 워커는 잊지 않도록 `forget_workers` 를 바꾸는 안: `server.workers[]` 에 `down` 레인이 계속 쌓인다. 그 정리는 이것을 막으려고 생겼다(`store.py:5034-5037`).
 
 ### 4.3 삭제 요청(결정 503)
 
@@ -231,9 +248,9 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 
 `store.begin_device_removal` 은 `BEGIN IMMEDIATE` 트랜잭션 하나에서 아래를 차례로 한다.
 
-1. 토큰을 읽고 삭제할 수 있는 대상인지 본다. 같은 토큰의 삭제 표시가 이미 있으면 아래 2~5 를 하지 않고 지금 상태로 202 를 답한다. 요청의 `jobs` 는 대조하지 않는다. 삭제 중에 새로 들어온 지정 작업은 마무리(§4.6)의 4번이 닫는다.
+1. 토큰을 읽고 삭제할 수 있는 대상인지 본다. 그 이름의 삭제 표시가 있고 표시의 `created_at` 이 지금 토큰의 `tokens.created_at` 과 같으면 같은 토큰의 삭제다. 그때는 아래 2~5 를 하지 않고 지금 상태로 202 를 답한다. 요청의 `jobs` 는 대조하지 않는다. 삭제 중에 새로 들어온 지정 작업은 마무리(§4.6)의 4번이 닫는다. 두 값이 다르면 교체되기 전 토큰의 표시다. 그 표시는 없는 것으로 보고 2번으로 간다.
 2. 지금의 작업과 지정 작업 가운데 요청의 `jobs` 에 없는 것이 있으면 아무것도 바꾸지 않고 돌아간다.
-3. `server_state` 에 삭제 표시(§4.4)를 쓴다. client 에는 쓰지 않는다(§4.7).
+3. `server_state` 에 삭제 표시(§4.4)를 쓴다. 옛 토큰의 표시가 있으면 덮어쓴다. client 에는 쓰지 않는다(§4.7).
 4. 그 기기를 지정한 대기 작업을 `cancelled` 로 닫는다. 요약은 이미 있는 `cancelled_before_start` 다.
 5. `running` 작업을 `cancelling` 으로 바꾼다. `request_cancel` 이 쓰는 칸을 똑같이 채우고 `cancel_by` 에는 삭제를 누른 관리자 토큰의 이름을 적는다.
 
@@ -260,6 +277,10 @@ Q4 의 레인은 PR 하나가 거치는 검사 절차다. 워커의 레인과는
 
 삭제 표시는 `server_state` 표의 행 하나다. 키는 `device_removal:<이름>` 이고 값은 `{"by", "at", "created_at"}` 이다. `created_at` 에는 그때의 `tokens.created_at` 을 적는다.
 
+표시는 그 안의 `created_at` 이 그 이름의 `tokens.created_at` 과 같을 때만 유효하다. 두 값이 다르면 교체로 다시 짝짓기 전 토큰의 표시이며 어디에서나 없는 것으로 본다. 표시를 보는 곳은 삭제 요청(§4.3), claim(§4.5), 마무리(§4.6), 목록의 `state` 와 `removing`(§4.2) 넷이다. 넷은 같은 판정 하나를 쓴다.
+
+옛 표시는 마무리가 지우거나 다음 삭제 요청이 덮어쓴다. claim 과 목록은 지우지 않는다.
+
 DB 버전은 27 그대로다. `server_state` 표는 이미 있고 정지 표시(`paused`)가 같은 방식을 쓴다(F16).
 
 버린 안은 셋이다.
@@ -270,9 +291,9 @@ DB 버전은 27 그대로다. `server_state` 표는 이미 있고 정지 표시(
 
 ### 4.5 새 작업을 막는다(결정 505)
 
-`store.claim` 은 정지 검사 바로 뒤, 같은 트랜잭션에서 `device_removal:<worker_name>` 이 있는지 본다. 있으면 `None` 을 돌려주고 응답은 204 다. 값은 읽지 않고 행이 있는지만 본다.
+`store.claim` 은 정지 검사 바로 뒤, 같은 트랜잭션에서 `device_removal:<worker_name>` 의 유효한 표시(§4.4)가 있는지 본다. 표시의 `created_at` 을 같은 트랜잭션에서 읽은 `tokens.created_at` 과 견준다. 유효하면 `None` 을 돌려주고 응답은 204 다. 옛 토큰의 표시면 막지 않는다. 그래서 교체로 다시 짝지은 기기는 다음 janitor 차례를 기다리지 않고 바로 작업을 받는다.
 
-`session_id` 가 있는 claim 인데 그 이름의 `workers` 행이 없을 때도 `None` 을 돌려준다(F17 · F18). 그 워커의 다음 요청은 401 을 받는다.
+`session_id` 가 있는 claim 인데 그 이름의 `workers` 행이 없을 때도 `None` 을 돌려준다(F17 · F18). 그 워커의 다음 요청은 401 을 받는다. 임시 사본에 이 검사를 넣고 claim · 세션 · 홀드 시험 묶음을 돌렸을 때 이 검사 때문에 빨개진 시험은 없었다(§7.3).
 
 heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 요청들을 막으면 취소가 워커에 전해지지 않는다.
 
@@ -282,7 +303,7 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 
 `App.tick_device_removals` 가 삭제를 끝낸다. 이 함수는 5초마다 도는 janitor 고리에서 `mark_lost_workers` 다음에 돈다(`server.py:883`). 자기 `try` 안에서 돌기 때문에 실패해도 janitor 의 다른 일이 멈추지 않는다.
 
-작업이 닫히는 길은 모두 지금도 있다. 워커가 안 들리는 경우에는 오너가 확정한 대로 끊김 유예를 기다린다(Q2).
+작업이 닫히는 길은 모두 지금도 있다. 워커가 안 들리는 경우에는 오너가 확정한 대로 끊김 유예를 기다린다(Q2). 응답하는 기기라도 앞 세션의 작업에는 취소를 전할 길이 없다(F36). 그 작업은 지금처럼 자기 유예를 기다린다.
 
 | 경우 | 작업이 닫히는 길(모두 오늘 있는 것) | 작업의 끝 | 걸리는 시간 |
 |---|---|---|---|
@@ -290,12 +311,15 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 | 워커가 취소를 받고 멈췄다 | 워커의 finish | `cancelled` | heartbeat 주기 + 멈추는 시간 + 최대 5초 |
 | 워커는 들리는데 확인하지 않는다 | `_close_unconfirmed_cancels` | `cancelled`(`cancel_unconfirmed`), `irreversible` 이면 홀드 | `kill_at + 2 × heartbeat` + 최대 5초 |
 | 워커가 안 들린다 | 끊김 유예 | `lost`(`worker_unreachable` 또는 `orphan_unverified`), `irreversible` 이면 홀드 | 남은 유예 + 최대 5초. 기본 600초, 설정 최대 24시간 |
-| 안 들리던 워커가 유예 안에 돌아왔다 | 다음 heartbeat 의 `cancel` | `cancelled` | 첫째 줄과 같다 |
+| 워커는 들리는데 앞 세션(펜싱된 프로세스)의 작업이 남았다 | 그 프로세스의 좁은 확인(`_narrow_confirm`). 안 오면 끊김 유예. 취소와 취소 미확인 닫기는 이 작업에 닿지 않는다 | `lost`(`worker_replaced`, 안 오면 `worker_unreachable` 또는 `orphan_unverified`). `irreversible` 이고 프로세스 그룹이 사라졌다는 확인이 없으면 홀드 | 확인이 오면 그때 + 최대 5초. 아니면 그 세션을 마지막으로 들은 때부터 센 유예의 남은 시간 + 최대 5초 |
+| 안 들리던 워커가 유예 안에 돌아왔다 | 다음 heartbeat 의 `cancel` | `cancelled` | 둘째 줄(워커가 취소를 받고 멈췄다)과 같다 |
+
+한 기기에 여러 경우의 작업이 섞여 있으면 가장 늦게 닫히는 작업이 닫힌 뒤에 삭제가 끝난다.
 
 마무리 함수 `store.finish_device_removal` 은 `BEGIN IMMEDIATE` 트랜잭션 하나에서 아래를 차례로 한다.
 
 1. 삭제 표시를 읽는다. 표시가 없으면 끝낸다.
-2. 토큰의 `created_at` 이 표시에 적힌 값과 다르면 표시만 지우고 끝낸다. 그사이 교체로 다시 짝지은 경우이며 새 토큰은 폐기하지 않는다.
+2. 표시가 유효하지 않으면(§4.4) 표시만 지우고 끝낸다. 그사이 교체로 다시 짝지은 경우이며 새 토큰은 폐기하지 않는다.
 3. 그 이름의 `running` · `cancelling` 작업이 있으면 아무것도 하지 않고 다음 차례를 기다린다.
 4. 남은 지정 대기 작업을 `cancelled` 로 닫는다. 삭제 중에 새로 들어온 작업이 여기에 든다.
 5. 토큰을 폐기한다. 이미 폐기된 토큰이면 첫 폐기 시각을 지킨다. 토큰 행은 남긴다.
@@ -320,12 +344,33 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 
 **풀의 마지막 워커(511).** 마지막 워커도 지울 수 있고 그 풀의 대기 작업은 취소하지 않는다.
 
-- `pools_without_workers` 는 기다리는 작업(`uploading` · `queued` · `scheduled`)이 있는데 `workers` 행이 하나도 없는 풀도 센다. 기본 풀은 로컬 레인이 없을 때만 센다.
-- 어디로 갈지 정해지지 않은 `any-capable` 작업과 지정 작업은 이 판정에 넣지 않는다.
-- `rcm check` 의 pools 행은 그 풀을 `linux (no workers)` 로 적는다. 결과는 지금처럼 FAIL 이고 종료 코드는 1 이다.
-- 키의 이름과 모양은 그대로이고 거기에 드는 풀만 늘어난다.
+`pools_without_workers` 가 세는 풀은 아래와 같이 바뀐다.
 
-버린 안은 둘이다. 삭제를 거절하면 은퇴한 기기를 지우지 못한다. 새 키를 만들면 같은 경보가 둘이 된다.
+- 기다리는 작업(`uploading` · `queued` · `scheduled`)이 있는데 `workers` 행이 하나도 없는 풀도 센다. 기본 풀은 로컬 레인이 없을 때만 센다.
+- 어디로 갈지 정해지지 않은 `any-capable` 작업과 지정 작업은 이 판정에 넣지 않는다. `any-capable` 작업은 다른 풀의 워커도 받을 수 있고 지정 작업은 풀이 아니라 그 기기를 기다린다.
+- 키 이름은 그대로다. 드는 풀이 늘어난다. 못 읽었을 때의 값은 `[]` 에서 `null` 로 바뀐다.
+
+`workers` 표나 작업 표를 읽지 못하면 이 키는 `[]` 가 아니라 `null` 이다. 워커 행은 `_workers()` 가 아니라 `store.list_workers()` 로 읽는다. `_workers()` 는 예외를 삼켜서 「등록된 워커 없음」으로 만들기 때문이다(F38). 못 읽은 까닭은 `capacity` 와 같은 방식으로 서버 로그에 남기고 같은 예외는 한 번만 적는다(`server.py:5631-5643`). HTTP 상태와 `ok` 는 이 키 때문에 바뀌지 않는다.
+
+`rcm check` 의 pools 행은 세 가지로 그린다.
+
+| 서버가 준 값 | pools 행 | 종료 코드 |
+|---|---|---|
+| 목록 | 오늘과 같다. 워커 행이 없는 풀은 `linux (no workers)` 로 적는다. 목록이 비어 있지 않으면 FAIL | FAIL 이면 1 |
+| `null`, 목록이 아닌 값, 또는 이 행을 위해 부른 health 요청의 실패 | FAIL. 글 끝에 `— could not tell which pools have no worker` | 1 |
+| 키가 없다(옛 서버) | 오늘과 같다. 빈 목록으로 본다 | — |
+
+모를 때 warn 이 아니라 FAIL 로 그린다. warn 은 종료 코드가 0 이라서 스크립트에는 「경보 없음」과 같다. `capacity` 는 로컬 레인이 있는 서버에서 warn 인데 로컬 레인이 작업을 받기 때문이다. 이 행은 로컬 레인이 받지 않는 풀을 본다.
+
+기본 풀에 로컬 레인도 워커도 없으면 pools 행은 이미 `default (no local lanes, no workers)` 라고 적는다(`cli.py:4361`). 그 풀을 다시 적지 않는다.
+
+옛 클라이언트의 `rcm check` 는 `null` 을 빈 목록으로 읽어 `ok` 를 낸다(F39). 오류로 멈추지는 않으며 지금보다 나빠지지도 나아지지도 않는다. 서버 버전을 따라가는 클라이언트는 다음 명령부터 새 규칙을 쓴다. 이 내용을 CHANGELOG 에 적는다.
+
+버린 안은 셋이다.
+
+- 삭제를 거절하는 안: 은퇴한 기기를 지우지 못한다.
+- 새 키를 만드는 안: 같은 경보가 둘이 된다.
+- 못 읽었을 때 목록에 가짜 풀 이름을 넣어 옛 클라이언트도 FAIL 하게 하는 안: 없는 사실을 지어낸다.
 
 **client(512).** client 는 맡긴 작업이 있어도 바로 폐기하고 200 으로 답한다. 삭제 표시를 쓰지 않는다. 그 client 가 요청한 작업은 그대로 돈다(Q3 확정).
 
@@ -333,13 +378,13 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 
 줄에는 이름(`<bdi>`), 역할, 풀, 상태 낱말, 작업 번호, 연결한 때, 마지막 소식, 「삭제」 단추가 있다. 모르는 값은 `—` 로 적는다.
 
-「삭제 중」인 줄은 단추 대신 무엇을 기다리는지 말한다. 워커가 들리면 「취소 확인을 기다립니다」라고 적고 안 들리면 `closes_in_seconds` 로 남은 시간을 적는다.
+「삭제 중」인 줄은 단추 대신 무엇을 기다리는지 말한다. 기준은 `closes_in_seconds` 하나다. 값이 `null` 이면 「취소 확인을 기다립니다」라고 적는다. 값이 수이면 「취소를 전할 수 없는 작업이 닫히기를 기다립니다」와 남은 시간을 적는다. 응답하는 기기의 앞 프로세스가 맡은 작업을 기다릴 때도 둘째 글을 쓴다.
 
 목록을 못 읽으면 실패 줄 하나만 그린다. 「기기 없음」도, 지난 목록도, 삭제 단추도 그리지 않는다. 이 실패는 근처 기기 쪽 실패와 따로 다룬다. 한쪽이 실패해도 다른 쪽은 그린다.
 
 관리자가 아니면 서버를 부르지 않는다. 이 탭이 지금 따르는 규칙이다.
 
-서버 호출은 `makeNearbyApi` 에 `devices()` 와 `removeDevice(body)` 둘을 더해서 한다. 시험은 `window.rcmNearbyApi` 로 바꿔 끼운다.
+서버 호출은 `makeNearbyApi` 에 `devices()` 와 `removeDevice(body)` 둘을 더해서 한다. 시험은 `window.rcmNearbyApi` 로 바꿔 끼운다. 기존 시험의 대역(`tests/test_web_browser_nearby.py:417`)에는 `devices()` 가 없다. 화면은 그 함수가 없어도 예외로 멈추지 않고 목록을 못 읽은 것으로 그린다. 그 대역에는 PR3 이 `devices()` 를 더한다.
 
 확인 다이얼로그는 `<dialog id="device-dialog">` 다. 열 때 목록을 새로 읽는다. 목록을 못 읽으면 확인 단추를 켜지 않는다.
 
@@ -347,7 +392,7 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 |---|---|
 | 작업 목록(`#번호` · 프리셋 · 상태 · 요청자 · 합류자 수 · 「되돌릴 수 없음」 표시)과 「모두 취소하고 삭제」 단추 | `jobs` 나 `targeted` 가 있다 |
 | 「맡긴 작업이 없습니다」와 「삭제」 단추 | 둘 다 비었다 |
-| 응답이 없어 취소를 전할 수 없다. 작업은 최대 `closes_in_seconds` 뒤 「결과를 잃음」으로 닫히고 그때 지운다. 그 머신에 프로세스가 남을 수 있다 | `state` 가 `down` · `revoked` 이고 `jobs` 가 있다 |
+| 취소를 전할 수 없는 작업이 있다(기기가 응답하지 않거나, 토큰이 이미 폐기됐거나, 그 기기의 앞 프로세스가 맡은 작업이다). 그 작업은 최대 `closes_in_seconds` 뒤 「결과를 잃음」으로 닫히고 그때 지운다. 그 머신에 프로세스가 남을 수 있다 | `closes_in_seconds` 가 수다 |
 | 그룹 홀드는 남는다. 머신을 확인하고 `rcm release-hold <번호>` | `holds` 가 있다 |
 | 이 풀의 마지막 워커다. 기다리는 작업 N개는 취소하지 않고 워커가 다시 생길 때까지 기다린다 | `pool_waiting` 이 1 이상 |
 | 이 client 가 맡긴 작업은 그대로 돈다(목록) | `requested` 가 있다 |
@@ -395,9 +440,9 @@ heartbeat 와 보고, 재등록은 삭제 중에도 지금처럼 받는다. 이 
 | `/api/status` `schema_version` | 1 그대로. `pools[].presets_count` 를 더한다 |
 | DB | 버전 27 그대로. `server_state` 에 키 `device_removal:<이름>` 이 생길 수 있다 |
 | HTTP | 새 라우트 `GET /api/devices` · `POST /api/devices/remove`(§4.2 · §4.3). 새 오류 코드 `bad_device_request` · `no_such_device` · `device_changed` |
-| `/api/health` | `pools_without_workers` 에 드는 풀이 늘어난다(§4.7). 모양 그대로 |
+| `/api/health` | `pools_without_workers` 에 드는 풀이 늘어난다. 못 읽었을 때의 값이 `[]` 에서 `null` 로 바뀐다(§4.7). 키 이름 · HTTP 상태 · `ok` 는 그대로 |
 | 워커 프로토콜 | 그대로(2). Python · Rust 워커 모두 고치지 않는다 |
-| 종료 코드 · CLI 명령 · 옵션 | 그대로. `rcm check` pools 행의 글에 `<풀> (no workers)` 가 생길 수 있다 |
+| 종료 코드 · CLI 명령 · 옵션 | 그대로. `rcm check` pools 행의 글에 `<풀> (no workers)` 와 `— could not tell which pools have no worker` 가 생길 수 있고, 둘 다 FAIL(종료 1)이다 |
 | 설정 키 | 없음 |
 | 작업의 상태 · `summary_code` | 새것 없음 |
 
@@ -418,9 +463,9 @@ PR0 은 이 명세 PR 이다. PR0 은 마지막 커밋에서 `PLAN.md` 의 아�
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 함께 도는 PR | owns | shared | 머지 순서 | lane(확정 2026-12-03 · 이유) |
 |---|---|---|---|---|---|---|---|---|---|
 | PR0 | `docs/m5z-connected-devices-workplan`(이 PR) | 이 명세 + E1~E3 | — | 0 | — | `docs/m5z-workplan.md` | `PLAN.md` | 1 | — (명세 PR) |
-| PR1 | `feat/devices-list-and-remove-routes` | 기기 목록 · 삭제 라우트, 삭제 표시 · claim 막기 · 마무리, janitor 차례, `pools_without_workers` 넓히기, `rcm check` pools 행, 운영 문서(`docs/operating.md` 는 기기 삭제와 토큰 폐기의 차이, `docs/configuration.md` 는 `pools_without_workers` 설명) | PR0 머지 | 1 | PR2 · PR3 | `src/remote_ci_monitor/devices.py`(새), `store.py`, `remote_workers.py`, `cli.py`, `tests/test_devices_m5z.py`(새), `tests/test_e2e_devices_m5z.py`(새), `docs/operating.md`, `docs/configuration.md` | `server.py`(라우트 둘 · `App` 의 부모 하나 · `_janitor_loop` 한 블록), `PLAN.md`(API 표 두 행), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 동시성 · 재시작(claim · janitor · `lost`)과 보안(토큰) 조건 |
-| PR2 | `feat/web-empty-pool-line` | `pools[].presets_count`, 큐 화면의 빈 풀 한 줄 | PR0 머지 | 1 | PR1 · PR3 | `core/model.py`, `core/status.py`, `tests/test_status_schema.py`, `tests/test_empty_pool_m5z.py`(새), `tests/web/empty_pool.test.js`(새), `tests/test_web_browser_empty_pool.py`(새) | `server.py`(`status()` 의 `Pool(...)` 한 줄), `web/app.js`(큐 부분), `web/i18n.js`, `web/style.css`, `PLAN.md`(상태 JSON 예의 키 하나), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 전송 형식(`/api/status`)과 웹 화면 조건 |
-| PR3 | `feat/web-connected-devices` | 근처 기기 탭의 연결된 기기 절과 삭제 다이얼로그, 사용 문서 | PR0 머지(대체 서버로 짓는다). 머지는 PR1 뒤 | 1 | PR1 · PR2 | `web/index.html`, `tests/web/devices.test.js`(새), `tests/test_web_browser_devices.py`(새), `README.md`, `README.ko.md`, `docs/usage.ko.md`, `docs/usage.md` | `web/app.js`(근처 기기 부분), `web/i18n.js`, `web/style.css`, `CHANGELOG.md`, `scripts/mutcheck.py` | 3 | full — 웹 화면 조건과 되돌릴 수 없는 관리자 동작 |
+| PR1 | `feat/devices-list-and-remove-routes` | 기기 목록 · 삭제 라우트, 삭제 표시 · claim 막기 · 마무리, janitor 차례, `pools_without_workers` 넓히기와 못 읽었을 때의 `null`, `rcm check` pools 행, 운영 문서(`docs/operating.md` 는 기기 삭제와 토큰 폐기의 차이와 `unregistered` 의 뜻, `docs/configuration.md` 는 `pools_without_workers` 설명)와 그 문서를 잠그는 시험 | PR0 머지 | 1 | PR2 · PR3 | `src/remote_ci_monitor/devices.py`(새), `store.py`, `remote_workers.py`, `cli.py`, `tests/test_devices_m5z.py`(새), `tests/test_e2e_devices_m5z.py`(새), `tests/test_docs_m5z.py`(새), `docs/operating.md`, `docs/configuration.md` | `server.py`(라우트 둘 · `App` 의 부모 하나 · `_janitor_loop` 한 블록 · `health()` 의 `pools_without_workers` 블록), `PLAN.md`(API 표 두 행), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 동시성 · 재시작(claim · janitor · `lost`)과 보안(토큰) 조건 |
+| PR2 | `feat/web-empty-pool-line` | `pools[].presets_count`, 큐 화면의 빈 풀 한 줄 | PR0 머지 | 1 | PR1 · PR3 | `core/model.py`, `core/status.py`, `tests/test_status_schema.py`(`POOL_KEYS`), `tests/test_status_outcome.py`(`NEW_POOL`), `tests/test_empty_pool_m5z.py`(새), `tests/web/empty_pool.test.js`(새), `tests/test_web_browser_empty_pool.py`(새) | `server.py`(`status()` 의 `Pool(...)` 한 줄), `web/app.js`(큐 부분), `web/i18n.js`, `web/style.css`, `PLAN.md`(상태 JSON 예의 키 하나), `CHANGELOG.md`, `scripts/mutcheck.py` | 2 | full — 전송 형식(`/api/status`)과 웹 화면 조건 |
+| PR3 | `feat/web-connected-devices` | 근처 기기 탭의 연결된 기기 절과 삭제 다이얼로그, 사용 문서 | PR0 머지(대체 서버로 짓는다). 머지는 PR1 뒤 | 1 | PR1 · PR2 | `web/index.html`, `tests/web/devices.test.js`(새), `tests/test_web_browser_devices.py`(새), `tests/test_web_browser_nearby.py`(대역에 `devices()` 하나만), `README.md`, `README.ko.md`, `docs/usage.ko.md`, `docs/usage.md` | `web/app.js`(근처 기기 부분), `web/i18n.js`, `web/style.css`, `CHANGELOG.md`, `scripts/mutcheck.py` | 3 | full — 웹 화면 조건과 되돌릴 수 없는 관리자 동작 |
 | 릴리스 | — | 버전은 메인 세션 → dev → main(§8) → 태그. 운영 반영은 오너 | PR1~PR3 머지 | — | — | — | — | 4 | — |
 
 머지 순서는 PR0 → PR1 · PR2(서로 아무 순서) → PR3 → 릴리스다.
@@ -433,11 +478,15 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 
 | 파일 | PR1 | PR2 | PR3 | 규칙 |
 |---|---|---|---|---|
-| `server.py` | `_route`(`:6231` 근처) · `App` 선언(`:568`) · `_janitor_loop`(`:883`) | `status()` 의 `Pool(...)`(`:3881`) | — | 서로의 함수를 건드리지 않는다 |
+| `server.py` | `_route`(정의 `:6139`, 새 분기는 `/api/machines` 분기 `:6231` 옆) · `App` 선언(`:568`) · `_janitor_loop`(`:883`) · `health()`(`:5625-5628`) | `status()` 의 `Pool(...)`(`:3881`) | — | 서로의 함수를 건드리지 않는다 |
 | `web/app.js` | — | `renderQueue`(`:4640`) · `extraPoolsQueueHtml`(`:4732`)과 새 함수 | 근처 기기 순수 함수(`:3644-4057`) · `focusKey` 의 속성 목록(`:5530`) · 근처 기기 DOM(`:8128-8640`) | 구역이 다르다. 나중 PR 이 dev 를 받는다 |
 | `web/i18n.js` · `web/style.css` | — | 키 · 규칙 더하기 | 키 · 규칙 더하기 | add-only. EN · KO 두 표 |
 | `PLAN.md` | API 표 두 행 | 상태 JSON 예 | — | 줄이 다르다 |
 | `CHANGELOG.md` · `scripts/mutcheck.py` | 더하기 | 더하기 | 더하기 | registry · add-only |
+
+`docs/commands.md` 와 `docs/commands.ko.md` 는 어느 PR 도 고치지 않는다. 두 파일은 `rcm check` 를 「행마다 `ok` · `warn` · `FAIL`, `FAIL` 이 있으면 종료 1」로만 설명하고 pools 행의 글을 옮기지 않는다(`docs/commands.md:26` · `docs/commands.ko.md:25`). pools 행을 보이는 문서는 `docs/usage.md:326` · `:364` 와 `docs/usage.ko.md:314` · `:350` 이다. 거기에 적힌 글(`default (1 lane)`, 「워커가 없는 풀이 작업이 안 시작되는 이유」)은 그대로 맞다.
+
+`tests/test_docs_m5z.py` 는 `tests/test_docs_m5w.py:187-203` 의 모양을 따른다.
 
 ## 6. 진행 체크리스트
 
@@ -447,12 +496,12 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 | 1 | 격리 반박 라운드(HIGH 없을 때까지) · §12 반영 | PR0 | 0 | [ ] |
 | 2 | Q1~Q4 의 답을 §11 에 · 채팅에서 답을 받음 2026-12-03 | PR0 | — | [x] |
 | 3 | 마지막 커밋: PLAN.md E1~E3 · 마지막 라운드 · 머지 | PR0 | 1 · 2 | [ ] |
-| 4 | PR1 시험 먼저: 목록 · 인증 · 비밀(DV1~DV15) | PR1 | 3 | [ ] |
-| 5 | PR1 시험 먼저: 삭제 순서 · claim · 재시작 · 경보(DV16~DV47) | PR1 | 3 | [ ] |
-| 6 | PR1 구현 · 변이(§7.2) · 운영 문서 · PLAN API 행 · CHANGELOG | PR1 | 4 · 5 | [ ] |
+| 4 | PR1 시험 먼저: 목록 · 인증 · 비밀(DV1~DV15 · DV88 · DV89 · DV92 · DV102~DV107) | PR1 | 3 | [ ] |
+| 5 | PR1 시험 먼저: 삭제 순서 · claim · 재시작 · 경보(DV16~DV47 · DV90 · DV91 · DV93~DV101 · DV111) | PR1 | 3 | [ ] |
+| 6 | PR1 구현 · 변이(§7.2) · 운영 문서와 잠금 시험(DV108) · PLAN API 행 · CHANGELOG | PR1 | 4 · 5 | [ ] |
 | 7 | PR1 실기 DV48~DV50 · live lane DV51 · DV52 | PR1 | 6 | [ ] |
-| 8 | PR2 시험 먼저(DV53~DV66) · 구현 · 변이 · CHANGELOG | PR2 | 3 | [ ] |
-| 9 | PR3 시험 먼저(DV67~DV85 · DV87, 대체 서버) · 구현 · 변이 · 사용 문서 · CHANGELOG | PR3 | 3 | [ ] |
+| 8 | PR2 시험 먼저(DV53~DV66) · 키 집합 둘(`POOL_KEYS` · `NEW_POOL`) · 구현 · 변이 · CHANGELOG | PR2 | 3 | [ ] |
+| 9 | PR3 시험 먼저(DV67~DV85 · DV87 · DV109 · DV110, 대체 서버) · 구현 · 변이 · 사용 문서 · CHANGELOG | PR3 | 3 | [ ] |
 | 10 | PR1 · PR2 머지(아무 순서) | PR1 · PR2 | 7 · 8 | [ ] |
 | 11 | PR3 이 dev 를 받고 실기 DV86 · 머지 | PR3 | 9 · 10 | [ ] |
 | 12 | 릴리스 여부(메인 세션) · dev→main 개인정보 점검(§8) · 태그 | 릴리스 | 10 · 11 | [ ] |
@@ -468,12 +517,14 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 
 워커의 이름은 `build-01` · `build-02`, client 의 이름은 `mbp`, 풀의 이름은 `linux` 다. H 는 heartbeat 주기이고 G 는 끊김 유예다.
 
+2판에서 DV3 · DV12 · DV68 · DV79 · DV81 · DV82 를 고치고 DV88~DV111 을 더했다. 다른 행의 번호와 내용은 1판 그대로다. DV12 는 뜻이 같고 새 DV96 과 헷갈리지 않도록 「기기 목록을 만들다가」만 앞에 붙였다. 새 행에서 앞 세션은 A, 현재 세션은 B 라고 부른다.
+
 <!-- scenario-prefix: DV -->
 | ID | 시나리오 | 확인할 결과 | 어디서 | PR |
 |---|---|---|---|---|
 | DV1 | 워커 · client · 관리자 토큰이 있는 서버에서 관리자가 `GET /api/devices` 를 부른다 | 워커와 client 만 이름으로 한 번씩 나온다. 관리자 토큰은 없다 | 단위 | PR1 |
 | DV2 | `store-driver:<repo>:1` 토큰과 폐기된 client 토큰이 있다 | 둘 다 목록에 없다 | 단위 | PR1 |
-| DV3 | 짝지었지만 등록한 적 없는 워커 | `state` 는 `not_started`, `last_seen_at` 은 null, `connected_at` 은 토큰을 만든 때 | 단위 | PR1 |
+| DV3 | 짝지었지만 등록한 적 없는 워커 | `state` 는 `unregistered`, `last_seen_at` 은 null, `connected_at` 은 토큰을 만든 때 | 단위 | PR1 |
 | DV4 | DV3 의 워커가 등록한다 | 같은 이름의 줄이 하나이고 `state` 가 `idle` | 단위 | PR1 |
 | DV5 | 워커가 노는 중 · 레인 둘 중 하나만 일하는 중 · 모든 레인이 부하로 막힘 · 60초 넘게 조용함 | 차례로 `idle` · `busy` · `held` · `down` | 단위 | PR1 |
 | DV6 | 작업을 돌리다 조용해진 워커(유예 중) | `state` 는 `down` 이고 `jobs` 에 그 작업 번호가 있다 | 단위 | PR1 |
@@ -482,7 +533,7 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 | DV9 | client 줄 | `state` · `pool` · `last_seen_at` 이 모두 null | 단위 | PR1 |
 | DV10 | `rcm token revoke` 로 폐기했지만 `workers` 행이 남은 워커 | `state` 가 `revoked` 이고 `idle` · `down` 이 아니다 | 단위 | PR1 |
 | DV11 | 워커를 교체로 다시 짝짓는다 | `connected_at` 이 새 시각이고 줄은 하나 | 단위 | PR1 |
-| DV12 | 워커 표를 읽다가 DB 오류가 난다 | 응답이 5xx 이고 본문에 `devices` 키가 없다 | 단위 | PR1 |
+| DV12 | 기기 목록을 만들다가 워커 표 읽기에서 DB 오류가 난다 | 응답이 5xx 이고 본문에 `devices` 키가 없다 | 단위 | PR1 |
 | DV13 | 두 라우트를 토큰 없음 · client · worker · 관리자 Basic(`read_auth = "basic"`)으로 부른다 | 차례로 401 · 403 · 403 · 401 | 단위 | PR1 |
 | DV14 | DV13 의 거절된 삭제 요청 뒤 | 작업 상태 · `revoked_at` · `workers` 행이 그대로 | 단위 | PR1 |
 | DV15 | 목록과 삭제 응답 본문의 키를 훑는다 | §4.2 · §4.3 의 키만 있고 토큰 비밀 · `sha256` · `pair_id` · `paired_addr` 값이 없다 | 단위 | PR1 |
@@ -538,7 +589,7 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 | DV65 | 다른 풀의 `queue` 가 null 이다 | 빨간 띠가 있고 그 풀의 「작업 없음」 줄이 없다 | 브라우저 | PR2 |
 | DV66 | 390px 에서 한국어 · EN 으로 긴 풀 이름과 워커 이름의 줄을 그린다 | `document.documentElement.scrollWidth` 가 390 을 넘지 않는다 | 브라우저 | PR2 |
 | DV67 | 워커 · client 가 있는 목록을 그린다 | 줄마다 이름 · 역할 · 풀 · 상태 · 연결한 때 · 마지막 소식이 있고 모르는 값은 `—` | 웹 단위 | PR3 |
-| DV68 | `not_started` 인 줄 | 「서비스 안 켜짐」이 있고 「대기」 · 「끊김」이 없다 | 웹 단위 | PR3 |
+| DV68 | `unregistered` 인 줄 | 「등록된 서비스 없음」이 있고 「대기」 · 「끊김」이 없다 | 웹 단위 | PR3 |
 | DV69 | `GET /api/devices` 가 500 · 404 · 망 오류다 | 못 읽었다는 줄만 있고 기기 줄 · 「기기 없음」 · 삭제 단추가 없다 | 브라우저 | PR3 |
 | DV70 | DV69 에서 근처 기기 목록은 읽혔다 | 근처 기기 줄은 그대로 보인다 | 브라우저 | PR3 |
 | DV71 | client 토큰이나 토큰 없이 탭을 연다 | `/api/devices` 요청이 0 | 브라우저 | PR3 |
@@ -549,15 +600,39 @@ PR 을 더 쪼개지 않은 까닭은 둘이다. 목록 라우트와 삭제 라�
 | DV76 | 확인에 409 `device_changed` 가 온다 | 다이얼로그가 열린 채 새 작업 번호를 보이고 삭제 요청은 더 나가지 않았다 | 브라우저 | PR3 |
 | DV77 | 다이얼로그가 열린 동안 그 기기가 목록에서 빠진다 | 이미 없다는 글이 있고 확인 단추가 꺼진다 | 브라우저 | PR3 |
 | DV78 | 확인의 답이 오지 않고 다시 읽은 목록에 그 줄이 `removing` 으로 있다 | 실패가 아니라 「삭제 중」으로 말한다 | 브라우저 | PR3 |
-| DV79 | `down` 이고 작업이 있는 기기의 다이얼로그 | 취소를 전할 수 없다는 글 · 남은 시간 · 프로세스가 남을 수 있다는 글이 있다 | 웹 단위 | PR3 |
+| DV79 | `down` 이고 `closes_in_seconds` 가 수인 기기의 다이얼로그 | 취소를 전할 수 없다는 글 · 남은 시간 · 프로세스가 남을 수 있다는 글이 있다 | 웹 단위 | PR3 |
 | DV80 | 열린 홀드가 있는 기기의 다이얼로그 | 홀드는 남는다는 글과 `rcm release-hold` 와 작업 번호가 있다 | 웹 단위 | PR3 |
-| DV81 | `pool_waiting` 이 3 인 기기의 다이얼로그 | 마지막 워커라는 글과 3 이 있고, 취소할 작업 목록에는 그 셋이 없다 | 웹 단위 | PR3 |
-| DV82 | `removing` 인 줄 | 「삭제 중」과 기다리는 까닭이 있고 삭제 단추가 없다 | 웹 단위 | PR3 |
+| DV81 | `pool_waiting` 이 3 인 기기의 다이얼로그(값을 세는 쪽은 DV102~DV104) | 마지막 워커라는 글과 3 이 있고, 취소할 작업 목록에는 그 셋이 없다 | 웹 단위 | PR3 |
+| DV82 | `removing` 이고 `closes_in_seconds` 가 null 인 줄 | 「삭제 중」과 「취소 확인을 기다립니다」가 있고 삭제 단추가 없다 | 웹 단위 | PR3 |
 | DV83 | 이름에 `<img src=x onerror=…>` 와 방향 바꿈 문자가 든 기기를 목록과 다이얼로그에 그린다 | 요소가 생기지 않고 이름이 `<bdi>` 안에 있다 | 브라우저 | PR3 |
 | DV84 | 390px 에서 한국어 · EN 으로 긴 이름의 목록과 다이얼로그를 그린다 | `document.documentElement.scrollWidth` 가 390 을 넘지 않는다 | 브라우저 | PR3 |
 | DV85 | 삭제 단추에 초점이 있는 채 5초 갱신이 두 번 돈다 | 초점이 같은 기기의 삭제 단추에 있다 | 브라우저 | PR3 |
 | DV86 | 테스트 서버와 실제 워커에서 페이지로 연결 · 목록 확인 · 작업 중 삭제를 한 번 한다 | 줄이 「진행 중」에서 「삭제 중」을 지나 사라진다 | (live) | PR3 |
 | DV87 | 다이얼로그를 연 직후와 Esc 로 닫은 직후 | 초점이 차례로 「닫기」 단추, 그 줄의 삭제 단추에 있다 | 브라우저 | PR3 |
+| DV88 | 등록하고 쉬던 워커가 8일 조용해서 `forget_workers` 가 행을 지웠다. 토큰은 살아 있다 | 줄이 남고 `state` 는 `unregistered`, `last_seen_at` 은 null | 단위 | PR1 |
+| DV89 | 세션 A 의 작업이 남은 채 같은 이름의 세션 B 가 등록해 계속 들린다. 목록을 읽는다 | `state` 는 `busy` 이고 `closes_in_seconds` 는 A 를 마지막으로 들은 때부터 센 남은 유예다 | 단위 | PR1 |
+| DV90 | DV89 의 기기를 지우고, B 가 heartbeat 를 보내는 동안 `kill_at + 2H` 를 넘겨 janitor 를 한 차례 돌린다 | 줄은 `removing`, A 의 작업은 `cancelling`, 토큰은 폐기되지 않았다 | 단위 | PR1 |
+| DV91 | DV90 에서 A 를 마지막으로 들은 때부터 G 를 넘기고 janitor 를 한 차례 돌린다 | A 의 작업은 `lost`(`worker_unreachable`)이고 토큰이 폐기되고 줄이 없다 | 단위 | PR1 |
+| DV92 | 현재 세션이 들리고 그 세션의 작업만 도는 워커 | `closes_in_seconds` 가 null | 단위 | PR1 |
+| DV93 | 레인 둘짜리 워커를 지우는 중에 교체로 다시 짝짓고, 다음 janitor 차례 전에 새 토큰으로 등록해 빈 레인이 claim 한다. 풀에 대기 작업이 있다 | 그 작업을 받는다 | 단위 | PR1 |
+| DV94 | DV93 에서 janitor 차례 전에 목록을 읽는다 | 그 줄의 `removing` 은 null 이고 `state` 가 `removing` 이 아니다 | 단위 | PR1 |
+| DV95 | 옛 토큰의 삭제 표시가 남은 채 새 토큰의 기기를 지운다. 앞의 작업이 아직 안 닫혔다 | 202 이고 표시의 `created_at` 이 새 토큰의 것이며, 작업이 닫힌 뒤 새 토큰이 폐기된다 | 단위 | PR1 |
+| DV96 | `pools_without_workers` 를 셀 때 워커 표 읽기가 실패한다. 따로, 작업 표 읽기가 실패한다 | 두 번 모두 `/api/health` 의 `pools_without_workers` 가 null 이고 `[]` 가 아니다 | 단위 | PR1 |
+| DV97 | `pools_without_workers` 가 null 인 서버에 `rcm check` 를 돌린다 | pools 행이 FAIL 이고 `could not tell which pools have no worker` 가 있으며 종료 코드 1 | 단위 | PR1 |
+| DV98 | `/api/health` 에 `pools_without_workers` 키가 없는 옛 서버에 `rcm check` 를 돌린다 | pools 행이 `ok` 이고 `could not tell` 이 없다 | 단위 | PR1 |
+| DV99 | `workers` 행이 없는 풀 `linux` 에 `any-capable` 대기 작업만 있다 | `pools_without_workers` 에 `linux` 가 없다 | 단위 | PR1 |
+| DV100 | `workers` 행이 없는 풀 `linux` 에 기기를 지정한 대기 작업만 있다 | `pools_without_workers` 에 `linux` 가 없다 | 단위 | PR1 |
+| DV101 | 원격 워커가 하나도 없고 기본 풀에 대기 작업이 있다. 로컬 레인이 1 · 0 | `pools_without_workers` 가 차례로 `[]` · `["default"]` | 단위 | PR1 |
+| DV102 | `linux` 의 `workers` 행이 하나이고 그 풀에 `uploading` · `queued` · `scheduled` 가 하나씩, 지정 대기 작업 하나, `any-capable` 대기 작업 하나가 있다 | `pool_waiting` 이 3 | 단위 | PR1 |
+| DV103 | DV102 에 같은 풀의 다른 `workers` 행이 하나 더 있다 | 두 줄 모두 `pool_waiting` 이 null | 단위 | PR1 |
+| DV104 | 기본 풀의 유일한 원격 워커와 대기 작업 하나. 로컬 레인이 1 · 0 | `pool_waiting` 이 차례로 null · 1 | 단위 | PR1 |
+| DV105 | `mbp` 가 요청한 `running` · `queued` · `scheduled` · 끝난 작업, 다른 client 의 `queued` 작업이 있다 | `mbp` 줄의 `requested` 에 앞의 셋만 있다 | 단위 | PR1 |
+| DV106 | `build-01` 을 지정한 대기 작업과 `build-02` 를 지정한 대기 작업이 있다 | `build-01` 줄의 `targeted` 에 앞의 것만 있다 | 단위 | PR1 |
+| DV107 | `build-01` 이 남긴 열린 홀드와 풀린 홀드, `build-02` 가 남긴 열린 홀드가 있다 | `build-01` 줄의 `holds` 에 첫째의 작업 번호와 그룹만 있다 | 단위 | PR1 |
+| DV108 | 문서를 읽는다 | `PLAN.md` 「서버 API」 표에 `GET /api/devices` · `POST /api/devices/remove` 행이 있고, `docs/operating.md` 가 두 라우트와 `unregistered` 의 뜻을, `docs/configuration.md` 가 `pools_without_workers` 의 `null` 을 적는다 | 단위 | PR1 |
+| DV109 | `removing` 이고 `closes_in_seconds` 가 240 인 줄 | 「취소를 전할 수 없는 작업이 닫히기를 기다립니다」와 남은 시간이 있고 「취소 확인을 기다립니다」가 없다 | 웹 단위 | PR3 |
+| DV110 | `busy` 이고 `closes_in_seconds` 가 240 인 기기의 다이얼로그 | 취소를 전할 수 없는 작업이 있다는 글과 남은 시간이 있다 | 웹 단위 | PR3 |
+| DV111 | 상태는 읽히지만 pools 행을 위해 부른 `/api/health` 요청이 실패하는 서버에 `rcm check` 를 돌린다 | pools 행이 FAIL 이고 `could not tell which pools have no worker` 가 있다 | 단위 | PR1 |
 
 Excluded (rare): 삭제를 기다리는 동안 서버 시계가 크게 뛰어 작업이 다르게 닫힌다 · ① (시계 보정과 삭제는 서로 무관) · reports searched, 0 hits for the pair(`NTP` 는 커밋 2건, 모두 근처 기기의 나이 표시와 워커 로그이고 삭제 · 취소 시한이 아니다)
 
@@ -566,6 +641,8 @@ Excluded (rare): 다이얼로그가 열린 사이 `rcm reload` 로 그 기기를
 Excluded (rare): 삭제 확인 중 서버 디스크가 가득 찬다 · ① · reports searched, 0 hits(DB 쓰기 실패 자체는 DV39)
 
 Excluded (rare): 인증을 이미 지난 등록 요청이 마무리 커밋 바로 뒤에 저장소에 닿아 `workers` 행을 다시 만든다 · ② (한 요청의 처리 시간 안에서만 열린다) · reports searched, 0 hits. 되돌릴 수 있다: 토큰은 이미 폐기라 작업을 받지 못하고, 줄은 `revoked` 로 보이며 다시 지우면 된다(DV10 · DV44)
+
+Excluded (rare): `--machine` 제출이나 자동 점검이 그 기기가 있는 것을 확인한 뒤, 작업 행을 넣기 전에 삭제의 마무리가 커밋된다. 지정 작업이 없는 기기를 기다리며 남는다 · ② (`--machine` 제출은 한 요청의 처리 시간 `server.py:4489` 뒤, 자동 점검은 지문마다 한 번이고 git 해석이 끝날 때까지 `server.py:4598-4610`) · reports searched, 0 hits for the pair(`unknown machine` · 지워진 머신을 지정한 작업. `target_worker` 로 나온 커밋 4건은 `@local` 과 색인 이야기다). 되돌릴 수 있다: 작업은 `queued` 로 큐에 보이고 취소할 수 있다. 같은 이름으로 다시 연결하면 그 기기가 받는다
 
 Live lane cut (limit): 없음. 세 조건을 모두 만족하는 엣지 행은 DV51 · DV52 둘이다.
 
@@ -592,6 +669,27 @@ Live lane cut (limit): 없음. 세 조건을 모두 만족하는 엣지 행은 D
 | `web-device-dialog-blind-confirm` | 목록 읽기가 실패해도 확인을 켠다 | DV74 | PR3 |
 | `web-device-remove-twice` | 보내는 중 검사를 뺀다 | DV75 | PR3 |
 | `web-devices-failure-as-empty` | 읽기 실패를 빈 목록으로 그린다 | DV69 | PR3 |
+| `device-unregistered-dropped` | 목록을 `workers` 행이 있는 토큰만으로 만든다 | DV3 · DV88 | PR1 |
+| `device-old-session-grace-hidden` | `closes_in_seconds` 가 세션을 안 보고 기기가 들리는지만 본다 | DV89 | PR1 |
+| `claim-honours-stale-removal` | claim 이 표시의 `created_at` 을 안 견준다 | DV93 | PR1 |
+| `device-list-honours-stale-removal` | 목록이 표시의 `created_at` 을 안 견준다 | DV94 | PR1 |
+| `device-removal-keeps-stale-mark` | 삭제 요청이 옛 토큰의 표시를 같은 삭제로 본다 | DV95 | PR1 |
+| `pool-alarm-unknown-as-none` | `health()` 가 못 읽은 `pools_without_workers` 를 `[]` 로 싣는다 | DV96 | PR1 |
+| `check-pools-null-as-ok` | `rcm check` 가 `null` 을 빈 목록으로 읽는다 | DV97 | PR1 |
+| `pool-alarm-counts-any-capable` | 경보가 `any-capable` 작업도 센다 | DV99 | PR1 |
+| `pool-alarm-counts-targeted` | 경보가 지정 작업도 센다 | DV100 | PR1 |
+| `pool-alarm-counts-default-pool` | 로컬 레인이 있어도 워커 행 없는 기본 풀을 센다 | DV101 | PR1 |
+| `device-pool-waiting-any-capable` | `pool_waiting` 이 `any-capable` 작업도 센다 | DV102 | PR1 |
+| `device-pool-waiting-not-last` | 같은 풀에 다른 워커 행이 있어도 센다 | DV103 | PR1 |
+| `device-pool-waiting-default-pool` | 로컬 레인이 있는 기본 풀에서도 센다 | DV104 | PR1 |
+| `device-requested-finished` | `requested` 에 끝난 작업도 넣는다 | DV105 | PR1 |
+| `device-targeted-any-worker` | `targeted` 가 기기 이름을 안 본다 | DV106 | PR1 |
+| `device-holds-released` | `holds` 에 풀린 홀드도 넣는다 | DV107 | PR1 |
+| `web-device-removing-wrong-reason` | 「삭제 중」 줄이 늘 「취소 확인을 기다립니다」라고 적는다 | DV109 | PR3 |
+
+DV90 의 닫기 규칙은 새 코드가 아니다. 기존 변이 `cancel-unconfirmed-any-session` 이 이미 지킨다.
+
+기존 변이 `m5t-lanes-zero-default-pool-skipped`(`scripts/mutcheck.py:4735`)는 `pools_without_workers` 안의 `if row.pool == DEFAULT_POOL and local_lanes:` 줄을 찾는다. PR1 은 그 함수를 고칠 때 이 줄을 그대로 둔다.
 
 ### 7.3 고치지 않고 초록이어야 하는 기존 시험
 
@@ -600,9 +698,59 @@ Live lane cut (limit): 없음. 세 조건을 모두 만족하는 엣지 행은 D
 - `tests/test_worker_lost.py:296` · `tests/test_lanes_zero.py:517` · `tests/test_cli_m5b4.py:202-253`
 - `tests/test_status_perf.py:350`(`forget_workers` 가 남기는 경우)
 - `tests/test_irreversible_hold_m5tb.py` · `tests/test_store_m5b2.py`
-- `tests/test_web_browser_nearby.py` · `tests/web/nearby.test.js` · `tests/web/pools.test.js`
+- `tests/web/nearby.test.js` · `tests/web/pools.test.js`
 
-PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS` 하나다. 「작업 없는 풀은 그리지 않는다」를 잠그는 시험은 찾지 못했다. `tests/web/pools.test.js` 와 `tests/` 에서 빈 풀 문구를 찾은 결과는 0건이다. 시험을 돌려서 빨개지는 것이 있으면 결정 513 에 맞게 그 단언만 고치고 PR 본문에 적는다.
+`tests/test_web_browser_nearby.py` 는 단언을 고치지 않는다. 다만 대역 `window.rcmNearbyApi`(`:417`)에 빈 목록을 주는 `devices()` 하나를 PR3 이 더한다.
+
+PR2 가 고치는 기존 시험은 둘이다. `tests/test_status_schema.py` 의 `POOL_KEYS` 와 `tests/test_status_outcome.py` 의 `NEW_POOL` 에 `presets_count` 를 하나씩 더한다. 「작업 없는 풀은 그리지 않는다」를 잠그는 시험은 찾지 못했다. `tests/web/pools.test.js` 와 `tests/` 에서 빈 풀 문구를 찾은 결과는 0건이다. 시험을 돌려서 빨개지는 것이 있으면 결정 513 에 맞게 그 단언만 고치고 PR 본문에 적는다.
+
+#### 결정 511 과 새 키가 기존 시험에 미치는 것
+
+기준 커밋의 임시 사본에 아래 네 가지를 흉내 내어 넣고 쟀다.
+
+- ① 넓힌 `pools_without_workers`. 부를 때마다 앞 값과 새 값을 적는다.
+- ② `pools[].presets_count` 키
+- ③ `health()` 의 `null` 과 `rcm check` 의 FAIL 규칙
+- ④ claim 의 `workers` 행 검사
+
+그리고 `/api/health` 를 부르거나 `rcm check` 를 돌리거나 상태 JSON 을 읽는 파이썬 시험을 돌렸다.
+
+| 돌린 것 | 결과 |
+|---|---|
+| ① · ②: 단위 · 서버 · CLI 시험 파일 89개 | `pools_without_workers` 호출 532번 가운데 값이 달라진 것은 2번. ① 때문에 빨개진 시험 0. ② 때문에 빨개진 시험 4(아래) |
+| ① · ②: 실제 프로세스를 띄우는 e2e 파일 9개 | 호출 108번 가운데 값이 달라진 것 0. `tests/test_e2e_loopback.py` 하나가 이 셸의 PATH 와 홈 폴더 설정 때문에 빨갰고, 빈 홈 폴더로 다시 돌려 초록 |
+| ① · ② · ③: `rcm check` 를 돌리는 파일 33개 | 빨개진 시험 0(키 집합 시험은 빼고 돌렸다) |
+| ① · ② · ③ · ④: claim · 세션 · 홀드 · 배치 파일 27개 | ④ 때문에 빨개진 시험 0 |
+
+Rust 워커를 짓는 시험, 실기 시험, 브라우저 시험은 돌리지 않았다. `git grep pools_without_workers -- tests` 에 나오는 파일은 아래 표의 것뿐이고 돌리지 않은 시험들은 그 키를 읽지 않는다.
+
+`pools_without_workers` 를 단언하는 기존 시험은 아래가 전부다. 결과가 바뀌는 것은 없다.
+
+| 시험 | 단언하는 것 | 결정 511 뒤 |
+|---|---|---|
+| `tests/test_worker_lost.py:296` | 등록된 워커의 풀: 살아 있으면 `[]`, 모두 조용하면 `["linux"]`, 하나가 돌아오면 `[]` | 같다. 기다리는 작업이 없고 풀마다 워커 행이 있다 |
+| `tests/test_lanes_zero.py:517` | 기본 풀의 유일한 워커가 조용하면 `lanes = 0` 에서 `["default"]`, `lanes = 1` 에서 `[]` | 같다 |
+| `tests/test_cli_m5b4.py:202` | 워커가 모두 `down` 이면 `[linux]`, `rcm check` 종료 1, pools 행의 글 | 같다. `(no workers)` 가 붙지 않는다 |
+| `tests/test_cli_m5b4.py:226` | 하나라도 살아 있으면 `[]`, 종료 0 | 같다 |
+| `tests/test_e2e_worker.py:920` · `:933` | 워커를 죽이면 `[linux]`, 다시 띄우면 `[]` | 같다 |
+| `tests/test_render_m5f.py:139-165` | 대역 클라이언트가 빈 목록을 줄 때 pools 행이 `ok` 나 warn | 같다. 목록을 주므로 「모름」이 아니다 |
+| `tests/test_status_perf.py:350` | 대기 작업이 있는 풀의 워커를 `forget_workers` 가 남긴다 | 같다. 저장소 함수만 부른다 |
+
+워커 행이 없는 풀에 작업을 넣은 채 `/api/health` 를 읽은 기존 시험은 둘이다. 값은 `[]` 에서 `["linux"]` 로 바뀌지만 그 값을 보는 단언은 없다.
+
+| 시험 | 단언하는 것 | 결정 511 뒤 |
+|---|---|---|
+| `tests/test_cli_m5b.py:181` | `rcm run` 이 프리셋의 풀로 보낸다: 작업과 `rcm jobs --json` 의 `pool` | 같다 |
+| `tests/test_cli_worker_m5q.py:240` | 서버와 같은 판의 워커: health 1번, 등록 1번, 작업 `succeeded` | 같다 |
+
+새 키 때문에 빨개진 시험은 넷이다. 키 집합 둘을 고치면 모두 초록이 된다.
+
+| 시험 | 쓰는 키 집합 |
+|---|---|
+| `tests/test_status_schema.py:229` | `POOL_KEYS` |
+| `tests/test_status_m5b.py:136` | `POOL_KEYS`(가져다 씀) |
+| `tests/test_server_m5b.py:254` | `POOL_KEYS`(가져다 씀) |
+| `tests/test_status_outcome.py:357` | `NEW_POOL` |
 
 ## 8. 개인정보 점검
 
@@ -620,13 +768,14 @@ PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS`
 | R2 | 지운 기기가 작업을 받아 아무도 거두지 못한다 | claim 의 같은 트랜잭션에서 표시와 워커 행을 본다(결정 505, DV24 · DV26) |
 | R3 | 보여 주지 않은 작업이 조용히 취소된다 | 서버가 목록을 견주고 다르면 아무것도 바꾸지 않는다(결정 503, DV23). 삭제 중에 들어온 지정 작업은 취소된다 — 그 기기밖에 못 돌리는 작업이고 요청자에게 `cancelled` 로 보인다(DV28) |
 | R4 | 안 들리던 기기를 지운 뒤 그 머신에서 작업이 계속 돈다. 지운 뒤에는 취소도 늦은 결과도 오가지 않는다(F22 · F23) | 막지 못한다. 다이얼로그가 미리 말하고(DV79), `irreversible` 작업은 그룹 홀드가 남는다(DV32). 일반 작업은 유예가 지나면 오늘도 다음 작업이 시작된다(결정 253) |
-| R5 | 마지막 워커를 지워 경보가 꺼진다 | 기다리는 작업이 있는 풀은 워커 행이 없어도 센다(결정 511, DV34~DV37) |
-| R6 | 삭제 중인 채로 영원히 남는다 | 끝내는 길이 모두 시한이 있다(§4.6). 마무리가 실패하면 5초마다 다시 한다. 재시작도 이어진다(DV38 · DV51) |
-| R7 | 다시 짝지은 새 토큰을 옛 삭제가 폐기한다 | `created_at` 을 견준다(DV43) |
+| R5 | 마지막 워커를 지워 경보가 꺼진다. 또는 경보를 못 읽은 것이 「경보 없음」으로 보인다 | 기다리는 작업이 있는 풀은 워커 행이 없어도 센다(결정 511, DV34~DV37 · DV99~DV101). 못 읽으면 `null` 이고 `rcm check` 는 FAIL 이다(DV96 · DV97). 옛 클라이언트는 `null` 을 오늘처럼 `ok` 로 그린다(F39) |
+| R6 | 삭제 중인 채로 영원히 남는다 | 끝내는 길이 모두 시한이 있다(§4.6). 앞 세션의 작업도 자기 유예로 닫힌다(DV91). 마무리가 실패하면 5초마다 다시 한다. 재시작도 이어진다(DV38 · DV51) |
+| R7 | 다시 짝지은 새 토큰을 옛 삭제가 폐기하거나, 새 기기가 옛 표시 때문에 작업을 못 받는다 | 표시는 `created_at` 이 지금 토큰과 같을 때만 유효하다. 삭제 요청 · claim · 마무리 · 목록이 모두 견준다(DV43 · DV93~DV95) |
 | R8 | 관리자 토큰이 지워져 화면이 잠긴다 | 목록에도 삭제에도 없다(Q1, DV1 · DV42) |
 | R9 | 익명 독자에게 기기 · 사람 이름이 더 나간다 | 새 목록은 관리자 Bearer 만. `/api/status` 에 더하는 것은 풀마다 수 하나다(DV13 · DV55) |
-| R10 | `pools_without_workers` 가 넓어져, 워커가 한 번도 없던 풀로 보낸 작업이 있는 서버의 `rcm check` 가 새로 FAIL 이 된다 | 일부러 그렇다. 그 작업은 오늘도 시작하지 못한다. CHANGELOG 에 적는다 |
+| R10 | `pools_without_workers` 가 넓어져, 워커가 한 번도 없던 풀로 보낸 작업이 있는 서버의 `rcm check` 가 새로 FAIL 이 된다 | 일부러 그렇다. 그 작업은 오늘도 시작하지 못한다. CHANGELOG 에 적는다. 기존 시험에서 값이 바뀐 것은 둘이고 결과가 바뀐 것은 없다(§7.3) |
 | R11 | 두 웹 PR 이 같은 파일에서 부딪친다 | §5 의 구역 표 · 나중 PR 이 dev 를 받는다 |
+| R12 | 오래 조용한 기기가 「켠 적 없음」으로 보인다 | 상태는 `unregistered` 하나이고 낱말은 「등록된 서비스 없음」이다. 켠 적이 있는지는 말하지 않는다(결정 502, DV88) |
 
 ## 10. 요청서에 돌려줄 것
 
@@ -640,16 +789,16 @@ PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS`
 |---|---|---|---|---|
 | 500 | 목록의 자리와 라우트 | 「근처 기기」 탭 맨 위의 「연결된 기기」 절. 관리자 Bearer 만 읽는 `GET /api/devices`. 못 읽으면 오류. 버린 안: Machines 표 · `/api/status` | 확정(자리, 2026-12-03 「진행하도록 해」) · 추천(라우트) | — |
 | 501 | 누가 목록에 드나 | 폐기되지 않은 `worker` · `client` 토큰 전부와, 폐기됐지만 워커 행이 남은 워커. `store-driver:` · `@local` · 폐기된 client 는 빠진다. 버린 안: 짝지은 것만 | 추천 | 제안에 정의 없음 |
-| 502 | 한 줄의 값 | §4.2 의 키. 연결한 때는 토큰을 만든 때. 상태에 `held` · `revoked` · `removing` 을 더한다. client 의 상태와 마지막 소식은 모름(`—`). 버린 안: `last_used_at` 열 | 추천 | 제안의 상태 넷에 셋을 더하고 「작업 중 · 꺼짐」 대신 화면의 기존 낱말 「진행 중 · 끊김」을 쓴다. client 의 마지막 소식은 없다 |
-| 503 | 삭제 요청 | `POST /api/devices/remove` `{name, jobs}`. 그 기기의 작업과 지정 작업을 한 트랜잭션에서 취소한다. 보여 주지 않은 작업이 있으면 409 이고 아무것도 안 바뀐다. 버린 안: 자동으로 같이 취소 · 요청 붙들기 | 확정(목록을 보이고 모두 취소 뒤 삭제, 2026-12-03 말 3) · 추천(409 와 본문) | — |
-| 504 | 삭제 중 표시 | `server_state` 의 키 `device_removal:<이름>`. DB 버전 27 그대로. 버린 안: 메모리 · 새 열 · 미래의 `revoked_at` | 추천 | — |
-| 505 | 새 작업 막기 | `claim` 이 같은 트랜잭션에서 삭제 표시와(원격 세션이면) 워커 행을 본다. heartbeat · 보고 · 재등록은 그대로. `/api/status` 의 레인 표시도 그대로 | 추천 | — |
-| 506 | 무엇이 끝내나 | 오늘 있는 닫힘 셋(워커의 확인 · 취소 미확인 시한 · 끊김 유예)이 작업을 닫으면 끝낸다. 새 시한 없음 | 확정(취소를 보낸 다음 삭제, 말 3) · 추천(시한) | — |
+| 502 | 한 줄의 값 | §4.2 의 키. 연결한 때는 토큰을 만든 때. 상태에 `held` · `revoked` · `removing` 을 더한다. 워커 행이 없는 기기는 `unregistered` 하나이고 켠 적이 있는지는 말하지 않는다. `closes_in_seconds` 는 취소가 닿지 않는 작업이 있을 때만 수다. client 의 상태와 마지막 소식은 모름(`—`). 버린 안: `last_used_at` 열 · `machines` 행으로 켠 적 가르기 · `forget_workers` 바꾸기 | 추천 | 제안의 상태 넷에 셋을 더하고 「작업 중 · 꺼짐」 대신 화면의 기존 낱말 「진행 중 · 끊김」을 쓴다. 「서비스 안 켜짐」은 「등록된 서비스 없음」이 된다. 7일 넘게 조용한 기기도 여기에 들기 때문이다. client 의 마지막 소식은 없다 |
+| 503 | 삭제 요청 | `POST /api/devices/remove` `{name, jobs}`. 그 기기의 작업과 지정 작업을 한 트랜잭션에서 취소한다. 보여 주지 않은 작업이 있으면 409 이고 아무것도 안 바뀐다. 같은 토큰(`created_at` 이 같음)의 삭제가 이미 있으면 202 이고, 옛 토큰의 표시는 덮어쓴다. 버린 안: 자동으로 같이 취소 · 요청 붙들기 | 확정(목록을 보이고 모두 취소 뒤 삭제, 2026-12-03 말 3) · 추천(409 와 본문) | — |
+| 504 | 삭제 중 표시 | `server_state` 의 키 `device_removal:<이름>`. 값의 `created_at` 이 지금 토큰과 같을 때만 유효하다. DB 버전 27 그대로. 버린 안: 메모리 · 새 열 · 미래의 `revoked_at` | 추천 | — |
+| 505 | 새 작업 막기 | `claim` 이 같은 트랜잭션에서 유효한 삭제 표시와(원격 세션이면) 워커 행을 본다. 교체로 다시 짝지은 기기는 옛 표시에 막히지 않는다. heartbeat · 보고 · 재등록은 그대로. `/api/status` 의 레인 표시도 그대로 | 추천 | — |
+| 506 | 무엇이 끝내나 | 오늘 있는 닫힘이 작업을 닫으면 끝낸다: 워커의 확인(앞 프로세스의 좁은 확인 포함) · 취소 미확인 시한 · 끊김 유예. 응답하는 기기의 앞 세션 작업은 취소가 닿지 않아 유예를 기다린다(결정 266 그대로). 새 시한 없음 | 확정(취소를 보낸 다음 삭제, 말 3) · 추천(시한) | 말 3 의 「취소하라는 내용 보낸 다음 삭제」가 앞 세션 작업에서는 유예 뒤의 삭제가 된다 |
 | 507 | 마무리 | 한 트랜잭션: 남은 작업 확인 → 지정 작업 취소 → 토큰 폐기(행은 남김) → 워커 · 세션 행 삭제 → 표시 삭제. 교체로 다시 짝지었으면 표시만 지운다 | 추천 | — |
 | 508 | 중간의 재시작 | 이어진다. 유예는 기동부터 다시 센다(결정 266 그대로) | 추천 | — |
 | 509 | 지운 이름 | 폐기된 행이 계속 쥔다. 다시 연결하려면 교체를 켠다(M5t-c 계약 그대로). 버린 안: 행 삭제 | 추천 | 요청에 정의 없음 |
 | 510 | 열린 홀드 | 풀지도 지우지도 않고 삭제를 막지도 않는다. 다이얼로그가 알린다 | 추천 | 요청에 정의 없음 |
-| 511 | 풀의 마지막 워커 | 지울 수 있고 대기 작업은 취소하지 않는다. `pools_without_workers` 는 기다리는 작업이 있는데 워커 행이 없는 풀도 센다. `rcm check` 가 그 풀을 `(no workers)` 로 적는다. 버린 안: 삭제 거절 · 새 키 | 추천 | 요청에 없는 경보 변경이다. 삭제가 경보를 끄지 않게 하려고 넣었다 |
+| 511 | 풀의 마지막 워커 | 지울 수 있고 대기 작업은 취소하지 않는다. `pools_without_workers` 는 기다리는 작업이 있는데 워커 행이 없는 풀도 센다(`any-capable` · 지정 작업 제외, 기본 풀은 로컬 레인이 없을 때만). 못 읽으면 `null` 이고 `rcm check` 는 FAIL 이다. `rcm check` 가 그 풀을 `(no workers)` 로 적는다. 버린 안: 삭제 거절 · 새 키 · 못 읽었을 때 가짜 풀 이름 | 추천 | 요청에 없는 경보 변경이다. 삭제가 경보를 끄지 않게 하려고 넣었다 |
 | 512 | 닿지 않는 기기 · client 의 작업 | 닿지 않으면 유예가 끝날 때까지 「삭제 중」. client 를 지워도 그 작업은 그대로 | 확정 2026-12-03(Q2 · Q3, 말 4) | 말 3 의 「취소하라는 내용 보낸 다음 삭제」가 닿지 않는 기기에서는 유예 뒤의 삭제가 된다 |
 | 513 | 작업 없는 풀의 한 줄 | 등록된 워커가 있고 큐가 빈 풀마다 한 줄. 새 키 `pools[].presets_count`(모르면 null). 0 일 때만 「이 풀로 갈 프리셋이 없습니다」. 풀 하나면 그대로. 버린 안: 브라우저에서 세기 | 확정(한 줄과 프리셋 없음 알림, 2026-12-03 「진행하도록 해」) · 추천(키) | `docs/m5b4-workplan.md:16` 「잡이 있는 풀만」을 뒤집는다 |
 | 514 | 확인 창 | 페이지 안 `<dialog>`. 열 때 새로 읽고 못 읽으면 확인 불가. 첫 초점은 닫기. 브라우저 `confirm()` 안 씀 | 확정(다이얼로그, 말 3) · 추천(나머지) | — |
@@ -658,10 +807,22 @@ PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS`
 
 ## 12. 격리 반박에서 바뀐 것
 
-아직 격리 반박을 하지 않았다. 라운드마다 아래 표에 행을 더한다.
+라운드마다 아래 표에 행을 더한다. 1라운드는 검증자 둘이 `ae642dc8` 을 보았다. `a` 는 첫째 검증자의 행 번호이고 `b` 는 둘째 검증자의 행 번호다. 「HIGH(올림)」은 검증자가 MED 나 LOW 로 매긴 것을 메인 세션이 HIGH 로 올렸다는 뜻이다.
 
 | 지적 | 등급 | 앞 판 | 이 판 | 결정 |
 |---|---|---|---|---|
+| b1 풀 키 집합을 잠그는 곳이 하나 더 있다 | HIGH | `tests/test_status_schema.py` 하나만 고친다 | 맞다. 새 키를 넣어 돌려 보니 시험 넷이 빨갰고 집합은 `POOL_KEYS` · `NEW_POOL` 둘이다. PR2 가 둘 다 고친다(F32 · §5 · §7.3). 이 계획이 바꾸는 다른 본문(`/api/health`)에는 키 집합 잠금이 없다(F40) | 513 |
+| a2 · b3 못 읽은 경보가 「경보 없음」이 된다 | HIGH(올림) | 실패를 다루지 않음(오늘은 `[]`) | 맞다. 못 읽으면 `null`, `rcm check` 는 FAIL. 워커 표 읽기의 실패도 같다(F38, DV96 · DV97). 옛 클라이언트가 보는 것도 적었다(F39 · §4.7) | 511 |
+| a1 7일 조용한 워커가 「켠 적 없음」으로 보인다 | HIGH(올림) | `not_started` · 「서비스 안 켜짐」 | 맞다. 늘 가르는 사실은 남지 않는다(F35). 둘 다에 맞는 `unregistered` · 「등록된 서비스 없음」으로 바꿨다(DV3 · DV68 · DV88) | 502 |
+| a3 응답하는 기기의 앞 세션 작업 | HIGH(올림) | 표에 없고 화면은 취소 확인을 기다린다고 말함 | 맞다. §4.6 에 행을 두고 `closes_in_seconds` 를 「취소가 닿지 않는 작업」으로 다시 정했다. 화면은 이 값만 보고 까닭을 고른다(DV82 · DV89~DV92 · DV109 · DV110). 닫히는 길은 유예만이 아니다. 앞 프로세스의 좁은 확인도 있다(`remote_workers.py:1655`) | 502 · 506 |
+| a7 · b4 「같은 토큰」의 판정과 옛 표시 | HIGH(올림) | 판정이 없고 claim 은 표시가 있는지만 봄 | 맞다. 표시는 `created_at` 이 지금 토큰과 같을 때만 유효하다. 삭제 요청은 옛 표시를 덮어쓰고 claim 은 무시한다(DV93~DV95) | 503 · 504 · 505 |
+| a4 서버 쪽 값과 경보의 제외 규칙에 행이 없다 | HIGH(올림) | `pool_waiting` 은 화면 시험만 있음 | DV99~DV107 과 변이 아홉을 더했다. `pool_waiting` 이 `any-capable` 을 빼지 않던 것도 경보와 맞췄다. 그 작업은 다른 풀로도 갈 수 있어 「워커가 다시 생길 때까지 기다린다」가 거짓이 된다 | 502 · 511 |
+| a6 · b 의 unknown 결과가 바뀌는 기존 시험의 목록 | unknown | 「고치지 않고 초록」이라고만 적음 | 재서 적었다(§7.3). 결정 511 로 결과가 바뀌는 시험은 0, 값만 바뀌는 시험은 2 | 511 |
+| a9 · b5 명령 문서와 문서 잠금 시험 | LOW | PR1 에 문서 잠금 시험이 없음 | `docs/commands.md` · `docs/commands.ko.md` 는 pools 행의 글을 옮기지 않으므로 고칠 것이 없다(`:26` · `:25`). 문서 잠금 시험 `tests/test_docs_m5z.py` 를 PR1 에 넣었다(DV108) | 516 |
+| b6 `_route` 의 줄 번호 | LOW | 「`:6231` 근처」 | 정의는 `:6139`, `:6231` 은 `/api/machines` 분기다. 둘 다 적었다 | — |
+| a8 `--machine` 제출과 마무리의 경쟁 | LOW | 없음 | 제외 줄에 조건 ② 로 적었다. 자동 점검도 같은 틈이 있어 같이 적었다 | — |
+| a5 · b2 등록한 적 없는 기기의 풀은 큐에 줄이 없다 | MED | §1.1 · §2 에 적혀 있음 | 설계는 바꾸지 않았다. 메인 세션이 오너에게 알린다 | 513 |
+| (지적 밖) 근처 기기 브라우저 시험의 대역 | — | 「고치지 않고 초록」 목록에 있음 | 대역에 `devices()` 가 없다. PR3 이 더한다(F40 · §5) | 514 |
 
 아래 표는 시나리오 저자의 표에서 무엇이 왔는지를 적었다. 「저자 행」은 저자가 매긴 번호이고 「이 표의 행」은 §7.1 의 번호다.
 
@@ -674,9 +835,9 @@ PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS`
 | 5 | DV32 · DV33 · DV80 | `rcm check` · 「확인이 필요한 작업」의 홀드 표시는 뺌: 홀드를 바꾸지 않아 기존 시험이 잠근다 |
 | 6 | DV23 · DV24 · DV25 · DV26 · DV76 | 나눔 |
 | 7 | DV27 · DV28 | 지운 기기의 다시 점검이 404 인 것은 뺌: 오늘의 「모르는 머신」 길과 같다 |
-| 8 | DV34 · DV35 · DV36 · DV37 · DV81 | `lanes = 0` 의 기본 풀은 뺌: 같은 함수의 갈래이고 `tests/test_lanes_zero.py:517` 이 잠근다 |
+| 8 | DV34 · DV35 · DV36 · DV37 · DV81 · DV99~DV104 | `lanes = 0` 의 기본 풀은 1판에서 뺐다가 1라운드 뒤에 넣었다(DV101 · DV104). `tests/test_lanes_zero.py:517` 은 워커 행이 있는 경우만 잠근다 |
 | 9 | DV38 · DV39 · DV40 · DV41 · DV44 · DV51 · DV78 | 「취소는 됐고 삭제는 안 됐다」 화면은 「삭제 중」 줄이 대신한다 |
-| 10 | DV72 · DV73 · DV74 · DV87 | 배경 클릭은 뺌: 오늘의 `<dialog>` 는 배경 클릭으로 닫히지 않는다. 옛 세션의 작업은 `jobs` 정의(§4.2)가 이름으로 모은다 |
+| 10 | DV72 · DV73 · DV74 · DV87 · DV89~DV91 · DV110 | 배경 클릭은 뺌: 오늘의 `<dialog>` 는 배경 클릭으로 닫히지 않는다. 옛 세션의 작업은 `jobs` 정의(§4.2)가 이름으로 모으고, 닫히는 길은 §4.6 에 있다 |
 | 11 | DV12 · DV65 · DV69 · DV70 | 나눔 |
 | 12 | DV13 · DV14 | 교차 출처 폼은 뺌: Bearer 만 받으므로 「토큰 없음」과 같은 경우다 |
 | 13 | DV15 · DV55 | 나눔 |
@@ -686,7 +847,7 @@ PR2 가 고치는 기존 시험은 `tests/test_status_schema.py` 의 `POOL_KEYS`
 | 17 | DV49 · DV50 | 401 문구는 범위 밖(§2) |
 | 18 | DV11 · DV47 | 나눔 |
 | 19 | DV5 · DV6 | 저자는 `held` 를 그룹 홀드로 읽었다. 코드의 `held` 는 부하 게이트다(F8) |
-| 20 | DV3 · DV4 · DV68 | 나눔 |
+| 20 | DV3 · DV4 · DV68 · DV88 | 나눔. 7일 조용해서 행이 지워진 워커를 더함 |
 | 21 | DV8 · DV10 · DV44 | 옛 프로세스가 `pool_mismatch` 로 멈추는 것은 뺌: 바꾸지 않는다 |
 | 22 | DV2 · DV9 · DV67 | 나눔 |
 | 23 | DV45 | 폐기된 토큰의 `rcm run` 종료 2 는 뺌: 바꾸지 않는다(`cli.py:1099-1105`) |
