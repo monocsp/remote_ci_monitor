@@ -21366,10 +21366,7 @@ MUTANTS = (
         # 판정의 `detail` 에 파일 이름 대신 전체 경로를 싣는다 — 토큰 없는 읽기에 홈 폴더가 나간다
         name="m7-script-path-public",
         path="src/remote_ci_monitor/core/capability.py",
-        old=(
-            '            names = list(dict.fromkeys(m.rsplit("/", 1)[-1] '
-            "for m in facts.missing_paths))\n"
-        ),
+        old="            names = list(dict.fromkeys(_file_name(m) for m in facts.missing_paths))\n",
         new="            names = list(facts.missing_paths)\n",
         tests=(
             "tests/test_verdict_m7.py::test_pk4_script_missing_carries_file_names_only",
@@ -21416,14 +21413,94 @@ MUTANTS = (
         # 메모리 · GPU 때문에만 선 잡을 `held_by_load` 가 아니라 「갈 머신 없음」으로 보인다
         name="m7-load-reasons-read-as-no-capable-machine",
         path="src/remote_ci_monitor/capabilities.py",
-        old=(
-            "        if any(n.code in _LOAD_CODES for n in live):\n"
-            "            return REASON_HELD_BY_LOAD\n"
-        ),
+        old="        if frees:\n            return REASON_HELD_BY_LOAD\n",
         new="",
         tests=(
             "tests/test_verdict_m7.py::"
             "test_pk79_a_job_blocked_only_by_memory_waits_as_held_by_load",
+        ),
+    ),
+    # M7 PR1 2라운드 — 격리 검토 1라운드의 지적(batch-2-in.md §3)
+    Mutant(
+        # 풀로 낸 any-capable 잡의 점검 게이트를 프리셋의 차례로 본다 — 새 코드가 점검을 비켜 간다
+        name="m7-pool-placed-job-judged-in-capable-order",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "            for name, v in ((n, pool_verdicts.get(n, v0)) "
+            "for n, v0 in verdicts.items())\n"
+        ),
+        new="            for name, v in verdicts.items()\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_1_an_any_capable_job_placed_by_pool_is_judged_in_pool_order_checks_first",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 바이트 수의 범위를 보지 않는다 — 아주 큰 수가 판정의 계산에 들어간다
+        name="m7-sample-bytes-unbounded",
+        path="src/remote_ci_monitor/core/capability.py",
+        old="    return value if 0 <= value < _MAX_BYTES else None\n",
+        new="    return value\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_sample_facts_drops_a_number_that_makes_no_sense_instead_of_raising",
+        ),
+    ),
+    Mutant(
+        # 판정이 예외를 내도 잡지 않는다 — 한 프리셋이 문서 전체를 500 으로 만든다
+        name="m7-verdict-failure-kills-document",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        if v is None:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        new="        if False:\n            # 한 워커의 한 프리셋 판정이 실패했다",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_2_a_verdict_that_fails_makes_only_that_preset_unknown_and_the_document_goes_out",
+        ),
+    ),
+    Mutant(
+        # GPU 가 없음도 저절로 풀리는 부하로 센다 — 영영 못 도는 잡이 「바빠서 대기」로 보인다
+        name="m7-no-gpu-reads-as-load",
+        path="src/remote_ci_monitor/capabilities.py",
+        old='        return note.detail.get("note") != "no_gpu"\n',
+        new="        return True\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load",
+        ),
+    ),
+    Mutant(
+        # 보고가 답하지 않은 경로를 있는 것으로 친다
+        name="m7-unasked-path-reads-as-present",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            "            facts.asked_paths is not None "
+            "and set(facts.asked_paths) != set(inputs.paths)\n"
+        ),
+        new="            False\n",
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_8_a_path_the_report_never_answered_is_unknown_not_present",
+        ),
+    ),
+    Mutant(
+        # 워커가 보낸 `os` 의 제어 글자를 안 뺀다 — 터미널 조작이 `detail.have` 로 나간다
+        name="m7-os-control-characters-kept",
+        path="src/remote_ci_monitor/core/capability.py",
+        old=(
+            '    os_name = strip_control(sample.os).strip() if isinstance(sample.os, str) else ""\n'
+        ),
+        new='    os_name = sample.os if isinstance(sample.os, str) else ""\n',
+        tests=(
+            "tests/test_verdict_m7.py::test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters",
+        ),
+    ),
+    Mutant(
+        # 경로 목록을 쓸 때마다 파일 시스템으로 잰다 — 멈춘 네트워크 폴더가 claim · 상태를 막는다
+        name="m7-paths-looked-up-on-every-request",
+        path="src/remote_ci_monitor/capabilities.py",
+        old="        got = self._path_cache.get(key)\n",
+        new="        got = None\n",
+        tests=(
+            "tests/test_verdict_m7.py::"
+            "test_r2_9_status_claim_and_machines_do_not_touch_the_file_system_for_paths",
         ),
     ),
 )
