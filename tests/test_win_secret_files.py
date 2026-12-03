@@ -96,6 +96,7 @@ class FakeWindows:
         return self._remember(path, sddl, os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL))
 
     def _lock(self, path, *args, **kwargs) -> int:
+        assert not self.locks, "진짜 잠금이면 여기서 끝없이 기다린다"
         fd = winapi.open_shared(path)
         self.locks.append(fd)
         return fd
