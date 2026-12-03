@@ -52,6 +52,10 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
   `examples/launchd/com.remote-ci-monitor.worker.plist` and `examples/systemd/rcm-worker.service`)
   and prints the command that starts it; see
   [Second build machine](configuration.md#second-build-machine-remote-worker).
+- **A worker on a Windows computer** runs inside WSL2 with that systemd user unit, and a Task
+  Scheduler task (`examples/windows/rcm-wsl-worker.ps1`) holds the distribution open from sign-in on.
+  `examples/windows/install-rcm-worker.ps1` sets all of it up in one run;
+  see [Windows (WSL)](usage.md#windows-wsl).
 
 Three things learned from a real deployment (a Flutter monorepo gate on a Mac mini):
 

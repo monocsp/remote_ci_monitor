@@ -4573,6 +4573,7 @@
     var hp = pressureOf(host);
     var lab = $("[data-host-lab]");
     var h;
+    lab.removeAttribute("data-tick");
     if (p && p.hosts === null) {
       h = '<span class="bad">' + esc(tr("summary.host_unavailable")) + "</span>"
         // 오류 문구는 띄어쓰기 없이 길 수 있다 — 한 줄로 말줄임하고 전문은 title 로(영역 A·B 합침)
@@ -4584,6 +4585,9 @@
       var age = secondsSince(host.sampled_at, now());
       var stale = host.stale || (isNum(age) && isNum(host.interval_seconds) && age > 3 * host.interval_seconds);
       lab.textContent = tr("summary.host_sampled", { age: fmtAgo(age, L()) });
+      // 표본은 대개 온 지 1초일 때 그려진다. 1초 틱이 세지 않으면 늘 「1s 전」이라 멈춘 것처럼 보인다
+      lab.setAttribute("data-tick", "pressure");
+      lab.setAttribute("data-from", host.sampled_at || "");
       var mark = function (v) { return isNum(v) ? (v >= 85 ? '<b class="warn">' + fmtPct(v) + "</b>" : "<b>" + fmtPct(v) + "</b>") : "<b>" + DASH + "</b>"; };
       var vcls = hp.verdict === "fine" ? "ok" : hp.verdict === "busy" ? "warn" : "muted";
       var vkey = "summary.verdict_" + (hp.verdict === "fine" || hp.verdict === "busy" || hp.verdict === "partial" ? hp.verdict : "unknown");
@@ -5488,6 +5492,7 @@
       // 1초마다 다시 쓰는 자리 — 렌더 시점이 아니라 **지금** 언어를 읽는다
       else if (kind === "waiting") el.textContent = tr("elapsed.waiting", { dur: fmtDuration(s) });
       else if (kind === "age") el.textContent = tr("host.sampled", { age: fmtAgo(s, L()) });
+      else if (kind === "pressure") el.textContent = tr("summary.host_sampled", { age: fmtAgo(s, L()) });
       else if (kind === "updated") el.textContent = tr("store.updated", { age: fmtAgo(s, L()) });
       else if (kind === "saved") { el.textContent = tr("version.edit.save.saved", { age: fmtCoarse(s) }); el.title = el.textContent; }
     });
