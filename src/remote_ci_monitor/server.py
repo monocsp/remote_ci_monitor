@@ -6624,7 +6624,7 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                     self._send_json(200, self.app.pair_list())
                     return
                 body = self._pair_body("the pairing request is not JSON", "bad_pair_admin_request")
-                self._send_json(201, self.app.pair_open(body, t.name, port))
+                self._send_json(201, self.app.pair_open(body, t.name, port, opener_sha=t.sha256))
                 return
             if path == "/pair/cancel":
                 self._only(method, "POST")

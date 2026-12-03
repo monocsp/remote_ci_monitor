@@ -21336,6 +21336,23 @@ MUTANTS = (
             "test_stop_spin_the_supervision_loop_rests_while_a_lane_finishes_its_job",
         ),
     ),
+    Mutant(
+        # 창을 만드는 자리가 인증한 토큰이 아직 살아 있는지 다시 보지 않는다 — 본문을 붙잡은 사이
+        # 폐기된 관리자 토큰으로도 짝짓기 창이 열린다
+        name="pair-open-skips-opener-recheck",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "            if not self.store.token_is_current(opened_by, opener_sha):\n"
+            "                # mutcheck: pair-open-skips-opener-recheck\n"
+        ),
+        new=("            if False:\n                # mutcheck: pair-open-skips-opener-recheck\n"),
+        tests=(
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_token_revoked_while_the_body_is_held_opens_no_window",
+            "tests/test_pairing_open_revoked.py::"
+            "test_pair_open_revoked_a_token_replaced_while_the_body_is_held_opens_no_window",
+        ),
+    ),
 )
 
 

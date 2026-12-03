@@ -96,6 +96,10 @@ of a key bumps that number and is listed here.
   was requested, the supervising loop waited on the already-set stop event, which returns at once,
   so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves
   that loop at the stop and was not affected.
+- **`POST /pair` no longer opens a window for an admin token revoked while the request body was
+  in flight.** The server read the token first and the body after it, so a token revoked (or
+  replaced under the same name) in between still opened a window. The check now runs where the
+  window is made, against the token the request was authenticated with, and answers 401.
 
 ## [0.16.0] - 2026-12-04
 

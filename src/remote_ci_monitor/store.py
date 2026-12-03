@@ -4748,6 +4748,11 @@ class Store:
         )
         return row is not None and hmac.compare_digest(row["sha256"], sha256)
 
+    def token_is_current(self, name: str, sha256: Any) -> bool:
+        """요청이 인증한 그 토큰이 지금도 살아 있는가 — 본문을 읽는 사이 폐기되거나 같은 이름에 새
+        비밀이 들었으면 거짓이다. `TokenInfo.sha256` 을 넘긴다."""
+        return self._token_is(name, sha256)
+
     def _parent_alive(self, name: str, depth: int = 0) -> bool:
         """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그
         토큰으로 살아 있나. 행의 값은 `{"name", "sha256"}` 이고 읽을 수 없으면 죽은 것이다."""
