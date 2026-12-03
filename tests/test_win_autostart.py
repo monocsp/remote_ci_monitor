@@ -1006,6 +1006,30 @@ def test_cleanup_keeps_files_it_did_not_make(boot, no_task, tmp_path, capsys):
     assert not folder.exists()
 
 
+def test_cleanup_can_be_run_again_when_the_folder_was_in_use(boot, no_task, monkeypatch, tmp_path):
+    """파일은 지웠는데 폴더를 못 지웠다. 표식이 남아야 다음 정리가 거절되지 않는다."""
+    folder = tmp_path / "work"
+    folder.mkdir()
+    (folder / boot.MARKER).write_bytes(boot.MARK)
+
+    def busy(path):
+        raise PermissionError(13, "in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", busy)
+        assert boot.cleanup(folder) == 1
+    assert boot.cleanup(folder) == 0
+    assert not folder.exists()
+
+
+def test_cleanup_removes_the_empty_folder_of_a_prepare_that_died(boot, no_task, tmp_path):
+    """폴더를 만들고 표식을 쓰기 전에 죽었다. 빈 폴더라 잃을 것이 없다."""
+    folder = tmp_path / "work"
+    folder.mkdir()
+    assert boot.cleanup(folder) == 0
+    assert not folder.exists()
+
+
 @windows_only
 def test_what_prepare_made_is_cleaned(boot, no_task, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(boot, "is_admin", lambda: False)

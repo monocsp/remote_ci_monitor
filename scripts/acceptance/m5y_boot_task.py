@@ -772,6 +772,10 @@ def measure_power(work: Path, number: str) -> int:
 def cleanup(work: Path) -> int:
     """시험 작업과 시험 폴더를 지운다. 작업을 지우려면 관리자 창이어야 한다."""
     if not made_by_prepare(work):
+        with contextlib.suppress(OSError):  # 파일이 하나라도 있으면 지워지지 않는다
+            work.rmdir()
+            print("the folder was empty and is gone")
+            return 0
         print(
             "prepare did not make this folder — nothing was deleted (a test task left without its "
             f"folder: schtasks /Delete /TN {TASK})",
@@ -803,7 +807,11 @@ def cleanup(work: Path) -> int:
         left = [p.name for p in work.iterdir() if p.name != MARKER]
         if not left:
             (work / MARKER).unlink()
-            work.rmdir()
+            try:
+                work.rmdir()
+            except OSError:
+                winfiles.write_private(work / MARKER, MARK)  # 다시 돌릴 수 있게 표식을 되돌린다
+                raise
     except OSError:
         left = [MARKER]
     if left:
