@@ -596,6 +596,77 @@ def test_nw122_an_order_the_front_does_not_know_is_not_run(front, capsys, said):
     assert "sekrit" not in err
 
 
+class Ending:
+    """끝난 자식 하나: 트리와 파이프 읽기가 손으로 미는 시계의 정한 초에 끝난다."""
+
+    def __init__(self, *, empty_at: float, read_at: float, said: bytes) -> None:
+        self.clock = Clock()
+        self.empty_at, self.read_at = self.clock.now + empty_at, self.clock.now + read_at
+        self.calls: list[str] = []
+        self.proc = self
+        self.child = winhop._Child.__new__(winhop._Child)
+        self.child._tree, self.child._reader, self.child._said = self, self, said
+
+    # 프로세스와 트리
+    def wait(self) -> int:
+        return 7
+
+    def terminate(self) -> None:
+        self.calls.append("terminate")
+
+    def wait_empty(self, seconds: float) -> bool:
+        assert self.calls == ["terminate"], "끝내라고 하기 전에 비기를 기다렸다"
+        return self._until(self.empty_at, seconds)
+
+    def __enter__(self) -> Ending:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.calls.append("close")
+
+    # 파이프를 읽는 스레드
+    def join(self, seconds: float) -> None:
+        assert self.calls == ["terminate", "close"]
+        self._until(self.read_at, seconds)
+
+    def is_alive(self) -> bool:
+        return self.clock.now < self.read_at
+
+    def _until(self, at: float, seconds: float) -> bool:
+        self.clock.now = max(self.clock.now, min(at, self.clock.now + seconds))
+        return self.clock.now >= at
+
+
+@pytest.mark.parametrize(
+    ("empty_at", "read_at", "said", "result"),
+    [
+        (0, 0, order("2"), order("2")),
+        (4, 8, order("2"), order("2")),
+        (60, 0, order("2"), None),  # 앞 자식의 프로세스가 남았다
+        (0, 60, order("2"), None),  # 파이프를 끝까지 못 읽었다
+        (0, 0, b"", b""),
+        (60, 0, b"", b""),  # 이어 띄울 것이 없으면 남은 것은 종료 코드를 바꾸지 않는다
+    ],
+    ids=["order", "slow", "not-empty", "still-writing", "nothing", "nothing-not-empty"],
+)
+def test_nw92_the_next_child_waits_for_the_end_of_the_last(empty_at, read_at, said, result):
+    ending = Ending(empty_at=empty_at, read_at=read_at, said=said)
+    assert ending.child.finish() == (7, result)
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [
+        (None, "could not see that the last process of rcm ended"),
+        (order("2", v=2), "the installed rcm does not understand the running version"),
+    ],
+)
+def test_the_front_says_only_what_it_knows(front, capsys, said, why):
+    front.story = [(0, said)]
+    assert front.execve("1") == 1
+    assert capsys.readouterr().err == f"rcm: cannot restart: {why}\n"
+
+
 def test_a_child_that_died_while_writing_keeps_its_code(front):
     front.story = [(9, order("2")[:20])]
     assert front.execve("1") == 9

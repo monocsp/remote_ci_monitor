@@ -114,7 +114,10 @@ def _front(argv: list[str], env: dict[str, str]) -> int:
         code, said = child.finish()
         if said == b"":
             return code
-        order = None if said is None else _read_order(said)
+        if said is None:
+            _say("cannot restart: could not see that the last process of rcm ended")
+            return code or 1
+        order = _read_order(said)
         if order is None:
             _say("cannot restart: the installed rcm does not understand the running version")
             return code or 1
@@ -187,7 +190,8 @@ class _Child:
             empty = tree.wait_empty(END_SECONDS)
         self._reader.join(END_SECONDS)
         said = None if self._reader.is_alive() else self._said
-        return code, said if empty or said == b"" else None
+        seen = empty or said == b""  # mutcheck: win-next-child-beside-the-last
+        return code, said if seen else None
 
 
 def _spawn(argv: Sequence[str], env: Mapping[str, str], handle: int) -> winproc.Tree:
