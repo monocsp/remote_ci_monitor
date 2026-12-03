@@ -24,8 +24,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5y PR1 — `win-unassigned-process-resumed` · `win-job-without-kill-on-close`: Job Object 에 못
      넣은 명령을 그대로 재개함 · 쥔 프로세스가 죽어도 트리가 남음(`winproc.py`,
      `docs/m5y-workplan.md` §7.2 · NW31 NW32)
-  M5y PR6 — `win-keeper-*` 둘 · `win-task-*` 둘 · `win-store-python-accepted` · `win-doctor-*` 셋:
-     멈춘 워커를 다시 띄움 · 빈 프로필을 안 채움 · 로그인해야 뜸 · 72 시간 제한 · Store 판 Python ·
+  M5y PR6 — `win-keeper-*` 셋 · `win-task-*` 다섯 · `win-store-python-accepted` · `win-doctor-*` 셋:
+     멈춘 워커를 다시 띄움 · 빈 프로필을 안 채움 · 기다림이 안 늘어남 · 로그인해야 뜸 · 72 시간
+     제한 · 암호 없이 못 뜸 · 관리자로 돎 · 스케줄러가 바꿔 읽을 경로를 받음 · Store 판 Python ·
      리눅스 안내 · 터미널 PATH · 프로브의 손자를 남김(`worker_keeper.py` · `core/setup.py` ·
      `doctor.py`, §7.2)
   dev-lite CS — `mc-*` 여덟. 다섯은 cargo 대상 폴더를 자리마다 하나 두는 규칙을 하나씩 깬다(사본의
@@ -18547,6 +18548,48 @@ MUTANTS = (
         new="",
         tests=(
             "tests/test_win_autostart.py::test_nw121_a_missing_profile_is_filled_for_the_worker",
+        ),
+    ),
+    Mutant(
+        # 로그인한 세션이 있어야 도는 작업 — 부팅 때 뜨지 않는다(NW58)
+        name="win-task-needs-a-session",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("      <LogonType>S4U</LogonType>\n"),
+        new=("      <LogonType>InteractiveToken</LogonType>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # 워커와 잡이 관리자 권한으로 돈다(NW58)
+        name="win-task-runs-elevated",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=("      <RunLevel>LeastPrivilege</RunLevel>\n"),
+        new=("      <RunLevel>HighestAvailable</RunLevel>\n"),
+        tests=(
+            "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
+        ),
+    ),
+    Mutant(
+        # `%이름%` 과 `$(` 가 든 경로를 받는다 — 지킴이가 다른 설정을 읽는다
+        name="win-task-expanded-path-accepted",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=('_TASK_EXPANDS = re.compile(r"%[^%]+%|\\$\\(")\n'),
+        new=('_TASK_EXPANDS = re.compile(r"(?!)")\n'),
+        tests=(
+            "tests/test_win_autostart.py::test_a_task_never_holds_text_the_scheduler_changes",
+            "tests/test_win_autostart.py::test_a_config_path_the_scheduler_would_expand_is_refused",
+        ),
+    ),
+    Mutant(
+        # 되풀이되는 실패에도 늘 10 초 뒤 다시 띄운다(NW57)
+        name="win-keeper-backoff-does-not-grow",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old=("                wait = min(wait * 2, LONGEST_WAIT)\n"),
+        new=("                wait = min(wait, LONGEST_WAIT)\n"),
+        tests=(
+            "tests/test_win_autostart.py::"
+            "test_nw57_failures_that_come_quickly_wait_longer_up_to_five_minutes",
         ),
     ),
 )
