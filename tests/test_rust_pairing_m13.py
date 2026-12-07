@@ -41,7 +41,7 @@ def test_rp2_hmac_sha256_matches_rfc_4231_cases_1_2_3_4_6_7(request):
 
 
 def test_rp3_canonical_dialed_matches_the_vector(request):
-    ran(request, "pairing::tests::rp3_", 1)
+    ran(request, "pairing::tests::rp3_", 2)
 
 
 def test_rp4_classify_hello_matches_the_vector(request):
@@ -137,8 +137,8 @@ def test_rp22_a_link_in_place_of_the_folder_is_not_written_through(request):
 
 
 def test_rp23_last_terminal_survives_a_new_process_until_its_registration(request):
-    ran(request, "pair_state::tests::rp23_", 1)
+    ran(request, "pair_state::tests::rp23_", 2)
 
 
 def test_rp24_a_failed_write_leaves_the_previous_bytes(request):
-    ran(request, "pair_state::tests::rp24_", 2)
+    ran(request, "pair_state::tests::rp24_", 3)

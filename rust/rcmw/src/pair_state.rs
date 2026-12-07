@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -28,6 +29,8 @@ use std::time::Duration;
 pub const REFRESH_SECONDS: f64 = 60.0;
 /// 쓰기 실패 로그 줄을 되풀이하는 간격(초)
 pub const WARN_SECONDS: f64 = 600.0;
+/// `close` 가 쓰는 스레드를 기다리는 길이(초)
+pub const CLOSE_WAIT_SECONDS: f64 = 5.0;
 /// 워커 `data_dir` 아래의 폴더 이름
 pub const DIR: &str = "pair-state";
 /// 읽는 파일의 상한 — 정상 파일은 1 KiB 안팎이다
@@ -221,7 +224,7 @@ pub fn read_pair_state(data: &Path, pair_id: &str, euid: u32) -> ReadState {
     let Some(doc) = std::str::from_utf8(&raw).ok().and_then(json::parse) else {
         return ReadState::Unreadable;
     };
-    if !doc.is_object() || doc.get("v").and_then(Value::as_py_int) != Some(1) || doc.get("pair_id").and_then(Value::as_str) != Some(pair_id) {
+    if !doc.is_object() || doc.get("v").and_then(Value::as_py_number) != Some(1.0) /* mutcheck: rs-pair-state-v-int-only */ || doc.get("pair_id").and_then(Value::as_str) != Some(pair_id) {
         return ReadState::Unreadable;
     }
     ReadState::Ok(doc)
@@ -241,6 +244,8 @@ pub struct StateOptions {
     pub pid: i64,
     pub process_start: Option<String>,
     pub refresh: Duration,
+    /// `close` 가 쓰는 스레드를 기다리는 길이 — 넘으면 기다리지 않고 마저 쓴다(Python `join(timeout=5)`)
+    pub close_wait: Duration,
     pub euid: u32,
 }
 
@@ -255,6 +260,7 @@ impl StateOptions {
             pid,
             process_start,
             refresh: Duration::from_secs_f64(REFRESH_SECONDS),
+            close_wait: Duration::from_secs_f64(CLOSE_WAIT_SECONDS),
             euid: unsafe { libc::geteuid() },
         }
     }
@@ -281,15 +287,26 @@ pub struct PairStateWriter {
     euid: u32,
     log: LogFn,
     refresh: Duration,
+    close_wait: Duration,
     doc: Mutex<Doc>,
     write_lock: Mutex<()>,
     fail_said_at: Mutex<Option<f64>>,
     wake: (Mutex<bool>, Condvar),
     stop: AtomicBool,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
     #[cfg(test)]
     inject: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    hang: Mutex<Option<HangGate>>,
+    #[cfg(test)]
+    hanging: AtomicBool,
+    #[cfg(test)]
+    gave_up: AtomicBool,
 }
+
+/// 시험 전용 — 쓰는 스레드를 세워 두는 문. `true` 가 되면 풀린다
+#[cfg(test)]
+pub(crate) type HangGate = Arc<(Mutex<bool>, Condvar)>;
 
 impl PairStateWriter {
     pub fn new(data: &Path, pair_id: &str, opts: StateOptions) -> Arc<PairStateWriter> {
@@ -317,6 +334,7 @@ impl PairStateWriter {
             euid: opts.euid,
             log: opts.log,
             refresh: opts.refresh,
+            close_wait: opts.close_wait,
             doc: Mutex::new(doc),
             write_lock: Mutex::new(()),
             fail_said_at: Mutex::new(None),
@@ -325,6 +343,12 @@ impl PairStateWriter {
             thread: Mutex::new(None),
             #[cfg(test)]
             inject: std::sync::atomic::AtomicU32::new(0),
+            #[cfg(test)]
+            hang: Mutex::new(None),
+            #[cfg(test)]
+            hanging: AtomicBool::new(false),
+            #[cfg(test)]
+            gave_up: AtomicBool::new(false),
         })
     }
 
@@ -362,8 +386,16 @@ impl PairStateWriter {
         self.write();
         if thread {
             let me = self.clone();
-            let handle = std::thread::Builder::new().name("pair-state".into()).spawn(move || me.run_loop()).expect("the pair-state thread starts");
-            *lock(&self.thread) = Some(handle);
+            // 스레드가 끝나면(패닉 포함) 보내는 쪽이 떨어져 `close` 가 알아챈다
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let handle = std::thread::Builder::new()
+                .name("pair-state".into())
+                .spawn(move || {
+                    let _done = done_tx;
+                    me.run_loop();
+                })
+                .expect("the pair-state thread starts");
+            *lock(&self.thread) = Some((handle, done_rx));
         }
     }
 
@@ -393,7 +425,7 @@ impl PairStateWriter {
     }
 
     pub fn set_session(&self, id: Option<&str>) {
-        lock(&self.doc).session_tag = id.map(session_tag);
+        lock(&self.doc).session_tag = id.filter(|s| !s.is_empty()).map(session_tag); // mutcheck: rs-pair-state-empty-session-hashed
         self.wake_up();
     }
 
@@ -449,8 +481,20 @@ impl PairStateWriter {
     pub fn close(&self, code: i64, reason: &str) {
         self.stop.store(true, Ordering::SeqCst);
         self.wake_up();
-        if let Some(h) = lock(&self.thread).take() {
-            let _ = h.join();
+        let thread = lock(&self.thread).take();
+        if let Some((handle, done)) = thread {
+            // Python `join(timeout=5)` — 막힌 디스크에서 쓰기가 서 있어도 멈추는 길이 막히지 않는다.
+            // 넘으면 스레드는 두고(떨어진 핸들) 마저 쓴다
+            match done.recv_timeout(self.close_wait) { // mutcheck: rs-pair-state-close-waits-forever
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    #[cfg(test)]
+                    self.gave_up.store(true, Ordering::SeqCst);
+                    drop(handle);
+                }
+                _ => {
+                    let _ = handle.join();
+                }
+            }
         }
         {
             let mut d = lock(&self.doc);
@@ -520,6 +564,8 @@ impl PairStateWriter {
             f.sync_all()?;
             drop(f);
             #[cfg(test)]
+            self.hang_if_asked();
+            #[cfg(test)]
             if self.take_injected() {
                 return Err(io::Error::other("injected failure before the rename"));
             }
@@ -545,6 +591,36 @@ impl PairStateWriter {
             }
         }
         false
+    }
+
+    /// 시험 전용 — 다음 쓰기 하나가 임시 파일을 쓴 뒤 이 문이 열릴 때까지 선다
+    #[cfg(test)]
+    pub(crate) fn hang_next_write(&self, gate: HangGate) {
+        *lock(&self.hang) = Some(gate);
+    }
+
+    /// 시험 전용 — 쓰기가 문 앞에 서 있나
+    #[cfg(test)]
+    pub(crate) fn hanging(&self) -> bool {
+        self.hanging.load(Ordering::SeqCst)
+    }
+
+    /// 시험 전용 — `close` 가 스레드를 기다리다 포기했나
+    #[cfg(test)]
+    pub(crate) fn gave_up(&self) -> bool {
+        self.gave_up.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn hang_if_asked(&self) {
+        let gate = lock(&self.hang).take();
+        if let Some(gate) = gate {
+            self.hanging.store(true, Ordering::SeqCst);
+            let mut open = lock(&gate.0);
+            while !*open {
+                open = gate.1.wait(open).unwrap_or_else(|e| e.into_inner());
+            }
+        }
     }
 
     /// 시험 전용 — 다음 `times` 번의 쓰기가 임시 파일을 쓴 뒤 이름을 바꾸기 앞에서 실패한다
@@ -586,6 +662,7 @@ mod tests {
             pid,
             process_start: process_start.map(str::to_string),
             refresh: Duration::from_secs(3600),
+            close_wait: Duration::from_secs(5),
             euid: unsafe { libc::geteuid() },
         }
     }
@@ -808,6 +885,76 @@ mod tests {
         w.tick();
         assert_eq!(lines(), 2);
         assert!(r.lines.lock().unwrap()[0].starts_with("cannot write the pairing state file in "));
+    }
+
+    #[test]
+    fn rp23_b_a_hand_edited_file_is_read_like_python_reads_it() {
+        // RP23 — `v` 는 `!= 1` 로 본다(1.0 · true 도 받는다), 같은 키는 뒤의 값, 알려진 reason 의
+        // `last_terminal` 만 옮긴다. 행은 Python 이 쓴 벡터의 `state_read`
+        let doc = vector();
+        let Some(Value::Array(rows)) = doc.get("state_read") else { panic!("no state_read rows") };
+        assert!(rows.len() >= 14);
+        let r = rig("2026-01-05T10:10:00Z");
+        for (i, row) in rows.iter().enumerate() {
+            let id = s(row, "id");
+            let data = scratch(&format!("rp23b{i}")).join("data");
+            let folder = data.join("pair-state");
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).unwrap();
+            let file = folder.join(format!("{PAIR_ID}.json"));
+            std::fs::write(&file, s(row, "text")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let euid = unsafe { libc::geteuid() };
+            let status = match read_pair_state(&data, PAIR_ID, euid) {
+                ReadState::Ok(_) => "ok",
+                ReadState::Unreadable => "unreadable",
+                ReadState::Missing => "missing",
+            };
+            assert_eq!(status, s(row, "want_status"), "{id}");
+            let w = PairStateWriter::new(&data, PAIR_ID, options(&r, 7, None));
+            w.start(false);
+            let written = crate::outbox::json::parse(text_of(&data).trim()).unwrap();
+            let want = row.get("want_last_terminal").unwrap();
+            assert_eq!(written.get("last_terminal").unwrap(), want, "{id}");
+        }
+    }
+
+    #[test]
+    fn rp24_c_close_stops_waiting_for_a_hung_writer_thread() {
+        // RP24 — Python 은 `join(timeout=5)` 이다. 막힌 디스크에서 쓰기가 서 있어도 `close` 는 시간을
+        // 넘기면 기다리지 않고 `exited` 를 쓰러 간다. 시계를 만지지 않는다: 막는 문은 시험이 열고,
+        // 포기했는지는 표지로 본다(느린 기계에서도 같은 답)
+        let data = scratch("rp24c").join("data");
+        let r = rig("2026-01-05T10:00:00Z");
+        let mut opts = options(&r, 1, None);
+        opts.close_wait = Duration::from_millis(20);
+        let w = PairStateWriter::new(&data, PAIR_ID, opts);
+        w.start(true);
+        let gate: HangGate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.hang_next_write(gate.clone());
+        w.update(Update { server_identity: Some("verified".into()), ..Update::default() });
+        let spin = |what: &dyn Fn() -> bool, tries: u32| {
+            for _ in 0..tries {
+                if what() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            false
+        };
+        assert!(spin(&|| w.hanging(), 20_000), "the writer thread never reached the gate");
+        let closing = {
+            let w = w.clone();
+            std::thread::spawn(move || w.close(0, "stopped"))
+        };
+        let gave_up = spin(&|| w.gave_up(), 3_000);
+        {
+            // 빨간 때에도 멈추지 않도록 문은 어느 쪽이든 연다
+            *lock(&gate.0) = true;
+            gate.1.notify_all();
+        }
+        closing.join().unwrap();
+        assert!(gave_up, "close waited for the hung writer thread");
+        assert!(text_of(&data).contains("\"exited\":{"));
     }
 
     #[test]

@@ -167,6 +167,18 @@ fn base_url(server: &str) -> String {
     url.trim_end_matches('/').to_string()
 }
 
+/// `Base::parse` 의 오류에서 이유만 남긴 글 — 그 오류 글은 주소를 되풀이하므로 쓰지 않는다
+fn server_error(parse_error: &str) -> String {
+    let why = if parse_error.ends_with("plain http:// only") {
+        "must start with http:// (rcmw speaks plain http only)"
+    } else if parse_error.ends_with("bad port") {
+        "has a bad port"
+    } else {
+        "is not an address rcmw can use"
+    };
+    format!("the server address {why}")
+}
+
 /// 64자 소문자 hex — 세션 id 를 두 번 이어 만든다(`client::session_id`)
 fn new_nonce() -> String {
     format!("{}{}", session_id(), session_id())
@@ -288,9 +300,9 @@ impl Gate {
             return Err("pair_secret is malformed".to_string());
         };
         let server = base_url(server);
-        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
-        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
-        let base = Base::parse(&server).map_err(|e| e.replace(&server, &pairing::redact_userinfo(&server)))?;
+        // 오류 글은 주소를 싣지 않는다 — 주소 둘레의 공백 · 줄바꿈 · 비밀번호 속 글자에 지우기가 빗나가지
+        // 않게, 왜 못 쓰는지만 말한다
+        let base = Base::parse(&server).map_err(|e| server_error(&e))?; // mutcheck: rs-gate-new-echoes-the-address
         let resolve: Resolver = opts.resolve.unwrap_or_else(|| Arc::new(resolve_addresses));
         Ok(Arc::new(Gate {
             pair_id,
@@ -392,7 +404,7 @@ impl Gate {
         if let Some(u) = url
             && !self.serves(u)
         {
-            return Err(GateError::Elsewhere { dialed: self.dialed(), url: base_url(u) });
+            return Err(GateError::Elsewhere { dialed: self.dialed(), url: pairing::redact_userinfo(&base_url(u)) }); // mutcheck: rs-elsewhere-url-not-redacted
         }
         let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos
         let waiting_on = {
@@ -854,12 +866,51 @@ mod tests {
         let secret = pair_secret();
         let opts = || GateOptions { clock: ManualClock::new(1.0).clock(), resolve: None, recheck_wait: None };
         let err = Gate::new("http://someone:hunter2@192.0.2.10:8787", &secret, Link::product(), opts()).err().expect("userinfo is refused");
-        assert!(!err.contains("hunter2") && err.contains("***@"), "{err}");
+        assert!(!err.contains("hunter2") && !err.contains("someone"), "{err}");
         let err = Gate::new("http://192.0.2.10:8787", &secret[..40], Link::product(), opts()).err().expect("a short secret is refused");
         assert_eq!(err, "pair_secret is malformed");
         let gate = Gate::new("http://192.0.2.10:8787", &secret, Link::product(), opts()).unwrap();
         let shown = format!("{gate:?}");
         assert!(shown.contains(PAIR_ID) && !shown.contains(&secret[33..]), "{shown}");
+
+        // 2라운드 MED 1 — 주소 둘레의 공백 · 줄바꿈 · 비밀번호 속 `/` 가 있어도 오류 글은 주소를 되풀이하지 않는다
+        for server in [
+            " http://someone:hunter2@192.0.2.10:8787",
+            "http://someone:hunter2@192.0.2.10:8787\n",
+            "\t http://someone:hunter2@192.0.2.10:8787 \r\n",
+            "http://someone:hunter2@192.0.2.10:99999",
+            "https://someone:hunter2@192.0.2.10:8787",
+            "http://al:hun/ter2@192.0.2.10:8787",
+            "  http://al:hun/ter2@192.0.2.10:8787\n",
+            "http://al:hunter2@[::1:8787",
+        ] {
+            let err = Gate::new(server, &secret, Link::product(), opts()).err().unwrap_or_else(|| panic!("{server:?} is refused"));
+            for part in ["hunter2", "hun/ter2", "someone", "al:hun", "192.0.2"] {
+                assert!(!err.contains(part), "{server:?} -> {err}");
+            }
+            assert!(err.starts_with("the server address "), "{server:?} -> {err}");
+        }
+
+        // MED 2 — 비밀번호에 `/` 가 있는 주소는 hello 의 `dialed`(문장 · 상태 파일에 실린다)에도 남지 않는다
+        let k = pairing::Secret::new(machine_k().to_vec());
+        for server in ["http://alice:pa/ss@192.0.2.10:8787", " http://alice:pa/ss@192.0.2.10:8787\n", "http://alice:pa?ss@192.0.2.10:8787"] {
+            let h = pair_hello(&Link::product(), server, PAIR_ID, &k, Duration::from_secs(1));
+            assert_eq!(h.verdict, HelloVerdict::Other, "{server:?}");
+            let sentence = GateError::Unverified(h.clone()).to_string();
+            for shown in [h.dialed.clone(), format!("{h:?}"), sentence] {
+                for part in ["pa/ss", "pa?ss", "alice"] {
+                    assert!(!shown.contains(part), "{server:?} -> {shown}");
+                }
+            }
+            assert!(h.dialed.contains("***@192.0.2.10:8787"), "{}", h.dialed);
+        }
+
+        // 다른 곳으로 가는 토큰 요청의 거절 — 글에도 Debug 에도 비밀번호가 없다
+        let err = gate.ensure(Some("http://alice:pa/ss@192.0.2.99:8787")).err().expect("another server is refused");
+        assert!(matches!(err, GateError::Elsewhere { .. }), "{err:?}");
+        for shown in [err.to_string(), format!("{err:?}")] {
+            assert!(!shown.contains("pa/ss") && !shown.contains("alice"), "{shown}");
+        }
     }
 
     #[test]

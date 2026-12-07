@@ -316,6 +316,14 @@ pub fn canonical_dialed(url: &str) -> Option<String> {
     if netloc.contains('[') != netloc.contains(']') || netloc.contains('@') {
         return None;
     }
+    // Python 3.11.4+ `urlsplit` 의 `_check_bracketed_netloc` — 여는 대괄호 앞에 글자가 있거나, 첫 닫는
+    // 대괄호 뒤가 비지 않았는데 `:` 로 시작하지 않으면 주소가 아니다
+    if let Some((before, bracketed)) = netloc.split_once('[') {
+        let after = bracketed.split_once(']').map_or("", |(_, r)| r);
+        if !before.is_empty() || (!after.is_empty() && !after.starts_with(':')) { // mutcheck: rs-dialed-text-after-bracket
+            return None;
+        }
+    }
     // `urlsplit(...).port` — 대괄호가 있으면 그 안은 호스트, 닫는 대괄호 뒤의 첫 `:` 다음이 포트
     let port_text = match netloc.split_once('[') {
         Some((_, bracketed)) => {
@@ -362,18 +370,16 @@ pub fn canonical_dialed(url: &str) -> Option<String> {
 }
 
 /// `scheme://user:pass@host…` 의 사용자 정보를 `***` 로 지운다 — 로그 · 상태 파일에 싣는 주소.
-/// 사용자 정보가 없으면 그대로다
+/// 비밀번호에는 `/` · `?` · `#` · `@` 도 들 수 있어 어디서 사용자 정보가 끝나는지 가를 수 없다. 그래서
+/// 스킴 뒤의 **마지막** `@` 까지를 지운다(경로의 `@` 도 지우지만 보여 주는 주소는 서버 주소라 경로가
+/// 없다 — 못 가르면 지우는 쪽이 안전하다). `@` 가 없으면 그대로다
 pub fn redact_userinfo(url: &str) -> String {
     let (scheme, sep, rest) = match url.split_once("://") {
         Some((s, r)) => (s, "://", r),
         None => ("", "", url),
     };
-    let (host_part, slash, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], "/", &rest[i + 1..]),
-        None => (rest, "", ""),
-    };
-    match host_part.rsplit_once('@') {
-        Some((_, host)) => format!("{scheme}{sep}***@{host}{slash}{path}"),
+    match rest.rsplit_once('@') { // mutcheck: rs-redact-userinfo-first-slash
+        Some((_, after)) => format!("{scheme}{sep}***@{after}"),
         None => url.to_string(),
     }
 }
@@ -691,10 +697,34 @@ mod tests {
     }
 
     #[test]
+    fn rp3_b_redact_userinfo_cuts_at_the_last_at_before_a_query_or_fragment() {
+        // 비밀번호에 `/` · `?` · `#` · `@` 가 있어도 `***@` 앞은 남지 않는다
+        for url in [
+            "http://alice:pa/ss@192.0.2.10:8787",
+            "http://alice:pa?ss@192.0.2.10:8787",
+            "http://alice:pa#ss@192.0.2.10:8787",
+            "http://alice:p@ss@192.0.2.10:8787",
+            "http://alice:pa/ss/word@192.0.2.10:8787/x",
+            "alice:pa/ss@192.0.2.10:8787",
+        ] {
+            let shown = redact_userinfo(url);
+            assert!(shown.contains("***@192.0.2.10:8787"), "{url} -> {shown}");
+            for secret in ["pa/ss", "pa?ss", "pa#ss", "p@ss", "alice", "word"] {
+                assert!(!shown.contains(secret), "{url} -> {shown}");
+            }
+        }
+        // `@` 가 없으면 그대로. `@` 가 어디에 있든 그 앞은 지운다(경로의 `@` 도 — 보여 주는 주소는
+        // 서버 주소라 경로가 없고, 못 가르는 쪽은 지우는 쪽이 안전하다)
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787"), "http://192.0.2.10:8787");
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787/x"), "http://192.0.2.10:8787/x");
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787/a@b"), "http://***@b");
+    }
+
+    #[test]
     fn rp4_classify_hello_rows_are_the_vector() {
         let doc = vector();
         let list = rows(&doc, "classify_hello");
-        assert_eq!(list.len(), 33);
+        assert_eq!(list.len(), 37);
         for row in list {
             let status = match row.get("status") {
                 Some(Value::Int(n)) => *n as u16,
@@ -710,7 +740,7 @@ mod tests {
     fn rp5_verify_pair_reject_rows_are_the_vector() {
         let doc = vector();
         let list = rows(&doc, "verify_pair_reject");
-        assert_eq!(list.len(), 16);
+        assert_eq!(list.len(), 19);
         let mut trues = 0;
         for row in list {
             let status = match row.get("status") {
@@ -723,7 +753,7 @@ mod tests {
             assert_eq!(got, want, "{}", id(row));
             trues += usize::from(want);
         }
-        assert_eq!(trues, 4);
+        assert_eq!(trues, 6);
     }
 
     #[test]
