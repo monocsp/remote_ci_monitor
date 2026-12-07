@@ -10,14 +10,18 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import getpass
 import json
 import os
 import re
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -221,6 +225,455 @@ def _remove_service(label: str, manager: str, from_inside: bool, trusted: Sequen
             SYSTEM.run(["systemctl", "--user", "disable", unit])
     if manager == core_setup.SYSTEMD:
         SYSTEM.run(["systemctl", "--user", "daemon-reload"])
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 바깥 세계 — 프로세스를 띄우는 한 곳(§4.5 · §4.6)
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+@dataclass(frozen=True)
+class Spawn:
+    """설치 프로그램이 운영체제에 청하는 프로세스 하나. 관리자 동작 · 사용자 도구 단계 · 읽기
+    전용 확인이 모두 이 꼴이다 — 시험은 `Env.spawn` 하나를 바꿔 끼우고 무엇을 청했는지 본다.
+
+    `stdin` 은 `"devnull"` 이거나 `"tty"`(터미널을 물려준다 — 암호를 묻는 `sudo` 만)다.
+    `new_session` 은 사용자 도구 단계의 `start_new_session` 이다(IN112)."""
+
+    argv: tuple[str, ...]
+    env: Mapping[str, str]
+    stdin: str = "devnull"
+    new_session: bool = False
+    timeout: float | None = 60.0
+
+
+def _exec_real(spawn: Spawn, on_line: Callable[[str], None] | None = None) -> tuple[int, str]:
+    """(종료 코드, 출력). 못 찾으면 127, 시한을 넘기면 124. `on_line` 이 있으면 줄마다 부른다."""
+    argv, env = list(spawn.argv), dict(spawn.env)
+    try:
+        if spawn.stdin == "tty":  # 암호는 sudo 가 터미널에서 스스로 읽는다 — 우리는 받지 않는다
+            done = subprocess.run(  # noqa: S603
+                argv,
+                env=env,
+                stdin=None,
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=spawn.timeout,
+                start_new_session=spawn.new_session,
+            )
+            return done.returncode, done.stdout or ""
+        if on_line is None:
+            done = subprocess.run(  # noqa: S603
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=spawn.timeout,
+                start_new_session=spawn.new_session,
+            )
+            return done.returncode, (done.stdout or "") + (done.stderr or "")
+        proc = subprocess.Popen(  # noqa: S603
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=spawn.new_session,
+        )
+        seen: list[str] = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            seen.append(line)
+            on_line(line.rstrip("\n"))
+        return proc.wait(), "".join(seen)
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]}: timed out"
+    except OSError as e:
+        return 126, f"{argv[0]}: {e.strerror or e}"
+
+
+def _real_doctor(env: Env, config: Path) -> tuple[int, dict[str, Any] | None]:
+    """이 설치의 `rcm doctor --role worker --json` — (종료 코드, 문서). 문서를 못 읽으면 None."""
+    rcm = env.root / "current" / "bin" / "rcm"
+    argv = (str(rcm), "doctor", "--role", "worker", "--json", "--config", str(config))
+    clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
+    code, out = env.spawn(Spawn(argv, clean, "devnull", False, 180.0), None)
+    start = out.find("{")
+    if start < 0:
+        return code, None
+    try:
+        doc, _ = json.JSONDecoder().raw_decode(out[start:])
+    except ValueError:
+        return code, None
+    return code, doc if isinstance(doc, dict) else None
+
+
+def _real_ask(prompt: str) -> str | None:
+    """한 줄 답. EOF 면 None — 답이 없는 것이다."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    try:
+        line = sys.stdin.readline()
+    except (OSError, ValueError):
+        return None
+    return None if line == "" else line.strip()
+
+
+def _real_interactive() -> bool:
+    try:
+        return sys.stdin.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _real_read_file(path: str) -> str | None:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _trusted_admin_path(path: str) -> bool:
+    """설정이 준 절대 경로를 관리자 동작으로 받을 수 있나 — 그 파일과 위 폴더가 모두 root 소유이고
+    그룹 · 다른 사용자가 쓸 수 없다(§4.5, IN144)."""
+    current = Path(path)
+    try:
+        for entry in (current, *current.parents):
+            st = os.lstat(entry)
+            if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+@dataclass
+class AdminOutcome:
+    """관리자 부분(§4.2 의 11)의 결과 — 요약이 읽는다."""
+
+    status: str = "none"  # none | ran | declined | interrupted
+    done: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    declined: list[str] = field(default_factory=list)
+    lines: list[str] = field(default_factory=list)  # 요약에 들어갈 줄
+    code: int | None = None  # 끊겼을 때의 종료 코드(128 + 신호 번호)
+
+
+def _why(code: int, out: str) -> str:
+    """실패의 까닭 한 줄 — 출력의 첫 줄이거나 종료 코드다."""
+    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+    return ci.one_line(first, 120) if first else f"exit {code}"
+
+
+@dataclass
+class _Done:
+    """성공한 동작 하나 — 되돌릴 때 필요한 것만 담는다."""
+
+    action: ci.AdminRun | ci.AdminWrite
+    mode: str | None = None  # `restore` 쓰기의 사본 규칙(reuse · copy)
+
+
+@dataclass
+class _StepResult:
+    ok: bool
+    line: str | None = None  # 실패했을 때 요약에 들어갈 줄
+    interrupted: bool = False
+
+
+class AdminSession:
+    """한 번의 승격(§4.5, 약속 E). `sudo -v` 는 한 번이고 암호는 sudo 가 터미널에서 스스로 읽는다 —
+    설치 프로그램은 암호를 받지도 넘기지도 않는다. 관리자 동작은 `sudo -n -- <절대 경로 argv>` 다.
+    끝나는 모든 길에서 `sudo -k` 로 표를 버린다."""
+
+    def __init__(self, env: Env, marker: ci.Marker | None) -> None:
+        self.env = env
+        self.marker = marker
+        self.every_step = False  # `timestamp_timeout=0` 인 컴퓨터(IN145)
+        self.signum: int | None = None
+        self.kept: list[str] = []
+        self._old: dict[int, Any] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ── 프로세스 ──
+    def _clean_env(self) -> dict[str, str]:
+        return {k: v for k, v in self.env.environ.items() if k != "SUDO_ASKPASS"}
+
+    def sudo(self, args: Sequence[str], *, tty: bool = False) -> tuple[int, str]:
+        self.env.elevated = True
+        spawn = Spawn(("sudo", *args), self._clean_env(), "tty" if tty else "devnull", False, None)
+        return self.env.spawn(spawn, None)
+
+    def admin(self, argv: Sequence[str]) -> tuple[int, str]:
+        if self.every_step:  # 이 컴퓨터는 단계마다 암호를 묻는다
+            return self.sudo(["--", *argv], tty=True)
+        return self.sudo(["-n", "--", *argv])
+
+    def check(self, check: ci.AdminCheck) -> tuple[bool, str]:
+        if check.admin:
+            code, out = self.admin(check.argv)
+        else:
+            code, out = self.env.spawn(
+                Spawn(tuple(check.argv), self._clean_env(), "devnull", False, 60.0), None
+            )
+        if code not in check.ok_codes:
+            return False, _why(code, out)
+        if re.search(check.expect, out) is None:
+            return False, "the output did not match"
+        return True, ""
+
+    # ── 신호(IN163) ──
+    def _on_signal(self, signum: int, frame: Any) -> None:
+        if self.signum is None:
+            self.signum = signum
+
+    def _hold_signals(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with contextlib.suppress(ValueError, OSError):
+                self._old[number] = signal.signal(number, self._on_signal)
+
+    def _release_signals(self) -> None:
+        for number, handler in self._old.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(number, handler)
+        self._old.clear()
+
+    # ── 시작과 끝 ──
+    def begin(self) -> str:
+        """`declined` · `interrupted` · `ok`. 암호를 물을 수 있는 호출은 이 `sudo -v` 하나뿐이다."""
+        self._hold_signals()
+        code, _ = self.sudo(["-v"], tty=True)
+        if code != 0:  # 틀린 암호 · 터미널 없음 · 암호 입력 중의 Ctrl-C 는 거절이다
+            self.signum = None
+            return "declined"
+        if self.signum is not None:
+            return "interrupted"
+        code, _ = self.sudo(["-n", "-v"])
+        if code != 0:
+            self.every_step = True
+            self.env.say(ci.SUDO_EVERY_STEP)
+        else:
+            self._thread = threading.Thread(target=self._keepalive, daemon=True)
+            self._thread.start()
+        return "ok"
+
+    def _keepalive(self) -> None:
+        while not self._stop.wait(ci.KEEPALIVE_SECONDS):
+            self.sudo(["-n", "-v"])
+
+    def end(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        with contextlib.suppress(Exception):
+            self.sudo(["-k"])
+        self._release_signals()
+
+    # ── 단계 하나 ──
+    def run_step(self, step: ci.PlannedStep) -> _StepResult:
+        done: list[_Done] = []
+        failure: tuple[str, str] | None = None
+        skipped = False
+        with tempfile.TemporaryDirectory(prefix="rcm-admin-") as tmp:
+            for n, planned in enumerate(step.actions):
+                if self.signum is not None:  # 남은 동작은 돌리지 않는다
+                    skipped = True
+                    break
+                failure = self._do(planned, done, Path(tmp), n)
+                if failure is not None:
+                    break
+        if failure is None and not skipped:
+            self._keep_originals(done)
+            return _StepResult(True)
+        self._rollback(done)
+        if self.signum is not None:
+            return _StepResult(False, None, True)
+        assert failure is not None
+        return _StepResult(False, ci.step_failed_line(step.name, *failure))
+
+    def _do(
+        self, planned: ci.PlannedAction, done: list[_Done], tmp: Path, n: int
+    ) -> tuple[str, str] | None:
+        """동작 하나 — 실패하면 (동작, 까닭). 실패한 동작 자신의 `undo` 는 쌓지 않는다."""
+        a = planned.action
+        if isinstance(a, ci.AdminCheck):
+            ok, why = self.check(a)
+            return None if ok else (ci.describe_check(a), why)
+        if isinstance(a, ci.AdminRun):
+            code, out = self.admin(a.argv)
+            if code != 0 and a.fallback:
+                code, out = self.admin(a.fallback)
+            if code != 0:
+                return ci.join_argv(a.argv), _why(code, out)
+            done.append(_Done(a))
+            return None
+        return self._write(a, planned.mode, done, tmp / f"write-{n}")
+
+    def _write(
+        self, a: ci.AdminWrite, mode: str | None, done: list[_Done], src: Path
+    ) -> tuple[str, str] | None:
+        src.write_bytes(a.content)
+        os.chmod(src, 0o600)
+        label = f"write {a.path}"
+        before, undo_copy = ci.before_copy(a.path), ci.undo_copy(a.path)
+        if a.undo == "restore":
+            if mode == "blocked":  # 앞선 실행이 죽으며 남긴 원본일 수 있다 — 아무것도 하지 않는다
+                return label, ci.blocked_why(undo_copy)
+            if mode == "copy":
+                code, out = self.admin((ci.CP_BIN, "-p", a.path, undo_copy))
+                if code != 0:
+                    return label, _why(code, out)
+        code, out = self.admin((ci.INSTALL_BIN, "-m", f"{a.mode:04o}", str(src), a.path))
+        if code != 0:
+            if a.undo == "restore":  # 이 동작 안의 정리 — 되돌림이 아니다
+                if mode == "copy":
+                    back, _ = self.admin((ci.MV_BIN, undo_copy, a.path))
+                    if back != 0:
+                        self._keep(a.path)
+                elif mode == "reuse":
+                    self.admin((ci.CP_BIN, "-p", before, a.path))
+            return label, _why(code, out)
+        done.append(_Done(a, mode))
+        return None
+
+    # ── 원래 파일을 잃지 않는다(사본 규칙 4) ──
+    def _note_kept(self, copy: str) -> None:
+        if copy not in self.kept:
+            self.kept.append(copy)
+        if self.marker is not None and copy not in self.marker.kept:
+            self.marker.kept.append(copy)
+
+    def _keep(self, path: str) -> str:
+        """`.rcm-install-undo` 를 `.rcm-install-before` 로 남긴다 — `ln` 은 덮어쓰지 않고, 이름이
+        생겼을 때만 `.rcm-install-undo` 를 지운다. 생기지 않았으면 그 사본이 남긴 사본이다."""
+        before, undo_copy = ci.before_copy(path), ci.undo_copy(path)
+        self.admin((ci.LN_BIN, undo_copy, before))
+        if self.env.lexists(before):
+            self.admin((ci.RM_BIN, "-f", undo_copy))
+            copy = before
+        else:
+            copy = undo_copy
+        self._note_kept(copy)
+        return copy
+
+    def _keep_originals(self, done: list[_Done]) -> None:
+        for d in done:
+            a = d.action
+            if not isinstance(a, ci.AdminWrite) or a.undo != "restore":
+                continue
+            copy = self._keep(a.path) if d.mode == "copy" else ci.before_copy(a.path)
+            self._note_kept(copy)
+            self.env.say(ci.kept_line(a.path, copy))
+
+    # ── 되돌림(약속 N (마) · 약속 V) ──
+    def _undo_of(self, d: _Done) -> tuple[str, tuple[str, ...], str] | None:
+        a = d.action
+        if isinstance(a, ci.AdminRun):
+            if a.undo is None:
+                return None
+            text = ci.join_argv(a.undo)
+            return text, tuple(a.undo), text
+        if a.undo == "remove":
+            return f"remove {a.path}", (ci.RM_BIN, "-f", a.path), a.path
+        if d.mode == "reuse":
+            return f"restore {a.path}", (ci.CP_BIN, "-p", ci.before_copy(a.path), a.path), a.path
+        return f"restore {a.path}", (ci.MV_BIN, ci.undo_copy(a.path), a.path), a.path
+
+    def _kept_for(self, d: _Done) -> str | None:
+        """되돌리지 못한 `restore` 쓰기의 원래 파일을 담은 사본(없으면 None)."""
+        a = d.action
+        if not isinstance(a, ci.AdminWrite) or a.undo != "restore":
+            return None
+        if d.mode == "copy":
+            return self._keep(a.path)
+        before = ci.before_copy(a.path)
+        self._note_kept(before)
+        return before
+
+    def _rollback(self, done: list[_Done]) -> None:
+        failed_before = False
+        for d in reversed(done):
+            undo = self._undo_of(d)
+            if undo is None:
+                continue
+            what, argv, left = undo
+            guard = d.action.undo_guard
+            if guard is not None:
+                reason = None
+                if failed_before:
+                    reason = "an undo before it failed"
+                else:
+                    ok, _ = self.check(guard)
+                    if not ok:
+                        reason = f"{ci.join_argv(guard.argv)} did not pass"
+                if reason is not None:
+                    kept = self._kept_for(d)
+                    self.env.say(ci.undo_skipped_line(what, reason))
+                    self.env.say(ci.left_in_place_line(left, kept))
+                    continue
+            code, out = self.admin(argv)
+            if code == 0:
+                if d.mode == "reuse":
+                    self._note_kept(ci.before_copy(d.action.path))  # type: ignore[union-attr]
+                self.env.say(ci.undone_line(what))
+            else:
+                failed_before = True
+                kept = self._kept_for(d)
+                self.env.say(ci.undo_failed_line(what, _why(code, out), left, kept))
+
+
+def run_admin(
+    env: Env, steps: Sequence[ci.PlannedStep], marker: ci.Marker | None = None
+) -> AdminOutcome:
+    """관리자 부분(§4.2 의 11) — `sudo -v` 한 번, 단계마다 `sudo -n --`, 끝에 `sudo -k`.
+    한 단계가 실패해도 다음 단계는 선다(약속 N (라)). 신호는 (바) 대로 되돌린 뒤 멈춘다."""
+    out = AdminOutcome()
+    if not steps:
+        return out
+    session = AdminSession(env, marker)
+    try:
+        state = session.begin()
+        if state == "declined":
+            out.status = "declined"
+            out.declined = [s.name for s in steps]
+            out.lines.append(ci.declined_line(out.declined))
+            return out
+        if state == "interrupted":
+            out.status = "interrupted"
+            out.code = ci.signal_exit_code(session.signum or 0)
+            env.say(ci.interrupted_after_line("the password prompt"))
+            return out
+        out.status = "ran"
+        for step in steps:
+            result = session.run_step(step)
+            if result.ok:
+                out.done.append(step.name)
+            else:
+                out.failed.append(step.name)
+                if result.line:
+                    out.lines.append(result.line)
+            if result.interrupted:
+                env.say(ci.interrupted_line(step.name))
+                break
+            if session.signum is not None:
+                env.say(ci.interrupted_after_line(step.name))
+                break
+        if session.signum is not None:
+            out.status = "interrupted"
+            out.code = ci.signal_exit_code(session.signum)
+    finally:
+        session.end()
+        if marker is not None and session.kept:
+            with contextlib.suppress(OSError):
+                if env.root.is_dir() and not env.root.is_symlink():
+                    write_marker(env.root, marker)
+    return out
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -431,6 +884,19 @@ class Env:
     )
     jobs_running: Callable[[Path], bool | None] = _real_jobs_running
     healthy: Callable[[Path], bool] = _real_healthy
+    #: 프로세스를 띄우는 한 곳 — 관리자 동작 · 사용자 도구 단계 · 읽기 전용 확인(§4.5)
+    spawn: Callable[[Spawn, Callable[[str], None] | None], tuple[int, str]] = _exec_real
+    #: 도구 계획을 읽는 doctor — (종료 코드, 문서)
+    doctor: Callable[[Any, Path], tuple[int, dict[str, Any] | None]] = _real_doctor
+    ask: Callable[[str], str | None] = _real_ask
+    interactive: Callable[[], bool] = _real_interactive
+    lexists: Callable[[str], bool] = os.path.lexists
+    read_file: Callable[[str], str | None] = _real_read_file
+    trusted: Callable[[str], bool] = _trusted_admin_path
+    user: Callable[[], str] = getpass.getuser
+    uid: Callable[[], int] = os.getuid
+    #: `sudo` 를 부른 적이 있다 — 끝나는 모든 길에서 `sudo -k` 를 다시 부른다(IN82)
+    elevated: bool = False
 
     @property
     def root(self) -> Path:
@@ -532,6 +998,79 @@ def prune_versions(root: Path, current: str | None, previous: str | None) -> Non
             entry.unlink()
         elif entry.is_dir() and _inside(entry, root):
             shutil.rmtree(entry)
+
+
+def prune_python(root: Path, keep: str | None) -> None:
+    """남기는 독립 Python 폴더와 어느 venv 의 `pyvenv.cfg` 가 가리키는 폴더를 뺀 나머지를
+    지운다(§4.1). 자리 안의 폴더만 지우고 심링크는 따라가지 않는다. 복사하다 죽은
+    `.tmp-<pid>` 도 지운다."""
+    folder = root / "python"
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    homes: list[Path] = []
+    for cfg in (root / "versions").glob("*/venv/pyvenv.cfg"):
+        with contextlib.suppress(OSError):
+            found = re.search(r"^home\s*=\s*(.+)$", cfg.read_text(encoding="utf-8"), re.M)
+            if found:
+                homes.append(Path(os.path.realpath(found.group(1).strip())))
+    keep_real = Path(os.path.realpath(keep)) if keep else None
+    for entry in folder.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        real = Path(os.path.realpath(entry))
+        if keep_real is not None and (real == keep_real or keep_real.is_relative_to(real)):
+            continue
+        if not entry.name.startswith(".tmp-") and any(h.is_relative_to(real) for h in homes):
+            continue
+        if _inside(entry, root):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+_PY_NAME = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
+
+
+def _check_standalone(env: Env) -> tuple[Path, str, str] | str | None:
+    """sh 가 받아 둔 독립 Python — 없으면 None, 쓸 수 있으면 (폴더, 판, target), 아니면 거절하는
+    줄. 폴더는 지금 도는 Python 이 들어 있는 곳이어야 한다(바깥 환경 변수가 다른 폴더를
+    가리키지 못한다)."""
+    raw = env.environ.get("RCM_INSTALL_STANDALONE")
+    if not raw:
+        return None
+    version = env.environ.get("RCM_INSTALL_PY_VERSION", "")
+    target = env.environ.get("RCM_INSTALL_PY_TARGET", "")
+    src = Path(raw)
+    if not (_PY_NAME.match(version) and _PY_NAME.match(target)):
+        return (
+            "rcm-install: the standalone Python has no usable version or target — nothing installed"
+        )
+    if src.is_symlink() or not src.is_dir() or not _inside(Path(env.python), src):
+        return (
+            "rcm-install: the standalone Python folder is not the Python that is running — "
+            "nothing was installed"
+        )
+    return src, version, target
+
+
+def _place_standalone(env: Env, marker: ci.Marker, found: tuple[Path, str, str]) -> str:
+    """임시 폴더의 독립 Python 을 설치 자리로 **복사한다**(§4.1, IN151).
+    `<root>/python/.tmp-<pid>` 에 복사한 뒤 이름을 바꾼다 — 임시 폴더가 다른 파일시스템일 수
+    있어 `rename` 만으로 옮기지 않는다. venv 는 그 복사본이 짓는다. 돌려주는 값은 복사본의
+    `python3` 경로다."""
+    src, version, target = found
+    dest = env.root / "python" / f"{version}-{target}"
+    if not (dest / "bin" / "python3").exists():
+        folder = dest.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / f".tmp-{os.getpid()}"
+        if os.path.lexists(tmp):
+            shutil.rmtree(tmp, ignore_errors=True) if tmp.is_dir() else tmp.unlink()
+        shutil.copytree(src, tmp, symlinks=True)
+        if os.path.lexists(dest):
+            shutil.rmtree(dest, ignore_errors=True)
+        os.rename(tmp, dest)
+    marker.python = str(dest)
+    write_marker(env.root, marker)
+    return str(dest / "bin" / "python3")
 
 
 def point_current(root: Path, version: str) -> None:
@@ -640,6 +1179,349 @@ def _adopt(env: Env, marker: ci.Marker, old: Any, manager: str) -> None:
         env.say(f"the old install at {old.venv} was left as it was")
 
 
+# ── 한 화면 · 한 번의 답 · 승격 · 도구(§4.2 의 10 · 11 · 14, §4.6) ───────────────────────────
+
+
+def _answered_yes(answer: str | None, default_yes: bool) -> bool:
+    if answer is None:  # EOF — 답이 없다
+        return False
+    word = answer.strip().lower()
+    if word == "":
+        return default_yes
+    return word in ("y", "yes")
+
+
+def _under(path: str, folder: Path) -> bool:
+    real, base = Path(os.path.realpath(path)), Path(os.path.realpath(folder))
+    return real == base or base in real.parents
+
+
+class _Phase:
+    """계획 → 한 화면 → 한 번의 답(10) → 관리자 부분(11) → 사용자 권한의 도구(14) → 다시 재기.
+    서비스 등록(12)과 「됐다」(13)는 부르는 쪽이 이 사이에 끼운다."""
+
+    def __init__(
+        self,
+        env: Env,
+        marker: ci.Marker,
+        config: Path | None,
+        label: str | None,
+        manager: str | None,
+    ) -> None:
+        self.env, self.marker, self.config = env, marker, config
+        self.label, self.manager = label, manager
+        self.role = marker.role or ""
+        self.own: list[ci.PlannedStep] = []
+        self.approved: list[ci.ToolItem] = []
+        self.summary: list[str] = []
+        self.state: dict[str, str] = {}  # 도구 → ok · failed · declined
+        self.linger_ran = False
+
+    # ── 읽기 ──
+    def _clean_env(self) -> dict[str, str]:
+        return {k: v for k, v in self.env.environ.items() if k != "SUDO_ASKPASS"}
+
+    def _read(self, argv: Sequence[str]) -> tuple[int, str]:
+        """사용자 권한으로 읽기만 한다 — `sudo` 가 없다."""
+        return self.env.spawn(Spawn(tuple(argv), self._clean_env(), "devnull", False, 15.0), None)
+
+    def _find(self, name: str) -> str | None:
+        return ci.find_admin_program(name, exists=self.env.lexists, trusted=self.env.trusted)
+
+    def _port(self) -> int:
+        if self.role in SERVER_ROLES and self.config is not None:
+            from remote_ci_monitor.config import load_server_config
+
+            with contextlib.suppress(Exception):
+                return int(
+                    load_server_config(self.config, environ={}, check_tools=False).server.port
+                )
+        return 8787
+
+    def _facts(self) -> ci.AdminFacts:
+        python = os.path.realpath(self.env.root / "current" / "bin" / "python")
+        return ci.AdminFacts(
+            platform=self.env.platform,
+            user=self.env.user(),
+            uid=self.env.uid(),
+            home=str(self.env.home),
+            role=self.role,
+            port=self._port(),
+            service_python=python,
+        )
+
+    # ── rcm 자신의 관리자 단계 ──
+    def _own_steps(self, facts: ci.AdminFacts) -> list[ci.AdminStep]:
+        env, steps = self.env, []
+        if self.role not in ("worker", *SERVER_ROLES):
+            return steps
+        if env.platform.startswith("linux"):
+            code, out = self._read(("loginctl", "show-user", facts.user, "--property=Linger"))
+            if code == 0 and re.search(r"^Linger=no\s*$", out, re.M):
+                steps.append(
+                    ci.AdminStep(
+                        "enable-linger",
+                        "start at boot without logging in",
+                        (ci.AdminRun(("loginctl", "enable-linger", facts.user)),),
+                    )
+                )
+        if self.role in SERVER_ROLES:
+            steps += self._coordinator_firewall(facts)
+        elif env.platform.startswith("darwin"):
+            steps += self._sub_firewall(facts)
+        return steps
+
+    def _mac_firewall_on(self) -> bool | None:
+        code, out = self._read((ci.FIREWALL_TOOL, "--getglobalstate"))
+        found = re.search(r"State\s*=\s*([0-9])", out) if code == 0 else None
+        return None if found is None else found.group(1) in ("1", "2")
+
+    def _sub_firewall(self, facts: ci.AdminFacts) -> list[ci.AdminStep]:
+        """서브의 방화벽 미리 허용(macOS 만, IN162) — 서비스 python 이 설치 프로그램 자신의 독립
+        Python 일 때만 한다. 찾은 Python 은 다른 모든 프로그램이 함께 쓰므로 하지 않는다."""
+        if self._mac_firewall_on() is not True:
+            return []
+        py = facts.service_python
+        if not _under(py, self.env.root / "python"):
+            self.summary.append(ci.firewall_shared_line(py))
+            return []
+        return [
+            ci.AdminStep(
+                "allow-incoming-later",
+                ci.PREALLOW_WHY,
+                (
+                    ci.AdminRun((ci.FIREWALL_TOOL, "--add", py)),
+                    ci.AdminRun((ci.FIREWALL_TOOL, "--unblockapp", py)),
+                ),
+            )
+        ]
+
+    def _coordinator_firewall(self, facts: ci.AdminFacts) -> list[ci.AdminStep]:
+        """코디네이터의 방화벽(§4.7) — 켜져 있을 때만 단계를 두고 그 상태는 root 없이 읽는다.
+        되돌림은 없다: 이미 있던 허용까지 지울 수 있기 때문이다."""
+        env, port = self.env, facts.port
+        if env.platform.startswith("darwin"):
+            if self._mac_firewall_on() is not True:
+                return []
+            py = facts.service_python
+            return [
+                ci.AdminStep(
+                    "open-firewall",
+                    "allow incoming connections for rcm's python",
+                    (
+                        ci.AdminRun((ci.FIREWALL_TOOL, "--add", py)),
+                        ci.AdminRun((ci.FIREWALL_TOOL, "--unblockapp", py)),
+                    ),
+                )
+            ]
+        conf = env.read_file("/etc/ufw/ufw.conf")
+        if conf is not None and re.search(r"^ENABLED=yes\s*$", conf, re.M):
+            return [
+                ci.AdminStep(
+                    "open-firewall",
+                    f"allow {port}/tcp",
+                    (ci.AdminRun(("ufw", "allow", f"{port}/tcp")),),
+                )
+            ]
+        code, out = self._read(("firewall-cmd", "--state"))
+        if code == 0 and out.strip() == "running":
+            return [
+                ci.AdminStep(
+                    "open-firewall",
+                    f"allow {port}/tcp",
+                    (
+                        ci.AdminRun(("firewall-cmd", f"--add-port={port}/tcp", "--permanent")),
+                        ci.AdminRun(("firewall-cmd", "--reload")),
+                    ),
+                )
+            ]
+        return []
+
+    # ── 도구 계획 ──
+    def _read_tools(self) -> tuple[list[str], list[ci.ToolItem]]:
+        from remote_ci_monitor.config import bin_dir_problem, tool_argv_problem
+
+        assert self.config is not None
+        code, doc = self.env.doctor(self.env, self.config)
+        if doc is None or code in (2, 3):
+            reason = f"doctor exit {code}" if code else "doctor gave no answer"
+            return [ci.could_not_tell_line(reason)], []
+        view = ci.recheck_items(
+            ci.parse_tools(doc), argv_problem=tool_argv_problem, dir_problem=bin_dir_problem
+        )
+        view = ci.resolve_admin_items(view, self._find)
+        return ci.tool_screen_lines(view, self.env.platform), [i for i in view.items if i.runnable]
+
+    # ── 10 단계 ──
+    def plan(self) -> None:
+        env = self.env
+        facts = self._facts()
+        steps = self._own_steps(facts)
+        for provider in ci.EXTRA_ADMIN_STEPS:
+            steps += provider(facts)
+        found = ci.plan_admin(steps, find=self._find, lexists=env.lexists)
+        self.own = found.steps
+        self.summary += found.notes
+        screen: list[str] = []
+        if self.own:
+            screen.append("rcm will do as administrator:")
+            for step in self.own:
+                screen += ci.render_step(step)
+        screen += found.notes
+        runnable: list[ci.ToolItem] = []
+        if self.role == "worker" and self.config is not None:
+            lines, runnable = self._read_tools()
+            screen += lines
+        for line in screen:
+            env.say(line)
+        if not runnable:
+            return
+        if not env.interactive():
+            env.say(ci.TOOLS_NO_TERMINAL)
+            self.summary.append(ci.TOOLS_NO_TERMINAL)
+            return
+        default_yes = not any(i.admin for i in runnable)
+        answer = env.ask(
+            "Run the coordinator's commands above? " + ("[Y/n] " if default_yes else "[y/N] ")
+        )
+        if _answered_yes(answer, default_yes):
+            self.approved = runnable
+        else:
+            self.summary.append(ci.not_approved_line([i.tool for i in runnable]))
+
+    # ── 11 단계 ──
+    def admin(self) -> int | None:
+        """관리자 부분. 끊겼으면 종료 코드(128 + 신호 번호), 아니면 None."""
+        steps = list(self.own)
+        admin_items = [i for i in self.approved if i.admin]
+        for item in admin_items:
+            actions = tuple(ci.PlannedAction(ci.AdminRun(s)) for s in item.steps)
+            steps.append(ci.PlannedStep(item.tool, f"install {item.tool}", actions))
+        if not steps:
+            return None
+        out = run_admin(self.env, steps, self.marker)
+        self.summary += out.lines
+        for item in admin_items:
+            self.state[item.tool] = (
+                "declined"
+                if out.status == "declined"
+                else "ok"
+                if item.tool in out.done
+                else "failed"
+            )
+        self.linger_ran = "enable-linger" in out.done
+        return out.code if out.status == "interrupted" else None
+
+    # ── 14 단계 ──
+    def user_tools(self) -> None:
+        env = self.env
+        ran = False
+        for item in self.approved:
+            if item.admin:
+                ran = ran or self.state.get(item.tool) in ("ok", "failed")
+                continue
+            good = True
+            for step in item.steps:
+                ran = True
+                spawn = Spawn(tuple(step), self._clean_env(), "devnull", True, None)
+                code, out = env.spawn(spawn, lambda line: env.say("    " + line))
+                if code != 0:
+                    self.summary.append(
+                        ci.not_installed_line(item.tool, ci.join_argv(step), _why(code, out))
+                    )
+                    good = False
+                    break
+            self.state[item.tool] = "ok" if good else "failed"
+        if ran:
+            self._after()
+
+    def _put_path(self, dirs: list[str]) -> bool:
+        """`bin_dirs` 를 워커 서비스의 PATH 맨 앞에 넣는다. 설정 폴더의 준비된 사본에 먼저 쓰고 같은
+        바이트를 서비스 자리에 둔다(M13-4) — 서비스 자리만 고치면 다시 연결이 거절된다."""
+        if not (self.config and self.label and self.manager):
+            return False
+        dest = core_setup.install_path(self.label, self.manager, self.env.home)
+        staged = core_setup.staged_service_dir(self.config) / core_setup.service_file_name(
+            self.label, self.manager
+        )
+        try:
+            data = (staged if staged.exists() else dest).read_bytes()
+        except OSError:
+            return False
+        if self.manager == core_setup.LAUNCHD:
+            new = ci.prepend_path_in_plist(data, dirs)
+        else:
+            new = ci.prepend_path_in_unit(data, dirs)
+        _stage(self.config, self.label, self.manager, new)
+        tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}")
+        tmp.write_bytes(new)
+        os.replace(tmp, dest)
+        return True
+
+    def _after(self) -> None:
+        """도구를 하나라도 돌렸으면 `bin_dirs` 를 넣고 워커를 한 번 다시 띄운 뒤 다시 잰다."""
+        env = self.env
+        dirs = [
+            ci.expand_bin_dir(d, str(env.home))
+            for item in self.approved
+            if self.state.get(item.tool) == "ok"
+            for d in item.bin_dirs
+        ]
+        changed = False
+        if dirs:
+            try:
+                changed = self._put_path(dirs)
+            except OSError as e:
+                self.summary.append(f"could not put the tool folders on the worker's PATH ({e})")
+        if self.label and self.manager:
+            try:
+                if changed and self.config is not None:
+                    staged = core_setup.staged_service_dir(self.config) / (
+                        core_setup.service_file_name(self.label, self.manager)
+                    )
+                    register_service(staged, label=self.label, manager=self.manager)
+                else:
+                    restart_service(self.label, manager=self.manager)
+            except ServiceError as e:
+                self.summary.append(f"rcm-install: {e}")
+        if self.config is None:
+            return
+        code, doc = env.doctor(env, self.config)
+        self.summary.append("checked again after the install:")
+        if doc is None or code in (2, 3):
+            self.summary.append(ci.could_not_tell_line("the re-check gave no answer"))
+            return
+        now = {i.tool: i for i in ci.parse_tools(doc).items}
+        for item in self.approved:
+            self.summary.append(ci.after_line(item.tool, item, now.get(item.tool)))
+
+    def flush(self) -> None:
+        for line in self.summary:
+            self.env.say(line)
+        self.summary.clear()
+
+
+def _admin_part(env: Env, phase: _Phase) -> int | None:
+    """계획 → 한 화면 → 한 번의 답 → 관리자 부분. 끊겼으면 종료 코드(128 + 신호 번호)."""
+    phase.plan()
+    stopped = phase.admin()
+    if stopped is not None:
+        phase.flush()
+    return stopped
+
+
+def _register(env: Env, phase: _Phase | None, service_file: Path, label: str, manager: str) -> None:
+    """서비스를 등록한다. 방금 linger 를 켰는데 사용자 서비스 관리자가 아직 없으면 한 번 다시
+    해 본다(IN104)."""
+    try:
+        register_service(service_file, label=label, manager=manager)
+    except ServiceError:
+        if phase is None or not phase.linger_ran or manager != core_setup.SYSTEMD:
+            raise
+        env.sleep(POLL_SECONDS)
+        register_service(service_file, label=label, manager=manager)
+
+
 # ── 단계 하나 · 둘 ────────────────────────────────────────────────────────────
 
 
@@ -652,6 +1534,10 @@ def bootstrap(argv: Sequence[str], *, wheel: Path | None = None, env: Env | None
     except UsageError as e:
         env.err.write(f"rcm-install: {e}\n")
         return ci.EXIT_USAGE
+    standalone = _check_standalone(env)
+    if isinstance(standalone, str):
+        env.err.write(standalone + "\n")
+        return ci.EXIT_FAILED
     state = root_state(env.root)
     verdict = ci.judge_services(env.scan(), marked=state == "marked")
     if verdict.kind == "refuse":
@@ -674,7 +1560,10 @@ def bootstrap(argv: Sequence[str], *, wheel: Path | None = None, env: Env | None
                 os.chmod(env.root, 0o700)
                 write_marker(env.root, ci.Marker(root=str(env.root)))
             marker = read_marker(env.root) or ci.Marker(root=str(env.root))
-            code = _build_version(env, marker, wheel)
+            python = (
+                env.python if standalone is None else _place_standalone(env, marker, standalone)
+            )
+            code = _build_version(env, marker, wheel, python)
             if code != ci.EXIT_OK:
                 return code
     except Busy as e:
@@ -683,7 +1572,7 @@ def bootstrap(argv: Sequence[str], *, wheel: Path | None = None, env: Env | None
     return env.handover(env, env.root / "versions" / env.version / "venv", list(argv))
 
 
-def _build_version(env: Env, marker: ci.Marker, wheel: Path | None) -> int:
+def _build_version(env: Env, marker: ci.Marker, wheel: Path | None, python: str) -> int:
     vdir = env.root / "versions" / env.version
     if not (vdir / ci.OK_NAME).exists():
         if os.path.lexists(vdir):
@@ -692,7 +1581,7 @@ def _build_version(env: Env, marker: ci.Marker, wheel: Path | None) -> int:
             elif _inside(vdir, env.root):
                 shutil.rmtree(vdir)
         try:
-            env.build_venv(env.root, env.version, wheel, env.python)
+            env.build_venv(env.root, env.version, wheel, python)
         except ServiceError as e:
             env.say(f"rcm-install: {e}")
             return ci.EXIT_FAILED
@@ -709,8 +1598,18 @@ def _build_version(env: Env, marker: ci.Marker, wheel: Path | None) -> int:
 
 
 def main(argv: Sequence[str] | None = None, *, env: Env | None = None) -> int:
-    """`python -m remote_ci_monitor.install` — venv 안에서 도는 둘째 단계와 `--remove`."""
+    """`python -m remote_ci_monitor.install` — venv 안에서 도는 둘째 단계와 `--remove`.
+    `sudo` 를 한 번이라도 불렀으면 어느 길로 끝나든 마지막에 `sudo -k` 로 표를 버린다(IN82)."""
     env = env or Env()
+    try:
+        return _main(argv, env)
+    finally:
+        if env.elevated:
+            with contextlib.suppress(Exception):
+                env.spawn(Spawn(("sudo", "-k"), env.environ, "devnull", False, None), None)
+
+
+def _main(argv: Sequence[str] | None, env: Env) -> int:
     args_in = list(sys.argv[1:] if argv is None else argv)
     try:
         args = parse_args(args_in)
@@ -834,8 +1733,9 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         _adopt(env, marker, verdict.adopt, manager)
         config = _config_of(marker)
         label = marker.label
-        return _ready_and_finish(env, marker, config, label, None, previous)
+        return _ready_and_finish(env, marker, config, label, None, previous, None)
     paired = marker.role in SERVER_ROLES or (config is not None and env.hello(config))
+    phase: _Phase | None = None
     if config is None or not config.exists() or not paired:
         plan_box: list[Any] = []
         world = env.world()
@@ -857,7 +1757,11 @@ def _install(env: Env, args: argparse.Namespace) -> int:
             if plan.role == "worker" and not _is_python_worker(plan.config):
                 env.say("rcm-install: this installer pairs Python workers only")
                 return ci.EXIT_FAILED
-            register_service(plan.service, label=plan.label or "", manager=plan.manager)
+            phase = _Phase(env, marker, plan.config, plan.label, plan.manager)
+            stopped = _admin_part(env, phase)
+            if stopped is not None:
+                return stopped
+            _register(env, phase, plan.service, plan.label or "", plan.manager)
             marker.add_file(
                 core_setup.install_path(plan.label or "", plan.manager, env.home), "service"
             )
@@ -865,9 +1769,13 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         staged = core_setup.staged_service_dir(config) / core_setup.service_file_name(
             label, manager
         )
+        phase = _Phase(env, marker, config, label, manager)
+        stopped = _admin_part(env, phase)
+        if stopped is not None:
+            return stopped
         if staged.exists():
-            register_service(staged, label=label, manager=manager)
-    return _ready_and_finish(env, marker, config, label, log_path, previous)
+            _register(env, phase, staged, label, manager)
+    return _ready_and_finish(env, marker, config, label, log_path, previous, phase)
 
 
 def _is_python_worker(config: Path) -> bool:
@@ -886,16 +1794,25 @@ def _ready_and_finish(
     label: str | None,
     log_path: Path | None,
     previous: str | None,
+    phase: _Phase | None = None,
 ) -> int:
     write_marker(env.root, marker)
     if marker.role == "worker" and config is not None and label:
         if log_path is None:
             log_path = core_setup.log_dir(_manager(env), env.home) / core_setup.log_file_name(label)
         if not _wait_registered(env, config, log_path, label):
+            if phase is not None:
+                phase.flush()
             return ci.EXIT_FAILED
+        if phase is not None:
+            phase.user_tools()
     elif marker.role in SERVER_ROLES and config is not None:
         if not _wait_healthy(env, config):
+            if phase is not None:
+                phase.flush()
             return ci.EXIT_FAILED
+    if phase is not None:
+        phase.flush()
     return _finish(env, marker, config, previous, announce=True)
 
 
@@ -924,6 +1841,7 @@ def _finish(
     here = env.root / "current"
     current = os.path.basename(os.readlink(here)) if here.is_symlink() else None
     prune_versions(env.root, current, previous)
+    prune_python(env.root, marker.python)
     env.say(f"rcm {env.version} is installed — the command is {env.bin_link}")
     if wrote:
         env.say(ci.OPEN_A_NEW_TERMINAL)
@@ -968,7 +1886,7 @@ def remove(env: Env) -> int:
     if env.root.is_dir() and not env.root.is_symlink():  # 심링크는 따라가지 않는다
         shutil.rmtree(env.root)
     for path in kept:
-        env.say(ci.kept_line(path, path, removing=True))
+        env.say(ci.kept_line(ci.original_of_copy(path), path, removing=True))
     env.say("rcm-install: removed — the config and data folders were left as they were")
     return ci.EXIT_OK
 

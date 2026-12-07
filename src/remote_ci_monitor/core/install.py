@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+import shlex
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from remote_ci_monitor.core import doctor as core_doctor
 from remote_ci_monitor.core import setup as core_setup
 
 #: 종료 코드 — 0 됐다 · 1 안 됐다(다시 실행하면 이어진다) · 2 사용법 · 130 Ctrl-C
@@ -364,3 +366,638 @@ def kinds_of(config: Mapping[str, Any]) -> str:
     if any(k in config for k in ("pool", "lanes", "accept_any", "name", "data_dir")):
         return "worker"
     return "client"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 관리자 단계 — 한 번의 승격과 표 버리기(§4.5, 약속 E · N · U · V)
+# ══════════════════════════════════════════════════════════════════════════════
+
+#: 관리자 동작의 `argv[0]` 을 찾는 자리 — 사용자의 PATH 가 아니다(IN144)
+SAFE_ADMIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+#: 「출력이 비어야 통과」 — `ok_codes=(0, 1)` 과 함께 쓰면 `grep -l` 이 맞는다(IN134 (d))
+EXPECT_EMPTY = r"\A\s*\Z"
+#: 쓰기와 사본에 쓰는 고정 명령 — 설치 프로그램 자신의 것이라 `SAFE_ADMIN_PATH` 를 거치지 않는다
+INSTALL_BIN, CP_BIN, MV_BIN, RM_BIN, LN_BIN = (
+    "/usr/bin/install",
+    "/bin/cp",
+    "/bin/mv",
+    "/bin/rm",
+    "/bin/ln",
+)
+BEFORE_SUFFIX, UNDO_SUFFIX = ".rcm-install-before", ".rcm-install-undo"
+#: 표를 살려 두는 간격(초) — 관리자 단계가 길 때 sudo 표가 끝나지 않게 한다
+KEEPALIVE_SECONDS = 60.0
+#: 신호 번호 → 종료 코드(128 + 번호)
+SIGNAL_NAMES = {1: "SIGHUP", 2: "SIGINT", 15: "SIGTERM"}
+
+
+@dataclass(frozen=True)
+class AdminCheck:
+    """맞는지 보는 동작 — 종료 코드가 `ok_codes` 에 있고 출력이 `expect` 정규식에 맞아야
+    통과한다."""
+
+    argv: tuple[str, ...]
+    expect: str
+    ok_codes: tuple[int, ...] = (0,)
+    admin: bool = True
+
+
+@dataclass(frozen=True)
+class AdminRun:
+    """`sudo -n -- <절대 경로 argv>`. 실패하면 `fallback` 을 한 번 돌려 본다. `undo` 는 이 동작이
+    성공한 뒤 같은 단계의 다른 동작이 실패했을 때 거꾸로 돈다(실패한 동작 자신의 것은
+    돌지 않는다)."""
+
+    argv: tuple[str, ...]
+    undo: tuple[str, ...] | None = None
+    fallback: tuple[str, ...] | None = None
+    undo_guard: AdminCheck | None = None
+
+
+@dataclass(frozen=True)
+class AdminWrite:
+    """사용자 권한으로 임시 파일에 쓴 내용을
+    `sudo -n -- /usr/bin/install -m <모드> <임시> <경로>` 로 둔다. `undo="remove"` 는 `rm -f`,
+    `"restore"` 는 사람의 원래 파일을 사본에서 되돌린다."""
+
+    path: str
+    content: bytes
+    mode: int
+    undo: Literal["remove", "restore"]
+    undo_guard: AdminCheck | None = None
+
+
+@dataclass(frozen=True)
+class AdminStep:
+    """한 단계 — 동작은 차례대로 돈다. 하나가 실패하면 뒤 동작은 돌지 않고 이미 성공한 동작의 `undo`
+    만 거꾸로 돈다. 서로 기대는 일은 한 단계에 넣는다."""
+
+    name: str
+    why: str
+    actions: tuple[AdminRun | AdminWrite | AdminCheck, ...]
+
+
+@dataclass(frozen=True)
+class AdminFacts:
+    platform: str
+    user: str
+    uid: int
+    home: str
+    role: str
+    port: int
+    service_python: str
+
+
+#: 단계를 더하는 제공자 — M10 PR4 가 자기 것을 하나 더한다(sshd). M8 에서는 비어 있다
+EXTRA_ADMIN_STEPS: tuple[Callable[[AdminFacts], list[AdminStep]], ...] = ()
+
+#: macOS 응용 방화벽 도구(root 없이 상태를 읽고, 허용은 관리자 단계다)
+FIREWALL_TOOL = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+
+
+def before_copy(path: str) -> str:
+    p = Path(path)
+    return str(p.with_name(f".{p.name}{BEFORE_SUFFIX}"))
+
+
+def undo_copy(path: str) -> str:
+    p = Path(path)
+    return str(p.with_name(f".{p.name}{UNDO_SUFFIX}"))
+
+
+def find_admin_program(
+    name: str,
+    *,
+    exists: Callable[[str], bool],
+    trusted: Callable[[str], bool] | None = None,
+) -> str | None:
+    """관리자 동작의 프로그램을 `SAFE_ADMIN_PATH` 에서 찾아 절대 경로로 돌려준다. 절대 경로를
+    준 설정은 `trusted`(그 파일과 위 폴더가 root 소유이고 그룹 · 다른 사용자가 못 쓴다)일
+    때만 받는다."""
+    if "/" in name:
+        return name if name.startswith("/") and trusted is not None and trusted(name) else None
+    for folder in SAFE_ADMIN_PATH.split(":"):
+        path = f"{folder}/{name}"
+        if exists(path):
+            return path
+    return None
+
+
+@dataclass(frozen=True)
+class PlannedAction:
+    action: AdminRun | AdminWrite | AdminCheck
+    #: `restore` 쓰기만 — `reuse`(앞선 사본이 원본) · `copy`(새로 뜬다) ·
+    #: `blocked`(앞 실행이 남긴 사본)
+    mode: str | None = None
+
+
+@dataclass(frozen=True)
+class PlannedStep:
+    name: str
+    why: str
+    actions: tuple[PlannedAction, ...]
+
+
+@dataclass
+class AdminPlan:
+    steps: list[PlannedStep] = field(default_factory=list)
+    #: 계획에 넣지 않은 까닭 — 요약에 `not done: …` 으로 간다
+    notes: list[str] = field(default_factory=list)
+
+
+def _resolve_argv(argv: Sequence[str], find: Callable[[str], str | None]) -> tuple[str, ...] | None:
+    if not argv:
+        return None
+    program = find(argv[0])
+    return None if program is None else (program, *argv[1:])
+
+
+def _resolve_check(check: AdminCheck, find: Callable[[str], str | None]) -> AdminCheck | None:
+    if not check.admin:
+        return check
+    argv = _resolve_argv(check.argv, find)
+    return None if argv is None else AdminCheck(argv, check.expect, check.ok_codes, True)
+
+
+def plan_admin(
+    steps: Iterable[AdminStep],
+    *,
+    find: Callable[[str], str | None],
+    lexists: Callable[[str], bool],
+) -> AdminPlan:
+    """단계마다 `argv[0]` 을 절대 경로로 바꾸고, 「이미 그 상태」 인지를 **계획을 만들 때** 읽은
+    사실로 가린다(약속 N (다)). 이미 있는 파일을 지울 쓰기 · 없는 파일을 되돌릴 쓰기를 가진
+    단계는 계획에 넣지 않는다 — 되돌림이 전부터 있던 것을 지울 수 없게 하려는 것이다. 이
+    함수는 파일을 바꾸지 않는다."""
+    plan = AdminPlan()
+    for step in steps:
+        planned: list[PlannedAction] = []
+        why_not: str | None = None
+        for action in step.actions:
+            if isinstance(action, AdminWrite):
+                if action.undo == "remove" and lexists(action.path):
+                    why_not = f"not done: {step.name} — {action.path} already exists"
+                    break
+                if action.undo == "restore" and not lexists(action.path):
+                    why_not = f"not done: {step.name} — nothing to restore at {action.path}"
+                    break
+                mode = None
+                if action.undo == "restore":
+                    if lexists(before_copy(action.path)):
+                        mode = "reuse"
+                    elif lexists(undo_copy(action.path)):
+                        mode = "blocked"
+                    else:
+                        mode = "copy"
+                guard = action.undo_guard and _resolve_check(action.undo_guard, find)
+                if action.undo_guard and guard is None:
+                    why_not = f"not done: {step.name} — cannot find {action.undo_guard.argv[0]}"
+                    break
+                planned.append(
+                    PlannedAction(
+                        AdminWrite(action.path, action.content, action.mode, action.undo, guard),
+                        mode,
+                    )
+                )
+            elif isinstance(action, AdminCheck):
+                check = _resolve_check(action, find)
+                if check is None:
+                    why_not = f"not done: {step.name} — cannot find {action.argv[0]}"
+                    break
+                planned.append(PlannedAction(check))
+            else:
+                argv = _resolve_argv(action.argv, find)
+                undo = _resolve_argv(action.undo, find) if action.undo else None
+                fallback = _resolve_argv(action.fallback, find) if action.fallback else None
+                guard = action.undo_guard and _resolve_check(action.undo_guard, find)
+                missing = (
+                    action.argv[0]
+                    if argv is None
+                    else action.undo[0]
+                    if action.undo and undo is None
+                    else action.fallback[0]
+                    if action.fallback and fallback is None
+                    else action.undo_guard.argv[0]
+                    if action.undo_guard and guard is None
+                    else None
+                )
+                if missing is not None:
+                    why_not = f"not done: {step.name} — cannot find {missing} in {SAFE_ADMIN_PATH}"
+                    break
+                assert argv is not None
+                planned.append(PlannedAction(AdminRun(argv, undo, fallback, guard)))
+        if why_not is not None:
+            plan.notes.append(why_not)
+        else:
+            plan.steps.append(PlannedStep(step.name, step.why, tuple(planned)))
+    return plan
+
+
+def join_argv(argv: Sequence[str]) -> str:
+    return shlex.join(clean_argv(argv))
+
+
+def clean_argv(argv: Sequence[str]) -> list[str]:
+    """화면에 낼 낱말 — 제어 · 서식 글자를 지운다(`core.doctor.clean_text`와 같은 규칙)."""
+    return [core_doctor.clean_text(w, 400) for w in argv]
+
+
+def describe_check(check: AdminCheck) -> str:
+    want = "no output" if check.expect == EXPECT_EMPTY else f"/{check.expect}/"
+    return f"check: {join_argv(check.argv)} expects {want}"
+
+
+def render_step(step: PlannedStep) -> list[str]:
+    """한 화면에 보일 단계 — 모든 동작과 되돌림을 하나씩 보인다. argv 는 `shlex.join` 으로
+    이스케이프한 것이고 실제로 도는 argv 와 글자까지 같다(IN107)."""
+    lines = [f"  {step.name}  ({step.why})"]
+    for planned in step.actions:
+        a = planned.action
+        if isinstance(a, AdminCheck):
+            lines.append(f"    {describe_check(a)}")
+        elif isinstance(a, AdminWrite):
+            lines.append(f"    write {a.path} (mode {a.mode:04o}, undo: {a.undo}):")
+            lines += [f"      | {ln}" for ln in a.content.decode("utf-8", "replace").splitlines()]
+            if a.undo_guard is not None:
+                lines.append(_only_if(a.undo_guard))
+            if a.undo == "remove":
+                lines.append(f"      undo: {join_argv((RM_BIN, '-f', a.path))}")
+            elif planned.mode == "reuse":
+                lines.append(f"      undo: restore from {before_copy(a.path)}")
+            else:
+                lines.append(f"      undo: {join_argv((MV_BIN, undo_copy(a.path), a.path))}")
+        else:
+            lines.append(f"    run: {join_argv(a.argv)}")
+            if a.fallback:
+                lines.append(f"      if it fails: {join_argv(a.fallback)}")
+            if a.undo:
+                if a.undo_guard is not None:
+                    lines.append(_only_if(a.undo_guard))
+                lines.append(f"      undo: {join_argv(a.undo)}")
+    return lines
+
+
+def _only_if(guard: AdminCheck) -> str:
+    return f"      only if {join_argv(guard.argv)} passes and no undo before it failed:"
+
+
+# ── 되돌림 · 실패 · 끊김의 줄(§4.5 (마) (바), §4.11) ──────────────────────────
+
+
+def undone_line(what: str) -> str:
+    return f"undone: {what}"
+
+
+def undo_failed_line(what: str, why: str, left: str, kept: str | None = None) -> str:
+    tail = f" — the earlier file is kept at {kept}" if kept else ""
+    return f"undo failed: {what} ({one_line(why, 120)}) — left for you to remove: {left}{tail}"
+
+
+def undo_skipped_line(what: str, reason: str) -> str:
+    return f"undo skipped: {what} — {reason}"
+
+
+def left_in_place_line(left: str, kept: str | None = None) -> str:
+    tail = f" — the earlier file is kept at {kept}" if kept else ""
+    return f"left in place: {left}{tail}"
+
+
+def step_failed_line(step: str, action: str, why: str) -> str:
+    return f"not done (failed): {step} — {action}: {one_line(why, 480)}"
+
+
+def declined_line(names: Sequence[str]) -> str:
+    return (
+        f"not done (administrator rights declined): {', '.join(names)} — "
+        "run this line again to do them"
+    )
+
+
+def interrupted_line(step: str) -> str:
+    return f"interrupted during {step} — what it had done there was undone; run this line again"
+
+
+def signal_exit_code(signum: int) -> int:
+    return 128 + signum
+
+
+SUDO_EVERY_STEP = "this computer's sudo asks for the password for every step"
+TOOLS_NO_TERMINAL = "no terminal here — the coordinator's install commands were not run"
+
+
+def blocked_why(copy: str) -> str:
+    """사본 규칙 2 — 앞선 실행이 죽으며 남긴 사본일 수 있어 쓰기를 멈춘다."""
+    return (
+        f"{copy} already exists and may hold the earlier file — "
+        "move it away and run this line again"
+    )
+
+
+def original_of_copy(copy: str) -> str:
+    """`.<이름>.rcm-install-before` · `.rcm-install-undo` 사본이 지킨 원래 파일의 경로."""
+    p = Path(copy)
+    for suffix in (BEFORE_SUFFIX, UNDO_SUFFIX):
+        if p.name.startswith(".") and p.name.endswith(suffix):
+            return str(p.with_name(p.name[1 : -len(suffix)]))
+    return copy
+
+
+def interrupted_after_line(step: str) -> str:
+    return f"interrupted after {step} — the rest was not done; run this line again"
+
+
+def not_approved_line(tools: Sequence[str]) -> str:
+    return f"not installed (not approved): {', '.join(tools)} — run this line again to do them"
+
+
+def not_installed_line(tool: str, step: str, why: str) -> str:
+    return f"not installed: {tool} — {step}: {one_line(why, 160)}"
+
+
+def firewall_shared_line(path: str) -> str:
+    return f"firewall not pre-allowed: the service python is shared ({path})"
+
+
+PREALLOW_WHY = (
+    "allow incoming connections for rcm's own python "
+    "(used if this computer becomes the coordinator)"
+)
+
+
+# ── 서비스 PATH 앞에 도구 폴더 넣기(M13-4) ───────────────────────────────────
+
+
+def prepend_path_in_plist(data: bytes, directories: Sequence[str]) -> bytes:
+    import plistlib
+
+    doc = plistlib.loads(data)
+    env = doc.setdefault("EnvironmentVariables", {})
+    env["PATH"] = _path_with(directories, str(env.get("PATH", "")))
+    return plistlib.dumps(doc)
+
+
+def prepend_path_in_unit(data: bytes, directories: Sequence[str]) -> bytes:
+    text = data.decode("utf-8")
+
+    def swap(found: re.Match[str]) -> str:
+        quote = found.group(1) or ""
+        return f"Environment={quote}PATH={_path_with(directories, found.group(2))}{quote}"
+
+    text, count = re.subn(r'^Environment=("?)PATH=(.*?)\1$', swap, text, flags=re.M)
+    if count == 0:
+        text += f"Environment=PATH={_path_with(directories, '')}\n"
+    return text.encode("utf-8")
+
+
+def _path_with(directories: Sequence[str], old: str) -> str:
+    items = [d for d in directories if d]
+    items += [p for p in old.split(":") if p and p not in items]
+    return ":".join(items)
+
+
+def expand_bin_dir(directory: str, home: str) -> str:
+    return home + directory[1:] if directory == "~" or directory.startswith("~/") else directory
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 코디네이터가 준 도구 계획(§4.4 · §4.6)
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+@dataclass(frozen=True)
+class ToolItem:
+    tool: str
+    reason: str  # missing | differs
+    here: str | None
+    coordinator: str | None
+    steps: tuple[tuple[str, ...], ...] = ()
+    admin: bool = False
+    bin_dirs: tuple[str, ...] = ()
+    refused: str | None = None
+    text: str | None = None
+
+    @property
+    def runnable(self) -> bool:
+        return bool(self.steps) and self.refused is None
+
+
+@dataclass(frozen=True)
+class ToolsView:
+    items: tuple[ToolItem, ...]
+    unknown: tuple[tuple[str, str], ...]  # (probe, why)
+    not_needed: tuple[str, ...]
+    probes: Mapping[str, Mapping[str, Any]]
+
+
+def parse_tools(doc: Mapping[str, Any]) -> ToolsView:
+    """doctor JSON 에서 도구 계획만 읽는다. 모양이 틀린 칸은 없는 것으로 친다."""
+    items: list[ToolItem] = []
+    for raw in doc.get("to_install") or []:
+        if not isinstance(raw, Mapping):
+            continue
+        method = raw.get("method")
+        steps: tuple[tuple[str, ...], ...] = ()
+        admin, dirs = False, ()
+        if isinstance(method, Mapping):
+            steps = tuple(
+                tuple(str(w) for w in s)
+                for s in method.get("steps") or []
+                if isinstance(s, list) and s
+            )
+            admin = bool(method.get("admin"))
+            dirs = tuple(str(d) for d in method.get("bin_dirs") or [])
+        refused = raw.get("method_refused")
+        items.append(
+            ToolItem(
+                tool=core_doctor.clean_text(raw.get("tool"), 64),
+                reason=str(raw.get("reason") or "missing"),
+                here=_maybe(raw.get("here")),
+                coordinator=_maybe(raw.get("coordinator")),
+                steps=steps,
+                admin=admin,
+                bin_dirs=dirs,
+                refused=core_doctor.clean_text(refused, 200) if refused else None,
+                text=_maybe(raw.get("install")),
+            )
+        )
+    unknown = tuple(
+        (core_doctor.clean_text(u.get("probe"), 64), str(u.get("why") or ""))
+        for u in doc.get("versions_unknown") or []
+        if isinstance(u, Mapping)
+    )
+    probes = doc.get("probes") if isinstance(doc.get("probes"), Mapping) else {}
+    not_needed = tuple(
+        core_doctor.clean_text(n, 64)
+        for n, p in probes.items()
+        if isinstance(p, Mapping) and p.get("applies") is False
+    )
+    return ToolsView(tuple(items), unknown, not_needed, probes)
+
+
+def _maybe(value: Any) -> str | None:
+    return core_doctor.clean_text(value, 160) if value not in (None, "") else None
+
+
+def os_word(platform: str) -> str:
+    return (
+        "darwin"
+        if platform.startswith("darwin")
+        else "linux"
+        if platform.startswith("linux")
+        else platform
+    )
+
+
+def tool_line(item: ToolItem, platform: str) -> str:
+    if item.reason == "differs":
+        state = f"differs: here {item.here or '?'}, coordinator {item.coordinator or '?'}"
+    else:
+        state = "missing"
+    if item.refused is not None:
+        return f"  {refused_line(item.tool, item.refused)}"
+    if not item.steps:
+        text = f" (text: {item.text})" if item.text else ""
+        return (
+            f"  {item.tool} — {state} — no install method from the coordinator for "
+            f"{os_word(platform)}{text}"
+        )
+    shown = "; ".join(join_argv(s) for s in item.steps)
+    how = "will run as administrator" if item.admin else "will run"
+    return f"  {item.tool} — {state} — {how}: {shown}"
+
+
+def refused_line(tool: str, why: str) -> str:
+    return f"{tool} — the coordinator's install command was refused here: {why}"
+
+
+UNKNOWN_WHY = {
+    "old_server": "the coordinator is older and sends no value",
+    "no_coordinator_value": "the coordinator has no value (no local lanes, or not measured yet)",
+}
+UNKNOWN_HEADLINE_WHY = {
+    "old_server": "the coordinator is older than this rcm — "
+    "run rcm doctor --role worker after it is upgraded",
+    "no_coordinator_value": "the coordinator has no measured value — "
+    "it has no local lanes, or its "
+    "probe failed or has not run yet",
+}
+
+
+def unknown_line(probe: str, why: str, probes: Mapping[str, Mapping[str, Any]]) -> str:
+    if why == "here_error":
+        entry = probes.get(probe) or {}
+        state = core_doctor.clean_text(entry.get("state"), 32) or "unknown"
+        value_lines = str(entry.get("value") or "").splitlines()
+        first = core_doctor.clean_text(value_lines[0] if value_lines else "", 80)
+        return f"  {probe} — could not measure it here ({state}: {first})"
+    return f"  {probe} — {UNKNOWN_WHY.get(why, 'could not be compared')}"
+
+
+def tool_screen_lines(view: ToolsView, platform: str) -> list[str]:
+    """도구 화면(§4.6 · IN41 · IN62 · IN107 · IN161). 방법이 있는 도구 · 방법이 없는 도구 ·
+    견주지 못한 것 · 해당 없음을 한 덩어리로 낸다. 질문은 부르는 쪽이 붙인다."""
+    lines: list[str] = []
+    if view.items:
+        lines.append("this machine needs, for the coordinator's presets:")
+        lines += [tool_line(i, platform) for i in view.items]
+    if view.unknown:
+        names = ", ".join(p for p, _ in view.unknown)
+        reasons = "; ".join(
+            dict.fromkeys(
+                UNKNOWN_HEADLINE_WHY.get(w, "could not be measured here") for _, w in view.unknown
+            )
+        )
+        if view.items:
+            lines.append(f"versions not compared with the coordinator: {names}")
+        else:
+            lines.append(
+                "nothing missing for the coordinator's presets; versions not compared with the "
+                f"coordinator: {names} ({reasons})"
+            )
+        lines += [unknown_line(p, w, view.probes) for p, w in view.unknown]
+    if not view.items and not view.unknown:
+        lines.append("nothing to install for the coordinator's presets")
+    if view.not_needed:
+        lines.append(f"not needed on this computer: {', '.join(view.not_needed)}")
+    return lines
+
+
+def resolve_admin_items(view: ToolsView, find: Callable[[str], str | None]) -> ToolsView:
+    """관리자로 도는 도구의 `argv[0]` 을 `SAFE_ADMIN_PATH` 의 절대 경로로 바꾼다(IN144). 화면이
+    보이는 argv 와 실제로 도는 argv 가 같아진다. 찾지 못하면 그 도구는 방법이 없는 것으로 바뀐다."""
+    out: list[ToolItem] = []
+    for item in view.items:
+        if item.admin and item.steps and item.refused is None:
+            resolved: list[tuple[str, ...]] = []
+            missing = None
+            for step in item.steps:
+                program = find(step[0])
+                if program is None:
+                    missing = step[0]
+                    break
+                resolved.append((program, *step[1:]))
+            if missing is not None:
+                reason = f"cannot find {core_doctor.clean_text(missing, 64)} in {SAFE_ADMIN_PATH}"
+                item = replace(item, steps=(), admin=False, refused=reason)
+            else:
+                item = replace(item, steps=tuple(resolved))
+        out.append(item)
+    return ToolsView(tuple(out), view.unknown, view.not_needed, view.probes)
+
+
+def recheck_items(
+    view: ToolsView,
+    *,
+    argv_problem: Callable[[Sequence[str], frozenset[str]], str | None],
+    dir_problem: Callable[[str], str | None],
+) -> ToolsView:
+    """코디네이터가 준 단계를 받는 쪽에서 다시 검사한다(IN114). 규칙은 서버가 쓴 함수 그대로다.
+    어긋나면 그 도구는 방법이 없는 것으로 바뀌고 까닭이 붙는다 — 어떤 단계도 실행 후보로 남지
+    않는다."""
+    described = frozenset(view.probes) | {i.tool for i in view.items}
+    out: list[ToolItem] = []
+    for item in view.items:
+        problem = None
+        for n, step in enumerate(item.steps, 1):
+            problem = argv_problem(list(step), described)
+            if problem:
+                problem = f"step {n}: {problem}"
+                break
+        if problem is None:
+            for d in item.bin_dirs:
+                bad = dir_problem(d)
+                if bad:
+                    problem = f"bin_dirs {d!r} {bad}"
+                    break
+        if problem is not None:
+            item = ToolItem(
+                item.tool,
+                item.reason,
+                item.here,
+                item.coordinator,
+                (),
+                False,
+                (),
+                core_doctor.clean_text(problem, 200),
+                item.text,
+            )
+        out.append(item)
+    return ToolsView(tuple(out), view.unknown, view.not_needed, view.probes)
+
+
+def could_not_tell_line(reason: str) -> str:
+    return (
+        f"could not tell what to install ({one_line(reason, 120)}) — run rcm doctor --role worker"
+    )
+
+
+def after_line(tool: str, before: ToolItem | None, now: ToolItem | None) -> str:
+    """도구를 설치한 뒤 다시 잰 결과 한 줄 — 일치 / 불일치 / 아직 없음."""
+    if now is None:
+        return f"  {tool} — same as coordinator"
+    if now.reason == "differs":
+        return (
+            f"  {tool} — differs from coordinator: here {now.here or '?'}, "
+            f"coordinator {now.coordinator or '?'}"
+        )
+    return f"  {tool} — still missing"

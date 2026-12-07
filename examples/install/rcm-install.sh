@@ -20,6 +20,16 @@ RCM_API="https://api.github.com/repos/${RCM_REPO}/releases/tags"
 RCM_DOWNLOAD="https://github.com/${RCM_REPO}/releases/download"
 RCM_TMP=""
 
+# 독립 Python(python-build-standalone) — 릴리스 커밋이 태그 · 판 · target 마다의 sha256 을 찍는다.
+# 찍지 않은 사본은 쓰지 못하고 그렇다고 말한다. 이 Python 은 설치 프로그램 자신만 쓴다(관리자 권한 없음).
+PY_BUILD="@PY_BUILD@"
+PY_VERSION="@PY_VERSION@"
+PY_SHA256_aarch64_apple_darwin="@PY_SHA256_aarch64-apple-darwin@"
+PY_SHA256_x86_64_apple_darwin="@PY_SHA256_x86_64-apple-darwin@"
+PY_SHA256_x86_64_unknown_linux_gnu="@PY_SHA256_x86_64-unknown-linux-gnu@"
+PY_SHA256_aarch64_unknown_linux_gnu="@PY_SHA256_aarch64-unknown-linux-gnu@"
+PY_DOWNLOAD="https://github.com/astral-sh/python-build-standalone/releases/download"
+
 say() { printf '%s\n' "$*" >&2; }
 
 die() {
@@ -67,10 +77,12 @@ sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)' >/dev/null 2>&1
 }
 
 find_python() {
+    # macOS 의 /usr/bin/python3 는 Command Line Tools 의 shim 이다 — 절대 실행하지 않는다
+    # (시험만 RCM_INSTALL_CLT_SHIM 으로 그 자리를 바꾼다)
+    shim="${RCM_INSTALL_CLT_SHIM:-/usr/bin/python3}"
     for name in python3.13 python3.12 python3.11 python3; do
         path=$(command -v "$name" 2>/dev/null) || continue
-        # macOS 의 /usr/bin/python3 는 Command Line Tools 의 shim 이다 — 절대 실행하지 않는다
-        if [ "$(uname -s)" = "Darwin" ] && [ "$path" = "/usr/bin/python3" ]; then
+        if [ "$(uname -s)" = "Darwin" ] && [ "$path" = "$shim" ]; then
             continue
         fi
         if python_ok "$path"; then
@@ -79,6 +91,72 @@ find_python() {
         fi
     done
     return 1
+}
+
+# 이 컴퓨터의 독립 Python target — 64 비트 macOS, glibc 의 64 비트 Linux 뿐이다
+libc_is_glibc() {
+    libc_out=$( (ldd --version 2>&1 || true) | head -n 3)
+    case "$libc_out" in
+        *musl*) return 1 ;;
+        *GNU*libc* | *GLIBC* | *glibc*) return 0 ;;
+    esac
+    getconf GNU_LIBC_VERSION >/dev/null 2>&1
+}
+
+detect_target() {
+    case "$(uname -s)/$(uname -m)" in
+        Darwin/arm64 | Darwin/aarch64) printf 'aarch64-apple-darwin\n' ;;
+        Darwin/x86_64) printf 'x86_64-apple-darwin\n' ;;
+        Linux/x86_64 | Linux/amd64) libc_is_glibc && printf 'x86_64-unknown-linux-gnu\n' ;;
+        Linux/aarch64 | Linux/arm64) libc_is_glibc && printf 'aarch64-unknown-linux-gnu\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | sed 's/^.*= *//'
+    else
+        return 1
+    fi
+}
+
+# 3 단계의 둘째 길 — Python 이 없으면 이 target 의 독립 Python 을 임시 폴더에 받아 지문을 보고 푼다.
+# 성공하면 py 에 그 python3 의 경로를 두고 파이썬 쪽이 복사할 자리를 환경 변수로 알린다.
+get_standalone_python() {
+    target=$(detect_target) || {
+        die 1 "no Python build for $(uname -sm) (needs 64-bit macOS or Linux with glibc) — install Python 3.11.4 or newer and run this line again"
+    }
+    case "$PY_BUILD$PY_VERSION" in
+        *"@"* | "")
+            die 1 "this copy has no Python build stamped — install Python 3.11.4 or newer and run this line again"
+            ;;
+    esac
+    var="PY_SHA256_$(printf '%s' "$target" | tr '-' '_')"
+    eval "want=\${$var}"
+    case "$want" in
+        "" | *"@"*) die 1 "this copy has no Python checksum for ${target} — install Python 3.11.4 or newer and run this line again" ;;
+    esac
+    archive="cpython-${PY_VERSION}+${PY_BUILD}-${target}-install_only.tar.gz"
+    fetch "${PY_DOWNLOAD}/${PY_BUILD}/${archive}" "$RCM_TMP/$archive" \
+        || die 1 "cannot download Python for ${target} — install Python 3.11.4 or newer and run this line again"
+    got=$(file_sha256 "$RCM_TMP/$archive") || die 1 "cannot read the downloaded Python"
+    if [ "$got" != "$want" ]; then
+        die 1 "the downloaded Python does not match this release's checksum — nothing was installed"
+    fi
+    (umask 077 && mkdir "$RCM_TMP/py") || die 1 "cannot make a temporary folder"
+    tar -xzf "$RCM_TMP/$archive" -C "$RCM_TMP/py" || die 1 "cannot unpack the downloaded Python"
+    py="$RCM_TMP/py/python/bin/python3"
+    python_ok "$py" || die 1 "the downloaded Python does not run here — install Python 3.11.4 or newer and run this line again"
+    RCM_INSTALL_STANDALONE="$RCM_TMP/py/python"
+    RCM_INSTALL_PY_VERSION="$PY_VERSION"
+    RCM_INSTALL_PY_TARGET="$target"
+    export RCM_INSTALL_STANDALONE RCM_INSTALL_PY_VERSION RCM_INSTALL_PY_TARGET
+    say "using a standalone Python ${PY_VERSION} for ${target}"
 }
 
 # 5 단계 — 릴리스 JSON 에서 wheel 의 주소와 지문을 읽는다. 이름은 정확히 맞아야 하고 주소는 이
@@ -150,7 +228,13 @@ main() {
         die 1 "cannot make a temporary folder"
     }
 
-    py=$(find_python) || die 1 "no Python 3.11.4 or newer with scrypt and venv was found — install one and run this line again"
+    # 바깥에서 들어온 값이 파이썬 쪽을 속이지 못하게 지운다 — 독립 Python 을 받았을 때만 아래에서 다시 둔다
+    unset RCM_INSTALL_STANDALONE RCM_INSTALL_PY_VERSION RCM_INSTALL_PY_TARGET
+    if py=$(find_python); then
+        :
+    else
+        get_standalone_python
+    fi
 
     if [ -n "$wheel" ]; then
         [ -f "$wheel" ] || die 1 "no such wheel: $wheel"

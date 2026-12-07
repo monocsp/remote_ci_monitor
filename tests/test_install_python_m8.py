@@ -247,3 +247,277 @@ def test_review_low9_every_download_refuses_a_redirect_to_plain_http(box):
     seen = [c for c in box.calls() if c.startswith("curlargs ")]
     assert len(seen) == 2
     assert all("--proto-redir =https" in c for c in seen), seen
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# M8 PR4 — 독립 Python(§4.1 · §4.2 의 3 · 5 · 6)
+# ═════════════════════════════════════════════════════════════════════════════
+
+TARGETS = (
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+)
+PY_BUILD, PY_VERSION = "20991231", "3.12.8"
+UTILS = (
+    "sh grep rm mkdir cp cat tar gzip gunzip shasum sha256sum openssl chmod ls mv sed tr head "
+    "dirname basename env cut awk date ln wc sort true false"
+).split()
+FAKE_UNAME = (
+    '#!/bin/sh\ncase "$1" in -s) echo "$FAKE_UNAME_S";; -m) echo "$FAKE_UNAME_M";; '
+    '*) echo "$FAKE_UNAME_S $FAKE_UNAME_M";; esac\n'
+)
+FAKE_LDD = '#!/bin/sh\necho "$FAKE_LDD" >&2\nexit "${FAKE_LDD_RC:-0}"\n'
+FAKE_SUDO = '#!/bin/sh\necho "sudo $*" >> "$FAKE_LOG"\nexit 1\n'
+FAKE_TAR = '#!/bin/sh\necho "tar $*" >> "$FAKE_LOG"\nexec "$REAL_TAR" "$@"\n'
+PY_WRAPPER = r"""#!/bin/sh
+case "$*" in
+  *install.bootstrap*)
+    echo "bootstrap-standalone $RCM_INSTALL_STANDALONE|$RCM_INSTALL_PY_VERSION|\
+$RCM_INSTALL_PY_TARGET" >> "$FAKE_LOG"
+    if [ -x "$RCM_INSTALL_STANDALONE/bin/python3" ]; then
+      echo "STANDALONE_PRESENT" >> "$FAKE_LOG"
+    fi
+    exit "${FAKE_BOOT_RC:-0}";;
+esac
+exec "$REAL_PYTHON" "$@"
+"""
+OLD_PYTHON = (
+    '#!/bin/sh\ncase "$*" in *version_info*) exit 1;; esac\n'
+    'echo "old-python-ran $*" >> "$FAKE_LOG"\nexit 1\n'
+)
+SHIM = '#!/bin/sh\necho "SHIM-RAN $*" >> "$FAKE_LOG"\nexit 1\n'
+
+
+def make_tarball(path: Path) -> str:
+    import hashlib
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data, mode in (
+            ("python/bin/python3", PY_WRAPPER.encode(), 0o755),
+            ("python/lib/note.txt", b"stand-in\n", 0o644),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class PyBox(sh_tests.Box):
+    """PATH 에 Python 이 없는 상자 — 가짜 `uname` · `ldd` · `sudo` 와 쓸 도구들의 링크뿐이다."""
+
+    def __init__(
+        self, tmp_path: Path, *, system: str = "Linux", machine: str = "x86_64", digest=None
+    ) -> None:
+        import shutil
+
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        super().__init__(tmp_path)
+        (self.bin / "python3").unlink()
+        for name in UTILS:
+            found = shutil.which(name)
+            if found and not (self.bin / name).exists():
+                (self.bin / name).symlink_to(found)
+        for name, body in (
+            ("uname", FAKE_UNAME),
+            ("ldd", FAKE_LDD),
+            ("sudo", FAKE_SUDO),
+            ("tar", FAKE_TAR),
+        ):
+            path = self.bin / name
+            if path.is_symlink() or path.exists():
+                path.unlink()
+            path.write_text(body)
+            path.chmod(0o755)
+        curl = self.bin / "curl"
+        curl.write_text(
+            sh_tests.FAKE_CURL.replace(
+                '  */releases/tags/*) src="$FAKE_JSON";;',
+                '  *python-build-standalone*) src="$FAKE_PYTAR";;\n'
+                '  */releases/tags/*) src="$FAKE_JSON";;',
+            )
+        )
+        self.pytar = tmp_path / "python.tar.gz"
+        self.good = make_tarball(self.pytar)
+        stamped = self.script.read_text()
+        stamped = stamped.replace("@PY_BUILD@", PY_BUILD).replace("@PY_VERSION@", PY_VERSION)
+        for target in TARGETS:
+            stamped = stamped.replace(f"@PY_SHA256_{target}@", digest or self.good)
+        self.script.write_text(stamped)
+        self.env.update(
+            {
+                "PATH": str(self.bin),
+                "FAKE_UNAME_S": system,
+                "FAKE_UNAME_M": machine,
+                "FAKE_LDD": "ldd (GNU libc) 2.36",
+                "FAKE_PYTAR": str(self.pytar),
+                "REAL_TAR": shutil.which("tar") or "/usr/bin/tar",
+            }
+        )
+
+    def sudo_calls(self) -> list[str]:
+        return [c for c in self.calls() if c.startswith("sudo ")]
+
+    def tmp_left(self) -> list[str]:
+        return sorted(p.name for p in self.tmpdir.iterdir())
+
+
+def test_in117_an_old_system_python_is_not_used_a_standalone_one_is(tmp_path):
+    # IN117 — Debian 12 모양: PATH 의 python3 가 3.11.2
+    box = PyBox(tmp_path)
+    old = box.bin / "python3"
+    old.write_text(OLD_PYTHON)
+    old.chmod(0o755)
+    done = box.run()
+    assert done.returncode == 0, text(done)
+    log = box.calls()
+    assert not any(c.startswith("old-python-ran") for c in log)
+    boot = [c for c in log if c.startswith("bootstrap-standalone ")]
+    assert len(boot) == 1 and boot[0].endswith(f"|{PY_VERSION}|x86_64-unknown-linux-gnu"), log
+    assert box.sudo_calls() == []
+
+
+def test_in44_the_command_line_tools_shim_is_never_run_on_macos(tmp_path):
+    # IN44
+    box = PyBox(tmp_path, system="Darwin", machine="arm64")
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "python3"
+    shim.write_text(SHIM)
+    shim.chmod(0o755)
+    box.env["PATH"] = f"{shim_dir}:{box.bin}"
+    box.env["RCM_INSTALL_CLT_SHIM"] = str(shim)
+    done = box.run()
+    assert done.returncode == 0, text(done)
+    assert not any("SHIM-RAN" in c for c in box.calls())
+    asked = [c for c in box.curls() if "python-build-standalone" in c]
+    assert len(asked) == 1 and "aarch64-apple-darwin" in asked[0]
+    boot = [c for c in box.calls() if c.startswith("bootstrap-standalone ")]
+    assert boot and boot[0].endswith("|aarch64-apple-darwin")
+    assert box.sudo_calls() == []
+
+
+def test_in86_a_standalone_python_with_the_wrong_digest_is_never_unpacked(tmp_path):
+    # IN86
+    box = PyBox(tmp_path, digest="0" * 64)
+    done = box.run()
+    assert done.returncode == 1, text(done)
+    assert "does not match this release's checksum — nothing was installed" in text(done)
+    assert not any(c.startswith("tar ") for c in box.calls())
+    assert box.bootstrap_calls() == [] and box.sudo_calls() == []
+    assert box.home_files() == [] and box.tmp_left() == []
+
+
+@pytest.mark.parametrize(
+    ("machine", "ldd", "rc"),
+    [("armv7l", "ldd (GNU libc) 2.36", 0), ("x86_64", "musl libc (x86_64)", 1)],
+)
+def test_in87_a_machine_without_a_standalone_build_says_which_and_downloads_nothing(
+    tmp_path, machine, ldd, rc
+):
+    # IN87
+    box = PyBox(tmp_path, machine=machine)
+    done = box.run(FAKE_LDD=ldd, FAKE_LDD_RC=str(rc))
+    assert done.returncode == 1, text(done)
+    assert "no Python build for" in text(done)
+    assert "Python 3.11.4 or newer" in text(done)
+    assert box.curls() == [] and box.sudo_calls() == [] and box.bootstrap_calls() == []
+    assert box.tmp_left() == []
+
+
+def test_in113_the_script_never_calls_sudo_even_when_it_fetches_a_python(tmp_path):
+    # IN113 — 독립 Python 받기를 지나 wheel 받기에서 실패해도 그렇다
+    ok = PyBox(tmp_path / "ok")
+    assert ok.run().returncode == 0
+    assert ok.sudo_calls() == []
+    bad = PyBox(tmp_path / "bad")
+    done = bad.run(FAKE_WHEEL="")
+    assert done.returncode == 1, text(done)
+    assert bad.sudo_calls() == [] and bad.tmp_left() == []
+
+
+def test_in151_sh_waits_for_the_child_and_the_standalone_python_is_there_while_it_runs(tmp_path):
+    # IN151 (sh 쪽) — 자식이 도는 동안 임시 폴더의 Python 이 있고 끝난 뒤에는 폴더가 없다
+    box = PyBox(tmp_path)
+    done = box.run()
+    assert done.returncode == 0, text(done)
+    assert "STANDALONE_PRESENT" in box.calls()
+    assert box.tmp_left() == []
+
+
+def standalone_source(rig: Rig) -> Path:
+    src = rig.tmp / "tmp-from-sh" / "python"
+    (src / "bin").mkdir(parents=True)
+    (src / "bin" / "python3").write_text("#!/bin/sh\n")
+    (src / "bin" / "python3").chmod(0o755)
+    (src / "lib").mkdir()
+    (src / "lib" / "libpy.so").write_text("lib")
+    (src / "lib" / "link").symlink_to("libpy.so")
+    return src
+
+
+def use_standalone(rig: Rig, src: Path, running: Path | None = None) -> None:
+    rig.env.python = str((running or src) / "bin" / "python3")
+    rig.env.environ.update(
+        {
+            "RCM_INSTALL_STANDALONE": str(src),
+            "RCM_INSTALL_PY_VERSION": PY_VERSION,
+            "RCM_INSTALL_PY_TARGET": "x86_64-unknown-linux-gnu",
+        }
+    )
+
+
+def test_in151_py_copies_the_standalone_python_and_builds_the_venv_from_the_copy(rig, monkeypatch):
+    # IN151 (py 쪽)
+    src = standalone_source(rig)
+    use_standalone(rig, src)
+    made: list[tuple[str, list[str]]] = []
+    renames: list[tuple[str, str]] = []
+    original = rig.env.build_venv
+    real_rename = os.rename
+
+    def spy_build(root, version, wheel, python):
+        made.append((python, [str(p) for p in (root / "python").iterdir()]))
+        original(root, version, wheel, python)
+
+    def spy_rename(a, b, *args, **kw):
+        renames.append((str(a), str(b)))
+        return real_rename(a, b, *args, **kw)
+
+    rig.env.build_venv = spy_build
+    monkeypatch.setattr(os, "rename", spy_rename)
+    assert rig.run() == 0, rig.text()
+    dest = rig.root / "python" / f"{PY_VERSION}-x86_64-unknown-linux-gnu"
+    assert made[0][0] == str(dest / "bin" / "python3")
+    assert made[0][0] != rig.env.python
+    assert renames == [(str(rig.root / "python" / f".tmp-{os.getpid()}"), str(dest))]
+    assert (dest / "lib" / "link").is_symlink()
+    assert not any(".tmp-" in p for p in made[0][1])
+    marker = install.read_marker(rig.root)
+    assert marker is not None and marker.python == str(dest)
+
+
+def test_in151_a_standalone_folder_that_is_not_the_running_python_is_refused(rig):
+    # IN151 — 환경 변수가 다른 폴더를 가리키면 복사하지 않는다
+    other = rig.tmp / "elsewhere"
+    (other / "bin").mkdir(parents=True)
+    (other / "bin" / "python3").write_text("x")
+    use_standalone(rig, other, running=rig.tmp / "somewhere-else")
+    assert rig.run() == 1
+    assert "not the Python that is running" in rig.text()
+    assert not (rig.root / "python").exists()
+
+
+def test_the_standalone_python_an_old_version_used_is_pruned_but_a_used_one_stays(rig):
+    # §4.1 — venv 의 `pyvenv.cfg` 가 가리키는 독립 Python 폴더는 지우지 않는다
+    root = rig.root
+    for name in ("3.11.9-t", "3.12.8-t", "3.13.1-t"):
+        (root / "python" / name / "bin").mkdir(parents=True)
+    venv = root / "versions" / "9.9.9" / "venv"
+    venv.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {root / 'python' / '3.12.8-t' / 'bin'}\n")
+    install.prune_python(root, keep=str(root / "python" / "3.13.1-t"))
+    assert sorted(p.name for p in (root / "python").iterdir()) == ["3.12.8-t", "3.13.1-t"]
