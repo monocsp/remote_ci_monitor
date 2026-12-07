@@ -1789,20 +1789,30 @@ argv = ["true"]
         s.close()
 
 
-def test_m6_a_silent_worker_on_the_coordinator_computer_is_not_a_base(tmp_path, monkeypatch):
-    """# M6 — `lanes = 0` 이고 분배기 컴퓨터의 워커가 한 시간째 조용하다(보고가 낡아 `unknown`).
-    살아 있지 않은 워커는 기준의 자격이 없다."""
+def test_m6_a_worker_that_is_only_not_alive_for_a_while_keeps_the_proof_required(
+    tmp_path, monkeypatch
+):
+    """# M6 · R3-1 — `lanes = 0` 이고 분배기 컴퓨터의 워커가 잠깐 살아 있지 않다(짧은 재시작 ·
+    heartbeat 한 번 놓침). 그동안 다른 컴퓨터가 증명 없이 받으면 자격이 오락가락한다 — 증명을
+    기다린다. 그 워커가 잊히는 기간(7일)을 넘겨 안 보이면 그때 기준이 없다."""
     s = make_server(tmp_path, monkeypatch, lanes=0)
     try:
         report(s, "mac2-worker", pool="mac2", host=COORD)
         ready(s, pool="linux")
-        s.clock.advance(3600)
+        s.clock.advance(120)  # worker_timeout_seconds(60)를 넘겼다 — 한 바퀴 동안 살아 있지 않다
+        ready(s, pool="linux")
+        v = verdict_of(s)
+        assert (v["state"], v["code"]) == ("unknown", "trial_needed"), v
+        real = s.queued("trialme", git=True)
+        assert s.claim("build-02")[0] == 204
+        assert s.store.get_job(real).state == "queued"
+        report(s, "mac2-worker", pool="mac2", host=COORD)  # 돌아왔다
+        assert verdict_of(s)["code"] == "trial_needed"
+        s.clock.advance(8 * 86400)  # 잊히는 기간을 넘겨 안 보였다
         ready(s, pool="linux")
         v = verdict_of(s)
         assert (v["state"], v["detail"]) == ("eligible", {"unproven": "no_base"}), v
-        real = s.queued("trialme", git=True)
-        assert s.claim("build-02")[0] == 200
-        assert s.store.get_job(real).state == "running"
+        assert s.store.get_job(real).state == "running"  # 위 `ready` 의 물음이 집었다
     finally:
         s.close()
 
@@ -1824,10 +1834,10 @@ def test_m7_no_base_is_judged_before_an_unknown_fingerprint(tmp_path, monkeypatc
         s.close()
 
 
-@pytest.mark.parametrize("outcome", ["failed", "cancelled"], ids=["different", "void"])
+@pytest.mark.parametrize("outcome", ["different", "commit_missing"])
 def test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day(srv, outcome):
-    """# M8 — 시운전이 기준과 다르게 끝났거나 무효로 끝난다. 같은 기준 커밋을 다음에 또 고르지
-    않는다(하루). 24시간 뒤에는 다시 고를 수 있다."""
+    """# M8 — 시운전이 기준과 다르게 끝났거나 기준 때문에 무효로 끝난다(커밋을 못 받음). 같은 기준
+    커밋을 다음에 또 고르지 않는다(하루). 24시간 뒤에는 다시 고를 수 있다."""
     bases(srv, 8)
     ready(srv)
     picked = []
@@ -1837,10 +1847,13 @@ def test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day(
         (made,) = srv.app.create_trials()
         picked.append(key_state(srv).pending["base"])
         assert srv.claim("build-02")[0] == 200
-        assert (
-            srv.finish("build-02", made, outcome, exit_code=1 if outcome == "failed" else None)[0]
-            == 200
-        )
+        body = {"outcome": "failed", "exit_code": 1 if outcome == "different" else None}
+        if outcome == "commit_missing":
+            body.update(summary_code="commit_missing", summary_args={"sha": "0" * 40})
+        status, _ = srv.req("POST", f"/worker/jobs/{made}/finish", token="build-02", json_body=body)
+        assert status == 200
+        if outcome == "different":
+            srv.store._conn().execute("UPDATE jobs SET failed_step='pytest' WHERE id=?", (made,))
         srv.app.settle_trials()
     assert len(set(picked)) == 4, picked
     srv.clock.advance(25 * 3600)
@@ -1849,6 +1862,66 @@ def test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day(
     ask(srv)
     (made,) = srv.app.create_trials()
     assert key_state(srv).pending["base"] in picked
+
+
+def test_r3_2_trials_that_gave_way_do_not_use_up_the_bases(srv):
+    """# R3-2 — 진짜 잡에 비켜 취소된 시운전은 기준 탓이 아니다. 세 번 비켜도 네 번째 시운전이 같은
+    기준으로 만들어진다(기준이 셋뿐이다)."""
+    bases(srv, 4)
+    ready(srv)
+    picked = []
+    for _ in range(4):
+        put_cpu(srv, "build-02")
+        ask(srv)
+        made = srv.app.create_trials()
+        assert len(made) == 1, (picked, key_state(srv).tried)
+        picked.append(key_state(srv).pending["base"])
+        assert srv.store.request_cancel(made[0], tr.TRIAL_REQUESTER, now_of(srv), 10) is not None
+        srv.app.settle_trials()
+    assert len(set(picked)) <= 3 and key_state(srv).tried == ()
+
+
+def test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit():
+    """# R3-2 — `tried` 에 들어가는 것은 다르게 끝난 결과와 기준 때문에 무효인 것(커밋을 못 받음)
+    뿐이다. 컴퓨터 · 분배기 컴퓨터 · 정의 · 낡은 지문 · 취소 · 유실은 기준 탓이 아니다."""
+    now = datetime(2026, 12, 4, 12, 0)
+
+    def tried_after(trial: tr.Finished, base: tr.Finished) -> int:
+        return len(tr.settle(pure_state(2), trial=trial, base=base, now=now).tried)
+
+    assert tried_after(trial_done("failed", 1, failed_step="x"), base_done()) == 1  # 다름
+    assert tried_after(trial_done("failed", None, summary_code="commit_missing"), base_done()) == 1
+    assert tried_after(trial_done(), base_done()) == 0  # 같음
+    assert tried_after(trial_done("cancelled", None), base_done()) == 0
+    assert tried_after(trial_done("lost", None), base_done()) == 0
+    assert tried_after(trial_done("failed", None, summary_code="tool_missing"), base_done()) == 0
+    assert tried_after(trial_done(host_key="other"), base_done()) == 0
+    assert tried_after(trial_done(), base_done(host_key="elsewhere")) == 0
+    assert tried_after(trial_done(), base_done(definition="old")) == 0
+    assert tried_after(trial_done(), base_done(env_known=False)) == 0
+    assert tried_after(trial_done(fingerprint_hash="old"), base_done()) == 0
+
+
+def test_r3_3_the_giving_way_check_reads_the_same_gate_as_the_claim(tmp_path, monkeypatch):
+    """# R3-3 — 워커는 자기 부하 게이트 설정이 없다. 원격 레인의 게이트는 서버의 `[server]
+    admission*` 로 서버가 판정한다(`admit`). 비킬지 보는 판단은 그 판정과 같은 답이어야 한다."""
+    s = make_server(tmp_path, monkeypatch, admission="load")
+    try:
+        bases(s, 3)
+        ready(s, lanes=2)
+        s.app.create_trials()
+        assert s.claim("build-02", 1)[0] == 200
+        view = next(v for v in s.app.machine_views(now_of(s)) if v.id == "build-02")
+        for busy, expect_open in (((95.0, 96.0, 97.0), False), ((10.0, 12.0, 11.0), True)):
+            s.clock.advance(45)
+            s.generation("build-02", pool="mac2", lanes=2)
+            put_cpu(s, "build-02", busy)
+            s.app._last_admit.pop("build-02", None)
+            gate = s.app._decide_admission(2, "build-02", now_of(s))
+            assert (gate is None) == expect_open
+            assert s.app._free_lane_opens(view, now_of(s)) == expect_open
+    finally:
+        s.close()
 
 
 def test_m9_a_trial_queued_for_a_worker_that_went_away_is_cancelled(srv):

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from remote_ci_monitor.core import capability as cap
@@ -47,6 +47,7 @@ from remote_ci_monitor.core.reuse import (
     REUSED_CODE,
     definition_hash,
 )
+from remote_ci_monitor.janitor import WORKER_FORGET_DAYS
 from remote_ci_monitor.store import EVENT_ENV_STALE, TargetGone
 
 #: 분배기 컴퓨터가 스스로 풀리지 않는 까닭으로 못 돌 때 쓰는 판정 코드(명세 §4.3 「증명할 수 없을
@@ -208,18 +209,22 @@ class TrialsMixin:
         `ineligible` 이고, `unknown` 이 하나도 없을 때다. 모르면 증명을 기다린다 — 그때도 기준이
         없다고 보면 디스크가 비는 순간 증명 없이 받던 컴퓨터가 자격을 잃어 오락가락한다.
 
-        기준이 될 수 있는 워커는 그 프리셋을 실제로 받는 살아 있는 워커뿐이다(검증 1라운드 1 ·
-        6): `any-capable` 을 받지 않는 컴퓨터(`local_accept_any = false` · `accept_any = false`)
-        와 레인이 없는 로컬은 그 잡을 돌리지 않아 기준 잡이 영영 안 생기고, 살아 있지 않은
-        워커의 낡은 보고는 `unknown` 으로 읽혀 기다리게 만든다. 그런 워커를 뺀 뒤 하나도 안
-        남으면(분배 전용 서버 포함) 견줄 잡이 영영 안 생기므로 기준이 없다."""
+        기준이 될 수 있는 워커는 그 프리셋을 실제로 받는 워커뿐이다(검증 1라운드 1):
+        `any-capable` 을 받지 않는 컴퓨터(`local_accept_any = false` · `accept_any = false`)와
+        레인이 없는 로컬은 그 잡을 돌리지 않아 기준 잡이 영영 안 생긴다. 잠깐 살아 있지 않은
+        워커(짧은 재시작 · heartbeat 한 번 놓침)는 빼지 않는다 — 그 낡은 보고는 `unknown` 이라
+        증명을 기다린다. 서버가 그 워커를 잊는 기간(`WORKER_FORGET_DAYS`)을 넘겨 안 보이거나
+        지워졌으면 그때 뺀다(검증 2라운드 1). 하나도 안 남으면(분배 전용 서버 포함) 견줄 잡이
+        영영 안 생기므로 기준이 없다."""
         base = self.local_host_key()  # type: ignore[attr-defined]
         views = self.machines_for(preset, self.machine_views(now))  # type: ignore[attr-defined]
+        seen = {w.name: w.last_seen_at for w in self._workers()}  # type: ignore[attr-defined]
+        forget = timedelta(days=WORKER_FORGET_DAYS)
         mine = [
             v
             for v in views
             if self.host_of(v.id, v.report) == base  # type: ignore[attr-defined]
-            and v.alive
+            and (v.alive or (v.id in seen and now - seen[v.id] < forget))
             and self._accepts_any(v)  # type: ignore[attr-defined]
         ]
         if not mine:
@@ -613,7 +618,10 @@ class TrialsMixin:
         """노는 레인 가운데 지금 잡을 집을 수 있는 것이 있나. 부하 게이트가 열어 주지 않는 레인은
         노는 레인이 아니다 — 시운전 자신의 CPU 가 그 레인을 닫고 있어도 진짜 잡은 기다린다. 부하가
         시운전 때문인지 사람의 일 때문인지 모르므로 닫혀 있으면 비킨다(표본이 없어도 같다).
-        쿨다운은 몇 초뿐이라 닫힌 것으로 세지 않는다."""
+        쿨다운은 몇 초뿐이라 닫힌 것으로 세지 않는다.
+
+        워커에게는 자기 부하 게이트 설정이 없다. 원격 레인의 게이트는 서버가 `[server]
+        admission*` 로 판정하므로(`admit`) 여기서도 같은 설정을 읽는다(검증 2라운드 3)."""
         busy = self.store.busy_lanes(view.id)  # type: ignore[attr-defined]
         sample = self._machine_sample(view.id)  # type: ignore[attr-defined]
         cfg = self.admission_config(remote=True)  # type: ignore[attr-defined]
