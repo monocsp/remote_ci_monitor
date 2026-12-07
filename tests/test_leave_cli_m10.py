@@ -243,3 +243,86 @@ def test_lv178_reading_the_device_line_does_not_count_as_hearing_the_worker(ds):
     assert job.state == "lost", job.state
     assert ds.revoked_at(BUILD) is not None
     assert get_device(ds, ds.tokens[BUILD])[0] == 401
+
+
+# ── 끊는 중의 토큰 관문(LV137) ───────────────────────────────────────────────
+
+
+class Recorder:
+    """아무 경로에나 200 `{}` 로 답하며 받은 요청을 적는 대체 서버."""
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        seen: list[tuple[str, str, str | None]] = []
+        self.seen = seen
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                seen.append((self.command, self.path, self.headers.get("Authorization")))
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def recorder():
+    r = Recorder()
+    yield r
+    r.close()
+
+
+def test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes(recorder):
+    from remote_ci_monitor.client import Client, PairClosed
+
+    c = Client(recorder.url, "secret-token-x")
+    c.token_closed = "leaving"
+    c.get_json("/worker/handover/x")
+    c.get_json("/worker/device")
+    assert [p for _m, p, _a in recorder.seen] == ["/worker/handover/x", "/worker/device"]
+    before = len(recorder.seen)
+    with pytest.raises(PairClosed):
+        c.post_json("/worker/claim", {})
+    with pytest.raises(PairClosed):
+        c.get_json("/worker/jobs/1/tree")
+    assert len(recorder.seen) == before, "a closed route sends nothing"
+
+
+def test_lv137_a_left_client_sends_nothing_with_the_token(recorder):
+    from remote_ci_monitor.client import Client, PairClosed
+
+    c = Client(recorder.url, "secret-token-x")
+    c.token_closed = "left"
+    for path in ("/worker/device", "/worker/leave", "/worker/handover/x"):
+        with pytest.raises(PairClosed):
+            c.get_json(path)
+    assert recorder.seen == []
+
+
+def test_lv137_an_open_client_is_not_gated(recorder):
+    from remote_ci_monitor.client import Client
+
+    c = Client(recorder.url, "secret-token-x")
+    c.get_json("/worker/claim")
+    assert recorder.seen[0][1] == "/worker/claim"

@@ -424,6 +424,22 @@ class PairElsewhere(ClientError):
         )
 
 
+#: 끊는 중(`"leaving"`)에도 토큰을 싣는 요청 — 기기 줄 읽기 · 끊기. 교체 라우트는 접두어로 본다
+LEAVING_PATHS = frozenset({"/worker/device", "/worker/leave"})
+LEAVING_PREFIX = "/worker/handover/"
+
+
+def token_allowed(closed: str | None, path: str | None) -> bool:
+    """`Client.token_closed` 가 이 요청에 토큰을 싣게 두나(M10 §4.3 「토큰 관문」). hello 는 토큰을
+    싣지 않으므로 이 관문을 지나지 않는다. 경로를 모르는 요청은 닫힌 쪽이다."""
+    if closed is None:
+        return True
+    if closed != "leaving" or path is None:
+        return False
+    route = path.split("?", 1)[0]
+    return route in LEAVING_PATHS or route.startswith(LEAVING_PREFIX)
+
+
 class PairClosed(ClientError):
     """끝내는 중(J6 · J7 · J9) — 이 프로세스는 더 토큰을 보내지 않는다(R19)."""
 
@@ -762,6 +778,15 @@ class WorkerClient:
         self._claim_seq = 0
         self._hb_seq = 0
         self._log_offsets: dict[int, int] = {}  # 잡마다 서버가 받은 로그 오프셋(결정 329)
+
+    @property
+    def token_closed(self) -> str | None:
+        """끊기 표식을 본 뒤의 토큰 관문(M10 §4.3) — 안쪽 `Client` 의 값이다."""
+        return self._inner.token_closed
+
+    @token_closed.setter
+    def token_closed(self, value: str | None) -> None:
+        self._inner.token_closed = value
 
     def _session_headers(self) -> dict[str, str] | None:
         return {"X-RCM-Worker-Session": self.session_id} if self.session_id else None
@@ -1330,6 +1355,9 @@ class Client:
         #: 짝지은 클라이언트의 401 칸(§4.3 V1-4)을 여기서 판정하나. 워커는 자기 판정 표(J6 ·
         #: J6′)가 있으므로 끈다(`WorkerClient`)
         self.judge_401 = judge_401
+        #: 끊기 표식을 본 뒤의 관문(M10 §4.3). None 이 아니면 토큰을 싣는 요청은 `token_allowed`
+        #: 가 허락한 것뿐이다 — `"leaving"` 은 기기 줄 읽기 · 끊기 · 교체 라우트만, `"left"` 는 없다
+        self.token_closed: str | None = None
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
         # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
@@ -1345,13 +1373,17 @@ class Client:
             return urllib.request.urlopen(req, timeout=timeout)
         return _NO_REDIRECT.open(req, timeout=timeout)
 
-    def _auth(self, headers: dict[str, str], *, force: bool = False) -> str | None:
+    def _auth(
+        self, headers: dict[str, str], *, force: bool = False, path: str | None = None
+    ) -> str | None:
         """토큰을 싣는다(F19 의 자리마다). 짝지은 머신은 관문을 먼저 지나고(`PairGate.ensure` — J1
         이 아니면 `PairUnverified`, 토큰은 나가지 않는다) 요청마다 새 nonce 를 싣는다. 실은
         nonce(짝짓지 않았으면 None). `force` 는 토큰 없는 호출도 `Bearer` 를 싣던 자리(트리 ·
-        묶음 받기)."""
+        묶음 받기). `path` 는 끊는 중 관문(`token_closed`)이 어느 요청인지 아는 자리다."""
         if not self.token and not force:
             return None
+        if self.token_closed is not None and not token_allowed(self.token_closed, path):
+            raise PairClosed(self.token_closed)  # mutcheck: leave-token-gate-open
         nonce = None
         if self.pair is not None:
             try:
@@ -1433,7 +1465,7 @@ class Client:
         headers = {"User-Agent": f"rcm/{__version__}", "Accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
-        nonce = self._auth(headers)
+        nonce = self._auth(headers, path=path)
         body: Any = None
         if json_body is not None:
             body = json.dumps(json_body).encode()
