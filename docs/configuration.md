@@ -2461,8 +2461,12 @@ stopped. The log text, the time it took and the names of the failed tests are no
 run that was cancelled, lost, timed out or closed before it started (a missing tool, a commit it
 could not fetch) proves nothing and is not counted. Exit code 75 counts like any other code: a
 computer that cannot run the job says so and stays unproven until it is fixed. One different result
-sets the count back to 0, and so does a new fingerprint (`[[probes]]` output changed) or a new
-server computer (the main was replaced): the proof was for the old tools or the old base.
+sets the count back to 0, and so does a new fingerprint (`[[probes]]` output changed), a new
+server computer (the main was replaced) or a changed definition of the preset (`argv`, `env`,
+`env_passthrough`, `requires`, `timeout_seconds` or its repository): the proof was for the old
+tools, the old base or the old job. A trial that ended on another computer than the one the
+count is for, or whose base ran on another server computer, is not counted, and neither is a
+run that carried an old fingerprint over because a probe timed out.
 
 **What gets no proof.** The server's own computer, workers that run on it, and workers in the
 preset's own pool (`pool` and `pools`, `default` when you wrote none) — they take its jobs today.
@@ -2473,8 +2477,11 @@ produces `artifacts` or `keep`s them, has `[presets.retry]`, has `sample = false
 another preset's `checks` (`check_target`) or is a role in a release profile (`release_role`).
 When you wrote `placement = "any-capable"` yourself, such a preset is taken as before: the verdict
 is `ok` with `unproven` and the reason. The same holds when this server's own computer cannot run
-the preset at all (`no_base`: no machine to compare with). `trial_runs` on such a preset is a
-configuration error that names the key (`trial_runs = 0` is not).
+the preset at all (`no_base`: no machine to compare with): a tool, the operating system, the
+script or the repository is missing there, its check failed, it takes no `any-capable` job
+(`local_accept_any = false`, `lanes = 0`, a worker with `accept_any = false`) or no worker on it
+is alive. A worker whose state is not known keeps the proof required. `trial_runs` on such a
+preset is a configuration error that names the key (`trial_runs = 0` is not).
 
 **What the server does.** About every `check_sweep_seconds` it makes at most one trial per
 computer, and only when a lane of that computer is idle and asked for a job in the last 10 seconds,
@@ -2483,14 +2490,19 @@ the preset's `concurrency_group` waits or runs, no other trial is waiting or run
 than 10 trials were made for that computer and preset in 24 hours, the server is not paused and the
 computer is not being removed. The base is the newest job of the preset that this computer ran in
 the last 7 days with a real run (not a trial, not a reused result), a `succeeded` job or a failed
-job that knows its step, on a commit that is no longer the newest one of its branch (or of its
-input, when the job was started with a sha) — so a trial can never change what the head of a
-branch has. The trial is that job again: same repository, ref, commit and inputs (the ref is not
+job that knows its step, that ran the preset's current definition (the hash M11 records for a
+reused result; a job without it is no base), on a commit that is no longer the newest one of
+its branch (or of its input, when the job was started with a sha) — so a trial can never change
+what the head of a branch has. A commit whose trial ended differently or proved nothing is not
+picked again for 24 hours, so one flaky or unreachable commit cannot use up the day's ten. The trial is that job again: same repository, ref, commit and inputs (the ref is not
 resolved again), requester `rcm:trial` (`rcm (trial of #812)`), priority `low`, and the environment
 variable `RCM_TRIAL=1`. It sends no notification, is not part of the median times, does not join
 the failure history of the real jobs, and is never joined or reused. A real job that needs the lane
 or the `concurrency_group` cancels it (`cancelled_by` is `rcm:trial`), in the same way a person's
-cancel does. `scripts/ci/rcm-ci.sh` posts no commit status when `RCM_TRIAL=1`; your own scripts
+cancel does. A lane that the load gate (`admission = "load"`) keeps shut does not count as
+free: the trial's own CPU use must not hold a real job back, so the trial gives way even when
+it cannot tell whose load it is. A trial still waiting for a worker that went away is
+cancelled too. `scripts/ci/rcm-ci.sh` posts no commit status when `RCM_TRIAL=1`; your own scripts
 should do the same for whatever they publish.
 
 A server without `[[probes]]` cannot notice a changed tool, so a proven computer is tried once more
@@ -2499,7 +2511,9 @@ every day; a different result takes it back to 0.
 **Where to look.** `rcm machines --machine NAME` shows `trial 4/10` and, after a difference,
 `last: #821 succeeded, trial #904 failed at pytest`. A trial is a job like any other
 (`trial_of` in the job document is the number of its base). The count lives in the server's
-database (`server_state`, key `trial:<worker>:<preset>`) and survives a restart.
+database (`server_state`, key `trial:<worker>:<preset>`) and survives a restart. The log of a
+trial is read with an admin token only: its requester is `rcm:trial`, not the person who ran
+the base.
 
 ### Proving a machine works: `checks`
 

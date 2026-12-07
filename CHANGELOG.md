@@ -178,11 +178,13 @@ of a key bumps that number and is listed here.
   and, for a failure, the step. Ten equal results in a row make the computer eligible; until then
   its verdict is the new `trial_needed` (`rcm machines --machine NAME` shows `trial 4/10`, and the
   last difference). One different result, a new fingerprint or a replaced main sets the count back
-  to 0. Nothing to write: the optional preset key `trial_runs` (1–100, `0` = trust without proof)
+  to 0, and so does a changed preset definition. Nothing to write: the optional preset key
+  `trial_runs` (1–100, `0` = trust without proof)
   only overrides the ten. A preset that cannot be proven — work-tree only, `irreversible`,
   `local_only`, with `artifacts`, `retry` or `sample = false`, a check, a release role — or that the
-  server's own computer cannot run, is taken as before and shows `ok` with the reason
-  (`unproven`); `trial_runs` on such a preset is a configuration error. A trial is a `low`
+  server's own computer cannot run or does not take (`local_accept_any = false`, a failed check), is
+  taken as before and shows `ok` with the reason (`unproven`); `trial_runs` on such a preset is a
+  configuration error. A trial is a `low`
   priority `git_ref` job of the requester `rcm:trial` with `RCM_TRIAL=1`: it sends no
   notification, stays out of the median times and the failure history, is never joined, and a real
   job that needs its lane or `concurrency_group` cancels it. At most one per computer at a time and

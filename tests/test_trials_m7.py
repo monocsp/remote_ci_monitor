@@ -2026,3 +2026,31 @@ def test_pure_a_trial_or_base_that_ran_another_definition_is_void_and_the_base_h
     assert (tr.settle(state, trial=trial_done(), base=remote_legacy).last or {}).get("why") == (
         "base_host"
     )
+
+
+def test_supersede_all_never_cancels_a_running_trial(srv):
+    """# 검증이 모른다고 남긴 것 — `supersede = "all"` 은 도는 옛 잡도 치운다. 도는 시운전은 치우지
+    않는다: 요청자가 사람이 아니고(규칙 6) 머신을 지정한 잡이다(규칙 8). 각각 풀면 치운다."""
+    from remote_ci_monitor.core.supersede import superseded_by
+
+    bases(srv, 3)
+    ready(srv)
+    (made,) = srv.app.create_trials()
+    assert srv.claim("build-02")[0] == 200
+    trial = srv.store.get_job(made)
+    assert trial.state == "running"
+    person = Requester("alice-laptop", "alice@host")
+    new = replace(
+        trial,
+        id=made + 100,
+        requester=person,
+        target_worker=None,
+        state=QUEUED,
+        source=replace(trial.source, sha="f" * 40),
+    )
+    assert superseded_by(new, [trial], "all") == []
+    assert superseded_by(new, [replace(trial, requester=person)], "all") == []  # 규칙 8
+    assert superseded_by(new, [replace(trial, target_worker=None)], "all") == []  # 규칙 6
+    assert superseded_by(new, [replace(trial, requester=person, target_worker=None)], "all") == [
+        made
+    ]
