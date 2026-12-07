@@ -308,6 +308,14 @@ def void_result(trial: Finished, base: Finished | None, why: str) -> dict[str, A
     }
 
 
+def base_ran_on(base: Finished, base_host: str) -> bool:
+    """기준 잡이 그 분배기 컴퓨터에서 돌았나. 옛 행(`host_key` 가 NULL 이고 원격 워커 이름도
+    없다)은 로컬 레인이 돌린 잡이라 분배기 컴퓨터의 것이다."""
+    if base.host_key is None:
+        return base.worker_name is None
+    return base.host_key == base_host
+
+
 def settle(
     state: TrialState,
     *,
@@ -326,6 +334,16 @@ def settle(
         trial.state == FAILED and trial.summary_code in PREFLIGHT_CODES
     ):
         return replace(cleared, last=void_result(trial, base, trial.summary_code or trial.state))
+    # 시운전은 그 셈의 컴퓨터에서, 기준은 그 셈의 분배기 컴퓨터에서 돌았을 때만 센다. 끝난 뒤 세기
+    # 전에 이름이 다른 컴퓨터로 다시 보고하거나 분배기 컴퓨터가 바뀌어도 옛 시운전이 새 셈의
+    # 하나로 세어지지 않는다(결정 532)
+    if trial.host_key != state.host_key:
+        return replace(cleared, last=void_result(trial, base, "host"))
+    if not base_ran_on(base, state.base_host):
+        return replace(cleared, last=void_result(trial, base, "base_host"))
+    # 집을 때 지문을 이어 쓴 값이면 어느 환경에서 돌았는지 모른다(M11 도 그런 잡을 원본으로 안 쓴다)
+    if not trial.env_known or not base.env_known:
+        return replace(cleared, last=void_result(trial, base, "fingerprint_stale"))
     if not trial.fingerprint_hash or trial.fingerprint_hash != state.fingerprint:
         return replace(cleared, last=void_result(trial, base, "fingerprint"))
     if same_outcome(base.outcome(), trial.outcome()):

@@ -47,7 +47,7 @@ from remote_ci_monitor.core.reuse import (
     REUSED_CODE,
     definition_hash,
 )
-from remote_ci_monitor.store import TargetGone
+from remote_ci_monitor.store import EVENT_ENV_STALE, TargetGone
 
 #: 분배기 컴퓨터가 스스로 풀리지 않는 까닭으로 못 돌 때 쓰는 판정 코드(명세 §4.3 「증명할 수 없을
 #: 때」)
@@ -479,8 +479,7 @@ class TrialsMixin:
 
     # ── 세기 ────────────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _finished_of(job: Job) -> tr.Finished:
+    def _finished_of(self, job: Job) -> tr.Finished:
         return tr.Finished(
             job_id=job.id,
             state=job.state,
@@ -489,6 +488,9 @@ class TrialsMixin:
             summary_code=job.summary_code,
             fingerprint_hash=job.fingerprint_hash,
             sha=job.source.sha,
+            host_key=job.host_key,
+            worker_name=job.worker_name,
+            env_known=not self.store.has_event(job.id, EVENT_ENV_STALE),  # type: ignore[attr-defined]
         )
 
     def settle_trials(self) -> list[int]:
