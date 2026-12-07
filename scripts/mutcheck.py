@@ -22591,6 +22591,30 @@ MUTANTS = (
         ),
         tests=(TC + "test_sh77_a_shard_folder_that_is_a_link_is_not_followed_read_or_cleared",),
     ),
+    Mutant(
+        # 넘기기 문서의 `tree_cache_max_bytes` 를 클라이언트에 싣지 않는다 — `0`(끔)이어도
+        # Rust 워커가 파일 캐시 길로 간다
+        name="rs-worker-ignores-tree-cache-max-bytes",
+        path="rust/rcmw/src/worker.rs",
+        old="    client.tree_cache_max_bytes = h.tree_cache_max_bytes;\n",
+        new="",
+        tests=(
+            "worker::tests::sh50_the_client_gets_the_handoffs_file_cache_limit_and_zero_is_off",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 넘기기 문서의 `tree_cache_max_bytes` 를 읽지 않고 늘 `0` 으로 둔다
+        name="rs-handoff-drops-tree-cache-max-bytes",
+        path="rust/rcmw/src/handoff.rs",
+        old=(
+            '        tree_cache_max_bytes: int(&doc, "tree_cache_max_bytes", 0, i64::MAX)? '
+            "as u64,\n"
+        ),
+        new="        tree_cache_max_bytes: 0,\n",
+        tests=("handoff::tests::sh50_the_handoff_carries_the_file_cache_limit_and_zero_means_off",),
+        runner="cargo",
+    ),
 )
 
 
