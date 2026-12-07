@@ -116,13 +116,24 @@ def test_rp3_canonical_dialed_vector_is_what_python_answers(vec):
     assert table["http://example.com."] == "http://example.com:80"
     assert table["HTTP://Build-01.Local.:8787/x?y"] == "http://build-01.local:8787"
     assert table["http://[2001:db8:0:0:1:0:0:1]"] == "http://[2001:db8::1:0:0:1]:80"
+    # 닫는 대괄호 뒤의 글자 · 여는 대괄호 앞의 글자 · 대괄호가 겹침 — urlsplit 이 거절한다
+    for bad in (
+        "http://[::1]x:80",
+        "http://[::1]x",
+        "http://[::1]]:80",
+        "http://a[::1]:80",
+        "http://[::1]:80:90",
+        "http://[v1.x]:80",
+    ):
+        assert table[bad] is None, bad
+    assert table["http://[::1]:80/x]"] == "http://[::1]:80"
 
 
 def test_rp4_classify_hello_vector_is_what_python_answers(vec):
     # RP4 — 200 + 맞는 MAC · 틀린 MAC · v 가 2 · true · 1.0 · 챌린지 꼴 · 본문이 배열 · 421 · 0 ·
     # 429 · 500 · 599 · 301 · 404
     rows = vec["classify_hello"]
-    assert len(rows) == 33
+    assert len(rows) == 37
     for row in rows:
         got = cp.classify_hello(
             row["status"],
@@ -146,7 +157,7 @@ def test_rp4_classify_hello_vector_is_what_python_answers(vec):
 def test_rp5_verify_pair_reject_vector_is_what_python_answers(vec):
     # RP5 — 맞음 한 행 군(셋 모양)만 참이고 나머지는 모두 거짓이다
     rows = vec["verify_pair_reject"]
-    assert len(rows) == 16
+    assert len(rows) == 19
     for row in rows:
         got = cp.verify_pair_reject(
             bytes.fromhex(row["k"]),
@@ -164,6 +175,8 @@ def test_rp5_verify_pair_reject_vector_is_what_python_answers(vec):
         "good-401-no-code-no-reason",
         "good-empty-body-hash",
         "code-not-text-counts-as-empty",
+        "dup-mac-last-wins-ok",
+        "dup-code-last-wins",
     ]
     # 맞음 행의 보낸 본문은 비어 있지 않다 — 빈 본문의 해시를 늘 쓰는 구현이 맞음을 틀리게 한다
     good = next(r for r in rows if r["id"] == "good-403")
@@ -244,3 +257,35 @@ def test_rp23_the_python_writer_keeps_last_terminal_until_a_registration(vec):
     assert [d["last_terminal"] for d in docs[:2]] == [stopped, stopped]
     assert docs[2]["last_terminal"] is None
     assert docs[3]["last_terminal"] is None
+
+
+def test_rp23_b_python_reads_a_hand_edited_state_file_the_way_the_rows_say(vec, tmp_path):
+    # RP23 — `v` 는 `!= 1` 로 본다: 1.0 · true 도 받는다. 같은 키는 뒤의 값.
+    # 같은 행을 Rust 가 먹는다
+    rows = vec["state_read"]
+    assert len(rows) == 14
+    by = {r["id"]: r for r in rows}
+    for i, row in enumerate(rows):
+        data = tmp_path / f"d{i}"
+        path = ps.state_path(data, pv.STATE_PAIR_ID)
+        path.parent.mkdir(parents=True, mode=0o700)
+        path.write_text(row["text"], encoding="utf-8")
+        path.chmod(0o600)
+        status, _ = ps.read_pair_state(data, pv.STATE_PAIR_ID)
+        assert status == row["want_status"], row["id"]
+    assert by["v-is-1.0"]["want_status"] == by["v-is-true"]["want_status"] == "ok"
+    assert by["v-is-1.0"]["want_last_terminal"]["reason"] == "token_rejected"
+    assert by["dup-v-last-wins"]["want_status"] == "ok"
+    for bad in ("v-is-2", "v-is-string", "v-is-1.5", "no-v", "other-pair-id", "array", "not-json"):
+        assert by[bad]["want_status"] == "unreadable", bad
+        assert by[bad]["want_last_terminal"] is None, bad
+    for dropped in ("terminal-reason-unknown", "terminal-not-an-object", "no-terminal"):
+        assert by[dropped]["want_last_terminal"] is None, dropped
+
+
+def test_rp19_b_an_empty_session_id_writes_null_not_the_hash_of_nothing(vec):
+    # RP19 — Python `if session_id` : 빈 문자열은 null 이다. 같은 단계를 Rust 가 먹는다
+    second = vec["state"]["runs"][1]
+    steps = {(s["op"], s.get("id")): json.loads(s["file"]) for s in second["steps"]}
+    assert steps[("session", pv.SESSION)]["session_tag"] == ps.session_tag(pv.SESSION)
+    assert steps[("session", "")]["session_tag"] is None

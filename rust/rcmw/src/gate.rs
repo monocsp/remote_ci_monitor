@@ -854,12 +854,51 @@ mod tests {
         let secret = pair_secret();
         let opts = || GateOptions { clock: ManualClock::new(1.0).clock(), resolve: None, recheck_wait: None };
         let err = Gate::new("http://someone:hunter2@192.0.2.10:8787", &secret, Link::product(), opts()).err().expect("userinfo is refused");
-        assert!(!err.contains("hunter2") && err.contains("***@"), "{err}");
+        assert!(!err.contains("hunter2") && !err.contains("someone"), "{err}");
         let err = Gate::new("http://192.0.2.10:8787", &secret[..40], Link::product(), opts()).err().expect("a short secret is refused");
         assert_eq!(err, "pair_secret is malformed");
         let gate = Gate::new("http://192.0.2.10:8787", &secret, Link::product(), opts()).unwrap();
         let shown = format!("{gate:?}");
         assert!(shown.contains(PAIR_ID) && !shown.contains(&secret[33..]), "{shown}");
+
+        // 2라운드 MED 1 — 주소 둘레의 공백 · 줄바꿈 · 비밀번호 속 `/` 가 있어도 오류 글은 주소를 되풀이하지 않는다
+        for server in [
+            " http://someone:hunter2@192.0.2.10:8787",
+            "http://someone:hunter2@192.0.2.10:8787\n",
+            "\t http://someone:hunter2@192.0.2.10:8787 \r\n",
+            "http://someone:hunter2@192.0.2.10:99999",
+            "https://someone:hunter2@192.0.2.10:8787",
+            "http://al:hun/ter2@192.0.2.10:8787",
+            "  http://al:hun/ter2@192.0.2.10:8787\n",
+            "http://al:hunter2@[::1:8787",
+        ] {
+            let err = Gate::new(server, &secret, Link::product(), opts()).err().unwrap_or_else(|| panic!("{server:?} is refused"));
+            for part in ["hunter2", "hun/ter2", "someone", "al:hun", "192.0.2"] {
+                assert!(!err.contains(part), "{server:?} -> {err}");
+            }
+            assert!(err.starts_with("the server address "), "{server:?} -> {err}");
+        }
+
+        // MED 2 — 비밀번호에 `/` 가 있는 주소는 hello 의 `dialed`(문장 · 상태 파일에 실린다)에도 남지 않는다
+        let k = pairing::Secret::new(machine_k().to_vec());
+        for server in ["http://alice:pa/ss@192.0.2.10:8787", " http://alice:pa/ss@192.0.2.10:8787\n", "http://alice:pa?ss@192.0.2.10:8787"] {
+            let h = pair_hello(&Link::product(), server, PAIR_ID, &k, Duration::from_secs(1));
+            assert_eq!(h.verdict, HelloVerdict::Other, "{server:?}");
+            let sentence = GateError::Unverified(h.clone()).to_string();
+            for shown in [h.dialed.clone(), format!("{h:?}"), sentence] {
+                for part in ["pa/ss", "pa?ss", "alice"] {
+                    assert!(!shown.contains(part), "{server:?} -> {shown}");
+                }
+            }
+            assert!(h.dialed.contains("***@192.0.2.10:8787"), "{}", h.dialed);
+        }
+
+        // 다른 곳으로 가는 토큰 요청의 거절 — 글에도 Debug 에도 비밀번호가 없다
+        let err = gate.ensure(Some("http://alice:pa/ss@192.0.2.99:8787")).err().expect("another server is refused");
+        assert!(matches!(err, GateError::Elsewhere { .. }), "{err:?}");
+        for shown in [err.to_string(), format!("{err:?}")] {
+            assert!(!shown.contains("pa/ss") && !shown.contains("alice"), "{shown}");
+        }
     }
 
     #[test]

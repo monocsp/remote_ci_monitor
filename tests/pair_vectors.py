@@ -208,6 +208,14 @@ _CANONICAL = [
     "http://..",
     "http://a..b:80",
     "http://\u00e9.example:80",
+    # 닫는 대괄호 뒤 · 여는 대괄호 앞 글자(Python 3.11.4+ urlsplit 이 거절한다)
+    "http://[::1]x:80",
+    "http://[::1]x",
+    "http://[::1]]:80",
+    "http://a[::1]:80",
+    "http://[::1]:80:90",
+    "http://[v1.x]:80",
+    "http://[::1]:80/x]",
 ]
 
 
@@ -227,6 +235,7 @@ def _hello_rows() -> list[dict[str, Any]]:
         return json.dumps(doc)
 
     refused = json.dumps({"error": "x", "code": "host_not_this_server"})
+    mac_key = '"mac": "'
     rows: list[tuple[str, int, str | None]] = [
         ("ok", 200, body()),
         ("wrong-mac", 200, body(mac=_flip(good))),
@@ -245,6 +254,18 @@ def _hello_rows() -> list[dict[str, Any]]:
         ("body-null", 200, "null"),
         ("body-not-json", 200, "<html>"),
         ("body-unparsed", 200, None),
+        ("dup-v-last-wins-ok", 200, body().replace('"v": 1,', '"v": 2, "v": 1,')),
+        ("dup-v-last-wins-bad", 200, body().replace('"v": 1,', '"v": 1, "v": 2,')),
+        (
+            "dup-mac-last-wins-ok",
+            200,
+            body().replace(mac_key, f'{mac_key}{_flip(good)}", {mac_key}'),
+        ),
+        (
+            "dup-mac-last-wins-bad",
+            200,
+            body().replace(mac_key, f'{mac_key}{good}", {mac_key}{_flip(good)}", "x": "'),
+        ),
         ("421-refused-address", 421, refused),
         ("421-other-code", 421, json.dumps({"code": "x"})),
         ("421-code-not-text", 421, json.dumps({"code": 5})),
@@ -308,6 +329,7 @@ def _reject_rows() -> list[dict[str, Any]]:
         return json.dumps(d)
 
     good = mac(403, "pair_proof_invalid", "bad_mac")
+    mac_key = '"pair_reject_mac": "'
     rows: list[tuple[str, bytes, int, str, str, str]] = [
         ("good-403", k, 403, doc403(), NONCE, sha),
         (
@@ -353,6 +375,31 @@ def _reject_rows() -> list[dict[str, Any]]:
         ("body-array", k, 403, json.dumps([good]), NONCE, sha),
         ("code-changed-by-a-middlebox", k, 403, doc403(code="other"), NONCE, sha),
         ("reason-changed-by-a-middlebox", k, 403, doc403(reason="expired"), NONCE, sha),
+        # 같은 키가 두 번이면 `json.loads` 는 뒤의 값을 쓴다
+        (
+            "dup-mac-last-wins-ok",
+            k,
+            403,
+            doc403().replace(mac_key, f'{mac_key}{_flip(good)}", {mac_key}'),
+            NONCE,
+            sha,
+        ),
+        (
+            "dup-mac-last-wins-bad",
+            k,
+            403,
+            doc403().replace(mac_key, f'{mac_key}{good}", {mac_key}{_flip(good)}", "x": "'),
+            NONCE,
+            sha,
+        ),
+        (
+            "dup-code-last-wins",
+            k,
+            403,
+            doc403().replace('"code": "pair', '"code": "other", "code": "pair'),
+            NONCE,
+            sha,
+        ),
     ]
     out = []
     for i, key, status, raw, nonce, sent in rows:
@@ -550,7 +597,10 @@ STATE_RUNS: list[dict[str, Any]] = [
                 "fields": {"dialed": DIALED, "server_identity": "verified"},
             },
             {"op": "registered", "at": "2026-01-05T10:05:02Z"},
-            {"op": "close", "at": "2026-01-05T10:05:03Z", "code": 0, "reason": "stopped"},
+            {"op": "session", "at": "2026-01-05T10:05:03Z", "id": SESSION},
+            # 빈 세션 id 는 `session_tag` 를 null 로 둔다(Python `if session_id`)
+            {"op": "session", "at": "2026-01-05T10:05:04Z", "id": ""},
+            {"op": "close", "at": "2026-01-05T10:05:05Z", "code": 0, "reason": "stopped"},
         ],
     },
 ]
@@ -619,6 +669,65 @@ def _state() -> dict[str, Any]:
     return {"pair_id": STATE_PAIR_ID, "runs": runs}
 
 
+_READ_TERMINAL = {"reason": "token_rejected", "at": "2026-01-05T10:02:00Z", "pid": 4242}
+
+
+def _read_doc(**kw: Any) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "v": 1,
+        "pair_id": STATE_PAIR_ID,
+        "last_terminal": _READ_TERMINAL,
+    }
+    doc.update(kw)
+    return doc
+
+
+def _read_rows() -> list[dict[str, Any]]:
+    """손으로 고친 · 다른 도구가 쓴 상태 파일을 시작할 때 어떻게 읽나(`read_pair_state` 와
+    `PairStateWriter.start` 의 `last_terminal` 옮기기). `v` 는 `!= 1` 로 보므로 `1.0` ·
+    `true` 도 받는다."""
+    rows: list[tuple[str, str]] = [
+        ("v-is-1", json.dumps(_read_doc())),
+        ("v-is-1.0", json.dumps(_read_doc()).replace('"v": 1,', '"v": 1.0,')),
+        ("v-is-true", json.dumps(_read_doc(v=True))),
+        ("v-is-2", json.dumps(_read_doc(v=2))),
+        ("v-is-string", json.dumps(_read_doc(v="1"))),
+        ("v-is-1.5", json.dumps(_read_doc(v=1.5))),
+        ("no-v", json.dumps({"pair_id": STATE_PAIR_ID, "last_terminal": _READ_TERMINAL})),
+        ("other-pair-id", json.dumps(_read_doc(pair_id=OTHER_ID))),
+        ("array", json.dumps([1])),
+        ("not-json", "{"),
+        (
+            "dup-v-last-wins",
+            json.dumps(_read_doc()).replace('"v": 1,', '"v": 2, "v": 1.0,'),
+        ),
+        (
+            "terminal-reason-unknown",
+            json.dumps(_read_doc(last_terminal={**_READ_TERMINAL, "reason": "stopped"})),
+        ),
+        ("terminal-not-an-object", json.dumps(_read_doc(last_terminal="x"))),
+        ("no-terminal", json.dumps({"v": 1, "pair_id": STATE_PAIR_ID})),
+    ]
+    out = []
+    with tempfile.TemporaryDirectory(prefix="rcm-pair-vectors-") as tmp:
+        for i, (rid, text) in enumerate(rows):
+            data = Path(tmp) / f"data{i}"
+            path = ps.state_path(data, STATE_PAIR_ID)
+            path.parent.mkdir(parents=True, mode=0o700)
+            path.write_text(text, encoding="utf-8")
+            path.chmod(0o600)
+            status, _ = ps.read_pair_state(data, STATE_PAIR_ID)
+            w = ps.PairStateWriter(
+                data, STATE_PAIR_ID, now_fn=lambda: _at("2026-01-05T10:10:00Z"), pid=7
+            )
+            w.start(thread=False)
+            carried = json.loads(path.read_text(encoding="utf-8"))["last_terminal"]
+            out.append(
+                {"id": rid, "text": text, "want_status": status, "want_last_terminal": carried}
+            )
+    return out
+
+
 def build() -> dict[str, Any]:
     return {
         "note": (
@@ -636,6 +745,7 @@ def build() -> dict[str, Any]:
         "sentences": _sentence_rows(),
         "constants": _constants(),
         "state": _state(),
+        "state_read": _read_rows(),
     }
 
 

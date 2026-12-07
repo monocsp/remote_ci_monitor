@@ -459,6 +459,34 @@
   {
    "url": "http://é.example:80",
    "want": null
+  },
+  {
+   "url": "http://[::1]x:80",
+   "want": null
+  },
+  {
+   "url": "http://[::1]x",
+   "want": null
+  },
+  {
+   "url": "http://[::1]]:80",
+   "want": null
+  },
+  {
+   "url": "http://a[::1]:80",
+   "want": null
+  },
+  {
+   "url": "http://[::1]:80:90",
+   "want": null
+  },
+  {
+   "url": "http://[v1.x]:80",
+   "want": null
+  },
+  {
+   "url": "http://[::1]:80/x]",
+   "want": "http://[::1]:80"
   }
  ],
  "classify_hello": [
@@ -631,6 +659,46 @@
    "nonce": "abababababababababababababababababababababababababababababababab",
    "dialed": "http://192.0.2.10:8787",
    "want": "other"
+  },
+  {
+   "id": "dup-v-last-wins-ok",
+   "status": 200,
+   "body_raw": "{\"v\": 2, \"v\": 1, \"challenge\": \"1764115200.0011223344556677.4a77db6b9b84300b7e48bed36fa10d1ee170a0fe1d48d3fce8574e25236fe665\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0ce\"}",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "pair_id": "00112233445566778899aabbccddeeff",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "dialed": "http://192.0.2.10:8787",
+   "want": "ok"
+  },
+  {
+   "id": "dup-v-last-wins-bad",
+   "status": 200,
+   "body_raw": "{\"v\": 1, \"v\": 2, \"challenge\": \"1764115200.0011223344556677.4a77db6b9b84300b7e48bed36fa10d1ee170a0fe1d48d3fce8574e25236fe665\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0ce\"}",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "pair_id": "00112233445566778899aabbccddeeff",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "dialed": "http://192.0.2.10:8787",
+   "want": "other"
+  },
+  {
+   "id": "dup-mac-last-wins-ok",
+   "status": 200,
+   "body_raw": "{\"v\": 1, \"challenge\": \"1764115200.0011223344556677.4a77db6b9b84300b7e48bed36fa10d1ee170a0fe1d48d3fce8574e25236fe665\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0c0\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0ce\"}",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "pair_id": "00112233445566778899aabbccddeeff",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "dialed": "http://192.0.2.10:8787",
+   "want": "ok"
+  },
+  {
+   "id": "dup-mac-last-wins-bad",
+   "status": 200,
+   "body_raw": "{\"v\": 1, \"challenge\": \"1764115200.0011223344556677.4a77db6b9b84300b7e48bed36fa10d1ee170a0fe1d48d3fce8574e25236fe665\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0ce\", \"mac\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0c0\", \"x\": \"69d8847e4d86e07c3092ee2f71b8231a5fb0b71567a5f43ffc21a987cf33d0ce\"}",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "pair_id": "00112233445566778899aabbccddeeff",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "dialed": "http://192.0.2.10:8787",
+   "want": "mismatch"
   },
   {
    "id": "421-refused-address",
@@ -969,6 +1037,39 @@
    "nonce": "abababababababababababababababababababababababababababababababab",
    "sent_sha256": "f52822a65f85354fb253b07e5c932189fdfa0ec1ae8104849e7aeaf49d93c6cb",
    "want": false
+  },
+  {
+   "id": "dup-mac-last-wins-ok",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "method": "POST",
+   "path": "/worker/register",
+   "status": 403,
+   "body_raw": "{\"error\": \"pairing proof rejected (bad_mac)\", \"code\": \"pair_proof_invalid\", \"reason\": \"bad_mac\", \"pair_reject_mac\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5e0\", \"pair_reject_mac\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5ec\"}",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "sent_sha256": "f52822a65f85354fb253b07e5c932189fdfa0ec1ae8104849e7aeaf49d93c6cb",
+   "want": true
+  },
+  {
+   "id": "dup-mac-last-wins-bad",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "method": "POST",
+   "path": "/worker/register",
+   "status": 403,
+   "body_raw": "{\"error\": \"pairing proof rejected (bad_mac)\", \"code\": \"pair_proof_invalid\", \"reason\": \"bad_mac\", \"pair_reject_mac\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5ec\", \"pair_reject_mac\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5e0\", \"x\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5ec\"}",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "sent_sha256": "f52822a65f85354fb253b07e5c932189fdfa0ec1ae8104849e7aeaf49d93c6cb",
+   "want": false
+  },
+  {
+   "id": "dup-code-last-wins",
+   "k": "5aa541597b2194a511bce38d4120e974721a8d106104e1b3015a16c7b25e2e70",
+   "method": "POST",
+   "path": "/worker/register",
+   "status": 403,
+   "body_raw": "{\"error\": \"pairing proof rejected (bad_mac)\", \"code\": \"other\", \"code\": \"pair_proof_invalid\", \"reason\": \"bad_mac\", \"pair_reject_mac\": \"d1f2b6fce62b39c749ece5525afc34ed1a6e47175416727d16b659d81a1af5ec\"}",
+   "nonce": "abababababababababababababababababababababababababababababababab",
+   "sent_sha256": "f52822a65f85354fb253b07e5c932189fdfa0ec1ae8104849e7aeaf49d93c6cb",
+   "want": true
   }
  ],
  "sentences": [
@@ -1393,14 +1494,128 @@
       "file": "{\"dialed\":\"http://192.0.2.10:8787\",\"exited\":null,\"last_terminal\":null,\"pair_id\":\"00112233445566778899aabbccddeeff\",\"pid\":4343,\"process_start\":null,\"reason\":null,\"registration\":\"registered\",\"reject_verified\":null,\"server_identity\":\"verified\",\"session_tag\":null,\"since\":\"2026-01-05T10:05:02Z\",\"updated_at\":\"2026-01-05T10:05:02Z\",\"v\":1}"
      },
      {
-      "op": "close",
+      "op": "session",
       "at": "2026-01-05T10:05:03Z",
+      "id": "00000000000000000000000000000001",
+      "file": "{\"dialed\":\"http://192.0.2.10:8787\",\"exited\":null,\"last_terminal\":null,\"pair_id\":\"00112233445566778899aabbccddeeff\",\"pid\":4343,\"process_start\":null,\"reason\":null,\"registration\":\"registered\",\"reject_verified\":null,\"server_identity\":\"verified\",\"session_tag\":\"e0cca2965509\",\"since\":\"2026-01-05T10:05:02Z\",\"updated_at\":\"2026-01-05T10:05:03Z\",\"v\":1}"
+     },
+     {
+      "op": "session",
+      "at": "2026-01-05T10:05:04Z",
+      "id": "",
+      "file": "{\"dialed\":\"http://192.0.2.10:8787\",\"exited\":null,\"last_terminal\":null,\"pair_id\":\"00112233445566778899aabbccddeeff\",\"pid\":4343,\"process_start\":null,\"reason\":null,\"registration\":\"registered\",\"reject_verified\":null,\"server_identity\":\"verified\",\"session_tag\":null,\"since\":\"2026-01-05T10:05:02Z\",\"updated_at\":\"2026-01-05T10:05:04Z\",\"v\":1}"
+     },
+     {
+      "op": "close",
+      "at": "2026-01-05T10:05:05Z",
       "code": 0,
       "reason": "stopped",
-      "file": "{\"dialed\":\"http://192.0.2.10:8787\",\"exited\":{\"at\":\"2026-01-05T10:05:03Z\",\"code\":0,\"pid\":4343,\"reason\":\"stopped\"},\"last_terminal\":null,\"pair_id\":\"00112233445566778899aabbccddeeff\",\"pid\":4343,\"process_start\":null,\"reason\":null,\"registration\":\"registered\",\"reject_verified\":null,\"server_identity\":\"verified\",\"session_tag\":null,\"since\":\"2026-01-05T10:05:02Z\",\"updated_at\":\"2026-01-05T10:05:03Z\",\"v\":1}"
+      "file": "{\"dialed\":\"http://192.0.2.10:8787\",\"exited\":{\"at\":\"2026-01-05T10:05:05Z\",\"code\":0,\"pid\":4343,\"reason\":\"stopped\"},\"last_terminal\":null,\"pair_id\":\"00112233445566778899aabbccddeeff\",\"pid\":4343,\"process_start\":null,\"reason\":null,\"registration\":\"registered\",\"reject_verified\":null,\"server_identity\":\"verified\",\"session_tag\":null,\"since\":\"2026-01-05T10:05:02Z\",\"updated_at\":\"2026-01-05T10:05:05Z\",\"v\":1}"
      }
     ]
    }
   ]
- }
+ },
+ "state_read": [
+  {
+   "id": "v-is-1",
+   "text": "{\"v\": 1, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "ok",
+   "want_last_terminal": {
+    "at": "2026-01-05T10:02:00Z",
+    "pid": 4242,
+    "reason": "token_rejected"
+   }
+  },
+  {
+   "id": "v-is-1.0",
+   "text": "{\"v\": 1.0, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "ok",
+   "want_last_terminal": {
+    "at": "2026-01-05T10:02:00Z",
+    "pid": 4242,
+    "reason": "token_rejected"
+   }
+  },
+  {
+   "id": "v-is-true",
+   "text": "{\"v\": true, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "ok",
+   "want_last_terminal": {
+    "at": "2026-01-05T10:02:00Z",
+    "pid": 4242,
+    "reason": "token_rejected"
+   }
+  },
+  {
+   "id": "v-is-2",
+   "text": "{\"v\": 2, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "v-is-string",
+   "text": "{\"v\": \"1\", \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "v-is-1.5",
+   "text": "{\"v\": 1.5, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "no-v",
+   "text": "{\"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "other-pair-id",
+   "text": "{\"v\": 1, \"pair_id\": \"ffeeddccbbaa99887766554433221100\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "array",
+   "text": "[1]",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "not-json",
+   "text": "{",
+   "want_status": "unreadable",
+   "want_last_terminal": null
+  },
+  {
+   "id": "dup-v-last-wins",
+   "text": "{\"v\": 2, \"v\": 1.0, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"token_rejected\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "ok",
+   "want_last_terminal": {
+    "at": "2026-01-05T10:02:00Z",
+    "pid": 4242,
+    "reason": "token_rejected"
+   }
+  },
+  {
+   "id": "terminal-reason-unknown",
+   "text": "{\"v\": 1, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": {\"reason\": \"stopped\", \"at\": \"2026-01-05T10:02:00Z\", \"pid\": 4242}}",
+   "want_status": "ok",
+   "want_last_terminal": null
+  },
+  {
+   "id": "terminal-not-an-object",
+   "text": "{\"v\": 1, \"pair_id\": \"00112233445566778899aabbccddeeff\", \"last_terminal\": \"x\"}",
+   "want_status": "ok",
+   "want_last_terminal": null
+  },
+  {
+   "id": "no-terminal",
+   "text": "{\"v\": 1, \"pair_id\": \"00112233445566778899aabbccddeeff\"}",
+   "want_status": "ok",
+   "want_last_terminal": null
+  }
+ ]
 }

@@ -691,10 +691,34 @@ mod tests {
     }
 
     #[test]
+    fn rp3_b_redact_userinfo_cuts_at_the_last_at_before_a_query_or_fragment() {
+        // 비밀번호에 `/` · `?` · `#` · `@` 가 있어도 `***@` 앞은 남지 않는다
+        for url in [
+            "http://alice:pa/ss@192.0.2.10:8787",
+            "http://alice:pa?ss@192.0.2.10:8787",
+            "http://alice:pa#ss@192.0.2.10:8787",
+            "http://alice:p@ss@192.0.2.10:8787",
+            "http://alice:pa/ss/word@192.0.2.10:8787/x",
+            "alice:pa/ss@192.0.2.10:8787",
+        ] {
+            let shown = redact_userinfo(url);
+            assert!(shown.contains("***@192.0.2.10:8787"), "{url} -> {shown}");
+            for secret in ["pa/ss", "pa?ss", "pa#ss", "p@ss", "alice", "word"] {
+                assert!(!shown.contains(secret), "{url} -> {shown}");
+            }
+        }
+        // `@` 가 없으면 그대로. `@` 가 어디에 있든 그 앞은 지운다(경로의 `@` 도 — 보여 주는 주소는
+        // 서버 주소라 경로가 없고, 못 가르는 쪽은 지우는 쪽이 안전하다)
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787"), "http://192.0.2.10:8787");
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787/x"), "http://192.0.2.10:8787/x");
+        assert_eq!(redact_userinfo("http://192.0.2.10:8787/a@b"), "http://***@b");
+    }
+
+    #[test]
     fn rp4_classify_hello_rows_are_the_vector() {
         let doc = vector();
         let list = rows(&doc, "classify_hello");
-        assert_eq!(list.len(), 33);
+        assert_eq!(list.len(), 37);
         for row in list {
             let status = match row.get("status") {
                 Some(Value::Int(n)) => *n as u16,
@@ -710,7 +734,7 @@ mod tests {
     fn rp5_verify_pair_reject_rows_are_the_vector() {
         let doc = vector();
         let list = rows(&doc, "verify_pair_reject");
-        assert_eq!(list.len(), 16);
+        assert_eq!(list.len(), 19);
         let mut trues = 0;
         for row in list {
             let status = match row.get("status") {
@@ -723,7 +747,7 @@ mod tests {
             assert_eq!(got, want, "{}", id(row));
             trues += usize::from(want);
         }
-        assert_eq!(trues, 4);
+        assert_eq!(trues, 6);
     }
 
     #[test]
