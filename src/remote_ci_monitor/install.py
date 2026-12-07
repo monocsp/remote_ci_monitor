@@ -108,7 +108,9 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
         loaded, _ = SYSTEM.run(["launchctl", "print", _gui(label)])
         if loaded == 0:
             SYSTEM.run(["launchctl", "bootout", _gui(label)])  # 올라간 옛 일은 먼저 내린다
-        SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다
+        code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다
+        if code != 0:  # 켜지 않으면 다시 띄워도 재부팅 뒤에 돌아오지 않는다
+            raise ServiceError(ci.enable_failed_line(label, out))
         code, _ = SYSTEM.run(["launchctl", "bootstrap", domain, str(dest)])
         if code != 0:
             raise ServiceError(ci.NO_LOGIN_SESSION)
@@ -117,7 +119,9 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     code, _ = SYSTEM.run(["systemctl", "--user", "daemon-reload"])
     if code != 0:
         raise ServiceError(ci.NO_USER_MANAGER)
-    SYSTEM.run(["systemctl", "--user", "enable", unit])
+    code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])
+    if code != 0:
+        raise ServiceError(ci.enable_failed_line(label, out))
     code, out = SYSTEM.run(["systemctl", "--user", "restart", unit])  # 도는 옛 프로세스를 바꾼다
     if code != 0:
         raise ServiceError(ci.systemd_start_line(out))
@@ -141,14 +145,43 @@ def _in_system_place(entry: Path) -> Path | None:
     return None
 
 
+def _is_ours(entry: Path, label: str, manager: str, config: Any, trusted: Sequence[Path]) -> bool:
+    """이 서비스 항목이 설치 프로그램이 둔 것인가(review-m8pr3 #4). 바이트가 설정 폴더의 준비된
+    사본과 같거나, 설치 표지가 그 경로를 적었거나, 부른 쪽이 넘겨받으려고 믿은 경로여야 한다.
+    아무 라벨이나 지우면 M9 의 교체와 M10 의 끊기가 사람이 손으로 둔 서비스를 지울 수 있다."""
+    if entry in trusted:
+        return True
+    try:
+        data = entry.read_bytes()
+    except OSError:
+        return entry.is_symlink()  # 끊어진 링크는 읽을 것이 없고 링크만 없어진다
+    if config is not None:
+        prepared = core_setup.staged_service_dir(Path(config)) / core_setup.service_file_name(
+            label, manager
+        )
+        with contextlib.suppress(OSError):
+            if prepared.read_bytes() == data:
+                return True
+    marker = read_marker(SYSTEM.home() / ".local" / "share" / ci.ROOT_NAME)
+    return marker is not None and any(
+        f.get("kind") == "service" and f.get("path") == str(entry) for f in marker.files
+    )
+
+
 def remove_service(label: str, *, manager: str, from_inside: bool = False) -> None:
     """라벨의 사용자 자리 서비스를 내리고 그 항목을 지운다(§4.10, 약속 D ② · O).
 
     지우는 것은 서비스 자리의 항목이다 — 심링크면 링크만 없어진다(IN154). 시스템 자리의 서비스면
-    아무것도 부르지 않고 거절한다(IN136). `from_inside=True` 는 그 서비스 자신의 프로세스가 부를
-    때라 `bootout` 도 정지도 하지 않고 `disable` 만 한다(IN135) — 종료 0 은 다시 띄우지 않는다."""
+    아무것도 부르지 않고 거절한다(IN136). 설치 프로그램이 두지 않은 파일이면 거절한다(`_is_ours`).
+    `from_inside=True` 는 그 서비스 자신의 프로세스가 부를 때라 `bootout` 도 정지도 하지 않고
+    `disable` 만 한다(IN135) — 종료 0 은 다시 띄우지 않는다."""
+    _remove_service(label, manager, from_inside, ())
+
+
+def _remove_service(label: str, manager: str, from_inside: bool, trusted: Sequence[Path]) -> None:
     suffix = ".plist" if manager == core_setup.LAUNCHD else ".service"
     mine: list[Path] = []
+    configs: dict[Path, Any] = {}
     system_place: Path | None = None
     for found in SYSTEM.scan():
         entry = getattr(found, "entry", None)
@@ -159,12 +192,17 @@ def remove_service(label: str, *, manager: str, from_inside: bool = False) -> No
             system_place = place
         else:
             mine.append(entry)
+            configs[entry] = getattr(found, "config", None)
     if system_place is not None and not mine:  # 시스템 자리는 건드리지 않는다
         raise ServiceError(ci.system_service_line(label, str(system_place)))
     if not mine:
         fallback = core_setup.install_path(label, manager, SYSTEM.home())
         if os.path.lexists(fallback):
             mine.append(fallback)
+            configs[fallback] = None
+    for entry in mine:  # 내리기 전에 — 남의 파일이면 아무것도 부르지 않는다
+        if not _is_ours(entry, label, manager, configs.get(entry), trusted):
+            raise ServiceError(ci.not_ours_line(str(entry)))
     unit = core_setup.unit_name(label)
     if not from_inside:  # 안에서 부르면 자기를 멈추지 않는다
         if manager == core_setup.LAUNCHD:
@@ -321,24 +359,33 @@ def _real_hello(config: Path) -> bool:
         return False
 
 
-def _real_jobs_running(config: Path) -> bool:
+def _real_jobs_running(config: Path) -> bool | None:
+    """도는 잡이 있는가. **모르면 None** 이다 — 데이터베이스가 없거나 읽을 수 없거나 깨졌거나 `jobs`
+    표가 없을 때 「없다」 고 답하면 도는 잡 위에서 코디네이터를 내리게 된다(review-m8pr3 #1).
+    업로드 중 · 실행 중 · 취소하는 중이 모두 도는 잡이다."""
     import sqlite3
 
     from remote_ci_monitor.config import load_server_config
+    from remote_ci_monitor.core.model import BUSY_STATES, UPLOADING
 
+    states = sorted(BUSY_STATES | {UPLOADING})
     try:
-        cfg = load_server_config(config, environ={})
+        cfg = load_server_config(config, environ={}, check_tools=False)
         db = cfg.data_dir / "rcm.sqlite3"
+        if not db.is_file():
+            return None
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
+            marks = ",".join("?" * len(states))
             row = con.execute(
-                "SELECT COUNT(*) FROM jobs WHERE state IN ('running', 'uploading')"
+                f"SELECT COUNT(*) FROM jobs WHERE state IN ({marks})",  # noqa: S608
+                states,
             ).fetchone()
         finally:
             con.close()
         return bool(row and row[0])
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception:  # noqa: BLE001 — 모르면 모른다고 답한다
+        return None
 
 
 def _real_healthy(config: Path) -> bool:
@@ -382,7 +429,7 @@ class Env:
     ticket_link: Callable[[Path | None, Any], str] = lambda config, env: make_link(  # noqa: E731
         config, environ=env.environ
     )
-    jobs_running: Callable[[Path], bool] = _real_jobs_running
+    jobs_running: Callable[[Path], bool | None] = _real_jobs_running
     healthy: Callable[[Path], bool] = _real_healthy
 
     @property
@@ -496,12 +543,21 @@ def point_current(root: Path, version: str) -> None:
     os.replace(tmp, root / "current")
 
 
+def _points_into(link: Path, root: Path) -> bool:
+    """심링크 `link` 의 대상이 `root` 폴더 **안**인가 — 글자 앞부분이 아니라 경로 마디로 본다
+    (`…/rcm-install-other` 는 `…/rcm-install` 안이 아니다, review-m8pr3 #6)."""
+    if not link.is_symlink():
+        return False
+    target = Path(os.path.normpath(link.parent / os.readlink(link)))
+    return target.is_relative_to(Path(os.path.normpath(root)))
+
+
 def _link_bin(env: Env) -> None:
     """`~/.local/bin/rcm` — 이 설치 자리의 링크일 때만 바꾼다. 다른 것은 그대로 두고 알린다."""
     link, target = env.bin_link, env.root / "current" / "bin" / "rcm"
     link.parent.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(link):
-        ours = link.is_symlink() and str(os.readlink(link)).startswith(str(env.root))
+        ours = _points_into(link, env.root)
         if not ours:
             env.say(ci.foreign_rcm_line(str(link), str(target)))
             return
@@ -568,7 +624,7 @@ def _adopt(env: Env, marker: ci.Marker, old: Any, manager: str) -> None:
     kept = env.root / "adopted-services" / entry.name
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_bytes(Path(old.file).read_bytes())
-    remove_service(label, manager=manager)
+    _remove_service(label, manager, False, (entry,))  # 넘겨받는 서비스라서 이 항목은 믿는다
     marker.role, marker.label = "worker", label
     marker.add_file(config, "config", adopted=True)
     marker.add_file(kept, "adopted-service")
@@ -884,9 +940,14 @@ def remove(env: Env) -> int:
         env.err.write(f"rcm-install: nothing to remove — {env.root} is not rcm-install's\n")
         return ci.EXIT_USAGE
     config = _config_of(marker)
-    if marker.role in SERVER_ROLES and config is not None and env.jobs_running(config):
-        env.say(ci.coordinator_busy_line())
-        return ci.EXIT_FAILED
+    if marker.role in SERVER_ROLES:
+        running = env.jobs_running(config) if config is not None else None
+        if running is None:  # 모르면 내리지 않는다
+            env.say(ci.jobs_unknown_line())
+            return ci.EXIT_FAILED
+        if running:
+            env.say(ci.coordinator_busy_line())
+            return ci.EXIT_FAILED
     kept = list(marker.kept)
     manager = core_setup.manager_of(env.platform)
     if marker.label and manager:
@@ -896,7 +957,7 @@ def remove(env: Env) -> int:
             env.say(f"rcm-install: {e}")
             return ci.EXIT_FAILED
     link = env.bin_link
-    if link.is_symlink() and str(os.readlink(link)).startswith(str(env.root)):
+    if _points_into(link, env.root):
         link.unlink()
     for f in marker.files:
         if f.get("kind") == "rc":
@@ -904,7 +965,7 @@ def remove(env: Env) -> int:
             with contextlib.suppress(OSError):
                 text = rc.read_text(encoding="utf-8")
                 rc.write_text(ci.strip_marked_lines(text), encoding="utf-8")
-    if _inside(env.root, env.root) and not env.root.is_symlink():
+    if env.root.is_dir() and not env.root.is_symlink():  # 심링크는 따라가지 않는다
         shutil.rmtree(env.root)
     for path in kept:
         env.say(ci.kept_line(path, path, removing=True))

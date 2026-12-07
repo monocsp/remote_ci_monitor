@@ -142,6 +142,25 @@ def coordinator_busy_line() -> str:
     return "the coordinator has running jobs — pause it and run --remove again"
 
 
+def jobs_unknown_line() -> str:
+    return (
+        "cannot tell whether jobs are running (the coordinator's database could not be read) — "
+        "nothing was removed; pause the coordinator, check rcm jobs, and run --remove again"
+    )
+
+
+def enable_failed_line(label: str, output: str) -> str:
+    why = " ".join(output.split())[:200] or "no output"
+    return f"could not enable {label}: {why}"
+
+
+def not_ours_line(path: str) -> str:
+    return (
+        f"{path} was not written by rcm-install (it differs from the prepared copy and is not in "
+        "the install marker) — rcm left it alone"
+    )
+
+
 def kept_line(path: str, copy: str, *, removing: bool = False) -> str:
     tail = " — rcm did not put it back" if removing else ""
     return f"the earlier file {path} is kept at {copy}{tail}"

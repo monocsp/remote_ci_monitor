@@ -29,8 +29,10 @@ die() {
     exit "$code"
 }
 
+# 내가 만든 폴더만 지운다 — 이름은 만들기 전에 정해 두므로 만들다 끊겨도 여기서 지워진다. 남이
+# 먼저 만들어 둔 이름이면(소유자가 다르거나 심링크) 건드리지 않는다.
 cleanup() {
-    if [ -n "$RCM_TMP" ] && [ -d "$RCM_TMP" ]; then
+    if [ -n "$RCM_TMP" ] && [ -d "$RCM_TMP" ] && [ ! -L "$RCM_TMP" ] && [ -O "$RCM_TMP" ]; then
         rm -rf "$RCM_TMP"
     fi
 }
@@ -105,28 +107,33 @@ print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 ' "$2"
 }
 
+# 다른 곳으로 넘기는 응답도 https 만 따른다 — 릴리스 JSON 이 지문의 출처라서 이것도 검사 대상이다
 fetch() {
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$2" "$1"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1"
 }
 
 main() {
+    # 처음 걸어 둔다 — 임시 폴더는 아래에서 이름을 정한 뒤에 만들고 cleanup 은 없으면 아무것도 안 한다
+    trap cleanup EXIT INT TERM HUP
     wheel=""
-    pass=""
-    while [ $# -gt 0 ]; do
+    # `--wheel FILE` 만 가려내고 나머지 인자는 따옴표로 싸지 않고 순서대로 뒤로 돌려 보낸다
+    # (인자에 줄바꿈이나 따옴표가 있어도 그대로 간다)
+    left=$#
+    while [ "$left" -gt 0 ]; do
         case "$1" in
             --wheel)
-                [ $# -ge 2 ] || die 2 "--wheel needs a file"
+                [ "$left" -ge 2 ] || die 2 "--wheel needs a file"
                 wheel="$2"
                 shift 2
+                left=$((left - 2))
                 ;;
             *)
-                pass="$pass $(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")"
+                set -- "$@" "$1"
                 shift
+                left=$((left - 1))
                 ;;
         esac
     done
-    # 위 반복이 인자를 따옴표로 싸 모았다 — 다시 풀어 `set --` 로 되돌린다
-    eval "set -- $pass"
 
     check_not_root
     check_not_wsl "$@"
@@ -137,9 +144,11 @@ main() {
             ;;
     esac
 
-    RCM_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rcm-install.XXXXXX") || die 1 "cannot make a temporary folder"
-    chmod 700 "$RCM_TMP"
-    trap cleanup EXIT INT TERM HUP
+    RCM_TMP="${TMPDIR:-/tmp}/rcm-install.$$"
+    (umask 077 && mkdir "$RCM_TMP") || {
+        RCM_TMP=""
+        die 1 "cannot make a temporary folder"
+    }
 
     py=$(find_python) || die 1 "no Python 3.11.4 or newer with scrypt and venv was found — install one and run this line again"
 

@@ -21762,8 +21762,11 @@ MUTANTS = (
         # 끊을 때 disable 한 라벨을 enable 하지 않고 bootstrap 한다 — 다시 올라오지 않는다(IN171)
         name="m8-register-skips-enable",
         path="src/remote_ci_monitor/install.py",
-        old='        SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다\n',
-        new="        pass\n",
+        old=(
+            '        code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])'
+            "  # 끊을 때 `disable` 했다\n"
+        ),
+        new='        code, out = 0, ""\n',
         tests=(
             "tests/test_install_service_m8.py::test_in171_launchd_enables_the_label_before_bootstrap",
         ),
@@ -22147,13 +22150,72 @@ MUTANTS = (
         # 도는 잡이 있는 코디네이터도 지운다(IN149)
         name="m8-remove-with-running-jobs",
         path="src/remote_ci_monitor/install.py",
-        old=(
-            "    if marker.role in SERVER_ROLES and config is not None and "
-            "env.jobs_running(config):\n"
-        ),
-        new="    if False:\n",
+        old="        if running:\n            env.say(ci.coordinator_busy_line())\n",
+        new="        if False:\n            env.say(ci.coordinator_busy_line())\n",
         tests=(
             "tests/test_install_m8.py::test_in149_a_coordinator_with_running_jobs_is_not_removed",
+        ),
+    ),
+    Mutant(
+        # 도는 잡이 있는지 모를 때도 지운다 — 읽을 수 없는 DB 가 「없음」 으로 읽힌다(review #1)
+        name="m8-remove-unknown-jobs-counts-as-idle",
+        path="src/remote_ci_monitor/install.py",
+        old="        if running is None:  # 모르면 내리지 않는다\n",
+        new="        if False:  # 모르면 내리지 않는다\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_high1_remove_refuses_when_it_cannot_tell_whether_jobs_run",
+        ),
+    ),
+    Mutant(
+        # DB 를 열지 못하면 「잡 없음」 으로 답한다(review #1)
+        name="m8-jobs-unreadable-db-is-idle",
+        path="src/remote_ci_monitor/install.py",
+        old="    except Exception:  # noqa: BLE001 — 모르면 모른다고 답한다\n        return None\n",
+        new=(
+            "    except Exception:  # noqa: BLE001 — 모르면 모른다고 답한다\n        return False\n"
+        ),
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_high1_a_corrupt_database_is_unknown_not_idle",
+        ),
+    ),
+    Mutant(
+        # 남이 둔 서비스 파일도 내리고 지운다(review #4)
+        name="m8-remove-service-any-file",
+        path="src/remote_ci_monitor/install.py",
+        old="        if not _is_ours(entry, label, manager, configs.get(entry), trusted):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_med4_a_service_file_nobody_prepared_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # enable 이 실패해도 성공으로 보고한다(review #5)
+        name="m8-register-ignores-enable-failure",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])\n'
+            "    if code != 0:\n"
+        ),
+        new=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])\n    if False:\n'
+        ),
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_med5_a_failed_systemctl_enable_is_an_error",
+        ),
+    ),
+    Mutant(
+        # 링크가 이 설치 자리의 것인지 글자 앞부분으로 본다(review #6)
+        name="m8-link-ours-by-string-prefix",
+        path="src/remote_ci_monitor/install.py",
+        old="    return target.is_relative_to(Path(os.path.normpath(root)))\n",
+        new="    return str(target).startswith(str(root))\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_low6_a_link_into_a_sibling_folder_with_the_same_prefix_is_not_ours",
         ),
     ),
     Mutant(
