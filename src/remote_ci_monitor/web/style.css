@@ -1350,6 +1350,8 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .board-line .ok { color: var(--ok); }
 .board-line .warn { color: var(--warn); }
 .board-down { color: var(--bad); }
+/* 부하 줄 밑의 한 칸은 늘 한 줄이다 — 비어 있어도 높이를 잡아 상태가 바뀔 때 카드가 움직이지 않는다 */
+.board-ph { min-height: 20px; }
 .board-k { font-weight: 500; color: var(--muted); }
 /* 접힌 카드의 둘째 줄: 도는 작업 하나(모자라면 이름이 줄고) · +N · 기다리는 수(줄지 않는다) */
 .board-folded { display: flex; align-items: center; gap: 4px; color: var(--muted); }

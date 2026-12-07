@@ -173,6 +173,9 @@ def test_wb9_wb16_a_killed_real_worker_is_a_disconnected_card_with_its_grace_job
         got = board_of(doc)
         card = next(c for c in got["model"]["cards"] if not c["local"])
         assert card["state"] == "down" and len(card["lanes"]) == 1
+        # 끊긴 동안 기다리는 작업은 어느 경우에도 그 카드의 것이다 — 조건 없이 본다
+        assert jid in card["running"], (row["reason"], card["running"])
+        assert f'data-board-goto="{jid}"' in got["html"]
         if row["reason"] == "worker_unreachable_grace":  # 유예 안이면 그 줄이 끊긴 레인에 붙는다
             assert card["lanes"][0]["row"]["id"] == jid and card["lanes"][0]["grace"] is True
             assert "끊겨 기다림" in got["html"]
