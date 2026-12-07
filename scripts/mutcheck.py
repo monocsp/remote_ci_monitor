@@ -22558,12 +22558,102 @@ MUTANTS = (
         name="late-401-nearby-stuck",
         path="src/remote_ci_monitor/web/app.js",
         old=(
-            '    if (stale) { if (state.view === "nearby") enterNearby();'
-            " }   // mutcheck: late-401-nearby-stuck"
+            "      if (state.nearby.searchToken !== state.token) { state.nearby.searching = false;"
+            " state.nearby.searchPosting = false; }   // mutcheck: late-401-nearby-stuck"
         ),
-        new="    if (stale) { /* 풀지 않는다 */ }   // mutcheck: late-401-nearby-stuck",
+        new="      /* 풀지 않는다 */   // mutcheck: late-401-nearby-stuck",
         tests=(
             "tests/test_web_browser_board.py::test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # M12 PR3 3라운드 — 늦은 401 뒤에 열린 창 읽기가 비워지지 않아 창 줄이 더는 갱신되지 않는다
+        name="late-401-nearby-window-poll-dies",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      state.nearby.windowInflight = 0; state.nearby.windowSeq += 1;",
+        new="      /* 읽기를 비우지 않는다 */",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_on_the_open_window_read_does_not_stop_the_window_poll",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 옛 토큰의 늦은 401 이 새 토큰이 연 대화상자를 닫고 친 코드를 지운다
+        name="late-401-nearby-closes-new-dialog",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      if (state.nearby.sending && state.nearby.sendToken !== state.token) {"
+            " state.nearby.sending = false; closeNearbyDialog(); }"
+        ),
+        new="      { state.nearby.sending = false; closeNearbyDialog(); }",
+        tests=(
+            "tests/test_web_browser_board.py::test_a_late_401_from_an_old_list_read_leaves_the_dialog_the_new_token_opened",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 큐를 못 읽었는데 끊긴 레인이 「작업 없음」이라 말한다
+        name="board-down-lane-claims-no-job",
+        path="src/remote_ci_monitor/web/app.js",
+        old='body = w(known ? "board.lane_down" : "board.state_down");',
+        new='body = w("board.lane_down");',
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 일을 맡을 워커가 없는 풀도 「먼저 비는 워커가 가져갑니다」라고 약속한다
+        name="board-pool-promise-without-worker",
+        path="src/remote_ci_monitor/web/app.js",
+        old='var served = p.cards.some(function (c) { return !c.noLanes && c.state !== "down"; });',
+        new="var served = p.cards.length > 0;",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 부하 줄 밑의 한 칸을 비워 두면 카드가 바빠서 기다리거나 끊길 때 줄이 하나 늘고 준다
+        name="board-slot-not-reserved",
+        path="src/remote_ci_monitor/web/app.js",
+        old="""return '<div class="board-line board-ph" aria-hidden="true"></div>';""",
+        new='return "";',
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 접힌 끊긴 카드가 그 워커를 기다리는 작업 수를 말하지 않는다
+        name="board-folded-down-drops-waiting",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            'else if (c.assigned.ids.length) tail = T(lang, "board.folded_wait", { n:'
+            " c.assigned.ids.length });   // mutcheck: board-folded-down-drops-waiting"
+        ),
+        new='else if (false) tail = "";   // mutcheck: board-folded-down-drops-waiting',
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 접힘 기억이 평범한 객체라 `constructor` 라는 워커가 늘 펼쳐진다
+        name="board-open-memory-inherits",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    var out = Object.create(null);   // 이름이 `constructor` 인 워커가",
+        new="    var out = {};   // 이름이 `constructor` 인 워커가",
+        tests=("tests/web/board.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 카드 머리 줄이 줄을 바꿀 수 있어(이름이 제 길이를 고집한다) 상태가 둘째 줄로 내려간다
+        name="board-head-wraps",
+        path="src/remote_ci_monitor/web/style.css",
+        old=(
+            ".board-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;"
+            " min-height: 24px; min-width: 0; }\n.board-name { flex: 1 1 0;"
+        ),
+        new=(
+            ".board-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;"
+            " min-height: 24px; min-width: 0; }\n.board-name { flex: 0 1 auto;"
+        ),
+        tests=(
+            "tests/test_web_layout_board.py::test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages",
         ),
         needs_chrome=True,
     ),
@@ -22608,8 +22698,8 @@ MUTANTS = (
         # 워커가 없는 풀에도 「먼저 비는 워커가 가져갑니다」라고 말한다
         name="board-pool-without-worker-promises-one",
         path="src/remote_ci_monitor/web/app.js",
-        old="    else if (!p.cards.length) {   // 이 풀에 연결된 워커가 없다",
-        new="    else if (false) {   // 이 풀에 연결된 워커가 없다",
+        old="    else if (!served) {   // 이 풀에 일을 맡을 워커가 없다",
+        new="    else if (false) {   // 이 풀에 일을 맡을 워커가 없다",
         tests=("tests/web/board.test.js",),
         runner="node",
     ),
