@@ -250,6 +250,16 @@ of a key bumps that number and is listed here.
   `POST /jobs`) is not sent again. `--server` or `RCM_SERVER` for one run leaves the remembered
   move alone.
   ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
+- **The Rust worker learns to prove the coordinator (M13, part 1 — nothing is wired in yet).**
+  `rcmw` gets the pieces a paired worker needs before it may send a token: the pure pairing
+  computations (`pairing.rs`: HMAC-SHA256 built on its own sha256, hello classification, the
+  reject-MAC check against the bytes actually sent, address normalisation, the log sentences),
+  the identity gate (`gate.rs`: a hello before every token request, 5 → 60 s back-off, asked again
+  after 600 s or when a name's addresses change, one hello at a time, the whole hello inside 10 s
+  and its answer read to 4096 bytes), and the writer of the pairing state file (`pair_state.rs`,
+  the same bytes `rcm worker --check` and `rcm doctor` already read). Python and Rust both pass
+  one shared vector, `tests/vectors/pairing/pairing.json`. The worker does not use any of it
+  yet, so what a worker sends and does is unchanged.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

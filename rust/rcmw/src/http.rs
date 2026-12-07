@@ -9,8 +9,8 @@
 //! - 시한은 Python 소켓 시한과 같은 뜻이다: 연결 · 쓰기 · 읽기 한 번마다 `timeout`.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
 
 /// 응답 머리의 상한(서버의 요청 머리 상한과 같은 64 KiB)
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
@@ -108,10 +108,19 @@ fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
-fn connect(base: &Base, timeout: Duration) -> io::Result<TcpStream> {
+/// 소켓을 여는 함수 — 주소와 시한을 받아 연결 하나를 준다(M13 결정 686). 제품은 늘 `connect` 를
+/// 넘긴다: env 나 빌드 옵션으로 바꾸는 길은 없다. cargo 시험만 「주소 지도」를 넘긴다
+pub type ConnectFn = dyn Fn(&SocketAddr, Duration) -> io::Result<TcpStream> + Send + Sync;
+
+/// 제품이 쓰는 `ConnectFn`
+pub fn connect(addr: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    TcpStream::connect_timeout(addr, timeout)
+}
+
+fn connect_base(open: &ConnectFn, base: &Base, timeout: Duration) -> io::Result<TcpStream> {
     let mut last = None;
     for addr in (base.host.as_str(), base.port).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        match open(&addr, timeout) {
             Ok(s) => return Ok(s),
             Err(e) => last = Some(e),
         }
@@ -122,7 +131,12 @@ fn connect(base: &Base, timeout: Duration) -> io::Result<TcpStream> {
 /// 요청 하나를 새 연결로 보내고 답을 읽는다. `sink` 가 있으면 2xx 본문을 거기로 흘린다.
 /// 닿지 않음 · 시한 · 깨진 답은 `io::Error`
 pub fn send(base: &Base, req: Request, sink: Option<&mut dyn Write>) -> io::Result<Response> {
-    let stream = connect(base, req.timeout)?;
+    send_via(&connect, base, req, sink)
+}
+
+/// `send` 와 같되 소켓을 여는 함수를 인자로 받는다(M13 관문이 주소 지도를 끼우는 자리)
+pub fn send_via(open: &ConnectFn, base: &Base, req: Request, sink: Option<&mut dyn Write>) -> io::Result<Response> {
+    let stream = connect_base(open, base, req.timeout)?;
     stream.set_read_timeout(Some(req.timeout))?;
     stream.set_write_timeout(Some(req.timeout))?;
     let _ = stream.set_nodelay(true);
@@ -276,6 +290,197 @@ fn read_chunked(r: &mut impl BufRead, into: &mut dyn Write, limit: u64) -> io::R
             return Err(bad("bad chunk in the answer"));
         }
     }
+}
+
+// ── 전체 시한이 있는 요청(M13 결정 686 — hello 전용) ─────────────────────────
+
+/// `send_within` 의 답 — 머리와 상한 안에서 읽은 본문
+#[derive(Debug)]
+pub struct Bounded {
+    pub status: u16,
+    /// 상한 안에서 다 읽었을 때의 본문(아니면 비어 있다)
+    pub body: Vec<u8>,
+    /// 본문이 상한을 넘었다 — `cap + 1` 번째 바이트에서 읽기를 멈췄다
+    pub too_big: bool,
+    /// 머리는 받았으나 본문을 시한 안에 다 읽지 못했다(끊김 포함)
+    pub no_answer: bool,
+    /// 본문으로 읽은 바이트 수 — `cap + 1` 을 넘지 않는다
+    pub body_read: u64,
+}
+
+fn timed_out(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, what.to_string())
+}
+
+fn time_left(end: Instant) -> io::Result<Duration> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(timed_out("the deadline passed")) } else { Ok(left) }
+}
+
+/// 이름은 따로 둔 스레드에서 풀고 남은 시간만 기다린다. IP 글자는 풀 것이 없다
+fn resolve_within(host: &str, port: u16, left: Duration) -> io::Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = host.to_string();
+    std::thread::Builder::new().name("rcm-pair-resolve".into()).spawn(move || {
+        let _ = tx.send((name.as_str(), port).to_socket_addrs().map(|it| it.collect::<Vec<_>>()));
+    })?;
+    rx.recv_timeout(left).map_err(|_| timed_out("the name did not resolve in time"))?
+}
+
+/// 읽을 때마다 남은 전체 시간으로 소켓 시한을 다시 건다 — 소켓 조작마다의 시한은 조금씩 흘리는
+/// 서버를 막지 못한다
+struct DeadlineReader<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+    per_read: Duration,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now()); // mutcheck: rs-hello-deadline-per-read
+        if left.is_zero() {
+            return Err(timed_out("the answer took too long"));
+        }
+        let _ = self.per_read;
+        self.stream.set_read_timeout(Some(left))?;
+        let mut s = self.stream;
+        s.read(buf)
+    }
+}
+
+/// 요청 하나를 전체 시한 `total` 안에서 보낸다. 이름 풀기 · 연결 · 보내기 · 머리 · 본문이 모두 그 안이고,
+/// 본문은 `cap` 바이트까지만 읽는다(`cap + 1` 번째에서 멈춘다). 3xx 는 따르지 않는다. 본문은 비었거나
+/// `Body::Bytes` 만 보낸다
+pub fn send_within_via(open: &ConnectFn, base: &Base, req: Request, total: Duration, cap: usize) -> io::Result<Bounded> {
+    let end = Instant::now() + total;
+    let addrs = resolve_within(&base.host, base.port, time_left(end)?)?;
+    let mut last = None;
+    let mut found = None;
+    for addr in addrs {
+        match open(&addr, time_left(end)?) {
+            Ok(s) => {
+                found = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let stream = found.ok_or_else(|| last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address for the server")))?;
+    stream.set_write_timeout(Some(time_left(end)?))?;
+    let _ = stream.set_nodelay(true);
+    let mut head = format!("{} {}{} HTTP/1.1\r\nHost: {}\r\n", req.method, base.prefix, req.path, base.host_header());
+    for (k, v) in &req.headers {
+        if v.contains(['\r', '\n']) || k.contains(['\r', '\n', ':']) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "header with a line break"));
+        }
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let payload: &[u8] = match &req.body {
+        Body::Empty => b"",
+        Body::Bytes(b) => b,
+        Body::Stream(..) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "no streamed body here")),
+    };
+    if matches!(req.body, Body::Bytes(_)) || matches!(req.method, "POST" | "PUT") {
+        head.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    let mut w = &stream;
+    w.write_all(head.as_bytes())?;
+    w.write_all(payload)?;
+    w.flush()?;
+    let mut r = BufReader::with_capacity(8192, DeadlineReader { stream: &stream, end, per_read: total });
+    let mut used = 0;
+    let status_line = read_line(&mut r, &mut used)?;
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().unwrap_or("");
+    let status: u16 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(|| bad("not an HTTP answer"))?;
+    if !version.starts_with("HTTP/") || !(100..=599).contains(&status) {
+        return Err(bad("not an HTTP answer"));
+    }
+    let mut headers = Vec::new();
+    loop {
+        let line = read_line(&mut r, &mut used)?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let mut out = Bounded { status, body: Vec::new(), too_big: false, no_answer: false, body_read: 0 };
+    if req.method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) {
+        return Ok(out);
+    }
+    let chunked = resp_header(&headers, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
+    let length = resp_header(&headers, "content-length").map(|v| v.parse::<u64>());
+    let limit = cap as u64 + 1; // mutcheck: rs-hello-body-uncapped
+    let mut body = Vec::new();
+    let read = if chunked {
+        read_bounded_chunks(&mut r, &mut body, limit)
+    } else if let Some(n) = length {
+        match n {
+            Ok(n) => io::copy(&mut r.by_ref().take(n.min(limit)), &mut body).and_then(|got| {
+                if got < n.min(limit) { Err(bad("the answer ended before its Content-Length")) } else { Ok(got) }
+            }),
+            Err(_) => Err(bad("bad Content-Length in the answer")),
+        }
+    } else {
+        io::copy(&mut r.by_ref().take(limit), &mut body)
+    };
+    match read {
+        Ok(got) => {
+            out.body_read = got;
+            out.too_big = got as usize > cap;
+            if !out.too_big {
+                out.body = body;
+            }
+        }
+        Err(_) => {
+            out.no_answer = true;
+            out.body_read = body.len() as u64;
+        }
+    }
+    Ok(out)
+}
+
+/// 길이 없이 조각으로 오는 본문 — `limit` 바이트를 읽으면 멈춘다
+fn read_bounded_chunks(r: &mut impl BufRead, into: &mut Vec<u8>, limit: u64) -> io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let mut used = 0;
+        let line = read_line(r, &mut used)?;
+        let size = line.split(';').next().unwrap_or("").trim();
+        let n = u64::from_str_radix(size, 16).map_err(|_| bad("bad chunk size in the answer"))?;
+        if n == 0 {
+            loop {
+                let mut used = 0;
+                if read_line(r, &mut used)?.is_empty() {
+                    return Ok(total);
+                }
+            }
+        }
+        let want = n.min(limit - total);
+        let got = io::copy(&mut r.take(want), into)?;
+        total += got;
+        if got != want {
+            return Err(bad("the answer ended inside a chunk"));
+        }
+        if total >= limit {
+            return Ok(total);
+        }
+        let mut used = 0;
+        if !read_line(r, &mut used)?.is_empty() {
+            return Err(bad("bad chunk in the answer"));
+        }
+    }
+}
+
+/// `send_within_via` 에 제품의 `connect` 를 끼운 것
+pub fn send_within(base: &Base, req: Request, total: Duration, cap: usize) -> io::Result<Bounded> {
+    send_within_via(&connect, base, req, total, cap)
 }
 
 #[cfg(test)]

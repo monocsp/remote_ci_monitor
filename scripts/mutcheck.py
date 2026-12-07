@@ -24374,6 +24374,282 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    # ── M13 PR1 — Rust 워커가 서버의 신원을 확인한다(docs/m13-workplan.md §7.2). 순수 계산 ·
+    # 관문 · 상태 파일. 모두 cargo 시험이 빨개진다 ──
+    Mutant(
+        # `enc` 의 길이를 작은 끝으로 쓴다 — 모든 MAC 의 입력이 Python 과 달라진다
+        name="rs-pair-enc-little-endian",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            "        out.extend_from_slice(&(f.len() as u32).to_be_bytes());"
+            " // mutcheck: rs-pair-enc-little-endian"
+        ),
+        new="        out.extend_from_slice(&(f.len() as u32).to_le_bytes());",
+        tests=(
+            "pairing::tests::rp1_enc_rows_are_the_vector",
+            "pairing::tests::rp1_pair_mac_rows_are_the_vector",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 64바이트를 넘는 키를 해시하지 않고 자른다 — RFC 4231 의 경우 6 · 7
+        name="rs-hmac-long-key-not-hashed",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            "        block[..32].copy_from_slice(&sha256(key));"
+            " // mutcheck: rs-hmac-long-key-not-hashed"
+        ),
+        new="        block.copy_from_slice(&key[..64]);",
+        tests=("pairing::tests::rp2_rfc4231_cases_1_2_3_4_6_7",),
+        runner="cargo",
+    ),
+    Mutant(
+        # IPv4-mapped 주소를 IPv4 로 바꾸지 않는다 — 같은 서버가 두 정규형을 갖는다
+        name="rs-dialed-mapped-kept",
+        path="rust/rcmw/src/pairing.rs",
+        old="            Some(v4) => v4.to_string(), // mutcheck: rs-dialed-mapped-kept",
+        new='            Some(_v4) => format!("[{}]", compress_v6(&ip6)),',
+        tests=("pairing::tests::rp3_canonical_dialed_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # hello 의 `v` 가 true 여도 받는다 — 정수 1 만이어야 한다
+        name="rs-hello-v-loose",
+        path="rust/rcmw/src/pairing.rs",
+        old="    v.and_then(Value::as_strict_int) == Some(1) // mutcheck: rs-hello-v-loose",
+        new="    v.and_then(Value::as_py_int) == Some(1)",
+        tests=("pairing::tests::rp4_classify_hello_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 거절 MAC 검증이 늘 참이다 — 위장 서버의 401 하나가 워커를 영구히 멈춘다
+        name="rs-reject-mac-not-verified",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            "    mac_equal(got.as_bytes(), want.as_bytes()) // mutcheck: rs-reject-mac-not-verified"
+        ),
+        new="    let _ = (got, want);\n    true",
+        tests=("pairing::tests::rp5_verify_pair_reject_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 거절 MAC 에 보낸 본문의 sha256 대신 빈 본문의 것을 쓴다 — 본문을 바꾼 응답도 맞는다
+        name="rs-reject-body-hash-ignored",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            "    let want = pair_reject_mac(k, method, path, status, code, reason, nonce,"
+            " sent_sha256); // mutcheck: rs-reject-body-hash-ignored"
+        ),
+        new=(
+            "    let _ = sent_sha256;\n"
+            "    let want = pair_reject_mac(k, method, path, status, code, reason, nonce,"
+            ' &body_sha256(b""));'
+        ),
+        tests=("pairing::tests::rp5_verify_pair_reject_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # MAC 을 앞 32자만 견준다
+        name="rs-same-mac-prefix-only",
+        path="rust/rcmw/src/pairing.rs",
+        old="    for i in 0..a.len() { // mutcheck: rs-same-mac-prefix-only",
+        new="    for i in 0..a.len().min(32) {",
+        tests=(
+            "pairing::tests::rp5_mac_equal_looks_at_the_length_then_every_byte",
+            "pairing::tests::rp5_verify_pair_reject_rows_are_the_vector",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # J13 문장에 서버 글을 거르지 않고 싣는다 — 제어 문자 · bidi 가 로그에 들어간다
+        name="rs-j13-server-text-not-cleaned",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            '            let said = clean_text(a.error.unwrap_or(""), 200);'
+            " // mutcheck: rs-j13-server-text-not-cleaned"
+        ),
+        new='            let said = a.error.unwrap_or("").to_string();',
+        tests=("pairing::tests::rp6_sentence_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 관문이 hello 판정을 보지 않고 확인됨으로 둔다 — 틀린 MAC 뒤의 두 번째 토큰 요청이 나간다
+        name="rs-gate-ignores-verdict",
+        path="rust/rcmw/src/gate.rs",
+        old=("            if h.verdict == HelloVerdict::Ok { // mutcheck: rs-gate-ignores-verdict"),
+        new="            if true {",
+        tests=("gate::tests::rp8_a_gate_in_front_of_a_server_with_a_wrong_mac_sends_no_token",),
+        runner="cargo",
+    ),
+    Mutant(
+        # hello 의 nonce 를 프로세스에 하나만 만든다 — 한 번 본 응답을 다시 쓸 수 있다
+        name="rs-hello-nonce-reused",
+        path="rust/rcmw/src/gate.rs",
+        old="    let nonce = new_nonce(); // mutcheck: rs-hello-nonce-reused",
+        new=(
+            "    let nonce = {\n"
+            "        static ONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();\n"
+            "        ONCE.get_or_init(new_nonce).clone()\n"
+            "    };"
+        ),
+        tests=("gate::tests::rp9_two_hellos_carry_different_lowercase_hex_nonces",),
+        runner="cargo",
+    ),
+    Mutant(
+        # hello 물러섬을 늘 5초로 둔다 — 닿지 않는 서버에 5초마다 묻는다
+        name="rs-hello-backoff-flat",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "                st.backoff = (st.backoff * 2.0).min(HELLO_BACKOFF_MAX);"
+            " // mutcheck: rs-hello-backoff-flat"
+        ),
+        new="                st.backoff = HELLO_BACKOFF_START;",
+        tests=("gate::tests::rp10_hello_waits_5_10_20_40_60_60_seconds",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 통과해도 물러섬을 되돌리지 않는다
+        name="rs-hello-backoff-kept-after-ok",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "                st.backoff = HELLO_BACKOFF_START;"
+            " // mutcheck: rs-hello-backoff-kept-after-ok\n"
+        ),
+        new="",
+        tests=("gate::tests::rp11_a_passed_hello_puts_the_wait_back_to_5_seconds",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 600초 규칙을 뺀다 — 한 번 확인한 서버를 영원히 믿는다
+        name="rs-rehello-timer-ignored",
+        path="rust/rcmw/src/gate.rs",
+        old="        age < REHELLO_SECONDS // mutcheck: rs-rehello-timer-ignored",
+        new="        let _ = age;\n        true",
+        tests=("gate::tests::rp12_a_verified_ip_url_is_asked_again_at_600_seconds_not_599",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 이름을 다시 풀지 않는다 — 이름이 다른 컴퓨터로 옮겨 가도 확인된 채로 있다
+        name="rs-name-recheck-never-started",
+        path="rust/rcmw/src/gate.rs",
+        old="            self.start_recheck(); // mutcheck: rs-name-recheck-never-started",
+        new="            let _ = Self::start_recheck;",
+        tests=(
+            "gate::tests::rp13_a_changed_address_set_makes_the_next_token_request_start_with_a_hello",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 연결 실패 뒤에도 확인됨을 둔다 — 다시 닿은 곳이 다른 컴퓨터여도 hello 없이 토큰이 나간다
+        name="rs-gate-keeps-verified-after-failure",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "                self.invalidate(); // mutcheck: rs-gate-keeps-verified-after-failure\n"
+        ),
+        new="",
+        tests=(
+            "gate::tests::rp15_a_failed_connection_makes_the_next_token_request_start_with_a_hello",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 전체 시한 대신 읽기마다의 시한을 쓴다 — 머리 줄을 흘리는 서버가 hello 를 붙잡는다
+        name="rs-hello-deadline-per-read",
+        path="rust/rcmw/src/http.rs",
+        old=(
+            "        let left = self.end.saturating_duration_since(Instant::now());"
+            " // mutcheck: rs-hello-deadline-per-read"
+        ),
+        new="        let left = self.per_read;",
+        tests=(
+            "gate::tests::rp16_a_hello_answered_one_header_line_at_a_time_ends_at_the_whole_deadline",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # hello 답을 4097바이트에서 끊지 않는다 — 큰 본문이 메모리를 채운다
+        name="rs-hello-body-uncapped",
+        path="rust/rcmw/src/http.rs",
+        old="    let limit = cap as u64 + 1; // mutcheck: rs-hello-body-uncapped",
+        new="    let limit = u64::MAX;",
+        tests=(
+            "gate::tests::rp17_a_hello_body_without_a_length_is_read_to_4097_bytes_and_no_further",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # hello 잠금을 뺀다 — 레인 여덟이 한꺼번에 hello 를 보낸다
+        name="rs-gate-parallel-hellos",
+        path="rust/rcmw/src/gate.rs",
+        old=("        let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos\n"),
+        new="",
+        tests=("gate::tests::rp18_eight_threads_on_an_unverified_gate_make_one_hello",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 상태 파일의 키를 정렬하지 않는다 — Python 의 파일과 바이트가 달라진다
+        name="rs-pair-state-key-order",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "            sorted.sort_by(|a, b| a.0.cmp(&b.0));"
+            " // mutcheck: rs-pair-state-key-order\n"
+        ),
+        new="",
+        tests=("pair_state::tests::rp19_the_state_vector_is_what_the_rust_writer_writes",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 상태 파일을 0644 로 만든다 — 같은 컴퓨터의 다른 사용자가 읽는다
+        name="rs-pair-state-group-readable",
+        path="rust/rcmw/src/pair_state.rs",
+        old="        opts.mode(0o600); // mutcheck: rs-pair-state-group-readable",
+        new="        opts.mode(0o644);",
+        tests=(
+            "pair_state::tests::rp21_a_new_folder_is_0700_and_the_file_0600_even_with_umask_022",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 폴더가 링크인지 보지 않는다 — 링크가 가리키는 폴더에 쓴다
+        name="rs-pair-state-follows-link",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "        let st = fs::symlink_metadata(&folder)?;"
+            " // mutcheck: rs-pair-state-follows-link"
+        ),
+        new="        let st = fs::metadata(&folder)?;",
+        tests=("pair_state::tests::rp22_a_link_in_place_of_the_folder_is_not_written_through",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시작할 때 `last_terminal` 을 지운다 — 다시 뜬 프로세스가 앞 프로세스의 종료 증거를 잃는다
+        name="rs-pair-state-terminal-dropped-at-start",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "                    lock(&self.doc).last_terminal = Some(carried);"
+            " // mutcheck: rs-pair-state-terminal-dropped-at-start"
+        ),
+        new="                    let _ = carried;",
+        tests=("pair_state::tests::rp23_a_new_process_keeps_last_terminal_until_its_registration",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 임시 파일 없이 그 자리에 쓴다 — 쓰다 죽으면 앞 판의 파일이 반쯤 덮인다
+        name="rs-pair-state-written-in-place",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            '        let tmp = folder.join(format!(".{name}.tmp-{}-{}", std::process::id(),'
+            " &crate::client::session_id()[..8]));"
+            " // mutcheck: rs-pair-state-written-in-place\n"
+            "        opts.write(true).create_new(true).custom_flags(libc::O_NOFOLLOW);\n"
+        ),
+        new=(
+            "        let tmp = folder.join(&name);\n"
+            "        opts.write(true).create(true).truncate(true).custom_flags(libc::O_NOFOLLOW);\n"
+        ),
+        tests=("pair_state::tests::rp24_a_failure_before_the_rename_leaves_the_previous_bytes",),
+        runner="cargo",
+    ),
 )
 
 

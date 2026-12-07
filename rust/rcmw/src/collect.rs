@@ -508,6 +508,25 @@ impl Sha256 {
         self.buf.extend_from_slice(data);
     }
 
+    /// 32바이트를 그대로 준다(M13 — HMAC 이 `hexdigest` 를 다시 풀지 않는다)
+    pub fn digest(mut self) -> [u8; 32] {
+        let bits = self.len.wrapping_mul(8);
+        let mut tail = std::mem::take(&mut self.buf);
+        tail.push(0x80);
+        while tail.len() % 64 != 56 {
+            tail.push(0);
+        }
+        tail.extend_from_slice(&bits.to_be_bytes());
+        for b in tail.chunks(64) {
+            self.block(b);
+        }
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.chunks_mut(4).zip(self.h) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
     pub fn hexdigest(mut self) -> String {
         let bits = self.len.wrapping_mul(8);
         let mut tail = std::mem::take(&mut self.buf);

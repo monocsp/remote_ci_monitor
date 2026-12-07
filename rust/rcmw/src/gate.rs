@@ -1,0 +1,1083 @@
+//! 신원 관문(M13 PR1, `docs/m13-workplan.md` §4.3 · 결정 686) — Python `client.PairGate` 의 Rust 짝.
+//!
+//! 짝지은 워커는 토큰을 싣기 전에 서버가 같은 신원인지 `POST /pair/hello` 로 묻는다. 답의 MAC 이 맞아야
+//! 「확인됨」(J1)이고 그 전에는 토큰 요청을 한 건도 내보내지 않는다. 토큰을 싣는 길은 이 관문의
+//! `request` 하나다(위험 R1). 값은 Python 상수와 같다(공유 벡터 RP7).
+//!
+//! - 「확인됨」은 마지막 J1 에서 600초 안이고, 이름 URL 이면 그때와 주소 집합이 같을 때다(30초마다 다시
+//!   푼다). 연결에 실패하면 놓는다(J11). 검증되지 않은 거절(J6′ · J12′)에 놓는 것은 부르는 쪽의
+//!   `invalidate()` 다(Python 과 같다).
+//! - 확인되지 않았으면 hello 를 하고, 앞선 hello 가 실패했으면 5 → 60초 물러섬이 지날 때까지 hello 없이
+//!   거절한다. hello 는 한 번에 하나다(잠금).
+//! - hello 는 이름 풀기 · 연결 · 보내기 · 머리 · 본문 전체에 10초, 답 본문은 4096바이트까지만 읽는다.
+//! - 토큰 요청마다 새 nonce 를 `X-RCM-Pair-Nonce` 로 싣고 오류 답(401 · 403 · 409)에는 그 거절의
+//!   `pair_reject_mac` 을 보낸 본문의 sha256 으로 검증한 결과를 단다.
+//! - 소켓은 `Link` 가 가진 `ConnectFn` 으로 연다. 제품은 늘 `http::connect` 다.
+//! - 비밀(K · 토큰)은 `Debug` · 오류 글 · 로그에 나오지 않는다.
+
+use crate::client::session_id;
+use crate::collect::Sha256;
+use crate::http::{self, Base, Body, ConnectFn, Request, Response};
+use crate::outbox::json::{self, Value};
+use crate::pairing::{self, HelloVerdict, Secret};
+use std::collections::BTreeSet;
+use std::io::{self, Read};
+use std::net::{IpAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// hello 하나의 이름 풀기 · 연결 · 보내기 · 머리 · 본문 전체 시한
+pub const HELLO_DEADLINE_SECONDS: f64 = 10.0;
+/// hello 답 본문 상한 — 4097번째 바이트에서 멈춘다
+pub const RESPONSE_MAX_BYTES: usize = 4096;
+/// 확인된 뒤에도 마지막 J1 에서 이만큼 지나면 다음 토큰 요청 앞에 hello
+pub const REHELLO_SECONDS: f64 = 600.0;
+/// 이름 URL 의 주소를 다시 푸는 간격과 한 번 푸는 시한
+pub const RESOLVE_RECHECK_SECONDS: f64 = 30.0;
+pub const RESOLVE_DEADLINE_SECONDS: f64 = 5.0;
+/// hello 물러섬 5 → 10 → 20 → 40 → 60초, J1 이 5초로 되돌린다
+pub const HELLO_BACKOFF_START: f64 = 5.0;
+pub const HELLO_BACKOFF_MAX: f64 = 60.0;
+/// 등록 재시도 물러섬 5 → 60초(PR2 의 판정 표가 쓴다)
+pub const RETRY_START_SECONDS: f64 = 5.0;
+pub const RETRY_MAX_SECONDS: f64 = 60.0;
+/// 검증된 `bad_mac` 을 이만큼 받으면 끝낸다 · 앞의 둘 뒤의 고정 간격
+pub const BAD_MAC_LIMIT: u32 = 3;
+pub const BAD_MAC_RETRY_SECONDS: f64 = 5.0;
+/// 같은 경고를 되풀이하는 간격
+pub const WARN_REPEAT_SECONDS: f64 = 600.0;
+/// 다시 찾기 때 hello 할 후보의 상한
+pub const DISCOVERY_MAX: usize = 8;
+
+/// 단조 시계(초). 시험이 손으로 민다
+pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+/// 이름의 주소 집합을 푸는 함수. 시험이 주입한다
+pub type Resolver = Arc<dyn Fn(&str) -> io::Result<Vec<String>> + Send + Sync>;
+/// 다시 풀기 스레드가 한 바퀴 쉬는 자리 — 참을 돌려주면 스레드가 끝난다. 시험이 한 바퀴씩 돌린다
+pub type RecheckWait = Arc<dyn Fn(f64) -> bool + Send + Sync>;
+type Listener = Box<dyn Fn(&Hello) + Send + Sync>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 소켓을 여는 함수를 든 관문의 길. 제품은 늘 `Link::product()` 다
+#[derive(Clone)]
+pub struct Link {
+    pub connect: Arc<ConnectFn>,
+}
+
+impl Link {
+    pub fn new(connect: Arc<ConnectFn>) -> Link {
+        Link { connect }
+    }
+
+    pub fn product() -> Link {
+        Link::new(Arc::new(http::connect))
+    }
+}
+
+/// hello 하나의 판정. `verdict` 의 이름은 화면 · JSON · 로그에 그대로 내보내지 않는다
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hello {
+    pub verdict: HelloVerdict,
+    /// 0 은 답이 없었다는 뜻이다
+    pub status: u16,
+    pub dialed: String,
+    pub challenge: Option<String>,
+}
+
+/// 토큰 요청을 내보내지 못한 까닭 — 모두 토큰이 나가지 않았다는 뜻이다
+#[derive(Debug)]
+pub enum GateError {
+    /// 끝내는 중(J6 · J7 · J9) — 이 프로세스는 더 토큰을 보내지 않는다
+    Closed(String),
+    /// 관문이 확인한 서버가 아닌 곳으로 가는 요청
+    Elsewhere { dialed: String, url: String },
+    /// 서버를 확인하지 못했다(J2 ~ J5)
+    Unverified(Hello),
+    /// 토큰 요청이 서버에 닿지 못했다(J11 — 확인을 놓았다)
+    Unreachable(String),
+}
+
+impl std::fmt::Display for GateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GateError::Closed(why) => write!(f, "stopping: {why} — not sending the token"),
+            GateError::Elsewhere { dialed, url } => write!(
+                f,
+                "the pairing check is for {}, not {} — not sending the token",
+                pairing::redact_userinfo(dialed),
+                pairing::redact_userinfo(url)
+            ),
+            GateError::Unverified(h) => f.write_str(&pairing::hello_sentence(h.verdict, h.status, &h.dialed)),
+            GateError::Unreachable(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for GateError {}
+
+/// 관문을 만들 때의 바깥 의존
+pub struct GateOptions {
+    pub clock: Clock,
+    /// 이름 URL 의 주소 집합을 푸는 함수. None 이면 5초 시한이 있는 진짜 풀이
+    pub resolve: Option<Resolver>,
+    /// None 이면 30초를 진짜로 기다린다
+    pub recheck_wait: Option<RecheckWait>,
+}
+
+impl GateOptions {
+    pub fn real() -> GateOptions {
+        let began = Instant::now();
+        GateOptions { clock: Arc::new(move || began.elapsed().as_secs_f64()), resolve: None, recheck_wait: None }
+    }
+}
+
+/// 토큰을 싣는 요청 하나. 토큰 · nonce 머리는 관문이 단다
+pub struct TokenRequest<'a> {
+    pub method: &'a str,
+    /// 질의를 포함한 경로
+    pub path: &'a str,
+    pub token: &'a str,
+    /// 토큰 · nonce 를 뺀 머리
+    pub headers: Vec<(String, String)>,
+    pub body: Body<'a>,
+    pub timeout: Duration,
+}
+
+/// 토큰 요청의 답
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub body_len: u64,
+    /// 이 요청에 실은 nonce
+    pub nonce: String,
+    /// 401 · 403 · 409 일 때만: 그 거절의 `pair_reject_mac` 이 이 요청의 nonce 와 보낸 본문으로 맞나
+    pub reject_verified: Option<bool>,
+}
+
+// ── hello ───────────────────────────────────────────────────────────────────
+
+fn base_url(server: &str) -> String {
+    let url = if server.contains("://") { server.to_string() } else { format!("http://{server}") };
+    url.trim_end_matches('/').to_string()
+}
+
+/// 64자 소문자 hex — 세션 id 를 두 번 이어 만든다(`client::session_id`)
+fn new_nonce() -> String {
+    format!("{}{}", session_id(), session_id())
+}
+
+/// `POST /pair/hello` 하나(익명 — 토큰 · nonce 헤더를 싣지 않는다). 리디렉트를 따르지 않는다. 답은
+/// 4096바이트까지만 읽고 이름 풀기부터 본문까지 모두 `deadline` 안이다
+pub fn pair_hello(link: &Link, server: &str, pair_id: &str, k: &Secret, deadline: Duration) -> Hello {
+    pair_hello_stats(link, server, pair_id, k, deadline).0
+}
+
+/// `pair_hello` 와 같되 본문으로 읽은 바이트 수도 준다(시험이 상한을 본다)
+pub fn pair_hello_stats(link: &Link, server: &str, pair_id: &str, k: &Secret, deadline: Duration) -> (Hello, u64) {
+    let url = base_url(server);
+    let Some(dialed) = pairing::canonical_dialed(&url) else {
+        // 정규형이 없다(사용자 정보 · 틀린 포트 · 모르는 스킴) — J5. 주소는 문장 · 상태 파일에 실리므로
+        // 사용자 정보를 지운다
+        return (Hello { verdict: HelloVerdict::Other, status: 0, dialed: pairing::redact_userinfo(&url), challenge: None }, 0);
+    };
+    let unavailable = |status: u16, read: u64| (Hello { verdict: HelloVerdict::Unavailable, status, dialed: dialed.clone(), challenge: None }, read);
+    let nonce = new_nonce(); // mutcheck: rs-hello-nonce-reused
+    let body = format!("{{\"v\": 1, \"pair_id\": \"{pair_id}\", \"nonce\": \"{nonce}\", \"dialed\": \"{dialed}\"}}");
+    let Ok(base) = Base::parse(&url) else {
+        return unavailable(0, 0);
+    };
+    let req = Request {
+        method: "POST",
+        path: "/pair/hello",
+        headers: vec![
+            ("Accept-Encoding".into(), "identity".into()),
+            ("User-Agent".into(), format!("rcm/{}", crate::VERSION)),
+            ("Accept".into(), "application/json".into()),
+            ("Content-Type".into(), "application/json".into()),
+        ],
+        body: Body::Bytes(body.as_bytes()),
+        timeout: deadline,
+    };
+    let Ok(answer) = http::send_within_via(&*link.connect, &base, req, deadline, RESPONSE_MAX_BYTES) else {
+        return unavailable(0, 0);
+    };
+    if answer.no_answer {
+        return unavailable(if answer.status == 200 { 0 } else { answer.status }, answer.body_read);
+    }
+    let doc = if answer.too_big { None } else { std::str::from_utf8(&answer.body).ok().and_then(json::parse) };
+    let verdict = pairing::classify_hello(answer.status, doc.as_ref(), k.as_bytes(), pair_id, &nonce, &dialed);
+    let challenge = if verdict == HelloVerdict::Ok { doc.as_ref().and_then(|d| d.get("challenge")).and_then(Value::as_str).map(str::to_string) } else { None };
+    (Hello { verdict, status: answer.status, dialed, challenge }, answer.body_read)
+}
+
+fn is_ip(host: &str) -> bool {
+    host.split('%').next().unwrap_or("").parse::<IpAddr>().is_ok()
+}
+
+/// 이름의 주소 집합 — 시한(`RESOLVE_DEADLINE_SECONDS`)까지만 기다린다. 넘기거나 실패하면 오류이고 부른 쪽은
+/// 이전 집합을 그대로 둔다
+fn resolve_addresses(host: &str) -> io::Result<Vec<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = host.to_string();
+    std::thread::Builder::new().name("rcm-pair-resolve".into()).spawn(move || {
+        let _ = tx.send((name.as_str(), 0u16).to_socket_addrs().map(|it| it.map(|a| a.ip().to_string()).collect::<Vec<_>>()));
+    })?;
+    rx.recv_timeout(Duration::from_secs_f64(RESOLVE_DEADLINE_SECONDS)).map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("cannot resolve {host}")))?
+}
+
+// ── 관문 ────────────────────────────────────────────────────────────────────
+
+struct State {
+    verified_at: Option<f64>,
+    addresses: Option<BTreeSet<String>>,
+    moved: bool,
+    backoff: f64,
+    next_hello_at: Option<f64>,
+    last: Option<Hello>,
+}
+
+pub struct Gate {
+    pub pair_id: String,
+    k: Secret,
+    server: String,
+    base: Base,
+    clock: Clock,
+    link: Link,
+    resolve: Resolver,
+    recheck_wait: Option<RecheckWait>,
+    hello_deadline: Duration,
+    state: Mutex<State>,
+    hello_lock: Mutex<()>,
+    closed: Mutex<Option<String>>,
+    listeners: Mutex<Vec<Listener>>,
+    recheck_thread: Mutex<Option<JoinHandle<()>>>,
+    recheck_stopped: AtomicBool,
+    wake: (Mutex<bool>, Condvar),
+}
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gate").field("pair_id", &self.pair_id).field("server", &pairing::redact_userinfo(&self.server)).finish_non_exhaustive()
+    }
+}
+
+/// 보내는 본문을 읽는 대로 sha256 을 잰다(거절 MAC 은 실제로 보낸 바이트의 해시를 덮는다)
+struct Hashing<'a> {
+    inner: &'a mut dyn Read,
+    sha: Sha256,
+}
+
+impl Read for Hashing<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.sha.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl Gate {
+    /// `pair_secret` 이 틀렸거나 `https://` 이면 Err(비밀은 오류 글에 싣지 않는다)
+    pub fn new(server: &str, pair_secret: &str, link: Link, opts: GateOptions) -> Result<Arc<Gate>, String> {
+        let Some((pair_id, k)) = pairing::parse_pair_secret(pair_secret) else {
+            return Err("pair_secret is malformed".to_string());
+        };
+        let server = base_url(server);
+        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
+        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
+        let base = Base::parse(&server).map_err(|e| e.replace(&server, &pairing::redact_userinfo(&server)))?;
+        let resolve: Resolver = opts.resolve.unwrap_or_else(|| Arc::new(resolve_addresses));
+        Ok(Arc::new(Gate {
+            pair_id,
+            k: Secret::new(k),
+            server,
+            base,
+            clock: opts.clock,
+            link,
+            resolve,
+            recheck_wait: opts.recheck_wait,
+            hello_deadline: Duration::from_secs_f64(HELLO_DEADLINE_SECONDS),
+            state: Mutex::new(State { verified_at: None, addresses: None, moved: false, backoff: HELLO_BACKOFF_START, next_hello_at: None, last: None }),
+            hello_lock: Mutex::new(()),
+            closed: Mutex::new(None),
+            listeners: Mutex::new(Vec::new()),
+            recheck_thread: Mutex::new(None),
+            recheck_stopped: AtomicBool::new(false),
+            wake: (Mutex::new(false), Condvar::new()),
+        }))
+    }
+
+    /// 이 관문이 확인하는 서버의 정규형 — 글·로그에 싣는 주소(사용자 정보 없음)
+    pub fn dialed(&self) -> String {
+        pairing::canonical_dialed(&self.server).unwrap_or_else(|| pairing::redact_userinfo(&self.server))
+    }
+
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// hello 마다 부른다(워커의 경고 · 상태 파일). 값은 넘기지 않는다
+    pub fn add_listener(&self, f: impl Fn(&Hello) + Send + Sync + 'static) {
+        lock(&self.listeners).push(Box::new(f));
+    }
+
+    pub fn last(&self) -> Option<Hello> {
+        lock(&self.state).last.clone()
+    }
+
+    fn fresh(&self, st: &State) -> bool {
+        let Some(at) = st.verified_at else {
+            return false;
+        };
+        if st.moved {
+            return false;
+        }
+        let age = (self.clock)() - at;
+        age < REHELLO_SECONDS // mutcheck: rs-rehello-timer-ignored
+    }
+
+    pub fn verified(&self) -> bool {
+        self.fresh(&lock(&self.state))
+    }
+
+    /// hello 하나를 보내고 판정을 남긴다. J1 이면 「확인됨」 시계와 hello 물러섬을 새로 한다
+    pub fn hello(self: &Arc<Self>) -> Hello {
+        let h = pair_hello(&self.link, &self.server, &self.pair_id, &self.k, self.hello_deadline);
+        let now = (self.clock)();
+        {
+            let mut st = lock(&self.state);
+            st.last = Some(h.clone());
+            if h.verdict == HelloVerdict::Ok { // mutcheck: rs-gate-ignores-verdict
+                st.verified_at = Some(now);
+                st.moved = false;
+                st.addresses = None; // 다음 다시 풀기가 J1 때의 집합을 잰다
+                st.backoff = HELLO_BACKOFF_START; // mutcheck: rs-hello-backoff-kept-after-ok
+                st.next_hello_at = None;
+            } else {
+                st.verified_at = None;
+                st.next_hello_at = Some(now + st.backoff);
+                st.backoff = (st.backoff * 2.0).min(HELLO_BACKOFF_MAX); // mutcheck: rs-hello-backoff-flat
+            }
+        }
+        if h.verdict == HelloVerdict::Ok {
+            self.start_recheck(); // mutcheck: rs-name-recheck-never-started
+        }
+        for f in lock(&self.listeners).iter() {
+            f(&h);
+        }
+        h
+    }
+
+    /// `url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만
+    pub fn serves(&self, url: &str) -> bool {
+        let there = base_url(url);
+        if there == self.server {
+            // 이 관문의 서버 그대로다 — 정규형이 없는 주소라도 hello 로 판정한다(J5)
+            return true;
+        }
+        pairing::canonical_dialed(&there).is_some_and(|d| Some(d) == pairing::canonical_dialed(&self.server))
+    }
+
+    /// 토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `Unverified`. `url` 은 그 토큰
+    /// 요청이 가는 곳이다. 이 관문의 서버가 아니면 hello 없이 `Elsewhere`
+    pub fn ensure(self: &Arc<Self>, url: Option<&str>) -> Result<(), GateError> {
+        if let Some(why) = lock(&self.closed).clone() {
+            return Err(GateError::Closed(why));
+        }
+        if let Some(u) = url
+            && !self.serves(u)
+        {
+            return Err(GateError::Elsewhere { dialed: self.dialed(), url: base_url(u) });
+        }
+        let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos
+        let waiting_on = {
+            let st = lock(&self.state);
+            if self.fresh(&st) {
+                return Ok(());
+            }
+            if st.next_hello_at.is_some_and(|t| (self.clock)() < t) { st.last.clone() } else { None }
+        };
+        if let Some(last) = waiting_on {
+            return Err(GateError::Unverified(last));
+        }
+        let h = self.hello();
+        if h.verdict == HelloVerdict::Ok { Ok(()) } else { Err(GateError::Unverified(h)) }
+    }
+
+    /// 「확인 전」으로 — 연결 실패(J11) · 검증되지 않은 거절(J6′ · J12′)
+    pub fn invalidate(&self) {
+        lock(&self.state).verified_at = None;
+    }
+
+    /// 끝내는 중 — 이 뒤로 토큰 요청은 0건이다
+    pub fn close(&self, why: &str) {
+        *lock(&self.closed) = Some(why.to_string());
+        self.wake_up();
+    }
+
+    /// 이 거절의 `pair_reject_mac` 이 그 요청의 nonce 와 보낸 본문으로 맞나
+    pub fn reject_verified(&self, method: &str, path: &str, status: u16, body: Option<&Value>, nonce: &str, sent_sha256: &str) -> bool {
+        pairing::verify_pair_reject(self.k.as_bytes(), method, path, status, body, nonce, sent_sha256)
+    }
+
+    /// 등록 본문 `pair_proof` 의 (`challenge`, `mac`)
+    pub fn register_proof(&self, challenge: &str, worker_session_id: &str) -> (String, String) {
+        (challenge.to_string(), pairing::register_proof_mac(self.k.as_bytes(), &self.pair_id, challenge, worker_session_id))
+    }
+
+    /// 토큰 요청 하나 — 관문을 지나고(J1 이 아니면 토큰은 나가지 않는다) 요청마다 새 nonce 를 싣는다.
+    /// 연결에 실패하면 확인을 놓는다(J11). 오류 답(401 · 403 · 409)에는 `reject_verified` 를 단다
+    pub fn request(self: &Arc<Self>, mut req: TokenRequest) -> Result<Answer, GateError> {
+        self.ensure(None)?;
+        let nonce = new_nonce();
+        let mut headers = std::mem::take(&mut req.headers);
+        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone()));
+        headers.push(("Authorization".into(), format!("Bearer {}", req.token)));
+        let body = std::mem::replace(&mut req.body, Body::Empty);
+        let (sent, sha) = match body {
+            Body::Stream(inner, n) => {
+                let mut hashing = Hashing { inner, sha: Sha256::default() };
+                let sent = self.send_raw(req.method, req.path, req.timeout, headers, Body::Stream(&mut hashing, n));
+                (sent, hashing.sha.hexdigest())
+            }
+            Body::Bytes(b) => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Bytes(b)), pairing::body_sha256(b)),
+            Body::Empty => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Empty), pairing::body_sha256(b"")),
+        };
+        let resp: Response = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                self.invalidate(); // mutcheck: rs-gate-keeps-verified-after-failure
+                return Err(GateError::Unreachable(format!("cannot reach {}: {e}", pairing::redact_userinfo(&self.server))));
+            }
+        };
+        let reject_verified = matches!(resp.status, 401 | 403 | 409).then(|| {
+            let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object).unwrap_or_else(|| Value::Object(Vec::new()));
+            let path = format!("{}{}", self.base.prefix, req.path.split('?').next().unwrap_or(""));
+            self.reject_verified(req.method, &path, resp.status, Some(&parsed), &nonce, &sha)
+        });
+        Ok(Answer { status: resp.status, headers: resp.headers, body: resp.body, body_len: resp.body_len, nonce, reject_verified })
+    }
+
+    /// 요청 하나를 이 관문의 `ConnectFn` 으로 보낸다(리디렉트를 따르지 않는다)
+    fn send_raw<'x>(&self, method: &'x str, path: &'x str, timeout: Duration, headers: Vec<(String, String)>, body: Body<'x>) -> io::Result<Response> {
+        let out = Request { method, path, headers, body, timeout };
+        http::send_via(&*self.link.connect, &self.base, out, None)
+    }
+
+    // ── 이름 URL 의 주소 집합(J14) ──────────────────────────────────────────
+
+    fn wake_up(&self) {
+        *lock(&self.wake.0) = true;
+        self.wake.1.notify_all();
+    }
+
+    /// 이름 URL 이면 다시 풀기 스레드를 한 번 띄운다. 이미 돌면 깨워 이 J1 의 집합을 바로 재게 한다.
+    /// IP URL 은 풀 이름이 없다
+    fn start_recheck(self: &Arc<Self>) {
+        let host = self.base.host.as_str();
+        if host.is_empty() || is_ip(host) || self.recheck_stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut th = lock(&self.recheck_thread);
+        if th.as_ref().is_none_or(JoinHandle::is_finished) {
+            let me = self.clone();
+            let handle = std::thread::Builder::new().name("rcm-pair-recheck".into()).spawn(move || me.recheck_loop()).expect("the recheck thread starts");
+            *th = Some(handle);
+            return;
+        }
+        drop(th);
+        self.wake_up();
+    }
+
+    /// 30초마다 이름을 다시 푼다. 토큰 요청은 이 스레드를 기다리지 않는다 — 바뀐 것을 본 뒤의 첫 토큰
+    /// 요청이 hello 한다. 끝내는 중이거나 멈추면 끝난다
+    fn recheck_loop(&self) {
+        while !self.recheck_stopped.load(Ordering::SeqCst) && lock(&self.closed).is_none() {
+            self.recheck_addresses();
+            if let Some(wait) = &self.recheck_wait {
+                if wait(RESOLVE_RECHECK_SECONDS) {
+                    return;
+                }
+            } else {
+                let mut flag = lock(&self.wake.0);
+                if !*flag {
+                    flag = self.wake.1.wait_timeout(flag, Duration::from_secs_f64(RESOLVE_RECHECK_SECONDS)).unwrap_or_else(|e| e.into_inner()).0;
+                }
+                *flag = false;
+            }
+        }
+    }
+
+    /// 이름 URL 의 주소를 다시 푼다. J1 뒤 첫 풀이가 그때의 집합이고 그 뒤 달라지면 「확인 전」이다. IP URL
+    /// 은 보지 않는다. 풀지 못하면 이전 집합을 그대로 둔다
+    pub fn recheck_addresses(&self) {
+        let host = self.base.host.as_str();
+        if host.is_empty() || is_ip(host) {
+            return;
+        }
+        let Ok(found) = (self.resolve)(host) else {
+            return;
+        };
+        let got: BTreeSet<String> = found.into_iter().collect();
+        let mut st = lock(&self.state);
+        if st.verified_at.is_none() {
+            return;
+        }
+        match &st.addresses {
+            None => st.addresses = Some(got),
+            Some(before) if *before != got => {
+                st.addresses = Some(got);
+                st.moved = true;
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// 다시 풀기 스레드가 돌고 있다
+    pub fn rechecking(&self) -> bool {
+        lock(&self.recheck_thread).as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    /// 다시 풀기 스레드를 멈춘다 — 이 관문을 더 쓰지 않을 때(서버를 옮김 · 끝)
+    pub fn stop(&self) {
+        self.recheck_stopped.store(true, Ordering::SeqCst);
+        self.wake_up();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    //! 시험 도구 — 주소 지도 · 손으로 미는 시계 · 손으로 돌리는 바퀴(§7.1). 제품 빌드에는 없다
+    use super::{Clock, RecheckWait};
+    use crate::http::{self, ConnectFn};
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// 문서용 주소(`192.0.2.x`)를 시험의 루프백 서버로 잇는 표. 제품은 지도를 모른다 — `gate::Link` 를
+    /// 만들 때 `http::connect` 대신 넘기는 `ConnectFn` 이다
+    #[derive(Default)]
+    pub struct AddressMap {
+        pairs: Mutex<Vec<(SocketAddr, SocketAddr)>>,
+    }
+
+    impl AddressMap {
+        pub fn new() -> Arc<AddressMap> {
+            Arc::new(AddressMap::default())
+        }
+
+        pub fn add(&self, from: &str, to: SocketAddr) {
+            self.pairs.lock().unwrap().push((from.parse().expect("a socket address"), to));
+        }
+
+        pub fn connect_fn(self: &Arc<Self>) -> Arc<ConnectFn> {
+            let me = self.clone();
+            Arc::new(move |addr: &SocketAddr, timeout: Duration| {
+                let target = me.pairs.lock().unwrap().iter().find(|(from, _)| from == addr).map_or(*addr, |(_, to)| *to);
+                http::connect(&target, timeout)
+            })
+        }
+    }
+
+    /// 손으로 미는 단조 시계(초)
+    #[derive(Clone)]
+    pub struct ManualClock(Arc<Mutex<f64>>);
+
+    impl ManualClock {
+        pub fn new(start: f64) -> ManualClock {
+            ManualClock(Arc::new(Mutex::new(start)))
+        }
+
+        pub fn now(&self) -> f64 {
+            *self.0.lock().unwrap()
+        }
+
+        pub fn advance(&self, seconds: f64) {
+            *self.0.lock().unwrap() += seconds;
+        }
+
+        pub fn clock(&self) -> Clock {
+            let me = self.clone();
+            Arc::new(move || me.now())
+        }
+    }
+
+    /// 다시 풀기 스레드가 기다리는 자리를 시험이 한 바퀴씩 돌린다: 스레드는 기다리러 올 때마다
+    /// 도착을 알리고 시험이 `release` 할 때까지 선다
+    #[derive(Default)]
+    pub struct Wheel {
+        state: Mutex<(u32, u32, bool)>,
+        cv: Condvar,
+    }
+
+    impl Wheel {
+        pub fn new() -> Arc<Wheel> {
+            Arc::new(Wheel::default())
+        }
+
+        pub fn wait_fn(self: &Arc<Self>) -> RecheckWait {
+            let me = self.clone();
+            Arc::new(move |_seconds: f64| {
+                let mut st = me.state.lock().unwrap();
+                st.0 += 1;
+                me.cv.notify_all();
+                while st.1 < st.0 && !st.2 {
+                    st = me.cv.wait(st).unwrap();
+                }
+                st.2
+            })
+        }
+
+        /// 스레드가 `n` 번째로 기다리러 올 때까지 기다린다(없으면 시험이 실패한다)
+        pub fn wait_arrivals(&self, n: u32) {
+            let end = Instant::now() + Duration::from_secs(5);
+            let mut st = self.state.lock().unwrap();
+            while st.0 < n {
+                let left = end.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "the recheck thread never came to wait ({} of {n})", st.0);
+                st = self.cv.wait_timeout(st, left).unwrap().0;
+            }
+        }
+
+        pub fn release(&self) {
+            let mut st = self.state.lock().unwrap();
+            st.1 = st.0;
+            self.cv.notify_all();
+        }
+
+        pub fn stop(&self) {
+            self.state.lock().unwrap().2 = true;
+            self.cv.notify_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::{AddressMap, ManualClock, Wheel};
+    use super::*;
+    use crate::http::testserver::{json, start_threaded, Seen, Server};
+    use crate::outbox::json as js;
+    use crate::pairing::{self, derive_pair_secret, format_pair_secret, hello_mac, HelloVerdict};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, Mutex};
+    use std::time::Instant;
+
+    const PAIR_ID: &str = "00112233445566778899aabbccddeeff";
+
+    fn k() -> Vec<u8> {
+        vec![0x0b; 32]
+    }
+
+    /// 머신이 가진 K — `pair.key` 와 `pair_id` 에서 만든다
+    fn machine_k() -> [u8; 32] {
+        derive_pair_secret(&k(), PAIR_ID)
+    }
+
+    fn pair_secret() -> String {
+        format_pair_secret(PAIR_ID, &machine_k())
+    }
+
+    fn challenge() -> String {
+        format!("1764115200.0011223344556677.{}", "ab".repeat(32))
+    }
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Good,
+        BadMac,
+        Status(u16),
+    }
+
+    struct Rig {
+        server: Server,
+        gate: Arc<Gate>,
+        clock: ManualClock,
+        url: String,
+    }
+
+    fn body_doc(seen: &Seen) -> js::Value {
+        js::parse(std::str::from_utf8(&seen.body).expect("utf-8")).expect("a JSON body")
+    }
+
+    fn hello_answer(seen: &Seen, reply: Reply) -> Vec<u8> {
+        match reply {
+            Reply::Status(code) => json(code, "{}"),
+            Reply::Good | Reply::BadMac => {
+                let doc = body_doc(seen);
+                let text = |key: &str| doc.get(key).and_then(js::Value::as_str).unwrap_or("").to_string();
+                let right = hello_mac(&machine_k(), PAIR_ID, &text("nonce"), &text("dialed"), &challenge());
+                let mac = if matches!(reply, Reply::BadMac) { format!("{}{}", &right[..63], if right.ends_with('0') { '1' } else { '0' }) } else { right };
+                json(200, &format!("{{\"v\": 1, \"challenge\": \"{}\", \"mac\": \"{mac}\"}}", challenge()))
+            }
+        }
+    }
+
+    fn is_hello(seen: &Seen) -> bool {
+        seen.request_line().starts_with("POST /pair/hello ")
+    }
+
+    /// 루프백 서버 하나와 그 앞의 관문. 서버의 hello 는 `script(n번째)` 대로 답하고 토큰 요청은 `token`
+    fn rig(
+        script: impl Fn(usize) -> Reply + Send + Sync + 'static,
+        token: impl Fn(&Seen, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+        delay_ms: u64,
+    ) -> Rig {
+        let hellos = Arc::new(AtomicUsize::new(0));
+        let tokens = Arc::new(AtomicUsize::new(0));
+        let server = start_threaded(move |seen, _| {
+            if is_hello(seen) {
+                let n = hellos.fetch_add(1, Ordering::SeqCst);
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Some(hello_answer(seen, script(n)))
+            } else {
+                token(seen, tokens.fetch_add(1, Ordering::SeqCst))
+            }
+        });
+        let map = AddressMap::new();
+        map.add(&format!("192.0.2.10:{}", server.port), format!("127.0.0.1:{}", server.port).parse().unwrap());
+        let clock = ManualClock::new(1000.0);
+        let url = format!("http://192.0.2.10:{}", server.port);
+        let opts = GateOptions { clock: clock.clock(), resolve: None, recheck_wait: None };
+        let gate = Gate::new(&url, &pair_secret(), Link::new(map.connect_fn()), opts).expect("a gate");
+        Rig { server, gate, clock, url }
+    }
+
+    fn ok_token(_: &Seen, _: usize) -> Option<Vec<u8>> {
+        Some(json(200, "{}"))
+    }
+
+    fn token_req(gate: &Arc<Gate>) -> Result<Answer, GateError> {
+        gate.request(TokenRequest {
+            method: "POST",
+            path: "/worker/heartbeat",
+            token: "tok-for-the-test",
+            headers: vec![],
+            body: Body::Bytes(b"{}"),
+            timeout: Duration::from_secs(5),
+        })
+    }
+
+    /// 토큰 요청이 나갔나 — 안 나갔으면 까닭을 찍는다
+    fn sent(result: Result<Answer, GateError>) -> bool {
+        match result {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("token request failed: {e}");
+                false
+            }
+        }
+    }
+
+    fn kinds(server: &Server) -> Vec<&'static str> {
+        server.requests().iter().map(|s| if is_hello(s) { "hello" } else { "token" }).collect()
+    }
+
+    fn hello_count(server: &Server) -> usize {
+        kinds(server).iter().filter(|k| **k == "hello").count()
+    }
+
+    #[test]
+    fn rp7_the_constants_are_the_vector() {
+        let doc = crate::pairing::testvec::vector();
+        let table = doc.get("constants").expect("constants");
+        let js::Value::Object(items) = table else { panic!("constants is not an object") };
+        let ours: Vec<(&str, f64)> = vec![
+            ("PAIR_HELLO_DEADLINE_SECONDS", HELLO_DEADLINE_SECONDS),
+            ("PAIR_RESPONSE_MAX_BYTES", RESPONSE_MAX_BYTES as f64),
+            ("PAIR_REHELLO_SECONDS", REHELLO_SECONDS),
+            ("PAIR_RESOLVE_RECHECK_SECONDS", RESOLVE_RECHECK_SECONDS),
+            ("PAIR_RESOLVE_DEADLINE_SECONDS", RESOLVE_DEADLINE_SECONDS),
+            ("PAIR_HELLO_BACKOFF_START", HELLO_BACKOFF_START),
+            ("PAIR_HELLO_BACKOFF_MAX", HELLO_BACKOFF_MAX),
+            ("PAIR_RETRY_START_SECONDS", RETRY_START_SECONDS),
+            ("PAIR_RETRY_MAX_SECONDS", RETRY_MAX_SECONDS),
+            ("PAIR_BAD_MAC_LIMIT", f64::from(BAD_MAC_LIMIT)),
+            ("PAIR_BAD_MAC_RETRY_SECONDS", BAD_MAC_RETRY_SECONDS),
+            ("PAIR_WARN_REPEAT_SECONDS", WARN_REPEAT_SECONDS),
+            ("PAIR_DISCOVERY_MAX", DISCOVERY_MAX as f64),
+            ("PAIR_STATE_REFRESH_SECONDS", crate::pair_state::REFRESH_SECONDS),
+            ("PAIR_STATE_WARN_SECONDS", crate::pair_state::WARN_SECONDS),
+        ];
+        assert_eq!(items.len(), ours.len(), "the vector and the crate name different constants");
+        for (name, value) in ours {
+            let want = table.get(name).and_then(js::Value::as_py_number).unwrap_or_else(|| panic!("the vector has no {name}"));
+            assert_eq!(value, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn rp8_a_gate_in_front_of_a_server_with_a_wrong_mac_sends_no_token() {
+        let r = rig(|_| Reply::BadMac, ok_token, 0);
+        for _ in 0..2 {
+            assert!(matches!(token_req(&r.gate), Err(GateError::Unverified(_))));
+        }
+        r.clock.advance(6.0);
+        assert!(matches!(token_req(&r.gate), Err(GateError::Unverified(_))));
+        let seen = r.server.requests();
+        assert_eq!(seen.iter().filter(|s| s.header("authorization").is_some()).count(), 0, "a token went out");
+        assert_eq!(hello_count(&r.server), 2, "first now, then after the 5 s wait");
+        assert_eq!(seen.len(), 2, "nothing but hellos reached the server");
+    }
+
+    #[test]
+    fn rp8_b_a_token_for_another_server_gets_neither_hello_nor_token() {
+        let r = rig(|_| Reply::Good, ok_token, 0);
+        let err = r.gate.ensure(Some("http://192.0.2.99:8787")).unwrap_err();
+        assert!(matches!(err, GateError::Elsewhere { .. }), "{err:?}");
+        assert!(r.server.requests().is_empty());
+        assert_eq!(r.url, format!("http://192.0.2.10:{}", r.server.port));
+    }
+
+    #[test]
+    fn rp8_c_a_closed_gate_sends_nothing() {
+        let r = rig(|_| Reply::Good, ok_token, 0);
+        assert!(sent(token_req(&r.gate)));
+        r.gate.close("the coordinator rejected this worker's token");
+        let err = token_req(&r.gate).err().expect("closed");
+        assert!(matches!(err, GateError::Closed(_)), "{err:?}");
+        assert!(err.to_string().starts_with("stopping: "), "{err}");
+        assert_eq!(kinds(&r.server), ["hello", "token"]);
+    }
+
+    #[test]
+    fn rp8_d_a_refused_gate_never_echoes_a_password_or_the_secret() {
+        let secret = pair_secret();
+        let opts = || GateOptions { clock: ManualClock::new(1.0).clock(), resolve: None, recheck_wait: None };
+        let err = Gate::new("http://someone:hunter2@192.0.2.10:8787", &secret, Link::product(), opts()).err().expect("userinfo is refused");
+        assert!(!err.contains("hunter2") && err.contains("***@"), "{err}");
+        let err = Gate::new("http://192.0.2.10:8787", &secret[..40], Link::product(), opts()).err().expect("a short secret is refused");
+        assert_eq!(err, "pair_secret is malformed");
+        let gate = Gate::new("http://192.0.2.10:8787", &secret, Link::product(), opts()).unwrap();
+        let shown = format!("{gate:?}");
+        assert!(shown.contains(PAIR_ID) && !shown.contains(&secret[33..]), "{shown}");
+    }
+
+    #[test]
+    fn rp9_two_hellos_carry_different_lowercase_hex_nonces() {
+        let r = rig(|_| Reply::Status(503), ok_token, 0);
+        r.gate.hello();
+        r.gate.hello();
+        let seen = r.server.requests();
+        let nonces: Vec<String> = seen.iter().map(|s| body_doc(s).get("nonce").and_then(js::Value::as_str).unwrap().to_string()).collect();
+        assert_eq!(nonces.len(), 2);
+        assert_ne!(nonces[0], nonces[1]);
+        for n in &nonces {
+            assert!(pairing::is_hex64(n), "{n}");
+        }
+    }
+
+    /// 손으로 시계를 1초씩 밀며 `ensure` 를 부르고 hello 가 나간 때를 모은다
+    fn hello_times(r: &Rig, want: usize) -> Vec<f64> {
+        let mut times = Vec::new();
+        let mut seen = 0;
+        for _ in 0..2000 {
+            let _ = r.gate.ensure(None);
+            let n = hello_count(&r.server);
+            if n > seen {
+                times.push(r.clock.now());
+                seen = n;
+                if times.len() == want {
+                    break;
+                }
+            }
+            r.clock.advance(1.0);
+        }
+        times
+    }
+
+    #[test]
+    fn rp10_hello_waits_5_10_20_40_60_60_seconds() {
+        let r = rig(|_| Reply::Status(503), ok_token, 0);
+        let times = hello_times(&r, 7);
+        let gaps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(gaps, [5.0, 10.0, 20.0, 40.0, 60.0, 60.0]);
+    }
+
+    #[test]
+    fn rp11_a_passed_hello_puts_the_wait_back_to_5_seconds() {
+        let r = rig(|n| if n == 3 { Reply::Good } else { Reply::Status(503) }, ok_token, 0);
+        let first = hello_times(&r, 4);
+        assert_eq!(first.len(), 4, "three failures and a pass");
+        assert!(r.gate.ensure(None).is_ok());
+        r.gate.invalidate();
+        let after = hello_times(&r, 2);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1] - after[0], 5.0);
+    }
+
+    #[test]
+    fn rp12_a_verified_ip_url_is_asked_again_at_600_seconds_not_599() {
+        let r = rig(|_| Reply::Good, ok_token, 0);
+        let t0 = r.clock.now();
+        assert!(sent(token_req(&r.gate)));
+        r.clock.advance(599.0);
+        assert!(sent(token_req(&r.gate)));
+        r.clock.advance(1.0);
+        assert_eq!(r.clock.now() - t0, 600.0);
+        assert!(sent(token_req(&r.gate)));
+        assert_eq!(kinds(&r.server), ["hello", "token", "token", "hello", "token"]);
+    }
+
+    #[test]
+    fn rp13_a_changed_address_set_makes_the_next_token_request_start_with_a_hello() {
+        let hellos = Arc::new(AtomicUsize::new(0));
+        let h2 = hellos.clone();
+        let server = start_threaded(move |seen, _| {
+            if is_hello(seen) {
+                h2.fetch_add(1, Ordering::SeqCst);
+                Some(hello_answer(seen, Reply::Good))
+            } else {
+                Some(json(200, "{}"))
+            }
+        });
+        let url = format!("http://localhost:{}", server.port);
+        let addresses = Arc::new(Mutex::new(vec!["192.0.2.1".to_string()]));
+        let a2 = addresses.clone();
+        let wheel = Wheel::new();
+        let clock = ManualClock::new(1000.0);
+        let opts = GateOptions {
+            clock: clock.clock(),
+            resolve: Some(Arc::new(move |_host: &str| Ok(a2.lock().unwrap().clone()))),
+            recheck_wait: Some(wheel.wait_fn()),
+        };
+        let gate = Gate::new(&url, &pair_secret(), Link::product(), opts).expect("a gate");
+        assert!(sent(token_req(&gate)));
+        wheel.wait_arrivals(1); // 첫 풀이가 그때의 집합을 쟀다
+        *addresses.lock().unwrap() = vec!["192.0.2.2".to_string()];
+        wheel.release();
+        wheel.wait_arrivals(2); // 30초 바퀴가 바뀜을 봤다
+        assert!(sent(token_req(&gate)));
+        let seen = server.requests();
+        let kinds: Vec<&str> = seen.iter().map(|s| if is_hello(s) { "hello" } else { "token" }).collect();
+        assert_eq!(kinds, ["hello", "token", "hello", "token"]);
+        gate.stop();
+        wheel.stop();
+    }
+
+    #[test]
+    fn rp14_an_ip_url_never_resolves_a_name() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c2 = calls.clone();
+        let server = start_threaded(move |seen, _| if is_hello(seen) { Some(hello_answer(seen, Reply::Good)) } else { Some(json(200, "{}")) });
+        let map = AddressMap::new();
+        map.add(&format!("192.0.2.10:{}", server.port), format!("127.0.0.1:{}", server.port).parse().unwrap());
+        let clock = ManualClock::new(1000.0);
+        let opts = GateOptions {
+            clock: clock.clock(),
+            resolve: Some(Arc::new(move |_host: &str| {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            })),
+            recheck_wait: None,
+        };
+        let gate = Gate::new(&format!("http://192.0.2.10:{}", server.port), &pair_secret(), Link::new(map.connect_fn()), opts).unwrap();
+        assert!(sent(token_req(&gate)));
+        clock.advance(300.0);
+        assert!(sent(token_req(&gate)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!gate.rechecking());
+    }
+
+    #[test]
+    fn rp15_a_failed_connection_makes_the_next_token_request_start_with_a_hello() {
+        let r = rig(|_| Reply::Good, |_, n| if n == 0 { Some(b"this is not http\r\n\r\n".to_vec()) } else { Some(json(200, "{}")) }, 0);
+        let err = token_req(&r.gate).err().expect("the first token request fails");
+        assert!(matches!(err, GateError::Unreachable(_)), "{err:?}");
+        assert!(sent(token_req(&r.gate)));
+        assert_eq!(kinds(&r.server), ["hello", "token", "hello", "token"]);
+    }
+
+    /// 머리 줄을 0.2초마다 하나씩 끝없이 흘리는 서버
+    fn dribbling_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { break };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    let _ = conn.read(&mut buf);
+                    let _ = conn.write_all(b"HTTP/1.1 200 OK\r\n");
+                    loop {
+                        std::thread::sleep(Duration::from_millis(200));
+                        if conn.write_all(b"X-Drip: 1\r\n").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn rp16_a_hello_answered_one_header_line_at_a_time_ends_at_the_whole_deadline() {
+        let port = dribbling_server();
+        let url = format!("http://127.0.0.1:{port}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            let secret = pairing::Secret::new(machine_k().to_vec());
+            let h = pair_hello(&Link::product(), &url, PAIR_ID, &secret, Duration::from_secs(1));
+            let _ = tx.send((h, started.elapsed()));
+        });
+        let (h, took) = rx.recv_timeout(Duration::from_secs(6)).expect("the hello never ended");
+        assert_eq!((h.verdict, h.status), (HelloVerdict::Unavailable, 0));
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn rp17_a_hello_body_without_a_length_is_read_to_4097_bytes_and_no_further() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { break };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    let _ = conn.read(&mut buf);
+                    let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
+                    let chunk = vec![b'a'; 16 * 1024];
+                    for _ in 0..64 {
+                        if conn.write_all(&chunk).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let secret = pairing::Secret::new(machine_k().to_vec());
+        let (h, body_read) = pair_hello_stats(&Link::product(), &format!("http://127.0.0.1:{port}"), PAIR_ID, &secret, Duration::from_secs(5));
+        assert_eq!(h.verdict, HelloVerdict::Other);
+        assert!(body_read <= 4097, "read {body_read} bytes of the body");
+        assert!(body_read >= 4097, "stopped early: {body_read}");
+    }
+
+    #[test]
+    fn rp18_eight_threads_on_an_unverified_gate_make_one_hello() {
+        let r = rig(|_| Reply::Good, ok_token, 300);
+        let barrier = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, barrier) = (r.gate.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    token_req(&gate).is_ok()
+                })
+            })
+            .collect();
+        let oks = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+        assert_eq!(oks, 8);
+        assert_eq!(hello_count(&r.server), 1);
+    }
+}
