@@ -23396,11 +23396,11 @@ MUTANTS = (
         name="m7-trial-keeps-lane",
         path="src/remote_ci_monitor/trials.py",
         old=(
-            "            if not self._must_give_way("
+            "                if not self._must_give_way("
             'job, views.get(job.target_worker or ""), now):\n'
-            "                continue\n"
+            "                    continue\n"
         ),
-        new="            if True:\n                continue\n",
+        new="                if True:\n                    continue\n",
         tests=(
             "tests/test_trials_m7.py::"
             "test_pk68_a_trial_that_holds_a_concurrency_group_gives_way_to_a_real_job",
@@ -23597,6 +23597,82 @@ MUTANTS = (
         tests=(
             "tests/test_trials_m7.py::"
             "test_pk124_one_unknown_worker_on_the_base_computer_is_enough_to_keep_waiting",
+        ),
+    ),
+    # ── M7 PR3 검증 1라운드의 지적 — 빠진 시험 둘(10)과 고친 규칙들 ──
+    Mutant(
+        # 정지(`rcm pause`) 중에도 시운전을 만든다 — 멈춘 서버가 일을 낸다
+        name="m7-trial-created-while-paused",
+        path="src/remote_ci_monitor/trials.py",
+        old=(
+            "        if self.store.get_paused() is not None:  # type: ignore[attr-defined]\n"
+            "            return []\n"
+        ),
+        new="",
+        tests=("tests/test_trials_m7.py::test_m10_no_trial_is_made_while_the_server_is_paused",),
+    ),
+    Mutant(
+        # 레인이 물은 지 얼마나 됐는지 보지 않는다 — 한참 전에 묻고 간 레인에 시운전을 만든다
+        name="m7-trial-ignores-asked-window",
+        path="src/remote_ci_monitor/trials.py",
+        old="            if asked is not None and 0 <= mono - asked <= tr.ASKED_WITHIN_SECONDS:\n",
+        new="            if asked is not None:\n",
+        tests=(
+            "tests/test_trials_m7.py::test_m10_a_lane_that_asked_eleven_seconds_ago_is_not_asking",
+        ),
+    ),
+    Mutant(
+        # `any-capable` 을 받지 않는 컴퓨터도 기준 후보로 센다 — 기준 잡이 영영 안 생겨 잡이 선다
+        name="m7-no-base-counts-a-computer-that-takes-none",
+        path="src/remote_ci_monitor/trials.py",
+        old="            and self._accepts_any(v)  # type: ignore[attr-defined]\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base",
+            "tests/test_trials_m7.py::test_h1_a_coordinator_without_lanes_and_a_worker_that_takes_no_any_is_no_base",
+        ),
+    ),
+    Mutant(
+        # 노는 레인이 부하 게이트에 닫혀 있어도 노는 것으로 센다 — 시운전이 사람의 잡을 막는다
+        name="m7-trial-counts-a-shut-lane-as-free",
+        path="src/remote_ci_monitor/trials.py",
+        old="        return not self._free_lane_opens(view, now)\n",
+        new=(
+            "        busy = self.store.busy_lanes(view.id)  # type: ignore[attr-defined]\n"
+            "        return len(busy) >= int(view.lanes or 1)\n"
+        ),
+        tests=(
+            "tests/test_trials_m7.py::test_h2_a_trial_gives_way_when_its_own_load_keeps_the_free_lane_shut",
+        ),
+    ),
+    Mutant(
+        # 시운전이 센 셈의 컴퓨터에서 돌았는지 보지 않는다 — 다른 컴퓨터의 시운전이 센다
+        name="m7-trial-counts-a-run-from-another-computer",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="    if trial.host_key != state.host_key:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_trials_m7.py::test_m3_a_trial_that_ran_on_another_computer_than_the_counter_is_void",
+        ),
+    ),
+    Mutant(
+        # 프리셋 정의가 바뀐 것을 셈이 모른다 — 옛 정의의 증명이 새 정의에 남는다
+        name="m7-proof-survives-a-changed-definition",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="            and self.definition == definition\n",
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::test_m4_a_changed_preset_definition_takes_the_proof_away",
+        ),
+    ),
+    Mutant(
+        # 다르게 끝난 기준 커밋을 다시 고른다 — 한 기준이 하루 열 번을 다 쓴다
+        name="m7-bad-base-picked-again",
+        path="src/remote_ci_monitor/trials.py",
+        old='        used |= {t.get("sha") for t in tr.recent_tried(state.tried, now)}\n',
+        new="",
+        tests=(
+            "tests/test_trials_m7.py::test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day",
         ),
     ),
 )
