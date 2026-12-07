@@ -1062,3 +1062,46 @@ def test_lv36_the_client_toml_of_the_computer_stays_and_the_end_line_says_so(
     res = box.run(yes=True, client_toml=lambda: client_toml)
     assert res.keeps[-1] == str(client_toml) and client_toml.exists()
     assert "client" in box.text() and "stays" in box.text()
+
+
+# ── 명령줄 ──────────────────────────────────────────────────────────────────
+
+
+def test_lv84_the_command_takes_three_flags_and_exits_with_the_result_code(
+    home, monkeypatch, scripted, capsys
+):
+    from remote_ci_monitor import cli
+
+    s = scripted({GET: [(503, {"error": "busy"})]})
+    box = Box(home, monkeypatch, s.url, services=False)
+    box.notifier = True  # 알리미가 이미 박동한다
+    box.started_at = box.tick.t
+    monkeypatch.setattr(leave.time, "sleep", box.tick.sleep)
+    monkeypatch.setattr(leave.time, "monotonic", box.tick.monotonic)
+    code = cli.main(["leave", "--config", str(box.config), "--yes", "--json"])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    doc = json.loads(out[-1])
+    assert set(doc) == set(leave.JSON_KEYS) and doc["state"] == "leaving"
+
+
+def test_lv84_the_help_says_what_the_command_does(capsys):
+    from remote_ci_monitor import cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["leave", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--config" in out and "--yes" in out and "--json" in out
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    top = " ".join(capsys.readouterr().out.split())
+    assert "leave the coordinator this worker is connected to" in top
+    assert "remove this computer's worker settings and service" in top
+
+
+def test_lv84_an_unknown_flag_is_an_argparse_error_without_json(capsys):
+    from remote_ci_monitor import cli
+
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leave", "--local-only"])
+    assert e.value.code == 2

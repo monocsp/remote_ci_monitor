@@ -2067,6 +2067,74 @@ the device when you retire the machine.
 time. It does not come back into the list, but stop the service on that machine too, with
 `launchctl bootout gui/<uid>/<label>` or `systemctl --user disable --now <unit>`.
 
+### A worker leaves: `rcm leave`
+
+`rcm leave` is the worker computer's own way out. It tells the coordinator that this worker is
+gone, waits until the coordinator has cancelled what this worker was running, and then removes this
+computer's worker settings and service. It reads the same `worker.toml` as `rcm worker`
+(`--config` picks another one) and never opens the coordinator's database.
+
+```sh
+rcm leave            # shows the jobs it cancels and asks [y/N]
+rcm leave --yes      # no question; for scripts
+rcm leave --yes --json
+```
+
+Before it asks it prints what the coordinator would cancel (running jobs with their requester,
+waiting jobs that name this computer, open holds with `rcm release-hold`, the jobs of the pool that
+stay) and that this computer's settings and service go. Answering no, Ctrl-C at the question, or no
+terminal without `--yes` exits 2 and changes nothing. Cancelled jobs do not come back. If the
+coordinator says a job appeared since it was shown (409 `device_changed`), a terminal shows the new
+list and asks again; with `--yes` the command exits 1 and does not send it again.
+
+| exit | `state` | meaning |
+|---|---|---|
+| 0 | `removed` · `removed_earlier` | the coordinator confirmed. `removed_earlier`: it had already removed this computer, or `left.json` says so |
+| 1 | `refused` · `failed` | the coordinator refused (`code` says why, for example `handing_over` while the coordinator role is being handed over), or `left.json` could not be written. Nothing here changed |
+| 2 | `declined` · `usage` | a usage error, no question possible, or "no". Nothing changed |
+| 3 | `leaving` | the coordinator could not be reached or did not answer after the request was sent. This computer has stopped its work and a notifier tells the coordinator when it answers |
+
+`--json` prints one line with the keys `v`, `name`, `server`, `state`, `proven`, `why`, `code`,
+`cancelled`, `keeps` and `notifier`, in every state. `proven` is `true` when a paired worker checked
+the coordinator's signature on its answer; an unpaired worker has none and says so. `keeps` lists
+what was left: a service file in a system place, the settings and data folder when a worker is
+still running there, the folders that could not be deleted, and this computer's `client.toml`,
+which stays, so `rcm run` keeps working. A token is never printed.
+
+**When the coordinator cannot be reached.** The command writes `left.json` in the worker's data
+folder (state `leaving`, the sha256 of the token, never the token), stops this computer's work and
+starts a notifier: the rcm service of this `worker.toml` when there is one (restarted if it is
+quiet), otherwise a background `rcm worker` that logs to `leave-notifier.log`. The notifier asks
+the coordinator once a minute and, when it answers, sends the same request and cleans up. It gives
+up after 30 days. The command waits up to 15 seconds for two heartbeats of `left.lock` and only
+then says that the coordinator will be told; if it sees none it exits 3 with `notifier` `null` and
+tells you to run `rcm leave` again. Jobs this computer was running end as `lost` after the
+disconnect grace, and an irreversible one leaves its group on hold until `rcm release-hold`. After
+a restart without a service, run `rcm leave` again.
+
+**What is removed.** The service of this `worker.toml` (a file in a system place needs an
+administrator and stays), the prepared copy of it under `service/` next to the `worker.toml`, then
+the data folder's contents the worker wrote (`workspaces`, `jobs`, `artifacts`, `mirrors`,
+`worker-sessions`, `pair-state`, `ssh`, `tree-cache`, `server-moved.json`, `leave-notifier.log`
+and two `helper-*.lock` files), and last `worker.toml` and `left.json`. Your own files in the data
+folder stay, and so do the follow caches under `~/.cache/rcm`.
+
+**Pairing again while it cleans up.** The cleanup moves the old data into a folder
+`.rcm-left-<32 hex digits>` inside the data folder under a lock `<worker.toml>.lock` and deletes
+only what it moved. A computer that is paired again during that time keeps its new settings: the
+cleanup compares the token again before every step and does nothing when it changed. The empty lock
+file stays. A folder that could not be deleted (another user's file, an I/O error) stays and is
+listed in `keeps`; nothing but pairing this computer again removes it, because the new worker
+deletes leftovers when it starts. An interrupted cleanup ends with `rcm left part of this computer's
+worker data — run rcm leave again to finish`.
+
+What stays on purpose: the installed program, caches, and whatever sshd files the install made.
+
+On the coordinator, `GET /worker/device` returns the device row of the calling worker token and
+`POST /worker/leave` with `{"v": 1, "jobs": [...]}` starts the same removal as
+`POST /api/devices/remove`. Neither counts as hearing the worker, so a notifier that asks every
+minute does not keep a job from being closed by the disconnect grace.
+
 ### Opening the web page already signed in: login tickets
 
 A link that opens the coordinator's page in a browser without typing a token needs something the

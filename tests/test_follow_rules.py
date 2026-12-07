@@ -207,6 +207,7 @@ def test_no_follow_commands_constant():  # §5.1 · M5t-a TR17 이 doctor 를, T
             "setup",
             "pair",
             "web",
+            "leave",  # M10: 이 컴퓨터를 치우는 명령은 메인이 꺼져도 돈다
         }
     )
 

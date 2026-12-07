@@ -8,6 +8,14 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A worker can leave by itself: `rcm leave`.** It asks the coordinator to remove this worker
+  (`GET /worker/device`, `POST /worker/leave`), waits for the jobs to be cancelled and then removes
+  this computer's worker settings, service and data. `--yes` skips the question and `--json` prints
+  one line of ten keys. Exit 0 when the coordinator confirmed, 1 when it refused, 2 for a usage
+  error or "no", 3 when it could not be reached: then a notifier (the service, or a background
+  worker) tells it when it answers. The cleanup moves old data aside under a lock next to
+  `worker.toml` and deletes only what it moved, so pairing the computer again at the same time is
+  safe. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have

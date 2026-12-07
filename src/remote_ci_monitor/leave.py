@@ -15,8 +15,10 @@ import contextlib
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -169,6 +171,34 @@ class Env:
     worker_alive: Callable[[Any], bool] | None = None
     stop: Callable[[], bool] | None = None
     client_toml: Callable[[], Any] | None = None
+
+
+class _Stopper:
+    """치우기가 멈춤을 묻는 함수. 치우는 동안만 SIGINT · SIGTERM 을 받아 깃발로 바꾼다 — 묻거나
+    보내는 동안의 Ctrl-C 는 평범한 `KeyboardInterrupt` 로 둔다(§4.2 6 · 7)."""
+
+    def __init__(self, inner: Callable[[], bool] | None):
+        self.inner = inner
+        self.code: int | None = None
+
+    def __call__(self) -> bool:
+        return self.code is not None or bool(self.inner and self.inner())
+
+    @contextlib.contextmanager
+    def installed(self):
+        if threading.current_thread() is not threading.main_thread():
+            yield
+            return
+
+        def hit(signum: int, _frame: Any) -> None:
+            self.code = 128 + signum
+
+        old = {sig: signal.signal(sig, hit) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            yield
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
 
 
 class _Done(Exception):
@@ -685,18 +715,20 @@ class _Leaver:
     ) -> Result:
         env = self.env
         clean = env.clean or leave_cleanup.clean
-        cleaned = clean(
-            _CleanArgs(self.config),
-            token_sha256=self.sha,
-            inside=False,
-            own_session=None,
-            stop=env.stop or (lambda: False),
-            log=self.say,
-            platform=self.platform,
-            server=self.display(),
-            name=self.name or "",
-            proven=proven,
-        )
+        stopper = _Stopper(env.stop)
+        with stopper.installed():
+            cleaned = clean(
+                _CleanArgs(self.config),
+                token_sha256=self.sha,
+                inside=False,
+                own_session=None,
+                stop=stopper,
+                log=self.say,
+                platform=self.platform,
+                server=self.display(),
+                name=self.name or "",
+                proven=proven,
+            )
         keeps = [*cleaned.blocked, *cleaned.kept, *cleaned.left]
         if cleaned.state == "blocked" and cleaned.blocked:
             self.say(
@@ -705,8 +737,8 @@ class _Leaver:
             )
         if cleaned.state == "other_token":
             self.say("this computer was paired again — its new worker settings were left alone")
-        signal = SIGNAL_EXIT if cleaned.state == "stopped" else None
-        if signal is not None:
+        signal_exit = (stopper.code or SIGNAL_EXIT) if cleaned.state == "stopped" else None
+        if signal_exit is not None:
             self.say("rcm left part of this computer's worker data — run rcm leave again to finish")
         client = self.client_line()
         if client is not None:
@@ -714,7 +746,7 @@ class _Leaver:
         if state == "removed":
             self.say(f"removed {self.name or 'this computer'} from {self.display()}")
         return self.result(
-            state, proven=proven, cancelled=list(cancelled or []), keeps=keeps, signal=signal
+            state, proven=proven, cancelled=list(cancelled or []), keeps=keeps, signal=signal_exit
         )
 
     def client_line(self) -> str | None:

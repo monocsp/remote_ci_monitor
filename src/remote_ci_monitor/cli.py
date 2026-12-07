@@ -56,7 +56,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
+from remote_ci_monitor import (
+    SCHEMA_VERSION,
+    __version__,
+    follow,
+    leave_cli,
+    submissions,
+    worker_launch,
+)
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
@@ -7194,6 +7201,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=NO_FOLLOW_HELP,
     )
     worker.set_defaults(func=cmd_worker)
+
+    leave_cli.add_parser(sub)
 
     init = sub.add_parser("init", help="write a starter config file (server, client or worker)")
     isub = init.add_subparsers(dest="init_kind", required=True)
