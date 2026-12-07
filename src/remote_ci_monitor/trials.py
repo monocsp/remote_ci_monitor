@@ -22,7 +22,13 @@ from typing import Any
 from remote_ci_monitor.core import capability as cap
 from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import trial as tr
-from remote_ci_monitor.core.admission import CPU_BUSY, CPU_OK, CPU_UNKNOWN, cpu_state
+from remote_ci_monitor.core.admission import (
+    CPU_BUSY,
+    CPU_OK,
+    CPU_UNKNOWN,
+    cpu_state,
+)
+from remote_ci_monitor.core.admission import decide as decide_admission
 from remote_ci_monitor.core.capability import CapabilityReport, Verdict
 from remote_ci_monitor.core.model import (
     CANCELLING,
@@ -70,6 +76,8 @@ class TrialsMixin:
         self._trial_untrial: tuple[Any, dict[str, str | None]] | None = None
         #: (설정 객체, 프리셋 이름 → 실행 정의 해시)
         self._trial_defs: tuple[Any, dict[str, str]] | None = None
+        #: 이미 로그에 남긴 실패(같은 실패를 30초마다 되풀이해 적지 않는다)
+        self._trial_warned: set[str] = set()
 
     # ── 셈 ──────────────────────────────────────────────────────────────────
 
@@ -271,10 +279,22 @@ class TrialsMixin:
                 continue  # 그 컴퓨터에 시운전이 기다리거나 돈다
             if self._computer_cpu(views, now) != CPU_OK:
                 continue  # 표본을 믿지 못하면 unknown 이라 만들지 않는다
-            job = self._create_on(host, views, base, now, marks)
+            try:
+                job = self._create_on(host, views, base, now, marks)
+            except Exception as e:  # 한 컴퓨터의 실패가 다른 컴퓨터의 시운전을 막지 않는다
+                self._trial_failed(f"create on {host[:8]}", e)
+                continue
             if job is not None:
                 made.append(job.id)
         return made
+
+    def _trial_failed(self, what: str, e: BaseException) -> None:
+        """시운전의 한 단계가 실패했다 — 다른 단계는 계속한다. 같은 실패는 로그에 한 번만 적는다."""
+        key = f"{what}:{type(e).__name__}"
+        if key in self._trial_warned:
+            return
+        self._trial_warned.add(key)
+        self.log(f"trial {what} failed: {type(e).__name__}: {e}")  # type: ignore[attr-defined]
 
     def _computer_cpu(self, views: list[Any], now: datetime) -> str:
         """그 컴퓨터 워커들의 `cpu_state` 가운데 가장 나쁜 것(결정 534)."""
@@ -481,25 +501,37 @@ class TrialsMixin:
             parts = tr.split_key(key)
             if state is None or state.pending is None or parts is None:
                 continue
-            worker, preset = parts
-            trial_id, base_id = state.pending.get("trial"), state.pending.get("base")
-            job = self.store.get_job(trial_id) if isinstance(trial_id, int) else None  # type: ignore[attr-defined]
-            if job is None:
-                self.write_trial_state(worker, preset, replace(state, pending=None))
+            try:
+                done = self._settle_one(parts[0], parts[1], state, now)
+            except Exception as e:  # 한 열쇠가 깨져도 다른 열쇠는 센다
+                self._trial_failed(f"settle {key}", e)
                 continue
-            if not job.is_terminal:
-                continue
-            base_job = self.store.get_job(base_id) if isinstance(base_id, int) else None  # type: ignore[attr-defined]
-            current = self._current_state(worker, state)
-            new = tr.settle(
-                current,
-                trial=self._finished_of(job),
-                base=self._finished_of(base_job) if base_job is not None else None,
-            )
-            new = replace(new, made_at=tr.recent_made(new.made_at, now))
-            self.write_trial_state(worker, preset, new)
-            settled.append(job.id)
+            if done is not None:
+                settled.append(done)
         return settled
+
+    def _settle_one(
+        self, worker: str, preset: str, state: tr.TrialState, now: datetime
+    ) -> int | None:
+        """열쇠 하나를 센다. 센 시운전의 번호, 아직 끝나지 않았거나 잡이 없으면 None."""
+        pending = state.pending or {}
+        trial_id, base_id = pending.get("trial"), pending.get("base")
+        job = self.store.get_job(trial_id) if isinstance(trial_id, int) else None  # type: ignore[attr-defined]
+        if job is None:
+            self.write_trial_state(worker, preset, replace(state, pending=None))
+            return None
+        if not job.is_terminal:
+            return None
+        base_job = self.store.get_job(base_id) if isinstance(base_id, int) else None  # type: ignore[attr-defined]
+        current = self._current_state(worker, state)
+        new = tr.settle(
+            current,
+            trial=self._finished_of(job),
+            base=self._finished_of(base_job) if base_job is not None else None,
+        )
+        new = replace(new, made_at=tr.recent_made(new.made_at, now))
+        self.write_trial_state(worker, preset, new)
+        return job.id
 
     def _current_state(self, worker: str, state: tr.TrialState) -> tr.TrialState:
         """지금의 컴퓨터 · 분배기 컴퓨터 · 지문으로 맞춘 셈. 하나라도 달라졌으면 0 부터 다시
@@ -531,7 +563,11 @@ class TrialsMixin:
         views = {v.id: v for v in self.machine_views(now)}  # type: ignore[attr-defined]
         cancelled: list[int] = []
         for job in active:
-            if not self._must_give_way(job, views.get(job.target_worker or ""), now):
+            try:
+                if not self._must_give_way(job, views.get(job.target_worker or ""), now):
+                    continue
+            except Exception as e:  # 한 시운전을 판단하다 실패해도 다른 시운전은 본다
+                self._trial_failed(f"yield #{job.id}", e)
                 continue
             state = self.store.request_cancel(  # type: ignore[attr-defined]
                 job.id,
@@ -549,12 +585,28 @@ class TrialsMixin:
 
     def _must_give_way(self, job: Job, view: Any, now: datetime) -> bool:
         group = job.concurrency_group
-        if group and self.store.group_jobs(group, waiting_only=True):  # type: ignore[attr-defined]
+        if group and self.store.group_jobs(group, waiting_only=True, blocked_by=job):  # type: ignore[attr-defined]
             return True
-        if view is None:
-            return False
+        if view is None or not view.alive:
+            # 그 워커가 사라졌다 — 기다리는 시운전은 영영 시작하지 못하고 그 워커를 잊는 것도 막는다
+            return job.state == QUEUED
         claimant = self.claimant_for(view.id, view.pool, now)  # type: ignore[attr-defined]
         if not self.store.waiting_for_worker(view.id, view.pool, claimant.capable):  # type: ignore[attr-defined]
             return False
+        return not self._free_lane_opens(view, now)
+
+    def _free_lane_opens(self, view: Any, now: datetime) -> bool:
+        """노는 레인 가운데 지금 잡을 집을 수 있는 것이 있나. 부하 게이트가 열어 주지 않는 레인은
+        노는 레인이 아니다 — 시운전 자신의 CPU 가 그 레인을 닫고 있어도 진짜 잡은 기다린다. 부하가
+        시운전 때문인지 사람의 일 때문인지 모르므로 닫혀 있으면 비킨다(표본이 없어도 같다).
+        쿨다운은 몇 초뿐이라 닫힌 것으로 세지 않는다."""
         busy = self.store.busy_lanes(view.id)  # type: ignore[attr-defined]
-        return len(busy) >= int(view.lanes or 1)
+        sample = self._machine_sample(view.id)  # type: ignore[attr-defined]
+        cfg = self.admission_config(remote=True)  # type: ignore[attr-defined]
+        for lane in range(1, int(view.lanes or 1) + 1):
+            if lane in busy:
+                continue
+            hold = decide_admission(lane=lane, sample=sample, now=now, last_admit_at=None, cfg=cfg)
+            if hold is None:
+                return True
+        return False

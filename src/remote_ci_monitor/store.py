@@ -5853,9 +5853,15 @@ class Store:
         sql += ")))"
         return int(self._conn().execute(sql, params).fetchone()["n"])
 
-    def group_jobs(self, group: str, *, waiting_only: bool = False) -> int:
+    def group_jobs(
+        self, group: str, *, waiting_only: bool = False, blocked_by: Job | None = None
+    ) -> int:
         """그 `concurrency_group` 의 기다리는(`waiting_only`) 또는 기다리거나 도는 잡 수 — 시운전은
-        `waiting_only` 일 때 뺀다(진짜 잡이 시운전 때문에 막혔나)."""
+        `waiting_only` 일 때 뺀다(진짜 잡이 시운전 때문에 막혔나).
+
+        `blocked_by` 가 `pool` 범위의 잡이면 그 잡이 실제로 막는 대기 잡만 센다: 같은 풀이거나 그
+        워커를 지정한 잡이다. 다른 범위의 대기 잡은 넓게 본다(좁게 봐서 놓치면 안 된다 —
+        `_open_hold_sql` 과 같은 방향)."""
         states = sorted(WAITING_STATES if waiting_only else ACTIVE_STATES)
         marks = ",".join("?" * len(states))
         sql = f"SELECT count(*) AS n FROM jobs WHERE concurrency_group = ? AND state IN ({marks})"
@@ -5863,6 +5869,12 @@ class Store:
         if waiting_only:
             sql += " AND requester_name != ?"
             params.append(TRIAL_REQUESTER)
+            if blocked_by is not None and blocked_by.concurrency_scope == SCOPE_POOL:
+                sql += (
+                    " AND (concurrency_scope IS NULL OR concurrency_scope != ? "
+                    "OR pool = ? OR target_worker = ?)"
+                )
+                params += [SCOPE_POOL, blocked_by.pool, blocked_by.target_worker]
         return int(self._conn().execute(sql, params).fetchone()["n"])
 
     def forget_workers(self, cutoff: datetime) -> list[str]:
