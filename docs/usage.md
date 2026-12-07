@@ -1022,7 +1022,9 @@ server with no remote workers does not show it.
    **paused** server.
 2. The state word is the first thing to read. A disconnected card says that the worker resumes by
    itself when it is back; nothing needs doing. A waiting (busy) card shows the peak CPU that holds
-   it back.
+   it back. Both sentences sit in a line the card always keeps, so a card does not change height
+   when a worker drops or gets busy. When the queue cannot be read, a disconnected card does not
+   say it has no job: the jobs waiting out a disconnection are known only from the queue.
 3. Under it, a **load** line (`CPU 90% · Mem 40% · GPU —`) for that worker's own computer, or the
    reason it has none (`Not measured yet`, `Measurement unreadable`), then one line per lane: the job
    running there (`#812 gate · 1m 05s`, the number opens the job in the queue) or what the lane does
@@ -1031,8 +1033,9 @@ server with no remote workers does not show it.
 4. **N queued here** lists the jobs that were sent to that worker only, with the first two numbers.
    When none were, the line says nothing is assigned here.
 5. Above the cards, a line per pool counts the **shared** jobs, the ones the first free worker takes.
-   A pool with waiting jobs and no worker says that no worker is connected to it and that they
-   start once one connects.
+   A pool with waiting jobs and no worker able to take them (none, only a computer that runs no
+   jobs, or every worker disconnected) says that no worker is connected to it and that they start
+   once one connects; it does not promise that the first free worker will take them.
 6. Below the cards, one line per kind counts what no card owns. The line for jobs **for any worker**
    says how many workers can run them. The lines for jobs that no worker can run yet, and for jobs
    waiting for a worker that is not in the list, add up to three job numbers, because someone has
@@ -1188,7 +1191,8 @@ What every screen shows, and why a job ends `lost`, is in
 
 At 720 px and narrower, each worker card in the Workers section folds into two lines (a third only
 when a chip such as this computer applies): the name with its state and a button, then the job it
-is running with how many wait for it (`gate · 1m 05s · 5 queued`). The button unfolds the card, and
+is running with how many wait for it (`gate · 1m 05s · 5 queued`); a disconnected card says it
+reconnects by itself and still shows how many jobs wait for that worker. The button unfolds the card, and
 the cards you unfolded stay unfolded in this browser. Buttons and links are at least 44 px high on a
 phone.
 

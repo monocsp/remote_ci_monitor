@@ -168,7 +168,11 @@ of a key bumps that number and is listed here.
   that is not in the list, and jobs running on an unknown worker. Every waiting job is counted once,
   so the numbers add up to the queue's own count; an unreadable queue is said, not shown as zero.
   The card of this computer is marked, and an admin token gets one link to the connected devices in the section head. At
-  720 px and narrower a card folds into two lines, with 44 px buttons. A server with no remote
+  720 px and narrower a card folds into two lines, with 44 px buttons. A card keeps one line for the
+  peak CPU or the reconnect note, so it does not change height when a worker drops or gets busy; a
+  disconnected card never says "no job" when the queue could not be read; a pool nobody can serve does
+  not promise a free worker; a late 401 from another tab keeps the open pairing window read, and a
+  half-typed code in a dialog the new token opened. A server with no remote
   workers looks as before; no new route, `/api/status` and the database are unchanged. See
   [Workers](docs/usage.md#workers).
   ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))

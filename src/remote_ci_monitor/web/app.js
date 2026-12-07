@@ -4721,7 +4721,7 @@
     return view === "queue" && (multiMachine(status) || serverWorkers(status) === null);   // mutcheck: board-visible-on-other-views
   }
   function boardOpenParse(text) {
-    var out = {};
+    var out = Object.create(null);   // 이름이 `constructor` 인 워커가 상속된 값을 「열림」으로 읽지 않도록
     try {
       var o = JSON.parse(text || "{}");
       if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(function (k) { if (o[k] === true) out[k] = true; });
@@ -4905,7 +4905,7 @@
   }
   /** 접힌 기억에서 지금 없는 워커의 칸을 지운다. 워커 목록을 읽지 못한 문서에서는 지우지 않는다. */
   function boardOpenPrune(open, m) {
-    var out = {};
+    var out = Object.create(null);
     var keep = null;
     if (m && m.kind === "ok") { keep = Object.create(null); m.cards.forEach(function (c) { keep[c.key] = true; }); }
     Object.keys(open || {}).forEach(function (k) { if (!keep || keep[k]) out[k] = open[k]; });
@@ -4956,19 +4956,19 @@
       return s;
     };
     if (l.row || (l.state === "busy" && l.jobId != null)) body = jobText(l.row ? l.row.id : l.jobId, l.row, l.grace);
-    else if (l.state === "down") body = w("board.lane_down");   // 카드 머리가 이미 「연결 끊김」을 말한다
+    // 카드 머리가 이미 「연결 끊김」을 말한다. 끊긴 동안 기다리는 작업은 큐에만 있어서 큐를 못 읽으면 「작업 없음」이라 하지 못한다
+    else if (l.state === "down") body = w(known ? "board.lane_down" : "board.state_down");   // mutcheck: board-down-lane-claims-no-job
     else if (l.state === "held") body = w("board.held_line");
     else if (l.state === "busy") body = w("board.state_busy");
     else body = w("board.idle_line");
     return '<div class="board-line board-lane' + (note ? " board-note" : "") + '" data-board-lane="' + (isNum(l.lane) ? l.lane : "") + '" title="'
       + esc((prefix ? T(lang, "board.lane", { lane: l.lane }) + " · " : "") + plain) + '">' + prefix + body + "</div>";
   }
-  /** 부하 칸. 끊긴 카드는 두 줄(나이 · 저절로 이어진다는 말)을 미리 잡는다. 표본이 없으면 왜 없는지 말한다. */
+  /** 부하 칸(한 줄). 표본이 없으면 왜 없는지 말한다. 끊긴 카드는 끊긴 지 얼마나 됐는지를 말한다. */
   function boardLoadHtml(c, o, lang) {
     var cls = "board-line board-load";
     if (c.state === "down") {
-      return '<div class="' + cls + ' board-down board-note" data-board-load>' + esc(T(lang, "board.down_since", { age: fmtAgo(secondsSince(c.downSince, o.nowMs), lang) })) + "</div>"
-        + '<div class="board-line board-down board-note" data-board-down-hint>' + esc(T(lang, "board.down_hint")) + "</div>";
+      return '<div class="' + cls + ' board-down board-note" data-board-load>' + esc(T(lang, "board.down_since", { age: fmtAgo(secondsSince(c.downSince, o.nowMs), lang) })) + "</div>";
     }
     var host = c.sample;
     var hp = pressureMemo(o.memo || {}, host);
@@ -4987,6 +4987,15 @@
     return '<div class="' + cls + (stale ? "" : " board-note") + '" data-board-load data-verdict="' + hp.verdict + '" title="' + esc(full) + '"><span class="board-k">' + esc(T(lang, "board.load")) + "</span> " + html
       + (stale ? ' <span class="stale-badge">' + esc(T(lang, "host.stale", { dur: fmtDuration(age) })) + "</span>" : "") + "</div>";
   }
+  /**
+   * 부하 줄 밑의 한 칸 — 펼친 카드마다 늘 한 줄을 잡는다. 끊긴 카드는 저절로 이어진다는 말, 바빠서 기다리는 카드는
+   * CPU 최댓값, 그 밖에는 빈 칸이다. 상태가 바뀌어도 카드 높이는 그대로다(§4.11).
+   */
+  function boardSlotHtml(c, lang) {
+    if (c.state === "down") return '<div class="board-line board-down board-note" data-board-down-hint>' + esc(T(lang, "board.down_hint")) + "</div>";   // mutcheck: board-slot-not-reserved
+    if (c.hold) return '<div class="board-line board-note" data-board-hold>' + esc(T(lang, "board.held_cpu", { cpu: c.hold.cpu })) + "</div>";
+    return '<div class="board-line board-ph" aria-hidden="true"></div>';
+  }
   /** 머리의 상태 낱말 — 낱말만이다. 숫자(CPU %)는 펼친 곳의 부하 줄에 있다. */
   function boardStateWord(c, lang) {
     return c.state === "none" ? T(lang, "board.no_lanes") : T(lang, "board.state_" + c.state);
@@ -5000,7 +5009,11 @@
     if (c.state === "down") {
       if (runCount) main = T(lang, "board.folded_down", { n: runCount });
       else main = T(lang, "board.down_hint");   // 머리가 이미 「연결 끊김」을 말한다 — 사람이 할 일이 없다는 말이 필요하다
-      return '<div class="board-line board-folded" data-board-folded><span class="board-ft board-note">' + esc(main) + "</span></div>";
+      // 그 워커를 기다리는 작업 수는 접어도 보인다 — 못 읽으면 모른다고 한다
+      if (!known) tail = T(lang, "board.folded_unknown");
+      else if (c.assigned.ids.length) tail = T(lang, "board.folded_wait", { n: c.assigned.ids.length });   // mutcheck: board-folded-down-drops-waiting
+      return '<div class="board-line board-folded" data-board-folded><span class="board-ft board-note">' + esc(main) + "</span>"
+        + (tail ? '<span class="board-fq">·</span><span class="board-fq board-note">' + esc(tail) + "</span>" : "") + "</div>";
     }
     var job = "";
     if (first) {
@@ -5033,7 +5046,8 @@
     if (c.here) chips.push(["here", T(lang, c.here === "guess" ? "board.this_computer_guess" : "board.this_computer")]);
     // 폰에서 접힌 카드는 구조를 말하는 칩(메인 · 같은 컴퓨터)을 접어 둔다 — 줄 하나를 아낀다
     if (!open) chips = chips.filter(function (x) { return x[0] === "here" || x[0] === "paused"; });
-    var label = T(lang, "board.card_label", { name: c.name, state: word, running: runCount });
+    // 큐를 못 읽으면 끊긴 카드의 「작업 중 0개」는 지어낸 수다 — 이름과 상태만 말한다
+    var label = T(lang, c.state === "down" && !m.queueKnown ? "board.card_label_down_unknown" : "board.card_label", { name: c.name, state: word, running: runCount });
     var h = '<article class="board-card" data-board-card="' + esc(c.name) + '" data-state="' + c.state + '"' + (c.here ? ' data-here="' + (c.here === "guess" ? "guess" : "true") + '"' : "")
       + ' aria-label="' + esc(label) + '">';
     h += '<div class="board-head"><span class="board-name" title="' + esc(c.name) + '">' + midHtml(c.name) + "</span>";
@@ -5046,9 +5060,8 @@
     h += '<span class="board-chips">' + chips.map(function (x) { return '<span class="board-chip" data-chip="' + x[0] + '">' + esc(x[1]) + "</span>"; }).join("") + "</span>";
     if (c.state === "none") return h + '<div class="board-line board-nolanes board-note">' + esc(T(lang, "board.no_lanes")) + "</div></article>";
     if (!open) return h + boardFoldedHtml(c, o, lang, m.queueKnown, runCount) + "</article>";
-    h += '<div class="board-body">' + boardLoadHtml(c, o, lang);
-    // 바빠서 기다리는 까닭의 CPU 최댓값 — 숫자는 접힌 곳이 아니라 펼친 곳에 둔다
-    if (c.hold) h += '<div class="board-line board-note" data-board-hold>' + esc(T(lang, "board.held_cpu", { cpu: c.hold.cpu })) + "</div>";
+    // 부하 줄 밑 한 칸(CPU 최댓값 · 끊김 안내 · 빈 칸) — 숫자는 접힌 곳이 아니라 펼친 곳에 둔다
+    h += '<div class="board-body">' + boardLoadHtml(c, o, lang) + boardSlotHtml(c, lang);
     var showLane = c.lanes.length > 1;
     c.lanes.forEach(function (l) { h += boardLaneHtml(l, c, m.queueKnown, o, lang, showLane); });
     c.extraRows.forEach(function (x) { h += boardLaneHtml({ lane: x.row.lane, state: "busy", jobId: x.row.id, row: x.row, grace: x.grace }, c, m.queueKnown, o, lang, showLane); });
@@ -5065,15 +5078,16 @@
   function boardPoolHtml(p, m, single, lang) {
     if (!p.shared) return m.queueKnown ? "" : '<div class="board-pool" data-board-pool-head><div class="board-pool-main">' + boardTextHtml(T(lang, "board.pool_shared_unknown", { pool: p.name }), "", "") + '</div><div class="board-pool-hint"></div></div>';
     var n = p.shared.ids.length, main, hint = "";
+    var served = p.cards.some(function (c) { return !c.noLanes && c.state !== "down"; });   // mutcheck: board-pool-promise-without-worker
     if (!n) main = boardTextHtml(T(lang, single ? "board.shared_none" : "board.pool_shared_none", { pool: p.name }), "", "");
-    else if (!p.cards.length) {   // 이 풀에 연결된 워커가 없다 — 기다려도 아무도 가져가지 않는다
+    else if (!served) {   // 이 풀에 일을 맡을 워커가 없다(없거나, 일을 안 돌리는 카드뿐이거나, 모두 끊겼다) — 기다려도 아무도 가져가지 않는다
       main = boardTextHtml(T(lang, "board.pool_no_workers", { pool: p.name, n: n }), boardIdsHtml(p.shared.ids, lang), "");
       hint = T(lang, "board.pool_no_workers_hint");
     } else {
       main = boardTextHtml(T(lang, single ? "board.shared" : "board.pool_shared", { pool: p.name, n: n }), boardIdsHtml(p.shared.ids, lang), "");
       hint = T(lang, "board.shared_hint");
     }
-    return '<div class="board-pool' + (!n || p.cards.length ? "" : " board-pool-bad") + '" data-board-pool-head><div class="board-pool-main">' + main + '</div><div class="board-pool-hint">' + esc(hint) + "</div></div>";
+    return '<div class="board-pool' + (!n || served ? "" : " board-pool-bad") + '" data-board-pool-head><div class="board-pool-main">' + main + '</div><div class="board-pool-hint">' + esc(hint) + "</div></div>";
   }
   /** 바닥: 종류마다 한 줄. 아무 워커나 맡을 작업은 늘 있고, 나머지는 있을 때만 이 차례로 잇는다. 사람이 봐야 하는 둘에는 `#id` 를 붙인다. */
   function boardFootHtml(m, lang) {
@@ -5207,7 +5221,7 @@
     here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false }, verifySeq: 0,
     showOthers: false, bootGate: true,
     // 워커 절(M12 PR3): 펼친 카드(이름별, `rcm.board`) · 폰 폭인가 · 직전 그림 · 직전 끊김 집합(알림은 전이만)
-    boardOpen: {}, boardNarrow: false, boardHtml: null, boardDown: null,
+    boardOpen: Object.create(null), boardNarrow: false, boardHtml: null, boardDown: null,
     // `/api/machines` 문서(M5n). 404 인 옛 서버면 `machinesMissing` — 표와 칩을 그리지 않는다.
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
     machines: null, machinesMissing: false, machinesKey: null, machinesLoading: false,
@@ -5250,7 +5264,7 @@
     // 「삭제 중」 토스트의 `{name, text}` 다(`followRemovingToast`).
     nearby: { api: null, doc: null, error: null, searching: false, searchError: null, timer: null,
       searchTimer: null, windowTimer: null, windows: [], dialogId: null, sending: false,
-      hidden: null, seq: 0, searchPosting: false, dialogDev: null, dialogStatus: null, dialogGone: false,
+      hidden: null, seq: 0, searchPosting: false, searchToken: null, sendToken: null, dialogDev: null, dialogStatus: null, dialogGone: false,
       failures: 0, windowFailures: 0, windowSeq: 0, windowInflight: 0, sendSeq: 0, notice: null,
       devices: null, devicesError: null, devicesFailures: 0, devicesSeq: 0, devicesTimer: null, dialog: null,
       removingToast: null }
@@ -9611,10 +9625,19 @@
       되돌려 새 토큰으로 처음부터 다시 읽는다(부른 쪽은 null 을 받고 아무것도 하지 않으므로 여기서 풀어야 한다). */
   function nearbyLostToken(stale) {
     stopNearby();
+    if (stale) {
+      // 옛 토큰으로 시작한 것만 푼다 — 새 토큰이 연 대화상자와 그 안에 친 코드는 그대로 둔다
+      if (state.nearby.searchToken !== state.token) { state.nearby.searching = false; state.nearby.searchPosting = false; }   // mutcheck: late-401-nearby-stuck
+      if (state.nearby.sending && state.nearby.sendToken !== state.token) { state.nearby.sending = false; closeNearbyDialog(); }   // mutcheck: late-401-nearby-closes-new-dialog
+      closeDeviceDialog();
+      // 날고 있던 창 읽기는 옛 토큰의 것이다 — 번호를 올려 그 답을 버리고, 다시 읽을 수 있게 비운다
+      state.nearby.windowInflight = 0; state.nearby.windowSeq += 1;   // mutcheck: late-401-nearby-window-poll-dies
+      if (state.view === "nearby") enterNearby();
+      return;
+    }
     state.nearby.searching = false; state.nearby.searchPosting = false; state.nearby.sending = false;
     closeNearbyDialog(); closeDeviceDialog();
-    if (stale) { if (state.view === "nearby") enterNearby(); }   // mutcheck: late-401-nearby-stuck
-    else if (state.token) tokenRejected();
+    if (state.token) tokenRejected();
     else if (state.view === "nearby") enterNearby();
   }
   /** 숨은 탭이거나 갱신을 멈췄으면 근처 기기 읽기도 쉰다(목록 · 창 둘 다). */
@@ -9682,6 +9705,7 @@
   function nearbySearch() {
     if (state.nearby.searching || !nearbyAdmin()) return;
     state.nearby.searching = true; state.nearby.searchError = null; state.nearby.searchPosting = true;
+    state.nearby.searchToken = state.token;   // 늦은 401 이 이 검색이 옛 토큰의 것인지 가린다
     renderNearby();
     nearbyCall("search").then(function (res) {
       if (!res) return;
@@ -9996,6 +10020,7 @@
     var sentAt = now();
     state.nearby.notice = null;
     state.nearby.sending = true;
+    state.nearby.sendToken = state.token;   // 늦은 401 이 이 보내기가 옛 토큰의 것인지 가린다
     renderNearbyDialogState();
     setNearbyStatus("nearby.dialog.sending");
     var label = made.body.name || (dev && dev.name) || id;
