@@ -119,14 +119,18 @@ class _Args:
     once = False
     follow_argv = ["worker"]
 
-    def __init__(self, execs: list):
+    def __init__(self, execs: list, envs: list | None = None):
         def fake_execve(path, argv, env):
             execs.append(path)
+            if envs is not None:
+                envs.append(dict(env))
 
         self.follow_execve = fake_execve
 
 
-def _launch(monkeypatch, tmp_path, answers, server="http://127.0.0.1:1"):
+def _launch(
+    monkeypatch, tmp_path, answers, server="http://127.0.0.1:1", *, one_time=False, now=None
+):
     """`run_rust` 를 서버가 내주는 바이너리 길의 답 순서(`answers`)로 돌린다. 답이 `Exception`
     이면 던지고 아니면 바이너리 경로로 쓴다."""
     from remote_ci_monitor import worker_binaries
@@ -138,6 +142,10 @@ def _launch(monkeypatch, tmp_path, answers, server="http://127.0.0.1:1"):
     sleeps: list[float] = []
     errs: list[str] = []
     execs: list = []
+    envs: list = []
+    if one_time:  # `--server` · 환경 변수로 한 번 준 주소 — `cmd_worker` 가 이미 그렇게 적었다
+        cfg.moved_applied, cfg.moved_skipped, cfg.configured_server = True, True, server
+        cfg.server_moved = None
     binary = tmp_path / "rcmw"
     binary.write_text("x")
 
@@ -153,12 +161,14 @@ def _launch(monkeypatch, tmp_path, answers, server="http://127.0.0.1:1"):
     monkeypatch.setattr(worker_launch, "check_file", lambda path, name, machine=None: binary)
     monkeypatch.setattr(worker_launch, "_launch_sleep", sleeps.append, raising=False)
     code = worker_launch.run_rust(
-        _Args(execs),
+        _Args(execs, envs),
         cfg,
         follow_start=lambda a, c: None,
         follow_policy=lambda s: (False, None),
         err=errs.append,
+        **({"clock": lambda: now} if now is not None else {}),
     )
+    _launch.envs = envs
     return code, cfg, seen, sleeps, errs, execs
 
 
@@ -207,3 +217,111 @@ def test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever(monkeypatch
     (tmp_path / "again").mkdir()
     code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path / "again", hops)
     assert code == 2 and execs == []
+
+
+# ── 3라운드: 앞단의 한 번 준 주소 · 사슬 · 자기 가리킴 줄(검토 2 MED 1 · LOW 2 · 3 · 4) ──
+
+ONE_TIME_ENV = "RCM_WORKER_SERVER_ONE_TIME"
+#: 시험의 「지금」 — 2026-12-04T00:10:00Z
+NOW = 1796343000.0
+
+
+def _moved_doc(tmp_path, *, frm, to, chain, at):
+    d = tmp_path / "wd"
+    d.mkdir(exist_ok=True)
+    path = d / "server-moved.json"
+    path.write_text(
+        json.dumps({"v": 1, "from": frm, "to": to, "pair_id": None, "at": at, "chain": chain})
+    )
+    return path
+
+
+def test_ho139_f_a_one_time_server_neither_writes_the_move_nor_hides_the_rule_from_the_binary(
+    monkeypatch, tmp_path
+):
+    """검토 2 MED 1: `--server` · 환경 변수로 한 번 준 주소의 앞단은 `server-moved.json` 을 쓰지
+    않는다(있던 파일은 그대로) — 기억해 둔 A→B 가 X→C 로 덮이지 않게. 바이너리에게도 같은 말을
+    한다: 넘기는 env 에 `RCM_WORKER_SERVER_ONE_TIME=1` 이 있다. 설정의 주소면 그 env 가 없다
+    (부모에게 남은 값도 지운다)."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    new = "http://127.0.0.1:2"
+    moved = wb.FetchError("moved", status=503, body={"code": "handed_over", "to_url": new})
+    path = _moved_doc(
+        tmp_path,
+        frm="http://127.0.0.1:7",
+        to="http://127.0.0.1:8",
+        chain=1,
+        at="2026-12-04T00:09:00Z",
+    )
+    before = path.read_bytes()
+    code, cfg, seen, sleeps, errs, execs = _launch(
+        monkeypatch, tmp_path, [moved, None], one_time=True, now=NOW
+    )
+    assert code == 0, errs
+    assert cfg.server == new and seen == ["http://127.0.0.1:1", new]
+    assert path.read_bytes() == before
+    assert _launch.envs[-1].get(ONE_TIME_ENV) == "1"
+
+    # 설정의 주소로 시작한 앞단은 그 env 를 싣지 않는다 — 부모가 남긴 값도 지운다
+    monkeypatch.setenv(ONE_TIME_ENV, "1")
+    (tmp_path / "plain").mkdir()
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path / "plain", [None])
+    assert code == 0, errs
+    assert ONE_TIME_ENV not in _launch.envs[-1]
+
+
+def test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts(monkeypatch, tmp_path):
+    """검토 2 LOW 2 · 4: 앞단은 exec 마다 `hops` 를 잊는다 — 사슬은 파일의 `chain` 이 건넨다. 600초
+    안에 세 번 옮긴 파일이 있으면 네 번째 알림은 따르지 않고(종료 2), 오래된 파일이면 따른다.
+    따라갈 때 쓰는 `chain` 은 앞의 것에 하나를 더한 값이다."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    a, b, c = "http://127.0.0.1:1", "http://127.0.0.1:2", "http://127.0.0.1:3"
+    moved = wb.FetchError("moved", status=503, body={"code": "handed_over", "to_url": c})
+
+    # (1) 방금 세 번 옮겼다 — B 에서 또 알림이 와도 따르지 않는다
+    (tmp_path / "full").mkdir()
+    _moved_doc(tmp_path / "full", frm=a, to=b, chain=3, at="2026-12-04T00:08:00Z")
+    code, cfg, seen, sleeps, errs, execs = _launch(
+        monkeypatch, tmp_path / "full", [moved, None], server=a, now=NOW
+    )
+    assert code == 2 and execs == [] and seen == [b], errs
+    assert any("not following" in e for e in errs)
+
+    # (2) 같은 파일이 10분이 넘은 것이면 사슬은 잊혔다 — 따르고, 새 사슬은 1 이다
+    (tmp_path / "old").mkdir()
+    _moved_doc(tmp_path / "old", frm=a, to=b, chain=3, at="2026-12-04T00:00:00Z")
+    code, cfg, seen, sleeps, errs, execs = _launch(
+        monkeypatch, tmp_path / "old", [moved, None], server=a, now=NOW
+    )
+    assert code == 0 and seen == [b, c], errs
+    doc = json.loads((tmp_path / "old" / "wd" / "server-moved.json").read_text())
+    assert (doc["from"], doc["to"], doc["chain"]) == (a, c, 1)
+
+    # (3) 두 번 옮긴 파일이 방금 것이면 따르고 세 번째로 센다
+    (tmp_path / "two").mkdir()
+    _moved_doc(tmp_path / "two", frm=a, to=b, chain=2, at="2026-12-04T00:08:00Z")
+    code, cfg, seen, sleeps, errs, execs = _launch(
+        monkeypatch, tmp_path / "two", [moved, None], server=a, now=NOW
+    )
+    assert code == 0 and seen == [b, c], errs
+    doc = json.loads((tmp_path / "two" / "wd" / "server-moved.json").read_text())
+    assert (doc["from"], doc["to"], doc["chain"]) == (a, c, 3)
+
+
+def test_ho139_h_waiting_on_an_announcement_that_points_at_itself_says_so_once(
+    monkeypatch, tmp_path
+):
+    """검토 2 LOW 3: 자기 자신을 가리키는 알림을 기다릴 때 줄을 한 번 남긴다 — 멈춘 A 가 조용한
+    기다림이 되지 않게. 여러 번 기다려도 줄은 한 번이다."""
+    from remote_ci_monitor import worker_binaries as wb
+
+    me = "http://127.0.0.1:1"
+    selfie = wb.FetchError("moved", status=503, body={"code": "handed_over", "to_url": me})
+    code, cfg, seen, sleeps, errs, execs = _launch(
+        monkeypatch, tmp_path, [selfie, selfie, selfie, None]
+    )
+    assert code == 0 and len(sleeps) == 3
+    said = [e for e in errs if "its own address" in e]
+    assert len(said) == 1, errs

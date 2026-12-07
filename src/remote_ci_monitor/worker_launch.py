@@ -433,6 +433,7 @@ def run_rust(
     follow_start: Callable[[Any, Any], Any],
     follow_policy: Callable[[Any], tuple[bool, str | None]],
     err: Callable[[str], None],
+    clock: Callable[[], float] = time.time,
 ) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 

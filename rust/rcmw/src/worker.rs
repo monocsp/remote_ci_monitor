@@ -46,6 +46,13 @@ pub const VERSION_MAX: usize = 64;
 pub const EXIT_MOVED: i32 = -77;
 /// 옛 메인이 옮겨 간 곳을 적는 파일(`<data_dir>/server-moved.json`, Python `client.SERVER_MOVED_FILE`)
 pub const MOVED_FILE: &str = "server-moved.json";
+/// 앞단이 `--server` · 환경 변수로 한 번 준 주소로 띄웠다는 표지(env, 값 `1`) — 그 주소는 설정의 글이 아니라
+/// `server-moved.json` 을 읽지도 지우지도 쓰지도 않는다(Python `moved_skipped`)
+pub const ONE_TIME_SERVER_ENV: &str = "RCM_WORKER_SERVER_ONE_TIME";
+/// 성공 없이 이어 따라갈 수 있는 옮김의 수(Python `client.MOVE_CHAIN_MAX`)
+pub const MOVE_CHAIN_MAX: u32 = 3;
+/// 이 초가 지나면 사슬을 잊는다(Python `client.MOVE_CHAIN_RESET_SECONDS`)
+pub const MOVE_CHAIN_RESET_SECONDS: f64 = 600.0;
 /// 교체 중(503 `handing_over`)에 기동 요청이 기다리며 남기는 줄 — 프로세스에 처음 한 번, 그 뒤 1분마다
 pub const HANDOVER_WAIT_LINE: &str = "the coordinator is being handed over — waiting";
 
@@ -85,6 +92,18 @@ pub fn configured_server(h: &Handoff) -> String {
         }
     }
     h.server.clone()
+}
+
+/// 한 번 준 주소로 떠 있나(env `RCM_WORKER_SERVER_ONE_TIME` 이 `1`)
+pub fn one_time_server(environ: &[(OsString, OsString)]) -> bool {
+    let _ = environ;
+    false
+}
+
+/// `server-moved.json` 의 지금 사슬 — 쓴 지 `MOVE_CHAIN_RESET_SECONDS` 안이면 `chain`(없으면 1), 아니면 0
+pub fn move_chain(data_dir: &Path, now: f64) -> u32 {
+    let _ = (data_dir, now);
+    0
 }
 
 /// `server-moved.json` 을 쓴다 — 0600, 임시 파일 → `fsync` → 이름 바꾸기(Python `write_server_moved`).
@@ -2751,6 +2770,125 @@ mod tests {
                 .collect(),
             _ => panic!(),
         }
+    }
+
+    fn handoff_in(server: &str, data_dir: &std::path::Path) -> Handoff {
+        let mut h = handoff(server, true);
+        h.data_dir = data_dir.to_path_buf();
+        h
+    }
+
+    /// `run_start` 와 같다 — 넘기기 문서와 exec env 를 시험이 정한다
+    fn run_start_in(h: &Handoff, environ: Vec<(OsString, OsString)>, stop_after_waits: usize) -> Run {
+        let client = WorkerClient::new(&h.server, "tok").unwrap();
+        let mut logs = Vec::new();
+        let mut execs = Vec::new();
+        let mut waits = 0usize;
+        let exit = {
+            let mut log = |m: &str| logs.push(m.to_string());
+            let mut execve = |p: &CString, a: &[CString], e: &[CString]| {
+                let s = |c: &CString| c.to_str().unwrap().to_string();
+                execs.push((s(p), a.iter().map(s).collect(), e.iter().map(s).collect()));
+                io::Error::other("fake exec returned")
+            };
+            let mut wait = |_: Duration| {
+                waits += 1;
+                waits >= stop_after_waits
+            };
+            let mut env = StartEnv {
+                restarted_at: None,
+                now: 1_000_000.0,
+                environ,
+                execve: &mut execve,
+                log: &mut log,
+                wait: &mut wait,
+            };
+            start_register(&client, h, "build-02", &mut env)
+        };
+        Run { exit, logs, execs, waits }
+    }
+
+    fn moved_server(to: &'static str) -> crate::http::testserver::Server {
+        start(move |_, _| Some(answer(503, &format!(r#"{{"error": "moved", "code": "handed_over", "to_url": "{to}"}}"#))))
+    }
+
+    #[test]
+    fn m9_the_chain_is_counted_in_the_file_and_forgotten_after_the_reset_window() {
+        let dir = tmp("chain");
+        let h = handoff_in("http://127.0.0.1:1", &dir);
+        let t = 1_000_000.0;
+        write_server_moved(&h, "http://127.0.0.1:2", t).unwrap();
+        assert_eq!(move_chain(&dir, t), 1);
+        write_server_moved(&h, "http://127.0.0.1:3", t + 100.0).unwrap();
+        assert_eq!(move_chain(&dir, t + 100.0), 2);
+        // 앞 옮김에서 600초가 지났으면 사슬은 잊혔다 — 읽는 쪽도 쓰는 쪽도
+        assert_eq!(move_chain(&dir, t + 100.0 + MOVE_CHAIN_RESET_SECONDS + 1.0), 0);
+        write_server_moved(&h, "http://127.0.0.1:4", t + 800.0).unwrap();
+        assert_eq!(move_chain(&dir, t + 800.0), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m9_a_full_chain_is_not_followed_at_the_start_and_says_so_once() {
+        let dir = tmp("chain-full");
+        let srv = moved_server("http://127.0.0.1:9");
+        let h = handoff_in(&srv.url(), &dir);
+        let at = iso_z(999_900.0);
+        let doc = format!(r#"{{"v": 1, "from": "http://127.0.0.1:7", "to": "{}", "pair_id": null, "at": "{at}", "chain": 3}}"#, srv.url());
+        std::fs::write(dir.join(MOVED_FILE), &doc).unwrap();
+        let got = run_start_in(&h, Vec::new(), 3);
+        let exit = got.exit.expect_err("ended");
+        assert_eq!((exit.code, exit.message.as_str()), (0, "stopped before registering"));
+        assert!(got.execs.is_empty(), "followed a full chain: {:?}", got.execs);
+        assert_eq!(got.waits, 3);
+        let said = got.logs.iter().filter(|l| l.contains("not following") && l.contains("moved 3 times")).count();
+        assert_eq!(said, 1, "{:?}", got.logs);
+        assert_eq!(std::fs::read_to_string(dir.join(MOVED_FILE)).unwrap(), doc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m9_a_chain_that_is_not_full_is_followed_and_counted() {
+        let dir = tmp("chain-two");
+        let srv = moved_server("http://127.0.0.1:9");
+        let h = handoff_in(&srv.url(), &dir);
+        let at = iso_z(999_900.0);
+        let doc = format!(r#"{{"v": 1, "from": "http://127.0.0.1:7", "to": "{}", "pair_id": null, "at": "{at}", "chain": 2}}"#, srv.url());
+        std::fs::write(dir.join(MOVED_FILE), &doc).unwrap();
+        let got = run_start_in(&h, Vec::new(), 3);
+        assert_eq!(got.execs.len(), 1, "{:?}", got.logs);
+        let text = std::fs::read_to_string(dir.join(MOVED_FILE)).unwrap();
+        assert!(text.contains(r#""chain": 3"#) || text.contains(r#""chain":3"#), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m9_a_one_time_server_follows_the_announcement_but_writes_no_move_file() {
+        let dir = tmp("one-time");
+        let srv = moved_server("http://127.0.0.1:9");
+        let h = handoff_in(&srv.url(), &dir);
+        let environ: Vec<(OsString, OsString)> = vec![("HOME".into(), "/h".into()), (ONE_TIME_SERVER_ENV.into(), "1".into())];
+        assert!(one_time_server(&environ) && !one_time_server(&[]));
+        let got = run_start_in(&h, environ, 3);
+        assert_eq!(got.execs.len(), 1, "{:?}", got.logs);
+        assert!(!dir.join(MOVED_FILE).exists(), "wrote the move file for a one-time address");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m9_waiting_on_an_announcement_of_the_server_itself_says_so_once() {
+        use std::sync::{Arc, Mutex};
+        let me = Arc::new(Mutex::new(String::new()));
+        let cell = me.clone();
+        let srv = start(move |_, _| {
+            let to = cell.lock().unwrap().clone();
+            Some(answer(503, &format!(r#"{{"error": "moved", "code": "handed_over", "to_url": "{to}"}}"#)))
+        });
+        *me.lock().unwrap() = srv.url();
+        let got = run_start(&srv.url(), true, None, false, 3);
+        assert_eq!(got.waits, 3);
+        let said = got.logs.iter().filter(|l| l.contains("its own address")).count();
+        assert_eq!(said, 1, "{:?}", got.logs);
     }
 
     #[test]
