@@ -232,6 +232,16 @@ def wait_js(c: Chrome, expr: str, timeout: float = 15.0) -> Any:
     raise AssertionError(f"{expr!r} never became truthy (last {last!r})")
 
 
+def wait_calls(srv: FakeRcm, path: str, count: int, timeout: float = 15.0) -> None:
+    """가짜 서버가 `POST path` 를 `count` 번 받을 때까지 기다린다(요청은 클릭보다 늦게 닿는다)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if len(srv.calls("POST", path)) >= count:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{path} got {len(srv.calls('POST', path))} calls, wanted {count}")
+
+
 ROW_JS = """
 ((id) => {
   const row = document.querySelector('.rrow[data-job="' + id + '"]');
@@ -357,6 +367,9 @@ def test_sh75_one_press_sends_one_request_disables_the_button_and_highlights_the
         wait_js(c, f"{sel}.disabled === true")
         c.eval(f"{sel}.click()")  # 꺼진 버튼을 다시 눌러도 요청은 하나다
         c.eval(f"{sel}.dispatchEvent(new MouseEvent('click', {{bubbles: true}}))")
+        # 요청이 가짜 서버에 닿을 때까지 기다리고(마감 있음), 둘째가 따라오지 않는지 잠깐 본다
+        wait_calls(page, f"/jobs/{MINE}/run-again", 1)
+        time.sleep(0.4)
         assert len(page.calls("POST", f"/jobs/{MINE}/run-again")) == 1
         # 답이 오기 전에 새 잡이 큐에 서 있게 한다 — 답 뒤의 상태 갱신이 그것을 보여 준다
         page.route("GET", "/api/status", shifted_status(running=NEW))
