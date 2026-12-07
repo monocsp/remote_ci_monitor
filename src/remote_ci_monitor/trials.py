@@ -22,7 +22,13 @@ from typing import Any
 from remote_ci_monitor.core import capability as cap
 from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import trial as tr
-from remote_ci_monitor.core.admission import CPU_BUSY, CPU_OK, CPU_UNKNOWN, cpu_state
+from remote_ci_monitor.core.admission import (
+    CPU_BUSY,
+    CPU_OK,
+    CPU_UNKNOWN,
+    cpu_state,
+)
+from remote_ci_monitor.core.admission import decide as decide_admission
 from remote_ci_monitor.core.capability import CapabilityReport, Verdict
 from remote_ci_monitor.core.model import (
     CANCELLING,
@@ -36,8 +42,12 @@ from remote_ci_monitor.core.model import (
     Requester,
     Source,
 )
-from remote_ci_monitor.core.reuse import REUSE_IGNORED_REQUESTERS, REUSED_CODE
-from remote_ci_monitor.store import TargetGone
+from remote_ci_monitor.core.reuse import (
+    REUSE_IGNORED_REQUESTERS,
+    REUSED_CODE,
+    definition_hash,
+)
+from remote_ci_monitor.store import EVENT_ENV_STALE, TargetGone
 
 #: 분배기 컴퓨터가 스스로 풀리지 않는 까닭으로 못 돌 때 쓰는 판정 코드(명세 §4.3 「증명할 수 없을
 #: 때」)
@@ -47,6 +57,8 @@ _UNFIXABLE = frozenset(
         cap.CODE_OS_MISMATCH,
         cap.CODE_SCRIPT_MISSING,
         cap.CODE_REPO_NOT_ON_MACHINE,
+        # 그 컴퓨터의 점검이 실패했다 — 그 프리셋을 못 돈다. 다른 컴퓨터까지 멈추지 않는다
+        cap.CODE_CHECK_FAILED,
     }
 )
 _CPU_ORDER = {CPU_OK: 0, CPU_UNKNOWN: 1, CPU_BUSY: 2}
@@ -62,6 +74,10 @@ class TrialsMixin:
         self._trial_states: dict[str, tr.TrialState | None] | None = None
         #: (설정 객체, 프리셋 이름 → 시운전하지 않는 이유). reload 로 설정이 바뀌면 다시 센다
         self._trial_untrial: tuple[Any, dict[str, str | None]] | None = None
+        #: (설정 객체, 프리셋 이름 → 실행 정의 해시)
+        self._trial_defs: tuple[Any, dict[str, str]] | None = None
+        #: 이미 로그에 남긴 실패(같은 실패를 30초마다 되풀이해 적지 않는다)
+        self._trial_warned: set[str] = set()
 
     # ── 셈 ──────────────────────────────────────────────────────────────────
 
@@ -84,14 +100,31 @@ class TrialsMixin:
             self.store.write_trial_state(key, state.to_json())  # type: ignore[attr-defined]
             self._trial_cache()[key] = state
 
-    def trial_count(self, worker: str, preset: str, report: CapabilityReport) -> tuple[int, Any]:
-        """(지금 지문 · 지금 분배기 컴퓨터로 연속해 같았던 횟수, 마지막으로 달랐던 점)."""
-        state = self.trial_state_of(worker, preset)
+    def trial_definition(self, preset: Preset) -> str:
+        """그 프리셋의 지금 실행 정의 해시(M11 `definition_hash`) — 설정이 다시 읽힐 때까지 한 번만
+        센다."""
+        config = self.config  # type: ignore[attr-defined]
+        with self._trial_lock:
+            cached = self._trial_defs
+            if cached is None or cached[0] is not config:
+                cached = (config, {})
+                self._trial_defs = cached
+            found = cached[1].get(preset.name)
+        if found is None:
+            repo = config.repo(preset.repo) if preset.repo else None
+            found = definition_hash(preset, repo.url if repo else None)
+            cached[1][preset.name] = found
+        return found
+
+    def trial_count(self, worker: str, preset: Preset, report: CapabilityReport) -> tuple[int, Any]:
+        """(지금 지문 · 분배기 컴퓨터 · 정의로 연속해 같았던 횟수, 마지막으로 달랐던 점)."""
+        state = self.trial_state_of(worker, preset.name)
         host = self.host_of(worker, report)  # type: ignore[attr-defined]
         base = self.local_host_key()  # type: ignore[attr-defined]
         fp = report.fingerprint.hash
-        n = tr.count(state, host_key=host, base_host=base, fingerprint=fp)
-        current = state is not None and state.current(host, base, fp)
+        defn = self.trial_definition(preset)
+        n = tr.count(state, host_key=host, base_host=base, fingerprint=fp, definition=defn)
+        current = state is not None and state.current(host, base, fp, defn)
         return n, (state.last if current and state is not None else None)
 
     def _untrialable(self, preset: Preset) -> str | None:
@@ -156,13 +189,15 @@ class TrialsMixin:
         n, last = 0, None
         if why is None:
             fp = report.fingerprint.hash
-            if fp is None:
-                return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
-            n, last = self.trial_count(view.id, preset.name, report)
-            if n >= need:
-                return v
+            if fp is not None:
+                n, last = self.trial_count(view.id, preset, report)
+                if n >= need:
+                    return v
+            # 기준이 없으면 지문을 몰라도 기다릴 것이 없다 — 프로브가 답할 때까지 서지 않는다
             if self._no_base(preset, now):
                 why = tr.WHY_NO_BASE
+            elif fp is None:
+                return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
         if why is not None:
             return Verdict(cap.ELIGIBLE, cap.CODE_OK, {"unproven": why})
         return Verdict(cap.UNKNOWN, tr.CODE_TRIAL_NEEDED, {"equal": n, "need": need, "last": last})
@@ -171,11 +206,22 @@ class TrialsMixin:
         """분배기 컴퓨터가 그 프리셋을 설정상 돌지 못해 견줄 기준이 없나(명세 §4.3). 그 컴퓨터의
         워커 가운데 `eligible` 이 하나도 없고, 하나 이상이 스스로 풀리지 않는 까닭으로
         `ineligible` 이고, `unknown` 이 하나도 없을 때다. 모르면 증명을 기다린다 — 그때도 기준이
-        없다고 보면 디스크가 비는 순간 증명 없이 받던 컴퓨터가 자격을 잃어 오락가락한다. 그
-        컴퓨터에 워커가 아예 없으면(분배 전용 서버) 견줄 잡이 영영 안 생기므로 기준이 없다."""
+        없다고 보면 디스크가 비는 순간 증명 없이 받던 컴퓨터가 자격을 잃어 오락가락한다.
+
+        기준이 될 수 있는 워커는 그 프리셋을 실제로 받는 살아 있는 워커뿐이다(검증 1라운드 1 ·
+        6): `any-capable` 을 받지 않는 컴퓨터(`local_accept_any = false` · `accept_any = false`)
+        와 레인이 없는 로컬은 그 잡을 돌리지 않아 기준 잡이 영영 안 생기고, 살아 있지 않은
+        워커의 낡은 보고는 `unknown` 으로 읽혀 기다리게 만든다. 그런 워커를 뺀 뒤 하나도 안
+        남으면(분배 전용 서버 포함) 견줄 잡이 영영 안 생기므로 기준이 없다."""
         base = self.local_host_key()  # type: ignore[attr-defined]
         views = self.machines_for(preset, self.machine_views(now))  # type: ignore[attr-defined]
-        mine = [v for v in views if self.host_of(v.id, v.report) == base]  # type: ignore[attr-defined]
+        mine = [
+            v
+            for v in views
+            if self.host_of(v.id, v.report) == base  # type: ignore[attr-defined]
+            and v.alive
+            and self._accepts_any(v)  # type: ignore[attr-defined]
+        ]
         if not mine:
             return True
         unfixable = False
@@ -233,10 +279,22 @@ class TrialsMixin:
                 continue  # 그 컴퓨터에 시운전이 기다리거나 돈다
             if self._computer_cpu(views, now) != CPU_OK:
                 continue  # 표본을 믿지 못하면 unknown 이라 만들지 않는다
-            job = self._create_on(host, views, base, now, marks)
+            try:
+                job = self._create_on(host, views, base, now, marks)
+            except Exception as e:  # 한 컴퓨터의 실패가 다른 컴퓨터의 시운전을 막지 않는다
+                self._trial_failed(f"create on {host[:8]}", e)
+                continue
             if job is not None:
                 made.append(job.id)
         return made
+
+    def _trial_failed(self, what: str, e: BaseException) -> None:
+        """시운전의 한 단계가 실패했다 — 다른 단계는 계속한다. 같은 실패는 로그에 한 번만 적는다."""
+        key = f"{what}:{type(e).__name__}"
+        if key in self._trial_warned:
+            return
+        self._trial_warned.add(key)
+        self.log(f"trial {what} failed: {type(e).__name__}: {e}")  # type: ignore[attr-defined]
 
     def _computer_cpu(self, views: list[Any], now: datetime) -> str:
         """그 컴퓨터 워커들의 `cpu_state` 가운데 가장 나쁜 것(결정 534)."""
@@ -315,7 +373,7 @@ class TrialsMixin:
             return None
         if self._device_is_going(view.id, marks) or not self._asking_idle_lane(view):
             return None
-        n, _last = self.trial_count(view.id, preset.name, report)
+        n, _last = self.trial_count(view.id, preset, report)
         verdict = self._verdict(  # type: ignore[attr-defined]
             preset,
             view,
@@ -342,12 +400,15 @@ class TrialsMixin:
             return None  # 진짜 일이 먼저다
         state = self.trial_state_of(view.id, preset.name)
         host_key = self.host_of(view.id, report)  # type: ignore[attr-defined]
-        if state is None or not state.current(host_key, base, fp):
+        defn = self.trial_definition(preset)
+        if state is None or not state.current(host_key, base, fp, defn):
             # 지문이 바뀐 것이 시운전을 끝없이 돌리는 길이 되면 안 되므로 만든 시각은 남긴다. 분배기
             # 컴퓨터가 바뀐 것은 새 출발이다
             kept = state.made_at if state is not None and state.base_host == base else ()
-            state = replace(tr.TrialState.fresh(host_key or host, base, fp), made_at=kept)
+            state = replace(tr.TrialState.fresh(host_key or host, base, fp, defn), made_at=kept)
+        # 이 셈에 이미 센 커밋과, 하루 안에 다르게 끝났거나 무효였던 커밋은 다시 고르지 않는다
         used = {m.get("sha") for m in state.equal}
+        used |= {t.get("sha") for t in tr.recent_tried(state.tried, now)}
         picked = tr.pick_base(
             self.store.trial_base_candidates(  # type: ignore[attr-defined]
                 preset.name, base_host=base, since=now - tr.BASE_MAX_AGE
@@ -356,6 +417,7 @@ class TrialsMixin:
             now=now,
             ignored_requesters=REUSE_IGNORED_REQUESTERS,
             reused_code=REUSED_CODE,
+            definition=defn,
         )
         if picked is None:
             return None
@@ -421,8 +483,7 @@ class TrialsMixin:
 
     # ── 세기 ────────────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _finished_of(job: Job) -> tr.Finished:
+    def _finished_of(self, job: Job) -> tr.Finished:
         return tr.Finished(
             job_id=job.id,
             state=job.state,
@@ -431,6 +492,10 @@ class TrialsMixin:
             summary_code=job.summary_code,
             fingerprint_hash=job.fingerprint_hash,
             sha=job.source.sha,
+            host_key=job.host_key,
+            worker_name=job.worker_name,
+            env_known=not self.store.has_event(job.id, EVENT_ENV_STALE),  # type: ignore[attr-defined]
+            definition=self.store.definition_of(job.id),  # type: ignore[attr-defined]
         )
 
     def settle_trials(self) -> list[int]:
@@ -443,27 +508,40 @@ class TrialsMixin:
             parts = tr.split_key(key)
             if state is None or state.pending is None or parts is None:
                 continue
-            worker, preset = parts
-            trial_id, base_id = state.pending.get("trial"), state.pending.get("base")
-            job = self.store.get_job(trial_id) if isinstance(trial_id, int) else None  # type: ignore[attr-defined]
-            if job is None:
-                self.write_trial_state(worker, preset, replace(state, pending=None))
+            try:
+                done = self._settle_one(parts[0], parts[1], state, now)
+            except Exception as e:  # 한 열쇠가 깨져도 다른 열쇠는 센다
+                self._trial_failed(f"settle {key}", e)
                 continue
-            if not job.is_terminal:
-                continue
-            base_job = self.store.get_job(base_id) if isinstance(base_id, int) else None  # type: ignore[attr-defined]
-            current = self._current_state(worker, state)
-            new = tr.settle(
-                current,
-                trial=self._finished_of(job),
-                base=self._finished_of(base_job) if base_job is not None else None,
-            )
-            new = replace(new, made_at=tr.recent_made(new.made_at, now))
-            self.write_trial_state(worker, preset, new)
-            settled.append(job.id)
+            if done is not None:
+                settled.append(done)
         return settled
 
-    def _current_state(self, worker: str, state: tr.TrialState) -> tr.TrialState:
+    def _settle_one(
+        self, worker: str, preset: str, state: tr.TrialState, now: datetime
+    ) -> int | None:
+        """열쇠 하나를 센다. 센 시운전의 번호, 아직 끝나지 않았거나 잡이 없으면 None."""
+        pending = state.pending or {}
+        trial_id, base_id = pending.get("trial"), pending.get("base")
+        job = self.store.get_job(trial_id) if isinstance(trial_id, int) else None  # type: ignore[attr-defined]
+        if job is None:
+            self.write_trial_state(worker, preset, replace(state, pending=None))
+            return None
+        if not job.is_terminal:
+            return None
+        base_job = self.store.get_job(base_id) if isinstance(base_id, int) else None  # type: ignore[attr-defined]
+        current = self._current_state(worker, preset, state)
+        new = tr.settle(
+            current,
+            trial=self._finished_of(job),
+            base=self._finished_of(base_job) if base_job is not None else None,
+            now=now,
+        )
+        new = replace(new, made_at=tr.recent_made(new.made_at, now))
+        self.write_trial_state(worker, preset, new)
+        return job.id
+
+    def _current_state(self, worker: str, preset: str, state: tr.TrialState) -> tr.TrialState:
         """지금의 컴퓨터 · 분배기 컴퓨터 · 지문으로 맞춘 셈. 하나라도 달라졌으면 0 부터 다시
         센다(결정
         532) — 도는 중이던 시운전(`pending`)과 만든 시각은 남긴다."""
@@ -473,10 +551,16 @@ class TrialsMixin:
         host = self.host_of(worker, report)  # type: ignore[attr-defined]
         base = self.local_host_key()  # type: ignore[attr-defined]
         fp = report.fingerprint.hash
-        if host is None or state.current(host, base, fp):
+        known = self.config.preset(preset)  # type: ignore[attr-defined]
+        if host is None or known is None:
+            return state
+        defn = self.trial_definition(known)
+        if state.current(host, base, fp, defn):
             return state
         return replace(
-            tr.TrialState.fresh(host, base, fp), pending=state.pending, made_at=state.made_at
+            tr.TrialState.fresh(host, base, fp, defn),
+            pending=state.pending,
+            made_at=state.made_at,
         )
 
     # ── 비키기 ──────────────────────────────────────────────────────────────
@@ -493,7 +577,11 @@ class TrialsMixin:
         views = {v.id: v for v in self.machine_views(now)}  # type: ignore[attr-defined]
         cancelled: list[int] = []
         for job in active:
-            if not self._must_give_way(job, views.get(job.target_worker or ""), now):
+            try:
+                if not self._must_give_way(job, views.get(job.target_worker or ""), now):
+                    continue
+            except Exception as e:  # 한 시운전을 판단하다 실패해도 다른 시운전은 본다
+                self._trial_failed(f"yield #{job.id}", e)
                 continue
             state = self.store.request_cancel(  # type: ignore[attr-defined]
                 job.id,
@@ -511,12 +599,28 @@ class TrialsMixin:
 
     def _must_give_way(self, job: Job, view: Any, now: datetime) -> bool:
         group = job.concurrency_group
-        if group and self.store.group_jobs(group, waiting_only=True):  # type: ignore[attr-defined]
+        if group and self.store.group_jobs(group, waiting_only=True, blocked_by=job):  # type: ignore[attr-defined]
             return True
-        if view is None:
-            return False
+        if view is None or not view.alive:
+            # 그 워커가 사라졌다 — 기다리는 시운전은 영영 시작하지 못하고 그 워커를 잊는 것도 막는다
+            return job.state == QUEUED
         claimant = self.claimant_for(view.id, view.pool, now)  # type: ignore[attr-defined]
         if not self.store.waiting_for_worker(view.id, view.pool, claimant.capable):  # type: ignore[attr-defined]
             return False
+        return not self._free_lane_opens(view, now)
+
+    def _free_lane_opens(self, view: Any, now: datetime) -> bool:
+        """노는 레인 가운데 지금 잡을 집을 수 있는 것이 있나. 부하 게이트가 열어 주지 않는 레인은
+        노는 레인이 아니다 — 시운전 자신의 CPU 가 그 레인을 닫고 있어도 진짜 잡은 기다린다. 부하가
+        시운전 때문인지 사람의 일 때문인지 모르므로 닫혀 있으면 비킨다(표본이 없어도 같다).
+        쿨다운은 몇 초뿐이라 닫힌 것으로 세지 않는다."""
         busy = self.store.busy_lanes(view.id)  # type: ignore[attr-defined]
-        return len(busy) >= int(view.lanes or 1)
+        sample = self._machine_sample(view.id)  # type: ignore[attr-defined]
+        cfg = self.admission_config(remote=True)  # type: ignore[attr-defined]
+        for lane in range(1, int(view.lanes or 1) + 1):
+            if lane in busy:
+                continue
+            hold = decide_admission(lane=lane, sample=sample, now=now, last_admit_at=None, cfg=cfg)
+            if hold is None:
+                return True
+        return False

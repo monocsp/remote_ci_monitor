@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -37,8 +38,10 @@ from remote_ci_monitor.core.model import (
     Source,
 )
 from remote_ci_monitor.core.queue import QueueConfig, medians_from
+from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.store import _ts
 from test_server_m5n import HOST_B, HOST_C, M5nServer, ok_probe
+from test_server_m5n import PROBES as PROBES_TEXT
 
 COORD = "c00c00c00c00c00c"
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -50,7 +53,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 
 def pure_state(equal: int = 0, **kw: Any) -> tr.TrialState:
     marks = tuple({"trial": 900 + i, "base": 800 + i, "sha": f"{i:040x}"} for i in range(equal))
-    base = tr.TrialState.fresh("h", "b", "fp")
+    base = tr.TrialState.fresh("h", "b", "fp", "d")
     return replace(base, equal=marks, pending={"trial": 905, "base": 830}, **kw)
 
 
@@ -58,15 +61,19 @@ def count_of(state: tr.TrialState | None, **kw: Any) -> int:
     kw.setdefault("host_key", "h")
     kw.setdefault("base_host", "b")
     kw.setdefault("fingerprint", "fp")
+    kw.setdefault("definition", "d")
     return tr.count(state, **kw)
 
 
 def trial_done(state: str = "succeeded", exit_code: int | None = 0, **kw: Any) -> tr.Finished:
     kw.setdefault("fingerprint_hash", "fp")
+    kw.setdefault("host_key", "h")
     return tr.Finished(904, state, exit_code=exit_code, **kw)
 
 
 def base_done(state: str = "succeeded", exit_code: int | None = 0, **kw: Any) -> tr.Finished:
+    kw.setdefault("host_key", "b")
+    kw.setdefault("definition", "d")
     return tr.Finished(821, state, exit_code=exit_code, sha="a" * 40, **kw)
 
 
@@ -166,6 +173,8 @@ def test_the_count_is_zero_when_the_computer_the_base_or_the_fingerprint_changed
     assert count_of(state, base_host="other") == 0
     assert count_of(state, fingerprint="other") == 0
     assert count_of(state, fingerprint=None) == 0
+    assert count_of(state, definition="other") == 0  # 프리셋의 정의가 바뀌었다
+    assert count_of(state, definition=None) == 0
     assert count_of(None) == 0
 
 
@@ -463,6 +472,7 @@ def finished_job(
     summary_code: str | None = None,
     inputs: dict[str, Any] | None = None,
     age: float = 3600.0,
+    record_definition: bool = True,
 ) -> int:
     """분배기 컴퓨터에서 끝난 잡 하나를 DB 에 넣는다. `age` 는 끝난 지 몇 초인가."""
     p = s.cfg.preset(preset)
@@ -483,7 +493,7 @@ def finished_job(
         concurrency_group=None,
         source=source,
         requester=Requester(requester, f"{requester}@host"),
-        timeout_seconds=60,
+        timeout_seconds=p.timeout_seconds,
         join_key=None,
         now=finished - timedelta(seconds=30),
         state=QUEUED,
@@ -504,6 +514,15 @@ def finished_job(
             job.id,
         ),
     )
+    if record_definition:
+        # 진짜 끝난 잡은 워커가 정의 사건을 남긴다 — 지금 설정의 프리셋으로 같은 해시를 만든다
+        config = s.app.config
+        now_p = config.preset(preset)
+        repo = config.repo(now_p.repo) if now_p.repo else None
+        ran = ran_preset(now_p, s.store.get_job(job.id))
+        s.store.record_definition(
+            job.id, definition_hash(ran, repo.url if repo else None), finished
+        )
     return job.id
 
 
@@ -1122,8 +1141,9 @@ def test_a_trial_in_a_group_nobody_else_waits_for_is_left_alone(srv):
 
 def test_pk69_at_most_ten_trials_a_day_per_computer_and_preset(srv):
     """PK69 — 24시간 안에 시운전 10개가 만들어졌다(모두 취소됨). 열한 번째가 안 생기고 첫 것이
-    24시간을 넘기면 생긴다."""
-    bases(srv, 4)
+    24시간을 넘기면 생긴다. 취소된 시운전의 기준은 하루 동안 다시 고르지 않으므로(검증 1라운드 8)
+    기준을 열 개보다 많이 둔다."""
+    bases(srv, 12)
     ready(srv)
     first = now_of(srv)
     for _ in range(tr.TRIALS_PER_DAY):
@@ -1287,7 +1307,16 @@ def test_pk114_a_server_without_probes_keeps_proving_once_a_day(tmp_path):
                 {"trial": 900 + i, "base": 800 + i, "sha": f"{i:040x}"} for i in range(10)
             )
             s.app.write_trial_state(
-                "build-02", "trialme", tr.TrialState(HOST_B, COORD, fp, equal=marks, made_at=(old,))
+                "build-02",
+                "trialme",
+                tr.TrialState(
+                    HOST_B,
+                    COORD,
+                    fp,
+                    equal=marks,
+                    made_at=(old,),
+                    definition=s.app.trial_definition(s.app.config.preset("trialme")),
+                ),
             )
             assert verdict_of(s)["state"] == "eligible"
             made = s.app.create_trials()
@@ -1482,3 +1511,546 @@ def test_a_machine_that_is_not_reported_has_no_proof_and_no_error(srv):
     """보고가 없는 워커의 판정은 오늘의 코드 그대로다 — 시운전의 줄이 새로 막지 않는다."""
     srv.generation("mbp", pool="mac2")
     assert verdict_of(srv, "mbp")["code"] == "report_missing"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. 검증 1라운드의 지적(review-1.md) — 한 지적에 시험 하나 이상
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def make_server(tmp_path, monkeypatch, *, lanes=None, admission=None, **kw: Any) -> M5nServer:
+    """`HEAD`(서버 설정의 머리)의 한 줄을 바꾼 시험 서버. 분배기 컴퓨터는 `COORD` 다."""
+    import test_server_m5n as m5n
+
+    head = m5n.HEAD
+    if lanes is not None:
+        head = head.replace("lanes = 1", f"lanes = {lanes}")
+    if admission is not None:
+        head = head.replace('admission = "always"', f'admission = "{admission}"')
+    monkeypatch.setattr(m5n, "HEAD", head)
+    kw.setdefault("presets", preset_toml())
+    kw.setdefault("tokens", None)
+    s = M5nServer(tmp_path, **kw)
+    s.app._local_host_key = COORD
+    s.app.measure_capabilities()
+    return s
+
+
+def with_trial_runs(n: int) -> str:
+    return preset_toml().replace('name = "trialme"', f'name = "trialme"\ntrial_runs = {n}')
+
+
+def test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base(tmp_path, monkeypatch):
+    """# H1 — `local_accept_any = false` 인 서버: 분배기 컴퓨터가 그 프리셋의 잡을 받지 않으니
+    기준 잡이 영영 안 생긴다. 다른 컴퓨터가 증명을 기다리면 잡이 영영 선다. 기준이 없는 것이다
+    — 증명 없이 받는다(`unproven: no_base`)."""
+    s = make_server(tmp_path, monkeypatch, extra="local_accept_any = false")
+    try:
+        ready(s)
+        v = verdict_of(s)
+        assert (v["state"], v["code"], v["detail"]) == ("eligible", "ok", {"unproven": "no_base"})
+        real = s.queued("trialme", git=True)
+        status, body = s.claim("build-02")
+        assert status == 200 and body["job"]["id"] == real
+    finally:
+        s.close()
+
+
+def test_h1_a_coordinator_without_lanes_and_a_worker_that_takes_no_any_is_no_base(
+    tmp_path, monkeypatch
+):
+    """# H1 — `lanes = 0` 이고 분배기 컴퓨터의 워커가 `accept_any = false` 다. 그 컴퓨터는 그
+    프리셋의 잡을 받지 않는다."""
+    s = make_server(tmp_path, monkeypatch, lanes=0)
+    try:
+        report(s, "mac2-worker", pool="mac2", host=COORD, accept_any=False)
+        ready(s, pool="linux")
+        v = verdict_of(s)
+        assert (v["state"], v["code"], v["detail"]) == ("eligible", "ok", {"unproven": "no_base"})
+        real = s.queued("trialme", git=True)
+        status, body = s.claim("build-02")
+        assert status == 200 and body["job"]["id"] == real
+    finally:
+        s.close()
+
+
+def test_h1_a_coordinator_that_does_take_it_still_needs_the_proof(srv):
+    """# H1(거울) — 분배기 컴퓨터가 받으면 기준이 있다. 증명을 기다린다."""
+    ready(srv)
+    assert verdict_of(srv)["code"] == "trial_needed"
+
+
+def test_h2_a_trial_gives_way_when_its_own_load_keeps_the_free_lane_shut(tmp_path, monkeypatch):
+    """# H2 — 레인 둘, `admission = "load"`. 레인 1 에 시운전이 돌고 그 CPU 가 상한을 넘겨 레인 2 가
+    열리지 않는다. 풀 잡이 기다린다. 노는 레인이 있어도 열리지 않으면 막는 것이다 — 시운전이
+    취소된다."""
+    s = make_server(tmp_path, monkeypatch, admission="load")
+    try:
+        bases(s, 3)
+        ready(s, lanes=2)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02", 1)[0] == 200
+        s.clock.advance(45)
+        s.generation("build-02", pool="mac2", lanes=2)
+        put_cpu(s, "build-02", (95.0, 96.0, 97.0))
+        s.queued("poolpre", git=True)
+        assert s.claim("build-02", 2)[0] == 204  # 부하 때문에 열리지 않는다
+        assert s.app.tick_trials() == [made]
+    finally:
+        s.close()
+
+
+def test_h2_a_trial_stays_when_the_free_lane_is_open_even_in_cooldown(tmp_path, monkeypatch):
+    """# H2(거울) — 노는 레인이 열려 있으면 비키지 않는다. 쿨다운 몇 초는 막는 것이 아니다."""
+    s = make_server(tmp_path, monkeypatch, admission="load")
+    try:
+        bases(s, 3)
+        ready(s, lanes=2)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02", 1)[0] == 200  # 방금 집었으니 쿨다운이다
+        put_cpu(s, "build-02")
+        s.queued("poolpre", git=True)
+        assert s.app.tick_trials() == []
+        assert s.store.get_job(made).state == "running"
+    finally:
+        s.close()
+
+
+def test_h2_a_trial_gives_way_when_the_load_is_not_known(tmp_path, monkeypatch):
+    """# H2 — 시운전의 부하인지 사람의 부하인지 모른다(표본이 없다). 모르면 비킨다."""
+    s = make_server(tmp_path, monkeypatch, admission="load")
+    try:
+        bases(s, 3)
+        ready(s, lanes=2)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02", 1)[0] == 200
+        s.clock.advance(45)
+        s.generation("build-02", pool="mac2", lanes=2)
+        s.app._worker_samples.pop("build-02", None)
+        s.queued("poolpre", git=True)
+        assert s.app.tick_trials() == [made]
+    finally:
+        s.close()
+
+
+def test_m3_a_trial_that_ran_on_another_computer_than_the_counter_is_void(tmp_path):
+    """# M3 — 시운전은 컴퓨터 B 에서 끝났는데 같은 이름이 컴퓨터 C 로 다시 보고했다. 셈은 C 의
+    것이다. B 에서 돈 시운전이 C 의 하나로 세지면 안 된다."""
+    s = M5nServer(tmp_path, presets=with_trial_runs(1), probes="", tokens=None)
+    try:
+        s.app._local_host_key = COORD
+        s.app.measure_capabilities()
+        bases(s, 3)
+        report(s, probes={})
+        put_cpu(s, "build-02")
+        ask(s)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02")[0] == 200
+        assert s.finish("build-02", made, "succeeded", exit_code=0)[0] == 200
+        report(s, host=HOST_C, probes={})
+        s.app.settle_trials()
+        assert key_state(s).equal == ()
+        assert key_state(s).last["why"] == "host"
+        assert verdict_of(s)["code"] == "trial_needed"
+    finally:
+        s.close()
+
+
+def test_m3_a_base_that_ran_under_the_old_coordinator_is_not_counted_under_the_new(tmp_path):
+    """# M3 — 시운전이 끝난 뒤 세기 전에 분배기 컴퓨터가 바뀌었다. 옛 분배기의 기준은 새 분배기의
+    기준이 아니다."""
+    s = M5nServer(tmp_path, presets=with_trial_runs(1), tokens=None)
+    try:
+        s.app._local_host_key = COORD
+        s.app.measure_capabilities()
+        bases(s, 3)
+        ready(s)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02")[0] == 200
+        assert s.finish("build-02", made, "succeeded", exit_code=0)[0] == 200
+        s.app._local_host_key = "d11d11d11d11d11d"
+        s.app.measure_capabilities()
+        s.app.settle_trials()
+        assert key_state(s).equal == ()
+        assert key_state(s).last["why"] == "base_host"
+        assert verdict_of(s)["code"] == "trial_needed"
+    finally:
+        s.close()
+
+
+def test_m3_a_base_row_without_host_or_worker_counts_as_the_coordinator(srv):
+    """# M3(거울) — 옛 행(`host_key` NULL · `worker_name` NULL)은 분배기 컴퓨터의 로컬 레인 잡이다.
+    그런 기준으로 센 시운전은 센다."""
+    bases(srv, 4, host=None)
+    ready(srv)
+    run_trial(srv)
+    assert len(key_state(srv).equal) == 1
+
+
+def test_m4_a_changed_preset_definition_takes_the_proof_away(srv):
+    """# M4 — 열 번을 채운 뒤 프리셋의 `argv` 를 바꾸고 reload 했다. 증명은 옛 정의의 것이다 —
+    판정은 `trial_needed` 이고 셈은 0 이다."""
+    bases(srv, 13)
+    ready(srv)
+    for _ in range(10):
+        run_trial(srv)
+    assert verdict_of(srv)["state"] == "eligible"
+    srv.write(PROBES_TEXT + preset_toml().replace("echo trial", "echo changed"))
+    srv.app.reload_config()
+    ready(srv)
+    v = verdict_of(srv)
+    assert v["code"] == "trial_needed", v
+    assert v["detail"]["equal"] == 0
+    real = srv.queued("trialme", git=True)
+    assert srv.claim("build-02")[0] == 204
+    assert srv.store.get_job(real).state == "queued"
+
+
+def test_m4_a_base_that_ran_an_old_definition_is_never_the_base(srv):
+    """# M4 — 정의가 바뀐 뒤 옛 정의로 돈 기준 잡은 고르지 않는다. 새 정의로 돈 잡이 생기면 그것을
+    고른다."""
+    old = bases(srv, 4)
+    srv.write(PROBES_TEXT + preset_toml().replace("echo trial", "echo changed"))
+    srv.app.reload_config()
+    ready(srv)
+    assert srv.app.create_trials() == []
+    new = [finished_job(srv, sha=f"{i + 900:040x}", age=500.0 - i) for i in range(3)]
+    put_cpu(srv, "build-02")
+    ask(srv)
+    (made,) = srv.app.create_trials()
+    picked = key_state(srv).pending["base"]
+    assert picked in new and picked not in old
+    assert srv.store.get_job(made).source.sha == srv.store.get_job(picked).source.sha
+
+
+def test_m4_a_base_without_a_recorded_definition_is_never_the_base(srv):
+    """# M4 — 정의 사건이 없는 기준은 정의를 모른다. 모름을 같음으로 세지 않는다."""
+    bases(srv, 4, record_definition=False)
+    ready(srv)
+    assert srv.app.create_trials() == []
+
+
+def test_m5_a_failed_check_on_the_coordinator_leaves_no_base(tmp_path, monkeypatch):
+    """# M5 — 분배기 컴퓨터가 그 프리셋의 점검(`checks`)에서 실패했다(`check_failed`). 그 컴퓨터는
+    그 프리셋을 못 돈다. 점검을 통과한 다른 컴퓨터가 증명을 영영 기다리지 않는다."""
+    presets = (
+        preset_toml()
+        + """
+[[presets]]
+name = "chk"
+source_modes = ["git_ref"]
+repo = "app"
+argv = ["true"]
+
+[[presets]]
+name = "checked"
+placement = "any-capable"
+source_modes = ["git_ref"]
+repo = "app"
+checks = ["chk"]
+argv = ["true"]
+"""
+    )
+    monkeypatch.setattr(sys.modules[__name__], "NAMES", [*NAMES, "chk", "checked"])
+    s = make_server(tmp_path, monkeypatch, presets=presets)
+    try:
+        ready(s)
+        for worker, state, rc in (("@local", "failed", 1), ("build-02", "succeeded", 0)):
+            fp = s.app.report_of(worker).fingerprint.hash
+            job = s.store.create_job(
+                preset="chk",
+                inputs={},
+                key="chk",
+                concurrency_group=None,
+                source=Source(mode=MODE_GIT_REF, repo="app", ref="HEAD", sha="a" * 40),
+                requester=Requester("rcm:check", "rcm"),
+                timeout_seconds=60,
+                join_key=None,
+                now=now_of(s),
+                state=QUEUED,
+                pool="default",
+                placement="pool",
+                target_worker=worker,
+                sample=False,
+                fingerprint_hash=fp,
+            )
+            s.store._conn().execute(
+                "UPDATE jobs SET state=?, finished_at=?, exit_code=? WHERE id=?",
+                (state, _ts(now_of(s)), rc, job.id),
+            )
+            s.store.record_machine_check(worker, "chk", fp, job.id, now_of(s), auto=True)
+        assert verdict_of(s, "@local", "checked")["code"] == "check_failed"
+        v = verdict_of(s, "build-02", "checked")
+        assert (v["state"], v["detail"]) == ("eligible", {"unproven": "no_base"}), v
+        real = s.queued("checked", git=True)
+        status, body = s.claim("build-02")
+        assert status == 200 and body["job"]["id"] == real
+    finally:
+        s.close()
+
+
+def test_m6_a_silent_worker_on_the_coordinator_computer_is_not_a_base(tmp_path, monkeypatch):
+    """# M6 — `lanes = 0` 이고 분배기 컴퓨터의 워커가 한 시간째 조용하다(보고가 낡아 `unknown`).
+    살아 있지 않은 워커는 기준의 자격이 없다."""
+    s = make_server(tmp_path, monkeypatch, lanes=0)
+    try:
+        report(s, "mac2-worker", pool="mac2", host=COORD)
+        ready(s, pool="linux")
+        s.clock.advance(3600)
+        ready(s, pool="linux")
+        v = verdict_of(s)
+        assert (v["state"], v["detail"]) == ("eligible", {"unproven": "no_base"}), v
+        real = s.queued("trialme", git=True)
+        assert s.claim("build-02")[0] == 200
+        assert s.store.get_job(real).state == "running"
+    finally:
+        s.close()
+
+
+def test_m7_no_base_is_judged_before_an_unknown_fingerprint(tmp_path, monkeypatch):
+    """# M7 — 분배기가 못 도는 프리셋(`needs.os = ["linux"]`)을 지문을 못 구한 Linux 컴퓨터가
+    받는다. 지문 검사가 먼저면 프로브가 답할 때까지 선다."""
+    s = make_server(tmp_path, monkeypatch)
+    try:
+        local_sample(s, monkeypatch, os="darwin")
+        report(s, "build-02", probes={"xc": {"state": "timeout", "value": None}})
+        put_cpu(s, "build-02", os="linux")
+        ask(s)
+        v = verdict_of(s, preset="needslinux")
+        assert (v["state"], v["detail"]) == ("eligible", {"unproven": "no_base"}), v
+        # 기준이 있는 프리셋은 지문을 모르면 그대로 모름이다
+        assert verdict_of(s, preset="trialme")["code"] == "fingerprint_unknown"
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"], ids=["different", "void"])
+def test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day(srv, outcome):
+    """# M8 — 시운전이 기준과 다르게 끝났거나 무효로 끝난다. 같은 기준 커밋을 다음에 또 고르지
+    않는다(하루). 24시간 뒤에는 다시 고를 수 있다."""
+    bases(srv, 8)
+    ready(srv)
+    picked = []
+    for _ in range(4):
+        put_cpu(srv, "build-02")
+        ask(srv)
+        (made,) = srv.app.create_trials()
+        picked.append(key_state(srv).pending["base"])
+        assert srv.claim("build-02")[0] == 200
+        assert (
+            srv.finish("build-02", made, outcome, exit_code=1 if outcome == "failed" else None)[0]
+            == 200
+        )
+        srv.app.settle_trials()
+    assert len(set(picked)) == 4, picked
+    srv.clock.advance(25 * 3600)
+    report(srv)
+    put_cpu(srv, "build-02")
+    ask(srv)
+    (made,) = srv.app.create_trials()
+    assert key_state(srv).pending["base"] in picked
+
+
+def test_m9_a_trial_queued_for_a_worker_that_went_away_is_cancelled(srv):
+    """# M9 — 시운전을 만든 뒤 그 워커가 사라졌다. 기다리는 시운전은 영영 안 끝나고 그 워커를
+    잊는 것도 막는다. 닫는다."""
+    bases(srv, 3)
+    ready(srv)
+    (made,) = srv.app.create_trials()
+    assert srv.app.tick_trials() == []  # 워커가 살아 있는 동안은 그대로다
+    srv.clock.advance(3600)
+    assert srv.app.tick_trials() == [made]
+    job = srv.store.get_job(made)
+    assert job.state == "cancelled" and job.cancelled_by == tr.TRIAL_REQUESTER
+    assert "build-02" in srv.store.forget_workers(now_of(srv))
+
+
+def test_m10_no_trial_is_made_while_the_server_is_paused(srv):
+    """# M10 — 정지(`rcm pause`) 중에는 만들지 않는다(결정 529 의 6). 풀면 만든다."""
+    bases(srv, 3)
+    ready(srv)
+    srv.store.set_paused("admin", now_of(srv))
+    assert srv.app.create_trials() == []
+    assert trial_jobs(srv) == []
+    srv.store.clear_paused()
+    assert len(srv.app.create_trials()) == 1
+
+
+def test_m10_a_lane_that_asked_eleven_seconds_ago_is_not_asking(srv):
+    """# M10 — 노는 레인이 10초 안에 물은 때만 만든다(결정 529 의 1). 11초 전이면 안 만들고 9초
+    전이면 만든다."""
+    bases(srv, 3)
+    ready(srv)
+    srv.clock.advance(11)
+    put_cpu(srv, "build-02")
+    assert srv.app.create_trials() == []
+    ask(srv)
+    srv.clock.advance(9)
+    put_cpu(srv, "build-02")
+    assert len(srv.app.create_trials()) == 1
+
+
+def test_l11_a_pool_scope_group_job_the_trial_does_not_block_does_not_cancel_it(
+    tmp_path, monkeypatch
+):
+    """# L11 — `concurrency_scope = "pool"` 그룹의 대기 잡이 다른 풀의 것이다. 시운전(풀 `mac2`)이
+    막는 잡이 아니므로 취소하지 않는다."""
+    presets = preset_toml().replace('concurrency_scope = "global"', 'concurrency_scope = "pool"')
+    s = make_server(tmp_path, monkeypatch, presets=presets)
+    try:
+        bases(s, 4, preset="grouped")
+        ready(s, lanes=2)
+        (made,) = s.app.create_trials()
+        assert s.claim("build-02", 1)[0] == 200
+        s.queued("grouped", git=True)
+        assert s.app.tick_trials() == []
+        assert s.store.get_job(made).state == "running"
+    finally:
+        s.close()
+
+
+def test_l12_recent_tree_jobs_do_not_hide_the_git_bases(tmp_path, monkeypatch):
+    """# L12 — 기준 후보의 80줄 한도는 `git_ref` 를 거른 뒤에 센다. 최근 `tree` 잡 81개가 있어도
+    기준이 있다."""
+    presets = preset_toml().replace(
+        'name = "trialme"\nplacement = "any-capable"\nsource_modes = ["git_ref"]',
+        'name = "trialme"\nplacement = "any-capable"\nsource_modes = ["git_ref", "tree"]',
+    )
+    s = make_server(tmp_path, monkeypatch, presets=presets)
+    try:
+        bases(s, 3)
+        for i in range(81):
+            finished_job(s, sha=f"{i + 500:040x}", mode=MODE_TREE, age=1000.0 - i)
+        ready(s)
+        assert len(s.app.create_trials()) == 1
+    finally:
+        s.close()
+
+
+def test_l13_one_failing_computer_does_not_stop_the_trials_of_the_others(tmp_path, monkeypatch):
+    """# L13 — 한 컴퓨터의 셈을 읽다 예외가 나도 다른 컴퓨터의 시운전은 만들어진다."""
+    s = make_server(tmp_path, monkeypatch)
+    try:
+        bases(s, 5)
+        ready(s)
+        ready(s, "mac2-worker", host=HOST_C)
+        real = s.app.trial_count
+
+        def boom(worker, preset, rep):
+            if worker == "build-02":
+                raise ValueError("bad row")
+            return real(worker, preset, rep)
+
+        monkeypatch.setattr(s.app, "trial_count", boom)
+        made = s.app.sweep_trials()
+        assert [j.target_worker for j in trial_jobs(s)] == ["mac2-worker"], made
+    finally:
+        s.close()
+
+
+def test_l14_a_trial_claimed_under_a_carried_over_fingerprint_is_void(srv):
+    """# L14 — 시운전이 낡은 지문을 이어 쓴 채 집혔다(`env_stale` 사건). 어느 환경에서 돌았는지
+    모르므로 기준과 같게 끝나도 세지 않는다."""
+    from remote_ci_monitor.store import EVENT_ENV_STALE
+
+    bases(srv, 4)
+    ready(srv)
+    (made,) = srv.app.create_trials()
+    assert srv.claim("build-02")[0] == 200
+    srv.store._event(srv.store._conn(), made, EVENT_ENV_STALE, {}, _ts(now_of(srv)))
+    assert srv.finish("build-02", made, "succeeded", exit_code=0)[0] == 200
+    srv.app.settle_trials()
+    assert key_state(srv).equal == ()
+    assert key_state(srv).last["why"] == "fingerprint_stale"
+
+
+def test_l14_a_base_that_ran_under_a_carried_over_fingerprint_is_never_the_base(srv):
+    """# L14 — 기준 잡이 낡은 지문으로 돌았다. 어느 환경의 결과인지 모르므로 기준이 아니다."""
+    from remote_ci_monitor.store import EVENT_ENV_STALE
+
+    ids = bases(srv, 3)
+    for i in ids:
+        srv.store._event(srv.store._conn(), i, EVENT_ENV_STALE, {}, _ts(now_of(srv)))
+    ready(srv)
+    assert srv.app.create_trials() == []
+
+
+def test_pure_a_base_with_an_unknown_environment_or_another_definition_is_skipped():
+    """# L14 · M4 — `pick_base` 는 환경을 모르는 기준과 정의가 다른 기준을 건너뛴다."""
+    now = datetime(2026, 12, 4, 12, 0)
+    tip = tr.BaseCandidate(
+        job_id=9, sha="9" * 40, ref="main", inputs={}, state="succeeded", failed_step=None,
+        requester="alice", summary_code=None, finished_at=now - timedelta(hours=1),
+        definition="d",
+    )  # fmt: skip
+
+    def mkc(job_id: int, **kw: Any) -> tr.BaseCandidate:
+        c = replace(
+            tip,
+            job_id=job_id,
+            sha=f"{job_id:040x}",
+            finished_at=now - timedelta(hours=2),
+            later=((9, tip.sha, "main", {}),),
+            **kw,
+        )
+        return c
+
+    common = dict(
+        used=(), now=now, ignored_requesters=(), reused_code="reused_result", definition="d"
+    )
+    assert tr.pick_base([mkc(1)], **common).job_id == 1
+    assert tr.pick_base([mkc(1, env_known=False)], **common) is None
+    assert tr.pick_base([mkc(1, definition="other")], **common) is None
+    assert tr.pick_base([mkc(1, definition=None)], **common) is None
+    assert tr.pick_base([mkc(1)], **{**common, "definition": None}) is None
+
+
+def test_pure_a_trial_or_base_that_ran_another_definition_is_void_and_the_base_host_is_checked():
+    """# M4 · M3 — 세기는 기준이 셈의 정의로 돌았는지, 알 수 있는 시운전이 그 정의로 돌았는지,
+    기준이 셈의 메인 컴퓨터에서 돌았는지 본다. 모르는 기준 정의는 다르다. 컴퓨터도 워커도 없는
+    옛 기준은
+    메인의 것이다."""
+    state = pure_state(2)
+    old_base = tr.settle(state, trial=trial_done(), base=base_done(definition="old"))
+    assert (old_base.last or {}).get("why") == "definition" and len(old_base.equal) == 2
+    unknown_base = tr.settle(state, trial=trial_done(), base=base_done(definition=None))
+    assert (unknown_base.last or {}).get("why") == "definition"
+    old_trial = tr.settle(state, trial=trial_done(definition="old"), base=base_done())
+    assert (old_trial.last or {}).get("why") == "definition"
+    assert len(tr.settle(state, trial=trial_done(definition="d"), base=base_done()).equal) == 3
+    other_host = tr.settle(state, trial=trial_done(), base=base_done(host_key="elsewhere"))
+    assert (other_host.last or {}).get("why") == "base_host"
+    legacy = base_done(host_key=None, worker_name=None)
+    assert len(tr.settle(state, trial=trial_done(), base=legacy).equal) == 3
+    remote_legacy = base_done(host_key=None, worker_name="mbp")
+    assert (tr.settle(state, trial=trial_done(), base=remote_legacy).last or {}).get("why") == (
+        "base_host"
+    )
+
+
+def test_supersede_all_never_cancels_a_running_trial(srv):
+    """# 검증이 모른다고 남긴 것 — `supersede = "all"` 은 도는 옛 잡도 치운다. 도는 시운전은 치우지
+    않는다: 요청자가 사람이 아니고(규칙 6) 머신을 지정한 잡이다(규칙 8). 각각 풀면 치운다."""
+    from remote_ci_monitor.core.supersede import superseded_by
+
+    bases(srv, 3)
+    ready(srv)
+    (made,) = srv.app.create_trials()
+    assert srv.claim("build-02")[0] == 200
+    trial = srv.store.get_job(made)
+    assert trial.state == "running"
+    person = Requester("alice-laptop", "alice@host")
+    new = replace(
+        trial,
+        id=made + 100,
+        requester=person,
+        target_worker=None,
+        state=QUEUED,
+        source=replace(trial.source, sha="f" * 40),
+    )
+    assert superseded_by(new, [trial], "all") == []
+    assert superseded_by(new, [replace(trial, requester=person)], "all") == []  # 규칙 8
+    assert superseded_by(new, [replace(trial, target_worker=None)], "all") == []  # 규칙 6
+    assert superseded_by(new, [replace(trial, requester=person, target_worker=None)], "all") == [
+        made
+    ]
