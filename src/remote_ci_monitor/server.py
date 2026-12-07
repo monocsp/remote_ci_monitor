@@ -87,6 +87,7 @@ from remote_ci_monitor.config import (
 )
 from remote_ci_monitor.core import admission, jobenv, outcome, routing
 from remote_ci_monitor.core import artifacts as art
+from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core.capability import LOCAL_WORKER
 from remote_ci_monitor.core.capability import report_staleness as cap_report_staleness
@@ -230,6 +231,7 @@ from remote_ci_monitor.pairing import (
     PairingMixin,
     PairRefusal,
     PairWindows,
+    bearer_secret,
     load_or_create_pair_key,
     reject_target,
 )
@@ -327,6 +329,9 @@ _JOB_EVENTS_RE = re.compile(r"^/jobs/(\d+)/events$")
 #: `POST /machines/{id}/recheck` — 머신 id 는 워커 이름 또는 `@local`(M5n §8.1). 웹은
 #: `encodeURIComponent` 로 부르므로 `@` 가 `%40` 으로 온다 — 그 하나만 받아 `@local` 로 푼다
 _RECHECK_RE = re.compile(r"^/machines/((?:@|%40)local|[A-Za-z0-9][A-Za-z0-9._-]{0,63})/recheck$")
+#: `POST /worker/leave` 의 응답 MAC(M10 결정 604)
+LEAVE_LABEL = "rcm-leave-v1"
+LEAVE_MAC_KEY = "leave_mac"
 _WORKER_RE = re.compile(r"^/worker/(register|claim|heartbeat|capabilities)$")
 _WORKER_JOB_RE = re.compile(
     r"^/worker/jobs/(\d+)/(tree|manifest|blobs|phase|log|finish|artifacts)$"
@@ -5021,6 +5026,41 @@ class App(
             "fingerprint_hash": fingerprint,
         }
 
+    def worker_device_doc(self, token: TokenInfo) -> dict[str, Any]:
+        """`GET /worker/device`(M10 §4.1) — 그 토큰 이름의 기기 줄 하나.
+
+        M5z 의 줄 만들기를 그대로 부른다. 못 만들면 예외가 그대로 5xx 다(빈 값으로 답하지 않는다).
+        그 워커의 세션을 들은 것으로 세지 않는다(§13 26 행)."""
+        now = self.now_fn()
+        row = next((r for r in self._device_rows(now) if r["name"] == token.name), None)
+        if row is None:
+            raise ApiError(404, "no such device", code="no_such_device")
+        return {"v": 1, "generated_at": iso(now), "device": row}
+
+    def worker_leave(
+        self, token: TokenInfo, read_body: Callable[[], Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /worker/leave`(M10 §4.1) — 본문은 정확히 `{v: 1, jobs: [정수…]}`.
+
+        이름과 연결한 때는 본문이 아니라 토큰이 말한다. 그 밖의 일은 `remove_device` 가 한다."""
+        body = self._read_removal(read_body)
+        bad = ApiError(
+            400, "the body must be {v: 1, jobs: [job numbers]}", code="bad_device_request"
+        )
+        if not isinstance(body, dict) or set(body) != {"v", "jobs"}:
+            raise bad
+        if type(body["v"]) is not int or body["v"] != 1:
+            raise bad
+        jobs = body["jobs"]
+        if not isinstance(jobs, list) or any(type(j) is not int for j in jobs):
+            raise bad
+        row = {
+            "name": token.name,
+            "connected_at": device_rules.connected_at_text(token.created_at),
+            "jobs": jobs,
+        }
+        return self.remove_device(lambda: row, token)
+
     def worker_spec_for(self, token: TokenInfo, query_pool: str | None = None) -> dict[str, Any]:
         """`GET /worker/spec` — 워커 토큰이면 누구나(등록 전에도 잴 수 있다). 그 토큰의 풀로
         거른다(M5t-c §4.5 · 결정 294 — 풀은 `spec_pool_for`, 프리셋은 `spec_presets_for_pool`).
@@ -7472,9 +7512,63 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
         if t is not None and t.kind == TOKEN_WORKER:
             raise ApiError(403, "worker tokens cannot use the client API")
 
+    def _leave_route(self, method: str, token: TokenInfo) -> None:
+        """`POST /worker/leave` — 인증 · 메서드 · 본문 · 저장소 순서.
+
+        토큰에 `pair_id` 가 있고 요청에 nonce 가 있으면 200 · 202 · 409 본문에 `leave_mac` 을
+        단다(결정 604). 401 은 기존 거절 MAC 이 단다."""
+        self._only(method, "POST")
+        try:
+            status, doc = self.app.worker_leave(token, self._json_body)
+        except ApiError as e:
+            if e.status == 409 and isinstance(e.extra.get("code"), str):
+                mac = self._leave_mac(409, e.extra["code"])
+                if mac is not None:
+                    e.extra[LEAVE_MAC_KEY] = mac
+            raise
+        mac = self._leave_mac(status, str(doc.get("state", "")))
+        if mac is not None:
+            doc = {**doc, LEAVE_MAC_KEY: mac}
+        self._send_json(status, doc)
+
+    def _leave_mac(self, status: int, what: str) -> str | None:
+        """`pair_mac(K, "rcm-leave-v1", "POST", "/worker/leave", 상태, state|code, nonce, sha256)`.
+        달 수 없으면 None — 계산이 실패해도 응답은 그대로 나간다."""
+        headers = self.headers
+        nonce = headers.get(NONCE_HEADER)
+        if not isinstance(nonce, str) or not pair_core.HEX64_RE.fullmatch(nonce):
+            return None
+        try:
+            if headers.get("Content-Encoding") or not self.body.drain() or not self.body.complete:
+                return None
+            pair_id = self.app.store.token_pair_id(bearer_secret(headers.get("Authorization")))
+            if pair_id is None:
+                return None
+            k = pair_core.derive_pair_secret(self.app.pair_key, pair_id)
+            return pair_core.pair_mac(
+                k,
+                LEAVE_LABEL,
+                "POST",
+                "/worker/leave",
+                str(int(status)),
+                what,
+                nonce,
+                self.body.sha256,
+            )
+        except Exception as exc:  # noqa: BLE001 — MAC 을 못 달아도 답은 답이다
+            self.app.log(f"pair: no leave_mac on a {status} answer ({type(exc).__name__})")
+            return None
+
     def _worker_route(self, method: str, path: str) -> None:
         """`/worker/*` — 워커 토큰만. 인증을 먼저 해 라우트 존재 여부를 익명에게 알리지 않는다."""
         t = self.app.require_worker_token(self._token())
+        if path == "/worker/device":
+            self._only(method, "GET")
+            self._send_json(200, self.app.worker_device_doc(t))
+            return
+        if path == "/worker/leave":
+            self._leave_route(method, t)
+            return
         m = _WORKER_RE.match(path)
         if m:
             self._only(method, "POST")
