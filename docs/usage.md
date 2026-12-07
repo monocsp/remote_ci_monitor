@@ -1170,6 +1170,17 @@ to close it. It needs no hover, so it works on a phone too.
 4. Which **pool** it ran in.
 5. **Estimates** explains where the ETAs come from — how many samples, how old.
 
+A job that did not run because an earlier pass answered for it (see [answering from a job that
+already passed](configuration.md#answering-from-a-job-that-already-passed)) carries a **reused ·
+#409** badge. The badge is a link: it takes you to job #409, the one that really ran. Next to it,
+the person who submitted the reused job (and any admin) sees **Run again**. One click sends the
+same job again with reuse off, so it runs for real; the button stays disabled until the server
+answers, then a toast names the new job and the queue highlights it. If the files of the old job
+are no longer on the server, the page says so and shows the command to submit again from your work
+folder with `--no-reuse`. The log drawer of a reused job has no log of its own: it says which job's
+result it used and offers **Open job #409's log**. That log can be read by whoever submitted #409
+and by admins, so the way to see one of your own is **Run again**.
+
 ### The host card
 
 ![the host card with the sample age, CPU, memory and GPU meters, the top processes and the remote worker card](images/ui/web-host.png)

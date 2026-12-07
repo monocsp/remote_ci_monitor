@@ -211,6 +211,20 @@ of a key bumps that number and is listed here.
   systemd restarts instead of `enable --now`, and a service entry that is a link loses only the
   link. The release guard refuses running the installer on a machine that runs production (reading
   it is fine).
+- **A reused result says so on the page, and one button runs it for real.** A job that was
+  answered from an earlier pass now shows a `reused · #N` badge in Recent that jumps to job #N. Its
+  requester (and an admin) also gets **Run again**: one click, disabled until the server answers,
+  then a toast names the new job and the queue highlights it. The log drawer of a reused job no
+  longer says "no log": it says which job's result was used, offers **Open job #N's log** and
+  tells that this log is read by whoever submitted #N and by admins. New write route
+  `POST /jobs/{id}/run-again` (Bearer token only, the job's requester or an admin, empty body)
+  submits the same preset, inputs, priority, link and pool again with `reuse` off, through the same
+  checks as `POST /jobs`: `git_ref` runs the same commit even if the ref moved; a tree needs its
+  files on the server and otherwise answers `409 source_gone` (the page then shows the command to
+  submit again with `--no-reuse`). `409 job_not_reused` for a job that did not reuse anything.
+  No database change; the schema, exit codes and worker protocol are unchanged. See
+  [Recent results](docs/usage.md#recent-results).
+  ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

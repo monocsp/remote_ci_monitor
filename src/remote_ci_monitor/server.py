@@ -319,7 +319,7 @@ WORKER_BLOB_SLOTS = 8  # 워커의 manifest · blob 동시 전송(요청 자리 
 MANIFEST_CONCURRENCY = 4  # 동시에 메모리에 올리는 manifest 수(32 MB × 핸들러 32개를 막는다)
 _JOB_RE = re.compile(
     r"^/jobs/(\d+)"
-    r"(/tree/manifest|/tree|/log|/cancel|/priority|/keep|/release-hold"
+    r"(/tree/manifest|/tree|/log|/cancel|/run-again|/priority|/keep|/release-hold"
     r"|/artifacts/archive|/artifacts/ack|/artifacts)?$"
 )
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -4597,8 +4597,12 @@ class App(
         host: str | None = None,
         *,
         via_release_route: bool = False,
+        rerun_sha: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """`POST /jobs`. 스토어 탭 라우트도 이 길로 잡을 낸다(`via_release_route`)."""
+        """`POST /jobs`. 스토어 탭 라우트도 이 길로 잡을 낸다(`via_release_route`).
+
+        `rerun_sha` 는 본문 키가 아니라 「다시 돌리기」(`run_again`)가 넘기는 내부 인자다 —
+        클라이언트가 커밋을 고르지 못한다. git_ref 제출이 ref 를 다시 풀지 않고 그 커밋을 쓴다."""
         if not isinstance(body, dict):
             raise ApiError(400, "body must be a JSON object")
         name = body.get("preset")
@@ -4685,6 +4689,7 @@ class App(
                 schedule=schedule,
                 retry=retry,
                 via_release_route=via_release_route,
+                rerun_sha=rerun_sha,
             )
         if mode != MODE_TREE:
             raise ApiError(400, f"unknown source mode {mode!r}")
@@ -5525,8 +5530,9 @@ class App(
         schedule: tuple[datetime, datetime, str] | None = None,
         retry: dict[str, Any] | None = None,
         via_release_route: bool = False,
+        rerun_sha: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """git_ref 제출: ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
+        """git_ref 제출:ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
 
         예약이면(M5s) sha 는 지금 정하고(제출 규칙 그대로) 잡은 `scheduled` 로 선다. 합류하지 않고
         supersede 는 승격할 때 부른다."""
@@ -5542,10 +5548,15 @@ class App(
         except ValueError as e:
             raise ApiError(400, f"source.ref: {e}") from e
         timeout = self.config.server.git_resolve_timeout_seconds
-        if not self._resolve_sem.acquire(timeout=timeout):
+        # 다시 돌리기(`rerun_sha`)는 ref 를 다시 풀지 않는다 — 그 커밋을 다시 돌린다(M11 §4.9)
+        if rerun_sha is None and not self._resolve_sem.acquire(timeout=timeout):
             raise ApiError(503, "too many ref resolutions in flight — retry shortly")
         try:
-            sha = resolve_ref(repo.url, ref, timeout=timeout, credential=repo.credential)
+            sha = (
+                rerun_sha
+                if rerun_sha is not None
+                else resolve_ref(repo.url, ref, timeout=timeout, credential=repo.credential)
+            )
         except GitTimeout as e:
             raise ApiError(504, f"resolving '{ref}' timed out after {timeout}s") from e
         except GitError as e:
@@ -5554,7 +5565,8 @@ class App(
                 self.log(f"resolve '{ref}' in repo '{repo.name}': [git] {line}")
             raise ApiError(502, f"cannot resolve '{ref}' in repo '{repo.name}': {e}") from e
         finally:
-            self._resolve_sem.release()
+            if rerun_sha is None:
+                self._resolve_sem.release()
         source = Source(
             mode=MODE_GIT_REF, repo=repo.name, ref=ref, sha=sha, base_sha=sha, dirty=False
         )
@@ -5872,6 +5884,180 @@ class App(
             only_from=(UPLOADING,),
         )
         self._publish_job(None, job.id)
+
+    # ── 다시 돌리기(M11 결정 649) ─────────────────────────────────────────────
+
+    def run_again(
+        self, job_id: int, token: TokenInfo, host: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /jobs/{id}/run-again` — 재사용 잡 #B 를 **실제로** 다시 돌린다(§4.9).
+
+        그 재사용 잡의 요청자나 admin 만 부른다(`receive_manifest` 의 본 — 서버의 범위와
+        상관없이, 남의 커밋하지 않은 트리를 자기 이름으로 돌리고 그 로그를 읽게 되면 안 된다).
+        새 제출은 #B 의 프리셋 · 입력 · 우선순위 · 링크 · **풀**(`display_pool` 이 있으면 그것 —
+        후보 질의가 쓴 풀)로, `reuse: false` 다. `POST /jobs` 와 같은 `submit` 을 지나므로 같은
+        검사 · 같은 답이다(모르는 프리셋 · 허락되지 않은 풀 400, 원격 금지 409 …). 요청자는
+        누른 토큰이다.
+
+        - git_ref: 같은 `ref` 와 **같은 sha** — ref 를 다시 풀지 않는다(`rerun_sha`).
+        - tree: #B 의 `manifest.json` 의 blob 이 모두 있는지 **잡을 만들기 전에** 본다. 하나라도
+          없으면 409 `source_gone`. 다 있으면 새 잡을 만들고 그 manifest 를 복사해 manifest 길의
+          마감(`_finish_cached_upload`)으로 넘긴다 — 해시 비교 · `source_verified` · `queued`."""
+        job = self.store.get_job(job_id)
+        if job is None:
+            raise ApiError(404, "no such job")
+        if job.requester.name != token.name and not token.admin:
+            raise ApiError(403, "not your job")
+        if reused_from(job) is None:
+            raise ApiError(
+                409,
+                f"job #{job_id} did not reuse another job's result — nothing to run again",
+                code="job_not_reused",
+                state=job.state,
+            )
+        keys = self.store.reuse_keys(job_id)
+        preset = self.config.preset(job.preset)
+        priority = job.priority
+        if preset is not None and not token.admin and priority > preset.priority:
+            # 지금 프리셋의 기본값을 넘는 우선순위는 admin 만 건다 — 프리셋이 그 사이 낮아졌으면
+            # 이어받은 값 때문에 누를 때마다 403 이 나지 않게 낮춘다
+            priority = preset.priority
+        body: dict[str, Any] = {
+            "preset": job.preset,
+            "inputs": dict(job.inputs),
+            "priority": priority,
+            # 같은 브랜치의 더 새 작업을 치우지 않는다 — 옛 결과를 다시 도는 일이 새 커밋의 대기
+            # 잡을 취소하면 안 된다(재시도 길이 옛 sha 로 그 무리를 비우지 않는 것과 같다)
+            "supersede": False,
+            "reuse": False,  # 같은 제출이 다시 재사용으로 답하면 「다시 돌리기」가 아니다
+        }
+        if job.placement != PLACEMENT_CAPABLE:
+            # any-capable 잡은 풀에 묶지 않는다 — 풀로 묶으면 원본을 통과시킨 머신이 못 집는다
+            body["pool"] = keys[1] if keys is not None else job.pool
+        if job.retry_disabled:
+            body["retry"] = False
+        if job.requester.name == token.name:
+            body["requester_label"] = job.requester.label  # 이름표를 잇는다(admin 이 누르면 아니다)
+        if job.link is not None:
+            body["link"] = {"url": job.link.url, "label": job.link.label}
+        if keys is not None and keys[0] is not None and preset is not None:
+            # 업로드 중이라 곧 재사용으로 끝날 수 있는 같은 키의 잡에는 붙지 않는다 — 붙으면
+            # 「다시 돌리는 중」인데 아무것도 돌지 않는다
+            joinable = self.store.find_joinable(
+                keys[0], retry=preset.retry, retry_disabled=job.retry_disabled
+            )
+            if (
+                joinable is not None
+                and joinable.state == UPLOADING
+                and self.store.has_event(joinable.id, EVENT_REUSE_ELIGIBLE)
+            ):
+                body["join"] = False
+        src = job.source
+        if src.mode == MODE_GIT_REF:
+            if not src.ref or not src.sha:
+                raise ApiError(409, "the commit is not recorded", code="source_gone")
+            body["source"] = {"mode": MODE_GIT_REF, "ref": src.ref}
+            _status, resp = self.submit(body, token, host, rerun_sha=src.sha)
+            return 200, resp
+        # 잡을 만들기 전에 — 없거나 깨졌으면 409 source_gone. 검사한 바이트를 새 잡에 그대로 쓴다
+        tree, raw = self._run_again_manifest(job)
+        body["source"] = {
+            "mode": MODE_TREE,
+            "repo": src.repo,
+            "branch": src.branch,
+            "base_sha": src.base_sha,
+            "dirty": src.dirty,
+            "tree_hash": src.tree_hash,
+            "bytes": src.bytes,
+        }
+        _status, resp = self.submit(body, token, host)
+        if resp.get("joined") or resp.get("state") != UPLOADING:
+            return 200, resp  # 같은 키의 활성 실제 실행에 붙었다(지금 규칙) — 올릴 것이 없다
+        new_id = int(resp["job_id"])
+        try:
+            state = self._run_again_finish(new_id, raw, tree)
+        except ApiError:
+            raise
+        except Exception as e:  # noqa: BLE001 — 복사 · 마감 중 어떤 오류든 올리다 만 잡을 남기지 않는다
+            self.store.finish(
+                new_id,
+                CANCELLED,
+                now=self.now_fn(),
+                **_finish_outcome("snapshot_rejected", kind=type(e).__name__),
+                cancelled_by="server",
+                only_from=(UPLOADING,),
+            )
+            self._publish_job(None, new_id)
+            raise
+        out = {k: v for k, v in resp.items() if k not in ("upload", "cache")}
+        out["state"] = state
+        return 200, out
+
+    def _run_again_manifest(self, job: Job) -> tuple[Any, bytes]:
+        """#B 의 `manifest.json` 을 읽고 그 blob 이 모두 서버에 있는지 본다 — `(검증된 manifest,
+        읽은 바이트)` 를 돌려준다. 새 잡은 그 바이트를 쓴다(원본 폴더를 다시 읽지 않는다).
+        없거나 읽지 못하거나 객체가 아니거나 blob 이 하나라도 없으면 409 `source_gone`(잡은 만들지
+        않는다). blob 키의 접두어는 #B 의 manifest 가 적은 `blob_prefix` 다(#B 를 올린 토큰의
+        것이다 — 누른 토큰의 것이 아니다)."""
+        gone = ApiError(
+            409,
+            f"the files of job #{job.id} are no longer on the server — submit again from the "
+            "work folder",
+            code="source_gone",
+        )
+        path = self.job_dir(job.id) / "manifest.json"
+        try:
+            raw = path.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
+            # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 뒤 줄어든 서버 한도로
+            # 다시 재면 멀쩡한 원본이 거절된다
+            own_size = sum(int(f["size"]) for f in doc.get("files", []))
+            manifest = validate_manifest(doc, max_bytes=own_size)
+            prefix = doc.get("blob_prefix") or ""
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ManifestError):
+            raise gone from None
+        keys = {prefix + h for h in manifest.unique_hashes}
+        have = self.store.have_blobs(keys)
+        # 표에 있어도 파일이 없으면 «없다» 다 — `receive_manifest` 와 같은 규칙
+        stale = stale_blob_keys(self.blobs_dir(), sorted(have))
+        if stale:
+            self.store.delete_blobs(stale)
+            have.difference_update(stale)
+        if set(keys) - set(have):
+            raise gone
+        self.store.touch_blobs(have, self.now_fn())  # 이어지는 마감 전에 정리가 지우지 않게
+        return manifest, raw
+
+    def _run_again_finish(self, new_id: int, raw: bytes, manifest: Any) -> str:
+        """새 잡의 폴더에 #B 의 manifest(검사한 바이트)를 놓고 업로드를 마감한다 —
+        `receive_manifest` 의 마감과 같은 잠금 · 같은 함수다. 반환은 잡의 상태."""
+        job_dir = self.job_dir(new_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        tmp = job_dir / f".manifest.{threading.get_ident()}.json.tmp"
+        tmp.write_bytes(raw)
+        now = self.now_fn()
+        tree = manifest_tree_hash(manifest)
+        cached = sum(f.size for f in manifest.files)
+        try:
+            with self._upload_finish_lock:
+                current = self.store.get_job(new_id)
+                if current is None or current.state != UPLOADING:
+                    st = current.state if current else "unknown"
+                    raise ApiError(
+                        409, f"job was {st} during upload", **_upload_conflict(current, st)
+                    )
+                os.replace(tmp, job_dir / "manifest.json")
+                self.store.update_source_fields(new_id, cached_bytes=cached, uploaded_bytes=0)
+                self.store.update_received(new_id, 0, now)
+                state, _ = self._finish_cached_upload(
+                    current, tree, current.source.bytes or 0, now, reuse=False
+                )
+        finally:
+            tmp.unlink(missing_ok=True)
+        if state is None:  # queued — supersede · 깨우기는 잠금 밖에서
+            state = self._after_upload(current)
+        self._publish_job(None, new_id)
+        return state
 
     # ── 취소 · 정지 ─────────────────────────────────────────────────────────
 
@@ -7178,6 +7364,14 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 self._only(method, "POST")
                 t = self.app.require_client_token(self._token())
                 self._send_json(200, self.app.cancel(job_id, t, self._json_body()))
+                return
+            if sub == "/run-again":
+                # 재사용 잡을 실제로 다시 돌린다(M11 결정 649) — 쓰기라 Bearer 만(CSRF)
+                self._only(method, "POST")
+                t = self.app.require_client_token(self._token())
+                self._json_body()  # 본문은 읽고 버린다 — 연결을 깨끗이 둔다
+                status, body = self.app.run_again(job_id, t, self.headers.get("Host"))
+                self._send_json(status, body)
                 return
             if sub == "/release-hold":
                 # `rcm release-hold N`(M5t-b §4.12 · 결정 330) — admin, Bearer 만(쓰기다)

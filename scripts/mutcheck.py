@@ -407,6 +407,7 @@ T = "src/remote_ci_monitor/skills/rcm-ci-connect/templates/"
 RD = "tests/test_reuse_definition_m11.py::"
 RS = "tests/test_reuse_submit_m11.py::"
 RU = "tests/test_reuse_upload_paths_m11.py::"
+RA = "tests/test_run_again_m11.py::"
 WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 
@@ -799,6 +800,266 @@ MUTANTS = (
         tests=(
             RS + "test_sh71_a_reused_git_ref_job_posts_its_commit_status_through_the_real_hook",
         ),
+    ),
+    # ── M11 PR3 — 「다시 돌리기」 라우트와 웹의 배지 · 버튼 (docs/m11-workplan.md §4.9 · §7.2) ──
+    Mutant(
+        # 새 제출에서 `reuse: false` 를 뺀다 — 다시 돌리기가 다시 재사용으로 답한다(git_ref 는
+        # 그 자리에서, tree 는 재사용 자격 사건이 남는다)
+        name="run-again-keeps-reuse",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '            "reuse": False,  # 같은 제출이 다시 재사용으로 답하면 '
+            "「다시 돌리기」가 아니다\n"
+        ),
+        new="",
+        tests=(
+            RA + "test_sh73_the_requester_runs_a_reused_tree_job_again_in_its_original_pool",
+            RA + "test_sh73_a_reused_git_ref_job_runs_again_on_the_same_commit_not_the_moved_ref",
+        ),
+    ),
+    Mutant(
+        # blob 이 서버에 있는지 보지 않는다 — 없는 blob 의 잡이 만들어져 자재화에서 죽는다
+        name="run-again-makes-job-without-blobs",
+        path="src/remote_ci_monitor/server.py",
+        old="        if set(keys) - set(have):\n            raise gone\n",
+        new="        if False:\n            raise gone\n",
+        tests=(RA + "test_sh74_a_blob_that_left_the_server_refuses_without_making_a_job",),
+    ),
+    Mutant(
+        # 요청자 · admin 검사를 뺀다 — 아무 토큰이나 남의 재사용 잡을 자기 이름으로 다시 돈다
+        name="run-again-any-token",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        if job.requester.name != token.name and not token.admin:\n"
+            '            raise ApiError(403, "not your job")\n'
+            "        if reused_from(job) is None:\n"
+        ),
+        new="        if reused_from(job) is None:\n",
+        tests=(RA + "test_sh74_a_token_that_is_neither_the_requester_nor_admin_is_403",),
+    ),
+    Mutant(
+        # 새 제출에 #B 의 풀을 싣지 않는다 — `--pool linux` 로 낸 잡이 기본 풀로 간다
+        name="run-again-drops-pool",
+        path="src/remote_ci_monitor/server.py",
+        old='            body["pool"] = keys[1] if keys is not None else job.pool\n',
+        new="            pass\n",
+        tests=(
+            RA + "test_sh73_the_requester_runs_a_reused_tree_job_again_in_its_original_pool",
+            RA + "test_sh87_an_admin_token_runs_it_again_in_its_own_name_and_the_original_pool",
+            RA + "test_f2_a_pool_job_keeps_its_original_pool",
+        ),
+    ),
+    Mutant(
+        # 다시 돌리기가 같은 브랜치의 더 새 대기 잡을 `supersede` 로 취소한다
+        name="run-again-supersedes-newer-job",
+        path="src/remote_ci_monitor/server.py",
+        old='            "supersede": False,\n',
+        new='            "supersede": True,\n',
+        tests=(RA + "test_f1_run_again_does_not_cancel_a_newer_queued_job_of_the_same_branch",),
+    ),
+    Mutant(
+        # any-capable 잡도 풀에 묶는다 — 원본을 통과시킨 다른 풀의 머신이 못 집는다
+        name="run-again-pins-capable-job-to-a-pool",
+        path="src/remote_ci_monitor/server.py",
+        old="        if job.placement != PLACEMENT_CAPABLE:\n",
+        new="        if True:\n",
+        tests=(RA + "test_f2_run_again_of_an_any_capable_job_is_not_pinned_to_the_display_pool",),
+    ),
+    Mutant(
+        # 비 admin 이 이어받은 우선순위를 지금 프리셋의 기본값으로 낮추지 않는다 — 누를 때마다 403
+        name="run-again-keeps-priority-above-default",
+        path="src/remote_ci_monitor/server.py",
+        old="        if preset is not None and not token.admin and priority > preset.priority:\n",
+        new="        if False:\n",
+        tests=(RA + "test_f4_a_priority_above_the_current_default_is_lowered_for_a_non_admin",),
+    ),
+    Mutant(
+        # 업로드 중이라 재사용으로 끝날 수 있는 잡에도 붙는다 — 돌리는 중이라는데 아무것도 안 돈다
+        name="run-again-joins-uploading-reuse-candidate",
+        path="src/remote_ci_monitor/server.py",
+        old='                body["join"] = False\n',
+        new="                pass\n",
+        tests=(RA + "test_f6_run_again_does_not_join_an_uploading_job_that_may_end_as_a_reuse",),
+    ),
+    Mutant(
+        # `retry: false` 를 잇지 않는다
+        name="run-again-drops-retry-flag",
+        path="src/remote_ci_monitor/server.py",
+        old='            body["retry"] = False\n',
+        new="            pass\n",
+        tests=(RA + "test_f7_run_again_keeps_a_retry_false_submission",),
+    ),
+    Mutant(
+        # 누른 사람이 누구든 요청자의 이름표를 단다 — admin 이 남의 이름표로 돈다
+        name="run-again-label-of-someone-else",
+        path="src/remote_ci_monitor/server.py",
+        old="        if job.requester.name == token.name:\n            body[",
+        new="        if True:\n            body[",
+        tests=(RA + "test_f8_the_requesters_label_is_carried_over_but_not_to_an_admins_press",),
+    ),
+    Mutant(
+        # 객체가 아닌 manifest.json(`[]` · `null`)의 AttributeError 를 `source_gone` 으로 보지
+        # 않는다 — 500
+        name="run-again-manifest-not-an-object-is-500",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        except (OSError, ValueError, KeyError, TypeError, AttributeError, "
+            "ManifestError):\n"
+        ),
+        new="        except (OSError, ValueError, KeyError, TypeError, ManifestError):\n",
+        tests=(RA + "test_f10_a_manifest_that_is_not_an_object_is_source_gone_and_leaves_no_job",),
+    ),
+    Mutant(
+        # `rcm logs` 가 원본 로그를 읽을 수 있는 사람과 할 일을 말하지 않는다
+        name="rcm-logs-reused-without-hint",
+        path="src/remote_ci_monitor/cli.py",
+        old='                "to get a log of your own, run it again with --no-reuse "\n',
+        new='                "run it again "\n',
+        tests=(
+            RA + "test_f12_rcm_logs_of_a_reused_job_says_who_may_read_the_original_and_what_to_do",
+        ),
+    ),
+    Mutant(
+        # blob 키의 접두어를 #B 의 manifest 가 아니라 빈 값으로 본다 — token 범위 서버에서
+        # 멀쩡한 blob 이 없다고 거절된다
+        name="run-again-ignores-blob-prefix",
+        path="src/remote_ci_monitor/server.py",
+        old='            prefix = doc.get("blob_prefix") or ""\n',
+        new='            prefix = ""\n',
+        tests=(RA + "test_sh87_an_admin_press_checks_the_blobs_under_the_originals_prefix",),
+    ),
+    Mutant(
+        # git_ref 를 다시 돌릴 때 ref 를 다시 푼다 — ref 가 움직였으면 다른 커밋이 돈다
+        name="run-again-git-ref-resolves-again",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            sha = (\n"
+            "                rerun_sha\n"
+            "                if rerun_sha is not None\n"
+            "                else resolve_ref(repo.url, ref, timeout=timeout, "
+            "credential=repo.credential)\n"
+            "            )\n"
+        ),
+        new=(
+            "            sha = resolve_ref("
+            "repo.url, ref, timeout=timeout, credential=repo.credential)\n"
+        ),
+        tests=(
+            RA + "test_sh73_a_reused_git_ref_job_runs_again_on_the_same_commit_not_the_moved_ref",
+        ),
+    ),
+    Mutant(
+        # 재사용 잡이 아닌 끝난 잡에도 「다시 돌리기」 버튼을 그린다
+        name="web-run-again-shown-for-plain-jobs",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    if (reusedOrigin(job) == null || !Number.isInteger(job.id) "
+            "|| !ctx || !ctx.me) return false;\n"
+        ),
+        new="    if (!job || !Number.isInteger(job.id) || !ctx || !ctx.me) return false;\n",
+        tests=("tests/web/reuse_m11.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # `summary_code` 를 보지 않는다 — 재사용 잡이 아닌 잡에도 원본 배지가 붙는다
+        name="web-reused-badge-for-any-code",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!job || job.summary_code !== "reused_result") return null;\n',
+        new="    if (!job) return null;\n",
+        tests=("tests/web/reuse_m11.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 누른 뒤에도 버튼이 켜져 있다 — 답이 오기 전에 한 번 더 눌러 요청이 둘 간다
+        name="web-run-again-never-disabled",
+        path="src/remote_ci_monitor/web/app.js",
+        old="""(ctx.busy ? ' disabled aria-disabled="true"' : "")""",
+        new='""',
+        tests=("tests/web/reuse_m11.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 서랍이 404 `log_reused` 를 읽지 않는다 — 「no log」 대신 원본을 가리키는 안내가 없다
+        name="web-drawer-ignores-log-reused",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (r.status === 404) {\n        // 재사용 잡은 돈 적이 없다",
+        new="      if (false) {\n        // 재사용 잡은 돈 적이 없다",
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_sh76_the_drawer_says_whose_result_it_used_and_opens_the_original_log",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 401 에도 토큰 거절 절차를 밟지 않는다 — 거부된 토큰이 그대로 남는다
+        name="web-run-again-401-keeps-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (res.status === 401 && state.token === sent) tokenRejected();\n",
+        new="",
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::test_sh75_a_401_opens_the_token_flow_and_adds_no_job",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 누른 때의 토큰과 비교하지 않는다 — 늦게 온 옛 토큰의 401 이 새 토큰을 지운다
+        name="web-run-again-late-401-rejects-new-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (res.status === 401 && state.token === sent) tokenRejected();\n",
+        new="      if (res.status === 401) tokenRejected();\n",
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_f3_a_late_401_for_the_old_token_does_not_delete_the_new_token",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 403 도 토큰 거절로 본다 — 우선순위 상한의 403 이 멀쩡한 토큰을 지운다
+        name="web-run-again-403-signs-out",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (res.status === 401 && state.token === sent) tokenRejected();\n",
+        new="      if (res.status === 401 || res.status === 403) tokenRejected();\n",
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_f4_a_403_that_is_not_about_the_token_keeps_the_token_and_shows_the_reason",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 복사 명령에 풀을 넣지 않는다 — `linux` 로 낸 일이 기본 풀로 다시 간다
+        name="web-run-again-command-without-pool",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    var where = pool && pool !== "default" && job.placement !== "capable" '
+            '? " --pool " + shellQuote(pool) : "";\n'
+        ),
+        new='    var where = "";\n',
+        tests=("tests/web/reuse_m11.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 휴대폰 너비에서 「다시 돌리기」를 작게 되돌린다 — 눌리는 자리가 44px 밑이다
+        name="web-run-again-button-too-small-on-phone",
+        path="src/remote_ci_monitor/web/style.css",
+        old=(".rrow .reused-bits .reused-again, .drawer-log .reused-note .btn { min-height: 44px;"),
+        new=(".rrow .reused-bits .reused-again, .drawer-log .reused-note .btn { min-height: 0;"),
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_f6_the_run_again_button_is_at_least_44px_high_on_a_phone",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 지워진 원본의 404 를 다시 「불러오지 못했다」로 되풀이한다
+        name="web-drawer-permanent-404-retries",
+        path="src/remote_ci_monitor/web/app.js",
+        old='            $("[data-drawer-sub]").textContent = tr("drawer.no_log");\n',
+        new='            throw new Error("http 404");\n',
+        tests=(
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_f9_the_original_log_that_is_gone_says_so_and_does_not_look_like_a_load_error",
+        ),
+        needs_chrome=True,
     ),
     # ── M11 PR1 — 올리기 길: 한 잡에 올린 내용은 하나 · 사건은 마감 때 돌 내용으로 ──
     Mutant(
