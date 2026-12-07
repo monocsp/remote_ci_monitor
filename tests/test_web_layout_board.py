@@ -39,6 +39,7 @@ KO_LONG = "한글워커-일번-이번-삼번-사번-오번-육번-칠번-팔번"
 HUGE = "very-long-worker-name-" + "x" * 150 + "-tail-0195"  # 195 자
 WIDTHS = (
     (320, 640),
+    (360, 780),
     (390, 844),
     (720, 900),
     (721, 900),
@@ -60,8 +61,11 @@ def srv(tmp_path):
         s.close()
 
 
+BIG_CARDS = 12
+
+
 def big_doc() -> dict[str, Any]:
-    """워커 8대 · 도는 잡 6 · 대기 50 · 긴 이름 · 끊긴 워커 1."""
+    """워커 11대(메인 포함 12장) · 도는 잡 6 · 대기 55 · 긴 이름 · 끊긴 워커 2 · 레인 하나가 바빠서 기다리는 워커 1."""
     workers = [f"w-{i}" for i in range(6)]
     lanes = [lane(None, 1, "idle")]
     queue: list[dict] = []
@@ -76,6 +80,19 @@ def big_doc() -> dict[str, Any]:
         lane("w-held", 2, "held", hold_code="cpu_busy", hold_detail={"cpu_busy": 93}),
         lane("w-held", 3, "idle"),
     ]
+    # 레인이 하나이고 그 레인이 바빠서 기다린다 — 카드 상태가 「바빠서 기다림」이라 머리 줄 · 접힌 줄을 잴 수 있다
+    lanes.append(
+        lane("w-held1", 1, "held", hold_code="cpu_busy", hold_detail={"cpu_busy": 96}),
+    )
+    # 끊기기 전 작업이 있고 그 워커를 기다리는 작업도 있는 끊긴 워커 — 접힌 줄이 가장 길어지는 경우
+    lanes.append(lane("w-down2", 1, "down", since="2026-09-04T00:49:12Z"))
+    queue.append(
+        running_row(
+            790, ran_on="w-down2", lane=1, reason="worker_unreachable_grace", state="running"
+        )
+    )
+    queue += [waiting_row(3000 + i, target_worker="w-down2", position=60 + i) for i in range(5)]
+    queue += [waiting_row(3100 + i, target_worker="w-down", position=70 + i) for i in range(2)]
     detail = [{"worker": "w-0", "state": "eligible", "code": "ok"}]
     for i in range(50):
         if i < 30:
@@ -183,6 +200,7 @@ def problems(m: dict[str, Any], width: int, lang: str, label: str) -> list[str]:
 
 def test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages(tmp_path, srv):
     bad: list[str] = []
+    seen_states: dict[int, set[str]] = {}
     with HostChrome(tmp_path / "chrome-wb22", window="1300,1000") as c:
         for label, doc in (("big", big_doc()), ("lanes12", twelve_lanes_doc())):
             load(
@@ -203,6 +221,10 @@ def test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages(t
                     m = c.eval(MEASURE)
                     m["page"] = c.eval(OVERFLOW_JS)
                     bad += problems(m, width, lang, label)
+                    if label == "big":
+                        seen_states.setdefault(width, set()).update(
+                            st for _, st, _ in m["headRows"]
+                        )
                     if width == 390 and label == "big":
                         # 긴 이름은 첫 줄에서 가운데가 줄어 있다 — 앞 토막은 말줄임, 뒤 토막은 온전하다
                         long = [n for n in m["names"] if n["name"] == LONG]
@@ -227,6 +249,9 @@ def test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages(t
         c.eval("document.querySelector('#lang-btn').click()")
         wait(c, f"{big}.textContent.includes('34 queued')")
         assert c.page_errors() == []
+    # 머리 줄 검사가 「바빠서 기다림」 카드를 실제로 잰다 — 320 · 360 · 390 모두
+    for width in (320, 360, 390):
+        assert {"held", "down", "busy", "idle"} <= seen_states[width], (width, seen_states[width])
     assert not bad, "\n".join(bad)
 
 
@@ -286,7 +311,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
             {"status": doc},
             storage={"rcm.token": "tok-admin", "rcm.board": json.dumps({"w-0": True, LONG: True})},
         )
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
+        wait(c, f"document.querySelectorAll('#board [data-board-card]').length === {BIG_CARDS}")
         folded = c.eval(
             "(() => { const cards = [...document.querySelectorAll('#board [data-board-card]')].filter((e) => e.querySelector('[data-board-toggle]').getAttribute('aria-expanded') === 'false'); return cards.map((e) => [e.querySelectorAll('[data-board-goto]').length, e.querySelectorAll('[data-board-actions]').length, e.querySelectorAll('[data-board-expect]').length]); })()"
         )
@@ -304,7 +329,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
             "touch did not turn pointer: coarse on"
         )
         load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
+        wait(c, f"document.querySelectorAll('#board [data-board-card]').length === {BIG_CARDS}")
         ts = c.eval(targets)
         assert {t["kind"] for t in ts} >= {"id", "manage"}, ts
         for t in ts:
@@ -313,7 +338,7 @@ def test_wb23_the_board_controls_are_big_enough_for_a_finger_and_a_mouse(tmp_pat
         c.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         # (c) 1280 마우스 — 24×24 이상, 접힌 카드가 없다
         load(c, srv, {"status": doc}, storage={"rcm.token": "tok-admin"})
-        wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
+        wait(c, f"document.querySelectorAll('#board [data-board-card]').length === {BIG_CARDS}")
         assert c.eval("matchMedia('(pointer: fine)').matches") is True
         ts = c.eval(targets)
         assert ts and all(t["w"] >= 23.9 and t["h"] >= 23.9 for t in ts), ts
@@ -374,7 +399,7 @@ def test_wb25_contrast_touch_action_spacing_weights_and_borders_in_both_colour_s
                 storage={"rcm.token": "tok-admin", "rcm.board": None},
                 freeze=GEN_MS,
             )
-            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
+            wait(c, f"document.querySelectorAll('#board [data-board-card]').length === {BIG_CARDS}")
             got = c.eval(LUM)
             assert got["scheme"] == scheme, got["scheme"]
             low = [t for t in got["texts"] if t[1] < 4.5]
@@ -383,7 +408,7 @@ def test_wb25_contrast_touch_action_spacing_weights_and_borders_in_both_colour_s
                 scheme,
                 got["glyphs"],
             )
-            assert {g[0] for g in got["glyphs"]} >= {"busy", "idle", "down"}
+            assert {g[0] for g in got["glyphs"]} >= {"busy", "idle", "down", "held"}
             assert all(t[1] == "manipulation" for t in got["touch"]) and got["touch"], got["touch"]
             assert not got["multiples"], (scheme, got["multiples"][:8])
             assert got["weights"] == {"name": ["600"], "label": ["500"], "meta": ["400"]}, got[
@@ -409,7 +434,7 @@ def test_wb26_nothing_in_the_board_moves_and_reduced_motion_stops_everything(tmp
         for mode in ("reduce", "no-preference"):
             c.emulate_media({"prefers-reduced-motion": mode})
             load(c, srv, {"status": doc}, storage={"rcm.token": "tok-alice"})
-            wait(c, "document.querySelectorAll('#board [data-board-card]').length === 10")
+            wait(c, f"document.querySelectorAll('#board [data-board-card]').length === {BIG_CARDS}")
             got = c.eval(probe)
             assert got["reduce"] is (mode == "reduce")
             assert got["anim"] == 0, got
@@ -433,7 +458,12 @@ SHIFT_JS = """(() => {
 
 def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
     def doc(
-        busy: bool, cpu: float, long_text: bool, assigned: int = 3, shared: int = 0
+        busy: bool,
+        cpu: float,
+        long_text: bool,
+        assigned: int = 3,
+        shared: int = 0,
+        mode: str = "",
     ) -> dict[str, Any]:
         lanes = [
             lane(None, 1, "idle"),
@@ -441,6 +471,13 @@ def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
             lane("build-01", 2, "idle"),
             lane("linux-01", 1, "idle", "linux"),
         ]
+        if mode == "held":  # 레인 둘 모두 바빠서 기다린다 — 카드 상태가 「바빠서 기다림」
+            hold = {"hold_code": "cpu_busy", "hold_detail": {"cpu_busy": 93}}
+            lanes[1] = lane("build-01", 1, "held", **hold)
+            lanes[2] = lane("build-01", 2, "held", **hold)
+        if mode == "down":  # 두 레인 모두 끊겼다 — 카드 상태가 「연결 끊김」
+            lanes[1] = lane("build-01", 1, "down", since="2026-09-04T00:49:12Z")
+            lanes[2] = lane("build-01", 2, "down", since="2026-09-04T00:49:12Z")
         queue = [
             waiting_row(
                 31 + i,
@@ -476,6 +513,14 @@ def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
         doc(False, 10, True, 1, 11),
         doc(True, 20, False, 12, 0),
     ]
+    # 워커가 바빠서 기다리거나 끊기는 것은 사건이다 — 위의 요약 칸이 말을 보탤 수 있다. 그래서 이 상태들은
+    # 워커 절 안의 상자(카드 높이 · 절 안에서의 자리)만 같은 것을 본다
+    events = [
+        doc(False, 93, False, 3, 9, "held"),
+        doc(False, 40, True, 3, 9, "down"),
+        doc(False, 10, False, 3, 9, "held"),
+        doc(True, 20, False, 12, 0),
+    ]
     with HostChrome(tmp_path / "chrome-wb27", window="1300,1100") as c:
         load(
             c,
@@ -504,6 +549,16 @@ def test_wb27_changing_values_move_no_box_and_shift_no_layout(tmp_path, srv):
                 and abs(base["queue"][0] - now["queue"][0]) <= 1
             ), (base, now)
         assert c.eval("window.__shift") <= 0.001, c.eval("window.__shift")
+        inside = "(() => { const b = document.querySelector('#board').getBoundingClientRect().top; return [...document.querySelectorAll('#board .board-card')].map((e) => { const r = e.getBoundingClientRect(); return [Math.round((r.top - b) * 10) / 10, Math.round(r.height * 10) / 10]; }); })()"
+        base_inside = c.eval(inside)
+        for st in events:
+            refetch(c, st)
+            c.eval("window.__stub.clock += 2000")
+            c.frames(3)
+            now_inside = c.eval(inside)
+            assert len(now_inside) == len(base_inside)
+            for a, b in zip(base_inside, now_inside, strict=True):
+                assert abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1, (base_inside, now_inside)
         assert c.page_errors() == []
 
 
