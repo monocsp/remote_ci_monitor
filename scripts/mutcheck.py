@@ -24726,6 +24726,27 @@ MUTANTS = (
             "tests/test_trials_m7.py::test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day",
         ),
     ),
+    Mutant(
+        # 잠깐 살아 있지 않은 워커를 기준에서 바로 뺀다 — 짧은 재시작에 증명 없이 받는다
+        name="m7-no-base-drops-a-worker-that-is-briefly-not-alive",
+        path="src/remote_ci_monitor/trials.py",
+        old="            and (v.alive or (v.id in seen and now - seen[v.id] < forget))\n",
+        new="            and v.alive\n",
+        tests=(
+            "tests/test_trials_m7.py::test_m6_a_worker_that_is_only_not_alive_for_a_while_keeps_the_proof_required",
+        ),
+    ),
+    Mutant(
+        # 비켜 취소된 시운전도 기준 커밋을 하루 막는다 — 자주 비키는 컴퓨터의 기준이 바닥난다
+        name="m7-gave-way-trial-parks-its-base",
+        path="src/remote_ci_monitor/core/trial.py",
+        old="    if base is not None and base.sha and not counted and base_fault:\n",
+        new="    if base is not None and base.sha and not counted:\n",
+        tests=(
+            "tests/test_trials_m7.py::test_r3_2_trials_that_gave_way_do_not_use_up_the_bases",
+            "tests/test_trials_m7.py::test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit",
+        ),
+    ),
 )
 
 

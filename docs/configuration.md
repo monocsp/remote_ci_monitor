@@ -2532,7 +2532,8 @@ is `ok` with `unproven` and the reason. The same holds when this server's own co
 the preset at all (`no_base`: no machine to compare with): a tool, the operating system, the
 script or the repository is missing there, its check failed, it takes no `any-capable` job
 (`local_accept_any = false`, `lanes = 0`, a worker with `accept_any = false`) or no worker on it
-is alive. A worker whose state is not known keeps the proof required. `trial_runs` on such a
+has been seen for 7 days. A worker whose state is not known keeps the proof required, and so does
+a worker that is only not alive for a while (a restart, a missed heartbeat). `trial_runs` on such a
 preset is a configuration error that names the key (`trial_runs = 0` is not).
 
 **What the server does.** About every `check_sweep_seconds` it makes at most one trial per
@@ -2545,8 +2546,10 @@ the last 7 days with a real run (not a trial, not a reused result), a `succeeded
 job that knows its step, that ran the preset's current definition (the hash M11 records for a
 reused result; a job without it is no base), on a commit that is no longer the newest one of
 its branch (or of its input, when the job was started with a sha) — so a trial can never change
-what the head of a branch has. A commit whose trial ended differently or proved nothing is not
-picked again for 24 hours, so one flaky or unreachable commit cannot use up the day's ten. The trial is that job again: same repository, ref, commit and inputs (the ref is not
+what the head of a branch has. A commit whose trial ended differently, or could not be fetched
+(`commit_missing`), is not picked again for 24 hours, so one flaky or unreachable commit cannot
+use up the day's ten. A trial that proved nothing for another reason (another computer, a changed
+definition or fingerprint, a cancel to give way) leaves its base free. The trial is that job again: same repository, ref, commit and inputs (the ref is not
 resolved again), requester `rcm:trial` (`rcm (trial of #812)`), priority `low`, and the environment
 variable `RCM_TRIAL=1`. It sends no notification, is not part of the median times, does not join
 the failure history of the real jobs, and is never joined or reused. A real job that needs the lane
