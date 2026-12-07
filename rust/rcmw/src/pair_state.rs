@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -223,7 +224,7 @@ pub fn read_pair_state(data: &Path, pair_id: &str, euid: u32) -> ReadState {
     let Some(doc) = std::str::from_utf8(&raw).ok().and_then(json::parse) else {
         return ReadState::Unreadable;
     };
-    if !doc.is_object() || doc.get("v").and_then(Value::as_py_int) != Some(1) || doc.get("pair_id").and_then(Value::as_str) != Some(pair_id) {
+    if !doc.is_object() || doc.get("v").and_then(Value::as_py_number) != Some(1.0) /* mutcheck: rs-pair-state-v-int-only */ || doc.get("pair_id").and_then(Value::as_str) != Some(pair_id) {
         return ReadState::Unreadable;
     }
     ReadState::Ok(doc)
@@ -292,7 +293,7 @@ pub struct PairStateWriter {
     fail_said_at: Mutex<Option<f64>>,
     wake: (Mutex<bool>, Condvar),
     stop: AtomicBool,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
     #[cfg(test)]
     inject: std::sync::atomic::AtomicU32,
     #[cfg(test)]
@@ -385,8 +386,16 @@ impl PairStateWriter {
         self.write();
         if thread {
             let me = self.clone();
-            let handle = std::thread::Builder::new().name("pair-state".into()).spawn(move || me.run_loop()).expect("the pair-state thread starts");
-            *lock(&self.thread) = Some(handle);
+            // 스레드가 끝나면(패닉 포함) 보내는 쪽이 떨어져 `close` 가 알아챈다
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let handle = std::thread::Builder::new()
+                .name("pair-state".into())
+                .spawn(move || {
+                    let _done = done_tx;
+                    me.run_loop();
+                })
+                .expect("the pair-state thread starts");
+            *lock(&self.thread) = Some((handle, done_rx));
         }
     }
 
@@ -416,7 +425,7 @@ impl PairStateWriter {
     }
 
     pub fn set_session(&self, id: Option<&str>) {
-        lock(&self.doc).session_tag = id.map(session_tag);
+        lock(&self.doc).session_tag = id.filter(|s| !s.is_empty()).map(session_tag); // mutcheck: rs-pair-state-empty-session-hashed
         self.wake_up();
     }
 
@@ -472,8 +481,20 @@ impl PairStateWriter {
     pub fn close(&self, code: i64, reason: &str) {
         self.stop.store(true, Ordering::SeqCst);
         self.wake_up();
-        if let Some(h) = lock(&self.thread).take() {
-            let _ = h.join();
+        let thread = lock(&self.thread).take();
+        if let Some((handle, done)) = thread {
+            // Python `join(timeout=5)` — 막힌 디스크에서 쓰기가 서 있어도 멈추는 길이 막히지 않는다.
+            // 넘으면 스레드는 두고(떨어진 핸들) 마저 쓴다
+            match done.recv_timeout(self.close_wait) { // mutcheck: rs-pair-state-close-waits-forever
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    #[cfg(test)]
+                    self.gave_up.store(true, Ordering::SeqCst);
+                    drop(handle);
+                }
+                _ => {
+                    let _ = handle.join();
+                }
+            }
         }
         {
             let mut d = lock(&self.doc);

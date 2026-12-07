@@ -316,6 +316,14 @@ pub fn canonical_dialed(url: &str) -> Option<String> {
     if netloc.contains('[') != netloc.contains(']') || netloc.contains('@') {
         return None;
     }
+    // Python 3.11.4+ `urlsplit` 의 `_check_bracketed_netloc` — 여는 대괄호 앞에 글자가 있거나, 첫 닫는
+    // 대괄호 뒤가 비지 않았는데 `:` 로 시작하지 않으면 주소가 아니다
+    if let Some((before, bracketed)) = netloc.split_once('[') {
+        let after = bracketed.split_once(']').map_or("", |(_, r)| r);
+        if !before.is_empty() || (!after.is_empty() && !after.starts_with(':')) { // mutcheck: rs-dialed-text-after-bracket
+            return None;
+        }
+    }
     // `urlsplit(...).port` — 대괄호가 있으면 그 안은 호스트, 닫는 대괄호 뒤의 첫 `:` 다음이 포트
     let port_text = match netloc.split_once('[') {
         Some((_, bracketed)) => {
@@ -362,18 +370,16 @@ pub fn canonical_dialed(url: &str) -> Option<String> {
 }
 
 /// `scheme://user:pass@host…` 의 사용자 정보를 `***` 로 지운다 — 로그 · 상태 파일에 싣는 주소.
-/// 사용자 정보가 없으면 그대로다
+/// 비밀번호에는 `/` · `?` · `#` · `@` 도 들 수 있어 어디서 사용자 정보가 끝나는지 가를 수 없다. 그래서
+/// 스킴 뒤의 **마지막** `@` 까지를 지운다(경로의 `@` 도 지우지만 보여 주는 주소는 서버 주소라 경로가
+/// 없다 — 못 가르면 지우는 쪽이 안전하다). `@` 가 없으면 그대로다
 pub fn redact_userinfo(url: &str) -> String {
     let (scheme, sep, rest) = match url.split_once("://") {
         Some((s, r)) => (s, "://", r),
         None => ("", "", url),
     };
-    let (host_part, slash, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], "/", &rest[i + 1..]),
-        None => (rest, "", ""),
-    };
-    match host_part.rsplit_once('@') {
-        Some((_, host)) => format!("{scheme}{sep}***@{host}{slash}{path}"),
+    match rest.rsplit_once('@') { // mutcheck: rs-redact-userinfo-first-slash
+        Some((_, after)) => format!("{scheme}{sep}***@{after}"),
         None => url.to_string(),
     }
 }

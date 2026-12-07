@@ -167,6 +167,18 @@ fn base_url(server: &str) -> String {
     url.trim_end_matches('/').to_string()
 }
 
+/// `Base::parse` 의 오류에서 이유만 남긴 글 — 그 오류 글은 주소를 되풀이하므로 쓰지 않는다
+fn server_error(parse_error: &str) -> String {
+    let why = if parse_error.ends_with("plain http:// only") {
+        "must start with http:// (rcmw speaks plain http only)"
+    } else if parse_error.ends_with("bad port") {
+        "has a bad port"
+    } else {
+        "is not an address rcmw can use"
+    };
+    format!("the server address {why}")
+}
+
 /// 64자 소문자 hex — 세션 id 를 두 번 이어 만든다(`client::session_id`)
 fn new_nonce() -> String {
     format!("{}{}", session_id(), session_id())
@@ -288,9 +300,9 @@ impl Gate {
             return Err("pair_secret is malformed".to_string());
         };
         let server = base_url(server);
-        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
-        // 주소에 사용자 정보가 있으면 오류 글에서 지운다
-        let base = Base::parse(&server).map_err(|e| e.replace(&server, &pairing::redact_userinfo(&server)))?;
+        // 오류 글은 주소를 싣지 않는다 — 주소 둘레의 공백 · 줄바꿈 · 비밀번호 속 글자에 지우기가 빗나가지
+        // 않게, 왜 못 쓰는지만 말한다
+        let base = Base::parse(&server).map_err(|e| server_error(&e))?; // mutcheck: rs-gate-new-echoes-the-address
         let resolve: Resolver = opts.resolve.unwrap_or_else(|| Arc::new(resolve_addresses));
         Ok(Arc::new(Gate {
             pair_id,
@@ -392,7 +404,7 @@ impl Gate {
         if let Some(u) = url
             && !self.serves(u)
         {
-            return Err(GateError::Elsewhere { dialed: self.dialed(), url: base_url(u) });
+            return Err(GateError::Elsewhere { dialed: self.dialed(), url: pairing::redact_userinfo(&base_url(u)) }); // mutcheck: rs-elsewhere-url-not-redacted
         }
         let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos
         let waiting_on = {
