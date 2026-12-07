@@ -23860,6 +23860,108 @@ MUTANTS = (
             "test_pk124_one_unknown_worker_on_the_base_computer_is_enough_to_keep_waiting",
         ),
     ),
+    # ── M7 PR2 2라운드 — 검증 1라운드의 지적(review-1.md) ──
+    Mutant(
+        # 기록이 집은 레인이 아니라 계획이 짚은 레인으로 판정한다(계획 앞의 레인이 남는다)
+        name="m7-record-ignores-the-taking-lane",
+        path="src/remote_ci_monitor/server.py",
+        old="            if entry is not None and job.lane is not None:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_1_an_uploading_job_ahead_does_not_move_the_recorded_lane",
+        ),
+    ),
+    Mutant(
+        # 풀 잡을 집어도 계획이 스냅샷을 읽는다(claim 마다 상태 스냅샷을 읽던 것)
+        name="m7-pool-claim-reads-the-snapshot",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        if job.placement != PLACEMENT_CAPABLE or job.target_worker:\n"
+            "            return {}\n"
+            "        try:\n"
+            "            if not self._plan_lock.acquire("
+        ),
+        new="        try:\n            if not self._plan_lock.acquire(",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_2_without_a_waiting_any_capable_job_a_claim_never_reads_the_status_snapshot",
+        ),
+    ),
+    Mutant(
+        # 큐를 못 읽어 계획이 비어도 로그가 없다
+        name="m7-unreadable-queue-is-silent",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '                    self._routing_failed("plan", RuntimeError(snap.queue_error))\n'
+            "                    return {}\n"
+        ),
+        new="                    return {}\n",
+        tests=("tests/test_routing_m7.py::test_r2_7_a_queue_that_cannot_be_read_is_logged_once",),
+    ),
+    Mutant(
+        # 잡 하나의 계획에 뒤에 선 같은 그룹의 잡을 빼서 조건 9 가 늘 거짓이다
+        name="m7-plan-drops-the-group-behind",
+        path="src/remote_ci_monitor/server.py",
+        old="            or (group is not None and group_of(j) == group)\n",
+        new="",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_2_the_plan_only_needs_the_jobs_ahead_and_the_ones_of_the_same_group",
+        ),
+    ),
+    Mutant(
+        # 뒤에 선 잡까지 모두 계산에 넣는다(대기 잡 수백 개를 잡 하나 때문에 다 계산한다)
+        name="m7-plan-keeps-every-job-behind",
+        path="src/remote_ci_monitor/server.py",
+        old="            or (-j.priority, j.id) < key\n",
+        new="            or True\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_2_the_plan_only_needs_the_jobs_ahead_and_the_ones_of_the_same_group",
+        ),
+    ),
+    Mutant(
+        # `GET /api/routing` 의 질의가 다시 `events` 전체를 훑는다
+        name="m7-routing-rows-scans-events",
+        path="src/remote_ci_monitor/store.py",
+        old='    "FROM jobs j CROSS JOIN events e ON e.job_id = j.id AND e.kind = ? "\n',
+        new='    "FROM events e CROSS JOIN jobs j ON e.job_id = j.id AND e.kind = ? "\n',
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_3_the_routing_rows_query_starts_from_the_jobs_of_the_window",
+        ),
+    ),
+    Mutant(
+        # 방금 비었는지를 마지막 잡이 끝난 시각이 아니라 등록 시각(`since`)으로 본다
+        name="m7-just-freed-from-registration",
+        path="src/remote_ci_monitor/server.py",
+        old="            done = finished.get(w.worker) if w.state == WORKER_IDLE else None\n",
+        new="            done = w.since if w.state == WORKER_IDLE else None\n",
+        tests=(
+            "tests/test_routing_m7.py::"
+            "test_r2_4_a_remote_lane_that_just_finished_a_job_counts_as_just_freed",
+        ),
+    ),
+    Mutant(
+        # 삭제 중인 기기의 레인도 양보의 상대로 친다
+        name="m7-removed-device-is-a-target",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if facts is not None and facts.removing:",
+        new="    if False:",
+        tests=("tests/test_routing_m7.py::test_r2_5_a_device_being_removed_is_not_a_target",),
+    ),
+    Mutant(
+        # 같은 시각에 끝나는 동률이면 best 가 이름순으로 묻는 쪽이 된다
+        name="m7-tie-names-the-asker-as-best",
+        path="src/remote_ci_monitor/core/routing.py",
+        old=(
+            "        best_host = verdict.target if verdict.code == CODE_WOULD_YIELD "
+            "else entry.best_host\n"
+        ),
+        new="        best_host = entry.best_host\n",
+        tests=("tests/test_routing_m7.py::test_r2_6_a_tie_never_names_the_asker_as_the_best",),
+    ),
 )
 
 

@@ -11,9 +11,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -77,6 +77,8 @@ class LaneFacts:
 
     asked_age: float | None = None
     idle_age: float | None = None
+    #: 그 레인의 기기를 지우는 중이다(M5z) — 양보의 상대가 아니다
+    removing: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,29 @@ class Verdict:
     target: str | None = None
 
 
+class _LazyVerdicts(Mapping[str, Verdict]):
+    """컴퓨터마다의 답을 **물을 때** 한 번 셈한다. 대기 잡 300개 · 컴퓨터 20대의 계획이 모든 쌍을
+    견주지 않는다 — 읽는 쪽은 잡마다 묻는 컴퓨터 하나만 본다(상태 문서는 먼저 묻는 컴퓨터,
+    기록은 집은
+    컴퓨터)."""
+
+    def __init__(self, options: Sequence[RouteOption], judge: Callable[[RouteOption], Verdict]):
+        self._by_host = {o.host: o for o in options}
+        self._judge = judge
+        self._memo: dict[str, Verdict] = {}
+
+    def __getitem__(self, host: str) -> Verdict:
+        if host not in self._memo:
+            self._memo[host] = self._judge(self._by_host[host])  # 모르는 컴퓨터는 KeyError
+        return self._memo[host]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_host)
+
+    def __len__(self) -> int:
+        return len(self._by_host)
+
+
 @dataclass(frozen=True)
 class PlanEntry:
     """대기 잡 하나의 계획 — 후보와 컴퓨터마다의 답."""
@@ -97,6 +122,9 @@ class PlanEntry:
     cpu: Mapping[str, CpuState] = field(default_factory=dict)
     best_host: str | None = None
     group_queued: bool = False
+    #: 계획을 만들 때 쓴 입력 — 집은 레인으로 다시 판정할 때 같은 것을 쓴다(`taken_by`)
+    lanes: Mapping[tuple[str | None, int], LaneFacts] = field(default_factory=dict)
+    yield_seconds: float = YIELD_SECONDS
 
 
 @dataclass(frozen=True)
@@ -174,9 +202,13 @@ def _cpu_of(cpu: Mapping[str, CpuState], host: str) -> CpuState:
 def _lane_is_heard(opt: RouteOption, now: datetime, lanes: Mapping[Any, LaneFacts]) -> bool:
     """상대의 노는 **원격** 레인이 최근 물었거나 빈 지 얼마 안 됐나(조건 8). 로컬 레인은 서버 안의
     스레드라 보지 않고, 일하는 레인(시작이 뒤)은 비는 시각이 이미 예상에 들어 있다."""
-    if opt.worker is None or opt.start is None or opt.start > now:
+    if opt.worker is None:
         return True
     facts = lanes.get((opt.worker, opt.lane))
+    if facts is not None and facts.removing:  # 지우는 중인 기기는 일하는 레인이어도 상대가 아니다
+        return False
+    if opt.start is None or opt.start > now:
+        return True
     if facts is None:
         return False
     asked = facts.asked_age is not None and facts.asked_age <= ASK_FRESH_SECONDS
@@ -303,20 +335,65 @@ def make_plan(
         queued = group is not None and in_group.get(group, 0) > 1
         plan[job.id] = PlanEntry(
             options=row.options,
-            verdicts=choose(
+            verdicts=_LazyVerdicts(
                 row.options,
-                now=now,
-                cpu=cpu,
-                lanes=lanes,
-                group_queued=queued,
-                first_yield_at=now,
-                yield_seconds=yield_seconds,
+                lambda o, options=row.options, queued=queued: _decide(
+                    o,
+                    options,
+                    now=now,
+                    cpu=cpu,
+                    lanes=lanes,
+                    group_queued=queued,
+                    first_yield_at=now,
+                    yield_seconds=yield_seconds,
+                ),
             ),
-            cpu={o.host: _cpu_of(cpu, o.host) for o in row.options},
+            cpu=cpu,  # 컴퓨터마다 하나다 — 잡마다 다시 만들지 않고 같은 표를 나눠 쓴다
             best_host=_best_host(row.options),
             group_queued=queued,
+            lanes=lanes,
+            yield_seconds=yield_seconds,
         )
     return plan
+
+
+def taken_by(
+    entry: PlanEntry, *, host: str, worker: str | None, lane: int, now: datetime
+) -> PlanEntry:
+    """실제로 잡을 집은 레인으로 계획을 다시 판정한다(검증 1).
+
+    계획은 claim 앞에서 만든다. 그 뒤 부하 게이트가 멈췄던 레인을 열었거나, 앞에 업로드 중인
+    잡이 있어
+    계획이 레인을 잘못 짚었을 수 있다. 집은 컴퓨터의 후보를 「이 레인이고 지금 시작한다」로 바꿔
+    규칙을
+    다시 돌린다. 끝은 지금 + 그 컴퓨터의 예상이다. 그 컴퓨터가 후보에 없거나 예상을 모르면 계획을
+    그대로 둔다(모르는 것을 지어내지 않는다)."""
+    mine = next((o for o in entry.options if o.host == host), None)
+    if mine is None or mine.expected_seconds is None:
+        return entry
+    moved = replace(
+        mine,
+        worker=worker,
+        lane=lane,
+        start=now,
+        end=now + timedelta(seconds=mine.expected_seconds),
+        trusted=True,
+    )
+    options = tuple(moved if o.host == host else o for o in entry.options)
+    return replace(
+        entry,
+        options=options,
+        verdicts=choose(
+            options,
+            now=now,
+            cpu=entry.cpu,
+            lanes=entry.lanes,
+            group_queued=entry.group_queued,
+            first_yield_at=now,
+            yield_seconds=entry.yield_seconds,
+        ),
+        best_host=_best_host(options),
+    )
 
 
 def _finish_in(opt: RouteOption, now: datetime) -> int | None:
@@ -355,7 +432,11 @@ def routing_record(
     options = entry.options if entry is not None else ()
     verdict = entry.verdicts.get(took_host or "") if entry is not None else None
     code = verdict.code if verdict is not None else CODE_NOT_PLANNED
-    best = _machine_of(options, entry.best_host) if verdict is not None and entry else None
+    best = None
+    if verdict is not None and entry is not None:
+        # 양보하는 기록의 best 는 양보하는 상대다 — 같은 시각에 끝나면 이름순으로 묻는 쪽이 앞선다
+        best_host = verdict.target if verdict.code == CODE_WOULD_YIELD else entry.best_host
+        best = _machine_of(options, best_host)
     listed = []
     for o in options:
         cpu_state, cpu_pct = _cpu_json(entry.cpu.get(o.host) or CpuState(CPU_UNKNOWN))  # type: ignore[union-attr]
