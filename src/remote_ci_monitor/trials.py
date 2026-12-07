@@ -51,6 +51,8 @@ _UNFIXABLE = frozenset(
         cap.CODE_OS_MISMATCH,
         cap.CODE_SCRIPT_MISSING,
         cap.CODE_REPO_NOT_ON_MACHINE,
+        # 그 컴퓨터의 점검이 실패했다 — 그 프리셋을 못 돈다. 다른 컴퓨터까지 멈추지 않는다
+        cap.CODE_CHECK_FAILED,
     }
 )
 _CPU_ORDER = {CPU_OK: 0, CPU_UNKNOWN: 1, CPU_BUSY: 2}
@@ -179,13 +181,15 @@ class TrialsMixin:
         n, last = 0, None
         if why is None:
             fp = report.fingerprint.hash
-            if fp is None:
-                return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
-            n, last = self.trial_count(view.id, preset, report)
-            if n >= need:
-                return v
+            if fp is not None:
+                n, last = self.trial_count(view.id, preset, report)
+                if n >= need:
+                    return v
+            # 기준이 없으면 지문을 몰라도 기다릴 것이 없다 — 프로브가 답할 때까지 서지 않는다
             if self._no_base(preset, now):
                 why = tr.WHY_NO_BASE
+            elif fp is None:
+                return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
         if why is not None:
             return Verdict(cap.ELIGIBLE, cap.CODE_OK, {"unproven": why})
         return Verdict(cap.UNKNOWN, tr.CODE_TRIAL_NEEDED, {"equal": n, "need": need, "last": last})
@@ -194,11 +198,22 @@ class TrialsMixin:
         """분배기 컴퓨터가 그 프리셋을 설정상 돌지 못해 견줄 기준이 없나(명세 §4.3). 그 컴퓨터의
         워커 가운데 `eligible` 이 하나도 없고, 하나 이상이 스스로 풀리지 않는 까닭으로
         `ineligible` 이고, `unknown` 이 하나도 없을 때다. 모르면 증명을 기다린다 — 그때도 기준이
-        없다고 보면 디스크가 비는 순간 증명 없이 받던 컴퓨터가 자격을 잃어 오락가락한다. 그
-        컴퓨터에 워커가 아예 없으면(분배 전용 서버) 견줄 잡이 영영 안 생기므로 기준이 없다."""
+        없다고 보면 디스크가 비는 순간 증명 없이 받던 컴퓨터가 자격을 잃어 오락가락한다.
+
+        기준이 될 수 있는 워커는 그 프리셋을 실제로 받는 살아 있는 워커뿐이다(검증 1라운드 1 ·
+        6): `any-capable` 을 받지 않는 컴퓨터(`local_accept_any = false` · `accept_any = false`)
+        와 레인이 없는 로컬은 그 잡을 돌리지 않아 기준 잡이 영영 안 생기고, 살아 있지 않은
+        워커의 낡은 보고는 `unknown` 으로 읽혀 기다리게 만든다. 그런 워커를 뺀 뒤 하나도 안
+        남으면(분배 전용 서버 포함) 견줄 잡이 영영 안 생기므로 기준이 없다."""
         base = self.local_host_key()  # type: ignore[attr-defined]
         views = self.machines_for(preset, self.machine_views(now))  # type: ignore[attr-defined]
-        mine = [v for v in views if self.host_of(v.id, v.report) == base]  # type: ignore[attr-defined]
+        mine = [
+            v
+            for v in views
+            if self.host_of(v.id, v.report) == base  # type: ignore[attr-defined]
+            and v.alive
+            and self._accepts_any(v)  # type: ignore[attr-defined]
+        ]
         if not mine:
             return True
         unfixable = False
