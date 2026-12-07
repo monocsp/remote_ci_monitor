@@ -82,7 +82,8 @@ def _recover_aside(config: Path) -> None:
                 os.unlink(aside)
             else:
                 try:
-                    os.link(aside, config)  # 되돌려 놓는다. 그 사이 생겼으면 그것을 둔다
+                    # 되돌려 놓는다. 그 사이 생겼으면 그것을 둔다
+                    os.link(aside, config, follow_symlinks=False)
                 except FileExistsError:
                     pass
                 os.unlink(aside)
