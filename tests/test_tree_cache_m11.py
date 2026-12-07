@@ -1032,3 +1032,28 @@ def test_registering_tidies_the_cache_folder(tmp_path):
     worker = worker_with(tmp_path, client, max_bytes=0)
     worker.register()
     assert not cache.root.exists() and worker.tree_blobs is False
+
+
+def test_sh77_a_shard_folder_that_is_a_link_is_not_followed_read_or_cleared(tmp_path):
+    # 검토 2라운드 LOW 5 — `tree-cache` 만이 아니라 `tree-cache/aa` 도 링크면 따라가지 않는다.
+    # 링크 너머의 파일이 이름이 맞는 blob 으로 보여 읽히거나(복사) 해시가 안 맞아 지워지면 안 된다
+    client = FakeTreeClient()
+    cache = cache_for(tmp_path)
+    cache.root.mkdir(parents=True, mode=0o700)
+    victim = sha(FILES["README.md"])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    outside = elsewhere / victim
+    outside.write_bytes(b"not the content of that hash")
+    (cache.root / victim[:2]).symlink_to(elsewhere)
+    with pytest.raises(tc.CacheFallback):
+        cache.materialize(client, 7, tmp_path / "ws", cache.plan() or 0)
+    assert outside.read_bytes() == b"not the content of that hash"
+    assert [p.name for p in elsewhere.iterdir()] == [victim]
+
+
+def test_the_docstrings_say_a_busy_503_ends_in_the_tar_and_only_status_zero_is_lost():
+    # 검토 2라운드 LOW 4 — 503 은 다시 묻고 그래도 안 되면 tar 로 간다. 끊김(`lost`)은 상태 0 뿐이다
+    text = (tc.__doc__ or "") + (tc.TreeCache.materialize.__doc__ or "")
+    assert "0 · 503" not in text
+    assert "503" in text  # 503 이 어떻게 되는지는 적혀 있어야 한다

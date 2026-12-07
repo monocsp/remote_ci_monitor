@@ -2640,6 +2640,14 @@ fn finish(exit: Exit) -> i32 {
     exit.code
 }
 
+/// 넘기기 문서로 서버 클라이언트를 만든다 — 풀 이름과 파일 캐시 상한(`0` 은 끔)을 싣는다
+fn build_client(h: &Handoff) -> Result<WorkerClient, String> {
+    let mut client = WorkerClient::new(&h.server, &h.token)?;
+    client.pool = Some(h.pool.clone());
+    client.tree_cache_max_bytes = h.tree_cache_max_bytes;
+    Ok(client)
+}
+
 /// `rcmw run --handoff-fd <n> -- <앞단 argv…>` 의 몸통. 종료 코드를 돌려준다
 pub fn main(args: &[String]) -> i32 {
     let fd = match handoff::parse_args(args) {
@@ -2651,11 +2659,10 @@ pub fn main(args: &[String]) -> i32 {
         Ok(h) => h,
         Err(e) => return finish(Exit::new(2, e)),
     };
-    let mut client = match WorkerClient::new(&h.server, &h.token) {
+    let client = match build_client(&h) {
         Ok(c) => c,
         Err(e) => return finish(Exit::new(2, e)),
     };
-    client.pool = Some(h.pool.clone());
     let name = if h.name.is_empty() { short_hostname() } else { h.name.clone() };
     install_signals();
     let worker = Worker::new(h, client, name, Arc::new(log_line), Clock::default());
@@ -2685,6 +2692,18 @@ mod tests {
     use crate::outbox::json;
     use std::ffi::CString;
     use std::io;
+
+    #[test]
+    fn sh50_the_client_gets_the_handoffs_file_cache_limit_and_zero_is_off() {
+        // SH50 — 넘기기 문서의 `tree_cache_max_bytes` 가 클라이언트까지 간다. `0` 이면 캐시 길이 꺼진다
+        let mut h = handoff("http://127.0.0.1:1", false);
+        h.tree_cache_max_bytes = 134_217_728;
+        assert_eq!(build_client(&h).unwrap().tree_cache_max_bytes, 134_217_728);
+        h.tree_cache_max_bytes = 0;
+        let c = build_client(&h).unwrap();
+        assert_eq!(c.tree_cache_max_bytes, 0);
+        assert_eq!(c.pool.as_deref(), Some(h.pool.as_str()));
+    }
 
     fn handoff(server: &str, following: bool) -> Handoff {
         let text = format!(

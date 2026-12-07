@@ -24747,6 +24747,211 @@ MUTANTS = (
             "tests/test_trials_m7.py::test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit",
         ),
     ),
+    # ── M11 PR4 — Rust 워커의 파일 캐시(rust/rcmw/src/tree_cache.rs) + 검토 2라운드의 낮은 지적 ──
+    Mutant(
+        # 복사할 때 sha256 을 보지 않는다 — 캐시에서 비트 하나 바뀐 blob 이 그대로 잡에 들어간다
+        # (SH92)
+        name="rs-tree-cache-no-verify",
+        path="rust/rcmw/src/tree_cache.rs",
+        old=(
+            "        if copied != size || digest.hexdigest() != sha {\n"
+            "            return Ok(false);\n"
+        ),
+        new="        if copied != size {\n            return Ok(false);\n",
+        tests=("tree_cache::tests::sh92_a_cache_blob_with_one_bit_flipped_is_downloaded_again",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 서버가 준 manifest 를 검증하지 않고 거절을 빈 manifest 로 읽는다 — `..` · 절대 경로 ·
+        # `.git/` · 링크 사슬이 「캐시 길로 가도 된다」가 된다(SH57)
+        name="rs-tree-cache-skips-manifest-check",
+        path="rust/rcmw/src/tree_cache.rs",
+        old=('        Err(e) => return Err(Fail::Fallback(format!("manifest refused ({e})"))),\n'),
+        new="        Err(_) => Manifest { files: Vec::new(), links: Vec::new() },\n",
+        tests=(
+            "tree_cache::tests::sh57_the_shared_vector_is_forty_cases_in_seven_kinds",
+            "tree_cache::tests::sh66_a_bad_manifest_falls_back_writes_nothing_outside",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 받은 blob 의 sha256 을 보지 않고 캐시에 넣는다 — 크기만 맞는 다른 내용이 캐시에 앉는다
+        name="rs-tree-cache-no-verify-on-write",
+        path="rust/rcmw/src/tree_cache.rs",
+        old="        if written != size || digest.hexdigest() != sha {\n",
+        new="        if written != size {\n",
+        tests=("tree_cache::tests::sh51_a_member_with_the_right_size_and_the_wrong_bytes",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 만든 링크의 실제 경로를 보지 않는다 — 글자 검사가 놓친 사슬이 워크스페이스 밖을 가리킨다
+        name="rs-tree-cache-skips-link-realpath",
+        path="rust/rcmw/src/tree_cache.rs",
+        old="            if real != root && !real.starts_with(&root) {\n",
+        new="            if false && real != root && !real.starts_with(&root) {\n",
+        tests=("tree_cache::tests::sh66_a_link_chain_that_leaves_the_workspace_is_refused",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `tree-cache/aa` 가 링크여도 따라간다 — 링크 너머의 파일이 blob 으로 읽히거나 지워진다
+        name="rs-tree-cache-follows-a-shard-link",
+        path="rust/rcmw/src/tree_cache.rs",
+        old='            Ok(m) if !m.is_dir() => fallback("a cache shard folder is a link"),\n',
+        new=(
+            "            Ok(m) if false && !m.is_dir() => "
+            'fallback("a cache shard folder is a link"),\n'
+        ),
+        tests=("tree_cache::tests::sh77_a_cache_folder_or_shard_that_is_a_link_is_not_followed",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 한도를 넘는 blob 도 받는다 — 바닥을 뺀 쓸 한도보다 많이 쓴다
+        name="rs-tree-cache-downloads-past-the-limit",
+        path="rust/rcmw/src/tree_cache.rs",
+        old="        if need > limit {\n",
+        new="        if false && need > limit {\n",
+        tests=("tree_cache::tests::sh78_blobs_bigger_than_the_usable_limit_are_not_downloaded",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 한도를 넘으면 가장 새 것부터 지운다 — 방금 쓴 blob 이 먼저 사라진다
+        name="rs-tree-cache-evicts-newest",
+        path="rust/rcmw/src/tree_cache.rs",
+        old=(
+            "    oldest.sort_by(|a, b| by_time_then_name(&(a.2, a.0.as_str()), "
+            "&(b.2, b.0.as_str())));\n"
+        ),
+        new=(
+            "    oldest.sort_by(|a, b| by_time_then_name(&(b.2, b.0.as_str()), "
+            "&(a.2, a.0.as_str())));\n"
+        ),
+        tests=("tree_cache::tests::sh47_settle_removes_the_oldest_blobs_first",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 다시 물어도 503 이면 되돌아가지 않고 끊김(`lost`)으로 올린다 — 전송 자리가 찬 서버 때문에
+        # 잡이 잃어진다
+        name="rs-tree-cache-busy-server-is-lost",
+        path="rust/rcmw/src/tree_cache.rs",
+        old=(
+            '                    Fail::Client(c) => CacheError::Fallback(format!("the server '
+            'answered {}", c.status)),\n'
+        ),
+        new="                    Fail::Client(c) => CacheError::Unreachable(c),\n",
+        tests=("tree_cache::tests::sh51_a_server_that_stays_busy_ends_in_the_whole_tar",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `.part` 이름에서 pid · 스레드를 뺀다 — 같은 blob 을 쓰는 두 레인이 한 파일을 다툰다
+        name="rs-tree-cache-shared-part-name",
+        path="rust/rcmw/src/tree_cache.rs",
+        old=(
+            '        let part = dir.join(format!(".{sha}.{}.{}.part", std::process::id(), '
+            "thread_tag()));\n"
+        ),
+        new='        let part = dir.join(format!(".{sha}.part"));\n',
+        tests=("tree_cache::tests::sh67_two_lanes_writing_the_same_blob_both_succeed",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 서버가 `tree_blobs` 를 알리지 않아도 manifest 를 부른다 — 옛 서버에 없는 라우트를 두드린다
+        name="rs-tree-cache-ignores-tree-blobs",
+        path="rust/rcmw/src/tree_cache.rs",
+        old="    max_bytes != 0 && tree_blobs\n",
+        new="    max_bytes != 0\n",
+        tests=(
+            "tree_cache::tests::sh56_the_cache_path_is_offered_only_to_a_worker_with_the_cache",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 등록 응답의 `tree_blobs` 를 한 번만 읽는다 — 서버가 옛 판으로 바뀌어도 다음 잡이
+        # manifest 를 부른다
+        name="rs-tree-blobs-read-once",
+        path="rust/rcmw/src/client.rs",
+        old=(
+            '        self.tree_blobs.store(out.get("tree_blobs") == Some(&Value::Bool(true)), '
+            "Ordering::Relaxed);\n"
+        ),
+        new=(
+            '        if out.get("tree_blobs") == Some(&Value::Bool(true)) {\n'
+            "            self.tree_blobs.store(true, Ordering::Relaxed);\n"
+            "        }\n"
+        ),
+        tests=("client::tests::sh56_the_registration_answer_sets_tree_blobs",),
+        runner="cargo",
+    ),
+    Mutant(
+        # blob 답의 `Content-Length` 를 믿는다 — 서버가 말한 크기만큼 디스크에 쓴다
+        name="rs-blobs-answer-unbounded",
+        path="rust/rcmw/src/client.rs",
+        old="        if self.seen + data.len() as u64 > self.cap {\n",
+        new="        if false && self.seen + data.len() as u64 > self.cap {\n",
+        tests=("client::tests::sh56_a_refused_cut_off_or_too_large_blob_answer",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 본문이 JSON `null` 이면 목록 검사를 건너뛰고 빈 tar 로 200 을 답한다(검토 2라운드 LOW 1)
+        name="blobs-null-body-skips-the-list-check",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        job, manifest, prefix, asked = self._blob_job(\n"
+            "            token, job_id, session, body if body is not None else {}\n"
+            "        )\n"
+        ),
+        new="        job, manifest, prefix, asked = self._blob_job(token, job_id, session, body)\n",
+        tests=(WR + "test_sh64_a_json_null_body_is_400_like_any_other_body_that_is_not_a_list",),
+    ),
+    Mutant(
+        # 끝난 잡의 manifest 가 서버 메모리에 남는다(검토 2라운드 LOW 3)
+        name="worker-manifest-kept-after-finish",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "            with self._worker_manifests_lock:"
+            "  # 끝난 잡의 manifest 를 메모리에 두지 않는다\n"
+            "                self._worker_manifests.pop(job_id, None)\n"
+        ),
+        new="            pass\n",
+        tests=(WR + "test_sh64_the_kept_manifest_of_a_job_is_dropped_when_the_job_finishes",),
+    ),
+    Mutant(
+        # `tree-cache/aa` 가 링크여도 따라간다 — 링크 너머의 파일이 blob 으로 읽히거나 지워진다
+        # (LOW 5)
+        name="tree-cache-follows-a-shard-link",
+        path="src/remote_ci_monitor/tree_cache.py",
+        old=(
+            "        if not stat.S_ISDIR(mode):\n"
+            '            raise CacheFallback("a cache shard folder is a link")\n'
+        ),
+        new=(
+            '        if False:\n            raise CacheFallback("a cache shard folder is a link")\n'
+        ),
+        tests=(TC + "test_sh77_a_shard_folder_that_is_a_link_is_not_followed_read_or_cleared",),
+    ),
+    Mutant(
+        # 넘기기 문서의 `tree_cache_max_bytes` 를 클라이언트에 싣지 않는다 — `0`(끔)이어도
+        # Rust 워커가 파일 캐시 길로 간다
+        name="rs-worker-ignores-tree-cache-max-bytes",
+        path="rust/rcmw/src/worker.rs",
+        old="    client.tree_cache_max_bytes = h.tree_cache_max_bytes;\n",
+        new="",
+        tests=(
+            "worker::tests::sh50_the_client_gets_the_handoffs_file_cache_limit_and_zero_is_off",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 넘기기 문서의 `tree_cache_max_bytes` 를 읽지 않고 늘 `0` 으로 둔다
+        name="rs-handoff-drops-tree-cache-max-bytes",
+        path="rust/rcmw/src/handoff.rs",
+        old=(
+            '        tree_cache_max_bytes: int(&doc, "tree_cache_max_bytes", 0, i64::MAX)? '
+            "as u64,\n"
+        ),
+        new="        tree_cache_max_bytes: 0,\n",
+        tests=("handoff::tests::sh50_the_handoff_carries_the_file_cache_limit_and_zero_means_off",),
+        runner="cargo",
+    ),
 )
 
 

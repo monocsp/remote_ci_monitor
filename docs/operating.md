@@ -1614,8 +1614,13 @@ that job, because the tar rewrites such a target.
 You can see it in two places. The worker's log says `file cache not used (<reason>) — downloading
 the whole tar` when it fell back. The server's log has one line per answer,
 `worker tree #N: X of Y bytes sent`, with the bytes of files sent and the size of the whole tree.
-Deleting `tree-cache/` is always safe; the next job fills it again. A Rust worker (see above)
-accepts `tree_cache_max_bytes` but does not use the cache yet and downloads the whole tar.
+Deleting `tree-cache/` is always safe; the next job fills it again. A Rust worker (see above) keeps
+the same cache in the same folder with the same checks, the same 0700 and 0600 modes, the same
+free-space floor and the same fall back to the whole tar, so changing `implementation` keeps the
+files. It asks for the file list uncompressed, and a file larger than 8 GiB takes the whole tar
+for that job. The Rust worker reads `tree_cache_max_bytes` from `worker.toml` like the Python one:
+4 GiB by default, and `0` turns its cache off (it then removes the folder an earlier run left and
+downloads the whole tar).
 
 ## When a worker cannot be reached
 
