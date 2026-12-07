@@ -1864,7 +1864,13 @@
       ' title="' + esc(T(lang, "run_again.title")) + '">' + esc(T(lang, "run_again.button")) + "</button>";
   }
   /** 원본 파일이 서버에서 사라졌을 때(409 `source_gone`)의 한 줄 — 작업 폴더에서 내는 명령(`--no-reuse`)을 복사할 수 있게. */
-  function runAgainCommand(job) { return rerunCommand(job) + " --no-reuse"; }
+  function runAgainCommand(job) {
+    // 기본이 아닌 풀은 명령에 넣는다 — 안 넣으면 `linux` 로 낸 일이 기본 풀로 간다. 요청한 풀은 `display_pool` 이
+    // 있으면 그것이고, any-capable 잡은 풀에 묶이지 않았으니 넣지 않는다
+    var pool = job && (job.display_pool || job.pool);
+    var where = pool && pool !== "default" && job.placement !== "capable" ? " --pool " + shellQuote(pool) : "";
+    return rerunCommand(job) + where + " --no-reuse";
+  }
   function runAgainGoneHtml(job, lang) {
     if (reusedOrigin(job) == null || !job.preset) return "";
     var cmd = runAgainCommand(job);
@@ -6823,10 +6829,16 @@
       if (r.status === 404) {
         // 재사용 잡은 돈 적이 없다 — 서버가 404 `log_reused` 로 원본을 가리킨다. 다른 404 는 오늘처럼 못 읽은 것이다
         return r.json().then(function (b) {
+          if (state.drawer.jobId !== id) return null;   // 그 사이 다른 잡의 서랍이다
           var origin = b && b.code === "log_reused" && b.reused_from ? b.reused_from.job_id : null;
-          if (!Number.isInteger(origin) || state.drawer.jobId !== id) throw new Error("http 404");
-          state.drawer.reused = { jobId: id, origin: origin };
-          renderReusedNote();
+          if (Number.isInteger(origin)) {
+            state.drawer.reused = { jobId: id, origin: origin };
+            renderReusedNote();
+          } else {
+            // 영구한 404 다(지워진 잡 · 시작 전에 끝난 잡) — 「불러오지 못했다」며 되풀이해 묻지 않는다
+            state.drawer.log = null;
+            $("[data-drawer-sub]").textContent = tr("drawer.no_log");
+          }
           return null;
         }, function () { throw new Error("http 404"); });
       }
@@ -6903,6 +6915,7 @@
   function redrawRunAgain() { withFocus(renderRecent); renderReusedNote(); }
   function runAgain(id) {
     if (!isFinite(id) || state.runAgainBusy[id]) return;
+    var sent = state.token;   // 누른 때의 토큰 — 늦은 401 이 누구 것인지 가른다
     state.runAgainBusy[id] = true;
     delete state.runAgainGone[id];
     redrawRunAgain();
@@ -6919,7 +6932,9 @@
       }
       if (res.status === 409 && res.body && res.body.code === "source_gone") { state.runAgainGone[id] = true; redrawRunAgain(); return; }
       toast(tr("run_again.failed", { detail: (res.body && res.body.error) || res.status }));
-      if (res.status === 401 || res.status === 403) tokenRejected();   // 취소와 같은 절차
+      // 토큰 거절은 401 만이고, 누른 때의 토큰이 지금도 그 토큰일 때만이다 — 늦게 온 옛 토큰의 401 이 새 토큰을
+      // 지우면 안 된다. 403 은 서버의 까닭(우선순위 상한 · 요청자 아님)이라 위 토스트가 말한다
+      if (res.status === 401 && state.token === sent) tokenRejected();
       redrawRunAgain();
     }).catch(function () {
       state.runAgainBusy[id] = false;

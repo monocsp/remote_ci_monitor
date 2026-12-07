@@ -479,3 +479,114 @@ def test_sh76_the_drawer_says_whose_result_it_used_and_opens_the_original_log(
         )
         assert c.eval("document.querySelector('[data-reused-note]')") is None
         assert no_sideways_scroll(c)
+
+
+# ── 2라운드 검증의 지적(review-1.md) ─────────────────────────────────────────────
+
+
+def press(c: Chrome) -> str:
+    """행의 「다시 돌리기」 버튼을 누르고 그 버튼을 다시 찾는 식을 돌려준다."""
+    sel = f"document.querySelector('.rrow[data-job=\"{MINE}\"] [data-run-again]')"
+    wait_js(c, f"{sel} !== null")
+    c.eval(f"{sel}.click()")
+    return sel
+
+
+@needs_chrome
+def test_f3_a_late_401_for_the_old_token_does_not_delete_the_new_token(make_page, tmp_path):
+    # MED 3 — 누른 뒤 토큰을 바꿨는데 옛 토큰의 늦은 401 이 새 토큰을 지우면 안 된다
+    page = make_page("bob-desk")
+    release = run_again_route(page, status=401)
+    with Chrome(tmp_path / "chrome-f3", window="500,900") as c:
+        open_page(c, page, "ko")
+        sel = press(c)
+        wait_js(c, f"{sel}.disabled === true")
+        c.eval("document.querySelector('#tok-btn').click()")
+        c.eval("document.querySelector('#tok-input').value = 'tok-new'")
+        c.eval("document.querySelector('#tok-dialog form').requestSubmit()")
+        wait_js(c, "localStorage.getItem('rcm.token') === 'tok-new'")
+        release.set()
+        wait_js(c, f"{sel}.disabled === false")  # 늦은 답을 처리했다
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-new"
+        assert c.eval("document.querySelector('#tok-btn').classList.contains('bad')") is False
+
+
+@needs_chrome
+def test_f4_a_403_that_is_not_about_the_token_keeps_the_token_and_shows_the_reason(
+    make_page, tmp_path
+):
+    # MED 4 — 토큰 거절은 401 만이다. 403 은 서버의 까닭을 그대로 보이고 토큰은 그대로 둔다
+    page = make_page("bob-desk")
+    why = "priority above the preset default needs an admin token"
+    page.route("POST", f"/jobs/{MINE}/run-again", {"error": why}, status=403)
+    with Chrome(tmp_path / "chrome-f4", window="500,900") as c:
+        open_page(c, page, "en")
+        sel = press(c)
+        wait_js(
+            c,
+            f"!document.querySelector('#toast').hidden && "
+            f"document.querySelector('#toast').textContent.includes({json.dumps(why)})",
+        )
+        assert c.eval("localStorage.getItem('rcm.token')") == "tok-test"
+        assert c.eval("document.querySelector('#tok-btn').classList.contains('bad')") is False
+        wait_js(c, f"{sel}.disabled === false")
+
+
+@needs_chrome
+@pytest.mark.parametrize("width", [320, 390])
+def test_f6_the_run_again_button_is_at_least_44px_high_on_a_phone(make_page, tmp_path, width):
+    # 휴대폰 너비에서 눌리는 자리의 높이가 44px 이상이다(행의 버튼과 서랍의 버튼)
+    page = make_page("bob-desk")
+    log_routes(page)
+    with Chrome(tmp_path / f"chrome-f6-{width}", window="500,900") as c:
+        open_page(c, page, "ko", width=width)
+        row = f"document.querySelector('.rrow[data-job=\"{MINE}\"] [data-run-again]')"
+        wait_js(c, f"{row} !== null")
+        height = c.eval(
+            f"document.querySelector('.rrow[data-job=\"{MINE}\"] [data-run-again]')"
+            ".getBoundingClientRect().height"
+        )
+        assert height >= 44, height
+        assert no_sideways_scroll(c)
+    with Chrome(tmp_path / f"chrome-f6-drawer-{width}", window="500,900") as c:
+        open_page(c, page, "ko", width=width, hash_=f"#/jobs/{MINE}/log")
+        wait_js(c, "document.querySelector('[data-reused-note] [data-run-again]') !== null")
+        for sel in ("[data-run-again]", "[data-log]"):
+            height = c.eval(
+                f"document.querySelector('[data-reused-note] {sel}').getBoundingClientRect().height"
+            )
+            assert height >= 44, (sel, height)
+
+
+@needs_chrome
+def test_f9_the_original_log_that_is_gone_says_so_and_does_not_look_like_a_load_error(
+    make_page, tmp_path
+):
+    # LOW 9 — 지워진 원본의 로그를 열면 「없다」고 말한다(영원히 「불러오지 못했습니다」가 아니다)
+    page = make_page("bob-desk")
+    page.route(
+        "GET",
+        f"/jobs/{MINE}/log",
+        {"error": "log_reused", "code": "log_reused", "reused_from": origin_args()},
+        status=404,
+    )
+    with Chrome(tmp_path / "chrome-f9", window="500,900") as c:
+        open_page(c, page, "ko", hash_=f"#/jobs/{MINE}/log")
+        wait_js(c, "document.querySelector('[data-reused-note]') !== null")
+        c.eval(f"document.querySelector('[data-reused-note] [data-log=\"{ORIGIN}\"]').click()")
+        sub_text = "document.querySelector('[data-drawer-sub]').textContent"
+        wait_js(c, f"/로그가 없습니다/.test({sub_text})")
+        sub = c.eval("document.querySelector('[data-drawer-sub]').textContent")
+        assert "불러오지 못했습니다" not in sub, sub
+        assert len(page.calls("GET", f"/jobs/{ORIGIN}/log")) == 1
+
+
+@needs_chrome
+def test_f9_a_log_that_failed_to_load_still_retries_and_says_so(make_page, tmp_path):
+    # 404 가 아닌 오류(여기서는 500)는 오늘처럼 「불러오지 못했습니다」이고 다시 시도한다
+    page = make_page("bob-desk")
+    page.route("GET", f"/jobs/{ORIGIN}/log", {"error": "boom"}, status=500)
+    with Chrome(tmp_path / "chrome-f9-500", window="500,900") as c:
+        open_page(c, page, "ko", hash_=f"#/jobs/{ORIGIN}/log")
+        sub_text = "document.querySelector('[data-drawer-sub]').textContent"
+        wait_js(c, f"/불러오지 못했습니다/.test({sub_text})")

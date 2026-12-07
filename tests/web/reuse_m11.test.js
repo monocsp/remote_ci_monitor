@@ -110,6 +110,20 @@ describe("source_gone line", () => {
     assert.ok(rcm.runAgainGoneHtml(reusedJob(), "en").includes("no longer on the server"));
   });
 
+  test("a pool other than the default goes into the command; the default and any-capable do not", () => {
+    const linux = reusedJob({ pool: "linux" });
+    assert.equal(rcm.runAgainCommand(linux), "rcm run gate -f scope=full --pool linux --no-reuse");
+    assert.equal(rcm.runAgainCommand(reusedJob({ pool: "default" })), "rcm run gate -f scope=full --no-reuse");
+    assert.equal(rcm.runAgainCommand(reusedJob({})), "rcm run gate -f scope=full --no-reuse");
+    // 요청한 풀은 `display_pool` 이 있으면 그것이다(서버의 후보 질의와 같은 규칙)
+    assert.match(rcm.runAgainCommand(reusedJob({ pool: "default", display_pool: "linux" })), /--pool linux --no-reuse$/);
+    // any-capable 잡은 풀에 묶이지 않았다 — 명령에도 풀을 넣지 않는다
+    assert.equal(
+      rcm.runAgainCommand(reusedJob({ pool: "linux", placement: "capable" })),
+      "rcm run gate -f scope=full --no-reuse"
+    );
+  });
+
   test("a git_ref job keeps its --ref in the command", () => {
     const job = reusedJob({ source: { mode: "git_ref", ref: "main" }, inputs: {} });
     assert.equal(rcm.runAgainCommand(job), "rcm run gate --ref main --no-reuse");

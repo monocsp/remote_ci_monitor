@@ -472,6 +472,7 @@
     "drawer.reused_note": function (a) {
       return "This job reused job #" + a.id + "'s result, so it did not run and has no log of its own.";
     },
+    "drawer.no_log": "no log for this job",
     "drawer.reused_open": function (a) { return "Open job #" + a.id + "'s log"; },
     "drawer.reused_who": function (a) {
       return "Job #" + a.id + "'s log can be read by whoever submitted it and by admins. " +
@@ -1988,6 +1989,7 @@
     "drawer.reused_note": function (a) {
       return "#" + a.id + " 의 결과를 썼습니다. 돌지 않았으므로 이 작업의 로그는 없습니다.";
     },
+    "drawer.no_log": "이 작업의 로그가 없습니다",
     "drawer.reused_open": function (a) { return "#" + a.id + " 로그 열기"; },
     "drawer.reused_who": function (a) {
       return "#" + a.id + " 의 로그는 그 작업을 낸 사람과 admin 만 읽을 수 있습니다. " +
