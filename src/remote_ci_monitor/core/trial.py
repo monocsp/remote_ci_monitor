@@ -304,6 +304,11 @@ def recent_made(made_at: Collection[str], now: datetime) -> tuple[str, ...]:
     return tuple(kept)
 
 
+#: 무효인 시운전 가운데 기준 커밋 탓인 것 — 커밋을 못 받았다. 컴퓨터 · 정의 · 지문 때문이거나
+#: 비켜 취소된 것은 기준 탓이 아니라서 그 기준을 하루 동안 쓰지 못하게 하지 않는다
+BASE_VOID_WHYS = frozenset({"commit_missing"})
+
+
 def recent_tried(tried: Collection[Mapping[str, Any]], now: datetime) -> tuple[dict[str, Any], ...]:
     """24시간 안에 시운전이 다르게 끝났거나 무효였던 기준 커밋(`{"sha", "at"}`)만."""
     kept: list[dict[str, Any]] = []
@@ -343,15 +348,20 @@ def settle(
 ) -> TrialState:
     """끝난 시운전 하나를 센다 — `pending` 을 비우고 셈을 고친 새 값(명세 §4.3 의 표).
 
-    센 것이 아니면(다르게 끝났거나 무효) 그 기준 커밋을 하루 동안 `tried` 에 적는다. 같은 기준이
-    다시 뽑혀 하루 열 번을 한 기준에 쓰지 않게 한다(검증 1라운드 8). `now` 를 안 주면 적지
-    않는다."""
+    다르게 끝났거나 기준 때문에 무효인(`BASE_VOID_WHYS`) 시운전이면 그 기준 커밋을 하루 동안
+    `tried` 에 적는다. 같은 기준이 다시 뽑혀 하루 열 번을 한 기준에 쓰지 않게 한다(검증 1라운드
+    8). 컴퓨터 · 정의 · 지문 때문에 무효이거나 비켜 취소된 것은 적지 않는다(검증 2라운드 2).
+    `now` 를 안 주면 적지 않는다."""
     new = _settle(state, trial=trial, base=base)
     if now is None:
         return new
     tried = recent_tried(state.tried, now)
+    last = new.last or {}
+    base_fault = last.get("result") == "different" or (
+        last.get("result") == "void" and last.get("why") in BASE_VOID_WHYS
+    )
     counted = len(new.equal) > len(state.equal)
-    if base is not None and base.sha and not counted:
+    if base is not None and base.sha and not counted and base_fault:
         tried = (*tried, {"sha": base.sha, "at": now.isoformat()})
     return replace(new, tried=tried)
 
