@@ -661,6 +661,27 @@ class PairGate:
             self._k, method, path, status, body, nonce, sent_body_sha256=sent_sha256
         )
 
+    def leave_verified(
+        self, status: int, what: str, answer: Any, nonce: str | None, sent_sha256: str | None
+    ) -> bool:
+        """`POST /worker/leave` 의 200 · 202 · 409 본문 `leave_mac` 이 맞나(M10 결정 604).
+
+        그 요청의 nonce 와 보낸 본문으로 맞춰 본다. `what` 은 200 · 202 면 `state`, 409 면 `code`
+        다. 참이 아닌 모든 경우(키 없음 · 꼴 틀림 · 다른 nonce · 다른 본문)는 증명이 아니다."""
+        if not isinstance(answer, dict) or nonce is None or sent_sha256 is None:
+            return False
+        want = cpair.pair_mac(
+            self._k,
+            "rcm-leave-v1",
+            "POST",
+            "/worker/leave",
+            str(int(status)),
+            what,
+            nonce,
+            sent_sha256,
+        )
+        return cpair.same_mac(answer.get("leave_mac"), want)
+
     def register_proof(self, challenge: str, worker_session_id: str) -> dict[str, str]:
         """등록 본문의 `pair_proof`(§4.2 「등록 증명」)."""
         mac = cpair.register_proof_mac(self._k, self.pair_id, challenge, worker_session_id)
@@ -1358,6 +1379,9 @@ class Client:
         #: 끊기 표식을 본 뒤의 관문(M10 §4.3). None 이 아니면 토큰을 싣는 요청은 `token_allowed`
         #: 가 허락한 것뿐이다 — `"leaving"` 은 기기 줄 읽기 · 끊기 · 교체 라우트만, `"left"` 는 없다
         self.token_closed: str | None = None
+        #: 마지막 토큰 요청의 nonce 와 보낸 본문의 sha256 — 거절 · 끊기 답의 MAC 을 맞춰 볼 때 쓴다
+        self.last_nonce: str | None = None
+        self.last_sent_sha256: str | None = None
 
     def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
         # 부를 때마다 고른다 — 시험이 `urllib.request.urlopen` 을 갈아 끼우는 자리를 지킨다.
@@ -1466,6 +1490,7 @@ class Client:
         if extra_headers:
             headers.update(extra_headers)
         nonce = self._auth(headers, path=path)
+        self.last_nonce = nonce  # 끊기 답의 `leave_mac` 을 그 요청의 nonce 로 확인한다(M10)
         body: Any = None
         if json_body is not None:
             body = json.dumps(json_body).encode()
@@ -1481,6 +1506,7 @@ class Client:
         elif method in ("POST", "PUT"):
             body = b""
             headers["Content-Length"] = "0"
+        self.last_sent_sha256 = _sent_sha256(body)
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with self._open(req, timeout=timeout or self.timeout) as resp:
