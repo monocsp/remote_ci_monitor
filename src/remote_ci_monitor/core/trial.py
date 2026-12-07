@@ -169,6 +169,11 @@ class Finished:
     summary_code: str | None = None
     fingerprint_hash: str | None = None
     sha: str | None = None
+    #: 그 잡이 돈 컴퓨터(`jobs.host_key`) · 돈 원격 워커(로컬 레인이면 None)
+    host_key: str | None = None
+    worker_name: str | None = None
+    #: 집을 때 지문이 이어 쓴 값(`env_stale`)이 아니었다
+    env_known: bool = True
 
     def outcome(self) -> dict[str, Any]:
         return outcome_json(self.state, self.exit_code, self.failed_step)
@@ -188,12 +193,29 @@ class TrialState:
     pending: dict[str, Any] | None = None
     made_at: tuple[str, ...] = ()
     last: dict[str, Any] | None = None
+    #: 프리셋의 실행 정의 해시(M11 `definition_hash`)
+    definition: str = ""
+    #: 하루 안에 시운전이 다르게 끝났거나 무효였던 기준 커밋 — `{"sha", "at"}`
+    tried: tuple[dict[str, Any], ...] = ()
 
     @classmethod
-    def fresh(cls, host_key: str, base_host: str, fingerprint: str) -> TrialState:
-        return cls(host_key=host_key, base_host=base_host, fingerprint=fingerprint)
+    def fresh(
+        cls, host_key: str, base_host: str, fingerprint: str, definition: str = ""
+    ) -> TrialState:
+        return cls(
+            host_key=host_key,
+            base_host=base_host,
+            fingerprint=fingerprint,
+            definition=definition,
+        )
 
-    def current(self, host_key: str | None, base_host: str | None, fingerprint: str | None) -> bool:
+    def current(
+        self,
+        host_key: str | None,
+        base_host: str | None,
+        fingerprint: str | None,
+        definition: str | None = None,
+    ) -> bool:
         """지금의 컴퓨터 · 분배기 컴퓨터 · 지문으로 센 값인가(결정 532). 하나라도 다르면 0 이다."""
         if host_key is None or fingerprint is None or base_host is None:
             return False  # 모르는 것은 같다고 보지 않는다
@@ -214,6 +236,8 @@ class TrialState:
                 "pending": self.pending,
                 "made_at": list(self.made_at),
                 "last": self.last,
+                "definition": self.definition,
+                "tried": list(self.tried),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -234,6 +258,7 @@ class TrialState:
         equal = raw.get("equal")
         made = raw.get("made_at")
         pending, last = raw.get("pending"), raw.get("last")
+        definition, tried = raw.get("definition"), raw.get("tried")
         return cls(
             host_key=host,  # type: ignore[arg-type]
             base_host=base,  # type: ignore[arg-type]
@@ -242,6 +267,8 @@ class TrialState:
             pending=pending if isinstance(pending, dict) else None,
             made_at=tuple(m for m in made if isinstance(m, str)) if isinstance(made, list) else (),
             last=last if isinstance(last, dict) else None,
+            definition=definition if isinstance(definition, str) else "",
+            tried=tuple(t for t in tried if isinstance(t, dict)) if isinstance(tried, list) else (),
         )
 
 
@@ -251,6 +278,7 @@ def count(
     host_key: str | None,
     base_host: str | None,
     fingerprint: str | None,
+    definition: str | None = None,
 ) -> int:
     """지금 지문 · 지금 분배기 컴퓨터로 연속해 같았던 횟수. 열쇠가 없거나 오래되었으면 0."""
     if state is None or not state.current(host_key, base_host, fingerprint):
@@ -280,7 +308,13 @@ def void_result(trial: Finished, base: Finished | None, why: str) -> dict[str, A
     }
 
 
-def settle(state: TrialState, *, trial: Finished, base: Finished | None) -> TrialState:
+def settle(
+    state: TrialState,
+    *,
+    trial: Finished,
+    base: Finished | None,
+    now: datetime | None = None,
+) -> TrialState:
     """끝난 시운전 하나를 센다 — `pending` 을 비우고 셈을 고친 새 값(명세 §4.3 의 표).
 
     `state` 는 이미 지금의 컴퓨터 · 지문으로 맞춘 것이다(`trials` 가 맞춘다). 세지 않는 경우는
@@ -323,6 +357,10 @@ class BaseCandidate:
     requester: str
     summary_code: str | None
     finished_at: datetime | None
+    #: 그 잡이 돌 때의 프리셋 정의 해시(M11 사건). 모르면 None
+    definition: str | None = None
+    #: 집을 때 지문이 이어 쓴 값이 아니었다
+    env_known: bool = True
     #: 그 잡보다 뒤에 같은 프리셋으로 낸 잡들의 (번호, sha, ref, 입력)
     later: tuple[tuple[int, str | None, str | None, Mapping[str, Any]], ...] = field(default=())
 
@@ -353,6 +391,7 @@ def pick_base(
     now: datetime,
     ignored_requesters: Collection[str],
     reused_code: str,
+    definition: str | None = None,
 ) -> BaseCandidate | None:
     """시운전의 기준으로 다시 돌릴 잡 하나(명세 §4.3 「무엇을 다시 돌리나」). 아래를 모두
     만족하는 것의 가장 최근 것이다. `candidates` 는 분배기 컴퓨터에서 끝난 `git_ref` 잡이다.

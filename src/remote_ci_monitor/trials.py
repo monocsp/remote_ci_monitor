@@ -36,7 +36,11 @@ from remote_ci_monitor.core.model import (
     Requester,
     Source,
 )
-from remote_ci_monitor.core.reuse import REUSE_IGNORED_REQUESTERS, REUSED_CODE
+from remote_ci_monitor.core.reuse import (
+    REUSE_IGNORED_REQUESTERS,
+    REUSED_CODE,
+    definition_hash,
+)
 from remote_ci_monitor.store import TargetGone
 
 #: 분배기 컴퓨터가 스스로 풀리지 않는 까닭으로 못 돌 때 쓰는 판정 코드(명세 §4.3 「증명할 수 없을
@@ -62,6 +66,8 @@ class TrialsMixin:
         self._trial_states: dict[str, tr.TrialState | None] | None = None
         #: (설정 객체, 프리셋 이름 → 시운전하지 않는 이유). reload 로 설정이 바뀌면 다시 센다
         self._trial_untrial: tuple[Any, dict[str, str | None]] | None = None
+        #: (설정 객체, 프리셋 이름 → 실행 정의 해시)
+        self._trial_defs: tuple[Any, dict[str, str]] | None = None
 
     # ── 셈 ──────────────────────────────────────────────────────────────────
 
@@ -84,14 +90,31 @@ class TrialsMixin:
             self.store.write_trial_state(key, state.to_json())  # type: ignore[attr-defined]
             self._trial_cache()[key] = state
 
-    def trial_count(self, worker: str, preset: str, report: CapabilityReport) -> tuple[int, Any]:
-        """(지금 지문 · 지금 분배기 컴퓨터로 연속해 같았던 횟수, 마지막으로 달랐던 점)."""
-        state = self.trial_state_of(worker, preset)
+    def trial_definition(self, preset: Preset) -> str:
+        """그 프리셋의 지금 실행 정의 해시(M11 `definition_hash`) — 설정이 다시 읽힐 때까지 한 번만
+        센다."""
+        config = self.config  # type: ignore[attr-defined]
+        with self._trial_lock:
+            cached = self._trial_defs
+            if cached is None or cached[0] is not config:
+                cached = (config, {})
+                self._trial_defs = cached
+            found = cached[1].get(preset.name)
+        if found is None:
+            repo = config.repo(preset.repo) if preset.repo else None
+            found = definition_hash(preset, repo.url if repo else None)
+            cached[1][preset.name] = found
+        return found
+
+    def trial_count(self, worker: str, preset: Preset, report: CapabilityReport) -> tuple[int, Any]:
+        """(지금 지문 · 분배기 컴퓨터 · 정의로 연속해 같았던 횟수, 마지막으로 달랐던 점)."""
+        state = self.trial_state_of(worker, preset.name)
         host = self.host_of(worker, report)  # type: ignore[attr-defined]
         base = self.local_host_key()  # type: ignore[attr-defined]
         fp = report.fingerprint.hash
-        n = tr.count(state, host_key=host, base_host=base, fingerprint=fp)
-        current = state is not None and state.current(host, base, fp)
+        defn = self.trial_definition(preset)
+        n = tr.count(state, host_key=host, base_host=base, fingerprint=fp, definition=defn)
+        current = state is not None and state.current(host, base, fp, defn)
         return n, (state.last if current and state is not None else None)
 
     def _untrialable(self, preset: Preset) -> str | None:
@@ -158,7 +181,7 @@ class TrialsMixin:
             fp = report.fingerprint.hash
             if fp is None:
                 return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
-            n, last = self.trial_count(view.id, preset.name, report)
+            n, last = self.trial_count(view.id, preset, report)
             if n >= need:
                 return v
             if self._no_base(preset, now):
@@ -315,7 +338,7 @@ class TrialsMixin:
             return None
         if self._device_is_going(view.id, marks) or not self._asking_idle_lane(view):
             return None
-        n, _last = self.trial_count(view.id, preset.name, report)
+        n, _last = self.trial_count(view.id, preset, report)
         verdict = self._verdict(  # type: ignore[attr-defined]
             preset,
             view,
