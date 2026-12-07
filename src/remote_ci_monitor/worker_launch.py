@@ -41,6 +41,7 @@ from remote_ci_monitor.client import (
     MOVE_CHAIN_MAX,
     SERVER_MOVED_FILE,
     apply_moved_to_config,
+    move_chain_full,
     moved_target,
     remember_move,
     same_server,
@@ -73,6 +74,12 @@ FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
 RUST_REFUSED_KEYS = frozenset({"pair_secret"})
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
 FRONT_STATE_KEYS = ("python", "once", "following", "follow_tail", "restart")
+
+#: 앞단이 `--server` · 환경 변수로 한 번 준 주소로 바이너리를 띄울 때 싣는 env(값 `1`). 그 주소는
+#: 설정의 글이 아니라 바이너리도 `server-moved.json` 을 읽지도 쓰지도 않는다. 넘기기 문서의 키
+#: 목록은 벡터가 잠그므로 문서에 키를 더하지 않고 env 로 알린다(Rust 쪽의 같은 이름은
+#: `rust/rcmw/src/worker.rs`)
+ONE_TIME_SERVER_ENV = "RCM_WORKER_SERVER_ONE_TIME"
 #: `[[repos]]` 한 항목에서 넘기는 키(스토어 `release` 프로파일은 워커가 쓰지 않는다)
 REPO_KEYS = ("name", "url", "token_file")
 #: `restart` 의 키(결정 393)
@@ -451,8 +458,11 @@ def run_rust(
     # 설정의 글을 먼저 붙잡는다 — 아래에서 `cfg.server` 를 옮긴 곳으로 바꿔도 넘기기가 그것을
     # 「사람이 고친 server」로 읽어 파일을 지우지 않게(`cmd_worker` 가 이미 했으면 그대로다)
     apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
+    skipped = bool(getattr(cfg, "moved_skipped", False))
     hops = 0
     said = False
+    said_self = False
+    moved_path = cfg.data_path / SERVER_MOVED_FILE
     while True:
         try:
             binary = find_binary(cfg, state=state, tail=tail)
@@ -468,23 +478,33 @@ def run_rust(
             _launch_sleep(HANDOVER_WAIT_SECONDS)
         except MovedAway as m:
             if same_server(m.to, cfg.server):
+                if not said_self:
+                    said_self = True
+                    err(f"{cfg.server} announced its own address as the new coordinator — waiting")
                 _launch_sleep(HANDOVER_WAIT_SECONDS)  # 자기 자신을 가리킨다 — 옮김이 아니다
                 continue
-            if hops >= MOVE_CHAIN_MAX or m.to.startswith("https://"):
+            # 한 번 준 주소는 파일을 읽지도 쓰지도 않는다 — 사슬은 이 실행의 `hops` 만 센다. 아니면
+            # 파일의 `chain` 이 앞단이 다시 뜬 횟수를 건넨다(exec 마다 `hops` 는 0 에서 시작한다)
+            if (
+                hops >= MOVE_CHAIN_MAX
+                or (not skipped and move_chain_full(moved_path, clock()))
+                or m.to.startswith("https://")
+            ):
                 err(f"not following the coordinator to {m.to}")
                 return 2
             err(f"server moved: {cfg.server} → {m.to}")
-            try:
-                remember_move(
-                    cfg.data_path / SERVER_MOVED_FILE,
-                    configured=getattr(cfg, "configured_server", None) or cfg.server,
-                    current=cfg.server,
-                    to=m.to,
-                    pair_id=None,
-                    at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                )
-            except OSError as oe:
-                err(f"cannot remember the move: {oe.strerror or oe}")
+            if not skipped:
+                try:
+                    remember_move(
+                        moved_path,
+                        configured=getattr(cfg, "configured_server", None) or cfg.server,
+                        current=cfg.server,
+                        to=m.to,
+                        pair_id=None,
+                        at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
+                    )
+                except OSError as oe:
+                    err(f"cannot remember the move: {oe.strerror or oe}")
             cfg.server = m.to
             hops += 1
         except LaunchError as e:
@@ -499,7 +519,11 @@ def run_rust(
         follow_argv=args.follow_argv,
     )
     try:
-        exec_rust(binary, doc, args.follow_argv, environ=os.environ, execve=args.follow_execve)
+        # 부모에게 물려받은 표지는 지우고 이 실행이 한 번 준 주소일 때만 싣는다
+        environ = {k: v for k, v in os.environ.items() if k != ONE_TIME_SERVER_ENV}
+        if skipped:
+            environ[ONE_TIME_SERVER_ENV] = "1"
+        exec_rust(binary, doc, args.follow_argv, environ=environ, execve=args.follow_execve)
     except OSError as e:
         err(f"cannot start {binary}: {e.strerror or e}")
         return 1

@@ -291,7 +291,7 @@ def test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts(monk
 
     # (2) 같은 파일이 10분이 넘은 것이면 사슬은 잊혔다 — 따르고, 새 사슬은 1 이다
     (tmp_path / "old").mkdir()
-    _moved_doc(tmp_path / "old", frm=a, to=b, chain=3, at="2026-12-04T00:00:00Z")
+    _moved_doc(tmp_path / "old", frm=a, to=b, chain=3, at="2026-12-03T23:59:00Z")
     code, cfg, seen, sleeps, errs, execs = _launch(
         monkeypatch, tmp_path / "old", [moved, None], server=a, now=NOW
     )
