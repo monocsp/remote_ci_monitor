@@ -1812,7 +1812,7 @@ def test_m6_a_worker_that_is_only_not_alive_for_a_while_keeps_the_proof_required
         ready(s, pool="linux")
         v = verdict_of(s)
         assert (v["state"], v["detail"]) == ("eligible", {"unproven": "no_base"}), v
-        assert s.claim("build-02")[0] == 200
+        assert s.store.get_job(real).state == "running"  # 위 `ready` 의 물음이 집었다
     finally:
         s.close()
 
