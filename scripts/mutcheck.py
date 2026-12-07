@@ -24650,6 +24650,92 @@ MUTANTS = (
         tests=("pair_state::tests::rp24_a_failure_before_the_rename_leaves_the_previous_bytes",),
         runner="cargo",
     ),
+    Mutant(
+        # 사용자 정보를 첫 `/` 앞에서만 찾는다 — 비밀번호에 `/` 가 있으면 지우지 못한다(검토 MED 2)
+        name="rs-redact-userinfo-first-slash",
+        path="rust/rcmw/src/pairing.rs",
+        old="    match rest.rsplit_once('@') { // mutcheck: rs-redact-userinfo-first-slash\n",
+        new=("    match rest.split_once('/').map_or(rest, |(host, _)| host).rsplit_once('@') {\n"),
+        tests=(
+            "pairing::tests::rp3_b_redact_userinfo_cuts_at_the_last_at_before_a_query_or_fragment",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 닫는 대괄호 뒤의 글자를 받는다 — Python urlsplit 은 거절한다(검토 1라운드 LOW 3)
+        name="rs-dialed-text-after-bracket",
+        path="rust/rcmw/src/pairing.rs",
+        old=(
+            "        if !before.is_empty() || (!after.is_empty() && !after.starts_with(':')) {"
+            " // mutcheck: rs-dialed-text-after-bracket\n"
+        ),
+        new="        if false && (!before.is_empty() || !after.is_empty()) {\n",
+        tests=("pairing::tests::rp3_canonical_dialed_rows_are_the_vector",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 관문을 못 만든 오류가 `Base::parse` 의 글(주소를 되풀이한다)을 그대로 싣는다(검토 MED 1)
+        name="rs-gate-new-echoes-the-address",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "        let base = Base::parse(&server).map_err(|e| server_error(&e))?;"
+            " // mutcheck: rs-gate-new-echoes-the-address\n"
+        ),
+        new="        let base = Base::parse(&server).map_err(|e| e)?;\n",
+        tests=("gate::tests::rp8_d_a_refused_gate_never_echoes_a_password_or_the_secret",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 다른 곳으로 가는 요청의 오류가 주소를 그대로 들고 있다 — Debug 로 비밀번호가 보인다
+        name="rs-elsewhere-url-not-redacted",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "url: pairing::redact_userinfo(&base_url(u)) });"
+            " // mutcheck: rs-elsewhere-url-not-redacted"
+        ),
+        new="url: base_url(u) });",
+        tests=("gate::tests::rp8_d_a_refused_gate_never_echoes_a_password_or_the_secret",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `v` 를 정수로만 받는다 — Python `!= 1` 은 1.0 도 받는다(검토 1라운드 LOW 5)
+        name="rs-pair-state-v-int-only",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            'doc.get("v").and_then(Value::as_py_number) != Some(1.0)'
+            " /* mutcheck: rs-pair-state-v-int-only */"
+        ),
+        new='doc.get("v").and_then(Value::as_strict_int) != Some(1)',
+        tests=("pair_state::tests::rp23_b_a_hand_edited_file_is_read_like_python_reads_it",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 빈 세션 id 의 해시를 쓴다 — Python 은 null 이다(검토 1라운드 LOW 6)
+        name="rs-pair-state-empty-session-hashed",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "id.filter(|s| !s.is_empty()).map(session_tag);"
+            " // mutcheck: rs-pair-state-empty-session-hashed"
+        ),
+        new="id.map(session_tag);",
+        tests=("pair_state::tests::rp19_the_state_vector_is_what_the_rust_writer_writes",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `close` 가 막힌 쓰는 스레드를 끝없이 기다린다 — Python 은 5초에 포기한다(검토 LOW 7)
+        name="rs-pair-state-close-waits-forever",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "            match done.recv_timeout(self.close_wait) {"
+            " // mutcheck: rs-pair-state-close-waits-forever\n"
+        ),
+        new=(
+            "            match done.recv()"
+            ".map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) {\n"
+        ),
+        tests=("pair_state::tests::rp24_c_close_stops_waiting_for_a_hung_writer_thread",),
+        runner="cargo",
+    ),
 )
 
 
