@@ -5781,6 +5781,7 @@ class Store:
         rows = conn.execute(
             "SELECT * FROM jobs WHERE preset=? AND state IN (?, ?) AND finished_at IS NOT NULL "
             "AND finished_at >= ? AND (host_key = ? OR (host_key IS NULL AND worker_name IS NULL)) "
+            "AND sha IS NOT NULL "  # `tree` 잡이 한도를 채워 `git_ref` 기준을 가리지 않게
             "ORDER BY finished_at DESC, id DESC LIMIT ?",
             (preset, SUCCEEDED, FAILED, _ts(since), base_host, int(limit)),
         ).fetchall()
@@ -5789,7 +5790,27 @@ class Store:
         ]
         if not jobs:
             return []
-        low = min(j.id for j in jobs)
+        marks = ",".join("?" * len(jobs))
+        ids = [j.id for j in jobs]
+        stale = {
+            int(r["job_id"])
+            for r in conn.execute(
+                f"SELECT DISTINCT job_id FROM events WHERE kind=? AND job_id IN ({marks})",
+                (EVENT_ENV_STALE, *ids),
+            )
+        }
+        defined: dict[int, str | None] = {}
+        for r in conn.execute(
+            f"SELECT job_id, payload FROM events WHERE kind=? AND job_id IN ({marks}) ORDER BY id",
+            (EVENT_DEFINITION, *ids),
+        ):
+            if int(r["job_id"]) in defined:
+                continue  # 잡마다 첫 사건 하나가 정의다(`definition_of` 와 같다)
+            payload = json.loads(r["payload"])
+            value = payload.get("hash")
+            ok = isinstance(value, str) and not payload.get("conflict")
+            defined[int(r["job_id"])] = value if ok else None
+        low = min(ids)
         later: list[tuple[int, str | None, str | None, dict[str, Any]]] = []
         for r in conn.execute(
             "SELECT id, sha, source_json, inputs_json FROM jobs WHERE preset=? AND id > ? "
@@ -5813,6 +5834,8 @@ class Store:
                 requester=j.requester.name,
                 summary_code=j.summary_code,
                 finished_at=j.finished_at,
+                definition=defined.get(j.id),
+                env_known=j.id not in stale,
                 later=tuple(x for x in later if x[0] > j.id),
             )
             for j in jobs

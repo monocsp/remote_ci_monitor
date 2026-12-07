@@ -400,11 +400,12 @@ class TrialsMixin:
             return None  # 진짜 일이 먼저다
         state = self.trial_state_of(view.id, preset.name)
         host_key = self.host_of(view.id, report)  # type: ignore[attr-defined]
-        if state is None or not state.current(host_key, base, fp):
+        defn = self.trial_definition(preset)
+        if state is None or not state.current(host_key, base, fp, defn):
             # 지문이 바뀐 것이 시운전을 끝없이 돌리는 길이 되면 안 되므로 만든 시각은 남긴다. 분배기
             # 컴퓨터가 바뀐 것은 새 출발이다
             kept = state.made_at if state is not None and state.base_host == base else ()
-            state = replace(tr.TrialState.fresh(host_key or host, base, fp), made_at=kept)
+            state = replace(tr.TrialState.fresh(host_key or host, base, fp, defn), made_at=kept)
         used = {m.get("sha") for m in state.equal}
         picked = tr.pick_base(
             self.store.trial_base_candidates(  # type: ignore[attr-defined]
@@ -414,6 +415,7 @@ class TrialsMixin:
             now=now,
             ignored_requesters=REUSE_IGNORED_REQUESTERS,
             reused_code=REUSED_CODE,
+            definition=defn,
         )
         if picked is None:
             return None
@@ -491,6 +493,7 @@ class TrialsMixin:
             host_key=job.host_key,
             worker_name=job.worker_name,
             env_known=not self.store.has_event(job.id, EVENT_ENV_STALE),  # type: ignore[attr-defined]
+            definition=self.store.definition_of(job.id),  # type: ignore[attr-defined]
         )
 
     def settle_trials(self) -> list[int]:
@@ -525,7 +528,7 @@ class TrialsMixin:
         if not job.is_terminal:
             return None
         base_job = self.store.get_job(base_id) if isinstance(base_id, int) else None  # type: ignore[attr-defined]
-        current = self._current_state(worker, state)
+        current = self._current_state(worker, preset, state)
         new = tr.settle(
             current,
             trial=self._finished_of(job),
@@ -535,7 +538,7 @@ class TrialsMixin:
         self.write_trial_state(worker, preset, new)
         return job.id
 
-    def _current_state(self, worker: str, state: tr.TrialState) -> tr.TrialState:
+    def _current_state(self, worker: str, preset: str, state: tr.TrialState) -> tr.TrialState:
         """지금의 컴퓨터 · 분배기 컴퓨터 · 지문으로 맞춘 셈. 하나라도 달라졌으면 0 부터 다시
         센다(결정
         532) — 도는 중이던 시운전(`pending`)과 만든 시각은 남긴다."""
@@ -545,10 +548,16 @@ class TrialsMixin:
         host = self.host_of(worker, report)  # type: ignore[attr-defined]
         base = self.local_host_key()  # type: ignore[attr-defined]
         fp = report.fingerprint.hash
-        if host is None or state.current(host, base, fp):
+        known = self.config.preset(preset)  # type: ignore[attr-defined]
+        if host is None or known is None:
+            return state
+        defn = self.trial_definition(known)
+        if state.current(host, base, fp, defn):
             return state
         return replace(
-            tr.TrialState.fresh(host, base, fp), pending=state.pending, made_at=state.made_at
+            tr.TrialState.fresh(host, base, fp, defn),
+            pending=state.pending,
+            made_at=state.made_at,
         )
 
     # ── 비키기 ──────────────────────────────────────────────────────────────

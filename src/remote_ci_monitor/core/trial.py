@@ -174,6 +174,8 @@ class Finished:
     worker_name: str | None = None
     #: 집을 때 지문이 이어 쓴 값(`env_stale`)이 아니었다
     env_known: bool = True
+    #: 그 잡이 돌 때의 프리셋 정의 해시(M11 사건). 모르면 None
+    definition: str | None = None
 
     def outcome(self) -> dict[str, Any]:
         return outcome_json(self.state, self.exit_code, self.failed_step)
@@ -216,13 +218,16 @@ class TrialState:
         fingerprint: str | None,
         definition: str | None = None,
     ) -> bool:
-        """지금의 컴퓨터 · 분배기 컴퓨터 · 지문으로 센 값인가(결정 532). 하나라도 다르면 0 이다."""
-        if host_key is None or fingerprint is None or base_host is None:
+        """지금의 컴퓨터 · 분배기 컴퓨터 · 지문 · 프리셋 정의로 센 값인가(결정 532). 하나라도
+        다르면 0 이다. 정의는 M11 의 `definition_hash` 다 — 프리셋의 명령 · 환경 · 시간 제한이
+        바뀌면 옛 증명은 다른 일의 증명이다."""
+        if host_key is None or fingerprint is None or base_host is None or not definition:
             return False  # 모르는 것은 같다고 보지 않는다
         return (
             self.host_key == host_key
             and self.base_host == base_host
             and self.fingerprint == fingerprint
+            and self.definition == definition
         )
 
     def to_json(self) -> str:
@@ -281,7 +286,7 @@ def count(
     definition: str | None = None,
 ) -> int:
     """지금 지문 · 지금 분배기 컴퓨터로 연속해 같았던 횟수. 열쇠가 없거나 오래되었으면 0."""
-    if state is None or not state.current(host_key, base_host, fingerprint):
+    if state is None or not state.current(host_key, base_host, fingerprint, definition):
         return 0
     return len(state.equal)
 
@@ -342,6 +347,11 @@ def settle(
     if not base_ran_on(base, state.base_host):
         return replace(cleared, last=void_result(trial, base, "base_host"))
     # 집을 때 지문을 이어 쓴 값이면 어느 환경에서 돌았는지 모른다(M11 도 그런 잡을 원본으로 안 쓴다)
+    # 기준은 셈의 정의로 돌았어야 한다. 시운전은 정의를 알 때만 견준다(워커가 사건을 남긴다)
+    if base.definition != state.definition or (
+        trial.definition is not None and trial.definition != state.definition
+    ):
+        return replace(cleared, last=void_result(trial, base, "definition"))
     if not trial.env_known or not base.env_known:
         return replace(cleared, last=void_result(trial, base, "fingerprint_stale"))
     if not trial.fingerprint_hash or trial.fingerprint_hash != state.fingerprint:
@@ -420,6 +430,8 @@ def pick_base(
     3. 그 컴퓨터의 지금 셈에 아직 쓰지 않은 sha 다(`used`).
     4. 진짜로 돈 잡이다 — 요청자가 시운전 · 점검이 아니고 재사용된 잡이 아니다.
     5. 그 커밋이 이제 「맨 끝」이 아니다(`is_tip`).
+    6. 그 프리셋의 지금 정의(`definition`)로 돌았고, 집을 때 지문을 이어 쓴 값이 아니었다.
+    모르면 기준이 아니다.
     """
     best: BaseCandidate | None = None
     for c in candidates:
@@ -428,6 +440,8 @@ def pick_base(
         if now - c.finished_at > BASE_MAX_AGE:
             continue
         if c.requester in ignored_requesters or c.summary_code == reused_code:
+            continue
+        if not c.env_known or definition is None or c.definition != definition:
             continue
         if c.state == FAILED:
             if not c.failed_step:

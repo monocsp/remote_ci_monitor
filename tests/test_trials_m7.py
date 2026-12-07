@@ -73,6 +73,7 @@ def trial_done(state: str = "succeeded", exit_code: int | None = 0, **kw: Any) -
 
 def base_done(state: str = "succeeded", exit_code: int | None = 0, **kw: Any) -> tr.Finished:
     kw.setdefault("host_key", "b")
+    kw.setdefault("definition", "d")
     return tr.Finished(821, state, exit_code=exit_code, sha="a" * 40, **kw)
 
 
@@ -2001,3 +2002,26 @@ def test_pure_a_base_with_an_unknown_environment_or_another_definition_is_skippe
     assert tr.pick_base([mkc(1, definition="other")], **common) is None
     assert tr.pick_base([mkc(1, definition=None)], **common) is None
     assert tr.pick_base([mkc(1)], **{**common, "definition": None}) is None
+
+
+def test_pure_a_trial_or_base_that_ran_another_definition_is_void_and_the_base_host_is_checked():
+    """# M4 · M3 — 세기는 기준이 셈의 정의로 돌았는지, 알 수 있는 시운전이 그 정의로 돌았는지,
+    기준이 셈의 메인 컴퓨터에서 돌았는지 본다. 모르는 기준 정의는 다르다. 컴퓨터도 워커도 없는
+    옛 기준은
+    메인의 것이다."""
+    state = pure_state(2)
+    old_base = tr.settle(state, trial=trial_done(), base=base_done(definition="old"))
+    assert (old_base.last or {}).get("why") == "definition" and len(old_base.equal) == 2
+    unknown_base = tr.settle(state, trial=trial_done(), base=base_done(definition=None))
+    assert (unknown_base.last or {}).get("why") == "definition"
+    old_trial = tr.settle(state, trial=trial_done(definition="old"), base=base_done())
+    assert (old_trial.last or {}).get("why") == "definition"
+    assert len(tr.settle(state, trial=trial_done(definition="d"), base=base_done()).equal) == 3
+    other_host = tr.settle(state, trial=trial_done(), base=base_done(host_key="elsewhere"))
+    assert (other_host.last or {}).get("why") == "base_host"
+    legacy = base_done(host_key=None, worker_name=None)
+    assert len(tr.settle(state, trial=trial_done(), base=legacy).equal) == 3
+    remote_legacy = base_done(host_key=None, worker_name="mbp")
+    assert (tr.settle(state, trial=trial_done(), base=remote_legacy).last or {}).get("why") == (
+        "base_host"
+    )
