@@ -225,6 +225,27 @@ of a key bumps that number and is listed here.
   No database change; the schema, exit codes and worker protocol are unchanged. See
   [Recent results](docs/usage.md#recent-results).
   ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
+- **Workers, clients and `rcm wait` follow a coordinator that moved to another machine.** The old
+  coordinator answers every request with `503 {"code": "handed_over", "to_url": …}`; a machine
+  that gets it moves to that address. A paired machine first asks the new address to prove it is
+  the coordinator it paired with and never sends its token to one that does not; an unpaired
+  machine takes the old coordinator's word. The move is written to `server-moved.json` in the
+  worker's `data_dir` (next to `client.toml` for a client) and the config file is not changed:
+  at the next start a machine whose `server` is the file's `from` starts at `to`, and a `server`
+  you edited makes the file be ignored and deleted. A paired Python worker or client with a fixed
+  address that is not loopback also looks on the network after 5 connection failures and moves
+  only when exactly one server proves itself (loopback servers and unpaired machines never look).
+  `rcm worker --check` shows `using <new> (moved from <old> at <time>)`; `rcm wait` goes on after
+  a move only when the same job number there is the job it was waiting for, else exit 3; the
+  Rust worker (`rcmw`) writes the same file and restarts through `rcm worker`, and so does the
+  front end that downloads `rcmw`. A retired coordinator answers a paired machine's identity check
+  with the same 503; the machine takes the address as a hint and still has it prove itself. A
+  worker's session folders keep their owner across a move (both spellings are accepted, in Python
+  and Rust), so a result that was finished before it is still reported, and a dead session's report
+  goes to the new server. A request that may already have reached the old server (a timed-out
+  `POST /jobs`) is not sent again. `--server` or `RCM_SERVER` for one run leaves the remembered
+  move alone.
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -238,6 +259,16 @@ of a key bumps that number and is listed here.
   takes effect when the owner installs it
   ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
   ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+- **A restarted worker and `rcm run` wait while the coordinator is being replaced.** The
+  coordinator answers `503 {"code": "handing_over"}` to a starting worker (Python and Rust) and
+  `409 handing_over` to a new job. The worker used to exit 2 on that 503, which a worker started
+  outside a service never recovered from; it now asks again every 5 seconds and says
+  `the coordinator is being handed over — waiting` once, then once a minute. `rcm run` used to
+  refuse the job; it now asks again every 5 seconds (Ctrl-C exits 130). 401, 403 and every other
+  5xx still end a starting worker with exit 2. A fixed-address worker that finds nobody proving
+  itself no longer overwrites its status file with `discovery_none`, so `rcm worker --check`
+  keeps the reason the server could not be reached.
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Fixed
 - **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop

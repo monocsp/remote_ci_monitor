@@ -55,6 +55,8 @@ struct State {
     tail_said: bool,
     malformed_said: bool,
     restart_for: Option<String>,
+    /// 옛 메인이 알린 새 메인의 주소 — 드레인을 마치면 앞단으로 다시 실행해 그 주소로 간다(M9 PR2)
+    moved_to: Option<String>,
 }
 
 /// 드레인 상태(Python `draining` · `_drain_lock` · `_drain_done` · `follow_to` · `_idle_lanes` ·
@@ -79,6 +81,24 @@ impl Drain {
     /// 드레인을 마쳤고 다시 실행할 버전(`--once` 면 없음)
     pub fn restart_for(&self) -> Option<String> {
         lock(&self.st).restart_for.clone()
+    }
+
+    /// 옛 메인이 새 메인으로 옮겨 갔다고 알렸다(503 `handed_over` 의 `to_url`, M9 PR2). 드레인을 시작하고
+    /// 처음 알림이면 참이다 — 버전 따라가기와 달리 `--once` · 300초 창 · 따라가지 않는 설정과 상관없이
+    /// 옮긴 곳으로 다시 시작한다(서버가 사라진 것은 옮긴 것이다). 둘째 알림은 처음 것을 바꾸지 않는다
+    pub fn moved(&self, to: &str) -> bool {
+        let mut st = lock(&self.st);
+        if st.done || st.moved_to.is_some() {
+            return false;
+        }
+        st.moved_to = Some(to.to_string());
+        st.draining = true;
+        true
+    }
+
+    /// 옮겨 갈 새 메인의 주소(알림을 받았으면)
+    pub fn moved_to(&self) -> Option<String> {
+        lock(&self.st).moved_to.clone()
     }
 
     /// 재실행한 지 `RESTART_WINDOW_SECONDS` 안이면 지난 초
