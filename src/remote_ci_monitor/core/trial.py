@@ -304,6 +304,19 @@ def recent_made(made_at: Collection[str], now: datetime) -> tuple[str, ...]:
     return tuple(kept)
 
 
+def recent_tried(tried: Collection[Mapping[str, Any]], now: datetime) -> tuple[dict[str, Any], ...]:
+    """24시간 안에 시운전이 다르게 끝났거나 무효였던 기준 커밋(`{"sha", "at"}`)만."""
+    kept: list[dict[str, Any]] = []
+    for item in tried:
+        try:
+            at = datetime.fromisoformat(str(item.get("at")))
+        except ValueError:
+            continue
+        if now - at < DAY and isinstance(item.get("sha"), str):
+            kept.append(dict(item))
+    return tuple(kept)
+
+
 def void_result(trial: Finished, base: Finished | None, why: str) -> dict[str, Any]:
     return {
         "trial": trial.job_id,
@@ -328,6 +341,22 @@ def settle(
     base: Finished | None,
     now: datetime | None = None,
 ) -> TrialState:
+    """끝난 시운전 하나를 센다 — `pending` 을 비우고 셈을 고친 새 값(명세 §4.3 의 표).
+
+    센 것이 아니면(다르게 끝났거나 무효) 그 기준 커밋을 하루 동안 `tried` 에 적는다. 같은 기준이
+    다시 뽑혀 하루 열 번을 한 기준에 쓰지 않게 한다(검증 1라운드 8). `now` 를 안 주면 적지
+    않는다."""
+    new = _settle(state, trial=trial, base=base)
+    if now is None:
+        return new
+    tried = recent_tried(state.tried, now)
+    counted = len(new.equal) > len(state.equal)
+    if base is not None and base.sha and not counted:
+        tried = (*tried, {"sha": base.sha, "at": now.isoformat()})
+    return replace(new, tried=tried)
+
+
+def _settle(state: TrialState, *, trial: Finished, base: Finished | None) -> TrialState:
     """끝난 시운전 하나를 센다 — `pending` 을 비우고 셈을 고친 새 값(명세 §4.3 의 표).
 
     `state` 는 이미 지금의 컴퓨터 · 지문으로 맞춘 것이다(`trials` 가 맞춘다). 세지 않는 경우는

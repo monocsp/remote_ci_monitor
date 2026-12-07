@@ -406,7 +406,9 @@ class TrialsMixin:
             # 컴퓨터가 바뀐 것은 새 출발이다
             kept = state.made_at if state is not None and state.base_host == base else ()
             state = replace(tr.TrialState.fresh(host_key or host, base, fp, defn), made_at=kept)
+        # 이 셈에 이미 센 커밋과, 하루 안에 다르게 끝났거나 무효였던 커밋은 다시 고르지 않는다
         used = {m.get("sha") for m in state.equal}
+        used |= {t.get("sha") for t in tr.recent_tried(state.tried, now)}
         picked = tr.pick_base(
             self.store.trial_base_candidates(  # type: ignore[attr-defined]
                 preset.name, base_host=base, since=now - tr.BASE_MAX_AGE
@@ -533,6 +535,7 @@ class TrialsMixin:
             current,
             trial=self._finished_of(job),
             base=self._finished_of(base_job) if base_job is not None else None,
+            now=now,
         )
         new = replace(new, made_at=tr.recent_made(new.made_at, now))
         self.write_trial_state(worker, preset, new)

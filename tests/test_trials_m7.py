@@ -1141,8 +1141,9 @@ def test_a_trial_in_a_group_nobody_else_waits_for_is_left_alone(srv):
 
 def test_pk69_at_most_ten_trials_a_day_per_computer_and_preset(srv):
     """PK69 — 24시간 안에 시운전 10개가 만들어졌다(모두 취소됨). 열한 번째가 안 생기고 첫 것이
-    24시간을 넘기면 생긴다."""
-    bases(srv, 4)
+    24시간을 넘기면 생긴다. 취소된 시운전의 기준은 하루 동안 다시 고르지 않으므로(검증 1라운드 8)
+    기준을 열 개보다 많이 둔다."""
+    bases(srv, 12)
     ready(srv)
     first = now_of(srv)
     for _ in range(tr.TRIALS_PER_DAY):
