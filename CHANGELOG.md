@@ -129,8 +129,8 @@ of a key bumps that number and is listed here.
   sends the job back to the whole tar), the same 0700 and 0600 modes, the same 10 GiB free-space
   floor and the same wait of 0.5, 1 and 2 seconds when the server's transfer slots are taken. So a
   machine that changes `implementation` between `"python"` and `"rust"` keeps its files. The Rust
-  worker asks for the file list uncompressed, takes the whole tar for a file over 8 GiB, and does
-  not read `tree_cache_max_bytes` yet (it uses the default 4 GiB). The Python worker also stops
+  worker asks for the file list uncompressed, takes the whole tar for a file over 8 GiB, and reads
+  `tree_cache_max_bytes` like the Python one (`0` turns its cache off). The Python worker also stops
   following a link in `tree-cache/aa`, the server drops a finished job's file list from memory
   at once, and a `POST …/blobs` body of JSON `null` is answered 400. See
   [A worker's file cache](docs/operating.md#a-workers-file-cache).
