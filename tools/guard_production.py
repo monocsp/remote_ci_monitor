@@ -173,6 +173,9 @@ DB_OPENING = frozenset({"token", "web"})
 #: --config` 는 임시 사본 위에서 돌고(결정 73), 나머지 `gc` 는 서버에 HTTP 로 부탁할 뿐 DB 를
 #: 열지 않는다(`cli.cmd_gc`).
 MIGRATING = frozenset({"serve", "worker", "token", "web"})
+#: 그 컴퓨터의 워커 설정 · 서비스 · 데이터를 **지우는** 하위 명령(M10). 운영 `worker.toml` 을 읽으면
+#: 운영 워커가 없어진다.
+LEAVING = frozenset({"leave"})
 #: 명령 앞에 붙이면 마이그레이션이 의도라는 뜻이다.
 ALLOW_MIGRATE = "RCM_ALLOW_MIGRATE"
 DB_FILE = "rcm.sqlite3"
@@ -1272,7 +1275,7 @@ def _segment_verdict(
             )
 
     subcommand = _rcm_subcommand(argv)
-    if subcommand in DB_OPENING | MIGRATING and prod.known:
+    if subcommand in DB_OPENING | MIGRATING | LEAVING and prod.known:
         shaped = _shaped_option(argv)
         if shaped is not None:
             return Verdict(
@@ -1286,6 +1289,10 @@ def _segment_verdict(
         verdict = _server_verdict(argv, cwd, prod, subcommand, local_config, env)
         if verdict is None and subcommand == "serve" and prod.known:
             verdict = _port_verdict(argv, cwd, prod, local_config, env)
+        if verdict is not None:
+            return verdict
+    if subcommand in LEAVING and prod.known and not _wants_help(argv):
+        verdict = _leave_verdict(argv, cwd, prod, env)
         if verdict is not None:
             return verdict
     if subcommand in DB_OPENING and not _wants_help(argv):
@@ -2709,6 +2716,35 @@ def _server_verdict(
         f"`rcm {subcommand}` with no `--config` finds the production config in "
         f"{prod.config_dir}, so it would bind the production port and data directory. A test "
         f"server gets its own config file, `port` and `data_dir`. See {DOCS}.",
+    )
+
+
+def _leave_verdict(argv: list[str], cwd: Path, prod: Production, env: SegmentEnv) -> Verdict | None:
+    """`leave` 가 읽을 `worker.toml` 이 운영 설정 폴더 안이면 막는다. `--config` 를 주지 않으면
+    `rcm worker` 와 같은 기본 자리(`$XDG_CONFIG_HOME/rcm` 또는 `~/.config/rcm`)다. 자리를 모르면
+    (풀리지 않는 변수 · 알 수 없는 HOME) 운영 것으로 본다."""
+    config = _option_value(argv, ("--config",), "leave")
+    if config is not None:
+        resolved = os.path.expandvars(os.path.expanduser(config.strip().strip("'\"")))
+        # 풀리지 않는 변수 · 명령 치환은 어느 자리인지 모른다 — 운영 것으로 본다
+        target = None if any(c in resolved for c in "$`") else _as_path(config, cwd)
+        if target is None:
+            return _leave_denied()
+    else:
+        xdg, home = env.get("XDG_CONFIG_HOME"), env.get("HOME")
+        base = Path(xdg) if xdg else (Path(home) / ".config" if home else None)
+        target = None if base is None else base / "rcm"
+    if target is not None and not inside(target, prod.config_dir):
+        return None
+    return _leave_denied()
+
+
+def _leave_denied() -> Verdict:
+    return Verdict(
+        "deny",
+        "`rcm leave` here would read the production worker.toml and remove that worker's settings, "
+        "service and data. Point `--config` at a test worker.toml (its own `data_dir` and token), "
+        f"or run it from the service's own shell. See {DOCS}.",
     )
 
 
