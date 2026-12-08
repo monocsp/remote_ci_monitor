@@ -1207,6 +1207,180 @@
     return "";
   }
 
+  // ── M7 PR5 — 어디로 보내나(docs/m7-workplan.md §4.5) ──
+  // 서버는 코드와 숫자만 보내고 글은 여기서 짓는다(결정 37). 모르는 수(`null`)는 「—」이고 0 이 아니다.
+  // 옛 서버의 문서(`routing_choice` · `trial_of` · `/api/routing` 이 없다)는 오늘과 같은 화면이다(PK89).
+  /** 예상 초 → `~8m` · `8분`. `core/render_text._approx` 와 같은 눈금이다. 모르면 `—`. */
+  function approxDuration(seconds, lang) {
+    if (!isNum(seconds)) return DASH;
+    var s = Math.max(0, Math.round(seconds));
+    var ko = lang === "ko";
+    if (s < 60) return ko ? s + "초" : "~" + s + "s";
+    var m = Math.round(s / 60);
+    if (m < 60) return ko ? m + "분" : "~" + m + "m";
+    var h = Math.floor(m / 60), mm = m % 60;
+    return ko ? h + "시간 " + mm + "분" : "~" + h + "h " + pad2(mm) + "m";
+  }
+  function routingOptions(choice) {
+    return choice && typeof choice === "object" && Array.isArray(choice.options)
+      ? choice.options.filter(function (o) { return o && typeof o === "object"; }) : [];
+  }
+  /** 대기 행의 `routing_choice` → 한 줄. 말할 것이 없으면 null(`first-free` 는 「적용 안 함」이라 말한다). */
+  function routingChoiceText(choice, lang) {
+    if (!choice || typeof choice !== "object" || Array.isArray(choice)) return null;
+    var code = choice.code, machine = choice.machine, options = routingOptions(choice);
+    if ((code === "would_yield" || code === "yielded") && typeof machine === "string" && machine) {
+      var target = null;
+      options.forEach(function (o) { if (!target && o.machine === machine) target = o; });
+      var rest = options.filter(function (o) { return o !== target && typeof o.machine === "string" && isNum(o.finish_in_seconds); })
+        .map(function (o) { return T(lang, "routing.rest_item", { name: o.machine, dur: approxDuration(o.finish_in_seconds, lang) }); });
+      return T(lang, code === "yielded" ? "routing.yielded" : "routing.would", {
+        machine: machine, first: target ? approxDuration(target.finish_in_seconds, lang) : DASH, rest: rest.join(", ") });
+    }
+    if (code === "no_history") {
+      var lacking = options.filter(function (o) { return typeof o.machine === "string" && o.source != null && o.source !== "measured"; })
+        .map(function (o) { return o.machine; });
+      var names = lacking.length ? lacking.join(", ") : (typeof machine === "string" && machine ? machine : DASH);
+      return T(lang, "routing.no_history", { names: names });
+    }
+    return null;
+  }
+  function routingCpuText(o, lang) {
+    var pct = isNum(o.cpu_pct) ? Math.round(o.cpu_pct) + "%" : null;
+    if (o.cpu === "ok") return pct || "ok";
+    if (o.cpu === "busy") return T(lang, "routing.cpu_busy", { pct: pct || DASH });
+    return DASH;
+  }
+  /** 대기 행의 이유 줄 `line` 과 펼친 곳의 컴퓨터마다 한 줄 `lines`. 대기 행이 아니면 둘 다 비었다. */
+  function routingChoiceModel(row, lang) {
+    var out = { line: null, lines: [] };
+    if (!row || typeof row !== "object" || (row.state !== "queued" && row.state !== "uploading")) return out;
+    out.line = routingChoiceText(row.routing_choice, lang);
+    if (out.line === null) return out;
+    routingOptions(row.routing_choice).forEach(function (o) {
+      if (typeof o.machine !== "string" || !o.machine) return;
+      out.lines.push(T(lang, "routing.opt", {
+        name: o.machine, dur: approxDuration(o.finish_in_seconds, lang),
+        source: typeof o.source === "string" && o.source ? o.source : DASH, cpu: routingCpuText(o, lang) }));
+    });
+    return out;
+  }
+  function routingReasonHtml(row, lang) {
+    var line = routingChoiceModel(row, lang).line;
+    if (line === null) return "";
+    return '<div class="sub routing-why" data-routing-why data-cut="rwhy" title="' + esc(line) + '">' + esc(line) + "</div>";
+  }
+  /** 시운전 잡의 기준 잡 번호. 양의 정수만 — 문자열 · 0 · 소수는 꼬리표를 만들지 않는다. */
+  function trialBase(row) {
+    var n = row && typeof row === "object" ? row.trial_of : null;
+    return typeof n === "number" && isFinite(n) && n > 0 && Math.floor(n) === n ? n : null;
+  }
+  function trialTag(row, lang) {
+    var base = trialBase(row);
+    return base === null ? null : T(lang, "routing.trial_tag", { id: base });
+  }
+  /** 꼬리표. 큐 행에서는 번호가 보통의 잡 손잡이(`data-goto`)이고, 눌러 앉는 최근 행에서는 글자뿐이다(`plain`). */
+  function trialTagHtml(row, lang, plain) {
+    var text = trialTag(row, lang);
+    if (text === null) return "";
+    var base = trialBase(row), token = "#" + base, at = text.indexOf(token);
+    var inner = plain || at < 0 ? esc(text)
+      : esc(text.slice(0, at)) + '<button type="button" class="jlink" data-goto="' + base + '">' + token + "</button>" + esc(text.slice(at + token.length));
+    return '<span class="chip trial-tag" data-trial-tag title="' + esc(text) + '">' + inner + "</span>";
+  }
+  //: 서버가 스스로 켜는 문턱(`core/routing.AUTO_ON_DECIDED` · `AUTO_ON_MOVED`) — 기록 중 줄의 「n 중 m」 분모
+  var ROUTING_NEED_DECIDED = 50;
+  var ROUTING_NEED_MOVED = 20;
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  /** `12월 20일` · `Dec 20` — 표시 시간대의 날짜. 모르면 `—`. */
+  function routingDate(iso, tzName, lang) {
+    var t = parseIso(iso);
+    if (t == null) return DASH;
+    var p = partsIn(t, tzName), mi = MONTHS.indexOf(p.month);
+    if (mi < 0) return DASH;
+    return lang === "ko" ? (mi + 1) + "월 " + Number(p.day) + "일" : p.month + " " + Number(p.day);
+  }
+  function routingNum(v) { return isNum(v) ? String(Math.round(v)) : DASH; }
+  /** 한 프리셋의 지금 줄. 같은 프리셋의 줄이 모드마다 따로 올 수 있어 까닭 · 사람이 적음 · 바뀐 때가 있는 쪽이 이긴다. */
+  function routingCurrent(list) {
+    var best = null, bestScore = -1;
+    list.forEach(function (l) {
+      var score = (typeof l.reason === "string" && l.reason ? 3 : 0) + (typeof l.override === "string" && l.override ? 3 : 0)
+        + (typeof l.since === "string" && l.since ? 2 : 0) + (l.mode === "fastest" ? 1 : 0);
+      if (score > bestScore) { best = l; bestScore = score; }
+    });
+    return best;
+  }
+  function routingLineText(l, lang, tzName) {
+    var nums = l.numbers && typeof l.numbers === "object" ? l.numbers : l;
+    var decided = routingNum(nums.decided), moved = routingNum(nums.moved);
+    if (l.override === "fastest") return T(lang, "routing.mode_hand_fast");
+    if (l.override === "first-free") return T(lang, "routing.mode_hand_free");
+    var net = isNum(nums.net) ? approxDuration(Math.abs(nums.net), lang) : DASH;
+    if (l.reason === "auto_on") return T(lang, "routing.mode_on", { date: routingDate(l.since, tzName, lang), decided: decided, moved: moved, net: net });
+    if (l.reason === "auto_off") {
+      var args = { date: routingDate(l.since, tzName, lang), decided: decided, net: net };
+      return T(lang, isNum(nums.net) ? "routing.mode_off" : "routing.mode_off_unknown", args);
+    }
+    if (l.mode === "fastest") return T(lang, "routing.mode_fast");
+    return T(lang, "routing.mode_recording", { decided: decided, decidedNeed: ROUTING_NEED_DECIDED, moved: moved, movedNeed: ROUTING_NEED_MOVED });
+  }
+  /**
+   * `/api/routing` → 머신 절의 블록 모형 `{kind, lines:[{preset, text}], note}`. `absent`(옛 서버 · 못 읽음)는
+   * 블록이 없다, `empty` 는 줄이 없다. 프리셋마다 한 줄이다.
+   */
+  function routingBlockModel(doc, lang, opts) {
+    var tzName = opts && opts.tz;
+    if (!doc || typeof doc !== "object" || !Array.isArray(doc.presets)) return { kind: "absent", lines: [], note: "" };
+    var by = Object.create(null), order = [];
+    doc.presets.forEach(function (l) {
+      if (!l || typeof l !== "object" || typeof l.preset !== "string" || !l.preset) return;
+      if (!by[l.preset]) { by[l.preset] = []; order.push(l.preset); }
+      by[l.preset].push(l);
+    });
+    var lines = order.map(function (name) { return { preset: name, text: routingLineText(routingCurrent(by[name]), lang, tzName) }; });
+    return { kind: lines.length ? "ok" : "empty", lines: lines, note: lines.length ? T(lang, "routing.note") : "" };
+  }
+  function routingBlockHtml(m, lang) {
+    if (!m || m.kind === "absent") return "";
+    var h = '<div class="routing-block" data-routing-block><div class="routing-title">' + esc(T(lang, "routing.title")) + "</div>";
+    if (m.kind === "empty") return h + '<div class="sub" data-routing-empty>' + esc(T(lang, "routing.empty")) + "</div></div>";
+    h += '<ul class="routing-list">' + m.lines.map(function (l) {
+      return '<li class="routing-line" data-routing-line="' + esc(l.preset) + '"><b class="routing-preset">' + esc(l.preset) + '</b> <span class="routing-text">' + esc(l.text) + "</span></li>";
+    }).join("") + "</ul>";
+    return h + '<div class="sub routing-note" data-routing-note>' + esc(m.note) + "</div></div>";
+  }
+  /** 머신 줄의 시운전 진행 — 「시운전 4/10 · 마지막 차이 …」와 증명 없이 받는 프리셋. 줄이 없는 프리셋은 건너뛴다. */
+  function trialGot(job, got, lang) {
+    var g = got && typeof got === "object" ? got : {};
+    var word = typeof g.state === "string" && g.state ? stateWord(g.state, lang) : DASH;
+    if (typeof g.step === "string" && g.step) word = T(lang, "routing.got_step", { state: word, step: g.step });
+    return (isNum(job) ? "#" + job : DASH) + " " + word;
+  }
+  function trialLast(last, lang) {
+    if (!last || typeof last !== "object") return "";
+    // 화살표는 카탈로그가 아니라 여기서 단다 — 카탈로그에는 장식 기호가 없다(C-41)
+    if (last.result === "different") return T(lang, "routing.last_diff", { arrow: "→", before: trialGot(last.base, last.base_got, lang), after: trialGot(last.trial, last.trial_got, lang) });
+    if (last.result === "void") return T(lang, "routing.last_void", { reason: typeof last.why === "string" && last.why ? last.why : DASH });
+    return "";
+  }
+  function machineTrialLines(machine, lang) {
+    var presets = machine && typeof machine === "object" && machine.presets && typeof machine.presets === "object" ? machine.presets : {};
+    var out = [];
+    Object.keys(presets).forEach(function (name) {
+      var v = presets[name];
+      if (!v || typeof v !== "object") return;
+      var d = v.detail && typeof v.detail === "object" ? v.detail : {};
+      if (v.code === "trial_needed") {
+        var tail = trialLast(d.last, lang);
+        out.push({ preset: name, text: T(lang, "place.trial_needed", { done: isNum(d.equal) ? d.equal : DASH, total: isNum(d.need) ? d.need : DASH }) + (tail ? " · " + tail : "") });
+      } else if ((v.state === "eligible" || v.code === "ok") && typeof d.unproven === "string" && d.unproven) {
+        out.push({ preset: name, text: T(lang, "place.unproven", { reason: trialWhy(d.unproven, lang) }) });
+      }
+    });
+    return out;
+  }
+
   /** 프로브 하나의 짧은 값(가정 C2): ok → 첫 버전 토큰(없으면 첫 낱말) · error → 값 그대로 · missing → 없음. */
   function probeShort(p, lang) {
     if (!p || typeof p !== "object") return DASH;
@@ -4774,6 +4948,8 @@
   // ── 워커 절 (M12 PR3 §4.7 ~ §4.9) ──
   /** 카드의 지정 대기 줄과 풀 머리 줄이 `#id` 를 늘어놓는 수. 나머지는 「+n」. */
   var BOARD_IDS_SHOWN = 2;
+  //: 큐 계산이 로컬 레인의 워커에 붙이는 이름(서버 `LOCAL_MACHINE_NAME`) — 로컬 카드의 예상 대기를 찾는다
+  var LOCAL_NAME = "@local";
   /** 바닥 줄 가운데 사람이 봐야 하는 것(할 수 있는 워커 없음 · 목록에 없는 워커)이 붙이는 `#id` 의 수. */
   var BOARD_FOOT_IDS = 3;
   var BOARD_OPEN_KEY = "rcm.board";
@@ -5190,6 +5366,58 @@
     return h + '</div><div class="board-foot" data-board-foot>' + boardFootHtml(m, lang) + "</div>";
   }
 
+  // ── M7 PR5 — 워커 카드의 「예상 대기」 한 줄(§4.5, 묶음 사이 약속 A · P) ──
+  // M12 가 펼친 카드에 비워 둔 자리 `[data-board-expect]` 를 채운다. 덧붙인 예상이라 M12 의 셈(`assigned` ·
+  // 바닥 줄)을 바꾸지 않는다 — 카드 모형을 읽기만 하고 고치지 않는다.
+  /** 그 대기 잡이 갈 것으로 보이는 워커 이름. 양보 중이면 고른 컴퓨터, 아니면 예상 레인의 워커, 둘 다 없으면 null. */
+  function expectedWorker(r) {
+    var c = r.routing_choice;
+    if (c && typeof c === "object" && c.code === "yielded" && typeof c.machine === "string" && c.machine) return c.machine;
+    var e = r.expected_lane;
+    return e && typeof e === "object" && typeof e.worker === "string" && e.worker ? e.worker : null;
+  }
+  /** 상태 문서 + 카드 모형 → 카드 열쇠마다 `{ids}`. 「아무 워커나」 대기 잡만, 지정 잡 · 풀 잡 · 도는 잡은 넣지 않는다. */
+  function expectedWaitModel(status, m) {
+    var out = {};
+    if (!m || m.kind !== "ok" || !Array.isArray(m.cards)) return out;
+    var byName = Object.create(null), local = null;
+    m.cards.forEach(function (c) {
+      out[c.key] = { ids: [] };
+      if (c.local) local = c; else if (c.worker) byName[c.worker] = c;
+    });
+    if (!m.queueKnown) return out;
+    var rows = [];
+    poolsOf(status).forEach(function (p) {
+      (p && Array.isArray(p.queue) ? p.queue : []).forEach(function (r) {
+        if (r && typeof r === "object" && isNum(r.id) && !isRunningRow(r) && !r.target_worker && r.placement === "capable") rows.push(r);
+      });
+    });
+    rows.sort(function (a, b) { return boardPosKey(a) - boardPosKey(b) || a.id - b.id; });
+    rows.forEach(function (r) {
+      var name = expectedWorker(r);
+      if (name === null) return;
+      var card = name === LOCAL_NAME ? local : byName[name];
+      if (card) out[card.key].ids.push(r.id);
+    });
+    return out;
+  }
+  function expectedIdsHtml(ids, lang) {
+    var shown = ids.slice(0, BOARD_IDS_SHOWN).map(function (id) {
+      return '<span class="board-eid"><span class="board-tag board-etag">' + esc(T(lang, "board.expect_tag")) + "</span>" + boardJobBtn(id) + "</span>";
+    }).join("");
+    var more = ids.length - BOARD_IDS_SHOWN;
+    return shown + (more > 0 ? '<span class="board-more">' + esc(T(lang, "board.more", { n: more })) + "</span>" : "");
+  }
+  /** 자리 안의 한 줄. 늘 한 줄이라 카드의 줄 수가 대기 잡의 수로 바뀌지 않는다. */
+  function expectedWaitHtml(entry, known, lang) {
+    var ids = entry && Array.isArray(entry.ids) ? entry.ids : [];
+    var text, idsHtml = "";
+    if (!known) text = T(lang, "board.expect_unknown");
+    else if (!ids.length) text = T(lang, "board.expect_none");
+    else { text = T(lang, "board.expect", { n: ids.length }); idsHtml = expectedIdsHtml(ids, lang); }
+    return '<div class="board-line board-assigned board-expected" data-board-expected title="' + esc(text) + '">' + boardTextHtml(text, idsHtml, "board-note") + "</div>";
+  }
+
   /** 설치 링크 · 교체의 URL 조각을 받아 주소창에서 지우고 값을 그대로 돌려준다(형식이 맞을 때만, 아니면 null).
    *  `rcm.token` 에는 쓰지 않는다 — 값은 로그인 표(`lt-`)나 교체의 토큰이고 쓰는 쪽은 따로다(M12 §4.1.4). */
   var HASH_VALUE_RE = { "#/token/": /^lt-[A-Za-z0-9_-]{43}$/, "#/moved/": /^[A-Za-z0-9_-]{43}$/ };
@@ -5262,6 +5490,9 @@
     connection: connection, nextBackoff: nextBackoff, ACTIONABLE: ACTIONABLE, TERMINAL: TERMINAL,
     placementNoteText: placementNoteText, placementLabel: placementLabel, placementDetailLines: placementDetailLines,
     placementDetailModel: placementDetailModel, PLACE_SHOWN: PLACE_SHOWN, recentDetailModel: recentDetailModel,
+    approxDuration: approxDuration, routingChoiceText: routingChoiceText, routingChoiceModel: routingChoiceModel, routingReasonHtml: routingReasonHtml,
+    trialTag: trialTag, trialTagHtml: trialTagHtml, routingBlockModel: routingBlockModel, routingBlockHtml: routingBlockHtml, machineTrialLines: machineTrialLines,
+    expectedWaitModel: expectedWaitModel, expectedWaitHtml: expectedWaitHtml,
     envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows,
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
@@ -5283,6 +5514,7 @@
     token: null, me: null, admin: false, tokenBad: false, readAuth: false, skewUnknown: false, lastTrigger: null,
     navKey: null,  // renderNav 가 마지막으로 그린 모형 — 같으면 다시 그리지 않는다
     lang: I18N.DEFAULT_LANG,
+    routing: null,  // M7 PR5 — `/api/routing` 의 마지막 문서(옛 서버 · 못 읽음은 null, 블록이 없다)
     expanded: {}, expandedRecent: {}, showAllRecent: false, showAllQueue: false,
     // 펼친 배치 블록에서 「나머지 N대 보기」를 누른 행(검토 2번) — 펼침처럼 그 브라우저에 남는다.
     // 최근 상세의 「전체 보기」(검토 3번)는 펼친 최근 행처럼 이 페이지에만 산다.
@@ -6059,7 +6291,25 @@
     if (manage) manage.hidden = !(admin && m.kind === "ok" && m.cards.some(function (c) { return !!c.worker; }));   // mutcheck: board-manage-link-for-everyone
     var out = boardHtml(m, { lang: L(), nowMs: now(), narrow: state.boardNarrow, open: state.boardOpen, memo: state.hostVerdicts });
     if (out !== state.boardHtml) { body.innerHTML = out; state.boardHtml = out; }
+    renderExpectedWait(m);
     announceBoard(m);
+  }
+  /** M7 PR5 — 펼친 카드의 빈 자리 `[data-board-expect]` 에 「예상 대기」 한 줄을 넣고 `hidden` 을 푼다. 접힌 카드에는
+   *  자리가 없어 건너뛴다(자리를 새로 만들지 않는다). 줄이 그대로면 손대지 않는다 — 초점이 그 버튼에 있을 수 있다. */
+  function renderExpectedWait(m) {
+    if (!m || m.kind !== "ok") return;
+    var model = expectedWaitModel(state.status, m);
+    var lang = L();
+    var cards = $$("#board [data-board-card]");
+    m.cards.forEach(function (c) {
+      var el = null;
+      cards.forEach(function (x) { if (!el && x.getAttribute("data-board-card") === c.name) el = x; });
+      var slot = el ? $("[data-board-expect]", el) : null;
+      if (!slot) return;
+      var html = expectedWaitHtml(model[c.key], m.queueKnown, lang);
+      if (slot._rcmExpect !== html) { slot.innerHTML = html; slot._rcmExpect = html; }
+      if (slot.hidden) slot.hidden = false;
+    });
   }
   function wireBoard() {
     if (typeof matchMedia !== "function") return;
@@ -6302,7 +6552,9 @@
     // 기다리는 행은 머신별 판정(`placement_detail`, M5n §8.3)이 있을 때만 펼친다. 도는 행의 펼침과
     // 갈래가 다르다 — 단계 · 로그 · 취소는 여기 없고, 접힌 행의 취소 버튼도 그대로 남는다.
     var placeLines = !busy ? placementDetailLines(row, L()) : [];
-    var placeOpen = placeLines.length > 0 && !!state.expanded[row.id];
+    // M7 PR5 — 어디로 갈지(`routing_choice`)가 있는 대기 행은 컴퓨터마다 한 줄도 펼친다
+    var routeLines = !busy ? routingChoiceModel(row, L()).lines : [];
+    var placeOpen = (placeLines.length > 0 || routeLines.length > 0) && !!state.expanded[row.id];
     // 펼친 블록은 집계 + 머신 다섯 + 「나머지 N대 보기」(Codex 가독성 검토 2번) — 접힌 행은 그대로다
     var place = placeOpen ? placementDetailModel(row, L(), !!state.placeAll[row.id]) : null;
     // 전체 진행 막대는 접힘과 무관하게 도는 행에 늘 붙는다 — 접기가 「어디까지 왔나」를 감추면
@@ -6328,7 +6580,7 @@
     } else if (row.state === "cancelling") pill = '<span class="pill cancelling"><span class="g" aria-hidden="true">■</span> ' + esc(stateWord("cancelling", L())) + "</span>";
     else pill = '<span class="pill ' + esc(row.state) + '"><span class="g" aria-hidden="true">' + stateGlyph(row.state) + "</span> " + esc(stateWord(row.state, L())) + "</span>";
     var opened = expanded || placeOpen;
-    var expBtn = busy || placeLines.length ? '<button type="button" class="exp-btn" data-toggle="' + row.id + '" aria-expanded="' + (opened ? "true" : "false") + '" aria-controls="exp-' + row.id + '" aria-label="' + esc(tr(opened ? "row.collapse_job" : "row.expand_job", { id: row.id })) + '" title="' + esc(tr(opened ? "row.collapse" : "row.expand")) + '">' + (opened ? "▾" : "▸") + "</button>" : "";
+    var expBtn = busy || placeLines.length || routeLines.length ? '<button type="button" class="exp-btn" data-toggle="' + row.id + '" aria-expanded="' + (opened ? "true" : "false") + '" aria-controls="exp-' + row.id + '" aria-label="' + esc(tr(opened ? "row.collapse_job" : "row.expand_job", { id: row.id })) + '" title="' + esc(tr(opened ? "row.collapse" : "row.expand")) + '">' + (opened ? "▾" : "▸") + "</button>" : "";
     var chips = "";
     var inputs = row.inputs || {};
     Object.keys(inputs).forEach(function (k) { chips += '<button type="button" class="chip" data-inputs="' + row.id + '" title="' + esc(JSON.stringify(inputs)) + '">' + esc(k + "=" + inputs[k]) + "</button>"; });
@@ -6336,6 +6588,7 @@
     // 지정 잡(`rcm run --machine`)은 어느 머신을 기다리는지 칩으로 — any-capable 은 이유 칸이 말한다
     if (typeof row.target_worker === "string" && row.target_worker) chips += '<span class="chip" data-cut="chip" title="' + esc(placementLabel(row, L())) + '">' + esc(placementLabel(row, L())) + "</span>";
     chips += priorityChip(row, L());
+    chips += trialTagHtml(row, L());   // M7 PR3 — 시운전 잡은 기준 잡 번호를 단다
     var req = row.requester || {};
     var joiners = Array.isArray(row.joiners) ? row.joiners : [];
     var requester = '<span class="rq" data-cut="rq" title="' + esc((req.label || req.name || DASH) + " · " + tr("row.token_of", { name: req.name || "" })) + '">' + esc(truncate(req.label || req.name || DASH, 40)) + "</span>"
@@ -6350,6 +6603,7 @@
     // 이유는 두 줄로 못 박힌다(style.css) — 메모 30개짜리 이유도 행을 늘리지 않게. 전문은 title 로.
     var reasonCell = '<span class="reason' + (r.actionable || busy ? " act" : "") + (r.cls ? " " + r.cls : "")
       + '" data-cut="reason" data-label="' + esc(tr("queue.col_reason")) + '" title="' + esc(r.text) + '">' + (r.cls === "blocked" ? icon("chain") + " " : "") + reasonHtml + "</span>";
+    if (!busy) reasonCell += routingReasonHtml(row, L());   // M7 PR5 — 어디로 갈 것으로 보이나(`routing_choice`)
     // 펼치지 않아도 지금 무엇을 하는지 읽혀야 한다(§4.6-라). 스텝 초는 기준점으로 스스로 센다.
     var nowStep = busy && !expanded ? stepNowHtml(row.progress, live) : "";
     if (nowStep) reasonCell += '<div class="sub step-now">' + nowStep + "</div>";
@@ -6388,6 +6642,8 @@
     else if (placeOpen) {
       var allPlace = !!state.placeAll[row.id];
       h += '<tr class="expanded place" data-job="' + row.id + '"><td colspan="7" class="prog" id="exp-' + row.id + '">'
+        + (routeLines.length ? '<ul class="place-list route-list" data-routing-options>'
+          + routeLines.map(function (t) { return '<li title="' + esc(t) + '">' + esc(t) + "</li>"; }).join("") + "</ul>" : "")
         + (place.summary ? '<div class="place-sum">' + esc(place.summary) + "</div>" : "")
         + '<ul class="place-list">'
         + place.lines.map(function (l) { return '<li class="' + esc(l.cls) + '" title="' + esc(l.text) + '">' + esc(l.text) + "</li>"; }).join("") + "</ul>"
@@ -6678,7 +6934,7 @@
       return r.json().then(function (doc) {
         state.machinesMissing = false;
         state.machines = doc && typeof doc === "object" ? doc : null;
-      });
+      }).then(fetchRouting);
     }).catch(function () {
       /* 못 받으면 마지막 문서를 그대로 둔다 — 다음 요약 변화나 펼침에서 다시 받는다 */
       state.machinesKey = null;
@@ -6687,6 +6943,14 @@
       if (state.machinesAgain) { state.machinesAgain = false; fetchMachines(); return; }
       if (state.status) withFocus(function () { renderHeader(); renderMachines(); });
     });
+  }
+  /** M7 PR5 — `/api/routing`(PR2 · PR4). 404(옛 서버)는 블록이 없다는 뜻이고, 못 받으면 마지막 문서를 그대로 둔다. 던지지 않는다. */
+  function fetchRouting() {
+    return api("/api/routing?days=14").then(function (r) {
+      if (r.status === 404) { state.routing = null; return null; }
+      if (!r.ok) return null;
+      return r.json().then(function (doc) { state.routing = doc && typeof doc === "object" ? doc : null; });
+    }).catch(function () { /* 마지막 문서를 그대로 둔다 — 다음 머신 갱신이나 펼침에서 다시 받는다 */ });
   }
   function machineList() {
     return state.machines && Array.isArray(state.machines.machines) ? state.machines.machines : [];
@@ -6769,8 +7033,15 @@
         + '<td class="mpre">' + esc(r.presets) + "</td>"
         + '<td class="mchk' + (red ? " bad" : "") + '">' + machineCheckHtml(r) + "</td>"
         + (act ? '<td class="mact">' + (r.recheck ? '<button type="button" class="btn recheck" data-recheck="' + esc(r.id) + '">' + esc(tr("machines.recheck")) + "</button>" : "") + "</td>" : "") + "</tr>";
+      // M7 PR5 — 머신 줄 아래: 프리셋마다 시운전 진행과 마지막 차이(없으면 줄이 없다)
+      var trials = machineTrialLines(m, L());
+      if (trials.length) {
+        h += '<tr class="mtrial-row" data-machine-trial="' + esc(r.id) + '"><td class="mtrial" colspan="' + (act ? 6 : 5) + '"><ul class="mtrial-list">'
+          + trials.map(function (t) { return '<li data-trial-preset="' + esc(t.preset) + '"><b class="mono">' + esc(t.preset) + "</b> " + esc(t.text) + "</li>"; }).join("") + "</ul></td></tr>";
+      }
     });
-    body.innerHTML = h + "</tbody></table></div>";
+    // M7 PR5 — 「어디로 보내나」 블록. 옛 서버(`/api/routing` 없음)면 블록이 없다
+    body.innerHTML = h + "</tbody></table></div>" + routingBlockHtml(routingBlockModel(state.routing, L(), { tz: tz() }), L());
   }
   /** 지문 칸 — 프로브마다 `<이름> <값>` 과 태그(있으면 제목에 까닭이나 두 값이 있다). 태그가 없으면 글 그대로다. */
   function fingerprintHtml(r) {
@@ -6937,7 +7208,7 @@
       html += '<div class="rrow' + (l.cls ? " " + esc(l.cls) : "") + (failedish ? " clickable" : "") + (state.hl === job.id ? " hl" : "") + '" data-job="' + job.id + '"' + (failedish ? ' data-rtoggle="' + job.id + '" role="button" tabindex="0" aria-expanded="' + (open ? "true" : "false") + '"' : "") + ">" +
         '<span class="id">#' + job.id + "</span>" +
         '<span class="pill ' + esc(l.cls) + '"><span class="g" aria-hidden="true">' + esc(l.glyph) + "</span> " + esc(l.pill) + "</span>" +
-        '<span class="k">' + keyWithLinkHtml(job.key || DASH, job.link, "kn") + (job._pool ? ' <span class="chip" data-cut="chip" title="' + esc(tr("pool.name", { name: job._pool })) + '">' + esc(tr("pool.name", { name: job._pool })) + "</span>" : "") + holdChipHtml(job.id) + "</span>" +
+        '<span class="k">' + keyWithLinkHtml(job.key || DASH, job.link, "kn") + (job._pool ? ' <span class="chip" data-cut="chip" title="' + esc(tr("pool.name", { name: job._pool })) + '">' + esc(tr("pool.name", { name: job._pool })) + "</span>" : "") + holdChipHtml(job.id) + trialTagHtml(job, L(), true) + "</span>" +
         '<span class="s rq" data-cut="rq" title="' + esc((job.requester || {}).label || DASH) + '">' + esc(truncate((job.requester || {}).label || DASH, 40)) + "</span>" +
         '<span class="d">' + esc(l.duration) + "</span>" +
         '<span class="t">' + esc(l.when) + "</span>" +
