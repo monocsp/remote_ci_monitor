@@ -12391,6 +12391,21 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # `cmd_worker` 가 돌아와도 SIGINT 처리기를 옛 것으로 되돌리지 않는다 — 같은 프로세스의
+        # 다음 시험이 워커의 `_stop` 을 물려받는다
+        name="worker-signal-handlers-not-restored",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "        signal.signal(signal.SIGINT, old_int)"
+            "  # mutcheck: worker-signal-handlers-not-restored\n"
+        ),
+        new="        pass  # mutcheck: worker-signal-handlers-not-restored\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::"
+            "test_worker_restores_sigint_and_sigterm_handlers_when_it_returns",
+        ),
+    ),
+    Mutant(
         # SIGTERM · SIGHUP 처리기가 KeyboardInterrupt 로 바꾸지 않는다 — 창이 수명까지 열린다
         # (P5 G4)
         name="pair-signal-not-cancelled",
