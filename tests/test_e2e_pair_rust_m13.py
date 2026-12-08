@@ -966,3 +966,548 @@ def test_rp88_python_rust_python_on_the_same_worker_toml_register_three_times(bi
         assert hashlib.sha256(toml.read_bytes()).hexdigest() == before
     finally:
         srv.close()
+
+
+# ── 진짜 서버 + `Tap` 위의 짝지은 Rust 워커(RP55 · RP70 ~ RP72 · RP74 ~ RP77 · RP81 · RP82 ·
+#    RP89 · RP189) ─────────────────────────────────────────────────────────────────────────────
+
+
+def _stack(tmp_path: Path, binary: Path, **kw):
+    import pair_golden as pg
+
+    return pg.Stack(tmp_path, "rust", binary, **kw)
+
+
+def _forward(tap, rec: dict) -> tuple[int, bytes]:
+    """이 요청을 진짜 서버에 한 번 보내고 답을 받는다(`Tap` 이 대신 보내는 것과 같다)."""
+    import http.client
+
+    drop = {"host", "content-length", "connection"}
+    headers = {k: v for k, v in rec["headers"].items() if k not in drop}
+    conn = http.client.HTTPConnection("127.0.0.1", tap.target_port, timeout=30)
+    conn.request(rec["method"], rec["path"], body=rec["body"] or None, headers=headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, data
+
+
+def _registers(st) -> list[dict]:
+    return [r for r in st.tap.snapshot() if r["path"] == "/worker/register"]
+
+
+def _reasons(st) -> list[str]:
+    out = []
+    for r in _registers(st):
+        try:
+            out.append(json.loads(r["reply"]).get("reason", ""))
+        except ValueError:
+            out.append("")
+    return out
+
+
+def test_rp70_a_proof_older_than_two_minutes_is_retried_with_a_new_challenge(binary, tmp_path):
+    import pair_golden as pg
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("ok", "echo ok")])
+    try:
+        state = {"done": False}
+
+        def skew(tap, rec):
+            if rec["path"] == "/worker/register" and not state["done"]:
+                state["done"] = True
+                st.srv.clock.advance(121)  # hello 와 등록 사이에 서버 시계가 간다(한 번만)
+            return None
+
+        st.tap.script = skew
+        p = st.worker()
+        pg.wait(lambda: any(r["status"] == 200 for r in _registers(st)), "the second registration")
+        alive = p.poll() is None
+        statuses = [r["status"] for r in _registers(st)]
+        challenges = [json.loads(r["body"])["pair_proof"]["challenge"] for r in _registers(st)]
+        reasons = _reasons(st)
+    finally:
+        st.close()
+    assert alive and statuses[0] != 200 and statuses[-1] == 200, statuses
+    assert "expired" in reasons, reasons
+    assert len(set(challenges)) == len(challenges) >= 2, challenges
+
+
+def test_rp71_a_server_clock_that_goes_back_ten_seconds_does_not_end_the_worker(binary, tmp_path):
+    from datetime import timedelta
+
+    import pair_golden as pg
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("ok", "echo ok")])
+    try:
+        state = {"done": False}
+
+        def back(tap, rec):
+            if rec["path"] == "/worker/register" and not state["done"]:
+                state["done"] = True
+                st.srv.clock.now -= timedelta(seconds=10)
+            return None
+
+        st.tap.script = back
+        p = st.worker()
+        pg.wait(lambda: any(r["status"] == 200 for r in _registers(st)), "a registration")
+        alive = p.poll() is None
+        challenges = [json.loads(r["body"])["pair_proof"]["challenge"] for r in _registers(st)]
+    finally:
+        st.close()
+    assert alive
+    assert len(set(challenges)) == len(challenges), (
+        "a retried registration carried an old challenge"
+    )
+
+
+def test_rp72_a_replayed_registration_answer_reused_does_not_end_the_worker(binary, tmp_path):
+    import pair_golden as pg
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("ok", "echo ok")])
+    try:
+        state = {"done": False}
+
+        def twice(tap, rec):
+            if rec["path"] == "/worker/register" and not state["done"]:
+                state["done"] = True
+                _forward(tap, rec)
+                status, data = _forward(tap, rec)  # 둘째 답(`reused`)을 워커에 준다
+                return status, json.loads(data)
+            return None
+
+        st.tap.script = twice
+        p = st.worker()
+        pg.wait(
+            lambda: any(r["status"] == 200 for r in _registers(st)[1:]), "the next registration"
+        )
+        alive = p.poll() is None
+        reasons = _reasons(st)
+    finally:
+        st.close()
+    assert alive
+    assert reasons[0] == "reused", reasons
+
+
+@pytest.mark.slow
+def test_rp74_rp75_after_a_15_second_cut_the_first_request_is_a_hello_and_the_job_closes(
+    binary, tmp_path
+):
+    import pair_golden as pg
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("short", "sleep 4")])
+    try:
+        p = st.worker()
+        st.settle()
+        jid = st.srv.queued_job(preset="short")
+        pg.wait(lambda: job_state(st.srv, jid) == "running", "the job to run")
+        st.tap.cut = True
+        cut_at = time.monotonic()
+        pg.wait(lambda: time.monotonic() - cut_at >= 15 and st.tap.cut_hits >= 3, "15 seconds cut")
+        mark = len(st.tap.arrivals)
+        st.tap.cut = False
+        pg.wait(lambda: job_state(st.srv, jid) == "succeeded", "the job to close", 60)
+        first = next(a for a in st.tap.arrivals[mark:])
+        alive = p.poll() is None
+    finally:
+        st.close()
+    assert first[:2] == ("POST", "/pair/hello"), first  # RP74
+    assert alive
+
+
+@pytest.mark.slow
+def test_rp76_an_irreversible_job_stops_by_itself_before_the_server_closes_it(binary, tmp_path):
+    import pair_golden as pg
+    from test_e2e_worker import is_dead
+    from test_server import sh
+
+    pidfile = tmp_path / "ship.pid"
+    st = _stack(
+        tmp_path,
+        binary,
+        presets=[sh("ship", f"echo $$ > {pidfile}; exec sleep 300", irreversible=True)],
+        worker_timeout_seconds=10,
+        disconnect_grace_seconds=45,
+    )
+    try:
+        st.worker()
+        st.settle()
+        jid = st.srv.queued_job(preset="ship")
+        pg.wait(lambda: pidfile.exists() and pidfile.read_text().strip(), "the job pid")
+        pid = int(pidfile.read_text())
+        st.tap.cut = True
+        pg.wait(lambda: is_dead(pid), "the irreversible job to stop by itself", 60)
+        server_state = job_state(st.srv, jid)
+    finally:
+        st.close()
+    assert server_state == "running"  # 서버는 아직 닫지 않았다 — 먼저 사라진 것은 프로세스 그룹이다
+
+
+@pytest.mark.slow
+def test_rp77_after_the_server_forgets_the_pairing_every_token_request_follows_a_hello(
+    binary, tmp_path
+):
+    import pair_golden as pg
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("ok", "echo ok")])
+    try:
+        p = st.worker()
+        st.settle()
+        # 이 짝짓기 전의 DB — 토큰 행이 없다. `pair.key` 는 그대로라 hello 는 계속 맞다
+        conn = st.srv.store._conn()
+        conn.execute("DELETE FROM tokens WHERE name=?", (st.out["name"],))
+        conn.commit()
+        mark = len(st.tap.arrivals)
+        pg.wait(
+            lambda: sum(1 for a in st.tap.arrivals[mark:] if a[2]) >= 3, "three token requests", 90
+        )
+        alive = p.poll() is None
+        arrivals = list(st.tap.arrivals[mark:])
+    finally:
+        st.close()
+    assert alive
+    for i, a in enumerate(arrivals):
+        if a[2] and i > 0:
+            assert arrivals[i - 1][1] == "/pair/hello", arrivals[max(0, i - 3) : i + 1]
+
+
+def _toml_and_env(st, data: str = "wd"):
+    cfg = st.toml(data)
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(st.tmp),
+        "XDG_CONFIG_HOME": str(st.tmp / "xdg"),
+        "RCM_WORKER_IMPLEMENTATION": "rust",
+        "RCM_WORKER_RUST_BINARY": str(st.binary),
+    }
+    return cfg, env
+
+
+@pytest.mark.slow
+def test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stopped(
+    binary, tmp_path
+):
+    import re
+
+    import pair_golden as pg
+    from remote_ci_monitor.core import pairing as cp
+    from test_server import sh
+
+    st = _stack(tmp_path, binary, presets=[sh("hold", "sleep 30")])
+    try:
+        p = st.worker()
+        st.settle()
+        jid = st.srv.queued_job(preset="hold")
+        pg.wait(lambda: job_state(st.srv, jid) == "running", "the job to run")
+        st.srv.store.revoke_token(st.out["name"], st.srv.clock())
+        pair_id, _ = cp.parse_pair_secret(st.out["pair_secret"])
+
+        def terminal():
+            status, doc = read_pair_state(tmp_path / "wd", pair_id)
+            return status == "ok" and doc.get("last_terminal")
+
+        pg.wait(terminal, "last_terminal in the state file", 60)  # 끝날 때가 아니라 받은 순간
+        p.kill()
+        p.communicate(timeout=10)
+        cfg, env = _toml_and_env(st)
+        rcm = Path(sys.executable).parent / "rcm"
+        done = subprocess.run(
+            [str(rcm), "worker", "--check", "--config", str(cfg), "--data", str(tmp_path / "wd")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        st.close()
+    m = re.search(r"^(ok |FAIL|warn)  worker state\s+(.*)$", done.stdout, re.M)
+    assert m, done.stdout
+    assert m.group(1).strip() == "FAIL" and m.group(2).startswith("the worker stopped at"), m.group(
+        0
+    )
+
+
+# ── 죽은 세션의 큐(RP81 · RP82 · RP89) ──────────────────────────────────────────────────────────
+
+
+def _leave_a_dead_queue(st, first_impl: str):
+    """첫 워커가 끝난 잡의 보고를 디스크에만 남기고 SIGKILL 당한다. (jid, 큐 파일)."""
+    import pair_golden as pg
+
+    go = st.tmp / "go"
+    first = st.worker("wd", impl=first_impl)
+    st.settle()
+    jid = st.srv.queued_job(preset="gate")
+    pg.wait(lambda: job_state(st.srv, jid) == "running", "the job to run")
+    data = st.tmp / "wd"
+
+    def queue():
+        return next(iter(data.glob(f"worker-sessions/*/jobs/{jid}/outbox.json")), None)
+
+    def acked() -> bool:
+        try:
+            return json.loads(queue().read_text()).get("acked") == len(b"before\n")
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    pg.wait(acked, "the first output line acknowledged")
+    st.tap.cut = True  # 끝난 보고가 서버에 닿지 않는다
+    go.touch()
+
+    def queued() -> bool:
+        try:
+            return isinstance(json.loads(queue().read_text()).get("finish"), dict)
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    pg.wait(queued, "the finish in outbox.json")
+    first.kill()
+    first.communicate(timeout=10)
+    st.tap.cut = False
+    return jid, queue()
+
+
+def gate_preset(tmp_path: Path) -> dict:
+    """잡 하나 — `go` 파일이 생길 때까지 돌다가 종료 5 로 끝난다."""
+    from test_server import sh
+
+    go = tmp_path / "go"
+    return sh("gate", f'echo before; while [ ! -e "{go}" ]; do sleep 0.2; done; exit 5')
+
+
+def test_rp89_a_python_workers_left_report_is_closed_by_the_rust_worker(binary, tmp_path):
+    import pair_golden as pg
+
+    st = _stack(tmp_path, binary, presets=[gate_preset(tmp_path)])
+    try:
+        jid, _queue = _leave_a_dead_queue(st, "python")
+        st.worker("wd", impl="rust")
+        pg.wait(lambda: job_state(st.srv, jid) == "failed", "the job to close", 60)
+        job = st.srv.store.get_job(jid)
+    finally:
+        st.close()
+    assert job.exit_code == 5  # 앞 워커가 남긴 결과다
+
+
+@pytest.mark.slow
+def test_rp81_a_forged_fence_while_sending_a_dead_queue_keeps_the_queue_until_the_server_is_real(
+    binary, tmp_path
+):
+    import pair_golden as pg
+
+    st = _stack(tmp_path, binary, presets=[gate_preset(tmp_path)])
+    try:
+        jid, queue = _leave_a_dead_queue(st, "rust")
+        state = {"n": 0}
+
+        def forge(tap, rec):
+            if rec["path"] == f"/worker/jobs/{jid}/finish" and state["n"] < 2:
+                state["n"] += 1
+                return 409, {"error": "fenced", "code": "session_fenced"}
+            return None
+
+        st.tap.script = forge
+        p = st.worker("wd", impl="rust")
+        pg.wait(lambda: state["n"] >= 2, "two forged fences", 60)
+        kept = queue.exists()
+        alive = p.poll() is None
+        pg.wait(lambda: job_state(st.srv, jid) == "failed", "the job to close", 90)
+        job = st.srv.store.get_job(jid)
+    finally:
+        st.close()
+    assert kept and alive
+    assert job.exit_code == 5
+
+
+@pytest.mark.slow
+def test_rp82_a_proved_401_while_sending_a_dead_queue_ends_without_registering_or_touching_it(
+    binary, tmp_path
+):
+    import pair_golden as pg
+
+    st = _stack(tmp_path, binary, presets=[gate_preset(tmp_path)])
+    try:
+        jid, queue = _leave_a_dead_queue(st, "rust")
+        before = queue.read_bytes()
+        cfg = st.toml("wd")
+        state = {"swapped": False, "at": None}
+
+        def proved_401(tap, rec):
+            path = rec["path"].split("?")[0]
+            if path == "/pair/hello" and not state["swapped"]:
+                state["swapped"] = True  # 다시 짝지은 컴퓨터 — 설정의 토큰이 다른 값이 된다
+                cfg.write_text(
+                    cfg.read_text().replace(st.out["token"], "other-" + os.urandom(8).hex())
+                )
+                return None
+            if path == f"/worker/jobs/{jid}/finish":
+                state["at"] = len(tap.snapshot())
+                return st.proved(rec, 401, "token_rejected")
+            return None
+
+        st.tap.script = proved_401
+        p = st.worker("wd", impl="rust")
+        pg.wait(lambda: p.poll() is not None, "the worker to end", 90)
+        code = p.returncode
+        after_records = st.tap.snapshot()[state["at"] :] if state["at"] is not None else None
+        after = queue.read_bytes()
+    finally:
+        st.close()
+    assert state["at"] is not None, "the dead queue was never sent"
+    assert code == 0
+    assert [r for r in after_records if r["path"] == "/worker/register"] == []
+    assert after == before
+
+
+# ── 앞단이 받는 중에 멈춤 신호(RP189) ───────────────────────────────────────────────────────────
+
+
+class Dribble:
+    """바이너리 본문을 한 바이트씩 흘리는 서버 — hello · spec · health 는 진짜처럼 답한다.
+    `released` 가 켜지면 흘리기를 멈춘다. `seen` 은 (method, path)."""
+
+    def __init__(self, coord) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from remote_ci_monitor import __version__, worker_binaries
+        from test_pairing_client import Seen
+
+        self.seen: list[tuple[str, str]] = []
+        self.released = threading.Event()
+        me = self
+        hello = coord.hello_route()
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a) -> None:
+                pass
+
+            def _send(self, status: int, doc: dict) -> None:
+                raw = json.dumps(doc).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _any(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else b""
+                path = self.path.split("?")[0]
+                me.seen.append((self.command, path))
+                if path == "/pair/hello":
+                    status, headers, raw = hello(
+                        None, Seen(self.command, self.path, self.headers, body)
+                    )
+                    self.send_response(status)
+                    for k, v in headers.items():
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                elif path == "/worker/spec":
+                    self._send(200, {"worker_protocol": 2})
+                elif path == "/api/health":
+                    self._send(200, {"ok": True, "version": __version__})
+                elif path.startswith(worker_binaries.ROUTE):
+                    self.send_response(200)
+                    self.send_header(worker_binaries.VERSION_HEADER, __version__)
+                    self.send_header(worker_binaries.SHA_HEADER, "0" * 64)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", "100000")
+                    self.end_headers()
+                    for _ in range(300):
+                        if me.released.is_set():
+                            return
+                        try:
+                            self.wfile.write(b"x")
+                            self.wfile.flush()
+                        except OSError:
+                            return
+                        time.sleep(0.1)
+                else:
+                    self._send(404, {"error": "not found"})
+
+            do_GET = do_POST = do_PUT = do_DELETE = _any
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.released.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def test_rp189_a_stop_signal_during_the_binary_download_ends_the_front_end_within_5_seconds(
+    tmp_path,
+):
+    import signal as _signal
+
+    from remote_ci_monitor import worker_binaries
+
+    coord = Coordinator()
+    srv = Dribble(coord)
+    try:
+        target = "aarch64-apple-darwin"
+        cfg = tmp_path / "worker.toml"
+        cfg.write_text(
+            'implementation = "rust"\n'
+            f'server = "{srv.url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+            f'data_dir = "{tmp_path / "wd"}"\n'
+        )
+        cfg.chmod(0o600)
+        boot = tmp_path / "boot.py"
+        # 이 시험이 읽는 사본의 `src` 를 앞세운다 — `-I` 는 PYTHONPATH 를 무시하고, 편집 설치는
+        # 원본을 가리켜서 변이를 넣은 사본을 자식이 못 본다
+        src = Path(worker_binaries.__file__).resolve().parents[1]
+        boot.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(src)!r})\n"
+            "from remote_ci_monitor import worker_binaries\n"
+            f"worker_binaries.host_target = lambda: {target!r}\n"
+            "from remote_ci_monitor import cli\n"
+            f"sys.exit(cli.main(['worker', '--config', {str(cfg)!r}]))\n"
+        )
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(tmp_path),
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        }
+        proc = subprocess.Popen(
+            [sys.executable, "-I", str(boot)],
+            env=env,
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            wait_until(
+                lambda: any(p.startswith(worker_binaries.ROUTE) for _m, p in srv.seen),
+                "the binary request",
+            )
+            time.sleep(0.5)  # 본문이 멈춘 채 받는 중이다
+            assert proc.poll() is None, "the front end ended before the signal"
+            sent = time.monotonic()
+            proc.send_signal(_signal.SIGTERM)
+            proc.wait(timeout=5)
+            took = time.monotonic() - sent
+        finally:
+            srv.released.set()
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=10)
+        assert took < 5
+        assert [1 for m, p in srv.seen if p == "/worker/register"] == []
+    finally:
+        srv.close()

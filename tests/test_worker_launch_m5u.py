@@ -220,8 +220,8 @@ def test_rw32_b_python_auto_still_gets_the_a1_line(monkeypatch, tmp_path, flow, 
 def test_rw32_a_a_field_rust_does_not_know_is_refused(
     monkeypatch, tmp_path, flow, listener, python_worker, check
 ):
-    # RW32 (a) — M13 PR2: `pair_secret` 은 더 이유가 못 된다(넘기기 키다). 그래도 `https://` 는 거절이고
-    # 그 줄은 서버만 말한다 — 비밀은 어디에도 찍히지 않는다
+    # RW32 (a) — M13 PR2: `pair_secret` 은 더 이유가 못 된다(넘기기 키다). 그래도 `https://` 는
+    # 거절이고 그 줄은 서버만 말한다 — 비밀은 어디에도 찍히지 않는다
     monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-rw32")
     cfg = write_toml(
         tmp_path,
@@ -232,7 +232,7 @@ def test_rw32_a_a_field_rust_does_not_know_is_refused(
     code = run_main(monkeypatch, argv, fake)
     err = capsys_text(monkeypatch)
     assert code == 2
-    assert f"rcm: server = " in err and REFUSED_LINE in err
+    assert "rcm: server = " in err and REFUSED_LINE in err
     assert "pair_secret" not in err
     assert PAIR not in err
     assert fake.calls == []
