@@ -126,11 +126,12 @@ class Host:
                 return code, out
         prog = cmd[0]
         try:
-            if prog == ci.MKTEMP_BIN:  # root 만의 임시 폴더 — 이름은 시험이 정한다
-                folder = self.tmp / "roottmp" / f"d{len(self.cmds)}"
-                folder.mkdir(parents=True)
-                return 0, str(folder)
-            elif prog == ci.TEE_BIN:  # 표준 입력의 바이트를 쓴다
+            if prog == ci.MKTEMP_BIN:  # root 만의 임시 폴더 — 실제 자리는 tmp 아래
+                name = f"{ci.ROOT_TMP_PREFIX}d{len(self.cmds)}"
+                self._root(name).mkdir(parents=True)
+                return 0, name
+            cmd = tuple(str(self._root(w)) if w.startswith(ci.ROOT_TMP_PREFIX) else w for w in cmd)
+            if prog == ci.TEE_BIN:  # 표준 입력의 바이트를 쓴다
                 Path(cmd[1]).write_bytes(self._input or b"")
             elif prog == ci.CMP_BIN:
                 same = Path(cmd[1]).read_bytes() == Path(cmd[2]).read_bytes()
@@ -157,6 +158,10 @@ class Host:
         except OSError as e:
             return 1, str(e)
         return 0, ""
+
+    def _root(self, word: str) -> Path:
+        """`/var/tmp/rcm-admin.…` 는 진짜 /var/tmp 에 닿지 않게 tmp 아래로 옮긴다."""
+        return self.tmp / "roottmp" / word[len(ci.ROOT_TMP_PREFIX) :]
 
     def _user(self, sp: Any, argv: tuple[str, ...], on_line: Any) -> tuple[int, str]:
         self.users.append(argv)

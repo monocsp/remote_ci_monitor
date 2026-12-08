@@ -30944,7 +30944,7 @@ MUTANTS = (
         # 틀린 쓰기를 되돌려 놓지 않는다 — restore 쓰기의 원래 파일이 돌아오지 않는다
         name="admin-write-restore-mismatch-kept",
         path="src/remote_ci_monitor/install.py",
-        old="        self._undo_in_write(a, mode)\n        return True\n",
+        old="        if self._undo_in_write(a, mode):\n            return True\n        self._note_kept(a.path)\n        return False\n",  # noqa: E501
         new="        return True\n",
         tests=("tests/test_install_sshd_m10.py",),
     ),
@@ -30962,6 +30962,54 @@ MUTANTS = (
         path="src/remote_ci_monitor/install.py",
         old="        differs = same == 1\n",
         new="        differs = True\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 되돌림이 실패해도 원래 파일을 되돌렸다고 말한다
+        name="admin-write-ignores-the-undo-result",
+        path="src/remote_ci_monitor/install.py",
+        old="        if self._undo_in_write(a, mode):\n            return True\n        self._note_kept(a.path)\n        return False\n",  # noqa: E501
+        new="        self._undo_in_write(a, mode)\n        return True\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # mktemp 가 돌려준 이름의 모양을 안 본다 — 엉뚱한 폴더에 쓰고 지운다
+        name="admin-write-trusts-the-mktemp-name",
+        path="src/remote_ci_monitor/install.py",
+        old="if code != 0 or not ci.root_tmp_name_ok(folder):",
+        new="if code != 0:",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 틀린 이름의 임시 폴더를 지우지 않고 둔다
+        name="admin-write-leaves-an-odd-temp-folder",
+        path="src/remote_ci_monitor/install.py",
+        old="            if code == 0 and ci.root_tmp_name_removable(folder):\n",
+        new="            if False:\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # root 임시 폴더를 모두가 쓰는 /tmp 에 만든다
+        name="admin-write-root-folder-in-tmp",
+        path="src/remote_ci_monitor/core/install.py",
+        old='ROOT_TMP_TEMPLATE = "/var/tmp/rcm-admin.XXXXXXXX"\n',
+        new='ROOT_TMP_TEMPLATE = "/tmp/rcm-admin.XXXXXXXX"\n',
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # mktemp 에 -d 를 안 준다 — 폴더가 아닌 파일이 생긴다
+        name="admin-write-mktemp-makes-a-file",
+        path="src/remote_ci_monitor/install.py",
+        old='(ci.MKTEMP_BIN, "-d", ci.ROOT_TMP_TEMPLATE)',
+        new="(ci.MKTEMP_BIN, ci.ROOT_TMP_TEMPLATE)",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 이름이 풀리지 않으면 단계를 말없이 건너뛴다
+        name="sshd-provider-skips-an-unresolved-name",
+        path="src/remote_ci_monitor/core/install.py",
+        old="        addr = name  # 풀리지 않아도",
+        new="        return []  # 풀리지 않아도",
         tests=("tests/test_install_sshd_m10.py",),
     ),
     Mutant(
