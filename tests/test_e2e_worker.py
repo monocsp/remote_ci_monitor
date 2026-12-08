@@ -43,6 +43,7 @@ from typing import Any
 import pytest
 
 from gitrepo import HELLO, build_remote
+from home_isolation import XDG_SUBDIRS, points_outside
 from remote_ci_monitor.core.model import Progress
 from remote_ci_monitor.core.progress import progress_from_markers
 from remote_ci_monitor.core.status import parse_iso
@@ -193,16 +194,11 @@ def last_json(out: str) -> dict[str, Any]:
 
 def clean_env(home: Path) -> dict[str, str]:
     """개발자의 rcm 설정·HOME(git 설정 포함)이 끼어들지 않는 프로세스 환경."""
-    drop = (
-        "RCM_SERVER",
-        "RCM_TOKEN",
-        "RCM_CONFIG",
-        "RCM_WORKER_TOKEN",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",  # cancel token 상태 파일(M5j G5)도 이 HOME 아래로
-    )
+    drop = ("RCM_SERVER", "RCM_TOKEN", "RCM_CONFIG", "RCM_WORKER_TOKEN")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(
+        # XDG 네 폴더 모두 이 HOME 아래로 — cancel token 상태 파일(M5j G5) · 데이터 · 캐시 포함
+        {var: str(home / sub) for var, sub in XDG_SUBDIRS},
         PYTHONPATH=str(ROOT / "src"),
         PYTHONUNBUFFERED="1",
         HOME=str(home),
@@ -210,6 +206,13 @@ def clean_env(home: Path) -> dict[str, str]:
         GIT_TERMINAL_PROMPT="0",
     )
     return env
+
+
+def test_clean_env_keeps_home_and_xdg_under_the_given_home(tmp_path, monkeypatch):
+    # 셸에 XDG 가 있어도 자식 rcm 은 진짜 ~/.config · ~/.local/share · 상태 폴더를 보지 않는다
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(var, "/nonexistent-real-xdg/" + var)
+    assert points_outside(clean_env(tmp_path / "home"), tmp_path) == []
 
 
 def wait_until(pred: Callable[[], Any], timeout: float, what: str) -> None:

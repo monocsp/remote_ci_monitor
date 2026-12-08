@@ -6,7 +6,6 @@ PLAN M0 완료 기준: `rcm run gate` 가 실제 스크립트를 돌리고 0/1/2
 """
 
 import json
-import os
 import signal
 import socket
 import subprocess
@@ -15,6 +14,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from home_isolation import isolated_home_env
 
 RCM = [sys.executable, "-m", "remote_ci_monitor.cli"]
 
@@ -72,22 +73,6 @@ def rcm(*args: str, env: dict, cwd: Path | None = None, timeout: float = 60):
     return subprocess.run(
         [*RCM, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout
     )
-
-
-def isolated_home_env(tmp_path: Path) -> dict:
-    """진짜 홈 · 설정 · 데이터 · 캐시 · 상태 폴더 대신 이 시험의 tmp_path 만 가리키는 환경."""
-    home = tmp_path / "home"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("RCM_")}
-    env["HOME"] = str(home)
-    for var, sub in (
-        ("XDG_CONFIG_HOME", ".config"),
-        ("XDG_DATA_HOME", ".local/share"),
-        ("XDG_CACHE_HOME", ".cache"),
-        ("XDG_STATE_HOME", "state"),
-    ):
-        env[var] = str(home / sub)
-    home.mkdir(parents=True, exist_ok=True)
-    return env
 
 
 class ServerProc:
