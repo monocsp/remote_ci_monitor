@@ -663,6 +663,8 @@ struct PairInner {
     terminal: Option<String>,
     /// 상태 파일에 마지막으로 적은 `reason`(hello 의 경고를 지울지 정한다)
     reason: Option<String>,
+    /// 마지막으로 증명하지 못한 옮김의 주소와 그때 — 같은 주소는 경고 창 안에서 다시 묻지 않는다
+    unproved_move: Option<(String, f64)>,
 }
 
 /// 짝지은 워커의 판정 · 상태. 워커 하나에 하나이고 Python `RemoteWorker` 의 `_pair_*` 에 맞는다
@@ -695,10 +697,19 @@ impl Pair {
 
     /// 옮겨 가라는 알림의 주소가 같은 신원을 증명하나(M9 결정 310). 아니면 경고 한 줄이고 거짓이다
     pub fn proves_move(&self, to: &str) -> bool {
-        if self.gate.hello_at(to).verdict == HelloVerdict::Ok {
+        let shown = pairing::redact_userinfo(to);
+        let now = self.gate.now();
+        {
+            let g = lock(&self.inner);
+            // 증명하지 못하는 주소가 heartbeat 마다 10초짜리 hello 를 물지 않게 한다(리뷰 5 LOW 3)
+            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown && now - when < WARN_REPEAT_SECONDS) { // mutcheck: rs-unproved-move-rechecked-every-time
+                return false;
+            }
+        }
+        if self.gate.hello_at(to).verdict == HelloVerdict::Ok { // mutcheck: rs-proves-move-never
             return true;
         }
-        let shown = pairing::redact_userinfo(to);
+        lock(&self.inner).unproved_move = Some((shown.clone(), now));
         self.warn(("moved".to_string(), shown.clone()), &format!("{shown} was announced as the new coordinator but does not prove its identity — not following it"));
         false
     }

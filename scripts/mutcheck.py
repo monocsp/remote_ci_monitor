@@ -29912,12 +29912,13 @@ MUTANTS = (
         name="m13-front-keeps-the-old-gate-after-a-move",
         path="src/remote_ci_monitor/worker_launch.py",
         old=(
-            "                for_follow = new  "
+            "                worker._move_to(m.to)  "
             "# mutcheck: m13-front-keeps-the-old-gate-after-a-move\n"
         ),
-        new="                for_follow = old\n",
+        new="                pass\n",
         tests=(
             "tests/test_launch_paired_m13.py::test_rp191_c_a_proved_move_is_followed_the_gate_moves_and_the_exec_runs_once",
+            "tests/test_launch_paired_m13.py::test_rp191_f_after_a_proved_move_and_a_404_the_python_worker_talks_to_the_new_server",
         ),
     ),
     Mutant(
@@ -29954,6 +29955,31 @@ MUTANTS = (
         tests=(
             "pair_state::tests::rp43_b_a_second_close_after_a_failed_exec_keeps_the_first_exited",
         ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 증명한 주소로의 옮김도 따르지 않는다 — 짝지은 rcmw 가 옮김을 영영 못 따른다
+        name="rs-proves-move-never",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "        if self.gate.hello_at(to).verdict == HelloVerdict::Ok {"
+            " // mutcheck: rs-proves-move-never\n"
+        ),
+        new="        if false {\n",
+        tests=("worker::tests::rp104_b_a_paired_worker_follows_a_moved_notice_that_proves_itself",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 증명하지 못한 주소를 알림마다 다시 묻는다 — heartbeat 가 10초씩 막힐 수 있다
+        name="rs-unproved-move-rechecked-every-time",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown &&"
+            " now - when < WARN_REPEAT_SECONDS) {"
+            " // mutcheck: rs-unproved-move-rechecked-every-time\n"
+        ),
+        new="            if false {\n",
+        tests=("worker::tests::rp104_c_an_address_that_did_not_prove_itself_is_not_asked_again",),
         runner="cargo",
     ),
 )
