@@ -121,6 +121,18 @@ pub fn lock_path(data: &Path) -> PathBuf {
     data.join(LOCK_NAME)
 }
 
+/// 박동 간격(초)
+pub const BEAT_SECONDS: f64 = 5.0;
+
+/// 알리미 잠금 — `left.lock` 에 `flock` 을 건다. 잡았으면 그 파일(놓으면 풀린다. exec 에서도 풀린다),
+/// 다른 쪽이 쥐었거나 열지 못하면 None. 잠금이 없어도 박동은 한다
+pub fn notifier_lock(data: &Path) -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path(data)).ok()?;
+    // SAFETY: 열린 fd 에 flock(2) 만 부른다
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+}
+
 /// 박동 — `left.lock` 을 만들고 mtime 을 지금으로 고친다(알리미의 `beat` 와 같다).
 pub fn beat(data: &Path) -> std::io::Result<()> {
     let file = fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(lock_path(data))?;

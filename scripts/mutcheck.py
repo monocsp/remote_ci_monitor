@@ -30148,6 +30148,101 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 도우미가 시작 줄보다 부모 보기를 먼저 띄운다 — 그 스레드가 시작 메시지를 삼킨다
+        name="m13-helper-watch-eats-the-start",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="    start = _read_start(inp)\n    if watch:\n        start_parent_watch()\n",
+        new="    if watch:\n        start_parent_watch()\n    start = _read_start(inp)\n",
+        tests=(
+            "tests/test_worker_helper_m13.py::test_pr4_the_start_line_is_read_before_the_parent_watch_can_eat_it",
+        ),
+    ),
+    Mutant(
+        # 도우미 `ssh` 가 시작 메시지의 마지막 연락을 보지 않고 지금 연락한 것으로 친다(RP137)
+        name="m13-ssh-helper-ignores-last-ok",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="        contact=lambda: heard,\n",
+        new="        contact=lambda: datetime.now(UTC),\n",
+        tests=("tests/test_rust_ssh_m13.py::test_rp137_an_old_last_contact_keeps_the_bytes",),
+    ),
+    Mutant(
+        # 끊는 중에도 토큰 요청이 나간다
+        name="rs-leave-keeps-sending-the-token",
+        path="rust/rcmw/src/client.rs",
+        old="        if self.token_closed() { // mutcheck: rs-leave-keeps-sending-the-token\n",
+        new="        if false {\n",
+        tests=(
+            "tests/test_rust_leave_m13.py::test_rp129_a_left_marker_blocks_the_token_and_cleans_up_when_the_job_ends",
+        ),
+    ),
+    Mutant(
+        # `leaving` 을 봐도 멈추지 않는다 — 도는 잡이 신호를 받지 않는다
+        name="rs-leaving-keeps-claiming",
+        path="rust/rcmw/src/worker.rs",
+        old="            self.stopping.set(); // mutcheck: rs-leaving-keeps-claiming\n",
+        new="",
+        tests=(
+            "tests/test_rust_leave_m13.py::test_rp114_rp115_a_leaving_marker_stops_the_claims_and_terms_the_running_job",
+        ),
+    ),
+    Mutant(
+        # 다른 토큰의 표식도 따른다
+        name="rs-leave-marker-of-another-token",
+        path="rust/rcmw/src/worker.rs",
+        old="        let Some(m) = crate::marker::for_token(self.data(), &sha) else { return }; // mutcheck: rs-leave-marker-of-another-token\n",  # noqa: E501
+        new="        let _ = &sha;\n        let Some(m) = crate::marker::read(self.data()) else { return };\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_leave_m13.py::test_rp207_a_marker_of_another_token_changes_nothing",
+        ),
+    ),
+    Mutant(
+        # 박동이 한 번으로 끝난다
+        name="rs-leave-beat-only-once",
+        path="rust/rcmw/src/worker.rs",
+        old="                if me.leave_halt.wait(crate::marker::BEAT_SECONDS) { // mutcheck: rs-leave-beat-only-once\n",  # noqa: E501
+        new="                if true {\n",
+        tests=(
+            "tests/test_rust_leave_m13.py::test_rp116_a_job_that_ignores_sigterm_does_not_stop_the_beat",
+        ),
+    ),
+    Mutant(
+        # 잡이 사라져도 알리미로 넘어가지 않는다
+        name="rs-leaving-never-hands-over",
+        path="rust/rcmw/src/worker.rs",
+        old="        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve); // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
+        new='        let err = std::io::Error::other("skipped");\n',
+        tests=(
+            "tests/test_rust_leave_m13.py::test_rp117_the_same_process_becomes_the_python_notifier_once_the_job_is_gone",
+        ),
+    ),
+    Mutant(
+        # 도우미 `ssh` 를 heartbeat 마다 띄운다
+        name="rs-ssh-asked-every-heartbeat",
+        path="rust/rcmw/src/worker.rs",
+        old="        if next.is_some_and(|t| now < t) { // mutcheck: rs-ssh-asked-every-heartbeat\n",  # noqa: E501
+        new="        if false {\n",
+        tests=("worker::tests::rp132_the_ssh",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 등록 전 · `--once` 에도 도우미 `ssh` 를 띄운다
+        name="rs-once-starts-the-ssh-helper",
+        path="rust/rcmw/src/worker.rs",
+        old="        if !registered || self.h.once || self.finishing() { // mutcheck: rs-once-starts-the-ssh-helper\n",  # noqa: E501
+        new="        if false {\n",
+        tests=("worker::tests::rp132_b",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `last_ok` 를 적지 않는다 — 기한을 늘릴 근거가 없다
+        name="rs-ssh-last-ok-never-set",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests\n",  # noqa: E501
+        new="",
+        tests=("worker::tests::rp209_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 시계가 거꾸로 간 server-moved.json 이 사슬을 붙잡는다
         name="m13-moved-chain-future-stamp",
         path="src/remote_ci_monitor/client.py",
