@@ -2461,6 +2461,10 @@ def _service_log(env: Env, label: str | None) -> Path | None:
     return core_setup.log_dir(manager, env.home) / core_setup.log_file_name(label)
 
 
+def _answers(env: Env, config: Path, want: str) -> bool:
+    return env.served_version(config) == want
+
+
 def _wait_healthy(
     env: Env,
     config: Path,
@@ -2473,9 +2477,7 @@ def _wait_healthy(
     「됐다」 가 아니다(IN66)."""
     want = version or env.version
     start = env.clock()
-    while (
-        env.served_version(config) != want
-    ):  # mutcheck: m8-install-coordinator-done-without-health
+    while not _answers(env, config, want):  # mutcheck: m8-install-coordinator-done-without-health
         if env.clock() - start >= ci.READY_SECONDS:
             if say:
                 try:

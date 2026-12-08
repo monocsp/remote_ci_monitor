@@ -415,13 +415,15 @@ def test_in59_a_build_that_is_not_marked_complete_is_checked_before_the_pause(up
     assert up.current() == OLD
 
 
-def test_in124_a_coordinator_that_runs_from_a_checkout_is_not_upgraded(up):
+@pytest.mark.parametrize("venv_inside", [False, True])
+def test_in124_a_coordinator_that_runs_from_a_checkout_is_not_upgraded(up, venv_inside):
     # IN124 — 표지는 코디네이터인데 서비스가 editable 체크아웃을 가리킨다: 종료 2, 아무것도 안 한다
+    venv = up.root / "versions" / OLD / "venv" if venv_inside else up.home / "checkout" / ".venv"
     editable = core.RcmService(
         SERVER_LABEL,
         up.home / "Library" / "LaunchAgents" / f"{SERVER_LABEL}.plist",
         names=(SERVER_LABEL,),
-        venv=up.home / "checkout" / ".venv",
+        venv=venv,
         checkout=up.home / "checkout",
     )
     up.env.scan = lambda: [editable]
@@ -719,6 +721,21 @@ def test_a_ctrl_c_while_waiting_gives_the_queue_back_and_removes_the_traces(up):
     assert s.requests == {"pause": 1, "resume": 1} and s.paused_by is None
     assert not up.journal_path.exists() and all(r["revoked"] for r in s.tokens.values())
     assert up.current() == OLD and "stop" not in s.events
+
+
+def test_in55_a_ctrl_c_leaves_an_operators_pause_alone(up):
+    # IN55 — 운영자가 멈춘 큐는 중단해도 풀지 않는다
+    s = up.server
+    s.busy = [1]
+    s.paused_by = "operator"
+
+    def interrupt(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    up.env.sleep = interrupt
+    assert up.run() == 130
+    assert s.requests == {"pause": 0, "resume": 0} and s.paused_by == "operator"
+    assert not up.journal_path.exists() and all(r["revoked"] for r in s.tokens.values())
 
 
 def test_scheduled_jobs_are_named_before_the_queue_is_paused(up):

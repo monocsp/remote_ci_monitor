@@ -402,6 +402,16 @@ def test_in132_a_a_mac_with_the_firewall_on_gets_add_and_unblock_without_undo(
     assert read < host.events.index("sudo -v")
 
 
+def test_in132_e_a_failed_firewall_step_removes_nothing_it_did_not_add(tmp_path, monkeypatch):
+    # IN132 (e) — 허용이 끝까지 가지 못해도 방화벽에서 무엇을 지우는 되돌림은 돌지 않는다
+    rig, host = firewall_rig(tmp_path, monkeypatch, platform="darwin")
+    host.probes[(FW, "--getglobalstate")] = (0, "Firewall is enabled. (State = 1)\n")
+    host.fail((FW, "--unblockapp"))
+    rig.run()
+    assert (FW, "--unblockapp") in [c[:2] for c in host.cmds]
+    assert not [c for c in host.cmds if "--remove" in c or "delete" in c or ci.RM_BIN in c[0]]
+
+
 def test_in132_b_a_mac_with_the_firewall_off_has_no_firewall_step(tmp_path, monkeypatch):
     # IN132 (b)
     rig, host = firewall_rig(tmp_path, monkeypatch, platform="darwin")
