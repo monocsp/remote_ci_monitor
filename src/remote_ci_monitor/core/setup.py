@@ -360,16 +360,78 @@ def set_value(text: str, key: str, literal: str, *, commented: bool = False) -> 
 
 
 def server_toml(
-    template: str, *, bind: str, port: int, data_dir: str, lanes: int, advertise: bool | None
+    template: str,
+    *,
+    bind: str,
+    port: int,
+    data_dir: str,
+    lanes: int,
+    advertise: bool | None,
+    worker_binaries_dir: str | None = None,
 ) -> str:
-    """서버 템플릿에서 bind · port · data_dir · lanes(· advertise)만 바꾼다. 줄 수는 그대로다."""
+    """서버 템플릿에서 bind · port · data_dir · lanes(· advertise · worker_binaries_dir)만 바꾼다.
+    줄 수는 그대로다. `worker_binaries_dir` 는 한 줄 설치가 `World` 로 줄 때만 쓴다(M8 §4.7)."""
     text = set_value(template, "bind", toml_str(bind))
     text = set_value(text, "port", str(port))
     text = set_value(text, "data_dir", toml_str(data_dir))
     text = set_value(text, "lanes", str(lanes))
     if advertise is not None:
         text = set_value(text, "advertise", "true" if advertise else "false", commented=True)
+    if worker_binaries_dir is not None:
+        text = set_value(text, "worker_binaries_dir", toml_str(worker_binaries_dir), commented=True)
     return text
+
+
+# ── 버전 프로브 켜기(M8 §4.7) ─────────────────────────────────────────────────
+
+_PROBE_HEAD = re.compile(r"^# \[\[probes\]\]\s*$")
+_PROBE_ARGV = re.compile(r'^# argv = \["([^"]+)"')
+_PROBE_NAME = re.compile(r'^# name = "([^"]+)"')
+_LIVE_PROBES = re.compile(r"^\[\[probes\]\]", re.M)
+
+
+def _probe_groups(lines: list[str]) -> list[tuple[int, int, str, str]]:
+    """템플릿 목록의 프로브 묶음 — (시작 줄, 끝 줄(포함하지 않음), 프로브 이름, 프로그램). 묶음은
+    `# [[probes]]` 에서 시작해 `#` 하나짜리 줄이 이어지는 동안이다 — `##` 설명 · 빈 `#` 줄 · 다음
+    `# [[probes]]` 가 끝이다. 그 묶음의 `# [[tools]]` 블록이 함께 든다."""
+    groups: list[tuple[int, int, str, str]] = []
+    i = 0
+    while i < len(lines):
+        if not _PROBE_HEAD.match(lines[i]):
+            i += 1
+            continue
+        end = i + 1
+        while (
+            end < len(lines) and lines[end].startswith("# ") and not _PROBE_HEAD.match(lines[end])
+        ):
+            end += 1
+        name = program = ""
+        for ln in lines[i:end]:
+            if not name and (m := _PROBE_NAME.match(ln)):
+                name = m.group(1)
+            if not program and (m := _PROBE_ARGV.match(ln)):
+                program = m.group(1)
+        groups.append((i, end, name, program))
+        i = end
+    return groups
+
+
+def enable_probes(text: str, found: Callable[[str], bool]) -> tuple[str, list[str]]:
+    """`server.toml` 의 목록에서 `found(프로그램)` 이 참인 프로브의 `[[probes]]` ·
+    `[[tools]]` 블록을 주석에서 꺼낸다 — `#` 하나짜리 줄의 `# ` 만 떼고 `##` 설명은 두며 줄 수는
+    그대로다. 이미 `[[probes]]`
+    가 하나라도 있으면(관리자가 쓴 목록) 아무것도 고치지 않는다. 켠 프로브의 이름을 함께 준다."""
+    if _LIVE_PROBES.search(text):  # mutcheck: m8-probes-overwrite-admin-list
+        return text, []
+    lines = text.splitlines(keepends=True)
+    enabled: list[str] = []
+    for start, end, name, program in _probe_groups(lines):
+        if not program or not found(program):
+            continue
+        for k in range(start, end):
+            lines[k] = lines[k][2:]
+        enabled.append(name)
+    return "".join(lines), enabled
 
 
 def template_value(template: str, key: str) -> str | None:

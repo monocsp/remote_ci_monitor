@@ -645,6 +645,9 @@ class World:
     #: 끝의 보고(파일 목록 · 서비스를 올리는 명령 · 제거 줄)를 찍나 — 등록을 직접 하는 설치
     #: 프로그램은 끈다. 경고와 짝지은 줄은 끄더라도 나온다
     report: bool = True
+    #: 새 `server.toml` 의 `worker_binaries_dir` — 한 줄 설치가 Rust 워커용 바이너리를 둘 폴더를
+    #: 준다(M8 §4.7). 기본은 없다: 템플릿의 주석 줄이 그대로 남는다
+    worker_binaries_dir: str | None = None
 
 
 def _discover() -> list[Any]:
@@ -2356,7 +2359,13 @@ def _server(
     lanes = 0 if role == dc.ROLE_COORDINATOR else int(core.template_value(template, "lanes") or 1)
     path = _where(args, world, role).config
     text = core.server_toml(
-        template, bind=bind, port=port, data_dir=str(data_dir), lanes=lanes, advertise=advertise
+        template,
+        bind=bind,
+        port=port,
+        data_dir=str(data_dir),
+        lanes=lanes,
+        advertise=advertise,
+        worker_binaries_dir=world.worker_binaries_dir,
     )
     plan = Plan(role=role, config=path, label=label, warnings=warnings, data_dir=data_dir)
     plan.files.append(Planned(path, text.encode("utf-8"), 0o644, "config"))

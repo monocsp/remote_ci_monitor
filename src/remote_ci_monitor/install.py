@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import fcntl
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -843,20 +844,74 @@ def _real_jobs_running(config: Path) -> bool | None:
         return None
 
 
-def _real_healthy(config: Path) -> bool:
+RELEASE_API = "https://api.github.com/repos/monocsp/remote_ci_monitor/releases/tags/v{version}"
+RELEASE_PREFIX = "https://github.com/monocsp/remote_ci_monitor/releases/download/v{version}/"
+MAX_ASSET_BYTES = 64 * 1024 * 1024
+
+
+def _real_release_asset(version: str, name: str) -> bytes | None:
+    """릴리스 `v<version>` 의 자산 `name` 의 바이트 — 정확한 이름 · 주소 앞부분 · API `digest` 를
+    견줘 맞을 때만 준다(§4.7). `SHA256SUMS` 는 신뢰의 뿌리라 `digest` 가 꼭 있어야 한다.
+    받지 못하거나
+    견줘 틀리면 None 이다."""
     import urllib.request
 
+    try:
+        request = urllib.request.Request(  # noqa: S310
+            RELEASE_API.format(version=version),
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as resp:  # noqa: S310
+            doc = json.loads(resp.read(4 * 1024 * 1024))
+        asset = next((a for a in doc.get("assets") or [] if a.get("name") == name), None)
+        url = asset.get("browser_download_url") if isinstance(asset, dict) else None
+        if not isinstance(url, str) or not url.startswith(RELEASE_PREFIX.format(version=version)):
+            return None
+        with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310
+            data = resp.read(MAX_ASSET_BYTES + 1)
+        if len(data) > MAX_ASSET_BYTES:
+            return None
+        digest = asset.get("digest")
+        if isinstance(digest, str) and digest.startswith("sha256:"):
+            if digest[7:].lower() != hashlib.sha256(data).hexdigest():
+                return None
+        elif name == ci.SUMS_ASSET:
+            return None
+        return data
+    except Exception:  # noqa: BLE001 — 못 받는 것은 모두 「없다」 다
+        return None
+
+
+def _server_url(config: Path) -> str:
+    """이 컴퓨터에서 코디네이터에 닿는 주소 — 모든 주소에 묶였으면 루프백이다."""
     from remote_ci_monitor.config import load_server_config
 
+    cfg = load_server_config(config, environ={}, check_tools=False)
+    host = "127.0.0.1" if cfg.server.bind in ("0.0.0.0", "", "::") else cfg.server.bind
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{cfg.server.port}"
+
+
+def _real_health_version(config: Path) -> str | None:
+    """`GET /api/health` 가 200 으로 답한 서버의 판. 답이 없거나 200 이 아니면 None."""
+    import urllib.request
+
     try:
-        cfg = load_server_config(config, environ={})
-        host = "127.0.0.1" if cfg.server.bind in ("0.0.0.0", "") else cfg.server.bind
         with urllib.request.urlopen(  # noqa: S310
-            f"http://{host}:{cfg.server.port}/api/health", timeout=3
+            f"{_server_url(config)}/api/health", timeout=3
         ) as resp:
-            return bool(resp.status == 200)
+            if resp.status != 200:
+                return None
+            version = json.loads(resp.read(65536)).get("version")
+            return version if isinstance(version, str) else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def _real_healthy(config: Path) -> bool:
+    """이 판(`__version__`)으로 health 가 답하는가 — 올라갔다는 것만으로는 「됐다」 가 아니다."""
+    return _real_health_version(config) == __version__
 
 
 @dataclass
@@ -882,8 +937,18 @@ class Env:
     read_log: Callable[[Path], str] = _real_read_log
     hello: Callable[[Path], bool] = _real_hello
     ticket_link: Callable[[Path | None, Any], str] = lambda config, env: make_link(  # noqa: E731
-        config, environ=env.environ
+        config, environ=env.environ, is_local=env.is_local, notes=env.link_notes
     )
+    #: 이 컴퓨터의 주소인가 — SSH 로 설치한 코디네이터의 링크가 서버 주소를 고를 때(§4.16)
+    is_local: Callable[[str], bool] = rcm_setup.is_local_address
+    #: 링크를 만들면서 생긴 안내 줄 — 링크 줄 다음에 낸다
+    link_notes: list[str] = field(default_factory=list)
+    #: 릴리스 자산의 바이트(받은 곳에서 digest 를 견준 것) — 못 받으면 None(§4.7)
+    release_asset: Callable[[str, str], bytes | None] = _real_release_asset
+    #: `GET /api/health` 가 답하는 판. None 이면 `healthy` 로 알아낸다(`served_version`)
+    health_version: Callable[[Path], str | None] | None = None
+    #: 코디네이터의 HTTP — 올리기가 whoami · status · pause · resume 에 쓴다(§4.8)
+    api: Callable[[Path], Any] = lambda config: _RealApi(config)  # noqa: E731
     jobs_running: Callable[[Path], bool | None] = _real_jobs_running
     healthy: Callable[[Path], bool] = _real_healthy
     #: 프로세스를 띄우는 한 곳 — 관리자 동작 · 사용자 도구 단계 · 읽기 전용 확인(§4.5)
@@ -911,6 +976,16 @@ class Env:
     @property
     def bin_link(self) -> Path:
         return self.home / ".local" / "bin" / "rcm"
+
+    def served_version(self, config: Path) -> str | None:
+        """코디네이터의 `/api/health` 가 답하는 판. 답이 없으면 None. `health_version` 을 끼우지
+        않았으면 `healthy` 가 이 판으로 답하는가로 알아낸다(진짜 `healthy` 는 판을 견주므로
+        진짜일 때는 판을 직접 읽는다)."""
+        if self.health_version is not None:
+            return self.health_version(config)
+        if self.healthy is _real_healthy:
+            return _real_health_version(config)
+        return self.version if self.healthy(config) else None
 
     def say(self, line: str, *, stream: str = "err", log: str | None = None) -> None:
         """한 줄을 터미널에 내고 설치 로그에도 남긴다. 로그에 남길 글이 따로 있으면 `log` 다."""
@@ -1337,6 +1412,8 @@ class _Phase:
                     ),
                 )
             ]
+        if conf is None:  # 어느 쪽도 root 없이 읽지 못했다 — 모른다고 말한다(§4.7)
+            self.summary.append(ci.firewall_unknown_line(port))
         return []
 
     # ── 도구 계획 ──
@@ -1638,8 +1715,9 @@ def _main(argv: Sequence[str] | None, env: Env) -> int:
         return ci.EXIT_FAILED
 
 
-def _setup_namespace(args: argparse.Namespace) -> argparse.Namespace:
-    """setup 에 넘길 인자 — 사람이 주지 않으면 `--role` 을 넘기지 않는다(약속 C)."""
+def _setup_namespace(args: argparse.Namespace, env: Env | None = None) -> argparse.Namespace:
+    """setup 에 넘길 인자 — 사람이 주지 않으면 `--role` 을 넘기지 않는다(약속 C). 코디네이터 역할을
+    사람이 준 뒷길에서는 `--bind` 를 대신 정하지 않는다 — 물을 수 없으면 종료 2(IN51)."""
     parts: list[str] = []
     if args.role:
         parts += ["--role", args.role]
@@ -1655,10 +1733,8 @@ def _setup_namespace(args: argparse.Namespace) -> argparse.Namespace:
     ):
         if value is not None:
             parts += [flag, str(value)]
-    if args.role in SERVER_ROLES:
-        parts.append("--yes")
-        if args.bind is None:
-            parts += ["--bind", "0.0.0.0"]
+    if args.role in SERVER_ROLES and (env is None or not env.interactive()):
+        parts.append("--yes")  # 물을 사람이 없다 — 빠진 `--bind` 는 setup 이 종료 2 로 말한다
     ns = rcm_setup.build_parser().parse_args(parts)
     ns._argv = parts
     return ns
@@ -1707,11 +1783,567 @@ def _wait_registered(env: Env, config: Path, log: Path | None, label: str) -> bo
         env.sleep(POLL_SECONDS)
 
 
+# ── 코디네이터 역할: Rust 워커 바이너리 · 버전 프로브(§4.7) ───────────────────────
+
+
+def _mine(st: os.stat_result) -> bool:
+    """이 사용자의 것인가 — 시험이 다른 사용자를 흉내 내려고 바꿔 끼운다."""
+    return st.st_uid == os.getuid()
+
+
+def _unsafe_folder(path: Path) -> str | None:
+    """바이너리를 둘 자리의 한 마디가 안전한가. 없으면 괜찮다. 심링크 · 폴더가 아닌 것 · 다른
+    사용자 소유면 까닭을 준다 — 심링크 밑에 쓰면 다른 곳에 쓰게 된다(IN122)."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"cannot look at {path} ({e.strerror or e})"
+    if stat.S_ISLNK(st.st_mode):  # mutcheck: m8-rcmw-under-symlink
+        return f"{path} is a symbolic link"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{path} is not a folder"
+    if not _mine(st):
+        return f"{path} is not yours"
+    return None
+
+
+def _write_new(path: Path, data: bytes, mode: int) -> None:
+    """같은 폴더의 새 임시 이름에 `O_EXCL` 로 쓰고 이름을 바꾼다 — 반쯤 쓴 파일이 보이지 않는다."""
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _binaries_folder(config: Path) -> Path | None:
+    from remote_ci_monitor.config import load_server_config
+
+    try:
+        raw = load_server_config(config, environ={}, check_tools=False).server.worker_binaries_dir
+    except Exception:  # noqa: BLE001 — 읽지 못하면 둘 곳을 모른다
+        return None
+    return Path(raw).expanduser() if raw else None
+
+
+def _already_placed(base: Path, binary: Path) -> bool:
+    """이미 있고 `SHA256SUMS` 의 줄과 맞는가 — 맞으면 다시 받지 않는다(IN123)."""
+    try:
+        sums = ci.parse_sums((base / ci.SUMS_ASSET).read_text(encoding="utf-8"))
+        want = sums.get(ci.SUMS_KEY)
+        return bool(want) and hashlib.sha256(binary.read_bytes()).hexdigest() == want
+    except OSError:
+        return False
+
+
+def place_binaries(env: Env, config: Path, version: str) -> bool:
+    """이 판의 Rust 워커 바이너리와 `SHA256SUMS` 를 `worker_binaries_dir` 아래에 둔다(§4.7).
+    둘 곳이 설정에 없으면 하지 않는다. 지문이 틀리거나 자리가 안전하지 않거나 받지 못하면 아무것도
+    두지 않고 줄 하나를 낸다 — 설치는 계속되고 종료 코드는 그대로다(IN48). 두었으면 참."""
+    folder = _binaries_folder(config)
+    if folder is None:
+        return False
+    base = folder / version
+    target = base / ci.RUST_TARGET
+    binary = target / "rcmw"
+    for part in (folder, base, target):  # 쓰기 전에 마디마다 본다
+        problem = _unsafe_folder(part)
+        if problem is not None:
+            env.say(ci.rust_fallback_line(problem))
+            return False
+    if _already_placed(base, binary):
+        return True
+    sums = env.release_asset(version, ci.SUMS_ASSET)
+    body = env.release_asset(version, ci.RUST_ASSET)
+    if sums is None or body is None:
+        env.say(ci.rust_fallback_line(f"the release v{version} has no matching assets"))
+        return False
+    want = ci.parse_sums(sums.decode("utf-8", "replace")).get(ci.SUMS_KEY)
+    if want != hashlib.sha256(body).hexdigest():  # mutcheck: m8-rcmw-placed-without-sum
+        env.say(ci.rust_fallback_line("its checksum does not match SHA256SUMS"))
+        return False
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        _write_new(binary, body, 0o755)
+        _write_new(base / ci.SUMS_ASSET, sums, 0o644)
+    except OSError as e:
+        env.say(ci.rust_fallback_line(f"cannot write {binary} ({e.strerror or e})"))
+        return False
+    _drop_quarantine(env, binary)
+    return True
+
+
+def _drop_quarantine(env: Env, binary: Path) -> None:
+    """내려받은 파일의 macOS 격리 속성을 본다 — 있으면 지운다(§4.7). 못 읽으면 그대로다."""
+    if not env.platform.startswith("darwin"):
+        return
+    clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
+    code, out = env.spawn(Spawn(("xattr", "-l", str(binary)), clean, "devnull", False, 15.0), None)
+    if code == 0 and "com.apple.quarantine" in out:
+        argv = ("xattr", "-d", "com.apple.quarantine", str(binary))
+        env.spawn(Spawn(argv, clean, "devnull", False, 15.0), None)
+
+
+def refresh_server_toml(env: Env, config: Path, *, service_path: str | None) -> list[str]:
+    """설치 프로그램이 쓴 `server.toml` 에 빠진 것만 채운다(§4.7): `worker_binaries_dir` 키가 없으면
+    `set_value` 로 그 한 줄을 더하고, `[[probes]]` 가 없으면 서비스 PATH 에서 찾은 도구의 프로브
+    블록을 켠다. 나머지 바이트는 그대로다. 사람에게 보일 줄을 준다."""
+    from remote_ci_monitor import runner
+
+    try:
+        text = config.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    new = text
+    if not re.search(r"^worker_binaries_dir\s*=", new, re.M):
+        with contextlib.suppress(RuntimeError):  # 그 줄이 템플릿에 없으면 손대지 않는다
+            new = core_setup.set_value(
+                new,
+                "worker_binaries_dir",
+                core_setup.toml_str(str(env.root / ci.BINARIES_DIR)),
+                commented=True,
+            )
+    notes: list[str] = []
+    if service_path:
+        new, enabled = core_setup.enable_probes(
+            new, lambda program: runner.find_tool(program, service_path) is not None
+        )
+        if enabled:
+            notes.append(ci.probes_line(enabled))
+    if new != text:
+        mode = stat.S_IMODE(config.stat().st_mode)
+        _write_new(config, new.encode("utf-8"), mode)
+    return notes
+
+
+def _coordinator_extras(env: Env, plan: Any) -> None:
+    """코디네이터를 시작하기 전에 둘 것 — 프로브 블록과 Rust 워커 바이너리(§4.7)."""
+    path = None
+    if plan.service is not None and plan.manager:
+        with contextlib.suppress(OSError):
+            path = ci.service_path_of(Path(plan.service).read_bytes(), plan.manager)
+    for line in refresh_server_toml(env, plan.config, service_path=path):
+        env.say(line)
+    place_binaries(env, plan.config, env.version)
+
+
+# ── 코디네이터 올리기(§4.8) ───────────────────────────────────────────────────
+
+
+class _RealApi:
+    """코디네이터의 HTTP — 올리기가 쓰는 네 가지만. 시험은 `Env.api` 를 바꿔 끼운다."""
+
+    def __init__(self, config: Path) -> None:
+        self.url = _server_url(config)
+
+    def _client(self, secret: str) -> Any:
+        from remote_ci_monitor.client import Client
+
+        return Client(self.url, secret, timeout=15.0)
+
+    def whoami(self, secret: str) -> dict[str, Any] | None:
+        from remote_ci_monitor.client import ClientError
+
+        try:
+            return self._client(secret).whoami()
+        except (ClientError, OSError):
+            return None
+
+    def status(self, secret: str) -> dict[str, Any]:
+        return self._client(secret).status()
+
+    def pause(self, secret: str) -> None:
+        self._client(secret).pause()
+
+    def resume(self, secret: str) -> None:
+        self._client(secret).resume()
+
+
+def stop_service(label: str, *, manager: str) -> None:
+    """서비스를 내린다 — 이미 내려 있어도 괜찮다(다시 실행이 같은 길을 지난다)."""
+    if manager == core_setup.LAUNCHD:
+        SYSTEM.run(["launchctl", "bootout", _gui(label)])
+    else:
+        SYSTEM.run(["systemctl", "--user", "stop", core_setup.unit_name(label)])
+
+
+BUSY_JOB_STATES = ("running", "cancelling", "uploading")
+UPGRADE_JOURNAL = "upgrade.json"
+
+
+@dataclass
+class _Up:
+    """올리기 한 번의 상태 — 일지(`journal`)와 이 프로세스만 아는 것(`secret`)."""
+
+    env: Env
+    config: Path
+    manager: str
+    label: str
+    service_file: Path
+    journal: ci.Journal
+    secret: str | None = None
+
+    @property
+    def path(self) -> Path:
+        return self.env.root / UPGRADE_JOURNAL
+
+    def save(self, stage: str | None = None) -> None:
+        if stage is not None:
+            self.journal.stage = stage
+        _write_new(self.path, self.journal.text().encode("utf-8"), 0o600)
+
+    def drop_journal(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            self.path.unlink()
+
+    def api(self) -> Any:
+        return self.env.api(self.config)
+
+
+def _read_journal(env: Env) -> ci.Journal | None:
+    try:
+        return ci.parse_journal((env.root / UPGRADE_JOURNAL).read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+def _current_build(env: Env) -> str | None:
+    link = env.root / "current"
+    return os.path.basename(os.readlink(link)) if link.is_symlink() else None
+
+
+def _coordinator_service(env: Env, marker: ci.Marker, manager: str) -> Path | None:
+    """이 설치 프로그램이 깐 코디네이터면 그 서비스 파일. 서비스가 `<root>/versions` 밖의 venv 나
+    editable 체크아웃을 돌리거나 찾지 못하면 None — 닫는 쪽이다(IN124)."""
+    if not marker.label:
+        return None
+    versions = rcm_setup.real_path(env.root) / "versions"
+    for svc in env.scan():
+        if marker.label not in (svc.name, *svc.names):
+            continue
+        if svc.problem or svc.checkout is not None or svc.venv is None:
+            return None
+        if not _inside(Path(svc.venv), versions):
+            return None
+        return Path(svc.file)
+    return None
+
+
+def _token_command(up: _Up, build: str, *words: str) -> tuple[int, str]:
+    """`versions/<build>` 의 `rcm token …` — 토큰 값은 이 함수의 반환으로만 나온다."""
+    env = up.env
+    rcm = env.root / "versions" / build / "venv" / "bin" / "rcm"
+    clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
+    argv = (str(rcm), "token", *words, "--config", str(up.config))
+    return env.spawn(Spawn(argv, clean, "devnull", False, 60.0), None)
+
+
+def _revoke_all(up: _Up, build: str) -> None:
+    for name in up.journal.upgrade_tokens:
+        _token_command(up, build, "revoke", name)  # 이미 없는 이름은 끝난 일이다
+    up.secret = None
+
+
+def _mint(up: _Up, build: str) -> bool:
+    """새 이름을 **일지에 먼저** 적고(IN103) `build` 로 관리자 토큰을 만든 뒤 whoami 로 본다."""
+    import secrets as _secrets
+
+    name = ci.upgrade_token_name(_secrets.token_hex(4))
+    up.journal.upgrade_tokens.append(name)
+    up.save()
+    code, out = _token_command(up, build, "add", name, "--admin")
+    secret = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+    if code != 0 or len(secret) < 16 or " " in secret:
+        return False
+    up.secret = secret
+    try:
+        who = up.api().whoami(secret)
+    except Exception:  # noqa: BLE001 — 답이 없으면 관리자인지 모른다
+        who = None
+    return bool(who and who.get("admin"))
+
+
+def _give_up_token(up: _Up, build: str, *, late: bool) -> int:
+    """관리자 토큰을 못 얻었다 — 이름을 모두 폐기한다. 아직 멈춘 게 없으면 일지를 지운다."""
+    env = up.env
+    _revoke_all(up, build)
+    if late:
+        up.save()
+        env.say(ci.NOT_ADMIN_LATE)
+    else:
+        up.drop_journal()
+        env.say(ci.NOT_ADMIN_FIRST)
+    return ci.EXIT_FAILED
+
+
+def _paused_by(status: Mapping[str, Any]) -> str | None:
+    server = status.get("server")
+    paused = server.get("paused") if isinstance(server, dict) else None
+    by = paused.get("by") if isinstance(paused, dict) else None
+    return by if isinstance(by, str) else ("" if paused else None)
+
+
+def _busy_and_scheduled(status: Mapping[str, Any]) -> tuple[int, int]:
+    busy = scheduled = 0
+    for pool in status.get("pools") or []:
+        for row in pool.get("queue") or []:
+            if row.get("state") in BUSY_JOB_STATES:
+                busy += 1
+        scheduled += len(pool.get("scheduled") or [])
+    return busy, scheduled
+
+
+def _refresh_and_place(up: _Up) -> None:
+    """서버 설정에 빠진 것을 채우고 새 판의 Rust 워커 바이너리를 둔다 — 못 두어도 올리기는 간다."""
+    env = up.env
+    path = None
+    with contextlib.suppress(OSError):
+        path = ci.service_path_of(up.service_file.read_bytes(), up.manager)
+    for line in refresh_server_toml(env, up.config, service_path=path):
+        env.say(line)
+    place_binaries(env, up.config, env.version)
+
+
+def _pause_step(up: _Up) -> None:
+    api, secret = up.api(), up.secret or ""
+    by = _paused_by(api.status(secret))
+    if by is None:  # 멈춰 있지 않다 — 이 이름으로 멈춘다
+        api.pause(secret)
+    # 이 일지의 이름이 멈춰 둔 것이거나(이어가기) 운영자가 멈춘 것(건드리지 않는다)이면 그대로 간다
+
+
+def _wait_for_jobs(up: _Up) -> None:
+    env = up.env
+    api, secret = up.api(), up.secret or ""
+    said = False
+    while True:
+        busy, scheduled = _busy_and_scheduled(api.status(secret))
+        if not said and scheduled:
+            env.say(ci.scheduled_line(scheduled))
+        if busy == 0:
+            return
+        if not said:
+            env.say(f"waiting for {busy} running job(s) to finish — Ctrl-C gives the queue back")
+        said = True
+        env.sleep(POLL_SECONDS)
+
+
+def _give_queue_back(up: _Up, build: str) -> None:
+    """자기가 멈춘 큐면 풀고, 토큰을 폐기하고, 일지를 지운다."""
+    if up.secret is not None:
+        try:
+            by = _paused_by(up.api().status(up.secret))
+            if by is not None and by in up.journal.upgrade_tokens:
+                up.api().resume(up.secret)
+        except Exception:  # noqa: BLE001 — 풀지 못해도 토큰과 일지는 정리한다
+            pass
+    _revoke_all(up, build)
+    up.drop_journal()
+
+
+def _start_and_wait(up: _Up, version: str) -> bool:
+    env = up.env
+    try:
+        register_service(up.service_file, label=up.label, manager=up.manager)
+    except ServiceError as e:
+        env.say(f"rcm-install: {e}")
+        return False
+    return _wait_healthy(env, up.config, version=version, say=False)
+
+
+def _db_path(up: _Up) -> Path:
+    from remote_ci_monitor.config import load_server_config
+
+    return load_server_config(up.config, environ={}, check_tools=False).data_dir / "rcm.sqlite3"
+
+
+def _finish_ok(up: _Up, previous: str | None) -> int:
+    """새 판이 답했다 — 큐를 풀고(자기가 멈춘 것만) 토큰을 폐기하고 일지를 지운다."""
+    env = up.env
+    build = _current_build(env) or env.version
+    if up.secret is None and not _mint(up, build):  # 늦은 다시 실행(IN65) — 서비스가 답한 뒤에야
+        return _give_up_token(up, build, late=True)
+    by = _paused_by(up.api().status(up.secret or ""))
+    if by is not None and by in up.journal.upgrade_tokens:
+        up.api().resume(up.secret or "")
+    _revoke_all(up, build)
+    up.drop_journal()
+    marker = read_marker(env.root)
+    assert marker is not None
+    return _finish(env, marker, up.config, previous, announce=True)
+
+
+def _going_back(up: _Up) -> int:
+    up.env.say(ci.going_back_line(up.journal.from_, up.journal.to))
+    up.save()
+    return ci.EXIT_FAILED
+
+
+def _back_to_old(up: _Up, *, restored: bool) -> int:
+    """`current` 를 옛 판으로 돌리고 띄운다 — 옛 판이 답하면 큐를 풀고 정리한다. 종료 1."""
+    env = up.env
+    old = up.journal.from_
+    point_current(env.root, old)
+    up.save("switched")
+    if not _start_and_wait(up, old):
+        env.say(f"rcm-install: the old version {old} did not answer either — see the service log")
+        return _going_back(up)
+    if up.secret is None and not _mint(up, old):
+        return _give_up_token(up, old, late=True)
+    _give_queue_back(up, old)
+    env.say(f"rcm-install: {up.journal.to} did not start — went back to {old}")
+    return ci.EXIT_FAILED
+
+
+def _restore_database(up: _Up) -> bool:
+    """바뀐 DB 를 옮겨 두고 서버가 올리기 전에 만든 사본을 들여놓는다(옮긴 파일은 지우지 않는다)."""
+    db = _db_path(up)
+    backup = db.parent / "backup" / f"rcm.sqlite3.v{up.journal.db_user_version}.bak"
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    kept = db.parent / "backup" / f"rcm.sqlite3.failed-{up.journal.to}-{stamp}"
+    stop_service(up.label, manager=up.manager)
+    try:
+        os.replace(db, kept)
+        for suffix in ("-wal", "-shm"):
+            side = db.with_name(db.name + suffix)
+            if side.exists():
+                os.replace(side, kept.with_name(kept.name + suffix))
+        _write_new(db, backup.read_bytes(), 0o600)
+    except OSError as e:
+        up.env.say(f"rcm-install: could not put the old database back ({e.strerror or e})")
+        return False
+    return True
+
+
+def _start_failed(up: _Up) -> int:
+    """새 판이 60 초 안에 답하지 않았다 — DB 머리글이 말해 준다(§4.8)."""
+    env = up.env
+    stop_service(up.label, manager=up.manager)
+    db = _db_path(up)
+    header = rcm_setup.db_header_version(db)
+    old_int = up.journal.db_user_version
+    if old_int is None or header is None:  # 모르면 되돌리지 않는다
+        return _going_back(up)
+    if header == old_int:
+        return _back_to_old(up, restored=False)
+    backup = db.parent / "backup" / f"rcm.sqlite3.v{old_int}.bak"
+    if rcm_setup.db_header_version(backup) != old_int:
+        return _going_back(up)
+    kept = f"backup/rcm.sqlite3.failed-{up.journal.to}-<time>"
+    if not env.interactive():
+        return _going_back(up)
+    answer = env.ask(ci.restore_question(up.journal.from_, kept))
+    if (answer or "").strip().lower() not in ("y", "yes"):  # mutcheck: m8-restore-without-confirm
+        return _going_back(up)
+    if not _restore_database(up):
+        return _going_back(up)
+    return _back_to_old(up, restored=True)
+
+
+def _late_steps(up: _Up) -> int:
+    """멈춘 뒤의 길 — 처음 실행도 늦은 다시 실행도 같은 길을 지난다. 모든 걸음이 되풀이해도 된다."""
+    env = up.env
+    previous = up.journal.from_
+    if up.journal.stage not in ("switched", "started"):
+        up.save("stopping")
+        stop_service(up.label, manager=up.manager)
+        if up.journal.db_user_version is None:
+            up.journal.db_user_version = rcm_setup.db_header_version(_db_path(up))
+            up.save()
+        point_current(env.root, env.version)
+        up.save("switched")
+    if not _start_new(up):
+        return _start_failed(up)
+    return _finish_ok(up, previous)
+
+
+def _start_new(up: _Up) -> bool:
+    env = up.env
+    if up.journal.stage == "started" and env.served_version(up.config) == env.version:
+        return True  # 이미 떠서 답한다 — 다시 띄우지 않는다
+    try:
+        register_service(up.service_file, label=up.label, manager=up.manager)
+    except ServiceError as e:
+        env.say(f"rcm-install: {e}")
+        return False
+    up.save("started")
+    return _wait_healthy(env, up.config, version=env.version, say=False)
+
+
+def _upgrade(env: Env, marker: ci.Marker, config: Path | None, manager: str | None) -> int:
+    """`rcm-install` 을 새 판으로 다시 실행했다 — 코디네이터를 그 판으로 올린다(§4.8)."""
+    journal = _read_journal(env)
+    service_file = _coordinator_service(env, marker, manager) if manager else None
+    if service_file is None or config is None or manager is None or not marker.label:
+        env.say(ci.NOT_INSTALLED_COORDINATOR)
+        return ci.EXIT_USAGE
+    up = _Up(env, config, manager, marker.label, service_file, journal or ci.Journal("", ""))
+    current = _current_build(env)
+    if journal is None:
+        if current == env.version:
+            if env.served_version(config) == env.version:
+                env.say(ci.already_current_line(env.version))
+                return _finish(env, marker, config, None, announce=False)
+            return _ready_and_finish(env, marker, config, marker.label, None, None, None)
+        vdir = env.root / "versions" / env.version
+        if not (vdir / ci.OK_NAME).exists() or env.venv_version(vdir / "venv") != env.version:
+            env.say(
+                f"rcm-install: the build of rcm {env.version} is not complete — nothing changed"
+            )
+            return ci.EXIT_FAILED
+        up.journal = ci.Journal(current or "", env.version, "token")
+        return _early(up, first=True)
+    up.journal = journal
+    if journal.stage in ci.LATE_STAGES:
+        return _late_steps(up)
+    return _early(up, first=False)
+
+
+def _early(up: _Up, *, first: bool) -> int:
+    """멈추기 전의 길 — 토큰, 바이너리, 멈춤, 기다림. 다시 실행이면 옛 이름은 폐기한다."""
+    env = up.env
+    build = up.journal.from_
+    if not first:
+        _revoke_all(up, build)
+    if not _mint(up, build):
+        late = up.journal.stage not in ("token", "binaries")
+        return _give_up_token(up, build, late=late)
+    index = ci.STAGES.index(up.journal.stage)
+    try:
+        if index <= ci.STAGES.index("binaries"):
+            up.save("binaries")
+            _refresh_and_place(up)
+        if index <= ci.STAGES.index("paused"):
+            up.save("paused")
+            _pause_step(up)
+        up.save("waiting")
+        _wait_for_jobs(up)
+    except KeyboardInterrupt:
+        _give_queue_back(up, build)
+        env.say("rcm-install: stopped — the queue was given back and nothing was changed")
+        return 130
+    return _late_steps(up)
+
+
 def _install(env: Env, args: argparse.Namespace) -> int:
     marker = read_marker(env.root)
     assert marker is not None
     manager = core_setup.manager_of(env.platform)
     config = _config_of(marker)
+    interrupted = _read_journal(env)
+    if interrupted is not None and interrupted.to != env.version:  # IN79
+        env.say(ci.interrupted_upgrade_line(interrupted.to))
+        return ci.EXIT_USAGE
     have_service = bool(
         marker.label
         and manager
@@ -1722,8 +2354,7 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         env.say(ci.FOLLOWS_COORDINATOR)
         return _finish(env, marker, config, None, announce=False)
     if marker.role in SERVER_ROLES and have_service:
-        env.say("rcm-install: upgrading a coordinator is not part of this release of the installer")
-        return ci.EXIT_FAILED
+        return _upgrade(env, marker, config, manager)
     # 첫 설치(또는 이어가기): `current` 를 놓고 `rcm` 링크를 건다
     previous = None
     if (env.root / "current").is_symlink():
@@ -1746,7 +2377,8 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         world.on_written = plan_box.append
         world.report = False
         world.find_rcm = lambda: (env.root / "current" / "bin" / "rcm", False)
-        code = env.setup_run(_setup_namespace(args), world)
+        world.worker_binaries_dir = str(env.root / ci.BINARIES_DIR)
+        code = env.setup_run(_setup_namespace(args, env), world)
         if code != 0:
             return code
         if not plan_box:
@@ -1757,6 +2389,8 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         marker.add_file(plan.config, "config")
         write_marker(env.root, marker)
         config, label, log_path = plan.config, plan.label, plan.log
+        if plan.role in SERVER_ROLES:
+            _coordinator_extras(env, plan)
         if plan.service is not None and plan.manager:
             if plan.role == "worker" and not _is_python_worker(plan.config):
                 env.say("rcm-install: this installer pairs Python workers only")
@@ -1811,7 +2445,7 @@ def _ready_and_finish(
         if phase is not None:
             phase.user_tools()
     elif marker.role in SERVER_ROLES and config is not None:
-        if not _wait_healthy(env, config):
+        if not _wait_healthy(env, config, log=log_path or _service_log(env, label)):
             if phase is not None:
                 phase.flush()
             return ci.EXIT_FAILED
@@ -1820,11 +2454,36 @@ def _ready_and_finish(
     return _finish(env, marker, config, previous, announce=True)
 
 
-def _wait_healthy(env: Env, config: Path) -> bool:
+def _service_log(env: Env, label: str | None) -> Path | None:
+    manager = core_setup.manager_of(env.platform)
+    if not (label and manager):
+        return None
+    return core_setup.log_dir(manager, env.home) / core_setup.log_file_name(label)
+
+
+def _wait_healthy(
+    env: Env,
+    config: Path,
+    *,
+    version: str | None = None,
+    log: Path | None = None,
+    say: bool = True,
+) -> bool:
+    """`/api/health` 가 그 판(기본은 이 판)으로 답할 때까지 60 초. 서비스가 올라갔다는 것만으로는
+    「됐다」 가 아니다(IN66)."""
+    want = version or env.version
     start = env.clock()
-    while not env.healthy(config):
+    while (
+        env.served_version(config) != want
+    ):  # mutcheck: m8-install-coordinator-done-without-health
         if env.clock() - start >= ci.READY_SECONDS:
-            env.say(f"the coordinator did not answer within {int(ci.READY_SECONDS)} seconds")
+            if say:
+                try:
+                    url = _server_url(config)
+                except Exception:  # noqa: BLE001
+                    url = "the configured address"
+                tail = ci.one_line(env.read_log(log)[-400:], 200) if log is not None else ""
+                env.say(ci.coordinator_silent_line(url, str(log or "—"), tail))
             return False
         env.sleep(POLL_SECONDS)
     return True
@@ -1840,6 +2499,9 @@ def _finish(
         env.say(ci.link_failed_line(str(e)))
     else:
         env.say(ci.link_line(link), stream="out", log=ci.LINK_LOGGED)
+        for note in env.link_notes:
+            env.say(note)
+    env.link_notes.clear()
     wrote = _path_line(env, marker)  # 모든 역할에 넣는다 — 워커도 `rcm web` 을 칠 수 있어야 한다
     write_marker(env.root, marker)
     here = env.root / "current"
@@ -1928,6 +2590,8 @@ def make_link(
     *,
     environ: Mapping[str, str],
     now: datetime | None = None,
+    is_local: Callable[[str], bool] = rcm_setup.is_local_address,
+    notes: list[str] | None = None,
 ) -> str:
     """로그인 링크 한 줄의 주소 — 한 번 쓰는 표(`lt-…`)를 싣고 토큰은 싣지 않는다(약속 F).
 
@@ -1945,19 +2609,35 @@ def make_link(
     kind = ci.kinds_of(raw)
     try:
         if kind == "server":
-            return _server_link(Path(path), environ, now)
+            return _server_link(Path(path), environ, now, is_local, notes)
         return _asked_link(Path(path), kind)
     except ConfigError as e:
         raise LinkError(str(e)) from None
 
 
-def _server_link(path: Path, environ: Mapping[str, str], now: datetime | None) -> str:
+def _server_link(
+    path: Path,
+    environ: Mapping[str, str],
+    now: datetime | None,
+    is_local: Callable[[str], bool] = rcm_setup.is_local_address,
+    notes: list[str] | None = None,
+) -> str:
     from remote_ci_monitor.config import load_server_config
     from remote_ci_monitor.store import Store, StoreError
 
     cfg = load_server_config(path, environ=dict(environ))
     label = _host_label(environ)
     ticket = Store.new_login_ticket()
+    bind = cfg.server.bind
+    address = bind if bind not in ("0.0.0.0", "", "::") else "127.0.0.1"
+    sources = ["local"]
+    if environ.get("SSH_CONNECTION"):  # 화면 없이 SSH 로 설치했다(§4.16, IN158)
+        target = ci.ssh_link_target(environ.get("SSH_CONNECTION"), bind, is_local)
+        if target is not None:
+            address, client = target
+            sources = ["local", client]
+        elif notes is not None:
+            notes.append(ci.only_here_line())
     try:
         store = Store(cfg.data_dir / "rcm.sqlite3")
         try:
@@ -1966,7 +2646,7 @@ def _server_link(path: Path, environ: Mapping[str, str], now: datetime | None) -
                 kind="admin",
                 name=f"{label}-web",
                 paired_host=label,
-                sources=["local"],
+                sources=sources,
                 parent=None,
                 now=now or datetime.now(UTC),
             )
@@ -1974,8 +2654,6 @@ def _server_link(path: Path, environ: Mapping[str, str], now: datetime | None) -
             store.close()
     except (StoreError, OSError) as e:
         raise LinkError(f"cannot open the coordinator's database ({e})") from None
-    bind = cfg.server.bind
-    address = bind if bind not in ("0.0.0.0", "", "::") else "127.0.0.1"
     return ci.login_url(address, cfg.server.port, ticket)
 
 
@@ -2011,12 +2689,15 @@ def _asked_link(path: Path, kind: str) -> str:
 def cmd_web_link(config: str | None, environ: Mapping[str, str] | None = None) -> int:
     """`rcm web` — 로그인 링크 한 줄을 찍는다. 종료 0 · 1 · 2."""
     env = dict(os.environ if environ is None else environ)
+    notes: list[str] = []
     try:
-        link = make_link(Path(config).expanduser() if config else None, environ=env)
+        link = make_link(Path(config).expanduser() if config else None, environ=env, notes=notes)
     except LinkError as e:
         sys.stderr.write(f"rcm: could not make the sign-in link: {e}\n")
         return ci.EXIT_FAILED
     sys.stdout.write(ci.link_line(link) + "\n")
+    for note in notes:
+        sys.stderr.write(note + "\n")
     return ci.EXIT_OK
 
 
