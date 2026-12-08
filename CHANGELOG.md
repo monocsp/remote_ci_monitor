@@ -383,10 +383,13 @@ of a key bumps that number and is listed here.
   ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
 - **The one-line installer's `--remove` is stricter.** It refuses a coordinator when it cannot
   tell whether jobs are running (a missing, unreadable or empty database) and counts `cancelling`
-  jobs as running. It removes only a service file that is the copy setup prepared or one the
-  installer lists, and a failed `systemctl enable` is an error instead of a success. The release
-  guard also refuses `python -mremote_ci_monitor.install`, a `-c` text that imports the
-  installer, `. rcm-install.sh`, `source rcm-install.sh` and a pipe of the script into a shell.
+  jobs as running. It refuses a file in the service place that is not an rcm service (unless
+  the installer lists it), and a failed `systemctl enable` is an error instead of a success. The
+  release guard also refuses `python -mremote_ci_monitor.install`, a `-c` text that imports the
+  installer, `. rcm-install.sh`, `source rcm-install.sh` and the script piped into a shell, also
+  through `curl -o -` or other commands in between. The installer finds `sudo` in
+  `/usr/sbin:/usr/bin:/sbin:/bin`, not in your `PATH`, and SIGTERM or SIGHUP at the password
+  prompt stops the install (only Ctrl-C is a refusal).
 
 ## [0.16.0] - 2026-12-04
 

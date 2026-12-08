@@ -149,23 +149,15 @@ def _in_system_place(entry: Path) -> Path | None:
     return None
 
 
-def _is_ours(entry: Path, label: str, manager: str, config: Any, trusted: Sequence[Path]) -> bool:
-    """이 서비스 항목이 설치 프로그램이 둔 것인가(review-m8pr3 #4). 바이트가 설정 폴더의 준비된
-    사본과 같거나, 설치 표지가 그 경로를 적었거나, 부른 쪽이 넘겨받으려고 믿은 경로여야 한다.
-    아무 라벨이나 지우면 M9 의 교체와 M10 의 끊기가 사람이 손으로 둔 서비스를 지울 수 있다."""
+def _is_ours(entry: Path, trusted: Sequence[Path]) -> bool:
+    """`SYSTEM.scan()` 이 rcm 서비스로 알아보지 못한 항목 — 라벨 자리에 있는 낯선 파일 — 을 지워도
+    되는가(review-m8pr3 #4, 코디네이터 결정 2라운드). 부른 쪽이 넘겨받으려고 믿은 경로이거나 설치
+    표지가 그 경로를 적은 것만 지운다. 스캔이 rcm 서비스로 알아본 사용자 자리의 파일은 이 검사를
+    거치지 않는다(IN136 — 준비된 사본이 있든 없든 받는다)."""
     if entry in trusted:
         return True
-    try:
-        data = entry.read_bytes()
-    except OSError:
-        return entry.is_symlink()  # 끊어진 링크는 읽을 것이 없고 링크만 없어진다
-    if config is not None:
-        prepared = core_setup.staged_service_dir(Path(config)) / core_setup.service_file_name(
-            label, manager
-        )
-        with contextlib.suppress(OSError):
-            if prepared.read_bytes() == data:
-                return True
+    if not os.path.lexists(entry):
+        return True  # 지울 것이 없다
     marker = read_marker(SYSTEM.home() / ".local" / "share" / ci.ROOT_NAME)
     return marker is not None and any(
         f.get("kind") == "service" and f.get("path") == str(entry) for f in marker.files
@@ -176,7 +168,8 @@ def remove_service(label: str, *, manager: str, from_inside: bool = False) -> No
     """라벨의 사용자 자리 서비스를 내리고 그 항목을 지운다(§4.10, 약속 D ② · O).
 
     지우는 것은 서비스 자리의 항목이다 — 심링크면 링크만 없어진다(IN154). 시스템 자리의 서비스면
-    아무것도 부르지 않고 거절한다(IN136). 설치 프로그램이 두지 않은 파일이면 거절한다(`_is_ours`).
+    아무것도 부르지 않고 거절한다(IN136). 스캔이 rcm 서비스로 알아본 사용자 자리의 파일은 누가
+    두었든 받는다. 알아보지 못한 낯선 파일이면 거절한다(`_is_ours`).
     `from_inside=True` 는 그 서비스 자신의 프로세스가 부를 때라 `bootout` 도 정지도 하지 않고
     `disable` 만 한다(IN135) — 종료 0 은 다시 띄우지 않는다."""
     _remove_service(label, manager, from_inside, ())
@@ -185,7 +178,7 @@ def remove_service(label: str, *, manager: str, from_inside: bool = False) -> No
 def _remove_service(label: str, manager: str, from_inside: bool, trusted: Sequence[Path]) -> None:
     suffix = ".plist" if manager == core_setup.LAUNCHD else ".service"
     mine: list[Path] = []
-    configs: dict[Path, Any] = {}
+    recognised: set[Path] = set()
     system_place: Path | None = None
     for found in SYSTEM.scan():
         entry = getattr(found, "entry", None)
@@ -196,16 +189,15 @@ def _remove_service(label: str, manager: str, from_inside: bool, trusted: Sequen
             system_place = place
         else:
             mine.append(entry)
-            configs[entry] = getattr(found, "config", None)
+            recognised.add(entry)
     if system_place is not None and not mine:  # 시스템 자리는 건드리지 않는다
         raise ServiceError(ci.system_service_line(label, str(system_place)))
     if not mine:
         fallback = core_setup.install_path(label, manager, SYSTEM.home())
         if os.path.lexists(fallback):
             mine.append(fallback)
-            configs[fallback] = None
     for entry in mine:  # 내리기 전에 — 남의 파일이면 아무것도 부르지 않는다
-        if not _is_ours(entry, label, manager, configs.get(entry), trusted):
+        if entry not in recognised and not _is_ours(entry, trusted):
             raise ServiceError(ci.not_ours_line(str(entry)))
     unit = core_setup.unit_name(label)
     if not from_inside:  # 안에서 부르면 자기를 멈추지 않는다
@@ -384,6 +376,11 @@ class _StepResult:
     interrupted: bool = False
 
 
+def sudo_program(env: Env) -> str | None:
+    """`sudo` 의 절대 경로 — `SAFE_ADMIN_PATH` 에서만 찾는다(IN144, 검증 2라운드 LOW)."""
+    return ci.find_admin_program("sudo", exists=env.lexists, trusted=env.trusted)
+
+
 class AdminSession:
     """한 번의 승격(§4.5, 약속 E). `sudo -v` 는 한 번이고 암호는 sudo 가 터미널에서 스스로 읽는다 —
     설치 프로그램은 암호를 받지도 넘기지도 않는다. 관리자 동작은 `sudo -n -- <절대 경로 argv>` 다.
@@ -404,8 +401,11 @@ class AdminSession:
         return {k: v for k, v in self.env.environ.items() if k != "SUDO_ASKPASS"}
 
     def sudo(self, args: Sequence[str], *, tty: bool = False) -> tuple[int, str]:
+        program = sudo_program(self.env)
+        if program is None:  # 암호를 받는 프로그램은 사용자의 PATH 에서 찾지 않는다
+            return 127, f"sudo: not found in {ci.SAFE_ADMIN_PATH}"
         self.env.elevated = True
-        spawn = Spawn(("sudo", *args), self._clean_env(), "tty" if tty else "devnull", False, None)
+        spawn = Spawn((program, *args), self._clean_env(), "tty" if tty else "devnull", False, None)
         return self.env.spawn(spawn, None)
 
     def admin(self, argv: Sequence[str]) -> tuple[int, str]:
@@ -449,6 +449,8 @@ class AdminSession:
         """`declined` · `interrupted` · `ok`. 암호를 물을 수 있는 호출은 이 `sudo -v` 하나뿐이다."""
         self._hold_signals()
         code, _ = self.sudo(["-v"], tty=True)
+        if self.signum in (signal.SIGTERM, signal.SIGHUP):  # 거절이 아니라 중단이다
+            return "interrupted"
         if code != 0:  # 틀린 암호 · 터미널 없음 · 암호 입력 중의 Ctrl-C 는 거절이다
             self.signum = None
             return "declined"
@@ -1604,9 +1606,11 @@ def main(argv: Sequence[str] | None = None, *, env: Env | None = None) -> int:
     try:
         return _main(argv, env)
     finally:
-        if env.elevated:
+        program = sudo_program(env) if env.elevated else None
+        if program is not None:
+            clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
             with contextlib.suppress(Exception):
-                env.spawn(Spawn(("sudo", "-k"), env.environ, "devnull", False, None), None)
+                env.spawn(Spawn((program, "-k"), clean, "devnull", False, None), None)
 
 
 def _main(argv: Sequence[str] | None, env: Env) -> int:

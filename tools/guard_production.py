@@ -1141,24 +1141,45 @@ def _code_runs_installer(words: list[str]) -> bool:
     return False
 
 
+def _curl_targets(words: list[str]) -> list[str]:
+    """`curl` 이 파일로 쓰는 곳들 — `-o X` · `-oX` · `-fsSLo X` · `--output X` · `--output=X`.
+    `-O` · `-J` · `--remote-name` 은 이름을 따로 정하지 않는 파일이라 `""` 로 센다. 하나도 없으면
+    빈 목록."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output":
+            out.append(nxt)
+        elif w.startswith("--output="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--remote-name"):
+            out.append("")
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        elif re.fullmatch(r"-[A-Za-z]*o", w):
+            out.append(nxt)
+        elif re.fullmatch(r"-[A-Za-z]*o.+", w):
+            out.append(w.split("o", 1)[1])
+        elif re.fullmatch(r"-[A-Za-z]*[OJ][A-Za-z]*", w):
+            out.append("")
+    return out
+
+
 def _fetch_to_file(head: str, words: list[str]) -> bool:
     """`curl` · `wget` 이 받은 것을 표준 출력이 아니라 파일로 쓰는가 — 그러면 셸에 파이프로 넘어가지
-    않는다."""
+    않는다. `-o -` · `--output -` 는 표준 출력이다."""
     if head == "curl":
-        return any(
-            re.fullmatch(r"-[A-Za-z]*[oOJ]", w) or w.startswith(("--output", "--remote-name"))
-            for w in words
-            if w.startswith("-")
-        )
+        return any(t != "-" for t in _curl_targets(words))
     if head == "wget":
         joined = " ".join(words)
         return not re.search(r"(?:^|\s)-[A-Za-z]*O\s*-(?:\s|$)|--output-document(?:=|\s+)-", joined)
     return False
 
 
-def _pipe_pairs(command: str) -> list[tuple[list[str], list[str]]] | None:
-    """`|` 로 이어진 조각 쌍들 — (앞 조각 낱말, 뒤 조각 낱말). 따옴표는 셸처럼 읽는다. 줄바꿈이
-    있거나 읽지 못하면 None(이어짐을 모른다 — 부르는 쪽이 넓게 막는다)."""
+def _pipelines(command: str) -> list[list[list[str]]] | None:
+    """`|` 로 이어진 조각의 사슬들 — 사슬 하나는 조각마다의 낱말 목록이다. `&&` · `||` · `;` ·
+    `&` 에서 사슬이 끊어진다. 따옴표는 셸처럼 읽는다. 줄바꿈이 있거나 읽지 못하면 None(이어짐을
+    모른다 — 부르는 쪽이 넓게 막는다)."""
     if "\n" in command:
         return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -1167,20 +1188,27 @@ def _pipe_pairs(command: str) -> list[tuple[list[str], list[str]]] | None:
         tokens = list(lexer)
     except ValueError:
         return None
-    pairs: list[tuple[list[str], list[str]]] = []
-    previous: list[str] = []
+    chains: list[list[list[str]]] = []
+    chain: list[list[str]] = []
     current: list[str] = []
-    piped = False
     for token in tokens:
-        if token in ("|", "|&", "&&", "||", ";", "&", ";;"):
-            if piped and previous and current:
-                pairs.append((previous, current))
-            previous, current, piped = current, [], token in ("|", "|&")
-            continue
-        current.append(token)
-    if piped and previous and current:
-        pairs.append((previous, current))
-    return pairs
+        if token in ("|", "|&"):
+            if current:
+                chain.append(current)
+            current = []
+        elif token in ("&&", "||", ";", "&", ";;"):
+            if current:
+                chain.append(current)
+            if len(chain) > 1:
+                chains.append(chain)
+            chain, current = [], []
+        else:
+            current.append(token)
+    if current:
+        chain.append(current)
+    if len(chain) > 1:
+        chains.append(chain)
+    return chains
 
 
 def _installer_verdict(command: str) -> Verdict | None:
@@ -1213,20 +1241,24 @@ def _installer_verdict(command: str) -> Verdict | None:
                 return _installer_deny("runs the installer module")
             if _code_runs_installer(words):
                 return _installer_deny("runs the installer module from python -c")
-    pairs = _pipe_pairs(command)
-    if pairs is None:  # 이어짐을 모르면 넓게 본다
+    chains = _pipelines(command)
+    if chains is None:  # 이어짐을 모르면 넓게 본다
         if mentions and shell_waits:
             return _installer_deny("pipes the installer script into a shell")
         return None
-    for before, after in pairs:
-        before_argv, after_argv = _argv(shlex.join(before)), _argv(shlex.join(after))
-        if not before_argv or not after_argv:
+    for chain in chains:  # 셸로 끝나는 사슬 어디에서든 설치 프로그램을 읽으면 막는다
+        last = _argv(shlex.join(chain[-1]))
+        if not last or _name(last[0]) not in INSTALL_SHELLS:
             continue
-        head, words = _name(before_argv[0]), before_argv[1:]
-        reads = any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words)
-        into = _name(after_argv[0]) in INSTALL_SHELLS
-        if reads and into and not any(INSTALL_SCRIPT in w for w in after_argv[1:]):
-            return _installer_deny("pipes the installer script into a shell")
+        if any(INSTALL_SCRIPT in w for w in last[1:]):
+            continue
+        for stage in chain[:-1]:
+            argv = _argv(shlex.join(stage))
+            if not argv:
+                continue
+            head, words = _name(argv[0]), argv[1:]
+            if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+                return _installer_deny("pipes the installer script into a shell")
     return None
 
 

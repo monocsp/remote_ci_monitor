@@ -22443,14 +22443,25 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 남이 둔 서비스 파일도 내리고 지운다(review #4)
+        # rcm 서비스가 아닌 낯선 파일도 내리고 지운다(review #4)
         name="m8-remove-service-any-file",
         path="src/remote_ci_monitor/install.py",
-        old="        if not _is_ours(entry, label, manager, configs.get(entry), trusted):\n",
+        old="        if entry not in recognised and not _is_ours(entry, trusted):\n",
         new="        if False:\n",
         tests=(
             "tests/test_install_python_m8.py::"
-            "test_review_med4_a_service_file_nobody_prepared_is_refused_untouched",
+            "test_review_med4_a_file_that_is_not_an_rcm_service_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 스캔이 rcm 서비스로 알아본 파일도 준비된 사본이 없으면 거절한다 — IN136 을 뒤집는다
+        name="m8-remove-service-needs-prepared-copy",
+        path="src/remote_ci_monitor/install.py",
+        old="        if entry not in recognised and not _is_ours(entry, trusted):\n",
+        new="        if not _is_ours(entry, trusted):\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in136_a_hand_placed_user_service_is_taken_down_and_deleted",
         ),
     ),
     Mutant(
@@ -22495,11 +22506,15 @@ MUTANTS = (
         # `rcm-install.sh` 의 이름을 댄 명령이면 모두 막는다 — 읽기도 막힌다(IN68)
         name="m8-guard-blocks-reading",
         path="tools/guard_production.py",
-        old="        head, words = _name(argv[0]), argv[1:]\n",
+        old=(
+            "        head, words = _name(argv[0]), argv[1:]\n"
+            "        if head.endswith(INSTALL_SCRIPT):\n"
+        ),
         new=(
             "        head, words = _name(argv[0]), argv[1:]\n"
             "        if any(INSTALL_SCRIPT in w for w in argv):\n"
             '            return _installer_deny("names the installer script")\n'
+            "        if head.endswith(INSTALL_SCRIPT):\n"
         ),
         tests=("tests/test_guard_install_m8.py::test_in68_reading_the_installer_is_allowed",),
     ),
@@ -22571,8 +22586,8 @@ MUTANTS = (
         name="m8-admin-no-sudo-k",
         path="src/remote_ci_monitor/install.py",
         old=(
-            '                env.spawn(Spawn(("sudo", "-k"), env.environ, "devnull", '
-            "False, None), None)\n"
+            '                env.spawn(Spawn((program, "-k"), clean, "devnull", False, None), '
+            "None)\n"
         ),
         new="                pass\n",
         tests=(
@@ -23067,6 +23082,48 @@ MUTANTS = (
         new="        tmp = dest.with_name",
         tests=(
             "tests/test_tool_install_m8.py::test_in174_the_prepared_copy_is_written_before_the_placed_file",
+        ),
+    ),
+    Mutant(
+        # `sudo` 를 사용자의 PATH 에서 찾는다 — 암호를 받는 프로그램이 바뀐다(IN144, 2라운드)
+        name="m8-sudo-from-user-path",
+        path="src/remote_ci_monitor/install.py",
+        old='    return ci.find_admin_program("sudo", exists=env.lexists, trusted=env.trusted)\n',
+        new='    return "sudo"\n',
+        tests=(
+            "tests/test_install_admin_m8.py::test_in144_sudo_itself_is_found_in_the_safe_path_not_the_users",
+        ),
+    ),
+    Mutant(
+        # 암호를 묻는 중의 SIGTERM · SIGHUP 을 거절로 센다 — 중단하지 않는다(IN163, 2라운드)
+        name="m8-sigterm-at-the-prompt-declines",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if self.signum in (signal.SIGTERM, signal.SIGHUP):  # 거절이 아니라 중단이다\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in163_e_sigterm_or_sighup_at_the_password_prompt_stops_the_install",
+        ),
+    ),
+    Mutant(
+        # `curl -o -` 도 파일로 받는 명령으로 본다 — 표준 출력으로 셸에 가는 줄이 지난다(2라운드)
+        name="m8-guard-curl-output-dash-is-a-file",
+        path="tools/guard_production.py",
+        old='        return any(t != "-" for t in _curl_targets(words))\n',
+        new="        return bool(_curl_targets(words))\n",
+        tests=(
+            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+        ),
+    ),
+    Mutant(
+        # 셸 바로 앞 조각만 본다 — 사이에 `tee` 가 끼면 지난다(2라운드)
+        name="m8-guard-checks-the-adjacent-stage-only",
+        path="tools/guard_production.py",
+        old="        for stage in chain[:-1]:\n",
+        new="        for stage in chain[-2:-1]:\n",
+        tests=(
+            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
