@@ -2,14 +2,15 @@
 「스스로 켜고 끈다」 · §7.1 의 PK23 · PK37 · PK90 · PK107 · PK108 · PK109 · PK110 · PK126 · PK127).
 
 위는 순수 함수다 — `review_rows` 는 기록(`RoutedJob`)과 지금의 모드를 받아 바뀔 때만 새 모드를 준다.
-아래는 시험 서버로 프리셋 키 · 열쇠 `routing_mode:<프리셋>` · `GET /api/routing` 의 줄을 본다. 시계는
+아래는 시험 서버로 프리셋 키 · 열쇠 `routing_mode:<프리셋>` · `GET /api/routing` 의 줄을 본다.
+시계는
 주입한 것을 손으로 민다.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ from remote_ci_monitor.config import ConfigError, parse_preset
 from remote_ci_monitor.core import routing as r
 from remote_ci_monitor.core.model import QUEUED, Requester, Source
 from test_routing_m7 import NOW, batch, routed
-from test_server_m5n import HOST_B, HOST_C, PRESETS, M5nServer
+from test_server_m5n import HOST_B, HOST_C, PRESETS, PROBES, M5nServer
 
 # ── 설정 키 `machine_choice` · `yield_seconds` ────────────────────────────────
 
@@ -112,12 +113,12 @@ def test_pk108_twenty_decided_with_a_negative_net_turns_it_off_and_nineteen_does
     그때로 옮는다. `decided` 19 · `net` 음수: `fastest` 그대로다."""
     # 켠 뒤에 끝난 잡이다 — 기록의 끝난 시각이 `since` 뒤여야 센다
     state = r.ModeState(r.MODE_FASTEST, NOW - timedelta(seconds=10_000), r.REASON_AUTO_ON, None)
-    rows = fastest_rows(20, actual=-100)  # 끝난 시각 = NOW + (-100)  → since 뒤
+    rows = fastest_rows(20)  # 끝난 시각이 since 뒤다
     got = review(state, rows)
     assert got is not None
     assert (got.mode, got.reason, got.since) == (r.MODE_FIRST_FREE, r.REASON_AUTO_OFF, NOW)
     assert got.numbers is not None and got.numbers["net"] is not None and got.numbers["net"] < 0
-    assert review(state, fastest_rows(19, actual=-100)) is None
+    assert review(state, fastest_rows(19)) is None
 
 
 def test_pk108_a_net_of_zero_or_better_keeps_it_on():
@@ -156,7 +157,8 @@ def replace_finished(row: r.RoutedJob, at: datetime) -> r.RoutedJob:
 
 def test_pk127_an_error_that_cannot_be_measured_never_turns_it_on():
     """PK127 — `decided` 60 · `moved` 25 인데 어느 잡에도 `took_host` 후보의 예상이 없다:
-    `GET /api/routing` 의 그 줄은 `net` 이 null · `not enough runs` 이고 검토 뒤에도 모드는 `first-free`."""
+    `GET /api/routing` 의 그 줄은 `net` 이 null · `not enough runs` 이고 검토 뒤에도 모드는
+    `first-free`."""
     rows = batch(60, 25, took_in=None)
     (line,) = r.routing_stats(rows)
     assert (line.decided, line.moved) == (60, 25)
@@ -168,10 +170,7 @@ def test_pk127_a_null_net_after_twenty_runs_turns_a_server_made_fastest_off():
     """켠 프리셋의 `since` 뒤 기록이 `decided` 20 인데 `net` 이 null 이다: `first-free` ·
     `auto_off` 이고 열쇠의 `numbers.net` 이 null 이다. 같은데 `decided` 19 면 그대로다."""
     state = r.ModeState(r.MODE_FASTEST, NOW - timedelta(seconds=10_000), r.REASON_AUTO_ON, None)
-    rows = [
-        routed(i, mode=r.MODE_FASTEST, code=r.CODE_YIELDED, took_in=None, actual=-100)
-        for i in range(20)
-    ]
+    rows = [routed(i, mode=r.MODE_FASTEST, code=r.CODE_YIELDED, took_in=None) for i in range(20)]
     got = review(state, rows)
     assert got is not None
     assert (got.mode, got.reason) == (r.MODE_FIRST_FREE, r.REASON_AUTO_OFF)
@@ -370,22 +369,25 @@ def test_a_key_that_cannot_be_read_counts_as_first_free(ms):
 # ── 뒷길: 프리셋 키와 reload ──────────────────────────────────────────────────
 
 
-def test_pk23_first_free_and_reload_hands_the_waiting_job_to_the_idle_lane_but_keeps_the_running_one(
+def test_pk23_first_free_and_reload_hands_the_waiting_job_to_the_idle_lane_keeping_the_running(
     tmp_path,
 ):
     """PK23 — 양보되는 잡 하나와 다른 컴퓨터에서 도는 잡 하나가 있을 때 `machine_choice =
     "first-free"` 를 적고 `rcm reload` 한다: 기다리던 잡은 다음 물음에서 노는 레인이 집고 돌던 잡은
     자기 결과로 끝난다."""
-    from test_yield_m7 import FASTANY, FAST, SLOW, yield_state
+    from test_yield_m7 import FAST, FASTANY, SLOW, rereport, yield_state
 
     srv = M5nServer(tmp_path, presets=PRESETS + FASTANY)
     try:
         running, waiting = yield_state(srv)  # SLOW 는 FAST 에서 도는 잡 때문에 waiting 을 양보한다
         assert srv.claim(SLOW)[0] == 204
         srv.write(
-            PRESETS + FASTANY.replace('machine_choice = "fastest"', 'machine_choice = "first-free"')
+            PROBES
+            + PRESETS
+            + FASTANY.replace('machine_choice = "fastest"', 'machine_choice = "first-free"')
         )
         assert srv.req("POST", "/reload", token="admin", json_body={})[0] == 200
+        rereport(srv)
         status, body = srv.claim(SLOW)
         assert status == 200 and int(body["job"]["id"]) == waiting
         assert srv.store.get_job(running).state == "running"
@@ -397,8 +399,9 @@ def test_pk23_first_free_and_reload_hands_the_waiting_job_to_the_idle_lane_but_k
 
 def test_pk37_reload_adding_fastest_succeeds_names_the_key_and_gates_the_waiting_job(tmp_path):
     """PK37 — 이미 기다리는 잡이 있는 프리셋에 `machine_choice = "fastest"` 를 적고 reload 한다:
-    reload 가 성공하고 바뀐 프리셋의 키 이름을 말한다. 기다리던 그 잡에 다음 물음부터 규칙이 걸린다."""
-    from test_yield_m7 import FAST, FASTANY, SLOW, idle_fast_asks, samples, two_computers
+    reload 가 성공하고 바뀐 프리셋의 키 이름을 말한다. 기다리던 그 잡에 다음 물음부터 규칙이
+    걸린다."""
+    from test_yield_m7 import FAST, FASTANY, SLOW, idle_fast_asks, rereport, samples, two_computers
 
     plain = FASTANY.replace('machine_choice = "fastest"\n', "")
     srv = M5nServer(tmp_path, presets=PRESETS + plain)
@@ -407,12 +410,14 @@ def test_pk37_reload_adding_fastest_succeeds_names_the_key_and_gates_the_waiting
         idle_fast_asks(srv)  # 노는 FAST 가 방금 물었다
         jid = srv.queued("fastany")
         assert "fastany" not in srv.app.choosy_presets(srv.clock())
-        srv.write(PRESETS + FASTANY)
+        srv.write(PROBES + PRESETS + FASTANY)
         status, body = srv.req("POST", "/reload", token="admin", json_body={})
         assert status == 200, body
         assert body["presets_changed_keys"]["fastany"] == ["machine_choice"]
         assert "fastany" in srv.app.choosy_presets(srv.clock())
-        # 같은 잡이 큐에 그대로 있고 다음 물음부터 규칙이 걸린다 — 노는 FAST 가 있으니 SLOW 는 못 집는다
+        rereport(srv)  # reload 가 세대를 올렸다 — 두 컴퓨터가 새 세대로 다시 보고한다
+        # 같은 잡이 큐에 그대로 있고 다음 물음부터 규칙이 걸린다 — 노는 FAST 가 있으니 SLOW 는 못
+        # 집는다
         assert srv.store.get_job(jid).state == "queued"
         samples(srv)
         srv.app._mark_dirty()

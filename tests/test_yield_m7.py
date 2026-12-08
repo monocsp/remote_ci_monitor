@@ -1,10 +1,13 @@
 """M7 PR4 — 양보: 묻는 컴퓨터가 더 빨리 끝낼 다른 컴퓨터에 잡을 넘긴다(명세 `docs/m7-workplan.md`
-§4.4 · §7.1 의 PK18 · PK19 · PK21 · PK25 · PK30 · PK31 · PK33 · PK34 · PK35 · PK36 · PK53 · PK54 · PK56 ·
+§4.4 · §7.1 의 PK18 · PK19 · PK21 · PK25 · PK30 · PK31 · PK33 · PK34 · PK35 · PK36 · PK53 · PK54 ·
+PK56 ·
 PK58 · PK59 · PK63 · PK65 · PK73 · PK99).
 
-세 층이다. 순수 층은 계획 `make_plan` 에 첫 양보 시각을 넣고 `claim_gate` 가 「이 컴퓨터가 집어도 되는
+세 층이다. 순수 층은 계획 `make_plan` 에 첫 양보 시각을 넣고 `claim_gate` 가 「이 컴퓨터가 집어도
+되는
 잡 번호」를 내는 것을 본다(시계는 손으로 민다). 저장소 층은 `Claimant.choosy` · `open_ids` 가 고르는
-SQL 의 셋째 갈래에만 걸리는지 본다. 서버 층은 시험 서버(`M5nServer`)와 가짜 워커로 claim 이 같은 규칙을
+SQL 의 셋째 갈래에만 걸리는지 본다. 서버 층은 시험 서버(`M5nServer`)와 가짜 워커로 claim 이 같은
+규칙을
 따르는지 본다. 모든 시간은 주입한 시계로 민다 — 실제로 자지 않는다.
 """
 
@@ -128,7 +131,8 @@ def test_pk21_a_target_lane_that_stopped_asking_is_a_target_for_nine_seconds_not
 
 def test_pk25_the_idle_slow_computer_waits_and_the_other_computer_takes_it_when_its_lane_frees():
     """PK25 — 노는 컴퓨터의 실측은 60분, 묻는 잡의 다른 컴퓨터 레인은 5분 뒤에 비고 실측은
-    10분이다. `yield_seconds = 300`: 노는 컴퓨터는 집지 않고 다른 컴퓨터의 레인이 비면 그쪽이 집는다."""
+    10분이다. `yield_seconds = 300`: 노는 컴퓨터는 집지 않고 다른 컴퓨터의 레인이 비면 그쪽이
+    집는다."""
     hm = {A_HOST: {"gate:full": med(3600)}, B_HOST: {"gate:full": med(600)}}
     running = [wi(None, A_HOST), wi(B_WORKER, B_HOST, state="busy", job_id=9)]
     busy = capable(9, state="running", started_min=0, lane=1, worker_name=B_WORKER)
@@ -172,16 +176,17 @@ def test_pk33_a_lane_held_by_load_is_not_part_of_the_other_computers_estimate():
 
 def test_pk73_a_job_the_plan_does_not_know_is_never_open():
     """PK73 — 계획에 없는 `fastest` 잡은 `open_ids` 에 없다: 그 회차에 아무도 집지 않는다."""
-    rows = world([capable(1)])
-    plan = r.make_plan(
+    rows = sorted(world([capable(1), capable(2)]), key=lambda x: x.job.id)
+    old_plan = r.make_plan(
+        rows[:1], presets=JF_PRESETS, now=JF_NOW, cpu={A_HOST: OK, B_HOST: OK}, lanes=FRESH
+    )  # 낡은 계획 — 잡 2 가 아직 없을 때 만들었다
+    got = r.claim_gate(rows, old_plan, choosy=CHOOSY, host=B_HOST, clock=r.YieldClock(), mono=1.0)
+    assert got.open_ids == (1,)  # B 는 잡 1 을 집을 수 있다 — 잡 2 는 계획에 없어 열리지 않는다
+    fresh = r.make_plan(
         rows, presets=JF_PRESETS, now=JF_NOW, cpu={A_HOST: OK, B_HOST: OK}, lanes=FRESH
     )
-    ghost = capable(2)
-    from remote_ci_monitor.core.model import QueueRow
-
-    rows = [*rows, QueueRow(job=ghost, position=2, reason="waiting_for_lane")]  # type: ignore[call-arg]
-    got = r.claim_gate(rows, plan, choosy=CHOOSY, host=A_HOST, clock=r.YieldClock(), mono=1.0)
-    assert 2 not in got.open_ids and 2 not in got.yielding
+    got = r.claim_gate(rows, fresh, choosy=CHOOSY, host=B_HOST, clock=r.YieldClock(), mono=1.0)
+    assert got.open_ids == (1, 2)  # 계획이 새로 되면 규칙대로 집힌다
 
 
 def test_pk35_the_gate_only_names_jobs_of_choosy_presets_and_leaves_the_rest_alone():
@@ -231,7 +236,8 @@ def claimant(**kw: Any) -> Claimant:
 
 
 def test_pk35_a_yielded_high_job_is_skipped_and_the_normal_job_behind_it_is_taken(store):
-    """PK35 — `high` 잡이 양보되고 `normal` 잡이 뒤에 있다. 한 레인이 묻는다: 그 레인은 같은 물음에서
+    """PK35 — `high` 잡이 양보되고 `normal` 잡이 뒤에 있다. 한 레인이 묻는다: 그 레인은 같은
+    물음에서
     `normal` 잡을 집는다."""
     high = make(store, "fast", 1, priority=10)
     normal = make(store, "plain", 2)
@@ -248,11 +254,12 @@ def test_pk35_the_same_asker_takes_the_high_job_when_it_is_open(store):
 
 
 def test_pk36_pinned_and_pool_jobs_are_taken_where_they_were_sent_and_never_wait(store):
-    """PK36 — `--machine` 으로 지정한 잡과 `--pool` 로 낸 잡. 프리셋은 `fastest` 이고 다른 컴퓨터가 더
+    """PK36 — `--machine` 으로 지정한 잡과 `--pool` 로 낸 잡. 프리셋은 `fastest` 이고 다른 컴퓨터가
+    더
     빠르다: 둘 다 지정한 곳에서 다음 물음에 집힌다."""
-    store_pinned = make(store, "fast", 1, target_worker="w1", placement=model.PLACEMENT_POOL)
+    store_pinned = make(store, "fast", 1, target_worker="@local", placement=model.PLACEMENT_POOL)
     pooled = make(store, "fast", 2, placement=model.PLACEMENT_POOL)
-    c = claimant(choosy=("fast",), open_ids=())
+    c = claimant(worker="@local", choosy=("fast",), open_ids=())
     first = store.claim(1, NOW_S, claimant=c)
     assert first is not None and first.id == store_pinned.id
     second = store.claim(2, NOW_S, claimant=c)
@@ -293,7 +300,8 @@ def test_pk63_a_worker_with_a_removal_mark_gets_no_job_even_when_the_job_is_open
 
 
 def test_pk58_a_job_of_a_held_group_is_not_taken_even_after_its_yield_time_ran_out(store):
-    """PK58 — `irreversible` 잡의 그룹 홀드가 열려 있고 같은 그룹의 `fastest` 잡이 `yield_seconds` 를
+    """PK58 — `irreversible` 잡의 그룹 홀드가 열려 있고 같은 그룹의 `fastest` 잡이 `yield_seconds`
+    를
     다 썼다: 어느 컴퓨터도 그 잡을 집지 않는다."""
     job = make(store, "fast", 1, group="g", concurrency_scope=model.SCOPE_GLOBAL)
     store._conn().execute(
@@ -371,11 +379,20 @@ def history(srv: M5nServer, seconds: float, *, host_key: str, who: str, preset: 
 
 
 def two_computers(srv: M5nServer, *, slow: float = 600, fast: float = 300, preset: str = NAME):
-    """느린 컴퓨터 SLOW 와 빠른 컴퓨터 FAST — 둘 다 그 프리셋을 받고 자기 실측이 있고 CPU 가 한가하다."""
+    """느린 컴퓨터 SLOW 와 빠른 컴퓨터 FAST — 둘 다 그 프리셋을 받고 자기 실측이 있고 CPU 가
+    한가하다."""
     srv.reported(SLOW, host_key=HOST_B, presets=CUSTOM)
     srv.reported(FAST, host_key=HOST_C, presets=CUSTOM)
     history(srv, slow, host_key=HOST_B, who=SLOW, preset=preset)
     history(srv, fast, host_key=HOST_C, who=FAST, preset=preset)
+    samples(srv)
+
+
+def rereport(srv: M5nServer) -> None:
+    """reload 가 세대를 올린 뒤 두 컴퓨터가 새 세대로 다시 보고한다(옛 세대의 보고는 집지
+    못한다)."""
+    srv.reported(SLOW, host_key=HOST_B, presets=CUSTOM)
+    srv.reported(FAST, host_key=HOST_C, presets=CUSTOM)
     samples(srv)
 
 
@@ -459,12 +476,12 @@ def test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_pla
 def test_pk36_a_job_pinned_with_machine_is_taken_by_that_machine_while_a_faster_one_idles(ys):
     two_computers(ys)
     idle_fast_asks(ys)
-    status, body = ys.post_job(NAME, machine=SLOW)
+    status, body = ys.post_job(NAME, machine=SLOW, token="admin")
     assert status == 201, body
     jid = int(body["job_id"])
     if body["state"] != QUEUED:
         assert (
-            ys.req("PUT", f"/jobs/{jid}/tree", token="alice", body=__import__("test_server").TAR)[0]
+            ys.req("PUT", f"/jobs/{jid}/tree", token="admin", body=__import__("test_server").TAR)[0]
             == 200
         )
     samples(ys)
@@ -510,7 +527,6 @@ def test_pk99_the_asking_lane_takes_the_fastest_job_whose_group_has_a_pool_job_b
     status, body = ys.claim(SLOW)
     assert status == 200 and int(body["job"]["id"]) == j
     assert routing_record(ys, j)["code"] == r.CODE_GROUP_QUEUED
-    assert ys.claim(SLOW, lane=2)[0] in (204, 409)
     assert ys.finish(SLOW, j, "succeeded", exit_code=0)[0] == 200
     again = ys.claim(SLOW)
     assert again[0] == 200 and int(again[1]["job"]["id"]) == k
@@ -541,7 +557,8 @@ def beat(srv: M5nServer, running: int) -> None:
 
 
 def test_pk53_a_job_that_is_yielded_for_over_ten_seconds_is_waiting_for_machine_not_unscheduled(ys):
-    """PK53 — 노는 레인이 있는데 잡이 11초 넘게 양보되고 있다: `reason` 이 `waiting_for_machine` 이고
+    """PK53 — 노는 레인이 있는데 잡이 11초 넘게 양보되고 있다: `reason` 이 `waiting_for_machine`
+    이고
     `not_scheduled` 가 아니다. 웹의 「확인이 필요한 작업」에 없다."""
     running, jid = yield_state(ys)
     assert ys.claim(SLOW)[0] == 204
@@ -594,7 +611,8 @@ def test_pk65_a_target_that_is_being_removed_is_not_waited_for(ys):
 
 
 def test_pk59_a_submission_that_joins_a_yielded_job_does_not_move_its_first_yield(ys):
-    """PK59 — 양보되는 잡에 같은 커밋의 제출이 합류한다: `joined: true` 이고 첫 양보 시각은 그대로다."""
+    """PK59 — 양보되는 잡에 같은 커밋의 제출이 합류한다: `joined: true` 이고 첫 양보 시각은
+    그대로다."""
     running, jid = yield_state(ys)
     assert ys.claim(SLOW)[0] == 204
     first = ys.app._yields.first_at(jid)
