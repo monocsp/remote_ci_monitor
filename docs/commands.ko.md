@@ -54,8 +54,8 @@
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
 | `rcm web [--config PATH]` | 코디네이터의 웹 화면을 이 컴퓨터로 로그인한 채 여는 링크를 찍는다. 링크에는 토큰이 아니라 10분 동안 한 번만 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 실행한다 |
-| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다 |
-| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다 |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다. DB 를 직접 열기 때문에 메인 교체가 비우는 · 봉인된 · 대기 중인 동안과 메인을 이미 넘긴 컴퓨터에서는 **2** 로 끝난다 |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다. 메인이 다른 컴퓨터로 옮겨 간 컴퓨터(`handed-over.json` 이 있다)에서는 옮겨 갔다는 쪽만 보이고, 새 메인의 워커가 되지 못하면 서비스 관리자가 다시 띄우도록 1 로 끝난다([메인 옮기기](operating.md#moving-the-coordinator-to-another-machine)) |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |
 | `rcm leave [--config PATH] [--yes] [--json]` | 워커 컴퓨터에서: 이 워커가 연결된 코디네이터와의 연결을 끊고 이 컴퓨터의 워커 설정과 서비스를 지운다. 먼저 묻고, 취소할 작업을 이름으로 보여 준다(`--yes` 는 묻지 않는다. 터미널이 없고 `--yes` 도 없으면 묻지 못하므로 아무것도 하지 않고 종료 2). 종료 코드 **0** 은 코디네이터가 확인한 때, **1** 은 코디네이터가 거절해 이 컴퓨터에 바뀐 것이 없는 때, **2** 는 사용법 오류나 「아니오」, **3** 은 코디네이터에 닿지 못한 때다. 3 이면 이 컴퓨터는 이미 멈췄고, 코디네이터가 답할 때 알리미가 알린다. `--json` 은 키 열 개를 한 줄로 낸다. 자세한 것은 [워커가 떠날 때](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
@@ -85,6 +85,17 @@
 주면 서버가 찾지 못하는 ref 도 2 다.
 `rcm wait` 은 서버가 안 닿으면 60초 동안 기다렸다가(`reconnecting…`) 3 으로 나간다. `rcm eta` ·
 `rcm jobs` · `rcm top` 은 곧바로 `cannot reach <url>` 과 함께 3 이다.
+
+메인이 다른 컴퓨터로 옮겨 가면 명령이 따라간다([규칙](configuration.md#second-build-machine-remote-worker)).
+옛 메인에게서 `503 handed_over` 를 받았을 때, 또는 루프백이 아닌 고정 주소의 짝지은 클라이언트가
+신원을 증명하는 서버를 정확히 하나 찾았을 때 stderr 에 `server moved: <옛 주소> → <새 주소>` 를
+적고, 같은 요청을 새 주소로 다시 보내며, `client.toml` 옆에 `server-moved.json` 을 쓴다.
+`rcm run` 은 메인이 교체 중이면(`409 handing_over`) 2 로 끝내지 않고 기다린다. 5초마다 다시 보내고
+`the coordinator is moving to another machine — waiting (Ctrl-C to stop)` 를 처음 한 번과 그 뒤
+1분마다 적는다. Ctrl-C 는 종료 130 이다. 옮긴 뒤의 `rcm wait` 은 새 메인의 같은 번호 잡이 마지막으로
+본 프리셋 · 만든 시각과 같을 때만 기다리기를 잇는다. 다르면 `job N on <url> is not the job this
+command was waiting for` 와 함께 3 으로 끝난다. 워커가 옮긴 곳을 따라가는 동안 `rcm worker --check`
+의 `server` 행에 `using <새 주소> (moved from <옛 주소> at <시각>)` 이 붙는다.
 
 ## 클라이언트를 최신으로
 

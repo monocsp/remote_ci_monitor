@@ -847,6 +847,8 @@ def _plain_reason_text(row: dict[str, Any], workers: list[dict[str, Any]] | None
     if reason == "waiting_for_lane":
         ahead = row.get("ahead_job_id")
         return f"waiting for lane · behind #{ahead}" if ahead else "waiting for lane"
+    if reason == "waiting_for_machine":
+        return "waiting for a faster machine"
     if reason == "held_by_load":
         _n, why = held_summary(workers)
         # 레인의 CPU 부하와 그 잡이 기다리는 컴퓨터의 까닭(메모리 · GPU)은 둘 다 보인다 — 하나가
@@ -1717,7 +1719,7 @@ def decisions_lines(doc: Any, *, days: int) -> list[str]:
     rows = [x for x in items or [] if isinstance(x, Mapping)]
     if not rows:
         return [f"no routing records in the last {days} days"]
-    head = ["preset", "mode", "decided", "moved", "error", "saved", "net", "ready"]
+    head = ["preset", "mode", "decided", "moved", "other", "error", "saved", "net", "ready"]
     table = [head]
     for x in rows:
         table.append(
@@ -1726,6 +1728,7 @@ def decisions_lines(doc: Any, *, days: int) -> list[str]:
                 str(x.get("mode") or "?"),
                 str(x.get("decided", DASH)),
                 str(x.get("moved", DASH)),
+                str(x.get("other", DASH)),
                 _signed_duration(x.get("error")),
                 _signed_duration(x.get("saved")),
                 _signed_duration(x.get("net")),

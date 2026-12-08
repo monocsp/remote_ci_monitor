@@ -281,6 +281,9 @@
         if (loadNotes.length) parts.push(loadNotes.join(" · "));
         out.text = parts.join(" · "); break;
       }
+      case "waiting_for_machine":
+        // 서버가 더 빠른 컴퓨터를 기다리게 한 잡(M7 §4.4) — 스스로 풀리는 이유라 actionable 아님
+        out.text = T(lang, "reason.waiting_for_machine"); break;
       case "blocked_by_group": {
         var bb = row.blocked_by || {};
         // 조각은 남기고 모르는 숫자만 —(「frees in —」): 막는 잡이 있는 한 「언제 풀리나」는 늘 묻는 질문이다
@@ -1207,6 +1210,180 @@
     return "";
   }
 
+  // ── M7 PR5 — 어디로 보내나(docs/m7-workplan.md §4.5) ──
+  // 서버는 코드와 숫자만 보내고 글은 여기서 짓는다(결정 37). 모르는 수(`null`)는 「—」이고 0 이 아니다.
+  // 옛 서버의 문서(`routing_choice` · `trial_of` · `/api/routing` 이 없다)는 오늘과 같은 화면이다(PK89).
+  /** 예상 초 → `~8m` · `8분`. `core/render_text._approx` 와 같은 눈금이다. 모르면 `—`. */
+  function approxDuration(seconds, lang) {
+    if (!isNum(seconds)) return DASH;
+    var s = Math.max(0, Math.round(seconds));
+    var ko = lang === "ko";
+    if (s < 60) return ko ? s + "초" : "~" + s + "s";
+    var m = Math.round(s / 60);
+    if (m < 60) return ko ? m + "분" : "~" + m + "m";
+    var h = Math.floor(m / 60), mm = m % 60;
+    return ko ? h + "시간 " + mm + "분" : "~" + h + "h " + pad2(mm) + "m";
+  }
+  function routingOptions(choice) {
+    return choice && typeof choice === "object" && Array.isArray(choice.options)
+      ? choice.options.filter(function (o) { return o && typeof o === "object"; }) : [];
+  }
+  /** 대기 행의 `routing_choice` → 한 줄. 말할 것이 없으면 null(`first-free` 는 「적용 안 함」이라 말한다). */
+  function routingChoiceText(choice, lang) {
+    if (!choice || typeof choice !== "object" || Array.isArray(choice)) return null;
+    var code = choice.code, machine = choice.machine, options = routingOptions(choice);
+    if ((code === "would_yield" || code === "yielded") && typeof machine === "string" && machine) {
+      var target = null;
+      options.forEach(function (o) { if (!target && o.machine === machine) target = o; });
+      var rest = options.filter(function (o) { return o !== target && typeof o.machine === "string" && isNum(o.finish_in_seconds); })
+        .map(function (o) { return T(lang, "routing.rest_item", { name: o.machine, dur: approxDuration(o.finish_in_seconds, lang) }); });
+      return T(lang, code === "yielded" ? "routing.yielded" : "routing.would", {
+        machine: machine, first: target ? approxDuration(target.finish_in_seconds, lang) : DASH, rest: rest.join(", ") });
+    }
+    if (code === "no_history") {
+      var lacking = options.filter(function (o) { return typeof o.machine === "string" && o.source != null && o.source !== "measured"; })
+        .map(function (o) { return o.machine; });
+      var names = lacking.length ? lacking.join(", ") : (typeof machine === "string" && machine ? machine : DASH);
+      return T(lang, "routing.no_history", { names: names });
+    }
+    return null;
+  }
+  function routingCpuText(o, lang) {
+    var pct = isNum(o.cpu_pct) ? Math.round(o.cpu_pct) + "%" : null;
+    if (o.cpu === "ok") return pct || "ok";
+    if (o.cpu === "busy") return T(lang, "routing.cpu_busy", { pct: pct || DASH });
+    return DASH;
+  }
+  /** 대기 행의 이유 줄 `line` 과 펼친 곳의 컴퓨터마다 한 줄 `lines`. 대기 행이 아니면 둘 다 비었다. */
+  function routingChoiceModel(row, lang) {
+    var out = { line: null, lines: [] };
+    if (!row || typeof row !== "object" || (row.state !== "queued" && row.state !== "uploading")) return out;
+    out.line = routingChoiceText(row.routing_choice, lang);
+    if (out.line === null) return out;
+    routingOptions(row.routing_choice).forEach(function (o) {
+      if (typeof o.machine !== "string" || !o.machine) return;
+      out.lines.push(T(lang, "routing.opt", {
+        name: o.machine, dur: approxDuration(o.finish_in_seconds, lang),
+        source: typeof o.source === "string" && o.source ? o.source : DASH, cpu: routingCpuText(o, lang) }));
+    });
+    return out;
+  }
+  function routingReasonHtml(row, lang) {
+    var line = routingChoiceModel(row, lang).line;
+    if (line === null) return "";
+    return '<div class="sub routing-why" data-routing-why data-cut="rwhy" title="' + esc(line) + '">' + esc(line) + "</div>";
+  }
+  /** 시운전 잡의 기준 잡 번호. 양의 정수만 — 문자열 · 0 · 소수는 꼬리표를 만들지 않는다. */
+  function trialBase(row) {
+    var n = row && typeof row === "object" ? row.trial_of : null;
+    return typeof n === "number" && isFinite(n) && n > 0 && Math.floor(n) === n ? n : null;
+  }
+  function trialTag(row, lang) {
+    var base = trialBase(row);
+    return base === null ? null : T(lang, "routing.trial_tag", { id: base });
+  }
+  /** 꼬리표. 큐 행에서는 번호가 보통의 잡 손잡이(`data-goto`)이고, 눌러 앉는 최근 행에서는 글자뿐이다(`plain`). */
+  function trialTagHtml(row, lang, plain) {
+    var text = trialTag(row, lang);
+    if (text === null) return "";
+    var base = trialBase(row), token = "#" + base, at = text.indexOf(token);
+    var inner = plain || at < 0 ? esc(text)
+      : esc(text.slice(0, at)) + '<button type="button" class="jlink" data-goto="' + base + '">' + token + "</button>" + esc(text.slice(at + token.length));
+    return '<span class="chip trial-tag" data-trial-tag title="' + esc(text) + '">' + inner + "</span>";
+  }
+  //: 서버가 스스로 켜는 문턱(`core/routing.AUTO_ON_DECIDED` · `AUTO_ON_MOVED`) — 기록 중 줄의 「n 중 m」 분모
+  var ROUTING_NEED_DECIDED = 50;
+  var ROUTING_NEED_MOVED = 20;
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  /** `12월 20일` · `Dec 20` — 표시 시간대의 날짜. 모르면 `—`. */
+  function routingDate(iso, tzName, lang) {
+    var t = parseIso(iso);
+    if (t == null) return DASH;
+    var p = partsIn(t, tzName), mi = MONTHS.indexOf(p.month);
+    if (mi < 0) return DASH;
+    return lang === "ko" ? (mi + 1) + "월 " + Number(p.day) + "일" : p.month + " " + Number(p.day);
+  }
+  function routingNum(v) { return isNum(v) ? String(Math.round(v)) : DASH; }
+  /** 한 프리셋의 지금 줄. 같은 프리셋의 줄이 모드마다 따로 올 수 있어 까닭 · 사람이 적음 · 바뀐 때가 있는 쪽이 이긴다. */
+  function routingCurrent(list) {
+    var best = null, bestScore = -1;
+    list.forEach(function (l) {
+      var score = (typeof l.reason === "string" && l.reason ? 3 : 0) + (typeof l.override === "string" && l.override ? 3 : 0)
+        + (typeof l.since === "string" && l.since ? 2 : 0) + (l.mode === "fastest" ? 1 : 0);
+      if (score > bestScore) { best = l; bestScore = score; }
+    });
+    return best;
+  }
+  function routingLineText(l, lang, tzName) {
+    var nums = l.numbers && typeof l.numbers === "object" ? l.numbers : l;
+    var decided = routingNum(nums.decided), moved = routingNum(nums.moved);
+    if (l.override === "fastest") return T(lang, "routing.mode_hand_fast");
+    if (l.override === "first-free") return T(lang, "routing.mode_hand_free");
+    var net = isNum(nums.net) ? approxDuration(Math.abs(nums.net), lang) : DASH;
+    if (l.reason === "auto_on") return T(lang, "routing.mode_on", { date: routingDate(l.since, tzName, lang), decided: decided, moved: moved, net: net });
+    if (l.reason === "auto_off") {
+      var args = { date: routingDate(l.since, tzName, lang), decided: decided, net: net };
+      return T(lang, isNum(nums.net) ? "routing.mode_off" : "routing.mode_off_unknown", args);
+    }
+    if (l.mode === "fastest") return T(lang, "routing.mode_fast");
+    return T(lang, "routing.mode_recording", { decided: decided, decidedNeed: ROUTING_NEED_DECIDED, moved: moved, movedNeed: ROUTING_NEED_MOVED });
+  }
+  /**
+   * `/api/routing` → 머신 절의 블록 모형 `{kind, lines:[{preset, text}], note}`. `absent`(옛 서버 · 못 읽음)는
+   * 블록이 없다, `empty` 는 줄이 없다. 프리셋마다 한 줄이다.
+   */
+  function routingBlockModel(doc, lang, opts) {
+    var tzName = opts && opts.tz;
+    if (!doc || typeof doc !== "object" || !Array.isArray(doc.presets)) return { kind: "absent", lines: [], note: "" };
+    var by = Object.create(null), order = [];
+    doc.presets.forEach(function (l) {
+      if (!l || typeof l !== "object" || typeof l.preset !== "string" || !l.preset) return;
+      if (!by[l.preset]) { by[l.preset] = []; order.push(l.preset); }
+      by[l.preset].push(l);
+    });
+    var lines = order.map(function (name) { return { preset: name, text: routingLineText(routingCurrent(by[name]), lang, tzName) }; });
+    return { kind: lines.length ? "ok" : "empty", lines: lines, note: lines.length ? T(lang, "routing.note") : "" };
+  }
+  function routingBlockHtml(m, lang) {
+    if (!m || m.kind === "absent") return "";
+    var h = '<div class="routing-block" data-routing-block><div class="routing-title">' + esc(T(lang, "routing.title")) + "</div>";
+    if (m.kind === "empty") return h + '<div class="sub" data-routing-empty>' + esc(T(lang, "routing.empty")) + "</div></div>";
+    h += '<ul class="routing-list">' + m.lines.map(function (l) {
+      return '<li class="routing-line" data-routing-line="' + esc(l.preset) + '"><b class="routing-preset">' + esc(l.preset) + '</b> <span class="routing-text">' + esc(l.text) + "</span></li>";
+    }).join("") + "</ul>";
+    return h + '<div class="sub routing-note" data-routing-note>' + esc(m.note) + "</div></div>";
+  }
+  /** 머신 줄의 시운전 진행 — 「시운전 4/10 · 마지막 차이 …」와 증명 없이 받는 프리셋. 줄이 없는 프리셋은 건너뛴다. */
+  function trialGot(job, got, lang) {
+    var g = got && typeof got === "object" ? got : {};
+    var word = typeof g.state === "string" && g.state ? stateWord(g.state, lang) : DASH;
+    if (typeof g.step === "string" && g.step) word = T(lang, "routing.got_step", { state: word, step: g.step });
+    return (isNum(job) ? "#" + job : DASH) + " " + word;
+  }
+  function trialLast(last, lang) {
+    if (!last || typeof last !== "object") return "";
+    // 화살표는 카탈로그가 아니라 여기서 단다 — 카탈로그에는 장식 기호가 없다(C-41)
+    if (last.result === "different") return T(lang, "routing.last_diff", { arrow: "→", before: trialGot(last.base, last.base_got, lang), after: trialGot(last.trial, last.trial_got, lang) });
+    if (last.result === "void") return T(lang, "routing.last_void", { reason: typeof last.why === "string" && last.why ? last.why : DASH });
+    return "";
+  }
+  function machineTrialLines(machine, lang) {
+    var presets = machine && typeof machine === "object" && machine.presets && typeof machine.presets === "object" ? machine.presets : {};
+    var out = [];
+    Object.keys(presets).forEach(function (name) {
+      var v = presets[name];
+      if (!v || typeof v !== "object") return;
+      var d = v.detail && typeof v.detail === "object" ? v.detail : {};
+      if (v.code === "trial_needed") {
+        var tail = trialLast(d.last, lang);
+        out.push({ preset: name, text: T(lang, "place.trial_needed", { done: isNum(d.equal) ? d.equal : DASH, total: isNum(d.need) ? d.need : DASH }) + (tail ? " · " + tail : "") });
+      } else if ((v.state === "eligible" || v.code === "ok") && typeof d.unproven === "string" && d.unproven) {
+        out.push({ preset: name, text: T(lang, "place.unproven", { reason: trialWhy(d.unproven, lang) }) });
+      }
+    });
+    return out;
+  }
+
   /** 프로브 하나의 짧은 값(가정 C2): ok → 첫 버전 토큰(없으면 첫 낱말) · error → 값 그대로 · missing → 없음. */
   function probeShort(p, lang) {
     if (!p || typeof p !== "object") return DASH;
@@ -1846,6 +2023,61 @@
     var src = job.source || {};
     if (src.mode === "git_ref" && src.ref) cmd += " --ref " + shellQuote(src.ref);  // git_ref 잡은 --ref 없이는 usage 오류
     return cmd;
+  }
+
+  // ── 재사용으로 답한 잡(M11 §4.4 · §4.9) ──
+  // 서버가 문장을 내려보내지 않는다 — 페이지가 `summary_code` 와 `summary_args` 로 그린다(결정 37).
+  /** 재사용 잡이 가리키는 원본 잡 번호. `summary_code` 가 `reused_result` 이고 번호가 양의 정수일 때만 —
+      아니면 null 이라 배지도 버튼도 그려지지 않는다(어디로도 안 가는 링크를 만들지 않는다). */
+  function reusedOrigin(job) {
+    if (!job || job.summary_code !== "reused_result") return null;
+    var from = job.reused_from && job.reused_from.job_id;
+    var arg = job.summary_args && job.summary_args.job_id;
+    var id = Number.isInteger(from) && from > 0 ? from : (Number.isInteger(arg) && arg > 0 ? arg : null);
+    return id;
+  }
+  /** 「재사용 · #A」 — 원본으로 가는 링크(다른 잡 링크와 같은 `jlink` + `data-goto`). 재사용 잡이 아니면 "". */
+  function reusedFromHtml(job, lang) {
+    var origin = reusedOrigin(job);
+    if (origin == null) return "";
+    return '<button type="button" class="jlink reused-badge" data-reused-badge data-goto="' + origin + '" title="' +
+      esc(T(lang, "reused.badge_title", { id: origin })) + '">' + esc(T(lang, "reused.badge", { id: origin })) + "</button>";
+  }
+  /** 「다시 돌리기」를 그릴 수 있는 토큰인가 — 그 재사용 잡의 요청자이거나 admin 이고 토큰이 확인됐을 때만.
+      `ctx` 는 `{me, admin, busy, gone}`; 합류자는 요청자가 아니다. */
+  function canRunAgain(job, ctx) {
+    if (reusedOrigin(job) == null || !Number.isInteger(job.id) || !ctx || !ctx.me) return false;
+    return ctx.admin === true || (!!job.requester && job.requester.name === ctx.me);
+  }
+  /** 「다시 돌리기」 버튼. 누르면 답이 올 때까지 꺼진다(`ctx.busy`). 쓸 수 없는 토큰이면 "". */
+  function runAgainButtonHtml(job, ctx, lang) {
+    if (!canRunAgain(job, ctx)) return "";
+    return '<button type="button" class="btn reused-again" data-run-again="' + job.id + '"' + (ctx.busy ? ' disabled aria-disabled="true"' : "") +
+      ' title="' + esc(T(lang, "run_again.title")) + '">' + esc(T(lang, "run_again.button")) + "</button>";
+  }
+  /** 원본 파일이 서버에서 사라졌을 때(409 `source_gone`)의 한 줄 — 작업 폴더에서 내는 명령(`--no-reuse`)을 복사할 수 있게. */
+  function runAgainCommand(job) {
+    // 기본이 아닌 풀은 명령에 넣는다 — 안 넣으면 `linux` 로 낸 일이 기본 풀로 간다. 요청한 풀은 `display_pool` 이
+    // 있으면 그것이고, any-capable 잡은 풀에 묶이지 않았으니 넣지 않는다
+    var pool = job && (job.display_pool || job.pool);
+    var where = pool && pool !== "default" && job.placement !== "capable" ? " --pool " + shellQuote(pool) : "";
+    return rerunCommand(job) + where + " --no-reuse";
+  }
+  function runAgainGoneHtml(job, lang) {
+    if (reusedOrigin(job) == null || !job.preset) return "";
+    var cmd = runAgainCommand(job);
+    return '<div class="reused-gone" data-run-again-gone="' + job.id + '" role="status"><span>' + esc(T(lang, "run_again.source_gone")) +
+      '</span> <button type="button" class="rerun" data-copy="' + esc(cmd) + '" title="' + esc(T(lang, "row.copy") + " · " + cmd) + '">⧉ ' + esc(cmd) + "</button></div>";
+  }
+  /** 로그 서랍의 안내 — 서버가 404 `log_reused` 로 말한 원본(`origin`)을 가리킨다. 그 로그는 원본을 낸 사람과
+      admin 만 읽는다는 사실과 할 일(직접 보려면 다시 돌린다)도 같이 말한다. 번호가 정수가 아니면 "". */
+  function reusedLogNoteHtml(origin, job, ctx, lang) {
+    if (!Number.isInteger(origin) || origin <= 0) return "";
+    var a = { id: origin };
+    var again = job ? runAgainButtonHtml(job, ctx, lang) : "";
+    var gone = ctx && ctx.gone && job ? runAgainGoneHtml(job, lang) : "";
+    return '<div class="reused-note" data-reused-note><p>' + esc(T(lang, "drawer.reused_note", a)) + "</p><p>" + esc(T(lang, "drawer.reused_who", a)) +
+      '</p><p class="acts"><button type="button" class="btn" data-log="' + origin + '">' + esc(T(lang, "drawer.reused_open", a)) + "</button>" + again + "</p>" + gone + "</div>";
   }
   //: 상세에 그리는 이름 줄 수. 넘치면 `failures.more` 한 줄로 접는다(CLI 는 3줄이다).
   var RECENT_FAILURES_SHOWN = 8;
@@ -4719,6 +4951,8 @@
   // ── 워커 절 (M12 PR3 §4.7 ~ §4.9) ──
   /** 카드의 지정 대기 줄과 풀 머리 줄이 `#id` 를 늘어놓는 수. 나머지는 「+n」. */
   var BOARD_IDS_SHOWN = 2;
+  //: 큐 계산이 로컬 레인의 워커에 붙이는 이름(서버 `LOCAL_MACHINE_NAME`) — 로컬 카드의 예상 대기를 찾는다
+  var LOCAL_NAME = "@local";
   /** 바닥 줄 가운데 사람이 봐야 하는 것(할 수 있는 워커 없음 · 목록에 없는 워커)이 붙이는 `#id` 의 수. */
   var BOARD_FOOT_IDS = 3;
   var BOARD_OPEN_KEY = "rcm.board";
@@ -4736,7 +4970,7 @@
     return view === "queue" && (multiMachine(status) || serverWorkers(status) === null);   // mutcheck: board-visible-on-other-views
   }
   function boardOpenParse(text) {
-    var out = {};
+    var out = Object.create(null);   // 이름이 `constructor` 인 워커가 상속된 값을 「열림」으로 읽지 않도록
     try {
       var o = JSON.parse(text || "{}");
       if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(function (k) { if (o[k] === true) out[k] = true; });
@@ -4920,7 +5154,7 @@
   }
   /** 접힌 기억에서 지금 없는 워커의 칸을 지운다. 워커 목록을 읽지 못한 문서에서는 지우지 않는다. */
   function boardOpenPrune(open, m) {
-    var out = {};
+    var out = Object.create(null);
     var keep = null;
     if (m && m.kind === "ok") { keep = Object.create(null); m.cards.forEach(function (c) { keep[c.key] = true; }); }
     Object.keys(open || {}).forEach(function (k) { if (!keep || keep[k]) out[k] = open[k]; });
@@ -4971,19 +5205,19 @@
       return s;
     };
     if (l.row || (l.state === "busy" && l.jobId != null)) body = jobText(l.row ? l.row.id : l.jobId, l.row, l.grace);
-    else if (l.state === "down") body = w("board.lane_down");   // 카드 머리가 이미 「연결 끊김」을 말한다
+    // 카드 머리가 이미 「연결 끊김」을 말한다. 끊긴 동안 기다리는 작업은 큐에만 있어서 큐를 못 읽으면 「작업 없음」이라 하지 못한다
+    else if (l.state === "down") body = w(known ? "board.lane_down" : "board.state_down");   // mutcheck: board-down-lane-claims-no-job
     else if (l.state === "held") body = w("board.held_line");
     else if (l.state === "busy") body = w("board.state_busy");
     else body = w("board.idle_line");
     return '<div class="board-line board-lane' + (note ? " board-note" : "") + '" data-board-lane="' + (isNum(l.lane) ? l.lane : "") + '" title="'
       + esc((prefix ? T(lang, "board.lane", { lane: l.lane }) + " · " : "") + plain) + '">' + prefix + body + "</div>";
   }
-  /** 부하 칸. 끊긴 카드는 두 줄(나이 · 저절로 이어진다는 말)을 미리 잡는다. 표본이 없으면 왜 없는지 말한다. */
+  /** 부하 칸(한 줄). 표본이 없으면 왜 없는지 말한다. 끊긴 카드는 끊긴 지 얼마나 됐는지를 말한다. */
   function boardLoadHtml(c, o, lang) {
     var cls = "board-line board-load";
     if (c.state === "down") {
-      return '<div class="' + cls + ' board-down board-note" data-board-load>' + esc(T(lang, "board.down_since", { age: fmtAgo(secondsSince(c.downSince, o.nowMs), lang) })) + "</div>"
-        + '<div class="board-line board-down board-note" data-board-down-hint>' + esc(T(lang, "board.down_hint")) + "</div>";
+      return '<div class="' + cls + ' board-down board-note" data-board-load>' + esc(T(lang, "board.down_since", { age: fmtAgo(secondsSince(c.downSince, o.nowMs), lang) })) + "</div>";
     }
     var host = c.sample;
     var hp = pressureMemo(o.memo || {}, host);
@@ -5002,6 +5236,15 @@
     return '<div class="' + cls + (stale ? "" : " board-note") + '" data-board-load data-verdict="' + hp.verdict + '" title="' + esc(full) + '"><span class="board-k">' + esc(T(lang, "board.load")) + "</span> " + html
       + (stale ? ' <span class="stale-badge">' + esc(T(lang, "host.stale", { dur: fmtDuration(age) })) + "</span>" : "") + "</div>";
   }
+  /**
+   * 부하 줄 밑의 한 칸 — 펼친 카드마다 늘 한 줄을 잡는다. 끊긴 카드는 저절로 이어진다는 말, 바빠서 기다리는 카드는
+   * CPU 최댓값, 그 밖에는 빈 칸이다. 상태가 바뀌어도 카드 높이는 그대로다(§4.11).
+   */
+  function boardSlotHtml(c, lang) {
+    if (c.state === "down") return '<div class="board-line board-down board-note" data-board-down-hint>' + esc(T(lang, "board.down_hint")) + "</div>";   // mutcheck: board-slot-not-reserved
+    if (c.hold) return '<div class="board-line board-note" data-board-hold>' + esc(T(lang, "board.held_cpu", { cpu: c.hold.cpu })) + "</div>";
+    return '<div class="board-line board-ph" aria-hidden="true"></div>';
+  }
   /** 머리의 상태 낱말 — 낱말만이다. 숫자(CPU %)는 펼친 곳의 부하 줄에 있다. */
   function boardStateWord(c, lang) {
     return c.state === "none" ? T(lang, "board.no_lanes") : T(lang, "board.state_" + c.state);
@@ -5015,7 +5258,11 @@
     if (c.state === "down") {
       if (runCount) main = T(lang, "board.folded_down", { n: runCount });
       else main = T(lang, "board.down_hint");   // 머리가 이미 「연결 끊김」을 말한다 — 사람이 할 일이 없다는 말이 필요하다
-      return '<div class="board-line board-folded" data-board-folded><span class="board-ft board-note">' + esc(main) + "</span></div>";
+      // 그 워커를 기다리는 작업 수는 접어도 보인다 — 못 읽으면 모른다고 한다
+      if (!known) tail = T(lang, "board.folded_unknown");
+      else if (c.assigned.ids.length) tail = T(lang, "board.folded_wait", { n: c.assigned.ids.length });   // mutcheck: board-folded-down-drops-waiting
+      return '<div class="board-line board-folded" data-board-folded><span class="board-ft board-note">' + esc(main) + "</span>"
+        + (tail ? '<span class="board-fq">·</span><span class="board-fq board-note">' + esc(tail) + "</span>" : "") + "</div>";
     }
     var job = "";
     if (first) {
@@ -5048,7 +5295,8 @@
     if (c.here) chips.push(["here", T(lang, c.here === "guess" ? "board.this_computer_guess" : "board.this_computer")]);
     // 폰에서 접힌 카드는 구조를 말하는 칩(메인 · 같은 컴퓨터)을 접어 둔다 — 줄 하나를 아낀다
     if (!open) chips = chips.filter(function (x) { return x[0] === "here" || x[0] === "paused"; });
-    var label = T(lang, "board.card_label", { name: c.name, state: word, running: runCount });
+    // 큐를 못 읽으면 끊긴 카드의 「작업 중 0개」는 지어낸 수다 — 이름과 상태만 말한다
+    var label = T(lang, c.state === "down" && !m.queueKnown ? "board.card_label_down_unknown" : "board.card_label", { name: c.name, state: word, running: runCount });
     var h = '<article class="board-card" data-board-card="' + esc(c.name) + '" data-state="' + c.state + '"' + (c.here ? ' data-here="' + (c.here === "guess" ? "guess" : "true") + '"' : "")
       + ' aria-label="' + esc(label) + '">';
     h += '<div class="board-head"><span class="board-name" title="' + esc(c.name) + '">' + midHtml(c.name) + "</span>";
@@ -5061,9 +5309,8 @@
     h += '<span class="board-chips">' + chips.map(function (x) { return '<span class="board-chip" data-chip="' + x[0] + '">' + esc(x[1]) + "</span>"; }).join("") + "</span>";
     if (c.state === "none") return h + '<div class="board-line board-nolanes board-note">' + esc(T(lang, "board.no_lanes")) + "</div></article>";
     if (!open) return h + boardFoldedHtml(c, o, lang, m.queueKnown, runCount) + "</article>";
-    h += '<div class="board-body">' + boardLoadHtml(c, o, lang);
-    // 바빠서 기다리는 까닭의 CPU 최댓값 — 숫자는 접힌 곳이 아니라 펼친 곳에 둔다
-    if (c.hold) h += '<div class="board-line board-note" data-board-hold>' + esc(T(lang, "board.held_cpu", { cpu: c.hold.cpu })) + "</div>";
+    // 부하 줄 밑 한 칸(CPU 최댓값 · 끊김 안내 · 빈 칸) — 숫자는 접힌 곳이 아니라 펼친 곳에 둔다
+    h += '<div class="board-body">' + boardLoadHtml(c, o, lang) + boardSlotHtml(c, lang);
     var showLane = c.lanes.length > 1;
     c.lanes.forEach(function (l) { h += boardLaneHtml(l, c, m.queueKnown, o, lang, showLane); });
     c.extraRows.forEach(function (x) { h += boardLaneHtml({ lane: x.row.lane, state: "busy", jobId: x.row.id, row: x.row, grace: x.grace }, c, m.queueKnown, o, lang, showLane); });
@@ -5080,15 +5327,16 @@
   function boardPoolHtml(p, m, single, lang) {
     if (!p.shared) return m.queueKnown ? "" : '<div class="board-pool" data-board-pool-head><div class="board-pool-main">' + boardTextHtml(T(lang, "board.pool_shared_unknown", { pool: p.name }), "", "") + '</div><div class="board-pool-hint"></div></div>';
     var n = p.shared.ids.length, main, hint = "";
+    var served = p.cards.some(function (c) { return !c.noLanes && c.state !== "down"; });   // mutcheck: board-pool-promise-without-worker
     if (!n) main = boardTextHtml(T(lang, single ? "board.shared_none" : "board.pool_shared_none", { pool: p.name }), "", "");
-    else if (!p.cards.length) {   // 이 풀에 연결된 워커가 없다 — 기다려도 아무도 가져가지 않는다
+    else if (!served) {   // 이 풀에 일을 맡을 워커가 없다(없거나, 일을 안 돌리는 카드뿐이거나, 모두 끊겼다) — 기다려도 아무도 가져가지 않는다
       main = boardTextHtml(T(lang, "board.pool_no_workers", { pool: p.name, n: n }), boardIdsHtml(p.shared.ids, lang), "");
       hint = T(lang, "board.pool_no_workers_hint");
     } else {
       main = boardTextHtml(T(lang, single ? "board.shared" : "board.pool_shared", { pool: p.name, n: n }), boardIdsHtml(p.shared.ids, lang), "");
       hint = T(lang, "board.shared_hint");
     }
-    return '<div class="board-pool' + (!n || p.cards.length ? "" : " board-pool-bad") + '" data-board-pool-head><div class="board-pool-main">' + main + '</div><div class="board-pool-hint">' + esc(hint) + "</div></div>";
+    return '<div class="board-pool' + (!n || served ? "" : " board-pool-bad") + '" data-board-pool-head><div class="board-pool-main">' + main + '</div><div class="board-pool-hint">' + esc(hint) + "</div></div>";
   }
   /** 바닥: 종류마다 한 줄. 아무 워커나 맡을 작업은 늘 있고, 나머지는 있을 때만 이 차례로 잇는다. 사람이 봐야 하는 둘에는 `#id` 를 붙인다. */
   function boardFootHtml(m, lang) {
@@ -5119,6 +5367,58 @@
         + '<div class="board-cards">' + p.cards.map(function (c) { return boardCardHtml(c, m, o, lang); }).join("") + "</div></div>";
     });
     return h + '</div><div class="board-foot" data-board-foot>' + boardFootHtml(m, lang) + "</div>";
+  }
+
+  // ── M7 PR5 — 워커 카드의 「예상 대기」 한 줄(§4.5, 묶음 사이 약속 A · P) ──
+  // M12 가 펼친 카드에 비워 둔 자리 `[data-board-expect]` 를 채운다. 덧붙인 예상이라 M12 의 셈(`assigned` ·
+  // 바닥 줄)을 바꾸지 않는다 — 카드 모형을 읽기만 하고 고치지 않는다.
+  /** 그 대기 잡이 갈 것으로 보이는 워커 이름. 양보 중이면 고른 컴퓨터, 아니면 예상 레인의 워커, 둘 다 없으면 null. */
+  function expectedWorker(r) {
+    var c = r.routing_choice;
+    if (c && typeof c === "object" && c.code === "yielded" && typeof c.machine === "string" && c.machine) return c.machine;
+    var e = r.expected_lane;
+    return e && typeof e === "object" && typeof e.worker === "string" && e.worker ? e.worker : null;
+  }
+  /** 상태 문서 + 카드 모형 → 카드 열쇠마다 `{ids}`. 「아무 워커나」 대기 잡만, 지정 잡 · 풀 잡 · 도는 잡은 넣지 않는다. */
+  function expectedWaitModel(status, m) {
+    var out = {};
+    if (!m || m.kind !== "ok" || !Array.isArray(m.cards)) return out;
+    var byName = Object.create(null), local = null;
+    m.cards.forEach(function (c) {
+      out[c.key] = { ids: [] };
+      if (c.local) local = c; else if (c.worker) byName[c.worker] = c;
+    });
+    if (!m.queueKnown) return out;
+    var rows = [];
+    poolsOf(status).forEach(function (p) {
+      (p && Array.isArray(p.queue) ? p.queue : []).forEach(function (r) {
+        if (r && typeof r === "object" && isNum(r.id) && !isRunningRow(r) && !r.target_worker && r.placement === "capable") rows.push(r);
+      });
+    });
+    rows.sort(function (a, b) { return boardPosKey(a) - boardPosKey(b) || a.id - b.id; });
+    rows.forEach(function (r) {
+      var name = expectedWorker(r);
+      if (name === null) return;
+      var card = name === LOCAL_NAME ? local : byName[name];
+      if (card) out[card.key].ids.push(r.id);
+    });
+    return out;
+  }
+  function expectedIdsHtml(ids, lang) {
+    var shown = ids.slice(0, BOARD_IDS_SHOWN).map(function (id) {
+      return '<span class="board-eid"><span class="board-tag board-etag">' + esc(T(lang, "board.expect_tag")) + "</span>" + boardJobBtn(id) + "</span>";
+    }).join("");
+    var more = ids.length - BOARD_IDS_SHOWN;
+    return shown + (more > 0 ? '<span class="board-more">' + esc(T(lang, "board.more", { n: more })) + "</span>" : "");
+  }
+  /** 자리 안의 한 줄. 늘 한 줄이라 카드의 줄 수가 대기 잡의 수로 바뀌지 않는다. */
+  function expectedWaitHtml(entry, known, lang) {
+    var ids = entry && Array.isArray(entry.ids) ? entry.ids : [];
+    var text, idsHtml = "";
+    if (!known) text = T(lang, "board.expect_unknown");
+    else if (!ids.length) text = T(lang, "board.expect_none");
+    else { text = T(lang, "board.expect", { n: ids.length }); idsHtml = expectedIdsHtml(ids, lang); }
+    return '<div class="board-line board-assigned board-expected" data-board-expected title="' + esc(text) + '">' + boardTextHtml(text, idsHtml, "board-note") + "</div>";
   }
 
   /** 설치 링크 · 교체의 URL 조각을 받아 주소창에서 지우고 값을 그대로 돌려준다(형식이 맞을 때만, 아니면 null).
@@ -5186,11 +5486,16 @@
     stepMark: stepMark, overallProgress: overallProgress, progressBarHtml: progressBarHtml, subProgress: subProgress, unitsGridHtml: unitsGridHtml, timePct: timePct, recentLine: recentLine, supersededHtml: supersededHtml, recentDetail: recentDetail, artifactsLine: artifactsLine, shelfLine: shelfLine, shelfDeletable: shelfDeletable, shelfDeleteOutcome: shelfDeleteOutcome, navModel: navModel, SSE_REFETCH_KINDS: SSE_REFETCH_KINDS, outcomeText: outcomeText, workerState: workerState, rerunCommand: rerunCommand, shellQuote: shellQuote, transitionsLine: transitionsLine,
     sourceHtml: sourceHtml, priorityChip: priorityChip, cacheText: cacheText,
     jobLinkHtml: jobLinkHtml, jobLinkLabel: jobLinkLabel, keyWithLinkHtml: keyWithLinkHtml,
+    reusedOrigin: reusedOrigin, reusedFromHtml: reusedFromHtml, canRunAgain: canRunAgain, runAgainButtonHtml: runAgainButtonHtml,
+    runAgainGoneHtml: runAgainGoneHtml, runAgainCommand: runAgainCommand, reusedLogNoteHtml: reusedLogNoteHtml,
     poolHeader: poolHeader, poolSummary: poolSummary, poolsOf: poolsOf, recentOf: recentOf,
     otherPoolsHaveJobs: otherPoolsHaveJobs, emptyPoolsHtml: emptyPoolsHtml,
     connection: connection, nextBackoff: nextBackoff, ACTIONABLE: ACTIONABLE, TERMINAL: TERMINAL,
     placementNoteText: placementNoteText, placementLabel: placementLabel, placementDetailLines: placementDetailLines,
     placementDetailModel: placementDetailModel, PLACE_SHOWN: PLACE_SHOWN, recentDetailModel: recentDetailModel,
+    approxDuration: approxDuration, routingChoiceText: routingChoiceText, routingChoiceModel: routingChoiceModel, routingReasonHtml: routingReasonHtml,
+    trialTag: trialTag, trialTagHtml: trialTagHtml, routingBlockModel: routingBlockModel, routingBlockHtml: routingBlockHtml, machineTrialLines: machineTrialLines,
+    expectedWaitModel: expectedWaitModel, expectedWaitHtml: expectedWaitHtml,
     envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows,
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
@@ -5212,6 +5517,7 @@
     token: null, me: null, admin: false, tokenBad: false, readAuth: false, skewUnknown: false, lastTrigger: null,
     navKey: null,  // renderNav 가 마지막으로 그린 모형 — 같으면 다시 그리지 않는다
     lang: I18N.DEFAULT_LANG,
+    routing: null,  // M7 PR5 — `/api/routing` 의 마지막 문서(옛 서버 · 못 읽음은 null, 블록이 없다)
     expanded: {}, expandedRecent: {}, showAllRecent: false, showAllQueue: false,
     // 펼친 배치 블록에서 「나머지 N대 보기」를 누른 행(검토 2번) — 펼침처럼 그 브라우저에 남는다.
     // 최근 상세의 「전체 보기」(검토 3번)는 펼친 최근 행처럼 이 페이지에만 산다.
@@ -5226,12 +5532,14 @@
     here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false }, verifySeq: 0,
     showOthers: false, bootGate: true,
     // 워커 절(M12 PR3): 펼친 카드(이름별, `rcm.board`) · 폰 폭인가 · 직전 그림 · 직전 끊김 집합(알림은 전이만)
-    boardOpen: {}, boardNarrow: false, boardHtml: null, boardDown: null,
+    boardOpen: Object.create(null), boardNarrow: false, boardHtml: null, boardDown: null,
     // `/api/machines` 문서(M5n). 404 인 옛 서버면 `machinesMissing` — 표와 칩을 그리지 않는다.
     // `machinesKey` 는 `/api/status` 의 머신 요약이 바뀌었는지 보는 열쇠다(바뀔 때만 다시 받는다).
     machines: null, machinesMissing: false, machinesKey: null, machinesLoading: false,
     es: null, retryTimer: null, pollTimer: null, refetchTimer: null, hiddenSince: null, lostShownAt: null,
-    drawer: { jobId: null, offset: 0, timer: null, lines: 0, doc: null, log: null }, cancelTarget: null, hl: null, tz: null,
+    drawer: { jobId: null, offset: 0, timer: null, lines: 0, doc: null, log: null, reused: null }, cancelTarget: null, hl: null, tz: null,
+    // M11 「다시 돌리기」 — 답이 올 때까지 꺼 둘 잡(`busy`)과 원본 파일이 서버에서 사라졌다고 들은 잡(`gone`)
+    runAgainBusy: {}, runAgainGone: {},
     // 스토어 탭. `repos` 는 릴리스 프로파일이 있는 저장소(null = 아직 안 물어봄). 비밀 값은 여기 없다.
     view: "queue", store: { api: null, repos: null, reposStatus: null, repo: null, doc: null, secrets: null, screen: null,
       error: null, fetchError: null, fetching: false, verifying: false, loadedAt: null, timer: null, seq: 0, dialogSecret: null,
@@ -5269,7 +5577,7 @@
     // 「삭제 중」 토스트의 `{name, text}` 다(`followRemovingToast`).
     nearby: { api: null, doc: null, error: null, searching: false, searchError: null, timer: null,
       searchTimer: null, windowTimer: null, windows: [], dialogId: null, sending: false,
-      hidden: null, seq: 0, searchPosting: false, dialogDev: null, dialogStatus: null, dialogGone: false,
+      hidden: null, seq: 0, searchPosting: false, searchToken: null, sendToken: null, dialogDev: null, dialogStatus: null, dialogGone: false,
       failures: 0, windowFailures: 0, windowSeq: 0, windowInflight: 0, sendSeq: 0, notice: null,
       devices: null, devicesError: null, devicesFailures: 0, devicesSeq: 0, devicesTimer: null, dialog: null,
       removingToast: null }
@@ -5338,6 +5646,7 @@
     if (state.drawer.jobId != null) {
       var d = $("[data-drawer-title]");
       if (d) d.textContent = d.title = tr("drawer.job", { id: state.drawer.jobId, key: state.drawer.key || "" });
+      renderReusedNote();
     }
   }
 
@@ -5548,7 +5857,7 @@
       // 새 토큰의 확인이 끝나기 전에 옛 토큰으로 안 컴퓨터를 이름표에 두지 않는다(「확실」로 보이는 틈)
       if (prev !== tok) {
         // 옛 이름 · 관리자 표시 · 거부됨 표시를 새 토큰 곁에 두지 않는다 — 새 토큰은 아직 확인 전이다
-        state.me = null; state.admin = false; state.tokenBad = false; state.token = tok;
+        state.me = null; state.admin = false; state.tokenBad = false; state.token = tok; state.routing = null;
         dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
         renderTokenButton(); render();
       }
@@ -5650,7 +5959,7 @@
 
   // ── 토큰 (항목 4 · 29) ──
   function tokenRejected() {
-    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
     dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
@@ -5697,7 +6006,8 @@
       return r.json();
     }).then(function (me) {
       if (stale()) return STALE;
-      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      if (state.token !== tok) state.routing = null;
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
@@ -5740,7 +6050,7 @@
     });
     $("[data-tok-cancel]").addEventListener("click", function () { dlg.close(); });
     $("[data-tok-forget]").addEventListener("click", function () {
-      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
       state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-late-whoami
       dropTokenAnswer(); refreshComputer(true);
       renderTokenButton(); render(); storeAuthChanged(); dlg.close();
@@ -5754,7 +6064,7 @@
     });
     window.addEventListener("storage", function (ev) {
       if (ev.key === "rcm.token") {
-        state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false;
+        state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false; state.routing = null;
         renderTokenButton();   // 확인이 끝나기 전에도 머리에 옛 이름이 남지 않는다(M12 PR3) — mutcheck: storage-token-change-keeps-old-name
         if (state.token) {
           // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
@@ -5985,7 +6295,25 @@
     if (manage) manage.hidden = !(admin && m.kind === "ok" && m.cards.some(function (c) { return !!c.worker; }));   // mutcheck: board-manage-link-for-everyone
     var out = boardHtml(m, { lang: L(), nowMs: now(), narrow: state.boardNarrow, open: state.boardOpen, memo: state.hostVerdicts });
     if (out !== state.boardHtml) { body.innerHTML = out; state.boardHtml = out; }
+    renderExpectedWait(m);
     announceBoard(m);
+  }
+  /** M7 PR5 — 펼친 카드의 빈 자리 `[data-board-expect]` 에 「예상 대기」 한 줄을 넣고 `hidden` 을 푼다. 접힌 카드에는
+   *  자리가 없어 건너뛴다(자리를 새로 만들지 않는다). 줄이 그대로면 손대지 않는다 — 초점이 그 버튼에 있을 수 있다. */
+  function renderExpectedWait(m) {
+    if (!m || m.kind !== "ok") return;
+    var model = expectedWaitModel(state.status, m);
+    var lang = L();
+    var cards = $$("#board [data-board-card]");
+    m.cards.forEach(function (c) {
+      var el = null;
+      cards.forEach(function (x) { if (!el && x.getAttribute("data-board-card") === c.name) el = x; });
+      var slot = el ? $("[data-board-expect]", el) : null;
+      if (!slot) return;
+      var html = expectedWaitHtml(model[c.key], m.queueKnown, lang);
+      if (slot._rcmExpect !== html) { slot.innerHTML = html; slot._rcmExpect = html; }
+      if (slot.hidden) slot.hidden = false;
+    });
   }
   function wireBoard() {
     if (typeof matchMedia !== "function") return;
@@ -6228,7 +6556,9 @@
     // 기다리는 행은 머신별 판정(`placement_detail`, M5n §8.3)이 있을 때만 펼친다. 도는 행의 펼침과
     // 갈래가 다르다 — 단계 · 로그 · 취소는 여기 없고, 접힌 행의 취소 버튼도 그대로 남는다.
     var placeLines = !busy ? placementDetailLines(row, L()) : [];
-    var placeOpen = placeLines.length > 0 && !!state.expanded[row.id];
+    // M7 PR5 — 어디로 갈지(`routing_choice`)가 있는 대기 행은 컴퓨터마다 한 줄도 펼친다
+    var routeLines = !busy ? routingChoiceModel(row, L()).lines : [];
+    var placeOpen = (placeLines.length > 0 || routeLines.length > 0) && !!state.expanded[row.id];
     // 펼친 블록은 집계 + 머신 다섯 + 「나머지 N대 보기」(Codex 가독성 검토 2번) — 접힌 행은 그대로다
     var place = placeOpen ? placementDetailModel(row, L(), !!state.placeAll[row.id]) : null;
     // 전체 진행 막대는 접힘과 무관하게 도는 행에 늘 붙는다 — 접기가 「어디까지 왔나」를 감추면
@@ -6254,7 +6584,7 @@
     } else if (row.state === "cancelling") pill = '<span class="pill cancelling"><span class="g" aria-hidden="true">■</span> ' + esc(stateWord("cancelling", L())) + "</span>";
     else pill = '<span class="pill ' + esc(row.state) + '"><span class="g" aria-hidden="true">' + stateGlyph(row.state) + "</span> " + esc(stateWord(row.state, L())) + "</span>";
     var opened = expanded || placeOpen;
-    var expBtn = busy || placeLines.length ? '<button type="button" class="exp-btn" data-toggle="' + row.id + '" aria-expanded="' + (opened ? "true" : "false") + '" aria-controls="exp-' + row.id + '" aria-label="' + esc(tr(opened ? "row.collapse_job" : "row.expand_job", { id: row.id })) + '" title="' + esc(tr(opened ? "row.collapse" : "row.expand")) + '">' + (opened ? "▾" : "▸") + "</button>" : "";
+    var expBtn = busy || placeLines.length || routeLines.length ? '<button type="button" class="exp-btn" data-toggle="' + row.id + '" aria-expanded="' + (opened ? "true" : "false") + '" aria-controls="exp-' + row.id + '" aria-label="' + esc(tr(opened ? "row.collapse_job" : "row.expand_job", { id: row.id })) + '" title="' + esc(tr(opened ? "row.collapse" : "row.expand")) + '">' + (opened ? "▾" : "▸") + "</button>" : "";
     var chips = "";
     var inputs = row.inputs || {};
     Object.keys(inputs).forEach(function (k) { chips += '<button type="button" class="chip" data-inputs="' + row.id + '" title="' + esc(JSON.stringify(inputs)) + '">' + esc(k + "=" + inputs[k]) + "</button>"; });
@@ -6262,6 +6592,7 @@
     // 지정 잡(`rcm run --machine`)은 어느 머신을 기다리는지 칩으로 — any-capable 은 이유 칸이 말한다
     if (typeof row.target_worker === "string" && row.target_worker) chips += '<span class="chip" data-cut="chip" title="' + esc(placementLabel(row, L())) + '">' + esc(placementLabel(row, L())) + "</span>";
     chips += priorityChip(row, L());
+    chips += trialTagHtml(row, L());   // M7 PR3 — 시운전 잡은 기준 잡 번호를 단다
     var req = row.requester || {};
     var joiners = Array.isArray(row.joiners) ? row.joiners : [];
     var requester = '<span class="rq" data-cut="rq" title="' + esc((req.label || req.name || DASH) + " · " + tr("row.token_of", { name: req.name || "" })) + '">' + esc(truncate(req.label || req.name || DASH, 40)) + "</span>"
@@ -6276,6 +6607,7 @@
     // 이유는 두 줄로 못 박힌다(style.css) — 메모 30개짜리 이유도 행을 늘리지 않게. 전문은 title 로.
     var reasonCell = '<span class="reason' + (r.actionable || busy ? " act" : "") + (r.cls ? " " + r.cls : "")
       + '" data-cut="reason" data-label="' + esc(tr("queue.col_reason")) + '" title="' + esc(r.text) + '">' + (r.cls === "blocked" ? icon("chain") + " " : "") + reasonHtml + "</span>";
+    if (!busy) reasonCell += routingReasonHtml(row, L());   // M7 PR5 — 어디로 갈 것으로 보이나(`routing_choice`)
     // 펼치지 않아도 지금 무엇을 하는지 읽혀야 한다(§4.6-라). 스텝 초는 기준점으로 스스로 센다.
     var nowStep = busy && !expanded ? stepNowHtml(row.progress, live) : "";
     if (nowStep) reasonCell += '<div class="sub step-now">' + nowStep + "</div>";
@@ -6314,6 +6646,8 @@
     else if (placeOpen) {
       var allPlace = !!state.placeAll[row.id];
       h += '<tr class="expanded place" data-job="' + row.id + '"><td colspan="7" class="prog" id="exp-' + row.id + '">'
+        + (routeLines.length ? '<ul class="place-list route-list" data-routing-options>'
+          + routeLines.map(function (t) { return '<li title="' + esc(t) + '">' + esc(t) + "</li>"; }).join("") + "</ul>" : "")
         + (place.summary ? '<div class="place-sum">' + esc(place.summary) + "</div>" : "")
         + '<ul class="place-list">'
         + place.lines.map(function (l) { return '<li class="' + esc(l.cls) + '" title="' + esc(l.text) + '">' + esc(l.text) + "</li>"; }).join("") + "</ul>"
@@ -6604,7 +6938,7 @@
       return r.json().then(function (doc) {
         state.machinesMissing = false;
         state.machines = doc && typeof doc === "object" ? doc : null;
-      });
+      }).then(fetchRouting);
     }).catch(function () {
       /* 못 받으면 마지막 문서를 그대로 둔다 — 다음 요약 변화나 펼침에서 다시 받는다 */
       state.machinesKey = null;
@@ -6612,6 +6946,23 @@
       state.machinesLoading = false;
       if (state.machinesAgain) { state.machinesAgain = false; fetchMachines(); return; }
       if (state.status) withFocus(function () { renderHeader(); renderMachines(); });
+    });
+  }
+  /**
+   * M7 PR5 — `/api/routing`(PR2 · PR4). 404(옛 서버)와 그 밖의 실패는 블록이 없다는 뜻이다 — 못 읽은 것을 마지막
+   * 문서로 보이지 않는다(fail-open 금지). 요청을 보낸 뒤 토큰이 바뀌었으면 그 답은 옛 토큰의 것이라 버린다.
+   * 던지지 않는다.
+   */
+  function fetchRouting() {
+    var sent = state.token;
+    function mine() { return state.token === sent; }
+    return api("/api/routing?days=14").then(function (r) {
+      if (!r.ok) return null;   // 404 · 401 · 5xx 모두 문서 없음이다 — mutcheck: m7-routing-failure-keeps-last
+      return r.json();
+    }).then(function (doc) {
+      if (mine()) state.routing = doc && typeof doc === "object" ? doc : null;   // mutcheck: m7-routing-late-answer-shown
+    }).catch(function () {
+      if (mine()) state.routing = null;
     });
   }
   function machineList() {
@@ -6695,8 +7046,15 @@
         + '<td class="mpre">' + esc(r.presets) + "</td>"
         + '<td class="mchk' + (red ? " bad" : "") + '">' + machineCheckHtml(r) + "</td>"
         + (act ? '<td class="mact">' + (r.recheck ? '<button type="button" class="btn recheck" data-recheck="' + esc(r.id) + '">' + esc(tr("machines.recheck")) + "</button>" : "") + "</td>" : "") + "</tr>";
+      // M7 PR5 — 머신 줄 아래: 프리셋마다 시운전 진행과 마지막 차이(없으면 줄이 없다)
+      var trials = machineTrialLines(m, L());
+      if (trials.length) {
+        h += '<tr class="mtrial-row" data-machine-trial="' + esc(r.id) + '"><td class="mtrial" colspan="' + (act ? 6 : 5) + '"><ul class="mtrial-list">'
+          + trials.map(function (t) { return '<li data-trial-preset="' + esc(t.preset) + '"><b class="mono">' + esc(t.preset) + "</b> " + esc(t.text) + "</li>"; }).join("") + "</ul></td></tr>";
+      }
     });
-    body.innerHTML = h + "</tbody></table></div>";
+    // M7 PR5 — 「어디로 보내나」 블록. 옛 서버(`/api/routing` 없음)면 블록이 없다
+    body.innerHTML = h + "</tbody></table></div>" + routingBlockHtml(routingBlockModel(state.routing, L(), { tz: tz() }), L());
   }
   /** 지문 칸 — 프로브마다 `<이름> <값>` 과 태그(있으면 제목에 까닭이나 두 값이 있다). 태그가 없으면 글 그대로다. */
   function fingerprintHtml(r) {
@@ -6832,6 +7190,13 @@
     return c ? ' <span class="chip hold" data-hold-chip="' + id + '" data-cut="chip" title="' + esc(c.title) + '">' + esc(c.text) + "</span>" : "";
   }
 
+  /** 재사용 잡 행의 배지와 「다시 돌리기」 — 재사용 잡이 아니면 빈 글(M11 §4.4). */
+  function reusedBitsHtml(job) {
+    var bits = reusedFromHtml(job, L()) + runAgainButtonHtml(job, runAgainCtx(job.id), L());
+    return bits ? '<span class="reused-bits">' + bits + "</span>" : "";
+  }
+  function runAgainCtx(id) { return { me: state.me, admin: state.admin, busy: !!state.runAgainBusy[id], gone: !!state.runAgainGone[id] }; }
+
   // ── 렌더: 최근 (항목 14 · 15 · 32) ──
   function renderRecent() {
     var p = pool0(state.status);
@@ -6856,13 +7221,15 @@
       html += '<div class="rrow' + (l.cls ? " " + esc(l.cls) : "") + (failedish ? " clickable" : "") + (state.hl === job.id ? " hl" : "") + '" data-job="' + job.id + '"' + (failedish ? ' data-rtoggle="' + job.id + '" role="button" tabindex="0" aria-expanded="' + (open ? "true" : "false") + '"' : "") + ">" +
         '<span class="id">#' + job.id + "</span>" +
         '<span class="pill ' + esc(l.cls) + '"><span class="g" aria-hidden="true">' + esc(l.glyph) + "</span> " + esc(l.pill) + "</span>" +
-        '<span class="k">' + keyWithLinkHtml(job.key || DASH, job.link, "kn") + (job._pool ? ' <span class="chip" data-cut="chip" title="' + esc(tr("pool.name", { name: job._pool })) + '">' + esc(tr("pool.name", { name: job._pool })) + "</span>" : "") + holdChipHtml(job.id) + "</span>" +
+        '<span class="k">' + keyWithLinkHtml(job.key || DASH, job.link, "kn") + (job._pool ? ' <span class="chip" data-cut="chip" title="' + esc(tr("pool.name", { name: job._pool })) + '">' + esc(tr("pool.name", { name: job._pool })) + "</span>" : "") + holdChipHtml(job.id) + trialTagHtml(job, L(), true) + "</span>" +
         '<span class="s rq" data-cut="rq" title="' + esc((job.requester || {}).label || DASH) + '">' + esc(truncate((job.requester || {}).label || DASH, 40)) + "</span>" +
         '<span class="d">' + esc(l.duration) + "</span>" +
         '<span class="t">' + esc(l.when) + "</span>" +
         // 요약은 두 줄로 못 박고(전문은 title), 재실행 명령은 그 아래 한 줄이다(말줄임 · 전문은 title)
         '<span class="s sm">' + (l.summary ? '<span class="smt" data-cut="smt" title="' + esc(l.summary) + '"><b>' + supersededHtml(l.summary.split(" · ")[0], l.supersededBy) + "</b>" + esc(l.summary.indexOf(" · ") > 0 ? l.summary.slice(l.summary.indexOf(" · ")) : "") + "</span>" : "") +
+        reusedBitsHtml(job) +
         (l.rerun ? '<button type="button" class="rerun" data-copy="' + esc(l.rerun) + '" title="' + esc(tr("row.copy") + " · " + l.rerun) + '">⧉ ' + esc(l.rerun) + "</button>" : "") + "</span>";
+      if (state.runAgainGone[job.id]) html += runAgainGoneHtml(job, L());
       var art = artifactsLine(job, L(), now());
       if (art) html += '<div class="art ' + esc(art.cls) + '">' + esc(art.text) +
         (art.command ? ' <button type="button" class="rerun" data-copy="' + esc(art.command) + '" title="' + esc(tr("art.copy")) + '">⧉ ' + esc(art.command) + "</button>" : "") + "</div>";
@@ -7015,7 +7382,7 @@
     if (el.id) return "#" + el.id;
     var attrs = ["data-goto", "data-toggle", "data-log", "data-cancel", "data-rtoggle", "data-copy", "data-inputs", "data-src", "data-more-queue", "data-more-recent", "data-place-more", "data-rfull",
       "data-nearby-search", "data-nearby-connect", "data-nearby-hide", "data-nearby-unhide", "data-nearby-window-cancel",
-      "data-device-remove", "data-other-computers", "data-board-goto", "data-board-toggle"];
+      "data-device-remove", "data-other-computers", "data-board-goto", "data-board-toggle", "data-run-again"];
     for (var i = 0; i < attrs.length; i++) if (el.hasAttribute(attrs[i])) return "[" + attrs[i] + '="' + el.getAttribute(attrs[i]).replace(/"/g, '\\"') + '"]';
     return null;
   }
@@ -7270,7 +7637,7 @@
   function openDrawer(id) {
     var d = $("#drawer");
     var row = findAnyJob(id);
-    state.drawer.jobId = id; state.drawer.offset = 0; state.drawer.lines = 0; state.drawer.log = null;
+    state.drawer.jobId = id; state.drawer.offset = 0; state.drawer.lines = 0; state.drawer.log = null; state.drawer.reused = null;
     state.drawer.key = row ? (row.key || "") : "";
     // 큐 · 최근 목록 밖의 잡(딥 링크 · 홀드 잡 링크)은 `log_complete` 를 잡 문서에서 읽는다 —
     // 한 번만, 늦게 온 답은 그 사이 다른 잡의 서랍에 붙이지 않는다(P6-1 G8). 끝난 잡은 두 번째
@@ -7278,6 +7645,7 @@
     state.drawer.doc = null;
     if (!row) api("/jobs/" + id).then(function (r) { return r.ok ? r.json() : null; }).then(function (job) {
       if (drawerTakeDoc(state.drawer, id, job)) renderDrawerSub();   // mutcheck: drawer-late-doc-not-redrawn
+      renderReusedNote();   // 재사용 잡의 안내는 요청자를 알아야 단추를 그린다 — 문서가 늦게 오면 다시 그린다
     }).catch(function () { /* 모르면 아무 말도 하지 않는다 — 「완전함」이라고도 하지 않는다 */ });
     $("[data-drawer-title]").textContent = tr("drawer.job", { id: id, key: state.drawer.key });
     $("[data-drawer-title]").title = tr("drawer.job", { id: id, key: state.drawer.key });
@@ -7297,11 +7665,34 @@
     if (!fromHash && /\/log$/.test(location.hash)) history.pushState(null, "", "#");
     restoreTrigger();
   }
+  /** 돌지 않은 재사용 잡의 서랍 — 「no log」 대신 원본을 가리키는 안내를 로그 칸에 그린다(M11 §4.4). */
+  function renderReusedNote() {
+    var re = state.drawer.reused;
+    if (!re || re.jobId !== state.drawer.jobId) return;
+    var pre = $("[data-drawer-log]");
+    if (pre) pre.innerHTML = reusedLogNoteHtml(re.origin, findAnyJob(re.jobId) || state.drawer.doc, runAgainCtx(re.jobId), L());
+  }
   function pollLog() {
     var id = state.drawer.jobId;
     if (id == null) return;
     api("/jobs/" + id + "/log?offset=" + state.drawer.offset).then(function (r) {
       if (r.status === 401 || r.status === 403) { state.drawer.log = null; $("[data-drawer-sub]").textContent = r.status === 401 ? tr("row.add_token_for_log") : tr("row.not_your_job"); return null; }
+      if (r.status === 404) {
+        // 재사용 잡은 돈 적이 없다 — 서버가 404 `log_reused` 로 원본을 가리킨다. 다른 404 는 오늘처럼 못 읽은 것이다
+        return r.json().then(function (b) {
+          if (state.drawer.jobId !== id) return null;   // 그 사이 다른 잡의 서랍이다
+          var origin = b && b.code === "log_reused" && b.reused_from ? b.reused_from.job_id : null;
+          if (Number.isInteger(origin)) {
+            state.drawer.reused = { jobId: id, origin: origin };
+            renderReusedNote();
+          } else {
+            // 영구한 404 다(지워진 잡 · 시작 전에 끝난 잡) — 「불러오지 못했다」며 되풀이해 묻지 않는다
+            state.drawer.log = null;
+            $("[data-drawer-sub]").textContent = tr("drawer.no_log");
+          }
+          return null;
+        }, function () { throw new Error("http 404"); });
+      }
       if (!r.ok) throw new Error("http " + r.status);
       var more = r.headers.get("X-RCM-More") === "1";
       var next = parseInt(r.headers.get("X-RCM-Next-Offset") || "0", 10);
@@ -7371,6 +7762,48 @@
     }).catch(function () { toast(tr("toast.cancel_network")); if (row) { row._cancelRequested = false; row._dim = false; renderQueue(); } });
   }
 
+  // 다시 돌리기 (M11 §4.9) — 재사용 잡의 요청자 · admin 이 누른다. 누르면 답이 올 때까지 버튼이 꺼져
+  // 요청은 하나만 간다. 서버는 같은 제출을 `reuse: false` 로 다시 낸다.
+  function redrawRunAgain() { withFocus(renderRecent); renderReusedNote(); }
+  function runAgain(id) {
+    if (!isFinite(id) || state.runAgainBusy[id]) return;
+    var sent = state.token;   // 누른 때의 토큰 — 늦은 401 이 누구 것인지 가른다
+    state.runAgainBusy[id] = true;
+    delete state.runAgainGone[id];
+    redrawRunAgain();
+    api("/jobs/" + id + "/run-again", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (r) {
+      return r.json().then(function (body) { return { ok: r.ok, status: r.status, body: body }; }, function () { return { ok: r.ok, status: r.status, body: null }; });
+    }).then(function (res) {
+      state.runAgainBusy[id] = false;
+      var made = res.body && res.body.job_id;
+      if (res.ok && Number.isInteger(made)) {
+        toast(tr("run_again.started", { id: made }));
+        redrawRunAgain();
+        highlightNewJob(made);
+        return;
+      }
+      if (res.status === 409 && res.body && res.body.code === "source_gone") { state.runAgainGone[id] = true; redrawRunAgain(); return; }
+      toast(tr("run_again.failed", { detail: (res.body && res.body.error) || res.status }));
+      // 토큰 거절은 401 만이고, 누른 때의 토큰이 지금도 그 토큰일 때만이다 — 늦게 온 옛 토큰의 401 이 새 토큰을
+      // 지우면 안 된다. 403 은 서버의 까닭(우선순위 상한 · 요청자 아님)이라 위 토스트가 말한다
+      if (res.status === 401 && state.token === sent) tokenRejected();
+      redrawRunAgain();
+    }).catch(function () {
+      state.runAgainBusy[id] = false;
+      toast(tr("run_again.network"));
+      redrawRunAgain();
+    });
+  }
+  /** 새 잡을 큐에서 강조한다 — 상태를 다시 받은 뒤 그 행으로 데려간다(`state.hl`, 2.5초 뒤 풀림). */
+  function highlightNewJob(id) {
+    state.hl = id;
+    fetchStatus().then(function () {
+      var el = $('[data-job="' + id + '"]');
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    setTimeout(function () { if (state.hl === id) { state.hl = null; renderQueue(); renderRecent(); } }, 4000);
+  }
+
   /** 서버가 준 오류 — 코드가 있으면 그 언어로, 없으면 원문 그대로(결정 37). */
   function errorText(text, code) {
     if (code && I18N.has("error." + code)) return tr("error." + code);
@@ -7406,8 +7839,9 @@
       if (rv && !rv.hidden && !rv.contains(ev.target) && !cutEl && !revBtn) closeReveal(false);
       if (cutEl) { openCutReveal(cutEl); return; }
       if (revBtn) { openReveal(revBtn, revBtn.getAttribute("data-reveal")); return; }
-      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-board-goto],[data-board-toggle]");
+      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-board-goto],[data-board-toggle],[data-run-again]");
       if (!t) return;
+      if (t.hasAttribute("data-run-again")) { runAgain(parseInt(t.getAttribute("data-run-again"), 10)); return; }
       if (t.hasAttribute("data-board-goto")) { gotoJob(parseInt(t.getAttribute("data-board-goto"), 10)); return; }
       if (t.hasAttribute("data-board-toggle")) {
         var bk = t.getAttribute("data-board-toggle");
@@ -9668,10 +10102,19 @@
       되돌려 새 토큰으로 처음부터 다시 읽는다(부른 쪽은 null 을 받고 아무것도 하지 않으므로 여기서 풀어야 한다). */
   function nearbyLostToken(stale) {
     stopNearby();
+    if (stale) {
+      // 옛 토큰으로 시작한 것만 푼다 — 새 토큰이 연 대화상자와 그 안에 친 코드는 그대로 둔다
+      if (state.nearby.searchToken !== state.token) { state.nearby.searching = false; state.nearby.searchPosting = false; }   // mutcheck: late-401-nearby-stuck
+      if (state.nearby.sending && state.nearby.sendToken !== state.token) { state.nearby.sending = false; closeNearbyDialog(); }   // mutcheck: late-401-nearby-closes-new-dialog
+      closeDeviceDialog();
+      // 날고 있던 창 읽기는 옛 토큰의 것이다 — 번호를 올려 그 답을 버리고, 다시 읽을 수 있게 비운다
+      state.nearby.windowInflight = 0; state.nearby.windowSeq += 1;   // mutcheck: late-401-nearby-window-poll-dies
+      if (state.view === "nearby") enterNearby();
+      return;
+    }
     state.nearby.searching = false; state.nearby.searchPosting = false; state.nearby.sending = false;
     closeNearbyDialog(); closeDeviceDialog();
-    if (stale) { if (state.view === "nearby") enterNearby(); }   // mutcheck: late-401-nearby-stuck
-    else if (state.token) tokenRejected();
+    if (state.token) tokenRejected();
     else if (state.view === "nearby") enterNearby();
   }
   /** 숨은 탭이거나 갱신을 멈췄으면 근처 기기 읽기도 쉰다(목록 · 창 둘 다). */
@@ -9739,6 +10182,7 @@
   function nearbySearch() {
     if (state.nearby.searching || !nearbyAdmin()) return;
     state.nearby.searching = true; state.nearby.searchError = null; state.nearby.searchPosting = true;
+    state.nearby.searchToken = state.token;   // 늦은 401 이 이 검색이 옛 토큰의 것인지 가린다
     renderNearby();
     nearbyCall("search").then(function (res) {
       if (!res) return;
@@ -10053,6 +10497,7 @@
     var sentAt = now();
     state.nearby.notice = null;
     state.nearby.sending = true;
+    state.nearby.sendToken = state.token;   // 늦은 401 이 이 보내기가 옛 토큰의 것인지 가린다
     renderNearbyDialogState();
     setNearbyStatus("nearby.dialog.sending");
     var label = made.body.name || (dev && dev.name) || id;

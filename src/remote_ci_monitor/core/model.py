@@ -120,6 +120,11 @@ REASON_CANCELLING = "cancelling"
 REASON_PAUSED = "paused"
 REASON_NOT_SCHEDULED = "not_scheduled"
 REASON_WORKER_DOWN = "worker_down"
+#: `any-capable` 잡이 더 빨리 끝낼 다른 컴퓨터를 기다리고 있다(M7 §4.4 · §4.5). 스스로 풀리므로
+#: **`ACTIONABLE_REASONS` 에는 안 올린다**(`held_by_load` 와 같은 종류, 결정 45 · F92). 이 값이
+#: 없으면
+#: 노는 레인이 10초 동안 집지 않은 잡이 `not_scheduled`(경보)로 보인다.
+REASON_WAITING_FOR_MACHINE = "waiting_for_machine"
 #: 도는 원격 잡의 워커와 연락이 끊겼다 — 레인은 `down` 이지만 잡은 끊김 유예(G) 동안 `running`
 #: 으로 남는다(M5t-b §4.8 · 결정 276). 행동 가능하고 `worker_down` 바로 뒤다. 끝날 시각은 모른다.
 REASON_WORKER_UNREACHABLE_GRACE = "worker_unreachable_grace"
@@ -278,6 +283,12 @@ class Preset:
     #: M7 PR3 — 시운전 횟수의 뒷길(결정 527 · 528). None = 적지 않음(기본 10번, 스스로 한다),
     #: 1~100 = 그 횟수, 0 = 증명 없이 믿는다(명세 2판까지의 `any-capable` 동작)
     trial_runs: int | None = None
+    #: M7 PR4 — 먼저 끝날 곳으로 보내기의 뒷길(결정 526 · 533). None = 적지 않음 = `auto`(서버가
+    #: 기록을 보고 스스로 켜고 끈다), `"fastest"` = 늘 먼저 끝날 곳으로, `"first-free"` = 늘 오늘
+    #: 방식
+    machine_choice: str | None = None
+    #: M7 PR4 — 더 빠른 컴퓨터를 기다리는 시간의 상한(초, 0~3600). None = 300. 0 = 기다리지 않는다
+    yield_seconds: int | None = None
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:
@@ -751,6 +762,9 @@ class WorkerInfo:
 class Paused:
     by: str
     at: datetime
+    #: `"handover"` · `"identity_conflict"` — 서버가 스스로 건 정지의 까닭(M9 §4.3 8). 사람이
+    #: 건 정지는 None 이다
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -867,3 +881,5 @@ class StatusModel:
     #: 열린 그룹 홀드(M5t-b §4.8) — `/api/status` 의 `irreversible_holds`. 없으면 빈 튜플,
     #: 못 읽었으면 None(모름)
     irreversible_holds: tuple[OpenHold, ...] | None = ()
+    #: 교체 · 합치기 요약(M9 §4.3 13) — `/api/status` 의 `handover`. 없으면 None. 비밀은 없다
+    handover: dict[str, Any] | None = None

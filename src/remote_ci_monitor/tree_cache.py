@@ -12,8 +12,9 @@
 전에 가상으로, 만든 뒤에 실제 경로로 한 번 더 본다. tar 멤버는 이름이 sha256 이고 크기가 manifest 가
 말한 크기이며 내용의 sha256 이 이름과 같을 때만 캐시에 들인다. 캐시에서 워크스페이스로 복사할 때도
 sha256 을 다시 본다. 어긋나면 `CacheFallback` 이고 워커는 워크스페이스를 지우고 지금의 `GET …/tree`
-로 전체를 받는다 — 잡은 캐시 때문에 실패하지 않는다. 끊김(`ClientError` 상태 0 · 503)만은
-되돌아가지 않고 그대로 올라간다(결정 259 — 서버와 끊긴 잡은 `lost`).
+로 전체를 받는다 — 잡은 캐시 때문에 실패하지 않는다. 503(서버의 전송 자리가 찼다)은 0.5 · 1 · 2초 뒤
+다시 묻고 그래도 안 되면 같은 되돌아가기다. 끊김(`ClientError` 상태 0)만은 되돌아가지 않고 그대로
+올라간다(결정 259 — 서버와 끊긴 잡은 `lost`).
 """
 
 from __future__ import annotations
@@ -280,7 +281,18 @@ class TreeCache:
         return blobs, parts
 
     def _unlink_blob(self, sha: str) -> None:
+        self._shard_not_link(sha)
         self._clear(self.blob_path(sha))
+
+    def _shard_not_link(self, sha: str) -> None:
+        """`tree-cache/aa` 가 링크(또는 폴더가 아닌 것)면 따라가지 않는다 — 링크 너머의 파일이
+        blob 으로 읽히거나 지워지지 않게 되돌아간다. 아직 없으면 괜찮다(쓸 때 만든다)."""
+        try:
+            mode = os.lstat(self.root / sha[:2]).st_mode
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(mode):
+            raise CacheFallback("a cache shard folder is a link")
 
     @staticmethod
     def _clear(path: Path) -> None:
@@ -293,6 +305,7 @@ class TreeCache:
     def _present(self, sha: str) -> bool:
         """그 blob 이 보통 파일로 있나. 있는 것이 FIFO · 링크 · 폴더 · 장치면 치우고 없다고 답한다 —
         캐시 폴더에 쓸 수 있는 누구(잡 자신 포함)든 자리를 막아 레인을 세울 수 없게."""
+        self._shard_not_link(sha)
         path = self.blob_path(sha)
         try:
             mode = os.lstat(path).st_mode
@@ -326,7 +339,7 @@ class TreeCache:
                     (self.root / rel).unlink(missing_ok=True)
                 for sha in idle_plan([(n, m) for n, _s, m in blobs], now):
                     self._unlink_blob(sha)
-        except OSError:
+        except (OSError, CacheFallback):
             return  # 치우지 못해도 워커는 뜬다
 
     def plan(self) -> int | None:
@@ -356,15 +369,15 @@ class TreeCache:
                 keep = [e for e in blobs if e[0] not in idle]
                 for sha in eviction_plan(keep, limit):
                     self._unlink_blob(sha)
-        except OSError:
+        except (OSError, CacheFallback):
             return
 
     # ── 자재화 ──
 
     def materialize(self, client: Any, job_id: int, workspace: Path, limit: int) -> None:
         """manifest → 검증 → 모자란 blob 받기 → 워크스페이스 만들기. 되돌아가야 하면 워크스페이스를
-        지우고 `CacheFallback`. 끊김(상태 0 · 503)은 `ClientError` 그대로 올린다. 끝나면(실패해도)
-        한도를 본다."""
+        지우고 `CacheFallback`(503 도 다시 물은 뒤에 이것이다). 끊김(상태 0)은 `ClientError` 그대로
+        올린다. 끝나면(실패해도) 한도를 본다."""
         try:
             self._materialize(client, job_id, workspace, limit)
         except BaseException as e:

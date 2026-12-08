@@ -933,7 +933,7 @@ def test_pk32_the_local_lane_and_a_remote_worker_of_one_computer_are_one_candida
 def test_a_job_the_plan_did_not_contain_is_recorded_not_planned(rs, monkeypatch):
     two_computers(rs)
     jid = rs.queued(PRESET)
-    monkeypatch.setattr(type(rs.app), "routing_plan", lambda self, now: {})
+    monkeypatch.setattr(type(rs.app), "routing_plan", lambda self, job, now: {})
     assert rs.claim(SLOW)[0] == 200
     (rec,) = routing_events(rs, jid)
     assert rec["code"] == r.CODE_NOT_PLANNED and rec["options"] == []
@@ -951,7 +951,7 @@ def run_claims(tmp_path, *, recording: bool, monkeypatch) -> list[Any]:
     s = M5nServer(tmp_path)
     try:
         if not recording:
-            monkeypatch.setattr(type(s.app), "routing_plan", lambda self, now: {})
+            monkeypatch.setattr(type(s.app), "routing_plan", lambda self, job, now: {})
             monkeypatch.setattr(type(s.app), "record_routing", lambda self, *a, **k: None)
         two_computers(s)
         cpu_sample(s, SLOW)
@@ -1329,3 +1329,303 @@ def test_doctor_does_not_ask_to_install_what_a_preset_that_cannot_come_needs(
     sub.spec({**base, "role": True})
     _code, doc = sub.run(capsys)
     assert doc["to_install"] == []
+
+
+# ── 2라운드: 검증의 지적(review-1.md) ──────────────────────────────────────────
+
+
+def busy_and_idle_options() -> r.PlanEntry:
+    """묻는 컴퓨터 A 는 레인 1 에서 250초 뒤에 비고(끝 550), 상대 B 는 지금 놀아 400초에 끝난다."""
+    options = (
+        opt(B_HOST, B_WORKER, start=0, end=400),
+        RouteOption(A_HOST, None, 1, at(250), at(550), 300.0, "measured", 6, True),
+    )
+    cpu = {A_HOST: OK, B_HOST: OK}
+    return r.PlanEntry(
+        options=options,
+        verdicts=r.choose(
+            options, now=NOW, cpu=cpu, lanes=FRESH, group_queued=False, first_yield_at=NOW
+        ),
+        cpu=cpu,
+        best_host=B_HOST,
+        lanes=FRESH,
+    )
+
+
+def test_r2_1_the_record_is_judged_on_the_lane_that_really_took_the_job():
+    """검증 1 — 계획은 claim 앞에서 만든다. 부하로 멈췄던 레인 2 가 이번에 들어와 잡을 집었는데
+    계획은
+    그 컴퓨터의 다른 레인(250초 뒤에 빈다)을 후보로 갖고 있었다. 기록은 집은 레인(시작 = 지금)으로
+    다시 판정한다: 550초가 아니라 300초에 끝나므로 `best_here` 다."""
+    plan = busy_and_idle_options()
+    assert plan.verdicts[A_HOST].code == r.CODE_WOULD_YIELD  # 낡은 계획의 답
+    taken = r.taken_by(plan, host=A_HOST, worker=None, lane=2, now=NOW)
+    assert taken.verdicts[A_HOST].code == r.CODE_BEST_HERE
+    rec = r.routing_record(taken, now=NOW, took=r.LOCAL_NAME, took_host=A_HOST)
+    mine = next(o for o in rec["options"] if o["host"] == A_HOST)
+    assert (mine["finish_in"], rec["code"]) == (300, r.CODE_BEST_HERE)
+    # 다른 컴퓨터의 후보와 계획 자체는 건드리지 않는다
+    assert next(o for o in plan.options if o.host == A_HOST).lane == 1
+    # 후보에 없는 컴퓨터가 집었으면 계획을 그대로 둔다
+    assert r.taken_by(plan, host="hZ", worker="x", lane=1, now=NOW) == plan
+
+
+def test_r2_1_a_lane_that_was_held_at_the_plan_and_admitted_now_is_recorded_as_itself(rs):
+    """검증 1 의 서버 쪽 — `admission = "load"` 인 서버에서 워커 레인 2 가 CPU 때문에 멈췄다가
+    이번에
+    들어온다. 레인 1 은 앞 잡이 돌고 있어 계획의 후보는 레인 1(끝이 1200초 뒤)이다. 기록의 그 컴퓨터
+    후보는 집은 레인의 600초여야 한다."""
+    rs.app.config.server.admission = "load"
+    rs.reported(FAST, host_key=HOST_C)
+    gen = rs.generation(SLOW, lanes=2)
+    assert rs.report(SLOW, gen, host_key=HOST_B)[0] == 200
+    history(rs, 600, host_key=HOST_B, who=SLOW)
+    history(rs, 300, host_key=HOST_C, who=FAST)
+    first = rs.queued(PRESET)
+    assert rs.claim(SLOW, 1)[0] == 200  # 레인 1 이 앞 잡을 돌린다
+    second = rs.queued(PRESET)
+    rs.clock.advance(40)  # 쿨다운(30초)이 지난다
+    cpu_sample(rs, SLOW, busy=(95.0, 95.0, 95.0))
+    assert rs.claim(SLOW, 2)[0] == 204  # 레인 2 가 부하로 멈춘다 — 계획은 이 레인을 뺀다
+    rs.clock.advance(1)  # 0.2초 안의 계획은 같이 쓰므로 그 나이를 넘긴다
+    cpu_sample(rs, SLOW, busy=(10.0, 10.0, 10.0))
+    status, body = rs.claim(SLOW, 2)
+    assert status == 200 and int(body["job"]["id"]) == second
+    (rec,) = routing_events(rs, second)
+    mine = next(o for o in rec["options"] if o["machine"] == SLOW)
+    assert mine["finish_in"] == 600, rec
+    assert routing_events(rs, first)  # 앞 잡도 기록이 있다
+
+
+def test_r2_6_a_tie_never_names_the_asker_as_the_best():
+    """검증 6 — 묻는 쪽이 바쁘고 같은 시각에 끝나면 `would_yield` 다. `best` 는 양보하는 상대이지
+    이름순으로 앞선 묻는 컴퓨터가 아니다."""
+    options = (opt(A_HOST, None, end=600), opt(B_HOST, B_WORKER, end=600))
+    cpu = {A_HOST: BUSY, B_HOST: OK}
+    plan = r.PlanEntry(
+        options=options,
+        verdicts=r.choose(
+            options, now=NOW, cpu=cpu, lanes=FRESH, group_queued=False, first_yield_at=NOW
+        ),
+        cpu=cpu,
+        best_host=A_HOST,  # 이름순 — 동률이면 묻는 쪽이 앞선다
+    )
+    assert plan.verdicts[A_HOST].code == r.CODE_WOULD_YIELD
+    rec = r.routing_record(plan, now=NOW, took=r.LOCAL_NAME, took_host=A_HOST)
+    assert rec["best"] == B_WORKER
+    assert r.choice_from_record(rec)["machine"] == B_WORKER  # type: ignore[index]
+
+
+def test_r2_5_a_device_being_removed_is_not_a_target():
+    """검증 5 — 삭제 중인 기기는 양보의 상대가 아니다(조건 8). 일하는 레인이어도 그렇다."""
+    got = verdicts(pair(), lanes={(B_WORKER, 1): r.LaneFacts(asked_age=1.0, removing=True)})
+    assert got[A_HOST].code == r.CODE_TARGET_UNSURE
+    busy_lane = pair(start=100)
+    got = verdicts(busy_lane, lanes={(B_WORKER, 1): r.LaneFacts(removing=True)})
+    assert got[A_HOST].code == r.CODE_TARGET_UNSURE
+
+
+def test_r2_5_the_server_marks_the_lanes_of_a_device_being_removed(rs):
+    from remote_ci_monitor.core import devices as device_rules
+
+    two_computers(rs)
+    token = rs.store.token_row(SLOW)
+    mark = json.dumps({"created_at": device_rules.connected_at_text(token.created_at)})
+    rs.store._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+        (device_rules.removal_key(SLOW), mark),
+    )
+    lanes = rs.app.routing_lanes(rs.app.now_fn())
+    assert lanes[(SLOW, 1)].removing is True
+    assert lanes[(FAST, 1)].removing is False
+
+
+def test_r2_4_a_remote_lane_that_just_finished_a_job_counts_as_just_freed(rs):
+    """검증 4 — 원격 레인이 방금 비었는지는 등록 시각이 아니라 마지막 잡이 끝난 시각으로 본다."""
+    two_computers(rs)
+    jid = rs.queued(PRESET)
+    assert rs.claim(SLOW)[0] == 200
+    assert rs.finish(SLOW, jid, "succeeded", exit_code=0)[0] == 200
+    rs.clock.advance(5)
+    lane = rs.app.routing_lanes(rs.app.now_fn())[(SLOW, 1)]
+    assert lane.idle_age == 5.0
+    rs.clock.advance(600)
+    for who in (SLOW, FAST):
+        assert rs.heartbeat(who, jobs=[])[0] == 200  # 살아 있다
+    lanes = rs.app.routing_lanes(rs.app.now_fn())
+    assert lanes[(SLOW, 1)].idle_age is None
+    # 한 번도 일하지 않은 레인은 등록 뒤로 오래 놀았을 뿐이다 — 방금 빈 것이 아니다
+    assert lanes[(FAST, 1)].idle_age is None
+
+
+def test_r2_2_without_a_waiting_any_capable_job_a_claim_never_reads_the_status_snapshot(
+    rs, monkeypatch
+):
+    """검증 2 — 로컬 레인은 0.5초마다 묻는다. 기다리는 `any-capable` 잡이 없으면 스냅샷을 읽지
+    않는다."""
+    two_computers(rs)
+
+    reads: list[int] = []
+    real = type(rs.app)._snapshot
+
+    def counting(self: Any, **kw: Any):
+        reads.append(1)
+        return real(self, **kw)
+
+    monkeypatch.setattr(type(rs.app), "_snapshot", counting)
+    pooled = rs.queued("needtool")  # 풀 잡만 기다린다
+    reads.clear()
+    assert rs.app.routing_plan(rs.store.get_job(pooled), rs.app.now_fn()) == {}
+    assert rs.claim(SLOW)[0] == 200  # 풀 잡을 집는 claim 도 스냅샷을 읽지 않는다
+    assert reads == []
+    assert routing_events(rs, pooled) == []
+
+
+@pytest.mark.parametrize("lock", ["_plan_lock", "_snap_lock"])
+def test_r2_2_a_busy_calculation_never_holds_a_claim_back(rs, monkeypatch, lock):
+    """검증 2 — 계획의 잠금을 짧은 시한으로 얻고, 못 얻으면 계획 없이 간다(그 잡은 `not_planned`).
+    느린 계산은 시험이 잠금을 붙잡고 있는 것으로 흉내 낸다."""
+    from remote_ci_monitor import server
+
+    monkeypatch.setattr(server, "ROUTING_LOCK_SECONDS", 0.01)
+    two_computers(rs)
+    jid = rs.queued(PRESET)
+    if lock == "_snap_lock":
+        # 다른 요청이 스냅샷을 읽는 중이다. claim 은 끝난 뒤 스냅샷을 더럽히려고 같은 잠금을 쓰므로
+        # 계획만 따로 본다 — 기다리지 않고 빈 계획이다
+        with rs.app._snap_lock:
+            assert rs.app.routing_plan(rs.store.get_job(jid), rs.app.now_fn()) == {}
+        return
+    with getattr(rs.app, lock):
+        status, body = rs.claim(SLOW)
+    assert status == 200 and int(body["job"]["id"]) == jid
+    (rec,) = routing_events(rs, jid)
+    assert rec["code"] == r.CODE_NOT_PLANNED
+
+
+def test_r2_7_a_queue_that_cannot_be_read_is_logged_once(rs, monkeypatch):
+    """검증 7 — 스냅샷이 큐를 못 읽으면 `snap.jobs` 가 비어 계획이 소리 없이 비었다."""
+    two_computers(rs)
+    jid = rs.queued(PRESET)
+    lines: list[str] = []
+    monkeypatch.setattr(rs.app, "log", lines.append)
+    real = type(rs.app)._snapshot
+
+    def broken(self: Any, **kw: Any):
+        return replace(real(self, **kw), jobs=[], queue_error="cannot read the queue")
+
+    monkeypatch.setattr(type(rs.app), "_snapshot", broken)
+    job = rs.store.get_job(jid)
+    assert rs.app.routing_plan(job, rs.app.now_fn()) == {}
+    assert rs.app.routing_plan(job, rs.app.now_fn()) == {}
+    assert len([x for x in lines if "routing plan failed" in x]) == 1
+
+
+def test_r2_3_the_routing_rows_query_starts_from_the_jobs_of_the_window(rs):
+    """검증 3 — `events` 전체를 훑지 않는다. 질의 계획의 첫 표는 `jobs_finished` 색인으로 찾는
+    `jobs` 이고
+    `events` 는 `job_id` 로 찾는다."""
+    from remote_ci_monitor import store as store_module
+
+    two_computers(rs)
+    plan = " | ".join(
+        row["detail"]
+        for row in rs.store._conn().execute(
+            "EXPLAIN QUERY PLAN " + store_module.ROUTING_ROWS_SQL, ("routing", 0.0)
+        )
+    )
+    first, _, rest = plan.partition(" | ")
+    assert "jobs" in first and "jobs_finished" in first, plan
+    assert "events_job" in rest and "SCAN" not in rest, plan
+
+
+def test_r2_6_the_v0_16_0_database_opens_and_keeps_its_schema(tmp_path):
+    """옛 판(v0.16.0)이 만든 DB — 그 판의 `store.py` 가 만든 표와 색인을 `tests/fixtures` 에
+    덤프해 두었다
+    (`sqlite_master` 의 `sql`). 새 빌드가 그 파일을 열어 마이그레이션 없이 쓰고, 기록을 적고
+    읽고, 표와
+    색인을 하나도 바꾸지 않는다."""
+    from pathlib import Path
+
+    from remote_ci_monitor.core.model import Requester, Source
+    from remote_ci_monitor.store import DB_VERSION, Store
+
+    schema = (Path(__file__).parent / "fixtures" / "db_v0_16_0_schema.sql").read_text()
+    path = tmp_path / "old.sqlite3"
+    con = sqlite3.connect(path)
+    con.executescript(schema)
+    con.execute(f"PRAGMA user_version={DB_VERSION}")
+    con.commit()
+    before = sorted(tuple(x) for x in con.execute("SELECT type, name, sql FROM sqlite_master"))
+    con.close()
+    store = Store(path)
+    try:
+        made = store.create_job(
+            preset=PRESET, inputs={}, key=PRESET, concurrency_group=None,
+            source=Source(mode="tree", tree_hash="old"),
+            requester=Requester(name="a", label="a@h"),
+            timeout_seconds=60, join_key=None, now=NOW, state=QUEUED,
+        )  # fmt: skip
+        store.record_routing(made.id, {"v": 1, "options": [], "mode": "first-free"}, NOW)
+        store._conn().execute(
+            "UPDATE jobs SET state='succeeded', started_at=?, finished_at=? WHERE id=?",
+            (NOW.timestamp(), NOW.timestamp() + 5, made.id),
+        )
+        rows = store.routing_rows(NOW - timedelta(days=1))
+        assert [x.job_id for x in rows] == [made.id]
+        assert store.routing_records([made.id])[made.id][1]["mode"] == "first-free"
+        after = sorted(
+            tuple(x)
+            for x in store._conn().execute("SELECT type, name, sql FROM sqlite_master").fetchall()
+        )
+        assert after == before
+        assert store._conn().execute("PRAGMA user_version").fetchone()[0] == DB_VERSION
+    finally:
+        store.close()
+
+
+def test_r2_1_an_uploading_job_ahead_does_not_move_the_recorded_lane(rs):
+    """검증 1 의 다른 입력 — 앞에 업로드 중인 잡이 있다. 큐 계산은 그 잡도 레인에 놓지만 claim 은
+    `queued` 만 집는다. 빠른 컴퓨터(build-02)의 레인을 그 잡이 차지한 것으로 계산돼도 기록은
+    집은 레인으로
+    다시 판정해 지금 시작하는 300초다."""
+    rs.reported(SLOW, host_key=HOST_B)
+    rs.reported(FAST, host_key=HOST_C)
+    history(rs, 300, host_key=HOST_B, who=SLOW)  # build-02 가 빠르다
+    history(rs, 600, host_key=HOST_C, who=FAST)
+    status, body = rs.post_job(PRESET)  # 올리지 않은 tree 잡 — `uploading`
+    assert status == 201 and body["state"] == "uploading"
+    jid = rs.queued(PRESET)
+    status, got = rs.claim(SLOW)
+    assert status == 200 and int(got["job"]["id"]) == jid
+    (rec,) = routing_events(rs, jid)
+    mine = next(o for o in rec["options"] if o["machine"] == SLOW)
+    assert mine["finish_in"] == 300, rec
+
+
+def test_r2_2_the_plan_only_needs_the_jobs_ahead_and_the_ones_of_the_same_group(rs):
+    """검증 2 — 잡 하나의 계획을 위해 대기 잡 수백 개를 다 계산하지 않는다. 뒤의 잡은 앞 잡의 자리에
+    영향이 없다. 같은 그룹의 뒤 잡은 조건 9 가 보므로 남긴다."""
+    grouped = replace(capable(5, "qa", group="devices", preset="qa"), priority=0)
+    ahead = replace(capable(3, "qa", preset="qa"), priority=0)
+    behind = replace(capable(9, "qa", preset="qa"), priority=0)
+    behind_group = replace(capable(8, "qa", group="devices", preset="qa"), priority=0)
+    behind_other = replace(capable(7, "qa", group="other", preset="qa"), priority=0)
+    higher = replace(capable(12, "qa", preset="qa"), priority=1)
+    running = job(1, state=RUNNING, started_min=1, lane=1)
+    others = [ahead, behind, behind_group, behind_other, higher, running]
+    kept = {j.id for j in rs.app._jobs_ahead_of(grouped, others)}
+    assert kept == {1, 3, 8, 12}  # 도는 잡 · 앞선 잡 · 더 높은 우선순위 · 같은 그룹의 뒤 잡
+    plain = replace(capable(5, "qa", preset="qa"), priority=0)
+    assert {j.id for j in rs.app._jobs_ahead_of(plain, others)} == {1, 3, 12}
+
+
+def test_r2_2_a_claim_that_finds_nothing_plans_nothing(rs, monkeypatch):
+    """기다리는 잡이 없어 204 인 물음은 계획도 스냅샷도 부르지 않는다 — 로컬 레인은 0.5초마다
+    묻는다."""
+    two_computers(rs)
+    calls: list[int] = []
+    monkeypatch.setattr(type(rs.app), "routing_plan", lambda self, job, now: calls.append(1) or {})
+    monkeypatch.setattr(type(rs.app), "_snapshot", lambda self, **kw: calls.append(2))
+    assert rs.claim(SLOW)[0] == 204
+    assert calls == []

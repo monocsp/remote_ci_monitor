@@ -567,7 +567,11 @@ def server_json(s: ServerInfo) -> dict[str, Any]:
         "version": s.version,
         "uptime_seconds": _num(s.uptime_seconds),
         "lanes": s.lanes,
-        "paused": {"by": s.paused.by, "at": iso(s.paused.at)} if s.paused else None,
+        "paused": (
+            {"by": s.paused.by, "at": iso(s.paused.at), "reason": s.paused.reason}
+            if s.paused
+            else None
+        ),
         "last_error": s.last_error,
         "last_error_code": s.last_error_code,
         "sse_connections": s.sse_connections,
@@ -810,4 +814,6 @@ def status_json(
             if model.irreversible_holds is None
             else [hold_item_json(h) for h in model.irreversible_holds]
         ),
+        # M9 §4.3 13 — 교체 · 합치기 요약. 늘 싣고 없으면 null(키를 뺐다 넣었다 하지 않는다, F81)
+        "handover": model.handover,
     }

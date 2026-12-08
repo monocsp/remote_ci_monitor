@@ -19,6 +19,18 @@ of a key bumps that number and is listed here.
   --check` and `rcm doctor --role worker` name the marker; `rcm setup --role worker` and the install
   line replace a computer that has left without `--force`, and a macOS worker's start line enables
   the label first. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
+- **The server turns on sending jobs where they finish first by itself, and turns it off when it
+  does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
+  of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for
+  a faster computer that is idle and quiet. The queue says `waiting_for_machine` (not an alarm,
+  not in "needs action"). A job never waits longer than `yield_seconds` (default 300) in all; then
+  the first free lane takes it and the record says `yield_expired`. If 20 jobs after the switch
+  show a negative `net`, or `net` cannot be measured, the server switches it off again and keeps
+  the time, the reason and the numbers (`routing_mode:<preset>` in `server_state`; the database
+  stays at version 27). Preset keys `machine_choice` (`auto` by default, `fastest` or
+  `first-free` to decide yourself) and `yield_seconds` (0–3600) are picked up by `rcm reload`;
+  jobs sent with `--machine` or `--pool` are never held back. `GET /api/routing` lines gain
+  `since`, `reason`, `override` and `current`.
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have
@@ -147,6 +159,17 @@ of a key bumps that number and is listed here.
   cached file belongs, no longer makes a difference between the cache and the tar. The Rust worker
   accepts the new key and does not use the cache yet. See
   [A worker's file cache](docs/operating.md#a-workers-file-cache).
+- **The Rust worker (`rcmw`) also downloads only the files it does not hold.** It keeps the same
+  cache as the Python worker, in the same `<data_dir>/tree-cache/`, with the same checks (a bad
+  file list, a link that leaves the workspace, a file whose SHA-256 does not match, or any OS error
+  sends the job back to the whole tar), the same 0700 and 0600 modes, the same 10 GiB free-space
+  floor and the same wait of 0.5, 1 and 2 seconds when the server's transfer slots are taken. So a
+  machine that changes `implementation` between `"python"` and `"rust"` keeps its files. The Rust
+  worker asks for the file list uncompressed, takes the whole tar for a file over 8 GiB, and reads
+  `tree_cache_max_bytes` like the Python one (`0` turns its cache off). The Python worker also stops
+  following a link in `tree-cache/aa`, the server drops a finished job's file list from memory
+  at once, and a `POST …/blobs` body of JSON `null` is answered 400. See
+  [A worker's file cache](docs/operating.md#a-workers-file-cache).
 - **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
   preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
   new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
@@ -179,7 +202,11 @@ of a key bumps that number and is listed here.
   that is not in the list, and jobs running on an unknown worker. Every waiting job is counted once,
   so the numbers add up to the queue's own count; an unreadable queue is said, not shown as zero.
   The card of this computer is marked, and an admin token gets one link to the connected devices in the section head. At
-  720 px and narrower a card folds into two lines, with 44 px buttons. A server with no remote
+  720 px and narrower a card folds into two lines, with 44 px buttons. A card keeps one line for the
+  peak CPU or the reconnect note, so it does not change height when a worker drops or gets busy; a
+  disconnected card never says "no job" when the queue could not be read; a pool nobody can serve does
+  not promise a free worker; a late 401 from another tab keeps the open pairing window read, and a
+  half-typed code in a dialog the new token opened. A server with no remote
   workers looks as before; no new route, `/api/status` and the database are unchanged. See
   [Workers](docs/usage.md#workers).
   ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
@@ -189,11 +216,13 @@ of a key bumps that number and is listed here.
   and, for a failure, the step. Ten equal results in a row make the computer eligible; until then
   its verdict is the new `trial_needed` (`rcm machines --machine NAME` shows `trial 4/10`, and the
   last difference). One different result, a new fingerprint or a replaced main sets the count back
-  to 0. Nothing to write: the optional preset key `trial_runs` (1–100, `0` = trust without proof)
+  to 0, and so does a changed preset definition. Nothing to write: the optional preset key
+  `trial_runs` (1–100, `0` = trust without proof)
   only overrides the ten. A preset that cannot be proven — work-tree only, `irreversible`,
   `local_only`, with `artifacts`, `retry` or `sample = false`, a check, a release role — or that the
-  server's own computer cannot run, is taken as before and shows `ok` with the reason
-  (`unproven`); `trial_runs` on such a preset is a configuration error. A trial is a `low`
+  server's own computer cannot run or does not take (`local_accept_any = false`, a failed check), is
+  taken as before and shows `ok` with the reason (`unproven`); `trial_runs` on such a preset is a
+  configuration error. A trial is a `low`
   priority `git_ref` job of the requester `rcm:trial` with `RCM_TRIAL=1`: it sends no
   notification, stays out of the median times and the failure history, is never joined, and a real
   job that needs its lane or `concurrency_group` cancels it. At most one per computer at a time and
@@ -222,6 +251,95 @@ of a key bumps that number and is listed here.
   systemd restarts instead of `enable --now`, and a service entry that is a link loses only the
   link. The release guard refuses running the installer on a machine that runs production (reading
   it is fine).
+- **A reused result says so on the page, and one button runs it for real.** A job that was
+  answered from an earlier pass now shows a `reused · #N` badge in Recent that jumps to job #N. Its
+  requester (and an admin) also gets **Run again**: one click, disabled until the server answers,
+  then a toast names the new job and the queue highlights it. The log drawer of a reused job no
+  longer says "no log": it says which job's result was used, offers **Open job #N's log** and
+  tells that this log is read by whoever submitted #N and by admins. New write route
+  `POST /jobs/{id}/run-again` (Bearer token only, the job's requester or an admin, empty body)
+  submits the same preset, inputs, priority, link and pool again with `reuse` off, through the same
+  checks as `POST /jobs`: `git_ref` runs the same commit even if the ref moved; a tree needs its
+  files on the server and otherwise answers `409 source_gone` (the page then shows the command to
+  submit again with `--no-reuse`). `409 job_not_reused` for a job that did not reuse anything.
+  No database change; the schema, exit codes and worker protocol are unchanged. See
+  [Recent results](docs/usage.md#recent-results).
+  ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
+- **Workers, clients and `rcm wait` follow a coordinator that moved to another machine.** The old
+  coordinator answers every request with `503 {"code": "handed_over", "to_url": …}`; a machine
+  that gets it moves to that address. A paired machine first asks the new address to prove it is
+  the coordinator it paired with and never sends its token to one that does not; an unpaired
+  machine takes the old coordinator's word. The move is written to `server-moved.json` in the
+  worker's `data_dir` (next to `client.toml` for a client) and the config file is not changed:
+  at the next start a machine whose `server` is the file's `from` starts at `to`, and a `server`
+  you edited makes the file be ignored and deleted. A paired Python worker or client with a fixed
+  address that is not loopback also looks on the network after 5 connection failures and moves
+  only when exactly one server proves itself (loopback servers and unpaired machines never look).
+  `rcm worker --check` shows `using <new> (moved from <old> at <time>)`; `rcm wait` goes on after
+  a move only when the same job number there is the job it was waiting for, else exit 3; the
+  Rust worker (`rcmw`) writes the same file and restarts through `rcm worker`, and so does the
+  front end that downloads `rcmw`. A retired coordinator answers a paired machine's identity check
+  with the same 503; the machine takes the address as a hint and still has it prove itself. A
+  worker's session folders keep their owner across a move (both spellings are accepted, in Python
+  and Rust), so a result that was finished before it is still reported, and a dead session's report
+  goes to the new server. A request that may already have reached the old server (a timed-out
+  `POST /jobs`) is not sent again. `--server` or `RCM_SERVER` for one run leaves the remembered
+  move alone, for the Rust worker and its front end too. They also stop after 3 moves in a row, as
+  the Python worker does (the count is the file's `chain`, forgotten after 10 minutes), and the
+  front end says once that an announcement points at the server itself.
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
+- **The Rust worker learns to prove the coordinator (M13, part 1 — nothing is wired in yet).**
+  `rcmw` gets the pieces a paired worker needs before it may send a token: the pure pairing
+  computations (`pairing.rs`: HMAC-SHA256 built on its own sha256, hello classification, the
+  reject-MAC check against the bytes actually sent, address normalisation, the log sentences),
+  the identity gate (`gate.rs`: a hello before every token request, 5 → 60 s back-off, asked again
+  after 600 s or when a name's addresses change, one hello at a time, the whole hello inside 10 s
+  and its answer read to 4096 bytes), and the writer of the pairing state file (`pair_state.rs`,
+  the same bytes `rcm worker --check` and `rcm doctor` already read). Python and Rust both pass
+  one shared vector, `tests/vectors/pairing/pairing.json`. The worker does not use any of it
+  yet, so what a worker sends and does is unchanged.
+- **The one-line installer asks for the administrator password once, installs the coordinator's
+  tools, and brings its own Python when there is none.** After pairing it shows one screen and asks
+  one question: what rcm itself will do as administrator (`loginctl enable-linger` on Linux, the
+  macOS firewall allowance for the service's own Python) and the install commands the coordinator
+  sent for tools this computer lacks. You type the password to `sudo` once; rcm never reads or
+  stores it. Every administrator step is `sudo -n -- <absolute program>`, a failed step is undone
+  and does not change the exit code, an interrupt undoes the running step and exits with 128 plus
+  the signal, and `sudo -k` runs before any command as you and when the install ends. A file it
+  replaces is kept as `.<name>.rcm-install-before`. The coordinator's commands are checked again on
+  this computer and run only after a yes (the default is no when one needs administrator rights);
+  tool folders go to the front of the worker service's `PATH`, the worker restarts once, and the
+  summary says `same as coordinator`, `differs from coordinator` or `still missing` per tool.
+  Without a usable Python the script downloads a standalone one, checks its SHA-256 against the
+  release's stamp, and keeps a copy under `~/.local/share/rcm-install/python/`. See
+  [Administrator steps](docs/usage.md#administrator-steps-and-the-coordinators-tools).
+- **The old coordinator can hand its job to a paired worker.** An admin token offers the move
+  with `POST /api/handover` (`GET /api/handover/targets` says who can be chosen and why not),
+  starts it with `POST /api/handover/start` and cancels it with `DELETE /api/handover`. The
+  coordinator keeps working while the worker copies, then pauses the queue (`server.paused` gains
+  `reason`, and a pause you set yourself stays as it was), refuses new jobs with 409
+  `handing_over` while running jobs finish, and seals: a verified copy of the database, a worker
+  token for its own machine, and the identity key, the SSH keys, the settings and the secrets
+  in boxes only the chosen worker can open. Once the new machine proves it holds the identity and
+  answers from its address, the old one retires: it writes `handed-over.json`, serves only a page
+  that links to the new address (API requests get 503 `handed_over` with `to_url`) and becomes a
+  worker of the new coordinator. A restart at any step lands in a known state, never in two
+  coordinators. `/api/status` gains a top-level `handover` (`null` without one) and `/api/health`
+  a `handover` key; `rcm token` exits 2 while a handover runs and after one. The new machine's
+  half is not in this change, so nothing starts a handover from the web page yet.
+  ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
+- **The web page says where a job goes and why.** A waiting job that any machine may take shows, under
+  its reason, `going to linux-01 — done in ~8m, build-01 ~41m` (or `would go to linux-01 (not
+  applied)` while the rule is not switched on), and the opened row lists every machine with its
+  expected time and CPU. A trial run carries `trial · compared with #812`. The Machines section ends
+  with a block named **Where jobs go**: one line per preset with the mode (`recording — 31 of 50
+  runs, 8 of 20 moves`, `sending to the fastest machine`, `first free machine`), the reason (turned
+  on or off by the server, or set by hand in `machine_choice`) and the numbers, and a machine still
+  being proven shows `trial 4/10` with the last difference. An open worker card gains an **expected
+  here** line that names the jobs for any worker the server expects it to take; it forecasts only
+  and changes none of the counts on the card. A number the server does not know is `—`, never 0, and
+  an older server that does not send the fields draws the page exactly as before. The page reads
+  `GET /api/routing` and has no button for it.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -235,6 +353,16 @@ of a key bumps that number and is listed here.
   takes effect when the owner installs it
   ([CONTRIBUTING](CONTRIBUTING.md#what-rcmci-runs)).
   ([#368](https://github.com/monocsp/remote_ci_monitor/pull/368))
+- **A restarted worker and `rcm run` wait while the coordinator is being replaced.** The
+  coordinator answers `503 {"code": "handing_over"}` to a starting worker (Python and Rust) and
+  `409 handing_over` to a new job. The worker used to exit 2 on that 503, which a worker started
+  outside a service never recovered from; it now asks again every 5 seconds and says
+  `the coordinator is being handed over — waiting` once, then once a minute. `rcm run` used to
+  refuse the job; it now asks again every 5 seconds (Ctrl-C exits 130). 401, 403 and every other
+  5xx still end a starting worker with exit 2. A fixed-address worker that finds nobody proving
+  itself no longer overwrites its status file with `discovery_none`, so `rcm worker --check`
+  keeps the reason the server could not be reached.
+  ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Fixed
 - **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop
@@ -276,6 +404,17 @@ of a key bumps that number and is listed here.
   another tab changes the token, the header drops the old name at once instead of keeping it until
   the new token is checked.
   ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **The one-line installer's `--remove` is stricter.** It refuses a coordinator when it cannot
+  tell whether jobs are running (a missing, unreadable or empty database) and counts `cancelling`
+  jobs as running. It refuses a file in the service place that is not an rcm service (unless
+  the installer lists it), and a failed `systemctl enable` is an error instead of a success. The
+  release guard also refuses `python -mremote_ci_monitor.install`, a `-c` text that imports the
+  installer, `. rcm-install.sh`, `source rcm-install.sh` and the script piped into a shell, also
+  through `curl -o -` or other commands in between. The installer finds `sudo` in
+  `/usr/sbin:/usr/bin:/sbin:/bin`, not in your `PATH` (and says `not done (sudo not found)` when
+  there is none), and SIGTERM or SIGHUP at the password prompt stops the install (only Ctrl-C is
+  a refusal). The guard also treats `/dev/stdout`, `/dev/fd/1` and `/proc/self/fd/1` as standard
+  output for `curl` and `wget`.
 
 ## [0.16.0] - 2026-12-04
 

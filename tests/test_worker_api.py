@@ -595,6 +595,15 @@ WORKER_ROUTES = [
     ("POST", "/worker/jobs/1/log"),
     ("POST", "/worker/jobs/1/finish"),
     ("POST", "/worker/login-ticket"),  # M8 — 서브가 이 컴퓨터에서 웹을 여는 표를 청한다
+    ("GET", "/worker/handover/plan"),  # M9 §4.3 — 교체 대상의 아홉 길
+    ("GET", "/worker/handover/files"),
+    ("GET", "/worker/handover/file"),
+    ("GET", "/worker/handover/sum"),
+    ("GET", "/worker/handover/db"),
+    ("GET", "/worker/handover/boxes"),
+    ("POST", "/worker/handover/answer"),
+    ("POST", "/worker/handover/confirm"),
+    ("POST", "/worker/handover/abort"),
 ]
 
 

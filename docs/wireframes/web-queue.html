@@ -412,6 +412,8 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
         <div class="recent" data-c="14">
           <div class="rrow"><span class="id">#411</span><span class="pill bad"><span aria-hidden="true">✗</span> failed · exit 1</span><span class="k">gate:fast</span><span class="s">bob@desk</span><span class="d">1m 02s</span><span class="t">09:47</span><span class="s"><b>2 tests failed</b> · step test · <button class="rerun" type="button" title="copy">⧉ rcm run gate -f scope=fast</button></span></div>
           <div class="rrow"><span class="id">#410</span><span class="pill ok"><span aria-hidden="true">✓</span> succeeded</span><span class="k">gate:full</span><span class="s">alice@laptop</span><span class="d">5m 50s</span><span class="t">09:40</span><span class="s">all 9 packages green</span></div>
+          <!-- M11 — 재사용으로 답한 잡: 배지(#410 으로 가는 링크) + 요청자 · admin 토큰에만 「Run again」 -->
+          <div class="rrow"><span class="id">#412</span><span class="pill ok"><span aria-hidden="true">✓</span> succeeded</span><span class="k">gate:full</span><span class="s">bob@desk</span><span class="d">—</span><span class="t">09:44</span><span class="s">passed in job #410, not run again <span class="reused-bits"><button class="reused-badge" type="button" title="go to job #410">reused · #410</button> <button class="btn reused-again" type="button">Run again</button></span></span></div>
           <div class="rrow"><span class="id">#408</span><span class="pill cancelled"><span aria-hidden="true">■</span> cancelled · exit 2</span><span class="k">qa:smoke</span><span class="s">carol@mbp</span><span class="d">—</span><span class="t">09:31</span><span class="s">before start · by carol@mbp</span></div>
           <div class="rrow"><span class="id">#407</span><span class="pill timedout"><span aria-hidden="true">⏱</span> timed out · exit 2</span><span class="k">gate:full</span><span class="s">dan@pc</span><span class="d">20m 00s</span><span class="t">09:20</span><span class="s">limit 20m · step test · <button class="rerun" type="button" title="copy">⧉ rcm run gate -f scope=full</button></span></div>
           <div class="rrow"><span class="id">#406</span><span class="pill lost"><span aria-hidden="true">?</span> lost · exit 3</span><span class="k">gate:full</span><span class="s">dan@pc</span><span class="d">—</span><span class="t">09:02</span><span class="s">server restarted 09:02 · workspace kept 30d</span></div>
@@ -670,6 +672,32 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
           <div class="board-foot">큐를 읽지 못해 기다리는 작업을 셀 수 없습니다</div>
           <div class="sub" style="margin-top:8px">0 이나 「없음」으로 그리지 않는다</div>
         </div>
+      </div>
+      <div class="variant"><div class="vt">M7 — 대기 행의 이유 줄과 시운전 꼬리표</div>
+        <div>
+          <div class="sub"><span class="mono">#815</span> gate · 어느 머신이든</div>
+          <div class="sub" style="color:var(--ink)">linux-01 선택: 8분 뒤 완료 예상, build-01 은 41분</div>
+          <div class="sub" style="margin-top:8px"><span class="mono">#901</span> gate <span class="chip">시운전 · <button class="jlink" type="button">#812</button> 와 견줌</span></div>
+          <div class="sub" style="margin-top:8px">먼저 끝날 곳으로 보내는 규칙이 꺼져 있으면 「linux-01 이 더 빠를 것으로 보임(적용 안 함)」이라고 말한다. 행을 펼치면 머신마다 한 줄이다. 옛 서버의 문서는 이 줄과 꼬리표가 없고 오늘과 같다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">M7 — 머신 절의 「어디로 보내나」 블록</div>
+        <div>
+          <div class="s-h"><span class="t">어디로 보내나</span></div>
+          <div class="sub"><b class="mono">gate</b> 기록 중 — 50건 가운데 31건, 옮겼을 작업 20건 가운데 8건</div>
+          <div class="sub"><b class="mono">build</b> 먼저 끝날 곳으로 보내는 중 — 12월 20일 스스로 켬: 52건 가운데 21건을 옮겼다면 37분 덜 걸림</div>
+          <div class="sub"><b class="mono">lint</b> 먼저 비는 머신이 맡음 — 12월 24일 스스로 끔: 켠 뒤 20건에서 예상이 맞는지 잴 수 없음</div>
+          <div class="sub" style="margin-top:6px">linux-01 · <b class="mono">gate</b> 시운전 4/10 · 마지막 차이: #821 성공 → #904 pytest 에서 실패</div>
+          <div class="sub" style="margin-top:8px">「옮겼다면」은 예상으로 한 셈이라는 한 줄이 붙는다. 모르는 수는 —, 버튼은 없다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">M7 — 워커 카드의 「예상 대기」 한 줄</div>
+        <article class="board-card">
+          <div class="bh"><span class="nm">linux-01</span><span class="bst idle">쉬는 중</span></div>
+          <div class="bl">이 워커만 기다리는 작업 없음</div>
+          <div class="bl">예상 대기 2개 · <span class="chip">예상</span><button class="jlink" type="button">#812</button> <span class="chip">예상</span><button class="jlink" type="button">#815</button> +1</div>
+        </article>
+        <div class="sub" style="margin-top:8px">늘 한 줄이다(없으면 「예상으로 이 워커에 갈 작업은 없습니다」). 덧붙인 예상이라 이 워커 대기의 셈에 들지 않는다</div>
       </div>
     </div>
     <div class="gutter"></div>

@@ -633,3 +633,22 @@ def test_sh44_an_older_server_answers_a_plain_manifest_and_a_gzip_bomb_is_refuse
         assert e.value.status == 502 and "too large" in e.value.message
     finally:
         fake.close()
+
+
+def test_sh64_a_json_null_body_is_400_like_any_other_body_that_is_not_a_list(srv):
+    # SH64 — 검토 2라운드 LOW 1: 본문이 JSON `null` 이면 「본문 없음」으로 읽혀 목록 검사를 건너뛰고
+    # 빈 tar 로 200 을 답했다. 목록이 아니면 400 이다
+    jid = started(srv)
+    status, _headers, raw = post_blobs(srv, WORKER, jid, None, body=b"null")
+    assert status == 400, raw
+    assert FILES["README.md"] not in raw
+
+
+def test_sh64_the_kept_manifest_of_a_job_is_dropped_when_the_job_finishes(srv):
+    # 검토 2라운드 LOW 3 — 끝난 잡의 manifest 를 메모리에 두지 않는다
+    jid = started(srv)
+    assert get_manifest(srv, WORKER, jid)[0] == 200
+    assert jid in srv.app._worker_manifests
+    status, _body = srv.finish(WORKER, jid, "succeeded", exit_code=0)
+    assert status == 200
+    assert jid not in srv.app._worker_manifests

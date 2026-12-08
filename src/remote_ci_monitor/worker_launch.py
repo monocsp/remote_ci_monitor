@@ -31,11 +31,21 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import __version__, follow, worker_binaries
+from remote_ci_monitor.client import (
+    MOVE_CHAIN_MAX,
+    SERVER_MOVED_FILE,
+    apply_moved_to_config,
+    move_chain_full,
+    moved_target,
+    remember_move,
+    same_server,
+)
 from remote_ci_monitor.config import ConfigError, WorkerConfig
 
 #: 풀린 설정 가운데 Rust 에 넘기는 필드(F62). 토큰 · `server_name` 포함
@@ -64,6 +74,12 @@ FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
 RUST_REFUSED_KEYS = frozenset({"pair_secret"})
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
 FRONT_STATE_KEYS = ("python", "once", "following", "follow_tail", "restart")
+
+#: 앞단이 `--server` · 환경 변수로 한 번 준 주소로 바이너리를 띄울 때 싣는 env(값 `1`). 그 주소는
+#: 설정의 글이 아니라 바이너리도 `server-moved.json` 을 읽지도 쓰지도 않는다. 넘기기 문서의 키
+#: 목록은 벡터가 잠그므로 문서에 키를 더하지 않고 env 로 알린다(Rust 쪽의 같은 이름은
+#: `rust/rcmw/src/worker.rs`)
+ONE_TIME_SERVER_ENV = "RCM_WORKER_SERVER_ONE_TIME"
 #: `[[repos]]` 한 항목에서 넘기는 키(스토어 `release` 프로파일은 워커가 쓰지 않는다)
 REPO_KEYS = ("name", "url", "token_file")
 #: `restart` 의 키(결정 393)
@@ -76,6 +92,23 @@ VERSION_TIMEOUT_SECONDS = 10.0
 
 class LaunchError(Exception):
     """바이너리를 쓸 수 없다 — 부르는 쪽이 한 줄과 종료 2 로 끝낸다."""
+
+
+class HandingOver(LaunchError):
+    """서버가 교체 중이라(503 `handing_over`) 바이너리를 내주지 않는다 — 기다렸다가 다시 받는다."""
+
+
+class MovedAway(LaunchError):
+    """옛 메인이 새 메인으로 옮겨 갔다고 알렸다(503 `handed_over` + `to_url`)."""
+
+    def __init__(self, to: str):
+        super().__init__(f"the coordinator moved to {to}")
+        self.to = to
+
+
+#: 교체 중에 바이너리를 다시 받기까지(기동 요청과 같은 5초)와 그 잠 — 시험이 갈아 끼운다
+HANDOVER_WAIT_SECONDS = 5.0
+_launch_sleep = time.sleep
 
 
 def key_set_problems(cls: type = WorkerConfig) -> list[str]:
@@ -272,6 +305,12 @@ def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None
     except worker_binaries.VersionMismatch as e:
         raise LaunchError(version_refused(follow.clean(e.served), state, tail)) from None
     except worker_binaries.FetchError as e:
+        if e.status == 503:  # mutcheck: m9-front-end-binary-503-exits
+            if e.body.get("code") == "handing_over":
+                raise HandingOver(str(e)) from None
+            to = moved_target(e.body)
+            if to is not None:
+                raise MovedAway(to) from None
         raise LaunchError(f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}") from None
     return check_file(path, "rcmw", machine=None)
 
@@ -333,6 +372,10 @@ def handoff(
     바뀌면 드레인하고 다시 실행하나」(`_worker_follow_policy` 의 첫 값)이고 `follow_tail` 은
     따라가지 않는 이유 꼬리다. `restart` 는 다시 실행할 방법이다(결정 393) — Rust 는 인터프리터
     경로도 `RESTART` 도 모르므로 앞단이 실어 준다."""
+    # 메인이 옮겨 갔으면 파일의 `to` 로 시작한다(M9 PR2, §4.2 8) — rcmw 는 그 파일로 `server` 를
+    # 정하지 않고 짝짓기도 하지 않으므로 앞단이 시작할 때의 규칙을 적용해 `server` 를 정해 넘긴다.
+    # `cmd_worker` 가 이미 적용했으면 같은 결과를 돌려주고 아무것도 다시 하지 않는다
+    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
     doc: dict[str, Any] = {}
     for name in sorted(HANDOFF_KEYS - {"host", "repos", "data_dir"}):
         doc[name] = getattr(cfg, name)
@@ -397,6 +440,7 @@ def run_rust(
     follow_start: Callable[[Any, Any], Any],
     follow_policy: Callable[[Any], tuple[bool, str | None]],
     err: Callable[[str], None],
+    clock: Callable[[], float] = time.time,
 ) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 
@@ -411,15 +455,62 @@ def run_rust(
             err(str(e))
             return 2
     following, tail = follow_policy(state)
-    try:
-        binary = find_binary(cfg, state=state, tail=tail)
-    except worker_binaries.NoServedBinary as e:
-        err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
-        return None
-    except LaunchError as e:
-        for line in str(e).splitlines():
-            err(line)
-        return 2  # mutcheck: m5u-impl-falls-back-to-python
+    # 설정의 글을 먼저 붙잡는다 — 아래에서 `cfg.server` 를 옮긴 곳으로 바꿔도 넘기기가 그것을
+    # 「사람이 고친 server」로 읽어 파일을 지우지 않게(`cmd_worker` 가 이미 했으면 그대로다)
+    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
+    skipped = bool(getattr(cfg, "moved_skipped", False))
+    hops = 0
+    said = False
+    said_self = False
+    moved_path = cfg.data_path / SERVER_MOVED_FILE
+    while True:
+        try:
+            binary = find_binary(cfg, state=state, tail=tail)
+            break
+        except worker_binaries.NoServedBinary as e:
+            err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
+            return None
+        except HandingOver:
+            # 교체 중이다 — 종료 2 가 아니라 기다렸다가 다시 받는다(M9 PR2, 서비스 밖의 워커도 산다)
+            if not said:
+                said = True
+                err("the coordinator is being handed over — waiting")
+            _launch_sleep(HANDOVER_WAIT_SECONDS)
+        except MovedAway as m:
+            if same_server(m.to, cfg.server):
+                if not said_self:
+                    said_self = True
+                    err(f"{cfg.server} announced its own address as the new coordinator — waiting")
+                _launch_sleep(HANDOVER_WAIT_SECONDS)  # 자기 자신을 가리킨다 — 옮김이 아니다
+                continue
+            # 한 번 준 주소는 파일을 읽지도 쓰지도 않는다 — 사슬은 이 실행의 `hops` 만 센다. 아니면
+            # 파일의 `chain` 이 앞단이 다시 뜬 횟수를 건넨다(exec 마다 `hops` 는 0 에서 시작한다)
+            if (
+                hops >= MOVE_CHAIN_MAX
+                or (not skipped and move_chain_full(moved_path, clock()))
+                or m.to.startswith("https://")
+            ):
+                err(f"not following the coordinator to {m.to}")
+                return 2
+            err(f"server moved: {cfg.server} → {m.to}")
+            if not skipped:
+                try:
+                    remember_move(
+                        moved_path,
+                        configured=getattr(cfg, "configured_server", None) or cfg.server,
+                        current=cfg.server,
+                        to=m.to,
+                        pair_id=None,
+                        at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
+                    )
+                except OSError as oe:
+                    err(f"cannot remember the move: {oe.strerror or oe}")
+            cfg.server = m.to
+            hops += 1
+        except LaunchError as e:
+            for line in str(e).splitlines():
+                err(line)
+            return 2  # mutcheck: m5u-impl-falls-back-to-python
     doc = handoff(
         cfg,
         once=bool(getattr(args, "once", False)),
@@ -428,7 +519,11 @@ def run_rust(
         follow_argv=args.follow_argv,
     )
     try:
-        exec_rust(binary, doc, args.follow_argv, environ=os.environ, execve=args.follow_execve)
+        # 부모에게 물려받은 표지는 지우고 이 실행이 한 번 준 주소일 때만 싣는다
+        environ = {k: v for k, v in os.environ.items() if k != ONE_TIME_SERVER_ENV}
+        if skipped:
+            environ[ONE_TIME_SERVER_ENV] = "1"
+        exec_rust(binary, doc, args.follow_argv, environ=environ, execve=args.follow_execve)
     except OSError as e:
         err(f"cannot start {binary}: {e.strerror or e}")
         return 1

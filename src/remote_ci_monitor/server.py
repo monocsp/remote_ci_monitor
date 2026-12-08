@@ -117,6 +117,9 @@ from remote_ci_monitor.core.model import (
     QUEUED,
     REASON_NEEDS_ACTION,
     REASON_NO_CAPABLE_MACHINE,
+    REASON_NOT_SCHEDULED,
+    REASON_WAITING_FOR_LANE,
+    REASON_WAITING_FOR_MACHINE,
     SCHEDULED,
     SUCCEEDED,
     TIMED_OUT,
@@ -209,6 +212,12 @@ from remote_ci_monitor.gitops import (
     resolve_ref,
     tags_matching,
 )
+from remote_ci_monitor.handover import (
+    HandoverHandlerMixin,
+    HandoverMixin,
+    pre_serve,
+    startup_check,
+)
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.janitor import Janitor, reconcile_shelf_on_start
 from remote_ci_monitor.materialize import blob_path, stale_blob_keys
@@ -226,6 +235,7 @@ from remote_ci_monitor.pairing import (
     KNOCK_RATE_MESSAGE,
     KNOCK_RETRY_AFTER_SECONDS,
     NONCE_HEADER,
+    PAIR_KEY_FILE,
     REJECT_MAC_KEY,
     ChallengeLedger,
     PairingMixin,
@@ -233,6 +243,7 @@ from remote_ci_monitor.pairing import (
     PairWindows,
     bearer_secret,
     load_or_create_pair_key,
+    read_pair_key,
     reject_target,
 )
 from remote_ci_monitor.release_driver import (
@@ -321,7 +332,7 @@ WORKER_BLOB_SLOTS = 8  # 워커의 manifest · blob 동시 전송(요청 자리 
 MANIFEST_CONCURRENCY = 4  # 동시에 메모리에 올리는 manifest 수(32 MB × 핸들러 32개를 막는다)
 _JOB_RE = re.compile(
     r"^/jobs/(\d+)"
-    r"(/tree/manifest|/tree|/log|/cancel|/priority|/keep|/release-hold"
+    r"(/tree/manifest|/tree|/log|/cancel|/run-again|/priority|/keep|/release-hold"
     r"|/artifacts/archive|/artifacts/ack|/artifacts)?$"
 )
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -452,6 +463,15 @@ _STATIC_FILES = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 SNAPSHOT_MAX_AGE_SECONDS = 0.2
+#: claim 앞의 계획이 잠금을 기다리는 시한(초, M7 검증 2). 못 얻으면 계획 없이 간다 — 계산이 claim 을
+#: 붙잡지 않는다
+ROUTING_LOCK_SECONDS = 0.05
+#: claim 의 문(`routing_gate`)이 계획 잠금을 기다리는 시한(초). 못 얻으면 이번에는 `fastest` 잡을
+#: 아무도
+#: 안 집는다 — 「이번에 안 집었다」는 낡은 계획의 가장 나쁜 결과이고 1초 안에 다시 묻는다
+ROUTING_GATE_LOCK_SECONDS = 1.0
+#: 계획은 물음마다 만들지 않고 이 나이(단조 초)까지 나눠 쓴다(M7 §4.4 「비용」, `_snapshot` 과 같다)
+ROUTING_PLAN_SECONDS = 0.2
 #: 중앙값은 잡이 끝날 때만 다시 재지만, 잡이 하나도 안 끝나는 동안에도 45일 창은 흘러간다 —
 #: 그래서 시간으로도 상한을 둔다. 무효화 경로를 하나 놓쳐도 이 안에 스스로 낫는다.
 MEDIANS_MAX_AGE_SECONDS = 300.0
@@ -649,7 +669,13 @@ def shown_pool(job: Job) -> str:
 
 
 class App(
-    RemoteWorkersMixin, CapabilitiesMixin, TrialsMixin, ShelfAppMixin, PairingMixin, DevicesMixin
+    RemoteWorkersMixin,
+    CapabilitiesMixin,
+    TrialsMixin,
+    ShelfAppMixin,
+    PairingMixin,
+    DevicesMixin,
+    HandoverMixin,
 ):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
 
@@ -765,8 +791,14 @@ class App(
         # `_snap_lock`.
         # 계획은 `_admit_lock` 밖에서 만든다. 캐시는 (스냅샷, 만든 단조 시각, 계획)이다
         self._plan_lock = threading.Lock()
-        self._plan_cache: tuple[Any, float, dict[int, routing.PlanEntry]] | None = None
         self._routing_warned: set[str] = set()
+        # 양보 계획(M7 §4.4) — 잡마다 첫 양보 시각은 메모리에만 있고(서버가 다시 뜨면 비다), 계획
+        # 캐시는 (스냅샷, 만든 단조 시각, 큐 행들, 계획)이다
+        self._yields = routing.YieldClock()
+        self._plan_cache: (
+            tuple[_DbSnapshot, float, list[QueueRow], dict[int, routing.PlanEntry]] | None
+        ) = None
+        self._routing_review_at: float | None = None
         # 머신 = 워커 등록 단위. 로컬은 None, 원격은 워커 이름. 한 머신에서 serve 와 worker 를
         # 같이 돌리면 게이트 없는 레인이 둘이 된다 — 자동 병합은 안 한다(결정 46).
         self._last_admit: dict[str | None, datetime] = {}
@@ -807,6 +839,7 @@ class App(
         self._capabilities_init()
         self._trials_init()
         self._shelf_init()  # 보관함(M5p) — 전용 전송 슬롯 · zip hold · manifest 캐시
+        self._handover_init()  # 메인 교체(M9) — 잠금 · 시험 이음매
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
@@ -819,6 +852,11 @@ class App(
             step("client wheel", f"{wheel_filename(self.version)} · {size}")
         else:
             step("client wheel", "unavailable")
+        # 메인 교체(M9 §4.6) — 봉인 ②~④ 사이에 꺼졌으면 취소하고, `live: true` 가 디스크에 있으면
+        # live 의 ② 부터 끝낸다(S-3 · S-4). 둘 다 레인 · 응답기가 뜨기 전이다
+        self.handover_recover()
+        if self.handover_startup.finish_live:
+            self.handover_go_live(via="resume")
         lost, cancelled = self.store.recover_on_start(self.now_fn())
         # 원격 잡 로그의 커밋된 길이와 파일을 맞춘다(M5t-b §4.5 · 결정 338) — 레인 · 워커 전
         self.check_logs_on_start()
@@ -944,7 +982,11 @@ class App(
         for warning in tool_warnings(self.config):  # 아무 데도 안 나올 `[[tools]]` 안내(TD9)
             self.log(warning)
         self.responder = None
-        if advertise_enabled(self.config.server):
+        if self.handover_pending():
+            # 대기 B 는 광고하지 않는다(M9 §4.6 · F65) — live 가 되면 `handover_go_live` 가 켠다
+            step("discovery", "off (pending handover)")
+            self.start_handover_watch()
+        elif advertise_enabled(self.config.server):
             name = self.config.server.advertise_name or host
             self.responder = self._make_responder(name, host)
             self.responder.start()
@@ -1018,6 +1060,11 @@ class App(
                 self.tick_schedule()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"schedule: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 교체의 제안 · 리스 만료 · 드레인 → 봉인 · 살아난 B 를 봄(M9 §4.3 · §4.6)
+                self.tick_handover()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"handover: {type(e).__name__}: {_safe(str(e))}")
             try:
                 # 진짜 잡이 오면 시운전이 비킨다(M7 PR3) — 5초마다 본다. 셈은 30초 고리의 일이다
                 self.tick_trials()
@@ -1132,14 +1179,14 @@ class App(
     def admit(self, lane: int, worker: str | None, now: datetime, claim):
         """게이트를 지나 claim 한다. 레인 1 은 락을 안 기다리고, 판정도 안 지난다.
 
-        claim 앞에서 계획을 얻고(락 밖, 실패해도 claim 은 그대로) claim 뒤에 `any-capable`
-        잡이면 어디로
-        보냈을지의 판단을 한 줄 적는다(M7 §4.2). 적기만 한다 — 누가 집는지는 바뀌지 않는다.
+        claim 이 `any-capable` 잡을 집었으면 그 뒤에 어디로 보냈을지의 판단을 한 줄 적는다(M7 §4.2).
+        적기만 한다 — 누가 집는지는 바뀌지 않는다. 계획은 claim **뒤**에, 집은 잡이 있을 때만
+        만든다:
+        물음마다(로컬 레인은 0.5초마다) 큐를 계산하지 않는다(검증 2).
         """
-        plan = self.routing_plan(now)
         job, hold = self._admit_claim(lane, worker, now, claim)
         if job is not None:
-            self.record_routing(job, worker, now, plan)
+            self.record_routing(job, worker, now)
         return job, hold
 
     def _admit_claim(self, lane: int, worker: str | None, now: datetime, claim):
@@ -1200,15 +1247,22 @@ class App(
         """원격 레인마다 「물은 시각」(PR1)을 지금으로부터 몇 초 전인가로 바꾼다. 로컬 레인은 서버
         안의 스레드라 없다. 한 번도 안 물었으면 None 이다(서버가 다시 뜬 직후도 그렇다)."""
         mono = self.mono_fn()
+        # 「방금 비었다」는 마지막 잡이 끝난 시각으로 본다. 노는 원격 레인의 `since` 는 등록
+        # 시각이다
+        finished = self.store.recent_worker_finishes(
+            now - timedelta(seconds=routing.ASK_FRESH_SECONDS)
+        )
+        removing = self.store.removing_workers()
         out: dict[tuple[str | None, int], routing.LaneFacts] = {}
         for w in self.all_worker_infos(now):
             if w.worker is None:
                 continue
             asked = self.lane_asked_at(w.worker, w.lane)
-            idle = w.since if w.state == WORKER_IDLE else None
+            done = finished.get(w.worker) if w.state == WORKER_IDLE else None
             out[(w.worker, w.lane)] = routing.LaneFacts(
                 asked_age=None if asked is None else max(0.0, mono - asked),
-                idle_age=None if idle is None else max(0.0, (now - idle).total_seconds()),
+                idle_age=None if done is None else max(0.0, (now - done).total_seconds()),
+                removing=w.worker in removing,
             )
         return out
 
@@ -1224,59 +1278,308 @@ class App(
             now=now,
             cpu=self.routing_cpu(now),
             lanes=self.routing_lanes(now),
+            yield_seconds_of=self.yield_seconds_of,
+            first_yield=self._yields.first_yield_fn(now, self.mono_fn()),
         )
 
-    def routing_plan(self, now: datetime) -> dict[int, routing.PlanEntry]:
-        """claim 앞의 계획 — 지금의 큐 계산 결과를 규칙에 넣은 것(`_queue_rows` 그대로). 스냅샷과
-        같은 나이(0.2초)까지만 같이 쓴다. **어떤 예외도 밖으로 내보내지 않는다**: 계획을 못 만들면
-        로그에 한 번 남기고 빈 계획이고, 그러면 그 잡은 `not_planned` 로 적히며 claim 은
-        그대로다."""
+    def yield_seconds_of(self, preset: str) -> float:
+        """그 프리셋의 `yield_seconds`(안 적으면 300). 설정에 없는 프리셋도 300이다."""
+        found = next((p for p in self.config.presets if p.name == preset), None)
+        if found is None or found.yield_seconds is None:
+            return routing.YIELD_SECONDS
+        return float(found.yield_seconds)
+
+    # ── 먼저 끝날 곳으로 보내기(M7 §4.4) ─────────────────────────────────────
+
+    def routing_modes(self) -> dict[str, routing.ModeState]:
+        """서버가 정한 모드(`server_state` 의 `routing_mode:<프리셋>`). 읽지 못하는 열쇠는 없는 것
+        이고 DB 를 못 읽어도 빈 표다 — 모르면 `first-free`, 오늘 방식이다."""
         try:
-            snap = self._snapshot()
-            if not any(
-                j.is_waiting and j.placement == PLACEMENT_CAPABLE and not j.target_worker
-                for j in snap.jobs
+            texts = self.store.routing_mode_texts()
+        except Exception as e:  # noqa: BLE001
+            self._routing_failed("mode key", e)
+            return {}
+        out: dict[str, routing.ModeState] = {}
+        for name, text in texts.items():
+            state = routing.mode_state_from_text(text)
+            if state is not None:
+                out[name] = state
+        return out
+
+    def mode_of(self, preset: Any, modes: dict[str, routing.ModeState] | None = None) -> str:
+        """그 프리셋의 지금 모드 — `fastest` 또는 `first-free`. `any-capable` 이 아니거나
+        `local_only`
+        이거나 `yield_seconds = 0` 이면 늘 `first-free` 다(사람이 적은 값이 서버가 정한 값을
+        이긴다)."""
+        if preset is None or preset.placement != PLACEMENT_CAPABLE or preset.local_only:
+            return routing.MODE_FIRST_FREE
+        if preset.yield_seconds is not None and preset.yield_seconds <= 0:
+            return routing.MODE_FIRST_FREE
+        choice = preset.machine_choice or routing.MACHINE_AUTO
+        if choice == routing.MODE_FASTEST or choice == routing.MODE_FIRST_FREE:
+            return choice
+        state = (modes if modes is not None else self.routing_modes()).get(preset.name)
+        return state.mode if state is not None else routing.MODE_FIRST_FREE
+
+    def choosy_presets(self, now: datetime | None = None) -> tuple[str, ...]:
+        """지금 모드가 `fastest` 인 프리셋 이름들 — 사람이 `fastest` 를 적은 것과 `auto` 가운데
+        서버가 켠 것. 열쇠는 `auto` 프리셋이 있을 때만 읽는다."""
+        presets = [p for p in self.config.presets if p.placement == PLACEMENT_CAPABLE]
+        if not presets:
+            return ()
+        needs_keys = any(p.machine_choice in (None, routing.MACHINE_AUTO) for p in presets)
+        modes = self.routing_modes() if needs_keys else {}
+        return tuple(p.name for p in presets if self.mode_of(p, modes) == routing.MODE_FASTEST)
+
+    def _yield_plan(
+        self, now: datetime
+    ) -> tuple[list[QueueRow], dict[int, routing.PlanEntry]] | None:
+        """문이 읽는 계획 — 큐 계산 결과(`_queue_rows`)를 `choose` 에 넣은 것을 0.2초 동안 나눠
+        쓴다.
+        잠금 순서는 `_admit_lock`, `_plan_lock`, `_snap_lock` 이다. 잠금을 못 얻으면 None 이다."""
+        if not self._plan_lock.acquire(timeout=ROUTING_GATE_LOCK_SECONDS):
+            return None
+        try:
+            snap = self._snapshot(lock_timeout=ROUTING_GATE_LOCK_SECONDS)
+            mono = self.mono_fn()
+            cached = self._plan_cache
+            if (
+                cached is not None
+                and cached[0] is snap
+                and 0 <= mono - cached[1] < ROUTING_PLAN_SECONDS
             ):
-                return {}
-            with self._plan_lock:
-                mono = self.mono_fn()
-                cached = self._plan_cache
-                if (
-                    cached is not None
-                    and cached[0] is snap
-                    and mono - cached[1] < SNAPSHOT_MAX_AGE_SECONDS
-                ):
-                    return cached[2]
-                plan = self.plan_from_rows(self._queue_rows(now, snap), now)
-                self._plan_cache = (snap, mono, plan)
-                return plan
+                return cached[2], cached[3]
+            rows = self._queue_rows(now, snap)
+            plan = self.plan_from_rows(rows, now)
+            self._yields.prune(r.job.id for r in rows if r.job.is_waiting)
+            self._plan_cache = (snap, mono, rows, plan)
+            return rows, plan
+        except TimeoutError:
+            return None
+        finally:
+            self._plan_lock.release()
+
+    def routing_gate(
+        self, worker: str | None, now: datetime, *, observe: bool = True
+    ) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        """`Claimant` 에 담을 `(choosy, open_ids)` — 이 레인이 지금 집어도 되는 `fastest` 잡 번호.
+
+        **어떤 예외도 밖으로 내보내지 않는다**(결정 538): 계산이 실패하면 `choosy` 를 비우고 제한
+        없이 claim 한다. 예외가 이 함수 밖으로 나가면 로컬 레인이 영영 `down` 이 된다(F4). 계획을 못
+        얻으면(잠금) 이번에는 `fastest` 잡을 아무도 안 집는다."""
+        try:
+            choosy = self.choosy_presets(now)
+            if not choosy:
+                return (), ()
+            who = None if worker in (None, LOCAL_WORKER) else worker
+            host = lane_computer(self.host_of(worker or LOCAL_WORKER), who)
+            found = self._yield_plan(now)
+            if found is None:
+                # 계획을 못 얻었다(잠금 시한) — 예외와 같은 길이다: 제한 없이 집는다. 아니면 첫 양보
+                # 시각이 적히지 않아 `yield_seconds` 가 상한이 못 된다(검토 2라운드 LOW 4)
+                self._routing_error("gate", TimeoutError("plan lock"))
+                return (), ()
+            rows, plan = found
+            gate = routing.claim_gate(
+                rows,
+                plan,
+                choosy=frozenset(choosy),
+                host=host,
+                clock=self._yields,
+                mono=self.mono_fn(),
+                observe=observe,
+            )
+            return choosy, gate.open_ids
+        except Exception as e:  # noqa: BLE001 — 위 docstring
+            self._routing_error("gate", e)
+            return (), ()
+
+    def _routing_error(self, what: str, e: BaseException) -> None:
+        """같은 종류의 실패를 한 번만 마지막 오류(`/api/health`)로 알리고 로그에 자세히 남긴다."""
+        key = f"error:{what}:{type(e).__name__}"
+        if key in self._routing_warned:
+            return
+        self._routing_warned.add(key)
+        self.record_error(f"routing {what}: {type(e).__name__}", detail=_safe(str(e)))
+
+    def review_routing_modes(self, now: datetime) -> None:
+        """`auto` 프리셋의 모드를 기록의 숫자로 검토한다(§4.4 「검토」) — 켜거나 끄면 열쇠에 한 번
+        적는다. `machine_choice` 를 적은 프리셋은 검토하지 않는다(사람이 고른 것이 이긴다). 예외는
+        밖으로
+        나가지 않고 모드를 바꾸지 않는다."""
+        try:
+            modes = self.routing_modes()
+            for preset in self.config.presets:
+                if preset.placement != PLACEMENT_CAPABLE or preset.local_only:
+                    continue
+                if preset.machine_choice not in (None, routing.MACHINE_AUTO):
+                    continue
+                if preset.yield_seconds is not None and preset.yield_seconds <= 0:
+                    continue  # 기다리지 않는 프리셋은 늘 `first-free` 다
+                state = modes.get(preset.name)
+                since = routing.review_since(state, now)
+                rows = [x for x in self.store.routing_rows(since) if x.preset == preset.name]
+                changed = routing.review_rows(preset.name, state, rows, now=now)
+                if changed is None:
+                    continue
+                self.store.set_routing_mode(preset.name, changed.as_text())
+                self._routing_log_change(preset.name, changed)
+        except Exception as e:  # noqa: BLE001 — 검토가 서버를 멈추면 안 된다
+            self._routing_error("review", e)
+
+    def _routing_log_change(self, preset: str, state: routing.ModeState) -> None:
+        nums = state.numbers or {}
+        self.log(
+            f"routing: preset {preset} -> {state.mode} ({state.reason}) "
+            f"decided={nums.get('decided')} moved={nums.get('moved')} net={nums.get('net')}"
+        )
+
+    def review_routing_if_due(self) -> None:
+        """30초 고리가 부른다 — `ROUTING_REVIEW_SECONDS` 가 지났을 때만 검토한다."""
+        mono = self.mono_fn()
+        last = self._routing_review_at
+        if last is not None and mono - last < routing.ROUTING_REVIEW_SECONDS:
+            return
+        self._routing_review_at = mono
+        self.review_routing_modes(self.now_fn())
+
+    def _with_machine_wait(self, rows: list[QueueRow]) -> list[QueueRow]:
+        """양보 중인 잡의 이유를 `waiting_for_machine` 으로 바꾼다 — 안 그러면 노는 레인이 10초 동안
+        집지 않은 잡이 `not_scheduled`(경보)로 보인다. 스스로 풀리는 이유라 「확인이 필요한 작업」에
+        들지 않는다. 양보한 잡이 하나도 없으면 아무것도 안 한다."""
+        if not self._yields.active():
+            return rows
+        mono = self.mono_fn()
+        out = []
+        for row in rows:
+            if row.reason in (
+                REASON_WAITING_FOR_LANE,
+                REASON_NOT_SCHEDULED,
+            ) and self._yields.yielding(row.job.id, mono, self.yield_seconds_of(row.job.preset)):
+                row = replace(row, reason=REASON_WAITING_FOR_MACHINE)
+            out.append(row)
+        return out
+
+    def routing_plan(self, job: Job, now: datetime) -> dict[int, routing.PlanEntry]:
+        """방금 집힌 `any-capable` 잡의 계획 — 집기 **전**의 큐를 다시 세워 규칙에 넣은 것이다.
+
+        지금의 스냅샷에서 그 잡을 대기로 되돌리고(상태 · 레인 · 워커를 지운다) `_queue_rows` 그대로
+        계산한다. 다른 잡이 집은 상태는 스냅샷이 이미 담고 있다. **어떤 예외도 밖으로 내보내지
+        않는다**:
+        계획을 못 만들면 로그에 한 번 남기고 빈 계획이고, 그러면 그 잡은 `not_planned` 로 적히며
+        claim 은
+        이미 끝났다. 풀 잡 · 지정 잡에는 아무것도 읽지 않는다. 잠금은 `ROUTING_LOCK_SECONDS` 안에
+        얻어야 하고 못 얻으면 계획 없이 간다 — 계산이 다음 claim 을 붙잡지 않는다."""
+        if job.placement != PLACEMENT_CAPABLE or job.target_worker:
+            return {}
+        try:
+            if not self._plan_lock.acquire(timeout=ROUTING_LOCK_SECONDS):
+                return {}  # 다른 claim 이 계산 중이다 — 기다리지 않는다
+            try:
+                snap = self._snapshot(lock_timeout=ROUTING_LOCK_SECONDS)
+                if snap.queue_error is not None:
+                    # 큐를 못 읽으면 `snap.jobs` 가 비어 있다 — 소리 없이 비지 않게 한 번 남긴다
+                    self._routing_failed("plan", RuntimeError(snap.queue_error))
+                    return {}
+                before = replace(
+                    job, state=QUEUED, lane=None, worker_name=None, started_at=None, phase=None
+                )
+                jobs = self._jobs_ahead_of(before, [j for j in snap.jobs if j.id != job.id])
+                jobs.append(before)
+                rows = self._queue_rows(now, replace(snap, jobs=jobs))
+                entry = self.plan_from_rows(rows, now).get(job.id)
+                return {} if entry is None else {job.id: entry}
+            finally:
+                self._plan_lock.release()
+        except TimeoutError:
+            return {}  # 스냅샷을 다른 요청이 읽는 중이다 — 계획 없이 간다
         except Exception as e:  # noqa: BLE001 — 기록 때문에 claim 이 멈추면 안 된다
             self._routing_failed("plan", e)
             return {}
 
-    def record_routing(
-        self, job: Job, worker: str | None, now: datetime, plan: dict[int, routing.PlanEntry]
-    ) -> None:
+    def _jobs_ahead_of(self, job: Job, others: list[Job]) -> list[Job]:
+        """그 잡의 계획에 필요한 잡만 — 도는 잡 전부와 그 잡보다 **앞선** 대기 잡.
+
+        큐 계산은 대기 잡을 차례대로 레인에 놓으므로 뒤의 잡은 앞 잡의 자리에 영향이 없다. 단 같은
+        그룹의 뒤 잡은 조건 9(같은 그룹의 다른 대기 잡)가 보므로 남긴다. 대기 잡 수백 개의 큐를 잡
+        하나 때문에 다 계산하지 않는다."""
+        presets = {p.name: p for p in self.config.presets}
+
+        def group_of(j: Job) -> str | None:
+            # 표식을 달기 전에 제출된 잡은 프리셋의 지금 그룹이다(`routing._group_of` 와 같다)
+            preset = presets.get(j.preset)
+            if j.concurrency_group:
+                return j.concurrency_group
+            return preset.concurrency_group if preset is not None and preset.irreversible else None
+
+        key = (-job.priority, job.id)
+        group = group_of(job)
+        return [
+            j
+            for j in others
+            if not j.is_waiting
+            or (-j.priority, j.id) < key
+            or (group is not None and group_of(j) == group)
+        ]
+
+    def record_routing(self, job: Job, worker: str | None, now: datetime) -> None:
         """집힌 `any-capable` 잡의 판단 한 줄(claim 이 커밋된 뒤, 응답 앞, 따로 된 트랜잭션). 풀
-        잡 ·
-        지정 잡에는 남기지 않는다. 쓰기가 실패하면 그 잡의 기록만 없고 로그에 한 번 남는다."""
+        잡 · 지정 잡에는 남기지 않는다. 쓰기가 실패하면 그 잡의 기록만 없고 로그에 한 번 남는다."""
         if job.placement != PLACEMENT_CAPABLE or job.target_worker:
             return
         try:
             host = lane_computer(self.host_of(worker or LOCAL_WORKER), worker)
-            record = routing.routing_record(
-                plan.get(job.id), now=now, took=routing.machine_name(worker), took_host=host
+            entry = self.routing_plan(job, now).get(job.id)
+            if entry is not None and job.lane is not None:
+                # 집은 레인으로 다시 판정한다(검증 1) — 계획의 그 컴퓨터 후보는 다른 레인일 수 있다
+                entry = routing.taken_by(entry, host=host, worker=worker, lane=job.lane, now=now)
+            mode = self.mode_of(
+                next((p for p in self.config.presets if p.name == job.preset), None)
             )
+            record = routing.routing_record(
+                entry, now=now, took=routing.machine_name(worker), took_host=host, mode=mode
+            )
+            if mode == routing.MODE_FASTEST:
+                first = self._yields.first_at(job.id)
+                record = routing.applied_record(
+                    record,
+                    waited=None if first is None else self.mono_fn() - first,
+                    target_host=self._yields.target_of(job.id),
+                    took_host=host,
+                    yield_seconds=self.yield_seconds_of(job.preset),
+                )
             self.store.record_routing(job.id, record, now)
         except Exception as e:  # noqa: BLE001 — 위 docstring
             self.log(f"job {job.id}: routing not recorded: {type(e).__name__}")
+        finally:
+            self._yields.forget(job.id)  # 집힌 잡의 첫 양보 시각은 더 쓸 데가 없다
 
     def routing_doc(self, days: int) -> dict[str, Any]:
-        """`GET /api/routing` 의 본문 — 프리셋 · 모드마다 득실 한 줄(M7 §4.2). 이름과 숫자뿐이다."""
+        """`GET /api/routing` 의 본문 — 프리셋 · 모드마다 득실 한 줄(M7 §4.2). 이름과 숫자뿐이다.
+
+        PR4 가 줄마다 `since` · `reason`(서버가 지금 모드를 정한 때와 까닭, 열쇠가 없으면 null) ·
+        `override`(사람이 `machine_choice` 를 적었으면 그 값) · `current`(이 줄이 지금 모드의
+        줄인가)를
+        더한다."""
         now = self.now_fn()
         since = now - timedelta(days=days)
         lines = routing.routing_stats(self.store.routing_rows(since), since=since)
-        return {"days": days, "since": iso(since), "presets": [x.as_json() for x in lines]}
+        modes = self.routing_modes()
+        presets = {p.name: p for p in self.config.presets}
+        out = []
+        for line in lines:
+            preset = presets.get(line.preset)
+            state = modes.get(line.preset)
+            override = preset.machine_choice if preset is not None else None
+            doc = line.as_json()
+            doc["since"] = iso(state.since) if state is not None and state.since else None
+            doc["reason"] = state.reason if state is not None else None
+            doc["override"] = (
+                override if override in (routing.MODE_FASTEST, routing.MODE_FIRST_FREE) else None
+            )
+            doc["current"] = line.mode == self.mode_of(preset, modes)
+            out.append(doc)
+        return {"days": days, "since": iso(since), "presets": out}
 
     def _set_choice(
         self,
@@ -1284,10 +1587,14 @@ class App(
         plan: dict[int, routing.PlanEntry],
         recorded: dict[int, tuple[datetime, dict[str, Any]]],
         now: datetime,
+        modes: dict[str, routing.ModeState] | None = None,
     ) -> None:
         jid = int(row["id"])
         if jid in plan:
-            row["routing_choice"] = routing.choice_json(plan[jid], now=now)
+            preset = next((p for p in self.config.presets if p.name == row.get("preset")), None)
+            row["routing_choice"] = routing.choice_json(
+                plan[jid], now=now, mode=self.mode_of(preset, modes)
+            )
         elif jid in recorded:
             row["routing_choice"] = routing.choice_from_record(recorded[jid][1])
 
@@ -1304,10 +1611,11 @@ class App(
                 int(row["id"]) for pool in doc.get("pools", []) for row in pool.get("recent") or []
             ]
             recorded = self.store.routing_records(ids) if ids else {}
+            modes = self.routing_modes() if plan else {}  # 열쇠는 상태 문서마다 한 번만 읽는다
             for pool in doc.get("pools", []):
                 for kind in ("queue", "recent"):
                     for row in pool.get(kind) or []:
-                        self._set_choice(row, plan, recorded, now)
+                        self._set_choice(row, plan, recorded, now, modes)
         except Exception as e:  # noqa: BLE001
             self._routing_failed("status", e)
 
@@ -4082,9 +4390,14 @@ class App(
             self._step_medians_at[key] = time.monotonic()
         self._step_medians_view_keys = frozenset()  # 다음 호출이 view 를 새로 만든다
 
-    def _snapshot(self) -> _DbSnapshot:
-        """dirty 이거나 TTL 이 지났으면 다시 읽고, 아니면 캐시. status 는 이걸로 순수 계산만."""
-        with self._snap_lock:
+    def _snapshot(self, *, lock_timeout: float | None = None) -> _DbSnapshot:
+        """dirty 이거나 TTL 이 지났으면 다시 읽고, 아니면 캐시. status 는 이걸로 순수 계산만.
+
+        `lock_timeout` 을 주면 그 시간 안에 잠금을 못 얻을 때 `TimeoutError` 다(claim 앞의 계획이
+        쓴다 — 다른 요청이 스냅샷을 읽는 동안 기다리지 않는다)."""
+        if not self._snap_lock.acquire(timeout=-1 if lock_timeout is None else lock_timeout):
+            raise TimeoutError("the status snapshot is busy")
+        try:
             snap = self._snap
             fresh = (
                 snap is not None
@@ -4097,6 +4410,8 @@ class App(
             self._snap = snap
             self._dirty = False
             return snap
+        finally:
+            self._snap_lock.release()
 
     def _queue_rows(
         self, now: datetime, snap: _DbSnapshot, pool: str | None = None
@@ -4136,6 +4451,7 @@ class App(
             open_holds=snap.open_holds or [],
         )
         rows = [with_chain_action(r, snap.chain_actions.get(r.job.id)) for r in rows]
+        rows = self._with_machine_wait(rows)
         if pool is None:
             return rows
         return [r for r in rows if shown_pool(r.job) == pool]
@@ -4307,6 +4623,7 @@ class App(
             local_machine=self.local_machine(),  # M5t-a — 로컬 레인 잡의 `ran_on`
             # M5t-b §4.8 — 못 읽었으면 None(모름, `/api/health` 와 같다)
             irreversible_holds=None if snap.open_holds is None else tuple(snap.open_holds),
+            handover=self._status_handover(),  # M9 §4.3 13 — 없으면 None
         )
         tails: dict[int, list[str]] = {}
         if queue and token is not None:
@@ -4602,8 +4919,12 @@ class App(
         host: str | None = None,
         *,
         via_release_route: bool = False,
+        rerun_sha: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """`POST /jobs`. 스토어 탭 라우트도 이 길로 잡을 낸다(`via_release_route`)."""
+        """`POST /jobs`. 스토어 탭 라우트도 이 길로 잡을 낸다(`via_release_route`).
+
+        `rerun_sha` 는 본문 키가 아니라 「다시 돌리기」(`run_again`)가 넘기는 내부 인자다 —
+        클라이언트가 커밋을 고르지 못한다. git_ref 제출이 ref 를 다시 풀지 않고 그 커밋을 쓴다."""
         if not isinstance(body, dict):
             raise ApiError(400, "body must be a JSON object")
         name = body.get("preset")
@@ -4690,6 +5011,7 @@ class App(
                 schedule=schedule,
                 retry=retry,
                 via_release_route=via_release_route,
+                rerun_sha=rerun_sha,
             )
         if mode != MODE_TREE:
             raise ApiError(400, f"unknown source mode {mode!r}")
@@ -5565,8 +5887,9 @@ class App(
         schedule: tuple[datetime, datetime, str] | None = None,
         retry: dict[str, Any] | None = None,
         via_release_route: bool = False,
+        rerun_sha: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """git_ref 제출: ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
+        """git_ref 제출:ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
 
         예약이면(M5s) sha 는 지금 정하고(제출 규칙 그대로) 잡은 `scheduled` 로 선다. 합류하지 않고
         supersede 는 승격할 때 부른다."""
@@ -5582,10 +5905,15 @@ class App(
         except ValueError as e:
             raise ApiError(400, f"source.ref: {e}") from e
         timeout = self.config.server.git_resolve_timeout_seconds
-        if not self._resolve_sem.acquire(timeout=timeout):
+        # 다시 돌리기(`rerun_sha`)는 ref 를 다시 풀지 않는다 — 그 커밋을 다시 돌린다(M11 §4.9)
+        if rerun_sha is None and not self._resolve_sem.acquire(timeout=timeout):
             raise ApiError(503, "too many ref resolutions in flight — retry shortly")
         try:
-            sha = resolve_ref(repo.url, ref, timeout=timeout, credential=repo.credential)
+            sha = (
+                rerun_sha
+                if rerun_sha is not None
+                else resolve_ref(repo.url, ref, timeout=timeout, credential=repo.credential)
+            )
         except GitTimeout as e:
             raise ApiError(504, f"resolving '{ref}' timed out after {timeout}s") from e
         except GitError as e:
@@ -5594,7 +5922,8 @@ class App(
                 self.log(f"resolve '{ref}' in repo '{repo.name}': [git] {line}")
             raise ApiError(502, f"cannot resolve '{ref}' in repo '{repo.name}': {e}") from e
         finally:
-            self._resolve_sem.release()
+            if rerun_sha is None:
+                self._resolve_sem.release()
         source = Source(
             mode=MODE_GIT_REF, repo=repo.name, ref=ref, sha=sha, base_sha=sha, dirty=False
         )
@@ -5912,6 +6241,180 @@ class App(
             only_from=(UPLOADING,),
         )
         self._publish_job(None, job.id)
+
+    # ── 다시 돌리기(M11 결정 649) ─────────────────────────────────────────────
+
+    def run_again(
+        self, job_id: int, token: TokenInfo, host: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /jobs/{id}/run-again` — 재사용 잡 #B 를 **실제로** 다시 돌린다(§4.9).
+
+        그 재사용 잡의 요청자나 admin 만 부른다(`receive_manifest` 의 본 — 서버의 범위와
+        상관없이, 남의 커밋하지 않은 트리를 자기 이름으로 돌리고 그 로그를 읽게 되면 안 된다).
+        새 제출은 #B 의 프리셋 · 입력 · 우선순위 · 링크 · **풀**(`display_pool` 이 있으면 그것 —
+        후보 질의가 쓴 풀)로, `reuse: false` 다. `POST /jobs` 와 같은 `submit` 을 지나므로 같은
+        검사 · 같은 답이다(모르는 프리셋 · 허락되지 않은 풀 400, 원격 금지 409 …). 요청자는
+        누른 토큰이다.
+
+        - git_ref: 같은 `ref` 와 **같은 sha** — ref 를 다시 풀지 않는다(`rerun_sha`).
+        - tree: #B 의 `manifest.json` 의 blob 이 모두 있는지 **잡을 만들기 전에** 본다. 하나라도
+          없으면 409 `source_gone`. 다 있으면 새 잡을 만들고 그 manifest 를 복사해 manifest 길의
+          마감(`_finish_cached_upload`)으로 넘긴다 — 해시 비교 · `source_verified` · `queued`."""
+        job = self.store.get_job(job_id)
+        if job is None:
+            raise ApiError(404, "no such job")
+        if job.requester.name != token.name and not token.admin:
+            raise ApiError(403, "not your job")
+        if reused_from(job) is None:
+            raise ApiError(
+                409,
+                f"job #{job_id} did not reuse another job's result — nothing to run again",
+                code="job_not_reused",
+                state=job.state,
+            )
+        keys = self.store.reuse_keys(job_id)
+        preset = self.config.preset(job.preset)
+        priority = job.priority
+        if preset is not None and not token.admin and priority > preset.priority:
+            # 지금 프리셋의 기본값을 넘는 우선순위는 admin 만 건다 — 프리셋이 그 사이 낮아졌으면
+            # 이어받은 값 때문에 누를 때마다 403 이 나지 않게 낮춘다
+            priority = preset.priority
+        body: dict[str, Any] = {
+            "preset": job.preset,
+            "inputs": dict(job.inputs),
+            "priority": priority,
+            # 같은 브랜치의 더 새 작업을 치우지 않는다 — 옛 결과를 다시 도는 일이 새 커밋의 대기
+            # 잡을 취소하면 안 된다(재시도 길이 옛 sha 로 그 무리를 비우지 않는 것과 같다)
+            "supersede": False,
+            "reuse": False,  # 같은 제출이 다시 재사용으로 답하면 「다시 돌리기」가 아니다
+        }
+        if job.placement != PLACEMENT_CAPABLE:
+            # any-capable 잡은 풀에 묶지 않는다 — 풀로 묶으면 원본을 통과시킨 머신이 못 집는다
+            body["pool"] = keys[1] if keys is not None else job.pool
+        if job.retry_disabled:
+            body["retry"] = False
+        if job.requester.name == token.name:
+            body["requester_label"] = job.requester.label  # 이름표를 잇는다(admin 이 누르면 아니다)
+        if job.link is not None:
+            body["link"] = {"url": job.link.url, "label": job.link.label}
+        if keys is not None and keys[0] is not None and preset is not None:
+            # 업로드 중이라 곧 재사용으로 끝날 수 있는 같은 키의 잡에는 붙지 않는다 — 붙으면
+            # 「다시 돌리는 중」인데 아무것도 돌지 않는다
+            joinable = self.store.find_joinable(
+                keys[0], retry=preset.retry, retry_disabled=job.retry_disabled
+            )
+            if (
+                joinable is not None
+                and joinable.state == UPLOADING
+                and self.store.has_event(joinable.id, EVENT_REUSE_ELIGIBLE)
+            ):
+                body["join"] = False
+        src = job.source
+        if src.mode == MODE_GIT_REF:
+            if not src.ref or not src.sha:
+                raise ApiError(409, "the commit is not recorded", code="source_gone")
+            body["source"] = {"mode": MODE_GIT_REF, "ref": src.ref}
+            _status, resp = self.submit(body, token, host, rerun_sha=src.sha)
+            return 200, resp
+        # 잡을 만들기 전에 — 없거나 깨졌으면 409 source_gone. 검사한 바이트를 새 잡에 그대로 쓴다
+        tree, raw = self._run_again_manifest(job)
+        body["source"] = {
+            "mode": MODE_TREE,
+            "repo": src.repo,
+            "branch": src.branch,
+            "base_sha": src.base_sha,
+            "dirty": src.dirty,
+            "tree_hash": src.tree_hash,
+            "bytes": src.bytes,
+        }
+        _status, resp = self.submit(body, token, host)
+        if resp.get("joined") or resp.get("state") != UPLOADING:
+            return 200, resp  # 같은 키의 활성 실제 실행에 붙었다(지금 규칙) — 올릴 것이 없다
+        new_id = int(resp["job_id"])
+        try:
+            state = self._run_again_finish(new_id, raw, tree)
+        except ApiError:
+            raise
+        except Exception as e:  # noqa: BLE001 — 복사 · 마감 중 어떤 오류든 올리다 만 잡을 남기지 않는다
+            self.store.finish(
+                new_id,
+                CANCELLED,
+                now=self.now_fn(),
+                **_finish_outcome("snapshot_rejected", kind=type(e).__name__),
+                cancelled_by="server",
+                only_from=(UPLOADING,),
+            )
+            self._publish_job(None, new_id)
+            raise
+        out = {k: v for k, v in resp.items() if k not in ("upload", "cache")}
+        out["state"] = state
+        return 200, out
+
+    def _run_again_manifest(self, job: Job) -> tuple[Any, bytes]:
+        """#B 의 `manifest.json` 을 읽고 그 blob 이 모두 서버에 있는지 본다 — `(검증된 manifest,
+        읽은 바이트)` 를 돌려준다. 새 잡은 그 바이트를 쓴다(원본 폴더를 다시 읽지 않는다).
+        없거나 읽지 못하거나 객체가 아니거나 blob 이 하나라도 없으면 409 `source_gone`(잡은 만들지
+        않는다). blob 키의 접두어는 #B 의 manifest 가 적은 `blob_prefix` 다(#B 를 올린 토큰의
+        것이다 — 누른 토큰의 것이 아니다)."""
+        gone = ApiError(
+            409,
+            f"the files of job #{job.id} are no longer on the server — submit again from the "
+            "work folder",
+            code="source_gone",
+        )
+        path = self.job_dir(job.id) / "manifest.json"
+        try:
+            raw = path.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
+            # 한도는 그 manifest 자신의 크기다 — 받을 때 이미 검증했고, 그 뒤 줄어든 서버 한도로
+            # 다시 재면 멀쩡한 원본이 거절된다
+            own_size = sum(int(f["size"]) for f in doc.get("files", []))
+            manifest = validate_manifest(doc, max_bytes=own_size)
+            prefix = doc.get("blob_prefix") or ""
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ManifestError):
+            raise gone from None
+        keys = {prefix + h for h in manifest.unique_hashes}
+        have = self.store.have_blobs(keys)
+        # 표에 있어도 파일이 없으면 «없다» 다 — `receive_manifest` 와 같은 규칙
+        stale = stale_blob_keys(self.blobs_dir(), sorted(have))
+        if stale:
+            self.store.delete_blobs(stale)
+            have.difference_update(stale)
+        if set(keys) - set(have):
+            raise gone
+        self.store.touch_blobs(have, self.now_fn())  # 이어지는 마감 전에 정리가 지우지 않게
+        return manifest, raw
+
+    def _run_again_finish(self, new_id: int, raw: bytes, manifest: Any) -> str:
+        """새 잡의 폴더에 #B 의 manifest(검사한 바이트)를 놓고 업로드를 마감한다 —
+        `receive_manifest` 의 마감과 같은 잠금 · 같은 함수다. 반환은 잡의 상태."""
+        job_dir = self.job_dir(new_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        tmp = job_dir / f".manifest.{threading.get_ident()}.json.tmp"
+        tmp.write_bytes(raw)
+        now = self.now_fn()
+        tree = manifest_tree_hash(manifest)
+        cached = sum(f.size for f in manifest.files)
+        try:
+            with self._upload_finish_lock:
+                current = self.store.get_job(new_id)
+                if current is None or current.state != UPLOADING:
+                    st = current.state if current else "unknown"
+                    raise ApiError(
+                        409, f"job was {st} during upload", **_upload_conflict(current, st)
+                    )
+                os.replace(tmp, job_dir / "manifest.json")
+                self.store.update_source_fields(new_id, cached_bytes=cached, uploaded_bytes=0)
+                self.store.update_received(new_id, 0, now)
+                state, _ = self._finish_cached_upload(
+                    current, tree, current.source.bytes or 0, now, reuse=False
+                )
+        finally:
+            tmp.unlink(missing_ok=True)
+        if state is None:  # queued — supersede · 깨우기는 잠금 밖에서
+            state = self._after_upload(current)
+        self._publish_job(None, new_id)
+        return state
 
     # ── 취소 · 정지 ─────────────────────────────────────────────────────────
 
@@ -6473,6 +6976,9 @@ class App(
             # 열린 그룹 홀드(M5t-b §4.8, 정보 — 503 조건은 아니다: 홀드는 서버가 아프다는 뜻이
             # 아니다). 못 읽으면 null
             "irreversible_holds": holds,
+            # 교체 상태(M9 §4.3 13, 정보 — 503 조건은 아니다). 같은 신원의 새 메인이 이 키로 아직
+            # 내려가지 않았거나 막 내려가는 옛 메인(`sealed` · `retired`)을 알아본다
+            "handover": self._health_handover(),
         }
         if not ok:
             if not db_ok:
@@ -6594,7 +7100,7 @@ class _BodyReader:
         return getattr(self.raw, name)
 
 
-class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
+class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
     server_version = f"rcm/{__version__}"
     sys_version = ""
     protocol_version = "HTTP/1.1"
@@ -6927,6 +7433,13 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
         if method == "HEAD":
             method = "GET"
 
+        # 메인 교체의 관문(M9 §4.3 7) — 표 하나가 모든 상태의 답을 정한다. 교체가 없으면 DB 한 줄만
+        # 읽고 지나간다. 인증보다 앞이라 막힌 서버는 라우트 존재 여부를 알리지 않는다
+        # mutcheck: m9-handover-gate-skipped
+        early = self.app.handover_gate(method, path, self.headers.get("Authorization"))
+        if early is not None:
+            self._send_json(early[0], early[1])
+            return
         if is_shelf_path(path):
             # 보관함(M5p) — Host 허용 목록 · 읽기 규칙 · 경로는 `ShelfHandlerMixin` 이 본다. 파일
             # 경로는 퍼센트 디코딩 **전** 문자열(`parts.path`)을 넘긴다 — 한 번만 푼다
@@ -7044,8 +7557,14 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 )
             wb.send_binary(self, served, self.app.version)
             return
+        if path.startswith("/worker/handover/"):
+            self._handover_worker_route(method, path, query)  # M9 §4.3 — 대상 워커의 아홉 길
+            return
         if path.startswith("/worker/"):
             self._worker_route(method, path)
+            return
+        if path == "/api/handover" or path.startswith("/api/handover/"):
+            self._handover_api_route(method, path, query)  # M9 §4.3 — 관리자 길
             return
         if path == "/api/machines":
             self._only(method, "GET")
@@ -7218,6 +7737,14 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 self._only(method, "POST")
                 t = self.app.require_client_token(self._token())
                 self._send_json(200, self.app.cancel(job_id, t, self._json_body()))
+                return
+            if sub == "/run-again":
+                # 재사용 잡을 실제로 다시 돌린다(M11 결정 649) — 쓰기라 Bearer 만(CSRF)
+                self._only(method, "POST")
+                t = self.app.require_client_token(self._token())
+                self._json_body()  # 본문은 읽고 버린다 — 연결을 깨끗이 둔다
+                status, body = self.app.run_again(job_id, t, self.headers.get("Host"))
+                self._send_json(status, body)
                 return
             if sub == "/release-hold":
                 # `rcm release-hold N`(M5t-b §4.12 · 결정 330) — admin, Bearer 만(쓰기다)
@@ -7598,6 +8125,8 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             else:
                 answer = self.app.worker_heartbeat(t, body)
                 self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
+                # 교체가 있을 때만 키 `handover` 를 더한다(M9 §4.3 3, F82) — 없으면 응답은 그대로다
+                self.app.handover_heartbeat(t, body, answer, str(self.client_address[0]))
                 self._send_json(200, answer)
             return
         m = _WORKER_JOB_RE.match(path)
@@ -7914,9 +8443,43 @@ def make_server(app: App, *, bind: str | None = None, port: int | None = None) -
     return RcmHTTPServer(address, app)
 
 
-def serve(config: ServerConfig, *, debug: bool = False) -> int:
-    """`rcm serve` 본체. SIGINT/SIGTERM 으로 멈춘다."""
+def _stop_on_signals(stop: threading.Event, log: Callable[[str], None]) -> None:
+    """SIGINT · SIGTERM 으로 `stop` 을 세운다 — 주 스레드가 아니면(시험) 건드리지 않는다."""
+
+    def _handler(signum: int, _frame: Any) -> None:
+        log(f"signal {signum}: shutting down")
+        stop.set()
+
+    try:
+        signal.signal(signal.SIGINT, _handler)
+        signal.signal(signal.SIGTERM, _handler)
+    except ValueError:  # 주 스레드가 아니다
+        pass
+
+
+def serve(
+    config: ServerConfig,
+    *,
+    debug: bool = False,
+    ready: Callable[[int], None] | None = None,
+    stop: threading.Event | None = None,
+) -> int:
+    """`rcm serve` 본체. SIGINT/SIGTERM 으로 멈춘다.
+
+    시험 이음매: `ready(port)` 는 포트를 잡고 뜬 뒤에 불리고, `stop` 이 서면 서버가 멈춘다."""
     data_dir = config.data_dir
+    # ⓪ `handed-over.json`(M9 §4.6) — 포트를 잡기 전에 본다. 은퇴한 옛 메인은 은퇴 모드로 가고,
+    # 낡은 표식은 치우고 메인으로 뜬다
+    pre = pre_serve(config, lambda: read_pair_key(data_dir / PAIR_KEY_FILE), log_line)
+    if pre.exit is not None:
+        return pre.exit
+    if pre.retired is not None:
+        from remote_ci_monitor.retired import serve_retired
+
+        stopper = stop if stop is not None else threading.Event()
+        if stop is None:
+            _stop_on_signals(stopper, log_line)
+        return serve_retired(config, pre.retired, ready=ready, stop=stopper)
     # 순서가 곧 안전장치다: 포트 → DB → 앱. 포트를 못 잡으면(도는 서비스 곁에서 다른 빌드로
     # `rcm serve --config <같은 설정>`) DB 를 열지도 않는다 — 열면 마이그레이션이 먼저 일어나고
     # 옛 서비스는 다음 재시작에서 못 뜬다(2026-09-10 사고 · M5l L5 · 리뷰 pr-94 B-1).
@@ -7931,6 +8494,14 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
         store = Store(data_dir / "rcm.sqlite3")
     except BaseException:
         httpd.server_close()
+        raise
+    try:
+        # ③ `handover-in.json` 판정 S-1~S-5(M9 §4.6) — `pair.key` 와 같은 신원 검사보다 앞이다
+        # (HO171). S-5 는 `StoreError` 라 `cannot start server: …` 종료 2 가 된다
+        handover_startup = startup_check(store, config, log_line)
+    except BaseException:
+        httpd.server_close()
+        store.close()
         raise
     try:
         # 서버 신원 키(M5t-c §4.2) — 없고 살아 있는 짝 토큰이 있으면 여기서 기동을 거절한다
@@ -7949,11 +8520,20 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
     progress.step("database", f"schema v{DB_VERSION}", seconds=opened_at - bound_at)
     try:
         app = App(config, store, debug=debug, pair_key=pair_key)
+        app.handover_startup = handover_startup
         httpd.attach(app)
     except BaseException:
         httpd.server_close()
         store.close()
         raise
+    # 은퇴가 끝나면(M9 §4.6 ⑥) 서버 루프를 멈추고 같은 프로세스가 은퇴 모드로 넘어간다
+    handed: dict[str, Any] = {}
+
+    def _retired(kind: str, code: int | None) -> None:
+        handed["kind"], handed["code"] = kind, code
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    app.handover_on_retired = _retired
     progress.step("presets", _presets_detail(config))
     app.start(progress=progress)
     host, port = httpd.server_address[0], httpd.server_address[1]
@@ -8000,10 +8580,19 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
             # 내보내면 `serve_forever` 가 끝난다. 이 신호의 reload 는 하지 못한 채 로그만 남긴다
             app.log(f"reload not started: {_safe(_error_text(e))}")
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
-    if hasattr(signal, "SIGHUP"):  # 윈도에는 없다
-        signal.signal(signal.SIGHUP, _reload)
+    try:
+        signal.signal(signal.SIGINT, _stop)
+        signal.signal(signal.SIGTERM, _stop)
+        if hasattr(signal, "SIGHUP"):  # 윈도에는 없다
+            signal.signal(signal.SIGHUP, _reload)
+    except ValueError:  # 주 스레드가 아니다(시험이 스레드에서 `serve` 를 부른다)
+        pass
+    if stop is not None:
+        threading.Thread(
+            target=lambda: (stop.wait(), httpd.shutdown()), name="rcm-serve-stop", daemon=True
+        ).start()
+    if ready is not None:
+        ready(int(port))
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
@@ -8011,4 +8600,17 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
         app.shutdown()
         store.close()
         app.log("stopped")
+    kind = handed.get("kind")
+    if kind == "exit":  # ⑥ 이 실패했다 — 1 로 끝나 서비스 관리자가 다시 띄운다(HO146)
+        return int(handed.get("code") or 1)
+    if kind == "retired":  # ⑥ 이 끝났다 — App 을 닫았다. 같은 프로세스가 은퇴 모드로 간다(⑧)
+        from remote_ci_monitor.handover import read_marker
+        from remote_ci_monitor.retired import serve_retired
+
+        marker = read_marker(data_dir)
+        if marker is not None:
+            stopper = stop if stop is not None else threading.Event()
+            if stop is None:
+                _stop_on_signals(stopper, log_line)
+            return serve_retired(config, marker, ready=ready, stop=stopper)
     return 0

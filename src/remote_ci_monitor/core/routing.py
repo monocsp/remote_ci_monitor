@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime
+import json
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -63,6 +65,24 @@ READY_YES = "yes"
 READY_NO = "no"
 READY_NOT_ENOUGH = "not enough runs"
 
+#: 프리셋 키 `machine_choice` 의 기본 낱말 — 서버가 기록을 보고 스스로 켜고 끈다(§4.4)
+MACHINE_AUTO = "auto"
+#: 서버가 모드를 검토하는 주기(초). 30초 고리가 이 만큼 지났을 때 한 번 부른다
+ROUTING_REVIEW_SECONDS = 600
+#: 켜는 문턱 — 끝난 잡 · 옮겼을 잡의 수와 `net > 0`. `ready` 의 문턱과 같은 값이다
+AUTO_ON_DECIDED = READY_DECIDED
+AUTO_ON_MOVED = READY_MOVED
+#: 켠 뒤 이만큼 끝난 잡이 쌓였는데 `net` 이 음수이거나 모르면 끈다
+AUTO_OFF_DECIDED = 20
+REASON_AUTO_ON = "auto_on"
+REASON_AUTO_OFF = "auto_off"
+#: 열쇠가 없을 때 검토가 세는 날 수 — `GET /api/routing` 의 `days` 상한과 같다
+FALLBACK_DAYS = 45
+#: `server_state` 의 열쇠 접두어. 프리셋마다 하나
+MODE_KEY_PREFIX = "routing_mode:"
+#: 양보 중이라는 것을 화면이 믿을 시간(초) — 마지막으로 양보한 물음이 이 안에 있었어야 한다
+YIELD_RECENT_SECONDS = 15.0
+
 _CPU_RANK = {CPU_OK: 0, CPU_UNKNOWN: 1, CPU_BUSY: 2}
 _MOVED_CODES = frozenset({CODE_WOULD_YIELD, CODE_YIELDED, CODE_YIELD_EXPIRED})
 _DECIDED_STATES = frozenset({SUCCEEDED, FAILED})
@@ -77,6 +97,8 @@ class LaneFacts:
 
     asked_age: float | None = None
     idle_age: float | None = None
+    #: 그 레인의 기기를 지우는 중이다(M5z) — 양보의 상대가 아니다
+    removing: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +110,29 @@ class Verdict:
     target: str | None = None
 
 
+class _LazyVerdicts(Mapping[str, Verdict]):
+    """컴퓨터마다의 답을 **물을 때** 한 번 셈한다. 대기 잡 300개 · 컴퓨터 20대의 계획이 모든 쌍을
+    견주지 않는다 — 읽는 쪽은 잡마다 묻는 컴퓨터 하나만 본다(상태 문서는 먼저 묻는 컴퓨터,
+    기록은 집은
+    컴퓨터)."""
+
+    def __init__(self, options: Sequence[RouteOption], judge: Callable[[RouteOption], Verdict]):
+        self._by_host = {o.host: o for o in options}
+        self._judge = judge
+        self._memo: dict[str, Verdict] = {}
+
+    def __getitem__(self, host: str) -> Verdict:
+        if host not in self._memo:
+            self._memo[host] = self._judge(self._by_host[host])  # 모르는 컴퓨터는 KeyError
+        return self._memo[host]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_host)
+
+    def __len__(self) -> int:
+        return len(self._by_host)
+
+
 @dataclass(frozen=True)
 class PlanEntry:
     """대기 잡 하나의 계획 — 후보와 컴퓨터마다의 답."""
@@ -97,6 +142,11 @@ class PlanEntry:
     cpu: Mapping[str, CpuState] = field(default_factory=dict)
     best_host: str | None = None
     group_queued: bool = False
+    #: 계획을 만들 때 쓴 입력 — 집은 레인으로 다시 판정할 때 같은 것을 쓴다(`taken_by`)
+    lanes: Mapping[tuple[str | None, int], LaneFacts] = field(default_factory=dict)
+    yield_seconds: float = YIELD_SECONDS
+    #: 이 잡이 처음 양보를 시작한 시각 — 양보한 적이 없으면 계획을 만든 때다(PR4)
+    first_yield_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -174,9 +224,13 @@ def _cpu_of(cpu: Mapping[str, CpuState], host: str) -> CpuState:
 def _lane_is_heard(opt: RouteOption, now: datetime, lanes: Mapping[Any, LaneFacts]) -> bool:
     """상대의 노는 **원격** 레인이 최근 물었거나 빈 지 얼마 안 됐나(조건 8). 로컬 레인은 서버 안의
     스레드라 보지 않고, 일하는 레인(시작이 뒤)은 비는 시각이 이미 예상에 들어 있다."""
-    if opt.worker is None or opt.start is None or opt.start > now:
+    if opt.worker is None:
         return True
     facts = lanes.get((opt.worker, opt.lane))
+    if facts is not None and facts.removing:  # 지우는 중인 기기는 일하는 레인이어도 상대가 아니다
+        return False
+    if opt.start is None or opt.start > now:
+        return True
     if facts is None:
         return False
     asked = facts.asked_age is not None and facts.asked_age <= ASK_FRESH_SECONDS
@@ -214,6 +268,11 @@ def _decide(
         return Verdict(True, CODE_TARGET_BUSY, target.host)
     if not target.trusted or target.end is None or asker.end is None:  # 5
         return Verdict(True, CODE_TARGET_UNSURE, target.host)
+    if yield_seconds <= 0:  # `yield_seconds = 0` 은 기다리지 않는다 — 오늘 방식과 같다
+        return Verdict(True, CODE_TARGET_LATE, target.host)
+    # 시간이 다 됐다: 첫 양보 뒤 `yield_seconds` 가 지났으면 그 잡은 다시 양보하지 않는다(§4.4)
+    if _seconds(first_yield_at, now) > yield_seconds:
+        return Verdict(True, CODE_YIELD_EXPIRED, target.host)
     if target.start is None or _seconds(first_yield_at, target.start) > yield_seconds:  # 6
         return Verdict(True, CODE_TARGET_LATE, target.host)
     gain = _seconds(target.end, asker.end)
@@ -283,9 +342,16 @@ def make_plan(
     cpu: Mapping[str, CpuState],
     lanes: Mapping[tuple[str | None, int], LaneFacts],
     yield_seconds: float = YIELD_SECONDS,
+    yield_seconds_of: Callable[[str], float] | None = None,
+    first_yield: Callable[[int], datetime | None] | None = None,
 ) -> dict[int, PlanEntry]:
     """큐 행들 → 잡 번호마다의 계획. `any-capable` 로 놓인 대기 잡만 든다(풀 잡 · 지정 잡 ·
-    점검 · 시운전은 옮기지도 양보하지도 않는다)."""
+    점검 · 시운전은 옮기지도 양보하지도 않는다).
+
+    `yield_seconds_of` 는 프리셋 이름 → 그 프리셋의 `yield_seconds` 다(안 주면 `yield_seconds`
+    하나).
+    `first_yield` 는 잡 번호 → 그 잡이 처음 양보를 시작한 시각이다. 양보한 적이 없으면(None, 안 주면
+    모두) 지금이다 — 그래서 기록만 하는 PR2 의 계산은 그대로다."""
     waiting = [r for r in rows if r.job.is_waiting]
     in_group: dict[str, int] = {}
     for row in waiting:
@@ -301,22 +367,293 @@ def make_plan(
         # 같은 그룹의 **다른** 대기 잡이 있으면 이 잡을 양보하는 동안 뒤의 잡이 먼저 집혀 이 잡이
         # 그 잡이 끝날 때까지 막힐 수 있다(F60)
         queued = group is not None and in_group.get(group, 0) > 1
+        ys = yield_seconds if yield_seconds_of is None else yield_seconds_of(job.preset)
+        known = first_yield(job.id) if first_yield is not None else None
+        first = known or now
         plan[job.id] = PlanEntry(
             options=row.options,
-            verdicts=choose(
+            verdicts=_LazyVerdicts(
                 row.options,
-                now=now,
-                cpu=cpu,
-                lanes=lanes,
-                group_queued=queued,
-                first_yield_at=now,
-                yield_seconds=yield_seconds,
+                lambda o, options=row.options, queued=queued, first=first, ys=ys: _decide(
+                    o,
+                    options,
+                    now=now,
+                    cpu=cpu,
+                    lanes=lanes,
+                    group_queued=queued,
+                    first_yield_at=first,
+                    yield_seconds=ys,
+                ),
             ),
-            cpu={o.host: _cpu_of(cpu, o.host) for o in row.options},
+            cpu=cpu,  # 컴퓨터마다 하나다 — 잡마다 다시 만들지 않고 같은 표를 나눠 쓴다
             best_host=_best_host(row.options),
             group_queued=queued,
+            lanes=lanes,
+            yield_seconds=ys,
+            first_yield_at=known,
         )
     return plan
+
+
+def taken_by(
+    entry: PlanEntry, *, host: str, worker: str | None, lane: int, now: datetime
+) -> PlanEntry:
+    """실제로 잡을 집은 레인으로 계획을 다시 판정한다(검증 1).
+
+    계획은 claim 앞에서 만든다. 그 뒤 부하 게이트가 멈췄던 레인을 열었거나, 앞에 업로드 중인
+    잡이 있어
+    계획이 레인을 잘못 짚었을 수 있다. 집은 컴퓨터의 후보를 「이 레인이고 지금 시작한다」로 바꿔
+    규칙을
+    다시 돌린다. 끝은 지금 + 그 컴퓨터의 예상이다. 그 컴퓨터가 후보에 없거나 예상을 모르면 계획을
+    그대로 둔다(모르는 것을 지어내지 않는다)."""
+    mine = next((o for o in entry.options if o.host == host), None)
+    if mine is None or mine.expected_seconds is None:
+        return entry
+    moved = replace(
+        mine,
+        worker=worker,
+        lane=lane,
+        start=now,
+        end=now + timedelta(seconds=mine.expected_seconds),
+        trusted=True,
+    )
+    options = tuple(moved if o.host == host else o for o in entry.options)
+    return replace(
+        entry,
+        options=options,
+        verdicts=choose(
+            options,
+            now=now,
+            cpu=entry.cpu,
+            lanes=entry.lanes,
+            group_queued=entry.group_queued,
+            first_yield_at=now,
+            yield_seconds=entry.yield_seconds,
+        ),
+        best_host=_best_host(options),
+    )
+
+
+class YieldClock:
+    """잡마다 **첫 양보 시각**(단조 시계의 초) — 메모리에만 있다(§4.4 「양보가 끝나는 모든 길」).
+
+    한 잡이 양보로 기다리는 시간은 모두 합쳐 `yield_seconds` 다. 그래서 첫 시각은 잡 번호마다
+    하나이고
+    상대가 바뀌어도 예상이 달라져도 다른 제출이 합류해도 다시 쓰지 않는다. 서버가 다시 뜨면 비므로
+    기동부터 새로 센다. 스레드마다 불리므로 잠근다."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._first: dict[int, float] = {}
+        self._last: dict[int, float] = {}
+        self._target: dict[int, str | None] = {}
+
+    def active(self) -> bool:
+        """양보한 잡이 하나라도 있나 — 없으면 상태 문서가 아무것도 안 바꾼다."""
+        with self._lock:
+            return bool(self._first)
+
+    def first_at(self, job_id: int) -> float | None:
+        with self._lock:
+            return self._first.get(job_id)
+
+    def target_of(self, job_id: int) -> str | None:
+        with self._lock:
+            return self._target.get(job_id)
+
+    def note_yield(self, job_id: int, mono: float, target: str | None) -> float:
+        """이 물음에서 그 잡을 양보했다. 처음이면 첫 시각을 적는다. 이미 있으면 그대로 둔다."""
+        with self._lock:
+            first = self._first.setdefault(job_id, mono)
+            self._last[job_id] = mono
+            self._target[job_id] = target
+            return first
+
+    def first_yield_fn(self, now: datetime, mono: float) -> Callable[[int], datetime | None]:
+        """`make_plan` 에 넣는 함수 — 잡 번호 → 첫 양보 시각(벽시계). 벽시계가 뛰어도 흔들리지
+        않게 단조 시계의 차이를 지금에서 뺀다."""
+
+        def at(job_id: int) -> datetime | None:
+            first = self.first_at(job_id)
+            return None if first is None else now - timedelta(seconds=mono - first)
+
+        return at
+
+    def yielding(self, job_id: int, mono: float, yield_seconds: float) -> bool:
+        """화면이 「더 빠른 컴퓨터를 기다리는 중」이라 말해도 되나 — 최근에 양보했고 아직 시간이
+        남았다."""
+        with self._lock:
+            first, last = self._first.get(job_id), self._last.get(job_id)
+        if first is None or last is None:
+            return False
+        return mono - last <= YIELD_RECENT_SECONDS and mono - first <= yield_seconds
+
+    def forget(self, job_id: int) -> None:
+        with self._lock:
+            self._first.pop(job_id, None)
+            self._last.pop(job_id, None)
+            self._target.pop(job_id, None)
+
+    def prune(self, live: Iterable[int]) -> None:
+        """큐에 더 없는 잡의 시각을 지운다(취소 · 대체 · 기한 초과로 닫힌 잡)."""
+        keep = set(live)
+        with self._lock:
+            for table in (self._first, self._last, self._target):
+                for job_id in [j for j in table if j not in keep]:
+                    del table[job_id]
+
+
+@dataclass(frozen=True)
+class Gate:
+    """한 컴퓨터가 지금 집어도 되는 잡(`open_ids`)과 이 물음에서 양보한 잡(`yielding`)."""
+
+    open_ids: tuple[int, ...] = ()
+    yielding: tuple[int, ...] = ()
+
+
+def claim_gate(
+    rows: Iterable[QueueRow],
+    plan: Mapping[int, PlanEntry],
+    *,
+    choosy: frozenset[str],
+    host: str,
+    clock: YieldClock,
+    mono: float,
+    observe: bool = True,
+) -> Gate:
+    """`host` 컴퓨터가 집어도 되는 `fastest` 잡 번호(§4.4 의 차례 3).
+
+    계획에 **없는** 잡은 열지 않는다 — 커밋과 알림 사이에 생긴 잡은 다음 회차에 계획에 든다(PK73).
+    계획에 있는데 이 컴퓨터를 모르면 집는다(모르면 오늘 방식이다). 양보한 잡은 시계에 적는다."""
+    open_ids: list[int] = []
+    yielding: list[int] = []
+    for row in rows:
+        job = row.job
+        if job.preset not in choosy or not job.is_waiting:
+            continue
+        if job.placement != PLACEMENT_CAPABLE or job.target_worker:
+            continue  # 풀 잡 · 지정 잡은 옮기지도 양보하지도 않는다(결정 536)
+        entry = plan.get(job.id)
+        if entry is None:
+            continue
+        verdict = entry.verdicts.get(host)
+        if verdict is None or verdict.take:
+            open_ids.append(job.id)
+        else:
+            if observe:  # 시운전 점검은 읽기만 한다 — 레인이 묻지 않았는데 시계를 켜지 않는다
+                clock.note_yield(job.id, mono, verdict.target)
+            yielding.append(job.id)
+    return Gate(tuple(open_ids), tuple(yielding))
+
+
+# ── 스스로 켜고 끈다(§4.4) ────────────────────────────────────────────────────
+
+
+def mode_key(preset: str) -> str:
+    return MODE_KEY_PREFIX + preset
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class ModeState:
+    """`server_state` 열쇠 `routing_mode:<프리셋>` 의 값 — 서버가 정한 지금 모드와 그 까닭."""
+
+    mode: str
+    since: datetime | None
+    reason: str | None
+    numbers: dict[str, Any] | None
+
+    def as_text(self) -> str:
+        return json.dumps(
+            {
+                "v": RECORD_VERSION,
+                "mode": self.mode,
+                "since": None if self.since is None else _iso(self.since),
+                "reason": self.reason,
+                "numbers": self.numbers,
+            }
+        )
+
+
+def mode_state_from_text(text: str | None) -> ModeState | None:
+    """열쇠의 글 → 상태. 읽지 못하는 것은 상태가 아니다(모르면 `first-free`, 오늘 방식)."""
+    if not text:
+        return None
+    try:
+        raw = json.loads(text)
+        since_text = raw.get("since")
+        since = None if since_text is None else datetime.fromisoformat(since_text)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if raw.get("v") != RECORD_VERSION or raw.get("mode") not in (MODE_FIRST_FREE, MODE_FASTEST):
+        return None
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    reason = raw.get("reason")
+    numbers = raw.get("numbers")
+    return ModeState(
+        mode=raw["mode"],
+        since=since,
+        reason=reason if reason in (REASON_AUTO_ON, REASON_AUTO_OFF) else None,
+        numbers=numbers if isinstance(numbers, dict) else None,
+    )
+
+
+def _numbers(line: RoutingLine) -> dict[str, Any]:
+    return {
+        "decided": line.decided,
+        "moved": line.moved,
+        "error": line.error,
+        "saved": line.saved,
+        "net": line.net,
+    }
+
+
+def review_mode(
+    preset: str, state: ModeState | None, lines: Iterable[RoutingLine], *, now: datetime
+) -> ModeState | None:
+    """지금 모드와 득실 줄 → 바뀔 때만 새 상태, 아니면 None(§4.4 「켠다」 · 「끈다」).
+
+    `first-free` 는 `decided ≥ 50` · `moved ≥ 20` · `net > 0` 이면 켠다. `fastest` 는 켠 뒤
+    `decided ≥ 20` 인데 `net < 0` 이거나 `net` 을 모르면 끈다 — 켠 까닭인 「나음」을 더는 잴 수
+    없으면 모르는 것이고 모르면 오늘 방식이다. `net` 이 null 이면 켜지 않는다."""
+    current = state.mode if state is not None else MODE_FIRST_FREE
+    mine = {x.mode: x for x in lines if x.preset == preset}
+    if current == MODE_FIRST_FREE:
+        line = mine.get(MODE_FIRST_FREE)
+        if (
+            line is not None
+            and line.decided >= AUTO_ON_DECIDED
+            and line.moved >= AUTO_ON_MOVED
+            and line.net is not None
+            and line.net > 0
+        ):
+            return ModeState(MODE_FASTEST, now, REASON_AUTO_ON, _numbers(line))
+        return None
+    line = mine.get(MODE_FASTEST)
+    if line is not None and line.decided >= AUTO_OFF_DECIDED and (line.net is None or line.net < 0):
+        return ModeState(MODE_FIRST_FREE, now, REASON_AUTO_OFF, _numbers(line))
+    return None
+
+
+def review_since(state: ModeState | None, now: datetime) -> datetime:
+    """검토가 세는 잡의 시작 — 열쇠가 있으면 `since`(날 수 상한 없음), 없으면 최근 45일."""
+    if state is not None and state.since is not None:
+        return state.since
+    return now - timedelta(days=FALLBACK_DAYS)
+
+
+def review_rows(
+    preset: str, state: ModeState | None, rows: Iterable[RoutedJob], *, now: datetime
+) -> ModeState | None:
+    """기록(`RoutedJob`) → 득실 줄 → `review_mode`. `since` 앞에 끝난 잡은 세지 않는다 — 끈 뒤
+    좋았던
+    옛 기록이 곧바로 다시 켜지 않는다(PK126)."""
+    lines = routing_stats(rows, since=review_since(state, now))
+    return review_mode(preset, state, lines, now=now)
 
 
 def _finish_in(opt: RouteOption, now: datetime) -> int | None:
@@ -355,7 +692,11 @@ def routing_record(
     options = entry.options if entry is not None else ()
     verdict = entry.verdicts.get(took_host or "") if entry is not None else None
     code = verdict.code if verdict is not None else CODE_NOT_PLANNED
-    best = _machine_of(options, entry.best_host) if verdict is not None and entry else None
+    best = None
+    if verdict is not None and entry is not None:
+        # 양보하는 기록의 best 는 양보하는 상대다 — 같은 시각에 끝나면 이름순으로 묻는 쪽이 앞선다
+        best_host = verdict.target if verdict.code == CODE_WOULD_YIELD else entry.best_host
+        best = _machine_of(options, best_host)
     listed = []
     for o in options:
         cpu_state, cpu_pct = _cpu_json(entry.cpu.get(o.host) or CpuState(CPU_UNKNOWN))  # type: ignore[union-attr]
@@ -381,6 +722,37 @@ def routing_record(
         "yielded_seconds": 0,
         "options": listed,
     }
+
+
+def applied_record(
+    record: dict[str, Any],
+    *,
+    waited: float | None,
+    target_host: str | None,
+    took_host: str | None,
+    yield_seconds: float,
+) -> dict[str, Any]:
+    """적용한 뒤(`fastest`)의 기록 — 규칙을 다시 돌린 코드를 양보가 실제로 어떻게 끝났는지로 고친다.
+
+    `waited` 는 첫 양보 뒤 지금까지의 초(양보한 적이 없으면 None). 양보했던 상대가 집었으면
+    `yielded`,
+    시간이 다 돼 다른 컴퓨터가 집었으면 `yield_expired`(양보한 시간이 손해로 센다). 양보한 적이
+    없는데
+    계획이 `would_yield` 라고 말하면 claim 이 그 판단을 따르지 않은 것이라 `not_planned` 로 적는다 —
+    옮긴 잡으로 세지 않는다."""
+    out = dict(record)
+    if waited is None:
+        if out.get("code") == CODE_WOULD_YIELD:
+            out["code"] = CODE_NOT_PLANNED
+        return out
+    out["yielded_seconds"] = max(0, round(waited))
+    if took_host is not None and took_host == target_host:
+        out["code"] = CODE_YIELDED
+    elif waited > yield_seconds:
+        out["code"] = CODE_YIELD_EXPIRED
+    elif out.get("code") == CODE_WOULD_YIELD:
+        out["code"] = CODE_NOT_PLANNED
+    return out
 
 
 def _asker_of(options: Sequence[RouteOption], now: datetime) -> RouteOption | None:
@@ -410,6 +782,7 @@ def choice_json(
         return None
     asker = _asker_of(entry.options, now)
     verdict = entry.verdicts.get(asker.host) if asker is not None else None
+    until = None
     if asker is None or verdict is None:
         code, machine = CODE_NOT_PLANNED, None
     else:
@@ -419,6 +792,12 @@ def choice_json(
             if verdict.take
             else _machine_of(entry.options, verdict.target)
         )
+        if not verdict.take and mode == MODE_FASTEST:
+            # 적용한 뒤에는 양보 중인 잡이 「넘어간다」(`yielded`)이고 언제까지 기다리는지 보인다.
+            # 양보한 물음이 아직 없었으면(`first_yield_at` 없음) 상한을 지어내지 않는다
+            code = CODE_YIELDED
+            if entry.first_yield_at is not None:
+                until = _iso(entry.first_yield_at + timedelta(seconds=entry.yield_seconds))
     ordered = sorted(
         entry.options, key=lambda o: (o.end is None, o.end if o.end is not None else now, o.host)
     )
@@ -434,7 +813,7 @@ def choice_json(
                 "cpu_pct": cpu_pct,
             }
         )
-    return {"mode": mode, "code": code, "machine": machine, "until": None, "options": options}
+    return {"mode": mode, "code": code, "machine": machine, "until": until, "options": options}
 
 
 def _valid_record(record: Any) -> bool:

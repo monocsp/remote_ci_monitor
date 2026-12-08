@@ -72,9 +72,13 @@ from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
     MAX_CHAIN_STEPS,
     PAIR_AFTER_SEND,  # 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때(V1-4)
+    SERVER_MOVED_FILE,
     Client,
     ClientError,
+    MoveFollower,
+    apply_moved_to_config,
     default_label,
+    is_loopback_url,
     make_snapshot,
     preset_from_json,
     upload_cached,
@@ -595,9 +599,36 @@ def _resolve_server(cfg: Any, *, timeout: float = 1.5) -> Any:
     )
 
 
+def _client_moved_path(cfg: Any) -> Path:
+    """`client.toml` 옆의 `server-moved.json`(§4.2 2) — 설정 파일이 없으면 사용자 설정 폴더다."""
+    path = getattr(cfg, "path", None)
+    return (Path(path).parent if path else user_config_dir()) / SERVER_MOVED_FILE
+
+
+def _prover(pair_secret: str) -> Any:
+    """짝지은 기기가 `to` 를 쓰기 전에 hello 로 다시 증명받는 함수(짝짓지 않았으면 None)."""
+    if not pair_secret:
+        return None
+    return lambda to: _pair_gate_for(to, pair_secret).hello_at(to).verdict == "ok"
+
+
+def _apply_moved_client(cfg: Any, args: Any = None) -> None:
+    """시작할 때의 규칙: 파일의 `from` 이 `server` 와 같으면 `to` 로 시작한다(HO88). `--server` ·
+    `RCM_SERVER` 로 한 번 준 주소는 설정의 글이 아니다 — 파일을 지우지도 쓰지도 않는다."""
+    outside = bool(getattr(args, "server", None)) or bool(os.environ.get("RCM_SERVER"))
+    apply_moved_to_config(
+        cfg,
+        _client_moved_path(cfg),
+        prove=_prover(getattr(cfg, "pair_secret", "") or ""),
+        skip=outside,  # mutcheck: m9-moved-flag-erases-file
+    )
+
+
 def _client(args: argparse.Namespace, *, need_token: bool = True) -> Client:
     try:
-        cfg = _resolve_server(_client_config(args))
+        cfg0 = _client_config(args)
+        _apply_moved_client(cfg0, args)
+        cfg = _resolve_server(cfg0)
     except ConfigError as e:
         raise SystemExit(_usage(str(e))) from e
     if not cfg.server:
@@ -612,7 +643,27 @@ def _client_for(cfg: Any, **kw: Any) -> Client:
     토큰을 싣기 전에 hello 로 서버를 확인한다(M5t-c §4.3)."""
     secret = getattr(cfg, "pair_secret", "") or ""
     gate = _pair_gate_for(cfg.server, secret) if secret and cfg.token else None
-    return Client(cfg.server, cfg.token or None, pair=gate, **kw)
+    client = Client(cfg.server, cfg.token or None, pair=gate, **kw)
+    client.follower = _client_follower(cfg, paired=gate is not None)
+    return client
+
+
+def _client_follower(cfg: Any, *, paired: bool) -> MoveFollower:
+    """메인이 옮겨 간 것을 따라가는 쪽(§4.2). 알림(503 `handed_over`)은 누구나 따른다. 알림을 놓친
+    짝지은 기기의 mDNS 대비는 루프백이 아닌 고정 주소만이다 — 서버를 찾아 쓰는(`auto`)
+    클라이언트는 명령마다 다시 찾고, 루프백 서버는 다른 기계로 옮겨 갈 수 없다."""
+    found = (
+        getattr(cfg, "discovered", None) is not None
+    )  # 찾아서 정한 서버 — 파일에 적을 `from` 이 없다
+    look = paired and not found and not is_loopback_url(cfg.server)
+    return MoveFollower(
+        configured=getattr(cfg, "configured_server", None) or cfg.server,
+        moved_path=None
+        if found or getattr(cfg, "moved_skipped", False)
+        else _client_moved_path(cfg),
+        candidates=(lambda: _paired_candidates()) if look else None,
+        say=_info,
+    )
 
 
 def _pair_client_fail(e: ClientError, *, after_send: bool | None = None) -> int | None:
@@ -1143,7 +1194,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         }
         # ③ 제출 (합류면 업로드 생략)
         try:
-            resp = client.submit(
+            resp = _submit_waiting(
+                client.submit,
                 preset.name,
                 inputs,
                 source,
@@ -1279,6 +1331,42 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
 
 
+#: 교체 중(409 `handing_over`)에 `rcm run` 이 제출을 다시 보내는 간격과 처음 · 1분마다 적는
+#: 줄(결정 588)
+HANDOVER_RETRY_SECONDS = 5.0
+HANDOVER_RUN_LINE = "the coordinator is moving to another machine — waiting (Ctrl-C to stop)"
+#: 시험이 갈아 끼우는 잠 — 진짜 잠은 이 한 곳이다
+_handover_sleep = time.sleep
+
+
+def _is_handing_over(e: ClientError) -> bool:
+    """서버가 교체 중이라 새 잡을 받지 않는다(409 `handing_over`) — 잡은 만들어지지 않았다."""
+    return e.status == 409 and isinstance(e.body, dict) and e.body.get("code") == "handing_over"
+
+
+def _submit_waiting(call: Any, *args: Any, **kwargs: Any) -> Any:
+    """제출을 보낸다. 서버가 교체 중이라 409 `handing_over` 면 거절로 끝내지 않고 5초마다 다시
+    보낸다 — 처음 한 번과 그 뒤 1분마다 한 줄. 상한은 없다(교체에는 끝이 있다). Ctrl-C 는 종료 130
+    이다."""
+    said: float | None = None
+    while True:
+        try:
+            return call(*args, **kwargs)
+        except ClientError as e:
+            if not _is_handing_over(e):  # mutcheck: m9-run-handing-over-refused
+                raise
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+        now = time.monotonic()
+        if said is None or now - said >= 60.0:
+            said = now
+            _info(HANDOVER_RUN_LINE)
+        try:
+            _handover_sleep(HANDOVER_RETRY_SECONDS)
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+
+
 def _submit_refused(args: argparse.Namespace) -> tuple[int, ...]:
     """잡이 안 생긴 것이 확실한 제출 거절 — usage 2. `--machine` 이면 404(없는 머신)·409(down)도
     그렇다(가정 C11): 결과를 모르는 3 이 아니다."""
@@ -1318,7 +1406,8 @@ def _run_git_ref(
 ) -> int:
     """git_ref 제출: 스냅샷·업로드 없이 ③ 제출 → ⑤ wait. 서버가 ref 를 sha 로 확정한다."""
     try:
-        resp = client.submit(
+        resp = _submit_waiting(
+            client.submit,
             preset.name,
             inputs,
             {"mode": "git_ref", "ref": ref},
@@ -3532,6 +3621,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
         if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
             # 돌지 않은 재사용 잡 — 로그는 원본 잡의 것이다(M11 결정 634). 종료 코드는 「로그 없음」
             was = origin["job_id"]
+            # 원본 로그는 그 잡을 낸 사람과 admin 만 읽는다 — 직접 로그를 보려면 다시 돌린다
+            _err(
+                f"job #{was}'s log can be read by whoever submitted #{was} and by admins; "
+                "to get a log of your own, run it again with --no-reuse "
+                "(or press Run again on the web page)"
+            )
             _err(f"job #{args.job} reused #{was}'s result; its log is job #{was}'s")
             return USAGE_EXIT
         return _client_fail(client, "logs failed", e)
@@ -4968,6 +5063,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             cfg = None
     elif cfg is not None:
         try:
+            _apply_moved_client(cfg, args)
             _resolve_server(cfg)  # 주소가 없으면 같은 네트워크에서 찾는다 — 결과는 server 행에
         except ConfigError as e:
             rows.append(("server", False, str(e)))
@@ -5344,6 +5440,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
         return leave_notifier.startup(args, cfg, marker)  # mutcheck: worker-ignores-leave-marker
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
+    if hasattr(cfg, "data_path"):  # 시험의 가짜 설정에는 없다
+        apply_moved_to_config(
+            cfg,
+            cfg.data_path / SERVER_MOVED_FILE,
+            prove=_prover(cfg.pair_secret),
+            skip=bool(getattr(args, "server", None)),
+        )
     if getattr(args, "check", False):
         # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
         # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
@@ -5381,7 +5484,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
         cfg,
         client=None if cfg.wants_discovery else _worker_client(cfg),
         once=bool(getattr(args, "once", False)),
-        discover=_paired_candidates if paired and discovered else None,
+        discover=_worker_discover(cfg, paired=paired, discovered=discovered),
     )
     if paired and cfg.wants_discovery:
         # A2 — 따라가기 ① 앞에서 hello 를 통과한 서버를 찾는다. 0개 · 둘 이상이면 물러서며 다시
@@ -5438,6 +5541,18 @@ def cmd_worker(args: argparse.Namespace) -> int:
         f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"
     )
     return _worker_exec_installed(args, worker, code)
+
+
+def _worker_discover(cfg: Any, *, paired: bool, discovered: bool) -> Any:
+    """알림을 놓친 짝지은 Python 워커의 mDNS 대비(§4.2 3). 짝짓지 않은 워커는 mDNS 로 찾지
+    않는다(증명 없이 토큰을 아무 응답자에게 보내게 된다). 고정 주소가 루프백이면 그 서버는 이
+    기계의 것이라 다른 기계로 옮겨 갈 수 없다 — 시험 서버는 모두 루프백이라 진짜 LAN 에 묻지
+    않는다."""
+    if not paired:
+        return None
+    if discovered or not is_loopback_url(cfg.server):  # mutcheck: m9-loopback-url-follows
+        return _paired_candidates
+    return None
 
 
 def _worker_client(cfg: Any) -> Any:
@@ -5549,6 +5664,14 @@ _A4_TEXT = {
 }
 #: 서버를 확인하지 못해 토큰을 보내지 않은 행
 NOT_VERIFIED = "— skipped: server not verified"
+
+
+def _moved_tail(cfg: Any) -> str:
+    """`server-moved.json` 이 쓰이고 있으면 `server` 행에 붙는 글(§4.2 4)."""
+    moved = getattr(cfg, "server_moved", None)
+    if not moved:
+        return ""
+    return f" · using {moved['to']} (moved from {moved['from']} at {moved['at']})"
 
 
 def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
@@ -5667,9 +5790,17 @@ def _worker_check(
             # 서버가 버전을 말하지 않으면 `vNone` 이 아니다(P3 4라운드 검증자 2 #3)
             known = isinstance(raw_v, str) and raw_v
             shown_v = f"v{follow.clean(raw_v)}" if known else "version unknown"
-            rows.append(("server", bool(health.get("ok")), f"{client.server} · {shown_v}"))
+            rows.append(
+                ("server", bool(health.get("ok")), f"{client.server} · {shown_v}{_moved_tail(cfg)}")
+            )
     except ClientError as e:
-        rows.append(("server", False, e.message if e.status else f"cannot reach {client.server}"))
+        rows.append(
+            (
+                "server",
+                False,
+                (e.message if e.status else f"cannot reach {client.server}") + _moved_tail(cfg),
+            )
+        )
     try:
         me = client.whoami()
         if not isinstance(me, dict):
@@ -5847,6 +5978,12 @@ def cmd_token(args: argparse.Namespace) -> int:
         cfg = _server_config(args)
     except ConfigError as e:
         return _usage(f"config: {e}")
+    from remote_ci_monitor.handover import token_refusal
+
+    # 메인 교체(M9 §4.3 14) — 은퇴한 컴퓨터는 DB 가 없을 수 있어 열기 전에 표식부터 본다
+    why = token_refusal(cfg.data_dir, None)
+    if why:
+        return _usage(why)
     try:
         store = Store(cfg.data_dir / "rcm.sqlite3")  # 열면서 마이그레이션한다 — 거절도 여기서
     except OSError as e:
@@ -5854,6 +5991,14 @@ def cmd_token(args: argparse.Namespace) -> int:
         return _usage(str(e.strerror or e))
     except (StoreError, sqlite3.Error) as e:
         return _usage(str(e))
+    try:
+        why = token_refusal(cfg.data_dir, store)
+    except (StoreError, sqlite3.Error) as e:
+        store.close()
+        return _usage(str(e))
+    if why:  # mutcheck: m9-token-cmd-during-handover
+        store.close()
+        return _usage(why)
     now = datetime.now(UTC)
     try:
         if args.token_command == "add":
@@ -7358,6 +7503,7 @@ def _follow_first(execve: Any) -> int | None:
             # 주소가 없는 `check --config` 는 그 서버 설정의 서버를 점검한다 — 같은 망의 다른
             # 서버를 찾지도, 따라가지도 않는다(결정 2A, 2026-12-01). 명시한 auto 는 오늘대로 찾는다
             return None
+        _apply_moved_client(cfg, p)
         _resolve_server(cfg)
     except ConfigError:
         return None  # 명령이 오늘의 문장으로 말한다(§2.1 의 4)

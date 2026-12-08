@@ -55,8 +55,8 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | what this machine can build and test, and what to install first ([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | on the coordinator, with an admin token: open a pairing window and print a one-time code |
 | `rcm web [--config PATH]` | print a link that opens the coordinator's web page signed in as this computer: a one-time ticket good for 10 minutes, never a token. Run it on the computer whose browser you want signed in |
-| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | on the server: make, list and end tokens. `--config PATH` or `--data-dir DIR` goes before `add`, `list` or `revoke` |
-| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | run the server in this terminal |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | on the server: make, list and end tokens. `--config PATH` or `--data-dir DIR` goes before `add`, `list` or `revoke`. It opens the database directly, so it exits **2** while a handover is draining, sealed or pending, and on a machine that already handed the coordinator over |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | run the server in this terminal. On a machine whose coordinator moved away (it has `handed-over.json`) it serves only the moved page, and it exits 1 when it cannot become a worker of the new coordinator, so the service manager starts it again ([moving the coordinator](operating.md#moving-the-coordinator-to-another-machine)) |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | run a worker in this terminal. `--check` only verifies the server, the token, the pool and the repositories; `--once` stops after one job |
 | `rcm leave [--config PATH] [--yes] [--json]` | on a worker computer: leave the coordinator this worker is connected to and remove this computer's worker settings and service. It asks first and names the jobs it cancels (`--yes` skips the question; without a terminal and without `--yes` it asks nothing and exits 2). Exit **0** once the coordinator confirmed, **1** when the coordinator refused and nothing here changed, **2** for a usage error or "no", **3** when the coordinator could not be reached: this computer has already stopped and a notifier tells the coordinator when it answers. `--json` prints one line of ten keys. Details: [a worker leaves](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | write a config file from the template and nothing else. `client` needs `--server URL`; `worker` takes `--server` `--pool` `--lanes` `--name`, and `--service-file` to write a service file instead |
@@ -86,6 +86,19 @@ Two options add to that list: with `--machine`, every 404 and 409 is 2, and with
 ref the server cannot resolve.
 `rcm wait` gives an unreachable server 60 s to come back (printing `reconnecting…`) before
 exiting 3; `rcm eta`, `rcm jobs` and `rcm top` fail fast with `cannot reach <url>` and exit 3.
+
+When the coordinator moves to another machine, the commands follow it
+([the rules](configuration.md#second-build-machine-remote-worker)). A command that gets
+`503 handed_over` from the old coordinator, or a paired client with a fixed non-loopback address
+that finds exactly one server proving its identity, prints `server moved: <old> → <new>` on stderr,
+sends the request again to the new address and writes `server-moved.json` next to `client.toml`.
+`rcm run` waits while the coordinator is handing over (`409 handing_over`): it asks again every
+5 seconds and prints `the coordinator is moving to another machine — waiting (Ctrl-C to stop)`
+once, then once a minute, instead of exiting 2; Ctrl-C exits 130. After a move `rcm wait`
+continues only when the same job number on the new coordinator has the preset and creation time
+it last saw; otherwise it exits 3 with `job N on <url> is not the job this command was waiting for`.
+`rcm worker --check` shows `using <new> (moved from <old> at <time>)` on its `server` row while
+the worker follows a move.
 
 ## Keeping the client current
 

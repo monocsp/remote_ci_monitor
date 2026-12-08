@@ -239,16 +239,18 @@ def test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_wh
         )
         assert by["down-01"][0] == "down" and "다시 켜지면 저절로 이어집니다" in by["down-01"][1]
         assert all("일시정지" in t for _, t in by.values()), "paused server marks every card"
-        # WB52 — 「이 컴퓨터(추정)」 는 build-01 카드에만, 빈 자리와 동작 줄은 비어 있다
+        # WB52 — 「이 컴퓨터(추정)」 는 build-01 카드에만, 예상 대기 자리는 한 줄(M7 PR5 가 채운다)이고 동작 줄은 비어 있다
         chips = c.eval(
             "[...document.querySelectorAll('#board [data-board-card]')].filter((e) => e.textContent.includes('이 컴퓨터')).map((e) => e.dataset.boardCard)"
         )
         assert chips == ["build-01"], chips
         assert "이 컴퓨터(추정)" in by["build-01"][1]
-        empties = c.eval(
-            "[...document.querySelectorAll('#board [data-board-expect]')].map((e) => [e.hidden, e.children.length, e.getBoundingClientRect().height])"
+        # M7 PR5 — 펼친 카드마다 `[data-board-expect]` 가 하나이고 `hidden` 이 아니며 줄이 정확히 하나다
+        # (대기 잡이 없으면 「예상으로 이 워커에 갈 작업은 없습니다」). 앞 판은 「hidden · 자식 0 · 높이 0」이었다
+        slots = c.eval(
+            "[...document.querySelectorAll('#board [data-board-card]')].map((card) => { const s = card.querySelectorAll('[data-board-expect]'); const e = s[0]; return [s.length, e.hidden, e.querySelectorAll('.board-line').length, e.getBoundingClientRect().height > 0]; })"
         )
-        assert empties and all(e == [True, 0, 0] for e in empties), empties
+        assert slots and all(s == [1, False, 1, True] for s in slots), slots
         acts = c.eval(
             "[...document.querySelectorAll('#board [data-board-actions]')].map((e) => [e.hidden, e.children.length, e.getBoundingClientRect().height])"
         )
@@ -690,6 +692,151 @@ def test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck(
         )
         tok, label = token_state(c)
         assert tok == "tok-bc" and "other-admin" in label, (tok, label)
+        assert c.page_errors() == []
+
+
+# 근처 기기의 늦은 401(2라운드 확인 3 · 7): 멈춘 것은 풀고, 새 토큰이 연 대화상자는 건드리지 않는다.
+# 스텁 모드: window(첫 `GET /pair` 를 붙잡는다) · send(`POST /pair` 를 붙잡는다) · list(첫 목록 읽기를 붙잡는다)
+NEARBY_LATE_JS = r"""
+(() => {
+  const mode = "__MODE__";
+  const iso = (s) => new Date(Date.now() + s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const ok = (body) => Promise.resolve({ ok: true, status: 200, body });
+  const K = "a".repeat(32);
+  const dev = { id: K, short: "aaaaaa", name: "mbp-kim", os: "macOS 15.2", version: "0.15.0", role: "worker",
+    addrs: ["192.0.2.20"], via: ["direct"], first_seen: iso(-300), last_seen: iso(-2), stale: false,
+    name_taken: false, changed_since_first: [], window: null };
+  const win = (state) => ({ id: "a1b2c3d4e5f60718", kind: "worker", pool: null, name: "mbp-kim", opened_by: "x",
+    opened_at: iso(0), expires_at: iso(600), closed_at: null, state: state, reason: null,
+    paired: state === "used" ? { name: "mbp-kim", at: iso(0) } : null, knock_id: K });
+  window.__held = []; window.__calls = [];
+  const count = (n) => window.__calls.filter((x) => x === n).length;
+  window.rcmNearbyApi = {
+    nearby: () => {
+      window.__calls.push("nearby");
+      if (mode === "list" && count("nearby") === 1) return new Promise((res) => window.__held.push(res));
+      return ok({ v: 1, advertise: { on: true, name: "m", error: null }, search: null, devices: [dev], devices_truncated: 0,
+        viewers: { recorded: false, since: iso(-60), evicted: 0, rows: [] } });
+    },
+    windows: () => {
+      window.__calls.push("windows");
+      if (mode === "window" && count("windows") === 1) return new Promise((res) => window.__held.push(res));
+      return ok({ windows: [win(mode === "window" ? "used" : "open")] });
+    },
+    devices: () => ok({ v: 1, generated_at: iso(0), devices: [] }),
+    open: () => {
+      window.__calls.push("open");
+      if (mode === "send" && count("open") === 1) return new Promise((res) => window.__held.push(res));
+      return ok({ id: "a1b2c3d4e5f60718", kind: "worker", pool: null, name: "mbp-kim", replace: false, code: null,
+        knock_id: K, urls: [], opened_at: iso(0), expires_at: iso(600), presets_count: 1, warnings: [] });
+    },
+    search: () => ok({}), cancel: () => ok({}), removeDevice: () => ok({}),
+  };
+})();
+"""
+LATE_TOKENS = {
+    "tok-admin": {"name": "macmini-admin", "admin": True, "kind": "admin"},
+    "tok-bc": {"name": "other-admin", "admin": True, "kind": "admin"},
+}
+LATE_CODE = "kmnpq-rs2tv"
+LATE_DIALOG = "document.getElementById('nearby-dialog')"
+
+
+def late_nearby_page(c: HostChrome, srv: Server, mode: str) -> None:
+    c.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        {"source": NEARBY_LATE_JS.replace("__MODE__", mode)},
+    )
+    load(
+        c,
+        srv,
+        {"status": multi_doc(), "tokens": LATE_TOKENS},
+        storage={"rcm.token": "tok-admin"},
+    )
+    wait(c, "document.querySelector('#tok-btn').textContent.includes('macmini-admin')")
+    c.eval("location.hash = '#/nearby'")
+
+
+def type_code(c: HostChrome, code: str) -> None:
+    c.eval(
+        "(() => { const i = document.getElementById('nearby-code'); i.value = "
+        + json.dumps(code)
+        + "; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"
+    )
+
+
+def open_late_dialog(c: HostChrome) -> None:
+    wait(c, "!!document.querySelector('[data-nearby-connect]')")
+    c.eval("document.querySelector('[data-nearby-connect]').click()")
+    wait(c, f"{LATE_DIALOG}.open")
+
+
+def test_a_late_401_on_the_open_window_read_does_not_stop_the_window_poll(tmp_path, srv):
+    with HostChrome(tmp_path / "chrome-late-window", window="1240,1000") as c:
+        late_nearby_page(c, srv, "window")
+        open_late_dialog(c)
+        type_code(c, LATE_CODE)
+        c.eval("document.querySelector('[data-nearby-go]').click()")
+        # 창을 연 뒤의 첫 `GET /pair` 가 붙잡혀 있다
+        wait(c, "window.__held.length === 1")
+        c.eval(OTHER_TAB)
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('other-admin')")
+        c.eval(
+            "window.__held.splice(0).forEach((res) => res({ ok: false, status: 401, body: null }))"
+        )
+        # 새 토큰으로 창을 다시 읽고(둘째 읽기) 그 답이 창 줄을 「쓰임」으로 바꾼다
+        wait(c, "window.__calls.filter((x) => x === 'windows').length >= 2")
+        wait(c, "document.querySelector('[data-nearby-window]')?.dataset.state === 'used'")
+        tok, label = token_state(c)
+        assert tok == "tok-bc" and "other-admin" in label, (tok, label)
+        assert c.page_errors() == []
+
+
+def test_a_late_401_while_sending_closes_that_dialog_and_lets_the_next_send_go_out(tmp_path, srv):
+    with HostChrome(tmp_path / "chrome-late-send", window="1240,1000") as c:
+        late_nearby_page(c, srv, "send")
+        open_late_dialog(c)
+        type_code(c, LATE_CODE)
+        c.eval("document.querySelector('[data-nearby-go]').click()")
+        wait(c, "window.__held.length === 1 && document.querySelector('[data-nearby-go]').disabled")
+        before = c.eval("window.__calls.filter((x) => x === 'nearby').length")
+        c.eval(OTHER_TAB)
+        wait(c, f"window.__calls.filter((x) => x === 'nearby').length > {before}")
+        # 닫힘 처리기(`close` 이벤트)는 닫은 다음 차례에 돈다 — 그것까지 기다린 뒤 다시 연다
+        c.eval(
+            f"(() => {{ window.__closed = 0; {LATE_DIALOG}.addEventListener('close', () => {{ window.__closed += 1; }}); }})()"
+        )
+        c.eval(
+            "window.__held.splice(0).forEach((res) => res({ ok: false, status: 401, body: null }))"
+        )
+        wait(c, f"!{LATE_DIALOG}.open && window.__closed === 1")
+        assert c.eval("document.getElementById('nearby-code').value") == ""
+        # 새 토큰으로 다시 연결한다 — 「보내는 중」이 남아 있지 않다
+        open_late_dialog(c)
+        type_code(c, LATE_CODE)
+        c.eval("document.querySelector('[data-nearby-go]').click()")
+        wait(c, "window.__calls.filter((x) => x === 'open').length === 2")
+        tok, _ = token_state(c)
+        assert tok == "tok-bc"
+        assert c.page_errors() == []
+
+
+def test_a_late_401_from_an_old_list_read_leaves_the_dialog_the_new_token_opened(tmp_path, srv):
+    with HostChrome(tmp_path / "chrome-late-dialog", window="1240,1000") as c:
+        late_nearby_page(c, srv, "list")
+        wait(c, "window.__held.length === 1")
+        c.eval(OTHER_TAB)
+        wait(c, "document.querySelector('#tok-btn').textContent.includes('other-admin')")
+        open_late_dialog(c)
+        type_code(c, "kmnpq")
+        c.eval(
+            "window.__held.splice(0).forEach((res) => res({ ok: false, status: 401, body: null }))"
+        )
+        c.frames(4)
+        assert c.eval(f"{LATE_DIALOG}.open") is True
+        assert c.eval("document.getElementById('nearby-code').value") == "kmnpq"
+        tok, _ = token_state(c)
+        assert tok == "tok-bc"
         assert c.page_errors() == []
 
 

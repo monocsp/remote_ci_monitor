@@ -277,3 +277,71 @@ def test_the_changelog_says_what_a_user_sees_of_trial_runs():
     assert "Another computer proves itself before it takes the real jobs" in flat
     for phrase in ("`trial_needed`", "`trial_runs`", "`RCM_TRIAL=1`", "`trial_of`", "`rcm pause`"):
         assert phrase in flat, phrase
+
+
+# ── PR4: 먼저 끝날 곳으로 보내기(양보 · 스스로 켜고 끄기) ───────────────────────────────
+
+PLAN = ROOT / "PLAN.md"
+
+
+def choice_block(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("# machine_choice ="))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("#"):
+            break
+        block.append(line)
+        if line.startswith("# yield_seconds ="):
+            break
+    return block
+
+
+def test_the_configuration_doc_has_the_send_to_the_fastest_section_with_its_rules():
+    flat = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "### Sending a job where it finishes first" in flat
+    for phrase in (
+        "# machine_choice =",
+        "# yield_seconds =",
+        "`waiting_for_machine`",
+        "`routing_mode:<preset>`",
+        "`auto_on`",
+        "`auto_off`",
+        "`yield_expired`",
+        "`yielded`",
+        "`rcm reload`",
+        "never waits more than `yield_seconds` in all",
+        '`machine_choice = "fastest"` on a preset that is not `any-capable`',
+    ):
+        assert phrase in flat, phrase
+    assert "| `[[presets]]` | `machine_choice` · `yield_seconds` |" in flat
+
+
+def test_the_example_and_the_template_carry_the_same_machine_choice_lines():
+    assert choice_block(EXAMPLE) == choice_block(TEMPLATE)
+    assert len(choice_block(EXAMPLE)) >= 2
+
+
+def test_uncommenting_the_machine_choice_lines_still_loads():
+    first = choice_block(EXAMPLE)[0]
+    last = choice_block(EXAMPLE)[-1]
+    values = [re.sub(r"^# ", "", re.sub(r"\s+#.*$", "", x)) for x in (first, last)]
+    data = tomllib.loads("\n".join(values))
+    preset = parse_preset({"name": "p", "argv": ["true"], "placement": "any-capable", **data})
+    assert (preset.machine_choice, preset.yield_seconds) == ("auto", 300)
+
+
+def test_plan_lists_the_new_routing_line_keys():
+    lines = PLAN.read_text(encoding="utf-8").splitlines()
+    row = next(x for x in lines if "GET /api/routing" in x)
+    for key in ("since", "reason", "override", "current"):
+        assert key in row, key
+
+
+def test_the_changelog_says_what_a_user_sees_of_the_fastest_machine_rule():
+    text = CHANGELOG.read_text(encoding="utf-8")
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    flat = " ".join(unreleased.split())
+    assert "The server turns on sending jobs where they finish first by itself" in flat
+    for phrase in ("`machine_choice`", "`yield_seconds`", "`waiting_for_machine`", "`rcm reload`"):
+        assert phrase in flat, phrase

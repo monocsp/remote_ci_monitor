@@ -9,6 +9,7 @@
 //! 다른 것은 3xx 하나다 — Python 은 따르지만 rcmw 는 따르지 않고 그 상태로 오류를 낸다(Q11 (a) +
 //! (a1)). 부르는 쪽은 5xx 처럼 물러서고 1분에 한 번 [`redirect_line`] 을 쓴다.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::http::{self, Base, Body, Request};
@@ -20,6 +21,11 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const LOG_TIMEOUT: Duration = Duration::from_secs(60);
 /// 산출물 PUT 의 기한
 pub const ARTIFACTS_TIMEOUT: Duration = Duration::from_secs(300);
+/// 워커가 서버에서 받는 manifest 답의 상한(Python `MAX_MANIFEST_ANSWER`, M11) — 서버가 manifest 를
+/// 검사하는 한도(항목 20만 개)보다 넉넉하다. 넘으면 읽기를 멈추고 502 로 본다
+pub const MAX_MANIFEST_ANSWER: u64 = 64 * 1024 * 1024;
+/// `tree_cache_max_bytes` 의 기본값(4 GiB) — 앞단이 넘긴 설정이 이 값을 고쳐 준다(`0` 은 끔)
+pub const TREE_CACHE_DEFAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClientError {
@@ -42,6 +48,69 @@ impl ClientError {
 /// 3xx 를 받았을 때 1분에 한 번 쓰는 줄(§4.7)
 pub fn redirect_line(status: u16) -> String {
     format!("server answered {status} — rcmw does not follow redirects; set server to the final URL")
+}
+
+/// 교체 중의 503 `{"code": "handing_over"}` — 기동 요청이 연결 실패처럼 기다려야 하는 답(M9 PR2,
+/// Python `client.waits_for_handover`). 그 밖의 상태는 지금처럼 종료 2 다
+pub fn waits_for_handover(e: &ClientError) -> bool {
+    e.status == 503 && e.code() == Some("handing_over")
+}
+
+/// 서버 주소로 쓸 수 있는 글인가 — rcmw 는 TLS 가 없으니 `http://` 만이다. 호스트 있음 · 사용자 정보 ·
+/// 질의 · 조각 없음 · 공백과 제어 문자 없음 · 포트가 읽힘(Python `client._server_url_ok` 의 짝)
+pub fn server_url_ok(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 || !url.is_ascii() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    if rest.contains(['?', '#']) {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((host, after)) = v6.split_once(']') else { return false };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return false;
+    }
+    port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0))
+}
+
+/// 503 `handed_over` 의 `to_url`(끝의 `/` 뗀 것). 알림이 아니거나 주소를 믿을 수 없으면 None(Python
+/// `client.moved_target`). rcmw 는 짝짓기를 하지 않아 알림을 믿는다 — 그래서 주소 검사가 더 중요하다
+pub fn moved_target(e: &ClientError) -> Option<String> {
+    if e.status != 503 || e.code() != Some("handed_over") {
+        return None;
+    }
+    let url = e.body.get("to_url").and_then(Value::as_str)?;
+    server_url_ok(url).then(|| url.trim_end_matches('/').to_string()) // mutcheck: rs-m9-moved-url-unchecked
+}
+
+/// 같은 서버 주소인가 — 끝의 `/` · 대소문자 · 기본 포트를 무시한다(Python `client.same_server`)
+pub fn same_server(a: &str, b: &str) -> bool {
+    fn key(u: &str) -> String {
+        let u = u.trim().trim_end_matches('/').to_ascii_lowercase();
+        let rest = u.strip_prefix("http://").unwrap_or(&u).to_string();
+        let (authority, path) = match rest.split_once('/') {
+            Some((a, p)) => (a.to_string(), format!("/{p}")),
+            None => (rest, String::new()),
+        };
+        let has_port = authority.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if has_port { format!("{authority}{path}") } else { format!("{authority}:80{path}") }
+    }
+    key(a) == key(b)
 }
 
 /// Python `json.dumps(value)` 와 같은 글(넣은 순서 그대로)
@@ -117,6 +186,10 @@ pub struct WorkerClient {
     pub timeout: Duration,
     /// 있으면 `/worker/spec?pool=<인코딩>`(M5t-c §4.5)
     pub pool: Option<String>,
+    /// 서버가 마지막 등록 응답에서 `tree_blobs: true` 라고 했나(M11 §4.6). 재등록마다 다시 읽는다
+    tree_blobs: AtomicBool,
+    /// 파일 캐시의 한도(M11 §4.7). `0` 은 끔
+    pub tree_cache_max_bytes: u64,
 }
 
 fn empty() -> Value {
@@ -133,6 +206,8 @@ impl WorkerClient {
             session_id: session_id(),
             timeout: REQUEST_TIMEOUT,
             pool: None,
+            tree_blobs: AtomicBool::new(false),
+            tree_cache_max_bytes: TREE_CACHE_DEFAULT_BYTES,
         })
     }
 
@@ -145,7 +220,14 @@ impl WorkerClient {
             session_id: session_id.to_string(),
             timeout: self.timeout,
             pool: self.pool.clone(),
+            tree_blobs: AtomicBool::new(self.tree_blobs()),
+            tree_cache_max_bytes: self.tree_cache_max_bytes,
         }
+    }
+
+    /// 서버가 manifest 와 모자란 blob 만 받는 길을 낸다고 마지막 등록에서 말했나
+    pub fn tree_blobs(&self) -> bool {
+        self.tree_blobs.load(Ordering::Relaxed)
     }
 
     pub fn spec_path(&self) -> String {
@@ -261,7 +343,10 @@ impl WorkerClient {
         }
         // Rust 만 보내는 구현 표식(Q9 (a), 결정 374). 옛 서버는 모르는 키를 버린다
         body.push(("worker_impl", Value::Str("rust".into())));
-        Ok(self.post("/worker/register", body, self.timeout)?.unwrap_or_else(empty))
+        let out = self.post("/worker/register", body, self.timeout)?.unwrap_or_else(empty);
+        // 재등록마다 다시 읽는다 — 서버가 옛 판으로 바뀌면 다음 잡부터 `/tree` 다(M11 §4.7)
+        self.tree_blobs.store(out.get("tree_blobs") == Some(&Value::Bool(true)), Ordering::Relaxed);
+        Ok(out)
     }
 
     /// `GET /worker/spec`(Python `spec`) — 빈 본문은 빈 객체
@@ -392,6 +477,100 @@ impl WorkerClient {
         Ok(resp.body_len)
     }
 
+    /// `GET /worker/jobs/{id}/manifest` — 그 잡의 파일 목록 `{files, links}`(M11 §4.6). 세션은 헤더로
+    /// 싣는다. 압축을 청하지 않는다(서버는 평문으로 답한다). 서버가 말한 크기를 믿지 않고
+    /// `MAX_MANIFEST_ANSWER` 에서 읽기를 멈춘다 — 넘거나 JSON 이 아니면 502 이고 부르는 쪽이
+    /// `GET …/tree` 로 되돌아간다. 잘린 본문은 상태 0(끊김)이다
+    pub fn manifest(&self, job_id: u64) -> Result<Value, ClientError> {
+        self.manifest_capped(job_id, MAX_MANIFEST_ANSWER as usize)
+    }
+
+    fn manifest_capped(&self, job_id: u64, cap: usize) -> Result<Value, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/manifest");
+        let mut headers = self.headers("application/json");
+        headers.push(self.session_header());
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "GET", path: &path, headers, body: Body::Empty, timeout };
+        let mut sink = CappedBuf { buf: Vec::new(), cap, over: false };
+        let sent = http::send(&self.base, req, Some(&mut sink));
+        let resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                if sink.over {
+                    return Err(ClientError { status: 502, message: "the manifest answer is too large".into(), body: empty() });
+                }
+                let text = e.to_string();
+                if text.starts_with("the answer ended before its Content-Length") {
+                    return Err(ClientError { status: 0, message: format!("manifest download incomplete: {text}"), body: empty() });
+                }
+                return Err(self.unreachable(&e));
+            }
+        };
+        if !(200..300).contains(&resp.status) {
+            return Err(Self::refusal(&resp));
+        }
+        match std::str::from_utf8(&sink.buf).ok().and_then(json::parse) {
+            Some(v) => Ok(v),
+            None => Err(ClientError { status: 502, message: "the manifest answer is not JSON".into(), body: empty() }),
+        }
+    }
+
+    /// `POST /worker/jobs/{id}/blobs` — 해시마다 내용을 멤버 이름 = 해시로 담은 tar.gz 를 `dest` 에 흘려
+    /// 받는다(M11 §4.6). 본문은 `{"sha256": [...]}` 이고 세션은 헤더다(본문에 싣지 않는다). 서버가 말한
+    /// `Content-Length` 도 믿지 않고 `max_bytes` 를 넘게 보내면 502 다. 잘린 본문은 상태 0(끊김)이다.
+    /// 받은 바이트 수를 돌려주고, 오류에는 `dest` 를 남기지 않는다
+    pub fn blobs(&self, job_id: u64, hashes: &[String], dest: &std::path::Path, max_bytes: u64) -> Result<u64, ClientError> {
+        let path = format!("/worker/jobs/{job_id}/blobs");
+        let list = Value::Array(hashes.iter().map(|h| Value::Str(h.clone())).collect());
+        let text = dumps(&json::object(vec![("sha256", list)]));
+        let mut headers = self.headers("application/gzip");
+        headers.push(("Content-Type".into(), "application/json".into()));
+        headers.push(self.session_header());
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| self.unreachable(&e))?;
+        }
+        let file = std::fs::File::create(dest).map_err(|e| self.unreachable(&e))?;
+        let mut sink = CappedFile { file, cap: max_bytes, seen: 0, over: false };
+        let timeout = self.timeout.max(LOG_TIMEOUT);
+        let req = Request { method: "POST", path: &path, headers, body: Body::Bytes(text.as_bytes()), timeout };
+        let sent = http::send(&self.base, req, Some(&mut sink));
+        let over = sink.over;
+        drop(sink);
+        let resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(dest);
+                if over {
+                    return Err(ClientError { status: 502, message: "the blob answer is larger than the manifest allows".into(), body: empty() });
+                }
+                let text = e.to_string();
+                if text.starts_with("the answer ended before its Content-Length") {
+                    return Err(ClientError { status: 0, message: format!("blob download incomplete: {text}"), body: empty() });
+                }
+                return Err(self.unreachable(&e));
+            }
+        };
+        if !(200..300).contains(&resp.status) {
+            let _ = std::fs::remove_file(dest);
+            return Err(Self::refusal(&resp));
+        }
+        Ok(resp.body_len)
+    }
+
+    /// 2xx 가 아닌 답을 `ClientError` 로(3xx 는 따르지 않는다)
+    fn refusal(resp: &http::Response) -> ClientError {
+        if (300..400).contains(&resp.status) {
+            return ClientError { status: resp.status, message: redirect_line(resp.status), body: empty() };
+        }
+        let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
+        let body = parsed.unwrap_or_else(empty);
+        let message = match body.get("error").and_then(Value::as_str) {
+            Some(m) if !m.is_empty() => m.to_string(),
+            _ => format!("HTTP {}", resp.status),
+        };
+        ClientError { status: resp.status, message, body }
+    }
+
     /// `PUT /worker/jobs/{id}/artifacts` — 모은 묶음을 흘려 올리고 영수증을 받는다(Python
     /// `upload_bundle`, M5e §6). 본문은 `Content-Length` 로 보내고 메모리에 올리지 않는다(RW12 (b)).
     /// 기한은 300초(Python `max(self.timeout, 300)`). 파일을 여는 것은 부르는 쪽이다 — 못 열면
@@ -412,6 +591,50 @@ impl WorkerClient {
     }
 }
 
+/// 상한까지만 담는 메모리 sink — 넘기면 쓰기를 오류로 거절하고 `over` 를 켠다(부르는 쪽이 502 로 읽는다)
+struct CappedBuf {
+    buf: Vec<u8>,
+    cap: usize,
+    over: bool,
+}
+
+impl std::io::Write for CappedBuf {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() + data.len() > self.cap {
+            self.over = true;
+            return Err(std::io::Error::other("the answer is too large"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 상한까지만 파일에 쓰는 sink — `CappedBuf` 의 파일판
+struct CappedFile {
+    file: std::fs::File,
+    cap: u64,
+    seen: u64,
+    over: bool,
+}
+
+impl std::io::Write for CappedFile {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.seen + data.len() as u64 > self.cap {
+            self.over = true;
+            return Err(std::io::Error::other("the answer is too large"));
+        }
+        let n = self.file.write(data)?;
+        self.seen += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,6 +642,28 @@ mod tests {
 
     fn obj(text: &str) -> Value {
         json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn m9_the_announced_address_is_checked() {
+        let ok = |u: &str| server_url_ok(u);
+        assert!(ok("http://192.0.2.10:8787") && ok("http://[::1]:8787/x") && ok("http://mini.local"));
+        for bad in [
+            "https://192.0.2.10:8787",
+            "http://user:pw@192.0.2.10",
+            "http://192.0.2.10:0",
+            "http://192.0.2.10:70000",
+            "http://192.0.2.10?x=1",
+            "http://192.0.2.10#f",
+            "file:///etc/passwd",
+            "http://ex\u{ff41}mple.test",
+            "http://host\u{202e}.test",
+            "http://",
+            "http://192.0.2.10 /x",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert!(same_server("http://MINI:80/", "http://mini") && !same_server("http://a:1", "http://a:2"));
     }
 
     #[test]
@@ -584,6 +829,120 @@ mod tests {
         assert_eq!(probes[0].name, "xc");
         assert_eq!(probes[0].argv, ["xcodebuild", "-version"]);
         assert_eq!(probes[0].timeout_seconds, 7);
+    }
+
+    #[test]
+    fn sh56_the_registration_answer_sets_tree_blobs_and_every_registration_reads_it_again() {
+        // M11 §4.7 — 재등록마다 `tree_blobs` 를 다시 읽는다. 서버가 옛 판으로 바뀌면 다음 잡부터 `/tree` 다
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(200, r#"{"name": "build-02", "tree_blobs": true}"#),
+                1 => answer(200, r#"{"name": "build-02"}"#),
+                2 => answer(200, r#"{"name": "build-02", "tree_blobs": "yes"}"#),
+                _ => answer(200, r#"{"name": "build-02", "tree_blobs": true}"#),
+            })
+        });
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        assert!(!c.tree_blobs()); // 등록 전에는 모른다
+        for want in [true, false, false, true] {
+            c.register("mac", 1, None, "0.16.0", None, &[], &[]).unwrap();
+            assert_eq!(c.tree_blobs(), want);
+        }
+        assert_eq!(c.tree_cache_max_bytes, TREE_CACHE_DEFAULT_BYTES);
+        assert!(c.with_session(&"a".repeat(32)).tree_blobs());
+    }
+
+    #[test]
+    fn sh56_the_manifest_request_carries_the_session_in_a_header_and_reads_the_plain_answer() {
+        let srv = start(|_, _| Some(answer(200, r#"{"files": [], "links": []}"#)));
+        let c = WorkerClient::new(&srv.url(), "tok-9").unwrap();
+        let v = c.manifest(7).unwrap();
+        assert!(v.get("files").is_some());
+        let r = &srv.requests()[0];
+        assert_eq!(r.request_line(), "GET /worker/jobs/7/manifest HTTP/1.1");
+        assert_eq!(r.header("x-rcm-worker-session"), Some(c.session_id.clone()));
+        assert_eq!(r.header("authorization").as_deref(), Some("Bearer tok-9"));
+        assert_eq!(r.header("accept").as_deref(), Some("application/json"));
+        assert_eq!(r.header("accept-encoding").as_deref(), Some("identity")); // 압축을 청하지 않는다
+        assert!(r.body.is_empty());
+    }
+
+    #[test]
+    fn sh56_a_refused_cut_off_too_large_or_unreadable_manifest_is_the_clients_error() {
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(404, r#"{"error": "no manifest for this job", "code": "no_manifest"}"#),
+                1 => b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"files\"".to_vec(),
+                2 => answer(200, "not json"),
+                _ => answer(200, r#"{"files": [], "links": [], "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#),
+            })
+        });
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        let e = c.manifest(7).unwrap_err();
+        assert_eq!((e.status, e.code()), (404, Some("no_manifest")));
+        let e = c.manifest(7).unwrap_err();
+        assert_eq!(e.status, 0, "{e:?}"); // 잘린 본문은 끊김이다
+        let e = c.manifest(7).unwrap_err();
+        assert_eq!(e.status, 502);
+        let e = c.manifest_capped(7, 20).unwrap_err(); // 서버가 말한 크기를 믿지 않는다
+        assert_eq!((e.status, e.message.as_str()), (502, "the manifest answer is too large"));
+    }
+
+    fn tmp_file(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rcmw-cl-{tag}-{}-{}", std::process::id(), session_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("blobs.part")
+    }
+
+    #[test]
+    fn sh56_the_blob_request_sends_the_hashes_without_a_session_in_the_body_and_streams_the_answer() {
+        let body = b"\x1f\x8b-pretend-gzip-bytes".to_vec();
+        let len = body.len();
+        let srv = start(move |_, _| {
+            let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {len}\r\n\r\n").into_bytes();
+            out.extend_from_slice(&body);
+            Some(out)
+        });
+        let c = WorkerClient::new(&srv.url(), "tok-9").unwrap();
+        let dest = tmp_file("ok");
+        let hashes = vec!["a".repeat(64), "b".repeat(64)];
+        assert_eq!(c.blobs(7, &hashes, &dest, 1000).unwrap(), len as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"\x1f\x8b-pretend-gzip-bytes");
+        let r = &srv.requests()[0];
+        assert_eq!(r.request_line(), "POST /worker/jobs/7/blobs HTTP/1.1");
+        assert_eq!(String::from_utf8(r.body.clone()).unwrap(), format!(r#"{{"sha256": ["{}", "{}"]}}"#, hashes[0], hashes[1]));
+        assert_eq!(r.header("x-rcm-worker-session"), Some(c.session_id.clone()));
+        assert_eq!(r.header("accept").as_deref(), Some("application/gzip"));
+        assert_eq!(r.header("content-type").as_deref(), Some("application/json"));
+        assert_eq!(r.header("authorization").as_deref(), Some("Bearer tok-9"));
+    }
+
+    #[test]
+    fn sh56_a_refused_cut_off_or_too_large_blob_answer_leaves_no_file_and_says_why() {
+        let srv = start(|_, n| {
+            Some(match n {
+                0 => answer(409, r#"{"error": "a requested blob is missing on the server", "code": "blob_missing"}"#),
+                1 => answer(400, r#"{"error": "too many", "code": "too_many_blobs"}"#),
+                2 => b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_vec(),
+                _ => {
+                    let mut out = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n".to_vec();
+                    out.extend_from_slice(&[7u8; 64]);
+                    out
+                }
+            })
+        });
+        let c = WorkerClient::new(&srv.url(), "t").unwrap();
+        let dest = tmp_file("bad");
+        let hashes = vec!["a".repeat(64)];
+        let e = c.blobs(7, &hashes, &dest, 1000).unwrap_err();
+        assert_eq!((e.status, e.code()), (409, Some("blob_missing")));
+        let e = c.blobs(7, &hashes, &dest, 1000).unwrap_err();
+        assert_eq!((e.status, e.code()), (400, Some("too_many_blobs")));
+        let e = c.blobs(7, &hashes, &dest, 1000).unwrap_err();
+        assert_eq!(e.status, 0, "{e:?}"); // 잘린 본문은 끊김이다
+        let e = c.blobs(7, &hashes, &dest, 10).unwrap_err(); // 서버가 말한 Content-Length 도 믿지 않는다
+        assert_eq!((e.status, e.message.as_str()), (502, "the blob answer is larger than the manifest allows"));
+        assert!(!dest.exists());
     }
 
     #[test]

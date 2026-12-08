@@ -91,6 +91,8 @@ pub struct Handoff {
     /// 따라가지 않는 이유 꼬리(고정 · installed 등)
     pub follow_tail: Option<String>,
     pub restart: Restart,
+    /// 파일 캐시(`<data_dir>/tree-cache`)의 상한 바이트 — `0` 은 캐시를 끈다(Python 쪽 설정과 같다)
+    pub tree_cache_max_bytes: u64,
 }
 
 impl std::fmt::Debug for Handoff {
@@ -114,6 +116,7 @@ impl std::fmt::Debug for Handoff {
             .field("following", &self.following)
             .field("follow_tail", &self.follow_tail)
             .field("restart", &self.restart)
+            .field("tree_cache_max_bytes", &self.tree_cache_max_bytes)
             .finish()
     }
 }
@@ -248,6 +251,7 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
             drop_env: strings(restart, "drop_env")?,
             stamp_env: string(restart, "stamp_env")?,
         },
+        tree_cache_max_bytes: int(&doc, "tree_cache_max_bytes", 0, i64::MAX)? as u64,
     })
 }
 
@@ -343,6 +347,25 @@ mod tests {
         assert_eq!(h.restart.argv, ["/py", "-P", "-c", "x", "worker"]);
         assert_eq!(h.restart.drop_env, ["RCM_FOLLOWED"]);
         assert_eq!(h.restart.stamp_env, "RCM_WORKER_RESTARTED_AT");
+    }
+
+    #[test]
+    fn sh50_the_handoff_carries_the_file_cache_limit_and_zero_means_off() {
+        // SH50 — 앞단이 넘긴 `tree_cache_max_bytes` 를 그대로 읽는다. `0` 은 끔이라 그대로 `0`
+        assert_eq!(parse(&sample()).unwrap().tree_cache_max_bytes, 4_294_967_296);
+        let off = sample().replacen("\"tree_cache_max_bytes\": 4294967296", "\"tree_cache_max_bytes\": 0", 1);
+        assert_eq!(parse(&off).unwrap().tree_cache_max_bytes, 0);
+        let small = sample().replacen("4294967296", "134217728", 1);
+        assert_eq!(parse(&small).unwrap().tree_cache_max_bytes, 134_217_728);
+    }
+
+    #[test]
+    fn sh50_a_negative_or_non_integer_cache_limit_is_refused() {
+        for bad in ["-1", "\"lots\"", "1.5", "null", "true"] {
+            let text = sample().replacen("\"tree_cache_max_bytes\": 4294967296", &format!("\"tree_cache_max_bytes\": {bad}"), 1);
+            let err = parse(&text).unwrap_err();
+            assert!(err.contains("tree_cache_max_bytes"), "{bad}: {err}");
+        }
     }
 
     #[test]
