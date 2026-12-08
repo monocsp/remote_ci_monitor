@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import base64
 import errno
+import io
 import json
 import os
 import socket
+import sqlite3
 import stat
+import sys
 import threading
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1541,3 +1545,286 @@ def test_a_rolled_back_runner_restarts_the_worker_with_a_non_zero_exit(tmp_path)
     w = rw.RemoteWorker(cfg, log=lambda m: None, wait_fn=lambda s: True)
     w._handover_restart()
     assert w.exit_code == 1 and w.stopping.is_set()
+
+
+# ── 2라운드: 리뷰 1 의 되돌림 · 놓기 빈틈 ────────────────────────────────────────
+
+
+def outcome(call: Any) -> str:
+    """러너가 예외를 밖으로 흘리면 `escaped:<이름>` — 단언이 읽을 수 있게 문자열로 바꾼다."""
+    try:
+        return str(call())
+    except Exception as e:  # noqa: BLE001
+        return f"escaped:{type(e).__name__}"
+
+
+def rollback_leaves_a_alone(srv: HandoverServer, bed: Bed) -> None:
+    """되돌림 뒤 — A 는 여전히 메인이고 러너의 상태 파일은 없다."""
+    assert srv.row() is None and srv.marker() is None
+    assert bed.run_file() is None
+
+
+@pytest.mark.parametrize("where", ["place_config", "services", "bad_box", "sqlite"])
+def test_review1_h1_an_unexpected_error_in_place_or_services_rolls_back(
+    srv, tmp_path, monkeypatch, where
+):  # HO11 HO58
+    """디스크가 차거나 폴더가 읽기 전용이거나 DB 가 아프면 A 는 이미 봉인돼 있다 — 되돌려야 한다."""
+    bed = Bed(tmp_path, srv)
+    if where == "place_config":
+        real = become.write_private
+
+        def write(path, data, *a, **k):
+            if Path(path).name == "server.toml":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, data, *a, **k)
+
+        monkeypatch.setattr(become, "write_private", write)
+    elif where == "services":
+
+        def no_log(*a, **k):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        monkeypatch.setattr(become.core_setup, "log_dir", no_log)
+    elif where == "bad_box":
+
+        def bad(raw):
+            raise ValueError("the box is not a file bundle")
+
+        monkeypatch.setattr(become.ch, "unpack_files", bad)
+    else:
+        from remote_ci_monitor.store import Store
+
+        real_row = Store.handover_row
+
+        def sick(self):
+            if ".handover-" in str(self.path):  # B 의 놓는 자리가 연 DB 만 아프다
+                raise sqlite3.OperationalError("disk I/O error")
+            return real_row(self)
+
+        monkeypatch.setattr(Store, "handover_row", sick)
+    assert outcome(bed.run) == "rolled_back"
+    rollback_leaves_a_alone(srv, bed)
+    assert bed.last()["code"] == "runner_place_failed"
+
+
+@pytest.mark.parametrize("trigger", ["silent", "sum"])
+def test_review1_h2_a_rollback_before_place_keeps_a_retired_old_mains_data_folder(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+    trigger,
+):  # HO158 HO159
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    old = install_retired_main(bed, fake_services, 9413)
+    old_text = old.read_text()
+    bed.deps.port_free = lambda port: port != 9413
+    if trigger == "silent":
+        t0: dict[str, float] = {}
+
+        def down() -> None:
+            bed.client.down = True
+            t0["at"] = srv.clock.mono()
+
+        bed.hooks["step:copy"] = down
+        bed.stop_when = lambda: "at" in t0 and srv.clock.mono() - t0["at"] >= 400
+    else:
+        real = bed.client.inner.handover_sum
+        bed.client.handover_sum = lambda hid, path: {**real(hid, path), "sha256": "0" * 64}
+    assert bed.run() == "rolled_back"
+    hid = bed.hid_after
+    assert (bed.server_data / "handed-over.json").is_file()
+    assert old.read_text() == old_text
+    assert not bed.failed_dir(hid).exists()
+    assert not list(bed.server_data.glob(".handover-*"))
+    assert not (bed.server_data / "handover-in.json").exists()
+    assert bed.run_file() is None
+
+
+def test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back(srv, tmp_path):  # HO178
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_confirm
+    calls: list[int] = []
+
+    def confirm(body):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise ClientError(500 + len(calls), "the old coordinator is busy", {})
+        return real(body)
+
+    bed.client.handover_confirm = confirm
+    assert bed.run() == "committed"
+    assert len(calls) == 3
+    assert not bed.failed_dir(bed.hid_after).exists()
+    assert bed.infile()["retired_proof"]
+
+
+def test_review1_m4_a_crash_in_the_middle_of_setting_aside_resumes_the_whole_folder(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+    monkeypatch,
+):  # HO8 HO173
+    bed = Bed(tmp_path, srv)
+    install_retired_main(bed, fake_services, 9414)
+    bed.deps.port_free = lambda port: port != 9414
+    (bed.server_data / "ssh").mkdir()
+    (bed.server_data / "ssh" / "old.key").write_bytes(b"old-key-bytes")
+    real = os.replace
+    seen: list[int] = []
+
+    def replace(src, dst, *a, **k):
+        if ".before-" in f"{src} {dst}":
+            seen.append(1)
+            if len(seen) == 2:
+                raise Crash("in the middle of place 2")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(Crash):
+        bed.run()
+    monkeypatch.setattr(os, "replace", real)
+    assert bed.resume() == "committed"
+    before = bed.server_data.with_name(bed.server_data.name + f".before-{bed.hid_after}")
+    assert (before / "ssh" / "old.key").read_bytes() == b"old-key-bytes"
+    assert (before / "handed-over.json").is_file()
+    assert not (bed.server_data / "ssh" / "old.key").exists()
+    assert not (bed.server_data / "handed-over.json").exists()
+    assert (bed.server_data / "rcm.sqlite3").is_file()  # 받은 DB 가 놓였다
+    assert bed.infile()["retired_proof"]
+
+
+def test_review1_m5_two_includes_with_the_same_file_name_both_arrive(srv, tmp_path):  # HO119
+    conf = tmp_path / "a-conf"
+    conf.mkdir()
+    one, two = tmp_path / "p1" / "presets.toml", tmp_path / "p2" / "presets.toml"
+    for path, raw in ((one, b"# first\n"), (two, b"# second\n")):
+        path.parent.mkdir()
+        path.write_bytes(raw)
+        path.chmod(0o600)
+    (conf / "server.toml").write_text(f'include = ["{one}", "{two}"]\n\n[server]\nport = 8787\n')
+    srv.cfg.path = conf / "server.toml"
+    srv.cfg.includes = (one, two)
+    bed = Bed(tmp_path, srv)
+    assert bed.run() == "committed"
+    placed = tomllib.loads((bed.config_dir / "server.toml").read_text())["include"]
+    assert len(set(placed)) == 2
+    assert [Path(p).read_bytes() for p in placed] == [b"# first\n", b"# second\n"]
+
+
+def test_review1_l6_no_terminal_and_no_yes_ends_2_before_any_config_or_network_work(
+    monkeypatch, capsys
+):  # HO54
+    from remote_ci_monitor import cli
+    from remote_ci_monitor.config import ConfigError
+
+    touched: list[str] = []
+
+    def config(args):
+        touched.append("worker config")  # 찾기 · 이전 표식 증명이 여기서 일어난다
+        raise ConfigError("stop here")
+
+    monkeypatch.setattr(cli, "_worker_config", config)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    args = SimpleNamespace(
+        config=None, server=None, yes=False, cancel=False, old_main_gone=False, data=None
+    )
+    assert cli.cmd_become_coordinator(args) == 2
+    assert touched == []
+    assert "terminal" in capsys.readouterr().err
+
+
+def test_review1_l7_a_rollback_after_services_puts_the_retired_service_back(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+):  # HO50 HO159
+    bed = Bed(tmp_path, srv)
+    old = install_retired_main(bed, fake_services, 9415)
+    bed.deps.port_free = lambda port: port != 9415
+    label = core_setup.default_label("coordinator")
+    place = core_setup.install_path(
+        label, core_setup.manager_of(os.sys.platform), fake_services.home
+    )
+    assert place.is_file()
+    bed.health_answer = None
+    assert bed.run() == "rolled_back"
+    assert place.is_file() and str(old) in place.read_text()
+    assert (bed.server_data / "handed-over.json").is_file()
+    assert old.read_text().startswith("[server]")
+
+
+def test_review1_the_received_database_is_0600(srv, tmp_path):  # HO61
+    bed = Bed(tmp_path, srv)
+    assert bed.run() == "committed"
+    assert stat.S_IMODE((bed.server_data / "rcm.sqlite3").stat().st_mode) == 0o600
+
+
+def test_review1_a_link_in_the_data_folder_is_not_followed_when_placing(srv, tmp_path):  # HO58
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    bed.server_data.mkdir(parents=True)
+    (bed.server_data / "jobs").symlink_to(outside, target_is_directory=True)
+    assert outcome(bed.run) == "rolled_back"
+    assert list(outside.iterdir()) == []
+    rollback_leaves_a_alone(srv, bed)
+
+
+def test_review1_l8_a_crash_after_setting_aside_then_a_failed_link_restores_the_old_main(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+):  # HO8 HO173
+    bed = Bed(tmp_path, srv)
+    old = install_retired_main(bed, fake_services, 9416)
+    old_text = old.read_text()
+    bed.deps.port_free = lambda port: port != 9416
+    bed.crash_at = "place:2"
+    with pytest.raises(Crash):
+        bed.run()
+
+    def no_link(src, dst):
+        raise OSError(errno.EPERM, "hard links are not allowed here")
+
+    bed.deps.link = no_link
+    assert bed.resume() == "rolled_back"
+    hid = bed.hid_after
+    assert (bed.server_data / "handed-over.json").is_file()
+    assert old.read_text() == old_text
+    assert (bed.failed_dir(hid) / "rcm.sqlite3").is_file()
+    assert not bed.server_data.with_name(bed.server_data.name + f".before-{hid}").exists()
+    assert not (bed.server_data / "handover-in.json").exists()
+    rollback_leaves_a_alone(srv, bed)
+
+
+def test_review1_l8_a_crash_before_setting_aside_then_a_failed_move_leaves_the_old_main_whole(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+    monkeypatch,
+):  # HO8 HO173
+    bed = Bed(tmp_path, srv)
+    old = install_retired_main(bed, fake_services, 9417)
+    old_text = old.read_text()
+    bed.deps.port_free = lambda port: port != 9417
+    bed.crash_at = "place:1"
+    with pytest.raises(Crash):
+        bed.run()
+    real = become._move
+
+    def move(src, dst):
+        if "handover-replaced-" in str(dst):
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(become, "_move", move)
+    assert outcome(bed.resume) == "rolled_back"
+    hid = bed.hid_after
+    assert (bed.server_data / "handed-over.json").is_file()
+    assert old.read_text() == old_text
+    assert not bed.failed_dir(hid).exists()
+    assert not list(bed.server_data.glob(".handover-*"))
+    assert not (bed.server_data / "handover-in.json").exists()
+    rollback_leaves_a_alone(srv, bed)
