@@ -1107,7 +1107,16 @@ def ssh_link_target(
 
 UPGRADE_NAME = "upgrade.json"
 #: 일지의 stage — 이 순서로 간다
-STAGES = ("token", "binaries", "paused", "waiting", "stopping", "switched", "started")
+STAGES = (
+    "token",
+    "binaries",
+    "paused",
+    "waiting",
+    "stopping",
+    "switched",
+    "started",
+    "rolling-back",  # 새 판이 못 떠 옛 판으로 돌아가는 중 — 다시 실행이 새 판을 또 띄우지 않는다
+)
 #: 서비스가 멈췄거나 새 빌드가 DB 를 바꿨을 수 있는 stage — 다시 실행해도 묻지 않고 거기서 잇는다
 LATE_STAGES = ("stopping", "switched", "started")
 UPGRADE_TOKEN_PREFIX = "rcm-install-upgrade-"
