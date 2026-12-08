@@ -26037,8 +26037,11 @@ MUTANTS = (
         # 앞단이 파일의 사슬을 읽지 않는다 — exec 마다 0 에서 시작해 서로 가리키는 서버를 영영 돈다
         name="m9-front-end-chain-not-read",
         path="src/remote_ci_monitor/worker_launch.py",
-        old="                or (not skipped and move_chain_full(moved_path, clock()))\n",
-        new="",
+        old=(
+            "            if hops >= MOVE_CHAIN_MAX or"
+            " (not skipped and move_chain_full(moved_path, clock())):\n"
+        ),
+        new="            if hops >= MOVE_CHAIN_MAX:\n",
         tests=(
             "tests/test_worker_waits_handover.py::"
             "test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts",
@@ -26082,7 +26085,10 @@ MUTANTS = (
         # 바이너리가 사슬을 잊지 않는다 — 하루 전에 세 번 옮겼어도 영영 따르지 않는다
         name="rs-m9-chain-never-forgotten",
         path="rust/rcmw/src/worker.rs",
-        old="    if now - at > MOVE_CHAIN_RESET_SECONDS {\n",
+        old=(
+            "    if (now - at).abs() > MOVE_CHAIN_RESET_SECONDS {"
+            " // mutcheck: rs-moved-chain-future-stamp\n"
+        ),
         new="    if false {\n",
         tests=(
             "worker::tests::m9_the_chain_is_counted_in_the_file_and_forgotten_after_the_reset_window",
@@ -29501,11 +29507,14 @@ MUTANTS = (
         # 끝내는 중의 종료 코드를 2 로 둔다
         name="rs-finishing-exits-nonzero",
         path="rust/rcmw/src/worker.rs",
-        old=("        self.stopping.set();\n        if self.h.once && self.drain.draining() {\n"),
+        old=(
+            "        helper::stop_all();"
+            " // 도는 도우미를 거둔다 — SIGTERM, 5초 뒤 SIGKILL(§4.6). 끝난 뒤 남는 도우미가 없다\n"
+            "        if self.h.once && self.drain.draining() {\n"
+        ),
         new=(
-            "        self.stopping.set();\n        if self.finishing() {\n "
-            "           self.exit_code.store(2, Ordering::SeqCst);\n      "
-            "  }\n        if self.h.once && self.drain.draining() {\n"
+            "        if self.finishing() {\n            self.exit_code.store(2, Ordering::SeqCst);\n        }\n"  # noqa: E501
+            "        if self.h.once && self.drain.draining() {\n"
         ),
         tests=(
             "tests/test_e2e_pair_rust_m13.py::test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
@@ -29932,6 +29941,240 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 짝지은 auto 를 Rust 관문이 거절한다
+        name="m13-paired-auto-refused",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    if cfg.wants_discovery and not cfg.pair_secret:  # mutcheck: m13-paired-auto-refused\n",  # noqa: E501
+        new="    if cfg.wants_discovery:\n",
+        tests=(
+            "tests/test_launch_paired_auto_m13.py::test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
+        ),
+    ),
+    Mutant(
+        # 짝지은 auto 의 앞단이 서버를 찾지 않고 넘긴다
+        name="m13-rust-auto-skips-find",
+        path="src/remote_ci_monitor/cli.py",
+        old="                    worker.find_paired_server()  # mutcheck: m13-rust-auto-skips-find\n",  # noqa: E501
+        new="                    pass\n",
+        tests=(
+            "tests/test_launch_paired_auto_m13.py::test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
+        ),
+    ),
+    Mutant(
+        # 도우미가 토큰 sha256 을 견주지 않고 일한다
+        name="m13-helper-other-token",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="    # mutcheck: m13-helper-other-token\n    same = sha256_text(_comparable_token(cfg)) == wanted\n",  # noqa: E501
+        new="    same = True\n",
+        tests=(
+            "tests/test_worker_helper_m13.py::test_rp199_a_helper_whose_token_differs_does_nothing",
+        ),
+    ),
+    Mutant(
+        # 도우미가 부모를 보지 않는다
+        name="m13-helper-ignores-its-parent",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="        # mutcheck: m13-helper-ignores-its-parent\n        gone = self.getppid() != self.start_ppid or self.stdin_closed()\n",  # noqa: E501
+        new="        gone = False\n",
+        tests=(
+            "tests/test_worker_helper_m13.py::test_rp111_the_parent_watch_ends_the_process_when_stdin_closes_or_the_parent_changes",
+        ),
+    ),
+    Mutant(
+        # 시계가 거꾸로 간 server-moved.json 이 사슬을 붙잡는다
+        name="m13-moved-chain-future-stamp",
+        path="src/remote_ci_monitor/client.py",
+        old="    # mutcheck: m13-moved-chain-future-stamp\n    stale = at is None or abs(now - at) > MOVE_CHAIN_RESET_SECONDS\n",  # noqa: E501
+        new="    stale = at is None or now - at > MOVE_CHAIN_RESET_SECONDS\n",
+        tests=(
+            "tests/test_worker_owner_m13.py::test_pr3_low1_a_stamp_from_the_future_does_not_keep_the_chain_alive_forever",
+        ),
+    ),
+    Mutant(
+        # 앞단이 사슬 한도에서 기다리지 않고 종료 2 로 끝난다
+        name="m13-front-exits-at-the-chain-limit",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old='                _launch_sleep(HANDOVER_WAIT_SECONDS)\n                continue\n            err(f"server moved: {cfg.server} → {m.to}")\n',  # noqa: E501
+        new='                return 2\n            err(f"server moved: {cfg.server} → {m.to}")\n',
+        tests=(
+            "tests/test_worker_waits_handover.py::test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever",
+            "tests/test_worker_waits_handover.py::test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts",
+        ),
+    ),
+    Mutant(
+        # Python 이 고정 주소 워커의 주인을 옮긴 주소로 셈한다
+        name="m13-owner-from-the-moved-address",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='        # mutcheck: m13-owner-from-the-moved-address\n        server = "auto" if getattr(config, "discovered_server", False) else _configured(config)\n',  # noqa: E501
+        new='        server = "auto" if getattr(config, "discovered_server", False) else config.server\n',  # noqa: E501
+        tests=(
+            "tests/test_worker_owner_m13.py::test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
+        ),
+    ),
+    Mutant(
+        # Python 이 옮긴 주소로 셈한 폴더를 남의 것으로 본다
+        name="m13-owner-only-the-config-text",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="    # mutcheck: m13-owner-only-the-config-text\n    return [] if other == primary else [other]\n",  # noqa: E501
+        new="    return []\n",
+        tests=(
+            "tests/test_worker_owner_m13.py::test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
+        ),
+    ),
+    Mutant(
+        # 다섯 번 실패해도 다시 찾지 않는다
+        name="rs-discover-never",
+        path="rust/rcmw/src/worker.rs",
+        old="        if streak < next { // mutcheck: rs-discover-never\n",
+        new="        if true {\n",
+        tests=("worker::tests::rp94_five",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 연결 실패마다 다시 찾는다
+        name="rs-discover-at-every-failure",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.discover_next.store((streak / DISCOVER_AFTER + 1) * DISCOVER_AFTER, Ordering::SeqCst); // mutcheck: rs-discover-at-every-failure\n",  # noqa: E501
+        new="        self.discover_next.store(streak + 1, Ordering::SeqCst);\n",
+        tests=("worker::tests::rp94_b",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 찾은 주소를 hello 없이 쓴다
+        name="rs-discover-moves-without-proof",
+        path="rust/rcmw/src/worker.rs",
+        old=".filter(|u| gate.hello_at(u).verdict == HelloVerdict::Ok).collect(); // mutcheck: rs-discover-moves-without-proof\n",  # noqa: E501
+        new=".filter(|_| true).collect();\n",
+        tests=("worker::tests::rp96_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 증명하는 서버가 둘이면 앞의 것으로 옮긴다
+        name="rs-discover-picks-the-first-of-two",
+        path="rust/rcmw/src/worker.rs",
+        old="            1 => { // mutcheck: rs-discover-picks-the-first-of-two\n",
+        new="            1.. => {\n",
+        tests=("worker::tests::rp97_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 후보 여덟의 상한을 뺀다
+        name="rs-discover-hellos-everyone",
+        path="rust/rcmw/src/worker.rs",
+        old="        candidates.truncate(gate::DISCOVERY_MAX); // mutcheck: rs-discovery-candidates-unbounded\n",  # noqa: E501
+        new="",
+        tests=("worker::tests::rp98_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 루프백 고정 주소에서도 찾는다
+        name="rs-loopback-discovers",
+        path="rust/rcmw/src/client.rs",
+        old='    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) // mutcheck: rs-loopback-fixed-address-discovers\n',  # noqa: E501
+        new="    host.is_empty() && false\n",
+        tests=("worker::tests::rp99_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도는 중의 to_url 을 hello 없이 쓴다
+        name="rs-inprocess-handed-over-without-proof",
+        path="rust/rcmw/src/worker.rs",
+        old="        if self.pair.as_ref().is_some_and(|p| !p.proves_move(to)) { // mutcheck: rs-inprocess-handed-over-without-proof\n",  # noqa: E501
+        new="        if false {\n",
+        tests=("worker::tests::rp104_d",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 증명하지 못한 to_url 을 다시 보지 않는다
+        name="rs-handed-over-tried-once",
+        path="rust/rcmw/src/gate.rs",
+        old="pub const UNPROVED_MOVE_RECHECK_SECONDS: f64 = 5.0; // mutcheck: rs-handed-over-tried-once\n",  # noqa: E501
+        new="pub const UNPROVED_MOVE_RECHECK_SECONDS: f64 = 1.0e12;\n",
+        tests=("worker::tests::rp105_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 짝지은 워커도 옮길 때 exec 한다
+        name="rs-paired-handed-over-execs",
+        path="rust/rcmw/src/worker.rs",
+        old="        if self.pair.is_none() { // mutcheck: rs-paired-handed-over-execs\n",
+        new="        if true {\n",
+        tests=("worker::tests::rp100_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # from 에 설정 값이 아니라 지금 붙은 주소를 쓴다
+        name="rs-moved-file-from-current",
+        path="rust/rcmw/src/worker.rs",
+        old='        ("from".into(), Value::Str(configured_server(h))), // mutcheck: rs-moved-file-from-current\n',  # noqa: E501
+        new='        ("from".into(), Value::Str(h.server.clone())),\n',
+        tests=("worker::tests::rp102_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 설정의 글을 넘기기 문서가 아니라 server 에서 가져온다
+        name="rs-configured-text-from-server",
+        path="rust/rcmw/src/worker.rs",
+        old="    if h.configured_server.trim().is_empty() { h.server.clone() } else { h.configured_server.clone() } // mutcheck: rs-configured-text-from-server\n",  # noqa: E501
+        new="    h.server.clone()\n",
+        tests=("worker::tests::rp102_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 고정 주소도 찾지 못함을 상태 파일에 쓴다
+        name="rs-fixed-address-discovery-writes-state",
+        path="rust/rcmw/src/gate.rs",
+        old="        if auto { // mutcheck: rs-fixed-address-discovery-writes-state\n",
+        new="        if true {\n",
+        tests=("worker::tests::rp97_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미의 시한을 뺀다
+        name="rs-helper-no-deadline",
+        path="rust/rcmw/src/helper.rs",
+        old="        let over = began.elapsed() >= deadline; // mutcheck: rs-helper-no-deadline\n",
+        new="        let over = false;\n",
+        tests=("helper::tests::rp109_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미 출력의 꼴을 보지 않는다
+        name="rs-helper-junk-trusted",
+        path="rust/rcmw/src/helper.rs",
+        old="        match json::parse(text).filter(Value::is_object) { // mutcheck: rs-helper-junk-trusted\n",  # noqa: E501
+        new="        match json::parse(text).or(Some(Value::Null)) {\n",
+        tests=("helper::tests::rp110_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 멈출 때 도우미를 거두지 않는다
+        name="rs-helper-left-at-stop",
+        path="rust/rcmw/src/helper.rs",
+        old="        signal_group(*g, libc::SIGTERM); // mutcheck: rs-helper-left-at-stop\n",
+        new="        let _ = g;\n",
+        tests=("helper::tests::rp112_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # Rust 가 옮긴 주소로 셈한 폴더를 남의 것으로 본다
+        name="rs-owner-only-the-config-text",
+        path="rust/rcmw/src/session.rs",
+        old="    let alts = if other.same(&primary) { Vec::new() } else { vec![other] }; // mutcheck: rs-owner-only-the-config-text\n",  # noqa: E501
+        new="    let alts = Vec::new();\n",
+        tests=("session::tests::rp196_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # Rust 도 시계가 거꾸로 간 파일의 사슬을 붙잡는다
+        name="rs-moved-chain-future-stamp",
+        path="rust/rcmw/src/worker.rs",
+        old="    if (now - at).abs() > MOVE_CHAIN_RESET_SECONDS { // mutcheck: rs-moved-chain-future-stamp\n",  # noqa: E501
+        new="    if now - at > MOVE_CHAIN_RESET_SECONDS {\n",
+        tests=("worker::tests::pr3_low1_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 옮김 알림의 주소를 hello 없이 믿는다 — 위장 서버의 한 줄로 레인이 멈추고 파일이 쓰인다
         name="rs-handed-over-without-proof",
         path="rust/rcmw/src/worker.rs",
@@ -29975,7 +30218,7 @@ MUTANTS = (
         path="rust/rcmw/src/gate.rs",
         old=(
             "            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown &&"
-            " now - when < WARN_REPEAT_SECONDS) {"
+            " now - when < UNPROVED_MOVE_RECHECK_SECONDS) {"
             " // mutcheck: rs-unproved-move-rechecked-every-time\n"
         ),
         new="            if false {\n",
