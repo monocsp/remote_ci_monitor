@@ -208,6 +208,12 @@ from remote_ci_monitor.gitops import (
     resolve_ref,
     tags_matching,
 )
+from remote_ci_monitor.handover import (
+    HandoverHandlerMixin,
+    HandoverMixin,
+    pre_serve,
+    startup_check,
+)
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.janitor import Janitor, reconcile_shelf_on_start
 from remote_ci_monitor.materialize import blob_path, stale_blob_keys
@@ -225,12 +231,14 @@ from remote_ci_monitor.pairing import (
     KNOCK_RATE_MESSAGE,
     KNOCK_RETRY_AFTER_SECONDS,
     NONCE_HEADER,
+    PAIR_KEY_FILE,
     REJECT_MAC_KEY,
     ChallengeLedger,
     PairingMixin,
     PairRefusal,
     PairWindows,
     load_or_create_pair_key,
+    read_pair_key,
     reject_target,
 )
 from remote_ci_monitor.release_driver import (
@@ -647,7 +655,13 @@ def shown_pool(job: Job) -> str:
 
 
 class App(
-    RemoteWorkersMixin, CapabilitiesMixin, TrialsMixin, ShelfAppMixin, PairingMixin, DevicesMixin
+    RemoteWorkersMixin,
+    CapabilitiesMixin,
+    TrialsMixin,
+    ShelfAppMixin,
+    PairingMixin,
+    DevicesMixin,
+    HandoverMixin,
 ):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
 
@@ -804,6 +818,7 @@ class App(
         self._capabilities_init()
         self._trials_init()
         self._shelf_init()  # 보관함(M5p) — 전용 전송 슬롯 · zip hold · manifest 캐시
+        self._handover_init()  # 메인 교체(M9) — 잠금 · 시험 이음매
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
@@ -816,6 +831,11 @@ class App(
             step("client wheel", f"{wheel_filename(self.version)} · {size}")
         else:
             step("client wheel", "unavailable")
+        # 메인 교체(M9 §4.6) — 봉인 ②~④ 사이에 꺼졌으면 취소하고, `live: true` 가 디스크에 있으면
+        # live 의 ② 부터 끝낸다(S-3 · S-4). 둘 다 레인 · 응답기가 뜨기 전이다
+        self.handover_recover()
+        if self.handover_startup.finish_live:
+            self.handover_go_live(via="resume")
         lost, cancelled = self.store.recover_on_start(self.now_fn())
         # 원격 잡 로그의 커밋된 길이와 파일을 맞춘다(M5t-b §4.5 · 결정 338) — 레인 · 워커 전
         self.check_logs_on_start()
@@ -941,7 +961,11 @@ class App(
         for warning in tool_warnings(self.config):  # 아무 데도 안 나올 `[[tools]]` 안내(TD9)
             self.log(warning)
         self.responder = None
-        if advertise_enabled(self.config.server):
+        if self.handover_pending():
+            # 대기 B 는 광고하지 않는다(M9 §4.6 · F65) — live 가 되면 `handover_go_live` 가 켠다
+            step("discovery", "off (pending handover)")
+            self.start_handover_watch()
+        elif advertise_enabled(self.config.server):
             name = self.config.server.advertise_name or host
             self.responder = self._make_responder(name, host)
             self.responder.start()
@@ -1015,6 +1039,11 @@ class App(
                 self.tick_schedule()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"schedule: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 교체의 제안 · 리스 만료 · 드레인 → 봉인 · 살아난 B 를 봄(M9 §4.3 · §4.6)
+                self.tick_handover()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"handover: {type(e).__name__}: {_safe(str(e))}")
             try:
                 # 진짜 잡이 오면 시운전이 비킨다(M7 PR3) — 5초마다 본다. 셈은 30초 고리의 일이다
                 self.tick_trials()
@@ -4353,6 +4382,7 @@ class App(
             local_machine=self.local_machine(),  # M5t-a — 로컬 레인 잡의 `ran_on`
             # M5t-b §4.8 — 못 읽었으면 None(모름, `/api/health` 와 같다)
             irreversible_holds=None if snap.open_holds is None else tuple(snap.open_holds),
+            handover=self._status_handover(),  # M9 §4.3 13 — 없으면 None
         )
         tails: dict[int, list[str]] = {}
         if queue and token is not None:
@@ -6670,6 +6700,9 @@ class App(
             # 열린 그룹 홀드(M5t-b §4.8, 정보 — 503 조건은 아니다: 홀드는 서버가 아프다는 뜻이
             # 아니다). 못 읽으면 null
             "irreversible_holds": holds,
+            # 교체 상태(M9 §4.3 13, 정보 — 503 조건은 아니다). 같은 신원의 새 메인이 이 키로 아직
+            # 내려가지 않았거나 막 내려가는 옛 메인(`sealed` · `retired`)을 알아본다
+            "handover": self._health_handover(),
         }
         if not ok:
             if not db_ok:
@@ -6791,7 +6824,7 @@ class _BodyReader:
         return getattr(self.raw, name)
 
 
-class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
+class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
     server_version = f"rcm/{__version__}"
     sys_version = ""
     protocol_version = "HTTP/1.1"
@@ -7124,6 +7157,13 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
         if method == "HEAD":
             method = "GET"
 
+        # 메인 교체의 관문(M9 §4.3 7) — 표 하나가 모든 상태의 답을 정한다. 교체가 없으면 DB 한 줄만
+        # 읽고 지나간다. 인증보다 앞이라 막힌 서버는 라우트 존재 여부를 알리지 않는다
+        # mutcheck: m9-handover-gate-skipped
+        early = self.app.handover_gate(method, path, self.headers.get("Authorization"))
+        if early is not None:
+            self._send_json(early[0], early[1])
+            return
         if is_shelf_path(path):
             # 보관함(M5p) — Host 허용 목록 · 읽기 규칙 · 경로는 `ShelfHandlerMixin` 이 본다. 파일
             # 경로는 퍼센트 디코딩 **전** 문자열(`parts.path`)을 넘긴다 — 한 번만 푼다
@@ -7241,8 +7281,14 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
                 )
             wb.send_binary(self, served, self.app.version)
             return
+        if path.startswith("/worker/handover/"):
+            self._handover_worker_route(method, path, query)  # M9 §4.3 — 대상 워커의 아홉 길
+            return
         if path.startswith("/worker/"):
             self._worker_route(method, path)
+            return
+        if path == "/api/handover" or path.startswith("/api/handover/"):
+            self._handover_api_route(method, path, query)  # M9 §4.3 — 관리자 길
             return
         if path == "/api/machines":
             self._only(method, "GET")
@@ -7749,6 +7795,8 @@ class Handler(ShelfHandlerMixin, BaseHTTPRequestHandler):
             else:
                 answer = self.app.worker_heartbeat(t, body)
                 self.app.note_heard_addr(t.name, str(self.client_address[0]))  # M12
+                # 교체가 있을 때만 키 `handover` 를 더한다(M9 §4.3 3, F82) — 없으면 응답은 그대로다
+                self.app.handover_heartbeat(t, body, answer, str(self.client_address[0]))
                 self._send_json(200, answer)
             return
         m = _WORKER_JOB_RE.match(path)
@@ -8065,9 +8113,43 @@ def make_server(app: App, *, bind: str | None = None, port: int | None = None) -
     return RcmHTTPServer(address, app)
 
 
-def serve(config: ServerConfig, *, debug: bool = False) -> int:
-    """`rcm serve` 본체. SIGINT/SIGTERM 으로 멈춘다."""
+def _stop_on_signals(stop: threading.Event, log: Callable[[str], None]) -> None:
+    """SIGINT · SIGTERM 으로 `stop` 을 세운다 — 주 스레드가 아니면(시험) 건드리지 않는다."""
+
+    def _handler(signum: int, _frame: Any) -> None:
+        log(f"signal {signum}: shutting down")
+        stop.set()
+
+    try:
+        signal.signal(signal.SIGINT, _handler)
+        signal.signal(signal.SIGTERM, _handler)
+    except ValueError:  # 주 스레드가 아니다
+        pass
+
+
+def serve(
+    config: ServerConfig,
+    *,
+    debug: bool = False,
+    ready: Callable[[int], None] | None = None,
+    stop: threading.Event | None = None,
+) -> int:
+    """`rcm serve` 본체. SIGINT/SIGTERM 으로 멈춘다.
+
+    시험 이음매: `ready(port)` 는 포트를 잡고 뜬 뒤에 불리고, `stop` 이 서면 서버가 멈춘다."""
     data_dir = config.data_dir
+    # ⓪ `handed-over.json`(M9 §4.6) — 포트를 잡기 전에 본다. 은퇴한 옛 메인은 은퇴 모드로 가고,
+    # 낡은 표식은 치우고 메인으로 뜬다
+    pre = pre_serve(config, lambda: read_pair_key(data_dir / PAIR_KEY_FILE), log_line)
+    if pre.exit is not None:
+        return pre.exit
+    if pre.retired is not None:
+        from remote_ci_monitor.retired import serve_retired
+
+        stopper = stop if stop is not None else threading.Event()
+        if stop is None:
+            _stop_on_signals(stopper, log_line)
+        return serve_retired(config, pre.retired, ready=ready, stop=stopper)
     # 순서가 곧 안전장치다: 포트 → DB → 앱. 포트를 못 잡으면(도는 서비스 곁에서 다른 빌드로
     # `rcm serve --config <같은 설정>`) DB 를 열지도 않는다 — 열면 마이그레이션이 먼저 일어나고
     # 옛 서비스는 다음 재시작에서 못 뜬다(2026-09-10 사고 · M5l L5 · 리뷰 pr-94 B-1).
@@ -8082,6 +8164,14 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
         store = Store(data_dir / "rcm.sqlite3")
     except BaseException:
         httpd.server_close()
+        raise
+    try:
+        # ③ `handover-in.json` 판정 S-1~S-5(M9 §4.6) — `pair.key` 와 같은 신원 검사보다 앞이다
+        # (HO171). S-5 는 `StoreError` 라 `cannot start server: …` 종료 2 가 된다
+        handover_startup = startup_check(store, config, log_line)
+    except BaseException:
+        httpd.server_close()
+        store.close()
         raise
     try:
         # 서버 신원 키(M5t-c §4.2) — 없고 살아 있는 짝 토큰이 있으면 여기서 기동을 거절한다
@@ -8100,11 +8190,20 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
     progress.step("database", f"schema v{DB_VERSION}", seconds=opened_at - bound_at)
     try:
         app = App(config, store, debug=debug, pair_key=pair_key)
+        app.handover_startup = handover_startup
         httpd.attach(app)
     except BaseException:
         httpd.server_close()
         store.close()
         raise
+    # 은퇴가 끝나면(M9 §4.6 ⑥) 서버 루프를 멈추고 같은 프로세스가 은퇴 모드로 넘어간다
+    handed: dict[str, Any] = {}
+
+    def _retired(kind: str, code: int | None) -> None:
+        handed["kind"], handed["code"] = kind, code
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    app.handover_on_retired = _retired
     progress.step("presets", _presets_detail(config))
     app.start(progress=progress)
     host, port = httpd.server_address[0], httpd.server_address[1]
@@ -8151,10 +8250,19 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
             # 내보내면 `serve_forever` 가 끝난다. 이 신호의 reload 는 하지 못한 채 로그만 남긴다
             app.log(f"reload not started: {_safe(_error_text(e))}")
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
-    if hasattr(signal, "SIGHUP"):  # 윈도에는 없다
-        signal.signal(signal.SIGHUP, _reload)
+    try:
+        signal.signal(signal.SIGINT, _stop)
+        signal.signal(signal.SIGTERM, _stop)
+        if hasattr(signal, "SIGHUP"):  # 윈도에는 없다
+            signal.signal(signal.SIGHUP, _reload)
+    except ValueError:  # 주 스레드가 아니다(시험이 스레드에서 `serve` 를 부른다)
+        pass
+    if stop is not None:
+        threading.Thread(
+            target=lambda: (stop.wait(), httpd.shutdown()), name="rcm-serve-stop", daemon=True
+        ).start()
+    if ready is not None:
+        ready(int(port))
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
@@ -8162,4 +8270,17 @@ def serve(config: ServerConfig, *, debug: bool = False) -> int:
         app.shutdown()
         store.close()
         app.log("stopped")
+    kind = handed.get("kind")
+    if kind == "exit":  # ⑥ 이 실패했다 — 1 로 끝나 서비스 관리자가 다시 띄운다(HO146)
+        return int(handed.get("code") or 1)
+    if kind == "retired":  # ⑥ 이 끝났다 — App 을 닫았다. 같은 프로세스가 은퇴 모드로 간다(⑧)
+        from remote_ci_monitor.handover import read_marker
+        from remote_ci_monitor.retired import serve_retired
+
+        marker = read_marker(data_dir)
+        if marker is not None:
+            stopper = stop if stop is not None else threading.Event()
+            if stop is None:
+                _stop_on_signals(stopper, log_line)
+            return serve_retired(config, marker, ready=ready, stop=stopper)
     return 0
