@@ -1662,8 +1662,8 @@ coordinator has the `preset` and `created_at` it last saw; otherwise it exits 3 
 `job N on <url> is not the job this command was waiting for`, and with no job seen yet it does not
 move.
 
-The Rust worker (`implementation = "rust"`) cannot pair, so it takes the announcement as an
-unpaired worker does: it writes the file, drains, and starts again through `rcm worker`, which
+The Rust worker (`implementation = "rust"`) does not yet check an announcement against the pairing
+key, so it takes the announcement as an unpaired worker does: it writes the file, drains, and starts again through `rcm worker`, which
 reads the file and hands `rcmw` the new address; the front end that downloads `rcmw` from the
 coordinator waits and follows in the same way when that route answers 503. A move to the server
 the worker is already on is waited on, not followed, and a restart that follows another move
@@ -1708,12 +1708,16 @@ must exist, be executable, be built for this machine and print the same version 
 the Python worker. `rcm worker --check` runs the same check and shows it as a `rust binary` row
 (`FAIL` with that line, so `--check` exits 1), and its `worker impl` row names the implementation
 and the binary (path, version, target, sha256) or says how to fix the binary; `rcm doctor --role
-worker` shows the same row. The worker configuration, token included, reaches
+worker` shows the same row. The worker configuration, token and `pair_secret` included, reaches
 `rcmw` over an unnamed file rather than the command line; a token given in `RCM_WORKER_TOKEN`
-stays in the worker's environment, as it does for the Python worker. The Rust worker does not
+stays in the worker's environment, as it does for the Python worker. A **paired** worker (its
+`worker.toml` holds `pair_secret`) can run on Rust: `rcmw` says hello to the coordinator and sends
+its pairing proof before any token, and a server that cannot prove it is the coordinator never
+sees the token, the same as for the Python worker (see
+[A paired worker on Rust](operating.md#a-paired-worker-on-rust)). The Rust worker does not
 do everything yet, so `rcm worker` refuses, before it
-looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
-`pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
+looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`
+and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
 yet — use implementation = "python"` and exit 2. It does not follow redirects either: a 3xx
 answer is retried like a 5xx and logged once a minute (`server answered 301 — rcmw does not
 follow redirects; set server to the final URL`). If one of

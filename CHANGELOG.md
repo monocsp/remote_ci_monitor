@@ -8,6 +8,15 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A paired worker can run on the Rust worker.** A `worker.toml` with `pair_secret` and
+  `implementation = "rust"` now starts: `rcm worker` says hello to the coordinator before it
+  downloads `rcmw`, `rcmw` sends its pairing proof with every registration, and a server that cannot
+  prove it is the coordinator never sees the token. Refusals are judged as for the Python worker (a
+  proved 401 finishes the running jobs and exits 0; an unproved one backs off 5 to 60 seconds), the
+  state file `rcm worker --check` reads is kept, and a failed download that may pass (unreachable,
+  not verified, 401, 5xx, cut off) is retried instead of exiting 2. `rcm worker --check` shows
+  `rust binary` as `FAIL — skipped: server not verified` until the hello passes. `server = "auto"`
+  and `https://` are still refused for the Rust worker.
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have
