@@ -24697,6 +24697,8 @@ MUTANTS = (
         new="        pass\n",
         tests=(
             "tests/test_leave_notifier_m10.py::test_lv33_a_left_marker_with_a_system_service_exits_zero_and_asks_nobody",
+            "tests/test_e2e_leave_m10.py::test_lv156_a_worker_killed_while_cleaning_finishes_on_restart_without_any_http[marker]",
+            "tests/test_e2e_leave_m10.py::test_lv161_a_sigterm_while_the_delayed_delete_waits_stops_at_once_and_the_restart_finishes",
         ),
     ),
     Mutant(
@@ -24710,6 +24712,8 @@ MUTANTS = (
         new="        return None\n",
         tests=(
             "tests/test_leave_notifier_m10.py::test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_settings_from_inside",
+            "tests/test_e2e_leave_m10.py::test_lv18_lv19_lv20_lv32_lv36_a_real_leave_cancels_the_shown_jobs_and_the_worker_cleans_up",
+            "tests/test_e2e_leave_m10.py::test_lv139_a_revoked_workers_job_keeps_its_workspace_until_it_ends_then_the_worker_cleans_up",
         ),
     ),
     Mutant(
@@ -24885,6 +24889,8 @@ MUTANTS = (
         new="    plan = _service_plan(config)\n    if inside:\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv152_a_config_replaced_between_the_take_and_the_finish_stays",
+            "tests/test_e2e_leave_m10.py::test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[outside]",
+            "tests/test_e2e_leave_m10.py::test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[inside]",
         ),
     ),
     Mutant(
@@ -27194,6 +27200,389 @@ MUTANTS = (
         new="                pass\n",
         tests=(
             "tests/test_leave_moved_m10.py::test_lv142_the_notifier_goes_on_at_the_new_server_in_its_next_turn",
+        ),
+    ),
+    Mutant(
+        # 알리미가 된 워커가 자기 세션을 치우기에 알려 주지 않아 자기 잠금에 막힌다(LV35)
+        name="leave-notifier-forgets-own-session",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old=(
+            "            # mutcheck: leave-notifier-forgets-own-session\n        "
+            "    own_session=self.own_session,\n"
+        ),
+        new="            own_session=None,\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv35_the_notifier_a_worker_becomes_cleans_with_the_workers_own_session",
+            "tests/test_e2e_leave_m10.py::test_lv35_after_the_leaving_marker_the_worker_sends_only_the_two_leave_requests",
+        ),
+    ),
+    Mutant(
+        # 늦춘 지우기가 조각 폴더가 아닌 폴더도 지운다(LV157)
+        name="leave-sweep-removes-any-folder",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "        # mutcheck: leave-sweep-removes-any-folder\n        if not "
+            "ASIDE_RE.match(name):\n            continue\n"
+        ),
+        new="        if name.endswith('.toml'):\n            continue\n",
+        tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
+    ),
+    Mutant(
+        # 이름들을 옆 폴더로 옮기지 않고 제자리에서 지운다(LV149 · LV150)
+        name="leave-deletes-the-fixed-names",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="        moved = False\n        for _ in range(3):\n",
+        new="        moved = False\n        for _ in range(0):\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
+        ),
+    ),
+    Mutant(
+        # `worker.toml` 을 옮겨 보지 않고 바로 지운다(LV155)
+        name="leave-config-unlinked-without-a-look",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old='    HOOKS.at("before-config-aside")\n    try:\n        os.rename(config, aside)\n',
+        new=(
+            '    HOOKS.at("before-config-aside")\n    with '
+            "contextlib.suppress(FileNotFoundError):\n        os.unlink(config)\n"
+            "    return\n    try:\n        os.rename(config, aside)\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv155_a_config_replaced_just_before_it_is_unlinked_is_put_back",
+        ),
+    ),
+    Mutant(
+        # 마무리를 지우기 앞에 한다(LV156 · LV161)
+        name="leave-config-before-the-data",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old='    HOOKS.at("taken")\n',
+        new=(
+            '    HOOKS.at("taken")\n    with config_lock.hold(config, say=log, '
+            "stop=stop):\n        _finish(\n            config, data, "
+            "token_sha256, inside=inside, platform=platform, stop=stop, log=log\n"
+            "        )\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv97_twelve_names_are_taken_and_user_files_stay",
+        ),
+    ),
+    Mutant(
+        # `.rcm-left-` 로 시작하는 모든 폴더를 조각으로 센다(LV157)
+        name="leave-leftovers-loose-name",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old='ASIDE_RE = re.compile(r"^\\.rcm-left-[0-9a-f]{32}$")\n',
+        new='ASIDE_RE = re.compile(r"^\\.rcm-left-")\n',
+        tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
+    ),
+    Mutant(
+        # 이름이 맞는 링크를 따라가 조각으로 센다(LV157)
+        name="leave-leftovers-follow-links",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "            st = os.lstat(path)\n        except OSError:\n          "
+            "  continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
+            "os.getuid():\n"
+        ),
+        new=(
+            "            st = os.stat(path)\n        except OSError:\n           "
+            " continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
+            "os.getuid():\n"
+        ),
+        tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
+    ),
+    Mutant(
+        # 조각 폴더가 없어진 것을 새로 만들어 잇지 않고 오류로 올린다(LV158)
+        name="leave-missing-aside-fails",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "                if not os.path.lexists(src):\n                    "
+            "moved = True  # 다른 쪽이 가져갔다\n                    break\n     "
+            "           aside = None  # 조각 폴더가 없어졌다 — 새 이름으로 다시 "
+            "만들고 이어 간다\n"
+        ),
+        new="                raise\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv158_a_piece_folder_that_vanishes_while_moving_is_no_error",
+        ),
+    ),
+    Mutant(
+        # 모드 때문에 못 지운 폴더를 그대로 둔다(LV160)
+        name="leave-read-only-folders-kept",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid():\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
+        ),
+    ),
+    Mutant(
+        # 못 지운 것이 하나라도 있으면 마무리하지 않는다(LV160)
+        name="leave-undeletable-blocks-the-finish",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            '    if not done:\n        return CleanResult("stopped", left=left, '
+            "kept=[str(config), str(data)])\n    try:\n"
+        ),
+        new=(
+            '    if not done or left:\n        return CleanResult("stopped", '
+            "left=left, kept=[str(config), str(data)])\n    try:\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece",
+        ),
+    ),
+    Mutant(
+        # 지우는 동안 멈춤을 보지 않는다(LV161)
+        name="leave-delete-ignores-the-stop",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    if stop():\n        return True\n    try:\n        st = os.lstat(path)\n",
+        new="    if False:\n        return True\n    try:\n        st = os.lstat(path)\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv161_a_stop_signal_ends_the_sweep_and_the_next_run_finishes",
+        ),
+    ),
+    Mutant(
+        # 표식을 못 쓰면 J6 의 치우기도 멈춘다(LV162)
+        name="leave-no-marker-no-cleanup",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    if err is not None and not marker_optional:\n",
+        new="    if err is not None:\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv162_inside_a_marker_that_cannot_be_written_the_cleanup_still_goes_on",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 잠금을 쥔 채 치우기를 부른다(LV163)
+        name="leave-own-dead-locks-kept",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old=(
+            "    log = env.log or _stderr\n    worker.release_session_locks()\n  "
+            "  worker.release_leave()\n"
+        ),
+        new="    log = env.log or _stderr\n    worker.release_leave()\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts",
+        ),
+    ),
+    Mutant(
+        # 잠금을 판정할 수 없어도 잠금 없이 치운다(LV166)
+        name="leave-unknown-lock-goes-on",
+        path="src/remote_ci_monitor/config_lock.py",
+        old=(
+            "                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, "
+            "errno.EACCES):\n                    raise CannotLock(path, "
+            'errno.errorcode.get(e.errno or 0, "EIO")) from e\n'
+        ),
+        new=(
+            "                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, "
+            "errno.EACCES):\n                    return fd\n"
+        ),
+        tests=(
+            "tests/test_config_lock_m10.py::test_lv166_a_lock_that_cannot_be_judged_is_cannot_lock",
+        ),
+    ),
+    Mutant(
+        # 설정이 링크일 때 링크 옆의 잠금만 쥔다(LV167)
+        name="leave-link-target-not-locked",
+        path="src/remote_ci_monitor/config_lock.py",
+        old="            if second != first:\n                return [first, second]\n",
+        new="            if second != first:\n                return [first]\n",
+        tests=(
+            "tests/test_config_lock_m10.py::test_lv167_a_link_takes_the_lock_beside_the_link_and_beside_the_target",
+        ),
+    ),
+    Mutant(
+        # 끝에 잠금 파일을 지운다(LV169)
+        name="leave-lock-file-removed",
+        path="src/remote_ci_monitor/config_lock.py",
+        old=(
+            "    finally:\n        for fd in reversed(fds):\n            with "
+            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "fcntl.LOCK_UN)\n            os.close(fd)\n"
+        ),
+        new=(
+            "    finally:\n        for fd in reversed(fds):\n            with "
+            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "fcntl.LOCK_UN)\n            os.close(fd)\n        with "
+            "contextlib.suppress(OSError):\n            "
+            "os.unlink(lock_path(config))\n"
+        ),
+        tests=("tests/test_config_lock_m10.py::test_lv169_the_lock_file_is_empty_0600_and_stays",),
+    ),
+    Mutant(
+        # 잠금을 쥔 쪽이 옮기다 만 설정을 보지 않는다(LV171)
+        name="leave-moved-config-left-behind",
+        path="src/remote_ci_monitor/config_lock.py",
+        old="        _recover_aside(config)\n        yield\n",
+        new="        yield\n",
+        tests=(
+            "tests/test_config_lock_m10.py::test_lv171_a_config_left_half_moved_is_put_back_by_the_next_holder",
+        ),
+    ),
+    Mutant(
+        # 시작할 때 조각을 다 지운 뒤에야 등록한다(LV170)
+        name="leave-leftovers-block-the-start",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        self.start_sweep()\n",
+        new="        self.start_sweep().join()\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv170_the_start_does_not_wait_for_the_sweep_before_it_goes_on_to_register",
+        ),
+    ),
+    Mutant(
+        # 다른 토큰의 표식을 그대로 둔다(LV177)
+        name="leave-stale-marker-kept",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            '    if doc is not None and doc["token_sha256"] == token_sha256:\n   '
+            '     if doc["state"] == "left":\n'
+        ),
+        new='    if doc is not None:\n        if doc["state"] == "left":\n',
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv177_a_stale_marker_is_replaced_by_this_tokens_left",
+        ),
+    ),
+    Mutant(
+        # 마무리가 준비된 서비스 파일을 지우지 않는다(LV175)
+        name="leave-prepared-service-kept",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "        try:\n            os.unlink(path)\n        except "
+            "FileNotFoundError:\n            pass\n        except OSError as e:\n"
+            '            log(f"cannot remove {path}: {e.strerror or '
+            'type(e).__name__}")\n'
+        ),
+        new="        continue\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv175_only_this_workers_prepared_service_file_goes",
+        ),
+    ),
+    Mutant(
+        # `service/` 의 서비스 파일을 어느 설정의 것이든 모두 지운다(LV175)
+        name="leave-prepared-service-of-any-config",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "        if svc is None or svc.config is None or "
+            "rcm_setup.real_path(svc.config) != want:\n            continue\n"
+        ),
+        new="        if svc is None:\n            continue\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv175_only_this_workers_prepared_service_file_goes",
+        ),
+    ),
+    Mutant(
+        # 끊은 설정도 `--force` 를 요구한다(LV164)
+        name="setup-marked-config-needs-force",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    if _left_config(plan) is None:\n        return set()\n    free = {plan.config}\n"
+        ),
+        new="    return set()\n    free = {plan.config}\n",
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv164_a_left_worker_toml_is_replaced_without_force",
+        ),
+    ),
+    Mutant(
+        # `leaving` 표식의 설정도 바꾼다(LV164)
+        name="setup-leaving-config-replaced",
+        path="src/remote_ci_monitor/leave_marker.py",
+        old=(
+            '    return doc is not None and doc["state"] == "left" and '
+            'doc["token_sha256"] == token_sha256(token)\n'
+        ),
+        new=(
+            '    return doc is not None and doc["state"] in ("left", "leaving") '
+            'and doc["token_sha256"] == token_sha256(token)\n'
+        ),
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
+        ),
+    ),
+    Mutant(
+        # 끊은 설정이라는 예외에서 표식 조건을 뺀다(LV173)
+        name="setup-left-exception-for-any-marker",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    return real_path(plan.config) if leave_marker.left_config(plan.config) else None\n"
+        ),
+        new="    return real_path(plan.config)\n",
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
+        ),
+    ),
+    Mutant(
+        # 쓰기 앞에 다시 판정하지 않고 계획 때의 답을 쓴다(LV174)
+        name="setup-left-judged-only-once",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "    return real_path(plan.config) if leave_marker.left_config(plan.config) else None\n"
+        ),
+        new=(
+            '    if not hasattr(plan, "_left_once"):\n        plan._left_once = '
+            "(\n            real_path(plan.config) if "
+            "leave_marker.left_config(plan.config) else None\n        )\n    "
+            "return plan._left_once\n"
+        ),
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
+        ),
+    ),
+    Mutant(
+        # `_check_free` 가 준비된 서비스 파일에 `--force service` 를 요구한다(LV164 · LV172)
+        name="setup-left-service-needs-force",
+        path="src/remote_ci_monitor/setup.py",
+        old="    free = _left_replaceable(plan)\n    blocked = [\n",
+        new="    free = set()\n    blocked = [\n",
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv164_a_left_worker_toml_is_replaced_without_force",
+        ),
+    ),
+    Mutant(
+        # `_appeared` 가 끊은 설정의 예외를 모른다(LV164 · LV172)
+        name="setup-knock-forgets-the-left-files",
+        path="src/remote_ci_monitor/setup.py",
+        old="    free = _left_replaceable(plan)\n    return [\n",
+        new="    free = set()\n    return [\n",
+        tests=(
+            "tests/test_setup_leave_m10.py::test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
+        ),
+    ),
+    Mutant(
+        # `GET /worker/device` 가 그 워커의 세션을 들은 것으로 센다(LV178)
+        name="leave-device-read-counts-as-heard",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        now = self.now_fn()\n        row = next((r for r in "
+            'self._device_rows(now) if r["name"] == token.name), None)\n'
+        ),
+        new=(
+            "        now = self.now_fn()\n        for _job in "
+            "self.store.jobs_of_worker(token.name):\n            if "
+            "_job.worker_session_id:\n                "
+            "self._hear(_job.worker_session_id)\n        row = next((r for r in "
+            'self._device_rows(now) if r["name"] == token.name), None)\n'
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv178_reading_the_device_line_does_not_count_as_hearing_the_worker",
+        ),
+    ),
+    Mutant(
+        # 옮기기와 제자리 지우기를 설정 잠금 없이 한다(LV159)
+        name="leave-in-place-delete-unlocked",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "            with config_lock.hold(config, say=log, stop=stop):\n    "
+            "            if _still_ours(config, token_sha256) is None:\n         "
+            '           return CleanResult("other_token")\n                '
+            "_take(data, stop, log)\n        finally:\n"
+        ),
+        new=(
+            "            if _still_ours(config, token_sha256) is None:\n         "
+            '       return CleanResult("other_token")\n            _take(data, '
+            "stop, log)\n        finally:\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
     ),
 )

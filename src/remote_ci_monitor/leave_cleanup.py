@@ -200,6 +200,7 @@ def _pieces(data_path: Path) -> list[Path]:
     except OSError:
         return out
     for name in names:
+        # mutcheck: leave-sweep-removes-any-folder
         if not ASIDE_RE.match(name):
             continue
         path = data_path / name
