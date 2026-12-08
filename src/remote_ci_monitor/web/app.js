@@ -4625,6 +4625,8 @@
     if (res.status === 403 && b.code === "no_computer") return "no_computer";
     return "refused";
   }
+  /** 창이 줄을 읽은 때의 토큰과 지금 토큰이 다른가(없음 · 빈 글은 같은 것이다). */
+  function leaveTokenChanged(was, now) { return (was || null) !== (now || null); }   // mutcheck: web-leave-token-change-ignored
   function leaveCanConfirm(phase) { return phase === "ask" || phase === "notyet" || phase === "refused" || phase === "handing_over"; }
 
   var SSH_WHY_KEYS = {
@@ -4734,7 +4736,7 @@
     deviceToastText: deviceToastText,
     leaveTarget: leaveTarget, leaveButtonText: leaveButtonText, leaveRead: leaveRead, leaveBodies: leaveBodies,
     leaveGoText: leaveGoText, leaveDialogHtml: leaveDialogHtml, leaveStatusText: leaveStatusText,
-    leaveAnswer: leaveAnswer, leaveCanConfirm: leaveCanConfirm, deviceSshHtml: deviceSshHtml,
+    leaveAnswer: leaveAnswer, leaveCanConfirm: leaveCanConfirm, leaveTokenChanged: leaveTokenChanged, deviceSshHtml: deviceSshHtml,
     NEARBY_REFRESH_MAX_MS: NEARBY_REFRESH_MAX_MS, NEARBY_WINDOW_POLL_MAX_MS: NEARBY_WINDOW_POLL_MAX_MS
   };
 
@@ -11200,7 +11202,9 @@
   }
   /** 워커마다 하나씩, 차례로. 하나라도 받아들여지지 않으면 거기서 멈추고 나머지는 보내지 않는다. */
   function sendLeave(d, bodies, i) {
+    if (leaveStale(d)) return;   // 줄을 읽은 뒤 토큰이 바뀌었다 — 새 토큰으로 보내지 않는다
     leaveCall("leaveDevice", bodies[i]).then(function (res) {
+      if (leaveStale(d)) return;   // 새 토큰의 401 을 「로그인도 끝남」으로 말하지 않는다
       var out = leaveAnswer(res);
       d.res = res;
       if (out === "removed" || out === "removing") {
@@ -11231,7 +11235,16 @@
     if (state.leave === d) renderLeaveDialog();
     leaveCall("devicesHere").then(function (res) { leaveSettle(d, res); });
   }
+  /** 이 창이 줄을 읽은 때의 토큰이 지금 토큰이 아니면 모른다고 하고 멈춘다. */
+  function leaveStale(d) {
+    if (!leaveTokenChanged(d.token, state.token)) return false;
+    clearTimeout(d.timer); d.timer = null;
+    d.phase = "unknown"; d.res = null;
+    leaveSay(d);
+    return true;
+  }
   function leaveSettle(d, res) {
+    if (leaveStale(d)) return;
     if (res && res.status === 401) { d.phase = "ended_login"; d.res = res; leaveSay(d); return; }   // 브라우저 토큰도 죽었다 — 끝(LV146) mutcheck: web-leave-401-as-error
     var r = leaveRead(res);
     var sent = (d.sent || []).map(function (b) { return b.name; });

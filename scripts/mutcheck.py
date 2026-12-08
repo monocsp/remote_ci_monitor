@@ -30711,6 +30711,21 @@ MUTANTS = (
         needs_chrome=True,
     ),
     Mutant(
+        # 창이 줄을 읽은 뒤 토큰이 바뀌어도 같은 토큰으로 본다 — 새 토큰으로 보낸다
+        name="web-leave-token-change-ignored",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "  function leaveTokenChanged(was, now) { return (was || null) !== (now || null); }"
+            "   // mutcheck: web-leave-token-change-ignored\n"
+        ),
+        new=(
+            "  function leaveTokenChanged(was, now) { return false; }"
+            "   // mutcheck: web-leave-token-change-ignored\n"
+        ),
+        tests=("tests/web/leave_computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
         # 끊기 뒤 목록 읽기의 401 을 로그인의 끝이 아니라 「읽지 못함」으로 그린다(LV146)
         name="web-leave-401-as-error",
         path="src/remote_ci_monitor/web/app.js",

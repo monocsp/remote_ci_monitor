@@ -274,6 +274,16 @@ describe("wire", () => {
       ["GET", "/api/devices/ssh", null, "Bearer tok"],
     ]);
   });
+  test("a token that changed since the dialog read its rows is a stale dialog", () => {
+    // 이 창이 읽은 줄은 옛 토큰의 것이다 — 새 토큰으로 보내거나 그 401 을 「로그인도 끝남」으로 말하지 않는다
+    const stale = N("leaveTokenChanged");
+    assert.equal(stale("tok-a", "tok-b"), true);
+    assert.equal(stale("tok-a", null), true);
+    assert.equal(stale(null, "tok-b"), true);
+    assert.equal(stale("tok-a", "tok-a"), false);
+    assert.equal(stale(null, undefined), false);
+    assert.equal(stale(null, ""), false);
+  });
   test("the body of a leave is the row as it was drawn", () => {
     const rows = [dev({ jobs: [job(812)], targeted: [job(813, { state: "queued" })] }), dev({ name: "build-02" })];
     assert.deepEqual(N("leaveBodies")(rows), [
