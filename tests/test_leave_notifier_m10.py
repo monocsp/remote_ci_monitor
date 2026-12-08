@@ -642,6 +642,22 @@ def test_lv128_nothing_is_removed_until_the_running_job_has_ended(home, monkeypa
     assert not box.config.exists() and not job_dir.exists()
 
 
+def test_lv128_the_worker_that_begins_finishing_on_a_proved_401_removes_nothing_itself(
+    home, monkeypatch, scripted
+):
+    """검증된 401 은 새 claim 을 막을 뿐이다 — 치우기는 도는 잡이 모두 끝난 뒤 `run()` 이 돌아와서
+    한다. 끝내기 시작하는 순간에는 설정도 작업 폴더도 그대로다."""
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    job_dir = box.data / "workspaces" / "9"
+    job_dir.mkdir(parents=True)
+    worker = running_worker(box)
+    worker.config.path = box.config
+    worker._begin_finishing("token_rejected")
+    assert worker.finishing == "token_rejected"
+    assert box.config.exists() and job_dir.exists()
+
+
 def test_lv162_a_marker_that_cannot_be_written_does_not_stop_the_cleanup_after_a_proved_401(
     home, monkeypatch, scripted, j6
 ):
