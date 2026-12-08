@@ -1006,6 +1006,22 @@ def test_lv127_a_notifier_that_cannot_be_seen_is_null_and_nothing_is_promised(
     assert f"tells {s.url}" not in text and "nothing is running on this computer" in text
 
 
+def test_lv127_two_changes_within_four_seconds_are_not_two_beats(home, monkeypatch, scripted):
+    """파일을 만들고 곧바로 고친 것은 박동이 아니다 — 알리미가 있다고 말하려면 첫 바뀜에서 4초 이상
+    뒤의 바뀜이 하나 더 있어야 한다(§4.2 7b)."""
+    s = scripted({GET: [(503, {"error": "busy"})]})
+    box = Box(home, monkeypatch, s.url, services=False)
+    base = box.tick.t
+
+    def quick(path: Any) -> float | None:
+        return float(min(int(box.tick.t - base), 4))  # 1초마다 한 번씩 셋 바뀐 뒤 멈춘다
+
+    res = box.run(yes=True, stat_mtime=quick)
+    text = box.text()
+    assert (res.state, res.notifier) == ("leaving", None)
+    assert f"tells {s.url}" not in text and "nothing is running on this computer" in text
+
+
 def test_lv129_a_stopped_service_is_restarted_after_ten_quiet_seconds(home, monkeypatch, scripted):
     s = scripted({GET: [(503, {"error": "busy"})]})
     box = Box(home, monkeypatch, s.url)

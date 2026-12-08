@@ -588,6 +588,32 @@ def test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts(
     assert order[-1] == "clean" and "locks" in order[:-1] and "leave" in order[:-1], order
 
 
+def test_lv163_the_exited_state_is_never_written_after_the_cleanup(home, monkeypatch, scripted):
+    """짝지은 워커의 `exited` 는 `run()` 이 돌아오며 쓴다 — 치운 뒤에 쓰면 지운 `pair-state/` 가
+    되살아난다. 안의 치우기는 상태 파일을 다시 쓰지 않는다."""
+    from types import SimpleNamespace
+
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    order: list[str] = []
+
+    def fake_clean(_args, **kw):
+        order.append("clean")
+        return SimpleNamespace(state="done", left=[], blocked=[], kept=[])
+
+    monkeypatch.setattr(ln.leave_cleanup, "clean", fake_clean)
+    worker = SimpleNamespace(
+        release_session_locks=lambda: None,
+        release_leave=lambda: None,
+        close_pair_state=lambda code: order.append("exited"),
+        session_id="c" * 32,
+        signalled=False,
+    )
+    cfg = cli._worker_config(box.args())
+    assert ln.clean_inside(box.args(), cfg, worker) == 0
+    assert order == ["clean"], order
+
+
 def test_lv99_a_worker_whose_config_already_holds_another_token_removes_nothing(
     home, monkeypatch, scripted, j6
 ):
