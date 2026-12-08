@@ -61,9 +61,26 @@ thread_local! {
     pub static LAST_DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
+/// 도는 동안 도우미와 주고받는 쪽(`handover` 만 쓴다) — 줄이 올 때마다 `line` 을, 20ms 마다 `outgoing` 을
+/// 부른다. `outgoing` 이 준 줄은 도우미의 stdin 에 쓴다
+pub trait Live {
+    fn line(&mut self, _v: &Value) {}
+    fn outgoing(&mut self) -> Option<Value> {
+        None
+    }
+}
+
+struct Quiet;
+impl Live for Quiet {}
+
 /// `kind` 도우미를 띄워 끝날 때까지 줄을 모은다. `start` 는 stdin 의 첫 줄이다. `stop` 이 참이 되면 거둔다.
 /// 이 함수는 부르는 스레드를 막는다 — heartbeat · 레인에서 부르지 말고 따로 둔 스레드에서 부른다
 pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool) -> Outcome {
+    run_live(helper, kind, start, deadline, stop, &mut Quiet)
+}
+
+/// `run` 과 같고 도는 동안 줄을 주고받는다(§4.6 의 `handover`). stdin 은 여전히 도우미가 끝날 때까지 연다
+pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool, live: &mut dyn Live) -> Outcome {
     #[cfg(test)]
     LAST_DEADLINE.with(|c| c.set(Some(deadline)));
     let mut out = Outcome::default();
@@ -104,7 +121,10 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
     loop {
         while let Ok(item) = rx.try_recv() {
             match item {
-                Ok(v) => out.lines.push(v),
+                Ok(v) => {
+                    live.line(&v);
+                    out.lines.push(v);
+                }
                 Err(why) => {
                     out.error.get_or_insert(why);
                     if term_at.is_none() {
@@ -119,6 +139,13 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
             Ok(Some(_)) => break,
             Ok(None) => {}
             Err(_) => break,
+        }
+        while let Some(msg) = live.outgoing() {
+            let mut text = json::dumps_sorted(&msg);
+            text.push('\n');
+            if let Some(w) = stdin.as_mut() {
+                let _ = w.write_all(text.as_bytes()).and_then(|_| w.flush());
+            }
         }
         let over = began.elapsed() >= deadline; // mutcheck: rs-helper-no-deadline
         if term_at.is_none() && (over || stop()) {
@@ -141,7 +168,10 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
     }
     while let Ok(item) = rx.try_recv() {
         match item {
-            Ok(v) => out.lines.push(v),
+            Ok(v) => {
+                live.line(&v);
+                out.lines.push(v);
+            }
             Err(why) => {
                 out.error.get_or_insert(why);
             }
@@ -231,10 +261,26 @@ pub fn start_message(kind: &str, session_id: &str, server: &str, token: &str, la
     ])
 }
 
+/// `handover` 의 시한 — 없다(M9 의 러너는 단계마다 며칠도 걸릴 수 있다)
+pub const HANDOVER_DEADLINE: Duration = NO_DEADLINE;
+/// `retired` 의 시한(§4.6 의 표)
+pub const RETIRED_DEADLINE: Duration = Duration::from_secs(60);
+/// 죽은 `handover` 도우미를 다시 띄우는 물러섬(5 → 60초 두 배씩)
+pub const HANDOVER_BACKOFF_START: f64 = 5.0;
+pub const HANDOVER_BACKOFF_MAX: f64 = 60.0;
+
 /// 시작 메시지에 정수 키 하나를 더한다 — `ssh` 가 기한을 늘려도 되는 창(2H)을 셀 때 하트비트 간격을 쓴다
 pub fn with_int(mut start: Value, key: &str, n: i64) -> Value {
     if let Value::Object(items) = &mut start {
         items.push((key.to_string(), Value::Int(i128::from(n))));
+    }
+    start
+}
+
+/// 시작 메시지에 값 하나를 더한다 — `handover` 가 heartbeat 답의 그 부분을 실을 때
+pub fn with_value(mut start: Value, key: &str, v: Value) -> Value {
+    if let Value::Object(items) = &mut start {
+        items.push((key.to_string(), v));
     }
     start
 }

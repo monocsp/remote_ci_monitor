@@ -35,6 +35,56 @@ use crate::session::{self, Notes, SessionDir, Verdict};
 use crate::tree;
 use crate::watchdog::{self, Watched};
 
+/// 도우미 `handover` 와 주고받는 쪽 — 도우미의 줄을 상태에 옮기고 새 heartbeat 답을 도우미에 넘긴다
+struct HandoverLive {
+    w: Arc<Worker>,
+    /// 도우미에 넘긴 마지막 답의 번호
+    sent: u64,
+    /// 도우미가 말한 끝
+    end: Option<String>,
+    /// 진행에서 본 교체의 id
+    id: Option<String>,
+}
+
+impl helper::Live for HandoverLive {
+    fn line(&mut self, v: &Value) {
+        if v.get("v").and_then(Value::as_strict_int) != Some(1) {
+            return;
+        }
+        match v.get("type").and_then(Value::as_str) {
+            Some("progress") => {
+                if let Some(h) = v.get("handover").filter(|h| matches!(h, Value::Object(_))) {
+                    self.id = h.get("id").and_then(Value::as_str).map(str::to_string);
+                    lock(&self.w.handover).progress = Some(h.clone());
+                }
+            }
+            Some("finish_jobs") => {
+                self.w.claims_halted.store(true, Ordering::SeqCst); // mutcheck: rs-handover-keeps-claiming
+                self.w.log("handover: no new jobs — finishing the running ones");
+            }
+            Some("end") => {
+                self.end = v.get("how").and_then(Value::as_str).map(str::to_string);
+            }
+            _ => {}
+        }
+    }
+
+    fn outgoing(&mut self) -> Option<Value> {
+        let running = self.w.st().running.len() as i128;
+        let st = lock(&self.w.handover);
+        if st.answers == self.sent {
+            return None;
+        }
+        self.sent = st.answers;
+        Some(json::object(vec![
+            ("v", Value::Int(1)),
+            ("type", Value::Str("heartbeat".into())),
+            ("handover", st.section.clone().unwrap_or(Value::Null)),
+            ("running", Value::Int(running)),
+        ]))
+    }
+}
+
 /// 떨어질 때 `discovering` 을 놓는다 — 도우미 스레드가 어떻게 끝나든 다음 차례가 막히지 않는다
 struct ReleaseOnDrop(Arc<Worker>);
 
@@ -997,6 +1047,34 @@ pub struct Worker {
     /// 시험 빌드: `ssh` 도우미를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
     #[cfg(test)]
     ssh_inline: AtomicBool,
+    /// 메인 교체의 대상일 때의 상태(M13 PR5, §4.10)
+    handover: Mutex<HandoverSt>,
+    /// 도우미가 `finish_jobs` 를 말했다 — 새 claim 0. heartbeat 와 보고는 계속 보낸다
+    claims_halted: AtomicBool,
+    /// 되돌림이 끝났다 — 잡이 0 이면 멈추고 넘기기 문서의 `restart` 로 다시 실행한다
+    handover_restart: AtomicBool,
+    /// 이 등록 뒤에 도우미 `retired` 를 이미 띄웠다 — 등록마다 한 번
+    retiring: AtomicBool,
+    /// 시험 빌드: `handover` 도우미를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
+    #[cfg(test)]
+    handover_inline: AtomicBool,
+    /// 시험 빌드: 죽은 `handover` 도우미를 다시 띄우기 앞의 물러섬(초) — 0 이면 쉬지 않는다
+    #[cfg(test)]
+    handover_backoff_test: Mutex<Option<f64>>,
+}
+
+/// 도우미 `handover` 를 둘러싼 상태 — 한 잠금 아래에 둔다
+#[derive(Default)]
+struct HandoverSt {
+    /// 도우미가 돌고 있다(스레드 하나)
+    running: bool,
+    /// 마지막 heartbeat 답의 `handover` 부분과 그 답의 번호(도우미에 새 줄로 넘긴다)
+    section: Option<Value>,
+    answers: u64,
+    /// 도우미가 마지막으로 말한 진행 — 도우미가 도는 동안만 heartbeat 에 싣는다
+    progress: Option<Value>,
+    /// 끝난 교체의 id — 같은 제안을 다시 띄우지 않는다
+    ended: HashSet<String>,
 }
 
 /// 끊기 표식을 아직 보지 못했다 · `leaving`(메인은 아직 모른다) · `left`(메인의 확인을 받았다)
@@ -1063,6 +1141,14 @@ impl Worker {
             sshing: AtomicBool::new(false),
             #[cfg(test)]
             ssh_inline: AtomicBool::new(false),
+            handover: Mutex::new(HandoverSt::default()),
+            claims_halted: AtomicBool::new(false),
+            handover_restart: AtomicBool::new(false),
+            retiring: AtomicBool::new(false),
+            #[cfg(test)]
+            handover_inline: AtomicBool::new(false),
+            #[cfg(test)]
+            handover_backoff_test: Mutex::new(None),
         })
     }
 
@@ -1175,6 +1261,172 @@ impl Worker {
                 }
             }
         });
+    }
+
+    // ── 메인 교체(M13 PR5, §4.10) ──
+
+    /// heartbeat 에 실을 러너의 진행 — 도우미가 도는 동안만 싣는다
+    fn handover_progress(&self) -> Option<Value> {
+        let st = lock(&self.handover);
+        if st.running { st.progress.clone() } else { None }
+    }
+
+    /// heartbeat 답의 `handover` 부분. 도우미가 돌면 그 줄을 도우미에 넘기고, 아니면 `role == "target"` 인
+    /// 제안(아직 끝나지 않은 id)이면 도우미를 띄운다 — 한 번에 하나
+    fn handover_heard(self: &Arc<Self>, section: Option<&Value>) {
+        let doc = section.filter(|v| matches!(v, Value::Object(_))).cloned();
+        let mut st = lock(&self.handover);
+        st.section = doc.clone();
+        st.answers += 1;
+        if st.running || self.pair.is_none() || self.h.once || self.stopping.is_set() {
+            return;
+        }
+        let Some(d) = doc else { return };
+        if d.get("role").and_then(Value::as_str) != Some("target") {
+            return;
+        }
+        let Some(id) = d.get("id").and_then(Value::as_str) else { return };
+        if st.ended.contains(id) {
+            return;
+        }
+        st.running = true;
+        drop(st);
+        let me = Arc::clone(self);
+        let run = move || me.handover_loop();
+        #[cfg(test)]
+        if self.handover_inline.load(Ordering::SeqCst) {
+            run();
+            return;
+        }
+        if std::thread::Builder::new().name("rcm-worker-handover".into()).spawn(run).is_err() {
+            lock(&self.handover).running = false;
+        }
+    }
+
+    /// 도우미 `handover` 를 돌린다. 도우미가 끝을 말하지 않고 죽으면 5 → 60초 물러서며 다시 띄운다 —
+    /// 러너가 `handover-run.json` 으로 이어 간다
+    fn handover_loop(self: &Arc<Self>) {
+        let mut backoff = helper::HANDOVER_BACKOFF_START;
+        loop {
+            let (start, answers) = self.handover_start();
+            let mut live = HandoverLive { w: Arc::clone(self), sent: answers, end: None, id: None };
+            let out = helper::run_live(&self.h.helper, "handover", &start, helper::HANDOVER_DEADLINE, &|| self.stopping.is_set(), &mut live);
+            lock(&self.handover).progress = None; // mutcheck: rs-handover-key-without-a-runner
+            if let Some(why) = &out.error {
+                self.log(&format!("helper handover: {why}"));
+            }
+            if let Some(how) = live.end.take() {
+                // 끝났다 — 같은 제안을 다시 띄우지 않는다
+                let offered = start.get("handover").and_then(|h| h.get("id")).and_then(Value::as_str).map(str::to_string);
+                if let Some(id) = live.id.take().or(offered) {
+                    lock(&self.handover).ended.insert(id);
+                }
+                self.handover_ended(&how);
+                break;
+            }
+            if self.stopping.is_set() || !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted
+                break;
+            }
+            let wait = self.handover_backoff(backoff);
+            self.log(&format!("helper handover: ended without finishing — starting it again in {}s", wait as i64));
+            if self.stopping.wait(wait) {
+                break;
+            }
+            backoff = (backoff * 2.0).min(helper::HANDOVER_BACKOFF_MAX);
+        }
+        lock(&self.handover).running = false;
+    }
+
+    fn handover_backoff(&self, backoff: f64) -> f64 {
+        #[cfg(test)]
+        if let Some(s) = *lock(&self.handover_backoff_test) {
+            return s;
+        }
+        backoff
+    }
+
+    /// 도우미의 시작 메시지와 그 시점의 답 번호
+    fn handover_start(&self) -> (Value, u64) {
+        let running = self.st().running.len() as i64;
+        let last_ok = self.hb_ok_sent.load(Ordering::SeqCst);
+        let (section, answers) = {
+            let st = lock(&self.handover);
+            (st.section.clone(), st.answers)
+        };
+        let start = helper::start_message("handover", self.session_id(), &self.current_server(), &self.h.token, last_ok, None);
+        let start = helper::with_int(start, "heartbeat_seconds", self.heartbeat_seconds());
+        let start = helper::with_int(start, "running", running);
+        (helper::with_value(start, "handover", section.unwrap_or(Value::Null)), answers)
+    }
+
+    /// 다시 띄울 까닭이 있나 — 러너의 파일이 남았거나 아직 끝나지 않은 제안이 있다
+    fn handover_wanted(&self) -> bool {
+        if std::fs::symlink_metadata(self.data().join("handover-run.json")).is_ok() {
+            return true;
+        }
+        let st = lock(&self.handover);
+        st.section.as_ref().is_some_and(|d| {
+            d.get("role").and_then(Value::as_str) == Some("target") && d.get("id").and_then(Value::as_str).is_some_and(|id| !st.ended.contains(id))
+        })
+    }
+
+    /// 도우미가 말한 끝(`stay` · `restart` · `placed`)을 받는다
+    fn handover_ended(&self, how: &str) {
+        match how {
+            "restart" => { // mutcheck: rs-handover-refusal-restarts
+                self.log("handover: rolled back — waiting for the running jobs, then restarting");
+                self.handover_restart.store(true, Ordering::SeqCst);
+                while !self.st().running.is_empty() {
+                    if self.stopping.wait(0.2) {
+                        return;
+                    }
+                }
+                self.stopping.set();
+            }
+            "placed" => self.log("handover: the new coordinator is live here — waiting for this service to be stopped"),
+            _ => {
+                self.claims_halted.store(false, Ordering::SeqCst);
+                self.log("handover: ended without a move — carrying on");
+            }
+        }
+    }
+
+    /// 등록에 성공해 heartbeat 가 2xx 를 받은 뒤 `retired-server.json` 이 있으면 도우미 `retired` 를 따로 둔
+    /// 스레드에서 한 번 돌린다 — 이 워커가 옛 메인의 것이고 등록 성공이 증명이다. 그 앞에서는 부르지 않는다(M9 §4.5 13)
+    fn maybe_retired(self: &Arc<Self>) {
+        if self.pair.is_none() || self.h.once || self.stopping.is_set() {
+            return;
+        }
+        if std::fs::symlink_metadata(self.data().join("retired-server.json")).is_err() {
+            return;
+        }
+        if self.retiring.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::clone(self);
+        let run = move || {
+            let last_ok = me.hb_ok_sent.load(Ordering::SeqCst);
+            let start = helper::start_message("retired", me.session_id(), &me.current_server(), &me.h.token, last_ok, None);
+            let out = helper::run(&me.h.helper, "retired", &start, helper::RETIRED_DEADLINE, &|| me.stopping.is_set());
+            if let Some(why) = &out.error {
+                me.log(&format!("helper retired: {why}"));
+            } else if out.killed && !out.stopped {
+                me.log("helper retired: did not finish in time — asking again after the next registration");
+            }
+            if let Some(done) = out.lines.iter().rev().find(|l| l.get("type").and_then(Value::as_str) == Some("done")) {
+                if !matches!(done.get("ok"), Some(Value::Bool(true))) {
+                    me.log(&format!("helper retired: {}", done.get("line").and_then(Value::as_str).unwrap_or("not done")));
+                }
+            }
+        };
+        #[cfg(test)]
+        if self.handover_inline.load(Ordering::SeqCst) {
+            run();
+            return;
+        }
+        if std::thread::Builder::new().name("rcm-worker-retired".into()).spawn(run).is_err() {
+            self.retiring.store(false, Ordering::SeqCst);
+        }
     }
 
     /// 지금 붙은 서버(옮겼으면 옮긴 곳)
@@ -1469,6 +1721,7 @@ impl Worker {
     // ── 등록 ──
 
     fn apply_register(&self, out: &Value) {
+        self.retiring.store(false, Ordering::SeqCst); // 새 등록마다 옛 서버의 정리를 한 번 다시 물을 수 있다
         let int = |k: &str, d: i64| out.get(k).and_then(Value::as_py_int).filter(|n| *n != 0).map(|n| n as i64).unwrap_or(d);
         {
             let mut st = self.st();
@@ -1600,10 +1853,11 @@ impl Worker {
         let sample = self.host_sample(); // mutcheck: rs-heartbeat-without-host-sample
         let (tx, rx) = std::sync::mpsc::channel();
         let me = Arc::clone(self);
+        let carried = self.handover_progress(); // mutcheck: rs-handover-progress-dropped
         let spawned = std::thread::Builder::new().name("rcm-worker-heartbeat-call".into()).spawn(move || {
             let held = Inflight(&me.hb);
             me.fault("hb_call");
-            let out = me.client.heartbeat(&jobs, sample, seq, settled);
+            let out = me.client.heartbeat_with(&jobs, sample, seq, settled, carried);
             if out.is_ok() {
                 me.mark_ok(sent.0, sent.1);
             }
@@ -1698,6 +1952,8 @@ impl Worker {
             p.answered("heartbeat");
         }
         self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-never-set
+        self.handover_heard(out.get("handover")); // mutcheck: rs-handover-offer-ignored
+        self.maybe_retired(); // mutcheck: rs-retired-cleanup-never-asked
         let was = {
             let mut hb = lock(&self.hb);
             let was = hb.failures;
@@ -1881,6 +2137,13 @@ impl Worker {
             self.fault("lane");
             if self.finishing() {
                 break; // 끝내는 중 — 새 claim 0. 도는 잡은 이 레인이 이미 끝냈다
+            }
+            if self.claims_halted.load(Ordering::SeqCst) {
+                // 메인 교체 — 새 claim 0, 도는 잡은 이 레인이 이미 끝냈다. 되돌림이면 곧 멈춘다
+                if self.stopping.wait(1.0) {
+                    break;
+                }
+                continue;
             }
             if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
                 // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
@@ -2964,6 +3227,7 @@ impl Worker {
         // 레인이 뜰 때까지 0.25초마다. 표식이 보이면 멈춤을 걸어 기다림을 끝내고, 아래 `run` 이 알리미로 넘긴다
         let startup = StartupWatch::start(self);
         // 등록 전에 프로토콜을 본다 — 세션 폴더는 그 뒤에 만든다(재시작 루프가 빈 폴더를 쌓지 않게)
+        // mutcheck: rs-retired-cleanup-before-registration
         if let Err(x) = self.check_protocol() {
             return self.start_ended(x, env);
         }
@@ -3121,6 +3385,9 @@ impl Worker {
         if self.fenced.load(Ordering::SeqCst) {
             return Ok(0); // 펜싱 — 감독자가 되살리지 않는다(결정 258)
         }
+        if self.handover_restart.load(Ordering::SeqCst) && !self.signalled.load(Ordering::SeqCst) { // mutcheck: rs-rollback-ends-the-worker
+            return Ok(self.restart_after_handover(env));
+        }
         let code = self.exit_code.load(Ordering::SeqCst);
         if moved.is_some() && !self.signalled.load(Ordering::SeqCst) {
             return Ok(self.restart_after_move(env)); // 새 메인으로 — 앞단이 `server-moved.json` 을 푼다
@@ -3141,6 +3408,18 @@ impl Worker {
         self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
         self.release_pair_state();
         let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
+        self.log(&format!("restart failed: {}", strerror(&err)));
+        1
+    }
+
+    /// 메인 교체가 되돌려졌다 — 잡은 모두 끝났다. 넘기기 문서의 `restart` 로 같은 pid 에서 앞단을 다시 부른다.
+    /// 앞단은 `handover-run.json` 이 없으니 평소 워커로 돌아온다. 돌아오면 실패라 로그 한 줄과 종료 1
+    fn restart_after_handover(&self, env: &mut StartEnv) -> i32 {
+        self.release_probes();
+        self.log("handover: rolled back — restarting the worker");
+        self.release_pair_state();
+        let stamp = self.epoch() as u64;
+        let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
         self.log(&format!("restart failed: {}", strerror(&err)));
         1
     }

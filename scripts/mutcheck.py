@@ -30150,8 +30150,8 @@ MUTANTS = (
         # 도우미가 시작 줄보다 부모 보기를 먼저 띄운다 — 그 스레드가 시작 메시지를 삼킨다
         name="m13-helper-watch-eats-the-start",
         path="src/remote_ci_monitor/worker_helper.py",
-        old="    start = _read_start(inp)\n    if watch:\n        start_parent_watch()\n",
-        new="    if watch:\n        start_parent_watch()\n    start = _read_start(inp)\n",
+        old='    start = _read_start(inp)\n    if watch:\n        start_parent_watch(**({"poll_stdin": False} if kind == "handover" else {}))\n',  # noqa: E501
+        new='    if watch:\n        start_parent_watch(**({"poll_stdin": False} if kind == "handover" else {}))\n    start = _read_start(inp)\n',  # noqa: E501
         tests=(
             "tests/test_worker_helper_m13.py::test_pr4_the_start_line_is_read_before_the_parent_watch_can_eat_it",
         ),
@@ -31773,6 +31773,146 @@ MUTANTS = (
         old="            read=self._read,\n",
         new="            read=None,\n",
         tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # heartbeat 의 `handover` 를 보지 않는다
+        name="rs-handover-offer-ignored",
+        path="rust/rcmw/src/worker.rs",
+        old='        self.handover_heard(out.get("handover")); // mutcheck: rs-handover-offer-ignored\n',  # noqa: E501
+        new='        let _ = out.get("handover");\n',  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
+        ),
+    ),
+    Mutant(
+        # 거절로 끝난 도우미 뒤에 다시 실행한다
+        name="rs-handover-refusal-restarts",
+        path="rust/rcmw/src/worker.rs",
+        old='            "restart" => { // mutcheck: rs-handover-refusal-restarts\n',  # noqa: E501
+        new='            "restart" | "stay" => {\n',  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
+        ),
+    ),
+    Mutant(
+        # 거절로 끝난 러너가 `handover-run.json` 을 남긴다
+        name="m13-refused-handover-leaves-the-run-file",
+        path="src/remote_ci_monitor/become.py",
+        old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        self._run_path.unlink(missing_ok=True)\n",  # noqa: E501
+        new="        pass\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp210_a_refusing_runner_leaves_no_run_file_in_the_helper_or_in_the_python_worker",
+        ),
+    ),
+    Mutant(
+        # 도우미의 `finish_jobs` 를 무시한다
+        name="rs-handover-keeps-claiming",
+        path="rust/rcmw/src/worker.rs",
+        old="                self.w.claims_halted.store(true, Ordering::SeqCst); // mutcheck: rs-handover-keeps-claiming\n",  # noqa: E501
+        new="                let _ = &self.w;\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp143_rp145_a_running_job_finishes_unsignalled_and_then_no_job_is_claimed",
+        ),
+    ),
+    Mutant(
+        # 도우미의 진행을 heartbeat 에 싣지 않는다
+        name="rs-handover-progress-dropped",
+        path="rust/rcmw/src/worker.rs",
+        old="        let carried = self.handover_progress(); // mutcheck: rs-handover-progress-dropped\n",  # noqa: E501
+        new="        let carried: Option<Value> = None;\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp146_the_heartbeat_carries_the_progress_and_it_never_shrinks",
+        ),
+    ),
+    Mutant(
+        # 도우미가 죽어도 마지막 진행을 계속 싣는다
+        name="rs-handover-key-without-a-runner",
+        path="rust/rcmw/src/worker.rs",
+        old="            lock(&self.handover).progress = None; // mutcheck: rs-handover-key-without-a-runner\n",  # noqa: E501
+        new="            let _ = &out;\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
+        ),
+    ),
+    Mutant(
+        # 죽은 도우미 `handover` 를 다시 띄우지 않는다
+        name="rs-handover-runner-not-restarted",
+        path="rust/rcmw/src/worker.rs",
+        old="            if self.stopping.is_set() || !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted\n",  # noqa: E501
+        new="            if true {\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
+        ),
+    ),
+    Mutant(
+        # 앞단이 시작할 때 `handover-run.json` 을 보지 않는다
+        name="m13-handover-run-file-ignored-at-start",
+        path="src/remote_ci_monitor/cli.py",
+        old="        # mutcheck: m13-handover-run-file-ignored-at-start\n        and become.needs_resume(cfg.data_path)\n",  # noqa: E501
+        new="        and False\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp150_a_paired_rust_config_with_a_run_file_runs_the_python_worker",
+        ),
+    ),
+    Mutant(
+        # 도우미의 잠금을 뺀다
+        name="m13-two-runners-at-once",
+        path="src/remote_ci_monitor/become.py",
+        old="        # mutcheck: m13-two-runners-at-once\n        if not self._take_lock():\n",  # noqa: E501
+        new="        if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp151_a_second_runner_waits_thirty_seconds_for_the_lock_and_leaves_the_run_file",
+        ),
+    ),
+    Mutant(
+        # 되돌림 뒤 다시 실행하지 않고 끝낸다
+        name="rs-rollback-ends-the-worker",
+        path="rust/rcmw/src/worker.rs",
+        old="        if self.handover_restart.load(Ordering::SeqCst) && !self.signalled.load(Ordering::SeqCst) { // mutcheck: rs-rollback-ends-the-worker\n",  # noqa: E501
+        new="        if false {\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp153_a_cancelled_handover_execs_the_restart_in_the_same_pid",
+        ),
+    ),
+    Mutant(
+        # 도우미가 `dh_b_secret` 을 로그에 찍는다
+        name="m13-handover-secret-logged",
+        path="src/remote_ci_monitor/become.py",
+        old='        # mutcheck: m13-handover-secret-logged\n        dh_b = ch.dh_public(int(self.state["dh_b_secret"], 16))\n',  # noqa: E501
+        new='        self._log(f"handover {hid}: dh {self.state[\'dh_b_secret\']}")\n        dh_b = ch.dh_public(int(self.state["dh_b_secret"], 16))\n',  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp154_the_private_exponent_is_in_no_argument_no_environment_and_no_line",
+        ),
+    ),
+    Mutant(
+        # 등록 성공 뒤 `retired-server.json` 을 보지 않는다
+        name="rs-retired-cleanup-never-asked",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.maybe_retired(); // mutcheck: rs-retired-cleanup-never-asked\n",  # noqa: E501
+        new="",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp156_a_registered_old_main_worker_removes_the_old_servers_key",
+        ),
+    ),
+    Mutant(
+        # 등록 성공 전에 도우미 `retired` 를 띄운다
+        name="rs-retired-cleanup-before-registration",
+        path="rust/rcmw/src/worker.rs",
+        old="        // mutcheck: rs-retired-cleanup-before-registration\n        if let Err(x) = self.check_protocol() {\n",  # noqa: E501
+        new="        self.maybe_retired();\n        if let Err(x) = self.check_protocol() {\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp157_a_server_that_cannot_prove_its_identity_keeps_the_old_key",
+        ),
+    ),
+    Mutant(
+        # 옮긴 주소가 아닌 서버에서도 옛 서버를 지운다
+        name="m13-retired-cleans-before-the-new-coordinator",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old='        # mutcheck: m13-retired-cleans-before-the-new-coordinator\n        if not same_server(str(doc.get("to_url") or ""), str(start.get("server") or cfg.server)):\n',  # noqa: E501
+        new="        if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved_to",
+        ),
     ),
 )
 

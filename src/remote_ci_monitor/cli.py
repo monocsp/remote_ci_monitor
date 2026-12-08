@@ -186,6 +186,11 @@ def _err(msg: str) -> None:
     print(f"rcm: {msg}", file=sys.stderr, flush=True)
 
 
+HANDOVER_PYTHON_LINE = (
+    "a coordinator handover is in progress — running the Python worker until it ends"
+)
+
+
 def _info(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
@@ -5444,6 +5449,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
     돌다가 서버 버전이 바뀌면(③ heartbeat · ④ 레인 재등록 409) 드레인한 뒤 설치본 부트로더로
     같은 PID 에서 다시 실행한다(B2). `--check` 와 인자 목록으로 부른 `main(argv)`(결정 162)는
     따라가지 않는다."""
+    from remote_ci_monitor import become
     from remote_ci_monitor.client import WorkerClient
     from remote_ci_monitor.remote_worker import RemoteWorker, WorkerExit, WorkerFollow
 
@@ -5499,7 +5505,18 @@ def cmd_worker(args: argparse.Namespace) -> int:
         )
         return _worker_check(cfg, client, binary=binary)
     worker = None
-    if getattr(cfg, "implementation", "python") == "rust":
+    # M13 PR5 — 메인 교체 도중에 죽었다 다시 뜬 짝지은 워커는 교체가 끝날 때까지 Python 워커로 돈다.
+    # 그때의 A 는 봉인됐거나 은퇴해서 `rcmw` 를 내주지 않고 프로토콜 확인에도 503 을 준다(M9 §4.3 7)
+    mid_handover = (
+        paired
+        and hasattr(cfg, "data_path")
+        and getattr(cfg, "implementation", "python") == "rust"
+        # mutcheck: m13-handover-run-file-ignored-at-start
+        and become.needs_resume(cfg.data_path)
+    )
+    if mid_handover:
+        _info(HANDOVER_PYTHON_LINE)
+    if getattr(cfg, "implementation", "python") == "rust" and not mid_handover:
         if paired:
             # M13 PR2 — 짝지은 설정은 같은 `RemoteWorker` 를 만들고 관문을 따라가기 ·
             # 바이너리 받기보다 먼저 세운다(F3). 신호 처리기는 달지 않는다 — 받는 동안 온

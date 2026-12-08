@@ -499,6 +499,11 @@ impl WorkerClient {
 
     /// `seq` · `claims_settled` 는 목록을 찍은 순간의 값이다(M5t-b 결정 339-a)
     pub fn heartbeat(&self, jobs: &[u64], host_sample: Option<Value>, seq: u64, claims_settled: u64) -> Result<Value, ClientError> {
+        self.heartbeat_with(jobs, host_sample, seq, claims_settled, None)
+    }
+
+    /// `heartbeat` 에 메인 교체의 대상일 때 러너의 진행(`handover`)을 싣는다(M13 PR5). 키는 맨 끝이다
+    pub fn heartbeat_with(&self, jobs: &[u64], host_sample: Option<Value>, seq: u64, claims_settled: u64, handover: Option<Value>) -> Result<Value, ClientError> {
         let mut body = vec![
             ("jobs", Value::Array(jobs.iter().map(|j| Value::Int(i128::from(*j))).collect())),
             ("seq", Value::Int(i128::from(seq))),
@@ -506,6 +511,9 @@ impl WorkerClient {
         ];
         if let Some(h) = host_sample {
             body.push(("host_sample", h));
+        }
+        if let Some(h) = handover {
+            body.push(("handover", h));
         }
         Ok(self.post("/worker/heartbeat", body, self.timeout)?.unwrap_or_else(empty))
     }
