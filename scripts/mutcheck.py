@@ -27585,6 +27585,498 @@ MUTANTS = (
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
     ),
+    Mutant(
+        # 끊기가 본문의 모든 번호를 취소한다(LV6)
+        name="worker-leave-takes-other-jobs",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "            self._cancel_targeted_tx(conn, named, by, ts)\n         "
+            "   stopping = tuple("
+        ),
+        new=(
+            "            self._cancel_targeted_tx(conn, [*named, *shown], by, "
+            "ts)\n            stopping = tuple("
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv6_jobs_of_other_devices_in_the_body_change_nothing",
+        ),
+    ),
+    Mutant(
+        # 보이지 않은 작업 검사를 뺀다(LV4)
+        name="worker-leave-ignores-unshown-job",
+        path="src/remote_ci_monitor/store.py",
+        old="            unseen = {*busy, *named} - set(shown)\n",
+        new="            unseen = set()\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv4_a_job_claimed_between_the_get_and_the_post_is_a_409",
+        ),
+    ),
+    Mutant(
+        # 본문을 인증보다 먼저 본다(LV8)
+        name="worker-leave-body-before-auth",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        t = self.app.require_worker_token(self._token())\n        "
+            'if path == "/worker/device":\n'
+        ),
+        new=(
+            '        if path == "/worker/leave" and method == "POST":\n          '
+            "  self._json_body()\n        t = "
+            "self.app.require_worker_token(self._token())\n        if path == "
+            '"/worker/device":\n'
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv8_without_a_token_both_routes_are_a_401_not_a_400",
+        ),
+    ),
+    Mutant(
+        # 워커 토큰 검사를 뺀다(LV7)
+        name="worker-leave-any-token-kind",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old=(
+            "        if token.kind != TOKEN_WORKER:\n            raise "
+            '_api_error(403, "worker token required")\n        return token\n'
+        ),
+        new="        return token\n",
+        tests=("tests/test_leave_cli_m10.py::test_lv7_only_a_worker_token_may_call_the_routes",),
+    ),
+    Mutant(
+        # `leave_mac` 에서 state 칸을 뺀다(LV9)
+        name="worker-leave-mac-without-state",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                str(int(status)),\n                what,\n          "
+            "      nonce,\n                self.body.sha256,\n"
+        ),
+        new=(
+            '                str(int(status)),\n                "",\n            '
+            "    nonce,\n                self.body.sha256,\n"
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv9_a_paired_workers_answers_carry_the_leave_mac_when_a_nonce_comes",
+        ),
+    ),
+    Mutant(
+        # 닿지 않음을 종료 1 로 낸다(LV25)
+        name="leave-unknown-as-failure",
+        path="src/remote_ci_monitor/leave.py",
+        old='        return self.result("leaving", why=why, notifier=notifier, keeps=keeps)\n',
+        new='        return self.result("failed", why=why, notifier=notifier, keeps=keeps)\n',
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
+        ),
+    ),
+    Mutant(
+        # `leaving` 을 종료 0 으로 낸다(LV25)
+        name="leave-pending-exits-zero",
+        path="src/remote_ci_monitor/leave.py",
+        old='    "leaving": 3,\n}\n',
+        new='    "leaving": 0,\n}\n',
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
+        ),
+    ),
+    Mutant(
+        # TTY 검사를 뺀다(LV14)
+        name="leave-asks-without-tty",
+        path="src/remote_ci_monitor/leave.py",
+        old='        elif not getattr(args, "yes", False) and not env.isatty():\n',
+        new="        elif False:\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv14_lv15_declining_changes_nothing_and_sends_no_post",
+        ),
+    ),
+    Mutant(
+        # 409 뒤 묻지 않고 저절로 다시 보낸다(LV16)
+        name="leave-resends-after-change",
+        path="src/remote_ci_monitor/leave.py",
+        old="            row = row2  # 409 + TTY — 새 줄을 보이고 다시 묻는다\n",
+        new=(
+            "            self.confirmed = True\n            row = row2  # 409 + "
+            "TTY — 새 줄을 보이고 다시 묻는다\n"
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv16_a_409_is_shown_again_with_a_tty_and_refused_with_yes",
+        ),
+    ),
+    Mutant(
+        # 409 의 stderr 를 「nothing changed」로 쓴다(LV16)
+        name="leave-409-says-nothing-changed",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            'f"{self.display()} did not remove this connection; if this name was being removed "\n'
+        ),
+        new=(
+            'f"{self.display()} did not remove this connection (nothing '
+            'changed); if this name was being removed "\n'
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv16_with_yes_a_409_is_a_refusal_that_does_not_say_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 보낸 뒤 답 없음을 거절(종료 1)로 낸다(LV72)
+        name="leave-unknown-after-send-as-refused",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            "        if e.status == 0:\n            self.sent_result = "
+            'self.leaving("no_answer_after_send")\n'
+        ),
+        new="        if e.status == 0:\n            self.sent_result = self.refuse(code)\n",
+        tests=("tests/test_leave_cli_m10.py::test_lv72_no_answer_after_the_post_ends_in_leaving",),
+    ),
+    Mutant(
+        # 줄의 `removing` 을 보지 않고 묻는다(LV73)
+        name="leave-asks-while-removing",
+        path="src/remote_ci_monitor/leave.py",
+        old='        if row.get("removing"):\n            who = row["removing"]\n',
+        new='        if False:\n            who = row["removing"]\n',
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv73_a_removal_in_progress_is_waited_for_without_asking",
+        ),
+    ),
+    Mutant(
+        # 짝짓지 않은 워커의 확인 뒤 401 에서 치우지 않는다(LV75)
+        name="leave-unpaired-401-kept",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            '            return self.finish("removed_earlier", proven=True if '
+            "self.paired else False)\n"
+        ),
+        new=(
+            '            return self.result("removed_earlier", proven=True if '
+            "self.paired else False)\n"
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv75_an_unpaired_worker_whose_first_read_is_a_401_leaves_without_a_post",
+        ),
+    ),
+    Mutant(
+        # 503 `handing_over` 를 닿지 않음(`unreachable`)으로 읽는다(LV125)
+        name="leave-handover-as-unreachable",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            '        if e.status == 503 and code == "handing_over":\n            '
+            'return "handing_over"\n'
+        ),
+        new=(
+            '        if e.status == 503 and code == "handing_over":\n            '
+            'return "unreachable"\n'
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv125_a_handover_in_progress_is_a_refusal_that_leaves_no_marker",
+        ),
+    ),
+    Mutant(
+        # 서비스가 없을 때 알리미 프로세스를 띄우지 않는다(LV126)
+        name="leave-spawn-skipped",
+        path="src/remote_ci_monitor/leave.py",
+        old="                elif not self.spawn_process():\n",
+        new="                elif True:\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started",
+        ),
+    ),
+    Mutant(
+        # 멈춘 서비스를 다시 시작하지 않는다(LV129)
+        name="leave-stopped-service-not-restarted",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            "                if svc is not None:\n                    "
+            "self.restart(svc, manager)\n                elif not "
+            "self.spawn_process():\n"
+        ),
+        new=(
+            "                if svc is not None:\n                    pass\n     "
+            "           elif not self.spawn_process():\n"
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+        ),
+    ),
+    Mutant(
+        # Rust 서비스를 다시 시작하지 않는다(LV101)
+        name="leave-rust-service-left-running",
+        path="src/remote_ci_monitor/leave.py",
+        old="        if svc is not None and rust:\n            self.restart(svc, manager)\n",
+        new="        if svc is not None and rust:\n            pass\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_is_restarted_at_once_and_its_files_stay",
+        ),
+    ),
+    Mutant(
+        # 박동을 못 보고도 알리미가 있다고 적는다(LV127)
+        name="leave-claims-notifier-unseen",
+        path="src/remote_ci_monitor/leave.py",
+        old='        if seen == "yes" and kind is not None:\n',
+        new="        if kind is not None:\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv127_a_notifier_that_cannot_be_seen_is_null_and_nothing_is_promised",
+        ),
+    ),
+    Mutant(
+        # 알리미 확인이 4초 조건을 빼고 아무 바뀜 둘을 박동 둘로 센다(LV127)
+        name="leave-probe-counts-one-beat",
+        path="src/remote_ci_monitor/leave.py",
+        old="            elif env.clock() - first >= BEAT_GAP_SECONDS:\n",
+        new="            else:\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv127_two_changes_within_four_seconds_are_not_two_beats",
+        ),
+    ),
+    Mutant(
+        # 알리미 확인이 박동 대신 알리미 잠금을 잠가 본다(LV148)
+        name="leave-probe-holds-lock",
+        path="src/remote_ci_monitor/leave.py",
+        old="        env = self.env\n        try:\n            last = stat(lock)\n",
+        new=(
+            "        env = self.env\n        _kind, _fd = "
+            "leave_marker.notifier_lock(lock)\n        if _fd is not None:\n     "
+            '       os.close(_fd)\n            return "no"\n        return '
+            '"yes"\n        try:\n            last = stat(lock)\n'
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+        ),
+    ),
+    Mutant(
+        # `leaving` 끝 줄에서 홀드 문장을 뺀다(LV83)
+        name="leave-pending-hides-hold",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            '                "grace; an irreversible one leaves its group on '
+            'hold until `rcm release-hold "\n                "<job>` on the '
+            'coordinator"\n            )\n            if kind == "process":\n'
+        ),
+        new='                "grace"\n            )\n            if kind == "process":\n',
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+        ),
+    ),
+    Mutant(
+        # 이 컴퓨터의 `client.toml` 도 지운다(LV36)
+        name="leave-revokes-client-too",
+        path="src/remote_ci_monitor/leave.py",
+        old='        name = "client"\n        with contextlib.suppress(OSError, ValueError):\n',
+        new=(
+            '        name = "client"\n        Path(path).unlink()\n        with '
+            "contextlib.suppress(OSError, ValueError):\n"
+        ),
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv36_the_client_toml_of_the_computer_stays_and_the_end_line_says_so",
+        ),
+    ),
+    Mutant(
+        # 끊는 중의 토큰 관문이 `/worker/handover/` 도 막는다(LV137)
+        name="leave-gate-blocks-handover",
+        path="src/remote_ci_monitor/client.py",
+        old="    return route in LEAVING_PATHS or route.startswith(LEAVING_PREFIX)\n",
+        new="    return route in LEAVING_PATHS\n",
+        tests=(
+            "tests/test_leave_cli_m10.py::test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes",
+        ),
+    ),
+    Mutant(
+        # 알리미가 사람 입력을 기다린다 — POST 하지 않는다(LV80)
+        name="leave-notifier-asks-again",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old="            outcome, payload = self.post(client, server, ids)\n",
+        new=(
+            "            outcome, payload = (\n                self.post(client, "
+            'server, ids) if __import__("sys").stdin.isatty() else ("wait", '
+            "None)\n            )\n"
+        ),
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv80_the_notifier_posts_once_when_the_coordinator_answers_then_cleans_on_the_401",
+        ),
+    ),
+    Mutant(
+        # 알리미가 잠금의 `unknown` 을 `held` 로 읽어 종료 0 한다(LV141)
+        name="notifier-lock-error-exits",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old=(
+            '    if kind == "held":\n        log("another notifier is already '
+            'telling the coordinator — exiting")\n'
+        ),
+        new=(
+            '    if kind in ("held", "unknown"):\n        log("another notifier '
+            'is already telling the coordinator — exiting")\n'
+        ),
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv141_a_lock_that_cannot_be_judged_notifies_without_it_and_says_so_once",
+        ),
+    ),
+    Mutant(
+        # 치운 뒤 상태 파일에 `exited` 를 쓴다(LV163)
+        name="leave-state-written-after-cleanup",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old="        marker_optional=True,\n    )\n    report_clean(\n",
+        new=(
+            "        marker_optional=True,\n    )\n    getattr(worker, "
+            '"close_pair_state", lambda code: None)(0)\n    report_clean(\n'
+        ),
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv163_the_exited_state_is_never_written_after_the_cleanup",
+        ),
+    ),
+    Mutant(
+        # 표식의 토큰 sha256 비교를 뺀다(LV34)
+        name="worker-leave-marker-any-token",
+        path="src/remote_ci_monitor/leave_marker.py",
+        old=(
+            '    if doc is None or doc["token_sha256"] != token_sha256(token):\n '
+            "       return None\n    return doc\n"
+        ),
+        new="    if doc is None:\n        return None\n    return doc\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv117_a_marker_of_another_token_is_not_seen_by_a_running_worker",
+        ),
+    ),
+    Mutant(
+        # 끊는 중 표식을 본 워커가 `token_closed` 를 세우지 않는다(LV35)
+        name="leave-marker-unpaired-keeps-token",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            self.client.token_closed = how\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
+        ),
+    ),
+    Mutant(
+        # `leaving` 에서 도는 작업을 멈추지 않는다(LV117)
+        name="leave-local-keeps-running-jobs",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            self.stopping.set()\n        else:\n            "
+            'self.leave_state = "left"\n'
+        ),
+        new='            pass\n        else:\n            self.leave_state = "left"\n',
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
+        ),
+    ),
+    Mutant(
+        # 표식 검사를 Rust 갈래 뒤로 옮긴다(LV82)
+        name="worker-leave-marker-after-rust-branch",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '    if marker is not None:\n        if getattr(args, "check", '
+            "False):\n            return _worker_left_check(marker)"
+        ),
+        new=(
+            '    if marker is not None and getattr(cfg, "implementation", '
+            '"python") != "rust":\n        if getattr(args, "check", False):\n   '
+            "         return _worker_left_check(marker)"
+        ),
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv82_a_rust_worker_with_a_marker_never_looks_for_the_binary",
+        ),
+    ),
+    Mutant(
+        # 가드의 `leave` 판정을 뺀다(LV102)
+        name="guard-allows-leave-production",
+        path="tools/guard_production.py",
+        old="    if subcommand in LEAVING and prod.known and not _wants_help(argv):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_guard_leave_m10.py::test_lv102_leave_with_no_config_reads_the_production_worker_toml_and_is_denied",
+        ),
+    ),
+    Mutant(
+        # 서비스 해제가 실패해도 `worker.toml` 을 지운다(LV95)
+        name="leave-cleanup-config-before-service",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    if stuck:\n        _set_blocked(data, token_sha256, stuck)\n    "
+            '    return CleanResult("blocked", blocked=stuck)\n    '
+            "_remove_staged(config, log)\n"
+        ),
+        new=(
+            "    if stuck:\n        _put_config_aside_and_remove(config, "
+            "token_sha256)\n        _set_blocked(data, token_sha256, stuck)\n    "
+            '    return CleanResult("blocked", blocked=stuck)\n    '
+            "_remove_staged(config, log)\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv95_a_service_that_cannot_be_removed_stops_the_finish",
+        ),
+    ),
+    Mutant(
+        # `data_path` 의 사용자 파일도 지운다(LV97)
+        name="leave-cleanup-removes-user-files",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    for name in TAKEN_NAMES:\n        src = data / name\n",
+        new=(
+            "    for name in (\n        *TAKEN_NAMES,\n        *(n for n in "
+            "os.listdir(data) if n not in (leave_marker.MARKER_NAME, "
+            "leave_marker.LOCK_NAME) and not ASIDE_RE.match(n)),\n    ):\n       "
+            " src = data / name\n"
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv97_twelve_names_are_taken_and_user_files_stay",
+        ),
+    ),
+    Mutant(
+        # J6 치우기의 토큰 확인 셋을 함께 뺀다(LV99)
+        name="leave-self-cleanup-other-token",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    config = Path(args.config).expanduser()\n    data = "
+            "_still_ours(config, token_sha256)\n    if data is None:\n        "
+            'return CleanResult("other_token")\n    override ='
+        ),
+        new=(
+            "    config = Path(args.config).expanduser()\n    if inside:\n       "
+            " _got = leave_marker.worker_file(config)\n        if _got is not "
+            "None and _got[0]:\n            token_sha256 = "
+            "leave_marker.token_sha256(_got[0])\n    data = _still_ours(config, "
+            "token_sha256)\n    if data is None:\n        return "
+            'CleanResult("other_token")\n    override ='
+        ),
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv99_a_config_with_another_token_changes_nothing",
+        ),
+    ),
+    Mutant(
+        # 치우기 이름 목록에서 워커 파일 캐시 폴더를 뺀다(LV119)
+        name="leave-cleanup-keeps-file-cache",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old='    "ssh",\n    "tree-cache",\n    "server-moved.json",\n',
+        new='    "ssh",\n    "server-moved.json",\n',
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv97_twelve_names_are_taken_and_user_files_stay",
+        ),
+    ),
+    Mutant(
+        # 지울 항목의 링크를 따라가 대상을 지운다(LV132)
+        name="leave-cleanup-follows-links",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=("        st = os.lstat(path)\n    except FileNotFoundError:\n        return False\n"),
+        new="        st = os.stat(path)\n    except FileNotFoundError:\n        return False\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv132_a_data_dir_the_user_chose_keeps_its_folder_and_links_are_not_followed",
+        ),
+    ),
+    Mutant(
+        # `judge_orphan` 의 UNKNOWN 을 확인됨으로 읽는다(LV140)
+        name="leave-outside-cleanup-ignores-orphans",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="            if verdict != rw.CONFIRMED:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv140_an_orphan_that_cannot_be_confirmed_leaves_the_names_and_the_next_run_goes_on",
+        ),
+    ),
+    Mutant(
+        # 치우기 3번이 은퇴 모드 서버 서비스를 건너뛴다(LV143)
+        name="leave-keeps-retired-server-service",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    for svc in (*plan.mine, *plan.retired):\n",
+        new="    for svc in (*plan.mine,):\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv143_a_retired_servers_service_goes_and_its_files_stay",
+        ),
+    ),
 )
 
 
