@@ -195,7 +195,8 @@ def test_lv93_a_coordinator_that_never_answers_ends_with_cleanup_after_thirty_da
     stage = Stage(box, after=100)
     stage.hooks.append(lambda n: seen.append(box.config.exists()))
     # 시계를 30분씩 민다 — 29일 23시간에서 30일을 넘기는 데 둘째 차례면 된다
-    stage.env.wait = lambda s: (box.tick.sleep(1800), stage.wait(0) and False)[1]
+    # 백 번째 기다림에서는 멈춘다 — 포기를 못 하는 알리미가 시험을 붙잡지 못하게 한다
+    stage.env.wait = lambda s: (box.tick.sleep(1800), stage.wait(0))[1]
     code = stage.run()
     assert code == 0
     assert seen and seen[0] is True  # 29일 23시간 반에는 설정이 그대로다
@@ -599,3 +600,32 @@ def test_lv117_a_worker_that_stopped_for_leaving_continues_as_the_notifier_with_
     assert cli.cmd_worker(args_of(box)) == 0
     assert seen["state"] == "leaving" and seen["lock"][0] == "mine"
     assert box.config.exists()  # 알리미가 돌고 있으니 아직 치우지 않았다
+
+
+class StopAfter:
+    """`stopping` 대역 — 처음 `wait` 는 거짓(한 바퀴 돈다), 그다음은 참이다. 진짜 기다림은 없다."""
+
+    def __init__(self) -> None:
+        self.waits = 0
+        self.flag = False
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.waits += 1
+        return self.waits > 1 or self.flag
+
+    def set(self) -> None:
+        self.flag = True
+
+    def is_set(self) -> bool:
+        return self.flag
+
+
+def test_lv117_the_heartbeat_loop_looks_at_the_marker_on_every_turn(home, monkeypatch):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    put_marker(box, "leaving")
+    worker = running_worker(box)
+    worker.stopping = StopAfter()  # type: ignore[assignment]
+    worker._heartbeat_loop()
+    assert worker.leave_state == "leaving"
+    assert worker.client.token_closed == "leaving"
+    worker.release_leave()

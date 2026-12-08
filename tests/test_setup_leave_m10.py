@@ -207,6 +207,7 @@ def lines(worker: bool, manager: str = core.LAUNCHD, **kw: Any) -> list[str]:
 
 
 def test_lv166_a_worker_start_line_enables_the_label_before_it_bootstraps():
+    # LV179
     start = lines(True)[-1]
     assert "launchctl enable gui/501/lbl && launchctl bootstrap gui/501" in start
     assert start.index("launchctl enable") < start.index("launchctl bootstrap")
@@ -226,6 +227,7 @@ def test_lv166_the_other_roles_and_systemd_lines_are_the_same_bytes_as_before():
 
 
 def test_lv166_the_replace_sequence_gets_its_own_enable_line():
+    # LV179
     base = dict(
         staged=Path("/c/service/lbl.plist"),
         installed=Path("/h/LaunchAgents/lbl.plist"),
@@ -243,6 +245,7 @@ def test_lv166_the_replace_sequence_gets_its_own_enable_line():
 
 
 def test_lv166_a_worker_setup_prints_the_enable_line_and_a_server_setup_does_not(cfg, tmp_path):
+    # LV179
     fake = Fake()
     assert go(fake, *ARGV) == 0
     assert "launchctl enable" in fake.text
@@ -296,13 +299,13 @@ def test_lv153_a_client_setup_never_takes_the_lock(cfg, tmp_path, monkeypatch):
 def test_lv153_a_failed_check_inside_the_lock_still_unlocks(cfg, tmp_path, monkeypatch):
     spy = Spy(monkeypatch)
     put_old_worker(cfg, tmp_path, state=None)
-    assert go(Fake(), *ARGV, "--force", "config") == 0 or True
     spy.log.clear()
     assert go(Fake(), *ARGV) == 1
     assert spy.log.count("lock worker.toml") == spy.log.count("unlock")
 
 
 def test_lv153_init_worker_writes_under_the_same_config_lock(cfg, tmp_path, monkeypatch):
+    # LV154
     from remote_ci_monitor import cli
 
     log: list[str] = []
@@ -327,3 +330,107 @@ def test_lv153_init_worker_writes_under_the_same_config_lock(cfg, tmp_path, monk
     code = cli.main(["init", "worker", "--path", str(target), "--server", "http://10.0.0.5:1"])
     assert code == 0 and target.exists()
     assert log == ["lock worker.toml", "write", "unlock"]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 설치된 서비스가 있는 컴퓨터에서 끝까지(LV172 · LV173 · LV174)
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def installed_service(cfg: Path, tmp_path: Path, home: Path, *, left: bool = True) -> Path:
+    """한 번 짝지어 setup 이 쓴 서비스 파일을 사용자 자리에 놓고, 설정을 끊은 설정으로 되돌린다."""
+    put_old_worker(cfg, tmp_path, state="left")
+    assert go(Fake(), *ARGV) == 0
+    staged = cfg / "service" / "test.rcm.worker.plist"
+    installed = home / "Library" / "LaunchAgents" / "test.rcm.worker.plist"
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_bytes(staged.read_bytes())
+    put_old_worker(cfg, tmp_path, state="left" if left else None)
+    return installed
+
+
+def test_lv172_a_plain_setup_replaces_a_left_config_that_a_service_still_reads(cfg, home, tmp_path):
+    installed = installed_service(cfg, tmp_path, home)
+    before = installed.read_bytes()
+    fake = Fake()
+    assert go(fake, *ARGV) == 0, fake.err.getvalue()
+    doc = read_toml(cfg / "worker.toml")
+    assert doc["server"] == "http://10.0.0.5:18790" and "token" not in doc
+    assert installed.read_bytes() == before  # 서비스 파일은 setup 이 쓴 그대로다
+
+
+@pytest.mark.parametrize(
+    "breaks", ["other-service", "other-bytes", "system-place", "leaving", "other-token"]
+)
+def test_lv173_one_missing_condition_keeps_the_refusal_even_with_force_all(
+    cfg, home, tmp_path, breaks
+):
+    installed = installed_service(cfg, tmp_path, home)
+    if breaks == "other-service":  # 이름표가 다른 사용자 서비스 하나가 같은 설정을 더 읽는다
+        twin = installed.with_name("test.rcm.twin.plist")
+        twin.write_bytes(installed.read_bytes().replace(b"test.rcm.worker", b"test.rcm.twin"))
+    elif breaks == "other-bytes":
+        installed.write_bytes(installed.read_bytes() + b"<!-- hand edit -->")
+    elif breaks == "system-place":
+        place = tmp_path / "sys" / "LaunchAgents"
+        place.mkdir(parents=True)
+        (place / installed.name).write_bytes(installed.read_bytes())
+        installed.unlink()
+        installed = place / installed.name
+    elif breaks == "leaving":
+        put_old_worker(cfg, tmp_path, state="leaving")
+    else:
+        put_old_worker(cfg, tmp_path, state="left", token="tok-new-bbbbbbbb")
+    worker = cfg / "worker.toml"
+    bytes_before = worker.read_bytes()
+    service_before = installed.read_bytes()
+    fake = Fake()
+    assert go(fake, *ARGV, "--force", "all") == 1, fake.err.getvalue()
+    assert "config" in fake.err.getvalue() and "refusing" in fake.err.getvalue()
+    assert worker.read_bytes() == bytes_before and installed.read_bytes() == service_before
+
+
+def test_lv174_a_config_that_changes_after_the_claim_is_not_replaced(
+    cfg, home, tmp_path, monkeypatch
+):
+    installed_service(cfg, tmp_path, home)
+    worker = cfg / "worker.toml"
+    other = worker.read_text().replace(TOKEN, "tok-other-cccccccc")
+    real = setup._config_held
+
+    @contextlib.contextmanager
+    def tamper(plan, world):
+        worker.write_text(other)  # 다른 실행이 claim 이 끝난 뒤 잠금 앞에서 바꾼다
+        worker.chmod(0o600)
+        with real(plan, world):
+            yield
+
+    monkeypatch.setattr(setup, "_config_held", tamper)
+    fake = Fake()
+    assert go(fake, *ARGV) == 1, fake.err.getvalue()
+    assert worker.read_text() == other
+    assert "worker.toml" in fake.err.getvalue()
+
+
+def test_lv174_a_cleanup_that_finishes_between_the_scan_and_the_write_leaves_a_fresh_config(
+    cfg, home, tmp_path
+):
+    installed = installed_service(cfg, tmp_path, home)
+    worker = cfg / "worker.toml"
+    staged = cfg / "service" / "test.rcm.worker.plist"
+    calls: list[int] = []
+
+    def services():
+        found = setup.scan_services()
+        calls.append(1)
+        if len(calls) == 1:  # 첫 훑기가 목록을 낸 직후 마무리가 모두 지운다
+            for path in (installed, staged, worker):
+                path.unlink(missing_ok=True)
+            for marker in tmp_path.rglob("left.json"):
+                marker.unlink()
+        return found
+
+    fake = Fake(services=services)
+    assert go(fake, *ARGV) == 0, fake.err.getvalue()
+    doc = read_toml(worker)
+    assert doc["server"] == "http://10.0.0.5:18790" and "token" not in doc
