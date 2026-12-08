@@ -734,7 +734,13 @@ _PRESET_KEYS = {
     "reuse",
     "needs",
     "trial_runs",
+    "machine_choice",
+    "yield_seconds",
 }
+#: `machine_choice` 가 받는 세 낱말(M7 결정 526 · 533). 적지 않으면 `auto` 와 같다
+MACHINE_CHOICES = ("auto", "fastest", "first-free")
+#: `yield_seconds` 의 위 값(초) — 한 시간을 넘게 다른 컴퓨터를 기다리는 설정은 오타다
+MAX_YIELD_SECONDS = 3600
 #: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
 _NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
 #: `needs.disk_gb` · `needs.memory_gb` 의 위 값(GiB), 약 1 PiB. 한 컴퓨터가 가질 수 없는 크기라
@@ -1026,6 +1032,32 @@ def parse_preset(raw: Any) -> Preset:
     local_only = raw.get("local_only", False)
     if not isinstance(local_only, bool):
         raise ConfigError(f"{where}: local_only must be true or false")
+    machine_choice = raw.get("machine_choice")
+    if machine_choice is not None and machine_choice not in MACHINE_CHOICES:
+        raise ConfigError(
+            f'{where}: machine_choice must be "auto", "fastest" or "first-free", '
+            f"got {machine_choice!r}"
+        )
+    if machine_choice == "fastest" and _PLACEMENT_VALUES[placement_raw] != PLACEMENT_CAPABLE:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" needs placement = "any-capable" — a pool '
+            "preset runs where it was sent"
+        )
+    if machine_choice == "fastest" and local_only:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" conflicts with local_only — a local_only '
+            "preset has only the server's own computer to choose from"
+        )
+    yield_seconds = raw.get("yield_seconds")
+    if yield_seconds is not None and (
+        isinstance(yield_seconds, bool)
+        or not isinstance(yield_seconds, int)
+        or not 0 <= yield_seconds <= MAX_YIELD_SECONDS
+    ):
+        raise ConfigError(
+            f"{where}: yield_seconds must be a whole number from 0 to {MAX_YIELD_SECONDS} "
+            "(how long to wait for a faster computer; 0 = do not wait)"
+        )
     if local_only and _PLACEMENT_VALUES[placement_raw] == PLACEMENT_POOL and pool != DEFAULT_POOL:
         # 로컬 레인은 기본 풀만 집는다 — 다른 풀에 묶인 로컬 전용 프리셋은 아무도 못 돌린다
         # (M5t-a 결정 254). `pools` 의 다른 풀은 막지 않는다 — 그 풀로 낸 제출이 409 다
@@ -1084,6 +1116,8 @@ def parse_preset(raw: Any) -> Preset:
         reuse=reuse,
         needs=needs,
         trial_runs=trial_runs,
+        machine_choice=machine_choice,
+        yield_seconds=yield_seconds,
     )
 
 

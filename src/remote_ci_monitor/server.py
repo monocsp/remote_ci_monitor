@@ -116,6 +116,9 @@ from remote_ci_monitor.core.model import (
     QUEUED,
     REASON_NEEDS_ACTION,
     REASON_NO_CAPABLE_MACHINE,
+    REASON_NOT_SCHEDULED,
+    REASON_WAITING_FOR_LANE,
+    REASON_WAITING_FOR_MACHINE,
     SCHEDULED,
     SUCCEEDED,
     TIMED_OUT,
@@ -458,6 +461,12 @@ SNAPSHOT_MAX_AGE_SECONDS = 0.2
 #: claim 앞의 계획이 잠금을 기다리는 시한(초, M7 검증 2). 못 얻으면 계획 없이 간다 — 계산이 claim 을
 #: 붙잡지 않는다
 ROUTING_LOCK_SECONDS = 0.05
+#: claim 의 문(`routing_gate`)이 계획 잠금을 기다리는 시한(초). 못 얻으면 이번에는 `fastest` 잡을
+#: 아무도
+#: 안 집는다 — 「이번에 안 집었다」는 낡은 계획의 가장 나쁜 결과이고 1초 안에 다시 묻는다
+ROUTING_GATE_LOCK_SECONDS = 1.0
+#: 계획은 물음마다 만들지 않고 이 나이(단조 초)까지 나눠 쓴다(M7 §4.4 「비용」, `_snapshot` 과 같다)
+ROUTING_PLAN_SECONDS = 0.2
 #: 중앙값은 잡이 끝날 때만 다시 재지만, 잡이 하나도 안 끝나는 동안에도 45일 창은 흘러간다 —
 #: 그래서 시간으로도 상한을 둔다. 무효화 경로를 하나 놓쳐도 이 안에 스스로 낫는다.
 MEDIANS_MAX_AGE_SECONDS = 300.0
@@ -778,6 +787,13 @@ class App(
         # 계획은 `_admit_lock` 밖에서 만든다. 캐시는 (스냅샷, 만든 단조 시각, 계획)이다
         self._plan_lock = threading.Lock()
         self._routing_warned: set[str] = set()
+        # 양보 계획(M7 §4.4) — 잡마다 첫 양보 시각은 메모리에만 있고(서버가 다시 뜨면 비다), 계획
+        # 캐시는 (스냅샷, 만든 단조 시각, 큐 행들, 계획)이다
+        self._yields = routing.YieldClock()
+        self._plan_cache: (
+            tuple[_DbSnapshot, float, list[QueueRow], dict[int, routing.PlanEntry]] | None
+        ) = None
+        self._routing_review_at: float | None = None
         # 머신 = 워커 등록 단위. 로컬은 None, 원격은 워커 이름. 한 머신에서 serve 와 worker 를
         # 같이 돌리면 게이트 없는 레인이 둘이 된다 — 자동 병합은 안 한다(결정 46).
         self._last_admit: dict[str | None, datetime] = {}
@@ -1257,7 +1273,181 @@ class App(
             now=now,
             cpu=self.routing_cpu(now),
             lanes=self.routing_lanes(now),
+            yield_seconds_of=self.yield_seconds_of,
+            first_yield=self._yields.first_yield_fn(now, self.mono_fn()),
         )
+
+    def yield_seconds_of(self, preset: str) -> float:
+        """그 프리셋의 `yield_seconds`(안 적으면 300). 설정에 없는 프리셋도 300이다."""
+        found = next((p for p in self.config.presets if p.name == preset), None)
+        if found is None or found.yield_seconds is None:
+            return routing.YIELD_SECONDS
+        return float(found.yield_seconds)
+
+    # ── 먼저 끝날 곳으로 보내기(M7 §4.4) ─────────────────────────────────────
+
+    def routing_modes(self) -> dict[str, routing.ModeState]:
+        """서버가 정한 모드(`server_state` 의 `routing_mode:<프리셋>`). 읽지 못하는 열쇠는 없는 것
+        이고 DB 를 못 읽어도 빈 표다 — 모르면 `first-free`, 오늘 방식이다."""
+        try:
+            texts = self.store.routing_mode_texts()
+        except Exception as e:  # noqa: BLE001
+            self._routing_failed("mode key", e)
+            return {}
+        out: dict[str, routing.ModeState] = {}
+        for name, text in texts.items():
+            state = routing.mode_state_from_text(text)
+            if state is not None:
+                out[name] = state
+        return out
+
+    def mode_of(self, preset: Any, modes: dict[str, routing.ModeState] | None = None) -> str:
+        """그 프리셋의 지금 모드 — `fastest` 또는 `first-free`. `any-capable` 이 아니거나
+        `local_only`
+        이거나 `yield_seconds = 0` 이면 늘 `first-free` 다(사람이 적은 값이 서버가 정한 값을
+        이긴다)."""
+        if preset is None or preset.placement != PLACEMENT_CAPABLE or preset.local_only:
+            return routing.MODE_FIRST_FREE
+        if preset.yield_seconds is not None and preset.yield_seconds <= 0:
+            return routing.MODE_FIRST_FREE
+        choice = preset.machine_choice or routing.MACHINE_AUTO
+        if choice == routing.MODE_FASTEST or choice == routing.MODE_FIRST_FREE:
+            return choice
+        state = (modes if modes is not None else self.routing_modes()).get(preset.name)
+        return state.mode if state is not None else routing.MODE_FIRST_FREE
+
+    def choosy_presets(self, now: datetime | None = None) -> tuple[str, ...]:
+        """지금 모드가 `fastest` 인 프리셋 이름들 — 사람이 `fastest` 를 적은 것과 `auto` 가운데
+        서버가 켠 것. 열쇠는 `auto` 프리셋이 있을 때만 읽는다."""
+        presets = [p for p in self.config.presets if p.placement == PLACEMENT_CAPABLE]
+        if not presets:
+            return ()
+        needs_keys = any(p.machine_choice in (None, routing.MACHINE_AUTO) for p in presets)
+        modes = self.routing_modes() if needs_keys else {}
+        return tuple(p.name for p in presets if self.mode_of(p, modes) == routing.MODE_FASTEST)
+
+    def _yield_plan(
+        self, now: datetime
+    ) -> tuple[list[QueueRow], dict[int, routing.PlanEntry]] | None:
+        """문이 읽는 계획 — 큐 계산 결과(`_queue_rows`)를 `choose` 에 넣은 것을 0.2초 동안 나눠
+        쓴다.
+        잠금 순서는 `_admit_lock`, `_plan_lock`, `_snap_lock` 이다. 잠금을 못 얻으면 None 이다."""
+        if not self._plan_lock.acquire(timeout=ROUTING_GATE_LOCK_SECONDS):
+            return None
+        try:
+            snap = self._snapshot(lock_timeout=ROUTING_GATE_LOCK_SECONDS)
+            mono = self.mono_fn()
+            cached = self._plan_cache
+            if (
+                cached is not None
+                and cached[0] is snap
+                and 0 <= mono - cached[1] < ROUTING_PLAN_SECONDS
+            ):
+                return cached[2], cached[3]
+            rows = self._queue_rows(now, snap)
+            plan = self.plan_from_rows(rows, now)
+            self._yields.prune(r.job.id for r in rows if r.job.is_waiting)
+            self._plan_cache = (snap, mono, rows, plan)
+            return rows, plan
+        except TimeoutError:
+            return None
+        finally:
+            self._plan_lock.release()
+
+    def routing_gate(
+        self, worker: str | None, now: datetime
+    ) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        """`Claimant` 에 담을 `(choosy, open_ids)` — 이 레인이 지금 집어도 되는 `fastest` 잡 번호.
+
+        **어떤 예외도 밖으로 내보내지 않는다**(결정 538): 계산이 실패하면 `choosy` 를 비우고 제한
+        없이 claim 한다. 예외가 이 함수 밖으로 나가면 로컬 레인이 영영 `down` 이 된다(F4). 계획을 못
+        얻으면(잠금) 이번에는 `fastest` 잡을 아무도 안 집는다."""
+        try:
+            choosy = self.choosy_presets(now)
+            if not choosy:
+                return (), ()
+            who = None if worker in (None, LOCAL_WORKER) else worker
+            host = lane_computer(self.host_of(worker or LOCAL_WORKER), who)
+            found = self._yield_plan(now)
+            if found is None:
+                return choosy, ()
+            rows, plan = found
+            gate = routing.claim_gate(
+                rows,
+                plan,
+                choosy=frozenset(choosy),
+                host=host,
+                clock=self._yields,
+                mono=self.mono_fn(),
+            )
+            return choosy, gate.open_ids
+        except Exception as e:  # noqa: BLE001 — 위 docstring
+            self._routing_error("gate", e)
+            return (), ()
+
+    def _routing_error(self, what: str, e: BaseException) -> None:
+        """같은 종류의 실패를 한 번만 마지막 오류(`/api/health`)로 알리고 로그에 자세히 남긴다."""
+        key = f"error:{what}:{type(e).__name__}"
+        if key in self._routing_warned:
+            return
+        self._routing_warned.add(key)
+        self.record_error(f"routing {what}: {type(e).__name__}", detail=_safe(str(e)))
+
+    def review_routing_modes(self, now: datetime) -> None:
+        """`auto` 프리셋의 모드를 기록의 숫자로 검토한다(§4.4 「검토」) — 켜거나 끄면 열쇠에 한 번
+        적는다. `machine_choice` 를 적은 프리셋은 검토하지 않는다(사람이 고른 것이 이긴다). 예외는
+        밖으로
+        나가지 않고 모드를 바꾸지 않는다."""
+        try:
+            modes = self.routing_modes()
+            for preset in self.config.presets:
+                if preset.placement != PLACEMENT_CAPABLE or preset.local_only:
+                    continue
+                if preset.machine_choice not in (None, routing.MACHINE_AUTO):
+                    continue
+                state = modes.get(preset.name)
+                since = routing.review_since(state, now)
+                rows = [x for x in self.store.routing_rows(since) if x.preset == preset.name]
+                changed = routing.review_rows(preset.name, state, rows, now=now)
+                if changed is None:
+                    continue
+                self.store.set_routing_mode(preset.name, changed.as_text())
+                self._routing_log_change(preset.name, changed)
+        except Exception as e:  # noqa: BLE001 — 검토가 서버를 멈추면 안 된다
+            self._routing_error("review", e)
+
+    def _routing_log_change(self, preset: str, state: routing.ModeState) -> None:
+        nums = state.numbers or {}
+        self.log(
+            f"routing: preset {preset} -> {state.mode} ({state.reason}) "
+            f"decided={nums.get('decided')} moved={nums.get('moved')} net={nums.get('net')}"
+        )
+
+    def review_routing_if_due(self) -> None:
+        """30초 고리가 부른다 — `ROUTING_REVIEW_SECONDS` 가 지났을 때만 검토한다."""
+        mono = self.mono_fn()
+        last = self._routing_review_at
+        if last is not None and mono - last < routing.ROUTING_REVIEW_SECONDS:
+            return
+        self._routing_review_at = mono
+        self.review_routing_modes(self.now_fn())
+
+    def _with_machine_wait(self, rows: list[QueueRow]) -> list[QueueRow]:
+        """양보 중인 잡의 이유를 `waiting_for_machine` 으로 바꾼다 — 안 그러면 노는 레인이 10초 동안
+        집지 않은 잡이 `not_scheduled`(경보)로 보인다. 스스로 풀리는 이유라 「확인이 필요한 작업」에
+        들지 않는다. 양보한 잡이 하나도 없으면 아무것도 안 한다."""
+        if not self._yields.active():
+            return rows
+        mono = self.mono_fn()
+        out = []
+        for row in rows:
+            if row.reason in (
+                REASON_WAITING_FOR_LANE,
+                REASON_NOT_SCHEDULED,
+            ) and self._yields.yielding(row.job.id, mono, self.yield_seconds_of(row.job.preset)):
+                row = replace(row, reason=REASON_WAITING_FOR_MACHINE)
+            out.append(row)
+        return out
 
     def routing_plan(self, job: Job, now: datetime) -> dict[int, routing.PlanEntry]:
         """방금 집힌 `any-capable` 잡의 계획 — 집기 **전**의 큐를 다시 세워 규칙에 넣은 것이다.
@@ -1332,19 +1522,53 @@ class App(
             if entry is not None and job.lane is not None:
                 # 집은 레인으로 다시 판정한다(검증 1) — 계획의 그 컴퓨터 후보는 다른 레인일 수 있다
                 entry = routing.taken_by(entry, host=host, worker=worker, lane=job.lane, now=now)
-            record = routing.routing_record(
-                entry, now=now, took=routing.machine_name(worker), took_host=host
+            mode = self.mode_of(
+                next((p for p in self.config.presets if p.name == job.preset), None)
             )
+            record = routing.routing_record(
+                entry, now=now, took=routing.machine_name(worker), took_host=host, mode=mode
+            )
+            if mode == routing.MODE_FASTEST:
+                first = self._yields.first_at(job.id)
+                record = routing.applied_record(
+                    record,
+                    waited=None if first is None else self.mono_fn() - first,
+                    target_host=self._yields.target_of(job.id),
+                    took_host=host,
+                    yield_seconds=self.yield_seconds_of(job.preset),
+                )
             self.store.record_routing(job.id, record, now)
         except Exception as e:  # noqa: BLE001 — 위 docstring
             self.log(f"job {job.id}: routing not recorded: {type(e).__name__}")
+        finally:
+            self._yields.forget(job.id)  # 집힌 잡의 첫 양보 시각은 더 쓸 데가 없다
 
     def routing_doc(self, days: int) -> dict[str, Any]:
-        """`GET /api/routing` 의 본문 — 프리셋 · 모드마다 득실 한 줄(M7 §4.2). 이름과 숫자뿐이다."""
+        """`GET /api/routing` 의 본문 — 프리셋 · 모드마다 득실 한 줄(M7 §4.2). 이름과 숫자뿐이다.
+
+        PR4 가 줄마다 `since` · `reason`(서버가 지금 모드를 정한 때와 까닭, 열쇠가 없으면 null) ·
+        `override`(사람이 `machine_choice` 를 적었으면 그 값) · `current`(이 줄이 지금 모드의
+        줄인가)를
+        더한다."""
         now = self.now_fn()
         since = now - timedelta(days=days)
         lines = routing.routing_stats(self.store.routing_rows(since), since=since)
-        return {"days": days, "since": iso(since), "presets": [x.as_json() for x in lines]}
+        modes = self.routing_modes()
+        presets = {p.name: p for p in self.config.presets}
+        out = []
+        for line in lines:
+            preset = presets.get(line.preset)
+            state = modes.get(line.preset)
+            override = preset.machine_choice if preset is not None else None
+            doc = line.as_json()
+            doc["since"] = iso(state.since) if state is not None and state.since else None
+            doc["reason"] = state.reason if state is not None else None
+            doc["override"] = (
+                override if override in (routing.MODE_FASTEST, routing.MODE_FIRST_FREE) else None
+            )
+            doc["current"] = line.mode == self.mode_of(preset, modes)
+            out.append(doc)
+        return {"days": days, "since": iso(since), "presets": out}
 
     def _set_choice(
         self,
@@ -1352,10 +1576,14 @@ class App(
         plan: dict[int, routing.PlanEntry],
         recorded: dict[int, tuple[datetime, dict[str, Any]]],
         now: datetime,
+        modes: dict[str, routing.ModeState] | None = None,
     ) -> None:
         jid = int(row["id"])
         if jid in plan:
-            row["routing_choice"] = routing.choice_json(plan[jid], now=now)
+            preset = next((p for p in self.config.presets if p.name == row.get("preset")), None)
+            row["routing_choice"] = routing.choice_json(
+                plan[jid], now=now, mode=self.mode_of(preset, modes)
+            )
         elif jid in recorded:
             row["routing_choice"] = routing.choice_from_record(recorded[jid][1])
 
@@ -1372,10 +1600,11 @@ class App(
                 int(row["id"]) for pool in doc.get("pools", []) for row in pool.get("recent") or []
             ]
             recorded = self.store.routing_records(ids) if ids else {}
+            modes = self.routing_modes() if plan else {}  # 열쇠는 상태 문서마다 한 번만 읽는다
             for pool in doc.get("pools", []):
                 for kind in ("queue", "recent"):
                     for row in pool.get(kind) or []:
-                        self._set_choice(row, plan, recorded, now)
+                        self._set_choice(row, plan, recorded, now, modes)
         except Exception as e:  # noqa: BLE001
             self._routing_failed("status", e)
 
@@ -4211,6 +4440,7 @@ class App(
             open_holds=snap.open_holds or [],
         )
         rows = [with_chain_action(r, snap.chain_actions.get(r.job.id)) for r in rows]
+        rows = self._with_machine_wait(rows)
         if pool is None:
             return rows
         return [r for r in rows if shown_pool(r.job) == pool]

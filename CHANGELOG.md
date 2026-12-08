@@ -8,6 +8,18 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The server turns on sending jobs where they finish first by itself, and turns it off when it
+  does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
+  of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for
+  a faster computer that is idle and quiet. The queue says `waiting_for_machine` (not an alarm,
+  not in "needs action"). A job never waits longer than `yield_seconds` (default 300) in all; then
+  the first free lane takes it and the record says `yield_expired`. If 20 jobs after the switch
+  show a negative `net`, or `net` cannot be measured, the server switches it off again and keeps
+  the time, the reason and the numbers (`routing_mode:<preset>` in `server_state`; the database
+  stays at version 27). Preset keys `machine_choice` (`auto` by default, `fastest` or
+  `first-free` to decide yourself) and `yield_seconds` (0–3600) are picked up by `rcm reload`;
+  jobs sent with `--machine` or `--pool` are never held back. `GET /api/routing` lines gain
+  `since`, `reason`, `override` and `current`.
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have

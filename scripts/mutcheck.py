@@ -25353,6 +25353,116 @@ MUTANTS = (
             "tests/test_trials_m7.py::test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit",
         ),
     ),
+    # ── M7 PR4 — 먼저 끝날 곳으로 보내기: 양보 · 스스로 켜고 끄기 (docs/m7-workplan.md §4.4) ──
+    Mutant(
+        # claim 의 셋째 갈래가 `choosy` 를 안 본다 — 양보해야 할 잡을 아무 레인이나 집는다
+        name="m7-yield-gate-not-applied",
+        path="src/remote_ci_monitor/store.py",
+        old="            choosy = tuple(c.choosy)\n",
+        new="            choosy = ()\n",
+        tests=(
+            "tests/test_yield_m7.py::test_pk35_a_yielded_high_job_is_skipped_and_the_normal_job_behind_it_is_taken",
+            "tests/test_yield_m7.py::test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
+        ),
+    ),
+    Mutant(
+        # 계획에 없는 잡을 연다 — 커밋과 알림 사이에 생긴 잡을 아무도 못 본 채 집힌다(PK73)
+        name="m7-plan-unknown-job-opens",
+        path="src/remote_ci_monitor/core/routing.py",
+        old=(
+            "        entry = plan.get(job.id)\n"
+            "        if entry is None:\n"
+            "            continue\n"
+            "        verdict = entry.verdicts.get(host)\n"
+        ),
+        new=(
+            "        entry = plan.get(job.id)\n"
+            "        if entry is None:\n"
+            "            open_ids.append(job.id)\n"
+            "            continue\n"
+            "        verdict = entry.verdicts.get(host)\n"
+        ),
+        tests=(
+            "tests/test_yield_m7.py::test_pk73_a_job_the_plan_does_not_know_is_never_open",
+            "tests/test_yield_m7.py::test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
+        ),
+    ),
+    Mutant(
+        # 양보할 때마다 첫 시각을 덮어쓴다 — 양보로 기다리는 시간이 끝없이 늘어난다(PK19 · PK59)
+        name="m7-first-yield-restarts",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="            first = self._first.setdefault(job_id, mono)\n",
+        new="            self._first[job_id] = first = mono\n",
+        tests=(
+            "tests/test_yield_m7.py::test_pk19_the_first_yield_belongs_to_the_job_and_dies_with_it",
+            "tests/test_yield_m7.py::test_pk59_a_job_that_a_submission_joins_keeps_its_first_yield",
+        ),
+    ),
+    Mutant(
+        # 시간이 다 돼도 계속 양보한다 — `yield_seconds` 가 상한이 아니게 된다(PK19)
+        name="m7-yield-never-expires",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="    if _seconds(first_yield_at, now) > yield_seconds:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_yield_m7.py::test_pk19_a_yield_lasts_three_hundred_seconds_even_when_the_target_and_the_estimate_change",
+            "tests/test_yield_m7.py::test_pk58_a_job_of_a_held_group_is_not_taken_even_after_its_yield_time_ran_out",
+        ),
+    ),
+    Mutant(
+        # 계획이 터지면 아무것도 못 집게 닫는다 — 로컬 레인이 영영 놀고 큐가 멈춘다(결정 538 · PK18)
+        name="m7-gate-failure-closes-the-claim",
+        path="src/remote_ci_monitor/server.py",
+        old=('            self._routing_error("gate", e)\n            return (), ()\n'),
+        new=(
+            '            self._routing_error("gate", e)\n'
+            "            return tuple(p.name for p in self.config.presets), ()\n"
+        ),
+        tests=(
+            "tests/test_yield_m7.py::test_pk18_a_plan_that_raises_never_stops_the_claim_of_a_remote_or_the_local_lane",
+        ),
+    ),
+    Mutant(
+        # 득실이 양수인지 안 보고 켠다 — 손해인 프리셋도 켜진다(PK107 · PK127)
+        name="m7-auto-on-ignores-net",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="            and line.net is not None\n            and line.net > 0\n",
+        new="",
+        tests=(
+            "tests/test_routing_mode_m7.py::test_pk107_twenty_moved_is_the_floor_and_a_non_positive_net_never_turns_it_on",
+            "tests/test_routing_mode_m7.py::test_pk127_an_error_that_cannot_be_measured_never_turns_it_on",
+        ),
+    ),
+    Mutant(
+        # 득실을 못 잴 때(`net` null)는 끄지 않는다 — 모르는 채로 켜진 상태가 이어진다(PK127)
+        name="m7-auto-off-ignores-unmeasurable-net",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="(line.net is None or line.net < 0):\n",
+        new="(line.net is not None and line.net < 0):\n",
+        tests=(
+            "tests/test_routing_mode_m7.py::test_pk127_a_null_net_after_twenty_runs_turns_a_server_made_fastest_off",
+        ),
+    ),
+    Mutant(
+        # 끈 뒤에도 옛 기록을 센다 — 끈 직후 좋았던 옛 기록이 곧바로 다시 켠다(PK126)
+        name="m7-turn-off-keeps-the-old-records",
+        path="src/remote_ci_monitor/core/routing.py",
+        old="        return state.since\n",
+        new="        return now - timedelta(days=FALLBACK_DAYS)\n",
+        tests=(
+            "tests/test_routing_mode_m7.py::test_pk126_the_turn_off_moves_since_so_the_old_good_records_do_not_turn_it_back_on",
+        ),
+    ),
+    Mutant(
+        # 사람이 적은 `machine_choice` 도 검토한다 — 사람이 고른 것을 서버가 뒤집는다(PK109)
+        name="m7-review-overrides-the-human",
+        path="src/remote_ci_monitor/server.py",
+        old="                if preset.machine_choice not in (None, routing.MACHINE_AUTO):\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_routing_mode_m7.py::test_pk109_a_preset_with_a_human_value_is_never_switched_and_the_api_names_the_override",
+        ),
+    ),
     # ── M11 PR4 — Rust 워커의 파일 캐시(rust/rcmw/src/tree_cache.rs) + 검토 2라운드의 낮은 지적 ──
     Mutant(
         # 복사할 때 sha256 을 보지 않는다 — 캐시에서 비트 하나 바뀐 blob 이 그대로 잡에 들어간다

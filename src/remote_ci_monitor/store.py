@@ -174,6 +174,8 @@ EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 #: M7 — `any-capable` 잡이 집힐 때 「어디로 보냈을지」의 판단과 후보 `{v, mode, took, code, best,
 #: options[]}`. 잡마다 하나다. 새 표도 새 열도 없다 — 잡을 지울 때 함께 지워진다
 EVENT_ROUTING = "routing"
+#: 서버가 정한 모드의 `server_state` 열쇠 접두어(M7 §4.4) — `core.routing.MODE_KEY_PREFIX` 와 같다
+ROUTING_MODE_PREFIX = "routing_mode:"
 #: `routing_rows` 의 질의. `CROSS JOIN` 은 SQLite 에 표의 차례를 고정한다 — 기간 안의 잡을
 #: `jobs_finished` 색인으로 먼저 찾고 그 잡마다 `events_job` 으로 사건을 찾는다. 그냥 `JOIN` 이면
 #: 계획이 `events` 전체를 훑는다(검증 1라운드 3). `tests/test_routing_m7.py` 가 계획을 잠근다
@@ -1007,6 +1009,12 @@ class Claimant:
     excluded: tuple[str, ...] = ()
     #: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다(M11). 집은 잡에 `env_stale` 을 남긴다
     fingerprint_stale: bool = False
+    #: M7 PR4 — 지금 모드가 `fastest` 인 프리셋(사람이 적은 것 · 서버가 켠 것). 그 프리셋의
+    #: `any-capable` 잡은 `open_ids` 에 든 것만 집는다
+    choosy: tuple[str, ...] = ()
+    #: M7 PR4 — 이 컴퓨터가 지금 집어도 되는 `fastest` 잡 번호(서버의 양보 계획이 낸다). 계획에
+    #: 없는 잡은 들지 않는다 — 그 회차에 아무도 집지 않는다
+    open_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3739,6 +3747,21 @@ class Store:
                     out[e["job_id"]] = (_dt(e["at"]), payload)
         return out
 
+    def routing_mode_texts(self) -> dict[str, str]:
+        """`server_state` 의 열쇠 `routing_mode:<프리셋>` 전부 — 프리셋 이름 → 글(M7 §4.4)."""
+        prefix = ROUTING_MODE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+        )
+        return {r["key"][len(prefix) :]: r["value"] for r in rows}
+
+    def set_routing_mode(self, preset: str, text: str) -> None:
+        """서버가 정한 모드를 한 열쇠에 둔다. DB 버전은 그대로이고 서버를 다시 띄워도 남는다."""
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (ROUTING_MODE_PREFIX + preset, text),
+        )
+
     def removing_workers(self) -> set[str]:
         """지금 삭제 중인 워커(M5z) — 표시가 **지금 토큰의 것**인 이름들. 표시 읽기만 한다."""
         out: set[str] = set()
@@ -4149,11 +4172,23 @@ class Store:
         params += [PLACEMENT_POOL, c.pool, *gated]
         capable = tuple(c.capable) if c.accept_any else ()
         if capable:
+            # M7 PR4: `fastest` 프리셋의 잡은 서버의 양보 계획이 연 것만 집는다. 이 갈래에만 건다 —
+            # 지정 잡 · 풀 잡은 옮기지도 양보하지도 않는다(결정 536)
+            choosy = tuple(c.choosy)
+            open_sql = ""
+            open_params: list[Any] = []
+            if choosy:
+                open_sql = f" AND (preset NOT IN ({','.join('?' * len(choosy))})"
+                open_params += list(choosy)
+                if c.open_ids:
+                    open_sql += f" OR id IN ({','.join('?' * len(c.open_ids))})"
+                    open_params += list(c.open_ids)
+                open_sql += ")"
             clauses.append(
                 f"(target_worker IS NULL AND placement = ? AND preset IN "
-                f"({','.join('?' * len(capable))}))"
+                f"({','.join('?' * len(capable))}){open_sql})"
             )
-            params += [PLACEMENT_CAPABLE, *capable]
+            params += [PLACEMENT_CAPABLE, *capable, *open_params]
         known = tuple(c.known)
         if known:
             clauses.append(

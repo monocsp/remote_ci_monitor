@@ -1076,9 +1076,15 @@ class CapabilitiesMixin:
             if worker == LOCAL
             else tuple(name for name, p in presets.items() if not self.machines_for(p, [view]))
         )
+        # M7 PR4: 이 레인이 지금 집어도 되는 `fastest` 잡(양보 계획). 계산이 실패하면 빈 값이고 제한
+        # 없이 집는다 — 예외는 `routing_gate` 안에서 잡힌다(결정 538)
+        gate = getattr(self, "routing_gate", None)
+        choosy, open_ids = gate(worker, now) if gate is not None else ((), ())
         return Claimant(
             worker=worker,
             pool=pool,
+            choosy=choosy,
+            open_ids=open_ids,
             host_key=self.host_of(worker, report),
             fingerprint_hash=report.fingerprint.hash if report else None,
             fingerprint_stale=bool(report and report.fingerprint.stale),
@@ -1872,6 +1878,10 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
+            review = getattr(self, "review_routing_if_due", None)
+            if review is not None:
+                # 600초에 한 번 `auto` 프리셋의 모드를 검토한다(M7 §4.4). 예외는 안에서 잡힌다
+                review()
 
 
 def _frees_itself(note: PlacementNote) -> bool:
