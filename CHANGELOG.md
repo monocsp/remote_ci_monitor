@@ -8,6 +8,18 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The web page says where a job goes and why.** A waiting job that any machine may take shows, under
+  its reason, `going to linux-01 — done in ~8m, build-01 ~41m` (or `would go to linux-01 (not
+  applied)` while the rule is not switched on), and the opened row lists every machine with its
+  expected time and CPU. A trial run carries `trial · compared with #812`. The Machines section ends
+  with a block named **Where jobs go**: one line per preset with the mode (`recording — 31 of 50
+  runs, 8 of 20 moves`, `sending to the fastest machine`, `first free machine`), the reason (turned
+  on or off by the server, or set by hand in `machine_choice`) and the numbers, and a machine still
+  being proven shows `trial 4/10` with the last difference. An open worker card gains an **expected
+  here** line that names the jobs for any worker the server expects it to take; it forecasts only
+  and changes none of the counts on the card. A number the server does not know is `—`, never 0, and
+  an older server that does not send the fields draws the page exactly as before. The page reads
+  `GET /api/routing` and has no button for it.
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have
