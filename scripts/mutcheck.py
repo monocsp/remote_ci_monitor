@@ -31838,7 +31838,7 @@ MUTANTS = (
         # 죽은 도우미 `handover` 를 다시 띄우지 않는다
         name="rs-handover-runner-not-restarted",
         path="rust/rcmw/src/worker.rs",
-        old="            if self.stopping.is_set() || !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted\n",  # noqa: E501
+        old="            if !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted\n",  # noqa: E501
         new="            if true {\n",  # noqa: E501
         tests=(
             "tests/test_rust_handover_m13.py::test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
@@ -31913,6 +31913,98 @@ MUTANTS = (
         tests=(
             "tests/test_rust_handover_m13.py::test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved_to",
         ),
+    ),
+    Mutant(
+        # 도우미가 `touch` 줄을 러너에 넘기지 않는다
+        name="m13-helper-ignores-touch",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="            runner.touch()  # mutcheck: m13-helper-ignores-touch\n",  # noqa: E501
+        new="            pass\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r2_med1_a_touch_line_calls_runner_touch_and_a_last_seen_moves",
+        ),
+    ),
+    Mutant(
+        # 읽는 스레드의 예외 방어를 좁힌다
+        name="m13-reader-dies-on-a-bad-line",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="            except Exception as e:  # noqa: BLE001 — mutcheck: m13-reader-dies-on-a-bad-line\n",  # noqa: E501
+        new="            except KeyError as e:  # noqa: BLE001\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r2_low7_an_exception_in_the_reader_does_not_end_the_reader",
+        ),
+    ),
+    Mutant(
+        # 지우지 못한 `retired` 가 ok 로 읽힌다
+        name="m13-retired-failure-reads-ok",
+        path="src/remote_ci_monitor/worker_helper.py",
+        old="        if not cleaned:  # mutcheck: m13-retired-failure-reads-ok\n",  # noqa: E501
+        new="        if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r2_low8_a_failed_cleanup_answers_not_ok_so_the_worker_tries_again",
+        ),
+    ),
+    Mutant(
+        # 러너가 도는데 레인이 빠졌다고 워커가 끝난다
+        name="m13-worker-leaves-a-running-handover",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            # mutcheck: m13-worker-leaves-a-running-handover\n            while any(t.is_alive() for t in self._threads) or self._handover_alive():\n",  # noqa: E501
+        new="            while any(t.is_alive() for t in self._threads):\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
+        ),
+    ),
+    Mutant(
+        # 교체의 끝내는 중이 토큰을 닫는다
+        name="m13-handover-finishing-closes-the-pair",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            # mutcheck: m13-handover-finishing-closes-the-pair\n"
+            "            begin_finishing=self._begin_handover_finishing,\n"
+        ),
+        new=(
+            "            # mutcheck: m13-handover-finishing-closes-the-pair\n"
+            "            begin_finishing=self._begin_finishing,\n"
+        ),
+        tests=(
+            "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
+        ),
+    ),
+    Mutant(
+        # 2xx 가 아닌 답을 도우미에 넘기지 않는다
+        name="rs-handover-touch-not-forwarded",
+        path="rust/rcmw/src/worker.rs",
+        old="                    self.handover_touch(); // mutcheck: rs-handover-touch-not-forwarded\n",  # noqa: E501
+        new="                    let _ = &e;\n",  # noqa: E501
+        tests=("worker::tests::r2_med1_a_non_2xx_heartbeat_answer_is_forwarded",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 포기할 때 새 claim 멈춤을 풀지 않는다
+        name="rs-handover-gave-up-keeps-halted",
+        path="rust/rcmw/src/worker.rs",
+        old="                self.claims_halted.store(false, Ordering::SeqCst); // mutcheck: rs-handover-gave-up-keeps-halted\n",  # noqa: E501
+        new="                let _ = &self.claims_halted;\n",  # noqa: E501
+        tests=("worker::tests::r2_low3_a_helper_that_dies_after_finish_jobs",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 지우지 못한 `retired` 를 다시 묻지 않는다
+        name="rs-retired-failure-never-retried",
+        path="rust/rcmw/src/worker.rs",
+        old="                me.retiring.store(false, Ordering::SeqCst); // mutcheck: rs-retired-failure-never-retried\n",  # noqa: E501
+        new="                let _ = &me;\n",  # noqa: E501
+        tests=("worker::tests::r2_low8_a_retired_helper_that_did_not_finish",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미 stdin 쓰기가 막힌다
+        name="rs-helper-stdin-blocks",
+        path="rust/rcmw/src/helper.rs",
+        old="        set_nonblocking(w.as_raw_fd()); // mutcheck: rs-helper-stdin-blocks\n",  # noqa: E501
+        new="        let _ = w;\n",  # noqa: E501
+        tests=("helper::tests::r2_low7_a_helper_that_stops_reading",),
+        runner="cargo",
     ),
 )
 

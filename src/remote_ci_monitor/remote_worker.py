@@ -2087,6 +2087,13 @@ class RemoteWorker:
         if self.pair is not None:
             self.pair.closed = _FINISHING_GIST.get(reason, reason)
 
+    def _begin_handover_finishing(self, reason: str) -> None:
+        """교체의 끝내는 중 — 새 claim 0. `_begin_finishing` 과 달리 토큰을 닫지 않는다 —
+        러너의 진행을 heartbeat 로 A 에 계속 알려야 하고, 닫으면 A 의 리스가 끊어진다(RP149)."""
+        with self._pair_lock:
+            if self.finishing is None:
+                self.finishing = reason
+
     def _pair_end(self, reason: str, sentence: str) -> None:
         """기동이면 바로 끝(0), 도는 중이면 끝내는 중."""
         self._pair_terminal(reason, sentence)
@@ -2228,7 +2235,8 @@ class RemoteWorker:
         from remote_ci_monitor.config import user_config_dir
 
         host = become.RunnerHost(
-            begin_finishing=self._begin_finishing,
+            # mutcheck: m13-handover-finishing-closes-the-pair
+            begin_finishing=self._begin_handover_finishing,
             running_jobs=lambda: len(self.running),
             progress=lambda doc: None,  # Python 워커는 heartbeat 때 러너에게서 직접 가져간다
             restart=self._handover_restart,
@@ -2266,6 +2274,12 @@ class RemoteWorker:
 
         if self.config.pair_secret and become.needs_resume(self.config.data_path):
             self._start_handover_runner(None)
+
+    def _handover_alive(self) -> bool:
+        """러너의 스레드가 아직 돈다 — 그동안 워커는 레인이 다 빠져도 끝나지 않는다(RP149).
+        끝내는 중이라 레인이 먼저 빠진 워커가 러너(데몬 스레드)를 끊고 나가면 교체가 서지 못한다."""
+        t = self._handover_thread
+        return t is not None and t.is_alive()
 
     def _run_handover(self) -> None:
         runner = self._handover_runner
@@ -4458,7 +4472,8 @@ class RemoteWorker:
         for t in self._threads:
             t.start()
         try:
-            while any(t.is_alive() for t in self._threads):
+            # mutcheck: m13-worker-leaves-a-running-handover
+            while any(t.is_alive() for t in self._threads) or self._handover_alive():
                 if self._drained():
                     break
                 if self.finishing is not None:

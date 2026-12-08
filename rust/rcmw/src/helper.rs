@@ -14,6 +14,7 @@
 //!   파이프가 새지 않게 한다.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -106,11 +107,16 @@ pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, 
     lock(&RUNNING).push(pgid);
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take();
+    let mut pending: Vec<u8> = Vec::new();
     // 시작 메시지 한 줄 — 도우미가 읽기 전에 죽었으면 쓰기가 실패한다(그냥 둔다)
     let mut line = json::dumps_sorted(start);
     line.push('\n');
     if let Some(w) = stdin.as_mut() {
         let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+    }
+    // 시작 줄 뒤의 쓰기는 막히지 않는다 — 도우미가 읽지 않으면 파이프가 차고, 막힌 쓰기가 거두는 길을 닫는다
+    if let Some(w) = stdin.as_ref() {
+        set_nonblocking(w.as_raw_fd()); // mutcheck: rs-helper-stdin-blocks
     }
     let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
     let reader = stdout.map(|so| {
@@ -143,8 +149,14 @@ pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, 
         while let Some(msg) = live.outgoing() {
             let mut text = json::dumps_sorted(&msg);
             text.push('\n');
-            if let Some(w) = stdin.as_mut() {
-                let _ = w.write_all(text.as_bytes()).and_then(|_| w.flush());
+            if pending.len() + text.len() <= PENDING_MAX {
+                pending.extend_from_slice(text.as_bytes());
+            } // 넘치면 버린다 — 읽지 않는 도우미에게 더 쌓지 않는다
+        }
+        if let Some(w) = stdin.as_ref() {
+            if flush_pending(w.as_raw_fd(), &mut pending).is_err() {
+                stdin = None; // 도우미가 stdin 을 닫았다 — 더 쓰지 않는다
+                pending.clear();
             }
         }
         let over = began.elapsed() >= deadline; // mutcheck: rs-helper-no-deadline
@@ -179,6 +191,35 @@ pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, 
     }
     lock(&RUNNING).retain(|p| *p != pgid);
     out
+}
+
+/// 파이프를 기다리지 않는 쓰기로 바꾼다
+fn set_nonblocking(fd: i32) {
+    // SAFETY: 우리가 가진 파이프의 fd 에 플래그만 바꾼다
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// 쌓아 둔 바이트를 막히지 않고 쓴다. 파이프가 차면 남기고 돌아온다. 닫힌 파이프 등은 오류다
+fn flush_pending(fd: i32, pending: &mut Vec<u8>) -> Result<(), ()> {
+    while !pending.is_empty() {
+        // SAFETY: `pending` 의 길이만큼만 읽는다
+        let n = unsafe { libc::write(fd, pending.as_ptr().cast(), pending.len()) };
+        if n > 0 {
+            pending.drain(..n as usize);
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => return Ok(()),
+            _ => return Err(()),
+        }
+    }
+    Ok(())
 }
 
 /// stdout 을 줄 단위로 읽어 JSON 객체를 보낸다. 줄 · 전체 상한을 넘거나 JSON 이 아니면 이유 하나를 보내고 멈춘다
@@ -224,9 +265,16 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
     }
 }
 
+/// 시험 전용 — 도우미를 오래 띄우는 시험은 읽기 잠금을 쥔다. `stop_all`(치우기 길)은 쓰기 잠금을 기다려
+/// 병렬로 도는 다른 시험의 도우미를 거두지 않는다
+#[cfg(test)]
+pub static TEST_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// 멈출 때 — 도는 도우미를 모두 SIGTERM, 5초 뒤 SIGKILL 하고 없어질 때까지 기다린다. 뜨는 중인 도우미는
 /// `run` 의 `stop` 이 거둔다(부르는 쪽이 멈춤을 먼저 켠다)
 pub fn stop_all() {
+    #[cfg(test)]
+    let _gate = TEST_GATE.write().unwrap_or_else(|e| e.into_inner());
     let groups: Vec<i32> = lock(&RUNNING).clone();
     stop_groups(&groups);
 }
@@ -265,6 +313,10 @@ pub fn start_message(kind: &str, session_id: &str, server: &str, token: &str, la
 pub const HANDOVER_DEADLINE: Duration = NO_DEADLINE;
 /// `retired` 의 시한(§4.6 의 표)
 pub const RETIRED_DEADLINE: Duration = Duration::from_secs(60);
+/// 옛 서버를 지우지 못했을 때 다시 묻기까지(초)
+pub const RETIRED_RETRY_SECONDS: i64 = 60;
+/// 도우미의 stdin 에 쌓아 두는 줄의 상한(바이트) — 도우미가 읽지 않으면 넘치는 줄은 버린다
+pub const PENDING_MAX: usize = 256 * 1024;
 /// 죽은 `handover` 도우미를 다시 띄우는 물러섬(5 → 60초 두 배씩)
 pub const HANDOVER_BACKOFF_START: f64 = 5.0;
 pub const HANDOVER_BACKOFF_MAX: f64 = 60.0;
@@ -464,5 +516,36 @@ mod tests {
         let h = Helper { argv: vec!["/nonexistent-helper".into()], tail: vec![] };
         let out = run(&h, "discover", &start(), Duration::from_secs(1), &|| false);
         assert!(out.error.is_some() && out.lines.is_empty(), "{out:?}");
+    }
+
+    struct Flood {
+        sent: bool,
+    }
+    impl Live for Flood {
+        fn outgoing(&mut self) -> Option<Value> {
+            if self.sent {
+                return None;
+            }
+            self.sent = true;
+            Some(json::object(vec![("v", Value::Int(1)), ("type", Value::Str("heartbeat".into())), ("pad", Value::Str("x".repeat(200 * 1024)))]))
+        }
+    }
+
+    #[test]
+    fn r2_low7_a_helper_that_stops_reading_cannot_block_the_stop() {
+        let _gate = TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        // LOW 7 — 도우미가 stdin 을 읽지 않으면 파이프가 찬다. 쓰기가 막혀 거두는 길이 닫히면 안 된다
+        let stopped = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stopped.clone();
+        let done = bounded(15, move || {
+            let h = helper_sh("read first; sleep 30");
+            let began = Instant::now();
+            let stop = move || began.elapsed() >= Duration::from_millis(500) || s2.load(Ordering::SeqCst);
+            let mut live = Flood { sent: false };
+            run_live(&h, "handover", &start(), Duration::from_secs(60), &stop, &mut live)
+        });
+        stopped.store(true, Ordering::SeqCst);
+        let out = done.expect("run_live stayed blocked in a write to a helper that stopped reading");
+        assert!(out.killed, "{out:?}");
     }
 }
