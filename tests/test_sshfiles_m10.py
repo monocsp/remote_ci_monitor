@@ -425,6 +425,51 @@ def test_lv87_the_inputs_changed_tells_a_new_host_in_an_included_file(tmp_path):
     assert sf.inputs_changed(before)
 
 
+# ── 라운드 2 (review-1) ───────────────────────────────────────────────────────
+
+
+def test_r2_low8_a_quoted_include_path_with_a_space_is_followed(tmp_path):
+    ssh = tmp_path / ".ssh"
+    (ssh / "my dir").mkdir(parents=True)
+    (ssh / "config").write_text('Include "my dir/extra"\n')
+    (ssh / "my dir" / "extra").write_text("Host spaced\n")
+    tokens, inputs = sf.user_host_tokens(ssh / "config", ssh)
+    assert tokens == {"spaced"} and str(ssh / "my dir" / "extra") in inputs
+
+
+def test_r2_low8_an_unparseable_include_or_host_line_counts_as_a_collision(tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_text('Include "unterminated\n')
+    assert sf.user_host_tokens(ssh / "config", ssh)[0] is None
+    (ssh / "config").write_text('Host "unterminated\n')
+    assert sf.user_host_tokens(ssh / "config", ssh)[0] is None
+
+
+def test_r2_sug_a_wildcard_host_that_matches_the_bare_name_blocks_only_that_alias(tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_text("Host build* *.lan !skip\nHost *\n")
+    tokens, _ = sf.user_host_tokens(ssh / "config", ssh)
+    assert tokens == set(), "wildcards are not plain tokens"
+    absent = lambda n: False  # noqa: E731
+    assert sf.choose_aliases("build1", user_tokens=tokens, known=absent) == ["rcm-build1"]
+    assert sf.choose_aliases("other", user_tokens=tokens, known=absent) == ["rcm-other", "other"]
+    assert sf.choose_aliases("a", user_tokens=tokens, known=absent) == ["rcm-a", "a"]
+    (ssh / "config").write_text("Host rcm-b*\n")
+    tokens, _ = sf.user_host_tokens(ssh / "config", ssh)
+    assert sf.choose_aliases("bx", user_tokens=tokens, known=absent) == ["rcm-bx", "bx"]
+
+
+def test_r2_sug_a_symlink_whose_target_is_missing_is_refused_and_makes_no_folders(tmp_path):
+    link = tmp_path / "ssh" / "authorized_keys"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / "gone" / "deep" / "ak")
+    with pytest.raises(OSError):
+        sf.atomic_write(link, b"x\n")
+    assert not (tmp_path / "gone").exists() and link.is_symlink()
+
+
 # ── 경로 규칙 ────────────────────────────────────────────────────────────────
 
 

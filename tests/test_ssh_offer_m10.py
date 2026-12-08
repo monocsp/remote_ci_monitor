@@ -66,6 +66,10 @@ class Sub:
         self.banners: list[int] = []
         self.sshd = (0, "port 22\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n")
         self.ssh_rc = 0
+        self.ssh_err = ""
+        self.ssh_raises: BaseException | None = None
+        self.ssh_asked_stderr = False
+        self.timeouts: dict[str, float] = {}
         self.seen_at_ssh: list[str] = []
         self.keys = [HOST_KEY]
         self.banner_ok = True
@@ -102,8 +106,9 @@ class Sub:
         )
 
     # 대역
-    def _run(self, argv, timeout=20.0):
+    def _run(self, argv, timeout=20.0, stderr=False):
         self.runs.append(list(argv))
+        self.timeouts[argv[0]] = timeout
         exe = argv[0]
         assert exe in ("sshd", "ssh-keygen", "ssh"), argv
         if exe == "sshd":
@@ -112,7 +117,10 @@ class Sub:
             done = subprocess.run(argv, capture_output=True, text=True, check=False)
             return done.returncode, done.stdout
         self.seen_at_ssh.append(self.ak.read_text() if self.ak.exists() else "")
-        return self.ssh_rc, ""
+        self.ssh_asked_stderr = stderr
+        if self.ssh_raises:
+            raise self.ssh_raises
+        return self.ssh_rc, (self.ssh_err if stderr else "")
 
     def _banner(self, port):
         self.banners.append(port)
@@ -518,7 +526,7 @@ def test_lv108_the_hourly_tick_runs_the_renewal_once_an_hour_on_the_fake_clock(s
     sub.clock.t += timedelta(days=2)
     sub.contact = sub.clock.t
     sub.offer.tick()
-    sub.offer.close()
+    sub.offer._thread.join()  # 닫지 않고 일이 끝나기를 기다린다(닫기와 경쟁하지 않게)
     assert (
         f'expiry-time="{(T0 + timedelta(days=9)).strftime("%Y%m%d%H%M%SZ")}"' in sub.ak.read_text()
     )
@@ -637,6 +645,7 @@ def test_lv168_j6_while_a_write_is_stalled_waits_for_it_and_then_no_line_is_left
     assert not done.is_set(), "the terminal step waits for the write"
     release.set()
     t.join(30)
+    s.offer._thread.join(30)  # 막지 않고 보낸 쓰기도 끝난 뒤에 본다
     assert done.is_set() and s.ak_bytes() == before
 
 
@@ -720,3 +729,157 @@ def test_lv71_no_log_line_or_row_holds_the_token_the_pair_secret_or_a_private_ke
     )
     for needle in (secret, sub.k.hex(), "PRIVATE KEY", "OPENSSH"):
         assert needle not in blob
+
+
+# ── 라운드 2 (review-1) ───────────────────────────────────────────────────────
+
+
+def test_r2_med1_a_selftest_line_left_by_a_crash_expires_in_ten_minutes(sub):
+    sub.put_ak(OTHER)
+    sub.offer.prepare()
+    seen = next(s for s in sub.seen_at_ssh if "rcm-selftest" in s)
+    line = next(ln for ln in seen.splitlines() if "rcm-selftest" in ln)
+    want = (T0 + timedelta(minutes=10)).strftime("%Y%m%d%H%M%SZ")
+    assert f'expiry-time="{want}"' in line
+
+
+def test_r2_med1_a_crash_during_the_selftest_still_removes_the_line(sub):
+    sub.put_ak(OTHER)
+    sub.ssh_raises = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        sub.offer.prepare()
+    assert sub.ak.read_text() == OTHER
+
+
+@pytest.mark.parametrize(
+    "files,want",
+    [
+        ("/etc/ssh/keys/%u .ssh/authorized_keys", ".ssh/authorized_keys"),
+        ("", ".ssh/authorized_keys"),
+        (".ssh/other_keys .ssh/more", ".ssh/other_keys"),
+    ],
+)
+def test_r2_med2_the_default_file_wins_when_it_is_anywhere_in_the_list(sub, home, files, want):
+    sub.sshd = (0, f"port 22\nauthorizedkeysfile {files}\n".replace("authorizedkeysfile \n", ""))
+    sub.offer.prepare()
+    assert (home / want).exists() and "rcm-managed" in (home / want).read_text()
+    assert sub.posts[0]["state"] == "prepared"
+
+
+def test_r2_low3_sshd_is_read_only_when_neither_key_is_set(home):
+    s = Sub(home)
+    s.offer.prepare()
+    assert [r for r in s.runs if r[0] == "sshd"] == [["sshd", "-G"]]
+    for cfg in ({"ssh_port": 2200}, {"ssh_authorized_keys": str(home / "k" / "ak")}):
+        other = Sub(home, **cfg)
+        other.offer.prepare()
+        assert [r for r in other.runs if r[0] == "sshd"] == [], cfg
+    s2 = Sub(home, ssh_port=2200)
+    s2.sshd = (0, "port 2222\nauthorizedkeysfile .ssh/x\n")
+    s2.offer.prepare()
+    assert s2.banners == [2200] and (home / ".ssh" / "authorized_keys").exists()
+
+
+def test_r2_low4_the_steps_have_the_specified_time_limits(sub):
+    sub.offer.prepare()
+    assert sub.timeouts["sshd"] == 2.0 and sub.timeouts["ssh"] == 10.0
+
+
+def test_r2_low4_the_banner_check_takes_only_ssh_2_greetings_within_two_seconds():
+    import socket
+
+    def serve(greeting: bytes):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+
+        def once():
+            conn, _ = srv.accept()
+            conn.sendall(greeting)
+            conn.close()
+            srv.close()
+
+        threading.Thread(target=once, daemon=True).start()
+        return srv.getsockname()[1]
+
+    assert ssh_offer.default_banner(serve(b"SSH-2.0-OpenSSH_9\r\n")) is True
+    assert ssh_offer.default_banner(serve(b"SSH-1.99-x\r\n")) is False
+    assert ssh_offer.default_banner(serve(b"SSH-\r\n")) is False
+    import inspect
+
+    assert inspect.signature(ssh_offer.default_banner).parameters["timeout"].default == 2.0
+
+
+def test_r2_low5_the_last_line_of_sshs_error_output_is_logged_on_a_failed_selftest(sub):
+    sub.ssh_rc = 255
+    sub.ssh_err = "Warning: x\nbuilder@127.0.0.1: Permission denied (publickey).\n"
+    sub.offer.prepare()
+    assert sub.ssh_asked_stderr is True
+    assert any("Permission denied (publickey)" in line for line in sub.logs)
+    assert not any("Warning: x" in line for line in sub.logs)
+
+
+def test_r2_low6_the_line_is_in_the_state_before_authorized_keys_is_written(sub):
+    seen: dict[str, Any] = {}
+
+    def at_write():
+        seen["state"] = sub.state()
+        seen["has_line"] = our_line(sub) if sub.ak.exists() else None
+
+    sub.env.before_write = at_write
+    sub.put_ak(OTHER)
+    sub.offer.prepare()
+    st = seen["state"]
+    assert st["line"] and st["path"] == str(sub.ak) and seen["has_line"] is None
+    assert st["line"] == our_line(sub)
+
+
+def test_r2_low6_a_crash_between_the_record_and_the_write_leaves_nothing_to_find(sub):
+    def boom():
+        raise RuntimeError("stopped")
+
+    sub.env.before_write = boom
+    sub.put_ak(OTHER)
+    with pytest.raises(RuntimeError):
+        sub.offer.prepare()  # 스레드 길(_guarded)이 삼킨다
+    assert sub.ak.read_text() == OTHER
+    assert ssh_offer.remove_line(sub.data) is False
+
+
+def test_r2_low6_a_renewal_that_stops_after_the_record_still_finds_both_lines(sub):
+    sub.put_ak(OTHER)
+    sub.offer.prepare()
+    old = our_line(sub)
+    sub.clock.t += timedelta(days=2)
+    sub.contact = sub.clock.t
+    real_write = ssh_offer._write_text
+
+    def crash(path, text):
+        raise OSError("disk")
+
+    import remote_ci_monitor.ssh_offer as mod
+
+    mod._write_text = crash
+    try:
+        with pytest.raises(OSError):
+            sub.offer.renew()
+    finally:
+        mod._write_text = real_write
+    assert ssh_offer.remove_line(sub.data) is True
+    assert sub.ak.read_text() == OTHER and old
+
+
+def test_r2_low7_a_changed_keys_file_loses_its_line_in_the_old_file(home):
+    old = home / "old" / "ak"
+    new = home / "new" / "ak"
+    s = Sub(home, ssh_authorized_keys=str(old))
+    s.ak = old
+    s.offer.prepare()
+    assert "rcm-managed" in old.read_text()
+    s.cfg["ssh_authorized_keys"] = str(new)
+    s.make()
+    s.env.host_keys = lambda: [HOST_KEY.replace("B", "C")]
+    s.offer.periodic()
+    assert "rcm-managed" in new.read_text()
+    assert "rcm-managed" not in old.read_text()
+    assert s.state()["path"] == str(new)

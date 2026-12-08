@@ -8,6 +8,7 @@ rcm 표식이 붙은 줄 하나만 더하고 뺀다. 그 밖의 바이트는 그
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import glob
 import os
 import re
@@ -211,6 +212,9 @@ def atomic_write(path: Path | str, data: bytes, *, mode: int | None = None) -> N
     """같은 폴더의 임시 파일에 쓰고 fsync 한 뒤 이름을 바꾼다. 심볼릭 링크면 대상이 있는 자리에서
     그렇게 하고 링크는 링크로 남긴다. 있던 파일의 모드는 그대로, 새 파일은 0600(폴더는 0700)."""
     target = Path(os.path.realpath(path)) if os.path.islink(path) else Path(path)
+    if os.path.islink(path) and not os.path.lexists(target):
+        # 끊어진 링크는 쓰지 않는다 — 대상의 폴더를 만들면 `~/.ssh` 밖에 폴더가 생긴다
+        raise FileNotFoundError(f"{path} is a link to a missing target")
     folder = target.parent
     if not folder.exists():
         folder.mkdir(parents=True, mode=0o700)
@@ -354,13 +358,22 @@ def _stat_pair(path: Path) -> list[int]:
     return [st.st_mtime_ns, st.st_size]
 
 
+class HostTokens(set):
+    """`Host` 의 평범한 토큰(소문자). `patterns` 는 와일드카드 토큰이다 — 맨 `*` 는 빼고, 둘째
+    별칭(`<기기>`)만 가로챌 수 있는지 볼 때 쓴다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.patterns: list[str] = []
+
+
 def user_host_tokens(
     config: Path, ssh_dir: Path, *, skip: Path | None = None
 ) -> tuple[set[str] | None, dict[str, list[int]]]:
     """사용자 config 와 그것이 Include 하는 파일의 `Host` 토큰(소문자). 읽지 못한 파일 · 16 단계를
     넘는 Include 는 충돌로 본다 — 토큰은 None. 와일드카드 · 부정 토큰은 충돌로 보지 않는다.
     `inputs` 는 읽은 파일의 [mtime_ns, size]다(LV87). 없는 사용자 config 는 빈 세계다."""
-    tokens: set[str] = set()
+    tokens = HostTokens()
     inputs: dict[str, list[int]] = {}
     skipped = None if skip is None else os.path.realpath(skip)
     seen: list[str] = []
@@ -382,18 +395,28 @@ def user_host_tokens(
                 line = raw.split("#", 1)[0]
                 m = _HOST_LINE.match(line)
                 if m:
-                    for tok in (
-                        shlex.split(m.group(1), posix=True)
-                        if '"' in m.group(1)
-                        else m.group(1).split()
-                    ):
-                        if not any(c in tok for c in "*?!"):
-                            tokens.add(tok.lower())
+                    try:
+                        words = shlex.split(m.group(1), posix=True)
+                    except ValueError:
+                        return False  # 읽을 수 없는 줄은 충돌로 본다
+                    for tok in words:
+                        low = tok.lower()
+                        if low.startswith("!"):
+                            continue
+                        if any(c in low for c in "*?"):
+                            if low.strip("*") and not low.startswith("!"):
+                                tokens.patterns.append(low)  # 맨 `*` 는 모두에 맞아 뺀다
+                        else:
+                            tokens.add(low)
                     continue
                 m = _INCLUDE_LINE.match(line)
                 if m:
-                    for pattern in m.group(1).split():
-                        pattern = os.path.expanduser(pattern.strip('"'))
+                    try:
+                        patterns = shlex.split(m.group(1), posix=True)
+                    except ValueError:
+                        return False
+                    for pattern in patterns:
+                        pattern = os.path.expanduser(pattern)
                         if not os.path.isabs(pattern):
                             pattern = str(ssh_dir / pattern)
                         for found in sorted(glob.glob(pattern)):
@@ -435,7 +458,16 @@ def choose_aliases(
             continue
         # known_hosts 는 실제 호스트 이름을 가로채지 않으려는 검사라 `<기기>` 만 본다(F10b · F12b).
         # `rcm-` 이름은 known_hosts 에 있을 일이 없고, 도구가 없을 때도 늘 후보다(LV86)
-        if cand.lower() in user_tokens or (cand == name and known(cand)):
+        if cand.lower() in user_tokens or (
+            cand == name
+            and (
+                known(cand)
+                or any(
+                    fnmatch.fnmatchcase(cand.lower(), p)
+                    for p in getattr(user_tokens, "patterns", ())
+                )
+            )
+        ):
             continue
         out.append(cand)
     return out
