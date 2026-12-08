@@ -917,9 +917,11 @@ def test_in162_d_a_linux_sub_never_touches_a_firewall(linux):
     assert host.sudo == []
 
 
-def test_in42_without_a_provider_nothing_touches_ssh(linux):
-    # IN42 — M10 의 자리가 비어 있고 SSH 준비는 꺼져 있다
+def test_in42_without_a_provider_nothing_touches_ssh(linux, monkeypatch):
+    # IN42 — M10 의 자리가 비어 있고 SSH 준비는 꺼져 있다. M10 PR4 가 제공자를 등록한 뒤에도 이 행은
+    # 「비었고 SSH 준비가 꺼졌을 때」의 행으로 남는다(약속 D④). 켜진 쪽의 행은 M10 의 LV134 다
     rig, host = linux
+    monkeypatch.setattr(ci, "EXTRA_ADMIN_STEPS", ())
     ssh = rig.home / ".ssh"
     ssh.mkdir()
     (ssh / "authorized_keys").write_text("ssh-ed25519 AAAA test\n")

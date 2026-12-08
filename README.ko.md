@@ -78,6 +78,8 @@ pipx install git+https://github.com/monocsp/remote_ci_monitor
 rcm version
 ```
 
+메인에 합류하는 컴퓨터에서 [한 줄 설치](docs/usage.ko.md#한-줄-설치-macos--linux)를 쓰면 관리자 암호를 한 번 묻고, 그 김에 꺼져 있는 그 컴퓨터의 SSH 서버도 (키로만 받게) 켭니다. 그래서 메인에서 `ssh rcm-<이름>` 으로 들어갈 수 있습니다.
+
 <details>
 <summary><code>pipx</code> 가 없거나 <code>rcm: command not found</code> 가 나올 때</summary>
 

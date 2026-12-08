@@ -381,6 +381,11 @@ question, and is done through `sudo` with these limits. They are what to audit.
   guard (for example "only if the service is really off") is skipped when the guard fails or an
   earlier undo failed, and the line says `left in place: …`. Failed steps are listed in the
   summary and do not change the exit code.
+- A file the installer writes goes through a temporary file in a private folder of yours. Root
+  copies it with `/usr/bin/install`, and the installer then reads the written file back as you
+  (only for modes that anyone may read). If the bytes are not the ones rcm meant to write, because
+  something replaced the temporary file in between, the write counts as failed, the file is
+  removed (or the earlier one is put back) and the summary says so.
 - A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
   kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
   behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier
@@ -394,6 +399,7 @@ question, and is done through `sudo` with these limits. They are what to audit.
 - The coordinator's tool commands run only after you answer yes, once, and each one is checked
   here again with the rules the server uses. Those that need no administrator rights run after
   `sudo -k`, as you, in a new session with no terminal.
+- **sshd.** On a paired worker whose SSH server is off, the same password also turns it on, accepting keys only (decision 620). The step is one `sshd` step. Before anything runs, the installer reads without administrator rights whether sshd is already on (a service state, never the banner on port 22), which package manager exists and whether a `Match` line makes a keys-only setting impossible; an sshd that is on, masked or unreadable, or a `Match` line, means no administrator action at all. Otherwise it writes `/etc/ssh/sshd_config.d/050-rcm.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) before it turns anything on, checks with `sshd -T -C …` and a `Match` grep that the result is keys-only, turns sshd on (macOS: `launchctl enable` and `systemsetup -setremotelogin on`, falling back to `launchctl bootstrap`; Debian, Fedora, SUSE and Arch: the package manager and `systemctl enable --now`) and asks `ssh-keyscan 127.0.0.1` whether it answers. On Linux with a firewall on, a second step opens the sshd port. A failed action undoes what came before it; the conf file is removed only after sshd is seen to be off, otherwise it stays and the summary says `sshd may still be running or start at boot here … check sshd before you remove that file`. A failed sshd step is listed as `not done (failed): sshd — …` with a reason line `sshd_off — …` and does not change the exit code. Nothing rcm did to firewall rules is undone, and an sshd package, host keys and the access group stay. `rcm leave` does not turn sshd off (that needs administrator rights). The live check (`scripts/acceptance/m10_sshd_live.sh`, LV115) refuses to run on a production build machine.
 - On Linux, `loginctl enable-linger` runs only when `loginctl show-user` says `Linger=no`. On a
   macOS worker, `socketfilterfw --add` and `--unblockapp` for the service's own Python run only
   when the firewall is on and that Python lives under the installer's `python/` folder; a shared
