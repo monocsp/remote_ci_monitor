@@ -15,12 +15,14 @@
 //! - 소켓은 `Link` 가 가진 `ConnectFn` 으로 연다. 제품은 늘 `http::connect` 다.
 //! - 비밀(K · 토큰)은 `Debug` · 오류 글 · 로그에 나오지 않는다.
 
-use crate::client::session_id;
+use crate::client::{ClientError, session_id};
+use crate::pair_state::{PairStateWriter, Update};
+use crate::pairing::SentenceArgs;
 use crate::collect::Sha256;
 use crate::http::{self, Base, Body, ConnectFn, Request, Response};
 use crate::outbox::json::{self, Value};
 use crate::pairing::{self, HelloVerdict, Secret};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -293,6 +295,14 @@ impl Read for Hashing<'_> {
     }
 }
 
+/// `&mut dyn Write` 를 짧게 다시 빌린다 — 트레이트 객체의 수명을 줄여야 `send_raw` 가 받는다
+fn reborrow<'a>(s: &'a mut Option<&mut dyn io::Write>) -> Option<&'a mut dyn io::Write> {
+    match s {
+        Some(x) => Some(&mut **x),
+        None => None,
+    }
+}
+
 impl Gate {
     /// `pair_secret` 이 틀렸거나 `https://` 이면 Err(비밀은 오류 글에 싣지 않는다)
     pub fn new(server: &str, pair_secret: &str, link: Link, opts: GateOptions) -> Result<Arc<Gate>, String> {
@@ -409,7 +419,7 @@ impl Gate {
         let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos
         let waiting_on = {
             let st = lock(&self.state);
-            if self.fresh(&st) {
+            if self.fresh(&st) { // mutcheck: rs-paired-hello-skipped-at-start
                 return Ok(());
             }
             if st.next_hello_at.is_some_and(|t| (self.clock)() < t) { st.last.clone() } else { None }
@@ -444,21 +454,26 @@ impl Gate {
 
     /// 토큰 요청 하나 — 관문을 지나고(J1 이 아니면 토큰은 나가지 않는다) 요청마다 새 nonce 를 싣는다.
     /// 연결에 실패하면 확인을 놓는다(J11). 오류 답(401 · 403 · 409)에는 `reject_verified` 를 단다
-    pub fn request(self: &Arc<Self>, mut req: TokenRequest) -> Result<Answer, GateError> {
+    pub fn request(self: &Arc<Self>, req: TokenRequest) -> Result<Answer, GateError> {
+        self.request_with(req, None)
+    }
+
+    /// `request` 와 같되 2xx 본문을 `sink` 로 흘려 받는다(스냅샷 · blob). 오류 답은 늘 `Answer::body` 로 온다
+    pub fn request_with(self: &Arc<Self>, mut req: TokenRequest, mut sink: Option<&mut dyn std::io::Write>) -> Result<Answer, GateError> {
         self.ensure(None)?;
         let nonce = new_nonce();
         let mut headers = std::mem::take(&mut req.headers);
-        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone()));
+        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone())); // mutcheck: rs-paired-request-without-nonce
         headers.push(("Authorization".into(), format!("Bearer {}", req.token)));
         let body = std::mem::replace(&mut req.body, Body::Empty);
         let (sent, sha) = match body {
             Body::Stream(inner, n) => {
                 let mut hashing = Hashing { inner, sha: Sha256::default() };
-                let sent = self.send_raw(req.method, req.path, req.timeout, headers, Body::Stream(&mut hashing, n));
+                let sent = self.send_raw(req.method, req.path, req.timeout, headers, Body::Stream(&mut hashing, n), reborrow(&mut sink));
                 (sent, hashing.sha.hexdigest())
             }
-            Body::Bytes(b) => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Bytes(b)), pairing::body_sha256(b)),
-            Body::Empty => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Empty), pairing::body_sha256(b"")),
+            Body::Bytes(b) => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Bytes(b), reborrow(&mut sink)), pairing::body_sha256(b)),
+            Body::Empty => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Empty, reborrow(&mut sink)), pairing::body_sha256(b"")),
         };
         let resp: Response = match sent {
             Ok(r) => r,
@@ -476,9 +491,30 @@ impl Gate {
     }
 
     /// 요청 하나를 이 관문의 `ConnectFn` 으로 보낸다(리디렉트를 따르지 않는다)
-    fn send_raw<'x>(&self, method: &'x str, path: &'x str, timeout: Duration, headers: Vec<(String, String)>, body: Body<'x>) -> io::Result<Response> {
+    fn send_raw<'x>(
+        &self,
+        method: &'x str,
+        path: &'x str,
+        timeout: Duration,
+        headers: Vec<(String, String)>,
+        body: Body<'x>,
+        sink: Option<&mut dyn io::Write>,
+    ) -> io::Result<Response> {
         let out = Request { method, path, headers, body, timeout };
-        http::send_via(&*self.link.connect, &self.base, out, None)
+        http::send_via(&*self.link.connect, &self.base, out, sink)
+    }
+
+    /// 다음 hello 까지 기다릴 초(J2 ~ J5 의 물러섬). 물러섬 시각이 없으면 5초 — Python `_hello_wait`
+    pub fn hello_wait_seconds(&self) -> f64 {
+        match lock(&self.state).next_hello_at {
+            Some(t) => (t - (self.clock)()).max(0.0),
+            None => RETRY_START_SECONDS,
+        }
+    }
+
+    /// 지금 쓰는 시계(초) — 관문과 같은 시계로 판정 쪽도 잰다
+    pub fn now(&self) -> f64 {
+        (self.clock)()
     }
 
     // ── 이름 URL 의 주소 집합(J14) ──────────────────────────────────────────
@@ -559,6 +595,381 @@ impl Gate {
     pub fn stop(&self) {
         self.recheck_stopped.store(true, Ordering::SeqCst);
         self.wake_up();
+    }
+}
+
+// ── 짝지은 워커의 판정(M13 PR2, 결정 687) ───────────────────────────────────
+
+/// 토큰 요청의 거절 → J 번호(M5t-c §4.3 판정 표). `Today` 는 짝짓지 않은 워커와 같은 오늘의 처리다
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Verdict {
+    Today,
+    J6,
+    J6u,
+    J7,
+    J7u,
+    J8,
+    J9,
+    J9u,
+    J12,
+    J12u,
+    /// 검증된 `protocol_required` — 오늘의 종료 3
+    Jproto,
+    J13,
+}
+
+/// 기동 길 거절의 결과
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartAct {
+    /// 오늘의 처리로 간다
+    Today,
+    /// 이만큼(초) 기다렸다 같은 요청을 다시 한다. 멈춤 신호면 종료 0
+    Wait(f64),
+    /// 검증된 종료 증거 — 기동이면 바로 종료 0, 도는 중이면 끝내는 중이다
+    End { finishing: bool },
+}
+
+/// 끝내는 중의 요지(되풀이 줄 · 관문을 닫은 이유)
+fn gist_of(reason: &str) -> String {
+    match reason {
+        "token_rejected" => "the coordinator rejected this worker's token",
+        "proof_bad_mac" => "the coordinator rejected this worker's pairing proof",
+        "pool_mismatch" => "this worker's token is bound to another pool",
+        other => other,
+    }
+    .to_string()
+}
+
+/// 끝내는 중의 요지 — 죽은 세션 큐의 줄에도 쓴다
+pub fn finishing_gist(reason: &str) -> String {
+    gist_of(reason)
+}
+
+#[derive(Default)]
+struct PairInner {
+    warned: HashMap<(String, String), f64>,
+    /// 등록 재시도 물러섬(5 → 60초). 등록 성공만 되돌린다
+    retry: f64,
+    holds: HashMap<String, (f64, f64)>,
+    bad_macs: u32,
+    finishing: Option<String>,
+    registered: bool,
+    /// 이 프로세스가 검증된 종료 증거를 받은 이유(J6 · J7 3번째 · J9 · J12)
+    terminal: Option<String>,
+    /// 상태 파일에 마지막으로 적은 `reason`(hello 의 경고를 지울지 정한다)
+    reason: Option<String>,
+}
+
+/// 짝지은 워커의 판정 · 상태. 워커 하나에 하나이고 Python `RemoteWorker` 의 `_pair_*` 에 맞는다
+pub struct Pair {
+    pub gate: Arc<Gate>,
+    pub state: Arc<PairStateWriter>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+    inner: Mutex<PairInner>,
+}
+
+impl Pair {
+    pub fn new(gate: Arc<Gate>, state: Arc<PairStateWriter>, log: Arc<dyn Fn(&str) + Send + Sync>) -> Arc<Pair> {
+        let pair = Arc::new(Pair { gate, state, log, inner: Mutex::new(PairInner { retry: RETRY_START_SECONDS, ..PairInner::default() }) });
+        let weak = Arc::downgrade(&pair);
+        pair.gate.add_listener(move |h| {
+            if let Some(p) = weak.upgrade() {
+                p.on_hello(h);
+            }
+        });
+        pair
+    }
+
+    fn say(&self, text: &str) {
+        (self.log)(text);
+    }
+
+    pub fn dialed(&self) -> String {
+        self.gate.dialed()
+    }
+
+    pub fn finishing(&self) -> Option<String> {
+        lock(&self.inner).finishing.clone()
+    }
+
+    /// 이 프로세스가 검증된 종료 증거를 받았나(이유)
+    pub fn terminal_reason(&self) -> Option<String> {
+        lock(&self.inner).terminal.clone()
+    }
+
+    pub fn is_registered(&self) -> bool {
+        lock(&self.inner).registered
+    }
+
+    /// 같은 (dialed, 판정)의 경고를 처음 한 번 쓰고 그 뒤 600초마다
+    fn warn(&self, key: (String, String), text: &str) {
+        let now = self.gate.now();
+        {
+            let mut g = lock(&self.inner);
+            if g.warned.get(&key).is_some_and(|last| now - last < WARN_REPEAT_SECONDS) { // mutcheck: rs-pair-warn-not-repeated
+                return;
+            }
+            g.warned.insert(key, now);
+        }
+        self.say(text);
+    }
+
+    fn update(&self, u: Update) {
+        if let Some(Some(r)) = &u.reason {
+            lock(&self.inner).reason = Some(r.clone());
+        } else if matches!(u.reason, Some(None)) {
+            lock(&self.inner).reason = None;
+        }
+        self.state.update(u);
+    }
+
+    /// hello 하나의 판정(J1 ~ J5) → 경고와 상태 파일. 관문이 hello 마다 부른다
+    pub fn on_hello(&self, h: &Hello) {
+        if h.verdict == HelloVerdict::Ok {
+            let mut gone = false;
+            {
+                let mut g = lock(&self.inner);
+                let keys: Vec<(String, String)> = g.warned.keys().filter(|k| k.0 == h.dialed && matches!(k.1.as_str(), "mismatch" | "refused_address" | "unavailable" | "other")).cloned().collect();
+                for k in keys {
+                    g.warned.remove(&k);
+                    gone = true;
+                }
+            }
+            if gone {
+                self.say(&format!("server at {} verified again", h.dialed));
+            }
+            let stale = lock(&self.inner).reason.as_deref().is_some_and(|r| r.starts_with("hello_") || r.starts_with("discovery_"));
+            let mut u = Update { dialed: Some(Some(h.dialed.clone())), server_identity: Some("verified".into()), ..Update::default() };
+            if stale {
+                u.reason = Some(None);
+            }
+            self.update(u);
+            return;
+        }
+        let (identity, reason) = match h.verdict {
+            HelloVerdict::Mismatch => ("failing", "hello_bad_mac"),
+            HelloVerdict::RefusedAddress => ("failing", "hello_wrong_address"),
+            HelloVerdict::Unavailable => ("unknown", "hello_no_answer"),
+            _ => ("unknown", "hello_unrecognized"),
+        };
+        let key = match h.verdict {
+            HelloVerdict::Mismatch => "mismatch",
+            HelloVerdict::RefusedAddress => "refused_address",
+            HelloVerdict::Unavailable => "unavailable",
+            _ => "other",
+        };
+        self.warn((h.dialed.clone(), key.to_string()), &pairing::hello_sentence(h.verdict, h.status, &h.dialed));
+        self.update(Update { dialed: Some(Some(h.dialed.clone())), server_identity: Some(identity.into()), reason: Some(Some(reason.into())), ..Update::default() });
+    }
+
+    /// 거절 하나 → J 번호. 도는 중(`registering` 거짓)은 401 과 펜싱만 판정한다
+    pub fn verdict(&self, e: &ClientError, registering: bool) -> Verdict {
+        let proved = e.pair.reject_verified == Some(true);
+        let code = e.code();
+        if e.status == 401 {
+            return if proved { Verdict::J6 } else { Verdict::J6u };
+        }
+        if e.status == 409 && code == Some("session_fenced") {
+            return if proved { Verdict::J12 } else { Verdict::J12u }; // mutcheck: rs-fenced-unverified-exits
+        }
+        if !registering {
+            return Verdict::Today;
+        }
+        if e.status == 403 && code == Some("pair_proof_invalid") {
+            return match e.body.get("reason").and_then(Value::as_str) {
+                Some("bad_mac") => if proved { Verdict::J7 } else { Verdict::J7u }, // mutcheck: rs-unproved-bad-mac-counted
+                Some("expired" | "reused") => Verdict::J8, // mutcheck: rs-expired-proof-ends
+                _ => Verdict::J13,
+            };
+        }
+        if e.status == 409 && code == Some("pool_mismatch") {
+            return if proved { Verdict::J9 } else { Verdict::J9u };
+        }
+        if e.status == 409 && code == Some("protocol_required") {
+            return if proved { Verdict::Jproto } else { Verdict::J13 };
+        }
+        if e.status == 409 && e.body.get("server_version").is_some_and(|v| *v != Value::Null) {
+            return Verdict::Today; // M5t-b 의 버전 409 — 오늘의 따라가기 길
+        }
+        if (400..500).contains(&e.status) {
+            return Verdict::J13; // mutcheck: rs-registration-4xx-exits-2
+        }
+        Verdict::Today
+    }
+
+    /// 검증된 종료 증거(J6 · J7 3번째 · J9) — 그 순간 상태 파일에 쓰고 문장을 남긴다
+    fn terminal(&self, reason: &str, sentence: &str) {
+        lock(&self.inner).terminal = Some(reason.to_string());
+        self.state.terminal(reason); // mutcheck: rs-terminal-written-at-exit
+        self.say(sentence);
+    }
+
+    /// 끝내는 중 — 새 claim 0, 토큰 0. 도는 잡은 끝까지 돈다
+    fn begin_finishing(&self, reason: &str) {
+        {
+            let mut g = lock(&self.inner);
+            if g.finishing.is_some() {
+                return;
+            }
+            g.finishing = Some(reason.to_string());
+        }
+        self.gate.close(&gist_of(reason)); // mutcheck: rs-finishing-keeps-claiming
+    }
+
+    fn end(&self, reason: &str, sentence: &str) -> StartAct {
+        self.terminal(reason, sentence);
+        let registered = lock(&self.inner).registered;
+        if registered {
+            self.begin_finishing(reason);
+        }
+        StartAct::End { finishing: registered }
+    }
+
+    fn retry_state(&self, reason: &str, proved: Option<bool>, key: &str, text: &str) {
+        self.warn((self.dialed(), key.to_string()), text);
+        let mut u = Update { registration: Some("retrying".into()), reason: Some(Some(reason.into())), ..Update::default() };
+        if let Some(p) = proved {
+            u.reject_verified = Some(Some(p));
+        }
+        self.update(u);
+    }
+
+    /// 등록 재시도 물러섬 하나(5 → 60초) — 이번에 기다릴 초를 주고 다음 몫을 두 배로 한다
+    pub fn next_retry_wait(&self) -> f64 {
+        let mut g = lock(&self.inner);
+        let left = g.retry;
+        g.retry = (left * 2.0).min(RETRY_MAX_SECONDS);
+        left
+    }
+
+    /// 기동 길(프로토콜 확인 · whoami · 등록)의 거절
+    pub fn refused_at_start(&self, e: &ClientError, registering: bool) -> StartAct {
+        let act = self.verdict(e, registering);
+        let d = self.dialed();
+        let args = SentenceArgs { pool: e.body.get("reason").and_then(Value::as_str), ..SentenceArgs::default() };
+        let said = |kind: &str, a: &SentenceArgs| pairing::pair_sentence(kind, &d, a).unwrap_or_default();
+        match act {
+            Verdict::Today | Verdict::Jproto => return StartAct::Today,
+            Verdict::J12 => {
+                lock(&self.inner).terminal = Some("fenced".into());
+                self.state.terminal("fenced");
+                return StartAct::Today;
+            }
+            Verdict::J6 => return self.end("token_rejected", &said("J6", &args)),
+            Verdict::J7 => {
+                let n = {
+                    let mut g = lock(&self.inner);
+                    g.bad_macs += 1;
+                    g.bad_macs
+                };
+                if n >= BAD_MAC_LIMIT {
+                    return self.end("proof_bad_mac", &said("J7", &args));
+                }
+                self.say(&said("J7-once", &SentenceArgs { n: Some(i64::from(n)), ..SentenceArgs::default() }));
+                self.update(Update { registration: Some("retrying".into()), reason: Some(Some("proof_bad_mac".into())), reject_verified: Some(Some(true)), ..Update::default() });
+                return StartAct::Wait(BAD_MAC_RETRY_SECONDS);
+            }
+            Verdict::J9 => return self.end("pool_mismatch", &said("J9", &args)),
+            _ => {}
+        }
+        self.gate.invalidate(); // 다음 토큰 요청 앞에 hello(J6′ · J12′, 그 밖은 등록마다 hello)
+        match act {
+            Verdict::J6u => self.retry_state("token_rejected", Some(false), "J6'", &said("J6'", &args)),
+            Verdict::J7u => self.retry_state("proof_bad_mac", Some(false), "J7'", &said("J7'", &args)),
+            Verdict::J8 => {
+                lock(&self.inner).bad_macs = 0;
+                let why = e.body.get("reason").and_then(Value::as_str).unwrap_or("None").to_string();
+                let text = said("J8", &SentenceArgs { why: Some(&why), ..SentenceArgs::default() });
+                self.retry_state(&format!("proof_{why}"), None, &format!("J8-{why}"), &text);
+            }
+            Verdict::J9u => self.retry_state("pool_mismatch", Some(false), "J9'", &said("J9'", &args)),
+            Verdict::J12u => self.retry_state("fenced", Some(false), "J12'", &said("J12'", &args)),
+            _ => {
+                let text = said("J13", &SentenceArgs { status: Some(i64::from(e.status)), code: e.code(), error: Some(&e.message), ..SentenceArgs::default() });
+                self.retry_state("registration_refused", None, &format!("J13-{}", e.status), &text);
+            }
+        }
+        StartAct::Wait(self.next_retry_wait())
+    }
+
+    /// 도는 중(heartbeat · claim · 보고)의 거절. 참이면 처리했다. J12(검증된 펜싱)는 거짓 — 펜싱 처리로 간다.
+    /// `kind` 가 있으면 J6′ · J12′ 뒤 그 종류의 요청을 등록 재시도 물러섬만큼 쉰다
+    pub fn refused_running(&self, e: &ClientError, kind: Option<&str>) -> bool {
+        let act = self.verdict(e, false);
+        let d = self.dialed();
+        let said = |k: &str| pairing::pair_sentence(k, &d, &SentenceArgs::default()).unwrap_or_default();
+        match act {
+            Verdict::J6 => {
+                if self.finishing().is_none() {
+                    self.terminal("token_rejected", &said("J6"));
+                    self.begin_finishing("token_rejected");
+                }
+                true
+            }
+            Verdict::J6u | Verdict::J12u => {
+                self.gate.invalidate(); // J12′ 는 잡을 멈추지 않는다(343)
+                let (reason, key) = if act == Verdict::J6u { ("token_rejected", "J6'") } else { ("fenced", "J12'") };
+                self.retry_state(reason, Some(false), key, &said(key));
+                if let Some(k) = kind {
+                    self.hold(k); // mutcheck: rs-unproved-refusal-not-held
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// J6′ · J12′ — 그 종류의 요청을 5 → 60초 쉰다
+    fn hold(&self, kind: &str) {
+        let now = self.gate.now();
+        let mut g = lock(&self.inner);
+        let step = g.holds.get(kind).map_or(RETRY_START_SECONDS, |h| h.0);
+        g.holds.insert(kind.to_string(), ((step * 2.0).min(RETRY_MAX_SECONDS), now + step));
+    }
+
+    /// 그 종류의 요청을 다시 보내기까지 남은 초. 0 이면 지금 보낸다
+    pub fn held_for(&self, kind: &str) -> f64 {
+        let now = self.gate.now();
+        lock(&self.inner).holds.get(kind).map_or(0.0, |h| (h.1 - now).max(0.0))
+    }
+
+    /// 그 종류의 요청이 2xx 를 받았다 — 물러섬을 5초로 되돌린다
+    pub fn answered(&self, kind: &str) {
+        let mut g = lock(&self.inner);
+        if !g.holds.is_empty() {
+            g.holds.remove(kind); // mutcheck: rs-heartbeat-2xx-keeps-hold
+        }
+    }
+
+    /// 검증된 펜싱(J12) — 상태 파일에 그 순간 남긴다
+    pub fn fenced(&self) {
+        lock(&self.inner).terminal = Some("fenced".into());
+        self.state.terminal("fenced"); // mutcheck: rs-proved-fence-without-record
+    }
+
+    /// 서버를 확인하지 못해 토큰이 나가지 않았다(J2 ~ J5). 참이면 hello 물러섬만큼 기다렸다 다시 한다
+    pub fn hello_wait(&self, e: &ClientError) -> Option<f64> {
+        e.is_unverified().then(|| self.gate.hello_wait_seconds())
+    }
+
+    /// 등록이 성공했다 — `last_terminal` 이 지워지는 유일한 때
+    pub fn registered(&self) {
+        {
+            let mut g = lock(&self.inner);
+            g.registered = true;
+            g.bad_macs = 0;
+            g.retry = RETRY_START_SECONDS;
+        }
+        self.state.registered();
+    }
+
+    /// 끝내는 중의 되풀이 줄 — 도는 잡이 `n` 개일 때 10분마다
+    pub fn say_finishing(&self, n: usize) {
+        let Some(reason) = self.finishing() else { return };
+        if n == 0 {
+            return;
+        }
+        self.warn(("finishing".into(), String::new()), &pairing::finishing_sentence(&reason, n)); // mutcheck: rs-finishing-said-per-lane
     }
 }
 

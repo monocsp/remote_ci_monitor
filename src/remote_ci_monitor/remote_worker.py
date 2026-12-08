@@ -4330,6 +4330,15 @@ class RemoteWorker:
         st.update(process_start=process_start(os.getpid()))
         st.start()
 
+    def release_pair_state(self) -> None:
+        """`rcmw` 로 exec 하기 직전 — 스레드를 멈추되 `exited` 는 쓰지 않는다(M13 PR2).
+        띄우지 않았으면 아무것도 안 한다."""
+        st = self.pair_state
+        if st is None or not self._pair_state_open or self._pair_state_closed:
+            return
+        self._pair_state_closed = True
+        st.release()
+
     def close_pair_state(self, code: int) -> None:
         """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다."""
         st = self.pair_state

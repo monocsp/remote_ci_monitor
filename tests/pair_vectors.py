@@ -728,6 +728,27 @@ def _read_rows() -> list[dict[str, Any]]:
     return out
 
 
+REDACT_URLS = (
+    "http://192.0.2.10:8787",
+    "http://192.0.2.10:8787/x",
+    "http://alice@192.0.2.10:8787",
+    "http://alice:secret@192.0.2.10:8787",
+    "http://alice:pa/ss@h:8787",  # 비밀번호의 `/` — 첫 `/` 에서 끊으면 뒷부분이 남는다
+    "http://alice:pa?ss@192.0.2.10:8787",
+    "http://alice:pa#ss@192.0.2.10:8787",
+    "http://alice:p@ss@192.0.2.10:8787",
+    "http://alice:pa/ss/word@192.0.2.10:8787/x",
+    "alice:pa/ss@192.0.2.10:8787",
+)
+
+
+def _redact_rows() -> list[dict[str, Any]]:
+    """`redact_userinfo` — 로그 · 경고 키 · 상태 파일에 싣는 주소의 사용자 정보(M13 PR2)."""
+    from remote_ci_monitor.client import redact_userinfo
+
+    return [{"url": url, "want": redact_userinfo(url)} for url in REDACT_URLS]
+
+
 def build() -> dict[str, Any]:
     return {
         "note": (
@@ -746,6 +767,7 @@ def build() -> dict[str, Any]:
         "constants": _constants(),
         "state": _state(),
         "state_read": _read_rows(),
+        "redact_userinfo": _redact_rows(),
     }
 
 

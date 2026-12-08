@@ -1617,5 +1617,47 @@
    "want_status": "ok",
    "want_last_terminal": null
   }
+ ],
+ "redact_userinfo": [
+  {
+   "url": "http://192.0.2.10:8787",
+   "want": "http://192.0.2.10:8787"
+  },
+  {
+   "url": "http://192.0.2.10:8787/x",
+   "want": "http://192.0.2.10:8787/x"
+  },
+  {
+   "url": "http://alice@192.0.2.10:8787",
+   "want": "http://***@192.0.2.10:8787"
+  },
+  {
+   "url": "http://alice:secret@192.0.2.10:8787",
+   "want": "http://***@192.0.2.10:8787"
+  },
+  {
+   "url": "http://alice:pa/ss@h:8787",
+   "want": "http://***@h:8787"
+  },
+  {
+   "url": "http://alice:pa?ss@192.0.2.10:8787",
+   "want": "http://***@192.0.2.10:8787"
+  },
+  {
+   "url": "http://alice:pa#ss@192.0.2.10:8787",
+   "want": "http://***@192.0.2.10:8787"
+  },
+  {
+   "url": "http://alice:p@ss@192.0.2.10:8787",
+   "want": "http://***@192.0.2.10:8787"
+  },
+  {
+   "url": "http://alice:pa/ss/word@192.0.2.10:8787/x",
+   "want": "http://***@192.0.2.10:8787/x"
+  },
+  {
+   "url": "alice:pa/ss@192.0.2.10:8787",
+   "want": "***@192.0.2.10:8787"
+  }
  ]
 }

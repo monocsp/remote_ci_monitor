@@ -1634,8 +1634,9 @@ yet, and exits 2 with one line:
 rcm: server = "auto" is not supported by the Rust worker yet — use implementation = "python"
 ```
 
-The same line names `server = ""`, `pair_secret` (a paired worker) and an `https://` server: the
-Rust worker has no TLS. Run those machines on the Python worker. The Rust worker does not follow
+The same line names `server = ""` and an `https://` server: the Rust worker has no TLS, and it
+does not look for a server by itself yet (a paired `server = "auto"` is refused with the same
+line). Run those machines on the Python worker. The Rust worker does not follow
 redirects either. A 3xx answer counts as a failed request: the worker backs off as for a 5xx,
 keeps what it has to report, and logs once a minute
 
@@ -1644,6 +1645,33 @@ server answered 301 — rcmw does not follow redirects; set server to the final 
 ```
 
 The Python worker follows redirects, so a `server` URL behind a redirect works there.
+
+### A paired Rust worker
+
+A worker whose `worker.toml` holds `pair_secret` (written by `rcm setup --pair`) can set
+`implementation = "rust"`; nothing else changes in the file. It then behaves like a paired Python
+worker:
+
+- `rcm worker` says hello to the coordinator **before** it asks for `rcmw`, for the version
+  follow and for anything else that carries the token. A server that cannot prove it is the
+  coordinator gets no token and no download request. The worker waits and tries again (5 → 60
+  seconds), and a coordinator that comes back is found without a restart. The same applies to
+  `rcm worker --check`: it shows `server identity` first and, when that fails, a `rust binary` row
+  of `FAIL — skipped: server not verified`.
+- A download that fails for a reason that may pass (the server is unreachable or not verified, 401,
+  5xx, a cut-off body) is tried again with the same 5 → 60 seconds back-off. One that waiting
+  cannot change (a 3xx, 403, a 404 without a code, a wrong sha256 or size) still ends with exit 2.
+  A 404 `no_worker_binary` still runs the Python worker with the same file.
+- `rcmw` itself sends its proof with every registration, judges refusals the way the Python
+  worker does (a token the coordinator rejects *and proves* ends the worker after the running jobs
+  finish and exits 0; the same answer without proof is retried), keeps the pairing state file
+  (see [Reading a paired worker's state file](#reading-a-paired-workers-state-file)) and, on a
+  restart through the installed `rcm`, writes `exited` before it hands over.
+- The `pair_secret` reaches `rcmw` over the unnamed file like the token. It is never in the
+  arguments, the environment, a job's environment, a log or the state file.
+
+Not in this release for a paired Rust worker: finding the server with `server = "auto"`, and
+checking a move announcement against the pairing key.
 
 ### Signing and the quarantine attribute
 

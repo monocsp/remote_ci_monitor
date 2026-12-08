@@ -14049,39 +14049,6 @@ MUTANTS = (
     ),
     # ── M5u PR4 — Python 앞단(worker_launch · 관문, docs/m5u-workplan.md §7.6) ──
     Mutant(
-        # 관문 한 줄을 서버 찾기 갈래 뒤로 — auto 머신이 A1(또는 mDNS)부터 타고 M5u 줄이 안 나온다
-        name="m5u-gate-after-discovery",
-        path="src/remote_ci_monitor/cli.py",
-        old=(
-            "    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery\n"
-            "    if cfg.wants_discovery:\n"
-            "        if not cfg.pair_secret:\n"
-            "            # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)\n"
-            "            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)"
-            "  # mutcheck: unpaired-auto-worker-discovers\n"
-            "        handed = _found_server_from_boot()\n"
-            "        if handed:\n"
-            "            cfg.server = handed\n"
-            "        cfg.discovered_server = True  # type: ignore[attr-defined]\n"
-            "    return cfg\n"
-        ),
-        new=(
-            "    if cfg.wants_discovery:\n"
-            "        if not cfg.pair_secret:\n"
-            "            raise ConfigError(A1_UNPAIRED_AUTO_WORKER)\n"
-            "        handed = _found_server_from_boot()\n"
-            "        if handed:\n"
-            "            cfg.server = handed\n"
-            "        cfg.discovered_server = True  # type: ignore[attr-defined]\n"
-            "    worker_launch.refuse_unsupported(cfg)\n"
-            "    return cfg\n"
-        ),
-        tests=(
-            "tests/test_worker_launch_m5u.py::"
-            "test_rw32_b_auto_or_empty_server_is_refused_before_discovery",
-        ),
-    ),
-    Mutant(
         # 관문의 셋째 조건(`https://`)이 빠진다 — TLS 없는 Rust 워커가 그 서버로 exec 된다
         name="m5u-gate-allows-https",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -14101,9 +14068,7 @@ MUTANTS = (
             "  # mutcheck: m5u-paired-config-runs-rust\n"
         ),
         new="    if True:\n",
-        tests=(
-            "tests/test_worker_launch_m5u.py::test_rw32_a_a_field_rust_does_not_know_is_refused",
-        ),
+        tests=("tests/test_worker_launch_m5u.py::test_rw32_e_https_server_is_refused",),
     ),
     Mutant(
         # 쓸 수 없는 바이너리에서 Python 워커로 물러난다(결정 362 위반)
@@ -14779,7 +14744,7 @@ MUTANTS = (
         # M5u PR4 셋째 라운드(§7.5 프로토콜 고리) — 죽은 세션 큐를 보내지 않고 등록한다
         name="rs-dead-queue-after-register",
         path="rust/rcmw/src/worker.rs",
-        old=("        let registered = self.send_dead_queues().and_then(|_| {"),
+        old=("        let registered = self.send_dead_queues(&token_name).and_then(|_| {"),
         new="        let registered = Ok::<(), Exit>(()).and_then(|_| {",
         tests=(
             "worker::tests::rw14_a_e_rl46_a_dead_queue_answered_5xx_for_300s_is_left_on_disk_and_the_worker_registers",
@@ -15373,7 +15338,7 @@ MUTANTS = (
         name="m5u-check-skips-rcmw",
         path="src/remote_ci_monitor/cli.py",
         old=(
-            "        binary = worker_launch.binary_row(cfg) if rust else None"
+            "        binary = worker_launch.binary_row(cfg) if eager else None"
             "  # mutcheck: m5u-check-skips-rcmw\n"
         ),
         new="        binary = None\n",
@@ -29065,6 +29030,576 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_leave_notifier_m10.py::test_lv128_the_worker_that_begins_finishing_on_a_proved_401_removes_nothing_itself",
+        ),
+    ),
+    Mutant(
+        # 등록 본문에 pair_proof 가 빠진다 — 서버가 짝지은 워커를 증명 없이 받는다
+        name="rs-register-without-proof",
+        path="rust/rcmw/src/client.rs",
+        old=(
+            '            body.push(("pair_proof", json::object(vec![("challenge", V'
+            'alue::Str(c)), ("mac", Value::Str(mac))]))); // mutcheck: rs-register-'
+            "without-proof\n"
+        ),
+        new=("            let _ = (c, mac);\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp26_the_registration_carries_a_proof_bound_to_the_hello_before_it",
+        ),
+    ),
+    Mutant(
+        # 같은 경고가 600초가 지나도 다시 나오지 않는다
+        name="rs-pair-warn-not-repeated",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "            if g.warned.get(&key).is_some_and(|last| now - last < WARN"
+            "_REPEAT_SECONDS) { // mutcheck: rs-pair-warn-not-repeated\n"
+        ),
+        new=("            if g.warned.contains_key(&key) {\n"),
+        tests=("worker::tests::pair_the_same_warning_is_said_once_and_again_after_600_seconds",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 검증되지 않은 session_fenced 도 검증된 것처럼 끝낸다(J12′ 가 J12 가 된다)
+        name="rs-fenced-unverified-exits",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "            return if proved { Verdict::J12 } else { Verdict::J12u }; "
+            "// mutcheck: rs-fenced-unverified-exits\n"
+        ),
+        new=("            return Verdict::J12;\n"),
+        tests=("worker::tests::pair_the_verdict_table_follows_the_j_rows",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 증명 없는 bad_mac 도 3번 셈에 든다 — 경로 위의 누구나 워커를 멈춘다
+        name="rs-unproved-bad-mac-counted",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '                Some("bad_mac") => if proved { Verdict::J7 } else { Ve'
+            "rdict::J7u }, // mutcheck: rs-unproved-bad-mac-counted\n"
+        ),
+        new=('                Some("bad_mac") => Verdict::J7,\n'),
+        tests=("worker::tests::pair_the_verdict_table_follows_the_j_rows",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 그 밖의 등록 4xx 가 J13(물러서며 다시)이 아니라 오늘의 종료 2 로 간다
+        name="rs-registration-4xx-exits-2",
+        path="rust/rcmw/src/gate.rs",
+        old=("            return Verdict::J13; // mutcheck: rs-registration-4xx-exits-2\n"),
+        new=("            return Verdict::Today;\n"),
+        tests=("worker::tests::pair_the_verdict_table_follows_the_j_rows",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 끝내는 중에도 관문이 열려 있다 — 토큰이 계속 나간다
+        name="rs-finishing-keeps-claiming",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "        self.gate.close(&gist_of(reason)); // mutcheck: rs-finishing-keeps-claiming\n"
+        ),
+        new=("        let _ = gist_of(reason);\n"),
+        tests=(
+            "worker::tests::rp80_a_lane_backing_off_to_register_again_ends_when_another_thread_gets_a_proved_401",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 검증되지 않은 거절 뒤에 쉬지 않는다 — 서버를 두들긴다
+        name="rs-unproved-refusal-not-held",
+        path="rust/rcmw/src/gate.rs",
+        old=("                    self.hold(k); // mutcheck: rs-unproved-refusal-not-held\n"),
+        new=("                    let _ = k;\n"),
+        tests=(
+            "worker::tests::rp60_unproved_heartbeat_refusals_are_spaced_5_10_20_40_60_60_seconds_apart",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 2xx 를 받아도 물러섬이 5초로 돌아오지 않는다
+        name="rs-heartbeat-2xx-keeps-hold",
+        path="rust/rcmw/src/gate.rs",
+        old=("            g.holds.remove(kind); // mutcheck: rs-heartbeat-2xx-keeps-hold\n"),
+        new=("            let _ = kind;\n"),
+        tests=(
+            "worker::tests::rp60_unproved_heartbeat_refusals_are_spaced_5_10_20_40_60_60_seconds_apart",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 끝내는 중의 줄이 부를 때마다 찍힌다 — 레인이 넷이면 넷이다
+        name="rs-finishing-said-per-lane",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '        self.warn(("finishing".into(), String::new()), &pairing::finis'
+            "hing_sentence(&reason, n)); // mutcheck: rs-finishing-said-per-lane\n"
+        ),
+        new=("        self.say(&pairing::finishing_sentence(&reason, n));\n"),
+        tests=("worker::tests::rp79_the_finishing_line_is_said_once_for_all_lanes",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 물러서는 등록 고리가 끝내는 중을 보지 못한다 — 검증된 401 뒤에도 등록한다
+        name="rs-register-loop-ignores-finishing",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if pair.is_some_and(|p| p.finishing().is_some()) { // mutcheck"
+            ": rs-register-loop-ignores-finishing\n"
+        ),
+        new=("        if false {\n"),
+        tests=(
+            "worker::tests::rp80_a_lane_backing_off_to_register_again_ends_when_another_thread_gets_a_proved_401",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # Debug 가 pair_secret 을 그대로 찍는다
+        name="rs-handoff-debug-shows-pair-secret",
+        path="rust/rcmw/src/handoff.rs",
+        old=(
+            '            .field("pair_secret", &format_args!("<redacted>")) // mutc'
+            "heck: rs-handoff-debug-shows-pair-secret\n"
+        ),
+        new=('            .field("pair_secret", &self.pair_secret)\n'),
+        tests=("handoff::tests::rp51_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # exec 로 다시 실행하기 전에 exited 를 쓰지 않는다
+        name="rs-pair-state-release-skips-exited",
+        path="rust/rcmw/src/pair_state.rs",
+        old=("        self.close(code, reason); // mutcheck: rs-pair-state-release-skips-exited\n"),
+        new=("        let _ = (code, reason);\n"),
+        tests=(
+            "pair_state::tests::rp43_release_writes_exited_once_before_the_exec_and_stops_the_thread",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 403 · 3xx · 코드 없는 404 도 끝없이 다시 한다 — 종료 2 가 사라진다
+        name="rs-binary-403-retries",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=("            retry=code == 401 or code >= 500,  # mutcheck: rs-binary-403-retries\n"),
+        new=("            retry=True,\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp191_answers_that_waiting_cannot_change_are_not_retryable",
+        ),
+    ),
+    Mutant(
+        # 짝지은 설정의 일시 실패가 종료 2 가 된다
+        name="rs-paired-fetch-failure-exits-2",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2\n"
+        ),
+        new=("        if False:\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp190_find_binary_lets_a_retryable_failure_through_only_for_a_paired_config",
+        ),
+    ),
+    Mutant(
+        # 앞단이 hello 와 판정 없이 바이너리를 받으러 간다
+        name="rs-front-end-skips-the-gate",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
+        new=("                pass\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+        ),
+    ),
+    Mutant(
+        # 따라가기 · 바이너리 받기의 요청이 관문 없이 토큰을 싣는다(F3)
+        name="rs-front-end-gate-after-follow",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            follow.set_pair_gate(gate)  # mutcheck: rs-front-end-gate-after-follow\n"
+        ),
+        new=("            _ = gate\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
+        ),
+    ),
+    Mutant(
+        # 토큰 요청에 nonce 헤더를 싣지 않는다
+        name="rs-paired-request-without-nonce",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone'
+            "())); // mutcheck: rs-paired-request-without-nonce\n"
+        ),
+        new=("        let _ = nonce.clone();\n"),
+        tests=(
+            "tests/test_worker_pair_golden_m13.py::test_rp29_a_paired_rust_worker_matches_the_same_golden[start]",
+        ),
+    ),
+    Mutant(
+        # 첫 토큰 요청 앞의 hello 를 뺀다 — 확인 없이 토큰이 나간다
+        name="rs-paired-hello-skipped-at-start",
+        path="rust/rcmw/src/gate.rs",
+        old=("            if self.fresh(&st) { // mutcheck: rs-paired-hello-skipped-at-start\n"),
+        new=("            if true {\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp30_a_wrong_mac_server_never_gets_an_authorization_header",
+        ),
+    ),
+    Mutant(
+        # `last_terminal` 을 받은 순간이 아니라 끝날 때 쓴다
+        name="rs-terminal-written-at-exit",
+        path="rust/rcmw/src/gate.rs",
+        old=("        self.state.terminal(reason); // mutcheck: rs-terminal-written-at-exit\n"),
+        new="",
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stopped",
+        ),
+    ),
+    Mutant(
+        # `expired` · `reused` 에 끝낸다
+        name="rs-expired-proof-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '                Some("expired" | "reused") => Verdict::J8, /'
+            "/ mutcheck: rs-expired-proof-ends\n"
+        ),
+        new=('                Some("expired" | "reused") => Verdict::J6,\n'),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp70_a_proof_older_than_two_minutes_is_retried_with_a_new_challenge",
+        ),
+    ),
+    Mutant(
+        # 검증된 펜싱을 상태 파일에 적지 않는다
+        name="rs-proved-fence-without-record",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '        self.state.terminal("fenced"); // mutcheck: rs-proved-fence-without-record\n'
+        ),
+        new="",
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp62_a_second_worker_on_the_same_token_fences_the_first_with_a_proved_409",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 큐가 짝지은 판정을 지나지 않는다
+        name="rs-dead-queue-skips-pair-verdict",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        match self.proc.pair_running(e, &what) { // mutcheck"
+            ": rs-dead-queue-skips-pair-verdict\n"
+        ),
+        new=(
+            "        match (if self.dead.is_some() { PairAct::Today } els"
+            "e { self.proc.pair_running(e, &what) }) {\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp81_a_forged_fence_while_sending_a_dead_queue_keeps_the_queue_until_the_server_is_real",
+        ),
+    ),
+    Mutant(
+        # 검증된 401 에 죽은 세션의 큐를 지운다
+        name="rs-dead-queue-dropped-on-proved-401",
+        path="rust/rcmw/src/sender.rs",
+        old=("                self.halt.set(); // mutcheck: rs-dead-queue-dropped-on-proved-401\n"),
+        new=(
+            "                if let Some(d) = &self.dead { self.proc.drop"
+            "_dead_queue(&d.session_id, &e.message); }\n                se"
+            "lf.halt.set();\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp82_a_proved_401_while_sending_a_dead_queue_ends_without_registering_or_touching_it",
+        ),
+    ),
+    Mutant(
+        # 앞단이 Rust 갈래 앞에서 깃발만 세우는 신호 처리기를 단다
+        name="m13-front-swallows-the-stop-signal",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("            binary = find_binary(cfg, state=state, tail=tail)\n"),
+        new=(
+            '            __import__("signal").signal(15, lambda *_: None)\n'
+            "            binary = find_binary(cfg, state=state, tail=tail)\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp189_a_stop_signal_during_the_binary_download_ends_the_front_end_within_5_seconds",
+        ),
+    ),
+    Mutant(
+        # 앞단이 증명하지 못하는 옮김의 주소로 따라간다
+        name="m13-front-follows-an-unproved-move",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("            if not proved:  # mutcheck: m13-front-follows-an-unproved-move\n"),
+        new=("            if False:\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp191_b_a_moved_notice_to_an_address_that_cannot_prove_itself_is_not_followed",
+        ),
+    ),
+    Mutant(
+        # 앞단의 Rust 갈래가 관문을 세우기 전에 바이너리를 받는다
+        name="m13-binary-before-hello",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '        if getattr(args, "follow_enabled", False) or not cfg'
+            ".rust_binary:\n            try:\n"
+        ),
+        new=("        if False:\n            try:\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp35_an_impostor_never_gets_the_binary_request",
+            "tests/test_launch_paired_m13.py::test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
+        ),
+    ),
+    Mutant(
+        # 앞단의 Rust 갈래가 관문 없이 health 를 묻는다
+        name="m13-follow-before-hello",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
+        new=("                pass\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
+        ),
+    ),
+    Mutant(
+        # 짝지은 설정의 앞단이 서버에 닿지 않으면 종료 2 로 끝난다
+        name="m13-front-exits-when-server-is-down",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                if self._pair_refused_at_start(e, registerin"
+            "g=False):\n                    continue\n                if se"
+            "lf._pair_waits(e):\n                    continue\n"
+            "                if e.status == 403:\n"
+        ),
+        new=(
+            "                if self._pair_refused_at_start(e, registerin"
+            "g=False):\n                    continue\n                if se"
+            "lf._pair_waits(e):\n                    raise WorkerExit(2, e"
+            ".message) from e\n                if e.status == 403:\n"
+        ),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp38_a_server_that_comes_back_is_waited_for_and_then_the_exec_runs_once",
+        ),
+    ),
+    Mutant(
+        # 바이너리 받기가 관문의 오류를 잡지 않는다
+        name="m13-gate-error-escapes-the-fetch",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=("    except FollowError as e:\n        # 짝지은 관문이 서버를 확인하지 못했다"),
+        new=("    except ZeroDivisionError as e:\n        # 짝지은 관문이 서버를 확인하지 못했다"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp39_an_unverified_server_makes_the_download_retryable_not_a_follow_error",
+        ),
+    ),
+    Mutant(
+        # sha256 이 다른 바이너리에도 물러서며 다시 받는다
+        name="m13-bad-binary-retried",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            '                f"its sha256 {actual[:16]}… does not match t'
+            "he server's {sha[:16]}…\"\n            )\n"
+        ),
+        new=(
+            '                f"its sha256 {actual[:16]}… does not match t'
+            "he server's {sha[:16]}…\",\n                retry=True,\n      "
+            "      )\n"
+        ),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp40_a_verified_server_with_another_sha256_is_exit_2_and_no_python_worker",
+        ),
+    ),
+    Mutant(
+        # 앞단이 바이너리 앞에서 거절을 판정하지 않는다
+        name="m13-front-401-not-judged",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                if self._pair_refused_at_start(e, registerin"
+            "g=False):\n                    continue\n"
+            "                if self._pair_waits(e):\n                    continue\n"
+            "                if e.status == 403:\n"
+        ),
+        new=(
+            "                if False:\n                    continue\n"
+            "                if self._pair_waits(e):\n                    continue\n"
+            "                if e.status == 403:\n"
+        ),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+        ),
+    ),
+    Mutant(
+        # exec 앞에서 상태 파일 스레드를 놓지 않는다(exited 도 안 쓴다)
+        name="m13-state-thread-kept-over-exec",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("        worker.release_pair_state()  # 스레드를 멈춘다"),
+        new=("        pass  # 스레드를 멈춘다"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp43_the_state_file_is_released_before_the_exec_with_exited_still_null",
+        ),
+    ),
+    Mutant(
+        # `--check` 가 hello 앞에서 바이너리를 받는다
+        name="m13-check-fetches-before-hello",
+        path="src/remote_ci_monitor/cli.py",
+        old=("        deferred = rust and paired and not cfg.rust_binary\n"),
+        new=("        deferred = False\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp44_check_against_an_impostor_sends_no_token_and_no_binary_request",
+        ),
+    ),
+    Mutant(
+        # `pair_secret` 을 `rcmw` 의 인자로 넘긴다
+        name="m13-handoff-secret-in-argv",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=('    argv = [str(binary), "run", "--handoff-fd", str(fd), "--", *follow_argv]\n'),
+        new=(
+            '    argv = [str(binary), "run", "--handoff-fd", str(fd), "--'
+            '", *follow_argv, doc.get("pair_secret", "")]\n'
+        ),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret",
+        ),
+    ),
+    Mutant(
+        # `find_binary` 가 다시 해 볼 오류도 `LaunchError` 로 싼다
+        name="m13-retry-lost-in-find-binary",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2\n"
+        ),
+        new=("        if False:\n"),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
+        ),
+    ),
+    Mutant(
+        # 302 · 403 · 코드 없는 404 에도 물러서며 다시 받는다
+        name="m13-every-refusal-retried",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=('                "final URL"\n            ) from None\n'),
+        new=(
+            '                "final URL",\n                retry=True,\n            ) from None\n'
+        ),
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp191_a_302_403_or_codeless_404_is_exit_2_after_one_request",
+        ),
+    ),
+    Mutant(
+        # 검증된 401 에 도는 잡을 멈춘다
+        name="rs-proved-401-kills-jobs",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                if self.pair.as_ref().is_some_and(|p| p.refused_running(&e, "
+            'Some("heartbeat"))) {\n                    return false;\n'
+        ),
+        new=(
+            "                if self.pair.as_ref().is_some_and(|p| p.refused_running(&e, "
+            'Some("heartbeat"))) {\n                    self.stopping.set();\n'
+            "                    return false;\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
+        ),
+    ),
+    Mutant(
+        # 끝내는 중의 종료 코드를 2 로 둔다
+        name="rs-finishing-exits-nonzero",
+        path="rust/rcmw/src/worker.rs",
+        old=("        self.stopping.set();\n        if self.h.once && self.drain.draining() {\n"),
+        new=(
+            "        self.stopping.set();\n        if self.finishing() {\n "
+            "           self.exit_code.store(2, Ordering::SeqCst);\n      "
+            "  }\n        if self.h.once && self.drain.draining() {\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
+        ),
+    ),
+    Mutant(
+        # MAC 없는 401 에 끝내는 중이 된다
+        name="rs-unproved-401-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=("            return if proved { Verdict::J6 } else { Verdict::J6u };\n"),
+        new=("            return Verdict::J6;\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp58_a_replayed_proved_refusal_is_not_counted_as_proved",
+            "tests/test_e2e_pair_rust_m13.py::test_rp56_rp57_an_unproved_heartbeat_401_keeps_the_worker_and_says_retrying",
+        ),
+    ),
+    Mutant(
+        # MAC 없는 펜싱에 끝내는 중이 된다
+        name="rs-unproved-fence-stops-jobs",
+        path="rust/rcmw/src/gate.rs",
+        old=("                self.gate.invalidate(); // J12′ 는 잡을 멈추지 않는다(343)\n"),
+        new=(
+            "                self.gate.invalidate(); // J12′ 는 잡을 멈추지 않는다"
+            "(343)\n                if act == Verdict::J12u {\n            "
+            '        self.begin_finishing("fenced");\n                }\n'
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp61_an_unproved_session_fenced_heartbeat_does_not_stop_the_worker",
+        ),
+    ),
+    Mutant(
+        # `bad_mac` 하나에 끝낸다
+        name="rs-bad-mac-ends-at-the-first",
+        path="rust/rcmw/src/gate.rs",
+        old=("                if n >= BAD_MAC_LIMIT {\n"),
+        new=("                if n >= 1 {\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp63_two_proved_bad_macs_then_a_success_register_the_worker",
+        ),
+    ),
+    Mutant(
+        # `bad_mac` 을 세지 않는다 — 끝내지 않는다
+        name="rs-bad-mac-never-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=("                if n >= BAD_MAC_LIMIT {\n"),
+        new=("                if false {\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp64_three_proved_bad_macs_end_the_worker_with_exit_0_and_the_reason",
+        ),
+    ),
+    Mutant(
+        # MAC 없는 풀 거절에 끝낸다
+        name="rs-unproved-pool-mismatch-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=("            return if proved { Verdict::J9 } else { Verdict::J9u };\n"),
+        new=("            return Verdict::J9;\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp67_an_unproved_pool_mismatch_keeps_the_worker",
+        ),
+    ),
+    Mutant(
+        # MAC 없는 `protocol_required` 에 종료 3 으로 끝난다
+        name="rs-unproved-protocol-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=("            return if proved { Verdict::Jproto } else { Verdict::J13 };\n"),
+        new=("            return Verdict::Jproto;\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp69_an_unproved_protocol_required_keeps_the_worker",
+        ),
+    ),
+    Mutant(
+        # 확인된 뒤의 503 에 관문을 닫는다
+        name="rs-503-hellos-again",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "        Ok(Answer { status: resp.status, headers: resp.heade"
+            "rs, body: resp.body, body_len: resp.body_len, nonce, reject_"
+            "verified })\n"
+        ),
+        new=(
+            "        if resp.status == 503 {\n            self.invalidate("
+            ");\n        }\n        Ok(Answer { status: resp.status, header"
+            "s: resp.headers, body: resp.body, body_len: resp.body_len, n"
+            "once, reject_verified })\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp78_503_on_claim_after_verification_sends_no_new_hello",
+        ),
+    ),
+    Mutant(
+        # 짝짓지 않은 워커도 관문을 세운다 — hello 가 먼저 나간다
+        name="rs-unpaired-sends-hello",
+        path="rust/rcmw/src/worker.rs",
+        old=("    if !h.pair_secret.is_empty() {\n        // 짝지은 워커 — 토큰은 관문을 지나서만"),
+        new=("    if true {\n        // 짝지은 워커 — 토큰은 관문을 지나서만"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp84_an_unpaired_rust_worker_sends_no_hello_and_no_nonce_header",
         ),
     ),
 )

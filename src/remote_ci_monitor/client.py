@@ -294,10 +294,10 @@ def redact_userinfo(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         scheme, rest = "", url
-    host_part, slash, path = rest.partition("/")
-    if "@" not in host_part:
+    # 마지막 `@` 까지 지운다(Rust `redact_userinfo` 와 같다) — 비밀번호의 `/` 에서 끊지 않는다
+    if "@" not in rest:
         return url
-    return f"{scheme}{sep}***@{host_part.rsplit('@', 1)[1]}{slash}{path}"
+    return f"{scheme}{sep}***@{rest.rsplit('@', 1)[1]}"
 
 
 def pair_hello(

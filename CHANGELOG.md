@@ -371,6 +371,15 @@ of a key bumps that number and is listed here.
   A worker that leaves while the coordinator handover is still `offered` or `copying` cancels the
   handover first (`target_left`). The retired coordinator writes its `worker.toml` under the same
   settings lock as `rcm leave`.
+- **A paired worker can run on the Rust worker.** A `worker.toml` with `pair_secret` and
+  `implementation = "rust"` now starts: `rcm worker` says hello to the coordinator before it
+  downloads `rcmw`, `rcmw` sends its pairing proof with every registration, and a server that cannot
+  prove it is the coordinator never sees the token. Refusals are judged as for the Python worker (a
+  proved 401 finishes the running jobs and exits 0; an unproved one backs off 5 to 60 seconds), the
+  state file `rcm worker --check` reads is kept, and a failed download that may pass (unreachable,
+  not verified, 401, 5xx, cut off) is retried instead of exiting 2. `rcm worker --check` shows
+  `rust binary` as `FAIL — skipped: server not verified` until the hello passes. `server = "auto"`
+  and `https://` are still refused for the Rust worker.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
