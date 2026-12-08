@@ -193,6 +193,69 @@ def pairing_requirement() -> dict[str, Any]:
     return requirement("pairing", "warn", NO_SCRYPT, PAIRING_NEEDED_FOR)
 
 
+#: `ssh` 행(M10 §4.12) — 두 역할 모두 `rcm_requirements` 의 항목이다. 최상위 키는 그대로다
+SSH_NEEDED_FOR = "ssh to workers"
+#: 메인의 Include 를 쓸 수 없어 `rcm-<기기>` 별칭을 사용자 config 에서 못 쓰는 상태
+SSH_INCLUDE_BROKEN = ("home_mismatch", "unsafe_ssh_path")
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def ssh_main_requirement(cfg: Any) -> dict[str, Any]:
+    """메인의 `ssh` 행 — 켜짐 · 꺼짐, 기기 수, Include 상태, `alias_taken` 수. 읽기만 하고
+    기기에 닿지 않는다(결정 404). Include 를 쓸 수 없으면 `warn`, 그 밖은 `info` 다."""
+    if not getattr(cfg.server, "device_ssh", True):
+        return requirement("ssh", "info", "off ([server] device_ssh = false)", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_dir) / "ssh" / "state.json") or {}
+    devices = doc.get("devices") if isinstance(doc.get("devices"), dict) else {}
+    include = str(doc.get("include") or "ok")
+    taken = sum(
+        1 for d in devices.values() if isinstance(d, dict) and d.get("why") == "alias_taken"
+    )
+    detail = f"on — {len(devices)} device(s), include {include}, alias_taken {taken}"
+    state = "warn" if include in SSH_INCLUDE_BROKEN else "info"
+    if state == "warn":
+        detail += " — the rcm-<device> names are not added to this account's ~/.ssh/config"
+    return requirement("ssh", state, detail, SSH_NEEDED_FOR)
+
+
+def ssh_worker_requirement(cfg: Any) -> dict[str, Any]:
+    """서브의 `ssh` 행 — 확인한 만큼만 말한다: 이 컴퓨터의 sshd 가 그 키를 받는다는 것까지다.
+    메인에서 이 컴퓨터에 닿는지는 재지 않는다(결정 404 · 618)."""
+    if not getattr(cfg, "pair_secret", ""):
+        return requirement("ssh", "info", "—", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_path) / "ssh" / "state.json")
+    if doc is None:
+        return requirement("ssh", "info", "not prepared (not offered yet)", SSH_NEEDED_FOR)
+    if doc.get("state") == "prepared":
+        user = doc.get("user") or "this account"
+        detail = (
+            f"ok — this computer's sshd accepts {redact_server(cfg)}'s key (checked here on "
+            f"127.0.0.1:{doc.get('port')} as {user}), key valid until {doc.get('expires_at')}; "
+            f"whether {redact_server(cfg)} can reach this computer is not checked"
+        )
+        return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+    why = doc.get("why") or "unknown"
+    detail = f"not prepared ({why})"
+    if why == "sshd_off":
+        detail += (
+            " — run the install line again to turn it on (asks for the administrator password once)"
+        )
+    return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+
+
+def redact_server(cfg: Any) -> str:
+    """주소에서 사용자 정보를 뺀 서버 이름."""
+    text = str(getattr(cfg, "server", "") or "the main computer")
+    return re.sub(r"//[^/@]*@", "//", text)
+
+
 #: hello 판정 → (`pairing.server_identity`, `pairing.reason`) — 값 집합은 상태 파일과 같다(§4.3)
 HELLO_STATE = {
     "ok": ("verified", None),
@@ -2617,6 +2680,7 @@ class _Run:
             return
         self.pool = cfg.pool
         self.worker_requirements(cfg, env)
+        self.requirements.append(ssh_worker_requirement(cfg))
         self.worker_server(cfg, env)
         # 명세를 받았든 못 받았든 git 행은 그 뒤에 정한다(오는 git_ref 프리셋을 알아야 한다)
         self.git_requirements(cfg, env)
@@ -3038,6 +3102,7 @@ class _Run:
             # 설정을 모르면 프리셋 · 포트를 모른다 — 서버에 묻지 않고 프리셋도 판정하지 않는다
             self.undecided.append(str(e))
             return
+        self.requirements.append(ssh_main_requirement(cfg))
         # 서버는 git_ref 제출의 ref 를 풀고 점검을 건다 — git_ref 프리셋이 있으면 git 을 잰다(위임
         # 결정 6). 프리셋의 저장소가 `[[repos]]` 에 있는지는 설정 검증이 이미 본다
         if any("git_ref" in p.source_modes for p in cfg.presets):

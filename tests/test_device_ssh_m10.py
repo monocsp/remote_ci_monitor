@@ -553,3 +553,38 @@ def test_the_state_file_is_0600_and_holds_no_private_text(ps):
     entry = doc["devices"]["build-01"]
     assert entry["state"] == "prepared" and entry["key_fp"].startswith("SHA256:")
     assert os.path.isabs(next(iter(doc["inputs"]), "/"))
+
+
+# ── LV65 서버 쪽 호스트 키 갈아 끼움 · LV69 메인 doctor 행 ────────────────────
+
+
+def test_lv65_a_second_offer_with_a_new_host_key_leaves_only_the_new_one_in_known_hosts(ps):
+    d = Dev(ps)
+    assert d.offer()[0] == 200
+    new = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "Q" * 48
+    assert d.offer(host_keys=[new])[0] == 200
+    assert (ssh_dir(ps) / "known_hosts").read_text() == f"rcm-build-01 {new}\n"
+
+
+def main_row(ps, **server):
+    from types import SimpleNamespace
+
+    from remote_ci_monitor import doctor
+
+    cfg = SimpleNamespace(server=SimpleNamespace(**server), data_dir=ps.cfg.data_dir)
+    return doctor.ssh_main_requirement(cfg)
+
+
+def test_lv69_the_main_row_says_off_then_on_with_two_devices_then_home_mismatch(
+    ps_home, home, monkeypatch
+):
+    off = main_row(ps_home, device_ssh=False)
+    assert off["state"] == "info" and off["detail"].startswith("off")
+    Dev(ps_home, "build-01").offer()
+    Dev(ps_home, "build-07").offer()
+    on = main_row(ps_home, device_ssh=True)
+    assert on["state"] == "info" and on["detail"].startswith("on — 2 device(s), include ok")
+    monkeypatch.setattr(account_setup, "account_home", lambda: None)
+    ps_home.app.device_ssh.reconcile()
+    bad = main_row(ps_home, device_ssh=True)
+    assert bad["state"] == "warn" and "home_mismatch" in bad["detail"]

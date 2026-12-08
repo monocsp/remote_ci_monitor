@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import config_lock, install, leave_marker
+from remote_ci_monitor import config_lock, install, leave_marker, ssh_offer
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import setup as core_setup
 
@@ -267,6 +267,9 @@ def _new_aside(data: Path) -> Path | None:
 
 def _take(data: Path, stop: Callable[[], bool], log: Callable[[str], None]) -> None:
     """이름들을 옆 폴더로 옮긴다(설정 잠금 안). 옮길 수 없는 이름은 잠금을 쥔 채 지운다."""
+    # M10 §4.4 의 2번 — `ssh/` 를 옮기기 전에 서브 `authorized_keys` 의 rcm 줄을 뺀다
+    with contextlib.suppress(OSError):
+        ssh_offer.remove_line(data)  # mutcheck: ssh-line-kept-after-leave
     aside: Path | None = None
     for name in TAKEN_NAMES:
         src = data / name

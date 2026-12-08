@@ -31,8 +31,8 @@ from remote_ci_monitor.core import devices as core_devices
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core import sshfiles as sf
 
-LABEL_OFFER = "rcm-ssh-offer-v1"
-LABEL_ACCEPT = "rcm-ssh-accept-v1"
+LABEL_OFFER = pair_core.LABEL_SSH_OFFER
+LABEL_ACCEPT = pair_core.LABEL_SSH_ACCEPT
 #: 키를 만드는 프로그램 — 시험이 없는 이름으로 바꿔 「없음」을 흉내 낸다
 KEYGEN = "ssh-keygen"
 KEYGEN_TIMEOUT = 10.0

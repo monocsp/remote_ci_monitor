@@ -44,7 +44,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow, leave_cleanup, leave_marker, leave_notifier
+from remote_ci_monitor import (
+    __version__,
+    follow,
+    leave_cleanup,
+    leave_marker,
+    leave_notifier,
+    ssh_offer,
+)
 from remote_ci_monitor.client import (
     MOVE_CHAIN_MAX,
     MOVE_CHAIN_RESET_SECONDS,
@@ -1845,6 +1852,10 @@ class RemoteWorker:
             self.pair_state = PairStateWriter(
                 config.data_path, config.pair_id, now_fn=now_fn, mono_fn=mono_fn, log=self.log
             )
+        # M10 PR2 — 짝지은 워커의 SSH 준비. 시험이 `ssh_env` 를 갈아 끼운다
+        self.ssh: ssh_offer.SshOffer | None = None
+        self.ssh_env: ssh_offer.Env | None = None
+        self._last_contact: datetime | None = None
         self._attach_pair(self._client)
 
     @property
@@ -2059,6 +2070,8 @@ class RemoteWorker:
     def _pair_terminal(self, reason: str, sentence: str) -> None:
         """검증된 종료 증거(J6 · J7 3번째 · J9). 그 순간 상태 파일에 `last_terminal` 을 쓴다."""
         self.terminal_reason = reason
+        if reason == "token_rejected":
+            self.ssh_remove()  # mutcheck: ssh-line-kept-after-revoked
         if self.pair_state is not None:
             self.pair_state.terminal(reason)
         self.log(sentence)
@@ -3166,6 +3179,7 @@ class RemoteWorker:
                 self.log(f"heartbeat: server unreachable for {gone}s ({e.message})")
             return False
         self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold
+        self._last_contact = self.now_fn()  # M10 — SSH 줄의 기한을 늘려도 되는 근거
         if self._hb_failures >= 3:
             self.log("heartbeat: server reachable again")
         self._hb_failures = 0
@@ -3524,6 +3538,7 @@ class RemoteWorker:
             try:
                 self.leave_check()  # mutcheck: worker-ignores-leave-marker-running
                 self.heartbeat_once()
+                self.ssh_tick()
             except Exception as e:  # noqa: BLE001 — heartbeat 이 죽으면 서버가 lost 로 본다
                 self.log(f"heartbeat: {type(e).__name__}")
 
@@ -4318,7 +4333,43 @@ class RemoteWorker:
             code = e.code
             raise
         finally:
+            self.ssh_close()  # 치우기보다 앞이다 — 쓰던 줄을 마저 쓴 뒤에야 지운다(M10 LV168)
             self.close_pair_state(code)
+
+    # ── SSH 준비(M10 §4.8 · §4.10) ──────────────────────────────────────────
+
+    def ssh_start(self) -> None:
+        """등록한 뒤 한 번 — 짝지은 워커만, 묻지 않고 스레드 하나로."""
+        cfg = self.config
+        if self.ssh is not None or not (cfg.pair_secret and cfg.pair_id):
+            return
+        self.ssh = ssh_offer.SshOffer(
+            data_path=cfg.data_path,
+            name=self.name,
+            pair_secret=cfg.pair_secret,
+            ssh_port=cfg.ssh_port,
+            ssh_authorized_keys=cfg.ssh_authorized_keys,
+            post=lambda body: self.client._post("/worker/ssh", body),
+            contact=lambda: self._last_contact,
+            heartbeat_seconds=float(self.heartbeat_seconds),
+            log=self.log,
+            env=self.ssh_env,
+        )
+        self.ssh.start()
+
+    def ssh_tick(self) -> None:
+        if self.ssh is not None:
+            self.ssh.tick()
+
+    def ssh_close(self) -> None:
+        if self.ssh is not None:
+            self.ssh.close()
+
+    def ssh_remove(self) -> None:
+        """J6 — 일을 마저 기다린 뒤 서브의 줄을 뺀다. J7 · J9 는 부르지 않는다(F37)."""
+        self.ssh_close()
+        with contextlib.suppress(OSError):
+            ssh_offer.remove_line(self.config.data_path)
 
     def open_pair_state(self) -> None:
         """상태 파일 스레드를 띄운다 — 프로세스마다 한 번(짝지은 `auto` 는 찾기 전, P6 G4)."""
@@ -4372,6 +4423,7 @@ class RemoteWorker:
             f"rcm worker {self.name} · pool {out.get('pool')} · lanes {out.get('lanes')} · "
             f"server {self.client.server} · heartbeat {self.heartbeat_seconds}s"
         )
+        self.ssh_start()
         self.sampler = HostSampler(
             self.config.host,
             name=self.name,

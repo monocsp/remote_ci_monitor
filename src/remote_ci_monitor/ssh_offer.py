@@ -1,0 +1,614 @@
+"""서브 쪽 SSH 준비(M10 §4.8 · §4.10, 결정 618 ~ 622).
+
+짝지은 파이썬 워커는 등록한 뒤 한 번 메인에 SSH 제안을 보낸다. 묻지 않는다(LV57). 순서는 이렇다.
+
+1. 이 컴퓨터가 준비할 수 있는지 본다 — OS · 기본 자리 규칙 · `ssh-keygen` · `sshd -G` 의 포트와 키
+   파일 · 배너 · 임시 키로 하는 자체 시험(루프백). 하나라도 어긋나면 `not_prepared` 와 그 까닭을
+   보낸다.
+2. 메인이 준 공개키는 `ssh_mac` · `options == "restrict,pty"` · 키 꼴을 모두 확인해야 쓴다. 줄은
+   서브가 직접 만든다. 하나라도 어긋나면 쓰지 않고 `not_prepared` 다(위조된 메인에 알릴 것이 없다).
+3. 줄에는 7일짜리 `expiry-time` 이 붙는다. 한 시간마다 남은 기한이 6일보다 짧고 마지막 2H 안에
+   메인의 heartbeat 를 받았으면 7일로 다시 쓴다.
+
+지우는 일은 치우기(`leave_cleanup`)와 J6 만 한다: `remove_line(data_path)` 는 상태 파일의 `line` 과
+바이트가 같은 줄만 뺀다. 이 모듈의 쓰기는 `RemoteWorker.run` 이 끝날 때 `close()` 로 기다린 뒤에야
+치우기가 시작된다(LV168).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from remote_ci_monitor import setup as account_setup
+from remote_ci_monitor.core import pairing as pair_core
+from remote_ci_monitor.core import sshfiles as sf
+
+LABEL_OFFER = pair_core.LABEL_SSH_OFFER
+LABEL_ACCEPT = pair_core.LABEL_SSH_ACCEPT
+#: `not_prepared` 를 다시 제안하기까지(초) · 메인이 꺼 둔 것을 다시 묻기까지(초)
+RETRY_NOT_PREPARED = 3600.0
+RETRY_DEVICE_SSH_OFF = 86400.0
+#: 기한을 보는 간격(초)과 「메인과 연락했다」로 치는 길이(2H, H = heartbeat 초)
+TICK_SECONDS = 3600.0
+HOST_KEY_DIR = Path("/etc/ssh")
+HOST_KEY_NAMES = ("ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub", "ssh_host_rsa_key.pub")
+STEP_TIMEOUT = 20.0
+
+
+def _utc(text: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _iso(when: datetime) -> str:
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def default_run(argv: list[str], timeout: float = STEP_TIMEOUT) -> tuple[int, str]:
+    """외부 프로그램 하나 — 없거나 시한을 넘기면 (127 · 124, "")."""
+    try:
+        done = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    except OSError:
+        return 126, ""
+    return done.returncode, done.stdout
+
+
+def default_banner(port: int, timeout: float = 3.0) -> bool:
+    """`127.0.0.1:<port>` 가 `SSH-` 배너를 내는가 — 연결 하나, 읽기만."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as conn:
+            conn.settimeout(timeout)
+            return conn.recv(4) == b"SSH-"
+    except OSError:
+        return False
+
+
+def default_host_keys() -> list[str]:
+    out: list[str] = []
+    for name in HOST_KEY_NAMES:
+        try:
+            parts = (HOST_KEY_DIR / name).read_text(encoding="utf-8").split()
+        except OSError:
+            continue
+        if len(parts) >= 2:
+            out.append(f"{parts[0]} {parts[1]}")
+    return out
+
+
+def default_is_wsl() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+
+
+def default_user() -> str:
+    try:
+        import pwd
+
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        return os.environ.get("USER", "")
+
+
+@dataclass
+class Env:
+    """바깥 세계로 나가는 자리 — 시험이 모두 갈아 끼운다."""
+
+    platform: str = sys.platform
+    is_wsl: Callable[[], bool] = default_is_wsl
+    run: Callable[..., tuple[int, str]] = default_run
+    banner: Callable[[int], bool] = default_banner
+    which: Callable[[str], str | None] = shutil.which
+    host_keys: Callable[[], list[str]] = default_host_keys
+    user: Callable[[], str] = default_user
+    now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    #: 줄을 쓰기 직전에 부르는 자리(LV168 의 멈춤)
+    before_write: Callable[[], None] | None = None
+
+
+# ── 상태 파일 ────────────────────────────────────────────────────────────────
+
+
+def state_path(data_path: Path) -> Path:
+    return Path(data_path) / "ssh" / "state.json"
+
+
+def read_state(data_path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(state_path(data_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
+
+
+def write_state(data_path: Path, doc: dict[str, Any]) -> None:
+    path = state_path(data_path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    sf.atomic_write(path, json.dumps(doc, indent=1, sort_keys=True).encode(), mode=0o600)
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        return ""
+
+
+def _write_text(path: Path, text: str) -> None:
+    sf.atomic_write(path, text.encode("utf-8", errors="surrogateescape"))
+
+
+def remove_line(data_path: Path) -> bool:
+    """치우기와 J6 이 부른다 — 상태 파일이 적어 둔 줄과 바이트가 같은 줄 하나만 뺀다. 파일 · 줄이
+    없으면 아무것도 안 한다. 뺐으면 참. 상태 파일은 치우기가 옮기므로 여기서 지우지 않는다."""
+    st = read_state(data_path)
+    if not st or not st.get("line") or not st.get("path"):
+        return False
+    path = Path(st["path"])
+    try:
+        text = _read_text(path)
+    except OSError:
+        return False
+    new = sf.remove_line(text, st["line"])
+    if new == text:
+        return False
+    _write_text(path, new)
+    return True
+
+
+# ── 준비 ─────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Plan:
+    """로컬에서 정한 것 — 준비할 수 없으면 `why` 만 있다."""
+
+    why: str | None = None
+    path: Path | None = None
+    port: int = 22
+    user: str = ""
+    host_keys: list[str] = field(default_factory=list)
+
+
+def _expand(template: str, home: Path, user: str) -> Path | None:
+    """`%h` · `%u` · `%%` 를 풀고 상대 경로는 홈 기준으로. 모르는 `%` 는 못 푼다(None)."""
+    out: list[str] = []
+    i = 0
+    while i < len(template):
+        ch = template[i]
+        if ch != "%":
+            out.append(ch)
+            i += 1
+            continue
+        nxt = template[i + 1 : i + 2]
+        if nxt == "h":
+            out.append(str(home))
+        elif nxt == "u":
+            out.append(user)
+        elif nxt == "%":
+            out.append("%")
+        else:
+            return None
+        i += 2
+    path = Path("".join(out))
+    return path if path.is_absolute() else home / path
+
+
+def _sshd_values(out: str) -> tuple[int | None, list[str]]:
+    port: int | None = None
+    files: list[str] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "port" and port is None and value.strip().isdigit():
+            port = int(value.strip())
+        elif key == "authorizedkeysfile":
+            files = value.split()
+    return port, files
+
+
+class SshOffer:
+    """워커 하나의 SSH 준비. 스레드 하나가 한 번에 한 가지 일을 한다."""
+
+    def __init__(
+        self,
+        *,
+        data_path: Path,
+        name: str,
+        pair_secret: str,
+        ssh_port: int,
+        ssh_authorized_keys: str,
+        post: Callable[[dict[str, Any]], dict[str, Any] | None],
+        contact: Callable[[], datetime | None],
+        heartbeat_seconds: float,
+        log: Callable[[str], None],
+        env: Env | None = None,
+    ):
+        self.data_path = Path(data_path)
+        self.name = name
+        self.ssh_port = ssh_port
+        self.ssh_authorized_keys = ssh_authorized_keys
+        self._post = post
+        self._contact = contact
+        self._heartbeat = heartbeat_seconds
+        self.log = log
+        self.env = env or Env()
+        parsed = pair_core.parse_pair_secret(pair_secret)
+        self.pair_id, self._k = parsed if parsed else (None, b"")
+        self._lock = threading.RLock()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        #: `close()` 가 불렸다 — 시험이 기다리는 신호(쓰기가 끝나기 전에도 선다)
+        self.closing = threading.Event()
+        self._last_tick: datetime | None = None
+
+    # ── 스레드 ─────────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        """등록 뒤 한 번. 이미 일이 돌고 있거나 닫혔으면 아무것도 안 한다."""
+        self._spawn(self.prepare)
+
+    def tick(self) -> None:
+        """heartbeat 고리가 매번 부른다 — 한 시간에 한 번만 일한다."""
+        now = self.env.now()
+        with self._lock:
+            if self._closed or (
+                self._last_tick is not None
+                and now - self._last_tick < timedelta(seconds=TICK_SECONDS)
+            ):
+                return
+            self._last_tick = now
+        self._spawn(self.periodic)
+
+    def _spawn(self, target: Callable[[], None]) -> None:
+        with self._lock:
+            if self._closed or self.pair_id is None:
+                return
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(
+                target=self._guarded, args=(target,), name="ssh-offer", daemon=True
+            )
+            self._thread.start()
+
+    def _guarded(self, target: Callable[[], None]) -> None:
+        try:
+            target()
+        except Exception as e:  # noqa: BLE001 — SSH 준비가 워커를 멈추지 않는다
+            self.log(f"ssh: {type(e).__name__} — will try again later")
+
+    def close(self) -> None:
+        """실행 중인 일을 기다리고 이후의 쓰기를 막는다. 치우기보다 앞에서 부른다(LV168)."""
+        self.closing.set()
+        with self._lock:
+            self._closed = True
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()  # mutcheck: leave-ssh-beside-the-cleanup
+
+    # ── 언제 다시 제안하나 ─────────────────────────────────────────────────
+
+    def periodic(self) -> None:
+        """한 시간마다: 다시 제안할 때인지 보고, 아니면 기한을 늘린다."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._should_offer():
+                self.prepare()
+            else:
+                self.renew()
+
+    def _should_offer(self) -> bool:
+        st = read_state(self.data_path)
+        now = self.env.now()
+        if st is None or st.get("pair_id") != self.pair_id:
+            return True
+        at = _utc(str(st.get("at", "")))
+        age = (now - at).total_seconds() if at else RETRY_DEVICE_SSH_OFF * 2
+        if st.get("state") == "not_prepared":
+            if st.get("why") == "device_ssh_off":
+                return age >= RETRY_DEVICE_SSH_OFF
+            return age >= RETRY_NOT_PREPARED
+        if st.get("state") != "prepared":
+            return True
+        keys = self.env.host_keys()
+        if keys and sorted(keys) != sorted(st.get("host_keys", [])):
+            return True
+        path = Path(st["path"]) if st.get("path") else None
+        return path is None or sf.find_line(_read_text(path), self.pair_id) is None
+
+    def prepare(self) -> None:
+        """제안 하나를 만들어 보내고 답을 처리한다."""
+        with self._lock:
+            if self._closed or self.pair_id is None:
+                return
+            if not self._should_offer():
+                return
+            plan = self.plan()
+            if plan.why is not None:
+                self._offer_not_prepared(plan.why)
+                return
+            self._offer_prepared(plan)
+
+    # ── 로컬 판정 ──────────────────────────────────────────────────────────
+
+    def plan(self) -> Plan:
+        env = self.env
+        if env.platform.startswith("win"):
+            return Plan(why="windows")
+        if env.is_wsl():
+            return Plan(why="wsl")
+        user = env.user()
+        home: Path | None = None
+        path: Path | None = None
+        explicit = bool(self.ssh_authorized_keys)
+        if explicit:
+            path = Path(self.ssh_authorized_keys).expanduser()
+        else:
+            home = account_setup.account_home()
+            if home is None or Path(os.path.realpath(home)) != Path(os.path.realpath(Path.home())):
+                return Plan(why="home_mismatch")
+            default = home / ".local" / "share" / "rcm-worker"
+            if account_setup.real_path(self.data_path) != account_setup.real_path(default):
+                return Plan(why="custom_data_dir")
+        if env.which("ssh-keygen") is None or env.which("ssh") is None:
+            return Plan(why="no_ssh_keygen")
+        port = self.ssh_port
+        rc, out = env.run(["sshd", "-G"])
+        sshd_port, files = _sshd_values(out) if rc == 0 else (None, [])
+        if port == 22 and sshd_port is not None:
+            port = sshd_port
+        if path is None:
+            assert home is not None
+            template = files[0] if files else ".ssh/authorized_keys"
+            path = _expand(template, home, user)
+            if path is None or not sf.path_safe(str(path)):
+                return Plan(why="unsafe_ssh_path" if path is not None else "self_test_failed")
+            try:
+                inside = Path(os.path.realpath(path.parent)).is_relative_to(
+                    Path(os.path.realpath(home))
+                )
+            except (OSError, ValueError):
+                inside = False
+            if not inside:
+                return Plan(why="self_test_failed")  # 홈 밖의 키 파일은 쓰지 않는다
+        elif not sf.path_safe(str(path)):
+            return Plan(why="unsafe_ssh_path")
+        if not env.banner(port):
+            return Plan(why="sshd_off")
+        keys = env.host_keys()
+        if not keys or not user or sf.USER_RE.fullmatch(user) is None:
+            return Plan(why="self_test_failed")
+        if not self._self_test(path, port, user):
+            return Plan(why="self_test_failed")
+        return Plan(path=path, port=port, user=user, host_keys=keys[:3])
+
+    def _self_test(self, path: Path, port: int, user: str) -> bool:
+        """임시 키로 `rcm-selftest` 줄을 쓰고 루프백으로 들어가 본다. 줄과 키는 늘 치운다(LV109)."""
+        env = self.env
+        work = Path(tempfile.mkdtemp(prefix="rcm-selftest-"))
+        line = ""
+        written = False
+        existed = path.exists()
+        try:
+            key = work / "k"
+            rc, _ = env.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key)]
+            )
+            if rc != 0:
+                return False
+            parts = Path(f"{key}.pub").read_text(encoding="utf-8").split()
+            public = f"{parts[0]} {parts[1]}"
+            if not sf.public_key_ok(public):
+                return False
+            line = sf.selftest_line(public, env.now() + timedelta(hours=1))
+            _write_text(path, sf.add_line(_read_text(path), line))
+            written = True
+            rc, _ = env.run(
+                [
+                    "ssh",
+                    "-F",
+                    "/dev/null",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "StrictHostKeyChecking=no",
+                    "-o",
+                    "UserKnownHostsFile=/dev/null",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "-i",
+                    str(key),
+                    "-p",
+                    str(port),
+                    f"{user}@127.0.0.1",
+                    "true",
+                ]
+            )
+            return rc == 0
+        except OSError:
+            return False
+        finally:
+            if written:  # mutcheck: ssh-selftest-line-kept
+                with contextlib.suppress(OSError):
+                    left = sf.remove_line(_read_text(path), line)
+                    if existed or left:
+                        _write_text(path, left)
+                    else:
+                        path.unlink()  # 이 시험이 만든 빈 파일은 남기지 않는다
+            shutil.rmtree(work, ignore_errors=True)
+
+    # ── 제안 · 답 ──────────────────────────────────────────────────────────
+
+    def _body(self, state: str, **fields: Any) -> dict[str, Any]:
+        body: dict[str, Any] = {"v": 1, "state": state, **fields, "nonce": secrets.token_hex(32)}
+        body["mac"] = pair_core.pair_mac(
+            self._k, LABEL_OFFER, *sf.offer_mac_fields(self.name, body)
+        )
+        return body
+
+    def _send(self, body: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        """`("ok", 답)` · `("off", None)`(409) · `("failed", None)`."""
+        try:
+            doc = self._post(body)
+        except Exception as e:  # noqa: BLE001
+            status = getattr(e, "status", 0)
+            code = (getattr(e, "body", {}) or {}).get("code")
+            if status == 409 and code == "device_ssh_off":
+                return "off", None
+            self.log(f"ssh: the offer was not accepted ({status or type(e).__name__})")
+            return "failed", None
+        return "ok", doc if isinstance(doc, dict) else {}
+
+    def _record(self, state: str, why: str | None, **extra: Any) -> None:
+        old = read_state(self.data_path) or {}
+        doc: dict[str, Any] = {
+            "v": 1,
+            "pair_id": self.pair_id,
+            "server": old.get("server", ""),
+            "path": extra.pop("path", old.get("path")),
+            "line": extra.pop("line", old.get("line")),
+            "host_keys": extra.pop("host_keys", old.get("host_keys", [])),
+            "port": extra.pop("port", old.get("port")),
+            "user": extra.pop("user", old.get("user")),
+            "state": state,
+            "why": why,
+            "expires_at": extra.pop("expires_at", None),
+            "renewed_at": extra.pop("renewed_at", None),
+            "at": _iso(self.env.now()),
+        }
+        write_state(self.data_path, doc)
+
+    def _drop_own_line(self) -> None:
+        with contextlib.suppress(OSError):
+            remove_line(self.data_path)
+
+    def _offer_not_prepared(self, why: str) -> None:
+        verdict, _ = self._send(self._body("not_prepared", why=why))
+        if verdict == "failed":
+            return
+        self._drop_own_line()
+        self._record("not_prepared", "device_ssh_off" if verdict == "off" else why, line=None)
+
+    def _offer_prepared(self, plan: Plan) -> None:
+        assert plan.path is not None
+        body = self._body("prepared", user=plan.user, port=plan.port, host_keys=plan.host_keys)
+        verdict, doc = self._send(body)
+        if verdict == "failed":
+            return
+        if verdict == "off":
+            self._drop_own_line()
+            self._record("not_prepared", "device_ssh_off", line=None)
+            return
+        assert doc is not None
+        public, options = doc.get("public_key"), doc.get("options")
+        want = (
+            pair_core.pair_mac(self._k, LABEL_ACCEPT, body["nonce"], public, options)
+            if isinstance(public, str) and isinstance(options, str)
+            else None
+        )
+        if (
+            want is None
+            or not pair_core.same_mac(doc.get("ssh_mac"), want)
+            or options != sf.OPTIONS
+            or not sf.public_key_ok(public)
+        ):
+            self.log("ssh: the main computer's answer did not check out — nothing was written")
+            self._drop_own_line()
+            self._record("not_prepared", "bad_answer", line=None)
+            return
+        self._write_line(plan, public)
+
+    def _write_line(self, plan: Plan, public: str) -> None:
+        if self.env.before_write is not None:
+            self.env.before_write()
+        assert plan.path is not None
+        now = self.env.now()
+        expires = now + timedelta(days=sf.EXPIRY_DAYS)
+        line = sf.authorized_line(public, self.pair_id or "", expires)
+        text = _read_text(plan.path)
+        before = read_state(self.data_path) or {}
+        if before.get("line") and before.get("path") == str(plan.path):
+            text = sf.remove_line(text, before["line"])  # 교체 연결 — 옛 줄은 이 줄로 바뀐다(LV64)
+        old = sf.find_line(text, self.pair_id)
+        if old is not None:
+            new = sf.replace_line(text, old, line)
+        else:
+            new = sf.add_line(text, line)
+        _write_text(plan.path, new)
+        self._record(
+            "prepared",
+            None,
+            path=str(plan.path),
+            line=line,
+            host_keys=plan.host_keys,
+            port=plan.port,
+            user=plan.user,
+            expires_at=_iso(expires),
+            renewed_at=_iso(now),
+        )
+
+    # ── 기한 늘리기 ────────────────────────────────────────────────────────
+
+    def renew(self) -> bool:
+        """남은 기한이 6일보다 짧고 마지막 2H 안에 연락이 있었으면 기한만 7일로 고친다(LV108)."""
+        with self._lock:
+            if self._closed:
+                return False
+            st = read_state(self.data_path)
+            if not st or st.get("state") != "prepared" or not st.get("line") or not st.get("path"):
+                return False
+            now = self.env.now()
+            heard = self._contact()
+            if heard is None or now - heard > timedelta(seconds=2 * self._heartbeat):
+                return False
+            if not sf.renew_due(st["line"], now):
+                return False
+            got = sf.parse_line(st["line"])
+            if got is None:
+                return False
+            if self.env.before_write is not None:
+                self.env.before_write()
+            path = Path(st["path"])
+            expires = now + timedelta(days=sf.EXPIRY_DAYS)
+            line = sf.authorized_line(
+                f"ssh-ed25519 {st['line'].split()[2]}", self.pair_id or "", expires
+            )
+            text = _read_text(path)
+            if st["line"] not in text:
+                return False
+            _write_text(path, sf.replace_line(text, st["line"], line))
+            st.update(line=line, expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
+            write_state(self.data_path, st)
+            return True
