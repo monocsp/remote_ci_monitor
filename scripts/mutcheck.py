@@ -28077,6 +28077,31 @@ MUTANTS = (
             "tests/test_leave_cleanup_m10.py::test_lv143_a_retired_servers_service_goes_and_its_files_stay",
         ),
     ),
+    Mutant(
+        # J6 치우기를 `_begin_finishing` 에서 바로 부른다(LV128)
+        name="self-cleanup-before-jobs-end",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "            self.finishing = reason\n        if self.pair is not "
+            "None:\n            self.pair.closed = _FINISHING_GIST.get(reason, "
+            "reason)\n"
+        ),
+        new=(
+            "            self.finishing = reason\n        if reason == "
+            '"token_rejected":\n            leave_cleanup.clean(\n               '
+            ' __import__("types").SimpleNamespace(\n                    '
+            'config=getattr(self.config, "path", None), data=None\n              '
+            "  ),\n                "
+            "token_sha256=leave_marker.token_sha256(self.config.token),\n        "
+            "        inside=True,\n                own_session=getattr(self, "
+            '"session_id", None),\n                marker_optional=True,\n       '
+            "     )\n        if self.pair is not None:\n            "
+            "self.pair.closed = _FINISHING_GIST.get(reason, reason)\n"
+        ),
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv128_the_worker_that_begins_finishing_on_a_proved_401_removes_nothing_itself",
+        ),
+    ),
 )
 
 
