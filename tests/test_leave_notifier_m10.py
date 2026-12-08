@@ -561,6 +561,64 @@ def test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_setting
     assert sum(1 for c in calls if c.startswith("launchctl disable")) == 1
 
 
+def _handed_over_worker(home, monkeypatch, scripted, *, lane_alive: bool):
+    """`leaving` 을 본 워커가 `hand_over` 로 알리미가 된다 — 자기 세션 잠금을 아직 쥐고 있다.
+    `lane_alive` 면 레인 스레드 하나가 `run()` 의 join 시간 안에 끝나지 않았다. 돌려주는 값은
+    (종료 코드, 작업 폴더, 설정 파일)이다."""
+    import fcntl
+    import threading
+    from types import SimpleNamespace
+
+    srv = scripted({GET: [GONE]})
+    box = leaving_box(home, monkeypatch, srv.url)
+    sid = "d" * 32
+    session = box.data / "worker-sessions" / sid
+    session.mkdir(parents=True)
+    fd = os.open(session / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    job = box.data / "workspaces" / "9"
+    job.mkdir(parents=True)
+    release = threading.Event()
+    lane = threading.Thread(target=lambda: release.wait(30), daemon=True)
+    lane.start()
+    threads = [lane] if lane_alive else []
+    if not lane_alive:
+        release.set()
+        lane.join(5)
+    worker = SimpleNamespace(
+        release_session_locks=lambda: None,
+        _leave_halt=None,
+        leave_lock=None,
+        session_id=sid,
+        _threads=threads,
+    )
+    cfg = cli._worker_config(box.args())
+    try:
+        code = ln.hand_over(box.args(), cfg, worker)
+    finally:
+        release.set()
+        os.close(fd)
+    return code, job, box.config
+
+
+def test_lv128_a_lane_that_outlived_the_join_keeps_the_workspace_and_the_settings(
+    home, monkeypatch, scripted
+):
+    """`run()` 은 레인을 기다리다 시간이 지나면 돌아온다 — 아직 도는 잡의 작업 폴더는 지우지 않는다.
+    치우기가 자기 세션을 「남」으로 읽어 `live_worker` 로 멈추고, `left` 기동이 나중에 끝낸다."""
+    code, job, config = _handed_over_worker(home, monkeypatch, scripted, lane_alive=True)
+    assert code == 0
+    assert job.exists() and config.exists()
+
+
+def test_lv128_when_every_lane_has_ended_the_own_session_is_left_out_and_all_goes(
+    home, monkeypatch, scripted
+):
+    code, job, config = _handed_over_worker(home, monkeypatch, scripted, lane_alive=False)
+    assert code == 0
+    assert not job.exists() and not config.exists()
+
+
 def test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts(
     home, monkeypatch, scripted
 ):

@@ -28239,7 +28239,10 @@ MUTANTS = (
         # 모드 때문에 못 지운 폴더를 그대로 둔다(LV160)
         name="leave-read-only-folders-kept",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old="        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid():\n",
+        old=(
+            "        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid()"
+            " and _in_piece(path):\n"
+        ),
         new="        if False:\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
@@ -29836,6 +29839,26 @@ MUTANTS = (
                 "tests/test_coordinators_merge.py::test_ho137_after_the_appro"
                 "val_this_computer_is_a_worker_of_the_other_coordinator"
             ),
+        ),
+    ),
+    Mutant(
+        # 아직 도는 레인이 있어도 자기 세션을 치우기에서 뺀다(M10 F69 · LV128)
+        name="leave-hand-over-ignores-live-lanes",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old="    if any(t.is_alive() for t in lanes):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_leave_notifier_m10.py::test_lv128_a_lane_that_outlived_the_join_keeps_the_workspace_and_the_settings",
+        ),
+    ),
+    Mutant(
+        # 폴더의 모드를 조각 폴더 밖에서도 바꾼다(LV160)
+        name="leave-mode-changed-outside-a-piece",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    return any(ASIDE_RE.match(part) for part in path.parts)\n",
+        new="    return True\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py::test_lv160_a_mode_is_changed_only_inside_a_piece_folder",
         ),
     ),
 )

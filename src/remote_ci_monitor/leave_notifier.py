@@ -517,7 +517,14 @@ def hand_over(args: Any, cfg: Any, worker: Any) -> int:
     worker.leave_lock = None
     if halt is not None:
         halt.set()  # 워커의 박동은 알리미의 박동이 이어받는다
-    return run(args, cfg, lock=lock, own_session=getattr(worker, "session_id", None))
+    # `run()` 은 레인을 기다리다 시간이 지나면 돌아온다. 아직 도는 레인이 있으면 자기 세션도
+    # 「남」으로 읽게 해 치우기가 `live_worker` 로 멈추게 한다(`left` 기동이 나중에 끝낸다. LV128)
+    own = getattr(worker, "session_id", None)
+    lanes = getattr(worker, "_threads", ())
+    # mutcheck: leave-hand-over-ignores-live-lanes
+    if any(t.is_alive() for t in lanes):
+        own = None
+    return run(args, cfg, lock=lock, own_session=own)
 
 
 def startup(args: Any, cfg: Any, marker: dict[str, Any]) -> int:
