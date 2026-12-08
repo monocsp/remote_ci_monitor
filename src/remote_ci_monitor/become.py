@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import sys
 import time
 import tomllib
@@ -278,6 +279,8 @@ class HandoverRunner:
                 "dh_a": None,
                 "retired_main": None,
                 "placed": [],
+                "aside_started": False,
+                "retired_service_removed": False,
             }
 
     # ── 워커가 부르는 곳 ─────────────────────────────────────────────────────
@@ -401,6 +404,13 @@ class HandoverRunner:
         except ClientError as e:
             self._log(f"handover {self.hid}: the old coordinator refused — {e.message}")
             self._rollback(CODE_FETCH)
+            return "rolled_back"
+        # mutcheck: m9-place-error-not-rolled-back
+        except (OSError, sqlite3.Error, ValueError) as e:
+            # 디스크가 찼거나 폴더가 읽기 전용이거나 DB 가 아프다. A 는 봉인됐을 수 있어 둘 다
+            # 못 서는 것보다 되돌리는 쪽이 낫다(§4.5 4).
+            self._log(f"handover {self.hid}: {type(e).__name__} — {e}")
+            self._rollback(CODE_PLACE)
             return "rolled_back"
 
     def _drive(self) -> str:
@@ -752,33 +762,60 @@ class HandoverRunner:
         )
 
     def _place_aside(self) -> None:
-        """② B 에 서버의 흔적이 있으면 지우지 않고 옮겨 둔다(R19)."""
+        """② B 에 서버의 흔적이 있으면 지우지 않고 폴더째 옮겨 둔다(R19).
+
+        시작을 `aside_started` 로 적어 두므로 도중에 꺼져도 흔적을 다시 판정하지 않는다."""
         data = self.server_data_dir
         cfg = self.config_dir / "server.toml"
-        # mutcheck: m9-place-keeps-handed-over-marker
-        if not (cfg.is_file() or (data / "rcm.sqlite3").exists() or (data / MARKER_FILE).exists()):
-            return
+        before = data.with_name(data.name + f".before-{self.hid}")
+        # mutcheck: m9-aside-retests-traces
+        if not self.state.get("aside_started"):
+            # mutcheck: m9-place-keeps-handed-over-marker
+            if not (
+                cfg.is_file() or (data / "rcm.sqlite3").exists() or (data / MARKER_FILE).exists()
+            ):
+                return
+            self.state["aside_started"] = True
+            self._save()
         if cfg.is_file():
             # mutcheck: m9-replaced-config-deleted
             _move(cfg, self.config_dir / f"handover-replaced-{self.hid}" / "server.toml")
-        keep = {IN_FILE, f"{STAGING_PREFIX}{self.hid}"}
-        before = data.with_name(data.name + f".before-{self.hid}")
-        before.mkdir(parents=True, exist_ok=True)
-        for child in sorted(data.iterdir()):
-            if child.name not in keep:
-                os.replace(child, before / child.name)
+        if data.exists() and not before.exists():
+            os.replace(data, before)
+        data.mkdir(parents=True, exist_ok=True)
+        for name in (IN_FILE, f"{STAGING_PREFIX}{self.hid}"):  # 이 교체의 것은 제자리로
+            if (before / name).exists() and not (data / name).exists():
+                os.replace(before / name, data / name)
+
+    def _no_links(self, dest: Path) -> None:
+        """`dest` 와 data_dir 사이에 링크 폴더가 있으면 따라가지 않고 되돌린다."""
+        here = dest.parent
+        while here != self.server_data_dir and here != here.parent:
+            if here.is_symlink():
+                self._log(f"handover {self.hid}: {here} is a link — not followed")
+                raise _Rollback(CODE_PLACE)
+            here = here.parent
 
     def _place_data(self) -> None:
-        """③ 받은 DB 와 파일을 자리로 — 덮어써도 결과가 같다."""
+        """③ 받은 DB 와 파일을 자리로 — 덮어써도 결과가 같다. DB 는 0600 으로 만든다."""
         staging = self._staging()
         data = self.server_data_dir
         db = staging / "rcm.sqlite3"
         if db.exists():
-            shutil.copyfile(db, data / "rcm.sqlite3")
+            dest = data / "rcm.sqlite3"
+            dest.unlink(missing_ok=True)  # 링크면 링크 자체를 지운다
+            # mutcheck: m9-db-world-readable
+            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as out, db.open("rb") as src:
+                shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
         files = staging / "files"
         if files.is_dir():
             for path in sorted(p for p in files.rglob("*") if p.is_file()):
                 dest = data / path.relative_to(files)
+                # mutcheck: m9-place-follows-links
+                self._no_links(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(path, dest)
 
@@ -840,7 +877,8 @@ class HandoverRunner:
             raw = conf.get(f"include/{inc['index']}/{inc['name']}")
             if raw is None:
                 continue
-            dest = self._config_file("included", str(inc["name"]))
+            # mutcheck: m9-includes-share-a-name
+            dest = self._config_file("included", str(int(inc["index"])), _safe_rel(inc["name"]))
             write_private(dest, raw)
             includes[str(inc["path"])] = str(dest)
         text = conf.get("server.toml", b"[server]\n").decode("utf-8")
@@ -877,20 +915,12 @@ class HandoverRunner:
 
     # ── 서비스 · 대기 ───────────────────────────────────────────────────────
 
-    def _do_services(self) -> None:
+    def _stage_server_service(self, manager: str) -> Path:
+        """이 기기의 서버 서비스 파일을 설정 폴더에 만든다 — 서비스 단계와 은퇴 모드 복구가 쓴다."""
         from remote_ci_monitor import install
         from remote_ci_monitor import setup as rcm_setup
 
-        manager = self.deps.manager()
         label = self._server_label()
-        if manager is None:
-            self._log(f"handover {self.hid}: no service manager on this computer")
-            raise _Rollback(CODE_NOT_PENDING)
-        if self.state.get("retired_main") is not None:
-            try:  # 은퇴 모드로 도는 옛 서버를 먼저 내리고 그 포트를 그대로 쓴다(HO159)
-                install.remove_service(label, manager=manager)
-            except Exception as e:  # noqa: BLE001
-                self._log(f"handover {self.hid}: could not remove the retired server — {e}")
         cfg = self.config_dir / "server.toml"
         rcm, _ = rcm_setup.find_rcm()
         home = install.SYSTEM.home()
@@ -906,6 +936,24 @@ class HandoverRunner:
         staged = self.config_dir / "service" / core_setup.service_file_name(label, manager)
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(data)
+        return staged
+
+    def _do_services(self) -> None:
+        from remote_ci_monitor import install
+
+        manager = self.deps.manager()
+        label = self._server_label()
+        if manager is None:
+            self._log(f"handover {self.hid}: no service manager on this computer")
+            raise _Rollback(CODE_NOT_PENDING)
+        if self.state.get("retired_main") is not None:
+            self.state["retired_service_removed"] = True  # 되돌릴 때 다시 올릴 표시 — 지우기 전에
+            self._save()
+            try:  # 은퇴 모드로 도는 옛 서버를 먼저 내리고 그 포트를 그대로 쓴다(HO159)
+                install.remove_service(label, manager=manager)
+            except Exception as e:  # noqa: BLE001
+                self._log(f"handover {self.hid}: could not remove the retired server — {e}")
+        staged = self._stage_server_service(manager)
         try:
             install.register_service(staged, label=label, manager=manager)
         except Exception as e:  # noqa: BLE001
@@ -955,6 +1003,10 @@ class HandoverRunner:
                 code = (e.body or {}).get("code")
                 if e.status == 409 and code == ch.CODE_NO_HANDOVER:
                     raise _Rollback(ch.CODE_NO_HANDOVER) from e
+                # mutcheck: m9-commit-5xx-rolls-back
+                if e.status >= 500:  # 확인을 보낸 뒤라 A 는 은퇴했을 수 있다 — 답이 없는 것과 같다
+                    self._sleep(RETRY_SECONDS)
+                    continue
                 # mutcheck: m9-runner-unreachable-rolls-back
                 if e.status == 409 and code == "handover_target_unreachable":
                     now = self.deps.mono_fn()
@@ -991,6 +1043,38 @@ class HandoverRunner:
 
     # ── 되돌림(§4.5 9) ──────────────────────────────────────────────────────
 
+    def _drop_ours(self, data: Path) -> None:
+        """이 교체가 `data` 안에 둔 것 — 받는 중인 임시 폴더와 `handover-in.json` — 만 지운다."""
+        shutil.rmtree(self._staging(), ignore_errors=True)
+        (data / IN_FILE).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            data.rmdir()  # 비었을 때만 지워진다
+
+    def _restore_local(self) -> None:
+        hid = self.hid
+        data = self.server_data_dir
+        before = data.with_name(data.name + f".before-{hid}")
+        moved_aside = before.exists()
+        # mutcheck: m9-rollback-before-aside-moves-data
+        if 2 in self.state["place_done"] or moved_aside:
+            # 자리에 놓은 것(또는 옮겨 두는 중이던 것)이 있다 — 새로 놓은 폴더를 통째로 치운다
+            if data.exists():
+                os.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
+        elif data.exists():
+            # ② 앞이다. 폴더는 아직 옛 서버의 것일 수 있어 우리 것만 지우고 옮기지 않는다
+            self._drop_ours(data)
+        mine = self.config_dir / f"handover-failed-{hid}"
+        for name in self.state.get("placed") or []:
+            p = Path(name)
+            if p.exists():
+                _move(p, _unique(mine / p.relative_to(self.config_dir)))
+        replaced = self.config_dir / f"handover-replaced-{hid}" / "server.toml"
+        if replaced.is_file():
+            _move(replaced, self.config_dir / "server.toml")
+        if before.exists() and not data.exists():
+            os.replace(before, data)
+            self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
+
     def _rollback(self, code: str) -> None:
         """① 서버 서비스 ② data_dir ③ 설정 ④ 옮겨 둔 것 ⑤ A 에 알림 ⑥ 상태 파일 ⑦ 평소 워커."""
         from remote_ci_monitor import install
@@ -1001,20 +1085,17 @@ class HandoverRunner:
         if manager is not None and STEPS.index(self.state["step"]) >= STEPS.index(STEP_SERVICES):
             with contextlib.suppress(Exception):
                 install.remove_service(self._server_label(), manager=manager)
-        data = self.server_data_dir
-        if data.exists():
-            os.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
-        mine = self.config_dir / f"handover-failed-{hid}"
-        for name in self.state.get("placed") or []:
-            p = Path(name)
-            if p.exists():
-                _move(p, _unique(mine / p.relative_to(self.config_dir)))
-        replaced = self.config_dir / f"handover-replaced-{hid}" / "server.toml"
-        if replaced.is_file():
-            _move(replaced, self.config_dir / "server.toml")
-        before = data.with_name(data.name + f".before-{hid}")
-        if before.exists() and not data.exists():
-            os.replace(before, data)
+        try:
+            self._restore_local()
+        except OSError as e:  # 못 옮겨도 A 에는 알린다 — A 가 봉인된 채 남지 않게
+            self._log(f"handover {hid}: could not restore everything here — {e}")
+        # mutcheck: m9-retired-service-not-restored
+        if manager is not None and self.state.get("retired_service_removed"):
+            try:  # 은퇴 모드로 돌던 서비스를 다시 올린다(R19)
+                staged = self._stage_server_service(manager)
+                install.register_service(staged, label=self._server_label(), manager=manager)
+            except Exception as e:  # noqa: BLE001
+                self._log(f"handover {hid}: could not put the retired server back — {e}")
         try:
             self.client.handover_abort({"id": hid, "code": code})
         except ClientError as e:
@@ -1109,6 +1190,13 @@ def _yes(answer: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def confirmation_problem(args: Any, tty: bool) -> str | None:
+    """터미널도 `--yes` 도 없으면 묻지 못한다 — 설정을 읽거나 네트워크에 닿기 전에 막는다."""
+    if not getattr(args, "cancel", False) and not getattr(args, "yes", False) and not tty:
+        return "rcm: this asks for a confirmation — run it in a terminal or add --yes"
+    return None
+
+
 def run_cli(
     args: Any,
     *,
@@ -1142,8 +1230,9 @@ def run_cli(
     if cancel and gone:
         warn("rcm: --cancel and --old-main-gone cannot be used together")
         return 2
-    if not cancel and not assume_yes and not tty:
-        warn("rcm: this asks for a confirmation — run it in a terminal or add --yes")
+    problem = confirmation_problem(args, tty)
+    if problem:
+        warn(problem)
         return 2
     token = env.get("RCM_TOKEN") or ""
     if not token:
