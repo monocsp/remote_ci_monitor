@@ -527,7 +527,8 @@ def test_lv107_a_worker_that_was_not_paired_cannot_be_confirmed_and_names_rcm_le
         press(c)
         _js_wait(c, "/rcm leave/.test(" + STATUS + ")")
         said = c.eval(STATUS)
-        assert "짝짓지 않고 만들었거나" in said and "Rust" in said and "rcm leave" in said
+        assert "짝짓지 않고 만들어서(손으로 만든 토큰)" in said and "rcm leave" in said
+        assert "Rust" not in said
         assert c.eval(f"{GO}.disabled") is True
         c.eval(f"{GO}.click()")
         settle(c)

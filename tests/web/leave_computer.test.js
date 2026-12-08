@@ -128,8 +128,8 @@ describe("the dialog text", () => {
   });
   test("LV107 the unpaired text names rcm leave, no confirm text without a reason", () => {
     const t = text(N("leaveStatusText")("unpaired", null, "ko"));
-    assert.match(t, /짝짓지 않고 만들었거나/);
-    assert.match(t, /Rust/);
+    assert.match(t, /짝짓지 않고 만들어서\(손으로 만든 토큰\)/);
+    assert.doesNotMatch(t, /Rust/);
     assert.match(t, /rcm leave/);
     assert.match(text(N("leaveStatusText")("unpaired", null, "en")), /rcm leave/);
   });
