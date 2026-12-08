@@ -140,3 +140,49 @@ def test_rp106_a_moved_file_to_b_with_a_down_makes_the_first_request_a_hello_at_
     assert len(fake.calls) == 1
     assert fake.handoff["server"] == rec.url
     assert fake.handoff["configured_server"] == a  # 설정의 글은 옮긴 뒤에도 그대로다
+
+
+def test_rp106_b_a_moved_file_to_an_impostor_is_not_followed_at_start(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    # RP106 — 같은 파일인데 B 가 위장 서버다: 증명하지 못한 주소로는 시작하지 않는다
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    a = "http://127.0.0.1:1"
+    (wd / "server-moved.json").write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "from": a,
+                "to": rec.url,
+                "pair_id": coord.pair_id,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "chain": 1,
+            },
+            sort_keys=True,
+        )
+    )
+    (wd / "server-moved.json").chmod(0o600)
+    cfg = tmp_path / "worker.toml"
+    cfg.write_text(
+        'implementation = "rust"\n'
+        f'server = "{a}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+        f'data_dir = "{wd}"\n'
+    )
+    cfg.chmod(0o600)
+    fake = FakeExec()
+
+    class Waited(Exception):
+        pass
+
+    def boom(seconds):
+        raise Waited  # 시계를 기다리는 길에 들어서면 곧바로 끝낸다 — 진짜로 자지 않는다
+
+    monkeypatch.setattr(worker_launch, "_launch_sleep", boom)
+    try:
+        run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
+    except Waited:
+        pass
+    assert rec.with_authorization() == []
+    assert not fake.calls or fake.handoff["server"] == a

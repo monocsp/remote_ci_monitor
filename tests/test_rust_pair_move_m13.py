@@ -48,6 +48,7 @@ def test_rp100_to_rp105_the_in_process_move(request):
         "worker::tests::rp102_",
         "worker::tests::rp104_d_",
         "worker::tests::rp105_",
+        "worker::tests::rp105_b_",
     )
 
 

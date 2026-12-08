@@ -54,6 +54,9 @@ pub const WARN_REPEAT_SECONDS: f64 = 600.0;
 pub const DISCOVERY_MAX: usize = 8;
 /// 증명하지 못한 옮김 알림의 같은 주소를 다시 hello 하기까지(초) — 경고는 `WARN_REPEAT_SECONDS` 마다 하나다
 pub const UNPROVED_MOVE_RECHECK_SECONDS: f64 = 5.0; // mutcheck: rs-handed-over-tried-once
+/// 답이 아예 없던 옮김 알림의 주소를 다시 hello 하기까지(초) — hello 하나가 시한(10초)까지 heartbeat 를
+/// 붙들 수 있으니 이 간격이 그 시간을 한 번으로 줄인다
+pub const UNANSWERED_MOVE_RECHECK_SECONDS: f64 = 60.0;
 
 /// 단조 시계(초). 시험이 손으로 민다
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
@@ -691,7 +694,7 @@ struct PairInner {
     /// 상태 파일에 마지막으로 적은 `reason`(hello 의 경고를 지울지 정한다)
     reason: Option<String>,
     /// 마지막으로 증명하지 못한 옮김의 주소와 그때 — 같은 주소는 경고 창 안에서 다시 묻지 않는다
-    unproved_move: Option<(String, f64)>,
+    unproved_move: Option<(String, f64, f64)>,
 }
 
 /// 짝지은 워커의 판정 · 상태. 워커 하나에 하나이고 Python `RemoteWorker` 의 `_pair_*` 에 맞는다
@@ -730,14 +733,19 @@ impl Pair {
             let g = lock(&self.inner);
             // 증명하지 못하는 주소가 heartbeat 마다 10초짜리 hello 를 물지 않게 한다(리뷰 5 LOW 3)
             // 같은 주소는 5초 안에 다시 hello 하지 않는다 — 위장 서버가 12초 뒤 진짜로 바뀌면 곧 따른다(RP105)
-            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown && now - when < UNPROVED_MOVE_RECHECK_SECONDS) { // mutcheck: rs-unproved-move-rechecked-every-time
+            if g.unproved_move.as_ref().is_some_and(|(at, when, wait)| *at == shown && now - when < *wait) { // mutcheck: rs-unproved-move-rechecked-every-time
                 return false;
             }
         }
-        if self.gate.hello_at(to).verdict == HelloVerdict::Ok { // mutcheck: rs-proves-move-never
+        let hello = self.gate.hello_at(to);
+        if hello.verdict == HelloVerdict::Ok { // mutcheck: rs-proves-move-never
             return true;
         }
-        lock(&self.inner).unproved_move = Some((shown.clone(), now));
+        // 답이 온 주소(위장 서버)는 5초 뒤, 답이 없던 주소는 60초 뒤에 다시 본다. 기다림은 hello 가 끝난
+        // 때부터 센다 — 시한까지 걸린 hello 가 곧바로 다음 hello 를 부르지 않게
+        // mutcheck: rs-unanswered-move-rechecked-at-five
+        let wait = if hello.status == 0 { UNANSWERED_MOVE_RECHECK_SECONDS } else { UNPROVED_MOVE_RECHECK_SECONDS };
+        lock(&self.inner).unproved_move = Some((shown.clone(), self.gate.now(), wait));
         self.warn(("moved".to_string(), shown.clone()), &format!("{shown} was announced as the new coordinator but does not prove its identity — not following it"));
         false
     }

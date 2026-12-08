@@ -1670,7 +1670,8 @@ worker:
   and, if it proves itself, moves **without restarting**: the process, the session and the
   running jobs stay, and the next request goes to the new coordinator. It writes
   `<data_dir>/server-moved.json` (mode 0600) with the text from `worker.toml` as `from`. An
-  address that does not prove itself gets no token and is asked again after 5 seconds.
+  address that does not prove itself gets no token and is asked again after 5 seconds (60 seconds when it
+  did not answer at all, so one hello that waits for its 10 second limit never holds the heartbeat every beat).
 - The folder name under `worker-sessions/` is computed from the text in `worker.toml` (`auto`
   for a found server), not from the address in use, so a worker that restarts after a move, or
   switches between the Python and the Rust worker, still finds the results of its finished jobs.

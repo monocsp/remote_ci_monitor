@@ -30175,6 +30175,57 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 옮긴 뒤에도 도는 잡의 보고가 옛 서버로 간다 — 확인하는 주소만 바꾸고 붙는 주소는 그대로다
+        name="rs-moved-queue-stays-with-the-old-server",
+        path="rust/rcmw/src/gate.rs",
+        old="        *lock(&self.target) = (url, base);\n",
+        new="        lock(&self.target).0 = url;\n",
+        tests=(
+            "tests/test_e2e_pair_move_rust_m13.py::test_rp103_a_running_jobs_finish_goes_to_the_new_coordinator_after_the_move",
+        ),
+    ),
+    Mutant(
+        # Rust 가 세션 폴더의 주인을 지금 붙은 주소로 셈한다 — 주소가 바뀌면 앞 프로세스의 결과를 못 찾는다  # noqa: E501
+        name="rs-owner-from-the-dialed-address",
+        path="rust/rcmw/src/session.rs",
+        old="    let primary = owner_of(configured, server_name, token_name);\n",
+        new="    let primary = owner_of(server, server_name, token_name);\n",
+        tests=(
+            "tests/test_e2e_pair_move_rust_m13.py::test_rp192_an_auto_rust_worker_closes_its_own_unsent_result_at_the_new_address",
+            "tests/test_e2e_pair_move_rust_m13.py::test_rp195_a_fixed_address_worker_that_restarts_on_the_moved_file_still_finds_its_result[rust]",
+        ),
+    ),
+    Mutant(
+        # 시작할 때 server-moved.json 의 주소를 hello 로 증명하지 않고 쓴다
+        name="m13-moved-start-skips-hello",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            cfg.data_path / SERVER_MOVED_FILE,\n"
+            "            prove=_prover(cfg.pair_secret),\n"
+            '            skip=bool(getattr(args, "server", None)),\n'
+        ),
+        new=(
+            "            cfg.data_path / SERVER_MOVED_FILE,\n"
+            "            prove=None,\n"
+            '            skip=bool(getattr(args, "server", None)),\n'
+        ),
+        tests=(
+            "tests/test_launch_paired_auto_m13.py::test_rp106_a_moved_file_to_b_with_a_down_makes_the_first_request_a_hello_at_b",
+        ),
+    ),
+    Mutant(
+        # 답이 없는 옮김 알림의 주소도 5초마다 다시 묻는다 — hello 가 시한까지 heartbeat 를 붙든다
+        name="rs-unanswered-move-rechecked-at-five",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            "        let wait = if hello.status == 0 { UNANSWERED_MOVE_RECHECK_SECONDS }"
+            " else { UNPROVED_MOVE_RECHECK_SECONDS };\n"
+        ),
+        new="        let wait = UNPROVED_MOVE_RECHECK_SECONDS;\n",
+        tests=("worker::tests::rp105_b_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 옮김 알림의 주소를 hello 없이 믿는다 — 위장 서버의 한 줄로 레인이 멈추고 파일이 쓰인다
         name="rs-handed-over-without-proof",
         path="rust/rcmw/src/worker.rs",
@@ -30205,7 +30256,7 @@ MUTANTS = (
         name="rs-proves-move-never",
         path="rust/rcmw/src/gate.rs",
         old=(
-            "        if self.gate.hello_at(to).verdict == HelloVerdict::Ok {"
+            "        if hello.verdict == HelloVerdict::Ok {"
             " // mutcheck: rs-proves-move-never\n"
         ),
         new="        if false {\n",
@@ -30217,8 +30268,8 @@ MUTANTS = (
         name="rs-unproved-move-rechecked-every-time",
         path="rust/rcmw/src/gate.rs",
         old=(
-            "            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown &&"
-            " now - when < UNPROVED_MOVE_RECHECK_SECONDS) {"
+            "            if g.unproved_move.as_ref().is_some_and(|(at, when, wait)| *at == shown &&"
+            " now - when < *wait) {"
             " // mutcheck: rs-unproved-move-rechecked-every-time\n"
         ),
         new="            if false {\n",

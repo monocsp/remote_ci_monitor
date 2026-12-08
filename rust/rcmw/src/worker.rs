@@ -5115,6 +5115,33 @@ mod tests {
     }
 
     #[test]
+    fn rp105_b_an_address_that_never_answers_is_not_asked_every_five_seconds() {
+        // 답이 없는 주소의 hello 는 시한(10초)까지 heartbeat 를 붙든다 — 그래서 5초 규칙은 답이 온
+        // 주소(위장 서버)에만 쓰고, 답이 없으면 60초 안에 다시 묻지 않는다. 시계는 손으로 민다
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(conn);
+            }
+        });
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp105b", &clock);
+        assert!(!pair.proves_move(&url));
+        let first = accepted.load(Ordering::SeqCst);
+        assert!(first >= 1);
+        clock.advance(10.0);
+        assert!(!pair.proves_move(&url));
+        assert_eq!(accepted.load(Ordering::SeqCst), first, "asked an unanswering address again inside a minute");
+        clock.advance(55.0);
+        assert!(!pair.proves_move(&url));
+        assert!(accepted.load(Ordering::SeqCst) > first, "never asked again after a minute");
+    }
+
+    #[test]
     fn pr3_low1_a_server_moved_stamp_from_the_future_does_not_keep_the_chain() {
         let data = tmp("low1");
         let now = 1_800_000_000.0;
