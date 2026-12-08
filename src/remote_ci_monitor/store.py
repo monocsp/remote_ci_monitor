@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -176,6 +176,14 @@ EVENT_REUSE_ELIGIBLE = "reuse_eligible"
 EVENT_ROUTING = "routing"
 #: 서버가 정한 모드의 `server_state` 열쇠 접두어(M7 §4.4) — `core.routing.MODE_KEY_PREFIX` 와 같다
 ROUTING_MODE_PREFIX = "routing_mode:"
+#: 저장소 스위치의 `server_state` 열쇠 접두어(M7 §4.9) — `repo_share:<저장소 이름>`.
+#: 열쇠가 없으면 꺼짐
+REPO_SHARE_PREFIX = "repo_share:"
+#: 새로 설치한 서버의 첫 저장소를 한 번만 켜기 위한 표식의 열쇠(M7-11 (나), 확정)
+REPO_SHARE_SEED_KEY = "repo_share_seed"
+REPO_SHARE_SEED_FRESH = "fresh"
+REPO_SHARE_SEED_UPGRADE = "upgrade"
+REPO_SHARE_SEED_DONE = "done"
 #: `routing_rows` 의 질의. `CROSS JOIN` 은 SQLite 에 표의 차례를 고정한다 — 기간 안의 잡을
 #: `jobs_finished` 색인으로 먼저 찾고 그 잡마다 `events_job` 으로 사건을 찾는다. 그냥 `JOIN` 이면
 #: 계획이 `events` 전체를 훑는다(검증 1라운드 3). `tests/test_routing_m7.py` 가 계획을 잠근다
@@ -1015,6 +1023,14 @@ class Claimant:
     #: M7 PR4 — 이 컴퓨터가 지금 집어도 되는 `fastest` 잡 번호(서버의 양보 계획이 낸다). 계획에
     #: 없는 잡은 들지 않는다 — 그 회차에 아무도 집지 않는다
     open_ids: tuple[int, ...] = ()
+    #: M7 PR7 — 이 워커의 풀이 제 풀인 자동 프리셋의 이름들(결정 548). `accept_any` 가 거짓인 워커는
+    #: `capable` 을 못 쓰는데, 그 워커가 오늘 받던 잡(배치를 적지 않은 프리셋)을 올린다고 잃으면
+    #: 안 된다. 그래서 `accept_any` 가 거짓일 때 빈 목록 대신 이 목록을 쓴다
+    home_capable: tuple[str, ...] = ()
+    #: M7 PR7 — 저장소 스위치가 꺼져 이 워커로 `git_ref` 잡을 보내지 않는 자동 프리셋의 이름들. 그
+    #: 이름의 프리셋은 `tree_hash` 열이 비지 않은 잡(세션이 보낸 작업 트리)만 집는다. 제 풀의 워커와
+    #: 분배기 컴퓨터의 워커는 빈 목록이다
+    unshared: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1520,6 +1536,9 @@ class Store:
                 for stmt in _SCHEMA_V1.split(";"):
                     if stmt.strip():
                         conn.execute(stmt)
+                # M7-11 (나): DB 파일을 처음 만드는 이 갈래만 새 설치다 — 첫 저장소를 켤 수 있다는
+                # 표식을 같은 트랜잭션에 남긴다. 이 행을 지우는 곳은 없다
+                self._write_seed(conn, REPO_SHARE_SEED_FRESH, None, datetime.now(UTC).isoformat())
                 conn.execute(f"PRAGMA user_version={DB_VERSION}")
                 conn.execute("COMMIT")
             except Exception:
@@ -3762,6 +3781,133 @@ class Store:
             (ROUTING_MODE_PREFIX + preset, text),
         )
 
+    # ── 저장소 스위치(M7 PR7, §4.9) ─────────────────────────────────────────
+
+    def repo_share_map(self) -> dict[str, bool]:
+        """`server_state` 의 열쇠 `repo_share:<저장소>` 전부 — 저장소 이름 → 켜짐. 열쇠가 없는
+        저장소는 이 표에 없고 **꺼짐**이다(기본). 값이 깨졌어도 꺼짐이다 — 못 읽은 허락은 허락이
+        아니다."""
+        prefix = REPO_SHARE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+        )
+        out: dict[str, bool] = {}
+        for r in rows:
+            try:
+                doc = json.loads(r["value"])
+            except ValueError:
+                doc = None
+            out[r["key"][len(prefix) :]] = isinstance(doc, dict) and doc.get("on") is True
+        return out
+
+    def set_repo_share(
+        self,
+        repo: str,
+        on: bool,
+        *,
+        by: str,
+        now: datetime,
+        trial_presets: Collection[str] = (),
+    ) -> list[int]:
+        """저장소 스위치를 쓴다. 끌 때는 같은 트랜잭션에서 `trial_presets`(그 저장소의 자동
+        프리셋)의 시운전 가운데 아직 `queued` 인 것을 닫는다 — 시운전은 그 워커를 지정한 잡이라
+        claim 의 첫 갈래가 스위치를 보지 않고 집기 때문이다. 닫는 꼴은 `request_cancel` 의
+        대기 갈래와 같다
+        (`cancelled` · `cancelled_before_start` · `cancelled_by = rcm:trial`). 이미 집힌 시운전은
+        도는 잡이라 끝까지 돈다. 닫은 잡 번호를 돌려준다."""
+        conn = self._conn()
+        ts = _ts(now)
+        assert ts is not None
+        closed: list[int] = []
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            doc = {"v": 1, "on": bool(on), "by": by, "at": now.isoformat()}
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (REPO_SHARE_PREFIX + repo, json.dumps(doc, separators=(",", ":"))),
+            )
+            names = tuple(trial_presets)
+            if not on and names:
+                rows = conn.execute(
+                    "SELECT id FROM jobs WHERE state=? AND requester_name=? "
+                    f"AND preset IN ({','.join('?' * len(names))}) ORDER BY id",
+                    (QUEUED, TRIAL_REQUESTER, *names),
+                ).fetchall()
+                for r in rows:
+                    self._set_state(
+                        conn,
+                        int(r["id"]),
+                        CANCELLED,
+                        ts,
+                        finished_at=ts,
+                        cancelled_by=TRIAL_REQUESTER,
+                        **_outcome("cancelled_before_start"),
+                    )
+                    closed.append(int(r["id"]))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return closed
+
+    def seed_repo_share(self, repos: Sequence[str], now: datetime) -> str | None:
+        """새로 설치한 서버의 첫 저장소만 켠 채로 시작한다(M7-11 (나), 확정). 한 트랜잭션이다.
+
+        1. 씨앗 열쇠(`repo_share_seed`)가 없으면 `upgrade` 로 쓴다 — PR7 앞의 빌드가 만든 DB 다.
+           `jobs` 표에 잡이 있든 없든 같고, 아무것도 켜지 않고 다시는 보지 않는다.
+        2. `fresh` 이고 `repos` 가 하나 이상이면 설정 파일의 첫 저장소를 `rcm:install` 이 켠
+           것으로 쓴다 (이미 열쇠가 있으면 건드리지 않는다). 그리고 `done` 으로 바꾼다.
+        3. `upgrade` · `done` 이면 아무것도 하지 않는다. 저장소를 나중에 더해도 켜지 않는다.
+
+        `fresh` 는 DB 파일을 처음 만들 때(`migrate` 의 새 DB 갈래)에만 생긴다. 켠 저장소 이름을
+        돌려주고, 아무것도 켜지 않았으면 None 이다."""
+        conn = self._conn()
+        at = now.isoformat()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT value FROM server_state WHERE key=?", (REPO_SHARE_SEED_KEY,)
+            ).fetchone()
+            state = None
+            if row is not None:
+                try:
+                    doc = json.loads(row["value"])
+                    state = doc.get("state") if isinstance(doc, dict) else None
+                except ValueError:
+                    state = None
+            turned: str | None = None
+            if row is None or state not in (
+                REPO_SHARE_SEED_FRESH,
+                REPO_SHARE_SEED_UPGRADE,
+                REPO_SHARE_SEED_DONE,
+            ):
+                self._write_seed(conn, REPO_SHARE_SEED_UPGRADE, None, at)
+            elif state == REPO_SHARE_SEED_FRESH and repos:
+                first = repos[0]
+                key = REPO_SHARE_PREFIX + first
+                have = conn.execute("SELECT 1 FROM server_state WHERE key=?", (key,)).fetchone()
+                if have is None:
+                    on = {"v": 1, "on": True, "by": "rcm:install", "at": at}
+                    conn.execute(
+                        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+                        (key, json.dumps(on, separators=(",", ":"))),
+                    )
+                    turned = first
+                self._write_seed(conn, REPO_SHARE_SEED_DONE, first, at)
+            conn.execute("COMMIT")
+            return turned
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _write_seed(conn: sqlite3.Connection, state: str, repo: str | None, at: str) -> None:
+        doc = {"v": 1, "state": state, "repo": repo, "at": at}
+        conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (REPO_SHARE_SEED_KEY, json.dumps(doc, separators=(",", ":"))),
+        )
+
     def removing_workers(self) -> set[str]:
         """지금 삭제 중인 워커(M5z) — 표시가 **지금 토큰의 것**인 이름들. 표시 읽기만 한다."""
         out: set[str] = set()
@@ -4170,7 +4316,7 @@ class Store:
         gate_sql = f" AND preset NOT IN ({','.join('?' * len(gated))})" if gated else ""
         clauses.append(f"(target_worker IS NULL AND placement = ? AND pool = ?{gate_sql})")
         params += [PLACEMENT_POOL, c.pool, *gated]
-        capable = tuple(c.capable) if c.accept_any else ()
+        capable = tuple(c.capable) if c.accept_any else tuple(c.home_capable)
         if capable:
             # M7 PR4: `fastest` 프리셋의 잡은 서버의 양보 계획이 연 것만 집는다. 이 갈래에만 건다 —
             # 지정 잡 · 풀 잡은 옮기지도 양보하지도 않는다(결정 536)
@@ -4184,11 +4330,23 @@ class Store:
                     open_sql += f" OR id IN ({','.join('?' * len(c.open_ids))})"
                     open_params += list(c.open_ids)
                 open_sql += ")"
+            # M7 PR7: 스위치가 꺼진 저장소의 자동 프리셋은 `git_ref` 잡을 이 워커로 보내지 않는다.
+            # 세션이 보낸 작업 트리(`tree_hash` 가 채워진 잡)는 요청한 사람이 보낸 것이라
+            # 막지 않는다
+            unshared = tuple(c.unshared)
+            unshared_sql = ""
+            unshared_params: list[Any] = []
+            if unshared:
+                unshared_sql = (
+                    f" AND (preset NOT IN ({','.join('?' * len(unshared))}) "
+                    "OR tree_hash IS NOT NULL)"
+                )
+                unshared_params = list(unshared)
             clauses.append(
                 f"(target_worker IS NULL AND placement = ? AND preset IN "
-                f"({','.join('?' * len(capable))}){open_sql})"
+                f"({','.join('?' * len(capable))}){open_sql}{unshared_sql})"
             )
-            params += [PLACEMENT_CAPABLE, *capable, *open_params]
+            params += [PLACEMENT_CAPABLE, *capable, *open_params, *unshared_params]
         known = tuple(c.known)
         if known:
             clauses.append(
@@ -5977,10 +6135,12 @@ class Store:
         *,
         choosy: Sequence[str] = (),
         open_ids: Sequence[int] = (),
+        unshared: Sequence[str] = (),
     ) -> int:
         """그 워커가 집을 수 있는 대기 잡(시운전은 뺀다)의 수 — 지정한 잡 · 그 풀의 풀 잡 · 그
         워커가 지금 받을 수 있는 `any-capable` 프리셋의 잡(`capable`). 시운전이 이 수를 보고
-        비킨다."""
+        비킨다. `unshared` 는 claim 과 같은 문이다 — 저장소 스위치가 꺼진 자동 프리셋의 `git_ref`
+        잡은 그 워커가 집지 못하므로 세지 않는다."""
         names = tuple(capable)
         sql = (
             "SELECT count(*) AS n FROM jobs WHERE state = ? AND requester_name != ? AND ("
@@ -5998,6 +6158,10 @@ class Store:
                     sql += f" OR id IN ({','.join('?' * len(open_ids))})"
                     params += list(open_ids)
                 sql += ")"
+            if unshared:
+                marks = ",".join("?" * len(unshared))
+                sql += f" AND (preset NOT IN ({marks}) OR tree_hash IS NOT NULL)"
+                params += list(unshared)
             sql += ")"
         sql += ")))"
         return int(self._conn().execute(sql, params).fetchone()["n"])

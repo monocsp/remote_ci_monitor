@@ -289,6 +289,12 @@ class Preset:
     machine_choice: str | None = None
     #: M7 PR4 — 더 빠른 컴퓨터를 기다리는 시간의 상한(초, 0~3600). None = 300. 0 = 기다리지 않는다
     yield_seconds: int | None = None
+    #: M7 PR7(결정 548) — 사람이 `placement` · `pool` · `pools` 를 하나도 적지 않은 프리셋이다.
+    #: 설정을 읽을 때 정한다(`config.parse_preset`). `placement` 는 `capable` 이 되고
+    #: 판정 · 시운전 · 양보 · 기록에서 `any-capable` 과 같다. 다른 점은 둘이다: 증명할 수
+    #: 없으면 보내지 않고 (`trial_unavailable`) 저장소 스위치가 꺼졌으면 `git_ref` 잡을
+    #: 다른 컴퓨터로 보내지 않는다
+    auto: bool = False
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:

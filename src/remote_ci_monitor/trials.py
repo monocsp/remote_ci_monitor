@@ -200,6 +200,10 @@ class TrialsMixin:
             elif fp is None:
                 return Verdict(cap.UNKNOWN, cap.CODE_FINGERPRINT_UNKNOWN)
         if why is not None:
+            if preset.auto:
+                # rcm 이 스스로 고른 배치는 증명된 곳으로만 보낸다(M7 PR7). 사람이 `any-capable` 을
+                # 적은 프리셋만 그 한 줄이 동의라서 오늘처럼 증명 없이 받는다
+                return Verdict(cap.INELIGIBLE, tr.CODE_TRIAL_UNAVAILABLE, {"why": why})
             return Verdict(cap.ELIGIBLE, cap.CODE_OK, {"unproven": why})
         return Verdict(cap.UNKNOWN, tr.CODE_TRIAL_NEEDED, {"equal": n, "need": need, "last": last})
 
@@ -225,7 +229,7 @@ class TrialsMixin:
             for v in views
             if self.host_of(v.id, v.report) == base  # type: ignore[attr-defined]
             and (v.alive or (v.id in seen and now - seen[v.id] < forget))
-            and self._accepts_any(v)  # type: ignore[attr-defined]
+            and self._accepts_any(v, preset)  # type: ignore[attr-defined]
         ]
         if not mine:
             return True
@@ -350,8 +354,13 @@ class TrialsMixin:
     def _create_on(
         self, host: str, views: list[Any], base: str, now: datetime, marks: dict[str, str]
     ) -> Job | None:
+        shares = self.store.repo_share_map()  # type: ignore[attr-defined]
         for preset in self.config.presets:  # type: ignore[attr-defined]
             if preset.placement != PLACEMENT_CAPABLE:
+                continue
+            # 결정 529 의 조건 8(M7 PR7): 자동 프리셋의 시운전은 저장소의 코드를 다른 컴퓨터로
+            # 보내는 일이라 그 저장소의 스위치가 켜져 있어야 한다. 열쇠가 없으면 꺼짐이다
+            if preset.auto and not shares.get(preset.repo, False):
                 continue
             need = tr.trial_runs_needed(preset)
             if need <= 0 or self._untrialable(preset) is not None:
@@ -402,7 +411,12 @@ class TrialsMixin:
             return None
         claimant = self.claimant_for(view.id, view.pool, now, gate=False)  # type: ignore[attr-defined]
         if self.store.waiting_for_worker(  # type: ignore[attr-defined]
-            view.id, view.pool, claimant.capable, choosy=claimant.choosy, open_ids=claimant.open_ids
+            view.id,
+            view.pool,
+            claimant.capable,
+            choosy=claimant.choosy,
+            open_ids=claimant.open_ids,
+            unshared=claimant.unshared,
         ):
             return None  # 진짜 일이 먼저다
         state = self.trial_state_of(view.id, preset.name)
@@ -613,7 +627,12 @@ class TrialsMixin:
             return job.state == QUEUED
         claimant = self.claimant_for(view.id, view.pool, now, gate=False)  # type: ignore[attr-defined]
         if not self.store.waiting_for_worker(  # type: ignore[attr-defined]
-            view.id, view.pool, claimant.capable, choosy=claimant.choosy, open_ids=claimant.open_ids
+            view.id,
+            view.pool,
+            claimant.capable,
+            choosy=claimant.choosy,
+            open_ids=claimant.open_ids,
+            unshared=claimant.unshared,
         ):
             return False
         return not self._free_lane_opens(view, now)

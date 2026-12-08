@@ -36,6 +36,7 @@ from remote_ci_monitor.core.capability import (
 from remote_ci_monitor.core.model import (
     CANCELLING,
     DEFAULT_POOL,
+    MODE_GIT_REF,
     PLACEMENT_CAPABLE,
     PLACEMENT_POOL,
     REASON_CHECK_FAILED,
@@ -64,6 +65,9 @@ PROBE_VALUE_MAX = cap.PROBE_VALUE_MAX
 #: M7 의 새 코드 여덟도 같은 대접이다(결정 520) — 새 이유는 any-capable 잡만 막고 pool 잡은 오늘처럼
 #: 집어서 돈다. 이 묶음에서 빠지면 pool 프리셋이 새 이유로 조용히 막힌다
 _TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL, *cap.PLACEMENT_CODES})
+#: 증명이 모자라 아직 못 보내는 판정 — 저장소 스위치가 꺼졌으면 「기다리면 된다」가 아니라
+#: 「이 저장소는 안 보낸다」가 더 정직한 이유다(M7 PR7)
+_TRIAL_CODES = frozenset({"trial_needed", "trial_unavailable"})
 _CHECK_CODES_PENDING = frozenset({cap.CODE_CHECK_RUNNING, cap.CODE_CHECK_NEEDED})
 #: 점검 때문에 막힌 판정 — 그 점검이 그 머신에서 돌 수 없으면 `check_local_only` 로 바뀐다(P6 X1)
 _CHECK_CODES_GATED = frozenset({*_CHECK_CODES_PENDING, cap.CODE_CHECK_FAILED})
@@ -85,6 +89,9 @@ CODE_NO_LOCAL_LANES = "no_local_lanes"
 #: 원격 머신의 풀이 받지 않는 프리셋 — 머신 목록(`/api/machines`)에만 쓴다. 0.13 워커는 제 풀의
 #: spec 만 받아 그 프리셋을 보고하지 않는다. 「보고 없음」은 기다리면 올 것처럼 읽힌다(2026-11-29)
 CODE_OTHER_POOL = "other_pool"
+#: 저장소 스위치가 꺼져 그 워커로 자동 프리셋의 `git_ref` 잡을 보내지 않는다(M7 PR7). 판정이 아니라
+#: 잡마다의 메모(`placement_detail`)에만 쓴다 — 판정은 잡의 소스 모드를 모른다(F87)
+CODE_REPO_NOT_SHARED = "repo_not_shared"
 
 
 class MachineDown(Exception):
@@ -1082,6 +1089,13 @@ class CapabilitiesMixin:
         # 건드리지 않는다
         door = getattr(self, "routing_gate", None)
         choosy, open_ids = door(worker, now, observe=gate) if door is not None else ((), ())
+        # M7 PR7 — 제 풀의 전용 워커(`accept_any = false`)가 오늘 받던 자동 프리셋의 잡을 잃지 않게
+        # 하는 목록. 풀 잡의 점검 문(`gated`)은 오늘과 같이 지킨다
+        home_capable = tuple(
+            name
+            for name, p in presets.items()
+            if p.auto and p.pool == pool and name not in gated and name not in excluded
+        )
         return Claimant(
             worker=worker,
             pool=pool,
@@ -1095,7 +1109,42 @@ class CapabilitiesMixin:
             accept_any=report.accept_any if report else False,
             known=tuple(presets),
             excluded=excluded,
+            home_capable=home_capable,
+            unshared=self.unshared_names(worker, pool),
         )
+
+    def unshared_names(
+        self, worker: str, pool: str, memo: dict[Any, Any] | None = None
+    ) -> tuple[str, ...]:
+        """저장소 스위치가 막는 자동 프리셋의 이름들(M7 §4.9) — 그 워커로는 `git_ref` 잡을 보내지
+        않는다. 제 풀의 워커와 분배기 컴퓨터의 워커는 빈 목록이다(증명 없이 오늘처럼 받는다). 열쇠가
+        없는 저장소는 꺼짐이다. `tree` 잡은 이 목록으로 막지 않는다 — 요청한 사람이 자기 작업 트리를
+        보낸 것이다(약속 I). 저장소가 없는 프리셋(`tree` 만 받는다)은 막을 것이 없다.
+
+        호스트를 모르는 워커는 분배기 컴퓨터가 아니라고 본다(막는 쪽)."""
+        presets = [p for p in self.config.presets if p.auto and p.repo]
+        if not presets:
+            return ()
+        host = self.host_of(worker)
+        if host is not None and host == self.local_host_key():
+            return ()
+        if memo is not None and ("repo_share",) in memo:
+            shares = memo[("repo_share",)]
+        else:
+            shares = self.store.repo_share_map()
+            if memo is not None:
+                memo[("repo_share",)] = shares
+        return tuple(
+            p.name
+            for p in presets
+            if p.pool != pool and MODE_GIT_REF in p.source_modes and not shares.get(p.repo, False)
+        )
+
+    def unshared_for(
+        self, view: _MachineView, memo: dict[Any, Any] | None = None
+    ) -> tuple[str, ...]:
+        """`unshared_names` 의 머신 판 — 큐 계산 · 양보 계획이 같이 쓴다."""
+        return self.unshared_names(view.id, view.pool, memo)
 
     def host_of(self, worker: str, report: CapabilityReport | None = None) -> str | None:
         """그 워커가 사는 호스트 — 보고 → `machines` 표가 기억하는 것 → (로컬이면) 이 컴퓨터.
@@ -1500,12 +1549,27 @@ class CapabilitiesMixin:
             stalled = self._stalled_checks(judged, memo)
             workers: set[str | None] = set()
             judged_notes: list[PlacementNote] = []
+            # 저장소 스위치가 꺼진 자동 프리셋의 `git_ref` 잡은 제 풀 밖의 컴퓨터로 가지 않는다 —
+            # 판정은 잡의 소스 모드를 모르므로 여기서 잡마다 건다(F87). 메모는 그 까닭을 말한다
+            gated_by_switch = job.source.mode == MODE_GIT_REF
             for view, v in judged:
-                accepts = (
-                    bool(self.config.server.local_accept_any)
-                    if view.kind == "local"
-                    else (view.report.accept_any if view.report else True)
-                )
+                accepts = self._accepts_any(view, preset)
+                if (
+                    (v.state == cap.ELIGIBLE or v.code in _TRIAL_CODES)
+                    and accepts
+                    and gated_by_switch
+                    and preset.name in self.unshared_for(view, memo)
+                ):
+                    judged_notes.append(
+                        PlacementNote(
+                            view.id,
+                            view.display_name,
+                            cap.INELIGIBLE,
+                            CODE_REPO_NOT_SHARED,
+                            {"repo": preset.repo},
+                        )
+                    )
+                    continue
                 if v.state == cap.ELIGIBLE and accepts:
                     workers.add(key(view))
                 judged_notes.append(self._note(view, v, accepts=accepts))
@@ -1614,11 +1678,7 @@ class CapabilitiesMixin:
         eligible: list[str] = []
         blocked: list[dict[str, Any]] = []
         for view, v in self._placement_notes(preset, views, now, None, placed):
-            accepts = (
-                bool(self.config.server.local_accept_any)
-                if view.kind == "local"
-                else (view.report.accept_any if view.report else True)
-            )
+            accepts = self._accepts_any(view, preset)
             ok_now = view.alive and (
                 (v.state == cap.ELIGIBLE and (accepts or placed != PLACEMENT_CAPABLE))
                 or (placed != PLACEMENT_CAPABLE and v.code in _TOOL_CODES)
@@ -1649,7 +1709,7 @@ class CapabilitiesMixin:
             return [
                 view.id
                 for view, v in self._placement_notes(preset, live, now, memo)
-                if v.state == cap.ELIGIBLE and self._accepts_any(view)
+                if v.state == cap.ELIGIBLE and self._accepts_any(view, preset)
             ]
         in_pool = [v for v in live if v.pool == preset.pool]
         if not preset.checks:
@@ -1660,7 +1720,13 @@ class CapabilitiesMixin:
             if v.state == cap.ELIGIBLE or v.code in _TOOL_CODES
         ]
 
-    def _accepts_any(self, view: _MachineView) -> bool:
+    def _accepts_any(self, view: _MachineView, preset: Preset | None = None) -> bool:
+        """그 머신이 이 프리셋의 `any-capable` 잡을 받나. 자동 프리셋(M7 §4.9)은 예외 하나가 있다:
+        그 머신의 풀이 프리셋의 제 풀이면 `accept_any = false` 인 전용 워커도 받는다 — 오늘 그
+        프리셋은 풀 `default` 의 잡이었고 올린다고 받던 잡을 잃으면 안 된다(원칙 1). 사람이
+        `any-capable` 을 적은 프리셋과 제 풀 밖의 머신은 오늘과 같다."""
+        if preset is not None and preset.auto and view.pool == preset.pool:
+            return True
         if view.kind == "local":
             return bool(self.config.server.local_accept_any)
         return view.report.accept_any if view.report is not None else True
@@ -1759,6 +1825,8 @@ class CapabilitiesMixin:
         if not self.machines_for(preset, [view]):
             return False
         if preset.placement == PLACEMENT_CAPABLE:
+            if preset.auto and view.pool == preset.pool:
+                return True  # 제 풀의 워커는 오늘도 이 프리셋의 잡을 받는다(PR7 앞에는 풀 배치였다)
             if view.kind == "local":
                 return bool(self.config.server.local_accept_any)
             return view.report.accept_any if view.report is not None else False

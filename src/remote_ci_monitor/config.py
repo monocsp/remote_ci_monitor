@@ -979,6 +979,10 @@ def parse_preset(raw: Any) -> Preset:
     if collect_on != COLLECT_ALWAYS and not globs:
         # 글롭이 없으면 아무것도 안 모은다 — 조건만 적어 둔 설정은 「모으고 있다」는 오해다
         raise ConfigError(f"{where}: artifacts_on needs artifacts globs to collect")
+    # M7 PR7(결정 548): 배치를 하나도 적지 않았으면 rcm 이 고른다. 사람이 한 줄이라도 적었으면 그
+    # 선택이다(`pool = "default"` 도 선택이다). 판정은 아래 `local_only` · `irreversible` · 그룹까지
+    # 본 뒤에 한다
+    placement_written = any(k in raw for k in ("placement", "pool", "pools"))
     placement_raw = raw.get("placement", "pool")
     if not isinstance(placement_raw, str) or placement_raw not in _PLACEMENT_VALUES:
         raise ConfigError(
@@ -1082,6 +1086,16 @@ def parse_preset(raw: Any) -> Preset:
         # 홀드할 그룹이 없으면 안전이 설정의 빈칸에 기댄다 — rcm 이 고정 그룹을 채운다(결정 330 ·
         # 5차 (a)). 범위는 가장 넓은 global 이다. 다른 범위를 원하면 사람이 그룹을 적는다
         group, scope, synthetic = f"irreversible:{name}", SCOPE_GLOBAL, True
+    # 자동 프리셋(§4.9): 아무 배치도 적지 않았고, 로컬 전용도 되돌릴 수 없는 일도 아니고,
+    # 그룹이 없거나 그 범위가 `pool` 이 아니다. 범위 `pool` 그룹은 `any-capable` 이 되면
+    # 집은 쪽의 풀마다 따로 세어 하나씩 돌던 묶음이 겹친다(F80)
+    auto = (
+        not placement_written
+        and not local_only
+        and not irreversible
+        and (not group or scope != SCOPE_POOL)
+    )
+    placement = PLACEMENT_CAPABLE if auto else _PLACEMENT_VALUES[placement_raw]
     return Preset(
         name=name,
         argv=argv,
@@ -1101,7 +1115,8 @@ def parse_preset(raw: Any) -> Preset:
         env=dict(env),
         requires=requires,
         inputs=inputs,
-        placement=_PLACEMENT_VALUES[placement_raw],
+        placement=placement,
+        auto=auto,
         concurrency_scope=scope,
         checks=checks,
         check_ref=check_ref,

@@ -827,6 +827,7 @@ _RETRY_HEAD = 'name = "relgitretry"\nargv = ["sh", "-c", "echo relgitretry"]\n'
 RETRY = block(
     "relgitretry",
     GIT,
+    'pool = "default"',
     "[presets.retry]\non_exit = 75\ninterval_seconds = 60\nmax_attempts = 3",
 )
 RETRY_MARKED = RETRY.replace(_RETRY_HEAD, _RETRY_HEAD + "local_only = true\n")
