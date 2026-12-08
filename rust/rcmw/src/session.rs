@@ -967,6 +967,13 @@ mod tests {
     }
 
     #[test]
+    fn rp196_b_an_empty_configured_text_is_counted_as_auto() {
+        let (empty, _) = owners_for("", "http://192.0.2.20:8787", "main-mac", "w1");
+        let (auto, _) = owners_for("auto", "http://192.0.2.99:8787", "main-mac", "w1");
+        assert!(empty.same(&auto), "an empty text must give the same owner as auto");
+    }
+
+    #[test]
     fn rp196_the_owner_is_the_configured_text_and_the_moved_address_is_also_taken() {
         // RP196 — 같은 벡터를 Python(`tests/test_worker_owner_m13.py`)도 먹는다
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/pairing/owner.json");

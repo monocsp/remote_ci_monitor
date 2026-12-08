@@ -493,7 +493,12 @@ impl Gate {
 
     /// `request` 와 같되 2xx 본문을 `sink` 로 흘려 받는다(스냅샷 · blob). 오류 답은 늘 `Answer::body` 로 온다
     pub fn request_with(self: &Arc<Self>, mut req: TokenRequest, mut sink: Option<&mut dyn std::io::Write>) -> Result<Answer, GateError> {
+        // 한 요청은 한 대상만 본다 — 확인한 서버와 보낼 서버가 다르면(그 사이 옮겨 갔다) 토큰을 내보내지 않는다
+        let (seen_server, seen_base) = lock(&self.target).clone();
         self.ensure(None)?;
+        if lock(&self.target).0 != seen_server { // mutcheck: rs-request-follows-a-move-midway
+            return Err(GateError::Unreachable(String::from("the coordinator moved while this request was starting")));
+        }
         let nonce = new_nonce();
         let mut headers = std::mem::take(&mut req.headers);
         headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone())); // mutcheck: rs-paired-request-without-nonce
@@ -502,11 +507,11 @@ impl Gate {
         let (sent, sha) = match body {
             Body::Stream(inner, n) => {
                 let mut hashing = Hashing { inner, sha: Sha256::default() };
-                let sent = self.send_raw(req.method, req.path, req.timeout, headers, Body::Stream(&mut hashing, n), reborrow(&mut sink));
+                let sent = self.send_raw(&seen_base, req.method, req.path, req.timeout, headers, Body::Stream(&mut hashing, n), reborrow(&mut sink));
                 (sent, hashing.sha.hexdigest())
             }
-            Body::Bytes(b) => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Bytes(b), reborrow(&mut sink)), pairing::body_sha256(b)),
-            Body::Empty => (self.send_raw(req.method, req.path, req.timeout, headers, Body::Empty, reborrow(&mut sink)), pairing::body_sha256(b"")),
+            Body::Bytes(b) => (self.send_raw(&seen_base, req.method, req.path, req.timeout, headers, Body::Bytes(b), reborrow(&mut sink)), pairing::body_sha256(b)),
+            Body::Empty => (self.send_raw(&seen_base, req.method, req.path, req.timeout, headers, Body::Empty, reborrow(&mut sink)), pairing::body_sha256(b"")),
         };
         let resp: Response = match sent {
             Ok(r) => r,
@@ -517,7 +522,7 @@ impl Gate {
         };
         let reject_verified = matches!(resp.status, 401 | 403 | 409).then(|| {
             let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object).unwrap_or_else(|| Value::Object(Vec::new()));
-            let path = format!("{}{}", self.base().prefix, req.path.split('?').next().unwrap_or(""));
+            let path = format!("{}{}", seen_base.prefix, req.path.split('?').next().unwrap_or(""));
             self.reject_verified(req.method, &path, resp.status, Some(&parsed), &nonce, &sha)
         });
         Ok(Answer { status: resp.status, headers: resp.headers, body: resp.body, body_len: resp.body_len, nonce, reject_verified })
@@ -526,6 +531,7 @@ impl Gate {
     /// 요청 하나를 이 관문의 `ConnectFn` 으로 보낸다(리디렉트를 따르지 않는다)
     fn send_raw<'x>(
         &self,
+        base: &Base,
         method: &'x str,
         path: &'x str,
         timeout: Duration,
@@ -534,7 +540,7 @@ impl Gate {
         sink: Option<&mut dyn io::Write>,
     ) -> io::Result<Response> {
         let out = Request { method, path, headers, body, timeout };
-        http::send_via(&*self.link.connect, &self.base(), out, sink)
+        http::send_via(&*self.link.connect, base, out, sink)
     }
 
     /// 다음 hello 까지 기다릴 초(J2 ~ J5 의 물러섬). 물러섬 시각이 없으면 5초 — Python `_hello_wait`
@@ -1090,6 +1096,12 @@ pub(crate) mod testkit {
             self.blocked.lock().unwrap().push(from.parse().expect("a socket address"));
         }
 
+        /// 막았던 길을 연다
+        pub fn unblock(&self, from: &str) {
+            let from: SocketAddr = from.parse().expect("a socket address");
+            self.blocked.lock().unwrap().retain(|a| *a != from);
+        }
+
         pub fn connect_fn(self: &Arc<Self>) -> Arc<ConnectFn> {
             let me = self.clone();
             Arc::new(move |addr: &SocketAddr, timeout: Duration| {
@@ -1302,6 +1314,32 @@ mod tests {
 
     fn hello_count(server: &Server) -> usize {
         kinds(server).iter().filter(|k| **k == "hello").count()
+    }
+
+    #[test]
+    fn pr3_low9_a_move_during_the_hello_never_sends_the_token_to_either_server() {
+        // 리뷰 3 #9 — 토큰 요청이 A 에 hello 하는 동안 관문이 B 로 옮겨 가면, 그 요청은 A 에도 B 에도 나가지
+        // 않는다(B 에는 B 에 묶인 hello 가 없었다)
+        let slot: Arc<Mutex<Option<Arc<Gate>>>> = Arc::new(Mutex::new(None));
+        let b = start_threaded(|_, _| Some(json(200, "{}")));
+        let b_url = format!("http://127.0.0.1:{}", b.port);
+        let hand = slot.clone();
+        let to = b_url.clone();
+        let a = rig(
+            move |_| {
+                if let Some(g) = hand.lock().unwrap().clone() {
+                    g.retarget(&to).unwrap();
+                }
+                Reply::Good
+            },
+            ok_token,
+            0,
+        );
+        *slot.lock().unwrap() = Some(a.gate.clone());
+        let answer = token_req(&a.gate);
+        assert!(answer.is_err(), "the token request went out although the server moved under it");
+        assert!(b.requests().iter().all(|s| s.header("authorization").is_none()), "the token reached B");
+        assert!(a.server.requests().iter().all(|s| s.header("authorization").is_none()), "the token reached A");
     }
 
     #[test]

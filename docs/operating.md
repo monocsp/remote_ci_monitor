@@ -1665,7 +1665,7 @@ worker:
   several do, an `auto` worker writes `discovery_none` or `discovery_ambiguous` to its state
   file and keeps retrying; a worker with a fixed address leaves the file alone, and a fixed
   loopback address (`127.0.0.1`) never looks. A helper that does not answer in 15 seconds is
-  ended, and it ends by itself when `rcmw` dies.
+  ended, and it ends by itself when `rcmw` dies. `rcm worker --once` never starts the helper.
 - When the coordinator is replaced (`503 handed_over`), the worker says hello to the new address
   and, if it proves itself, moves **without restarting**: the process, the session and the
   running jobs stay, and the next request goes to the new coordinator. It writes
@@ -1675,7 +1675,6 @@ worker:
 - The folder name under `worker-sessions/` is computed from the text in `worker.toml` (`auto`
   for a found server), not from the address in use, so a worker that restarts after a move, or
   switches between the Python and the Rust worker, still finds the results of its finished jobs.
-
 - `rcm worker` says hello to the coordinator **before** it asks for `rcmw`, for the version
   follow and for anything else that carries the token. A server that cannot prove it is the
   coordinator gets no token and no download request. The worker waits and tries again (5 → 60

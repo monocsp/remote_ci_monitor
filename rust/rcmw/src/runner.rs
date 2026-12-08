@@ -534,7 +534,7 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let args = argv.iter().map(|a| cstring(a.as_bytes())).collect::<Result<Vec<_>, _>>().map_err(fail)?;
     let candidates =
         exec_candidates(argv0, env).iter().map(|c| cstring(c)).collect::<Result<Vec<_>, _>>().map_err(fail)?;
-    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // mutcheck: rs-job-spawn-without-the-lock
+    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
     let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
     // fd 목록은 파이프를 만든 뒤 · fork 바로 앞에서 찍는다(P6-1 LOW L5) — 그 사이에 다른 레인이 연 fd 가

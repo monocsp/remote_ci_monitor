@@ -29978,6 +29978,7 @@ MUTANTS = (
         new="        gone = False\n",
         tests=(
             "tests/test_worker_helper_m13.py::test_rp111_the_parent_watch_ends_the_process_when_stdin_closes_or_the_parent_changes",
+            "tests/test_e2e_pair_move_rust_m13.py::test_rp111_a_killed_rcmw_leaves_no_helper_behind_and_the_helper_carries_no_secret",
         ),
     ),
     Mutant(
@@ -30224,6 +30225,78 @@ MUTANTS = (
         ),
         new="        let wait = UNPROVED_MOVE_RECHECK_SECONDS;\n",
         tests=("worker::tests::rp105_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `--once` 워커도 도우미를 띄운다
+        name="rs-once-starts-the-helper",
+        path="rust/rcmw/src/worker.rs",
+        old="        if self.pair.is_none() || self.h.once { // mutcheck: rs-once-starts-the-helper\n",  # noqa: E501
+        new="        if self.pair.is_none() {\n",
+        tests=("worker::tests::rp107_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미를 heartbeat 스레드에서 기다린다
+        name="rs-helper-waited-in-the-heartbeat",
+        path="rust/rcmw/src/worker.rs",
+        old='        if std::thread::Builder::new().name("rcm-worker-discover".into()).spawn(run).is_err() {\n            self.discovering.store(false, Ordering::SeqCst);\n        }\n',  # noqa: E501
+        new="        run();\n",
+        tests=("worker::tests::rp108_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # SIGTERM 을 무시하는 도우미를 SIGKILL 로 거두지 않는다
+        name="rs-helper-never-killed",
+        path="rust/rcmw/src/helper.rs",
+        old="            signal_group(pgid, libc::SIGKILL); // mutcheck: rs-helper-never-killed\n",
+        new="            let _ = pgid;\n",
+        tests=("helper::tests::rp109_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미 출력의 64 KiB 상한을 뺀다
+        name="rs-helper-output-unbounded",
+        path="rust/rcmw/src/helper.rs",
+        old="        if n > LINE_MAX || total > LINE_MAX { // mutcheck: rs-helper-output-unbounded\n",  # noqa: E501
+        new="        if false {\n",
+        tests=("helper::tests::rp110_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 닿은 요청이 연결 실패의 이어짐을 지우지 않는다
+        name="rs-lost-streak-never-reset",
+        path="rust/rcmw/src/client.rs",
+        old="            self.lost.store(0, Ordering::SeqCst); // mutcheck: rs-lost-streak-never-reset\n",  # noqa: E501
+        new="            let _ = reached;\n",
+        tests=("worker::tests::rp95_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 프로세스 안의 옮김이 server-moved.json 을 쓰지 않는다
+        name="rs-inprocess-move-writes-no-file",
+        path="rust/rcmw/src/worker.rs",
+        old="        if !self.moved_skipped { // mutcheck: rs-inprocess-move-writes-no-file\n",
+        new="        if false {\n",
+        tests=("worker::tests::rp100_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 설정의 글이 비면 auto 로 셈하지 않는다
+        name="rs-owner-ignores-configured-text",
+        path="rust/rcmw/src/session.rs",
+        old='    let configured = if py_strip(configured).is_empty() { "auto" } else { configured }; // mutcheck: rs-owner-ignores-configured-text\n',  # noqa: E501
+        new="    let configured = configured;\n",
+        tests=("session::tests::rp196_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 요청이 시작하는 사이 서버가 옮겨 가도 토큰을 내보낸다
+        name="rs-request-follows-a-move-midway",
+        path="rust/rcmw/src/gate.rs",
+        old="        if lock(&self.target).0 != seen_server { // mutcheck: rs-request-follows-a-move-midway\n",  # noqa: E501
+        new="        if false {\n",
+        tests=("gate::tests::pr3_low9_",),
         runner="cargo",
     ),
     Mutant(
