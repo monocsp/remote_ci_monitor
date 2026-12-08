@@ -6974,7 +6974,8 @@ class Store:
     def set_paused_unless_paused(self, by: str, now: datetime, *, reason: str) -> bool:
         """정지가 없을 때만 `reason` 을 단 정지를 건다 — 사람이 건 정지는 덮지 않는다."""
         with self._write() as conn:
-            if conn.execute(_PAUSED_SQL).fetchone() is not None:
+            held = conn.execute(_PAUSED_SQL).fetchone()
+            if held is not None:
                 return False
             doc = {"by": by, "at": _ts(now), "reason": reason}
             conn.execute(

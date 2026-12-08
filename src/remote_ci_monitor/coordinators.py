@@ -225,6 +225,7 @@ def check_on_start(
     if not pair_ids:
         return IdentityStart("skipped: no paired tokens")
     row = store.handover_row()
+    # mutcheck: m9-identity-check-before-pending
     if row is not None and row.get("state") == ch.PENDING:
         return IdentityStart("skipped: pending")
     search = search or default_search
@@ -418,6 +419,7 @@ class CoordinatorsMixin:
         if seen["servers"] is None:  # 막힘 — 모름이다. 이전 목록을 남기지 않는다
             if self._once_an_hour("blocked", mono):
                 self.log(f"could not search for other coordinators on the network: {seen['error']}")
+            # mutcheck: m9-seen-blocked-keeps-old
             self._coord_seen = seen
             self._seen_changed()
             return
@@ -439,6 +441,7 @@ class CoordinatorsMixin:
                 kept.append(s)
                 continue
             health = (self.coord_health_fn or http_health)(s["url"]) if done else None
+            # mutcheck: m9-old-main-counts-as-conflict
             state = old_main_exception(health, done) if done else None
             if (
                 state is not None
@@ -462,6 +465,7 @@ class CoordinatorsMixin:
             if self._coord_misses < GONE_AFTER_MISSES:
                 return [*kept, *carried]
             if self._coord_misses == GONE_AFTER_MISSES:
+                # mutcheck: m9-conflict-auto-resumes
                 self.log(
                     "the server with this server's identity is gone — it stays paused; "
                     "resume it when you are sure which copy is the right one"
