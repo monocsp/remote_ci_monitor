@@ -2328,7 +2328,7 @@ def _keep_implementation(text: str, old_config: Path) -> str:
             return text
         try:
             rcfg.check_rust_binary(binary)
-        except rcfg.ConfigError:
+        except rcfg.ConfigError:  # mutcheck: m13-setup-keeps-an-invalid-binary
             return text
         keep["rust_binary"] = binary
     for key, value in keep.items():  # mutcheck: m13-setup-drops-the-implementation

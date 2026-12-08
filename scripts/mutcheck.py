@@ -32076,6 +32076,16 @@ MUTANTS = (
             "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
         ),
     ),
+    Mutant(
+        # 검사에 지는 `rust_binary` 를 건너뛰지 않고 그대로 옮긴다
+        name="m13-setup-keeps-an-invalid-binary",
+        path="src/remote_ci_monitor/setup.py",
+        old="        except rcfg.ConfigError:  # mutcheck: m13-setup-keeps-an-invalid-binary\n            return text\n",  # noqa: E501
+        new="        except rcfg.ConfigError:\n            pass\n",  # noqa: E501
+        tests=(
+            "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
+        ),
+    ),
 )
 
 
