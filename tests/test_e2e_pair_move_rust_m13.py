@@ -161,12 +161,20 @@ def make_config(
 
 
 def start_rust(
-    binary: Path, tmp_path: Path, coord: Coordinator, url: str, configured: str
+    binary: Path,
+    tmp_path: Path,
+    coord: Coordinator,
+    url: str,
+    configured: str,
+    *,
+    helper_argv: list[str] | None = None,
 ) -> subprocess.Popen:
     cfg = make_config(tmp_path, coord, url, configured, impl="rust")
     doc = worker_launch.handoff(
         cfg, once=False, following=False, follow_tail=None, follow_argv=["worker"]
     )
+    if helper_argv is not None:
+        doc["helper"]["argv"] = helper_argv
     fd = worker_launch.handoff_fd(doc)
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     try:
@@ -406,3 +414,100 @@ def _now_text() -> str:
     import time
 
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# ── RP101 · RP107 · RP111 ───────────────────────────────────────────────────────────────────────
+
+
+def test_rp101_the_process_and_the_session_header_are_the_same_before_and_after_a_move(
+    binary, tmp_path, duo
+):
+    """RP101 — 옮기기 앞뒤에 `rcmw` 의 pid 가 그대로이고(다시 뜨지 않았다) 요청의
+    `X-RCM-Worker-Session` 머리 값이 A 에서 B 까지 하나다."""
+    coord, a, b = duo
+    mark = tmp_path / "go"
+    script = f'while [ ! -f "{mark}" ]; do sleep 0.1; done\necho after-the-move\n'
+    serve(a, coord, job=claim_doc({}), script=script)
+    serve(b, coord, script=script)
+    handing = {"over": False}
+
+    def heartbeat(r, s):
+        if handing["over"]:
+            return jbody(503, {"error": "handed over", "code": "handed_over", "to_url": b.url})
+        return jbody(200, {"timeout_seconds": 60})
+
+    a.routes[("POST", "/worker/heartbeat")] = heartbeat
+    proc = start_rust(binary, tmp_path, coord, a.url, a.url)
+    pid = proc.pid
+    try:
+        wait_until(lambda: seen(a, "POST", "/worker/jobs/1/phase"), "the job running", timeout=60)
+        handing["over"] = True
+        wait_until(lambda: seen(b, "POST", "/worker/heartbeat"), "the move to B", timeout=40)
+        assert proc.poll() is None and proc.pid == pid
+        mark.write_text("go")
+        wait_until(lambda: seen(b, *FINISH), "finish at B", timeout=60)
+    finally:
+        stop(proc)
+
+    def sessions(rec: Recorder) -> set[str]:
+        return {
+            s.headers.get("X-RCM-Worker-Session", "")
+            for s in rec.seen
+            if any(k.lower() == "authorization" for k in s.headers)
+        }
+
+    # 세션 머리는 잡 로그 · 트리 같은 잡 길에 실린다 — 옮기기 앞(A)과 뒤(B)에 모두 있고 값은 하나다
+    assert sessions(a) - {""} and sessions(b) - {""}, (sessions(a), sessions(b))
+    assert len((sessions(a) | sessions(b)) - {""}) == 1, (sessions(a), sessions(b))
+
+
+def alive(pid: int) -> bool:
+    return _alive(pid)
+
+
+def test_rp111_a_killed_rcmw_leaves_no_helper_behind_and_the_helper_carries_no_secret(
+    binary, tmp_path, duo
+):
+    """RP111 · RP107 — 진짜 `rcmw` 가 도우미를 띄운 채 SIGKILL 을 맞는다. 도우미의 부모 지킴이가
+    10초 안에 도우미를 끝내고, 도는 도우미의 명령줄에는 토큰도 비밀도 없다."""
+    coord, a, b = duo
+    pidfile = tmp_path / "helper.pid"
+    code = (
+        "import os, sys, time\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "from remote_ci_monitor import worker_helper\n"
+        "worker_helper.run_helper = lambda *a, **k: time.sleep(600) or 0\n"
+        "raise SystemExit(worker_helper.main())\n"
+    )
+    argv = [sys.executable, "-P", "-c", code, str(ROOT / "src")]
+    serve(a, coord)
+    proc = start_rust(binary, tmp_path, coord, a.url, "auto", helper_argv=argv)
+    helper_pid = 0
+    try:
+        wait_until(lambda: seen(a, "POST", "/worker/register"), "the registration", timeout=60)
+        for tail in ("heartbeat", "claim"):
+            a.routes[("POST", f"/worker/{tail}")] = lambda r, s: "drop"
+        wait_until(
+            lambda: pidfile.exists() and pidfile.read_text().strip(), "the helper", timeout=60
+        )
+        helper_pid = int(pidfile.read_text())
+        assert alive(helper_pid)
+        listing = subprocess.run(
+            ["/bin/ps", "-o", "command=", "-p", str(helper_pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        assert coord.token not in listing and coord.pair_secret not in listing, listing
+        hard_kill(proc)
+        wait_until(
+            lambda: not alive(helper_pid),
+            "the helper to end after its parent was killed",
+            timeout=15,
+        )
+    finally:
+        if proc.poll() is None:
+            hard_kill(proc)
+        if helper_pid:
+            _reap(helper_pid)

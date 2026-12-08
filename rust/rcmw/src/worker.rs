@@ -35,6 +35,15 @@ use crate::session::{self, Notes, SessionDir, Verdict};
 use crate::tree;
 use crate::watchdog::{self, Watched};
 
+/// 떨어질 때 `discovering` 을 놓는다 — 도우미 스레드가 어떻게 끝나든 다음 차례가 막히지 않는다
+struct ReleaseOnDrop(Arc<Worker>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.discovering.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Python `remote_worker.FENCED`
 pub const FENCED: &str = "replaced by a newer worker process with the same token — stopping";
 /// 옛 서버(프로토콜 1)의 종료 코드(Python `EXIT_PROTOCOL`)
@@ -1006,7 +1015,8 @@ impl Worker {
     /// 도우미 `discover` 를 띄울 때인가(§4.7). 짝지은 워커이고 연결 실패가 이어서 5번(그 뒤 5번마다)이며
     /// 고정 루프백 주소가 아닐 때다. 부르면 다음 차례를 5 더 뒤로 민다
     pub fn discover_due(&self) -> bool {
-        if self.pair.is_none() {
+        // `--once` 는 도우미를 띄우지 않는다(§4.6)
+        if self.pair.is_none() || self.h.once { // mutcheck: rs-once-starts-the-helper
             return false;
         }
         let streak = self.client.lost_streak();
@@ -1037,14 +1047,16 @@ impl Worker {
         }
         let me = Arc::clone(self);
         let run = move || {
+            // `discover_now` 가 패닉해도 `discovering` 이 영영 켜져 있지 않게 떨어질 때 놓는다
+            let _release = ReleaseOnDrop(Arc::clone(&me));
             me.discover_now();
-            me.discovering.store(false, Ordering::SeqCst);
         };
         #[cfg(test)]
         if self.discover_inline.load(Ordering::SeqCst) {
             run();
             return;
         }
+        // mutcheck: rs-helper-waited-in-the-heartbeat
         if std::thread::Builder::new().name("rcm-worker-discover".into()).spawn(run).is_err() {
             self.discovering.store(false, Ordering::SeqCst);
         }
@@ -4837,6 +4849,8 @@ mod tests {
         launches: PathBuf,
         urls: PathBuf,
         logs: Logs,
+        map: Arc<crate::gate::testkit::AddressMap>,
+        clock: crate::gate::testkit::ManualClock,
     }
 
     impl Disc {
@@ -4865,6 +4879,10 @@ mod tests {
 
     /// `script` 는 도우미 대역의 셸 본문 — 없으면 부른 횟수를 적고 `urls` 의 주소를 `found` 로 답한다
     fn disc_rig_with(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>) -> Disc {
+        disc_rig_full(tag, server, configured, real, blocked, script, false)
+    }
+
+    fn disc_rig_full(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>, once: bool) -> Disc {
         let data = tmp(tag);
         let launches = data.join("helper-launches.txt");
         let urls = data.join("helper-urls.txt");
@@ -4882,14 +4900,14 @@ mod tests {
         let client = WorkerClient::new(server, "tok").unwrap().with_gate(gate);
         let logs: Logs = Arc::new(Mutex::new(Vec::new()));
         let l2 = logs.clone();
-        let mut h = loop_handoff(server, &data, false);
+        let mut h = loop_handoff(server, &data, once);
         h.pair_secret = pair_secret_text();
         h.configured_server = configured.to_string();
         let script = script.unwrap_or_else(|| format!("echo x >> {}; read start; printf '{{\"v\":1,\"type\":\"found\",\"urls\":[%s]}}\\n' \"$(cat {})\"", launches.display(), urls.display()));
         h.helper = handoff::Helper { argv: vec!["/bin/sh".into(), "-c".into(), script, "helper-double".into()], tail: vec!["worker".into()] };
         let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
         w.discover_inline.store(true, Ordering::SeqCst);
-        Disc { w, data, launches, urls, logs }
+        Disc { w, data, launches, urls, logs, map, clock }
     }
 
     fn registering(path: &str) -> Option<Vec<u8>> {
@@ -4925,10 +4943,54 @@ mod tests {
     }
 
     #[test]
+    fn rp107_b_a_once_worker_never_starts_the_discover_helper() {
+        // 스펙 §4.6 — `--once` 는 도우미를 띄우지 않는다. 연결 실패가 열 번 이어져도 부른 횟수는 0 이다
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let d = disc_rig_full("rp107b", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &["192.0.2.10:8787"], None, true);
+        d.offer(&[]);
+        d.beat(10);
+        assert_eq!(d.launches(), 0);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp95_b_a_success_in_between_starts_the_count_again() {
+        // 넷 실패 · 성공 하나 · 넷 실패 — 이어서 다섯이 아니다
+        let a = proving_server(registering);
+        let d = disc_rig("rp95b", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &["192.0.2.10:8787"]);
+        d.beat(4);
+        d.map.unblock("192.0.2.10:8787");
+        d.clock.advance(120.0); // hello 물러섬이 끝난 뒤여야 성공이 나온다
+        d.beat(1);
+        d.map.block("192.0.2.10:8787");
+        d.beat(5);
+        assert_eq!(d.launches(), 0, "the failures before the success still counted");
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp99_b_loopback_means_localhost_127_x_and_ipv6_only() {
+        for url in ["http://127.0.0.1:8787", "http://127.0.0.2:8787", "http://localhost:8787", "http://LOCALHOST:8787", "http://[::1]:8787"] {
+            assert!(client::is_loopback(url), "{url}");
+        }
+        for url in ["http://192.0.2.10:8787", "http://10.0.0.5:8787", "http://my-mac.local:8787", "http://[2001:db8::1]:8787", "not a url"] {
+            assert!(!client::is_loopback(url), "{url}");
+        }
+    }
+
+    #[test]
     fn rp96_an_address_that_cannot_prove_itself_gets_no_token_and_the_worker_does_not_move() {
         // 잘못 구현해 위장 서버로 옮기면 그 서버와의 대화에서 멈출 수 있다 — 매달리지 않고 빨갛게 끝나게 안전망을 둔다
+        // 단언이 먼저 실패해도 떨어질 때 깃발이 켜진다 — 안전망이 다른 시험까지 죽이지 않게
+        struct Done(Arc<AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
         let finished = Arc::new(AtomicBool::new(false));
         let flag = finished.clone();
+        let _done = Done(finished.clone());
         std::thread::spawn(move || {
             for _ in 0..300 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -4949,7 +5011,6 @@ mod tests {
         assert!(impostor.requests().iter().all(|r| r.header("authorization").is_none()));
         assert!(!d.data.join(MOVED_FILE).exists());
         assert!(!d.w.pair.as_ref().unwrap().reason().is_some_and(|r| r.starts_with("discovery_")), "a fixed address does not write a discovery reason");
-        finished.store(true, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&d.data);
     }
 

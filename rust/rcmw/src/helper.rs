@@ -60,7 +60,7 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
     cmd.args(&helper.argv[1..]).arg(kind).arg("--").args(&helper.tail);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).process_group(0);
     let spawned = {
-        let _spawning = crate::runner::SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // mutcheck: rs-helper-spawn-without-the-lock
+        let _spawning = crate::runner::SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         cmd.spawn()
     };
     let mut child = match spawned {
@@ -149,8 +149,8 @@ fn read_lines(stdout: impl Read, tx: &std::sync::mpsc::Sender<Result<Value, Stri
             return;
         }
         total += n;
-        if n > LINE_MAX || total > LINE_MAX {
-            let _ = tx.send(Err(String::from("answered more than 64 KiB — ignoring it"))); // mutcheck: rs-helper-output-unbounded
+        if n > LINE_MAX || total > LINE_MAX { // mutcheck: rs-helper-output-unbounded
+            let _ = tx.send(Err(String::from("answered more than 64 KiB — ignoring it")));
             return;
         }
         let text = String::from_utf8_lossy(&buf);
@@ -272,6 +272,48 @@ mod tests {
         let out = run(&helper_sh(script), "discover", &start(), Duration::from_millis(200), &|| false);
         assert!(out.killed && out.lines.is_empty(), "{out:?}");
         assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    }
+
+    /// `f` 를 따로 둔 스레드에서 돌리고 `secs` 초 안에 끝나지 않으면 `None` — 시험이 멈추지 않고 빨갛게 끝난다
+    fn bounded<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    #[test]
+    fn rp109_b_a_helper_that_ignores_sigterm_is_killed_five_seconds_later() {
+        // SIGTERM 을 무시하는 도우미 — 5초 뒤의 SIGKILL 가지가 없으면 `run` 이 영영 돌아오지 않는다
+        let dir = std::env::temp_dir().join(format!("rcmw-helper-rp109b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let _ = std::fs::remove_file(&pidfile);
+        let script = format!("trap '' TERM; echo $$ > {}; while :; do sleep 1; done", pidfile.display());
+        let h = helper_sh(&script);
+        let began = Instant::now();
+        let out = bounded(20, move || run(&h, "discover", &start(), Duration::from_millis(300), &|| false));
+        let pid = std::fs::read_to_string(&pidfile).ok().and_then(|t| t.trim().parse::<i32>().ok());
+        if out.is_none() {
+            if let Some(p) = pid {
+                signal_group(p, libc::SIGKILL); // 시험이 남기지 않게 거둔다
+            }
+        }
+        let out = out.expect("the helper that ignores SIGTERM was never killed");
+        assert!(out.killed, "{out:?}");
+        assert!(began.elapsed() >= Duration::from_secs(4), "ended before the SIGKILL grace: {:?}", began.elapsed());
+        assert_ne!(unsafe { libc::killpg(pid.expect("a pid"), 0) }, 0, "the helper group is still there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rp110_b_valid_json_lines_past_64_kib_are_cut_off_with_one_error() {
+        // 줄마다 올바른 JSON 이어도 전체가 64 KiB 를 넘으면 읽기를 멈춘다
+        let script = r#"yes '{"v":1,"type":"noise"}' | head -c 200000; exit 0"#;
+        let out = run(&helper_sh(script), "discover", &start(), Duration::from_secs(10), &|| false);
+        assert!(out.error.is_some(), "{} lines kept", out.lines.len());
+        assert!(out.lines.len() < 4000, "kept {} lines", out.lines.len());
     }
 
     #[test]

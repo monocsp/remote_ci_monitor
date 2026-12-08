@@ -31,10 +31,12 @@ def test_rp94_to_rp99_the_rediscovery_rule(request):
         request,
         "worker::tests::rp94_",
         "worker::tests::rp95_",
+        "worker::tests::rp95_b_",
         "worker::tests::rp96_",
         "worker::tests::rp97_",
         "worker::tests::rp98_",
         "worker::tests::rp99_",
+        "worker::tests::rp99_b_",
     )
 
 
@@ -58,9 +60,12 @@ def test_rp108_to_rp113_the_helper_process(request):
     # RP112 멈출 때 도우미와 그 자식이 없다 · RP113 도우미를 띄우는 동안 뜨는 잡에 fd 가 새지 않는다
     cargo(
         request,
+        "worker::tests::rp107_b_",
         "worker::tests::rp108_",
         "helper::tests::rp109_",
+        "helper::tests::rp109_b_",
         "helper::tests::rp110_",
+        "helper::tests::rp110_b_",
         "helper::tests::rp112_",
         "runner::tests::rp113_",
     )
@@ -68,3 +73,8 @@ def test_rp108_to_rp113_the_helper_process(request):
 
 def test_pr3_the_moved_chain_forgets_a_stamp_from_the_future(request):
     cargo(request, "worker::tests::pr3_low1_")
+
+
+def test_pr3_review3_a_move_during_a_hello_sends_the_token_nowhere(request):
+    # 리뷰 3 #9 — 옮김과 겹친 토큰 요청은 A 에도 B 에도 나가지 않는다
+    cargo(request, "gate::tests::pr3_low9_")
