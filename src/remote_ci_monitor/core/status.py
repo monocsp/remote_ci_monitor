@@ -816,4 +816,6 @@ def status_json(
         ),
         # M9 §4.3 13 — 교체 · 합치기 요약. 늘 싣고 없으면 null(키를 뺐다 넣었다 하지 않는다, F81)
         "handover": model.handover,
+        # M9 PR6 §4.8 1 — 같은 망에서 찾은 다른 메인. 안 찾았으면 null, 막혔으면 `servers` 가 null
+        "coordinators_seen": model.coordinators_seen,
     }
