@@ -446,10 +446,51 @@ class AdminFacts:
     role: str
     port: int
     service_python: str
+    #: 아래는 M10 PR4(sshd 제공자)가 더한 칸이다. 모두 권한을 올리기 **전에** 읽는 수단이다.
+    #: 비어 있으면 제공자는 아무것도 읽지 못해 단계를 내지 않는다(닫힌 쪽). 시험은 대역을 넣는다.
+    read: Callable[[Sequence[str]], tuple[int, str]] | None = None
+    exists: Callable[[str], bool] | None = None
+    read_text: Callable[[str], str] | None = None
+    listdir: Callable[[str], list[str]] | None = None
+    which: Callable[[str], str | None] | None = None
+    main_name: str = ""
+    main_addr: str = ""
 
 
-#: 단계를 더하는 제공자 — M10 PR4 가 자기 것을 하나 더한다(sshd). M8 에서는 비어 있다
-EXTRA_ADMIN_STEPS: tuple[Callable[[AdminFacts], list[AdminStep]], ...] = ()
+def sshd_provider(facts: AdminFacts) -> list[AdminStep]:
+    """설치가 켜는 sshd 의 단계(M10 §4.11, 결정 620). 짝지은 워커(메인 이름 · 주소를 안다)가 macOS ·
+    Linux 에서 읽는 수단을 받았을 때만 낸다. 사실을 읽는 쪽은 주입한 수단이고 이 함수는 아무것도
+    실행하지 않는다 — 계획은 순수 모듈 `sshd_setup` 이 세운다."""
+    if facts.role != "worker" or not facts.main_addr or facts.read is None:
+        return []
+    kind = "darwin" if facts.platform.startswith("darwin") else "linux"
+    if not facts.platform.startswith(("darwin", "linux")):
+        return []
+    from remote_ci_monitor import sshd_setup  # 순환을 피한다: sshd_setup 이 이 모듈을 쓴다
+
+    extra: dict[str, Any] = {
+        k: v
+        for k, v in (
+            ("exists", facts.exists),
+            ("read_text", facts.read_text),
+            ("listdir", facts.listdir),
+            ("which", facts.which),
+        )
+        if v is not None
+    }
+    seen = sshd_setup.read_facts(
+        platform=kind,
+        user=facts.user,
+        main_name=facts.main_name,
+        main_addr=facts.main_addr,
+        run=lambda argv: facts.read(argv),  # type: ignore[misc]
+        **extra,
+    )
+    return sshd_setup.plan(seen)
+
+
+#: 단계를 더하는 제공자 — M10 PR4 가 자기 것을 하나 더한다(sshd). M8 에서는 비어 있었다
+EXTRA_ADMIN_STEPS: tuple[Callable[[AdminFacts], list[AdminStep]], ...] = (sshd_provider,)
 
 #: macOS 응용 방화벽 도구(root 없이 상태를 읽고, 허용은 관리자 단계다)
 FIREWALL_TOOL = "/usr/libexec/ApplicationFirewall/socketfilterfw"

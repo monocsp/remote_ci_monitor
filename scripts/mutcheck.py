@@ -30729,6 +30729,53 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    # ── M10 PR4 — 설치가 sshd 를 켠다(docs/m10-workplan.md §7.2) ──
+    Mutant(
+        # 제공자가 따로 sudo 를 한 번 더 부르는 단계를 낸다 — 암호 질문이 하나가 아니게 된다(LV114)
+        name="sshd-plan-second-prompt",
+        path="src/remote_ci_monitor/core/install.py",
+        old="    return sshd_setup.plan(seen)\n",
+        new=(
+            "    return sshd_setup.plan(seen) + "
+            '[AdminStep("sshd-prompt", "ask again", (AdminRun(("sudo", "-v")),))]\n'
+        ),
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 계획의 되돌림을 모두 비운다 — 실패해도 아무것도 되돌리지 않는다(LV133)
+        name="sshd-setup-no-rollback",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='    if facts.platform == "darwin":\n        return _plan_macos(facts)\n',
+        new=(
+            '    if facts.platform == "darwin":\n'
+            "        return [\n"
+            "            ci.AdminStep(\n"
+            "                s.name,\n"
+            "                s.why,\n"
+            '                tuple(__import__("dataclasses").replace(a, undo=None, undo_guard=None)'
+            " if isinstance(a, ci.AdminRun) else a for a in s.actions),\n"
+            "            )\n"
+            "            for s in _plan_macos(facts)\n"
+            "        ]\n"
+        ),
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 실기 스크립트가 운영 빌드 머신에서 거절하지 않는다(LV136)
+        name="sshd-live-runs-on-production",
+        path="scripts/acceptance/m10_sshd_live.sh",
+        old="  if is_production; then\n",
+        new="  if false; then\n",
+        tests=("tests/test_sshd_live_refusal_m10.py",),
+    ),
+    Mutant(
+        # 남은 설정 파일 옆에서도 sshd 가 꺼졌다고 말한다(LV147)
+        name="sshd-failure-line-claims-off",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="    if conf_now == CONF_BYTES:\n        return [MAY_STILL_RUN]\n",
+        new="",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
 )
 
 

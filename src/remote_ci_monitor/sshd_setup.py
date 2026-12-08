@@ -355,3 +355,41 @@ def plan(facts: SshdFacts) -> list[ci.AdminStep]:
     if facts.platform == "linux":
         return _plan_linux(facts)
     return []
+
+
+# ── 실패한 뒤의 줄(§4.11.1 「남긴 파일 옆의 말」 · §4.11.3 의 실패 갈래 표) ─────────────────
+
+FAILED_PREFIX = "not done (failed): sshd — "
+_KEYS_CHECK = re.compile(r"check: (?:\S*/)?(?:sshd -T|grep -R)")
+KEYS_ONLY_SENTENCE = "this system's sshd cannot be limited to keys, so rcm did not turn it on"
+MAY_STILL_RUN = (
+    "sshd may still be running or start at boot here — rcm could not confirm that it stopped it, "
+    f"so it left {CONF} in place; check sshd before you remove that file"
+)
+
+
+def failure_lines(lines: list[str], conf_now: bytes | None) -> list[str]:
+    """`sshd` 단계가 실패로 적힌 요약 줄에 붙일 까닭 한 줄. 설치 프로그램은 그 단계가 끝난 뒤
+    `050-rcm.conf` 를 **사용자 권한으로** 읽어 그 바이트를 `conf_now`(없으면 None)로 준다.
+    rcm 이 쓴 세 줄 그대로 남았으면 되돌림이 그 파일을 못 지운 것이다. 그때는 sshd 가 꺼졌다고
+    말하지 않고 「may still be running」 줄을 낸다. 그 밖에는 `sshd_off` 와 까닭이다."""
+    failed = next((ln for ln in lines if ln.startswith(FAILED_PREFIX)), None)
+    if failed is None:
+        return []
+    if conf_now == CONF_BYTES:
+        return [MAY_STILL_RUN]
+    what = failed[len(FAILED_PREFIX) :]
+    first = what.split(" ", 1)[0].rsplit("/", 1)[-1]
+    if what.startswith(f"write {CONF}"):
+        sentence = f"could not write {CONF}, so rcm did not turn sshd on"
+    elif _KEYS_CHECK.match(what):
+        sentence = KEYS_ONLY_SENTENCE
+    elif POLICY_RC in what and first == "rm":
+        sentence = (
+            f"could not remove {POLICY_RC} — no package can start a service until it is removed"
+        )
+    elif what.startswith("check:"):
+        sentence = "the check after turning it on failed, so rcm did not turn sshd on"
+    else:
+        sentence = f"{first} failed, so rcm did not turn sshd on"
+    return [f"sshd_off — {sentence}"]
