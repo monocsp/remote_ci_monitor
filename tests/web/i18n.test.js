@@ -67,7 +67,7 @@ test("모든 키가 두 언어에서 비어 있지 않은 문자열을 만든다
     mem: "56%", gpu: "4%", load: "3.5 / 10", shown: 5, json: "{}", text: "rcm run demo",
     key: "gate", wait: "5m", pct: "12%", user: 7, sys: 7, used: "13 GB", note: "no GPU",
     preset: "gate", tool: "fvm", sha: "1234567", repo: "app", member: "escape.txt",
-    op: "git fetch", status: 503,  // F2b — 시작 전에 끝난 잡의 인자
+    op: "git fetch", status: 503, url: "http://192.0.2.9:8787",  // F2b — 시작 전에 끝난 잡의 인자 · `url` 은 M9 메인 바꾸기(F86)
     job_id: 409,  // M11 — `outcome.reused_result` 가 가리키는 원본 잡 번호(정수)
     countdown: "in 8s", cores: 10, delta: "+2s", head: "pool linux",
     disk: "26%", free: "340 GB", percent: 62, done: 4,

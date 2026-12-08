@@ -8,6 +8,7 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The Nearby tab can make a paired worker the main, and the page follows a main that moved.** A worker row has **Make this the main**, or a line that says why it cannot be (not paired with a code, connection down, another handover under way). The dialog asks the machine first and shows what cannot run there before the start button appears, then the progress; a band above the summary tells everyone the main is moving and gives an admin **Start without the old main** and **Cancel the handover** where they apply, each behind a confirmation. A page open on the old main goes to the new one with the admin token in the part of the address after `#/moved/` (never sent to a server, removed from the address bar at once), and the retired main's page does the same for a bookmark. The new page keeps a token it already uses when that still works. ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 - **The one-line installer sets up a coordinator and upgrades it in place.** With `--role
   coordinator` or `coordinator-worker` (or by itself when nobody answers on the network) it also
   places the release's Rust worker binary after checking it against `SHA256SUMS` and writes

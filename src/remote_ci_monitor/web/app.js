@@ -4409,7 +4409,7 @@
     return T(lang, "devices.wait.cancel");
   }
   /** 목록의 한 줄. 값은 모두 `esc` 를 지나고, 이름은 `<bdi>` 안이다 — 방향 바꿈 문자가 옆 글을 뒤집지 않는다. */
-  function deviceRowHtml(dev, lang, tzName, nowMs) {
+  function deviceRowHtml(dev, lang, tzName, nowMs, handoverMap) {
     var d = dev || {};
     var last = parseIso(d.last_seen_at);
     var client = d.kind === "client";
@@ -4430,8 +4430,11 @@
     var act = "";
     if (deviceRemoving(d)) act = '<p class="sub dv-wait" data-device-wait>' + esc(deviceWaitText(d, lang)) + "</p>";
     else if (named) {
-      act = '<div class="nb-act"><button type="button" class="btn danger" data-device-remove="' + esc(key) + '" aria-label="'
-        + esc(T(lang, "devices.dialog.title", { name: d.name })) + '">' + esc(T(lang, "devices.remove")) + "</button></div>";
+      var ho = handoverControlHtml(d, handoverMap, lang);   // 메인 바꾸기(M9 §4.7 1) — 단추는 줄 안, 까닭은 그 아래
+      var hoButton = ho.indexOf("<button") === 0 ? ho : "";
+      act = '<div class="nb-act">' + hoButton + '<button type="button" class="btn danger" data-device-remove="' + esc(key) + '" aria-label="'
+        + esc(T(lang, "devices.dialog.title", { name: d.name })) + '">' + esc(T(lang, "devices.remove")) + "</button></div>"
+        + (hoButton ? "" : ho);
     }
     var st = deviceRemoving(d) ? "removing" : d.state;
     return '<div class="nb-row" data-device="' + esc(key) + '">'
@@ -4441,12 +4444,12 @@
   }
   /** 절의 본문. `doc` 은 읽은 응답, `err` 은 못 읽은 답이다. 못 읽은 것은 실패 줄 하나이고 「없습니다」가
       아니다(PLAN fail-open). 이 화면의 시계를 모르면 나이를 응답의 `generated_at` 에서 센다. */
-  function devicesHtml(doc, err, lang, tzName, nowMs) {
+  function devicesHtml(doc, err, lang, tzName, nowMs, handoverMap) {
     if (err) return '<p class="empty" data-devices-failed>' + esc(T(lang, "devices.load_failed", { detail: nearbyErrorText(err, lang) })) + "</p>";
     if (!doc) return '<p class="sub" data-devices-loading>' + esc(T(lang, "devices.loading")) + "</p>";
     if (!doc.devices.length) return '<p class="empty" data-devices-empty>' + esc(T(lang, "devices.empty")) + "</p>";
     var at = isNum(nowMs) ? nowMs : parseIso(doc.generated_at);
-    return '<div class="nb-list" data-devices-list>' + doc.devices.map(function (d) { return deviceRowHtml(d, lang, tzName, at); }).join("") + "</div>";
+    return '<div class="nb-list" data-devices-list>' + doc.devices.map(function (d) { return deviceRowHtml(d, lang, tzName, at, handoverMap); }).join("") + "</div>";
   }
   /** 다이얼로그가 물을 수 있는 줄인가 — 지울 작업을 다 보였는지 모르면 묻지 않는다. 배열이 빠진 줄을 빈
       목록으로 읽으면 「맡긴 작업이 없습니다」라고 거짓을 말한다. */
@@ -4577,7 +4580,14 @@
       windows: function () { return call("GET", "/pair", null, R); },
       cancel: function (kind, id) { return call("POST", "/pair/cancel", JSON.stringify({ kind: kind, id: id }), W); },
       devices: function () { return call("GET", "/api/devices", null, R); },
-      removeDevice: function (body) { return call("POST", "/api/devices/remove", JSON.stringify(body), W); }
+      removeDevice: function (body) { return call("POST", "/api/devices/remove", JSON.stringify(body), W); },
+      // 메인 바꾸기(M9 §4.3 · §4.7) — 관리자 길
+      handoverTargets: function () { return call("GET", "/api/handover/targets", null, R); },
+      handover: function () { return call("GET", "/api/handover", null, R); },
+      handoverOffer: function (body) { return call("POST", "/api/handover", JSON.stringify(body), W); },
+      handoverStart: function (body) { return call("POST", "/api/handover/start", JSON.stringify(body), W); },
+      handoverCancel: function (id) { return call("DELETE", "/api/handover" + (id ? "?id=" + encodeURIComponent(id) : ""), null, W); },
+      handoverLive: function (body) { return call("POST", "/api/handover/live", JSON.stringify(body), W); }
     };
   }
   var nearbyPure = {
@@ -4596,6 +4606,82 @@
     deviceCanConfirm: deviceCanConfirm, deviceRemoveAnswer: deviceRemoveAnswer, deviceLostOutcome: deviceLostOutcome,
     deviceToastText: deviceToastText,
     NEARBY_REFRESH_MAX_MS: NEARBY_REFRESH_MAX_MS, NEARBY_WINDOW_POLL_MAX_MS: NEARBY_WINDOW_POLL_MAX_MS
+  };
+
+  // ── 메인 바꾸기(docs/M9-workplan.md §4.7, PR5) — 순수 함수. DOM 은 아래 「메인 바꾸기 화면」 ──
+  var HANDOVER_POLL_MS = 2000;                      // 대화상자가 `GET /api/handover` 를 읽는 간격(§4.7 2)
+  var MOVED_GO_MS = 800;                            // 「이동합니다」를 보이고 옮겨 가기까지(§4.7 3)
+  var MOVED_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;       // `secrets.token_urlsafe(32)` 의 글자와 길이 — 조각에 그대로 들어간다
+
+  /** `GET /api/handover/targets` 의 목록 → 이름별 자격. 못 읽었으면(배열이 아니면) null — 버튼도 까닭도 그리지 않는다. */
+  function handoverTargetsMap(body) {
+    if (!Array.isArray(body)) return null;
+    var map = {};
+    body.forEach(function (t) {
+      if (t && typeof t.name === "string") map[t.name] = { eligible: t.eligible === true, reason: typeof t.reason === "string" ? t.reason : null };
+    });
+    return map;
+  }
+  /** 기기 줄 안의 한 칸 — 자격이 있으면 단추, 없으면 까닭 한 줄, 워커가 아니거나 목록에 없으면 빈 글. */
+  function handoverControlHtml(dev, map, lang) {
+    if (!map || !dev || dev.kind !== "worker" || typeof dev.name !== "string" || dev.name === "") return "";
+    if (!Object.prototype.hasOwnProperty.call(map, dev.name)) return "";
+    var t = map[dev.name];
+    if (t.eligible) {
+      return '<button type="button" class="btn" data-handover-to="' + esc(deviceKey(dev.name)) + '">' + esc(T(lang, "handover.button")) + "</button>";
+    }
+    var key = "handover.reason." + t.reason;
+    var why = t.reason && I18N.has(key) ? T(lang, key) : T(lang, "handover.reason.other", { detail: nbCell(t.reason) });
+    return '<p class="sub dv-wait" data-handover-cannot>' + esc(T(lang, "handover.cannot", { detail: why })) + "</p>";
+  }
+  /** 띠(`#coordinator-banner`)의 안쪽. 교체가 없거나 못 읽었으면 빈 글. 누구에게나 줄이 보이고 단추는 관리자에게만 있다. */
+  function handoverBannerHtml(h, admin, lang) {
+    if (!h || typeof h !== "object" || typeof h.state !== "string") return "";
+    var name = nbCell(h.target);
+    var lines = [], buttons = "";
+    var btn = function (attr, key) { return '<button type="button" class="btn" ' + attr + ">" + esc(T(lang, key)) + "</button>"; };
+    if (h.state === "draining" || h.state === "sealed") {
+      lines.push(["moving", T(lang, "handover.banner.moving", { name: name })]);
+      if (h.state === "sealed" && h.target_unreachable === true) lines.push(["unreachable", T(lang, "handover.banner.unreachable", { name: name })]);
+      else if (h.state === "sealed" && h.target_silent === true) lines.push(["silent", T(lang, "handover.banner.silent", { name: name })]);
+      var silent = h.target_silent === true;
+      var unreachable = h.target_unreachable === true;   // mutcheck: m9-web-cancel-hidden-when-unreachable
+      if (admin && h.state === "sealed" && (silent || unreachable)) {   // mutcheck: m9-web-cancel-always-shown
+        buttons = btn("data-handover-cancel", "handover.cancel");
+      }
+    } else if (h.state === "pending") {
+      lines.push(["pending", T(lang, "handover.banner.pending")]);
+      if (admin && h.old_main_reachable === false) buttons = btn("data-handover-live", "handover.live");
+    } else return "";
+    return lines.map(function (l) { return '<span class="ho-line" data-handover-line="' + l[0] + '">' + esc(l[1]) + "</span>"; }).join("")
+      + (buttons ? '<span class="ho-act">' + buttons + "</span>" : "");
+  }
+  /** 진행 막대의 값(0~100) — 모르면 null(막대는 값 없이 돈다). */
+  function handoverProgressValue(done, total) {
+    if (!isNum(done) || !isNum(total) || total <= 0) return null;
+    return Math.max(0, Math.min(100, Math.round(done * 100 / total)));
+  }
+  /** 옮겨 갈 주소. 토큰은 조각으로만 싣고 그대로 둔다(변환 없음, 서버로 가지 않는다). 토큰이 없거나 형식이 틀리면
+      조각이 없다. http(s) 가 아니면 null. */
+  function handoverMovedUrl(toUrl, token) {
+    var u;
+    try { u = new URL(String(toUrl)); } catch (e) { return null; }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    var base = u.origin + u.pathname.replace(/\/+$/, "");
+    return base + "/" + (typeof token === "string" && MOVED_TOKEN_RE.test(token) ? "#/moved/" + token : "");   // mutcheck: m9-web-move-without-token
+  }
+  /** 받은 토큰을 쓸까. 저장값이 없거나 이 출처가 그 값을 거절(401 · 403)할 때만 쓴다. 망 오류 · 그 밖의 답은 모름이라 두다. */
+  function handoverMovedDecision(stored, status) {
+    if (!stored) return "use";
+    if (status === 401 || status === 403) return "use";   // mutcheck: m9-web-moved-ignores-rejected-token
+    return "keep";   // mutcheck: m9-web-moved-overwrites-valid-token
+  }
+  var handoverPure = {
+    HANDOVER_POLL_MS: HANDOVER_POLL_MS, MOVED_GO_MS: MOVED_GO_MS,
+    targetsMap: handoverTargetsMap, controlHtml: handoverControlHtml, bannerHtml: handoverBannerHtml,
+    resultHtml: function (v, lang) { return handoverResultHtml(v, lang); },
+    phaseText: function (v, lang) { return handoverPhaseText(v, lang); },
+    progressValue: handoverProgressValue, movedUrl: handoverMovedUrl, movedDecision: handoverMovedDecision
   };
 
   var storePure = {
@@ -5500,7 +5586,8 @@
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
     store: storePure,
-    nearby: nearbyPure
+    nearby: nearbyPure,
+    handover: handoverPure
   };
   if (typeof module !== "undefined" && module.exports) module.exports = rcm;
   if (typeof globalThis !== "undefined") globalThis.rcm = rcm;
@@ -5675,6 +5762,12 @@
         return null;
       }
       state.readAuth = false;
+      if (r.status === 503) {   // M9 — 메인이 옮겨졌다(유예와 은퇴 모드는 `/api/status` 도 503 이다)
+        return r.json().then(function (b) { return b; }, function () { return null; }).then(function (b) {
+          if (b && b.code === "handed_over") { handedOver(b.to_url); return null; }
+          throw new Error("status 503");
+        });
+      }
       if (!r.ok) throw new Error("status " + r.status);
       return r.json();
     }).then(function (doc) {
@@ -7413,6 +7506,7 @@
     if (state.bootGate) return;   // 첫 `/api/here` 답(또는 시한)이 오기 전에는 그리지 않는다 — 「모름」이 먼저 보였다 바뀌지 않게(M12 §4.1.2)
     withFocus(function () { renderHeader(); renderHere(); renderSummary(); renderBoard(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
     renderNav();  // 보관함 링크는 상태의 `shelf_storage` 를 따른다(M5p)
+    renderCoordinatorBanner();   // M9 — 메인을 옮기는 중이면 띠(§4.7 4)
   }
 
   // ── 상호작용 ──
@@ -10106,14 +10200,14 @@
       // 옛 토큰으로 시작한 것만 푼다 — 새 토큰이 연 대화상자와 그 안에 친 코드는 그대로 둔다
       if (state.nearby.searchToken !== state.token) { state.nearby.searching = false; state.nearby.searchPosting = false; }   // mutcheck: late-401-nearby-stuck
       if (state.nearby.sending && state.nearby.sendToken !== state.token) { state.nearby.sending = false; closeNearbyDialog(); }   // mutcheck: late-401-nearby-closes-new-dialog
-      closeDeviceDialog();
+      closeDeviceDialog(); abandonHandoverDialog();
       // 날고 있던 창 읽기는 옛 토큰의 것이다 — 번호를 올려 그 답을 버리고, 다시 읽을 수 있게 비운다
       state.nearby.windowInflight = 0; state.nearby.windowSeq += 1;   // mutcheck: late-401-nearby-window-poll-dies
       if (state.view === "nearby") enterNearby();
       return;
     }
     state.nearby.searching = false; state.nearby.searchPosting = false; state.nearby.sending = false;
-    closeNearbyDialog(); closeDeviceDialog();
+    closeNearbyDialog(); closeDeviceDialog(); abandonHandoverDialog();
     if (state.token) tokenRejected();
     else if (state.view === "nearby") enterNearby();
   }
@@ -10575,8 +10669,10 @@
       else if (t.hasAttribute("data-nearby-window-cancel")) cancelNearbyWindow(t.getAttribute("data-nearby-window-cancel"));
       else if (t.hasAttribute("data-nearby-token")) { var b = $("#tok-btn"); if (b) b.click(); }
       else if (t.hasAttribute("data-device-remove")) openDeviceDialog(t.getAttribute("data-device-remove"));
+      else if (t.hasAttribute("data-handover-to")) openHandoverDialog(t.getAttribute("data-handover-to"), t);
     });
     wireDevices();
+    wireHandover();
     var dlg = $("#nearby-dialog");
     if (!dlg) return;
     dlg.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitNearbyDialog(); });
@@ -10606,7 +10702,7 @@
     var body = $("[data-devices-body]");
     if (!wrap || !body || state.view !== "nearby") return;
     wrap.hidden = !nearbyAdmin();
-    body.innerHTML = wrap.hidden ? "" : devicesHtml(state.nearby.devices, state.nearby.devicesError, L(), tz(), now());
+    body.innerHTML = wrap.hidden ? "" : devicesHtml(state.nearby.devices, state.nearby.devicesError, L(), tz(), now(), hoState().targets);
     markCut(body);
   }
   function focusDevice(key) {
@@ -10617,6 +10713,7 @@
     clearTimeout(state.nearby.devicesTimer); state.nearby.devicesTimer = null;
     state.nearby.devicesSeq += 1;   // 날고 있는 읽기의 답은 그리지 않는다
     state.nearby.devices = null; state.nearby.devicesError = null; state.nearby.devicesFailures = 0;
+    forgetHandoverTargets();
   }
   /** 목록 읽기 하나와 그다음 5초 차례. 나중에 나간 읽기가 있으면 그리지 않는다. 이 읽기의 결과를
       `{doc, res}` 로 준다(못 읽었으면 doc 은 null, 토큰을 잃었으면 결과가 null). */
@@ -10636,6 +10733,7 @@
         renderDevices();
         followDeviceDialog();
         if (doc) followRemovingToast(doc);
+        loadHandoverTargets();   // M9 — 같은 차례로 대상 자격을 읽는다(관리자만, 못 읽으면 단추가 없다)
         scheduleDevices();
       }
       return { doc: doc, res: res };
@@ -10812,10 +10910,346 @@
     });
   }
 
+  // ── 메인 바꾸기 화면(docs/M9-workplan.md §4.7, PR5) — DOM ──
+  // 기기 줄의 단추(순수 함수는 위의 `handoverPure`) · `#handover-dialog` · 띠 `#coordinator-banner` · 확인 창 ·
+  // 옮겨 감. 서버 호출은 근처 기기와 같은 층(`nearbyCall`)이라 토큰을 잃으면 같은 길로 접힌다.
+  function hoState() {
+    if (!state.ho) state.ho = { targets: null, targetsSeq: 0, dlg: null, confirm: null };
+    return state.ho;
+  }
+  function handoverFailed() { return { ok: false, status: 0, body: null }; }
+  function handoverIsMoved(res) {
+    return !!res && res.status === 503 && !!res.body && typeof res.body === "object" && res.body.code === "handed_over";
+  }
+  function handoverErrorText(res) {
+    var b = res && res.body;
+    var code = b && typeof b === "object" ? b.code : null;
+    if (code === "handover_active") return tr("handover.error.active");
+    if (code === "handover_bad_target") return tr("handover.error.bad_target", { detail: nbCell(b.reason || code) });
+    return tr("handover.error.failed", { detail: nearbyErrorText(res, L()) });
+  }
+
+  /** 대상 자격 읽기. 관리자만, 근처 기기의 기기 목록과 같은 차례로 읽는다. 못 읽었으면 단추도 까닭도 없다. */
+  function loadHandoverTargets() {
+    var h = hoState();
+    if (!nearbyAdmin() || typeof nearbyApi().handoverTargets !== "function") return Promise.resolve(null);
+    var seq = (h.targetsSeq += 1);
+    return Promise.resolve().then(function () { return nearbyCall("handoverTargets"); }).catch(handoverFailed).then(function (res) {
+      if (!res || seq !== h.targetsSeq) return null;
+      h.targets = res.ok ? handoverTargetsMap(res.body) : null;
+      renderDevices();
+      return res;
+    });
+  }
+  function forgetHandoverTargets() {
+    var h = hoState();
+    h.targets = null; h.targetsSeq += 1;
+  }
+
+  /** 점검 결과 단계의 본문 — 옮길 것 · 새 메인에서 돌 수 없는 것 · 기다림. */
+  function handoverMissingHtml(missing, lang, showUnknown) {
+    if (showUnknown && !Array.isArray(missing)) {   // mutcheck: m9-web-missing-unknown-hidden
+      return '<p class="dv-warn" data-handover-missing-unknown>' + esc(T(lang, "handover.result.missing_unknown")) + "</p>";
+    }
+    var items = (Array.isArray(missing) ? missing : []).slice(0, 50).map(function (m) {
+      var kind = m && m.kind;
+      var text = kind === "public_url"
+        ? T(lang, "handover.missing.public_url", { path: nbCell(m && m.path) })
+        : T(lang, "handover.missing.item", { kind: I18N.has("handover.missing." + kind) ? T(lang, "handover.missing." + kind) : nbCell(kind), name: nbCell(m && m.name), path: nbCell(m && m.path) });
+      return "<li data-handover-missing-item>" + esc(text) + "</li>";
+    }).join("");
+    return items ? '<p class="dv-warn">' + esc(T(lang, "handover.result.missing")) + '</p><ul class="dv-jobs" data-handover-missing>' + items + "</ul>" : "";
+  }
+  function handoverResultHtml(view, lang) {
+    var v = view || {}, pre = v.preflight || {}, out = "";
+    var p = function (key, args, attr) { return "<p" + (attr ? " " + attr : "") + ">" + esc(T(lang, key, args || {})) + "</p>"; };
+    if (pre.sizes && isNum(pre.sizes.db_bytes)) {
+      out += p("handover.result.parts", { bytes: fmtBytes(pre.sizes.db_bytes), count: isNum(pre.sizes.files) ? pre.sizes.files : DASH, size: fmtBytes(pre.sizes.files_bytes) }, "data-handover-parts");
+    }
+    if (isNum(pre.need_bytes)) out += p("handover.result.size", { bytes: fmtBytes(pre.need_bytes) }, "data-handover-size");
+    if (isNum(pre.free_bytes)) out += p("handover.result.free", { free: fmtBytes(pre.free_bytes) });
+    out += p("handover.result.boxes");
+    out += handoverMissingHtml(pre.missing, lang, true);
+    out += p("handover.result.sub");
+    out += p("handover.result.wait", { n: isNum(v.running) ? v.running : DASH }, "data-handover-wait");   // mutcheck: m9-web-unknown-running-as-zero
+    if (isNum(pre.scheduled_soon) && pre.scheduled_soon > 0) out += '<p class="dv-warn" data-handover-scheduled>' + esc(T(lang, "handover.result.scheduled", { n: pre.scheduled_soon })) + "</p>";
+    return out;
+  }
+  function handoverEndedHtml(d, lang) {
+    var last = d.last;
+    if (!last || last.id !== d.id) return "<p>" + esc(T(lang, "handover.gone")) + "</p>";
+    var key = "handover.refused." + last.code;
+    var text = last.code && I18N.has(key) ? T(lang, key) : T(lang, "handover.refused.other", { detail: nbCell(last.code) });
+    return '<p data-handover-ended>' + esc(text) + "</p>" + handoverMissingHtml(last.missing, lang);
+  }
+  function handoverPhaseText(v, lang) {
+    lang = lang || L();
+    if (v.state === "copying") return T(lang, "handover.phase.copying");
+    if (v.state === "draining") return T(lang, "handover.phase.draining", { n: isNum(v.running) ? v.running : DASH });
+    if (v.state === "sealed") return T(lang, "handover.phase.sealed");
+    return T(lang, "handover.phase.unknown");
+  }
+  /** 대화상자와 띠의 「취소」가 보이는 때 — 봉인 뒤(`db_served_at`)에는 새 메인이 답하지 않거나 닿지 않을 때만(§4.7 6). */
+  function handoverCancelAllowed(v) {
+    if (!v) return false;
+    if (v.state === "sealed") return v.target_silent === true || v.target_unreachable === true;
+    return v.state === "offered" || v.state === "copying" || v.state === "draining";
+  }
+  /** 읽은 문서 → 대화상자의 단계. */
+  function handoverPhase(d) {
+    var v = d.view;
+    if (!v || (d.id && v.id !== d.id)) return "ended";
+    if (v.state === "offered") return v.preflight && v.preflight.ready === true ? "result" : "checking";
+    if (v.state === "retired") return "done";
+    return "progress";
+  }
+
+  function renderHandoverDialog() {
+    var d = hoState().dlg;
+    var dlg = $("#handover-dialog");
+    if (!d || !dlg) return;
+    var q = function (sel) { return dlg.querySelector(sel); };
+    var v = d.view || {}, lang = L();
+    q("[data-handover-title]").textContent = tr("handover.dialog.title", { name: d.name });
+    var status = "", body = "";
+    if (d.phase === "offering") status = tr("handover.status.sending");
+    else if (d.phase === "checking") status = tr("handover.dialog.checking", { name: d.name });
+    else if (d.phase === "result") body = handoverResultHtml(v, lang);
+    else if (d.phase === "progress") status = handoverPhaseText(v, lang);
+    else if (d.phase === "ended") body = handoverEndedHtml(d, lang);
+    else if (d.phase === "done") status = tr("handover.done", { url: d.toUrl || v.to_url || DASH });
+    if (d.error) status = d.error;
+    else if (d.readError) status = tr("handover.status.unread", { detail: d.readError });
+    q("[data-handover-status]").textContent = status;
+    var bodyEl = q("[data-handover-body]");
+    if (bodyEl.innerHTML !== body) bodyEl.innerHTML = body;
+    var bar = q("[data-handover-progress]");
+    bar.hidden = d.phase !== "progress";
+    if (!bar.hidden) {
+      var pct = handoverProgressValue(v.done_bytes, v.total_bytes);
+      if (pct == null) bar.removeAttribute("value"); else bar.value = pct;
+    }
+    var start = q("[data-handover-start]");
+    start.hidden = d.phase !== "result" || !!d.readError;   // mutcheck: m9-web-start-after-failed-read
+    start.setAttribute("aria-disabled", d.starting ? "true" : "false");   // `disabled` 가 아니다 — 두 번째 누름을 막는 것은 `submitHandoverStart` 의 검사 하나다
+    q("[data-handover-cancel]").hidden = !(d.phase === "progress" && handoverCancelAllowed(v));
+  }
+  function scheduleHandoverPoll(d) {
+    clearTimeout(d.timer); d.timer = null;
+    if (hoState().dlg !== d || ["checking", "result", "progress"].indexOf(d.phase) < 0) return;
+    d.timer = setTimeout(function () {
+      d.timer = null;
+      if (hoState().dlg !== d) return;
+      var seq = (d.seq += 1);
+      nearbyCall("handover").catch(handoverFailed).then(function (res) {
+        if (!res || hoState().dlg !== d || seq !== d.seq) return;   // 닫았거나 더 새 읽기가 있다
+        if (handoverIsMoved(res)) { handoverDone(d, res.body.to_url); return; }
+        if (res.ok && res.body && typeof res.body === "object" && "handover" in res.body) { d.readError = null; applyHandoverDoc(d, res.body); return; }
+        d.readError = nearbyErrorText(res, L());   // 못 읽어도 지난 단계는 두고 계속 읽는다
+        renderHandoverDialog(); scheduleHandoverPoll(d);
+      });
+    }, HANDOVER_POLL_MS);
+  }
+  function applyHandoverDoc(d, doc) {
+    d.view = doc.handover || null; d.last = doc.last || null;
+    if (d.view && !d.id) d.id = d.view.id;
+    d.phase = handoverPhase(d);
+    renderHandoverDialog(); scheduleHandoverPoll(d);
+    if (d.phase === "done") handoverDone(d, d.view && d.view.to_url);
+  }
+  /** 옛 메인이 은퇴했다(503 `handed_over`) — 끝났다고 말하고 새 주소로 간다. */
+  function handoverDone(d, toUrl) {
+    d.phase = "done"; d.toUrl = typeof toUrl === "string" ? toUrl : null;
+    clearTimeout(d.timer); d.timer = null;
+    renderHandoverDialog();
+    handedOver(toUrl);
+  }
+
+  function openHandoverDialog(key, trigger) {
+    var dlg = $("#handover-dialog"), h = hoState();
+    var name = handoverNameOf(key);
+    if (!dlg || dlg.open || !name) return;
+    var d = h.dlg = { name: name, key: key, phase: "offering", id: null, view: null, last: null, error: null, readError: null, starting: false, seq: 0, timer: null };
+    state.lastTrigger = trigger || null;
+    renderHandoverDialog();
+    dlg.showModal();
+    dlg.querySelector("[data-handover-close]").focus();   // 첫 초점은 닫기 — Enter 한 번에 시작되지 않는다
+    nearbyCall("handoverOffer", { target: name }).catch(handoverFailed).then(function (res) {
+      if (!res) return;
+      if (h.dlg !== d) {   // 답이 오기 전에 닫았다 — 생긴 제안은 치운다
+        if (res.ok && res.body && res.body.handover) nearbyCall("handoverCancel", res.body.handover.id).catch(handoverFailed);
+        return;
+      }
+      if (handoverIsMoved(res)) { handoverDone(d, res.body.to_url); return; }
+      if (res.ok && res.body && typeof res.body === "object" && res.body.handover) { applyHandoverDoc(d, res.body); return; }
+      d.phase = "error"; d.error = handoverErrorText(res);
+      renderHandoverDialog();
+    });
+  }
+  function handoverNameOf(key) {
+    var doc = state.nearby.devices;
+    var list = doc && Array.isArray(doc.devices) ? doc.devices : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && typeof list[i].name === "string" && deviceKey(list[i].name) === key) return list[i].name;
+    }
+    return null;
+  }
+  /** 토큰을 잃었다 — 닫으며 `DELETE` 를 보내지 않는다(보낼 토큰이 없다). */
+  function abandonHandoverDialog() {
+    var d = hoState().dlg;
+    if (d) d.noCancel = true;
+    closeHandoverDialog();
+    var conf = $("#handover-confirm-dialog");
+    if (conf && conf.open) conf.close();
+  }
+  function closeHandoverDialog() {
+    var dlg = $("#handover-dialog");
+    if (dlg && dlg.open) dlg.close();
+  }
+  /** 「바꾸기 시작」. 첫 답이 오기 전의 두 번째 누름은 보내지 않는다. */
+  function submitHandoverStart() {
+    var d = hoState().dlg;
+    if (!d || d.phase !== "result" || d.starting) return;   // mutcheck: m9-web-start-twice
+    d.starting = true; d.error = null;
+    renderHandoverDialog();
+    nearbyCall("handoverStart", { id: d.id }).catch(handoverFailed).then(function (res) {
+      if (!res || hoState().dlg !== d) return;
+      if (handoverIsMoved(res)) { handoverDone(d, res.body.to_url); return; }
+      if (res.ok && res.body && typeof res.body === "object" && res.body.handover) { applyHandoverDoc(d, res.body); return; }
+      d.starting = false; d.error = handoverErrorText(res);   // 거절됐다 — 다시 누를 수 있다
+      renderHandoverDialog();
+    });
+  }
+  /** 진행 단계의 「취소」. 봉인 뒤에는 확인 창을 거친다(§4.7 6). */
+  function submitHandoverCancel(trigger) {
+    var d = hoState().dlg;
+    if (!d || d.phase !== "progress" || !handoverCancelAllowed(d.view)) return;
+    if (d.view.state === "sealed") { openHandoverConfirm(d.view.target_unreachable === true ? "cancel_unreachable" : "cancel_silent", nbCell(d.view.target), trigger); return; }
+    nearbyCall("handoverCancel", d.id).catch(handoverFailed).then(function (res) {
+      if (!res || hoState().dlg !== d) return;
+      if (handoverIsMoved(res)) { handoverDone(d, res.body.to_url); return; }
+      if (res.ok && res.body && typeof res.body === "object") { d.error = null; d.view = null; d.last = res.body.last || null; d.phase = "ended"; clearTimeout(d.timer); renderHandoverDialog(); fetchStatus(); return; }
+      d.error = handoverErrorText(res); renderHandoverDialog();
+    });
+  }
+  /** 닫으면 점검 · 결과 단계의 제안은 `DELETE` 로 치운다(시작하기 전이라 되돌릴 것이 없다). 진행 중이면 그대로 둔다. */
+  function onHandoverDialogClosed() {
+    var h = hoState(), d = h.dlg;
+    if (!d) return;
+    clearTimeout(d.timer); d.timer = null;
+    h.dlg = null;
+    if ((d.phase === "checking" || d.phase === "result") && !d.starting && !d.noCancel && d.id) {
+      nearbyCall("handoverCancel", d.id).catch(handoverFailed).then(function () { loadHandoverTargets(); });
+    }
+    restoreTrigger();
+  }
+
+  // 확인 창 — 「옛 메인 없이 시작」(H5)과 봉인 뒤의 「교체 취소」(H12 · H18)
+  function openHandoverConfirm(kind, name, trigger) {
+    var dlg = $("#handover-confirm-dialog"), h = hoState();
+    if (!dlg || dlg.open) return;
+    h.confirm = { kind: kind, name: name, busy: false };
+    dlg.querySelector("[data-handover-confirm-text]").textContent = tr("handover.confirm." + kind, { name: name });
+    dlg.querySelector("[data-handover-confirm-status]").textContent = "";
+    dlg.querySelector("[data-handover-confirm-go]").disabled = false;
+    if (trigger) state.lastTrigger = trigger;
+    dlg.showModal();
+    dlg.querySelector("[data-handover-confirm-close]").focus();
+  }
+  function submitHandoverConfirm() {
+    var c = hoState().confirm, dlg = $("#handover-confirm-dialog");
+    if (!c || !dlg || c.busy) return;
+    c.busy = true;
+    var go = dlg.querySelector("[data-handover-confirm-go]"), status = dlg.querySelector("[data-handover-confirm-status]");
+    go.disabled = true;
+    var fail = function (detail) { c.busy = false; go.disabled = false; status.textContent = tr("handover.confirm.failed", { detail: detail }); };
+    // 상태 문서에는 교체 번호가 없다 — 읽어서 번호와 상태를 확인한 뒤에 보낸다
+    nearbyCall("handover").catch(handoverFailed).then(function (res) {
+      if (!res) return;
+      var v = res.ok && res.body ? res.body.handover : null;
+      var want = c.kind === "live" ? "pending" : "sealed";
+      if (!v || v.state !== want) { fail(v ? String(v.state) : nearbyErrorText(res, L())); return; }
+      var call = c.kind === "live" ? nearbyCall("handoverLive", { id: v.id, old_main_gone: true }) : nearbyCall("handoverCancel", v.id);
+      return call.catch(handoverFailed).then(function (r) {
+        if (!r) return;
+        if (!r.ok) { fail(nearbyErrorText(r, L())); return; }
+        c.busy = false;
+        dlg.close(); closeHandoverDialog();
+        toast(tr("handover.confirm.done"));
+        fetchStatus();
+      });
+    });
+  }
+
+  /** 띠 — `#summary` 앞의 형제. 같은 글이면 다시 쓰지 않는다(눌린 단추의 초점이 남는다). */
+  function renderCoordinatorBanner() {
+    var el = $("#coordinator-banner");
+    if (!el) return;
+    var html = handoverBannerHtml(state.status && state.status.handover, nearbyAdmin(), L());
+    if (el.getAttribute("data-html") === html) return;
+    el.setAttribute("data-html", html);
+    el.innerHTML = html;
+    el.hidden = html === "";
+  }
+
+  var movedToGo = null;
+  /** 메인이 옮겨졌다(503 `handed_over`) — 한 번만 알리고 `<to_url>/#/moved/<토큰>` 으로 간다(§4.7 3). */
+  function handedOver(toUrl) {
+    if (movedToGo) return;
+    var token = state.token && !state.tokenBad ? state.token : null;
+    var url = handoverMovedUrl(toUrl, token);
+    if (!url) return;
+    try { if (new URL(url).origin === location.origin) return; } catch (e) { return; }   // 제 자리로 되돌아 돌지 않는다
+    movedToGo = url;
+    toast(tr("handover.moving", { url: String(toUrl) }));
+    setTimeout(function () { location.assign(url); }, MOVED_GO_MS);
+  }
+  /** 옮겨 온 쪽 — `#/moved/<토큰>` 을 받는다. 저장된 토큰이 없거나 이 출처가 그것을 거절할 때만 쓴다(약속 M ⑤).
+      `Promise` 를 돌려주고 `boot` 이 기다린다(약속 S). */
+  function adoptMovedToken() {
+    var v = adoptHashToken("#/moved/");
+    if (!v) return Promise.resolve(null);
+    var stored = lsGet("rcm.token");
+    var use = function () {
+      lsSet("rcm.token_via", null);   // 옮겨 온 토큰은 이 브라우저가 어느 컴퓨터인지 말하지 않는다
+      lsSet("rcm.token", v); state.token = v;
+      return verifyToken(v, true);
+    };
+    if (!stored) return use();
+    return fetch("/api/whoami", { headers: { Authorization: "Bearer " + stored }, cache: "no-store" })
+      .then(function (r) { return r.status; }, function () { return 0; })
+      .then(function (status) { return handoverMovedDecision(stored, status) === "use" ? use() : null; });
+  }
+
+  function wireHandover() {
+    var band = $("#coordinator-banner");
+    if (band) band.addEventListener("click", function (ev) {
+      var t = ev.target.closest("button");
+      if (!t || !band.contains(t)) return;
+      var s = (state.status && state.status.handover) || {};
+      if (t.hasAttribute("data-handover-cancel")) openHandoverConfirm(s.target_unreachable === true ? "cancel_unreachable" : "cancel_silent", nbCell(s.target), t);
+      else if (t.hasAttribute("data-handover-live")) openHandoverConfirm("live", nbCell(s.target), t);
+    });
+    var dlg = $("#handover-dialog");
+    if (dlg) {
+      dlg.querySelector("[data-handover-start]").addEventListener("click", submitHandoverStart);
+      dlg.querySelector("[data-handover-cancel]").addEventListener("click", function (ev) { submitHandoverCancel(ev.currentTarget); });
+      dlg.querySelector("[data-handover-close]").addEventListener("click", closeHandoverDialog);
+      dlg.addEventListener("close", onHandoverDialogClosed);
+    }
+    var conf = $("#handover-confirm-dialog");
+    if (conf) {
+      conf.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitHandoverConfirm(); });
+      conf.querySelector("[data-handover-confirm-close]").addEventListener("click", function () { conf.close(); });
+      conf.addEventListener("close", function () { hoState().confirm = null; restoreTrigger(); });
+    }
+  }
+
   function applyHash() {
     // 이미 연 페이지에 붙여 넣은 설치 링크 — 답을 기다리지 않는다(`replaceState` 는 `hashchange` 를 부르지 않는다)
     var ticket = adoptHashToken("#/token/");
     if (ticket) applyLoginTicket(ticket);
+    adoptMovedToken();   // M9 — `#/moved/<토큰>` 도 같은 자리에서(답을 기다리지 않는다)
     var route = parseRoute(location.hash);
     if (route.view === "store") { closeDrawer(true); enterStore(route.repo, route); return; }
     if (route.view === "nearby") { closeDrawer(true); enterNearby(); return; }
@@ -10841,6 +11275,7 @@
     lsSet("rcm.collapsed", null);   // 뜻이 뒤집힌 옛 키 — 남겨 두면 영영 남는다
     // 설치 링크의 조각은 받자마자 주소창에서 지운다 — 값은 로그인 표이고 토큰이 아니다(M12 §4.1.4)
     var linkValue = adoptHashToken("#/token/");
+    var movedDone = adoptMovedToken();   // M9 — 옮겨 온 토큰을 먼저 받는다. 아래 확인이 끝나기 전에 저장값을 다시 읽는다(약속 S)
     state.token = lsGet("rcm.token");
     wireTokenDialog(); wireComputer(); wireClicks(); wireLang(); wireHostDetails(); wireMachines(); wireBoard(); wireStore(); wireNearby(); wireBand(); renderTokenButton();
     // 차례(§4.1.2): ① 저장된 토큰으로 컴퓨터를 묻는다 ② 옛 토큰을 확인한다(옛 이름을 알아야 알림을 띄울 수 있다)
@@ -10849,6 +11284,7 @@
     refreshComputer();
     var first = (state.token ? verifyToken(state.token, true) : Promise.resolve())
       .then(function () { return linkValue ? applyLoginTicket(linkValue) : null; })
+      .then(function () { return movedDone; })   // M9 — 옮겨 온 토큰의 확인도 끝난 뒤에 저장된 토큰을 읽는다(약속 S)
       .then(function () {
         state.token = lsGet("rcm.token");
         return Promise.all([refreshComputer(), fetchStatus()]);

@@ -49,18 +49,39 @@ def current_to_url(config: ServerConfig, marker: dict[str, Any]) -> str | None:
     return server or fallback
 
 
+CSP = "default-src 'none'; script-src 'self'"
+
+
+def _http_url(to_url: str) -> bool:
+    return urlsplit(to_url).scheme in ("http", "https")
+
+
 def moved_page(to_url: str) -> bytes:
     """안내 쪽 — 인라인 스크립트 없이(CSP `script-src 'self'`, F75) 링크만 둔다."""
     safe = html.escape(to_url, quote=True)
+    # http(s) 가 아니면 링크로 만들지 않고 글자로만 보인다(review-1 LOW 4)
+    line = (
+        # mutcheck: m9-retired-page-without-link
+        f'<p>The coordinator moved to <a href="{safe}">{safe}</a>.</p>'
+        if _http_url(to_url)  # mutcheck: m9-retired-links-any-scheme
+        else f"<p>The coordinator moved to {safe} (not a web address).</p>"
+    )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>rcm moved</title></head><body>"
         "<h1>This computer is no longer the rcm coordinator</h1>"
-        # mutcheck: m9-retired-page-without-link
-        f'<p>The coordinator moved to <a href="{safe}">{safe}</a>.</p>'
+        + line
+        + '<script src="/moved.js"></script>'
         "</body></html>"
     ).encode()
+
+
+def moved_script() -> bytes:
+    """안내 쪽이 싣는 `web/moved.js` — 앱은 싣지 않는다(CSP `script-src 'self'`, F75)."""
+    import importlib.resources
+
+    return (importlib.resources.files("remote_ci_monitor") / "web" / "moved.js").read_bytes()
 
 
 class _State:
@@ -86,6 +107,9 @@ def _make_handler(state: _State, log: Callable[[str], None]) -> type[BaseHTTPReq
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            # 안내 쪽은 같은 출처의 스크립트(`/moved.js`)만 싣는다 — 인라인 스크립트는 막힌다
+            # mutcheck: m9-retired-without-csp
+            self.send_header("Content-Security-Policy", CSP)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -123,6 +147,9 @@ def _make_handler(state: _State, log: Callable[[str], None]) -> type[BaseHTTPReq
             verdict = ch.retired_mode_gate(method, path)
             if verdict.kind != ch.PASS:
                 self._refuse(verdict.status)
+                return
+            if path == "/moved.js" and method in ("GET", "HEAD"):  # 안내 쪽의 스크립트(§4.7 5)
+                self._send(200, moved_script(), "text/javascript; charset=utf-8")
                 return
             # mutcheck: m9-retired-confirm-not-answered
             if path == "/worker/handover/confirm":
