@@ -5336,7 +5336,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
             "`rcm token add NAME --worker`)"
         )
     # 끊기 표식(M10 §4.5) — `--check` · Rust 갈래 · 따라가기보다 앞이다. 자기 토큰과 맞을 때만 본다
-    marker = leave_marker.marker_for(cfg.data_path, cfg.token)
+    data_path = getattr(cfg, "data_path", None)  # 줄인 설정 대역에는 없을 수 있다
+    marker = leave_marker.marker_for(data_path, cfg.token) if data_path is not None else None
     if marker is not None:
         if getattr(args, "check", False):
             return _worker_left_check(marker)  # mutcheck: worker-check-ignores-leave-marker
