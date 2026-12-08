@@ -483,8 +483,9 @@ impl PairStateWriter {
         self.wake_up();
         let thread = lock(&self.thread).take();
         if let Some((handle, done)) = thread {
-            // Python `join(timeout=5)` — 막힌 디스크에서 쓰기가 서 있어도 멈추는 길이 막히지 않는다.
-            // 넘으면 스레드는 두고(떨어진 핸들) 마저 쓴다
+            // Python `join(timeout=5)` — 스레드를 기다리는 일은 시간을 넘으면 그만둔다(떨어진 핸들).
+            // 그래도 아래 마지막 `write` 는 서 있는 쓰기가 쥔 `write_lock` 을 기다린다 — 막힌 디스크에서는
+            // `exited` 도 그 쓰기가 풀린 뒤에야 나간다(Python 도 `_write_lock` 이 같다)
             match done.recv_timeout(self.close_wait) { // mutcheck: rs-pair-state-close-waits-forever
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     #[cfg(test)]
@@ -507,6 +508,22 @@ impl PairStateWriter {
             ]));
         }
         self.write();
+    }
+
+    /// exec 로 다시 실행하기 직전(M13 PR2) — 스레드를 멈추고 `exited` 를 한 번 쓴다. Python 은 `run()` 이
+    /// 끝나며 `close_pair_state` 로 같은 것을 쓰고 그 뒤에 exec 한다. 새 프로세스는 같은 pid 로 이어 쓴다
+    pub fn release(&self, code: i64, reason: &str) {
+        self.close(code, reason); // mutcheck: rs-pair-state-release-skips-exited
+    }
+
+    #[cfg(test)]
+    pub(crate) fn thread_done(&self) -> bool {
+        lock(&self.thread).is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_lock_held(&self) -> bool {
+        self.write_lock.try_lock().is_err()
     }
 
     /// 원자 쓰기. 실패는 로그 한 줄(10분 되풀이)이고 일은 멈추지 않는다
@@ -947,6 +964,9 @@ mod tests {
             std::thread::spawn(move || w.close(0, "stopped"))
         };
         let gave_up = spin(&|| w.gave_up(), 3_000);
+        // 정확히: 서 있는 쓰기가 `write_lock` 을 쥐고 있고, `close` 의 `exited` 는 아직 파일에 없다
+        let held = w.write_lock_held();
+        let early = text_of(&data).contains("\"exited\":{");
         {
             // 빨간 때에도 멈추지 않도록 문은 어느 쪽이든 연다
             *lock(&gate.0) = true;
@@ -954,7 +974,24 @@ mod tests {
         }
         closing.join().unwrap();
         assert!(gave_up, "close waited for the hung writer thread");
+        assert!(held, "a stuck write must hold write_lock while close has given up waiting");
+        assert!(!early, "exited cannot be written while the stuck write holds the lock");
         assert!(text_of(&data).contains("\"exited\":{"));
+    }
+
+    #[test]
+    fn rp43_release_writes_exited_once_before_the_exec_and_stops_the_thread() {
+        // RP43 · M13 PR2 — exec 로 다시 실행하기 전에 `exited` 가 한 번 적히고 쓰는 스레드가 멈춘다
+        let data = scratch("rp43").join("data");
+        let r = rig("2026-01-05T10:00:00Z");
+        let w = PairStateWriter::new(&data, PAIR_ID, options(&r, 1, None));
+        w.start(true);
+        assert!(!text_of(&data).contains("\"exited\":{"));
+        w.release(0, "stopped");
+        let text = text_of(&data);
+        assert!(text.contains("\"exited\":{\"at\":"), "{text}");
+        assert!(text.contains("\"code\":0") && text.contains("\"reason\":\"stopped\""), "{text}");
+        assert!(w.thread_done(), "the writer thread kept running after release");
     }
 
     #[test]

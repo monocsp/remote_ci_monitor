@@ -2239,6 +2239,7 @@ impl Worker {
             return 0; // 쉬는 동안 멈춤 신호를 받았다
         }
         self.log(&format!("drained — restarting through the installed rcm for the coordinator at {to}"));
+        self.release_pair_state();
         let stamp = self.epoch() as u64; // 다시 실행 표지 — 300초 창은 버전 따라가기가 본다
         let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
         self.log(&format!("restart failed: {}", strerror(&err)));
@@ -2617,9 +2618,18 @@ impl Worker {
     fn restart_after_drain(&self, version: &str, env: &mut StartEnv) -> i32 {
         self.release_probes();
         self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
+        self.release_pair_state();
         let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
         self.log(&format!("restart failed: {}", strerror(&err)));
         1
+    }
+
+    /// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다)
+    fn release_pair_state(&self) {
+        if let Some(p) = &self.pair {
+            let reason = p.terminal_reason().unwrap_or_else(|| "stopped".to_string());
+            p.state.release(0, &reason);
+        }
     }
 
     /// exec 직전 — 측정이 돌고 있으면 `grace_seconds` 까지 기다리고, 그래도 돌면 그 프로브를 끝낸다
@@ -3078,6 +3088,73 @@ mod tests {
         assert_eq!(got.logs.len(), 3);
         assert!(got.logs[0].starts_with("register: cannot reach "), "{:?}", got.logs);
         assert!(got.logs[0].ends_with(" — retrying in 5s"), "{:?}", got.logs);
+    }
+
+    /// 짝지은 판정 시험용 — 관문은 닿지 않는 문서용 주소를 보고, 시계는 손으로 민다
+    fn test_pair(tag: &str, clock: &crate::gate::testkit::ManualClock) -> Arc<Pair> {
+        use crate::pairing::{derive_pair_secret, format_pair_secret};
+        let pair_id = "00112233445566778899aabbccddeeff";
+        let secret = format_pair_secret(pair_id, &derive_pair_secret(&[0x0b; 32], pair_id));
+        let opts = GateOptions { clock: clock.clock(), resolve: None, recheck_wait: None };
+        let gate = Gate::new("http://192.0.2.1:8787", &secret, Link::product(), opts).unwrap();
+        let dir = std::env::temp_dir().join(format!("rcmw-worker-pair-{tag}-{}-{}", std::process::id(), crate::client::session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = PairStateWriter::new(&dir, pair_id, StateOptions::real(1, None, Arc::new(|_: &str| {})));
+        Pair::new(gate, state, Arc::new(|_: &str| {}))
+    }
+
+    fn refusal(status: u16, proved: Option<bool>, body: &str) -> ClientError {
+        let mut e = ClientError::plain(status, "refused", json::parse(body).unwrap());
+        e.pair.reject_verified = proved;
+        e
+    }
+
+    #[test]
+    fn rp60_unproved_heartbeat_refusals_are_spaced_5_10_20_40_60_60_seconds_apart() {
+        // RP60 — 손으로 미는 시계: 막힘이 풀리기 전에는 보내지 않고, 풀리면 보내서 또 거절받는다
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp60", &clock);
+        let e = refusal(401, Some(false), "{}");
+        let mut sends = Vec::new();
+        for _ in 0..7 {
+            let wait = pair.held_for("heartbeat");
+            clock.advance(wait);
+            assert_eq!(pair.held_for("heartbeat"), 0.0);
+            sends.push(clock.now());
+            assert!(pair.refused_running(&e, Some("heartbeat")));
+        }
+        let gaps: Vec<f64> = sends.windows(2).map(|p| p[1] - p[0]).collect();
+        assert_eq!(gaps, vec![5.0, 10.0, 20.0, 40.0, 60.0, 60.0]);
+        assert!(pair.terminal_reason().is_none(), "an unproved 401 is never a terminal proof");
+        pair.answered("heartbeat");
+        assert_eq!(pair.held_for("heartbeat"), 0.0);
+    }
+
+    #[test]
+    fn rp80_a_lane_backing_off_to_register_again_ends_when_another_thread_gets_a_proved_401() {
+        // RP80 — 물러서는 동안 다른 스레드가 검증된 401(J6)을 받았다: 그 뒤 등록 요청 0건, 종료 0
+        let srv = start(|_, _| Some(answer(400, r#"{"error": "no"}"#)));
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp80", &clock);
+        let client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        let h = handoff(&srv.url(), false);
+        let mut logs = Vec::new();
+        let mut waits = 0usize;
+        let mut execve = |_: &CString, _: &[CString], _: &[CString]| io::Error::other("no exec");
+        let mut log = |m: &str| logs.push(m.to_string());
+        let other = pair.clone();
+        let mut wait = |_: Duration| {
+            waits += 1;
+            // 다른 레인의 heartbeat 가 검증된 401 을 받았다
+            assert!(other.refused_running(&refusal(401, Some(true), "{}"), None));
+            false
+        };
+        let mut env = StartEnv { restarted_at: None, now: 1_000_000.0, environ: vec![], execve: &mut execve, log: &mut log, wait: &mut wait };
+        let got = register_paired(&client, Some(&pair), &h, "build-02", &mut env, None, &[], &[]);
+        assert_eq!(got.unwrap_err(), Exit::new(0, ""));
+        assert_eq!(waits, 1);
+        assert_eq!(srv.requests().len(), 1, "a registration was sent after the proved 401");
+        assert_eq!(pair.finishing().as_deref(), Some("token_rejected"));
     }
 
     #[test]
