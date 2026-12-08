@@ -436,6 +436,33 @@ def test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece(pc
     assert stat.S_IMODE(pieces[0].stat().st_mode) & 0o700 == 0o700
 
 
+def _locked_tree(base: Path) -> tuple[Path, Path]:
+    folder = base / "sub"
+    folder.mkdir(parents=True)
+    victim = folder / "f"
+    victim.write_text("x")
+    folder.chmod(0o500)
+    return folder, victim
+
+
+def test_lv160_a_mode_is_changed_only_inside_a_piece_folder(tmp_path):
+    """폴더의 모드는 `.rcm-left-*` 조각 안에서만 바꾼다 — 지우던 것이 사용자 폴더(제자리 지우기의
+    윗 폴더)에 있으면 그 폴더의 모드는 그대로이고 그 파일은 남은 채 실패로 적힌다."""
+    outside, victim = _locked_tree(tmp_path / "data")
+    piece, inner = _locked_tree(tmp_path / "data2" / (".rcm-left-" + HEX))
+    try:
+        failed: list[str] = []
+        leave_cleanup._remove(victim, lambda: False, lambda line: None, failed)
+        assert victim.exists() and failed == [str(victim)]
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+        failed = []
+        leave_cleanup._remove(inner, lambda: False, lambda line: None, failed)
+        assert not inner.exists() and failed == []
+    finally:
+        for path in (outside, piece):
+            path.chmod(0o700)
+
+
 def test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted(pc):
     pc.fill()
     locked = pc.data / "workspaces" / "locked"

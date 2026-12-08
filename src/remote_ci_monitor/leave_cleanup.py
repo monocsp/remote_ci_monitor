@@ -122,6 +122,11 @@ def _fail(path: Path, e: OSError, failed: list[str], log: Callable[[str], None])
     log(f"cannot remove {path}: {e.strerror or type(e).__name__}")
 
 
+def _in_piece(path: Path) -> bool:
+    """`path` 가 조각 폴더(`.rcm-left-<hex 32자>`)이거나 그 안인가 — 모드는 거기서만 바꾼다."""
+    return any(ASIDE_RE.match(part) for part in path.parts)
+
+
 def _remove(
     path: Path, stop: Callable[[], bool], log: Callable[[str], None], failed: list[str]
 ) -> bool:
@@ -139,7 +144,7 @@ def _remove(
         _fail(path, e, failed, log)
         return False
     if stat.S_ISDIR(st.st_mode):
-        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid():
+        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid() and _in_piece(path):
             with contextlib.suppress(OSError):
                 os.chmod(path, st.st_mode | 0o700)
         try:
@@ -168,8 +173,10 @@ def _remove(
     except FileNotFoundError:
         pass
     except PermissionError as e:
-        # 위 폴더가 쓸 수 없는 모드면 소유자 권한을 켜고 한 번 더
+        # 위 폴더가 쓸 수 없는 모드면 소유자 권한을 켜고 한 번 더 — 조각 폴더 안의 이 사용자 것만
         try:
+            if not _in_piece(path.parent) or os.lstat(path.parent).st_uid != os.getuid():
+                raise e
             os.chmod(path.parent, 0o700)
             HOOKS.unlink(path)
         except FileNotFoundError:
