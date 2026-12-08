@@ -40,6 +40,8 @@ struct HandoverLive {
     w: Arc<Worker>,
     /// 도우미에 넘긴 마지막 답의 번호
     sent: u64,
+    /// 도우미에 넘긴 마지막 닿음의 번호
+    touched: u64,
     /// 도우미가 말한 끝
     end: Option<String>,
     /// 진행에서 본 교체의 id
@@ -72,6 +74,11 @@ impl helper::Live for HandoverLive {
     fn outgoing(&mut self) -> Option<Value> {
         let running = self.w.st().running.len() as i128;
         let st = lock(&self.w.handover);
+        if st.touches != self.touched {
+            // A 가 2xx 가 아닌 답을 했다 — 어떤 답이든 닿는다는 뜻이다(M9 §4.5 10). 러너의 `touch()` 를 부른다
+            self.touched = st.touches;
+            return Some(json::object(vec![("v", Value::Int(1)), ("type", Value::Str("touch".into()))]));
+        }
         if st.answers == self.sent {
             return None;
         }
@@ -1055,6 +1062,8 @@ pub struct Worker {
     handover_restart: AtomicBool,
     /// 이 등록 뒤에 도우미 `retired` 를 이미 띄웠다 — 등록마다 한 번
     retiring: AtomicBool,
+    /// 정리가 끝나지 않았을 때 다시 묻기 전까지의 시각(에포크 초) — 매 heartbeat 마다 도우미를 띄우지 않는다
+    retire_not_before: AtomicI64,
     /// 시험 빌드: `handover` 도우미를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
     #[cfg(test)]
     handover_inline: AtomicBool,
@@ -1071,6 +1080,8 @@ struct HandoverSt {
     /// 마지막 heartbeat 답의 `handover` 부분과 그 답의 번호(도우미에 새 줄로 넘긴다)
     section: Option<Value>,
     answers: u64,
+    /// HTTP 답을 받았으나 2xx 가 아닌 횟수 — 도우미에 `touch` 로 넘긴다
+    touches: u64,
     /// 도우미가 마지막으로 말한 진행 — 도우미가 도는 동안만 heartbeat 에 싣는다
     progress: Option<Value>,
     /// 끝난 교체의 id — 같은 제안을 다시 띄우지 않는다
@@ -1145,6 +1156,7 @@ impl Worker {
             claims_halted: AtomicBool::new(false),
             handover_restart: AtomicBool::new(false),
             retiring: AtomicBool::new(false),
+            retire_not_before: AtomicI64::new(0),
             #[cfg(test)]
             handover_inline: AtomicBool::new(false),
             #[cfg(test)]
@@ -1271,6 +1283,14 @@ impl Worker {
         if st.running { st.progress.clone() } else { None }
     }
 
+    /// A 가 2xx 가 아닌 HTTP 답을 했다 — 도우미가 돌면 `touch` 로 넘겨 러너의 `a_last_seen` 이 움직인다
+    fn handover_touch(&self) {
+        let mut st = lock(&self.handover);
+        if st.running {
+            st.touches += 1;
+        }
+    }
+
     /// heartbeat 답의 `handover` 부분. 도우미가 돌면 그 줄을 도우미에 넘기고, 아니면 `role == "target"` 인
     /// 제안(아직 끝나지 않은 id)이면 도우미를 띄운다 — 한 번에 하나
     fn handover_heard(self: &Arc<Self>, section: Option<&Value>) {
@@ -1309,7 +1329,8 @@ impl Worker {
         let mut backoff = helper::HANDOVER_BACKOFF_START;
         loop {
             let (start, answers) = self.handover_start();
-            let mut live = HandoverLive { w: Arc::clone(self), sent: answers, end: None, id: None };
+            let touched = lock(&self.handover).touches;
+            let mut live = HandoverLive { w: Arc::clone(self), sent: answers, touched, end: None, id: None };
             let out = helper::run_live(&self.h.helper, "handover", &start, helper::HANDOVER_DEADLINE, &|| self.stopping.is_set(), &mut live);
             lock(&self.handover).progress = None; // mutcheck: rs-handover-key-without-a-runner
             if let Some(why) = &out.error {
@@ -1324,7 +1345,13 @@ impl Worker {
                 self.handover_ended(&how);
                 break;
             }
-            if self.stopping.is_set() || !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted
+            if self.stopping.is_set() {
+                break;
+            }
+            if !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted
+                // 다시 띄울 까닭이 없다 — 끝 없이 죽은 도우미가 새 claim 을 막은 채로 두지 않는다
+                self.claims_halted.store(false, Ordering::SeqCst); // mutcheck: rs-handover-gave-up-keeps-halted
+                self.log("helper handover: ended without finishing and nothing is left to continue — gave up");
                 break;
             }
             let wait = self.handover_backoff(backoff);
@@ -1400,6 +1427,9 @@ impl Worker {
         if std::fs::symlink_metadata(self.data().join("retired-server.json")).is_err() {
             return;
         }
+        if (self.epoch() as i64) < self.retire_not_before.load(Ordering::SeqCst) {
+            return;
+        }
         if self.retiring.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1408,15 +1438,26 @@ impl Worker {
             let last_ok = me.hb_ok_sent.load(Ordering::SeqCst);
             let start = helper::start_message("retired", me.session_id(), &me.current_server(), &me.h.token, last_ok, None);
             let out = helper::run(&me.h.helper, "retired", &start, helper::RETIRED_DEADLINE, &|| me.stopping.is_set());
+            let mut failed = false;
             if let Some(why) = &out.error {
                 me.log(&format!("helper retired: {why}"));
+                failed = true;
             } else if out.killed && !out.stopped {
-                me.log("helper retired: did not finish in time — asking again after the next registration");
+                me.log("helper retired: did not finish in time — asking again in a minute");
+                failed = true;
             }
-            if let Some(done) = out.lines.iter().rev().find(|l| l.get("type").and_then(Value::as_str) == Some("done")) {
-                if !matches!(done.get("ok"), Some(Value::Bool(true))) {
+            match out.lines.iter().rev().find(|l| l.get("type").and_then(Value::as_str) == Some("done")) {
+                Some(done) if matches!(done.get("ok"), Some(Value::Bool(true))) => {}
+                Some(done) => {
                     me.log(&format!("helper retired: {}", done.get("line").and_then(Value::as_str).unwrap_or("not done")));
+                    failed = true;
                 }
+                None => failed = true,
+            }
+            if failed && !out.stopped && !me.stopping.is_set() {
+                // 지우지 못했다 — 성공으로 치지 않는다. 1분 뒤 다음 heartbeat 가 다시 묻는다
+                me.retire_not_before.store(me.epoch() as i64 + helper::RETIRED_RETRY_SECONDS, Ordering::SeqCst);
+                me.retiring.store(false, Ordering::SeqCst); // mutcheck: rs-retired-failure-never-retried
             }
         };
         #[cfg(test)]
@@ -1907,6 +1948,9 @@ impl Worker {
             Ok(out) => out,
             Err(None) => return false,
             Err(Some(e)) => {
+                if e.status != 0 {
+                    self.handover_touch(); // mutcheck: rs-handover-touch-not-forwarded
+                }
                 if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-retired-not-followed
                     // 짝지은 워커는 프로세스 안에서 옮기고 다시 등록한다. 짝짓지 않은 워커는 드레인을 시작하고
                     // 도는 잡을 끝낸 뒤 앞단이 새 메인으로 다시 시작한다
@@ -7729,5 +7773,138 @@ mod tests {
         assert_eq!(while_draining, 0, "the lane claimed while draining");
         assert!(claimed, "the lane never claimed after the drain ended");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ── M13 PR5 라운드 2: 도우미 `handover` 와 `retired` 의 Rust 쪽(RP147 · MED 1 · LOW 3 · LOW 8) ──
+
+    const OFFER: &str = r#"{"handover": {"id": "h1", "role": "target", "state": "offered"}}"#;
+
+    fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            if ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn handover_rig(tag: &str, script: String, serve: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> (Disc, crate::http::testserver::Server) {
+        let a = proving_server(serve);
+        let d = disc_rig_with(tag, "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script));
+        assert!(d.w.register_running().is_ok());
+        (d, a)
+    }
+
+    #[test]
+    fn r2_med1_a_non_2xx_heartbeat_answer_is_forwarded_to_the_helper_as_a_touch() {
+        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        // MED 1 — A 가 503 으로 답해도 닿는다는 뜻이다(M9 §4.5 10). 도우미가 돌 때 그 사실을 `touch` 줄로 넘긴다
+        let refuse = Arc::new(AtomicBool::new(false));
+        let r2 = refuse.clone();
+        let dir = tmp("r2-med1-sh");
+        let lines = dir.join("lines.txt");
+        let script = format!(
+            "read start; case \"$start\" in *handover*) echo started > {d}/started; while read line; do echo \"$line\" >> {l}; done;; *) printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n';; esac",
+            d = dir.display(),
+            l = lines.display()
+        );
+        let (d, _a) = handover_rig("r2-med1", script, move |path| {
+            if path == "/worker/heartbeat" {
+                return Some(if r2.load(Ordering::SeqCst) { answer(503, r#"{"error": "handing_over"}"#) } else { answer(200, OFFER) });
+            }
+            registering(path)
+        });
+        d.beat(1);
+        wait_for("the handover helper", 10, || dir.join("started").exists());
+        refuse.store(true, Ordering::SeqCst);
+        d.beat(1);
+        wait_for("a touch line", 10, || std::fs::read_to_string(&lines).unwrap_or_default().replace(' ', "").contains("\"type\":\"touch\""));
+        d.w.stopping.set();
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 도우미 대역: 시작 줄을 읽고 `body` 를 돌린다. 몇 번째 실행인지는 `count` 파일에 적힌다
+    fn counted_double(dir: &Path, body: &str) -> String {
+        format!("read start; n=$(cat {c} 2>/dev/null || echo 0); echo $((n+1)) > {c}; {body}", c = dir.join("count").display())
+    }
+
+    #[test]
+    fn r2_rp147_a_helper_that_dies_without_an_end_leaves_no_key_and_is_started_again_until_it_ends() {
+        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        // RP147 — 첫 도우미가 진행만 말하고 죽는다: 다시 뜨기 전에 heartbeat 의 `handover` 키가 없고(진행이 비었다)
+        // 두 번째 도우미가 끝을 말하면 같은 제안을 더 띄우지 않는다
+        let dir = tmp("r2-rp147-sh");
+        let body = r#"if [ "$n" = 0 ]; then printf '{"v":1,"type":"progress","handover":{"id":"h1","phase":"check","done_bytes":0,"total_bytes":0}}\n'; sleep 0.2; exit 1; fi; printf '{"v":1,"type":"end","how":"stay"}\n'"#;
+        let (d, _a) = handover_rig("r2-rp147", counted_double(&dir, body), |p| registering(p));
+        d.w.handover_inline.store(true, Ordering::SeqCst);
+        *d.w.handover_backoff_test.lock().unwrap() = Some(0.6);
+        let w = d.w.clone();
+        let gap = std::thread::spawn(move || {
+            wait_for("the first helper's progress", 10, || w.handover_progress().is_some());
+            wait_for("the first helper to be gone", 10, || w.handover_progress().is_none());
+            w.handover_progress()
+        });
+        d.w.handover_heard(Some(&json::parse(OFFER).unwrap().get("handover").unwrap().clone()));
+        assert!(gap.join().unwrap().is_none(), "the progress stayed after the helper died");
+        assert_eq!(std::fs::read_to_string(dir.join("count")).unwrap().trim(), "2");
+        assert!(d.said("starting it again") >= 1, "{:?}", d.logs.lock().unwrap());
+        assert!(lock(&d.w.handover).ended.contains("h1"));
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r2_low3_a_helper_that_dies_after_finish_jobs_with_no_run_file_gives_the_claims_back_and_says_so() {
+        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        // LOW 3 — `finish_jobs` 뒤 끝 없이 죽고 러너의 파일도 제안도 없다. 다시 띄울 까닭이 없다 —
+        // 새 claim 멈춤이 남지 않아야 하고 로그 한 줄이 있어야 한다
+        let dir = tmp("r2-low3-sh");
+        let body = r#"printf '{"v":1,"type":"finish_jobs"}\n'; sleep 0.5; exit 1"#;
+        let (d, _a) = handover_rig("r2-low3", counted_double(&dir, body), |p| registering(p));
+        d.w.handover_inline.store(true, Ordering::SeqCst);
+        let w = d.w.clone();
+        let cancel = std::thread::spawn(move || {
+            wait_for("the halt", 10, || w.claims_halted.load(Ordering::SeqCst));
+            lock(&w.handover).section = None; // A 가 교체를 거둔다
+        });
+        d.w.handover_heard(Some(&json::parse(OFFER).unwrap().get("handover").unwrap().clone()));
+        cancel.join().unwrap();
+        assert!(!d.w.claims_halted.load(Ordering::SeqCst), "the worker never claims again");
+        assert!(d.said("gave up") >= 1, "{:?}", d.logs.lock().unwrap());
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r2_low8_a_retired_helper_that_did_not_finish_is_logged_and_asked_again_after_a_minute() {
+        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        // LOW 8 — `ok: false` 는 로그 한 줄이고 한 번만 막는 것이 아니라 1분 뒤 다시 묻는다
+        let wall = Arc::new(Mutex::new(1_764_800_000.0f64));
+        let w1 = wall.clone();
+        let clock = Clock { wall: Box::new(move || *w1.lock().unwrap()), mono: Box::new(runner::monotonic) };
+        let a = proving_server(|p| registering(p));
+        let dir = tmp("r2-low8-sh");
+        let script = format!(
+            "read start; case \"$start\" in *retired*) n=$(cat {c} 2>/dev/null || echo 0); echo $((n+1)) > {c}; if [ \"$n\" = 0 ]; then ok=false; else ok=true; fi; printf '{{\"v\":1,\"type\":\"done\",\"ok\":%s,\"line\":\"retired: x\"}}\\n' $ok;; *) printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n';; esac",
+            c = dir.join("count").display()
+        );
+        let d = disc_rig_clocked("r2-low8", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script), false, clock);
+        d.w.handover_inline.store(true, Ordering::SeqCst);
+        assert!(d.w.register_running().is_ok());
+        std::fs::write(d.data.join("retired-server.json"), "{}").unwrap();
+        let asked = || std::fs::read_to_string(dir.join("count")).map_or(0, |t| t.trim().parse::<u32>().unwrap_or(0));
+        d.beat(1);
+        assert_eq!(asked(), 1);
+        assert!(d.said("helper retired: retired: x") >= 1, "{:?}", d.logs.lock().unwrap());
+        d.beat(2);
+        assert_eq!(asked(), 1, "asked again at once");
+        *wall.lock().unwrap() += 61.0;
+        d.beat(1);
+        assert_eq!(asked(), 2, "never asked again");
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

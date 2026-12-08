@@ -305,9 +305,11 @@ def _retired(
             return _done(emit, True, "retired: not registered at the new coordinator")
         try:
             cleaned = become.clean_retired_server(path, lambda line: print(line, file=sys.stderr))
-        except Exception as e:  # noqa: BLE001 — 다음 등록 뒤 다시 한다
+        except Exception as e:  # noqa: BLE001 — 잠시 뒤 다시 한다
             return _done(emit, False, f"retired: {type(e).__name__} — will try again")
-        return _done(emit, True, "retired: cleaned" if cleaned else "retired: nothing was removed")
+        if not cleaned:  # mutcheck: m13-retired-failure-reads-ok
+            return _done(emit, False, "retired: the cleanup did not finish — will try again")
+        return _done(emit, True, "retired: cleaned")
     finally:
         os.close(fd)
 
@@ -373,15 +375,28 @@ def _handover(
         deps=deps,
     )
 
+    def apply(doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        if doc.get("type") == "touch":  # A 가 HTTP 로 답했다(503 도) — 닿는다는 뜻이다(M9 §4.5 10)
+            runner.touch()  # mutcheck: m13-helper-ignores-touch
+            return
+        if doc.get("type") != "heartbeat":
+            return
+        n = doc.get("running")
+        if isinstance(n, int) and not isinstance(n, bool):
+            running[0] = n
+        got = doc.get("handover")
+        runner.heard(got if isinstance(got, dict) else None)
+
     def listen() -> None:
         for doc in beats:
-            if not isinstance(doc, dict) or doc.get("type") != "heartbeat":
-                continue
-            n = doc.get("running")
-            if isinstance(n, int) and not isinstance(n, bool):
-                running[0] = n
-            got = doc.get("handover")
-            runner.heard(got if isinstance(got, dict) else None)
+            try:
+                apply(doc)
+            except Exception as e:  # noqa: BLE001 — mutcheck: m13-reader-dies-on-a-bad-line
+                print(
+                    f"handover: a heartbeat line failed ({type(e).__name__}: {e})", file=sys.stderr
+                )
         if parent_eof:
             stop.set()  # stdin 이 닫혔다 — 부모가 죽었다
 

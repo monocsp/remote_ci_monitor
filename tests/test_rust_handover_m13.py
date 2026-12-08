@@ -19,7 +19,6 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -401,7 +400,7 @@ def front_environment(tmp_path: Path):
 
 
 def test_rp150_a_paired_rust_config_with_a_run_file_runs_the_python_worker(tmp_path):
-    # RP150 · RP149 — 교체 도중에 죽었다 다시 뜬 워커: 줄이 있고 `/worker/binary/` 요청이 0건이다
+    # RP150 — 교체 도중에 죽었다 다시 뜬 워커: 줄이 있고 `/worker/binary/` 요청이 0건이다
     rec = Recorder()
     coord = Coordinator()
     try:
@@ -759,7 +758,6 @@ def test_rp157_a_server_that_cannot_prove_its_identity_keeps_the_old_key(binary,
         stop(proc)
     assert (old / "pair.key").read_bytes() == b"k" * 32
     assert not seen(rec, "POST", "/worker/register")
-    assert hasattr(threading, "Thread")
 
 
 def test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved_to(tmp_path):
@@ -786,3 +784,246 @@ def test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved
         assert not (old / "pair.key").exists(), out
     finally:
         rec.close()
+
+
+# ── 라운드 2: 리뷰 1 의 MED 1 · MED 2 · LOW 3 · LOW 7 · LOW 8 ───────────────────────────────────
+
+
+def drive_helper(tmp_path, rec, coord, fake, feeder, *, limit=400):
+    """진짜 러너를 도우미로 돈다. `feeder(n, put)` 이 기다림마다 stdin 줄을 넣는다."""
+    import queue
+
+    cfg = worker_toml(tmp_path, rec.url, coord)
+    feed: queue.Queue = queue.Queue()
+    sent: list[dict] = []
+
+    def beats():
+        while True:
+            item = feed.get()
+            if item is None:
+                return
+            yield item
+
+    waits = [0]
+
+    def wait(seconds: float) -> bool:
+        waits[0] += 1
+        assert waits[0] < limit, "the runner never ended"
+        feeder(waits[0], feed.put)
+        time.sleep(0.005)
+        return False
+
+    worker_helper.run_helper(
+        "handover",
+        {
+            "v": 1,
+            "kind": "handover",
+            "session_id": "0" * 32,
+            "server": rec.url,
+            "token_sha256": sha(coord.token),
+            "handover": fake.section(),
+        },
+        ["worker", "--config", str(cfg)],
+        sent.append,
+        beats=beats(),
+        handover_deps=become.RunnerDeps(
+            platform="linux",
+            wait=wait,
+            disk_free=lambda path: 10**13,
+            scan_services=lambda: [],
+            port_free=lambda port: True,
+            manager=lambda: None,
+        ),
+        handover_config_dir=tmp_path / "cfg",
+        handover_server_data=tmp_path / "data",
+    )
+    feed.put(None)
+    return sent
+
+
+def armed_copying(rec, coord):
+    fake = FakeA(rec, coord)
+    serve(rec, coord)
+    FakeA.__init__(fake, rec, coord)
+    fake.armed = True
+    fake.state = "copying"
+    return fake
+
+
+def test_r2_med1_a_touch_line_calls_runner_touch_and_a_last_seen_moves(tmp_path, monkeypatch):
+    # MED 1 — A 가 503 으로 답해도 `rcmw` 가 `touch` 줄을 넘기면 러너의 `a_last_seen` 이 움직인다
+    moved: list[tuple[Any, Any]] = []
+    orig = become.HandoverRunner.touch
+
+    def touch(self):
+        before = self.state.get("a_last_seen")
+        orig(self)
+        moved.append((before, self.state.get("a_last_seen")))
+
+    monkeypatch.setattr(become.HandoverRunner, "touch", touch)
+    rec = Recorder()
+    coord = Coordinator()
+    try:
+        fake = armed_copying(rec, coord)
+
+        def feeder(n, put):
+            if n in (2, 3):
+                put({"v": 1, "type": "touch"})
+            if n == 6:
+                put({"v": 1, "type": "heartbeat", "handover": None, "running": 0})
+
+        sent = drive_helper(tmp_path, rec, coord, fake, feeder)
+    finally:
+        rec.close()
+    assert len(moved) == 2, moved
+    assert moved[1][1] != moved[1][0] and moved[1][1] is not None, moved
+    assert {"v": 1, "type": "end", "how": "restart"} in sent, sent
+
+
+def test_r2_low7_an_exception_in_the_reader_does_not_end_the_reader(tmp_path, monkeypatch, capsys):
+    # LOW 7 — `heard` 가 한 번 터져도 다음 줄(`touch`)을 읽는다. 로그 한 줄이 남는다
+    calls = {"heard": 0, "touch": 0}
+    heard = become.HandoverRunner.heard
+    touch = become.HandoverRunner.touch
+
+    def boom(self, got):
+        calls["heard"] += 1
+        if calls["heard"] == 1:
+            raise RuntimeError("bad beat")
+        heard(self, got)
+
+    def counted(self):
+        calls["touch"] += 1
+        touch(self)
+
+    monkeypatch.setattr(become.HandoverRunner, "heard", boom)
+    monkeypatch.setattr(become.HandoverRunner, "touch", counted)
+    rec = Recorder()
+    coord = Coordinator()
+    try:
+        fake = armed_copying(rec, coord)
+
+        def feeder(n, put):
+            if n == 2:
+                put({"v": 1, "type": "heartbeat", "handover": fake.section(), "running": 0})
+                put({"v": 1, "type": "touch"})
+            if n == 6:
+                put({"v": 1, "type": "heartbeat", "handover": None, "running": 0})
+
+        drive_helper(tmp_path, rec, coord, fake, feeder)
+    finally:
+        rec.close()
+    assert calls["touch"] >= 1, calls
+    assert "bad beat" in capsys.readouterr().err
+
+
+def test_r2_low8_a_failed_cleanup_answers_not_ok_so_the_worker_tries_again(tmp_path):
+    # LOW 8 — 옛 서버의 `handed-over.json` 이 없어 아무것도 지우지 못하면 `ok: false` 다
+    rec = Recorder()
+    coord = Coordinator()
+    try:
+        cfg = worker_toml(tmp_path, rec.url, coord)
+        old = tmp_path / "old-main"
+        old.mkdir()
+        (old / "pair.key").write_bytes(b"k" * 32)  # 표식(`handed-over.json`)이 없다
+        (tmp_path / "wd" / RETIRED_SERVER_FILE).write_text(
+            json.dumps({"v": 1, "to_url": rec.url, "server_data_dir": str(old)})
+        )
+        out: list[dict] = []
+        start = {
+            "v": 1,
+            "kind": "retired",
+            "session_id": "0" * 32,
+            "server": rec.url,
+            "token_sha256": sha(coord.token),
+        }
+        worker_helper.run_helper("retired", start, ["worker", "--config", str(cfg)], out.append)
+    finally:
+        rec.close()
+    assert out[-1]["type"] == "done" and out[-1]["ok"] is False, out
+    assert (old / "pair.key").exists()
+
+
+FRONT_BOOT = (
+    "import sys\n"
+    "from remote_ci_monitor import become\n"
+    "init = become.HandoverRunner.__init__\n"
+    "def patched(self, *a, **k):\n"
+    "    init(self, *a, **k)\n"
+    "    self.deps.scan_services = lambda: []\n"
+    "    self.deps.disk_free = lambda path: 10**13\n"
+    "    self.deps.port_free = lambda port: True\n"
+    "become.HandoverRunner.__init__ = patched\n"
+    "from remote_ci_monitor.cli import main\n"
+    "sys.exit(main(sys.argv[1:]))\n"
+)
+
+
+@needs_rust
+@FIFTEEN
+def test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it(
+    binary, tmp_path, bed
+):
+    # RP149 — 복사 중에 rcmw 를 SIGKILL 하고 같은 설정으로 `rcm worker` 를 다시 띄운다. 새 것은
+    # 같은 교체(id)를 `handover-run.json` 에서 이어 가 끝까지(여기서는 A 의 취소로 되돌림까지) 가고,
+    # 러너는 하나뿐이다. `rcmw` 의 도우미는 부모를 잃고 사라진다
+    rec, coord, fake = bed
+    serve(rec, coord)
+    FakeA.__init__(fake, rec, coord)
+    fake.armed = True
+    proc = launch(binary, tmp_path, rec, coord)
+    front = None
+    try:
+        wait_until(
+            lambda: any(b.get("handover", {}).get("phase") == "copied" for b in fake.beats),
+            "copied",
+        )
+        helper = next(
+            p for p in rust_tool._processes() if p[1] == proc.pid and "worker_helper" in p[4]
+        )
+        proc.kill()
+        proc.communicate(timeout=15)
+        wait_until(
+            lambda: not any(p[0] == helper[0] for p in rust_tool._processes()),
+            "the orphan helper to go",
+            timeout=20,
+        )
+        run_before = json.loads((tmp_path / "wd" / RUN).read_text())
+        assert run_before["id"] == HID
+        cfg = worker_toml(tmp_path, rec.url, coord)
+        env = front_environment(tmp_path)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        mark = len(fake.beats)
+        binaries = len([s for s in rec.seen if s.path.startswith("/worker/binary")])
+        front = subprocess.Popen(
+            [sys.executable, "-c", FRONT_BOOT, "worker", "--config", str(cfg)],
+            env=env,
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        wait_until(
+            lambda: any(b.get("handover", {}).get("id") == HID for b in fake.beats[mark:]),
+            "the Python worker's progress for the same id",
+            timeout=40,
+        )
+        # 러너는 앞단 안에 하나뿐이다 — 앞단의 자식 도우미도, 죽은 rcmw 의 도우미도 없다
+        mine = [p for p in rust_tool._processes() if p[1] == front.pid or p[0] == helper[0]]
+        assert not [p for p in mine if "worker_helper" in p[4]], mine
+        fake.cancelled = True
+        try:
+            wait_until(lambda: fake.aborts, "the runner to end the handover", timeout=40)
+            wait_until(
+                lambda: not (tmp_path / "wd" / RUN).exists(), "the run file to go", timeout=40
+            )
+        except AssertionError as e:
+            raise AssertionError(
+                f"{e}\nexit={front.poll()} paths={[x.path for x in rec.seen[-8:]]}\n{stop(front)}"
+            ) from None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        out = stop(front) if front is not None else ""
+    assert "running the Python worker until it ends" in out, out
+    assert len([s for s in rec.seen if s.path.startswith("/worker/binary")]) == binaries
