@@ -303,6 +303,27 @@ def test_in122_a_symlinked_version_folder_is_refused_too(rig, tmp_path):
     assert "is a symbolic link" in rig.text()
 
 
+def test_review1_low8_a_folder_swapped_for_a_link_after_the_mkdir_is_not_written_through(
+    rig, monkeypatch
+):
+    # 만든 뒤 다시 본다 — mkdir 와 쓰기 사이에 심링크로 바뀐 자리에는 쓰지 않는다
+    rig.release.publish(VERSION)
+    elsewhere = rig.tmp / "elsewhere"
+    elsewhere.mkdir()
+    real_mkdir = Path.mkdir
+
+    def swapping(self, *args, **kwargs):
+        real_mkdir(self, *args, **kwargs)
+        if self.name == TARGET and not self.is_symlink():
+            self.rmdir()
+            self.symlink_to(elsewhere)
+
+    monkeypatch.setattr(Path, "mkdir", swapping)
+    assert rig.run() == 0, rig.text()
+    assert list(elsewhere.rglob("*")) == []
+    assert "Rust workers will run the Python worker" in rig.text()
+
+
 def test_in122_a_folder_owned_by_someone_else_is_refused(rig, monkeypatch, tmp_path):
     # IN122 — 다른 사용자 소유면 거절한다
     monkeypatch.setattr(install, "_mine", lambda st: False)

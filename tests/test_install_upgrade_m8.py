@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import os
+import re
+import signal
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ import pytest
 from m8_release_fixture import RCMW_ASSET, SUMS_ASSET, TARGET
 from remote_ci_monitor import install
 from remote_ci_monitor import setup as rcm_setup
+from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core
 from test_install_coordinator_m8 import SERVER_LABEL, CoordRig
@@ -52,6 +55,9 @@ class Api:
 
     def status(self, secret: str) -> dict[str, Any]:
         self._live()
+        self.s.status_calls += 1
+        if self.s.status_calls in self.s.fail_status_at:
+            raise ClientError(500, "the server had an error")
         self.s.note("status")
         busy = self.s.busy[0] if len(self.s.busy) == 1 else self.s.busy.pop(0)
         if busy and self.s.paused_by is not None:
@@ -77,6 +83,8 @@ class Api:
 
     def resume(self, secret: str) -> None:
         self._live()
+        if self.s.fail_resume:
+            raise ClientError(503, "the server is busy")
         found = self._token(secret)
         self.s.requests["resume"] += 1
         self.s.paused_by = None
@@ -101,6 +109,10 @@ class Server:
         self.bump_db: dict[str, int] = {}
         self.dirty_wal: set[str] = set()
         self.crash_at: str | None = None
+        self.fail_status_at: set[int] = set()
+        self.status_calls = 0
+        self.fail_resume = False
+        self.sigint_at: str | None = None
         self.events: list[str] = []
         self.journal_texts: list[str] = []
         self.stages: list[str] = []
@@ -144,11 +156,16 @@ class Server:
         if words[:2] == ["launchctl", "bootout"]:
             self.up = False
             self.note("stop")
+            if self.sigint_at == self.rig.sigint_point:
+                self.sigint_at = None
+                os.kill(os.getpid(), signal.SIGINT)
             self.hit("after-stop")
         elif words[:2] == ["launchctl", "print"]:
             journal = self.journal()
             if journal is not None and journal.stage == "switched":
                 self.hit("before-start")
+            if journal is not None and journal.stage == "rolling-back":
+                self.hit("rollback-start")
             return 113, "Could not find service"
         elif words[:2] == ["launchctl", "bootstrap"]:
             version = os.path.basename(os.readlink(self.rig.root / "current"))
@@ -236,6 +253,7 @@ class UpRig(CoordRig):
         self.env.spawn = self.server.spawn
         self.env.health_version = self.server.health
         self.env.version = OLD
+        self.sigint_point = "after-stop"
         self.asked_questions: list[str] = []
         self.answer: str | None = None
         self.env.ask = self._answer
@@ -755,3 +773,117 @@ def test_the_config_the_installer_wrote_gets_the_binaries_key_when_it_is_upgrade
     up.config.write_text(stripped)
     assert up.run() == 0, up.text()
     assert core.toml_str(str(up.binaries_folder())) in up.config.read_text()
+
+
+# ── 2라운드: 리뷰 1 ──────────────────────────────────────────────────────────
+
+
+def test_review1_high1_a_server_error_while_waiting_gives_the_queue_back_with_exit_one(up):
+    # 상태를 못 읽어도 트레이스백이 아니다 — 큐를 풀고 토큰을 폐기하고 일지를 지우고 종료 1
+    s = up.server
+    s.fail_status_at = {2}  # 멈춘 뒤 기다림의 첫 읽기
+    assert up.run() == 1
+    assert s.requests == {"pause": 1, "resume": 1} and s.paused_by is None
+    assert not up.journal_path.exists() and all(r["revoked"] for r in s.tokens.values())
+    assert "could not talk to the coordinator" in up.text()
+    assert up.current() == OLD and "stop" not in s.events
+
+
+def test_review1_high1_a_resume_that_fails_at_the_end_keeps_the_journal_and_says_so(up):
+    # 끝에서 풀지 못하면 일지를 남기고 종료 1 — 토큰은 폐기한다
+    s = up.server
+    s.fail_resume = True
+    assert up.run() == 1
+    assert "the queue stays paused" in up.text() and "run this line again" in up.text()
+    journal = s.journal()
+    assert journal is not None and journal.stage == "started"
+    assert all(r["revoked"] for r in s.tokens.values()) and s.paused_by is not None
+    s.fail_resume = False
+    assert up.run() == 0, up.text()
+    assert s.paused_by is None and not up.journal_path.exists()
+
+
+def test_review1_high2_a_sigint_between_the_stop_and_the_start_is_held_until_the_start(up):
+    # SIGINT 는 멈춤부터 시작이 돌아올 때까지 기록만 한다(§4.8 의 8) — 서버가 내려간 채로 안 끝난다
+    s = up.server
+    s.sigint_at = "after-stop"
+    try:
+        code = up.run()
+    except KeyboardInterrupt:
+        pytest.fail("SIGINT escaped between the stop and the start")
+    assert code == 130
+    assert s.up and s.version == NEW and up.current() == NEW
+    assert s.journal() is not None and "run this line again" in up.text()
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    assert up.run() == 0, up.text()
+    assert s.paused_by is None and not up.journal_path.exists()
+
+
+def test_review1_med3_a_rerun_at_waiting_pauses_again_when_the_queue_is_not_paused(up):
+    # IN64 — 죽은 동안 큐가 풀렸으면 `waiting` 의 다시 실행도 다시 멈춘다
+    s = up.server
+    s.busy = [1]
+    s.crash_at = "status-busy"
+    with pytest.raises(Crash):
+        up.run()
+    assert s.journal().stage == "waiting"
+    s.paused_by = None
+    s.busy = [0]
+    assert up.run() == 0, up.text()
+    assert s.requests == {"pause": 2, "resume": 1} and s.paused_by is None
+
+
+def test_review1_low4_going_back_with_an_unchanged_header_revokes_the_tokens(up):
+    # 머리글이 그대로면 옛 빌드로 토큰을 폐기한다 — 옛 판도 못 떴어도 일지는 남는다
+    s = up.server
+    s.fail_start.update({NEW, OLD})
+    assert up.run() == 1
+    assert "Going back" in up.text() and up.journal_path.exists()
+    assert all(r["revoked"] for r in s.tokens.values()) and s.tokens
+    assert any(e.startswith(f"revoke:{OLD}:") for e in s.events)
+
+
+def test_review1_low4_going_back_with_a_raised_header_keeps_the_tokens_and_says_so(up):
+    s = up.server
+    start_fails(up)
+    s.bump_db[NEW] = HEADER + 1
+    up.write_backup()
+    up.env.interactive = lambda: True
+    up.answer = "N"
+    assert up.run() == 1
+    assert s.tokens and not any(r["revoked"] for r in s.tokens.values())
+    assert "stay active" in up.text()
+
+
+def test_review1_low5_the_restore_question_names_the_real_file(up):
+    s = up.server
+    start_fails(up)
+    s.bump_db[NEW] = HEADER + 1
+    up.write_backup()
+    up.env.interactive = lambda: True
+    up.answer = "y"
+    assert up.run() == 1, up.text()
+    named = re.search(r"backup/(rcm\.sqlite3\.failed-2\.0\.0-\d{8}T\d{6}Z)", up.asked_questions[0])
+    assert named is not None, up.asked_questions
+    assert (up.data_dir / "backup" / named.group(1)).exists()
+
+
+def test_review1_low6_the_automatic_rollback_prints_the_end_of_the_server_log(up):
+    start_fails(up)
+    up.log_text = "boom: the new version could not open its port"
+    assert up.run() == 1
+    assert "boom: the new version could not open its port" in up.text()
+
+
+def test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build_again(up):
+    s = up.server
+    start_fails(up)
+    s.crash_at = "rollback-start"
+    with pytest.raises(Crash):
+        up.run()
+    assert s.journal().stage == "rolling-back" and up.current() == OLD
+    s.events.clear()
+    assert up.run() == 1
+    assert s.all("start:") == [f"start:{OLD}"] and up.current() == OLD
+    assert s.paused_by is None and not up.journal_path.exists()
+    assert all(r["revoked"] for r in s.tokens.values())
